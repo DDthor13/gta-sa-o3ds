@@ -1,0 +1,1144 @@
+#include <3ds.h>
+#include <citro3d.h>
+
+#include <rwcore.h>
+#include <rpworld.h>
+
+#include <stdlib.h>
+#include <string.h>
+
+#include <map>
+
+#include "diagnostics_3ds.h"
+
+extern "C" {
+#include "im2d_shbin.h"
+RwDevice *_rwDeviceGetHandle(void);
+}
+
+namespace {
+
+const int DISPLAY_WIDTH = 400;
+const int DISPLAY_HEIGHT = 240;
+const int MAX_VERTICES = 1536;
+const int MAX_INDICES = 4096;
+const int MAX_TEXTURE_SIZE = 1024;
+const RwUInt32 D3DFMT_A8R8G8B8 = 21;
+const RwUInt32 D3DFMT_X8R8G8B8 = 22;
+const RwUInt32 D3DFMT_R5G6B5 = 23;
+const RwUInt32 D3DFMT_A1R5G5B5 = 25;
+const RwUInt32 D3DFMT_A4R4G4B4 = 26;
+const RwUInt32 D3DFMT_DXT1 = 0x31545844;
+const RwUInt32 D3DFMT_DXT3 = 0x33545844;
+const RwUInt32 D3DFMT_DXT5 = 0x35545844;
+const RwUInt32 DISPLAY_TRANSFER_FLAGS =
+    GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+    GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |
+    GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO);
+
+struct RasterData {
+    C3D_Tex texture;
+    RwUInt8 *pixels;
+    RwUInt8 *palette;
+    RwUInt32 levels;
+    RwUInt32 lockedLevel;
+    bool allocated;
+    bool alpha;
+
+    RasterData()
+        : pixels(NULL), palette(NULL), levels(1), lockedLevel(0), allocated(false), alpha(false)
+    {
+        memset(&texture, 0, sizeof(texture));
+    }
+};
+
+struct RenderState {
+    RwRaster *texture;
+    RwTextureAddressMode addressU;
+    RwTextureAddressMode addressV;
+    RwTextureFilterMode filter;
+    RwBlendFunction sourceBlend;
+    RwBlendFunction destBlend;
+    RwShadeMode shadeMode;
+    RwCullMode cullMode;
+    RwAlphaTestFunction alphaFunction;
+    RwUInt32 alphaReference;
+    RwUInt32 fogColor;
+    RwFogType fogType;
+    RwStencilFunction stencilFunction;
+    RwStencilOperation stencilFail;
+    RwStencilOperation stencilZFail;
+    RwStencilOperation stencilPass;
+    RwInt32 stencilReference;
+    RwUInt32 stencilMask;
+    RwUInt32 stencilWriteMask;
+    float fogDensity;
+    bool vertexAlpha;
+    bool depthTest;
+    bool depthWrite;
+    bool fog;
+    bool stencil;
+};
+
+std::map<RwRaster *, RasterData> rasterData;
+C3D_RenderTarget *topTarget;
+DVLB_s *im2dDvlb;
+shaderProgram_s im2dProgram;
+C3D_Mtx im2dProjection;
+RenderState state;
+bool graphicsOpen;
+bool frameActive;
+unsigned presentedFrames;
+int projectionUniform;
+
+RwUInt16 Read16(const RwUInt8 *data)
+{
+    return (RwUInt16)data[0] | ((RwUInt16)data[1] << 8);
+}
+
+RwUInt32 Read32(const RwUInt8 *data)
+{
+    return (RwUInt32)data[0] | ((RwUInt32)data[1] << 8) | ((RwUInt32)data[2] << 16) |
+           ((RwUInt32)data[3] << 24);
+}
+
+RwUInt32 PowerOfTwo(RwUInt32 value)
+{
+    RwUInt32 result = 8;
+    while (result < value && result < MAX_TEXTURE_SIZE)
+        result <<= 1;
+    return result;
+}
+
+RasterData *GetRasterData(RwRaster *raster)
+{
+    if (!raster)
+        return NULL;
+    while (raster->parent && raster->parent != raster)
+        raster = raster->parent;
+    std::map<RwRaster *, RasterData>::iterator found = rasterData.find(raster);
+    return found == rasterData.end() ? NULL : &found->second;
+}
+
+RwUInt32 TiledOffset(RwUInt32 x, RwUInt32 y, RwUInt32 width)
+{
+    const RwUInt32 morton = (x & 1) | ((y & 1) << 1) | ((x & 2) << 1) | ((y & 2) << 2) |
+                            ((x & 4) << 2) | ((y & 4) << 3);
+    return ((y >> 3) * (width >> 3) + (x >> 3)) * 64 + morton;
+}
+
+void WriteTexel(RasterData *data, RwUInt32 level, RwUInt32 x, RwUInt32 y, RwUInt32 width,
+                RwUInt8 red, RwUInt8 green, RwUInt8 blue, RwUInt8 alpha)
+{
+    u32 size;
+    RwUInt8 *pixels = (RwUInt8 *)C3D_Tex2DGetImagePtr(&data->texture, (int)level, &size);
+    RwUInt32 offset = TiledOffset(x, y, data->texture.width);
+    if (data->texture.fmt == GPU_RGB565) {
+        RwUInt16 pixel = ((RwUInt16)(red >> 3) << 11) | ((RwUInt16)(green >> 2) << 5) | (blue >> 3);
+        ((RwUInt16 *)pixels)[offset] = pixel;
+    } else {
+        RwUInt16 pixel = ((RwUInt16)(red >> 4) << 12) | ((RwUInt16)(green >> 4) << 8) |
+                         ((RwUInt16)(blue >> 4) << 4) | (alpha >> 4);
+        ((RwUInt16 *)pixels)[offset] = pixel;
+    }
+}
+
+void UploadRGBA(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt32 width, RwUInt32 height)
+{
+    for (RwUInt32 y = 0; y < data->texture.height >> level; y++) {
+        for (RwUInt32 x = 0; x < data->texture.width >> level; x++) {
+            RwUInt32 sx = x < width ? x : width - 1;
+            RwUInt32 sy = y < height ? y : height - 1;
+            const RwUInt8 *pixel = source + (sy * width + sx) * 4;
+            WriteTexel(data, level, x, y, width, pixel[2], pixel[1], pixel[0], data->alpha ? pixel[3] : 255);
+        }
+    }
+    GSPGPU_FlushDataCache(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
+}
+
+void Expand565(RwUInt16 pixel, RwUInt8 *rgba)
+{
+    RwUInt32 red = (pixel >> 11) & 31;
+    RwUInt32 green = (pixel >> 5) & 63;
+    RwUInt32 blue = pixel & 31;
+    rgba[0] = (RwUInt8)((red << 3) | (red >> 2));
+    rgba[1] = (RwUInt8)((green << 2) | (green >> 4));
+    rgba[2] = (RwUInt8)((blue << 3) | (blue >> 2));
+    rgba[3] = 255;
+}
+
+void DecodeColorBlock(const RwUInt8 *block, RwUInt8 rgba[16][4], bool alpha)
+{
+    RwUInt8 colors[4][4];
+    RwUInt16 first = Read16(block);
+    RwUInt16 second = Read16(block + 2);
+    Expand565(first, colors[0]);
+    Expand565(second, colors[1]);
+    if (first > second || !alpha) {
+        for (int channel = 0; channel < 3; channel++) {
+            colors[2][channel] = (RwUInt8)((2 * colors[0][channel] + colors[1][channel] + 1) / 3);
+            colors[3][channel] = (RwUInt8)((colors[0][channel] + 2 * colors[1][channel] + 1) / 3);
+        }
+        colors[2][3] = colors[3][3] = 255;
+    } else {
+        for (int channel = 0; channel < 3; channel++) {
+            colors[2][channel] = (RwUInt8)((colors[0][channel] + colors[1][channel] + 1) / 2);
+            colors[3][channel] = 0;
+        }
+        colors[2][3] = 255;
+        colors[3][3] = 0;
+    }
+    RwUInt32 indices = Read32(block + 4);
+    for (int pixel = 0; pixel < 16; pixel++) {
+        int index = (indices >> (pixel * 2)) & 3;
+        memcpy(rgba[pixel], colors[index], 4);
+    }
+}
+
+void DecodeAlphaBlock(const RwUInt8 *block, RwUInt32 format, RwUInt8 rgba[16][4])
+{
+    if (format == D3DFMT_DXT3) {
+        for (int pixel = 0; pixel < 16; pixel++) {
+            RwUInt8 alpha = (block[pixel / 2] >> ((pixel & 1) * 4)) & 15;
+            rgba[pixel][3] = alpha | (alpha << 4);
+        }
+        return;
+    }
+
+    RwUInt8 alpha[8];
+    alpha[0] = block[0];
+    alpha[1] = block[1];
+    if (alpha[0] > alpha[1]) {
+        for (int i = 1; i < 7; i++)
+            alpha[i + 1] = (RwUInt8)(((7 - i) * alpha[0] + i * alpha[1] + 3) / 7);
+    } else {
+        for (int i = 1; i < 5; i++)
+            alpha[i + 1] = (RwUInt8)(((5 - i) * alpha[0] + i * alpha[1] + 2) / 5);
+        alpha[6] = 0;
+        alpha[7] = 255;
+    }
+    for (int pixel = 0; pixel < 16; pixel++) {
+        RwUInt32 bit = pixel * 3;
+        RwUInt32 packed = (RwUInt32)block[2 + bit / 8] | ((RwUInt32)block[3 + bit / 8] << 8) |
+                          ((RwUInt32)block[4 + bit / 8] << 16);
+        rgba[pixel][3] = alpha[(packed >> (bit & 7)) & 7];
+    }
+}
+
+void UploadDXT(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt32 width, RwUInt32 height,
+               RwUInt32 format)
+{
+    RwUInt32 blockSize = format == D3DFMT_DXT1 ? 8 : 16;
+    for (RwUInt32 by = 0; by < (height + 3) / 4; by++) {
+        for (RwUInt32 bx = 0; bx < (width + 3) / 4; bx++) {
+            const RwUInt8 *block = source + (by * ((width + 3) / 4) + bx) * blockSize;
+            RwUInt8 rgba[16][4];
+            if (format == D3DFMT_DXT1) {
+                DecodeColorBlock(block, rgba, data->alpha);
+            } else {
+                DecodeColorBlock(block + 8, rgba, false);
+                DecodeAlphaBlock(block, format, rgba);
+            }
+            for (RwUInt32 py = 0; py < 4; py++) {
+                for (RwUInt32 px = 0; px < 4; px++) {
+                    RwUInt32 x = bx * 4 + px;
+                    RwUInt32 y = by * 4 + py;
+                    if (x < data->texture.width >> level && y < data->texture.height >> level) {
+                        RwUInt8 *color = rgba[py * 4 + px];
+                        WriteTexel(data, level, x, y, width, color[0], color[1], color[2],
+                                   data->alpha ? color[3] : 255);
+                    }
+                }
+            }
+        }
+    }
+    GSPGPU_FlushDataCache(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
+}
+
+bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool alpha)
+{
+    RwUInt32 width = PowerOfTwo(raster->width);
+    RwUInt32 height = PowerOfTwo(raster->height);
+    if (raster->width <= 0 || raster->height <= 0 || width > MAX_TEXTURE_SIZE || height > MAX_TEXTURE_SIZE ||
+        (width != (RwUInt32)raster->width && raster->width > 8) ||
+        (height != (RwUInt32)raster->height && raster->height > 8))
+        return false;
+
+    int maxLevel = C3D_TexCalcMaxLevel(width, height);
+    if (maxLevel < 0)
+        maxLevel = 0;
+    if (levels > 0 && (int)(levels - 1) < maxLevel)
+        maxLevel = (int)levels - 1;
+    C3D_TexInitParams params = {(u16)width, (u16)height, (u8)maxLevel,
+                                alpha ? GPU_RGBA4 : GPU_RGB565, GPU_TEX_2D, false};
+    if (!C3D_TexInitWithParams(&data->texture, NULL, params))
+        return false;
+    data->allocated = true;
+    data->alpha = alpha;
+    data->levels = (RwUInt32)maxLevel + 1;
+    C3D_TexSetWrap(&data->texture, GPU_REPEAT, GPU_REPEAT);
+    C3D_TexSetFilter(&data->texture, GPU_LINEAR, GPU_LINEAR);
+    C3D_TexSetFilterMipmap(&data->texture, GPU_LINEAR);
+    return true;
+}
+
+bool InitializeGraphics()
+{
+    if (graphicsOpen)
+        return true;
+    gfxInitDefault();
+    gfxSet3D(false);
+    if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE)) {
+        gfxExit();
+        return false;
+    }
+    topTarget = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+    if (!topTarget) {
+        C3D_Fini();
+        gfxExit();
+        return false;
+    }
+    C3D_RenderTargetSetOutput(topTarget, GFX_TOP, GFX_LEFT, DISPLAY_TRANSFER_FLAGS);
+
+    im2dDvlb = DVLB_ParseFile((u32 *)im2d_shbin, im2d_shbin_size);
+    if (!im2dDvlb || shaderProgramInit(&im2dProgram) != 0 ||
+        shaderProgramSetVsh(&im2dProgram, &im2dDvlb->DVLE[0]) != 0) {
+        C3D_RenderTargetDelete(topTarget);
+        C3D_Fini();
+        gfxExit();
+        return false;
+    }
+    C3D_BindProgram(&im2dProgram);
+    projectionUniform = shaderInstanceGetUniformLocation(im2dProgram.vertexShader, "projection");
+    Mtx_OrthoTilt(&im2dProjection, 0.0f, 400.0f, 0.0f, 240.0f, 0.0f, 1.0f, true);
+    C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &im2dProjection);
+
+    C3D_AttrInfo *attributes = C3D_GetAttrInfo();
+    AttrInfo_Init(attributes);
+    AttrInfo_AddLoader(attributes, 0, GPU_FLOAT, 4);
+    AttrInfo_AddLoader(attributes, 1, GPU_FLOAT, 4);
+    AttrInfo_AddLoader(attributes, 2, GPU_FLOAT, 2);
+
+    C3D_CullFace(GPU_CULL_NONE);
+    C3D_SetViewport(0, 0, 240, 400);
+    graphicsOpen = true;
+    PortDiagEvent("renderer", "citro3d 400x240");
+    return true;
+}
+
+void ShutdownGraphics()
+{
+    if (!graphicsOpen)
+        return;
+    for (std::map<RwRaster *, RasterData>::iterator item = rasterData.begin(); item != rasterData.end(); ++item) {
+        if (item->second.allocated)
+            C3D_TexDelete(&item->second.texture);
+        free(item->second.pixels);
+        free(item->second.palette);
+    }
+    rasterData.clear();
+    shaderProgramFree(&im2dProgram);
+    DVLB_Free(im2dDvlb);
+    C3D_RenderTargetDelete(topTarget);
+    topTarget = NULL;
+    C3D_Fini();
+    gfxExit();
+    graphicsOpen = false;
+    frameActive = false;
+}
+
+GPU_BLENDFACTOR BlendFactor(RwBlendFunction blend)
+{
+    static const GPU_BLENDFACTOR factors[] = {
+        GPU_ZERO, GPU_ZERO, GPU_ONE, GPU_SRC_COLOR, GPU_ONE_MINUS_SRC_COLOR, GPU_SRC_ALPHA,
+        GPU_ONE_MINUS_SRC_ALPHA, GPU_DST_ALPHA, GPU_ONE_MINUS_DST_ALPHA, GPU_DST_COLOR,
+        GPU_ONE_MINUS_DST_COLOR, GPU_SRC_ALPHA_SATURATE,
+    };
+    return blend >= rwBLENDZERO && blend <= rwBLENDSRCALPHASAT ? factors[blend] : GPU_ONE;
+}
+
+GPU_TESTFUNC TestFunction(RwAlphaTestFunction function)
+{
+    static const GPU_TESTFUNC functions[] = {
+        GPU_ALWAYS, GPU_NEVER, GPU_LESS, GPU_EQUAL, GPU_LEQUAL, GPU_GREATER, GPU_NOTEQUAL, GPU_GEQUAL, GPU_ALWAYS,
+    };
+    return function >= rwALPHATESTFUNCTIONNEVER && function <= rwALPHATESTFUNCTIONALWAYS ? functions[function] : GPU_ALWAYS;
+}
+
+GPU_STENCILOP StencilOperation(RwStencilOperation operation)
+{
+    static const GPU_STENCILOP operations[] = {
+        GPU_STENCIL_KEEP, GPU_STENCIL_KEEP, GPU_STENCIL_ZERO, GPU_STENCIL_REPLACE, GPU_STENCIL_INCR,
+        GPU_STENCIL_DECR, GPU_STENCIL_INVERT, GPU_STENCIL_INCR_WRAP, GPU_STENCIL_DECR_WRAP,
+    };
+    return operation >= rwSTENCILOPERATIONKEEP && operation <= rwSTENCILOPERATIONDECR ? operations[operation] : GPU_STENCIL_KEEP;
+}
+
+GPU_TEXTURE_WRAP_PARAM WrapMode(RwTextureAddressMode mode)
+{
+    switch (mode) {
+    case rwTEXTUREADDRESSCLAMP:
+        return GPU_CLAMP_TO_EDGE;
+    case rwTEXTUREADDRESSBORDER:
+        return GPU_CLAMP_TO_BORDER;
+    case rwTEXTUREADDRESSMIRROR:
+        return GPU_MIRRORED_REPEAT;
+    default:
+        return GPU_REPEAT;
+    }
+}
+
+void ApplyRenderState()
+{
+    RasterData *data = GetRasterData(state.texture);
+    C3D_TexBind(0, data && data->allocated ? &data->texture : NULL);
+    if (data && data->allocated) {
+        bool linear = state.filter == rwFILTERLINEAR || state.filter == rwFILTERMIPLINEAR ||
+                      state.filter == rwFILTERLINEARMIPNEAREST || state.filter == rwFILTERLINEARMIPLINEAR;
+        C3D_TexSetFilter(&data->texture, linear ? GPU_LINEAR : GPU_NEAREST, linear ? GPU_LINEAR : GPU_NEAREST);
+        C3D_TexSetFilterMipmap(&data->texture,
+                               state.filter == rwFILTERMIPLINEAR || state.filter == rwFILTERLINEARMIPLINEAR
+                                   ? GPU_LINEAR : GPU_NEAREST);
+        C3D_TexSetWrap(&data->texture, WrapMode(state.addressU), WrapMode(state.addressV));
+    }
+
+    C3D_TexEnv *environment = C3D_GetTexEnv(0);
+    C3D_TexEnvInit(environment);
+    if (data && data->allocated) {
+        C3D_TexEnvSrc(environment, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+        C3D_TexEnvFunc(environment, C3D_Both, GPU_MODULATE);
+    } else {
+        C3D_TexEnvSrc(environment, C3D_Both, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+        C3D_TexEnvFunc(environment, C3D_Both, GPU_REPLACE);
+    }
+    for (int unit = 1; unit < 6; unit++) {
+        environment = C3D_GetTexEnv(unit);
+        C3D_TexEnvInit(environment);
+    }
+
+    bool blend = state.vertexAlpha || (data && data->alpha);
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD,
+                   blend ? BlendFactor(state.sourceBlend) : GPU_ONE,
+                   blend ? BlendFactor(state.destBlend) : GPU_ZERO,
+                   blend ? BlendFactor(state.sourceBlend) : GPU_ONE,
+                   blend ? BlendFactor(state.destBlend) : GPU_ZERO);
+    bool alphaTest = state.alphaFunction != rwALPHATESTFUNCTIONALWAYS && (blend || (data && data->alpha));
+    C3D_AlphaTest(alphaTest, TestFunction(state.alphaFunction), (int)state.alphaReference);
+    C3D_DepthTest(state.depthTest, state.depthTest ? GPU_LEQUAL : GPU_ALWAYS,
+                  state.depthWrite ? GPU_WRITE_ALL : GPU_WRITE_COLOR);
+    C3D_CullFace(GPU_CULL_NONE);
+    C3D_StencilTest(state.stencil, (GPU_TESTFUNC)(state.stencilFunction - rwSTENCILFUNCTIONNEVER),
+                    state.stencilReference, state.stencilMask, state.stencilWriteMask);
+    C3D_StencilOp(StencilOperation(state.stencilFail), StencilOperation(state.stencilZFail),
+                  StencilOperation(state.stencilPass));
+}
+
+void SendVertex(const RwIm2DVertex *input)
+{
+    C3D_ImmSendAttrib(input->x, input->y, input->z, 1.0f);
+    C3D_ImmSendAttrib(((input->emissiveColor >> 16) & 0xff) / 255.0f,
+                      ((input->emissiveColor >> 8) & 0xff) / 255.0f,
+                      (input->emissiveColor & 0xff) / 255.0f,
+                      ((input->emissiveColor >> 24) & 0xff) / 255.0f);
+    C3D_ImmSendAttrib(input->u, input->v, 0.0f, 1.0f);
+}
+
+GPU_Primitive_t PrimitiveType(RwPrimitiveType type)
+{
+    switch (type) {
+    case rwPRIMTYPETRISTRIP:
+        return GPU_TRIANGLE_STRIP;
+    case rwPRIMTYPETRIFAN:
+        return GPU_TRIANGLE_FAN;
+    default:
+        return GPU_TRIANGLES;
+    }
+}
+
+RwBool SubmitIndexed(RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32 numVertices,
+                     const RwImVertexIndex *indices, RwInt32 numIndices)
+{
+    if (!frameActive || numVertices <= 0 || numIndices <= 0 || numVertices > MAX_VERTICES || numIndices > MAX_INDICES)
+        return FALSE;
+    if (type != rwPRIMTYPETRILIST && type != rwPRIMTYPETRISTRIP && type != rwPRIMTYPETRIFAN)
+        return FALSE;
+    for (RwInt32 i = 0; i < numIndices; i++)
+        if (indices[i] >= numVertices)
+            return FALSE;
+    ApplyRenderState();
+    C3D_ImmDrawBegin(PrimitiveType(type));
+    for (RwInt32 i = 0; i < numIndices; i++)
+        SendVertex(&vertices[indices[i]]);
+    C3D_ImmDrawEnd();
+    return TRUE;
+}
+
+RwBool SubmitPrimitive(RwPrimitiveType type, RwIm2DVertex *vertices, RwInt32 numVertices)
+{
+    if (!frameActive || numVertices <= 0 || numVertices > MAX_VERTICES)
+        return FALSE;
+    if (type == rwPRIMTYPELINELIST || type == rwPRIMTYPEPOLYLINE)
+        return FALSE;
+    if (type != rwPRIMTYPETRILIST && type != rwPRIMTYPETRISTRIP && type != rwPRIMTYPETRIFAN)
+        return FALSE;
+    ApplyRenderState();
+    C3D_ImmDrawBegin(PrimitiveType(type));
+    for (RwInt32 i = 0; i < numVertices; i++)
+        SendVertex(&vertices[i]);
+    C3D_ImmDrawEnd();
+    return TRUE;
+}
+
+RwBool Im2DLine(RwIm2DVertex *vertices, RwInt32 numVertices, RwInt32 first, RwInt32 second)
+{
+    (void)vertices;
+    (void)numVertices;
+    (void)first;
+    (void)second;
+    return TRUE;
+}
+
+RwBool Im2DTriangle(RwIm2DVertex *vertices, RwInt32 numVertices, RwInt32 first, RwInt32 second, RwInt32 third)
+{
+    RwImVertexIndex indices[3];
+    indices[0] = (RwImVertexIndex)first;
+    indices[1] = (RwImVertexIndex)second;
+    indices[2] = (RwImVertexIndex)third;
+    return SubmitIndexed(rwPRIMTYPETRILIST, vertices, numVertices, indices, 3);
+}
+
+RwBool Im2DPrimitive(RwPrimitiveType type, RwIm2DVertex *vertices, RwInt32 numVertices)
+{
+    return SubmitPrimitive(type, vertices, numVertices);
+}
+
+RwBool Im2DIndexedPrimitive(RwPrimitiveType type, RwIm2DVertex *vertices, RwInt32 numVertices,
+                            RwImVertexIndex *indices, RwInt32 numIndices)
+{
+    return SubmitIndexed(type, vertices, numVertices, indices, numIndices);
+}
+
+RwBool SetRenderState(RwRenderState item, void *value)
+{
+    switch (item) {
+    case rwRENDERSTATETEXTURERASTER:
+        state.texture = (RwRaster *)value;
+        break;
+    case rwRENDERSTATETEXTUREADDRESS:
+        state.addressU = state.addressV = (RwTextureAddressMode)(RwInt32)(u_native)value;
+        break;
+    case rwRENDERSTATETEXTUREADDRESSU:
+        state.addressU = (RwTextureAddressMode)(RwInt32)(u_native)value;
+        break;
+    case rwRENDERSTATETEXTUREADDRESSV:
+        state.addressV = (RwTextureAddressMode)(RwInt32)(u_native)value;
+        break;
+    case rwRENDERSTATETEXTUREFILTER:
+        state.filter = (RwTextureFilterMode)(RwInt32)(u_native)value;
+        break;
+    case rwRENDERSTATESRCBLEND:
+        state.sourceBlend = (RwBlendFunction)(RwInt32)(u_native)value;
+        break;
+    case rwRENDERSTATEDESTBLEND:
+        state.destBlend = (RwBlendFunction)(RwInt32)(u_native)value;
+        break;
+    case rwRENDERSTATEVERTEXALPHAENABLE:
+        state.vertexAlpha = value != NULL;
+        break;
+    case rwRENDERSTATEZTESTENABLE:
+        state.depthTest = value != NULL;
+        break;
+    case rwRENDERSTATEZWRITEENABLE:
+        state.depthWrite = value != NULL;
+        break;
+    case rwRENDERSTATESHADEMODE:
+        state.shadeMode = (RwShadeMode)(RwInt32)(u_native)value;
+        break;
+    case rwRENDERSTATECULLMODE:
+        state.cullMode = (RwCullMode)(RwInt32)(u_native)value;
+        break;
+    case rwRENDERSTATEALPHATESTFUNCTION:
+        state.alphaFunction = (RwAlphaTestFunction)(RwInt32)(u_native)value;
+        break;
+    case rwRENDERSTATEALPHATESTFUNCTIONREF:
+        state.alphaReference = (RwUInt32)(u_native)value;
+        break;
+    case rwRENDERSTATEFOGENABLE:
+        state.fog = value != NULL;
+        break;
+    case rwRENDERSTATEFOGCOLOR:
+        state.fogColor = (RwUInt32)(u_native)value;
+        break;
+    case rwRENDERSTATEFOGTYPE:
+        state.fogType = (RwFogType)(RwInt32)(u_native)value;
+        break;
+    case rwRENDERSTATEFOGDENSITY:
+        state.fogDensity = *(float *)&value;
+        break;
+    case rwRENDERSTATESTENCILENABLE:
+        state.stencil = value != NULL;
+        break;
+    case rwRENDERSTATESTENCILFUNCTION:
+        state.stencilFunction = (RwStencilFunction)(RwInt32)(u_native)value;
+        break;
+    case rwRENDERSTATESTENCILFUNCTIONREF:
+        state.stencilReference = (RwInt32)(u_native)value;
+        break;
+    case rwRENDERSTATESTENCILFUNCTIONMASK:
+        state.stencilMask = (RwUInt32)(u_native)value;
+        break;
+    case rwRENDERSTATESTENCILFUNCTIONWRITEMASK:
+        state.stencilWriteMask = (RwUInt32)(u_native)value;
+        break;
+    case rwRENDERSTATESTENCILFAIL:
+        state.stencilFail = (RwStencilOperation)(RwInt32)(u_native)value;
+        break;
+    case rwRENDERSTATESTENCILZFAIL:
+        state.stencilZFail = (RwStencilOperation)(RwInt32)(u_native)value;
+        break;
+    case rwRENDERSTATESTENCILPASS:
+        state.stencilPass = (RwStencilOperation)(RwInt32)(u_native)value;
+        break;
+    case rwRENDERSTATETEXTUREPERSPECTIVE:
+        return value != NULL;
+    case rwRENDERSTATEBORDERCOLOR:
+        break;
+    default:
+        return FALSE;
+    }
+    return TRUE;
+}
+
+RwBool GetRenderState(RwRenderState item, void *value)
+{
+    switch (item) {
+    case rwRENDERSTATETEXTURERASTER: *(RwRaster **)value = state.texture; break;
+    case rwRENDERSTATETEXTUREADDRESS:
+        *(RwTextureAddressMode *)value = state.addressU == state.addressV ? state.addressU : rwTEXTUREADDRESSNATEXTUREADDRESS;
+        break;
+    case rwRENDERSTATETEXTUREADDRESSU: *(RwTextureAddressMode *)value = state.addressU; break;
+    case rwRENDERSTATETEXTUREADDRESSV: *(RwTextureAddressMode *)value = state.addressV; break;
+    case rwRENDERSTATETEXTUREFILTER: *(RwTextureFilterMode *)value = state.filter; break;
+    case rwRENDERSTATESRCBLEND: *(RwBlendFunction *)value = state.sourceBlend; break;
+    case rwRENDERSTATEDESTBLEND: *(RwBlendFunction *)value = state.destBlend; break;
+    case rwRENDERSTATEVERTEXALPHAENABLE: *(RwBool *)value = state.vertexAlpha; break;
+    case rwRENDERSTATEZTESTENABLE: *(RwBool *)value = state.depthTest; break;
+    case rwRENDERSTATEZWRITEENABLE: *(RwBool *)value = state.depthWrite; break;
+    case rwRENDERSTATESHADEMODE: *(RwShadeMode *)value = state.shadeMode; break;
+    case rwRENDERSTATECULLMODE: *(RwCullMode *)value = state.cullMode; break;
+    case rwRENDERSTATEALPHATESTFUNCTION: *(RwAlphaTestFunction *)value = state.alphaFunction; break;
+    case rwRENDERSTATEALPHATESTFUNCTIONREF: *(RwUInt32 *)value = state.alphaReference; break;
+    case rwRENDERSTATEFOGENABLE: *(RwBool *)value = state.fog; break;
+    case rwRENDERSTATEFOGCOLOR: *(RwUInt32 *)value = state.fogColor; break;
+    case rwRENDERSTATEFOGTYPE: *(RwFogType *)value = state.fogType; break;
+    case rwRENDERSTATEFOGDENSITY: *(float *)value = state.fogDensity; break;
+    case rwRENDERSTATESTENCILENABLE: *(RwBool *)value = state.stencil; break;
+    case rwRENDERSTATESTENCILFUNCTION: *(RwStencilFunction *)value = state.stencilFunction; break;
+    case rwRENDERSTATESTENCILFUNCTIONREF: *(RwInt32 *)value = state.stencilReference; break;
+    case rwRENDERSTATESTENCILFUNCTIONMASK: *(RwUInt32 *)value = state.stencilMask; break;
+    case rwRENDERSTATESTENCILFUNCTIONWRITEMASK: *(RwUInt32 *)value = state.stencilWriteMask; break;
+    case rwRENDERSTATESTENCILFAIL: *(RwStencilOperation *)value = state.stencilFail; break;
+    case rwRENDERSTATESTENCILZFAIL: *(RwStencilOperation *)value = state.stencilZFail; break;
+    case rwRENDERSTATESTENCILPASS: *(RwStencilOperation *)value = state.stencilPass; break;
+    case rwRENDERSTATETEXTUREPERSPECTIVE: *(RwBool *)value = TRUE; break;
+    case rwRENDERSTATEBORDERCOLOR: *(RwUInt32 *)value = 0; break;
+    default: return FALSE;
+    }
+    return TRUE;
+}
+
+}  // namespace
+
+namespace {
+
+RwBool NullTrue(void *, void *, RwInt32)
+{
+    return TRUE;
+}
+
+RwBool RasterCreate(void *, void *rasterIn, RwInt32 flags)
+{
+    RwRaster *raster = (RwRaster *)rasterIn;
+    raster->cType = (RwUInt8)(flags & rwRASTERTYPEMASK);
+    raster->cFormat = (RwUInt8)((flags & rwRASTERFORMATMASK) >> 8);
+    raster->cFlags = (RwUInt8)(flags & ~(rwRASTERTYPEMASK | rwRASTERFORMATMASK));
+    if (raster->cType == rwRASTERTYPECAMERA || raster->cType == rwRASTERTYPEZBUFFER) {
+        raster->width = DISPLAY_WIDTH;
+        raster->height = DISPLAY_HEIGHT;
+        raster->stride = 0;
+        return TRUE;
+    }
+    if (raster->depth == 0)
+        raster->depth = 32;
+    raster->depth = 32;
+    raster->stride = raster->width * 4;
+
+    RwRasterFormat format = (RwRasterFormat)(flags & rwRASTERFORMATMASK);
+    bool alpha = (format & rwRASTERFORMATPIXELFORMATMASK) == rwRASTERFORMAT8888 ||
+                 (format & rwRASTERFORMATPIXELFORMATMASK) == rwRASTERFORMAT4444 ||
+                 (format & rwRASTERFORMATPIXELFORMATMASK) == rwRASTERFORMAT1555;
+    RwUInt32 levels = (format & rwRASTERFORMATMIPMAP) ? 16 : 1;
+    RasterData data;
+    if (!CreateGpuTexture(raster, &data, levels, alpha))
+        return FALSE;
+    if (!(flags & rwRASTERDONTALLOCATE)) {
+        data.pixels = (RwUInt8 *)calloc((size_t)raster->stride * raster->height, 1);
+        if (!data.pixels) {
+            C3D_TexDelete(&data.texture);
+            return FALSE;
+        }
+        RwUInt32 white = 0xffffffff;
+        for (RwInt32 i = 0; i < raster->width * raster->height; i++)
+            memcpy(data.pixels + i * 4, &white, 4);
+        UploadRGBA(&data, 0, data.pixels, raster->width, raster->height);
+    }
+    rasterData[raster] = data;
+    return TRUE;
+}
+
+RwBool RasterDestroy(void *, void *rasterIn, RwInt32)
+{
+    RwRaster *raster = (RwRaster *)rasterIn;
+    std::map<RwRaster *, RasterData>::iterator found = rasterData.find(raster);
+    if (found != rasterData.end()) {
+        if (found->second.allocated)
+            C3D_TexDelete(&found->second.texture);
+        free(found->second.pixels);
+        free(found->second.palette);
+        rasterData.erase(found);
+    }
+    return TRUE;
+}
+
+RwBool RasterLock(void *pixelsOut, void *rasterIn, RwInt32 access)
+{
+    RwRaster *raster = (RwRaster *)rasterIn;
+    RasterData *data = GetRasterData(raster);
+    if (!data || raster->cpPixels)
+        return FALSE;
+    RwUInt32 level = (RwUInt32)(access >> 8);
+    if (level >= data->levels)
+        return FALSE;
+    RwUInt32 width = (RwUInt32)raster->width >> level;
+    RwUInt32 height = (RwUInt32)raster->height >> level;
+    if (!width)
+        width = 1;
+    if (!height)
+        height = 1;
+    if (!data->pixels) {
+        data->pixels = (RwUInt8 *)calloc((size_t)raster->width * raster->height, 4);
+        if (!data->pixels)
+            return FALSE;
+    }
+    raster->originalWidth = raster->width;
+    raster->originalHeight = raster->height;
+    raster->originalStride = raster->stride;
+    raster->width = (RwInt32)width;
+    raster->height = (RwInt32)height;
+    raster->stride = (RwInt32)width * 4;
+    raster->cpPixels = data->pixels;
+    data->lockedLevel = level;
+    *(RwUInt8 **)pixelsOut = data->pixels;
+    return TRUE;
+}
+
+RwBool RasterUnlock(void *, void *rasterIn, RwInt32)
+{
+    RwRaster *raster = (RwRaster *)rasterIn;
+    RasterData *data = GetRasterData(raster);
+    if (!data || !raster->cpPixels)
+        return FALSE;
+    UploadRGBA(data, data->lockedLevel, data->pixels, raster->width, raster->height);
+    raster->width = raster->originalWidth;
+    raster->height = raster->originalHeight;
+    raster->stride = raster->originalStride;
+    raster->cpPixels = NULL;
+    return TRUE;
+}
+
+RwBool RasterLockPalette(void *paletteOut, void *rasterIn, RwInt32)
+{
+    RwRaster *raster = (RwRaster *)rasterIn;
+    RasterData *data = GetRasterData(raster);
+    if (!data)
+        return FALSE;
+    if (!data->palette) {
+        data->palette = (RwUInt8 *)calloc(256, 4);
+        if (!data->palette)
+            return FALSE;
+    }
+    raster->palette = data->palette;
+    *(RwUInt8 **)paletteOut = data->palette;
+    return TRUE;
+}
+
+RwBool RasterUnlockPalette(void *, void *rasterIn, RwInt32)
+{
+    ((RwRaster *)rasterIn)->palette = NULL;
+    return TRUE;
+}
+
+RwBool RasterShow(void *, void *, RwInt32)
+{
+    if (frameActive) {
+        C3D_FrameEnd(0);
+        frameActive = false;
+        if (presentedFrames < 1) {
+            presentedFrames++;
+            PortDiagEvent("renderer", "frame presented");
+        }
+    }
+    return TRUE;
+}
+
+RwBool CameraBegin(void *, void *, RwInt32)
+{
+    if (!graphicsOpen)
+        return FALSE;
+    if (!frameActive) {
+        if (!C3D_FrameBegin(C3D_FRAME_SYNCDRAW))
+            return FALSE;
+        frameActive = true;
+        C3D_RenderTargetClear(topTarget, C3D_CLEAR_ALL, 0x000000ff, 0);
+    }
+    C3D_FrameDrawOn(topTarget);
+    C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &im2dProjection);
+    return TRUE;
+}
+
+RwBool CameraClear(void *, void *colorIn, RwInt32 mode)
+{
+    if (!frameActive)
+        return FALSE;
+    RwRGBA *color = (RwRGBA *)colorIn;
+    RwUInt32 clearColor = ((RwUInt32)color->red << 24) | ((RwUInt32)color->green << 16) |
+                          ((RwUInt32)color->blue << 8) | color->alpha;
+    C3D_ClearBits bits = C3D_CLEAR_ALL;
+    if (!(mode & rwCAMERACLEARIMAGE))
+        bits = C3D_CLEAR_DEPTH;
+    C3D_RenderTargetClear(topTarget, bits, clearColor, 0);
+    return TRUE;
+}
+
+RwBool RGBToPixel(void *pixelOut, void *colourIn, RwInt32)
+{
+    const RwRGBA *colour = (const RwRGBA *)colourIn;
+    *(RwUInt32 *)pixelOut = ((RwUInt32)colour->alpha << 24) | ((RwUInt32)colour->red << 16) |
+                            ((RwUInt32)colour->green << 8) | colour->blue;
+    return TRUE;
+}
+
+RwBool PixelToRGB(void *colourOut, void *pixelIn, RwInt32)
+{
+    RwUInt32 pixel = *(const RwUInt32 *)pixelIn;
+    RwRGBA *colour = (RwRGBA *)colourOut;
+    colour->alpha = (RwUInt8)(pixel >> 24);
+    colour->red = (RwUInt8)(pixel >> 16);
+    colour->green = (RwUInt8)(pixel >> 8);
+    colour->blue = (RwUInt8)pixel;
+    return TRUE;
+}
+
+RwBool ImageFindRasterFormat(void *rasterOut, void *imageIn, RwInt32 flags)
+{
+    RwRaster *raster = (RwRaster *)rasterOut;
+    RwImage *image = (RwImage *)imageIn;
+    raster->width = image->width;
+    raster->height = image->height;
+    raster->depth = 32;
+    raster->cType = (RwUInt8)(flags & rwRASTERTYPEMASK);
+    raster->cFormat = (RwUInt8)(rwRASTERFORMAT8888 >> 8);
+    return TRUE;
+}
+
+RwBool RasterSetImage(void *rasterIn, void *imageIn, RwInt32)
+{
+    RwRaster *raster = (RwRaster *)rasterIn;
+    RwImage *image = (RwImage *)imageIn;
+    if (!image || !image->cpPixels || image->width != raster->width || image->height != raster->height)
+        return FALSE;
+    RwUInt8 *locked = RwRasterLock(raster, 0, rwRASTERLOCKWRITE | rwRASTERLOCKNOFETCH);
+    if (!locked)
+        return FALSE;
+    for (RwInt32 y = 0; y < image->height; y++) {
+        for (RwInt32 x = 0; x < image->width; x++) {
+            const RwUInt8 *source = image->cpPixels + y * image->stride;
+            RwUInt8 *dest = locked + (y * image->width + x) * 4;
+            if (image->depth == 32) {
+                memcpy(dest, source + x * 4, 4);
+            } else if (image->depth == 24) {
+                dest[0] = source[x * 3];
+                dest[1] = source[x * 3 + 1];
+                dest[2] = source[x * 3 + 2];
+                dest[3] = 255;
+            } else if ((image->depth == 8 || image->depth == 4) && image->palette) {
+                RwUInt8 index = image->depth == 8 ? source[x] : (source[x / 2] >> ((x & 1) * 4)) & 15;
+                const RwRGBA *color = &image->palette[index];
+                dest[0] = color->blue;
+                dest[1] = color->green;
+                dest[2] = color->red;
+                dest[3] = color->alpha;
+            } else {
+                RwRasterUnlock(raster);
+                return FALSE;
+            }
+        }
+    }
+    RwRasterUnlock(raster);
+    return TRUE;
+}
+
+RwBool TextureSetRaster(void *textureIn, void *rasterIn, RwInt32)
+{
+    ((RwTexture *)textureIn)->raster = (RwRaster *)rasterIn;
+    return TRUE;
+}
+
+RwBool GetMipLevels(void *countOut, void *rasterIn, RwInt32)
+{
+    RasterData *data = GetRasterData((RwRaster *)rasterIn);
+    *(RwInt32 *)countOut = data ? (RwInt32)data->levels : 1;
+    return TRUE;
+}
+
+RwBool SubRaster(void *subIn, void *parentIn, RwInt32)
+{
+    RwRaster *sub = (RwRaster *)subIn;
+    sub->parent = ((RwRaster *)parentIn)->parent;
+    return TRUE;
+}
+
+struct NativeTextureHeader {
+    RwUInt32 id;
+    RwUInt32 filterAndAddress;
+    RwChar name[32];
+    RwChar mask[32];
+    RwInt32 format;
+    RwUInt32 d3dFormat;
+    RwUInt16 width;
+    RwUInt16 height;
+    RwUInt8 depth;
+    RwUInt8 numMipLevels;
+    RwUInt8 type;
+    RwUInt8 flags;
+};
+
+bool NativeHasAlpha(const NativeTextureHeader &header)
+{
+    if (header.d3dFormat == D3DFMT_A8R8G8B8 || header.d3dFormat == D3DFMT_DXT3 ||
+        header.d3dFormat == D3DFMT_DXT5 || header.d3dFormat == D3DFMT_A1R5G5B5 ||
+        header.d3dFormat == D3DFMT_A4R4G4B4)
+        return true;
+    return (header.flags & 1) != 0;
+}
+
+RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
+{
+    RwStream *stream = (RwStream *)streamIn;
+    RwUInt32 length, version;
+    NativeTextureHeader header;
+    if (!RwStreamFindChunk(stream, rwID_STRUCT, &length, &version) || length < sizeof(header))
+        return FALSE;
+    if (RwStreamRead(stream, &header, sizeof(header)) != sizeof(header))
+        return FALSE;
+    header.name[31] = header.mask[31] = '\0';
+    bool alpha = NativeHasAlpha(header);
+    RwRaster *raster = RwRasterCreate(header.width, header.height, 32,
+                                      rwRASTERTYPETEXTURE | rwRASTERDONTALLOCATE |
+                                          (header.numMipLevels > 1 ? rwRASTERFORMATMIPMAP : 0) |
+                                          (alpha ? rwRASTERFORMAT8888 : rwRASTERFORMAT888));
+    if (!raster)
+        return FALSE;
+    RasterData *data = GetRasterData(raster);
+    RwUInt32 levels = header.numMipLevels ? header.numMipLevels : 1;
+    RwUInt32 width = header.width;
+    RwUInt32 height = header.height;
+
+    for (RwUInt32 level = 0; level < levels; level++) {
+        RwUInt32 size;
+        if (RwStreamRead(stream, &size, sizeof(size)) != sizeof(size) || size > 4 * 1024 * 1024) {
+            RwRasterDestroy(raster);
+            return FALSE;
+        }
+        if (level < data->levels && size) {
+            RwUInt8 *pixels = (RwUInt8 *)malloc(size);
+            if (!pixels || RwStreamRead(stream, pixels, size) != size) {
+                free(pixels);
+                RwRasterDestroy(raster);
+                return FALSE;
+            }
+            if (header.d3dFormat == D3DFMT_DXT1 || header.d3dFormat == D3DFMT_DXT3 ||
+                header.d3dFormat == D3DFMT_DXT5) {
+                UploadDXT(data, level, pixels, width, height, header.d3dFormat);
+            } else if (header.d3dFormat == D3DFMT_A8R8G8B8 || header.d3dFormat == D3DFMT_X8R8G8B8) {
+                if (size < width * height * 4) {
+                    free(pixels);
+                    RwRasterDestroy(raster);
+                    return FALSE;
+                }
+                UploadRGBA(data, level, pixels, width, height);
+            } else {
+                free(pixels);
+                RwRasterDestroy(raster);
+                return FALSE;
+            }
+            free(pixels);
+        } else if (!RwStreamSkip(stream, size)) {
+            RwRasterDestroy(raster);
+            return FALSE;
+        }
+        if (width > 1)
+            width >>= 1;
+        if (height > 1)
+            height >>= 1;
+    }
+
+    RwTexture *texture = RwTextureCreate(raster);
+    if (!texture) {
+        RwRasterDestroy(raster);
+        return FALSE;
+    }
+    header.name[31] = header.mask[31] = '\0';
+    RwTextureSetName(texture, header.name);
+    RwTextureSetMaskName(texture, header.mask);
+    RwTextureSetFilterMode(texture, (RwTextureFilterMode)(header.filterAndAddress & 0xff));
+    RwTextureSetAddressingU(texture, (RwTextureAddressMode)((header.filterAndAddress >> 8) & 0xf));
+    RwTextureSetAddressingV(texture, (RwTextureAddressMode)((header.filterAndAddress >> 12) & 0xf));
+    *(RwTexture **)textureOut = texture;
+    return TRUE;
+}
+
+RwBool NativeTextureGetSize(void *sizeOut, void *, RwInt32)
+{
+    *(RwUInt32 *)sizeOut = 0;
+    return TRUE;
+}
+
+void InitialRenderState()
+{
+    memset(&state, 0, sizeof(state));
+    state.addressU = state.addressV = rwTEXTUREADDRESSWRAP;
+    state.filter = rwFILTERLINEAR;
+    state.sourceBlend = rwBLENDSRCALPHA;
+    state.destBlend = rwBLENDINVSRCALPHA;
+    state.shadeMode = rwSHADEMODEGOURAUD;
+    state.cullMode = rwCULLMODECULLBACK;
+    state.alphaFunction = rwALPHATESTFUNCTIONGREATER;
+    state.fogType = rwFOGTYPELINEAR;
+    state.stencilFunction = rwSTENCILFUNCTIONALWAYS;
+    state.stencilFail = state.stencilZFail = state.stencilPass = rwSTENCILOPERATIONKEEP;
+    state.stencilMask = state.stencilWriteMask = 0xffffffff;
+    state.depthTest = true;
+    state.depthWrite = true;
+}
+
+RwBool Standards(void *out, RwInt32 count)
+{
+    RwStandardFunc *functions = (RwStandardFunc *)out;
+    for (RwInt32 i = 0; i < count; i++)
+        functions[i] = NullTrue;
+    struct {
+        int id;
+        RwStandardFunc function;
+    } table[] = {
+        {rwSTANDARDCAMERABEGINUPDATE, CameraBegin},
+        {rwSTANDARDCAMERAENDUPDATE, NullTrue},
+        {rwSTANDARDCAMERACLEAR, CameraClear},
+        {rwSTANDARDRASTERCREATE, RasterCreate},
+        {rwSTANDARDRASTERDESTROY, RasterDestroy},
+        {rwSTANDARDRASTERLOCK, RasterLock},
+        {rwSTANDARDRASTERUNLOCK, RasterUnlock},
+        {rwSTANDARDRASTERLOCKPALETTE, RasterLockPalette},
+        {rwSTANDARDRASTERUNLOCKPALETTE, RasterUnlockPalette},
+        {rwSTANDARDRASTERSHOWRASTER, RasterShow},
+        {rwSTANDARDRGBTOPIXEL, RGBToPixel},
+        {rwSTANDARDPIXELTORGB, PixelToRGB},
+        {rwSTANDARDIMAGEFINDRASTERFORMAT, ImageFindRasterFormat},
+        {rwSTANDARDRASTERSETIMAGE, RasterSetImage},
+        {rwSTANDARDTEXTURESETRASTER, TextureSetRaster},
+        {rwSTANDARDRASTERGETMIPLEVELS, GetMipLevels},
+        {rwSTANDARDRASTERSUBRASTER, SubRaster},
+        {rwSTANDARDNATIVETEXTUREREAD, NativeTextureRead},
+        {rwSTANDARDNATIVETEXTUREGETSIZE, NativeTextureGetSize},
+    };
+    for (unsigned i = 0; i < sizeof(table) / sizeof(table[0]); i++)
+        if (table[i].id < count)
+            functions[table[i].id] = table[i].function;
+    return TRUE;
+}
+
+RwBool System(RwInt32 request, void *out, void *, RwInt32 in)
+{
+    switch (request) {
+    case rwDEVICESYSTEMREGISTER:
+        *(RwDevice *)out = *_rwDeviceGetHandle();
+        return TRUE;
+    case rwDEVICESYSTEMOPEN:
+        InitialRenderState();
+        return InitializeGraphics();
+    case rwDEVICESYSTEMCLOSE:
+        ShutdownGraphics();
+        return TRUE;
+    case rwDEVICESYSTEMGETNUMMODES:
+        *(RwInt32 *)out = 1;
+        return TRUE;
+    case rwDEVICESYSTEMGETMODEINFO:
+        if (in != 0)
+            return FALSE;
+        ((RwVideoMode *)out)->width = DISPLAY_WIDTH;
+        ((RwVideoMode *)out)->height = DISPLAY_HEIGHT;
+        ((RwVideoMode *)out)->depth = 32;
+        ((RwVideoMode *)out)->flags = rwVIDEOMODEEXCLUSIVE;
+        ((RwVideoMode *)out)->refRate = 60;
+        ((RwVideoMode *)out)->format = rwRASTERFORMAT8888;
+        return TRUE;
+    case rwDEVICESYSTEMUSEMODE:
+        return in == 0;
+    case rwDEVICESYSTEMGETMODE:
+        *(RwInt32 *)out = 0;
+        return TRUE;
+    case rwDEVICESYSTEMSTANDARDS:
+        return Standards(out, in);
+    case rwDEVICESYSTEMGETNUMSUBSYSTEMS:
+        *(RwInt32 *)out = 1;
+        return TRUE;
+    case rwDEVICESYSTEMGETSUBSYSTEMINFO:
+        if (in != 0)
+            return FALSE;
+        strcpy(((RwSubSystemInfo *)out)->name, "citro3d PICA200");
+        return TRUE;
+    case rwDEVICESYSTEMGETCURRENTSUBSYSTEM:
+        *(RwInt32 *)out = 0;
+        return TRUE;
+    case rwDEVICESYSTEMSETSUBSYSTEM:
+        return in == 0;
+    case rwDEVICESYSTEMGETTEXMEMSIZE:
+        *(RwInt32 *)out = 16 << 20;
+        return TRUE;
+    case rwDEVICESYSTEMGETMAXTEXTURESIZE:
+        *(RwInt32 *)out = MAX_TEXTURE_SIZE;
+        return TRUE;
+    case rwDEVICESYSTEMGETID:
+        *(RwUInt16 *)out = rwDEVICE_NULL;
+        return TRUE;
+    case rwDEVICESYSTEMSTART:
+    case rwDEVICESYSTEMSTOP:
+    case rwDEVICESYSTEMFINALIZESTART:
+    case rwDEVICESYSTEMINITIATESTOP:
+    case rwDEVICESYSTEMFOCUS:
+        return TRUE;
+    default:
+        return FALSE;
+    }
+}
+
+}  // namespace
+
+extern "C" RwDevice *_rwDeviceGetHandle(void)
+{
+    static RwDevice device = {
+        1.0f, System, 0.0f, 1.0f, SetRenderState, GetRenderState, Im2DLine, Im2DTriangle,
+        Im2DPrimitive, Im2DIndexedPrimitive, NULL, NULL, NULL, NULL,
+    };
+    return &device;
+}
