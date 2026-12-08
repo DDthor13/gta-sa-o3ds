@@ -18,7 +18,8 @@
 // their place): STREAM_NUM_SLOTS halves of STREAM_SLOT_SIZE bytes, each filled from m_ReadBuffer while the other plays;
 // the volume fades take STREAM_FADE_TIME ms. Real names unknown
 #if defined(PLATFORM_3DS)
-#define STREAM_SLOT_SIZE 0x6000
+#include "memory_3ds.h"
+#define STREAM_SLOT_SIZE GTASA_3DS_AUDIO_STREAM_SLOT_SIZE
 #else
 #define STREAM_SLOT_SIZE 0x60000  // real name unknown
 #endif

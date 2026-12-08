@@ -2,6 +2,7 @@
 
 #include "platform/platform.h"
 #include "diagnostics_3ds.h"
+#include "memory_3ds.h"
 #include "IOP/cdstream/CdStream.h"
 
 #include <errno.h>
@@ -22,9 +23,11 @@ struct Channel {
     int error;
 };
 
+const int MAX_STREAM_CHANNELS = 5;
+
 FILE *imageFiles[MAX_CDIMAGES];
 int numChannels;
-Channel *channels;
+Channel channels[MAX_STREAM_CHANNELS];
 int lastPosnRead;
 Thread reader;
 bool readerRunning;
@@ -32,7 +35,7 @@ bool readerStopping;
 LightLock lock;
 CondVar queued;
 CondVar done;
-int *queue;
+int queue[MAX_STREAM_CHANNELS + 1];
 int queueFirst, queueLast;
 
 bool SeekImage(FILE *file, unsigned int sector);
@@ -47,6 +50,8 @@ const char *ImageName(FILE *file)
 
 void ReaderMain(void *)
 {
+    PortWorkerStackWatermark watermark;
+    PortMemoryWorkerStackEnter(&watermark, GTASA_3DS_WORKER_STACK_SIZE);
     LightLock_Lock(&lock);
     for (;;) {
         while (queueFirst == queueLast && !readerStopping)
@@ -81,8 +86,10 @@ void ReaderMain(void *)
                 }
                 total += got;
             }
-            if (total != bytes && !error)
+            if (total != bytes && !error) {
+                error = CDSTREAM_STATUS_READ_ERROR;
                 PortDiagFailure("cd short read", ImageName(file), 0);
+            }
         }
 
         LightLock_Lock(&lock);
@@ -93,11 +100,12 @@ void ReaderMain(void *)
         CondVar_Broadcast(&done);
     }
     LightLock_Unlock(&lock);
+    PortMemoryWorkerStackLeave(&watermark);
 }
 
 bool ValidChannel(int cid)
 {
-    return channels && cid >= 0 && cid < numChannels;
+    return cid >= 0 && cid < numChannels;
 }
 
 bool SeekImage(FILE *file, unsigned int sector)
@@ -126,28 +134,25 @@ int32 GetGTA3ImgSize()
 
 void CdStreamInit(int count)
 {
-    if (count <= 0 || channels)
+    if (count <= 0 || numChannels)
         return;
     for (int i = 0; i < MAX_CDIMAGES; i++) {
         imageFiles[i] = NULL;
         gCdImageNames[i][0] = '\0';
     }
-    numChannels = count;
-    channels = new Channel[count];
-    memset(channels, 0, sizeof(Channel) * count);
-    queue = new int[count + 1];
+    numChannels = count < MAX_STREAM_CHANNELS ? count : MAX_STREAM_CHANNELS;
+    memset(channels, 0, sizeof(channels));
     queueFirst = queueLast = 0;
     readerStopping = false;
     LightLock_Init(&lock);
     CondVar_Init(&queued);
     CondVar_Init(&done);
-    reader = threadCreate(ReaderMain, NULL, 0x10000, 0x31, -2, false);
+    bool stackReserved = PortMemoryWorkerStackAlloc(GTASA_3DS_WORKER_STACK_SIZE) != 0;
+    reader = stackReserved ? threadCreate(ReaderMain, NULL, GTASA_3DS_WORKER_STACK_SIZE, 0x31, -2, false) : NULL;
     readerRunning = reader != NULL;
     if (!readerRunning) {
-        delete[] queue;
-        delete[] channels;
-        queue = NULL;
-        channels = NULL;
+        if (stackReserved)
+            PortMemoryWorkerStackFree(GTASA_3DS_WORKER_STACK_SIZE);
         numChannels = 0;
     }
 }
@@ -161,14 +166,11 @@ void CdStreamShutdown()
         LightLock_Unlock(&lock);
         threadJoin(reader, U64_MAX);
         threadFree(reader);
+        PortMemoryWorkerStackFree(GTASA_3DS_WORKER_STACK_SIZE);
         readerRunning = false;
         reader = NULL;
     }
     CdStreamRemoveImages();
-    delete[] queue;
-    delete[] channels;
-    queue = NULL;
-    channels = NULL;
     numChannels = 0;
 }
 

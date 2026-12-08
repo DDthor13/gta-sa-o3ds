@@ -2,6 +2,7 @@
 #include <dsound.h>
 
 #include "diagnostics_3ds.h"
+#include "memory_3ds.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -31,12 +32,11 @@ extern "C" void WINAPI CoUninitialize(void) {}
 namespace {
 
 const unsigned int OUTPUT_RATE = 32728;
-const unsigned int OUTPUT_FRAMES = 512;
-const unsigned int OUTPUT_BUFFERS = 4;
-const unsigned int MIXER_STACK_BYTES = 16 * 1024;
-const unsigned int MAX_BUFFERS = 32;
-const unsigned int MAX_BUFFER_BYTES = 1024 * 1024;
-const unsigned int TOTAL_BUFFER_BYTES = 4 * 1024 * 1024;
+const unsigned int OUTPUT_FRAMES = GTASA_3DS_AUDIO_OUTPUT_FRAMES;
+const unsigned int OUTPUT_BUFFERS = GTASA_3DS_AUDIO_OUTPUT_BUFFERS;
+const unsigned int MAX_BUFFERS = GTASA_3DS_AUDIO_MAX_BUFFERS;
+const unsigned int MAX_BUFFER_BYTES = GTASA_3DS_AUDIO_MAX_BUFFER_BYTES;
+const unsigned int TOTAL_BUFFER_BYTES = GTASA_3DS_AUDIO_PCM_BUDGET;
 const unsigned int MAX_EQ_BANDS = 2;
 const float SOFTWARE_3D_GAIN = 0.5754399f;
 
@@ -670,8 +670,10 @@ class Device : public IDirectSound8 {
     short *output;
     Thread mixerThread;
     LightEvent wake;
+    PortWorkerStackWatermark mixerWatermark;
     volatile bool quit;
     bool ndspStarted;
+    bool mixerStackReserved;
     float mixed[OUTPUT_FRAMES * 2];
 
     static void MixerMain(void *parameter)
@@ -688,10 +690,12 @@ class Device : public IDirectSound8 {
 
     void RunMixer()
     {
+        PortMemoryWorkerStackEnter(&mixerWatermark, GTASA_3DS_MIXER_STACK_SIZE);
         while (!__atomic_load_n(&quit, __ATOMIC_ACQUIRE)) {
             ServiceOutput();
             LightEvent_WaitTimeout(&wake, 20000000);
         }
+        PortMemoryWorkerStackLeave(&mixerWatermark);
     }
 
     void ServiceOutput()
@@ -715,7 +719,7 @@ class Device : public IDirectSound8 {
     }
 
 public:
-    Device() : refs(1), output(NULL), mixerThread(NULL), quit(false), ndspStarted(false)
+    Device() : refs(1), output(NULL), mixerThread(NULL), quit(false), ndspStarted(false), mixerStackReserved(false)
     {
         memset(waves, 0, sizeof(waves));
     }
@@ -727,6 +731,10 @@ public:
             LightEvent_Signal(&wake);
             threadJoin(mixerThread, UINT64_MAX);
             threadFree(mixerThread);
+        }
+        if (mixerStackReserved) {
+            PortMemoryWorkerStackFree(GTASA_3DS_MIXER_STACK_SIZE);
+            mixerStackReserved = false;
         }
         if (ndspStarted) {
             ndspSetCallback(NULL, NULL);
@@ -768,9 +776,15 @@ public:
             waves[i].status = NDSP_WBUF_DONE;
         }
         ServiceOutput();
-        mixerThread = threadCreate(MixerMain, this, MIXER_STACK_BYTES, 0x2f, -2, false);
-        if (!mixerThread)
+        mixerStackReserved = PortMemoryWorkerStackAlloc(GTASA_3DS_MIXER_STACK_SIZE) != 0;
+        if (!mixerStackReserved)
             return false;
+        mixerThread = threadCreate(MixerMain, this, GTASA_3DS_MIXER_STACK_SIZE, 0x2f, -2, false);
+        if (!mixerThread) {
+            PortMemoryWorkerStackFree(GTASA_3DS_MIXER_STACK_SIZE);
+            mixerStackReserved = false;
+            return false;
+        }
         ndspSetCallback(FrameCallback, this);
         PortDiagEvent("audio: native DSP mixer", "32728 Hz; 24 channels; 48 KiB stream");
         return true;

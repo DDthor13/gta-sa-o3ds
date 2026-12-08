@@ -7,6 +7,11 @@
 // "[section]" headers, rewritten whole on each change: the game sets a handful of values, rarely.
 #include "platform.h"
 
+#ifdef PLATFORM_3DS
+#include <windows.h>
+#include <unistd.h>
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -65,18 +70,31 @@ void Load()
 void Save()
 {
     std::string path = SettingsPath();
+#ifdef PLATFORM_3DS
+    std::string temporary = path + ".tmp";
+#else
     std::string temporary = path + ".new";
+#endif
     FILE *file = fopen(temporary.c_str(), "w");
     if (!file)
         return;
-    fputs("; GTA: San Andreas (Linux port): what the Windows game keeps in the registry\n", file);
+    fputs("; GTA: San Andreas port settings\n", file);
     for (Ini::const_iterator section = settings.begin(); section != settings.end(); ++section) {
         fprintf(file, "\n[%s]\n", section->first.c_str());
         for (Section::const_iterator value = section->second.begin(); value != section->second.end(); ++value)
             fprintf(file, "%s=%s\n", value->first.c_str(), value->second.c_str());
     }
+#ifdef PLATFORM_3DS
+    bool whole = ferror(file) == 0;
+    whole = fclose(file) == 0 && whole;
+    // task-7.3: superseded unflushed native rename.
+    // rename(temporary.c_str(), path.c_str());
+    if (!whole || !MoveFileExA(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        unlink(temporary.c_str());
+#else
     fclose(file);
     rename(temporary.c_str(), path.c_str());
+#endif
 }
 
 }  // namespace

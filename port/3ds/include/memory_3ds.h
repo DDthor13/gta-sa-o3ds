@@ -1,0 +1,71 @@
+#ifndef GTASA_3DS_MEMORY_H
+#define GTASA_3DS_MEMORY_H
+
+#include <stddef.h>
+
+#define GTASA_3DS_STATIC_IMAGE_BUDGET (12 * 1024 * 1024)
+#define GTASA_3DS_HEAP_BUDGET (48 * 1024 * 1024)
+#define GTASA_3DS_STREAMING_MEMORY_BUDGET (12 * 1024 * 1024)
+#define GTASA_3DS_STREAMING_BUFFER_SECTORS 1536
+#define GTASA_3DS_DECODER_BUDGET (4 * 1024 * 1024)
+#define GTASA_3DS_DECODER_STACK_SIZE (128 * 1024)
+#define GTASA_3DS_WORKER_STACK_SIZE (64 * 1024)
+#define GTASA_3DS_MIXER_STACK_SIZE (16 * 1024)
+#define GTASA_3DS_WORKER_STACK_BUDGET (512 * 1024)
+#define GTASA_3DS_AUDIO_OUTPUT_FRAMES 512
+#define GTASA_3DS_AUDIO_OUTPUT_BUFFERS 4
+#define GTASA_3DS_AUDIO_MAX_BUFFERS 32
+#define GTASA_3DS_AUDIO_MAX_BUFFER_BYTES (1024 * 1024)
+#define GTASA_3DS_AUDIO_PCM_BUDGET (4 * 1024 * 1024)
+#define GTASA_3DS_AUDIO_STREAM_SLOT_SIZE 0x6000
+#define GTASA_3DS_TEXTURE_BUDGET (16 * 1024 * 1024)
+#define GTASA_3DS_LOCKED_TEXTURE_BUDGET (8 * 1024 * 1024)
+#define GTASA_3DS_TEXTURE_CONVERSION_BUDGET (4 * 1024 * 1024)
+#define GTASA_3DS_RENDER_TARGET_BUDGET (1024 * 1024)
+
+struct PortWorkerStackWatermark {
+    unsigned char *bottom;
+    unsigned char *entry;
+    size_t measured;
+    size_t reserve;
+};
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+void PortMemoryInit();
+void PortMemorySnapshot(const char *stage);
+
+unsigned int PortMemoryCapStreamingBuffer(unsigned int sectors);
+void PortMemoryStreamingBufferAlloc(size_t bytes);
+void PortMemoryStreamingBufferFree(size_t bytes);
+void PortMemoryStreamingResident(int bytes);
+
+void PortMemoryDecoderEnter();
+void PortMemoryDecoderLeave();
+
+int PortMemoryWorkerStackAlloc(size_t bytes);
+void PortMemoryWorkerStackFree(size_t bytes);
+void PortMemoryWorkerStackEnter(PortWorkerStackWatermark *watermark, size_t stackBytes);
+void PortMemoryWorkerStackLeave(PortWorkerStackWatermark *watermark);
+
+void PortMemoryTextureAlloc(size_t bytes, int onVram);
+void PortMemoryTextureFree(size_t bytes, int onVram);
+void PortMemoryRasterAlloc(size_t bytes);
+void PortMemoryRasterFree(size_t bytes);
+void PortMemoryRenderTargetAlloc(size_t bytes);
+void PortMemoryRenderTargetFree(size_t bytes);
+
+#ifdef __cplusplus
+}
+
+class PortMemoryDecoderScope
+{
+public:
+    PortMemoryDecoderScope() { PortMemoryDecoderEnter(); }
+    ~PortMemoryDecoderScope() { PortMemoryDecoderLeave(); }
+};
+#endif
+
+#endif

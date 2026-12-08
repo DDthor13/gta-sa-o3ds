@@ -4,6 +4,9 @@
 #include "AETrackLoader.h"
 #include "AEStreamingDecoder.h"
 #include "AEVorbisDecoder.h"
+#ifdef PLATFORM_3DS
+#include "memory_3ds.h"
+#endif
 
 #include "AEUserRadioTrackManager.h"
 
@@ -35,11 +38,12 @@ bool CAEStreamThread::Initialise(CAEStreamingChannel *pStreamingChannel)
     m_activeTrackID = pStreamingChannel->GetActiveTrackID();
     m_trackLengthMs = pStreamingChannel->GetLength();
 
-#if defined(PLATFORM_3DS)
-    m_thread = CreateThread(NULL, 0x20000, MainLoop, this, CREATE_SUSPENDED, &field_4);
+#ifdef PLATFORM_3DS
+    const SIZE_T stackSize = GTASA_3DS_DECODER_STACK_SIZE;
 #else
-    m_thread = CreateThread(NULL, 0, MainLoop, this, CREATE_SUSPENDED, &field_4);
+    const SIZE_T stackSize = 0;
 #endif
+    m_thread = CreateThread(NULL, stackSize, MainLoop, this, CREATE_SUSPENDED, &field_4);
     SetThreadPriority(m_thread, THREAD_PRIORITY_NORMAL);
     InitializeCriticalSection(&m_mutex);
 
