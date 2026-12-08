@@ -1,0 +1,73 @@
+#include "platform/platform.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#undef fopen
+
+namespace {
+
+struct TextReader {
+    FILE *file;
+};
+
+#ifdef __3DS__
+typedef size_t TextBufferSize;
+#else
+typedef int TextBufferSize;
+#endif
+
+int TextRead(void *cookie, char *buffer, TextBufferSize size)
+{
+    FILE *file = static_cast<TextReader *>(cookie)->file;
+    TextBufferSize out = 0;
+    while (out < size) {
+        int c = getc(file);
+        if (c == EOF)
+            break;
+        if (c == '\r') {
+            int next = getc(file);
+            if (next == '\n')
+                c = '\n';
+            else if (next != EOF)
+                ungetc(next, file);
+        }
+        buffer[out++] = (char)c;
+        if (c == '\n')
+            break;
+    }
+    return out;
+}
+
+fpos_t TextSeek(void *cookie, fpos_t position, int whence)
+{
+    FILE *file = static_cast<TextReader *>(cookie)->file;
+    if (fseek(file, (long)position, whence) != 0)
+        return -1;
+    return (fpos_t)ftell(file);
+}
+
+int TextClose(void *cookie)
+{
+    TextReader *reader = static_cast<TextReader *>(cookie);
+    int result = fclose(reader->file);
+    delete reader;
+    return result;
+}
+
+}  // namespace
+
+extern "C" FILE *gtasa_fopen(const char *name, const char *mode)
+{
+    FILE *file = fopen(ResolvePath(name).c_str(), mode);
+    if (!file || strchr(mode, 'b') || strchr(mode, 'w') || strchr(mode, 'a') || strchr(mode, '+'))
+        return file;
+    TextReader *reader = new TextReader;
+    reader->file = file;
+    FILE *text = funopen(reader, TextRead, NULL, TextSeek, TextClose);
+    if (!text) {
+        fclose(file);
+        delete reader;
+    }
+    return text;
+}
