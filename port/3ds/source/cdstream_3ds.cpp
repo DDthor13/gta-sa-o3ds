@@ -23,9 +23,11 @@ struct Channel {
     int error;
 };
 
+const int MAX_STREAM_CHANNELS = 5;
+
 FILE *imageFiles[MAX_CDIMAGES];
 int numChannels;
-Channel *channels;
+Channel channels[MAX_STREAM_CHANNELS];
 int lastPosnRead;
 Thread reader;
 bool readerRunning;
@@ -33,7 +35,7 @@ bool readerStopping;
 LightLock lock;
 CondVar queued;
 CondVar done;
-int *queue;
+int queue[MAX_STREAM_CHANNELS + 1];
 int queueFirst, queueLast;
 
 bool SeekImage(FILE *file, unsigned int sector);
@@ -84,8 +86,10 @@ void ReaderMain(void *)
                 }
                 total += got;
             }
-            if (total != bytes && !error)
+            if (total != bytes && !error) {
+                error = CDSTREAM_STATUS_READ_ERROR;
                 PortDiagFailure("cd short read", ImageName(file), 0);
+            }
         }
 
         LightLock_Lock(&lock);
@@ -101,7 +105,7 @@ void ReaderMain(void *)
 
 bool ValidChannel(int cid)
 {
-    return channels && cid >= 0 && cid < numChannels;
+    return cid >= 0 && cid < numChannels;
 }
 
 bool SeekImage(FILE *file, unsigned int sector)
@@ -130,16 +134,14 @@ int32 GetGTA3ImgSize()
 
 void CdStreamInit(int count)
 {
-    if (count <= 0 || channels)
+    if (count <= 0 || numChannels)
         return;
     for (int i = 0; i < MAX_CDIMAGES; i++) {
         imageFiles[i] = NULL;
         gCdImageNames[i][0] = '\0';
     }
-    numChannels = count;
-    channels = new Channel[count];
-    memset(channels, 0, sizeof(Channel) * count);
-    queue = new int[count + 1];
+    numChannels = count < MAX_STREAM_CHANNELS ? count : MAX_STREAM_CHANNELS;
+    memset(channels, 0, sizeof(channels));
     queueFirst = queueLast = 0;
     readerStopping = false;
     LightLock_Init(&lock);
@@ -151,10 +153,6 @@ void CdStreamInit(int count)
     if (!readerRunning) {
         if (stackReserved)
             PortMemoryWorkerStackFree(GTASA_3DS_WORKER_STACK_SIZE);
-        delete[] queue;
-        delete[] channels;
-        queue = NULL;
-        channels = NULL;
         numChannels = 0;
     }
 }
@@ -173,10 +171,6 @@ void CdStreamShutdown()
         reader = NULL;
     }
     CdStreamRemoveImages();
-    delete[] queue;
-    delete[] channels;
-    queue = NULL;
-    channels = NULL;
     numChannels = 0;
 }
 

@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <map>
 #include <string>
 
 #undef fopen
@@ -20,6 +21,28 @@ namespace {
 
 const char DATA_DIRECTORY[] = "sdmc:/3ds/gtasa";
 const char USER_DIRECTORY[] = "sdmc:/3ds/gtasa/user";
+const size_t MAX_CACHED_DIRECTORIES = 64;
+const size_t MAX_CACHED_DIRECTORY_ENTRIES = 2048;
+const size_t MAX_CACHED_PATH_LENGTH = 1024;
+
+struct CaseInsensitiveLess {
+    bool operator()(const std::string &left, const std::string &right) const
+    {
+        return strcasecmp(left.c_str(), right.c_str()) < 0;
+    }
+};
+
+typedef std::map<std::string, std::string, CaseInsensitiveLess> DirectoryEntries;
+
+struct DirectoryCache {
+    std::string path;
+    DirectoryEntries entries;
+};
+
+DirectoryCache directoryCache[MAX_CACHED_DIRECTORIES];
+size_t directoryCacheSize;
+size_t directoryEntryCount;
+bool directoryCacheSaturated;
 
 std::string JoinPath(const std::string &folder, const std::string &name)
 {
@@ -66,25 +89,76 @@ std::string NormalizePath(const char *path)
     return result;
 }
 
+DirectoryCache *FindDirectoryCache(const std::string &folder)
+{
+    for (size_t i = 0; i < directoryCacheSize; i++)
+        if (strcasecmp(directoryCache[i].path.c_str(), folder.c_str()) == 0)
+            return &directoryCache[i];
+    return NULL;
+}
+
+DirectoryCache *CacheDirectory(const std::string &folder)
+{
+    DirectoryCache *cached = FindDirectoryCache(folder);
+    if (cached)
+        return cached;
+    if (directoryCacheSaturated || directoryCacheSize == MAX_CACHED_DIRECTORIES ||
+        folder.size() > MAX_CACHED_PATH_LENGTH)
+        return NULL;
+
+    const char *nativeFolder = folder.empty() ? "." : folder.c_str();
+    DIR *dir = opendir(nativeFolder);
+    if (!dir) {
+        cached = &directoryCache[directoryCacheSize++];
+        cached->path = folder;
+        return cached;
+    }
+
+    DirectoryEntries entries;
+    size_t newEntries = 0;
+    while (struct dirent *entry = readdir(dir)) {
+        if (directoryEntryCount + newEntries == MAX_CACHED_DIRECTORY_ENTRIES) {
+            closedir(dir);
+            directoryCacheSaturated = true;
+            return NULL;
+        }
+        entries[entry->d_name] = entry->d_name;
+        newEntries++;
+    }
+    closedir(dir);
+
+    cached = &directoryCache[directoryCacheSize++];
+    cached->path = folder;
+    cached->entries.swap(entries);
+    directoryEntryCount += newEntries;
+    return cached;
+}
+
 std::string MatchComponent(const std::string &folder, const std::string &name)
 {
     std::string direct = JoinPath(folder, name);
     if (access(direct.c_str(), F_OK) == 0 || name == "..")
         return name;
 
-    const char *nativeFolder = folder.empty() ? "." : folder.c_str();
-    DIR *dir = opendir(nativeFolder);
-    if (!dir)
+    // task-6.2: superseded
+    // const char *nativeFolder = folder.empty() ? "." : folder.c_str();
+    // DIR *dir = opendir(nativeFolder);
+    // if (!dir)
+    //     return name;
+    // std::string found = name;
+    // while (struct dirent *entry = readdir(dir)) {
+    //     if (strcasecmp(entry->d_name, name.c_str()) == 0) {
+    //         found = entry->d_name;
+    //         break;
+    //     }
+    // }
+    // closedir(dir);
+    // return found;
+    DirectoryCache *cached = CacheDirectory(folder);
+    if (!cached)
         return name;
-    std::string found = name;
-    while (struct dirent *entry = readdir(dir)) {
-        if (strcasecmp(entry->d_name, name.c_str()) == 0) {
-            found = entry->d_name;
-            break;
-        }
-    }
-    closedir(dir);
-    return found;
+    DirectoryEntries::const_iterator found = cached->entries.find(name);
+    return found == cached->entries.end() ? name : found->second;
 }
 
 void MakeDirectory(const char *path)

@@ -197,7 +197,13 @@ void CMenuManager::SaveSettings()
 {
     CFileMgr::SetDirMyDocuments();
 
+#ifdef PLATFORM_3DS
+    // task-7.3: superseded direct settings truncation.
+    // s_native fid = CFileMgr::OpenFile("gta_sa.set", "w+b");
+    s_native fid = CFileMgr::OpenFile("gta_sa.set.tmp", "w+b");
+#else
     s_native fid = CFileMgr::OpenFile("gta_sa.set", "w+b");
+#endif
 
     // three bytes spread through the file, which LoadSettings checks
     uint8 Check1 = SETTINGS_CHECK1;
@@ -256,7 +262,14 @@ void CMenuManager::SaveSettings()
 
         CFileMgr::Write(fid, (char *)&SubSystem, sizeof(SubSystem));
         CFileMgr::Write(fid, (char *)&Check3, sizeof(Check3));
+#ifdef PLATFORM_3DS
+        bool whole = CFileMgr::GetErrorReadWrite(fid) == 0;
+        whole = CFileMgr::CloseFile(fid) == 0 && whole;
+        if (!whole || !MoveFileExA("gta_sa.set.tmp", "gta_sa.set", MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            DeleteFileA("gta_sa.set.tmp");
+#else
         CFileMgr::CloseFile(fid);
+#endif
     }
 
     CFileMgr::SetDir("");
