@@ -6,6 +6,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 set(GTASA_RW_INCLUDE "${ROOT}/src/RenderWare/include")
 include(${ROOT}/port/linux/platform-units.cmake)
+list(REMOVE_ITEM GTASA_PLATFORM_UNITS ${GTASA_AUDIO_DEVICE_UNITS})
 
 file(GLOB_RECURSE GAME_SOURCES RELATIVE ${ROOT} CONFIGURE_DEPENDS ${ROOT}/src/Game/*.cpp ${ROOT}/src/Game/*.c)
 file(GLOB_RECURSE RW_SOURCES RELATIVE ${ROOT} CONFIGURE_DEPENDS ${ROOT}/src/RenderWare/*.c)
@@ -131,12 +132,12 @@ set(PLATFORM_GAME_SOURCES
   source/persistence_3ds.cpp
   source/text_3ds.cpp
   source/cdstream_3ds.cpp
+  source/audio_3ds.cpp
   source/diagnostics_3ds.cpp
   source/memory_3ds.cpp
   source/render_3ds.cpp
   ${LINUX_PORT}/platform/aliases.cpp
   ${LINUX_PORT}/platform/settings.cpp
-  ${LINUX_PORT}/stubs/audio_null.cpp
   ${LINUX_PORT}/stubs/usertracks_null.cpp)
 add_library(gtasa_platform OBJECT
   ${PLATFORM_GAME_SOURCES}

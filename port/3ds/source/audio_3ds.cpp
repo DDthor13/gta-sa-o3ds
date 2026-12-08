@@ -1,0 +1,864 @@
+#include <3ds.h>
+#include <dsound.h>
+
+#include "diagnostics_3ds.h"
+#include "memory_3ds.h"
+
+#include <math.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+extern "C" {
+extern const GUID GUID_NULL = {0, 0, 0, {0, 0, 0, 0, 0, 0, 0, 0}};
+extern const GUID IID_IDirectSound3DListener = {0x279AFA84, 0x4981, 0x11CE, {0xA5, 0x21, 0x00, 0x20, 0xAF, 0x0B, 0xE5, 0x60}};
+extern const GUID IID_IDirectSound3DBuffer = {0x279AFA86, 0x4981, 0x11CE, {0xA5, 0x21, 0x00, 0x20, 0xAF, 0x0B, 0xE5, 0x60}};
+extern const GUID IID_IKsPropertySet = {0x31efac30, 0x515c, 0x11d0, {0xa9, 0xaa, 0x00, 0xaa, 0x00, 0x61, 0xbe, 0x93}};
+extern const GUID IID_IDirectSoundFXParamEq = {0xc03ca9fe, 0xfe90, 0x4204, {0x80, 0x78, 0x82, 0x33, 0x4c, 0xd1, 0x77, 0xda}};
+extern const GUID GUID_DSFX_STANDARD_PARAMEQ = {0x120ced89, 0x3bf4, 0x4173, {0xa1, 0x32, 0x3c, 0xb4, 0x06, 0xcf, 0x32, 0x31}};
+extern const GUID GUID_All_Objects = {0xaa114de5, 0xc262, 0x4169, {0xa1, 0xc8, 0x23, 0xd6, 0x98, 0xcc, 0x73, 0xb5}};
+extern const GUID EAXPROPERTYID_EAX40_Context = {0x1d4870ad, 0x0def, 0x43c0, {0xa4, 0x0c, 0x52, 0x36, 0x32, 0x29, 0x63, 0x42}};
+extern const GUID EAXPROPERTYID_EAX40_FXSlot0 = {0xc4d79f1e, 0xf1ac, 0x436b, {0xa8, 0x1d, 0xa7, 0x38, 0xe7, 0x04, 0x54, 0x69}};
+extern const GUID EAXPROPERTYID_EAX40_Source = {0x1b86b823, 0x22df, 0x4eae, {0x8b, 0x3c, 0x12, 0x78, 0xce, 0x54, 0x42, 0x27}};
+}
+
+extern "C" HRESULT WINAPI CoInitialize(LPVOID) { return S_OK; }
+extern "C" void WINAPI CoUninitialize(void) {}
+
+namespace {
+
+const unsigned int OUTPUT_RATE = 32728;
+const unsigned int OUTPUT_FRAMES = GTASA_3DS_AUDIO_OUTPUT_FRAMES;
+const unsigned int OUTPUT_BUFFERS = GTASA_3DS_AUDIO_OUTPUT_BUFFERS;
+const unsigned int MAX_BUFFERS = GTASA_3DS_AUDIO_MAX_BUFFERS;
+const unsigned int MAX_BUFFER_BYTES = GTASA_3DS_AUDIO_MAX_BUFFER_BYTES;
+const unsigned int TOTAL_BUFFER_BYTES = GTASA_3DS_AUDIO_PCM_BUDGET;
+const unsigned int MAX_EQ_BANDS = 2;
+const float SOFTWARE_3D_GAIN = 0.5754399f;
+
+struct ListenerState {
+    float position[3];
+    float front[3];
+    float top[3];
+    float rolloff;
+};
+
+ListenerState listener = {{0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f}, 1.0f};
+LightLock listenerLock;
+LightLock buffersLock;
+
+float GainFromVolume(LONG volume)
+{
+    if (volume <= DSBVOLUME_MIN)
+        return 0.0f;
+    if (volume >= DSBVOLUME_MAX)
+        return 1.0f;
+    return powf(10.0f, (float)volume / 2000.0f);
+}
+
+void PanGains(const float position[3], float &left, float &right)
+{
+    LightLock_Lock(&listenerLock);
+    ListenerState state = listener;
+    LightLock_Unlock(&listenerLock);
+
+    float relative[3] = {position[0] - state.position[0], position[1] - state.position[1],
+                         position[2] - state.position[2]};
+    float side[3] = {state.top[1] * state.front[2] - state.top[2] * state.front[1],
+                     state.top[2] * state.front[0] - state.top[0] * state.front[2],
+                     state.top[0] * state.front[1] - state.top[1] * state.front[0]};
+    float sideLength = sqrtf(side[0] * side[0] + side[1] * side[1] + side[2] * side[2]);
+    float frontLength = sqrtf(state.front[0] * state.front[0] + state.front[1] * state.front[1] +
+                              state.front[2] * state.front[2]);
+    float topLength = sqrtf(state.top[0] * state.top[0] + state.top[1] * state.top[1] + state.top[2] * state.top[2]);
+    if (sideLength == 0.0f || frontLength == 0.0f || topLength == 0.0f) {
+        sideLength = frontLength = topLength = 1.0f;
+        side[0] = side[1] = side[2] = 0.0f;
+    }
+
+    float x = (relative[0] * side[0] + relative[1] * side[1] + relative[2] * side[2]) / sideLength;
+    float y = (relative[0] * state.front[0] + relative[1] * state.front[1] + relative[2] * state.front[2]) /
+              frontLength;
+    float z = (relative[0] * state.top[0] + relative[1] * state.top[1] + relative[2] * state.top[2]) / topLength;
+    float horizontal = sqrtf(x * x + y * y);
+    float pan = 0.0f;
+    if (horizontal > 0.0f) {
+        pan = x / (horizontal + fabsf(y) + 0.0183f * fabsf(z));
+        if (horizontal < 2.5f)
+            pan *= horizontal / 2.5f;
+    }
+
+    float gain = SOFTWARE_3D_GAIN;
+    float distance = sqrtf(horizontal * horizontal + z * z);
+    if (state.rolloff > 0.0f && distance > 1.0f)
+        gain /= 1.0f + state.rolloff * (distance - 1.0f);
+    left = gain * sqrtf((1.0f - pan) * 0.5f);
+    right = gain * sqrtf((1.0f + pan) * 0.5f);
+}
+
+struct EqBand {
+    DSFXParamEq params;
+    float b0, b1, b2, a1, a2;
+    float z1[2], z2[2];
+
+    void Reset(DWORD sampleRate)
+    {
+        params.fCenter = 8000.0f;
+        params.fBandwidth = 12.0f;
+        params.fGain = 0.0f;
+        z1[0] = z1[1] = z2[0] = z2[1] = 0.0f;
+        Design(sampleRate);
+    }
+
+    void Design(DWORD sampleRate)
+    {
+        float amplitude = powf(10.0f, params.fGain / 40.0f);
+        float omega = 2.0f * (float)M_PI * params.fCenter / (float)sampleRate;
+        float octaves = params.fBandwidth / 12.0f;
+        float alpha = sinf(omega) * sinhf(logf(2.0f) / 2.0f * octaves * omega / sinf(omega));
+        float a0 = 1.0f + alpha / amplitude;
+        b0 = (1.0f + alpha * amplitude) / a0;
+        b1 = -2.0f * cosf(omega) / a0;
+        b2 = (1.0f - alpha * amplitude) / a0;
+        a1 = b1;
+        a2 = (1.0f - alpha / amplitude) / a0;
+    }
+
+    float Run(int channel, float input)
+    {
+        float output = b0 * input + z1[channel];
+        z1[channel] = b1 * input - a1 * output + z2[channel];
+        z2[channel] = b2 * input - a2 * output;
+        return output;
+    }
+};
+
+class Buffer;
+
+HRESULT CreateListener(void **object);
+void RefreshBufferPans();
+
+Buffer *firstBuffer;
+unsigned int bufferCount;
+unsigned int bufferBytes;
+bool deviceOpen;
+
+class Buffer3D : public IDirectSound3DBuffer {
+public:
+    Buffer *owner;
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **object)
+    {
+        *object = NULL;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef();
+    ULONG STDMETHODCALLTYPE Release();
+    HRESULT STDMETHODCALLTYPE SetPosition(D3DVALUE x, D3DVALUE y, D3DVALUE z, DWORD apply);
+};
+
+class Buffer : public IDirectSoundBuffer8 {
+    volatile LONG refs;
+    bool primary;
+    bool registered;
+    DWORD caps;
+    unsigned char *data;
+    DWORD size;
+    DWORD sampleRate;
+    DWORD playbackRate;
+    WORD blockAlign;
+    WORD channels;
+    WORD bits;
+    LONG volume;
+    float gain;
+    uint64_t position;
+    bool looping;
+    bool playing;
+    Buffer3D facet;
+    float sourcePosition[3];
+    float panLeft, panRight;
+    float mixLeft, mixRight;
+    DWORD fxCount;
+    EqBand fx[MAX_EQ_BANDS];
+    LightLock lock;
+
+    float Sample(DWORD frame, DWORD next, int channel, unsigned int fraction)
+    {
+        float first;
+        float second;
+        if (bits == 16) {
+            const short *samples = (const short *)data;
+            first = samples[frame * channels + channel];
+            second = samples[next * channels + channel];
+        } else {
+            first = (int)data[frame * channels + channel] - 128;
+            second = (int)data[next * channels + channel] - 128;
+            first *= 256.0f;
+            second *= 256.0f;
+        }
+        return first + (second - first) * ((float)fraction / 4096.0f);
+    }
+
+    void UpdatePan()
+    {
+        if (caps & DSBCAPS_CTRL3D)
+            PanGains(sourcePosition, panLeft, panRight);
+        else
+            panLeft = panRight = 1.0f;
+    }
+
+public:
+    Buffer *next;
+    Buffer *previous;
+
+    Buffer()
+        : refs(1), primary(false), registered(false), caps(0), data(NULL), size(0), sampleRate(0), playbackRate(0),
+          blockAlign(1), channels(1), bits(16), volume(DSBVOLUME_MAX), gain(1.0f), position(0), looping(false),
+          playing(false), panLeft(1.0f), panRight(1.0f), mixLeft(1.0f), mixRight(1.0f), fxCount(0), next(NULL),
+          previous(NULL)
+    {
+        sourcePosition[0] = sourcePosition[1] = sourcePosition[2] = 0.0f;
+        facet.owner = this;
+        LightLock_Init(&lock);
+    }
+
+    ~Buffer()
+    {
+        if (registered) {
+            LightLock_Lock(&buffersLock);
+            if (previous)
+                previous->next = next;
+            else
+                firstBuffer = next;
+            if (next)
+                next->previous = previous;
+            bufferCount--;
+            bufferBytes -= size;
+            LightLock_Unlock(&buffersLock);
+        }
+        free(data);
+    }
+
+    HRESULT Create(LPCDSBUFFERDESC desc)
+    {
+        caps = desc->dwFlags;
+        if (caps & DSBCAPS_PRIMARYBUFFER) {
+            primary = true;
+            return DS_OK;
+        }
+        const WAVEFORMATEX *format = desc->lpwfxFormat;
+        if (!format || format->wFormatTag != WAVE_FORMAT_PCM || !desc->dwBufferBytes || format->nChannels < 1 ||
+            format->nChannels > 2 || (format->wBitsPerSample != 8 && format->wBitsPerSample != 16))
+            return DSERR_INVALIDPARAM;
+        if ((caps & DSBCAPS_CTRL3D) && format->nChannels != 1)
+            return DSERR_INVALIDPARAM;
+
+        sampleRate = playbackRate = format->nSamplesPerSec;
+        channels = format->nChannels;
+        bits = format->wBitsPerSample;
+        blockAlign = format->nBlockAlign ? format->nBlockAlign : channels * (bits / 8);
+        size = desc->dwBufferBytes / blockAlign * blockAlign;
+        if (!size || size > MAX_BUFFER_BYTES)
+            return DSERR_INVALIDPARAM;
+        data = (unsigned char *)calloc(1, size);
+        if (!data)
+            return DSERR_GENERIC;
+        UpdatePan();
+        return DS_OK;
+    }
+
+    HRESULT Register()
+    {
+        if (primary)
+            return DS_OK;
+        LightLock_Lock(&buffersLock);
+        if (bufferCount >= MAX_BUFFERS || bufferBytes + size > TOTAL_BUFFER_BYTES) {
+            LightLock_Unlock(&buffersLock);
+            return DSERR_GENERIC;
+        }
+        next = firstBuffer;
+        if (next)
+            next->previous = this;
+        firstBuffer = this;
+        bufferCount++;
+        bufferBytes += size;
+        registered = true;
+        LightLock_Unlock(&buffersLock);
+        return DS_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **object);
+    ULONG STDMETHODCALLTYPE AddRef() { return __atomic_add_fetch(&refs, 1, __ATOMIC_ACQ_REL); }
+    ULONG STDMETHODCALLTYPE Release()
+    {
+        ULONG left = __atomic_sub_fetch(&refs, 1, __ATOMIC_ACQ_REL);
+        if (!left)
+            delete this;
+        return left;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetCurrentPosition(LPDWORD play, LPDWORD write)
+    {
+        LightLock_Lock(&lock);
+        DWORD cursor = (DWORD)(position >> 16) * blockAlign;
+        LightLock_Unlock(&lock);
+        if (play)
+            *play = cursor;
+        if (write)
+            *write = cursor;
+        return DS_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetVolume(LPLONG out)
+    {
+        LightLock_Lock(&lock);
+        *out = volume;
+        LightLock_Unlock(&lock);
+        return DS_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetStatus(LPDWORD status)
+    {
+        LightLock_Lock(&lock);
+        *status = 0;
+        if (playing) {
+            *status = DSBSTATUS_PLAYING | DSBSTATUS_LOCSOFTWARE;
+            if (looping)
+                *status |= DSBSTATUS_LOOPING;
+        }
+        LightLock_Unlock(&lock);
+        return DS_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE Lock(DWORD offset, DWORD bytes, LPVOID *audio1, LPDWORD bytes1, LPVOID *audio2,
+                                   LPDWORD bytes2, DWORD flags)
+    {
+        if (!data)
+            return DSERR_INVALIDPARAM;
+        if (flags & DSBLOCK_ENTIREBUFFER) {
+            offset = 0;
+            bytes = size;
+        }
+        if (offset >= size || bytes > size)
+            return DSERR_INVALIDPARAM;
+        DWORD first = size - offset < bytes ? size - offset : bytes;
+        *audio1 = data + offset;
+        *bytes1 = first;
+        if (audio2)
+            *audio2 = first < bytes ? data : NULL;
+        if (bytes2)
+            *bytes2 = bytes - first;
+        return DS_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE Unlock(LPVOID, DWORD, LPVOID, DWORD) { return DS_OK; }
+
+    HRESULT STDMETHODCALLTYPE Play(DWORD, DWORD, DWORD flags)
+    {
+        if (!data)
+            return DSERR_INVALIDPARAM;
+        LightLock_Lock(&lock);
+        looping = (flags & DSBPLAY_LOOPING) != 0;
+        playing = true;
+        mixLeft = gain * panLeft;
+        mixRight = gain * panRight;
+        LightLock_Unlock(&lock);
+        return DS_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE SetCurrentPosition(DWORD cursor)
+    {
+        LightLock_Lock(&lock);
+        DWORD frame = cursor / blockAlign;
+        DWORD frames = size / blockAlign;
+        position = (uint64_t)(frame < frames ? frame : 0) << 16;
+        LightLock_Unlock(&lock);
+        return DS_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE SetFormat(LPCWAVEFORMATEX) { return primary ? DS_OK : DSERR_INVALIDPARAM; }
+
+    HRESULT STDMETHODCALLTYPE SetVolume(LONG value)
+    {
+        if (value < DSBVOLUME_MIN)
+            value = DSBVOLUME_MIN;
+        if (value > DSBVOLUME_MAX)
+            value = DSBVOLUME_MAX;
+        LightLock_Lock(&lock);
+        volume = value;
+        gain = GainFromVolume(value);
+        LightLock_Unlock(&lock);
+        return DS_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE SetFrequency(DWORD frequency)
+    {
+        LightLock_Lock(&lock);
+        playbackRate = frequency ? frequency : sampleRate;
+        LightLock_Unlock(&lock);
+        return DS_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE Stop()
+    {
+        LightLock_Lock(&lock);
+        playing = false;
+        LightLock_Unlock(&lock);
+        return DS_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE Restore() { return DS_OK; }
+
+    HRESULT STDMETHODCALLTYPE SetFX(DWORD count, LPDSEFFECTDESC effects, LPDWORD results)
+    {
+        if (primary || !(caps & DSBCAPS_CTRLFX) || count > MAX_EQ_BANDS || (count && !effects) || bits != 16)
+            return DSERR_INVALIDPARAM;
+        LightLock_Lock(&lock);
+        if (playing) {
+            LightLock_Unlock(&lock);
+            return DSERR_INVALIDCALL;
+        }
+        for (DWORD i = 0; i < count; i++) {
+            if (effects[i].guidDSFXClass != GUID_DSFX_STANDARD_PARAMEQ) {
+                LightLock_Unlock(&lock);
+                return DSERR_UNSUPPORTED;
+            }
+        }
+        fxCount = count;
+        for (DWORD i = 0; i < count; i++) {
+            fx[i].Reset(sampleRate);
+            if (results)
+                results[i] = 2;
+        }
+        LightLock_Unlock(&lock);
+        return DS_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE GetObjectInPath(REFGUID object, DWORD index, REFGUID iid, LPVOID *out);
+
+    HRESULT SetEq(DWORD index, LPCDSFXParamEq params)
+    {
+        if (!params || params->fCenter < 80.0f || params->fCenter > 16000.0f ||
+            params->fCenter > (float)sampleRate / 3.0f || params->fBandwidth < 1.0f || params->fBandwidth > 36.0f ||
+            params->fGain < -15.0f || params->fGain > 15.0f)
+            return E_INVALIDARG;
+        LightLock_Lock(&lock);
+        if (index < fxCount) {
+            fx[index].params = *params;
+            fx[index].Design(sampleRate);
+        }
+        LightLock_Unlock(&lock);
+        return DS_OK;
+    }
+
+    void SetPosition3D(float x, float y, float z)
+    {
+        LightLock_Lock(&lock);
+        sourcePosition[0] = x;
+        sourcePosition[1] = y;
+        sourcePosition[2] = z;
+        UpdatePan();
+        LightLock_Unlock(&lock);
+    }
+
+    void RefreshPan()
+    {
+        LightLock_Lock(&lock);
+        UpdatePan();
+        LightLock_Unlock(&lock);
+    }
+
+    void Mix(float *output, unsigned int outputFrames)
+    {
+        LightLock_Lock(&lock);
+        if (!playing || !size) {
+            LightLock_Unlock(&lock);
+            return;
+        }
+
+        const DWORD frameCount = size / blockAlign;
+        const uint64_t end = (uint64_t)frameCount << 16;
+        const uint64_t step = ((uint64_t)playbackRate << 16) / OUTPUT_RATE;
+        const float targetLeft = gain * panLeft;
+        const float targetRight = gain * panRight;
+        const float leftStep = (targetLeft - mixLeft) / outputFrames;
+        const float rightStep = (targetRight - mixRight) / outputFrames;
+        float left = mixLeft;
+        float right = mixRight;
+
+        for (unsigned int i = 0; i < outputFrames; i++) {
+            if (position >= end) {
+                if (looping)
+                    position = 0;
+                else {
+                    playing = false;
+                    position = 0;
+                    break;
+                }
+            }
+            DWORD frame = (DWORD)(position >> 16);
+            DWORD next = frame + 1;
+            if (next >= frameCount)
+                next = looping ? 0 : frame;
+            unsigned int fraction = ((unsigned int)position >> 4) & 0xfff;
+            left += leftStep;
+            right += rightStep;
+
+            if (channels == 1) {
+                float sample = Sample(frame, next, 0, fraction);
+                for (DWORD band = 0; band < fxCount; band++)
+                    sample = fx[band].Run(0, sample);
+                output[i * 2] += sample * left;
+                output[i * 2 + 1] += sample * right;
+            } else {
+                float sampleLeft = Sample(frame, next, 0, fraction);
+                float sampleRight = Sample(frame, next, 1, fraction);
+                for (DWORD band = 0; band < fxCount; band++) {
+                    sampleLeft = fx[band].Run(0, sampleLeft);
+                    sampleRight = fx[band].Run(1, sampleRight);
+                }
+                output[i * 2] += sampleLeft * left;
+                output[i * 2 + 1] += sampleRight * right;
+            }
+
+            position += step;
+            while (looping && position >= end)
+                position -= end;
+        }
+        mixLeft = targetLeft;
+        mixRight = targetRight;
+        LightLock_Unlock(&lock);
+    }
+};
+
+ULONG STDMETHODCALLTYPE Buffer3D::AddRef() { return owner->AddRef(); }
+ULONG STDMETHODCALLTYPE Buffer3D::Release() { return owner->Release(); }
+HRESULT STDMETHODCALLTYPE Buffer3D::SetPosition(D3DVALUE x, D3DVALUE y, D3DVALUE z, DWORD)
+{
+    owner->SetPosition3D(x, y, z);
+    return DS_OK;
+}
+
+class ParamEq : public IDirectSoundFXParamEq {
+    volatile LONG refs;
+    Buffer *owner;
+    DWORD index;
+
+public:
+    ParamEq(Buffer *buffer, DWORD band) : refs(1), owner(buffer), index(band) { owner->AddRef(); }
+    ~ParamEq() { owner->Release(); }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **object)
+    {
+        *object = NULL;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() { return __atomic_add_fetch(&refs, 1, __ATOMIC_ACQ_REL); }
+    ULONG STDMETHODCALLTYPE Release()
+    {
+        ULONG left = __atomic_sub_fetch(&refs, 1, __ATOMIC_ACQ_REL);
+        if (!left)
+            delete this;
+        return left;
+    }
+    HRESULT STDMETHODCALLTYPE SetAllParameters(LPCDSFXParamEq params) { return owner->SetEq(index, params); }
+};
+
+HRESULT STDMETHODCALLTYPE Buffer::QueryInterface(REFIID iid, void **object)
+{
+    *object = NULL;
+    if (primary && iid == IID_IDirectSound3DListener)
+        return CreateListener(object);
+    if (!primary && (caps & DSBCAPS_CTRL3D) && iid == IID_IDirectSound3DBuffer) {
+        AddRef();
+        *object = static_cast<IDirectSound3DBuffer *>(&facet);
+        return DS_OK;
+    }
+    return E_NOINTERFACE;
+}
+
+HRESULT STDMETHODCALLTYPE Buffer::GetObjectInPath(REFGUID object, DWORD index, REFGUID iid, LPVOID *out)
+{
+    *out = NULL;
+    if (object != GUID_All_Objects && object != GUID_DSFX_STANDARD_PARAMEQ)
+        return DSERR_OBJECTNOTFOUND;
+    if (iid != IID_IDirectSoundFXParamEq)
+        return E_NOINTERFACE;
+    LightLock_Lock(&lock);
+    DWORD count = fxCount;
+    LightLock_Unlock(&lock);
+    if (index >= count)
+        return DSERR_OBJECTNOTFOUND;
+    *out = static_cast<IDirectSoundFXParamEq *>(new ParamEq(this, index));
+    return DS_OK;
+}
+
+class Listener : public IDirectSound3DListener {
+    volatile LONG refs;
+
+public:
+    Listener() : refs(1) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **object)
+    {
+        *object = NULL;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() { return __atomic_add_fetch(&refs, 1, __ATOMIC_ACQ_REL); }
+    ULONG STDMETHODCALLTYPE Release()
+    {
+        ULONG left = __atomic_sub_fetch(&refs, 1, __ATOMIC_ACQ_REL);
+        if (!left)
+            delete this;
+        return left;
+    }
+    HRESULT STDMETHODCALLTYPE SetPosition(D3DVALUE x, D3DVALUE y, D3DVALUE z, DWORD)
+    {
+        LightLock_Lock(&listenerLock);
+        listener.position[0] = x;
+        listener.position[1] = y;
+        listener.position[2] = z;
+        LightLock_Unlock(&listenerLock);
+        RefreshBufferPans();
+        return DS_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetOrientation(D3DVALUE frontX, D3DVALUE frontY, D3DVALUE frontZ, D3DVALUE topX,
+                                             D3DVALUE topY, D3DVALUE topZ, DWORD)
+    {
+        LightLock_Lock(&listenerLock);
+        listener.front[0] = frontX;
+        listener.front[1] = frontY;
+        listener.front[2] = frontZ;
+        listener.top[0] = topX;
+        listener.top[1] = topY;
+        listener.top[2] = topZ;
+        LightLock_Unlock(&listenerLock);
+        RefreshBufferPans();
+        return DS_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetRolloffFactor(D3DVALUE factor, DWORD)
+    {
+        LightLock_Lock(&listenerLock);
+        listener.rolloff = factor;
+        LightLock_Unlock(&listenerLock);
+        RefreshBufferPans();
+        return DS_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetDopplerFactor(D3DVALUE, DWORD) { return DS_OK; }
+    HRESULT STDMETHODCALLTYPE CommitDeferredSettings() { return DS_OK; }
+};
+
+HRESULT CreateListener(void **object)
+{
+    *object = static_cast<IDirectSound3DListener *>(new Listener);
+    return DS_OK;
+}
+
+void RefreshBufferPans()
+{
+    LightLock_Lock(&buffersLock);
+    for (Buffer *buffer = firstBuffer; buffer; buffer = buffer->next)
+        buffer->RefreshPan();
+    LightLock_Unlock(&buffersLock);
+}
+
+class Device : public IDirectSound8 {
+    volatile LONG refs;
+    ndspWaveBuf waves[OUTPUT_BUFFERS];
+    short *output;
+    Thread mixerThread;
+    LightEvent wake;
+    PortWorkerStackWatermark mixerWatermark;
+    volatile bool quit;
+    bool ndspStarted;
+    bool mixerStackReserved;
+    float mixed[OUTPUT_FRAMES * 2];
+
+    static void MixerMain(void *parameter)
+    {
+        ((Device *)parameter)->RunMixer();
+    }
+
+    static void FrameCallback(void *parameter)
+    {
+        Device *device = (Device *)parameter;
+        if (!__atomic_load_n(&device->quit, __ATOMIC_ACQUIRE))
+            LightEvent_Signal(&device->wake);
+    }
+
+    void RunMixer()
+    {
+        PortMemoryWorkerStackEnter(&mixerWatermark, GTASA_3DS_MIXER_STACK_SIZE);
+        while (!__atomic_load_n(&quit, __ATOMIC_ACQUIRE)) {
+            ServiceOutput();
+            LightEvent_WaitTimeout(&wake, 20000000);
+        }
+        PortMemoryWorkerStackLeave(&mixerWatermark);
+    }
+
+    void ServiceOutput()
+    {
+        for (unsigned int i = 0; i < OUTPUT_BUFFERS; i++) {
+            if (waves[i].status != NDSP_WBUF_DONE && waves[i].status != NDSP_WBUF_FREE)
+                continue;
+            memset(mixed, 0, sizeof(mixed));
+            LightLock_Lock(&buffersLock);
+            for (Buffer *buffer = firstBuffer; buffer; buffer = buffer->next)
+                buffer->Mix(mixed, OUTPUT_FRAMES);
+            LightLock_Unlock(&buffersLock);
+            for (unsigned int frame = 0; frame < OUTPUT_FRAMES * 2; frame++) {
+                float sample = mixed[frame];
+                int value = (int)(sample + (sample >= 0.0f ? 0.5f : -0.5f));
+                waves[i].data_pcm16[frame] = value > 32767 ? 32767 : value < -32768 ? -32768 : value;
+            }
+            DSP_FlushDataCache(waves[i].data_vaddr, OUTPUT_FRAMES * 4);
+            ndspChnWaveBufAdd(0, &waves[i]);
+        }
+    }
+
+public:
+    Device() : refs(1), output(NULL), mixerThread(NULL), quit(false), ndspStarted(false), mixerStackReserved(false)
+    {
+        memset(waves, 0, sizeof(waves));
+    }
+
+    ~Device()
+    {
+        if (mixerThread) {
+            __atomic_store_n(&quit, true, __ATOMIC_RELEASE);
+            LightEvent_Signal(&wake);
+            threadJoin(mixerThread, UINT64_MAX);
+            threadFree(mixerThread);
+        }
+        if (mixerStackReserved) {
+            PortMemoryWorkerStackFree(GTASA_3DS_MIXER_STACK_SIZE);
+            mixerStackReserved = false;
+        }
+        if (ndspStarted) {
+            ndspSetCallback(NULL, NULL);
+            ndspChnWaveBufClear(0);
+            ndspExit();
+        }
+        if (output)
+            linearFree(output);
+        deviceOpen = false;
+    }
+
+    bool Open()
+    {
+        if (deviceOpen)
+            return false;
+        deviceOpen = true;
+        Result result = ndspInit();
+        if (R_FAILED(result)) {
+            PortDiagFailure("audio ndspInit", "ndsp", result);
+            return false;
+        }
+        ndspStarted = true;
+        output = (short *)linearAlloc(OUTPUT_FRAMES * OUTPUT_BUFFERS * 4);
+        if (!output)
+            return false;
+
+        ndspSetOutputMode(NDSP_OUTPUT_STEREO);
+        ndspChnSetInterp(0, NDSP_INTERP_LINEAR);
+        ndspChnSetRate(0, (float)NDSP_SAMPLE_RATE);
+        ndspChnSetFormat(0, NDSP_FORMAT_STEREO_PCM16);
+        float mix[12];
+        memset(mix, 0, sizeof(mix));
+        mix[0] = mix[1] = 1.0f;
+        ndspChnSetMix(0, mix);
+        LightEvent_Init(&wake, RESET_ONESHOT);
+        for (unsigned int i = 0; i < OUTPUT_BUFFERS; i++) {
+            waves[i].data_vaddr = output + i * OUTPUT_FRAMES * 2;
+            waves[i].nsamples = OUTPUT_FRAMES;
+            waves[i].status = NDSP_WBUF_DONE;
+        }
+        ServiceOutput();
+        mixerStackReserved = PortMemoryWorkerStackAlloc(GTASA_3DS_MIXER_STACK_SIZE) != 0;
+        if (!mixerStackReserved)
+            return false;
+        mixerThread = threadCreate(MixerMain, this, GTASA_3DS_MIXER_STACK_SIZE, 0x2f, -2, false);
+        if (!mixerThread) {
+            PortMemoryWorkerStackFree(GTASA_3DS_MIXER_STACK_SIZE);
+            mixerStackReserved = false;
+            return false;
+        }
+        ndspSetCallback(FrameCallback, this);
+        PortDiagEvent("audio: native DSP mixer", "32728 Hz; 24 channels; 48 KiB stream");
+        return true;
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **object)
+    {
+        *object = NULL;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() { return __atomic_add_fetch(&refs, 1, __ATOMIC_ACQ_REL); }
+    ULONG STDMETHODCALLTYPE Release()
+    {
+        ULONG left = __atomic_sub_fetch(&refs, 1, __ATOMIC_ACQ_REL);
+        if (!left)
+            delete this;
+        return left;
+    }
+    HRESULT STDMETHODCALLTYPE CreateSoundBuffer(LPCDSBUFFERDESC desc, IDirectSoundBuffer **out, LPUNKNOWN)
+    {
+        *out = NULL;
+        Buffer *buffer = new Buffer;
+        HRESULT result = buffer->Create(desc);
+        if (SUCCEEDED(result) && (desc->dwFlags & DSBCAPS_PRIMARYBUFFER)) {
+            *out = buffer;
+            return DS_OK;
+        }
+        if (SUCCEEDED(result))
+            result = buffer->Register();
+        if (FAILED(result)) {
+            buffer->Release();
+            return result;
+        }
+        *out = buffer;
+        return DS_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetCaps(LPDSCAPS caps)
+    {
+        DWORD size = caps->dwSize;
+        memset(caps, 0, sizeof(*caps));
+        caps->dwSize = size;
+        caps->dwMinSecondarySampleRate = 100;
+        caps->dwMaxSecondarySampleRate = 200000;
+        caps->dwPrimaryBuffers = 1;
+        return DS_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetCooperativeLevel(HWND, DWORD) { return DS_OK; }
+    HRESULT STDMETHODCALLTYPE GetSpeakerConfig(LPDWORD config)
+    {
+        *config = 4;
+        return DS_OK;
+    }
+};
+
+HRESULT CreateDevice(LPDIRECTSOUND8 *out)
+{
+    Device *device = new Device;
+    if (!device->Open()) {
+        device->Release();
+        *out = NULL;
+        return DSERR_GENERIC;
+    }
+    *out = device;
+    return DS_OK;
+}
+
+}  // namespace
+
+extern "C" HRESULT WINAPI EAXDirectSoundCreate8(GUID *, LPDIRECTSOUND8 *out, IUnknown *)
+{
+    return CreateDevice(out);
+}
+
+extern "C" HRESULT WINAPI DirectSoundCreate8(const GUID *, LPDIRECTSOUND8 *out, LPUNKNOWN)
+{
+    return CreateDevice(out);
+}

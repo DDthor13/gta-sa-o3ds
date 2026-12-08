@@ -17,7 +17,12 @@
 // PC's DirectSound streaming buffer (Android's OpenAL queue has STREAM_BUFFER_SIZE and MAX_QUEUED_STREAM_BUFFERS in
 // their place): STREAM_NUM_SLOTS halves of STREAM_SLOT_SIZE bytes, each filled from m_ReadBuffer while the other plays;
 // the volume fades take STREAM_FADE_TIME ms. Real names unknown
+#if defined(PLATFORM_3DS)
+#include "memory_3ds.h"
+#define STREAM_SLOT_SIZE GTASA_3DS_AUDIO_STREAM_SLOT_SIZE
+#else
 #define STREAM_SLOT_SIZE 0x60000  // real name unknown
+#endif
 #define STREAM_NUM_SLOTS 2  // real name unknown
 #define STREAM_FADE_TIME 35  // real name unknown
 
