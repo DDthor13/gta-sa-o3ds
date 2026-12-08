@@ -12,6 +12,7 @@
 
 #include "platform/platform.h"
 #include "diagnostics_3ds.h"
+#include "persistence_3ds.h"
 #include "Audio/AudioEngine.h"
 #include "Audio/AEStreamingChannel.h"
 #include "Control/cheat.h"
@@ -84,6 +85,7 @@ char *InitUserDirectories()
 {
     snprintf(userPath, sizeof(userPath), "%s", PortGameUserDirectory());
     PortMakeUserDirectories();
+    PortPersistRecoverUserFiles();
     return userPath;
 }
 
@@ -92,14 +94,28 @@ char *getDvdGamePath()
     return dataPath;
 }
 
-LONG ReadRegistryValue(const char *, void *, DWORD *, DWORD)
+// task-7.3: superseded non-persistent registry stubs.
+// LONG ReadRegistryValue(const char *, void *, DWORD *, DWORD) { return -1; }
+// LONG WriteRegistryString(const char *, const char *) { return -1; }
+LONG ReadRegistryValue(const char *name, void *data, DWORD *type, DWORD size)
 {
-    return -1;
+    if (!PortSettingsGetString("GTA:San Andreas", name, (char *)data, size))
+        return -1;
+    if (type)
+        *type = 1;
+    return 0;
 }
 
-LONG WriteRegistryString(const char *, const char *)
+LONG WriteRegistryString(const char *name, const char *value)
 {
-    return -1;
+    PortSettingsSetString("GTA:San Andreas", name, value);
+    return 0;
+}
+
+LONG WriteRegistryDword(const char *name, DWORD value)
+{
+    PortSettingsSetInt("GTA:San Andreas", name, (int)value);
+    return 0;
 }
 
 RwUInt32 psTimer()
