@@ -3,6 +3,7 @@
 
 #include "platform/platform.h"
 #include "diagnostics_3ds.h"
+#include "memory_3ds.h"
 #include "persistence_3ds.h"
 
 #include <errno.h>
@@ -67,13 +68,17 @@ struct ThreadHandle : NativeHandle {
     DWORD suspendCount;
     DWORD exitCode;
     int refs;
+    size_t stackSize;
+    PortWorkerStackWatermark stackWatermark;
     bool started;
     bool finished;
     bool terminateRequested;
+    bool stackMeasured;
 
     ThreadHandle()
         : NativeHandle(HANDLE_THREAD), thread(NULL), start(NULL), parameter(NULL), suspendCount(0), exitCode(0), refs(2),
-          started(false), finished(false), terminateRequested(false)
+          stackSize(GTASA_3DS_WORKER_STACK_SIZE), started(false), finished(false), terminateRequested(false),
+          stackMeasured(false)
     {
         LightLock_Init(&lock);
         CondVar_Init(&resumed);
@@ -173,6 +178,15 @@ void ReleaseThread(ThreadHandle *thread)
         delete thread;
 }
 
+void FinishWorkerStack(ThreadHandle *thread)
+{
+    if (!thread->stackMeasured)
+        return;
+    PortMemoryWorkerStackLeave(&thread->stackWatermark);
+    thread->stackMeasured = false;
+    PortMemoryWorkerStackFree(thread->stackSize);
+}
+
 void WaitWhileSuspended()
 {
     ThreadHandle *thread = currentThread;
@@ -195,6 +209,7 @@ void ExitTerminatedThread()
     LightLock_Unlock(&thread->lock);
     if (!terminate)
         return;
+    FinishWorkerStack(thread);
     LightLock_Lock(&thread->lock);
     thread->finished = true;
     CondVar_Broadcast(&thread->ended);
@@ -208,6 +223,8 @@ void ThreadMain(void *parameter)
 {
     ThreadHandle *thread = static_cast<ThreadHandle *>(parameter);
     currentThread = thread;
+    PortMemoryWorkerStackEnter(&thread->stackWatermark, thread->stackSize);
+    thread->stackMeasured = true;
     WaitWhileSuspended();
     LightLock_Lock(&thread->lock);
     bool terminate = thread->terminateRequested;
@@ -215,6 +232,7 @@ void ThreadMain(void *parameter)
     if (!terminate)
         thread->exitCode = thread->start(thread->parameter);
 
+    FinishWorkerStack(thread);
     LightLock_Lock(&thread->lock);
     thread->finished = true;
     CondVar_Broadcast(&thread->ended);
@@ -406,8 +424,15 @@ HANDLE WINAPI CreateThread(LPSECURITY_ATTRIBUTES, SIZE_T stack, LPTHREAD_START_R
     thread->start = start;
     thread->parameter = parameter;
     thread->suspendCount = (flags & CREATE_SUSPENDED) ? 1 : 0;
-    thread->thread = threadCreate(ThreadMain, thread, stack ? stack : 0x10000, 0x30, -2, true);
+    thread->stackSize = stack ? stack : GTASA_3DS_WORKER_STACK_SIZE;
+    if (!PortMemoryWorkerStackAlloc(thread->stackSize)) {
+        delete thread;
+        lastError = 31;
+        return NULL;
+    }
+    thread->thread = threadCreate(ThreadMain, thread, thread->stackSize, 0x30, -2, true);
     if (!thread->thread) {
+        PortMemoryWorkerStackFree(thread->stackSize);
         delete thread;
         lastError = 31;
         return NULL;

@@ -132,6 +132,7 @@ set(PLATFORM_GAME_SOURCES
   source/text_3ds.cpp
   source/cdstream_3ds.cpp
   source/diagnostics_3ds.cpp
+  source/memory_3ds.cpp
   source/render_3ds.cpp
   ${LINUX_PORT}/platform/aliases.cpp
   ${LINUX_PORT}/platform/settings.cpp
@@ -157,7 +158,8 @@ add_executable(gtasa-3ds-link
   $<TARGET_OBJECTS:gtasa_platform>
   $<TARGET_OBJECTS:gtasa_3ds_shaders>)
 set_target_properties(gtasa-3ds-link PROPERTIES LINKER_LANGUAGE CXX SUFFIX ".elf")
-target_link_options(gtasa-3ds-link PRIVATE -Wl,--no-undefined -Wl,-Map,gtasa-3ds-link.map)
+target_link_options(gtasa-3ds-link PRIVATE -Wl,--no-undefined -Wl,-Map,gtasa-3ds-link.map
+  -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free -Wl,--wrap=memalign)
 target_link_directories(gtasa-3ds-link PRIVATE $ENV{DEVKITPRO}/libctru/lib)
 target_link_libraries(gtasa-3ds-link PRIVATE citro3d ctru m)
 add_custom_command(TARGET gtasa-3ds-link POST_BUILD

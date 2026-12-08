@@ -13,6 +13,7 @@
 
 #include "platform/platform.h"
 #include "diagnostics_3ds.h"
+#include "memory_3ds.h"
 #include "input_3ds.h"
 #include "persistence_3ds.h"
 #include "Audio/AudioEngine.h"
@@ -483,6 +484,7 @@ int main(int, char **)
     RwV2d pos;
 
     PortDiagEvent("startup", "native citro3d");
+    PortMemoryInit();
     if (!PortSelectDataDirectory(NULL, NULL)) {
         PortDiagEvent("startup failed", "data directory");
         return 1;
@@ -502,6 +504,7 @@ int main(int, char **)
         return 1;
     }
 
+    PortMemorySnapshot("renderer");
     RwRect rect = {0, 0, RsGlobal.screenWidth, RsGlobal.screenHeight};
     RsEventHandler(rsCAMERASIZE, &rect);
     CFileMgr::SetDirMyDocuments();
@@ -564,6 +567,7 @@ int main(int, char **)
                 if (!CGame::InitialiseEssentialsAfterRW())
                     RsGlobal.quit = TRUE;
                 CGame::InitialiseCoreDataAfterRW();
+                PortMemorySnapshot("init");
                 gGameState = GS_INIT_FRONTEND;
                 break;
             case GS_INIT_FRONTEND:
@@ -571,6 +575,7 @@ int main(int, char **)
                 FrontEndMenuManager.m_MainMenu = true;
                 gGameState = GS_FRONTEND;
                 PortDiagEvent("state", "GS_FRONTEND");
+                PortMemorySnapshot("frontend");
                 CLoadingScreen::DoPCTitleFadeOut();
                 break;
             case GS_FRONTEND:
@@ -591,6 +596,7 @@ int main(int, char **)
                 InitialiseGame();
                 gGameState = GS_PLAYING_GAME;
                 PortDiagEvent("state", "GS_PLAYING_GAME");
+                PortMemorySnapshot("playing");
                 FrontEndMenuManager.m_MainMenu = false;
                 AudioEngine.InitialisePostLoading();
                 break;
@@ -627,6 +633,7 @@ int main(int, char **)
         AudioEngine.Shutdown();
     RsEventHandler(rsRWTERMINATE, NULL);
     RsEventHandler(rsTERMINATE, NULL);
+    PortMemorySnapshot("shutdown");
     CMemoryMgr::Shutdown();
     PortDiagEvent(exitReason ? "clean exit" : "shutdown", exitReason ? exitReason : "game");
     return 0;

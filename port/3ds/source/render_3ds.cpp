@@ -10,6 +10,7 @@
 #include <map>
 
 #include "diagnostics_3ds.h"
+#include "memory_3ds.h"
 
 extern "C" {
 #include "im2d_shbin.h"
@@ -23,9 +24,10 @@ const int DISPLAY_HEIGHT = 240;
 const int MAX_VERTICES = 1536;
 const int MAX_INDICES = 4096;
 const int MAX_TEXTURE_SIZE = 1024;
-const size_t MAX_GPU_TEXTURE_BYTES = 16 * 1024 * 1024;
-const size_t MAX_LOCKED_TEXTURE_BYTES = 8 * 1024 * 1024;
-const size_t MAX_TEXTURE_SOURCE_BYTES = 4 * 1024 * 1024;
+const RwUInt32 TOP_TARGET_BYTES = 240 * 400 * 8;
+const size_t MAX_GPU_TEXTURE_BYTES = GTASA_3DS_TEXTURE_BUDGET;
+const size_t MAX_LOCKED_TEXTURE_BYTES = GTASA_3DS_LOCKED_TEXTURE_BUDGET;
+const size_t MAX_TEXTURE_SOURCE_BYTES = GTASA_3DS_TEXTURE_CONVERSION_BUDGET;
 const RwUInt32 D3DFMT_A8R8G8B8 = 21;
 const RwUInt32 D3DFMT_X8R8G8B8 = 22;
 const RwUInt32 D3DFMT_R5G6B5 = 23;
@@ -133,6 +135,7 @@ void ReleasePixels(RasterData &data)
 {
     if (data.pixels) {
         lockedTextureBytes -= data.pixelBytes;
+        PortMemoryRasterFree(data.pixelBytes);
         free(data.pixels);
         data.pixels = NULL;
         data.pixelBytes = 0;
@@ -144,10 +147,13 @@ void ReleaseRaster(RasterData &data)
     if (data.allocated) {
         gpuTextureBytes -= data.gpuBytes;
         C3D_TexDelete(&data.texture);
+        PortMemoryTextureFree(data.gpuBytes, false);
         data.allocated = false;
         data.gpuBytes = 0;
     }
     ReleasePixels(data);
+    if (data.palette)
+        PortMemoryRasterFree(256 * 4);
     free(data.palette);
     data.palette = NULL;
 }
@@ -349,6 +355,7 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
     data->levels = (RwUInt32)maxLevel + 1;
     data->gpuBytes = bytes;
     gpuTextureBytes += bytes;
+    PortMemoryTextureAlloc(bytes, false);
     C3D_TexSetWrap(&data->texture, GPU_REPEAT, GPU_REPEAT);
     C3D_TexSetFilter(&data->texture, GPU_LINEAR, GPU_LINEAR);
     C3D_TexSetFilterMipmap(&data->texture, GPU_LINEAR);
@@ -371,12 +378,14 @@ bool InitializeGraphics()
         gfxExit();
         return false;
     }
+    PortMemoryRenderTargetAlloc(TOP_TARGET_BYTES);
     C3D_RenderTargetSetOutput(topTarget, GFX_TOP, GFX_LEFT, DISPLAY_TRANSFER_FLAGS);
 
     im2dDvlb = DVLB_ParseFile((u32 *)im2d_shbin, im2d_shbin_size);
     if (!im2dDvlb || shaderProgramInit(&im2dProgram) != 0 ||
         shaderProgramSetVsh(&im2dProgram, &im2dDvlb->DVLE[0]) != 0) {
         C3D_RenderTargetDelete(topTarget);
+        PortMemoryRenderTargetFree(TOP_TARGET_BYTES);
         C3D_Fini();
         gfxExit();
         return false;
@@ -409,6 +418,7 @@ void ShutdownGraphics()
     shaderProgramFree(&im2dProgram);
     DVLB_Free(im2dDvlb);
     C3D_RenderTargetDelete(topTarget);
+    PortMemoryRenderTargetFree(TOP_TARGET_BYTES);
     topTarget = NULL;
     C3D_Fini();
     gfxExit();
@@ -806,6 +816,7 @@ RwBool RasterLock(void *pixelsOut, void *rasterIn, RwInt32 access)
             return FALSE;
         data->pixelBytes = bytes;
         lockedTextureBytes += bytes;
+        PortMemoryRasterAlloc(bytes);
         if (access & rwRASTERLOCKNOFETCH)
             memset(data->pixels, 0, bytes);
         else
@@ -850,6 +861,7 @@ RwBool RasterLockPalette(void *paletteOut, void *rasterIn, RwInt32)
         data->palette = (RwUInt8 *)calloc(256, 4);
         if (!data->palette)
             return FALSE;
+        PortMemoryRasterAlloc(256 * 4);
     }
     raster->palette = data->palette;
     *(RwUInt8 **)paletteOut = data->palette;
@@ -1046,8 +1058,13 @@ RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
         }
         if (level < data->levels && size) {
             RwUInt8 *pixels = (RwUInt8 *)malloc(size);
+            if (pixels)
+                PortMemoryRasterAlloc(size);
             if (!pixels || RwStreamRead(stream, pixels, size) != size) {
-                free(pixels);
+                if (pixels) {
+                    PortMemoryRasterFree(size);
+                    free(pixels);
+                }
                 RwRasterDestroy(raster);
                 return FALSE;
             }
@@ -1056,16 +1073,19 @@ RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
                 UploadDXT(data, level, pixels, width, height, header.d3dFormat);
             } else if (header.d3dFormat == D3DFMT_A8R8G8B8 || header.d3dFormat == D3DFMT_X8R8G8B8) {
                 if (size < width * height * 4) {
+                    PortMemoryRasterFree(size);
                     free(pixels);
                     RwRasterDestroy(raster);
                     return FALSE;
                 }
                 UploadRGBA(data, level, pixels, width, height);
             } else {
+                PortMemoryRasterFree(size);
                 free(pixels);
                 RwRasterDestroy(raster);
                 return FALSE;
             }
+            PortMemoryRasterFree(size);
             free(pixels);
         } else if (!RwStreamSkip(stream, size)) {
             RwRasterDestroy(raster);

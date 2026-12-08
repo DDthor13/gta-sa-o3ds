@@ -2,6 +2,9 @@
 // CAEMP3Decoder in its place. Written from the asm.
 #include "AEDataStream.h"
 #include "AEVorbisDecoder.h"
+#ifdef PLATFORM_3DS
+#include "memory_3ds.h"
+#endif
 
 // PC only, so the original's layout is the evidence for this place: its constructor (5026b0) comes out after every
 // other function and `??_G` (502700) right after it, so the constructor was defined first, making the vtable's first
@@ -27,6 +30,9 @@ CAEVorbisDecoder::CAEVorbisDecoder(CAEDataStream *dataStream, bool bStream)
 
 CAEVorbisDecoder::~CAEVorbisDecoder()
 {
+#ifdef PLATFORM_3DS
+    PortMemoryDecoderScope memoryScope;
+#endif
     if (m_pOggFile)
     {
         ov_clear(m_pOggFile);
@@ -41,6 +47,9 @@ int CAEVorbisDecoder::GetStreamID()
 
 long CAEVorbisDecoder::FillBuffer(void *pBuffer, unsigned long size)
 {
+#ifdef PLATFORM_3DS
+    PortMemoryDecoderScope memoryScope;
+#endif
     int bitstream = -1;
     unsigned long total = 0;
 
@@ -57,6 +66,9 @@ long CAEVorbisDecoder::FillBuffer(void *pBuffer, unsigned long size)
 
 bool CAEVorbisDecoder::Initialise()
 {
+#ifdef PLATFORM_3DS
+    PortMemoryDecoderScope memoryScope;
+#endif
     bool bResult = false;
 
     m_pOggFile = new OggVorbis_File;
@@ -115,6 +127,9 @@ long vorbisTellCB(void *datasource)
 
 long CAEVorbisDecoder::GetStreamLengthMs()
 {
+#ifdef PLATFORM_3DS
+    PortMemoryDecoderScope memoryScope;
+#endif
     if (!m_bInitialised)
         return -1;
     return ov_time_total(m_pOggFile, -1) * 1000.0;
@@ -122,6 +137,9 @@ long CAEVorbisDecoder::GetStreamLengthMs()
 
 long CAEVorbisDecoder::GetStreamPlayTimeMs()
 {
+#ifdef PLATFORM_3DS
+    PortMemoryDecoderScope memoryScope;
+#endif
     if (!m_bInitialised)
         return -1;
     return ov_time_tell(m_pOggFile) * 1000.0;
@@ -129,6 +147,9 @@ long CAEVorbisDecoder::GetStreamPlayTimeMs()
 
 void CAEVorbisDecoder::SetCursor(unsigned long ms)
 {
+#ifdef PLATFORM_3DS
+    PortMemoryDecoderScope memoryScope;
+#endif
     if (m_bInitialised)
         ov_time_seek(m_pOggFile, ms / 1000.0f);
 }

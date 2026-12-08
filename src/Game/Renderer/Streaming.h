@@ -3,6 +3,9 @@
 
 #include "../Core/dma.h"
 #include "../Templates/LinkList.h"
+#ifdef PLATFORM_3DS
+#include "memory_3ds.h"
+#endif
 
 class CDirectory;
 class CEntity;
@@ -51,8 +54,7 @@ enum
 // links
 #define EXTRA_OBJECTS_DIR_SIZE 550  // real name unknown
 #ifdef PLATFORM_3DS
-#define STREAMING_DEFAULT_MEMORY (12 * 1024 * 1024)
-#define STREAMING_CHANNEL_SECTOR_CAP 768
+#define STREAMING_DEFAULT_MEMORY GTASA_3DS_STREAMING_MEMORY_BUDGET
 #else
 #define STREAMING_DEFAULT_MEMORY (50 * 1024 * 1024)  // real name unknown
 #endif

@@ -2,6 +2,7 @@
 
 #include "platform/platform.h"
 #include "diagnostics_3ds.h"
+#include "memory_3ds.h"
 #include "IOP/cdstream/CdStream.h"
 
 #include <errno.h>
@@ -49,6 +50,8 @@ const char *ImageName(FILE *file)
 
 void ReaderMain(void *)
 {
+    PortWorkerStackWatermark watermark;
+    PortMemoryWorkerStackEnter(&watermark, GTASA_3DS_WORKER_STACK_SIZE);
     LightLock_Lock(&lock);
     for (;;) {
         while (queueFirst == queueLast && !readerStopping)
@@ -97,6 +100,7 @@ void ReaderMain(void *)
         CondVar_Broadcast(&done);
     }
     LightLock_Unlock(&lock);
+    PortMemoryWorkerStackLeave(&watermark);
 }
 
 bool ValidChannel(int cid)
@@ -143,10 +147,14 @@ void CdStreamInit(int count)
     LightLock_Init(&lock);
     CondVar_Init(&queued);
     CondVar_Init(&done);
-    reader = threadCreate(ReaderMain, NULL, 0x10000, 0x31, -2, false);
+    bool stackReserved = PortMemoryWorkerStackAlloc(GTASA_3DS_WORKER_STACK_SIZE) != 0;
+    reader = stackReserved ? threadCreate(ReaderMain, NULL, GTASA_3DS_WORKER_STACK_SIZE, 0x31, -2, false) : NULL;
     readerRunning = reader != NULL;
-    if (!readerRunning)
+    if (!readerRunning) {
+        if (stackReserved)
+            PortMemoryWorkerStackFree(GTASA_3DS_WORKER_STACK_SIZE);
         numChannels = 0;
+    }
 }
 
 void CdStreamShutdown()
@@ -158,6 +166,7 @@ void CdStreamShutdown()
         LightLock_Unlock(&lock);
         threadJoin(reader, U64_MAX);
         threadFree(reader);
+        PortMemoryWorkerStackFree(GTASA_3DS_WORKER_STACK_SIZE);
         readerRunning = false;
         reader = NULL;
     }
