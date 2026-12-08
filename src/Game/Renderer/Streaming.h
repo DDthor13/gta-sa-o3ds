@@ -3,6 +3,9 @@
 
 #include "../Core/dma.h"
 #include "../Templates/LinkList.h"
+#ifdef PLATFORM_3DS
+#include "memory_3ds.h"
+#endif
 
 class CDirectory;
 class CEntity;
@@ -50,7 +53,11 @@ enum
 // and the vehicles it keeps loaded (stream.ini's memory and vehicles lines set them after), and ms_rwObjectInstances'
 // links
 #define EXTRA_OBJECTS_DIR_SIZE 550  // real name unknown
+#ifdef PLATFORM_3DS
+#define STREAMING_DEFAULT_MEMORY GTASA_3DS_STREAMING_MEMORY_BUDGET
+#else
 #define STREAMING_DEFAULT_MEMORY (50 * 1024 * 1024)  // real name unknown
+#endif
 #define STREAMING_DEFAULT_VEHICLES_LOADED 22  // real name unknown
 // Fix from SilentPatch (MIT, by Silent): 1000 is too few. Looking down from high up with a high draw distance, more
 // than 1000 buildings and objects can be in view, and when the list is full CStreaming::AddEntity deletes the RW object

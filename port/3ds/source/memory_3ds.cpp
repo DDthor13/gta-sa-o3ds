@@ -1,0 +1,422 @@
+#include <3ds.h>
+
+#include "diagnostics_3ds.h"
+#include "memory_3ds.h"
+
+#include <errno.h>
+#include <malloc.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+extern char __start__[];
+extern char __end__[];
+
+extern "C" {
+void *__real_malloc(size_t size);
+void *__real_calloc(size_t count, size_t size);
+void *__real_realloc(void *memory, size_t size);
+void __real_free(void *memory);
+void *__real_memalign(size_t alignment, size_t size);
+}
+
+namespace {
+
+const uint32_t ALLOCATION_MAGIC = 0x47544d33;
+const size_t WORKER_STACK_RESERVE = 2048;
+
+enum AllocationKind {
+    ALLOCATION_HEAP,
+    ALLOCATION_DECODER,
+};
+
+struct AllocationHeader {
+    uint32_t magic;
+    void *base;
+    size_t charge;
+    size_t payload;
+    uint32_t kind;
+    size_t alignment;
+};
+
+volatile uint32_t heapCurrent;
+volatile uint32_t heapHighWater;
+volatile uint32_t heapRejected;
+volatile uint32_t decoderCurrent;
+volatile uint32_t decoderHighWater;
+volatile uint32_t decoderRejected;
+__thread unsigned int decoderDepth;
+
+volatile uint32_t streamingBufferCurrent;
+volatile uint32_t streamingBufferHighWater;
+volatile uint32_t streamingResidentCurrent;
+volatile uint32_t streamingResidentHighWater;
+volatile uint32_t textureLinearCurrent;
+volatile uint32_t textureLinearHighWater;
+volatile uint32_t textureVramCurrent;
+volatile uint32_t textureVramHighWater;
+volatile uint32_t rasterCurrent;
+volatile uint32_t rasterHighWater;
+volatile uint32_t renderTargetCurrent;
+volatile uint32_t renderTargetHighWater;
+volatile uint32_t workerCurrent;
+volatile uint32_t workerHighWater;
+volatile uint32_t workerUsedHighWater;
+volatile uint32_t workerLastUsed;
+
+void RaiseHighWater(volatile uint32_t *highWater, uint32_t value)
+{
+    uint32_t previous;
+    do {
+        previous = *highWater;
+        if (previous >= value)
+            return;
+    } while (!__sync_bool_compare_and_swap(highWater, previous, value));
+}
+
+bool AddCurrent(volatile uint32_t *current, uint32_t amount, uint32_t limit)
+{
+    uint32_t previous;
+    do {
+        previous = *current;
+        if (previous > limit || amount > limit - previous)
+            return false;
+    } while (!__sync_bool_compare_and_swap(current, previous, previous + amount));
+    return true;
+}
+
+bool ReserveAllocation(size_t charge, AllocationKind kind)
+{
+    if (charge > 0xffffffffu)
+        return false;
+    if (kind == ALLOCATION_DECODER && !AddCurrent(&decoderCurrent, (uint32_t)charge, GTASA_3DS_DECODER_BUDGET)) {
+        __sync_add_and_fetch(&decoderRejected, 1);
+        return false;
+    }
+    if (!AddCurrent(&heapCurrent, (uint32_t)charge, 0xffffffffu)) {
+        if (kind == ALLOCATION_DECODER)
+            __sync_sub_and_fetch(&decoderCurrent, (uint32_t)charge);
+        if (kind == ALLOCATION_DECODER)
+            __sync_add_and_fetch(&decoderRejected, 1);
+        else
+            __sync_add_and_fetch(&heapRejected, 1);
+        return false;
+    }
+    return true;
+}
+
+void RecordAllocation(AllocationKind kind)
+{
+    RaiseHighWater(&heapHighWater, heapCurrent);
+    if (kind == ALLOCATION_DECODER)
+        RaiseHighWater(&decoderHighWater, decoderCurrent);
+}
+
+void ReleaseAllocation(const AllocationHeader *header)
+{
+    __sync_sub_and_fetch(&heapCurrent, (uint32_t)header->charge);
+    if (header->kind == ALLOCATION_DECODER)
+        __sync_sub_and_fetch(&decoderCurrent, (uint32_t)header->charge);
+}
+
+AllocationHeader *HeaderFrom(void *memory)
+{
+    return (AllocationHeader *)((unsigned char *)memory - sizeof(AllocationHeader));
+}
+
+void *Allocate(size_t size, size_t alignment, AllocationKind kind)
+{
+    size_t padding = alignment ? alignment : 0;
+    if (size > 0xffffffffu - sizeof(AllocationHeader) - padding) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    size_t charge = size + sizeof(AllocationHeader) + padding;
+    if (!ReserveAllocation(charge, kind)) {
+        errno = ENOMEM;
+        return NULL;
+    }
+
+    size_t total = size + sizeof(AllocationHeader) + padding;
+    void *base = alignment ? __real_memalign(alignment, total) : __real_malloc(total);
+    if (!base) {
+        AllocationHeader failed;
+        failed.charge = charge;
+        failed.kind = kind;
+        ReleaseAllocation(&failed);
+        errno = ENOMEM;
+        return NULL;
+    }
+
+    uintptr_t first = (uintptr_t)base + sizeof(AllocationHeader);
+    uintptr_t aligned = alignment ? (first + alignment - 1) & ~(uintptr_t)(alignment - 1) : first;
+    AllocationHeader *header = (AllocationHeader *)(aligned - sizeof(AllocationHeader));
+    header->magic = ALLOCATION_MAGIC;
+    header->base = base;
+    header->charge = charge;
+    header->payload = size;
+    header->kind = kind;
+    header->alignment = alignment;
+    RecordAllocation(kind);
+    return (void *)aligned;
+}
+
+void TrackAlloc(volatile uint32_t *current, volatile uint32_t *highWater, size_t bytes)
+{
+    uint32_t value = __sync_add_and_fetch(current, (uint32_t)bytes);
+    RaiseHighWater(highWater, value);
+}
+
+}  // namespace
+
+extern "C" void *__wrap_malloc(size_t size)
+{
+    return Allocate(size, 0, decoderDepth ? ALLOCATION_DECODER : ALLOCATION_HEAP);
+}
+
+extern "C" void *__wrap_calloc(size_t count, size_t size)
+{
+    if (count && size > (size_t)-1 / count) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    size_t bytes = count * size;
+    void *memory = __wrap_malloc(bytes);
+    if (memory)
+        memset(memory, 0, bytes);
+    return memory;
+}
+
+extern "C" void *__wrap_memalign(size_t alignment, size_t size)
+{
+    if (!alignment || (alignment & (alignment - 1))) {
+        errno = EINVAL;
+        return NULL;
+    }
+    return Allocate(size, alignment, decoderDepth ? ALLOCATION_DECODER : ALLOCATION_HEAP);
+}
+
+extern "C" void __wrap_free(void *memory)
+{
+    if (!memory)
+        return;
+    AllocationHeader *header = HeaderFrom(memory);
+    if (header->magic != ALLOCATION_MAGIC) {
+        __real_free(memory);
+        return;
+    }
+    ReleaseAllocation(header);
+    header->magic = 0;
+    __real_free(header->base);
+}
+
+extern "C" void *__wrap_realloc(void *memory, size_t size)
+{
+    if (!memory)
+        return __wrap_malloc(size);
+    if (!size) {
+        __wrap_free(memory);
+        return NULL;
+    }
+
+    AllocationHeader *header = HeaderFrom(memory);
+    if (header->magic != ALLOCATION_MAGIC)
+        return __real_realloc(memory, size);
+
+    if (header->alignment) {
+        void *replacement = Allocate(size, header->alignment, (AllocationKind)header->kind);
+        if (!replacement)
+            return NULL;
+        memcpy(replacement, memory, size < header->payload ? size : header->payload);
+        __wrap_free(memory);
+        return replacement;
+    }
+
+    size_t charge = size + sizeof(AllocationHeader);
+    size_t oldCharge = header->charge;
+    AllocationKind kind = (AllocationKind)header->kind;
+    if (charge < size) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    if (charge > oldCharge && !ReserveAllocation(charge - oldCharge, kind)) {
+        errno = ENOMEM;
+        return NULL;
+    }
+
+    AllocationHeader *replacement = (AllocationHeader *)__real_realloc(header->base, charge);
+    if (!replacement) {
+        if (charge > oldCharge) {
+            AllocationHeader failed;
+            failed.charge = charge - oldCharge;
+            failed.kind = kind;
+            ReleaseAllocation(&failed);
+        }
+        errno = ENOMEM;
+        return NULL;
+    }
+    if (charge < oldCharge) {
+        AllocationHeader released;
+        released.charge = oldCharge - charge;
+        released.kind = kind;
+        ReleaseAllocation(&released);
+    }
+    replacement->magic = ALLOCATION_MAGIC;
+    replacement->base = replacement;
+    replacement->charge = charge;
+    replacement->payload = size;
+    replacement->kind = kind;
+    replacement->alignment = 0;
+    RecordAllocation(kind);
+    return replacement + 1;
+}
+
+void PortMemoryInit()
+{
+    PortMemorySnapshot("startup");
+}
+
+void PortMemorySnapshot(const char *stage)
+{
+    char detail[256];
+    struct mallinfo info = mallinfo();
+    size_t staticBytes = (size_t)(__end__ - __start__);
+
+    snprintf(detail, sizeof(detail), "%s static=%lu/%u appFree=%lu heap=%lu heapHW=%lu/%u arena=%lu inUse=%lu free=%lu",
+             stage, (unsigned long)staticBytes, GTASA_3DS_STATIC_IMAGE_BUDGET,
+             (unsigned long)osGetMemRegionFree(MEMREGION_APPLICATION), (unsigned long)heapCurrent,
+             (unsigned long)heapHighWater, GTASA_3DS_HEAP_BUDGET, (unsigned long)info.arena,
+             (unsigned long)info.uordblks, (unsigned long)info.fordblks);
+    PortDiagEvent("memory heap", detail);
+
+    snprintf(detail, sizeof(detail), "%s resident=%lu residentHW=%lu/%u buffers=%lu buffersHW=%lu/%u rejected=%lu",
+             stage, (unsigned long)streamingResidentCurrent, (unsigned long)streamingResidentHighWater,
+             GTASA_3DS_STREAMING_MEMORY_BUDGET, (unsigned long)streamingBufferCurrent,
+             (unsigned long)streamingBufferHighWater, GTASA_3DS_STREAMING_BUFFER_SECTORS * 2048,
+             (unsigned long)heapRejected);
+    PortDiagEvent("memory streaming", detail);
+
+    snprintf(detail, sizeof(detail), "%s decoder=%lu decoderHW=%lu/%u rejected=%lu stack=%u",
+             stage, (unsigned long)decoderCurrent, (unsigned long)decoderHighWater, GTASA_3DS_DECODER_BUDGET,
+             (unsigned long)decoderRejected, GTASA_3DS_DECODER_STACK_SIZE);
+    PortDiagEvent("memory decoder", detail);
+
+    snprintf(detail, sizeof(detail), "%s texture=%lu textureHW=%lu/%u vram=%lu vramHW=%lu raster=%lu rasterHW=%lu target=%lu targetHW=%lu/%u",
+             stage, (unsigned long)textureLinearCurrent, (unsigned long)textureLinearHighWater,
+             GTASA_3DS_TEXTURE_BUDGET, (unsigned long)textureVramCurrent, (unsigned long)textureVramHighWater,
+             (unsigned long)rasterCurrent, (unsigned long)rasterHighWater, (unsigned long)renderTargetCurrent,
+             (unsigned long)renderTargetHighWater, GTASA_3DS_RENDER_TARGET_BUDGET);
+    PortDiagEvent("memory renderer", detail);
+
+    snprintf(detail, sizeof(detail), "%s stacks=%lu stacksHW=%lu/%u usedLast=%lu usedHW=%lu linearFree=%lu vramFree=%lu",
+             stage, (unsigned long)workerCurrent, (unsigned long)workerHighWater, GTASA_3DS_WORKER_STACK_BUDGET,
+             (unsigned long)workerLastUsed, (unsigned long)workerUsedHighWater,
+             (unsigned long)linearSpaceFree(), (unsigned long)vramSpaceFree());
+    PortDiagEvent("memory workers", detail);
+}
+
+unsigned int PortMemoryCapStreamingBuffer(unsigned int sectors)
+{
+    if (sectors <= GTASA_3DS_STREAMING_BUFFER_SECTORS)
+        return sectors;
+    char detail[96];
+    snprintf(detail, sizeof(detail), "requested=%u cap=%u", sectors, GTASA_3DS_STREAMING_BUFFER_SECTORS);
+    PortDiagEvent("streaming buffer capped", detail);
+    return GTASA_3DS_STREAMING_BUFFER_SECTORS;
+}
+
+void PortMemoryStreamingBufferAlloc(size_t bytes)
+{
+    TrackAlloc(&streamingBufferCurrent, &streamingBufferHighWater, bytes);
+}
+
+void PortMemoryStreamingBufferFree(size_t bytes)
+{
+    __sync_sub_and_fetch(&streamingBufferCurrent, (uint32_t)bytes);
+}
+
+void PortMemoryStreamingResident(int bytes)
+{
+    streamingResidentCurrent = bytes > 0 ? (uint32_t)bytes : 0;
+    RaiseHighWater(&streamingResidentHighWater, streamingResidentCurrent);
+}
+
+void PortMemoryDecoderEnter()
+{
+    decoderDepth++;
+}
+
+void PortMemoryDecoderLeave()
+{
+    if (decoderDepth)
+        decoderDepth--;
+}
+
+int PortMemoryWorkerStackAlloc(size_t bytes)
+{
+    if (bytes <= 0xffffffffu && AddCurrent(&workerCurrent, (uint32_t)bytes, GTASA_3DS_WORKER_STACK_BUDGET)) {
+        RaiseHighWater(&workerHighWater, workerCurrent);
+        return 1;
+    }
+    return 0;
+}
+
+void PortMemoryWorkerStackFree(size_t bytes)
+{
+    __sync_sub_and_fetch(&workerCurrent, (uint32_t)bytes);
+}
+
+void PortMemoryWorkerStackEnter(PortWorkerStackWatermark *watermark, size_t stackBytes)
+{
+    memset(watermark, 0, sizeof(*watermark));
+    unsigned char marker;
+    size_t measured = stackBytes > 2 * WORKER_STACK_RESERVE ? stackBytes - WORKER_STACK_RESERVE : stackBytes / 2;
+    watermark->entry = &marker;
+    watermark->bottom = watermark->entry - measured;
+    watermark->measured = measured;
+    watermark->reserve = stackBytes - measured;
+    memset(watermark->bottom, 0xa5, measured);
+}
+
+void PortMemoryWorkerStackLeave(PortWorkerStackWatermark *watermark)
+{
+    size_t unused = 0;
+    while (unused < watermark->measured && watermark->bottom[unused] == 0xa5)
+        unused++;
+    size_t used = watermark->reserve + watermark->measured - unused;
+    workerLastUsed = (uint32_t)used;
+    RaiseHighWater(&workerUsedHighWater, (uint32_t)used);
+}
+
+void PortMemoryTextureAlloc(size_t bytes, int onVram)
+{
+    if (onVram)
+        TrackAlloc(&textureVramCurrent, &textureVramHighWater, bytes);
+    else
+        TrackAlloc(&textureLinearCurrent, &textureLinearHighWater, bytes);
+}
+
+void PortMemoryTextureFree(size_t bytes, int onVram)
+{
+    __sync_sub_and_fetch(onVram ? &textureVramCurrent : &textureLinearCurrent, (uint32_t)bytes);
+}
+
+void PortMemoryRasterAlloc(size_t bytes)
+{
+    TrackAlloc(&rasterCurrent, &rasterHighWater, bytes);
+}
+
+void PortMemoryRasterFree(size_t bytes)
+{
+    __sync_sub_and_fetch(&rasterCurrent, (uint32_t)bytes);
+}
+
+void PortMemoryRenderTargetAlloc(size_t bytes)
+{
+    TrackAlloc(&renderTargetCurrent, &renderTargetHighWater, bytes);
+}
+
+void PortMemoryRenderTargetFree(size_t bytes)
+{
+    __sync_sub_and_fetch(&renderTargetCurrent, (uint32_t)bytes);
+}

@@ -185,6 +185,8 @@ void CMemoryMgr::ReleaseScratchPad()
 void *CMemoryMgr::MallocAlign(size_t size, size_t align, uint32)
 {
     void *memAddr = Malloc(size + align, 0);
+    if (!memAddr)
+        return NULL;
 
     void *pAlignedMem = (void *)(((uintptr_t)memAddr + align) & ~(align - 1));
     *((void **)pAlignedMem - 1) = memAddr;
@@ -194,6 +196,8 @@ void *CMemoryMgr::MallocAlign(size_t size, size_t align, uint32)
 
 void CMemoryMgr::FreeAlign(void *pMem)
 {
+    if (!pMem)
+        return;
     void *pAddr = *((void **)pMem - 1);
 
     Free(pAddr);

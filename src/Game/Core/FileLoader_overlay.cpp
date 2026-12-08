@@ -2774,6 +2774,9 @@ void CStreaming::Init2()
     ms_streamingBufferSize = 0;
     ms_disableStreaming = false;
     ms_memoryUsed = 0;
+#ifdef PLATFORM_3DS
+    PortMemoryStreamingResident(0);
+#endif
     ms_channelError = -1;
     ms_bLoadingBigModel = false;
     ms_bEnableRequestListPurge = true;
@@ -2831,11 +2834,24 @@ void CStreaming::Init2()
 
     if (ms_streamingBufferSize & 1)
         ms_streamingBufferSize++;
+#ifdef PLATFORM_3DS
+    ms_streamingBufferSize = PortMemoryCapStreamingBuffer(ms_streamingBufferSize);
+#endif
 
     // two buffers (one per channel) of half the largest file's sectors each, rounded up to even; sectors are 2048 bytes
     ms_pStreamingBuffer[0] = (char *)CMemoryMgr::MallocAlign(ms_streamingBufferSize * CDSTREAM_SECTOR_SIZE, CDSTREAM_SECTOR_SIZE, 0);
+#ifdef PLATFORM_3DS
+    if (!ms_pStreamingBuffer[0]) {
+        ms_streamingBufferSize = 0;
+        return;
+    }
+#endif
     ms_streamingBufferSize /= 2;
     ms_pStreamingBuffer[1] = ms_pStreamingBuffer[0] + ms_streamingBufferSize * CDSTREAM_SECTOR_SIZE;
+#ifdef PLATFORM_3DS
+    if (ms_pStreamingBuffer[0])
+        PortMemoryStreamingBufferAlloc(2 * ms_streamingBufferSize * CDSTREAM_SECTOR_SIZE);
+#endif
 
     ms_memoryAvailable = STREAMING_DEFAULT_MEMORY;
     desiredNumVehiclesLoaded = STREAMING_DEFAULT_VEHICLES_LOADED;

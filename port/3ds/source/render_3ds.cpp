@@ -10,6 +10,7 @@
 #include <map>
 
 #include "diagnostics_3ds.h"
+#include "memory_3ds.h"
 
 extern "C" {
 #include "im2d_shbin.h"
@@ -23,6 +24,7 @@ const int DISPLAY_HEIGHT = 240;
 const int MAX_VERTICES = 1536;
 const int MAX_INDICES = 4096;
 const int MAX_TEXTURE_SIZE = 1024;
+const RwUInt32 TOP_TARGET_BYTES = 240 * 400 * 8;
 const RwUInt32 D3DFMT_A8R8G8B8 = 21;
 const RwUInt32 D3DFMT_X8R8G8B8 = 22;
 const RwUInt32 D3DFMT_R5G6B5 = 23;
@@ -42,11 +44,13 @@ struct RasterData {
     RwUInt8 *palette;
     RwUInt32 levels;
     RwUInt32 lockedLevel;
+    RwUInt32 gpuBytes;
+    RwUInt32 cpuBytes;
     bool allocated;
     bool alpha;
 
     RasterData()
-        : pixels(NULL), palette(NULL), levels(1), lockedLevel(0), allocated(false), alpha(false)
+        : pixels(NULL), palette(NULL), levels(1), lockedLevel(0), gpuBytes(0), cpuBytes(0), allocated(false), alpha(false)
     {
         memset(&texture, 0, sizeof(texture));
     }
@@ -273,6 +277,8 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
                                 alpha ? GPU_RGBA4 : GPU_RGB565, GPU_TEX_2D, false};
     if (!C3D_TexInitWithParams(&data->texture, NULL, params))
         return false;
+    data->gpuBytes = C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel);
+    PortMemoryTextureAlloc(data->gpuBytes, false);
     data->allocated = true;
     data->alpha = alpha;
     data->levels = (RwUInt32)maxLevel + 1;
@@ -298,12 +304,14 @@ bool InitializeGraphics()
         gfxExit();
         return false;
     }
+    PortMemoryRenderTargetAlloc(TOP_TARGET_BYTES);
     C3D_RenderTargetSetOutput(topTarget, GFX_TOP, GFX_LEFT, DISPLAY_TRANSFER_FLAGS);
 
     im2dDvlb = DVLB_ParseFile((u32 *)im2d_shbin, im2d_shbin_size);
     if (!im2dDvlb || shaderProgramInit(&im2dProgram) != 0 ||
         shaderProgramSetVsh(&im2dProgram, &im2dDvlb->DVLE[0]) != 0) {
         C3D_RenderTargetDelete(topTarget);
+        PortMemoryRenderTargetFree(TOP_TARGET_BYTES);
         C3D_Fini();
         gfxExit();
         return false;
@@ -331,8 +339,12 @@ void ShutdownGraphics()
     if (!graphicsOpen)
         return;
     for (std::map<RwRaster *, RasterData>::iterator item = rasterData.begin(); item != rasterData.end(); ++item) {
-        if (item->second.allocated)
+        if (item->second.allocated) {
             C3D_TexDelete(&item->second.texture);
+            PortMemoryTextureFree(item->second.gpuBytes, false);
+        }
+        if (item->second.cpuBytes)
+            PortMemoryRasterFree(item->second.cpuBytes);
         free(item->second.pixels);
         free(item->second.palette);
     }
@@ -340,6 +352,7 @@ void ShutdownGraphics()
     shaderProgramFree(&im2dProgram);
     DVLB_Free(im2dDvlb);
     C3D_RenderTargetDelete(topTarget);
+    PortMemoryRenderTargetFree(TOP_TARGET_BYTES);
     topTarget = NULL;
     C3D_Fini();
     gfxExit();
@@ -685,8 +698,11 @@ RwBool RasterCreate(void *, void *rasterIn, RwInt32 flags)
         data.pixels = (RwUInt8 *)calloc((size_t)raster->stride * raster->height, 1);
         if (!data.pixels) {
             C3D_TexDelete(&data.texture);
+            PortMemoryTextureFree(data.gpuBytes, false);
             return FALSE;
         }
+        data.cpuBytes = (RwUInt32)raster->stride * raster->height;
+        PortMemoryRasterAlloc(data.cpuBytes);
         RwUInt32 white = 0xffffffff;
         for (RwInt32 i = 0; i < raster->width * raster->height; i++)
             memcpy(data.pixels + i * 4, &white, 4);
@@ -701,8 +717,12 @@ RwBool RasterDestroy(void *, void *rasterIn, RwInt32)
     RwRaster *raster = (RwRaster *)rasterIn;
     std::map<RwRaster *, RasterData>::iterator found = rasterData.find(raster);
     if (found != rasterData.end()) {
-        if (found->second.allocated)
+        if (found->second.allocated) {
             C3D_TexDelete(&found->second.texture);
+            PortMemoryTextureFree(found->second.gpuBytes, false);
+        }
+        if (found->second.cpuBytes)
+            PortMemoryRasterFree(found->second.cpuBytes);
         free(found->second.pixels);
         free(found->second.palette);
         rasterData.erase(found);
@@ -729,6 +749,9 @@ RwBool RasterLock(void *pixelsOut, void *rasterIn, RwInt32 access)
         data->pixels = (RwUInt8 *)calloc((size_t)raster->width * raster->height, 4);
         if (!data->pixels)
             return FALSE;
+        RwUInt32 bytes = (RwUInt32)raster->width * raster->height * 4;
+        data->cpuBytes += bytes;
+        PortMemoryRasterAlloc(bytes);
     }
     raster->originalWidth = raster->width;
     raster->originalHeight = raster->height;
@@ -766,6 +789,8 @@ RwBool RasterLockPalette(void *paletteOut, void *rasterIn, RwInt32)
         data->palette = (RwUInt8 *)calloc(256, 4);
         if (!data->palette)
             return FALSE;
+        data->cpuBytes += 256 * 4;
+        PortMemoryRasterAlloc(256 * 4);
     }
     raster->palette = data->palette;
     *(RwUInt8 **)paletteOut = data->palette;
@@ -962,8 +987,13 @@ RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
         }
         if (level < data->levels && size) {
             RwUInt8 *pixels = (RwUInt8 *)malloc(size);
+            if (pixels)
+                PortMemoryRasterAlloc(size);
             if (!pixels || RwStreamRead(stream, pixels, size) != size) {
-                free(pixels);
+                if (pixels) {
+                    PortMemoryRasterFree(size);
+                    free(pixels);
+                }
                 RwRasterDestroy(raster);
                 return FALSE;
             }
@@ -972,16 +1002,19 @@ RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
                 UploadDXT(data, level, pixels, width, height, header.d3dFormat);
             } else if (header.d3dFormat == D3DFMT_A8R8G8B8 || header.d3dFormat == D3DFMT_X8R8G8B8) {
                 if (size < width * height * 4) {
+                    PortMemoryRasterFree(size);
                     free(pixels);
                     RwRasterDestroy(raster);
                     return FALSE;
                 }
                 UploadRGBA(data, level, pixels, width, height);
             } else {
+                PortMemoryRasterFree(size);
                 free(pixels);
                 RwRasterDestroy(raster);
                 return FALSE;
             }
+            PortMemoryRasterFree(size);
             free(pixels);
         } else if (!RwStreamSkip(stream, size)) {
             RwRasterDestroy(raster);

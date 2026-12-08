@@ -334,7 +334,12 @@ int32 CStreaming::AddImageToList(const char *pImageName, bool bRegisterFiles)
 
 void CStreaming::Shutdown()
 {
+#ifdef PLATFORM_3DS
+    if (ms_pStreamingBuffer[0])
+        PortMemoryStreamingBufferFree(2 * ms_streamingBufferSize * CDSTREAM_SECTOR_SIZE);
+#endif
     CMemoryMgr::FreeAlign(ms_pStreamingBuffer[0]);
+    ms_pStreamingBuffer[0] = ms_pStreamingBuffer[1] = NULL;
     ms_streamingBufferSize = 0;
     delete ms_pExtraObjectsDir;
 }
@@ -881,6 +886,9 @@ void CStreaming::RemoveModel(int32 index)
             CTheScripts::StreamedScripts.RemoveStreamedScriptFromMemory(index - RESOURCE_ID_SCM);
 
         ms_memoryUsed -= ms_aInfoForModel[index].GetCdSize() * CDSTREAM_SECTOR_SIZE;
+#ifdef PLATFORM_3DS
+        PortMemoryStreamingResident(ms_memoryUsed);
+#endif
     }
 
     if (ms_aInfoForModel[index].InList())
@@ -1162,6 +1170,9 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
         // Accepted as the original's: class U, maintainer 2026-11-20 on #3296 (was FAKEMATCH #2832).
         // ms_aInfoForModel[index] for Android's pHasLoaded, which then takes a stack slot
         ms_memoryUsed += ms_aInfoForModel[index].GetCdSize() * CDSTREAM_SECTOR_SIZE;
+#ifdef PLATFORM_3DS
+        PortMemoryStreamingResident(ms_memoryUsed);
+#endif
     }
 
     return true;
@@ -1208,6 +1219,9 @@ bool CStreaming::FinishLoadingLargeFile(char *pBuffer, int32 index)
 
     ms_aInfoForModel[index].SetStatus(STRINFO_LOADED);
     ms_memoryUsed += ms_aInfoForModel[index].GetCdSize() * CDSTREAM_SECTOR_SIZE;
+#ifdef PLATFORM_3DS
+    PortMemoryStreamingResident(ms_memoryUsed);
+#endif
 
     if (!rt)
     {
