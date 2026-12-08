@@ -23,6 +23,9 @@ const int DISPLAY_HEIGHT = 240;
 const int MAX_VERTICES = 1536;
 const int MAX_INDICES = 4096;
 const int MAX_TEXTURE_SIZE = 1024;
+const size_t MAX_GPU_TEXTURE_BYTES = 16 * 1024 * 1024;
+const size_t MAX_LOCKED_TEXTURE_BYTES = 8 * 1024 * 1024;
+const size_t MAX_TEXTURE_SOURCE_BYTES = 4 * 1024 * 1024;
 const RwUInt32 D3DFMT_A8R8G8B8 = 21;
 const RwUInt32 D3DFMT_X8R8G8B8 = 22;
 const RwUInt32 D3DFMT_R5G6B5 = 23;
@@ -42,11 +45,15 @@ struct RasterData {
     RwUInt8 *palette;
     RwUInt32 levels;
     RwUInt32 lockedLevel;
+    RwUInt32 gpuBytes;
+    RwUInt32 lockAccess;
+    size_t pixelBytes;
     bool allocated;
     bool alpha;
 
     RasterData()
-        : pixels(NULL), palette(NULL), levels(1), lockedLevel(0), allocated(false), alpha(false)
+        : pixels(NULL), palette(NULL), levels(1), lockedLevel(0), gpuBytes(0), lockAccess(0), pixelBytes(0),
+          allocated(false), alpha(false)
     {
         memset(&texture, 0, sizeof(texture));
     }
@@ -81,6 +88,8 @@ struct RenderState {
 };
 
 std::map<RwRaster *, RasterData> rasterData;
+size_t gpuTextureBytes;
+size_t lockedTextureBytes;
 C3D_RenderTarget *topTarget;
 DVLB_s *im2dDvlb;
 shaderProgram_s im2dProgram;
@@ -118,6 +127,29 @@ RasterData *GetRasterData(RwRaster *raster)
         raster = raster->parent;
     std::map<RwRaster *, RasterData>::iterator found = rasterData.find(raster);
     return found == rasterData.end() ? NULL : &found->second;
+}
+
+void ReleasePixels(RasterData &data)
+{
+    if (data.pixels) {
+        lockedTextureBytes -= data.pixelBytes;
+        free(data.pixels);
+        data.pixels = NULL;
+        data.pixelBytes = 0;
+    }
+}
+
+void ReleaseRaster(RasterData &data)
+{
+    if (data.allocated) {
+        gpuTextureBytes -= data.gpuBytes;
+        C3D_TexDelete(&data.texture);
+        data.allocated = false;
+        data.gpuBytes = 0;
+    }
+    ReleasePixels(data);
+    free(data.palette);
+    data.palette = NULL;
 }
 
 RwUInt32 TiledOffset(RwUInt32 x, RwUInt32 y, RwUInt32 width)
@@ -255,6 +287,40 @@ void UploadDXT(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt32
     GSPGPU_FlushDataCache(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
 }
 
+void FillGpuTexture(RasterData *data)
+{
+    for (RwUInt32 level = 0; level < data->levels; level++)
+        for (RwUInt32 y = 0; y < data->texture.height >> level; y++)
+            for (RwUInt32 x = 0; x < data->texture.width >> level; x++)
+                WriteTexel(data, level, x, y, data->texture.width, 255, 255, 255, 255);
+    GSPGPU_FlushDataCache(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
+}
+
+void ReadbackRGBA(RasterData *data, RwUInt32 level, RwUInt8 *destination, RwUInt32 width, RwUInt32 height)
+{
+    u32 size;
+    RwUInt16 *source = (RwUInt16 *)C3D_Tex2DGetImagePtr(&data->texture, (int)level, &size);
+    for (RwUInt32 y = 0; y < height; y++) {
+        for (RwUInt32 x = 0; x < width; x++) {
+            RwUInt16 pixel = source[TiledOffset(x, y, data->texture.width)];
+            RwUInt8 rgba[4];
+            if (data->texture.fmt == GPU_RGB565) {
+                Expand565(pixel, rgba);
+            } else {
+                rgba[0] = (RwUInt8)(((pixel >> 12) & 15) * 17);
+                rgba[1] = (RwUInt8)(((pixel >> 8) & 15) * 17);
+                rgba[2] = (RwUInt8)(((pixel >> 4) & 15) * 17);
+                rgba[3] = (RwUInt8)((pixel & 15) * 17);
+            }
+            RwUInt8 *output = destination + (y * width + x) * 4;
+            output[0] = rgba[2];
+            output[1] = rgba[1];
+            output[2] = rgba[0];
+            output[3] = data->alpha ? rgba[3] : 255;
+        }
+    }
+}
+
 bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool alpha)
 {
     RwUInt32 width = PowerOfTwo(raster->width);
@@ -269,6 +335,11 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
         maxLevel = 0;
     if (levels > 0 && (int)(levels - 1) < maxLevel)
         maxLevel = (int)levels - 1;
+    size_t bytes = C3D_TexCalcTotalSize(width * height * 2, maxLevel);
+    if (bytes > MAX_GPU_TEXTURE_BYTES - gpuTextureBytes) {
+        PortDiagFailure("texture gpu cap", NULL, 0);
+        return false;
+    }
     C3D_TexInitParams params = {(u16)width, (u16)height, (u8)maxLevel,
                                 alpha ? GPU_RGBA4 : GPU_RGB565, GPU_TEX_2D, false};
     if (!C3D_TexInitWithParams(&data->texture, NULL, params))
@@ -276,6 +347,8 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
     data->allocated = true;
     data->alpha = alpha;
     data->levels = (RwUInt32)maxLevel + 1;
+    data->gpuBytes = bytes;
+    gpuTextureBytes += bytes;
     C3D_TexSetWrap(&data->texture, GPU_REPEAT, GPU_REPEAT);
     C3D_TexSetFilter(&data->texture, GPU_LINEAR, GPU_LINEAR);
     C3D_TexSetFilterMipmap(&data->texture, GPU_LINEAR);
@@ -330,12 +403,8 @@ void ShutdownGraphics()
 {
     if (!graphicsOpen)
         return;
-    for (std::map<RwRaster *, RasterData>::iterator item = rasterData.begin(); item != rasterData.end(); ++item) {
-        if (item->second.allocated)
-            C3D_TexDelete(&item->second.texture);
-        free(item->second.pixels);
-        free(item->second.palette);
-    }
+    for (std::map<RwRaster *, RasterData>::iterator item = rasterData.begin(); item != rasterData.end(); ++item)
+        ReleaseRaster(item->second);
     rasterData.clear();
     shaderProgramFree(&im2dProgram);
     DVLB_Free(im2dDvlb);
@@ -682,15 +751,17 @@ RwBool RasterCreate(void *, void *rasterIn, RwInt32 flags)
     if (!CreateGpuTexture(raster, &data, levels, alpha))
         return FALSE;
     if (!(flags & rwRASTERDONTALLOCATE)) {
-        data.pixels = (RwUInt8 *)calloc((size_t)raster->stride * raster->height, 1);
-        if (!data.pixels) {
-            C3D_TexDelete(&data.texture);
-            return FALSE;
-        }
-        RwUInt32 white = 0xffffffff;
-        for (RwInt32 i = 0; i < raster->width * raster->height; i++)
-            memcpy(data.pixels + i * 4, &white, 4);
-        UploadRGBA(&data, 0, data.pixels, raster->width, raster->height);
+        // task-6.2: superseded
+        // data.pixels = (RwUInt8 *)calloc((size_t)raster->stride * raster->height, 1);
+        // if (!data.pixels) {
+        //     C3D_TexDelete(&data.texture);
+        //     return FALSE;
+        // }
+        // RwUInt32 white = 0xffffffff;
+        // for (RwInt32 i = 0; i < raster->width * raster->height; i++)
+        //     memcpy(data.pixels + i * 4, &white, 4);
+        // UploadRGBA(&data, 0, data.pixels, raster->width, raster->height);
+        FillGpuTexture(&data);
     }
     rasterData[raster] = data;
     return TRUE;
@@ -701,10 +772,7 @@ RwBool RasterDestroy(void *, void *rasterIn, RwInt32)
     RwRaster *raster = (RwRaster *)rasterIn;
     std::map<RwRaster *, RasterData>::iterator found = rasterData.find(raster);
     if (found != rasterData.end()) {
-        if (found->second.allocated)
-            C3D_TexDelete(&found->second.texture);
-        free(found->second.pixels);
-        free(found->second.palette);
+        ReleaseRaster(found->second);
         rasterData.erase(found);
     }
     return TRUE;
@@ -726,10 +794,24 @@ RwBool RasterLock(void *pixelsOut, void *rasterIn, RwInt32 access)
     if (!height)
         height = 1;
     if (!data->pixels) {
-        data->pixels = (RwUInt8 *)calloc((size_t)raster->width * raster->height, 4);
+        size_t bytes = (size_t)width * height * 4;
+        if (bytes > MAX_LOCKED_TEXTURE_BYTES - lockedTextureBytes) {
+            PortDiagFailure("texture lock cap", NULL, 0);
+            return FALSE;
+        }
+        // task-6.2: superseded
+        // data->pixels = (RwUInt8 *)calloc((size_t)raster->width * raster->height, 4);
+        data->pixels = (RwUInt8 *)malloc(bytes);
         if (!data->pixels)
             return FALSE;
+        data->pixelBytes = bytes;
+        lockedTextureBytes += bytes;
+        if (access & rwRASTERLOCKNOFETCH)
+            memset(data->pixels, 0, bytes);
+        else
+            ReadbackRGBA(data, level, data->pixels, width, height);
     }
+    data->lockAccess = (RwUInt32)access;
     raster->originalWidth = raster->width;
     raster->originalHeight = raster->height;
     raster->originalStride = raster->stride;
@@ -748,11 +830,13 @@ RwBool RasterUnlock(void *, void *rasterIn, RwInt32)
     RasterData *data = GetRasterData(raster);
     if (!data || !raster->cpPixels)
         return FALSE;
-    UploadRGBA(data, data->lockedLevel, data->pixels, raster->width, raster->height);
+    if (data->lockAccess & rwRASTERLOCKWRITE)
+        UploadRGBA(data, data->lockedLevel, data->pixels, raster->width, raster->height);
     raster->width = raster->originalWidth;
     raster->height = raster->originalHeight;
     raster->stride = raster->originalStride;
     raster->cpPixels = NULL;
+    ReleasePixels(*data);
     return TRUE;
 }
 
@@ -956,7 +1040,7 @@ RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
 
     for (RwUInt32 level = 0; level < levels; level++) {
         RwUInt32 size;
-        if (RwStreamRead(stream, &size, sizeof(size)) != sizeof(size) || size > 4 * 1024 * 1024) {
+        if (RwStreamRead(stream, &size, sizeof(size)) != sizeof(size) || size > MAX_TEXTURE_SOURCE_BYTES) {
             RwRasterDestroy(raster);
             return FALSE;
         }

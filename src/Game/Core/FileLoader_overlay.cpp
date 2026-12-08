@@ -2829,6 +2829,10 @@ void CStreaming::Init2()
 
     LoadCdDirectory();
 
+#ifdef PLATFORM_3DS
+    if (ms_streamingBufferSize > 2 * STREAMING_CHANNEL_SECTOR_CAP)
+        ms_streamingBufferSize = 2 * STREAMING_CHANNEL_SECTOR_CAP;
+#endif
     if (ms_streamingBufferSize & 1)
         ms_streamingBufferSize++;
 

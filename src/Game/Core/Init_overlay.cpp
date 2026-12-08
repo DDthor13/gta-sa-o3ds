@@ -2260,6 +2260,10 @@ void CStreaming::ReadIniFile()
     }
 
     CFileMgr::CloseFile(fid);
+#ifdef PLATFORM_3DS
+    if (ms_memoryAvailable > STREAMING_DEFAULT_MEMORY)
+        ms_memoryAvailable = STREAMING_DEFAULT_MEMORY;
+#endif
 }
 
 // WeaponModelInfo.h here, ahead of the CWeaponInfo functions: the original's copy run has CWeaponModelInfo::SetWeaponInfo
