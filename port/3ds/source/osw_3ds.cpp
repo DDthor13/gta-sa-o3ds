@@ -297,7 +297,7 @@ int PortWindowGetVideoModes(PortVideoMode *modes, int maxModes)
 
 void PortWindowSetVideoMode(const PortVideoMode &) {}
 void PortWindowSwap(bool) {}
-bool PortWindowIsHeadless() { return true; }
+bool PortWindowIsHeadless() { return false; }
 
 void PortDescribeAddress(const void *, char *text, unsigned size)
 {
@@ -322,7 +322,7 @@ int main(int, char **)
     bool firstRun = true;
     RwV2d pos;
 
-    PortDiagEvent("startup", "native headless");
+    PortDiagEvent("startup", "native citro3d");
     if (!PortSelectDataDirectory(NULL, NULL)) {
         PortDiagEvent("startup failed", "data directory");
         return 1;
@@ -414,15 +414,16 @@ int main(int, char **)
                 break;
             case GS_FRONTEND:
                 RsEventHandler(rsFRONTENDIDLE, NULL);
-                if (FrontEndMenuManager.m_field5c) {
-                    FrontEndMenuManager.m_field5c = false;
-                    CTimer::EndUserPause();
-                    gamma.setGamma(FrontEndMenuManager.m_field3c / BRIGHTNESS_GAMMA_SCALE, true);
-                }
+                // task-6.1: superseded automatic frontend exit.
+                // FrontEndMenuManager.m_field5c = false;
+                // CTimer::EndUserPause();
+                // gamma.setGamma(FrontEndMenuManager.m_field3c / BRIGHTNESS_GAMMA_SCALE, true);
                 if (FrontEndMenuManager.m_field5c && !FrontEndMenuManager.WantsToLoad)
                     break;
-                gGameState = GS_INIT_PLAYING_GAME;
-                if (!FrontEndMenuManager.WantsToLoad)
+                // gGameState = GS_INIT_PLAYING_GAME;
+                if (FrontEndMenuManager.WantsToLoad)
+                    gGameState = GS_INIT_PLAYING_GAME;
+                else
                     break;
             case GS_INIT_PLAYING_GAME:
                 AudioEngine.StartLoadingTune();

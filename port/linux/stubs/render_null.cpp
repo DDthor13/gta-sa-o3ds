@@ -478,7 +478,7 @@ bool PortDeviceSystem(RwInt32 request, void *out, void *inOut, RwInt32 in, RwBoo
 
 extern "C" {
 
-#ifndef GTASA_PORT_GLES2
+#if !defined(GTASA_PORT_GLES2) && !defined(PLATFORM_3DS)
 RwDevice *_rwDeviceGetHandle(void)
 {
     static RwDevice device = {
