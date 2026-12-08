@@ -315,8 +315,6 @@ extern "C" BOOL WINAPI SetCursorPos(int, int)
     return TRUE;
 }
 
-void CAEStreamingChannel::Stop(bool) {}
-
 int main(int, char **)
 {
     bool firstRun = true;

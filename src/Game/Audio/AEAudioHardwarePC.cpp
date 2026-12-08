@@ -63,6 +63,21 @@ CAEAudioHardware::CAEAudioHardware()
 
     m_nReverbEnvironment = -1;
     m_nReverbDepth = EAXREVERB_MINROOM;
+
+#if defined(PLATFORM_3DS)
+    memset(m_pPhysicalAudioChannels, 0, sizeof(m_pPhysicalAudioChannels));
+    for (int i = 0; i < AE_NUM_PHYSICAL_CHANNELS; i++)
+        m_fRequestedChannelFrequencyScalingFactors[i] = 1.0f;
+    m_fLoudestFrontendSoundVolumeLastFrame = 0.0f;
+    m_fLoudestOverallSoundVolumeLastFrame = 0.0f;
+    m_bLoudestFrontendSoundWasSmoothDucking = false;
+    m_bLoudestOverallSoundWasSmoothDucking = false;
+    m_pBankLoader = NULL;
+    m_pTrackLoader = NULL;
+    field_DA0 = NULL;
+    field_E0C = NULL;
+    m_cTrackFlags = 0;
+#endif
 }
 
 // The scheduler (logging compiler) issues the immediate stores to BufferDesc and WaveFormat at one priority, so they
@@ -833,9 +848,14 @@ Bool8 CAEAudioHardware::Initialise()
     }
     else
     {
+#if defined(PLATFORM_3DS)
+        m_nNumAudioChannels = 24;
+        AESmoothFadeThread.SetSmoothFadeLimit(24);
+#else
         m_nNumAudioChannels = 48;
-        m_bHardwareMixing = false;
         AESmoothFadeThread.SetSmoothFadeLimit(48);
+#endif
+        m_bHardwareMixing = false;
     }
 
     for (int i = 1; i < m_nNumAudioChannels; i++)
