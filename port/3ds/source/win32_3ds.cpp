@@ -3,6 +3,7 @@
 
 #include "platform/platform.h"
 #include "diagnostics_3ds.h"
+#include "persistence_3ds.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -382,7 +383,12 @@ BOOL WINAPI MoveFileExA(LPCSTR from, LPCSTR to, DWORD flags)
         lastError = FromErrno(EEXIST);
         return FALSE;
     }
-    if (rename(source.c_str(), target.c_str()) != 0) {
+    // task-7.3: superseded direct FAT rename.
+    // if (rename(source.c_str(), target.c_str()) != 0) {
+    //     lastError = FromErrno(errno);
+    //     return FALSE;
+    // }
+    if (!PortPersistReplace(source.c_str(), target.c_str(), (flags & MOVEFILE_WRITE_THROUGH) != 0)) {
         lastError = FromErrno(errno);
         return FALSE;
     }
