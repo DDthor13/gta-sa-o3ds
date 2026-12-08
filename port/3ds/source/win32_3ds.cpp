@@ -2,6 +2,7 @@
 #include <windows.h>
 
 #include "platform/platform.h"
+#include "diagnostics_3ds.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -131,8 +132,11 @@ FileHandle *AsFile(HANDLE object)
 FILE *OpenNative(const char *name, const char *mode)
 {
     FILE *file = fopen(name, mode);
-    if (!file)
-        lastError = FromErrno(errno);
+    if (!file) {
+        int error = errno;
+        lastError = FromErrno(error);
+        PortDiagFailure("file open", name, error);
+    }
     return file;
 }
 

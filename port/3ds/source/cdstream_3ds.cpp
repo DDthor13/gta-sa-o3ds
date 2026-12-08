@@ -1,8 +1,10 @@
 #include <3ds.h>
 
 #include "platform/platform.h"
+#include "diagnostics_3ds.h"
 #include "IOP/cdstream/CdStream.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -35,6 +37,14 @@ int queueFirst, queueLast;
 
 bool SeekImage(FILE *file, unsigned int sector);
 
+const char *ImageName(FILE *file)
+{
+    for (int i = 0; i < MAX_CDIMAGES; i++)
+        if (imageFiles[i] == file)
+            return gCdImageNames[i];
+    return "<unknown>";
+}
+
 void ReaderMain(void *)
 {
     LightLock_Lock(&lock);
@@ -53,18 +63,26 @@ void ReaderMain(void *)
 
         int error = 0;
         size_t total = 0;
-        if (!file || !SeekImage(file, position)) {
+        if (!file) {
             error = CDSTREAM_STATUS_READ_ERROR;
+            PortDiagFailure("cd read", "<no image>", 0);
+        } else if (!SeekImage(file, position)) {
+            error = CDSTREAM_STATUS_READ_ERROR;
+            PortDiagFailure("cd seek", ImageName(file), errno);
         } else {
             while (total < bytes) {
                 size_t got = fread((char *)buffer + total, 1, bytes - total, file);
                 if (!got) {
-                    if (ferror(file))
+                    if (ferror(file)) {
                         error = CDSTREAM_STATUS_READ_ERROR;
+                        PortDiagFailure("cd read", ImageName(file), errno);
+                    }
                     break;
                 }
                 total += got;
             }
+            if (total != bytes && !error)
+                PortDiagFailure("cd short read", ImageName(file), 0);
         }
 
         LightLock_Lock(&lock);
@@ -163,8 +181,10 @@ int CdStreamOpen(const char *filename, bool)
     if (i == MAX_CDIMAGES)
         return 0;
     FILE *file = gtasa_fopen(ResolvePath(filename).c_str(), "rb");
-    if (!file)
+    if (!file) {
+        PortDiagFailure("cd open", filename, errno);
         return 0;
+    }
     imageFiles[i] = file;
     strncpy(gCdImageNames[i], filename, sizeof(gCdImageNames[i]) - 1);
     gCdImageNames[i][sizeof(gCdImageNames[i]) - 1] = '\0';

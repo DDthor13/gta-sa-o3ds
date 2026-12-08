@@ -1,4 +1,5 @@
 #include "platform/platform.h"
+#include "diagnostics_3ds.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -136,10 +137,17 @@ const char *PortUserDirectory()
 
 bool PortSelectDataDirectory(int *, char **)
 {
-    if (chdir(DATA_DIRECTORY) != 0)
+    if (chdir(DATA_DIRECTORY) != 0) {
+        PortDiagFailure("data chdir", DATA_DIRECTORY, errno);
         return false;
-    return access(ResolvePath("models\\gta3.img").c_str(), R_OK) == 0 &&
-           access(ResolvePath("data\\gta.dat").c_str(), R_OK) == 0;
+    }
+    bool imageReady = access(ResolvePath("models\\gta3.img").c_str(), R_OK) == 0;
+    if (!imageReady)
+        PortDiagFailure("data access", "models\\gta3.img", errno);
+    bool dataReady = access(ResolvePath("data\\gta.dat").c_str(), R_OK) == 0;
+    if (!dataReady)
+        PortDiagFailure("data access", "data\\gta.dat", errno);
+    return imageReady && dataReady;
 }
 
 extern "C" int gtasa_chdir(const char *path)
