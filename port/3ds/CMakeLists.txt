@@ -87,6 +87,7 @@ set(VORBIS_SOURCES
   ${VORBIS_DIR}/lib/bitrate.c
   ${VORBIS_DIR}/lib/block.c
   ${VORBIS_DIR}/lib/codebook.c
+  ${VORBIS_DIR}/lib/envelope.c
   ${VORBIS_DIR}/lib/floor0.c
   ${VORBIS_DIR}/lib/floor1.c
   ${VORBIS_DIR}/lib/info.c
@@ -95,6 +96,7 @@ set(VORBIS_SOURCES
   ${VORBIS_DIR}/lib/lsp.c
   ${VORBIS_DIR}/lib/mapping0.c
   ${VORBIS_DIR}/lib/mdct.c
+  ${VORBIS_DIR}/lib/psy.c
   ${VORBIS_DIR}/lib/registry.c
   ${VORBIS_DIR}/lib/res0.c
   ${VORBIS_DIR}/lib/sharedbook.c
@@ -107,10 +109,38 @@ target_link_libraries(gtasa_vorbis PRIVATE gtasa_3ds_flags)
 target_include_directories(gtasa_vorbis PRIVATE ${VORBIS_DIR}/lib)
 target_compile_definitions(gtasa_vorbis PRIVATE HAVE_ALLOCA_H)
 
+set(LINUX_PORT ${ROOT}/port/linux)
+set(PLATFORM_GAME_SOURCES
+  source/platform_stubs.cpp
+  ${LINUX_PORT}/platform/aliases.cpp
+  ${LINUX_PORT}/stubs/audio_null.cpp
+  ${LINUX_PORT}/stubs/usertracks_null.cpp)
+add_library(gtasa_platform OBJECT
+  ${PLATFORM_GAME_SOURCES}
+  ${LINUX_PORT}/platform/crt.c
+  ${LINUX_PORT}/stubs/movie_null.cpp
+  ${LINUX_PORT}/stubs/render_null.cpp)
+target_link_libraries(gtasa_platform PRIVATE gtasa_3ds_flags)
+target_include_directories(gtasa_platform PRIVATE ${ROOT}/src/Game ${ROOT}/src/RenderWare ${LINUX_PORT})
+set_property(SOURCE ${PLATFORM_GAME_SOURCES} APPEND PROPERTY COMPILE_OPTIONS ${GAME_CXX_OPTIONS})
+
+add_executable(gtasa-3ds-link
+  source/link_main.cpp
+  $<TARGET_OBJECTS:gtasa_game>
+  $<TARGET_OBJECTS:gtasa_renderware>
+  $<TARGET_OBJECTS:gtasa_thirdparty>
+  $<TARGET_OBJECTS:gtasa_ogg>
+  $<TARGET_OBJECTS:gtasa_vorbis>
+  $<TARGET_OBJECTS:gtasa_platform>)
+set_target_properties(gtasa-3ds-link PROPERTIES LINKER_LANGUAGE CXX SUFFIX ".elf")
+target_link_options(gtasa-3ds-link PRIVATE -Wl,--no-undefined -Wl,-Map,gtasa-3ds-link.map)
+target_link_directories(gtasa-3ds-link PRIVATE $ENV{DEVKITPRO}/libctru/lib)
+target_link_libraries(gtasa-3ds-link PRIVATE ctru m)
+
 list(LENGTH GAME_SOURCES GAME_COUNT)
 list(LENGTH RW_SOURCES RW_COUNT)
 list(LENGTH JPEG_SOURCES JPEG_COUNT)
 list(LENGTH ZLIB_SOURCES ZLIB_COUNT)
 list(LENGTH PNG_SOURCES PNG_COUNT)
 message(STATUS "3DS reusable units: game=${GAME_COUNT}, RenderWare=${RW_COUNT}")
-message(STATUS "3DS third-party units: jpeg=${JPEG_COUNT}, zlib=${ZLIB_COUNT}, png=${PNG_COUNT}, ogg=2, vorbis=18")
+message(STATUS "3DS third-party units: jpeg=${JPEG_COUNT}, zlib=${ZLIB_COUNT}, png=${PNG_COUNT}, ogg=2, vorbis=20")
