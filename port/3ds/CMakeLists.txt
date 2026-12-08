@@ -117,6 +117,7 @@ set(PLATFORM_GAME_SOURCES
   source/win32_3ds.cpp
   source/text_3ds.cpp
   source/cdstream_3ds.cpp
+  source/diagnostics_3ds.cpp
   ${LINUX_PORT}/platform/aliases.cpp
   ${LINUX_PORT}/stubs/audio_null.cpp
   ${LINUX_PORT}/stubs/usertracks_null.cpp)

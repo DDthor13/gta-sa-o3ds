@@ -1,5 +1,7 @@
 #include "platform/platform.h"
+#include "diagnostics_3ds.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -60,7 +62,12 @@ int TextClose(void *cookie)
 extern "C" FILE *gtasa_fopen(const char *name, const char *mode)
 {
     FILE *file = fopen(ResolvePath(name).c_str(), mode);
-    if (!file || strchr(mode, 'b') || strchr(mode, 'w') || strchr(mode, 'a') || strchr(mode, '+'))
+    if (!file) {
+        int error = errno;
+        PortDiagFailure("file open", name, error);
+        return NULL;
+    }
+    if (strchr(mode, 'b') || strchr(mode, 'w') || strchr(mode, 'a') || strchr(mode, '+'))
         return file;
     TextReader *reader = new TextReader;
     reader->file = file;

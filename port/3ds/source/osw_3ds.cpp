@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "platform/platform.h"
+#include "diagnostics_3ds.h"
 #include "Audio/AudioEngine.h"
 #include "Audio/AEStreamingChannel.h"
 #include "Control/cheat.h"
@@ -56,6 +57,7 @@ char userPath[64];
 char modeName[] = "400 X 240 X 32";
 char *videoModes[] = {modeName};
 int nullWindow;
+const char *exitReason;
 
 }  // namespace
 
@@ -252,12 +254,17 @@ bool isForegroundWindow()
 void MessageLoop()
 {
     if (!aptMainLoop()) {
+        exitReason = "Home";
+        PortDiagEvent("exit requested", exitReason);
         RsGlobal.quit = TRUE;
         return;
     }
     hidScanInput();
-    if (hidKeysDown() & KEY_START)
+    if (hidKeysDown() & KEY_START) {
+        exitReason = "Start";
+        PortDiagEvent("exit requested", exitReason);
         RsGlobal.quit = TRUE;
+    }
 }
 
 long DInput_InitMouseDevice(bool)
@@ -315,16 +322,22 @@ int main(int, char **)
     bool firstRun = true;
     RwV2d pos;
 
-    if (!PortSelectDataDirectory(NULL, NULL))
+    PortDiagEvent("startup", "native headless");
+    if (!PortSelectDataDirectory(NULL, NULL)) {
+        PortDiagEvent("startup failed", "data directory");
         return 1;
-    if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR)
+    }
+    if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR) {
+        PortDiagFailure("startup initialize", "rsINITIALIZE", 0);
         return 1;
+    }
 
     ControlsManager.MakeControllerActionsBlank();
     ControlsManager.InitDefaultControlConfiguration();
     ControlsManager.InitDefaultControlConfigMouse(MousePointerStateHelper.GetMouseSetUp(),
                                                   FrontEndMenuManager.m_ControlMethod == 0);
     if (!RsEventHandler(rsRWINITIALIZE, PsGlobal.m_field0)) {
+        PortDiagFailure("startup initialize", "rsRWINITIALIZE", 0);
         RsEventHandler(rsTERMINATE, NULL);
         return 1;
     }
@@ -384,6 +397,7 @@ int main(int, char **)
                 gGameState = GS_INIT_ONCE;
                 break;
             case GS_INIT_ONCE:
+                PortDiagEvent("state", "GS_INIT_ONCE");
                 CLoadingScreen::Init(true, false);
                 CLoadingScreen::DoPCTitleFadeIn();
                 if (!CGame::InitialiseEssentialsAfterRW())
@@ -395,6 +409,7 @@ int main(int, char **)
                 FrontEndMenuManager.m_field33 = true;
                 FrontEndMenuManager.m_MainMenu = true;
                 gGameState = GS_FRONTEND;
+                PortDiagEvent("state", "GS_FRONTEND");
                 CLoadingScreen::DoPCTitleFadeOut();
                 break;
             case GS_FRONTEND:
@@ -413,6 +428,7 @@ int main(int, char **)
                 AudioEngine.StartLoadingTune();
                 InitialiseGame();
                 gGameState = GS_PLAYING_GAME;
+                PortDiagEvent("state", "GS_PLAYING_GAME");
                 FrontEndMenuManager.m_MainMenu = false;
                 AudioEngine.InitialisePostLoading();
                 break;
@@ -450,5 +466,6 @@ int main(int, char **)
     RsEventHandler(rsRWTERMINATE, NULL);
     RsEventHandler(rsTERMINATE, NULL);
     CMemoryMgr::Shutdown();
+    PortDiagEvent(exitReason ? "clean exit" : "shutdown", exitReason ? exitReason : "game");
     return 0;
 }
