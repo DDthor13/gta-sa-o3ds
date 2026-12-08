@@ -9,13 +9,17 @@
 #include "../Core/Timer.h"
 #include "../Maths/Vector.h"
 #include "../Maths/Vector2D.h"
+#include "../ModelInfo/VehicleModelInfo.h"
 #include "Task.h"
 #include "TaskCar.h"
 #include "TaskTimer.h"
 #include "TaskTypes.h"
 #include "TaskGoTo.h"
 #include "../Peds/PlayerPed.h"
+#include "../Peds/PedGroup.h"
 #include "../Peds/pedplacement.h"
+#include "../Vehicles/Vehicle.h"
+#include "TaskBasic.h"
 
 class CPed;
 class CPedGroup;

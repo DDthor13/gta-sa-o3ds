@@ -167,7 +167,7 @@ add_library(gtasa_port_flags INTERFACE)
 target_compile_definitions(gtasa_port_flags INTERFACE PLATFORM_LINUX NOASM)
 # GTASA_PORT_SANITIZE: clang's or gcc's AddressSanitizer and UndefinedBehaviorSanitizer on everything the port compiles,
 # for a test build in a folder of its own (docs/linux-port.md#sanitizers); off by default. Errors are reported and the
-# run goes on (ASAN_OPTIONS=halt_on_error=0); -fno-sanitize=return, as PC's vorbisCloseCB ends without a return
+# run goes on (ASAN_OPTIONS=halt_on_error=0); -fno-sanitize=return retains cl's non-void fallthrough behavior
 # (-fno-strict-return above), which that check can't go on from
 option(GTASA_PORT_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer (a test build)" OFF)
 if(GTASA_PORT_SANITIZE)
@@ -209,15 +209,12 @@ target_compile_options(gtasa_port_flags INTERFACE
   # MSVC takes narrowing in braces (skeleton.cpp's key tables, clouds.cpp's RwRGBA, garages.cpp's case -2)
   $<$<COMPILE_LANGUAGE:CXX>:-Wno-narrowing>)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-  # cl 13 parses a template's body at its instantiation: TaskSeekEntity.h names CPedGroups and CTaskSimpleStandStill
-  # before any header declares them (docs/linux-port.md#c-dialect)
+  # Retain cl 13's delayed template parsing dialect
   target_compile_options(gtasa_port_flags INTERFACE $<$<COMPILE_LANGUAGE:CXX>:-fdelayed-template-parsing>)
-  # cl returns what's in eax from a non-void function that ends without a return (AEVorbisDecoder.cpp's vorbisCloseCB,
-  # whose original returns what Close leaves there); clang's C++ takes the end as unreachable and runs on into the
-  # next function (vorbisSeekCB, from libvorbisfile's ov_clear)
+  # Retain cl's non-void fallthrough behavior
   target_compile_options(gtasa_port_flags INTERFACE $<$<COMPILE_LANGUAGE:CXX>:-fno-strict-return>)
 elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-  # gcc 14 and later can make that a warning, -Wtemplate-body (an earlier gcc refuses those units)
+  # Retain warnings for GCC 14's template-body diagnostics
   if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 14)
     target_compile_options(gtasa_port_flags INTERFACE $<$<COMPILE_LANGUAGE:CXX>:-Wno-template-body>)
   endif()

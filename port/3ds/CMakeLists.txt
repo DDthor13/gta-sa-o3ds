@@ -1,0 +1,116 @@
+cmake_minimum_required(VERSION 3.16)
+project(gtasa-3ds-reusable C CXX)
+
+get_filename_component(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../.. ABSOLUTE)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+set(GTASA_RW_INCLUDE "${ROOT}/src/RenderWare/include")
+include(${ROOT}/port/linux/platform-units.cmake)
+
+file(GLOB_RECURSE GAME_SOURCES RELATIVE ${ROOT} CONFIGURE_DEPENDS ${ROOT}/src/Game/*.cpp ${ROOT}/src/Game/*.c)
+file(GLOB_RECURSE RW_SOURCES RELATIVE ${ROOT} CONFIGURE_DEPENDS ${ROOT}/src/RenderWare/*.c)
+foreach(list GAME_SOURCES RW_SOURCES)
+  set(kept)
+  foreach(source ${${list}})
+    list(FIND GTASA_PLATFORM_UNITS ${source} index)
+    if(index EQUAL -1)
+      list(APPEND kept ${ROOT}/${source})
+    endif()
+  endforeach()
+  set(${list} ${kept})
+endforeach()
+
+set(PORT_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+set(LINUX_INCLUDE ${ROOT}/port/linux/include)
+add_library(gtasa_3ds_flags INTERFACE)
+target_compile_definitions(gtasa_3ds_flags INTERFACE PLATFORM_LINUX PLATFORM_3DS NOASM __3DS__)
+target_compile_options(gtasa_3ds_flags INTERFACE
+  -fno-strict-aliasing -ffp-contract=off -fno-short-enums -fsigned-char -Wno-format-security
+  "SHELL:-isystem ${PORT_INCLUDE}" "SHELL:-isystem ${LINUX_INCLUDE}"
+  "SHELL:-include ${PORT_INCLUDE}/gtasa_3ds_compat.h"
+  $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++98 -fno-exceptions -fno-rtti -Wno-narrowing>
+  $<$<COMPILE_LANGUAGE:C>:-std=gnu99>)
+target_include_directories(gtasa_3ds_flags INTERFACE ${ROOT}/src)
+target_include_directories(gtasa_3ds_flags SYSTEM INTERFACE ${GTASA_RW_INCLUDE}
+                           ${ROOT}/thirdparty/libogg-1.3.6/include ${ROOT}/thirdparty/libvorbis-1.3.7/include)
+
+function(gtasa_quote_folders)
+  foreach(source ${ARGN})
+    get_filename_component(folder ${source} DIRECTORY)
+    set_property(SOURCE ${source} APPEND PROPERTY COMPILE_OPTIONS "-iquote${folder}")
+  endforeach()
+endfunction()
+gtasa_quote_folders(${GAME_SOURCES} ${RW_SOURCES})
+
+set(GAME_CXX_OPTIONS -funsigned-char -include ${ROOT}/src/Game/precompiled.h)
+foreach(source ${GAME_SOURCES})
+  if(source MATCHES "\\.cpp$")
+    set_property(SOURCE ${source} APPEND PROPERTY COMPILE_OPTIONS ${GAME_CXX_OPTIONS})
+  else()
+    set_property(SOURCE ${source} APPEND PROPERTY COMPILE_OPTIONS -funsigned-char)
+  endif()
+endforeach()
+
+add_library(gtasa_game OBJECT ${GAME_SOURCES})
+target_link_libraries(gtasa_game PRIVATE gtasa_3ds_flags)
+add_library(gtasa_renderware OBJECT ${RW_SOURCES})
+target_link_libraries(gtasa_renderware PRIVATE gtasa_3ds_flags)
+
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(THIRDPARTY_OUT ${CMAKE_CURRENT_BINARY_DIR}/thirdparty)
+execute_process(COMMAND ${Python3_EXECUTABLE} ${ROOT}/port/linux/tools/thirdparty.py ${THIRDPARTY_OUT}
+                RESULT_VARIABLE thirdparty_result)
+if(NOT thirdparty_result EQUAL 0)
+  message(FATAL_ERROR "thirdparty preparation failed (${thirdparty_result})")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${ROOT}/port/linux/tools/thirdparty.py
+             ${ROOT}/port/linux/thirdparty/pngrwreal.h)
+file(GLOB JPEG_SOURCES ${THIRDPARTY_OUT}/jpeg-6b/j*.c)
+list(FILTER JPEG_SOURCES EXCLUDE REGEX "/(jmemansi|jmemdos|jmemmac|jmemname)\\.c$")
+file(GLOB ZLIB_SOURCES ${THIRDPARTY_OUT}/zlib-1.1.3/*.c)
+file(GLOB PNG_SOURCES ${THIRDPARTY_OUT}/libpng-1.0.12/png*.c)
+set_source_files_properties(${JPEG_SOURCES} PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "-funsigned-char")
+add_library(gtasa_thirdparty OBJECT ${JPEG_SOURCES} ${ZLIB_SOURCES} ${PNG_SOURCES})
+target_link_libraries(gtasa_thirdparty PRIVATE gtasa_3ds_flags)
+target_include_directories(gtasa_thirdparty PRIVATE ${THIRDPARTY_OUT}/zlib-1.1.3)
+target_compile_definitions(gtasa_thirdparty PRIVATE PNG_USER_MEM_SUPPORTED PNG_NO_STDIO PNG_NO_PROGRESSIVE_READ PNG_NO_WRITE_tIME)
+target_compile_options(gtasa_thirdparty PRIVATE -w)
+target_include_directories(gtasa_game BEFORE PRIVATE ${THIRDPARTY_OUT}/jpeg-6b)
+target_compile_definitions(gtasa_game PRIVATE GTASA_PORT_IJG_JPEGLIB)
+
+set(OGG_DIR ${ROOT}/thirdparty/libogg-1.3.6)
+add_library(gtasa_ogg OBJECT ${OGG_DIR}/src/bitwise.c ${OGG_DIR}/src/framing.c)
+target_link_libraries(gtasa_ogg PRIVATE gtasa_3ds_flags)
+
+set(VORBIS_DIR ${ROOT}/thirdparty/libvorbis-1.3.7)
+set(VORBIS_SOURCES
+  ${VORBIS_DIR}/lib/bitrate.c
+  ${VORBIS_DIR}/lib/block.c
+  ${VORBIS_DIR}/lib/codebook.c
+  ${VORBIS_DIR}/lib/floor0.c
+  ${VORBIS_DIR}/lib/floor1.c
+  ${VORBIS_DIR}/lib/info.c
+  ${VORBIS_DIR}/lib/lookup.c
+  ${VORBIS_DIR}/lib/lpc.c
+  ${VORBIS_DIR}/lib/lsp.c
+  ${VORBIS_DIR}/lib/mapping0.c
+  ${VORBIS_DIR}/lib/mdct.c
+  ${VORBIS_DIR}/lib/registry.c
+  ${VORBIS_DIR}/lib/res0.c
+  ${VORBIS_DIR}/lib/sharedbook.c
+  ${VORBIS_DIR}/lib/smallft.c
+  ${VORBIS_DIR}/lib/synthesis.c
+  ${VORBIS_DIR}/lib/vorbisfile.c
+  ${VORBIS_DIR}/lib/window.c)
+add_library(gtasa_vorbis OBJECT ${VORBIS_SOURCES})
+target_link_libraries(gtasa_vorbis PRIVATE gtasa_3ds_flags)
+target_include_directories(gtasa_vorbis PRIVATE ${VORBIS_DIR}/lib)
+target_compile_definitions(gtasa_vorbis PRIVATE HAVE_ALLOCA_H)
+
+list(LENGTH GAME_SOURCES GAME_COUNT)
+list(LENGTH RW_SOURCES RW_COUNT)
+list(LENGTH JPEG_SOURCES JPEG_COUNT)
+list(LENGTH ZLIB_SOURCES ZLIB_COUNT)
+list(LENGTH PNG_SOURCES PNG_COUNT)
+message(STATUS "3DS reusable units: game=${GAME_COUNT}, RenderWare=${RW_COUNT}")
+message(STATUS "3DS third-party units: jpeg=${JPEG_COUNT}, zlib=${ZLIB_COUNT}, png=${PNG_COUNT}, ogg=2, vorbis=18")

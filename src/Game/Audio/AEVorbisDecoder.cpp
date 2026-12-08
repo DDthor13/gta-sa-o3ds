@@ -98,13 +98,12 @@ int vorbisSeekCB(void *datasource, ogg_int64_t offset, int whence)
     return ((CAEDataStream *)datasource)->Seek((long)offset, whence);
 }
 
-#pragma warning(disable : 4715)
-// the original returns nothing after the close: its result is what Close leaves in eax
 int vorbisCloseCB(void *datasource)
 {
     if (!datasource)
         return -1;
     ((CAEDataStream *)datasource)->Close();
+    return 0;
 }
 
 long vorbisTellCB(void *datasource)

@@ -8,11 +8,12 @@
 #ifndef GTASA_LINUX_COMPAT_H
 #define GTASA_LINUX_COMPAT_H
 
-/* i386, x86-64 (#4659) or arm64 (#4660): the 64-bit forms are #4421's under GTA_PORT (pointer-wide ids, saves and file
-   formats through their 32-bit layouts) and windows.h's LLP64 types. The file formats are read in place, so the target
-   must be little-endian, as all three are. */
-#if !defined(__i386__) && !defined(__x86_64__) && !defined(__aarch64__)
-#error "The Linux port builds for i386 (-m32), x86-64 or aarch64 (GTASA_PORT_ARCH); the macOS port for x86-64 or arm64"
+/* i386, x86-64 (#4659), arm64 (#4660) or the 3DS's ARM11: the 64-bit forms are #4421's under GTA_PORT (pointer-wide ids,
+   saves and file formats through their 32-bit layouts) and windows.h's LLP64 types. The file formats are read in place,
+   so the target must be little-endian. */
+#if !defined(__i386__) && !defined(__x86_64__) && !defined(__aarch64__) && \
+    !(defined(PLATFORM_3DS) && defined(__arm__))
+#error "Supported ports require i386, x86-64, aarch64 or 32-bit ARM"
 #endif
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error "The Linux port needs a little-endian target: the game reads its files and saves in place"
