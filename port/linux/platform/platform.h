@@ -73,6 +73,9 @@ void PortSettingsSetInt(const char *section, const char *name, int value);
 
 // ---- the window (window_sdl2.cpp, or window_null.cpp for the headless build) ----
 
+// macOS's Windowed setting, with the environment override
+bool PortWindowedMode();
+
 struct PortVideoMode
 {
     int width, height, depth;

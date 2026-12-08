@@ -519,8 +519,8 @@ endif()
 # the ones that read the game's headers get its flags (the precompiled header's text, /J)
 set(PLATFORM_GAME_SOURCES platform/osw_linux.cpp platform/cdstream_linux.cpp platform/aliases.cpp ${WINDOW_SOURCE}
     ${RENDER_SOURCE})
-set(PLATFORM_SOURCES platform/win32.cpp platform/crt.c platform/paths.cpp platform/settings.cpp platform/dinput_port.cpp
-    platform/diagnostics.cpp platform/hang_watchdog.cpp ${MOVIE_SOURCE}
+set(PLATFORM_SOURCES platform/win32.cpp platform/crt.c platform/paths.cpp platform/settings.cpp platform/window_mode.cpp
+    platform/dinput_port.cpp platform/diagnostics.cpp platform/hang_watchdog.cpp ${MOVIE_SOURCE}
     ${PLATFORM_GAME_SOURCES})
 if(USERTRACKS_FFMPEG)
   list(APPEND PLATFORM_SOURCES ${USERTRACKS_SOURCE})
@@ -630,6 +630,11 @@ enable_testing()
 add_executable(win32_handles_test tests/win32_handles.cpp platform/win32.cpp)
 target_link_libraries(win32_handles_test PRIVATE gtasa_port_flags pthread)
 add_test(NAME win32_handles COMMAND win32_handles_test)
+
+# Windowed mode's setting and environment override, without a window
+add_executable(window_mode_test tests/window_mode.cpp platform/window_mode.cpp platform/settings.cpp)
+target_link_libraries(window_mode_test PRIVATE gtasa_port_flags)
+add_test(NAME window_mode COMMAND window_mode_test)
 
 # The skin pipeline's reinstance (#4848): skinmbr.cpp as it is, its calls stubbed in the test, which locks an instanced
 # 4-weight skinned geometry and checks the array drawn after the reinstance holds the same vertex bytes

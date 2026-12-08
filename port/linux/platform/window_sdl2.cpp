@@ -512,8 +512,8 @@ void AddMode(PortVideoMode *modes, int &count, int maxModes, int width, int heig
 
 // The display's own modes, and the standard sizes up to the desktop's. Every one is full-screen as on PC, where the
 // game only offers exclusive modes; the window shows it on the desktop's full screen (SDL_WINDOW_FULLSCREEN_DESKTOP),
-// with no mode change, and the renderer scales the game's back buffer to it. $GTASA_PORT_WINDOWED keeps it a window of
-// the mode's size instead.
+// with no mode change, and the renderer scales the game's back buffer to it. macOS's Windowed setting or
+// $GTASA_PORT_WINDOWED keeps a window of the mode's size instead.
 int PortWindowGetVideoModes(PortVideoMode *modes, int maxModes)
 {
     int count = 0;
@@ -913,7 +913,9 @@ void PortWindowSetVideoMode(const PortVideoMode &mode)
 {
     if (!window)
         return;
-    bool fullScreen = mode.fullScreen && !getenv("GTASA_PORT_WINDOWED");
+    // task-22: superseded
+    // bool fullScreen = mode.fullScreen && !getenv("GTASA_PORT_WINDOWED");
+    bool fullScreen = mode.fullScreen && !PortWindowedMode();
     if (!fullScreen) {
         if (windowFullScreen)
             SDL_SetWindowFullscreen(window, 0);
