@@ -125,6 +125,7 @@ set_target_properties(gtasa_3ds_shaders PROPERTIES LINKER_LANGUAGE C)
 set(LINUX_PORT ${ROOT}/port/linux)
 set(PLATFORM_GAME_SOURCES
   source/osw_3ds.cpp
+  source/input_3ds.cpp
   source/paths_3ds.cpp
   source/win32_3ds.cpp
   source/text_3ds.cpp

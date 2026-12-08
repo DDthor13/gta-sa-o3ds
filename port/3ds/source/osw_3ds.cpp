@@ -7,15 +7,18 @@
 #include <rwcore.h>
 #include <rwplcore.h>
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "platform/platform.h"
 #include "diagnostics_3ds.h"
+#include "input_3ds.h"
 #include "Audio/AudioEngine.h"
 #include "Audio/AEStreamingChannel.h"
 #include "Control/cheat.h"
 #include "Control/replay.h"
+#include "Core/Camera.h"
 #include "Core/FileMgr.h"
 #include "Core/Game.h"
 #include "Core/Main.h"
@@ -58,6 +61,70 @@ char modeName[] = "400 X 240 X 32";
 char *videoModes[] = {modeName};
 int nullWindow;
 const char *exitReason;
+Port3dsInputState nativeInput;
+unsigned previousActions;
+
+struct NativeButton
+{
+    u32 native;
+    unsigned port;
+};
+
+const NativeButton nativeButtons[] = {
+    {KEY_A, PORT3DS_BUTTON_A},           {KEY_B, PORT3DS_BUTTON_B},
+    {KEY_SELECT, PORT3DS_BUTTON_SELECT}, {KEY_START, PORT3DS_BUTTON_START},
+    {KEY_DRIGHT, PORT3DS_BUTTON_DPAD_RIGHT}, {KEY_DLEFT, PORT3DS_BUTTON_DPAD_LEFT},
+    {KEY_DUP, PORT3DS_BUTTON_DPAD_UP},   {KEY_DDOWN, PORT3DS_BUTTON_DPAD_DOWN},
+    {KEY_R, PORT3DS_BUTTON_R},           {KEY_L, PORT3DS_BUTTON_L},
+    {KEY_X, PORT3DS_BUTTON_X},           {KEY_Y, PORT3DS_BUTTON_Y},
+    {KEY_ZL, PORT3DS_BUTTON_ZL},         {KEY_ZR, PORT3DS_BUTTON_ZR},
+};
+
+void ScanNativeInput()
+{
+    u32 held = hidKeysHeld();
+    nativeInput.buttons = 0;
+    for (unsigned i = 0; i < sizeof(nativeButtons) / sizeof(nativeButtons[0]); i++)
+        if (held & nativeButtons[i].native)
+            nativeInput.buttons |= nativeButtons[i].port;
+
+    circlePosition circle;
+    hidCircleRead(&circle);
+    nativeInput.circleX = circle.dx;
+    nativeInput.circleY = circle.dy;
+    circlePosition cStick;
+    hidCstickRead(&cStick);
+    nativeInput.cStickX = cStick.dx;
+    nativeInput.cStickY = cStick.dy;
+}
+
+void SendNativeActions(unsigned actions)
+{
+    const unsigned actionBits[] = {PORT3DS_ACTION_ESCAPE, PORT3DS_ACTION_WALK, PORT3DS_ACTION_RADIO_TRACK_SKIP};
+    const RsKeyCodes keyCodes[] = {rsESC, rsLALT, rsF5};
+    unsigned changed = actions ^ previousActions;
+    for (int i = 0; i < 3; i++) {
+        if (!(changed & actionBits[i]))
+            continue;
+        RsKeyStatus key = {keyCodes[i]};
+        RsKeyboardEventHandler(actions & actionBits[i] ? rsKEYDOWN : rsKEYUP, &key);
+    }
+    previousActions = actions;
+}
+
+void InitialiseNativeControls()
+{
+    // ReinitControls has no native DirectInput device.
+    AllValidWinJoys.JoyStickNum[0].bJoyAttachedToPort = false;
+    AllValidWinJoys.JoyStickNum[0].bZAxisPresent = true;
+    AllValidWinJoys.JoyStickNum[0].bZRotPresent = true;
+    ControlsManager.InitDefaultControlConfigJoyPad(JOYBUTTON_SIXTEEN);
+    ControlsManager.SetControllerKeyAssociatedWithAction(PED_CENTER_CAMERA_BEHIND_PLAYER, JOYBUTTON_SEVEN, JOY_STICK);
+    ControlsManager.SetControllerKeyAssociatedWithAction(PED_CYCLE_TARGET_LEFT, JOYBUTTON_FIVE, JOY_STICK);
+    ControlsManager.SetControllerKeyAssociatedWithAction(PED_CYCLE_TARGET_RIGHT, JOYBUTTON_SIX, JOY_STICK);
+    FrontEndMenuManager.m_ControlMethod = CONTROL_METHOD_JOYPAD;
+    CCamera::m_bUseMouse3rdPerson = false;
+}
 
 }  // namespace
 
@@ -260,11 +327,13 @@ void MessageLoop()
         return;
     }
     hidScanInput();
-    if (hidKeysDown() & KEY_START) {
-        exitReason = "Start";
-        PortDiagEvent("exit requested", exitReason);
-        RsGlobal.quit = TRUE;
-    }
+    ScanNativeInput();
+    // task-7.1: superseded Start exit.
+    // if (hidKeysDown() & KEY_START) {
+    //     exitReason = "Start";
+    //     PortDiagEvent("exit requested", exitReason);
+    //     RsGlobal.quit = TRUE;
+    // }
 }
 
 long DInput_InitMouseDevice(bool)
@@ -280,7 +349,82 @@ long DInput8_GetMouseState(DIMOUSESTATE2 *state)
 }
 
 void DIReleaseMouse() {}
-int CapturePad(unsigned int) { return 0; }
+int CapturePad(unsigned int padID)
+{
+    if (padID != 0)
+        return 0;
+    // Restore defaults after shared control reset.
+    if (ControlsManager.GetControllerKeyAssociatedWithAction(PED_FIREWEAPON, JOY_STICK) == NO_JOYBUTTONS)
+        InitialiseNativeControls();
+
+    Port3dsMappedState mapped;
+    Port3dsMapInput(nativeInput, &mapped);
+    SendNativeActions(mapped.actions);
+
+    DIJOYSTATE2 state;
+    memset(&state, 0, sizeof(state));
+    state.lX = mapped.leftX;
+    state.lY = mapped.leftY;
+    state.lZ = mapped.rightX;
+    state.lRz = mapped.rightY;
+    for (int i = 0; i < 4; i++)
+        state.rgdwPOV[i] = 0xffffffffu;
+    memcpy(state.rgbButtons, mapped.buttons, sizeof(mapped.buttons));
+
+    if (ControlsManager.m_bJoyJustInitialised) {
+        ControlsManager.m_OldJoyState = state;
+        ControlsManager.m_NewJoyState = state;
+        ControlsManager.m_bJoyJustInitialised = false;
+    } else {
+        ControlsManager.m_OldJoyState = ControlsManager.m_NewJoyState;
+        ControlsManager.m_NewJoyState = state;
+    }
+
+    RsPadEventHandler(rsPADBUTTONUP, &padID);
+    padID = CPad::GetMapPadOneToPadTwo() != 0;
+    RsPadEventHandler(rsPADBUTTONUP, &padID);
+    RsPadEventHandler(rsPADBUTTONDOWN, &padID);
+
+    CPad *pPad = CPad::GetPad(padID);
+    float padX1 = state.lX * 0.0005f;
+    float padY1 = state.lY * 0.0005f;
+    float padX2 = state.lZ * 0.0005f;
+    float padY2 = state.lRz * 0.0005f;
+
+    if (fabs(padX1) > 0.3f) {
+        if (FrontEndMenuManager.m_PrefsJoyLeftXInvert)
+            padX1 = -padX1;
+        if (!FrontEndMenuManager.m_PrefsJoyLeftAxisInvert)
+            pPad->PCTempJoyState.LeftStickX = padX1 * PAD_STICK_RANGE;
+        else
+            pPad->PCTempJoyState.LeftStickY = padX1 * PAD_STICK_RANGE;
+    }
+    if (fabs(padY1) > 0.3f) {
+        if (FrontEndMenuManager.m_PrefsJoyLeftYInvert)
+            padY1 = -padY1;
+        if (!FrontEndMenuManager.m_PrefsJoyLeftAxisInvert)
+            pPad->PCTempJoyState.LeftStickY = padY1 * PAD_STICK_RANGE;
+        else
+            pPad->PCTempJoyState.LeftStickX = padY1 * PAD_STICK_RANGE;
+    }
+    if (fabs(padX2) > 0.3f) {
+        if (FrontEndMenuManager.m_PrefsJoyRightXInvert)
+            padX2 = -padX2;
+        if (!FrontEndMenuManager.m_PrefsJoyRightAxisInvert)
+            pPad->PCTempJoyState.RightStickX = padX2 * PAD_STICK_RANGE;
+        else
+            pPad->PCTempJoyState.RightStickY = padX2 * PAD_STICK_RANGE;
+    }
+    if (fabs(padY2) > 0.3f) {
+        if (FrontEndMenuManager.m_PrefsJoyRightYInvert)
+            padY2 = -padY2;
+        if (!FrontEndMenuManager.m_PrefsJoyRightAxisInvert)
+            pPad->PCTempJoyState.RightStickY = padY2 * PAD_STICK_RANGE;
+        else
+            pPad->PCTempJoyState.RightStickX = padY2 * PAD_STICK_RANGE;
+    }
+    return 0;
+}
 extern "C" void gtaTranslateShiftKey(RsKeyCodes *, int) {}
 
 int PortWindowGetVideoModes(PortVideoMode *modes, int maxModes)
@@ -352,6 +496,7 @@ int main(int, char **)
         CFileMgr::CloseFile(file);
     }
     CFileMgr::SetDir("");
+    InitialiseNativeControls();
 
     for (;;) {
         pos.x = RsGlobal.screenWidth * 0.5f;
