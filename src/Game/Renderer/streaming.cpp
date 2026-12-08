@@ -1505,6 +1505,10 @@ void CStreaming::RequestModelStream(int32 ch)
 
     ms_aInfoForModel[index].GetCdPosnAndSize(startPosn, size);
 
+#ifdef PLATFORM_3DS
+    if (size > ms_streamingBufferSize * NUM_STREAMING_CHANNELS)
+        return;
+#endif
     if (size > ms_streamingBufferSize)
     {
         if (ch == 1 || ms_channel[1].status != STATUS_IDLE)
