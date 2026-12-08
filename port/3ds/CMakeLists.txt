@@ -32,7 +32,8 @@ target_compile_options(gtasa_3ds_flags INTERFACE
   $<$<COMPILE_LANGUAGE:C>:-std=gnu99>)
 target_include_directories(gtasa_3ds_flags INTERFACE ${ROOT}/src)
 target_include_directories(gtasa_3ds_flags SYSTEM INTERFACE ${GTASA_RW_INCLUDE}
-                           ${ROOT}/thirdparty/libogg-1.3.6/include ${ROOT}/thirdparty/libvorbis-1.3.7/include)
+                           ${ROOT}/thirdparty/libogg-1.3.6/include ${ROOT}/thirdparty/libvorbis-1.3.7/include
+                           $ENV{DEVKITPRO}/libctru/include)
 
 function(gtasa_quote_folders)
   foreach(source ${ARGN})
@@ -111,7 +112,11 @@ target_compile_definitions(gtasa_vorbis PRIVATE HAVE_ALLOCA_H)
 
 set(LINUX_PORT ${ROOT}/port/linux)
 set(PLATFORM_GAME_SOURCES
-  source/platform_stubs.cpp
+  source/osw_3ds.cpp
+  source/paths_3ds.cpp
+  source/win32_3ds.cpp
+  source/text_3ds.cpp
+  source/cdstream_3ds.cpp
   ${LINUX_PORT}/platform/aliases.cpp
   ${LINUX_PORT}/stubs/audio_null.cpp
   ${LINUX_PORT}/stubs/usertracks_null.cpp)
@@ -125,7 +130,6 @@ target_include_directories(gtasa_platform PRIVATE ${ROOT}/src/Game ${ROOT}/src/R
 set_property(SOURCE ${PLATFORM_GAME_SOURCES} APPEND PROPERTY COMPILE_OPTIONS ${GAME_CXX_OPTIONS})
 
 add_executable(gtasa-3ds-link
-  source/link_main.cpp
   $<TARGET_OBJECTS:gtasa_game>
   $<TARGET_OBJECTS:gtasa_renderware>
   $<TARGET_OBJECTS:gtasa_thirdparty>
@@ -136,6 +140,9 @@ set_target_properties(gtasa-3ds-link PROPERTIES LINKER_LANGUAGE CXX SUFFIX ".elf
 target_link_options(gtasa-3ds-link PRIVATE -Wl,--no-undefined -Wl,-Map,gtasa-3ds-link.map)
 target_link_directories(gtasa-3ds-link PRIVATE $ENV{DEVKITPRO}/libctru/lib)
 target_link_libraries(gtasa-3ds-link PRIVATE ctru m)
+add_custom_command(TARGET gtasa-3ds-link POST_BUILD
+  COMMAND $ENV{DEVKITPRO}/tools/bin/3dsxtool $<TARGET_FILE:gtasa-3ds-link> ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.3dsx
+  VERBATIM)
 
 list(LENGTH GAME_SOURCES GAME_COUNT)
 list(LENGTH RW_SOURCES RW_COUNT)
