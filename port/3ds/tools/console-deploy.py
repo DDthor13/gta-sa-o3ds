@@ -83,6 +83,7 @@ SWITCHES = {
     "draw-compare": ("marker", "freezes frames and draws them through both paths"),
     "core0-only": ("marker", "port threads stay on core 0"),
     "draw-distance": ("scale", "draw distance scale, 0.3 to 1.0 (default 1.0)"),
+    "vehicle-lod": ("scale", "vehicle low-detail switch scale, 0.3 to 1.0 (default 0.536)"),
     "stream-legacy": ("marker", "streams in CD order without a frame budget"),
     "skin-inline": ("marker", "skins on the main thread, no core 2 worker"),
     "skin-verify": ("marker", "checks each skin job against inline skinning"),
