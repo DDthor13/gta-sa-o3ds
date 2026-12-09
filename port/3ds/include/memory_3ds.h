@@ -20,7 +20,10 @@
 #define GTASA_3DS_AUDIO_MAX_BUFFER_BYTES (1024 * 1024)
 #define GTASA_3DS_AUDIO_PCM_BUDGET (4 * 1024 * 1024)
 #define GTASA_3DS_AUDIO_STREAM_SLOT_SIZE 0x6000
-#define GTASA_3DS_TEXTURE_BUDGET (16 * 1024 * 1024)
+// task-6.28: pool cap; smaller grants get less
+#define GTASA_3DS_TEXTURE_BUDGET (32 * 1024 * 1024)
+// task-6.28: pool room kept for unstreamed textures
+#define GTASA_3DS_TEXTURE_POOL_RESERVE (1024 * 1024)
 #define GTASA_3DS_LOCKED_TEXTURE_BUDGET (8 * 1024 * 1024)
 #define GTASA_3DS_TEXTURE_CONVERSION_BUDGET (4 * 1024 * 1024)
 #define GTASA_3DS_RENDER_TARGET_BUDGET (1024 * 1024)
@@ -38,6 +41,12 @@ struct PortMemoryUsage {
     size_t freeVram;
     size_t streamingResident;
     size_t streamingBuffers;
+    // task-6.28: limits from the heap split
+    size_t streamingBudget;
+    // Texture pool: in use, awaiting release, limit
+    size_t textureUsed;
+    size_t textureQueued;
+    size_t textureBudget;
     unsigned int failedAllocations;
     unsigned int degradedTextures;
     size_t degradedBytes;
@@ -68,6 +77,16 @@ void PortMemoryWorkerStackFree(size_t bytes);
 void PortMemoryWorkerStackPrepare(PortWorkerStackWatermark *watermark, size_t stackBytes);
 void PortMemoryWorkerStackCancel(PortWorkerStackWatermark *watermark);
 size_t PortMemoryWorkerStackLeave(PortWorkerStackWatermark *watermark);
+
+// task-6.28: budgets from the heap split
+void PortMemorySetBudgets(size_t texture, size_t streaming);
+size_t PortMemoryTextureBudget();
+size_t PortMemoryStreamingBudget();
+// Texture storage awaiting deferred release
+void PortMemoryTextureQueued(size_t bytes);
+void PortMemoryTextureDequeued(size_t bytes);
+// Pool room; queued bytes count as free
+size_t PortMemoryTexturePoolFree();
 
 void PortMemoryTextureAlloc(size_t bytes, int onVram);
 void PortMemoryTextureFree(size_t bytes, int onVram);

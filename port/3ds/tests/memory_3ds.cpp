@@ -211,9 +211,37 @@ void PortDiagReport(const char *event, const char *detail)
     PortDiagEvent(event, detail);
 }
 
+// task-6.28: pool room counts queued releases
+void TestTexturePool()
+{
+    CHECK(PortMemoryTextureBudget() == GTASA_3DS_TEXTURE_BUDGET);
+    CHECK(PortMemoryStreamingBudget() == GTASA_3DS_STREAMING_MEMORY_BUDGET);
+    PortMemorySetBudgets(1000, 500);
+    CHECK(PortMemoryTextureBudget() == 1000 && PortMemoryStreamingBudget() == 500);
+    PortMemoryTextureAlloc(800, 0);
+    CHECK(PortMemoryTexturePoolFree() == 200);
+    PortMemoryTextureQueued(300);
+    CHECK(PortMemoryTexturePoolFree() == 500);
+    PortMemoryUsage usage;
+    PortMemoryGetUsage(&usage);
+    CHECK(usage.textureUsed == 800 && usage.textureQueued == 300 && usage.textureBudget == 1000);
+    CHECK(usage.streamingBudget == 500);
+    PortMemoryTextureDequeued(300);
+    PortMemoryTextureFree(300, 0);
+    CHECK(PortMemoryTexturePoolFree() == 500);
+    // Over the limit leaves no room
+    PortMemoryTextureAlloc(700, 0);
+    CHECK(PortMemoryTexturePoolFree() == 0);
+    PortMemoryTextureFree(1200, 0);
+    PortMemorySnapshot("pool");
+    CHECK(strstr(lastEvent, "memory workers") != NULL);
+    PortMemorySetBudgets(GTASA_3DS_TEXTURE_BUDGET, GTASA_3DS_STREAMING_MEMORY_BUDGET);
+}
+
 int main()
 {
     TestReservationBudgets();
+    TestTexturePool();
     TestAllocator();
     TestMainWatermark();
     TestWorkerWatermarks();

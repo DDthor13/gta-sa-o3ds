@@ -303,6 +303,15 @@ void WriteLog(const Totals &t)
     tour.linearMin = 0;
     // task-6.29: periodic, batched
     PortDiagReport("counters", detail);
+
+    // task-6.28: both pools and substitutions, KiB
+    PortMemoryUsage usage;
+    PortMemoryGetUsage(&usage);
+    snprintf(detail, sizeof(detail), "texture=%lu/%lu queued=%lu streaming=%lu/%lu substituted=%u",
+             (unsigned long)(usage.textureUsed / 1024), (unsigned long)(usage.textureBudget / 1024),
+             (unsigned long)(usage.textureQueued / 1024), (unsigned long)(usage.streamingResident / 1024),
+             (unsigned long)(usage.streamingBudget / 1024), usage.degradedTextures);
+    PortDiagReport("counters pools", detail);
 }
 
 // task-6.31: one free-memory sample per interval
