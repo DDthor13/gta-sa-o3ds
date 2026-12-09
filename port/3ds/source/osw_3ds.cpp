@@ -197,8 +197,14 @@ void DescribeSystem()
     char text[48];
     // PortDiagScreenText(PORT_TEXT_BUILD, GTASA_3DS_BUILD_ID);
     // PortDiagEvent("build", GTASA_3DS_BUILD_ID);
-    // Loader service list: started as a 3dsx
-    snprintf(text, sizeof(text), "%s %s", GTASA_3DS_BUILD_ID, envIsHomebrew() ? "3dsx" : "cia");
+    // task-8.10: superseded, a direct 3dsx load has no list
+    // // Loader service list: started as a 3dsx
+    // snprintf(text, sizeof(text), "%s %s", GTASA_3DS_BUILD_ID, envIsHomebrew() ? "3dsx" : "cia");
+    // Our CIA's title id; anything else ran the 3dsx
+    u64 program = 0;
+    const u64 titleId = 0x0004000000000000ULL | ((u64)GTASA_3DS_CIA_UNIQUE_ID << 8);
+    bool installed = R_SUCCEEDED(APT_GetProgramID(&program)) && program == titleId;
+    snprintf(text, sizeof(text), "%s %s", GTASA_3DS_BUILD_ID, installed ? "cia" : "3dsx");
     PortDiagScreenText(PORT_TEXT_BUILD, text);
     PortDiagEvent("build", text);
     u32 limit = 0;

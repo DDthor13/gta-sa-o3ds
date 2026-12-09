@@ -261,6 +261,9 @@ set(GTASA_CIA_RSF ${CMAKE_CURRENT_SOURCE_DIR}/packaging/container.rsf)
 set(GTASA_CIA_ICON ${CMAKE_CURRENT_SOURCE_DIR}/packaging/icon.png)
 # Title ids avoid the reference ports (0x2F60-0x2F62, 0xF5A35, 0xF5A37).
 set(GTASA_CIA_UNIQUE_ID 0xF8A5A)
+# task-8.10: the build text names the installed title
+set_property(SOURCE source/osw_3ds.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+             GTASA_3DS_CIA_UNIQUE_ID=${GTASA_CIA_UNIQUE_ID})
 set(GTASA_CIA_PRODUCT_CODE CTR-P-SA3D)
 find_program(GTASA_MAKEROM_EXECUTABLE NAMES makerom HINTS $ENV{DEVKITPRO}/tools/bin)
 find_program(GTASA_SMDHTOOL_EXECUTABLE NAMES smdhtool HINTS $ENV{DEVKITPRO}/tools/bin)
