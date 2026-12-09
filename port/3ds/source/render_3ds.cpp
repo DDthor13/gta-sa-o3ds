@@ -1721,6 +1721,29 @@ RwBool NullTrue(void *, void *, RwInt32)
     return TRUE;
 }
 
+// task-6.23: camera textures hold no storage
+// - nothing renders or copies into them yet
+// - bind white, lock to zeroes, no budget
+// - never refused, so callers need no checks
+void CreateCameraTexture(RwRaster *raster, RasterData *data, bool alpha)
+{
+    static bool reported;
+    if (!reported)
+        PortDiagEvent("renderer", "camera textures are placeholders without storage");
+    reported = true;
+    data->alpha = alpha;
+    rasterData[raster] = *data;
+}
+
+// Log a refused non-texture raster
+void ReportRefusedRaster(const RwRaster *raster, RwInt32 flags)
+{
+    char detail[96];
+    snprintf(detail, sizeof(detail), "raster refused type=%d %dx%d format=%03lx", raster->cType, raster->width,
+             raster->height, (unsigned long)((flags & rwRASTERFORMATMASK) >> 8));
+    PortDiagEvent("renderer", detail);
+}
+
 RwBool RasterCreate(void *, void *rasterIn, RwInt32 flags)
 {
     RwRaster *raster = (RwRaster *)rasterIn;
@@ -1744,12 +1767,20 @@ RwBool RasterCreate(void *, void *rasterIn, RwInt32 flags)
                  (format & rwRASTERFORMATPIXELFORMATMASK) == rwRASTERFORMAT1555;
     RwUInt32 levels = (format & rwRASTERFORMATMIPMAP) ? 16 : 1;
     RasterData data;
+    if (raster->cType == rwRASTERTYPECAMERATEXTURE && raster->width > 0 && raster->height > 0) {
+        CreateCameraTexture(raster, &data, alpha);
+        return TRUE;
+    }
     // task-6.13: superseded failure for every raster type.
     // if (!CreateGpuTexture(raster, &data, levels, alpha))
     //     return FALSE;
     // Only plain textures may degrade
-    if (!CreateGpuTexture(raster, &data, levels, alpha, raster->cType == rwRASTERTYPETEXTURE))
+    if (!CreateGpuTexture(raster, &data, levels, alpha, raster->cType == rwRASTERTYPETEXTURE)) {
+        // task-6.23: name refused non-texture rasters
+        if (raster->cType != rwRASTERTYPETEXTURE)
+            ReportRefusedRaster(raster, flags);
         return FALSE;
+    }
     if (!(flags & rwRASTERDONTALLOCATE)) {
         // task-6.2: superseded
         // data.pixels = (RwUInt8 *)calloc((size_t)raster->stride * raster->height, 1);
