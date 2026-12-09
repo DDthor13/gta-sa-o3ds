@@ -230,6 +230,8 @@ struct SceneStats {
     unsigned offscreen;
     // Draws sampling a camera texture, skipped
     unsigned cameraTextureDraws;
+    // Colour filter multiply quads drawn
+    unsigned filterQuads;
 };
 
 std::map<RwRaster *, RasterData> rasterData;
@@ -282,7 +284,37 @@ void BindTexture(int unit, C3D_Tex *texture);
 // - 2 texture, 3 vertex colour, 4 lighting only
 // - 5 fog amount as grey
 // - 6 Im3D, 7 buildings, 8 default atomics only
+// - 9 colour filter left of a 16-column strip
 const int RENDER_DEBUG = GTASA_3DS_RENDER_DEBUG;
+// Mode 9: unfiltered columns from here
+const int DEBUG_FILTER_EDGE = DISPLAY_WIDTH - 16;
+// Mode 9: colour log interval, keeps game speed
+const unsigned DEBUG_REPORT_FRAMES = 64;
+
+// task-6.27: PC colour filter as one multiply
+// - PC: frame + copy*c1*a1 + copy*c2*a2
+// - both quads read one copy: frame*(1 + k)
+// - consecutive filter quads sum into k
+struct PendingFilter {
+    bool pending;
+    float k[3];
+    RwIm2DVertex vertices[4];
+    RwImVertexIndex indices[6];
+};
+
+// A step multiplies by at most 2
+const int MAX_FILTER_QUADS = 3;
+PendingFilter colourFilter;
+
+// Last frame's filter, for the debug log
+struct DebugFilter {
+    unsigned sources;
+    RwUInt32 source[2];
+    float k[3];
+    unsigned quads;
+    RwUInt32 quad[MAX_FILTER_QUADS];
+};
+DebugFilter debugFilter;
 
 // Last values sent for one draw class
 struct DebugClass {
@@ -1367,6 +1399,128 @@ bool SkipCameraTexture(RwRaster *raster)
     return true;
 }
 
+// The PC colour filter quad (PostEffects.cpp:1826)
+// - camera texture, SRCALPHA/ONE, vertex alpha
+// - depth test off, one colour, six indices
+bool ColourFilterQuad(RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32 numVertices, RwInt32 numIndices)
+{
+    if (type != rwPRIMTYPETRILIST || numVertices != 4 || numIndices != 6)
+        return false;
+    if (!CameraTexture(state.texture) || !state.vertexAlpha || state.depthTest)
+        return false;
+    if (state.sourceBlend != rwBLENDSRCALPHA || state.destBlend != rwBLENDONE)
+        return false;
+    for (int i = 1; i < 4; i++)
+        if (vertices[i].emissiveColor != vertices[0].emissiveColor)
+            return false;
+    return true;
+}
+
+// Add one filter quad's term to k
+// - term: copy * colour * alpha
+// - the copy is opaque, sampled 1:1
+bool DeferColourFilter(RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32 numVertices,
+                       const RwImVertexIndex *indices, RwInt32 numIndices)
+{
+    if (!ColourFilterQuad(type, vertices, numVertices, numIndices))
+        return false;
+    if (!colourFilter.pending) {
+        memcpy(colourFilter.vertices, vertices, sizeof(colourFilter.vertices));
+        memcpy(colourFilter.indices, indices, sizeof(colourFilter.indices));
+        colourFilter.k[0] = colourFilter.k[1] = colourFilter.k[2] = 0.0f;
+        colourFilter.pending = true;
+    }
+    RwUInt32 color = vertices[0].emissiveColor;
+    float alpha = ((color >> 24) & 0xff) / 255.0f;
+    for (int c = 0; c < 3; c++)
+        colourFilter.k[c] += ((color >> (16 - 8 * c)) & 0xff) / 255.0f * alpha;
+    if (RENDER_DEBUG) {
+        if (debugFilter.sources < 2)
+            debugFilter.source[debugFilter.sources] = color;
+        debugFilter.sources++;
+    }
+    return true;
+}
+
+// Mode 9: one opaque 6x6 patch at x
+void DrawDebugPatch(float x, RwUInt32 color)
+{
+    static const float corners[6][2] = {{0, 0}, {6, 0}, {0, 6}, {6, 0}, {6, 6}, {0, 6}};
+    C3D_ImmDrawBegin(GPU_TRIANGLES);
+    for (int i = 0; i < 6; i++) {
+        RwIm2DVertex vertex = colourFilter.vertices[0];
+        vertex.x = x + corners[i][0];
+        vertex.y = corners[i][1];
+        vertex.emissiveColor = color;
+        SendVertex(&vertex);
+    }
+    C3D_ImmDrawEnd();
+}
+
+// Draw the pending filter: frame * (1 + k)
+// - blend: dst * colour + dst, alpha kept
+// - a quad at most doubles a channel
+// - each step divides the remainder: exact product
+// - error: half of 1/255 of dst per quad
+void FlushColourFilter()
+{
+    if (!colourFilter.pending)
+        return;
+    colourFilter.pending = false;
+    if (!frameActive)
+        return;
+    float factor[3];
+    for (int c = 0; c < 3; c++)
+        factor[c] = 1.0f + colourFilter.k[c];
+    RenderState saved = state;
+    state.texture = NULL;
+    state.vertexAlpha = false;
+    state.fog = false;
+    state.depthTest = false;
+    state.depthWrite = false;
+    state.stencil = false;
+    state.alphaFunction = rwALPHATESTFUNCTIONALWAYS;
+    DrawTexture texture = {NULL, rwFILTERNEAREST, rwTEXTUREADDRESSCLAMP, rwTEXTUREADDRESSCLAMP};
+    UseProgram(PROGRAM_IM2D);
+    ApplyRenderState(texture, false);
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_DST_COLOR, GPU_ONE, GPU_ZERO, GPU_ONE);
+    native.blendValid = false;
+    for (int quad = 0; quad < MAX_FILTER_QUADS; quad++) {
+        RwUInt32 color = 0xff000000;
+        for (int c = 0; c < 3; c++) {
+            float step = factor[c] > 2.0f ? 1.0f : factor[c] - 1.0f;
+            int level = (int)(step * 255.0f + 0.5f);
+            if (level < 0)
+                level = 0;
+            color |= (RwUInt32)level << (16 - 8 * c);
+            factor[c] /= 1.0f + level / 255.0f;
+        }
+        if (!(color & 0xffffff) || !ReserveCommands(6))
+            break;
+        C3D_ImmDrawBegin(GPU_TRIANGLES);
+        for (int i = 0; i < 6; i++) {
+            RwIm2DVertex vertex = colourFilter.vertices[colourFilter.indices[i]];
+            vertex.emissiveColor = color;
+            if (RENDER_DEBUG == 9 && vertex.x > DEBUG_FILTER_EDGE)
+                vertex.x = DEBUG_FILTER_EDGE;
+            SendVertex(&vertex);
+        }
+        C3D_ImmDrawEnd();
+        frameStats.filterQuads++;
+        if (RENDER_DEBUG && debugFilter.quads < MAX_FILTER_QUADS)
+            debugFilter.quad[debugFilter.quads++] = color;
+    }
+    if (RENDER_DEBUG)
+        memcpy(debugFilter.k, colourFilter.k, sizeof(debugFilter.k));
+    // Mode 9: quad colours as corner patches
+    if (RENDER_DEBUG == 9) {
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+        for (unsigned quad = 0; quad < debugFilter.quads && ReserveCommands(6); quad++)
+            DrawDebugPatch(8.0f * quad, debugFilter.quad[quad]);
+    }
+    state = saved;
+}
+
 RwBool SubmitIndexed(RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32 numVertices,
                      const RwImVertexIndex *indices, RwInt32 numIndices)
 {
@@ -1377,6 +1531,10 @@ RwBool SubmitIndexed(RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32
     for (RwInt32 i = 0; i < numIndices; i++)
         if (indices[i] >= numVertices)
             return FALSE;
+    // task-6.27: filter quads become one multiply
+    if (DeferColourFilter(type, vertices, numVertices, indices, numIndices))
+        return TRUE;
+    FlushColourFilter();
     if (!ReserveCommands(numIndices))
         return FALSE;
     if (SkipCameraTexture(state.texture))
@@ -1401,6 +1559,7 @@ RwBool SubmitPrimitive(RwPrimitiveType type, RwIm2DVertex *vertices, RwInt32 num
         return FALSE;
     if (type != rwPRIMTYPETRILIST && type != rwPRIMTYPETRISTRIP && type != rwPRIMTYPETRIFAN)
         return FALSE;
+    FlushColourFilter();
     if (!ReserveCommands(numVertices))
         return FALSE;
     if (SkipCameraTexture(state.texture))
@@ -1722,6 +1881,12 @@ void ReportDebug()
              debugClearColor.red, debugClearColor.green, debugClearColor.blue, debugClearColor.alpha,
              (long)debugClearMode, Milli(view.fogScale * 1000.0f), Milli(view.fogOffset), RENDER_DEBUG);
     fprintf(file, "colour view: %s\n", detail);
+    // Filter sources and quads as ARGB
+    const DebugFilter &f = debugFilter;
+    fprintf(file, "colour filter: sources=%u src=%08lx,%08lx k=%d,%d,%d quads=%u quad=%08lx,%08lx,%08lx\n",
+            f.sources, (unsigned long)f.source[0], (unsigned long)f.source[1], Milli(f.k[0]), Milli(f.k[1]),
+            Milli(f.k[2]), f.quads, (unsigned long)f.quad[0],
+            (unsigned long)f.quad[1], (unsigned long)f.quad[2]);
     for (int i = 0; i < debugDrawCount; i++) {
         const DebugDraw &d = debugDraws[i];
         fprintf(file,
@@ -1766,10 +1931,14 @@ void ReportScene()
     sceneTotals.rejected += frameStats.rejected;
     sceneTotals.offscreen += frameStats.offscreen;
     sceneTotals.cameraTextureDraws += frameStats.cameraTextureDraws;
+    sceneTotals.filterQuads += frameStats.filterQuads;
     if (!frameStats.draws && !frameStats.rejected)
         return;
     // Every frame: the capture shows the last
-    if (RENDER_DEBUG)
+    // - mode 9 keeps game speed: patches carry k
+    // task-6.27: superseded
+    // if (RENDER_DEBUG)
+    if (RENDER_DEBUG && (RENDER_DEBUG != 9 || !(presentedFrames % DEBUG_REPORT_FRAMES)))
         ReportDebug();
     if (!sceneFrames)
         sceneStartTick = svcGetSystemTick();
@@ -1787,13 +1956,13 @@ void ReportScene()
     char detail[256];
     snprintf(detail, sizeof(detail),
              "scene draws=%u vertices=%u indices=%u white=%u rejected=%u offscreen=%u gx=%lu geometry=%lu/%lu "
-             "transient=%lu frameUs=%lu degraded=%u fog=%d/%d/%08lx camtex=%u",
+             "transient=%lu frameUs=%lu degraded=%u fog=%d/%d/%08lx camtex=%u filter=%u",
              sceneTotals.draws / sceneFrames, sceneTotals.vertices / sceneFrames, sceneTotals.indices / sceneFrames,
              sceneTotals.whiteDraws / sceneFrames, sceneTotals.rejected, sceneTotals.offscreen / sceneFrames,
              (unsigned long)(C3D_GetCmdBufUsage() * GX_COMMAND_BUFFER_BYTES), (unsigned long)geometryBytes,
              (unsigned long)geometryPeak, (unsigned long)transientPeak, frameUs, usage.degradedTextures,
              (int)view.fogStart, (int)view.farPlane, (unsigned long)state.fogColor,
-             sceneTotals.cameraTextureDraws / sceneFrames);
+             sceneTotals.cameraTextureDraws / sceneFrames, sceneTotals.filterQuads / sceneFrames);
     // task-6.29: periodic, batched
     PortDiagReport("renderer", detail);
     memset(&sceneTotals, 0, sizeof(sceneTotals));
@@ -2077,6 +2246,7 @@ void PortRenderEndPasses()
 // - one indexed buffered draw per eye
 bool PortRenderDrawMesh(const PortWorldMesh &mesh)
 {
+    FlushColourFilter();
     if (!PortRenderWorldReady() || !mesh.vertices || !mesh.indices || !mesh.numIndices) {
         PortRenderRejectMesh("world draw outside frame");
         return false;
@@ -2462,6 +2632,7 @@ void ReportCommandBuffer()
 RwBool RasterShow(void *, void *, RwInt32)
 {
     if (frameActive) {
+        FlushColourFilter();
         // Im3D data, before any draw executes
         FlushForGpu(transientBuffer, transientUsed);
         ReportScene();
@@ -2512,6 +2683,8 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         transientUsed = 0;
         memset(&frameStats, 0, sizeof(frameStats));
         debugDrawCount = 0;
+        colourFilter.pending = false;
+        memset(&debugFilter, 0, sizeof(debugFilter));
     }
     C3D_FrameDrawOn(topTarget);
     // task-6.16: superseded
@@ -2529,6 +2702,7 @@ RwBool CameraClear(void *, void *colorIn, RwInt32 mode)
     }
     if (!frameActive)
         return FALSE;
+    FlushColourFilter();
     RwRGBA *color = (RwRGBA *)colorIn;
     RwUInt32 clearColor = ((RwUInt32)color->red << 24) | ((RwUInt32)color->green << 16) |
                           ((RwUInt32)color->blue << 8) | color->alpha;
