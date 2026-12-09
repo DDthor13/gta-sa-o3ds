@@ -10,6 +10,7 @@
 #include "diagnostics_screen_3ds.h"
 #include "memory_3ds.h"
 #include "threads_3ds.h"
+#include "update_stage_3ds.h"
 #include "visibility_3ds.h"
 
 extern "C" {
@@ -133,6 +134,12 @@ struct Totals {
     unsigned long long classModelTriangles[PORT_ENTITY_CLASSES];
     // task-6.31: frames of half a second or more
     unsigned slowFrames;
+    // task-8.8: update time and entries per stage, and counts
+    // - a switch is one tick read
+    unsigned long long updateStage[PORT_UPDATE_STAGES];
+    unsigned updateCalls[PORT_UPDATE_STAGES];
+    unsigned updateCounts[PORT_UPDATE_COUNTS];
+    unsigned updateSwitches;
 };
 
 // task-6.35: one entity drawn this frame
@@ -164,6 +171,9 @@ struct Sample {
     unsigned long long begun;
     bool began;
     bool open;
+    // task-8.8: stage running, and since when
+    int updateCurrent;
+    unsigned long long updateSince;
     Totals totals;
 };
 
@@ -277,6 +287,13 @@ void Add(Totals &into, const Totals &from)
         into.classModelTriangles[i] += from.classModelTriangles[i];
     }
     into.slowFrames += from.slowFrames;
+    for (int i = 0; i < PORT_UPDATE_STAGES; i++) {
+        into.updateStage[i] += from.updateStage[i];
+        into.updateCalls[i] += from.updateCalls[i];
+    }
+    for (int i = 0; i < PORT_UPDATE_COUNTS; i++)
+        into.updateCounts[i] += from.updateCounts[i];
+    into.updateSwitches += from.updateSwitches;
 }
 
 // task-6.35: record slot of entity, probing
@@ -525,6 +542,99 @@ void SampleMemory()
         tour.linearMin = usage.freeLinear;
 }
 
+#ifdef GTASA_3DS_UPDATE_STAGES
+// task-8.8: stage groups on the bottom screen, three rows of six
+// - milliseconds per frame; one decimal below 10, whole above
+// - a group sums the stages named in its mask
+struct StageGroup {
+    const char *label;
+    unsigned mask;
+};
+
+#define STAGE_BIT(stage) (1u << (stage))
+
+const StageGroup STAGE_GROUPS[] = {
+    {"st", STAGE_BIT(PORT_UPDATE_STREAM)},
+    {"sc", STAGE_BIT(PORT_UPDATE_SCRIPT)},
+    {"pc", STAGE_BIT(PORT_UPDATE_POPULATION) | STAGE_BIT(PORT_UPDATE_CARS)},
+    {"pd", STAGE_BIT(PORT_UPDATE_EVENTS) | STAGE_BIT(PORT_UPDATE_CONTROL_PED) | STAGE_BIT(PORT_UPDATE_AFTER_COLLISION)},
+    {"vh", STAGE_BIT(PORT_UPDATE_CONTROL_VEHICLE)},
+    {"an", STAGE_BIT(PORT_UPDATE_ANIM)},
+    {"wd", STAGE_BIT(PORT_UPDATE_CONTROL_OBJECT) | STAGE_BIT(PORT_UPDATE_OBJECT_LOGIC) | STAGE_BIT(PORT_UPDATE_WORLD)},
+    {"cl", STAGE_BIT(PORT_UPDATE_COLLISION) | STAGE_BIT(PORT_UPDATE_SHIFT)},
+    {"cm", STAGE_BIT(PORT_UPDATE_CAMERA)},
+    {"fx", STAGE_BIT(PORT_UPDATE_PARTICLES) | STAGE_BIT(PORT_UPDATE_EFFECTS) | STAGE_BIT(PORT_UPDATE_WATER)},
+    {"pl", STAGE_BIT(PORT_UPDATE_PLANTS)},
+    {"sh", STAGE_BIT(PORT_UPDATE_SHADOWS)},
+    {"au", STAGE_BIT(PORT_UPDATE_AUDIO)},
+    {"vs", STAGE_BIT(PORT_UPDATE_VISIBLE)},
+    {"pr", STAGE_BIT(PORT_UPDATE_PRERENDER)},
+    {"ot", STAGE_BIT(PORT_UPDATE_OTHER)}};
+const int STAGE_GROUP_COUNT = sizeof(STAGE_GROUPS) / sizeof(STAGE_GROUPS[0]);
+const int STAGE_GROUP_COLUMNS = 6;
+
+void ShowUpdate(const Totals &t)
+{
+    char text[160];
+    size_t used = 0;
+    for (int i = 0; i < STAGE_GROUP_COUNT && used < sizeof(text); i++) {
+        unsigned long long ticks = 0;
+        for (int stage = 0; stage < PORT_UPDATE_STAGES; stage++)
+            if (STAGE_GROUPS[i].mask & STAGE_BIT(stage))
+                ticks += t.updateStage[stage];
+        unsigned long us = PerFrameUs(t, ticks);
+        // Tenths of a millisecond, rounded; whole above ten
+        unsigned long tenths = (us + 50) / 100;
+        bool last = i == STAGE_GROUP_COUNT - 1;
+        const char *separator = last ? "" : i % STAGE_GROUP_COLUMNS == STAGE_GROUP_COLUMNS - 1 ? "\n" : " ";
+        if (tenths >= 100)
+            used += snprintf(text + used, sizeof(text) - used, "%s%lu%s", STAGE_GROUPS[i].label, (tenths + 5) / 10,
+                             separator);
+        else
+            used += snprintf(text + used, sizeof(text) - used, "%s%lu.%lu%s", STAGE_GROUPS[i].label, tenths / 10,
+                             tenths % 10, separator);
+    }
+    PortDiagScreenUpdateSplit(text);
+}
+
+// task-8.8: log names of the stages, in enum order
+const char *const STAGE_NAMES[PORT_UPDATE_STAGES] = {"other", "stream", "script", "pop",  "cars",  "events", "anim", "ctlPed",
+                                              "ctlVeh", "ctlObj", "objLogic", "coll", "shift", "afterCol", "world",
+                                              "cam",   "fx",     "fxMisc", "plants", "shadows", "water", "audio", "vis", "pre"};
+
+// task-8.8: second log line, microseconds per frame
+// - sum is the named stages; other is the rest of update
+// - ovh is the stage tick reads at the measured cost of one read
+void WriteUpdateLog(const Totals &t)
+{
+    unsigned long long named = 0;
+    for (int i = PORT_UPDATE_OTHER + 1; i < PORT_UPDATE_STAGES; i++)
+        named += t.updateStage[i];
+    char detail[340];
+    int used = snprintf(detail, sizeof(detail), "n=%u update=%lu sum=%lu", t.frames, PerFrameUs(t, t.update),
+                        PerFrameUs(t, named));
+    for (int i = 0; i < PORT_UPDATE_STAGES && used > 0 && (size_t)used < sizeof(detail); i++)
+        used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu", STAGE_NAMES[i], PerFrameUs(t, t.updateStage[i]));
+    if (used > 0 && (size_t)used < sizeof(detail))
+        snprintf(detail + used, sizeof(detail) - used, " switches=%lu tick=%luns ovh=%lu", PerFrame(t, t.updateSwitches),
+                 (unsigned long)(tickCost * 1000000000ULL / SYSCLOCK_ARM11),
+                 PerFrameUs(t, t.updateSwitches * tickCost));
+    PortDiagReport("counters update", detail);
+    // Entries per frame: entities for the control stages
+    snprintf(detail, sizeof(detail),
+             "n=%u ctlPed=%lu ctlVeh=%lu ctlObj=%lu objLogic=%lu anim=%lu/%lu coll=%lu/%lu/%lu shift=%lu "
+             "popCalls=%lu carCalls=%lu",
+             t.frames, PerFrame(t, t.updateCalls[PORT_UPDATE_CONTROL_PED]),
+             PerFrame(t, t.updateCalls[PORT_UPDATE_CONTROL_VEHICLE]), PerFrame(t, t.updateCalls[PORT_UPDATE_CONTROL_OBJECT]),
+             PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_OBJECT_LOGIC]), PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_ANIM]),
+             PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_ANIM_ACTIVE]), PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_COLLISION_FIRST]),
+             PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_COLLISION_REPEAT]), PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_COLLISION_STUCK]),
+             PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_SHIFT]), PerFrame(t, t.updateCalls[PORT_UPDATE_POPULATION]),
+             PerFrame(t, t.updateCalls[PORT_UPDATE_CARS]));
+    PortDiagReport("counters update counts", detail);
+}
+#endif
+
 // Close the interval: screen each, log every fifth
 void EndInterval(unsigned long long now)
 {
@@ -539,6 +649,9 @@ void EndInterval(unsigned long long now)
     Add(logged, stream);
     SampleMemory();
     ShowScreen(screen);
+#ifdef GTASA_3DS_UPDATE_STAGES
+    ShowUpdate(screen);
+#endif
     // task-8.9: per-thread busy times, own block
     PortThreadsInterval(now - intervalStart, (intervals + 1) % LOG_INTERVALS == 0);
     memset(&screen, 0, sizeof(screen));
@@ -546,6 +659,9 @@ void EndInterval(unsigned long long now)
     if (++intervals % LOG_INTERVALS)
         return;
     WriteLog(logged);
+#ifdef GTASA_3DS_UPDATE_STAGES
+    WriteUpdateLog(logged);
+#endif
     memset(&logged, 0, sizeof(logged));
 }
 
@@ -594,6 +710,9 @@ void PortCountersFrameStart()
     pendingCarried = 0;
     // Frame time includes it; rest absorbs it
     sample.start = Tick() - sample.carried;
+    // task-8.8: stages count from the end of the carried time
+    sample.updateCurrent = PORT_UPDATE_OTHER;
+    sample.updateSince = sample.start + sample.carried;
     if (!intervalStart)
         intervalStart = sample.start;
 }
@@ -601,8 +720,11 @@ void PortCountersFrameStart()
 void PortCountersFrameBegin(unsigned long long start, unsigned long long synced, unsigned long long begun,
                             float gpuDrawMs)
 {
-    if (!sample.began)
+    if (!sample.began) {
         sample.totals.update = start - sample.start - sample.carried;
+        // task-8.8: close the running stage
+        sample.totals.updateStage[sample.updateCurrent] += start - sample.updateSince;
+    }
     sample.began = true;
     sample.open = true;
     sample.begun = begun;
@@ -826,6 +948,40 @@ void PortCountersOrigin()
     tour.path = 0.0f;
 }
 
+#ifdef GTASA_3DS_UPDATE_STAGES
+// task-8.8: ignored outside the update part of a frame
+int PortUpdateEnter(int stage)
+{
+    if (!sample.start || sample.began)
+        return -1;
+    unsigned long long now = Tick();
+    int previous = sample.updateCurrent;
+    sample.totals.updateStage[previous] += now - sample.updateSince;
+    sample.totals.updateCalls[stage]++;
+    sample.totals.updateSwitches++;
+    sample.updateCurrent = stage;
+    sample.updateSince = now;
+    return previous;
+}
+
+void PortUpdateLeave(int previous)
+{
+    if (previous < 0 || !sample.start || sample.began)
+        return;
+    unsigned long long now = Tick();
+    sample.totals.updateStage[sample.updateCurrent] += now - sample.updateSince;
+    sample.totals.updateSwitches++;
+    sample.updateCurrent = previous;
+    sample.updateSince = now;
+}
+
+void PortUpdateCount(int count)
+{
+    if (sample.start && !sample.began)
+        sample.totals.updateCounts[count]++;
+}
+#endif
+
 void PortCountersFrameEnd()
 {
     if (!sample.start)
@@ -840,8 +996,12 @@ void PortCountersFrameEnd()
     t.frame = now - sample.start;
     t.maxFrame = t.frame;
     t.slowFrames = t.frame >= SLOW_FRAME_TICKS;
-    if (!sample.began)
+    if (!sample.began) {
         t.update = t.frame - sample.carried;
+        // task-8.8: no camera begin; the stage runs to the end
+        t.updateStage[sample.updateCurrent] += now - sample.updateSince;
+        sample.began = true;
+    }
     // task-6.35: pairs need the whole frame
     CloseRecords(t);
     unsigned long long named = t.update + t.sync + t.gpuWait + t.render + t.end;

@@ -14,6 +14,7 @@ typedef void (*ThreadFunc)(void *);
 #define R_FAILED(result) ((Result)(result) < 0)
 #define SYSCLOCK_ARM11 268111856
 enum MemRegion { MEMREGION_APPLICATION = 1 };
+enum { GPU_TRIANGLES = 0 };
 
 struct PrintConsole { int unused; };
 typedef int LightLock;
@@ -40,6 +41,7 @@ extern "C" void gfxScreenSwapBuffers(gfxScreen_t screen, bool hasStereo);
 extern "C" PrintConsole *consoleInit(gfxScreen_t screen, PrintConsole *console);
 extern "C" int consoleClear();
 extern "C" int iprintf(const char *format, ...);
+extern "C" Thread threadGetCurrent();
 extern "C" Thread threadCreate(ThreadFunc entrypoint, void *arg, size_t stack_size, int prio, int core_id,
                                bool detached);
 extern "C" Result APT_CheckNew3DS(bool *out);
