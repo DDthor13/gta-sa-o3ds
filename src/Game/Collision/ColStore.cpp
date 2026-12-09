@@ -428,6 +428,10 @@ void CColStore::RemoveAllCollision()
 
 void CColStore::LoadAllBoundingBoxes()
 {
+#ifdef PLATFORM_3DS
+    // task-6.47: the cache holds this data
+    CColAccel::checkCollision();
+#endif
     if (CColAccel::isCacheLoading())
         CColAccel::cacheLoadCol();
     else
@@ -456,7 +460,12 @@ void CColStore::BoundingBoxesPostProcess()
         {
             ColDef *pColDef = ms_pColPool->GetSlot(i);
 
+#ifdef PLATFORM_3DS
+            // task-6.47: from the cache whenever the bounds were
+            if (CColAccel::isColCacheLoading())
+#else
             if (CColAccel::isCacheLoading())
+#endif
             {
                 CColAccel::getColDef(*pColDef);
             }
