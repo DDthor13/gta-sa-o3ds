@@ -20,6 +20,7 @@ struct PortWorldVertex {
     // Prelit or day colour
     RwRGBA color;
     // Night colour, day when absent
+    // - car pipeline: packed second UV (task-6.24)
     RwRGBA night;
     // Normal times 127, w unused
     RwInt8 normal[4];
@@ -79,6 +80,34 @@ void PortRenderSetCameraRelative();
 void PortRenderSetLights(const PortWorldLights *lights);
 // Day/night balance: 0 day, 1 night, negative off
 void PortRenderSetDayNight(RwReal balance);
+
+// task-6.24: car pipeline terms of the next draws
+// - env map: unit 2 at texcoord2, stage 1
+// - specular: added to the vertex colour
+struct PortRenderPass {
+    // NULL: no env map
+    RwTexture *envTexture;
+    // Camera-space normal, else second UV
+    bool envNormal;
+    // Transform rows of (x, y, z, 1), projected
+    float envU[4];
+    float envV[4];
+    float envW[4];
+    // Map added times this
+    float coefficient;
+    // Map blended in by this
+    float blend;
+    bool specular;
+    // World direction toward the light
+    RwV3d specularToLight;
+    // Light times material specular
+    float specularColor[3];
+    float specularPower;
+};
+// NULL ends the terms
+void PortRenderSetPass(const PortRenderPass *pass);
+// After an atomic: unit 2 white, chain rebuilt
+void PortRenderEndPasses();
 
 // The shared eye-aware draw helper
 bool PortRenderDrawMesh(const PortWorldMesh &mesh);
