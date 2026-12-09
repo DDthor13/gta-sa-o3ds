@@ -24,6 +24,8 @@ const char USER_DIRECTORY[] = "sdmc:/3ds/gtasa/user";
 const char NEW_GAME_MARKER[] = "sdmc:/3ds/gtasa/user/test-new-game";
 const char TEST_INPUT_SCRIPT[] = "sdmc:/3ds/gtasa/user/test-input";
 const char FLUSH_EXPLICIT_MARKER[] = "sdmc:/3ds/gtasa/user/flush-explicit";
+const char DRAW_CITRO3D_MARKER[] = "sdmc:/3ds/gtasa/user/draw-citro3d";
+const char DRAW_COMPARE_MARKER[] = "sdmc:/3ds/gtasa/user/draw-compare";
 const char DRAW_DISTANCE_FILE[] = "sdmc:/3ds/gtasa/user/draw-distance";
 const size_t MAX_CACHED_DIRECTORIES = 64;
 const size_t MAX_CACHED_DIRECTORY_ENTRIES = 2048;
@@ -263,6 +265,18 @@ int PortReadTestInputScript(char *text, unsigned size)
 bool PortTestFlushExplicitRequested()
 {
     return access(FLUSH_EXPLICIT_MARKER, F_OK) == 0;
+}
+
+// task-6.46: world draws through citro3d
+bool PortTestDrawCitro3dRequested()
+{
+    return access(DRAW_CITRO3D_MARKER, F_OK) == 0;
+}
+
+// task-6.46: frozen frames, both draw paths
+bool PortTestDrawCompareRequested()
+{
+    return access(DRAW_COMPARE_MARKER, F_OK) == 0;
 }
 
 // task-8.7: bytes read, -1 when absent

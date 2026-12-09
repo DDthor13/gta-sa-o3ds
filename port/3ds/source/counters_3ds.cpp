@@ -367,8 +367,10 @@ unsigned long NsPer(unsigned long long ticks, unsigned items)
 unsigned long long StateChanges(const Totals &t)
 {
     unsigned long long total = 0;
+    // task-6.46: hand-overs reported apart
     for (int i = 0; i < PORT_CHANGES; i++)
-        total += t.changes[i];
+        if (i != PORT_CHANGE_HANDOVER)
+            total += t.changes[i];
     return total;
 }
 

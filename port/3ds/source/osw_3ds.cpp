@@ -72,6 +72,10 @@ bool PortTestNewGameRequested();
 int PortReadTestInputScript(char *text, unsigned size);
 bool PortTestFlushExplicitRequested();
 int PortReadDrawDistanceFile(char *text, unsigned size);
+bool PortTestDrawCitro3dRequested();
+bool PortTestDrawCompareRequested();
+void PortRenderSetDirectDraws(bool enabled);
+void PortRenderCompareFrame(int label, bool directPath);
 
 namespace {
 
@@ -101,6 +105,14 @@ bool testInputActive;
 uint32 testInputLast;
 uint32 testInputClock;
 int testInputStep;
+// task-6.46: draw-compare windows after control
+// - settle, then frozen windows at intervals
+// - window: one settling frame, then CCDDCCDD
+bool testDrawCompare;
+int testCompareFrame;
+const int COMPARE_SETTLE = 150;
+const int COMPARE_INTERVAL = 600;
+const int COMPARE_FRAMES = 9;
 
 struct NativeButton
 {
@@ -247,6 +259,23 @@ void TestSkipUpdate()
         testInputClock = 0;
         testInputStep = -1;
     }
+}
+
+// task-6.46: freezes the game, picks each frame's path
+// - only this test sets or clears the code pause
+void DrawCompareUpdate()
+{
+    int position = testCompareFrame++ - COMPARE_SETTLE;
+    if (position >= 0)
+        position %= COMPARE_INTERVAL;
+    bool frozen = position >= 0 && position < COMPARE_FRAMES;
+    if (frozen != CTimer::m_CodePause)
+        CTimer::m_CodePause = frozen;
+    if (!frozen)
+        return;
+    int window = (testCompareFrame - 1 - COMPARE_SETTLE) / COMPARE_INTERVAL;
+    bool directPath = position > 0 && ((position - 1) / 2) % 2 == 1;
+    PortRenderCompareFrame(position > 0 ? window * 100 + position : -1, directPath);
 }
 
 // task-7.9: script file beside the test switch
@@ -730,6 +759,14 @@ int main(int, char **)
     if (flushExplicit)
         PortDiagEvent("test switch", "flush explicit");
     PortGpuSetExplicitFlush(flushExplicit);
+    // task-6.46: world draw path switches
+    bool drawCitro3d = PortTestDrawCitro3dRequested();
+    if (drawCitro3d)
+        PortDiagEvent("test switch", "draw citro3d");
+    PortRenderSetDirectDraws(!drawCitro3d);
+    testDrawCompare = PortTestDrawCompareRequested();
+    if (testDrawCompare)
+        PortDiagEvent("test switch", "draw compare");
     // task-8.7: optional draw distance scale
     char drawDistanceFile[32];
     bool drawDistanceFound = PortReadDrawDistanceFile(drawDistanceFile, sizeof(drawDistanceFile)) >= 0;
@@ -872,6 +909,9 @@ int main(int, char **)
             case GS_PLAYING_GAME:
                 if (testSkip)
                     TestSkipUpdate();
+                // task-6.46: frozen frames after control
+                if (testDrawCompare && testControlLogged)
+                    DrawCompareUpdate();
                 RsEventHandler(rsIDLE, (void *)TRUE);
                 // task-6.31: player position for the counters
                 if (FindPlayerPed()) {
