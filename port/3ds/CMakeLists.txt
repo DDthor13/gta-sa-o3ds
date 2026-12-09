@@ -8,6 +8,25 @@ option(GTASA_3DS_UPDATE_STAGES "Time the game update per subsystem in test build
 set(GTASA_3DS_TEST_GRANT_MIB 0 CACHE STRING "Test builds: pretend the memory grant is this many MiB; 0 is off")
 set(GTASA_3DS_RENDER_DEBUG 0 CACHE STRING "Test builds: world colour debug mode (render_3ds.cpp); 0 is off")
 
+# task-8.15: code generation candidates, both off by default
+# - the level goes after the build type's own, so it wins
+# - LTO covers every unit built in this tree, not the libctru and citro3d archives
+set(GTASA_3DS_OPT_LEVEL "" CACHE STRING "Test builds: optimisation level such as O3 for every unit; empty keeps the build type's")
+option(GTASA_3DS_LTO "Test builds: link-time optimisation of every unit built here" OFF)
+set(GTASA_3DS_LTO_JOBS 8 CACHE STRING "Link-time optimisation partitions built at once")
+if(GTASA_3DS_OPT_LEVEL)
+  add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-${GTASA_3DS_OPT_LEVEL}>)
+endif()
+if(GTASA_3DS_LTO)
+  add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-flto=${GTASA_3DS_LTO_JOBS}>)
+  # The link line carries the level the units were built at
+  if(GTASA_3DS_OPT_LEVEL)
+    add_link_options(-flto=${GTASA_3DS_LTO_JOBS} -${GTASA_3DS_OPT_LEVEL})
+  else()
+    add_link_options(-flto=${GTASA_3DS_LTO_JOBS} -O2)
+  endif()
+endif()
+
 get_filename_component(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../.. ABSOLUTE)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
