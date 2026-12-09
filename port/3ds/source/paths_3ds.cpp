@@ -23,6 +23,7 @@ const char DATA_DIRECTORY[] = "sdmc:/3ds/gtasa";
 const char USER_DIRECTORY[] = "sdmc:/3ds/gtasa/user";
 const char NEW_GAME_MARKER[] = "sdmc:/3ds/gtasa/user/test-new-game";
 const char TEST_INPUT_SCRIPT[] = "sdmc:/3ds/gtasa/user/test-input";
+const char FLUSH_EXPLICIT_MARKER[] = "sdmc:/3ds/gtasa/user/flush-explicit";
 const size_t MAX_CACHED_DIRECTORIES = 64;
 const size_t MAX_CACHED_DIRECTORY_ENTRIES = 2048;
 const size_t MAX_CACHED_PATH_LENGTH = 1024;
@@ -256,6 +257,11 @@ int PortReadTestInputScript(char *text, unsigned size)
     fclose(file);
     text[length] = '\0';
     return (int)length;
+}
+
+bool PortTestFlushExplicitRequested()
+{
+    return access(FLUSH_EXPLICIT_MARKER, F_OK) == 0;
 }
 
 void PortMakeUserDirectories()

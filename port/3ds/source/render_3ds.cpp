@@ -14,10 +14,13 @@
 
 #include <map>
 
+#include "platform/platform.h"
+#include "counters_3ds.h"
 #include "ctru_abi_3ds.h"
 #include "diagnostics_3ds.h"
 #include "gpu_release_3ds.h"
 #include "memory_3ds.h"
+#include "pipeline_3ds.h"
 #include "render_3ds.h"
 #include "texcache_reader_3ds.h"
 
@@ -199,6 +202,7 @@ struct WorldUniforms {
     int dayNight;
     int fog;
     int directionals;
+    int lightOnly;
 };
 
 // Draw counters for one frame
@@ -209,6 +213,8 @@ struct SceneStats {
     unsigned whiteDraws;
     unsigned rejected;
     unsigned offscreen;
+    // Draws sampling a camera texture, skipped
+    unsigned cameraTextureDraws;
 };
 
 std::map<RwRaster *, RasterData> rasterData;
@@ -252,6 +258,66 @@ float commandPeak;
 int projectionUniform;
 
 void BindTexture(int unit, C3D_Tex *texture);
+
+#ifndef GTASA_3DS_RENDER_DEBUG
+#define GTASA_3DS_RENDER_DEBUG 0
+#endif
+// Colour debug modes, build-time only (0 off)
+// - 1 logs time cycle, uniforms and states
+// - 2 texture, 3 vertex colour, 4 lighting only
+// - 5 fog amount as grey
+// - 6 Im3D, 7 buildings, 8 default atomics only
+const int RENDER_DEBUG = GTASA_3DS_RENDER_DEBUG;
+
+// Last values sent for one draw class
+struct DebugClass {
+    unsigned draws;
+    bool lit;
+    bool directionals;
+    PortWorldLights lights;
+    RwRGBA color;
+    float surfaceAmbient;
+    float surfaceDiffuse;
+    float balance;
+    bool fog;
+    bool vertexAlpha;
+    bool textureAlpha;
+    bool textured;
+    RwBlendFunction sourceBlend;
+    RwBlendFunction destBlend;
+    RwAlphaTestFunction alphaFunction;
+    RwUInt32 alphaReference;
+    bool depthTest;
+    bool depthWrite;
+    RwCullMode cullMode;
+};
+
+// One draw of the reported frame
+struct DebugDraw {
+    PortDrawClass drawClass;
+    RwRGBA vertex;
+    RwRGBA material;
+    float ambient;
+    float surfaceAmbient;
+    RwUInt32 indices;
+    bool lit;
+    bool fog;
+    bool vertexAlpha;
+    bool textured;
+    bool textureAlpha;
+    RwBlendFunction sourceBlend;
+    RwBlendFunction destBlend;
+    bool depthTest;
+    bool depthWrite;
+};
+
+const int DEBUG_DRAWS = 96;
+DebugClass debugClasses[PORT_DRAW_CLASSES];
+DebugDraw debugDraws[DEBUG_DRAWS];
+int debugDrawCount;
+PortWorldLights debugLights;
+RwRGBA debugClearColor;
+RwInt32 debugClearMode;
 
 RwUInt16 Read16(const RwUInt8 *data)
 {
@@ -378,8 +444,10 @@ RwUInt32 TexelOffset(const C3D_Tex &texture, RwUInt32 level, RwUInt32 x, RwUInt3
 // - call it before the draw that reads the buffer
 void FlushForGpu(const void *data, size_t bytes)
 {
-    if (data && bytes)
-        GSPGPU_FlushDataCache(data, bytes);
+    // task-8.5: superseded untimed flush
+    // if (data && bytes)
+    //     GSPGPU_FlushDataCache(data, bytes);
+    PortGpuFlush(data, bytes);
 }
 
 void WriteTexel(RasterData *data, RwUInt32 level, RwUInt32 x, RwUInt32 y, RwUInt32 width,
@@ -412,6 +480,7 @@ void UploadRGBA(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt3
     // task-6.13: degraded rasters keep no texels
     if (!data->allocated)
         return;
+    unsigned long long start = PortCountersNow();
     for (RwUInt32 y = 0; y < data->texture.height >> level; y++) {
         for (RwUInt32 x = 0; x < data->texture.width >> level; x++) {
             RwUInt32 sx = x < width ? x : width - 1;
@@ -420,6 +489,7 @@ void UploadRGBA(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt3
             WriteTexel(data, level, x, y, width, pixel[2], pixel[1], pixel[0], data->alpha ? pixel[3] : 255);
         }
     }
+    PortCountersAdd(PORT_COST_TEXTURE, start);
     FlushForGpu(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
     TextureContentsChanged(data);
 }
@@ -498,6 +568,7 @@ void UploadDXT(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt32
 {
     if (!data->allocated)
         return;
+    unsigned long long start = PortCountersNow();
     RwUInt32 blockSize = format == D3DFMT_DXT1 ? 8 : 16;
     for (RwUInt32 by = 0; by < (height + 3) / 4; by++) {
         for (RwUInt32 bx = 0; bx < (width + 3) / 4; bx++) {
@@ -522,7 +593,10 @@ void UploadDXT(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt32
             }
         }
     }
-    GSPGPU_FlushDataCache(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
+    PortCountersAdd(PORT_COST_TEXTURE, start);
+    // task-8.5: superseded untimed flush
+    // GSPGPU_FlushDataCache(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
+    FlushForGpu(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
     TextureContentsChanged(data);
 }
 
@@ -730,6 +804,7 @@ void FindWorldUniforms()
     worldUniforms.dayNight = WorldUniform("dayNight");
     worldUniforms.fog = WorldUniform("fog");
     worldUniforms.directionals = WorldUniform("directionals");
+    worldUniforms.lightOnly = WorldUniform("lightOnly");
 }
 
 // Programs share one DVLP: switching skips code upload
@@ -1038,15 +1113,31 @@ u32 CombinerColor(RwUInt32 argb)
 // - stage 0: texture 0 times vertex colour
 // - stage 1: fog, toward the fog colour by unit 1
 // - stages 2-5 pass through
-void ApplyCombiner(bool fog)
+void ApplyCombiner(bool fog, bool world)
 {
     RwUInt32 fogColor = fog ? state.fogColor : 0;
-    if (native.fixedValid && native.fog == fog && native.fogColor == fogColor)
+    // Debug modes differ per program: no cache
+    if (!RENDER_DEBUG && native.fixedValid && native.fog == fog && native.fogColor == fogColor)
         return;
     C3D_TexEnv *environment = C3D_GetTexEnv(0);
     C3D_TexEnvInit(environment);
     C3D_TexEnvSrc(environment, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
     C3D_TexEnvFunc(environment, C3D_Both, GPU_MODULATE);
+    if (world && RENDER_DEBUG == 2) {
+        C3D_TexEnvSrc(environment, C3D_RGB, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+        C3D_TexEnvFunc(environment, C3D_RGB, GPU_REPLACE);
+    } else if (world && RENDER_DEBUG == 3) {
+        C3D_TexEnvSrc(environment, C3D_RGB, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+        C3D_TexEnvFunc(environment, C3D_RGB, GPU_REPLACE);
+    } else if (world && RENDER_DEBUG == 5) {
+        // Fog amount as grey, opaque
+        C3D_TexEnvSrc(environment, C3D_Both, GPU_TEXTURE1, GPU_CONSTANT, GPU_CONSTANT);
+        C3D_TexEnvOpRgb(environment, GPU_TEVOP_RGB_SRC_ALPHA, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR);
+        C3D_TexEnvSrc(environment, C3D_Alpha, GPU_CONSTANT, GPU_CONSTANT, GPU_CONSTANT);
+        C3D_TexEnvFunc(environment, C3D_Both, GPU_REPLACE);
+        C3D_TexEnvColor(environment, 0xffffffff);
+        fog = false;
+    }
     environment = C3D_GetTexEnv(1);
     C3D_TexEnvInit(environment);
     if (fog) {
@@ -1100,7 +1191,7 @@ void ApplyRenderState(const DrawTexture &texture, bool world)
 {
     RasterData *data = texture.data;
     ApplyTexture(texture);
-    ApplyCombiner(world && state.fog);
+    ApplyCombiner(world && state.fog, world);
     ApplyCull(world ? CullMode(state.cullMode) : GPU_CULL_NONE);
 
     bool blend = state.vertexAlpha || (data && data->alpha);
@@ -1201,6 +1292,25 @@ GPU_Primitive_t PrimitiveType(RwPrimitiveType type)
     }
 }
 
+// A camera texture holds no image here
+// - no RasterRenderFast, no render-to-texture
+// - PC samples a frame copy (PostEffects.cpp)
+bool CameraTexture(RwRaster *raster)
+{
+    while (raster && raster->parent && raster->parent != raster)
+        raster = raster->parent;
+    return raster && RwRasterGetType(raster) == rwRASTERTYPECAMERATEXTURE;
+}
+
+// Skip and count a camera-texture draw
+bool SkipCameraTexture(RwRaster *raster)
+{
+    if (!CameraTexture(raster))
+        return false;
+    frameStats.cameraTextureDraws++;
+    return true;
+}
+
 RwBool SubmitIndexed(RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32 numVertices,
                      const RwImVertexIndex *indices, RwInt32 numIndices)
 {
@@ -1213,6 +1323,8 @@ RwBool SubmitIndexed(RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32
             return FALSE;
     if (!ReserveCommands(numIndices))
         return FALSE;
+    if (SkipCameraTexture(state.texture))
+        return TRUE;
     // task-6.16: superseded
     // ApplyRenderState();
     UseProgram(PROGRAM_IM2D);
@@ -1221,6 +1333,7 @@ RwBool SubmitIndexed(RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32
     for (RwInt32 i = 0; i < numIndices; i++)
         SendVertex(&vertices[indices[i]]);
     C3D_ImmDrawEnd();
+    PortCountersDraw(PrimitiveType(type), (unsigned)numIndices, (unsigned)numIndices, true);
     return TRUE;
 }
 
@@ -1234,6 +1347,8 @@ RwBool SubmitPrimitive(RwPrimitiveType type, RwIm2DVertex *vertices, RwInt32 num
         return FALSE;
     if (!ReserveCommands(numVertices))
         return FALSE;
+    if (SkipCameraTexture(state.texture))
+        return TRUE;
     // task-6.16: superseded
     // ApplyRenderState();
     UseProgram(PROGRAM_IM2D);
@@ -1242,6 +1357,7 @@ RwBool SubmitPrimitive(RwPrimitiveType type, RwIm2DVertex *vertices, RwInt32 num
     for (RwInt32 i = 0; i < numVertices; i++)
         SendVertex(&vertices[i]);
     C3D_ImmDrawEnd();
+    PortCountersDraw(PrimitiveType(type), (unsigned)numVertices, (unsigned)numVertices, true);
     return TRUE;
 }
 
@@ -1525,6 +1641,65 @@ bool ReserveWorldCommands()
     return false;
 }
 
+int Milli(float value)
+{
+    return (int)(value * 1000.0f + (value < 0.0f ? -0.5f : 0.5f));
+}
+
+// Debug builds: frame inputs and per-class state
+// - colours and factors in thousandths
+// - own file, replaced each frame
+void ReportDebug()
+{
+    static const char *names[PORT_DRAW_CLASSES] = {"sector", "atomic", "building", "buildingDN", "im3d"};
+    char path[160];
+    char temporary[160];
+    snprintf(path, sizeof(path), "%s/colour.log", PortGameUserDirectory());
+    snprintf(temporary, sizeof(temporary), "%s/colour.tmp", PortGameUserDirectory());
+    FILE *file = fopen(temporary, "wb");
+    if (!file)
+        return;
+    char detail[400];
+    PortPipeDescribeFrame(detail, sizeof(detail));
+    fprintf(file, "colour frame: %s\n", detail);
+    snprintf(detail, sizeof(detail), "clear=%u,%u,%u,%u mode=%ld fogScale=%d fogOffset=%d debug=%d",
+             debugClearColor.red, debugClearColor.green, debugClearColor.blue, debugClearColor.alpha,
+             (long)debugClearMode, Milli(view.fogScale * 1000.0f), Milli(view.fogOffset), RENDER_DEBUG);
+    fprintf(file, "colour view: %s\n", detail);
+    for (int i = 0; i < debugDrawCount; i++) {
+        const DebugDraw &d = debugDraws[i];
+        fprintf(file,
+                "colour draw %d: %s vertex=%u,%u,%u,%u material=%u,%u,%u,%u lit=%d ambient=%d surfaceA=%d "
+                "indices=%lu fog=%d valpha=%d tex=%d talpha=%d blend=%d/%d z=%d/%d\n",
+                i, names[d.drawClass], d.vertex.red, d.vertex.green, d.vertex.blue, d.vertex.alpha, d.material.red,
+                d.material.green, d.material.blue, d.material.alpha, d.lit, Milli(d.ambient),
+                Milli(d.surfaceAmbient), (unsigned long)d.indices, d.fog, d.vertexAlpha, d.textured,
+                d.textureAlpha, (int)d.sourceBlend, (int)d.destBlend, d.depthTest, d.depthWrite);
+    }
+    for (int i = 0; i < PORT_DRAW_CLASSES; i++) {
+        const DebugClass &c = debugClasses[i];
+        if (!c.draws)
+            continue;
+        snprintf(detail, sizeof(detail),
+                 "%s draws=%u lit=%d dirs=%d ambient=%d,%d,%d dir0=%d,%d,%d col0=%d,%d,%d surface=%d,%d "
+                 "material=%u,%u,%u,%u balance=%d fog=%d valpha=%d talpha=%d tex=%d blend=%d/%d atest=%d/%lu "
+                 "z=%d/%d cull=%d",
+                 names[i], c.draws, c.lit, c.lights.directionals, Milli(c.lights.ambient.red),
+                 Milli(c.lights.ambient.green), Milli(c.lights.ambient.blue), Milli(c.lights.direction[0].x),
+                 Milli(c.lights.direction[0].y), Milli(c.lights.direction[0].z), Milli(c.lights.color[0].red),
+                 Milli(c.lights.color[0].green), Milli(c.lights.color[0].blue), Milli(c.surfaceAmbient),
+                 Milli(c.surfaceDiffuse), c.color.red, c.color.green, c.color.blue, c.color.alpha, Milli(c.balance),
+                 c.fog, c.vertexAlpha, c.textureAlpha, c.textured, (int)c.sourceBlend, (int)c.destBlend,
+                 (int)c.alphaFunction, (unsigned long)c.alphaReference, c.depthTest, c.depthWrite, (int)c.cullMode);
+        fprintf(file, "colour class: %s\n", detail);
+    }
+    fclose(file);
+    // Whole files only: a capture may stop mid-write
+    remove(path);
+    rename(temporary, path);
+    memset(debugClasses, 0, sizeof(debugClasses));
+}
+
 // Log scene counters for frames with world draws
 void ReportScene()
 {
@@ -1534,8 +1709,12 @@ void ReportScene()
     sceneTotals.whiteDraws += frameStats.whiteDraws;
     sceneTotals.rejected += frameStats.rejected;
     sceneTotals.offscreen += frameStats.offscreen;
+    sceneTotals.cameraTextureDraws += frameStats.cameraTextureDraws;
     if (!frameStats.draws && !frameStats.rejected)
         return;
+    // Every frame: the capture shows the last
+    if (RENDER_DEBUG)
+        ReportDebug();
     if (!sceneFrames)
         sceneStartTick = svcGetSystemTick();
     if (++sceneFrames < SCENE_REPORT_INTERVAL)
@@ -1544,15 +1723,16 @@ void ReportScene()
     unsigned long frameUs = (unsigned long)(ticks / (SYSCLOCK_ARM11 / 1000000) / (SCENE_REPORT_INTERVAL - 1));
     PortMemoryUsage usage;
     PortMemoryGetUsage(&usage);
-    char detail[240];
+    char detail[256];
     snprintf(detail, sizeof(detail),
              "scene draws=%u vertices=%u indices=%u white=%u rejected=%u offscreen=%u gx=%lu geometry=%lu/%lu "
-             "transient=%lu frameUs=%lu degraded=%u fog=%d/%d/%08lx",
+             "transient=%lu frameUs=%lu degraded=%u fog=%d/%d/%08lx camtex=%u",
              sceneTotals.draws / sceneFrames, sceneTotals.vertices / sceneFrames, sceneTotals.indices / sceneFrames,
              sceneTotals.whiteDraws / sceneFrames, sceneTotals.rejected, sceneTotals.offscreen / sceneFrames,
              (unsigned long)(C3D_GetCmdBufUsage() * GX_COMMAND_BUFFER_BYTES), (unsigned long)geometryBytes,
              (unsigned long)geometryPeak, (unsigned long)transientPeak, frameUs, usage.degradedTextures,
-             (int)view.fogStart, (int)view.farPlane, (unsigned long)state.fogColor);
+             (int)view.fogStart, (int)view.farPlane, (unsigned long)state.fogColor,
+             sceneTotals.cameraTextureDraws / sceneFrames);
     PortDiagEvent("renderer", detail);
     memset(&sceneTotals, 0, sizeof(sceneTotals));
     sceneFrames = 0;
@@ -1599,6 +1779,8 @@ const RwV3d *PortRenderViewOrigin()
 
 void PortRenderSetLights(const PortWorldLights *lights)
 {
+    if (RENDER_DEBUG && lights)
+        debugLights = *lights;
     lightsLit = lights != NULL;
     lightsDirectional = lights && lights->directionals > 0;
     if (!lights)
@@ -1634,6 +1816,13 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         frameStats.rejected++;
         return false;
     }
+    RwRaster *sampled = mesh.stateTexture ? state.texture : mesh.texture ? RwTextureGetRaster(mesh.texture) : NULL;
+    if (SkipCameraTexture(sampled))
+        return false;
+    if ((RENDER_DEBUG == 6 && mesh.drawClass != PORT_DRAW_IM3D) ||
+        (RENDER_DEBUG == 7 && mesh.drawClass != PORT_DRAW_BUILDING && mesh.drawClass != PORT_DRAW_BUILDING_DN) ||
+        (RENDER_DEBUG == 8 && mesh.drawClass != PORT_DRAW_ATOMIC))
+        return true;
     UseProgram(PROGRAM_WORLD);
 
     DrawTexture texture;
@@ -1661,6 +1850,47 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
                   mesh.color.green / 255.0f, mesh.color.blue / 255.0f, mesh.color.alpha / 255.0f);
     C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.surface, mesh.surfaceAmbient, mesh.surfaceDiffuse, 0.0f, 0.0f);
     C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.shading, dayNightBalance, view.fogScale, view.fogOffset, 0.0f);
+    if (RENDER_DEBUG) {
+        C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.lightOnly, RENDER_DEBUG == 4);
+        DebugClass &record = debugClasses[mesh.drawClass];
+        record.draws++;
+        record.lit = lit;
+        record.directionals = lit && mesh.directionals && lightsDirectional;
+        record.lights = debugLights;
+        record.color = mesh.color;
+        record.surfaceAmbient = mesh.surfaceAmbient;
+        record.surfaceDiffuse = mesh.surfaceDiffuse;
+        record.balance = dayNightBalance;
+        record.fog = state.fog;
+        record.vertexAlpha = state.vertexAlpha;
+        record.textureAlpha = texture.data && texture.data->alpha;
+        record.textured = texture.data && texture.data->allocated;
+        record.sourceBlend = state.sourceBlend;
+        record.destBlend = state.destBlend;
+        record.alphaFunction = state.alphaFunction;
+        record.alphaReference = state.alphaReference;
+        record.depthTest = state.depthTest;
+        record.depthWrite = state.depthWrite;
+        record.cullMode = state.cullMode;
+        if (debugDrawCount < DEBUG_DRAWS) {
+            DebugDraw &draw = debugDraws[debugDrawCount++];
+            draw.drawClass = mesh.drawClass;
+            draw.vertex = mesh.vertices[mesh.indices[0]].color;
+            draw.material = mesh.color;
+            draw.ambient = lit ? debugLights.ambient.red : -1.0f;
+            draw.surfaceAmbient = mesh.surfaceAmbient;
+            draw.indices = mesh.numIndices;
+            draw.lit = lit;
+            draw.fog = state.fog;
+            draw.vertexAlpha = state.vertexAlpha;
+            draw.textured = record.textured;
+            draw.textureAlpha = record.textureAlpha;
+            draw.sourceBlend = state.sourceBlend;
+            draw.destBlend = state.destBlend;
+            draw.depthTest = state.depthTest;
+            draw.depthWrite = state.depthWrite;
+        }
+    }
 
     if (!native.bufferValid || native.vertexBuffer != mesh.vertices) {
         C3D_BufInfo *buffers = C3D_GetBufInfo();
@@ -1679,6 +1909,7 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     frameStats.draws++;
     frameStats.vertices += mesh.numVertices;
     frameStats.indices += mesh.numIndices;
+    PortCountersDraw(mesh.primitive, mesh.numIndices, mesh.numVertices, false);
     return true;
 }
 
@@ -1721,6 +1952,29 @@ RwBool NullTrue(void *, void *, RwInt32)
     return TRUE;
 }
 
+// task-6.23: camera textures hold no storage
+// - nothing renders or copies into them yet
+// - bind white, lock to zeroes, no budget
+// - never refused, so callers need no checks
+void CreateCameraTexture(RwRaster *raster, RasterData *data, bool alpha)
+{
+    static bool reported;
+    if (!reported)
+        PortDiagEvent("renderer", "camera textures are placeholders without storage");
+    reported = true;
+    data->alpha = alpha;
+    rasterData[raster] = *data;
+}
+
+// Log a refused non-texture raster
+void ReportRefusedRaster(const RwRaster *raster, RwInt32 flags)
+{
+    char detail[96];
+    snprintf(detail, sizeof(detail), "raster refused type=%d %dx%d format=%03lx", raster->cType, raster->width,
+             raster->height, (unsigned long)((flags & rwRASTERFORMATMASK) >> 8));
+    PortDiagEvent("renderer", detail);
+}
+
 RwBool RasterCreate(void *, void *rasterIn, RwInt32 flags)
 {
     RwRaster *raster = (RwRaster *)rasterIn;
@@ -1744,12 +1998,20 @@ RwBool RasterCreate(void *, void *rasterIn, RwInt32 flags)
                  (format & rwRASTERFORMATPIXELFORMATMASK) == rwRASTERFORMAT1555;
     RwUInt32 levels = (format & rwRASTERFORMATMIPMAP) ? 16 : 1;
     RasterData data;
+    if (raster->cType == rwRASTERTYPECAMERATEXTURE && raster->width > 0 && raster->height > 0) {
+        CreateCameraTexture(raster, &data, alpha);
+        return TRUE;
+    }
     // task-6.13: superseded failure for every raster type.
     // if (!CreateGpuTexture(raster, &data, levels, alpha))
     //     return FALSE;
     // Only plain textures may degrade
-    if (!CreateGpuTexture(raster, &data, levels, alpha, raster->cType == rwRASTERTYPETEXTURE))
+    if (!CreateGpuTexture(raster, &data, levels, alpha, raster->cType == rwRASTERTYPETEXTURE)) {
+        // task-6.23: name refused non-texture rasters
+        if (raster->cType != rwRASTERTYPETEXTURE)
+            ReportRefusedRaster(raster, flags);
         return FALSE;
+    }
     if (!(flags & rwRASTERDONTALLOCATE)) {
         // task-6.2: superseded
         // data.pixels = (RwUInt8 *)calloc((size_t)raster->stride * raster->height, 1);
@@ -1929,7 +2191,15 @@ RwBool RasterShow(void *, void *, RwInt32)
         // Im3D data, before any draw executes
         FlushForGpu(transientBuffer, transientUsed);
         ReportScene();
-        C3D_FrameEnd(0);
+        // task-8.5: command bytes and frame end time
+        size_t commandBytes = (size_t)(C3D_GetCmdBufUsage() * GX_COMMAND_BUFFER_BYTES);
+        unsigned long long ending = PortCountersNow();
+        // task-8.6: superseded implicit whole-heap flush
+        // C3D_FrameEnd(0);
+        PortGpuFrameFlush();
+        // GSP flushes the command list itself
+        C3D_FrameEnd(GX_CMDLIST_FLUSH);
+        PortCountersFramePresent(ending, PortCountersNow(), commandBytes);
         frameActive = false;
         // task-6.1: superseded
         // if (presentedFrames < 1) {
@@ -1949,8 +2219,16 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
     if (!graphicsOpen)
         return FALSE;
     if (!frameActive) {
-        if (!C3D_FrameBegin(C3D_FRAME_SYNCDRAW))
+        // task-8.5: superseded combined wait
+        // if (!C3D_FrameBegin(C3D_FRAME_SYNCDRAW))
+        //     return FALSE;
+        // SYNCDRAW's two waits, timed apart
+        unsigned long long start = PortCountersNow();
+        C3D_FrameSync();
+        unsigned long long synced = PortCountersNow();
+        if (!C3D_FrameBegin(0))
             return FALSE;
+        PortCountersFrameBegin(start, synced, PortCountersNow(), C3D_GetDrawingTime());
         // Previous frame done; free what it read
         PortGpuReleaseFrameBegin();
         frameActive = true;
@@ -1959,6 +2237,7 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         // The GPU finished reading the ring
         transientUsed = 0;
         memset(&frameStats, 0, sizeof(frameStats));
+        debugDrawCount = 0;
     }
     C3D_FrameDrawOn(topTarget);
     // task-6.16: superseded
@@ -1970,6 +2249,10 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
 
 RwBool CameraClear(void *, void *colorIn, RwInt32 mode)
 {
+    if (RENDER_DEBUG) {
+        debugClearColor = *(RwRGBA *)colorIn;
+        debugClearMode = mode;
+    }
     if (!frameActive)
         return FALSE;
     RwRGBA *color = (RwRGBA *)colorIn;

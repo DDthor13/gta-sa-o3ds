@@ -36,6 +36,7 @@ bool Contains(const char *value)
 }  // namespace
 
 extern "C" u64 osGetTime() { return hostNow; }
+extern "C" u64 svcGetSystemTick() { return hostNow; }
 unsigned long long PortNanoseconds() { return hostNow * 1000000; }
 extern "C" void LightLock_Init(LightLock *) {}
 extern "C" void LightLock_Lock(LightLock *) {}

@@ -2,11 +2,17 @@
 // - day and night colours blend in the shader
 // - env-map passes are TASK-6.3
 // - plugin code from port/linux/renderer/pipes
+#include "Core/Clock.h"
+#include "Core/Game.h"
+#include "Core/TimeCycle.h"
 #include "Pipes/MBR/CustomBuildingDNPipeline.h"
 #include "Pipes/MBR/CustomBuildingPipeline.h"
+#include "Renderer/Coronas.h"
+#include "Renderer/weather.h"
 #include "RwStuff/MemoryMgr.h"
 #include "RwStuff/PipelinePlugin.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "pipeline_3ds.h"
@@ -182,4 +188,32 @@ RwReal PortPipeDayNightBalance()
     if (balance < 0.0f)
         return 0.0f;
     return balance > 1.0f ? 1.0f : balance;
+}
+
+static int Milli(float value)
+{
+    return (int)(value * 1000.0f + (value < 0.0f ? -0.5f : 0.5f));
+}
+
+// Time-cycle inputs of the frame, thousandths
+void PortPipeDescribeFrame(char *out, size_t size)
+{
+    snprintf(out, size,
+             "clock=%02u:%02u weather=%d>%d@%d ambient=%d,%d,%d ambientObj=%d,%d,%d directional=%d "
+             "lightsMult=%d skyTop=%u,%u,%u skyBottom=%u,%u,%u fogStart=%d farClip=%d dnBalance=%d "
+             "postFx1=%d,%d,%d,%d postFx2=%d,%d,%d,%d area=%d extra=%d:%d/%d@%d",
+             CClock::GetGameClockHours(), CClock::GetGameClockMinutes(), CWeather::OldWeatherType,
+             CWeather::NewWeatherType, Milli(CWeather::InterpolationValue), Milli(CTimeCycle::GetAmbientRed()),
+             Milli(CTimeCycle::GetAmbientGreen()), Milli(CTimeCycle::GetAmbientBlue()),
+             Milli(CTimeCycle::GetAmbientRed_Obj()), Milli(CTimeCycle::GetAmbientGreen_Obj()),
+             Milli(CTimeCycle::GetAmbientBlue_Obj()), Milli(CTimeCycle::GetDirectionalRed()),
+             Milli(CCoronas::LightsMult), CTimeCycle::GetSkyTopRed(), CTimeCycle::GetSkyTopGreen(),
+             CTimeCycle::GetSkyTopBlue(), CTimeCycle::GetSkyBottomRed(), CTimeCycle::GetSkyBottomGreen(),
+             CTimeCycle::GetSkyBottomBlue(), (int)CTimeCycle::GetFogStart(), (int)CTimeCycle::GetFarClip(),
+             Milli(CCustomBuildingDNPipeline::GetDNBalanceParam()), (int)CTimeCycle::GetPostFx1Red(),
+             (int)CTimeCycle::GetPostFx1Green(), (int)CTimeCycle::GetPostFx1Blue(), (int)CTimeCycle::GetPostFx1Alpha(),
+             (int)CTimeCycle::GetPostFx2Red(), (int)CTimeCycle::GetPostFx2Green(), (int)CTimeCycle::GetPostFx2Blue(),
+             (int)CTimeCycle::GetPostFx2Alpha(), (int)CGame::currArea, (int)CTimeCycle::m_bExtraColourOn,
+             (int)CTimeCycle::m_ExtraColour, (int)CTimeCycle::m_ExtraColourWeatherType,
+             Milli(CTimeCycle::m_ExtraColourInter));
 }

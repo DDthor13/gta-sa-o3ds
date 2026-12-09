@@ -35,6 +35,8 @@
 .bool dayNight
 .bool fog
 .bool directionals
+; Colour debug: drop prelit, keep lighting
+.bool lightOnly
 
 .constf worldConstants(0.0, 1.0, 0.00392156862745098, 0.007874015748031496)
 .alias wzero worldConstants.xxxx
@@ -75,6 +77,10 @@
 		mad r3, r4, shading.xxxx, r3
 	.end
 
+	ifu lightOnly
+		mov r3.xyz, wzero
+	.end
+
 	ifu lit
 		; Directional sum in r5
 		mov r5, wzero
@@ -101,9 +107,14 @@
 		mad r5.xyz, r12.xyz, r11.xxx, r5.xyz
 		add r5.xyz, r5.xyz, r3.xyz
 		mov r5.w, wone
-		max r5, wzero, r5
-		min r5, wone, r5
+		; task-6.20: superseded
+		; max r5, wzero, r5
+		; min r5, wone, r5
+		; mul r3, materialColor, r5
+		; D3D9 clamps after the material colour
 		mul r3, materialColor, r5
+		max r3, wzero, r3
+		min r3, wone, r3
 	.else
 		mul r3, materialColor, r3
 	.end
