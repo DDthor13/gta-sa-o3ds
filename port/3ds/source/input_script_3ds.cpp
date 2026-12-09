@@ -1,5 +1,6 @@
 #include "input_script_3ds.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -10,6 +11,10 @@ const long STICK_MAX = 156;
 const long TIME_MAX = 0x7fffffffL;
 const int MIN_FIELDS = 2;
 const int MAX_FIELDS = 6;
+// task-7.11: map points and steering
+const long MAP_MAX = 4000;
+const float FULL_STEER_DEGREES = 45.0f;
+const float DEGREES = 57.29578f;
 
 struct ButtonName
 {
@@ -55,6 +60,32 @@ bool ParseNumber(const char *field, long low, long high, long *value)
     return end != field && *end == '\0' && *value >= low && *value <= high;
 }
 
+// task-7.11: "@X,Y", a map point in metres
+bool ParsePoint(char *field, Port3dsScriptStep *step)
+{
+    char *comma = strchr(field, ',');
+    if (field[0] != '@' || !comma)
+        return false;
+    *comma = '\0';
+    long x, y;
+    if (!ParseNumber(field + 1, -MAP_MAX, MAP_MAX, &x) || !ParseNumber(comma + 1, -MAP_MAX, MAP_MAX, &y))
+        return false;
+    step->steer = true;
+    step->targetX = (int)x;
+    step->targetY = (int)y;
+    return true;
+}
+
+// Angle wrapped to -180..180
+float Wrap(float degrees)
+{
+    while (degrees > 180.0f)
+        degrees -= 360.0f;
+    while (degrees < -180.0f)
+        degrees += 360.0f;
+    return degrees;
+}
+
 // Field count, 0 for blank, -1 if bad
 int ParseLine(char *line, Port3dsScriptStep *step)
 {
@@ -82,7 +113,12 @@ int ParseLine(char *line, Port3dsScriptStep *step)
     long values[MAX_FIELDS] = {0, 0, 0, 0, 0, 0};
     if (!ParseNumber(fields[0], 0, TIME_MAX, &values[0]) || !ParseButtons(fields[1], &step->input.buttons))
         return -1;
-    for (int i = 2; i < count; i++)
+    step->steer = false;
+    step->targetX = step->targetY = 0;
+    // task-7.11: a point may replace circle X
+    if (count > 2 && fields[2][0] == '@' && !ParsePoint(fields[2], step))
+        return -1;
+    for (int i = step->steer ? 3 : 2; i < count; i++)
         if (!ParseNumber(fields[i], -STICK_MAX, STICK_MAX, &values[i]))
             return -1;
     step->time = (unsigned)values[0];
@@ -130,10 +166,41 @@ int Port3dsParseInputScript(const char *text, Port3dsInputScript *script)
     return 0;
 }
 
-int Port3dsInputScriptStep(const Port3dsInputScript &script, int current, unsigned elapsed)
+void Port3dsInputScriptSteer(const Port3dsScriptStep &step, float x, float y, float heading, float camera,
+                             bool vehicle, Port3dsInputState *input)
+{
+    if (!step.steer)
+        return;
+    float dx = step.targetX - x, dy = step.targetY - y;
+    if (dx == 0.0f && dy == 0.0f)
+        return;
+    // Bearing: 0 north, positive to the left
+    float bearing = atan2f(-dx, dy) * DEGREES;
+    if (vehicle) {
+        float error = Wrap(bearing - heading);
+        float steer = -error / FULL_STEER_DEGREES;
+        steer = steer > 1.0f ? 1.0f : steer < -1.0f ? -1.0f : steer;
+        input->circleX = (int)floorf(steer * STICK_MAX + 0.5f);
+        return;
+    }
+    // On foot the pad is camera-relative
+    float relative = Wrap(bearing - camera) / DEGREES;
+    input->circleX = (int)floorf(-sinf(relative) * STICK_MAX + 0.5f);
+    input->circleY = (int)floorf(cosf(relative) * STICK_MAX + 0.5f);
+}
+
+bool Port3dsInputScriptArrived(const Port3dsScriptStep &step, float x, float y)
+{
+    float dx = step.targetX - x, dy = step.targetY - y;
+    return step.steer && dx * dx + dy * dy < (float)(PORT3DS_SCRIPT_ARRIVED * PORT3DS_SCRIPT_ARRIVED);
+}
+
+int Port3dsInputScriptStep(const Port3dsInputScript &script, int current, unsigned elapsed, bool arrived)
 {
     // Every step lasts at least one frame
-    if (current + 1 < script.count && script.steps[current + 1].time <= elapsed)
+    // task-7.11: superseded, time alone
+    // if (current + 1 < script.count && script.steps[current + 1].time <= elapsed)
+    if (current + 1 < script.count && (script.steps[current + 1].time <= elapsed || (current >= 0 && arrived)))
         return current + 1;
     return current;
 }

@@ -286,6 +286,18 @@ sdmc_directory=/private/assets/
         self.assertEqual(bytes(tail.stream).count(b"[0] line 0\n"), 1)
         self.assertTrue(bytes(tail.stream).endswith(b"[8] after truncation\n"))
 
+    def test_hold_captures_both_screens_at_each_interval(self):
+        def marker(game):
+            game.write("[0] test switch: player control")
+
+        port = emulator_run.RPC_ADDRESS[1] + 2
+        result, _, _ = self.run_scripted_attempt([marker], hold=5, extra={"capture_every": 2, "rpc_port": port})
+        self.assertEqual(result["captures"], [2, 4])
+        # the end-of-run capture follows the interval ones, all on the slot's port
+        calls = self.capture.call_args_list
+        self.assertEqual([call.args[0].name for call in calls], ["0002s", "0004s", "jit"])
+        self.assertEqual({call.args[1] for call in calls}, {(emulator_run.RPC_ADDRESS[0], port)})
+
     def run_scripted_attempt(self, steps, hold, limit=160, extra=None):
         profile = Path(self.temporary.name) / "profile"
         sdmc = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.NATIVE_LOG.parent

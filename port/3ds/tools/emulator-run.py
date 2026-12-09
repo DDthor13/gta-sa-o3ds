@@ -466,8 +466,11 @@ class NativeLogTail:
         return self.decoded
 
 
-def hold_run(pid, emulator_log, seconds, native=None):
-    deadline = time.monotonic() + seconds
+def hold_run(pid, emulator_log, seconds, native=None, captures=None):
+    start = time.monotonic()
+    deadline = start + seconds
+    # task-6.31: (directory, interval, taken, RPC address)
+    next_capture = captures[1] if captures else None
     while time.monotonic() < deadline:
         if native is not None:
             native.poll()
@@ -475,6 +478,12 @@ def hold_run(pid, emulator_log, seconds, native=None):
             return
         if pid not in azahar_processes():
             raise RunnerError("Azahar exited during the hold")
+        if next_capture is not None and time.monotonic() - start >= next_capture:
+            directory = captures[0] / f"{int(next_capture):04d}s"
+            directory.mkdir(parents=True, exist_ok=True)
+            capture_with_retries(directory, captures[3])
+            captures[2].append(int(next_capture))
+            next_capture += captures[1]
         time.sleep(0.5)
 
 
@@ -750,7 +759,14 @@ def run_attempt(options, profile, app, mode):
                 else:
                     raise RunnerError(f"timed out after {options.timeout:g}s waiting for {options.marker!r}")
                 if result["marker_seen"] and options.hold and not find_fault(emulator_text):
-                    hold_run(pid, emulator_log, options.hold, native)
+                    # task-6.31: superseded, no mid-hold captures
+                    # hold_run(pid, emulator_log, options.hold, native)
+                    captures = None
+                    if getattr(options, "capture_every", 0):
+                        result["captures"] = []
+                        captures = (output / "captures", options.capture_every, result["captures"],
+                                    (RPC_ADDRESS[0], rpc_port))
+                    hold_run(pid, emulator_log, options.hold, native, captures)
                     emulator_text = emulator_log.read_text(encoding="utf-8", errors="replace")
                 if result["marker_seen"] and not find_fault(emulator_text):
                     # capture_with_retries(output)
@@ -942,6 +958,8 @@ def parse_args():
     parser.add_argument("--hold", type=float, default=0, help="seconds to keep running after the marker")
     parser.add_argument("--input-script", type=Path,
                         help="imply --new-game and drive the controls from this script after player control")
+    parser.add_argument("--capture-every", type=float, default=0,
+                        help="also capture both screens every this many seconds of the hold, under captures/")
     parser.add_argument("--draw-distance", metavar="SCALE",
                         help="write this draw distance scale file for this run (the game clamps 0.3 to 1.0)")
     parser.add_argument("--sd-file", dest="sd_files", metavar="NAME=HOSTFILE", action="append", default=[],
@@ -998,6 +1016,8 @@ def parse_args():
         parser.error("--timeout must be positive")
     if options.hold < 0:
         parser.error("--hold must not be negative")
+    if options.capture_every < 0:
+        parser.error("--capture-every must not be negative")
     if not options.marker:
         parser.error("--marker must not be empty")
     return options
