@@ -159,6 +159,37 @@ void InitialiseNativeControls()
     CCamera::m_bUseMouse3rdPerson = false;
 }
 
+// task-7.8: controls that are not JOY buttons
+// - stick actions name the direction giving their pad state
+// - chords send keyboard events, see input_3ds.cpp
+struct NativeControlName
+{
+    e_ControllerAction action;
+    const char *name;
+};
+
+const NativeControlName nativeControlNames[] = {
+    {GO_FORWARD, "Circle Pad Up"},
+    {GO_BACK, "Circle Pad Down"},
+    {GO_LEFT, "Circle Pad Left"},
+    {GO_RIGHT, "Circle Pad Right"},
+    {VEHICLE_STEER_UP, "Circle Pad Up"},
+    {VEHICLE_STEER_DOWN, "Circle Pad Down"},
+    {VEHICLE_STEER_LEFT, "Circle Pad Left"},
+    {VEHICLE_STEER_RIGHT, "Circle Pad Right"},
+    {VEHICLE_TURRETLEFT, "C-Stick Left"},
+    {VEHICLE_TURRETRIGHT, "C-Stick Right"},
+    {VEHICLE_TURRETUP, "C-Stick Down"},
+    {VEHICLE_TURRETDOWN, "C-Stick Up"},
+    {PED_1RST_PERSON_LOOK_LEFT, "C-Stick Left"},
+    {PED_1RST_PERSON_LOOK_RIGHT, "C-Stick Right"},
+    {PED_1RST_PERSON_LOOK_UP, "C-Stick Down"},
+    {PED_1RST_PERSON_LOOK_DOWN, "C-Stick Up"},
+    {PED_WALK, "Select+D-Pad Up"},
+    {VEHICLE_RADIO_TRACK_SKIP, "Select+D-Pad Down"},
+    {VEHICLE_LOOKBEHIND, "ZL+ZR"},
+};
+
 CRunningScript *ScriptedCutsceneScript()
 {
     for (CRunningScript *script = CTheScripts::pActiveScripts; script; script = script->pNext)
@@ -279,6 +310,17 @@ void TestInputApply(Port3dsInputState *input)
 }
 
 }  // namespace
+
+// task-7.8: name of the New 3DS control
+const char *PortControlName(e_ControllerAction action, Int32 joyButton)
+{
+    if (joyButton != NO_JOYBUTTONS)
+        return Port3dsJoyButtonName(joyButton);
+    for (unsigned i = 0; i < sizeof(nativeControlNames) / sizeof(nativeControlNames[0]); i++)
+        if (nativeControlNames[i].action == action)
+            return nativeControlNames[i].name;
+    return NULL;
+}
 
 CGamma::CGamma() {}
 CGamma::~CGamma() {}
