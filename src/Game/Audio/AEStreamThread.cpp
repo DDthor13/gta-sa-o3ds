@@ -6,6 +6,8 @@
 #include "AEVorbisDecoder.h"
 #ifdef PLATFORM_3DS
 #include "memory_3ds.h"
+extern "C" HANDLE PortCreateThreadOnCore(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter, DWORD flags,
+                                         LPDWORD id, int priority, int core);
 #endif
 
 #include "AEUserRadioTrackManager.h"
@@ -40,11 +42,12 @@ bool CAEStreamThread::Initialise(CAEStreamingChannel *pStreamingChannel)
 
 #ifdef PLATFORM_3DS
     const SIZE_T stackSize = GTASA_3DS_DECODER_STACK_SIZE;
+    m_thread = PortCreateThreadOnCore(stackSize, MainLoop, this, CREATE_SUSPENDED, &field_4, 0x31, 2);
 #else
     const SIZE_T stackSize = 0;
-#endif
     m_thread = CreateThread(NULL, stackSize, MainLoop, this, CREATE_SUSPENDED, &field_4);
     SetThreadPriority(m_thread, THREAD_PRIORITY_NORMAL);
+#endif
     InitializeCriticalSection(&m_mutex);
 
     m_pStreamingChannel = pStreamingChannel;
