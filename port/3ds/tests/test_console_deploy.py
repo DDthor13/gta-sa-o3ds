@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import posixpath
+import re
 import socket
 import socketserver
 import tempfile
@@ -1034,6 +1035,8 @@ class SwitchTests(DeployCase):
         for bad in ("-1", "1e3", "abc", "0.5 0.6", ""):
             self.assertEqual(self.deploy("switch", "set", "draw-distance", bad)[0], 2, bad)
         self.assertEqual(self.deploy("switch", "set", "draw-distance")[0], 2)
+        # task-8.17: values come as a list
+        self.assertEqual(self.deploy("switch", "set", "draw-distance", "0.7", "0.8")[0], 2)
         self.assertEqual(self.deploy("switch", "set", "test-new-game", "1")[0], 2)
 
     def test_unknown_names_and_missing_names_are_refused(self):
@@ -1050,6 +1053,298 @@ class SwitchTests(DeployCase):
         self.assertIn("test-new-game: present, 0 bytes", out)
         self.assertIn("draw-distance: present, 4 bytes: 0.6", out)
         self.assertIn("flush-explicit: absent", out)
+
+
+class SwitchTableTests(unittest.TestCase):
+    # task-8.17: the table against the sources
+    # - paths_3ds.cpp holds every user/ file the game reads
+    OUTPUTS = {"Gallery", "User Tracks", "headless.log", "headless.prev.log", "colour.log", "colour.tmp"}
+    # Switches whose reader is on a branch not yet merged here
+    NOT_YET_IN_SOURCES = {"skin-inline": "3ds-world", "skin-verify": "3ds-world", "skin-join-draw": "3ds-world",
+                          "memory-caps": "3ds-ingame"}
+
+    @staticmethod
+    def source_names():
+        names = set()
+        for top in ("port/3ds/source", "port/3ds/include", "src"):
+            for path in (ROOT / top).rglob("*"):
+                if path.suffix not in (".cpp", ".h", ".c", ".hpp", ".cc", ".mm") or not path.is_file():
+                    continue
+                text = path.read_text(encoding="utf-8", errors="replace")
+                names |= set(re.findall(r'gtasa/user/([A-Za-z0-9._ -]+)"', text))
+                if re.search(r"Port(Game)?UserDirectory", text):
+                    names |= set(re.findall(r'"%s/([A-Za-z0-9._ -]+)"', text))
+        return names
+
+    def test_every_file_the_sources_read_is_in_the_table_and_the_table_adds_only_listed_names(self):
+        found = self.source_names() - self.OUTPUTS
+        table = set(console_deploy.SWITCHES)
+        self.assertEqual(found - table, set(), "a user/ file the game reads is missing from SWITCHES")
+        self.assertEqual(table - found, set(self.NOT_YET_IN_SOURCES),
+                         "SWITCHES holds a name no source reads: drop it, or update NOT_YET_IN_SOURCES")
+        self.assertTrue(found, "the scan found no switch at all")
+
+    def test_markers_are_the_files_the_game_only_tests_for(self):
+        text = (ROOT / "port/3ds/source/paths_3ds.cpp").read_text(encoding="utf-8")
+        constants = dict((constant, name) for constant, name in
+                         re.findall(r'const char (\w+)\[\] = "sdmc:/3ds/gtasa/user/([A-Za-z0-9._-]+)";', text))
+        reads = {constants[constant]: call for call, constant in re.findall(r"\b(access|fopen)\((\w+),", text)
+                 if constant in constants}
+        self.assertGreaterEqual(len(reads), 8)
+        for name, call in reads.items():
+            self.assertEqual(console_deploy.SWITCHES[name][0] == "marker", call == "access", name)
+
+    def test_the_document_names_every_switch(self):
+        text = (ROOT / "port/3ds/console-deploy.md").read_text(encoding="utf-8")
+        for name in console_deploy.SWITCHES:
+            self.assertTrue(f"`{name}`" in text, f"console-deploy.md does not name {name}")
+
+    def test_every_entry_has_a_known_kind_and_a_note(self):
+        for name, (kind, note) in console_deploy.SWITCHES.items():
+            self.assertIn(kind, ("marker", "scale", "caps", "script"), name)
+            self.assertTrue(note, name)
+
+    def test_the_shipped_scripts_pass_the_checks(self):
+        shipped = sorted((ROOT / "port/3ds/tools").glob("*.input"))
+        self.assertTrue(shipped)
+        for path in shipped:
+            data, steps = console_deploy.read_script(path)
+            self.assertEqual(data, path.read_bytes())
+            self.assertGreater(steps, 0, path)
+
+
+class SwitchKindTests(DeployCase):
+    user = "/3ds/gtasa/user"
+
+    def test_every_marker_switch_is_placed_listed_and_cleared(self):
+        markers = [name for name, (kind, _) in console_deploy.SWITCHES.items() if kind == "marker"]
+        self.assertGreaterEqual(len(markers), 9)
+        for name in markers:
+            self.assertEqual(self.deploy("switch", "set", name)[0], 0, name)
+            self.assertEqual(bytes(self.console.files[f"{self.user}/{name}"]), b"", name)
+        code, out, _ = self.deploy("switch", "list")
+        for name in markers:
+            self.assertIn(f"{name}: present, 0 bytes", out)
+        for name in markers:
+            self.assertIn("removed", self.deploy("switch", "clear", name)[1], name)
+        self.assertEqual([path for path in self.console.files if path.startswith(self.user + "/")], [])
+        code, out, _ = self.deploy("switch", "list")
+        for name in markers:
+            self.assertIn(f"{name}: absent", out)
+
+    def test_every_table_name_can_be_cleared(self):
+        for name in console_deploy.SWITCHES:
+            self.assertEqual(self.deploy("switch", "clear", name)[0], 0, name)
+
+    def test_memory_caps_takes_two_whole_numbers_from_1_to_64(self):
+        code, out, _ = self.deploy("switch", "set", "memory-caps", "32", "24")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(bytes(self.console.files[f"{self.user}/memory-caps"]), b"32 24\n")
+        self.assertIn("memory-caps: present, 6 bytes: 32 24", self.deploy("switch", "list")[1])
+        self.assertEqual(self.deploy("switch", "set", "memory-caps", "1", "64")[0], 0)
+        self.assertEqual(self.deploy("switch", "set", "memory-caps", "032", "08")[0], 0)
+        self.assertEqual(bytes(self.console.files[f"{self.user}/memory-caps"]), b"32 8\n")
+        before = len(self.console.requests)
+        for bad in (["0", "32"], ["32", "0"], ["65", "32"], ["32", "65"], ["32"], ["32", "32", "32"], ["3.5", "32"],
+                    ["-1", "32"], ["a", "b"], ["32 32"], [""], []):
+            self.assertEqual(self.deploy("switch", "set", "memory-caps", *bad)[0], 2, bad)
+        self.assertEqual(len(self.console.requests), before)
+        self.assertEqual(self.deploy("switch", "clear", "memory-caps", "32")[0], 2)
+
+    def test_test_input_is_set_from_a_local_file_within_the_games_limits(self):
+        script = self.root / "run.input"
+        script.write_bytes(b"0 -\n10 weather 1  # note\n\n20 A\n")
+        code, out, _ = self.deploy("switch", "set", "test-input", str(script))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(bytes(self.console.files[f"{self.user}/test-input"]), script.read_bytes())
+        self.assertIn(f"test-input: present, {script.stat().st_size} bytes, 3 steps", self.deploy("switch", "list")[1])
+        before = len(self.console.requests)
+        self.assertEqual(self.deploy("switch", "set", "test-input")[0], 2)
+        self.assertEqual(self.deploy("switch", "set", "test-input", str(script), str(script))[0], 2)
+        self.assertEqual(self.deploy("switch", "set", "test-input", str(self.root / "none"))[0], 2)
+        script.write_bytes(b"x" * 8191)
+        self.assertEqual(self.deploy("switch", "set", "test-input", str(script))[0], 2)
+        self.assertEqual(len(self.console.requests), before)
+        self.assertIn("removed", self.deploy("switch", "clear", "test-input")[1])
+
+    def test_list_names_the_other_files_in_the_user_folder_and_shows_values(self):
+        self.console.dirs |= {"/3ds/gtasa", self.user, self.user + "/Gallery"}
+        self.console.files[self.user + "/headless.log"] = bytearray(b"[1] x\n")
+        self.console.files[self.user + "/GTASAsf1.b"] = bytearray(b"save")
+        self.console.files[self.user + "/draw-distance"] = bytearray(b"0.6\n")
+        self.console.files[self.user + "/memory-caps"] = bytearray(b"16 12\n")
+        code, out, _ = self.deploy("switch", "list")
+        self.assertEqual(code, 0)
+        self.assertIn("draw-distance: present, 4 bytes: 0.6", out)
+        self.assertIn("memory-caps: present, 6 bytes: 16 12", out)
+        self.assertIn("other files: GTASAsf1.b, headless.log", out)
+        self.assertNotIn("Gallery", out)
+        for name in console_deploy.SWITCHES:
+            self.assertIn(f"{name}: ", out)
+
+    def test_help_lists_every_switch_with_its_kind(self):
+        text = console_deploy.switch_help()
+        for name, (kind, note) in console_deploy.SWITCHES.items():
+            self.assertRegex(text, rf"{re.escape(name)}\s+{kind}\s+{re.escape(note)}")
+
+    def test_a_dry_run_of_each_kind_sends_nothing(self):
+        script = self.root / "run.input"
+        script.write_bytes(b"0 -\n")
+        for arguments in (["set", "memory-caps", "32", "32"], ["set", "test-input", str(script)],
+                          ["set", "skin-verify"], ["clear", "memory-caps"]):
+            code, out, err = self.deploy("--dry-run", "switch", *arguments)
+            self.assertEqual((code, err), (0, ""), arguments)
+            self.assertIn("plan: switch", out)
+        self.assertEqual(self.console.requests, [])
+
+
+class ScriptTests(DeployCase):
+    user = "/3ds/gtasa/user"
+    TEXT = b"0 -\n10 weather 1  # note\n20 time 12:00\n30 A\n"
+
+    def script(self, data=None, name="run.input"):
+        path = self.root / name
+        path.write_bytes(self.TEXT if data is None else data)
+        return path
+
+    @staticmethod
+    def comments(size):
+        # comment lines of 100 bytes, then a short one
+        data = (b"#" + b"x" * 98 + b"\n") * (size // 100) + b"#" + b"x" * (size % 100 - 2) + b"\n"
+        assert len(data) == size and size % 100 >= 3
+        return data
+
+    def put_paths(self):
+        return [path for method, path, _ in self.console.requests if method == "PUT"]
+
+    def test_place_puts_the_script_and_the_new_game_marker_verified(self):
+        path = self.script()
+        code, out, err = self.deploy("script", "place", str(path))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(bytes(self.console.files[f"{self.user}/test-input"]), self.TEXT)
+        self.assertEqual(bytes(self.console.files[f"{self.user}/test-new-game"]), b"")
+        self.assertIn(f"test-input: placed ({len(self.TEXT)} bytes)", out)
+        self.assertIn("script: 4 steps placed", out)
+        self.assertIn("no other switch is present", out)
+        self.assertGreaterEqual(self.console.count("GET", "/:api/hash"), 2)
+        self.assertEqual([posixpath.basename(path) for path in self.put_paths()], ["test-input", "test-new-game"])
+        code, out, _ = self.deploy("switch", "list")
+        self.assertIn(f"test-input: present, {len(self.TEXT)} bytes, 4 steps", out)
+        self.assertIn("test-new-game: present, 0 bytes", out)
+
+    def test_place_can_add_the_draw_distance_and_reports_other_switches(self):
+        self.assertEqual(self.deploy("switch", "set", "core0-only")[0], 0)
+        self.assertEqual(self.deploy("switch", "set", "memory-caps", "32", "32")[0], 0)
+        code, out, _ = self.deploy("script", "place", str(self.script()), "--draw-distance", "0.8")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(bytes(self.console.files[f"{self.user}/draw-distance"]), b"0.8\n")
+        self.assertIn("other switches present:", out)
+        self.assertIn("core0-only: present, 0 bytes", out)
+        self.assertIn("memory-caps: present, 6 bytes: 32 32", out)
+        self.assertEqual([posixpath.basename(path) for path in self.put_paths()][-3:],
+                         ["draw-distance", "test-input", "test-new-game"])
+
+    def test_a_replaced_script_leaves_no_older_bytes(self):
+        self.deploy("script", "place", str(self.script(b"0 -\n10 A\n20 B\n30 X\n40 Y\n")))
+        self.assertEqual(self.deploy("script", "place", str(self.script(b"0 -\n")))[0], 0)
+        self.assertEqual(bytes(self.console.files[f"{self.user}/test-input"]), b"0 -\n")
+
+    def test_remove_takes_the_script_and_the_marker_and_keeps_the_other_switches(self):
+        self.deploy("script", "place", str(self.script()), "--draw-distance", "0.7")
+        code, out, _ = self.deploy("script", "remove")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn(f"{self.user}/test-input", self.console.files)
+        self.assertNotIn(f"{self.user}/test-new-game", self.console.files)
+        self.assertIn(f"{self.user}/draw-distance", self.console.files)
+        self.assertIn("test-new-game: removed", out)
+        self.assertIn("test-input: removed", out)
+        self.assertIn("draw-distance: present, 4 bytes: 0.7", out)
+        deletes = [posixpath.basename(path) for method, path, _ in self.console.requests if method == "DELETE"]
+        self.assertEqual(deletes, ["test-new-game", "test-input"])
+        code, out, _ = self.deploy("script", "remove")
+        self.assertEqual(code, 0)
+        self.assertIn("test-input: already absent", out)
+        self.assertIn("test-new-game: already absent", out)
+        self.assertEqual(self.console.count("DELETE"), 2)
+
+    def test_a_script_that_differs_after_the_upload_fails_the_run(self):
+        self.console.corrupt_hash[f"{self.user}/test-input"] = 1
+        code, out, err = self.deploy("script", "place", str(self.script()))
+        self.assertEqual(code, 1)
+        self.assertIn("test-input differs on the console after it was placed", err)
+        self.assertNotIn(f"{self.user}/test-new-game", self.console.files)
+
+    def test_size_verification_skips_the_hash_request(self):
+        code, out, _ = self.deploy("--verify", "size", "script", "place", str(self.script()))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.console.count("GET", "/:api/hash"), 0)
+
+    def test_a_dropped_connection_continues_the_script_upload(self):
+        self.console.drop_after = 10
+        code, out, err = self.deploy("script", "place", str(self.script()))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(bytes(self.console.files[f"{self.user}/test-input"]), self.TEXT)
+
+    def test_the_game_limits_are_checked_before_anything_is_sent(self):
+        check = console_deploy.read_script
+        line = b"1000 " + b"-" * 122
+        self.assertEqual(len(line), 127)
+        cases = {
+            "size": self.comments(8191),
+            "line": b"0 -\n" + line + b"x\n",
+            "line with CR": b"0 -\n" + line + b"\r\n",
+            "steps": b"".join(b"%d A\n" % number for number in range(257)),
+            "one field": b"0 -\n10\n",
+            "seven fields": b"0 A 1 2 3 4 5\n",
+            "zero byte": b"0 -\n\x00 20 A\n",
+        }
+        for name, data in cases.items():
+            with self.assertRaises(console_deploy.ConfigError, msg=name):
+                check(self.script(data))
+            code, _, err = self.deploy("script", "place", str(self.script(data)))
+            self.assertEqual(code, 2, name)
+        self.assertEqual(self.console.requests, [])
+        for name, data in {
+            "8190 bytes": self.comments(8190),
+            "127 byte line": b"0 -\n" + line + b"\n",
+            "256 steps": b"".join(b"%d A\n" % number for number in range(256)),
+            "six fields": b"0 A 1 2 3 4\n",
+            "comments and blanks": b"# only\n\n   \t\n0 -  # note\r\n",
+            "no final newline": b"0 -",
+            "empty": b"",
+        }.items():
+            check(self.script(data))
+
+    def test_steps_count_only_lines_with_fields(self):
+        self.assertEqual(console_deploy.read_script(self.script(b"# a\n\n0 -\n  \t 10 A # b\n"))[1], 2)
+        self.assertEqual(console_deploy.read_script(self.script(b""))[1], 0)
+
+    def test_bad_arguments_are_refused_without_a_request(self):
+        path = str(self.script())
+        for arguments in (["place"], ["remove", path], ["remove", "--draw-distance", "0.7"],
+                          ["place", str(self.root / "missing.input")], ["place", path, "--draw-distance", "fast"],
+                          ["place", path, "--draw-distance", "-1"], ["nope"]):
+            self.assertIn(self.deploy("script", *arguments)[0], (2,), arguments)
+        self.assertEqual(self.deploy("--dry-run", "--compare", "script", "remove")[0], 2)
+        self.assertEqual(self.console.requests, [])
+
+    def test_a_dry_run_lists_the_files_and_sends_nothing(self):
+        code, out, err = self.deploy("--dry-run", "script", "place", str(self.script()), "--draw-distance", "0.9")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn(f"send    {self.user}/draw-distance  4 bytes", out)
+        self.assertIn(f"send    {self.user}/test-input  {len(self.TEXT)} bytes", out)
+        self.assertIn(f"send    {self.user}/test-new-game  0 bytes", out)
+        code, out, err = self.deploy("--dry-run", "script", "remove")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn(f"delete  {self.user}/test-new-game", out)
+        self.assertIn(f"delete  {self.user}/test-input", out)
+        self.assertEqual(self.console.requests, [])
+
+    def test_the_shipped_places_script_is_placed_byte_for_byte(self):
+        source = ROOT / "port/3ds/tools/places.input"
+        code, out, err = self.deploy("script", "place", str(source))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(bytes(self.console.files[f"{self.user}/test-input"]), source.read_bytes())
 
 
 class FetchLogsTests(DeployCase):
