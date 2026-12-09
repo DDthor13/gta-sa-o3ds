@@ -1,6 +1,7 @@
 #include <3ds.h>
 
 #include "platform/platform.h"
+#include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
 #include "IOP/cdstream/CdStream.h"
@@ -69,6 +70,7 @@ void ReaderMain(void *)
 
         int error = 0;
         size_t total = 0;
+        unsigned long long readStart = PortCountersNow();
         if (!file) {
             error = CDSTREAM_STATUS_READ_ERROR;
             PortDiagFailure("cd read", "<no image>", 0);
@@ -100,6 +102,7 @@ void ReaderMain(void *)
                 PortDiagFailure("cd read past end", ImageName(file), 0);
             }
         }
+        PortCountersStream(total, readStart);
 
         LightLock_Lock(&lock);
         channel.error = error;

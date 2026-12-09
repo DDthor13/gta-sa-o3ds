@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 project(gtasa-3ds-reusable C CXX ASM)
 
 option(GTASA_3DS_DIAGNOSTICS_SCREEN "Show bottom-screen diagnostics in test builds" ON)
+option(GTASA_3DS_COUNTERS "Report frame cost counters in test builds" ON)
 set(GTASA_3DS_TEST_GRANT_MIB 0 CACHE STRING "Test builds: pretend the memory grant is this many MiB; 0 is off")
 set(GTASA_3DS_RENDER_DEBUG 0 CACHE STRING "Test builds: world colour debug mode (render_3ds.cpp); 0 is off")
 
@@ -31,6 +32,9 @@ add_library(gtasa_3ds_flags INTERFACE)
 target_compile_definitions(gtasa_3ds_flags INTERFACE PLATFORM_LINUX PLATFORM_3DS NOASM __3DS__)
 if(GTASA_3DS_DIAGNOSTICS_SCREEN)
   target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_DIAGNOSTICS_SCREEN=1)
+endif()
+if(GTASA_3DS_COUNTERS)
+  target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_COUNTERS=1)
 endif()
 if(GTASA_3DS_TEST_GRANT_MIB GREATER 0)
   math(EXPR GTASA_3DS_TEST_GRANT_BYTES "${GTASA_3DS_TEST_GRANT_MIB} * 1048576")
@@ -179,6 +183,7 @@ target_include_directories(gtasa_texcache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/te
 add_library(gtasa_platform OBJECT
   ${PLATFORM_GAME_SOURCES}
   source/gpu_release_3ds.cpp
+  source/counters_3ds.cpp
   source/ctru_abi_3ds.c
   ${LINUX_PORT}/platform/crt.c
   ${LINUX_PORT}/stubs/movie_null.cpp

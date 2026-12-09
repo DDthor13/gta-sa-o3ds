@@ -19,6 +19,7 @@ extern "C" {
 #include "plugin/skin2/skin.h"
 }
 
+#include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "gpu_release_3ds.h"
 #include "pipeline_3ds.h"
@@ -386,8 +387,11 @@ const PortWorldVertex *PortSkinAtomic(RpAtomic *atomic, RpGeometry *geometry, Rp
     PrepareBones(atomic, skin, hierarchy, count, origin);
     SkinVertices(vertices, geometry, skin, blend);
     u64 skinned = svcGetSystemTick();
+    PortCountersAdd(PORT_COST_SKIN, start);
     // Before the frame's draws read it
-    GSPGPU_FlushDataCache(vertices, bytes);
+    // task-8.5: superseded untimed flush
+    // GSPGPU_FlushDataCache(vertices, bytes);
+    PortGpuFlush(vertices, bytes);
 
     lastAtomic = atomic;
     lastRenderFrame = RWSRCGLOBAL(renderFrame);
@@ -395,6 +399,7 @@ const PortWorldVertex *PortSkinAtomic(RpAtomic *atomic, RpGeometry *geometry, Rp
     lastVertices = vertices;
     frame.atomics++;
     frame.vertices += (unsigned)geometry->numVertices;
+    PortCountersSkin((unsigned)geometry->numVertices);
     frame.ticks += skinned - start;
     frame.flushTicks += svcGetSystemTick() - skinned;
     if ((unsigned)needed > maxBones)

@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "platform/platform.h"
+#include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "memory_3ds.h"
@@ -606,6 +607,7 @@ int main(int, char **)
 
         while (!RsGlobal.quit && !FrontEndMenuManager.m_WantsToRestartGame) {
             unsigned long long frameStartNs = PortNanoseconds();
+            PortCountersFrameStart();
             MessageLoop();
             if (RsGlobal.quit)
                 break;
@@ -705,7 +707,11 @@ int main(int, char **)
                 RsEventHandler(rsIDLE, (void *)TRUE);
                 break;
             }
+            // task-8.5: screen redraw counts as diagnostics
+            unsigned long long diagnostics = PortCountersNow();
             PortDiagScreenFrame(frameStartNs);
+            PortCountersAdd(PORT_COST_DIAGNOSTICS, diagnostics);
+            PortCountersFrameEnd();
         }
 
         FrontEndMenuManager.UnloadTextures();

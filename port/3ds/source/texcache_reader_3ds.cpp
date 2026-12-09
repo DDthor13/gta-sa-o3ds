@@ -20,6 +20,7 @@
 #include <string>
 
 #include "platform/platform.h"
+#include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
 #include "texcache_3ds.h"
@@ -426,10 +427,12 @@ int PortTexCacheReadTexture(RwStream *stream, unsigned int length, const void *h
     if (!raster)
         return FailTexture(native.name, "raster creation failed");
     if (storage) {
+        unsigned long long start = PortCountersNow();
         if (storageBytes != used || RwStreamRead(stream, storage, used) != used) {
             RwRasterDestroy(raster);
             return FailTexture(native.name, "payload read failed");
         }
+        PortCountersAdd(PORT_COST_TEXTURE, start);
         Port3dsEtcRasterLoaded(raster);
         cacheTextures++;
         cacheBytes += used;
