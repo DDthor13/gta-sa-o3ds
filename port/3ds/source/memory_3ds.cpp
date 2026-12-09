@@ -11,6 +11,8 @@
 
 extern char __start__[];
 extern char __end__[];
+extern unsigned char __tls_start[];
+extern unsigned char __tls_end[];
 
 extern "C" {
 void *__real_malloc(size_t size);
@@ -23,7 +25,6 @@ void *__real_memalign(size_t alignment, size_t size);
 namespace {
 
 const uint32_t ALLOCATION_MAGIC = 0x47544d33;
-const size_t WORKER_STACK_RESERVE = 2048;
 
 enum AllocationKind {
     ALLOCATION_HEAP,
@@ -46,6 +47,8 @@ volatile uint32_t decoderCurrent;
 volatile uint32_t decoderHighWater;
 volatile uint32_t decoderRejected;
 __thread unsigned int decoderDepth;
+__thread PortWorkerStackWatermark *workerStackPending;
+__thread size_t workerStackPendingBytes;
 
 volatile uint32_t streamingBufferCurrent;
 volatile uint32_t streamingBufferHighWater;
@@ -161,6 +164,35 @@ void *Allocate(size_t size, size_t alignment, AllocationKind kind)
     return (void *)aligned;
 }
 
+void PaintWorkerStack(void *memory)
+{
+    if (!workerStackPending)
+        return;
+
+    PortWorkerStackWatermark *watermark = workerStackPending;
+    size_t stackBytes = workerStackPendingBytes;
+    workerStackPending = NULL;
+    workerStackPendingBytes = 0;
+    if (!memory)
+        return;
+
+    AllocationHeader *header = HeaderFrom(memory);
+    size_t tlsBytes = (size_t)(__tls_end - __tls_start);
+    if (header->magic != ALLOCATION_MAGIC || header->payload < tlsBytes + stackBytes)
+        return;
+    unsigned char *base = (unsigned char *)memory;
+    unsigned char *top = base + header->payload - tlsBytes;
+    unsigned char *bottom = top - stackBytes;
+    if (bottom < base || top > base + header->payload)
+        return;
+
+    watermark->bottom = bottom;
+    watermark->entry = top;
+    watermark->measured = stackBytes;
+    watermark->reserve = 0;
+    memset(bottom, 0xa5, stackBytes);
+}
+
 void TrackAlloc(volatile uint32_t *current, volatile uint32_t *highWater, size_t bytes)
 {
     uint32_t value = __sync_add_and_fetch(current, (uint32_t)bytes);
@@ -193,7 +225,9 @@ extern "C" void *__wrap_memalign(size_t alignment, size_t size)
         errno = EINVAL;
         return NULL;
     }
-    return Allocate(size, alignment, decoderDepth ? ALLOCATION_DECODER : ALLOCATION_HEAP);
+    void *memory = Allocate(size, alignment, decoderDepth ? ALLOCATION_DECODER : ALLOCATION_HEAP);
+    PaintWorkerStack(memory);
+    return memory;
 }
 
 extern "C" void __wrap_free(void *memory)
@@ -366,26 +400,33 @@ void PortMemoryWorkerStackFree(size_t bytes)
     __sync_sub_and_fetch(&workerCurrent, (uint32_t)bytes);
 }
 
-void PortMemoryWorkerStackEnter(PortWorkerStackWatermark *watermark, size_t stackBytes)
+void PortMemoryWorkerStackPrepare(PortWorkerStackWatermark *watermark, size_t stackBytes)
 {
     memset(watermark, 0, sizeof(*watermark));
-    unsigned char marker;
-    size_t measured = stackBytes > 2 * WORKER_STACK_RESERVE ? stackBytes - WORKER_STACK_RESERVE : stackBytes / 2;
-    watermark->entry = &marker;
-    watermark->bottom = watermark->entry - measured;
-    watermark->measured = measured;
-    watermark->reserve = stackBytes - measured;
-    memset(watermark->bottom, 0xa5, measured);
+    workerStackPending = watermark;
+    workerStackPendingBytes = stackBytes;
 }
 
-void PortMemoryWorkerStackLeave(PortWorkerStackWatermark *watermark)
+void PortMemoryWorkerStackCancel(PortWorkerStackWatermark *watermark)
 {
+    if (workerStackPending == watermark) {
+        workerStackPending = NULL;
+        workerStackPendingBytes = 0;
+    }
+    memset(watermark, 0, sizeof(*watermark));
+}
+
+size_t PortMemoryWorkerStackLeave(PortWorkerStackWatermark *watermark)
+{
+    if (!watermark->bottom || !watermark->measured)
+        return 0;
     size_t unused = 0;
     while (unused < watermark->measured && watermark->bottom[unused] == 0xa5)
         unused++;
     size_t used = watermark->reserve + watermark->measured - unused;
     workerLastUsed = (uint32_t)used;
     RaiseHighWater(&workerUsedHighWater, (uint32_t)used);
+    return used;
 }
 
 void PortMemoryTextureAlloc(size_t bytes, int onVram)

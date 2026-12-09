@@ -673,6 +673,7 @@ class Device : public IDirectSound8 {
     PortWorkerStackWatermark mixerWatermark;
     volatile bool quit;
     bool ndspStarted;
+    bool silentOutput;
     bool mixerStackReserved;
     float mixed[OUTPUT_FRAMES * 2];
 
@@ -690,36 +691,47 @@ class Device : public IDirectSound8 {
 
     void RunMixer()
     {
-        PortMemoryWorkerStackEnter(&mixerWatermark, GTASA_3DS_MIXER_STACK_SIZE);
         while (!__atomic_load_n(&quit, __ATOMIC_ACQUIRE)) {
             ServiceOutput();
-            LightEvent_WaitTimeout(&wake, 20000000);
+            LightEvent_WaitTimeout(&wake, silentOutput ? 15000000 : 20000000);
         }
         PortMemoryWorkerStackLeave(&mixerWatermark);
     }
 
+    void MixOutput(short *destination)
+    {
+        memset(mixed, 0, sizeof(mixed));
+        LightLock_Lock(&buffersLock);
+        for (Buffer *buffer = firstBuffer; buffer; buffer = buffer->next)
+            buffer->Mix(mixed, OUTPUT_FRAMES);
+        LightLock_Unlock(&buffersLock);
+        if (!destination)
+            return;
+        for (unsigned int frame = 0; frame < OUTPUT_FRAMES * 2; frame++) {
+            float sample = mixed[frame];
+            int value = (int)(sample + (sample >= 0.0f ? 0.5f : -0.5f));
+            destination[frame] = value > 32767 ? 32767 : value < -32768 ? -32768 : value;
+        }
+    }
+
     void ServiceOutput()
     {
+        if (silentOutput) {
+            MixOutput(NULL);
+            return;
+        }
         for (unsigned int i = 0; i < OUTPUT_BUFFERS; i++) {
             if (waves[i].status != NDSP_WBUF_DONE && waves[i].status != NDSP_WBUF_FREE)
                 continue;
-            memset(mixed, 0, sizeof(mixed));
-            LightLock_Lock(&buffersLock);
-            for (Buffer *buffer = firstBuffer; buffer; buffer = buffer->next)
-                buffer->Mix(mixed, OUTPUT_FRAMES);
-            LightLock_Unlock(&buffersLock);
-            for (unsigned int frame = 0; frame < OUTPUT_FRAMES * 2; frame++) {
-                float sample = mixed[frame];
-                int value = (int)(sample + (sample >= 0.0f ? 0.5f : -0.5f));
-                waves[i].data_pcm16[frame] = value > 32767 ? 32767 : value < -32768 ? -32768 : value;
-            }
+            MixOutput(waves[i].data_pcm16);
             DSP_FlushDataCache(waves[i].data_vaddr, OUTPUT_FRAMES * 4);
             ndspChnWaveBufAdd(0, &waves[i]);
         }
     }
 
 public:
-    Device() : refs(1), output(NULL), mixerThread(NULL), quit(false), ndspStarted(false), mixerStackReserved(false)
+    Device() : refs(1), output(NULL), mixerThread(NULL), quit(false), ndspStarted(false), silentOutput(false),
+               mixerStackReserved(false)
     {
         memset(waves, 0, sizeof(waves));
     }
@@ -754,39 +766,48 @@ public:
         Result result = ndspInit();
         if (R_FAILED(result)) {
             PortDiagFailure("audio ndspInit", "ndsp", result);
-            return false;
+            silentOutput = true;
+        } else {
+            ndspStarted = true;
+            output = (short *)linearAlloc(OUTPUT_FRAMES * OUTPUT_BUFFERS * 4);
+            if (!output) {
+                PortDiagFailure("audio output allocation", "linear", 0);
+                silentOutput = true;
+            }
         }
-        ndspStarted = true;
-        output = (short *)linearAlloc(OUTPUT_FRAMES * OUTPUT_BUFFERS * 4);
-        if (!output)
-            return false;
 
-        ndspSetOutputMode(NDSP_OUTPUT_STEREO);
-        ndspChnSetInterp(0, NDSP_INTERP_LINEAR);
-        ndspChnSetRate(0, (float)NDSP_SAMPLE_RATE);
-        ndspChnSetFormat(0, NDSP_FORMAT_STEREO_PCM16);
-        float mix[12];
-        memset(mix, 0, sizeof(mix));
-        mix[0] = mix[1] = 1.0f;
-        ndspChnSetMix(0, mix);
-        LightEvent_Init(&wake, RESET_ONESHOT);
-        for (unsigned int i = 0; i < OUTPUT_BUFFERS; i++) {
-            waves[i].data_vaddr = output + i * OUTPUT_FRAMES * 2;
-            waves[i].nsamples = OUTPUT_FRAMES;
-            waves[i].status = NDSP_WBUF_DONE;
+        if (!silentOutput) {
+            ndspSetOutputMode(NDSP_OUTPUT_STEREO);
+            ndspChnSetInterp(0, NDSP_INTERP_LINEAR);
+            ndspChnSetRate(0, (float)NDSP_SAMPLE_RATE);
+            ndspChnSetFormat(0, NDSP_FORMAT_STEREO_PCM16);
+            float mix[12];
+            memset(mix, 0, sizeof(mix));
+            mix[0] = mix[1] = 1.0f;
+            ndspChnSetMix(0, mix);
+            for (unsigned int i = 0; i < OUTPUT_BUFFERS; i++) {
+                waves[i].data_vaddr = output + i * OUTPUT_FRAMES * 2;
+                waves[i].nsamples = OUTPUT_FRAMES;
+                waves[i].status = NDSP_WBUF_DONE;
+            }
+            ServiceOutput();
         }
-        ServiceOutput();
+        LightEvent_Init(&wake, RESET_ONESHOT);
         mixerStackReserved = PortMemoryWorkerStackAlloc(GTASA_3DS_MIXER_STACK_SIZE) != 0;
         if (!mixerStackReserved)
             return false;
+        PortMemoryWorkerStackPrepare(&mixerWatermark, GTASA_3DS_MIXER_STACK_SIZE);
         mixerThread = threadCreate(MixerMain, this, GTASA_3DS_MIXER_STACK_SIZE, 0x2f, -2, false);
         if (!mixerThread) {
+            PortMemoryWorkerStackCancel(&mixerWatermark);
             PortMemoryWorkerStackFree(GTASA_3DS_MIXER_STACK_SIZE);
             mixerStackReserved = false;
             return false;
         }
-        ndspSetCallback(FrameCallback, this);
-        PortDiagEvent("audio: native DSP mixer", "32728 Hz; 24 channels; 48 KiB stream");
+        if (!silentOutput)
+            ndspSetCallback(FrameCallback, this);
+        PortDiagEvent(silentOutput ? "audio: silent mixer fallback" : "audio: native DSP mixer",
+                      "32728 Hz; 24 channels; 48 KiB stream");
         return true;
     }
 

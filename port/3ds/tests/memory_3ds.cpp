@@ -1,0 +1,162 @@
+#include "memory_3ds.h"
+
+#include <3ds.h>
+#include <malloc.h>
+
+#include <errno.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern "C" {
+void *__wrap_malloc(size_t size);
+void *__wrap_calloc(size_t count, size_t size);
+void *__wrap_realloc(void *memory, size_t size);
+void __wrap_free(void *memory);
+void *__wrap_memalign(size_t alignment, size_t size);
+char __start__[1];
+char __end__[1];
+const size_t __tdata_align = 8;
+}
+
+asm(".globl ___tls_start\n"
+    ".globl ___tls_end\n"
+    "___tls_start:\n"
+    ".space 64\n"
+    "___tls_end:\n");
+
+namespace {
+
+const size_t STRUCT_BYTES = 256;
+const size_t TLS_BYTES = 64;
+const size_t STACK_BYTES = 16 * 1024;
+const size_t TOTAL_BYTES = STRUCT_BYTES + STACK_BYTES + TLS_BYTES;
+const unsigned char SENTINEL = 0x5a;
+int failures;
+char lastEvent[512];
+
+#define CHECK(condition) do { if (!(condition)) { printf("FAIL line %d: %s\n", __LINE__, #condition); failures++; } } while (0)
+
+void CheckRange(const unsigned char *memory, size_t size, unsigned char expected)
+{
+    for (size_t i = 0; i < size; i++)
+        CHECK(memory[i] == expected);
+}
+
+void TestWorkerWatermarks()
+{
+    PortWorkerStackWatermark watermark;
+    PortMemoryWorkerStackPrepare(&watermark, STACK_BYTES);
+    unsigned char *memory = (unsigned char *)__wrap_memalign(8, TOTAL_BYTES);
+    CHECK(memory != NULL);
+    CHECK(watermark.bottom == memory + STRUCT_BYTES);
+    CHECK(watermark.entry == memory + STRUCT_BYTES + STACK_BYTES);
+    CHECK(watermark.measured == STACK_BYTES);
+    CHECK(watermark.reserve == 0);
+    CheckRange(memory, STRUCT_BYTES, SENTINEL);
+    CheckRange(watermark.bottom, STACK_BYTES, 0xa5);
+    CheckRange(watermark.entry, TLS_BYTES, SENTINEL);
+    watermark.bottom[0] = SENTINEL;
+    CHECK(PortMemoryWorkerStackLeave(&watermark) == STACK_BYTES);
+    __wrap_free(memory);
+
+    PortMemoryWorkerStackPrepare(&watermark, STACK_BYTES);
+    memory = (unsigned char *)__wrap_memalign(8, TOTAL_BYTES);
+    CHECK(memory != NULL);
+    watermark.entry[-4096] = 0;
+    CHECK(PortMemoryWorkerStackLeave(&watermark) == 4096);
+    PortMemorySnapshot("host-test");
+    CHECK(strstr(lastEvent, "usedLast=4096 usedHW=16384") != NULL);
+    __wrap_free(memory);
+
+    PortMemoryWorkerStackPrepare(&watermark, STACK_BYTES);
+    PortMemoryWorkerStackCancel(&watermark);
+    memory = (unsigned char *)__wrap_memalign(8, TOTAL_BYTES);
+    CHECK(memory != NULL);
+    CHECK(watermark.bottom == NULL);
+    CheckRange(memory, TOTAL_BYTES, SENTINEL);
+    CHECK(PortMemoryWorkerStackLeave(&watermark) == 0);
+    __wrap_free(memory);
+}
+
+void TestAllocator()
+{
+    unsigned char *memory = (unsigned char *)__wrap_malloc(100);
+    CHECK(memory != NULL);
+    memset(memory, 0x33, 100);
+    memory = (unsigned char *)__wrap_realloc(memory, 200);
+    CHECK(memory != NULL);
+    for (int i = 0; i < 100; i++)
+        CHECK(memory[i] == 0x33);
+    __wrap_free(memory);
+
+    unsigned char *zeroed = (unsigned char *)__wrap_calloc(32, 4);
+    CHECK(zeroed != NULL);
+    for (int i = 0; i < 128; i++)
+        CHECK(zeroed[i] == 0);
+    __wrap_free(zeroed);
+
+    void *aligned = __wrap_memalign(64, 333);
+    CHECK(aligned != NULL);
+    CHECK(((uintptr_t)aligned & 63) == 0);
+    __wrap_free(aligned);
+
+    CHECK(PortMemoryCapStreamingBuffer(1536) == 1536);
+    CHECK(PortMemoryCapStreamingBuffer(1537) == 1536);
+
+    PortMemoryDecoderEnter();
+    void *decoder = __wrap_malloc(3 * 1024 * 1024);
+    CHECK(decoder != NULL);
+    errno = 0;
+    CHECK(__wrap_malloc(2 * 1024 * 1024) == NULL);
+    CHECK(errno == ENOMEM);
+    __wrap_free(decoder);
+    PortMemoryDecoderLeave();
+}
+
+}  // namespace
+
+extern "C" void *hostMemalign(size_t alignment, size_t size)
+{
+    void *memory = NULL;
+    if (posix_memalign(&memory, alignment, size) != 0)
+        return NULL;
+    memset(memory, SENTINEL, size);
+    return memory;
+}
+
+extern "C" struct mallinfo mallinfo()
+{
+    struct mallinfo info = {};
+    return info;
+}
+
+extern "C" u32 osGetMemRegionFree(MemRegion) { return 96 * 1024 * 1024; }
+extern "C" u32 linearSpaceFree() { return 32 * 1024 * 1024; }
+extern "C" u32 vramSpaceFree() { return 4 * 1024 * 1024; }
+
+void PortDiagEvent(const char *event, const char *detail)
+{
+    snprintf(lastEvent, sizeof(lastEvent), "%s: %s", event, detail);
+}
+
+void PortDiagFailure(const char *, const char *, int) {}
+
+int main()
+{
+    TestAllocator();
+    TestWorkerWatermarks();
+    CHECK(PortMemoryWorkerStackAlloc(GTASA_3DS_WORKER_STACK_BUDGET));
+    CHECK(!PortMemoryWorkerStackAlloc(1));
+    PortMemoryWorkerStackFree(GTASA_3DS_WORKER_STACK_BUDGET);
+    CHECK(PortMemoryWorkerStackAlloc(GTASA_3DS_MIXER_STACK_SIZE));
+    PortMemoryWorkerStackFree(GTASA_3DS_MIXER_STACK_SIZE);
+
+    if (failures) {
+        printf("%d checks failed\n", failures);
+        return 1;
+    }
+    printf("all memory and non-destructive worker watermark checks passed\n");
+    return 0;
+}

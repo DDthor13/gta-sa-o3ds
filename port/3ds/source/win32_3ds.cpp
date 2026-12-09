@@ -180,10 +180,10 @@ void ReleaseThread(ThreadHandle *thread)
 
 void FinishWorkerStack(ThreadHandle *thread)
 {
-    if (!thread->stackMeasured)
-        return;
-    PortMemoryWorkerStackLeave(&thread->stackWatermark);
-    thread->stackMeasured = false;
+    if (thread->stackMeasured) {
+        PortMemoryWorkerStackLeave(&thread->stackWatermark);
+        thread->stackMeasured = false;
+    }
     PortMemoryWorkerStackFree(thread->stackSize);
 }
 
@@ -223,8 +223,7 @@ void ThreadMain(void *parameter)
 {
     ThreadHandle *thread = static_cast<ThreadHandle *>(parameter);
     currentThread = thread;
-    PortMemoryWorkerStackEnter(&thread->stackWatermark, thread->stackSize);
-    thread->stackMeasured = true;
+    thread->stackMeasured = thread->stackWatermark.bottom != NULL;
     WaitWhileSuspended();
     LightLock_Lock(&thread->lock);
     bool terminate = thread->terminateRequested;
@@ -430,8 +429,10 @@ HANDLE WINAPI CreateThread(LPSECURITY_ATTRIBUTES, SIZE_T stack, LPTHREAD_START_R
         lastError = 31;
         return NULL;
     }
+    PortMemoryWorkerStackPrepare(&thread->stackWatermark, thread->stackSize);
     thread->thread = threadCreate(ThreadMain, thread, thread->stackSize, 0x30, -2, true);
     if (!thread->thread) {
+        PortMemoryWorkerStackCancel(&thread->stackWatermark);
         PortMemoryWorkerStackFree(thread->stackSize);
         delete thread;
         lastError = 31;
