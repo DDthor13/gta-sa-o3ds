@@ -82,6 +82,18 @@ void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output)
             output->buttons[14] = 0;
             output->actions |= PORT3DS_ACTION_RADIO_TRACK_SKIP;
         }
+        // task-8.10: next lower screen page
+        if (input.buttons & PORT3DS_BUTTON_DPAD_RIGHT) {
+            output->buttons[8] = 0;
+            output->buttons[13] = 0;
+            output->actions |= PORT3DS_ACTION_SCREEN_PAGE;
+        }
+        // task-8.10: lower screen pages to the log
+        if (input.buttons & PORT3DS_BUTTON_DPAD_LEFT) {
+            output->buttons[8] = 0;
+            output->buttons[15] = 0;
+            output->actions |= PORT3DS_ACTION_SCREEN_LOG;
+        }
     }
 }
 

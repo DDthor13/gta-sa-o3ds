@@ -15,7 +15,10 @@ typedef void (*ThreadFunc)(void *);
 #define SYSCLOCK_ARM11 268111856
 enum MemRegion { MEMREGION_APPLICATION = 1 };
 
-struct PrintConsole { int unused; };
+// task-8.10: the font is read for glyphs
+struct ConsoleFont { u8 *gfx; u16 asciiOffset; u16 numChars; };
+struct PrintConsole { ConsoleFont font; };
+#define R_SUCCEEDED(result) ((Result)(result) >= 0)
 typedef int LightLock;
 enum gfxScreen_t { GFX_TOP = 0, GFX_BOTTOM = 1 };
 enum gfx3dSide_t { GFX_LEFT = 0, GFX_RIGHT = 1 };
@@ -43,5 +46,9 @@ extern "C" int iprintf(const char *format, ...);
 extern "C" Thread threadCreate(ThreadFunc entrypoint, void *arg, size_t stack_size, int prio, int core_id,
                                bool detached);
 extern "C" Result APT_CheckNew3DS(bool *out);
+extern "C" PrintConsole *consoleGetDefault();
+extern "C" Result ptmuInit();
+extern "C" Result PTMU_GetBatteryLevel(u8 *out);
+extern "C" Result PTMU_GetBatteryChargeState(u8 *out);
 
 #endif

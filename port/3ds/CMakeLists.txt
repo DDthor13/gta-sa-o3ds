@@ -196,6 +196,13 @@ target_link_libraries(gtasa_platform PRIVATE gtasa_3ds_flags)
 target_include_directories(gtasa_platform PRIVATE ${ROOT}/src/Game ${ROOT}/src/RenderWare ${LINUX_PORT}
                            ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/texcache)
 add_dependencies(gtasa_platform gtasa_3ds_shaders)
+# task-8.10: commit shown on the lower screen
+add_custom_target(gtasa_3ds_build_id
+  COMMAND ${CMAKE_COMMAND} -DROOT=${ROOT} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/build_id_3ds.h
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/build-id.cmake
+  BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/build_id_3ds.h
+  VERBATIM)
+add_dependencies(gtasa_platform gtasa_3ds_build_id)
 set_property(SOURCE ${PLATFORM_GAME_SOURCES} APPEND PROPERTY COMPILE_OPTIONS ${GAME_CXX_OPTIONS})
 # libctru's enum sizes for its struct layouts
 set_property(SOURCE source/ctru_abi_3ds.c APPEND PROPERTY COMPILE_OPTIONS -fshort-enums)

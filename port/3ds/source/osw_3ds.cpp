@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "platform/platform.h"
+#include "build_id_3ds.h"
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "draw_distance_3ds.h"
@@ -89,6 +90,8 @@ int nullWindow;
 const char *exitReason;
 Port3dsInputState nativeInput;
 unsigned previousActions;
+// task-8.10: lower screen chords held last time
+unsigned previousScreenActions;
 // Control held this long counts as lasting
 const int CONTROL_FRAMES = 60;
 // task-6.21: test runs skip cutscenes with A
@@ -161,6 +164,35 @@ void SendNativeActions(unsigned actions)
         RsKeyboardEventHandler(actions & actionBits[i] ? rsKEYDOWN : rsKEYUP, &key);
     }
     previousActions = actions;
+}
+
+// task-8.10: lower screen chords act on press
+void ScreenActions(unsigned actions)
+{
+    unsigned pressed = actions & ~previousScreenActions;
+    if (pressed & PORT3DS_ACTION_SCREEN_PAGE)
+        PortDiagScreenNextPage();
+    if (pressed & PORT3DS_ACTION_SCREEN_LOG)
+        PortDiagScreenLogPages();
+    previousScreenActions = actions;
+}
+
+// task-8.10: build, cores and clock for the pages
+void DescribeSystem()
+{
+    char text[48];
+    PortDiagScreenText(PORT_TEXT_BUILD, GTASA_3DS_BUILD_ID);
+    PortDiagEvent("build", GTASA_3DS_BUILD_ID);
+    u32 limit = 0;
+    if (R_SUCCEEDED(APT_GetAppCpuTimeLimit(&limit)))
+        snprintf(text, sizeof(text), "main on %d, core 1 limit %lu%%", svcGetProcessorID(), (unsigned long)limit);
+    else
+        snprintf(text, sizeof(text), "main on %d", svcGetProcessorID());
+    PortDiagScreenText(PORT_TEXT_CORES, text);
+    bool newModel = false;
+    if (R_FAILED(APT_CheckNew3DS(&newModel)))
+        return;
+    PortDiagScreenText(PORT_TEXT_CPU, newModel ? "New 3DS, 804 MHz and L2 requested" : "Old 3DS, 268 MHz");
 }
 
 void InitialiseNativeControls()
@@ -678,6 +710,12 @@ void MessageLoop()
     }
     hidScanInput();
     ScanNativeInput();
+    // task-8.10: touch picks a lower screen page
+    if (hidKeysDown() & KEY_TOUCH) {
+        touchPosition touch;
+        hidTouchRead(&touch);
+        PortDiagScreenTouch(touch.px, touch.py);
+    }
     // task-7.1: superseded Start exit.
     // if (hidKeysDown() & KEY_START) {
     //     exitReason = "Start";
@@ -715,6 +753,7 @@ int CapturePad(unsigned int padID)
         TestInputApply(&input);
     Port3dsMapInput(input, &mapped);
     SendNativeActions(mapped.actions);
+    ScreenActions(mapped.actions);
 
     DIJOYSTATE2 state;
     memset(&state, 0, sizeof(state));
@@ -826,6 +865,7 @@ int main(int, char **)
 
     PortDiagScreenInit();
     PortDiagEvent("startup", "native citro3d");
+    DescribeSystem();
     if (!PortHeapGrantReport()) {
         PortHeapGrantHalt();
         return 1;
