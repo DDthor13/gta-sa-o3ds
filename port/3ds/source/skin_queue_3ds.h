@@ -41,13 +41,18 @@ int PortSkinQueueTake(PortSkinQueue *queue);
 void PortSkinQueueSleep(PortSkinQueue *queue);
 // Worker: output written and flushed
 void PortSkinQueueDone(PortSkinQueue *queue, int job);
-// Main, before the job's draw
+// task-6.55: superseded, draw only
+// // Main, before the job's draw
+// Main, before the job's draw or submission
 // - true: claimed; run inline, then Finish
 // - false: done; waits while the worker runs it
 // - waited: ticks spent waiting, added
 bool PortSkinQueueJoin(PortSkinQueue *queue, int job, unsigned long long *waited);
 // Main: an inline job's output is written
 void PortSkinQueueFinish(PortSkinQueue *queue, int job);
+// task-6.55: main, a queued job never runs
+// - true: cancelled; false: taken already
+bool PortSkinQueueCancel(PortSkinQueue *queue, int job);
 // Main: cancels queued jobs, waits for running ones
 // - every slot is free afterwards
 // - returns the jobs cancelled

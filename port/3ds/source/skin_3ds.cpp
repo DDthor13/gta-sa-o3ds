@@ -33,6 +33,7 @@ extern "C" {
 
 bool PortTestSkinInlineRequested();
 bool PortTestSkinVerifyRequested();
+bool PortTestSkinJoinDrawRequested();
 
 namespace {
 
@@ -120,6 +121,8 @@ struct SkinJob {
     bool blend;
     PortWorldVertex *out;
     size_t bytes;
+    // task-6.55: skin-verify's inline result, until compared
+    const PortWorldVertex *reference;
 };
 
 // Per-frame job counts and main-thread times
@@ -150,6 +153,8 @@ int jobBonesUsed;
 int workerState;
 PortWorkerStackWatermark workerWatermark;
 bool batchOpen;
+// task-6.55: skin-join-draw, wait at each draw
+bool joinAtDraw;
 u64 kickStart;
 // Worker to main, drained each frame
 volatile unsigned workerTicksPending;
@@ -159,8 +164,12 @@ JobStats jobLog;
 u64 jobScreenStart;
 // skin-verify: each job against inline skinning
 bool verify;
-PortWorldVertex *verifyBuffer;
-size_t verifyBytes;
+// task-6.55: superseded single buffer
+// PortWorldVertex *verifyBuffer;
+// size_t verifyBytes;
+// A buffer per slot: compared at submission
+PortWorldVertex *verifyBuffer[PORT_SKIN_QUEUE_JOBS];
+size_t verifyBytes[PORT_SKIN_QUEUE_JOBS];
 unsigned long verified;
 unsigned long mismatches;
 
@@ -544,8 +553,13 @@ bool StartWorker()
         return false;
     }
     verify = PortTestSkinVerifyRequested();
+    joinAtDraw = PortTestSkinJoinDrawRequested();
     workerState = WORKER_RUNNING;
-    PortDiagEvent("skin jobs", verify ? "core 2, checked against inline" : "core 2");
+    // task-6.55: superseded, join point not logged
+    // PortDiagEvent("skin jobs", verify ? "core 2, checked against inline" : "core 2");
+    snprintf(text, sizeof(text), "core 2, joined %s%s", joinAtDraw ? "per draw" : "at submission",
+             verify ? ", checked" : "");
+    PortDiagEvent("skin jobs", text);
     PortDiagScreenSkinJobs("skin jobs: core 2");
     return true;
 }
@@ -604,21 +618,46 @@ RpAtomic *QueueAtomic(RpAtomic *atomic, void *)
     job.blend = plan.blend;
     job.out = out;
     job.bytes = bytes;
+    job.reference = NULL;
     PortSkinQueuePublish(&queue, index);
     jobScreen.jobs++;
     jobLog.jobs++;
     return atomic;
 }
 
+// task-6.55: superseded, compared at once
+// // skin-verify: inline skinning from live data
+// // - equal bytes: same picture, bones unchanged
+// void Verify(const SkinJob &job, RpAtomic *atomic, RpGeometry *geometry, RpSkin *skin)
+// {
+//     if (job.bytes > verifyBytes) {
+//         free(verifyBuffer);
+//         verifyBuffer = (PortWorldVertex *)malloc(job.bytes);
+//         verifyBytes = verifyBuffer ? job.bytes : 0;
+//         if (!verifyBuffer)
+//             return;
+//     }
+//     SkinPlan plan;
+//     PlanBones(plan, atomic, skin);
+//     PrepareBones(atomic, skin, plan.hierarchy, plan.count, *PortRenderViewOrigin());
+//     SkinSource source;
+//     SourceOf(source, geometry, skin);
+//     SkinVertices(verifyBuffer, source, bones, plan.blend);
+//     verified++;
+//     if (memcmp(verifyBuffer, job.out, job.bytes) != 0 && !mismatches++)
+//         PortDiagFailure("skin job mismatch", NULL, 0);
+// }
+
 // skin-verify: inline skinning from live data
-// - equal bytes: same picture, bones unchanged
-void Verify(const SkinJob &job, RpAtomic *atomic, RpGeometry *geometry, RpSkin *skin)
+// - at the job's first draw, into its slot's buffer
+void Reference(SkinJob &job, RpAtomic *atomic, RpGeometry *geometry, RpSkin *skin)
 {
-    if (job.bytes > verifyBytes) {
-        free(verifyBuffer);
-        verifyBuffer = (PortWorldVertex *)malloc(job.bytes);
-        verifyBytes = verifyBuffer ? job.bytes : 0;
-        if (!verifyBuffer)
+    int index = (int)(&job - jobs);
+    if (job.bytes > verifyBytes[index]) {
+        free(verifyBuffer[index]);
+        verifyBuffer[index] = (PortWorldVertex *)malloc(job.bytes);
+        verifyBytes[index] = verifyBuffer[index] ? job.bytes : 0;
+        if (!verifyBuffer[index])
             return;
     }
     SkinPlan plan;
@@ -626,17 +665,26 @@ void Verify(const SkinJob &job, RpAtomic *atomic, RpGeometry *geometry, RpSkin *
     PrepareBones(atomic, skin, plan.hierarchy, plan.count, *PortRenderViewOrigin());
     SkinSource source;
     SourceOf(source, geometry, skin);
-    SkinVertices(verifyBuffer, source, bones, plan.blend);
-    verified++;
-    if (memcmp(verifyBuffer, job.out, job.bytes) != 0 && !mismatches++)
-        PortDiagFailure("skin job mismatch", NULL, 0);
+    SkinVertices(verifyBuffer[index], source, bones, plan.blend);
+    job.reference = verifyBuffer[index];
 }
 
-// Waits for, or claims and runs, the atomic's job
-void JoinJob(SkinJob &job, RpAtomic *atomic, RpGeometry *geometry, RpSkin *skin)
+// A completed job against its reference
+// - equal bytes: same picture, bones unchanged
+void Compare(SkinJob &job)
+{
+    if (!job.reference)
+        return;
+    verified++;
+    if (memcmp(job.reference, job.out, job.bytes) != 0 && !mismatches++)
+        PortDiagFailure("skin job mismatch", NULL, 0);
+    job.reference = NULL;
+}
+
+// Claims and runs, or waits for, a job
+void Complete(SkinJob &job, u64 &waited)
 {
     int index = (int)(&job - jobs);
-    u64 waited = 0;
     if (PortSkinQueueJoin(&queue, index, &waited)) {
         SkinVertices(job.out, job.source, job.bones, job.blend);
         PortGpuFlush(job.out, job.bytes);
@@ -644,13 +692,48 @@ void JoinJob(SkinJob &job, RpAtomic *atomic, RpGeometry *geometry, RpSkin *skin)
         jobScreen.inlined++;
         jobLog.inlined++;
     }
-    jobScreen.waitTicks += waited;
-    jobLog.waitTicks += waited;
+}
+
+// task-6.55: superseded, now skin-join-draw only
+// // Waits for, or claims and runs, the atomic's job
+// void JoinJob(SkinJob &job, RpAtomic *atomic, RpGeometry *geometry, RpSkin *skin)
+// {
+//     int index = (int)(&job - jobs);
+//     u64 waited = 0;
+//     if (PortSkinQueueJoin(&queue, index, &waited)) {
+//         SkinVertices(job.out, job.source, job.bones, job.blend);
+//         PortGpuFlush(job.out, job.bytes);
+//         PortSkinQueueFinish(&queue, index);
+//         jobScreen.inlined++;
+//         jobLog.inlined++;
+//     }
+//     jobScreen.waitTicks += waited;
+//     jobLog.waitTicks += waited;
+//     if (job.joined)
+//         return;
+//     job.joined = true;
+//     if (verify)
+//         Verify(job, atomic, geometry, skin);
+// }
+
+// The draw takes the job's buffer
+// - default: no wait; RasterShow completes the job
+// - skin-join-draw: waits, or runs it inline
+void UseJob(SkinJob &job, RpAtomic *atomic, RpGeometry *geometry, RpSkin *skin)
+{
+    if (joinAtDraw) {
+        u64 waited = 0;
+        Complete(job, waited);
+        jobScreen.waitTicks += waited;
+        jobLog.waitTicks += waited;
+    }
     if (job.joined)
         return;
     job.joined = true;
     if (verify)
-        Verify(job, atomic, geometry, skin);
+        Reference(job, atomic, geometry, skin);
+    if (joinAtDraw)
+        Compare(job);
 }
 
 unsigned long PerFrameUs(u64 ticks, unsigned frames)
@@ -718,7 +801,9 @@ const PortWorldVertex *PortSkinAtomic(RpAtomic *atomic, RpGeometry *geometry, Rp
     // task-6.43: this frame's job, when queued
     SkinJob *job = FindJob(atomic, origin);
     if (job) {
-        JoinJob(*job, atomic, geometry, skin);
+        // task-6.55: superseded per-draw join
+        // JoinJob(*job, atomic, geometry, skin);
+        UseJob(*job, atomic, geometry, skin);
         PortCountersAdd(PORT_COST_SKIN, start);
         lastAtomic = atomic;
         lastRenderFrame = RWSRCGLOBAL(renderFrame);
@@ -822,9 +907,28 @@ void PortSkinJobsEnd()
             unused++;
     }
     u64 waited = 0;
+    unsigned inlined = jobLog.inlined;
+    // task-6.55: drawn jobs complete before submission
+    // - undrawn queued jobs never start
+    // - main takes drawn jobs from the top down
+    // - the worker's current job is waited for
+    if (!joinAtDraw) {
+        for (int i = 0; i < queue.used; i++) {
+            if (!jobs[i].joined)
+                PortSkinQueueCancel(&queue, i);
+        }
+        for (int i = queue.used - 1; i >= 0; i--) {
+            if (jobs[i].joined)
+                Complete(jobs[i], waited);
+        }
+        for (int i = 0; i < queue.used; i++)
+            Compare(jobs[i]);
+    }
     PortSkinQueueEnd(&queue, &waited);
     batchOpen = false;
-    if (waited)
+    // task-6.55: superseded, waits only
+    // if (waited)
+    if (waited || jobLog.inlined != inlined)
         PortCountersAdd(PORT_COST_SKIN, start);
     u64 worker = __sync_lock_test_and_set(&workerTicksPending, 0u);
     u64 flush = __sync_lock_test_and_set(&workerFlushPending, 0u);

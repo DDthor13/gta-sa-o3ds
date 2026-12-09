@@ -127,14 +127,37 @@ void Deterministic()
     // Unpublished slots are not taken
     CHECK(PortSkinQueueTake(&q) == -1);
     CHECK(PortSkinQueueEnd(&q, &waited) == 0);
+
+    // task-6.55: cancel only what nobody took
+    for (int i = 0; i < 3; i++) {
+        CHECK(PortSkinQueueReserve(&q) == i);
+        PortSkinQueuePublish(&q, i);
+    }
+    CHECK(PortSkinQueueTake(&q) == 0);
+    CHECK(!PortSkinQueueCancel(&q, 0));
+    CHECK(q.state[0] == PORT_SKIN_JOB_RUNNING);
+    CHECK(PortSkinQueueCancel(&q, 1));
+    CHECK(q.state[1] == PORT_SKIN_JOB_FREE);
+    CHECK(!PortSkinQueueCancel(&q, 1));
+    // The worker skips the cancelled slot
+    CHECK(PortSkinQueueTake(&q) == 2);
+    PortSkinQueueDone(&q, 0);
+    PortSkinQueueDone(&q, 2);
+    CHECK(!PortSkinQueueCancel(&q, 2));
+    CHECK(PortSkinQueueEnd(&q, &waited) == 0);
+    for (int i = 0; i < 3; i++)
+        CHECK(q.state[i] == PORT_SKIN_JOB_FREE);
 }
 
 // Worker thread against the main thread's joins
 // - every joined job ran exactly once
 // - End leaves nothing running or queued
-void Threaded()
+// - task-6.55: or drawn jobs completed at submission
+void Threaded(bool atSubmission)
 {
     PortSkinQueueInit(&queue);
+    workerRuns = 0;
+    stopWorker = 0;
     pthread_t worker;
     CHECK(pthread_create(&worker, NULL, WorkerMain, NULL) == 0);
     unsigned long long waited = 0;
@@ -143,6 +166,7 @@ void Threaded()
     unsigned cancelledTotal = 0;
     unsigned queuedTotal = 0;
     unsigned mainRuns = 0;
+    bool drawn[PORT_SKIN_QUEUE_JOBS];
     for (int round = 0; round < ROUNDS; round++) {
         int count = 1 + (int)(Next() % PORT_SKIN_QUEUE_JOBS);
         for (int i = 0; i < count; i++) {
@@ -160,9 +184,16 @@ void Threaded()
         Spin(Next() % 300);
         // Join a prefix in draw order, skip some
         int joins = (int)(Next() % (unsigned)(count + 1));
+        memset(drawn, 0, sizeof(drawn));
         for (int i = 0; i < joins; i++) {
             if (Next() % 8 == 0)
                 continue;
+            drawn[i] = true;
+            if (atSubmission) {
+                // The draw takes the address only
+                Spin(Next() % 30);
+                continue;
+            }
             if (PortSkinQueueJoin(&queue, i, &waited)) {
                 output[i] = expected[i];
                 __sync_fetch_and_add(&runs[i], 1);
@@ -177,7 +208,34 @@ void Threaded()
             if (Next() % 3 == 0)
                 Spin(Next() % 30);
         }
-        int cancelled = PortSkinQueueEnd(&queue, &waited);
+        int cancelled = 0;
+        if (atSubmission) {
+            // As PortSkinJobsEnd: cancel, then top down
+            for (int i = 0; i < count; i++) {
+                if (!drawn[i] && PortSkinQueueCancel(&queue, i))
+                    cancelled++;
+            }
+            for (int i = count - 1; i >= 0; i--) {
+                if (!drawn[i])
+                    continue;
+                if (PortSkinQueueJoin(&queue, i, &waited)) {
+                    output[i] = expected[i];
+                    __sync_fetch_and_add(&runs[i], 1);
+                    PortSkinQueueFinish(&queue, i);
+                    inlined++;
+                    mainRuns++;
+                } else {
+                    joinedDone++;
+                }
+            }
+            for (int i = 0; i < count; i++) {
+                if (drawn[i]) {
+                    CHECK(output[i] == expected[i]);
+                    CHECK(runs[i] == 1);
+                }
+            }
+        }
+        cancelled += PortSkinQueueEnd(&queue, &waited);
         cancelledTotal += (unsigned)cancelled;
         int ran = 0;
         for (int i = 0; i < count; i++) {
@@ -196,8 +254,8 @@ void Threaded()
     CHECK(workerRuns + mainRuns + cancelledTotal == queuedTotal);
     CHECK(inlined > 0 && joinedDone > 0 && cancelledTotal > 0);
     CHECK(waited > 0);
-    printf("threaded: %u jobs, worker %u, inline %u, cancelled %u\n", queuedTotal, workerRuns, inlined,
-           cancelledTotal);
+    printf("threaded %s: %u jobs, worker %u, inline %u, cancelled %u\n", atSubmission ? "submission" : "draw",
+           queuedTotal, workerRuns, inlined, cancelledTotal);
 }
 
 }  // namespace
@@ -229,7 +287,10 @@ extern "C" void LightEvent_Wait(LightEvent *event)
 int main()
 {
     Deterministic();
-    Threaded();
+    // task-6.55: superseded, per-draw joins only
+    // Threaded();
+    Threaded(false);
+    Threaded(true);
     if (failures) {
         printf("%d checks failed\n", failures);
         return 1;

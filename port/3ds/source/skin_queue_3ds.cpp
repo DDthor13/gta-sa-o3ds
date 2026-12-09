@@ -84,6 +84,11 @@ void PortSkinQueueFinish(PortSkinQueue *queue, int job)
     queue->state[job] = PORT_SKIN_JOB_DONE;
 }
 
+bool PortSkinQueueCancel(PortSkinQueue *queue, int job)
+{
+    return __sync_bool_compare_and_swap(&queue->state[job], PORT_SKIN_JOB_QUEUED, PORT_SKIN_JOB_FREE);
+}
+
 int PortSkinQueueEnd(PortSkinQueue *queue, unsigned long long *waited)
 {
     int cancelled = 0;

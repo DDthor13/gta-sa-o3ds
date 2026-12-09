@@ -31,6 +31,8 @@ const char CORE0_ONLY_MARKER[] = "sdmc:/3ds/gtasa/user/core0-only";
 // task-6.43: skinning inline, or jobs checked
 const char SKIN_INLINE_MARKER[] = "sdmc:/3ds/gtasa/user/skin-inline";
 const char SKIN_VERIFY_MARKER[] = "sdmc:/3ds/gtasa/user/skin-verify";
+// task-6.55: skin jobs joined at each draw
+const char SKIN_JOIN_DRAW_MARKER[] = "sdmc:/3ds/gtasa/user/skin-join-draw";
 const char DRAW_DISTANCE_FILE[] = "sdmc:/3ds/gtasa/user/draw-distance";
 // task-6.34: CD-order, unbounded streaming for comparison
 const char STREAM_LEGACY_MARKER[] = "sdmc:/3ds/gtasa/user/stream-legacy";
@@ -304,6 +306,11 @@ bool PortTestSkinInlineRequested()
 bool PortTestSkinVerifyRequested()
 {
     return access(SKIN_VERIFY_MARKER, F_OK) == 0;
+}
+
+bool PortTestSkinJoinDrawRequested()
+{
+    return access(SKIN_JOIN_DRAW_MARKER, F_OK) == 0;
 }
 
 // task-8.7: bytes read, -1 when absent
