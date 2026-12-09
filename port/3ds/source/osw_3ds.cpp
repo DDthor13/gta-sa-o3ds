@@ -94,7 +94,8 @@ Int32 testScriptEnd;
 Port3dsInputScript testInput;
 bool testInputLoaded;
 bool testInputActive;
-uint32 testInputStart;
+uint32 testInputLast;
+uint32 testInputClock;
 int testInputStep;
 
 struct NativeButton
@@ -236,7 +237,8 @@ void TestSkipUpdate()
         testControlLogged = true;
         // task-7.9: script time starts here
         testInputActive = testInputLoaded;
-        testInputStart = CTimer::GetCurrentTimeInPauseMode();
+        testInputLast = CTimer::GetCurrentTimeInPauseMode();
+        testInputClock = 0;
         testInputStep = -1;
     }
 }
@@ -297,7 +299,11 @@ void TestInputLog(int step, unsigned elapsed)
 // Script state replaces native input
 void TestInputApply(Port3dsInputState *input)
 {
-    unsigned elapsed = CTimer::GetCurrentTimeInPauseMode() - testInputStart;
+    // Physics time in play, real time paused
+    uint32 now = CTimer::GetCurrentTimeInPauseMode();
+    testInputClock += TIMER_PAUSED ? now - testInputLast : CTimer::GetTimeElapsedInMilliseconds();
+    testInputLast = now;
+    unsigned elapsed = testInputClock;
     int step = Port3dsInputScriptStep(testInput, testInputStep, elapsed);
     if (step != testInputStep) {
         testInputStep = step;
