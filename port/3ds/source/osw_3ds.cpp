@@ -16,6 +16,7 @@
 #include "diagnostics_3ds.h"
 #include "draw_distance_3ds.h"
 #include "diagnostics_screen_3ds.h"
+#include "grass_3ds.h"
 #include "memory_3ds.h"
 #include "heap_split_3ds.h"
 #include "input_3ds.h"
@@ -76,6 +77,8 @@ void PortMakeUserDirectories();
 bool PortTestNewGameRequested();
 int PortReadTestInputScript(char *text, unsigned size);
 bool PortTestFlushExplicitRequested();
+bool PortTestGrassPerPlantRequested();
+bool PortTestGrassGroupedRequested();
 int PortReadDrawDistanceFile(char *text, unsigned size);
 
 namespace {
@@ -846,6 +849,16 @@ int main(int, char **)
     if (flushExplicit)
         PortDiagEvent("test switch", "flush explicit");
     PortGpuSetExplicitFlush(flushExplicit);
+    // task-6.53: grass per plant, or one draw per texture
+    PortGrassMode grassMode = PORT_GRASS_RUNS;
+    if (PortTestGrassPerPlantRequested()) {
+        grassMode = PORT_GRASS_PER_PLANT;
+        PortDiagEvent("test switch", "grass per plant");
+    } else if (PortTestGrassGroupedRequested()) {
+        grassMode = PORT_GRASS_GROUPS;
+        PortDiagEvent("test switch", "grass grouped");
+    }
+    PortGrassSetMode(grassMode);
     // task-8.7: optional draw distance scale
     char drawDistanceFile[32];
     bool drawDistanceFound = PortReadDrawDistanceFile(drawDistanceFile, sizeof(drawDistanceFile)) >= 0;

@@ -137,6 +137,11 @@ struct Totals {
     unsigned long long restTriangles[PORT_REST_SOURCES];
     // Exclusive time inside each marked stage
     unsigned long long restTicks[PORT_REST_SOURCES];
+    // Grass plants batched and drawn alone, batch draws
+    unsigned grassBatched;
+    unsigned grassAlone;
+    unsigned grassDraws;
+    unsigned long long grassTransform;
     // task-6.31: frames of half a second or more
     unsigned slowFrames;
     // task-8.8: update time and entries per stage, and counts
@@ -301,6 +306,10 @@ void Add(Totals &into, const Totals &from)
         into.restTriangles[i] += from.restTriangles[i];
         into.restTicks[i] += from.restTicks[i];
     }
+    into.grassBatched += from.grassBatched;
+    into.grassAlone += from.grassAlone;
+    into.grassDraws += from.grassDraws;
+    into.grassTransform += from.grassTransform;
     into.slowFrames += from.slowFrames;
     for (int i = 0; i < PORT_UPDATE_STAGES; i++) {
         into.updateStage[i] += from.updateStage[i];
@@ -507,6 +516,11 @@ void WriteVisibility(const Totals &t, const char *label = NULL)
     for (int i = 0; i < PORT_REST_SOURCES && used < sizeof(detail); i++)
         used += snprintf(detail + used, sizeof(detail) - used, "%s%s=%lu/%lu/%lu", used ? " " : "", sources[i],
                          PerFrame(t, t.restDraws[i]), PerFrame(t, t.restTriangles[i]), PerFrameUs(t, t.restTicks[i]));
+    // Grass: plants batched/alone, batch draws, batch microseconds
+    if (used < sizeof(detail))
+        snprintf(detail + used, sizeof(detail) - used, " plants=%lu/%lu batches=%lu transform=%lu submit=%lu",
+                 PerFrame(t, t.grassBatched), PerFrame(t, t.grassAlone), PerFrame(t, t.grassDraws),
+                 PerFrameUs(t, t.grassTransform), PerFrameUs(t, t.cost[PORT_COST_GRASS]));
     PortDiagReport(label ? "visibility rest snap" : "visibility rest", detail);
 }
 
@@ -990,6 +1004,18 @@ void PortCountersSkin(unsigned vertices)
 {
     sample.totals.skinned++;
     sample.totals.skinVertices += vertices;
+}
+
+// One tick read per timed transform leaves it
+void PortCountersGrass(unsigned batched, unsigned alone, unsigned draws, unsigned long long ticks, unsigned timed,
+                       unsigned transforms)
+{
+    sample.totals.grassBatched += batched;
+    sample.totals.grassAlone += alone;
+    sample.totals.grassDraws += draws;
+    unsigned long long reads = (unsigned long long)timed * tickCost;
+    if (timed && ticks > reads)
+        sample.totals.grassTransform += (ticks - reads) * transforms / timed;
 }
 
 void PortCountersStream(size_t bytes, unsigned long long start)

@@ -115,7 +115,8 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh);
 void PortRenderRejectMesh(const char *reason);
 
 // Per-frame linear memory, reset each frame
-void *PortRenderTransientAlloc(size_t bytes);
+// task-6.53: keep: bytes left free after it
+void *PortRenderTransientAlloc(size_t bytes, size_t keep = 0);
 
 // Geometry storage accounting, in bytes
 void PortRenderGeometryAlloc(size_t bytes);

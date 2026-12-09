@@ -26,6 +26,9 @@ const char TEST_INPUT_SCRIPT[] = "sdmc:/3ds/gtasa/user/test-input";
 const char FLUSH_EXPLICIT_MARKER[] = "sdmc:/3ds/gtasa/user/flush-explicit";
 // task-8.9: port threads stay on core 0
 const char CORE0_ONLY_MARKER[] = "sdmc:/3ds/gtasa/user/core0-only";
+// task-6.53: grass one draw per plant, or per texture
+const char GRASS_PER_PLANT_MARKER[] = "sdmc:/3ds/gtasa/user/grass-per-plant";
+const char GRASS_GROUPED_MARKER[] = "sdmc:/3ds/gtasa/user/grass-grouped";
 const char DRAW_DISTANCE_FILE[] = "sdmc:/3ds/gtasa/user/draw-distance";
 const size_t MAX_CACHED_DIRECTORIES = 64;
 const size_t MAX_CACHED_DIRECTORY_ENTRIES = 2048;
@@ -270,6 +273,16 @@ bool PortTestFlushExplicitRequested()
 bool PortTestCore0Requested()
 {
     return access(CORE0_ONLY_MARKER, F_OK) == 0;
+}
+
+bool PortTestGrassPerPlantRequested()
+{
+    return access(GRASS_PER_PLANT_MARKER, F_OK) == 0;
+}
+
+bool PortTestGrassGroupedRequested()
+{
+    return access(GRASS_GROUPED_MARKER, F_OK) == 0;
 }
 
 // task-8.7: bytes read, -1 when absent

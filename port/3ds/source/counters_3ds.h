@@ -13,6 +13,8 @@ enum PortCost {
     PORT_COST_FLUSH,
     PORT_COST_BLANKET,
     PORT_COST_DIAGNOSTICS,
+    // task-6.53: grass batch index building and draws
+    PORT_COST_GRASS,
     PORT_COSTS
 };
 
@@ -79,6 +81,11 @@ void PortCountersChange(PortStateChange change);
 // Uniform registers written: float, int, bool
 void PortCountersUniforms(unsigned registers);
 void PortCountersSkin(unsigned vertices);
+// task-6.53: one CPlantMgr::Render's grass
+// - plants batched and drawn alone, batch draws
+// - ticks of timed transforms, scaled to all of them
+void PortCountersGrass(unsigned batched, unsigned alone, unsigned draws, unsigned long long ticks, unsigned timed,
+                       unsigned transforms);
 // Any thread: one stream read finished
 void PortCountersStream(size_t bytes, unsigned long long start);
 // Any thread: one log line written
@@ -117,6 +124,7 @@ static inline unsigned long long PortCountersStage(PortDrawStage, unsigned long 
 static inline void PortCountersChange(PortStateChange) {}
 static inline void PortCountersUniforms(unsigned) {}
 static inline void PortCountersSkin(unsigned) {}
+static inline void PortCountersGrass(unsigned, unsigned, unsigned, unsigned long long, unsigned, unsigned) {}
 static inline void PortCountersStream(size_t, unsigned long long) {}
 static inline void PortCountersLog(unsigned long long) {}
 static inline void PortCountersPlace(float, float, float) {}
