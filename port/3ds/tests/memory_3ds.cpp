@@ -153,7 +153,9 @@ void TestAllocator()
     PortMemoryGetUsage(&usage);
     CHECK(usage.degradedTextures == 2);
     CHECK(usage.degradedBytes == 5120);
-    CHECK(usage.freeHeap == 12345);
+    size_t mainStack = portMainStackTop > portMainStackBottom && portMainStackBottom
+                           ? (size_t)(portMainStackTop - portMainStackBottom) : 0;
+    CHECK(usage.freeHeap == 55 * 1024 * 1024 - mainStack + 12345);
     CHECK(usage.freeLinear == 60 * 1024 * 1024);
     CHECK(usage.freeVram == 4 * 1024 * 1024);
     CHECK(usage.streamingResident == 2048);
@@ -184,6 +186,7 @@ extern "C" void *hostMemalign(size_t alignment, size_t size)
 extern "C" struct mallinfo mallinfo()
 {
     struct mallinfo info = {};
+    info.arena = 1024 * 1024;
     info.fordblks = 12345;
     return info;
 }
