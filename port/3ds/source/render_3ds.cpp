@@ -165,12 +165,24 @@ RwUInt32 TiledOffset(RwUInt32 x, RwUInt32 y, RwUInt32 width)
     return ((y >> 3) * (width >> 3) + (x >> 3)) * 64 + morton;
 }
 
+// PICA rows run bottom to top
+// - v = 0 samples the last stored row
+// - each mip level has its own width
+RwUInt32 TexelOffset(const C3D_Tex &texture, RwUInt32 level, RwUInt32 x, RwUInt32 y)
+{
+    RwUInt32 width = (RwUInt32)texture.width >> level;
+    RwUInt32 height = (RwUInt32)texture.height >> level;
+    return TiledOffset(x, height - 1 - y, width);
+}
+
 void WriteTexel(RasterData *data, RwUInt32 level, RwUInt32 x, RwUInt32 y, RwUInt32 width,
                 RwUInt8 red, RwUInt8 green, RwUInt8 blue, RwUInt8 alpha)
 {
     u32 size;
     RwUInt8 *pixels = (RwUInt8 *)C3D_Tex2DGetImagePtr(&data->texture, (int)level, &size);
-    RwUInt32 offset = TiledOffset(x, y, data->texture.width);
+    // task-6.1: superseded
+    // RwUInt32 offset = TiledOffset(x, y, data->texture.width);
+    RwUInt32 offset = TexelOffset(data->texture, level, x, y);
     if (data->texture.fmt == GPU_RGB565) {
         RwUInt16 pixel = ((RwUInt16)(red >> 3) << 11) | ((RwUInt16)(green >> 2) << 5) | (blue >> 3);
         ((RwUInt16 *)pixels)[offset] = pixel;
@@ -308,7 +320,9 @@ void ReadbackRGBA(RasterData *data, RwUInt32 level, RwUInt8 *destination, RwUInt
     RwUInt16 *source = (RwUInt16 *)C3D_Tex2DGetImagePtr(&data->texture, (int)level, &size);
     for (RwUInt32 y = 0; y < height; y++) {
         for (RwUInt32 x = 0; x < width; x++) {
-            RwUInt16 pixel = source[TiledOffset(x, y, data->texture.width)];
+            // task-6.1: superseded
+            // RwUInt16 pixel = source[TiledOffset(x, y, data->texture.width)];
+            RwUInt16 pixel = source[TexelOffset(data->texture, level, x, y)];
             RwUInt8 rgba[4];
             if (data->texture.fmt == GPU_RGB565) {
                 Expand565(pixel, rgba);
@@ -392,7 +406,10 @@ bool InitializeGraphics()
     }
     C3D_BindProgram(&im2dProgram);
     projectionUniform = shaderInstanceGetUniformLocation(im2dProgram.vertexShader, "projection");
-    Mtx_OrthoTilt(&im2dProjection, 0.0f, 400.0f, 0.0f, 240.0f, 0.0f, 1.0f, true);
+    // task-6.1: superseded
+    // Mtx_OrthoTilt(&im2dProjection, 0.0f, 400.0f, 0.0f, 240.0f, 0.0f, 1.0f, true);
+    // RenderWare screen space: y grows downward
+    Mtx_OrthoTilt(&im2dProjection, 0.0f, 400.0f, 240.0f, 0.0f, 0.0f, 1.0f, true);
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &im2dProjection);
 
     C3D_AttrInfo *attributes = C3D_GetAttrInfo();
