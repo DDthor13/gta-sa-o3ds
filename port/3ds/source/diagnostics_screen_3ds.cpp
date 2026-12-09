@@ -22,6 +22,16 @@ char grantText[128];
 unsigned long long lastUpdate;
 unsigned long long lastFrameNs;
 
+// task-5.10: libctru flushes only on newline.
+// Flush the bottom framebuffer, then present it.
+void PresentBottom()
+{
+    u16 width = 0, height = 0;
+    u8 *frame = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &width, &height);
+    GSPGPU_FlushDataCache(frame, (u32)width * height * gspGetBytesPerPixel(gfxGetScreenFormat(GFX_BOTTOM)));
+    gfxScreenSwapBuffers(GFX_BOTTOM, false);
+}
+
 void Render(bool force)
 {
     if (!screenReady)
@@ -46,6 +56,7 @@ void Render(bool force)
         iprintf("%s\n", grantText);
     if (lastFailure[0])
         iprintf("last failure:\n%s\n", lastFailure);
+    PresentBottom();
 }
 
 void LockScreen()
