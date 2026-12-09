@@ -4,6 +4,7 @@
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
+#include "threads_3ds.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -22,6 +23,10 @@ const unsigned int MAX_FAILURE_DETAILS = 48;
 const unsigned int RECENT_FAILURE_COUNT = 16;
 const char LOG_PATH[] = "sdmc:/3ds/gtasa/user/headless.log";
 const char PREVIOUS_LOG_PATH[] = "sdmc:/3ds/gtasa/user/headless.prev.log";
+const int LOG_FLAGS = O_WRONLY | O_CREAT | O_APPEND | O_SYNC;
+// task-6.42: rotation worker, below the main thread
+const size_t ROTATE_STACK_BYTES = 16 * 1024;
+const int ROTATE_PRIORITY = 0x31;
 // task-6.29: periodic reports, one append per interval
 const unsigned long long REPORT_INTERVAL_MS = 10000;
 const size_t REPORT_BUFFER_BYTES = 8192;
@@ -38,6 +43,15 @@ size_t logSize;
 char reportBuffer[REPORT_BUFFER_BYTES];
 size_t reportUsed;
 unsigned long long reportWritten;
+// task-6.42: rotation on a worker thread
+// - writers then never close, rename or open
+// - lines meanwhile wait in the report buffer
+bool rotating;
+int retiredFile = -1;
+volatile int rotatedFile = -1;
+volatile size_t rotatedSize;
+volatile unsigned rotationUs;
+volatile bool rotationDone;
 
 void EnsureUserDirectory()
 {
@@ -91,10 +105,10 @@ bool OpenLog()
 {
     if (logFile >= 0)
         return true;
-    logFile = open(LOG_PATH, O_WRONLY | O_CREAT | O_APPEND | O_SYNC, 0644);
+    logFile = open(LOG_PATH, LOG_FLAGS, 0644);
     if (logFile < 0) {
         EnsureUserDirectory();
-        logFile = open(LOG_PATH, O_WRONLY | O_CREAT | O_APPEND | O_SYNC, 0644);
+        logFile = open(LOG_PATH, LOG_FLAGS, 0644);
     }
     if (logFile < 0)
         return false;
@@ -103,17 +117,73 @@ bool OpenLog()
     return true;
 }
 
-// Same rule as before: keep the previous generation
-void RotateLog(size_t incoming)
+// task-6.42: superseded rotation on the writing thread
+// - 80 to 89 ms in one game frame (Azahar)
+// void RotateLog(size_t incoming)
+// {
+//     if (logFile < 0 || logSize + incoming <= LOG_SIZE_LIMIT)
+//         return;
+//     close(logFile);
+//     logFile = -1;
+//     remove(PREVIOUS_LOG_PATH);
+//     if (rename(LOG_PATH, PREVIOUS_LOG_PATH) != 0)
+//         remove(LOG_PATH);
+//     OpenLog();
+// }
+
+// task-6.42: same rule: keep the previous generation
+void RotateMain(void *)
 {
-    if (logFile < 0 || logSize + incoming <= LOG_SIZE_LIMIT)
-        return;
-    close(logFile);
-    logFile = -1;
+    u64 start = svcGetSystemTick();
+    close(retiredFile);
     remove(PREVIOUS_LOG_PATH);
     if (rename(LOG_PATH, PREVIOUS_LOG_PATH) != 0)
         remove(LOG_PATH);
-    OpenLog();
+    int file = open(LOG_PATH, LOG_FLAGS, 0644);
+    off_t size = file >= 0 ? lseek(file, 0, SEEK_END) : 0;
+    rotatedSize = size > 0 ? (size_t)size : 0;
+    rotatedFile = file;
+    rotationUs = (unsigned)((svcGetSystemTick() - start) / (SYSCLOCK_ARM11 / 1000000));
+    __sync_synchronize();
+    rotationDone = true;
+}
+
+// Hands the full log to a worker
+void StartRotation()
+{
+    retiredFile = logFile;
+    logFile = -1;
+    rotationDone = false;
+    rotating = true;
+    // Core 2 when the reader got it
+    int core = PortThreadCore(PORT_THREAD_READER) == 2 ? 2 : -2;
+    if (threadCreate(RotateMain, NULL, ROTATE_STACK_BYTES, ROTATE_PRIORITY, core, true))
+        return;
+    if (core != -2 && threadCreate(RotateMain, NULL, ROTATE_STACK_BYTES, ROTATE_PRIORITY, -2, true))
+        return;
+    // No thread: rotate here, as before
+    RotateMain(NULL);
+}
+
+size_t FormatLine(char *line, size_t size, const char *text);
+
+// Takes the worker's file, waiting if needed
+void FinishRotation()
+{
+    while (!rotationDone)
+        svcSleepThread(1000000);
+    __sync_synchronize();
+    logFile = rotatedFile;
+    logSize = rotatedSize;
+    rotating = false;
+    char text[64];
+    snprintf(text, sizeof(text), "log rotated: worker=%uus", rotationUs);
+    char line[96];
+    size_t length = FormatLine(line, sizeof(line), text);
+    if (length && reportUsed + length <= sizeof(reportBuffer)) {
+        memcpy(reportBuffer + reportUsed, line, length);
+        reportUsed += length;
+    }
 }
 
 void Append(const char *data, size_t length)
@@ -142,12 +212,26 @@ size_t FormatLine(char *line, size_t size, const char *text)
 }
 
 // One synced append: pending reports, then the line
-void WriteLog(const char *line, size_t length)
+// - task-6.42: wait: write now even while rotating
+void WriteLog(const char *line, size_t length, bool wait = false)
 {
     unsigned long long start = PortCountersNow();
-    if (OpenLog())
-        RotateLog(reportUsed + length);
-    if (logFile >= 0) {
+    if (rotating && (rotationDone || wait))
+        FinishRotation();
+    // Rotating: the line joins the waiting reports
+    if (rotating && reportUsed + length <= sizeof(reportBuffer)) {
+        if (length)
+            memcpy(reportBuffer + reportUsed, line, length);
+        reportUsed += length;
+        PortCountersLog(start);
+        return;
+    }
+    if (rotating)
+        FinishRotation();
+    // task-6.42: superseded rotation before the append
+    // if (OpenLog())
+    //     RotateLog(reportUsed + length);
+    if (OpenLog()) {
         // One write call keeps it one append
         if (reportUsed && length && reportUsed + length <= sizeof(reportBuffer)) {
             memcpy(reportBuffer + reportUsed, line, length);
@@ -160,15 +244,19 @@ void WriteLog(const char *line, size_t length)
     // An unwritable log drops the reports
     reportUsed = 0;
     reportWritten = osGetTime();
+    // task-6.42: past the limit, a worker rotates
+    if (logFile >= 0 && logSize > LOG_SIZE_LIMIT)
+        StartRotation();
     PortCountersLog(start);
 }
 
-void WriteEvent(const char *text)
+// task-6.42: wait: lines that must reach the file
+void WriteEvent(const char *text, bool wait = false)
 {
     char line[384];
     size_t length = FormatLine(line, sizeof(line), text);
     if (length)
-        WriteLog(line, length);
+        WriteLog(line, length, wait);
 }
 
 // task-8.5: superseded by WriteLog's timing
@@ -223,6 +311,9 @@ void PortDiagEvent(const char *event, const char *detail)
     else
         snprintf(text, sizeof(text), "%s", event);
 
+    // task-6.42: the last lines wait for a rotation
+    bool last = strcmp(event, "shutdown") == 0 || strcmp(event, "clean exit") == 0 ||
+                strcmp(event, "startup failed") == 0;
     if (strcmp(event, "state") == 0)
         PortDiagScreenState(detail);
     else if (strcmp(event, "startup") == 0 || strcmp(event, "shutdown") == 0)
@@ -233,7 +324,7 @@ void PortDiagEvent(const char *event, const char *detail)
         PortDiagScreenState(event);
 
     LockDiagnostics();
-    WriteEvent(text);
+    WriteEvent(text, last);
     LightLock_Unlock(&diagnosticLock);
     errno = savedError;
 }
@@ -246,8 +337,9 @@ void PortDiagFailure(const char *operation, const char *path, int error)
 
     PortDiagScreenFailure(operation, path, error);
     LockDiagnostics();
+    // task-6.42: a failure may precede a crash
     if (!SuppressFailure(text))
-        WriteEvent(text);
+        WriteEvent(text, true);
     LightLock_Unlock(&diagnosticLock);
     errno = savedError;
 }
@@ -266,7 +358,7 @@ void PortDiagReport(const char *event, const char *detail)
     LockDiagnostics();
     // Full buffer: write it now rather than drop
     if (reportUsed + length > sizeof(reportBuffer))
-        WriteLog(NULL, 0);
+        WriteLog(NULL, 0, true);
     memcpy(reportBuffer + reportUsed, line, length);
     reportUsed += length;
     if (osGetTime() - reportWritten >= REPORT_INTERVAL_MS)

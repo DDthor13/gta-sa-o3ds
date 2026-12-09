@@ -478,14 +478,29 @@ class NativeLogTail:
         return self.decoded
 
 
-def hold_run(pid, emulator_log, seconds, native=None, captures=None):
+# def hold_run(pid, emulator_log, seconds, native=None, captures=None):
+def hold_run(pid, emulator_log, seconds, native=None, captures=None, log_captures=None):
     start = time.monotonic()
     deadline = start + seconds
     # task-6.31: (directory, interval, taken, RPC address)
     next_capture = captures[1] if captures else None
+    # task-7.13: (directory, pattern, taken, RPC address)
+    # - only lines written during the hold count
+    scanned = len(native.text()) if native is not None and log_captures else 0
     while time.monotonic() < deadline:
         if native is not None:
             native.poll()
+        if native is not None and log_captures:
+            text = native.text()
+            end = text.rfind("\n") + 1
+            for line in text[scanned:end].splitlines():
+                if log_captures[1].search(line):
+                    directory = log_captures[0] / f"log-{len(log_captures[2]) + 1:02d}"
+                    directory.mkdir(parents=True, exist_ok=True)
+                    capture_with_retries(directory, log_captures[3])
+                    log_captures[2].append({"name": directory.name, "seconds": round(time.monotonic() - start, 1),
+                                            "line": line})
+            scanned = max(scanned, end)
         if find_fault(emulator_log.read_text(encoding="utf-8", errors="replace")):
             return
         if pid not in azahar_processes():
@@ -778,7 +793,14 @@ def run_attempt(options, profile, app, mode):
                         result["captures"] = []
                         captures = (output / "captures", options.capture_every, result["captures"],
                                     (RPC_ADDRESS[0], rpc_port))
-                    hold_run(pid, emulator_log, options.hold, native, captures)
+                    # task-7.13: captures at matching log lines
+                    log_captures = None
+                    if getattr(options, "capture_on", None):
+                        result["log_captures"] = []
+                        log_captures = (output / "captures", re.compile(options.capture_on), result["log_captures"],
+                                        (RPC_ADDRESS[0], rpc_port))
+                    # hold_run(pid, emulator_log, options.hold, native, captures)
+                    hold_run(pid, emulator_log, options.hold, native, captures, log_captures)
                     emulator_text = emulator_log.read_text(encoding="utf-8", errors="replace")
                 if result["marker_seen"] and not find_fault(emulator_text):
                     # capture_with_retries(output)
@@ -1117,6 +1139,9 @@ def parse_args():
                         help="imply --new-game and drive the controls from this script after player control")
     parser.add_argument("--capture-every", type=float, default=0,
                         help="also capture both screens every this many seconds of the hold, under captures/")
+    parser.add_argument("--capture-on", metavar="REGEX",
+                        help="also capture both screens when a log line written during the hold matches, "
+                             "under captures/log-NN/")
     parser.add_argument("--draw-distance", metavar="SCALE",
                         help="write this draw distance scale file for this run (the game clamps 0.3 to 1.0)")
     parser.add_argument("--sd-file", dest="sd_files", metavar="NAME=HOSTFILE", action="append", default=[],
@@ -1177,6 +1202,11 @@ def parse_args():
         parser.error("--hold must not be negative")
     if options.capture_every < 0:
         parser.error("--capture-every must not be negative")
+    if options.capture_on is not None:
+        try:
+            re.compile(options.capture_on)
+        except re.error as error:
+            parser.error(f"--capture-on is not a valid expression: {error}")
     if not options.marker:
         parser.error("--marker must not be empty")
     return options

@@ -9,6 +9,7 @@
 #include <rpworld.h>
 
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,7 @@
 #include "pipeline_3ds.h"
 #include "render_3ds.h"
 #include "skin_jobs_3ds.h"
+#include "stream_counters_3ds.h"
 #include "texcache_reader_3ds.h"
 #include "visibility_3ds.h"
 
@@ -34,7 +36,22 @@ extern "C" {
 RwDevice *_rwDeviceGetHandle(void);
 // citro3d internal: waits for submitted GPU work
 void C3Di_RenderQueueWaitDone(void);
+// citro3d internal: pending state to commands
+void C3Di_UpdateContext(void);
 }
+
+// task-6.46: citro3d 1.7.1 context head
+// - source/internal.h, C3D_Context's first fields
+// - C3D_DrawElements sets flags BIT(1) at 0x20
+struct Citro3dContextHead {
+    gxCmdQueue_s gxQueue;
+    u32 *cmdBuf;
+    size_t cmdBufSize;
+    float cmdBufUsage;
+    u32 flags;
+};
+extern "C" Citro3dContextHead __C3D_Context;
+static_assert(offsetof(Citro3dContextHead, flags) == 0x20, "citro3d 1.7.1 context layout");
 
 namespace {
 
@@ -296,10 +313,430 @@ unsigned presentedFrames;
 // task-6.32: blank count the next frame starts at
 u32 nextFrameVBlank;
 bool framePaced;
+// task-6.50: blank time anchor, last pacing entry
+// - a wake from the blank wait anchors blank times
+// - top-screen blank period in system ticks
+const u64 BLANK_TICKS = 4481136;
+u64 paceEnteredTick;
+u64 blankAnchorTick;
+u32 blankAnchorCount;
+bool blankAnchored;
 unsigned droppedDraws;
 unsigned releaseWaits;
 float commandPeak;
 int projectionUniform;
+
+// task-6.46: direct world draws
+// - world draws write PICA registers themselves
+// - citro3d keeps frames, targets, clears and Im2D
+// - entry: C3Di_UpdateContext sends citro3d's pending state
+// - exit: changed state goes back into citro3d's context
+// - float uniforms also land in citro3d's copies
+struct DirectState {
+    // Switch: direct unless draw-citro3d exists
+    bool enabled;
+    // This frame's path, fixed at frame start
+    bool frame;
+    // GPU state last written directly
+    bool active;
+    bool drawn;
+    // Context layout not as expected: citro3d only
+    bool refused;
+    // A write found no command space
+    bool lost;
+    // Buffer registers hold the world layout
+    bool bufferValid;
+    const void *vertexBuffer;
+    // Written at the next draw
+    bool boolsPending;
+    bool cachePending;
+    // Units enabled on the GPU
+    u8 units;
+    // Handed back to citro3d at exit
+    u8 changedUnits;
+    u8 changedStages;
+    u8 effects;
+    C3D_Tex *unitTexture[3];
+    // TEV stages the GPU holds
+    C3D_TexEnv stage[6];
+    u8 stageValid;
+};
+DirectState direct;
+// Effect registers written directly
+enum DirectEffect {
+    EFFECT_CULL = 1,
+    EFFECT_BLEND = 2,
+    EFFECT_ALPHA = 4,
+    EFFECT_DEPTH = 8,
+    EFFECT_STENCIL = 16,
+};
+// task-6.46: draw-compare test frames
+// - set: the coming frame's path and label
+// - pending: the frame in flight, hashed next begin
+struct CompareState {
+    bool set;
+    bool direct;
+    int label;
+    bool pending;
+    bool pendingDirect;
+    int pendingLabel;
+};
+CompareState compare;
+// Units citro3d holds a texture for
+u8 boundUnits;
+// BufInfo_Init's base: buffer offsets count from it
+const u32 BUFFER_BASE = 0x18000000;
+// World buffer: stride 32, 5 attributes, loaders 0-4
+const u32 WORLD_BUFFER_PERMUTATION = 0x43210;
+const u32 WORLD_BUFFER_CONFIG = (sizeof(PortWorldVertex) << 16) | (5u << 28);
+
+// Room for words, keeping the frame-end reserve
+bool DirectRoom(u32 words)
+{
+    if (gpuCmdBufOffset + words + GX_RESERVED_WORDS <= gpuCmdBufSize)
+        return true;
+    direct.lost = true;
+    return false;
+}
+
+// One register write, masked bytes
+inline void Emit(u32 reg, u32 mask, u32 value)
+{
+    u32 *out = gpuCmdBuf + gpuCmdBufOffset;
+    out[0] = value;
+    out[1] = GPUCMD_HEADER(0, mask, reg);
+    gpuCmdBufOffset += 2;
+}
+
+// Values to one register, or consecutive ones
+// - as GPUCMD_Add: pad when count is even
+void EmitWrites(u32 reg, bool incremental, const u32 *values, u32 count)
+{
+    u32 *out = gpuCmdBuf + gpuCmdBufOffset;
+    out[0] = values[0];
+    out[1] = GPUCMD_HEADER(incremental ? 1 : 0, 0xF, reg) | ((count - 1) << 20);
+    memcpy(out + 2, values + 1, (count - 1) * sizeof(u32));
+    u32 used = count + 1;
+    if (!(count & 1))
+        out[used++] = 0;
+    gpuCmdBufOffset += used;
+}
+
+// Float uniforms id onward, w z y x order
+// - citro3d's copy holds them either way
+void SetFloatUniforms(int id, const C3D_FVec *values, int count)
+{
+    if (!direct.active) {
+        memcpy(C3D_FVUnifWritePtr(GPU_VERTEX_SHADER, id, count), values, count * sizeof(C3D_FVec));
+        return;
+    }
+    memcpy(&C3D_FVUnif[GPU_VERTEX_SHADER][id], values, count * sizeof(C3D_FVec));
+    if (!DirectRoom(8 + count * 4))
+        return;
+    Emit(GPUREG_VSH_FLOATUNIFORM_CONFIG, 0xF, 0x80000000u | (u32)id);
+    EmitWrites(GPUREG_VSH_FLOATUNIFORM_DATA, false, (const u32 *)values, (u32)count * 4);
+}
+
+void SetFloatUniform(int id, float x, float y, float z, float w)
+{
+    C3D_FVec value;
+    value.x = x;
+    value.y = y;
+    value.z = z;
+    value.w = w;
+    SetFloatUniforms(id, &value, 1);
+}
+
+void SetMatrixUniform(int id, const C3D_Mtx *matrix, int rows)
+{
+    SetFloatUniforms(id, matrix->r, rows);
+}
+
+// Bool register written at the next draw
+void SetBoolUniform(int id, bool value)
+{
+    if (!direct.active) {
+        C3D_BoolUnifSet(GPU_VERTEX_SHADER, id, value);
+        return;
+    }
+    u16 bit = (u16)BIT(id - 0x68);
+    u16 bits = value ? C3D_BoolUnifs[GPU_VERTEX_SHADER] | bit : C3D_BoolUnifs[GPU_VERTEX_SHADER] & ~bit;
+    if (bits == C3D_BoolUnifs[GPU_VERTEX_SHADER])
+        return;
+    C3D_BoolUnifs[GPU_VERTEX_SHADER] = bits;
+    direct.boolsPending = true;
+}
+
+void SetIntUniform(int id, int x, int y, int z, int w)
+{
+    if (!direct.active) {
+        C3D_IVUnifSet(GPU_VERTEX_SHADER, id, x, y, z, w);
+        return;
+    }
+    C3D_IVec packed = IVec_Pack(x, y, z, w);
+    C3D_IVUnif[GPU_VERTEX_SHADER][id - 0x60] = packed;
+    if (DirectRoom(2))
+        Emit(GPUREG_VSH_INTUNIFORM_I0 + (id - 0x60), 0xF, packed);
+}
+
+// A unit's sampler and image, as C3Di_SetTex
+void EmitTexture(int unit, const C3D_Tex *texture)
+{
+    static const u32 firstRegister[3] = {GPUREG_TEXUNIT0_BORDER_COLOR, GPUREG_TEXUNIT1_BORDER_COLOR,
+                                         GPUREG_TEXUNIT2_BORDER_COLOR};
+    static const u32 typeRegister[3] = {GPUREG_TEXUNIT0_TYPE, GPUREG_TEXUNIT1_TYPE, GPUREG_TEXUNIT2_TYPE};
+    if (!DirectRoom(10))
+        return;
+    u32 values[5] = {texture->border, texture->dim, texture->param, texture->lodParam,
+                     osConvertVirtToPhys(texture->data) >> 3};
+    EmitWrites(firstRegister[unit], true, values, 5);
+    Emit(typeRegister[unit], 0xF, texture->fmt & 0xF);
+    direct.unitTexture[unit] = (C3D_Tex *)texture;
+    direct.changedUnits |= (u8)BIT(unit);
+    direct.cachePending = true;
+}
+
+// One TEV stage, unless the GPU holds it
+void SetStage(int id, const C3D_TexEnv &environment)
+{
+    if (!direct.active) {
+        *C3D_GetTexEnv(id) = environment;
+    } else if (!(direct.stageValid & BIT(id)) || memcmp(&direct.stage[id], &environment, sizeof(environment))) {
+        if (!DirectRoom(6))
+            return;
+        // Stages 4 and 5 follow a gap
+        EmitWrites(GPUREG_TEXENV0_SOURCE + (id < 4 ? id : id + 2) * 8, true, (const u32 *)&environment, 5);
+        direct.changedStages |= (u8)BIT(id);
+    }
+    direct.stage[id] = environment;
+    direct.stageValid |= (u8)BIT(id);
+}
+
+// Effect registers, as C3Di_EffectBind writes them
+void SetCull(GPU_CULLMODE mode)
+{
+    if (!direct.active) {
+        C3D_CullFace(mode);
+    } else if (DirectRoom(2)) {
+        Emit(GPUREG_FACECULLING_CONFIG, 0xF, mode & 3);
+        direct.effects |= EFFECT_CULL;
+    }
+}
+
+void SetBlend(GPU_BLENDFACTOR source, GPU_BLENDFACTOR destination)
+{
+    if (!direct.active) {
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, source, destination, source, destination);
+    } else if (DirectRoom(2)) {
+        // Colour operation stays blend: unchanged
+        Emit(GPUREG_BLEND_FUNC, 0xF,
+             GPU_BLEND_ADD | (GPU_BLEND_ADD << 8) | (source << 16) | (destination << 20) | (source << 24) |
+                 ((u32)destination << 28));
+        direct.effects |= EFFECT_BLEND;
+    }
+}
+
+void SetAlphaTest(bool enable, GPU_TESTFUNC function, int reference)
+{
+    if (!direct.active) {
+        C3D_AlphaTest(enable, function, reference);
+    } else if (DirectRoom(2)) {
+        Emit(GPUREG_FRAGOP_ALPHA_TEST, 0xF, (enable ? 1 : 0) | ((function & 7) << 4) | ((u32)reference << 8));
+        direct.effects |= EFFECT_ALPHA;
+    }
+}
+
+void SetDepthTest(bool enable, GPU_TESTFUNC function, GPU_WRITEMASK writeMask)
+{
+    if (!direct.active) {
+        C3D_DepthTest(enable, function, writeMask);
+    } else if (DirectRoom(4)) {
+        Emit(GPUREG_DEPTH_COLOR_MASK, 0xF, (enable ? 1 : 0) | ((function & 7) << 4) | ((u32)writeMask << 8));
+        // As C3Di_EffectBind: gas depth function too
+        Emit(GPUREG_GAS_DELTAZ_DEPTH, 0x8, (u32)GPU_MAKEGASDEPTHFUNC(function & 7) << 24);
+        direct.effects |= EFFECT_DEPTH;
+    }
+}
+
+void SetStencil(bool enable, GPU_TESTFUNC function, int reference, int mask, int writeMask, GPU_STENCILOP fail,
+                GPU_STENCILOP zFail, GPU_STENCILOP pass)
+{
+    if (!direct.active) {
+        C3D_StencilTest(enable, function, reference, mask, writeMask);
+        C3D_StencilOp(fail, zFail, pass);
+    } else if (DirectRoom(4)) {
+        Emit(GPUREG_STENCIL_TEST, 0xF,
+             (enable ? 1 : 0) | ((function & 7) << 4) | ((u32)writeMask << 8) | ((u32)reference << 16) |
+                 ((u32)mask << 24));
+        Emit(GPUREG_STENCIL_OP, 0xF, fail | (zFail << 4) | (pass << 8));
+        direct.effects |= EFFECT_STENCIL;
+    }
+}
+
+// Direct writes from here; citro3d's pending state first
+void EnterDirect()
+{
+    if (direct.active)
+        return;
+    C3Di_UpdateContext();
+    direct.active = true;
+    direct.drawn = false;
+    // citro3d enables each unit holding a texture
+    direct.units = boundUnits;
+    PortCountersChange(PORT_CHANGE_HANDOVER);
+}
+
+// Back to citro3d: its context takes the GPU's state
+// - rebinds and stages are sent again: harmless
+void ExitDirect()
+{
+    if (!direct.active)
+        return;
+    direct.active = false;
+    // As C3D_DrawElements: the target needs a flush
+    if (direct.drawn)
+        __C3D_Context.flags |= BIT(1);
+    for (int unit = 0; unit < 3; unit++)
+        if (direct.changedUnits & BIT(unit))
+            C3D_TexBind(unit, direct.unitTexture[unit]);
+    for (int id = 0; id < 6; id++)
+        if (direct.changedStages & BIT(id))
+            C3D_SetTexEnv(id, &direct.stage[id]);
+    // The native cache holds what was written
+    if (direct.effects & EFFECT_CULL)
+        C3D_CullFace(native.cullMode);
+    if (direct.effects & EFFECT_BLEND)
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, native.sourceBlend, native.destBlend, native.sourceBlend,
+                       native.destBlend);
+    if (direct.effects & EFFECT_ALPHA)
+        C3D_AlphaTest(native.alphaTest, native.alphaFunction, native.alphaReference);
+    if (direct.effects & EFFECT_DEPTH)
+        C3D_DepthTest(native.depthTest, native.depthFunction, native.writeMask);
+    if (direct.effects & EFFECT_STENCIL) {
+        C3D_StencilTest(native.stencil, native.stencilFunction, native.stencilReference, native.stencilMask,
+                        native.stencilWriteMask);
+        C3D_StencilOp(native.stencilFail, native.stencilZFail, native.stencilPass);
+    }
+    // Not on the GPU yet: citro3d sends it
+    if (direct.boolsPending)
+        C3D_BoolUnifsDirty[GPU_VERTEX_SHADER] = true;
+    // citro3d's buffer info is not the GPU's
+    native.bufferValid = false;
+    direct.changedUnits = 0;
+    direct.changedStages = 0;
+    direct.effects = 0;
+    direct.boolsPending = false;
+    direct.cachePending = false;
+}
+
+// One indexed draw, as C3D_DrawElements writes it
+// - buffer base fixed: only buffer 0's offset changes
+bool DrawDirect(const PortWorldMesh &mesh)
+{
+    if (direct.lost || !DirectRoom(80))
+        return false;
+    u32 indices = osConvertVirtToPhys(mesh.indices);
+    // As C3D_DrawElements: nothing below the base
+    if (indices < BUFFER_BASE)
+        return false;
+    if (!direct.bufferValid) {
+        u32 buffers[36] = {0};
+        buffers[0] = osConvertVirtToPhys(mesh.vertices) - BUFFER_BASE;
+        buffers[1] = WORLD_BUFFER_PERMUTATION;
+        buffers[2] = WORLD_BUFFER_CONFIG;
+        Emit(GPUREG_ATTRIBBUFFERS_LOC, 0xF, BUFFER_BASE >> 3);
+        EmitWrites(GPUREG_ATTRIBBUFFER0_OFFSET, true, buffers, 36);
+        direct.bufferValid = true;
+        direct.vertexBuffer = mesh.vertices;
+        PortCountersChange(PORT_CHANGE_BUFFER);
+    } else if (direct.vertexBuffer != mesh.vertices) {
+        Emit(GPUREG_ATTRIBBUFFER0_OFFSET, 0xF, osConvertVirtToPhys(mesh.vertices) - BUFFER_BASE);
+        direct.vertexBuffer = mesh.vertices;
+        PortCountersChange(PORT_CHANGE_BUFFER);
+    }
+    // As citro3d: units, then a texture cache clear
+    if (direct.cachePending) {
+        if (direct.units != boundUnits) {
+            Emit(GPUREG_TEXUNIT_CONFIG, 0x1, boundUnits);
+            direct.units = boundUnits;
+        }
+        Emit(GPUREG_TEXUNIT_CONFIG, 0x4, BIT(16));
+        direct.cachePending = false;
+    }
+    if (direct.boolsPending) {
+        Emit(GPUREG_VSH_BOOLUNIFORM, 0xF, 0x7FFF0000u | C3D_BoolUnifs[GPU_VERTEX_SHADER]);
+        direct.boolsPending = false;
+    }
+    bool triangles = mesh.primitive == GPU_TRIANGLES;
+    Emit(GPUREG_PRIMITIVE_CONFIG, 0x2, triangles ? GPU_GEOMETRY_PRIM : mesh.primitive);
+    Emit(GPUREG_RESTART_PRIMITIVE, 0xF, 1);
+    Emit(GPUREG_INDEXBUFFER_CONFIG, 0xF, (indices - BUFFER_BASE) | ((u32)C3D_UNSIGNED_SHORT << 31));
+    Emit(GPUREG_NUMVERTICES, 0xF, mesh.numIndices);
+    Emit(GPUREG_VERTEX_OFFSET, 0xF, 0);
+    if (triangles) {
+        Emit(GPUREG_GEOSTAGE_CONFIG, 0x2, 0x100);
+        Emit(GPUREG_GEOSTAGE_CONFIG2, 0x2, 0x100);
+    }
+    Emit(GPUREG_START_DRAW_FUNC0, 0x1, 0);
+    Emit(GPUREG_DRAWELEMENTS, 0xF, 1);
+    Emit(GPUREG_START_DRAW_FUNC0, 0x1, 1);
+    if (triangles) {
+        Emit(GPUREG_GEOSTAGE_CONFIG, 0x2, 0);
+        Emit(GPUREG_GEOSTAGE_CONFIG2, 0x2, 0);
+    }
+    // Post-vertex cache clear, written twice as citro3d does
+    Emit(GPUREG_VTX_FUNC, 0xF, 1);
+    Emit(GPUREG_PRIMITIVE_CONFIG, 0x8, 0);
+    Emit(GPUREG_PRIMITIVE_CONFIG, 0x8, 0);
+    direct.drawn = true;
+    PortCountersDirectDraw();
+    return true;
+}
+
+// task-6.46: a finished frame's colour buffer hash
+// - after C3D_FrameBegin the GPU is done with it
+// - also per strip of 50 screen columns
+void LogCompareHash()
+{
+    const int STRIPS = 8;
+    const unsigned STRIP_PIXELS = 240 * 400 / STRIPS;
+    const u32 *pixels = (const u32 *)topTarget->frameBuf.colorBuf;
+    u32 hash = 2166136261u;
+    char strips[STRIPS * 9 + 1];
+    for (int strip = 0; strip < STRIPS; strip++) {
+        u32 part = 2166136261u;
+        for (unsigned i = strip * STRIP_PIXELS; i < (strip + 1) * STRIP_PIXELS; i++) {
+            hash = (hash ^ pixels[i]) * 16777619u;
+            part = (part ^ pixels[i]) * 16777619u;
+        }
+        snprintf(strips + strip * 9, 10, "%08lx%s", (unsigned long)part, strip < STRIPS - 1 ? "," : "");
+    }
+    char detail[160];
+    snprintf(detail, sizeof(detail), "frame=%d path=%s hash=%08lx strips=%s", compare.pendingLabel,
+             compare.pendingDirect ? "direct" : "citro3d", (unsigned long)hash, strips);
+    PortDiagEvent("draw compare", detail);
+}
+
+// task-6.46: frame start: the path and fresh shadows
+// - shadows reset: APT restore loses GPU state
+void BeginDirectFrame()
+{
+    // Layout check: C3D_FrameBegin set this buffer
+    if (!direct.refused && (!(__C3D_Context.flags & BIT(0)) || __C3D_Context.cmdBuf != gpuCmdBuf)) {
+        direct.refused = true;
+        PortDiagFailure("direct draws", "citro3d context layout", 0);
+    }
+    if (compare.pending)
+        LogCompareHash();
+    compare.pending = compare.set && compare.label >= 0;
+    compare.pendingDirect = compare.direct;
+    compare.pendingLabel = compare.label;
+    direct.frame = (compare.set ? compare.direct : direct.enabled) && !direct.refused;
+    compare.set = false;
+    direct.stageValid = 0;
+    direct.bufferValid = false;
+    direct.lost = false;
+}
 
 void BindTexture(int unit, C3D_Tex *texture);
 
@@ -931,6 +1368,34 @@ void FindWorldUniforms()
     worldUniforms.specular = WorldUniform("specular");
 }
 
+// task-6.46: citro3d resends these on program binds
+// - it resends only uniforms it once sent itself
+// - direct writes alone would not count
+void MarkWorldUniforms()
+{
+    const int floats[][2] = {
+        {worldUniforms.modelview, 4},
+        {worldUniforms.normalMatrix, 3},
+        {worldUniforms.lightDirection, PORT_MAX_DIRECTIONALS},
+        {worldUniforms.lightColor, PORT_MAX_DIRECTIONALS},
+        {worldUniforms.ambient, 1},
+        {worldUniforms.surface, 1},
+        {worldUniforms.materialColor, 1},
+        {worldUniforms.shading, 1},
+        {worldUniforms.envU, 1},
+        {worldUniforms.envV, 1},
+        {worldUniforms.envW, 1},
+        {worldUniforms.specularDirection, 1},
+        {worldUniforms.specularHalf, 1},
+        {worldUniforms.specularColor, 1},
+    };
+    for (unsigned i = 0; i < sizeof(floats) / sizeof(floats[0]); i++)
+        if (floats[i][0] >= 0 && floats[i][0] + floats[i][1] <= C3D_FVUNIF_COUNT)
+            C3D_FVUnifWritePtr(GPU_VERTEX_SHADER, floats[i][0], floats[i][1]);
+    if (worldUniforms.lightLoop >= 0x60)
+        C3D_IVUnifWritePtr(GPU_VERTEX_SHADER, worldUniforms.lightLoop);
+}
+
 // Programs share one DVLP: switching skips code upload
 // - the shared projection register is reloaded
 // - attribute layouts differ per program
@@ -938,6 +1403,8 @@ void UseProgram(ShaderProgram program)
 {
     if (program == activeProgram)
         return;
+    // task-6.46: citro3d binds programs
+    ExitDirect();
     if (program == PROGRAM_WORLD) {
         C3D_BindProgram(&worldProgram);
         SetWorldAttributes();
@@ -953,8 +1420,10 @@ void UseProgram(ShaderProgram program)
     InvalidateUniformCache();
     PortCountersChange(PORT_CHANGE_PROGRAM);
     if (projectionProgram != program) {
-        C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform,
-                         program == PROGRAM_WORLD ? &view.projection[0] : &im2dProjection);
+        // task-6.46: superseded, citro3d only
+        // C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform,
+        //                  program == PROGRAM_WORLD ? &view.projection[0] : &im2dProjection);
+        SetMatrixUniform(projectionUniform, program == PROGRAM_WORLD ? &view.projection[0] : &im2dProjection, 4);
         projectionProgram = program;
         PortCountersUniforms(4);
     }
@@ -1022,6 +1491,8 @@ bool InitializeGraphics()
     activeProgram = PROGRAM_IM2D;
     projectionProgram = PROGRAM_IM2D;
     FindWorldUniforms();
+    // task-6.46: sent by the first citro3d update
+    MarkWorldUniforms();
     BindTexture(1, &fogRamp);
     view.eyes = 1;
     view.target[0] = view.target[1] = topTarget;
@@ -1053,6 +1524,8 @@ void ShutdownGraphics()
 {
     if (!graphicsOpen)
         return;
+    // task-6.46: citro3d's context consistent
+    ExitDirect();
     // task-6.8: final cache totals
     // task-6.29: superseded one-argument form
     // PortTexCacheReport("shutdown");
@@ -1175,7 +1648,14 @@ GPU_TEXTURE_WRAP_PARAM WrapMode(RwTextureAddressMode mode)
 // - a NULL there aborts on the console
 void BindTexture(int unit, C3D_Tex *texture)
 {
-    C3D_TexBind(unit, texture ? texture : &whiteTexture);
+    // task-6.46: superseded, citro3d only
+    // C3D_TexBind(unit, texture ? texture : &whiteTexture);
+    C3D_Tex *bound = texture ? texture : &whiteTexture;
+    boundUnits |= (u8)BIT(unit);
+    if (direct.active)
+        EmitTexture(unit, bound);
+    else
+        C3D_TexBind(unit, bound);
 }
 
 // Texture source for one draw
@@ -1250,7 +1730,11 @@ void ApplyCombiner(bool fog, bool world)
     // Debug modes differ per program: no cache
     if (!RENDER_DEBUG && native.fixedValid && native.fog == fog && native.fogColor == fogColor)
         return;
-    C3D_TexEnv *environment = C3D_GetTexEnv(0);
+    // task-6.46: superseded, citro3d's stages written in place
+    // C3D_TexEnv *environment = C3D_GetTexEnv(0);
+    // - stages built here, then SetStage
+    C3D_TexEnv stages[6];
+    C3D_TexEnv *environment = &stages[0];
     C3D_TexEnvInit(environment);
     C3D_TexEnvSrc(environment, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
     C3D_TexEnvFunc(environment, C3D_Both, GPU_MODULATE);
@@ -1269,7 +1753,9 @@ void ApplyCombiner(bool fog, bool world)
         C3D_TexEnvColor(environment, 0xffffffff);
         fog = false;
     }
-    environment = C3D_GetTexEnv(1);
+    // task-6.46: superseded
+    // environment = C3D_GetTexEnv(1);
+    environment = &stages[1];
     C3D_TexEnvInit(environment);
     if (fog) {
         // fog * amount + previous * (1 - amount)
@@ -1278,10 +1764,15 @@ void ApplyCombiner(bool fog, bool world)
         C3D_TexEnvFunc(environment, C3D_RGB, GPU_INTERPOLATE);
         C3D_TexEnvColor(environment, CombinerColor(fogColor));
     }
-    for (int unit = 2; unit < 6; unit++) {
-        environment = C3D_GetTexEnv(unit);
-        C3D_TexEnvInit(environment);
-    }
+    // task-6.46: superseded
+    // for (int unit = 2; unit < 6; unit++) {
+    //     environment = C3D_GetTexEnv(unit);
+    //     C3D_TexEnvInit(environment);
+    // }
+    for (int unit = 2; unit < 6; unit++)
+        C3D_TexEnvInit(&stages[unit]);
+    for (int unit = 0; unit < 6; unit++)
+        SetStage(unit, stages[unit]);
     native.fog = fog;
     native.fogColor = fogColor;
     native.fixedValid = true;
@@ -1306,7 +1797,9 @@ void ApplyCull(GPU_CULLMODE mode)
 {
     if (native.cullValid && native.cullMode == mode)
         return;
-    C3D_CullFace(mode);
+    // task-6.46: superseded, citro3d only
+    // C3D_CullFace(mode);
+    SetCull(mode);
     native.cullMode = mode;
     native.cullValid = true;
     PortCountersChange(PORT_CHANGE_CULL);
@@ -1331,7 +1824,9 @@ void ApplyRenderState(const DrawTexture &texture, bool world)
     GPU_BLENDFACTOR sourceBlend = blend ? BlendFactor(state.sourceBlend) : GPU_ONE;
     GPU_BLENDFACTOR destBlend = blend ? BlendFactor(state.destBlend) : GPU_ZERO;
     if (!native.blendValid || sourceBlend != native.sourceBlend || destBlend != native.destBlend) {
-        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, sourceBlend, destBlend, sourceBlend, destBlend);
+        // task-6.46: superseded, citro3d only
+        // C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, sourceBlend, destBlend, sourceBlend, destBlend);
+        SetBlend(sourceBlend, destBlend);
         native.sourceBlend = sourceBlend;
         native.destBlend = destBlend;
         native.blendValid = true;
@@ -1343,7 +1838,9 @@ void ApplyRenderState(const DrawTexture &texture, bool world)
     int alphaReference = (int)state.alphaReference;
     if (!native.alphaValid || alphaTest != native.alphaTest || alphaFunction != native.alphaFunction ||
         alphaReference != native.alphaReference) {
-        C3D_AlphaTest(alphaTest, alphaFunction, alphaReference);
+        // task-6.46: superseded, citro3d only
+        // C3D_AlphaTest(alphaTest, alphaFunction, alphaReference);
+        SetAlphaTest(alphaTest, alphaFunction, alphaReference);
         native.alphaTest = alphaTest;
         native.alphaFunction = alphaFunction;
         native.alphaReference = alphaReference;
@@ -1358,7 +1855,9 @@ void ApplyRenderState(const DrawTexture &texture, bool world)
     GPU_WRITEMASK writeMask = state.depthWrite ? GPU_WRITE_ALL : GPU_WRITE_COLOR;
     if (!native.depthValid || state.depthTest != native.depthTest || depthFunction != native.depthFunction ||
         writeMask != native.writeMask) {
-        C3D_DepthTest(state.depthTest, depthFunction, writeMask);
+        // task-6.46: superseded, citro3d only
+        // C3D_DepthTest(state.depthTest, depthFunction, writeMask);
+        SetDepthTest(state.depthTest, depthFunction, writeMask);
         native.depthTest = state.depthTest;
         native.depthFunction = depthFunction;
         native.writeMask = writeMask;
@@ -1376,8 +1875,11 @@ void ApplyRenderState(const DrawTexture &texture, bool world)
         state.stencilReference != native.stencilReference || stencilMask != native.stencilMask ||
         stencilWriteMask != native.stencilWriteMask || stencilFail != native.stencilFail ||
         stencilZFail != native.stencilZFail || stencilPass != native.stencilPass) {
-        C3D_StencilTest(state.stencil, stencilFunction, state.stencilReference, stencilMask, stencilWriteMask);
-        C3D_StencilOp(stencilFail, stencilZFail, stencilPass);
+        // task-6.46: superseded, citro3d only
+        // C3D_StencilTest(state.stencil, stencilFunction, state.stencilReference, stencilMask, stencilWriteMask);
+        // C3D_StencilOp(stencilFail, stencilZFail, stencilPass);
+        SetStencil(state.stencil, stencilFunction, state.stencilReference, stencilMask, stencilWriteMask, stencilFail,
+                   stencilZFail, stencilPass);
         native.stencil = state.stencil;
         native.stencilFunction = stencilFunction;
         native.stencilReference = state.stencilReference;
@@ -1518,6 +2020,8 @@ void FlushColourFilter()
     colourFilter.pending = false;
     if (!frameActive)
         return;
+    // task-6.46: the filter draws through citro3d
+    ExitDirect();
     float factor[3];
     for (int c = 0; c < 3; c++)
         factor[c] = 1.0f + colourFilter.k[c];
@@ -1584,6 +2088,8 @@ RwBool SubmitIndexed(RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32
     if (DeferColourFilter(type, vertices, numVertices, indices, numIndices))
         return TRUE;
     FlushColourFilter();
+    // task-6.46: Im2D draws through citro3d
+    ExitDirect();
     if (!ReserveCommands(numIndices))
         return FALSE;
     if (SkipCameraTexture(state.texture))
@@ -1609,6 +2115,8 @@ RwBool SubmitPrimitive(RwPrimitiveType type, RwIm2DVertex *vertices, RwInt32 num
     if (type != rwPRIMTYPETRILIST && type != rwPRIMTYPETRISTRIP && type != rwPRIMTYPETRIFAN)
         return FALSE;
     FlushColourFilter();
+    // task-6.46: Im2D draws through citro3d
+    ExitDirect();
     if (!ReserveCommands(numVertices))
         return FALSE;
     if (SkipCameraTexture(state.texture))
@@ -1849,7 +2357,9 @@ void SetupView(RwCamera *camera)
     view.valid = !view.offscreen;
     objectValid = false;
     if (activeProgram == PROGRAM_WORLD) {
-        C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &view.projection[0]);
+        // task-6.46: superseded, citro3d only
+        // C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &view.projection[0]);
+        SetMatrixUniform(projectionUniform, &view.projection[0], 4);
         projectionProgram = PROGRAM_WORLD;
         PortCountersUniforms(4);
     } else if (projectionProgram == PROGRAM_WORLD) {
@@ -1888,8 +2398,11 @@ void SetObjectMatrix(const float model[3][3], const float translation[3])
     objectModelview = modelview;
     objectNormal = normal;
     objectValid = true;
-    C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, worldUniforms.modelview, &modelview);
-    C3D_FVUnifMtx3x4(GPU_VERTEX_SHADER, worldUniforms.normalMatrix, &normal);
+    // task-6.46: superseded, citro3d only
+    // C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, worldUniforms.modelview, &modelview);
+    // C3D_FVUnifMtx3x4(GPU_VERTEX_SHADER, worldUniforms.normalMatrix, &normal);
+    SetMatrixUniform(worldUniforms.modelview, &modelview, 4);
+    SetMatrixUniform(worldUniforms.normalMatrix, &normal, 3);
     PortCountersUniforms(7);
 }
 
@@ -1903,7 +2416,9 @@ void SetUniform(int id, C3D_FVec &cached, bool &valid, float x, float y, float z
     value.w = w;
     if (valid && !memcmp(&value, &cached, sizeof(value)))
         return;
-    C3D_FVUnifSet(GPU_VERTEX_SHADER, id, x, y, z, w);
+    // task-6.46: superseded, citro3d only
+    // C3D_FVUnifSet(GPU_VERTEX_SHADER, id, x, y, z, w);
+    SetFloatUniforms(id, &value, 1);
     cached = value;
     valid = true;
     PortCountersUniforms(1);
@@ -1915,10 +2430,15 @@ void SetBoolUniforms(bool lit, bool directionals, bool dayNight, bool fog)
     u16 bits = (lit ? 1 : 0) | (directionals ? 2 : 0) | (dayNight ? 4 : 0) | (fog ? 8 : 0);
     if (uniformCache.boolsValid && uniformCache.bools == bits)
         return;
-    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.lit, lit);
-    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.directionals, directionals);
-    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.dayNight, dayNight);
-    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.fog, fog);
+    // task-6.46: superseded, citro3d only
+    // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.lit, lit);
+    // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.directionals, directionals);
+    // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.dayNight, dayNight);
+    // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.fog, fog);
+    SetBoolUniform(worldUniforms.lit, lit);
+    SetBoolUniform(worldUniforms.directionals, directionals);
+    SetBoolUniform(worldUniforms.dayNight, dayNight);
+    SetBoolUniform(worldUniforms.fog, fog);
     uniformCache.bools = bits;
     uniformCache.boolsValid = true;
     PortCountersUniforms(1);
@@ -2065,6 +2585,21 @@ void ReportScene()
 
 }  // namespace
 
+// task-6.46: world draws direct unless draw-citro3d
+void PortRenderSetDirectDraws(bool enabled)
+{
+    direct.enabled = enabled;
+}
+
+// task-6.46: draw-compare test, the coming frame
+// - its path; labels from 0 log its hash
+void PortRenderCompareFrame(int label, bool directPath)
+{
+    compare.set = true;
+    compare.label = label;
+    compare.direct = directPath;
+}
+
 bool PortRenderWorldReady()
 {
     if (frameActive && view.offscreen)
@@ -2116,18 +2651,33 @@ void PortRenderSetLights(const PortWorldLights *lights)
         return;
     uniformCache.lights = *lights;
     uniformCache.lightsValid = true;
-    C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.ambient, lights->ambient.red, lights->ambient.green,
-                  lights->ambient.blue, 0.0f);
+    // task-6.46: superseded, citro3d only
+    // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.ambient, lights->ambient.red, lights->ambient.green,
+    //               lights->ambient.blue, 0.0f);
+    SetFloatUniform(worldUniforms.ambient, lights->ambient.red, lights->ambient.green, lights->ambient.blue, 0.0f);
     // task-6.33: count computed above
     // int count = lights->directionals < PORT_MAX_DIRECTIONALS ? lights->directionals : PORT_MAX_DIRECTIONALS;
+    // task-6.46: superseded, one register at a time
+    // for (int i = 0; i < count; i++) {
+    //     C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.lightDirection + i, lights->direction[i].x,
+    //                   lights->direction[i].y, lights->direction[i].z, 0.0f);
+    //     C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.lightColor + i, lights->color[i].red,
+    //                   lights->color[i].green, lights->color[i].blue, 0.0f);
+    // }
+    // if (count > 0)
+    //     C3D_IVUnifSet(GPU_VERTEX_SHADER, worldUniforms.lightLoop, count - 1, 0, 1, 0);
+    // - each array in one write
+    C3D_FVec directions[PORT_MAX_DIRECTIONALS];
+    C3D_FVec colors[PORT_MAX_DIRECTIONALS];
     for (int i = 0; i < count; i++) {
-        C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.lightDirection + i, lights->direction[i].x,
-                      lights->direction[i].y, lights->direction[i].z, 0.0f);
-        C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.lightColor + i, lights->color[i].red,
-                      lights->color[i].green, lights->color[i].blue, 0.0f);
+        directions[i] = FVec4_New(lights->direction[i].x, lights->direction[i].y, lights->direction[i].z, 0.0f);
+        colors[i] = FVec4_New(lights->color[i].red, lights->color[i].green, lights->color[i].blue, 0.0f);
     }
-    if (count > 0)
-        C3D_IVUnifSet(GPU_VERTEX_SHADER, worldUniforms.lightLoop, count - 1, 0, 1, 0);
+    if (count > 0) {
+        SetFloatUniforms(worldUniforms.lightDirection, directions, count);
+        SetFloatUniforms(worldUniforms.lightColor, colors, count);
+        SetIntUniform(worldUniforms.lightLoop, count - 1, 0, 1, 0);
+    }
     PortCountersUniforms(1 + 2 * count + (count > 0));
 }
 
@@ -2191,10 +2741,14 @@ u32 CombinerGrey(float value)
 void SetPassStages(const PortRenderPass &pass)
 {
     int stage = 1;
+    // task-6.46: built here, then SetStage
+    C3D_TexEnv stages[4];
     C3D_TexEnv *environment;
     if (pass.blend > 0.0f) {
         // map * blend + previous * (1 - blend)
-        environment = C3D_GetTexEnv(stage++);
+        // task-6.46: superseded
+        // environment = C3D_GetTexEnv(stage++);
+        environment = &stages[stage++];
         C3D_TexEnvInit(environment);
         C3D_TexEnvSrc(environment, C3D_RGB, GPU_TEXTURE2, GPU_PREVIOUS, GPU_CONSTANT);
         C3D_TexEnvFunc(environment, C3D_RGB, GPU_INTERPOLATE);
@@ -2202,7 +2756,9 @@ void SetPassStages(const PortRenderPass &pass)
     }
     if (pass.coefficient > 0.0f) {
         // map * coefficient + previous
-        environment = C3D_GetTexEnv(stage++);
+        // task-6.46: superseded
+        // environment = C3D_GetTexEnv(stage++);
+        environment = &stages[stage++];
         C3D_TexEnvInit(environment);
         C3D_TexEnvSrc(environment, C3D_RGB, GPU_TEXTURE2, GPU_CONSTANT, GPU_PREVIOUS);
         C3D_TexEnvFunc(environment, C3D_RGB, GPU_MULTIPLY_ADD);
@@ -2210,7 +2766,9 @@ void SetPassStages(const PortRenderPass &pass)
     }
     if (native.fog) {
         // As ApplyCombiner's fog stage
-        environment = C3D_GetTexEnv(stage++);
+        // task-6.46: superseded
+        // environment = C3D_GetTexEnv(stage++);
+        environment = &stages[stage++];
         C3D_TexEnvInit(environment);
         C3D_TexEnvSrc(environment, C3D_RGB, GPU_CONSTANT, GPU_PREVIOUS, GPU_TEXTURE1);
         C3D_TexEnvOpRgb(environment, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA);
@@ -2218,8 +2776,13 @@ void SetPassStages(const PortRenderPass &pass)
         C3D_TexEnvColor(environment, CombinerColor(native.fogColor));
     }
     // Stages a longer chain used
+    // task-6.46: superseded
+    // for (; stage < 4; stage++)
+    //     C3D_TexEnvInit(C3D_GetTexEnv(stage));
     for (; stage < 4; stage++)
-        C3D_TexEnvInit(C3D_GetTexEnv(stage));
+        C3D_TexEnvInit(&stages[stage]);
+    for (stage = 1; stage < 4; stage++)
+        SetStage(stage, stages[stage]);
     passStages = true;
     passBlend = pass.blend;
     passCoefficient = pass.coefficient;
@@ -2246,9 +2809,13 @@ void ApplyPass(bool lit)
     if (!renderPassSet) {
         RestoreStages();
         if (passUniforms) {
-            C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.envMap, false);
-            C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.cameraNormal, false);
-            C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.specular, false);
+            // task-6.46: superseded, citro3d only
+            // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.envMap, false);
+            // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.cameraNormal, false);
+            // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.specular, false);
+            SetBoolUniform(worldUniforms.envMap, false);
+            SetBoolUniform(worldUniforms.cameraNormal, false);
+            SetBoolUniform(worldUniforms.specular, false);
             passUniforms = false;
         }
         return;
@@ -2275,12 +2842,16 @@ void ApplyPass(bool lit)
             BindTexture(2, texture);
             passTexture = texture;
         }
-        C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.envU, pass.envU[0], pass.envU[1], pass.envU[2],
-                      pass.envU[3]);
-        C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.envV, pass.envV[0], pass.envV[1], pass.envV[2],
-                      pass.envV[3]);
-        C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.envW, pass.envW[0], pass.envW[1], pass.envW[2],
-                      pass.envW[3]);
+        // task-6.46: superseded, citro3d only
+        // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.envU, pass.envU[0], pass.envU[1], pass.envU[2],
+        //               pass.envU[3]);
+        // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.envV, pass.envV[0], pass.envV[1], pass.envV[2],
+        //               pass.envV[3]);
+        // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.envW, pass.envW[0], pass.envW[1], pass.envW[2],
+        //               pass.envW[3]);
+        SetFloatUniform(worldUniforms.envU, pass.envU[0], pass.envU[1], pass.envU[2], pass.envU[3]);
+        SetFloatUniform(worldUniforms.envV, pass.envV[0], pass.envV[1], pass.envV[2], pass.envV[3]);
+        SetFloatUniform(worldUniforms.envW, pass.envW[0], pass.envW[1], pass.envW[2], pass.envW[3]);
         // ApplyCombiner rebuilds on a fog change
         if (!passStages || passBlend != pass.blend || passCoefficient != pass.coefficient ||
             passFog != native.fog || passFogColor != native.fogColor)
@@ -2306,16 +2877,26 @@ void ApplyPass(bool lit)
         if (length > 0.0f)
             for (int i = 0; i < 3; i++)
                 h[i] /= length;
-        C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.specularDirection, l[0], l[1], l[2], 0.0f);
-        C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.specularHalf, h[0], h[1], h[2], 0.0f);
-        C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.specularColor, pass.specularColor[0], pass.specularColor[1],
-                      pass.specularColor[2], pass.specularPower);
+        // task-6.46: superseded, citro3d only
+        // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.specularDirection, l[0], l[1], l[2], 0.0f);
+        // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.specularHalf, h[0], h[1], h[2], 0.0f);
+        // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.specularColor, pass.specularColor[0], pass.specularColor[1],
+        //               pass.specularColor[2], pass.specularPower);
+        SetFloatUniform(worldUniforms.specularDirection, l[0], l[1], l[2], 0.0f);
+        SetFloatUniform(worldUniforms.specularHalf, h[0], h[1], h[2], 0.0f);
+        SetFloatUniform(worldUniforms.specularColor, pass.specularColor[0], pass.specularColor[1],
+                        pass.specularColor[2], pass.specularPower);
     }
     bool envNormal = envMap && pass.envNormal;
-    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.envMap, envMap);
-    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.envNormal, envNormal);
-    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.cameraNormal, envNormal || specular);
-    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.specular, specular);
+    // task-6.46: superseded, citro3d only
+    // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.envMap, envMap);
+    // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.envNormal, envNormal);
+    // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.cameraNormal, envNormal || specular);
+    // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.specular, specular);
+    SetBoolUniform(worldUniforms.envMap, envMap);
+    SetBoolUniform(worldUniforms.envNormal, envNormal);
+    SetBoolUniform(worldUniforms.cameraNormal, envNormal || specular);
+    SetBoolUniform(worldUniforms.specular, specular);
     passUniforms = true;
 }
 
@@ -2352,6 +2933,8 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     // task-6.33: stage times on sampled nodes
     bool timing = PortCountersTiming();
     unsigned long long stage = timing ? PortCountersNow() : 0;
+    // task-6.46: the draw's GX words start here
+    u32 commandStart = gpuCmdBufOffset;
     if (!PortRenderWorldReady() || !mesh.vertices || !mesh.indices || !mesh.numIndices) {
         PortRenderRejectMesh("world draw outside frame");
         return false;
@@ -2368,6 +2951,11 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         (RENDER_DEBUG == 8 && mesh.drawClass != PORT_DRAW_ATOMIC))
         return true;
     UseProgram(PROGRAM_WORLD);
+    // task-6.46: one eye writes commands directly
+    if (direct.frame && view.eyes == 1)
+        EnterDirect();
+    else
+        ExitDirect();
 
     DrawTexture texture;
     if (mesh.stateTexture) {
@@ -2411,7 +2999,9 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     // task-6.24: car env map and specular
     ApplyPass(lit && mesh.directionals);
     if (RENDER_DEBUG) {
-        C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.lightOnly, RENDER_DEBUG == 4);
+        // task-6.46: superseded, citro3d only
+        // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.lightOnly, RENDER_DEBUG == 4);
+        SetBoolUniform(worldUniforms.lightOnly, RENDER_DEBUG == 4);
         DebugClass &record = debugClasses[mesh.drawClass];
         record.draws++;
         record.lit = lit;
@@ -2455,23 +3045,37 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     if (timing)
         stage = PortCountersStage(PORT_STAGE_UNIFORMS, stage);
 
-    if (!native.bufferValid || native.vertexBuffer != mesh.vertices) {
+    // task-6.46: the direct path, citro3d bypassed
+    if (direct.active) {
+        if (!DrawDirect(mesh)) {
+            frameStats.rejected++;
+            return false;
+        }
+    } else if (!native.bufferValid || native.vertexBuffer != mesh.vertices) {
         C3D_BufInfo *buffers = C3D_GetBufInfo();
         BufInfo_Init(buffers);
         BufInfo_Add(buffers, mesh.vertices, sizeof(PortWorldVertex), 5, 0x43210);
         native.vertexBuffer = mesh.vertices;
         native.bufferValid = true;
+        // task-6.46: the GPU's buffers now citro3d's
+        direct.bufferValid = false;
         PortCountersChange(PORT_CHANGE_BUFFER);
     }
-    for (int eye = 0; eye < view.eyes; eye++) {
+    for (int eye = 0; !direct.active && eye < view.eyes; eye++) {
         if (view.eyes > 1) {
             C3D_FrameDrawOn(view.target[eye]);
             C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &view.projection[eye]);
         }
         C3D_DrawElements(mesh.primitive, (int)mesh.numIndices, C3D_UNSIGNED_SHORT, mesh.indices);
     }
-    if (timing)
+    if (timing) {
         PortCountersStage(PORT_STAGE_SUBMIT, stage);
+        PortCountersDrawCommands(gpuCmdBuf + commandStart, gpuCmdBufOffset - commandStart);
+    }
+    // task-6.46: no atomic geometry: primitives
+    if (mesh.drawClass == PORT_DRAW_IM3D || mesh.drawClass == PORT_DRAW_SECTOR)
+        PortVisibilityModelTriangles(mesh.primitive == GPU_TRIANGLES ? (int)mesh.numIndices / 3
+                                                                     : (int)mesh.numIndices - 2);
     frameStats.draws++;
     frameStats.vertices += mesh.numVertices;
     frameStats.indices += mesh.numIndices;
@@ -2760,14 +3364,36 @@ void ReportCommandBuffer()
 // - late: start at once, no blank wait
 // - over a period late: restart the schedule
 // - as PC's WaitForFrameLimit (osw.cpp)
+// task-6.50: system tick of the scheduled blank
+s64 SlotDeadlineTick()
+{
+    return (s64)blankAnchorTick + (s64)(s32)(nextFrameVBlank - blankAnchorCount) * (s64)BLANK_TICKS;
+}
+
 void PaceFrame()
 {
+    u64 entered = svcGetSystemTick();
+    paceEnteredTick = entered;
     u32 now = C3D_FrameCounter(0);
+    // task-6.50: lateness against the scheduled blank
+    if (framePaced) {
+        bool late = (s32)(now - nextFrameVBlank) >= 0;
+        s64 lateTicks = late && blankAnchored ? (s64)entered - SlotDeadlineTick() : 0;
+        PortCountersSlot(late, lateTicks > 0 ? (unsigned long long)lateTicks : 0);
+    }
     if (!framePaced || (s32)(now - nextFrameVBlank) > (s32)FRAME_VBLANKS)
         nextFrameVBlank = now;
     // As C3D_FrameSync: vblank callback runs before the wake
-    while ((s32)(C3D_FrameCounter(0) - nextFrameVBlank) < 0)
+    bool waited = false;
+    while ((s32)(C3D_FrameCounter(0) - nextFrameVBlank) < 0) {
         gspWaitForAnyEvent();
+        waited = true;
+    }
+    if (waited) {
+        blankAnchorTick = svcGetSystemTick();
+        blankAnchorCount = C3D_FrameCounter(0);
+        blankAnchored = true;
+    }
     nextFrameVBlank += FRAME_VBLANKS;
     framePaced = true;
 }
@@ -2788,6 +3414,8 @@ RwBool RasterShow(void *, void *, RwInt32)
         // task-6.43: skin jobs done and flushed
         PortSkinJobsEnd();
         FlushColourFilter();
+        // task-6.46: citro3d ends the frame
+        ExitDirect();
         // Im3D data, before any draw executes
         FlushForGpu(transientBuffer, transientUsed);
         ReportScene();
@@ -2823,6 +3451,8 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
 {
     if (!graphicsOpen)
         return FALSE;
+    // task-6.46: citro3d switches targets
+    ExitDirect();
     if (!frameActive) {
         // task-8.5: superseded combined wait
         // if (!C3D_FrameBegin(C3D_FRAME_SYNCDRAW))
@@ -2840,6 +3470,7 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         PortGpuReleaseFrameBegin();
         frameActive = true;
         InvalidateNativeState();
+        BeginDirectFrame();
         C3D_RenderTargetClear(topTarget, C3D_CLEAR_ALL, 0x000000ff, 0);
         // The GPU finished reading the ring
         transientUsed = 0;
@@ -2865,6 +3496,8 @@ RwBool CameraClear(void *, void *colorIn, RwInt32 mode)
     if (!frameActive)
         return FALSE;
     FlushColourFilter();
+    // task-6.46: a clear splits citro3d's frame
+    ExitDirect();
     RwRGBA *color = (RwRGBA *)colorIn;
     RwUInt32 clearColor = ((RwUInt32)color->red << 24) | ((RwUInt32)color->green << 16) |
                           ((RwUInt32)color->blue << 8) | color->alpha;
@@ -3290,4 +3923,17 @@ void Port3dsEtcRasterLoaded(RwRaster *raster)
         return;
     FlushForGpu(data->texture.data, data->gpuBytes);
     TextureContentsChanged(data);
+}
+
+// task-6.50: for the streaming budget, PortStreamUs domain
+unsigned int PortStreamSlotDeadlineUs()
+{
+    if (!framePaced || !blankAnchored)
+        return 0;
+    return (unsigned int)((u64)SlotDeadlineTick() / (SYSCLOCK_ARM11 / 1000000)) | 1;
+}
+
+unsigned int PortStreamPaceUs()
+{
+    return (unsigned int)(paceEnteredTick / (SYSCLOCK_ARM11 / 1000000));
 }

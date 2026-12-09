@@ -62,9 +62,10 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
             return self.fault(status, code)
         if path.startswith("/:api/"):
             return self.api(state, path[len("/:api/"):], query)
-        {"GET": self.get, "PUT": self.put, "MKCOL": self.mkcol, "DELETE": self.delete}[self.command](state, path)
+        {"GET": self.get, "PUT": self.put, "MKCOL": self.mkcol, "DELETE": self.delete,
+         "POST": lambda *_: self.fault(404, "not_found", "not found")}[self.command](state, path)
 
-    do_GET = do_PUT = do_MKCOL = do_DELETE = handle_any
+    do_GET = do_PUT = do_MKCOL = do_DELETE = do_POST = handle_any
 
     def authorized(self, state):
         if state.pin is None:
@@ -88,12 +89,24 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
     def api(self, state, name, query):
         fs = state.files
         if name == "info":
+            state.advance_install()
             return self.reply(200, {"name": "fake", "version": "1.0", "model": "Host", "firmware": "test", "uptime": 5,
                                     "wifi": 3, "ip": "address-not-shown", "battery": None, "charging": False,
                                     "sd": {"free": state.free, "total": 2 * state.free},
-                                    "installs": {"ok": 0, "failed": 0, "queued": 0}})
+                                    "installs": {"ok": state.installs_ok, "failed": state.installs_failed,
+                                                 "queued": 0}})
         if name == "transfers":
-            return self.reply(200, state.transfers.pop(0) if state.transfers else [])
+            if state.transfers:
+                return self.reply(200, state.transfers.pop(0))
+            return self.reply(200, state.job_rows())
+        if name == "titles" and self.command == "GET":
+            return self.titles(state)
+        if name == "recent":
+            return self.reply(200, state.recent)
+        if name == "install" and self.command == "POST":
+            return self.install(state, query)
+        if name == "launch" and self.command == "POST":
+            return self.launch(state, query)
         if name == "tree":
             return self.tree(state, query)
         if name == "hash":
@@ -148,7 +161,61 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
     def get(self, state, path):
         if path not in state.files:
             return self.fault(404, "not_found", "not found")
-        self.reply(200, bytes(state.files[path]))
+        data = bytes(state.files[path])
+        asked = self.headers.get("Range")
+        if asked:
+            first, last = asked[len("bytes="):].split("-")
+            first, last = int(first), min(int(last), len(data) - 1)
+            return self.reply(206, data[first:last + 1], {"Content-Range": f"bytes {first}-{last}/{len(data)}"})
+        self.reply(200, data)
+
+    def titles(self, state):
+        if state.titles_fault:
+            return self.fault(*state.titles_fault)
+        shown = []
+        for row in state.titles:
+            if state.hidden.get(row["id"], 0) > 0:
+                state.hidden[row["id"]] -= 1
+                continue
+            shown.append(row)
+        self.reply(200, {"reading": state.reading, "titles": shown})
+
+    def install(self, state, query):
+        path = query.get("path", "")
+        if path not in state.files:
+            return self.fault(404, "not_found", "not found")
+        refusal = state.refuse_install(path)
+        if refusal:
+            return self.fault(*refusal)
+        if state.drop_after_queue:
+            state.drop_after_queue = False
+            self.close_connection = True
+            self.connection.shutdown(socket.SHUT_RDWR)
+            return
+        self.reply(202, {"queued": True})
+
+    def launch(self, state, query):
+        if state.closing:
+            return self.fault(409, "already_closing", "closing")
+        digits = query.get("id", "")
+        if len(digits) != 16 or any(char not in "0123456789abcdefABCDEF" for char in digits):
+            return self.fault(400, "invalid_title_id", "bad id")
+        if query.get("media") not in ("sd", "nand", "gamecard"):
+            return self.fault(400, "invalid_media", "bad media")
+        if int(digits, 16) >> 32 != 0x00040000:
+            return self.fault(400, "not_launchable", "not a game")
+        if not any(row["id"] == digits.upper() and row["media"] == query["media"] for row in state.titles):
+            return self.fault(404, "unknown_title", "unknown title")
+        if state.job or state.transfers:
+            return self.fault(409, "transfers_running", "busy")
+        if state.drop_launch:
+            state.closing = True
+            self.close_connection = True
+            self.connection.shutdown(socket.SHUT_RDWR)
+            return
+        state.closing = True
+        state.launched.append((digits.upper(), query["media"]))
+        self.reply(202, {"ok": True})
 
     def mkcol(self, state, path):
         if path in state.dirs or path in state.files:
@@ -228,6 +295,24 @@ class FakeConsole:
         self.free = 100 * 2**30
         self.drop_after = None
         self.discard_refused_bodies = True
+        # task-8.13: installs, titles and launches
+        self.titles = []
+        self.hidden = {}
+        self.titles_fault = None
+        self.reading = 0
+        self.recent = []
+        self.installs_ok = 0
+        self.installs_failed = 0
+        self.job = None
+        self.install_polls = 2
+        self.install_fault = None
+        self.install_refusal = None
+        self.drop_after_queue = False
+        self.drop_launch = False
+        self.title_lag = 0
+        self.closing = False
+        self.launched = []
+        self.install_fault_deletes = False
         self.server = socketserver.ThreadingMixIn
         self.server = type("Server", (socketserver.ThreadingMixIn, http.server.HTTPServer), {"daemon_threads": True})(
             ("127.0.0.1", 0), FakeHandler)
@@ -242,6 +327,70 @@ class FakeConsole:
 
     def methods(self):
         return [method for method, _, _ in self.requests]
+
+    SIGNATURE_SIZES = (0x240, 0x140, 0x80, 0x240, 0x140, 0x80)
+
+    def read_cia(self, data):
+        # the server's own reading of a package head
+        if int.from_bytes(data[:4], "little") != 0x2020:
+            return None
+        certificates, ticket = int.from_bytes(data[8:12], "little"), int.from_bytes(data[12:16], "little")
+        align = lambda count: (count + 63) // 64 * 64
+        tmd = align(0x2020) + align(certificates) + align(ticket)
+        body = tmd + self.SIGNATURE_SIZES[int.from_bytes(data[tmd:tmd + 4], "big") - 0x10000]
+        return (int.from_bytes(data[body + 0x4C:body + 0x54], "big"),
+                int.from_bytes(data[body + 0x9C:body + 0x9E], "big"))
+
+    def refuse_install(self, path):
+        if self.install_refusal:
+            return self.install_refusal
+        if self.read_cia(bytes(self.files[path])) is None:
+            return (415, "invalid_cia_header", "not a CIA")
+        self.job = {"path": path, "name": posixpath.basename(path), "left": self.install_polls,
+                    "size": len(self.files[path])}
+        return None
+
+    def advance_install(self):
+        job = self.job
+        if not job:
+            return
+        job["left"] -= 1
+        if job["left"] > 0:
+            return
+        self.job = None
+        title, version = self.read_cia(bytes(self.files[job["path"]]))
+        digits, media = f"{title:016X}", "sd"
+        before = next((row for row in self.titles if row["id"] == digits and row["media"] == media), None)
+        kind = "install"
+        if before and before["version"] < version:
+            kind = "update"
+        elif before and before["version"] > version:
+            kind = "downgrade"
+        row = {"kind": "install", "name": job["name"], "job": kind, "size": job["size"],
+               "text": f"{job['name']} {version >> 10}.{(version >> 4) & 63}.{version & 15}"}
+        if self.install_fault:
+            code, message = self.install_fault
+            if self.install_fault_deletes:
+                self.titles = [item for item in self.titles if item is not before]
+            self.installs_failed += 1
+            self.recent.append({**row, "ok": False, "state": "failed", "message": message, "code": code,
+                                "error": message, "fix": "Free some space", "detail": "card full"})
+            return
+        self.titles = [item for item in self.titles if item is not before]
+        self.titles.append({"id": digits, "media": media, "version": version, "launchable": True,
+                            "size": job["size"], "name": "", "product": ""})
+        if self.title_lag:
+            self.hidden[digits] = self.title_lag
+        self.installs_ok += 1
+        stale = self.title_lag > 0
+        self.recent.append({**row, "ok": True, "state": "warning" if stale else "done",
+                            "message": "The list lags" if stale else "Installed"})
+
+    def job_rows(self):
+        if not self.job:
+            return []
+        return [{"kind": "install", "job": "install", "phase": "running", "name": self.job["name"], "done": 10,
+                 "total": self.job["size"], "device": None}]
 
     def count(self, method, prefix=""):
         return sum(1 for item, path, _ in self.requests if item == method and path.startswith(prefix))
@@ -318,6 +467,22 @@ def run(*arguments, environ=None):
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def make_cia(title=None, version=0x800, signature=0x10004, certificates=0, ticket=0, size=0x2400):
+    # A package head as makerom lays it out.
+    title = console_deploy.TITLE_ID if title is None else title
+    align = lambda count: (count + 63) // 64 * 64
+    data = bytearray(max(size, 0x10000))
+    data[0:4] = (0x2020).to_bytes(4, "little")
+    data[8:12] = certificates.to_bytes(4, "little")
+    data[12:16] = ticket.to_bytes(4, "little")
+    tmd = align(0x2020) + align(certificates) + align(ticket)
+    data[tmd:tmd + 4] = signature.to_bytes(4, "big")
+    body = tmd + (0x240, 0x140, 0x80, 0x240, 0x140, 0x80)[signature - 0x10000]
+    data[body + 0x4C:body + 0x54] = title.to_bytes(8, "big")
+    data[body + 0x9C:body + 0x9E] = version.to_bytes(2, "big")
+    return bytes(data[:max(size, body + 0x9E)])
 
 
 class DeployCase(unittest.TestCase):
@@ -963,7 +1128,7 @@ class StatusTests(DeployCase):
         self.assertIn("sd card:", out)
         self.assertNotIn("address-not-shown", out)
         self.assertNotIn("127.0.0.1", out)
-        self.assertEqual(self.console.methods(), ["GET", "GET"])
+        self.assertEqual(self.console.methods(), ["GET", "GET", "GET"])
 
     def test_status_names_the_busy_transfer(self):
         self.console.transfers = [[{"kind": "upload", "job": "upload", "phase": "running", "name": "/big", "device": None}]]
@@ -983,6 +1148,434 @@ class StatusTests(DeployCase):
         self.assertEqual(code, 1)
         self.assertIn("run the command again", err)
         self.assertEqual(self.sleeps, [2.0])
+
+
+class CiaHeaderTests(unittest.TestCase):
+    def test_the_title_and_version_come_from_every_signature_type(self):
+        for signature in range(0x10000, 0x10006):
+            for certificates, ticket in ((0, 0), (2560, 848), (1, 65)):
+                data = make_cia(0x000400000F8A5A00, 0x0C21, signature, certificates, ticket)
+                self.assertEqual(console_deploy.read_cia_head(data), (0x000400000F8A5A00, 0x0C21), (signature, ticket))
+
+    def test_a_package_that_is_not_a_cia_is_refused(self):
+        good = make_cia()
+        bad_header = b"\x20\x20\x00\x00" + good[4:]
+        cases = {"empty": b"", "short": good[:16], "text": b"hello" * 100, "wrong header size": bad_header[:0] + b"\x21" + good[1:],
+                 "cut before the metadata": good[:0x2030], "cut before the version": good[:0x21F0],
+                 "unknown signature": good[:0x2040] + (0x10009).to_bytes(4, "big") + good[0x2044:],
+                 "no title": make_cia(0)}
+        for name, data in cases.items():
+            with self.assertRaises(console_deploy.DeployError, msg=name):
+                console_deploy.read_cia_head(data)
+
+    def test_the_derived_title_matches_the_package_description(self):
+        self.assertEqual(f"{console_deploy.TITLE_ID:016X}", "000400000F8A5A00")
+        text = (ROOT / "port" / "3ds" / "CMakeLists.txt").read_text(encoding="utf-8")
+        found = [int(value, 16) for value in __import__("re").findall(r"set\(GTASA_CIA_UNIQUE_ID (0x[0-9A-Fa-f]+)\)", text)]
+        self.assertEqual(found, [console_deploy.UNIQUE_ID])
+        self.assertEqual(console_deploy.TITLE_ID, 0x0004000000000000 | found[0] << 8)
+
+    def test_a_real_package_agrees_with_the_derived_title_when_one_is_built(self):
+        built = sorted((ROOT / "build" / "3ds").glob("*.cia")) if (ROOT / "build" / "3ds").is_dir() else []
+        if not built:
+            self.skipTest("no CIA is built here")
+        for path in built:
+            self.assertEqual(console_deploy.read_local_cia(path)[0], console_deploy.TITLE_ID, path.name)
+
+    def test_media_and_text_follow_the_consoles_rules(self):
+        media = console_deploy.title_media
+        self.assertEqual(media(console_deploy.TITLE_ID), "sd")
+        self.assertEqual(media(0x0004001000021000), "nand")
+        self.assertEqual(media(0x0004800F00000000 | 0x42), "nand")
+        self.assertEqual(media(0x0004000000000002), "nand")
+        self.assertEqual(media(0x0003000000000000), "nand")
+        self.assertEqual([console_deploy.version_text(v) for v in (0, 1 << 10 | 2 << 4, 5 << 10 | 10 << 4 | 1)],
+                         ["0.0.0", "1.2.0", "5.10.1"])
+
+    def test_title_ids_must_be_sixteen_hex_digits(self):
+        self.assertEqual(console_deploy.parse_title("000400000f8a5a00"), console_deploy.TITLE_ID)
+        self.assertEqual(console_deploy.parse_title("0x000400000F8A5A00"), console_deploy.TITLE_ID)
+        for bad in ("", "F8A5A", "000400000F8A5A0", "000400000F8A5A000", "00040000OF8A5A00"):
+            with self.assertRaises(console_deploy.ConfigError):
+                console_deploy.parse_title(bad)
+
+
+class InstallCase(DeployCase):
+    def card_cia(self, path="/cias/gtasa-3ds.cia", **fields):
+        self.console.dirs.add("/cias")
+        self.console.files[path] = bytearray(make_cia(**fields))
+        return path
+
+    def local_cia(self, name="build.cia", **fields):
+        path = self.root / name
+        path.write_bytes(make_cia(**fields))
+        return path
+
+    def installed(self, version, title=None):
+        title = console_deploy.TITLE_ID if title is None else title
+        row = {"id": f"{title:016X}", "media": "sd", "version": version, "launchable": True, "size": 99, "name": ""}
+        self.console.titles.append(row)
+        return row
+
+    def posts(self, path="/:api/install"):
+        return self.console.count("POST", path)
+
+
+class InstallTests(InstallCase):
+    def test_a_cia_on_the_card_is_read_queued_waited_for_and_found_in_the_title_list(self):
+        self.card_cia(version=0x800)
+        code, out, err = self.deploy("install")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("title: 000400000F8A5A00 on sd, version 2.0.0 (read from the header of /cias/gtasa-3ds.cia)", out)
+        self.assertIn("case: new: not installed yet", out)
+        self.assertIn("queued: the console accepted /cias/gtasa-3ds.cia", out)
+        self.assertIn("installing: install gtasa-3ds.cia", out)
+        self.assertIn("install: done: Installed (install gtasa-3ds.cia 2.0.0)", out)
+        self.assertIn("listed: 000400000F8A5A00 on sd, version 2.0.0", out)
+        self.assertEqual(self.posts(), 1)
+        queued = [query for method, path, query in self.console.requests if method == "POST"]
+        self.assertEqual(queued, [{"path": "/cias/gtasa-3ds.cia"}])
+        ranged = [headers for headers in self.console.headers if headers.get("Range")]
+        self.assertEqual([headers["Range"] for headers in ranged], ["bytes=0-65535"])
+        self.assertEqual(self.console.count("PUT"), 0)
+
+    def test_the_busy_check_comes_before_any_install_request(self):
+        self.card_cia()
+        self.deploy("install")
+        order = [(method, path) for method, path, _ in self.console.requests]
+        self.assertLess(order.index(("GET", "/:api/transfers")), order.index(("POST", "/:api/install")))
+
+    def test_put_uploads_with_a_hash_check_then_installs(self):
+        local = self.local_cia(version=0x400)
+        code, out, err = self.deploy("install", "--put", str(local))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(bytes(self.console.files["/cias/gtasa-3ds.cia"]), local.read_bytes())
+        self.assertIn("mkdir    /cias", out)
+        self.assertIn("(read from the header of build.cia)", out)
+        self.assertIn("listed: 000400000F8A5A00 on sd, version 1.0.0", out)
+        self.assertEqual(self.console.puts, [("/cias/gtasa-3ds.cia", 0, local.stat().st_size)])
+        self.assertGreaterEqual(self.console.count("GET", "/:api/hash"), 1)
+        # same file on the card: no upload, still installs
+        code, out, _ = self.deploy("install", "--put", str(local))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.console.puts), 1)
+        self.assertIn("case: reinstall: version 1.0.0 is installed and the package has the same version", out)
+        self.assertEqual(self.posts(), 2)
+
+    def test_the_command_says_which_case_it_met(self):
+        cases = {"update": (0x400, 0x800, "version 1.0.0 is installed, the package has 2.0.0"),
+                 "downgrade": (0x800, 0x400, "version 2.0.0 is installed, the package has 1.0.0"),
+                 "reinstall": (0x800, 0x800, "version 2.0.0 is installed and the package has the same version")}
+        for kind, (have, brings, words) in cases.items():
+            console = FakeConsole()
+            self.addCleanup(console.stop)
+            console.dirs.add("/cias")
+            console.files["/cias/gtasa-3ds.cia"] = bytearray(make_cia(version=brings))
+            console.titles.append({"id": f"{console_deploy.TITLE_ID:016X}", "media": "sd", "version": have,
+                                   "launchable": True, "size": 1})
+            code, out, _ = self.deploy("install", console=console)
+            self.assertEqual(code, 0, out)
+            self.assertIn(f"case: {kind}: {words}", out)
+            self.assertIn("deletes the installed title and its ticket before it installs", out)
+            if kind != "reinstall":
+                self.assertIn(f"install: done: Installed ({kind} ", out)
+            self.assertEqual([row["version"] for row in console.titles], [brings])
+
+    def test_a_console_that_is_busy_is_waited_for_and_never_pushed(self):
+        self.card_cia()
+        busy = [{"kind": "upload", "job": "upload", "phase": "running", "name": "/x", "device": "phone"}]
+        self.console.transfers = [busy, busy]
+        code, out, _ = self.deploy("install")
+        self.assertEqual(code, 0, out)
+        self.assertIn("the console is busy with upload /x; waiting", out)
+        self.assertEqual(self.sleeps[:2], [5.0, 7.5])
+        self.assertEqual(self.posts(), 1)
+
+    def test_the_console_is_checked_again_right_before_the_install_request(self):
+        self.card_cia()
+        busy = [{"kind": "download", "job": "download", "phase": "running", "name": "/z", "device": "phone"}]
+        # idle at the start, busy before the request
+        self.console.transfers = [[], busy]
+        code, out, _ = self.deploy("install")
+        self.assertEqual(code, 0, out)
+        self.assertIn("the console is busy with download /z; waiting", out)
+        order = [(method, path) for method, path, _ in self.console.requests]
+        self.assertLess(order.index(("GET", "/:api/transfers")), order.index(("POST", "/:api/install")))
+        self.assertGreaterEqual(order.count(("GET", "/:api/transfers")), 3)
+        self.assertEqual(self.posts(), 1)
+
+    def test_a_console_that_stays_busy_ends_the_command_without_a_request(self):
+        self.card_cia()
+        self.console.transfers = [[{"kind": "download", "job": "download", "phase": "running", "name": "/y",
+                                    "device": None}] for _ in range(60)]
+        code, _, err = self.deploy("install", "--wait-idle", "10")
+        self.assertEqual(code, 1)
+        self.assertIn("the console stays busy: download /y", err)
+        self.assertEqual(self.posts(), 0)
+
+    def test_a_failed_install_reports_the_code_the_fix_and_a_title_that_is_gone(self):
+        self.card_cia()
+        self.installed(0x400)
+        self.console.install_fault = ("sd_full", "Not enough room on the card")
+        self.console.install_fault_deletes = True
+        code, out, err = self.deploy("install")
+        self.assertEqual(code, 1)
+        self.assertIn("the install failed: sd_full: Not enough room on the card (card full). Free some space", err)
+        self.assertIn("the title that was installed is gone from the console's list", err)
+        self.assertNotIn("listed:", out)
+
+    def test_a_refusal_at_the_request_is_reported_and_not_retried(self):
+        self.card_cia()
+        self.console.install_refusal = (409, "battery_critical", "Charge the console first")
+        code, _, err = self.deploy("install")
+        self.assertEqual(code, 1)
+        self.assertIn("409 battery_critical", err)
+        self.assertIn("Charge the console first", err)
+        self.assertEqual((self.posts(), self.sleeps), (1, []))
+
+    def test_a_missing_or_unreadable_package_never_reaches_the_install_request(self):
+        code, _, err = self.deploy("install")
+        self.assertEqual(code, 1)
+        self.assertIn("is not a file on the card", err)
+        self.console.dirs.add("/cias")
+        self.console.files["/cias/gtasa-3ds.cia"] = bytearray(b"not a cia" * 1000)
+        code, _, err = self.deploy("install")
+        self.assertEqual(code, 1)
+        self.assertIn("not a CIA", err)
+        self.assertEqual(self.posts(), 0)
+
+    def test_a_title_that_differs_from_the_header_is_refused(self):
+        local = self.local_cia()
+        code, _, err = self.deploy("install", "--put", str(local), "--title", "0004000000012300")
+        self.assertEqual(code, 2)
+        self.assertIn("holds title 000400000F8A5A00, not 0004000000012300", err)
+        self.assertEqual(self.console.requests, [])
+        self.card_cia()
+        code, _, err = self.deploy("install", "--title", "0004000000012300")
+        self.assertEqual(code, 1)
+        self.assertIn("holds title 000400000F8A5A00, not 0004000000012300", err)
+        self.assertEqual(self.posts(), 0)
+        code, _, err = self.deploy("install", "--title", "000400000F8A5A00")
+        self.assertEqual(code, 0, err)
+
+    def test_a_request_the_console_queued_before_the_connection_dropped_is_not_sent_twice(self):
+        self.card_cia()
+        self.console.drop_after_queue = True
+        code, out, err = self.deploy("install")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(self.posts(), 1)
+        self.assertEqual(self.console.installs_ok, 1)
+
+    def test_a_dropped_request_that_queued_nothing_is_sent_again(self):
+        self.card_cia()
+        self.console.drop_after_queue = True
+        real = self.console.refuse_install
+
+        def refuse_once(path):
+            # the first request is lost early
+            self.console.refuse_install = real
+            return None
+
+        self.console.refuse_install = refuse_once
+        code, out, err = self.deploy("install")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.posts(), 2)
+        self.assertEqual(self.console.installs_ok, 1)
+
+    def test_a_list_that_lags_is_waited_for_and_one_that_never_shows_it_fails(self):
+        self.card_cia()
+        self.console.title_lag = 3
+        code, out, err = self.deploy("install")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("install: warning: The list lags", out)
+        self.assertIn("listed: 000400000F8A5A00", out)
+        self.assertEqual(self.sleeps.count(console_deploy.LIST_POLL), 3)
+        self.console.title_lag = 1000
+        code, _, err = self.deploy("install")
+        self.assertEqual(code, 1)
+        self.assertIn("the title list does not show 000400000F8A5A00", err)
+
+    def test_the_wait_ends_with_a_message_when_no_result_comes(self):
+        self.card_cia()
+        self.console.install_polls = 10 ** 6
+        code, _, err = self.deploy("install", "--install-wait", "30")
+        self.assertEqual(code, 1)
+        self.assertIn("no install result after 30 s", err)
+        self.assertIn("run status before installing again", err)
+        self.assertEqual(self.posts(), 1)
+
+    def test_losing_the_console_during_the_install_gives_an_install_message(self):
+        self.card_cia()
+        with mock.patch.object(console_deploy.Console, "installs_ended", side_effect=[0, console_deploy.Dropped("gone")]):
+            code, _, err = self.deploy("install", "--retries", "0")
+        self.assertEqual(code, 1)
+        self.assertIn("lost the console during the install", err)
+        self.assertIn("run status", err)
+        self.assertNotIn("finished files are skipped", err)
+
+    def test_bad_arguments_are_refused_before_any_request(self):
+        for arguments in (["install", "--path", "cias/x.cia"], ["install", "--path", "/cias/x.3dsx"],
+                          ["install", "--path", "/cias/../x.cia"], ["install", "--put", str(self.root / "no.cia")],
+                          ["install", "--install-wait", "0"], ["install", "--title", "xyz"],
+                          ["install", "--path", "/cias/a:b.cia"]):
+            code, _, err = self.deploy(*arguments)
+            self.assertEqual(code, 2, arguments)
+            self.assertIn("refused", err)
+        local = self.root / "x.3dsx"
+        local.write_bytes(b"x")
+        self.assertEqual(self.deploy("install", "--put", str(local))[0], 2)
+        broken = self.root / "broken.cia"
+        broken.write_bytes(b"x" * 100)
+        code, _, err = self.deploy("install", "--put", str(broken))
+        self.assertEqual(code, 2)
+        self.assertIn("not a CIA", err)
+        self.assertEqual(self.console.requests, [])
+
+    def test_dry_run_contacts_nothing_and_lists_the_upload_the_install_and_the_title(self):
+        local = self.local_cia(size=500_000)
+        with mock.patch("http.client.HTTPConnection", side_effect=AssertionError("contacted")):
+            code, out, err = run("--dry-run", "install", "--put", str(local), environ={"CONSOLE_DEPLOY_URL": "http://x"})
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("plan: install", out)
+        self.assertIn("send    /cias/gtasa-3ds.cia  500,000 bytes", out)
+        self.assertIn("estimate:", out)
+        self.assertIn("title    000400000F8A5A00 on sd (read from the header of build.cia)", out)
+        self.assertIn("install  POST /:api/install?path=/cias/gtasa-3ds.cia", out)
+        self.assertIn("wait up to 600 s", out)
+        self.assertEqual(self.console.requests, [])
+
+    def test_dry_run_without_a_file_names_the_default_title_and_needs_no_address(self):
+        code, out, err = run("--dry-run", "install", environ={})
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("title    000400000F8A5A00 on sd (the default of this port; the CIA header on the card must match it)", out)
+        self.assertNotIn("send", out)
+
+    def test_dry_run_with_compare_reads_only_and_names_the_case(self):
+        self.installed(0x400)
+        local = self.local_cia(version=0x800)
+        code, out, _ = self.deploy("--dry-run", "--compare", "install", "--put", str(local))
+        self.assertEqual(code, 0, out)
+        self.assertIn("case     update: version 1.0.0 is installed, the package has 2.0.0", out)
+        self.assertIn("send    /cias/gtasa-3ds.cia", out)
+        self.assertTrue(set(self.console.methods()) <= {"GET"})
+        self.assertEqual(self.console.files, {})
+
+    def test_the_path_option_names_another_card_file(self):
+        self.card_cia("/other/place.cia")
+        self.console.dirs.add("/other")
+        code, out, _ = self.deploy("install", "--path", "/other/place.cia")
+        self.assertEqual(code, 0, out)
+        self.assertEqual([query["path"] for method, _, query in self.console.requests if method == "POST"],
+                         ["/other/place.cia"])
+
+
+class LaunchTests(InstallCase):
+    def test_an_installed_title_is_started_by_id_and_media(self):
+        self.installed(0x800)
+        code, out, err = self.deploy("launch")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(self.console.launched, [("000400000F8A5A00", "sd")])
+        self.assertIn("the file server application closes", out)
+        self.assertIn("stops answering until it is started again", out)
+        posts = [query for method, path, query in self.console.requests if method == "POST"]
+        self.assertEqual(posts, [{"id": "000400000F8A5A00", "media": "sd"}])
+        order = [(method, path) for method, path, _ in self.console.requests]
+        self.assertLess(order.index(("GET", "/:api/transfers")), order.index(("POST", "/:api/launch")))
+
+    def test_a_title_that_is_not_installed_is_not_requested(self):
+        self.console.reading = 4
+        code, _, err = self.deploy("launch")
+        self.assertEqual(code, 1)
+        self.assertIn("is not installed on sd (4 titles are still being read): run install first", err)
+        self.assertEqual(self.console.count("POST"), 0)
+
+    def test_a_title_the_console_calls_not_launchable_is_not_requested(self):
+        self.installed(0x800)["launchable"] = False
+        code, _, err = self.deploy("launch")
+        self.assertEqual(code, 1)
+        self.assertIn("not launchable", err)
+        self.assertEqual(self.console.count("POST"), 0)
+
+    def test_another_title_can_be_named(self):
+        self.installed(1, 0x0004000000012300)
+        code, out, _ = self.deploy("launch", "--title", "0004000000012300")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.console.launched, [("0004000000012300", "sd")])
+        code, _, err = self.deploy("launch", "--title", "123")
+        self.assertEqual(code, 2)
+
+    def test_a_busy_console_is_waited_for_and_one_that_stays_busy_gets_no_request(self):
+        self.installed(0x800)
+        busy = [{"kind": "install", "job": "install", "phase": "running", "name": "x.cia", "device": None}]
+        self.console.transfers = [busy]
+        code, out, _ = self.deploy("launch")
+        self.assertEqual(code, 0, out)
+        self.assertIn("the console is busy with install x.cia", out)
+        other = FakeConsole()
+        self.addCleanup(other.stop)
+        other.titles.append({"id": f"{console_deploy.TITLE_ID:016X}", "media": "sd", "version": 1, "launchable": True})
+        other.transfers = [busy for _ in range(60)]
+        code, _, err = self.deploy("launch", "--wait-idle", "10", console=other)
+        self.assertEqual(code, 1)
+        self.assertIn("the console stays busy", err)
+        self.assertEqual(other.count("POST"), 0)
+
+    def test_a_busy_answer_is_retried_with_a_growing_wait_and_a_closing_one_is_not(self):
+        self.installed(0x800)
+        self.console.injected["POST"] = [(409, "transfers_running")]
+        code, out, _ = self.deploy("launch")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.console.count("POST"), 2)
+        self.assertIn(2.0, self.sleeps)
+        code, _, err = self.deploy("launch")
+        self.assertEqual(code, 1)
+        self.assertIn("409 already_closing", err)
+        self.assertEqual(self.console.count("POST"), 3)
+
+    def test_a_lost_answer_is_not_asked_again_and_says_what_it_means(self):
+        self.installed(0x800)
+        self.console.drop_launch = True
+        code, _, err = self.deploy("launch")
+        self.assertEqual(code, 1)
+        self.assertIn("the console may have started the title", err)
+        self.assertIn("run status", err)
+        self.assertNotIn("finished files are skipped", err)
+        self.assertEqual(self.console.count("POST"), 1)
+
+    def test_dry_run_contacts_nothing_and_says_what_closes(self):
+        with mock.patch("http.client.HTTPConnection", side_effect=AssertionError("contacted")):
+            code, out, err = run("--dry-run", "launch", environ={})
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("POST /:api/launch?id=000400000F8A5A00&media=sd", out)
+        self.assertIn("the file server application closes", out)
+        self.assertEqual(run("--dry-run", "--compare", "launch", environ={})[0], 2)
+
+
+class TitleStatusTests(InstallCase):
+    def test_status_says_when_the_title_is_installed_with_its_version(self):
+        self.installed(0x800)
+        code, out, _ = self.deploy("status")
+        self.assertEqual(code, 0)
+        self.assertIn("title 000400000F8A5A00: installed on sd, version 2.0.0, 99 bytes", out)
+
+    def test_status_says_when_it_is_not_installed_and_when_the_list_lags(self):
+        self.console.reading = 3
+        code, out, _ = self.deploy("status")
+        self.assertEqual(code, 0)
+        self.assertIn("title 000400000F8A5A00: not installed on sd; 3 titles are still being read", out)
+
+    def test_status_survives_a_title_list_it_cannot_read(self):
+        self.console.titles_fault = (500, "internal", "the list failed")
+        code, out, _ = self.deploy("status")
+        self.assertEqual(code, 0)
+        self.assertIn("the console's title list is unavailable", out)
+
+    def test_status_can_look_up_another_title_and_dry_run_names_the_request(self):
+        self.installed(1, 0x0004000000012300)
+        code, out, _ = self.deploy("status", "--title", "0004000000012300")
+        self.assertIn("title 0004000000012300: installed on sd, version 0.0.1", out)
+        code, out, _ = run("--dry-run", "status", environ={})
+        self.assertIn("/:api/titles", out)
 
 
 class ProxyTests(DeployCase):

@@ -203,6 +203,8 @@ void FillVertices(PortWorldVertex *vertices, const InstanceSource &source, bool 
 // - failures skip the owner and count it
 RwResEntry *Instance(void *owner, RwResEntry **ownerRef, const InstanceSource &source)
 {
+    // task-6.34: instancing time for the counters
+    unsigned long long start = PortCountersNow();
     const RpMeshHeader *header = source.meshHeader;
     GPU_Primitive_t primitive;
     if ((header->flags & rpMESHHEADERUNINDEXED) || !MeshPrimitive(header->flags, &primitive)) {
@@ -278,6 +280,7 @@ RwResEntry *Instance(void *owner, RwResEntry **ownerRef, const InstanceSource &s
     // GSPGPU_FlushDataCache(storage, bytes);
     PortGpuFlush(storage, bytes);
     PortRenderGeometryAlloc(bytes);
+    PortCountersInstance(start, source.numVertices);
     return entry;
 }
 

@@ -317,6 +317,30 @@ sdmc_directory=/private/assets/
         self.assertEqual([call.args[0].name for call in calls], ["0002s", "0004s", "jit"])
         self.assertEqual({call.args[1] for call in calls}, {(emulator_run.RPC_ADDRESS[0], port)})
 
+    def test_hold_captures_both_screens_at_matching_log_lines(self):
+        def marker(game):
+            game.write("[0] test input: snap: early.dusk before the hold")
+            game.write("[0] test switch: player control")
+
+        def dusk(game):
+            game.write("[1] test input: snap: market.dusk clock=20:38")
+
+        def other(game):
+            game.write("[2] test input: snap: market.0 clock=12:05")
+
+        def night(game):
+            game.write("[3] test input: snap: market.night clock=00:38")
+
+        port = emulator_run.RPC_ADDRESS[1] + 2
+        extra = {"capture_on": r"snap: \S+\.(dusk|night) ", "rpc_port": port}
+        result, _, _ = self.run_scripted_attempt([marker, dusk, other, night], hold=3, limit=400, extra=extra)
+        self.assertEqual([c["name"] for c in result["log_captures"]], ["log-01", "log-02"])
+        self.assertEqual([c["line"] for c in result["log_captures"]],
+                         ["[1] test input: snap: market.dusk clock=20:38", "[3] test input: snap: market.night clock=00:38"])
+        calls = self.capture.call_args_list
+        self.assertEqual([call.args[0].name for call in calls], ["log-01", "log-02", "jit"])
+        self.assertEqual({call.args[1] for call in calls}, {(emulator_run.RPC_ADDRESS[0], port)})
+
     def run_scripted_attempt(self, steps, hold, limit=160, extra=None):
         profile = Path(self.temporary.name) / "profile"
         sdmc = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.NATIVE_LOG.parent
@@ -436,6 +460,25 @@ sdmc_directory=/private/assets/
         self.assertEqual(options.draw_distance, "0.5")
         self.assertEqual(options.marker, "state: GS_FRONTEND")
         with mock.patch.object(sys, "argv", base + ["--draw-distance", "far"]), \
+                mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            emulator_run.parse_args()
+
+    def test_capture_on_option_is_parsed_and_checked(self):
+        elf = Path(self.temporary.name) / "game.elf"
+        rom = Path(self.temporary.name) / "game.3dsx"
+        for path in (elf, rom):
+            path.write_text("", encoding="utf-8")
+        app = Path(self.temporary.name) / "Azahar.app" / "Contents" / "MacOS"
+        app.mkdir(parents=True)
+        (app / "azahar").write_text("", encoding="utf-8")
+        base = ["emulator-run.py", "--profile", self.temporary.name, "--elf", str(elf), "--app",
+                str(app.parent.parent), "--output", str(emulator_run.ROOT / "build" / "3ds" / "emulator" / "unit"),
+                str(rom)]
+        with mock.patch.object(sys, "argv", base):
+            self.assertIsNone(emulator_run.parse_args().capture_on)
+        with mock.patch.object(sys, "argv", base + ["--capture-on", r"snap: \S+\.night "]):
+            self.assertEqual(emulator_run.parse_args().capture_on, r"snap: \S+\.night ")
+        with mock.patch.object(sys, "argv", base + ["--capture-on", "snap: (night"]), \
                 mock.patch("sys.stderr"), self.assertRaises(SystemExit):
             emulator_run.parse_args()
 
