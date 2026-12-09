@@ -609,6 +609,10 @@ int32 CIplStore::SetupRelatedIpls(const char *pFilename, int32 index, CEntity **
                     pIplDef->interior = bInterior;
                     pIplDef->loaded = false;
                     ms_pQuadTree->AddItem(pIplDef, pIplDef->bb);
+#ifdef PLATFORM_3DS
+                    // task-6.47: the flag the skipped request leaves
+                    CStreaming::ms_aInfoForModel[i + RESOURCE_ID_IPL].SetFlag(STRFLAG_FORCE_LOAD);
+#endif
                 }
             }
         }
@@ -907,6 +911,10 @@ void CIplStore::LoadAllRemainingIpls()
                 *pIplDef = CColAccel::getIplDef(i);
                 pIplDef->loaded = false;
                 ms_pQuadTree->AddItem(pIplDef, pIplDef->bb);
+#ifdef PLATFORM_3DS
+                // task-6.47: the flag the skipped request leaves
+                CStreaming::ms_aInfoForModel[i + RESOURCE_ID_IPL].SetFlag(STRFLAG_FORCE_LOAD);
+#endif
             }
             else
             {

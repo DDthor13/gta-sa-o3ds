@@ -1,6 +1,7 @@
 #include "counters_3ds.h"
 
 #include <3ds.h>
+#include <citro3d.h>
 
 #include <math.h>
 #include <stdio.h>
@@ -90,6 +91,10 @@ const unsigned LOG_INTERVALS = 10;
 const unsigned long long SLOW_FRAME_TICKS = SYSCLOCK_ARM11 / 2;
 // A longer step between frames is a teleport
 const float MAX_FRAME_STEP = 30.0f;
+// task-8.10: as GX_COMMAND_BUFFER_BYTES in render_3ds.cpp
+const unsigned long long GX_BUFFER_BYTES = C3D_DEFAULT_CMDBUF_SIZE * 8;
+// Application VRAM, 6 MiB
+const unsigned long long VRAM_BYTES = 0x600000;
 
 // task-6.35: visibility counts, per frame
 enum VisibilityCount {
@@ -227,6 +232,8 @@ Totals screen;
 Totals logged;
 // task-7.13: since the last snap
 Totals snapped;
+// task-8.10: longest frame of the interval
+Totals longest;
 unsigned long long intervalStart;
 unsigned intervals;
 // Logging cost, charged to the next frame
@@ -459,6 +466,7 @@ unsigned long long StateChanges(const Totals &t)
 }
 
 // Bottom-screen block, 40 columns
+#if 0  // task-8.10: superseded by ReportFigures
 void ShowScreen(const Totals &t)
 {
     // One buffer per formatted value
@@ -498,6 +506,63 @@ void ShowScreen(const Totals &t)
              t.streamReads, (unsigned long)t.streamKiB, Ms(v[13], (unsigned long)t.streamUs),
              PerFrame(t, StateChanges(t)), PerFrame(t, t.uniforms), PerFrame(t, t.nodes));
     PortDiagScreenCounters(text);
+}
+#endif
+
+// task-6.46: defined below
+unsigned long long ModelTriangles(const Totals &t);
+
+// task-8.10: figures for the lower screen pages
+// - longest frame parts first, its length last
+void ReportFigures(const Totals &t)
+{
+    long long frameUs = (long long)PerFrameUs(t, t.frame);
+    long long intervalUs = (long long)TicksToUs(t.frame);
+    unsigned long long waits = t.sync + t.gpuWait;
+    PortDiagScreenFigure(PORT_FIGURE_MAIN, PerFrameUs(t, t.frame > waits ? t.frame - waits : 0), frameUs);
+    PortDiagScreenFigure(PORT_FIGURE_GPU, t.frames ? (long long)(t.gpuDrawUs / t.frames) : 0, frameUs);
+    PortMemoryUsage usage;
+    PortMemoryGetUsage(&usage);
+    long long heap = envGetHeapSize(), linear = __ctru_linear_heap_size;
+    PortDiagScreenFigure(PORT_FIGURE_HEAP, heap > (long long)usage.freeHeap ? heap - usage.freeHeap : 0, heap);
+    PortDiagScreenFigure(PORT_FIGURE_LINEAR, linear > (long long)usage.freeLinear ? linear - usage.freeLinear : 0,
+                         linear);
+    PortDiagScreenFigure(PORT_FIGURE_VRAM, (long long)(VRAM_BYTES - usage.freeVram), VRAM_BYTES);
+    PortDiagScreenFigure(PORT_FIGURE_TEXTURE_POOL, usage.textureUsed, usage.textureBudget);
+    PortDiagScreenFigure(PORT_FIGURE_MODEL_POOL, usage.streamingResident, usage.streamingBudget);
+    PortDiagScreenFigure(PORT_FIGURE_COMMANDS, t.presents ? (long long)(t.commandBytes / t.presents) : 0,
+                         GX_BUFFER_BYTES);
+    PortDiagScreenFigure(PORT_FIGURE_FRAME, frameUs, 0);
+    PortDiagScreenFigure(PORT_FIGURE_GAME, PerFrameUs(t, t.update), 0);
+    PortDiagScreenFigure(PORT_FIGURE_DRAW, PerFrameUs(t, t.render), 0);
+    PortDiagScreenFigure(PORT_FIGURE_GPU_WAIT, PerFrameUs(t, t.gpuWait), 0);
+    PortDiagScreenFigure(PORT_FIGURE_VSYNC, PerFrameUs(t, t.sync), 0);
+    PortDiagScreenFigure(PORT_FIGURE_OTHER, PerFrameUs(t, t.end + t.rest), 0);
+    PortDiagScreenFigure(PORT_FIGURE_DRAWS, PerFrame(t, t.worldDraws), 0);
+    PortDiagScreenFigure(PORT_FIGURE_DRAWS_2D, PerFrame(t, t.im2dDraws), 0);
+    // task-8.10: model triangles, as the log's tris
+    // PortDiagScreenFigure(PORT_FIGURE_TRIANGLES, PerFrame(t, t.triangles), 0);
+    PortDiagScreenFigure(PORT_FIGURE_TRIANGLES, PerFrame(t, ModelTriangles(t)), 0);
+    PortDiagScreenFigure(PORT_FIGURE_SKINNED, PerFrame(t, t.skinned), 0);
+    PortDiagScreenFigure(PORT_FIGURE_LONG_GAME, (long long)TicksToUs(longest.update), 0);
+    PortDiagScreenFigure(PORT_FIGURE_LONG_DRAW, (long long)TicksToUs(longest.render), 0);
+    PortDiagScreenFigure(PORT_FIGURE_LONG_GPU_WAIT, (long long)TicksToUs(longest.gpuWait), 0);
+    PortDiagScreenFigure(PORT_FIGURE_LONG_VSYNC, (long long)TicksToUs(longest.sync), 0);
+    PortDiagScreenFigure(PORT_FIGURE_LONG_OTHER, (long long)TicksToUs(longest.end + longest.rest), 0);
+    PortDiagScreenFigure(PORT_FIGURE_LONG_FRAME, (long long)TicksToUs(longest.frame), 0);
+    PortDiagScreenFigure(PORT_FIGURE_SD_KIB, t.streamKiB, intervalUs);
+    PortDiagScreenFigure(PORT_FIGURE_SD_READS, t.streamReads, intervalUs);
+    PortDiagScreenFigure(PORT_FIGURE_SD_BUSY, t.streamUs, intervalUs);
+    PortDiagScreenFigure(PORT_FIGURE_SUBSTITUTED, usage.degradedTextures, usage.degradedBytes / 1024);
+    PortDiagScreenFigure(PORT_FIGURE_REFUSED, usage.failedAllocations, 0);
+    PortDiagScreenFigure(PORT_FIGURE_LOG, t.logUs, intervalUs);
+    PortDiagScreenFigure(PORT_FIGURE_SCREEN, PerFrameUs(t, t.cost[PORT_COST_DIAGNOSTICS]), frameUs);
+    PortDiagScreenText(PORT_TEXT_FLUSH, explicitFlush ? "explicit, buffers only" : "blanket, whole linear heap");
+    // task-6.33 counts, per frame
+    char stages[48];
+    snprintf(stages, sizeof(stages), "%lu states, %lu unif, %lu nodes", PerFrame(t, StateChanges(t)),
+             PerFrame(t, t.uniforms), PerFrame(t, t.nodes));
+    PortDiagScreenText(PORT_TEXT_DRAW_STAGES, stages);
 }
 
 // task-6.46: tenths per timed draw
@@ -644,6 +709,8 @@ void WriteLog(const Totals &t, const char *label = NULL)
 void StreamFrameStart();
 void StreamFrameEnd(const Totals &t);
 void WriteStreamLog();
+// task-8.10: streaming figures, then a fresh second
+void ReportStream(long long intervalUs);
 
 // task-6.31: one free-memory sample per interval
 void SampleMemory()
@@ -663,28 +730,32 @@ void SampleMemory()
 struct StageGroup {
     const char *label;
     unsigned mask;
+    // task-8.10: its lower screen figure
+    PortScreenFigure figure;
 };
 
 #define STAGE_BIT(stage) (1u << (stage))
 
 const StageGroup STAGE_GROUPS[] = {
-    {"st", STAGE_BIT(PORT_UPDATE_STREAM)},
-    {"sc", STAGE_BIT(PORT_UPDATE_SCRIPT)},
-    {"pc", STAGE_BIT(PORT_UPDATE_POPULATION) | STAGE_BIT(PORT_UPDATE_CARS)},
-    {"pd", STAGE_BIT(PORT_UPDATE_EVENTS) | STAGE_BIT(PORT_UPDATE_CONTROL_PED) | STAGE_BIT(PORT_UPDATE_AFTER_COLLISION)},
-    {"vh", STAGE_BIT(PORT_UPDATE_CONTROL_VEHICLE)},
-    {"an", STAGE_BIT(PORT_UPDATE_ANIM)},
-    {"wd", STAGE_BIT(PORT_UPDATE_CONTROL_OBJECT) | STAGE_BIT(PORT_UPDATE_OBJECT_LOGIC) | STAGE_BIT(PORT_UPDATE_WORLD)},
-    {"cl", STAGE_BIT(PORT_UPDATE_COLLISION) | STAGE_BIT(PORT_UPDATE_SHIFT)},
-    {"cm", STAGE_BIT(PORT_UPDATE_CAMERA)},
-    {"fx", STAGE_BIT(PORT_UPDATE_PARTICLES) | STAGE_BIT(PORT_UPDATE_EFFECTS) | STAGE_BIT(PORT_UPDATE_WATER)},
-    {"pl", STAGE_BIT(PORT_UPDATE_PLANTS)},
-    {"sh", STAGE_BIT(PORT_UPDATE_SHADOWS)},
-    {"au", STAGE_BIT(PORT_UPDATE_AUDIO)},
-    {"vs", STAGE_BIT(PORT_UPDATE_VISIBLE)},
-    {"pr", STAGE_BIT(PORT_UPDATE_PRERENDER)},
-    {"ot", STAGE_BIT(PORT_UPDATE_OTHER)}};
+    {"st", STAGE_BIT(PORT_UPDATE_STREAM), PORT_FIGURE_UPDATE_STREAM},
+    {"sc", STAGE_BIT(PORT_UPDATE_SCRIPT), PORT_FIGURE_UPDATE_SCRIPT},
+    {"pc", STAGE_BIT(PORT_UPDATE_POPULATION) | STAGE_BIT(PORT_UPDATE_CARS), PORT_FIGURE_UPDATE_POPULATION},
+    {"pd", STAGE_BIT(PORT_UPDATE_EVENTS) | STAGE_BIT(PORT_UPDATE_CONTROL_PED) | STAGE_BIT(PORT_UPDATE_AFTER_COLLISION), PORT_FIGURE_UPDATE_PEDS},
+    {"vh", STAGE_BIT(PORT_UPDATE_CONTROL_VEHICLE), PORT_FIGURE_UPDATE_VEHICLES},
+    {"an", STAGE_BIT(PORT_UPDATE_ANIM), PORT_FIGURE_UPDATE_ANIM},
+    {"wd", STAGE_BIT(PORT_UPDATE_CONTROL_OBJECT) | STAGE_BIT(PORT_UPDATE_OBJECT_LOGIC) | STAGE_BIT(PORT_UPDATE_WORLD), PORT_FIGURE_UPDATE_WORLD},
+    {"cl", STAGE_BIT(PORT_UPDATE_COLLISION) | STAGE_BIT(PORT_UPDATE_SHIFT), PORT_FIGURE_UPDATE_COLLISION},
+    {"cm", STAGE_BIT(PORT_UPDATE_CAMERA), PORT_FIGURE_UPDATE_CAMERA},
+    {"fx", STAGE_BIT(PORT_UPDATE_PARTICLES) | STAGE_BIT(PORT_UPDATE_EFFECTS) | STAGE_BIT(PORT_UPDATE_WATER), PORT_FIGURE_UPDATE_EFFECTS},
+    {"pl", STAGE_BIT(PORT_UPDATE_PLANTS), PORT_FIGURE_UPDATE_PLANTS},
+    {"sh", STAGE_BIT(PORT_UPDATE_SHADOWS), PORT_FIGURE_UPDATE_SHADOWS},
+    {"au", STAGE_BIT(PORT_UPDATE_AUDIO), PORT_FIGURE_UPDATE_AUDIO},
+    {"vs", STAGE_BIT(PORT_UPDATE_VISIBLE), PORT_FIGURE_UPDATE_VISIBLE},
+    {"pr", STAGE_BIT(PORT_UPDATE_PRERENDER), PORT_FIGURE_UPDATE_PRERENDER},
+    {"ot", STAGE_BIT(PORT_UPDATE_OTHER), PORT_FIGURE_UPDATE_OTHER}};
 const int STAGE_GROUP_COUNT = sizeof(STAGE_GROUPS) / sizeof(STAGE_GROUPS[0]);
+
+#if 0  // task-8.10: superseded by ReportUpdate
 const int STAGE_GROUP_COLUMNS = 6;
 
 void ShowUpdate(const Totals &t)
@@ -709,6 +780,28 @@ void ShowUpdate(const Totals &t)
                              tenths % 10, separator);
     }
     PortDiagScreenUpdateSplit(text);
+}
+#endif
+
+// task-8.10: groups, entities and collisions, per frame
+// - a group's capacity is the update time
+void ReportUpdate(const Totals &t)
+{
+    long long update = (long long)PerFrameUs(t, t.update);
+    for (int i = 0; i < STAGE_GROUP_COUNT; i++) {
+        unsigned long long ticks = 0;
+        for (int stage = 0; stage < PORT_UPDATE_STAGES; stage++)
+            if (STAGE_GROUPS[i].mask & STAGE_BIT(stage))
+                ticks += t.updateStage[stage];
+        PortDiagScreenFigure(STAGE_GROUPS[i].figure, PerFrameUs(t, ticks), update);
+    }
+    PortDiagScreenFigure(PORT_FIGURE_PEDS, PerFrame(t, t.updateCalls[PORT_UPDATE_CONTROL_PED]), 0);
+    PortDiagScreenFigure(PORT_FIGURE_VEHICLES, PerFrame(t, t.updateCalls[PORT_UPDATE_CONTROL_VEHICLE]), 0);
+    PortDiagScreenFigure(PORT_FIGURE_OBJECTS, PerFrame(t, t.updateCalls[PORT_UPDATE_CONTROL_OBJECT]), 0);
+    PortDiagScreenFigure(PORT_FIGURE_COLLISIONS, PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_COLLISION_FIRST]), 0);
+    PortDiagScreenFigure(PORT_FIGURE_COLLISION_REPEATS, PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_COLLISION_REPEAT]),
+                         0);
+    PortDiagScreenFigure(PORT_FIGURE_COLLISION_STUCK, PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_COLLISION_STUCK]), 0);
 }
 
 // task-8.8: log names of the stages, in enum order
@@ -820,10 +913,19 @@ void EndInterval(unsigned long long now)
     Add(logged, stream);
     Add(snapped, stream);
     SampleMemory();
-    ShowScreen(screen);
+    // task-8.10: superseded text block
+    // ShowScreen(screen);
+    ReportFigures(screen);
+    memset(&longest, 0, sizeof(longest));
+    // task-8.10: superseded by ReportUpdate
+    // #ifdef GTASA_3DS_UPDATE_STAGES
+    //     ShowUpdate(screen);
+    // #endif
 #ifdef GTASA_3DS_UPDATE_STAGES
-    ShowUpdate(screen);
+    ReportUpdate(screen);
 #endif
+    // task-8.10: streaming figures of the second
+    ReportStream((long long)TicksToUs(screen.frame));
     // task-8.9: per-thread busy times, own block
     PortThreadsInterval(now - intervalStart, (intervals + 1) % LOG_INTERVALS == 0);
     memset(&screen, 0, sizeof(screen));
@@ -1321,6 +1423,8 @@ void PortCountersFrameEnd()
     CloseRecords(t);
     unsigned long long named = t.update + t.sync + t.gpuWait + t.render + t.end;
     t.rest = t.frame > named ? t.frame - named : 0;
+    if (t.frame > longest.frame)
+        longest = t;
     // task-6.34: histogram and slow-frame breakdown
     StreamFrameEnd(t);
     Add(screen, t);
@@ -1430,6 +1534,18 @@ struct StreamTotals {
 
 StreamFrame streamFrame;
 StreamTotals streamTotals;
+
+// task-8.10: the lower screen's second
+struct StreamScreen {
+    unsigned frames;
+    unsigned converted;
+    unsigned long long convertTicks;
+    unsigned late;
+    unsigned maxRequested;
+    unsigned maxOldestMs;
+    unsigned long long maxSyncTicks;
+};
+StreamScreen streamScreen;
 // Completion order, flushed as report lines
 char orderText[240];
 size_t orderLength;
@@ -1484,6 +1600,17 @@ void StreamFrameEnd(const Totals &t)
     }
     if (f.instanceTicks > s.maxFrameInstance)
         s.maxFrameInstance = f.instanceTicks;
+    // task-8.10: the lower screen's second
+    StreamScreen &q = streamScreen;
+    q.frames++;
+    q.converted += f.converted;
+    q.convertTicks += f.convertTicks;
+    if (f.requested > q.maxRequested)
+        q.maxRequested = f.requested;
+    if (f.oldestMs > q.maxOldestMs)
+        q.maxOldestMs = f.oldestMs;
+    if (f.syncTicks > q.maxSyncTicks)
+        q.maxSyncTicks = f.syncTicks;
     if (us < SLOW_FRAME_US)
         return;
     s.slowFrames++;
@@ -1548,6 +1675,18 @@ void WriteStreamLog()
              s.slotByConvert, s.slotOver, s.slotFloor);
     PortDiagReport("stream groups", detail);
     memset(&streamTotals, 0, sizeof(streamTotals));
+}
+
+void ReportStream(long long intervalUs)
+{
+    StreamScreen &q = streamScreen;
+    PortDiagScreenFigure(PORT_FIGURE_CONVERSIONS, q.converted, intervalUs);
+    PortDiagScreenFigure(PORT_FIGURE_CONVERT_TIME, q.frames ? (long long)(TicksToUs(q.convertTicks) / q.frames) : 0, 0);
+    PortDiagScreenFigure(PORT_FIGURE_CONVERT_LATE, q.late, q.frames);
+    PortDiagScreenFigure(PORT_FIGURE_QUEUE, q.maxRequested, 0);
+    PortDiagScreenFigure(PORT_FIGURE_OLDEST, q.maxOldestMs, 0);
+    PortDiagScreenFigure(PORT_FIGURE_STALL, (long long)TicksToUs(q.maxSyncTicks), 0);
+    memset(&q, 0, sizeof(q));
 }
 
 int HintGroup(int hint)
@@ -1679,6 +1818,7 @@ void PortCountersSlot(bool late, unsigned long long lateTicks)
     if (!work || lateTicks > work)
         return;
     s.slotByConvert++;
+    streamScreen.late++;
     // The first resource always converts
     if (TicksToUs(work) > streamFrame.budgetUs)
         s.slotOver++;
