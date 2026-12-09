@@ -1,3 +1,7 @@
+// Console rules the emulator does not enforce:
+// - shaders write each output once, whole
+// - FlushForGpu before the GPU reads a buffer
+// - BindTexture never binds NULL on any unit
 #include <3ds.h>
 #include <citro3d.h>
 
@@ -226,6 +230,15 @@ RwUInt32 TexelOffset(const C3D_Tex &texture, RwUInt32 level, RwUInt32 x, RwUInt3
     return TiledOffset(x, height - 1 - y, width);
 }
 
+// Make CPU writes visible to the GPU
+// - every linear buffer the GPU reads goes through here
+// - call it before the draw that reads the buffer
+void FlushForGpu(const void *data, size_t bytes)
+{
+    if (data && bytes)
+        GSPGPU_FlushDataCache(data, bytes);
+}
+
 void WriteTexel(RasterData *data, RwUInt32 level, RwUInt32 x, RwUInt32 y, RwUInt32 width,
                 RwUInt8 red, RwUInt8 green, RwUInt8 blue, RwUInt8 alpha)
 {
@@ -261,7 +274,7 @@ void UploadRGBA(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt3
             WriteTexel(data, level, x, y, width, pixel[2], pixel[1], pixel[0], data->alpha ? pixel[3] : 255);
         }
     }
-    GSPGPU_FlushDataCache(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
+    FlushForGpu(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
     TextureContentsChanged(data);
 }
 
@@ -371,7 +384,7 @@ void FillGpuTexture(RasterData *data)
         for (RwUInt32 y = 0; y < data->texture.height >> level; y++)
             for (RwUInt32 x = 0; x < data->texture.width >> level; x++)
                 WriteTexel(data, level, x, y, data->texture.width, 255, 255, 255, 255);
-    GSPGPU_FlushDataCache(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
+    FlushForGpu(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
 }
 
 void ReadbackRGBA(RasterData *data, RwUInt32 level, RwUInt8 *destination, RwUInt32 width, RwUInt32 height)
@@ -637,6 +650,14 @@ GPU_TEXTURE_WRAP_PARAM WrapMode(RwTextureAddressMode mode)
 //                   StencilOperation(state.stencilPass));
 // }
 
+// Bind a texture, never NULL
+// - citro3d reads a unit's type through the pointer
+// - a NULL there aborts on the console
+void BindTexture(int unit, C3D_Tex *texture)
+{
+    C3D_TexBind(unit, texture ? texture : &whiteTexture);
+}
+
 // Bind a raster texture, or white for none
 void ApplyTexture(RasterData *data)
 {
@@ -653,7 +674,7 @@ void ApplyTexture(RasterData *data)
     }
     // Sampler changes need a rebind too
     if (!native.textureValid || texture != native.texture || texture->param != param) {
-        C3D_TexBind(0, texture);
+        BindTexture(0, texture);
         native.texture = texture;
         native.textureValid = true;
     }
@@ -1040,7 +1061,7 @@ void ForgetBoundRaster(RwRaster *raster, RasterData *data)
         bound = bound->parent;
     }
     if (data && native.texture == &data->texture) {
-        C3D_TexBind(0, &whiteTexture);
+        BindTexture(0, &whiteTexture);
         native.texture = &whiteTexture;
     }
 }
