@@ -168,6 +168,9 @@ struct Totals {
     unsigned updateCalls[PORT_UPDATE_STAGES];
     unsigned updateCounts[PORT_UPDATE_COUNTS];
     unsigned updateSwitches;
+    // task-6.52: part visits in decisions; timed entries inside
+    unsigned visVisits[PORT_UPDATE_STAGES];
+    unsigned visNested[PORT_UPDATE_STAGES];
 };
 
 // task-6.35: one entity drawn this frame
@@ -257,6 +260,14 @@ int recordCount;
 unsigned short recordSlots[RECORD_SLOTS];
 // Inside one visibility decision
 bool visibilityTest;
+#ifdef GTASA_3DS_VIS_PARTS
+// task-6.52: render-list decision state
+// - one decision in VIS_SAMPLE_EVERY has its parts timed
+const unsigned VIS_SAMPLE_EVERY = 32;
+bool visDecision;
+bool visSampled;
+unsigned visDecisions;
+#endif
 PortEntityScope currentEntity = {NULL, PORT_ENTITY_REST, -1};
 
 unsigned long long Tick()
@@ -337,6 +348,8 @@ void Add(Totals &into, const Totals &from)
     for (int i = 0; i < PORT_UPDATE_STAGES; i++) {
         into.updateStage[i] += from.updateStage[i];
         into.updateCalls[i] += from.updateCalls[i];
+        into.visVisits[i] += from.visVisits[i];
+        into.visNested[i] += from.visNested[i];
     }
     for (int i = 0; i < PORT_UPDATE_COUNTS; i++)
         into.updateCounts[i] += from.updateCounts[i];
@@ -614,10 +627,21 @@ void SampleMemory()
 // - a group sums the stages named in its mask
 struct StageGroup {
     const char *label;
-    unsigned mask;
+    // task-6.52: superseded, 32 stages at most
+    // unsigned mask;
+    unsigned long long mask;
 };
 
-#define STAGE_BIT(stage) (1u << (stage))
+// task-6.52: superseded, 32 stages at most
+// #define STAGE_BIT(stage) (1u << (stage))
+#define STAGE_BIT(stage) (1ull << (stage))
+// task-6.52: the vis stage and its parts
+#define VIS_STAGE_BITS                                                                                                 \
+    (STAGE_BIT(PORT_UPDATE_VISIBLE) | STAGE_BIT(PORT_UPDATE_VIS_PREP) | STAGE_BIT(PORT_UPDATE_VIS_OCCLUDERS) |        \
+     STAGE_BIT(PORT_UPDATE_VIS_SECTORS) | STAGE_BIT(PORT_UPDATE_VIS_LOD_SECTORS) | STAGE_BIT(PORT_UPDATE_VIS_DECIDE) |  \
+     STAGE_BIT(PORT_UPDATE_VIS_SCREEN) | STAGE_BIT(PORT_UPDATE_VIS_OCCLUDED) | STAGE_BIT(PORT_UPDATE_VIS_ADD) |         \
+     STAGE_BIT(PORT_UPDATE_VIS_REQUEST) | STAGE_BIT(PORT_UPDATE_VIS_CREATE) | STAGE_BIT(PORT_UPDATE_VIS_LOD) |          \
+     STAGE_BIT(PORT_UPDATE_VIS_EMPTY))
 
 const StageGroup STAGE_GROUPS[] = {
     {"st", STAGE_BIT(PORT_UPDATE_STREAM)},
@@ -633,7 +657,9 @@ const StageGroup STAGE_GROUPS[] = {
     {"pl", STAGE_BIT(PORT_UPDATE_PLANTS)},
     {"sh", STAGE_BIT(PORT_UPDATE_SHADOWS)},
     {"au", STAGE_BIT(PORT_UPDATE_AUDIO)},
-    {"vs", STAGE_BIT(PORT_UPDATE_VISIBLE)},
+    // task-6.52: superseded, before the vis parts
+    // {"vs", STAGE_BIT(PORT_UPDATE_VISIBLE)},
+    {"vs", VIS_STAGE_BITS},
     {"pr", STAGE_BIT(PORT_UPDATE_PRERENDER)},
     {"ot", STAGE_BIT(PORT_UPDATE_OTHER)}};
 const int STAGE_GROUP_COUNT = sizeof(STAGE_GROUPS) / sizeof(STAGE_GROUPS[0]);
@@ -666,7 +692,79 @@ void ShowUpdate(const Totals &t)
 // task-8.8: log names of the stages, in enum order
 const char *const STAGE_NAMES[PORT_UPDATE_STAGES] = {"other", "stream", "script", "pop",  "cars",  "events", "anim", "ctlPed",
                                               "ctlVeh", "ctlObj", "objLogic", "coll", "shift", "afterCol", "world",
-                                              "cam",   "fx",     "fxMisc", "plants", "shadows", "water", "audio", "vis", "pre"};
+                                              "cam",   "fx",     "fxMisc", "plants", "shadows", "water", "audio", "vis", "pre",
+                                              "prep",  "occluders", "near", "far", "decide", "screen", "occluded", "add",
+                                              "request", "create", "lod", "empty"};
+
+// task-6.52: ticks one side of a switch pair costs
+// - the empty part's ticks per entry; else one read
+unsigned long long VisSwitchTicks(const Totals &t)
+{
+    unsigned calls = t.updateCalls[PORT_UPDATE_VIS_EMPTY];
+    return calls ? t.updateStage[PORT_UPDATE_VIS_EMPTY] / calls : tickCost;
+}
+
+// task-6.52: a stage's ticks less its switch costs
+// - one side per entry into it or a stage inside
+unsigned long long VisTicks(const Totals &t, int stage)
+{
+    unsigned long long costs = (unsigned long long)(t.updateCalls[stage] + t.visNested[stage]) * VisSwitchTicks(t);
+    return t.updateStage[stage] > costs ? t.updateStage[stage] - costs : 0;
+}
+
+// task-6.52: render-list parts, microseconds per frame
+// - sampled parts scaled by visits over timed entries
+// - near and far take the untimed decisions' share
+// - visits per frame after each sampled part
+void WriteVisLog(const Totals &t)
+{
+    static const int SAMPLED[] = {PORT_UPDATE_VIS_DECIDE, PORT_UPDATE_VIS_SCREEN, PORT_UPDATE_VIS_OCCLUDED,
+                                  PORT_UPDATE_VIS_ADD, PORT_UPDATE_VIS_REQUEST};
+    const int sampledCount = sizeof(SAMPLED) / sizeof(SAMPLED[0]);
+    unsigned long long estimate[sampledCount];
+    unsigned long long untimed = 0;
+    for (int i = 0; i < sampledCount; i++) {
+        int stage = SAMPLED[i];
+        unsigned long long timed = VisTicks(t, stage);
+        unsigned calls = t.updateCalls[stage];
+        estimate[i] = calls ? timed * t.visVisits[stage] / calls : 0;
+        untimed += estimate[i] > timed ? estimate[i] - timed : 0;
+    }
+    unsigned long long nearDecisions = t.updateCounts[PORT_UPDATE_COUNT_VIS_DECISIONS];
+    unsigned long long decisions = nearDecisions + t.updateCounts[PORT_UPDATE_COUNT_VIS_LOD_DECISIONS];
+    unsigned long long nearShare = decisions ? untimed * nearDecisions / decisions : 0;
+    unsigned long long nearTicks = VisTicks(t, PORT_UPDATE_VIS_SECTORS);
+    unsigned long long farTicks = VisTicks(t, PORT_UPDATE_VIS_LOD_SECTORS);
+    nearTicks = nearTicks > nearShare ? nearTicks - nearShare : 0;
+    farTicks = farTicks > untimed - nearShare ? farTicks - (untimed - nearShare) : 0;
+    char detail[400];
+    int used = snprintf(detail, sizeof(detail),
+                        "n=%u rest=%lu prep=%lu occluders=%lu near=%lu far=%lu lod=%lu create=%lu/%lu", t.frames,
+                        PerFrameUs(t, VisTicks(t, PORT_UPDATE_VISIBLE)), PerFrameUs(t, VisTicks(t, PORT_UPDATE_VIS_PREP)),
+                        PerFrameUs(t, VisTicks(t, PORT_UPDATE_VIS_OCCLUDERS)), PerFrameUs(t, nearTicks),
+                        PerFrameUs(t, farTicks), PerFrameUs(t, VisTicks(t, PORT_UPDATE_VIS_LOD)),
+                        PerFrameUs(t, VisTicks(t, PORT_UPDATE_VIS_CREATE)),
+                        PerFrame(t, t.updateCalls[PORT_UPDATE_VIS_CREATE]));
+    for (int i = 0; i < sampledCount && used > 0 && (size_t)used < sizeof(detail); i++)
+        used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu/%lu", STAGE_NAMES[SAMPLED[i]],
+                         PerFrameUs(t, estimate[i]), PerFrame(t, t.visVisits[SAMPLED[i]]));
+    if (used > 0 && (size_t)used < sizeof(detail))
+        snprintf(detail + used, sizeof(detail) - used,
+                 " sectors=%lu/%lu nodes=%lu/%lu decisions=%lu/%lu lodList=%lu timed=%lu every=%u switch=%luns",
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_VIS_SECTORS]),
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_VIS_LOD_SECTORS]),
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_VIS_NODES]),
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_VIS_LOD_NODES]), PerFrame(t, nearDecisions),
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_VIS_LOD_DECISIONS]),
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_VIS_LOD_LIST]),
+#ifdef GTASA_3DS_VIS_PARTS
+                 PerFrame(t, t.updateCalls[PORT_UPDATE_VIS_DECIDE]), VIS_SAMPLE_EVERY,
+#else
+                 PerFrame(t, t.updateCalls[PORT_UPDATE_VIS_DECIDE]), 0u,
+#endif
+                 (unsigned long)(VisSwitchTicks(t) * 1000000000ULL / SYSCLOCK_ARM11));
+    PortDiagReport("counters vis", detail);
+}
 
 // task-8.8: second log line, microseconds per frame
 // - sum is the named stages; other is the rest of update
@@ -679,8 +777,16 @@ void WriteUpdateLog(const Totals &t)
     char detail[340];
     int used = snprintf(detail, sizeof(detail), "n=%u update=%lu sum=%lu", t.frames, PerFrameUs(t, t.update),
                         PerFrameUs(t, named));
-    for (int i = 0; i < PORT_UPDATE_STAGES && used > 0 && (size_t)used < sizeof(detail); i++)
-        used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu", STAGE_NAMES[i], PerFrameUs(t, t.updateStage[i]));
+    // task-6.52: superseded, before the vis parts
+    // for (int i = 0; i < PORT_UPDATE_STAGES && used > 0 && (size_t)used < sizeof(detail); i++)
+    //     used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu", STAGE_NAMES[i], PerFrameUs(t, t.updateStage[i]));
+    // vis sums its parts; they have their own line
+    for (int i = 0; i < PORT_UPDATE_VIS_FIRST && used > 0 && (size_t)used < sizeof(detail); i++) {
+        unsigned long long ticks = t.updateStage[i];
+        for (int part = PORT_UPDATE_VIS_FIRST; i == PORT_UPDATE_VISIBLE && part < PORT_UPDATE_STAGES; part++)
+            ticks += t.updateStage[part];
+        used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu", STAGE_NAMES[i], PerFrameUs(t, ticks));
+    }
     if (used > 0 && (size_t)used < sizeof(detail))
         snprintf(detail + used, sizeof(detail) - used, " switches=%lu tick=%luns ovh=%lu", PerFrame(t, t.updateSwitches),
                  (unsigned long)(tickCost * 1000000000ULL / SYSCLOCK_ARM11),
@@ -698,6 +804,7 @@ void WriteUpdateLog(const Totals &t)
              PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_SHIFT]), PerFrame(t, t.updateCalls[PORT_UPDATE_POPULATION]),
              PerFrame(t, t.updateCalls[PORT_UPDATE_CARS]));
     PortDiagReport("counters update counts", detail);
+    WriteVisLog(t);
 }
 #endif
 
@@ -717,6 +824,10 @@ void Snap(const char *label)
     if (strcmp(label, "-") != 0) {
         SampleMemory();
         WriteLog(snapped, label);
+#ifdef GTASA_3DS_UPDATE_STAGES
+        // task-6.52: stage lines for the snap too
+        WriteUpdateLog(snapped);
+#endif
     }
     memset(&snapped, 0, sizeof(snapped));
 }
@@ -1059,13 +1170,16 @@ int PortUpdateEnter(int stage)
     int previous = sample.updateCurrent;
     sample.totals.updateStage[previous] += now - sample.updateSince;
     sample.totals.updateCalls[stage]++;
+    // task-6.52: entries inside, for the read correction
+    sample.totals.visNested[previous]++;
     sample.totals.updateSwitches++;
     sample.updateCurrent = stage;
     sample.updateSince = now;
     return previous;
 }
 
-void PortUpdateLeave(int previous)
+// task-6.52: out of line, for the empty part's cost
+__attribute__((noinline)) void PortUpdateLeave(int previous)
 {
     if (previous < 0 || !sample.start || sample.began)
         return;
@@ -1081,6 +1195,38 @@ void PortUpdateCount(int count)
     if (sample.start && !sample.began)
         sample.totals.updateCounts[count]++;
 }
+
+#ifdef GTASA_3DS_VIS_PARTS
+// task-6.52: begin a decision, sampled one in VIS_SAMPLE_EVERY
+void PortVisDecision(int tally)
+{
+    if (!sample.start || sample.began)
+        return;
+    sample.totals.updateCounts[tally]++;
+    visDecision = true;
+    visSampled = ++visDecisions % VIS_SAMPLE_EVERY == 0;
+    // Calls kept out of line, as from the game
+    if (visSampled)
+        PortUpdateLeave(PortVisPartEnter(PORT_UPDATE_VIS_EMPTY, false));
+}
+
+void PortVisDecisionEnd()
+{
+    visDecision = false;
+    visSampled = false;
+}
+
+// Counted inside decisions; entered when sampled or always
+__attribute__((noinline)) int PortVisPartEnter(int stage, bool always)
+{
+    if (!visDecision || !sample.start || sample.began)
+        return -1;
+    sample.totals.visVisits[stage]++;
+    if (!always && !visSampled)
+        return -1;
+    return PortUpdateEnter(stage);
+}
+#endif
 #endif
 
 void PortCountersFrameEnd()

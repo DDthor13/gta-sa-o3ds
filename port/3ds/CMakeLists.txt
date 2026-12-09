@@ -5,6 +5,8 @@ option(GTASA_3DS_DIAGNOSTICS_SCREEN "Show bottom-screen diagnostics in test buil
 option(GTASA_3DS_COUNTERS "Report frame cost counters in test builds" ON)
 # task-8.8: needs the counters
 option(GTASA_3DS_UPDATE_STAGES "Time the game update per subsystem in test builds" ON)
+# task-6.52: needs the update stages
+option(GTASA_3DS_VIS_PARTS "Time render-list decisions in test builds" OFF)
 set(GTASA_3DS_TEST_GRANT_MIB 0 CACHE STRING "Test builds: pretend the memory grant is this many MiB; 0 is off")
 set(GTASA_3DS_RENDER_DEBUG 0 CACHE STRING "Test builds: world colour debug mode (render_3ds.cpp); 0 is off")
 
@@ -39,6 +41,9 @@ if(GTASA_3DS_COUNTERS)
   target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_COUNTERS=1)
   if(GTASA_3DS_UPDATE_STAGES)
     target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_UPDATE_STAGES=1)
+    if(GTASA_3DS_VIS_PARTS)
+      target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_VIS_PARTS=1)
+    endif()
   endif()
 endif()
 if(GTASA_3DS_TEST_GRANT_MIB GREATER 0)

@@ -46,8 +46,32 @@ enum PortUpdateStage {
     PORT_UPDATE_VISIBLE,
     // CRenderer::PreRender and the ped pass after it
     PORT_UPDATE_PRERENDER,
+    // task-6.52: render-list parts, taken from the vis stage
+    // Tunnel zone, ground heights, mirrors
+    PORT_UPDATE_VIS_PREP,
+    // COcclusion::ProcessBeforeRendering
+    PORT_UPDATE_VIS_OCCLUDERS,
+    // Sector scan to 300 m, then the LOD sector scan
+    PORT_UPDATE_VIS_SECTORS,
+    PORT_UPDATE_VIS_LOD_SECTORS,
+    // Sampled decisions: set-up, sphere test, occlusion test
+    PORT_UPDATE_VIS_DECIDE,
+    PORT_UPDATE_VIS_SCREEN,
+    PORT_UPDATE_VIS_OCCLUDED,
+    // Sampled: list insertion, model requests
+    PORT_UPDATE_VIS_ADD,
+    PORT_UPDATE_VIS_REQUEST,
+    // CreateRwObject inside decisions, every call
+    PORT_UPDATE_VIS_CREATE,
+    // ProcessLodRenderLists
+    PORT_UPDATE_VIS_LOD,
+    // Empty part per timed decision: one switch pair's cost
+    PORT_UPDATE_VIS_EMPTY,
     PORT_UPDATE_STAGES
 };
+
+// task-6.52: first render-list part
+#define PORT_UPDATE_VIS_FIRST PORT_UPDATE_VIS_PREP
 
 // Counts per frame, beside the stage entries
 enum PortUpdateTally {
@@ -62,6 +86,15 @@ enum PortUpdateTally {
     PORT_UPDATE_COUNT_SHIFT,
     // Objects with control code
     PORT_UPDATE_COUNT_OBJECT_LOGIC,
+    // task-6.52: sectors, list nodes, decisions, per scan
+    PORT_UPDATE_COUNT_VIS_SECTORS,
+    PORT_UPDATE_COUNT_VIS_LOD_SECTORS,
+    PORT_UPDATE_COUNT_VIS_NODES,
+    PORT_UPDATE_COUNT_VIS_LOD_NODES,
+    PORT_UPDATE_COUNT_VIS_DECISIONS,
+    PORT_UPDATE_COUNT_VIS_LOD_DECISIONS,
+    // LOD render list entries
+    PORT_UPDATE_COUNT_VIS_LOD_LIST,
     PORT_UPDATE_COUNTS
 };
 
@@ -94,12 +127,61 @@ private:
 #define PORT_UPDATE_END(name) PortUpdateLeave(portStage_##name)
 #define PORT_UPDATE_COUNT(count) PortUpdateCount(count)
 
+#ifdef GTASA_3DS_VIS_PARTS
+// task-6.52: one visibility decision; tally names the scan
+// - parts count every visit inside a decision
+// - one decision in 32 is timed; always parts every visit
+void PortVisDecision(int tally);
+void PortVisDecisionEnd();
+int PortVisPartEnter(int stage, bool always);
+
+class PortVisPartScope {
+public:
+    PortVisPartScope(int stage, bool always) : previous(PortVisPartEnter(stage, always)) {}
+    ~PortVisPartScope() { PortUpdateLeave(previous); }
+
+private:
+    int previous;
+    PortVisPartScope(const PortVisPartScope &);
+    PortVisPartScope &operator=(const PortVisPartScope &);
+};
+
+#define PORT_VIS_DECISION(tally) PortVisDecision(tally)
+#define PORT_VIS_DECISION_END() PortVisDecisionEnd()
+// Rest of the enclosing block, sampled or every visit
+#define PORT_VIS_SCOPE(stage) PortVisPartScope portVisScope(stage, false)
+#define PORT_VIS_SCOPE_ALWAYS(stage) PortVisPartScope portVisScope(stage, true)
+#define PORT_VIS_PART(stage, statement)                                                                                 \
+    do {                                                                                                               \
+        PortVisPartScope portVisScope(stage, false);                                                                    \
+        statement;                                                                                                     \
+    } while (0)
+// A count kept only with the parts
+#define PORT_VIS_COUNT(count) PortUpdateCount(count)
+
+#else
+
+#define PORT_VIS_DECISION(tally)
+#define PORT_VIS_DECISION_END()
+#define PORT_VIS_SCOPE(stage)
+#define PORT_VIS_SCOPE_ALWAYS(stage)
+#define PORT_VIS_PART(stage, statement) statement
+#define PORT_VIS_COUNT(count)
+
+#endif
+
 #else
 
 #define PORT_UPDATE(stage, statement) statement
 #define PORT_UPDATE_BEGIN(name, stage)
 #define PORT_UPDATE_END(name)
 #define PORT_UPDATE_COUNT(count)
+#define PORT_VIS_DECISION(tally)
+#define PORT_VIS_DECISION_END()
+#define PORT_VIS_SCOPE(stage)
+#define PORT_VIS_SCOPE_ALWAYS(stage)
+#define PORT_VIS_PART(stage, statement) statement
+#define PORT_VIS_COUNT(count)
 
 #endif
 
