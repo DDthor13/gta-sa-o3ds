@@ -11,6 +11,7 @@ namespace {
 
 int failures;
 int initCount;
+bool gfxReady;
 u64 hostNow;
 char text[8192];
 PrintConsole console;
@@ -30,8 +31,11 @@ extern "C" void LightLock_Init(LightLock *) {}
 extern "C" void LightLock_Lock(LightLock *) {}
 extern "C" void LightLock_Unlock(LightLock *) {}
 
+extern "C" void gfxInitDefault() { gfxReady = true; }
+
 extern "C" PrintConsole *consoleInit(gfxScreen_t, PrintConsole *)
 {
+    CHECK(gfxReady);
     initCount++;
     return &console;
 }

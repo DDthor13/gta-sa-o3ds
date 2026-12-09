@@ -58,6 +58,8 @@ void LockScreen()
 void PortDiagScreenInit()
 {
     LockScreen();
+    // task-5.7: console needs gfx allocators
+    gfxInitDefault();
     consoleInit(GFX_BOTTOM, NULL);
     Render(true);
     LightLock_Unlock(&screenLock);
