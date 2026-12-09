@@ -271,10 +271,12 @@ bool CollectLights(RwUInt32 flag, PortWorldLights *lights)
 }
 
 // RenderWare D3D9 render callback semantics
-// - lit: m * (S*ambient + prelit + diffuse*sum)
+// - lit: clamp(m * (S*ambient + prelit + diffuse*sum))
 // - unlit prelit: vertex colour times m
+// - unlit prelit buildings: vertex colour only
 // - unlit, not prelit: opaque black
-void RenderInstance(const GeometryInstance *instance, RwUInt32 flags, PortAtomicRender render, bool lit)
+void RenderInstance(const GeometryInstance *instance, RwUInt32 flags, PortAtomicRender render, bool lit,
+                    PortDrawClass drawClass)
 {
     const MeshInstance *meshes = (const MeshInstance *)(instance + 1);
     bool prelit = (flags & rpGEOMETRYPRELIT) != 0;
@@ -287,6 +289,7 @@ void RenderInstance(const GeometryInstance *instance, RwUInt32 flags, PortAtomic
             continue;
         PortWorldMesh mesh;
         memset(&mesh, 0, sizeof(mesh));
+        mesh.drawClass = drawClass;
         mesh.vertices = instance->vertices;
         mesh.indices = instance->indices + source.firstIndex;
         // Count a shared buffer once
@@ -300,10 +303,16 @@ void RenderInstance(const GeometryInstance *instance, RwUInt32 flags, PortAtomic
         mesh.lit = lit;
         mesh.directionals = instance->normals;
         mesh.vertexAlpha = source.vertexAlpha || material->color.alpha != 255;
-        if (render == PORT_ATOMIC_RENDER_DEFAULT)
-            mesh.texture = textured ? material->texture : NULL;
-        else
-            mesh.texture = material->texture;
+        // task-6.20: superseded
+        // if (render == PORT_ATOMIC_RENDER_DEFAULT)
+        //     mesh.texture = textured ? material->texture : NULL;
+        // else
+        //     mesh.texture = material->texture;
+        // Both paths test the flags (D3D9RenderPreLit)
+        mesh.texture = textured ? material->texture : NULL;
+        // Unlit buildings skip the material colour
+        if (render != PORT_ATOMIC_RENDER_DEFAULT && !lit)
+            mesh.color = WHITE;
         if (!lit && !prelit) {
             mesh.texture = NULL;
             mesh.color = WHITE;
@@ -384,7 +393,10 @@ RwBool AtomicAllInOneNode(RxPipelineNode *self, const RxPipelineNodeParam *param
         balance = PortPipeDayNightBalance();
     }
     PortRenderSetDayNight(balance);
-    RenderInstance((const GeometryInstance *)(entry + 1), geometry->flags, render, lit);
+    PortDrawClass drawClass = render == PORT_ATOMIC_RENDER_BUILDING      ? PORT_DRAW_BUILDING
+                              : render == PORT_ATOMIC_RENDER_BUILDING_DN ? PORT_DRAW_BUILDING_DN
+                                                                          : PORT_DRAW_ATOMIC;
+    RenderInstance((const GeometryInstance *)(entry + 1), geometry->flags, render, lit, drawClass);
     PortRenderSetDayNight(-1.0f);
     return TRUE;
 }
@@ -418,7 +430,7 @@ RwBool WorldSectorAllInOneNode(RxPipelineNode *, const RxPipelineNodeParam *para
     PortRenderSetObject(NULL);
     PortRenderSetDayNight(-1.0f);
     // World flags share the geometry flag bits
-    RenderInstance((const GeometryInstance *)(entry + 1), flags, PORT_ATOMIC_RENDER_DEFAULT, lit);
+    RenderInstance((const GeometryInstance *)(entry + 1), flags, PORT_ATOMIC_RENDER_DEFAULT, lit, PORT_DRAW_SECTOR);
     return TRUE;
 }
 
@@ -533,6 +545,7 @@ RwBool SubmitNoLightNode(RxPipelineNode *, const RxPipelineNodeParam *)
     PortRenderSetDayNight(-1.0f);
     PortWorldMesh mesh;
     memset(&mesh, 0, sizeof(mesh));
+    mesh.drawClass = PORT_DRAW_IM3D;
     mesh.vertices = im3dVertices;
     mesh.indices = indices;
     mesh.numVertices = numVertices;
