@@ -502,17 +502,26 @@ void CStreaming::RequestModelInView(int32 index, float metres)
 }
 
 // task-6.34: conversion budget of one frame
-// - target frame time minus the rest of the last frame
 // - the first resource of a frame always converts
 // - the legacy switch keeps the unbounded CD order
-static const uint32 STREAM_FRAME_TARGET_US = 60000;
+// task-6.50: superseded 60 ms frame target
+// - target frame time minus the rest of the last frame
+// static const uint32 STREAM_FRAME_TARGET_US = 60000;
+// task-6.50: time left to the frame's pacing slot
+// - less the last frame's work after conversion
+// - less a margin; late or no slot: the floor
+static const uint32 STREAM_BUDGET_MARGIN_US = 2000;
 static const uint32 STREAM_BUDGET_MIN_US = 3000;
 static const uint32 STREAM_BUDGET_MAX_US = 20000;
 // Zero outside the per-frame path
 static uint32 gConvertDeadlineUs;
 static uint32 gConvertCount;
-static uint32 gLastFrameUs;
-static uint32 gLastConvertUs;
+// task-6.50: superseded with the frame target
+// static uint32 gLastFrameUs;
+// static uint32 gLastConvertUs;
+// task-6.50: conversion end, work from there to pacing
+static uint32 gConvertEndUs;
+static uint32 gRestUs;
 // Dictionary read in parts: resource, channel, slot
 static int32 gPartsIndex = -1;
 static int32 gPartsChannel;
@@ -1994,14 +2003,22 @@ bool CStreaming::ContinueTxdParts(int32 ch, int32 slot)
 void CStreaming::LoadRequestedModelsBounded(int32 &currentChannel)
 {
     uint32 start = PortStreamUs();
-    uint32 frameUs = start - gLastFrameUs;
-    uint32 otherUs = frameUs > gLastConvertUs ? frameUs - gLastConvertUs : 0;
-    uint32 budgetUs = otherUs < STREAM_FRAME_TARGET_US ? STREAM_FRAME_TARGET_US - otherUs : 0;
-    if (budgetUs < STREAM_BUDGET_MIN_US)
-        budgetUs = STREAM_BUDGET_MIN_US;
+    // task-6.50: superseded 60 ms frame target
+    // uint32 frameUs = start - gLastFrameUs;
+    // uint32 otherUs = frameUs > gLastConvertUs ? frameUs - gLastConvertUs : 0;
+    // uint32 budgetUs = otherUs < STREAM_FRAME_TARGET_US ? STREAM_FRAME_TARGET_US - otherUs : 0;
+    // gLastFrameUs = start;
+    // task-6.50: time left before this frame's slot
+    // - a pacing entry since the last call gives the rest
+    if ((int32)(PortStreamPaceUs() - gConvertEndUs) > 0)
+        gRestUs = PortStreamPaceUs() - gConvertEndUs;
+    uint32 deadlineUs = PortStreamSlotDeadlineUs();
+    int32 leftUs = deadlineUs ? (int32)(deadlineUs - start) : 0;
+    int32 spareUs = leftUs - (int32)gRestUs - (int32)STREAM_BUDGET_MARGIN_US;
+    uint32 budgetUs = spareUs > (int32)STREAM_BUDGET_MIN_US ? (uint32)spareUs : STREAM_BUDGET_MIN_US;
     if (budgetUs > STREAM_BUDGET_MAX_US)
         budgetUs = STREAM_BUDGET_MAX_US;
-    gLastFrameUs = start;
+    PortStreamBudget(budgetUs, budgetUs == STREAM_BUDGET_MIN_US);
     gConvertDeadlineUs = (start + budgetUs) | 1;
     gConvertCount = 0;
     // A channel reset leaves no parts to finish
@@ -2022,7 +2039,9 @@ void CStreaming::LoadRequestedModelsBounded(int32 &currentChannel)
         ConvertTimeLeft() && ProcessLoadingChannel(1 - ch) && ms_channel[1 - ch].status == STATUS_LOADING)
         resume = 1 - ch;
     gConvertDeadlineUs = 0;
-    gLastConvertUs = PortStreamUs() - start;
+    // task-6.50: superseded with the frame target
+    // gLastConvertUs = PortStreamUs() - start;
+    gConvertEndUs = PortStreamUs();
 
     gHintOrder = true;
     gPerFrameRead = true;

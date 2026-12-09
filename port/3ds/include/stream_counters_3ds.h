@@ -25,6 +25,11 @@
 unsigned int PortStreamMs();
 // Monotonic microseconds, every build; wraps
 unsigned int PortStreamUs();
+// task-6.50: scheduled start of the next frame
+// - 0 before the pacing has a blank time
+unsigned int PortStreamSlotDeadlineUs();
+// Last entry to the frame pacing
+unsigned int PortStreamPaceUs();
 // Test switch: CD order, unbounded conversion
 void PortStreamSetLegacy(bool legacy);
 bool PortStreamLegacy();
@@ -47,6 +52,8 @@ void PortStreamLoadScene(unsigned int ms, const void *caller);
 void PortStreamMissingInView();
 // One per-frame read pick: its hint, best waiting
 void PortStreamPick(int hint, int bestHint);
+// task-6.50: this frame's conversion budget, us
+void PortStreamBudget(unsigned int budgetUs, bool floor);
 #else
 static inline void PortStreamConvertBegin() {}
 static inline void PortStreamConvertEnd(int, int, unsigned int, unsigned int, int) {}
@@ -57,6 +64,7 @@ static inline void PortStreamSyncLoad(unsigned int, unsigned int, const void *) 
 static inline void PortStreamLoadScene(unsigned int, const void *) {}
 static inline void PortStreamMissingInView() {}
 static inline void PortStreamPick(int, int) {}
+static inline void PortStreamBudget(unsigned int, bool) {}
 #endif
 
 #endif

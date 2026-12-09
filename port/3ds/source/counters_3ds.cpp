@@ -923,6 +923,9 @@ struct StreamFrame {
     unsigned requested;
     unsigned oldestMs;
     unsigned missing;
+    // task-6.50: budget given, at the floor
+    unsigned budgetUs;
+    bool budgetFloor;
 };
 
 struct StreamKindTotals {
@@ -968,6 +971,13 @@ struct StreamTotals {
     unsigned long long pickFarMetres;
     // Frames by conversion ms: 3, 8, 20, more
     unsigned convRanges[4];
+    // task-6.50: paced starts, late, late by conversion
+    unsigned slotFrames;
+    unsigned slotLate;
+    unsigned slotByConvert;
+    // Of those: past the budget, at the floor
+    unsigned slotOver;
+    unsigned slotFloor;
 };
 
 StreamFrame streamFrame;
@@ -1078,7 +1088,7 @@ void WriteStreamLog()
              (unsigned long)TicksToUs(s.evictTicks), s.maxRequested, s.maxOldestMs);
     PortDiagReport("stream frames", detail);
     snprintf(detail, sizeof(detail), "view=%u/%lu/%u game=%u/%lu/%u ring=%u/%lu/%u missing=%lu/%u/%u instFrame=%lu "
-             "picks=%u cross=%u far=%u/%lum conv=%u/%u/%u/%u",
+             "picks=%u cross=%u far=%u/%lum conv=%u/%u/%u/%u slots=%u/%u/%u/%u/%u",
              s.groupCount[0],
              s.groupCount[0] ? (unsigned long)(s.groupAgeMs[0] / s.groupCount[0]) : 0, s.groupMaxAgeMs[0],
              s.groupCount[1], s.groupCount[1] ? (unsigned long)(s.groupAgeMs[1] / s.groupCount[1]) : 0,
@@ -1086,7 +1096,8 @@ void WriteStreamLog()
              s.groupCount[2] ? (unsigned long)(s.groupAgeMs[2] / s.groupCount[2]) : 0, s.groupMaxAgeMs[2],
              (unsigned long)s.missing, s.missingFrames, s.maxMissing, (unsigned long)TicksToUs(s.maxFrameInstance),
              s.picks, s.pickCross, s.pickFar, s.pickFar ? (unsigned long)(s.pickFarMetres / s.pickFar) : 0,
-             s.convRanges[0], s.convRanges[1], s.convRanges[2], s.convRanges[3]);
+             s.convRanges[0], s.convRanges[1], s.convRanges[2], s.convRanges[3], s.slotFrames, s.slotLate,
+             s.slotByConvert, s.slotOver, s.slotFloor);
     PortDiagReport("stream groups", detail);
     memset(&streamTotals, 0, sizeof(streamTotals));
 }
@@ -1205,6 +1216,32 @@ void PortStreamLoadScene(unsigned int ms, const void *caller)
     char detail[64];
     snprintf(detail, sizeof(detail), "ms=%u caller=%p", ms, caller);
     PortDiagEvent("stream load scene", detail);
+}
+
+// task-6.50: late by less than this frame's streaming work
+// - without the conversion it would have started on time
+void PortCountersSlot(bool late, unsigned long long lateTicks)
+{
+    StreamTotals &s = streamTotals;
+    s.slotFrames++;
+    if (!late)
+        return;
+    s.slotLate++;
+    unsigned long long work = streamFrame.convertTicks + streamFrame.evictTicks;
+    if (!work || lateTicks > work)
+        return;
+    s.slotByConvert++;
+    // The first resource always converts
+    if (TicksToUs(work) > streamFrame.budgetUs)
+        s.slotOver++;
+    else if (streamFrame.budgetFloor)
+        s.slotFloor++;
+}
+
+void PortStreamBudget(unsigned int budgetUs, bool floor)
+{
+    streamFrame.budgetUs = budgetUs;
+    streamFrame.budgetFloor = floor;
 }
 
 void PortCountersInstance(unsigned long long start, unsigned vertices)
