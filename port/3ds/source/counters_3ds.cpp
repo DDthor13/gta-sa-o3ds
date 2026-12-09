@@ -162,6 +162,13 @@ struct Totals {
     unsigned long long classModelTriangles[PORT_ENTITY_CLASSES];
     // task-6.31: frames of half a second or more
     unsigned slowFrames;
+    // task-6.46: timed draws' commands, registers, words
+    unsigned long long drawCommands;
+    unsigned long long drawRegisters;
+    unsigned long long drawWords;
+    unsigned long long directDraws;
+    // Im2D primitives: triangles without strip joins
+    unsigned long long im2dTriangles;
     // task-8.8: update time and entries per stage, and counts
     // - a switch is one tick read
     unsigned long long updateStage[PORT_UPDATE_STAGES];
@@ -320,6 +327,11 @@ void Add(Totals &into, const Totals &from)
         into.classModelTriangles[i] += from.classModelTriangles[i];
     }
     into.slowFrames += from.slowFrames;
+    into.drawCommands += from.drawCommands;
+    into.drawRegisters += from.drawRegisters;
+    into.drawWords += from.drawWords;
+    into.directDraws += from.directDraws;
+    into.im2dTriangles += from.im2dTriangles;
     for (int i = 0; i < PORT_UPDATE_STAGES; i++) {
         into.updateStage[i] += from.updateStage[i];
         into.updateCalls[i] += from.updateCalls[i];
@@ -410,8 +422,10 @@ unsigned long NsPer(unsigned long long ticks, unsigned items)
 unsigned long long StateChanges(const Totals &t)
 {
     unsigned long long total = 0;
+    // task-6.46: hand-overs reported apart
     for (int i = 0; i < PORT_CHANGES; i++)
-        total += t.changes[i];
+        if (i != PORT_CHANGE_HANDOVER)
+            total += t.changes[i];
     return total;
 }
 
@@ -438,7 +452,7 @@ void ShowScreen(const Totals &t)
              "skin %s  tex %s  gpu draw %s\n"
              "screen %s  refresh %s  log %s\n"
              "%s\n"
-             "draws %lu + %lu 2D  tris %lu\n"
+             "draws %lu + %lu 2D  prims %lu\n"
              "verts %lu  gx %lu KiB  peak %lu\n"
              "skinned %lu chars  %lu verts\n"
              "stream %u reads %lu KiB %s ms\n"
@@ -457,6 +471,23 @@ void ShowScreen(const Totals &t)
     PortDiagScreenCounters(text);
 }
 
+// task-6.46: tenths per timed draw
+unsigned long TenthsPerDraw(const Totals &t, unsigned long long value)
+{
+    return t.timedDraws ? (unsigned long)(value * 10 / t.timedDraws) : 0;
+}
+
+// task-6.46: model triangles of all draws
+// - atomics: their geometry's triangles
+// - Im3D, sectors, Im2D: primitives
+unsigned long long ModelTriangles(const Totals &t)
+{
+    unsigned long long total = t.im2dTriangles;
+    for (int i = 0; i < PORT_ENTITY_CLASSES; i++)
+        total += t.classModelTriangles[i];
+    return total;
+}
+
 // task-6.33: draw stage costs and state changes
 // - node, lights, matrix, other: ns per timed node
 // - lookup to submit: ns per timed draw
@@ -468,11 +499,16 @@ void WriteDrawCost(const Totals &t)
                                s[PORT_STAGE_STATE] + s[PORT_STAGE_UNIFORMS] + s[PORT_STAGE_SUBMIT];
     unsigned long long other = s[PORT_STAGE_NODE] > inner ? s[PORT_STAGE_NODE] - inner : 0;
     const unsigned long long *c = t.changes;
-    char detail[340];
+    // task-6.46: superseded, room for commands and path
+    // char detail[340];
+    char detail[480];
+    unsigned long cmds = TenthsPerDraw(t, t.drawCommands);
+    unsigned long regs = TenthsPerDraw(t, t.drawRegisters);
+    unsigned long words = TenthsPerDraw(t, t.drawWords);
     snprintf(detail, sizeof(detail),
              "nodes=%lu timed=%u/%u node=%lu lights=%lu matrix=%lu other=%lu lookup=%lu state=%lu unif=%lu "
              "submit=%lu changes=%lu tex=%lu comb=%lu cull=%lu blend=%lu alpha=%lu depth=%lu sten=%lu buf=%lu "
-             "prog=%lu uniforms=%lu",
+             "prog=%lu uniforms=%lu cmds=%lu.%lu regs=%lu.%lu words=%lu.%lu direct=%lu hand=%lu",
              PerFrame(t, t.nodes), t.timedNodes, t.timedDraws, NsPer(s[PORT_STAGE_NODE], t.timedNodes),
              NsPer(s[PORT_STAGE_LIGHTS], t.timedNodes), NsPer(s[PORT_STAGE_MATRIX], t.timedNodes),
              NsPer(other, t.timedNodes), NsPer(s[PORT_STAGE_LOOKUP], t.timedDraws),
@@ -481,7 +517,9 @@ void WriteDrawCost(const Totals &t)
              PerFrame(t, c[PORT_CHANGE_TEXTURE]), PerFrame(t, c[PORT_CHANGE_COMBINER]),
              PerFrame(t, c[PORT_CHANGE_CULL]), PerFrame(t, c[PORT_CHANGE_BLEND]), PerFrame(t, c[PORT_CHANGE_ALPHA]),
              PerFrame(t, c[PORT_CHANGE_DEPTH]), PerFrame(t, c[PORT_CHANGE_STENCIL]),
-             PerFrame(t, c[PORT_CHANGE_BUFFER]), PerFrame(t, c[PORT_CHANGE_PROGRAM]), PerFrame(t, t.uniforms));
+             PerFrame(t, c[PORT_CHANGE_BUFFER]), PerFrame(t, c[PORT_CHANGE_PROGRAM]), PerFrame(t, t.uniforms),
+             cmds / 10, cmds % 10, regs / 10, regs % 10, words / 10, words % 10, PerFrame(t, t.directDraws),
+             PerFrame(t, c[PORT_CHANGE_HANDOVER]));
     PortDiagReport("draw cost", detail);
 }
 
@@ -534,7 +572,7 @@ void WriteLog(const Totals &t, const char *label = NULL)
     size_t start = label ? (size_t)snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
     snprintf(detail + start, sizeof(detail) - start,
              "n=%u frame=%lu/%lu fps=%lu.%lu update=%lu render=%lu end=%lu vsync=%lu gpuWait=%lu rest=%lu skin=%lu "
-             "tex=%lu screen=%lu flush=%lux%lu blanket=%ld gpu=%lu draws=%lu/%lu tris=%lu verts=%lu gx=%lu/%lu "
+             "tex=%lu screen=%lu flush=%lux%lu blanket=%ld gpu=%lu draws=%lu/%lu prims=%lu tris=%lu verts=%lu gx=%lu/%lu "
              "skinned=%lu/%lu stream=%u/%luKiB/%luus log=%u/%luus/%luus refresh=%lu self=%lu",
              t.frames, PerFrameUs(t, t.frame), (unsigned long)TicksToUs(t.maxFrame), rate / 10, rate % 10,
              PerFrameUs(t, t.update),
@@ -543,7 +581,7 @@ void WriteLog(const Totals &t, const char *label = NULL)
              PerFrameUs(t, t.cost[PORT_COST_DIAGNOSTICS]), PerFrameUs(t, t.cost[PORT_COST_FLUSH]),
              PerFrame(t, t.flushes), explicitFlush ? -1L : (long)PerFrameUs(t, t.cost[PORT_COST_BLANKET]),
              t.frames ? (unsigned long)(t.gpuDrawUs / t.frames) : 0, PerFrame(t, t.worldDraws),
-             PerFrame(t, t.im2dDraws), PerFrame(t, t.triangles), PerFrame(t, t.vertices),
+             PerFrame(t, t.im2dDraws), PerFrame(t, t.triangles), PerFrame(t, ModelTriangles(t)), PerFrame(t, t.vertices),
              t.presents ? (unsigned long)(t.commandBytes / t.presents) : 0, (unsigned long)t.commandPeak,
              PerFrame(t, t.skinned), PerFrame(t, t.skinVertices), t.streamReads, (unsigned long)t.streamKiB,
              (unsigned long)t.streamUs, t.logLines, (unsigned long)t.logUs,
@@ -838,8 +876,13 @@ void PortCountersDraw(int primitive, unsigned indices, unsigned vertices, bool i
     sample.totals.triangles += triangles;
     sample.totals.vertices += vertices;
     // task-6.35: world draws by entity class
-    if (im2d)
+    // task-6.46: superseded, Im2D primitives as triangles
+    // if (im2d)
+    //     return;
+    if (im2d) {
+        sample.totals.im2dTriangles += triangles;
         return;
+    }
     sample.totals.classDraws[currentEntity.entityClass]++;
     sample.totals.classTriangles[currentEntity.entityClass] += triangles;
     if (currentEntity.record >= 0)
@@ -893,6 +936,26 @@ void PortCountersChange(PortStateChange change)
 void PortCountersUniforms(unsigned registers)
 {
     sample.totals.uniforms += registers;
+}
+
+// task-6.46: walk the draw's command headers
+// - word 1 of each: count-1 in bits 20-27
+// - odd extra parameter counts pad one word
+void PortCountersDrawCommands(const uint32_t *commands, unsigned words)
+{
+    unsigned position = 0;
+    while (position + 1 < words) {
+        unsigned extra = (commands[position + 1] >> 20) & 0xff;
+        sample.totals.drawCommands++;
+        sample.totals.drawRegisters += extra + 1;
+        position += 2 + extra + (extra & 1);
+    }
+    sample.totals.drawWords += words;
+}
+
+void PortCountersDirectDraw()
+{
+    sample.totals.directDraws++;
 }
 
 bool PortVisibilityCounting()
