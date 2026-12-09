@@ -143,6 +143,10 @@ public:
     // Android's and libGTASA's DisableCutsceneShadows declaration (CutsceneMgr.h:88) is left out: no file defines it
     // and PC has no copy (it pays for CLightFxs in specialfx.h, its home, cs2)
     static bool WasCutsceneSkipped() { return ms_wasCutsceneSkipped; }
+#ifdef PLATFORM_3DS
+    // The test switch logs skipped cutscenes
+    static const char *GetCutsceneName() { return ms_cutsceneName; }
+#endif
     static CObject *CreateCutsceneObject(int32 id);
     static CObject *AddCutsceneHead(CObject *pPed, int32 headId);
     static void SetCutsceneAnim(const char *pName, CObject *pObject);

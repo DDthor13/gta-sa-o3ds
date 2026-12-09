@@ -160,7 +160,10 @@ set(PLATFORM_GAME_SOURCES
   source/render_3ds.cpp
   source/pipeline_3ds.cpp
   source/pipes_3ds.cpp
+  source/skin_3ds.cpp
   source/texcache_reader_3ds.cpp
+  source/vehicle_pipe_3ds.cpp
+  ${LINUX_PORT}/renderer/pipes/CustomCarEnvMapPipeline.cpp
   ${LINUX_PORT}/platform/aliases.cpp
   ${LINUX_PORT}/platform/settings.cpp
   ${LINUX_PORT}/stubs/usertracks_null.cpp)

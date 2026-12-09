@@ -9,10 +9,12 @@ build/3ds/emulator/latest. Set DEVKITARM or use --addr2line for fault
 resolution. AZAHAR_HOME can supply the profile instead of --profile.
 
 --new-game places the test-new-game marker file in the profile for this run
-only and defaults the completion marker to "state: GS_PLAYING_GAME". --hold
-keeps the run alive that many seconds after the marker, watching for a guest
-fault, before the screenshots. The lock file lives in the main checkout so
-every worktree shares it.
+only and defaults the completion marker to "state: GS_PLAYING_GAME". With the
+file present the game also skips cutscenes; --until-control implies --new-game
+and waits for "test switch: player control" instead. --hold keeps the run alive
+that many seconds after the marker, watching for a guest fault, before the
+screenshots. The lock file lives in the main checkout so every worktree shares
+it.
 """
 
 import argparse
@@ -61,6 +63,7 @@ RPC_READ_SCREENSHOT = 6
 RPC_RAW_RGB = 2
 RPC_MAX_READ = 32 * 1024
 NATIVE_LOG = Path("3ds/gtasa/user/headless.log")
+CONTROL_MARKER = "test switch: player control"
 NEW_GAME_MARKER = Path("3ds/gtasa/user/test-new-game")
 AZAHAR_DATA = Path("Library/Application Support/Azahar")
 FAULT_TYPE = re.compile(r"Exception Type:\s*([^\r\n]+)", re.IGNORECASE)
@@ -494,10 +497,17 @@ def parse_args():
     parser.add_argument("--marker")
     parser.add_argument("--timeout", type=float, default=90)
     parser.add_argument("--new-game", action="store_true", help="start a new game without input for this run")
+    parser.add_argument("--until-control", action="store_true",
+                        help="imply --new-game and wait until the player has control")
     parser.add_argument("--hold", type=float, default=0, help="seconds to keep running after the marker")
     options = parser.parse_args()
+    if options.until_control:
+        options.new_game = True
     if options.marker is None:
-        options.marker = "state: GS_PLAYING_GAME" if options.new_game else "state: GS_FRONTEND"
+        if options.until_control:
+            options.marker = CONTROL_MARKER
+        else:
+            options.marker = "state: GS_PLAYING_GAME" if options.new_game else "state: GS_FRONTEND"
     options.rom = options.rom.expanduser().resolve()
     options.elf = (options.elf or options.rom.with_suffix(".elf")).expanduser().resolve()
     options.profile = Path(options.profile).expanduser().resolve()

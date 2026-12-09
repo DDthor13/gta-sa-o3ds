@@ -681,13 +681,18 @@ RwBool _rpMatFXSetupDualRenderState(struct MatFXDualData *, RwRenderState) { ret
 
 // skin2's D3D9 platform code (skind3d9.c, skind3d9pipesshared.c)
 SkinGlobals _rpSkinGlobals;
+#ifndef PLATFORM_3DS
+// the 3DS build's CPU skin: port/3ds/source/skin_3ds.cpp
 RpGeometry *_rpSkinInitialize(RpGeometry *geometry) { return geometry; }
 RpGeometry *_rpSkinDeinitialize(RpGeometry *geometry) { return geometry; }
+#endif
 RwStream *_rpSkinGeometryNativeRead(RwStream *stream, RpGeometry *) { return stream; }
 RwInt32 _rpSkinGeometryNativeSize(const RpGeometry *) { return 0; }
 RwStream *_rpSkinGeometryNativeWrite(RwStream *stream, const RpGeometry *) { return stream; }
+#ifndef PLATFORM_3DS
 RwBool _rpSkinPipelinesDestroy(void) { return TRUE; }
 RxPipeline *_rpSkinD3D9CreatePlainPipe(void) { return NULL; }
+#endif
 #endif
 
 #ifndef GTASA_PORT_GLES2
@@ -725,7 +730,8 @@ void nvc(RpAtomic *, RwBool) {}
 void nvcClump(RpClump *, RwBool) {}
 #endif
 
-#ifndef GTASA_PORT_GLES2
+#if !defined(GTASA_PORT_GLES2) && !defined(PLATFORM_3DS)
+// the 3DS build's car pipeline: renderer/pipes/ on port/3ds/source/vehicle_pipe_3ds.cpp
 RxPipeline *CCustomCarEnvMapPipeline::ObjPipeline;
 float CCustomCarEnvMapPipeline::m_EnvMapLightingMult = 1.0f;
 RwBool CCustomCarEnvMapPipeline::RegisterPlugin() { return TRUE; }
