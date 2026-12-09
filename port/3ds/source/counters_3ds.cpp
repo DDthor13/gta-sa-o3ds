@@ -8,12 +8,41 @@
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
 
+extern "C" {
+extern u32 __ctru_linear_heap;
+extern u32 __ctru_linear_heap_size;
+}
+
+namespace {
+
+// Test switch: frame end skips the blanket flush
+bool explicitFlush;
+
+// As C3D_FrameEnd(0) does (renderqueue.c)
+void FlushLinearHeap()
+{
+    GSPGPU_FlushDataCache((const void *)__ctru_linear_heap, __ctru_linear_heap_size);
+}
+
+}  // namespace
+
+void PortGpuSetExplicitFlush(bool explicitOnly)
+{
+    explicitFlush = explicitOnly;
+}
+
 #ifndef GTASA_3DS_COUNTERS
 
 void PortGpuFlush(const void *data, size_t bytes)
 {
     if (data && bytes)
         GSPGPU_FlushDataCache(data, bytes);
+}
+
+void PortGpuFrameFlush()
+{
+    if (!explicitFlush)
+        FlushLinearHeap();
 }
 
 #else
@@ -169,16 +198,25 @@ const char *Ms2(char *buffer, unsigned long us)
 void ShowScreen(const Totals &t)
 {
     // One buffer per formatted value
-    char v[16][12];
+    char v[17][12];
     char text[480];
     unsigned long commandAverage = t.presents ? (unsigned long)(t.commandBytes / t.presents) : 0;
+    // Mode, blanket time, explicit time and count
+    char flush[48];
+    if (explicitFlush)
+        snprintf(flush, sizeof(flush), "flush explicit %s x%lu", Ms2(v[12], PerFrameUs(t, t.cost[PORT_COST_FLUSH])),
+                 PerFrame(t, t.flushes));
+    else
+        snprintf(flush, sizeof(flush), "flush blanket %s + %s x%lu", Ms2(v[16], PerFrameUs(t, t.cost[PORT_COST_BLANKET])),
+                 Ms2(v[12], PerFrameUs(t, t.cost[PORT_COST_FLUSH])), PerFrame(t, t.flushes));
     snprintf(text, sizeof(text),
              "-- ms per frame, 1 s avg, self %s --\n"
              "avg %s  max %s  %u frames\n"
              "update %s  render %s  end %s\n"
              "vsync %s  gpu wait %s  rest %s\n"
              "skin %s  tex %s  gpu draw %s\n"
-             "screen %s  log %s  flush %s x%lu\n"
+             "screen %s  log %s\n"
+             "%s\n"
              "draws %lu + %lu 2D  tris %lu\n"
              "verts %lu  gx %lu KiB  peak %lu\n"
              "skinned %lu chars  %lu verts\n"
@@ -189,8 +227,7 @@ void ShowScreen(const Totals &t)
              Ms(v[8], PerFrameUs(t, t.cost[PORT_COST_SKIN])), Ms(v[9], PerFrameUs(t, t.cost[PORT_COST_TEXTURE])),
              Ms(v[11], t.frames ? (unsigned long)(t.gpuDrawUs / t.frames) : 0),
              Ms(v[10], PerFrameUs(t, t.cost[PORT_COST_DIAGNOSTICS])),
-             Ms(v[15], t.frames ? (unsigned long)(t.logUs / t.frames) : 0),
-             Ms2(v[12], PerFrameUs(t, t.cost[PORT_COST_FLUSH])), PerFrame(t, t.flushes), PerFrame(t, t.worldDraws),
+             Ms(v[15], t.frames ? (unsigned long)(t.logUs / t.frames) : 0), flush, PerFrame(t, t.worldDraws),
              PerFrame(t, t.im2dDraws), PerFrame(t, t.triangles), PerFrame(t, t.vertices), commandAverage / 1024,
              (unsigned long)(t.commandPeak / 1024), PerFrame(t, t.skinned), PerFrame(t, t.skinVertices),
              t.streamReads, (unsigned long)t.streamKiB, Ms(v[13], (unsigned long)t.streamUs));
@@ -200,16 +237,19 @@ void ShowScreen(const Totals &t)
 // One log line; times in microseconds per frame
 void WriteLog(const Totals &t)
 {
-    char detail[300];
+    // task-8.6: superseded, room for the blanket figure
+    // char detail[300];
+    char detail[340];
     snprintf(detail, sizeof(detail),
              "n=%u frame=%lu/%lu update=%lu render=%lu end=%lu vsync=%lu gpuWait=%lu rest=%lu skin=%lu tex=%lu "
-             "screen=%lu flush=%lux%lu gpu=%lu draws=%lu/%lu tris=%lu verts=%lu gx=%lu/%lu skinned=%lu/%lu "
+             "screen=%lu flush=%lux%lu blanket=%ld gpu=%lu draws=%lu/%lu tris=%lu verts=%lu gx=%lu/%lu skinned=%lu/%lu "
              "stream=%u/%luKiB/%luus log=%u/%luus self=%lu",
              t.frames, PerFrameUs(t, t.frame), (unsigned long)TicksToUs(t.maxFrame), PerFrameUs(t, t.update),
              PerFrameUs(t, t.render), PerFrameUs(t, t.end), PerFrameUs(t, t.sync), PerFrameUs(t, t.gpuWait),
              PerFrameUs(t, t.rest), PerFrameUs(t, t.cost[PORT_COST_SKIN]), PerFrameUs(t, t.cost[PORT_COST_TEXTURE]),
              PerFrameUs(t, t.cost[PORT_COST_DIAGNOSTICS]), PerFrameUs(t, t.cost[PORT_COST_FLUSH]),
-             PerFrame(t, t.flushes), t.frames ? (unsigned long)(t.gpuDrawUs / t.frames) : 0, PerFrame(t, t.worldDraws),
+             PerFrame(t, t.flushes), explicitFlush ? -1L : (long)PerFrameUs(t, t.cost[PORT_COST_BLANKET]),
+             t.frames ? (unsigned long)(t.gpuDrawUs / t.frames) : 0, PerFrame(t, t.worldDraws),
              PerFrame(t, t.im2dDraws), PerFrame(t, t.triangles), PerFrame(t, t.vertices),
              t.presents ? (unsigned long)(t.commandBytes / t.presents) : 0, (unsigned long)t.commandPeak,
              PerFrame(t, t.skinned), PerFrame(t, t.skinVertices), t.streamReads, (unsigned long)t.streamKiB,
@@ -248,6 +288,15 @@ void PortGpuFlush(const void *data, size_t bytes)
     GSPGPU_FlushDataCache(data, bytes);
     sample.totals.cost[PORT_COST_FLUSH] += Tick() - start;
     sample.totals.flushes++;
+}
+
+void PortGpuFrameFlush()
+{
+    if (explicitFlush)
+        return;
+    unsigned long long start = Tick();
+    FlushLinearHeap();
+    sample.totals.cost[PORT_COST_BLANKET] += Tick() - start;
 }
 
 unsigned long long PortCountersNow()

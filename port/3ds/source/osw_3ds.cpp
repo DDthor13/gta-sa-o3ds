@@ -65,6 +65,7 @@ uint32_t __stacksize__ __attribute__((used, section(".data.__stacksize__"))) = G
 
 void PortMakeUserDirectories();
 bool PortTestNewGameRequested();
+bool PortTestFlushExplicitRequested();
 
 namespace {
 
@@ -570,6 +571,11 @@ int main(int, char **)
     if (testNewGame)
         PortDiagEvent("test switch", "new game");
     testSkip = testNewGame;
+    // task-8.6: frame end without whole-heap flush
+    bool flushExplicit = PortTestFlushExplicitRequested();
+    if (flushExplicit)
+        PortDiagEvent("test switch", "flush explicit");
+    PortGpuSetExplicitFlush(flushExplicit);
     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR) {
         PortDiagFailure("startup initialize", "rsINITIALIZE", 0);
         return 1;

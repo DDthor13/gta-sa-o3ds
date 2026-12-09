@@ -2194,7 +2194,11 @@ RwBool RasterShow(void *, void *, RwInt32)
         // task-8.5: command bytes and frame end time
         size_t commandBytes = (size_t)(C3D_GetCmdBufUsage() * GX_COMMAND_BUFFER_BYTES);
         unsigned long long ending = PortCountersNow();
-        C3D_FrameEnd(0);
+        // task-8.6: superseded implicit whole-heap flush
+        // C3D_FrameEnd(0);
+        PortGpuFrameFlush();
+        // GSP flushes the command list itself
+        C3D_FrameEnd(GX_CMDLIST_FLUSH);
         PortCountersFramePresent(ending, PortCountersNow(), commandBytes);
         frameActive = false;
         // task-6.1: superseded

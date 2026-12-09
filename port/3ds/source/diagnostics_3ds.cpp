@@ -117,7 +117,9 @@ bool SuppressFailure(const char *text)
 void PortDiagEvent(const char *event, const char *detail)
 {
     int savedError = errno;
-    char text[320];
+    // task-8.6: superseded, too short for counters
+    // char text[320];
+    char text[360];
     if (detail)
         snprintf(text, sizeof(text), "%s: %s", event, detail);
     else

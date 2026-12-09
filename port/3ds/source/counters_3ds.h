@@ -11,12 +11,18 @@ enum PortCost {
     PORT_COST_SKIN,
     PORT_COST_TEXTURE,
     PORT_COST_FLUSH,
+    PORT_COST_BLANKET,
     PORT_COST_DIAGNOSTICS,
     PORT_COSTS
 };
 
 // Flush CPU writes the GPU will read, timed
 void PortGpuFlush(const void *data, size_t bytes);
+// Before C3D_FrameEnd(GX_CMDLIST_FLUSH)
+// - blanket: whole linear heap, as C3D_FrameEnd(0)
+// - explicit: nothing; explicit flushes cover buffers
+void PortGpuFrameFlush();
+void PortGpuSetExplicitFlush(bool explicitOnly);
 
 #ifdef GTASA_3DS_COUNTERS
 unsigned long long PortCountersNow();
