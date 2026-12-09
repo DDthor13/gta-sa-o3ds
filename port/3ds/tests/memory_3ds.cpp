@@ -105,6 +105,17 @@ void TestAllocator()
     CHECK(PortMemoryCapStreamingBuffer(1536) == 1536);
     CHECK(PortMemoryCapStreamingBuffer(1537) == 1536);
 
+    PortMemoryStreamingResident(2048);
+    PortMemoryStreamingBufferAlloc(4096);
+    PortMemoryUsage usage;
+    PortMemoryGetUsage(&usage);
+    CHECK(usage.freeHeap == 12345);
+    CHECK(usage.freeLinear == 32 * 1024 * 1024);
+    CHECK(usage.freeVram == 4 * 1024 * 1024);
+    CHECK(usage.streamingResident == 2048);
+    CHECK(usage.streamingBuffers == 4096);
+    PortMemoryStreamingBufferFree(4096);
+
     PortMemoryDecoderEnter();
     void *decoder = __wrap_malloc(3 * 1024 * 1024);
     CHECK(decoder != NULL);
@@ -129,6 +140,7 @@ extern "C" void *hostMemalign(size_t alignment, size_t size)
 extern "C" struct mallinfo mallinfo()
 {
     struct mallinfo info = {};
+    info.fordblks = 12345;
     return info;
 }
 

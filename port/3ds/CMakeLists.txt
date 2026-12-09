@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
 project(gtasa-3ds-reusable C CXX ASM)
 
+option(GTASA_3DS_DIAGNOSTICS_SCREEN "Show bottom-screen diagnostics in test builds" ON)
+
 get_filename_component(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../.. ABSOLUTE)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
@@ -25,6 +27,9 @@ set(PORT_INCLUDE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 set(LINUX_INCLUDE ${ROOT}/port/linux/include)
 add_library(gtasa_3ds_flags INTERFACE)
 target_compile_definitions(gtasa_3ds_flags INTERFACE PLATFORM_LINUX PLATFORM_3DS NOASM __3DS__)
+if(GTASA_3DS_DIAGNOSTICS_SCREEN)
+  target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_DIAGNOSTICS_SCREEN=1)
+endif()
 target_compile_options(gtasa_3ds_flags INTERFACE
   -fno-strict-aliasing -ffp-contract=off -fno-short-enums -fsigned-char -Wno-format-security
   "SHELL:-isystem ${PORT_INCLUDE}" "SHELL:-isystem ${LINUX_INCLUDE}"
@@ -134,6 +139,7 @@ set(PLATFORM_GAME_SOURCES
   source/cdstream_3ds.cpp
   source/audio_3ds.cpp
   source/diagnostics_3ds.cpp
+  source/diagnostics_screen_3ds.cpp
   source/memory_3ds.cpp
   source/render_3ds.cpp
   ${LINUX_PORT}/platform/aliases.cpp

@@ -30,12 +30,21 @@ struct PortWorkerStackWatermark {
     size_t reserve;
 };
 
+struct PortMemoryUsage {
+    size_t freeHeap;
+    size_t freeLinear;
+    size_t freeVram;
+    size_t streamingResident;
+    size_t streamingBuffers;
+};
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 void PortMemoryInit();
 void PortMemorySnapshot(const char *stage);
+void PortMemoryGetUsage(PortMemoryUsage *usage);
 
 unsigned int PortMemoryCapStreamingBuffer(unsigned int sectors);
 void PortMemoryStreamingBufferAlloc(size_t bytes);

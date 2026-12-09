@@ -1,0 +1,99 @@
+#include "diagnostics_screen_3ds.h"
+
+#ifdef GTASA_3DS_DIAGNOSTICS_SCREEN
+
+#include <3ds.h>
+
+#include "platform/platform.h"
+#include "memory_3ds.h"
+
+#include <stdio.h>
+#include <string.h>
+
+namespace {
+
+const unsigned long long UPDATE_PERIOD_MS = 1000;
+
+LightLock screenLock;
+bool screenReady;
+char currentState[48] = "startup";
+char lastFailure[160];
+unsigned long long lastUpdate;
+unsigned long long lastFrameNs;
+
+void Render(bool force)
+{
+    if (!screenReady)
+        return;
+    unsigned long long now = osGetTime();
+    if (!force && now - lastUpdate < UPDATE_PERIOD_MS)
+        return;
+    lastUpdate = now;
+
+    PortMemoryUsage usage;
+    PortMemoryGetUsage(&usage);
+    consoleClear();
+    iprintf("state: %s\n", currentState);
+    iprintf("frame: %llu.%03llu ms\n", lastFrameNs / 1000000, (lastFrameNs % 1000000) / 1000);
+    iprintf("heap free: %lu KiB\n", (unsigned long)(usage.freeHeap / 1024));
+    iprintf("linear free: %lu KiB\n", (unsigned long)(usage.freeLinear / 1024));
+    iprintf("VRAM free: %lu KiB\n", (unsigned long)(usage.freeVram / 1024));
+    iprintf("stream: %lu + %lu KiB\n", (unsigned long)(usage.streamingResident / 1024),
+            (unsigned long)(usage.streamingBuffers / 1024));
+    if (lastFailure[0])
+        iprintf("last failure:\n%s\n", lastFailure);
+}
+
+void LockScreen()
+{
+    if (!screenReady) {
+        LightLock_Init(&screenLock);
+        screenReady = true;
+    }
+    LightLock_Lock(&screenLock);
+}
+
+}  // namespace
+
+void PortDiagScreenInit()
+{
+    LockScreen();
+    consoleInit(GFX_BOTTOM, NULL);
+    Render(true);
+    LightLock_Unlock(&screenLock);
+}
+
+void PortDiagScreenReset()
+{
+    LockScreen();
+    consoleInit(GFX_BOTTOM, NULL);
+    Render(true);
+    LightLock_Unlock(&screenLock);
+}
+
+void PortDiagScreenState(const char *state)
+{
+    LockScreen();
+    snprintf(currentState, sizeof(currentState), "%s", state ? state : "unknown");
+    Render(false);
+    LightLock_Unlock(&screenLock);
+}
+
+void PortDiagScreenFailure(const char *operation, const char *path, int error)
+{
+    LockScreen();
+    bool firstFailure = lastFailure[0] == '\0';
+    snprintf(lastFailure, sizeof(lastFailure), "%s errno=%d %.96s", operation, error, path ? path : "<null>");
+    Render(firstFailure);
+    LightLock_Unlock(&screenLock);
+}
+
+void PortDiagScreenFrame(unsigned long long frameStartNs)
+{
+    LockScreen();
+    lastFrameNs = frameStartNs ? PortNanoseconds() - frameStartNs : 0;
+    Render(false);
+    LightLock_Unlock(&screenLock);
+}
+
+#endif

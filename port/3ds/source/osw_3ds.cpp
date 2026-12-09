@@ -13,6 +13,7 @@
 
 #include "platform/platform.h"
 #include "diagnostics_3ds.h"
+#include "diagnostics_screen_3ds.h"
 #include "memory_3ds.h"
 #include "input_3ds.h"
 #include "persistence_3ds.h"
@@ -481,6 +482,7 @@ int main(int, char **)
     bool firstRun = true;
     RwV2d pos;
 
+    PortDiagScreenInit();
     PortDiagEvent("startup", "native citro3d");
     PortMemoryInit();
     if (!PortSelectDataDirectory(NULL, NULL)) {
@@ -502,6 +504,7 @@ int main(int, char **)
         return 1;
     }
 
+    PortDiagScreenReset();
     PortMemorySnapshot("renderer");
     RwRect rect = {0, 0, RsGlobal.screenWidth, RsGlobal.screenHeight};
     RsEventHandler(rsCAMERASIZE, &rect);
@@ -522,6 +525,7 @@ int main(int, char **)
         gamma.init();
 
         while (!RsGlobal.quit && !FrontEndMenuManager.m_WantsToRestartGame) {
+            unsigned long long frameStartNs = PortNanoseconds();
             MessageLoop();
             if (RsGlobal.quit)
                 break;
@@ -602,6 +606,7 @@ int main(int, char **)
                 RsEventHandler(rsIDLE, (void *)TRUE);
                 break;
             }
+            PortDiagScreenFrame(frameStartNs);
         }
 
         FrontEndMenuManager.UnloadTextures();
