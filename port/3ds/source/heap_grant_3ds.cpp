@@ -2,6 +2,7 @@
 #include <3ds/allocator/mappable.h>
 
 #include <stdio.h>
+#include <string.h>
 
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
@@ -14,6 +15,8 @@ extern u32 __ctru_heap;
 extern u32 __ctru_heap_size;
 extern u32 __ctru_linear_heap;
 extern u32 __ctru_linear_heap_size;
+// 8x8 font, one byte per row.
+extern const u8 default_font_bin[];
 }
 
 namespace {
@@ -33,7 +36,28 @@ unsigned long Kib(u32 bytes)
     return (unsigned long)(bytes / 1024);
 }
 
-#ifdef GTASA_3DS_DIAGNOSTICS_SCREEN
+const int BOTTOM_WIDTH = 320;
+const int BOTTOM_HEIGHT = 240;
+const int HALT_BYTES_PER_PIXEL = 3;
+
+void DrawText(u8 *frame, int row, const char *text)
+{
+    // Frame is column-major, origin bottom-left, BGR8.
+    for (int column = 0; text[column]; ++column) {
+        const u8 *glyph = default_font_bin + 8 * (u8)text[column];
+        for (int y = 0; y < 8; ++y) {
+            for (int x = 0; x < 8; ++x) {
+                if (!(glyph[y] & (0x80 >> x)))
+                    continue;
+                int px = column * 8 + x;
+                int py = row * 8 + y;
+                u8 *pixel = frame + (px * BOTTOM_HEIGHT + (BOTTOM_HEIGHT - 1 - py)) * HALT_BYTES_PER_PIXEL;
+                pixel[0] = pixel[1] = pixel[2] = 0xFF;
+            }
+        }
+    }
+}
+
 void WaitForButton()
 {
     // Release the launch button, then wait for a press.
@@ -53,12 +77,9 @@ void WaitForButton()
         if (osGetTime() - start > 8000)
             break;
 #endif
-        gfxFlushBuffers();
-        gfxSwapBuffers();
         gspWaitForVBlank();
     }
 }
-#endif
 
 }  // namespace
 
@@ -124,23 +145,52 @@ bool PortHeapGrantReport()
     return grant.split.mode == PORT_HEAP_FULL || grant.split.mode == PORT_HEAP_REDUCED;
 }
 
+// task-5.9: superseded, needed the diagnostics console.
+// void PortHeapGrantHalt()
+// {
+// #ifdef GTASA_3DS_DIAGNOSTICS_SCREEN
+//     consoleClear();
+//     iprintf("Not enough memory to start.\n\n");
+//     ...
+//     WaitForButton();
+//     gfxExit();
+// #endif
+// }
+
 void PortHeapGrantHalt()
 {
-#ifdef GTASA_3DS_DIAGNOSTICS_SCREEN
-    consoleClear();
-    iprintf("Not enough memory to start.\n\n");
-    iprintf("granted:  %lu KiB\n", Kib(grant.granted));
-    iprintf("required: %lu KiB\n\n", Kib(grant.split.required));
-    iprintf("Launch the installed title.\n");
-    iprintf("The .3dsx start has too little\nmemory.\n\n");
-    iprintf("Press any button to exit.\n");
-    gfxFlushBuffers();
-    gfxSwapBuffers();
+    // Own drawing keeps the console out of every build.
+    char granted[48], required[48];
+    snprintf(granted, sizeof(granted), "granted:  %lu KiB", Kib(grant.granted));
+    snprintf(required, sizeof(required), "required: %lu KiB", Kib(grant.split.required));
+    const char *lines[] = {"Not enough memory to start.",
+                           "",
+                           granted,
+                           required,
+                           "",
+                           "Launch the installed title.",
+                           "The .3dsx start has too little",
+                           "memory.",
+                           "",
+                           "Press any button to exit."};
+
+    // The diagnostics console may have set another format.
+    gfxInitDefault();
+    u16 width = 0, height = 0;
+    u8 *top = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &width, &height);
+    memset(top, 0, (u32)width * height * HALT_BYTES_PER_PIXEL);
+    GSPGPU_FlushDataCache(top, (u32)width * height * HALT_BYTES_PER_PIXEL);
+    gfxScreenSwapBuffers(GFX_TOP, false);
+
+    u8 *bottom = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &width, &height);
+    memset(bottom, 0, (u32)BOTTOM_WIDTH * BOTTOM_HEIGHT * HALT_BYTES_PER_PIXEL);
+    for (unsigned int row = 0; row < sizeof(lines) / sizeof(lines[0]); ++row)
+        DrawText(bottom, (int)row, lines[row]);
+    GSPGPU_FlushDataCache(bottom, (u32)BOTTOM_WIDTH * BOTTOM_HEIGHT * HALT_BYTES_PER_PIXEL);
+    gfxScreenSwapBuffers(GFX_BOTTOM, false);
+
     PortDiagEvent("memory grant halt", "waiting for a button");
     WaitForButton();
     PortDiagEvent("memory grant halt", "button pressed");
     gfxExit();
-#else
-    PortDiagEvent("memory grant halt", "no screen in this build");
-#endif
 }
