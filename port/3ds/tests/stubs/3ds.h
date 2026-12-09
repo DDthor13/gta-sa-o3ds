@@ -43,5 +43,14 @@ extern "C" int iprintf(const char *format, ...);
 extern "C" Thread threadCreate(ThreadFunc entrypoint, void *arg, size_t stack_size, int prio, int core_id,
                                bool detached);
 extern "C" Result APT_CheckNew3DS(bool *out);
+// task-6.43: one-shot events for the skin queue
+enum ResetType { RESET_ONESHOT = 0, RESET_STICKY = 1, RESET_PULSE = 2 };
+struct LightEvent {
+    volatile int signaled;
+    int resetType;
+};
+extern "C" void LightEvent_Init(LightEvent *event, ResetType reset_type);
+extern "C" void LightEvent_Signal(LightEvent *event);
+extern "C" void LightEvent_Wait(LightEvent *event);
 
 #endif

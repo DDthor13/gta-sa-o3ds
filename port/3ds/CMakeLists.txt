@@ -166,6 +166,7 @@ set(PLATFORM_GAME_SOURCES
   source/pipeline_3ds.cpp
   source/pipes_3ds.cpp
   source/skin_3ds.cpp
+  source/skin_queue_3ds.cpp
   source/texcache_reader_3ds.cpp
   source/vehicle_pipe_3ds.cpp
   source/matfx_3ds.cpp

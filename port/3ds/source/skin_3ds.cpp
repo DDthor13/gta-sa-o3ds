@@ -21,10 +21,18 @@ extern "C" {
 
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
+#include "diagnostics_screen_3ds.h"
 #include "gpu_release_3ds.h"
+#include "memory_3ds.h"
 #include "pipeline_3ds.h"
 #include "render_3ds.h"
 #include "skin_3ds.h"
+#include "skin_jobs_3ds.h"
+#include "skin_queue_3ds.h"
+#include "threads_3ds.h"
+
+bool PortTestSkinInlineRequested();
+bool PortTestSkinVerifyRequested();
 
 namespace {
 
@@ -79,6 +87,83 @@ RwUInt32 lastRenderFrame;
 RwV3d lastOrigin;
 const PortWorldVertex *lastVertices;
 
+// task-6.43: one job's source arrays
+// - pointers taken on the main thread
+// - the worker reads only these and its bones
+struct SkinSource {
+    RwInt32 count;
+    const RwV3d *positions;
+    const RwV3d *normals;
+    const RwTexCoords *texCoords;
+    const RwRGBA *colors;
+    const RwMatrixWeights *weights;
+    const RwUInt32 *indices;
+};
+
+// Bones to compose, and whether to blend
+struct SkinPlan {
+    RpHAnimHierarchy *hierarchy;
+    int needed;
+    int count;
+    bool blend;
+};
+
+struct SkinJob {
+    // Main thread only: lookup and statistics
+    const RpAtomic *atomic;
+    RwV3d origin;
+    bool joined;
+    int needed;
+    // Worker inputs: a bone copy, source arrays
+    SkinSource source;
+    const Affine *bones;
+    bool blend;
+    PortWorldVertex *out;
+    size_t bytes;
+};
+
+// Per-frame job counts and main-thread times
+struct JobStats {
+    unsigned frames;
+    unsigned jobs;
+    unsigned inlined;
+    unsigned unused;
+    unsigned missed;
+    u64 waitTicks;
+    u64 kickTicks;
+    u64 workerTicks;
+    u64 flushTicks;
+};
+
+enum WorkerState { WORKER_UNTRIED, WORKER_RUNNING, WORKER_OFF };
+
+// Bone copies for one frame's jobs
+const int JOB_BONES = 1024;
+// Below the mixer and reader, above music decoding
+const int WORKER_PRIORITY = 0x30;
+const u64 JOB_SCREEN_TICKS = SYSCLOCK_ARM11;
+
+PortSkinQueue queue;
+SkinJob jobs[PORT_SKIN_QUEUE_JOBS];
+Affine jobBones[JOB_BONES];
+int jobBonesUsed;
+int workerState;
+PortWorkerStackWatermark workerWatermark;
+bool batchOpen;
+u64 kickStart;
+// Worker to main, drained each frame
+volatile unsigned workerTicksPending;
+volatile unsigned workerFlushPending;
+JobStats jobScreen;
+JobStats jobLog;
+u64 jobScreenStart;
+// skin-verify: each job against inline skinning
+bool verify;
+PortWorldVertex *verifyBuffer;
+size_t verifyBytes;
+unsigned long verified;
+unsigned long mismatches;
+
 // Statistics
 FrameStats frame;
 RwUInt32 frameRenderFrame;
@@ -123,17 +208,15 @@ void Then(Affine &out, const Affine &first, const Affine &second)
 // Bone n: skin space to camera-relative world
 // - hierarchy flags select the matrix source
 // - no hierarchy: every bone is the atomic
-void PrepareBones(RpAtomic *atomic, RpSkin *skin, RpHAnimHierarchy *hierarchy, int count, const RwV3d &origin)
+// - task-6.43: into any table, uncached
+void ComposeBones(Affine *table, RpAtomic *atomic, RpSkin *skin, RpHAnimHierarchy *hierarchy, int count,
+                  const RwV3d &origin)
 {
-    const RwFrame *atomicFrame = RpAtomicGetFrame(atomic);
-    if (hierarchy == bonesHierarchy && atomicFrame == bonesFrame && bonesRenderFrame == RWSRCGLOBAL(renderFrame) &&
-        bonesCount == count && origin.x == bonesOrigin.x && origin.y == bonesOrigin.y && origin.z == bonesOrigin.z)
-        return;
     Affine atomicLtm;
-    FromRw(atomicLtm, *RwFrameGetLTM((RwFrame *)atomicFrame));
+    FromRw(atomicLtm, *RwFrameGetLTM(RpAtomicGetFrame(atomic)));
     const RwMatrix *skinToBone = RpSkinGetSkinToBoneMatrices(skin);
     for (int i = 0; i < count; i++) {
-        Affine &out = bones[i];
+        Affine &out = table[i];
         if (!hierarchy) {
             out = atomicLtm;
         } else {
@@ -156,6 +239,16 @@ void PrepareBones(RpAtomic *atomic, RpSkin *skin, RpHAnimHierarchy *hierarchy, i
         out.m[1][3] -= origin.y;
         out.m[2][3] -= origin.z;
     }
+}
+
+// The shared table, reused for the same pose and view
+void PrepareBones(RpAtomic *atomic, RpSkin *skin, RpHAnimHierarchy *hierarchy, int count, const RwV3d &origin)
+{
+    const RwFrame *atomicFrame = RpAtomicGetFrame(atomic);
+    if (hierarchy == bonesHierarchy && atomicFrame == bonesFrame && bonesRenderFrame == RWSRCGLOBAL(renderFrame) &&
+        bonesCount == count && origin.x == bonesOrigin.x && origin.y == bonesOrigin.y && origin.z == bonesOrigin.z)
+        return;
+    ComposeBones(bones, atomic, skin, hierarchy, count, origin);
     bonesHierarchy = hierarchy;
     bonesFrame = atomicFrame;
     bonesRenderFrame = RWSRCGLOBAL(renderFrame);
@@ -261,6 +354,8 @@ void CloseFrame()
     memset(&frame, 0, sizeof(frame));
 }
 
+void ReportJobs();
+
 unsigned long TicksToUs(u64 ticks)
 {
     return (unsigned long)(ticks / (SYSCLOCK_ARM11 / 1000000));
@@ -291,27 +386,44 @@ void Report()
              (unsigned long)ringAllocated, maxBones, maxSkinVertices, overflows, fallbacks, dropped);
     // task-6.29: periodic, batched
     PortDiagReport("skin", detail);
+    // task-6.43: the jobs block, same period
+    ReportJobs();
     memset(&intervalSum, 0, sizeof(intervalSum));
     memset(&intervalPeak, 0, sizeof(intervalPeak));
     intervalFrames = 0;
 }
 
-void SkinVertices(PortWorldVertex *out, RpGeometry *geometry, RpSkin *skin, bool blend)
+// task-6.43: the arrays one job reads
+void SourceOf(SkinSource &source, RpGeometry *geometry, RpSkin *skin)
 {
-    RwInt32 count = geometry->numVertices;
-    const RwV3d *positions = geometry->morphTarget[0].verts;
-    const RwV3d *normals = (geometry->flags & rpGEOMETRYNORMALS) ? geometry->morphTarget[0].normals : NULL;
-    const RwTexCoords *texCoords = geometry->numTexCoordSets > 0 ? geometry->texCoords[0] : NULL;
-    const RwRGBA *colors = (geometry->flags & rpGEOMETRYPRELIT) ? geometry->preLitLum : NULL;
-    const RwMatrixWeights *weights = skin->vertexMaps.matrixWeights;
-    const RwUInt32 *indices = skin->vertexMaps.matrixIndices;
+    source.count = geometry->numVertices;
+    source.positions = geometry->morphTarget[0].verts;
+    source.normals = (geometry->flags & rpGEOMETRYNORMALS) ? geometry->morphTarget[0].normals : NULL;
+    source.texCoords = geometry->numTexCoordSets > 0 ? geometry->texCoords[0] : NULL;
+    source.colors = (geometry->flags & rpGEOMETRYPRELIT) ? geometry->preLitLum : NULL;
+    source.weights = skin->vertexMaps.matrixWeights;
+    source.indices = skin->vertexMaps.matrixIndices;
+}
+
+// task-6.43: superseded geometry and shared bones
+// void SkinVertices(PortWorldVertex *out, RpGeometry *geometry, RpSkin *skin, bool blend)
+// - any thread: reads only source and table
+void SkinVertices(PortWorldVertex *out, const SkinSource &source, const Affine *table, bool blend)
+{
+    RwInt32 count = source.count;
+    const RwV3d *positions = source.positions;
+    const RwV3d *normals = source.normals;
+    const RwTexCoords *texCoords = source.texCoords;
+    const RwRGBA *colors = source.colors;
+    const RwMatrixWeights *weights = source.weights;
+    const RwUInt32 *indices = source.indices;
     for (RwInt32 i = 0; i < count; i++) {
-        const Affine *m = &bones[0];
+        const Affine *m = &table[0];
         Affine mixed;
         if (blend) {
             const RwMatrixWeights &w = weights[i];
             RwUInt32 index = indices[i];
-            m = &bones[index & 0xff];
+            m = &table[index & 0xff];
             // Weights below one mix up to four bones
             if (w.w0 < 1.0f) {
                 const float *a = &m->m[0][0];
@@ -322,7 +434,7 @@ void SkinVertices(PortWorldVertex *out, RpGeometry *geometry, RpSkin *skin, bool
                 for (int j = 0; j < 3; j++) {
                     if (rest[j] <= 0.0f)
                         continue;
-                    const float *b = &bones[(index >> (8 * (j + 1))) & 0xff].m[0][0];
+                    const float *b = &table[(index >> (8 * (j + 1))) & 0xff].m[0][0];
                     for (int k = 0; k < 12; k++)
                         o[k] += b[k] * rest[j];
                 }
@@ -351,17 +463,9 @@ void SkinVertices(PortWorldVertex *out, RpGeometry *geometry, RpSkin *skin, bool
     }
 }
 
-}  // namespace
-
-const PortWorldVertex *PortSkinAtomic(RpAtomic *atomic, RpGeometry *geometry, RpSkin *skin)
+// task-6.43: from PortSkinAtomic, shared with jobs
+void PlanBones(SkinPlan &plan, RpAtomic *atomic, RpSkin *skin)
 {
-    const RwV3d &origin = *PortRenderViewOrigin();
-    // Drawn twice in one pass: same vertices
-    if (atomic == lastAtomic && lastRenderFrame == RWSRCGLOBAL(renderFrame) && origin.x == lastOrigin.x &&
-        origin.y == lastOrigin.y && origin.z == lastOrigin.z && lastVertices)
-        return lastVertices;
-    Report();
-    u64 start = svcGetSystemTick();
     RpHAnimHierarchy *hierarchy = RpSkinAtomicGetHAnimHierarchy(atomic);
     // Bones the vertices index, from _rpSkinInitialize
     int needed = (int)skin->platformData.numShaderBones;
@@ -380,6 +484,267 @@ const PortWorldVertex *PortSkinAtomic(RpAtomic *atomic, RpGeometry *geometry, Rp
         hierarchy = NULL;
         count = 1;
     }
+    plan.hierarchy = hierarchy;
+    plan.needed = needed;
+    plan.count = count;
+    plan.blend = blend;
+}
+
+// task-6.43: the core 2 worker
+// - takes jobs in slot order, the frame's draw order
+// - reads only the job's bone copy and arrays
+// - flushes its output before marking it done
+void Worker(void *)
+{
+    for (;;) {
+        int index = PortSkinQueueTake(&queue);
+        if (index < 0) {
+            PortSkinQueueSleep(&queue);
+            continue;
+        }
+        const SkinJob &job = jobs[index];
+        u64 start = svcGetSystemTick();
+        SkinVertices(job.out, job.source, job.bones, job.blend);
+        u64 skinned = svcGetSystemTick();
+        GSPGPU_FlushDataCache(job.out, job.bytes);
+        u64 flushed = svcGetSystemTick();
+        __sync_fetch_and_add(&workerTicksPending, (unsigned)(flushed - start));
+        __sync_fetch_and_add(&workerFlushPending, (unsigned)(flushed - skinned));
+        PortSkinQueueDone(&queue, index);
+        PortThreadsBusy(PORT_THREAD_SKIN, start);
+    }
+}
+
+// Starts the worker once; false: inline skinning
+bool StartWorker()
+{
+    if (workerState != WORKER_UNTRIED)
+        return workerState == WORKER_RUNNING;
+    workerState = WORKER_OFF;
+    const char *off = NULL;
+    if (PortTestSkinInlineRequested())
+        off = "skin-inline switch";
+    else if (!PortMemoryWorkerStackAlloc(GTASA_3DS_SKIN_STACK_SIZE))
+        off = "stack budget";
+    if (!off) {
+        PortSkinQueueInit(&queue);
+        PortMemoryWorkerStackPrepare(&workerWatermark, GTASA_3DS_SKIN_STACK_SIZE);
+        if (!PortThreadCreateCore2Only(PORT_THREAD_SKIN, Worker, NULL, GTASA_3DS_SKIN_STACK_SIZE, WORKER_PRIORITY,
+                                       false, &workerWatermark)) {
+            PortMemoryWorkerStackCancel(&workerWatermark);
+            PortMemoryWorkerStackFree(GTASA_3DS_SKIN_STACK_SIZE);
+            off = "core 2 unavailable";
+        }
+    }
+    char text[48];
+    if (off) {
+        snprintf(text, sizeof(text), "skin jobs: inline, %s", off);
+        PortDiagEvent("skin jobs", text + 11);
+        PortDiagScreenSkinJobs(text);
+        return false;
+    }
+    verify = PortTestSkinVerifyRequested();
+    workerState = WORKER_RUNNING;
+    PortDiagEvent("skin jobs", verify ? "core 2, checked against inline" : "core 2");
+    PortDiagScreenSkinJobs("skin jobs: core 2");
+    return true;
+}
+
+// This frame's job for the atomic and view
+SkinJob *FindJob(const RpAtomic *atomic, const RwV3d &origin)
+{
+    if (!batchOpen)
+        return NULL;
+    for (int i = 0; i < queue.used; i++) {
+        SkinJob &job = jobs[i];
+        if (job.atomic == atomic && job.origin.x == origin.x && job.origin.y == origin.y &&
+            job.origin.z == origin.z)
+            return &job;
+    }
+    return NULL;
+}
+
+// One skinned atomic of a drawn clump
+// - bones copied now; later writes cannot race
+// - no slot, bone room or ring: skinned inline
+RpAtomic *QueueAtomic(RpAtomic *atomic, void *)
+{
+    if (!(RpAtomicGetFlags(atomic) & rpATOMICRENDER))
+        return atomic;
+    RpGeometry *geometry = RpAtomicGetGeometry(atomic);
+    RpSkin *skin = geometry ? RpSkinGeometryGetSkin(geometry) : NULL;
+    // The atomic node's own early exits
+    if (!skin || geometry->numVertices <= 0 || !geometry->mesh || !geometry->mesh->numMeshes ||
+        (geometry->flags & rpGEOMETRYNATIVE))
+        return atomic;
+    const RwV3d &origin = *PortRenderViewOrigin();
+    if (PortSkinQueueFull(&queue) || FindJob(atomic, origin))
+        return atomic;
+    SkinPlan plan;
+    PlanBones(plan, atomic, skin);
+    if (jobBonesUsed + plan.count > JOB_BONES)
+        return atomic;
+    size_t bytes = (size_t)geometry->numVertices * sizeof(PortWorldVertex);
+    PortWorldVertex *out = (PortWorldVertex *)RingAlloc(bytes);
+    if (!out)
+        return atomic;
+    int index = PortSkinQueueReserve(&queue);
+    if (index < 0)
+        return atomic;
+    SkinJob &job = jobs[index];
+    job.atomic = atomic;
+    job.origin = origin;
+    job.joined = false;
+    job.needed = plan.needed;
+    SourceOf(job.source, geometry, skin);
+    Affine *copy = &jobBones[jobBonesUsed];
+    jobBonesUsed += plan.count;
+    ComposeBones(copy, atomic, skin, plan.hierarchy, plan.count, origin);
+    job.bones = copy;
+    job.blend = plan.blend;
+    job.out = out;
+    job.bytes = bytes;
+    PortSkinQueuePublish(&queue, index);
+    jobScreen.jobs++;
+    jobLog.jobs++;
+    return atomic;
+}
+
+// skin-verify: inline skinning from live data
+// - equal bytes: same picture, bones unchanged
+void Verify(const SkinJob &job, RpAtomic *atomic, RpGeometry *geometry, RpSkin *skin)
+{
+    if (job.bytes > verifyBytes) {
+        free(verifyBuffer);
+        verifyBuffer = (PortWorldVertex *)malloc(job.bytes);
+        verifyBytes = verifyBuffer ? job.bytes : 0;
+        if (!verifyBuffer)
+            return;
+    }
+    SkinPlan plan;
+    PlanBones(plan, atomic, skin);
+    PrepareBones(atomic, skin, plan.hierarchy, plan.count, *PortRenderViewOrigin());
+    SkinSource source;
+    SourceOf(source, geometry, skin);
+    SkinVertices(verifyBuffer, source, bones, plan.blend);
+    verified++;
+    if (memcmp(verifyBuffer, job.out, job.bytes) != 0 && !mismatches++)
+        PortDiagFailure("skin job mismatch", NULL, 0);
+}
+
+// Waits for, or claims and runs, the atomic's job
+void JoinJob(SkinJob &job, RpAtomic *atomic, RpGeometry *geometry, RpSkin *skin)
+{
+    int index = (int)(&job - jobs);
+    u64 waited = 0;
+    if (PortSkinQueueJoin(&queue, index, &waited)) {
+        SkinVertices(job.out, job.source, job.bones, job.blend);
+        PortGpuFlush(job.out, job.bytes);
+        PortSkinQueueFinish(&queue, index);
+        jobScreen.inlined++;
+        jobLog.inlined++;
+    }
+    jobScreen.waitTicks += waited;
+    jobLog.waitTicks += waited;
+    if (job.joined)
+        return;
+    job.joined = true;
+    if (verify)
+        Verify(job, atomic, geometry, skin);
+}
+
+unsigned long PerFrameUs(u64 ticks, unsigned frames)
+{
+    return frames ? TicksToUs(ticks / frames) : 0;
+}
+
+// Hundredths per frame
+unsigned long PerFrame100(unsigned count, unsigned frames)
+{
+    return frames ? (unsigned long)(count * 100ULL / frames) : 0;
+}
+
+// Bottom-screen row, about once a second
+void ShowJobs(u64 now)
+{
+    if (!jobScreenStart)
+        jobScreenStart = now;
+    if (now - jobScreenStart < JOB_SCREEN_TICKS)
+        return;
+    jobScreenStart = now;
+    const JobStats &s = jobScreen;
+    unsigned long jobs100 = PerFrame100(s.jobs, s.frames);
+    unsigned long inline100 = PerFrame100(s.inlined, s.frames);
+    unsigned long waitUs = PerFrameUs(s.waitTicks, s.frames);
+    unsigned long workerUs = PerFrameUs(s.workerTicks, s.frames);
+    char text[48];
+    // Jobs and inline per frame, then ms
+    snprintf(text, sizeof(text), "sk jobs %lu.%lu inl %lu.%lu wait %lu.%lu wk %lu.%lu", jobs100 / 100,
+             jobs100 % 100 / 10, inline100 / 100, inline100 % 100 / 10, waitUs / 1000, waitUs % 1000 / 100,
+             workerUs / 1000, workerUs % 1000 / 100);
+    PortDiagScreenSkinJobs(text);
+    memset(&jobScreen, 0, sizeof(jobScreen));
+}
+
+// 10 s line beside the skin report
+void ReportJobs()
+{
+    if (workerState != WORKER_RUNNING || !jobLog.frames)
+        return;
+    const JobStats &s = jobLog;
+    // Counts as totals, times per frame
+    char detail[240];
+    snprintf(detail, sizeof(detail),
+             "frames=%u jobs=%u inline=%u unused=%u missed=%u waitUs=%lu kickUs=%lu workerUs=%lu "
+             "workerFlushUs=%lu verified=%lu mismatches=%lu",
+             s.frames, s.jobs, s.inlined, s.unused, s.missed, PerFrameUs(s.waitTicks, s.frames),
+             PerFrameUs(s.kickTicks, s.frames), PerFrameUs(s.workerTicks, s.frames),
+             PerFrameUs(s.flushTicks, s.frames), verified, mismatches);
+    PortDiagReport("skin jobs", detail);
+    memset(&jobLog, 0, sizeof(jobLog));
+}
+
+}  // namespace
+
+const PortWorldVertex *PortSkinAtomic(RpAtomic *atomic, RpGeometry *geometry, RpSkin *skin)
+{
+    const RwV3d &origin = *PortRenderViewOrigin();
+    // Drawn twice in one pass: same vertices
+    if (atomic == lastAtomic && lastRenderFrame == RWSRCGLOBAL(renderFrame) && origin.x == lastOrigin.x &&
+        origin.y == lastOrigin.y && origin.z == lastOrigin.z && lastVertices)
+        return lastVertices;
+    Report();
+    u64 start = svcGetSystemTick();
+    // task-6.43: this frame's job, when queued
+    SkinJob *job = FindJob(atomic, origin);
+    if (job) {
+        JoinJob(*job, atomic, geometry, skin);
+        PortCountersAdd(PORT_COST_SKIN, start);
+        lastAtomic = atomic;
+        lastRenderFrame = RWSRCGLOBAL(renderFrame);
+        lastOrigin = origin;
+        lastVertices = job->out;
+        frame.atomics++;
+        frame.vertices += (unsigned)geometry->numVertices;
+        PortCountersSkin((unsigned)geometry->numVertices);
+        frame.ticks += svcGetSystemTick() - start;
+        if ((unsigned)job->needed > maxBones)
+            maxBones = (unsigned)job->needed;
+        if ((unsigned)geometry->numVertices > maxSkinVertices)
+            maxSkinVertices = (unsigned)geometry->numVertices;
+        return job->out;
+    }
+    if (batchOpen) {
+        jobScreen.missed++;
+        jobLog.missed++;
+    }
+    // task-6.43: plan moved to PlanBones
+    SkinPlan plan;
+    PlanBones(plan, atomic, skin);
+    RpHAnimHierarchy *hierarchy = plan.hierarchy;
+    int needed = plan.needed;
+    int count = plan.count;
+    bool blend = plan.blend;
     size_t bytes = (size_t)geometry->numVertices * sizeof(PortWorldVertex);
     PortWorldVertex *vertices = (PortWorldVertex *)RingAlloc(bytes);
     if (!vertices) {
@@ -388,7 +753,11 @@ const PortWorldVertex *PortSkinAtomic(RpAtomic *atomic, RpGeometry *geometry, Rp
         return NULL;
     }
     PrepareBones(atomic, skin, hierarchy, count, origin);
-    SkinVertices(vertices, geometry, skin, blend);
+    // task-6.43: superseded geometry argument
+    // SkinVertices(vertices, geometry, skin, blend);
+    SkinSource source;
+    SourceOf(source, geometry, skin);
+    SkinVertices(vertices, source, bones, blend);
     u64 skinned = svcGetSystemTick();
     PortCountersAdd(PORT_COST_SKIN, start);
     // Before the frame's draws read it
@@ -410,6 +779,64 @@ const PortWorldVertex *PortSkinAtomic(RpAtomic *atomic, RpGeometry *geometry, Rp
     if ((unsigned)geometry->numVertices > maxSkinVertices)
         maxSkinVertices = (unsigned)geometry->numVertices;
     return vertices;
+}
+
+bool PortSkinJobsBegin()
+{
+    if (batchOpen)
+        PortSkinJobsEnd();
+    if (!StartWorker() || !PortRenderWorldReady())
+        return false;
+    // Closes the last frame's statistics
+    Report();
+    kickStart = svcGetSystemTick();
+    jobBonesUsed = 0;
+    batchOpen = true;
+    return true;
+}
+
+void PortSkinJobsAddClump(RpClump *clump)
+{
+    if (batchOpen && clump)
+        RpClumpForAllAtomics(clump, QueueAtomic, NULL);
+}
+
+void PortSkinJobsQueued()
+{
+    if (!batchOpen)
+        return;
+    u64 kick = svcGetSystemTick() - kickStart;
+    jobScreen.kickTicks += kick;
+    jobLog.kickTicks += kick;
+    PortCountersAdd(PORT_COST_SKIN, kickStart);
+}
+
+void PortSkinJobsEnd()
+{
+    if (!batchOpen)
+        return;
+    u64 start = svcGetSystemTick();
+    unsigned unused = 0;
+    for (int i = 0; i < queue.used; i++) {
+        if (!jobs[i].joined)
+            unused++;
+    }
+    u64 waited = 0;
+    PortSkinQueueEnd(&queue, &waited);
+    batchOpen = false;
+    if (waited)
+        PortCountersAdd(PORT_COST_SKIN, start);
+    u64 worker = __sync_lock_test_and_set(&workerTicksPending, 0u);
+    u64 flush = __sync_lock_test_and_set(&workerFlushPending, 0u);
+    JobStats *sums[2] = {&jobScreen, &jobLog};
+    for (int i = 0; i < 2; i++) {
+        sums[i]->frames++;
+        sums[i]->unused += unused;
+        sums[i]->waitTicks += waited;
+        sums[i]->workerTicks += worker;
+        sums[i]->flushTicks += flush;
+    }
+    ShowJobs(svcGetSystemTick());
 }
 
 extern "C" {

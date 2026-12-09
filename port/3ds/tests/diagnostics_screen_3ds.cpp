@@ -248,6 +248,14 @@ int main()
     CHECK(Contains("draw scale: 0.700 file"));
     CHECK(Contains("second failure errno=3 data/gta.dat"));
 
+    // task-6.43: the skinning jobs row follows
+    PortDiagScreenSkinJobs("sk jobs 3.2 inl 0.1 wait 0.2 wk 2.9");
+    hostNow = 8800;
+    PortDiagScreenState("GS_PLAYING_GAME");
+    CHECK(Contains("sk jobs 3.2 inl 0.1 wait 0.2 wk 2.9"));
+    CHECK(Contains("busy %: mix 3.1 cd 0.4 ogg 9.9"));
+    CHECK(Contains("second failure errno=3 data/gta.dat"));
+
     CHECK(flushCount == presentCount);
     // Rows are overwritten, never cleared
     CHECK(clears == 0);

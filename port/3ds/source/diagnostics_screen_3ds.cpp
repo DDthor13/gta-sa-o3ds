@@ -27,6 +27,8 @@ char grantText[128];
 char drawDistanceText[48];
 // task-8.9: thread cores and busy rows
 char threadsText[96];
+// task-6.43: skinning jobs row
+char skinJobsText[48];
 // task-8.5: frame cost counters
 char countersText[480];
 // task-6.29: superseded block print time
@@ -147,6 +149,7 @@ void Render(bool force)
     if (drawDistanceText[0])
         AddLine("draw scale: %s", drawDistanceText);
     AddRows(threadsText);
+    AddRows(skinJobsText);
     AddRows(countersText);
     AddRows(grantText);
     if (lastFailure[0]) {
@@ -234,6 +237,13 @@ void PortDiagScreenThreads(const char *text)
 {
     LockScreen();
     snprintf(threadsText, sizeof(threadsText), "%s", text ? text : "");
+    LightLock_Unlock(&screenLock);
+}
+
+void PortDiagScreenSkinJobs(const char *text)
+{
+    LockScreen();
+    snprintf(skinJobsText, sizeof(skinJobsText), "%s", text ? text : "");
     LightLock_Unlock(&screenLock);
 }
 

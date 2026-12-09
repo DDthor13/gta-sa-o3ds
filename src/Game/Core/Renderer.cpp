@@ -40,6 +40,7 @@
 #include "ModelIds.h"
 #include "../Control/replay.h"
 #ifdef PLATFORM_3DS
+#include "skin_jobs_3ds.h"
 #include "visibility_3ds.h"
 #endif
 
@@ -224,6 +225,73 @@ void CRenderer::PreRender()
     CHeli::SpecialHeliPreRender();
     CShadows::RenderExtraPlayerShadows();
 }
+
+#ifdef PLATFORM_3DS
+// task-6.43: one entity's skinned clump, if drawn
+static void PortQueueSkinnedEntity(CEntity *pEntity)
+{
+    RwObject *pObject = pEntity->GetRwObject();
+    if (!pObject || RwObjectGetType(pObject) != rpCLUMP)
+        return;
+    // CPed::Render's and RenderPedCB's early exits
+    if (pEntity->GetIsTypePed() && (((CPed *)pEntity)->m_nPedFlags.bDontRender || !pEntity->m_nFlags.bIsVisible ||
+                                    !CVisibilityPlugins::PortPedInDrawRange((RpClump *)pObject)))
+        return;
+    PortSkinJobsAddClump((RpClump *)pObject);
+}
+
+// task-6.43: a vehicle's occupants drawn through it
+static void PortQueueSkinnedOccupants(CVehicle *pVehicle)
+{
+    if (pVehicle->pDriver && pVehicle->pDriver->DoesRenderAndPreRenderThroughVehicle())
+        PortQueueSkinnedEntity(pVehicle->pDriver);
+    for (int32 i = 0; i < MAX_PASSENGERS; i++)
+    {
+        if (pVehicle->pPassengers[i] && pVehicle->pPassengers[i]->DoesRenderAndPreRenderThroughVehicle())
+            PortQueueSkinnedEntity(pVehicle->pPassengers[i]);
+    }
+}
+
+// task-6.43: after PreRender and ProcessPedsAfterPreRender
+// - bones are final; RenderScene only reads them
+// - visible entities first, in RenderEverythingBarRoads order
+// - then vehicle occupants and the alpha lists
+void CRenderer::PortQueueSkinJobs()
+{
+    if (!PortSkinJobsBegin())
+        return;
+    for (int32 i = 0; i < ms_nNoOfVisibleEntities; i++)
+    {
+        CEntity *pEntity = ms_aVisibleEntityPtrs[i];
+        if (pEntity->GetIsTypeVehicle() ||
+            (pEntity->GetIsTypePed() && ((CPed *)pEntity)->GetPedState() == PED_DRIVING))
+            continue;
+        PortQueueSkinnedEntity(pEntity);
+    }
+    for (int32 i = 0; i < ms_nNoOfVisibleEntities; i++)
+    {
+        if (ms_aVisibleEntityPtrs[i]->GetIsTypeVehicle())
+            PortQueueSkinnedOccupants((CVehicle *)ms_aVisibleEntityPtrs[i]);
+    }
+    CLinkList<CVisibilityPlugins::AlphaObjectInfo> *lists[2] = {&CVisibilityPlugins::GetAlphaList(),
+                                                                &CVisibilityPlugins::GetAlphaUnderwaterList()};
+    for (int32 k = 0; k < 2; k++)
+    {
+        for (CLink<CVisibilityPlugins::AlphaObjectInfo> *pLink = lists[k]->GetFirst()->GetNext();
+             pLink != lists[k]->GetLast(); pLink = pLink->GetNext())
+        {
+            if (pLink->item.RenderFn != CVisibilityPlugins::RenderEntity)
+                continue;
+            CEntity *pEntity = (CEntity *)pLink->item.pObj;
+            if (pEntity->GetIsTypeVehicle())
+                PortQueueSkinnedOccupants((CVehicle *)pEntity);
+            else
+                PortQueueSkinnedEntity(pEntity);
+        }
+    }
+    PortSkinJobsQueued();
+}
+#endif
 
 void CRenderer::RenderRoads()
 {

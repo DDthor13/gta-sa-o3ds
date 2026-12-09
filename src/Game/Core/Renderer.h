@@ -65,6 +65,10 @@ public:
     static void Shutdown();
     static void ConstructRenderList();
     static void PreRender();
+#ifdef PLATFORM_3DS
+    // task-6.43: skinning jobs for this frame's draws
+    static void PortQueueSkinJobs();
+#endif
     static void RenderRoads();
     static void RenderEverythingBarRoads();
     static void RenderFadingInEntities();
