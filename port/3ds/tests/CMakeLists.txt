@@ -33,3 +33,15 @@ add_executable(heap_split_3ds_test heap_split_3ds.cpp ../source/heap_split_3ds.c
 target_compile_features(heap_split_3ds_test PRIVATE cxx_std_98)
 target_include_directories(heap_split_3ds_test PRIVATE ../include ../source)
 add_test(NAME heap_split_3ds COMMAND heap_split_3ds_test)
+
+add_subdirectory(../tools/texcache texcache)
+add_executable(texcache_test texcache.cpp)
+target_compile_features(texcache_test PRIVATE cxx_std_98)
+target_include_directories(texcache_test PRIVATE ../../../thirdparty/rg_etc1)
+target_link_libraries(texcache_test PRIVATE gtasa_texcache)
+add_test(NAME texcache COMMAND texcache_test)
+
+add_executable(texcache_tool_test texcache_tool.cpp)
+set_property(TARGET texcache_tool_test PROPERTY CXX_STANDARD 17)
+target_link_libraries(texcache_tool_test PRIVATE gtasa_texcache_host)
+add_test(NAME texcache_tool COMMAND texcache_tool_test ${CMAKE_CURRENT_BINARY_DIR}/texcache-tool-work)
