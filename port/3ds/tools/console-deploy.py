@@ -7,6 +7,7 @@ usage: console-deploy.py [options] COMMAND ...
   push-build --put LOCAL SD    upload a .3dsx or .cia to an SD path, verified
   sync-data --game-dir DIR     mirror the game folders to /3ds/gtasa
             --cache FILE       and the texture cache to /3ds/gtasa/texcache
+            --exclude GLOB     leave out names the game never opens (backup copies)
   switch set|clear|list NAME   place or remove a switch file under user/
   script place FILE|remove     place or remove the scripted input and its marker
   fetch-logs --out DIR         download the logs into a dated directory
@@ -24,8 +25,8 @@ console at all and treats the console as empty, so the plan is an upper bound.
 With --compare it reads the console's listing (read-only requests) first.
 
 Nothing is deleted on the console unless a command says so: sync-data
---delete-extra lists the extra entries of the managed folders and deletes
-them only with --yes; switch clear removes the one named file, script remove
+--delete-extra lists the extra entries of the managed folders (a left-out file
+on the console is one) and deletes them only with --yes; switch clear removes the one named file, script remove
 the script and the new-game marker. Files go up as
 one resumable request: after a dropped connection the next request continues
 from the bytes the console holds, once its transfer list shows it idle.
@@ -98,6 +99,8 @@ SCRIPT_MAX_LINE = 127
 SCRIPT_MAX_STEPS = 256
 SCRIPT_FIELDS = (2, 6)
 SCRIPT_LIST_BYTES = 16 * 1024
+# task-8.18: names the game never opens
+DEFAULT_EXCLUDES = ("*.jpb", "*.bak", "*.orig", "*.old", "*~")
 BUILD_SUFFIXES = (".3dsx", ".cia")
 JUNK_NAMES = (".DS_Store",)
 JUNK_PREFIX = "._"
@@ -180,6 +183,8 @@ class Step:
     size: int = 0
     local: object = None
     held: int = 0
+    # task-8.18: why an entry is left out or extra
+    note: str = ""
 
 
 @dataclass
@@ -344,14 +349,33 @@ def scan_folder(top, remote_top):
     return sorted(files, key=lambda item: item.remote)
 
 
-def collect_local(game_dir, cache, folders):
+def excluded_by(remote, patterns):
+    # first matching pattern, by path or name
+    relative = remote[len(GAME_ROOT) + 1:].lower()
+    name = posixpath.basename(relative)
+    for pattern in patterns:
+        if fnmatch.fnmatchcase(relative, pattern.lower()) or fnmatch.fnmatchcase(name, pattern.lower()):
+            return pattern
+    return None
+
+
+# task-8.18: superseded, no exclusion
+# def collect_local(game_dir, cache, folders):
+def collect_local(game_dir, cache, folders, excludes=(), left_out=None):
     files = []
     if game_dir is not None:
         missing = [name for name in folders if not (game_dir / name).is_dir()]
         if missing:
             raise ConfigError(f"the game directory lacks: {', '.join(missing)}")
         for name in [name for name in SYNC_ORDER if name in folders]:
-            files.extend(scan_folder(game_dir / name, f"{GAME_ROOT}/{name}"))
+            # task-8.18: superseded, every file is kept
+            # files.extend(scan_folder(game_dir / name, f"{GAME_ROOT}/{name}"))
+            for item in scan_folder(game_dir / name, f"{GAME_ROOT}/{name}"):
+                pattern = excluded_by(item.remote, excludes)
+                if pattern is None:
+                    files.append(item)
+                elif left_out is not None:
+                    left_out.append((item, pattern))
     if cache is not None:
         if not cache.is_file():
             raise ConfigError(f"the texture cache {cache} is not a file")
@@ -473,7 +497,9 @@ def managed_roots(folders, with_cache):
     return roots + ([CACHE_FOLDER] if with_cache else [])
 
 
-def build_plan(files, remote, roots, verify):
+# task-8.18: superseded, no left-out files
+# def build_plan(files, remote, roots, verify):
+def build_plan(files, remote, roots, verify, left_out=()):
     steps = []
     wanted_dirs = {parent for item in files for parent in ancestors(item.remote)}
     for path in sorted(wanted_dirs, key=lambda text: (text.count("/"), text)):
@@ -494,14 +520,21 @@ def build_plan(files, remote, roots, verify):
         else:
             action = "skip" if verify == "size" else "check"
         steps.append(Step(action, item.remote, item.size, item.path, remote.get(part_name(item.remote)) or 0))
+    # task-8.18: left-out files and their interrupted uploads
+    left = [Step("leave", item.remote, item.size, item.path, note=f"matches {pattern}") for item, pattern in left_out]
+    reasons = {step.remote: f"left out: {step.note}" for step in left}
+    reasons.update({part_name(step.remote): f"partial upload of {posixpath.basename(step.remote)}, left out: "
+                    f"{step.note}" for step in left})
     extras = []
     for path in sorted(remote):
         if not under(path, roots) or path in wanted_dirs or path in targets or path in parts:
             continue
         if any(path.startswith(extra.remote + "/") for extra in extras):
             continue
-        extras.append(Step("extra", path, remote[path] or 0))
-    return steps + extras
+        # task-8.18: superseded, no reason
+        # extras.append(Step("extra", path, remote[path] or 0))
+        extras.append(Step("extra", path, remote[path] or 0, note=reasons.get(path, "")))
+    return steps + sorted(left, key=lambda step: step.remote) + extras
 
 
 def totals(steps):
@@ -511,9 +544,11 @@ def totals(steps):
     def size(*actions):
         return sum(step.size for step in steps if step.action in actions)
 
-    names = ("mkdir", "send", "replace", "check", "skip", "extra", "delete", "fetch")
+    # task-8.18: superseded, no left-out count
+    # names = ("mkdir", "send", "replace", "check", "skip", "extra", "delete", "fetch")
+    names = ("mkdir", "send", "replace", "check", "skip", "extra", "delete", "fetch", "leave")
     figure = {name: count(name) for name in names}
-    figure.update(send_bytes=size("send", "replace", "fetch"), check_bytes=size("check"))
+    figure.update(send_bytes=size("send", "replace", "fetch"), check_bytes=size("check"), leave_bytes=size("leave"))
     return figure
 
 
@@ -527,8 +562,12 @@ def print_plan(title, steps, rate, offline=False, delete_extra=False):
             detail = f"  {step.size:,} bytes"
             if step.held:
                 detail += f"  (a part of {step.held:,} bytes is on the console)"
+        elif step.action == "leave":
+            detail = f"  {step.size:,} bytes  ({step.note})"
         elif step.action == "extra":
-            detail = "  (deleted with --yes)" if delete_extra else "  (kept)"
+            # task-8.18: superseded, no reason
+            # detail = "  (deleted with --yes)" if delete_extra else "  (kept)"
+            detail = f"  ({'deleted with --yes' if delete_extra else 'kept'}{'; ' + step.note if step.note else ''})"
         say(f"  {step.action:<8}{step.remote}{detail}")
     figure = totals(steps)
     say("summary:")
@@ -537,6 +576,8 @@ def print_plan(title, steps, rate, offline=False, delete_extra=False):
     say(f"  same size, hashes compared in a real run: {figure['check']} files, {format_size(figure['check_bytes'])}")
     say(f"  skipped by size: {figure['skip']}; folders to make: {figure['mkdir']}; "
         f"extra console entries: {figure['extra']}; deletions: {figure['delete']}")
+    if figure["leave"]:
+        say(f"  left out by name, not sent: {figure['leave']} files, {format_size(figure['leave_bytes'])}")
     seconds = figure["send_bytes"] / (rate * 1_000_000)
     say(f"estimate: {format_duration(seconds)} at {rate:g} MB/s for the transfer alone; "
         "the console's hash pass over each sent file comes on top")
@@ -924,7 +965,9 @@ def remove_extras(console, extras, requested, confirmed, roots):
         return 0
     say("entries on the console that are not in the local set:")
     for step in extras:
-        say(f"  extra    {step.remote}")
+        # task-8.18: superseded, no reason
+        # say(f"  extra    {step.remote}")
+        say(f"  extra    {step.remote}" + (f"  ({step.note})" if step.note else ""))
     if not requested:
         say("kept: nothing on the console is deleted without --delete-extra and --yes")
         return 0
@@ -943,9 +986,16 @@ def run_steps(console, options, steps, roots=(), delete_extra=False, confirmed=F
     sender = Sender(console, options)
     extras = [step for step in steps if step.action == "extra"]
     files = [step for step in steps if step.action in ("send", "replace", "check", "skip")]
+    left = [step for step in steps if step.action == "leave"]
     began = clock()
     console.wait_idle()
     check_free_space(console, steps)
+    # task-8.18: say what stays on the laptop
+    if left:
+        say("left out by name, not sent:")
+        for step in left:
+            say(f"  leave    {step.remote}  {step.size:,} bytes  ({step.note})")
+        say(f"  {len(left)} files, {format_size(sum(step.size for step in left))}")
     for step in [step for step in steps if step.action == "mkdir"]:
         say(f"  mkdir    {step.remote}")
         console.make_folder(step.remote)
@@ -1077,15 +1127,27 @@ def command_push_build(options, environ):
     return 0
 
 
+def exclude_patterns(options):
+    patterns = ([] if options.no_default_excludes else list(DEFAULT_EXCLUDES)) + list(options.exclude or [])
+    if any(not pattern.strip() for pattern in patterns):
+        raise ConfigError("--exclude needs a non-empty pattern")
+    return patterns
+
+
 def command_sync_data(options, environ):
     if options.game_dir is None and options.cache is None:
         raise ConfigError("give --game-dir, --cache or both")
     folders = (options.folder or list(GAME_FOLDERS)) if options.game_dir else []
-    files = collect_local(options.game_dir, options.cache, folders)
+    # task-8.18: superseded, no exclusion
+    # files = collect_local(options.game_dir, options.cache, folders)
+    excludes = exclude_patterns(options)
+    left_out = []
+    files = collect_local(options.game_dir, options.cache, folders, excludes, left_out)
     roots = managed_roots(folders, options.cache is not None)
     offline = options.dry_run and not options.compare
     console = None if offline else connect(options, environ)
-    steps = build_plan(files, {} if offline else read_game_tree(console), roots, options.verify)
+    # steps = build_plan(files, {} if offline else read_game_tree(console), roots, options.verify)
+    steps = build_plan(files, {} if offline else read_game_tree(console), roots, options.verify, left_out)
     if options.dry_run:
         print_plan("sync-data", steps, options.rate, offline, options.delete_extra)
         return 0
@@ -1670,6 +1732,11 @@ def parse_args(argv):
     data.add_argument("--game-dir", type=Path, help="directory holding anim, audio, data, models and text")
     data.add_argument("--cache", type=Path, help="textures.cache to send to /3ds/gtasa/texcache")
     data.add_argument("--folder", action="append", choices=GAME_FOLDERS, help="only this folder (repeatable)")
+    data.add_argument("--exclude", action="append", default=[], metavar="GLOB",
+                      help="leave out files whose name or path below the game folder matches, any case "
+                           f"(repeatable; always on: {', '.join(DEFAULT_EXCLUDES)})")
+    data.add_argument("--no-default-excludes", action="store_true",
+                      help=f"send the names {', '.join(DEFAULT_EXCLUDES)} too, unless --exclude names them")
     data.add_argument("--delete-extra", action="store_true",
                       help="list console entries that are not local, and delete them with --yes")
     data.add_argument("--yes", action="store_true", help="confirm --delete-extra")
