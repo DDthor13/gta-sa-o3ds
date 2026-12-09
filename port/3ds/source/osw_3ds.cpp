@@ -308,7 +308,14 @@ void TestInputApply(Port3dsInputState *input)
     testInputClock += TIMER_PAUSED ? now - testInputLast : CTimer::GetTimeElapsedInMilliseconds();
     testInputLast = now;
     unsigned elapsed = testInputClock;
-    int step = Port3dsInputScriptStep(testInput, testInputStep, elapsed);
+    // task-7.11: superseded, time alone
+    // int step = Port3dsInputScriptStep(testInput, testInputStep, elapsed);
+    CVehicle *vehicle = FindPlayerVehicle();
+    CPhysical *body = vehicle ? (CPhysical *)vehicle : (CPhysical *)FindPlayerPed();
+    CVector position = body ? body->GetPosition() : CVector(0.0f, 0.0f, 0.0f);
+    bool arrived = body && testInputStep >= 0 &&
+                   Port3dsInputScriptArrived(testInput.steps[testInputStep], position.x, position.y);
+    int step = Port3dsInputScriptStep(testInput, testInputStep, elapsed, arrived);
     if (step != testInputStep) {
         testInputStep = step;
         TestInputLog(step, elapsed);
@@ -317,6 +324,12 @@ void TestInputApply(Port3dsInputState *input)
         memset(input, 0, sizeof(*input));
     else
         *input = testInput.steps[step].input;
+    // task-7.11: steering steps follow the player
+    if (step >= 0 && testInput.steps[step].steer && body) {
+        CVector forward = TheCamera.GetForward();
+        Port3dsInputScriptSteer(testInput.steps[step], position.x, position.y, body->GetHeading() * 180.0f / PI,
+                                atan2f(-forward.x, forward.y) * 180.0f / PI, vehicle != NULL, input);
+    }
 }
 
 }  // namespace
