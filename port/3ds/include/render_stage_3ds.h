@@ -1,0 +1,88 @@
+#ifndef GTASA_3DS_RENDER_STAGE_H
+#define GTASA_3DS_RENDER_STAGE_H
+
+// task-6.56: render time per stage, as the update split
+// - exclusive: a nested stage takes its time from the outer
+// - main thread only, from the frame begin to the present
+// - time outside every stage is PORT_RENDER_OTHER
+enum PortRenderStage {
+    PORT_RENDER_OTHER,
+    // Sky polygons, clouds, horizon, moving fog, volumetric clouds
+    PORT_RENDER_SKY,
+    // Roads and other entity lists, before the first entity
+    PORT_RENDER_LISTS,
+    // Entity lists by the class of the entity drawn
+    // - its pipeline nodes and draws included
+    // - the list loop goes to the last class
+    // - a driver returns to its vehicle's stage
+    // - sorted alpha list: vehicles and characters only, and back
+    PORT_RENDER_DETAIL,
+    PORT_RENDER_FAR,
+    PORT_RENDER_VEHICLES,
+    PORT_RENDER_CHARACTERS,
+    // CPU skinning of one atomic, its flush included
+    PORT_RENDER_SKIN,
+    // Sorted and fading lists, weapon peds, draw-last objects
+    // - and the first-person vehicle; not their vehicles and characters
+    PORT_RENDER_ALPHA,
+    PORT_RENDER_WATER,
+    // Static, stored and stencil shadows
+    PORT_RENDER_SHADOWS,
+    // CPlantMgr::Render
+    PORT_RENDER_GRASS,
+    // Corona reflections, coronas, sun reflection
+    PORT_RENDER_CORONAS,
+    // g_fx.Render, the particle systems
+    PORT_RENDER_PARTICLES,
+    // Other effects: breakables, birds, skid marks, glass, rain, lights
+    PORT_RENDER_EFFECTS,
+    // CPostEffects::Render, the colour filter, motion blur
+    PORT_RENDER_POST,
+    // 2D: HUD, messages, menu, fade, credits
+    PORT_RENDER_HUD,
+    // CHud::DrawRadar
+    PORT_RENDER_RADAR,
+    // RenderFontBuffer: the text printed this frame
+    PORT_RENDER_TEXT,
+    // DoRWStuffEndOfFrame up to the present
+    PORT_RENDER_END,
+    PORT_RENDER_STAGES
+};
+
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_RENDER_STAGES)
+
+// Switch to stage; returns the stage to leave to
+// - -1 outside the render part of a frame
+int PortRenderStageEnter(int stage);
+void PortRenderStageLeave(int previous);
+
+class PortRenderStageScope {
+public:
+    explicit PortRenderStageScope(int stage) : previous(PortRenderStageEnter(stage)) {}
+    ~PortRenderStageScope() { PortRenderStageLeave(previous); }
+
+private:
+    int previous;
+    PortRenderStageScope(const PortRenderStageScope &);
+    PortRenderStageScope &operator=(const PortRenderStageScope &);
+};
+
+// Runs one statement inside a stage
+#define PORT_RENDER(stage, statement)                                                                                   \
+    do {                                                                                                               \
+        PortRenderStageScope portRenderScope(stage);                                                                    \
+        statement;                                                                                                     \
+    } while (0)
+// A stage up to the matching end; name is function-local
+#define PORT_RENDER_BEGIN(name, stage) int portRender_##name = PortRenderStageEnter(stage)
+#define PORT_RENDER_END(name) PortRenderStageLeave(portRender_##name)
+
+#else
+
+#define PORT_RENDER(stage, statement) statement
+#define PORT_RENDER_BEGIN(name, stage)
+#define PORT_RENDER_END(name)
+
+#endif
+
+#endif
