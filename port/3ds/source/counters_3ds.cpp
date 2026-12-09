@@ -9,6 +9,7 @@
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "memory_3ds.h"
+#include "threads_3ds.h"
 #include "visibility_3ds.h"
 
 extern "C" {
@@ -205,7 +206,11 @@ PortEntityScope currentEntity = {NULL, PORT_ENTITY_REST, -1};
 
 unsigned long long Tick()
 {
-    tickReads++;
+    // task-8.9: superseded, raced with other threads
+    // tickReads++;
+    // Main thread only: others run on their cores
+    if (!threadGetCurrent())
+        tickReads++;
     return svcGetSystemTick();
 }
 
@@ -534,6 +539,8 @@ void EndInterval(unsigned long long now)
     Add(logged, stream);
     SampleMemory();
     ShowScreen(screen);
+    // task-8.9: per-thread busy times, own block
+    PortThreadsInterval(now - intervalStart, (intervals + 1) % LOG_INTERVALS == 0);
     memset(&screen, 0, sizeof(screen));
     intervalStart = now;
     if (++intervals % LOG_INTERVALS)

@@ -238,6 +238,16 @@ int main()
     CHECK(Contains("draw scale: 0.700 file"));
     CHECK(Contains("second failure errno=3 data/gta.dat"));
 
+    // task-8.9: thread rows show on the next refresh
+    PortDiagScreenThreads("cores: mix 2 cd 2 ogg 2\nbusy %: mix 3.1 cd 0.4 ogg 9.9");
+    CHECK(!Contains("cores: mix 2 cd 2 ogg 2"));
+    hostNow = 7600;
+    PortDiagScreenState("GS_PLAYING_GAME");
+    CHECK(Contains("cores: mix 2 cd 2 ogg 2"));
+    CHECK(Contains("busy %: mix 3.1 cd 0.4 ogg 9.9"));
+    CHECK(Contains("draw scale: 0.700 file"));
+    CHECK(Contains("second failure errno=3 data/gta.dat"));
+
     CHECK(flushCount == presentCount);
     // Rows are overwritten, never cleared
     CHECK(clears == 0);

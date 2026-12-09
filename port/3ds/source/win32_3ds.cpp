@@ -5,6 +5,7 @@
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
 #include "persistence_3ds.h"
+#include "threads_3ds.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -416,8 +417,9 @@ BOOL WINAPI MoveFileExA(LPCSTR from, LPCSTR to, DWORD flags)
     return TRUE;
 }
 
+// which: a PortThread placed by PortThreadCreate, or -1
 static HANDLE CreateThreadAt(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter, DWORD flags, LPDWORD id,
-                             int priority, int core)
+                             int priority, int core, int which = -1)
 {
     if (!start) {
         lastError = 87;
@@ -434,7 +436,11 @@ static HANDLE CreateThreadAt(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID 
         return NULL;
     }
     PortMemoryWorkerStackPrepare(&thread->stackWatermark, thread->stackSize);
-    thread->thread = threadCreate(ThreadMain, thread, thread->stackSize, priority, core, true);
+    // task-8.9: superseded, no core 0 fallback
+    // thread->thread = threadCreate(ThreadMain, thread, thread->stackSize, priority, core, true);
+    thread->thread = which >= 0 ? PortThreadCreate((PortThread)which, ThreadMain, thread, thread->stackSize, priority,
+                                                   true, &thread->stackWatermark)
+                                : threadCreate(ThreadMain, thread, thread->stackSize, priority, core, true);
     if (!thread->thread) {
         PortMemoryWorkerStackCancel(&thread->stackWatermark);
         PortMemoryWorkerStackFree(thread->stackSize);
@@ -462,6 +468,13 @@ extern "C" HANDLE PortCreateThreadOnCore(SIZE_T stack, LPTHREAD_START_ROUTINE st
                                          LPDWORD id, int priority, int core)
 {
     return CreateThreadAt(stack, start, parameter, flags, id, priority, core);
+}
+
+// task-8.9: core 2, falling back to core 0
+extern "C" HANDLE PortCreateThreadCore2(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter, DWORD flags,
+                                        LPDWORD id, int priority, int which)
+{
+    return CreateThreadAt(stack, start, parameter, flags, id, priority, 2, which);
 }
 
 DWORD WINAPI ResumeThread(HANDLE object)
