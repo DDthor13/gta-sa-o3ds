@@ -29,11 +29,14 @@
 #include "Control/replay.h"
 #include "Control/script.h"
 #include "Core/Camera.h"
+#include "Core/Clock.h"
 #include "Core/FileMgr.h"
 #include "Core/Game.h"
 #include "Core/Main.h"
 #include "Core/Pad.h"
+#include "Core/TimeCycle.h"
 #include "Core/Timer.h"
+#include "Core/Wanted.h"
 #include "Core/World.h"
 #include "Core/controllerconfig.h"
 #include "Core/player.h"
@@ -42,6 +45,8 @@
 #include "FrontEnd/Frontend.h"
 #include "FrontEnd/loadingscreen.h"
 #include "Renderer/PostEffects.h"
+#include "Renderer/Streaming.h"
+#include "Renderer/weather.h"
 #include "RwStuff/MemoryMgr.h"
 #include "RwStuff/setup.h"
 #include "SaveLoad/pcsave.h"
@@ -103,6 +108,14 @@ bool testInputActive;
 uint32 testInputLast;
 uint32 testInputClock;
 int testInputStep;
+// task-7.13: command step to run, warp in progress
+int testInputCommand = -1;
+bool testInputHold;
+u64 testInputHoldStart;
+u64 testInputQuietSince;
+// Requests idle this long count as loaded
+const u64 WARP_QUIET_MS = 1000;
+const u64 WARP_TIMEOUT_MS = 30000;
 
 struct NativeButton
 {
@@ -309,6 +322,12 @@ void TestInputApply(Port3dsInputState *input)
 {
     // Physics time in play, real time paused
     uint32 now = CTimer::GetCurrentTimeInPauseMode();
+    // task-7.13: script time waits for a warp
+    if (testInputHold) {
+        testInputLast = now;
+        memset(input, 0, sizeof(*input));
+        return;
+    }
     testInputClock += TIMER_PAUSED ? now - testInputLast : CTimer::GetTimeElapsedInMilliseconds();
     testInputLast = now;
     unsigned elapsed = testInputClock;
@@ -323,6 +342,9 @@ void TestInputApply(Port3dsInputState *input)
     if (step != testInputStep) {
         testInputStep = step;
         TestInputLog(step, elapsed);
+        // task-7.13: commands run between frames
+        if (testInput.steps[step].command != PORT3DS_SCRIPT_INPUT)
+            testInputCommand = step;
     }
     if (step < 0)
         memset(input, 0, sizeof(*input));
@@ -334,6 +356,100 @@ void TestInputApply(Port3dsInputState *input)
         Port3dsInputScriptSteer(testInput.steps[step], position.x, position.y, body->GetHeading() * 180.0f / PI,
                                 atan2f(-forward.x, forward.y) * 180.0f / PI, vehicle != NULL, input);
     }
+}
+
+// task-7.13: player heading in degrees, camera behind
+void TestInputLook(CPlayerPed *ped, float degrees)
+{
+    float heading = DEGTORAD(degrees);
+    ped->m_fCurrentHeading = heading;
+    ped->m_fDesiredHeading = heading;
+    ped->SetHeading(heading);
+    ped->UpdateRwMatrix();
+    TheCamera.SetCameraDirectlyBehindForFollowPed_CamOnAString();
+}
+
+// task-7.13: place the player as mission scripts do
+// - collision first, so the ground can be found
+// - then the scene, with the game clock stopped
+void TestInputWarp(CPlayerPed *ped, const Port3dsScriptStep &step)
+{
+    char detail[128];
+    if (FindPlayerVehicle()) {
+        PortDiagEvent("test input: warp", "skipped in a vehicle");
+        return;
+    }
+    // The locked cities would raise four stars
+    CWanted::SetMaximumWantedLevel(WANTED_CLEAN);
+    float x = (float)step.args[0], y = (float)step.args[1];
+    u64 start = osGetTime();
+    CTimer::Stop();
+    CStreaming::LoadSceneCollision(CVector(x, y, 0.0f));
+    bool ground = false;
+    // Below a given height, else the highest
+    float from = step.args[4] ? (float)step.args[3] + 2.0f : 1000.0f;
+    float z = CWorld::FindGroundZFor3DCoord(x, y, from, &ground, NULL);
+    if (!ground)
+        z = step.args[4] ? (float)step.args[3] : 20.0f;
+    ped->Teleport(CVector(x, y, z + ped->GetDistanceFromCentreOfMassToBaseOfModel()), false);
+    TestInputLook(ped, (float)step.args[2]);
+    CStreaming::LoadScene(CVector(x, y, z));
+    CTimer::Update();
+    testInputHold = true;
+    testInputHoldStart = osGetTime();
+    testInputQuietSince = 0;
+    snprintf(detail, sizeof(detail), "%.0f,%.0f,%.1f ground=%d scene=%llums requests=%d", x, y, z, ground ? 1 : 0,
+             (unsigned long long)(testInputHoldStart - start), (int)CStreaming::GetNumberModelsRequested());
+    PortDiagEvent("test input: warp", detail);
+}
+
+// task-7.13: run a command step, release a loaded warp
+void TestInputCommandUpdate()
+{
+    char detail[128];
+    CPlayerPed *ped = FindPlayerPed();
+    if (testInputCommand >= 0 && ped) {
+        const Port3dsScriptStep &step = testInput.steps[testInputCommand];
+        testInputCommand = -1;
+        switch (step.command) {
+        case PORT3DS_SCRIPT_WARP:
+            TestInputWarp(ped, step);
+            break;
+        case PORT3DS_SCRIPT_LOOK:
+            TestInputLook(ped, (float)step.args[0]);
+            break;
+        case PORT3DS_SCRIPT_SNAP:
+            if (strcmp(step.label, "-") != 0) {
+                snprintf(detail, sizeof(detail), "%s clock=%02d:%02d weather=%d/%d far=%.0f", step.label,
+                         CClock::GetGameClockHours(), CClock::GetGameClockMinutes(), CWeather::OldWeatherType,
+                         CWeather::NewWeatherType, CTimeCycle::GetFarClip());
+                PortDiagEvent("test input: snap", detail);
+            }
+            PortCountersSnap(step.label);
+            break;
+        case PORT3DS_SCRIPT_TIME:
+            CClock::SetGameClock(step.args[0], step.args[1], 0);
+            break;
+        case PORT3DS_SCRIPT_WEATHER:
+            CWeather::ForceWeatherNow(step.args[0]);
+            break;
+        }
+    }
+    if (!testInputHold)
+        return;
+    u64 now = osGetTime();
+    int requests = CStreaming::GetNumberModelsRequested();
+    if (requests)
+        testInputQuietSince = 0;
+    else if (!testInputQuietSince)
+        testInputQuietSince = now;
+    bool loaded = testInputQuietSince && now - testInputQuietSince >= WARP_QUIET_MS;
+    if (!loaded && now - testInputHoldStart < WARP_TIMEOUT_MS)
+        return;
+    testInputHold = false;
+    snprintf(detail, sizeof(detail), "%s after %llums requests=%d", loaded ? "loaded" : "timed out",
+             (unsigned long long)(now - testInputHoldStart), requests);
+    PortDiagEvent("test input: warp", detail);
 }
 
 }  // namespace
@@ -879,6 +995,9 @@ int main(int, char **)
             case GS_PLAYING_GAME:
                 if (testSkip)
                     TestSkipUpdate();
+                // task-7.13: scripted warps and snaps
+                if (testInputActive)
+                    TestInputCommandUpdate();
                 RsEventHandler(rsIDLE, (void *)TRUE);
                 // task-6.31: player position for the counters
                 if (FindPlayerPed()) {

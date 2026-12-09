@@ -1,0 +1,241 @@
+# Test input script: stand at places across the map and snap counters.
+# Use: emulator-run.py --until-control --hold 700 --input-script FILE
+#      --capture-on 'test input: snap: \S+\.(dusk|night) '
+# Times are script milliseconds after the player-control marker;
+# a warp holds script time until the scene has loaded.
+# Per place: weather, warp facing north, then four headings;
+# each heading sets the clock, settles 3 s and snaps 5 s.
+# The start street and Market add dusk and night snaps
+# facing north, each followed by 3 s still for a capture.
+0      -
+10     weather 1   # Los Santos start street
+20     time 12:00
+30     warp 2267 -1171 0
+3020   time 12:00
+3030   snap -
+8020   snap ls-start.0
+8030   look 90
+11020  time 12:00
+11030  snap -
+16020  snap ls-start.90
+16030  look 180
+19020  time 12:00
+19030  snap -
+24020  snap ls-start.180
+24030  look 270
+27020  time 12:00
+27030  snap -
+32020  snap ls-start.270
+32030  look 0
+32040  time 20:30
+35040  snap -
+40040  snap ls-start.dusk
+43040  time 00:30
+46040  snap -
+51040  snap ls-start.night
+54040  weather 1   # Grove Street; ends the opening mission
+54050  time 12:00
+54060  warp 2495 -1687 0
+57050  time 12:00
+57060  snap -
+62050  snap grove.0
+62060  look 90
+65050  time 12:00
+65060  snap -
+70050  snap grove.90
+70060  look 180
+73050  time 12:00
+73060  snap -
+78050  snap grove.180
+78060  look 270
+81050  time 12:00
+81060  snap -
+86050  snap grove.270
+86560  weather 1   # Los Santos downtown
+86570  time 12:00
+86580  warp 1480 -1640 0
+89570  time 12:00
+89580  snap -
+94570  snap ls-down.0
+94580  look 90
+97570  time 12:00
+97580  snap -
+102570 snap ls-down.90
+102580 look 180
+105570 time 12:00
+105580 snap -
+110570 snap ls-down.180
+110580 look 270
+113570 time 12:00
+113580 snap -
+118570 snap ls-down.270
+119080 weather 1   # Market
+119090 time 12:00
+119100 warp 872 -1160 0
+122090 time 12:00
+122100 snap -
+127090 snap market.0
+127100 look 90
+130090 time 12:00
+130100 snap -
+135090 snap market.90
+135100 look 180
+138090 time 12:00
+138100 snap -
+143090 snap market.180
+143100 look 270
+146090 time 12:00
+146100 snap -
+151090 snap market.270
+151100 look 0
+151110 time 20:30
+154110 snap -
+159110 snap market.dusk
+162110 time 00:30
+165110 snap -
+170110 snap market.night
+173110 weather 14   # Blueberry
+173120 time 12:00
+173130 warp 200 -150 0
+176120 time 12:00
+176130 snap -
+181120 snap blueberry.0
+181130 look 90
+184120 time 12:00
+184130 snap -
+189120 snap blueberry.90
+189130 look 180
+192120 time 12:00
+192130 snap -
+197120 snap blueberry.180
+197130 look 270
+200120 time 12:00
+200130 snap -
+205120 snap blueberry.270
+205630 weather 14   # Mount Chiliad summit
+205640 time 12:00
+205650 warp -2300 -1650 0
+208640 time 12:00
+208650 snap -
+213640 snap chiliad.0
+213650 look 90
+216640 time 12:00
+216650 snap -
+221640 snap chiliad.90
+221650 look 180
+224640 time 12:00
+224650 snap -
+229640 snap chiliad.180
+229650 look 270
+232640 time 12:00
+232650 snap -
+237640 snap chiliad.270
+238150 weather 5   # San Fierro Doherty
+238160 time 12:00
+238170 warp -2026 160 0
+241160 time 12:00
+241170 snap -
+246160 snap doherty.0
+246170 look 90
+249160 time 12:00
+249170 snap -
+254160 snap doherty.90
+254170 look 180
+257160 time 12:00
+257170 snap -
+262160 snap doherty.180
+262170 look 270
+265160 time 12:00
+265170 snap -
+270160 snap doherty.270
+270670 weather 5   # San Fierro downtown street
+270680 time 12:00
+270690 warp -1753 905 0 24
+273680 time 12:00
+273690 snap -
+278680 snap sf-down.0
+278690 look 90
+281680 time 12:00
+281690 snap -
+286680 snap sf-down.90
+286690 look 180
+289680 time 12:00
+289690 snap -
+294680 snap sf-down.180
+294690 look 270
+297680 time 12:00
+297690 snap -
+302680 snap sf-down.270
+303190 weather 5   # Gant Bridge deck over the bay
+303200 time 12:00
+303210 warp -2674 1760 0 67
+306200 time 12:00
+306210 snap -
+311200 snap gant.0
+311210 look 90
+314200 time 12:00
+314210 snap -
+319200 snap gant.90
+319210 look 180
+322200 time 12:00
+322210 snap -
+327200 snap gant.180
+327210 look 270
+330200 time 12:00
+330210 snap -
+335200 snap gant.270
+335710 weather 18   # Bone County desert
+335720 time 12:00
+335730 warp -300 1500 0
+338720 time 12:00
+338730 snap -
+343720 snap desert.0
+343730 look 90
+346720 time 12:00
+346730 snap -
+351720 snap desert.90
+351730 look 180
+354720 time 12:00
+354730 snap -
+359720 snap desert.180
+359730 look 270
+362720 time 12:00
+362730 snap -
+367720 snap desert.270
+368230 weather 10   # Las Venturas Strip
+368240 time 12:00
+368250 warp 2030 1340 0
+371240 time 12:00
+371250 snap -
+376240 snap lv-strip.0
+376250 look 90
+379240 time 12:00
+379250 snap -
+384240 snap lv-strip.90
+384250 look 180
+387240 time 12:00
+387250 snap -
+392240 snap lv-strip.180
+392250 look 270
+395240 time 12:00
+395250 snap -
+400240 snap lv-strip.270
+400750 weather 10   # Las Venturas Strip at night
+400760 time 23:00
+400770 warp 2030 1340 0
+403760 time 23:00
+403770 snap -
+408760 snap lv-night.0
+408770 look 90
+411760 time 23:00
+411770 snap -
+416760 snap lv-night.90
+416770 look 180
+419760 time 23:00
+419770 snap -
+424760 snap lv-night.180
+424770 look 270
+427760 time 23:00
+427770 snap -
+432760 snap lv-night.270
+433270 -

@@ -87,6 +87,9 @@ void PortCountersLog(unsigned long long start);
 void PortCountersPlace(float x, float y, float z);
 // Distances count from the last place
 void PortCountersOrigin();
+// task-7.13: log counters since the last snap
+// - label "-" only restarts the snap
+void PortCountersSnap(const char *label);
 #else
 static inline unsigned long long PortCountersNow()
 {
@@ -118,6 +121,7 @@ static inline void PortCountersStream(size_t, unsigned long long) {}
 static inline void PortCountersLog(unsigned long long) {}
 static inline void PortCountersPlace(float, float, float) {}
 static inline void PortCountersOrigin() {}
+static inline void PortCountersSnap(const char *) {}
 #endif
 
 // task-6.34: first-draw geometry instancing
