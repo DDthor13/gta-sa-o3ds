@@ -3,6 +3,7 @@
 
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
+#include "threads_3ds.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -692,7 +693,10 @@ class Device : public IDirectSound8 {
     void RunMixer()
     {
         while (!__atomic_load_n(&quit, __ATOMIC_ACQUIRE)) {
+            // task-8.9: service time for the counters
+            unsigned long long start = PortThreadsNow();
             ServiceOutput();
+            PortThreadsBusy(PORT_THREAD_MIXER, start);
             LightEvent_WaitTimeout(&wake, silentOutput ? 15000000 : 20000000);
         }
         PortMemoryWorkerStackLeave(&mixerWatermark);
@@ -797,7 +801,10 @@ public:
         if (!mixerStackReserved)
             return false;
         PortMemoryWorkerStackPrepare(&mixerWatermark, GTASA_3DS_MIXER_STACK_SIZE);
-        mixerThread = threadCreate(MixerMain, this, GTASA_3DS_MIXER_STACK_SIZE, 0x2f, -2, false);
+        // task-8.9: superseded, default core only
+        // mixerThread = threadCreate(MixerMain, this, GTASA_3DS_MIXER_STACK_SIZE, 0x2f, -2, false);
+        mixerThread = PortThreadCreate(PORT_THREAD_MIXER, MixerMain, this, GTASA_3DS_MIXER_STACK_SIZE, 0x2f, false,
+                                       &mixerWatermark);
         if (!mixerThread) {
             PortMemoryWorkerStackCancel(&mixerWatermark);
             PortMemoryWorkerStackFree(GTASA_3DS_MIXER_STACK_SIZE);

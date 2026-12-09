@@ -3,6 +3,8 @@ project(gtasa-3ds-reusable C CXX ASM)
 
 option(GTASA_3DS_DIAGNOSTICS_SCREEN "Show bottom-screen diagnostics in test builds" ON)
 option(GTASA_3DS_COUNTERS "Report frame cost counters in test builds" ON)
+# task-8.8: needs the counters
+option(GTASA_3DS_UPDATE_STAGES "Time the game update per subsystem in test builds" ON)
 set(GTASA_3DS_TEST_GRANT_MIB 0 CACHE STRING "Test builds: pretend the memory grant is this many MiB; 0 is off")
 set(GTASA_3DS_RENDER_DEBUG 0 CACHE STRING "Test builds: world colour debug mode (render_3ds.cpp); 0 is off")
 
@@ -35,6 +37,9 @@ if(GTASA_3DS_DIAGNOSTICS_SCREEN)
 endif()
 if(GTASA_3DS_COUNTERS)
   target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_COUNTERS=1)
+  if(GTASA_3DS_UPDATE_STAGES)
+    target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_UPDATE_STAGES=1)
+  endif()
 endif()
 if(GTASA_3DS_TEST_GRANT_MIB GREATER 0)
   math(EXPR GTASA_3DS_TEST_GRANT_BYTES "${GTASA_3DS_TEST_GRANT_MIB} * 1048576")
@@ -186,6 +191,7 @@ add_library(gtasa_platform OBJECT
   ${PLATFORM_GAME_SOURCES}
   source/gpu_release_3ds.cpp
   source/counters_3ds.cpp
+  source/threads_3ds.cpp
   source/draw_distance_3ds.cpp
   source/ctru_abi_3ds.c
   ${LINUX_PORT}/platform/crt.c

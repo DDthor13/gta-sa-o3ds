@@ -80,6 +80,12 @@ inline void UpdateClumpDNColours(RpClump *pClump, RwBool bForce)
 // RenderWare's UV animation and MatFX plugins
 #include <rpuvanim.h>
 #include <rpmatfx.h>
+#ifdef PLATFORM_3DS
+// task-8.8: update time per subsystem
+#include "update_stage_3ds.h"
+#else
+#define PORT_UPDATE_COUNT(count)
+#endif
 
 CEntity::CEntity()
 {
@@ -591,6 +597,7 @@ void CEntity::UpdateAnim()
         {
             if (RpAnimBlendClumpGetFirstAssociation((RpClump *)m_pRwObject))
             {
+                PORT_UPDATE_COUNT(PORT_UPDATE_COUNT_ANIM_ACTIVE);
                 if (GetIsTypeObject() && ((CObject *)this)->ObjectCreatedBy == CUTSCENE_OBJECT)
                     RpAnimBlendClumpUpdateAnimations((RpClump *)m_pRwObject, CTimer::GetTimeStepInSecondsNonClipped(),
                                                      true);

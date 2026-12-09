@@ -48,6 +48,11 @@ public:
     static bool LoadTxd(int32 index, RwStream *pStream);
     static bool StartLoadTxd(int32 index, RwStream *pStream);
     static bool FinishLoadTxd(int32 index, RwStream *pStream);
+#ifdef PLATFORM_3DS
+    // task-6.34: read over frames; 1 done, 0 more, -1 failed
+    static bool StartLoadTxdParts(int32 index, RwStream *pStream);
+    static int32 ContinueLoadTxdParts(int32 index, RwStream *pStream, uint32 deadlineUs);
+#endif
     static void RemoveTxd(int32 index);
     static void SetCurrentTxd(int32 index);
     static void PushCurrentTxd();

@@ -25,8 +25,12 @@ char lastFailure[160];
 char grantText[128];
 // task-8.7: draw distance scale text
 char drawDistanceText[48];
+// task-8.9: thread cores and busy rows
+char threadsText[96];
 // task-8.5: frame cost counters
 char countersText[480];
+// task-8.8: update time per stage, three rows
+char updateSplitText[160];
 // task-6.29: superseded block print time
 // unsigned long long countersTicks;
 unsigned long long refreshTicks;
@@ -144,12 +148,15 @@ void Render(bool force)
     AddLine("substituted: %u tex, %lu KiB", usage.degradedTextures, (unsigned long)(usage.degradedBytes / 1024));
     if (drawDistanceText[0])
         AddLine("draw scale: %s", drawDistanceText);
+    AddRows(threadsText);
     AddRows(countersText);
     AddRows(grantText);
     if (lastFailure[0]) {
         AddRows("last failure:");
         AddRows(lastFailure);
     }
+    // task-8.8: last, so a full screen drops these first
+    AddRows(updateSplitText);
     for (int row = rowCount; row < SCREEN_ROWS; row++)
         rows[row][0] = '\0';
     for (int row = 0; row < SCREEN_ROWS; row++) {
@@ -227,10 +234,24 @@ void PortDiagScreenDrawDistance(const char *text)
     LightLock_Unlock(&screenLock);
 }
 
+void PortDiagScreenThreads(const char *text)
+{
+    LockScreen();
+    snprintf(threadsText, sizeof(threadsText), "%s", text ? text : "");
+    LightLock_Unlock(&screenLock);
+}
+
 void PortDiagScreenCounters(const char *text)
 {
     LockScreen();
     snprintf(countersText, sizeof(countersText), "%s", text ? text : "");
+    LightLock_Unlock(&screenLock);
+}
+
+void PortDiagScreenUpdateSplit(const char *text)
+{
+    LockScreen();
+    snprintf(updateSplitText, sizeof(updateSplitText), "%s", text ? text : "");
     LightLock_Unlock(&screenLock);
 }
 

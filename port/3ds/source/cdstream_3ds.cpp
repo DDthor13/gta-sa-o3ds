@@ -4,6 +4,7 @@
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
+#include "threads_3ds.h"
 #include "IOP/cdstream/CdStream.h"
 
 #include <errno.h>
@@ -70,7 +71,9 @@ void ReaderMain(void *)
 
         int error = 0;
         size_t total = 0;
-        unsigned long long readStart = PortCountersNow();
+        // task-8.9: superseded, counted as main-thread overhead
+        // unsigned long long readStart = PortCountersNow();
+        unsigned long long readStart = PortThreadsNow();
         if (!file) {
             error = CDSTREAM_STATUS_READ_ERROR;
             PortDiagFailure("cd read", "<no image>", 0);
@@ -103,6 +106,7 @@ void ReaderMain(void *)
             }
         }
         PortCountersStream(total, readStart);
+        PortThreadsBusy(PORT_THREAD_READER, readStart);
 
         LightLock_Lock(&lock);
         channel.error = error;
@@ -164,9 +168,13 @@ void CdStreamInit(int count)
         PortMemoryWorkerStackPrepare(&readerWatermark, GTASA_3DS_WORKER_STACK_SIZE);
     // task-31: superseded below-main reader priority.
     // reader = stackReserved ? threadCreate(ReaderMain, NULL, GTASA_3DS_WORKER_STACK_SIZE, 0x31, -2, false) : NULL;
-    reader = stackReserved
-                 ? threadCreate(ReaderMain, NULL, GTASA_3DS_WORKER_STACK_SIZE, READER_PRIORITY, -2, false)
-                 : NULL;
+    // task-8.9: superseded, default core only
+    // reader = stackReserved
+    //              ? threadCreate(ReaderMain, NULL, GTASA_3DS_WORKER_STACK_SIZE, READER_PRIORITY, -2, false)
+    //              : NULL;
+    reader = stackReserved ? PortThreadCreate(PORT_THREAD_READER, ReaderMain, NULL, GTASA_3DS_WORKER_STACK_SIZE,
+                                              READER_PRIORITY, false, &readerWatermark)
+                           : NULL;
     readerRunning = reader != NULL;
     if (!readerRunning) {
         PortMemoryWorkerStackCancel(&readerWatermark);

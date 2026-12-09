@@ -24,6 +24,7 @@
 #include "memory_3ds.h"
 #include "pipeline_3ds.h"
 #include "render_3ds.h"
+#include "stream_counters_3ds.h"
 #include "texcache_reader_3ds.h"
 #include "visibility_3ds.h"
 
@@ -311,6 +312,14 @@ unsigned presentedFrames;
 // task-6.32: blank count the next frame starts at
 u32 nextFrameVBlank;
 bool framePaced;
+// task-6.50: blank time anchor, last pacing entry
+// - a wake from the blank wait anchors blank times
+// - top-screen blank period in system ticks
+const u64 BLANK_TICKS = 4481136;
+u64 paceEnteredTick;
+u64 blankAnchorTick;
+u32 blankAnchorCount;
+bool blankAnchored;
 unsigned droppedDraws;
 unsigned releaseWaits;
 float commandPeak;
@@ -3354,14 +3363,36 @@ void ReportCommandBuffer()
 // - late: start at once, no blank wait
 // - over a period late: restart the schedule
 // - as PC's WaitForFrameLimit (osw.cpp)
+// task-6.50: system tick of the scheduled blank
+s64 SlotDeadlineTick()
+{
+    return (s64)blankAnchorTick + (s64)(s32)(nextFrameVBlank - blankAnchorCount) * (s64)BLANK_TICKS;
+}
+
 void PaceFrame()
 {
+    u64 entered = svcGetSystemTick();
+    paceEnteredTick = entered;
     u32 now = C3D_FrameCounter(0);
+    // task-6.50: lateness against the scheduled blank
+    if (framePaced) {
+        bool late = (s32)(now - nextFrameVBlank) >= 0;
+        s64 lateTicks = late && blankAnchored ? (s64)entered - SlotDeadlineTick() : 0;
+        PortCountersSlot(late, lateTicks > 0 ? (unsigned long long)lateTicks : 0);
+    }
     if (!framePaced || (s32)(now - nextFrameVBlank) > (s32)FRAME_VBLANKS)
         nextFrameVBlank = now;
     // As C3D_FrameSync: vblank callback runs before the wake
-    while ((s32)(C3D_FrameCounter(0) - nextFrameVBlank) < 0)
+    bool waited = false;
+    while ((s32)(C3D_FrameCounter(0) - nextFrameVBlank) < 0) {
         gspWaitForAnyEvent();
+        waited = true;
+    }
+    if (waited) {
+        blankAnchorTick = svcGetSystemTick();
+        blankAnchorCount = C3D_FrameCounter(0);
+        blankAnchored = true;
+    }
     nextFrameVBlank += FRAME_VBLANKS;
     framePaced = true;
 }
@@ -3889,4 +3920,17 @@ void Port3dsEtcRasterLoaded(RwRaster *raster)
         return;
     FlushForGpu(data->texture.data, data->gpuBytes);
     TextureContentsChanged(data);
+}
+
+// task-6.50: for the streaming budget, PortStreamUs domain
+unsigned int PortStreamSlotDeadlineUs()
+{
+    if (!framePaced || !blankAnchored)
+        return 0;
+    return (unsigned int)((u64)SlotDeadlineTick() / (SYSCLOCK_ARM11 / 1000000)) | 1;
+}
+
+unsigned int PortStreamPaceUs()
+{
+    return (unsigned int)(paceEnteredTick / (SYSCLOCK_ARM11 / 1000000));
 }

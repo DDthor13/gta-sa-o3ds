@@ -1,6 +1,7 @@
 #ifndef GTASA_3DS_HOST_STUB_3DS_H
 #define GTASA_3DS_HOST_STUB_3DS_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 typedef uint8_t u8;
@@ -8,7 +9,12 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 typedef int32_t Result;
 typedef uint64_t u64;
+typedef struct Thread_tag *Thread;
+typedef void (*ThreadFunc)(void *);
+#define R_FAILED(result) ((Result)(result) < 0)
+#define SYSCLOCK_ARM11 268111856
 enum MemRegion { MEMREGION_APPLICATION = 1 };
+enum { GPU_TRIANGLES = 0 };
 
 struct PrintConsole { int unused; };
 typedef int LightLock;
@@ -26,6 +32,7 @@ extern "C" u32 linearSpaceFree();
 extern "C" u32 vramSpaceFree();
 extern "C" u64 osGetTime();
 extern "C" u64 svcGetSystemTick();
+extern "C" void svcSleepThread(int64_t ns);
 extern "C" void gfxInitDefault();
 extern "C" u8 *gfxGetFramebuffer(gfxScreen_t screen, gfx3dSide_t side, u16 *width, u16 *height);
 extern "C" GSPGPU_FramebufferFormat gfxGetScreenFormat(gfxScreen_t screen);
@@ -35,5 +42,9 @@ extern "C" void gfxScreenSwapBuffers(gfxScreen_t screen, bool hasStereo);
 extern "C" PrintConsole *consoleInit(gfxScreen_t screen, PrintConsole *console);
 extern "C" int consoleClear();
 extern "C" int iprintf(const char *format, ...);
+extern "C" Thread threadGetCurrent();
+extern "C" Thread threadCreate(ThreadFunc entrypoint, void *arg, size_t stack_size, int prio, int core_id,
+                               bool detached);
+extern "C" Result APT_CheckNew3DS(bool *out);
 
 #endif

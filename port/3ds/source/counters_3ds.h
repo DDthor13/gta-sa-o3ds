@@ -95,6 +95,9 @@ void PortCountersLog(unsigned long long start);
 void PortCountersPlace(float x, float y, float z);
 // Distances count from the last place
 void PortCountersOrigin();
+// task-7.13: log counters since the last snap
+// - label "-" only restarts the snap
+void PortCountersSnap(const char *label);
 #else
 static inline unsigned long long PortCountersNow()
 {
@@ -128,6 +131,21 @@ static inline void PortCountersStream(size_t, unsigned long long) {}
 static inline void PortCountersLog(unsigned long long) {}
 static inline void PortCountersPlace(float, float, float) {}
 static inline void PortCountersOrigin() {}
+static inline void PortCountersSnap(const char *) {}
+#endif
+
+// task-6.34: first-draw geometry instancing
+#ifdef GTASA_3DS_COUNTERS
+void PortCountersInstance(unsigned long long start, unsigned vertices);
+#else
+static inline void PortCountersInstance(unsigned long long, unsigned) {}
+#endif
+
+// task-6.50: one paced frame start, late ticks or 0
+#ifdef GTASA_3DS_COUNTERS
+void PortCountersSlot(bool late, unsigned long long lateTicks);
+#else
+static inline void PortCountersSlot(bool, unsigned long long) {}
 #endif
 
 #endif
