@@ -41,6 +41,7 @@ enum PortScreenFigure
     // Counts per frame
     PORT_FIGURE_DRAWS,
     PORT_FIGURE_DRAWS_2D,
+    // Model triangles, as the log's tris
     PORT_FIGURE_TRIANGLES,
     PORT_FIGURE_SKINNED,
     // Longest frame of the interval and its parts, us
