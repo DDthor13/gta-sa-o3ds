@@ -35,7 +35,14 @@ user directory.
 
 Up to three runs execute at once, one per slot. A run takes the first free slot
 and fails with "holds the lock" when none is free; --wait-lock SECONDS waits for
-a slot that long instead. Slot 0 uses the given profile and the lock file of
+a slot that long instead, in arrival order: a waiting run registers a ticket
+file in build/3ds/.emulator-run.queue and takes a free slot only when no older
+live ticket accepts it (--slot N accepts only N). A run without --wait-lock
+also leaves a free slot to a live ticket that accepts it. --front sorts a
+waiting run before every waiter without it, for a play session started by
+hand. The flock on the slot lock files stays the only record of who holds a
+slot, so runs of earlier versions, which have no ticket, still work beside
+this one. Slot 0 uses the given profile and the lock file of
 earlier versions. Slots 1 and 2 use the sibling profiles PROFILE.slot1 and
 PROFILE.slot2, created on demand; they link the game data and the texture cache
 instead of copying them and have their own user directory. Azahar binds its
@@ -61,6 +68,7 @@ import struct
 import subprocess
 import sys
 import time
+from time import time_ns
 import zlib
 
 def main_checkout_root(root):
@@ -90,6 +98,10 @@ RPC_ADDRESS = ("127.0.0.1", 45987)
 # task-29.1: three slots, each with its own lock file, profile and RPC port
 SLOT_COUNT = 3
 SLOT_POLL_SECONDS = 1.0
+# task-29.3: waiting runs queue by ticket file
+QUEUE_NAME = ".emulator-run.queue"
+TICKET_PATTERN = re.compile(r"^([01])-(\d{20})-(\d+)-(any|\d+)$")
+TICKET_TRIES = 8
 SHIM_SOURCE = Path(__file__).resolve().with_name("rpc-port-shim.c")
 RUN_RECORD = "emulator-run.json"
 COPIED_DIRECTORIES = ("config", "sysdata", "nand", "shaders")
@@ -824,30 +836,175 @@ def slot_profile(profile, slot):
 
 # task-29.2: superseded, no pinned slot
 # def acquire_slot(wait_seconds=0):
-def acquire_slot(wait_seconds=0, only=None):
-    # the first free slot, or (None, None) when none is free for wait_seconds
+# task-29.3: superseded, waiters took any free slot
+# def acquire_slot(wait_seconds=0, only=None):
+#     # the first free slot, or (None, None) when none is free for wait_seconds
+#     # only: take that slot or none
+#     LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+#     deadline = time.monotonic() + wait_seconds
+#     announced = False
+#     while True:
+#         # task-29.2: superseded
+#         # for slot in range(SLOT_COUNT):
+#         for slot in (range(SLOT_COUNT) if only is None else (only,)):
+#             handle = slot_lock_path(slot).open("w")
+#             try:
+#                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+#             except BlockingIOError:
+#                 handle.close()
+#                 continue
+#             return slot, handle
+#         if time.monotonic() >= deadline:
+#             return None, None
+#         if not announced:
+#             wanted = "a free emulator slot" if only is None else f"emulator slot {only}"
+#             print(f"waiting up to {wait_seconds:g}s for {wanted}", file=sys.stderr, flush=True)
+#             announced = True
+#         time.sleep(SLOT_POLL_SECONDS)
+
+
+def queue_path():
+    return LOCK_PATH.with_name(QUEUE_NAME)
+
+
+def arrival_ns():
+    return time_ns()
+
+
+def ticket_name(front, stamp, pid, only):
+    return f"{0 if front else 1}-{stamp:020d}-{pid}-{'any' if only is None else only}"
+
+
+def parse_ticket(name):
+    # (sort key, accepted slots), or None if foreign
+    match = TICKET_PATTERN.match(name)
+    if match is None:
+        return None
+    rank, stamp, pid, accepts = match.groups()
+    slots = tuple(range(SLOT_COUNT)) if accepts == "any" else (int(accepts),)
+    return (int(rank), int(stamp), int(pid)), slots
+
+
+class Ticket:
+    # a waiting run; its flock proves it lives
+    def __init__(self, path, handle, key):
+        self.path = path
+        self.handle = handle
+        self.key = key
+
+    def drop(self):
+        try:
+            self.path.unlink()
+        except FileNotFoundError:
+            pass
+        if self.handle is not None:
+            self.handle.close()
+            self.handle = None
+
+
+def register_ticket(only=None, front=False):
+    # file name: front rank, arrival nanoseconds, pid, accepted slot
+    directory = queue_path()
+    directory.mkdir(parents=True, exist_ok=True)
+    stamp = arrival_ns()
+    for _ in range(TICKET_TRIES):
+        name = ticket_name(front, stamp, os.getpid(), only)
+        path = directory / name
+        try:
+            descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        except FileExistsError:
+            stamp += 1
+            continue
+        handle = os.fdopen(descriptor, "w")
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            kept = os.stat(path).st_ino == os.fstat(handle.fileno()).st_ino
+        except FileNotFoundError:
+            kept = False
+        if kept:
+            return Ticket(path, handle, parse_ticket(name)[0])
+        # a scan removed the file before it was locked
+        handle.close()
+    raise RunnerError(f"could not register in the emulator queue {directory}")
+
+
+def live_tickets():
+    # (key, slots) per live waiter; dead ones removed
+    directory = queue_path()
+    try:
+        names = os.listdir(directory)
+    except FileNotFoundError:
+        return []
+    found = []
+    for name in names:
+        parsed = parse_ticket(name)
+        if parsed is None:
+            continue
+        try:
+            descriptor = os.open(directory / name, os.O_RDONLY)
+        except FileNotFoundError:
+            continue
+        try:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                found.append(parsed)
+                continue
+            # nobody holds it: the waiter died
+            try:
+                (directory / name).unlink()
+            except FileNotFoundError:
+                pass
+        finally:
+            os.close(descriptor)
+    return sorted(found)
+
+
+def reserved_slots(ticket, front):
+    # slots that live waiters ahead of this run accept
+    # no ticket: all waiters, or front ones if front
+    reserved = set()
+    for key, slots in live_tickets():
+        if ticket is not None:
+            ahead = key < ticket.key
+        else:
+            ahead = key[0] == 0 or not front
+        if ahead:
+            reserved.update(slots)
+    return reserved
+
+
+def acquire_slot(wait_seconds=0, only=None, front=False):
+    # first slot no older waiter accepts, else (None, None)
     # only: take that slot or none
+    # front: sort before waiters without it
     LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    ticket = register_ticket(only, front) if wait_seconds > 0 else None
     deadline = time.monotonic() + wait_seconds
     announced = False
-    while True:
-        # task-29.2: superseded
-        # for slot in range(SLOT_COUNT):
-        for slot in (range(SLOT_COUNT) if only is None else (only,)):
-            handle = slot_lock_path(slot).open("w")
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                handle.close()
-                continue
-            return slot, handle
-        if time.monotonic() >= deadline:
-            return None, None
-        if not announced:
-            wanted = "a free emulator slot" if only is None else f"emulator slot {only}"
-            print(f"waiting up to {wait_seconds:g}s for {wanted}", file=sys.stderr, flush=True)
-            announced = True
-        time.sleep(SLOT_POLL_SECONDS)
+    try:
+        while True:
+            reserved = reserved_slots(ticket, front)
+            for slot in (range(SLOT_COUNT) if only is None else (only,)):
+                if slot in reserved:
+                    continue
+                handle = slot_lock_path(slot).open("w")
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    handle.close()
+                    continue
+                return slot, handle
+            if time.monotonic() >= deadline:
+                return None, None
+            if not announced:
+                wanted = "a free emulator slot" if only is None else f"emulator slot {only}"
+                print(f"waiting up to {wait_seconds:g}s for {wanted}", file=sys.stderr, flush=True)
+                announced = True
+            time.sleep(SLOT_POLL_SECONDS)
+    finally:
+        if ticket is not None:
+            ticket.drop()
 
 
 def tree_size(path):
@@ -969,6 +1126,8 @@ def parse_args():
                         help="wait up to this long for a free emulator slot instead of failing")
     parser.add_argument("--slot", type=int, choices=range(SLOT_COUNT), metavar="N",
                         help="use only this slot; slot 0 is the given profile, whose saved games persist")
+    parser.add_argument("--front", action="store_true",
+                        help="with --wait-lock, be served before waiting runs that lack --front")
     options = parser.parse_args()
     names = [name for name, _ in options.sd_files]
     if len(set(names)) != len(names):
@@ -1035,7 +1194,9 @@ def main():
     #     return 1
     # task-29.2: superseded
     # slot, lock = acquire_slot(options.wait_lock)
-    slot, lock = acquire_slot(options.wait_lock, options.slot)
+    # task-29.3: superseded, no queue order
+    # slot, lock = acquire_slot(options.wait_lock, options.slot)
+    slot, lock = acquire_slot(options.wait_lock, options.slot, options.front)
     if lock is None:
         busy = f"all {SLOT_COUNT} slots are busy" if options.slot is None else f"slot {options.slot} is busy"
         # print(f"FAIL: another emulator run holds the lock (all {SLOT_COUNT} slots are busy"
