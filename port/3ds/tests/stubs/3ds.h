@@ -19,6 +19,7 @@ extern "C" u32 osGetMemRegionFree(MemRegion region);
 extern "C" u32 linearSpaceFree();
 extern "C" u32 vramSpaceFree();
 extern "C" u64 osGetTime();
+extern "C" void gfxInitDefault();
 extern "C" PrintConsole *consoleInit(gfxScreen_t screen, PrintConsole *console);
 extern "C" int consoleClear();
 extern "C" int iprintf(const char *format, ...);
