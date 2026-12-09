@@ -20,15 +20,19 @@
 #include "persistence_3ds.h"
 #include "Audio/AudioEngine.h"
 #include "Audio/AEStreamingChannel.h"
+#include "Animation/CutsceneMgr.h"
 #include "Control/cheat.h"
 #include "Control/replay.h"
+#include "Control/script.h"
 #include "Core/Camera.h"
 #include "Core/FileMgr.h"
 #include "Core/Game.h"
 #include "Core/Main.h"
 #include "Core/Pad.h"
 #include "Core/Timer.h"
+#include "Core/World.h"
 #include "Core/controllerconfig.h"
+#include "Core/player.h"
 #include "FrontEnd/Frontend.h"
 #include "FrontEnd/loadingscreen.h"
 #include "Renderer/PostEffects.h"
@@ -72,6 +76,16 @@ int nullWindow;
 const char *exitReason;
 Port3dsInputState nativeInput;
 unsigned previousActions;
+// Control held this long counts as lasting
+const int CONTROL_FRAMES = 60;
+// task-6.21: test runs skip cutscenes with A
+bool testSkip;
+bool testSkipPress;
+bool testCutsceneLogged;
+bool testControlLogged;
+int testControlFrames;
+CRunningScript *testScript;
+Int32 testScriptEnd;
 
 struct NativeButton
 {
@@ -133,6 +147,53 @@ void InitialiseNativeControls()
     ControlsManager.SetControllerKeyAssociatedWithAction(PED_CYCLE_TARGET_RIGHT, JOYBUTTON_SIX, JOY_STICK);
     FrontEndMenuManager.m_ControlMethod = CONTROL_METHOD_JOYPAD;
     CCamera::m_bUseMouse3rdPerson = false;
+}
+
+CRunningScript *ScriptedCutsceneScript()
+{
+    for (CRunningScript *script = CTheScripts::pActiveScripts; script; script = script->pNext)
+        if (script->EndOfScriptedCutscenePC)
+            return script;
+    return NULL;
+}
+
+// task-6.21: press A while a skip is possible
+// - cutscenes, scripted cutscenes, widescreen scripted scenes
+// - logs each skip and the first lasting player control
+void TestSkipUpdate()
+{
+    bool cutscene = CCutsceneMgr::IsCutsceneRunning();
+    if (!cutscene)
+        testCutsceneLogged = false;
+    else if (CCutsceneMgr::WasCutsceneSkipped() && !testCutsceneLogged) {
+        PortDiagEvent("test switch: skipped cutscene", CCutsceneMgr::GetCutsceneName());
+        testCutsceneLogged = true;
+    }
+
+    CRunningScript *scripted = ScriptedCutsceneScript();
+    if (testScript && (scripted != testScript || testScript->EndOfScriptedCutscenePC != testScriptEnd)) {
+        PortDiagEvent("test switch: skipped scripted cutscene in", testScript->ScriptName);
+        testScript = NULL;
+    }
+    if (scripted && !testScript) {
+        testScript = scripted;
+        testScriptEnd = scripted->EndOfScriptedCutscenePC;
+    }
+
+    bool disabled = CPad::GetPad(0)->IsDisabled();
+    bool skippable = cutscene || scripted || (TheCamera.m_WideScreenOn && disabled);
+    // A press needs a release first
+    testSkipPress = skippable && !testSkipPress;
+
+    // The script starts behind a dark screen
+    bool control = !skippable && !CCutsceneMgr::IsCutsceneProcessing() && !disabled &&
+                   TheCamera.GetScreenFadeStatus() == CLEAR_SCREEN &&
+                   CWorld::Players[0].PlayerState == CPlayerInfo::PLAYERSTATE_PLAYING && FindPlayerPed();
+    testControlFrames = control ? testControlFrames + 1 : 0;
+    if (testControlFrames == CONTROL_FRAMES && !testControlLogged) {
+        PortDiagEvent("test switch", "player control");
+        testControlLogged = true;
+    }
 }
 
 }  // namespace
@@ -394,6 +455,9 @@ int CapturePad(unsigned int padID)
     for (int i = 0; i < 4; i++)
         state.rgdwPOV[i] = 0xffffffffu;
     memcpy(state.rgbButtons, mapped.buttons, sizeof(mapped.buttons));
+    // task-6.21: A is Cross, the skip control
+    if (testSkipPress)
+        state.rgbButtons[1] = 0x80;
 
     if (ControlsManager.m_bJoyJustInitialised) {
         ControlsManager.m_OldJoyState = state;
@@ -504,6 +568,7 @@ int main(int, char **)
     bool testNewGame = PortTestNewGameRequested();
     if (testNewGame)
         PortDiagEvent("test switch", "new game");
+    testSkip = testNewGame;
     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR) {
         PortDiagFailure("startup initialize", "rsINITIALIZE", 0);
         return 1;
@@ -635,6 +700,8 @@ int main(int, char **)
                 AudioEngine.InitialisePostLoading();
                 break;
             case GS_PLAYING_GAME:
+                if (testSkip)
+                    TestSkipUpdate();
                 RsEventHandler(rsIDLE, (void *)TRUE);
                 break;
             }

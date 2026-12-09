@@ -133,6 +133,10 @@ sdmc_directory=/private/assets/
         self.assertTrue(options.new_game)
         with mock.patch.object(sys, "argv", base + ["--new-game", "--marker", "custom"]):
             self.assertEqual(emulator_run.parse_args().marker, "custom")
+        with mock.patch.object(sys, "argv", base + ["--until-control"]):
+            options = emulator_run.parse_args()
+        self.assertEqual(options.marker, "test switch: player control")
+        self.assertTrue(options.new_game)
 
 
 if __name__ == "__main__":
