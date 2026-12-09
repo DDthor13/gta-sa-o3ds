@@ -593,6 +593,20 @@ void Downsample(const uint8_t *source, unsigned width, unsigned height, bool alp
     }
 }
 
+void FlipRows(uint8_t *rgba, unsigned width, unsigned height)
+{
+    size_t pitch = (size_t)width * 4;
+    for (unsigned y = 0; y < height / 2; y++) {
+        uint8_t *top = rgba + y * pitch;
+        uint8_t *bottom = rgba + (height - 1 - y) * pitch;
+        for (size_t i = 0; i < pitch; i++) {
+            uint8_t swap = top[i];
+            top[i] = bottom[i];
+            bottom[i] = swap;
+        }
+    }
+}
+
 void EncodeEtc(const uint8_t *rgba, unsigned width, unsigned height, bool alpha, uint8_t *output)
 {
     unsigned blockBytes = alpha ? 16 : 8;
@@ -756,9 +770,11 @@ int ConvertTexture(const SourceTexture &texture, Buffer *output, ConvertStats *s
     }
     WriteNativeHeader(header, target);
     target += NATIVE_HEADER_BYTES;
-    for (unsigned level = 0; level < levels; level++)
+    for (unsigned level = 0; level < levels; level++) {
+        FlipRows(chain + levelOffsets[level], width >> level, height >> level);
         EncodeEtc(chain + levelOffsets[level], width >> level, height >> level, alpha,
                   target + LevelOffset(level0, level));
+    }
     free(chain);
 
     if (stats) {

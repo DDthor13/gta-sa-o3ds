@@ -73,6 +73,9 @@ typedef struct
 #include "../RwStuff/TxdLoad.h"
 #include "../IOP/cdstream/CdStream.h"
 #include "Main.h"
+#ifdef PLATFORM_3DS
+#include "texcache_3ds.h"
+#endif
 
 void MatchAllModelStrings();
 
@@ -112,7 +115,12 @@ void PrintGapsInModelInfoArray()
 RwTexDictionary *CFileLoader::LoadTexDictionary(const char *pFilename)
 {
     RwTexDictionary *pTxd = NULL;
+#ifdef PLATFORM_3DS
+    // task-6.8: converted dictionaries open the cache
+    RwStream *pStream = PortTexCacheOpenTxd(pFilename);
+#else
     RwStream *pStream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, pFilename);
+#endif
 
     if (pStream)
     {
@@ -2311,6 +2319,10 @@ void CStreaming::LoadCdDirectory()
         ms_imageOffsets[i] = -1;
 
     ms_imageSize = GetGTA3ImgSize();
+#ifdef PLATFORM_3DS
+    // task-6.8: the texture cache is one more image
+    PortTexCacheOpen();
+#endif
 
     // original bug: the name is read before the bound is tested, so with all eight images in use it reads past
     // ms_files
@@ -2324,6 +2336,9 @@ void CStreaming::LoadCdDirectory()
             LoadCdDirectory(ms_files[i].m_name, i);
         i++;
     }
+#ifdef PLATFORM_3DS
+    PortTexCacheDirectoriesLoaded();
+#endif
 
     ms_lastImageRead = 0;
     ms_imageSize /= CDSTREAM_SECTOR_SIZE;
@@ -2438,6 +2453,22 @@ void CStreaming::LoadCdDirectory(const char *pDirName, int32 imgIndex)
                     info.size = info.realSize;
                 ms_aInfoForModel[index].SetCdPosnAndSize(info.posn, info.size);
                 ms_aInfoForModel[index].ClearFlags();
+#ifdef PLATFORM_3DS
+                // task-6.8: converted dictionaries stream from the cache
+                // - outside the contiguous read chain
+                // - the buffer holds the largest native entry
+                int32 cacheImage;
+                if (!strnicmp(pDot + 1, "TXD", 3) &&
+                    PortTexCacheRemap(pDirName, info.name, info.posn, info.size, &cacheImage, &posn, &size))
+                {
+                    ms_aInfoForModel[index].SetCdImage(cacheImage);
+                    ms_aInfoForModel[index].SetCdPosnAndSize(posn, size);
+                    if (size > ms_streamingBufferSize)
+                        ms_streamingBufferSize = size;
+                    prevModel = -1;
+                    continue;
+                }
+#endif
                 if (prevModel != -1)
                     ms_aInfoForModel[prevModel].SetNextModelOnCd(index);
                 prevModel = index;

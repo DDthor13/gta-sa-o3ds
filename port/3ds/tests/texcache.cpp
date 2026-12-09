@@ -427,6 +427,7 @@ void NativeLevel(const TexCache::Buffer &output, const TexCache::NativeHeader &h
     uint32_t level0 = TexCache::Level0Bytes(header.gpuFormat, header.width, header.height);
     TexCache::DecodeEtc(output.Data() + TexCache::NATIVE_HEADER_BYTES + TexCache::LevelOffset(level0, level), w, h,
                         header.gpuFormat == TexCache::GPU_FORMAT_ETC1A4, &(*rgba)[0]);
+    TexCache::FlipRows(&(*rgba)[0], w, h);
 }
 
 void TestMips()
@@ -497,6 +498,26 @@ void TestMips()
     CHECK(header.payloadBytes == 64);
     NativeLevel(output, header, 0, &rgba);
     CHECK(rgba[3] == 238);
+}
+
+// Native rows run bottom first
+void TestOrientation()
+{
+    TexCache::Buffer output;
+    TexCache::NativeHeader header;
+    SourceSpec split(9, 0x0600, 22, 8, 16, 0);
+    Bytes top = Solid8888(8, 8, 255, 0, 0, 255);
+    Bytes bottom = Solid8888(8, 8, 0, 0, 255, 255);
+    top.insert(top.end(), bottom.begin(), bottom.end());
+    split.levels.push_back(top);
+    CHECK(ConvertOne(split, &output, &header));
+    Bytes raw(8 * 16 * 4);
+    TexCache::DecodeEtc(output.Data() + TexCache::NATIVE_HEADER_BYTES, 8, 16, false, &raw[0]);
+    CHECK(raw[2] > 240 && raw[0] < 16);
+    CHECK(raw[15 * 8 * 4] > 240 && raw[15 * 8 * 4 + 2] < 16);
+    Bytes rgba;
+    NativeLevel(output, header, 0, &rgba);
+    CHECK(rgba[0] > 240 && rgba[2] < 16);
 }
 
 void TestEtcReference()
@@ -794,6 +815,28 @@ void TestPack()
           !TexCache::IsTxdName("txd"));
 }
 
+void TestLookup()
+{
+    CHECK(TexCache::IsExcludedSource("models/player.img"));
+    CHECK(TexCache::IsExcludedSource("models/particle.txd"));
+    CHECK(TexCache::IsExcludedSource("models/generic/vehicle.txd"));
+    CHECK(!TexCache::IsExcludedSource("models/gta3.img"));
+    CHECK(!TexCache::IsExcludedSource("models/generic/wheels.txd"));
+
+    TexCache::PackSlot slots[4];
+    memset(slots, 0, sizeof(slots));
+    slots[0].sourceSector = 10;
+    slots[1].sourceSector = 20;
+    slots[2].sourceSector = 20;
+    slots[3].sourceSector = 30;
+    CHECK(TexCache::FindSlot(slots, 4, 10) == 0);
+    CHECK(TexCache::FindSlot(slots, 4, 20) == 1);
+    CHECK(TexCache::FindSlot(slots, 4, 30) == 3);
+    CHECK(TexCache::FindSlot(slots, 4, 25) == -1);
+    CHECK(TexCache::FindSlot(slots, 4, 31) == -1);
+    CHECK(TexCache::FindSlot(slots, 0, 10) == -1);
+}
+
 void TestImg()
 {
     Bytes img;
@@ -834,12 +877,14 @@ int main()
     TestPalettes();
     TestDownsample();
     TestMips();
+    TestOrientation();
     TestEtcReference();
     TestEtcLayout();
     TestDictionary();
     TestMalformed();
     TestNativeHeader();
     TestPack();
+    TestLookup();
     TestImg();
     if (failures) {
         fprintf(stderr, "%d texcache check(s) failed\n", failures);

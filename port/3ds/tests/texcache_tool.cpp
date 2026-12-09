@@ -228,6 +228,8 @@ void BuildGame()
     CHECK(WriteFile(game + "/models/fonts.txd", Txd({Texture("font", 32, 32, 9, true)})));
     CHECK(WriteFile(game + "/models/txd/LOADSCS.txd", Txd({Texture("load", 16, 16, 10, false)})));
     CHECK(WriteFile(game + "/models/txd/empty.txd", Txd({})));
+    // CPU-locked sources get no section
+    CHECK(WriteFile(game + "/models/PARTICLE.TXD", Txd({Texture("roadsignfont", 16, 16, 10, false)})));
 }
 
 bool Run(const std::string &output, unsigned jobs, bool rebuild, TexCacheHost::Summary *summary,

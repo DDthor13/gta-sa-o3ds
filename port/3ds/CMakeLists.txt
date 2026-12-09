@@ -160,9 +160,19 @@ set(PLATFORM_GAME_SOURCES
   source/render_3ds.cpp
   source/pipeline_3ds.cpp
   source/pipes_3ds.cpp
+  source/texcache_reader_3ds.cpp
   ${LINUX_PORT}/platform/aliases.cpp
   ${LINUX_PORT}/platform/settings.cpp
   ${LINUX_PORT}/stubs/usertracks_null.cpp)
+# Shared with the host converter (task-6.8)
+# - plain C++98, without the game compatibility headers
+add_library(gtasa_texcache OBJECT
+  ${CMAKE_CURRENT_SOURCE_DIR}/texcache/texcache_convert.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/texcache/texcache_pack.cpp
+  ${ROOT}/thirdparty/rg_etc1/rg_etc1.cpp)
+target_compile_options(gtasa_texcache PRIVATE -std=gnu++98 -fno-exceptions -fno-rtti -ffp-contract=off -fno-short-enums)
+target_include_directories(gtasa_texcache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/texcache ${ROOT}/thirdparty/rg_etc1)
+
 add_library(gtasa_platform OBJECT
   ${PLATFORM_GAME_SOURCES}
   source/gpu_release_3ds.cpp
@@ -172,7 +182,7 @@ add_library(gtasa_platform OBJECT
   ${LINUX_PORT}/stubs/render_null.cpp)
 target_link_libraries(gtasa_platform PRIVATE gtasa_3ds_flags)
 target_include_directories(gtasa_platform PRIVATE ${ROOT}/src/Game ${ROOT}/src/RenderWare ${LINUX_PORT}
-                           ${CMAKE_CURRENT_BINARY_DIR})
+                           ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/texcache)
 add_dependencies(gtasa_platform gtasa_3ds_shaders)
 set_property(SOURCE ${PLATFORM_GAME_SOURCES} APPEND PROPERTY COMPILE_OPTIONS ${GAME_CXX_OPTIONS})
 # libctru's enum sizes for its struct layouts
@@ -182,6 +192,23 @@ if(GTASA_3DS_RENDER_DEBUG GREATER 0)
                GTASA_3DS_RENDER_DEBUG=${GTASA_3DS_RENDER_DEBUG})
 endif()
 
+# task-5.11: bit-fields next to enums must lay out alike under both enum sizes
+# - the probe is built with each setting and the bytes are compared
+# - runs on every build, so a libctru update is rechecked
+separate_arguments(GTASA_ABI_ARM_OPTIONS UNIX_COMMAND "${GTASA_ARM11_OPTIONS}")
+set(GTASA_ABI_PROBE ${CMAKE_CURRENT_SOURCE_DIR}/source/ctru_abi_probe_3ds.c)
+set(GTASA_ABI_COMPILE ${CMAKE_C_COMPILER} ${GTASA_ABI_ARM_OPTIONS} -std=gnu99 -fsigned-char -D__3DS__
+                      -I$ENV{DEVKITPRO}/libctru/include)
+add_custom_target(gtasa_3ds_abi_check ALL
+  COMMAND ${GTASA_ABI_COMPILE} -fshort-enums -c ${GTASA_ABI_PROBE} -o ctru_abi_probe_lib.o
+  COMMAND ${GTASA_ABI_COMPILE} -fno-short-enums -c ${GTASA_ABI_PROBE} -o ctru_abi_probe_port.o
+  COMMAND ${CMAKE_OBJCOPY} -O binary -j .abiprobe ctru_abi_probe_lib.o ctru_abi_probe_lib.bin
+  COMMAND ${CMAKE_OBJCOPY} -O binary -j .abiprobe ctru_abi_probe_port.o ctru_abi_probe_port.bin
+  COMMAND ${CMAKE_COMMAND} -E compare_files ctru_abi_probe_lib.bin ctru_abi_probe_port.bin
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+  COMMENT "Comparing libctru bit-field layout under both enum sizes"
+  VERBATIM)
+
 add_executable(gtasa-3ds-link
   $<TARGET_OBJECTS:gtasa_game>
   $<TARGET_OBJECTS:gtasa_renderware>
@@ -189,10 +216,13 @@ add_executable(gtasa-3ds-link
   $<TARGET_OBJECTS:gtasa_ogg>
   $<TARGET_OBJECTS:gtasa_vorbis>
   $<TARGET_OBJECTS:gtasa_platform>
+  $<TARGET_OBJECTS:gtasa_texcache>
   $<TARGET_OBJECTS:gtasa_3ds_shaders>
   $<TARGET_OBJECTS:gtasa_3ds_startup>)
 set_target_properties(gtasa-3ds-link PROPERTIES LINKER_LANGUAGE CXX SUFFIX ".elf")
-target_link_options(gtasa-3ds-link PRIVATE -Wl,--no-undefined -Wl,-Map,gtasa-3ds-link.map
+add_dependencies(gtasa-3ds-link gtasa_3ds_abi_check)
+# task-5.11: enum crossings are audited, see platform-inventory.md
+target_link_options(gtasa-3ds-link PRIVATE -Wl,--no-undefined -Wl,--no-enum-size-warning -Wl,-Map,gtasa-3ds-link.map
   -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free -Wl,--wrap=memalign)
 target_link_directories(gtasa-3ds-link PRIVATE $ENV{DEVKITPRO}/libctru/lib)
 target_link_libraries(gtasa-3ds-link PRIVATE citro3d ctru m)

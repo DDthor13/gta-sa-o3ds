@@ -610,6 +610,8 @@ int main(int, char **)
                 if (testNewGame && FrontEndMenuManager.m_field5c) {
                     // task-6.9: marker file leaves the menu
                     FrontEndMenuManager.m_field5c = false;
+                    // task-6.13: as SwitchMenuOnAndOff releases them
+                    FrontEndMenuManager.UnloadTextures();
                     CTimer::EndUserPause();
                     gamma.setGamma(FrontEndMenuManager.m_field3c / BRIGHTNESS_GAMMA_SCALE, true);
                 }
