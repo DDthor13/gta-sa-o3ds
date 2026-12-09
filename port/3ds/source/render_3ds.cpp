@@ -24,6 +24,7 @@
 #include "pipeline_3ds.h"
 #include "render_3ds.h"
 #include "texcache_reader_3ds.h"
+#include "visibility_3ds.h"
 
 extern "C" {
 // task-6.16: superseded
@@ -70,6 +71,12 @@ const size_t MAX_LOCKED_TEXTURE_BYTES = GTASA_3DS_LOCKED_TEXTURE_BUDGET;
 const size_t MAX_TEXTURE_SOURCE_BYTES = GTASA_3DS_TEXTURE_CONVERSION_BUDGET;
 // Deferred bytes held between frames before waiting
 const size_t MAX_DEFERRED_RELEASE_BYTES = 2 * 1024 * 1024;
+// task-6.32: frame cap, top-screen blanks per frame
+// - 2 blanks of the 60 Hz top screen: 30 per second
+// - RsGlobal.maxFPS, PC's limiter rate
+const u32 FRAME_VBLANKS = 2;
+// Blank waits for a latched present, at most
+const int MAX_PRESENT_WAITS = 3;
 const RwUInt32 D3DFMT_A8R8G8B8 = 21;
 const RwUInt32 D3DFMT_X8R8G8B8 = 22;
 const RwUInt32 D3DFMT_R5G6B5 = 23;
@@ -250,6 +257,22 @@ C3D_Tex fogRamp;
 C3D_Mtx objectModelview;
 C3D_Mtx objectNormal;
 bool objectValid;
+// task-6.33: last world uniform values set
+// - an equal value is skipped: citro3d holds it
+// - cleared with native state and on program change
+struct UniformCache {
+    C3D_FVec material;
+    C3D_FVec surface;
+    C3D_FVec shading;
+    PortWorldLights lights;
+    u16 bools;
+    bool materialValid;
+    bool surfaceValid;
+    bool shadingValid;
+    bool lightsValid;
+    bool boolsValid;
+};
+UniformCache uniformCache;
 float dayNightBalance = -1.0f;
 bool lightsLit;
 bool lightsDirectional;
@@ -269,6 +292,9 @@ NativeState native;
 bool graphicsOpen;
 bool frameActive;
 unsigned presentedFrames;
+// task-6.32: blank count the next frame starts at
+u32 nextFrameVBlank;
+bool framePaced;
 unsigned droppedDraws;
 unsigned releaseWaits;
 float commandPeak;
@@ -778,8 +804,19 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
 }
 
 // Forget cached state; next draw resends it
+// task-6.33: next sets reach citro3d again
+void InvalidateUniformCache()
+{
+    uniformCache.materialValid = false;
+    uniformCache.surfaceValid = false;
+    uniformCache.shadingValid = false;
+    uniformCache.lightsValid = false;
+    uniformCache.boolsValid = false;
+}
+
 void InvalidateNativeState()
 {
+    InvalidateUniformCache();
     native.textureValid = false;
     native.fixedValid = false;
     native.blendValid = false;
@@ -911,10 +948,14 @@ void UseProgram(ShaderProgram program)
     native.fixedValid = false;
     native.cullValid = false;
     native.bufferValid = false;
+    // Binding reloads shader bools and constants
+    InvalidateUniformCache();
+    PortCountersChange(PORT_CHANGE_PROGRAM);
     if (projectionProgram != program) {
         C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform,
                          program == PROGRAM_WORLD ? &view.projection[0] : &im2dProjection);
         projectionProgram = program;
+        PortCountersUniforms(4);
     }
 }
 
@@ -1170,6 +1211,7 @@ void ApplyTexture(const DrawTexture &source)
         BindTexture(0, texture);
         native.texture = texture;
         native.textureValid = true;
+        PortCountersChange(PORT_CHANGE_TEXTURE);
     }
 }
 
@@ -1242,6 +1284,7 @@ void ApplyCombiner(bool fog, bool world)
     native.fog = fog;
     native.fogColor = fogColor;
     native.fixedValid = true;
+    PortCountersChange(PORT_CHANGE_COMBINER);
 }
 
 // D3D9 culls clockwise as back faces
@@ -1265,6 +1308,7 @@ void ApplyCull(GPU_CULLMODE mode)
     C3D_CullFace(mode);
     native.cullMode = mode;
     native.cullValid = true;
+    PortCountersChange(PORT_CHANGE_CULL);
 }
 
 // task-6.16: superseded head; body continues below
@@ -1290,6 +1334,7 @@ void ApplyRenderState(const DrawTexture &texture, bool world)
         native.sourceBlend = sourceBlend;
         native.destBlend = destBlend;
         native.blendValid = true;
+        PortCountersChange(PORT_CHANGE_BLEND);
     }
 
     bool alphaTest = state.alphaFunction != rwALPHATESTFUNCTIONALWAYS && (blend || (data && data->alpha));
@@ -1302,6 +1347,7 @@ void ApplyRenderState(const DrawTexture &texture, bool world)
         native.alphaFunction = alphaFunction;
         native.alphaReference = alphaReference;
         native.alphaValid = true;
+        PortCountersChange(PORT_CHANGE_ALPHA);
     }
 
     // task-6.16: superseded
@@ -1316,6 +1362,7 @@ void ApplyRenderState(const DrawTexture &texture, bool world)
         native.depthFunction = depthFunction;
         native.writeMask = writeMask;
         native.depthValid = true;
+        PortCountersChange(PORT_CHANGE_DEPTH);
     }
 
     GPU_TESTFUNC stencilFunction = (GPU_TESTFUNC)(state.stencilFunction - rwSTENCILFUNCTIONNEVER);
@@ -1339,6 +1386,7 @@ void ApplyRenderState(const DrawTexture &texture, bool world)
         native.stencilZFail = stencilZFail;
         native.stencilPass = stencilPass;
         native.stencilValid = true;
+        PortCountersChange(PORT_CHANGE_STENCIL);
     }
 }
 
@@ -1802,6 +1850,7 @@ void SetupView(RwCamera *camera)
     if (activeProgram == PROGRAM_WORLD) {
         C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &view.projection[0]);
         projectionProgram = PROGRAM_WORLD;
+        PortCountersUniforms(4);
     } else if (projectionProgram == PROGRAM_WORLD) {
         projectionProgram = PROGRAM_NONE;
     }
@@ -1840,6 +1889,50 @@ void SetObjectMatrix(const float model[3][3], const float translation[3])
     objectValid = true;
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, worldUniforms.modelview, &modelview);
     C3D_FVUnifMtx3x4(GPU_VERTEX_SHADER, worldUniforms.normalMatrix, &normal);
+    PortCountersUniforms(7);
+}
+
+// task-6.33: set unless it holds these bits
+void SetUniform(int id, C3D_FVec &cached, bool &valid, float x, float y, float z, float w)
+{
+    C3D_FVec value;
+    value.x = x;
+    value.y = y;
+    value.z = z;
+    value.w = w;
+    if (valid && !memcmp(&value, &cached, sizeof(value)))
+        return;
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, id, x, y, z, w);
+    cached = value;
+    valid = true;
+    PortCountersUniforms(1);
+}
+
+// task-6.33: the world bools, one register
+void SetBoolUniforms(bool lit, bool directionals, bool dayNight, bool fog)
+{
+    u16 bits = (lit ? 1 : 0) | (directionals ? 2 : 0) | (dayNight ? 4 : 0) | (fog ? 8 : 0);
+    if (uniformCache.boolsValid && uniformCache.bools == bits)
+        return;
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.lit, lit);
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.directionals, directionals);
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.dayNight, dayNight);
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.fog, fog);
+    uniformCache.bools = bits;
+    uniformCache.boolsValid = true;
+    PortCountersUniforms(1);
+}
+
+// task-6.33: the uploaded light values, bitwise
+bool SameLights(const PortWorldLights &a, const PortWorldLights &b, int count)
+{
+    if (a.directionals != b.directionals || memcmp(&a.ambient, &b.ambient, 3 * sizeof(RwReal)))
+        return false;
+    for (int i = 0; i < count; i++)
+        if (memcmp(&a.direction[i], &b.direction[i], sizeof(RwV3d)) ||
+            memcmp(&a.color[i], &b.color[i], 3 * sizeof(RwReal)))
+            return false;
+    return true;
 }
 
 // Reserve a whole world draw
@@ -2016,9 +2109,16 @@ void PortRenderSetLights(const PortWorldLights *lights)
     lightsDirectional = lights && lights->directionals > 0;
     if (!lights)
         return;
+    int count = lights->directionals < PORT_MAX_DIRECTIONALS ? lights->directionals : PORT_MAX_DIRECTIONALS;
+    // task-6.33: registers already hold these lights
+    if (uniformCache.lightsValid && SameLights(*lights, uniformCache.lights, count))
+        return;
+    uniformCache.lights = *lights;
+    uniformCache.lightsValid = true;
     C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.ambient, lights->ambient.red, lights->ambient.green,
                   lights->ambient.blue, 0.0f);
-    int count = lights->directionals < PORT_MAX_DIRECTIONALS ? lights->directionals : PORT_MAX_DIRECTIONALS;
+    // task-6.33: count computed above
+    // int count = lights->directionals < PORT_MAX_DIRECTIONALS ? lights->directionals : PORT_MAX_DIRECTIONALS;
     for (int i = 0; i < count; i++) {
         C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.lightDirection + i, lights->direction[i].x,
                       lights->direction[i].y, lights->direction[i].z, 0.0f);
@@ -2027,6 +2127,7 @@ void PortRenderSetLights(const PortWorldLights *lights)
     }
     if (count > 0)
         C3D_IVUnifSet(GPU_VERTEX_SHADER, worldUniforms.lightLoop, count - 1, 0, 1, 0);
+    PortCountersUniforms(1 + 2 * count + (count > 0));
 }
 
 void PortRenderSetDayNight(RwReal balance)
@@ -2247,6 +2348,9 @@ void PortRenderEndPasses()
 bool PortRenderDrawMesh(const PortWorldMesh &mesh)
 {
     FlushColourFilter();
+    // task-6.33: stage times on sampled nodes
+    bool timing = PortCountersTiming();
+    unsigned long long stage = timing ? PortCountersNow() : 0;
     if (!PortRenderWorldReady() || !mesh.vertices || !mesh.indices || !mesh.numIndices) {
         PortRenderRejectMesh("world draw outside frame");
         return false;
@@ -2278,17 +2382,31 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     }
     // As _rwD3D9RenderStateVertexAlphaEnable
     state.vertexAlpha = mesh.vertexAlpha;
+    if (timing)
+        stage = PortCountersStage(PORT_STAGE_LOOKUP, stage);
     ApplyRenderState(texture, true);
+    // task-6.35: back faces culled or not
+    PortVisibilityCull(native.cullMode != GPU_CULL_NONE);
+    if (timing)
+        stage = PortCountersStage(PORT_STAGE_STATE, stage);
 
     bool lit = mesh.lit && lightsLit;
-    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.lit, lit);
-    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.directionals, lit && mesh.directionals && lightsDirectional);
-    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.dayNight, dayNightBalance >= 0.0f);
-    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.fog, state.fog);
-    C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.materialColor, mesh.color.red / 255.0f,
-                  mesh.color.green / 255.0f, mesh.color.blue / 255.0f, mesh.color.alpha / 255.0f);
-    C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.surface, mesh.surfaceAmbient, mesh.surfaceDiffuse, 0.0f, 0.0f);
-    C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.shading, dayNightBalance, view.fogScale, view.fogOffset, 0.0f);
+    // task-6.33: superseded, every value every draw
+    // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.lit, lit);
+    // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.directionals, lit && mesh.directionals && lightsDirectional);
+    // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.dayNight, dayNightBalance >= 0.0f);
+    // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.fog, state.fog);
+    // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.materialColor, mesh.color.red / 255.0f,
+    //               mesh.color.green / 255.0f, mesh.color.blue / 255.0f, mesh.color.alpha / 255.0f);
+    // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.surface, mesh.surfaceAmbient, mesh.surfaceDiffuse, 0.0f, 0.0f);
+    // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.shading, dayNightBalance, view.fogScale, view.fogOffset, 0.0f);
+    SetBoolUniforms(lit, lit && mesh.directionals && lightsDirectional, dayNightBalance >= 0.0f, state.fog);
+    SetUniform(worldUniforms.materialColor, uniformCache.material, uniformCache.materialValid, mesh.color.red / 255.0f,
+               mesh.color.green / 255.0f, mesh.color.blue / 255.0f, mesh.color.alpha / 255.0f);
+    SetUniform(worldUniforms.surface, uniformCache.surface, uniformCache.surfaceValid, mesh.surfaceAmbient,
+               mesh.surfaceDiffuse, 0.0f, 0.0f);
+    SetUniform(worldUniforms.shading, uniformCache.shading, uniformCache.shadingValid, dayNightBalance, view.fogScale,
+               view.fogOffset, 0.0f);
     // task-6.24: car env map and specular
     ApplyPass(lit && mesh.directionals);
     if (RENDER_DEBUG) {
@@ -2333,12 +2451,16 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         }
     }
 
+    if (timing)
+        stage = PortCountersStage(PORT_STAGE_UNIFORMS, stage);
+
     if (!native.bufferValid || native.vertexBuffer != mesh.vertices) {
         C3D_BufInfo *buffers = C3D_GetBufInfo();
         BufInfo_Init(buffers);
         BufInfo_Add(buffers, mesh.vertices, sizeof(PortWorldVertex), 5, 0x43210);
         native.vertexBuffer = mesh.vertices;
         native.bufferValid = true;
+        PortCountersChange(PORT_CHANGE_BUFFER);
     }
     for (int eye = 0; eye < view.eyes; eye++) {
         if (view.eyes > 1) {
@@ -2347,6 +2469,8 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         }
         C3D_DrawElements(mesh.primitive, (int)mesh.numIndices, C3D_UNSIGNED_SHORT, mesh.indices);
     }
+    if (timing)
+        PortCountersStage(PORT_STAGE_SUBMIT, stage);
     frameStats.draws++;
     frameStats.vertices += mesh.numVertices;
     frameStats.indices += mesh.numIndices;
@@ -2629,6 +2753,34 @@ void ReportCommandBuffer()
     PortTexCacheReport("frames", true);
 }
 
+// task-6.32: start a frame on its schedule
+// - C3D_FrameCounter(0): top-screen blanks (renderqueue.c)
+// - early: wait for the scheduled blank
+// - late: start at once, no blank wait
+// - over a period late: restart the schedule
+// - as PC's WaitForFrameLimit (osw.cpp)
+void PaceFrame()
+{
+    u32 now = C3D_FrameCounter(0);
+    if (!framePaced || (s32)(now - nextFrameVBlank) > (s32)FRAME_VBLANKS)
+        nextFrameVBlank = now;
+    // As C3D_FrameSync: vblank callback runs before the wake
+    while ((s32)(C3D_FrameCounter(0) - nextFrameVBlank) < 0)
+        gspWaitForAnyEvent();
+    nextFrameVBlank += FRAME_VBLANKS;
+    framePaced = true;
+}
+
+// task-6.32: the last present latched before a transfer
+// - the transfer writes the buffer still shown
+// - gspPresentBuffer latches at the next blank
+// - so no tearing and no replaced present
+void WaitPresentLatched()
+{
+    for (int i = 0; i < MAX_PRESENT_WAITS && gspIsPresentPending(GFX_TOP); i++)
+        gspWaitForVBlank0();
+}
+
 RwBool RasterShow(void *, void *, RwInt32)
 {
     if (frameActive) {
@@ -2642,9 +2794,14 @@ RwBool RasterShow(void *, void *, RwInt32)
         // task-8.6: superseded implicit whole-heap flush
         // C3D_FrameEnd(0);
         PortGpuFrameFlush();
+        unsigned long long latch = PortCountersNow();
+        WaitPresentLatched();
+        unsigned long long latched = PortCountersNow();
         // GSP flushes the command list itself
         C3D_FrameEnd(GX_CMDLIST_FLUSH);
-        PortCountersFramePresent(ending, PortCountersNow(), commandBytes);
+        // task-6.32: superseded, no present wait
+        // PortCountersFramePresent(ending, PortCountersNow(), commandBytes);
+        PortCountersFramePresent(ending, PortCountersNow(), commandBytes, latched - latch);
         frameActive = false;
         // task-6.1: superseded
         // if (presentedFrames < 1) {
@@ -2669,7 +2826,9 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         //     return FALSE;
         // SYNCDRAW's two waits, timed apart
         unsigned long long start = PortCountersNow();
-        C3D_FrameSync();
+        // task-6.32: superseded blank wait every frame
+        // C3D_FrameSync();
+        PaceFrame();
         unsigned long long synced = PortCountersNow();
         if (!C3D_FrameBegin(0))
             return FALSE;
