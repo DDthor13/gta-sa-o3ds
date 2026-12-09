@@ -4,9 +4,13 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ctru_abi_3ds.h"
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "heap_split_3ds.h"
+
+// task-5.11: port sources use 32-bit enums
+PORT_ABI_CHECK(port_enum_view, __ARM_SIZEOF_MINIMAL_ENUM == 4);
 
 extern "C" {
 extern char *fake_heap_start;
