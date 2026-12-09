@@ -142,6 +142,8 @@ struct Totals {
     unsigned long long streamUs;
     unsigned logLines;
     unsigned long long logUs;
+    // task-6.42: longest single log write
+    unsigned long long logMaxUs;
     // Counter overhead: tick reads, block print, log
     unsigned long long self;
     // task-6.33: node calls, sampled stage ticks
@@ -209,6 +211,7 @@ volatile unsigned streamUs;
 // Written by any thread that logs
 volatile unsigned logLines;
 volatile unsigned logUs;
+volatile unsigned logMaxUs;
 Tour tour;
 // Tick reads by this module, and one read's cost
 unsigned tickReads;
@@ -286,6 +289,8 @@ void Add(Totals &into, const Totals &from)
     into.streamUs += from.streamUs;
     into.logLines += from.logLines;
     into.logUs += from.logUs;
+    if (from.logMaxUs > into.logMaxUs)
+        into.logMaxUs = from.logMaxUs;
     into.self += from.self;
     into.nodes += from.nodes;
     into.timedNodes += from.timedNodes;
@@ -503,7 +508,7 @@ void WriteLog(const Totals &t)
     snprintf(detail, sizeof(detail),
              "n=%u frame=%lu/%lu fps=%lu.%lu update=%lu render=%lu end=%lu vsync=%lu gpuWait=%lu rest=%lu skin=%lu "
              "tex=%lu screen=%lu flush=%lux%lu blanket=%ld gpu=%lu draws=%lu/%lu tris=%lu verts=%lu gx=%lu/%lu "
-             "skinned=%lu/%lu stream=%u/%luKiB/%luus log=%u/%luus refresh=%lu self=%lu",
+             "skinned=%lu/%lu stream=%u/%luKiB/%luus log=%u/%luus/%luus refresh=%lu self=%lu",
              t.frames, PerFrameUs(t, t.frame), (unsigned long)TicksToUs(t.maxFrame), rate / 10, rate % 10,
              PerFrameUs(t, t.update),
              PerFrameUs(t, t.render), PerFrameUs(t, t.end), PerFrameUs(t, t.sync), PerFrameUs(t, t.gpuWait),
@@ -514,7 +519,8 @@ void WriteLog(const Totals &t)
              PerFrame(t, t.im2dDraws), PerFrame(t, t.triangles), PerFrame(t, t.vertices),
              t.presents ? (unsigned long)(t.commandBytes / t.presents) : 0, (unsigned long)t.commandPeak,
              PerFrame(t, t.skinned), PerFrame(t, t.skinVertices), t.streamReads, (unsigned long)t.streamKiB,
-             (unsigned long)t.streamUs, t.logLines, (unsigned long)t.logUs, RefreshUs(), PerFrameUs(t, t.self));
+             (unsigned long)t.streamUs, t.logLines, (unsigned long)t.logUs,
+             (unsigned long)t.logMaxUs, RefreshUs(), PerFrameUs(t, t.self));
     // task-6.31: place and free memory, appended
     // - the pools line carries texture and streaming
     size_t used = strlen(detail);
@@ -566,6 +572,7 @@ void EndInterval(unsigned long long now)
     stream.streamUs = __sync_lock_test_and_set(&streamUs, 0);
     stream.logLines = __sync_lock_test_and_set(&logLines, 0);
     stream.logUs = __sync_lock_test_and_set(&logUs, 0);
+    stream.logMaxUs = __sync_lock_test_and_set(&logMaxUs, 0);
     Add(screen, stream);
     Add(logged, stream);
     SampleMemory();
@@ -833,8 +840,12 @@ void PortCountersStream(size_t bytes, unsigned long long start)
 
 void PortCountersLog(unsigned long long start)
 {
+    unsigned us = (unsigned)TicksToUs(svcGetSystemTick() - start);
     __sync_fetch_and_add(&logLines, 1u);
-    __sync_fetch_and_add(&logUs, (unsigned)TicksToUs(svcGetSystemTick() - start));
+    __sync_fetch_and_add(&logUs, us);
+    // Callers hold the diagnostics lock
+    if (us > logMaxUs)
+        logMaxUs = us;
 }
 
 void PortCountersPlace(float x, float y, float z)
