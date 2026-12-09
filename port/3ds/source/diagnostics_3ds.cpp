@@ -47,8 +47,10 @@ bool measureFull;
 char measureBuffer[MEASURE_BUFFER_BYTES];
 size_t measureUsed;
 // task-8.21: start-up lines the header repeats
-// - kept while the file is closed
-const char *const HEADER_PREFIXES[] = {"build: ", "memory grant: "};
+// - kept whenever they are written
+// task-8.21: superseded, no draw distance
+// const char *const HEADER_PREFIXES[] = {"build: ", "memory grant: "};
+const char *const HEADER_PREFIXES[] = {"build: ", "memory grant: ", "draw distance: "};
 const size_t HEADER_LINES = sizeof(HEADER_PREFIXES) / sizeof(HEADER_PREFIXES[0]);
 char headerLine[HEADER_LINES][384];
 size_t headerLength[HEADER_LINES];
@@ -234,19 +236,27 @@ size_t FormatLine(char *line, size_t size, const char *text)
 }
 
 // task-8.19: lines that belong in the measurement file
+// - any "<tag> snap: " line, so a new family needs no change here
+// - the other lines by prefix
 bool IsMeasurement(const char *text)
 {
-    // task-8.21: the render and update snap lines, the header lines
+    // task-8.21: superseded, a prefix per snap family
+    // static const char *const prefixes[] = {
+    //     "counters snap: ", "visibility snap: ", "test input: snap: ", "test input: script loaded",
+    //     "test input: script error", "test switch: player control", "exit requested: ",
+    //     "counters render snap: ", "counters update snap: ", "counters update counts snap: ", "counters vis snap: ",
+    //     "build: ", "memory grant: ", "draw distance: ",
+    // };
     static const char *const prefixes[] = {
-        "counters snap: ", "visibility snap: ", "test input: snap: ", "test input: script loaded",
-        "test input: script error", "test switch: player control", "exit requested: ",
-        "counters render snap: ", "counters update snap: ", "counters update counts snap: ", "counters vis snap: ",
-        "build: ", "memory grant: ", "draw distance: ",
+        "test input: snap: ", "test input: script loaded", "test input: script error", "test switch: player control",
+        "exit requested: ",   "build: ",                   "memory grant: ",          "draw distance: ",
     };
     for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++)
         if (strncmp(text, prefixes[i], strlen(prefixes[i])) == 0)
             return true;
-    return false;
+    // The tag ends at the first colon
+    const char *colon = strchr(text, ':');
+    return colon && colon - text > 5 && strncmp(colon - 5, " snap", 5) == 0;
 }
 
 // Pending bytes out in one synced append
@@ -276,15 +286,14 @@ void AddMeasurement(const char *line, size_t length)
 // A measurement line joins the file
 void QueueMeasurement(const char *text, const char *line, size_t length)
 {
-    if (measureFile < 0) {
-        // task-8.21: the header repeats these
-        for (size_t i = 0; i < HEADER_LINES && length && length <= sizeof(headerLine[i]); i++)
-            if (strncmp(text, HEADER_PREFIXES[i], strlen(HEADER_PREFIXES[i])) == 0) {
-                memcpy(headerLine[i], line, length);
-                headerLength[i] = length;
-            }
+    // task-8.21: kept for the header of each run
+    for (size_t i = 0; i < HEADER_LINES && length && length <= sizeof(headerLine[i]); i++)
+        if (strncmp(text, HEADER_PREFIXES[i], strlen(HEADER_PREFIXES[i])) == 0) {
+            memcpy(headerLine[i], line, length);
+            headerLength[i] = length;
+        }
+    if (measureFile < 0)
         return;
-    }
     if (measureFull || !length || !IsMeasurement(text))
         return;
     size_t total = measureSize + measureUsed;

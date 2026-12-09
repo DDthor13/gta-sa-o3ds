@@ -45,7 +45,10 @@ CLEAN = EXCERPT.replace("819684127+", "819684127")
 # Header lines of a scripted run: start-up lines of the emulator run and the measure line
 GRANT_LINE = ("memory grant: limit=126976 KiB used=9060 KiB granted=117916 KiB memtype=6 region=98304 KiB mode=full "
               "required=69632 KiB heap=56476 KiB linear=61440 KiB forced=0 KiB texturePool=32768 KiB streaming=20480 KiB")
-FAMILIES_LINE = "measure: counters=1 update=1 render=1 visparts=0"
+FAMILIES_LINE = "measure: counters=1 visibility=1 visrest=1 bands=1 update=1 render=1 visparts=0"
+REST_LINE = "detail=5/200 grass=40/320 plants=1200/30 batches=44 transform=900 submit=1500"
+BANDS_LINE = "b0=1.2/30/6000/2400 b20=0.4/10/2000/900 b53=0.0/0/0/0 b99=0.0/0/0/0 b212=0.0/0/0/0"
+LATER_LINE = "alpha=3 beta=4/5"
 VIS_LINE = ("n=148 rest=900 prep=12 occluders=30 near=210 far=160 lod=44 create=8/2 decide=60/90 screen=30/40 occluded=12/20 "
             "add=44/80 request=10/12 sectors=14/6 nodes=300/120 decisions=90/40 lodList=3 timed=40 every=0 switch=900ns")
 
@@ -530,14 +533,15 @@ class HeaderTests(MeasureTests):
         self.assertEqual(run.grant["mode"], "full")
         self.assertEqual(run.grant["granted"], "117916")
         self.assertEqual(run.draw, "1.000 default")
-        self.assertEqual(run.families, {"counters": "1", "update": "1", "render": "1", "visparts": "0"})
+        self.assertEqual(run.families, {"counters": "1", "visibility": "1", "visrest": "1", "bands": "1", "update": "1",
+                                        "render": "1", "visparts": "0"})
         self.assertEqual(measure_compare.build_form(run.build), "3dsx")
         self.assertEqual(measure_compare.build_commit(run.build), "819684127")
 
     def test_the_first_header_line_wins_and_a_file_without_one_is_named(self):
         text = header_of() + header_of(build="other cia", draw="draw distance: 0.500 x",
                                        grant=GRANT_LINE.replace("mode=full", "mode=reduced"),
-                                       families="measure: counters=1 update=0 render=0 visparts=0")
+                                       families=FAMILIES_LINE.replace("update=1 render=1", "update=0 render=0"))
         run = measure_compare.parse_run(self.write("twice.log", text + EXCERPT))
         self.assertEqual((run.build, run.draw), ("819684127 3dsx", "1.000 default"))
         self.assertEqual(run.grant["mode"], "full")
@@ -554,7 +558,7 @@ class HeaderTests(MeasureTests):
         self.has("build 819684127 3dsx", line)
         self.has("grant mode=full granted=117916 heap=56476 linear=61440 texturePool=32768 streaming=20480", line)
         self.has("draw distance 1.000 default", line)
-        self.has("families counters=1 update=1 render=1 visparts=0", line)
+        self.has("families counters=1 visibility=1 visrest=1 bands=1 update=1 render=1 visparts=0", line)
 
     def test_snap_lines_of_update_counts_and_vis_join_their_snap(self):
         text = header_of() + EXCERPT.split("\n", 2)[2] + stamped(update_snap_lines("grove.0") + update_snap_lines("market.0", 2))
@@ -585,7 +589,7 @@ class HeaderTests(MeasureTests):
         a = header_of() + EXCERPT.split("\n", 2)[2]
         other_grant = GRANT_LINE.replace("mode=full", "mode=reduced").replace("granted=117916", "granted=99000")
         b = header_of(build="819684127 cia", grant=other_grant, draw="draw distance: 0.500 file",
-                      families="measure: counters=1 update=1 render=0 visparts=1") + EXCERPT.split("\n", 2)[2]
+                      families=FAMILIES_LINE.replace("render=1 visparts=0", "render=0 visparts=1")) + EXCERPT.split("\n", 2)[2]
         first, second = self.write("a.log", a), self.write("b.log", b)
         _, out, _ = self.run_tool(first, second)
         notes = out[out.index("== Notes =="):]
@@ -610,7 +614,7 @@ class HeaderTests(MeasureTests):
     def test_a_column_the_other_build_cannot_write_says_so(self):
         render = stamped([render_line("grove.0")])
         a = header_of() + EXCERPT.split("\n", 2)[2] + render
-        b = header_of(families="measure: counters=1 update=1 render=0 visparts=0") + EXCERPT.split("\n", 2)[2]
+        b = header_of(families=FAMILIES_LINE.replace("render=1", "render=0")) + EXCERPT.split("\n", 2)[2]
         _, out, _ = self.run_tool(self.write("a.log", a), self.write("b.log", b))
         notes = out[out.index("== Notes =="):]
         self.has("snap columns only in A", notes)
@@ -630,6 +634,69 @@ class HeaderTests(MeasureTests):
         bare = EXCERPT.split("\n", 2)[2]
         _, out, _ = self.run_tool(self.write("c.log", a), self.write("d.log", bare))
         self.has("render.*: B has no measure line, so it cannot say whether its build writes render lines", out)
+
+
+class SnapFamilyTests(MeasureTests):
+    def snap_lines(self, label):
+        return stamped([f"visibility rest snap: label={label} {REST_LINE}", f"vehicle bands snap: label={label} {BANDS_LINE}",
+                        f"later thing snap: label={label} {LATER_LINE}"])
+
+    def test_rest_bands_and_an_unknown_family_join_their_snap(self):
+        text = header_of() + EXCERPT.split("\n", 2)[2] + self.snap_lines("grove.0")
+        run = measure_compare.parse_run(self.write("measure.log", text))
+        values = run.snaps[("grove.0", 0)].values
+        self.assertEqual(values["rest.grass"], 40)
+        self.assertEqual(values["rest.grass[2]"], 320)
+        self.assertEqual(values["rest.plants[2]"], 30)
+        self.assertEqual(values["rest.batches"], 44)
+        self.assertEqual(values["rest.submit"], 1500)
+        self.assertEqual(values["bands.b0"], 1.2)
+        self.assertEqual(values["bands.b0[4]"], 2400)
+        self.assertEqual(values["later_thing.alpha"], 3)
+        self.assertEqual(values["later_thing.beta[2]"], 5)
+        for name in ("rest.grass", "bands.b212[2]", "later_thing.beta"):
+            self.assertIn(name, run.snap_columns)
+        self.assertEqual(run.windows[0].values.get("rest.grass"), None)
+        self.assertNotIn("rest.grass", run.snaps[("grove.90", 0)].values)
+
+    def test_the_context_line_is_not_an_unknown_family(self):
+        run = measure_compare.parse_run(self.write("measure.log", EXCERPT))
+        self.assertFalse(any(name.startswith("test_input") for name in run.snap_columns))
+        self.assertEqual(run.snaps[("grove.0", 0)].context["clock"], "12:04")
+
+    def test_periodic_rest_and_bands_lines_join_their_window(self):
+        lines = EXCERPT.splitlines(keepends=True)
+        at = next(index for index, line in enumerate(lines) if "counters update counts: " in line)
+        lines.insert(at + 1, stamped([f"visibility rest: {REST_LINE}", f"vehicle bands: {BANDS_LINE}"]))
+        run = measure_compare.parse_run(self.write("window.log", "".join(lines)))
+        self.assertEqual(run.windows[0].values["rest.grass"], 40)
+        self.assertEqual(run.windows[0].values["bands.b20"], 0.4)
+        self.assertNotIn("rest.grass", run.snap_columns)
+
+    def test_a_missing_family_is_explained_by_the_other_header(self):
+        a = header_of() + EXCERPT.split("\n", 2)[2] + self.snap_lines("grove.0")
+        none = "measure: counters=1 visibility=1 visrest=0 bands=0 update=1 render=1 visparts=0"
+        b = header_of(families=none) + EXCERPT.split("\n", 2)[2]
+        _, out, _ = self.run_tool(self.write("a.log", a), self.write("b.log", b))
+        notes = out[out.index("== Notes =="):]
+        self.has("rest.*: B cannot contain them, its build writes no visrest lines (visrest=0)", notes)
+        self.has("bands.*: B cannot contain them, its build writes no bands lines (bands=0)", notes)
+        self.lacks("later_thing.*:", notes)
+
+    def test_a_file_without_visibility_lines_is_explained_by_its_header(self):
+        a = header_of() + EXCERPT.split("\n", 2)[2]
+        b = header_of(families=FAMILIES_LINE.replace("visibility=1", "visibility=0")) + drop_kind(
+            EXCERPT.split("\n", 2)[2], "visibility snap")
+        _, out, _ = self.run_tool(self.write("a.log", a), self.write("b.log", b))
+        self.has("visibility.*: B cannot contain them, its build writes no visibility lines (visibility=0)", out)
+
+    def test_a_header_without_the_family_key_says_it_does_not_name_it(self):
+        a = header_of() + EXCERPT.split("\n", 2)[2] + self.snap_lines("grove.0")
+        old = "measure: counters=1 update=1 render=1 visparts=0"
+        b = header_of(families=old) + EXCERPT.split("\n", 2)[2]
+        _, out, _ = self.run_tool(self.write("a.log", a), self.write("b.log", b))
+        self.has("rest.*: B's measure line does not name visrest lines", out)
+        self.has("line families differ: visibility A=1 B=?, visrest A=1 B=?, bands A=1 B=?", out)
 
 
 class DocumentTests(MeasureTests):

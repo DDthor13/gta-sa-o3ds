@@ -15,6 +15,11 @@ set_property(TARGET draw_distance_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(draw_distance_3ds_test PRIVATE ../include)
 add_test(NAME draw_distance_3ds COMMAND draw_distance_3ds_test)
 
+add_executable(vehicle_lod_3ds_test vehicle_lod_3ds.cpp ../source/vehicle_lod_3ds.cpp ../source/draw_distance_3ds.cpp)
+set_property(TARGET vehicle_lod_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(vehicle_lod_3ds_test PRIVATE ../include)
+add_test(NAME vehicle_lod_3ds COMMAND vehicle_lod_3ds_test)
+
 add_executable(persistence_test
   persistence.cpp
   ../source/persistence_3ds.cpp

@@ -20,7 +20,7 @@ const size_t LOG_SIZE_LIMIT = 32 * 1024;
 const char MEASURE_PATH[] = "sdmc:/3ds/gtasa/user/measure.log";
 const size_t MEASURE_LIMIT = 1024 * 1024;
 // task-8.21: families a build writes
-const char FAMILIES[] = "counters=1 update=1 render=1 visparts=0";
+const char FAMILIES[] = "counters=1 visibility=1 visrest=1 bands=1 update=1 render=1 visparts=0";
 
 int failures;
 u64 now;
@@ -168,10 +168,18 @@ size_t Count(const std::string &text, const char *needle)
 }
 
 // task-8.19: a snap as the counters write it
-// - task-8.21: seven lines, about 2.3 KiB with the stamps
-const char *const SNAP_KINDS[] = {"counters snap", "visibility snap", "counters render snap", "counters update snap",
-                                  "counters update counts snap", "counters vis snap"};
-const int SNAP_PADDING[] = {380, 280, 330, 290, 130, 330};
+// - task-8.21: nine lines, about 2.4 KiB with the stamps
+// - the last kind is no family the whitelist knows
+const char *const SNAP_KINDS[] = {"counters snap",
+                                  "visibility snap",
+                                  "counters render snap",
+                                  "counters update snap",
+                                  "counters update counts snap",
+                                  "counters vis snap",
+                                  "visibility rest snap",
+                                  "vehicle bands snap",
+                                  "later family snap"};
+const int SNAP_PADDING[] = {380, 280, 330, 290, 130, 330, 150, 130, 100};
 const int SNAP_KIND_COUNT = sizeof(SNAP_KINDS) / sizeof(SNAP_KINDS[0]);
 
 void Snap(int number)
@@ -237,13 +245,18 @@ void TestMeasurementNeedsAScript()
     PortDiagReport("counters update counts", "n=1");
     PortDiagReport("counters vis", "n=1");
     PortDiagReport("counters render", "n=1");
+    PortDiagReport("visibility rest", "grass=1/2");
+    PortDiagReport("vehicle bands", "b0=1/2/3/4");
+    PortDiagEvent("test", "snap: not a family");
+    PortDiagEvent("counters snapshot", "label=x");
+    PortDiagEvent("ssnap", "label=x");
     PortDiagEvent("test switch", "new game");
     PortDiagEvent("test switch", "player control");
     std::string text = ReadFile(MEASURE_PATH);
     CHECK(Count(text, "\n") == 6);
     size_t build = text.find("] build: 819684127+ 3dsx\n");
     size_t grant = text.find("] memory grant: limit=126976 KiB granted=117916 KiB mode=full\n");
-    size_t measure = text.find("] measure: counters=1 update=1 render=1 visparts=0\n");
+    size_t measure = text.find("] measure: counters=1 visibility=1 visrest=1 bands=1 update=1 render=1 visparts=0\n");
     size_t distance = text.find("] draw distance: scale 0.50\n");
     size_t loaded = text.find("] test input: script loaded: 3 steps\n");
     CHECK(build != std::string::npos && grant != std::string::npos && measure != std::string::npos);
@@ -257,8 +270,28 @@ void TestMeasurementNeedsAScript()
     CHECK(text.empty());
     PortDiagEvent("test input: script loaded", "3 steps");
     text = ReadFile(MEASURE_PATH);
-    CHECK(Count(text, "\n") == 4);
+    // Build, grant, draw distance (logged after the first header), measure, script
+    CHECK(Count(text, "\n") == 5);
     CHECK(text.find("] build: 819684127+ 3dsx\n") != std::string::npos);
+    CHECK(text.find("] draw distance: scale 0.50\n") < text.find("] measure: "));
+    CHECK(Count(text, "] draw distance: ") == 1);
+    // A new value logged before the next run replaces the kept line
+    PortDiagEvent("draw distance", "scale 0.25");
+    PortDiagMeasureBegin(FAMILIES);
+    PortDiagEvent("build", "later 3dsx");
+    PortDiagEvent("memory grant", "mode=late");
+    PortDiagEvent("test input: script error", "line 4");
+    PortDiagEvent("test input: script loaded", "3 steps");
+    text = ReadFile(MEASURE_PATH);
+    CHECK(text.find("] memory grant: mode=late\n") != std::string::npos);
+    CHECK(text.find("] memory grant: mode=late\n") > text.find("] measure: "));
+    CHECK(text.find("] test input: script error: line 4\n") != std::string::npos);
+    CHECK(Count(text, "] draw distance: scale 0.25\n") == 1);
+    CHECK(text.find("scale 0.50") == std::string::npos);
+    // The header has the old build; a build logged now follows the measure line
+    CHECK(text.find("] build: 819684127+ 3dsx\n") < text.find("] measure: "));
+    CHECK(text.find("] build: later 3dsx\n") != std::string::npos);
+    CHECK(text.find("] build: later 3dsx\n") > text.find("] measure: "));
     // The same lines are in the log
     CHECK(ReadFile(LOG_PATH).find("test switch: player control") != std::string::npos);
 }
@@ -340,8 +373,8 @@ void TestMeasurementCap()
     PortDiagMeasureBegin(FAMILIES);
     CHECK(ReadFile(MEASURE_PATH).empty());
     PortDiagEvent("test input: script loaded", "9 steps");
-    // The header repeats, then the script line
-    CHECK(Count(ReadFile(MEASURE_PATH), "\n") == 4);
+    // The header repeats (build, grant, draw distance, measure), then the script line
+    CHECK(Count(ReadFile(MEASURE_PATH), "\n") == 5);
 }
 
 // task-8.19: short lines end the file just under the limit

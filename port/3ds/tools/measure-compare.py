@@ -16,6 +16,9 @@ Lines read (the column group names the line):
   counters update counts [snap]    -> counts.KEY
   counters vis [snap]              -> vis.KEY
   visibility snap / visibility     -> visibility.KEY
+  visibility rest [snap]           -> rest.KEY
+  vehicle bands [snap]             -> bands.KEY
+  any other "TAG snap" line        -> TAG.KEY (spaces as _), per label
   counters pools, draw cost        -> pools.KEY, draw.KEY
   test input: snap                 -> clock, weather, far of the snap
   build, memory grant, draw distance, measure
@@ -73,12 +76,19 @@ KINDS = (
     ("counters snap", "counters", "start-snap"),
     ("counters", "counters", "start-window"),
     ("draw cost", "draw", "attach"),
+    ("visibility rest snap", "rest", "snap"),
+    ("visibility rest", "rest", "attach"),
     ("visibility snap", "visibility", "snap"),
     ("visibility", "visibility", "attach"),
+    ("vehicle bands snap", "bands", "snap"),
+    ("vehicle bands", "bands", "attach"),
 )
+# Any other "<tag> snap: label=..." line is read as a snap group named by its tag
+UNKNOWN_SNAP = re.compile(r"^([a-z][a-z ]*) snap: (.*)$")
 # Column group to the family a build writes it under
-GROUP_FAMILY = {"counters": "counters", "visibility": "counters", "draw": "counters", "pools": "counters",
-                "update": "update", "counts": "update", "vis": "update", "render": "render"}
+GROUP_FAMILY = {"counters": "counters", "draw": "counters", "pools": "counters", "visibility": "visibility",
+                "rest": "visrest", "bands": "bands", "update": "update", "counts": "update", "vis": "update",
+                "render": "render"}
 GRANT_KEYS = ("mode", "granted", "heap", "linear", "texturePool", "streaming")
 CONTEXT_KIND = "test input: snap"
 CONTEXT_COLUMNS = ("clock", "weather", "far")
@@ -154,6 +164,9 @@ def split_kind(body):
     for kind, group, role in KINDS:
         if body.startswith(kind + ": "):
             return kind, group, role, body[len(kind) + 2:]
+    unknown = UNKNOWN_SNAP.match(body)
+    if unknown:
+        return unknown.group(1) + " snap", unknown.group(1).replace(" ", "_"), "snap", unknown.group(2)
     return None
 
 
@@ -327,6 +340,8 @@ def absence_reasons(tag, columns, other_tag, other):
             notes.append(f"  {group}.*: {other_tag} has no measure line, so it cannot say whether its build writes {family} lines")
         elif other.families.get(family) == "0":
             notes.append(f"  {group}.*: {other_tag} cannot contain them, its build writes no {family} lines ({family}=0)")
+        elif family not in other.families:
+            notes.append(f"  {group}.*: {other_tag}'s measure line does not name {family} lines")
         else:
             notes.append(f"  {group}.*: {other_tag} lists {family}={other.families.get(family, '?')} yet has none")
     return notes

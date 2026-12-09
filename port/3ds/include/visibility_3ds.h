@@ -22,7 +22,15 @@ struct PortEntityScope {
     const void *entity;
     int entityClass;
     int record;
+    // task-6.40: vehicle distance band, 0 none
+    int band;
 };
+
+// task-6.40: vehicle bands' upper edges, metres
+// - 20 component culling, 99 the low-detail switch
+// - 53 that switch at 240 of 448 rows
+// - 212 vehicles not drawn beyond, big ones excepted
+#define GTASA_3DS_VEHICLE_BANDS 5
 
 // Projected diameter counted as small, pixels
 #define GTASA_3DS_SMALL_PIXELS 4.0f
@@ -48,6 +56,8 @@ void PortVisibilityLeave(PortEntityScope outer);
 void PortVisibilityCull(bool culled);
 // One atomic's model triangles, to the current class
 void PortVisibilityModelTriangles(int triangles);
+// task-6.40: current vehicle's camera distance, metres
+void PortVisibilityVehicleDistance(float metres);
 #else
 static inline bool PortVisibilityCounting()
 {
@@ -69,6 +79,7 @@ static inline PortEntityScope PortVisibilityEnter(const void *, const void *, Po
 static inline void PortVisibilityLeave(PortEntityScope) {}
 static inline void PortVisibilityCull(bool) {}
 static inline void PortVisibilityModelTriangles(int) {}
+static inline void PortVisibilityVehicleDistance(float) {}
 #endif
 
 #endif
