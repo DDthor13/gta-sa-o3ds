@@ -6,6 +6,9 @@
 #include "../Renderer/color.h"
 #include "dma.h"
 #include "../Renderer/color.h"
+#ifdef PLATFORM_3DS
+#include "draw_distance_3ds.h"
+#endif
 
 class CTimeCycleBox
 {
@@ -246,8 +249,14 @@ public:
     static float GetAmbientBlue_BeforeBrightness();
     static Int16 GetLightShadowStrength() { return m_CurrentColours.m_nLightShadowStrength; }
     static Int16 GetPoleShadowStrength() { return m_CurrentColours.m_nPoleShadowStrength; }
+#ifdef PLATFORM_3DS
+    // task-8.7: far clip and fog start follow the run-time draw distance scale
+    static float GetFarClip() { return m_CurrentColours.m_fFarClip * PortDrawDistanceScale(); }
+    static float GetFogStart() { return m_CurrentColours.m_fFogStart * PortDrawDistanceScale(); }
+#else
     static float GetFarClip() { return m_CurrentColours.m_fFarClip; }
     static float GetFogStart() { return m_CurrentColours.m_fFogStart; }
+#endif
     // after the getters, where libGTASA's DWARF declares them (TimeCycle.h:382-384, GetFarClip :344): Main.obj's copies
     // come after GetFarClip's and GetFogStart's in the original (53d550-53d570)
     static void SetFogRed(uint16 Fog) { m_CurrentColours.m_nSkyBottomRed = Fog; }

@@ -359,6 +359,46 @@ sdmc_directory=/private/assets/
         self.assertTrue(game.previous.exists())
         self.assertEqual(saved, game.everything())
 
+    def test_draw_distance_file_exists_only_inside_the_run(self):
+        profile = Path(self.temporary.name)
+        target = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.DRAW_DISTANCE_FILE
+        self.assertFalse(target.exists())
+        with emulator_run.NewGameSwitch(profile, True, None, "0.7"):
+            self.assertEqual(target.read_text(encoding="utf-8"), "0.7\n")
+        self.assertFalse(target.exists())
+        with self.assertRaises(RuntimeError):
+            with emulator_run.NewGameSwitch(profile, True, None, "0.5"):
+                raise RuntimeError("run failed")
+        self.assertFalse(target.exists())
+
+    def test_run_without_the_option_removes_a_stale_draw_distance_file(self):
+        profile = Path(self.temporary.name)
+        emulator_run.set_draw_distance(profile, "0.4")
+        target = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.DRAW_DISTANCE_FILE
+        self.assertTrue(target.is_file())
+        with emulator_run.NewGameSwitch(profile, True):
+            self.assertFalse(target.exists())
+
+    def test_draw_distance_option_is_parsed_and_checked(self):
+        argv = ["emulator-run.py", "--profile", self.temporary.name]
+        elf = Path(self.temporary.name) / "game.elf"
+        rom = Path(self.temporary.name) / "game.3dsx"
+        for path in (elf, rom):
+            path.write_text("", encoding="utf-8")
+        app = Path(self.temporary.name) / "Azahar.app" / "Contents" / "MacOS"
+        app.mkdir(parents=True)
+        (app / "azahar").write_text("", encoding="utf-8")
+        base = argv + ["--elf", str(elf), "--app", str(app.parent.parent), "--output", str(emulator_run.ROOT / "build" / "3ds" / "emulator" / "unit"), str(rom)]
+        with mock.patch.object(sys, "argv", base):
+            self.assertIsNone(emulator_run.parse_args().draw_distance)
+        with mock.patch.object(sys, "argv", base + ["--draw-distance", "0.5"]):
+            options = emulator_run.parse_args()
+        self.assertEqual(options.draw_distance, "0.5")
+        self.assertEqual(options.marker, "state: GS_FRONTEND")
+        with mock.patch.object(sys, "argv", base + ["--draw-distance", "far"]), \
+                mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            emulator_run.parse_args()
+
 
 if __name__ == "__main__":
     unittest.main()

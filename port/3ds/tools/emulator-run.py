@@ -20,6 +20,10 @@ it.
 this run only and implies --new-game; from the player-control marker on, the
 game takes its button and stick states from the script.
 
+--draw-distance SCALE writes SCALE (a decimal number) to the profile as the
+draw-distance file for this run only; without it the file is removed, so the
+game runs at the desktop draw distance.
+
 The game keeps its log in headless.log and the generation before it in
 headless.prev.log. The runner follows both files during the run, so native.log
 holds the whole run in order and the marker is found after a rotation.
@@ -76,6 +80,7 @@ LOG_GAP_LINE = b"[runner] native log gap: rotated more than once between reads\n
 CONTROL_MARKER = "test switch: player control"
 NEW_GAME_MARKER = Path("3ds/gtasa/user/test-new-game")
 INPUT_SCRIPT = Path("3ds/gtasa/user/test-input")
+DRAW_DISTANCE_FILE = Path("3ds/gtasa/user/draw-distance")
 AZAHAR_DATA = Path("Library/Application Support/Azahar")
 FAULT_TYPE = re.compile(r"Exception Type:\s*([^\r\n]+)", re.IGNORECASE)
 FAULT_PC = re.compile(r"\bPC\s+0x([0-9a-fA-F]+)(?=\s|$)", re.MULTILINE)
@@ -227,21 +232,34 @@ def set_input_script(profile, source):
         target.unlink(missing_ok=True)
 
 
+def set_draw_distance(profile, text):
+    # task-8.7: write the scale file, or remove it
+    target = profile / AZAHAR_DATA / "sdmc" / DRAW_DISTANCE_FILE
+    if text is not None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text + "\n", encoding="utf-8")
+    else:
+        target.unlink(missing_ok=True)
+
+
 class NewGameSwitch:
     # Marker present only inside the block; absent before and after.
-    def __init__(self, profile, enabled, input_script=None):
+    def __init__(self, profile, enabled, input_script=None, draw_distance=None):
         self.profile = profile
         self.enabled = enabled
         self.input_script = input_script
+        self.draw_distance = draw_distance
 
     def __enter__(self):
         set_new_game_marker(self.profile, self.enabled)
         set_input_script(self.profile, self.input_script)
+        set_draw_distance(self.profile, self.draw_distance)
         return self
 
     def __exit__(self, *_):
         set_new_game_marker(self.profile, False)
         set_input_script(self.profile, None)
+        set_draw_distance(self.profile, None)
 
 
 def read_snapshot(path):
@@ -500,7 +518,11 @@ def run_attempt(options, profile, app, mode):
         previous_log.unlink(missing_ok=True)
         emulator_log.write_text("", encoding="utf-8")
         configure_profile(profile, mode)
-        with NewGameSwitch(profile, options.new_game, getattr(options, "input_script", None)), (output / "launcher.log").open("w", encoding="utf-8") as launcher_log:
+        # task-8.7: superseded, without the draw distance file
+        # with NewGameSwitch(profile, options.new_game, getattr(options, "input_script", None)), (output / "launcher.log").open("w", encoding="utf-8") as launcher_log:
+        switch = NewGameSwitch(profile, options.new_game, getattr(options, "input_script", None),
+                               getattr(options, "draw_distance", None))
+        with switch, (output / "launcher.log").open("w", encoding="utf-8") as launcher_log:
             try:
                 pid = launch_azahar(app, profile, options.rom, launcher_log)
                 result["pid"] = pid
@@ -590,7 +612,14 @@ def parse_args():
     parser.add_argument("--hold", type=float, default=0, help="seconds to keep running after the marker")
     parser.add_argument("--input-script", type=Path,
                         help="imply --new-game and drive the controls from this script after player control")
+    parser.add_argument("--draw-distance", metavar="SCALE",
+                        help="write this draw distance scale file for this run (the game clamps 0.3 to 1.0)")
     options = parser.parse_args()
+    if options.draw_distance is not None:
+        try:
+            float(options.draw_distance)
+        except ValueError:
+            parser.error(f"--draw-distance needs a decimal number: {options.draw_distance!r}")
     if options.until_control or options.input_script:
         options.new_game = True
     if options.marker is None:
