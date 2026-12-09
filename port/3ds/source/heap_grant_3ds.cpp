@@ -131,13 +131,19 @@ extern "C" void __system_allocateHeaps(void)
 
 bool PortHeapGrantReport()
 {
-    char detail[240];
+    // task-6.28: pools follow the split
+    if (grant.split.mode == PORT_HEAP_FULL || grant.split.mode == PORT_HEAP_REDUCED)
+        PortMemorySetBudgets(grant.split.texture, grant.split.streaming);
+    // task-6.28: superseded, room for the pools
+    // char detail[240];
+    char detail[320];
     snprintf(detail, sizeof(detail),
              "limit=%lu KiB used=%lu KiB granted=%lu KiB memtype=%lu region=%lu KiB mode=%s required=%lu KiB "
-             "heap=%lu KiB linear=%lu KiB forced=%lu KiB",
+             "heap=%lu KiB linear=%lu KiB forced=%lu KiB texturePool=%lu KiB streaming=%lu KiB",
              Kib(grant.limit), Kib(grant.current), Kib(grant.granted), (unsigned long)osGetApplicationMemType(),
              Kib(osGetMemRegionSize(MEMREGION_APPLICATION)), PortHeapModeName(grant.split.mode),
-             Kib(grant.split.required), Kib(__ctru_heap_size), Kib(__ctru_linear_heap_size), Kib(grant.forced));
+             Kib(grant.split.required), Kib(__ctru_heap_size), Kib(__ctru_linear_heap_size), Kib(grant.forced),
+             Kib(grant.split.texture), Kib(grant.split.streaming));
     PortDiagEvent("memory grant", detail);
 
     char line[128];
