@@ -63,6 +63,7 @@ extern "C" void PortMemoryGetUsage(PortMemoryUsage *usage)
     usage->freeVram = 16384;
     usage->streamingResident = 2048;
     usage->streamingBuffers = 1024;
+    usage->failedAllocations = 0;
     usage->degradedTextures = 3;
     usage->degradedBytes = 5120;
 }
@@ -81,8 +82,8 @@ int main()
     hostNow = 1100;
     PortDiagScreenFrame(1000000000);
     CHECK(Contains("state: GS_INIT_ONCE"));
-    CHECK(Contains("frame: 100.000 ms"));
-    CHECK(Contains("heap free: 4 KiB"));
+    CHECK(Contains("frame: 100.000 ms #2"));
+    CHECK(Contains("heap free: 4 KiB, 0 failed"));
     CHECK(Contains("linear free: 8 KiB"));
     CHECK(Contains("VRAM free: 16 KiB"));
     CHECK(Contains("stream: 2 + 1 KiB"));

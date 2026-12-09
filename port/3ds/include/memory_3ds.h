@@ -38,6 +38,7 @@ struct PortMemoryUsage {
     size_t freeVram;
     size_t streamingResident;
     size_t streamingBuffers;
+    unsigned int failedAllocations;
     unsigned int degradedTextures;
     size_t degradedBytes;
 };
