@@ -28,9 +28,14 @@ void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output)
 {
     memset(output, 0, sizeof(*output));
     output->leftX = ScaleStick(input.circleX);
-    output->leftY = ScaleStick(input.circleY);
+    // task-7.7: superseded
+    // output->leftY = ScaleStick(input.circleY);
+    // libctru up is positive
+    output->leftY = -ScaleStick(input.circleY);
     output->rightX = ScaleStick(input.cStickX);
-    output->rightY = ScaleStick(input.cStickY);
+    // task-7.7: superseded
+    // output->rightY = ScaleStick(input.cStickY);
+    output->rightY = -ScaleStick(input.cStickY);
 
     SetButton(output, 0, (input.buttons & PORT3DS_BUTTON_B) != 0);
     SetButton(output, 1, (input.buttons & PORT3DS_BUTTON_A) != 0);

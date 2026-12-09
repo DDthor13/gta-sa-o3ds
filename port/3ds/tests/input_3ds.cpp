@@ -54,17 +54,22 @@ static void CheckButtons()
 
 static void CheckSticks()
 {
-    Port3dsMappedState output = Map(0, 156, -156, -156, 156);
+    // libctru up is positive; pad up is negative
+    Port3dsMappedState output = Map(0, 156, 156, -156, -156);
     CHECK(output.leftX == 2000 && output.leftY == -2000);
     CHECK(output.rightX == -2000 && output.rightY == 2000);
 
-    output = Map(0, 78, -78, 39, -39);
+    output = Map(0, 78, 78, 39, 39);
     CHECK(output.leftX == 1000 && output.leftY == -1000);
     CHECK(output.rightX == 500 && output.rightY == -500);
 
-    output = Map(0, 1000, -1000, 1000, -1000);
+    output = Map(0, 1000, 1000, 1000, 1000);
     CHECK(output.leftX == 2000 && output.leftY == -2000);
     CHECK(output.rightX == 2000 && output.rightY == -2000);
+
+    output = Map(0, 0, -1000, 0, -78);
+    CHECK(output.leftX == 0 && output.leftY == 2000);
+    CHECK(output.rightX == 0 && output.rightY == 1000);
 }
 
 static void CheckSelectChords()
