@@ -491,7 +491,15 @@ void CRenderer::RenderOneNonRoad(CEntity *pEntity)
         CVisibilityPlugins::SetupVehicleVariables((RpClump *)pEntity->GetRwObject());
         CVisibilityPlugins::InitAlphaAtomicList();
         CVehicle *pVehicle = (CVehicle *)pEntity;
+#ifdef PLATFORM_3DS
+        // task-6.79: occupants' draws as the crew
+        {
+            PortVehiclePartScope crew(PORT_VEHICLE_CREW);
+            pVehicle->RenderDriverAndPassengers();
+        }
+#else
         pVehicle->RenderDriverAndPassengers();
+#endif
         pVehicle->SetupRender();
     }
     else if (!pEntity->m_nFlags.bBackfaceCulled)
@@ -571,8 +579,14 @@ PortEntityScope PortEnterEntity(CEntity *pEntity)
     // task-6.40: superseded, vehicles add their band
     // return PortVisibilityEnter(pEntity, pEntity->GetLod(), entityClass, PortEntityPixels(pEntity));
     PortEntityScope outer = PortVisibilityEnter(pEntity, pEntity->GetLod(), entityClass, PortEntityPixels(pEntity));
-    if (entityClass == PORT_ENTITY_VEHICLE)
-        PortVisibilityVehicleDistance((pEntity->GetPosition() - TheCamera.GetPosition()).Magnitude());
+    // task-6.79: superseded, with model and name
+    // if (entityClass == PORT_ENTITY_VEHICLE)
+    //     PortVisibilityVehicleDistance((pEntity->GetPosition() - TheCamera.GetPosition()).Magnitude());
+    if (entityClass == PORT_ENTITY_VEHICLE) {
+        CVehicleModelInfo *pVehicleInfo = (CVehicleModelInfo *)CModelInfo::GetModelInfo(pEntity->GetModelIndex());
+        PortVisibilityVehicleDistance((pEntity->GetPosition() - TheCamera.GetPosition()).Magnitude(),
+                                      pEntity->GetModelIndex(), pVehicleInfo->GetGameName());
+    }
     return outer;
 }
 #endif

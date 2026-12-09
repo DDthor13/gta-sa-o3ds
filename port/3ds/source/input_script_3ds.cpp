@@ -32,6 +32,7 @@ struct CommandName
 const CommandName commandNames[] = {
     {"warp", PORT3DS_SCRIPT_WARP}, {"look", PORT3DS_SCRIPT_LOOK},   {"snap", PORT3DS_SCRIPT_SNAP},
     {"time", PORT3DS_SCRIPT_TIME}, {"weather", PORT3DS_SCRIPT_WEATHER}, {"vlod", PORT3DS_SCRIPT_VEHICLE_LOD},
+    {"vwheels", PORT3DS_SCRIPT_VEHICLE_WHEELS},
 };
 
 struct ButtonName
@@ -146,6 +147,10 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         break;
     case PORT3DS_SCRIPT_VEHICLE_LOD:
         if (count != 1 || !ParseNumber(fields[0], VEHICLE_LOD_MIN, VEHICLE_LOD_MAX, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_VEHICLE_WHEELS:
+        if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
             return false;
         break;
     }
