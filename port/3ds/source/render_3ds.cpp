@@ -241,6 +241,22 @@ C3D_Tex fogRamp;
 C3D_Mtx objectModelview;
 C3D_Mtx objectNormal;
 bool objectValid;
+// task-6.33: last world uniform values set
+// - an equal value is skipped: citro3d holds it
+// - cleared with native state and on program change
+struct UniformCache {
+    C3D_FVec material;
+    C3D_FVec surface;
+    C3D_FVec shading;
+    PortWorldLights lights;
+    u16 bools;
+    bool materialValid;
+    bool surfaceValid;
+    bool shadingValid;
+    bool lightsValid;
+    bool boolsValid;
+};
+UniformCache uniformCache;
 float dayNightBalance = -1.0f;
 bool lightsLit;
 bool lightsDirectional;
@@ -713,8 +729,19 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
 }
 
 // Forget cached state; next draw resends it
+// task-6.33: next sets reach citro3d again
+void InvalidateUniformCache()
+{
+    uniformCache.materialValid = false;
+    uniformCache.surfaceValid = false;
+    uniformCache.shadingValid = false;
+    uniformCache.lightsValid = false;
+    uniformCache.boolsValid = false;
+}
+
 void InvalidateNativeState()
 {
+    InvalidateUniformCache();
     native.textureValid = false;
     native.fixedValid = false;
     native.blendValid = false;
@@ -836,6 +863,8 @@ void UseProgram(ShaderProgram program)
     native.fixedValid = false;
     native.cullValid = false;
     native.bufferValid = false;
+    // Binding reloads shader bools and constants
+    InvalidateUniformCache();
     PortCountersChange(PORT_CHANGE_PROGRAM);
     if (projectionProgram != program) {
         C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform,
@@ -1651,6 +1680,49 @@ void SetObjectMatrix(const float model[3][3], const float translation[3])
     PortCountersUniforms(7);
 }
 
+// task-6.33: set unless it holds these bits
+void SetUniform(int id, C3D_FVec &cached, bool &valid, float x, float y, float z, float w)
+{
+    C3D_FVec value;
+    value.x = x;
+    value.y = y;
+    value.z = z;
+    value.w = w;
+    if (valid && !memcmp(&value, &cached, sizeof(value)))
+        return;
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, id, x, y, z, w);
+    cached = value;
+    valid = true;
+    PortCountersUniforms(1);
+}
+
+// task-6.33: the world bools, one register
+void SetBoolUniforms(bool lit, bool directionals, bool dayNight, bool fog)
+{
+    u16 bits = (lit ? 1 : 0) | (directionals ? 2 : 0) | (dayNight ? 4 : 0) | (fog ? 8 : 0);
+    if (uniformCache.boolsValid && uniformCache.bools == bits)
+        return;
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.lit, lit);
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.directionals, directionals);
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.dayNight, dayNight);
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.fog, fog);
+    uniformCache.bools = bits;
+    uniformCache.boolsValid = true;
+    PortCountersUniforms(1);
+}
+
+// task-6.33: the uploaded light values, bitwise
+bool SameLights(const PortWorldLights &a, const PortWorldLights &b, int count)
+{
+    if (a.directionals != b.directionals || memcmp(&a.ambient, &b.ambient, 3 * sizeof(RwReal)))
+        return false;
+    for (int i = 0; i < count; i++)
+        if (memcmp(&a.direction[i], &b.direction[i], sizeof(RwV3d)) ||
+            memcmp(&a.color[i], &b.color[i], 3 * sizeof(RwReal)))
+            return false;
+    return true;
+}
+
 // Reserve a whole world draw
 bool ReserveWorldCommands()
 {
@@ -1815,9 +1887,16 @@ void PortRenderSetLights(const PortWorldLights *lights)
     lightsDirectional = lights && lights->directionals > 0;
     if (!lights)
         return;
+    int count = lights->directionals < PORT_MAX_DIRECTIONALS ? lights->directionals : PORT_MAX_DIRECTIONALS;
+    // task-6.33: registers already hold these lights
+    if (uniformCache.lightsValid && SameLights(*lights, uniformCache.lights, count))
+        return;
+    uniformCache.lights = *lights;
+    uniformCache.lightsValid = true;
     C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.ambient, lights->ambient.red, lights->ambient.green,
                   lights->ambient.blue, 0.0f);
-    int count = lights->directionals < PORT_MAX_DIRECTIONALS ? lights->directionals : PORT_MAX_DIRECTIONALS;
+    // task-6.33: count computed above
+    // int count = lights->directionals < PORT_MAX_DIRECTIONALS ? lights->directionals : PORT_MAX_DIRECTIONALS;
     for (int i = 0; i < count; i++) {
         C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.lightDirection + i, lights->direction[i].x,
                       lights->direction[i].y, lights->direction[i].z, 0.0f);
@@ -1880,16 +1959,22 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         stage = PortCountersStage(PORT_STAGE_STATE, stage);
 
     bool lit = mesh.lit && lightsLit;
-    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.lit, lit);
-    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.directionals, lit && mesh.directionals && lightsDirectional);
-    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.dayNight, dayNightBalance >= 0.0f);
-    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.fog, state.fog);
-    C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.materialColor, mesh.color.red / 255.0f,
-                  mesh.color.green / 255.0f, mesh.color.blue / 255.0f, mesh.color.alpha / 255.0f);
-    C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.surface, mesh.surfaceAmbient, mesh.surfaceDiffuse, 0.0f, 0.0f);
-    C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.shading, dayNightBalance, view.fogScale, view.fogOffset, 0.0f);
-    // Bool register and three vectors
-    PortCountersUniforms(4);
+    // task-6.33: superseded, every value every draw
+    // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.lit, lit);
+    // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.directionals, lit && mesh.directionals && lightsDirectional);
+    // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.dayNight, dayNightBalance >= 0.0f);
+    // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.fog, state.fog);
+    // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.materialColor, mesh.color.red / 255.0f,
+    //               mesh.color.green / 255.0f, mesh.color.blue / 255.0f, mesh.color.alpha / 255.0f);
+    // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.surface, mesh.surfaceAmbient, mesh.surfaceDiffuse, 0.0f, 0.0f);
+    // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.shading, dayNightBalance, view.fogScale, view.fogOffset, 0.0f);
+    SetBoolUniforms(lit, lit && mesh.directionals && lightsDirectional, dayNightBalance >= 0.0f, state.fog);
+    SetUniform(worldUniforms.materialColor, uniformCache.material, uniformCache.materialValid, mesh.color.red / 255.0f,
+               mesh.color.green / 255.0f, mesh.color.blue / 255.0f, mesh.color.alpha / 255.0f);
+    SetUniform(worldUniforms.surface, uniformCache.surface, uniformCache.surfaceValid, mesh.surfaceAmbient,
+               mesh.surfaceDiffuse, 0.0f, 0.0f);
+    SetUniform(worldUniforms.shading, uniformCache.shading, uniformCache.shadingValid, dayNightBalance, view.fogScale,
+               view.fogOffset, 0.0f);
     if (RENDER_DEBUG) {
         C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.lightOnly, RENDER_DEBUG == 4);
         DebugClass &record = debugClasses[mesh.drawClass];
