@@ -24,6 +24,8 @@ struct Channel {
 };
 
 const int MAX_STREAM_CHANNELS = 5;
+// Above the 0x30 main thread
+const int READER_PRIORITY = 0x2f;
 
 FILE *imageFiles[MAX_CDIMAGES];
 int numChannels;
@@ -85,9 +87,17 @@ void ReaderMain(void *)
                 }
                 total += got;
             }
-            if (total != bytes && !error) {
+            // task-31: superseded error for reads crossing the end.
+            // if (total != bytes && !error) {
+            //     error = CDSTREAM_STATUS_READ_ERROR;
+            //     PortDiagFailure("cd short read", ImageName(file), 0);
+            // }
+            // PC succeeds when a read crosses the end
+            if (total != bytes && !error && total)
+                memset((char *)buffer + total, 0, bytes - total);
+            else if (total != bytes && !error) {
                 error = CDSTREAM_STATUS_READ_ERROR;
-                PortDiagFailure("cd short read", ImageName(file), 0);
+                PortDiagFailure("cd read past end", ImageName(file), 0);
             }
         }
 
@@ -149,7 +159,11 @@ void CdStreamInit(int count)
     bool stackReserved = PortMemoryWorkerStackAlloc(GTASA_3DS_WORKER_STACK_SIZE) != 0;
     if (stackReserved)
         PortMemoryWorkerStackPrepare(&readerWatermark, GTASA_3DS_WORKER_STACK_SIZE);
-    reader = stackReserved ? threadCreate(ReaderMain, NULL, GTASA_3DS_WORKER_STACK_SIZE, 0x31, -2, false) : NULL;
+    // task-31: superseded below-main reader priority.
+    // reader = stackReserved ? threadCreate(ReaderMain, NULL, GTASA_3DS_WORKER_STACK_SIZE, 0x31, -2, false) : NULL;
+    reader = stackReserved
+                 ? threadCreate(ReaderMain, NULL, GTASA_3DS_WORKER_STACK_SIZE, READER_PRIORITY, -2, false)
+                 : NULL;
     readerRunning = reader != NULL;
     if (!readerRunning) {
         PortMemoryWorkerStackCancel(&readerWatermark);

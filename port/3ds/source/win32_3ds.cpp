@@ -23,6 +23,10 @@ namespace {
 
 enum HandleKind { HANDLE_FILE, HANDLE_THREAD, HANDLE_SEMAPHORE };
 
+// Equal priorities get no time slices
+const int MAIN_PRIORITY = 0x30;
+const int WORKER_PRIORITY = MAIN_PRIORITY - 1;
+
 struct NativeHandle;
 LightLock liveLock;
 NativeHandle *liveHandles;
@@ -449,7 +453,9 @@ static HANDLE CreateThreadAt(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID 
 HANDLE WINAPI CreateThread(LPSECURITY_ATTRIBUTES, SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter,
                            DWORD flags, LPDWORD id)
 {
-    return CreateThreadAt(stack, start, parameter, flags, id, 0x30, -2);
+    // task-31: superseded main-thread priority for workers.
+    // return CreateThreadAt(stack, start, parameter, flags, id, 0x30, -2);
+    return CreateThreadAt(stack, start, parameter, flags, id, WORKER_PRIORITY, -2);
 }
 
 extern "C" HANDLE PortCreateThreadOnCore(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter, DWORD flags,
@@ -502,7 +508,11 @@ BOOL WINAPI SetThreadPriority(HANDLE object, int priority)
     ThreadHandle *thread = static_cast<ThreadHandle *>(LiveHandle(object, HANDLE_THREAD));
     if (!thread || !thread->thread)
         return FALSE;
-    int native = priority > THREAD_PRIORITY_NORMAL ? 0x30 - priority : priority < THREAD_PRIORITY_NORMAL ? 0x31 : 0x30;
+    // task-31: superseded mapping of normal to the main priority.
+    // int native = priority > THREAD_PRIORITY_NORMAL ? 0x30 - priority : priority < THREAD_PRIORITY_NORMAL ? 0x31 : 0x30;
+    int native = priority > THREAD_PRIORITY_NORMAL   ? WORKER_PRIORITY - priority
+                 : priority < THREAD_PRIORITY_NORMAL ? MAIN_PRIORITY + 1
+                                                     : WORKER_PRIORITY;
     return R_SUCCEEDED(svcSetThreadPriority(threadGetHandle(thread->thread), native));
 }
 
