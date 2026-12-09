@@ -85,6 +85,13 @@ struct Totals {
     unsigned long long logUs;
     // Counter overhead: tick reads, block print, log
     unsigned long long self;
+    // task-6.33: node calls, sampled stage ticks
+    unsigned nodes;
+    unsigned timedNodes;
+    unsigned timedDraws;
+    unsigned long long stage[PORT_STAGES];
+    unsigned long long changes[PORT_CHANGES];
+    unsigned long long uniforms;
 };
 
 // One main-loop iteration in progress
@@ -117,6 +124,12 @@ volatile unsigned logUs;
 // Tick reads by this module, and one read's cost
 unsigned tickReads;
 unsigned long long tickCost;
+// task-6.33: one node in this many is timed
+const unsigned NODE_SAMPLE = 16;
+unsigned nodeCalls;
+bool nodeTiming;
+// Tick reads before the timed node began
+unsigned nodeTickReads;
 
 unsigned long long Tick()
 {
@@ -171,6 +184,14 @@ void Add(Totals &into, const Totals &from)
     into.logLines += from.logLines;
     into.logUs += from.logUs;
     into.self += from.self;
+    into.nodes += from.nodes;
+    into.timedNodes += from.timedNodes;
+    into.timedDraws += from.timedDraws;
+    for (int i = 0; i < PORT_STAGES; i++)
+        into.stage[i] += from.stage[i];
+    for (int i = 0; i < PORT_CHANGES; i++)
+        into.changes[i] += from.changes[i];
+    into.uniforms += from.uniforms;
 }
 
 // Microseconds per frame
@@ -211,6 +232,20 @@ unsigned long RefreshUs()
     return (unsigned long)TicksToUs(PortDiagScreenRefreshTicks());
 }
 
+// Nanoseconds per item; 0 without items
+unsigned long NsPer(unsigned long long ticks, unsigned items)
+{
+    return items ? (unsigned long)(ticks * 1000000000ULL / SYSCLOCK_ARM11 / items) : 0;
+}
+
+unsigned long long StateChanges(const Totals &t)
+{
+    unsigned long long total = 0;
+    for (int i = 0; i < PORT_CHANGES; i++)
+        total += t.changes[i];
+    return total;
+}
+
 // Bottom-screen block, 40 columns
 void ShowScreen(const Totals &t)
 {
@@ -237,7 +272,8 @@ void ShowScreen(const Totals &t)
              "draws %lu + %lu 2D  tris %lu\n"
              "verts %lu  gx %lu KiB  peak %lu\n"
              "skinned %lu chars  %lu verts\n"
-             "stream %u reads %lu KiB %s ms\n",
+             "stream %u reads %lu KiB %s ms\n"
+             "states %lu  uniforms %lu  nodes %lu\n",
              Ms2(v[14], PerFrameUs(t, t.self)), Ms(v[0], PerFrameUs(t, t.frame)), Ms(v[1], (unsigned long)TicksToUs(t.maxFrame)), t.frames,
              Ms(v[2], PerFrameUs(t, t.update)), Ms(v[3], PerFrameUs(t, t.render)), Ms(v[4], PerFrameUs(t, t.end)),
              Ms(v[5], PerFrameUs(t, t.sync)), Ms(v[6], PerFrameUs(t, t.gpuWait)), Ms(v[7], PerFrameUs(t, t.rest)),
@@ -247,8 +283,37 @@ void ShowScreen(const Totals &t)
              Ms(v[15], t.frames ? (unsigned long)(t.logUs / t.frames) : 0), flush, PerFrame(t, t.worldDraws),
              PerFrame(t, t.im2dDraws), PerFrame(t, t.triangles), PerFrame(t, t.vertices), commandAverage / 1024,
              (unsigned long)(t.commandPeak / 1024), PerFrame(t, t.skinned), PerFrame(t, t.skinVertices),
-             t.streamReads, (unsigned long)t.streamKiB, Ms(v[13], (unsigned long)t.streamUs));
+             t.streamReads, (unsigned long)t.streamKiB, Ms(v[13], (unsigned long)t.streamUs),
+             PerFrame(t, StateChanges(t)), PerFrame(t, t.uniforms), PerFrame(t, t.nodes));
     PortDiagScreenCounters(text);
+}
+
+// task-6.33: draw stage costs and state changes
+// - node, lights, matrix, other: ns per timed node
+// - lookup to submit: ns per timed draw
+// - changes and uniforms: per frame
+void WriteDrawCost(const Totals &t)
+{
+    const unsigned long long *s = t.stage;
+    unsigned long long inner = s[PORT_STAGE_LIGHTS] + s[PORT_STAGE_MATRIX] + s[PORT_STAGE_LOOKUP] +
+                               s[PORT_STAGE_STATE] + s[PORT_STAGE_UNIFORMS] + s[PORT_STAGE_SUBMIT];
+    unsigned long long other = s[PORT_STAGE_NODE] > inner ? s[PORT_STAGE_NODE] - inner : 0;
+    const unsigned long long *c = t.changes;
+    char detail[340];
+    snprintf(detail, sizeof(detail),
+             "nodes=%lu timed=%u/%u node=%lu lights=%lu matrix=%lu other=%lu lookup=%lu state=%lu unif=%lu "
+             "submit=%lu changes=%lu tex=%lu comb=%lu cull=%lu blend=%lu alpha=%lu depth=%lu sten=%lu buf=%lu "
+             "prog=%lu uniforms=%lu",
+             PerFrame(t, t.nodes), t.timedNodes, t.timedDraws, NsPer(s[PORT_STAGE_NODE], t.timedNodes),
+             NsPer(s[PORT_STAGE_LIGHTS], t.timedNodes), NsPer(s[PORT_STAGE_MATRIX], t.timedNodes),
+             NsPer(other, t.timedNodes), NsPer(s[PORT_STAGE_LOOKUP], t.timedDraws),
+             NsPer(s[PORT_STAGE_STATE], t.timedDraws), NsPer(s[PORT_STAGE_UNIFORMS], t.timedDraws),
+             NsPer(s[PORT_STAGE_SUBMIT], t.timedDraws), PerFrame(t, StateChanges(t)),
+             PerFrame(t, c[PORT_CHANGE_TEXTURE]), PerFrame(t, c[PORT_CHANGE_COMBINER]),
+             PerFrame(t, c[PORT_CHANGE_CULL]), PerFrame(t, c[PORT_CHANGE_BLEND]), PerFrame(t, c[PORT_CHANGE_ALPHA]),
+             PerFrame(t, c[PORT_CHANGE_DEPTH]), PerFrame(t, c[PORT_CHANGE_STENCIL]),
+             PerFrame(t, c[PORT_CHANGE_BUFFER]), PerFrame(t, c[PORT_CHANGE_PROGRAM]), PerFrame(t, t.uniforms));
+    PortDiagReport("draw cost", detail);
 }
 
 // One log line; times in microseconds per frame
@@ -277,6 +342,7 @@ void WriteLog(const Totals &t)
              (unsigned long)t.streamUs, t.logLines, (unsigned long)t.logUs, RefreshUs(), PerFrameUs(t, t.self));
     // task-6.29: periodic, batched
     PortDiagReport("counters", detail);
+    WriteDrawCost(t);
 }
 
 // Close the interval: screen each, log every fifth
@@ -390,6 +456,55 @@ void PortCountersDraw(int primitive, unsigned indices, unsigned vertices, bool i
     else if (indices >= 3)
         sample.totals.triangles += indices - 2;
     sample.totals.vertices += vertices;
+}
+
+bool PortCountersNodeBegin()
+{
+    sample.totals.nodes++;
+    nodeTiming = ++nodeCalls % NODE_SAMPLE == 0;
+    if (nodeTiming) {
+        sample.totals.timedNodes++;
+        nodeTickReads = tickReads;
+    }
+    return nodeTiming;
+}
+
+// Inner tick reads leave the node total
+void PortCountersNodeEnd(unsigned long long start)
+{
+    if (!nodeTiming)
+        return;
+    unsigned long long ticks = Tick() - start;
+    // Start and end reads count as one
+    unsigned long long reads = (unsigned long long)(tickReads - nodeTickReads - 1) * tickCost;
+    sample.totals.stage[PORT_STAGE_NODE] += ticks > reads ? ticks - reads : 0;
+    nodeTiming = false;
+}
+
+bool PortCountersTiming()
+{
+    return nodeTiming;
+}
+
+// One tick read per stage leaves it
+unsigned long long PortCountersStage(PortDrawStage stage, unsigned long long start)
+{
+    unsigned long long now = Tick();
+    unsigned long long ticks = now - start;
+    sample.totals.stage[stage] += ticks > tickCost ? ticks - tickCost : 0;
+    if (stage == PORT_STAGE_SUBMIT)
+        sample.totals.timedDraws++;
+    return now;
+}
+
+void PortCountersChange(PortStateChange change)
+{
+    sample.totals.changes[change]++;
+}
+
+void PortCountersUniforms(unsigned registers)
+{
+    sample.totals.uniforms += registers;
 }
 
 void PortCountersSkin(unsigned vertices)

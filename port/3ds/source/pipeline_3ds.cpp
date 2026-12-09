@@ -385,7 +385,8 @@ RwResEntry *ValidEntry(RwResEntry *entry, const RpMeshHeader *header, bool stale
     return entry;
 }
 
-RwBool AtomicAllInOneNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
+// task-6.33: the node body, timed by its wrapper
+RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
 {
     RpAtomic *atomic = (RpAtomic *)RxPipelineNodeParamGetData(params);
     RpGeometry *geometry = RpAtomicGetGeometry(atomic);
@@ -449,15 +450,21 @@ RwBool AtomicAllInOneNode(RxPipelineNode *self, const RxPipelineNodeParam *param
     }
     NodeData *data = (NodeData *)self->privateData;
     PortAtomicRender render = data ? data->render : PORT_ATOMIC_RENDER_DEFAULT;
+    bool timing = PortCountersTiming();
+    unsigned long long stage = timing ? PortCountersNow() : 0;
     PortWorldLights lights;
     bool lit = (geometry->flags & rpGEOMETRYLIGHT) && CollectLights(rpLIGHTLIGHTATOMICS, &lights);
     PortRenderSetLights(lit ? &lights : NULL);
+    if (timing)
+        stage = PortCountersStage(PORT_STAGE_LIGHTS, stage);
     // task-6.3: superseded
     // PortRenderSetObject(RwFrameGetLTM(RpAtomicGetFrame(atomic)));
     if (skinned)
         PortRenderSetCameraRelative();
     else
         PortRenderSetObject(RwFrameGetLTM(RpAtomicGetFrame(atomic)));
+    if (timing)
+        PortCountersStage(PORT_STAGE_MATRIX, stage);
     RwReal balance = -1.0f;
     if (render == PORT_ATOMIC_RENDER_BUILDING_DN && PortPipeNightColours(geometry)) {
         balance = PortPipeDayNightBalance();
@@ -478,7 +485,16 @@ RwBool AtomicAllInOneNode(RxPipelineNode *self, const RxPipelineNodeParam *param
     return TRUE;
 }
 
-RwBool WorldSectorAllInOneNode(RxPipelineNode *, const RxPipelineNodeParam *params)
+RwBool AtomicAllInOneNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
+{
+    unsigned long long start = PortCountersNodeBegin() ? PortCountersNow() : 0;
+    RwBool result = AtomicNode(self, params);
+    PortCountersNodeEnd(start);
+    return result;
+}
+
+// task-6.33: the node body, timed by its wrapper
+RwBool WorldSectorNode(const RxPipelineNodeParam *params)
 {
     RpWorldSector *sector = (RpWorldSector *)RxPipelineNodeParamGetData(params);
     RpWorld *world = (RpWorld *)RWSRCGLOBAL(curWorld);
@@ -501,10 +517,16 @@ RwBool WorldSectorAllInOneNode(RxPipelineNode *, const RxPipelineNodeParam *para
         if (!entry)
             return TRUE;
     }
+    bool timing = PortCountersTiming();
+    unsigned long long stage = timing ? PortCountersNow() : 0;
     PortWorldLights lights;
     bool lit = (flags & rpWORLDLIGHT) && CollectLights(rpLIGHTLIGHTWORLD, &lights);
     PortRenderSetLights(lit ? &lights : NULL);
+    if (timing)
+        stage = PortCountersStage(PORT_STAGE_LIGHTS, stage);
     PortRenderSetObject(NULL);
+    if (timing)
+        PortCountersStage(PORT_STAGE_MATRIX, stage);
     PortRenderSetDayNight(-1.0f);
     // World flags share the geometry flag bits
     // task-6.3: superseded
@@ -512,6 +534,14 @@ RwBool WorldSectorAllInOneNode(RxPipelineNode *, const RxPipelineNodeParam *para
     RenderInstance((const GeometryInstance *)(entry + 1), flags, PORT_ATOMIC_RENDER_DEFAULT, lit, NULL,
                    PORT_DRAW_SECTOR);
     return TRUE;
+}
+
+RwBool WorldSectorAllInOneNode(RxPipelineNode *, const RxPipelineNodeParam *params)
+{
+    unsigned long long start = PortCountersNodeBegin() ? PortCountersNow() : 0;
+    RwBool result = WorldSectorNode(params);
+    PortCountersNodeEnd(start);
+    return result;
 }
 
 RwBool AllInOnePipelineInit(RxPipelineNode *node)
@@ -583,7 +613,8 @@ bool CopyIm3DVertices(const rwIm3DPool *pool, RwUInt32 numVertices)
     return true;
 }
 
-RwBool SubmitNoLightNode(RxPipelineNode *, const RxPipelineNodeParam *)
+// task-6.33: the node body, timed by its wrapper
+RwBool SubmitNoLight()
 {
     const rwIm3DPool *pool = im3dPool;
     if (!pool || !pool->elements || !PortRenderWorldReady())
@@ -640,6 +671,14 @@ RwBool SubmitNoLightNode(RxPipelineNode *, const RxPipelineNodeParam *)
     mesh.vertexAlpha = !(stash.flags & rwIM3D_ALLOPAQUE);
     PortRenderDrawMesh(mesh);
     return TRUE;
+}
+
+RwBool SubmitNoLightNode(RxPipelineNode *, const RxPipelineNodeParam *)
+{
+    unsigned long long start = PortCountersNodeBegin() ? PortCountersNow() : 0;
+    RwBool result = SubmitNoLight();
+    PortCountersNodeEnd(start);
+    return result;
 }
 
 }  // namespace
