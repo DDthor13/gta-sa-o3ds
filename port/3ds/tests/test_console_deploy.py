@@ -862,6 +862,177 @@ class SyncTests(DeployCase):
         self.assertIn("still differs after a second send", err)
 
 
+class ExcludeTests(DeployCase):
+    # task-8.18: names the game never opens stay on the laptop
+    BACKUPS = {"models/gta3.img.jpb": 4000, "audio/streams/BEATS.jpb": 900, "data/script/main.scm.jpb": 30,
+               "data/readme.txt~": 5, "data/maps/la.ide.orig": 7, "text/american.gxt.OLD": 11,
+               "anim/anim.img.Bak": 13}
+
+    def game_with_backups(self):
+        game = self.make_game()
+        for name, size in self.BACKUPS.items():
+            path = game / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"b" * size)
+        return game
+
+    def game_names(self, game):
+        return {path for path in self.remote_of(game)}
+
+    def test_backup_copies_beside_the_game_files_are_not_sent(self):
+        game = self.game_with_backups()
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game))
+        self.assertEqual((code, err), (0, ""), out)
+        sent = {path for path in self.console.files}
+        self.assertEqual(sent, {path for path in self.game_names(game)
+                                if console_deploy.excluded_by(path, console_deploy.DEFAULT_EXCLUDES) is None})
+        for name in self.BACKUPS:
+            self.assertNotIn("/3ds/gtasa/" + name, self.console.files, name)
+        self.assertIn(f"{len(self.BACKUPS)} files, {sum(self.BACKUPS.values()):,} bytes", out)
+        self.assertIn("left out by name, not sent:", out)
+        self.assertIn("leave    /3ds/gtasa/models/gta3.img.jpb  4,000 bytes  (matches *.jpb)", out)
+        self.assertIn("leave    /3ds/gtasa/text/american.gxt.OLD  11 bytes  (matches *.old)", out)
+
+    def test_the_plan_lists_what_was_left_out_with_its_byte_total_and_sends_nothing(self):
+        game = self.game_with_backups()
+        kept = sum(item.size for item in console_deploy.collect_local(
+            game, None, list(console_deploy.GAME_FOLDERS), console_deploy.DEFAULT_EXCLUDES))
+        for extra in ([], ["--compare"]):
+            code, out, err = self.deploy("--dry-run", *extra, "sync-data", "--game-dir", str(game))
+            self.assertEqual((code, err), (0, ""), out)
+            self.assertIn(f"{len(self.remote_of(game)) - len(self.BACKUPS)} files, "
+                          f"{console_deploy.format_size(kept)} (replacing 0)", out)
+            self.assertIn(f"left out by name, not sent: {len(self.BACKUPS)} files, "
+                          f"{console_deploy.format_size(sum(self.BACKUPS.values()))}", out)
+            for name, size in self.BACKUPS.items():
+                self.assertRegex(out, rf"leave\s+/3ds/gtasa/{re.escape(name)}\s+{size:,} bytes")
+            self.assertIn(f"left out by name, not sent: {len(self.BACKUPS)} files", out)
+        self.assertEqual(self.console.count("PUT"), 0)
+
+    def test_no_line_appears_when_nothing_is_left_out(self):
+        game = self.make_game()
+        code, out, _ = self.deploy("sync-data", "--game-dir", str(game))
+        self.assertEqual(code, 0)
+        self.assertNotIn("left out", out)
+        code, out, _ = self.deploy("--dry-run", "sync-data", "--game-dir", str(game))
+        self.assertNotIn("left out", out)
+
+    def test_exclude_adds_patterns_by_name_or_path_in_any_case(self):
+        game = self.make_game()
+        code, out, _ = self.deploy("--dry-run", "sync-data", "--game-dir", str(game), "--exclude", "*.GXT",
+                                   "--exclude", "audio/streams/*", "--exclude", "data/maps/la/*")
+        self.assertEqual(code, 0, out)
+        self.assertIn("leave   /3ds/gtasa/text/american.gxt  99 bytes  (matches *.GXT)", out)
+        self.assertIn("leave   /3ds/gtasa/audio/streams/s.bin  2,048 bytes  (matches audio/streams/*)", out)
+        self.assertIn("leave   /3ds/gtasa/data/maps/LA/la.ide  15 bytes  (matches data/maps/la/*)", out)
+        self.assertNotIn("leave   /3ds/gtasa/data/gta.dat", out)
+        # a bare name matches in any folder
+        code, out, _ = self.deploy("--dry-run", "sync-data", "--game-dir", str(game), "--exclude", "gta.dat")
+        self.assertIn("leave   /3ds/gtasa/data/gta.dat  30 bytes  (matches gta.dat)", out)
+
+    def test_no_default_excludes_sends_the_backups_and_exclude_still_applies(self):
+        game = self.game_with_backups()
+        code, out, _ = self.deploy("sync-data", "--game-dir", str(game), "--no-default-excludes")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(set(self.console.files), self.game_names(game))
+        self.assertNotIn("left out", out)
+        code, out, _ = self.deploy("--dry-run", "sync-data", "--game-dir", str(game), "--no-default-excludes",
+                                   "--exclude", "*.jpb")
+        self.assertIn("left out by name, not sent: 3 files", out)
+        self.assertNotIn("anim.img.Bak  13 bytes  (matches", out)
+
+    def test_a_left_out_file_on_the_console_is_extra_and_deleted_only_with_yes(self):
+        game = self.game_with_backups()
+        self.deploy("sync-data", "--game-dir", str(game), "--no-default-excludes")
+        again = self.deploy("sync-data", "--game-dir", str(game))
+        self.assertEqual(again[0], 0)
+        self.assertIn("extra    /3ds/gtasa/models/gta3.img.jpb  (left out: matches *.jpb)", again[1])
+        self.assertIn("kept: nothing on the console is deleted without --delete-extra and --yes", again[1])
+        for name in self.BACKUPS:
+            self.assertIn("/3ds/gtasa/" + name, self.console.files)
+        code, out, _ = self.deploy("sync-data", "--game-dir", str(game), "--delete-extra")
+        self.assertIn("nothing deleted: --delete-extra needs --yes", out)
+        self.assertEqual(self.console.count("DELETE", "/3ds/gtasa/models"), 0)
+        code, out, _ = self.deploy("--dry-run", "--compare", "sync-data", "--game-dir", str(game), "--delete-extra")
+        self.assertIn("extra   /3ds/gtasa/models/gta3.img.jpb", out)
+        self.assertIn("(deleted with --yes; left out: matches *.jpb)", out)
+        self.assertIn("/3ds/gtasa/models/gta3.img.jpb", self.console.files)
+        code, out, _ = self.deploy("sync-data", "--game-dir", str(game), "--delete-extra", "--yes")
+        self.assertEqual(code, 0, out)
+        for name in self.BACKUPS:
+            self.assertNotIn("/3ds/gtasa/" + name, self.console.files, name)
+        self.assertEqual(set(self.console.files), {path for path in self.game_names(game)
+                         if console_deploy.excluded_by(path, console_deploy.DEFAULT_EXCLUDES) is None})
+
+    def test_a_part_left_by_an_interrupted_upload_of_a_left_out_file_is_extra_too(self):
+        game = self.game_with_backups()
+        self.deploy("sync-data", "--game-dir", str(game))
+        self.console.files["/3ds/gtasa/models/.gta3.img.jpb.part"] = bytearray(b"p" * 1000)
+        self.console.files["/3ds/gtasa/audio/streams/.BEATS.jpb.part"] = bytearray(b"p" * 10)
+        code, out, _ = self.deploy("--dry-run", "--compare", "sync-data", "--game-dir", str(game))
+        self.assertIn("extra   /3ds/gtasa/models/.gta3.img.jpb.part  (kept; partial upload of gta3.img.jpb, "
+                      "left out: matches *.jpb)", out)
+        code, out, _ = self.deploy("sync-data", "--game-dir", str(game), "--delete-extra", "--yes")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("/3ds/gtasa/models/.gta3.img.jpb.part", self.console.files)
+        self.assertNotIn("/3ds/gtasa/audio/streams/.BEATS.jpb.part", self.console.files)
+
+    def test_the_part_of_a_file_still_sent_is_not_extra(self):
+        game = self.game_with_backups()
+        self.console.files["/3ds/gtasa/data/.gta.dat.part"] = bytearray(b"gta")
+        code, out, _ = self.deploy("--dry-run", "--compare", "sync-data", "--game-dir", str(game))
+        self.assertNotIn(".gta.dat.part", out)
+
+    def test_a_left_out_file_with_a_bad_name_does_not_stop_the_run(self):
+        game = self.make_game()
+        (game / "data" / "bad?.bak").write_bytes(b"x")
+        code, out, err = self.deploy("--dry-run", "sync-data", "--game-dir", str(game))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("bad?.bak", out)
+        code, _, err = self.deploy("--dry-run", "sync-data", "--game-dir", str(game), "--no-default-excludes")
+        self.assertEqual(code, 2)
+
+    def test_the_texture_cache_is_never_left_out(self):
+        game = self.make_game()
+        cache = self.root / "textures.jpb"
+        cache.write_bytes(b"c" * 50)
+        code, out, _ = self.deploy("sync-data", "--cache", str(cache), "--exclude", "*")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(bytes(self.console.files["/3ds/gtasa/texcache/textures.cache"]), b"c" * 50)
+
+    def test_everything_excluded_and_an_empty_pattern_are_refused(self):
+        game = self.make_game()
+        code, _, err = self.deploy("--dry-run", "sync-data", "--game-dir", str(game), "--exclude", "*")
+        self.assertEqual(code, 2)
+        self.assertIn("nothing to send", err)
+        for bad in ("", "  "):
+            code, _, err = self.deploy("--dry-run", "sync-data", "--game-dir", str(game), "--exclude", bad)
+            self.assertEqual(code, 2, bad)
+        self.assertEqual(self.console.requests, [])
+
+    def test_the_defaults_match_no_name_the_sources_open(self):
+        # the game writes and reads its own saves as .bak in user/, which a sync never touches
+        suffixes = tuple(pattern[1:] for pattern in console_deploy.DEFAULT_EXCLUDES if pattern.startswith("*."))
+        allowed = {("port/3ds/source/persistence_3ds.cpp", ".bak")}
+        found = set()
+        for top in ("port/3ds/source", "src"):
+            for path in (ROOT / top).rglob("*"):
+                if path.suffix not in (".cpp", ".h", ".c", ".hpp", ".cc", ".mm") or not path.is_file():
+                    continue
+                text = path.read_text(encoding="utf-8", errors="replace")
+                for literal in re.findall(r'"([^"\n]*)"', text):
+                    if literal.lower().endswith(suffixes):
+                        found.add((path.relative_to(ROOT).as_posix(), literal if len(literal) < 8 else literal[-4:]))
+        self.assertEqual(found - allowed, set(), "the game opens a name the default patterns leave out")
+
+    def test_the_document_names_the_default_patterns_and_both_options(self):
+        text = (ROOT / "port/3ds/console-deploy.md").read_text(encoding="utf-8")
+        for pattern in console_deploy.DEFAULT_EXCLUDES:
+            self.assertTrue(f"`{pattern}`" in text, f"console-deploy.md does not name {pattern}")
+        for option in ("--exclude", "--no-default-excludes"):
+            self.assertTrue(option in text, option)
+
+
 class ResumeTests(DeployCase):
     def setUp(self):
         super().setUp()
