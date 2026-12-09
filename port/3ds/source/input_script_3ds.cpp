@@ -15,6 +15,20 @@ const int MAX_FIELDS = 6;
 const long MAP_MAX = 4000;
 const float FULL_STEER_DEGREES = 45.0f;
 const float DEGREES = 57.29578f;
+// task-7.13: command limits
+const long HEADING_MAX = 360;
+const long WEATHER_MAX = 22;
+
+struct CommandName
+{
+    const char *name;
+    int command;
+};
+
+const CommandName commandNames[] = {
+    {"warp", PORT3DS_SCRIPT_WARP}, {"look", PORT3DS_SCRIPT_LOOK},   {"snap", PORT3DS_SCRIPT_SNAP},
+    {"time", PORT3DS_SCRIPT_TIME}, {"weather", PORT3DS_SCRIPT_WEATHER},
+};
 
 struct ButtonName
 {
@@ -76,6 +90,61 @@ bool ParsePoint(char *field, Port3dsScriptStep *step)
     return true;
 }
 
+// task-7.13: label of letters, digits, "_.-"
+bool ParseLabel(const char *field, char *label)
+{
+    size_t length = strlen(field);
+    if (length == 0 || length >= PORT3DS_SCRIPT_LABEL)
+        return false;
+    for (size_t i = 0; i < length; i++) {
+        char c = field[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' ||
+              c == '-'))
+            return false;
+    }
+    memcpy(label, field, length + 1);
+    return true;
+}
+
+// task-7.13: fields after a command name
+bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step)
+{
+    long value[3] = {0, 0, 0};
+    switch (command) {
+    case PORT3DS_SCRIPT_WARP:
+        if (count < 2 || count > 3 || !ParseNumber(fields[0], -MAP_MAX, MAP_MAX, &value[0]) ||
+            !ParseNumber(fields[1], -MAP_MAX, MAP_MAX, &value[1]) ||
+            (count == 3 && !ParseNumber(fields[2], -HEADING_MAX, HEADING_MAX, &value[2])))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_LOOK:
+        if (count != 1 || !ParseNumber(fields[0], -HEADING_MAX, HEADING_MAX, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_SNAP:
+        if (count != 1 || !ParseLabel(fields[0], step->label))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_TIME: {
+        char *colon = count == 1 ? strchr(fields[0], ':') : NULL;
+        if (!colon)
+            return false;
+        *colon = '\0';
+        if (!ParseNumber(fields[0], 0, 23, &value[0]) || !ParseNumber(colon + 1, 0, 59, &value[1]))
+            return false;
+        break;
+    }
+    case PORT3DS_SCRIPT_WEATHER:
+        if (count != 1 || !ParseNumber(fields[0], 0, WEATHER_MAX, &value[0]))
+            return false;
+        break;
+    }
+    step->command = command;
+    for (int i = 0; i < 3; i++)
+        step->args[i] = (int)value[i];
+    return true;
+}
+
 // Angle wrapped to -180..180
 float Wrap(float degrees)
 {
@@ -111,7 +180,17 @@ int ParseLine(char *line, Port3dsScriptStep *step)
         return -1;
 
     long values[MAX_FIELDS] = {0, 0, 0, 0, 0, 0};
-    if (!ParseNumber(fields[0], 0, TIME_MAX, &values[0]) || !ParseButtons(fields[1], &step->input.buttons))
+    // task-7.13: a command name replaces the buttons
+    memset(step, 0, sizeof(*step));
+    if (!ParseNumber(fields[0], 0, TIME_MAX, &values[0]))
+        return -1;
+    step->time = (unsigned)values[0];
+    for (unsigned i = 0; i < sizeof(commandNames) / sizeof(commandNames[0]); i++)
+        if (strcasecmp(fields[1], commandNames[i].name) == 0)
+            return ParseCommand(commandNames[i].command, fields + 2, count - 2, step) ? count : -1;
+    // task-7.13: superseded, time parsed above
+    // if (!ParseNumber(fields[0], 0, TIME_MAX, &values[0]) || !ParseButtons(fields[1], &step->input.buttons))
+    if (!ParseButtons(fields[1], &step->input.buttons))
         return -1;
     step->steer = false;
     step->targetX = step->targetY = 0;

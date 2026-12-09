@@ -5,10 +5,30 @@
 
 enum
 {
-    PORT3DS_SCRIPT_MAX_STEPS = 128,
+    // task-7.13: superseded, room for place visits
+    // PORT3DS_SCRIPT_MAX_STEPS = 128,
+    PORT3DS_SCRIPT_MAX_STEPS = 256,
     PORT3DS_SCRIPT_MAX_LINE = 128,
+    // task-7.13: snap label, terminator included
+    PORT3DS_SCRIPT_LABEL = 16,
     // task-7.11: metres that count as arrived
     PORT3DS_SCRIPT_ARRIVED = 6,
+};
+
+// task-7.13: steps that act on the game
+enum Port3dsScriptCommand
+{
+    PORT3DS_SCRIPT_INPUT,
+    // warp X Y [H]: place the player, load the scene
+    PORT3DS_SCRIPT_WARP,
+    // look H: player heading, camera behind
+    PORT3DS_SCRIPT_LOOK,
+    // snap LABEL: counters since the last snap
+    PORT3DS_SCRIPT_SNAP,
+    // time HH:MM: set the game clock
+    PORT3DS_SCRIPT_TIME,
+    // weather N: force a weather type
+    PORT3DS_SCRIPT_WEATHER,
 };
 
 struct Port3dsScriptStep
@@ -18,6 +38,10 @@ struct Port3dsScriptStep
     // task-7.11: steer toward this map point
     bool steer;
     int targetX, targetY;
+    // task-7.13: command, its numbers and label
+    int command;
+    int args[3];
+    char label[PORT3DS_SCRIPT_LABEL];
 };
 
 struct Port3dsInputScript

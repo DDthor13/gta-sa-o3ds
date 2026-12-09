@@ -121,6 +121,8 @@ struct Sample {
 Sample sample;
 Totals screen;
 Totals logged;
+// task-7.13: since the last snap
+Totals snapped;
 unsigned long long intervalStart;
 unsigned intervals;
 // Logging cost, charged to the next frame
@@ -267,14 +269,18 @@ void ShowScreen(const Totals &t)
 }
 
 // One log line; times in microseconds per frame
-void WriteLog(const Totals &t)
+// task-7.13: a label makes it a snap line
+void WriteLog(const Totals &t, const char *label = NULL)
 {
     // task-8.6: superseded, room for the blanket figure
     // char detail[300];
     // task-6.31: superseded, room for place and memory
     // char detail[340];
-    char detail[480];
-    snprintf(detail, sizeof(detail),
+    // task-7.13: superseded, room for the label
+    // char detail[480];
+    char detail[496];
+    size_t start = label ? (size_t)snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    snprintf(detail + start, sizeof(detail) - start,
              "n=%u frame=%lu/%lu update=%lu render=%lu end=%lu vsync=%lu gpuWait=%lu rest=%lu skin=%lu tex=%lu "
              "screen=%lu flush=%lux%lu blanket=%ld gpu=%lu draws=%lu/%lu tris=%lu verts=%lu gx=%lu/%lu skinned=%lu/%lu "
              "stream=%u/%luKiB/%luus log=%u/%luus refresh=%lu self=%lu",
@@ -299,7 +305,7 @@ void WriteLog(const Totals &t)
     tour.heapMin = 0;
     tour.linearMin = 0;
     // task-6.29: periodic, batched
-    PortDiagReport("counters", detail);
+    PortDiagReport(label ? "counters snap" : "counters", detail);
 
     // task-6.28: both pools and substitutions, KiB
     PortMemoryUsage usage;
@@ -322,6 +328,26 @@ void SampleMemory()
         tour.linearMin = usage.freeLinear;
 }
 
+// task-7.13: snap line, then restart the snap
+void Snap(const char *label)
+{
+    Totals stream;
+    memset(&stream, 0, sizeof(stream));
+    stream.streamReads = __sync_lock_test_and_set(&streamReads, 0);
+    stream.streamKiB = __sync_lock_test_and_set(&streamKiB, 0);
+    stream.streamUs = __sync_lock_test_and_set(&streamUs, 0);
+    stream.logLines = __sync_lock_test_and_set(&logLines, 0);
+    stream.logUs = __sync_lock_test_and_set(&logUs, 0);
+    Add(screen, stream);
+    Add(logged, stream);
+    Add(snapped, stream);
+    if (strcmp(label, "-") != 0) {
+        SampleMemory();
+        WriteLog(snapped, label);
+    }
+    memset(&snapped, 0, sizeof(snapped));
+}
+
 // Close the interval: screen each, log every fifth
 void EndInterval(unsigned long long now)
 {
@@ -334,6 +360,7 @@ void EndInterval(unsigned long long now)
     stream.logUs = __sync_lock_test_and_set(&logUs, 0);
     Add(screen, stream);
     Add(logged, stream);
+    Add(snapped, stream);
     SampleMemory();
     ShowScreen(screen);
     memset(&screen, 0, sizeof(screen));
@@ -467,6 +494,11 @@ void PortCountersPlace(float x, float y, float z)
         PortCountersOrigin();
 }
 
+void PortCountersSnap(const char *label)
+{
+    Snap(label);
+}
+
 void PortCountersOrigin()
 {
     tour.originX = tour.x;
@@ -495,6 +527,7 @@ void PortCountersFrameEnd()
     t.rest = t.frame > named ? t.frame - named : 0;
     Add(screen, t);
     Add(logged, t);
+    Add(snapped, t);
     sample.start = 0;
     if (now - intervalStart < INTERVAL_TICKS)
         return;

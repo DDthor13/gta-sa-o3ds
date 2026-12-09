@@ -180,8 +180,49 @@ static void CheckSteer()
     CHECK(!Port3dsInputScriptArrived(step, 10.0f, 10.0f));
 }
 
+// task-7.13: warp, look, snap, time and weather steps
+static void CheckCommands()
+{
+    const char *text = "0 weather 1\n"
+                       "10 TIME 12:05\n"
+                       "20 warp 2267 -1171\n"
+                       "30 warp -2026 160 -90\n"
+                       "40 look 270\n"
+                       "50 snap -\n"
+                       "60 snap grove.N_0\n"
+                       "70 A\n";
+    CHECK(Port3dsParseInputScript(text, &script) == 0);
+    CHECK(script.count == 8);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_WEATHER && script.steps[0].args[0] == 1);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_TIME && script.steps[1].args[0] == 12 &&
+          script.steps[1].args[1] == 5);
+    CHECK(script.steps[2].command == PORT3DS_SCRIPT_WARP && script.steps[2].args[0] == 2267 &&
+          script.steps[2].args[1] == -1171 && script.steps[2].args[2] == 0);
+    CHECK(script.steps[3].args[0] == -2026 && script.steps[3].args[1] == 160 && script.steps[3].args[2] == -90);
+    CHECK(script.steps[4].command == PORT3DS_SCRIPT_LOOK && script.steps[4].args[0] == 270);
+    CHECK(script.steps[5].command == PORT3DS_SCRIPT_SNAP && strcmp(script.steps[5].label, "-") == 0);
+    CHECK(strcmp(script.steps[6].label, "grove.N_0") == 0);
+    // Command steps hold no input
+    CHECK(script.steps[2].input.buttons == 0 && !script.steps[2].steer);
+    CHECK(script.steps[7].command == PORT3DS_SCRIPT_INPUT && script.steps[7].input.buttons == PORT3DS_BUTTON_A);
+
+    CHECK(Port3dsParseInputScript("0 warp 1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 warp 1 2 3 4\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 warp 4001 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 warp 0 0 361\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 look\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 snap\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 snap a/b\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 snap 0123456789abcdef\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 time 12\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 time 24:00\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 time 12:60\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 weather 23\n", &script) == 1);
+}
+
 int main()
 {
+    CheckCommands();
     CheckSteer();
     CheckParse();
     CheckEveryButtonName();
