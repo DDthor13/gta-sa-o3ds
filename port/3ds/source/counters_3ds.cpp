@@ -132,6 +132,11 @@ struct Totals {
     unsigned long long classTriangles[PORT_ENTITY_CLASSES];
     // Model triangles; strips above add degenerates
     unsigned long long classModelTriangles[PORT_ENTITY_CLASSES];
+    // task-6.53: rest class draws and primitives by source
+    unsigned long long restDraws[PORT_REST_SOURCES];
+    unsigned long long restTriangles[PORT_REST_SOURCES];
+    // Exclusive time inside each marked stage
+    unsigned long long restTicks[PORT_REST_SOURCES];
     // task-6.31: frames of half a second or more
     unsigned slowFrames;
     // task-8.8: update time and entries per stage, and counts
@@ -215,6 +220,9 @@ unsigned short recordSlots[RECORD_SLOTS];
 // Inside one visibility decision
 bool visibilityTest;
 PortEntityScope currentEntity = {NULL, PORT_ENTITY_REST, -1};
+// task-6.53: render stage now marked, and since when
+int restSource = PORT_REST_OTHER;
+unsigned long long restSince;
 
 unsigned long long Tick()
 {
@@ -287,6 +295,11 @@ void Add(Totals &into, const Totals &from)
         into.classDraws[i] += from.classDraws[i];
         into.classTriangles[i] += from.classTriangles[i];
         into.classModelTriangles[i] += from.classModelTriangles[i];
+    }
+    for (int i = 0; i < PORT_REST_SOURCES; i++) {
+        into.restDraws[i] += from.restDraws[i];
+        into.restTriangles[i] += from.restTriangles[i];
+        into.restTicks[i] += from.restTicks[i];
     }
     into.slowFrames += from.slowFrames;
     for (int i = 0; i < PORT_UPDATE_STAGES; i++) {
@@ -484,6 +497,17 @@ void WriteVisibility(const Totals &t, const char *label = NULL)
              PerFrame(t, n[PORT_ENTITY_CHARACTER]), PerFrame(t, m[PORT_ENTITY_CHARACTER]),
              PerFrame(t, d[PORT_ENTITY_REST]), PerFrame(t, n[PORT_ENTITY_REST]));
     PortDiagReport(label ? "visibility snap" : "visibility", detail);
+
+    // task-6.53: rest class by source
+    // - draws/primitives/microseconds of the marked stage
+    // - other: unmarked, untimed
+    static const char *const sources[PORT_REST_SOURCES] = {"other",  "sky",     "world",     "water",    "shadows",
+                                                           "grass",  "skid",    "coronas",   "particles", "effects"};
+    size_t used = label ? (size_t)snprintf(detail, sizeof(detail), "label=%s", label) : 0;
+    for (int i = 0; i < PORT_REST_SOURCES && used < sizeof(detail); i++)
+        used += snprintf(detail + used, sizeof(detail) - used, "%s%s=%lu/%lu/%lu", used ? " " : "", sources[i],
+                         PerFrame(t, t.restDraws[i]), PerFrame(t, t.restTriangles[i]), PerFrameUs(t, t.restTicks[i]));
+    PortDiagReport(label ? "visibility rest snap" : "visibility rest", detail);
 }
 
 // One log line; times in microseconds per frame
@@ -802,6 +826,11 @@ void PortCountersDraw(int primitive, unsigned indices, unsigned vertices, bool i
     sample.totals.classTriangles[currentEntity.entityClass] += triangles;
     if (currentEntity.record >= 0)
         records[currentEntity.record].triangles += triangles;
+    // task-6.53: rest class by render stage
+    if (currentEntity.entityClass == PORT_ENTITY_REST) {
+        sample.totals.restDraws[restSource]++;
+        sample.totals.restTriangles[restSource] += triangles;
+    }
 }
 
 bool PortCountersNodeBegin()
@@ -934,6 +963,27 @@ void PortVisibilityModelTriangles(int triangles)
 {
     if (triangles > 0)
         sample.totals.classModelTriangles[currentEntity.entityClass] += (unsigned)triangles;
+}
+
+// Exclusive: an inner stage pauses the outer one
+int PortRestEnter(int source)
+{
+    unsigned long long now = Tick();
+    if (restSource != PORT_REST_OTHER)
+        sample.totals.restTicks[restSource] += now - restSince;
+    restSince = now;
+    int outer = restSource;
+    restSource = source;
+    return outer;
+}
+
+void PortRestLeave(int outer)
+{
+    unsigned long long now = Tick();
+    if (restSource != PORT_REST_OTHER)
+        sample.totals.restTicks[restSource] += now - restSince;
+    restSince = now;
+    restSource = outer;
 }
 
 void PortCountersSkin(unsigned vertices)

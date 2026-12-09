@@ -25,8 +25,11 @@
 #ifdef PLATFORM_3DS
 // task-8.8: update time per subsystem
 #include "update_stage_3ds.h"
+// task-6.53: draws outside entities by source
+#include "visibility_3ds.h"
 #else
 #define PORT_UPDATE(stage, statement) statement
+#define PORT_REST(source, statement) statement
 #endif
 #include "../FrontEnd/loadingscreen.h"
 #include "../Renderer/specialfx.h"
@@ -571,34 +574,34 @@ void RenderScene()
 
     if (CMirrors::TypeOfMirror == CMirrors::MIRTYPE_NONE)
     {
-        CMovingThings::Render_BeforeClouds();
-        CClouds::Render();
+        PORT_REST(PORT_REST_SKY, CMovingThings::Render_BeforeClouds());
+        PORT_REST(PORT_REST_SKY, CClouds::Render());
     }
 
     RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
     RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)TRUE);
     RwRenderStateSet(rwRENDERSTATESHADEMODE, (void *)rwSHADEMODEGOURAUD);
 
-    DoRWRenderHorizon();
+    PORT_REST(PORT_REST_SKY, DoRWRenderHorizon());
 
-    CRenderer::RenderRoads();
+    PORT_REST(PORT_REST_WORLD, CRenderer::RenderRoads());
 
-    CCoronas::RenderReflections();
+    PORT_REST(PORT_REST_CORONAS, CCoronas::RenderReflections());
 
-    CRenderer::RenderEverythingBarRoads();
+    PORT_REST(PORT_REST_WORLD, CRenderer::RenderEverythingBarRoads());
 
-    g_breakMan.Render(false);
+    PORT_REST(PORT_REST_WORLD, g_breakMan.Render(false));
 
-    CRenderer::RenderFadingInUnderwaterEntities();
+    PORT_REST(PORT_REST_WORLD, CRenderer::RenderFadingInUnderwaterEntities());
 
     if (!bUnderWater)
     {
         RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
-        CWaterLevel::RenderWater();
+        PORT_REST(PORT_REST_WATER, CWaterLevel::RenderWater());
         RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLBACK);
     }
 
-    CRenderer::RenderFadingInEntities();
+    PORT_REST(PORT_REST_WORLD, CRenderer::RenderFadingInEntities());
 
     if (!CMirrors::bRenderingReflection)
     {
@@ -620,8 +623,8 @@ void RenderScene()
         void *alphaTestFunction;
         RwRenderStateGet(rwRENDERSTATEALPHATESTFUNCTION, &alphaTestFunction);
         RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void *)rwALPHATESTFUNCTIONALWAYS);
-        CShadows::RenderStaticShadows();
-        CShadows::RenderStoredShadows();
+        PORT_REST(PORT_REST_SHADOWS, CShadows::RenderStaticShadows());
+        PORT_REST(PORT_REST_SHADOWS, CShadows::RenderStoredShadows());
         RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, alphaTestFunction);
 
         RwCameraEndUpdate(Scene.camera);
@@ -629,27 +632,27 @@ void RenderScene()
         RwCameraBeginUpdate(Scene.camera);
     }
 
-    g_breakMan.Render(true);
+    PORT_REST(PORT_REST_WORLD, g_breakMan.Render(true));
 
-    CPlantMgr::Render();
+    PORT_REST(PORT_REST_GRASS, CPlantMgr::Render());
 
     RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
 
     if (CMirrors::TypeOfMirror == CMirrors::MIRTYPE_NONE)
     {
-        CClouds::RenderBottomFromHeight();
-        CWeather::RenderRainStreaks();
-        CCoronas::RenderSunReflection();
+        PORT_REST(PORT_REST_SKY, CClouds::RenderBottomFromHeight());
+        PORT_REST(PORT_REST_SKY, CWeather::RenderRainStreaks());
+        PORT_REST(PORT_REST_SKY, CCoronas::RenderSunReflection());
     }
 
     if (bUnderWater)
     {
         RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
-        CWaterLevel::RenderWater();
+        PORT_REST(PORT_REST_WATER, CWaterLevel::RenderWater());
         RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLBACK);
     }
 
-    RenderStencilShadows();
+    PORT_REST(PORT_REST_SHADOWS, RenderStencilShadows());
 }
 
 void RenderDebugShit()
@@ -660,7 +663,7 @@ void RenderEffects()
 {
     CBirds::Render();
 
-    CSkidmarks::Render();
+    PORT_REST(PORT_REST_SKIDMARKS, CSkidmarks::Render());
 
     CRopes::Render();
 
@@ -670,9 +673,9 @@ void RenderEffects()
 
     CVisibilityPlugins::RenderReallyDrawLastObjects();
 
-    CCoronas::Render();
+    PORT_REST(PORT_REST_CORONAS, CCoronas::Render());
 
-    g_fx.Render(TheCamera.m_pRwCamera, false);
+    PORT_REST(PORT_REST_PARTICLES, g_fx.Render(TheCamera.m_pRwCamera, false));
 
     CWaterCannons::Render();
 
@@ -987,10 +990,10 @@ void Idle(void *param)
 
         RenderScene();
 
-        CVisibilityPlugins::RenderWeaponPedsForPC();
+        PORT_REST(PORT_REST_WORLD, CVisibilityPlugins::RenderWeaponPedsForPC());
         CVisibilityPlugins::ResetWeaponPedsForPC();
 
-        RenderEffects();
+        PORT_REST(PORT_REST_EFFECTS, RenderEffects());
 
         if ((TheCamera.GetBlurType() == 0 || TheCamera.GetBlurType() == 2) && TheCamera.m_ScreenReductionPercentage > 0.0f)
             TheCamera.SetMotionBlurAlpha(150);
