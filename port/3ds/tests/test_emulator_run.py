@@ -281,7 +281,21 @@ sdmc_directory=/private/assets/
         self.assertEqual(bytes(tail.stream).count(b"[0] line 0\n"), 1)
         self.assertTrue(bytes(tail.stream).endswith(b"[8] after truncation\n"))
 
-    def run_scripted_attempt(self, steps, hold, limit=160):
+    def test_hold_captures_both_screens_at_each_interval(self):
+        captured = []
+
+        def capture(directory):
+            captured.append(directory.name)
+
+        def marker(game):
+            game.write("[0] test switch: player control")
+
+        result, _, _ = self.run_scripted_attempt([marker], hold=5, capture_every=2, capture=capture)
+        self.assertEqual(result["captures"], [2, 4])
+        # the end-of-run capture follows the interval ones
+        self.assertEqual(captured, ["0002s", "0004s", "jit"])
+
+    def run_scripted_attempt(self, steps, hold, limit=160, capture_every=0, capture=None):
         profile = Path(self.temporary.name) / "profile"
         sdmc = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.NATIVE_LOG.parent
         sdmc.mkdir(parents=True)
@@ -290,7 +304,8 @@ sdmc_directory=/private/assets/
         output = Path(self.temporary.name) / "output"
         output.mkdir()
         options = SimpleNamespace(output=output, rom=profile / "game.3dsx", elf=profile / "game.elf", addr2line=None,
-                                  marker="test switch: player control", timeout=60, hold=hold, new_game=True)
+                                  marker="test switch: player control", timeout=60, hold=hold, new_game=True,
+                                  capture_every=capture_every)
 
         class Clock:
             def __init__(self):
@@ -317,7 +332,7 @@ sdmc_directory=/private/assets/
                 mock.patch.object(emulator_run, "launch_azahar", launch), \
                 mock.patch.object(emulator_run, "azahar_processes", lambda: {4242: "azahar"}), \
                 mock.patch.object(emulator_run, "close_emulator"), \
-                mock.patch.object(emulator_run, "capture_with_retries"):
+                mock.patch.object(emulator_run, "capture_with_retries", capture or mock.DEFAULT):
             result = emulator_run.run_attempt(options, profile, Path("Azahar.app"), "jit")
         self.assertIsNone(result["error"])
         return result, clock.game, (output / "jit" / "native.log").read_bytes()

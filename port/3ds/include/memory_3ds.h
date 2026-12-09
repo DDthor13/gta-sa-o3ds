@@ -41,6 +41,8 @@ struct PortMemoryUsage {
     unsigned int failedAllocations;
     unsigned int degradedTextures;
     size_t degradedBytes;
+    // task-6.31: texture pool use
+    size_t textureBytes;
 };
 
 #ifdef __cplusplus

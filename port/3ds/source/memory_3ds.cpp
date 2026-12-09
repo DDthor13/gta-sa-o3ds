@@ -417,6 +417,7 @@ void PortMemoryGetUsage(PortMemoryUsage *usage)
     usage->failedAllocations = heapFailed;
     usage->degradedTextures = textureDegradedCount;
     usage->degradedBytes = textureDegradedBytes;
+    usage->textureBytes = textureLinearCurrent;
 }
 
 unsigned int PortMemoryCapStreamingBuffer(unsigned int sectors)

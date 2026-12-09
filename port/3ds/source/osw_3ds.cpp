@@ -239,6 +239,8 @@ void TestSkipUpdate()
         testControlLogged = true;
         // task-7.9: script time starts here
         testInputActive = testInputLoaded;
+        // task-6.31: tour distances from here
+        PortCountersOrigin();
         testInputLast = CTimer::GetCurrentTimeInPauseMode();
         testInputClock = 0;
         testInputStep = -1;
@@ -848,6 +850,11 @@ int main(int, char **)
                 if (testSkip)
                     TestSkipUpdate();
                 RsEventHandler(rsIDLE, (void *)TRUE);
+                // task-6.31: player position for the counters
+                if (FindPlayerPed()) {
+                    CVector place = FindPlayerCoors();
+                    PortCountersPlace(place.x, place.y, place.z);
+                }
                 break;
             }
             // task-8.5: screen redraw counts as diagnostics
