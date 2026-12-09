@@ -9,6 +9,8 @@ usage: console-deploy.py [options] COMMAND ...
             --cache FILE       and the texture cache to /3ds/gtasa/texcache
   switch set|clear|list NAME   place or remove a switch file under user/
   fetch-logs --out DIR         download the logs into a dated directory
+  install [--put LOCAL]        install the CIA on the card (upload it first)
+  launch                       start the installed home-menu title
 
 The console address is never stored. --url (or CONSOLE_DEPLOY_URL) names the
 server, --proxy (or CONSOLE_DEPLOY_PROXY) an optional HTTP proxy that is used
@@ -26,6 +28,11 @@ them only with --yes; switch clear removes the one named file. Files go up as
 one resumable request: after a dropped connection the next request continues
 from the bytes the console holds, once its transfer list shows it idle.
 Requests run one at a time.
+
+install reads the title id from the CIA header and waits for the console's
+install result. launch starts an installed title; the file server application
+closes when it does, so the server stops answering. A 3dsx cannot be started
+through the server.
 
 Exit status: 0 done, 1 failed, 2 refused for missing or invalid configuration.
 """
@@ -87,6 +94,21 @@ RETRYABLE_CODES = {"request_timeout", "upload_in_progress", "upload_running", "u
                    "transfers_running", "resume_mismatch"}
 NOT_RETRIED = (503, 507)
 USER_AGENT = "console-deploy"
+# task-8.13: the home-menu build and its CIA
+CIA_PATH = "/cias/gtasa-3ds.cia"
+UNIQUE_ID = 0xF8A5A
+TITLE_ID = 0x0004000000000000 | UNIQUE_ID << 8
+CIA_HEADER_BYTES = 0x2020
+CIA_HEAD_BYTES = 64 * 1024
+CIA_SIGNATURE_SIZES = (0x240, 0x140, 0x80, 0x240, 0x140, 0x80)
+CIA_SIGNATURE_FIRST = 0x10000
+TMD_TITLE_AT = 0x4C
+TMD_VERSION_AT = 0x9C
+INSTALL_WAIT = 600.0
+INSTALL_POLL_FIRST = 1.0
+INSTALL_POLL_MAX = 10.0
+LIST_WAIT = 30.0
+LIST_POLL = 2.0
 
 
 class DeployError(Exception):
@@ -339,6 +361,78 @@ def part_name(remote):
     return posixpath.join(posixpath.dirname(remote), "." + posixpath.basename(remote) + ".part")
 
 
+# Titles and CIA files
+
+def cia_align(count):
+    return (count + 63) & ~63
+
+
+def read_cia_head(data):
+    # (title id, version) from a CIA head
+    if len(data) < 0x20 or int.from_bytes(data[0:4], "little") != CIA_HEADER_BYTES:
+        raise DeployError("not a CIA: its header is not the 0x2020 byte one")
+    certificates = int.from_bytes(data[8:12], "little")
+    ticket = int.from_bytes(data[12:16], "little")
+    tmd = cia_align(CIA_HEADER_BYTES) + cia_align(certificates) + cia_align(ticket)
+    if len(data) < tmd + 4:
+        raise DeployError("the CIA head ends before its title metadata")
+    kind = int.from_bytes(data[tmd:tmd + 4], "big") - CIA_SIGNATURE_FIRST
+    if not 0 <= kind < len(CIA_SIGNATURE_SIZES):
+        raise DeployError("the CIA's title metadata has an unknown signature type")
+    body = tmd + CIA_SIGNATURE_SIZES[kind]
+    if len(data) < body + TMD_VERSION_AT + 2:
+        raise DeployError("the CIA head ends before its title version")
+    title = int.from_bytes(data[body + TMD_TITLE_AT:body + TMD_TITLE_AT + 8], "big")
+    if not title:
+        raise DeployError("the CIA names no title")
+    return title, int.from_bytes(data[body + TMD_VERSION_AT:body + TMD_VERSION_AT + 2], "big")
+
+
+def read_local_cia(path):
+    with open(path, "rb") as handle:
+        return read_cia_head(handle.read(CIA_HEAD_BYTES))
+
+
+def title_media(title):
+    # where the console installs a title
+    platform, category = title >> 48, (title >> 32) & 0xFFFF
+    system_app = category == 0 and title & 0xFF == 2
+    nand = platform == 3 or (platform == 4 and (category & 0x8011 or system_app))
+    return "nand" if nand else "sd"
+
+
+def version_text(version):
+    return f"{version >> 10}.{(version >> 4) & 63}.{version & 15}"
+
+
+def parse_title(text):
+    digits = text[2:] if text.lower().startswith("0x") else text
+    if not re.fullmatch(r"[0-9a-fA-F]{16}", digits):
+        raise ConfigError(f"{text!r} is not a title id: give 16 hexadecimal digits")
+    return int(digits, 16)
+
+
+def installed_row(titles, title):
+    wanted, media = f"{title:016X}", title_media(title)
+    for row in titles:
+        if str(row.get("id", "")).upper() == wanted and row.get("media") == media:
+            return row
+    return None
+
+
+def install_case(row, brings):
+    # what installing does to the installed title
+    if row is None:
+        return "new", "not installed yet"
+    have = row.get("version")
+    if brings is None or have is None:
+        return "replace", "installed; the package replaces it"
+    if have == brings:
+        return "reinstall", f"version {version_text(have)} is installed and the package has the same version"
+    kind = "update" if have < brings else "downgrade"
+    return kind, f"version {version_text(have)} is installed, the package has {version_text(brings)}"
+
+
 # The plan
 
 def under(path, roots):
@@ -571,6 +665,20 @@ class Console:
 
     def fetch(self, path):
         return self.call("GET", path).body
+
+    def head_bytes(self, path, count=CIA_HEAD_BYTES):
+        return self.call("GET", path, headers={"Range": f"bytes=0-{count - 1}"}).body[:count]
+
+    def titles(self):
+        body = self.call("GET", "/:api/titles").json()
+        return body.get("reading", 0), body.get("titles", [])
+
+    def recent(self):
+        return self.call("GET", "/:api/recent").json()
+
+    def installs_ended(self):
+        installs = self.info().get("installs") or {}
+        return installs.get("ok", 0) + installs.get("failed", 0)
 
     def part_received(self, path, size):
         return self.call("GET", "/:api/part", {"path": path, "size": size}).json()["received"]
@@ -868,9 +976,12 @@ def ensure_folder(console, path):
 
 def command_status(options, environ):
     refuse_compare(options, "status")
+    title = title_of(options)
     if options.dry_run:
         say("plan: status")
-        say("  GET /:api/info and GET /:api/transfers; nothing is sent")
+        # task-8.13: superseded, no title list
+        # say("  GET /:api/info and GET /:api/transfers; nothing is sent")
+        say("  GET /:api/info, /:api/transfers and /:api/titles; nothing is sent")
         return 0
     console = connect(options, environ)
     console.retries = 0
@@ -893,7 +1004,26 @@ def command_status(options, environ):
         say(f"transfers: idle ({len(rows)} held or queued: {describe_rows(rows)})")
     else:
         say("transfers: idle")
+    say(title_line(console, title))
     return 0
+
+
+def title_line(console, title):
+    media = title_media(title)
+    try:
+        reading, titles = console.titles()
+    except DeployError as error:
+        return f"title {title:016X}: the console's title list is unavailable ({error})"
+    row = installed_row(titles, title)
+    lag = f"; {reading} titles are still being read, so the list may lag" if reading else ""
+    if row is None:
+        return f"title {title:016X}: not installed on {media}{lag}"
+    return (f"title {title:016X}: installed on {media}, version {version_text(row.get('version', 0))}, "
+            f"{row.get('size', 0):,} bytes{lag}")
+
+
+def title_of(options):
+    return TITLE_ID if options.title is None else parse_title(options.title)
 
 
 def command_push_build(options, environ):
@@ -992,6 +1122,225 @@ def command_switch(options, environ):
     return 0
 
 
+def print_install_plan(options, path, title, how, steps, case, offline):
+    if steps:
+        print_plan("install", steps, options.rate, offline)
+    else:
+        say("plan: install")
+        if offline:
+            say("  the console was not contacted")
+    say("then:")
+    say(f"  title    {title:016X} on {title_media(title)} ({how})")
+    if case:
+        say(f"  case     {case[0]}: {case[1]}")
+    say(f"  install  POST /:api/install?path={path} once the transfer list is idle; "
+        f"wait up to {options.install_wait:g} s for the job result")
+    say("  verify   GET /:api/titles until the title is listed")
+
+
+def queue_install(console, path, name, before):
+    delay = BACKOFF_FIRST
+    for attempt in range(console.retries + 1):
+        try:
+            console.check(console.exchange("POST", "/:api/install", {"path": path}))
+            return
+        except Refused as error:
+            if not error.retryable or attempt == console.retries:
+                raise
+            failure = error
+        except Dropped as error:
+            if attempt == console.retries:
+                raise
+            failure = error
+            # the console may have queued it before the drop
+            pause(delay)
+            if console.installs_ended() > before or any(
+                    row.get("kind") in ("install", "queued") for row in console.transfers()):
+                return
+        say(f"install request: {failure}; trying again in {delay:g} s")
+        pause(delay)
+        delay = min(delay * 2, BACKOFF_MAX)
+        console.wait_idle()
+
+
+def await_install(console, before, limit):
+    waited, delay, shown = 0.0, INSTALL_POLL_FIRST, None
+    while console.installs_ended() <= before:
+        if waited >= limit:
+            raise DeployError(f"no install result after {limit:g} s; the console may still be installing: "
+                              "run status before installing again")
+        rows = [row for row in console.transfers() if row.get("kind") in ("install", "queued")]
+        text = ", ".join(f"{row.get('job')} {row.get('name')} {row.get('done', 0):,} of {row.get('total') or 0:,} bytes"
+                         for row in rows) or "waiting for the job to start"
+        if text != shown:
+            say(f"  installing: {text}")
+            shown = text
+        pause(delay)
+        waited += delay
+        delay = min(delay * 1.5, INSTALL_POLL_MAX)
+
+
+def install_result(console, name):
+    rows = [row for row in console.recent() if row.get("kind") == "install" and row.get("name") == name]
+    if not rows:
+        raise DeployError(f"the install ended but {name} is not in the console's list of finished installs")
+    return rows[-1]
+
+
+def failure_text(row):
+    text = f"{row.get('code', 'error')}: {row.get('error') or row.get('message', '')}"
+    if row.get("detail"):
+        text += f" ({row['detail']})"
+    return text + (f". {row['fix']}" if row.get("fix") else "")
+
+
+def wait_listed(console, title):
+    waited = 0.0
+    while True:
+        reading, titles = console.titles()
+        row = installed_row(titles, title)
+        if row is not None or waited >= LIST_WAIT:
+            return row
+        pause(LIST_POLL)
+        waited += LIST_POLL
+
+
+def command_install(options, environ):
+    given = None if options.title is None else parse_title(options.title)
+    path, local = options.path, options.put
+    if not path.startswith("/") or posixpath.normpath(path) != path or not path.lower().endswith(".cia"):
+        raise ConfigError(f"{path}: the SD path must be absolute, tidy and end in .cia")
+    if options.install_wait <= 0:
+        raise ConfigError("--install-wait must be positive")
+    item, title, brings, how = None, given, None, "given by --title"
+    if local is not None:
+        if local.suffix.lower() != ".cia" or not local.is_file():
+            raise ConfigError(f"{local} is not a .cia file")
+        try:
+            title, brings = read_local_cia(local)
+        except DeployError as error:
+            raise ConfigError(f"{local}: {error}") from None
+        if given is not None and given != title:
+            raise ConfigError(f"{local} holds title {title:016X}, not {given:016X}")
+        item, how = LocalFile(path, local, local.stat().st_size), f"read from the header of {local.name}"
+        check_names([item])
+    else:
+        check_names([LocalFile(path, None, 0)])
+        if title is None:
+            title, how = TITLE_ID, "the default of this port; the CIA header on the card must match it"
+    offline = options.dry_run and not options.compare
+    console = None if offline else connect(options, environ)
+    if options.dry_run:
+        steps = [] if item is None else build_plan([item], {} if offline else read_folders(console, [item]), [],
+                                                  options.verify)
+        case = None
+        if console is not None:
+            try:
+                case = install_case(installed_row(console.titles()[1], title), brings)
+            except DeployError as error:
+                case = ("unknown", f"the title list could not be read ({error})")
+        print_install_plan(options, path, title, how, steps, case, offline)
+        return 0
+    console.wait_idle()
+    if item is not None:
+        run_steps(console, options, build_plan([item], read_folders(console, [item]), [], options.verify))
+    else:
+        entry = console.tree(path, 0)
+        if entry is None or entry.get(path, None) is None:
+            raise DeployError(f"{path} is not a file on the card: send it with --put or push-build")
+        found, brings = read_cia_head(console.head_bytes(path))
+        if given is not None and given != found:
+            raise DeployError(f"{path} holds title {found:016X}, not {given:016X}")
+        title, how = found, f"read from the header of {path}"
+    name = posixpath.basename(path)
+    try:
+        return install_and_report(console, options, path, name, title, brings, how)
+    except Dropped as error:
+        raise DeployError(f"lost the console during the install: {error}; run status and check the title before "
+                          "installing again") from None
+
+
+def install_and_report(console, options, path, name, title, brings, how):
+    media = title_media(title)
+    say(f"title: {title:016X} on {media}, version {version_text(brings)} ({how})")
+    try:
+        before_row = installed_row(console.titles()[1], title)
+        kind, text = install_case(before_row, brings)
+        say(f"case: {kind}: {text}")
+        if before_row is not None:
+            say("the console deletes the installed title and its ticket before it installs the package")
+    except DeployError as error:
+        before_row = None
+        say(f"case: unknown: the title list could not be read ({error})")
+    before = console.installs_ended()
+    console.wait_idle()
+    queue_install(console, path, name, before)
+    say(f"queued: the console accepted {path}")
+    await_install(console, before, options.install_wait)
+    result = install_result(console, name)
+    words = " ".join(str(result[key]) for key in ("job", "text") if result.get(key))
+    if result.get("state") in ("failed", "cancelled"):
+        note = ""
+        if before_row is not None:
+            try:
+                if installed_row(console.titles()[1], title) is None:
+                    note = "; the title that was installed is gone from the console's list"
+            except DeployError:
+                pass
+        raise DeployError(f"the install {result.get('state')}: {failure_text(result)}{note}")
+    say(f"install: {result.get('state')}: {result.get('message')} ({words})")
+    row = wait_listed(console, title)
+    if row is None:
+        raise DeployError(f"the install is recorded as {result.get('state')} but the title list does not show "
+                          f"{title:016X}; run status again later")
+    say(f"listed: {title:016X} on {media}, version {version_text(row.get('version', 0))}, "
+        f"{row.get('size', 0):,} bytes; launchable: {'yes' if row.get('launchable') else 'no'}")
+    return 0
+
+
+def post_launch(console, title, media):
+    delay = BACKOFF_FIRST
+    for attempt in range(console.retries + 1):
+        try:
+            console.check(console.exchange("POST", "/:api/launch", {"id": f"{title:016X}", "media": media}))
+            return
+        except Refused as error:
+            if not error.retryable or attempt == console.retries:
+                raise
+            say(f"launch request: {error}; trying again in {delay:g} s")
+            pause(delay)
+            delay = min(delay * 2, BACKOFF_MAX)
+            console.wait_idle()
+
+
+def command_launch(options, environ):
+    refuse_compare(options, "launch")
+    title = title_of(options)
+    media = title_media(title)
+    if options.dry_run:
+        say("plan: launch")
+        say(f"  POST /:api/launch?id={title:016X}&media={media} once the transfer list is idle; nothing is sent")
+        say("  the file server application closes when the title starts, so the server stops answering")
+        return 0
+    console = connect(options, environ)
+    console.wait_idle()
+    reading, titles = console.titles()
+    row = installed_row(titles, title)
+    if row is None:
+        lag = f" ({reading} titles are still being read)" if reading else ""
+        raise DeployError(f"title {title:016X} is not installed on {media}{lag}: run install first")
+    if row.get("launchable") is False:
+        raise DeployError(f"the console lists {title:016X} as not launchable")
+    try:
+        post_launch(console, title, media)
+    except Dropped as error:
+        raise DeployError(f"no answer to the launch request: {error}; the console may have started the title, "
+                          "which closes the file server: run status to see whether it still answers") from None
+    say(f"launch: the console accepted {title:016X} on {media}; the file server application closes and the "
+        "title starts, so the server stops answering until it is started again")
+    return 0
+
+
 def log_patterns(options):
     return ["*.log"] + list(options.include or [])
 
@@ -1048,8 +1397,12 @@ def command_fetch_logs(options, environ):
     return 0
 
 
+# task-8.13: superseded, no install or launch
+# COMMANDS = {"status": command_status, "push-build": command_push_build, "sync-data": command_sync_data,
+#             "switch": command_switch, "fetch-logs": command_fetch_logs}
 COMMANDS = {"status": command_status, "push-build": command_push_build, "sync-data": command_sync_data,
-            "switch": command_switch, "fetch-logs": command_fetch_logs}
+            "switch": command_switch, "fetch-logs": command_fetch_logs, "install": command_install,
+            "launch": command_launch}
 
 
 def add_global_options(parser, defaults):
@@ -1082,7 +1435,10 @@ def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     add_global_options(parser, True)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("status", parents=[common], help="is the server answering and idle")
+    # task-8.13: superseded, no title option
+    # commands.add_parser("status", parents=[common], help="is the server answering and idle")
+    status = commands.add_parser("status", parents=[common], help="is the server answering and idle")
+    status.add_argument("--title", metavar="ID", help="title id to look up, 16 hex digits (default: this port's)")
     build = commands.add_parser("push-build", parents=[common], help="upload a .3dsx or .cia")
     build.add_argument("--put", nargs=2, action="append", required=True, metavar=("LOCAL", "SDPATH"),
                        help="a build file and its absolute SD path (repeatable)")
@@ -1101,6 +1457,14 @@ def parse_args(argv):
     logs.add_argument("--out", type=Path, required=True, help="directory that receives the dated directory")
     logs.add_argument("--include", action="append", metavar="PATTERN",
                       help="more names under user/ to fetch, matched like a shell pattern (default *.log)")
+    install = commands.add_parser("install", parents=[common], help="install the CIA on the card")
+    install.add_argument("--path", default=CIA_PATH, metavar="SDPATH", help=f"the CIA on the card (default {CIA_PATH})")
+    install.add_argument("--put", type=Path, metavar="LOCAL", help="upload this CIA to --path first")
+    install.add_argument("--title", metavar="ID", help="expected title id, 16 hex digits; the CIA header must match")
+    install.add_argument("--install-wait", type=float, default=INSTALL_WAIT, metavar="SECONDS",
+                         help=f"how long to wait for the install result (default {INSTALL_WAIT:g})")
+    launch = commands.add_parser("launch", parents=[common], help="start the installed title")
+    launch.add_argument("--title", metavar="ID", help="title id to start, 16 hex digits (default: this port's)")
     options = parser.parse_args(argv)
     if options.compare and not options.dry_run:
         parser.error("--compare needs --dry-run")
