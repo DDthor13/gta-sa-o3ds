@@ -1,0 +1,328 @@
+#!/usr/bin/env python3
+"""End to end: console-deploy.py against a host build of the console file server.
+
+The server is the `host` example of its `server` crate, run on loopback with a
+temporary directory as the SD card. Point CONSOLE_DEPLOY_TEST_SERVER at that
+binary; without it the tests look for build/console-deploy-host/release/examples/host
+under the repository and are skipped when no binary exists. Nothing here
+touches a real console: every address is 127.0.0.1 on a port chosen at run time.
+"""
+
+import hashlib
+import importlib.util
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+
+ROOT = Path(__file__).resolve().parents[3]
+SCRIPT = ROOT / "port" / "3ds" / "tools" / "console-deploy.py"
+SERVER = Path(os.environ.get("CONSOLE_DEPLOY_TEST_SERVER")
+              or ROOT / "build" / "console-deploy-host" / "release" / "examples" / "host")
+SPEC = importlib.util.spec_from_file_location("test_console_deploy", Path(__file__).with_name("test_console_deploy.py"))
+unit = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(unit)
+
+MIB = 1 << 20
+FIGURES = []
+
+
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+class HostServer:
+    # The server starts with its PIN on.
+    def __init__(self):
+        self.directory = tempfile.TemporaryDirectory(prefix="console-deploy-card-")
+        self.card = Path(self.directory.name)
+        self.process = subprocess.Popen([str(SERVER), str(self.card), "0"], stdout=subprocess.PIPE, text=True)
+        line = self.process.stdout.readline()
+        match = re.match(r"http://127\.0\.0\.1:(\d+)/ PIN: (\d+)", line)
+        if not match:
+            self.stop()
+            raise RuntimeError(f"the host server did not start with a PIN: {line!r}")
+        self.port, self.pin = int(match.group(1)), match.group(2)
+        self.url = f"http://127.0.0.1:{self.port}"
+
+    def stop(self):
+        self.process.terminate()
+        self.process.wait(timeout=10)
+        self.process.stdout.close()
+        self.directory.cleanup()
+
+    def gtasa(self, *names):
+        return self.card.joinpath("3ds", "gtasa", *names)
+
+
+class Relay:
+    # Forwards a port; can cut one upload.
+    def __init__(self, target_port, cut_after=None):
+        self.target_port = target_port
+        self.cut_after = cut_after
+        self.sent = 0
+        self.cuts = 0
+        self.lock = threading.Lock()
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(16)
+        self.port = self.listener.getsockname()[1]
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                client, _ = self.listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.serve, args=(client,), daemon=True).start()
+
+    def serve(self, client):
+        upstream = socket.create_connection(("127.0.0.1", self.target_port))
+        threading.Thread(target=self.forward, args=(client, upstream, True), daemon=True).start()
+        threading.Thread(target=self.forward, args=(upstream, client, False), daemon=True).start()
+
+    def forward(self, source, target, counted):
+        try:
+            while True:
+                data = source.recv(65536)
+                if not data:
+                    break
+                if counted:
+                    with self.lock:
+                        if self.cut_after is not None and self.sent + len(data) >= self.cut_after:
+                            data = data[:max(self.cut_after - self.sent, 0)]
+                            self.sent += len(data)
+                            self.cut_after = None
+                            self.cuts += 1
+                            target.sendall(data)
+                            break
+                        self.sent += len(data)
+                target.sendall(data)
+        except OSError:
+            pass
+        finally:
+            for end in (source, target):
+                try:
+                    end.close()
+                except OSError:
+                    pass
+
+    def stop(self):
+        self.listener.close()
+
+
+@unittest.skipUnless(SERVER.is_file(), "no host build of the console file server; set CONSOLE_DEPLOY_TEST_SERVER")
+class HostServerTests(unittest.TestCase):
+    def setUp(self):
+        self.server = HostServer()
+        self.addCleanup(self.server.stop)
+        self.temporary = tempfile.TemporaryDirectory(prefix="console-deploy-local-")
+        self.addCleanup(self.temporary.cleanup)
+        self.local = Path(self.temporary.name)
+
+    def deploy(self, *arguments, url=None, env=None, pin=True):
+        environment = {"PATH": os.environ.get("PATH", ""), "CONSOLE_DEPLOY_URL": url or self.server.url}
+        if pin:
+            environment["CONSOLE_DEPLOY_PIN"] = self.server.pin
+        environment.update(env or {})
+        done = subprocess.run([sys.executable, "-I", str(SCRIPT), *arguments], env=environment, text=True,
+                              capture_output=True, timeout=600)
+        return done.returncode, done.stdout, done.stderr
+
+    def make_game(self, big=70 * MIB):
+        game = self.local / "game"
+        layout = {
+            "data/gta.dat": os.urandom(2000), "data/maps/LA/la.ide": os.urandom(5000),
+            "data/maps/name with space.dat": os.urandom(777), "data/empty.dat": b"",
+            "anim/anim.img": os.urandom(3 * MIB), "models/gta3.img": os.urandom(MIB),
+            "text/american.gxt": os.urandom(4096), "audio/CONFIG/BankLkup.dat": os.urandom(300),
+        }
+        for name, data in layout.items():
+            path = game / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        with open(game / "audio" / "streams.bin", "wb") as handle:
+            for _ in range(big // MIB):
+                handle.write(os.urandom(MIB))
+        cache = self.local / "textures.cache"
+        cache.write_bytes(os.urandom(5 * MIB))
+        return game, cache
+
+    def assert_mirrored(self, game, cache=None):
+        for path in game.rglob("*"):
+            if path.is_file():
+                remote = self.server.gtasa(*path.relative_to(game).parts)
+                self.assertTrue(remote.is_file(), remote)
+                self.assertEqual(remote.stat().st_size, path.stat().st_size, remote)
+                self.assertEqual(sha(remote), sha(path), remote)
+        if cache is not None:
+            self.assertEqual(sha(self.server.gtasa("texcache", "textures.cache")), sha(cache))
+        leftovers = [path for path in self.server.gtasa().rglob(".*.part")]
+        self.assertEqual(leftovers, [])
+
+    def test_the_whole_flow(self):
+        game, cache = self.make_game()
+        big = game / "audio" / "streams.bin"
+        self.assertGreater(big.stat().st_size, 64 * MIB)
+
+        code, out, err = self.deploy("status")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("transfers: idle", out)
+
+        code, out, err = self.deploy("--dry-run", "sync-data", "--game-dir", str(game), "--cache", str(cache))
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("estimate:", out)
+        self.assertFalse(self.server.gtasa().exists())
+
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game), "--cache", str(cache))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assert_mirrored(game, cache)
+        done = re.search(r"done: sent (\d+) files, ([\d,]+) bytes in .*\(([\d.]+) MB/s\)", out)
+        self.assertIsNotNone(done, out)
+        FIGURES.append(f"first push: {done.group(1)} files, {done.group(2)} bytes, {done.group(3)} MB/s on loopback")
+
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game), "--cache", str(cache))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("sent 0 files, 0 bytes", out)
+        self.assertNotIn("  send ", out)
+        self.assertNotIn("  replace ", out)
+
+        (game / "text" / "american.gxt").write_bytes(os.urandom(4096))
+        (game / "models" / "gta3.img").write_bytes(os.urandom(MIB + 11))
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game), "--cache", str(cache))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("sent 2 files", out)
+        self.assert_mirrored(game, cache)
+
+        stray = self.server.gtasa("data", "stray.dat")
+        stray.write_bytes(b"left over")
+        user_file = self.server.gtasa("user", "gta_sa.set")
+        user_file.parent.mkdir(parents=True, exist_ok=True)
+        user_file.write_bytes(b"settings")
+        for extra in ([], ["--delete-extra"]):
+            code, out, err = self.deploy("sync-data", "--game-dir", str(game), *extra)
+            self.assertEqual((code, err), (0, ""), out)
+            self.assertIn("extra    /3ds/gtasa/data/stray.dat", out)
+            self.assertTrue(stray.exists())
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game), "--delete-extra", "--yes")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertFalse(stray.exists())
+        self.assertTrue(user_file.exists())
+        self.assert_mirrored(game, cache)
+
+        flag, scale = self.server.gtasa("user", "flush-explicit"), self.server.gtasa("user", "draw-distance")
+        self.assertEqual(self.deploy("switch", "set", "flush-explicit")[0], 0)
+        self.assertEqual(self.deploy("switch", "set", "draw-distance", "0.7")[0], 0)
+        self.assertEqual((flag.read_bytes(), scale.read_bytes()), (b"", b"0.7\n"))
+        code, out, _ = self.deploy("switch", "list")
+        self.assertIn("draw-distance: present, 4 bytes: 0.7", out)
+        self.assertEqual(self.deploy("switch", "clear", "flush-explicit")[0], 0)
+        self.assertEqual(self.deploy("switch", "clear", "draw-distance")[0], 0)
+        self.assertFalse(flag.exists() or scale.exists())
+        code, out, _ = self.deploy("switch", "clear", "draw-distance")
+        self.assertIn("already absent", out)
+
+        logs = {"headless.log": b"[1] startup: native headless\n", "headless.prev.log": b"[0] earlier\n",
+                "colour.log": b"colour class: x\n"}
+        for name, data in logs.items():
+            self.server.gtasa("user", name).write_bytes(data)
+        code, out, err = self.deploy("fetch-logs", "--out", str(self.local / "logs"))
+        self.assertEqual((code, err), (0, ""), out)
+        dated = [path for path in (self.local / "logs").iterdir()]
+        self.assertEqual(len(dated), 1)
+        self.assertRegex(dated[0].name, r"^\d{8}-\d{6}$")
+        for name, data in logs.items():
+            self.assertEqual((dated[0] / name).read_bytes(), data)
+
+        three, cia = self.local / "gtasa.3dsx", self.local / "gtasa.cia"
+        three.write_bytes(os.urandom(2 * MIB))
+        cia.write_bytes(os.urandom(3 * MIB))
+        arguments = ["push-build", "--put", str(three), "/3ds/gtasa/gtasa.3dsx", "--put", str(cia), "/cias/gtasa.cia"]
+        code, out, err = self.deploy(*arguments)
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(sha(self.server.card / "cias" / "gtasa.cia"), sha(cia))
+        self.assertEqual(sha(self.server.gtasa("gtasa.3dsx")), sha(three))
+        self.assertIn("sent 0 files", self.deploy(*arguments)[1])
+
+    def test_a_cut_connection_resumes_inside_the_run_without_resending(self):
+        game, _ = self.make_game(big=24 * MIB)
+        relay = Relay(self.server.port, cut_after=9 * MIB)
+        self.addCleanup(relay.stop)
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game), url=f"http://127.0.0.1:{relay.port}")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(relay.cuts, 1)
+        self.assertIn("the console holds", out)
+        self.assert_mirrored(game)
+        total = sum(path.stat().st_size for path in game.rglob("*") if path.is_file())
+        self.assertLess(relay.sent, total + 2 * MIB, "bytes sent through the relay: the cut part was sent again")
+
+    def test_an_interrupted_run_resumes_in_the_next_run_after_checking_the_part(self):
+        game, _ = self.make_game(big=24 * MIB)
+        big = game / "audio" / "streams.bin"
+        relay = Relay(self.server.port, cut_after=9 * MIB)
+        self.addCleanup(relay.stop)
+        relayed = f"http://127.0.0.1:{relay.port}"
+        code, out, err = self.deploy("--retries", "0", "sync-data", "--game-dir", str(game), url=relayed)
+        self.assertEqual(code, 1, out)
+        part = self.server.gtasa("audio", ".streams.bin.part")
+        self.assertTrue(part.is_file())
+        held = part.stat().st_size
+        self.assertTrue(0 < held < big.stat().st_size, held)
+        self.assertFalse(self.server.gtasa("audio", "streams.bin").exists())
+        before = relay.sent
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game), url=relayed)
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertRegex(out, r"resuming at [\d,]+ of")
+        self.assertEqual(sha(self.server.gtasa("audio", "streams.bin")), sha(big))
+        self.assertFalse(part.exists())
+        second = relay.sent - before
+        remaining = sum(path.stat().st_size for path in game.rglob("*") if path.is_file()) - held
+        self.assertLess(second, remaining + 2 * MIB)
+
+    def test_a_part_of_another_file_is_not_resumed(self):
+        game, _ = self.make_game(big=2 * MIB)
+        part = self.server.gtasa("audio", ".streams.bin.part")
+        part.parent.mkdir(parents=True)
+        part.write_bytes(os.urandom(MIB))
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game), "--folder", "audio")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("not a prefix", out)
+        self.assertEqual(sha(self.server.gtasa("audio", "streams.bin")), sha(game / "audio" / "streams.bin"))
+
+    def test_a_missing_or_wrong_pin_is_refused_once_and_the_right_one_works(self):
+        code, out, err = self.deploy("switch", "list", pin=False)
+        self.assertEqual(code, 1)
+        self.assertIn("CONSOLE_DEPLOY_PIN", err)
+        code, out, err = self.deploy("switch", "list", env={"CONSOLE_DEPLOY_PIN": "000000"})
+        self.assertEqual(code, 1)
+        self.assertIn("refused the PIN", err)
+        self.assertNotIn("sleeping", err)
+        code, out, err = self.deploy("status")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("transfers: idle", out)
+
+    def test_everything_works_through_a_connect_tunnel(self):
+        proxy = unit.ConnectProxy()
+        self.addCleanup(proxy.stop)
+        game, cache = self.make_game(big=3 * MIB)
+        env = {"CONSOLE_DEPLOY_PROXY": f"http://tunnel:key@127.0.0.1:{proxy.port}"}
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game), "--cache", str(cache), env=env)
+        self.assertEqual((code, err), (0, ""), out)
+        self.assert_mirrored(game, cache)
+        self.assertTrue(proxy.seen[0].startswith(f"CONNECT 127.0.0.1:{self.server.port} HTTP/1.1"))
+        self.assertNotIn("key", out + err)
+
+
+def tearDownModule():
+    for line in FIGURES:
+        print(f"\nfunctional figure only, not the console rate: {line}")
+
+
+if __name__ == "__main__":
+    unittest.main()
