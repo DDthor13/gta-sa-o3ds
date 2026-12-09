@@ -18,6 +18,7 @@
 #include "pipeline_3ds.h"
 #include "renderer/glue/custompipes.h"
 #include "render_3ds.h"
+#include "render_stage_3ds.h"
 #include "skin_3ds.h"
 #include "visibility_3ds.h"
 
@@ -476,7 +477,8 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
     // task-6.3: skinned vertices, camera-relative world space
     const PortWorldVertex *skinned = NULL;
     if (skin) {
-        skinned = PortSkinAtomic(atomic, geometry, skin);
+        // task-6.56: skinning as its own render stage
+        PORT_RENDER(PORT_RENDER_SKIN, skinned = PortSkinAtomic(atomic, geometry, skin));
         if (!skinned)
             return TRUE;
     }

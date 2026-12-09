@@ -65,6 +65,10 @@ public:
     CEntity *m_pEntity;
     CPlantLocTri **m_LocTriArray;
     uint16 m_nNumTris;
+#ifdef PLATFORM_3DS
+    // task-6.51: non-null entries of m_LocTriArray
+    uint16 m_nNumLocTris;
+#endif
 private:
     CPlantColEntEntry *m_pNextEntry;
     CPlantColEntEntry *m_pPrevEntry;

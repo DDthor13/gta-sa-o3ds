@@ -54,6 +54,8 @@ void PortStreamMissingInView();
 void PortStreamPick(int hint, int bestHint);
 // task-6.50: this frame's conversion budget, us
 void PortStreamBudget(unsigned int budgetUs, bool floor);
+// task-6.49: one loaded resource removed, its bytes
+void PortStreamRemoved(int index, unsigned int bytes);
 #else
 static inline void PortStreamConvertBegin() {}
 static inline void PortStreamConvertEnd(int, int, unsigned int, unsigned int, int) {}
@@ -65,6 +67,7 @@ static inline void PortStreamLoadScene(unsigned int, const void *) {}
 static inline void PortStreamMissingInView() {}
 static inline void PortStreamPick(int, int) {}
 static inline void PortStreamBudget(unsigned int, bool) {}
+static inline void PortStreamRemoved(int, unsigned int) {}
 #endif
 
 #endif
