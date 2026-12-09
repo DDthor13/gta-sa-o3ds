@@ -876,7 +876,8 @@ unsigned long long VisTicks(const Totals &t, int stage)
 // - sampled parts scaled by visits over timed entries
 // - near and far take the untimed decisions' share
 // - visits per frame after each sampled part
-void WriteVisLog(const Totals &t)
+// task-8.21: a label makes it a snap line
+void WriteVisLog(const Totals &t, const char *label = NULL)
 {
     static const int SAMPLED[] = {PORT_UPDATE_VIS_DECIDE, PORT_UPDATE_VIS_SCREEN, PORT_UPDATE_VIS_OCCLUDED,
                                   PORT_UPDATE_VIS_ADD, PORT_UPDATE_VIS_REQUEST};
@@ -897,8 +898,12 @@ void WriteVisLog(const Totals &t)
     unsigned long long farTicks = VisTicks(t, PORT_UPDATE_VIS_LOD_SECTORS);
     nearTicks = nearTicks > nearShare ? nearTicks - nearShare : 0;
     farTicks = farTicks > untimed - nearShare ? farTicks - (untimed - nearShare) : 0;
-    char detail[400];
-    int used = snprintf(detail, sizeof(detail),
+    // task-8.21: superseded, room for the label
+    // char detail[400];
+    // int used = snprintf(detail, sizeof(detail),
+    char detail[440];
+    int used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    used += snprintf(detail + used, sizeof(detail) - used,
                         "n=%u rest=%lu prep=%lu occluders=%lu near=%lu far=%lu lod=%lu create=%lu/%lu", t.frames,
                         PerFrameUs(t, VisTicks(t, PORT_UPDATE_VISIBLE)), PerFrameUs(t, VisTicks(t, PORT_UPDATE_VIS_PREP)),
                         PerFrameUs(t, VisTicks(t, PORT_UPDATE_VIS_OCCLUDERS)), PerFrameUs(t, nearTicks),
@@ -923,20 +928,26 @@ void WriteVisLog(const Totals &t)
                  PerFrame(t, t.updateCalls[PORT_UPDATE_VIS_DECIDE]), 0u,
 #endif
                  (unsigned long)(VisSwitchTicks(t) * 1000000000ULL / SYSCLOCK_ARM11));
-    PortDiagReport("counters vis", detail);
+    PortDiagReport(label ? "counters vis snap" : "counters vis", detail);
 }
 
 // task-8.8: second log line, microseconds per frame
 // - sum is the named stages; other is the rest of update
 // - ovh is the stage tick reads at the measured cost of one read
-void WriteUpdateLog(const Totals &t)
+// task-8.21: a label makes snap lines of all three
+void WriteUpdateLog(const Totals &t, const char *label = NULL)
 {
     unsigned long long named = 0;
     for (int i = PORT_UPDATE_OTHER + 1; i < PORT_UPDATE_STAGES; i++)
         named += t.updateStage[i];
-    char detail[340];
-    int used = snprintf(detail, sizeof(detail), "n=%u update=%lu sum=%lu", t.frames, PerFrameUs(t, t.update),
-                        PerFrameUs(t, named));
+    // task-8.21: superseded, room for the label
+    // char detail[340];
+    // int used = snprintf(detail, sizeof(detail), "n=%u update=%lu sum=%lu", t.frames, PerFrameUs(t, t.update),
+    //                     PerFrameUs(t, named));
+    char detail[380];
+    int used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    used += snprintf(detail + used, sizeof(detail) - used, "n=%u update=%lu sum=%lu", t.frames, PerFrameUs(t, t.update),
+                     PerFrameUs(t, named));
     // task-6.52: superseded, before the vis parts
     // for (int i = 0; i < PORT_UPDATE_STAGES && used > 0 && (size_t)used < sizeof(detail); i++)
     //     used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu", STAGE_NAMES[i], PerFrameUs(t, t.updateStage[i]));
@@ -951,9 +962,12 @@ void WriteUpdateLog(const Totals &t)
         snprintf(detail + used, sizeof(detail) - used, " switches=%lu tick=%luns ovh=%lu", PerFrame(t, t.updateSwitches),
                  (unsigned long)(tickCost * 1000000000ULL / SYSCLOCK_ARM11),
                  PerFrameUs(t, t.updateSwitches * tickCost));
-    PortDiagReport("counters update", detail);
+    PortDiagReport(label ? "counters update snap" : "counters update", detail);
     // Entries per frame: entities for the control stages
-    snprintf(detail, sizeof(detail),
+    // task-8.21: superseded, no label
+    // snprintf(detail, sizeof(detail),
+    size_t start = label ? (size_t)snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    snprintf(detail + start, sizeof(detail) - start,
              "n=%u ctlPed=%lu ctlVeh=%lu ctlObj=%lu objLogic=%lu anim=%lu/%lu coll=%lu/%lu/%lu shift=%lu "
              "popCalls=%lu carCalls=%lu",
              t.frames, PerFrame(t, t.updateCalls[PORT_UPDATE_CONTROL_PED]),
@@ -963,8 +977,8 @@ void WriteUpdateLog(const Totals &t)
              PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_COLLISION_REPEAT]), PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_COLLISION_STUCK]),
              PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_SHIFT]), PerFrame(t, t.updateCalls[PORT_UPDATE_POPULATION]),
              PerFrame(t, t.updateCalls[PORT_UPDATE_CARS]));
-    PortDiagReport("counters update counts", detail);
-    WriteVisLog(t);
+    PortDiagReport(label ? "counters update counts snap" : "counters update counts", detail);
+    WriteVisLog(t, label);
 }
 #endif
 
@@ -1019,7 +1033,9 @@ void Snap(const char *label)
         WriteLog(snapped, label);
 #ifdef GTASA_3DS_UPDATE_STAGES
         // task-6.52: stage lines for the snap too
-        WriteUpdateLog(snapped);
+        // task-8.21: superseded, unlabelled
+        // WriteUpdateLog(snapped);
+        WriteUpdateLog(snapped, label);
 #endif
 #ifdef GTASA_3DS_RENDER_STAGES
         WriteRenderLog(snapped, label);
@@ -1453,6 +1469,27 @@ void PortCountersPlace(float x, float y, float z)
 void PortCountersSnap(const char *label)
 {
     Snap(label);
+}
+
+// task-8.21: families follow the build flags
+const char *PortCountersFamilies()
+{
+    return "counters=1"
+#ifdef GTASA_3DS_UPDATE_STAGES
+           " update=1"
+#else
+           " update=0"
+#endif
+#ifdef GTASA_3DS_RENDER_STAGES
+           " render=1"
+#else
+           " render=0"
+#endif
+#ifdef GTASA_3DS_VIS_PARTS
+           " visparts=1";
+#else
+           " visparts=0";
+#endif
 }
 
 void PortCountersOrigin()

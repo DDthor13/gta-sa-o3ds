@@ -42,6 +42,13 @@ EXCERPT = """[4005846352663] startup: native citro3d
 
 CLEAN = EXCERPT.replace("819684127+", "819684127")
 
+# Header lines of a scripted run: start-up lines of the emulator run and the measure line
+GRANT_LINE = ("memory grant: limit=126976 KiB used=9060 KiB granted=117916 KiB memtype=6 region=98304 KiB mode=full "
+              "required=69632 KiB heap=56476 KiB linear=61440 KiB forced=0 KiB texturePool=32768 KiB streaming=20480 KiB")
+FAMILIES_LINE = "measure: counters=1 update=1 render=1 visparts=0"
+VIS_LINE = ("n=148 rest=900 prep=12 occluders=30 near=210 far=160 lod=44 create=8/2 decide=60/90 screen=30/40 occluded=12/20 "
+            "add=44/80 request=10/12 sectors=14/6 nodes=300/120 decisions=90/40 lodList=3 timed=40 every=0 switch=900ns")
+
 # Render stage line, from the format in counters_3ds.cpp
 RENDER_STAGES = ("other", "sky", "lists", "detail", "far", "veh", "char", "skin", "alpha", "water", "shadows", "grass",
                  "coronas", "fx", "effects", "post", "hud", "radar", "text", "end")
@@ -199,13 +206,34 @@ class ParseTests(MeasureTests):
         self.assertEqual(windowed.windows[0].values["render.sky"], 20)
 
 
+def header_of(build="819684127 3dsx", grant=GRANT_LINE, draw="draw distance: 1.000 default", families=FAMILIES_LINE):
+    return stamped(["startup: native citro3d"] + ([f"build: {build}"] if build else []) + ([grant] if grant else [])
+                   + ([families] if families else []) + ([draw] if draw else []))
+
+
+def update_snap_lines(label, factor=1):
+    # Update stage lines of a snap, from the periodic lines of the excerpt, with the label
+    lines = []
+    for line in EXCERPT.splitlines():
+        match = re.match(r"^\[\d+\] (counters update counts|counters update): (.*)$", line)
+        if match:
+            rest = match.group(2)
+            if factor != 1:
+                rest = re.sub(r"\bupdate=(\d+)", lambda m: "update=%d" % (int(m.group(1)) * factor), rest, count=1)
+            lines.append(f"{match.group(1)} snap: label={label} {rest}")
+    lines.append(f"counters vis snap: label={label} {VIS_LINE}")
+    return lines
+
+
 class OneFileTests(MeasureTests):
     def test_the_snap_table_has_a_row_per_label_and_the_log_names(self):
         path = self.write("excerpt.log", EXCERPT)
         code, out, err = self.run_tool(path, "--width", "1000")
         self.assertEqual((code, err), (0, ""))
         lines = out.splitlines()
-        self.assertIn("(3 snaps, 1 windows, build: 819684127+ 3dsx)", lines[0])
+        self.assertTrue("(3 snaps, 1 windows)" in lines[0])
+        self.assertTrue("build 819684127+ 3dsx" in lines[1])
+        self.assertTrue("no measure line" in lines[1])
         header = next(line for line in lines if line.startswith("label "))
         for name in ("clock", "weather", "far", "counters.n", "counters.frame", "counters.update", "counters.render",
                      "counters.vsync", "counters.gpuWait", "counters.skin", "counters.draws", "counters.tris"):
@@ -493,6 +521,115 @@ class TwoFileTests(MeasureTests):
         rows = [line.split(",") for line in out.splitlines()]
         self.assertEqual(rows[0], ["column", "a_mean", "b_mean", "ratio", "a_windows", "b_windows"])
         self.assertEqual(rows[1], ["counters.update", "12268.25", "24536.5", "2.000", "2", "2"])
+
+
+class HeaderTests(MeasureTests):
+    def test_the_header_names_build_grant_draw_distance_and_families(self):
+        run = measure_compare.parse_run(self.write("measure.log", header_of() + EXCERPT.split("\n", 2)[2]))
+        self.assertEqual(run.build, "819684127 3dsx")
+        self.assertEqual(run.grant["mode"], "full")
+        self.assertEqual(run.grant["granted"], "117916")
+        self.assertEqual(run.draw, "1.000 default")
+        self.assertEqual(run.families, {"counters": "1", "update": "1", "render": "1", "visparts": "0"})
+        self.assertEqual(measure_compare.build_form(run.build), "3dsx")
+        self.assertEqual(measure_compare.build_commit(run.build), "819684127")
+
+    def test_the_first_header_line_wins_and_a_file_without_one_is_named(self):
+        text = header_of() + header_of(build="other cia", draw="draw distance: 0.500 x",
+                                       grant=GRANT_LINE.replace("mode=full", "mode=reduced"),
+                                       families="measure: counters=1 update=0 render=0 visparts=0")
+        run = measure_compare.parse_run(self.write("twice.log", text + EXCERPT))
+        self.assertEqual((run.build, run.draw), ("819684127 3dsx", "1.000 default"))
+        self.assertEqual(run.grant["mode"], "full")
+        self.assertEqual(run.families["update"], "1")
+        bare = measure_compare.parse_run(self.write("bare.log", CLEAN.split("\n", 2)[2]))
+        self.assertEqual((bare.build, bare.grant, bare.draw, bare.families), (None, None, None, None))
+        _, out, _ = self.run_tool(self.write("bare2.log", CLEAN.split("\n", 2)[2]))
+        self.has("no build line; no measure line", out)
+
+    def test_the_text_header_shows_every_field(self):
+        path = self.write("measure.log", header_of() + EXCERPT.split("\n", 2)[2])
+        _, out, _ = self.run_tool(path)
+        line = out.splitlines()[1]
+        self.has("build 819684127 3dsx", line)
+        self.has("grant mode=full granted=117916 heap=56476 linear=61440 texturePool=32768 streaming=20480", line)
+        self.has("draw distance 1.000 default", line)
+        self.has("families counters=1 update=1 render=1 visparts=0", line)
+
+    def test_snap_lines_of_update_counts_and_vis_join_their_snap(self):
+        text = header_of() + EXCERPT.split("\n", 2)[2] + stamped(update_snap_lines("grove.0") + update_snap_lines("market.0", 2))
+        run = measure_compare.parse_run(self.write("measure.log", text))
+        grove = run.snaps[("grove.0", 0)]
+        self.assertEqual(grove.values["update.stream"], 249)
+        self.assertEqual(grove.values["update.update"], 9691)
+        self.assertEqual(grove.values["counts.ctlPed"], 17)
+        self.assertEqual(grove.values["vis.rest"], 900)
+        self.assertEqual(grove.values["vis.create"], 8)
+        self.assertEqual(grove.values["vis.create[2]"], 2)
+        self.assertEqual(grove.values["vis.switch"], 900)
+        self.assertEqual(run.snaps[("market.0", 0)].values["update.update"], 19382)
+        self.assertNotIn("update.stream", run.snaps[("grove.90", 0)].values)
+        # They are snap columns, not window columns
+        self.assertIn("vis.rest", run.snap_columns)
+        self.assertNotIn("vis.rest", run.window_columns)
+
+    def test_a_periodic_vis_line_joins_its_window(self):
+        lines = EXCERPT.splitlines(keepends=True)
+        at = next(index for index, line in enumerate(lines) if "counters update counts: " in line)
+        lines.insert(at + 1, stamped([f"counters vis: {VIS_LINE}"]))
+        run = measure_compare.parse_run(self.write("window.log", "".join(lines)))
+        self.assertEqual(run.windows[0].values["vis.rest"], 900)
+        self.assertNotIn("vis.rest", run.snap_columns)
+
+    def test_forms_grant_draw_distance_and_families_that_differ_are_reported(self):
+        a = header_of() + EXCERPT.split("\n", 2)[2]
+        other_grant = GRANT_LINE.replace("mode=full", "mode=reduced").replace("granted=117916", "granted=99000")
+        b = header_of(build="819684127 cia", grant=other_grant, draw="draw distance: 0.500 file",
+                      families="measure: counters=1 update=1 render=0 visparts=1") + EXCERPT.split("\n", 2)[2]
+        first, second = self.write("a.log", a), self.write("b.log", b)
+        _, out, _ = self.run_tool(first, second)
+        notes = out[out.index("== Notes =="):]
+        self.has("forms differ: A runs as 3dsx, B as cia", notes)
+        self.has("memory grant differs: A mode=full granted=117916", notes)
+        self.has("B mode=reduced granted=99000", notes)
+        self.has("draw distance differs: A 1.000 default, B 0.500 file", notes)
+        self.has("line families differ: render A=1 B=0, visparts A=0 B=1", notes)
+        self.lacks("builds differ", notes)
+
+    def test_a_grant_named_in_one_file_only_is_reported(self):
+        a = header_of() + EXCERPT.split("\n", 2)[2]
+        b = header_of(grant=None) + EXCERPT.split("\n", 2)[2]
+        _, out, _ = self.run_tool(self.write("a.log", a), self.write("b.log", b))
+        self.has("memory grant is named in one file only", out)
+
+    def test_equal_headers_raise_no_notes(self):
+        a = header_of() + EXCERPT.split("\n", 2)[2]
+        _, out, _ = self.run_tool(self.write("a.log", a), self.write("b.log", a))
+        self.lacks("== Notes ==", out)
+
+    def test_a_column_the_other_build_cannot_write_says_so(self):
+        render = stamped([render_line("grove.0")])
+        a = header_of() + EXCERPT.split("\n", 2)[2] + render
+        b = header_of(families="measure: counters=1 update=1 render=0 visparts=0") + EXCERPT.split("\n", 2)[2]
+        _, out, _ = self.run_tool(self.write("a.log", a), self.write("b.log", b))
+        notes = out[out.index("== Notes =="):]
+        self.has("snap columns only in A", notes)
+        self.has("render.*: B cannot contain them, its build writes no render lines (render=0)", notes)
+        # The reverse direction: B has the lines, A cannot contain them
+        _, out, _ = self.run_tool(self.write("c.log", b), self.write("d.log", a))
+        notes = out[out.index("== Notes =="):]
+        self.has("snap columns only in B", notes)
+        self.has("render.*: A cannot contain them, its build writes no render lines (render=0)", notes)
+
+    def test_a_missing_column_that_the_header_lists_is_reported_and_no_header_is_named(self):
+        render = stamped([render_line("grove.0")])
+        a = header_of() + EXCERPT.split("\n", 2)[2] + render
+        b = header_of() + EXCERPT.split("\n", 2)[2]
+        _, out, _ = self.run_tool(self.write("a.log", a), self.write("b.log", b))
+        self.has("render.*: B lists render=1 yet has none", out)
+        bare = EXCERPT.split("\n", 2)[2]
+        _, out, _ = self.run_tool(self.write("c.log", a), self.write("d.log", bare))
+        self.has("render.*: B has no measure line, so it cannot say whether its build writes render lines", out)
 
 
 class DocumentTests(MeasureTests):

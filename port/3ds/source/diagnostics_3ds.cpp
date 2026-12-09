@@ -25,7 +25,9 @@ const char LOG_PATH[] = "sdmc:/3ds/gtasa/user/headless.log";
 const char PREVIOUS_LOG_PATH[] = "sdmc:/3ds/gtasa/user/headless.prev.log";
 // task-8.19: measurement lines of a scripted run
 const char MEASURE_PATH[] = "sdmc:/3ds/gtasa/user/measure.log";
-const size_t MEASURE_LIMIT = 256 * 1024;
+// task-8.21: superseded, a snap grew to seven lines
+// const size_t MEASURE_LIMIT = 256 * 1024;
+const size_t MEASURE_LIMIT = 1024 * 1024;
 // Room for the line that says the limit was reached
 const size_t MEASURE_RESERVE = 128;
 const size_t MEASURE_BUFFER_BYTES = 8192;
@@ -44,6 +46,12 @@ size_t measureSize;
 bool measureFull;
 char measureBuffer[MEASURE_BUFFER_BYTES];
 size_t measureUsed;
+// task-8.21: start-up lines the header repeats
+// - kept while the file is closed
+const char *const HEADER_PREFIXES[] = {"build: ", "memory grant: "};
+const size_t HEADER_LINES = sizeof(HEADER_PREFIXES) / sizeof(HEADER_PREFIXES[0]);
+char headerLine[HEADER_LINES][384];
+size_t headerLength[HEADER_LINES];
 
 LightLock diagnosticLock;
 bool diagnosticReady;
@@ -228,9 +236,12 @@ size_t FormatLine(char *line, size_t size, const char *text)
 // task-8.19: lines that belong in the measurement file
 bool IsMeasurement(const char *text)
 {
+    // task-8.21: the render and update snap lines, the header lines
     static const char *const prefixes[] = {
         "counters snap: ", "visibility snap: ", "test input: snap: ", "test input: script loaded",
         "test input: script error", "test switch: player control", "exit requested: ",
+        "counters render snap: ", "counters update snap: ", "counters update counts snap: ", "counters vis snap: ",
+        "build: ", "memory grant: ", "draw distance: ",
     };
     for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++)
         if (strncmp(text, prefixes[i], strlen(prefixes[i])) == 0)
@@ -265,7 +276,16 @@ void AddMeasurement(const char *line, size_t length)
 // A measurement line joins the file
 void QueueMeasurement(const char *text, const char *line, size_t length)
 {
-    if (measureFile < 0 || measureFull || !length || !IsMeasurement(text))
+    if (measureFile < 0) {
+        // task-8.21: the header repeats these
+        for (size_t i = 0; i < HEADER_LINES && length && length <= sizeof(headerLine[i]); i++)
+            if (strncmp(text, HEADER_PREFIXES[i], strlen(HEADER_PREFIXES[i])) == 0) {
+                memcpy(headerLine[i], line, length);
+                headerLength[i] = length;
+            }
+        return;
+    }
+    if (measureFull || !length || !IsMeasurement(text))
         return;
     size_t total = measureSize + measureUsed;
     if (total + length + MEASURE_RESERVE > MEASURE_LIMIT) {
@@ -443,7 +463,8 @@ void PortDiagReport(const char *event, const char *detail)
 
 // task-8.19: a scripted run starts its own file
 // - called once at start-up, before the game loop
-void PortDiagMeasureBegin()
+// task-8.21: families name the line families of the build
+void PortDiagMeasureBegin(const char *families)
 {
     int savedError = errno;
     LockDiagnostics();
@@ -460,6 +481,17 @@ void PortDiagMeasureBegin()
         char text[64];
         snprintf(text, sizeof(text), "measure log failed errno=%d", errno);
         WriteEvent(text);
+    } else {
+        // task-8.21: header, from the start-up lines
+        for (size_t i = 0; i < HEADER_LINES; i++)
+            if (headerLength[i])
+                AddMeasurement(headerLine[i], headerLength[i]);
+        char text[96];
+        char line[128];
+        snprintf(text, sizeof(text), "measure: %s", families ? families : "");
+        size_t length = FormatLine(line, sizeof(line), text);
+        if (length)
+            AddMeasurement(line, length);
     }
     LightLock_Unlock(&diagnosticLock);
     errno = savedError;

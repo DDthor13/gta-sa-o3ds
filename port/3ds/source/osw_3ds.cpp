@@ -343,7 +343,9 @@ void TestInputLoad()
     if (length < 0)
         return;
     // task-8.19: a scripted run keeps its measurements apart
-    PortDiagMeasureBegin();
+    // task-8.21: superseded, no header
+    // PortDiagMeasureBegin();
+    PortDiagMeasureBegin(PortCountersFamilies());
     int line = length >= (int)sizeof(text) - 1 ? -1 : Port3dsParseInputScript(text, &testInput);
     char detail[32];
     if (line) {
