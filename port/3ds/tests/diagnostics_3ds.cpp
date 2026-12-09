@@ -18,7 +18,7 @@ const char PREVIOUS_LOG_PATH[] = "sdmc:/3ds/gtasa/user/headless.prev.log";
 const size_t LOG_SIZE_LIMIT = 32 * 1024;
 // task-8.19: the measurement file of a scripted run
 const char MEASURE_PATH[] = "sdmc:/3ds/gtasa/user/measure.log";
-const size_t MEASURE_LIMIT = 1024 * 1024;
+const size_t MEASURE_LIMIT = 2 * 1024 * 1024;
 // task-8.21: families a build writes
 const char FAMILIES[] = "counters=1 visibility=1 visrest=1 bands=1 update=1 render=1 visparts=0";
 
@@ -350,7 +350,7 @@ void TestMeasurementCap()
 {
     PortDiagMeasureBegin(FAMILIES);
     PortDiagEvent("test input: script loaded", "9 steps");
-    for (int i = 0; i < 700; i++)
+    for (int i = 0; i < 1000; i++)
         Snap(i);
     std::string text = ReadFile(MEASURE_PATH);
     CHECK(text.size() <= MEASURE_LIMIT);
@@ -359,14 +359,14 @@ void TestMeasurementCap()
     const char tail[] = "later lines dropped\n";
     CHECK(text.compare(text.size() - strlen(tail), strlen(tail), tail) == 0);
     size_t kept = Count(text, "counters snap: ");
-    CHECK(kept > 300 && kept < 700);
+    CHECK(kept > 500 && kept < 1000);
     // Later lines are dropped, the log goes on
     PortDiagEvent("test input: snap", "after the limit clock=1 weather=1/1 far=1");
     PortDiagEvent("exit requested", "Home");
     CHECK(ReadFile(MEASURE_PATH) == text);
     CHECK(ReadFile(LOG_PATH).find("exit requested: Home") != std::string::npos);
     char key[48];
-    snprintf(key, sizeof(key), "label=snap%03d ", 699);
+    snprintf(key, sizeof(key), "label=snap%03d ", 999);
     CHECK(text.find(key) == std::string::npos);
     CHECK((ReadFile(PREVIOUS_LOG_PATH) + ReadFile(LOG_PATH)).find(key) != std::string::npos);
     // A new script run starts over
@@ -381,7 +381,7 @@ void TestMeasurementCap()
 void TestMeasurementCapEdge()
 {
     PortDiagMeasureBegin(FAMILIES);
-    for (int i = 0; i < 40000; i++)
+    for (int i = 0; i < 80000; i++)
         PortDiagReport("counters snap", "x");
     now += 10000;
     PortDiagEvent("test input: script loaded", "after");

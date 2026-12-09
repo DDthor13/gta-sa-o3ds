@@ -25,9 +25,10 @@ const char LOG_PATH[] = "sdmc:/3ds/gtasa/user/headless.log";
 const char PREVIOUS_LOG_PATH[] = "sdmc:/3ds/gtasa/user/headless.prev.log";
 // task-8.19: measurement lines of a scripted run
 const char MEASURE_PATH[] = "sdmc:/3ds/gtasa/user/measure.log";
-// task-8.21: superseded, a snap grew to seven lines
+// task-8.21: superseded, a snap grew to nine lines
 // const size_t MEASURE_LIMIT = 256 * 1024;
-const size_t MEASURE_LIMIT = 1024 * 1024;
+// const size_t MEASURE_LIMIT = 1024 * 1024;
+const size_t MEASURE_LIMIT = 2 * 1024 * 1024;
 // Room for the line that says the limit was reached
 const size_t MEASURE_RESERVE = 128;
 const size_t MEASURE_BUFFER_BYTES = 8192;
