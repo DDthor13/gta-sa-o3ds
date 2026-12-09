@@ -2282,6 +2282,8 @@ void CStreaming::LoadScene(const CVector &posn)
         CPopulation::ManageAllPopulation();
 #ifdef PLATFORM_3DS
     PortStreamLoadScene(PortStreamMs() - sceneStart, __builtin_return_address(0));
+    // task-6.30: stack scan inside the long load
+    PortMemoryStackCheck();
 #endif
 }
 

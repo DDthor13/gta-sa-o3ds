@@ -59,6 +59,13 @@ void TestMainWatermark()
     stack[sizeof(stack) - 4096] = 0;
     PortMemorySnapshot("main-partial");
     CHECK(strstr(lastEvent, "mainUsed=4096 mainHW=4096 mainSize=16384") != NULL);
+    // task-6.30: periodic reports reuse the last scan
+    stack[sizeof(stack) - 8192] = 0;
+    PortMemoryReport("main-periodic");
+    CHECK(strstr(lastEvent, "mainUsed=4096 mainHW=4096 mainSize=16384") != NULL);
+    PortMemoryStackCheck();
+    PortMemoryReport("main-checked");
+    CHECK(strstr(lastEvent, "mainUsed=8192 mainHW=8192 mainSize=16384") != NULL);
     stack[0] = 0;
     PortMemorySnapshot("main-full");
     CHECK(strstr(lastEvent, "mainUsed=16384 mainHW=16384 mainSize=16384") != NULL);
