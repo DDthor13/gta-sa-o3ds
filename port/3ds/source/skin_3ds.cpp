@@ -136,6 +136,8 @@ struct JobStats {
     u64 kickTicks;
     u64 workerTicks;
     u64 flushTicks;
+    // task-6.54: vertices the worker skinned
+    unsigned workerVertices;
 };
 
 enum WorkerState { WORKER_UNTRIED, WORKER_RUNNING, WORKER_OFF };
@@ -159,6 +161,7 @@ u64 kickStart;
 // Worker to main, drained each frame
 volatile unsigned workerTicksPending;
 volatile unsigned workerFlushPending;
+volatile unsigned workerVerticesPending;
 JobStats jobScreen;
 JobStats jobLog;
 u64 jobScreenStart;
@@ -519,6 +522,7 @@ void Worker(void *)
         u64 flushed = svcGetSystemTick();
         __sync_fetch_and_add(&workerTicksPending, (unsigned)(flushed - start));
         __sync_fetch_and_add(&workerFlushPending, (unsigned)(flushed - skinned));
+        __sync_fetch_and_add(&workerVerticesPending, (unsigned)job.source.count);
         PortSkinQueueDone(&queue, index);
         PortThreadsBusy(PORT_THREAD_SKIN, start);
     }
@@ -779,10 +783,10 @@ void ReportJobs()
     char detail[240];
     snprintf(detail, sizeof(detail),
              "frames=%u jobs=%u inline=%u unused=%u missed=%u waitUs=%lu kickUs=%lu workerUs=%lu "
-             "workerFlushUs=%lu verified=%lu mismatches=%lu",
+             "workerFlushUs=%lu workerVertices=%u verified=%lu mismatches=%lu",
              s.frames, s.jobs, s.inlined, s.unused, s.missed, PerFrameUs(s.waitTicks, s.frames),
              PerFrameUs(s.kickTicks, s.frames), PerFrameUs(s.workerTicks, s.frames),
-             PerFrameUs(s.flushTicks, s.frames), verified, mismatches);
+             PerFrameUs(s.flushTicks, s.frames), s.workerVertices, verified, mismatches);
     PortDiagReport("skin jobs", detail);
     memset(&jobLog, 0, sizeof(jobLog));
 }
@@ -932,6 +936,7 @@ void PortSkinJobsEnd()
         PortCountersAdd(PORT_COST_SKIN, start);
     u64 worker = __sync_lock_test_and_set(&workerTicksPending, 0u);
     u64 flush = __sync_lock_test_and_set(&workerFlushPending, 0u);
+    unsigned workerVertices = __sync_lock_test_and_set(&workerVerticesPending, 0u);
     JobStats *sums[2] = {&jobScreen, &jobLog};
     for (int i = 0; i < 2; i++) {
         sums[i]->frames++;
@@ -939,6 +944,7 @@ void PortSkinJobsEnd()
         sums[i]->waitTicks += waited;
         sums[i]->workerTicks += worker;
         sums[i]->flushTicks += flush;
+        sums[i]->workerVertices += workerVertices;
     }
     ShowJobs(svcGetSystemTick());
 }
