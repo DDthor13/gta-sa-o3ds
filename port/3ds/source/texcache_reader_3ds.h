@@ -14,7 +14,8 @@ int PortTexCacheReadTexture(RwStream *stream, unsigned int length, const void *h
                             RwTexture **texture);
 
 // Logs the cache totals under a stage name
-void PortTexCacheReport(const char *stage);
+// Periodic: batched; otherwise written at once
+void PortTexCacheReport(const char *stage, bool periodic);
 
 // Renderer side, in render_3ds.cpp
 // - storage is NULL when the raster degraded

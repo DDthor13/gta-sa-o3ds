@@ -64,6 +64,10 @@ volatile uint32_t textureVramCurrent;
 volatile uint32_t textureVramHighWater;
 volatile uint32_t textureDegradedCount;
 volatile uint32_t textureDegradedBytes;
+// task-6.28: budgets from the heap split
+volatile uint32_t textureQueuedCurrent;
+uint32_t textureBudget = GTASA_3DS_TEXTURE_BUDGET;
+uint32_t streamingBudget = GTASA_3DS_STREAMING_MEMORY_BUDGET;
 volatile uint32_t rasterCurrent;
 volatile uint32_t rasterHighWater;
 volatile uint32_t renderTargetCurrent;
@@ -332,7 +336,18 @@ void PortMemoryInit()
     PortMemorySnapshot("startup");
 }
 
-void PortMemorySnapshot(const char *stage)
+namespace {
+
+// task-6.29: periodic snapshots are batched
+void Emit(const char *event, const char *detail, bool periodic)
+{
+    if (periodic)
+        PortDiagReport(event, detail);
+    else
+        PortDiagEvent(event, detail);
+}
+
+void Snapshot(const char *stage, bool periodic)
 {
     char detail[320];
     struct mallinfo info = mallinfo();
@@ -347,34 +362,48 @@ void PortMemorySnapshot(const char *stage)
              (unsigned long)envGetLinearHeapSize(), (unsigned long)heapCurrent,
              (unsigned long)heapHighWater, GTASA_3DS_HEAP_BUDGET, (unsigned long)info.arena,
              (unsigned long)info.uordblks, (unsigned long)info.fordblks, (unsigned long)heapFailed);
-    PortDiagEvent("memory heap", detail);
+    Emit("memory heap", detail, periodic);
 
-    snprintf(detail, sizeof(detail), "%s resident=%lu residentHW=%lu/%u buffers=%lu buffersHW=%lu/%u rejected=%lu",
+    // task-6.28: limits from the heap split
+    snprintf(detail, sizeof(detail), "%s resident=%lu residentHW=%lu/%lu buffers=%lu buffersHW=%lu/%u rejected=%lu",
              stage, (unsigned long)streamingResidentCurrent, (unsigned long)streamingResidentHighWater,
-             GTASA_3DS_STREAMING_MEMORY_BUDGET, (unsigned long)streamingBufferCurrent,
+             (unsigned long)streamingBudget, (unsigned long)streamingBufferCurrent,
              (unsigned long)streamingBufferHighWater, GTASA_3DS_STREAMING_BUFFER_SECTORS * 2048,
              (unsigned long)heapRejected);
-    PortDiagEvent("memory streaming", detail);
+    Emit("memory streaming", detail, periodic);
 
     snprintf(detail, sizeof(detail), "%s decoder=%lu decoderHW=%lu/%u rejected=%lu stack=%u",
              stage, (unsigned long)decoderCurrent, (unsigned long)decoderHighWater, GTASA_3DS_DECODER_BUDGET,
              (unsigned long)decoderRejected, GTASA_3DS_DECODER_STACK_SIZE);
-    PortDiagEvent("memory decoder", detail);
+    Emit("memory decoder", detail, periodic);
 
-    snprintf(detail, sizeof(detail), "%s texture=%lu textureHW=%lu/%u degraded=%lu/%lu vram=%lu vramHW=%lu raster=%lu rasterHW=%lu target=%lu targetHW=%lu/%u",
+    snprintf(detail, sizeof(detail), "%s texture=%lu textureHW=%lu/%lu queued=%lu degraded=%lu/%lu vram=%lu vramHW=%lu raster=%lu rasterHW=%lu target=%lu targetHW=%lu/%u",
              stage, (unsigned long)textureLinearCurrent, (unsigned long)textureLinearHighWater,
-             GTASA_3DS_TEXTURE_BUDGET, (unsigned long)textureDegradedCount, (unsigned long)textureDegradedBytes,
+             (unsigned long)textureBudget, (unsigned long)textureQueuedCurrent, (unsigned long)textureDegradedCount,
+             (unsigned long)textureDegradedBytes,
              (unsigned long)textureVramCurrent, (unsigned long)textureVramHighWater,
              (unsigned long)rasterCurrent, (unsigned long)rasterHighWater, (unsigned long)renderTargetCurrent,
              (unsigned long)renderTargetHighWater, GTASA_3DS_RENDER_TARGET_BUDGET);
-    PortDiagEvent("memory renderer", detail);
+    Emit("memory renderer", detail, periodic);
 
     snprintf(detail, sizeof(detail), "%s stacks=%lu stacksHW=%lu/%u usedLast=%lu usedHW=%lu mainUsed=%lu mainHW=%lu mainSize=%lu linearFree=%lu vramFree=%lu",
              stage, (unsigned long)workerCurrent, (unsigned long)workerHighWater, GTASA_3DS_WORKER_STACK_BUDGET,
              (unsigned long)workerLastUsed, (unsigned long)workerUsedHighWater, (unsigned long)mainStackUsed,
              (unsigned long)mainStackHighWater, (unsigned long)mainStackSize,
              (unsigned long)linearSpaceFree(), (unsigned long)vramSpaceFree());
-    PortDiagEvent("memory workers", detail);
+    Emit("memory workers", detail, periodic);
+}
+
+}  // namespace
+
+void PortMemorySnapshot(const char *stage)
+{
+    Snapshot(stage, false);
+}
+
+void PortMemoryReport(const char *stage)
+{
+    Snapshot(stage, true);
 }
 
 void PortMemoryGetUsage(PortMemoryUsage *usage)
@@ -391,6 +420,10 @@ void PortMemoryGetUsage(PortMemoryUsage *usage)
     usage->freeVram = vramSpaceFree();
     usage->streamingResident = streamingResidentCurrent;
     usage->streamingBuffers = streamingBufferCurrent;
+    usage->streamingBudget = streamingBudget;
+    usage->textureUsed = textureLinearCurrent;
+    usage->textureQueued = textureQueuedCurrent;
+    usage->textureBudget = textureBudget;
     usage->failedAllocations = heapFailed;
     usage->degradedTextures = textureDegradedCount;
     usage->degradedBytes = textureDegradedBytes;
@@ -474,6 +507,39 @@ size_t PortMemoryWorkerStackLeave(PortWorkerStackWatermark *watermark)
     workerLastUsed = (uint32_t)used;
     RaiseHighWater(&workerUsedHighWater, (uint32_t)used);
     return used;
+}
+
+void PortMemorySetBudgets(size_t texture, size_t streaming)
+{
+    textureBudget = (uint32_t)texture;
+    streamingBudget = (uint32_t)streaming;
+}
+
+size_t PortMemoryTextureBudget()
+{
+    return textureBudget;
+}
+
+size_t PortMemoryStreamingBudget()
+{
+    return streamingBudget;
+}
+
+void PortMemoryTextureQueued(size_t bytes)
+{
+    __sync_add_and_fetch(&textureQueuedCurrent, (uint32_t)bytes);
+}
+
+void PortMemoryTextureDequeued(size_t bytes)
+{
+    __sync_sub_and_fetch(&textureQueuedCurrent, (uint32_t)bytes);
+}
+
+size_t PortMemoryTexturePoolFree()
+{
+    // Queued storage is freed before reuse
+    uint32_t used = textureLinearCurrent - textureQueuedCurrent;
+    return used < textureBudget ? textureBudget - used : 0;
 }
 
 void PortMemoryTextureAlloc(size_t bytes, int onVram)
