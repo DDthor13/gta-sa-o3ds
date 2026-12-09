@@ -3,13 +3,17 @@
 import fcntl
 import importlib.util
 import io
+import itertools
 import os
 from pathlib import Path
 import shutil
+import signal
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -18,6 +22,21 @@ ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location("emulator_run", ROOT / "port" / "3ds" / "tools" / "emulator-run.py")
 emulator_run = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(emulator_run)
+
+
+class StepClock:
+    # Fake clock: sleeping advances time, runs hook.
+    def __init__(self, hook=None):
+        self.now = 0.0
+        self.hook = hook
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        if self.hook:
+            self.hook(self.now)
 
 
 class GameLog:
@@ -894,6 +913,396 @@ int main(void) {
             with mock.patch.object(sys, "argv", self.base_argv(*bad)), \
                     mock.patch("sys.stderr"), self.assertRaises(SystemExit):
                 emulator_run.parse_args()
+
+
+    # task-29.3: waiting runs are served in arrival order
+
+    def queue_directory(self):
+        lock = self.lock_directory()
+        arrivals = itertools.count(10 ** 18, 1000)
+        patcher = mock.patch.object(emulator_run, "arrival_ns", lambda: next(arrivals))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return lock
+
+    def ticket(self, only=None, front=False):
+        ticket = emulator_run.register_ticket(only, front)
+        self.addCleanup(ticket.drop)
+        return ticket
+
+    def queued(self):
+        try:
+            return sorted(os.listdir(emulator_run.queue_path()))
+        except FileNotFoundError:
+            return []
+
+    def wait_for(self, condition, seconds=15):
+        end = time.monotonic() + seconds
+        while not condition():
+            self.assertLess(time.monotonic(), end, "timed out")
+            time.sleep(0.01)
+
+    def waiting(self, clock):
+        return mock.patch.object(emulator_run, "time", clock), mock.patch("sys.stderr", io.StringIO())
+
+    def test_ticket_names_sort_by_front_then_arrival_then_pid(self):
+        name = emulator_run.ticket_name
+        self.assertEqual(name(False, 5, 77, None), "1-00000000000000000005-77-any")
+        self.assertEqual(name(True, 5, 77, 2), "0-00000000000000000005-77-2")
+        self.assertEqual(emulator_run.parse_ticket(name(False, 5, 77, None)), ((1, 5, 77), (0, 1, 2)))
+        self.assertEqual(emulator_run.parse_ticket(name(True, 9, 3, 2)), ((0, 9, 3), (2,)))
+        keys = [emulator_run.parse_ticket(name(*item))[0]
+                for item in ((False, 5, 9, None), (True, 8, 1, 1), (False, 5, 2, 0), (True, 7, 5, None))]
+        self.assertEqual(sorted(keys), [(0, 7, 5), (0, 8, 1), (1, 5, 2), (1, 5, 9)])
+        for foreign in (".DS_Store", "README", "1-5-77-any", "2-00000000000000000005-77-any"):
+            self.assertIsNone(emulator_run.parse_ticket(foreign))
+
+    def test_a_waiter_leaves_a_free_slot_to_an_older_waiter(self):
+        self.queue_directory()
+        older = self.ticket()
+        clock = StepClock()
+        patched = self.waiting(clock)
+        with patched[0], patched[1]:
+            self.assertEqual(emulator_run.acquire_slot(5), (None, None))
+        self.assertEqual(clock.now, 5)
+        self.assertEqual(len(self.queued()), 1)
+        # older waiter leaves; slot taken at once
+        clock = StepClock(lambda now: older.drop() if now >= 2 else None)
+        patched = self.waiting(clock)
+        with patched[0], patched[1]:
+            slot, handle = emulator_run.acquire_slot(5)
+        self.assertEqual((slot, clock.now), (0, 2))
+        self.assertEqual(self.queued(), [])
+        handle.close()
+
+    def test_a_waiter_does_not_yield_to_a_younger_one(self):
+        self.queue_directory()
+        mine = self.ticket()
+        younger = self.ticket()
+        self.assertEqual(emulator_run.reserved_slots(mine, False), set())
+        self.assertEqual(emulator_run.reserved_slots(younger, False), {0, 1, 2})
+
+    def test_several_waiters_are_served_in_arrival_order(self):
+        self.queue_directory()
+        held = [emulator_run.acquire_slot() for _ in range(3)]
+        served, release, threads = [], {}, []
+
+        def waiter(name):
+            slot, handle = emulator_run.acquire_slot(120)
+            served.append(name)
+            release[name].wait(60)
+            handle.close()
+
+        def start(name, *flags):
+            release[name] = threading.Event()
+            thread = threading.Thread(target=waiter, args=(name, *flags), daemon=True)
+            thread.start()
+            threads.append(thread)
+            self.wait_for(lambda: len(self.queued()) == len(threads))
+
+        self.addCleanup(lambda: [event.set() for event in release.values()])
+        with mock.patch.object(emulator_run, "SLOT_POLL_SECONDS", 0.01), mock.patch("sys.stderr", io.StringIO()):
+            for name in "abcde":
+                start(name)
+            time.sleep(0.2)
+            self.assertEqual(served, [])
+            # free slots in unrelated order
+            for index, expected in ((1, "a"), (2, "b"), (0, "c")):
+                held[index][1].close()
+                self.wait_for(lambda: len(served) == "abc".index(expected) + 1)
+                self.assertEqual(served[-1], expected)
+            time.sleep(0.2)
+            self.assertEqual(served, ["a", "b", "c"])
+            release["a"].set()
+            self.wait_for(lambda: len(served) == 4)
+            release["b"].set()
+            self.wait_for(lambda: len(served) == 5)
+            self.assertEqual(served, list("abcde"))
+            for event in release.values():
+                event.set()
+            for thread in threads:
+                thread.join(15)
+        self.assertEqual(self.queued(), [])
+
+    def test_a_dead_waiters_ticket_is_skipped_and_removed(self):
+        self.queue_directory()
+        dead = self.ticket()
+        live = self.ticket(only=2)
+        # closing the file ends the flock, as death does
+        dead.handle.close()
+        dead.handle = None
+        self.assertEqual(len(self.queued()), 2)
+        self.assertEqual(emulator_run.reserved_slots(None, False), {2})
+        self.assertEqual(self.queued(), [live.path.name])
+        slot, handle = emulator_run.acquire_slot()
+        self.assertEqual(slot, 0)
+        handle.close()
+
+    def test_a_killed_waiter_leaves_a_ticket_that_anyone_removes(self):
+        lock = self.lock_directory()
+        script = ("import importlib.util, time\nfrom pathlib import Path\n"
+                  f"spec = importlib.util.spec_from_file_location('runner', {str(SPEC.origin)!r})\n"
+                  "runner = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(runner)\n"
+                  f"runner.LOCK_PATH = Path({str(lock)!r})\n"
+                  "ticket = runner.register_ticket(None, False)\nprint('ready', flush=True)\ntime.sleep(600)\n")
+        child = subprocess.Popen([sys.executable, "-I", "-c", script], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(child.stdout.close)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        self.assertEqual(child.stdout.readline().strip(), "ready")
+        self.assertEqual(len(self.queued()), 1)
+        # alive: no-wait runs leave its slots alone
+        self.assertEqual(emulator_run.acquire_slot(), (None, None))
+        self.assertEqual(len(self.queued()), 1)
+        child.send_signal(signal.SIGKILL)
+        child.wait()
+        self.assertEqual(len(self.queued()), 1)
+        slot, handle = emulator_run.acquire_slot()
+        self.assertEqual(slot, 0)
+        self.assertEqual(self.queued(), [])
+        handle.close()
+
+    def test_a_pinned_waiter_blocks_only_its_own_slot(self):
+        self.queue_directory()
+        pinned = self.ticket(only=0)
+        self.assertEqual(emulator_run.reserved_slots(None, False), {0})
+        # unpinned waiter takes slot 1 despite older pinned
+        slot, handle = emulator_run.acquire_slot(5)
+        self.assertEqual(slot, 1)
+        # younger waiter for slot 0 yields
+        clock = StepClock()
+        patched = self.waiting(clock)
+        with patched[0], patched[1]:
+            self.assertEqual(emulator_run.acquire_slot(3, 0), (None, None))
+        # a waiter for another slot is unaffected
+        slot, other = emulator_run.acquire_slot(5, 2)
+        self.assertEqual(slot, 2)
+        other.close()
+        handle.close()
+        pinned.drop()
+        slot, handle = emulator_run.acquire_slot(5, 0)
+        self.assertEqual(slot, 0)
+        handle.close()
+
+    def test_an_unpinned_waiter_older_than_a_pinned_one_wins_the_pinned_slot(self):
+        self.queue_directory()
+        older = self.ticket()
+        clock = StepClock()
+        patched = self.waiting(clock)
+        with patched[0], patched[1]:
+            self.assertEqual(emulator_run.acquire_slot(3, 1), (None, None))
+        older.drop()
+        slot, handle = emulator_run.acquire_slot(3, 1)
+        self.assertEqual(slot, 1)
+        handle.close()
+
+    def test_a_front_waiter_goes_before_older_waiters(self):
+        self.queue_directory()
+        normal = self.ticket()
+        pinned = self.ticket(only=1)
+        slot, handle = emulator_run.acquire_slot(5, None, True)
+        self.assertEqual(slot, 0)
+        handle.close()
+        front = self.ticket(front=True)
+        self.assertEqual(emulator_run.reserved_slots(front, True), set())
+        self.assertEqual(emulator_run.reserved_slots(normal, False), {0, 1, 2})
+        self.assertEqual(emulator_run.reserved_slots(pinned, False), {0, 1, 2})
+        # front waiters keep arrival order among themselves
+        later = self.ticket(front=True)
+        self.assertEqual(emulator_run.reserved_slots(later, True), {0, 1, 2})
+        clock = StepClock()
+        patched = self.waiting(clock)
+        with patched[0], patched[1]:
+            self.assertEqual(emulator_run.acquire_slot(3, None, True), (None, None))
+
+    def test_a_late_front_waiter_is_served_before_earlier_waiters(self):
+        self.queue_directory()
+        held = [emulator_run.acquire_slot() for _ in range(3)]
+        served, release, threads = [], {}, []
+
+        def waiter(name, front):
+            slot, handle = emulator_run.acquire_slot(120, None, front)
+            served.append(name)
+            release[name].wait(60)
+            handle.close()
+
+        self.addCleanup(lambda: [event.set() for event in release.values()])
+        with mock.patch.object(emulator_run, "SLOT_POLL_SECONDS", 0.01), mock.patch("sys.stderr", io.StringIO()):
+            for name, front in (("a", False), ("b", False), ("hand", True), ("c", False)):
+                release[name] = threading.Event()
+                thread = threading.Thread(target=waiter, args=(name, front), daemon=True)
+                thread.start()
+                threads.append(thread)
+                self.wait_for(lambda: len(self.queued()) == len(threads))
+            for count, handle in enumerate(h for _, h in held):
+                handle.close()
+                self.wait_for(lambda: len(served) == count + 1)
+            self.assertEqual(served, ["hand", "a", "b"])
+            for event in release.values():
+                event.set()
+            for thread in threads:
+                thread.join(15)
+        self.assertEqual(served, ["hand", "a", "b", "c"])
+        self.assertEqual(self.queued(), [])
+
+    def test_a_run_without_wait_lock_fails_while_a_waiter_exists(self):
+        self.lock_directory()
+        waiter = self.ticket()
+        code, calls, _, stderr = self.run_main()[:4]
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn("holds the lock", stderr)
+        self.assertEqual(len(self.queued()), 1)
+        waiter.drop()
+        code, calls, _, _, _ = self.run_main()
+        self.assertEqual((code, calls[0][1].name), (0, "profile"))
+        self.assertEqual(self.queued(), [])
+
+    def test_a_run_without_wait_lock_yields_only_slots_a_waiter_accepts(self):
+        self.lock_directory()
+        self.ticket(only=0)
+        code, calls, _, _, _ = self.run_main()
+        self.assertEqual((code, calls[0][1].name), (0, "profile.slot1"))
+        code, calls, _, stderr = self.run_main("--slot", "0")[:4]
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn("holds the lock", stderr)
+        self.assertIn("slot 0 is busy", stderr)
+        code, calls, _, _, _ = self.run_main("--slot", "2")
+        self.assertEqual((code, calls[0][1].name), (0, "profile.slot2"))
+
+    def test_a_front_run_without_wait_lock_yields_only_to_front_waiters(self):
+        self.lock_directory()
+        normal = self.ticket()
+        code, calls, _, _, _ = self.run_main("--front")
+        self.assertEqual((code, calls[0][1].name), (0, "profile"))
+        self.ticket(front=True)
+        code, calls, _, stderr = self.run_main("--front")[:4]
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn("holds the lock", stderr)
+        normal.drop()
+
+    def test_old_style_holders_are_respected_beside_waiters(self):
+        lock = self.queue_directory()
+        lock.parent.mkdir(parents=True)
+        # earlier-version runs hold plain locks, no ticket
+        with lock.open("w") as old:
+            fcntl.flock(old, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            clock = StepClock()
+            patched = self.waiting(clock)
+            with patched[0], patched[1]:
+                self.assertEqual(emulator_run.acquire_slot(3, 0), (None, None))
+                slot, handle = emulator_run.acquire_slot(3)
+            self.assertEqual(slot, 1)
+            handle.close()
+            self.assertEqual(self.queued(), [])
+
+    def test_an_old_style_run_may_take_a_slot_a_waiter_is_owed(self):
+        lock = self.queue_directory()
+        older = self.ticket()
+        held = []
+
+        def jump(now):
+            # earlier version locks slot 0 without a ticket
+            if not held:
+                old = lock.open("w")
+                fcntl.flock(old, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held.append(old)
+            older.drop()
+
+        clock = StepClock(jump)
+        patched = self.waiting(clock)
+        with patched[0], patched[1]:
+            slot, handle = emulator_run.acquire_slot(5)
+        # plain holder keeps 0; waiter takes next
+        self.assertEqual(slot, 1)
+        handle.close()
+        held[0].close()
+
+    def test_tickets_are_removed_on_every_exit_path(self):
+        self.queue_directory()
+        slot, handle = emulator_run.acquire_slot(5)
+        self.assertEqual((slot, self.queued()), (0, []))
+        handle.close()
+        held = [emulator_run.acquire_slot() for _ in range(3)]
+        clock = StepClock()
+        patched = self.waiting(clock)
+        with patched[0], patched[1]:
+            self.assertEqual(emulator_run.acquire_slot(3), (None, None))
+        self.assertEqual(self.queued(), [])
+        for error in (RuntimeError("boom"), KeyboardInterrupt(), SystemExit("stopped")):
+            def fail(now, error=error):
+                self.assertEqual(len(self.queued()), 1)
+                raise error
+
+            clock = StepClock(fail)
+            patched = self.waiting(clock)
+            with patched[0], patched[1], self.assertRaises(type(error)):
+                emulator_run.acquire_slot(5)
+            self.assertEqual(self.queued(), [])
+        for _, other in held:
+            other.close()
+        code, calls, _, stderr = self.run_main("--wait-lock", "4")[:4]
+        self.assertEqual((code, self.queued()), (0, []))
+
+    def test_main_removes_the_ticket_of_a_wait_that_times_out(self):
+        self.queue_directory()
+        held = [emulator_run.acquire_slot() for _ in range(3)]
+        clock = StepClock()
+        with mock.patch.object(emulator_run, "time", clock):
+            code, calls, _, stderr = self.run_main("--wait-lock", "3")[:4]
+        self.assertEqual((code, calls, self.queued()), (1, [], []))
+        self.assertIn("after waiting 3s", stderr)
+        for _, handle in held:
+            handle.close()
+
+    def test_foreign_names_in_the_queue_directory_are_left_alone(self):
+        self.queue_directory()
+        directory = emulator_run.queue_path()
+        directory.mkdir(parents=True)
+        (directory / ".DS_Store").write_text("x", encoding="utf-8")
+        (directory / "1-5-77-any").write_text("x", encoding="utf-8")
+        self.assertEqual(emulator_run.live_tickets(), [])
+        self.assertEqual(sorted(path.name for path in directory.iterdir()), [".DS_Store", "1-5-77-any"])
+
+    def test_tickets_of_one_process_do_not_collide(self):
+        self.queue_directory()
+        patcher = mock.patch.object(emulator_run, "arrival_ns", lambda: 42)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        first, second = self.ticket(), self.ticket()
+        self.assertEqual(sorted((first.key, second.key)), [(1, 42, os.getpid()), (1, 43, os.getpid())])
+        self.assertEqual(len(self.queued()), 2)
+
+    def test_registration_survives_a_scan_removing_the_new_file(self):
+        self.queue_directory()
+        real, calls = os.fdopen, []
+
+        def scan_first(descriptor, mode):
+            handle = real(descriptor, mode)
+            if not calls:
+                calls.append(1)
+                for path in emulator_run.queue_path().iterdir():
+                    path.unlink()
+            return handle
+
+        with mock.patch.object(emulator_run.os, "fdopen", scan_first):
+            ticket = self.ticket()
+        self.assertEqual(self.queued(), [ticket.path.name])
+        self.assertEqual(emulator_run.reserved_slots(None, False), {0, 1, 2})
+
+    def test_front_option_reaches_the_slot_search(self):
+        self.lock_directory()
+        for extra, expected in (((), False), (("--front",), True)):
+            seen = []
+
+            def fake(wait, only=None, front=False):
+                seen.append((wait, only, front))
+                return None, None
+
+            with mock.patch.object(sys, "argv", self.base_argv(*extra, "--wait-lock", "7", "--slot", "2")), \
+                    mock.patch.object(emulator_run, "acquire_slot", fake), \
+                    mock.patch("sys.stderr", io.StringIO()):
+                self.assertEqual(emulator_run.main(), 1)
+            self.assertEqual(seen, [(7, 2, expected)])
 
 
 def socket_free_port():
