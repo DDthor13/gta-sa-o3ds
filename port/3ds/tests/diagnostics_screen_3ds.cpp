@@ -63,6 +63,8 @@ extern "C" void PortMemoryGetUsage(PortMemoryUsage *usage)
     usage->freeVram = 16384;
     usage->streamingResident = 2048;
     usage->streamingBuffers = 1024;
+    usage->degradedTextures = 3;
+    usage->degradedBytes = 5120;
 }
 
 int main()
@@ -84,6 +86,7 @@ int main()
     CHECK(Contains("linear free: 8 KiB"));
     CHECK(Contains("VRAM free: 16 KiB"));
     CHECK(Contains("stream: 2 + 1 KiB"));
+    CHECK(Contains("degraded: 3 tex, 5 KiB"));
 
     hostNow = 1200;
     PortDiagScreenFailure("asset open", "models/gta3.img", 2);
