@@ -121,16 +121,20 @@ target_link_libraries(gtasa_vorbis PRIVATE gtasa_3ds_flags)
 target_include_directories(gtasa_vorbis PRIVATE ${VORBIS_DIR}/lib)
 target_compile_definitions(gtasa_vorbis PRIVATE HAVE_ALLOCA_H)
 
-set(IM2D_SHBIN ${CMAKE_CURRENT_BINARY_DIR}/im2d.shbin)
-set(IM2D_SHADER_ASM ${CMAKE_CURRENT_BINARY_DIR}/im2d_shbin.s)
-set(IM2D_SHADER_HEADER ${CMAKE_CURRENT_BINARY_DIR}/im2d_shbin.h)
+# One shader binary: entry 0 Im2D, entry 1 world
+set(SHADER_SOURCES
+  ${CMAKE_CURRENT_SOURCE_DIR}/source/im2d.v.pica
+  ${CMAKE_CURRENT_SOURCE_DIR}/source/world.v.pica)
+set(SHADER_SHBIN ${CMAKE_CURRENT_BINARY_DIR}/shaders.shbin)
+set(SHADER_ASM ${CMAKE_CURRENT_BINARY_DIR}/shaders_shbin.s)
+set(SHADER_HEADER ${CMAKE_CURRENT_BINARY_DIR}/shaders_shbin.h)
 add_custom_command(
-  OUTPUT ${IM2D_SHBIN} ${IM2D_SHADER_ASM} ${IM2D_SHADER_HEADER}
-  COMMAND $ENV{DEVKITPRO}/tools/bin/picasso -o ${IM2D_SHBIN} ${CMAKE_CURRENT_SOURCE_DIR}/source/im2d.v.pica
-  COMMAND /bin/sh -c "\"$ENV{DEVKITPRO}/tools/bin/bin2s\" -a 4 -H \"${IM2D_SHADER_HEADER}\" \"${IM2D_SHBIN}\" > \"${IM2D_SHADER_ASM}\""
-  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/source/im2d.v.pica
+  OUTPUT ${SHADER_SHBIN} ${SHADER_ASM} ${SHADER_HEADER}
+  COMMAND $ENV{DEVKITPRO}/tools/bin/picasso -o ${SHADER_SHBIN} ${SHADER_SOURCES}
+  COMMAND /bin/sh -c "\"$ENV{DEVKITPRO}/tools/bin/bin2s\" -a 4 -H \"${SHADER_HEADER}\" \"${SHADER_SHBIN}\" > \"${SHADER_ASM}\""
+  DEPENDS ${SHADER_SOURCES}
   VERBATIM)
-add_library(gtasa_3ds_shaders OBJECT ${IM2D_SHADER_ASM})
+add_library(gtasa_3ds_shaders OBJECT ${SHADER_ASM})
 set_target_properties(gtasa_3ds_shaders PROPERTIES LINKER_LANGUAGE C)
 
 add_library(gtasa_3ds_startup OBJECT source/main_stack.S)
@@ -153,12 +157,15 @@ set(PLATFORM_GAME_SOURCES
   source/heap_split_3ds.cpp
   source/heap_grant_3ds.cpp
   source/render_3ds.cpp
+  source/pipeline_3ds.cpp
+  source/pipes_3ds.cpp
   ${LINUX_PORT}/platform/aliases.cpp
   ${LINUX_PORT}/platform/settings.cpp
   ${LINUX_PORT}/stubs/usertracks_null.cpp)
 add_library(gtasa_platform OBJECT
   ${PLATFORM_GAME_SOURCES}
   source/gpu_release_3ds.cpp
+  source/ctru_abi_3ds.c
   ${LINUX_PORT}/platform/crt.c
   ${LINUX_PORT}/stubs/movie_null.cpp
   ${LINUX_PORT}/stubs/render_null.cpp)
@@ -167,6 +174,8 @@ target_include_directories(gtasa_platform PRIVATE ${ROOT}/src/Game ${ROOT}/src/R
                            ${CMAKE_CURRENT_BINARY_DIR})
 add_dependencies(gtasa_platform gtasa_3ds_shaders)
 set_property(SOURCE ${PLATFORM_GAME_SOURCES} APPEND PROPERTY COMPILE_OPTIONS ${GAME_CXX_OPTIONS})
+# libctru's enum sizes for its struct layouts
+set_property(SOURCE source/ctru_abi_3ds.c APPEND PROPERTY COMPILE_OPTIONS -fshort-enums)
 
 add_executable(gtasa-3ds-link
   $<TARGET_OBJECTS:gtasa_game>

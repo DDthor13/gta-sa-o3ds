@@ -14,12 +14,16 @@
 
 #include <map>
 
+#include "ctru_abi_3ds.h"
 #include "diagnostics_3ds.h"
 #include "gpu_release_3ds.h"
 #include "memory_3ds.h"
+#include "render_3ds.h"
 
 extern "C" {
-#include "im2d_shbin.h"
+// task-6.16: superseded
+// #include "im2d_shbin.h"
+#include "shaders_shbin.h"
 RwDevice *_rwDeviceGetHandle(void);
 // citro3d internal: waits for submitted GPU work
 void C3Di_RenderQueueWaitDone(void);
@@ -40,6 +44,18 @@ const u32 GX_WORDS_PER_VERTEX = 12;
 // State updates and frame-end commands
 const u32 GX_RESERVED_WORDS = 1024;
 const unsigned GX_REPORT_INTERVAL = 512;
+// World draw: state, uniforms and DrawElements
+const u32 GX_WORDS_PER_WORLD_DRAW = 512;
+// Scene counters are logged this often
+const unsigned SCENE_REPORT_INTERVAL = 64;
+// Per-frame Im3D vertices and indices
+const size_t TRANSIENT_BYTES = 1024 * 1024;
+// Linear fog amount ramp on texture unit 1
+const RwUInt32 FOG_RAMP_WIDTH = 128;
+const RwUInt32 FOG_RAMP_HEIGHT = 8;
+// Shader binary entries, in assembly order
+const int DVLE_IM2D = 0;
+const int DVLE_WORLD = 1;
 const RwUInt32 WHITE_TEXTURE_SIZE = 8;
 const size_t MAX_GPU_TEXTURE_BYTES = GTASA_3DS_TEXTURE_BUDGET;
 const size_t MAX_LOCKED_TEXTURE_BYTES = GTASA_3DS_LOCKED_TEXTURE_BUDGET;
@@ -125,15 +141,71 @@ struct NativeState {
     int stencilReference;
     int stencilMask;
     int stencilWriteMask;
+    GPU_CULLMODE cullMode;
+    const void *vertexBuffer;
+    RwUInt32 fogColor;
+    bool fog;
     bool alphaTest;
     bool depthTest;
     bool stencil;
     bool textureValid;
+    bool cullValid;
+    bool bufferValid;
     bool fixedValid;
     bool blendValid;
     bool alphaValid;
     bool depthValid;
     bool stencilValid;
+};
+
+enum ShaderProgram {
+    PROGRAM_NONE,
+    PROGRAM_IM2D,
+    PROGRAM_WORLD,
+};
+
+// One render view of the camera
+// - per eye: target, viewport, projection
+// - one eye until stereo output exists
+struct RenderView {
+    C3D_RenderTarget *target[2];
+    C3D_Mtx projection[2];
+    // World to view rotation, x flipped as D3D9
+    float rotation[3][3];
+    RwV3d origin;
+    float fogScale;
+    float fogOffset;
+    int eyes;
+    bool valid;
+    bool offscreen;
+};
+
+// World shader uniform registers
+struct WorldUniforms {
+    int projection;
+    int modelview;
+    int normalMatrix;
+    int lightDirection;
+    int lightColor;
+    int ambient;
+    int surface;
+    int materialColor;
+    int shading;
+    int lightLoop;
+    int lit;
+    int dayNight;
+    int fog;
+    int directionals;
+};
+
+// Draw counters for one frame
+struct SceneStats {
+    unsigned draws;
+    unsigned vertices;
+    unsigned indices;
+    unsigned whiteDraws;
+    unsigned rejected;
+    unsigned offscreen;
 };
 
 std::map<RwRaster *, RasterData> rasterData;
@@ -142,6 +214,28 @@ size_t lockedTextureBytes;
 C3D_RenderTarget *topTarget;
 DVLB_s *im2dDvlb;
 shaderProgram_s im2dProgram;
+shaderProgram_s worldProgram;
+ShaderProgram activeProgram;
+ShaderProgram projectionProgram;
+WorldUniforms worldUniforms;
+RenderView view;
+C3D_Tex fogRamp;
+// Last per-object uniforms sent
+C3D_Mtx objectModelview;
+C3D_Mtx objectNormal;
+bool objectValid;
+float dayNightBalance = -1.0f;
+bool lightsLit;
+bool lightsDirectional;
+SceneStats frameStats;
+SceneStats sceneTotals;
+unsigned sceneFrames;
+u64 sceneStartTick;
+size_t geometryBytes;
+size_t geometryPeak;
+RwUInt8 *transientBuffer;
+size_t transientUsed;
+size_t transientPeak;
 C3D_Mtx im2dProjection;
 C3D_Tex whiteTexture;
 RenderState state;
@@ -153,6 +247,8 @@ unsigned droppedDraws;
 unsigned releaseWaits;
 float commandPeak;
 int projectionUniform;
+
+void BindTexture(int unit, C3D_Tex *texture);
 
 RwUInt16 Read16(const RwUInt8 *data)
 {
@@ -524,6 +620,8 @@ void InvalidateNativeState()
     native.alphaValid = false;
     native.depthValid = false;
     native.stencilValid = false;
+    native.cullValid = false;
+    native.bufferValid = false;
 }
 
 // Untextured draws sample this white texture
@@ -545,6 +643,102 @@ void DeleteWhiteTexture()
     gpuTextureBytes -= whiteTexture.size;
     PortMemoryTextureFree(whiteTexture.size, false);
     C3D_TexDelete(&whiteTexture);
+}
+
+// Alpha ramp: u is the fog amount
+// - sampled by unit 1 from texcoord1
+// - stays bound, so unit 1 is never NULL
+bool CreateFogRamp()
+{
+    if (!C3D_TexInit(&fogRamp, FOG_RAMP_WIDTH, FOG_RAMP_HEIGHT, GPU_A8))
+        return false;
+    RwUInt8 *texels = (RwUInt8 *)fogRamp.data;
+    for (RwUInt32 y = 0; y < FOG_RAMP_HEIGHT; y++)
+        for (RwUInt32 x = 0; x < FOG_RAMP_WIDTH; x++)
+            texels[TiledOffset(x, y, FOG_RAMP_WIDTH)] = (RwUInt8)(x * 255 / (FOG_RAMP_WIDTH - 1));
+    FlushForGpu(fogRamp.data, fogRamp.size);
+    C3D_TexSetFilter(&fogRamp, GPU_LINEAR, GPU_LINEAR);
+    C3D_TexSetWrap(&fogRamp, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    gpuTextureBytes += fogRamp.size;
+    PortMemoryTextureAlloc(fogRamp.size, false);
+    return true;
+}
+
+void DeleteFogRamp()
+{
+    gpuTextureBytes -= fogRamp.size;
+    PortMemoryTextureFree(fogRamp.size, false);
+    C3D_TexDelete(&fogRamp);
+}
+
+void SetIm2DAttributes()
+{
+    C3D_AttrInfo *attributes = C3D_GetAttrInfo();
+    AttrInfo_Init(attributes);
+    AttrInfo_AddLoader(attributes, 0, GPU_FLOAT, 4);
+    AttrInfo_AddLoader(attributes, 1, GPU_FLOAT, 4);
+    AttrInfo_AddLoader(attributes, 2, GPU_FLOAT, 2);
+}
+
+// PortWorldVertex fields, in memory order
+// - loader i reads buffer component i
+void SetWorldAttributes()
+{
+    C3D_AttrInfo *attributes = C3D_GetAttrInfo();
+    AttrInfo_Init(attributes);
+    AttrInfo_AddLoader(attributes, 0, GPU_FLOAT, 3);
+    AttrInfo_AddLoader(attributes, 2, GPU_FLOAT, 2);
+    AttrInfo_AddLoader(attributes, 1, GPU_UNSIGNED_BYTE, 4);
+    AttrInfo_AddLoader(attributes, 4, GPU_UNSIGNED_BYTE, 4);
+    AttrInfo_AddLoader(attributes, 3, GPU_BYTE, 4);
+}
+
+int WorldUniform(const char *name)
+{
+    return shaderInstanceGetUniformLocation(worldProgram.vertexShader, name);
+}
+
+void FindWorldUniforms()
+{
+    worldUniforms.projection = WorldUniform("projection");
+    worldUniforms.modelview = WorldUniform("modelview");
+    worldUniforms.normalMatrix = WorldUniform("normalMatrix");
+    worldUniforms.lightDirection = WorldUniform("lightDirection");
+    worldUniforms.lightColor = WorldUniform("lightColor");
+    worldUniforms.ambient = WorldUniform("ambient");
+    worldUniforms.surface = WorldUniform("surface");
+    worldUniforms.materialColor = WorldUniform("materialColor");
+    worldUniforms.shading = WorldUniform("shading");
+    worldUniforms.lightLoop = WorldUniform("lightLoop");
+    worldUniforms.lit = WorldUniform("lit");
+    worldUniforms.dayNight = WorldUniform("dayNight");
+    worldUniforms.fog = WorldUniform("fog");
+    worldUniforms.directionals = WorldUniform("directionals");
+}
+
+// Programs share one DVLP: switching skips code upload
+// - the shared projection register is reloaded
+// - attribute layouts differ per program
+void UseProgram(ShaderProgram program)
+{
+    if (program == activeProgram)
+        return;
+    if (program == PROGRAM_WORLD) {
+        C3D_BindProgram(&worldProgram);
+        SetWorldAttributes();
+    } else {
+        C3D_BindProgram(&im2dProgram);
+        SetIm2DAttributes();
+    }
+    activeProgram = program;
+    native.fixedValid = false;
+    native.cullValid = false;
+    native.bufferValid = false;
+    if (projectionProgram != program) {
+        C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform,
+                         program == PROGRAM_WORLD ? &view.projection[0] : &im2dProjection);
+        projectionProgram = program;
+    }
 }
 
 bool InitializeGraphics()
@@ -574,9 +768,30 @@ bool InitializeGraphics()
     PortMemoryRenderTargetAlloc(TOP_TARGET_BYTES);
     C3D_RenderTargetSetOutput(topTarget, GFX_TOP, GFX_LEFT, DISPLAY_TRANSFER_FLAGS);
 
-    im2dDvlb = DVLB_ParseFile((u32 *)im2d_shbin, im2d_shbin_size);
-    if (!im2dDvlb || shaderProgramInit(&im2dProgram) != 0 ||
-        shaderProgramSetVsh(&im2dProgram, &im2dDvlb->DVLE[0]) != 0) {
+    // task-6.16: superseded
+    // im2dDvlb = DVLB_ParseFile((u32 *)im2d_shbin, im2d_shbin_size);
+    // if (!im2dDvlb || shaderProgramInit(&im2dProgram) != 0 ||
+    //     shaderProgramSetVsh(&im2dProgram, &im2dDvlb->DVLE[0]) != 0) {
+    im2dDvlb = DVLB_ParseFile((u32 *)shaders_shbin, shaders_shbin_size);
+    transientBuffer = (RwUInt8 *)linearAlloc(TRANSIENT_BYTES);
+    const char *failed = NULL;
+    if (!im2dDvlb || im2dDvlb->numDVLE <= DVLE_WORLD)
+        failed = "shader binary";
+    else if (shaderProgramInit(&im2dProgram) != 0 ||
+             shaderProgramSetVsh(&im2dProgram, PortShaderEntry(im2dDvlb, DVLE_IM2D)) != 0)
+        failed = "im2d shader";
+    else if (shaderProgramInit(&worldProgram) != 0 ||
+             shaderProgramSetVsh(&worldProgram, PortShaderEntry(im2dDvlb, DVLE_WORLD)) != 0)
+        failed = "world shader";
+    else if (!transientBuffer)
+        failed = "transient buffer";
+    else if (!CreateFogRamp())
+        failed = "fog ramp";
+    if (failed) {
+        PortDiagFailure("renderer init", failed, 0);
+        if (transientBuffer)
+            linearFree(transientBuffer);
+        transientBuffer = NULL;
         C3D_RenderTargetDelete(topTarget);
         PortMemoryRenderTargetFree(TOP_TARGET_BYTES);
         DeleteWhiteTexture();
@@ -585,6 +800,12 @@ bool InitializeGraphics()
         return false;
     }
     C3D_BindProgram(&im2dProgram);
+    activeProgram = PROGRAM_IM2D;
+    projectionProgram = PROGRAM_IM2D;
+    FindWorldUniforms();
+    BindTexture(1, &fogRamp);
+    view.eyes = 1;
+    view.target[0] = view.target[1] = topTarget;
     native.texture = NULL;
     InvalidateNativeState();
     projectionUniform = shaderInstanceGetUniformLocation(im2dProgram.vertexShader, "projection");
@@ -594,11 +815,13 @@ bool InitializeGraphics()
     Mtx_OrthoTilt(&im2dProjection, 0.0f, 400.0f, 240.0f, 0.0f, 0.0f, 1.0f, true);
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &im2dProjection);
 
-    C3D_AttrInfo *attributes = C3D_GetAttrInfo();
-    AttrInfo_Init(attributes);
-    AttrInfo_AddLoader(attributes, 0, GPU_FLOAT, 4);
-    AttrInfo_AddLoader(attributes, 1, GPU_FLOAT, 4);
-    AttrInfo_AddLoader(attributes, 2, GPU_FLOAT, 2);
+    // task-6.16: superseded
+    // C3D_AttrInfo *attributes = C3D_GetAttrInfo();
+    // AttrInfo_Init(attributes);
+    // AttrInfo_AddLoader(attributes, 0, GPU_FLOAT, 4);
+    // AttrInfo_AddLoader(attributes, 1, GPU_FLOAT, 4);
+    // AttrInfo_AddLoader(attributes, 2, GPU_FLOAT, 2);
+    SetIm2DAttributes();
 
     C3D_CullFace(GPU_CULL_NONE);
     C3D_SetViewport(0, 0, 240, 400);
@@ -618,12 +841,18 @@ void ShutdownGraphics()
     native.texture = NULL;
     InvalidateNativeState();
     shaderProgramFree(&im2dProgram);
+    shaderProgramFree(&worldProgram);
     DVLB_Free(im2dDvlb);
+    activeProgram = PROGRAM_NONE;
+    projectionProgram = PROGRAM_NONE;
     C3D_RenderTargetDelete(topTarget);
     PortMemoryRenderTargetFree(TOP_TARGET_BYTES);
     topTarget = NULL;
+    DeleteFogRamp();
     DeleteWhiteTexture();
     C3D_Fini();
+    linearFree(transientBuffer);
+    transientBuffer = NULL;
     // C3D_Fini waited for the GPU
     PortGpuReleaseFrameBegin();
     gfxExit();
@@ -726,19 +955,34 @@ void BindTexture(int unit, C3D_Tex *texture)
     C3D_TexBind(unit, texture ? texture : &whiteTexture);
 }
 
-// Bind a raster texture, or white for none
-void ApplyTexture(RasterData *data)
+// Texture source for one draw
+struct DrawTexture {
+    RasterData *data;
+    RwTextureFilterMode filter;
+    RwTextureAddressMode addressU;
+    RwTextureAddressMode addressV;
+};
+
+DrawTexture StateTexture()
 {
+    DrawTexture texture = {GetRasterData(state.texture), state.filter, state.addressU, state.addressV};
+    return texture;
+}
+
+// Bind a raster texture, or white for none
+void ApplyTexture(const DrawTexture &source)
+{
+    RasterData *data = source.data;
     C3D_Tex *texture = data && data->allocated ? &data->texture : &whiteTexture;
     u32 param = texture->param;
     if (texture != &whiteTexture) {
-        bool linear = state.filter == rwFILTERLINEAR || state.filter == rwFILTERMIPLINEAR ||
-                      state.filter == rwFILTERLINEARMIPNEAREST || state.filter == rwFILTERLINEARMIPLINEAR;
+        bool linear = source.filter == rwFILTERLINEAR || source.filter == rwFILTERMIPLINEAR ||
+                      source.filter == rwFILTERLINEARMIPNEAREST || source.filter == rwFILTERLINEARMIPLINEAR;
         C3D_TexSetFilter(texture, linear ? GPU_LINEAR : GPU_NEAREST, linear ? GPU_LINEAR : GPU_NEAREST);
         C3D_TexSetFilterMipmap(texture,
-                               state.filter == rwFILTERMIPLINEAR || state.filter == rwFILTERLINEARMIPLINEAR
+                               source.filter == rwFILTERMIPLINEAR || source.filter == rwFILTERLINEARMIPLINEAR
                                    ? GPU_LINEAR : GPU_NEAREST);
-        C3D_TexSetWrap(texture, WrapMode(state.addressU), WrapMode(state.addressV));
+        C3D_TexSetWrap(texture, WrapMode(source.addressU), WrapMode(source.addressV));
     }
     // Sampler changes need a rebind too
     if (!native.textureValid || texture != native.texture || texture->param != param) {
@@ -748,28 +992,98 @@ void ApplyTexture(RasterData *data)
     }
 }
 
-// TEV and cull mode never vary
-void ApplyFixedState()
+// task-6.16: superseded
+// // TEV and cull mode never vary
+// void ApplyFixedState()
+// {
+//     if (native.fixedValid)
+//         return;
+//     C3D_TexEnv *environment = C3D_GetTexEnv(0);
+//     C3D_TexEnvInit(environment);
+//     C3D_TexEnvSrc(environment, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+//     C3D_TexEnvFunc(environment, C3D_Both, GPU_MODULATE);
+//     for (int unit = 1; unit < 6; unit++) {
+//         environment = C3D_GetTexEnv(unit);
+//         C3D_TexEnvInit(environment);
+//     }
+//     C3D_CullFace(GPU_CULL_NONE);
+//     native.fixedValid = true;
+// }
+
+// RenderWare ARGB to TEV 0xAABBGGRR
+u32 CombinerColor(RwUInt32 argb)
 {
-    if (native.fixedValid)
+    return (argb & 0xff00ff00) | ((argb >> 16) & 0xff) | ((argb & 0xff) << 16);
+}
+
+// TEV chain, explicit per stage
+// - stage 0: texture 0 times vertex colour
+// - stage 1: fog, toward the fog colour by unit 1
+// - stages 2-5 pass through
+void ApplyCombiner(bool fog)
+{
+    RwUInt32 fogColor = fog ? state.fogColor : 0;
+    if (native.fixedValid && native.fog == fog && native.fogColor == fogColor)
         return;
     C3D_TexEnv *environment = C3D_GetTexEnv(0);
     C3D_TexEnvInit(environment);
     C3D_TexEnvSrc(environment, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
     C3D_TexEnvFunc(environment, C3D_Both, GPU_MODULATE);
-    for (int unit = 1; unit < 6; unit++) {
+    environment = C3D_GetTexEnv(1);
+    C3D_TexEnvInit(environment);
+    if (fog) {
+        // fog * amount + previous * (1 - amount)
+        C3D_TexEnvSrc(environment, C3D_RGB, GPU_CONSTANT, GPU_PREVIOUS, GPU_TEXTURE1);
+        C3D_TexEnvOpRgb(environment, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA);
+        C3D_TexEnvFunc(environment, C3D_RGB, GPU_INTERPOLATE);
+        C3D_TexEnvColor(environment, CombinerColor(fogColor));
+    }
+    for (int unit = 2; unit < 6; unit++) {
         environment = C3D_GetTexEnv(unit);
         C3D_TexEnvInit(environment);
     }
-    C3D_CullFace(GPU_CULL_NONE);
+    native.fog = fog;
+    native.fogColor = fogColor;
     native.fixedValid = true;
 }
 
-void ApplyRenderState()
+// D3D9 culls clockwise as back faces
+// - the tilted projection keeps the winding
+GPU_CULLMODE CullMode(RwCullMode mode)
 {
-    RasterData *data = GetRasterData(state.texture);
-    ApplyTexture(data);
-    ApplyFixedState();
+    switch (mode) {
+    case rwCULLMODECULLBACK:
+        return GPU_CULL_BACK_CCW;
+    case rwCULLMODECULLFRONT:
+        return GPU_CULL_FRONT_CCW;
+    default:
+        return GPU_CULL_NONE;
+    }
+}
+
+void ApplyCull(GPU_CULLMODE mode)
+{
+    if (native.cullValid && native.cullMode == mode)
+        return;
+    C3D_CullFace(mode);
+    native.cullMode = mode;
+    native.cullValid = true;
+}
+
+// task-6.16: superseded head; body continues below
+// void ApplyRenderState()
+// {
+//     RasterData *data = GetRasterData(state.texture);
+//     ApplyTexture(data);
+//     ApplyFixedState();
+
+// Im2D keeps culling off, world draws follow RW
+void ApplyRenderState(const DrawTexture &texture, bool world)
+{
+    RasterData *data = texture.data;
+    ApplyTexture(texture);
+    ApplyCombiner(world && state.fog);
+    ApplyCull(world ? CullMode(state.cullMode) : GPU_CULL_NONE);
 
     bool blend = state.vertexAlpha || (data && data->alpha);
     GPU_BLENDFACTOR sourceBlend = blend ? BlendFactor(state.sourceBlend) : GPU_ONE;
@@ -793,7 +1107,10 @@ void ApplyRenderState()
         native.alphaValid = true;
     }
 
-    GPU_TESTFUNC depthFunction = state.depthTest ? GPU_LEQUAL : GPU_ALWAYS;
+    // task-6.16: superseded
+    // GPU_TESTFUNC depthFunction = state.depthTest ? GPU_LEQUAL : GPU_ALWAYS;
+    // Depth is reversed: near 1, far 0
+    GPU_TESTFUNC depthFunction = state.depthTest ? GPU_GEQUAL : GPU_ALWAYS;
     GPU_WRITEMASK writeMask = state.depthWrite ? GPU_WRITE_ALL : GPU_WRITE_COLOR;
     if (!native.depthValid || state.depthTest != native.depthTest || depthFunction != native.depthFunction ||
         writeMask != native.writeMask) {
@@ -878,7 +1195,10 @@ RwBool SubmitIndexed(RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32
             return FALSE;
     if (!ReserveCommands(numIndices))
         return FALSE;
-    ApplyRenderState();
+    // task-6.16: superseded
+    // ApplyRenderState();
+    UseProgram(PROGRAM_IM2D);
+    ApplyRenderState(StateTexture(), false);
     C3D_ImmDrawBegin(PrimitiveType(type));
     for (RwInt32 i = 0; i < numIndices; i++)
         SendVertex(&vertices[indices[i]]);
@@ -896,7 +1216,10 @@ RwBool SubmitPrimitive(RwPrimitiveType type, RwIm2DVertex *vertices, RwInt32 num
         return FALSE;
     if (!ReserveCommands(numVertices))
         return FALSE;
-    ApplyRenderState();
+    // task-6.16: superseded
+    // ApplyRenderState();
+    UseProgram(PROGRAM_IM2D);
+    ApplyRenderState(StateTexture(), false);
     C3D_ImmDrawBegin(PrimitiveType(type));
     for (RwInt32 i = 0; i < numVertices; i++)
         SendVertex(&vertices[i]);
@@ -1062,7 +1385,313 @@ RwBool GetRenderState(RwRenderState item, void *value)
     return TRUE;
 }
 
+// Camera view and projection, as D3D9 builds them
+// - rotation only: object origins arrive camera-relative
+// - PICA rows from D3D clip rows:
+//   x = y, y = -x, z = z - w, w = w
+// - depth is reversed: near 1, far 0
+void SetupView(RwCamera *camera)
+{
+    RwMatrix *ltm = RwFrameGetLTM(RwCameraGetFrame(camera));
+    RwMatrix inverse;
+    RwMatrixInvert(&inverse, ltm);
+    const RwV3d *rows[3] = {&inverse.right, &inverse.up, &inverse.at};
+    for (int k = 0; k < 3; k++) {
+        view.rotation[0][k] = -rows[k]->x;
+        view.rotation[1][k] = rows[k]->y;
+        view.rotation[2][k] = rows[k]->z;
+    }
+    view.origin = *RwMatrixGetPos(ltm);
+
+    float nearPlane = camera->nearPlane;
+    float farPlane = camera->farPlane;
+    float range = farPlane - nearPlane;
+    float d3dX[4] = {camera->recipViewWindow.x, 0.0f, camera->viewOffset.x * camera->recipViewWindow.x,
+                     -(camera->viewOffset.x * camera->recipViewWindow.x)};
+    float d3dY[4] = {0.0f, camera->recipViewWindow.y, camera->viewOffset.y * camera->recipViewWindow.y,
+                     -(camera->viewOffset.y * camera->recipViewWindow.y)};
+    float d3dZ[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float d3dW[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    if (camera->projectionType == rwPARALLEL) {
+        d3dZ[2] = 1.0f / range;
+        d3dW[3] = 1.0f;
+    } else {
+        d3dZ[2] = farPlane / range;
+        d3dW[2] = 1.0f;
+    }
+    d3dZ[3] = -d3dZ[2] * nearPlane;
+    C3D_Mtx &projection = view.projection[0];
+    projection.r[0].x = d3dY[0];
+    projection.r[0].y = d3dY[1];
+    projection.r[0].z = d3dY[2];
+    projection.r[0].w = d3dY[3];
+    projection.r[1].x = -d3dX[0];
+    projection.r[1].y = -d3dX[1];
+    projection.r[1].z = -d3dX[2];
+    projection.r[1].w = -d3dX[3];
+    projection.r[2].x = d3dZ[0] - d3dW[0];
+    projection.r[2].y = d3dZ[1] - d3dW[1];
+    projection.r[2].z = d3dZ[2] - d3dW[2];
+    projection.r[2].w = d3dZ[3] - d3dW[3];
+    projection.r[3].x = d3dW[0];
+    projection.r[3].y = d3dW[1];
+    projection.r[3].z = d3dW[2];
+    projection.r[3].w = d3dW[3];
+    view.projection[1] = projection;
+
+    // RW linear fog: fogPlane to farPlane
+    float fogRange = farPlane - camera->fogPlane;
+    view.fogScale = fogRange > 0.0f ? 1.0f / fogRange : 0.0f;
+    view.fogOffset = -camera->fogPlane * view.fogScale;
+    // Render-target cameras are TASK-6.4
+    RwRaster *raster = RwCameraGetRaster(camera);
+    view.offscreen = raster && RwRasterGetType(raster) == rwRASTERTYPECAMERATEXTURE;
+    view.valid = !view.offscreen;
+    objectValid = false;
+    if (activeProgram == PROGRAM_WORLD) {
+        C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &view.projection[0]);
+        projectionProgram = PROGRAM_WORLD;
+    } else if (projectionProgram == PROGRAM_WORLD) {
+        projectionProgram = PROGRAM_NONE;
+    }
+}
+
+// Object matrix composed on the CPU
+// - float32 camera-relative translation
+// - PICA float24 then sees small values only
+void SetObjectMatrix(const float model[3][3], const float translation[3])
+{
+    C3D_Mtx modelview;
+    C3D_Mtx normal;
+    Mtx_Identity(&modelview);
+    Mtx_Identity(&normal);
+    for (int i = 0; i < 3; i++) {
+        float m[4];
+        for (int j = 0; j < 3; j++)
+            m[j] = view.rotation[i][0] * model[j][0] + view.rotation[i][1] * model[j][1] +
+                   view.rotation[i][2] * model[j][2];
+        m[3] = view.rotation[i][0] * translation[0] + view.rotation[i][1] * translation[1] +
+               view.rotation[i][2] * translation[2];
+        modelview.r[i].x = m[0];
+        modelview.r[i].y = m[1];
+        modelview.r[i].z = m[2];
+        modelview.r[i].w = m[3];
+        normal.r[i].x = model[0][i];
+        normal.r[i].y = model[1][i];
+        normal.r[i].z = model[2][i];
+        normal.r[i].w = 0.0f;
+    }
+    if (objectValid && !memcmp(&modelview, &objectModelview, sizeof(modelview)) &&
+        !memcmp(&normal, &objectNormal, sizeof(normal)))
+        return;
+    objectModelview = modelview;
+    objectNormal = normal;
+    objectValid = true;
+    C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, worldUniforms.modelview, &modelview);
+    C3D_FVUnifMtx3x4(GPU_VERTEX_SHADER, worldUniforms.normalMatrix, &normal);
+}
+
+// Reserve a whole world draw
+bool ReserveWorldCommands()
+{
+    u32 size, offset;
+    GPUCMD_GetBuffer(NULL, &size, &offset);
+    u32 needed = GX_WORDS_PER_WORLD_DRAW + GX_RESERVED_WORDS;
+    if (offset <= size && needed <= size - offset)
+        return true;
+    if (!droppedDraws)
+        PortDiagFailure("gx command buffer", NULL, (int)(needed * 4));
+    droppedDraws++;
+    return false;
+}
+
+// Log scene counters for frames with world draws
+void ReportScene()
+{
+    sceneTotals.draws += frameStats.draws;
+    sceneTotals.vertices += frameStats.vertices;
+    sceneTotals.indices += frameStats.indices;
+    sceneTotals.whiteDraws += frameStats.whiteDraws;
+    sceneTotals.rejected += frameStats.rejected;
+    sceneTotals.offscreen += frameStats.offscreen;
+    if (!frameStats.draws && !frameStats.rejected)
+        return;
+    if (!sceneFrames)
+        sceneStartTick = svcGetSystemTick();
+    if (++sceneFrames < SCENE_REPORT_INTERVAL)
+        return;
+    u64 ticks = svcGetSystemTick() - sceneStartTick;
+    unsigned long frameUs = (unsigned long)(ticks / (SYSCLOCK_ARM11 / 1000000) / (SCENE_REPORT_INTERVAL - 1));
+    PortMemoryUsage usage;
+    PortMemoryGetUsage(&usage);
+    char detail[200];
+    snprintf(detail, sizeof(detail),
+             "scene draws=%u vertices=%u indices=%u white=%u rejected=%u offscreen=%u gx=%lu geometry=%lu/%lu "
+             "transient=%lu frameUs=%lu degraded=%u",
+             sceneTotals.draws / sceneFrames, sceneTotals.vertices / sceneFrames, sceneTotals.indices / sceneFrames,
+             sceneTotals.whiteDraws / sceneFrames, sceneTotals.rejected, sceneTotals.offscreen / sceneFrames,
+             (unsigned long)(C3D_GetCmdBufUsage() * GX_COMMAND_BUFFER_BYTES), (unsigned long)geometryBytes,
+             (unsigned long)geometryPeak, (unsigned long)transientPeak, frameUs, usage.degradedTextures);
+    PortDiagEvent("renderer", detail);
+    memset(&sceneTotals, 0, sizeof(sceneTotals));
+    sceneFrames = 0;
+}
+
 }  // namespace
+
+bool PortRenderWorldReady()
+{
+    if (frameActive && view.offscreen)
+        frameStats.offscreen++;
+    return frameActive && view.valid;
+}
+
+void PortRenderSetObject(const RwMatrix *ltm)
+{
+    float model[3][3] = {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}};
+    float translation[3] = {-view.origin.x, -view.origin.y, -view.origin.z};
+    if (ltm) {
+        const RwV3d *rows[3] = {&ltm->right, &ltm->up, &ltm->at};
+        for (int j = 0; j < 3; j++) {
+            model[j][0] = rows[j]->x;
+            model[j][1] = rows[j]->y;
+            model[j][2] = rows[j]->z;
+        }
+        translation[0] += ltm->pos.x;
+        translation[1] += ltm->pos.y;
+        translation[2] += ltm->pos.z;
+    }
+    SetObjectMatrix(model, translation);
+}
+
+void PortRenderSetCameraRelative()
+{
+    static const float model[3][3] = {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}};
+    static const float translation[3] = {0.0f, 0.0f, 0.0f};
+    SetObjectMatrix(model, translation);
+}
+
+const RwV3d *PortRenderViewOrigin()
+{
+    return &view.origin;
+}
+
+void PortRenderSetLights(const PortWorldLights *lights)
+{
+    lightsLit = lights != NULL;
+    lightsDirectional = lights && lights->directionals > 0;
+    if (!lights)
+        return;
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.ambient, lights->ambient.red, lights->ambient.green,
+                  lights->ambient.blue, 0.0f);
+    int count = lights->directionals < PORT_MAX_DIRECTIONALS ? lights->directionals : PORT_MAX_DIRECTIONALS;
+    for (int i = 0; i < count; i++) {
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.lightDirection + i, lights->direction[i].x,
+                      lights->direction[i].y, lights->direction[i].z, 0.0f);
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.lightColor + i, lights->color[i].red,
+                      lights->color[i].green, lights->color[i].blue, 0.0f);
+    }
+    if (count > 0)
+        C3D_IVUnifSet(GPU_VERTEX_SHADER, worldUniforms.lightLoop, count - 1, 0, 1, 0);
+}
+
+void PortRenderSetDayNight(RwReal balance)
+{
+    dayNightBalance = balance;
+}
+
+// The shared eye-aware draw helper
+// - pipelines prepare transform, lights and material
+// - one indexed buffered draw per eye
+bool PortRenderDrawMesh(const PortWorldMesh &mesh)
+{
+    if (!PortRenderWorldReady() || !mesh.vertices || !mesh.indices || !mesh.numIndices) {
+        PortRenderRejectMesh("world draw outside frame");
+        return false;
+    }
+    if (!ReserveWorldCommands()) {
+        frameStats.rejected++;
+        return false;
+    }
+    UseProgram(PROGRAM_WORLD);
+
+    DrawTexture texture;
+    if (mesh.stateTexture) {
+        texture = StateTexture();
+    } else {
+        RwRaster *raster = mesh.texture ? RwTextureGetRaster(mesh.texture) : NULL;
+        texture.data = GetRasterData(raster);
+        texture.filter = mesh.texture ? RwTextureGetFilterMode(mesh.texture) : rwFILTERLINEAR;
+        texture.addressU = mesh.texture ? RwTextureGetAddressingU(mesh.texture) : rwTEXTUREADDRESSWRAP;
+        texture.addressV = mesh.texture ? RwTextureGetAddressingV(mesh.texture) : rwTEXTUREADDRESSWRAP;
+        if (mesh.texture && !(texture.data && texture.data->allocated))
+            frameStats.whiteDraws++;
+    }
+    // As _rwD3D9RenderStateVertexAlphaEnable
+    state.vertexAlpha = mesh.vertexAlpha;
+    ApplyRenderState(texture, true);
+
+    bool lit = mesh.lit && lightsLit;
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.lit, lit);
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.directionals, lit && mesh.directionals && lightsDirectional);
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.dayNight, dayNightBalance >= 0.0f);
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.fog, state.fog);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.materialColor, mesh.color.red / 255.0f,
+                  mesh.color.green / 255.0f, mesh.color.blue / 255.0f, mesh.color.alpha / 255.0f);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.surface, mesh.surfaceAmbient, mesh.surfaceDiffuse, 0.0f, 0.0f);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.shading, dayNightBalance, view.fogScale, view.fogOffset, 0.0f);
+
+    if (!native.bufferValid || native.vertexBuffer != mesh.vertices) {
+        C3D_BufInfo *buffers = C3D_GetBufInfo();
+        BufInfo_Init(buffers);
+        BufInfo_Add(buffers, mesh.vertices, sizeof(PortWorldVertex), 5, 0x43210);
+        native.vertexBuffer = mesh.vertices;
+        native.bufferValid = true;
+    }
+    for (int eye = 0; eye < view.eyes; eye++) {
+        if (view.eyes > 1) {
+            C3D_FrameDrawOn(view.target[eye]);
+            C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &view.projection[eye]);
+        }
+        C3D_DrawElements(mesh.primitive, (int)mesh.numIndices, C3D_UNSIGNED_SHORT, mesh.indices);
+    }
+    frameStats.draws++;
+    frameStats.vertices += mesh.numVertices;
+    frameStats.indices += mesh.numIndices;
+    return true;
+}
+
+void PortRenderRejectMesh(const char *reason)
+{
+    if (!frameStats.rejected && !sceneTotals.rejected)
+        PortDiagFailure(reason, NULL, 0);
+    frameStats.rejected++;
+}
+
+void *PortRenderTransientAlloc(size_t bytes)
+{
+    // 16-byte steps keep attributes aligned
+    size_t aligned = (bytes + 15) & ~(size_t)15;
+    if (!transientBuffer || !frameActive || aligned > TRANSIENT_BYTES - transientUsed)
+        return NULL;
+    void *memory = transientBuffer + transientUsed;
+    transientUsed += aligned;
+    if (transientUsed > transientPeak)
+        transientPeak = transientUsed;
+    return memory;
+}
+
+void PortRenderGeometryAlloc(size_t bytes)
+{
+    geometryBytes += bytes;
+    if (geometryBytes > geometryPeak)
+        geometryPeak = geometryBytes;
+}
+
+void PortRenderGeometryFree(size_t bytes)
+{
+    geometryBytes -= bytes;
+}
 
 namespace {
 
@@ -1266,6 +1895,9 @@ void ReportCommandBuffer()
 RwBool RasterShow(void *, void *, RwInt32)
 {
     if (frameActive) {
+        // Im3D data, before any draw executes
+        FlushForGpu(transientBuffer, transientUsed);
+        ReportScene();
         C3D_FrameEnd(0);
         frameActive = false;
         // task-6.1: superseded
@@ -1281,7 +1913,7 @@ RwBool RasterShow(void *, void *, RwInt32)
     return TRUE;
 }
 
-RwBool CameraBegin(void *, void *, RwInt32)
+RwBool CameraBegin(void *, void *cameraIn, RwInt32)
 {
     if (!graphicsOpen)
         return FALSE;
@@ -1293,9 +1925,15 @@ RwBool CameraBegin(void *, void *, RwInt32)
         frameActive = true;
         InvalidateNativeState();
         C3D_RenderTargetClear(topTarget, C3D_CLEAR_ALL, 0x000000ff, 0);
+        // The GPU finished reading the ring
+        transientUsed = 0;
+        memset(&frameStats, 0, sizeof(frameStats));
     }
     C3D_FrameDrawOn(topTarget);
-    C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &im2dProjection);
+    // task-6.16: superseded
+    // C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &im2dProjection);
+    if (cameraIn)
+        SetupView((RwCamera *)cameraIn);
     return TRUE;
 }
 
