@@ -6,6 +6,10 @@ add_executable(input_3ds_test input_3ds.cpp ../source/input_3ds.cpp)
 set_property(TARGET input_3ds_test PROPERTY CXX_STANDARD 98)
 add_test(NAME input_3ds COMMAND input_3ds_test)
 
+add_executable(input_script_3ds_test input_script_3ds.cpp ../source/input_script_3ds.cpp)
+set_property(TARGET input_script_3ds_test PROPERTY CXX_STANDARD 98)
+add_test(NAME input_script_3ds COMMAND input_script_3ds_test)
+
 add_executable(persistence_test
   persistence.cpp
   ../source/persistence_3ds.cpp

@@ -145,6 +145,7 @@ set(LINUX_PORT ${ROOT}/port/linux)
 set(PLATFORM_GAME_SOURCES
   source/osw_3ds.cpp
   source/input_3ds.cpp
+  source/input_script_3ds.cpp
   source/paths_3ds.cpp
   source/win32_3ds.cpp
   source/persistence_3ds.cpp

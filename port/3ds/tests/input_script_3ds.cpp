@@ -1,0 +1,127 @@
+#include "../source/input_script_3ds.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int failures;
+
+#define CHECK(condition)                                                                                               \
+    do {                                                                                                               \
+        if (!(condition)) {                                                                                            \
+            fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition);                                            \
+            failures++;                                                                                                \
+        }                                                                                                              \
+    } while (0)
+
+static Port3dsInputScript script;
+
+static void CheckParse()
+{
+    const char *text = "# ride forward\n"
+                       "\n"
+                       "0 -\n"
+                       "500 y   # mount\n"
+                       "1000\tA+ZR 0 156\r\n"
+                       "2500 a+DLEFT+select -156 0 20 -30\n"
+                       "4000 - 0 0 0 0";
+    CHECK(Port3dsParseInputScript(text, &script) == 0);
+    CHECK(script.count == 5);
+
+    CHECK(script.steps[0].time == 0);
+    CHECK(script.steps[0].input.buttons == 0);
+
+    CHECK(script.steps[1].time == 500);
+    CHECK(script.steps[1].input.buttons == PORT3DS_BUTTON_Y);
+    CHECK(script.steps[1].input.circleX == 0 && script.steps[1].input.circleY == 0);
+
+    CHECK(script.steps[2].time == 1000);
+    CHECK(script.steps[2].input.buttons == (PORT3DS_BUTTON_A | PORT3DS_BUTTON_ZR));
+    CHECK(script.steps[2].input.circleX == 0 && script.steps[2].input.circleY == 156);
+    CHECK(script.steps[2].input.cStickX == 0 && script.steps[2].input.cStickY == 0);
+
+    CHECK(script.steps[3].time == 2500);
+    CHECK(script.steps[3].input.buttons ==
+          (PORT3DS_BUTTON_A | PORT3DS_BUTTON_DPAD_LEFT | PORT3DS_BUTTON_SELECT));
+    CHECK(script.steps[3].input.circleX == -156 && script.steps[3].input.circleY == 0);
+    CHECK(script.steps[3].input.cStickX == 20 && script.steps[3].input.cStickY == -30);
+
+    CHECK(script.steps[4].time == 4000 && script.steps[4].input.buttons == 0);
+}
+
+static void CheckEveryButtonName()
+{
+    const char *text = "0 A+B+X+Y+L+R+ZL+ZR+SELECT+START+DUP+DDOWN+DLEFT+DRIGHT\n";
+    CHECK(Port3dsParseInputScript(text, &script) == 0);
+    CHECK(script.count == 1);
+    CHECK(script.steps[0].input.buttons ==
+          (PORT3DS_BUTTON_A | PORT3DS_BUTTON_B | PORT3DS_BUTTON_X | PORT3DS_BUTTON_Y | PORT3DS_BUTTON_L |
+           PORT3DS_BUTTON_R | PORT3DS_BUTTON_ZL | PORT3DS_BUTTON_ZR | PORT3DS_BUTTON_SELECT | PORT3DS_BUTTON_START |
+           PORT3DS_BUTTON_DPAD_UP | PORT3DS_BUTTON_DPAD_DOWN | PORT3DS_BUTTON_DPAD_LEFT | PORT3DS_BUTTON_DPAD_RIGHT));
+}
+
+static void CheckErrors()
+{
+    // Each returns its bad line and no steps
+    CHECK(Port3dsParseInputScript("0 -\n100 HOME\n", &script) == 2 && script.count == 0);
+    CHECK(Port3dsParseInputScript("0 A+\n", &script) == 1 && script.count == 0);
+    CHECK(Port3dsParseInputScript("0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 - 0 0 0 0 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 - 157 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 - 0 -157\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 - 1x\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("-1 -\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("abc -\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("100 -\n# same time\n100 A\n", &script) == 3);
+    CHECK(Port3dsParseInputScript("100 -\n50 A\n", &script) == 2);
+
+    char longLine[PORT3DS_SCRIPT_MAX_LINE + 8];
+    memset(longLine, ' ', sizeof(longLine));
+    memcpy(longLine, "0 A", 3);
+    longLine[sizeof(longLine) - 1] = '\0';
+    CHECK(Port3dsParseInputScript(longLine, &script) == 1);
+
+    static char many[PORT3DS_SCRIPT_MAX_STEPS * 16 + 32];
+    int length = 0;
+    for (int i = 0; i <= PORT3DS_SCRIPT_MAX_STEPS; i++)
+        length += snprintf(many + length, sizeof(many) - length, "%d -\n", i * 10);
+    CHECK(Port3dsParseInputScript(many, &script) == PORT3DS_SCRIPT_MAX_STEPS + 1);
+    many[length - (int)strlen("1280 -\n")] = '\0';
+    CHECK(Port3dsParseInputScript(many, &script) == 0 && script.count == PORT3DS_SCRIPT_MAX_STEPS);
+}
+
+static void CheckEmpty()
+{
+    CHECK(Port3dsParseInputScript("", &script) == 0 && script.count == 0);
+    CHECK(Port3dsParseInputScript("# nothing\n\n", &script) == 0 && script.count == 0);
+    CHECK(Port3dsInputScriptStep(script, 0) == -1);
+    CHECK(Port3dsInputScriptStep(script, 100000) == -1);
+}
+
+static void CheckTiming()
+{
+    CHECK(Port3dsParseInputScript("200 A\n1000 X\n1500 -\n", &script) == 0);
+    CHECK(Port3dsInputScriptStep(script, 0) == -1);
+    CHECK(Port3dsInputScriptStep(script, 199) == -1);
+    CHECK(Port3dsInputScriptStep(script, 200) == 0);
+    CHECK(Port3dsInputScriptStep(script, 999) == 0);
+    CHECK(Port3dsInputScriptStep(script, 1000) == 1);
+    CHECK(Port3dsInputScriptStep(script, 1499) == 1);
+    CHECK(Port3dsInputScriptStep(script, 1500) == 2);
+    // The last step stays in force
+    CHECK(Port3dsInputScriptStep(script, 0xffffffffu) == 2);
+
+    CHECK(Port3dsParseInputScript("0 B\n", &script) == 0);
+    CHECK(Port3dsInputScriptStep(script, 0) == 0);
+}
+
+int main()
+{
+    CheckParse();
+    CheckEveryButtonName();
+    CheckErrors();
+    CheckEmpty();
+    CheckTiming();
+    if (failures)
+        fprintf(stderr, "%d failure(s)\n", failures);
+    return failures ? 1 : 0;
+}

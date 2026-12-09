@@ -159,6 +159,31 @@ sdmc_directory=/private/assets/
             options = emulator_run.parse_args()
         self.assertEqual(options.marker, "test switch: player control")
         self.assertTrue(options.new_game)
+        script = Path(self.temporary.name) / "ride.input"
+        with mock.patch.object(sys, "argv", base + ["--input-script", str(script)]):
+            with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+                emulator_run.parse_args()
+        script.write_text("0 A\n", encoding="utf-8")
+        with mock.patch.object(sys, "argv", base + ["--input-script", str(script)]):
+            options = emulator_run.parse_args()
+        self.assertTrue(options.new_game)
+        self.assertEqual(options.input_script, script.resolve())
+
+    def test_input_script_exists_only_inside_the_run(self):
+        profile = Path(self.temporary.name) / "profile"
+        source = Path(self.temporary.name) / "ride.input"
+        source.write_text("0 -\n1000 A 0 156\n", encoding="utf-8")
+        target = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.INPUT_SCRIPT
+        with emulator_run.NewGameSwitch(profile, True, source):
+            self.assertEqual(target.read_text(encoding="utf-8"), "0 -\n1000 A 0 156\n")
+        self.assertFalse(target.exists())
+        with self.assertRaises(RuntimeError):
+            with emulator_run.NewGameSwitch(profile, True, source):
+                raise RuntimeError("run failed")
+        self.assertFalse(target.exists())
+        emulator_run.set_input_script(profile, source)
+        with emulator_run.NewGameSwitch(profile, True):
+            self.assertFalse(target.exists())
 
     def make_tail(self):
         directory = Path(self.temporary.name)
