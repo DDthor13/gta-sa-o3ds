@@ -2,6 +2,7 @@
 
 #include <3ds.h>
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -55,6 +56,10 @@ const unsigned long long INTERVAL_TICKS = SYSCLOCK_ARM11;
 // task-6.29: superseded 5 s log
 // const unsigned LOG_INTERVALS = 5;
 const unsigned LOG_INTERVALS = 10;
+// task-6.31: frames this long count as slow
+const unsigned long long SLOW_FRAME_TICKS = SYSCLOCK_ARM11 / 2;
+// A longer step between frames is a teleport
+const float MAX_FRAME_STEP = 30.0f;
 
 // Sums over frames; times in ticks
 struct Totals {
@@ -86,6 +91,20 @@ struct Totals {
     unsigned long long logUs;
     // Counter overhead: tick reads, block print, log
     unsigned long long self;
+    // task-6.31: frames of half a second or more
+    unsigned slowFrames;
+};
+
+// task-6.31: place and memory for the log line
+// - free memory minimums of one-second samples
+struct Tour {
+    float x, y, z;
+    float originX, originY;
+    bool placed;
+    bool origin;
+    float path;
+    size_t heapMin;
+    size_t linearMin;
 };
 
 // One main-loop iteration in progress
@@ -115,6 +134,7 @@ volatile unsigned streamUs;
 // Written by any thread that logs
 volatile unsigned logLines;
 volatile unsigned logUs;
+Tour tour;
 // Tick reads by this module, and one read's cost
 unsigned tickReads;
 unsigned long long tickCost;
@@ -172,6 +192,7 @@ void Add(Totals &into, const Totals &from)
     into.logLines += from.logLines;
     into.logUs += from.logUs;
     into.self += from.self;
+    into.slowFrames += from.slowFrames;
 }
 
 // Microseconds per frame
@@ -250,7 +271,9 @@ void WriteLog(const Totals &t)
 {
     // task-8.6: superseded, room for the blanket figure
     // char detail[300];
-    char detail[340];
+    // task-6.31: superseded, room for place and memory
+    // char detail[340];
+    char detail[480];
     snprintf(detail, sizeof(detail),
              "n=%u frame=%lu/%lu update=%lu render=%lu end=%lu vsync=%lu gpuWait=%lu rest=%lu skin=%lu tex=%lu "
              "screen=%lu flush=%lux%lu blanket=%ld gpu=%lu draws=%lu/%lu tris=%lu verts=%lu gx=%lu/%lu skinned=%lu/%lu "
@@ -265,6 +288,16 @@ void WriteLog(const Totals &t)
              t.presents ? (unsigned long)(t.commandBytes / t.presents) : 0, (unsigned long)t.commandPeak,
              PerFrame(t, t.skinned), PerFrame(t, t.skinVertices), t.streamReads, (unsigned long)t.streamKiB,
              (unsigned long)t.streamUs, t.logLines, (unsigned long)t.logUs, RefreshUs(), PerFrameUs(t, t.self));
+    // task-6.31: place and free memory, appended
+    // - the pools line carries texture and streaming
+    size_t used = strlen(detail);
+    float dx = tour.x - tour.originX, dy = tour.y - tour.originY;
+    snprintf(detail + used, sizeof(detail) - used,
+             " slow=%u pos=%.0f,%.0f,%.0f dist=%.0f path=%.0f heapMin=%lu linMin=%lu", t.slowFrames, tour.x, tour.y,
+             tour.z, tour.origin ? sqrtf(dx * dx + dy * dy) : 0.0f, tour.path, (unsigned long)(tour.heapMin / 1024),
+             (unsigned long)(tour.linearMin / 1024));
+    tour.heapMin = 0;
+    tour.linearMin = 0;
     // task-6.29: periodic, batched
     PortDiagReport("counters", detail);
 
@@ -276,6 +309,17 @@ void WriteLog(const Totals &t)
              (unsigned long)(usage.textureQueued / 1024), (unsigned long)(usage.streamingResident / 1024),
              (unsigned long)(usage.streamingBudget / 1024), usage.degradedTextures);
     PortDiagReport("counters pools", detail);
+}
+
+// task-6.31: one free-memory sample per interval
+void SampleMemory()
+{
+    PortMemoryUsage usage;
+    PortMemoryGetUsage(&usage);
+    if (!tour.heapMin || usage.freeHeap < tour.heapMin)
+        tour.heapMin = usage.freeHeap;
+    if (!tour.linearMin || usage.freeLinear < tour.linearMin)
+        tour.linearMin = usage.freeLinear;
 }
 
 // Close the interval: screen each, log every fifth
@@ -290,6 +334,7 @@ void EndInterval(unsigned long long now)
     stream.logUs = __sync_lock_test_and_set(&logUs, 0);
     Add(screen, stream);
     Add(logged, stream);
+    SampleMemory();
     ShowScreen(screen);
     memset(&screen, 0, sizeof(screen));
     intervalStart = now;
@@ -406,6 +451,30 @@ void PortCountersLog(unsigned long long start)
     __sync_fetch_and_add(&logUs, (unsigned)TicksToUs(svcGetSystemTick() - start));
 }
 
+void PortCountersPlace(float x, float y, float z)
+{
+    if (tour.placed) {
+        float dx = x - tour.x, dy = y - tour.y;
+        float step = sqrtf(dx * dx + dy * dy);
+        if (step < MAX_FRAME_STEP)
+            tour.path += step;
+    }
+    tour.x = x;
+    tour.y = y;
+    tour.z = z;
+    tour.placed = true;
+    if (!tour.origin)
+        PortCountersOrigin();
+}
+
+void PortCountersOrigin()
+{
+    tour.originX = tour.x;
+    tour.originY = tour.y;
+    tour.origin = tour.placed;
+    tour.path = 0.0f;
+}
+
 void PortCountersFrameEnd()
 {
     if (!sample.start)
@@ -419,6 +488,7 @@ void PortCountersFrameEnd()
     t.frames = 1;
     t.frame = now - sample.start;
     t.maxFrame = t.frame;
+    t.slowFrames = t.frame >= SLOW_FRAME_TICKS;
     if (!sample.began)
         t.update = t.frame - sample.carried;
     unsigned long long named = t.update + t.sync + t.gpuWait + t.render + t.end;

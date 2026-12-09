@@ -255,9 +255,12 @@ void PortDiagFailure(const char *operation, const char *path, int error)
 void PortDiagReport(const char *event, const char *detail)
 {
     int savedError = errno;
-    char text[360];
+    // task-6.31: superseded, the counters line grew
+    // char text[360];
+    char text[512];
     snprintf(text, sizeof(text), "%s: %s", event, detail ? detail : "");
-    char line[384];
+    // char line[384];
+    char line[544];
     size_t length = FormatLine(line, sizeof(line), text);
 
     LockDiagnostics();

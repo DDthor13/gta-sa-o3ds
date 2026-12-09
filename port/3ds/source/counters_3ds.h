@@ -42,6 +42,10 @@ void PortCountersSkin(unsigned vertices);
 void PortCountersStream(size_t bytes, unsigned long long start);
 // Any thread: one log line written
 void PortCountersLog(unsigned long long start);
+// task-6.31: player position, per frame
+void PortCountersPlace(float x, float y, float z);
+// Distances count from the last place
+void PortCountersOrigin();
 #else
 static inline unsigned long long PortCountersNow()
 {
@@ -56,6 +60,8 @@ static inline void PortCountersDraw(int, unsigned, unsigned, bool) {}
 static inline void PortCountersSkin(unsigned) {}
 static inline void PortCountersStream(size_t, unsigned long long) {}
 static inline void PortCountersLog(unsigned long long) {}
+static inline void PortCountersPlace(float, float, float) {}
+static inline void PortCountersOrigin() {}
 #endif
 
 #endif

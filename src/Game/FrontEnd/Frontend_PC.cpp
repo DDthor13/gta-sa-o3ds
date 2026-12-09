@@ -2133,6 +2133,15 @@ void CMenuManager::RedefineScreenUserInput(bool8 *EnterMenuOption, bool8 *GoBack
         *GoBackOneMenu = true;
     }
 
+#ifdef PLATFORM_3DS
+    // task-7.10: B goes back too
+    if (CPad::GetPad(0)->ButtonCircleJustDown())
+    {
+        DisplayTheMouse = false;
+        *GoBackOneMenu = true;
+    }
+#endif
+
     if (CPad::GetPad(0)->GetLeftMouseButtonJustDown())
     {
         if (MouseInBounds == BACK_MENU_ITEM)
@@ -2555,6 +2564,24 @@ void CMenuManager::UserInput()
                 GoBackOneMenu = true;
             }
         }
+
+#ifdef PLATFORM_3DS
+        // task-7.10: B goes back too
+        // - leaves the pause menu as Resume does
+        // - not on the map, where B sets the waypoint
+        if (CPad::GetPad(0)->ButtonCircleJustDown())
+        {
+            if (CurrentScreen == SCR_PAUSEMENU)
+                m_field32 = true;
+            else if (CurrentScreen != SCR_MAP && CurrentScreen != SCR_MAINMENU && CurrentScreen != SCR_SAVEGAMELIST &&
+                     CurrentScreen != SCR_SAVE_AND_CHEAT_SCR && CurrentScreen != SCR_SAVE_WARNING_SCR &&
+                     CurrentScreen != SCR_DELETE_WARNING && CurrentScreen != SCR_QUITTING_TO_OS)
+            {
+                DisplayTheMouse = false;
+                GoBackOneMenu = true;
+            }
+        }
+#endif
 
         if (GoDownMenu || GoUpMenu || EnterMenuOption)
             GoBackOneMenu = false;
