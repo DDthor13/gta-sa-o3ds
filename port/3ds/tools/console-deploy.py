@@ -8,6 +8,7 @@ usage: console-deploy.py [options] COMMAND ...
   sync-data --game-dir DIR     mirror the game folders to /3ds/gtasa
             --cache FILE       and the texture cache to /3ds/gtasa/texcache
   switch set|clear|list NAME   place or remove a switch file under user/
+  script place FILE|remove     place or remove the scripted input and its marker
   fetch-logs --out DIR         download the logs into a dated directory
   install [--put LOCAL]        install the CIA on the card (upload it first)
   launch                       start the installed home-menu title
@@ -24,7 +25,8 @@ With --compare it reads the console's listing (read-only requests) first.
 
 Nothing is deleted on the console unless a command says so: sync-data
 --delete-extra lists the extra entries of the managed folders and deletes
-them only with --yes; switch clear removes the one named file. Files go up as
+them only with --yes; switch clear removes the one named file, script remove
+the script and the new-game marker. Files go up as
 one resumable request: after a dropped connection the next request continues
 from the bytes the console holds, once its transfer list shows it idle.
 Requests run one at a time.
@@ -67,8 +69,35 @@ SYNC_ORDER = ("text", "data", "anim", "models", "audio")
 CACHE_REMOTE = GAME_ROOT + "/texcache/textures.cache"
 CACHE_FOLDER = GAME_ROOT + "/texcache"
 USER_ROOT = GAME_ROOT + "/user"
-SWITCHES = {"flush-explicit": False, "draw-distance": True, "test-new-game": False}
+# task-8.17: superseded, three switches
+# SWITCHES = {"flush-explicit": False, "draw-distance": True, "test-new-game": False}
+# Every file the game reads under user/, in listing order.
+# - source of truth: the user/ constants in port/3ds/source/paths_3ds.cpp
+# - kinds: marker (empty file), scale, caps, script
+SWITCHES = {
+    "test-new-game": ("marker", "leaves the menu, skips cutscenes, starts a new game"),
+    "test-input": ("script", "scripted input from player control; needs test-new-game"),
+    "flush-explicit": ("marker", "frame end flushes named buffers, not the whole heap"),
+    "draw-citro3d": ("marker", "world draws go through citro3d, not direct commands"),
+    "draw-compare": ("marker", "freezes frames and draws them through both paths"),
+    "core0-only": ("marker", "port threads stay on core 0"),
+    "draw-distance": ("scale", "draw distance scale, 0.3 to 1.0 (default 1.0)"),
+    "stream-legacy": ("marker", "streams in CD order without a frame budget"),
+    "skin-inline": ("marker", "skins on the main thread, no core 2 worker"),
+    "skin-verify": ("marker", "checks each skin job against inline skinning"),
+    "skin-join-draw": ("marker", "joins skin jobs at each draw, not at submission"),
+    "memory-caps": ("caps", "TEXTURE STREAMING pool caps in MiB, each 1 to 64"),
+}
 DRAW_DISTANCE_RANGE = (0.3, 1.0)
+CAPS_RANGE = (1, 64)
+# task-8.17: the game's limits for test-input
+SCRIPT_SWITCH = "test-input"
+SCRIPT_MARKER = "test-new-game"
+SCRIPT_MAX_BYTES = 8190
+SCRIPT_MAX_LINE = 127
+SCRIPT_MAX_STEPS = 256
+SCRIPT_FIELDS = (2, 6)
+SCRIPT_LIST_BYTES = 16 * 1024
 BUILD_SUFFIXES = (".3dsx", ".cia")
 JUNK_NAMES = (".DS_Store",)
 JUNK_PREFIX = "._"
@@ -1064,30 +1093,188 @@ def command_sync_data(options, environ):
     return 0
 
 
-def switch_value(name, value):
-    if not SWITCHES[name]:
-        if value is not None:
+# task-8.17: superseded, three switches and no script
+# def switch_value(name, value):
+#     if not SWITCHES[name]:
+#         if value is not None:
+#             raise ConfigError(f"{name} is a plain marker file and takes no value")
+#         return b""
+#     if value is None or not re.fullmatch(r"[0-9]+(\.[0-9]+)?", value):
+#         raise ConfigError(f"{name} needs one unsigned decimal number")
+#     low, high = DRAW_DISTANCE_RANGE
+#     if not low <= float(value) <= high:
+#         say(f"note: the game limits {name} to {low:g} through {high:g}")
+#     return (value + "\n").encode()
+#
+#
+# def command_switch(options, environ):
+#     refuse_compare(options, "switch")
+#     action, name = options.action, options.name
+#     if action == "list":
+#         if name or options.value:
+#             raise ConfigError("switch list takes no name")
+#     elif name is None:
+#         raise ConfigError(f"switch {action} needs a name: {', '.join(SWITCHES)}")
+#     elif action == "clear" and options.value is not None:
+#         raise ConfigError("switch clear takes no value")
+#     data = switch_value(name, options.value) if action == "set" else b""
+#     remote = f"{USER_ROOT}/{name}"
+#     if options.dry_run:
+#         if action == "list":
+#             say("plan: switch list\n  GET the user folder listing; nothing is sent")
+#         else:
+#             step = Step("send" if action == "set" else "delete", remote, len(data))
+#             print_plan(f"switch {action} {name}", [step], options.rate, True)
+#         return 0
+#     console = connect(options, environ)
+#     console.wait_idle()
+#     if action == "list":
+#         listing = console.tree(USER_ROOT, 1) or {}
+#         for switch in SWITCHES:
+#             size = listing.get(f"{USER_ROOT}/{switch}")
+#             shown = "absent" if size is None else f"present, {size} bytes"
+#             if size and SWITCHES[switch]:
+#                 shown += f": {console.fetch(f'{USER_ROOT}/{switch}').decode('utf-8', 'replace').strip()}"
+#             say(f"{switch}: {shown}")
+#         return 0
+#     if action == "clear":
+#         if console.tree(remote, 0) is None:
+#             say(f"{name}: already absent")
+#         else:
+#             console.delete(remote)
+#             say(f"{name}: removed")
+#         return 0
+#     ensure_folder(console, USER_ROOT)
+#     console.put_bytes(remote, data)
+#     if options.verify == "hash" and console.hash(remote, len(data), options.algo) != bytes_digest(data, options.algo):
+#         raise DeployError(f"{name} differs on the console after it was placed")
+#     say(f"{name}: placed ({len(data)} bytes)")
+#     return 0
+
+
+def count_steps(data):
+    # lines the game reads as steps
+    steps = 0
+    for line in data.split(b"\n"):
+        if re.split(rb"[ \t\r]+", line.split(b"#", 1)[0].strip(b" \t\r")) != [b""]:
+            steps += 1
+    return steps
+
+
+def read_script(path):
+    # (bytes, steps) of a script within the game's limits
+    try:
+        data = Path(path).read_bytes()
+    except OSError as error:
+        raise ConfigError(f"script file {path}: {error.strerror or error}")
+    if len(data) > SCRIPT_MAX_BYTES:
+        raise ConfigError(f"the script has {len(data):,} bytes; the game reads at most {SCRIPT_MAX_BYTES:,}")
+    if b"\0" in data:
+        raise ConfigError("the script holds a zero byte; the game reads only up to it")
+    steps = 0
+    low, high = SCRIPT_FIELDS
+    for number, line in enumerate(data.split(b"\n"), 1):
+        if len(line) > SCRIPT_MAX_LINE:
+            raise ConfigError(f"script line {number} has {len(line)} bytes; the game reads at most {SCRIPT_MAX_LINE}")
+        fields = [field for field in re.split(rb"[ \t\r]+", line.split(b"#", 1)[0]) if field]
+        if not fields:
+            continue
+        if not low <= len(fields) <= high:
+            raise ConfigError(f"script line {number} has {len(fields)} fields; the game takes {low} to {high}")
+        steps += 1
+    if steps > SCRIPT_MAX_STEPS:
+        raise ConfigError(f"the script has {steps} steps; the game reads at most {SCRIPT_MAX_STEPS}")
+    return data, steps
+
+
+def switch_data(name, values):
+    # the bytes of a switch file, or a refusal
+    kind = SWITCHES[name][0]
+    if kind == "marker":
+        if values:
             raise ConfigError(f"{name} is a plain marker file and takes no value")
         return b""
-    if value is None or not re.fullmatch(r"[0-9]+(\.[0-9]+)?", value):
-        raise ConfigError(f"{name} needs one unsigned decimal number")
-    low, high = DRAW_DISTANCE_RANGE
-    if not low <= float(value) <= high:
-        say(f"note: the game limits {name} to {low:g} through {high:g}")
-    return (value + "\n").encode()
+    if kind == "scale":
+        if len(values) != 1 or not re.fullmatch(r"[0-9]+(\.[0-9]+)?", values[0]):
+            raise ConfigError(f"{name} needs one unsigned decimal number")
+        low, high = DRAW_DISTANCE_RANGE
+        if not low <= float(values[0]) <= high:
+            say(f"note: the game limits {name} to {low:g} through {high:g}")
+        return (values[0] + "\n").encode()
+    if kind == "caps":
+        low, high = CAPS_RANGE
+        if len(values) != 2 or not all(re.fullmatch(r"[0-9]+", value) for value in values):
+            raise ConfigError(f"{name} needs two whole numbers, TEXTURE STREAMING, in MiB")
+        if not all(low <= int(value) <= high for value in values):
+            raise ConfigError(f"{name} takes each number from {low} to {high}; the game ignores the file otherwise")
+        return (" ".join(str(int(value)) for value in values) + "\n").encode()
+    if len(values) != 1:
+        raise ConfigError(f"{name} needs one script file; script place also places {SCRIPT_MARKER}")
+    return read_script(values[0])[0]
+
+
+def describe_switch(console, name, size):
+    if size is None:
+        return "absent"
+    shown = f"present, {size} bytes"
+    kind = SWITCHES[name][0]
+    if size and kind in ("scale", "caps"):
+        shown += f": {console.fetch(f'{USER_ROOT}/{name}').decode('utf-8', 'replace').strip()}"
+    elif size and kind == "script" and size <= SCRIPT_LIST_BYTES:
+        shown += f", {count_steps(console.fetch(f'{USER_ROOT}/{name}'))} steps"
+    return shown
+
+
+def read_switches(console):
+    # sizes by name, other file names
+    listing = console.tree(USER_ROOT, 1) or {}
+    sizes = {name: listing.get(f"{USER_ROOT}/{name}") for name in SWITCHES}
+    others = sorted(posixpath.basename(path) for path, size in listing.items()
+                    if size is not None and posixpath.dirname(path) == USER_ROOT
+                    and posixpath.basename(path) not in SWITCHES)
+    return sizes, others
+
+
+def place_switch(console, options, name, data):
+    remote = f"{USER_ROOT}/{name}"
+    console.put_bytes(remote, data)
+    if options.verify == "hash" and console.hash(remote, len(data), options.algo) != bytes_digest(data, options.algo):
+        raise DeployError(f"{name} differs on the console after it was placed")
+    say(f"{name}: placed ({len(data)} bytes)")
+
+
+def remove_switch(console, name):
+    remote = f"{USER_ROOT}/{name}"
+    if console.tree(remote, 0) is None:
+        say(f"{name}: already absent")
+    else:
+        console.delete(remote)
+        say(f"{name}: removed")
+
+
+def report_present(console, skip=()):
+    # the switches still on the console, after a change
+    sizes, _ = read_switches(console)
+    present = [name for name, size in sizes.items() if size is not None and name not in skip]
+    if not present:
+        say("no other switch is present")
+        return
+    say("other switches present:")
+    for name in present:
+        say(f"  {name}: {describe_switch(console, name, sizes[name])}")
 
 
 def command_switch(options, environ):
     refuse_compare(options, "switch")
-    action, name = options.action, options.name
+    action, name, values = options.action, options.name, options.value or []
     if action == "list":
-        if name or options.value:
+        if name or values:
             raise ConfigError("switch list takes no name")
     elif name is None:
         raise ConfigError(f"switch {action} needs a name: {', '.join(SWITCHES)}")
-    elif action == "clear" and options.value is not None:
+    elif action == "clear" and values:
         raise ConfigError("switch clear takes no value")
-    data = switch_value(name, options.value) if action == "set" else b""
+    data = switch_data(name, values) if action == "set" else b""
     remote = f"{USER_ROOT}/{name}"
     if options.dry_run:
         if action == "list":
@@ -1099,26 +1286,51 @@ def command_switch(options, environ):
     console = connect(options, environ)
     console.wait_idle()
     if action == "list":
-        listing = console.tree(USER_ROOT, 1) or {}
-        for switch in SWITCHES:
-            size = listing.get(f"{USER_ROOT}/{switch}")
-            shown = "absent" if size is None else f"present, {size} bytes"
-            if size and SWITCHES[switch]:
-                shown += f": {console.fetch(f'{USER_ROOT}/{switch}').decode('utf-8', 'replace').strip()}"
-            say(f"{switch}: {shown}")
+        sizes, others = read_switches(console)
+        for switch, size in sizes.items():
+            say(f"{switch}: {describe_switch(console, switch, size)}")
+        if others:
+            say(f"other files: {', '.join(others)}")
         return 0
     if action == "clear":
-        if console.tree(remote, 0) is None:
-            say(f"{name}: already absent")
-        else:
-            console.delete(remote)
-            say(f"{name}: removed")
+        remove_switch(console, name)
         return 0
     ensure_folder(console, USER_ROOT)
-    console.put_bytes(remote, data)
-    if options.verify == "hash" and console.hash(remote, len(data), options.algo) != bytes_digest(data, options.algo):
-        raise DeployError(f"{name} differs on the console after it was placed")
-    say(f"{name}: placed ({len(data)} bytes)")
+    place_switch(console, options, name, data)
+    return 0
+
+
+def command_script(options, environ):
+    refuse_compare(options, "script")
+    place = options.action == "place"
+    if place and options.file is None:
+        raise ConfigError("script place needs the script file")
+    if not place and (options.file is not None or options.draw_distance is not None):
+        raise ConfigError("script remove takes no file and no draw distance")
+    files = []
+    if place:
+        data, steps = read_script(options.file)
+        if options.draw_distance is not None:
+            files.append(("draw-distance", switch_data("draw-distance", [options.draw_distance])))
+        # marker last: armed only when both exist
+        files += [(SCRIPT_SWITCH, data), (SCRIPT_MARKER, b"")]
+    else:
+        files = [(SCRIPT_MARKER, b""), (SCRIPT_SWITCH, b"")]
+    if options.dry_run:
+        steps_plan = [Step("send" if place else "delete", f"{USER_ROOT}/{name}", len(content)) for name, content in files]
+        print_plan(f"script {options.action}", steps_plan, options.rate, True)
+        return 0
+    console = connect(options, environ)
+    console.wait_idle()
+    if place:
+        ensure_folder(console, USER_ROOT)
+        for name, content in files:
+            place_switch(console, options, name, content)
+        say(f"script: {steps} steps placed; the game starts a new game and runs them from player control")
+    else:
+        for name, _ in files:
+            remove_switch(console, name)
+    report_present(console, skip=[name for name, _ in files])
     return 0
 
 
@@ -1400,9 +1612,21 @@ def command_fetch_logs(options, environ):
 # task-8.13: superseded, no install or launch
 # COMMANDS = {"status": command_status, "push-build": command_push_build, "sync-data": command_sync_data,
 #             "switch": command_switch, "fetch-logs": command_fetch_logs}
+# task-8.17: superseded, no script command
+# COMMANDS = {"status": command_status, "push-build": command_push_build, "sync-data": command_sync_data,
+#             "switch": command_switch, "fetch-logs": command_fetch_logs, "install": command_install,
+#             "launch": command_launch}
 COMMANDS = {"status": command_status, "push-build": command_push_build, "sync-data": command_sync_data,
-            "switch": command_switch, "fetch-logs": command_fetch_logs, "install": command_install,
-            "launch": command_launch}
+            "switch": command_switch, "script": command_script, "fetch-logs": command_fetch_logs,
+            "install": command_install, "launch": command_launch}
+
+
+def switch_help():
+    lines = ["switches (a marker is an empty file; the game reads each once at start-up):"]
+    width = max(len(name) for name in SWITCHES)
+    for name, (kind, note) in SWITCHES.items():
+        lines.append(f"  {name:<{width}}  {kind:<7} {note}")
+    return "\n".join(lines)
 
 
 def add_global_options(parser, defaults):
@@ -1449,10 +1673,23 @@ def parse_args(argv):
     data.add_argument("--delete-extra", action="store_true",
                       help="list console entries that are not local, and delete them with --yes")
     data.add_argument("--yes", action="store_true", help="confirm --delete-extra")
-    switch = commands.add_parser("switch", parents=[common], help="place or remove a switch file under user/")
+    # task-8.17: superseded, three switches
+    # switch = commands.add_parser("switch", parents=[common], help="place or remove a switch file under user/")
+    # switch.add_argument("action", choices=("set", "clear", "list"))
+    # switch.add_argument("name", nargs="?", choices=tuple(SWITCHES))
+    # switch.add_argument("value", nargs="?", help="the number for draw-distance")
+    switch = commands.add_parser("switch", parents=[common], help="place or remove a switch file under user/",
+                                 description="Place, remove or list the files the game reads under user/ at start-up.",
+                                 epilog=switch_help(), formatter_class=argparse.RawDescriptionHelpFormatter)
     switch.add_argument("action", choices=("set", "clear", "list"))
     switch.add_argument("name", nargs="?", choices=tuple(SWITCHES))
-    switch.add_argument("value", nargs="?", help="the number for draw-distance")
+    switch.add_argument("value", nargs="*", help="the value: a number, two numbers for memory-caps, a script file")
+    script = commands.add_parser("script", parents=[common], help="place or remove the scripted input",
+                                 description=f"place puts FILE as {SCRIPT_SWITCH} and the {SCRIPT_MARKER} marker the "
+                                 "game needs to read it; remove takes both away.")
+    script.add_argument("action", choices=("place", "remove"))
+    script.add_argument("file", nargs="?", type=Path, help="the input script, for place")
+    script.add_argument("--draw-distance", metavar="SCALE", help="also place the draw-distance file, for place")
     logs = commands.add_parser("fetch-logs", parents=[common], help="download logs into a dated directory")
     logs.add_argument("--out", type=Path, required=True, help="directory that receives the dated directory")
     logs.add_argument("--include", action="append", metavar="PATTERN",
