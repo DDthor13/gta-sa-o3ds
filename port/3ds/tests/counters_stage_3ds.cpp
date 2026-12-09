@@ -67,6 +67,8 @@ extern "C" {
 u32 __ctru_linear_heap;
 u32 __ctru_linear_heap_size;
 u64 svcGetSystemTick() { return tick; }
+// Main thread: no libctru thread object
+Thread threadGetCurrent() { return NULL; }
 Result GSPGPU_FlushDataCache(const void *, u32) { return 0; }
 }
 
@@ -85,6 +87,7 @@ void PortMemoryGetUsage(PortMemoryUsage *usage)
 }
 
 void PortDiagScreenCounters(const char *) {}
+void PortThreadsInterval(unsigned long long, bool) {}
 unsigned long long PortDiagScreenRefreshTicks()
 {
     return 0;

@@ -45,6 +45,13 @@ target_compile_definitions(counters_stage_3ds_test PRIVATE GTASA_3DS_COUNTERS=1 
 target_include_directories(counters_stage_3ds_test PRIVATE stubs ../include ../source)
 add_test(NAME counters_stage_3ds COMMAND counters_stage_3ds_test)
 
+add_executable(threads_3ds_test threads_3ds.cpp ../source/threads_3ds.cpp)
+target_compile_features(threads_3ds_test PRIVATE cxx_std_98)
+target_compile_definitions(threads_3ds_test PRIVATE GTASA_3DS_COUNTERS=1 GTASA_3DS_DIAGNOSTICS_SCREEN=1)
+target_include_directories(threads_3ds_test PRIVATE stubs ../include ../source)
+add_test(NAME threads_3ds COMMAND threads_3ds_test)
+add_test(NAME threads_3ds_marker COMMAND threads_3ds_test marker)
+
 add_executable(gpu_release_3ds_test gpu_release_3ds.cpp ../source/gpu_release_3ds.cpp)
 target_compile_features(gpu_release_3ds_test PRIVATE cxx_std_98)
 target_include_directories(gpu_release_3ds_test PRIVATE ../source)
