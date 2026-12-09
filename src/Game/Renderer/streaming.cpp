@@ -1104,6 +1104,8 @@ void CStreaming::RemoveModel(int32 index)
         ms_memoryUsed -= ms_aInfoForModel[index].GetCdSize() * CDSTREAM_SECTOR_SIZE;
 #ifdef PLATFORM_3DS
         PortMemoryStreamingResident(ms_memoryUsed);
+        // task-6.49: removals, for reloads afterwards
+        PortStreamRemoved(index, ms_aInfoForModel[index].GetCdSize() * CDSTREAM_SECTOR_SIZE);
 #endif
     }
 

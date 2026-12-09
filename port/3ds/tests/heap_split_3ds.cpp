@@ -22,6 +22,13 @@ void TestFullGrant()
     CHECK(split.heap + split.linear == split.granted);
     // task-6.28: both pools at their caps
     CHECK(split.texture == 32 * MIB && split.streaming == 20 * MIB);
+    // task-6.49: larger caps fit the full grant
+    PortHeapSplitSetCaps(&split, 40 * MIB, 24 * MIB);
+    CHECK(split.texture == 40 * MIB && split.streaming == 24 * MIB);
+    // Room left after the reserves cuts a cap
+    PortHeapSplitSetCaps(&split, 64 * MIB, 32 * MIB);
+    CHECK(split.texture == 52 * MIB);
+    CHECK(split.streaming == 58396672 - GTASA_3DS_MAIN_STACK_SIZE - GTASA_3DS_HEAP_RESERVE);
 
     // Reference budget: 124 MiB limit, 8 MiB committed.
     split = PortHeapSplitForGrant(116 * MIB);
@@ -47,6 +54,9 @@ void TestReducedGrant()
     CHECK(split.texture == split.linear - GTASA_3DS_LINEAR_RESERVE);
     CHECK(split.texture == 29028352);
     CHECK(split.streaming == 20 * MIB);
+    // task-6.49: a reduced heap keeps 20 MiB
+    PortHeapSplitSetCaps(&split, 40 * MIB, 24 * MIB);
+    CHECK(split.texture == 29028352 && split.streaming == 20 * MIB);
 
     // One page below the full grant.
     split = PortHeapSplitForGrant(GTASA_3DS_HEAP_MIN + 60 * MIB - 0x1000);

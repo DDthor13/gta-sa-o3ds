@@ -129,8 +129,34 @@ extern "C" void __system_allocateHeaps(void)
     fake_heap_end = fake_heap_start + __ctru_heap_size;
 }
 
+int PortReadMemoryCapsFile(char *text, unsigned size);
+
+namespace {
+
+// task-6.49: test switch, "TEXTURE STREAMING" in MiB
+// - each 1 to 64; otherwise the built-in caps
+void ApplyMemoryCaps()
+{
+    char text[32];
+    unsigned texture = 0, streaming = 0;
+    if (PortReadMemoryCapsFile(text, sizeof(text)) < 0)
+        return;
+    if (sscanf(text, "%u %u", &texture, &streaming) != 2 || texture < 1 || texture > 64 || streaming < 1 ||
+        streaming > 64) {
+        PortDiagEvent("test switch", "memory caps ignored");
+        return;
+    }
+    PortHeapSplitSetCaps(&grant.split, texture * 1024 * 1024, streaming * 1024 * 1024);
+    char detail[64];
+    snprintf(detail, sizeof(detail), "memory caps texture=%u MiB streaming=%u MiB", texture, streaming);
+    PortDiagEvent("test switch", detail);
+}
+
+}  // namespace
+
 bool PortHeapGrantReport()
 {
+    ApplyMemoryCaps();
     // task-6.28: pools follow the split
     if (grant.split.mode == PORT_HEAP_FULL || grant.split.mode == PORT_HEAP_REDUCED)
         PortMemorySetBudgets(grant.split.texture, grant.split.streaming);

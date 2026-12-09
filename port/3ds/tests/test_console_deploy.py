@@ -1233,8 +1233,7 @@ class SwitchTableTests(unittest.TestCase):
     # - paths_3ds.cpp holds every user/ file the game reads
     OUTPUTS = {"Gallery", "User Tracks", "headless.log", "headless.prev.log", "measure.log", "colour.log", "colour.tmp"}
     # Switches whose reader is on a branch not yet merged here
-    NOT_YET_IN_SOURCES = {"skin-inline": "3ds-world", "skin-verify": "3ds-world", "skin-join-draw": "3ds-world",
-                          "memory-caps": "3ds-ingame"}
+    NOT_YET_IN_SOURCES = {"skin-inline": "3ds-world", "skin-verify": "3ds-world", "skin-join-draw": "3ds-world"}
 
     @staticmethod
     def source_names():

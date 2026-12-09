@@ -1,0 +1,93 @@
+# Test input script: two laps over four far-apart places.
+# Use: emulator-run.py --until-control --hold 320 --draw-distance 1.0
+#      --input-script FILE
+# Lap one fills both pools; lap two returns to places whose
+# resources were evicted, so reloads count against the caps.
+# Per place: weather, warp facing north, settle 3 s, snap 5 s,
+# face south, settle 3 s, snap 5 s, at 12:00. The pause menu
+# opens at the end and its memory is snapped.
+0      -
+10     weather 1   # Los Santos start street, lap 1
+20     time 12:00
+30     warp 2267 -1171 0
+3020   time 12:00
+3030   snap -
+8020   snap lsstart.0
+8030   look 180
+11020  time 12:00
+11030  snap -
+16020  snap lsstart.180
+16510  weather 5   # San Fierro downtown, street level, lap 1
+16520  time 12:00
+16530  warp -1753 905 0 24
+19520  time 12:00
+19530  snap -
+24520  snap sfdown.0
+24530  look 180
+27520  time 12:00
+27530  snap -
+32520  snap sfdown.180
+33010  weather 10   # Las Venturas Strip, lap 1
+33020  time 12:00
+33030  warp 2030 1340 0
+36020  time 12:00
+36030  snap -
+41020  snap lvstrip.0
+41030  look 180
+44020  time 12:00
+44030  snap -
+49020  snap lvstrip.180
+49510  weather 1   # Los Santos downtown, lap 1
+49520  time 12:00
+49530  warp 1480 -1640 0
+52520  time 12:00
+52530  snap -
+57520  snap lsdown.0
+57530  look 180
+60520  time 12:00
+60530  snap -
+65520  snap lsdown.180
+66010  weather 1   # Los Santos start street, lap 2
+66020  time 12:00
+66030  warp 2267 -1171 0
+69020  time 12:00
+69030  snap -
+74020  snap lsstart2.0
+74030  look 180
+77020  time 12:00
+77030  snap -
+82020  snap lsstart2.180
+82510  weather 5   # San Fierro downtown, street level, lap 2
+82520  time 12:00
+82530  warp -1753 905 0 24
+85520  time 12:00
+85530  snap -
+90520  snap sfdown2.0
+90530  look 180
+93520  time 12:00
+93530  snap -
+98520  snap sfdown2.180
+99010  weather 10   # Las Venturas Strip, lap 2
+99020  time 12:00
+99030  warp 2030 1340 0
+102020 time 12:00
+102030 snap -
+107020 snap lvstrip2.0
+107030 look 180
+110020 time 12:00
+110030 snap -
+115020 snap lvstrip2.180
+115510 weather 1   # Los Santos downtown, lap 2
+115520 time 12:00
+115530 warp 1480 -1640 0
+118520 time 12:00
+118530 snap -
+123520 snap lsdown2.0
+123530 look 180
+126520 time 12:00
+126530 snap -
+131520 snap lsdown2.180
+132010 START       # open the pause menu
+132310 -
+135010 snap -
+140010 snap menu
