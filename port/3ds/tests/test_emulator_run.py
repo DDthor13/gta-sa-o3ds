@@ -15,6 +15,28 @@ emulator_run = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(emulator_run)
 
 
+class GameLog:
+    # Writes headless.log the way diagnostics_3ds.cpp does, with a small size limit.
+    def __init__(self, directory, limit=120):
+        self.current = Path(directory) / "headless.log"
+        self.previous = Path(directory) / "headless.prev.log"
+        self.limit = limit
+        self.lines = []
+        self.current.write_bytes(b"")
+
+    def write(self, text):
+        line = (text + "\n").encode()
+        if self.current.exists() and self.current.stat().st_size + len(line) > self.limit:
+            self.previous.unlink(missing_ok=True)
+            self.current.rename(self.previous)
+        with self.current.open("ab") as handle:
+            handle.write(line)
+        self.lines.append(line)
+
+    def everything(self):
+        return b"".join(self.lines)
+
+
 class EmulatorRunTests(unittest.TestCase):
     def setUp(self):
         (ROOT / "build" / "3ds").mkdir(parents=True, exist_ok=True)
@@ -137,6 +159,180 @@ sdmc_directory=/private/assets/
             options = emulator_run.parse_args()
         self.assertEqual(options.marker, "test switch: player control")
         self.assertTrue(options.new_game)
+
+    def make_tail(self):
+        directory = Path(self.temporary.name)
+        game = GameLog(directory)
+        return game, emulator_run.NativeLogTail(game.current, game.previous)
+
+    def test_single_rotation_keeps_the_whole_log_in_order(self):
+        game, tail = self.make_tail()
+        for number in range(4):
+            game.write(f"[{number}] early line {number}")
+            tail.poll()
+        for number in range(4, 12):
+            game.write(f"[{number}] later line {number}")
+            tail.poll()
+        self.assertTrue(game.previous.exists())
+        self.assertLess(game.current.stat().st_size, len(game.everything()))
+        self.assertEqual(bytes(tail.stream), game.everything())
+        self.assertEqual(tail.gaps, 0)
+
+    def test_every_rotation_is_kept_when_polled_between_them(self):
+        game, tail = self.make_tail()
+        for number in range(60):
+            game.write(f"[{number}] line {number}")
+            if number % 3 == 0:
+                tail.poll()
+        tail.poll()
+        # at least three generations were written, only two remain on disk
+        self.assertGreater(len(game.everything()), 2 * game.limit + 2 * 40)
+        self.assertEqual(bytes(tail.stream), game.everything())
+        self.assertEqual(tail.gaps, 0)
+
+    def test_two_rotations_between_polls_are_reported_as_a_gap(self):
+        game, tail = self.make_tail()
+        game.write("[0] startup")
+        tail.poll()
+        for number in range(1, 30):
+            game.write(f"[{number}] line {number}")
+        tail.poll()
+        text = tail.text()
+        self.assertEqual(tail.gaps, 1)
+        self.assertIn("[runner] native log gap", text)
+        self.assertTrue(text.startswith("[0] startup\n"))
+        self.assertTrue(text.endswith("[29] line 29\n"))
+        self.assertNotIn("[1] line 1\n", text)
+        # the two generations still on disk are present once and in order
+        kept = game.previous.read_bytes() + game.current.read_bytes()
+        self.assertEqual(text.count("[29] line 29\n"), 1)
+        self.assertIn(kept.decode(), text)
+
+    def test_marker_written_before_a_rotation_is_found(self):
+        game, tail = self.make_tail()
+        tail.poll()
+        game.write("[0] startup")
+        game.write("[1] test switch: player control")
+        for number in range(2, 9):
+            game.write(f"[{number}] line {number}")
+        self.assertTrue(game.previous.exists())
+        self.assertNotIn(b"player control", game.current.read_bytes())
+        tail.poll()
+        self.assertIn("test switch: player control", tail.text())
+        self.assertEqual(bytes(tail.stream), game.everything())
+
+    def test_missing_current_file_during_rotation_is_tolerated(self):
+        game, tail = self.make_tail()
+        game.write("[0] startup line")
+        tail.poll()
+        game.previous.unlink(missing_ok=True)
+        game.current.rename(game.previous)
+        tail.poll()
+        game.write("[1] after rotation")
+        tail.poll()
+        self.assertEqual(bytes(tail.stream), game.everything())
+
+    def test_partly_written_line_is_completed_by_the_next_poll(self):
+        game, tail = self.make_tail()
+        with game.current.open("ab") as handle:
+            handle.write(b"[0] test switch: player ")
+        tail.poll()
+        self.assertNotIn("player control", tail.text())
+        with game.current.open("ab") as handle:
+            handle.write(b"control\n")
+        tail.poll()
+        self.assertEqual(tail.text(), "[0] test switch: player control\n")
+
+    def test_truncation_in_place_does_not_duplicate_earlier_lines(self):
+        game, tail = self.make_tail()
+        for number in range(8):
+            game.write(f"[{number}] line {number}")
+            tail.poll()
+        before = bytes(tail.stream)
+        game.current.write_bytes(b"")
+        game.write("[8] after truncation")
+        tail.poll()
+        self.assertTrue(bytes(tail.stream).startswith(before))
+        self.assertEqual(bytes(tail.stream).count(b"[0] line 0\n"), 1)
+        self.assertTrue(bytes(tail.stream).endswith(b"[8] after truncation\n"))
+
+    def run_scripted_attempt(self, steps, hold, limit=160):
+        profile = Path(self.temporary.name) / "profile"
+        sdmc = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.NATIVE_LOG.parent
+        sdmc.mkdir(parents=True)
+        (sdmc / "headless.prev.log").write_text("[0] stale line from an earlier run\n", encoding="utf-8")
+        (sdmc / "headless.log").write_text("[0] stale current line\n", encoding="utf-8")
+        output = Path(self.temporary.name) / "output"
+        output.mkdir()
+        options = SimpleNamespace(output=output, rom=profile / "game.3dsx", elf=profile / "game.elf", addr2line=None,
+                                  marker="test switch: player control", timeout=60, hold=hold, new_game=True)
+
+        class Clock:
+            def __init__(self):
+                self.now = 0.0
+                self.game = None
+                self.remaining = list(steps)
+
+            def monotonic(self):
+                return self.now
+
+            def sleep(self, seconds):
+                self.now += seconds
+                if self.remaining:
+                    self.remaining.pop(0)(self.game)
+
+        clock = Clock()
+
+        def launch(*_):
+            clock.game = GameLog(sdmc, limit)
+            return 4242
+
+        with mock.patch.object(emulator_run, "time", clock), \
+                mock.patch.object(emulator_run, "configure_profile"), \
+                mock.patch.object(emulator_run, "launch_azahar", launch), \
+                mock.patch.object(emulator_run, "azahar_processes", lambda: {4242: "azahar"}), \
+                mock.patch.object(emulator_run, "close_emulator"), \
+                mock.patch.object(emulator_run, "capture_with_retries"):
+            result = emulator_run.run_attempt(options, profile, Path("Azahar.app"), "jit")
+        self.assertIsNone(result["error"])
+        return result, clock.game, (output / "jit" / "native.log").read_bytes()
+
+    def test_run_saves_the_whole_log_across_two_rotations_and_finds_the_marker(self):
+        def lines(first, last):
+            def step(game):
+                for number in range(first, last):
+                    game.write(f"[{number}] filler line {number}")
+            return step
+
+        def marker(game):
+            game.write("[100] test switch: skipped cutscene: PROLOG1")
+            game.write("[101] test switch: player control")
+            for number in range(102, 104):
+                game.write(f"[{number}] filler line {number}")
+
+        # no step writes more than one generation, so no rotation is missed
+        steps = [lines(0, 3), lines(3, 6), marker, lines(200, 205), lines(300, 305), lines(400, 405)]
+        result, game, saved = self.run_scripted_attempt(steps, hold=3)
+        self.assertTrue(result["marker_seen"])
+        self.assertEqual(result["native_log_gaps"], 0)
+        self.assertEqual(saved, game.everything())
+        self.assertNotIn(b"stale", saved)
+        self.assertTrue(saved.startswith(b"[0] filler line 0\n"))
+        self.assertIn(b"[100] test switch: skipped cutscene: PROLOG1\n", saved)
+        # the saved log is longer than the two files the game still holds
+        self.assertGreater(len(saved), game.current.stat().st_size + game.previous.stat().st_size)
+
+    def test_marker_that_rotated_before_the_first_read_ends_the_wait(self):
+        def burst(game):
+            game.write("[0] startup")
+            game.write("[1] test switch: player control")
+            for number in range(2, 9):
+                game.write(f"[{number}] filler line {number}")
+
+        result, game, saved = self.run_scripted_attempt([burst], hold=0)
+        self.assertTrue(result["marker_seen"])
+        self.assertTrue(game.previous.exists())
+        self.assertEqual(saved, game.everything())
 
 
 if __name__ == "__main__":
