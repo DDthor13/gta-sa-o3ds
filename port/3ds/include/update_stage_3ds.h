@@ -4,102 +4,102 @@
 // task-8.8: game update time per subsystem
 // - exclusive time: a nested stage takes its time from the one around it
 // - main thread only, between the frame start and the first camera begin
-// - time outside every stage is PORT_STAGE_OTHER
-enum PortStage {
-    PORT_STAGE_OTHER,
+// - time outside every stage is PORT_UPDATE_OTHER
+enum PortUpdateStage {
+    PORT_UPDATE_OTHER,
     // CStreaming::Update, path streaming
-    PORT_STAGE_STREAM,
+    PORT_UPDATE_STREAM,
     // CTheScripts::Process
-    PORT_STAGE_SCRIPT,
+    PORT_UPDATE_SCRIPT,
     // CPopulation::Update
-    PORT_STAGE_POPULATION,
+    PORT_UPDATE_POPULATION,
     // Car generation and removal, generators, trains, helicopters
-    PORT_STAGE_CARS,
+    PORT_UPDATE_CARS,
     // CWorld::Process: event dispatch to peds and groups
-    PORT_STAGE_EVENTS,
+    PORT_UPDATE_EVENTS,
     // CWorld::Process: UpdateAnim over the moving list
-    PORT_STAGE_ANIM,
+    PORT_UPDATE_ANIM,
     // CWorld::Process: ProcessControl by entity type, postponed loop included
-    PORT_STAGE_CONTROL_PED,
-    PORT_STAGE_CONTROL_VEHICLE,
-    PORT_STAGE_CONTROL_OBJECT,
+    PORT_UPDATE_CONTROL_PED,
+    PORT_UPDATE_CONTROL_VEHICLE,
+    PORT_UPDATE_CONTROL_OBJECT,
     // CWorld::Process: ProcessControlLogic of objects
-    PORT_STAGE_OBJECT_LOGIC,
+    PORT_UPDATE_OBJECT_LOGIC,
     // CWorld::Process: collision passes, and the shift passes after them
-    PORT_STAGE_COLLISION,
-    PORT_STAGE_SHIFT,
+    PORT_UPDATE_COLLISION,
+    PORT_UPDATE_SHIFT,
     // CWorld::Process: ped intelligence after collision
-    PORT_STAGE_AFTER_COLLISION,
+    PORT_UPDATE_AFTER_COLLISION,
     // CWorld::Process: the rest, attachments and messages included
-    PORT_STAGE_WORLD,
-    PORT_STAGE_CAMERA,
+    PORT_UPDATE_WORLD,
+    PORT_UPDATE_CAMERA,
     // g_fx.Update, the particle systems
-    PORT_STAGE_PARTICLES,
+    PORT_UPDATE_PARTICLES,
     // Fires, clouds, skid marks, glass, coronas, special effects
-    PORT_STAGE_EFFECTS,
-    PORT_STAGE_PLANTS,
-    PORT_STAGE_SHADOWS,
-    PORT_STAGE_WATER,
+    PORT_UPDATE_EFFECTS,
+    PORT_UPDATE_PLANTS,
+    PORT_UPDATE_SHADOWS,
+    PORT_UPDATE_WATER,
     // AudioEngine.Service
-    PORT_STAGE_AUDIO,
+    PORT_UPDATE_AUDIO,
     // CRenderer::ConstructRenderList
-    PORT_STAGE_VISIBLE,
+    PORT_UPDATE_VISIBLE,
     // CRenderer::PreRender and the ped pass after it
-    PORT_STAGE_PRERENDER,
-    PORT_STAGES
+    PORT_UPDATE_PRERENDER,
+    PORT_UPDATE_STAGES
 };
 
 // Counts per frame, beside the stage entries
-enum PortStageCount {
+enum PortUpdateTally {
     // UpdateAnim calls, and those with an animation to blend
-    PORT_COUNT_ANIM,
-    PORT_COUNT_ANIM_ACTIVE,
+    PORT_UPDATE_COUNT_ANIM,
+    PORT_UPDATE_COUNT_ANIM_ACTIVE,
     // ProcessCollision calls: first pass, repeat passes, stuck pass
-    PORT_COUNT_COLLISION_FIRST,
-    PORT_COUNT_COLLISION_REPEAT,
-    PORT_COUNT_COLLISION_STUCK,
+    PORT_UPDATE_COUNT_COLLISION_FIRST,
+    PORT_UPDATE_COUNT_COLLISION_REPEAT,
+    PORT_UPDATE_COUNT_COLLISION_STUCK,
     // ProcessShift calls
-    PORT_COUNT_SHIFT,
+    PORT_UPDATE_COUNT_SHIFT,
     // Objects with control code
-    PORT_COUNT_OBJECT_LOGIC,
-    PORT_COUNTS
+    PORT_UPDATE_COUNT_OBJECT_LOGIC,
+    PORT_UPDATE_COUNTS
 };
 
 #if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
 
-// Switch to stage; returns what to give PortStageLeave, or -1 outside a frame
-int PortStageEnter(int stage);
-void PortStageLeave(int previous);
-void PortStageCount(int count);
+// Switch to stage; returns what to give PortUpdateLeave, or -1 outside a frame
+int PortUpdateEnter(int stage);
+void PortUpdateLeave(int previous);
+void PortUpdateCount(int count);
 
-class PortStageScope {
+class PortUpdateScope {
 public:
-    explicit PortStageScope(int stage) : previous(PortStageEnter(stage)) {}
-    ~PortStageScope() { PortStageLeave(previous); }
+    explicit PortUpdateScope(int stage) : previous(PortUpdateEnter(stage)) {}
+    ~PortUpdateScope() { PortUpdateLeave(previous); }
 
 private:
     int previous;
-    PortStageScope(const PortStageScope &);
-    PortStageScope &operator=(const PortStageScope &);
+    PortUpdateScope(const PortUpdateScope &);
+    PortUpdateScope &operator=(const PortUpdateScope &);
 };
 
 // Runs one statement inside a stage
-#define PORT_STAGE(stage, statement)                                                                                   \
+#define PORT_UPDATE(stage, statement)                                                                                   \
     do {                                                                                                               \
-        PortStageScope portStageScope(stage);                                                                          \
+        PortUpdateScope portStageScope(stage);                                                                          \
         statement;                                                                                                     \
     } while (0)
 // A stage from here to the matching end; name is local to the function
-#define PORT_STAGE_BEGIN(name, stage) int portStage_##name = PortStageEnter(stage)
-#define PORT_STAGE_END(name) PortStageLeave(portStage_##name)
-#define PORT_COUNT(count) PortStageCount(count)
+#define PORT_UPDATE_BEGIN(name, stage) int portStage_##name = PortUpdateEnter(stage)
+#define PORT_UPDATE_END(name) PortUpdateLeave(portStage_##name)
+#define PORT_UPDATE_COUNT(count) PortUpdateCount(count)
 
 #else
 
-#define PORT_STAGE(stage, statement) statement
-#define PORT_STAGE_BEGIN(name, stage)
-#define PORT_STAGE_END(name)
-#define PORT_COUNT(count)
+#define PORT_UPDATE(stage, statement) statement
+#define PORT_UPDATE_BEGIN(name, stage)
+#define PORT_UPDATE_END(name)
+#define PORT_UPDATE_COUNT(count)
 
 #endif
 

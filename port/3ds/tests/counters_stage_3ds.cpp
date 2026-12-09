@@ -39,23 +39,23 @@ void Frame(u64 base, bool begin)
     tick = base;
     PortCountersFrameStart();
     tick = base + 1 * MS;
-    int stream = PortStageEnter(PORT_STAGE_STREAM);
+    int stream = PortUpdateEnter(PORT_UPDATE_STREAM);
     tick = base + 3 * MS;
-    int script = PortStageEnter(PORT_STAGE_SCRIPT);
+    int script = PortUpdateEnter(PORT_UPDATE_SCRIPT);
     tick = base + 4 * MS;
-    PortStageLeave(script);
+    PortUpdateLeave(script);
     tick = base + 6 * MS;
-    PortStageLeave(stream);
+    PortUpdateLeave(stream);
     // An entry of no length, and counts
-    PortStageLeave(PortStageEnter(PORT_STAGE_CONTROL_PED));
+    PortUpdateLeave(PortUpdateEnter(PORT_UPDATE_CONTROL_PED));
     for (int i = 0; i < 3; i++)
-        PortStageCount(PORT_COUNT_ANIM);
-    PortStageCount(PORT_COUNT_ANIM_ACTIVE);
+        PortUpdateCount(PORT_UPDATE_COUNT_ANIM);
+    PortUpdateCount(PORT_UPDATE_COUNT_ANIM_ACTIVE);
     tick = base + 7 * MS;
     if (begin) {
         PortCountersFrameBegin(tick, tick, tick, 0.0f);
         // After the camera begin, stages are ignored
-        CHECK(PortStageEnter(PORT_STAGE_AUDIO) == -1);
+        CHECK(PortUpdateEnter(PORT_UPDATE_AUDIO) == -1);
     }
     tick = base + FRAME_MS * MS;
     PortCountersFrameEnd();
@@ -98,8 +98,8 @@ void PortDiagScreenUpdateSplit(const char *text)
 int main()
 {
     // Outside a frame nothing is timed
-    CHECK(PortStageEnter(PORT_STAGE_POPULATION) == -1);
-    PortStageLeave(-1);
+    CHECK(PortUpdateEnter(PORT_UPDATE_POPULATION) == -1);
+    PortUpdateLeave(-1);
 
     // Ten frames with a camera begin close the first log interval
     u64 base = 1000 * MS;

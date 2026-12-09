@@ -147,12 +147,13 @@ void Render(bool force)
     if (drawDistanceText[0])
         AddLine("draw scale: %s", drawDistanceText);
     AddRows(countersText);
-    AddRows(updateSplitText);
     AddRows(grantText);
     if (lastFailure[0]) {
         AddRows("last failure:");
         AddRows(lastFailure);
     }
+    // task-8.8: last, so a full screen drops these first
+    AddRows(updateSplitText);
     for (int row = rowCount; row < SCREEN_ROWS; row++)
         rows[row][0] = '\0';
     for (int row = 0; row < SCREEN_ROWS; row++) {

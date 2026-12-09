@@ -22,6 +22,9 @@
 // the original's file works out Camera.h and handlingMgr.h's constants at startup (8556e0-855780, #383)
 #include "../Vehicles/handlingMgr.h"
 #include "../Core/Renderer.h"
+#ifdef PLATFORM_3DS
+#include "visibility_3ds.h"
+#endif
 
 
 // The file's own square macro, as Android's VisibilityPlugins.cpp has it (since its first draft), not a stand-in for
@@ -1144,6 +1147,10 @@ void CVisibilityPlugins::RenderEntity(void *pObj, float dist)
 
     if (pEntity->m_nFlags.bDistanceFade)
     {
+#ifdef PLATFORM_3DS
+        // task-6.35: draws count to this entity
+        PortEntityScope outerEntity = PortEnterEntity(pEntity);
+#endif
         RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void *)0);
 
         bool bResetColours;
@@ -1167,6 +1174,9 @@ void CVisibilityPlugins::RenderEntity(void *pObj, float dist)
 
         if (!pEntity->m_nFlags.bBackfaceCulled)
             RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLBACK);
+#ifdef PLATFORM_3DS
+        PortVisibilityLeave(outerEntity);
+#endif
     }
     else
     {

@@ -26,7 +26,7 @@
 // task-8.8: update time per subsystem
 #include "update_stage_3ds.h"
 #else
-#define PORT_STAGE(stage, statement) statement
+#define PORT_UPDATE(stage, statement) statement
 #endif
 #include "../FrontEnd/loadingscreen.h"
 #include "../Renderer/specialfx.h"
@@ -938,7 +938,7 @@ void Idle(void *param)
 
     CGame::Process();
 
-    PORT_STAGE(PORT_STAGE_AUDIO, AudioEngine.Service());
+    PORT_UPDATE(PORT_UPDATE_AUDIO, AudioEngine.Service());
 
     SetLightsWithTimeOfDayColour(Scene.world);
 
@@ -952,12 +952,12 @@ void Idle(void *param)
         pos.y = RsGlobal.screenHeight * 0.5f;
         RsMouseSetPos(&pos);
 
-        PORT_STAGE(PORT_STAGE_VISIBLE, CRenderer::ConstructRenderList());
+        PORT_UPDATE(PORT_UPDATE_VISIBLE, CRenderer::ConstructRenderList());
 
-        PORT_STAGE(PORT_STAGE_PRERENDER, CRenderer::PreRender());
-        PORT_STAGE(PORT_STAGE_PRERENDER, CWorld::ProcessPedsAfterPreRender());
+        PORT_UPDATE(PORT_UPDATE_PRERENDER, CRenderer::PreRender());
+        PORT_UPDATE(PORT_UPDATE_PRERENDER, CWorld::ProcessPedsAfterPreRender());
 
-        PORT_STAGE(PORT_STAGE_SHADOWS, g_realTimeShadowMan.Update());
+        PORT_UPDATE(PORT_UPDATE_SHADOWS, g_realTimeShadowMan.Update());
 
         CMirrors::BeforeMainRender();
 
