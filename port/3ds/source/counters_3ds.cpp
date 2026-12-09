@@ -9,6 +9,7 @@
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "memory_3ds.h"
+#include "stream_counters_3ds.h"
 #include "threads_3ds.h"
 #include "update_stage_3ds.h"
 #include "visibility_3ds.h"
@@ -34,6 +35,31 @@ void FlushLinearHeap()
 void PortGpuSetExplicitFlush(bool explicitOnly)
 {
     explicitFlush = explicitOnly;
+}
+
+unsigned int PortStreamMs()
+{
+    return (unsigned int)osGetTime();
+}
+
+// task-6.34: about 268 ticks per microsecond
+unsigned int PortStreamUs()
+{
+    return (unsigned int)(svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000000));
+}
+
+namespace {
+bool streamLegacy;
+}
+
+void PortStreamSetLegacy(bool legacy)
+{
+    streamLegacy = legacy;
+}
+
+bool PortStreamLegacy()
+{
+    return streamLegacy;
 }
 
 #ifndef GTASA_3DS_COUNTERS
@@ -117,6 +143,8 @@ struct Totals {
     unsigned long long streamUs;
     unsigned logLines;
     unsigned long long logUs;
+    // task-6.42: longest single log write
+    unsigned long long logMaxUs;
     // Counter overhead: tick reads, block print, log
     unsigned long long self;
     // task-6.33: node calls, sampled stage ticks
@@ -195,6 +223,7 @@ volatile unsigned streamUs;
 // Written by any thread that logs
 volatile unsigned logLines;
 volatile unsigned logUs;
+volatile unsigned logMaxUs;
 Tour tour;
 // Tick reads by this module, and one read's cost
 unsigned tickReads;
@@ -272,6 +301,8 @@ void Add(Totals &into, const Totals &from)
     into.streamUs += from.streamUs;
     into.logLines += from.logLines;
     into.logUs += from.logUs;
+    if (from.logMaxUs > into.logMaxUs)
+        into.logMaxUs = from.logMaxUs;
     into.self += from.self;
     into.nodes += from.nodes;
     into.timedNodes += from.timedNodes;
@@ -504,7 +535,7 @@ void WriteLog(const Totals &t, const char *label = NULL)
     snprintf(detail + start, sizeof(detail) - start,
              "n=%u frame=%lu/%lu fps=%lu.%lu update=%lu render=%lu end=%lu vsync=%lu gpuWait=%lu rest=%lu skin=%lu "
              "tex=%lu screen=%lu flush=%lux%lu blanket=%ld gpu=%lu draws=%lu/%lu tris=%lu verts=%lu gx=%lu/%lu "
-             "skinned=%lu/%lu stream=%u/%luKiB/%luus log=%u/%luus refresh=%lu self=%lu",
+             "skinned=%lu/%lu stream=%u/%luKiB/%luus log=%u/%luus/%luus refresh=%lu self=%lu",
              t.frames, PerFrameUs(t, t.frame), (unsigned long)TicksToUs(t.maxFrame), rate / 10, rate % 10,
              PerFrameUs(t, t.update),
              PerFrameUs(t, t.render), PerFrameUs(t, t.end), PerFrameUs(t, t.sync), PerFrameUs(t, t.gpuWait),
@@ -515,7 +546,8 @@ void WriteLog(const Totals &t, const char *label = NULL)
              PerFrame(t, t.im2dDraws), PerFrame(t, t.triangles), PerFrame(t, t.vertices),
              t.presents ? (unsigned long)(t.commandBytes / t.presents) : 0, (unsigned long)t.commandPeak,
              PerFrame(t, t.skinned), PerFrame(t, t.skinVertices), t.streamReads, (unsigned long)t.streamKiB,
-             (unsigned long)t.streamUs, t.logLines, (unsigned long)t.logUs, RefreshUs(), PerFrameUs(t, t.self));
+             (unsigned long)t.streamUs, t.logLines, (unsigned long)t.logUs,
+             (unsigned long)t.logMaxUs, RefreshUs(), PerFrameUs(t, t.self));
     // task-6.31: place and free memory, appended
     // - the pools line carries texture and streaming
     size_t used = strlen(detail);
@@ -540,6 +572,11 @@ void WriteLog(const Totals &t, const char *label = NULL)
              (unsigned long)(usage.streamingBudget / 1024), usage.degradedTextures);
     PortDiagReport("counters pools", detail);
 }
+
+// task-6.34: streaming block, defined below
+void StreamFrameStart();
+void StreamFrameEnd(const Totals &t);
+void WriteStreamLog();
 
 // task-6.31: one free-memory sample per interval
 void SampleMemory()
@@ -675,6 +712,7 @@ void EndInterval(unsigned long long now)
     stream.streamUs = __sync_lock_test_and_set(&streamUs, 0);
     stream.logLines = __sync_lock_test_and_set(&logLines, 0);
     stream.logUs = __sync_lock_test_and_set(&logUs, 0);
+    stream.logMaxUs = __sync_lock_test_and_set(&logMaxUs, 0);
     Add(screen, stream);
     Add(logged, stream);
     Add(snapped, stream);
@@ -694,6 +732,8 @@ void EndInterval(unsigned long long now)
     WriteUpdateLog(logged);
 #endif
     memset(&logged, 0, sizeof(logged));
+    // task-6.34: streaming lines with the counters
+    WriteStreamLog();
 }
 
 }  // namespace
@@ -739,6 +779,8 @@ void PortCountersFrameStart()
     sample.carried = pendingCarried;
     pendingDiagnostics = 0;
     pendingCarried = 0;
+    // task-6.34: streaming work of this frame
+    StreamFrameStart();
     // Frame time includes it; rest absorbs it
     sample.start = Tick() - sample.carried;
     // task-8.8: stages count from the end of the carried time
@@ -951,8 +993,12 @@ void PortCountersStream(size_t bytes, unsigned long long start)
 
 void PortCountersLog(unsigned long long start)
 {
+    unsigned us = (unsigned)TicksToUs(svcGetSystemTick() - start);
     __sync_fetch_and_add(&logLines, 1u);
-    __sync_fetch_and_add(&logUs, (unsigned)TicksToUs(svcGetSystemTick() - start));
+    __sync_fetch_and_add(&logUs, us);
+    // Callers hold the diagnostics lock
+    if (us > logMaxUs)
+        logMaxUs = us;
 }
 
 void PortCountersPlace(float x, float y, float z)
@@ -1042,6 +1088,8 @@ void PortCountersFrameEnd()
     CloseRecords(t);
     unsigned long long named = t.update + t.sync + t.gpuWait + t.render + t.end;
     t.rest = t.frame > named ? t.frame - named : 0;
+    // task-6.34: histogram and slow-frame breakdown
+    StreamFrameEnd(t);
     Add(screen, t);
     Add(logged, t);
     Add(snapped, t);
@@ -1056,6 +1104,372 @@ void PortCountersFrameEnd()
     // EndInterval zeroed logUs: only this batch since
     unsigned long long batch = (unsigned long long)logUs * SYSCLOCK_ARM11 / 1000000ULL;
     pendingDiagnostics = pendingCarried > batch ? pendingCarried - batch : 0;
+}
+
+// task-6.34: streaming conversion and instancing
+// - per frame: conversions, instancing, eviction, queue
+// - per log interval: totals per resource kind
+// - frames over 66 ms: one line each, capped
+namespace {
+
+const char *const STREAM_KIND_NAMES[PORT_STREAM_KINDS] = {"map", "clump", "ped", "vehicle", "txd", "col", "other"};
+// Frame-time histogram: 2 ms buckets
+const unsigned HISTOGRAM_BUCKETS = 200;
+const unsigned long long BUCKET_US = 2000;
+const unsigned long long SLOW_FRAME_US = 66000;
+const unsigned SLOW_LINES = 16;
+// Completion order lines per log interval
+const unsigned ORDER_LINES = 12;
+// Hint groups: in view, gameplay, ring
+const int HINT_GAMEPLAY = PORT_STREAM_HINT_GAMEPLAY;
+const int HINT_RING = PORT_STREAM_HINT_RING;
+const int HINT_GROUPS = 3;
+const char HINT_GROUP_NAMES[HINT_GROUPS] = {'v', 'g', 'r'};
+
+struct StreamFrame {
+    unsigned converted;
+    unsigned long long convertTicks;
+    unsigned long long maxConvert;
+    int maxKind;
+    unsigned instanced;
+    unsigned long long instanceTicks;
+    unsigned long long evictTicks;
+    unsigned long long syncTicks;
+    unsigned requested;
+    unsigned oldestMs;
+    unsigned missing;
+    // task-6.50: budget given, at the floor
+    unsigned budgetUs;
+    bool budgetFloor;
+};
+
+struct StreamKindTotals {
+    unsigned count;
+    unsigned long long bytes;
+    unsigned long long ticks;
+    unsigned long long maxTicks;
+    unsigned long long textureTicks;
+    unsigned long long ageMs;
+    unsigned maxAgeMs;
+};
+
+struct StreamTotals {
+    StreamKindTotals kind[PORT_STREAM_KINDS];
+    unsigned instanced;
+    unsigned long long instanceTicks;
+    unsigned long long maxInstance;
+    unsigned long long instanceVertices;
+    unsigned long long evictTicks;
+    unsigned convertFrames;
+    unsigned long long maxFrameConvert;
+    unsigned maxFrameConverted;
+    unsigned maxRequested;
+    unsigned maxOldestMs;
+    unsigned frames;
+    unsigned histogram[HISTOGRAM_BUCKETS + 1];
+    unsigned slowFrames;
+    unsigned slowLines;
+    // Models per hint group: count, age sum, age max
+    unsigned groupCount[HINT_GROUPS];
+    unsigned long long groupAgeMs[HINT_GROUPS];
+    unsigned groupMaxAgeMs[HINT_GROUPS];
+    unsigned orderLines;
+    // In-view entities drawn without their model
+    unsigned long long missing;
+    unsigned missingFrames;
+    unsigned maxMissing;
+    unsigned long long maxFrameInstance;
+    // Read picks: total, worse group, farther, metres
+    unsigned picks;
+    unsigned pickCross;
+    unsigned pickFar;
+    unsigned long long pickFarMetres;
+    // Frames by conversion ms: 3, 8, 20, more
+    unsigned convRanges[4];
+    // task-6.50: paced starts, late, late by conversion
+    unsigned slotFrames;
+    unsigned slotLate;
+    unsigned slotByConvert;
+    // Of those: past the budget, at the floor
+    unsigned slotOver;
+    unsigned slotFloor;
+};
+
+StreamFrame streamFrame;
+StreamTotals streamTotals;
+// Completion order, flushed as report lines
+char orderText[240];
+size_t orderLength;
+unsigned long long convertStart;
+unsigned long long convertTexture;
+unsigned long long evictStart;
+
+void StreamFrameStart()
+{
+    memset(&streamFrame, 0, sizeof(streamFrame));
+}
+
+// Frame time at a histogram share, microseconds
+unsigned long Percentile(const StreamTotals &s, unsigned percent)
+{
+    unsigned target = (s.frames * percent + 99) / 100;
+    unsigned seen = 0;
+    for (unsigned i = 0; i <= HISTOGRAM_BUCKETS; i++) {
+        seen += s.histogram[i];
+        if (seen >= target && target)
+            return (unsigned long)((i + 1) * BUCKET_US);
+    }
+    return 0;
+}
+
+void StreamFrameEnd(const Totals &t)
+{
+    StreamTotals &s = streamTotals;
+    unsigned long long us = TicksToUs(t.frame);
+    unsigned bucket = (unsigned)(us / BUCKET_US);
+    s.histogram[bucket < HISTOGRAM_BUCKETS ? bucket : HISTOGRAM_BUCKETS]++;
+    s.frames++;
+    const StreamFrame &f = streamFrame;
+    if (f.converted) {
+        s.convertFrames++;
+        unsigned long long convUs = TicksToUs(f.convertTicks);
+        s.convRanges[convUs <= 3000 ? 0 : convUs <= 8000 ? 1 : convUs <= 20000 ? 2 : 3]++;
+        if (f.convertTicks > s.maxFrameConvert)
+            s.maxFrameConvert = f.convertTicks;
+        if (f.converted > s.maxFrameConverted)
+            s.maxFrameConverted = f.converted;
+    }
+    if (f.requested > s.maxRequested)
+        s.maxRequested = f.requested;
+    if (f.oldestMs > s.maxOldestMs)
+        s.maxOldestMs = f.oldestMs;
+    if (f.missing) {
+        s.missing += f.missing;
+        s.missingFrames++;
+        if (f.missing > s.maxMissing)
+            s.maxMissing = f.missing;
+    }
+    if (f.instanceTicks > s.maxFrameInstance)
+        s.maxFrameInstance = f.instanceTicks;
+    if (us < SLOW_FRAME_US)
+        return;
+    s.slowFrames++;
+    if (s.slowLines >= SLOW_LINES)
+        return;
+    s.slowLines++;
+    char v[10][12];
+    char detail[240];
+    snprintf(detail, sizeof(detail),
+             "frame=%s update=%s render=%s end=%s convert=%ux%s max=%s/%s inst=%ux%s evict=%s sync=%s tex=%s "
+             "req=%u oldest=%u",
+             Ms(v[0], (unsigned long)us), Ms(v[1], (unsigned long)TicksToUs(t.update)),
+             Ms(v[2], (unsigned long)TicksToUs(t.render)), Ms(v[3], (unsigned long)TicksToUs(t.end)), f.converted,
+             Ms(v[4], (unsigned long)TicksToUs(f.convertTicks)), Ms(v[5], (unsigned long)TicksToUs(f.maxConvert)),
+             f.converted ? STREAM_KIND_NAMES[f.maxKind] : "-", f.instanced,
+             Ms(v[6], (unsigned long)TicksToUs(f.instanceTicks)), Ms(v[7], (unsigned long)TicksToUs(f.evictTicks)),
+             Ms(v[8], (unsigned long)TicksToUs(f.syncTicks)),
+             Ms(v[9], (unsigned long)TicksToUs(t.cost[PORT_COST_TEXTURE])), f.requested, f.oldestMs);
+    PortDiagReport("stream slow", detail);
+}
+
+void WriteStreamLog()
+{
+    StreamTotals &s = streamTotals;
+    char detail[300];
+    for (int k = 0; k < PORT_STREAM_KINDS; k++) {
+        const StreamKindTotals &kt = s.kind[k];
+        if (!kt.count)
+            continue;
+        snprintf(detail, sizeof(detail), "kind=%s n=%u KiB=%lu us=%lu max=%lu tex=%lu age=%lu/%u",
+                 STREAM_KIND_NAMES[k], kt.count, (unsigned long)(kt.bytes / 1024),
+                 (unsigned long)TicksToUs(kt.ticks), (unsigned long)TicksToUs(kt.maxTicks),
+                 (unsigned long)TicksToUs(kt.textureTicks), (unsigned long)(kt.ageMs / kt.count), kt.maxAgeMs);
+        PortDiagReport("stream kind", detail);
+    }
+    // Frame shares: <=34, <=50, <=66, <=100, <=200, more
+    unsigned ranges[6] = {0, 0, 0, 0, 0, 0};
+    for (unsigned i = 0; i <= HISTOGRAM_BUCKETS; i++) {
+        unsigned long long upper = (i + 1) * BUCKET_US;
+        int r = upper <= 34000 ? 0 : upper <= 50000 ? 1 : upper <= 66000 ? 2 : upper <= 100000 ? 3 : upper <= 200000 ? 4 : 5;
+        ranges[r] += s.histogram[i];
+    }
+    snprintf(detail, sizeof(detail),
+             "frames=%u p50=%lu p95=%lu p99=%lu ranges=%u/%u/%u/%u/%u/%u slow=%u convFrames=%u maxConv=%lu/%u "
+             "inst=%u/%luus/max%lu/%luv evict=%lu reqMax=%u oldestMax=%u",
+             s.frames, Percentile(s, 50), Percentile(s, 95), Percentile(s, 99), ranges[0], ranges[1], ranges[2],
+             ranges[3], ranges[4], ranges[5], s.slowFrames, s.convertFrames, (unsigned long)TicksToUs(s.maxFrameConvert),
+             s.maxFrameConverted, s.instanced, (unsigned long)TicksToUs(s.instanceTicks),
+             (unsigned long)TicksToUs(s.maxInstance), (unsigned long)s.instanceVertices,
+             (unsigned long)TicksToUs(s.evictTicks), s.maxRequested, s.maxOldestMs);
+    PortDiagReport("stream frames", detail);
+    snprintf(detail, sizeof(detail), "view=%u/%lu/%u game=%u/%lu/%u ring=%u/%lu/%u missing=%lu/%u/%u instFrame=%lu "
+             "picks=%u cross=%u far=%u/%lum conv=%u/%u/%u/%u slots=%u/%u/%u/%u/%u",
+             s.groupCount[0],
+             s.groupCount[0] ? (unsigned long)(s.groupAgeMs[0] / s.groupCount[0]) : 0, s.groupMaxAgeMs[0],
+             s.groupCount[1], s.groupCount[1] ? (unsigned long)(s.groupAgeMs[1] / s.groupCount[1]) : 0,
+             s.groupMaxAgeMs[1], s.groupCount[2],
+             s.groupCount[2] ? (unsigned long)(s.groupAgeMs[2] / s.groupCount[2]) : 0, s.groupMaxAgeMs[2],
+             (unsigned long)s.missing, s.missingFrames, s.maxMissing, (unsigned long)TicksToUs(s.maxFrameInstance),
+             s.picks, s.pickCross, s.pickFar, s.pickFar ? (unsigned long)(s.pickFarMetres / s.pickFar) : 0,
+             s.convRanges[0], s.convRanges[1], s.convRanges[2], s.convRanges[3], s.slotFrames, s.slotLate,
+             s.slotByConvert, s.slotOver, s.slotFloor);
+    PortDiagReport("stream groups", detail);
+    memset(&streamTotals, 0, sizeof(streamTotals));
+}
+
+int HintGroup(int hint)
+{
+    return hint < HINT_GAMEPLAY ? 0 : hint < HINT_RING ? 1 : 2;
+}
+
+// Index, group, metres, age ms per completion
+void NoteOrder(int index, int hint, unsigned ageMs)
+{
+    StreamTotals &s = streamTotals;
+    int group = HintGroup(hint);
+    s.groupCount[group]++;
+    s.groupAgeMs[group] += ageMs;
+    if (ageMs > s.groupMaxAgeMs[group])
+        s.groupMaxAgeMs[group] = ageMs;
+    if (s.orderLines >= ORDER_LINES)
+        return;
+    unsigned metres = group == 0 ? (unsigned)hint : group == 2 ? (unsigned)(hint - HINT_RING) : 0;
+    int written = snprintf(orderText + orderLength, sizeof(orderText) - orderLength, " %d:%c%u:%u", index,
+                           HINT_GROUP_NAMES[group], metres, ageMs);
+    if (written > 0 && orderLength + written < sizeof(orderText))
+        orderLength += written;
+    if (orderLength < sizeof(orderText) - 24)
+        return;
+    PortDiagReport("stream order", orderText);
+    s.orderLines++;
+    orderLength = 0;
+    orderText[0] = '\0';
+}
+
+}  // namespace
+
+void PortStreamConvertBegin()
+{
+    convertStart = Tick();
+    convertTexture = sample.totals.cost[PORT_COST_TEXTURE];
+}
+
+void PortStreamConvertEnd(int index, int kind, unsigned int bytes, unsigned int ageMs, int hint)
+{
+    unsigned long long ticks = Tick() - convertStart;
+    if (kind < 0 || kind >= PORT_STREAM_KINDS)
+        kind = PORT_STREAM_OTHER;
+    StreamFrame &f = streamFrame;
+    f.converted++;
+    f.convertTicks += ticks;
+    if (ticks > f.maxConvert) {
+        f.maxConvert = ticks;
+        f.maxKind = kind;
+    }
+    StreamKindTotals &kt = streamTotals.kind[kind];
+    kt.count++;
+    kt.bytes += bytes;
+    kt.ticks += ticks;
+    if (ticks > kt.maxTicks)
+        kt.maxTicks = ticks;
+    kt.textureTicks += sample.totals.cost[PORT_COST_TEXTURE] - convertTexture;
+    kt.ageMs += ageMs;
+    if (ageMs > kt.maxAgeMs)
+        kt.maxAgeMs = ageMs;
+    // Finished models only; parts report no bytes
+    if (bytes && kind <= PORT_STREAM_VEHICLE)
+        NoteOrder(index, hint, ageMs);
+}
+
+void PortStreamEvictBegin()
+{
+    evictStart = Tick();
+}
+
+void PortStreamEvictEnd()
+{
+    unsigned long long ticks = Tick() - evictStart;
+    streamFrame.evictTicks += ticks;
+    streamTotals.evictTicks += ticks;
+}
+
+void PortStreamQueue(unsigned int requested, unsigned int oldestMs)
+{
+    streamFrame.requested = requested;
+    streamFrame.oldestMs = oldestMs;
+}
+
+void PortStreamSyncLoad(unsigned int ms, unsigned int requests, const void *caller)
+{
+    streamFrame.syncTicks += (unsigned long long)ms * SYSCLOCK_ARM11 / 1000;
+    if (ms < 50)
+        return;
+    char detail[96];
+    snprintf(detail, sizeof(detail), "ms=%u requests=%u caller=%p", ms, requests, caller);
+    PortDiagEvent("stream sync load", detail);
+}
+
+void PortStreamPick(int hint, int bestHint)
+{
+    StreamTotals &s = streamTotals;
+    s.picks++;
+    if (HintGroup(hint) > HintGroup(bestHint))
+        s.pickCross++;
+    else if (hint > bestHint) {
+        s.pickFar++;
+        s.pickFarMetres += (unsigned)(hint - bestHint);
+    }
+}
+
+void PortStreamMissingInView()
+{
+    streamFrame.missing++;
+}
+
+void PortStreamLoadScene(unsigned int ms, const void *caller)
+{
+    char detail[64];
+    snprintf(detail, sizeof(detail), "ms=%u caller=%p", ms, caller);
+    PortDiagEvent("stream load scene", detail);
+}
+
+// task-6.50: late by less than this frame's streaming work
+// - without the conversion it would have started on time
+void PortCountersSlot(bool late, unsigned long long lateTicks)
+{
+    StreamTotals &s = streamTotals;
+    s.slotFrames++;
+    if (!late)
+        return;
+    s.slotLate++;
+    unsigned long long work = streamFrame.convertTicks + streamFrame.evictTicks;
+    if (!work || lateTicks > work)
+        return;
+    s.slotByConvert++;
+    // The first resource always converts
+    if (TicksToUs(work) > streamFrame.budgetUs)
+        s.slotOver++;
+    else if (streamFrame.budgetFloor)
+        s.slotFloor++;
+}
+
+void PortStreamBudget(unsigned int budgetUs, bool floor)
+{
+    streamFrame.budgetUs = budgetUs;
+    streamFrame.budgetFloor = floor;
+}
+
+void PortCountersInstance(unsigned long long start, unsigned vertices)
+{
+    unsigned long long ticks = Tick() - start;
+    streamFrame.instanced++;
+    streamFrame.instanceTicks += ticks;
+    StreamTotals &s = streamTotals;
+    s.instanced++;
+    s.instanceTicks += ticks;
+    if (ticks > s.maxInstance)
+        s.maxInstance = ticks;
+    s.instanceVertices += vertices;
 }
 
 #endif

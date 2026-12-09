@@ -124,4 +124,18 @@ static inline void PortCountersOrigin() {}
 static inline void PortCountersSnap(const char *) {}
 #endif
 
+// task-6.34: first-draw geometry instancing
+#ifdef GTASA_3DS_COUNTERS
+void PortCountersInstance(unsigned long long start, unsigned vertices);
+#else
+static inline void PortCountersInstance(unsigned long long, unsigned) {}
+#endif
+
+// task-6.50: one paced frame start, late ticks or 0
+#ifdef GTASA_3DS_COUNTERS
+void PortCountersSlot(bool late, unsigned long long lateTicks);
+#else
+static inline void PortCountersSlot(bool, unsigned long long) {}
+#endif
+
 #endif

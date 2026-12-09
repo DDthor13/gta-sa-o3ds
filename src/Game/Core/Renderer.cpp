@@ -58,6 +58,16 @@ struct EntityInfo
 #define LOD_DONT_RENDER_LIST_START 1024
 // PC's model fades over a fixed distance, where Android's has a setting. The name is ours.
 #define LOD_FADE_LENGTH 20.0f
+#ifdef PLATFORM_3DS
+#include "stream_counters_3ds.h"
+// task-6.34: extra stream reach along the travel
+// - seconds of player travel, capped in metres
+#define STREAM_LEAD_SECONDS 1.5f
+#define STREAM_LEAD_MAX 60.0f
+static float gStreamLead;
+// In draw reach, model not loaded
+static bool gNeededNow;
+#endif
 // A LOD sector's lower edge in world units. The original's line table has its int subtraction, conversion and multiply
 // at one column, a macro's, with the `+ 100.0f` after it at a column of its own. Name ours, not the original's
 // (unconfirmed).
@@ -130,6 +140,12 @@ void CRenderer::ConstructRenderList()
 
     ms_lowLodDistScale = 1.0f;
     ms_bInTheSky = false;
+#ifdef PLATFORM_3DS
+    // Speed is metres per 1/50 s
+    gStreamLead = PortStreamLegacy() ? 0.0f
+                                     : CMaths::Min(FindPlayerSpeed().Magnitude() * 50.0f * STREAM_LEAD_SECONDS,
+                                                   STREAM_LEAD_MAX);
+#endif
 
     // Fix from SilentPatch (MIT, by Silent): with a remote-controlled vehicle (Supply Lines' plane, the RC cars) the
     // camera follows it, not CJ, but the main map test for the camera height's LOD distance scale and the in-the-sky
@@ -814,6 +830,9 @@ CRenderer::VisibilityState CRenderer::SetupMapEntityVisibility(CEntity *pEntity,
 
     if (pRwObject == NULL)
     {
+#ifdef PLATFORM_3DS
+        gNeededNow = dist + fadeDist - LOD_FADE_LENGTH < lodDist;
+#endif
         if (pLod && pLod->GetNumLodChildren() > 1 && dist + fadeDist - LOD_FADE_LENGTH < lodDist)
         {
             AddToLodRenderList(pEntity, dist);
@@ -900,7 +919,12 @@ CRenderer::VisibilityState CRenderer::SetupMapEntityVisibility(CEntity *pEntity,
         }
     }
 
+#ifdef PLATFORM_3DS
+    if (dist - (LOD_FADE_LENGTH + (LOD_FADE_LENGTH + 10.0f)) - gStreamLead < lodDist && doStream &&
+        pEntity->m_nFlags.bIsVisible)
+#else
     if (dist - (LOD_FADE_LENGTH + (LOD_FADE_LENGTH + 10.0f)) < lodDist && doStream && pEntity->m_nFlags.bIsVisible)
+#endif
     {
         if (pEntity->GetRwObject() == NULL)
             pEntity->CreateRwObject();
@@ -916,6 +940,9 @@ CRenderer::VisibilityState CRenderer::SetupEntityVisibility(CEntity *pEntity, fl
     CAtomicModelInfo *pAtomicModelInfo = pModelInfo->AsAtomicModelInfoPtr();
     int32 otherModel;
     bool doStream = true;
+#ifdef PLATFORM_3DS
+    gNeededNow = false;
+#endif
 
     if (pEntity->GetIsTypeVehicle() && !pEntity->m_nFlags.bTunnelTransition)
     {
@@ -1199,9 +1226,19 @@ void CRenderer::ScanSectorList(Int32 BlockX, Int32 BlockY)
                                 bPriorityEntity = bPrioritySector;
                             if (bPriorityEntity)
                                 m_loadingPriority = true;
+#ifdef PLATFORM_3DS
+                            // task-6.34: in view and reach, model missing
+                            if (gNeededNow && !pEntity->IsEntityOccluded())
+                                PortStreamMissingInView();
+#endif
                         }
                         if (bPriorityEntity || !m_loadingPriority || CStreaming::GetNumberModelsRequested() < 1)
+#ifdef PLATFORM_3DS
+                            // task-6.34: nearer in-view entities load first
+                            CStreaming::RequestModelInView(pEntity->GetModelIndex(), distance);
+#else
                             CStreaming::RequestModel(pEntity->GetModelIndex(), 0);
+#endif
                     }
                     break;
                 case ENTITY_VISIBLE:
@@ -1288,7 +1325,11 @@ void CRenderer::ScanBigBuildingList(Int32 BlockX, Int32 BlockY)
                 if (!CStreaming::IsStreamingDisabled() && bPrioritySector)
                 {
                     bool bPriorityEntity;  // unused: libGTASA's DWARF declares it here, with no location
+#ifdef PLATFORM_3DS
+                    CStreaming::RequestModelInView(pEntity->GetModelIndex(), distance);
+#else
                     CStreaming::RequestModel(pEntity->GetModelIndex(), 0);
+#endif
                 }
                 break;
             case ENTITY_VISIBLE:
@@ -1623,7 +1664,11 @@ void CRenderer::ProcessLodRenderLists()
                             pLod->SetLodChildCannotRender();
                         pDoRenderList->pEntity = NULL;
                         pEntity->ResetLodRenderedCounter();
+#ifdef PLATFORM_3DS
+                        CStreaming::RequestModelInView(pEntity->GetModelIndex(), pDoRenderList->dist);
+#else
                         CStreaming::RequestModel(pEntity->GetModelIndex(), 0);
+#endif
                     }
                 }
             }

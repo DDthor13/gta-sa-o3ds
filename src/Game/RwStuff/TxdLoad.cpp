@@ -21,6 +21,9 @@
 // DoRWStuffStartOfFrame, DoRWStuffEndOfFrame (PC's takes nothing, where Android's takes a bool) and LoadingScreen
 #include "../Core/Main.h"
 #include "handy.h"
+#ifdef PLATFORM_3DS
+#include "stream_counters_3ds.h"
+#endif
 
 // The numbers left bare in this file (#4452): ConvertingTexturesScreen's layout on the 640 x 448 screen (the bar, the
 // box and the text, scaled by HUD_MULT_X/Y), its CRGBA colours and font scale, and DoRWStuffStartOfFrame's full alpha,
@@ -212,6 +215,54 @@ RwTexDictionary *RwTexDictionaryGtaStreamRead2(RwStream *pStream, RwTexDictionar
 
     return texDict;
 }
+
+#ifdef PLATFORM_3DS
+// task-6.34: Read1 without textures
+RwTexDictionary *RwTexDictionaryGtaStreamReadBegin(RwStream *pStream)
+{
+    RwUInt32 size, version;
+    rwStreamTexDictionary binTexDict;
+
+    numberTextures = 0;
+    if (!RwStreamFindChunk(pStream, rwID_STRUCT, &size, &version))
+        return NULL;
+    if (RwStreamRead(pStream, &binTexDict, size) != size)
+        return NULL;
+    RwTexDictionary *texDict = RwTexDictionaryCreate();
+    if (!texDict)
+        return NULL;
+    numberTextures = binTexDict.numTextures;
+    streamPosition = pStream->Type.memory.position;
+    return texDict;
+}
+
+// task-6.34: Read2 that stops at a deadline
+// - failure destroys the dictionary, as Read2
+RwTexDictionary *RwTexDictionaryGtaStreamReadSome(RwStream *pStream, RwTexDictionary *texDict, RwUInt32 deadlineUs,
+                                                  RwInt32 *remaining)
+{
+    RwStreamSkip(pStream, streamPosition - pStream->Type.memory.position);
+    bool first = true;
+    while (numberTextures > 0 && (first || !deadlineUs || (RwInt32)(deadlineUs - PortStreamUs()) > 0))
+    {
+        RwTexture *pTexture = RwTextureGtaStreamRead(pStream);
+        if (!pTexture)
+        {
+            RwTexDictionaryForAllTextures(texDict, destroyTexture, NULL);
+            RwTexDictionaryDestroy(texDict);
+            numberTextures = 0;
+            *remaining = 0;
+            return NULL;
+        }
+        RwTexDictionaryAddTexture(texDict, pTexture);
+        numberTextures--;
+        first = false;
+    }
+    streamPosition = pStream->Type.memory.position;
+    *remaining = numberTextures;
+    return texDict;
+}
+#endif
 
 // PC's reads with CFileMgr::Read, where Android's uses ReadEndian
 void ReadVideoCardCapsFile(uint32 &regRasterType32, uint32 &regRasterType24, uint32 &regRasterType16,

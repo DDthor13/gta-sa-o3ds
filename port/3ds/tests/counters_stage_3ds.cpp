@@ -88,6 +88,12 @@ void PortMemoryGetUsage(PortMemoryUsage *usage)
 
 void PortDiagScreenCounters(const char *) {}
 void PortThreadsInterval(unsigned long long, bool) {}
+// task-6.34: stream counters' dependencies
+void PortDiagEvent(const char *, const char *) {}
+extern "C" u64 osGetTime()
+{
+    return 0;
+}
 unsigned long long PortDiagScreenRefreshTicks()
 {
     return 0;

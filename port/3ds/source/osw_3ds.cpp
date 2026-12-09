@@ -21,6 +21,7 @@
 #include "input_3ds.h"
 #include "input_script_3ds.h"
 #include "persistence_3ds.h"
+#include "stream_counters_3ds.h"
 #include "Audio/AudioEngine.h"
 #include "Audio/AEStreamingChannel.h"
 #include "Animation/CutsceneMgr.h"
@@ -76,6 +77,7 @@ void PortMakeUserDirectories();
 bool PortTestNewGameRequested();
 int PortReadTestInputScript(char *text, unsigned size);
 bool PortTestFlushExplicitRequested();
+bool PortTestStreamLegacyRequested();
 int PortReadDrawDistanceFile(char *text, unsigned size);
 
 namespace {
@@ -846,6 +848,11 @@ int main(int, char **)
     if (flushExplicit)
         PortDiagEvent("test switch", "flush explicit");
     PortGpuSetExplicitFlush(flushExplicit);
+    // task-6.34: streaming as before the bound
+    bool streamLegacy = PortTestStreamLegacyRequested();
+    if (streamLegacy)
+        PortDiagEvent("test switch", "stream legacy");
+    PortStreamSetLegacy(streamLegacy);
     // task-8.7: optional draw distance scale
     char drawDistanceFile[32];
     bool drawDistanceFound = PortReadDrawDistanceFile(drawDistanceFile, sizeof(drawDistanceFile)) >= 0;
