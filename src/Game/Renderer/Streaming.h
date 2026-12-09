@@ -54,7 +54,9 @@ enum
 // links
 #define EXTRA_OBJECTS_DIR_SIZE 550  // real name unknown
 #ifdef PLATFORM_3DS
-#define STREAMING_DEFAULT_MEMORY GTASA_3DS_STREAMING_MEMORY_BUDGET
+// task-6.28: superseded, the limit follows the heap split
+// #define STREAMING_DEFAULT_MEMORY GTASA_3DS_STREAMING_MEMORY_BUDGET
+#define STREAMING_DEFAULT_MEMORY PortMemoryStreamingBudget()
 #else
 #define STREAMING_DEFAULT_MEMORY (50 * 1024 * 1024)  // real name unknown
 #endif
