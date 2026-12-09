@@ -2351,6 +2351,8 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     // task-6.33: stage times on sampled nodes
     bool timing = PortCountersTiming();
     unsigned long long stage = timing ? PortCountersNow() : 0;
+    // task-6.46: the draw's GX words start here
+    u32 commandStart = gpuCmdBufOffset;
     if (!PortRenderWorldReady() || !mesh.vertices || !mesh.indices || !mesh.numIndices) {
         PortRenderRejectMesh("world draw outside frame");
         return false;
@@ -2469,8 +2471,14 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         }
         C3D_DrawElements(mesh.primitive, (int)mesh.numIndices, C3D_UNSIGNED_SHORT, mesh.indices);
     }
-    if (timing)
+    if (timing) {
         PortCountersStage(PORT_STAGE_SUBMIT, stage);
+        PortCountersDrawCommands(gpuCmdBuf + commandStart, gpuCmdBufOffset - commandStart);
+    }
+    // task-6.46: no atomic geometry: primitives
+    if (mesh.drawClass == PORT_DRAW_IM3D || mesh.drawClass == PORT_DRAW_SECTOR)
+        PortVisibilityModelTriangles(mesh.primitive == GPU_TRIANGLES ? (int)mesh.numIndices / 3
+                                                                     : (int)mesh.numIndices - 2);
     frameStats.draws++;
     frameStats.vertices += mesh.numVertices;
     frameStats.indices += mesh.numIndices;
