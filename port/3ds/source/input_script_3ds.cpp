@@ -130,10 +130,10 @@ int Port3dsParseInputScript(const char *text, Port3dsInputScript *script)
     return 0;
 }
 
-int Port3dsInputScriptStep(const Port3dsInputScript &script, unsigned elapsed)
+int Port3dsInputScriptStep(const Port3dsInputScript &script, int current, unsigned elapsed)
 {
-    int step = -1;
-    while (step + 1 < script.count && script.steps[step + 1].time <= elapsed)
-        step++;
-    return step;
+    // Every step lasts at least one frame
+    if (current + 1 < script.count && script.steps[current + 1].time <= elapsed)
+        return current + 1;
+    return current;
 }

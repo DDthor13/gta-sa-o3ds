@@ -23,7 +23,8 @@ struct Port3dsInputScript
 
 // Returns 0, or the first bad line number.
 int Port3dsParseInputScript(const char *text, Port3dsInputScript *script);
-// Step in force; -1 before the first.
-int Port3dsInputScriptStep(const Port3dsInputScript &script, unsigned elapsed);
+// Step in force, at most one past current.
+// -1 before the first step.
+int Port3dsInputScriptStep(const Port3dsInputScript &script, int current, unsigned elapsed);
 
 #endif

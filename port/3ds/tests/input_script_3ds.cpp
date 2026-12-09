@@ -93,25 +93,30 @@ static void CheckEmpty()
 {
     CHECK(Port3dsParseInputScript("", &script) == 0 && script.count == 0);
     CHECK(Port3dsParseInputScript("# nothing\n\n", &script) == 0 && script.count == 0);
-    CHECK(Port3dsInputScriptStep(script, 0) == -1);
-    CHECK(Port3dsInputScriptStep(script, 100000) == -1);
+    CHECK(Port3dsInputScriptStep(script, -1, 0) == -1);
+    CHECK(Port3dsInputScriptStep(script, -1, 100000) == -1);
 }
 
 static void CheckTiming()
 {
     CHECK(Port3dsParseInputScript("200 A\n1000 X\n1500 -\n", &script) == 0);
-    CHECK(Port3dsInputScriptStep(script, 0) == -1);
-    CHECK(Port3dsInputScriptStep(script, 199) == -1);
-    CHECK(Port3dsInputScriptStep(script, 200) == 0);
-    CHECK(Port3dsInputScriptStep(script, 999) == 0);
-    CHECK(Port3dsInputScriptStep(script, 1000) == 1);
-    CHECK(Port3dsInputScriptStep(script, 1499) == 1);
-    CHECK(Port3dsInputScriptStep(script, 1500) == 2);
+    CHECK(Port3dsInputScriptStep(script, -1, 0) == -1);
+    CHECK(Port3dsInputScriptStep(script, -1, 199) == -1);
+    CHECK(Port3dsInputScriptStep(script, -1, 200) == 0);
+    CHECK(Port3dsInputScriptStep(script, 0, 999) == 0);
+    CHECK(Port3dsInputScriptStep(script, 0, 1000) == 1);
+    CHECK(Port3dsInputScriptStep(script, 1, 1499) == 1);
+    CHECK(Port3dsInputScriptStep(script, 1, 1500) == 2);
     // The last step stays in force
-    CHECK(Port3dsInputScriptStep(script, 0xffffffffu) == 2);
+    CHECK(Port3dsInputScriptStep(script, 2, 0xffffffffu) == 2);
+
+    // A late frame advances one step only
+    CHECK(Port3dsInputScriptStep(script, -1, 1500) == 0);
+    CHECK(Port3dsInputScriptStep(script, 0, 1500) == 1);
+    CHECK(Port3dsInputScriptStep(script, 1, 0xffffffffu) == 2);
 
     CHECK(Port3dsParseInputScript("0 B\n", &script) == 0);
-    CHECK(Port3dsInputScriptStep(script, 0) == 0);
+    CHECK(Port3dsInputScriptStep(script, -1, 0) == 0);
 }
 
 int main()

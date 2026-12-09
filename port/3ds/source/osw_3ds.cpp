@@ -250,12 +250,13 @@ void TestInputLog(int step, unsigned elapsed)
     }
     CVector forward = TheCamera.GetForward();
     float camera = atan2f(-forward.x, forward.y) * 180.0f / PI;
+    float pitch = asinf(forward.z < -1.0f ? -1.0f : forward.z > 1.0f ? 1.0f : forward.z) * 180.0f / PI;
     const CControllerState &pad = CPad::GetPad(0)->NewState;
     char detail[224];
     snprintf(detail, sizeof(detail),
-             "%d t=%u f=%u pos=%.1f,%.1f,%.1f head=%.0f cam=%.0f veh=%d speed=%.2f ls=%d,%d rs=%d,%d "
+             "%d t=%u f=%u pos=%.1f,%.1f,%.1f head=%.0f cam=%.0f,%.0f veh=%d speed=%.2f ls=%d,%d rs=%d,%d "
              "x=%d sq=%d tr=%d ci=%d menu=%d,%d",
-             step, elapsed, (unsigned)CTimer::m_FrameCounter, position.x, position.y, position.z, heading, camera,
+             step, elapsed, (unsigned)CTimer::m_FrameCounter, position.x, position.y, position.z, heading, camera, pitch,
              vehicle ? (int)vehicle->GetModelIndex() : -1, speed, pad.LeftStickX, pad.LeftStickY, pad.RightStickX,
              pad.RightStickY, pad.ButtonCross, pad.ButtonSquare, pad.ButtonTriangle, pad.ButtonCircle,
              FrontEndMenuManager.m_field5c ? 1 : 0, FrontEndMenuManager.CurrentOption);
@@ -266,7 +267,7 @@ void TestInputLog(int step, unsigned elapsed)
 void TestInputApply(Port3dsInputState *input)
 {
     unsigned elapsed = CTimer::GetCurrentTimeInPauseMode() - testInputStart;
-    int step = Port3dsInputScriptStep(testInput, elapsed);
+    int step = Port3dsInputScriptStep(testInput, testInputStep, elapsed);
     if (step != testInputStep) {
         testInputStep = step;
         TestInputLog(step, elapsed);
