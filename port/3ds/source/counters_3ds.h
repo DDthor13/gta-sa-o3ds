@@ -58,4 +58,11 @@ static inline void PortCountersStream(size_t, unsigned long long) {}
 static inline void PortCountersLog(unsigned long long) {}
 #endif
 
+// task-6.34: first-draw geometry instancing
+#ifdef GTASA_3DS_COUNTERS
+void PortCountersInstance(unsigned long long start, unsigned vertices);
+#else
+static inline void PortCountersInstance(unsigned long long, unsigned) {}
+#endif
+
 #endif
