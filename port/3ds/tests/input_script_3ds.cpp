@@ -119,8 +119,70 @@ static void CheckTiming()
     CHECK(Port3dsInputScriptStep(script, -1, 0) == 0);
 }
 
+// task-7.11: map-point steering steps
+static void CheckSteer()
+{
+    CHECK(Port3dsParseInputScript("0 A @2400,-1154\n100 A @-10,20 30\n200 - 40 0\n", &script) == 0);
+    CHECK(script.count == 3);
+    CHECK(script.steps[0].steer && script.steps[0].targetX == 2400 && script.steps[0].targetY == -1154);
+    CHECK(script.steps[0].input.buttons == PORT3DS_BUTTON_A && script.steps[0].input.circleX == 0);
+    CHECK(script.steps[1].steer && script.steps[1].targetX == -10 && script.steps[1].input.circleY == 30);
+    CHECK(!script.steps[2].steer && script.steps[2].input.circleX == 40);
+    CHECK(Port3dsParseInputScript("0 A @2400\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 A @x,1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 A @1,4001\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 A 0 @1,1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 A @1,1 0 0 0 0\n", &script) == 1);
+
+    Port3dsScriptStep step;
+    memset(&step, 0, sizeof(step));
+    step.steer = true;
+    step.targetX = 0;
+    step.targetY = 100;
+    Port3dsInputState input;
+    // Vehicle: straight ahead, a little and far left
+    memset(&input, 0, sizeof(input));
+    Port3dsInputScriptSteer(step, 0.0f, 0.0f, 0.0f, 0.0f, true, &input);
+    CHECK(input.circleX == 0 && input.circleY == 0);
+    Port3dsInputScriptSteer(step, 0.0f, 0.0f, -15.0f, 0.0f, true, &input);
+    CHECK(input.circleX == -52);
+    Port3dsInputScriptSteer(step, 0.0f, 0.0f, -90.0f, 0.0f, true, &input);
+    CHECK(input.circleX == -156);
+    // Behind, wrapped through 180
+    Port3dsInputScriptSteer(step, 0.0f, 0.0f, 170.0f, 0.0f, true, &input);
+    CHECK(input.circleX == 156);
+    step.targetX = -100;
+    step.targetY = 0;
+    Port3dsInputScriptSteer(step, 0.0f, 0.0f, 75.0f, 0.0f, true, &input);
+    CHECK(input.circleX == -52);
+    // On foot: relative to the camera
+    Port3dsInputScriptSteer(step, 0.0f, 0.0f, 0.0f, 90.0f, false, &input);
+    CHECK(input.circleX == 0 && input.circleY == 156);
+    Port3dsInputScriptSteer(step, 0.0f, 0.0f, 0.0f, 0.0f, false, &input);
+    CHECK(input.circleX == -156 && input.circleY == 0);
+    Port3dsInputScriptSteer(step, 0.0f, 0.0f, 0.0f, 180.0f, false, &input);
+    CHECK(input.circleX == 156 && input.circleY == 0);
+    // Arrival within the radius ends the step
+    step.targetX = 10;
+    step.targetY = 10;
+    CHECK(Port3dsInputScriptArrived(step, 14.0f, 13.0f));
+    CHECK(!Port3dsInputScriptArrived(step, 15.0f, 14.0f));
+    CHECK(Port3dsParseInputScript("0 A @0,100\n5000 X\n6000 -\n", &script) == 0);
+    CHECK(Port3dsInputScriptStep(script, 0, 100, true) == 1);
+    CHECK(Port3dsInputScriptStep(script, 0, 100, false) == 0);
+    CHECK(Port3dsInputScriptStep(script, -1, 0, true) == 0);
+    CHECK(Port3dsInputScriptStep(script, 2, 100, true) == 2);
+    // Without a point nothing changes
+    step.steer = false;
+    input.circleX = 7;
+    Port3dsInputScriptSteer(step, 0.0f, 0.0f, 0.0f, 0.0f, true, &input);
+    CHECK(input.circleX == 7);
+    CHECK(!Port3dsInputScriptArrived(step, 10.0f, 10.0f));
+}
+
 int main()
 {
+    CheckSteer();
     CheckParse();
     CheckEveryButtonName();
     CheckErrors();
