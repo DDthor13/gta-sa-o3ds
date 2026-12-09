@@ -38,10 +38,11 @@ def sha(path):
 
 class HostServer:
     # The server starts with its PIN on.
-    def __init__(self):
+    def __init__(self, env=None):
         self.directory = tempfile.TemporaryDirectory(prefix="console-deploy-card-")
         self.card = Path(self.directory.name)
-        self.process = subprocess.Popen([str(SERVER), str(self.card), "0"], stdout=subprocess.PIPE, text=True)
+        self.process = subprocess.Popen([str(SERVER), str(self.card), "0"], stdout=subprocess.PIPE, text=True,
+                                        env=dict(os.environ, **(env or {})))
         line = self.process.stdout.readline()
         match = re.match(r"http://127\.0\.0\.1:(\d+)/ PIN: (\d+)", line)
         if not match:
@@ -249,6 +250,99 @@ class HostServerTests(unittest.TestCase):
         self.assertEqual(sha(self.server.card / "cias" / "gtasa.cia"), sha(cia))
         self.assertEqual(sha(self.server.gtasa("gtasa.3dsx")), sha(three))
         self.assertIn("sent 0 files", self.deploy(*arguments)[1])
+
+    def cia(self, name="build.cia", **fields):
+        path = self.local / name
+        path.write_bytes(unit.make_cia(**fields))
+        return path
+
+    def test_install_launch_and_status_follow_the_servers_own_rules(self):
+        title = f"{unit.console_deploy.TITLE_ID:016X}"
+        code, out, err = self.deploy("status")
+        self.assertIn(f"title {title}: not installed on sd", out)
+        first = self.cia(version=0x400, size=600_000)
+        code, out, err = self.deploy("install", "--put", str(first))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("case: new: not installed yet", out)
+        self.assertIn("install: done:", out)
+        self.assertIn(f"listed: {title} on sd, version 1.0.0, 600,000 bytes; launchable: yes", out)
+        self.assertEqual(sha(self.server.card / "cias" / "gtasa-3ds.cia"), sha(first))
+        self.assertIn(f"title {title}: installed on sd, version 1.0.0", self.deploy("status")[1])
+        # same package again: replaced, tagged install
+        code, out, err = self.deploy("install")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("case: reinstall: version 1.0.0 is installed and the package has the same version", out)
+        self.assertIn("(install Installed", out)
+        newer = self.cia("newer.cia", version=0x800, size=300_000)
+        dry, out, _ = self.deploy("--dry-run", "--compare", "install", "--put", str(newer))
+        self.assertEqual(dry, 0)
+        self.assertIn("case     update: version 1.0.0 is installed, the package has 2.0.0", out)
+        self.assertEqual(sha(self.server.card / "cias" / "gtasa-3ds.cia"), sha(first))
+        code, out, err = self.deploy("install", "--put", str(newer))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("case: update: version 1.0.0 is installed, the package has 2.0.0", out)
+        self.assertIn("(update Installed", out)
+        self.assertIn(f"listed: {title} on sd, version 2.0.0, 300,000 bytes", out)
+        older = self.cia("older.cia", version=0x400, size=300_000)
+        code, out, err = self.deploy("install", "--put", str(older))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("case: downgrade: version 2.0.0 is installed, the package has 1.0.0", out)
+        self.assertIn("(downgrade Installed", out)
+        code, out, err = self.deploy("launch")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn(f"the console accepted {title} on sd", out)
+        # closing: a second launch is refused
+        code, out, err = self.deploy("launch")
+        self.assertEqual(code, 1)
+        self.assertIn("409 already_closing", err)
+
+    def test_a_cia_pushed_earlier_installs_from_the_card_after_its_header_is_read(self):
+        built = self.cia(version=0xC21, size=200_000)
+        code, out, err = self.deploy("push-build", "--put", str(built), "/cias/gtasa-3ds.cia")
+        self.assertEqual((code, err), (0, ""), out)
+        code, out, err = self.deploy("install")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("(read from the header of /cias/gtasa-3ds.cia)", out)
+        self.assertIn("version 3.2.1", out)
+        self.assertIn("listed:", out)
+
+    def test_a_slow_install_is_waited_for_and_its_progress_is_shown(self):
+        slow = HostServer(env={"HOST_INSTALL_MS_PER_MB": "2500"})
+        self.addCleanup(slow.stop)
+        big = self.cia(size=1_500_000)
+        code, out, err = self.deploy("install", "--put", str(big), url=slow.url, env={"CONSOLE_DEPLOY_PIN": slow.pin})
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("installing:", out)
+        self.assertIn("install: done:", out)
+        self.assertIn("listed:", out)
+
+    def test_the_servers_refusals_come_back_with_their_codes(self):
+        system = self.cia("system.cia", title=0x0004001000021000)
+        code, out, err = self.deploy("install", "--put", str(system), "--path", "/cias/system.cia")
+        self.assertEqual(code, 1)
+        self.assertIn("403 system_not_installed", err)
+        own = HostServer(env={"HOST_OWN_TITLE": f"{unit.console_deploy.TITLE_ID:016X}"})
+        self.addCleanup(own.stop)
+        code, out, err = self.deploy("install", "--put", str(self.cia()), url=own.url, env={"CONSOLE_DEPLOY_PIN": own.pin})
+        self.assertEqual(code, 1)
+        self.assertIn("409 running_app_replace", err)
+        self.assertNotIn("sleeping", err)
+
+    def test_launch_without_the_title_installed_sends_nothing(self):
+        code, out, err = self.deploy("launch")
+        self.assertEqual(code, 1)
+        self.assertIn("is not installed on sd", err)
+        self.assertIn("run install first", err)
+
+    def test_a_package_that_is_not_a_cia_never_reaches_the_server(self):
+        junk = self.local / "junk.cia"
+        junk.write_bytes(b"junk" * 5000)
+        code, out, err = self.deploy("push-build", "--put", str(junk), "/cias/gtasa-3ds.cia")
+        self.assertEqual((code, err), (0, ""), out)
+        code, out, err = self.deploy("install")
+        self.assertEqual(code, 1)
+        self.assertIn("not a CIA", err)
+        self.assertIn("installs: 0 done, 0 failed", self.deploy("status")[1])
 
     def test_a_cut_connection_resumes_inside_the_run_without_resending(self):
         game, _ = self.make_game(big=24 * MIB)
