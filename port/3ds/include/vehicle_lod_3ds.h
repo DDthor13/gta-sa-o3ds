@@ -20,4 +20,10 @@ void PortVehicleLodSet(float scale);
 // Log and screen text, for example "0.536 default"
 void PortVehicleLodDescribe(char *text, unsigned size);
 
+// task-6.79: wheels of low-detail vehicles
+// - default: not drawn, 12 to 16 draws each
+// - user/vehicle-far-wheels draws them, as on PC
+void PortVehicleLodSetFarWheels(bool draw);
+bool PortVehicleLodFarWheels();
+
 #endif

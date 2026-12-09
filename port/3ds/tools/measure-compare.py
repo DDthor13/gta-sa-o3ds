@@ -12,17 +12,29 @@ and B from the console for one script and one build.
 Lines read (the column group names the line):
   counters snap / counters         -> counters.KEY   (snap per label / periodic window)
   counters render snap / render    -> render.KEY
-  counters update                  -> update.KEY     (window only)
-  counters update counts           -> counts.KEY     (window only)
+  counters update [snap]           -> update.KEY
+  counters update counts [snap]    -> counts.KEY
+  counters vis [snap]              -> vis.KEY
   visibility snap / visibility     -> visibility.KEY
+  visibility rest [snap]           -> rest.KEY
+  vehicle bands [snap]             -> bands.KEY
+  any other "TAG snap" line        -> TAG.KEY (spaces as _), per label
   counters pools, draw cost        -> pools.KEY, draw.KEY
   test input: snap                 -> clock, weather, far of the snap
-  build                            -> the build id
+  build, memory grant, draw distance, measure
+                                   -> the header (below)
 Every KEY=VALUE pair is read, so a column that one build does not write is
 listed, not an error. A value of several parts (frame=AVG/MAX, draws=A/B,
 flush=NxM, pos=X,Y,Z) gives KEY for its first part and KEY[2], KEY[3] for the
 rest; a unit suffix (us, ns, KiB) is dropped. Names are those of the log; a
 figure such as tris keeps the meaning the log gives it (strip primitives).
+
+A measure.log starts with a header: the build line (id and form, 3dsx or cia),
+the memory grant line (mode and bytes), the draw distance and a measure line
+that names the line families the build writes (counters, update, render,
+visparts as KEY=0|1). A native.log holds the same lines further on. The notes
+say when two files differ in build, form, grant, draw distance or families, and
+name a column that one file cannot contain because its build writes no such line.
 
 A snap label can repeat; the n-th visit of a label in A is matched to the n-th
 visit in B and shown as LABEL#N from the second visit on. Unmatched labels,
@@ -53,6 +65,10 @@ from pathlib import Path
 # - attach: joins the last opened record
 KINDS = (
     ("counters render snap", "render", "snap"),
+    ("counters update counts snap", "counts", "snap"),
+    ("counters update snap", "update", "snap"),
+    ("counters vis snap", "vis", "snap"),
+    ("counters vis", "vis", "attach"),
     ("counters update counts", "counts", "attach"),
     ("counters render", "render", "attach"),
     ("counters update", "update", "attach"),
@@ -60,9 +76,20 @@ KINDS = (
     ("counters snap", "counters", "start-snap"),
     ("counters", "counters", "start-window"),
     ("draw cost", "draw", "attach"),
+    ("visibility rest snap", "rest", "snap"),
+    ("visibility rest", "rest", "attach"),
     ("visibility snap", "visibility", "snap"),
     ("visibility", "visibility", "attach"),
+    ("vehicle bands snap", "bands", "snap"),
+    ("vehicle bands", "bands", "attach"),
 )
+# Any other "<tag> snap: label=..." line is read as a snap group named by its tag
+UNKNOWN_SNAP = re.compile(r"^([a-z][a-z ]*) snap: (.*)$")
+# Column group to the family a build writes it under
+GROUP_FAMILY = {"counters": "counters", "draw": "counters", "pools": "counters", "visibility": "visibility",
+                "rest": "visrest", "bands": "bands", "update": "update", "counts": "update", "vis": "update",
+                "render": "render"}
+GRANT_KEYS = ("mode", "granted", "heap", "linear", "texturePool", "streaming")
 CONTEXT_KIND = "test input: snap"
 CONTEXT_COLUMNS = ("clock", "weather", "far")
 DEFAULT_COLUMNS = ("counters.n", "counters.frame", "counters.update", "counters.render", "counters.vsync",
@@ -89,6 +116,9 @@ class Run:
     def __init__(self, path):
         self.path = str(path)
         self.build = None
+        self.grant = None
+        self.draw = None
+        self.families = None
         self.snaps = {}
         self.windows = []
         self.snap_columns = []
@@ -134,6 +164,9 @@ def split_kind(body):
     for kind, group, role in KINDS:
         if body.startswith(kind + ": "):
             return kind, group, role, body[len(kind) + 2:]
+    unknown = UNKNOWN_SNAP.match(body)
+    if unknown:
+        return unknown.group(1) + " snap", unknown.group(1).replace(" ", "_"), "snap", unknown.group(2)
     return None
 
 
@@ -147,6 +180,18 @@ def parse_run(path):
         if body.startswith("build: "):
             if run.build is None:
                 run.build = body[len("build: "):].strip()
+            continue
+        if body.startswith("memory grant: "):
+            if run.grant is None:
+                run.grant = dict(PAIR.findall(body))
+            continue
+        if body.startswith("draw distance: "):
+            if run.draw is None:
+                run.draw = body[len("draw distance: "):].strip()
+            continue
+        if body.startswith("measure: "):
+            if run.families is None:
+                run.families = dict(PAIR.findall(body))
             continue
         if body.startswith(CONTEXT_KIND + ": "):
             fields = body[len(CONTEXT_KIND) + 2:].split()
@@ -237,6 +282,71 @@ def build_commit(build):
     return build.split()[0] if build else None
 
 
+def build_form(build):
+    parts = build.split() if build else []
+    return parts[1] if len(parts) > 1 else None
+
+
+def grant_text(grant):
+    return " ".join(f"{key}={grant[key]}" for key in GRANT_KEYS if key in grant)
+
+
+def header_text(run):
+    # One line about what the file says of its run
+    parts = [f"build {run.build}" if run.build else "no build line"]
+    if run.grant:
+        parts.append("grant " + grant_text(run.grant))
+    if run.draw:
+        parts.append(f"draw distance {run.draw}")
+    parts.append("families " + " ".join(f"{key}={value}" for key, value in run.families.items())
+                 if run.families else "no measure line")
+    return "; ".join(parts)
+
+
+def header_notes(first, second):
+    notes = []
+    forms = (build_form(first.build), build_form(second.build))
+    if None not in forms and forms[0] != forms[1]:
+        notes.append(f"forms differ: A runs as {forms[0]}, B as {forms[1]}")
+    if first.grant and second.grant:
+        if {key: first.grant.get(key) for key in GRANT_KEYS} != {key: second.grant.get(key) for key in GRANT_KEYS}:
+            notes.append(f"memory grant differs: A {grant_text(first.grant)}; B {grant_text(second.grant)}")
+    elif first.grant or second.grant:
+        notes.append("memory grant is named in one file only")
+    if first.draw and second.draw and first.draw != second.draw:
+        notes.append(f"draw distance differs: A {first.draw}, B {second.draw}")
+    if first.families and second.families:
+        different = [f"{key} A={first.families.get(key, '?')} B={second.families.get(key, '?')}"
+                     for key in ordered_union(first.families, second.families)
+                     if first.families.get(key) != second.families.get(key)]
+        if different:
+            notes.append("line families differ: " + ", ".join(different))
+    return notes
+
+
+def absence_reasons(tag, columns, other_tag, other):
+    # Why the other file lacks the groups of these columns
+    notes = []
+    groups = []
+    for name in columns:
+        group = name.split(".", 1)[0]
+        if group not in groups:
+            groups.append(group)
+    for group in groups:
+        family = GROUP_FAMILY.get(group)
+        if not family:
+            continue
+        if other.families is None:
+            notes.append(f"  {group}.*: {other_tag} has no measure line, so it cannot say whether its build writes {family} lines")
+        elif other.families.get(family) == "0":
+            notes.append(f"  {group}.*: {other_tag} cannot contain them, its build writes no {family} lines ({family}=0)")
+        elif family not in other.families:
+            notes.append(f"  {group}.*: {other_tag}'s measure line does not name {family} lines")
+        else:
+            notes.append(f"  {group}.*: {other_tag} lists {family}={other.families.get(family, '?')} yet has none")
+    return notes
+
+
 def summarize(rows, columns):
     # rows: (name, {column: ratio})
     result = []
@@ -297,8 +407,8 @@ def print_blocks(out, rows, columns, blocks, width, header):
 
 
 def describe(tag, run):
-    build = run.build if run.build else "no build line"
-    return f"{tag}: {run.path} ({len(run.snaps)} snaps, {len(run.windows)} windows, build: {build})"
+    return (f"{tag}: {run.path} ({len(run.snaps)} snaps, {len(run.windows)} windows)\n"
+            f"   {header_text(run)}")
 
 
 def wrap_list(prefix, names, width):
@@ -330,15 +440,18 @@ def compare_notes(first, second, patterns_missing, width):
         notes += wrap_list(f"snaps only in A ({len(only_first)}):", only_first, width)
     if only_second:
         notes += wrap_list(f"snaps only in B ({len(only_second)}):", only_second, width)
-    for tag, one, other in (("A", first.snap_columns, second.snap_columns), ("B", second.snap_columns, first.snap_columns)):
-        extra = [name for name in one if name not in other]
+    notes += header_notes(first, second)
+    sides = (("A", first, "B", second), ("B", second, "A", first))
+    for tag, run, other_tag, other in sides:
+        extra = [name for name in run.snap_columns if name not in other.snap_columns]
         if extra:
             notes += wrap_list(f"snap columns only in {tag} ({len(extra)}):", extra, width)
-    for tag, one, other in (("A", first.window_columns, second.window_columns),
-                            ("B", second.window_columns, first.window_columns)):
-        extra = [name for name in one if name not in other]
+            notes += absence_reasons(tag, extra, other_tag, other)
+    for tag, run, other_tag, other in sides:
+        extra = [name for name in run.window_columns if name not in other.window_columns]
         if extra:
             notes += wrap_list(f"window columns only in {tag} ({len(extra)}):", extra, width)
+            notes += absence_reasons(tag, extra, other_tag, other)
     different = []
     for key, record in first.snaps.items():
         other = second.snaps.get(key)

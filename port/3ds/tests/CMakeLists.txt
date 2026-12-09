@@ -29,12 +29,12 @@ target_compile_features(persistence_test PRIVATE cxx_std_98)
 target_include_directories(persistence_test PRIVATE ../../linux ../../linux/include)
 add_test(NAME persistence COMMAND persistence_test)
 
-add_executable(memory_3ds_test memory_3ds.cpp ../source/memory_3ds.cpp)
+add_executable(memory_3ds_test memory_3ds.cpp ../source/memory_3ds.cpp ../source/gpu_release_3ds.cpp)
 target_compile_features(memory_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(memory_3ds_test PRIVATE
   __real_malloc=malloc __real_calloc=calloc __real_realloc=realloc __real_free=free
   __real_memalign=hostMemalign)
-target_include_directories(memory_3ds_test PRIVATE stubs ../include)
+target_include_directories(memory_3ds_test PRIVATE stubs ../include ../source)
 add_test(NAME memory_3ds COMMAND memory_3ds_test)
 
 add_executable(diagnostics_screen_3ds_test diagnostics_screen_3ds.cpp ../source/diagnostics_screen_3ds.cpp)
@@ -107,3 +107,9 @@ target_compile_features(colcache_3ds_test PRIVATE cxx_std_98)
 target_include_directories(colcache_3ds_test PRIVATE ../include)
 target_link_libraries(colcache_3ds_test PRIVATE gtasa_texcache)
 add_test(NAME colcache_3ds COMMAND colcache_3ds_test ${CMAKE_CURRENT_BINARY_DIR}/colcache-work)
+
+add_executable(playercache_3ds_test playercache_3ds.cpp ../source/playercache_3ds.cpp ../source/colcache_3ds.cpp)
+target_compile_features(playercache_3ds_test PRIVATE cxx_std_98)
+target_include_directories(playercache_3ds_test PRIVATE ../include)
+target_link_libraries(playercache_3ds_test PRIVATE gtasa_texcache)
+add_test(NAME playercache_3ds COMMAND playercache_3ds_test ${CMAKE_CURRENT_BINARY_DIR}/playercache-work)

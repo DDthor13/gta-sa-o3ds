@@ -52,11 +52,14 @@ void TestReducedGrant()
     CHECK(split.linear >= GTASA_3DS_LINEAR_MIN && split.linear < 60 * MIB);
     // task-6.28: linear less the reserve; heap keeps the counter
     CHECK(split.texture == split.linear - GTASA_3DS_LINEAR_RESERVE);
-    CHECK(split.texture == 29028352);
+    // task-6.62: 1 MiB less linear, heap 50 MiB
+    CHECK(split.heap == 50 * MIB);
+    CHECK(split.texture == 27979776);
     CHECK(split.streaming == 20 * MIB);
     // task-6.49: a reduced heap keeps 20 MiB
+    // task-6.62: the margin lets a larger cap reach 21
     PortHeapSplitSetCaps(&split, 40 * MIB, 24 * MIB);
-    CHECK(split.texture == 29028352 && split.streaming == 20 * MIB);
+    CHECK(split.texture == 27979776 && split.streaming == 21 * MIB);
 
     // One page below the full grant.
     split = PortHeapSplitForGrant(GTASA_3DS_HEAP_MIN + 60 * MIB - 0x1000);
@@ -74,8 +77,9 @@ void TestReducedGrant()
     // Exactly the required minimum.
     split = PortHeapSplitForGrant(GTASA_3DS_HEAP_MIN + GTASA_3DS_LINEAR_MIN);
     CHECK(split.mode == PORT_HEAP_REDUCED);
-    CHECK(split.heap == 49 * MIB && split.linear == 19 * MIB);
-    CHECK(split.required == 68 * MIB);
+    // task-6.62: heap 50 MiB, required 69 MiB
+    CHECK(split.heap == 50 * MIB && split.linear == 19 * MIB);
+    CHECK(split.required == 69 * MIB);
     // task-6.28: smallest pools the game runs with
     CHECK(split.texture == 11 * MIB && split.streaming == 20 * MIB);
 }
@@ -86,7 +90,9 @@ void TestInsufficientGrant()
     PortHeapSplit split = PortHeapSplitForGrant(GTASA_3DS_HEAP_MIN + GTASA_3DS_LINEAR_MIN - 0x1000);
     CHECK(split.mode == PORT_HEAP_INSUFFICIENT);
     CHECK(split.heap == GTASA_3DS_SCREEN_HEAP && split.linear == GTASA_3DS_SCREEN_LINEAR);
-    CHECK(split.required == 68 * MIB);
+    CHECK(split.required == 69 * MIB);
+    // task-6.62: the former 68 MiB minimum
+    CHECK(PortHeapSplitForGrant(68 * MIB).mode == PORT_HEAP_INSUFFICIENT);
     // task-6.28: no game, no pools
     CHECK(split.texture == 0 && split.streaming == 0);
 
@@ -158,7 +164,9 @@ void TestMinimumDerivation()
     // Reduced heap still holds the whole counter
     CHECK(GTASA_3DS_HEAP_MIN - GTASA_3DS_MAIN_STACK_SIZE - GTASA_3DS_HEAP_RESERVE >=
           GTASA_3DS_STREAMING_MEMORY_BUDGET);
-    CHECK(GTASA_3DS_HEAP_MIN == GTASA_3DS_HEAP_BUDGET + GTASA_3DS_MAIN_STACK_SIZE);
+    // task-6.62: superseded, no margin
+    // CHECK(GTASA_3DS_HEAP_MIN == GTASA_3DS_HEAP_BUDGET + GTASA_3DS_MAIN_STACK_SIZE);
+    CHECK(GTASA_3DS_HEAP_MIN == GTASA_3DS_HEAP_BUDGET + GTASA_3DS_MAIN_STACK_SIZE + MIB);
     CHECK(1612800 <= GTASA_3DS_SCREEN_LINEAR);
 }
 

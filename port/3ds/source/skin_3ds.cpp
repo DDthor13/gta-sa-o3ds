@@ -1033,6 +1033,8 @@ const PortWorldVertex *PortSkinAtomic(RpAtomic *atomic, RpGeometry *geometry, Rp
     size_t bytes = (size_t)geometry->numVertices * sizeof(PortWorldVertex);
     PortWorldVertex *vertices = (PortWorldVertex *)RingAlloc(bytes);
     if (!vertices) {
+        // task-6.62: the pool yields before the next frame
+        PortMemoryLinearShortfall(bytes);
         if (!dropped++)
             PortDiagFailure("skin ring", NULL, 0);
         return NULL;

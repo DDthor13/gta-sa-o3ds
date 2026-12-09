@@ -236,10 +236,23 @@ static void CheckVehicleLod()
     CHECK(Port3dsParseInputScript("0 vlod 0.5\n", &script) == 1);
 }
 
+// task-6.79: low-detail vehicles' wheels, 0 or 1
+static void CheckVehicleWheels()
+{
+    CHECK(Port3dsParseInputScript("0 vwheels 0\n10 VWHEELS 1\n", &script) == 0);
+    CHECK(script.count == 2);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_VEHICLE_WHEELS && script.steps[0].args[0] == 0);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_VEHICLE_WHEELS && script.steps[1].args[0] == 1);
+    CHECK(Port3dsParseInputScript("0 vwheels 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vwheels -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vwheels\n", &script) == 1);
+}
+
 int main()
 {
     CheckCommands();
     CheckVehicleLod();
+    CheckVehicleWheels();
     CheckSteer();
     CheckParse();
     CheckEveryButtonName();

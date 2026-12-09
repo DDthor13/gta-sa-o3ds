@@ -24,6 +24,7 @@
 #include "input_3ds.h"
 #include "input_script_3ds.h"
 #include "persistence_3ds.h"
+#include "render_3ds.h"
 #include "stream_counters_3ds.h"
 #include "Audio/AudioEngine.h"
 #include "Audio/AEStreamingChannel.h"
@@ -85,6 +86,7 @@ bool PortTestGrassGroupedRequested();
 bool PortTestStreamLegacyRequested();
 int PortReadDrawDistanceFile(char *text, unsigned size);
 int PortReadVehicleLodFile(char *text, unsigned size);
+bool PortTestVehicleFarWheelsRequested();
 bool PortTestDrawCitro3dRequested();
 bool PortTestDrawCompareRequested();
 void PortRenderSetDirectDraws(bool enabled);
@@ -367,7 +369,9 @@ void TestInputLoad()
     if (length < 0)
         return;
     // task-8.19: a scripted run keeps its measurements apart
-    PortDiagMeasureBegin();
+    // task-8.21: superseded, no header
+    // PortDiagMeasureBegin();
+    PortDiagMeasureBegin(PortCountersFamilies());
     int line = length >= (int)sizeof(text) - 1 ? -1 : Port3dsParseInputScript(text, &testInput);
     char detail[32];
     if (line) {
@@ -523,6 +527,9 @@ void TestInputCommandUpdate()
                 PortDiagEvent("test input: snap", detail);
             }
             PortCountersSnap(step.label);
+            // task-6.62: linear memory at the snap
+            if (strcmp(step.label, "-") != 0)
+                PortRenderLinearSnap(step.label);
             break;
         case PORT3DS_SCRIPT_TIME:
             CClock::SetGameClock(step.args[0], step.args[1], 0);
@@ -533,6 +540,10 @@ void TestInputCommandUpdate()
         case PORT3DS_SCRIPT_VEHICLE_LOD:
             PortVehicleLodSet(step.args[0] / 1000.0f);
             DescribeScales();
+            break;
+        case PORT3DS_SCRIPT_VEHICLE_WHEELS:
+            PortVehicleLodSetFarWheels(step.args[0] != 0);
+            PortDiagEvent("vehicle far wheels", step.args[0] ? "drawn script" : "skipped script");
             break;
         }
     }
@@ -1004,6 +1015,11 @@ int main(int, char **)
     bool vehicleLodFound = PortReadVehicleLodFile(vehicleLodFile, sizeof(vehicleLodFile)) >= 0;
     PortVehicleLodLoad(vehicleLodFound ? vehicleLodFile : NULL);
     DescribeScales(true);
+    // task-6.79: wheels of low-detail vehicles, as on PC
+    bool farWheels = PortTestVehicleFarWheelsRequested();
+    if (farWheels)
+        PortDiagEvent("test switch", "vehicle far wheels");
+    PortVehicleLodSetFarWheels(farWheels);
     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR) {
         PortDiagFailure("startup initialize", "rsINITIALIZE", 0);
         return 1;
