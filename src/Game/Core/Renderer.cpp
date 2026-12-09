@@ -487,7 +487,12 @@ PortEntityScope PortEnterEntity(CEntity *pEntity)
         entityClass = PORT_ENTITY_VEHICLE;
     else if (CModelInfo::GetModelInfo(pEntity->GetModelIndex())->GetLodDistanceUnscaled() > 300.0f)
         entityClass = PORT_ENTITY_FAR;
-    return PortVisibilityEnter(pEntity, pEntity->GetLod(), entityClass, PortEntityPixels(pEntity));
+    // task-6.40: superseded, vehicles add their band
+    // return PortVisibilityEnter(pEntity, pEntity->GetLod(), entityClass, PortEntityPixels(pEntity));
+    PortEntityScope outer = PortVisibilityEnter(pEntity, pEntity->GetLod(), entityClass, PortEntityPixels(pEntity));
+    if (entityClass == PORT_ENTITY_VEHICLE)
+        PortVisibilityVehicleDistance((pEntity->GetPosition() - TheCamera.GetPosition()).Magnitude());
+    return outer;
 }
 #endif
 
