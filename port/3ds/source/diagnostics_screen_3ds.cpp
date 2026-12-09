@@ -41,6 +41,7 @@ void Render(bool force)
     iprintf("VRAM free: %lu KiB\n", (unsigned long)(usage.freeVram / 1024));
     iprintf("stream: %lu + %lu KiB\n", (unsigned long)(usage.streamingResident / 1024),
             (unsigned long)(usage.streamingBuffers / 1024));
+    iprintf("degraded: %u tex, %lu KiB\n", usage.degradedTextures, (unsigned long)(usage.degradedBytes / 1024));
     if (grantText[0])
         iprintf("%s\n", grantText);
     if (lastFailure[0])

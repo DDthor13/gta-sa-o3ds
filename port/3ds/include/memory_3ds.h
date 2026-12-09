@@ -38,6 +38,8 @@ struct PortMemoryUsage {
     size_t freeVram;
     size_t streamingResident;
     size_t streamingBuffers;
+    unsigned int degradedTextures;
+    size_t degradedBytes;
 };
 
 #ifdef __cplusplus
@@ -64,6 +66,7 @@ size_t PortMemoryWorkerStackLeave(PortWorkerStackWatermark *watermark);
 
 void PortMemoryTextureAlloc(size_t bytes, int onVram);
 void PortMemoryTextureFree(size_t bytes, int onVram);
+void PortMemoryTextureDegraded(size_t bytes);
 void PortMemoryRasterAlloc(size_t bytes);
 void PortMemoryRasterFree(size_t bytes);
 void PortMemoryRenderTargetAlloc(size_t bytes);
