@@ -27,6 +27,8 @@ const char FLUSH_EXPLICIT_MARKER[] = "sdmc:/3ds/gtasa/user/flush-explicit";
 // task-8.9: port threads stay on core 0
 const char CORE0_ONLY_MARKER[] = "sdmc:/3ds/gtasa/user/core0-only";
 const char DRAW_DISTANCE_FILE[] = "sdmc:/3ds/gtasa/user/draw-distance";
+// task-6.34: CD-order, unbounded streaming for comparison
+const char STREAM_LEGACY_MARKER[] = "sdmc:/3ds/gtasa/user/stream-legacy";
 const size_t MAX_CACHED_DIRECTORIES = 64;
 const size_t MAX_CACHED_DIRECTORY_ENTRIES = 2048;
 const size_t MAX_CACHED_PATH_LENGTH = 1024;
@@ -265,6 +267,11 @@ int PortReadTestInputScript(char *text, unsigned size)
 bool PortTestFlushExplicitRequested()
 {
     return access(FLUSH_EXPLICIT_MARKER, F_OK) == 0;
+}
+
+bool PortTestStreamLegacyRequested()
+{
+    return access(STREAM_LEGACY_MARKER, F_OK) == 0;
 }
 
 bool PortTestCore0Requested()

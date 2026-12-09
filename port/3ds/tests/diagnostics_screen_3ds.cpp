@@ -197,6 +197,15 @@ const char *MeterRow(const char *name, const char *amount, const char *percent)
 }
 
 // Header row: left text, marker at the end
+// task-8.10: two update group cells
+const char *GameRow(const char *left, const char *leftMs, const char *leftShare, const char *right,
+                    const char *rightMs, const char *rightShare)
+{
+    static char row[48];
+    snprintf(row, sizeof(row), "%-6s%5s ms%5s %-6s%5s ms%5s", left, leftMs, leftShare, right, rightMs, rightShare);
+    return row;
+}
+
 const char *HeaderRow(const char *left, const char *right)
 {
     static char row[41];
@@ -337,7 +346,7 @@ void CheckStartup()
     CHECK(RowIs(11, "tex    n/a"));
     CHECK(RowIs(12, "model  n/a"));
     CHECK(RowIs(13, "gx buf n/a"));
-    CHECK(RowIs(14, " LOAD  FRAME  STREAM  EVENTS  SETUP  LOG"));
+    CHECK(RowIs(14, " LOAD FRAME GAME STREAM EVENTS SETUP LOG"));
     // Selected tab inverted
     CHECK(background[14][1] == WHITE && background[14][7] != WHITE);
     CHECK(topCalls == 0 && hasStereoCalls == 0 && presentWithoutFlush == 0);
@@ -412,7 +421,7 @@ void CheckLoad()
 void CheckFrame()
 {
     PortDiagScreenNextPage();
-    CHECK(RowIs(14, " LOAD  FRAME  STREAM  EVENTS  SETUP  LOG"));
+    CHECK(RowIs(14, " LOAD FRAME GAME STREAM EVENTS SETUP LOG"));
     CHECK(background[14][7] == WHITE && background[14][1] != WHITE);
     CHECK(RowIs(3, "frame  n/a"));
     CHECK(RowIs(4, "game   n/a"));
@@ -470,11 +479,50 @@ void CheckFrame()
     CHECK(ColorOf(3, "125%") == WARN);
 }
 
+// task-8.10: update split, two columns of groups
+void CheckGame()
+{
+    PortDiagScreenNextPage();
+    CHECK(RowIs(3, "stream n/a          camera n/a"));
+    CHECK(background[14][12] == WHITE && background[14][7] != WHITE);
+    CHECK(ColorOf(3, "n/a") == DIM);
+    CHECK(RowIs(10, "coll   n/a          other  n/a"));
+    CHECK(RowIs(11, MeterRow("update", "18.2/33.3 ms", "54%")));
+    CHECK(RowIs(12, "units  n/a"));
+    CHECK(RowIs(13, "coll   n/a"));
+    const long long ms[16] = {1000, 800, 500, 3100, 2000, 1500, 200, 400, 700, 600, 50, 300, 500, 300, 400, 5850};
+    for (int group = 0; group < 16; group++)
+        PortDiagScreenFigure((PortScreenFigure)(PORT_FIGURE_UPDATE_STREAM + group), ms[group], 18200);
+    PortDiagScreenFigure(PORT_FIGURE_PEDS, 12, 0);
+    PortDiagScreenFigure(PORT_FIGURE_VEHICLES, 8, 0);
+    PortDiagScreenFigure(PORT_FIGURE_OBJECTS, 140, 0);
+    PortDiagScreenFigure(PORT_FIGURE_COLLISIONS, 420, 0);
+    PortDiagScreenFigure(PORT_FIGURE_COLLISION_REPEATS, 35, 0);
+    PortDiagScreenFigure(PORT_FIGURE_COLLISION_STUCK, 2, 0);
+    Touch(13, 14);
+    CHECK(RowIs(3, GameRow("stream", "1.0", "5%", "camera", "0.7", "3%")));
+    CHECK(RowIs(4, GameRow("script", "0.8", "4%", "fx", "0.6", "3%")));
+    CHECK(RowIs(5, GameRow("pop", "0.5", "2%", "plants", "0.0", "0%")));
+    // Under 0.1 ms: grey
+    CHECK(ColorOf(5, "plants") == WHITE && ColorOf(5, "0.0") == DIM);
+    CHECK(RowIs(6, GameRow("peds", "3.1", "17%", "shadow", "0.3", "1%")));
+    CHECK(ColorOf(6, "3.1") == WHITE);
+    CHECK(RowIs(7, GameRow("veh", "2.0", "10%", "audio", "0.5", "2%")));
+    CHECK(RowIs(8, GameRow("anim", "1.5", "8%", "vis", "0.3", "1%")));
+    CHECK(RowIs(9, GameRow("world", "0.2", "1%", "pre", "0.4", "2%")));
+    CHECK(RowIs(10, GameRow("coll", "0.4", "2%", "other", "5.8", "32%")));
+    CHECK(RowIs(12, "units  12 peds, 8 cars, 140 objects"));
+    CHECK(RowIs(13, "coll   420 tests, 35 repeats, 2 stuck"));
+    // The frame page names the two largest
+    Touch(8, 14);
+    CHECK(RowIs(13, "update other 5.8 ms, peds 3.1 ms"));
+}
+
 // Loading page through the tab, rates per second
 void CheckStream()
 {
-    Touch(14, 14);
-    CHECK(background[14][14] == WHITE);
+    Touch(19, 14);
+    CHECK(background[14][19] == WHITE);
     CHECK(RowIs(3, "SD     n/a"));
     CHECK(RowIs(4, "reader n/a"));
     CHECK(RowIs(5, "read   n/a"));
@@ -490,7 +538,9 @@ void CheckStream()
     PortDiagScreenFigure(PORT_FIGURE_SD_READS, 38, 1000000);
     PortDiagScreenFigure(PORT_FIGURE_SD_BUSY, 480000, 2000000);
     PortDiagScreenFigure(PORT_FIGURE_SD_BUSY, 120000, 1000000);
-    PortDiagScreenFigure(PORT_FIGURE_CONVERSIONS, 3, 0);
+    PortDiagScreenFigure(PORT_FIGURE_CONVERSIONS, 90, 1000000);
+    PortDiagScreenFigure(PORT_FIGURE_CONVERT_TIME, 2400, 0);
+    PortDiagScreenFigure(PORT_FIGURE_CONVERT_LATE, 1, 30);
     PortDiagScreenFigure(PORT_FIGURE_QUEUE, 12, 0);
     PortDiagScreenFigure(PORT_FIGURE_OLDEST, 1200, 0);
     PortDiagScreenFigure(PORT_FIGURE_STALL, 84000, 0);
@@ -504,9 +554,11 @@ void CheckStream()
     // Peak per second of an earlier, longer interval
     CHECK(barPeak[4] == 56 + 240 * 88 / 1000 - 2);
     CHECK(RowIs(5, "read   3.1 ms per read"));
-    CHECK(RowIs(6, "conv   3 per frame"));
-    CHECK(RowIs(7, "queue  12 waiting"));
-    CHECK(RowIs(8, "oldest 1.2 s waiting"));
+    CHECK(RowIs(6, "conv   2.4 ms/frame, 90/s, 1 late"));
+    // A frame late by its conversion warns
+    CHECK(ColorOf(6, "2.4") == WARN);
+    CHECK(RowIs(7, "queue  12 waiting at most"));
+    CHECK(RowIs(8, "oldest 1.2 s waiting at most"));
     CHECK(RowIs(9, "stall  84.0 ms longest load"));
     CHECK(RowIs(10, "subst  0 textures, 0 KiB"));
     CHECK(RowIs(11, "alloc  0 refused"));
@@ -536,7 +588,7 @@ void CheckEvents()
 {
     // Not on the tab row: the next page
     Touch(20, 5);
-    CHECK(background[14][22] == WHITE);
+    CHECK(background[14][25] == WHITE);
     CHECK(RowIs(3, "   0:19 3 heap allocations refused"));
     CHECK(ColorOf(3, "3 heap") == BAD);
     CHECK(RowIs(4, "   0:18 4 textures substituted"));
@@ -586,42 +638,59 @@ void CheckEvents()
     CHECK(RowIs(0, HeaderRow("FPS 29.4  10s 29.4  MAX 34 ms", " !2 ")));
 }
 
-// Settings page: texts, battery, grant lines
+// Settings page: launch facts first, coloured
 void CheckSetup()
 {
-    Touch(30, 14);
+    Touch(32, 14);
     CHECK(RowIs(3, "build  n/a"));
-    CHECK(RowIs(4, "scale  n/a"));
-    CHECK(RowIs(5, "flush  n/a"));
-    CHECK(RowIs(6, "cores  n/a"));
-    CHECK(RowIs(7, "thread mix on 2, cd on 0, ogg off"));
+    CHECK(RowIs(4, "memory n/a"));
+    CHECK(RowIs(5, "heap   n/a"));
+    CHECK(ColorOf(5, "heap") == DIM);
+    CHECK(RowIs(6, "thread mix on 2, cd on 0, ogg off"));
+    // A started thread off core 2 warns
+    CHECK(ColorOf(6, "mix on 2") == WARN);
+    CHECK(RowIs(7, "cores  n/a"));
     CHECK(RowIs(8, "cpu    n/a"));
-    CHECK(RowIs(9, "batt   4/5, charging"));
-    CHECK(RowIs(10, "grant n/a"));
-    CHECK(RowIs(11, ""));
+    CHECK(RowIs(9, "scale  n/a"));
+    CHECK(RowIs(10, "flush  n/a"));
+    CHECK(RowIs(11, "batt   4/5, charging"));
+    CHECK(RowIs(12, ""));
     CHECK(RowIs(13, "keys   Sel+Right page, Sel+Left log"));
-    PortDiagScreenText(PORT_TEXT_BUILD, "fee656a5d+");
+    PortDiagScreenText(PORT_TEXT_BUILD, "fee656a5d+ 3dsx");
     PortDiagScreenText(PORT_TEXT_FLUSH, "blanket, whole linear heap");
     PortDiagScreenText(PORT_TEXT_CORES, "main on 0, core 1 limit 0%");
     PortDiagScreenText(PORT_TEXT_CPU, "804 MHz, L2 on, requested");
     PortDiagScreenDrawDistance("0.700 file");
     PortDiagScreenGrant("grant 98304 of 126976 KiB (full)\nheap 36864 KiB, linear 61440 KiB\nmemtype 6, region 124928 KiB");
-    CHECK(RowIs(1, HeaderRow("fee656a5d+       PLAYING_GAME", "0:27")));
-    CHECK(RowIs(3, "build  fee656a5d+"));
-    CHECK(RowIs(4, "scale  0.700 file"));
-    CHECK(RowIs(5, "flush  blanket, whole linear heap"));
-    CHECK(RowIs(6, "cores  main on 0, core 1 limit 0%"));
+    CHECK(RowIs(1, HeaderRow("fee656a5d+ 3dsx  PLAYING_GAME", "0:27")));
+    CHECK(RowIs(3, "build  fee656a5d+ 3dsx"));
+    CHECK(RowIs(4, "memory full, 98304 of 126976 KiB"));
+    CHECK(ColorOf(4, "full") == GOOD && ColorOf(4, "98304") == WHITE);
+    CHECK(RowIs(5, "heap 36864 KiB, linear 61440 KiB"));
+    CHECK(RowIs(7, "cores  main on 0, core 1 limit 0%"));
     CHECK(RowIs(8, "cpu    804 MHz, L2 on, requested"));
-    CHECK(RowIs(10, "grant 98304 of 126976 KiB (full)"));
-    CHECK(RowIs(11, "heap 36864 KiB, linear 61440 KiB"));
+    CHECK(RowIs(9, "scale  0.700 file"));
+    CHECK(RowIs(10, "flush  blanket, whole linear heap"));
     CHECK(RowIs(12, "memtype 6, region 124928 KiB"));
+    // Each mode has its colour
+    PortDiagScreenGrant("grant 65536 of 126976 KiB (reduced)\nheap 36864 KiB, linear 28672 KiB\nmemtype 6, region 124928 KiB");
+    CHECK(RowIs(4, "memory reduced, 65536 of 126976 KiB"));
+    CHECK(ColorOf(4, "reduced") == WARN);
+    PortDiagScreenGrant("grant 0 of 126976 KiB (insufficient)\nheap 0 KiB, linear 0 KiB\nmemtype 6, region 124928 KiB");
+    CHECK(ColorOf(4, "insufficient") == BAD);
+    PortDiagScreenGrant("grant 98304 of 126976 KiB (full)\nheap 36864 KiB, linear 61440 KiB\nmemtype 6, region 124928 KiB");
+    // Every started thread on core 2
+    PortDiagScreenThreads("cores: mix 2 cd 2 ogg -\nbusy %: mix 41.2 cd 0.4 ogg 9.9");
+    Touch(32, 14);
+    CHECK(RowIs(6, "thread mix on 2, cd on 2, ogg off"));
+    CHECK(ColorOf(6, "mix on 2") == GOOD);
     // Battery read every 10 s
     batteryCharging = 0;
     batteryLevel = 3;
     Advance(1100);
-    CHECK(RowIs(9, "batt   4/5, charging"));
+    CHECK(RowIs(11, "batt   4/5, charging"));
     Advance(10000);
-    CHECK(RowIs(9, "batt   3/5"));
+    CHECK(RowIs(11, "batt   3/5"));
     // Back to the first page after the last
     PortDiagScreenNextPage();
     Decode();
@@ -671,13 +740,13 @@ void CheckLog()
 {
     reportCount = 0;
     Touch(37, 14);
-    CHECK(reportCount == 3 + 5 * 11);
+    CHECK(reportCount == 3 + 6 * 11);
     CHECK(reportsUnderLock == 0);
     CHECK(strcmp(lastEvent, "screen: pages written") == 0);
     char line[96];
     snprintf(line, sizeof(line), "screen: header: %s", HeaderRow("FPS 29.4  10s 29.4  MAX 34 ms", " !2 "));
     CHECK(Reported(line));
-    snprintf(line, sizeof(line), "screen: header: %s", HeaderRow("fee656a5d+       PLAYING_GAME", "0:41"));
+    snprintf(line, sizeof(line), "screen: header: %s", HeaderRow("fee656a5d+ 3dsx  PLAYING_GAME", "0:41"));
     CHECK(Reported(line));
     CHECK(Reported("screen: header: 21s ago frame 250 ms: game 98, draw 40"));
     snprintf(line, sizeof(line), "screen: LOAD: %s", MeterRow("mix c2", "412/1000 ms/s", "41%"));
@@ -685,14 +754,16 @@ void CheckLog()
     snprintf(line, sizeof(line), "screen: LOAD: %s", MeterRow("heap", "36.8/48.0 MiB", "76%"));
     CHECK(Reported(line));
     CHECK(Reported("screen: FRAME: long   250 ms: game 98, draw 40"));
+    CHECK(Reported("screen: GAME: units  12 peds, 8 cars, 140 objects"));
     CHECK(Reported("screen: STREAM: SD     1.20 MiB/s, 38 reads/s"));
     CHECK(Reported("screen: EVENTS:    0:20 frame 250 ms: game 98, draw 40"));
-    CHECK(Reported("screen: SETUP: thread mix on 2, cd on 0, ogg off"));
+    CHECK(Reported("screen: SETUP: thread mix on 2, cd on 2, ogg off"));
+    CHECK(Reported("screen: SETUP: memory full, 98304 of 126976 KiB"));
     CHECK(Contains("0s ago pages written to the log"));
     // The chord entry point does the same
     reportCount = 0;
     PortDiagScreenLogPages();
-    CHECK(reportCount == 58);
+    CHECK(reportCount == 69);
     CHECK(lockDepth == 0);
 }
 
@@ -705,6 +776,7 @@ int main()
     CheckHeader();
     CheckLoad();
     CheckFrame();
+    CheckGame();
     CheckStream();
     CheckEvents();
     CheckSetup();

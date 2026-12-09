@@ -92,6 +92,8 @@ enum Page
 {
     PAGE_LOAD,
     PAGE_FRAME,
+    // task-8.10: update split by group
+    PAGE_GAME,
     PAGE_STREAM,
     PAGE_EVENTS,
     PAGE_SETUP,
@@ -107,8 +109,13 @@ struct Tab
 };
 
 // The last tab writes the log
+// task-8.10: superseded, five pages
+// const Tab tabs[PAGES + 1] = {
+//     {"LOAD", 0, 6}, {"FRAME", 6, 13}, {"STREAM", 13, 21}, {"EVENTS", 21, 29}, {"SETUP", 29, 36}, {"LOG", 36, 40},
+// };
 const Tab tabs[PAGES + 1] = {
-    {"LOAD", 0, 6}, {"FRAME", 6, 13}, {"STREAM", 13, 21}, {"EVENTS", 21, 29}, {"SETUP", 29, 36}, {"LOG", 36, 40},
+    {"LOAD", 0, 5},     {"FRAME", 5, 11},  {"GAME", 11, 16}, {"STREAM", 16, 23},
+    {"EVENTS", 23, 30}, {"SETUP", 30, 36}, {"LOG", 36, 40},
 };
 const int LOG_LINES = HEADER_ROWS + PAGES * PAGE_ROWS;
 
@@ -169,9 +176,19 @@ char threadsText[96];
 // task-8.10: load rows, label and core
 const int THREAD_ROWS = 3;
 char threadNames[THREAD_ROWS][8] = {"mix", "cd", "ogg"};
+// Started threads, and those off core 2
+int threadsStarted;
+int threadsOffCore2;
+// task-8.10: update group names, figure order
+const int UPDATE_GROUPS = PORT_FIGURE_UPDATE_OTHER - PORT_FIGURE_UPDATE_STREAM + 1;
+const char *const updateNames[UPDATE_GROUPS] = {"stream", "script", "pop",    "peds",   "veh",   "anim", "world", "coll",
+                                                "camera", "fx",     "plants", "shadow", "audio", "vis",  "pre",   "other"};
 // task-8.5: frame cost counters
 // task-8.10: superseded, the pages take figures
 // char countersText[480];
+// task-8.10: superseded, update groups are figures
+// // task-8.8: update time per stage, three rows
+// char updateSplitText[160];
 // task-6.29: superseded block print time
 // unsigned long long countersTicks;
 unsigned long long refreshTicks;
@@ -620,6 +637,31 @@ void BuildLoad(Row *page)
     Meter(page[10], "gx buf", PORT_FIGURE_COMMANDS, UNIT_KIB, 0);
 }
 
+// task-8.10: two largest update groups
+void UpdateLeaders(Row &row)
+{
+    int first = -1, second = -1;
+    for (int group = 0; group < UPDATE_GROUPS; group++) {
+        const Figure &figure = figures[PORT_FIGURE_UPDATE_STREAM + group];
+        if (!figure.set)
+            continue;
+        if (first < 0 || figure.value > figures[PORT_FIGURE_UPDATE_STREAM + first].value) {
+            second = first;
+            first = group;
+        } else if (second < 0 || figure.value > figures[PORT_FIGURE_UPDATE_STREAM + second].value)
+            second = group;
+    }
+    Name(row, "update");
+    if (first < 0 || second < 0) {
+        Write(row, VALUE_COLUMN, DIM, "n/a");
+        return;
+    }
+    char a[16], b[16];
+    Put(row, VALUE_COLUMN, NORMAL, "%s %s ms, %s %s ms", updateNames[first],
+        Ms(a, figures[PORT_FIGURE_UPDATE_STREAM + first].value), updateNames[second],
+        Ms(b, figures[PORT_FIGURE_UPDATE_STREAM + second].value));
+}
+
 void BuildFrame(Row *page)
 {
     char a[16], b[16], c[16];
@@ -649,7 +691,47 @@ void BuildFrame(Row *page)
         Write(page[8], VALUE_COLUMN, ms <= 50 ? GOOD : ms <= 100 ? WARN : BAD, text);
     }
     TextRow(page[9], "stages", texts[PORT_TEXT_DRAW_STAGES]);
-    TextRow(page[10], "update", texts[PORT_TEXT_UPDATE_PARTS]);
+    // task-8.10: superseded, the three largest groups
+    // TextRow(page[10], "update", texts[PORT_TEXT_UPDATE_PARTS]);
+    UpdateLeaders(page[10]);
+}
+
+// task-8.10: one group: name, ms, share of update
+void UpdateCell(Row &row, int column, int group)
+{
+    const Figure &figure = figures[PORT_FIGURE_UPDATE_STREAM + group];
+    Write(row, column, NORMAL, updateNames[group]);
+    if (!figure.set) {
+        Write(row, column + 7, DIM, "n/a");
+        return;
+    }
+    char a[16];
+    // Under 0.1 ms: grey
+    Color color = figure.value < 100 ? DIM : NORMAL;
+    PutRight(row, column + 11, color, "%s", Ms(a, figure.value));
+    Write(row, column + 12, color, "ms");
+    if (figure.capacity > 0)
+        PutRight(row, column + 19, color, "%ld%%", (long)(figure.value * 100 / figure.capacity));
+}
+
+// task-8.10: update split, two columns of eight
+void BuildGame(Row *page)
+{
+    char a[16], b[16], c[16];
+    for (int row = 0; row < 8; row++) {
+        Clear(page[row], NORMAL);
+        UpdateCell(page[row], 0, row);
+        UpdateCell(page[row], 20, row + 8);
+    }
+    Meter(page[8], "update", PORT_FIGURE_GAME, UNIT_MS, BUDGET_US);
+    Name(page[9], "units");
+    if (!Missing(page[9], figures[PORT_FIGURE_PEDS]))
+        Put(page[9], VALUE_COLUMN, NORMAL, "%s peds, %s cars, %s objects", Count(a, figures[PORT_FIGURE_PEDS].value),
+            Count(b, figures[PORT_FIGURE_VEHICLES].value), Count(c, figures[PORT_FIGURE_OBJECTS].value));
+    Name(page[10], "coll");
+    if (!Missing(page[10], figures[PORT_FIGURE_COLLISIONS]))
+        Put(page[10], VALUE_COLUMN, NORMAL, "%s tests, %s repeats, %s stuck", Count(a, figures[PORT_FIGURE_COLLISIONS].value),
+            Count(b, figures[PORT_FIGURE_COLLISION_REPEATS].value), Count(c, figures[PORT_FIGURE_COLLISION_STUCK].value));
 }
 
 void BuildStream(Row *page)
@@ -673,19 +755,25 @@ void BuildStream(Row *page)
         Put(page[2], VALUE_COLUMN, NORMAL, "%s ms per read", reads.value ? Ms(a, busy.value / reads.value) : "0.0");
     const Figure &conversions = figures[PORT_FIGURE_CONVERSIONS];
     Name(page[3], "conv");
-    if (!Missing(page[3], conversions))
-        Put(page[3], VALUE_COLUMN, NORMAL, "%s per frame", Count(a, conversions.value));
+    // task-8.10: superseded, time, rate and late frames
+    // if (!Missing(page[3], conversions))
+    //     Put(page[3], VALUE_COLUMN, NORMAL, "%s per frame", Count(a, conversions.value));
+    if (!Missing(page[3], conversions)) {
+        const Figure &late = figures[PORT_FIGURE_CONVERT_LATE];
+        Put(page[3], VALUE_COLUMN, late.value ? WARN : NORMAL, "%s ms/frame, %ld/s, %ld late",
+            Ms(a, figures[PORT_FIGURE_CONVERT_TIME].value), (long)PerSecond(conversions), (long)late.value);
+    }
     const Figure &queue = figures[PORT_FIGURE_QUEUE];
     if (queue.set && queue.capacity > 0)
         Meter(page[4], "queue", PORT_FIGURE_QUEUE, UNIT_REQUESTS, 0);
     else {
         Name(page[4], "queue");
         if (!Missing(page[4], queue))
-            Put(page[4], VALUE_COLUMN, NORMAL, "%ld waiting", (long)queue.value);
+            Put(page[4], VALUE_COLUMN, NORMAL, "%ld waiting at most", (long)queue.value);
     }
     Name(page[5], "oldest");
     if (!Missing(page[5], figures[PORT_FIGURE_OLDEST]))
-        Put(page[5], VALUE_COLUMN, NORMAL, "%s s waiting", Ms(a, figures[PORT_FIGURE_OLDEST].value));
+        Put(page[5], VALUE_COLUMN, NORMAL, "%s s waiting at most", Ms(a, figures[PORT_FIGURE_OLDEST].value));
     Name(page[6], "stall");
     if (!Missing(page[6], figures[PORT_FIGURE_STALL]))
         Put(page[6], VALUE_COLUMN, NORMAL, "%s ms longest load", Ms(a, figures[PORT_FIGURE_STALL].value));
@@ -726,32 +814,83 @@ void BuildEvents(Row *page, unsigned long long now)
     }
 }
 
+// task-8.10: superseded, launch facts first
+// void BuildSetup(Row *page)
+// {
+//     TextRow(page[0], "build", texts[PORT_TEXT_BUILD]);
+//     TextRow(page[1], "scale", drawDistanceText);
+//     TextRow(page[2], "flush", texts[PORT_TEXT_FLUSH]);
+//     TextRow(page[3], "cores", texts[PORT_TEXT_CORES]);
+//     TextRow(page[4], "thread", texts[PORT_TEXT_THREADS]);
+//     TextRow(page[5], "cpu", texts[PORT_TEXT_CPU]);
+//     TextRow(page[6], "batt", batteryText);
+//     // Grant lines as written, up to three
+//     const char *line = grantText;
+//     for (int i = 7; i < 10; i++) {
+//         Clear(page[i], NORMAL);
+//         if (!*line) {
+//             if (i == 7)
+//                 Write(page[i], 0, DIM, "grant n/a");
+//             continue;
+//         }
+//         int length = 0;
+//         while (line[length] && line[length] != '\n')
+//             length++;
+//         Put(page[i], 0, NORMAL, "%.*s", length, line);
+//         line += length;
+//         if (*line == '\n')
+//             line++;
+//     }
+//     TextRow(page[10], "keys", "Sel+Right page, Sel+Left log");
+// }
+
+// Grant line n (0-2) into buffer, "" if absent
+const char *GrantLine(char *buffer, size_t size, int n)
+{
+    const char *line = grantText;
+    for (int i = 0; i < n && *line; i++) {
+        const char *next = strchr(line, '\n');
+        line = next ? next + 1 : line + strlen(line);
+    }
+    int length = 0;
+    while (line[length] && line[length] != '\n')
+        length++;
+    snprintf(buffer, size, "%.*s", length, line);
+    return buffer;
+}
+
+// task-8.10: launch facts first, coloured
+// - build and form, grant mode, thread cores
 void BuildSetup(Row *page)
 {
+    char line[COLUMNS + 1];
     TextRow(page[0], "build", texts[PORT_TEXT_BUILD]);
-    TextRow(page[1], "scale", drawDistanceText);
-    TextRow(page[2], "flush", texts[PORT_TEXT_FLUSH]);
-    TextRow(page[3], "cores", texts[PORT_TEXT_CORES]);
-    TextRow(page[4], "thread", texts[PORT_TEXT_THREADS]);
+    // "grant G of L KiB (mode)": mode first
+    unsigned long granted = 0, limit = 0;
+    char mode[16] = "";
+    Name(page[1], "memory");
+    if (!grantText[0])
+        Write(page[1], VALUE_COLUMN, DIM, "n/a");
+    else if (sscanf(grantText, "grant %lu of %lu KiB (%15[^)])", &granted, &limit, mode) == 3) {
+        Color color = strcmp(mode, "full") == 0 ? GOOD : strcmp(mode, "reduced") == 0 ? WARN : BAD;
+        int column = Put(page[1], VALUE_COLUMN, color, "%s", mode);
+        Put(page[1], column, NORMAL, ", %lu of %lu KiB", granted, limit);
+    } else
+        Write(page[1], VALUE_COLUMN, NORMAL, GrantLine(line, sizeof(line), 0));
+    Clear(page[2], NORMAL);
+    Write(page[2], 0, grantText[0] ? NORMAL : DIM, grantText[0] ? GrantLine(line, sizeof(line), 1) : "heap   n/a");
+    Name(page[3], "thread");
+    if (!texts[PORT_TEXT_THREADS][0])
+        Write(page[3], VALUE_COLUMN, DIM, "n/a");
+    else
+        Write(page[3], VALUE_COLUMN, threadsOffCore2 ? WARN : threadsStarted ? GOOD : NORMAL, texts[PORT_TEXT_THREADS]);
+    TextRow(page[4], "cores", texts[PORT_TEXT_CORES]);
     TextRow(page[5], "cpu", texts[PORT_TEXT_CPU]);
-    TextRow(page[6], "batt", batteryText);
-    // Grant lines as written, up to three
-    const char *line = grantText;
-    for (int i = 7; i < 10; i++) {
-        Clear(page[i], NORMAL);
-        if (!*line) {
-            if (i == 7)
-                Write(page[i], 0, DIM, "grant n/a");
-            continue;
-        }
-        int length = 0;
-        while (line[length] && line[length] != '\n')
-            length++;
-        Put(page[i], 0, NORMAL, "%.*s", length, line);
-        line += length;
-        if (*line == '\n')
-            line++;
-    }
+    TextRow(page[6], "scale", drawDistanceText);
+    TextRow(page[7], "flush", texts[PORT_TEXT_FLUSH]);
+    TextRow(page[8], "batt", batteryText);
+    Clear(page[9], NORMAL);
+    Write(page[9], 0, NORMAL, GrantLine(line, sizeof(line), 2));
     TextRow(page[10], "keys", "Sel+Right page, Sel+Left log");
 }
 
@@ -763,6 +902,9 @@ void BuildPage(int which, Row *page, unsigned long long now)
         break;
     case PAGE_FRAME:
         BuildFrame(page);
+        break;
+    case PAGE_GAME:
+        BuildGame(page);
         break;
     case PAGE_STREAM:
         BuildStream(page);
@@ -842,6 +984,8 @@ void ParseThreads(const char *text)
     const char *cursor = text + 6;
     int length = 0;
     texts[PORT_TEXT_THREADS][0] = '\0';
+    threadsStarted = 0;
+    threadsOffCore2 = 0;
     for (int i = 0; i < THREAD_ROWS; i++) {
         char label[8], core[4];
         int used = 0;
@@ -849,6 +993,8 @@ void ParseThreads(const char *text)
             break;
         cursor += used;
         snprintf(threadNames[i], sizeof(threadNames[i]), core[0] == '-' ? "%s" : "%s c%s", label, core);
+        threadsStarted += core[0] != '-';
+        threadsOffCore2 += core[0] != '-' && strcmp(core, "2") != 0;
         // "-": not started yet
         char *end = texts[PORT_TEXT_THREADS] + length;
         size_t room = sizeof(texts[PORT_TEXT_THREADS]) - length;
@@ -986,6 +1132,8 @@ void DrawRow(u16 *frame, int row)
 //         AddRows("last failure:");
 //         AddRows(lastFailure);
 //     }
+//     // task-8.8: last, so a full screen drops these first
+//     AddRows(updateSplitText);
 //     for (int row = rowCount; row < SCREEN_ROWS; row++)
 //         rows[row][0] = '\0';
 //     for (int row = 0; row < SCREEN_ROWS; row++) {
@@ -1148,6 +1296,14 @@ void PortDiagScreenThreads(const char *text)
 // {
 //     LockScreen();
 //     snprintf(countersText, sizeof(countersText), "%s", text ? text : "");
+//     LightLock_Unlock(&screenLock);
+// }
+
+// task-8.10: superseded, update groups are figures
+// void PortDiagScreenUpdateSplit(const char *text)
+// {
+//     LockScreen();
+//     snprintf(updateSplitText, sizeof(updateSplitText), "%s", text ? text : "");
 //     LightLock_Unlock(&screenLock);
 // }
 

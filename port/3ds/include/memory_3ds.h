@@ -59,7 +59,10 @@ extern "C" {
 void PortMemoryInit();
 void PortMemorySnapshot(const char *stage);
 // Same lines as periodic, batched reports
+// - task-6.30: without the main-stack scan
 void PortMemoryReport(const char *stage);
+// task-6.30: main-stack scan for lifecycle points
+void PortMemoryStackCheck();
 void PortMemoryGetUsage(PortMemoryUsage *usage);
 
 unsigned int PortMemoryCapStreamingBuffer(unsigned int sectors);

@@ -55,11 +55,19 @@ enum PortScreenFigure
     PORT_FIGURE_SD_KIB,
     PORT_FIGURE_SD_READS,
     PORT_FIGURE_SD_BUSY,
-    // Model conversions per frame
+    // task-8.10: superseded, per interval
+    // // Model conversions per frame
+    // Model conversions; capacity: interval length, us
     PORT_FIGURE_CONVERSIONS,
+    // Conversion time per frame, us
+    PORT_FIGURE_CONVERT_TIME,
+    // Frames late by their conversion; capacity: frames
+    PORT_FIGURE_CONVERT_LATE,
     // Requests waiting; capacity: queue size, or 0
+    // - task-8.10: the most in the interval
     PORT_FIGURE_QUEUE,
     // Age of the oldest waiting request, ms
+    // - task-8.10: the most in the interval
     PORT_FIGURE_OLDEST,
     // Longest synchronous load of the interval, us
     PORT_FIGURE_STALL,
@@ -71,6 +79,32 @@ enum PortScreenFigure
     PORT_FIGURE_LOG,
     // Diagnostics time per frame, us; capacity: mean frame
     PORT_FIGURE_SCREEN,
+    // task-8.10: update time per frame by group, us
+    // - capacity: update time per frame
+    PORT_FIGURE_UPDATE_STREAM,
+    PORT_FIGURE_UPDATE_SCRIPT,
+    PORT_FIGURE_UPDATE_POPULATION,
+    PORT_FIGURE_UPDATE_PEDS,
+    PORT_FIGURE_UPDATE_VEHICLES,
+    PORT_FIGURE_UPDATE_ANIM,
+    PORT_FIGURE_UPDATE_WORLD,
+    PORT_FIGURE_UPDATE_COLLISION,
+    PORT_FIGURE_UPDATE_CAMERA,
+    PORT_FIGURE_UPDATE_EFFECTS,
+    PORT_FIGURE_UPDATE_PLANTS,
+    PORT_FIGURE_UPDATE_SHADOWS,
+    PORT_FIGURE_UPDATE_AUDIO,
+    PORT_FIGURE_UPDATE_VISIBLE,
+    PORT_FIGURE_UPDATE_PRERENDER,
+    PORT_FIGURE_UPDATE_OTHER,
+    // Peds, vehicles, objects updated per frame
+    PORT_FIGURE_PEDS,
+    PORT_FIGURE_VEHICLES,
+    PORT_FIGURE_OBJECTS,
+    // Collision tests per frame: first, repeated, stuck
+    PORT_FIGURE_COLLISIONS,
+    PORT_FIGURE_COLLISION_REPEATS,
+    PORT_FIGURE_COLLISION_STUCK,
     PORT_FIGURES
 };
 
@@ -84,7 +118,8 @@ enum PortScreenText
     PORT_TEXT_THREADS,
     PORT_TEXT_CPU,
     PORT_TEXT_DRAW_STAGES,
-    PORT_TEXT_UPDATE_PARTS,
+    // task-8.10: superseded, update groups are figures
+    // PORT_TEXT_UPDATE_PARTS,
     PORT_TEXTS
 };
 
@@ -103,6 +138,9 @@ void PortDiagScreenThreads(const char *text);
 // task-8.10: superseded, the pages take figures
 // // Counter lines, shown on the next redraw
 // void PortDiagScreenCounters(const char *text);
+// task-8.10: superseded, update groups are figures
+// // task-8.8: update time per stage, up to three rows, shown last
+// void PortDiagScreenUpdateSplit(const char *text);
 // Ticks the last refresh took, drawing and present
 unsigned long long PortDiagScreenRefreshTicks();
 // task-8.10: pages, figures, navigation, log
@@ -124,6 +162,7 @@ static inline void PortDiagScreenDrawDistance(const char *) {}
 static inline void PortDiagScreenThreads(const char *) {}
 // task-8.10: superseded
 // static inline void PortDiagScreenCounters(const char *) {}
+// static inline void PortDiagScreenUpdateSplit(const char *) {}
 static inline unsigned long long PortDiagScreenRefreshTicks()
 {
     return 0;
