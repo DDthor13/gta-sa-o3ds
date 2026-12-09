@@ -25,8 +25,13 @@
 #ifdef PLATFORM_3DS
 // task-8.8: update time per subsystem
 #include "update_stage_3ds.h"
+// task-6.56: render time per stage
+#include "render_stage_3ds.h"
 #else
 #define PORT_UPDATE(stage, statement) statement
+#define PORT_RENDER(stage, statement) statement
+#define PORT_RENDER_BEGIN(name, stage)
+#define PORT_RENDER_END(name)
 #endif
 #include "../FrontEnd/loadingscreen.h"
 #include "../Renderer/specialfx.h"
@@ -259,7 +264,7 @@ bool DoRWStuffStartOfFrame_Horizon(Int16 TopRed, Int16 TopGreen, Int16 TopBlue, 
     DefinedState();
     TheCamera.UpdateViewMatrix();
 
-    CClouds::RenderSkyPolys();
+    PORT_RENDER(PORT_RENDER_SKY, CClouds::RenderSkyPolys());
 
     return true;
 }
@@ -571,34 +576,36 @@ void RenderScene()
 
     if (CMirrors::TypeOfMirror == CMirrors::MIRTYPE_NONE)
     {
+        PORT_RENDER_BEGIN(sky, PORT_RENDER_SKY);
         CMovingThings::Render_BeforeClouds();
         CClouds::Render();
+        PORT_RENDER_END(sky);
     }
 
     RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
     RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)TRUE);
     RwRenderStateSet(rwRENDERSTATESHADEMODE, (void *)rwSHADEMODEGOURAUD);
 
-    DoRWRenderHorizon();
+    PORT_RENDER(PORT_RENDER_SKY, DoRWRenderHorizon());
 
-    CRenderer::RenderRoads();
+    PORT_RENDER(PORT_RENDER_LISTS, CRenderer::RenderRoads());
 
-    CCoronas::RenderReflections();
+    PORT_RENDER(PORT_RENDER_CORONAS, CCoronas::RenderReflections());
 
-    CRenderer::RenderEverythingBarRoads();
+    PORT_RENDER(PORT_RENDER_LISTS, CRenderer::RenderEverythingBarRoads());
 
-    g_breakMan.Render(false);
+    PORT_RENDER(PORT_RENDER_EFFECTS, g_breakMan.Render(false));
 
-    CRenderer::RenderFadingInUnderwaterEntities();
+    PORT_RENDER(PORT_RENDER_ALPHA, CRenderer::RenderFadingInUnderwaterEntities());
 
     if (!bUnderWater)
     {
         RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
-        CWaterLevel::RenderWater();
+        PORT_RENDER(PORT_RENDER_WATER, CWaterLevel::RenderWater());
         RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLBACK);
     }
 
-    CRenderer::RenderFadingInEntities();
+    PORT_RENDER(PORT_RENDER_ALPHA, CRenderer::RenderFadingInEntities());
 
     if (!CMirrors::bRenderingReflection)
     {
@@ -612,6 +619,7 @@ void RenderScene()
         RwCameraSetNearClipPlane(Scene.camera, clipNearOld + n);
         RwCameraBeginUpdate(Scene.camera);
 
+        PORT_RENDER_BEGIN(shadows, PORT_RENDER_SHADOWS);
         CShadows::UpdateStaticShadows();
         // Fix from SilentPatch (MIT, by Silent): the static and stored shadows are drawn with the alpha test off. PC
         // leaves it on, and the shadow functions set its reference to 0, so a pixel needs some alpha: the light patches
@@ -623,33 +631,34 @@ void RenderScene()
         CShadows::RenderStaticShadows();
         CShadows::RenderStoredShadows();
         RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, alphaTestFunction);
+        PORT_RENDER_END(shadows);
 
         RwCameraEndUpdate(Scene.camera);
         RwCameraSetNearClipPlane(Scene.camera, clipNearOld);
         RwCameraBeginUpdate(Scene.camera);
     }
 
-    g_breakMan.Render(true);
+    PORT_RENDER(PORT_RENDER_EFFECTS, g_breakMan.Render(true));
 
-    CPlantMgr::Render();
+    PORT_RENDER(PORT_RENDER_GRASS, CPlantMgr::Render());
 
     RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
 
     if (CMirrors::TypeOfMirror == CMirrors::MIRTYPE_NONE)
     {
-        CClouds::RenderBottomFromHeight();
-        CWeather::RenderRainStreaks();
-        CCoronas::RenderSunReflection();
+        PORT_RENDER(PORT_RENDER_SKY, CClouds::RenderBottomFromHeight());
+        PORT_RENDER(PORT_RENDER_EFFECTS, CWeather::RenderRainStreaks());
+        PORT_RENDER(PORT_RENDER_CORONAS, CCoronas::RenderSunReflection());
     }
 
     if (bUnderWater)
     {
         RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
-        CWaterLevel::RenderWater();
+        PORT_RENDER(PORT_RENDER_WATER, CWaterLevel::RenderWater());
         RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLBACK);
     }
 
-    RenderStencilShadows();
+    PORT_RENDER(PORT_RENDER_SHADOWS, RenderStencilShadows());
 }
 
 void RenderDebugShit()
@@ -658,6 +667,7 @@ void RenderDebugShit()
 
 void RenderEffects()
 {
+    PORT_RENDER_BEGIN(effects, PORT_RENDER_EFFECTS);
     CBirds::Render();
 
     CSkidmarks::Render();
@@ -667,20 +677,24 @@ void RenderEffects()
     CGlass::Render();
 
     CMovingThings::Render();
+    PORT_RENDER_END(effects);
 
-    CVisibilityPlugins::RenderReallyDrawLastObjects();
+    PORT_RENDER(PORT_RENDER_ALPHA, CVisibilityPlugins::RenderReallyDrawLastObjects());
 
-    CCoronas::Render();
+    PORT_RENDER(PORT_RENDER_CORONAS, CCoronas::Render());
 
-    g_fx.Render(TheCamera.m_pRwCamera, false);
+    PORT_RENDER(PORT_RENDER_PARTICLES, g_fx.Render(TheCamera.m_pRwCamera, false));
 
-    CWaterCannons::Render();
+    PORT_RENDER(PORT_RENDER_EFFECTS, CWaterCannons::Render());
 
-    CWaterLevel::RenderWaterFog();
+    PORT_RENDER(PORT_RENDER_WATER, CWaterLevel::RenderWaterFog());
 
+    PORT_RENDER_BEGIN(clouds, PORT_RENDER_SKY);
     CClouds::MovingFogRender();
     CClouds::VolumetricCloudsRender();
+    PORT_RENDER_END(clouds);
 
+    PORT_RENDER_BEGIN(lights, PORT_RENDER_EFFECTS);
     if (CHeli::GetNumberOfHeliSearchLights() || CTheScripts::GetNumberOfSearchLights())
     {
         CHeli::Pre_SearchLightCone();
@@ -698,10 +712,11 @@ void RenderEffects()
     CVehicleRecording::Render();
 
     CPointLights::RenderFogEffect();
+    PORT_RENDER_END(lights);
 
-    CRenderer::RenderFirstPersonVehicle();
+    PORT_RENDER(PORT_RENDER_ALPHA, CRenderer::RenderFirstPersonVehicle());
 
-    CPostEffects::Render();
+    PORT_RENDER(PORT_RENDER_POST, CPostEffects::Render());
 }
 
 // the scaled sizes go through SCALE_HUD_X and SCALE_HUD_Y: written out as `h / 2 + 170.0f * (h / 448.0f)`, cl does each sum's fiadd
@@ -779,7 +794,7 @@ void Render2dStuff()
     CMessages::Display(true);
     CDarkel::DrawMessages();
     CGarages::PrintMessages();
-    RenderFontBuffer();
+    PORT_RENDER(PORT_RENDER_TEXT, RenderFontBuffer());
 }
 
 void drawMenu()
@@ -793,7 +808,7 @@ void Render2dStuffAfterFade()
     CHud::DrawAfterFade();
 
     CMessages::Display(false);
-    RenderFontBuffer();
+    PORT_RENDER(PORT_RENDER_TEXT, RenderFontBuffer());
     CCredits::Render();
 }
 
@@ -992,7 +1007,7 @@ void Idle(void *param)
 
         RenderScene();
 
-        CVisibilityPlugins::RenderWeaponPedsForPC();
+        PORT_RENDER(PORT_RENDER_ALPHA, CVisibilityPlugins::RenderWeaponPedsForPC());
         CVisibilityPlugins::ResetWeaponPedsForPC();
 
         RenderEffects();
@@ -1000,9 +1015,9 @@ void Idle(void *param)
         if ((TheCamera.GetBlurType() == 0 || TheCamera.GetBlurType() == 2) && TheCamera.m_ScreenReductionPercentage > 0.0f)
             TheCamera.SetMotionBlurAlpha(150);
 
-        TheCamera.RenderMotionBlur();
+        PORT_RENDER(PORT_RENDER_POST, TheCamera.RenderMotionBlur());
 
-        Render2dStuff();
+        PORT_RENDER(PORT_RENDER_HUD, Render2dStuff());
     }
     else
     {
@@ -1023,6 +1038,7 @@ void Idle(void *param)
             CShadows::UpdateStaticShadows();
     }
 
+    PORT_RENDER_BEGIN(hud, PORT_RENDER_HUD);
     drawMenu();
 
     RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)NULL);
@@ -1030,8 +1046,9 @@ void Idle(void *param)
 
     Render2dStuffAfterFade();
     CCredits::Render();
+    PORT_RENDER_END(hud);
 
-    DoRWStuffEndOfFrame();
+    PORT_RENDER(PORT_RENDER_END, DoRWStuffEndOfFrame());
 }
 
 RsEventStatus AppEventHandler(RsEvent event, void *param)

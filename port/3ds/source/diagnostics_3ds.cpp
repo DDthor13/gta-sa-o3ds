@@ -23,6 +23,12 @@ const unsigned int MAX_FAILURE_DETAILS = 48;
 const unsigned int RECENT_FAILURE_COUNT = 16;
 const char LOG_PATH[] = "sdmc:/3ds/gtasa/user/headless.log";
 const char PREVIOUS_LOG_PATH[] = "sdmc:/3ds/gtasa/user/headless.prev.log";
+// task-8.19: measurement lines of a scripted run
+const char MEASURE_PATH[] = "sdmc:/3ds/gtasa/user/measure.log";
+const size_t MEASURE_LIMIT = 256 * 1024;
+// Room for the line that says the limit was reached
+const size_t MEASURE_RESERVE = 128;
+const size_t MEASURE_BUFFER_BYTES = 8192;
 const int LOG_FLAGS = O_WRONLY | O_CREAT | O_APPEND | O_SYNC;
 // task-6.42: rotation worker, below the main thread
 const size_t ROTATE_STACK_BYTES = 16 * 1024;
@@ -30,6 +36,14 @@ const int ROTATE_PRIORITY = 0x31;
 // task-6.29: periodic reports, one append per interval
 const unsigned long long REPORT_INTERVAL_MS = 10000;
 const size_t REPORT_BUFFER_BYTES = 8192;
+
+// task-8.19: kept open, appended with the log's flush
+// - no rotation: writers never close, rename or open
+int measureFile = -1;
+size_t measureSize;
+bool measureFull;
+char measureBuffer[MEASURE_BUFFER_BYTES];
+size_t measureUsed;
 
 LightLock diagnosticLock;
 bool diagnosticReady;
@@ -211,11 +225,69 @@ size_t FormatLine(char *line, size_t size, const char *text)
     return length;
 }
 
+// task-8.19: lines that belong in the measurement file
+bool IsMeasurement(const char *text)
+{
+    static const char *const prefixes[] = {
+        "counters snap: ",           "visibility snap: ",        "visibility rest snap: ", "test input: snap: ",
+        "test input: script loaded", "test input: script error", "test switch: player control", "exit requested: ",
+    };
+    for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++)
+        if (strncmp(text, prefixes[i], strlen(prefixes[i])) == 0)
+            return true;
+    return false;
+}
+
+// Pending bytes out in one synced append
+void FlushMeasurement()
+{
+    if (measureFile < 0 || !measureUsed)
+        return;
+    size_t done = 0;
+    while (done < measureUsed) {
+        ssize_t written = write(measureFile, measureBuffer + done, measureUsed - done);
+        if (written <= 0)
+            break;
+        done += (size_t)written;
+    }
+    measureSize += measureUsed;
+    measureUsed = 0;
+}
+
+void AddMeasurement(const char *line, size_t length)
+{
+    if (measureUsed + length > sizeof(measureBuffer))
+        FlushMeasurement();
+    memcpy(measureBuffer + measureUsed, line, length);
+    measureUsed += length;
+}
+
+// A measurement line joins the file
+void QueueMeasurement(const char *text, const char *line, size_t length)
+{
+    if (measureFile < 0 || measureFull || !length || !IsMeasurement(text))
+        return;
+    size_t total = measureSize + measureUsed;
+    if (total + length + MEASURE_RESERVE > MEASURE_LIMIT) {
+        char note[96];
+        snprintf(note, sizeof(note), "measurement log full at %u bytes; later lines dropped", (unsigned)total);
+        char full[MEASURE_RESERVE];
+        size_t fullLength = FormatLine(full, sizeof(full), note);
+        measureFull = true;
+        if (fullLength)
+            AddMeasurement(full, fullLength);
+        return;
+    }
+    AddMeasurement(line, length);
+}
+
 // One synced append: pending reports, then the line
 // - task-6.42: wait: write now even while rotating
 void WriteLog(const char *line, size_t length, bool wait = false)
 {
     unsigned long long start = PortCountersNow();
+    // task-8.19: the measurement file goes out with each flush
+    FlushMeasurement();
     if (rotating && (rotationDone || wait))
         FinishRotation();
     // Rotating: the line joins the waiting reports
@@ -255,6 +327,7 @@ void WriteEvent(const char *text, bool wait = false)
 {
     char line[384];
     size_t length = FormatLine(line, sizeof(line), text);
+    QueueMeasurement(text, line, length);
     if (length)
         WriteLog(line, length, wait);
 }
@@ -356,6 +429,7 @@ void PortDiagReport(const char *event, const char *detail)
     size_t length = FormatLine(line, sizeof(line), text);
 
     LockDiagnostics();
+    QueueMeasurement(text, line, length);
     // Full buffer: write it now rather than drop
     if (reportUsed + length > sizeof(reportBuffer))
         WriteLog(NULL, 0, true);
@@ -363,6 +437,30 @@ void PortDiagReport(const char *event, const char *detail)
     reportUsed += length;
     if (osGetTime() - reportWritten >= REPORT_INTERVAL_MS)
         WriteLog(NULL, 0);
+    LightLock_Unlock(&diagnosticLock);
+    errno = savedError;
+}
+
+// task-8.19: a scripted run starts its own file
+// - called once at start-up, before the game loop
+void PortDiagMeasureBegin()
+{
+    int savedError = errno;
+    LockDiagnostics();
+    if (measureFile >= 0)
+        close(measureFile);
+    measureFile = -1;
+    measureSize = 0;
+    measureUsed = 0;
+    measureFull = false;
+    EnsureUserDirectory();
+    remove(MEASURE_PATH);
+    measureFile = open(MEASURE_PATH, LOG_FLAGS, 0644);
+    if (measureFile < 0) {
+        char text[64];
+        snprintf(text, sizeof(text), "measure log failed errno=%d", errno);
+        WriteEvent(text);
+    }
     LightLock_Unlock(&diagnosticLock);
     errno = savedError;
 }

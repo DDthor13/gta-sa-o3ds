@@ -5,8 +5,31 @@ option(GTASA_3DS_DIAGNOSTICS_SCREEN "Show bottom-screen diagnostics in test buil
 option(GTASA_3DS_COUNTERS "Report frame cost counters in test builds" ON)
 # task-8.8: needs the counters
 option(GTASA_3DS_UPDATE_STAGES "Time the game update per subsystem in test builds" ON)
+# task-6.52: needs the update stages
+option(GTASA_3DS_VIS_PARTS "Time render-list decisions in test builds" OFF)
+# task-6.56: needs the counters
+option(GTASA_3DS_RENDER_STAGES "Time the render part of the frame per stage in test builds" ON)
 set(GTASA_3DS_TEST_GRANT_MIB 0 CACHE STRING "Test builds: pretend the memory grant is this many MiB; 0 is off")
 set(GTASA_3DS_RENDER_DEBUG 0 CACHE STRING "Test builds: world colour debug mode (render_3ds.cpp); 0 is off")
+
+# task-8.15: code generation candidates, both off by default
+# - the level goes after the build type's own, so it wins
+# - LTO covers every unit built in this tree, not the libctru and citro3d archives
+set(GTASA_3DS_OPT_LEVEL "" CACHE STRING "Test builds: optimisation level such as O3 for every unit; empty keeps the build type's")
+option(GTASA_3DS_LTO "Test builds: link-time optimisation of every unit built here" OFF)
+set(GTASA_3DS_LTO_JOBS 8 CACHE STRING "Link-time optimisation partitions built at once")
+if(GTASA_3DS_OPT_LEVEL)
+  add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-${GTASA_3DS_OPT_LEVEL}>)
+endif()
+if(GTASA_3DS_LTO)
+  add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-flto=${GTASA_3DS_LTO_JOBS}>)
+  # The link line carries the level the units were built at
+  if(GTASA_3DS_OPT_LEVEL)
+    add_link_options(-flto=${GTASA_3DS_LTO_JOBS} -${GTASA_3DS_OPT_LEVEL})
+  else()
+    add_link_options(-flto=${GTASA_3DS_LTO_JOBS} -O2)
+  endif()
+endif()
 
 get_filename_component(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../.. ABSOLUTE)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -39,6 +62,12 @@ if(GTASA_3DS_COUNTERS)
   target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_COUNTERS=1)
   if(GTASA_3DS_UPDATE_STAGES)
     target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_UPDATE_STAGES=1)
+    if(GTASA_3DS_VIS_PARTS)
+      target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_VIS_PARTS=1)
+    endif()
+  endif()
+  if(GTASA_3DS_RENDER_STAGES)
+    target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_RENDER_STAGES=1)
   endif()
 endif()
 if(GTASA_3DS_TEST_GRANT_MIB GREATER 0)
@@ -172,6 +201,7 @@ set(PLATFORM_GAME_SOURCES
   source/pipes_3ds.cpp
   source/skin_3ds.cpp
   source/skin_queue_3ds.cpp
+  source/grass_3ds.cpp
   source/texcache_reader_3ds.cpp
   source/vehicle_pipe_3ds.cpp
   source/matfx_3ds.cpp
@@ -194,6 +224,7 @@ add_library(gtasa_platform OBJECT
   source/counters_3ds.cpp
   source/threads_3ds.cpp
   source/draw_distance_3ds.cpp
+  source/vehicle_lod_3ds.cpp
   source/colcache_3ds.cpp
   source/ctru_abi_3ds.c
   ${LINUX_PORT}/platform/crt.c

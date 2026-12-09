@@ -15,6 +15,11 @@ set_property(TARGET draw_distance_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(draw_distance_3ds_test PRIVATE ../include)
 add_test(NAME draw_distance_3ds COMMAND draw_distance_3ds_test)
 
+add_executable(vehicle_lod_3ds_test vehicle_lod_3ds.cpp ../source/vehicle_lod_3ds.cpp ../source/draw_distance_3ds.cpp)
+set_property(TARGET vehicle_lod_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(vehicle_lod_3ds_test PRIVATE ../include)
+add_test(NAME vehicle_lod_3ds COMMAND vehicle_lod_3ds_test)
+
 add_executable(persistence_test
   persistence.cpp
   ../source/persistence_3ds.cpp
@@ -41,7 +46,7 @@ add_test(NAME diagnostics_screen_3ds COMMAND diagnostics_screen_3ds_test)
 add_executable(counters_stage_3ds_test counters_stage_3ds.cpp ../source/counters_3ds.cpp)
 target_compile_features(counters_stage_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(counters_stage_3ds_test PRIVATE GTASA_3DS_COUNTERS=1 GTASA_3DS_UPDATE_STAGES=1
-                           GTASA_3DS_DIAGNOSTICS_SCREEN=1)
+                           GTASA_3DS_RENDER_STAGES=1 GTASA_3DS_DIAGNOSTICS_SCREEN=1)
 target_include_directories(counters_stage_3ds_test PRIVATE stubs ../include ../source)
 add_test(NAME counters_stage_3ds COMMAND counters_stage_3ds_test)
 

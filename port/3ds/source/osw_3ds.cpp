@@ -16,7 +16,9 @@
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "draw_distance_3ds.h"
+#include "vehicle_lod_3ds.h"
 #include "diagnostics_screen_3ds.h"
+#include "grass_3ds.h"
 #include "memory_3ds.h"
 #include "heap_split_3ds.h"
 #include "input_3ds.h"
@@ -78,8 +80,11 @@ void PortMakeUserDirectories();
 bool PortTestNewGameRequested();
 int PortReadTestInputScript(char *text, unsigned size);
 bool PortTestFlushExplicitRequested();
+bool PortTestGrassPerPlantRequested();
+bool PortTestGrassGroupedRequested();
 bool PortTestStreamLegacyRequested();
 int PortReadDrawDistanceFile(char *text, unsigned size);
+int PortReadVehicleLodFile(char *text, unsigned size);
 bool PortTestDrawCitro3dRequested();
 bool PortTestDrawCompareRequested();
 void PortRenderSetDirectDraws(bool enabled);
@@ -192,6 +197,20 @@ void ScreenActions(unsigned actions)
 }
 
 // task-8.10: build, cores and clock for the pages
+// task-6.40: both scales on the screen
+// - the draw distance event only at start-up
+void DescribeScales(bool startup = false)
+{
+    char drawDistance[48], vehicleLod[48], text[96];
+    PortDrawDistanceDescribe(drawDistance, sizeof(drawDistance));
+    PortVehicleLodDescribe(vehicleLod, sizeof(vehicleLod));
+    if (startup)
+        PortDiagEvent("draw distance", drawDistance);
+    PortDiagEvent("vehicle lod", vehicleLod);
+    snprintf(text, sizeof(text), "%s, cars %s", drawDistance, vehicleLod);
+    PortDiagScreenDrawDistance(text);
+}
+
 void DescribeSystem()
 {
     char text[48];
@@ -342,6 +361,8 @@ void TestInputLoad()
     int length = PortReadTestInputScript(text, sizeof(text));
     if (length < 0)
         return;
+    // task-8.19: a scripted run keeps its measurements apart
+    PortDiagMeasureBegin();
     int line = length >= (int)sizeof(text) - 1 ? -1 : Port3dsParseInputScript(text, &testInput);
     char detail[32];
     if (line) {
@@ -503,6 +524,10 @@ void TestInputCommandUpdate()
             break;
         case PORT3DS_SCRIPT_WEATHER:
             CWeather::ForceWeatherNow(step.args[0]);
+            break;
+        case PORT3DS_SCRIPT_VEHICLE_LOD:
+            PortVehicleLodSet(step.args[0] / 1000.0f);
+            DescribeScales();
             break;
         }
     }
@@ -927,6 +952,16 @@ int main(int, char **)
     if (flushExplicit)
         PortDiagEvent("test switch", "flush explicit");
     PortGpuSetExplicitFlush(flushExplicit);
+    // task-6.53: grass per plant, or one draw per texture
+    PortGrassMode grassMode = PORT_GRASS_RUNS;
+    if (PortTestGrassPerPlantRequested()) {
+        grassMode = PORT_GRASS_PER_PLANT;
+        PortDiagEvent("test switch", "grass per plant");
+    } else if (PortTestGrassGroupedRequested()) {
+        grassMode = PORT_GRASS_GROUPS;
+        PortDiagEvent("test switch", "grass grouped");
+    }
+    PortGrassSetMode(grassMode);
     // task-6.46: world draw path switches
     bool drawCitro3d = PortTestDrawCitro3dRequested();
     if (drawCitro3d)
@@ -944,10 +979,16 @@ int main(int, char **)
     char drawDistanceFile[32];
     bool drawDistanceFound = PortReadDrawDistanceFile(drawDistanceFile, sizeof(drawDistanceFile)) >= 0;
     PortDrawDistanceLoad(drawDistanceFound ? drawDistanceFile : NULL);
-    char drawDistanceText[48];
-    PortDrawDistanceDescribe(drawDistanceText, sizeof(drawDistanceText));
-    PortDiagEvent("draw distance", drawDistanceText);
-    PortDiagScreenDrawDistance(drawDistanceText);
+    // task-6.40: superseded, both scales together
+    // char drawDistanceText[48];
+    // PortDrawDistanceDescribe(drawDistanceText, sizeof(drawDistanceText));
+    // PortDiagEvent("draw distance", drawDistanceText);
+    // PortDiagScreenDrawDistance(drawDistanceText);
+    // task-6.40: optional vehicle low-detail scale
+    char vehicleLodFile[32];
+    bool vehicleLodFound = PortReadVehicleLodFile(vehicleLodFile, sizeof(vehicleLodFile)) >= 0;
+    PortVehicleLodLoad(vehicleLodFound ? vehicleLodFile : NULL);
+    DescribeScales(true);
     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR) {
         PortDiagFailure("startup initialize", "rsINITIALIZE", 0);
         return 1;

@@ -33,7 +33,14 @@ const char SKIN_INLINE_MARKER[] = "sdmc:/3ds/gtasa/user/skin-inline";
 const char SKIN_VERIFY_MARKER[] = "sdmc:/3ds/gtasa/user/skin-verify";
 // task-6.55: skin jobs joined at each draw
 const char SKIN_JOIN_DRAW_MARKER[] = "sdmc:/3ds/gtasa/user/skin-join-draw";
+// task-6.53: grass one draw per plant, or per texture
+const char GRASS_PER_PLANT_MARKER[] = "sdmc:/3ds/gtasa/user/grass-per-plant";
+const char GRASS_GROUPED_MARKER[] = "sdmc:/3ds/gtasa/user/grass-grouped";
 const char DRAW_DISTANCE_FILE[] = "sdmc:/3ds/gtasa/user/draw-distance";
+// task-6.40: vehicle low-detail switch scale
+const char VEHICLE_LOD_FILE[] = "sdmc:/3ds/gtasa/user/vehicle-lod";
+// task-6.49: texture and streaming caps, MiB
+const char MEMORY_CAPS_FILE[] = "sdmc:/3ds/gtasa/user/memory-caps";
 // task-6.34: CD-order, unbounded streaming for comparison
 const char STREAM_LEGACY_MARKER[] = "sdmc:/3ds/gtasa/user/stream-legacy";
 const size_t MAX_CACHED_DIRECTORIES = 64;
@@ -313,10 +320,44 @@ bool PortTestSkinJoinDrawRequested()
     return access(SKIN_JOIN_DRAW_MARKER, F_OK) == 0;
 }
 
+bool PortTestGrassPerPlantRequested()
+{
+    return access(GRASS_PER_PLANT_MARKER, F_OK) == 0;
+}
+
+bool PortTestGrassGroupedRequested()
+{
+    return access(GRASS_GROUPED_MARKER, F_OK) == 0;
+}
+
 // task-8.7: bytes read, -1 when absent
 int PortReadDrawDistanceFile(char *text, unsigned size)
 {
     FILE *file = fopen(DRAW_DISTANCE_FILE, "rb");
+    if (!file)
+        return -1;
+    size_t length = fread(text, 1, size - 1, file);
+    fclose(file);
+    text[length] = '\0';
+    return (int)length;
+}
+
+// task-6.40: bytes read, -1 when absent
+int PortReadVehicleLodFile(char *text, unsigned size)
+{
+    FILE *file = fopen(VEHICLE_LOD_FILE, "rb");
+    if (!file)
+        return -1;
+    size_t length = fread(text, 1, size - 1, file);
+    fclose(file);
+    text[length] = '\0';
+    return (int)length;
+}
+
+// task-6.49: bytes read, -1 when absent
+int PortReadMemoryCapsFile(char *text, unsigned size)
+{
+    FILE *file = fopen(MEMORY_CAPS_FILE, "rb");
     if (!file)
         return -1;
     size_t length = fread(text, 1, size - 1, file);

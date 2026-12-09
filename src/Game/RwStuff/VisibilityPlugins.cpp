@@ -24,6 +24,7 @@
 #include "../Core/Renderer.h"
 #ifdef PLATFORM_3DS
 #include "visibility_3ds.h"
+#include "vehicle_lod_3ds.h"
 #endif
 
 
@@ -932,6 +933,12 @@ void CVisibilityPlugins::SetRenderWareCamera(RwCamera *pCamera)
     ms_vehicleLod0Dist = 2.0f * SQR(TheCamera.GenerationDistMultiplier * 70.0f);
     ms_vehicleLod1Dist = 2.0f * SQR(TheCamera.GenerationDistMultiplier * 150.0f);
     ms_bigVehicleLod0Dist = 2.0f * SQR(TheCamera.GenerationDistMultiplier * 150.0f);
+#ifdef PLATFORM_3DS
+    // task-6.40: low-detail switch at the PS2's pixel size
+    float lodScale = PortVehicleLodScale();
+    ms_vehicleLod0Dist *= lodScale * lodScale;
+    ms_bigVehicleLod0Dist *= lodScale * lodScale;
+#endif
 
     ms_pedLodDist = 2.0f * SQR(TheCamera.LODDistMultiplier * 60.0f);
     ms_pedFadeDist = 2.0f * SQR(TheCamera.LODDistMultiplier * 70.0f);

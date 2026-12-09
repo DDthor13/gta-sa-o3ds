@@ -1,6 +1,9 @@
 // task-8.8: the update split sums to the update time
 #include "counters_3ds.h"
 #include "update_stage_3ds.h"
+// task-6.56: and the render split to the render time
+#include "render_stage_3ds.h"
+#include "visibility_3ds.h"
 
 #include <3ds.h>
 #include <stdio.h>
@@ -22,6 +25,8 @@ long long figureValue[PORT_FIGURES];
 long long figureCapacity[PORT_FIGURES];
 char countsReport[512];
 int updateReports;
+char renderReport[512];
+int renderReports;
 
 #define CHECK(condition) do { if (!(condition)) { printf("FAIL line %d: %s\n", __LINE__, #condition); failures++; } } while (0)
 
@@ -64,6 +69,69 @@ void Frame(u64 base, bool begin)
     PortCountersFrameEnd();
 }
 
+// task-6.56: a frame rendering from 1 to 20 ms
+// - sky 2, lists 1, detail 2
+// - characters 3, skin 2 nested in them
+// - alpha 2, an alpha-list vehicle 2, its driver 1
+// - other 4: between the stages and to the present
+void RenderFrame(u64 base)
+{
+    static int entities[3];
+    static int vehicle;
+    tick = base;
+    PortCountersFrameStart();
+    tick = base + 1 * MS;
+    PortCountersFrameBegin(tick, tick, tick, 0.0f);
+    tick = base + 2 * MS;
+    int sky = PortRenderStageEnter(PORT_RENDER_SKY);
+    tick = base + 4 * MS;
+    PortRenderStageLeave(sky);
+    tick = base + 5 * MS;
+    int lists = PortRenderStageEnter(PORT_RENDER_LISTS);
+    tick = base + 6 * MS;
+    PortEntityScope outer = PortVisibilityEnter(&entities[0], NULL, PORT_ENTITY_DETAIL, 10.0f);
+    tick = base + 8 * MS;
+    PortVisibilityLeave(outer);
+    outer = PortVisibilityEnter(&entities[1], NULL, PORT_ENTITY_CHARACTER, 10.0f);
+    tick = base + 9 * MS;
+    int skin = PortRenderStageEnter(PORT_RENDER_SKIN);
+    tick = base + 11 * MS;
+    PortRenderStageLeave(skin);
+    PortVisibilityLeave(outer);
+    // Same class: counted, no switch
+    tick = base + 12 * MS;
+    PortVisibilityLeave(PortVisibilityEnter(&entities[2], NULL, PORT_ENTITY_CHARACTER, 10.0f));
+    tick = base + 13 * MS;
+    PortRenderStageLeave(lists);
+    tick = base + 14 * MS;
+    int alpha = PortRenderStageEnter(PORT_RENDER_ALPHA);
+    // In the alpha list buildings stay alpha
+    PortVisibilityLeave(PortVisibilityEnter(&entities[0], NULL, PORT_ENTITY_DETAIL, 10.0f));
+    tick = base + 15 * MS;
+    // and vehicles switch
+    outer = PortVisibilityEnter(&vehicle, NULL, PORT_ENTITY_VEHICLE, 10.0f);
+    tick = base + 16 * MS;
+    // A driver returns to its vehicle
+    PortEntityScope driver = PortVisibilityEnter(&entities[1], NULL, PORT_ENTITY_CHARACTER, 10.0f);
+    tick = base + 17 * MS;
+    PortVisibilityLeave(driver);
+    tick = base + 18 * MS;
+    // The vehicle returns to alpha
+    PortVisibilityLeave(outer);
+    tick = base + 19 * MS;
+    PortRenderStageLeave(alpha);
+    // Outside the lists an entity keeps the stage
+    int hud = PortRenderStageEnter(PORT_RENDER_HUD);
+    PortVisibilityLeave(PortVisibilityEnter(&vehicle, NULL, PORT_ENTITY_VEHICLE, 10.0f));
+    PortRenderStageLeave(hud);
+    tick = base + 20 * MS;
+    PortCountersFramePresent(tick, tick, 0, 0);
+    // After the present, stages are ignored
+    CHECK(PortRenderStageEnter(PORT_RENDER_HUD) == -1);
+    tick = base + FRAME_MS * MS;
+    PortCountersFrameEnd();
+}
+
 }  // namespace
 
 extern "C" {
@@ -83,6 +151,10 @@ void PortDiagReport(const char *event, const char *detail)
         updateReports++;
     } else if (strcmp(event, "counters update counts") == 0)
         snprintf(countsReport, sizeof(countsReport), "%s", detail);
+    else if (strcmp(event, "counters render") == 0) {
+        snprintf(renderReport, sizeof(renderReport), "%s", detail);
+        renderReports++;
+    }
 }
 
 void PortMemoryGetUsage(PortMemoryUsage *usage)
@@ -154,6 +226,18 @@ int main()
     CHECK(Has(" stream=4000 script=1000 "));
     // named stages plus other make the update
     CHECK(Has(" sum=5000 other=996000 "));
+
+    // task-6.56: render stages and other make the render
+    CHECK(PortRenderStageEnter(PORT_RENDER_SKY) == -1);
+    base += 10 * FRAME_MS * MS;
+    renderReports = 0;
+    for (int i = 0; i < 10; i++)
+        RenderFrame(base + (u64)i * FRAME_MS * MS);
+    CHECK(renderReports == 1);
+    CHECK(strstr(renderReport, "n=10 render=19000 sum=15000 other=4000 sky=2000 lists=1000 detail=2000 far=0 "
+                               "veh=2000 char=4000 skin=2000 alpha=2000 water=0 ") == renderReport);
+    CHECK(strstr(renderReport, " hud=0 radar=0 text=0 end=0 switches=16 ") != NULL);
+    CHECK(strstr(renderReport, " ents=1/0/1/3 skins=1") != NULL);
 
     if (failures) {
         printf("%d checks failed\n", failures);

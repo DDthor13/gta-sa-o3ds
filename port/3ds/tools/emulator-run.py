@@ -28,6 +28,12 @@ The game keeps its log in headless.log and the generation before it in
 headless.prev.log. The runner follows both files during the run, so native.log
 holds the whole run in order and the marker is found after a rotation.
 
+A scripted run also writes measure.log beside them: only the script, player
+control, snap and exit lines, never rotated, at most 256 KiB. The runner removes
+a stale copy before the run and saves the file as measure.log next to native.log
+when the run wrote one, so a console run and an emulator run of one script give
+two files that diff.
+
 --sd-file NAME=HOSTFILE (repeatable) places HOSTFILE as NAME under
 sdmc/3ds/gtasa/user/ of the run's profile for this run only; NAME= with no
 host file places an empty marker such as flush-explicit. NAME stays inside the
@@ -115,6 +121,8 @@ RPC_MAX_READ = 32 * 1024
 USER_DIRECTORY = Path("3ds/gtasa/user")
 NATIVE_LOG = Path("3ds/gtasa/user/headless.log")
 PREVIOUS_NATIVE_LOG = Path("3ds/gtasa/user/headless.prev.log")
+# task-8.19: measurement lines of a scripted run
+MEASURE_LOG = Path("3ds/gtasa/user/measure.log")
 LOG_GAP_LINE = b"[runner] native log gap: rotated more than once between reads\n"
 CONTROL_MARKER = "test switch: player control"
 NEW_GAME_MARKER = Path("3ds/gtasa/user/test-new-game")
@@ -732,6 +740,7 @@ def run_attempt(options, profile, app, mode):
     output.mkdir(parents=True)
     native_log = profile / AZAHAR_DATA / "sdmc" / NATIVE_LOG
     previous_log = profile / AZAHAR_DATA / "sdmc" / PREVIOUS_NATIVE_LOG
+    measure_log = profile / AZAHAR_DATA / "sdmc" / MEASURE_LOG
     native = NativeLogTail(native_log, previous_log)
     emulator_log = profile / AZAHAR_DATA / "log" / "azahar_log.txt"
     result = {
@@ -741,6 +750,7 @@ def run_attempt(options, profile, app, mode):
         "screenshots": False,
         "fault": None,
         "error": None,
+        "measure_log_bytes": None,
     }
     pid = None
     try:
@@ -748,6 +758,8 @@ def run_attempt(options, profile, app, mode):
         emulator_log.parent.mkdir(parents=True, exist_ok=True)
         native_log.write_text("", encoding="utf-8")
         previous_log.unlink(missing_ok=True)
+        # task-8.19: a stale file is not this run's
+        measure_log.unlink(missing_ok=True)
         emulator_log.write_text("", encoding="utf-8")
         configure_profile(profile, mode)
         # task-8.7: superseded, without the draw distance file
@@ -816,6 +828,10 @@ def run_attempt(options, profile, app, mode):
         native.poll()
         (output / "native.log").write_bytes(bytes(native.stream))
         result["native_log_gaps"] = native.gaps
+        # task-8.19: only a scripted run writes it
+        if measure_log.is_file():
+            shutil.copyfile(measure_log, output / "measure.log")
+            result["measure_log_bytes"] = measure_log.stat().st_size
         copy_log(emulator_log, output / "azahar.log")
     emulator_text = (output / "azahar.log").read_text(encoding="utf-8", errors="replace")
     fault = find_fault(emulator_text)

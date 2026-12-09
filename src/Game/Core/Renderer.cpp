@@ -42,6 +42,17 @@
 #ifdef PLATFORM_3DS
 #include "skin_jobs_3ds.h"
 #include "visibility_3ds.h"
+// task-6.52: render-list parts
+#include "update_stage_3ds.h"
+#else
+#define PORT_UPDATE(stage, statement) statement
+#define PORT_UPDATE_BEGIN(name, stage)
+#define PORT_UPDATE_END(name)
+#define PORT_VIS_COUNT(count)
+#define PORT_VIS_DECISION(tally)
+#define PORT_VIS_DECISION_END()
+#define PORT_VIS_SCOPE(stage)
+#define PORT_VIS_PART(stage, statement) statement
 #endif
 
 // Renderer.cpp.h
@@ -134,6 +145,7 @@ void CRenderer::Shutdown()
 
 void CRenderer::ConstructRenderList()
 {
+    PORT_UPDATE_BEGIN(prep, PORT_UPDATE_VIS_PREP);
     Int32 TunnelAttrFlags = CCullZones::FindTunnelAttributesForCoors(TheCamera.GetPosition());
 
     ms_bRenderTunnels = (TunnelAttrFlags & (ATTRZONE_TUNNEL | ATTRZONE_TUNNELTRANSITION)) != 0;
@@ -178,8 +190,9 @@ void CRenderer::ConstructRenderList()
     ms_lowLodDistScale = CTimeCycle::GetLODMultiplier() * ms_lowLodDistScale;
 
     CMirrors::BeforeConstructRenderList();
+    PORT_UPDATE_END(prep);
 
-    COcclusion::ProcessBeforeRendering();
+    PORT_UPDATE(PORT_UPDATE_VIS_OCCLUDERS, COcclusion::ProcessBeforeRendering());
 #ifdef PLATFORM_3DS
     // task-6.35: occluders this frame
     PortVisibilityOccluders(COcclusion::NumActiveOccluders);
@@ -197,7 +210,7 @@ void CRenderer::ConstructRenderList()
 
     ScanWorld();
 
-    ProcessLodRenderLists();
+    PORT_UPDATE(PORT_UPDATE_VIS_LOD, ProcessLodRenderLists());
 
     CStreaming::StartRenderEntities();
 }
@@ -555,7 +568,12 @@ PortEntityScope PortEnterEntity(CEntity *pEntity)
         entityClass = PORT_ENTITY_VEHICLE;
     else if (CModelInfo::GetModelInfo(pEntity->GetModelIndex())->GetLodDistanceUnscaled() > 300.0f)
         entityClass = PORT_ENTITY_FAR;
-    return PortVisibilityEnter(pEntity, pEntity->GetLod(), entityClass, PortEntityPixels(pEntity));
+    // task-6.40: superseded, vehicles add their band
+    // return PortVisibilityEnter(pEntity, pEntity->GetLod(), entityClass, PortEntityPixels(pEntity));
+    PortEntityScope outer = PortVisibilityEnter(pEntity, pEntity->GetLod(), entityClass, PortEntityPixels(pEntity));
+    if (entityClass == PORT_ENTITY_VEHICLE)
+        PortVisibilityVehicleDistance((pEntity->GetPosition() - TheCamera.GetPosition()).Magnitude());
+    return outer;
 }
 #endif
 
@@ -824,7 +842,7 @@ void CRenderer::ScanWorld()
         frustumTri[4].x = WORLD_TO_SECTOR(frustumPoints[10].x);
         frustumTri[4].y = WORLD_TO_SECTOR(frustumPoints[10].y);
 
-        CWorldScan::ScanWorld(frustumTri, 5, ScanSectorList);
+        PORT_UPDATE(PORT_UPDATE_VIS_SECTORS, CWorldScan::ScanWorld(frustumTri, 5, ScanSectorList));
     }
 
     {
@@ -839,12 +857,13 @@ void CRenderer::ScanWorld()
         frustumTri[4].x = WORLD_TO_LOD_SECTOR(frustumPoints[4].x);
         frustumTri[4].y = WORLD_TO_LOD_SECTOR(frustumPoints[4].y);
 
-        CWorldScan::ScanWorld(frustumTri, 5, ScanBigBuildingList);
+        PORT_UPDATE(PORT_UPDATE_VIS_LOD_SECTORS, CWorldScan::ScanWorld(frustumTri, 5, ScanBigBuildingList));
     }
 }
 
 void CRenderer::AddEntityToRenderList(CEntity *pEntity, float dist)
 {
+    PORT_VIS_SCOPE(PORT_UPDATE_VIS_ADD);
     CModelInfo::GetModelInfo(pEntity->GetModelIndex())->SetHasBeenPreRendered(false);
 
     if (pEntity->m_nFlags.bDistanceFade)
@@ -1244,6 +1263,7 @@ void CRenderer::ScanSectorList(Int32 BlockX, Int32 BlockY)
     float diffX = sectorCentreX - ms_vecCameraPosition.x;
     float diffY = sectorCentreY - ms_vecCameraPosition.y;
     float distSqr = diffX * diffX + diffY * diffY;
+    PORT_VIS_COUNT(PORT_UPDATE_COUNT_VIS_SECTORS);
 
     if (distSqr < 10000.0f)
         bPrioritySector = true;
@@ -1266,6 +1286,7 @@ void CRenderer::ScanSectorList(Int32 BlockX, Int32 BlockY)
             {
                 CEntity *pEntity = (CEntity *)pNode->GetPtr();
                 pNode = pNode->GetNextPtr();
+                PORT_VIS_COUNT(PORT_UPDATE_COUNT_VIS_NODES);
 
                 if (pEntity->GetScanCode() == CWorld::GetCurrentScanCode())
                     continue;
@@ -1275,7 +1296,8 @@ void CRenderer::ScanSectorList(Int32 BlockX, Int32 BlockY)
 #ifdef PLATFORM_3DS
                 // task-6.35: count this decision's tests
                 PortVisibilityTest(true);
-                visState = SetupEntityVisibility(pEntity, distance);
+                PORT_VIS_DECISION(PORT_UPDATE_COUNT_VIS_DECISIONS);
+                PORT_VIS_PART(PORT_UPDATE_VIS_DECIDE, visState = SetupEntityVisibility(pEntity, distance));
                 PortVisibilityTest(false);
 #else
                 visState = SetupEntityVisibility(pEntity, distance);
@@ -1303,7 +1325,8 @@ void CRenderer::ScanSectorList(Int32 BlockX, Int32 BlockY)
                         if (bPriorityEntity || !m_loadingPriority || CStreaming::GetNumberModelsRequested() < 1)
 #ifdef PLATFORM_3DS
                             // task-6.34: nearer in-view entities load first
-                            CStreaming::RequestModelInView(pEntity->GetModelIndex(), distance);
+                            PORT_VIS_PART(PORT_UPDATE_VIS_REQUEST,
+                                          CStreaming::RequestModelInView(pEntity->GetModelIndex(), distance));
 #else
                             CStreaming::RequestModel(pEntity->GetModelIndex(), 0);
 #endif
@@ -1339,6 +1362,7 @@ void CRenderer::ScanSectorList(Int32 BlockX, Int32 BlockY)
                     }
                     break;
                 }
+                PORT_VIS_DECISION_END();
             }
         }
         ppPtrListArray++;
@@ -1361,6 +1385,7 @@ void CRenderer::ScanBigBuildingList(Int32 BlockX, Int32 BlockY)
         float diffX = sectorCentreX - ms_vecCameraPosition.x;
         float diffY = sectorCentreY - ms_vecCameraPosition.y;
         float distSqr = diffX * diffX + diffY * diffY;
+        PORT_VIS_COUNT(PORT_UPDATE_COUNT_VIS_LOD_SECTORS);
 
         if (distSqr < 80000.0f)
             bPrioritySector = true;
@@ -1374,6 +1399,7 @@ void CRenderer::ScanBigBuildingList(Int32 BlockX, Int32 BlockY)
         for (; pNode; pNode = pNode->GetNextPtr())
         {
             CEntity *pEntity = (CEntity *)pNode->GetPtr();
+            PORT_VIS_COUNT(PORT_UPDATE_COUNT_VIS_LOD_NODES);
             if (pEntity->GetScanCode() == CWorld::GetCurrentScanCode())
                 continue;
             pEntity->SetScanCode(CWorld::GetCurrentScanCode());
@@ -1381,7 +1407,8 @@ void CRenderer::ScanBigBuildingList(Int32 BlockX, Int32 BlockY)
 #ifdef PLATFORM_3DS
             // task-6.35: count this decision's tests
             PortVisibilityTest(true);
-            visState = SetupBigBuildingVisibility(pEntity, distance);
+            PORT_VIS_DECISION(PORT_UPDATE_COUNT_VIS_LOD_DECISIONS);
+            PORT_VIS_PART(PORT_UPDATE_VIS_DECIDE, visState = SetupBigBuildingVisibility(pEntity, distance));
             PortVisibilityTest(false);
 #else
             visState = SetupBigBuildingVisibility(pEntity, distance);
@@ -1394,7 +1421,8 @@ void CRenderer::ScanBigBuildingList(Int32 BlockX, Int32 BlockY)
                 {
                     bool bPriorityEntity;  // unused: libGTASA's DWARF declares it here, with no location
 #ifdef PLATFORM_3DS
-                    CStreaming::RequestModelInView(pEntity->GetModelIndex(), distance);
+                    PORT_VIS_PART(PORT_UPDATE_VIS_REQUEST,
+                                  CStreaming::RequestModelInView(pEntity->GetModelIndex(), distance));
 #else
                     CStreaming::RequestModel(pEntity->GetModelIndex(), 0);
 #endif
@@ -1405,6 +1433,7 @@ void CRenderer::ScanBigBuildingList(Int32 BlockX, Int32 BlockY)
                 pEntity->m_nFlags.bOffscreen = false;
                 break;
             }
+            PORT_VIS_DECISION_END();
         }
     }
 }
@@ -1688,6 +1717,7 @@ void CRenderer::ProcessLodRenderLists()
     pDoRenderList = GetLodRenderListBase();
     while (pDoRenderList != ms_pLodRenderList)
     {
+        PORT_VIS_COUNT(PORT_UPDATE_COUNT_VIS_LOD_LIST);
         pEntity = pDoRenderList->pEntity;
         if (pEntity)
         {

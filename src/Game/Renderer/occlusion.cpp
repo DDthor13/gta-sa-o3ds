@@ -12,6 +12,10 @@
 #include "../Vehicles/handlingMgr.h"
 #ifdef PLATFORM_3DS
 #include "visibility_3ds.h"
+// task-6.52: occlusion test time in decisions
+#include "update_stage_3ds.h"
+#else
+#define PORT_VIS_SCOPE(stage)
 #endif
 
 // The numbers left bare in this file (#4452) are a box occluder's geometry: its 8 corners and 6 faces, the corners and
@@ -555,6 +559,7 @@ bool CActiveOccluder::IsPointBehindOccluder(CVector Pos, float Radius)
 //   and 1046:23 are.
 bool CEntity::IsEntityOccluded()
 {
+    PORT_VIS_SCOPE(PORT_UPDATE_VIS_OCCLUDED);
     COccVector OnScreenCoors;
     float ScaleX, ScaleY, Size;
     Int32 ActiveOcc;
