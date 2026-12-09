@@ -89,6 +89,21 @@ static void CheckSelectChords()
     output = Map(PORT3DS_BUTTON_SELECT | PORT3DS_BUTTON_DPAD_DOWN);
     CHECK(output.buttons[8] == 0 && output.buttons[14] == 0);
     CHECK(output.actions == PORT3DS_ACTION_RADIO_TRACK_SKIP);
+
+    // task-8.10: lower screen chords reach no game control
+    output = Map(PORT3DS_BUTTON_SELECT | PORT3DS_BUTTON_DPAD_RIGHT);
+    for (int button = 0; button < 16; button++)
+        CHECK(output.buttons[button] == 0);
+    CHECK(output.actions == PORT3DS_ACTION_SCREEN_PAGE);
+
+    output = Map(PORT3DS_BUTTON_SELECT | PORT3DS_BUTTON_DPAD_LEFT);
+    for (int button = 0; button < 16; button++)
+        CHECK(output.buttons[button] == 0);
+    CHECK(output.actions == PORT3DS_ACTION_SCREEN_LOG);
+
+    // D-pad left and right alone stay game buttons
+    output = Map(PORT3DS_BUTTON_DPAD_LEFT);
+    CHECK(output.buttons[15] == 0x80 && output.actions == 0);
 }
 
 static void CheckButtonNames()

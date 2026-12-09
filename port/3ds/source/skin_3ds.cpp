@@ -147,7 +147,8 @@ enum WorkerState { WORKER_UNTRIED, WORKER_RUNNING, WORKER_OFF };
 const int JOB_BONES = 1024;
 // Below the mixer and reader, above music decoding
 const int WORKER_PRIORITY = 0x30;
-const u64 JOB_SCREEN_TICKS = SYSCLOCK_ARM11;
+// task-6.43: superseded, no screen row on the pages
+// const u64 JOB_SCREEN_TICKS = SYSCLOCK_ARM11;
 
 PortSkinQueue queue;
 SkinJob jobs[PORT_SKIN_QUEUE_JOBS];
@@ -163,9 +164,10 @@ u64 kickStart;
 volatile unsigned workerTicksPending;
 volatile unsigned workerFlushPending;
 volatile unsigned workerVerticesPending;
-JobStats jobScreen;
+// task-6.43: superseded, no screen row on the pages
+// JobStats jobScreen;
 JobStats jobLog;
-u64 jobScreenStart;
+// u64 jobScreenStart;
 // skin-verify: each job against inline skinning
 bool verify;
 // task-6.55: superseded single buffer
@@ -712,7 +714,8 @@ bool StartWorker()
     if (off) {
         snprintf(text, sizeof(text), "skin jobs: inline, %s", off);
         PortDiagEvent("skin jobs", text + 11);
-        PortDiagScreenSkinJobs(text);
+        // task-6.43: superseded, the setup page shows threads
+        // PortDiagScreenSkinJobs(text);
         return false;
     }
     verify = PortTestSkinVerifyRequested();
@@ -723,7 +726,8 @@ bool StartWorker()
     snprintf(text, sizeof(text), "core 2, joined %s%s", joinAtDraw ? "per draw" : "at submission",
              verify ? ", checked" : "");
     PortDiagEvent("skin jobs", text);
-    PortDiagScreenSkinJobs("skin jobs: core 2");
+    // task-6.43: superseded, the setup page shows threads
+    // PortDiagScreenSkinJobs("skin jobs: core 2");
     return true;
 }
 
@@ -783,7 +787,8 @@ RpAtomic *QueueAtomic(RpAtomic *atomic, void *)
     job.bytes = bytes;
     job.reference = NULL;
     PortSkinQueuePublish(&queue, index);
-    jobScreen.jobs++;
+    // task-6.43: superseded, no screen row
+    // jobScreen.jobs++;
     jobLog.jobs++;
     return atomic;
 }
@@ -880,7 +885,8 @@ void Complete(SkinJob &job, u64 &waited)
         SkinVertices(job.out, job.source, job.bones, job.blend);
         PortGpuFlush(job.out, job.bytes);
         PortSkinQueueFinish(&queue, index);
-        jobScreen.inlined++;
+        // task-6.43: superseded, no screen row
+        // jobScreen.inlined++;
         jobLog.inlined++;
     }
 }
@@ -915,7 +921,8 @@ void UseJob(SkinJob &job, RpAtomic *atomic, RpGeometry *geometry, RpSkin *skin)
     if (joinAtDraw) {
         u64 waited = 0;
         Complete(job, waited);
-        jobScreen.waitTicks += waited;
+        // task-6.43: superseded, no screen row
+        // jobScreen.waitTicks += waited;
         jobLog.waitTicks += waited;
     }
     if (job.joined)
@@ -938,27 +945,28 @@ unsigned long PerFrame100(unsigned count, unsigned frames)
     return frames ? (unsigned long)(count * 100ULL / frames) : 0;
 }
 
-// Bottom-screen row, about once a second
-void ShowJobs(u64 now)
-{
-    if (!jobScreenStart)
-        jobScreenStart = now;
-    if (now - jobScreenStart < JOB_SCREEN_TICKS)
-        return;
-    jobScreenStart = now;
-    const JobStats &s = jobScreen;
-    unsigned long jobs100 = PerFrame100(s.jobs, s.frames);
-    unsigned long inline100 = PerFrame100(s.inlined, s.frames);
-    unsigned long waitUs = PerFrameUs(s.waitTicks, s.frames);
-    unsigned long workerUs = PerFrameUs(s.workerTicks, s.frames);
-    char text[48];
-    // Jobs and inline per frame, then ms
-    snprintf(text, sizeof(text), "sk jobs %lu.%lu inl %lu.%lu wait %lu.%lu wk %lu.%lu", jobs100 / 100,
-             jobs100 % 100 / 10, inline100 / 100, inline100 % 100 / 10, waitUs / 1000, waitUs % 1000 / 100,
-             workerUs / 1000, workerUs % 1000 / 100);
-    PortDiagScreenSkinJobs(text);
-    memset(&jobScreen, 0, sizeof(jobScreen));
-}
+// task-6.43: superseded, no screen row on the pages
+// // Bottom-screen row, about once a second
+// void ShowJobs(u64 now)
+// {
+//     if (!jobScreenStart)
+//         jobScreenStart = now;
+//     if (now - jobScreenStart < JOB_SCREEN_TICKS)
+//         return;
+//     jobScreenStart = now;
+//     const JobStats &s = jobScreen;
+//     unsigned long jobs100 = PerFrame100(s.jobs, s.frames);
+//     unsigned long inline100 = PerFrame100(s.inlined, s.frames);
+//     unsigned long waitUs = PerFrameUs(s.waitTicks, s.frames);
+//     unsigned long workerUs = PerFrameUs(s.workerTicks, s.frames);
+//     char text[48];
+//     // Jobs and inline per frame, then ms
+//     snprintf(text, sizeof(text), "sk jobs %lu.%lu inl %lu.%lu wait %lu.%lu wk %lu.%lu", jobs100 / 100,
+//              jobs100 % 100 / 10, inline100 / 100, inline100 % 100 / 10, waitUs / 1000, waitUs % 1000 / 100,
+//              workerUs / 1000, workerUs % 1000 / 100);
+//     PortDiagScreenSkinJobs(text);
+//     memset(&jobScreen, 0, sizeof(jobScreen));
+// }
 
 // 10 s line beside the skin report
 void ReportJobs()
@@ -1011,7 +1019,8 @@ const PortWorldVertex *PortSkinAtomic(RpAtomic *atomic, RpGeometry *geometry, Rp
         return job->out;
     }
     if (batchOpen) {
-        jobScreen.missed++;
+        // task-6.43: superseded, no screen row
+        // jobScreen.missed++;
         jobLog.missed++;
     }
     // task-6.43: plan moved to PlanBones
@@ -1082,7 +1091,8 @@ void PortSkinJobsQueued()
     if (!batchOpen)
         return;
     u64 kick = svcGetSystemTick() - kickStart;
-    jobScreen.kickTicks += kick;
+    // task-6.43: superseded, no screen row
+    // jobScreen.kickTicks += kick;
     jobLog.kickTicks += kick;
     PortCountersAdd(PORT_COST_SKIN, kickStart);
 }
@@ -1124,8 +1134,11 @@ void PortSkinJobsEnd()
     u64 worker = __sync_lock_test_and_set(&workerTicksPending, 0u);
     u64 flush = __sync_lock_test_and_set(&workerFlushPending, 0u);
     unsigned workerVertices = __sync_lock_test_and_set(&workerVerticesPending, 0u);
-    JobStats *sums[2] = {&jobScreen, &jobLog};
-    for (int i = 0; i < 2; i++) {
+    // task-6.43: superseded, no screen row
+    // JobStats *sums[2] = {&jobScreen, &jobLog};
+    // for (int i = 0; i < 2; i++) {
+    JobStats *sums[1] = {&jobLog};
+    for (int i = 0; i < 1; i++) {
         sums[i]->frames++;
         sums[i]->unused += unused;
         sums[i]->waitTicks += waited;
@@ -1133,7 +1146,8 @@ void PortSkinJobsEnd()
         sums[i]->flushTicks += flush;
         sums[i]->workerVertices += workerVertices;
     }
-    ShowJobs(svcGetSystemTick());
+    // task-6.43: superseded, no screen row
+    // ShowJobs(svcGetSystemTick());
 }
 
 extern "C" {
