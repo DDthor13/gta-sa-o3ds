@@ -226,6 +226,7 @@ add_library(gtasa_platform OBJECT
   source/draw_distance_3ds.cpp
   source/vehicle_lod_3ds.cpp
   source/colcache_3ds.cpp
+  source/playercache_3ds.cpp
   source/ctru_abi_3ds.c
   ${LINUX_PORT}/platform/crt.c
   ${LINUX_PORT}/stubs/movie_null.cpp
