@@ -203,7 +203,13 @@ static bool bLoadVehiclesWhenLoadingScene = true;
 #define STREAMING_HIGH_CAMERA_HEIGHT 50.0f  // real name unknown
 // AddModelsToRequestList's and InstanceLoadedModels' reach round the camera, on the main map and in an interior. Real
 // names unknown: Android has the literals
+#ifdef PLATFORM_3DS
+// task-8.7: the detail ring follows the run-time draw distance scale
+#include "draw_distance_3ds.h"
+#define STREAMING_RADIUS (80.0f * PortDrawDistanceScale())  // real name unknown
+#else
 #define STREAMING_RADIUS 80.0f  // real name unknown
+#endif
 #define STREAMING_INTERIOR_RADIUS 40.0f  // real name unknown
 // the fewest zone ped models StreamZoneModels loads and RemoveLeastUsedModel keeps, and the fewest vehicle models it
 // keeps on the main map, or with the camera high or in an interior. Real names unknown: Android has the literals
@@ -642,6 +648,11 @@ void CStreaming::AddModelsToRequestList(const CVector &posn, uint32 reqFlag)
     MaxY = posn.y + radius;
 
     int32 visAreaSector = radius / 50.0f;
+#ifdef PLATFORM_3DS
+    // task-8.7: a radius below one sector would otherwise load whole neighbours
+    if (visAreaSector < 1)
+        visAreaSector = 1;
+#endif
 
     nMiddleX = SECTOR_FROM_COORD(posn.x);
     nMiddleY = SECTOR_FROM_COORD(posn.y);
