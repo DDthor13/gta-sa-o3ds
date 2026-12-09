@@ -15,6 +15,10 @@ and waits for "test switch: player control" instead. --hold keeps the run alive
 that many seconds after the marker, watching for a guest fault, before the
 screenshots. The lock file lives in the main checkout so every worktree shares
 it.
+
+The game keeps its log in headless.log and the generation before it in
+headless.prev.log. The runner follows both files during the run, so native.log
+holds the whole run in order and the marker is found after a rotation.
 """
 
 import argparse
@@ -63,6 +67,8 @@ RPC_READ_SCREENSHOT = 6
 RPC_RAW_RGB = 2
 RPC_MAX_READ = 32 * 1024
 NATIVE_LOG = Path("3ds/gtasa/user/headless.log")
+PREVIOUS_NATIVE_LOG = Path("3ds/gtasa/user/headless.prev.log")
+LOG_GAP_LINE = b"[runner] native log gap: rotated more than once between reads\n"
 CONTROL_MARKER = "test switch: player control"
 NEW_GAME_MARKER = Path("3ds/gtasa/user/test-new-game")
 AZAHAR_DATA = Path("Library/Application Support/Azahar")
@@ -220,9 +226,63 @@ class NewGameSwitch:
         set_new_game_marker(self.profile, False)
 
 
-def hold_run(pid, emulator_log, seconds):
+def read_snapshot(path):
+    # file identity and contents from one open
+    try:
+        with path.open("rb") as handle:
+            return os.fstat(handle.fileno()).st_ino, handle.read()
+    except OSError:
+        return None, b""
+
+
+class NativeLogTail:
+    # task-6.26: joins the rotated generations into one ordered stream
+    # - the game keeps two generations, so a third is deleted
+    # - every poll appends only what was not seen before
+    def __init__(self, current, previous):
+        self.current = current
+        self.previous = previous
+        self.stream = bytearray()
+        self.generation = 0
+        self.inode = None
+        self.gaps = 0
+        self.decoded = ""
+        self.decoded_size = -1
+
+    def poll(self):
+        inode, current = read_snapshot(self.current)
+        known = bytes(self.stream[len(self.stream) - self.generation:])
+        replaced = self.inode is not None and inode is not None and inode != self.inode
+        if current.startswith(known) and not replaced:
+            self.stream += current[self.generation:]
+            self.generation = len(current)
+            self.inode = inode if inode is not None else self.inode
+            return
+        # rotated: finish the old generation from the previous file
+        _, previous = read_snapshot(self.previous)
+        if previous.startswith(known):
+            self.stream += previous[self.generation:]
+        else:
+            self.gaps += 1
+            self.stream += LOG_GAP_LINE
+            if previous and previous not in self.stream:
+                self.stream += previous
+        self.stream += current
+        self.generation = len(current)
+        self.inode = inode
+
+    def text(self):
+        if self.decoded_size != len(self.stream):
+            self.decoded = self.stream.decode("utf-8", errors="replace")
+            self.decoded_size = len(self.stream)
+        return self.decoded
+
+
+def hold_run(pid, emulator_log, seconds, native=None):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
+        if native is not None:
+            native.poll()
         if find_fault(emulator_log.read_text(encoding="utf-8", errors="replace")):
             return
         if pid not in azahar_processes():
@@ -403,6 +463,8 @@ def run_attempt(options, profile, app, mode):
     shutil.rmtree(output, ignore_errors=True)
     output.mkdir(parents=True)
     native_log = profile / AZAHAR_DATA / "sdmc" / NATIVE_LOG
+    previous_log = profile / AZAHAR_DATA / "sdmc" / PREVIOUS_NATIVE_LOG
+    native = NativeLogTail(native_log, previous_log)
     emulator_log = profile / AZAHAR_DATA / "log" / "azahar_log.txt"
     result = {
         "mode": mode,
@@ -417,6 +479,7 @@ def run_attempt(options, profile, app, mode):
         native_log.parent.mkdir(parents=True, exist_ok=True)
         emulator_log.parent.mkdir(parents=True, exist_ok=True)
         native_log.write_text("", encoding="utf-8")
+        previous_log.unlink(missing_ok=True)
         emulator_log.write_text("", encoding="utf-8")
         configure_profile(profile, mode)
         with NewGameSwitch(profile, options.new_game), (output / "launcher.log").open("w", encoding="utf-8") as launcher_log:
@@ -425,13 +488,16 @@ def run_attempt(options, profile, app, mode):
                 result["pid"] = pid
                 deadline = time.monotonic() + options.timeout
                 while time.monotonic() < deadline:
-                    native_text = native_log.read_text(encoding="utf-8", errors="replace")
+                    # task-6.26: superseded, read only the current file
+                    # native_text = native_log.read_text(encoding="utf-8", errors="replace")
+                    native.poll()
                     emulator_text = emulator_log.read_text(encoding="utf-8", errors="replace")
                     cpu_jit = CPU_JIT.search(emulator_text)
                     expected_jit = "true" if mode == "jit" else "false"
                     if cpu_jit and cpu_jit.group(1) != expected_jit:
                         raise RunnerError(f"Azahar reports Core_UseCpuJit: {cpu_jit.group(1)}; expected {expected_jit}")
-                    if options.marker in native_text:
+                    # if options.marker in native_text:
+                    if options.marker in native.text():
                         result["marker_seen"] = True
                         break
                     if find_fault(emulator_text):
@@ -442,7 +508,7 @@ def run_attempt(options, profile, app, mode):
                 else:
                     raise RunnerError(f"timed out after {options.timeout:g}s waiting for {options.marker!r}")
                 if result["marker_seen"] and options.hold and not find_fault(emulator_text):
-                    hold_run(pid, emulator_log, options.hold)
+                    hold_run(pid, emulator_log, options.hold, native)
                     emulator_text = emulator_log.read_text(encoding="utf-8", errors="replace")
                 if result["marker_seen"] and not find_fault(emulator_text):
                     capture_with_retries(output)
@@ -452,7 +518,11 @@ def run_attempt(options, profile, app, mode):
     except (RunnerError, OSError, subprocess.SubprocessError) as error:
         result["error"] = str(error)
     finally:
-        copy_log(native_log, output / "native.log")
+        # task-6.26: superseded, saved only the current file
+        # copy_log(native_log, output / "native.log")
+        native.poll()
+        (output / "native.log").write_bytes(bytes(native.stream))
+        result["native_log_gaps"] = native.gaps
         copy_log(emulator_log, output / "azahar.log")
     emulator_text = (output / "azahar.log").read_text(encoding="utf-8", errors="replace")
     fault = find_fault(emulator_text)
