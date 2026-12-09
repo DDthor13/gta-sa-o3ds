@@ -16,7 +16,10 @@ int failures;
 // System tick, set by the test
 u64 tick;
 char updateReport[512];
-char screenRows[160];
+// task-8.10: superseded, the screen takes figures
+// char screenRows[160];
+long long figureValue[PORT_FIGURES];
+long long figureCapacity[PORT_FIGURES];
 char countsReport[512];
 int updateReports;
 
@@ -70,6 +73,7 @@ u64 svcGetSystemTick() { return tick; }
 // Main thread: no libctru thread object
 Thread threadGetCurrent() { return NULL; }
 Result GSPGPU_FlushDataCache(const void *, u32) { return 0; }
+u32 envGetHeapSize() { return 0; }
 }
 
 void PortDiagReport(const char *event, const char *detail)
@@ -99,10 +103,17 @@ unsigned long long PortDiagScreenRefreshTicks()
     return 0;
 }
 
-void PortDiagScreenUpdateSplit(const char *text)
+// task-8.10: superseded by figures
+// void PortDiagScreenUpdateSplit(const char *text)
+// {
+//     snprintf(screenRows, sizeof(screenRows), "%s", text);
+// }
+void PortDiagScreenFigure(PortScreenFigure figure, long long value, long long capacity)
 {
-    snprintf(screenRows, sizeof(screenRows), "%s", text);
+    figureValue[figure] = value;
+    figureCapacity[figure] = capacity;
 }
+void PortDiagScreenText(PortScreenText, const char *) {}
 
 int main()
 {
@@ -119,9 +130,16 @@ int main()
     CHECK(Has(" stream=4000 script=1000 "));
     CHECK(Has(" ctlPed=0 "));
     CHECK(Has(" audio=0 "));
-    // The screen rows hold groups of stages, six to a row, the rest last
-    CHECK(strcmp(screenRows, "st4.0 sc1.0 pc0.0 pd0.0 vh0.0 an0.0\nwd0.0 cl0.0 cm0.0 fx0.0 pl0.0 sh0.0\n"
-                             "au0.0 vs0.0 pr0.0 ot2.0") == 0);
+    // task-8.10: superseded, groups are figures
+    // // The screen rows hold groups of stages, six to a row, the rest last
+    // CHECK(strcmp(screenRows, "st4.0 sc1.0 pc0.0 pd0.0 vh0.0 an0.0\nwd0.0 cl0.0 cm0.0 fx0.0 pl0.0 sh0.0\n"
+    //                          "au0.0 vs0.0 pr0.0 ot2.0") == 0);
+    // Group figures: us per frame against the update
+    CHECK(figureValue[PORT_FIGURE_UPDATE_STREAM] == 4000 && figureCapacity[PORT_FIGURE_UPDATE_STREAM] == 7000);
+    CHECK(figureValue[PORT_FIGURE_UPDATE_SCRIPT] == 1000);
+    CHECK(figureValue[PORT_FIGURE_UPDATE_PEDS] == 0 && figureValue[PORT_FIGURE_UPDATE_AUDIO] == 0);
+    CHECK(figureValue[PORT_FIGURE_UPDATE_OTHER] == 2000);
+    CHECK(figureValue[PORT_FIGURE_PEDS] == 1 && figureValue[PORT_FIGURE_VEHICLES] == 0);
     // Entries and counts per frame
     CHECK(strstr(countsReport, "n=10 ctlPed=1 ctlVeh=0 ") == countsReport);
     CHECK(strstr(countsReport, " anim=3/1 ") != NULL);
