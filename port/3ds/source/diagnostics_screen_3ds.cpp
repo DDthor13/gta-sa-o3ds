@@ -23,6 +23,8 @@ bool screenReady;
 char currentState[48] = "startup";
 char lastFailure[160];
 char grantText[128];
+// task-8.7: draw distance scale text
+char drawDistanceText[48];
 // task-8.5: frame cost counters
 char countersText[480];
 // task-6.29: superseded block print time
@@ -140,6 +142,8 @@ void Render(bool force)
     AddLine("stream: %lu/%lu KiB + %lu buf", (unsigned long)(usage.streamingResident / 1024),
             (unsigned long)(usage.streamingBudget / 1024), (unsigned long)(usage.streamingBuffers / 1024));
     AddLine("substituted: %u tex, %lu KiB", usage.degradedTextures, (unsigned long)(usage.degradedBytes / 1024));
+    if (drawDistanceText[0])
+        AddLine("draw scale: %s", drawDistanceText);
     AddRows(countersText);
     AddRows(grantText);
     if (lastFailure[0]) {
@@ -211,6 +215,14 @@ void PortDiagScreenGrant(const char *text)
 {
     LockScreen();
     snprintf(grantText, sizeof(grantText), "%s", text ? text : "");
+    Render(true);
+    LightLock_Unlock(&screenLock);
+}
+
+void PortDiagScreenDrawDistance(const char *text)
+{
+    LockScreen();
+    snprintf(drawDistanceText, sizeof(drawDistanceText), "%s", text ? text : "");
     Render(true);
     LightLock_Unlock(&screenLock);
 }

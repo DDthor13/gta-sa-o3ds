@@ -20,14 +20,36 @@ it.
 this run only and implies --new-game; from the player-control marker on, the
 game takes its button and stick states from the script.
 
+--draw-distance SCALE writes SCALE (a decimal number) to the profile as the
+draw-distance file for this run only; without it the file is removed, so the
+game runs at the desktop draw distance.
+
 The game keeps its log in headless.log and the generation before it in
 headless.prev.log. The runner follows both files during the run, so native.log
 holds the whole run in order and the marker is found after a rotation.
+
+--sd-file NAME=HOSTFILE (repeatable) places HOSTFILE as NAME under
+sdmc/3ds/gtasa/user/ of the run's profile for this run only; NAME= with no
+host file places an empty marker such as flush-explicit. NAME stays inside the
+user directory.
+
+Up to three runs execute at once, one per slot. A run takes the first free slot
+and fails with "holds the lock" when none is free; --wait-lock SECONDS waits for
+a slot that long instead. Slot 0 uses the given profile and the lock file of
+earlier versions. Slots 1 and 2 use the sibling profiles PROFILE.slot1 and
+PROFILE.slot2, created on demand; they link the game data and the texture cache
+instead of copying them and have their own user directory. Azahar binds its
+screenshot RPC server to UDP port 45987 with no setting, so slot N moves it to
+45987+N with rpc-port-shim.c. Without --output a slot above 0 writes its
+artifacts to build/3ds/emulator/latest-slotN.
 """
 
 import argparse
 import binascii
+import ctypes
 import fcntl
+import fnmatch
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -65,17 +87,27 @@ DEFAULT_OUTPUT = ROOT / "build" / "3ds" / "emulator" / "latest"
 # LOCK_PATH = ROOT / "build" / "3ds" / ".emulator-run.lock"
 LOCK_PATH = main_checkout_root(ROOT) / "build" / "3ds" / ".emulator-run.lock"
 RPC_ADDRESS = ("127.0.0.1", 45987)
+# task-29.1: three slots, each with its own lock file, profile and RPC port
+SLOT_COUNT = 3
+SLOT_POLL_SECONDS = 1.0
+SHIM_SOURCE = Path(__file__).resolve().with_name("rpc-port-shim.c")
+RUN_RECORD = "emulator-run.json"
+COPIED_DIRECTORIES = ("config", "sysdata", "nand", "shaders")
+COPY_LIMIT = 64 * 1024 * 1024
+SEED_FILES = ("gta_sa.set", "GTASAsf*.b")
 RPC_VERSION = 2
 RPC_TAKE_SCREENSHOT = 5
 RPC_READ_SCREENSHOT = 6
 RPC_RAW_RGB = 2
 RPC_MAX_READ = 32 * 1024
+USER_DIRECTORY = Path("3ds/gtasa/user")
 NATIVE_LOG = Path("3ds/gtasa/user/headless.log")
 PREVIOUS_NATIVE_LOG = Path("3ds/gtasa/user/headless.prev.log")
 LOG_GAP_LINE = b"[runner] native log gap: rotated more than once between reads\n"
 CONTROL_MARKER = "test switch: player control"
 NEW_GAME_MARKER = Path("3ds/gtasa/user/test-new-game")
 INPUT_SCRIPT = Path("3ds/gtasa/user/test-input")
+DRAW_DISTANCE_FILE = Path("3ds/gtasa/user/draw-distance")
 AZAHAR_DATA = Path("Library/Application Support/Azahar")
 FAULT_TYPE = re.compile(r"Exception Type:\s*([^\r\n]+)", re.IGNORECASE)
 FAULT_PC = re.compile(r"\bPC\s+0x([0-9a-fA-F]+)(?=\s|$)", re.MULTILINE)
@@ -103,6 +135,39 @@ def azahar_processes():
     return processes
 
 
+def process_environment(pid):
+    # task-29.1: KERN_PROCARGS2 holds argc, the path, the arguments, then the environment
+    libc = ctypes.CDLL(None, use_errno=True)
+    mib = (ctypes.c_int * 3)(1, 49, pid)
+    size = ctypes.c_size_t(0)
+    if libc.sysctl(mib, 3, None, ctypes.byref(size), None, 0):
+        return None
+    buffer = ctypes.create_string_buffer(size.value)
+    if libc.sysctl(mib, 3, buffer, ctypes.byref(size), None, 0):
+        return None
+    data = buffer.raw[:size.value]
+    argc = struct.unpack_from("i", data)[0]
+    fields = data[4:].split(b"\0")[1:]
+    while fields and not fields[0]:
+        fields.pop(0)
+    environment = {}
+    for field in fields[argc:]:
+        if not field:
+            break
+        key, _, value = field.decode("utf-8", errors="replace").partition("=")
+        environment[key] = value
+    return environment
+
+
+def azahar_homes():
+    # pid -> HOME of each Azahar process, None when it cannot be read
+    homes = {}
+    for pid in azahar_processes():
+        environment = process_environment(pid)
+        homes[pid] = environment.get("HOME") if environment else None
+    return homes
+
+
 def wait_for_exit(pid, timeout):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -121,8 +186,14 @@ def close_emulator(pid, log):
     if pid is None or pid not in processes:
         return
     try:
+        # task-29.1: superseded, quit whichever instance AppleScript picks
+        # result = subprocess.run(
+        #     ["osascript", "-e", 'tell application "Azahar" to quit'],
+        # quits exactly this process, as other instances may be running
+        # a method without arguments is read as a property in JXA, so it has no parentheses
+        script = 'ObjC.import("AppKit"); try { $.NSRunningApplication.runningApplicationWithProcessIdentifier(%d).terminate } catch (error) { "no application for the process" }' % pid
         result = subprocess.run(
-            ["osascript", "-e", 'tell application "Azahar" to quit'],
+            ["osascript", "-l", "JavaScript", "-e", script],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -227,21 +298,120 @@ def set_input_script(profile, source):
         target.unlink(missing_ok=True)
 
 
+def set_draw_distance(profile, text):
+    # task-8.7: write the scale file, or remove it
+    target = profile / AZAHAR_DATA / "sdmc" / DRAW_DISTANCE_FILE
+    if text is not None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text + "\n", encoding="utf-8")
+    else:
+        target.unlink(missing_ok=True)
+
+
+def check_sd_name(name):
+    # task-29.1: a relative path of plain components, so it cannot leave the user directory
+    parts = name.split("/")
+    if not name or "\\" in name or "\0" in name or any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"NAME must be a relative path inside the user directory: {name!r}")
+    return name
+
+
+def parse_sd_file(text):
+    # NAME=HOSTFILE; an empty HOSTFILE places an empty file
+    name, separator, host = text.partition("=")
+    if not separator:
+        raise argparse.ArgumentTypeError(f"--sd-file needs NAME=HOSTFILE: {text!r}")
+    try:
+        check_sd_name(name)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error))
+    if not host:
+        return name, None
+    source = Path(host).expanduser().resolve()
+    if not source.is_file():
+        raise argparse.ArgumentTypeError(f"--sd-file host file does not exist: {source}")
+    return name, source
+
+
+def sd_file_target(profile, name):
+    user = (profile / AZAHAR_DATA / "sdmc" / USER_DIRECTORY).resolve()
+    target = user / check_sd_name(name)
+    parent = target.parent.resolve()
+    if parent != user and user not in parent.parents:
+        raise RunnerError(f"SD file {name!r} leaves the user directory through a link")
+    return target
+
+
+def read_run_record(profile):
+    try:
+        record = json.loads((profile / RUN_RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return record if isinstance(record, dict) else {}
+
+
+def write_run_record(profile, **fields):
+    record = read_run_record(profile)
+    record.update(fields)
+    profile.mkdir(parents=True, exist_ok=True)
+    (profile / RUN_RECORD).write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+
+def remove_run_files(profile):
+    # the files and the Azahar process a run recorded; returns the file names removed
+    removed = []
+    files = read_run_record(profile).get("files")
+    for name in files if isinstance(files, list) else []:
+        try:
+            target = sd_file_target(profile, name)
+        except (RunnerError, ValueError, OSError):
+            continue
+        if target.is_file() or target.is_symlink():
+            target.unlink()
+            removed.append(name)
+    (profile / RUN_RECORD).unlink(missing_ok=True)
+    return removed
+
+
 class NewGameSwitch:
     # Marker present only inside the block; absent before and after.
-    def __init__(self, profile, enabled, input_script=None):
+    # task-29.1: --sd-file files follow the same rule, recorded for recovery
+    def __init__(self, profile, enabled, input_script=None, draw_distance=None, sd_files=()):
         self.profile = profile
         self.enabled = enabled
         self.input_script = input_script
+        self.draw_distance = draw_distance
+        self.sd_files = list(sd_files)
+        self.created = []
 
     def __enter__(self):
         set_new_game_marker(self.profile, self.enabled)
         set_input_script(self.profile, self.input_script)
+        set_draw_distance(self.profile, self.draw_distance)
+        write_run_record(self.profile, pid=None, files=[name for name, _ in self.sd_files])
+        for name, source in self.sd_files:
+            target = sd_file_target(self.profile, name)
+            directory = target.parent
+            while not directory.exists():
+                self.created.append(directory)
+                directory = directory.parent
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if source is None:
+                target.write_bytes(b"")
+            else:
+                shutil.copyfile(source, target)
         return self
 
     def __exit__(self, *_):
         set_new_game_marker(self.profile, False)
         set_input_script(self.profile, None)
+        set_draw_distance(self.profile, None)
+        remove_run_files(self.profile)
+        for directory in self.created:
+            try:
+                directory.rmdir()
+            except OSError:
+                pass
 
 
 def read_snapshot(path):
@@ -299,7 +469,7 @@ class NativeLogTail:
 def hold_run(pid, emulator_log, seconds, native=None, captures=None):
     start = time.monotonic()
     deadline = start + seconds
-    # task-6.31: (directory, interval, taken) for mid-hold captures
+    # task-6.31: (directory, interval, taken, RPC address)
     next_capture = captures[1] if captures else None
     while time.monotonic() < deadline:
         if native is not None:
@@ -311,35 +481,79 @@ def hold_run(pid, emulator_log, seconds, native=None, captures=None):
         if next_capture is not None and time.monotonic() - start >= next_capture:
             directory = captures[0] / f"{int(next_capture):04d}s"
             directory.mkdir(parents=True, exist_ok=True)
-            capture_with_retries(directory)
+            capture_with_retries(directory, captures[3])
             captures[2].append(int(next_capture))
             next_capture += captures[1]
         time.sleep(0.5)
 
 
-def launch_azahar(app, profile, rom, log):
-    command = [
-        "open", "-g", "-F", "-a", str(app),
-        "--env", f"HOME={profile}", "--args", str(rom),
-    ]
+def launch_azahar(app, profile, rom, log, rpc_port=RPC_ADDRESS[1], shim=None):
+    # task-29.1: -n starts a new instance beside running ones; the process is found by its HOME
+    # command = [
+    #     "open", "-g", "-F", "-a", str(app),
+    #     "--env", f"HOME={profile}", "--args", str(rom),
+    # ]
+    command = ["open", "-g", "-n", "-F", "-a", str(app), "--env", f"HOME={profile}"]
+    if shim:
+        command += ["--env", f"GTASA_RPC_PORT={rpc_port}", "--env", f"DYLD_INSERT_LIBRARIES={shim}"]
+    command += ["--args", str(rom)]
     log.write("Launch: " + " ".join(command) + "\n")
     log.flush()
+    known = set(azahar_processes())
     result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=15)
     if result.returncode:
         raise RunnerError(f"open returned {result.returncode}; see launcher.log")
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
-        processes = azahar_processes()
-        if len(processes) == 1:
-            return next(iter(processes))
-        if len(processes) > 1:
-            raise RunnerError("more than one Azahar process started")
+        # processes = azahar_processes()
+        # if len(processes) == 1:
+        #     return next(iter(processes))
+        # if len(processes) > 1:
+        #     raise RunnerError("more than one Azahar process started")
+        started = [pid for pid, home in azahar_homes().items() if pid not in known and home == str(profile)]
+        if len(started) == 1:
+            return started[0]
+        if len(started) > 1:
+            raise RunnerError("more than one Azahar process started for this profile")
         time.sleep(0.1)
     raise RunnerError("Azahar did not start; LaunchServices may be showing a modal")
 
 
+def rpc_port_free(port):
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.bind(("", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        probe.close()
+
+
+def build_rpc_shim():
+    # task-29.1: one dylib per source text, built beside the lock files
+    source = SHIM_SOURCE.read_bytes()
+    library = LOCK_PATH.parent / f"rpc-port-shim-{hashlib.sha256(source).hexdigest()[:8]}.dylib"
+    if library.is_file():
+        return library
+    library.parent.mkdir(parents=True, exist_ok=True)
+    temporary = library.with_name(f"{library.name}.{os.getpid()}.tmp")
+    try:
+        result = subprocess.run(
+            ["cc", "-dynamiclib", "-o", str(temporary), str(SHIM_SOURCE)],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RunnerError(f"cannot build the RPC port shim: {error}")
+    if result.returncode:
+        raise RunnerError(f"cannot build the RPC port shim: {result.stdout.strip()}")
+    os.replace(temporary, library)
+    return library
+
+
 class RPCClient:
-    def __init__(self, timeout=15):
+    def __init__(self, timeout=15, address=RPC_ADDRESS):
+        self.address = address
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.socket.bind(("127.0.0.1", 0))
         self.socket.settimeout(0.5)
@@ -354,7 +568,7 @@ class RPCClient:
         self.next_id += 1
         payload = struct.pack("<II", *arguments)
         header = struct.pack("<IIII", RPC_VERSION, request_id, packet_type, len(payload))
-        self.socket.sendto(header + payload, RPC_ADDRESS)
+        self.socket.sendto(header + payload, self.address)
         deadline = time.monotonic() + self.timeout
         while time.monotonic() < deadline:
             try:
@@ -419,10 +633,10 @@ def save_screenshots(output, width, height, pixels):
     write_png(output / "bottom.png", 320, 240, bytes(bottom))
 
 
-def capture_with_retries(output):
+def capture_with_retries(output, address=RPC_ADDRESS):
     last_error = None
     for attempt in range(3):
-        client = RPCClient()
+        client = RPCClient(address=address)
         try:
             width, height, pixels = client.capture()
             save_screenshots(output, width, height, pixels)
@@ -509,10 +723,20 @@ def run_attempt(options, profile, app, mode):
         previous_log.unlink(missing_ok=True)
         emulator_log.write_text("", encoding="utf-8")
         configure_profile(profile, mode)
-        with NewGameSwitch(profile, options.new_game, getattr(options, "input_script", None)), (output / "launcher.log").open("w", encoding="utf-8") as launcher_log:
+        # task-8.7: superseded, without the draw distance file
+        # with NewGameSwitch(profile, options.new_game, getattr(options, "input_script", None)), (output / "launcher.log").open("w", encoding="utf-8") as launcher_log:
+        # task-29.1: superseded, without the --sd-file files
+        # switch = NewGameSwitch(profile, options.new_game, getattr(options, "input_script", None),
+        #                        getattr(options, "draw_distance", None))
+        switch = NewGameSwitch(profile, options.new_game, getattr(options, "input_script", None),
+                               getattr(options, "draw_distance", None), getattr(options, "sd_files", ()))
+        rpc_port = getattr(options, "rpc_port", RPC_ADDRESS[1])
+        with switch, (output / "launcher.log").open("w", encoding="utf-8") as launcher_log:
             try:
-                pid = launch_azahar(app, profile, options.rom, launcher_log)
+                # pid = launch_azahar(app, profile, options.rom, launcher_log)
+                pid = launch_azahar(app, profile, options.rom, launcher_log, rpc_port, getattr(options, "rpc_shim", None))
                 result["pid"] = pid
+                write_run_record(profile, pid=pid)
                 deadline = time.monotonic() + options.timeout
                 while time.monotonic() < deadline:
                     # task-6.26: superseded, read only the current file
@@ -540,11 +764,13 @@ def run_attempt(options, profile, app, mode):
                     captures = None
                     if getattr(options, "capture_every", 0):
                         result["captures"] = []
-                        captures = (output / "captures", options.capture_every, result["captures"])
+                        captures = (output / "captures", options.capture_every, result["captures"],
+                                    (RPC_ADDRESS[0], rpc_port))
                     hold_run(pid, emulator_log, options.hold, native, captures)
                     emulator_text = emulator_log.read_text(encoding="utf-8", errors="replace")
                 if result["marker_seen"] and not find_fault(emulator_text):
-                    capture_with_retries(output)
+                    # capture_with_retries(output)
+                    capture_with_retries(output, (RPC_ADDRESS[0], rpc_port))
                     result["screenshots"] = True
             finally:
                 close_emulator(pid, launcher_log)
@@ -587,6 +813,133 @@ def summarize(options, attempts):
     return "fail", f"FAIL: {last['error'] or 'run did not complete'}"
 
 
+def slot_lock_path(slot):
+    # slot 0 keeps the lock file of earlier versions, so old and new runs exclude each other
+    return LOCK_PATH if slot == 0 else LOCK_PATH.with_name(f"{LOCK_PATH.name}.{slot}")
+
+
+def slot_profile(profile, slot):
+    return profile if slot == 0 else profile.with_name(f"{profile.name}.slot{slot}")
+
+
+# task-29.2: superseded, no pinned slot
+# def acquire_slot(wait_seconds=0):
+def acquire_slot(wait_seconds=0, only=None):
+    # the first free slot, or (None, None) when none is free for wait_seconds
+    # only: take that slot or none
+    LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + wait_seconds
+    announced = False
+    while True:
+        # task-29.2: superseded
+        # for slot in range(SLOT_COUNT):
+        for slot in (range(SLOT_COUNT) if only is None else (only,)):
+            handle = slot_lock_path(slot).open("w")
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                handle.close()
+                continue
+            return slot, handle
+        if time.monotonic() >= deadline:
+            return None, None
+        if not announced:
+            wanted = "a free emulator slot" if only is None else f"emulator slot {only}"
+            print(f"waiting up to {wait_seconds:g}s for {wanted}", file=sys.stderr, flush=True)
+            announced = True
+        time.sleep(SLOT_POLL_SECONDS)
+
+
+def tree_size(path):
+    total = 0
+    for directory, _, names in os.walk(path):
+        for name in names:
+            try:
+                total += os.lstat(os.path.join(directory, name)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def link_entries(source, target, keep):
+    # symlink every entry of source into target, except the names in keep
+    target.mkdir(parents=True, exist_ok=True)
+    wanted = {}
+    if source.is_dir():
+        for entry in sorted(source.iterdir()):
+            if entry.name not in keep:
+                wanted[entry.name] = str(entry)
+    for entry in sorted(target.iterdir()):
+        if entry.is_symlink() and entry.name not in wanted:
+            entry.unlink()
+    for name, destination in wanted.items():
+        link = target / name
+        if link.is_symlink():
+            if os.readlink(link) == destination:
+                continue
+            link.unlink()
+        elif link.exists():
+            continue
+        os.symlink(destination, link)
+
+
+def seed_user_directory(source, target):
+    # settings and saves of the main profile; logs and switch files stay behind
+    target.mkdir(parents=True, exist_ok=True)
+
+    def seeded(name):
+        return any(fnmatch.fnmatch(name, pattern) for pattern in SEED_FILES)
+
+    wanted = {entry.name: entry for entry in sorted(source.iterdir()) if entry.is_file() and seeded(entry.name)} if source.is_dir() else {}
+    for entry in sorted(target.iterdir()):
+        if entry.is_file() and seeded(entry.name) and entry.name not in wanted:
+            entry.unlink()
+    for name, entry in wanted.items():
+        temporary = target / f"{name}.seed-tmp"
+        shutil.copyfile(entry, temporary)
+        os.replace(temporary, target / name)
+
+
+def prepare_slot_profile(main, slot):
+    # task-29.1: copies for emulator state, links for game data and the texture cache
+    main_data = main / AZAHAR_DATA
+    slot_data = slot / AZAHAR_DATA
+    slot_data.mkdir(parents=True, exist_ok=True)
+    for name in COPIED_DIRECTORIES:
+        source, target = main_data / name, slot_data / name
+        if source.is_dir() and not target.exists():
+            size = tree_size(source)
+            if size > COPY_LIMIT:
+                raise RunnerError(f"{source} holds {size} bytes; refusing to copy more than {COPY_LIMIT} into {slot}")
+            shutil.copytree(source, target, symlinks=True)
+    config = main_data / "config" / "qt-config.ini"
+    if config.is_file():
+        # the settings follow the main profile; its own paths become the slot's
+        text = config.read_text(encoding="utf-8").replace(str(main_data), str(slot_data))
+        (slot_data / "config").mkdir(parents=True, exist_ok=True)
+        (slot_data / "config" / "qt-config.ini").write_text(text, encoding="utf-8")
+    sdmc = Path("sdmc")
+    link_entries(main_data / sdmc, slot_data / sdmc, {"3ds"})
+    link_entries(main_data / sdmc / "3ds", slot_data / sdmc / "3ds", {"gtasa"})
+    link_entries(main_data / sdmc / "3ds" / "gtasa", slot_data / sdmc / "3ds" / "gtasa", {USER_DIRECTORY.name})
+    seed_user_directory(main_data / sdmc / USER_DIRECTORY, slot_data / sdmc / USER_DIRECTORY)
+
+
+def recover_slot(profile, log):
+    # a killed run leaves its instance, its SD files and its record behind
+    pid = read_run_record(profile).get("pid")
+    homes = azahar_homes()
+    if isinstance(pid, int) and homes.get(pid) == str(profile):
+        log.write(f"stopping Azahar {pid} left in {profile} by an earlier run\n")
+        close_emulator(pid, log)
+    removed = remove_run_files(profile)
+    if removed:
+        log.write(f"removed SD files left in {profile}: {', '.join(removed)}\n")
+    others = [str(other) for other, home in azahar_homes().items() if home == str(profile)]
+    if others:
+        raise RunnerError(f"Azahar is already running with PID(s) {', '.join(others)} in {profile}")
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rom", nargs="?", type=Path, default=DEFAULT_ROM)
@@ -594,7 +947,7 @@ def parse_args():
                         required=not os.environ.get("AZAHAR_HOME"))
     parser.add_argument("--elf", type=Path)
     parser.add_argument("--app", type=Path, default=Path.home() / "Applications" / "Azahar.app")
-    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--output", type=Path)
     parser.add_argument("--addr2line", type=Path, default=default_addr2line())
     parser.add_argument("--mode", choices=("jit", "interpreter"), default="jit")
     parser.add_argument("--marker")
@@ -607,7 +960,29 @@ def parse_args():
                         help="imply --new-game and drive the controls from this script after player control")
     parser.add_argument("--capture-every", type=float, default=0,
                         help="also capture both screens every this many seconds of the hold, under captures/")
+    parser.add_argument("--draw-distance", metavar="SCALE",
+                        help="write this draw distance scale file for this run (the game clamps 0.3 to 1.0)")
+    parser.add_argument("--sd-file", dest="sd_files", metavar="NAME=HOSTFILE", action="append", default=[],
+                        type=parse_sd_file,
+                        help="place HOSTFILE as NAME in the user directory for this run; NAME= places an empty file")
+    parser.add_argument("--wait-lock", type=float, default=0, metavar="SECONDS",
+                        help="wait up to this long for a free emulator slot instead of failing")
+    parser.add_argument("--slot", type=int, choices=range(SLOT_COUNT), metavar="N",
+                        help="use only this slot; slot 0 is the given profile, whose saved games persist")
     options = parser.parse_args()
+    names = [name for name, _ in options.sd_files]
+    if len(set(names)) != len(names):
+        parser.error("--sd-file names must be distinct")
+    if options.wait_lock < 0:
+        parser.error("--wait-lock must not be negative")
+    options.output_given = options.output is not None
+    if options.output is None:
+        options.output = DEFAULT_OUTPUT
+    if options.draw_distance is not None:
+        try:
+            float(options.draw_distance)
+        except ValueError:
+            parser.error(f"--draw-distance needs a decimal number: {options.draw_distance!r}")
     if options.until_control or options.input_script:
         options.new_game = True
     if options.marker is None:
@@ -650,30 +1025,60 @@ def parse_args():
 
 def main():
     options = parse_args()
-    LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
-    lock = LOCK_PATH.open("w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        print("FAIL: another emulator run holds the lock", file=sys.stderr)
+    # task-29.1: superseded, one lock for the whole machine
+    # LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    # lock = LOCK_PATH.open("w")
+    # try:
+    #     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    # except BlockingIOError:
+    #     print("FAIL: another emulator run holds the lock", file=sys.stderr)
+    #     return 1
+    # task-29.2: superseded
+    # slot, lock = acquire_slot(options.wait_lock)
+    slot, lock = acquire_slot(options.wait_lock, options.slot)
+    if lock is None:
+        busy = f"all {SLOT_COUNT} slots are busy" if options.slot is None else f"slot {options.slot} is busy"
+        # print(f"FAIL: another emulator run holds the lock (all {SLOT_COUNT} slots are busy"
+        print(f"FAIL: another emulator run holds the lock ({busy}"
+              + (f" after waiting {options.wait_lock:g}s" if options.wait_lock else "") + ")", file=sys.stderr)
         return 1
     try:
-        running = azahar_processes()
-        if running:
-            print(f"FAIL: Azahar is already running with PID(s) {', '.join(map(str, running))}", file=sys.stderr)
+        profile = slot_profile(options.profile, slot)
+        options.rpc_port = RPC_ADDRESS[1] + slot
+        options.rpc_shim = None
+        if slot and not options.output_given:
+            options.output = DEFAULT_OUTPUT.with_name(f"{DEFAULT_OUTPUT.name}-slot{slot}")
+        print(f"slot {slot}: profile {profile}, RPC port {options.rpc_port}, artifacts {options.output}", flush=True)
+        try:
+            recover_slot(profile, sys.stderr)
+            if slot:
+                prepare_slot_profile(options.profile, profile)
+                options.rpc_shim = build_rpc_shim()
+        except (RunnerError, OSError) as error:
+            print(f"FAIL: {error}", file=sys.stderr)
             return 1
+        if not rpc_port_free(options.rpc_port):
+            print(f"FAIL: UDP port {options.rpc_port} is in use by another process", file=sys.stderr)
+            return 1
+        # task-29.1: superseded, any Azahar process refused the run
+        # running = azahar_processes()
+        # if running:
+        #     print(f"FAIL: Azahar is already running with PID(s) {', '.join(map(str, running))}", file=sys.stderr)
+        #     return 1
         shutil.rmtree(options.output, ignore_errors=True)
         options.output.mkdir(parents=True)
-        attempts = [run_attempt(options, options.profile, options.app, options.mode)]
+        attempts = [run_attempt(options, profile, options.app, options.mode)]
         if attempts[0]["fault"] and options.mode == "jit":
             print("JIT guest fault; retrying once in interpreter mode", flush=True)
-            attempts.append(run_attempt(options, options.profile, options.app, "interpreter"))
+            attempts.append(run_attempt(options, profile, options.app, "interpreter"))
         status, message = summarize(options, attempts)
         summary = {
             "status": status,
             "rom": str(options.rom),
             "elf": str(options.elf),
-            "profile": str(options.profile),
+            "profile": str(profile),
+            "slot": slot,
+            "rpc_port": options.rpc_port,
             "requested_mode": options.mode,
             "marker": options.marker,
             "attempts": attempts,

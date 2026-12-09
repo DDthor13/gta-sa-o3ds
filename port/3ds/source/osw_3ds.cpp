@@ -14,6 +14,7 @@
 #include "platform/platform.h"
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
+#include "draw_distance_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "memory_3ds.h"
 #include "heap_split_3ds.h"
@@ -70,6 +71,7 @@ void PortMakeUserDirectories();
 bool PortTestNewGameRequested();
 int PortReadTestInputScript(char *text, unsigned size);
 bool PortTestFlushExplicitRequested();
+int PortReadDrawDistanceFile(char *text, unsigned size);
 
 namespace {
 
@@ -728,6 +730,14 @@ int main(int, char **)
     if (flushExplicit)
         PortDiagEvent("test switch", "flush explicit");
     PortGpuSetExplicitFlush(flushExplicit);
+    // task-8.7: optional draw distance scale
+    char drawDistanceFile[32];
+    bool drawDistanceFound = PortReadDrawDistanceFile(drawDistanceFile, sizeof(drawDistanceFile)) >= 0;
+    PortDrawDistanceLoad(drawDistanceFound ? drawDistanceFile : NULL);
+    char drawDistanceText[48];
+    PortDrawDistanceDescribe(drawDistanceText, sizeof(drawDistanceText));
+    PortDiagEvent("draw distance", drawDistanceText);
+    PortDiagScreenDrawDistance(drawDistanceText);
     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR) {
         PortDiagFailure("startup initialize", "rsINITIALIZE", 0);
         return 1;
