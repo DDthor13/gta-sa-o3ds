@@ -18,6 +18,7 @@ LightLock screenLock;
 bool screenReady;
 char currentState[48] = "startup";
 char lastFailure[160];
+char grantText[128];
 unsigned long long lastUpdate;
 unsigned long long lastFrameNs;
 
@@ -40,6 +41,8 @@ void Render(bool force)
     iprintf("VRAM free: %lu KiB\n", (unsigned long)(usage.freeVram / 1024));
     iprintf("stream: %lu + %lu KiB\n", (unsigned long)(usage.streamingResident / 1024),
             (unsigned long)(usage.streamingBuffers / 1024));
+    if (grantText[0])
+        iprintf("%s\n", grantText);
     if (lastFailure[0])
         iprintf("last failure:\n%s\n", lastFailure);
 }
@@ -87,6 +90,14 @@ void PortDiagScreenFailure(const char *operation, const char *path, int error)
     bool firstFailure = lastFailure[0] == '\0';
     snprintf(lastFailure, sizeof(lastFailure), "%s errno=%d %.96s", operation, error, path ? path : "<null>");
     Render(firstFailure);
+    LightLock_Unlock(&screenLock);
+}
+
+void PortDiagScreenGrant(const char *text)
+{
+    LockScreen();
+    snprintf(grantText, sizeof(grantText), "%s", text ? text : "");
+    Render(true);
     LightLock_Unlock(&screenLock);
 }
 

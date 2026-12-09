@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 project(gtasa-3ds-reusable C CXX ASM)
 
 option(GTASA_3DS_DIAGNOSTICS_SCREEN "Show bottom-screen diagnostics in test builds" ON)
+set(GTASA_3DS_TEST_GRANT_MIB 0 CACHE STRING "Test builds: pretend the memory grant is this many MiB; 0 is off")
 
 get_filename_component(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../.. ABSOLUTE)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -29,6 +30,10 @@ add_library(gtasa_3ds_flags INTERFACE)
 target_compile_definitions(gtasa_3ds_flags INTERFACE PLATFORM_LINUX PLATFORM_3DS NOASM __3DS__)
 if(GTASA_3DS_DIAGNOSTICS_SCREEN)
   target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_DIAGNOSTICS_SCREEN=1)
+endif()
+if(GTASA_3DS_TEST_GRANT_MIB GREATER 0)
+  math(EXPR GTASA_3DS_TEST_GRANT_BYTES "${GTASA_3DS_TEST_GRANT_MIB} * 1048576")
+  target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_TEST_GRANT_BYTES=${GTASA_3DS_TEST_GRANT_BYTES}u)
 endif()
 target_compile_options(gtasa_3ds_flags INTERFACE
   -fno-strict-aliasing -ffp-contract=off -fno-short-enums -fsigned-char -Wno-format-security
@@ -145,6 +150,8 @@ set(PLATFORM_GAME_SOURCES
   source/diagnostics_3ds.cpp
   source/diagnostics_screen_3ds.cpp
   source/memory_3ds.cpp
+  source/heap_split_3ds.cpp
+  source/heap_grant_3ds.cpp
   source/render_3ds.cpp
   ${LINUX_PORT}/platform/aliases.cpp
   ${LINUX_PORT}/platform/settings.cpp
