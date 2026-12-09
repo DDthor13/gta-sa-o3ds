@@ -15,6 +15,7 @@
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "memory_3ds.h"
+#include "heap_split_3ds.h"
 #include "input_3ds.h"
 #include "persistence_3ds.h"
 #include "Audio/AudioEngine.h"
@@ -52,9 +53,9 @@ RwBool dontCreateVideoPlayer = TRUE;
 extern "C" {
 D3DGAMMARAMP savedGamma;
 uint32_t __stacksize__ __attribute__((used, section(".data.__stacksize__"))) = GTASA_3DS_MAIN_STACK_SIZE;
-// task-5.6: heap takes memory left after linear
-uint32_t __ctru_heap_size = 0;
-uint32_t __ctru_linear_heap_size = GTASA_3DS_LINEAR_HEAP_SIZE;
+// task-5.9: superseded static split, see heap_grant_3ds.cpp.
+// uint32_t __ctru_heap_size = 0;
+// uint32_t __ctru_linear_heap_size = GTASA_3DS_LINEAR_HEAP_SIZE;
 }
 
 void PortMakeUserDirectories();
@@ -491,6 +492,10 @@ int main(int, char **)
 
     PortDiagScreenInit();
     PortDiagEvent("startup", "native citro3d");
+    if (!PortHeapGrantReport()) {
+        PortHeapGrantHalt();
+        return 1;
+    }
     PortMemoryInit();
     if (!PortSelectDataDirectory(NULL, NULL)) {
         PortDiagEvent("startup failed", "data directory");

@@ -63,6 +63,8 @@ extern "C" void PortMemoryGetUsage(PortMemoryUsage *usage)
     usage->freeVram = 16384;
     usage->streamingResident = 2048;
     usage->streamingBuffers = 1024;
+    usage->degradedTextures = 3;
+    usage->degradedBytes = 5120;
 }
 
 int main()
@@ -84,6 +86,7 @@ int main()
     CHECK(Contains("linear free: 8 KiB"));
     CHECK(Contains("VRAM free: 16 KiB"));
     CHECK(Contains("stream: 2 + 1 KiB"));
+    CHECK(Contains("degraded: 3 tex, 5 KiB"));
 
     hostNow = 1200;
     PortDiagScreenFailure("asset open", "models/gta3.img", 2);
@@ -104,6 +107,16 @@ int main()
     PortDiagScreenReset();
     CHECK(initCount == 2);
     CHECK(Contains("state: GS_FRONTEND"));
+    CHECK(Contains("second failure errno=3 data/gta.dat"));
+
+    hostNow = 4000;
+    PortDiagScreenGrant("grant 98304 of 126976 KiB (full)\nheap 36864 KiB, linear 61440 KiB");
+    CHECK(Contains("grant 98304 of 126976 KiB (full)"));
+    CHECK(Contains("heap 36864 KiB, linear 61440 KiB"));
+    hostNow = 5200;
+    PortDiagScreenState("GS_PLAYING_GAME");
+    CHECK(Contains("state: GS_PLAYING_GAME"));
+    CHECK(Contains("grant 98304 of 126976 KiB (full)"));
     CHECK(Contains("second failure errno=3 data/gta.dat"));
 
     if (failures) {

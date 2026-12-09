@@ -60,6 +60,8 @@ volatile uint32_t textureLinearCurrent;
 volatile uint32_t textureLinearHighWater;
 volatile uint32_t textureVramCurrent;
 volatile uint32_t textureVramHighWater;
+volatile uint32_t textureDegradedCount;
+volatile uint32_t textureDegradedBytes;
 volatile uint32_t rasterCurrent;
 volatile uint32_t rasterHighWater;
 volatile uint32_t renderTargetCurrent;
@@ -355,9 +357,10 @@ void PortMemorySnapshot(const char *stage)
              (unsigned long)decoderRejected, GTASA_3DS_DECODER_STACK_SIZE);
     PortDiagEvent("memory decoder", detail);
 
-    snprintf(detail, sizeof(detail), "%s texture=%lu textureHW=%lu/%u vram=%lu vramHW=%lu raster=%lu rasterHW=%lu target=%lu targetHW=%lu/%u",
+    snprintf(detail, sizeof(detail), "%s texture=%lu textureHW=%lu/%u degraded=%lu/%lu vram=%lu vramHW=%lu raster=%lu rasterHW=%lu target=%lu targetHW=%lu/%u",
              stage, (unsigned long)textureLinearCurrent, (unsigned long)textureLinearHighWater,
-             GTASA_3DS_TEXTURE_BUDGET, (unsigned long)textureVramCurrent, (unsigned long)textureVramHighWater,
+             GTASA_3DS_TEXTURE_BUDGET, (unsigned long)textureDegradedCount, (unsigned long)textureDegradedBytes,
+             (unsigned long)textureVramCurrent, (unsigned long)textureVramHighWater,
              (unsigned long)rasterCurrent, (unsigned long)rasterHighWater, (unsigned long)renderTargetCurrent,
              (unsigned long)renderTargetHighWater, GTASA_3DS_RENDER_TARGET_BUDGET);
     PortDiagEvent("memory renderer", detail);
@@ -378,6 +381,8 @@ void PortMemoryGetUsage(PortMemoryUsage *usage)
     usage->freeVram = vramSpaceFree();
     usage->streamingResident = streamingResidentCurrent;
     usage->streamingBuffers = streamingBufferCurrent;
+    usage->degradedTextures = textureDegradedCount;
+    usage->degradedBytes = textureDegradedBytes;
 }
 
 unsigned int PortMemoryCapStreamingBuffer(unsigned int sectors)
@@ -471,6 +476,12 @@ void PortMemoryTextureAlloc(size_t bytes, int onVram)
 void PortMemoryTextureFree(size_t bytes, int onVram)
 {
     __sync_sub_and_fetch(onVram ? &textureVramCurrent : &textureLinearCurrent, (uint32_t)bytes);
+}
+
+void PortMemoryTextureDegraded(size_t bytes)
+{
+    __sync_add_and_fetch(&textureDegradedCount, 1);
+    __sync_add_and_fetch(&textureDegradedBytes, (uint32_t)bytes);
 }
 
 void PortMemoryRasterAlloc(size_t bytes)

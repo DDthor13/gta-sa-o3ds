@@ -1,0 +1,26 @@
+cmake_minimum_required(VERSION 3.16)
+project(gtasa-3ds-texcache CXX)
+
+get_filename_component(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../../.. ABSOLUTE)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+# Shared with the console build: C++98, exact float rounding
+add_library(gtasa_texcache STATIC
+  ${ROOT}/port/3ds/texcache/texcache_convert.cpp
+  ${ROOT}/port/3ds/texcache/texcache_pack.cpp
+  ${ROOT}/thirdparty/rg_etc1/rg_etc1.cpp)
+set_property(TARGET gtasa_texcache PROPERTY CXX_STANDARD 98)
+target_compile_options(gtasa_texcache PRIVATE -ffp-contract=off)
+target_include_directories(gtasa_texcache PUBLIC ${ROOT}/port/3ds/texcache PRIVATE ${ROOT}/thirdparty/rg_etc1)
+
+find_package(Threads REQUIRED)
+add_library(gtasa_texcache_host STATIC texcache_host.cpp)
+set_property(TARGET gtasa_texcache_host PROPERTY CXX_STANDARD 17)
+target_include_directories(gtasa_texcache_host PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(gtasa_texcache_host PUBLIC gtasa_texcache Threads::Threads)
+
+add_executable(texcache-convert texcache_main.cpp)
+set_property(TARGET texcache-convert PROPERTY CXX_STANDARD 17)
+target_link_libraries(texcache-convert PRIVATE gtasa_texcache_host)

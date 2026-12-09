@@ -310,6 +310,9 @@ void TextureContentsChanged(RasterData *data)
 
 void UploadRGBA(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt32 width, RwUInt32 height)
 {
+    // task-6.13: degraded rasters keep no texels
+    if (!data->allocated)
+        return;
     for (RwUInt32 y = 0; y < data->texture.height >> level; y++) {
         for (RwUInt32 x = 0; x < data->texture.width >> level; x++) {
             RwUInt32 sx = x < width ? x : width - 1;
@@ -394,6 +397,8 @@ void DecodeAlphaBlock(const RwUInt8 *block, RwUInt32 format, RwUInt8 rgba[16][4]
 void UploadDXT(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt32 width, RwUInt32 height,
                RwUInt32 format)
 {
+    if (!data->allocated)
+        return;
     RwUInt32 blockSize = format == D3DFMT_DXT1 ? 8 : 16;
     for (RwUInt32 by = 0; by < (height + 3) / 4; by++) {
         for (RwUInt32 bx = 0; bx < (width + 3) / 4; bx++) {
@@ -424,6 +429,8 @@ void UploadDXT(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt32
 
 void FillGpuTexture(RasterData *data)
 {
+    if (!data->allocated)
+        return;
     for (RwUInt32 level = 0; level < data->levels; level++)
         for (RwUInt32 y = 0; y < data->texture.height >> level; y++)
             for (RwUInt32 x = 0; x < data->texture.width >> level; x++)
@@ -458,7 +465,20 @@ void ReadbackRGBA(RasterData *data, RwUInt32 level, RwUInt8 *destination, RwUInt
     }
 }
 
-bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool alpha)
+// task-6.13: a refused texture keeps no storage
+// - holds no budget and binds white
+// - locks to zeroes; unlock uploads nothing
+bool DegradeTexture(RasterData *data, int maxLevel, bool alpha, size_t bytes)
+{
+    data->allocated = false;
+    data->alpha = alpha;
+    data->levels = (RwUInt32)maxLevel + 1;
+    data->gpuBytes = 0;
+    PortMemoryTextureDegraded(bytes);
+    return true;
+}
+
+bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool alpha, bool degrade)
 {
     RwUInt32 width = PowerOfTwo(raster->width);
     RwUInt32 height = PowerOfTwo(raster->height);
@@ -474,13 +494,15 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
         maxLevel = (int)levels - 1;
     size_t bytes = C3D_TexCalcTotalSize(width * height * 2, maxLevel);
     if (bytes > MAX_GPU_TEXTURE_BYTES - gpuTextureBytes) {
+        if (degrade)
+            return DegradeTexture(data, maxLevel, alpha, bytes);
         PortDiagFailure("texture gpu cap", NULL, 0);
         return false;
     }
     C3D_TexInitParams params = {(u16)width, (u16)height, (u8)maxLevel,
                                 alpha ? GPU_RGBA4 : GPU_RGB565, GPU_TEX_2D, false};
     if (!C3D_TexInitWithParams(&data->texture, NULL, params))
-        return false;
+        return degrade && DegradeTexture(data, maxLevel, alpha, bytes);
     data->allocated = true;
     data->alpha = alpha;
     data->levels = (RwUInt32)maxLevel + 1;
@@ -1072,7 +1094,11 @@ RwBool RasterCreate(void *, void *rasterIn, RwInt32 flags)
                  (format & rwRASTERFORMATPIXELFORMATMASK) == rwRASTERFORMAT1555;
     RwUInt32 levels = (format & rwRASTERFORMATMIPMAP) ? 16 : 1;
     RasterData data;
-    if (!CreateGpuTexture(raster, &data, levels, alpha))
+    // task-6.13: superseded failure for every raster type.
+    // if (!CreateGpuTexture(raster, &data, levels, alpha))
+    //     return FALSE;
+    // Only plain textures may degrade
+    if (!CreateGpuTexture(raster, &data, levels, alpha, raster->cType == rwRASTERTYPETEXTURE))
         return FALSE;
     if (!(flags & rwRASTERDONTALLOCATE)) {
         // task-6.2: superseded
@@ -1158,7 +1184,8 @@ RwBool RasterLock(void *pixelsOut, void *rasterIn, RwInt32 access)
         data->pixelBytes = bytes;
         lockedTextureBytes += bytes;
         PortMemoryRasterAlloc(bytes);
-        if (access & rwRASTERLOCKNOFETCH)
+        // task-6.13: degraded rasters read as zeroes
+        if ((access & rwRASTERLOCKNOFETCH) || !data->allocated)
             memset(data->pixels, 0, bytes);
         else
             ReadbackRGBA(data, level, data->pixels, width, height);
@@ -1398,6 +1425,44 @@ bool NativeHasAlpha(const NativeTextureHeader &header)
     return (header.flags & 1) != 0;
 }
 
+bool degradedLogged;
+
+RwTexDictionary *NewestDictionaryCB(RwTexDictionary *dictionary, void *out)
+{
+    *(RwTexDictionary **)out = dictionary;
+    return NULL;
+}
+
+RwTexture *AnyTextureCB(RwTexture *, void *out)
+{
+    *(bool *)out = true;
+    return NULL;
+}
+
+// task-6.13: one log line per degraded dictionary
+// - a dictionary reads into the newest one
+// - an empty newest dictionary starts another
+void NoteDictionaryTexture(const NativeTextureHeader &header, const RasterData *data)
+{
+    RwTexDictionary *dictionary = NULL;
+    bool filled = false;
+    RwTexDictionaryForAllTexDictionaries(NewestDictionaryCB, &dictionary);
+    if (dictionary)
+        RwTexDictionaryForAllTextures(dictionary, AnyTextureCB, &filled);
+    if (!filled)
+        degradedLogged = false;
+    if (data->allocated || degradedLogged)
+        return;
+    degradedLogged = true;
+    PortMemoryUsage usage;
+    PortMemoryGetUsage(&usage);
+    char detail[112];
+    snprintf(detail, sizeof(detail), "%s %ux%u; total %u textures, %lu KiB refused", header.name,
+             (unsigned)header.width, (unsigned)header.height, usage.degradedTextures,
+             (unsigned long)(usage.degradedBytes / 1024));
+    PortDiagEvent("texture degraded", detail);
+}
+
 RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
 {
     RwStream *stream = (RwStream *)streamIn;
@@ -1416,6 +1481,7 @@ RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
     if (!raster)
         return FALSE;
     RasterData *data = GetRasterData(raster);
+    NoteDictionaryTexture(header, data);
     RwUInt32 levels = header.numMipLevels ? header.numMipLevels : 1;
     RwUInt32 width = header.width;
     RwUInt32 height = header.height;
@@ -1426,7 +1492,8 @@ RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
             RwRasterDestroy(raster);
             return FALSE;
         }
-        if (level < data->levels && size) {
+        // task-6.13: degraded rasters skip their texels
+        if (level < data->levels && size && data->allocated) {
             RwUInt8 *pixels = (RwUInt8 *)malloc(size);
             if (pixels)
                 PortMemoryRasterAlloc(size);

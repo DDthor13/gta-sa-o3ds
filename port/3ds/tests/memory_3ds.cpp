@@ -147,8 +147,12 @@ void TestAllocator()
 
     PortMemoryStreamingResident(2048);
     PortMemoryStreamingBufferAlloc(4096);
+    PortMemoryTextureDegraded(4096);
+    PortMemoryTextureDegraded(1024);
     PortMemoryUsage usage;
     PortMemoryGetUsage(&usage);
+    CHECK(usage.degradedTextures == 2);
+    CHECK(usage.degradedBytes == 5120);
     CHECK(usage.freeHeap == 12345);
     CHECK(usage.freeLinear == 60 * 1024 * 1024);
     CHECK(usage.freeVram == 4 * 1024 * 1024);
