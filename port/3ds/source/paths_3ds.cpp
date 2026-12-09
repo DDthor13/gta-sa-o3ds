@@ -34,6 +34,8 @@ const char GRASS_GROUPED_MARKER[] = "sdmc:/3ds/gtasa/user/grass-grouped";
 const char DRAW_DISTANCE_FILE[] = "sdmc:/3ds/gtasa/user/draw-distance";
 // task-6.40: vehicle low-detail switch scale
 const char VEHICLE_LOD_FILE[] = "sdmc:/3ds/gtasa/user/vehicle-lod";
+// task-6.79: low-detail vehicles draw their wheels
+const char VEHICLE_FAR_WHEELS_MARKER[] = "sdmc:/3ds/gtasa/user/vehicle-far-wheels";
 // task-6.49: texture and streaming caps, MiB
 const char MEMORY_CAPS_FILE[] = "sdmc:/3ds/gtasa/user/memory-caps";
 // task-6.34: CD-order, unbounded streaming for comparison
@@ -308,6 +310,11 @@ bool PortTestGrassPerPlantRequested()
 bool PortTestGrassGroupedRequested()
 {
     return access(GRASS_GROUPED_MARKER, F_OK) == 0;
+}
+
+bool PortTestVehicleFarWheelsRequested()
+{
+    return access(VEHICLE_FAR_WHEELS_MARKER, F_OK) == 0;
 }
 
 // task-8.7: bytes read, -1 when absent

@@ -12,6 +12,8 @@ float vehicleLodScale = DEFAULT_SCALE;
 PortDrawDistanceSource vehicleLodSource = PORT_DRAW_DISTANCE_DEFAULT;
 // Set by a test script step
 bool vehicleLodScripted;
+// task-6.79: low-detail vehicles draw their wheels
+bool vehicleFarWheels;
 
 float Clamp(float scale, bool *clamped)
 {
@@ -62,4 +64,14 @@ void PortVehicleLodDescribe(char *text, unsigned size)
     unsigned thousandths = (unsigned)(vehicleLodScale * 1000.0f + 0.5f);
     snprintf(text, size, "%u.%03u %s", thousandths / 1000, thousandths % 1000,
              vehicleLodScripted ? "script" : names[vehicleLodSource]);
+}
+
+void PortVehicleLodSetFarWheels(bool draw)
+{
+    vehicleFarWheels = draw;
+}
+
+bool PortVehicleLodFarWheels()
+{
+    return vehicleFarWheels;
 }

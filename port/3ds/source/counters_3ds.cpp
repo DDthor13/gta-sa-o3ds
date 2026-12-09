@@ -172,6 +172,9 @@ struct Totals {
     unsigned long long bandDraws[GTASA_3DS_VEHICLE_BANDS];
     unsigned long long bandTriangles[GTASA_3DS_VEHICLE_BANDS];
     unsigned long long bandModelTriangles[GTASA_3DS_VEHICLE_BANDS];
+    // task-6.79: vehicle atomics and draws by part
+    unsigned long long partAtomics[PORT_VEHICLE_PARTS];
+    unsigned long long partDraws[PORT_VEHICLE_PARTS];
     // task-6.53: rest class draws and primitives by render stage
     unsigned long long restDraws[PORT_RENDER_STAGES];
     unsigned long long restTriangles[PORT_RENDER_STAGES];
@@ -213,6 +216,17 @@ struct Record {
     bool parent;
     // task-6.40: vehicle band once counted
     unsigned char band;
+    // task-6.79: vehicle table entry + 1
+    unsigned char vehicle;
+};
+
+// task-6.79: one vehicle drawn this frame
+struct VehicleRecord {
+    float metres;
+    int model;
+    const char *name;
+    unsigned short atomics[PORT_VEHICLE_PARTS];
+    unsigned short draws[PORT_VEHICLE_PARTS];
 };
 
 // task-6.31: place and memory for the log line
@@ -298,6 +312,13 @@ const unsigned RECORD_SLOTS = 2048;
 Record records[MAX_RECORDS];
 int recordCount;
 unsigned short recordSlots[RECORD_SLOTS];
+// task-6.79: this frame's vehicles, and the last frame's
+const int MAX_VEHICLES = 32;
+VehicleRecord vehicles[MAX_VEHICLES];
+int vehicleCount;
+VehicleRecord lastVehicles[MAX_VEHICLES];
+int lastVehicleCount;
+int currentPart = PORT_VEHICLE_OTHER;
 // Inside one visibility decision
 bool visibilityTest;
 #ifdef GTASA_3DS_VIS_PARTS
@@ -404,6 +425,10 @@ void Add(Totals &into, const Totals &from)
         into.bandTriangles[i] += from.bandTriangles[i];
         into.bandModelTriangles[i] += from.bandModelTriangles[i];
     }
+    for (int i = 0; i < PORT_VEHICLE_PARTS; i++) {
+        into.partAtomics[i] += from.partAtomics[i];
+        into.partDraws[i] += from.partDraws[i];
+    }
     for (int i = 0; i < PORT_RENDER_STAGES; i++) {
         into.restDraws[i] += from.restDraws[i];
         into.restTriangles[i] += from.restTriangles[i];
@@ -466,6 +491,10 @@ void CloseRecords(Totals &t)
             t.visibility[VIS_PAIR_TRIANGLES] += records[i].triangles;
     recordCount = 0;
     memset(recordSlots, 0, sizeof(recordSlots));
+    // task-6.79: the frame's vehicles kept for a snap
+    memcpy(lastVehicles, vehicles, sizeof(VehicleRecord) * vehicleCount);
+    lastVehicleCount = vehicleCount;
+    vehicleCount = 0;
 }
 
 // Microseconds per frame
@@ -727,6 +756,48 @@ void WriteVisibility(const Totals &t, const char *label = NULL)
     PortDiagReport(label ? "visibility rest snap" : "visibility rest", rest);
 }
 
+// task-6.79: vehicle atomics/draws by part, per frame
+// - a snap adds the last frame's nearest vehicles
+const char *const VEHICLE_PART_NAMES[PORT_VEHICLE_PARTS] = {"other", "body", "alpha", "low", "wheel", "crew"};
+const int SNAP_VEHICLES = 8;
+
+void WriteVehicleParts(const Totals &t, const char *label)
+{
+    char detail[512];
+    size_t used = label ? (size_t)snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    for (int i = 1; i <= PORT_VEHICLE_PARTS && used < sizeof(detail); i++) {
+        int part = i % PORT_VEHICLE_PARTS;
+        used += snprintf(detail + used, sizeof(detail) - used, "%s%s=%lu/%lu", i > 1 ? " " : "",
+                         VEHICLE_PART_NAMES[part], PerFrame(t, t.partAtomics[part]), PerFrame(t, t.partDraws[part]));
+    }
+    PortDiagReport(label ? "vehicle parts snap" : "vehicle parts", detail);
+    if (!label)
+        return;
+    // Nearest first: name@metres, then part atomics/draws
+    bool listed[MAX_VEHICLES] = {};
+    used = (size_t)snprintf(detail, sizeof(detail), "label=%s n=%d", label, lastVehicleCount);
+    for (int n = 0; n < SNAP_VEHICLES && n < lastVehicleCount && used < sizeof(detail); n++) {
+        int nearest = -1;
+        for (int i = 0; i < lastVehicleCount; i++)
+            if (!listed[i] && (nearest < 0 || lastVehicles[i].metres < lastVehicles[nearest].metres))
+                nearest = i;
+        listed[nearest] = true;
+        const VehicleRecord &v = lastVehicles[nearest];
+        used += snprintf(detail + used, sizeof(detail) - used, " %d/%.8s@%.0f", v.model, v.name ? v.name : "-",
+                         v.metres);
+        char separator = ':';
+        for (int i = 1; i <= PORT_VEHICLE_PARTS && used < sizeof(detail); i++) {
+            int part = i % PORT_VEHICLE_PARTS;
+            if (!v.draws[part] && !v.atomics[part])
+                continue;
+            used += snprintf(detail + used, sizeof(detail) - used, "%c%c%u/%u", separator, VEHICLE_PART_NAMES[part][0],
+                             v.atomics[part], v.draws[part]);
+            separator = ',';
+        }
+    }
+    PortDiagReport("vehicles snap", detail);
+}
+
 // task-6.40: per band, per frame
 // - vehicles in tenths, then draws/primitives/model triangles
 void WriteVehicleBands(const Totals &t, const char *label = NULL)
@@ -741,6 +812,7 @@ void WriteVehicleBands(const Totals &t, const char *label = NULL)
                          PerFrame(t, t.bandModelTriangles[i]));
     }
     PortDiagReport(label ? "vehicle bands snap" : "vehicle bands", detail);
+    WriteVehicleParts(t, label);
 }
 
 // One log line; times in microseconds per frame
@@ -1257,7 +1329,10 @@ void PortCountersDraw(int primitive, unsigned indices, unsigned vertices, bool i
     if (currentEntity.band) {
         sample.totals.bandDraws[currentEntity.band - 1]++;
         sample.totals.bandTriangles[currentEntity.band - 1] += triangles;
+        sample.totals.partDraws[currentPart]++;
     }
+    if (currentEntity.vehicle)
+        vehicles[currentEntity.vehicle - 1].draws[currentPart]++;
     if (currentEntity.record >= 0)
         records[currentEntity.record].triangles += triangles;
     // task-6.53: rest class by the render stage running
@@ -1450,6 +1525,7 @@ PortEntityScope PortVisibilityEnter(const void *entity, const void *lod, PortEnt
         added.triangles = 0;
         added.parent = false;
         added.band = 0;
+        added.vehicle = 0;
         sample.totals.visibility[VIS_SUBMITTED]++;
         if (pixels < GTASA_3DS_SMALL_PIXELS)
             sample.totals.visibility[VIS_SMALL]++;
@@ -1484,9 +1560,16 @@ void PortVisibilityModelTriangles(int triangles)
         sample.totals.classModelTriangles[currentEntity.entityClass] += (unsigned)triangles;
     if (triangles > 0 && currentEntity.band)
         sample.totals.bandModelTriangles[currentEntity.band - 1] += (unsigned)triangles;
+    // task-6.79: one call per atomic drawn
+    if (currentEntity.band)
+        sample.totals.partAtomics[currentPart]++;
+    if (currentEntity.vehicle)
+        vehicles[currentEntity.vehicle - 1].atomics[currentPart]++;
 }
 
-void PortVisibilityVehicleDistance(float metres)
+// task-6.79: superseded, with model and name
+// void PortVisibilityVehicleDistance(float metres)
+void PortVisibilityVehicleDistance(float metres, int model, const char *name)
 {
     static const float edges[GTASA_3DS_VEHICLE_BANDS - 1] = {20.0f, 53.0f, 99.0f, 212.0f};
     int band = 0;
@@ -1494,10 +1577,29 @@ void PortVisibilityVehicleDistance(float metres)
         band++;
     currentEntity.band = band + 1;
     int record = currentEntity.record;
+    // task-6.79: a vehicle drawn again keeps its entry
+    if (record >= 0)
+        currentEntity.vehicle = records[record].vehicle;
     if (record < 0 || records[record].band)
         return;
     records[record].band = (unsigned char)(band + 1);
     sample.totals.bandVehicles[band]++;
+    if (vehicleCount >= MAX_VEHICLES)
+        return;
+    VehicleRecord &added = vehicles[vehicleCount++];
+    memset(&added, 0, sizeof(added));
+    added.metres = metres;
+    added.model = model;
+    added.name = name;
+    records[record].vehicle = (unsigned char)vehicleCount;
+    currentEntity.vehicle = vehicleCount;
+}
+
+int PortVisibilityVehiclePart(int part)
+{
+    int outer = currentPart;
+    currentPart = part >= 0 && part < PORT_VEHICLE_PARTS ? part : PORT_VEHICLE_OTHER;
+    return outer;
 }
 
 void PortCountersSkin(unsigned vertices)

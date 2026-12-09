@@ -27,6 +27,13 @@
 #include "vehicle_lod_3ds.h"
 #endif
 
+#ifdef PLATFORM_3DS
+// task-6.79: a callback's draws to one part
+#define PORT_VEHICLE_PART(part) PortVehiclePartScope portPart(part)
+#else
+#define PORT_VEHICLE_PART(part)
+#endif
+
 
 // The file's own square macro, as Android's VisibilityPlugins.cpp has it (since its first draft), not a stand-in for
 // Maths.h's CMaths::Sqr, which libGTASA inlines in no VisibilityPlugins.cpp function. With CMaths::Sqr,
@@ -396,6 +403,20 @@ RpMaterial *SetAlphaCB(RpMaterial *pMaterial, void *pData)
 
 RpAtomic *CVisibilityPlugins::RenderWheelAtomicCB(RpAtomic *pAtomic)
 {
+    PORT_VEHICLE_PART(PORT_VEHICLE_WHEEL);
+#ifdef PLATFORM_3DS
+    // task-6.79: low-detail vehicles skip their wheels
+    // - planes and trains: the big vehicle distance
+    if (!PortVehicleLodFarWheels())
+    {
+        CVehicleModelInfo *pModelInfo = (CVehicleModelInfo *)GetClumpModelInfo(RpAtomicGetClump(pAtomic));
+        int32 vehicleClass = pModelInfo ? pModelInfo->GetVehicleClass() : VEHICLE_TYPE_CAR;
+        bool big = vehicleClass == VEHICLE_TYPE_PLANE || vehicleClass == VEHICLE_TYPE_FAKE_PLANE ||
+                   vehicleClass == VEHICLE_TYPE_TRAIN;
+        if (gVehicleDistanceFromCamera >= (big ? ms_bigVehicleLod0Dist : ms_vehicleLod0Dist))
+            return pAtomic;
+    }
+#endif
     AtomicDefaultRenderCallBack(pAtomic);
     return pAtomic;
 }
@@ -507,6 +528,7 @@ void CVisibilityPlugins::RenderFadingClump(CBaseModelInfo *pModelInfo, RpClump *
 
 RpAtomic *CVisibilityPlugins::RenderVehicleReallyLowDetailCB(RpAtomic *pAtomic)
 {
+    PORT_VEHICLE_PART(PORT_VEHICLE_LOW);
     if (gVehicleDistanceFromCamera >= ms_vehicleLod0Dist)
     {
         SetAtomicFlag(pAtomic, VEHICLE_ATOMIC_PIPE_NO_EXTRA_PASSES_LOD);
@@ -570,6 +592,7 @@ float CVisibilityPlugins::GetDotProductWithCameraVector(RwMatrix *pMatrix, RwMat
 
 RpAtomic *CVisibilityPlugins::RenderVehicleHiDetailCB(RpAtomic *pAtomic)
 {
+    PORT_VEHICLE_PART(PORT_VEHICLE_BODY);
     if (gVehicleDistanceFromCamera < ms_vehicleLod0Dist)
     {
         RenderVehicleCB_ControlRenderMultiPassLOD(pAtomic, gVehicleDistanceFromCamera);
@@ -595,6 +618,7 @@ RpAtomic *CVisibilityPlugins::RenderVehicleHiDetailCB(RpAtomic *pAtomic)
 
 RpAtomic *CVisibilityPlugins::RenderVehicleHiDetailAlphaCB(RpAtomic *pAtomic)
 {
+    PORT_VEHICLE_PART(PORT_VEHICLE_ALPHA);
     if (gVehicleDistanceFromCamera < ms_vehicleLod0Dist)
     {
         RenderVehicleCB_ControlRenderMultiPassLOD(pAtomic, gVehicleDistanceFromCamera);
@@ -631,6 +655,7 @@ RpAtomic *CVisibilityPlugins::RenderVehicleHiDetailAlphaCB(RpAtomic *pAtomic)
 
 RpAtomic *CVisibilityPlugins::RenderHeliRotorAlphaCB(RpAtomic *pAtomic)
 {
+    PORT_VEHICLE_PART(PORT_VEHICLE_ALPHA);
     if (gVehicleDistanceFromCamera < ms_bigVehicleLod0Dist)
     {
         RpClump *pClump = RpAtomicGetClump(pAtomic);
@@ -653,6 +678,7 @@ RpAtomic *CVisibilityPlugins::RenderHeliRotorAlphaCB(RpAtomic *pAtomic)
 
 RpAtomic *CVisibilityPlugins::RenderHeliTailRotorAlphaCB(RpAtomic *pAtomic)
 {
+    PORT_VEHICLE_PART(PORT_VEHICLE_ALPHA);
     if (gVehicleDistanceFromCamera < ms_vehicleLod0Dist)
     {
         RpClump *pClump = RpAtomicGetClump(pAtomic);
@@ -676,6 +702,7 @@ RpAtomic *CVisibilityPlugins::RenderHeliTailRotorAlphaCB(RpAtomic *pAtomic)
 
 RpAtomic *CVisibilityPlugins::RenderTrainHiDetailCB(RpAtomic *pAtomic)
 {
+    PORT_VEHICLE_PART(PORT_VEHICLE_BODY);
     if (gVehicleDistanceFromCamera < ms_bigVehicleLod0Dist)
     {
         RenderVehicleCB_ControlRenderMultiPassLOD(pAtomic, gVehicleDistanceFromCamera);
@@ -701,6 +728,7 @@ RpAtomic *CVisibilityPlugins::RenderTrainHiDetailCB(RpAtomic *pAtomic)
 
 RpAtomic *CVisibilityPlugins::RenderTrainHiDetailAlphaCB(RpAtomic *pAtomic)
 {
+    PORT_VEHICLE_PART(PORT_VEHICLE_ALPHA);
     if (gVehicleDistanceFromCamera < ms_bigVehicleLod0Dist)
     {
         RenderVehicleCB_ControlRenderMultiPassLOD(pAtomic, gVehicleDistanceFromCamera);
@@ -737,6 +765,7 @@ RpAtomic *CVisibilityPlugins::RenderTrainHiDetailAlphaCB(RpAtomic *pAtomic)
 
 RpAtomic *CVisibilityPlugins::RenderVehicleReallyLowDetailCB_BigVehicle(RpAtomic *pAtomic)
 {
+    PORT_VEHICLE_PART(PORT_VEHICLE_LOW);
     if (gVehicleDistanceFromCamera >= ms_bigVehicleLod0Dist)
         AtomicDefaultRenderCallBack(pAtomic);
 
@@ -745,6 +774,7 @@ RpAtomic *CVisibilityPlugins::RenderVehicleReallyLowDetailCB_BigVehicle(RpAtomic
 
 RpAtomic *CVisibilityPlugins::RenderVehicleHiDetailCB_BigVehicle(RpAtomic *pAtomic)
 {
+    PORT_VEHICLE_PART(PORT_VEHICLE_BODY);
     if (gVehicleDistanceFromCamera < ms_bigVehicleLod0Dist)
     {
         RenderVehicleCB_ControlRenderMultiPassLOD(pAtomic, gVehicleDistanceFromCamera);
@@ -769,6 +799,7 @@ RpAtomic *CVisibilityPlugins::RenderVehicleHiDetailCB_BigVehicle(RpAtomic *pAtom
 
 RpAtomic *CVisibilityPlugins::RenderVehicleHiDetailAlphaCB_BigVehicle(RpAtomic *pAtomic)
 {
+    PORT_VEHICLE_PART(PORT_VEHICLE_ALPHA);
     if (gVehicleDistanceFromCamera < ms_bigVehicleLod0Dist)
     {
         RenderVehicleCB_ControlRenderMultiPassLOD(pAtomic, gVehicleDistanceFromCamera);
@@ -805,6 +836,7 @@ RpAtomic *CVisibilityPlugins::RenderVehicleHiDetailAlphaCB_BigVehicle(RpAtomic *
 
 RpAtomic *CVisibilityPlugins::RenderVehicleLoDetailCB_Boat(RpAtomic *pAtomic)
 {
+    PORT_VEHICLE_PART(PORT_VEHICLE_LOW);
     if (gVehicleDistanceFromCamera >= ms_vehicleLod0Dist)
     {
         SetAtomicFlag(pAtomic, VEHICLE_ATOMIC_PIPE_NO_EXTRA_PASSES_LOD);
@@ -823,6 +855,7 @@ RpAtomic *CVisibilityPlugins::RenderVehicleLoDetailCB_Boat(RpAtomic *pAtomic)
 
 RpAtomic *CVisibilityPlugins::RenderVehicleHiDetailCB_Boat(RpAtomic *pAtomic)
 {
+    PORT_VEHICLE_PART(PORT_VEHICLE_BODY);
     if (gVehicleDistanceFromCamera < ms_vehicleLod0Dist)
     {
         RenderVehicleCB_ControlRenderMultiPassLOD(pAtomic, gVehicleDistanceFromCamera);
@@ -835,6 +868,7 @@ RpAtomic *CVisibilityPlugins::RenderVehicleHiDetailCB_Boat(RpAtomic *pAtomic)
 
 RpAtomic *CVisibilityPlugins::RenderVehicleHiDetailAlphaCB_Boat(RpAtomic *pAtomic)
 {
+    PORT_VEHICLE_PART(PORT_VEHICLE_ALPHA);
     if (gVehicleDistanceFromCamera < ms_vehicleLod0Dist)
     {
         RenderVehicleCB_ControlRenderMultiPassLOD(pAtomic, gVehicleDistanceFromCamera);
@@ -1125,11 +1159,13 @@ Bool8 CVisibilityPlugins::InsertEntityIntoReallyDrawLastList(CEntity *pEntity, f
 
 void CVisibilityPlugins::RenderAlphaAtomics()
 {
+    PORT_VEHICLE_PART(PORT_VEHICLE_ALPHA);
     RenderOrderedList(m_alphaList);
 }
 
 void CVisibilityPlugins::RenderBoatAlphaAtomics()
 {
+    PORT_VEHICLE_PART(PORT_VEHICLE_ALPHA);
     RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
     RenderOrderedList(m_alphaBoatAtomicList);
     RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLBACK);

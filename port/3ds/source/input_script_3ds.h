@@ -32,6 +32,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_WEATHER,
     // task-6.40: vlod N: vehicle low-detail scale, thousandths
     PORT3DS_SCRIPT_VEHICLE_LOD,
+    // task-6.79: vwheels 0|1: low-detail vehicles' wheels
+    PORT3DS_SCRIPT_VEHICLE_WHEELS,
 };
 
 struct Port3dsScriptStep
