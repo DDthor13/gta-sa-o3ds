@@ -369,6 +369,16 @@ void PortMemorySnapshot(const char *stage)
     PortDiagEvent("memory workers", detail);
 }
 
+void PortMemoryGetUsage(PortMemoryUsage *usage)
+{
+    struct mallinfo info = mallinfo();
+    usage->freeHeap = info.fordblks;
+    usage->freeLinear = linearSpaceFree();
+    usage->freeVram = vramSpaceFree();
+    usage->streamingResident = streamingResidentCurrent;
+    usage->streamingBuffers = streamingBufferCurrent;
+}
+
 unsigned int PortMemoryCapStreamingBuffer(unsigned int sectors)
 {
     if (sectors <= GTASA_3DS_STREAMING_BUFFER_SECTORS)

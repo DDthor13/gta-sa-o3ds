@@ -2,6 +2,7 @@
 
 #include "platform/platform.h"
 #include "diagnostics_3ds.h"
+#include "diagnostics_screen_3ds.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -113,6 +114,15 @@ void PortDiagEvent(const char *event, const char *detail)
     else
         snprintf(text, sizeof(text), "%s", event);
 
+    if (strcmp(event, "state") == 0)
+        PortDiagScreenState(detail);
+    else if (strcmp(event, "startup") == 0 || strcmp(event, "shutdown") == 0)
+        PortDiagScreenState(event);
+    else if (strcmp(event, "startup failed") == 0)
+        PortDiagScreenFailure(event, detail, 0);
+    else if (strcmp(event, "clean exit") == 0)
+        PortDiagScreenState(event);
+
     LockDiagnostics();
     WriteEvent(text);
     LightLock_Unlock(&diagnosticLock);
@@ -125,6 +135,7 @@ void PortDiagFailure(const char *operation, const char *path, int error)
     char text[320];
     snprintf(text, sizeof(text), "%s failed errno=%d path=%s", operation, error, path ? path : "<null>");
 
+    PortDiagScreenFailure(operation, path, error);
     LockDiagnostics();
     if (!SuppressFailure(text))
         WriteEvent(text);
