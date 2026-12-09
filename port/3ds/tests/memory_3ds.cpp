@@ -1,4 +1,5 @@
 #include "memory_3ds.h"
+#include "gpu_release_3ds.h"
 
 #include <3ds.h>
 #include <malloc.h>
@@ -201,7 +202,9 @@ extern "C" struct mallinfo mallinfo()
 extern "C" u32 osGetMemRegionFree(MemRegion) { return 96 * 1024 * 1024; }
 extern "C" u32 envGetHeapSize() { return 56 * 1024 * 1024; }
 extern "C" u32 envGetLinearHeapSize() { return 60 * 1024 * 1024; }
-extern "C" u32 linearSpaceFree() { return 60 * 1024 * 1024; }
+// task-6.62: set by the linear room test
+u32 linearFree = 60 * 1024 * 1024;
+extern "C" u32 linearSpaceFree() { return linearFree; }
 extern "C" u32 vramSpaceFree() { return 4 * 1024 * 1024; }
 
 void PortDiagEvent(const char *event, const char *detail)
@@ -245,10 +248,35 @@ void TestTexturePool()
     PortMemorySetBudgets(GTASA_3DS_TEXTURE_BUDGET, GTASA_3DS_STREAMING_MEMORY_BUDGET);
 }
 
+void KeepStorage(void *, size_t) {}
+
+// task-6.62: the pool yields to linear memory
+void TestLinearRoom()
+{
+    PortMemorySetBudgets(1000, 500);
+    PortMemoryTextureAlloc(200, 0);
+    CHECK(PortMemoryTexturePoolFree() == 800);
+    linearFree = GTASA_3DS_LINEAR_SPARE + 300;
+    CHECK(PortMemoryLinearRoom() == 300);
+    CHECK(PortMemoryTexturePoolFree() == 300);
+    // Pending releases count as free
+    CHECK(PortGpuReleaseDefer(KeepStorage, NULL, 400));
+    CHECK(PortMemoryLinearRoom() == 700);
+    CHECK(PortMemoryTexturePoolFree() == 700);
+    PortGpuReleaseFrameBegin();
+    linearFree = GTASA_3DS_LINEAR_SPARE - 1;
+    CHECK(PortMemoryLinearRoom() == 0 && PortMemoryTexturePoolFree() == 0);
+    linearFree = 60 * 1024 * 1024;
+    CHECK(PortMemoryTexturePoolFree() == 800);
+    PortMemoryTextureFree(200, 0);
+    PortMemorySetBudgets(GTASA_3DS_TEXTURE_BUDGET, GTASA_3DS_STREAMING_MEMORY_BUDGET);
+}
+
 int main()
 {
     TestReservationBudgets();
     TestTexturePool();
+    TestLinearRoom();
     TestAllocator();
     TestMainWatermark();
     TestWorkerWatermarks();

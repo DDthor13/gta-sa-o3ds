@@ -803,6 +803,12 @@ void WriteLog(const Totals &t, const char *label = NULL)
              (unsigned long)(removedBytes / 1024), reloadCount, (unsigned long)(reloadBytes / 1024), reloadTxdCount,
              (unsigned long)(reloadTxdBytes / 1024), missingTotal, slowTotal);
     PortDiagReport("counters pools", detail);
+    // task-6.62: the same figures tagged for a snap
+    if (label) {
+        char tagged[512];
+        snprintf(tagged, sizeof(tagged), "label=%s %s", label, detail);
+        PortDiagReport("counters pools snap", tagged);
+    }
 }
 
 // task-6.34: streaming block, defined below
