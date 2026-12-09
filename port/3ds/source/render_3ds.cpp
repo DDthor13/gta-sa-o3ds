@@ -23,6 +23,7 @@
 #include "pipeline_3ds.h"
 #include "render_3ds.h"
 #include "texcache_reader_3ds.h"
+#include "visibility_3ds.h"
 
 extern "C" {
 // task-6.16: superseded
@@ -1985,6 +1986,8 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     if (timing)
         stage = PortCountersStage(PORT_STAGE_LOOKUP, stage);
     ApplyRenderState(texture, true);
+    // task-6.35: back faces culled or not
+    PortVisibilityCull(native.cullMode != GPU_CULL_NONE);
     if (timing)
         stage = PortCountersStage(PORT_STAGE_STATE, stage);
 

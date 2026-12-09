@@ -8,6 +8,7 @@
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "memory_3ds.h"
+#include "visibility_3ds.h"
 
 extern "C" {
 extern u32 __ctru_linear_heap;
@@ -56,6 +57,31 @@ const unsigned long long INTERVAL_TICKS = SYSCLOCK_ARM11;
 // const unsigned LOG_INTERVALS = 5;
 const unsigned LOG_INTERVALS = 10;
 
+// task-6.35: visibility counts, per frame
+enum VisibilityCount {
+    // Entities reaching a visibility decision
+    VIS_CONSIDERED,
+    // Of those, view-volume tests and failures
+    VIS_TESTED,
+    VIS_OFFSCREEN,
+    VIS_OCCLUDED,
+    VIS_OCCLUDERS,
+    // Map models rejected below the pixel threshold
+    VIS_SMALL_CUT,
+    // Distinct entities drawn, and small ones
+    VIS_SUBMITTED,
+    VIS_SMALL,
+    // Entity draws after its first this frame
+    VIS_REPEATS,
+    // Detail models drawn with their far model
+    VIS_PAIRS,
+    // Triangles of those far models
+    VIS_PAIR_TRIANGLES,
+    // World draws culling back faces
+    VIS_CULLED,
+    VIS_COUNTS
+};
+
 // Sums over frames; times in ticks
 struct Totals {
     unsigned frames;
@@ -93,6 +119,21 @@ struct Totals {
     unsigned long long stage[PORT_STAGES];
     unsigned long long changes[PORT_CHANGES];
     unsigned long long uniforms;
+    // task-6.35: visibility and draw classes
+    unsigned long long visibility[VIS_COUNTS];
+    unsigned long long classDraws[PORT_ENTITY_CLASSES];
+    unsigned long long classTriangles[PORT_ENTITY_CLASSES];
+    // Model triangles; strips above add degenerates
+    unsigned long long classModelTriangles[PORT_ENTITY_CLASSES];
+};
+
+// task-6.35: one entity drawn this frame
+struct Record {
+    const void *entity;
+    const void *lod;
+    unsigned long long triangles;
+    // A drawn detail model names it
+    bool parent;
 };
 
 // One main-loop iteration in progress
@@ -131,6 +172,16 @@ unsigned nodeCalls;
 bool nodeTiming;
 // Tick reads before the timed node began
 unsigned nodeTickReads;
+// task-6.35: entities drawn this frame
+// - slots hold record index + 1; 0 is empty
+const int MAX_RECORDS = 1024;
+const unsigned RECORD_SLOTS = 2048;
+Record records[MAX_RECORDS];
+int recordCount;
+unsigned short recordSlots[RECORD_SLOTS];
+// Inside one visibility decision
+bool visibilityTest;
+PortEntityScope currentEntity = {NULL, PORT_ENTITY_REST, -1};
 
 unsigned long long Tick()
 {
@@ -193,6 +244,47 @@ void Add(Totals &into, const Totals &from)
     for (int i = 0; i < PORT_CHANGES; i++)
         into.changes[i] += from.changes[i];
     into.uniforms += from.uniforms;
+    for (int i = 0; i < VIS_COUNTS; i++)
+        into.visibility[i] += from.visibility[i];
+    for (int i = 0; i < PORT_ENTITY_CLASSES; i++) {
+        into.classDraws[i] += from.classDraws[i];
+        into.classTriangles[i] += from.classTriangles[i];
+        into.classModelTriangles[i] += from.classModelTriangles[i];
+    }
+}
+
+// task-6.35: record slot of entity, probing
+unsigned RecordSlot(const void *entity)
+{
+    unsigned slot = (unsigned)(((size_t)entity >> 3) * 2654435761u) & (RECORD_SLOTS - 1);
+    while (recordSlots[slot] && records[recordSlots[slot] - 1].entity != entity)
+        slot = (slot + 1) & (RECORD_SLOTS - 1);
+    return slot;
+}
+
+// Record index, or -1 when not drawn
+int FindRecord(const void *entity)
+{
+    unsigned short index = recordSlots[RecordSlot(entity)];
+    return index ? index - 1 : -1;
+}
+
+// Detail models drawn with their far model
+// - then clears the frame's records
+void CloseRecords(Totals &t)
+{
+    for (int i = 0; i < recordCount; i++) {
+        int lod = records[i].lod ? FindRecord(records[i].lod) : -1;
+        if (lod < 0)
+            continue;
+        t.visibility[VIS_PAIRS]++;
+        records[lod].parent = true;
+    }
+    for (int i = 0; i < recordCount; i++)
+        if (records[i].parent)
+            t.visibility[VIS_PAIR_TRIANGLES] += records[i].triangles;
+    recordCount = 0;
+    memset(recordSlots, 0, sizeof(recordSlots));
 }
 
 // Microseconds per frame
@@ -317,6 +409,34 @@ void WriteDrawCost(const Totals &t)
     PortDiagReport("draw cost", detail);
 }
 
+// task-6.35: visibility and draw classes, per frame
+// - classes as draws/primitives/model triangles
+// - primitives count strip degenerates
+void WriteVisibility(const Totals &t)
+{
+    const unsigned long long *v = t.visibility;
+    const unsigned long long *d = t.classDraws;
+    const unsigned long long *n = t.classTriangles;
+    const unsigned long long *m = t.classModelTriangles;
+    char detail[360];
+    snprintf(detail, sizeof(detail),
+             "considered=%lu tested=%lu offscreen=%lu occluded=%lu occluders=%lu smallCut=%lu submitted=%lu small=%lu "
+             "repeats=%lu pairs=%lu pairTris=%lu culled=%lu/%lu detail=%lu/%lu/%lu far=%lu/%lu/%lu "
+             "vehicle=%lu/%lu/%lu char=%lu/%lu/%lu rest=%lu/%lu",
+             PerFrame(t, v[VIS_CONSIDERED]), PerFrame(t, v[VIS_TESTED]), PerFrame(t, v[VIS_OFFSCREEN]),
+             PerFrame(t, v[VIS_OCCLUDED]), PerFrame(t, v[VIS_OCCLUDERS]), PerFrame(t, v[VIS_SMALL_CUT]),
+             PerFrame(t, v[VIS_SUBMITTED]),
+             PerFrame(t, v[VIS_SMALL]), PerFrame(t, v[VIS_REPEATS]), PerFrame(t, v[VIS_PAIRS]),
+             PerFrame(t, v[VIS_PAIR_TRIANGLES]), PerFrame(t, v[VIS_CULLED]), PerFrame(t, t.worldDraws),
+             PerFrame(t, d[PORT_ENTITY_DETAIL]), PerFrame(t, n[PORT_ENTITY_DETAIL]), PerFrame(t, m[PORT_ENTITY_DETAIL]),
+             PerFrame(t, d[PORT_ENTITY_FAR]), PerFrame(t, n[PORT_ENTITY_FAR]), PerFrame(t, m[PORT_ENTITY_FAR]),
+             PerFrame(t, d[PORT_ENTITY_VEHICLE]), PerFrame(t, n[PORT_ENTITY_VEHICLE]),
+             PerFrame(t, m[PORT_ENTITY_VEHICLE]), PerFrame(t, d[PORT_ENTITY_CHARACTER]),
+             PerFrame(t, n[PORT_ENTITY_CHARACTER]), PerFrame(t, m[PORT_ENTITY_CHARACTER]),
+             PerFrame(t, d[PORT_ENTITY_REST]), PerFrame(t, n[PORT_ENTITY_REST]));
+    PortDiagReport("visibility", detail);
+}
+
 // One log line; times in microseconds per frame
 void WriteLog(const Totals &t)
 {
@@ -344,6 +464,7 @@ void WriteLog(const Totals &t)
     // task-6.29: periodic, batched
     PortDiagReport("counters", detail);
     WriteDrawCost(t);
+    WriteVisibility(t);
 
     // task-6.28: both pools and substitutions, KiB
     PortMemoryUsage usage;
@@ -461,11 +582,21 @@ void PortCountersDraw(int primitive, unsigned indices, unsigned vertices, bool i
         sample.totals.im2dDraws++;
     else
         sample.totals.worldDraws++;
-    if (primitive == GPU_TRIANGLES)
-        sample.totals.triangles += indices / 3;
-    else if (indices >= 3)
-        sample.totals.triangles += indices - 2;
+    // task-6.35: superseded, triangles added directly
+    // if (primitive == GPU_TRIANGLES)
+    //     sample.totals.triangles += indices / 3;
+    // else if (indices >= 3)
+    //     sample.totals.triangles += indices - 2;
+    unsigned triangles = primitive == GPU_TRIANGLES ? indices / 3 : indices >= 3 ? indices - 2 : 0;
+    sample.totals.triangles += triangles;
     sample.totals.vertices += vertices;
+    // task-6.35: world draws by entity class
+    if (im2d)
+        return;
+    sample.totals.classDraws[currentEntity.entityClass]++;
+    sample.totals.classTriangles[currentEntity.entityClass] += triangles;
+    if (currentEntity.record >= 0)
+        records[currentEntity.record].triangles += triangles;
 }
 
 bool PortCountersNodeBegin()
@@ -517,6 +648,89 @@ void PortCountersUniforms(unsigned registers)
     sample.totals.uniforms += registers;
 }
 
+bool PortVisibilityCounting()
+{
+    return true;
+}
+
+void PortVisibilityTest(bool begin)
+{
+    visibilityTest = begin;
+    if (begin)
+        sample.totals.visibility[VIS_CONSIDERED]++;
+}
+
+void PortVisibilityOnScreen(bool onScreen)
+{
+    if (!visibilityTest)
+        return;
+    sample.totals.visibility[VIS_TESTED]++;
+    if (!onScreen)
+        sample.totals.visibility[VIS_OFFSCREEN]++;
+}
+
+bool PortVisibilityOccluded()
+{
+    if (visibilityTest)
+        sample.totals.visibility[VIS_OCCLUDED]++;
+    return true;
+}
+
+void PortVisibilityOccluders(int active)
+{
+    sample.totals.visibility[VIS_OCCLUDERS] += (unsigned)active;
+}
+
+void PortVisibilitySmallCut()
+{
+    sample.totals.visibility[VIS_SMALL_CUT]++;
+}
+
+// Nested calls for one entity keep one record
+PortEntityScope PortVisibilityEnter(const void *entity, const void *lod, PortEntityClass entityClass, float pixels)
+{
+    PortEntityScope outer = currentEntity;
+    if (entity == currentEntity.entity)
+        return outer;
+    unsigned slot = RecordSlot(entity);
+    int record = recordSlots[slot] ? recordSlots[slot] - 1 : -1;
+    if (record >= 0)
+        sample.totals.visibility[VIS_REPEATS]++;
+    else if (recordCount < MAX_RECORDS) {
+        record = recordCount++;
+        recordSlots[slot] = (unsigned short)(record + 1);
+        Record &added = records[record];
+        added.entity = entity;
+        added.lod = lod;
+        added.triangles = 0;
+        added.parent = false;
+        sample.totals.visibility[VIS_SUBMITTED]++;
+        if (pixels < GTASA_3DS_SMALL_PIXELS)
+            sample.totals.visibility[VIS_SMALL]++;
+    }
+    currentEntity.entity = entity;
+    currentEntity.entityClass = entityClass;
+    currentEntity.record = record;
+    return outer;
+}
+
+void PortVisibilityLeave(PortEntityScope outer)
+{
+    currentEntity = outer;
+}
+
+void PortVisibilityCull(bool culled)
+{
+    if (culled)
+        sample.totals.visibility[VIS_CULLED]++;
+}
+
+void PortVisibilityModelTriangles(int triangles)
+{
+    if (triangles > 0)
+        sample.totals.classModelTriangles[currentEntity.entityClass] += (unsigned)triangles;
+}
+
 void PortCountersSkin(unsigned vertices)
 {
     sample.totals.skinned++;
@@ -551,6 +765,8 @@ void PortCountersFrameEnd()
     t.maxFrame = t.frame;
     if (!sample.began)
         t.update = t.frame - sample.carried;
+    // task-6.35: pairs need the whole frame
+    CloseRecords(t);
     unsigned long long named = t.update + t.sync + t.gpuWait + t.render + t.end;
     t.rest = t.frame > named ? t.frame - named : 0;
     Add(screen, t);

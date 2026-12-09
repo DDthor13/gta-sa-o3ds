@@ -19,6 +19,7 @@
 #include "renderer/glue/custompipes.h"
 #include "render_3ds.h"
 #include "skin_3ds.h"
+#include "visibility_3ds.h"
 
 namespace {
 
@@ -450,6 +451,8 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
     }
     NodeData *data = (NodeData *)self->privateData;
     PortAtomicRender render = data ? data->render : PORT_ATOMIC_RENDER_DEFAULT;
+    // task-6.35: model triangles, beside strip primitives
+    PortVisibilityModelTriangles(geometry->numTriangles);
     bool timing = PortCountersTiming();
     unsigned long long stage = timing ? PortCountersNow() : 0;
     PortWorldLights lights;

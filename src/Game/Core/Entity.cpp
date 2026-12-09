@@ -73,6 +73,9 @@ inline void UpdateClumpDNColours(RpClump *pClump, RwBool bForce)
 #include "../Buildings/Building.h"
 #include "Dummy.h"
 #include "ModelIds.h"
+#ifdef PLATFORM_3DS
+#include "visibility_3ds.h"
+#endif
 
 // RenderWare's UV animation and MatFX plugins
 #include <rpuvanim.h>
@@ -965,6 +968,10 @@ void CEntity::Render()
         RwRenderStateGet(rwRENDERSTATEALPHATESTFUNCTIONREF, &currAlphaRef);
         RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void *)0);
     }
+#ifdef PLATFORM_3DS
+    // task-6.35: draws count to this entity
+    PortEntityScope outerEntity = PortEnterEntity(this);
+#endif
 
     m_nFlags.bImBeingRendered = true;
     if (RwObjectGetType(m_pRwObject) == rpATOMIC)
@@ -980,6 +987,9 @@ void CEntity::Render()
         RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void *)currAlphaRef);
 
     m_nFlags.bImBeingRendered = false;
+#ifdef PLATFORM_3DS
+    PortVisibilityLeave(outerEntity);
+#endif
 }
 
 bool CEntity::GetIsTouching(CEntity *pEntity) const
@@ -1012,7 +1022,14 @@ bool CEntity::GetIsOnScreen()
 {
     CVector centre;
     GetBoundCentre(centre);
+#ifdef PLATFORM_3DS
+    // task-6.35: counted inside visibility decisions
+    bool onScreen = TheCamera.IsSphereVisible(centre, GetBoundRadius());
+    PortVisibilityOnScreen(onScreen);
+    return onScreen;
+#else
     return TheCamera.IsSphereVisible(centre, GetBoundRadius());
+#endif
 }
 
 bool CEntity::GetIsBoundingBoxOnScreen()
