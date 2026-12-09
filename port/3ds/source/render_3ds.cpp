@@ -175,6 +175,8 @@ struct RenderView {
     RwV3d origin;
     float fogScale;
     float fogOffset;
+    float fogStart;
+    float farPlane;
     int eyes;
     bool valid;
     bool offscreen;
@@ -1443,6 +1445,8 @@ void SetupView(RwCamera *camera)
     float fogRange = farPlane - camera->fogPlane;
     view.fogScale = fogRange > 0.0f ? 1.0f / fogRange : 0.0f;
     view.fogOffset = -camera->fogPlane * view.fogScale;
+    view.fogStart = camera->fogPlane;
+    view.farPlane = farPlane;
     // Render-target cameras are TASK-6.4
     RwRaster *raster = RwCameraGetRaster(camera);
     view.offscreen = raster && RwRasterGetType(raster) == rwRASTERTYPECAMERATEXTURE;
@@ -1524,14 +1528,15 @@ void ReportScene()
     unsigned long frameUs = (unsigned long)(ticks / (SYSCLOCK_ARM11 / 1000000) / (SCENE_REPORT_INTERVAL - 1));
     PortMemoryUsage usage;
     PortMemoryGetUsage(&usage);
-    char detail[200];
+    char detail[240];
     snprintf(detail, sizeof(detail),
              "scene draws=%u vertices=%u indices=%u white=%u rejected=%u offscreen=%u gx=%lu geometry=%lu/%lu "
-             "transient=%lu frameUs=%lu degraded=%u",
+             "transient=%lu frameUs=%lu degraded=%u fog=%d/%d/%08lx",
              sceneTotals.draws / sceneFrames, sceneTotals.vertices / sceneFrames, sceneTotals.indices / sceneFrames,
              sceneTotals.whiteDraws / sceneFrames, sceneTotals.rejected, sceneTotals.offscreen / sceneFrames,
              (unsigned long)(C3D_GetCmdBufUsage() * GX_COMMAND_BUFFER_BYTES), (unsigned long)geometryBytes,
-             (unsigned long)geometryPeak, (unsigned long)transientPeak, frameUs, usage.degradedTextures);
+             (unsigned long)geometryPeak, (unsigned long)transientPeak, frameUs, usage.degradedTextures,
+             (int)view.fogStart, (int)view.farPlane, (unsigned long)state.fogColor);
     PortDiagEvent("renderer", detail);
     memset(&sceneTotals, 0, sizeof(sceneTotals));
     sceneFrames = 0;
