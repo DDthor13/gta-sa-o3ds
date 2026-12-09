@@ -16,6 +16,8 @@ extern "C" void LightLock_Init(LightLock *lock);
 extern "C" void LightLock_Lock(LightLock *lock);
 extern "C" void LightLock_Unlock(LightLock *lock);
 extern "C" u32 osGetMemRegionFree(MemRegion region);
+extern "C" u32 envGetHeapSize();
+extern "C" u32 envGetLinearHeapSize();
 extern "C" u32 linearSpaceFree();
 extern "C" u32 vramSpaceFree();
 extern "C" u64 osGetTime();

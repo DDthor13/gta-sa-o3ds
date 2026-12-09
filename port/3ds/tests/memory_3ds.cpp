@@ -37,6 +37,7 @@ const size_t TOTAL_BYTES = STRUCT_BYTES + STACK_BYTES + TLS_BYTES;
 const unsigned char SENTINEL = 0x5a;
 int failures;
 char lastEvent[512];
+char heapEvent[512];
 
 #define CHECK(condition) do { if (!(condition)) { printf("FAIL line %d: %s\n", __LINE__, #condition); failures++; } } while (0)
 
@@ -101,6 +102,24 @@ void TestWorkerWatermarks()
     __wrap_free(memory);
 }
 
+void TestReservationBudgets()
+{
+    const size_t referenceHeapSize = (124 - 8 - 60) * 1024 * 1024;
+    CHECK(referenceHeapSize == 56 * 1024 * 1024);
+    CHECK(GTASA_3DS_LINEAR_HEAP_SIZE == 60 * 1024 * 1024);
+    CHECK(GTASA_3DS_HEAP_BUDGET + GTASA_3DS_MAIN_STACK_SIZE <= referenceHeapSize);
+    CHECK(GTASA_3DS_STREAMING_MEMORY_BUDGET + GTASA_3DS_DECODER_BUDGET +
+              GTASA_3DS_AUDIO_PCM_BUDGET + GTASA_3DS_LOCKED_TEXTURE_BUDGET +
+              GTASA_3DS_TEXTURE_CONVERSION_BUDGET + GTASA_3DS_WORKER_STACK_BUDGET <=
+          GTASA_3DS_HEAP_BUDGET);
+    CHECK(GTASA_3DS_TEXTURE_BUDGET +
+              GTASA_3DS_AUDIO_OUTPUT_FRAMES * GTASA_3DS_AUDIO_OUTPUT_BUFFERS * 4 + 256 * 1024 <=
+          GTASA_3DS_LINEAR_HEAP_SIZE);
+    PortMemorySnapshot("reservations");
+    CHECK(strstr(heapEvent, "heapSize=58720256 linearSize=62914560") != NULL);
+    CHECK(strstr(heapEvent, "/50331648") != NULL);
+}
+
 void TestAllocator()
 {
     unsigned char *memory = (unsigned char *)__wrap_malloc(100);
@@ -131,7 +150,7 @@ void TestAllocator()
     PortMemoryUsage usage;
     PortMemoryGetUsage(&usage);
     CHECK(usage.freeHeap == 12345);
-    CHECK(usage.freeLinear == 32 * 1024 * 1024);
+    CHECK(usage.freeLinear == 60 * 1024 * 1024);
     CHECK(usage.freeVram == 4 * 1024 * 1024);
     CHECK(usage.streamingResident == 2048);
     CHECK(usage.streamingBuffers == 4096);
@@ -166,18 +185,23 @@ extern "C" struct mallinfo mallinfo()
 }
 
 extern "C" u32 osGetMemRegionFree(MemRegion) { return 96 * 1024 * 1024; }
-extern "C" u32 linearSpaceFree() { return 32 * 1024 * 1024; }
+extern "C" u32 envGetHeapSize() { return 56 * 1024 * 1024; }
+extern "C" u32 envGetLinearHeapSize() { return 60 * 1024 * 1024; }
+extern "C" u32 linearSpaceFree() { return 60 * 1024 * 1024; }
 extern "C" u32 vramSpaceFree() { return 4 * 1024 * 1024; }
 
 void PortDiagEvent(const char *event, const char *detail)
 {
     snprintf(lastEvent, sizeof(lastEvent), "%s: %s", event, detail);
+    if (strcmp(event, "memory heap") == 0)
+        snprintf(heapEvent, sizeof(heapEvent), "%s: %s", event, detail);
 }
 
 void PortDiagFailure(const char *, const char *, int) {}
 
 int main()
 {
+    TestReservationBudgets();
     TestAllocator();
     TestMainWatermark();
     TestWorkerWatermarks();

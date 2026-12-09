@@ -178,6 +178,21 @@ add_custom_command(TARGET gtasa-3ds-link POST_BUILD
   COMMAND $ENV{DEVKITPRO}/tools/bin/3dsxtool $<TARGET_FILE:gtasa-3ds-link> ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.3dsx
   VERBATIM)
 
+set(GTASA_CIA_RSF ${CMAKE_CURRENT_SOURCE_DIR}/packaging/container.rsf)
+find_program(GTASA_MAKEROM_EXECUTABLE NAMES makerom)
+if(GTASA_MAKEROM_EXECUTABLE)
+  add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.cia
+    COMMAND ${GTASA_MAKEROM_EXECUTABLE} -f cia
+      -o ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.cia
+      -rsf ${GTASA_CIA_RSF} -target t -elf $<TARGET_FILE:gtasa-3ds-link>
+      "-DAPP_TITLE=GTA San Andreas" -DAPP_PRODUCT_CODE=CTR-P-GTSA -DAPP_UNIQUE_ID=0x2F63
+    DEPENDS gtasa-3ds-link ${GTASA_CIA_RSF}
+    VERBATIM)
+  add_custom_target(gtasa-3ds-cia DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.cia)
+else()
+  message(STATUS "makerom not found; gtasa-3ds-cia target unavailable")
+endif()
+
 list(LENGTH GAME_SOURCES GAME_COUNT)
 list(LENGTH RW_SOURCES RW_COUNT)
 list(LENGTH JPEG_SOURCES JPEG_COUNT)

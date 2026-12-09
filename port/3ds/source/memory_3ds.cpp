@@ -328,16 +328,17 @@ void PortMemoryInit()
 
 void PortMemorySnapshot(const char *stage)
 {
-    char detail[256];
+    char detail[320];
     struct mallinfo info = mallinfo();
     size_t staticBytes = (size_t)(__end__ - __start__);
     size_t mainStackSize = portMainStackBottom && portMainStackTop > portMainStackBottom
                                ? (size_t)(portMainStackTop - portMainStackBottom) : 0;
     size_t mainStackUsed = MeasureMainStack();
 
-    snprintf(detail, sizeof(detail), "%s static=%lu/%u appFree=%lu heap=%lu heapHW=%lu/%u arena=%lu inUse=%lu free=%lu",
+    snprintf(detail, sizeof(detail), "%s static=%lu/%u appFree=%lu heapSize=%lu linearSize=%lu heap=%lu heapHW=%lu/%u arena=%lu inUse=%lu free=%lu",
              stage, (unsigned long)staticBytes, GTASA_3DS_STATIC_IMAGE_BUDGET,
-             (unsigned long)osGetMemRegionFree(MEMREGION_APPLICATION), (unsigned long)heapCurrent,
+             (unsigned long)osGetMemRegionFree(MEMREGION_APPLICATION), (unsigned long)envGetHeapSize(),
+             (unsigned long)envGetLinearHeapSize(), (unsigned long)heapCurrent,
              (unsigned long)heapHighWater, GTASA_3DS_HEAP_BUDGET, (unsigned long)info.arena,
              (unsigned long)info.uordblks, (unsigned long)info.fordblks);
     PortDiagEvent("memory heap", detail);

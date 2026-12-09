@@ -52,6 +52,9 @@ RwBool dontCreateVideoPlayer = TRUE;
 extern "C" {
 D3DGAMMARAMP savedGamma;
 uint32_t __stacksize__ __attribute__((used, section(".data.__stacksize__"))) = GTASA_3DS_MAIN_STACK_SIZE;
+// task-5.6: heap takes memory left after linear
+uint32_t __ctru_heap_size = 0;
+uint32_t __ctru_linear_heap_size = GTASA_3DS_LINEAR_HEAP_SIZE;
 }
 
 void PortMakeUserDirectories();
