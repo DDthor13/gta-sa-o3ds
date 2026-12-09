@@ -291,6 +291,11 @@ void CTxdStore::RemoveRef(int32 index)
     pTxdDef->refCount--;
 
     if (pTxdDef->refCount <= 0)
+#ifdef PLATFORM_3DS
+        // task-6.25: requested models still need it
+        // - RemoveLeastUsedModel frees it once unused
+        if (!CStreaming::IsTxdUsedByRequestedModels(index))
+#endif
         CStreaming::RemoveModel(index + RESOURCE_ID_TXD);
 }
 
