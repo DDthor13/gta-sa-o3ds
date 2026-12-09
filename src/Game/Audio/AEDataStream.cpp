@@ -36,7 +36,12 @@ size_t CAEDataStream::FillBuffer(void *dest, size_t destSize)
 {
     DWORD dwBytes;
 
+#ifdef PLATFORM_3DS
+    // PC's wraps and reads the pack's rest
+    DWORD toRead = m_cur < m_start + m_size ? MIN((DWORD)destSize, m_start + m_size - m_cur) : 0;
+#else
     DWORD toRead = MIN((DWORD)destSize, m_cur - m_size - m_start);
+#endif
 
     if (!ReadFile(m_File, dest, toRead, &dwBytes, NULL))
         GetLastError();
