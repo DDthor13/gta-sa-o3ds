@@ -442,6 +442,20 @@ sdmc_directory=/private/assets/
         self.assertEqual(slot, 0)
         handle.close()
 
+    def test_a_pinned_run_takes_only_its_slot(self):
+        self.lock_directory()
+        slot, first = emulator_run.acquire_slot(0, 0)
+        self.assertEqual(slot, 0)
+        self.assertEqual(emulator_run.acquire_slot(0, 0), (None, None))
+        self.assertEqual(emulator_run.acquire_slot(0.3, 0), (None, None))
+        slot, other = emulator_run.acquire_slot(0, 2)
+        self.assertEqual(slot, 2)
+        other.close()
+        first.close()
+        slot, handle = emulator_run.acquire_slot(0, 0)
+        self.assertEqual(slot, 0)
+        handle.close()
+
     def test_old_style_holder_and_slot_zero_exclude_each_other(self):
         lock = self.lock_directory()
         lock.parent.mkdir(parents=True)

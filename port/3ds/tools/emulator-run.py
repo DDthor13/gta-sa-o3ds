@@ -806,13 +806,18 @@ def slot_profile(profile, slot):
     return profile if slot == 0 else profile.with_name(f"{profile.name}.slot{slot}")
 
 
-def acquire_slot(wait_seconds=0):
+# task-29.2: superseded, no pinned slot
+# def acquire_slot(wait_seconds=0):
+def acquire_slot(wait_seconds=0, only=None):
     # the first free slot, or (None, None) when none is free for wait_seconds
+    # only: take that slot or none
     LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + wait_seconds
     announced = False
     while True:
-        for slot in range(SLOT_COUNT):
+        # task-29.2: superseded
+        # for slot in range(SLOT_COUNT):
+        for slot in (range(SLOT_COUNT) if only is None else (only,)):
             handle = slot_lock_path(slot).open("w")
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -823,7 +828,8 @@ def acquire_slot(wait_seconds=0):
         if time.monotonic() >= deadline:
             return None, None
         if not announced:
-            print(f"waiting up to {wait_seconds:g}s for a free emulator slot", file=sys.stderr, flush=True)
+            wanted = "a free emulator slot" if only is None else f"emulator slot {only}"
+            print(f"waiting up to {wait_seconds:g}s for {wanted}", file=sys.stderr, flush=True)
             announced = True
         time.sleep(SLOT_POLL_SECONDS)
 
@@ -943,6 +949,8 @@ def parse_args():
                         help="place HOSTFILE as NAME in the user directory for this run; NAME= places an empty file")
     parser.add_argument("--wait-lock", type=float, default=0, metavar="SECONDS",
                         help="wait up to this long for a free emulator slot instead of failing")
+    parser.add_argument("--slot", type=int, choices=range(SLOT_COUNT), metavar="N",
+                        help="use only this slot; slot 0 is the given profile, whose saved games persist")
     options = parser.parse_args()
     names = [name for name, _ in options.sd_files]
     if len(set(names)) != len(names):
@@ -1005,9 +1013,13 @@ def main():
     # except BlockingIOError:
     #     print("FAIL: another emulator run holds the lock", file=sys.stderr)
     #     return 1
-    slot, lock = acquire_slot(options.wait_lock)
+    # task-29.2: superseded
+    # slot, lock = acquire_slot(options.wait_lock)
+    slot, lock = acquire_slot(options.wait_lock, options.slot)
     if lock is None:
-        print(f"FAIL: another emulator run holds the lock (all {SLOT_COUNT} slots are busy"
+        busy = f"all {SLOT_COUNT} slots are busy" if options.slot is None else f"slot {options.slot} is busy"
+        # print(f"FAIL: another emulator run holds the lock (all {SLOT_COUNT} slots are busy"
+        print(f"FAIL: another emulator run holds the lock ({busy}"
               + (f" after waiting {options.wait_lock:g}s" if options.wait_lock else "") + ")", file=sys.stderr)
         return 1
     try:
