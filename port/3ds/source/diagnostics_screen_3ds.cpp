@@ -132,9 +132,16 @@ void Render(bool force)
     AddLine("heap free: %lu KiB, %u failed", (unsigned long)(usage.freeHeap / 1024), usage.failedAllocations);
     AddLine("linear free: %lu KiB", (unsigned long)(usage.freeLinear / 1024));
     AddLine("VRAM free: %lu KiB", (unsigned long)(usage.freeVram / 1024));
-    AddLine("stream: %lu + %lu KiB", (unsigned long)(usage.streamingResident / 1024),
-            (unsigned long)(usage.streamingBuffers / 1024));
-    AddLine("degraded: %u tex, %lu KiB", usage.degradedTextures, (unsigned long)(usage.degradedBytes / 1024));
+    // task-6.28: superseded single streaming figure
+    // AddLine("stream: %lu + %lu KiB", (unsigned long)(usage.streamingResident / 1024),
+    //         (unsigned long)(usage.streamingBuffers / 1024));
+    // AddLine("degraded: %u tex, %lu KiB", usage.degradedTextures, (unsigned long)(usage.degradedBytes / 1024));
+    // Both pools as used/limit, then substitutions
+    AddLine("tex pool: %lu/%lu KiB, %lu queued", (unsigned long)(usage.textureUsed / 1024),
+            (unsigned long)(usage.textureBudget / 1024), (unsigned long)(usage.textureQueued / 1024));
+    AddLine("stream: %lu/%lu KiB + %lu buf", (unsigned long)(usage.streamingResident / 1024),
+            (unsigned long)(usage.streamingBudget / 1024), (unsigned long)(usage.streamingBuffers / 1024));
+    AddLine("substituted: %u tex, %lu KiB", usage.degradedTextures, (unsigned long)(usage.degradedBytes / 1024));
     if (drawDistanceText[0])
         AddLine("draw scale: %s", drawDistanceText);
     AddRows(countersText);
