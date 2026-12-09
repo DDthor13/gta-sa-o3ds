@@ -10,6 +10,11 @@ add_executable(input_script_3ds_test input_script_3ds.cpp ../source/input_script
 set_property(TARGET input_script_3ds_test PROPERTY CXX_STANDARD 98)
 add_test(NAME input_script_3ds COMMAND input_script_3ds_test)
 
+add_executable(draw_distance_3ds_test draw_distance_3ds.cpp ../source/draw_distance_3ds.cpp)
+set_property(TARGET draw_distance_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(draw_distance_3ds_test PRIVATE ../include)
+add_test(NAME draw_distance_3ds COMMAND draw_distance_3ds_test)
+
 add_executable(persistence_test
   persistence.cpp
   ../source/persistence_3ds.cpp

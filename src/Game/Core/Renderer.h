@@ -4,6 +4,9 @@
 #include <rwplcore.h>
 #include "dma.h"
 #include "../Maths/Vector.h"
+#ifdef PLATFORM_3DS
+#include "draw_distance_3ds.h"
+#endif
 
 class CBaseModelInfo;
 class CEntity;
@@ -30,7 +33,12 @@ protected:
     static float ms_lodDistScale;
 public:
     static void SetLodDistanceScale(float scale) { ms_lodDistScale = scale; }
+#ifdef PLATFORM_3DS
+    // task-8.7: run-time draw distance scale
+    static float GetLodDistanceScale() { return ms_lodDistScale * PortDrawDistanceScale(); }
+#else
     static float GetLodDistanceScale() { return ms_lodDistScale; }
+#endif
 protected:
     static int32 ms_nNoOfVisibleEntities;
     static int32 ms_nNoOfVisibleLods;
