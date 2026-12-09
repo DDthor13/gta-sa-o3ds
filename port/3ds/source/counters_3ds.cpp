@@ -288,17 +288,14 @@ void WriteLog(const Totals &t)
              t.presents ? (unsigned long)(t.commandBytes / t.presents) : 0, (unsigned long)t.commandPeak,
              PerFrame(t, t.skinned), PerFrame(t, t.skinVertices), t.streamReads, (unsigned long)t.streamKiB,
              (unsigned long)t.streamUs, t.logLines, (unsigned long)t.logUs, RefreshUs(), PerFrameUs(t, t.self));
-    // task-6.31: place and memory, appended
+    // task-6.31: place and free memory, appended
+    // - the pools line carries texture and streaming
     size_t used = strlen(detail);
-    PortMemoryUsage usage;
-    PortMemoryGetUsage(&usage);
     float dx = tour.x - tour.originX, dy = tour.y - tour.originY;
     snprintf(detail + used, sizeof(detail) - used,
-             " slow=%u pos=%.0f,%.0f,%.0f dist=%.0f path=%.0f heapMin=%lu linMin=%lu tex=%lu deg=%u strm=%lu",
-             t.slowFrames, tour.x, tour.y, tour.z, tour.origin ? sqrtf(dx * dx + dy * dy) : 0.0f, tour.path,
-             (unsigned long)(tour.heapMin / 1024), (unsigned long)(tour.linearMin / 1024),
-             (unsigned long)(usage.textureBytes / 1024), usage.degradedTextures,
-             (unsigned long)(usage.streamingResident / 1024));
+             " slow=%u pos=%.0f,%.0f,%.0f dist=%.0f path=%.0f heapMin=%lu linMin=%lu", t.slowFrames, tour.x, tour.y,
+             tour.z, tour.origin ? sqrtf(dx * dx + dy * dy) : 0.0f, tour.path, (unsigned long)(tour.heapMin / 1024),
+             (unsigned long)(tour.linearMin / 1024));
     tour.heapMin = 0;
     tour.linearMin = 0;
     // task-6.29: periodic, batched
