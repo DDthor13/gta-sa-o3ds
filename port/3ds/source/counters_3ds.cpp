@@ -51,7 +51,9 @@ namespace {
 
 // Screen interval, and log lines per interval count
 const unsigned long long INTERVAL_TICKS = SYSCLOCK_ARM11;
-const unsigned LOG_INTERVALS = 5;
+// task-6.29: superseded 5 s log
+// const unsigned LOG_INTERVALS = 5;
+const unsigned LOG_INTERVALS = 10;
 
 // Sums over frames; times in ticks
 struct Totals {
@@ -103,6 +105,8 @@ unsigned long long intervalStart;
 unsigned intervals;
 // Logging cost, charged to the next frame
 unsigned long long pendingDiagnostics;
+// task-6.29: all post-frame time, batch writes included
+unsigned long long pendingCarried;
 // Written by the stream reader thread
 volatile unsigned streamReads;
 volatile unsigned streamKiB;
@@ -194,11 +198,17 @@ const char *Ms2(char *buffer, unsigned long us)
     return buffer;
 }
 
+// Last bottom-screen refresh, microseconds
+unsigned long RefreshUs()
+{
+    return (unsigned long)TicksToUs(PortDiagScreenRefreshTicks());
+}
+
 // Bottom-screen block, 40 columns
 void ShowScreen(const Totals &t)
 {
     // One buffer per formatted value
-    char v[17][12];
+    char v[18][12];
     char text[480];
     unsigned long commandAverage = t.presents ? (unsigned long)(t.commandBytes / t.presents) : 0;
     // Mode, blanket time, explicit time and count
@@ -215,7 +225,7 @@ void ShowScreen(const Totals &t)
              "update %s  render %s  end %s\n"
              "vsync %s  gpu wait %s  rest %s\n"
              "skin %s  tex %s  gpu draw %s\n"
-             "screen %s  log %s\n"
+             "screen %s  refresh %s  log %s\n"
              "%s\n"
              "draws %lu + %lu 2D  tris %lu\n"
              "verts %lu  gx %lu KiB  peak %lu\n"
@@ -226,7 +236,7 @@ void ShowScreen(const Totals &t)
              Ms(v[5], PerFrameUs(t, t.sync)), Ms(v[6], PerFrameUs(t, t.gpuWait)), Ms(v[7], PerFrameUs(t, t.rest)),
              Ms(v[8], PerFrameUs(t, t.cost[PORT_COST_SKIN])), Ms(v[9], PerFrameUs(t, t.cost[PORT_COST_TEXTURE])),
              Ms(v[11], t.frames ? (unsigned long)(t.gpuDrawUs / t.frames) : 0),
-             Ms(v[10], PerFrameUs(t, t.cost[PORT_COST_DIAGNOSTICS])),
+             Ms(v[10], PerFrameUs(t, t.cost[PORT_COST_DIAGNOSTICS])), Ms(v[17], RefreshUs()),
              Ms(v[15], t.frames ? (unsigned long)(t.logUs / t.frames) : 0), flush, PerFrame(t, t.worldDraws),
              PerFrame(t, t.im2dDraws), PerFrame(t, t.triangles), PerFrame(t, t.vertices), commandAverage / 1024,
              (unsigned long)(t.commandPeak / 1024), PerFrame(t, t.skinned), PerFrame(t, t.skinVertices),
@@ -243,7 +253,7 @@ void WriteLog(const Totals &t)
     snprintf(detail, sizeof(detail),
              "n=%u frame=%lu/%lu update=%lu render=%lu end=%lu vsync=%lu gpuWait=%lu rest=%lu skin=%lu tex=%lu "
              "screen=%lu flush=%lux%lu blanket=%ld gpu=%lu draws=%lu/%lu tris=%lu verts=%lu gx=%lu/%lu skinned=%lu/%lu "
-             "stream=%u/%luKiB/%luus log=%u/%luus self=%lu",
+             "stream=%u/%luKiB/%luus log=%u/%luus refresh=%lu self=%lu",
              t.frames, PerFrameUs(t, t.frame), (unsigned long)TicksToUs(t.maxFrame), PerFrameUs(t, t.update),
              PerFrameUs(t, t.render), PerFrameUs(t, t.end), PerFrameUs(t, t.sync), PerFrameUs(t, t.gpuWait),
              PerFrameUs(t, t.rest), PerFrameUs(t, t.cost[PORT_COST_SKIN]), PerFrameUs(t, t.cost[PORT_COST_TEXTURE]),
@@ -253,8 +263,9 @@ void WriteLog(const Totals &t)
              PerFrame(t, t.im2dDraws), PerFrame(t, t.triangles), PerFrame(t, t.vertices),
              t.presents ? (unsigned long)(t.commandBytes / t.presents) : 0, (unsigned long)t.commandPeak,
              PerFrame(t, t.skinned), PerFrame(t, t.skinVertices), t.streamReads, (unsigned long)t.streamKiB,
-             (unsigned long)t.streamUs, t.logLines, (unsigned long)t.logUs, PerFrameUs(t, t.self));
-    PortDiagEvent("counters", detail);
+             (unsigned long)t.streamUs, t.logLines, (unsigned long)t.logUs, RefreshUs(), PerFrameUs(t, t.self));
+    // task-6.29: periodic, batched
+    PortDiagReport("counters", detail);
 }
 
 // Close the interval: screen each, log every fifth
@@ -316,8 +327,11 @@ void PortCountersFrameStart()
     memset(&sample, 0, sizeof(sample));
     sample.totals.cost[PORT_COST_DIAGNOSTICS] = pendingDiagnostics;
     sample.totals.self = pendingDiagnostics;
-    sample.carried = pendingDiagnostics;
+    // task-6.29: superseded, carried only the counters' share
+    // sample.carried = pendingDiagnostics;
+    sample.carried = pendingCarried;
     pendingDiagnostics = 0;
+    pendingCarried = 0;
     // Frame time includes it; rest absorbs it
     sample.start = Tick() - sample.carried;
     if (!intervalStart)
@@ -388,7 +402,9 @@ void PortCountersFrameEnd()
         return;
     unsigned long long now = Tick();
     Totals &t = sample.totals;
-    t.self += tickReads * tickCost + PortDiagScreenCountersTicks();
+    // task-6.29: superseded; the block's drawing is in refresh
+    // t.self += tickReads * tickCost + PortDiagScreenCountersTicks();
+    t.self += tickReads * tickCost;
     tickReads = 0;
     t.frames = 1;
     t.frame = now - sample.start;
@@ -404,7 +420,12 @@ void PortCountersFrameEnd()
         return;
     EndInterval(now);
     // Formatting and logging: next frame's cost
-    pendingDiagnostics = svcGetSystemTick() - now;
+    // task-6.29: superseded; a batch write counts as log
+    // pendingDiagnostics = svcGetSystemTick() - now;
+    pendingCarried = svcGetSystemTick() - now;
+    // EndInterval zeroed logUs: only this batch since
+    unsigned long long batch = (unsigned long long)logUs * SYSCLOCK_ARM11 / 1000000ULL;
+    pendingDiagnostics = pendingCarried > batch ? pendingCarried - batch : 0;
 }
 
 #endif

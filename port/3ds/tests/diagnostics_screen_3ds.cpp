@@ -13,7 +13,13 @@ int failures;
 int initCount;
 bool gfxReady;
 u64 hostNow;
-char text[8192];
+// Console model: 30 rows of 40 columns
+char screen[30][41];
+char screenAtFlush[30][41];
+int cursorRow;
+int cursorColumn;
+int prints;
+int clears;
 PrintConsole console;
 u8 bottomFrame[240 * 320 * 2];
 int flushCount;
@@ -24,13 +30,24 @@ int hasStereoCalls;
 bool flushPending;
 u32 lastFlushSize;
 const void *lastFlushAddress;
-char textAtFlush[8192];
 
 #define CHECK(condition) do { if (!(condition)) { printf("FAIL line %d: %s\n", __LINE__, #condition); failures++; } } while (0)
 
 bool Contains(const char *value)
 {
-    return strstr(text, value) != NULL;
+    for (int row = 0; row < 30; row++)
+        if (strstr(screen[row], value))
+            return true;
+    return false;
+}
+
+void ClearScreen()
+{
+    for (int row = 0; row < 30; row++) {
+        memset(screen[row], ' ', 40);
+        screen[row][40] = '\0';
+    }
+    cursorRow = cursorColumn = 0;
 }
 
 }  // namespace
@@ -66,7 +83,7 @@ extern "C" Result GSPGPU_FlushDataCache(const void *address, u32 size)
     flushPending = true;
     lastFlushAddress = address;
     lastFlushSize = size;
-    memcpy(textAtFlush, text, sizeof(text));
+    memcpy(screenAtFlush, screen, sizeof(screen));
     return 0;
 }
 
@@ -86,22 +103,45 @@ extern "C" PrintConsole *consoleInit(gfxScreen_t, PrintConsole *)
 {
     CHECK(gfxReady);
     initCount++;
+    ClearScreen();
     return &console;
 }
 
 extern "C" int consoleClear()
 {
-    text[0] = '\0';
+    clears++;
+    ClearScreen();
     return 0;
 }
 
+// Cursor escapes, newlines and plain characters
 extern "C" int iprintf(const char *format, ...)
 {
+    char output[512];
     va_list args;
     va_start(args, format);
-    size_t used = strlen(text);
-    int result = vsnprintf(text + used, sizeof(text) - used, format, args);
+    int result = vsnprintf(output, sizeof(output), format, args);
     va_end(args);
+    prints++;
+    for (const char *p = output; *p;) {
+        int row, column, used = 0;
+        if (*p == '\x1b' && sscanf(p, "\x1b[%d;%dH%n", &row, &column, &used) == 2 && used) {
+            cursorRow = row - 1;
+            cursorColumn = column - 1;
+            p += used;
+            continue;
+        }
+        if (*p == '\n') {
+            cursorRow++;
+            cursorColumn = 0;
+        } else {
+            CHECK(cursorRow >= 0 && cursorRow < 30 && cursorColumn < 40);
+            if (cursorRow >= 0 && cursorRow < 30 && cursorColumn < 40)
+                screen[cursorRow][cursorColumn] = *p;
+            cursorColumn++;
+        }
+        p++;
+    }
     return result;
 }
 
@@ -125,7 +165,7 @@ int main()
     // One refresh: bottom-only flush of the finished text, then present.
     CHECK(flushCount == 1 && presentCount == 1);
     CHECK(lastFlushAddress == bottomFrame && lastFlushSize == 240 * 320 * 2);
-    CHECK(strcmp(textAtFlush, text) == 0);
+    CHECK(memcmp(screenAtFlush, screen, sizeof(screen)) == 0);
     CHECK(topCalls == 0 && hasStereoCalls == 0 && presentWithoutFlush == 0);
 
     PortDiagScreenState("GS_INIT_ONCE");
@@ -145,7 +185,7 @@ int main()
     CHECK(Contains("stream: 2 + 1 KiB"));
     CHECK(Contains("degraded: 3 tex, 5 KiB"));
     CHECK(flushCount == 2 && presentCount == 2);
-    CHECK(strcmp(textAtFlush, text) == 0);
+    CHECK(memcmp(screenAtFlush, screen, sizeof(screen)) == 0);
 
     hostNow = 1200;
     PortDiagScreenFailure("asset open", "models/gta3.img", 2);
@@ -158,7 +198,10 @@ int main()
     CHECK(!Contains("second failure"));
 
     hostNow = 2200;
+    prints = 0;
     PortDiagScreenState("GS_FRONTEND");
+    // Only the state and failure rows changed
+    CHECK(prints == 2);
     CHECK(Contains("state: GS_FRONTEND"));
     CHECK(Contains("second failure errno=3 data/gta.dat"));
 
@@ -179,6 +222,8 @@ int main()
     CHECK(Contains("second failure errno=3 data/gta.dat"));
 
     CHECK(flushCount == presentCount);
+    // Rows are overwritten, never cleared
+    CHECK(clears == 0);
     CHECK(topCalls == 0 && hasStereoCalls == 0 && presentWithoutFlush == 0);
     if (failures) {
         printf("%d checks failed\n", failures);

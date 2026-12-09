@@ -33,7 +33,9 @@ const int MAX_BONES = 256;
 // Per-frame ring: blocks reused once the GPU is done
 const size_t RING_BLOCK_BYTES = 256 * 1024;
 const int MAX_RING_BLOCKS = 8;
-const u64 REPORT_INTERVAL_MS = 5000;
+// task-6.29: superseded 5 s report
+// const u64 REPORT_INTERVAL_MS = 5000;
+const u64 REPORT_INTERVAL_MS = 10000;
 const RwRGBA OPAQUE_BLACK = {0, 0, 0, 255};
 
 // Affine transform, a row per output axis
@@ -264,7 +266,7 @@ unsigned long TicksToUs(u64 ticks)
     return (unsigned long)(ticks / (SYSCLOCK_ARM11 / 1000000));
 }
 
-// Per camera pass: averages and peaks every 5 s
+// Per camera pass: averages and peaks every 10 s
 void Report()
 {
     if (frameRenderFrame != RWSRCGLOBAL(renderFrame)) {
@@ -287,7 +289,8 @@ void Report()
              TicksToUs(intervalPeak.flushTicks),
              (unsigned long)(intervalSum.ringBytes / n), (unsigned long)intervalPeak.ringBytes,
              (unsigned long)ringAllocated, maxBones, maxSkinVertices, overflows, fallbacks, dropped);
-    PortDiagEvent("skin", detail);
+    // task-6.29: periodic, batched
+    PortDiagReport("skin", detail);
     memset(&intervalSum, 0, sizeof(intervalSum));
     memset(&intervalPeak, 0, sizeof(intervalPeak));
     intervalFrames = 0;
