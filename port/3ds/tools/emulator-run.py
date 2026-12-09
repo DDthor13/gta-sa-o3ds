@@ -7,6 +7,12 @@ The default package is build/3ds/gtasa-3ds-citro3d.3dsx and the default
 completion marker is "state: GS_FRONTEND". Artifacts are replaced under
 build/3ds/emulator/latest. Set DEVKITARM or use --addr2line for fault
 resolution. AZAHAR_HOME can supply the profile instead of --profile.
+
+--new-game places the test-new-game marker file in the profile for this run
+only and defaults the completion marker to "state: GS_PLAYING_GAME". --hold
+keeps the run alive that many seconds after the marker, watching for a guest
+fault, before the screenshots. The lock file lives in the main checkout so
+every worktree shares it.
 """
 
 import argparse
@@ -25,10 +31,29 @@ import sys
 import time
 import zlib
 
+def main_checkout_root(root):
+    # task-6.9: worktrees share the main checkout's lock
+    git = root / ".git"
+    if git.is_dir():
+        return root
+    try:
+        text = git.read_text(encoding="utf-8").strip()
+        if not text.startswith("gitdir:"):
+            return root
+        gitdir = (root / text[len("gitdir:"):].strip()).resolve()
+        common = gitdir / "commondir"
+        common_dir = (gitdir / common.read_text(encoding="utf-8").strip()).resolve() if common.is_file() else gitdir
+    except OSError:
+        return root
+    return common_dir.parent if common_dir.name == ".git" else root
+
+
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_ROM = ROOT / "build" / "3ds" / "gtasa-3ds-citro3d.3dsx"
 DEFAULT_OUTPUT = ROOT / "build" / "3ds" / "emulator" / "latest"
-LOCK_PATH = ROOT / "build" / "3ds" / ".emulator-run.lock"
+# task-6.9: superseded checkout-local lock path.
+# LOCK_PATH = ROOT / "build" / "3ds" / ".emulator-run.lock"
+LOCK_PATH = main_checkout_root(ROOT) / "build" / "3ds" / ".emulator-run.lock"
 RPC_ADDRESS = ("127.0.0.1", 45987)
 RPC_VERSION = 2
 RPC_TAKE_SCREENSHOT = 5
@@ -36,6 +61,7 @@ RPC_READ_SCREENSHOT = 6
 RPC_RAW_RGB = 2
 RPC_MAX_READ = 32 * 1024
 NATIVE_LOG = Path("3ds/gtasa/user/headless.log")
+NEW_GAME_MARKER = Path("3ds/gtasa/user/test-new-game")
 AZAHAR_DATA = Path("Library/Application Support/Azahar")
 FAULT_TYPE = re.compile(r"Exception Type:\s*([^\r\n]+)", re.IGNORECASE)
 FAULT_PC = re.compile(r"\bPC\s+0x([0-9a-fA-F]+)(?=\s|$)", re.MULTILINE)
@@ -166,6 +192,39 @@ def configure_profile(profile, mode):
         ("Renderer", "resolution_factor"): "1",
         ("Renderer", "resolution_factor\\default"): "false",
     })
+
+
+def set_new_game_marker(profile, enabled):
+    marker = profile / AZAHAR_DATA / "sdmc" / NEW_GAME_MARKER
+    if enabled:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("", encoding="utf-8")
+    else:
+        marker.unlink(missing_ok=True)
+
+
+class NewGameSwitch:
+    # Marker present only inside the block; absent before and after.
+    def __init__(self, profile, enabled):
+        self.profile = profile
+        self.enabled = enabled
+
+    def __enter__(self):
+        set_new_game_marker(self.profile, self.enabled)
+        return self
+
+    def __exit__(self, *_):
+        set_new_game_marker(self.profile, False)
+
+
+def hold_run(pid, emulator_log, seconds):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if find_fault(emulator_log.read_text(encoding="utf-8", errors="replace")):
+            return
+        if pid not in azahar_processes():
+            raise RunnerError("Azahar exited during the hold")
+        time.sleep(0.5)
 
 
 def launch_azahar(app, profile, rom, log):
@@ -357,7 +416,7 @@ def run_attempt(options, profile, app, mode):
         native_log.write_text("", encoding="utf-8")
         emulator_log.write_text("", encoding="utf-8")
         configure_profile(profile, mode)
-        with (output / "launcher.log").open("w", encoding="utf-8") as launcher_log:
+        with NewGameSwitch(profile, options.new_game), (output / "launcher.log").open("w", encoding="utf-8") as launcher_log:
             try:
                 pid = launch_azahar(app, profile, options.rom, launcher_log)
                 result["pid"] = pid
@@ -379,6 +438,9 @@ def run_attempt(options, profile, app, mode):
                     time.sleep(0.1)
                 else:
                     raise RunnerError(f"timed out after {options.timeout:g}s waiting for {options.marker!r}")
+                if result["marker_seen"] and options.hold and not find_fault(emulator_text):
+                    hold_run(pid, emulator_log, options.hold)
+                    emulator_text = emulator_log.read_text(encoding="utf-8", errors="replace")
                 if result["marker_seen"] and not find_fault(emulator_text):
                     capture_with_retries(output)
                     result["screenshots"] = True
@@ -429,9 +491,13 @@ def parse_args():
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--addr2line", type=Path, default=default_addr2line())
     parser.add_argument("--mode", choices=("jit", "interpreter"), default="jit")
-    parser.add_argument("--marker", default="state: GS_FRONTEND")
+    parser.add_argument("--marker")
     parser.add_argument("--timeout", type=float, default=90)
+    parser.add_argument("--new-game", action="store_true", help="start a new game without input for this run")
+    parser.add_argument("--hold", type=float, default=0, help="seconds to keep running after the marker")
     options = parser.parse_args()
+    if options.marker is None:
+        options.marker = "state: GS_PLAYING_GAME" if options.new_game else "state: GS_FRONTEND"
     options.rom = options.rom.expanduser().resolve()
     options.elf = (options.elf or options.rom.with_suffix(".elf")).expanduser().resolve()
     options.profile = Path(options.profile).expanduser().resolve()
@@ -452,6 +518,8 @@ def parse_args():
         parser.error(f"addr2line does not exist: {options.addr2line}")
     if options.timeout <= 0:
         parser.error("--timeout must be positive")
+    if options.hold < 0:
+        parser.error("--hold must not be negative")
     if not options.marker:
         parser.error("--marker must not be empty")
     return options

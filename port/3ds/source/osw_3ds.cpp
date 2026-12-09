@@ -55,6 +55,7 @@ uint32_t __stacksize__ __attribute__((used, section(".data.__stacksize__"))) = G
 }
 
 void PortMakeUserDirectories();
+bool PortTestNewGameRequested();
 
 namespace {
 
@@ -492,6 +493,9 @@ int main(int, char **)
         PortDiagEvent("startup failed", "data directory");
         return 1;
     }
+    bool testNewGame = PortTestNewGameRequested();
+    if (testNewGame)
+        PortDiagEvent("test switch", "new game");
     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR) {
         PortDiagFailure("startup initialize", "rsINITIALIZE", 0);
         return 1;
@@ -595,12 +599,21 @@ int main(int, char **)
                 // FrontEndMenuManager.m_field5c = false;
                 // CTimer::EndUserPause();
                 // gamma.setGamma(FrontEndMenuManager.m_field3c / BRIGHTNESS_GAMMA_SCALE, true);
+                if (testNewGame && FrontEndMenuManager.m_field5c) {
+                    // task-6.9: marker file leaves the menu
+                    FrontEndMenuManager.m_field5c = false;
+                    CTimer::EndUserPause();
+                    gamma.setGamma(FrontEndMenuManager.m_field3c / BRIGHTNESS_GAMMA_SCALE, true);
+                }
                 if (FrontEndMenuManager.m_field5c && !FrontEndMenuManager.WantsToLoad)
                     break;
                 // gGameState = GS_INIT_PLAYING_GAME;
                 if (FrontEndMenuManager.WantsToLoad)
                     gGameState = GS_INIT_PLAYING_GAME;
-                else
+                else if (testNewGame) {
+                    gGameState = GS_INIT_PLAYING_GAME;
+                    break;
+                } else
                     break;
             case GS_INIT_PLAYING_GAME:
                 AudioEngine.StartLoadingTune();
