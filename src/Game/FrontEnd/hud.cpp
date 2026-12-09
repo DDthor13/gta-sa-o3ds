@@ -47,6 +47,8 @@ int IsInRange10To15(int n) // real name unknown: named from what it does; nothin
 #include "render_stage_3ds.h"
 #else
 #define PORT_RENDER(stage, statement) statement
+#define PORT_RENDER_BEGIN(name, stage)
+#define PORT_RENDER_END(name)
 #endif
 #include "../RwStuff/TxdStore.h"
 #include "../RwStuff/handy.h"
@@ -1745,18 +1747,18 @@ void CHud::Draw()
 
     if (!TheCamera.m_WideScreenOn)
     {
-        DrawCrossHairs();
+        PORT_RENDER(PORT_RENDER_HUD_CROSS, DrawCrossHairs());
 
         if (FrontEndMenuManager.m_PrefsDisplayHud && CTheScripts::bDisplayHud)
         {
-            DrawPlayerInfo();
-            DrawWanted();
+            PORT_RENDER(PORT_RENDER_HUD_INFO, DrawPlayerInfo());
+            PORT_RENDER(PORT_RENDER_HUD_WANTED, DrawWanted());
         }
 
         if (!bScriptDontDisplayVehicleName)
-            DrawVehicleName();
+            PORT_RENDER(PORT_RENDER_HUD_VEHICLE, DrawVehicleName());
 
-        DrawMissionTimers();
+        PORT_RENDER(PORT_RENDER_HUD_TIMERS, DrawMissionTimers());
     }
 
     if (!bScriptDontDisplayRadar && !TheCamera.m_WideScreenOn)
@@ -1789,26 +1791,32 @@ void CHud::Draw()
     }
 
     if (m_Wants_To_Draw_3dMarkers == true && !TheCamera.m_WideScreenOn)
-        CRadar::Draw3dMarkers();
+        PORT_RENDER(PORT_RENDER_HUD_SCRIPT, CRadar::Draw3dMarkers());
 
     if (CTimer::m_UserPause)
         return;
 
     if (!m_BigMessage[BIG_MESSAGE_COMPLETE][0])
     {
+        PORT_RENDER_BEGIN(script, PORT_RENDER_HUD_SCRIPT);
         if (CMenuSystem::NumMenusInUse())
             CMenuSystem::Process(FRONTEND_NONE);
 
         DrawScriptText(true);
+        PORT_RENDER_END(script);
     }
 
+    PORT_RENDER_BEGIN(help, PORT_RENDER_HUD_HELP);
     if (CTheScripts::bDrawSubtitlesBeforeFade)
         DrawSubtitles();
 
     DrawHelpText();
+    PORT_RENDER_END(help);
+    PORT_RENDER_BEGIN(big, PORT_RENDER_HUD_BIG);
     DrawOddJobMessage(true);
     DrawSuccessFailedMessage();
     DrawBustedWastedMessage();
+    PORT_RENDER_END(big);
 }
 
 void CHud::DrawOddJobMessage(Bool8 bBeforeFade)

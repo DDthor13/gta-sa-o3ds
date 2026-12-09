@@ -24,6 +24,7 @@
 #include "memory_3ds.h"
 #include "pipeline_3ds.h"
 #include "render_3ds.h"
+#include "render_stage_3ds.h"
 #include "skin_jobs_3ds.h"
 #include "stream_counters_3ds.h"
 #include "texcache_reader_3ds.h"
@@ -393,6 +394,11 @@ struct CompareState {
     int pendingLabel;
 };
 CompareState compare;
+// task-6.69: Im2D through buffers; the switch and this frame
+bool im2dEnabled = true;
+bool im2dBuffer = true;
+// The compare alternates Im2D paths, not world ones
+bool compareIm2D;
 // Units citro3d holds a texture for
 u8 boundUnits;
 // BufInfo_Init's base: buffer offsets count from it
@@ -723,8 +729,13 @@ void LogCompareHash()
         snprintf(strips + strip * 9, 10, "%08lx%s", (unsigned long)part, strip < STRIPS - 1 ? "," : "");
     }
     char detail[160];
-    snprintf(detail, sizeof(detail), "frame=%d path=%s hash=%08lx strips=%s", compare.pendingLabel,
-             compare.pendingDirect ? "direct" : "citro3d", (unsigned long)hash, strips);
+    // task-6.69: superseded, world paths only
+    // snprintf(detail, sizeof(detail), "frame=%d path=%s hash=%08lx strips=%s", compare.pendingLabel,
+    //          compare.pendingDirect ? "direct" : "citro3d", (unsigned long)hash, strips);
+    const char *path = compareIm2D ? (compare.pendingDirect ? "buffer" : "immediate")
+                                   : (compare.pendingDirect ? "direct" : "citro3d");
+    snprintf(detail, sizeof(detail), "frame=%d path=%s hash=%08lx strips=%s", compare.pendingLabel, path,
+             (unsigned long)hash, strips);
     PortDiagEvent("draw compare", detail);
 }
 
@@ -742,7 +753,11 @@ void BeginDirectFrame()
     compare.pending = compare.set && compare.label >= 0;
     compare.pendingDirect = compare.direct;
     compare.pendingLabel = compare.label;
-    direct.frame = (compare.set ? compare.direct : direct.enabled) && !direct.refused;
+    // task-6.69: superseded, world paths only
+    // direct.frame = (compare.set ? compare.direct : direct.enabled) && !direct.refused;
+    bool worldCompare = compare.set && !compareIm2D;
+    direct.frame = (worldCompare ? compare.direct : direct.enabled) && !direct.refused;
+    im2dBuffer = compare.set && compareIm2D ? compare.direct : im2dEnabled;
     compare.set = false;
     direct.stageValid = 0;
     direct.bufferValid = false;
@@ -1966,6 +1981,88 @@ GPU_Primitive_t PrimitiveType(RwPrimitiveType type)
     }
 }
 
+// task-6.69: an Im2D vertex as its loaders read it
+struct Im2DBufferVertex {
+    float position[4];
+    float color[4];
+    float texCoord[2];
+};
+
+// task-6.69: the value f32tof24 sends, as a float
+// - immediate and buffer draws then get equal inputs
+// - beyond the f24 range: signed zero or infinity
+float F24Value(float value)
+{
+    union {
+        float f;
+        u32 u;
+    } bits;
+    bits.f = value;
+    u32 exponent = (bits.u >> 23) & 0xff;
+    if (exponent < 64)
+        bits.u &= 0x80000000u;
+    else if (exponent >= 191)
+        bits.u = (bits.u & 0x80000000u) | 0x7f800000u;
+    else
+        bits.u &= 0xffffff80u;
+    return bits.f;
+}
+
+// Colour channels as SendVertex sends them
+float im2dChannel[256];
+bool im2dChannelReady;
+
+// task-6.69: Im2D vertices from the transient ring
+// - sending them one by one took 2.7 ms a frame
+// - false when the ring is full
+bool DrawIm2DBuffer(GPU_Primitive_t primitive, const RwIm2DVertex *vertices, const RwImVertexIndex *indices,
+                    RwInt32 count)
+{
+    Im2DBufferVertex *out = (Im2DBufferVertex *)PortRenderTransientAlloc((size_t)count * sizeof(Im2DBufferVertex));
+    if (!out)
+        return false;
+    if (!im2dChannelReady) {
+        for (int i = 0; i < 256; i++)
+            im2dChannel[i] = F24Value(i / 255.0f);
+        im2dChannelReady = true;
+    }
+    for (RwInt32 i = 0; i < count; i++) {
+        const RwIm2DVertex &input = vertices[indices ? indices[i] : i];
+        Im2DBufferVertex &vertex = out[i];
+        vertex.position[0] = F24Value(input.x);
+        vertex.position[1] = F24Value(input.y);
+        vertex.position[2] = F24Value(input.z);
+        vertex.position[3] = 1.0f;
+        vertex.color[0] = im2dChannel[(input.emissiveColor >> 16) & 0xff];
+        vertex.color[1] = im2dChannel[(input.emissiveColor >> 8) & 0xff];
+        vertex.color[2] = im2dChannel[input.emissiveColor & 0xff];
+        vertex.color[3] = im2dChannel[(input.emissiveColor >> 24) & 0xff];
+        vertex.texCoord[0] = F24Value(input.u);
+        vertex.texCoord[1] = F24Value(input.v);
+    }
+    C3D_BufInfo *buffers = C3D_GetBufInfo();
+    BufInfo_Init(buffers);
+    BufInfo_Add(buffers, out, sizeof(Im2DBufferVertex), 3, 0x210);
+    // The world paths bind theirs again
+    native.bufferValid = false;
+    direct.bufferValid = false;
+    PortCountersChange(PORT_CHANGE_BUFFER);
+    C3D_DrawArrays(primitive, 0, count);
+    return true;
+}
+
+// task-6.69: one Im2D draw, buffered unless switched off
+// - indices: NULL for a plain primitive
+void DrawIm2D(GPU_Primitive_t primitive, const RwIm2DVertex *vertices, const RwImVertexIndex *indices, RwInt32 count)
+{
+    if (im2dBuffer && DrawIm2DBuffer(primitive, vertices, indices, count))
+        return;
+    C3D_ImmDrawBegin(primitive);
+    for (RwInt32 i = 0; i < count; i++)
+        SendVertex(&vertices[indices ? indices[i] : i]);
+    C3D_ImmDrawEnd();
+}
+
 // A camera texture holds no image here
 // - no RasterRenderFast, no render-to-texture
 // - PC samples a frame copy (PostEffects.cpp)
@@ -2133,10 +2230,12 @@ RwBool SubmitIndexed(RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32
     // ApplyRenderState();
     UseProgram(PROGRAM_IM2D);
     ApplyRenderState(StateTexture(), false);
-    C3D_ImmDrawBegin(PrimitiveType(type));
-    for (RwInt32 i = 0; i < numIndices; i++)
-        SendVertex(&vertices[indices[i]]);
-    C3D_ImmDrawEnd();
+    // task-6.69: superseded by DrawIm2D
+    // C3D_ImmDrawBegin(PrimitiveType(type));
+    // for (RwInt32 i = 0; i < numIndices; i++)
+    //     SendVertex(&vertices[indices[i]]);
+    // C3D_ImmDrawEnd();
+    DrawIm2D(PrimitiveType(type), vertices, indices, numIndices);
     PortCountersDraw(PrimitiveType(type), (unsigned)numIndices, (unsigned)numIndices, true);
     return TRUE;
 }
@@ -2160,10 +2259,12 @@ RwBool SubmitPrimitive(RwPrimitiveType type, RwIm2DVertex *vertices, RwInt32 num
     // ApplyRenderState();
     UseProgram(PROGRAM_IM2D);
     ApplyRenderState(StateTexture(), false);
-    C3D_ImmDrawBegin(PrimitiveType(type));
-    for (RwInt32 i = 0; i < numVertices; i++)
-        SendVertex(&vertices[i]);
-    C3D_ImmDrawEnd();
+    // task-6.69: superseded by DrawIm2D
+    // C3D_ImmDrawBegin(PrimitiveType(type));
+    // for (RwInt32 i = 0; i < numVertices; i++)
+    //     SendVertex(&vertices[i]);
+    // C3D_ImmDrawEnd();
+    DrawIm2D(PrimitiveType(type), vertices, NULL, numVertices);
     PortCountersDraw(PrimitiveType(type), (unsigned)numVertices, (unsigned)numVertices, true);
     return TRUE;
 }
@@ -2183,18 +2284,30 @@ RwBool Im2DTriangle(RwIm2DVertex *vertices, RwInt32 numVertices, RwInt32 first, 
     indices[0] = (RwImVertexIndex)first;
     indices[1] = (RwImVertexIndex)second;
     indices[2] = (RwImVertexIndex)third;
-    return SubmitIndexed(rwPRIMTYPETRILIST, vertices, numVertices, indices, 3);
+    // task-6.69: superseded, untimed
+    // return SubmitIndexed(rwPRIMTYPETRILIST, vertices, numVertices, indices, 3);
+    RwBool result = FALSE;
+    PORT_RENDER(PORT_RENDER_IM2D, result = SubmitIndexed(rwPRIMTYPETRILIST, vertices, numVertices, indices, 3));
+    return result;
 }
 
 RwBool Im2DPrimitive(RwPrimitiveType type, RwIm2DVertex *vertices, RwInt32 numVertices)
 {
-    return SubmitPrimitive(type, vertices, numVertices);
+    // task-6.69: superseded, untimed
+    // return SubmitPrimitive(type, vertices, numVertices);
+    RwBool result = FALSE;
+    PORT_RENDER(PORT_RENDER_IM2D, result = SubmitPrimitive(type, vertices, numVertices));
+    return result;
 }
 
 RwBool Im2DIndexedPrimitive(RwPrimitiveType type, RwIm2DVertex *vertices, RwInt32 numVertices,
                             RwImVertexIndex *indices, RwInt32 numIndices)
 {
-    return SubmitIndexed(type, vertices, numVertices, indices, numIndices);
+    // task-6.69: superseded, untimed
+    // return SubmitIndexed(type, vertices, numVertices, indices, numIndices);
+    RwBool result = FALSE;
+    PORT_RENDER(PORT_RENDER_IM2D, result = SubmitIndexed(type, vertices, numVertices, indices, numIndices));
+    return result;
 }
 
 RwBool SetRenderState(RwRenderState item, void *value)
@@ -2625,6 +2738,18 @@ void ReportScene()
 void PortRenderSetDirectDraws(bool enabled)
 {
     direct.enabled = enabled;
+}
+
+// task-6.69: Im2D path switch, and what compares alternate
+void PortRenderSetIm2DBuffer(bool enabled)
+{
+    im2dEnabled = enabled;
+    im2dBuffer = enabled;
+}
+
+void PortRenderCompareIm2D(bool im2d)
+{
+    compareIm2D = im2d;
 }
 
 // task-6.46: draw-compare test, the coming frame

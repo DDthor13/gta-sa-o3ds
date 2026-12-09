@@ -90,6 +90,11 @@ bool PortTestVehicleFarWheelsRequested();
 bool PortTestDrawCitro3dRequested();
 bool PortTestDrawCompareRequested();
 void PortRenderSetDirectDraws(bool enabled);
+// task-6.69: Im2D path switches
+bool PortTestIm2DImmediateRequested();
+bool PortTestIm2DCompareRequested();
+void PortRenderSetIm2DBuffer(bool enabled);
+void PortRenderCompareIm2D(bool im2d);
 void PortRenderCompareFrame(int label, bool directPath);
 
 namespace {
@@ -981,6 +986,16 @@ int main(int, char **)
     testDrawCompare = PortTestDrawCompareRequested();
     if (testDrawCompare)
         PortDiagEvent("test switch", "draw compare");
+    // task-6.69: Im2D path switches
+    bool im2dImmediate = PortTestIm2DImmediateRequested();
+    if (im2dImmediate)
+        PortDiagEvent("test switch", "im2d immediate");
+    PortRenderSetIm2DBuffer(!im2dImmediate);
+    bool im2dCompare = PortTestIm2DCompareRequested();
+    if (im2dCompare)
+        PortDiagEvent("test switch", "im2d compare");
+    PortRenderCompareIm2D(im2dCompare);
+    testDrawCompare = testDrawCompare || im2dCompare;
     // task-6.34: streaming as before the bound
     bool streamLegacy = PortTestStreamLegacyRequested();
     if (streamLegacy)
