@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 
 import base64
+import argparse
 import contextlib
+import fnmatch
 import hashlib
 import http.server
 import importlib.util
@@ -1229,7 +1231,7 @@ class SwitchTests(DeployCase):
 class SwitchTableTests(unittest.TestCase):
     # task-8.17: the table against the sources
     # - paths_3ds.cpp holds every user/ file the game reads
-    OUTPUTS = {"Gallery", "User Tracks", "headless.log", "headless.prev.log", "colour.log", "colour.tmp"}
+    OUTPUTS = {"Gallery", "User Tracks", "headless.log", "headless.prev.log", "measure.log", "colour.log", "colour.tmp"}
     # Switches whose reader is on a branch not yet merged here
     NOT_YET_IN_SOURCES = {"skin-inline": "3ds-world", "skin-verify": "3ds-world", "skin-join-draw": "3ds-world",
                           "memory-caps": "3ds-ingame"}
@@ -1269,6 +1271,20 @@ class SwitchTableTests(unittest.TestCase):
         text = (ROOT / "port/3ds/console-deploy.md").read_text(encoding="utf-8")
         for name in console_deploy.SWITCHES:
             self.assertTrue(f"`{name}`" in text, f"console-deploy.md does not name {name}")
+
+    def test_the_measurement_file_is_one_name_in_the_game_the_runner_and_the_document(self):
+        # task-8.19: one file name everywhere
+        game = (ROOT / "port/3ds/source/diagnostics_3ds.cpp").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r'MEASURE_PATH\[\] = "sdmc:/3ds/gtasa/user/([^"]+)"', game), ["measure.log"])
+        runner = (ROOT / "port/3ds/tools/emulator-run.py").read_text(encoding="utf-8")
+        self.assertIn('MEASURE_LOG = Path("3ds/gtasa/user/measure.log")', runner)
+        self.assertTrue(any(fnmatch.fnmatchcase("measure.log", pattern) for pattern in console_deploy.log_patterns(
+            argparse.Namespace(include=[]))))
+        self.assertIn("measure.log", self.OUTPUTS)
+        text = (ROOT / "port/3ds/console-deploy.md").read_text(encoding="utf-8")
+        self.assertTrue("`measure.log`" in text, "console-deploy.md does not name measure.log")
+        self.assertTrue("256 KiB" in text, "console-deploy.md does not state the file's limit")
+        self.assertFalse("The log has a size limit that a long script exceeds" in text)
 
     def test_every_entry_has_a_known_kind_and_a_note(self):
         for name, (kind, note) in console_deploy.SWITCHES.items():
@@ -1540,6 +1556,20 @@ class FetchLogsTests(DeployCase):
         self.assertEqual((dated / "headless.log").read_bytes(), b"[1] startup\n[2] state: GS_FRONTEND\n")
         self.assertEqual(self.console.count("GET", "/:api/hash"), 3)
         self.assertEqual(self.console.count("DELETE") + self.console.count("PUT"), 0)
+
+    def test_the_measurement_file_comes_back_with_the_logs(self):
+        # task-8.19: the whole file, far past the log's own size
+        snaps = "".join(f"[{number}] counters snap: label=snap{number:03d} " + "x" * 400 + "\n" for number in range(200))
+        self.console.files["/3ds/gtasa/user/measure.log"] = bytearray(snaps.encode())
+        out_dir = self.root / "logs"
+        code, out, _ = self.deploy("fetch-logs", "--out", str(out_dir))
+        self.assertEqual(code, 0, out)
+        dated = out_dir / "20261209-120000"
+        self.assertEqual(sorted(path.name for path in dated.iterdir()),
+                         ["colour.log", "headless.log", "headless.prev.log", "measure.log"])
+        self.assertEqual((dated / "measure.log").read_bytes(), snaps.encode())
+        self.assertGreater(len(snaps), 64 * 1024)
+        self.assertEqual(self.console.count("GET", "/:api/hash"), 4)
 
     def test_a_second_fetch_in_the_same_second_gets_its_own_directory(self):
         out_dir = self.root / "logs"

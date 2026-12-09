@@ -342,6 +342,8 @@ void TestInputLoad()
     int length = PortReadTestInputScript(text, sizeof(text));
     if (length < 0)
         return;
+    // task-8.19: a scripted run keeps its measurements apart
+    PortDiagMeasureBegin();
     int line = length >= (int)sizeof(text) - 1 ? -1 : Port3dsParseInputScript(text, &testInput);
     char detail[32];
     if (line) {
