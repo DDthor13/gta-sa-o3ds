@@ -1,0 +1,1134 @@
+#!/usr/bin/env python3
+"""Deploy builds and data to the console's file server and fetch its logs.
+
+usage: console-deploy.py [options] COMMAND ...
+
+  status                       is the server answering, is a transfer running
+  push-build --put LOCAL SD    upload a .3dsx or .cia to an SD path, verified
+  sync-data --game-dir DIR     mirror the game folders to /3ds/gtasa
+            --cache FILE       and the texture cache to /3ds/gtasa/texcache
+  switch set|clear|list NAME   place or remove a switch file under user/
+  fetch-logs --out DIR         download the logs into a dated directory
+
+The console address is never stored. --url (or CONSOLE_DEPLOY_URL) names the
+server, --proxy (or CONSOLE_DEPLOY_PROXY) an optional HTTP proxy that is used
+as a CONNECT tunnel, CONSOLE_DEPLOY_PIN the PIN when the server asks for one.
+Without an address a run is refused and nothing is contacted.
+
+--dry-run lists every action with byte totals and an estimated duration at
+--rate MB/s, and sends nothing. Without --compare it does not contact the
+console at all and treats the console as empty, so the plan is an upper bound.
+With --compare it reads the console's listing (read-only requests) first.
+
+Nothing is deleted on the console unless a command says so: sync-data
+--delete-extra lists the extra entries of the managed folders and deletes
+them only with --yes; switch clear removes the one named file. Files go up as
+one resumable request: after a dropped connection the next request continues
+from the bytes the console holds, once its transfer list shows it idle.
+Requests run one at a time.
+
+Exit status: 0 done, 1 failed, 2 refused for missing or invalid configuration.
+"""
+
+import argparse
+import base64
+import contextlib
+from dataclasses import dataclass
+import datetime
+import fnmatch
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import posixpath
+import re
+import signal
+import sys
+import time
+import unicodedata
+import urllib.parse
+import zlib
+
+ENV_URL = "CONSOLE_DEPLOY_URL"
+ENV_PROXY = "CONSOLE_DEPLOY_PROXY"
+ENV_PIN = "CONSOLE_DEPLOY_PIN"
+GAME_ROOT = "/3ds/gtasa"
+GAME_FOLDERS = ("anim", "audio", "data", "models", "text")
+# Smallest folders first.
+SYNC_ORDER = ("text", "data", "anim", "models", "audio")
+CACHE_REMOTE = GAME_ROOT + "/texcache/textures.cache"
+CACHE_FOLDER = GAME_ROOT + "/texcache"
+USER_ROOT = GAME_ROOT + "/user"
+SWITCHES = {"flush-explicit": False, "draw-distance": True, "test-new-game": False}
+DRAW_DISTANCE_RANGE = (0.3, 1.0)
+BUILD_SUFFIXES = (".3dsx", ".cia")
+JUNK_NAMES = (".DS_Store",)
+JUNK_PREFIX = "._"
+FAT_FILE_MAX = 0xFFFFFFFF
+NAME_MAX_BYTES = 255
+RESERVED_CHARACTERS = '/\\:*?"<>|'
+WALK_DEPTH = 32
+# Measured card rates: 1.15 to 1.84 MB/s.
+DEFAULT_RATE = 1.5
+HASH_FLOOR_RATE = 1_000_000
+CHUNK = 256 * 1024
+PROGRESS_SECONDS = 30.0
+BACKOFF_FIRST = 2.0
+BACKOFF_MAX = 60.0
+IDLE_POLL_FIRST = 5.0
+IDLE_POLL_MAX = 30.0
+PUT_REPLY_SECONDS = 180.0
+# A proxy may buffer the body.
+PUT_FLOOR_RATE = 500_000
+UPLOAD_STALL_SECONDS = 180.0
+EARLY_ANSWER_SECONDS = 2.0
+RETRYABLE_CODES = {"request_timeout", "upload_in_progress", "upload_running", "upload_interrupted",
+                   "transfers_running", "resume_mismatch"}
+NOT_RETRIED = (503, 507)
+USER_AGENT = "console-deploy"
+
+
+class DeployError(Exception):
+    pass
+
+
+class ConfigError(DeployError):
+    pass
+
+
+class Dropped(DeployError):
+    pass
+
+
+class Refused(DeployError):
+    def __init__(self, status, code, message, retry_after=None):
+        super().__init__(f"the console refused the request ({status} {code}): {message}")
+        self.status = status
+        self.code = code
+        self.retry_after = retry_after
+
+    @property
+    def retryable(self):
+        if self.code in RETRYABLE_CODES:
+            return True
+        return self.status >= 500 and self.status not in NOT_RETRIED
+
+
+@dataclass
+class LocalFile:
+    remote: str
+    path: Path
+    size: int
+
+
+@dataclass
+class Step:
+    action: str
+    remote: str
+    size: int = 0
+    local: object = None
+    held: int = 0
+
+
+@dataclass
+class Reply:
+    status: int
+    headers: dict
+    body: bytes
+
+    def json(self):
+        return json.loads(self.body.decode("utf-8"))
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+def pause(seconds):
+    time.sleep(seconds)
+
+
+def clock():
+    return time.monotonic()
+
+
+def stamp():
+    return datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+
+
+def format_size(count):
+    return f"{count:,} bytes ({count / 2**30:.2f} GiB)" if count >= 2**30 else f"{count:,} bytes"
+
+
+def format_duration(seconds):
+    seconds = int(round(seconds))
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours} h {minutes} min"
+    if minutes:
+        return f"{minutes} min {secs} s"
+    return f"{secs} s"
+
+
+@contextlib.contextmanager
+def network(what):
+    try:
+        yield
+    except (OSError, http.client.HTTPException) as error:
+        if str(error).startswith("Tunnel connection failed"):
+            raise DeployError(f"the proxy did not open the tunnel ({str(error).split(':', 1)[1].strip()}); "
+                              "the console's server may be off") from None
+        raise Dropped(f"{what}: {type(error).__name__}: {error}") from None
+
+
+# Configuration
+
+class Config:
+    def __init__(self, url, proxy=None, pin=None):
+        self.host, self.port = self.parse_address(url, "console address")
+        self.proxy_host = self.proxy_port = None
+        self.proxy_headers = {}
+        if proxy:
+            self.proxy_host, self.proxy_port = self.parse_address(proxy, "proxy address")
+            parts = urllib.parse.urlsplit(proxy if "://" in proxy else "http://" + proxy)
+            if parts.username is not None:
+                login = f"{urllib.parse.unquote(parts.username)}:{urllib.parse.unquote(parts.password or '')}"
+                self.proxy_headers["Proxy-Authorization"] = "Basic " + base64.b64encode(login.encode()).decode()
+        self.auth = None
+        if pin:
+            self.auth = "Basic " + base64.b64encode(b"deploy:" + pin.encode()).decode()
+
+    @staticmethod
+    def parse_address(text, what):
+        try:
+            parts = urllib.parse.urlsplit(text if "://" in text else "http://" + text)
+            port = parts.port
+        except ValueError:
+            raise ConfigError(f"the {what} is not a valid address") from None
+        if parts.scheme != "http":
+            raise ConfigError(f"the {what} must be a plain http address; the file server takes no TLS")
+        if not parts.hostname or parts.path not in ("", "/") or parts.query or parts.fragment:
+            raise ConfigError(f"the {what} must be http://HOST[:PORT]")
+        return parts.hostname, port or 80
+
+
+def settle_config(options, environ):
+    url = options.url or environ.get(ENV_URL)
+    if not url:
+        raise ConfigError(f"no console address: pass --url or set {ENV_URL} (no default address exists)")
+    return Config(url, options.proxy or environ.get(ENV_PROXY) or None, environ.get(ENV_PIN) or None)
+
+
+# Hashing and local files
+
+class Crc32:
+    def __init__(self):
+        self.value = 0
+
+    def update(self, data):
+        self.value = zlib.crc32(data, self.value)
+
+    def hexdigest(self):
+        return f"{self.value & 0xFFFFFFFF:08x}"
+
+
+def new_digest(algo):
+    return hashlib.sha256() if algo == "sha256" else Crc32()
+
+
+def bytes_digest(data, algo):
+    digest = new_digest(algo)
+    digest.update(data)
+    return digest.hexdigest()
+
+
+def file_digest(path, algo, length=None):
+    digest = new_digest(algo)
+    left = length
+    with open(path, "rb") as handle:
+        while left is None or left > 0:
+            data = handle.read(CHUNK * 4 if left is None else min(CHUNK * 4, left))
+            if not data:
+                break
+            digest.update(data)
+            if left is not None:
+                left -= len(data)
+    return digest.hexdigest()
+
+
+def name_problem(name):
+    if not name or name in (".", ".."):
+        return "empty or dot name"
+    if len(name.encode("utf-8")) > NAME_MAX_BYTES:
+        return f"longer than {NAME_MAX_BYTES} bytes"
+    if any(char in RESERVED_CHARACTERS or unicodedata.category(char) == "Cc" for char in name):
+        return "holds a character the card refuses"
+    if name.endswith((" ", ".")):
+        return "ends in a space or a dot"
+    return None
+
+
+def is_junk(name):
+    return name.startswith(JUNK_PREFIX) or name in JUNK_NAMES
+
+
+def scan_folder(top, remote_top):
+    files = []
+    seen = set()
+    for current, directories, names in os.walk(top, followlinks=True):
+        real = os.path.realpath(current)
+        if real in seen:
+            directories[:] = []
+            continue
+        seen.add(real)
+        directories[:] = sorted(name for name in directories if not is_junk(name))
+        for name in sorted(names):
+            path = Path(current) / name
+            if is_junk(name) or not path.is_file():
+                continue
+            relative = path.relative_to(top)
+            files.append(LocalFile(posixpath.join(remote_top, *relative.parts), path, path.stat().st_size))
+    return sorted(files, key=lambda item: item.remote)
+
+
+def collect_local(game_dir, cache, folders):
+    files = []
+    if game_dir is not None:
+        missing = [name for name in folders if not (game_dir / name).is_dir()]
+        if missing:
+            raise ConfigError(f"the game directory lacks: {', '.join(missing)}")
+        for name in [name for name in SYNC_ORDER if name in folders]:
+            files.extend(scan_folder(game_dir / name, f"{GAME_ROOT}/{name}"))
+    if cache is not None:
+        if not cache.is_file():
+            raise ConfigError(f"the texture cache {cache} is not a file")
+        files.append(LocalFile(CACHE_REMOTE, cache, cache.stat().st_size))
+    if not files:
+        raise ConfigError("nothing to send: no files under the chosen folders")
+    check_names(files)
+    return files
+
+
+def check_names(files):
+    problems = []
+    lowered = {}
+    for item in files:
+        for part in item.remote.split("/")[1:]:
+            reason = name_problem(part)
+            if reason:
+                problems.append(f"{item.remote}: {reason}")
+                break
+        if item.size > FAT_FILE_MAX:
+            problems.append(f"{item.remote}: larger than the card's 4 GiB file limit")
+        key = item.remote.lower()
+        if key in lowered:
+            problems.append(f"{item.remote}: differs only in case from {lowered[key]}")
+        lowered[key] = item.remote
+    if problems:
+        raise ConfigError("the card cannot take these names:\n  " + "\n  ".join(problems))
+
+
+def ancestors(remote):
+    parts = remote.split("/")[1:-1]
+    return ["/" + "/".join(parts[:count]) for count in range(1, len(parts) + 1)]
+
+
+def part_name(remote):
+    return posixpath.join(posixpath.dirname(remote), "." + posixpath.basename(remote) + ".part")
+
+
+# The plan
+
+def under(path, roots):
+    return any(path.startswith(root + "/") for root in roots)
+
+
+def managed_roots(folders, with_cache):
+    roots = [f"{GAME_ROOT}/{name}" for name in SYNC_ORDER if name in folders]
+    return roots + ([CACHE_FOLDER] if with_cache else [])
+
+
+def build_plan(files, remote, roots, verify):
+    steps = []
+    wanted_dirs = {parent for item in files for parent in ancestors(item.remote)}
+    for path in sorted(wanted_dirs, key=lambda text: (text.count("/"), text)):
+        if path not in remote:
+            steps.append(Step("mkdir", path))
+        elif remote[path] is not None:
+            raise DeployError(f"{path} is a file on the console where a folder belongs")
+    targets = {item.remote for item in files}
+    parts = {part_name(item.remote) for item in files}
+    for item in files:
+        have = remote.get(item.remote, False)
+        if have is None:
+            raise DeployError(f"{item.remote} is a folder on the console where a file belongs")
+        if have is False:
+            action = "send"
+        elif have != item.size:
+            action = "replace"
+        else:
+            action = "skip" if verify == "size" else "check"
+        steps.append(Step(action, item.remote, item.size, item.path, remote.get(part_name(item.remote)) or 0))
+    extras = []
+    for path in sorted(remote):
+        if not under(path, roots) or path in wanted_dirs or path in targets or path in parts:
+            continue
+        if any(path.startswith(extra.remote + "/") for extra in extras):
+            continue
+        extras.append(Step("extra", path, remote[path] or 0))
+    return steps + extras
+
+
+def totals(steps):
+    def count(action):
+        return sum(1 for step in steps if step.action == action)
+
+    def size(*actions):
+        return sum(step.size for step in steps if step.action in actions)
+
+    names = ("mkdir", "send", "replace", "check", "skip", "extra", "delete", "fetch")
+    figure = {name: count(name) for name in names}
+    figure.update(send_bytes=size("send", "replace", "fetch"), check_bytes=size("check"))
+    return figure
+
+
+def print_plan(title, steps, rate, offline=False, delete_extra=False):
+    say(f"plan: {title}")
+    if offline:
+        say("  the console was not contacted: every file is listed as new and every folder as missing")
+    for step in steps:
+        detail = ""
+        if step.action in ("send", "replace", "check", "skip", "fetch"):
+            detail = f"  {step.size:,} bytes"
+            if step.held:
+                detail += f"  (a part of {step.held:,} bytes is on the console)"
+        elif step.action == "extra":
+            detail = "  (deleted with --yes)" if delete_extra else "  (kept)"
+        say(f"  {step.action:<8}{step.remote}{detail}")
+    figure = totals(steps)
+    say("summary:")
+    say(f"  to transfer: {figure['send'] + figure['replace'] + figure['fetch']} files, "
+        f"{format_size(figure['send_bytes'])} (replacing {figure['replace']})")
+    say(f"  same size, hashes compared in a real run: {figure['check']} files, {format_size(figure['check_bytes'])}")
+    say(f"  skipped by size: {figure['skip']}; folders to make: {figure['mkdir']}; "
+        f"extra console entries: {figure['extra']}; deletions: {figure['delete']}")
+    seconds = figure["send_bytes"] / (rate * 1_000_000)
+    say(f"estimate: {format_duration(seconds)} at {rate:g} MB/s for the transfer alone; "
+        "the console's hash pass over each sent file comes on top")
+
+
+# The server
+
+def busy_rows(rows):
+    return [row for row in rows if row.get("device") or row.get("phase") in ("running", "stopping")]
+
+
+def describe_rows(rows):
+    return ", ".join(f"{row.get('job') or row.get('kind')} {row.get('name')}" for row in rows)
+
+
+class Console:
+    def __init__(self, config, options):
+        self.config = config
+        self.timeout = options.timeout
+        self.retries = options.retries
+        self.wait_limit = options.wait_idle
+        self.algo = options.algo
+        self.verify = options.verify
+
+    def connection(self, timeout):
+        config = self.config
+        if config.proxy_host:
+            connection = http.client.HTTPConnection(config.proxy_host, config.proxy_port, timeout=timeout)
+            connection.set_tunnel(config.host, config.port, config.proxy_headers)
+        else:
+            connection = http.client.HTTPConnection(config.host, config.port, timeout=timeout)
+        return connection
+
+    def head(self, extra=None):
+        fields = {"Accept": "application/json", "Connection": "close", "User-Agent": USER_AGENT}
+        if self.config.auth:
+            fields["Authorization"] = self.config.auth
+        fields.update(extra or {})
+        return fields
+
+    @staticmethod
+    def target(path, query=None):
+        text = urllib.parse.quote(path, safe="/:")
+        if query:
+            text += "?" + urllib.parse.urlencode(query, quote_via=urllib.parse.quote)
+        return text
+
+    @staticmethod
+    def reply_of(response):
+        headers = {key.lower(): value for key, value in response.getheaders()}
+        return Reply(response.status, headers, response.read())
+
+    def exchange(self, method, path, query=None, headers=None, body=None, reply_timeout=None):
+        connection = self.connection(self.timeout)
+        try:
+            with network(f"no complete answer to {method}"):
+                connection.request(method, self.target(path, query), body=body, headers=self.head(headers))
+                if reply_timeout:
+                    connection.sock.settimeout(reply_timeout)
+                return self.reply_of(connection.getresponse())
+        finally:
+            connection.close()
+
+    def check(self, reply, allow=()):
+        if reply.status < 400 or reply.status in allow:
+            return reply
+        code, message = "", reply.body.decode("utf-8", "replace").strip()
+        try:
+            fault = reply.json()
+            code, message = fault.get("code", ""), fault.get("error", message)
+            if fault.get("detail"):
+                message += f" ({fault['detail']})"
+        except (ValueError, AttributeError):
+            pass
+        retry_after = reply.headers.get("retry-after")
+        if reply.status == 401:
+            asked = "the console refused the PIN" if self.config.auth else f"the console asks for a PIN: set {ENV_PIN}"
+            raise Refused(401, "pin", asked + " (it is not tried again: wrong PINs lock the console out)")
+        if reply.status == 429:
+            raise Refused(429, code or "too_many_tries", f"locked out; retry after {retry_after or '?'} s", retry_after)
+        raise Refused(reply.status, code or "error", message[:300], retry_after)
+
+    def retrying(self, what, action, settle=False):
+        delay = BACKOFF_FIRST
+        for attempt in range(self.retries + 1):
+            try:
+                return action()
+            except Dropped as error:
+                failure = error
+            except Refused as error:
+                if not error.retryable:
+                    raise
+                failure = error
+            if attempt == self.retries:
+                break
+            say(f"{what}: {failure}; trying again in {delay:g} s")
+            pause(delay)
+            delay = min(delay * 2, BACKOFF_MAX)
+            if settle:
+                self.wait_idle()
+        raise failure
+
+    def call(self, method, path, query=None, headers=None, body=None, allow=(), reply_timeout=None, settle=False):
+        def once():
+            return self.check(self.exchange(method, path, query, headers, body, reply_timeout), allow)
+
+        return self.retrying(f"{method} {path}", once, settle)
+
+    def info(self):
+        return self.call("GET", "/:api/info").json()
+
+    def transfers(self):
+        return self.call("GET", "/:api/transfers").json()
+
+    def wait_idle(self, limit=None):
+        limit = self.wait_limit if limit is None else limit
+        waited, delay = 0.0, IDLE_POLL_FIRST
+        while True:
+            busy = busy_rows(self.transfers())
+            if not busy:
+                return
+            if waited >= limit:
+                raise DeployError(f"the console stays busy: {describe_rows(busy)}")
+            step = min(delay, max(limit - waited, 1.0))
+            say(f"the console is busy with {describe_rows(busy)}; waiting {step:g} s")
+            pause(step)
+            waited += step
+            delay = min(delay * 1.5, IDLE_POLL_MAX)
+
+    def tree(self, path, depth=WALK_DEPTH):
+        reply = self.call("GET", "/:api/tree", {"path": path, "depth": depth}, allow=(404,))
+        if reply.status == 404:
+            return None
+        entries = {}
+        for line in reply.body.decode("utf-8").splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if "code" in row:
+                raise DeployError(f"the console could not list {row.get('path', path)}: {row.get('error', row['code'])}")
+            entries[row["path"]] = None if row.get("dir") else row.get("size", 0)
+        return entries
+
+    def hash(self, path, size, algo=None):
+        algo = algo or self.algo
+        timeout = self.timeout + size / HASH_FLOOR_RATE
+        reply = self.call("GET", "/:api/hash", {"path": path, "algo": algo}, reply_timeout=timeout, settle=True)
+        return reply.json()[algo]
+
+    def make_folder(self, path):
+        self.call("MKCOL", path, allow=(405,))
+
+    def delete(self, path):
+        self.call("DELETE", path, allow=(404,))
+
+    def fetch(self, path):
+        return self.call("GET", path).body
+
+    def part_received(self, path, size):
+        return self.call("GET", "/:api/part", {"path": path, "size": size}).json()["received"]
+
+    def discard_part(self, path):
+        self.call("DELETE", "/:api/part", {"path": path}, allow=(404,))
+
+    def put_bytes(self, path, data):
+        self.call("PUT", path, body=data, reply_timeout=PUT_REPLY_SECONDS)
+
+    def upload(self, remote, local, size, start, replace, progress=None):
+        headers = {"Content-Type": "application/octet-stream", "Content-Length": str(size - start)}
+        if size:
+            headers["Content-Range"] = f"bytes {start}-{size - 1}/{size}"
+        if not replace:
+            headers["If-None-Match"] = "*"
+        connection = self.connection(max(self.timeout, UPLOAD_STALL_SECONDS))
+        try:
+            try:
+                with network("could not send the request"):
+                    connection.putrequest("PUT", self.target(remote), skip_accept_encoding=True)
+                    for name, value in self.head(headers).items():
+                        connection.putheader(name, value)
+                    connection.endheaders()
+                self.send_body(connection, local, start, size - start, progress)
+                with network("no complete answer to PUT"):
+                    connection.sock.settimeout(PUT_REPLY_SECONDS + (size - start) / PUT_FLOOR_RATE)
+                    reply = self.reply_of(connection.getresponse())
+            except Dropped:
+                reply = self.early_answer(connection)
+                if reply is None:
+                    raise
+        finally:
+            connection.close()
+        return self.check(reply)
+
+    @staticmethod
+    def early_answer(connection):
+        try:
+            connection.sock.settimeout(EARLY_ANSWER_SECONDS)
+            return Console.reply_of(connection.getresponse())
+        except (OSError, http.client.HTTPException, AttributeError):
+            return None
+
+    @staticmethod
+    def send_body(connection, local, start, length, progress):
+        with open(local, "rb") as handle:
+            handle.seek(start)
+            left = length
+            while left > 0:
+                data = handle.read(min(CHUNK, left))
+                if not data:
+                    raise DeployError(f"{local} is shorter than it was when the plan was made")
+                with network("the connection broke while sending"):
+                    connection.send(data)
+                left -= len(data)
+                if progress:
+                    progress(len(data))
+
+    def download(self, remote, destination):
+        def once():
+            connection = self.connection(self.timeout)
+            try:
+                with network("could not start the download"):
+                    connection.request("GET", self.target(remote), headers=self.head())
+                    response = connection.getresponse()
+                if response.status >= 400:
+                    with network("no complete error answer"):
+                        self.check(self.reply_of(response))
+                with open(destination, "wb") as handle:
+                    while True:
+                        with network("the download broke"):
+                            data = response.read(CHUNK)
+                        if not data:
+                            return handle.tell()
+                        handle.write(data)
+            finally:
+                connection.close()
+
+        return self.retrying(f"GET {remote}", once)
+
+
+# Sending files
+
+class Progress:
+    def __init__(self, label, size, start):
+        self.label, self.size, self.sent, self.start = label, size, 0, start
+        self.began = self.last = clock()
+
+    def __call__(self, count):
+        self.sent += count
+        now = clock()
+        if now - self.last >= PROGRESS_SECONDS:
+            self.last = now
+            done = self.start + self.sent
+            rate = self.sent / max(now - self.began, 1e-6) / 1e6
+            say(f"    {self.label}: {done * 100 // max(self.size, 1)}% ({done:,} of {self.size:,} bytes), {rate:.2f} MB/s")
+
+
+class Sender:
+    def __init__(self, console, options):
+        self.console = console
+        self.algo = options.algo
+        self.verify = options.verify
+        self.sent_bytes = 0
+        self.sent_files = 0
+        self.skipped = 0
+
+    def leftover_offset(self, remote, local, size):
+        console = self.console
+        received = console.part_received(remote, size)
+        if received <= 0:
+            return 0
+        if received >= size:
+            console.discard_part(remote)
+            return 0
+        held = console.hash(part_name(remote), received, self.algo)
+        if held != file_digest(local, self.algo, received):
+            say(f"    the part on the console is not a prefix of {local.name}: starting again")
+            console.discard_part(remote)
+            return 0
+        return received
+
+    def put(self, remote, local, size, replace, held):
+        console = self.console
+        start = self.leftover_offset(remote, local, size) if held else 0
+        if start:
+            say(f"    resuming at {start:,} of {size:,} bytes")
+        failures, delay = 0, BACKOFF_FIRST
+        while True:
+            console.wait_idle()
+            progress = Progress(posixpath.basename(remote), size, start)
+            try:
+                console.upload(remote, local, size, start, replace, progress)
+                self.sent_bytes += size - start
+                return True
+            except Refused as error:
+                if error.code == "destination_exists" and not replace:
+                    say("    the file is on the console already: comparing it")
+                    return False
+                if not error.retryable:
+                    raise
+                failure = error
+            except Dropped as error:
+                failure = error
+            failures += 1
+            if failures > console.retries:
+                raise failure
+            say(f"    {failure}; trying again in {delay:g} s")
+            pause(delay)
+            delay = min(delay * 2, BACKOFF_MAX)
+            start = console.part_received(remote, size)
+            say(f"    the console holds {start:,} of {size:,} bytes")
+
+    def deliver(self, step):
+        replace = step.action != "send"
+        if step.action == "skip":
+            self.skipped += 1
+            say(f"  same     {step.remote} (size only)")
+            return
+        if step.action == "check":
+            if self.console.hash(step.remote, step.size, self.algo) == file_digest(step.local, self.algo):
+                self.skipped += 1
+                say(f"  same     {step.remote}")
+                return
+            replace = True
+            say(f"  differs  {step.remote}")
+        say(f"  {'replace' if replace else 'send':<8} {step.remote}  {step.size:,} bytes")
+        began, before = clock(), self.sent_bytes
+        if not self.put(step.remote, step.local, step.size, replace, step.held):
+            if self.verify == "size" or self.console.hash(step.remote, step.size, self.algo) == file_digest(
+                    step.local, self.algo):
+                self.skipped += 1
+                return
+            self.put(step.remote, step.local, step.size, True, 0)
+        if self.verify == "hash":
+            self.confirm(step)
+        self.sent_files += 1
+        seconds = max(clock() - began, 1e-6)
+        say(f"    done in {format_duration(seconds)} ({(self.sent_bytes - before) / seconds / 1e6:.2f} MB/s)")
+
+    def confirm(self, step):
+        console = self.console
+        mine = file_digest(step.local, self.algo)
+        if console.hash(step.remote, step.size, self.algo) == mine:
+            return
+        say(f"    the console's {self.algo} differs: sending {step.remote} again")
+        self.put(step.remote, step.local, step.size, True, 0)
+        if console.hash(step.remote, step.size, self.algo) != mine:
+            raise DeployError(f"{step.remote} still differs after a second send; the card or the link is at fault")
+
+
+def check_free_space(console, steps):
+    free = (console.info().get("sd") or {}).get("free")
+    figure = totals(steps)
+    largest = max([step.size for step in steps if step.action == "replace"] or [0])
+    needed = figure["send_bytes"] + largest
+    if free is not None and needed > free:
+        raise DeployError(f"the card has {free:,} bytes free and this run needs about {needed:,}")
+
+
+def check_sizes(console, steps):
+    sent = [step for step in steps if step.action in ("send", "replace")]
+    seen = {}
+    for folder in sorted({posixpath.dirname(step.remote) for step in sent}):
+        seen.update(console.tree(folder, 1) or {})
+    wrong = [step.remote for step in sent if seen.get(step.remote) != step.size]
+    if wrong:
+        raise DeployError("size differs on the console after sending: " + ", ".join(wrong))
+
+
+def remove_extras(console, extras, requested, confirmed, roots):
+    if not extras:
+        return 0
+    say("entries on the console that are not in the local set:")
+    for step in extras:
+        say(f"  extra    {step.remote}")
+    if not requested:
+        say("kept: nothing on the console is deleted without --delete-extra and --yes")
+        return 0
+    if not confirmed:
+        say("nothing deleted: --delete-extra needs --yes to act on the list above")
+        return 0
+    for step in extras:
+        if not under(step.remote, roots):
+            raise DeployError(f"refusing to delete {step.remote}: outside the managed folders")
+        say(f"  delete   {step.remote}")
+        console.delete(step.remote)
+    return len(extras)
+
+
+def run_steps(console, options, steps, roots=(), delete_extra=False, confirmed=False):
+    sender = Sender(console, options)
+    extras = [step for step in steps if step.action == "extra"]
+    files = [step for step in steps if step.action in ("send", "replace", "check", "skip")]
+    began = clock()
+    console.wait_idle()
+    check_free_space(console, steps)
+    for step in [step for step in steps if step.action == "mkdir"]:
+        say(f"  mkdir    {step.remote}")
+        console.make_folder(step.remote)
+    for index, step in enumerate(files, 1):
+        say(f"[{index}/{len(files)}]")
+        sender.deliver(step)
+    if options.verify == "size":
+        check_sizes(console, steps)
+    deleted = remove_extras(console, extras, delete_extra, confirmed, roots)
+    seconds = max(clock() - began, 1e-6)
+    say(f"done: sent {sender.sent_files} files, {sender.sent_bytes:,} bytes in {format_duration(seconds)} "
+        f"({sender.sent_bytes / seconds / 1e6:.2f} MB/s); skipped {sender.skipped}; deleted {deleted}")
+
+
+# Commands
+
+def connect(options, environ):
+    return Console(settle_config(options, environ), options)
+
+
+def refuse_compare(options, command):
+    if options.compare:
+        raise ConfigError(f"--compare applies to push-build, sync-data and fetch-logs, not {command}")
+
+
+def read_game_tree(console):
+    tree = console.tree(GAME_ROOT)
+    if tree is None:
+        return console.tree("/3ds", 0) or {}
+    tree["/3ds"] = None
+    return tree
+
+
+def read_folders(console, items):
+    remote = {}
+    for folder in sorted({posixpath.dirname(item.remote) for item in items}):
+        listing = console.tree(folder, 1)
+        if listing is not None:
+            remote.update(listing)
+            remote.update({parent: None for parent in ancestors(folder + "/x")})
+            continue
+        for parent in ancestors(folder + "/x"):
+            if parent not in remote:
+                found = console.tree(parent, 0)
+                if found is None:
+                    break
+                remote.update(found)
+    return remote
+
+
+def ensure_folder(console, path):
+    for parent in ancestors(path + "/x"):
+        if console.tree(parent, 0) is None:
+            say(f"  mkdir    {parent}")
+            console.make_folder(parent)
+
+
+def command_status(options, environ):
+    refuse_compare(options, "status")
+    if options.dry_run:
+        say("plan: status")
+        say("  GET /:api/info and GET /:api/transfers; nothing is sent")
+        return 0
+    console = connect(options, environ)
+    console.retries = 0
+    info = console.info()
+    say(f"console: {info.get('name')} {info.get('version')}, {info.get('model')}, firmware {info.get('firmware')}")
+    battery = info.get("battery")
+    power = "no battery reading" if battery is None else f"battery {battery}{' (charging)' if info.get('charging') else ''}"
+    say(f"uptime: {format_duration(info.get('uptime', 0))}; wifi {info.get('wifi')} of 3; {power}")
+    card = info.get("sd") or {}
+    if card:
+        say(f"sd card: {card.get('free', 0):,} bytes free of {card.get('total', 0):,} "
+            f"({card.get('free', 0) / 2**30:.1f} of {card.get('total', 0) / 2**30:.1f} GiB)")
+    installs = info.get("installs") or {}
+    say(f"installs: {installs.get('ok', 0)} done, {installs.get('failed', 0)} failed, {installs.get('queued', 0)} queued")
+    rows = console.transfers()
+    busy = busy_rows(rows)
+    if busy:
+        say(f"transfers: busy with {describe_rows(busy)}")
+    elif rows:
+        say(f"transfers: idle ({len(rows)} held or queued: {describe_rows(rows)})")
+    else:
+        say("transfers: idle")
+    return 0
+
+
+def command_push_build(options, environ):
+    items = []
+    for local_text, remote in options.put:
+        local, suffix = Path(local_text), Path(local_text).suffix.lower()
+        if suffix not in BUILD_SUFFIXES:
+            raise ConfigError(f"{local}: only {' and '.join(BUILD_SUFFIXES)} files go up as builds")
+        if not local.is_file():
+            raise ConfigError(f"{local} is not a file")
+        if not remote.startswith("/") or posixpath.normpath(remote) != remote or not remote.lower().endswith(suffix):
+            raise ConfigError(f"{remote}: the SD path must be absolute, tidy and end in {suffix}")
+        items.append(LocalFile(remote, local, local.stat().st_size))
+    check_names(items)
+    offline = options.dry_run and not options.compare
+    console = None if offline else connect(options, environ)
+    steps = build_plan(items, {} if offline else read_folders(console, items), [], options.verify)
+    if options.dry_run:
+        print_plan("push-build", steps, options.rate, offline)
+        return 0
+    run_steps(console, options, steps)
+    return 0
+
+
+def command_sync_data(options, environ):
+    if options.game_dir is None and options.cache is None:
+        raise ConfigError("give --game-dir, --cache or both")
+    folders = (options.folder or list(GAME_FOLDERS)) if options.game_dir else []
+    files = collect_local(options.game_dir, options.cache, folders)
+    roots = managed_roots(folders, options.cache is not None)
+    offline = options.dry_run and not options.compare
+    console = None if offline else connect(options, environ)
+    steps = build_plan(files, {} if offline else read_game_tree(console), roots, options.verify)
+    if options.dry_run:
+        print_plan("sync-data", steps, options.rate, offline, options.delete_extra)
+        return 0
+    run_steps(console, options, steps, roots, options.delete_extra, options.yes)
+    return 0
+
+
+def switch_value(name, value):
+    if not SWITCHES[name]:
+        if value is not None:
+            raise ConfigError(f"{name} is a plain marker file and takes no value")
+        return b""
+    if value is None or not re.fullmatch(r"[0-9]+(\.[0-9]+)?", value):
+        raise ConfigError(f"{name} needs one unsigned decimal number")
+    low, high = DRAW_DISTANCE_RANGE
+    if not low <= float(value) <= high:
+        say(f"note: the game limits {name} to {low:g} through {high:g}")
+    return (value + "\n").encode()
+
+
+def command_switch(options, environ):
+    refuse_compare(options, "switch")
+    action, name = options.action, options.name
+    if action == "list":
+        if name or options.value:
+            raise ConfigError("switch list takes no name")
+    elif name is None:
+        raise ConfigError(f"switch {action} needs a name: {', '.join(SWITCHES)}")
+    elif action == "clear" and options.value is not None:
+        raise ConfigError("switch clear takes no value")
+    data = switch_value(name, options.value) if action == "set" else b""
+    remote = f"{USER_ROOT}/{name}"
+    if options.dry_run:
+        if action == "list":
+            say("plan: switch list\n  GET the user folder listing; nothing is sent")
+        else:
+            step = Step("send" if action == "set" else "delete", remote, len(data))
+            print_plan(f"switch {action} {name}", [step], options.rate, True)
+        return 0
+    console = connect(options, environ)
+    console.wait_idle()
+    if action == "list":
+        listing = console.tree(USER_ROOT, 1) or {}
+        for switch in SWITCHES:
+            size = listing.get(f"{USER_ROOT}/{switch}")
+            shown = "absent" if size is None else f"present, {size} bytes"
+            if size and SWITCHES[switch]:
+                shown += f": {console.fetch(f'{USER_ROOT}/{switch}').decode('utf-8', 'replace').strip()}"
+            say(f"{switch}: {shown}")
+        return 0
+    if action == "clear":
+        if console.tree(remote, 0) is None:
+            say(f"{name}: already absent")
+        else:
+            console.delete(remote)
+            say(f"{name}: removed")
+        return 0
+    ensure_folder(console, USER_ROOT)
+    console.put_bytes(remote, data)
+    if options.verify == "hash" and console.hash(remote, len(data), options.algo) != bytes_digest(data, options.algo):
+        raise DeployError(f"{name} differs on the console after it was placed")
+    say(f"{name}: placed ({len(data)} bytes)")
+    return 0
+
+
+def log_patterns(options):
+    return ["*.log"] + list(options.include or [])
+
+
+def wanted_log(relative, patterns):
+    name = posixpath.basename(relative)
+    return any(fnmatch.fnmatchcase(relative, pattern) or fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
+
+
+def command_fetch_logs(options, environ):
+    patterns = log_patterns(options)
+    offline = options.dry_run and not options.compare
+    if offline:
+        say(f"plan: fetch-logs\n  list {USER_ROOT}, fetch names matching {', '.join(patterns)} into {options.out}/<date>")
+        say("  the console was not contacted; sizes are known only after a listing (--compare)")
+        return 0
+    console = connect(options, environ)
+    console.wait_idle()
+    listing = console.tree(USER_ROOT)
+    if listing is None:
+        raise DeployError(f"the console has no {USER_ROOT} folder yet: the game has not run")
+    found = {}
+    for path, size in sorted(listing.items()):
+        relative = path[len(USER_ROOT) + 1:]
+        if size is not None and path.startswith(USER_ROOT + "/") and wanted_log(relative, patterns):
+            found[relative] = size
+    for name in ("headless.log", "headless.prev.log"):
+        if name not in found:
+            say(f"absent: {name}")
+    if not found:
+        raise DeployError(f"nothing under {USER_ROOT} matches {', '.join(patterns)}")
+    if options.dry_run:
+        steps = [Step("fetch", f"{USER_ROOT}/{name}", size) for name, size in found.items()]
+        print_plan("fetch-logs", steps, options.rate)
+        return 0
+    base = stamp()
+    destination, number = options.out / base, 1
+    while destination.exists():
+        number += 1
+        destination = options.out / f"{base}-{number}"
+    total = 0
+    for relative, size in found.items():
+        target = destination.joinpath(*relative.split("/"))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        got = console.download(f"{USER_ROOT}/{relative}", target)
+        if got != size:
+            raise DeployError(f"{relative}: received {got:,} bytes, the console lists {size:,}")
+        if options.verify == "hash" and console.hash(f"{USER_ROOT}/{relative}", size, options.algo) != file_digest(
+                target, options.algo):
+            raise DeployError(f"{relative}: the {options.algo} differs after the download")
+        total += got
+        say(f"  fetched  {relative}  {got:,} bytes")
+    say(f"done: {len(found)} files, {total:,} bytes in {destination}")
+    return 0
+
+
+COMMANDS = {"status": command_status, "push-build": command_push_build, "sync-data": command_sync_data,
+            "switch": command_switch, "fetch-logs": command_fetch_logs}
+
+
+def add_global_options(parser, defaults):
+    def default(value):
+        return value if defaults else argparse.SUPPRESS
+
+    parser.add_argument("--url", default=default(None), help=f"console address, http://HOST[:PORT] (or {ENV_URL})")
+    parser.add_argument("--proxy", default=default(None), help=f"HTTP proxy used as a CONNECT tunnel (or {ENV_PROXY})")
+    parser.add_argument("--dry-run", action="store_true", default=default(False),
+                        help="list the actions, byte totals and an estimate; send nothing")
+    parser.add_argument("--compare", action="store_true", default=default(False),
+                        help="with --dry-run, read the console's listing first (read-only requests)")
+    parser.add_argument("--rate", type=float, default=default(DEFAULT_RATE), metavar="MB/S",
+                        help=f"transfer rate for the estimate, decimal MB/s (default {DEFAULT_RATE:g})")
+    parser.add_argument("--timeout", type=float, default=default(60.0), metavar="SECONDS",
+                        help="socket timeout of one request (default 60)")
+    parser.add_argument("--retries", type=int, default=default(4), metavar="N",
+                        help="retries of one request after a drop or a busy answer (default 4)")
+    parser.add_argument("--wait-idle", type=float, default=default(120.0), metavar="SECONDS",
+                        help="how long to wait for the console's transfers to end (default 120)")
+    parser.add_argument("--verify", choices=("hash", "size"), default=default("hash"),
+                        help="compare by hash on the console (default) or by size only")
+    parser.add_argument("--algo", choices=("sha256", "crc32"), default=default("sha256"),
+                        help="hash the console computes (default sha256)")
+
+
+def parse_args(argv):
+    common = argparse.ArgumentParser(add_help=False)
+    add_global_options(common, False)
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    add_global_options(parser, True)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("status", parents=[common], help="is the server answering and idle")
+    build = commands.add_parser("push-build", parents=[common], help="upload a .3dsx or .cia")
+    build.add_argument("--put", nargs=2, action="append", required=True, metavar=("LOCAL", "SDPATH"),
+                       help="a build file and its absolute SD path (repeatable)")
+    data = commands.add_parser("sync-data", parents=[common], help="mirror game folders and the texture cache")
+    data.add_argument("--game-dir", type=Path, help="directory holding anim, audio, data, models and text")
+    data.add_argument("--cache", type=Path, help="textures.cache to send to /3ds/gtasa/texcache")
+    data.add_argument("--folder", action="append", choices=GAME_FOLDERS, help="only this folder (repeatable)")
+    data.add_argument("--delete-extra", action="store_true",
+                      help="list console entries that are not local, and delete them with --yes")
+    data.add_argument("--yes", action="store_true", help="confirm --delete-extra")
+    switch = commands.add_parser("switch", parents=[common], help="place or remove a switch file under user/")
+    switch.add_argument("action", choices=("set", "clear", "list"))
+    switch.add_argument("name", nargs="?", choices=tuple(SWITCHES))
+    switch.add_argument("value", nargs="?", help="the number for draw-distance")
+    logs = commands.add_parser("fetch-logs", parents=[common], help="download logs into a dated directory")
+    logs.add_argument("--out", type=Path, required=True, help="directory that receives the dated directory")
+    logs.add_argument("--include", action="append", metavar="PATTERN",
+                      help="more names under user/ to fetch, matched like a shell pattern (default *.log)")
+    options = parser.parse_args(argv)
+    if options.compare and not options.dry_run:
+        parser.error("--compare needs --dry-run")
+    if options.rate <= 0:
+        parser.error("--rate must be positive")
+    return options
+
+
+def main(argv=None, environ=None):
+    options = parse_args(sys.argv[1:] if argv is None else argv)
+    environ = os.environ if environ is None else environ
+    try:
+        return COMMANDS[options.command](options, environ)
+    except ConfigError as error:
+        print(f"console-deploy: refused: {error}", file=sys.stderr)
+        return 2
+    except Dropped as error:
+        print(f"console-deploy: {error}\nconsole-deploy: run the command again: finished files are skipped "
+              "and a partly sent file continues", file=sys.stderr)
+        return 1
+    except DeployError as error:
+        print(f"console-deploy: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("console-deploy: interrupted; run the command again to continue", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))
+    sys.exit(main())

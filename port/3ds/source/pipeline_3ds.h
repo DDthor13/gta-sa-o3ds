@@ -23,5 +23,7 @@ const RwRGBA *PortPipeNightColours(const RpGeometry *geometry);
 RwReal PortPipeDayNightBalance();
 // Debug builds: clock, weather and time-cycle values
 void PortPipeDescribeFrame(char *out, size_t size);
+// task-6.24: logs MatFX passes drawn base-only
+void PortMatFXSkipped(RpAtomic *atomic);
 
 #endif

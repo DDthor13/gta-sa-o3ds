@@ -19,6 +19,7 @@
 #include "renderer/glue/custompipes.h"
 #include "render_3ds.h"
 #include "skin_3ds.h"
+#include "visibility_3ds.h"
 
 namespace {
 
@@ -61,6 +62,8 @@ struct InstanceSource {
     const RwRGBA *colors;
     const RwRGBA *night;
     const RwTexCoords *texCoords;
+    // task-6.24: second set, into the night bytes
+    const RwTexCoords *texCoords1;
     const RpMeshHeader *meshHeader;
     // Skinned: no vertex storage, per-frame vertices
     bool skinned;
@@ -70,6 +73,8 @@ struct NodeData {
     PortAtomicRender render;
     // task-6.3: a custom pipeline's render callback
     PortPipeRenderCallBack callback;
+    // task-6.24: instance the second UV set
+    bool texCoords1;
 };
 
 rwIm3DPool *im3dPool;
@@ -128,6 +133,19 @@ bool MeshPrimitive(RwUInt32 flags, GPU_Primitive_t *primitive)
     }
 }
 
+// task-6.24: second UV in the night bytes
+// - per coordinate u16 = (uv + 32) * 1024
+// - world.v.pica unpacks it for env map 2
+RwUInt16 PackCoordinate(float value)
+{
+    float scaled = (value + 32.0f) * 1024.0f + 0.5f;
+    if (scaled < 0.0f)
+        scaled = 0.0f;
+    if (scaled > 65535.0f)
+        scaled = 65535.0f;
+    return (RwUInt16)scaled;
+}
+
 const RpMesh *FirstMesh(const RpMeshHeader *header)
 {
     return (const RpMesh *)((const RwUInt8 *)(header + 1) + header->firstMeshOffset);
@@ -151,6 +169,14 @@ void FillVertices(PortWorldVertex *vertices, const InstanceSource &source, bool 
         vertex.texCoord[1] = source.texCoords ? source.texCoords[i].v : 0.0f;
         vertex.color = source.colors ? source.colors[i] : OPAQUE_BLACK;
         vertex.night = source.night ? source.night[i] : vertex.color;
+        if (source.texCoords1) {
+            RwUInt16 u = PackCoordinate(source.texCoords1[i].u);
+            RwUInt16 v = PackCoordinate(source.texCoords1[i].v);
+            vertex.night.red = (RwUInt8)u;
+            vertex.night.green = (RwUInt8)(u >> 8);
+            vertex.night.blue = (RwUInt8)v;
+            vertex.night.alpha = (RwUInt8)(v >> 8);
+        }
         if (source.normals) {
             RwV3d normal = source.normals[i];
             if (source.normalsEnd) {
@@ -385,7 +411,8 @@ RwResEntry *ValidEntry(RwResEntry *entry, const RpMeshHeader *header, bool stale
     return entry;
 }
 
-RwBool AtomicAllInOneNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
+// task-6.33: the node body, timed by its wrapper
+RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
 {
     RpAtomic *atomic = (RpAtomic *)RxPipelineNodeParamGetData(params);
     RpGeometry *geometry = RpAtomicGetGeometry(atomic);
@@ -432,6 +459,9 @@ RwBool AtomicAllInOneNode(RxPipelineNode *self, const RxPipelineNodeParam *param
         source.colors = (geometry->flags & rpGEOMETRYPRELIT) ? geometry->preLitLum : NULL;
         source.night = PortPipeNightColours(geometry);
         source.texCoords = geometry->numTexCoordSets > 0 ? geometry->texCoords[0] : NULL;
+        const NodeData *node = (const NodeData *)self->privateData;
+        if (node && node->texCoords1 && geometry->numTexCoordSets > 1)
+            source.texCoords1 = geometry->texCoords[1];
         source.meshHeader = geometry->mesh;
         source.skinned = skin != NULL;
         entry = Instance(owner, ownerRef, source);
@@ -449,15 +479,23 @@ RwBool AtomicAllInOneNode(RxPipelineNode *self, const RxPipelineNodeParam *param
     }
     NodeData *data = (NodeData *)self->privateData;
     PortAtomicRender render = data ? data->render : PORT_ATOMIC_RENDER_DEFAULT;
+    // task-6.35: model triangles, beside strip primitives
+    PortVisibilityModelTriangles(geometry->numTriangles);
+    bool timing = PortCountersTiming();
+    unsigned long long stage = timing ? PortCountersNow() : 0;
     PortWorldLights lights;
     bool lit = (geometry->flags & rpGEOMETRYLIGHT) && CollectLights(rpLIGHTLIGHTATOMICS, &lights);
     PortRenderSetLights(lit ? &lights : NULL);
+    if (timing)
+        stage = PortCountersStage(PORT_STAGE_LIGHTS, stage);
     // task-6.3: superseded
     // PortRenderSetObject(RwFrameGetLTM(RpAtomicGetFrame(atomic)));
     if (skinned)
         PortRenderSetCameraRelative();
     else
         PortRenderSetObject(RwFrameGetLTM(RpAtomicGetFrame(atomic)));
+    if (timing)
+        PortCountersStage(PORT_STAGE_MATRIX, stage);
     RwReal balance = -1.0f;
     if (render == PORT_ATOMIC_RENDER_BUILDING_DN && PortPipeNightColours(geometry)) {
         balance = PortPipeDayNightBalance();
@@ -470,7 +508,11 @@ RwBool AtomicAllInOneNode(RxPipelineNode *self, const RxPipelineNodeParam *param
         callbackDraw = draw;
         data->callback(entry, atomic, rpATOMIC, geometry->flags);
         callbackDraw.entry = NULL;
+        // task-6.24: drop the car pipeline terms
+        PortRenderEndPasses();
     } else {
+        // task-6.24: MatFX passes are not drawn
+        PortMatFXSkipped(atomic);
         RenderInstance((const GeometryInstance *)(entry + 1), geometry->flags, render, lit, skinned,
                        AtomicDrawClass(render));
     }
@@ -478,7 +520,16 @@ RwBool AtomicAllInOneNode(RxPipelineNode *self, const RxPipelineNodeParam *param
     return TRUE;
 }
 
-RwBool WorldSectorAllInOneNode(RxPipelineNode *, const RxPipelineNodeParam *params)
+RwBool AtomicAllInOneNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
+{
+    unsigned long long start = PortCountersNodeBegin() ? PortCountersNow() : 0;
+    RwBool result = AtomicNode(self, params);
+    PortCountersNodeEnd(start);
+    return result;
+}
+
+// task-6.33: the node body, timed by its wrapper
+RwBool WorldSectorNode(const RxPipelineNodeParam *params)
 {
     RpWorldSector *sector = (RpWorldSector *)RxPipelineNodeParamGetData(params);
     RpWorld *world = (RpWorld *)RWSRCGLOBAL(curWorld);
@@ -501,10 +552,16 @@ RwBool WorldSectorAllInOneNode(RxPipelineNode *, const RxPipelineNodeParam *para
         if (!entry)
             return TRUE;
     }
+    bool timing = PortCountersTiming();
+    unsigned long long stage = timing ? PortCountersNow() : 0;
     PortWorldLights lights;
     bool lit = (flags & rpWORLDLIGHT) && CollectLights(rpLIGHTLIGHTWORLD, &lights);
     PortRenderSetLights(lit ? &lights : NULL);
+    if (timing)
+        stage = PortCountersStage(PORT_STAGE_LIGHTS, stage);
     PortRenderSetObject(NULL);
+    if (timing)
+        PortCountersStage(PORT_STAGE_MATRIX, stage);
     PortRenderSetDayNight(-1.0f);
     // World flags share the geometry flag bits
     // task-6.3: superseded
@@ -514,12 +571,21 @@ RwBool WorldSectorAllInOneNode(RxPipelineNode *, const RxPipelineNodeParam *para
     return TRUE;
 }
 
+RwBool WorldSectorAllInOneNode(RxPipelineNode *, const RxPipelineNodeParam *params)
+{
+    unsigned long long start = PortCountersNodeBegin() ? PortCountersNow() : 0;
+    RwBool result = WorldSectorNode(params);
+    PortCountersNodeEnd(start);
+    return result;
+}
+
 RwBool AllInOnePipelineInit(RxPipelineNode *node)
 {
     NodeData *data = (NodeData *)node->privateData;
     if (data) {
         data->render = PORT_ATOMIC_RENDER_DEFAULT;
         data->callback = NULL;
+        data->texCoords1 = false;
     }
     return TRUE;
 }
@@ -583,7 +649,8 @@ bool CopyIm3DVertices(const rwIm3DPool *pool, RwUInt32 numVertices)
     return true;
 }
 
-RwBool SubmitNoLightNode(RxPipelineNode *, const RxPipelineNodeParam *)
+// task-6.33: the node body, timed by its wrapper
+RwBool SubmitNoLight()
 {
     const rwIm3DPool *pool = im3dPool;
     if (!pool || !pool->elements || !PortRenderWorldReady())
@@ -642,6 +709,14 @@ RwBool SubmitNoLightNode(RxPipelineNode *, const RxPipelineNodeParam *)
     return TRUE;
 }
 
+RwBool SubmitNoLightNode(RxPipelineNode *, const RxPipelineNodeParam *)
+{
+    unsigned long long start = PortCountersNodeBegin() ? PortCountersNow() : 0;
+    RwBool result = SubmitNoLight();
+    PortCountersNodeEnd(start);
+    return result;
+}
+
 }  // namespace
 
 RxPipeline *PortPipeCreateAtomicPipe(RwUInt32 pluginId, PortAtomicRender render)
@@ -665,15 +740,17 @@ RxPipeline *PortPipeCreateAtomicPipe(RwUInt32 pluginId, PortAtomicRender render)
 
 // task-6.3: custompipes.h on the native node
 // - the PC car pipeline's render callback
-// - no second texture coordinates yet
-RxPipeline *PortPipeCreateAtomicPipe(RwUInt32 pluginId, PortPipeRenderCallBack renderCB, RwBool)
+// - second UVs in the night bytes (task-6.24)
+RxPipeline *PortPipeCreateAtomicPipe(RwUInt32 pluginId, PortPipeRenderCallBack renderCB, RwBool texCoords1)
 {
     RxPipeline *pipe = PortPipeCreateAtomicPipe(pluginId, PORT_ATOMIC_RENDER_DEFAULT);
     if (!pipe)
         return NULL;
     RxPipelineNode *node = RxPipelineFindNodeByName(pipe, RxNodeDefinitionGetD3D9AtomicAllInOne()->name, NULL, NULL);
-    if (node && node->privateData)
+    if (node && node->privateData) {
         ((NodeData *)node->privateData)->callback = renderCB;
+        ((NodeData *)node->privateData)->texCoords1 = texCoords1 != FALSE;
+    }
     return pipe;
 }
 

@@ -39,6 +39,9 @@
 #include "../Vehicles/Vehicle.h"
 #include "ModelIds.h"
 #include "../Control/replay.h"
+#ifdef PLATFORM_3DS
+#include "visibility_3ds.h"
+#endif
 
 // Renderer.cpp.h
 struct EntityInfo
@@ -160,6 +163,10 @@ void CRenderer::ConstructRenderList()
     CMirrors::BeforeConstructRenderList();
 
     COcclusion::ProcessBeforeRendering();
+#ifdef PLATFORM_3DS
+    // task-6.35: occluders this frame
+    PortVisibilityOccluders(COcclusion::NumActiveOccluders);
+#endif
 
     ms_nNoOfVisibleEntities = 0;
     ms_nNoOfVisibleLods = 0;
@@ -375,6 +382,10 @@ void CRenderer::RenderOneNonRoad(CEntity *pEntity)
 
     if (pEntity->GetIsTypePed() && ((CPed *)pEntity)->GetPedState() == PED_DRIVING)
         return;
+#ifdef PLATFORM_3DS
+    // task-6.35: draws count to this entity
+    PortEntityScope outerEntity = PortEnterEntity(pEntity);
+#endif
 
     ResetColours = pEntity->SetupLighting();
 
@@ -419,7 +430,50 @@ void CRenderer::RenderOneNonRoad(CEntity *pEntity)
     }
 
     pEntity->RemoveLighting(ResetColours);
+#ifdef PLATFORM_3DS
+    PortVisibilityLeave(outerEntity);
+#endif
 }
+
+#ifdef PLATFORM_3DS
+// task-6.35: bounding sphere diameter on screen, pixels
+// - 240 rows span twice the view window height
+static float PortEntityPixels(CEntity *pEntity)
+{
+    CVector centre;
+    pEntity->GetBoundCentre(centre);
+    float dist = (centre - TheCamera.GetPosition()).Magnitude();
+    float radius = pEntity->GetBoundRadius();
+    const RwV2d *pVw = RwCameraGetViewWindow(TheCamera.m_pRwCamera);
+    return dist > radius && pVw->y > 0.0f ? 240.0f * radius / (dist * pVw->y) : 240.0f;
+}
+
+// Map models below the threshold count as off screen
+// - a detail model's far model then stands in
+static bool PortEntityTooSmall(CEntity *pEntity)
+{
+    if (PortEntityPixels(pEntity) >= GTASA_3DS_SMALL_PIXELS)
+        return false;
+    PortVisibilitySmallCut();
+    return true;
+}
+
+// task-6.35: class and projected diameter
+// - far: the model's listed distance over 300 m
+PortEntityScope PortEnterEntity(CEntity *pEntity)
+{
+    if (!PortVisibilityCounting())
+        return PortVisibilityEnter(NULL, NULL, PORT_ENTITY_REST, 0.0f);
+    PortEntityClass entityClass = PORT_ENTITY_DETAIL;
+    if (pEntity->GetIsTypePed())
+        entityClass = PORT_ENTITY_CHARACTER;
+    else if (pEntity->GetIsTypeVehicle())
+        entityClass = PORT_ENTITY_VEHICLE;
+    else if (CModelInfo::GetModelInfo(pEntity->GetModelIndex())->GetLodDistanceUnscaled() > 300.0f)
+        entityClass = PORT_ENTITY_FAR;
+    return PortVisibilityEnter(pEntity, pEntity->GetLod(), entityClass, PortEntityPixels(pEntity));
+}
+#endif
 
 bool CEntity::SetupLighting()
 {
@@ -776,7 +830,12 @@ CRenderer::VisibilityState CRenderer::SetupMapEntityVisibility(CEntity *pEntity,
         }
         if (!pEntity->m_nFlags.bIsVisible)
             return ENTITY_INVISIBLE;
+#ifdef PLATFORM_3DS
+        // task-6.35: tiny models as off screen
+        if (pEntity->GetIsOnScreen() && !PortEntityTooSmall(pEntity) && !pEntity->IsEntityOccluded())
+#else
         if (pEntity->GetIsOnScreen() && !pEntity->IsEntityOccluded())
+#endif
         {
             if (pModelInfo->GetAlpha() != MI_ALPHA_OPAQUE)
                 pEntity->m_nFlags.bDistanceFade = true;
@@ -816,7 +875,12 @@ CRenderer::VisibilityState CRenderer::SetupMapEntityVisibility(CEntity *pEntity,
         }
         if (!pEntity->m_nFlags.bIsVisible)
             return ENTITY_INVISIBLE;
+#ifdef PLATFORM_3DS
+        // task-6.35: tiny models as off screen
+        else if (pEntity->GetIsOnScreen() && !PortEntityTooSmall(pEntity) && !pEntity->IsEntityOccluded())
+#else
         else if (pEntity->GetIsOnScreen() && !pEntity->IsEntityOccluded())
+#endif
         {
             pEntity->m_nFlags.bDistanceFade = true;
             if (pEntity->GetLod() && pEntity->GetLod()->GetNumLodChildren() > 1)
@@ -1113,7 +1177,14 @@ void CRenderer::ScanSectorList(Int32 BlockX, Int32 BlockY)
                 pEntity->SetScanCode(CWorld::GetCurrentScanCode());
                 pEntity->m_nFlags.bOffscreen = false;
 
+#ifdef PLATFORM_3DS
+                // task-6.35: count this decision's tests
+                PortVisibilityTest(true);
                 visState = SetupEntityVisibility(pEntity, distance);
+                PortVisibilityTest(false);
+#else
+                visState = SetupEntityVisibility(pEntity, distance);
+#endif
                 switch (visState)
                 {
                 case ENTITY_STREAM_MODEL:
@@ -1202,7 +1273,14 @@ void CRenderer::ScanBigBuildingList(Int32 BlockX, Int32 BlockY)
                 continue;
             pEntity->SetScanCode(CWorld::GetCurrentScanCode());
 
+#ifdef PLATFORM_3DS
+            // task-6.35: count this decision's tests
+            PortVisibilityTest(true);
             visState = SetupBigBuildingVisibility(pEntity, distance);
+            PortVisibilityTest(false);
+#else
+            visState = SetupBigBuildingVisibility(pEntity, distance);
+#endif
 
             switch (visState)
             {

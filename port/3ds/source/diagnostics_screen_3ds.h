@@ -10,6 +10,8 @@ void PortDiagScreenFrame(unsigned long long frameStartNs);
 void PortDiagScreenGrant(const char *text);
 // task-8.7: active draw distance scale, for example "0.700 file"
 void PortDiagScreenDrawDistance(const char *text);
+// task-8.9: thread cores and busy times
+void PortDiagScreenThreads(const char *text);
 // Counter lines, shown on the next redraw
 void PortDiagScreenCounters(const char *text);
 // Ticks the last refresh took, drawing and present
@@ -22,6 +24,7 @@ static inline void PortDiagScreenFailure(const char *, const char *, int) {}
 static inline void PortDiagScreenFrame(unsigned long long) {}
 static inline void PortDiagScreenGrant(const char *) {}
 static inline void PortDiagScreenDrawDistance(const char *) {}
+static inline void PortDiagScreenThreads(const char *) {}
 static inline void PortDiagScreenCounters(const char *) {}
 static inline unsigned long long PortDiagScreenRefreshTicks()
 {

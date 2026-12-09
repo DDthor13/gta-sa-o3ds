@@ -16,6 +16,35 @@ enum PortCost {
     PORT_COSTS
 };
 
+// task-6.33: world draw stages, timed on sampled nodes
+// - node: one whole pipeline node call
+// - lights, matrix: per node
+// - lookup to submit: per draw
+enum PortDrawStage {
+    PORT_STAGE_NODE,
+    PORT_STAGE_LIGHTS,
+    PORT_STAGE_MATRIX,
+    PORT_STAGE_LOOKUP,
+    PORT_STAGE_STATE,
+    PORT_STAGE_UNIFORMS,
+    PORT_STAGE_SUBMIT,
+    PORT_STAGES
+};
+
+// task-6.33: native state changes sent to citro3d
+enum PortStateChange {
+    PORT_CHANGE_TEXTURE,
+    PORT_CHANGE_COMBINER,
+    PORT_CHANGE_CULL,
+    PORT_CHANGE_BLEND,
+    PORT_CHANGE_ALPHA,
+    PORT_CHANGE_DEPTH,
+    PORT_CHANGE_STENCIL,
+    PORT_CHANGE_BUFFER,
+    PORT_CHANGE_PROGRAM,
+    PORT_CHANGES
+};
+
 // Flush CPU writes the GPU will read, timed
 void PortGpuFlush(const void *data, size_t bytes);
 // Before C3D_FrameEnd(GX_CMDLIST_FLUSH)
@@ -35,8 +64,20 @@ void PortCountersFrameEnd();
 void PortCountersFrameBegin(unsigned long long start, unsigned long long synced, unsigned long long begun,
                             float gpuDrawMs);
 // Frame end: before and after C3D_FrameEnd
-void PortCountersFramePresent(unsigned long long ending, unsigned long long ended, size_t commandBytes);
+// - latchWait: blank wait inside, counted as vsync
+void PortCountersFramePresent(unsigned long long ending, unsigned long long ended, size_t commandBytes,
+                              unsigned long long latchWait);
 void PortCountersDraw(int primitive, unsigned indices, unsigned vertices, bool im2d);
+// task-6.33: node entry; true times this node
+// - one node in 16; Timing() holds until NodeEnd
+bool PortCountersNodeBegin();
+void PortCountersNodeEnd(unsigned long long start);
+bool PortCountersTiming();
+// Adds now - start to stage; returns now
+unsigned long long PortCountersStage(PortDrawStage stage, unsigned long long start);
+void PortCountersChange(PortStateChange change);
+// Uniform registers written: float, int, bool
+void PortCountersUniforms(unsigned registers);
 void PortCountersSkin(unsigned vertices);
 // Any thread: one stream read finished
 void PortCountersStream(size_t bytes, unsigned long long start);
@@ -58,8 +99,23 @@ static inline void PortCountersAdd(PortCost, unsigned long long) {}
 static inline void PortCountersFrameStart() {}
 static inline void PortCountersFrameEnd() {}
 static inline void PortCountersFrameBegin(unsigned long long, unsigned long long, unsigned long long, float) {}
-static inline void PortCountersFramePresent(unsigned long long, unsigned long long, size_t) {}
+static inline void PortCountersFramePresent(unsigned long long, unsigned long long, size_t, unsigned long long) {}
 static inline void PortCountersDraw(int, unsigned, unsigned, bool) {}
+static inline bool PortCountersNodeBegin()
+{
+    return false;
+}
+static inline void PortCountersNodeEnd(unsigned long long) {}
+static inline bool PortCountersTiming()
+{
+    return false;
+}
+static inline unsigned long long PortCountersStage(PortDrawStage, unsigned long long)
+{
+    return 0;
+}
+static inline void PortCountersChange(PortStateChange) {}
+static inline void PortCountersUniforms(unsigned) {}
 static inline void PortCountersSkin(unsigned) {}
 static inline void PortCountersStream(size_t, unsigned long long) {}
 static inline void PortCountersLog(unsigned long long) {}

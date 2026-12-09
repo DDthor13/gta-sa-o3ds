@@ -10,6 +10,9 @@
 #include "../skeleton/skeleton.h"
 // the original's file works out Camera.h and handlingMgr.h's constants at startup (855010-8550b0, #383)
 #include "../Vehicles/handlingMgr.h"
+#ifdef PLATFORM_3DS
+#include "visibility_3ds.h"
+#endif
 
 // The numbers left bare in this file (#4452) are a box occluder's geometry: its 8 corners and 6 faces, the corners and
 // faces each edge joins as ProcessLineSegment's and bFaceFacingCamera's subscripts, a flat occluder's 4 corners, and
@@ -573,7 +576,12 @@ bool CEntity::IsEntityOccluded()
                 if (COcclusion::aActiveOccluders[ActiveOcc].IsPointWithinOcclusionArea(OnScreenCoors.x, OnScreenCoors.y,
                                                                                        Size) &&
                     COcclusion::aActiveOccluders[ActiveOcc].IsPointBehindOccluder(Coors, GetBoundRadius()))
+#ifdef PLATFORM_3DS
+                    // task-6.35: counted, still true
+                    return PortVisibilityOccluded();
+#else
                     return true;
+#endif
 
                 if (COcclusion::aActiveOccluders[ActiveOcc].IsPointWithinOcclusionArea(OnScreenCoors.x, OnScreenCoors.y,
                                                                                        0.0f))
@@ -646,11 +654,20 @@ bool CEntity::IsEntityOccluded()
                                 bVisible = true;
 
                             if (!bVisible)
+#ifdef PLATFORM_3DS
+                                // task-6.35: counted, still true
+                                return PortVisibilityOccluded();
+#else
                                 return true;
+#endif
                         }
                         else
                         {
+#ifdef PLATFORM_3DS
+                            return PortVisibilityOccluded();
+#else
                             return true;
+#endif
                         }
                     }
                 }
