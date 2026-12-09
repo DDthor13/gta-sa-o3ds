@@ -9,6 +9,8 @@ typedef uint32_t u32;
 typedef int32_t Result;
 typedef uint64_t u64;
 enum MemRegion { MEMREGION_APPLICATION = 1 };
+#define SYSCLOCK_ARM11 (16756991ULL * 16)
+enum { GPU_TRIANGLES = 0 };
 
 struct PrintConsole { int unused; };
 typedef int LightLock;

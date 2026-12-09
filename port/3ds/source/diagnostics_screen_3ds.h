@@ -12,6 +12,8 @@ void PortDiagScreenGrant(const char *text);
 void PortDiagScreenDrawDistance(const char *text);
 // Counter lines, shown on the next redraw
 void PortDiagScreenCounters(const char *text);
+// task-8.8: update time per stage, up to three rows, shown after the counter lines
+void PortDiagScreenUpdateSplit(const char *text);
 // Ticks the last refresh took, drawing and present
 unsigned long long PortDiagScreenRefreshTicks();
 #else
@@ -23,6 +25,7 @@ static inline void PortDiagScreenFrame(unsigned long long) {}
 static inline void PortDiagScreenGrant(const char *) {}
 static inline void PortDiagScreenDrawDistance(const char *) {}
 static inline void PortDiagScreenCounters(const char *) {}
+static inline void PortDiagScreenUpdateSplit(const char *) {}
 static inline unsigned long long PortDiagScreenRefreshTicks()
 {
     return 0;

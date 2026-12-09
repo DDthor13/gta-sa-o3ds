@@ -28,6 +28,12 @@
 #include "../RwStuff/setup.h"
 #include "../Text/text.h"
 #include "../Control/replay.h"
+#ifdef PLATFORM_3DS
+// task-8.8: update time per subsystem
+#include "update_stage_3ds.h"
+#else
+#define PORT_STAGE(stage, statement) statement
+#endif
 #include "../Control/entryexits.h"
 #include "../SaveLoad/GenericGameStorage.h"
 #include "../FrontEnd/loadingscreen.h"
@@ -542,7 +548,7 @@ void CGame::Process()
     g_LoadMonitor.BeginFrame();
 
     millisecondTimer = CTimer::GetCurrentTimeInMilleseconds();
-    CStreaming::Update();
+    PORT_STAGE(PORT_STAGE_STREAM, CStreaming::Update());
     millisecondTimer = CTimer::GetCurrentTimeInMilleseconds() - millisecondTimer;
 
     CCutsceneMgr::Update();
@@ -568,47 +574,47 @@ void CGame::Process()
 
         CWeather::Update();
 
-        CTheScripts::Process();
+        PORT_STAGE(PORT_STAGE_SCRIPT, CTheScripts::Process());
 
-        CCollision::Update();
+        PORT_STAGE(PORT_STAGE_COLLISION, CCollision::Update());
 
-        ThePaths.UpdateStreaming(false);
+        PORT_STAGE(PORT_STAGE_STREAM, ThePaths.UpdateStreaming(false));
 
-        CTrain::UpdateTrains();
+        PORT_STAGE(PORT_STAGE_CARS, CTrain::UpdateTrains());
 
-        CHeli::UpdateHelis();
+        PORT_STAGE(PORT_STAGE_CARS, CHeli::UpdateHelis());
         CDarkel::Update();
 
-        CSkidmarks::Update();
+        PORT_STAGE(PORT_STAGE_EFFECTS, CSkidmarks::Update());
 
-        CGlass::Update();
+        PORT_STAGE(PORT_STAGE_EFFECTS, CGlass::Update());
         CWanted::UpdateEachFrame();
         CCreepingFire::Update();
 
         CSetPieces::Update();
 
-        gFireManager.Update();
+        PORT_STAGE(PORT_STAGE_EFFECTS, gFireManager.Update());
 
         if (millisecondTimer < GAME_STREAMING_BUSY_TIME)
         {
             millisecondTimer = CTimer::GetCurrentTimeInMilleseconds();
-            CPopulation::Update(true);
+            PORT_STAGE(PORT_STAGE_POPULATION, CPopulation::Update(true));
             millisecondTimer = CTimer::GetCurrentTimeInMilleseconds() - millisecondTimer;
         }
         else
         {
-            CPopulation::Update(false);
+            PORT_STAGE(PORT_STAGE_POPULATION, CPopulation::Update(false));
         }
 
         CWeapon::UpdateWeapons();
 
         if (!CCutsceneMgr::IsCutsceneRunning())
-            CTheCarGenerators::Process();
+            PORT_STAGE(PORT_STAGE_CARS, CTheCarGenerators::Process());
 
         if (CReplay::Mode != REPLAY_MODE_PLAYBACK)
             CCranes::UpdateCranes();
 
-        CClouds::Update();
+        PORT_STAGE(PORT_STAGE_EFFECTS, CClouds::Update());
 
         CMovingThings::Update();
         CWaterCannons::Update();
@@ -617,7 +623,7 @@ void CGame::Process()
 
         CReplay::Update();
 
-        CWorld::Process();
+        PORT_STAGE(PORT_STAGE_WORLD, CWorld::Process());
 
         // ME (#3296): libGTASA's eOldMode, eMode, TotalCarsOnMap, bCpraceActive and bHeist4Active are mobile's traffic
         // setting (MobileSettings MS_Traffic) and cprace/heist4 car density here (Android's text), which PC doesn't
@@ -627,14 +633,14 @@ void CGame::Process()
         if (!CTimer::bSkipProcessThisFrame)
         {
             CPickups::Update();
-            CCarCtrl::PruneVehiclesOfInterest();
+            PORT_STAGE(PORT_STAGE_CARS, CCarCtrl::PruneVehiclesOfInterest());
 
             CGarages::Update();
             CEntryExitManager::Update();
             CStuntJumpManager::Update();
             CBirds::Update();
 
-            CSpecialFX::Update();
+            PORT_STAGE(PORT_STAGE_EFFECTS, CSpecialFX::Update());
             CRopes::Update();
         }
 
@@ -647,7 +653,7 @@ void CGame::Process()
             g_InterestingEvents.ScanForNearbyEntities();
 
         if (replayNotInProgress())
-            TheCamera.Process();
+            PORT_STAGE(PORT_STAGE_CAMERA, TheCamera.Process());
         else
             TheCamera.ProcessFade();
 
@@ -665,11 +671,11 @@ void CGame::Process()
         CBridge::Update();
 
         CCoronas::DoSunAndMoon();
-        CCoronas::Update();
+        PORT_STAGE(PORT_STAGE_EFFECTS, CCoronas::Update());
 
-        CShadows::UpdatePermanentShadows();
+        PORT_STAGE(PORT_STAGE_SHADOWS, CShadows::UpdatePermanentShadows());
 
-        CPlantMgr::Update(TheCamera.GetPosition());
+        PORT_STAGE(PORT_STAGE_PLANTS, CPlantMgr::Update(TheCamera.GetPosition()));
 
         CCustomBuildingRenderer::Update();
 
@@ -679,19 +685,19 @@ void CGame::Process()
             GAME_STENCIL_SHADOW_DIR_Z);
         SetStencilShadowLightDirection(vecShadowDir);
 
-        CStencilShadows__Process(TheCamera.GetPosition());
+        PORT_STAGE(PORT_STAGE_SHADOWS, CStencilShadows__Process(TheCamera.GetPosition()));
 
         if (CReplay::Mode != REPLAY_MODE_PLAYBACK)
         {
             if (millisecondTimer < GAME_STREAMING_BUSY_TIME)
-                CCarCtrl::GenerateRandomCars();
+                PORT_STAGE(PORT_STAGE_CARS, CCarCtrl::GenerateRandomCars());
 
             CRoadBlocks::GenerateRoadBlocks();
-            CCarCtrl::RemoveDistantCars();
-            CCarCtrl::RemoveCarsIfThePoolGetsFull();
+            PORT_STAGE(PORT_STAGE_CARS, CCarCtrl::RemoveDistantCars());
+            PORT_STAGE(PORT_STAGE_CARS, CCarCtrl::RemoveCarsIfThePoolGetsFull());
         }
 
-        g_fx.Update(TheCamera.m_pRwCamera, CTimer::GetTimeStepInSeconds());
+        PORT_STAGE(PORT_STAGE_PARTICLES, g_fx.Update(TheCamera.m_pRwCamera, CTimer::GetTimeStepInSeconds()));
 
         g_breakMan.Update(CTimer::ms_fTimeStep);
 
@@ -702,7 +708,7 @@ void CGame::Process()
         g_waterCreatureMan.Update(CTimer::GetTimeStepInSeconds());
     }
 
-    CWaterLevel::PreRenderWater();
+    PORT_STAGE(PORT_STAGE_WATER, CWaterLevel::PreRenderWater());
 }
 
 void CGame::GenerateTempPedAtStartOfNetworkGame()

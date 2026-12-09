@@ -63,6 +63,29 @@
 #include "../Weapons/ProjectileInfo.h"
 #include "../Weapons/Weapon.h"
 #include "../Control/replay.h"
+#ifdef PLATFORM_3DS
+// task-8.8: update time per subsystem
+#include "update_stage_3ds.h"
+
+// Stage of an entity's control code
+static int ControlStage(CEntity *pEntity)
+{
+    switch (pEntity->GetType())
+    {
+    case ENTITY_TYPE_PED:
+        return PORT_STAGE_CONTROL_PED;
+    case ENTITY_TYPE_VEHICLE:
+        return PORT_STAGE_CONTROL_VEHICLE;
+    default:
+        return PORT_STAGE_CONTROL_OBJECT;
+    }
+}
+#else
+#define PORT_STAGE(stage, statement) statement
+#define PORT_STAGE_BEGIN(name, stage)
+#define PORT_STAGE_END(name)
+#define PORT_COUNT(count)
+#endif
 
 CPlayerInfo CWorld::Players[2];
 uint8 CWorld::PlayerInFocus;
@@ -1684,6 +1707,7 @@ void CWorld::Process()
     CEntity *pEntity;
     CObject *pObj;
 
+    PORT_STAGE_BEGIN(events, PORT_STAGE_EVENTS);
     // Out of the global event group, into every ped's and group's own events
     while (pNode)
     {
@@ -1711,6 +1735,7 @@ void CWorld::Process()
     CInformGroupEventQueue::Process();
 
     GetEventGlobalGroup()->Flush(false);
+    PORT_STAGE_END(events);
 
     // Every 64 frames
     if (EVERY_N_FRAMES(64))
@@ -1735,6 +1760,7 @@ void CWorld::Process()
         return;
     }
 
+    PORT_STAGE_BEGIN(anim, PORT_STAGE_ANIM);
     pNode = ms_listMovingEntityPtrs.GetHeadPtr();
     while (pNode)
     {
@@ -1742,8 +1768,12 @@ void CWorld::Process()
         pNode = pNode->GetNextPtr();
 
         if (!pEntity->m_nFlags.bRemoveFromWorld)
+        {
+            PORT_COUNT(PORT_COUNT_ANIM);
             pEntity->UpdateAnim();
+        }
     }
+    PORT_STAGE_END(anim);
 
     pNode = ms_listMovingEntityPtrs.GetHeadPtr();
     while (pNode)
@@ -1757,7 +1787,7 @@ void CWorld::Process()
         }
         else
         {
-            pEntity->ProcessControl();
+            PORT_STAGE(ControlStage(pEntity), pEntity->ProcessControl());
 
             if (pEntity->GetIsStatic())
                 ((CPhysical *)pEntity)->RemoveFromMovingList();
@@ -1781,7 +1811,7 @@ void CWorld::Process()
             }
             else
             {
-                pEntity->ProcessControl();
+                PORT_STAGE(ControlStage(pEntity), pEntity->ProcessControl());
 
                 if (pEntity->GetIsStatic())
                     ((CPhysical *)pEntity)->RemoveFromMovingList();
@@ -1791,16 +1821,20 @@ void CWorld::Process()
 
     bForceProcessControl = false;
 
+    PORT_STAGE_BEGIN(objectLogic, PORT_STAGE_OBJECT_LOGIC);
     pNode = ms_listObjectsWithControlCode.GetHeadPtr();
     while (pNode)
     {
         pObj = (CObject *)pNode->GetPtr();
         pNode = pNode->GetNextPtr();
 
+        PORT_COUNT(PORT_COUNT_OBJECT_LOGIC);
         pObj->ProcessControlLogic();
     }
+    PORT_STAGE_END(objectLogic);
 
     g_LoadMonitor.StartTimer(eCollision);
+    PORT_STAGE_BEGIN(collision, PORT_STAGE_COLLISION);
 
     if (CReplay::Mode != REPLAY_MODE_PLAYBACK)
     {
@@ -1816,6 +1850,7 @@ void CWorld::Process()
 
             if (!pEntity->GetIsInSafePosition())
             {
+                PORT_COUNT(PORT_COUNT_COLLISION_FIRST);
                 pEntity->ProcessCollision();
                 pEntity->UpdateRwMatrix();
                 pEntity->UpdateRwFrame();
@@ -1834,6 +1869,7 @@ void CWorld::Process()
 
                 if (!pEntity->GetIsInSafePosition())
                 {
+                    PORT_COUNT(PORT_COUNT_COLLISION_REPEAT);
                     pEntity->ProcessCollision();
                     pEntity->UpdateRwMatrix();
                     pEntity->UpdateRwFrame();
@@ -1850,6 +1886,7 @@ void CWorld::Process()
             if (!pEntity->GetIsInSafePosition())
             {
                 pEntity->SetIsStuck(true);
+                PORT_COUNT(PORT_COUNT_COLLISION_STUCK);
                 pEntity->ProcessCollision();
                 pEntity->UpdateRwMatrix();
                 pEntity->UpdateRwFrame();
@@ -1861,6 +1898,7 @@ void CWorld::Process()
 
         // Then two passes pushing out what's still colliding. What the second can't free is stuck, and a player
         // stuck there also slows down
+        PORT_STAGE_BEGIN(shift, PORT_STAGE_SHIFT);
         bSecondShift = false;
 
         pNode = ms_listMovingEntityPtrs.GetHeadPtr();
@@ -1871,6 +1909,7 @@ void CWorld::Process()
 
             if (!pEntity->GetIsInSafePosition())
             {
+                PORT_COUNT(PORT_COUNT_SHIFT);
                 pEntity->ProcessShift();
                 pEntity->UpdateRwMatrix();
                 pEntity->UpdateRwFrame();
@@ -1890,6 +1929,7 @@ void CWorld::Process()
 
             if (!pEntity->GetIsInSafePosition())
             {
+                PORT_COUNT(PORT_COUNT_SHIFT);
                 pEntity->ProcessShift();
                 pEntity->UpdateRwMatrix();
                 pEntity->UpdateRwFrame();
@@ -1909,6 +1949,7 @@ void CWorld::Process()
                 }
             }
         }
+        PORT_STAGE_END(shift);
     }
     else
     {
@@ -1926,6 +1967,7 @@ void CWorld::Process()
         }
     }
 
+    PORT_STAGE_END(collision);
     g_LoadMonitor.EndTimer(eCollision);
 
     CVehicleRecording::SaveOrRetrieveDataForThisFrame();
@@ -1934,6 +1976,7 @@ void CWorld::Process()
 
     ProcessAttachedEntities();
 
+    PORT_STAGE_BEGIN(afterCollision, PORT_STAGE_AFTER_COLLISION);
     pNode = ms_listMovingEntityPtrs.GetHeadPtr();
     while (pNode)
     {
@@ -1954,6 +1997,7 @@ void CWorld::Process()
             }
         }
     }
+    PORT_STAGE_END(afterCollision);
 
     CMessages::Process();
 

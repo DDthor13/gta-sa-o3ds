@@ -22,6 +22,12 @@
 #include "../RwStuff/setup.h"
 #include "../skeleton/skeleton.h"
 #include "../Control/replay.h"
+#ifdef PLATFORM_3DS
+// task-8.8: update time per subsystem
+#include "update_stage_3ds.h"
+#else
+#define PORT_STAGE(stage, statement) statement
+#endif
 #include "../FrontEnd/loadingscreen.h"
 #include "../Renderer/specialfx.h"
 #include "../Pipes/PC_PlantsMgr.h"
@@ -932,7 +938,7 @@ void Idle(void *param)
 
     CGame::Process();
 
-    AudioEngine.Service();
+    PORT_STAGE(PORT_STAGE_AUDIO, AudioEngine.Service());
 
     SetLightsWithTimeOfDayColour(Scene.world);
 
@@ -946,12 +952,12 @@ void Idle(void *param)
         pos.y = RsGlobal.screenHeight * 0.5f;
         RsMouseSetPos(&pos);
 
-        CRenderer::ConstructRenderList();
+        PORT_STAGE(PORT_STAGE_VISIBLE, CRenderer::ConstructRenderList());
 
-        CRenderer::PreRender();
-        CWorld::ProcessPedsAfterPreRender();
+        PORT_STAGE(PORT_STAGE_PRERENDER, CRenderer::PreRender());
+        PORT_STAGE(PORT_STAGE_PRERENDER, CWorld::ProcessPedsAfterPreRender());
 
-        g_realTimeShadowMan.Update();
+        PORT_STAGE(PORT_STAGE_SHADOWS, g_realTimeShadowMan.Update());
 
         CMirrors::BeforeMainRender();
 

@@ -238,6 +238,17 @@ int main()
     CHECK(Contains("draw scale: 0.700 file"));
     CHECK(Contains("second failure errno=3 data/gta.dat"));
 
+    // task-8.8: the update split shows below the counter lines, three rows
+    CHECK(!Contains("st 1.0"));
+    PortDiagScreenUpdateSplit("st 1.0 sc 0.8 pd 3.1 vh 2.0 an 1.5\nco 0.1 wd 0.2 vs 0.3 pr 0.4 au 0.5\nfx 0.6 cm 0.7 ot 2.2");
+    hostNow = 7600;
+    PortDiagScreenState("GS_PLAYING_GAME");
+    CHECK(Contains("st 1.0 sc 0.8 pd 3.1 vh 2.0 an 1.5"));
+    CHECK(Contains("co 0.1 wd 0.2 vs 0.3 pr 0.4 au 0.5"));
+    CHECK(Contains("fx 0.6 cm 0.7 ot 2.2"));
+    CHECK(Contains("draw scale: 0.700 file"));
+    CHECK(Contains("second failure errno=3 data/gta.dat"));
+
     CHECK(flushCount == presentCount);
     // Rows are overwritten, never cleared
     CHECK(clears == 0);

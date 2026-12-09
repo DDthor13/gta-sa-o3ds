@@ -27,6 +27,8 @@ char grantText[128];
 char drawDistanceText[48];
 // task-8.5: frame cost counters
 char countersText[480];
+// task-8.8: update time per stage, three rows
+char updateSplitText[160];
 // task-6.29: superseded block print time
 // unsigned long long countersTicks;
 unsigned long long refreshTicks;
@@ -145,6 +147,7 @@ void Render(bool force)
     if (drawDistanceText[0])
         AddLine("draw scale: %s", drawDistanceText);
     AddRows(countersText);
+    AddRows(updateSplitText);
     AddRows(grantText);
     if (lastFailure[0]) {
         AddRows("last failure:");
@@ -231,6 +234,13 @@ void PortDiagScreenCounters(const char *text)
 {
     LockScreen();
     snprintf(countersText, sizeof(countersText), "%s", text ? text : "");
+    LightLock_Unlock(&screenLock);
+}
+
+void PortDiagScreenUpdateSplit(const char *text)
+{
+    LockScreen();
+    snprintf(updateSplitText, sizeof(updateSplitText), "%s", text ? text : "");
     LightLock_Unlock(&screenLock);
 }
 
