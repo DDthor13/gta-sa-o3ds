@@ -34,6 +34,13 @@ char lastReport[320];
 char screenText[160];
 u64 hostTick;
 struct Thread_tag *const FAKE_THREAD = (struct Thread_tag *)0x1000;
+// task-6.63: threads the kernel has or has not ended
+const int ENDING_THREADS = 20;
+// Not negative: R_FAILED misses it
+const Result WAIT_TIMED_OUT = 0x09401BFE;
+const Result INVALID_HANDLE = (Result)0xD8E007F7;
+s64 lastTimeout;
+int lockDepth;
 
 #define CHECK(condition) do { if (!(condition)) { printf("FAIL line %d: %s\n", __LINE__, #condition); failures++; } } while (0)
 
@@ -50,6 +57,58 @@ void Reset()
 }
 
 }  // namespace
+
+// task-6.63: an ending thread, libctru's and the kernel's view
+// - finished: set by threadExit before the exit
+// - ended: the kernel handle is signaled
+struct Thread_tag {
+    bool finished;
+    bool ended;
+    int freed;
+};
+
+namespace {
+
+Thread_tag ending[ENDING_THREADS];
+
+void ResetEnding()
+{
+    for (int i = 0; i < ENDING_THREADS; i++) {
+        ending[i].finished = false;
+        ending[i].ended = false;
+        ending[i].freed = 0;
+    }
+}
+
+}  // namespace
+
+// libctru: ~0 once finished is set
+extern "C" Handle threadGetHandle(Thread thread)
+{
+    return thread->finished ? ~(Handle)0 : (Handle)(thread - ending) + 1;
+}
+
+// Signaled only once the kernel ended the thread
+extern "C" Result svcWaitSynchronization(Handle handle, s64 nanoseconds)
+{
+    lastTimeout = nanoseconds;
+    CHECK(handle >= 1 && handle <= (Handle)ENDING_THREADS);
+    if (handle < 1 || handle > (Handle)ENDING_THREADS)
+        return INVALID_HANDLE;
+    return ending[handle - 1].ended ? 0 : WAIT_TIMED_OUT;
+}
+
+// A free before the end would pull its running stack
+extern "C" void threadFree(Thread thread)
+{
+    CHECK(thread->finished);
+    CHECK(thread->ended);
+    thread->freed++;
+}
+
+extern "C" void LightLock_Init(LightLock *) {}
+extern "C" void LightLock_Lock(LightLock *) { lockDepth++; }
+extern "C" void LightLock_Unlock(LightLock *) { lockDepth--; }
 
 extern "C" Thread threadCreate(ThreadFunc, void *, size_t stack_size, int prio, int core_id, bool detached)
 {
@@ -243,6 +302,71 @@ void Busy()
                              "wakes=0.0/s; stream core=-1 busy=0us/s wakes=0.0/s") == 0);
 }
 
+// task-6.63: retired threads are freed once ended
+// The thread's exit, as threadExit runs it
+void End(Thread thread)
+{
+    thread->finished = true;
+    thread->ended = true;
+}
+
+void Reaping()
+{
+    ResetEnding();
+    Thread first = &ending[0];
+    Thread second = &ending[1];
+    Thread third = &ending[2];
+    CHECK(!PortThreadRetire(NULL));
+    CHECK(PortThreadRetire(first));
+    CHECK(PortThreadRetire(second));
+    CHECK(PortThreadRetire(third));
+    // Finished but not ended: still running
+    first->finished = true;
+    PortThreadReap(NULL);
+    CHECK(first->freed == 0);
+    CHECK(second->freed == 0);
+    CHECK(lastTimeout == 0);
+    // The handle kept from before finished
+    first->ended = true;
+    End(second);
+    PortThreadReap(NULL);
+    CHECK(first->freed == 1);
+    CHECK(second->freed == 1);
+    CHECK(third->freed == 0);
+    // Freed once, then off the list
+    PortThreadReap(NULL);
+    CHECK(first->freed == 1);
+    CHECK(second->freed == 1);
+    // A waited thread waits without a timeout
+    End(third);
+    PortThreadReap(third);
+    CHECK(third->freed == 1);
+    CHECK(lastTimeout == -1);
+    // Not listed: nothing to wait for
+    PortThreadReap(third);
+    CHECK(third->freed == 1);
+    CHECK(lockDepth == 0);
+
+    // A full list leaves the thread unfreed
+    ResetEnding();
+    for (int i = 0; i < 16; i++)
+        CHECK(PortThreadRetire(&ending[i]));
+    CHECK(!PortThreadRetire(&ending[16]));
+    for (int i = 0; i < ENDING_THREADS; i++)
+        End(&ending[i]);
+    PortThreadReap(NULL);
+    for (int i = 0; i < 16; i++)
+        CHECK(ending[i].freed == 1);
+    CHECK(ending[16].freed == 0);
+    // Slots come back once freed
+    ending[16].finished = false;
+    CHECK(PortThreadRetire(&ending[16]));
+    End(&ending[16]);
+    PortThreadReap(NULL);
+    CHECK(ending[16].freed == 1);
+    CHECK(lockDepth == 0);
+}
+
 void Marker()
 {
     Reset();
@@ -273,6 +397,7 @@ int main(int argc, char **argv)
         Refused();
         Failed();
         Busy();
+        Reaping();
     }
     if (failures) {
         printf("%d failure(s)\n", failures);

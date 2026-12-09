@@ -50,6 +50,17 @@ target_compile_features(diagnostics_3ds_test PRIVATE cxx_std_98)
 target_include_directories(diagnostics_3ds_test PRIVATE stubs ../include ../source ../../linux)
 add_test(NAME diagnostics_3ds COMMAND diagnostics_3ds_test)
 
+# task-6.63: the Win32 thread emulation on a libctru model
+find_package(Threads REQUIRED)
+add_executable(win32_threads_3ds_test win32_threads_3ds.cpp ../source/win32_3ds.cpp ../source/threads_3ds.cpp)
+target_compile_features(win32_threads_3ds_test PRIVATE cxx_std_98)
+target_compile_definitions(win32_threads_3ds_test PRIVATE PLATFORM_3DS)
+# WINAPI's __stdcall means nothing on the host
+target_compile_options(win32_threads_3ds_test PRIVATE -Wno-ignored-attributes)
+target_include_directories(win32_threads_3ds_test PRIVATE stubs ../include ../source ../../linux ../../linux/include)
+target_link_libraries(win32_threads_3ds_test PRIVATE Threads::Threads)
+add_test(NAME win32_threads_3ds COMMAND win32_threads_3ds_test)
+
 add_executable(threads_3ds_test threads_3ds.cpp ../source/threads_3ds.cpp)
 target_compile_features(threads_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(threads_3ds_test PRIVATE GTASA_3DS_COUNTERS=1 GTASA_3DS_DIAGNOSTICS_SCREEN=1)

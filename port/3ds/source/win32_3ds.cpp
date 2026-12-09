@@ -221,6 +221,8 @@ void ExitTerminatedThread()
     LightLock_Unlock(&thread->lock);
     currentThread = NULL;
     ReleaseThread(thread);
+    // task-6.63: freed by others once ended
+    PortThreadRetire(threadGetCurrent());
     threadExit(exitCode);
 }
 
@@ -243,6 +245,8 @@ void ThreadMain(void *parameter)
     LightLock_Unlock(&thread->lock);
     currentThread = NULL;
     ReleaseThread(thread);
+    // task-6.63: freed by others once ended
+    PortThreadRetire(threadGetCurrent());
 }
 
 u64 TimerFrequency()
@@ -425,6 +429,8 @@ static HANDLE CreateThreadAt(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID 
         lastError = 87;
         return NULL;
     }
+    // task-6.63: free workers that have ended
+    PortThreadReap(NULL);
     ThreadHandle *thread = new ThreadHandle;
     thread->start = start;
     thread->parameter = parameter;
@@ -438,9 +444,13 @@ static HANDLE CreateThreadAt(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID 
     PortMemoryWorkerStackPrepare(&thread->stackWatermark, thread->stackSize);
     // task-8.9: superseded, no core 0 fallback
     // thread->thread = threadCreate(ThreadMain, thread, thread->stackSize, priority, core, true);
+    // task-6.63: superseded, a detached exit frees its running stack
+    // thread->thread = which >= 0 ? PortThreadCreate((PortThread)which, ThreadMain, thread, thread->stackSize, priority,
+    //                                                true, &thread->stackWatermark)
+    //                             : threadCreate(ThreadMain, thread, thread->stackSize, priority, core, true);
     thread->thread = which >= 0 ? PortThreadCreate((PortThread)which, ThreadMain, thread, thread->stackSize, priority,
-                                                   true, &thread->stackWatermark)
-                                : threadCreate(ThreadMain, thread, thread->stackSize, priority, core, true);
+                                                   false, &thread->stackWatermark)
+                                : threadCreate(ThreadMain, thread, thread->stackSize, priority, core, false);
     if (!thread->thread) {
         PortMemoryWorkerStackCancel(&thread->stackWatermark);
         PortMemoryWorkerStackFree(thread->stackSize);
@@ -628,6 +638,8 @@ BOOL WINAPI CloseHandle(HANDLE object)
             *link = handle->next;
         LightLock_Unlock(&liveLock);
         ReleaseThread(static_cast<ThreadHandle *>(handle));
+        // task-6.63: free workers that have ended
+        PortThreadReap(NULL);
         return TRUE;
     }
     delete handle;

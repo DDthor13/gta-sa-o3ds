@@ -97,6 +97,69 @@ int PortThreadCore(PortThread which)
     return cores[which];
 }
 
+namespace {
+
+// task-6.63: ended threads awaiting a free
+// - the handle is taken while the thread runs
+// - threadGetHandle answers ~0 once finished is set
+struct RetiredThread {
+    Thread thread;
+    Handle handle;
+};
+const int RETIRED_SLOTS = 16;
+LightLock retiredLock;
+RetiredThread retired[RETIRED_SLOTS];
+
+// Frees the thread once the kernel ended it
+bool FreeEnded(const RetiredThread &entry, s64 timeoutNs)
+{
+    // Not threadJoin: it trusts the flag set before exit
+    // - a timeout is 0x09401BFE, not a failure code
+    if (svcWaitSynchronization(entry.handle, timeoutNs) != 0)
+        return false;
+    threadFree(entry.thread);
+    return true;
+}
+
+}  // namespace
+
+bool PortThreadRetire(Thread thread)
+{
+    if (!thread)
+        return false;
+    RetiredThread entry = {thread, threadGetHandle(thread)};
+    bool listed = false;
+    LightLock_Lock(&retiredLock);
+    for (int i = 0; i < RETIRED_SLOTS && !listed; i++) {
+        if (!retired[i].thread) {
+            retired[i] = entry;
+            listed = true;
+        }
+    }
+    LightLock_Unlock(&retiredLock);
+    return listed;
+}
+
+void PortThreadReap(Thread waitFor)
+{
+    RetiredThread waited = {NULL, 0};
+    LightLock_Lock(&retiredLock);
+    for (int i = 0; i < RETIRED_SLOTS; i++) {
+        if (!retired[i].thread)
+            continue;
+        if (retired[i].thread == waitFor) {
+            waited = retired[i];
+            retired[i].thread = NULL;
+        } else if (FreeEnded(retired[i], 0)) {
+            retired[i].thread = NULL;
+        }
+    }
+    LightLock_Unlock(&retiredLock);
+    // Listed, so only its exit remains
+    if (waited.thread)
+        FreeEnded(waited, -1);
+}
+
 #ifdef GTASA_3DS_COUNTERS
 
 namespace {

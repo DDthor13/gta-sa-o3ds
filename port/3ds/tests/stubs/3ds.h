@@ -48,6 +48,27 @@ extern "C" int iprintf(const char *format, ...);
 extern "C" Thread threadGetCurrent();
 extern "C" Thread threadCreate(ThreadFunc entrypoint, void *arg, size_t stack_size, int prio, int core_id,
                                bool detached);
+// task-6.63: thread ends, locks and waits
+typedef int64_t s64;
+typedef int32_t s32;
+typedef u32 Handle;
+typedef int CondVar;
+typedef struct { LightLock lock; u32 thread_tag; u32 counter; } RecursiveLock;
+typedef struct { u64 value_ms; u64 value_tick; s64 sysclock_hz; s64 drift_ms; } osTimeRef_s;
+extern "C" Handle threadGetHandle(Thread thread);
+extern "C" void threadFree(Thread thread);
+extern "C" void threadExit(int rc);
+extern "C" Result svcWaitSynchronization(Handle handle, s64 nanoseconds);
+extern "C" Result svcSetThreadPriority(Handle thread, s32 priority);
+extern "C" void CondVar_Init(CondVar *cv);
+extern "C" void CondVar_Wait(CondVar *cv, LightLock *lock);
+extern "C" int CondVar_WaitTimeout(CondVar *cv, LightLock *lock, s64 timeout_ns);
+extern "C" void CondVar_WakeUp(CondVar *cv, s32 num_threads);
+extern "C" void CondVar_Broadcast(CondVar *cv);
+extern "C" void RecursiveLock_Init(RecursiveLock *lock);
+extern "C" void RecursiveLock_Lock(RecursiveLock *lock);
+extern "C" void RecursiveLock_Unlock(RecursiveLock *lock);
+extern "C" osTimeRef_s osGetTimeRef();
 extern "C" Result APT_CheckNew3DS(bool *out);
 extern "C" PrintConsole *consoleGetDefault();
 extern "C" Result ptmuInit();

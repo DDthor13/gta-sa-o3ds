@@ -28,6 +28,16 @@ struct Thread_tag *PortThreadCreate(PortThread which, void (*entry)(void *), voi
 // Core the thread runs on, -1 before creation
 int PortThreadCore(PortThread which);
 
+// task-6.63: non-detached threads, freed by another thread
+// - libctru's detached exit frees the stack it runs on
+// - the kernel handle signals only after the exit
+// The ending thread lists itself; false: list full
+// - keeps the handle: threadGetHandle fails once finished
+bool PortThreadRetire(struct Thread_tag *thread);
+// Other threads: frees the listed threads that ended
+// - waitFor, if listed, is waited for and freed
+void PortThreadReap(struct Thread_tag *waitFor);
+
 #ifdef GTASA_3DS_COUNTERS
 // Tick read, not counted as counter overhead
 unsigned long long PortThreadsNow();
