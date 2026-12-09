@@ -166,6 +166,12 @@ struct Totals {
     unsigned long long classTriangles[PORT_ENTITY_CLASSES];
     // Model triangles; strips above add degenerates
     unsigned long long classModelTriangles[PORT_ENTITY_CLASSES];
+    // task-6.40: vehicles by camera distance band
+    // - distinct vehicles, draws, primitives, model triangles
+    unsigned long long bandVehicles[GTASA_3DS_VEHICLE_BANDS];
+    unsigned long long bandDraws[GTASA_3DS_VEHICLE_BANDS];
+    unsigned long long bandTriangles[GTASA_3DS_VEHICLE_BANDS];
+    unsigned long long bandModelTriangles[GTASA_3DS_VEHICLE_BANDS];
     // task-6.31: frames of half a second or more
     unsigned slowFrames;
     // task-6.46: timed draws' commands, registers, words
@@ -197,6 +203,8 @@ struct Record {
     unsigned long long triangles;
     // A drawn detail model names it
     bool parent;
+    // task-6.40: vehicle band once counted
+    unsigned char band;
 };
 
 // task-6.31: place and memory for the log line
@@ -292,7 +300,7 @@ bool visDecision;
 bool visSampled;
 unsigned visDecisions;
 #endif
-PortEntityScope currentEntity = {NULL, PORT_ENTITY_REST, -1};
+PortEntityScope currentEntity = {NULL, PORT_ENTITY_REST, -1, 0};
 
 unsigned long long Tick()
 {
@@ -381,6 +389,12 @@ void Add(Totals &into, const Totals &from)
         into.classDraws[i] += from.classDraws[i];
         into.classTriangles[i] += from.classTriangles[i];
         into.classModelTriangles[i] += from.classModelTriangles[i];
+    }
+    for (int i = 0; i < GTASA_3DS_VEHICLE_BANDS; i++) {
+        into.bandVehicles[i] += from.bandVehicles[i];
+        into.bandDraws[i] += from.bandDraws[i];
+        into.bandTriangles[i] += from.bandTriangles[i];
+        into.bandModelTriangles[i] += from.bandModelTriangles[i];
     }
     into.slowFrames += from.slowFrames;
     into.drawCommands += from.drawCommands;
@@ -676,6 +690,22 @@ void WriteVisibility(const Totals &t, const char *label = NULL)
     PortDiagReport(label ? "visibility snap" : "visibility", detail);
 }
 
+// task-6.40: per band, per frame
+// - vehicles in tenths, then draws/primitives/model triangles
+void WriteVehicleBands(const Totals &t, const char *label = NULL)
+{
+    static const char *const names[GTASA_3DS_VEHICLE_BANDS] = {"b0", "b20", "b53", "b99", "b212"};
+    char detail[320];
+    size_t used = label ? (size_t)snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    for (int i = 0; i < GTASA_3DS_VEHICLE_BANDS && used < sizeof(detail); i++) {
+        unsigned long tenths = PerFrame(t, t.bandVehicles[i] * 10);
+        used += snprintf(detail + used, sizeof(detail) - used, "%s%s=%lu.%lu/%lu/%lu/%lu", i ? " " : "", names[i],
+                         tenths / 10, tenths % 10, PerFrame(t, t.bandDraws[i]), PerFrame(t, t.bandTriangles[i]),
+                         PerFrame(t, t.bandModelTriangles[i]));
+    }
+    PortDiagReport(label ? "vehicle bands snap" : "vehicle bands", detail);
+}
+
 // One log line; times in microseconds per frame
 // task-7.13: a label makes it a snap line
 void WriteLog(const Totals &t, const char *label = NULL)
@@ -721,6 +751,7 @@ void WriteLog(const Totals &t, const char *label = NULL)
     PortDiagReport(label ? "counters snap" : "counters", detail);
     WriteDrawCost(t);
     WriteVisibility(t, label);
+    WriteVehicleBands(t, label);
 
     // task-6.28: both pools and substitutions, KiB
     PortMemoryUsage usage;
@@ -1191,6 +1222,10 @@ void PortCountersDraw(int primitive, unsigned indices, unsigned vertices, bool i
     }
     sample.totals.classDraws[currentEntity.entityClass]++;
     sample.totals.classTriangles[currentEntity.entityClass] += triangles;
+    if (currentEntity.band) {
+        sample.totals.bandDraws[currentEntity.band - 1]++;
+        sample.totals.bandTriangles[currentEntity.band - 1] += triangles;
+    }
     if (currentEntity.record >= 0)
         records[currentEntity.record].triangles += triangles;
 }
@@ -1377,6 +1412,7 @@ PortEntityScope PortVisibilityEnter(const void *entity, const void *lod, PortEnt
         added.lod = lod;
         added.triangles = 0;
         added.parent = false;
+        added.band = 0;
         sample.totals.visibility[VIS_SUBMITTED]++;
         if (pixels < GTASA_3DS_SMALL_PIXELS)
             sample.totals.visibility[VIS_SMALL]++;
@@ -1409,6 +1445,22 @@ void PortVisibilityModelTriangles(int triangles)
 {
     if (triangles > 0)
         sample.totals.classModelTriangles[currentEntity.entityClass] += (unsigned)triangles;
+    if (triangles > 0 && currentEntity.band)
+        sample.totals.bandModelTriangles[currentEntity.band - 1] += (unsigned)triangles;
+}
+
+void PortVisibilityVehicleDistance(float metres)
+{
+    static const float edges[GTASA_3DS_VEHICLE_BANDS - 1] = {20.0f, 53.0f, 99.0f, 212.0f};
+    int band = 0;
+    while (band < GTASA_3DS_VEHICLE_BANDS - 1 && metres >= edges[band])
+        band++;
+    currentEntity.band = band + 1;
+    int record = currentEntity.record;
+    if (record < 0 || records[record].band)
+        return;
+    records[record].band = (unsigned char)(band + 1);
+    sample.totals.bandVehicles[band]++;
 }
 
 void PortCountersSkin(unsigned vertices)

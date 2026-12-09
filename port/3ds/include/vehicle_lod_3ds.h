@@ -1,0 +1,23 @@
+#ifndef GTASA_3DS_VEHICLE_LOD_H
+#define GTASA_3DS_VEHICLE_LOD_H
+
+#include "draw_distance_3ds.h"
+
+// task-6.40: vehicle low-detail switch distance scale
+// - read once at start-up from user/vehicle-lod
+// - default: 240 rows of the 448 tuned for
+// - 1.0 keeps the desktop and PS2 distances
+// - apart from the draw distance scale
+#define GTASA_3DS_VEHICLE_LOD_ROWS 448.0f
+#define GTASA_3DS_VEHICLE_LOD_MIN 0.3f
+#define GTASA_3DS_VEHICLE_LOD_MAX 1.0f
+
+// text is the file content, NULL when the file is absent
+PortDrawDistanceSource PortVehicleLodLoad(const char *text);
+float PortVehicleLodScale();
+// Test scripts: this scale from now on
+void PortVehicleLodSet(float scale);
+// Log and screen text, for example "0.536 default"
+void PortVehicleLodDescribe(char *text, unsigned size);
+
+#endif

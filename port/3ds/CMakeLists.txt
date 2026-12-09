@@ -222,6 +222,7 @@ add_library(gtasa_platform OBJECT
   source/counters_3ds.cpp
   source/threads_3ds.cpp
   source/draw_distance_3ds.cpp
+  source/vehicle_lod_3ds.cpp
   source/colcache_3ds.cpp
   source/ctru_abi_3ds.c
   ${LINUX_PORT}/platform/crt.c

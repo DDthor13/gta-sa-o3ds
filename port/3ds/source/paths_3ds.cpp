@@ -29,6 +29,8 @@ const char DRAW_COMPARE_MARKER[] = "sdmc:/3ds/gtasa/user/draw-compare";
 // task-8.9: port threads stay on core 0
 const char CORE0_ONLY_MARKER[] = "sdmc:/3ds/gtasa/user/core0-only";
 const char DRAW_DISTANCE_FILE[] = "sdmc:/3ds/gtasa/user/draw-distance";
+// task-6.40: vehicle low-detail switch scale
+const char VEHICLE_LOD_FILE[] = "sdmc:/3ds/gtasa/user/vehicle-lod";
 // task-6.49: texture and streaming caps, MiB
 const char MEMORY_CAPS_FILE[] = "sdmc:/3ds/gtasa/user/memory-caps";
 // task-6.34: CD-order, unbounded streaming for comparison
@@ -299,6 +301,18 @@ bool PortTestCore0Requested()
 int PortReadDrawDistanceFile(char *text, unsigned size)
 {
     FILE *file = fopen(DRAW_DISTANCE_FILE, "rb");
+    if (!file)
+        return -1;
+    size_t length = fread(text, 1, size - 1, file);
+    fclose(file);
+    text[length] = '\0';
+    return (int)length;
+}
+
+// task-6.40: bytes read, -1 when absent
+int PortReadVehicleLodFile(char *text, unsigned size)
+{
+    FILE *file = fopen(VEHICLE_LOD_FILE, "rb");
     if (!file)
         return -1;
     size_t length = fread(text, 1, size - 1, file);

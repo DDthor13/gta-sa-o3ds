@@ -23,5 +23,7 @@ PortDrawDistanceSource PortDrawDistanceLoad(const char *text);
 float PortDrawDistanceScale();
 // Log and screen text, for example "0.700 file"
 void PortDrawDistanceDescribe(char *text, unsigned size);
+// task-6.40: the same number format, for other scale files
+bool PortParseDecimal(const char *text, double *value);
 
 #endif

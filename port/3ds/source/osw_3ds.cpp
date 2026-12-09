@@ -16,6 +16,7 @@
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "draw_distance_3ds.h"
+#include "vehicle_lod_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "memory_3ds.h"
 #include "heap_split_3ds.h"
@@ -80,6 +81,7 @@ int PortReadTestInputScript(char *text, unsigned size);
 bool PortTestFlushExplicitRequested();
 bool PortTestStreamLegacyRequested();
 int PortReadDrawDistanceFile(char *text, unsigned size);
+int PortReadVehicleLodFile(char *text, unsigned size);
 bool PortTestDrawCitro3dRequested();
 bool PortTestDrawCompareRequested();
 void PortRenderSetDirectDraws(bool enabled);
@@ -192,6 +194,20 @@ void ScreenActions(unsigned actions)
 }
 
 // task-8.10: build, cores and clock for the pages
+// task-6.40: both scales on the screen
+// - the draw distance event only at start-up
+void DescribeScales(bool startup = false)
+{
+    char drawDistance[48], vehicleLod[48], text[96];
+    PortDrawDistanceDescribe(drawDistance, sizeof(drawDistance));
+    PortVehicleLodDescribe(vehicleLod, sizeof(vehicleLod));
+    if (startup)
+        PortDiagEvent("draw distance", drawDistance);
+    PortDiagEvent("vehicle lod", vehicleLod);
+    snprintf(text, sizeof(text), "%s, cars %s", drawDistance, vehicleLod);
+    PortDiagScreenDrawDistance(text);
+}
+
 void DescribeSystem()
 {
     char text[48];
@@ -505,6 +521,10 @@ void TestInputCommandUpdate()
             break;
         case PORT3DS_SCRIPT_WEATHER:
             CWeather::ForceWeatherNow(step.args[0]);
+            break;
+        case PORT3DS_SCRIPT_VEHICLE_LOD:
+            PortVehicleLodSet(step.args[0] / 1000.0f);
+            DescribeScales();
             break;
         }
     }
@@ -946,10 +966,16 @@ int main(int, char **)
     char drawDistanceFile[32];
     bool drawDistanceFound = PortReadDrawDistanceFile(drawDistanceFile, sizeof(drawDistanceFile)) >= 0;
     PortDrawDistanceLoad(drawDistanceFound ? drawDistanceFile : NULL);
-    char drawDistanceText[48];
-    PortDrawDistanceDescribe(drawDistanceText, sizeof(drawDistanceText));
-    PortDiagEvent("draw distance", drawDistanceText);
-    PortDiagScreenDrawDistance(drawDistanceText);
+    // task-6.40: superseded, both scales together
+    // char drawDistanceText[48];
+    // PortDrawDistanceDescribe(drawDistanceText, sizeof(drawDistanceText));
+    // PortDiagEvent("draw distance", drawDistanceText);
+    // PortDiagScreenDrawDistance(drawDistanceText);
+    // task-6.40: optional vehicle low-detail scale
+    char vehicleLodFile[32];
+    bool vehicleLodFound = PortReadVehicleLodFile(vehicleLodFile, sizeof(vehicleLodFile)) >= 0;
+    PortVehicleLodLoad(vehicleLodFound ? vehicleLodFile : NULL);
+    DescribeScales(true);
     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR) {
         PortDiagFailure("startup initialize", "rsINITIALIZE", 0);
         return 1;
