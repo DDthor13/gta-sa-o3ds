@@ -8,6 +8,7 @@
 #include <rwcore.h>
 #include <rpworld.h>
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -206,6 +207,17 @@ struct WorldUniforms {
     int fog;
     int directionals;
     int lightOnly;
+    // task-6.24: car pipeline terms
+    int envU;
+    int envV;
+    int envW;
+    int specularDirection;
+    int specularHalf;
+    int specularColor;
+    int envMap;
+    int envNormal;
+    int cameraNormal;
+    int specular;
 };
 
 // Draw counters for one frame
@@ -837,6 +849,16 @@ void FindWorldUniforms()
     worldUniforms.fog = WorldUniform("fog");
     worldUniforms.directionals = WorldUniform("directionals");
     worldUniforms.lightOnly = WorldUniform("lightOnly");
+    worldUniforms.envU = WorldUniform("envU");
+    worldUniforms.envV = WorldUniform("envV");
+    worldUniforms.envW = WorldUniform("envW");
+    worldUniforms.specularDirection = WorldUniform("specularDirection");
+    worldUniforms.specularHalf = WorldUniform("specularHalf");
+    worldUniforms.specularColor = WorldUniform("specularColor");
+    worldUniforms.envMap = WorldUniform("envMap");
+    worldUniforms.envNormal = WorldUniform("envNormal");
+    worldUniforms.cameraNormal = WorldUniform("cameraNormal");
+    worldUniforms.specular = WorldUniform("specular");
 }
 
 // Programs share one DVLP: switching skips code upload
@@ -1843,6 +1865,213 @@ void PortRenderSetDayNight(RwReal balance)
     dayNightBalance = balance;
 }
 
+namespace {
+
+// task-6.24: car pipeline terms, set per mesh
+PortRenderPass renderPass;
+bool renderPassSet;
+// Pass bools now on in the shader
+bool passUniforms;
+// Env stages in the TEV chain, and their key
+// - kept across one atomic's meshes
+bool passStages;
+float passBlend;
+float passCoefficient;
+bool passFog;
+RwUInt32 passFogColor;
+// Unit 2's map, NULL when white
+C3D_Tex *passTexture;
+// First draw of each term, logged once
+enum PassLog { PASS_LOG_NORMAL, PASS_LOG_UV, PASS_LOG_SPECULAR, PASS_LOG_MISSING, PASS_LOGS };
+bool passLogged[PASS_LOGS];
+
+void LogPass(PassLog kind, RwTexture *texture, const RasterData *data)
+{
+    static const char *const kinds[PASS_LOGS] = {"env map at camera normal", "env map at second uv", "specular",
+                                                  "env map without gpu texture"};
+    static const char *const formats[] = {"rgba8", "rgb8", "rgba5551", "rgb565", "rgba4", "la8", "hilo8",
+                                          "l8", "a8", "la4", "l4", "a4", "etc1", "etc1a4"};
+    if (passLogged[kind])
+        return;
+    passLogged[kind] = true;
+    char detail[128];
+    if (data && data->allocated) {
+        unsigned format = (unsigned)data->texture.fmt;
+        snprintf(detail, sizeof(detail), "vehicle %s: %s %ux%u %s", kinds[kind], RwTextureGetName(texture),
+                 (unsigned)data->texture.width, (unsigned)data->texture.height,
+                 format < sizeof(formats) / sizeof(formats[0]) ? formats[format] : "?");
+    } else {
+        snprintf(detail, sizeof(detail), "vehicle %s%s%s", kinds[kind], texture ? ": " : "",
+                 texture ? RwTextureGetName(texture) : "");
+    }
+    PortDiagEvent("renderer", detail);
+}
+
+// TEV constant: grey of a 0..1 factor
+u32 CombinerGrey(float value)
+{
+    float scaled = value * 255.0f + 0.5f;
+    u32 grey = scaled <= 0.0f ? 0 : scaled >= 255.0f ? 255 : (u32)scaled;
+    return 0xff000000 | grey | (grey << 8) | (grey << 16);
+}
+
+// Env stages: map blended, then added
+// - the fog stage follows, then pass-through
+void SetPassStages(const PortRenderPass &pass)
+{
+    int stage = 1;
+    C3D_TexEnv *environment;
+    if (pass.blend > 0.0f) {
+        // map * blend + previous * (1 - blend)
+        environment = C3D_GetTexEnv(stage++);
+        C3D_TexEnvInit(environment);
+        C3D_TexEnvSrc(environment, C3D_RGB, GPU_TEXTURE2, GPU_PREVIOUS, GPU_CONSTANT);
+        C3D_TexEnvFunc(environment, C3D_RGB, GPU_INTERPOLATE);
+        C3D_TexEnvColor(environment, CombinerGrey(pass.blend));
+    }
+    if (pass.coefficient > 0.0f) {
+        // map * coefficient + previous
+        environment = C3D_GetTexEnv(stage++);
+        C3D_TexEnvInit(environment);
+        C3D_TexEnvSrc(environment, C3D_RGB, GPU_TEXTURE2, GPU_CONSTANT, GPU_PREVIOUS);
+        C3D_TexEnvFunc(environment, C3D_RGB, GPU_MULTIPLY_ADD);
+        C3D_TexEnvColor(environment, CombinerGrey(pass.coefficient));
+    }
+    if (native.fog) {
+        // As ApplyCombiner's fog stage
+        environment = C3D_GetTexEnv(stage++);
+        C3D_TexEnvInit(environment);
+        C3D_TexEnvSrc(environment, C3D_RGB, GPU_CONSTANT, GPU_PREVIOUS, GPU_TEXTURE1);
+        C3D_TexEnvOpRgb(environment, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA);
+        C3D_TexEnvFunc(environment, C3D_RGB, GPU_INTERPOLATE);
+        C3D_TexEnvColor(environment, CombinerColor(native.fogColor));
+    }
+    // Stages a longer chain used
+    for (; stage < 4; stage++)
+        C3D_TexEnvInit(C3D_GetTexEnv(stage));
+    passStages = true;
+    passBlend = pass.blend;
+    passCoefficient = pass.coefficient;
+    passFog = native.fog;
+    passFogColor = native.fogColor;
+}
+
+// Back to ApplyCombiner's chain
+void RestoreStages()
+{
+    if (!passStages)
+        return;
+    passStages = false;
+    native.fixedValid = false;
+    ApplyCombiner(state.fog, true);
+}
+
+// The car pipeline terms of one draw
+// - env map: unit 2 and TEV stage 1
+// - specular: shader only, lit draws
+// - state stays until a draw without it
+void ApplyPass(bool lit)
+{
+    if (!renderPassSet) {
+        RestoreStages();
+        if (passUniforms) {
+            C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.envMap, false);
+            C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.cameraNormal, false);
+            C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.specular, false);
+            passUniforms = false;
+        }
+        return;
+    }
+    const PortRenderPass &pass = renderPass;
+    RasterData *data = pass.envTexture ? GetRasterData(RwTextureGetRaster(pass.envTexture)) : NULL;
+    bool envMap = data && data->allocated;
+    if (pass.envTexture && !envMap)
+        LogPass(PASS_LOG_MISSING, pass.envTexture, data);
+    // Zero shininess adds nothing
+    envMap = envMap && (pass.coefficient > 0.0f || pass.blend > 0.0f);
+    bool specular = pass.specular && lit;
+    if (envMap) {
+        LogPass(pass.envNormal ? PASS_LOG_NORMAL : PASS_LOG_UV, pass.envTexture, data);
+        C3D_Tex *texture = &data->texture;
+        u32 param = texture->param;
+        RwTextureFilterMode filter = RwTextureGetFilterMode(pass.envTexture);
+        bool linear = filter == rwFILTERLINEAR || filter == rwFILTERMIPLINEAR ||
+                      filter == rwFILTERLINEARMIPNEAREST || filter == rwFILTERLINEARMIPLINEAR;
+        C3D_TexSetFilter(texture, linear ? GPU_LINEAR : GPU_NEAREST, linear ? GPU_LINEAR : GPU_NEAREST);
+        C3D_TexSetWrap(texture, WrapMode(RwTextureGetAddressingU(pass.envTexture)),
+                       WrapMode(RwTextureGetAddressingV(pass.envTexture)));
+        if (texture != passTexture || texture->param != param) {
+            BindTexture(2, texture);
+            passTexture = texture;
+        }
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.envU, pass.envU[0], pass.envU[1], pass.envU[2],
+                      pass.envU[3]);
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.envV, pass.envV[0], pass.envV[1], pass.envV[2],
+                      pass.envV[3]);
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.envW, pass.envW[0], pass.envW[1], pass.envW[2],
+                      pass.envW[3]);
+        // ApplyCombiner rebuilds on a fog change
+        if (!passStages || passBlend != pass.blend || passCoefficient != pass.coefficient ||
+            passFog != native.fog || passFogColor != native.fogColor)
+            SetPassStages(pass);
+    } else {
+        RestoreStages();
+    }
+    if (specular) {
+        LogPass(PASS_LOG_SPECULAR, NULL, NULL);
+        // Camera space, as the view rotation
+        const RwV3d &toLight = pass.specularToLight;
+        float l[3];
+        for (int i = 0; i < 3; i++)
+            l[i] = view.rotation[i][0] * toLight.x + view.rotation[i][1] * toLight.y +
+                   view.rotation[i][2] * toLight.z;
+        float length = sqrtf(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]);
+        if (length > 0.0f)
+            for (int i = 0; i < 3; i++)
+                l[i] /= length;
+        // Viewer at infinity: toward -z
+        float h[3] = {l[0], l[1], l[2] - 1.0f};
+        length = sqrtf(h[0] * h[0] + h[1] * h[1] + h[2] * h[2]);
+        if (length > 0.0f)
+            for (int i = 0; i < 3; i++)
+                h[i] /= length;
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.specularDirection, l[0], l[1], l[2], 0.0f);
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.specularHalf, h[0], h[1], h[2], 0.0f);
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.specularColor, pass.specularColor[0], pass.specularColor[1],
+                      pass.specularColor[2], pass.specularPower);
+    }
+    bool envNormal = envMap && pass.envNormal;
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.envMap, envMap);
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.envNormal, envNormal);
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.cameraNormal, envNormal || specular);
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.specular, specular);
+    passUniforms = true;
+}
+
+}  // namespace
+
+void PortRenderSetPass(const PortRenderPass *pass)
+{
+    renderPassSet = pass != NULL;
+    if (pass)
+        renderPass = *pass;
+}
+
+void PortRenderEndPasses()
+{
+    renderPassSet = false;
+    // The next draw rebuilds the chain
+    if (passStages) {
+        passStages = false;
+        native.fixedValid = false;
+    }
+    // Unit 2 never keeps a raster past an atomic
+    if (passTexture) {
+        BindTexture(2, &whiteTexture);
+        passTexture = NULL;
+    }
+}
+
 // The shared eye-aware draw helper
 // - pipelines prepare transform, lights and material
 // - one indexed buffered draw per eye
@@ -1890,6 +2119,8 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
                   mesh.color.green / 255.0f, mesh.color.blue / 255.0f, mesh.color.alpha / 255.0f);
     C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.surface, mesh.surfaceAmbient, mesh.surfaceDiffuse, 0.0f, 0.0f);
     C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.shading, dayNightBalance, view.fogScale, view.fogOffset, 0.0f);
+    // task-6.24: car env map and specular
+    ApplyPass(lit && mesh.directionals);
     if (RENDER_DEBUG) {
         C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.lightOnly, RENDER_DEBUG == 4);
         DebugClass &record = debugClasses[mesh.drawClass];
