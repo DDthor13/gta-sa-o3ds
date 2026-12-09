@@ -730,7 +730,8 @@ void nvc(RpAtomic *, RwBool) {}
 void nvcClump(RpClump *, RwBool) {}
 #endif
 
-#ifndef GTASA_PORT_GLES2
+#if !defined(GTASA_PORT_GLES2) && !defined(PLATFORM_3DS)
+// the 3DS build's car pipeline: renderer/pipes/ on port/3ds/source/vehicle_pipe_3ds.cpp
 RxPipeline *CCustomCarEnvMapPipeline::ObjPipeline;
 float CCustomCarEnvMapPipeline::m_EnvMapLightingMult = 1.0f;
 RwBool CCustomCarEnvMapPipeline::RegisterPlugin() { return TRUE; }

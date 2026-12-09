@@ -15,6 +15,7 @@
 #include "diagnostics_3ds.h"
 #include "gpu_release_3ds.h"
 #include "pipeline_3ds.h"
+#include "renderer/glue/custompipes.h"
 #include "render_3ds.h"
 #include "skin_3ds.h"
 
@@ -66,6 +67,8 @@ struct InstanceSource {
 
 struct NodeData {
     PortAtomicRender render;
+    // task-6.3: a custom pipeline's render callback
+    PortPipeRenderCallBack callback;
 };
 
 rwIm3DPool *im3dPool;
@@ -292,46 +295,62 @@ bool CollectLights(RwUInt32 flag, PortWorldLights *lights)
 // - unlit prelit: vertex colour times m
 // - unlit, not prelit: opaque black
 // - vertices: per-frame skinned copy, or NULL
+// - counted: the shared buffer's vertices were counted
+bool RenderMesh(const GeometryInstance *instance, RwUInt16 i, RwUInt32 flags, PortAtomicRender render, bool lit,
+                const PortWorldVertex *vertices, bool counted)
+{
+    const MeshInstance &source = ((const MeshInstance *)(instance + 1))[i];
+    RpMaterial *material = source.material;
+    if (!material || !source.numIndices)
+        return false;
+    bool prelit = (flags & rpGEOMETRYPRELIT) != 0;
+    bool textured = (flags & (rpGEOMETRYTEXTURED | rpGEOMETRYTEXTURED2)) != 0;
+    PortWorldMesh mesh;
+    memset(&mesh, 0, sizeof(mesh));
+    // task-6.3: superseded
+    // mesh.vertices = instance->vertices;
+    mesh.vertices = vertices ? vertices : instance->vertices;
+    mesh.indices = instance->indices + source.firstIndex;
+    // Count a shared buffer once
+    mesh.numVertices = counted ? 0 : instance->numVertices;
+    mesh.numIndices = source.numIndices;
+    mesh.primitive = source.primitive;
+    bool white = *(const RwUInt32 *)&material->color == *(const RwUInt32 *)&WHITE;
+    mesh.color = (flags & rpGEOMETRYMODULATEMATERIALCOLOR) && !white ? material->color : WHITE;
+    mesh.surfaceAmbient = material->surfaceProps.ambient;
+    mesh.surfaceDiffuse = material->surfaceProps.diffuse;
+    mesh.lit = lit;
+    mesh.directionals = instance->normals;
+    mesh.vertexAlpha = source.vertexAlpha || material->color.alpha != 255;
+    if (render == PORT_ATOMIC_RENDER_DEFAULT)
+        mesh.texture = textured ? material->texture : NULL;
+    else
+        mesh.texture = material->texture;
+    if (!lit && !prelit) {
+        mesh.texture = NULL;
+        mesh.color = WHITE;
+    }
+    return PortRenderDrawMesh(mesh);
+}
+
 void RenderInstance(const GeometryInstance *instance, RwUInt32 flags, PortAtomicRender render, bool lit,
                     const PortWorldVertex *vertices)
 {
-    const MeshInstance *meshes = (const MeshInstance *)(instance + 1);
-    bool prelit = (flags & rpGEOMETRYPRELIT) != 0;
-    bool textured = (flags & (rpGEOMETRYTEXTURED | rpGEOMETRYTEXTURED2)) != 0;
     bool counted = false;
-    for (RwUInt16 i = 0; i < instance->numMeshes; i++) {
-        const MeshInstance &source = meshes[i];
-        RpMaterial *material = source.material;
-        if (!material || !source.numIndices)
-            continue;
-        PortWorldMesh mesh;
-        memset(&mesh, 0, sizeof(mesh));
-        // task-6.3: superseded
-        // mesh.vertices = instance->vertices;
-        mesh.vertices = vertices ? vertices : instance->vertices;
-        mesh.indices = instance->indices + source.firstIndex;
-        // Count a shared buffer once
-        mesh.numVertices = counted ? 0 : instance->numVertices;
-        mesh.numIndices = source.numIndices;
-        mesh.primitive = source.primitive;
-        bool white = *(const RwUInt32 *)&material->color == *(const RwUInt32 *)&WHITE;
-        mesh.color = (flags & rpGEOMETRYMODULATEMATERIALCOLOR) && !white ? material->color : WHITE;
-        mesh.surfaceAmbient = material->surfaceProps.ambient;
-        mesh.surfaceDiffuse = material->surfaceProps.diffuse;
-        mesh.lit = lit;
-        mesh.directionals = instance->normals;
-        mesh.vertexAlpha = source.vertexAlpha || material->color.alpha != 255;
-        if (render == PORT_ATOMIC_RENDER_DEFAULT)
-            mesh.texture = textured ? material->texture : NULL;
-        else
-            mesh.texture = material->texture;
-        if (!lit && !prelit) {
-            mesh.texture = NULL;
-            mesh.color = WHITE;
-        }
-        counted = PortRenderDrawMesh(mesh) || counted;
-    }
+    for (RwUInt16 i = 0; i < instance->numMeshes; i++)
+        counted = RenderMesh(instance, i, flags, render, lit, vertices, counted) || counted;
 }
+
+// task-6.3: the atomic a render callback draws
+// - custompipes.h queries and draws through it
+struct CallbackDraw {
+    RwResEntry *entry;
+    PortAtomicRender render;
+    bool lit;
+    const PortWorldVertex *vertices;
+    bool counted;
+};
+CallbackDraw callbackDraw;
 
 // Resource entry still matches its owner
 RwResEntry *ValidEntry(RwResEntry *entry, const RpMeshHeader *header, bool stale)
@@ -427,7 +446,14 @@ RwBool AtomicAllInOneNode(RxPipelineNode *self, const RxPipelineNodeParam *param
     PortRenderSetDayNight(balance);
     // task-6.3: superseded
     // RenderInstance((const GeometryInstance *)(entry + 1), geometry->flags, render, lit);
-    RenderInstance((const GeometryInstance *)(entry + 1), geometry->flags, render, lit, skinned);
+    if (data && data->callback) {
+        CallbackDraw draw = {entry, render, lit, skinned, false};
+        callbackDraw = draw;
+        data->callback(entry, atomic, rpATOMIC, geometry->flags);
+        callbackDraw.entry = NULL;
+    } else {
+        RenderInstance((const GeometryInstance *)(entry + 1), geometry->flags, render, lit, skinned);
+    }
     PortRenderSetDayNight(-1.0f);
     return TRUE;
 }
@@ -470,8 +496,10 @@ RwBool WorldSectorAllInOneNode(RxPipelineNode *, const RxPipelineNodeParam *para
 RwBool AllInOnePipelineInit(RxPipelineNode *node)
 {
     NodeData *data = (NodeData *)node->privateData;
-    if (data)
+    if (data) {
         data->render = PORT_ATOMIC_RENDER_DEFAULT;
+        data->callback = NULL;
+    }
     return TRUE;
 }
 
@@ -611,6 +639,52 @@ RxPipeline *PortPipeCreateAtomicPipe(RwUInt32 pluginId, PortAtomicRender render)
     }
     RxPipelineDestroy(pipe);
     return NULL;
+}
+
+// task-6.3: custompipes.h on the native node
+// - the PC car pipeline's render callback
+// - no second texture coordinates yet
+RxPipeline *PortPipeCreateAtomicPipe(RwUInt32 pluginId, PortPipeRenderCallBack renderCB, RwBool)
+{
+    RxPipeline *pipe = PortPipeCreateAtomicPipe(pluginId, PORT_ATOMIC_RENDER_DEFAULT);
+    if (!pipe)
+        return NULL;
+    RxPipelineNode *node = RxPipelineFindNodeByName(pipe, RxNodeDefinitionGetD3D9AtomicAllInOne()->name, NULL, NULL);
+    if (node && node->privateData)
+        ((NodeData *)node->privateData)->callback = renderCB;
+    return pipe;
+}
+
+RwInt32 PortPipeGetNumMeshes(RwResEntry *repEntry)
+{
+    return ((const GeometryInstance *)(repEntry + 1))->numMeshes;
+}
+
+RpMaterial *PortPipeGetMeshMaterial(RwResEntry *repEntry, RwInt32 mesh)
+{
+    const GeometryInstance *instance = (const GeometryInstance *)(repEntry + 1);
+    return ((const MeshInstance *)(instance + 1))[mesh].material;
+}
+
+RwBool PortPipeGetMeshVertexAlpha(RwResEntry *repEntry, RwInt32 mesh)
+{
+    const GeometryInstance *instance = (const GeometryInstance *)(repEntry + 1);
+    return ((const MeshInstance *)(instance + 1))[mesh].vertexAlpha;
+}
+
+RwBool PortPipeLightingEnabled()
+{
+    return callbackDraw.lit;
+}
+
+void PortPipeDrawMesh(RwResEntry *repEntry, RwInt32 mesh, RwUInt32 flags)
+{
+    if (repEntry != callbackDraw.entry || mesh < 0 || mesh >= PortPipeGetNumMeshes(repEntry))
+        return;
+    const GeometryInstance *instance = (const GeometryInstance *)(repEntry + 1);
+    callbackDraw.counted = RenderMesh(instance, (RwUInt16)mesh, flags, callbackDraw.render, callbackDraw.lit,
+                                      callbackDraw.vertices, callbackDraw.counted) ||
+                           callbackDraw.counted;
 }
 
 extern "C" {
