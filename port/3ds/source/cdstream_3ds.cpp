@@ -37,6 +37,7 @@ CondVar queued;
 CondVar done;
 int queue[MAX_STREAM_CHANNELS + 1];
 int queueFirst, queueLast;
+PortWorkerStackWatermark readerWatermark;
 
 bool SeekImage(FILE *file, unsigned int sector);
 
@@ -50,8 +51,6 @@ const char *ImageName(FILE *file)
 
 void ReaderMain(void *)
 {
-    PortWorkerStackWatermark watermark;
-    PortMemoryWorkerStackEnter(&watermark, GTASA_3DS_WORKER_STACK_SIZE);
     LightLock_Lock(&lock);
     for (;;) {
         while (queueFirst == queueLast && !readerStopping)
@@ -100,7 +99,7 @@ void ReaderMain(void *)
         CondVar_Broadcast(&done);
     }
     LightLock_Unlock(&lock);
-    PortMemoryWorkerStackLeave(&watermark);
+    PortMemoryWorkerStackLeave(&readerWatermark);
 }
 
 bool ValidChannel(int cid)
@@ -148,9 +147,12 @@ void CdStreamInit(int count)
     CondVar_Init(&queued);
     CondVar_Init(&done);
     bool stackReserved = PortMemoryWorkerStackAlloc(GTASA_3DS_WORKER_STACK_SIZE) != 0;
+    if (stackReserved)
+        PortMemoryWorkerStackPrepare(&readerWatermark, GTASA_3DS_WORKER_STACK_SIZE);
     reader = stackReserved ? threadCreate(ReaderMain, NULL, GTASA_3DS_WORKER_STACK_SIZE, 0x31, -2, false) : NULL;
     readerRunning = reader != NULL;
     if (!readerRunning) {
+        PortMemoryWorkerStackCancel(&readerWatermark);
         if (stackReserved)
             PortMemoryWorkerStackFree(GTASA_3DS_WORKER_STACK_SIZE);
         numChannels = 0;

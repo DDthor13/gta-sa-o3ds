@@ -47,8 +47,9 @@ void PortMemoryDecoderLeave();
 
 int PortMemoryWorkerStackAlloc(size_t bytes);
 void PortMemoryWorkerStackFree(size_t bytes);
-void PortMemoryWorkerStackEnter(PortWorkerStackWatermark *watermark, size_t stackBytes);
-void PortMemoryWorkerStackLeave(PortWorkerStackWatermark *watermark);
+void PortMemoryWorkerStackPrepare(PortWorkerStackWatermark *watermark, size_t stackBytes);
+void PortMemoryWorkerStackCancel(PortWorkerStackWatermark *watermark);
+size_t PortMemoryWorkerStackLeave(PortWorkerStackWatermark *watermark);
 
 void PortMemoryTextureAlloc(size_t bytes, int onVram);
 void PortMemoryTextureFree(size_t bytes, int onVram);
