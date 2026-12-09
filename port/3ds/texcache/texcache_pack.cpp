@@ -349,6 +349,19 @@ bool SlotUsable(const PackSlot &slot)
            slot.nativeSectors == SectorsFor(slot.nativeBytes);
 }
 
+int FindSlot(const PackSlot *slots, uint32_t count, uint32_t sector)
+{
+    uint32_t low = 0, high = count;
+    while (low < high) {
+        uint32_t middle = low + (high - low) / 2;
+        if (slots[middle].sourceSector < sector)
+            low = middle + 1;
+        else
+            high = middle;
+    }
+    return low < count && slots[low].sourceSector == sector ? (int)low : -1;
+}
+
 void NormalizePath(const char *path, char *output, size_t bytes)
 {
     size_t length = 0;
@@ -357,6 +370,16 @@ void NormalizePath(const char *path, char *output, size_t bytes)
     for (; *path && length + 1 < bytes; path++)
         output[length++] = *path == '\\' ? '/' : Lower(*path);
     output[length] = '\0';
+}
+
+// Locked by CClothesBuilder, CCustomCarPlateMgr, CCarFXRenderer, CCustomRoadsignMgr
+bool IsExcludedSource(const char *normalizedPath)
+{
+    static const char *const excluded[] = {"models/player.img", "models/generic/vehicle.txd", "models/particle.txd"};
+    for (size_t i = 0; i < sizeof(excluded) / sizeof(excluded[0]); i++)
+        if (!strcmp(normalizedPath, excluded[i]))
+            return true;
+    return false;
 }
 
 }  // namespace TexCache

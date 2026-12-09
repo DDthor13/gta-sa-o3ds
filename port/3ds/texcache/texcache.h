@@ -11,10 +11,11 @@
 namespace TexCache {
 
 const uint32_t SECTOR_BYTES = 2048;
-const uint16_t FORMAT_MAJOR = 1;
+// task-6.8: 2.0.0 stores rows bottom first
+const uint16_t FORMAT_MAJOR = 2;
 const uint16_t FORMAT_MINOR = 0;
 const uint16_t FORMAT_PATCH = 0;
-const uint16_t CONVERSION_MAJOR = 1;
+const uint16_t CONVERSION_MAJOR = 2;
 const uint16_t CONVERSION_MINOR = 0;
 const uint16_t CONVERSION_PATCH = 0;
 
@@ -247,7 +248,10 @@ int DecodeLevel(const SourceTexture &texture, unsigned level, uint8_t *rgba);
 // Mip generation: halves a level with a 2x2 box
 void Downsample(const uint8_t *source, unsigned width, unsigned height, bool alpha, uint8_t *destination);
 
-// PICA200 tiled ETC1 or ETC1A4 for one level
+// Native levels store the bottom row first
+void FlipRows(uint8_t *rgba, unsigned width, unsigned height);
+
+// PICA200 tiled ETC1 or ETC1A4, memory row order
 uint32_t EncodedBytes(bool alpha, unsigned width, unsigned height);
 void EncodeEtc(const uint8_t *rgba, unsigned width, unsigned height, bool alpha, uint8_t *output);
 void DecodeEtc(const uint8_t *data, unsigned width, unsigned height, bool alpha, uint8_t *rgba);
@@ -280,7 +284,13 @@ bool IsTxdName(const char *name);
 bool SlotMatches(const PackSlot &slot, const char *name, uint32_t sector, uint32_t sectors);
 bool SlotUsable(const PackSlot &slot);
 
+// First slot at a source sector, or -1
+int FindSlot(const PackSlot *slots, uint32_t count, uint32_t sector);
+
 void NormalizePath(const char *path, char *output, size_t bytes);
+
+// Sources the game locks for CPU reads
+bool IsExcludedSource(const char *normalizedPath);
 
 }  // namespace TexCache
 
