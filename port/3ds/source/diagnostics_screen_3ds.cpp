@@ -19,6 +19,9 @@ bool screenReady;
 char currentState[48] = "startup";
 char lastFailure[160];
 char grantText[128];
+// task-8.5: frame cost counters
+char countersText[480];
+unsigned long long countersTicks;
 unsigned long long lastUpdate;
 unsigned long long lastFrameNs;
 // Stops when the main loop stops
@@ -54,6 +57,11 @@ void Render(bool force)
     iprintf("stream: %lu + %lu KiB\n", (unsigned long)(usage.streamingResident / 1024),
             (unsigned long)(usage.streamingBuffers / 1024));
     iprintf("degraded: %u tex, %lu KiB\n", usage.degradedTextures, (unsigned long)(usage.degradedBytes / 1024));
+    if (countersText[0]) {
+        unsigned long long start = svcGetSystemTick();
+        iprintf("%s", countersText);
+        countersTicks = svcGetSystemTick() - start;
+    }
     if (grantText[0])
         iprintf("%s\n", grantText);
     if (lastFailure[0])
@@ -113,6 +121,22 @@ void PortDiagScreenGrant(const char *text)
     snprintf(grantText, sizeof(grantText), "%s", text ? text : "");
     Render(true);
     LightLock_Unlock(&screenLock);
+}
+
+void PortDiagScreenCounters(const char *text)
+{
+    LockScreen();
+    snprintf(countersText, sizeof(countersText), "%s", text ? text : "");
+    LightLock_Unlock(&screenLock);
+}
+
+unsigned long long PortDiagScreenCountersTicks()
+{
+    LockScreen();
+    unsigned long long ticks = countersTicks;
+    countersTicks = 0;
+    LightLock_Unlock(&screenLock);
+    return ticks;
 }
 
 void PortDiagScreenFrame(unsigned long long frameStartNs)

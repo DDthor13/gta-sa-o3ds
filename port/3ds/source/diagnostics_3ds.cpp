@@ -1,6 +1,7 @@
 #include <3ds.h>
 
 #include "platform/platform.h"
+#include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
 
@@ -72,6 +73,14 @@ void WriteEvent(const char *text)
     fclose(file);
 }
 
+// task-8.5: log writes are a counted cost
+void TimedWriteEvent(const char *text)
+{
+    unsigned long long start = PortCountersNow();
+    WriteEvent(text);
+    PortCountersLog(start);
+}
+
 void LockDiagnostics()
 {
     if (!diagnosticReady) {
@@ -108,7 +117,9 @@ bool SuppressFailure(const char *text)
 void PortDiagEvent(const char *event, const char *detail)
 {
     int savedError = errno;
-    char text[320];
+    // task-8.6: superseded, too short for counters
+    // char text[320];
+    char text[360];
     if (detail)
         snprintf(text, sizeof(text), "%s: %s", event, detail);
     else
@@ -124,7 +135,7 @@ void PortDiagEvent(const char *event, const char *detail)
         PortDiagScreenState(event);
 
     LockDiagnostics();
-    WriteEvent(text);
+    TimedWriteEvent(text);
     LightLock_Unlock(&diagnosticLock);
     errno = savedError;
 }
@@ -138,7 +149,7 @@ void PortDiagFailure(const char *operation, const char *path, int error)
     PortDiagScreenFailure(operation, path, error);
     LockDiagnostics();
     if (!SuppressFailure(text))
-        WriteEvent(text);
+        TimedWriteEvent(text);
     LightLock_Unlock(&diagnosticLock);
     errno = savedError;
 }

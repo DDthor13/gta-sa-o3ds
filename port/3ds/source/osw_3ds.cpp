@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "platform/platform.h"
+#include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "memory_3ds.h"
@@ -64,6 +65,7 @@ uint32_t __stacksize__ __attribute__((used, section(".data.__stacksize__"))) = G
 
 void PortMakeUserDirectories();
 bool PortTestNewGameRequested();
+bool PortTestFlushExplicitRequested();
 
 namespace {
 
@@ -569,6 +571,11 @@ int main(int, char **)
     if (testNewGame)
         PortDiagEvent("test switch", "new game");
     testSkip = testNewGame;
+    // task-8.6: frame end without whole-heap flush
+    bool flushExplicit = PortTestFlushExplicitRequested();
+    if (flushExplicit)
+        PortDiagEvent("test switch", "flush explicit");
+    PortGpuSetExplicitFlush(flushExplicit);
     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR) {
         PortDiagFailure("startup initialize", "rsINITIALIZE", 0);
         return 1;
@@ -606,6 +613,7 @@ int main(int, char **)
 
         while (!RsGlobal.quit && !FrontEndMenuManager.m_WantsToRestartGame) {
             unsigned long long frameStartNs = PortNanoseconds();
+            PortCountersFrameStart();
             MessageLoop();
             if (RsGlobal.quit)
                 break;
@@ -705,7 +713,11 @@ int main(int, char **)
                 RsEventHandler(rsIDLE, (void *)TRUE);
                 break;
             }
+            // task-8.5: screen redraw counts as diagnostics
+            unsigned long long diagnostics = PortCountersNow();
             PortDiagScreenFrame(frameStartNs);
+            PortCountersAdd(PORT_COST_DIAGNOSTICS, diagnostics);
+            PortCountersFrameEnd();
         }
 
         FrontEndMenuManager.UnloadTextures();

@@ -15,6 +15,7 @@
 #include <map>
 
 #include "platform/platform.h"
+#include "counters_3ds.h"
 #include "ctru_abi_3ds.h"
 #include "diagnostics_3ds.h"
 #include "gpu_release_3ds.h"
@@ -443,8 +444,10 @@ RwUInt32 TexelOffset(const C3D_Tex &texture, RwUInt32 level, RwUInt32 x, RwUInt3
 // - call it before the draw that reads the buffer
 void FlushForGpu(const void *data, size_t bytes)
 {
-    if (data && bytes)
-        GSPGPU_FlushDataCache(data, bytes);
+    // task-8.5: superseded untimed flush
+    // if (data && bytes)
+    //     GSPGPU_FlushDataCache(data, bytes);
+    PortGpuFlush(data, bytes);
 }
 
 void WriteTexel(RasterData *data, RwUInt32 level, RwUInt32 x, RwUInt32 y, RwUInt32 width,
@@ -477,6 +480,7 @@ void UploadRGBA(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt3
     // task-6.13: degraded rasters keep no texels
     if (!data->allocated)
         return;
+    unsigned long long start = PortCountersNow();
     for (RwUInt32 y = 0; y < data->texture.height >> level; y++) {
         for (RwUInt32 x = 0; x < data->texture.width >> level; x++) {
             RwUInt32 sx = x < width ? x : width - 1;
@@ -485,6 +489,7 @@ void UploadRGBA(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt3
             WriteTexel(data, level, x, y, width, pixel[2], pixel[1], pixel[0], data->alpha ? pixel[3] : 255);
         }
     }
+    PortCountersAdd(PORT_COST_TEXTURE, start);
     FlushForGpu(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
     TextureContentsChanged(data);
 }
@@ -563,6 +568,7 @@ void UploadDXT(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt32
 {
     if (!data->allocated)
         return;
+    unsigned long long start = PortCountersNow();
     RwUInt32 blockSize = format == D3DFMT_DXT1 ? 8 : 16;
     for (RwUInt32 by = 0; by < (height + 3) / 4; by++) {
         for (RwUInt32 bx = 0; bx < (width + 3) / 4; bx++) {
@@ -587,7 +593,10 @@ void UploadDXT(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt32
             }
         }
     }
-    GSPGPU_FlushDataCache(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
+    PortCountersAdd(PORT_COST_TEXTURE, start);
+    // task-8.5: superseded untimed flush
+    // GSPGPU_FlushDataCache(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
+    FlushForGpu(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
     TextureContentsChanged(data);
 }
 
@@ -1324,6 +1333,7 @@ RwBool SubmitIndexed(RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32
     for (RwInt32 i = 0; i < numIndices; i++)
         SendVertex(&vertices[indices[i]]);
     C3D_ImmDrawEnd();
+    PortCountersDraw(PrimitiveType(type), (unsigned)numIndices, (unsigned)numIndices, true);
     return TRUE;
 }
 
@@ -1347,6 +1357,7 @@ RwBool SubmitPrimitive(RwPrimitiveType type, RwIm2DVertex *vertices, RwInt32 num
     for (RwInt32 i = 0; i < numVertices; i++)
         SendVertex(&vertices[i]);
     C3D_ImmDrawEnd();
+    PortCountersDraw(PrimitiveType(type), (unsigned)numVertices, (unsigned)numVertices, true);
     return TRUE;
 }
 
@@ -1898,6 +1909,7 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     frameStats.draws++;
     frameStats.vertices += mesh.numVertices;
     frameStats.indices += mesh.numIndices;
+    PortCountersDraw(mesh.primitive, mesh.numIndices, mesh.numVertices, false);
     return true;
 }
 
@@ -2179,7 +2191,15 @@ RwBool RasterShow(void *, void *, RwInt32)
         // Im3D data, before any draw executes
         FlushForGpu(transientBuffer, transientUsed);
         ReportScene();
-        C3D_FrameEnd(0);
+        // task-8.5: command bytes and frame end time
+        size_t commandBytes = (size_t)(C3D_GetCmdBufUsage() * GX_COMMAND_BUFFER_BYTES);
+        unsigned long long ending = PortCountersNow();
+        // task-8.6: superseded implicit whole-heap flush
+        // C3D_FrameEnd(0);
+        PortGpuFrameFlush();
+        // GSP flushes the command list itself
+        C3D_FrameEnd(GX_CMDLIST_FLUSH);
+        PortCountersFramePresent(ending, PortCountersNow(), commandBytes);
         frameActive = false;
         // task-6.1: superseded
         // if (presentedFrames < 1) {
@@ -2199,8 +2219,16 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
     if (!graphicsOpen)
         return FALSE;
     if (!frameActive) {
-        if (!C3D_FrameBegin(C3D_FRAME_SYNCDRAW))
+        // task-8.5: superseded combined wait
+        // if (!C3D_FrameBegin(C3D_FRAME_SYNCDRAW))
+        //     return FALSE;
+        // SYNCDRAW's two waits, timed apart
+        unsigned long long start = PortCountersNow();
+        C3D_FrameSync();
+        unsigned long long synced = PortCountersNow();
+        if (!C3D_FrameBegin(0))
             return FALSE;
+        PortCountersFrameBegin(start, synced, PortCountersNow(), C3D_GetDrawingTime());
         // Previous frame done; free what it read
         PortGpuReleaseFrameBegin();
         frameActive = true;

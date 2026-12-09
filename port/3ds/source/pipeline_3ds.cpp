@@ -12,6 +12,7 @@
 
 #include <string.h>
 
+#include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "gpu_release_3ds.h"
 #include "pipeline_3ds.h"
@@ -247,7 +248,9 @@ RwResEntry *Instance(void *owner, RwResEntry **ownerRef, const InstanceSource &s
         next += mesh[i].numIndices;
     }
     // Before any draw reads the block
-    GSPGPU_FlushDataCache(storage, bytes);
+    // task-8.5: superseded untimed flush
+    // GSPGPU_FlushDataCache(storage, bytes);
+    PortGpuFlush(storage, bytes);
     PortRenderGeometryAlloc(bytes);
     return entry;
 }

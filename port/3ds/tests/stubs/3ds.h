@@ -25,6 +25,7 @@ extern "C" u32 envGetLinearHeapSize();
 extern "C" u32 linearSpaceFree();
 extern "C" u32 vramSpaceFree();
 extern "C" u64 osGetTime();
+extern "C" u64 svcGetSystemTick();
 extern "C" void gfxInitDefault();
 extern "C" u8 *gfxGetFramebuffer(gfxScreen_t screen, gfx3dSide_t side, u16 *width, u16 *height);
 extern "C" GSPGPU_FramebufferFormat gfxGetScreenFormat(gfxScreen_t screen);
