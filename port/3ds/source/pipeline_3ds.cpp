@@ -1,5 +1,6 @@
 // Native pipeline nodes for static geometry
 // - atomics and world sectors: instanced once
+// - skinned atomics: indices once, vertices per frame
 // - Im3D: copied into the per-frame ring
 // - every draw goes through PortRenderDrawMesh
 #include <3ds.h>
@@ -15,6 +16,7 @@
 #include "gpu_release_3ds.h"
 #include "pipeline_3ds.h"
 #include "render_3ds.h"
+#include "skin_3ds.h"
 
 namespace {
 
@@ -58,6 +60,8 @@ struct InstanceSource {
     const RwRGBA *night;
     const RwTexCoords *texCoords;
     const RpMeshHeader *meshHeader;
+    // Skinned: no vertex storage, per-frame vertices
+    bool skinned;
 };
 
 struct NodeData {
@@ -69,7 +73,8 @@ unsigned im3dGeneration;
 unsigned im3dCopiedGeneration;
 PortWorldVertex *im3dVertices;
 unsigned im3dLines;
-unsigned skinnedSkipped;
+// task-6.3: superseded
+// unsigned skinnedSkipped;
 
 void FreeGeometryStorage(void *storage, size_t bytes)
 {
@@ -191,7 +196,7 @@ RwResEntry *Instance(void *owner, RwResEntry **ownerRef, const InstanceSource &s
     }
     GeometryInstance *instance = (GeometryInstance *)(entry + 1);
     memset(instance, 0, entryBytes);
-    size_t vertexBytes = source.numVertices * sizeof(PortWorldVertex);
+    size_t vertexBytes = source.skinned ? 0 : source.numVertices * sizeof(PortWorldVertex);
     size_t bytes = vertexBytes + totalIndices * sizeof(RwUInt16);
     RwUInt8 *storage = (RwUInt8 *)linearAlloc(bytes);
     if (!storage) {
@@ -201,12 +206,19 @@ RwResEntry *Instance(void *owner, RwResEntry **ownerRef, const InstanceSource &s
     }
     instance->storage = storage;
     instance->bytes = bytes;
-    instance->vertices = (PortWorldVertex *)storage;
+    // task-6.3: superseded
+    // instance->vertices = (PortWorldVertex *)storage;
+    instance->vertices = source.skinned ? NULL : (PortWorldVertex *)storage;
     instance->indices = (RwUInt16 *)(storage + vertexBytes);
     instance->numVertices = source.numVertices;
     instance->serialNumber = header->serialNum;
     instance->numMeshes = header->numMeshes;
-    FillVertices(instance->vertices, source, &instance->normals);
+    // task-6.3: superseded
+    // FillVertices(instance->vertices, source, &instance->normals);
+    if (instance->vertices)
+        FillVertices(instance->vertices, source, &instance->normals);
+    else
+        instance->normals = source.normals || source.packedNormals;
 
     MeshInstance *meshes = (MeshInstance *)(instance + 1);
     RwUInt32 next = 0;
@@ -220,8 +232,13 @@ RwResEntry *Instance(void *owner, RwResEntry **ownerRef, const InstanceSource &s
         for (RwUInt32 j = 0; j < mesh[i].numIndices; j++) {
             RwUInt16 index = mesh[i].indices[j];
             instance->indices[next + j] = index;
-            if (index < source.numVertices &&
-                (instance->vertices[index].color.alpha != 255 || instance->vertices[index].night.alpha != 255))
+            // task-6.3: superseded
+            // if (index < source.numVertices &&
+            //     (instance->vertices[index].color.alpha != 255 || instance->vertices[index].night.alpha != 255))
+            //     out.vertexAlpha = true;
+            // Source colours: skinned instances keep no vertices
+            if (index < source.numVertices && ((source.colors && source.colors[index].alpha != 255) ||
+                                               (source.night && source.night[index].alpha != 255)))
                 out.vertexAlpha = true;
         }
         next += mesh[i].numIndices;
@@ -274,7 +291,9 @@ bool CollectLights(RwUInt32 flag, PortWorldLights *lights)
 // - lit: m * (S*ambient + prelit + diffuse*sum)
 // - unlit prelit: vertex colour times m
 // - unlit, not prelit: opaque black
-void RenderInstance(const GeometryInstance *instance, RwUInt32 flags, PortAtomicRender render, bool lit)
+// - vertices: per-frame skinned copy, or NULL
+void RenderInstance(const GeometryInstance *instance, RwUInt32 flags, PortAtomicRender render, bool lit,
+                    const PortWorldVertex *vertices)
 {
     const MeshInstance *meshes = (const MeshInstance *)(instance + 1);
     bool prelit = (flags & rpGEOMETRYPRELIT) != 0;
@@ -287,7 +306,9 @@ void RenderInstance(const GeometryInstance *instance, RwUInt32 flags, PortAtomic
             continue;
         PortWorldMesh mesh;
         memset(&mesh, 0, sizeof(mesh));
-        mesh.vertices = instance->vertices;
+        // task-6.3: superseded
+        // mesh.vertices = instance->vertices;
+        mesh.vertices = vertices ? vertices : instance->vertices;
         mesh.indices = instance->indices + source.firstIndex;
         // Count a shared buffer once
         mesh.numVertices = counted ? 0 : instance->numVertices;
@@ -338,18 +359,25 @@ RwBool AtomicAllInOneNode(RxPipelineNode *self, const RxPipelineNodeParam *param
         PortRenderRejectMesh("native geometry");
         return TRUE;
     }
-    // Skinned meshes wait for TASK-6.3
-    if (RpSkinGeometryGetSkin(geometry)) {
-        if (!skinnedSkipped++)
-            PortDiagEvent("renderer", "skinned atomics skipped");
-        return TRUE;
-    }
+    // task-6.3: superseded
+    // // Skinned meshes wait for TASK-6.3
+    // if (RpSkinGeometryGetSkin(geometry)) {
+    //     if (!skinnedSkipped++)
+    //         PortDiagEvent("renderer", "skinned atomics skipped");
+    //     return TRUE;
+    // }
+    RpSkin *skin = RpSkinGeometryGetSkin(geometry);
     RwInt32 numMorphTargets = RpGeometryGetNumMorphTargets(geometry);
     const RpInterpolator &interpolator = atomic->interpolator;
     bool morphing = numMorphTargets != 1 && interpolator.startMorphTarget != interpolator.endMorphTarget;
     RwResEntry **ownerRef = numMorphTargets == 1 ? &geometry->repEntry : &atomic->repEntry;
     void *owner = numMorphTargets == 1 ? (void *)geometry : (void *)atomic;
-    RwResEntry *entry = ValidEntry(*ownerRef, geometry->mesh, geometry->lockedSinceLastInst != 0 || morphing);
+    // task-6.3: superseded
+    // RwResEntry *entry = ValidEntry(*ownerRef, geometry->mesh, geometry->lockedSinceLastInst != 0 || morphing);
+    // A skin set or removed after instancing
+    bool layout = *ownerRef && (((const GeometryInstance *)(*ownerRef + 1))->vertices == NULL) != (skin != NULL);
+    bool stale = geometry->lockedSinceLastInst != 0 || morphing || layout;
+    RwResEntry *entry = ValidEntry(*ownerRef, geometry->mesh, stale);
     if (!entry) {
         const RpMorphTarget &start = geometry->morphTarget[interpolator.startMorphTarget];
         const RpMorphTarget &finish = geometry->morphTarget[interpolator.endMorphTarget];
@@ -367,24 +395,39 @@ RwBool AtomicAllInOneNode(RxPipelineNode *self, const RxPipelineNodeParam *param
         source.night = PortPipeNightColours(geometry);
         source.texCoords = geometry->numTexCoordSets > 0 ? geometry->texCoords[0] : NULL;
         source.meshHeader = geometry->mesh;
+        source.skinned = skin != NULL;
         entry = Instance(owner, ownerRef, source);
         if (!entry)
             return TRUE;
         geometry->lockedSinceLastInst = 0;
     }
 
+    // task-6.3: skinned vertices, camera-relative world space
+    const PortWorldVertex *skinned = NULL;
+    if (skin) {
+        skinned = PortSkinAtomic(atomic, geometry, skin);
+        if (!skinned)
+            return TRUE;
+    }
     NodeData *data = (NodeData *)self->privateData;
     PortAtomicRender render = data ? data->render : PORT_ATOMIC_RENDER_DEFAULT;
     PortWorldLights lights;
     bool lit = (geometry->flags & rpGEOMETRYLIGHT) && CollectLights(rpLIGHTLIGHTATOMICS, &lights);
     PortRenderSetLights(lit ? &lights : NULL);
-    PortRenderSetObject(RwFrameGetLTM(RpAtomicGetFrame(atomic)));
+    // task-6.3: superseded
+    // PortRenderSetObject(RwFrameGetLTM(RpAtomicGetFrame(atomic)));
+    if (skinned)
+        PortRenderSetCameraRelative();
+    else
+        PortRenderSetObject(RwFrameGetLTM(RpAtomicGetFrame(atomic)));
     RwReal balance = -1.0f;
     if (render == PORT_ATOMIC_RENDER_BUILDING_DN && PortPipeNightColours(geometry)) {
         balance = PortPipeDayNightBalance();
     }
     PortRenderSetDayNight(balance);
-    RenderInstance((const GeometryInstance *)(entry + 1), geometry->flags, render, lit);
+    // task-6.3: superseded
+    // RenderInstance((const GeometryInstance *)(entry + 1), geometry->flags, render, lit);
+    RenderInstance((const GeometryInstance *)(entry + 1), geometry->flags, render, lit, skinned);
     PortRenderSetDayNight(-1.0f);
     return TRUE;
 }
@@ -418,7 +461,9 @@ RwBool WorldSectorAllInOneNode(RxPipelineNode *, const RxPipelineNodeParam *para
     PortRenderSetObject(NULL);
     PortRenderSetDayNight(-1.0f);
     // World flags share the geometry flag bits
-    RenderInstance((const GeometryInstance *)(entry + 1), flags, PORT_ATOMIC_RENDER_DEFAULT, lit);
+    // task-6.3: superseded
+    // RenderInstance((const GeometryInstance *)(entry + 1), flags, PORT_ATOMIC_RENDER_DEFAULT, lit);
+    RenderInstance((const GeometryInstance *)(entry + 1), flags, PORT_ATOMIC_RENDER_DEFAULT, lit, NULL);
     return TRUE;
 }
 
