@@ -15,11 +15,14 @@
 #include <map>
 
 #include "diagnostics_3ds.h"
+#include "gpu_release_3ds.h"
 #include "memory_3ds.h"
 
 extern "C" {
 #include "im2d_shbin.h"
 RwDevice *_rwDeviceGetHandle(void);
+// citro3d internal: waits for submitted GPU work
+void C3Di_RenderQueueWaitDone(void);
 }
 
 namespace {
@@ -41,6 +44,8 @@ const RwUInt32 WHITE_TEXTURE_SIZE = 8;
 const size_t MAX_GPU_TEXTURE_BYTES = GTASA_3DS_TEXTURE_BUDGET;
 const size_t MAX_LOCKED_TEXTURE_BYTES = GTASA_3DS_LOCKED_TEXTURE_BUDGET;
 const size_t MAX_TEXTURE_SOURCE_BYTES = GTASA_3DS_TEXTURE_CONVERSION_BUDGET;
+// Deferred bytes held between frames before waiting
+const size_t MAX_DEFERRED_RELEASE_BYTES = 2 * 1024 * 1024;
 const RwUInt32 D3DFMT_A8R8G8B8 = 21;
 const RwUInt32 D3DFMT_X8R8G8B8 = 22;
 const RwUInt32 D3DFMT_R5G6B5 = 23;
@@ -145,6 +150,7 @@ bool graphicsOpen;
 bool frameActive;
 unsigned presentedFrames;
 unsigned droppedDraws;
+unsigned releaseWaits;
 float commandPeak;
 int projectionUniform;
 
@@ -197,12 +203,50 @@ void ReleasePixels(RasterData &data)
     }
 }
 
+// Free texture storage the GPU finished with
+// - raster textures are 2D in linear memory
+void FreeTextureStorage(void *storage, size_t bytes)
+{
+    linearFree(storage);
+    gpuTextureBytes -= bytes;
+    PortMemoryTextureFree(bytes, false);
+}
+
+// Bound deferred storage between frames
+// - only submitted frames can read it then
+// - wait for them, then release everything
+void ReclaimBetweenFrames()
+{
+    PortGpuReleaseStats stats;
+    PortGpuReleaseStatsGet(&stats);
+    if (frameActive || stats.pendingBytes <= MAX_DEFERRED_RELEASE_BYTES)
+        return;
+    C3Di_RenderQueueWaitDone();
+    PortGpuReleaseFrameBegin();
+    releaseWaits++;
+}
+
+// The GPU may read it until next frame
+// - accounting drops only at the real free
+void ReleaseTextureStorage(void *storage, size_t bytes)
+{
+    if (graphicsOpen && PortGpuReleaseDefer(FreeTextureStorage, storage, bytes)) {
+        ReclaimBetweenFrames();
+        return;
+    }
+    if (graphicsOpen)
+        PortDiagFailure("gpu release queue", NULL, 0);
+    FreeTextureStorage(storage, bytes);
+}
+
 void ReleaseRaster(RasterData &data)
 {
     if (data.allocated) {
-        gpuTextureBytes -= data.gpuBytes;
-        C3D_TexDelete(&data.texture);
-        PortMemoryTextureFree(data.gpuBytes, false);
+        // task-6.14: superseded
+        // gpuTextureBytes -= data.gpuBytes;
+        // C3D_TexDelete(&data.texture);
+        // PortMemoryTextureFree(data.gpuBytes, false);
+        ReleaseTextureStorage(data.texture.data, data.gpuBytes);
         data.allocated = false;
         data.gpuBytes = 0;
     }
@@ -558,6 +602,8 @@ void ShutdownGraphics()
     topTarget = NULL;
     DeleteWhiteTexture();
     C3D_Fini();
+    // C3D_Fini waited for the GPU
+    PortGpuReleaseFrameBegin();
     gfxExit();
     graphicsOpen = false;
     frameActive = false;
@@ -1182,6 +1228,12 @@ void ReportCommandBuffer()
              (unsigned long)(usage * GX_COMMAND_BUFFER_BYTES), (unsigned long)(commandPeak * GX_COMMAND_BUFFER_BYTES),
              (unsigned long)GX_COMMAND_BUFFER_BYTES, droppedDraws);
     PortDiagEvent("renderer", detail);
+    PortGpuReleaseStats release;
+    PortGpuReleaseStatsGet(&release);
+    snprintf(detail, sizeof(detail), "release pending=%lu bytes=%lu peak=%lu peakBytes=%lu released=%lu waits=%u",
+             (unsigned long)release.pending, (unsigned long)release.pendingBytes, (unsigned long)release.peak,
+             (unsigned long)release.peakBytes, release.released, releaseWaits);
+    PortDiagEvent("renderer", detail);
 }
 
 RwBool RasterShow(void *, void *, RwInt32)
@@ -1209,6 +1261,8 @@ RwBool CameraBegin(void *, void *, RwInt32)
     if (!frameActive) {
         if (!C3D_FrameBegin(C3D_FRAME_SYNCDRAW))
             return FALSE;
+        // Previous frame done; free what it read
+        PortGpuReleaseFrameBegin();
         frameActive = true;
         InvalidateNativeState();
         C3D_RenderTargetClear(topTarget, C3D_CLEAR_ALL, 0x000000ff, 0);
