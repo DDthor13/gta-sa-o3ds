@@ -229,6 +229,15 @@ int main()
     CHECK(Contains("grant 98304 of 126976 KiB (full)"));
     CHECK(Contains("second failure errno=3 data/gta.dat"));
 
+    // task-8.7: the active scale stays on screen with the other rows
+    CHECK(!Contains("draw scale:"));
+    PortDiagScreenDrawDistance("0.700 file");
+    CHECK(Contains("draw scale: 0.700 file"));
+    hostNow = 6400;
+    PortDiagScreenState("GS_PLAYING_GAME");
+    CHECK(Contains("draw scale: 0.700 file"));
+    CHECK(Contains("second failure errno=3 data/gta.dat"));
+
     CHECK(flushCount == presentCount);
     // Rows are overwritten, never cleared
     CHECK(clears == 0);

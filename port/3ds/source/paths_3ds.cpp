@@ -24,6 +24,7 @@ const char USER_DIRECTORY[] = "sdmc:/3ds/gtasa/user";
 const char NEW_GAME_MARKER[] = "sdmc:/3ds/gtasa/user/test-new-game";
 const char TEST_INPUT_SCRIPT[] = "sdmc:/3ds/gtasa/user/test-input";
 const char FLUSH_EXPLICIT_MARKER[] = "sdmc:/3ds/gtasa/user/flush-explicit";
+const char DRAW_DISTANCE_FILE[] = "sdmc:/3ds/gtasa/user/draw-distance";
 const size_t MAX_CACHED_DIRECTORIES = 64;
 const size_t MAX_CACHED_DIRECTORY_ENTRIES = 2048;
 const size_t MAX_CACHED_PATH_LENGTH = 1024;
@@ -262,6 +263,18 @@ int PortReadTestInputScript(char *text, unsigned size)
 bool PortTestFlushExplicitRequested()
 {
     return access(FLUSH_EXPLICIT_MARKER, F_OK) == 0;
+}
+
+// task-8.7: bytes read, -1 when absent
+int PortReadDrawDistanceFile(char *text, unsigned size)
+{
+    FILE *file = fopen(DRAW_DISTANCE_FILE, "rb");
+    if (!file)
+        return -1;
+    size_t length = fread(text, 1, size - 1, file);
+    fclose(file);
+    text[length] = '\0';
+    return (int)length;
 }
 
 void PortMakeUserDirectories()

@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 
+import fcntl
 import importlib.util
+import io
+import os
 from pathlib import Path
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -281,7 +286,7 @@ sdmc_directory=/private/assets/
         self.assertEqual(bytes(tail.stream).count(b"[0] line 0\n"), 1)
         self.assertTrue(bytes(tail.stream).endswith(b"[8] after truncation\n"))
 
-    def run_scripted_attempt(self, steps, hold, limit=160):
+    def run_scripted_attempt(self, steps, hold, limit=160, extra=None):
         profile = Path(self.temporary.name) / "profile"
         sdmc = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.NATIVE_LOG.parent
         sdmc.mkdir(parents=True)
@@ -291,6 +296,9 @@ sdmc_directory=/private/assets/
         output.mkdir()
         options = SimpleNamespace(output=output, rom=profile / "game.3dsx", elf=profile / "game.elf", addr2line=None,
                                   marker="test switch: player control", timeout=60, hold=hold, new_game=True)
+        options.__dict__.update(extra or {})
+        self.launch_calls = []
+        self.capture = mock.Mock()
 
         class Clock:
             def __init__(self):
@@ -308,7 +316,8 @@ sdmc_directory=/private/assets/
 
         clock = Clock()
 
-        def launch(*_):
+        def launch(*arguments):
+            self.launch_calls.append(arguments)
             clock.game = GameLog(sdmc, limit)
             return 4242
 
@@ -317,7 +326,7 @@ sdmc_directory=/private/assets/
                 mock.patch.object(emulator_run, "launch_azahar", launch), \
                 mock.patch.object(emulator_run, "azahar_processes", lambda: {4242: "azahar"}), \
                 mock.patch.object(emulator_run, "close_emulator"), \
-                mock.patch.object(emulator_run, "capture_with_retries"):
+                mock.patch.object(emulator_run, "capture_with_retries", self.capture):
             result = emulator_run.run_attempt(options, profile, Path("Azahar.app"), "jit")
         self.assertIsNone(result["error"])
         return result, clock.game, (output / "jit" / "native.log").read_bytes()
@@ -358,6 +367,528 @@ sdmc_directory=/private/assets/
         self.assertTrue(result["marker_seen"])
         self.assertTrue(game.previous.exists())
         self.assertEqual(saved, game.everything())
+
+    def test_draw_distance_file_exists_only_inside_the_run(self):
+        profile = Path(self.temporary.name)
+        target = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.DRAW_DISTANCE_FILE
+        self.assertFalse(target.exists())
+        with emulator_run.NewGameSwitch(profile, True, None, "0.7"):
+            self.assertEqual(target.read_text(encoding="utf-8"), "0.7\n")
+        self.assertFalse(target.exists())
+        with self.assertRaises(RuntimeError):
+            with emulator_run.NewGameSwitch(profile, True, None, "0.5"):
+                raise RuntimeError("run failed")
+        self.assertFalse(target.exists())
+
+    def test_run_without_the_option_removes_a_stale_draw_distance_file(self):
+        profile = Path(self.temporary.name)
+        emulator_run.set_draw_distance(profile, "0.4")
+        target = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.DRAW_DISTANCE_FILE
+        self.assertTrue(target.is_file())
+        with emulator_run.NewGameSwitch(profile, True):
+            self.assertFalse(target.exists())
+
+    def test_draw_distance_option_is_parsed_and_checked(self):
+        argv = ["emulator-run.py", "--profile", self.temporary.name]
+        elf = Path(self.temporary.name) / "game.elf"
+        rom = Path(self.temporary.name) / "game.3dsx"
+        for path in (elf, rom):
+            path.write_text("", encoding="utf-8")
+        app = Path(self.temporary.name) / "Azahar.app" / "Contents" / "MacOS"
+        app.mkdir(parents=True)
+        (app / "azahar").write_text("", encoding="utf-8")
+        base = argv + ["--elf", str(elf), "--app", str(app.parent.parent), "--output", str(emulator_run.ROOT / "build" / "3ds" / "emulator" / "unit"), str(rom)]
+        with mock.patch.object(sys, "argv", base):
+            self.assertIsNone(emulator_run.parse_args().draw_distance)
+        with mock.patch.object(sys, "argv", base + ["--draw-distance", "0.5"]):
+            options = emulator_run.parse_args()
+        self.assertEqual(options.draw_distance, "0.5")
+        self.assertEqual(options.marker, "state: GS_FRONTEND")
+        with mock.patch.object(sys, "argv", base + ["--draw-distance", "far"]), \
+                mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            emulator_run.parse_args()
+
+    # task-29.1: slots, slot profiles, per-run SD files and recovery
+
+    def lock_directory(self):
+        directory = Path(self.temporary.name) / "locks"
+        lock = directory / ".emulator-run.lock"
+        patcher = mock.patch.object(emulator_run, "LOCK_PATH", lock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return lock
+
+    def test_slot_names_follow_the_profile(self):
+        main = Path("/profiles/azahar-home")
+        self.assertEqual(emulator_run.slot_profile(main, 0), main)
+        self.assertEqual(emulator_run.slot_profile(main, 1), Path("/profiles/azahar-home.slot1"))
+        self.assertEqual(emulator_run.slot_profile(main, 2), Path("/profiles/azahar-home.slot2"))
+        lock = self.lock_directory()
+        self.assertEqual(emulator_run.slot_lock_path(0), lock)
+        self.assertEqual(emulator_run.slot_lock_path(2), lock.with_name(".emulator-run.lock.2"))
+
+    def test_three_runs_take_three_slots_and_a_fourth_finds_none(self):
+        self.lock_directory()
+        held = [emulator_run.acquire_slot() for _ in range(3)]
+        self.assertEqual([slot for slot, _ in held], [0, 1, 2])
+        self.assertEqual(emulator_run.acquire_slot(), (None, None))
+        held[1][1].close()
+        slot, handle = emulator_run.acquire_slot()
+        self.assertEqual(slot, 1)
+        handle.close()
+        for _, handle in held:
+            handle.close()
+        slot, handle = emulator_run.acquire_slot()
+        self.assertEqual(slot, 0)
+        handle.close()
+
+    def test_a_pinned_run_takes_only_its_slot(self):
+        self.lock_directory()
+        slot, first = emulator_run.acquire_slot(0, 0)
+        self.assertEqual(slot, 0)
+        self.assertEqual(emulator_run.acquire_slot(0, 0), (None, None))
+        self.assertEqual(emulator_run.acquire_slot(0.3, 0), (None, None))
+        slot, other = emulator_run.acquire_slot(0, 2)
+        self.assertEqual(slot, 2)
+        other.close()
+        first.close()
+        slot, handle = emulator_run.acquire_slot(0, 0)
+        self.assertEqual(slot, 0)
+        handle.close()
+
+    def test_old_style_holder_and_slot_zero_exclude_each_other(self):
+        lock = self.lock_directory()
+        lock.parent.mkdir(parents=True)
+        # a run of the earlier version holds the one lock file
+        with lock.open("w") as old:
+            fcntl.flock(old, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            slot, handle = emulator_run.acquire_slot()
+            self.assertEqual(slot, 1)
+            handle.close()
+        slot, handle = emulator_run.acquire_slot()
+        self.assertEqual(slot, 0)
+        # the earlier version fails to lock while slot 0 is taken
+        with lock.open("w") as old, self.assertRaises(BlockingIOError):
+            fcntl.flock(old, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        handle.close()
+
+    def test_waiting_run_takes_the_slot_that_frees_up(self):
+        self.lock_directory()
+        held = [emulator_run.acquire_slot() for _ in range(3)]
+
+        class Clock:
+            def __init__(self):
+                self.now = 0.0
+
+            def monotonic(self):
+                return self.now
+
+            def sleep(self, seconds):
+                self.now += seconds
+                if self.now >= 4:
+                    held[2][1].close()
+
+        with mock.patch.object(emulator_run, "time", Clock()), mock.patch("sys.stderr", io.StringIO()) as stderr:
+            slot, handle = emulator_run.acquire_slot(30)
+        self.assertEqual(slot, 2)
+        self.assertEqual(stderr.getvalue().count("waiting up to 30s"), 1)
+        # all three are held again, so a short wait ends empty-handed
+        with mock.patch.object(emulator_run, "time", Clock()), mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(emulator_run.acquire_slot(5), (None, None))
+        handle.close()
+        for _, other in held[:2]:
+            other.close()
+
+    def make_main_profile(self):
+        base = Path(self.temporary.name)
+        data = base / "main" / emulator_run.AZAHAR_DATA
+        game = data / "sdmc" / "3ds" / "gtasa"
+        (data / "config").mkdir(parents=True)
+        (data / "config" / "qt-config.ini").write_text(
+            f"[Data%20Storage]\nsdmc_directory={data}/sdmc/\nnand_directory={data}/nand/\n", encoding="utf-8")
+        for name in ("sysdata", "nand", "shaders"):
+            (data / name).mkdir()
+            (data / name / "state.bin").write_bytes(name.encode())
+        readonly = base / "readonly"
+        (readonly / "models").mkdir(parents=True)
+        (readonly / "models" / "gta3.img").write_bytes(b"x" * (1 << 20))
+        game.mkdir(parents=True)
+        (game / "models").symlink_to(readonly / "models")
+        (game / "texcache").mkdir()
+        (game / "texcache" / "textures.cache").write_bytes(b"t" * (1 << 20))
+        (data / "sdmc" / "3ds" / "dspfirm.cdc").write_bytes(b"dsp")
+        user = game / "user"
+        user.mkdir()
+        for name in ("gta_sa.set", "GTASAsf1.b", "GTASAsf2.b", "headless.log", "headless.prev.log", "colour.log",
+                     "test-new-game", "test-input", "draw-distance", "flush-explicit"):
+            (user / name).write_text("main " + name, encoding="utf-8")
+        return base / "main", readonly
+
+    def test_slot_profile_links_game_data_and_copies_state(self):
+        main, readonly = self.make_main_profile()
+        slot = main.with_name("main.slot1")
+        emulator_run.prepare_slot_profile(main, slot)
+        data = slot / emulator_run.AZAHAR_DATA
+        game = data / "sdmc" / "3ds" / "gtasa"
+        main_game = main / emulator_run.AZAHAR_DATA / "sdmc" / "3ds" / "gtasa"
+        # game data and the texture cache are links to the main profile's entries, not copies
+        for name in ("models", "texcache"):
+            self.assertTrue((game / name).is_symlink())
+            self.assertEqual(os.readlink(game / name), str(main_game / name))
+        self.assertTrue((game / "models" / "gta3.img").is_file())
+        self.assertEqual((game / "texcache" / "textures.cache").stat().st_size, 1 << 20)
+        self.assertTrue((data / "sdmc" / "3ds" / "dspfirm.cdc").is_symlink())
+        self.assertLess(emulator_run.tree_size(slot), 64 * 1024)
+        # emulator state is a copy
+        for name in ("sysdata", "nand", "shaders"):
+            self.assertFalse((data / name).is_symlink())
+            self.assertEqual((data / name / "state.bin").read_bytes(), name.encode())
+        # the user directory is a real directory with settings and saves only
+        user = game / "user"
+        self.assertTrue(user.is_dir() and not user.is_symlink())
+        self.assertEqual(sorted(entry.name for entry in user.iterdir()), ["GTASAsf1.b", "GTASAsf2.b", "gta_sa.set"])
+        self.assertEqual((user / "gta_sa.set").read_text(encoding="utf-8"), "main gta_sa.set")
+        # the slot's own storage paths replace the main profile's
+        config = (data / "config" / "qt-config.ini").read_text(encoding="utf-8")
+        self.assertIn(f"sdmc_directory={data}/sdmc/", config)
+        self.assertNotIn(str(main / emulator_run.AZAHAR_DATA), config)
+
+    def test_slot_profile_is_refreshed_without_touching_its_own_logs(self):
+        main, readonly = self.make_main_profile()
+        slot = main.with_name("main.slot2")
+        emulator_run.prepare_slot_profile(main, slot)
+        main_game = main / emulator_run.AZAHAR_DATA / "sdmc" / "3ds" / "gtasa"
+        game = slot / emulator_run.AZAHAR_DATA / "sdmc" / "3ds" / "gtasa"
+        (game / "user" / "headless.log").write_text("slot log", encoding="utf-8")
+        (game / "user" / "GTASAsf5.b").write_text("slot save", encoding="utf-8")
+        (main_game / "user" / "gta_sa.set").write_text("changed", encoding="utf-8")
+        (main_game / "models").unlink()
+        (main_game / "text").symlink_to(readonly)
+        emulator_run.prepare_slot_profile(main, slot)
+        self.assertEqual((game / "user" / "gta_sa.set").read_text(encoding="utf-8"), "changed")
+        self.assertFalse((game / "user" / "GTASAsf5.b").exists())
+        self.assertEqual((game / "user" / "headless.log").read_text(encoding="utf-8"), "slot log")
+        self.assertFalse((game / "models").is_symlink())
+        self.assertTrue((game / "text").is_symlink())
+
+    def test_slot_profile_refuses_to_copy_a_large_state_directory(self):
+        main, _ = self.make_main_profile()
+        with mock.patch.object(emulator_run, "COPY_LIMIT", 4):
+            with self.assertRaises(emulator_run.RunnerError):
+                emulator_run.prepare_slot_profile(main, main.with_name("main.slot1"))
+
+    def test_sd_file_names_cannot_leave_the_user_directory(self):
+        host = Path(self.temporary.name) / "host.txt"
+        host.write_text("content", encoding="utf-8")
+        self.assertEqual(emulator_run.parse_sd_file(f"flush-explicit="), ("flush-explicit", None))
+        self.assertEqual(emulator_run.parse_sd_file(f"notes/a.txt={host}"), ("notes/a.txt", host.resolve()))
+        for text in ("../escape=", "a/../../b=", "/absolute=", "a//b=", "dir/=", "=", "x\\y=", f"noseparator", f"x={host}.missing"):
+            with self.assertRaises(emulator_run.argparse.ArgumentTypeError, msg=text):
+                emulator_run.parse_sd_file(text)
+        profile = Path(self.temporary.name) / "profile"
+        user = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.USER_DIRECTORY
+        user.mkdir(parents=True)
+        (user / "out").symlink_to(Path(self.temporary.name))
+        with self.assertRaises(emulator_run.RunnerError):
+            emulator_run.sd_file_target(profile, "out/stolen")
+        self.assertEqual(emulator_run.sd_file_target(profile, "flush-explicit"), user.resolve() / "flush-explicit")
+
+    def test_sd_files_exist_only_inside_the_run(self):
+        profile = Path(self.temporary.name) / "profile"
+        host = Path(self.temporary.name) / "host.txt"
+        host.write_text("content", encoding="utf-8")
+        user = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.USER_DIRECTORY
+        files = [("flush-explicit", None), ("notes/deep/a.txt", host)]
+        with emulator_run.NewGameSwitch(profile, True, sd_files=files):
+            self.assertEqual((user / "flush-explicit").read_bytes(), b"")
+            self.assertEqual((user / "notes" / "deep" / "a.txt").read_text(encoding="utf-8"), "content")
+            self.assertEqual(emulator_run.read_run_record(profile)["files"], ["flush-explicit", "notes/deep/a.txt"])
+        self.assertFalse((user / "flush-explicit").exists())
+        self.assertFalse((user / "notes").exists())
+        self.assertFalse((profile / emulator_run.RUN_RECORD).exists())
+        with self.assertRaises(RuntimeError):
+            with emulator_run.NewGameSwitch(profile, True, sd_files=files):
+                raise RuntimeError("run failed")
+        self.assertFalse((user / "flush-explicit").exists())
+        self.assertFalse((user / "notes").exists())
+
+    def test_sd_file_does_not_remove_a_file_placed_by_hand(self):
+        profile = Path(self.temporary.name) / "profile"
+        user = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.USER_DIRECTORY
+        user.mkdir(parents=True)
+        (user / "flush-explicit").write_bytes(b"")
+        with emulator_run.NewGameSwitch(profile, True, sd_files=[("other", None)]):
+            pass
+        self.assertTrue((user / "flush-explicit").exists())
+
+    def killed_run(self, pid=777, home=None):
+        profile = Path(self.temporary.name) / "slot"
+        user = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.USER_DIRECTORY
+        switch = emulator_run.NewGameSwitch(profile, True, None, "0.7", [("flush-explicit", None)])
+        switch.__enter__()
+        emulator_run.write_run_record(profile, pid=pid)
+        # the runner died here: no __exit__, and the emulator is still open
+        return profile, user, {pid: str(home or profile)}
+
+    def test_stale_slot_is_recovered(self):
+        profile, user, homes = self.killed_run()
+        log = io.StringIO()
+        with mock.patch.object(emulator_run, "azahar_homes", lambda: dict(homes)), \
+                mock.patch.object(emulator_run, "close_emulator", lambda pid, _: homes.clear()) as close:
+            emulator_run.recover_slot(profile, log)
+        self.assertEqual(homes, {})
+        self.assertIn("stopping Azahar 777", log.getvalue())
+        self.assertIn("flush-explicit", log.getvalue())
+        self.assertFalse((user / "flush-explicit").exists())
+        self.assertFalse((profile / emulator_run.RUN_RECORD).exists())
+        # the next run clears the switch files the killed run left
+        with emulator_run.NewGameSwitch(profile, False):
+            self.assertFalse((user / "draw-distance").exists())
+            self.assertFalse((user / "test-new-game").exists())
+
+    def test_recovery_leaves_a_process_of_another_profile_alone(self):
+        profile, user, _ = self.killed_run(home="/somewhere/else")
+        homes = {777: "/somewhere/else"}
+        closed = []
+        with mock.patch.object(emulator_run, "azahar_homes", lambda: dict(homes)), \
+                mock.patch.object(emulator_run, "close_emulator", lambda pid, _: closed.append(pid)):
+            emulator_run.recover_slot(profile, io.StringIO())
+        self.assertEqual(closed, [])
+        self.assertFalse((user / "flush-explicit").exists())
+
+    def test_an_unrecorded_instance_in_the_profile_is_not_closed(self):
+        profile = Path(self.temporary.name) / "slot"
+        homes = {888: str(profile)}
+        closed = []
+        with mock.patch.object(emulator_run, "azahar_homes", lambda: dict(homes)), \
+                mock.patch.object(emulator_run, "close_emulator", lambda pid, _: closed.append(pid)):
+            with self.assertRaises(emulator_run.RunnerError) as raised:
+                emulator_run.recover_slot(profile, io.StringIO())
+        self.assertIn("already running with PID(s) 888", str(raised.exception))
+        self.assertEqual(closed, [])
+
+    def test_slot_run_launches_with_its_rpc_port_and_captures_from_it(self):
+        def marker(game):
+            game.write("[0] test switch: player control")
+
+        extra = {"rpc_port": 45989, "rpc_shim": Path("/shim.dylib"), "sd_files": [("flush-explicit", None)]}
+        result, _, _ = self.run_scripted_attempt([marker], hold=0, extra=extra)
+        self.assertTrue(result["screenshots"])
+        launch = self.launch_calls[0]
+        self.assertEqual(launch[0], Path("Azahar.app"))
+        self.assertEqual(launch[4:], (45989, Path("/shim.dylib")))
+        self.assertEqual(self.capture.call_args.args[1], ("127.0.0.1", 45989))
+
+    def test_launch_command_starts_a_new_instance_for_its_profile(self):
+        commands = []
+
+        def run(command, **_):
+            commands.append(command)
+            return SimpleNamespace(returncode=0)
+
+        log = io.StringIO()
+        profile = Path("/profiles/main.slot2")
+        homes = [{}, {501: str(profile), 502: "/profiles/other"}]
+        with mock.patch.object(emulator_run.subprocess, "run", run), \
+                mock.patch.object(emulator_run, "azahar_processes", lambda: {500: "azahar"}), \
+                mock.patch.object(emulator_run, "azahar_homes", lambda: homes.pop(0)):
+            pid = emulator_run.launch_azahar(Path("/Azahar.app"), profile, Path("/game.3dsx"), log, 45989, Path("/shim.dylib"))
+        self.assertEqual(pid, 501)
+        command = commands[0]
+        self.assertEqual(command[:5], ["open", "-g", "-n", "-F", "-a"])
+        self.assertIn(f"HOME={profile}", command)
+        self.assertIn("GTASA_RPC_PORT=45989", command)
+        self.assertIn("DYLD_INSERT_LIBRARIES=/shim.dylib", command)
+        self.assertEqual(command[-2:], ["--args", "/game.3dsx"])
+        # slot 0 needs no injection
+        with mock.patch.object(emulator_run.subprocess, "run", run), \
+                mock.patch.object(emulator_run, "azahar_processes", lambda: {}), \
+                mock.patch.object(emulator_run, "azahar_homes", lambda: {7: "/profiles/main"}):
+            emulator_run.launch_azahar(Path("/Azahar.app"), Path("/profiles/main"), Path("/game.3dsx"), log)
+        self.assertFalse([item for item in commands[1] if item.startswith(("GTASA_RPC_PORT", "DYLD_"))])
+
+    def test_close_quits_exactly_the_given_process(self):
+        commands = []
+        processes = [{4242: "azahar", 4343: "azahar"}, {4343: "azahar"}]
+
+        def run(command, **_):
+            commands.append(command)
+            return SimpleNamespace(stdout="true\n")
+
+        with mock.patch.object(emulator_run.subprocess, "run", run), \
+                mock.patch.object(emulator_run, "azahar_processes", lambda: processes[0] if len(commands) == 0 else processes[1]), \
+                mock.patch.object(emulator_run.os, "kill") as kill:
+            emulator_run.close_emulator(4242, io.StringIO())
+        self.assertEqual(len(commands), 1)
+        self.assertEqual(commands[0][:3], ["osascript", "-l", "JavaScript"])
+        self.assertIn("runningApplicationWithProcessIdentifier(4242).terminate }", commands[0][4])
+        self.assertNotIn("tell application", commands[0][4])
+        kill.assert_not_called()
+
+    @unittest.skipUnless(sys.platform == "darwin", "reads the macOS process arguments")
+    def test_process_environment_is_read_from_the_process(self):
+        environment = emulator_run.process_environment(os.getpid())
+        self.assertEqual(environment["HOME"], os.environ["HOME"])
+        self.assertIsNone(emulator_run.process_environment(2 ** 22 + 12345))
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("cc"), "builds a macOS dylib")
+    def test_shim_moves_the_rpc_port_and_is_built_once(self):
+        self.lock_directory()
+        library = emulator_run.build_rpc_shim()
+        self.assertTrue(library.is_file())
+        self.assertEqual(emulator_run.build_rpc_shim(), library)
+        directory = Path(self.temporary.name)
+        (directory / "toy.c").write_text("""
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+int main(void) {
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in address;
+    memset(&address, 0, sizeof address);
+    address.sin_family = AF_INET;
+    address.sin_port = htons(45987);
+    if (bind(fd, (struct sockaddr *)&address, sizeof address)) return 1;
+    socklen_t length = sizeof address;
+    getsockname(fd, (struct sockaddr *)&address, &length);
+    printf("%d\\n", ntohs(address.sin_port));
+    return 0;
+}
+""", encoding="utf-8")
+        subprocess.run(["cc", "-o", str(directory / "toy"), str(directory / "toy.c")], check=True)
+        probe = socket_free_port()
+        environment = dict(os.environ, GTASA_RPC_PORT=str(probe), DYLD_INSERT_LIBRARIES=str(library))
+        result = subprocess.run([str(directory / "toy")], env=environment, stdout=subprocess.PIPE, text=True, timeout=20)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, str(probe)))
+
+    def base_argv(self, *extra):
+        directory = Path(self.temporary.name)
+        elf, rom = directory / "game.elf", directory / "game.3dsx"
+        for path in (elf, rom):
+            path.write_text("", encoding="utf-8")
+        app = directory / "Azahar.app" / "Contents" / "MacOS"
+        app.mkdir(parents=True, exist_ok=True)
+        (app / "azahar").write_text("", encoding="utf-8")
+        return ["emulator-run.py", "--profile", str(directory / "profile"), "--elf", str(elf),
+                "--app", str(app.parent.parent), str(rom), *extra]
+
+    def run_main(self, *extra, attempt=None):
+        calls = []
+
+        def fake_attempt(options, profile, app, mode):
+            calls.append((options, profile, mode))
+            return {"mode": mode, "path": str(options.output / mode), "marker_seen": True, "screenshots": True,
+                    "fault": None, "error": None}
+
+        output = Path(self.temporary.name) / "emulator" / "latest"
+        argv = self.base_argv(*extra)
+        with mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(emulator_run, "DEFAULT_OUTPUT", output), \
+                mock.patch.object(emulator_run, "recover_slot"), \
+                mock.patch.object(emulator_run, "prepare_slot_profile") as prepare, \
+                mock.patch.object(emulator_run, "build_rpc_shim", lambda: Path("/shim.dylib")), \
+                mock.patch.object(emulator_run, "rpc_port_free", lambda port: True), \
+                mock.patch.object(emulator_run, "run_attempt", fake_attempt), \
+                mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()) as stderr:
+            code = emulator_run.main()
+        return code, calls, prepare, stderr.getvalue(), output
+
+    def test_run_takes_the_first_free_slot_and_uses_its_profile(self):
+        self.lock_directory()
+        first = emulator_run.acquire_slot()
+        code, calls, prepare, _, output = self.run_main()
+        self.assertEqual(code, 0)
+        options, profile, _ = calls[0]
+        self.assertEqual(profile, options.profile.with_name("profile.slot1"))
+        self.assertEqual((options.rpc_port, options.rpc_shim), (45988, Path("/shim.dylib")))
+        prepare.assert_called_once_with(options.profile, profile)
+        # artifacts of a slot above 0 stay apart unless --output names them
+        self.assertEqual(options.output, output.with_name("latest-slot1"))
+        summary = emulator_run.json.loads((options.output / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual((summary["slot"], summary["rpc_port"], summary["profile"]), (1, 45988, str(profile)))
+        first[1].close()
+        code, calls, prepare, _, output = self.run_main()
+        options, profile, _ = calls[0]
+        self.assertEqual((code, profile, options.output, options.rpc_shim), (0, options.profile, output, None))
+        prepare.assert_not_called()
+
+    def test_explicit_output_is_kept_in_every_slot(self):
+        self.lock_directory()
+        held = emulator_run.acquire_slot()
+        wanted = Path(self.temporary.name) / "named"
+        code, calls, _, _, _ = self.run_main("--output", str(wanted))
+        self.assertEqual((code, calls[0][0].output), (0, wanted.resolve()))
+        held[1].close()
+
+    def test_fourth_run_fails_with_the_lock_message_or_waits(self):
+        self.lock_directory()
+        held = [emulator_run.acquire_slot() for _ in range(3)]
+        code, calls, _, stderr = self.run_main()[:4]
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn("holds the lock", stderr)
+        held[0][1].close()
+        code, calls, _, _, _ = self.run_main("--wait-lock", "5")
+        self.assertEqual((code, calls[0][1].name), (0, "profile"))
+        held[0] = emulator_run.acquire_slot()
+
+        class Clock:
+            now = 0.0
+
+            def monotonic(self):
+                return self.now
+
+            def sleep(self, seconds):
+                self.now += seconds
+
+        with mock.patch.object(emulator_run, "time", Clock()):
+            code, calls, _, stderr = self.run_main("--wait-lock", "3")[:4]
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn("holds the lock", stderr)
+        self.assertIn("after waiting 3s", stderr)
+        for _, handle in held:
+            handle.close()
+
+    def test_busy_rpc_port_fails_the_run_before_launch(self):
+        self.lock_directory()
+        calls = []
+        with mock.patch.object(sys, "argv", self.base_argv()), \
+                mock.patch.object(emulator_run, "recover_slot"), \
+                mock.patch.object(emulator_run, "rpc_port_free", lambda port: False), \
+                mock.patch.object(emulator_run, "run_attempt", lambda *a: calls.append(a)), \
+                mock.patch("sys.stdout", io.StringIO()), mock.patch("sys.stderr", io.StringIO()) as stderr:
+            self.assertEqual(emulator_run.main(), 1)
+        self.assertEqual(calls, [])
+        self.assertIn("UDP port 45987 is in use", stderr.getvalue())
+        # the slot is free again afterwards
+        slot, handle = emulator_run.acquire_slot()
+        self.assertEqual(slot, 0)
+        handle.close()
+
+    def test_sd_file_and_wait_options_are_parsed(self):
+        host = Path(self.temporary.name) / "host.txt"
+        host.write_text("x", encoding="utf-8")
+        argv = self.base_argv("--sd-file", "flush-explicit=", "--sd-file", f"a/b.txt={host}", "--wait-lock", "90")
+        with mock.patch.object(sys, "argv", argv):
+            options = emulator_run.parse_args()
+        self.assertEqual(options.sd_files, [("flush-explicit", None), ("a/b.txt", host.resolve())])
+        self.assertEqual(options.wait_lock, 90)
+        self.assertFalse(options.output_given)
+        with mock.patch.object(sys, "argv", self.base_argv()):
+            options = emulator_run.parse_args()
+        self.assertEqual((options.sd_files, options.wait_lock), ([], 0))
+        for bad in (["--sd-file", "x=", "--sd-file", "x="], ["--sd-file", "../x="], ["--wait-lock", "-1"]):
+            with mock.patch.object(sys, "argv", self.base_argv(*bad)), \
+                    mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+                emulator_run.parse_args()
+
+
+def socket_free_port():
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.bind(("", 0))
+        return probe.getsockname()[1]
 
 
 if __name__ == "__main__":
