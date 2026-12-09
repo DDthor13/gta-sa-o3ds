@@ -15,6 +15,16 @@ bool gfxReady;
 u64 hostNow;
 char text[8192];
 PrintConsole console;
+u8 bottomFrame[240 * 320 * 2];
+int flushCount;
+int presentCount;
+int presentWithoutFlush;
+int topCalls;
+int hasStereoCalls;
+bool flushPending;
+u32 lastFlushSize;
+const void *lastFlushAddress;
+char textAtFlush[8192];
 
 #define CHECK(condition) do { if (!(condition)) { printf("FAIL line %d: %s\n", __LINE__, #condition); failures++; } } while (0)
 
@@ -32,6 +42,44 @@ extern "C" void LightLock_Lock(LightLock *) {}
 extern "C" void LightLock_Unlock(LightLock *) {}
 
 extern "C" void gfxInitDefault() { gfxReady = true; }
+
+extern "C" u8 *gfxGetFramebuffer(gfxScreen_t screen, gfx3dSide_t, u16 *width, u16 *height)
+{
+    CHECK(screen == GFX_BOTTOM);
+    *width = 240;
+    *height = 320;
+    return bottomFrame;
+}
+
+extern "C" GSPGPU_FramebufferFormat gfxGetScreenFormat(gfxScreen_t screen)
+{
+    CHECK(screen == GFX_BOTTOM);
+    return GSP_RGB565_OES;
+}
+
+extern "C" u32 gspGetBytesPerPixel(GSPGPU_FramebufferFormat format) { return format == GSP_RGB565_OES ? 2 : 3; }
+
+extern "C" Result GSPGPU_FlushDataCache(const void *address, u32 size)
+{
+    flushCount++;
+    flushPending = true;
+    lastFlushAddress = address;
+    lastFlushSize = size;
+    memcpy(textAtFlush, text, sizeof(text));
+    return 0;
+}
+
+extern "C" void gfxScreenSwapBuffers(gfxScreen_t screen, bool hasStereo)
+{
+    presentCount++;
+    if (screen != GFX_BOTTOM)
+        topCalls++;
+    if (hasStereo)
+        hasStereoCalls++;
+    if (!flushPending)
+        presentWithoutFlush++;
+    flushPending = false;
+}
 
 extern "C" PrintConsole *consoleInit(gfxScreen_t, PrintConsole *)
 {
@@ -70,11 +118,18 @@ int main()
     PortDiagScreenInit();
     CHECK(initCount == 1);
     CHECK(Contains("state: startup"));
+    // One refresh: bottom-only flush of the finished text, then present.
+    CHECK(flushCount == 1 && presentCount == 1);
+    CHECK(lastFlushAddress == bottomFrame && lastFlushSize == 240 * 320 * 2);
+    CHECK(strcmp(textAtFlush, text) == 0);
+    CHECK(topCalls == 0 && hasStereoCalls == 0 && presentWithoutFlush == 0);
 
     PortDiagScreenState("GS_INIT_ONCE");
     hostNow = 500;
     PortDiagScreenFrame(hostNow * 1000000);
     CHECK(Contains("state: startup"));
+    // A throttled call neither flushes nor presents.
+    CHECK(flushCount == 1 && presentCount == 1);
 
     hostNow = 1100;
     PortDiagScreenFrame(1000000000);
@@ -84,6 +139,8 @@ int main()
     CHECK(Contains("linear free: 8 KiB"));
     CHECK(Contains("VRAM free: 16 KiB"));
     CHECK(Contains("stream: 2 + 1 KiB"));
+    CHECK(flushCount == 2 && presentCount == 2);
+    CHECK(strcmp(textAtFlush, text) == 0);
 
     hostNow = 1200;
     PortDiagScreenFailure("asset open", "models/gta3.img", 2);
@@ -116,6 +173,8 @@ int main()
     CHECK(Contains("grant 98304 of 126976 KiB (full)"));
     CHECK(Contains("second failure errno=3 data/gta.dat"));
 
+    CHECK(flushCount == presentCount);
+    CHECK(topCalls == 0 && hasStereoCalls == 0 && presentWithoutFlush == 0);
     if (failures) {
         printf("%d checks failed\n", failures);
         return 1;
