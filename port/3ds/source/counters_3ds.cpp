@@ -7,6 +7,7 @@
 
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
+#include "memory_3ds.h"
 
 extern "C" {
 extern u32 __ctru_linear_heap;
@@ -343,6 +344,15 @@ void WriteLog(const Totals &t)
     // task-6.29: periodic, batched
     PortDiagReport("counters", detail);
     WriteDrawCost(t);
+
+    // task-6.28: both pools and substitutions, KiB
+    PortMemoryUsage usage;
+    PortMemoryGetUsage(&usage);
+    snprintf(detail, sizeof(detail), "texture=%lu/%lu queued=%lu streaming=%lu/%lu substituted=%u",
+             (unsigned long)(usage.textureUsed / 1024), (unsigned long)(usage.textureBudget / 1024),
+             (unsigned long)(usage.textureQueued / 1024), (unsigned long)(usage.streamingResident / 1024),
+             (unsigned long)(usage.streamingBudget / 1024), usage.degradedTextures);
+    PortDiagReport("counters pools", detail);
 }
 
 // Close the interval: screen each, log every fifth

@@ -12,7 +12,14 @@
 // - citro3d command buffer 262,144 bytes
 // - audio output 8,192 bytes
 // - headroom 256 KiB, 18.1 MiB total, rounded up
+// - task-6.28: now an 11 MiB pool plus the reserve
 #define GTASA_3DS_LINEAR_MIN (19 * 1024 * 1024)
+
+// task-6.28: pools sized from the split
+// - linear reserve: everything but textures, 6.2 MB measured
+// - heap reserve: everything but streaming, 27-28 MB measured
+#define GTASA_3DS_LINEAR_RESERVE (8 * 1024 * 1024)
+#define GTASA_3DS_HEAP_RESERVE (28 * 1024 * 1024)
 
 // Message-only start: gfx, bottom console, main stack.
 #define GTASA_3DS_SCREEN_HEAP (4 * 1024 * 1024)
@@ -31,6 +38,9 @@ struct PortHeapSplit {
     unsigned int heap;
     unsigned int linear;
     PortHeapMode mode;
+    // task-6.28: texture pool and streaming counter
+    unsigned int texture;
+    unsigned int streaming;
 };
 
 // granted: memory left after the image is committed.
