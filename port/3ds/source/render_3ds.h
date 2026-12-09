@@ -35,8 +35,19 @@ struct PortWorldLights {
     int directionals;
 };
 
+// Which pipeline issued a draw
+enum PortDrawClass {
+    PORT_DRAW_SECTOR,
+    PORT_DRAW_ATOMIC,
+    PORT_DRAW_BUILDING,
+    PORT_DRAW_BUILDING_DN,
+    PORT_DRAW_IM3D,
+    PORT_DRAW_CLASSES,
+};
+
 // One indexed draw of buffered vertices
 struct PortWorldMesh {
+    PortDrawClass drawClass;
     // Linear memory, flushed before the frame ends
     const PortWorldVertex *vertices;
     const RwUInt16 *indices;

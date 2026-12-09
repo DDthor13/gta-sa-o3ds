@@ -3,6 +3,7 @@ project(gtasa-3ds-reusable C CXX ASM)
 
 option(GTASA_3DS_DIAGNOSTICS_SCREEN "Show bottom-screen diagnostics in test builds" ON)
 set(GTASA_3DS_TEST_GRANT_MIB 0 CACHE STRING "Test builds: pretend the memory grant is this many MiB; 0 is off")
+set(GTASA_3DS_RENDER_DEBUG 0 CACHE STRING "Test builds: world colour debug mode (render_3ds.cpp); 0 is off")
 
 get_filename_component(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../.. ABSOLUTE)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -189,6 +190,10 @@ add_dependencies(gtasa_platform gtasa_3ds_shaders)
 set_property(SOURCE ${PLATFORM_GAME_SOURCES} APPEND PROPERTY COMPILE_OPTIONS ${GAME_CXX_OPTIONS})
 # libctru's enum sizes for its struct layouts
 set_property(SOURCE source/ctru_abi_3ds.c APPEND PROPERTY COMPILE_OPTIONS -fshort-enums)
+if(GTASA_3DS_RENDER_DEBUG GREATER 0)
+  set_property(SOURCE source/render_3ds.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+               GTASA_3DS_RENDER_DEBUG=${GTASA_3DS_RENDER_DEBUG})
+endif()
 
 # task-5.11: bit-fields next to enums must lay out alike under both enum sizes
 # - the probe is built with each setting and the bytes are compared
