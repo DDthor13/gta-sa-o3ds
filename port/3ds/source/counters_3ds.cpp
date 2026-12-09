@@ -180,6 +180,8 @@ struct Sample {
 Sample sample;
 Totals screen;
 Totals logged;
+// task-7.13: since the last snap
+Totals snapped;
 unsigned long long intervalStart;
 unsigned intervals;
 // Logging cost, charged to the next frame
@@ -455,14 +457,18 @@ void WriteDrawCost(const Totals &t)
 // task-6.35: visibility and draw classes, per frame
 // - classes as draws/primitives/model triangles
 // - primitives count strip degenerates
-void WriteVisibility(const Totals &t)
+// task-7.13: a label makes it a snap line
+void WriteVisibility(const Totals &t, const char *label = NULL)
 {
     const unsigned long long *v = t.visibility;
     const unsigned long long *d = t.classDraws;
     const unsigned long long *n = t.classTriangles;
     const unsigned long long *m = t.classModelTriangles;
-    char detail[360];
-    snprintf(detail, sizeof(detail),
+    // task-7.13: superseded, room for the label
+    // char detail[360];
+    char detail[384];
+    size_t start = label ? (size_t)snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    snprintf(detail + start, sizeof(detail) - start,
              "considered=%lu tested=%lu offscreen=%lu occluded=%lu occluders=%lu smallCut=%lu submitted=%lu small=%lu "
              "repeats=%lu pairs=%lu pairTris=%lu culled=%lu/%lu detail=%lu/%lu/%lu far=%lu/%lu/%lu "
              "vehicle=%lu/%lu/%lu char=%lu/%lu/%lu rest=%lu/%lu",
@@ -477,11 +483,12 @@ void WriteVisibility(const Totals &t)
              PerFrame(t, m[PORT_ENTITY_VEHICLE]), PerFrame(t, d[PORT_ENTITY_CHARACTER]),
              PerFrame(t, n[PORT_ENTITY_CHARACTER]), PerFrame(t, m[PORT_ENTITY_CHARACTER]),
              PerFrame(t, d[PORT_ENTITY_REST]), PerFrame(t, n[PORT_ENTITY_REST]));
-    PortDiagReport("visibility", detail);
+    PortDiagReport(label ? "visibility snap" : "visibility", detail);
 }
 
 // One log line; times in microseconds per frame
-void WriteLog(const Totals &t)
+// task-7.13: a label makes it a snap line
+void WriteLog(const Totals &t, const char *label = NULL)
 {
     // task-8.6: superseded, room for the blanket figure
     // char detail[300];
@@ -489,9 +496,12 @@ void WriteLog(const Totals &t)
     // char detail[340];
     // task-6.31: superseded, room for place and memory
     // char detail[360];
-    char detail[480];
+    // task-7.13: superseded, room for the label
+    // char detail[480];
+    char detail[512];
     unsigned long rate = PresentRate10(t);
-    snprintf(detail, sizeof(detail),
+    size_t start = label ? (size_t)snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    snprintf(detail + start, sizeof(detail) - start,
              "n=%u frame=%lu/%lu fps=%lu.%lu update=%lu render=%lu end=%lu vsync=%lu gpuWait=%lu rest=%lu skin=%lu "
              "tex=%lu screen=%lu flush=%lux%lu blanket=%ld gpu=%lu draws=%lu/%lu tris=%lu verts=%lu gx=%lu/%lu "
              "skinned=%lu/%lu stream=%u/%luKiB/%luus log=%u/%luus refresh=%lu self=%lu",
@@ -517,9 +527,9 @@ void WriteLog(const Totals &t)
     tour.heapMin = 0;
     tour.linearMin = 0;
     // task-6.29: periodic, batched
-    PortDiagReport("counters", detail);
+    PortDiagReport(label ? "counters snap" : "counters", detail);
     WriteDrawCost(t);
-    WriteVisibility(t);
+    WriteVisibility(t, label);
 
     // task-6.28: both pools and substitutions, KiB
     PortMemoryUsage usage;
@@ -635,6 +645,26 @@ void WriteUpdateLog(const Totals &t)
 }
 #endif
 
+// task-7.13: snap line, then restart the snap
+void Snap(const char *label)
+{
+    Totals stream;
+    memset(&stream, 0, sizeof(stream));
+    stream.streamReads = __sync_lock_test_and_set(&streamReads, 0);
+    stream.streamKiB = __sync_lock_test_and_set(&streamKiB, 0);
+    stream.streamUs = __sync_lock_test_and_set(&streamUs, 0);
+    stream.logLines = __sync_lock_test_and_set(&logLines, 0);
+    stream.logUs = __sync_lock_test_and_set(&logUs, 0);
+    Add(screen, stream);
+    Add(logged, stream);
+    Add(snapped, stream);
+    if (strcmp(label, "-") != 0) {
+        SampleMemory();
+        WriteLog(snapped, label);
+    }
+    memset(&snapped, 0, sizeof(snapped));
+}
+
 // Close the interval: screen each, log every fifth
 void EndInterval(unsigned long long now)
 {
@@ -647,6 +677,7 @@ void EndInterval(unsigned long long now)
     stream.logUs = __sync_lock_test_and_set(&logUs, 0);
     Add(screen, stream);
     Add(logged, stream);
+    Add(snapped, stream);
     SampleMemory();
     ShowScreen(screen);
 #ifdef GTASA_3DS_UPDATE_STAGES
@@ -940,6 +971,11 @@ void PortCountersPlace(float x, float y, float z)
         PortCountersOrigin();
 }
 
+void PortCountersSnap(const char *label)
+{
+    Snap(label);
+}
+
 void PortCountersOrigin()
 {
     tour.originX = tour.x;
@@ -1008,6 +1044,7 @@ void PortCountersFrameEnd()
     t.rest = t.frame > named ? t.frame - named : 0;
     Add(screen, t);
     Add(logged, t);
+    Add(snapped, t);
     sample.start = 0;
     if (now - intervalStart < INTERVAL_TICKS)
         return;
