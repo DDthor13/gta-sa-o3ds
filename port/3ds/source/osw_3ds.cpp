@@ -51,6 +51,7 @@ RwBool dontCreateVideoPlayer = TRUE;
 
 extern "C" {
 D3DGAMMARAMP savedGamma;
+uint32_t __stacksize__ __attribute__((used, section(".data.__stacksize__"))) = GTASA_3DS_MAIN_STACK_SIZE;
 }
 
 void PortMakeUserDirectories();
@@ -479,7 +480,9 @@ extern "C" BOOL WINAPI SetCursorPos(int, int)
 
 int main(int, char **)
 {
+    osSetSpeedupEnable(true);
     bool firstRun = true;
+    bool menuMemoryLogged = false;
     RwV2d pos;
 
     PortDiagScreenInit();
@@ -579,9 +582,15 @@ int main(int, char **)
                 PortDiagEvent("state", "GS_FRONTEND");
                 PortMemorySnapshot("frontend");
                 CLoadingScreen::DoPCTitleFadeOut();
+                CLoadingScreen::Shutdown(false);
+                PortMemorySnapshot("splash release");
                 break;
             case GS_FRONTEND:
                 RsEventHandler(rsFRONTENDIDLE, NULL);
+                if (!menuMemoryLogged) {
+                    PortMemorySnapshot("menu");
+                    menuMemoryLogged = true;
+                }
                 // task-6.1: superseded automatic frontend exit.
                 // FrontEndMenuManager.m_field5c = false;
                 // CTimer::EndUserPause();

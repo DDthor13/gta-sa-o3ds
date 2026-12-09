@@ -15,6 +15,8 @@ extern unsigned char __tls_start[];
 extern unsigned char __tls_end[];
 
 extern "C" {
+extern unsigned char *portMainStackBottom;
+extern unsigned char *portMainStackTop;
 void *__real_malloc(size_t size);
 void *__real_calloc(size_t count, size_t size);
 void *__real_realloc(void *memory, size_t size);
@@ -66,6 +68,7 @@ volatile uint32_t workerCurrent;
 volatile uint32_t workerHighWater;
 volatile uint32_t workerUsedHighWater;
 volatile uint32_t workerLastUsed;
+volatile uint32_t mainStackHighWater;
 
 void RaiseHighWater(volatile uint32_t *highWater, uint32_t value)
 {
@@ -75,6 +78,19 @@ void RaiseHighWater(volatile uint32_t *highWater, uint32_t value)
         if (previous >= value)
             return;
     } while (!__sync_bool_compare_and_swap(highWater, previous, value));
+}
+
+size_t MeasureMainStack()
+{
+    if (!portMainStackBottom || portMainStackTop <= portMainStackBottom)
+        return 0;
+    size_t size = (size_t)(portMainStackTop - portMainStackBottom);
+    size_t unused = 0;
+    while (unused < size && portMainStackBottom[unused] == 0xa5)
+        unused++;
+    size_t used = size - unused;
+    RaiseHighWater(&mainStackHighWater, (uint32_t)used);
+    return used;
 }
 
 bool AddCurrent(volatile uint32_t *current, uint32_t amount, uint32_t limit)
@@ -315,6 +331,9 @@ void PortMemorySnapshot(const char *stage)
     char detail[256];
     struct mallinfo info = mallinfo();
     size_t staticBytes = (size_t)(__end__ - __start__);
+    size_t mainStackSize = portMainStackBottom && portMainStackTop > portMainStackBottom
+                               ? (size_t)(portMainStackTop - portMainStackBottom) : 0;
+    size_t mainStackUsed = MeasureMainStack();
 
     snprintf(detail, sizeof(detail), "%s static=%lu/%u appFree=%lu heap=%lu heapHW=%lu/%u arena=%lu inUse=%lu free=%lu",
              stage, (unsigned long)staticBytes, GTASA_3DS_STATIC_IMAGE_BUDGET,
@@ -342,9 +361,10 @@ void PortMemorySnapshot(const char *stage)
              (unsigned long)renderTargetHighWater, GTASA_3DS_RENDER_TARGET_BUDGET);
     PortDiagEvent("memory renderer", detail);
 
-    snprintf(detail, sizeof(detail), "%s stacks=%lu stacksHW=%lu/%u usedLast=%lu usedHW=%lu linearFree=%lu vramFree=%lu",
+    snprintf(detail, sizeof(detail), "%s stacks=%lu stacksHW=%lu/%u usedLast=%lu usedHW=%lu mainUsed=%lu mainHW=%lu mainSize=%lu linearFree=%lu vramFree=%lu",
              stage, (unsigned long)workerCurrent, (unsigned long)workerHighWater, GTASA_3DS_WORKER_STACK_BUDGET,
-             (unsigned long)workerLastUsed, (unsigned long)workerUsedHighWater,
+             (unsigned long)workerLastUsed, (unsigned long)workerUsedHighWater, (unsigned long)mainStackUsed,
+             (unsigned long)mainStackHighWater, (unsigned long)mainStackSize,
              (unsigned long)linearSpaceFree(), (unsigned long)vramSpaceFree());
     PortDiagEvent("memory workers", detail);
 }
