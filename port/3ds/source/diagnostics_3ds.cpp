@@ -229,8 +229,8 @@ size_t FormatLine(char *line, size_t size, const char *text)
 bool IsMeasurement(const char *text)
 {
     static const char *const prefixes[] = {
-        "counters snap: ", "visibility snap: ", "test input: snap: ", "test input: script loaded",
-        "test input: script error", "test switch: player control", "exit requested: ",
+        "counters snap: ",           "visibility snap: ",        "visibility rest snap: ", "test input: snap: ",
+        "test input: script loaded", "test input: script error", "test switch: player control", "exit requested: ",
     };
     for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++)
         if (strncmp(text, prefixes[i], strlen(prefixes[i])) == 0)

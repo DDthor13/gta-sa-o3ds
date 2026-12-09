@@ -73,8 +73,10 @@ const u32 GX_WORDS_PER_WORLD_DRAW = 512;
 // const unsigned SCENE_REPORT_INTERVAL = 64;
 // Scene counters are reported this often
 const u64 SCENE_REPORT_TICKS = 10ULL * SYSCLOCK_ARM11;
-// Per-frame Im3D vertices and indices
-const size_t TRANSIENT_BYTES = 1024 * 1024;
+// task-6.53: superseded, Im3D alone
+// const size_t TRANSIENT_BYTES = 1024 * 1024;
+// Per-frame Im3D and grass vertices and indices
+const size_t TRANSIENT_BYTES = 2 * 1024 * 1024;
 // Linear fog amount ramp on texture unit 1
 const RwUInt32 FOG_RAMP_WIDTH = 128;
 const RwUInt32 FOG_RAMP_HEIGHT = 8;
@@ -3089,11 +3091,15 @@ void PortRenderRejectMesh(const char *reason)
     frameStats.rejected++;
 }
 
-void *PortRenderTransientAlloc(size_t bytes)
+void *PortRenderTransientAlloc(size_t bytes, size_t keep)
 {
     // 16-byte steps keep attributes aligned
     size_t aligned = (bytes + 15) & ~(size_t)15;
-    if (!transientBuffer || !frameActive || aligned > TRANSIENT_BYTES - transientUsed)
+    // task-6.53: superseded, nothing kept free
+    // if (!transientBuffer || !frameActive || aligned > TRANSIENT_BYTES - transientUsed)
+    //     return NULL;
+    size_t room = TRANSIENT_BYTES - transientUsed;
+    if (!transientBuffer || !frameActive || keep > room || aligned > room - keep)
         return NULL;
     void *memory = transientBuffer + transientUsed;
     transientUsed += aligned;
