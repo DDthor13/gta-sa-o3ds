@@ -28,3 +28,8 @@ target_compile_features(diagnostics_screen_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(diagnostics_screen_3ds_test PRIVATE GTASA_3DS_DIAGNOSTICS_SCREEN=1)
 target_include_directories(diagnostics_screen_3ds_test PRIVATE stubs ../include ../source ../../linux)
 add_test(NAME diagnostics_screen_3ds COMMAND diagnostics_screen_3ds_test)
+
+add_executable(heap_split_3ds_test heap_split_3ds.cpp ../source/heap_split_3ds.cpp)
+target_compile_features(heap_split_3ds_test PRIVATE cxx_std_98)
+target_include_directories(heap_split_3ds_test PRIVATE ../include ../source)
+add_test(NAME heap_split_3ds COMMAND heap_split_3ds_test)

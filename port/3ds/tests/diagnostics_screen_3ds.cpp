@@ -106,6 +106,16 @@ int main()
     CHECK(Contains("state: GS_FRONTEND"));
     CHECK(Contains("second failure errno=3 data/gta.dat"));
 
+    hostNow = 4000;
+    PortDiagScreenGrant("grant 98304 of 126976 KiB (full)\nheap 36864 KiB, linear 61440 KiB");
+    CHECK(Contains("grant 98304 of 126976 KiB (full)"));
+    CHECK(Contains("heap 36864 KiB, linear 61440 KiB"));
+    hostNow = 5200;
+    PortDiagScreenState("GS_PLAYING_GAME");
+    CHECK(Contains("state: GS_PLAYING_GAME"));
+    CHECK(Contains("grant 98304 of 126976 KiB (full)"));
+    CHECK(Contains("second failure errno=3 data/gta.dat"));
+
     if (failures) {
         printf("%d checks failed\n", failures);
         return 1;
