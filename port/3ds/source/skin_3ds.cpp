@@ -22,6 +22,7 @@ extern "C" {
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "gpu_release_3ds.h"
+#include "memory_3ds.h"
 #include "pipeline_3ds.h"
 #include "render_3ds.h"
 #include "skin_3ds.h"
@@ -383,6 +384,8 @@ const PortWorldVertex *PortSkinAtomic(RpAtomic *atomic, RpGeometry *geometry, Rp
     size_t bytes = (size_t)geometry->numVertices * sizeof(PortWorldVertex);
     PortWorldVertex *vertices = (PortWorldVertex *)RingAlloc(bytes);
     if (!vertices) {
+        // task-6.62: the pool yields before the next frame
+        PortMemoryLinearShortfall(bytes);
         if (!dropped++)
             PortDiagFailure("skin ring", NULL, 0);
         return NULL;

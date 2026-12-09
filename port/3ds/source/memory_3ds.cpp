@@ -1,6 +1,7 @@
 #include <3ds.h>
 
 #include "diagnostics_3ds.h"
+#include "gpu_release_3ds.h"
 #include "memory_3ds.h"
 
 #include <errno.h>
@@ -550,7 +551,35 @@ size_t PortMemoryTexturePoolFree()
 {
     // Queued storage is freed before reuse
     uint32_t used = textureLinearCurrent - textureQueuedCurrent;
-    return used < textureBudget ? textureBudget - used : 0;
+    // task-6.62: superseded, the budget alone
+    // return used < textureBudget ? textureBudget - used : 0;
+    size_t room = used < textureBudget ? textureBudget - used : 0;
+    // task-6.62: the pool yields to geometry
+    size_t linear = PortMemoryLinearRoom();
+    return linear < room ? linear : room;
+}
+
+// task-6.62: main thread only
+size_t linearShortfall;
+
+void PortMemoryLinearShortfall(size_t bytes)
+{
+    linearShortfall += bytes;
+}
+
+size_t PortMemoryTakeLinearShortfall()
+{
+    size_t bytes = linearShortfall;
+    linearShortfall = 0;
+    return bytes;
+}
+
+size_t PortMemoryLinearRoom()
+{
+    PortGpuReleaseStats release;
+    PortGpuReleaseStatsGet(&release);
+    size_t free = linearSpaceFree() + release.pendingBytes;
+    return free > GTASA_3DS_LINEAR_SPARE ? free - GTASA_3DS_LINEAR_SPARE : 0;
 }
 
 void PortMemoryTextureAlloc(size_t bytes, int onVram)

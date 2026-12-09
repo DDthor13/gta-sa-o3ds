@@ -24,6 +24,7 @@
 #include "input_3ds.h"
 #include "input_script_3ds.h"
 #include "persistence_3ds.h"
+#include "render_3ds.h"
 #include "stream_counters_3ds.h"
 #include "Audio/AudioEngine.h"
 #include "Audio/AEStreamingChannel.h"
@@ -518,6 +519,9 @@ void TestInputCommandUpdate()
                 PortDiagEvent("test input: snap", detail);
             }
             PortCountersSnap(step.label);
+            // task-6.62: linear memory at the snap
+            if (strcmp(step.label, "-") != 0)
+                PortRenderLinearSnap(step.label);
             break;
         case PORT3DS_SCRIPT_TIME:
             CClock::SetGameClock(step.args[0], step.args[1], 0);

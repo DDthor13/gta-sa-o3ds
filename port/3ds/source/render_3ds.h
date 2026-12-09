@@ -122,4 +122,7 @@ void *PortRenderTransientAlloc(size_t bytes, size_t keep = 0);
 void PortRenderGeometryAlloc(size_t bytes);
 void PortRenderGeometryFree(size_t bytes);
 
+// task-6.62: linear memory figures tagged for a snap
+void PortRenderLinearSnap(const char *label);
+
 #endif

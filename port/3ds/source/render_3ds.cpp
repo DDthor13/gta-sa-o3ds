@@ -324,6 +324,15 @@ u32 blankAnchorCount;
 bool blankAnchored;
 unsigned droppedDraws;
 unsigned releaseWaits;
+// task-6.62: textures refused by linear memory
+unsigned textureLinearFails;
+// task-6.62: largest linear allocations, mesh bytes per frame
+size_t largestMesh;
+size_t largestTexture;
+size_t frameMeshBytes;
+size_t frameMeshPeak;
+// task-6.62: refused mesh draws since start
+unsigned long rejectedTotal;
 float commandPeak;
 int projectionUniform;
 
@@ -1193,6 +1202,20 @@ bool TexturePoolFits(size_t bytes)
     return gpuTextureBytes <= budget && bytes <= budget - gpuTextureBytes;
 }
 
+// task-6.62: free pending storage between frames
+// - false when nothing was pending
+bool ReleaseDeferred()
+{
+    PortGpuReleaseStats stats;
+    PortGpuReleaseStatsGet(&stats);
+    if (!stats.pending)
+        return false;
+    C3Di_RenderQueueWaitDone();
+    PortGpuReleaseFrameBegin();
+    releaseWaits++;
+    return true;
+}
+
 bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool alpha, bool degrade)
 {
     RwUInt32 width = PowerOfTwo(raster->width);
@@ -1228,12 +1251,22 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
     // C3D_TexInitParams params = {(u16)width, (u16)height, (u8)maxLevel,
     //                             alpha ? GPU_RGBA4 : GPU_RGB565, GPU_TEX_2D, false};
     C3D_TexInitParams params = {(u16)width, (u16)height, (u8)maxLevel, gpuFormat, GPU_TEX_2D, false};
-    if (!C3D_TexInitWithParams(&data->texture, NULL, params))
+    bool created = C3D_TexInitWithParams(&data->texture, NULL, params);
+    // task-6.62: between frames, release deferred storage first
+    if (!created && !frameActive && ReleaseDeferred())
+        created = C3D_TexInitWithParams(&data->texture, NULL, params);
+    if (!created) {
+        // task-6.62: pool had room, linear did not
+        if (!textureLinearFails++)
+            PortDiagFailure("texture linear memory", NULL, 0);
         return degrade && DegradeTexture(data, maxLevel, alpha, bytes);
+    }
     data->allocated = true;
     data->alpha = alpha;
     data->levels = (RwUInt32)maxLevel + 1;
     data->gpuBytes = bytes;
+    if (bytes > largestTexture)
+        largestTexture = bytes;
     gpuTextureBytes += bytes;
     PortMemoryTextureAlloc(bytes, false);
     C3D_TexSetWrap(&data->texture, GPU_REPEAT, GPU_REPEAT);
@@ -2544,6 +2577,7 @@ void ReportScene()
     sceneTotals.indices += frameStats.indices;
     sceneTotals.whiteDraws += frameStats.whiteDraws;
     sceneTotals.rejected += frameStats.rejected;
+    rejectedTotal += frameStats.rejected;
     sceneTotals.offscreen += frameStats.offscreen;
     sceneTotals.cameraTextureDraws += frameStats.cameraTextureDraws;
     sceneTotals.filterQuads += frameStats.filterQuads;
@@ -2571,12 +2605,12 @@ void ReportScene()
     char detail[256];
     snprintf(detail, sizeof(detail),
              "scene draws=%u vertices=%u indices=%u white=%u rejected=%u offscreen=%u gx=%lu geometry=%lu/%lu "
-             "transient=%lu frameUs=%lu degraded=%u fog=%d/%d/%08lx camtex=%u filter=%u",
+             "transient=%lu frameUs=%lu degraded=%u texLinear=%u fog=%d/%d/%08lx camtex=%u filter=%u",
              sceneTotals.draws / sceneFrames, sceneTotals.vertices / sceneFrames, sceneTotals.indices / sceneFrames,
              sceneTotals.whiteDraws / sceneFrames, sceneTotals.rejected, sceneTotals.offscreen / sceneFrames,
              (unsigned long)(C3D_GetCmdBufUsage() * GX_COMMAND_BUFFER_BYTES), (unsigned long)geometryBytes,
              (unsigned long)geometryPeak, (unsigned long)transientPeak, frameUs, usage.degradedTextures,
-             (int)view.fogStart, (int)view.farPlane, (unsigned long)state.fogColor,
+             textureLinearFails, (int)view.fogStart, (int)view.farPlane, (unsigned long)state.fogColor,
              sceneTotals.cameraTextureDraws / sceneFrames, sceneTotals.filterQuads / sceneFrames);
     // task-6.29: periodic, batched
     PortDiagReport("renderer", detail);
@@ -3113,6 +3147,11 @@ void PortRenderGeometryAlloc(size_t bytes)
     geometryBytes += bytes;
     if (geometryBytes > geometryPeak)
         geometryPeak = geometryBytes;
+    if (bytes > largestMesh)
+        largestMesh = bytes;
+    frameMeshBytes += bytes;
+    if (frameMeshBytes > frameMeshPeak)
+        frameMeshPeak = frameMeshBytes;
 }
 
 void PortRenderGeometryFree(size_t bytes)
@@ -3338,6 +3377,14 @@ RwBool RasterUnlockPalette(void *, void *rasterIn, RwInt32)
 }
 
 // Log GX command-buffer use, sparsely
+// task-6.62: linear figures, periodic and per snap
+void FormatLinear(char *detail, size_t size)
+{
+    snprintf(detail, size, "largestMesh=%lu largestTexture=%lu frameMeshes=%lu room=%lu texLinear=%u rejected=%lu",
+             (unsigned long)largestMesh, (unsigned long)largestTexture, (unsigned long)frameMeshPeak,
+             (unsigned long)PortMemoryLinearRoom(), textureLinearFails, rejectedTotal);
+}
+
 void ReportCommandBuffer()
 {
     float usage = C3D_GetCmdBufUsage();
@@ -3356,6 +3403,10 @@ void ReportCommandBuffer()
     snprintf(detail, sizeof(detail), "release pending=%lu bytes=%lu peak=%lu peakBytes=%lu released=%lu waits=%u",
              (unsigned long)release.pending, (unsigned long)release.pendingBytes, (unsigned long)release.peak,
              (unsigned long)release.peakBytes, release.released, releaseWaits);
+    PortDiagReport("renderer", detail);
+    // task-6.62: what the linear spare must hold
+    size_t used = (size_t)snprintf(detail, sizeof(detail), "linear ");
+    FormatLinear(detail + used, sizeof(detail) - used);
     PortDiagReport("renderer", detail);
     // task-6.8: cache totals with each report
     // task-6.29: superseded immediate totals
@@ -3477,6 +3528,7 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         C3D_RenderTargetClear(topTarget, C3D_CLEAR_ALL, 0x000000ff, 0);
         // The GPU finished reading the ring
         transientUsed = 0;
+        frameMeshBytes = 0;
         memset(&frameStats, 0, sizeof(frameStats));
         debugDrawCount = 0;
         colourFilter.pending = false;
@@ -3876,6 +3928,15 @@ RwBool System(RwInt32 request, void *out, void *, RwInt32 in)
 }
 
 }  // namespace
+
+void PortRenderLinearSnap(const char *label)
+{
+    char detail[192];
+    size_t used = (size_t)snprintf(detail, sizeof(detail), "label=%s ", label);
+    if (used < sizeof(detail))
+        FormatLinear(detail + used, sizeof(detail) - used);
+    PortDiagReport("renderer linear snap", detail);
+}
 
 extern "C" RwDevice *_rwDeviceGetHandle(void)
 {
