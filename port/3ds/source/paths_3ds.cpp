@@ -27,6 +27,8 @@ const char FLUSH_EXPLICIT_MARKER[] = "sdmc:/3ds/gtasa/user/flush-explicit";
 // task-8.9: port threads stay on core 0
 const char CORE0_ONLY_MARKER[] = "sdmc:/3ds/gtasa/user/core0-only";
 const char DRAW_DISTANCE_FILE[] = "sdmc:/3ds/gtasa/user/draw-distance";
+// task-6.49: texture and streaming caps, MiB
+const char MEMORY_CAPS_FILE[] = "sdmc:/3ds/gtasa/user/memory-caps";
 // task-6.34: CD-order, unbounded streaming for comparison
 const char STREAM_LEGACY_MARKER[] = "sdmc:/3ds/gtasa/user/stream-legacy";
 const size_t MAX_CACHED_DIRECTORIES = 64;
@@ -283,6 +285,18 @@ bool PortTestCore0Requested()
 int PortReadDrawDistanceFile(char *text, unsigned size)
 {
     FILE *file = fopen(DRAW_DISTANCE_FILE, "rb");
+    if (!file)
+        return -1;
+    size_t length = fread(text, 1, size - 1, file);
+    fclose(file);
+    text[length] = '\0';
+    return (int)length;
+}
+
+// task-6.49: bytes read, -1 when absent
+int PortReadMemoryCapsFile(char *text, unsigned size)
+{
+    FILE *file = fopen(MEMORY_CAPS_FILE, "rb");
     if (!file)
         return -1;
     size_t length = fread(text, 1, size - 1, file);

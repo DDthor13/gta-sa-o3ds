@@ -224,6 +224,20 @@ volatile unsigned streamUs;
 volatile unsigned logLines;
 volatile unsigned logUs;
 volatile unsigned logMaxUs;
+// task-6.49: session totals for the pools line
+// - removals, reloads after a removal, dictionaries
+// - in-view entities without model, 66 ms frames
+// - one bit per resource removed and not reloaded
+const unsigned REMOVED_BITS = 32768;
+unsigned removedCount;
+unsigned long long removedBytes;
+unsigned reloadCount;
+unsigned long long reloadBytes;
+unsigned reloadTxdCount;
+unsigned long long reloadTxdBytes;
+unsigned long missingTotal;
+unsigned slowTotal;
+unsigned char removedBits[REMOVED_BITS / 8];
 Tour tour;
 // Tick reads by this module, and one read's cost
 unsigned tickReads;
@@ -566,10 +580,15 @@ void WriteLog(const Totals &t, const char *label = NULL)
     // task-6.28: both pools and substitutions, KiB
     PortMemoryUsage usage;
     PortMemoryGetUsage(&usage);
-    snprintf(detail, sizeof(detail), "texture=%lu/%lu queued=%lu streaming=%lu/%lu substituted=%u",
+    // task-6.49: session totals appended, KiB
+    snprintf(detail, sizeof(detail),
+             "texture=%lu/%lu queued=%lu streaming=%lu/%lu substituted=%u removed=%u/%lu reloaded=%u/%lu "
+             "reloadedTxd=%u/%lu missing=%lu slow66=%u",
              (unsigned long)(usage.textureUsed / 1024), (unsigned long)(usage.textureBudget / 1024),
              (unsigned long)(usage.textureQueued / 1024), (unsigned long)(usage.streamingResident / 1024),
-             (unsigned long)(usage.streamingBudget / 1024), usage.degradedTextures);
+             (unsigned long)(usage.streamingBudget / 1024), usage.degradedTextures, removedCount,
+             (unsigned long)(removedBytes / 1024), reloadCount, (unsigned long)(reloadBytes / 1024), reloadTxdCount,
+             (unsigned long)(reloadTxdBytes / 1024), missingTotal, slowTotal);
     PortDiagReport("counters pools", detail);
 }
 
@@ -1254,6 +1273,7 @@ void StreamFrameEnd(const Totals &t)
     if (us < SLOW_FRAME_US)
         return;
     s.slowFrames++;
+    slowTotal++;
     if (s.slowLines >= SLOW_LINES)
         return;
     s.slowLines++;
@@ -1379,6 +1399,17 @@ void PortStreamConvertEnd(int index, int kind, unsigned int bytes, unsigned int 
     // Finished models only; parts report no bytes
     if (bytes && kind <= PORT_STREAM_VEHICLE)
         NoteOrder(index, hint, ageMs);
+    // task-6.49: a finished resource removed before
+    unsigned char bit = (unsigned char)(1u << (index % 8));
+    if (bytes && index >= 0 && (unsigned)index < REMOVED_BITS && (removedBits[index / 8] & bit)) {
+        removedBits[index / 8] &= (unsigned char)~bit;
+        reloadCount++;
+        reloadBytes += bytes;
+        if (kind == PORT_STREAM_TXD) {
+            reloadTxdCount++;
+            reloadTxdBytes += bytes;
+        }
+    }
 }
 
 void PortStreamEvictBegin()
@@ -1424,6 +1455,15 @@ void PortStreamPick(int hint, int bestHint)
 void PortStreamMissingInView()
 {
     streamFrame.missing++;
+    missingTotal++;
+}
+
+void PortStreamRemoved(int index, unsigned int bytes)
+{
+    removedCount++;
+    removedBytes += bytes;
+    if (index >= 0 && (unsigned)index < REMOVED_BITS)
+        removedBits[index / 8] |= (unsigned char)(1u << (index % 8));
 }
 
 void PortStreamLoadScene(unsigned int ms, const void *caller)
