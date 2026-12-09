@@ -10,8 +10,8 @@ void PortDiagScreenFrame(unsigned long long frameStartNs);
 void PortDiagScreenGrant(const char *text);
 // Counter lines, shown on the next redraw
 void PortDiagScreenCounters(const char *text);
-// Ticks the last counter block took to print
-unsigned long long PortDiagScreenCountersTicks();
+// Ticks the last refresh took, drawing and present
+unsigned long long PortDiagScreenRefreshTicks();
 #else
 static inline void PortDiagScreenInit() {}
 static inline void PortDiagScreenReset() {}
@@ -20,7 +20,7 @@ static inline void PortDiagScreenFailure(const char *, const char *, int) {}
 static inline void PortDiagScreenFrame(unsigned long long) {}
 static inline void PortDiagScreenGrant(const char *) {}
 static inline void PortDiagScreenCounters(const char *) {}
-static inline unsigned long long PortDiagScreenCountersTicks()
+static inline unsigned long long PortDiagScreenRefreshTicks()
 {
     return 0;
 }

@@ -206,6 +206,11 @@ void PortDiagEvent(const char *event, const char *detail)
 
 void PortDiagFailure(const char *, const char *, int) {}
 
+void PortDiagReport(const char *event, const char *detail)
+{
+    PortDiagEvent(event, detail);
+}
+
 int main()
 {
     TestReservationBudgets();

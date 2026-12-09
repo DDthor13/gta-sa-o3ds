@@ -49,6 +49,8 @@ extern "C" {
 
 void PortMemoryInit();
 void PortMemorySnapshot(const char *stage);
+// Same lines as periodic, batched reports
+void PortMemoryReport(const char *stage);
 void PortMemoryGetUsage(PortMemoryUsage *usage);
 
 unsigned int PortMemoryCapStreamingBuffer(unsigned int sectors);

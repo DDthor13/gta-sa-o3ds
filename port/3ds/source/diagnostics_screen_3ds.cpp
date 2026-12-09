@@ -7,12 +7,16 @@
 #include "platform/platform.h"
 #include "memory_3ds.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
 namespace {
 
 const unsigned long long UPDATE_PERIOD_MS = 1000;
+// Bottom console: 320x240 pixels, 8x8 font
+const int SCREEN_COLUMNS = 40;
+const int SCREEN_ROWS = 30;
 
 LightLock screenLock;
 bool screenReady;
@@ -21,7 +25,15 @@ char lastFailure[160];
 char grantText[128];
 // task-8.5: frame cost counters
 char countersText[480];
-unsigned long long countersTicks;
+// task-6.29: superseded block print time
+// unsigned long long countersTicks;
+unsigned long long refreshTicks;
+// Rows built this refresh, and rows on screen
+char rows[SCREEN_ROWS][SCREEN_COLUMNS + 1];
+char shown[SCREEN_ROWS][SCREEN_COLUMNS + 1];
+int rowCount;
+// False after consoleInit clears the screen
+bool shownValid;
 unsigned long long lastUpdate;
 unsigned long long lastFrameNs;
 // Stops when the main loop stops
@@ -37,6 +49,69 @@ void PresentBottom()
     gfxScreenSwapBuffers(GFX_BOTTOM, false);
 }
 
+// Split at newlines, wrap at the screen width
+void AddRows(const char *text)
+{
+    while (*text && rowCount < SCREEN_ROWS) {
+        int length = 0;
+        while (text[length] && text[length] != '\n' && length < SCREEN_COLUMNS)
+            length++;
+        memcpy(rows[rowCount], text, length);
+        rows[rowCount][length] = '\0';
+        rowCount++;
+        text += length;
+        if (*text == '\n')
+            text++;
+    }
+}
+
+void AddLine(const char *format, ...)
+{
+    char text[96];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(text, sizeof(text), format, args);
+    va_end(args);
+    AddRows(text);
+}
+
+// task-6.29: superseded clear-and-print refresh
+// - libctru flushes both framebuffers per newline
+// void Render(bool force)
+// {
+//     if (!screenReady)
+//         return;
+//     unsigned long long now = osGetTime();
+//     if (!force && now - lastUpdate < UPDATE_PERIOD_MS)
+//         return;
+//     lastUpdate = now;
+//
+//     PortMemoryUsage usage;
+//     PortMemoryGetUsage(&usage);
+//     consoleClear();
+//     iprintf("state: %s\n", currentState);
+//     iprintf("frame: %llu.%03llu ms #%lu\n", lastFrameNs / 1000000, (lastFrameNs % 1000000) / 1000, frameCount);
+//     iprintf("heap free: %lu KiB, %u failed\n", (unsigned long)(usage.freeHeap / 1024), usage.failedAllocations);
+//     iprintf("linear free: %lu KiB\n", (unsigned long)(usage.freeLinear / 1024));
+//     iprintf("VRAM free: %lu KiB\n", (unsigned long)(usage.freeVram / 1024));
+//     iprintf("stream: %lu + %lu KiB\n", (unsigned long)(usage.streamingResident / 1024),
+//             (unsigned long)(usage.streamingBuffers / 1024));
+//     iprintf("degraded: %u tex, %lu KiB\n", usage.degradedTextures, (unsigned long)(usage.degradedBytes / 1024));
+//     if (countersText[0]) {
+//         unsigned long long start = svcGetSystemTick();
+//         iprintf("%s", countersText);
+//         countersTicks = svcGetSystemTick() - start;
+//     }
+//     if (grantText[0])
+//         iprintf("%s\n", grantText);
+//     if (lastFailure[0])
+//         iprintf("last failure:\n%s\n", lastFailure);
+//     PresentBottom();
+// }
+
+// Rewrites changed rows only, without newlines
+// - cursor escapes avoid the per-newline flushes
+// - one bottom flush and present per refresh
 void Render(bool force)
 {
     if (!screenReady)
@@ -45,28 +120,36 @@ void Render(bool force)
     if (!force && now - lastUpdate < UPDATE_PERIOD_MS)
         return;
     lastUpdate = now;
+    unsigned long long start = svcGetSystemTick();
 
     PortMemoryUsage usage;
     PortMemoryGetUsage(&usage);
-    consoleClear();
-    iprintf("state: %s\n", currentState);
-    iprintf("frame: %llu.%03llu ms #%lu\n", lastFrameNs / 1000000, (lastFrameNs % 1000000) / 1000, frameCount);
-    iprintf("heap free: %lu KiB, %u failed\n", (unsigned long)(usage.freeHeap / 1024), usage.failedAllocations);
-    iprintf("linear free: %lu KiB\n", (unsigned long)(usage.freeLinear / 1024));
-    iprintf("VRAM free: %lu KiB\n", (unsigned long)(usage.freeVram / 1024));
-    iprintf("stream: %lu + %lu KiB\n", (unsigned long)(usage.streamingResident / 1024),
+    rowCount = 0;
+    AddLine("state: %s", currentState);
+    AddLine("frame: %llu.%03llu ms #%lu", lastFrameNs / 1000000, (lastFrameNs % 1000000) / 1000, frameCount);
+    AddLine("heap free: %lu KiB, %u failed", (unsigned long)(usage.freeHeap / 1024), usage.failedAllocations);
+    AddLine("linear free: %lu KiB", (unsigned long)(usage.freeLinear / 1024));
+    AddLine("VRAM free: %lu KiB", (unsigned long)(usage.freeVram / 1024));
+    AddLine("stream: %lu + %lu KiB", (unsigned long)(usage.streamingResident / 1024),
             (unsigned long)(usage.streamingBuffers / 1024));
-    iprintf("degraded: %u tex, %lu KiB\n", usage.degradedTextures, (unsigned long)(usage.degradedBytes / 1024));
-    if (countersText[0]) {
-        unsigned long long start = svcGetSystemTick();
-        iprintf("%s", countersText);
-        countersTicks = svcGetSystemTick() - start;
+    AddLine("degraded: %u tex, %lu KiB", usage.degradedTextures, (unsigned long)(usage.degradedBytes / 1024));
+    AddRows(countersText);
+    AddRows(grantText);
+    if (lastFailure[0]) {
+        AddRows("last failure:");
+        AddRows(lastFailure);
     }
-    if (grantText[0])
-        iprintf("%s\n", grantText);
-    if (lastFailure[0])
-        iprintf("last failure:\n%s\n", lastFailure);
+    for (int row = rowCount; row < SCREEN_ROWS; row++)
+        rows[row][0] = '\0';
+    for (int row = 0; row < SCREEN_ROWS; row++) {
+        if (shownValid && strcmp(rows[row], shown[row]) == 0)
+            continue;
+        iprintf("\x1b[%d;1H%-40s", row + 1, rows[row]);
+        memcpy(shown[row], rows[row], sizeof(shown[row]));
+    }
+    shownValid = true;
     PresentBottom();
+    refreshTicks = svcGetSystemTick() - start;
 }
 
 void LockScreen()
@@ -86,6 +169,7 @@ void PortDiagScreenInit()
     // task-5.7: console needs gfx allocators
     gfxInitDefault();
     consoleInit(GFX_BOTTOM, NULL);
+    shownValid = false;
     Render(true);
     LightLock_Unlock(&screenLock);
 }
@@ -94,6 +178,7 @@ void PortDiagScreenReset()
 {
     LockScreen();
     consoleInit(GFX_BOTTOM, NULL);
+    shownValid = false;
     Render(true);
     LightLock_Unlock(&screenLock);
 }
@@ -130,11 +215,10 @@ void PortDiagScreenCounters(const char *text)
     LightLock_Unlock(&screenLock);
 }
 
-unsigned long long PortDiagScreenCountersTicks()
+unsigned long long PortDiagScreenRefreshTicks()
 {
     LockScreen();
-    unsigned long long ticks = countersTicks;
-    countersTicks = 0;
+    unsigned long long ticks = refreshTicks;
     LightLock_Unlock(&screenLock);
     return ticks;
 }

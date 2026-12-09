@@ -50,8 +50,10 @@ const u32 GX_RESERVED_WORDS = 1024;
 const unsigned GX_REPORT_INTERVAL = 512;
 // World draw: state, uniforms and DrawElements
 const u32 GX_WORDS_PER_WORLD_DRAW = 512;
-// Scene counters are logged this often
-const unsigned SCENE_REPORT_INTERVAL = 64;
+// task-6.29: superseded frame-count interval
+// const unsigned SCENE_REPORT_INTERVAL = 64;
+// Scene counters are reported this often
+const u64 SCENE_REPORT_TICKS = 10ULL * SYSCLOCK_ARM11;
 // Per-frame Im3D vertices and indices
 const size_t TRANSIENT_BYTES = 1024 * 1024;
 // Linear fog amount ramp on texture unit 1
@@ -926,7 +928,9 @@ void ShutdownGraphics()
     if (!graphicsOpen)
         return;
     // task-6.8: final cache totals
-    PortTexCacheReport("shutdown");
+    // task-6.29: superseded one-argument form
+    // PortTexCacheReport("shutdown");
+    PortTexCacheReport("shutdown", false);
     for (std::map<RwRaster *, RasterData>::iterator item = rasterData.begin(); item != rasterData.end(); ++item)
         ReleaseRaster(item->second);
     rasterData.clear();
@@ -1717,10 +1721,15 @@ void ReportScene()
         ReportDebug();
     if (!sceneFrames)
         sceneStartTick = svcGetSystemTick();
-    if (++sceneFrames < SCENE_REPORT_INTERVAL)
-        return;
+    // task-6.29: superseded frame-count trigger
+    // if (++sceneFrames < SCENE_REPORT_INTERVAL)
+    //     return;
+    // u64 ticks = svcGetSystemTick() - sceneStartTick;
+    // unsigned long frameUs = (unsigned long)(ticks / (SYSCLOCK_ARM11 / 1000000) / (SCENE_REPORT_INTERVAL - 1));
     u64 ticks = svcGetSystemTick() - sceneStartTick;
-    unsigned long frameUs = (unsigned long)(ticks / (SYSCLOCK_ARM11 / 1000000) / (SCENE_REPORT_INTERVAL - 1));
+    if (++sceneFrames < 2 || ticks < SCENE_REPORT_TICKS)
+        return;
+    unsigned long frameUs = (unsigned long)(ticks / (SYSCLOCK_ARM11 / 1000000) / (sceneFrames - 1));
     PortMemoryUsage usage;
     PortMemoryGetUsage(&usage);
     char detail[256];
@@ -1733,7 +1742,8 @@ void ReportScene()
              (unsigned long)geometryPeak, (unsigned long)transientPeak, frameUs, usage.degradedTextures,
              (int)view.fogStart, (int)view.farPlane, (unsigned long)state.fogColor,
              sceneTotals.cameraTextureDraws / sceneFrames);
-    PortDiagEvent("renderer", detail);
+    // task-6.29: periodic, batched
+    PortDiagReport("renderer", detail);
     memset(&sceneTotals, 0, sizeof(sceneTotals));
     sceneFrames = 0;
 }
@@ -2174,15 +2184,18 @@ void ReportCommandBuffer()
     snprintf(detail, sizeof(detail), "gx frames=%u last=%lu peak=%lu/%lu dropped=%u", presentedFrames,
              (unsigned long)(usage * GX_COMMAND_BUFFER_BYTES), (unsigned long)(commandPeak * GX_COMMAND_BUFFER_BYTES),
              (unsigned long)GX_COMMAND_BUFFER_BYTES, droppedDraws);
-    PortDiagEvent("renderer", detail);
+    // task-6.29: periodic, batched
+    PortDiagReport("renderer", detail);
     PortGpuReleaseStats release;
     PortGpuReleaseStatsGet(&release);
     snprintf(detail, sizeof(detail), "release pending=%lu bytes=%lu peak=%lu peakBytes=%lu released=%lu waits=%u",
              (unsigned long)release.pending, (unsigned long)release.pendingBytes, (unsigned long)release.peak,
              (unsigned long)release.peakBytes, release.released, releaseWaits);
-    PortDiagEvent("renderer", detail);
+    PortDiagReport("renderer", detail);
     // task-6.8: cache totals with each report
-    PortTexCacheReport("frames");
+    // task-6.29: superseded immediate totals
+    // PortTexCacheReport("frames");
+    PortTexCacheReport("frames", true);
 }
 
 RwBool RasterShow(void *, void *, RwInt32)

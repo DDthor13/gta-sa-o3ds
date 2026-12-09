@@ -32,7 +32,9 @@ namespace {
 const char CACHE_PATH[] = "sdmc:/3ds/gtasa/texcache/textures.cache";
 const char DATA_PREFIX[] = "sdmc:/3ds/gtasa/";
 const unsigned MAX_REPORTS = 64;
-const u64 PROGRESS_INTERVAL_MS = 5000;
+// task-6.29: superseded 5 s progress
+// const u64 PROGRESS_INTERVAL_MS = 5000;
+const u64 PROGRESS_INTERVAL_MS = 10000;
 const uint32_t MAX_SECTIONS = 4096;
 
 // ms_files keeps the image name
@@ -73,7 +75,7 @@ void Report(const char *event, const char *source, const char *entry, const char
     PortDiagEvent(event, detail);
 }
 
-void LogTotals(const char *stage)
+void LogTotals(const char *stage, bool periodic)
 {
     char detail[240];
     snprintf(detail, sizeof(detail),
@@ -81,7 +83,11 @@ void LogTotals(const char *stage)
              "decoded=%u failed=%u",
              stage, imgHits, imgFallbacks, looseHits, looseFallbacks, cacheTextures,
              (unsigned long)(cacheBytes / 1024), cacheDegraded, decodedTextures, failedTextures);
-    PortDiagEvent("texcache", detail);
+    // task-6.29: periodic totals are batched
+    if (periodic)
+        PortDiagReport("texcache", detail);
+    else
+        PortDiagEvent("texcache", detail);
 }
 
 void Progress(bool force)
@@ -90,8 +96,11 @@ void Progress(bool force)
     if (!force && lastProgress && now - lastProgress < PROGRESS_INTERVAL_MS)
         return;
     lastProgress = now;
-    LogTotals("");
-    PortMemorySnapshot("texcache");
+    // task-6.29: superseded immediate progress
+    // LogTotals("");
+    // PortMemorySnapshot("texcache");
+    LogTotals("", true);
+    PortMemoryReport("texcache");
 }
 
 bool ReadAt(FILE *file, uint64_t offset, void *data, size_t bytes)
@@ -385,11 +394,11 @@ void PortTexCacheDirectoriesLoaded()
 }
 
 // Totals survive the 64-line report cap
-void PortTexCacheReport(const char *stage)
+void PortTexCacheReport(const char *stage, bool periodic)
 {
     char prefix[32];
     snprintf(prefix, sizeof(prefix), "%s ", stage);
-    LogTotals(prefix);
+    LogTotals(prefix, periodic);
 }
 
 RwStream *PortTexCacheOpenTxd(const char *path)
