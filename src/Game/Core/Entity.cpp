@@ -85,6 +85,8 @@ inline void UpdateClumpDNColours(RpClump *pClump, RwBool bForce)
 #include "update_stage_3ds.h"
 #else
 #define PORT_UPDATE_COUNT(count)
+#define PORT_VIS_SCOPE(stage)
+#define PORT_VIS_SCOPE_ALWAYS(stage)
 #endif
 
 CEntity::CEntity()
@@ -345,6 +347,7 @@ void CEntity::DestroyEffects()
 
 void CEntity::CreateRwObject()
 {
+    PORT_VIS_SCOPE_ALWAYS(PORT_UPDATE_VIS_CREATE);
     if (!m_nFlags.bIsVisible)
         return;
 
@@ -1027,6 +1030,7 @@ bool CEntity::IsVisible()
 
 bool CEntity::GetIsOnScreen()
 {
+    PORT_VIS_SCOPE(PORT_UPDATE_VIS_SCREEN);
     CVector centre;
     GetBoundCentre(centre);
 #ifdef PLATFORM_3DS

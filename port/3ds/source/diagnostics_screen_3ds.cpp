@@ -174,8 +174,11 @@ char drawDistanceText[48];
 // task-8.9: thread cores and busy rows
 char threadsText[96];
 // task-8.10: load rows, label and core
-const int THREAD_ROWS = 3;
-char threadNames[THREAD_ROWS][8] = {"mix", "cd", "ogg"};
+// task-6.43: superseded, three threads
+// const int THREAD_ROWS = 3;
+// char threadNames[THREAD_ROWS][8] = {"mix", "cd", "ogg"};
+const int THREAD_ROWS = 4;
+char threadNames[THREAD_ROWS][8] = {"mix", "cd", "ogg", "sk"};
 // Started threads, and those off core 2
 int threadsStarted;
 int threadsOffCore2;
@@ -627,14 +630,23 @@ void BuildLoad(Row *page)
     // task-8.9: port threads, busy of one core
     for (int i = 0; i < THREAD_ROWS; i++)
         Meter(page[i], threadNames[i], (PortScreenFigure)(PORT_FIGURE_THREAD0 + i), UNIT_MS_PER_S, 0);
-    Meter(page[3], "main", PORT_FIGURE_MAIN, UNIT_MS, 0);
-    Meter(page[4], "gpu", PORT_FIGURE_GPU, UNIT_MS, 0);
-    Meter(page[5], "heap", PORT_FIGURE_HEAP, UNIT_MIB, 0);
-    Meter(page[6], "linear", PORT_FIGURE_LINEAR, UNIT_MIB, 0);
-    Meter(page[7], "vram", PORT_FIGURE_VRAM, UNIT_MIB, 0);
-    Meter(page[8], "tex", PORT_FIGURE_TEXTURE_POOL, UNIT_MIB, 0);
-    Meter(page[9], "model", PORT_FIGURE_MODEL_POOL, UNIT_MIB, 0);
-    Meter(page[10], "gx buf", PORT_FIGURE_COMMANDS, UNIT_KIB, 0);
+    // task-6.43: superseded, rows below the skin worker's
+    // Meter(page[3], "main", PORT_FIGURE_MAIN, UNIT_MS, 0);
+    // Meter(page[4], "gpu", PORT_FIGURE_GPU, UNIT_MS, 0);
+    // Meter(page[5], "heap", PORT_FIGURE_HEAP, UNIT_MIB, 0);
+    // Meter(page[6], "linear", PORT_FIGURE_LINEAR, UNIT_MIB, 0);
+    // Meter(page[7], "vram", PORT_FIGURE_VRAM, UNIT_MIB, 0);
+    // Meter(page[8], "tex", PORT_FIGURE_TEXTURE_POOL, UNIT_MIB, 0);
+    // Meter(page[9], "model", PORT_FIGURE_MODEL_POOL, UNIT_MIB, 0);
+    // Meter(page[10], "gx buf", PORT_FIGURE_COMMANDS, UNIT_KIB, 0);
+    // - the gx buffer moved to the frame page
+    Meter(page[4], "main", PORT_FIGURE_MAIN, UNIT_MS, 0);
+    Meter(page[5], "gpu", PORT_FIGURE_GPU, UNIT_MS, 0);
+    Meter(page[6], "heap", PORT_FIGURE_HEAP, UNIT_MIB, 0);
+    Meter(page[7], "linear", PORT_FIGURE_LINEAR, UNIT_MIB, 0);
+    Meter(page[8], "vram", PORT_FIGURE_VRAM, UNIT_MIB, 0);
+    Meter(page[9], "tex", PORT_FIGURE_TEXTURE_POOL, UNIT_MIB, 0);
+    Meter(page[10], "model", PORT_FIGURE_MODEL_POOL, UNIT_MIB, 0);
 }
 
 // task-8.10: two largest update groups
@@ -676,9 +688,20 @@ void BuildFrame(Row *page)
     Meter(page[4], "vsync", PORT_FIGURE_VSYNC, UNIT_MS, BUDGET_US);
     Meter(page[5], "other", PORT_FIGURE_OTHER, UNIT_MS, BUDGET_US);
     Name(page[6], "draws");
-    if (!Missing(page[6], figures[PORT_FIGURE_DRAWS]))
-        Put(page[6], VALUE_COLUMN, NORMAL, "%s world + %s 2D per frame", Count(a, figures[PORT_FIGURE_DRAWS].value),
-            Count(b, figures[PORT_FIGURE_DRAWS_2D].value));
+    // task-6.43: superseded, gx buffer on the load page
+    // if (!Missing(page[6], figures[PORT_FIGURE_DRAWS]))
+    //     Put(page[6], VALUE_COLUMN, NORMAL, "%s world + %s 2D per frame", Count(a, figures[PORT_FIGURE_DRAWS].value),
+    //         Count(b, figures[PORT_FIGURE_DRAWS_2D].value));
+    if (!Missing(page[6], figures[PORT_FIGURE_DRAWS])) {
+        int column = Put(page[6], VALUE_COLUMN, NORMAL, "%s world + %s 2D", Count(a, figures[PORT_FIGURE_DRAWS].value),
+                         Count(b, figures[PORT_FIGURE_DRAWS_2D].value));
+        // The frame's share of the gx buffer
+        const Figure &commands = figures[PORT_FIGURE_COMMANDS];
+        if (commands.set && commands.capacity > 0) {
+            long long percent = commands.value * 100 / commands.capacity;
+            Put(page[6], column, percent < 75 ? NORMAL : Level(percent), ", gx %ld%%", (long)percent);
+        }
+    }
     Name(page[7], "tris");
     if (!Missing(page[7], figures[PORT_FIGURE_TRIANGLES]))
         Put(page[7], VALUE_COLUMN, NORMAL, "%s per frame, %s skinned", Count(a, figures[PORT_FIGURE_TRIANGLES].value),
@@ -998,9 +1021,13 @@ void ParseThreads(const char *text)
         // "-": not started yet
         char *end = texts[PORT_TEXT_THREADS] + length;
         size_t room = sizeof(texts[PORT_TEXT_THREADS]) - length;
+        // task-6.43: superseded, four threads need "c2"
+        // if (length < COLUMNS)
+        //     length += core[0] == '-' ? snprintf(end, room, "%s%s off", i ? ", " : "", label)
+        //                              : snprintf(end, room, "%s%s on %s", i ? ", " : "", label, core);
         if (length < COLUMNS)
             length += core[0] == '-' ? snprintf(end, room, "%s%s off", i ? ", " : "", label)
-                                     : snprintf(end, room, "%s%s on %s", i ? ", " : "", label, core);
+                                     : snprintf(end, room, "%s%s c%s", i ? ", " : "", label, core);
     }
     const char *busy = strstr(text, "\nbusy %:");
     if (!busy)

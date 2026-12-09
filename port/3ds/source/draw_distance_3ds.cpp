@@ -88,3 +88,8 @@ void PortDrawDistanceDescribe(char *text, unsigned size)
     unsigned thousandths = (unsigned)(drawDistanceScale * 1000.0f + 0.5f);
     snprintf(text, size, "%u.%03u %s", thousandths / 1000, thousandths % 1000, names[drawDistanceSource]);
 }
+
+bool PortParseDecimal(const char *text, double *value)
+{
+    return ParseNumber(text, value);
+}

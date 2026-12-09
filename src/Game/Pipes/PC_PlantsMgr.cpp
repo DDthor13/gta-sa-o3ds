@@ -32,6 +32,10 @@
 #include "../RwStuff/handy.h"
 #include "../VU/CustomGrassPipe/PlantSurfPropMgr.h"
 #include <stdio.h>
+#ifdef PLATFORM_3DS
+// task-6.53: plants drawn in batches
+#include "grass_3ds.h"
+#endif
 
 // The numbers left bare in this file (#4452) are Android's literals too: the wind's bending (its amounts, the 4096 ms
 // sine period and WindTabel's 16 steps through a 65536 cycle), the ambient colour's scale and floor (2.5f, + 64,
@@ -248,6 +252,9 @@ void CPlantMgr::Render()
     RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)TRUE);
     RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void *)0);
     RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void *)rwALPHATESTFUNCTIONALWAYS);
+#ifdef PLATFORM_3DS
+    PortGrassBegin();
+#endif
 
     for (int32 slot = 0; slot < NUM_PLANT_SLOTS; slot++)
     {
@@ -322,6 +329,10 @@ void CPlantMgr::Render()
 
         CGrassRenderer::FlushTriPlantBuffer();
     }
+#ifdef PLATFORM_3DS
+    // Queued plants, before the state changes
+    PortGrassFlush();
+#endif
 
     RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)TRUE);
     RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
@@ -348,6 +359,22 @@ static float _CalcDistanceSqrToEntity(CEntity *pEntity, const CVector &pos)
 
     return colDistSqr;
 }
+
+#ifdef PLATFORM_3DS
+// task-6.51: no triangle of it is within the loc-tri range
+// - the bound sphere is the cache's own; one metre of slack for rounding
+static bool8 _EntityBeyondLocTriRange(CEntity *pEntity, const CVector &camPos)
+{
+    CColModel *pColModel = &pEntity->GetColModel();
+    CVector vecSphereCenter;
+
+    pEntity->TransformIntoWorldSpace(vecSphereCenter, pColModel->GetBoundOffset());
+
+    const float reach = pColModel->GetBoundRadius() + PLANTMGR_LOCTRI_RANGE + 1.0f;
+
+    return (camPos - vecSphereCenter).MagnitudeSqr() >= reach * reach;
+}
+#endif
 
 // The quick path in an if/else with the full update, rather than its own return, gives the original's four pushes
 // ahead of the test of bQuickUpdate. _ColEntityCache_Add's shape decides the register the head is reloaded into after
@@ -521,7 +548,17 @@ bool8 CPlantMgr::_ProcessEntryCollisionDataSections(CPlantColEntEntry *pEntry, c
     if (pColData->m_nNoOfTriangles != numEntryColTris)
         return false;
 
+#ifdef PLATFORM_3DS
+    // task-6.51: nothing held, nothing to release
+    if (pEntry->m_nNumLocTris)
+        _ProcessEntryCollisionDataSections_RemoveLocTris(pEntry, camPos, iTriProcessSkipMask, 0, numEntryColTris - 1);
+
+    // Out of range: no triangle can be added
+    if (_EntityBeyondLocTriRange(pEntity, camPos))
+        return true;
+#else
     _ProcessEntryCollisionDataSections_RemoveLocTris(pEntry, camPos, iTriProcessSkipMask, 0, numEntryColTris - 1);
+#endif
 
     if (pColData->m_useColModelSections)
     {
@@ -605,6 +642,9 @@ void CPlantMgr::_ProcessEntryCollisionDataSections_RemoveLocTris(CPlantColEntEnt
             {
                 pLocTri->Release();
                 pEntry->m_LocTriArray[i] = NULL;
+#ifdef PLATFORM_3DS
+                pEntry->m_nNumLocTris--;
+#endif
             }
         }
     }
@@ -680,6 +720,9 @@ void CPlantMgr::_ProcessEntryCollisionDataSections_AddLocTris(CPlantColEntEntry 
                                  createsObjects))
                 {
                     pEntry->m_LocTriArray[i] = pLocTri;
+#ifdef PLATFORM_3DS
+                    pEntry->m_nNumLocTris++;
+#endif
 
                     if (pLocTri->m_createsObjects)
                     {
@@ -691,6 +734,9 @@ void CPlantMgr::_ProcessEntryCollisionDataSections_AddLocTris(CPlantColEntEntry 
                         {
                             pLocTri->Release();
                             pEntry->m_LocTriArray[i] = NULL;
+#ifdef PLATFORM_3DS
+                            pEntry->m_nNumLocTris--;
+#endif
                         }
                     }
                 }
@@ -940,6 +986,9 @@ CPlantColEntEntry *CPlantColEntEntry::AddEntry(CEntity *pEntity)
         {
             const int32 numTris = pColData->m_nNoOfTriangles;
             m_nNumTris = numTris;
+#ifdef PLATFORM_3DS
+            m_nNumLocTris = 0;
+#endif
             m_LocTriArray = (CPlantLocTri **)CMemoryMgr::Malloc(numTris * sizeof(CPlantLocTri *), 0);
 
             for (int32 i = 0; i < numTris; i++)
@@ -967,6 +1016,9 @@ void CPlantColEntEntry::ReleaseEntry()
         CMemoryMgr::Free(m_LocTriArray);
         m_LocTriArray = NULL;
         m_nNumTris = 0;
+#ifdef PLATFORM_3DS
+        m_nNumLocTris = 0;
+#endif
     }
 
     if (m_pEntity)

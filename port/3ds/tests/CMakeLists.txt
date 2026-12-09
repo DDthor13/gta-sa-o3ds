@@ -15,6 +15,11 @@ set_property(TARGET draw_distance_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(draw_distance_3ds_test PRIVATE ../include)
 add_test(NAME draw_distance_3ds COMMAND draw_distance_3ds_test)
 
+add_executable(vehicle_lod_3ds_test vehicle_lod_3ds.cpp ../source/vehicle_lod_3ds.cpp ../source/draw_distance_3ds.cpp)
+set_property(TARGET vehicle_lod_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(vehicle_lod_3ds_test PRIVATE ../include)
+add_test(NAME vehicle_lod_3ds COMMAND vehicle_lod_3ds_test)
+
 add_executable(persistence_test
   persistence.cpp
   ../source/persistence_3ds.cpp
@@ -50,12 +55,30 @@ target_compile_features(diagnostics_3ds_test PRIVATE cxx_std_98)
 target_include_directories(diagnostics_3ds_test PRIVATE stubs ../include ../source ../../linux)
 add_test(NAME diagnostics_3ds COMMAND diagnostics_3ds_test)
 
+# task-6.63: the Win32 thread emulation on a libctru model
+find_package(Threads REQUIRED)
+add_executable(win32_threads_3ds_test win32_threads_3ds.cpp ../source/win32_3ds.cpp ../source/threads_3ds.cpp)
+target_compile_features(win32_threads_3ds_test PRIVATE cxx_std_98)
+target_compile_definitions(win32_threads_3ds_test PRIVATE PLATFORM_3DS)
+# WINAPI's __stdcall means nothing on the host
+target_compile_options(win32_threads_3ds_test PRIVATE -Wno-ignored-attributes)
+target_include_directories(win32_threads_3ds_test PRIVATE stubs ../include ../source ../../linux ../../linux/include)
+target_link_libraries(win32_threads_3ds_test PRIVATE Threads::Threads)
+add_test(NAME win32_threads_3ds COMMAND win32_threads_3ds_test)
+
 add_executable(threads_3ds_test threads_3ds.cpp ../source/threads_3ds.cpp)
 target_compile_features(threads_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(threads_3ds_test PRIVATE GTASA_3DS_COUNTERS=1 GTASA_3DS_DIAGNOSTICS_SCREEN=1)
 target_include_directories(threads_3ds_test PRIVATE stubs ../include ../source)
 add_test(NAME threads_3ds COMMAND threads_3ds_test)
 add_test(NAME threads_3ds_marker COMMAND threads_3ds_test marker)
+
+add_executable(skin_queue_3ds_test skin_queue_3ds.cpp ../source/skin_queue_3ds.cpp)
+target_compile_features(skin_queue_3ds_test PRIVATE cxx_std_98)
+target_include_directories(skin_queue_3ds_test PRIVATE stubs ../source)
+find_package(Threads REQUIRED)
+target_link_libraries(skin_queue_3ds_test PRIVATE Threads::Threads)
+add_test(NAME skin_queue_3ds COMMAND skin_queue_3ds_test)
 
 add_executable(gpu_release_3ds_test gpu_release_3ds.cpp ../source/gpu_release_3ds.cpp)
 target_compile_features(gpu_release_3ds_test PRIVATE cxx_std_98)

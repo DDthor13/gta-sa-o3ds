@@ -1,0 +1,48 @@
+# Test input script: the views with the most grass, and a control.
+# Use: emulator-run.py --until-control --hold 150 --input-script FILE
+#      --capture-on 'test input: snap: \S+\.\d+ '
+# Per view: weather, warp, heading, clock, settle 3 s, snap 5 s,
+# then 3 s still for the capture.
+# Market north, Grove Street east and the Strip east carry the most
+# draws outside entities in places.input; downtown north has none.
+# The two park views put lawn on screen for the captures.
+0      -
+10     weather 1   # Market facing north
+20     time 12:00
+30     warp 872 -1160 0
+3020   time 12:00
+3030   snap -
+8020   snap market.0
+11020  weather 1   # Grove Street facing east
+11030  time 12:00
+11040  warp 2495 -1687 0
+14030  look 90
+17020  time 12:00
+17030  snap -
+22020  snap grove.90
+25020  weather 10   # Las Venturas Strip facing east
+25030  time 12:00
+25040  warp 2030 1340 0
+28030  look 90
+31020  time 12:00
+31030  snap -
+36020  snap lv-strip.90
+39020  weather 1   # Los Santos downtown facing north, no lawn
+39030  time 12:00
+39040  warp 1480 -1640 0
+42030  time 12:00
+42040  snap -
+47030  snap ls-down.0
+50030  weather 1   # Park north of the market view, facing north
+50040  time 12:00
+50050  warp 872 -1110 0
+53040  time 12:00
+53050  snap -
+58040  snap market-park.0
+61040  weather 1   # Glen Park facing north
+61050  time 12:00
+61060  warp 1960 -1190 0
+64050  time 12:00
+64060  snap -
+69050  snap glen-park.0
+72050  -

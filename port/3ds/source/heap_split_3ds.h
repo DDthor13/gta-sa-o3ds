@@ -45,6 +45,9 @@ struct PortHeapSplit {
 
 // granted: memory left after the image is committed.
 PortHeapSplit PortHeapSplitForGrant(unsigned int granted);
+// task-6.49: both pools again under other caps
+// - same reserves; a cap above the room is cut
+void PortHeapSplitSetCaps(PortHeapSplit *split, unsigned int textureCap, unsigned int streamingCap);
 const char *PortHeapModeName(PortHeapMode mode);
 
 // Defined in heap_grant_3ds.cpp.
