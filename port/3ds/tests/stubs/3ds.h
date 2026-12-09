@@ -53,5 +53,14 @@ extern "C" PrintConsole *consoleGetDefault();
 extern "C" Result ptmuInit();
 extern "C" Result PTMU_GetBatteryLevel(u8 *out);
 extern "C" Result PTMU_GetBatteryChargeState(u8 *out);
+// task-6.43: one-shot events for the skin queue
+enum ResetType { RESET_ONESHOT = 0, RESET_STICKY = 1, RESET_PULSE = 2 };
+struct LightEvent {
+    volatile int signaled;
+    int resetType;
+};
+extern "C" void LightEvent_Init(LightEvent *event, ResetType reset_type);
+extern "C" void LightEvent_Signal(LightEvent *event);
+extern "C" void LightEvent_Wait(LightEvent *event);
 
 #endif

@@ -338,14 +338,15 @@ void CheckStartup()
     CHECK(ColorOf(3, "n/a") == DIM);
     CHECK(RowIs(4, "cd     n/a"));
     CHECK(RowIs(5, "ogg    n/a"));
-    CHECK(RowIs(6, "main   n/a"));
-    CHECK(RowIs(7, "gpu    n/a"));
-    CHECK(RowIs(8, "heap   n/a"));
-    CHECK(RowIs(9, "linear n/a"));
-    CHECK(RowIs(10, "vram   n/a"));
-    CHECK(RowIs(11, "tex    n/a"));
-    CHECK(RowIs(12, "model  n/a"));
-    CHECK(RowIs(13, "gx buf n/a"));
+    // task-6.43: the skinning worker's row
+    CHECK(RowIs(6, "sk     n/a"));
+    CHECK(RowIs(7, "main   n/a"));
+    CHECK(RowIs(8, "gpu    n/a"));
+    CHECK(RowIs(9, "heap   n/a"));
+    CHECK(RowIs(10, "linear n/a"));
+    CHECK(RowIs(11, "vram   n/a"));
+    CHECK(RowIs(12, "tex    n/a"));
+    CHECK(RowIs(13, "model  n/a"));
     CHECK(RowIs(14, " LOAD FRAME GAME STREAM EVENTS SETUP LOG"));
     // Selected tab inverted
     CHECK(background[14][1] == WHITE && background[14][7] != WHITE);
@@ -387,7 +388,7 @@ void CheckLoad()
     PortDiagScreenFigure(PORT_FIGURE_MAIN, 41200, 52300);
     PortDiagScreenFigure(PORT_FIGURE_GPU, 9100, 52300);
     // task-8.9 rows: thread cores, busy percent
-    PortDiagScreenThreads("cores: mix 2 cd 0 ogg -\nbusy %: mix 41.2 cd 0.4 ogg 9.9");
+    PortDiagScreenThreads("cores: mix 2 cd 0 ogg - sk 2\nbusy %: mix 41.2 cd 0.4 ogg 9.9 sk 31.9");
     PortDiagScreenFigure(PORT_FIGURE_HEAP, 36 * MIB + 8 * MIB / 10 + 1, 48 * MIB);
     PortDiagScreenFigure(PORT_FIGURE_LINEAR, 43 * MIB + 6 * MIB / 10 + 1, 60 * MIB);
     PortDiagScreenFigure(PORT_FIGURE_VRAM, 5 * MIB + MIB / 10 + 1, 6 * MIB);
@@ -398,23 +399,26 @@ void CheckLoad()
     CHECK(RowIs(3, MeterRow("mix c2", "412/1000 ms/s", "41%")));
     CHECK(RowIs(4, MeterRow("cd c0", "4/1000 ms/s", "0%")));
     CHECK(RowIs(5, MeterRow("ogg", "99/1000 ms/s", "9%")));
-    CHECK(RowIs(6, MeterRow("main", "41.2/52.3 ms", "78%")));
-    CHECK(ColorOf(6, "78%") == WARN);
+    // task-6.43: rows below shift for the worker
+    CHECK(RowIs(6, MeterRow("sk c2", "319/1000 ms/s", "31%")));
+    CHECK(RowIs(7, MeterRow("main", "41.2/52.3 ms", "78%")));
+    CHECK(ColorOf(7, "78%") == WARN);
     // 88 pixels from column 7; peak: two-pixel mark
-    CHECK(barFill[6] == 41200 * 88 / 52300);
-    CHECK(barPeak[6] == 56 + 48000 * 88 / 52300 - 2);
-    CHECK(barColor[6] == WARN);
-    CHECK(RowIs(7, MeterRow("gpu", "9.1/52.3 ms", "17%")));
-    CHECK(ColorOf(7, "17%") == GOOD && barColor[7] == GOOD && barPeak[7] < 0);
-    CHECK(RowIs(8, MeterRow("heap", "36.8/48.0 MiB", "76%")));
-    CHECK(RowIs(9, MeterRow("linear", "43.6/60.0 MiB", "72%")));
-    CHECK(RowIs(10, MeterRow("vram", "5.1/6.0 MiB", "85%")));
-    CHECK(RowIs(11, MeterRow("tex", "31.7/32.0 MiB", "99%")));
-    CHECK(ColorOf(11, "99%") == BAD && barColor[11] == BAD);
+    CHECK(barFill[7] == 41200 * 88 / 52300);
+    CHECK(barPeak[7] == 56 + 48000 * 88 / 52300 - 2);
+    CHECK(barColor[7] == WARN);
+    CHECK(RowIs(8, MeterRow("gpu", "9.1/52.3 ms", "17%")));
+    CHECK(ColorOf(8, "17%") == GOOD && barColor[8] == GOOD && barPeak[8] < 0);
+    CHECK(RowIs(9, MeterRow("heap", "36.8/48.0 MiB", "76%")));
+    CHECK(RowIs(10, MeterRow("linear", "43.6/60.0 MiB", "72%")));
+    CHECK(RowIs(11, MeterRow("vram", "5.1/6.0 MiB", "85%")));
+    CHECK(RowIs(12, MeterRow("tex", "31.7/32.0 MiB", "99%")));
+    CHECK(ColorOf(12, "99%") == BAD && barColor[12] == BAD);
     // Over capacity: full bar, percent over 100
-    CHECK(RowIs(12, MeterRow("model", "20.5/20.0 MiB", "102%")));
-    CHECK(barFill[12] == 88);
-    CHECK(RowIs(13, MeterRow("gx buf", "160/2048 KiB", "7%")));
+    CHECK(RowIs(13, MeterRow("model", "20.5/20.0 MiB", "102%")));
+    CHECK(barFill[13] == 88);
+    // task-6.43: superseded, gx buffer on the frame page
+    // CHECK(RowIs(13, MeterRow("gx buf", "160/2048 KiB", "7%")));
 }
 
 // Frame page: parts against the 30 fps budget
@@ -461,7 +465,10 @@ void CheckFrame()
     CHECK(barFill[6] == 1);
     CHECK(RowIs(7, MeterRow("vsync", "9.0/33.3 ms", "27%")));
     CHECK(RowIs(8, MeterRow("other", "4.0/33.3 ms", "12%")));
-    CHECK(RowIs(9, "draws  320 world + 28 2D per frame"));
+    // task-6.43: superseded, the gx share follows
+    // CHECK(RowIs(9, "draws  320 world + 28 2D per frame"));
+    CHECK(RowIs(9, "draws  320 world + 28 2D, gx 7%"));
+    CHECK(ColorOf(9, "7%") == WHITE);
     CHECK(RowIs(10, "tris   41.2k per frame, 2 skinned"));
     CHECK(RowIs(11, "long   153 ms: game 98, draw 40"));
     CHECK(ColorOf(11, "153") == BAD);
@@ -646,9 +653,12 @@ void CheckSetup()
     CHECK(RowIs(4, "memory n/a"));
     CHECK(RowIs(5, "heap   n/a"));
     CHECK(ColorOf(5, "heap") == DIM);
-    CHECK(RowIs(6, "thread mix on 2, cd on 0, ogg off"));
+    // task-6.43: superseded, "c2" fits four threads
+    // CHECK(RowIs(6, "thread mix on 2, cd on 0, ogg off"));
     // A started thread off core 2 warns
-    CHECK(ColorOf(6, "mix on 2") == WARN);
+    // CHECK(ColorOf(6, "mix on 2") == WARN);
+    CHECK(RowIs(6, "thread mix c2, cd c0, ogg off, sk c2"));
+    CHECK(ColorOf(6, "mix c2") == WARN);
     CHECK(RowIs(7, "cores  n/a"));
     CHECK(RowIs(8, "cpu    n/a"));
     CHECK(RowIs(9, "scale  n/a"));
@@ -682,8 +692,11 @@ void CheckSetup()
     // Every started thread on core 2
     PortDiagScreenThreads("cores: mix 2 cd 2 ogg -\nbusy %: mix 41.2 cd 0.4 ogg 9.9");
     Touch(32, 14);
-    CHECK(RowIs(6, "thread mix on 2, cd on 2, ogg off"));
-    CHECK(ColorOf(6, "mix on 2") == GOOD);
+    // task-6.43: superseded, "c2" fits four threads
+    // CHECK(RowIs(6, "thread mix on 2, cd on 2, ogg off"));
+    // CHECK(ColorOf(6, "mix on 2") == GOOD);
+    CHECK(RowIs(6, "thread mix c2, cd c2, ogg off"));
+    CHECK(ColorOf(6, "mix c2") == GOOD);
     // Battery read every 10 s
     batteryCharging = 0;
     batteryLevel = 3;
@@ -717,15 +730,20 @@ void CheckRedraw()
     // A changed figure redraws its row only
     PortDiagScreenFigure(PORT_FIGURE_GPU, 12000, 52300);
     Advance(1100);
-    CHECK(!Poisoned(7));
-    CHECK(Poisoned(6) && Poisoned(8) && Poisoned(14));
+    // task-6.43: superseded, gpu one row lower
+    // CHECK(!Poisoned(7));
+    // CHECK(Poisoned(6) && Poisoned(8) && Poisoned(14));
+    CHECK(!Poisoned(8));
+    CHECK(Poisoned(7) && Poisoned(9) && Poisoned(14));
     CHECK(flushCount == presentCount);
     // Reset redraws every row
     PortDiagScreenReset();
     CHECK(initCount == 2);
     for (int row = 0; row < 15; row++)
         CHECK(!Poisoned(row));
-    CHECK(RowIs(7, MeterRow("gpu", "12.0/52.3 ms", "22%")));
+    // task-6.43: superseded, gpu one row lower
+    // CHECK(RowIs(7, MeterRow("gpu", "12.0/52.3 ms", "22%")));
+    CHECK(RowIs(8, MeterRow("gpu", "12.0/52.3 ms", "22%")));
     // Not RGB565: nothing drawn
     bottomFormat = GSP_BGR8_OES;
     Poison();
@@ -757,7 +775,9 @@ void CheckLog()
     CHECK(Reported("screen: GAME: units  12 peds, 8 cars, 140 objects"));
     CHECK(Reported("screen: STREAM: SD     1.20 MiB/s, 38 reads/s"));
     CHECK(Reported("screen: EVENTS:    0:20 frame 250 ms: game 98, draw 40"));
-    CHECK(Reported("screen: SETUP: thread mix on 2, cd on 2, ogg off"));
+    // task-6.43: superseded, "c2" fits four threads
+    // CHECK(Reported("screen: SETUP: thread mix on 2, cd on 2, ogg off"));
+    CHECK(Reported("screen: SETUP: thread mix c2, cd c2, ogg off"));
     CHECK(Reported("screen: SETUP: memory full, 98304 of 126976 KiB"));
     CHECK(Contains("0s ago pages written to the log"));
     // The chord entry point does the same

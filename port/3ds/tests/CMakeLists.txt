@@ -62,6 +62,13 @@ target_include_directories(threads_3ds_test PRIVATE stubs ../include ../source)
 add_test(NAME threads_3ds COMMAND threads_3ds_test)
 add_test(NAME threads_3ds_marker COMMAND threads_3ds_test marker)
 
+add_executable(skin_queue_3ds_test skin_queue_3ds.cpp ../source/skin_queue_3ds.cpp)
+target_compile_features(skin_queue_3ds_test PRIVATE cxx_std_98)
+target_include_directories(skin_queue_3ds_test PRIVATE stubs ../source)
+find_package(Threads REQUIRED)
+target_link_libraries(skin_queue_3ds_test PRIVATE Threads::Threads)
+add_test(NAME skin_queue_3ds COMMAND skin_queue_3ds_test)
+
 add_executable(gpu_release_3ds_test gpu_release_3ds.cpp ../source/gpu_release_3ds.cpp)
 target_compile_features(gpu_release_3ds_test PRIVATE cxx_std_98)
 target_include_directories(gpu_release_3ds_test PRIVATE ../source)

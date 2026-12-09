@@ -28,6 +28,11 @@ const char DRAW_CITRO3D_MARKER[] = "sdmc:/3ds/gtasa/user/draw-citro3d";
 const char DRAW_COMPARE_MARKER[] = "sdmc:/3ds/gtasa/user/draw-compare";
 // task-8.9: port threads stay on core 0
 const char CORE0_ONLY_MARKER[] = "sdmc:/3ds/gtasa/user/core0-only";
+// task-6.43: skinning inline, or jobs checked
+const char SKIN_INLINE_MARKER[] = "sdmc:/3ds/gtasa/user/skin-inline";
+const char SKIN_VERIFY_MARKER[] = "sdmc:/3ds/gtasa/user/skin-verify";
+// task-6.55: skin jobs joined at each draw
+const char SKIN_JOIN_DRAW_MARKER[] = "sdmc:/3ds/gtasa/user/skin-join-draw";
 // task-6.53: grass one draw per plant, or per texture
 const char GRASS_PER_PLANT_MARKER[] = "sdmc:/3ds/gtasa/user/grass-per-plant";
 const char GRASS_GROUPED_MARKER[] = "sdmc:/3ds/gtasa/user/grass-grouped";
@@ -298,6 +303,21 @@ bool PortTestStreamLegacyRequested()
 bool PortTestCore0Requested()
 {
     return access(CORE0_ONLY_MARKER, F_OK) == 0;
+}
+
+bool PortTestSkinInlineRequested()
+{
+    return access(SKIN_INLINE_MARKER, F_OK) == 0;
+}
+
+bool PortTestSkinVerifyRequested()
+{
+    return access(SKIN_VERIFY_MARKER, F_OK) == 0;
+}
+
+bool PortTestSkinJoinDrawRequested()
+{
+    return access(SKIN_JOIN_DRAW_MARKER, F_OK) == 0;
 }
 
 bool PortTestGrassPerPlantRequested()

@@ -17,11 +17,11 @@ namespace {
 const int CORE_2 = 2;
 // Core 0 cap: above the polling 0x30 main thread
 const int CORE_0_PRIORITY = 0x2f;
-const char *const NAMES[PORT_THREADS] = {"mixer", "reader", "stream"};
+const char *const NAMES[PORT_THREADS] = {"mixer", "reader", "stream", "skin"};
 // Bottom-screen labels
-const char *const LABELS[PORT_THREADS] = {"mix", "cd", "ogg"};
+const char *const LABELS[PORT_THREADS] = {"mix", "cd", "ogg", "sk"};
 
-int cores[PORT_THREADS] = {-1, -1, -1};
+int cores[PORT_THREADS] = {-1, -1, -1, -1};
 // Marker state: 0 unread, 1 absent, 2 present
 int core0Marker;
 
@@ -48,10 +48,9 @@ void Show(const char *busy)
     PortDiagScreenThreads(text);
 }
 
-}  // namespace
-
-Thread PortThreadCreate(PortThread which, ThreadFunc entry, void *argument, size_t stackBytes, int priority,
-                        bool detached, PortWorkerStackWatermark *watermark)
+// core0: retry on core 0 when core 2 fails
+Thread Create(PortThread which, ThreadFunc entry, void *argument, size_t stackBytes, int priority, bool detached,
+              PortWorkerStackWatermark *watermark, bool core0)
 {
     // Why core 2 was not used
     const char *reason = NULL;
@@ -72,7 +71,7 @@ Thread PortThreadCreate(PortThread which, ThreadFunc entry, void *argument, size
         }
     }
     int core = CORE_2;
-    if (!thread) {
+    if (!thread && core0) {
         core = 0;
         if (priority > CORE_0_PRIORITY)
             priority = CORE_0_PRIORITY;
@@ -80,7 +79,9 @@ Thread PortThreadCreate(PortThread which, ThreadFunc entry, void *argument, size
     }
 
     char detail[96];
-    if (!thread)
+    if (!thread && !core0 && reason)
+        snprintf(detail, sizeof(detail), "%s not started, %s", NAMES[which], reason);
+    else if (!thread)
         snprintf(detail, sizeof(detail), "%s not started", NAMES[which]);
     else if (reason)
         snprintf(detail, sizeof(detail), "%s on core 0 priority 0x%x, %s", NAMES[which], priority, reason);
@@ -90,6 +91,20 @@ Thread PortThreadCreate(PortThread which, ThreadFunc entry, void *argument, size
     PortDiagEvent("thread", detail);
     Show(NULL);
     return thread;
+}
+
+}  // namespace
+
+Thread PortThreadCreate(PortThread which, ThreadFunc entry, void *argument, size_t stackBytes, int priority,
+                        bool detached, PortWorkerStackWatermark *watermark)
+{
+    return Create(which, entry, argument, stackBytes, priority, detached, watermark, true);
+}
+
+Thread PortThreadCreateCore2Only(PortThread which, ThreadFunc entry, void *argument, size_t stackBytes, int priority,
+                                 bool detached, PortWorkerStackWatermark *watermark)
+{
+    return Create(which, entry, argument, stackBytes, priority, detached, watermark, false);
 }
 
 int PortThreadCore(PortThread which)

@@ -13,6 +13,8 @@ enum PortThread {
     PORT_THREAD_MIXER,
     PORT_THREAD_READER,
     PORT_THREAD_STREAM,
+    // task-6.43: skinning jobs, core 2 only
+    PORT_THREAD_SKIN,
     PORT_THREADS
 };
 
@@ -25,6 +27,11 @@ enum PortThread {
 // - logs and shows the core it got
 struct Thread_tag *PortThreadCreate(PortThread which, void (*entry)(void *), void *argument, size_t stackBytes,
                                     int priority, bool detached, PortWorkerStackWatermark *watermark);
+// task-6.43: as above, but core 2 or nothing
+// - NULL where PortThreadCreate would use core 0
+struct Thread_tag *PortThreadCreateCore2Only(PortThread which, void (*entry)(void *), void *argument,
+                                             size_t stackBytes, int priority, bool detached,
+                                             PortWorkerStackWatermark *watermark);
 // Core the thread runs on, -1 before creation
 int PortThreadCore(PortThread which);
 

@@ -24,6 +24,7 @@
 #include "memory_3ds.h"
 #include "pipeline_3ds.h"
 #include "render_3ds.h"
+#include "skin_jobs_3ds.h"
 #include "stream_counters_3ds.h"
 #include "texcache_reader_3ds.h"
 #include "visibility_3ds.h"
@@ -3416,6 +3417,8 @@ void WaitPresentLatched()
 RwBool RasterShow(void *, void *, RwInt32)
 {
     if (frameActive) {
+        // task-6.43: skin jobs done and flushed
+        PortSkinJobsEnd();
         FlushColourFilter();
         // task-6.46: citro3d ends the frame
         ExitDirect();

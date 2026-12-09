@@ -1000,6 +1000,11 @@ void Idle(void *param)
 
         CMirrors::RenderMirrorBuffer();
 
+#ifdef PLATFORM_3DS
+        // task-6.43: characters skinned on core 2
+        CRenderer::PortQueueSkinJobs();
+#endif
+
         RenderScene();
 
         PORT_RENDER(PORT_RENDER_ALPHA, CVisibilityPlugins::RenderWeaponPedsForPC());
