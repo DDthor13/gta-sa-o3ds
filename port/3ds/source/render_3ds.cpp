@@ -850,6 +850,8 @@ void ShutdownGraphics()
 {
     if (!graphicsOpen)
         return;
+    // task-6.8: final cache totals
+    PortTexCacheReport("shutdown");
     for (std::map<RwRaster *, RasterData>::iterator item = rasterData.begin(); item != rasterData.end(); ++item)
         ReleaseRaster(item->second);
     rasterData.clear();
@@ -1917,6 +1919,8 @@ void ReportCommandBuffer()
              (unsigned long)release.pending, (unsigned long)release.pendingBytes, (unsigned long)release.peak,
              (unsigned long)release.peakBytes, release.released, releaseWaits);
     PortDiagEvent("renderer", detail);
+    // task-6.8: cache totals with each report
+    PortTexCacheReport("frames");
 }
 
 RwBool RasterShow(void *, void *, RwInt32)
@@ -2391,6 +2395,6 @@ void Port3dsEtcRasterLoaded(RwRaster *raster)
     RasterData *data = GetRasterData(raster);
     if (!data || !data->allocated)
         return;
-    GSPGPU_FlushDataCache(data->texture.data, data->gpuBytes);
+    FlushForGpu(data->texture.data, data->gpuBytes);
     TextureContentsChanged(data);
 }

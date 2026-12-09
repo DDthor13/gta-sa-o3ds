@@ -13,6 +13,9 @@ struct RwTexture;
 int PortTexCacheReadTexture(RwStream *stream, unsigned int length, const void *head, unsigned int headBytes,
                             RwTexture **texture);
 
+// Logs the cache totals under a stage name
+void PortTexCacheReport(const char *stage);
+
 // Renderer side, in render_3ds.cpp
 // - storage is NULL when the raster degraded
 RwRaster *Port3dsCreateEtcRaster(const char *name, int width, int height, int levels, bool declaredAlpha,

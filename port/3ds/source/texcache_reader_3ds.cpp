@@ -72,19 +72,24 @@ void Report(const char *event, const char *source, const char *entry, const char
     PortDiagEvent(event, detail);
 }
 
+void LogTotals(const char *stage)
+{
+    char detail[240];
+    snprintf(detail, sizeof(detail),
+             "%simg hit=%u fallback=%u; loose hit=%u fallback=%u; textures cache=%u (%lu KiB, %u degraded) "
+             "decoded=%u failed=%u",
+             stage, imgHits, imgFallbacks, looseHits, looseFallbacks, cacheTextures,
+             (unsigned long)(cacheBytes / 1024), cacheDegraded, decodedTextures, failedTextures);
+    PortDiagEvent("texcache", detail);
+}
+
 void Progress(bool force)
 {
     u64 now = osGetTime();
     if (!force && lastProgress && now - lastProgress < PROGRESS_INTERVAL_MS)
         return;
     lastProgress = now;
-    char detail[224];
-    snprintf(detail, sizeof(detail),
-             "img hit=%u fallback=%u; loose hit=%u fallback=%u; textures cache=%u (%lu KiB, %u degraded) "
-             "decoded=%u failed=%u",
-             imgHits, imgFallbacks, looseHits, looseFallbacks, cacheTextures, (unsigned long)(cacheBytes / 1024),
-             cacheDegraded, decodedTextures, failedTextures);
-    PortDiagEvent("texcache", detail);
+    LogTotals("");
     PortMemorySnapshot("texcache");
 }
 
@@ -376,6 +381,14 @@ void PortTexCacheDirectoriesLoaded()
     snprintf(detail, sizeof(detail), "img hit=%u fallback=%u largest=%u sectors", imgHits, imgFallbacks,
              (unsigned)largestNative);
     PortDiagEvent("texcache directories", detail);
+}
+
+// Totals survive the 64-line report cap
+void PortTexCacheReport(const char *stage)
+{
+    char prefix[32];
+    snprintf(prefix, sizeof(prefix), "%s ", stage);
+    LogTotals(prefix);
 }
 
 RwStream *PortTexCacheOpenTxd(const char *path)
