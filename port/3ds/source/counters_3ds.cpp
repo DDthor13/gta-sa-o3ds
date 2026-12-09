@@ -184,6 +184,13 @@ unsigned long PerFrame(const Totals &totals, unsigned long long count)
     return totals.frames ? (unsigned long)(count / totals.frames) : 0;
 }
 
+// task-6.32: presents per second, in tenths
+unsigned long PresentRate10(const Totals &totals)
+{
+    unsigned long long us = TicksToUs(totals.frame);
+    return us ? (unsigned long)(totals.presents * 10000000ULL / us) : 0;
+}
+
 // Milliseconds with one decimal
 const char *Ms(char *buffer, unsigned long us)
 {
@@ -249,12 +256,16 @@ void WriteLog(const Totals &t)
 {
     // task-8.6: superseded, room for the blanket figure
     // char detail[300];
-    char detail[340];
+    // task-6.32: superseded, room for the present rate
+    // char detail[340];
+    char detail[360];
+    unsigned long rate = PresentRate10(t);
     snprintf(detail, sizeof(detail),
-             "n=%u frame=%lu/%lu update=%lu render=%lu end=%lu vsync=%lu gpuWait=%lu rest=%lu skin=%lu tex=%lu "
-             "screen=%lu flush=%lux%lu blanket=%ld gpu=%lu draws=%lu/%lu tris=%lu verts=%lu gx=%lu/%lu skinned=%lu/%lu "
-             "stream=%u/%luKiB/%luus log=%u/%luus refresh=%lu self=%lu",
-             t.frames, PerFrameUs(t, t.frame), (unsigned long)TicksToUs(t.maxFrame), PerFrameUs(t, t.update),
+             "n=%u frame=%lu/%lu fps=%lu.%lu update=%lu render=%lu end=%lu vsync=%lu gpuWait=%lu rest=%lu skin=%lu "
+             "tex=%lu screen=%lu flush=%lux%lu blanket=%ld gpu=%lu draws=%lu/%lu tris=%lu verts=%lu gx=%lu/%lu "
+             "skinned=%lu/%lu stream=%u/%luKiB/%luus log=%u/%luus refresh=%lu self=%lu",
+             t.frames, PerFrameUs(t, t.frame), (unsigned long)TicksToUs(t.maxFrame), rate / 10, rate % 10,
+             PerFrameUs(t, t.update),
              PerFrameUs(t, t.render), PerFrameUs(t, t.end), PerFrameUs(t, t.sync), PerFrameUs(t, t.gpuWait),
              PerFrameUs(t, t.rest), PerFrameUs(t, t.cost[PORT_COST_SKIN]), PerFrameUs(t, t.cost[PORT_COST_TEXTURE]),
              PerFrameUs(t, t.cost[PORT_COST_DIAGNOSTICS]), PerFrameUs(t, t.cost[PORT_COST_FLUSH]),
@@ -352,12 +363,16 @@ void PortCountersFrameBegin(unsigned long long start, unsigned long long synced,
         sample.totals.gpuDrawUs += (unsigned long long)(gpuDrawMs * 1000.0f);
 }
 
-void PortCountersFramePresent(unsigned long long ending, unsigned long long ended, size_t commandBytes)
+void PortCountersFramePresent(unsigned long long ending, unsigned long long ended, size_t commandBytes,
+                              unsigned long long latchWait)
 {
     if (sample.open)
         sample.totals.render += ending - sample.begun;
     sample.open = false;
-    sample.totals.end += ended - ending;
+    // task-6.32: superseded, before the present wait
+    // sample.totals.end += ended - ending;
+    sample.totals.end += ended - ending - latchWait;
+    sample.totals.sync += latchWait;
     sample.totals.commandBytes += commandBytes;
     if (commandBytes > sample.totals.commandPeak)
         sample.totals.commandPeak = commandBytes;

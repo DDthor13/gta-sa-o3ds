@@ -68,6 +68,12 @@ const size_t MAX_LOCKED_TEXTURE_BYTES = GTASA_3DS_LOCKED_TEXTURE_BUDGET;
 const size_t MAX_TEXTURE_SOURCE_BYTES = GTASA_3DS_TEXTURE_CONVERSION_BUDGET;
 // Deferred bytes held between frames before waiting
 const size_t MAX_DEFERRED_RELEASE_BYTES = 2 * 1024 * 1024;
+// task-6.32: frame cap, top-screen blanks per frame
+// - 2 blanks of the 60 Hz top screen: 30 per second
+// - RsGlobal.maxFPS, PC's limiter rate
+const u32 FRAME_VBLANKS = 2;
+// Blank waits for a latched present, at most
+const int MAX_PRESENT_WAITS = 3;
 const RwUInt32 D3DFMT_A8R8G8B8 = 21;
 const RwUInt32 D3DFMT_X8R8G8B8 = 22;
 const RwUInt32 D3DFMT_R5G6B5 = 23;
@@ -254,6 +260,9 @@ NativeState native;
 bool graphicsOpen;
 bool frameActive;
 unsigned presentedFrames;
+// task-6.32: blank count the next frame starts at
+u32 nextFrameVBlank;
+bool framePaced;
 unsigned droppedDraws;
 unsigned releaseWaits;
 float commandPeak;
@@ -2198,6 +2207,34 @@ void ReportCommandBuffer()
     PortTexCacheReport("frames", true);
 }
 
+// task-6.32: start a frame on its schedule
+// - C3D_FrameCounter(0): top-screen blanks (renderqueue.c)
+// - early: wait for the scheduled blank
+// - late: start at once, no blank wait
+// - over a period late: restart the schedule
+// - as PC's WaitForFrameLimit (osw.cpp)
+void PaceFrame()
+{
+    u32 now = C3D_FrameCounter(0);
+    if (!framePaced || (s32)(now - nextFrameVBlank) > (s32)FRAME_VBLANKS)
+        nextFrameVBlank = now;
+    // As C3D_FrameSync: vblank callback runs before the wake
+    while ((s32)(C3D_FrameCounter(0) - nextFrameVBlank) < 0)
+        gspWaitForAnyEvent();
+    nextFrameVBlank += FRAME_VBLANKS;
+    framePaced = true;
+}
+
+// task-6.32: the last present latched before a transfer
+// - the transfer writes the buffer still shown
+// - gspPresentBuffer latches at the next blank
+// - so no tearing and no replaced present
+void WaitPresentLatched()
+{
+    for (int i = 0; i < MAX_PRESENT_WAITS && gspIsPresentPending(GFX_TOP); i++)
+        gspWaitForVBlank0();
+}
+
 RwBool RasterShow(void *, void *, RwInt32)
 {
     if (frameActive) {
@@ -2210,9 +2247,14 @@ RwBool RasterShow(void *, void *, RwInt32)
         // task-8.6: superseded implicit whole-heap flush
         // C3D_FrameEnd(0);
         PortGpuFrameFlush();
+        unsigned long long latch = PortCountersNow();
+        WaitPresentLatched();
+        unsigned long long latched = PortCountersNow();
         // GSP flushes the command list itself
         C3D_FrameEnd(GX_CMDLIST_FLUSH);
-        PortCountersFramePresent(ending, PortCountersNow(), commandBytes);
+        // task-6.32: superseded, no present wait
+        // PortCountersFramePresent(ending, PortCountersNow(), commandBytes);
+        PortCountersFramePresent(ending, PortCountersNow(), commandBytes, latched - latch);
         frameActive = false;
         // task-6.1: superseded
         // if (presentedFrames < 1) {
@@ -2237,7 +2279,9 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         //     return FALSE;
         // SYNCDRAW's two waits, timed apart
         unsigned long long start = PortCountersNow();
-        C3D_FrameSync();
+        // task-6.32: superseded blank wait every frame
+        // C3D_FrameSync();
+        PaceFrame();
         unsigned long long synced = PortCountersNow();
         if (!C3D_FrameBegin(0))
             return FALSE;

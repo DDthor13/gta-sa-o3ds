@@ -35,7 +35,9 @@ void PortCountersFrameEnd();
 void PortCountersFrameBegin(unsigned long long start, unsigned long long synced, unsigned long long begun,
                             float gpuDrawMs);
 // Frame end: before and after C3D_FrameEnd
-void PortCountersFramePresent(unsigned long long ending, unsigned long long ended, size_t commandBytes);
+// - latchWait: blank wait inside, counted as vsync
+void PortCountersFramePresent(unsigned long long ending, unsigned long long ended, size_t commandBytes,
+                              unsigned long long latchWait);
 void PortCountersDraw(int primitive, unsigned indices, unsigned vertices, bool im2d);
 void PortCountersSkin(unsigned vertices);
 // Any thread: one stream read finished
@@ -51,7 +53,7 @@ static inline void PortCountersAdd(PortCost, unsigned long long) {}
 static inline void PortCountersFrameStart() {}
 static inline void PortCountersFrameEnd() {}
 static inline void PortCountersFrameBegin(unsigned long long, unsigned long long, unsigned long long, float) {}
-static inline void PortCountersFramePresent(unsigned long long, unsigned long long, size_t) {}
+static inline void PortCountersFramePresent(unsigned long long, unsigned long long, size_t, unsigned long long) {}
 static inline void PortCountersDraw(int, unsigned, unsigned, bool) {}
 static inline void PortCountersSkin(unsigned) {}
 static inline void PortCountersStream(size_t, unsigned long long) {}
