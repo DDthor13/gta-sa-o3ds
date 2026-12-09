@@ -10,6 +10,9 @@
 #define rwID_TXDPARENTPLUGIN 0x0253F2F5
 
 #include "TxdLoad.h"
+#ifdef PLATFORM_3DS
+#include "texcache_3ds.h"
+#endif
 
 static RwInt32 ms_txdPluginOffset;
 int32 CTxdStore::ms_lastSlotFound;
@@ -151,7 +154,12 @@ bool CTxdStore::LoadTxd(int32 index, const char *pFilename)
 
     do
     {
+#ifdef PLATFORM_3DS
+        // task-6.8: converted dictionaries open the cache
+        pStream = PortTexCacheOpenTxd(path);
+#else
         pStream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, path);
+#endif
     } while (pStream == NULL);
 
     bool bResult = LoadTxd(index, pStream);

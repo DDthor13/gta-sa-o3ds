@@ -19,6 +19,7 @@
 #include "gpu_release_3ds.h"
 #include "memory_3ds.h"
 #include "render_3ds.h"
+#include "texcache_reader_3ds.h"
 
 extern "C" {
 // task-6.16: superseded
@@ -576,6 +577,9 @@ bool DegradeTexture(RasterData *data, int maxLevel, bool alpha, size_t bytes)
     return true;
 }
 
+// task-6.8: set while a cache raster is created
+int pendingEtcFormat = -1;
+
 bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool alpha, bool degrade)
 {
     RwUInt32 width = PowerOfTwo(raster->width);
@@ -590,15 +594,25 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
         maxLevel = 0;
     if (levels > 0 && (int)(levels - 1) < maxLevel)
         maxLevel = (int)levels - 1;
-    size_t bytes = C3D_TexCalcTotalSize(width * height * 2, maxLevel);
+    // task-6.8: superseded 16-bit size for every raster
+    // size_t bytes = C3D_TexCalcTotalSize(width * height * 2, maxLevel);
+    GPU_TEXCOLOR gpuFormat = alpha ? GPU_RGBA4 : GPU_RGB565;
+    size_t level0 = width * height * 2;
+    if (pendingEtcFormat >= 0) {
+        gpuFormat = (GPU_TEXCOLOR)pendingEtcFormat;
+        level0 = gpuFormat == GPU_ETC1A4 ? width * height : width * height / 2;
+    }
+    size_t bytes = C3D_TexCalcTotalSize(level0, maxLevel);
     if (bytes > MAX_GPU_TEXTURE_BYTES - gpuTextureBytes) {
         if (degrade)
             return DegradeTexture(data, maxLevel, alpha, bytes);
         PortDiagFailure("texture gpu cap", NULL, 0);
         return false;
     }
-    C3D_TexInitParams params = {(u16)width, (u16)height, (u8)maxLevel,
-                                alpha ? GPU_RGBA4 : GPU_RGB565, GPU_TEX_2D, false};
+    // task-6.8: superseded fixed 16-bit format
+    // C3D_TexInitParams params = {(u16)width, (u16)height, (u8)maxLevel,
+    //                             alpha ? GPU_RGBA4 : GPU_RGB565, GPU_TEX_2D, false};
+    C3D_TexInitParams params = {(u16)width, (u16)height, (u8)maxLevel, gpuFormat, GPU_TEX_2D, false};
     if (!C3D_TexInitWithParams(&data->texture, NULL, params))
         return degrade && DegradeTexture(data, maxLevel, alpha, bytes);
     data->allocated = true;
@@ -836,6 +850,8 @@ void ShutdownGraphics()
 {
     if (!graphicsOpen)
         return;
+    // task-6.8: final cache totals
+    PortTexCacheReport("shutdown");
     for (std::map<RwRaster *, RasterData>::iterator item = rasterData.begin(); item != rasterData.end(); ++item)
         ReleaseRaster(item->second);
     rasterData.clear();
@@ -1798,6 +1814,14 @@ RwBool RasterLock(void *pixelsOut, void *rasterIn, RwInt32 access)
     RwUInt32 level = (RwUInt32)(access >> 8);
     if (level >= data->levels)
         return FALSE;
+    // task-6.8: ETC storage has no CPU view
+    if (data->allocated && (data->texture.fmt == GPU_ETC1 || data->texture.fmt == GPU_ETC1A4)) {
+        static bool reported;
+        if (!reported)
+            PortDiagFailure("texture lock etc", NULL, 0);
+        reported = true;
+        return FALSE;
+    }
     RwUInt32 width = (RwUInt32)raster->width >> level;
     RwUInt32 height = (RwUInt32)raster->height >> level;
     if (!width)
@@ -1895,6 +1919,8 @@ void ReportCommandBuffer()
              (unsigned long)release.pending, (unsigned long)release.pendingBytes, (unsigned long)release.peak,
              (unsigned long)release.peakBytes, release.released, releaseWaits);
     PortDiagEvent("renderer", detail);
+    // task-6.8: cache totals with each report
+    PortTexCacheReport("frames");
 }
 
 RwBool RasterShow(void *, void *, RwInt32)
@@ -2115,6 +2141,10 @@ RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
         return FALSE;
     if (RwStreamRead(stream, &header, sizeof(header)) != sizeof(header))
         return FALSE;
+    // task-6.8: cache textures skip the decoder
+    int cached = PortTexCacheReadTexture(stream, length, &header, sizeof(header), (RwTexture **)textureOut);
+    if (cached >= 0)
+        return cached ? TRUE : FALSE;
     header.name[31] = header.mask[31] = '\0';
     bool alpha = NativeHasAlpha(header);
     RwRaster *raster = RwRasterCreate(header.width, header.height, 32,
@@ -2325,4 +2355,46 @@ extern "C" RwDevice *_rwDeviceGetHandle(void)
         Im2DPrimitive, Im2DIndexedPrimitive, NULL, NULL, NULL, NULL,
     };
     return &device;
+}
+
+// task-6.8: ETC raster for one cache texture
+// - over budget degrades like any texture
+// - raster format keeps the declared alpha
+RwRaster *Port3dsCreateEtcRaster(const char *name, int width, int height, int levels, bool declaredAlpha,
+                                 bool storedAlpha, void **storage, size_t *bytes)
+{
+    pendingEtcFormat = storedAlpha ? GPU_ETC1A4 : GPU_ETC1;
+    RwRaster *raster = RwRasterCreate(width, height, 32,
+                                      rwRASTERTYPETEXTURE | rwRASTERDONTALLOCATE |
+                                          (levels > 1 ? rwRASTERFORMATMIPMAP : 0) |
+                                          (declaredAlpha ? rwRASTERFORMAT8888 : rwRASTERFORMAT888));
+    pendingEtcFormat = -1;
+    *storage = NULL;
+    *bytes = 0;
+    if (!raster)
+        return NULL;
+    RasterData *data = GetRasterData(raster);
+    NativeTextureHeader note;
+    memset(&note, 0, sizeof(note));
+    strncpy(note.name, name, sizeof(note.name) - 1);
+    note.width = (RwUInt16)width;
+    note.height = (RwUInt16)height;
+    NoteDictionaryTexture(note, data);
+    if (data->allocated && data->levels == (RwUInt32)levels) {
+        *storage = data->texture.data;
+        *bytes = data->gpuBytes;
+    } else if (data->allocated) {
+        RwRasterDestroy(raster);
+        return NULL;
+    }
+    return raster;
+}
+
+void Port3dsEtcRasterLoaded(RwRaster *raster)
+{
+    RasterData *data = GetRasterData(raster);
+    if (!data || !data->allocated)
+        return;
+    FlushForGpu(data->texture.data, data->gpuBytes);
+    TextureContentsChanged(data);
 }

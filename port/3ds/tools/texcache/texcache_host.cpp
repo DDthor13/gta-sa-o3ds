@@ -354,8 +354,12 @@ void WalkTxd(const std::string &game, const std::string &relative, std::vector<s
     }
 }
 
-bool Selected(const Options &options, const std::string &path)
+bool Selected(const Options &options, const std::string &path, FILE *log)
 {
+    if (TexCache::IsExcludedSource(path.c_str())) {
+        fprintf(log, "texcache: %s excluded: locked for CPU reads\n", path.c_str());
+        return false;
+    }
     if (options.only.empty())
         return true;
     for (const std::string &only : options.only)
@@ -782,7 +786,7 @@ int Convert(const Options &options, Summary *summary)
     std::vector<std::unique_ptr<Source>> sources;
     std::vector<std::unique_ptr<Item>> items;
     for (const std::string &candidate : ImgCandidates(game))
-        if (Selected(options, Normalize(candidate)) && !AddImg(game, candidate, &sources, &items, log))
+        if (Selected(options, Normalize(candidate), log) && !AddImg(game, candidate, &sources, &items, log))
             return 1;
     std::string models = ResolveCase(game, "models");
     std::vector<std::string> loose;
@@ -797,7 +801,7 @@ int Convert(const Options &options, Summary *summary)
             fprintf(log, "texcache: %s skipped: duplicate of %s\n", loose[i].c_str(), loose[i - 1].c_str());
             continue;
         }
-        if (Selected(options, Normalize(loose[i])) && !AddLoose(game, loose[i], &sources, &items, log))
+        if (Selected(options, Normalize(loose[i]), log) && !AddLoose(game, loose[i], &sources, &items, log))
             return 1;
     }
     for (const std::unique_ptr<Source> &source : sources)
@@ -1059,6 +1063,7 @@ int Dump(const std::string &gameDirectory, const std::string &cacheDirectory, co
                                    TexCache::DecodeEtc(data + TexCache::NATIVE_HEADER_BYTES +
                                                            TexCache::LevelOffset(level0, level),
                                                        w, h, alpha, rgba.data());
+                                   TexCache::FlipRows(rgba.data(), w, h);
                                    std::string path = Join(pngDirectory, stem + "-" + SafeName(native.name) + "-native-L" +
                                                                              std::to_string(level) + ".png");
                                    if (WritePng(path, rgba.data(), w, h)) {

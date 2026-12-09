@@ -159,9 +159,19 @@ set(PLATFORM_GAME_SOURCES
   source/render_3ds.cpp
   source/pipeline_3ds.cpp
   source/pipes_3ds.cpp
+  source/texcache_reader_3ds.cpp
   ${LINUX_PORT}/platform/aliases.cpp
   ${LINUX_PORT}/platform/settings.cpp
   ${LINUX_PORT}/stubs/usertracks_null.cpp)
+# Shared with the host converter (task-6.8)
+# - plain C++98, without the game compatibility headers
+add_library(gtasa_texcache OBJECT
+  ${CMAKE_CURRENT_SOURCE_DIR}/texcache/texcache_convert.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/texcache/texcache_pack.cpp
+  ${ROOT}/thirdparty/rg_etc1/rg_etc1.cpp)
+target_compile_options(gtasa_texcache PRIVATE -std=gnu++98 -fno-exceptions -fno-rtti -ffp-contract=off -fno-short-enums)
+target_include_directories(gtasa_texcache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/texcache ${ROOT}/thirdparty/rg_etc1)
+
 add_library(gtasa_platform OBJECT
   ${PLATFORM_GAME_SOURCES}
   source/gpu_release_3ds.cpp
@@ -171,7 +181,7 @@ add_library(gtasa_platform OBJECT
   ${LINUX_PORT}/stubs/render_null.cpp)
 target_link_libraries(gtasa_platform PRIVATE gtasa_3ds_flags)
 target_include_directories(gtasa_platform PRIVATE ${ROOT}/src/Game ${ROOT}/src/RenderWare ${LINUX_PORT}
-                           ${CMAKE_CURRENT_BINARY_DIR})
+                           ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/texcache)
 add_dependencies(gtasa_platform gtasa_3ds_shaders)
 set_property(SOURCE ${PLATFORM_GAME_SOURCES} APPEND PROPERTY COMPILE_OPTIONS ${GAME_CXX_OPTIONS})
 # libctru's enum sizes for its struct layouts
@@ -201,6 +211,7 @@ add_executable(gtasa-3ds-link
   $<TARGET_OBJECTS:gtasa_ogg>
   $<TARGET_OBJECTS:gtasa_vorbis>
   $<TARGET_OBJECTS:gtasa_platform>
+  $<TARGET_OBJECTS:gtasa_texcache>
   $<TARGET_OBJECTS:gtasa_3ds_shaders>
   $<TARGET_OBJECTS:gtasa_3ds_startup>)
 set_target_properties(gtasa-3ds-link PROPERTIES LINKER_LANGUAGE CXX SUFFIX ".elf")
