@@ -81,6 +81,8 @@ SWITCHES = {
     "flush-explicit": ("marker", "frame end flushes named buffers, not the whole heap"),
     "draw-citro3d": ("marker", "world draws go through citro3d, not direct commands"),
     "draw-compare": ("marker", "freezes frames and draws them through both paths"),
+    "im2d-immediate": ("marker", "2D draws send vertices one by one, as before buffers"),
+    "im2d-compare": ("marker", "freezes frames and draws 2D through both paths"),
     "core0-only": ("marker", "port threads stay on core 0"),
     "draw-distance": ("scale", "draw distance scale, 0.3 to 1.0 (default 1.0)"),
     "stream-legacy": ("marker", "streams in CD order without a frame budget"),

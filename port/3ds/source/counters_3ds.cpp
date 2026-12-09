@@ -185,6 +185,9 @@ struct Totals {
     unsigned long long renderStage[PORT_RENDER_STAGES];
     unsigned renderCalls[PORT_RENDER_STAGES];
     unsigned renderSwitches;
+    // task-6.69: Im2D time and draws by interrupted stage
+    unsigned long long im2dIn[PORT_RENDER_STAGES];
+    unsigned im2dInCalls[PORT_RENDER_STAGES];
 };
 
 // task-6.35: one entity drawn this frame
@@ -373,6 +376,8 @@ void Add(Totals &into, const Totals &from)
     for (int i = 0; i < PORT_RENDER_STAGES; i++) {
         into.renderStage[i] += from.renderStage[i];
         into.renderCalls[i] += from.renderCalls[i];
+        into.im2dIn[i] += from.im2dIn[i];
+        into.im2dInCalls[i] += from.im2dInCalls[i];
     }
     into.renderSwitches += from.renderSwitches;
 }
@@ -845,8 +850,10 @@ void WriteUpdateLog(const Totals &t)
 #ifdef GTASA_3DS_RENDER_STAGES
 // task-6.56: log names of the render stages, in enum order
 const char *const RENDER_STAGE_NAMES[PORT_RENDER_STAGES] = {
-    "other",   "sky",   "lists",   "detail", "far",     "veh",  "char", "skin",  "alpha", "water",
-    "shadows", "grass", "coronas", "fx",     "effects", "post", "hud",  "radar", "text",  "end"};
+    "other",   "sky",   "lists",   "detail", "far",     "veh",    "char",    "skin",    "alpha",  "water",
+    "shadows", "grass", "coronas", "fx",     "effects", "post",   "hud",     "radar",   "text",   "end",
+    "im2d",    "cross", "info",    "wanted", "vehName", "timers", "script",  "help",    "big",    "msgs",
+    "afterFade"};
 
 // task-6.56: render line, microseconds per frame
 // - sum: the named stages; other: the rest
@@ -861,7 +868,9 @@ void WriteRenderLog(const Totals &t, const char *label = NULL)
     int used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
     used += snprintf(detail + used, sizeof(detail) - used, "n=%u render=%lu sum=%lu", t.frames,
                      PerFrameUs(t, t.render), PerFrameUs(t, named));
-    for (int i = 0; i < PORT_RENDER_STAGES && used > 0 && (size_t)used < sizeof(detail); i++)
+    // task-6.69: 2D stages on their own line
+    // for (int i = 0; i < PORT_RENDER_STAGES && used > 0 && (size_t)used < sizeof(detail); i++)
+    for (int i = 0; i <= PORT_RENDER_END && used > 0 && (size_t)used < sizeof(detail); i++)
         used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu", RENDER_STAGE_NAMES[i],
                          PerFrameUs(t, t.renderStage[i]));
     if (used > 0 && (size_t)used < sizeof(detail))
@@ -872,6 +881,21 @@ void WriteRenderLog(const Totals &t, const char *label = NULL)
                  PerFrame(t, t.renderCalls[PORT_RENDER_FAR]), PerFrame(t, t.renderCalls[PORT_RENDER_VEHICLES]),
                  PerFrame(t, t.renderCalls[PORT_RENDER_CHARACTERS]), PerFrame(t, t.renderCalls[PORT_RENDER_SKIN]));
     PortDiagReport(label ? "counters render snap" : "counters render", detail);
+    // task-6.69: 2D stages, us per frame
+    // - exclusive like the rest; in sum above
+    // - draws, tris: Im2D submissions and triangles per frame
+    // - @stage=us/draws: Im2D time inside that stage
+    used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    used += snprintf(detail + used, sizeof(detail) - used, "n=%u draws=%lu tris=%lu", t.frames,
+                     PerFrame(t, t.renderCalls[PORT_RENDER_IM2D]), PerFrame(t, t.im2dTriangles));
+    for (int i = PORT_RENDER_END + 1; i < PORT_RENDER_STAGES && used > 0 && (size_t)used < sizeof(detail); i++)
+        used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu", RENDER_STAGE_NAMES[i],
+                         PerFrameUs(t, t.renderStage[i]));
+    for (int i = 0; i < PORT_RENDER_STAGES && used > 0 && (size_t)used < sizeof(detail); i++)
+        if (t.im2dInCalls[i])
+            used += snprintf(detail + used, sizeof(detail) - used, " @%s=%lu/%lu", RENDER_STAGE_NAMES[i],
+                             PerFrameUs(t, t.im2dIn[i]), PerFrame(t, t.im2dInCalls[i]));
+    PortDiagReport(label ? "counters render 2d snap" : "counters render 2d", detail);
 }
 #endif
 
@@ -1385,6 +1409,9 @@ int PortRenderStageEnter(int stage)
     sample.totals.renderCalls[stage]++;
     if (stage == PORT_RENDER_LISTS || stage == PORT_RENDER_ALPHA)
         sample.renderList = stage;
+    // task-6.69: Im2D draws by interrupted stage
+    if (stage == PORT_RENDER_IM2D)
+        sample.totals.im2dInCalls[previous]++;
     SwitchStage(sample.renderCurrent, sample.renderSince, sample.totals.renderStage, sample.totals.renderSwitches,
                 stage);
     return previous;
@@ -1394,8 +1421,11 @@ void PortRenderStageLeave(int previous)
 {
     if (previous < 0 || !sample.open)
         return;
+    // task-6.69: charge Im2D time to the interrupted stage
+    unsigned long long im2d = sample.totals.renderStage[PORT_RENDER_IM2D];
     SwitchStage(sample.renderCurrent, sample.renderSince, sample.totals.renderStage, sample.totals.renderSwitches,
                 previous);
+    sample.totals.im2dIn[previous] += sample.totals.renderStage[PORT_RENDER_IM2D] - im2d;
 }
 #endif
 
