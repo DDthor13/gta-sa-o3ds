@@ -1,0 +1,123 @@
+; Output rule for every shader in this port:
+; - write each output register exactly once, as a whole vector
+; - build partial results in temporaries first
+; Per-component output writes stalled the GPU on a console.
+;
+; World geometry and Im3D vertex shader.
+; - position: CPU-composed camera-relative model-view
+; - colour: RenderWare D3D9 lighting, or prelit colours
+; - day/night: blends the day and night colours
+; - fog: texcoord1.x is the linear fog amount
+
+; Assembled with im2d.v.pica into one shader binary
+; - procedure names are global across the files
+; - same-named uniforms share registers
+.fvec projection[4]
+.fvec modelview[4]
+; Object to world rotation, for normals
+.fvec normalMatrix[3]
+; World direction toward each light
+.fvec lightDirection[8]
+.fvec lightColor[8]
+; Summed ambient lights
+.fvec ambient
+; x surface ambient, y surface diffuse
+.fvec surface
+; Material colour, or white when not modulating
+.fvec materialColor
+; x day/night balance, y fog scale, z fog offset
+.fvec shading
+
+; Directional light loop: count - 1, 0, 1
+.ivec lightLoop
+
+.bool lit
+.bool dayNight
+.bool fog
+.bool directionals
+
+.constf worldConstants(0.0, 1.0, 0.00392156862745098, 0.007874015748031496)
+.alias wzero worldConstants.xxxx
+.alias wone worldConstants.yyyy
+.alias byteScale worldConstants.zzzz
+.alias normalScale worldConstants.wwww
+
+.out outpos position
+.out outclr color
+.out outtc0 texcoord0
+.out outtc1 texcoord1
+
+.alias inpos v0
+.alias inclr v1
+.alias intex v2
+.alias innormal v3
+.alias innight v4
+
+.entry worldMain
+.proc worldMain
+	; Position: r1 view space, r2 clip space
+	mov r0.xyz, inpos
+	mov r0.w, wone
+	dp4 r1.x, modelview[0], r0
+	dp4 r1.y, modelview[1], r0
+	dp4 r1.z, modelview[2], r0
+	dp4 r1.w, modelview[3], r0
+	dp4 r2.x, projection[0], r1
+	dp4 r2.y, projection[1], r1
+	dp4 r2.z, projection[2], r1
+	dp4 r2.w, projection[3], r1
+
+	; Prelit colour in r3, 0..1
+	mul r3, byteScale, inclr
+	ifu dayNight
+		mul r4, byteScale, innight
+		add r4, r4, -r3
+		mad r3, r4, shading.xxxx, r3
+	.end
+
+	ifu lit
+		; Directional sum in r5
+		mov r5, wzero
+		ifu directionals
+			; World normal, normalized, in r6
+			mul r7, normalScale, innormal
+			dp3 r6.x, normalMatrix[0], r7
+			dp3 r6.y, normalMatrix[1], r7
+			dp3 r6.z, normalMatrix[2], r7
+			dp3 r8.x, r6.xyz, r6.xyz
+			rsq r8.x, r8.x
+			mul r6.xyz, r6.xyz, r8.xxx
+			for lightLoop
+				dp3 r8.x, lightDirection[aL], r6
+				max r8.x, wzero, r8.x
+				mov r9, lightColor[aL]
+				mad r5.xyz, r9.xyz, r8.xxx, r5.xyz
+			.end
+		.end
+		; diffuse * sum + ambient * lights + prelit
+		mov r11, surface
+		mul r5.xyz, r11.yyy, r5.xyz
+		mov r12, ambient
+		mad r5.xyz, r12.xyz, r11.xxx, r5.xyz
+		add r5.xyz, r5.xyz, r3.xyz
+		mov r5.w, wone
+		max r5, wzero, r5
+		min r5, wone, r5
+		mul r3, materialColor, r5
+	.else
+		mul r3, materialColor, r3
+	.end
+
+	; Fog amount: view depth, scaled and offset
+	mov r10, wzero
+	ifu fog
+		mov r11, shading
+		mad r10.x, r1.z, r11.y, r11.z
+	.end
+
+	mov outpos, r2
+	mov outclr, r3
+	mov outtc0, intex
+	mov outtc1, r10
+	end
+.end

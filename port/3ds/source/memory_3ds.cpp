@@ -45,6 +45,8 @@ struct AllocationHeader {
 volatile uint32_t heapCurrent;
 volatile uint32_t heapHighWater;
 volatile uint32_t heapRejected;
+// task-6.13: allocator refusals
+volatile uint32_t heapFailed;
 volatile uint32_t decoderCurrent;
 volatile uint32_t decoderHighWater;
 volatile uint32_t decoderRejected;
@@ -161,6 +163,7 @@ void *Allocate(size_t size, size_t alignment, AllocationKind kind)
     size_t total = size + sizeof(AllocationHeader) + padding;
     void *base = alignment ? __real_memalign(alignment, total) : __real_malloc(total);
     if (!base) {
+        __sync_add_and_fetch(&heapFailed, 1);
         AllocationHeader failed;
         failed.charge = charge;
         failed.kind = kind;
@@ -298,6 +301,7 @@ extern "C" void *__wrap_realloc(void *memory, size_t size)
 
     AllocationHeader *replacement = (AllocationHeader *)__real_realloc(header->base, charge);
     if (!replacement) {
+        __sync_add_and_fetch(&heapFailed, 1);
         if (charge > oldCharge) {
             AllocationHeader failed;
             failed.charge = charge - oldCharge;
@@ -337,12 +341,12 @@ void PortMemorySnapshot(const char *stage)
                                ? (size_t)(portMainStackTop - portMainStackBottom) : 0;
     size_t mainStackUsed = MeasureMainStack();
 
-    snprintf(detail, sizeof(detail), "%s static=%lu/%u appFree=%lu heapSize=%lu linearSize=%lu heap=%lu heapHW=%lu/%u arena=%lu inUse=%lu free=%lu",
+    snprintf(detail, sizeof(detail), "%s static=%lu/%u appFree=%lu heapSize=%lu linearSize=%lu heap=%lu heapHW=%lu/%u arena=%lu inUse=%lu free=%lu failed=%lu",
              stage, (unsigned long)staticBytes, GTASA_3DS_STATIC_IMAGE_BUDGET,
              (unsigned long)osGetMemRegionFree(MEMREGION_APPLICATION), (unsigned long)envGetHeapSize(),
              (unsigned long)envGetLinearHeapSize(), (unsigned long)heapCurrent,
              (unsigned long)heapHighWater, GTASA_3DS_HEAP_BUDGET, (unsigned long)info.arena,
-             (unsigned long)info.uordblks, (unsigned long)info.fordblks);
+             (unsigned long)info.uordblks, (unsigned long)info.fordblks, (unsigned long)heapFailed);
     PortDiagEvent("memory heap", detail);
 
     snprintf(detail, sizeof(detail), "%s resident=%lu residentHW=%lu/%u buffers=%lu buffersHW=%lu/%u rejected=%lu",
@@ -376,11 +380,18 @@ void PortMemorySnapshot(const char *stage)
 void PortMemoryGetUsage(PortMemoryUsage *usage)
 {
     struct mallinfo info = mallinfo();
-    usage->freeHeap = info.fordblks;
+    // task-6.13: superseded arena-only free space.
+    // usage->freeHeap = info.fordblks;
+    // Unclaimed heap plus free arena chunks
+    size_t claimed = info.arena + (portMainStackTop > portMainStackBottom && portMainStackBottom
+                                       ? (size_t)(portMainStackTop - portMainStackBottom) : 0);
+    size_t heapSize = envGetHeapSize();
+    usage->freeHeap = (heapSize > claimed ? heapSize - claimed : 0) + info.fordblks;
     usage->freeLinear = linearSpaceFree();
     usage->freeVram = vramSpaceFree();
     usage->streamingResident = streamingResidentCurrent;
     usage->streamingBuffers = streamingBufferCurrent;
+    usage->failedAllocations = heapFailed;
     usage->degradedTextures = textureDegradedCount;
     usage->degradedBytes = textureDegradedBytes;
 }

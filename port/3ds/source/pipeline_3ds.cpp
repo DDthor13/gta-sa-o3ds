@@ -1,0 +1,655 @@
+// Native pipeline nodes for static geometry
+// - atomics and world sectors: instanced once
+// - Im3D: copied into the per-frame ring
+// - every draw goes through PortRenderDrawMesh
+#include <3ds.h>
+#include <citro3d.h>
+
+#include <rwcore.h>
+#include <rpworld.h>
+#include <rpskin.h>
+
+#include <string.h>
+
+#include "diagnostics_3ds.h"
+#include "gpu_release_3ds.h"
+#include "pipeline_3ds.h"
+#include "render_3ds.h"
+
+namespace {
+
+const RwRGBA OPAQUE_BLACK = {0, 0, 0, 255};
+const RwRGBA WHITE = {255, 255, 255, 255};
+
+// One mesh of an instance
+struct MeshInstance {
+    RpMaterial *material;
+    RwUInt32 firstIndex;
+    RwUInt32 numIndices;
+    GPU_Primitive_t primitive;
+    bool vertexAlpha;
+};
+
+// Instanced geometry, the resource entry payload
+// - one linear block: vertices, then indices
+// - MeshInstance records follow this header
+struct GeometryInstance {
+    RwUInt8 *storage;
+    size_t bytes;
+    PortWorldVertex *vertices;
+    RwUInt16 *indices;
+    RwUInt32 numVertices;
+    RwUInt16 serialNumber;
+    RwUInt16 numMeshes;
+    bool normals;
+};
+
+// What an owner instances from
+struct InstanceSource {
+    RwUInt32 numVertices;
+    const RwV3d *positions;
+    // End morph target, or NULL
+    const RwV3d *positionsEnd;
+    const RwV3d *normalsEnd;
+    float morph;
+    const RwV3d *normals;
+    const RpVertexNormal *packedNormals;
+    const RwRGBA *colors;
+    const RwRGBA *night;
+    const RwTexCoords *texCoords;
+    const RpMeshHeader *meshHeader;
+};
+
+struct NodeData {
+    PortAtomicRender render;
+};
+
+rwIm3DPool *im3dPool;
+unsigned im3dGeneration;
+unsigned im3dCopiedGeneration;
+PortWorldVertex *im3dVertices;
+unsigned im3dLines;
+unsigned skinnedSkipped;
+
+void FreeGeometryStorage(void *storage, size_t bytes)
+{
+    linearFree(storage);
+    PortRenderGeometryFree(bytes);
+}
+
+// RenderWare dropped the entry
+// - the GPU may still read this frame
+void DestroyInstance(RwResEntry *entry)
+{
+    GeometryInstance *instance = (GeometryInstance *)(entry + 1);
+    if (!instance->storage)
+        return;
+    if (!PortGpuReleaseDefer(FreeGeometryStorage, instance->storage, instance->bytes)) {
+        PortDiagFailure("gpu release queue", NULL, 0);
+        FreeGeometryStorage(instance->storage, instance->bytes);
+    }
+    instance->storage = NULL;
+}
+
+RwInt8 PackNormal(float value)
+{
+    float scaled = value * 127.0f;
+    if (scaled > 127.0f)
+        scaled = 127.0f;
+    if (scaled < -127.0f)
+        scaled = -127.0f;
+    return (RwInt8)(scaled >= 0.0f ? scaled + 0.5f : scaled - 0.5f);
+}
+
+// False for lines and points
+bool MeshPrimitive(RwUInt32 flags, GPU_Primitive_t *primitive)
+{
+    switch (flags & rpMESHHEADERPRIMMASK) {
+    case 0:
+        *primitive = GPU_TRIANGLES;
+        return true;
+    case rpMESHHEADERTRISTRIP:
+        *primitive = GPU_TRIANGLE_STRIP;
+        return true;
+    case rpMESHHEADERTRIFAN:
+        *primitive = GPU_TRIANGLE_FAN;
+        return true;
+    default:
+        return false;
+    }
+}
+
+const RpMesh *FirstMesh(const RpMeshHeader *header)
+{
+    return (const RpMesh *)((const RwUInt8 *)(header + 1) + header->firstMeshOffset);
+}
+
+void FillVertices(PortWorldVertex *vertices, const InstanceSource &source, bool *normals)
+{
+    *normals = source.normals || source.packedNormals;
+    for (RwUInt32 i = 0; i < source.numVertices; i++) {
+        PortWorldVertex &vertex = vertices[i];
+        RwV3d position = source.positions[i];
+        if (source.positionsEnd) {
+            position.x += source.morph * (source.positionsEnd[i].x - position.x);
+            position.y += source.morph * (source.positionsEnd[i].y - position.y);
+            position.z += source.morph * (source.positionsEnd[i].z - position.z);
+        }
+        vertex.position[0] = position.x;
+        vertex.position[1] = position.y;
+        vertex.position[2] = position.z;
+        vertex.texCoord[0] = source.texCoords ? source.texCoords[i].u : 0.0f;
+        vertex.texCoord[1] = source.texCoords ? source.texCoords[i].v : 0.0f;
+        vertex.color = source.colors ? source.colors[i] : OPAQUE_BLACK;
+        vertex.night = source.night ? source.night[i] : vertex.color;
+        if (source.normals) {
+            RwV3d normal = source.normals[i];
+            if (source.normalsEnd) {
+                normal.x += source.morph * (source.normalsEnd[i].x - normal.x);
+                normal.y += source.morph * (source.normalsEnd[i].y - normal.y);
+                normal.z += source.morph * (source.normalsEnd[i].z - normal.z);
+            }
+            vertex.normal[0] = PackNormal(normal.x);
+            vertex.normal[1] = PackNormal(normal.y);
+            vertex.normal[2] = PackNormal(normal.z);
+        } else if (source.packedNormals) {
+            // The shader renormalizes; scale is irrelevant
+            vertex.normal[0] = source.packedNormals[i].x;
+            vertex.normal[1] = source.packedNormals[i].y;
+            vertex.normal[2] = source.packedNormals[i].z;
+        } else {
+            vertex.normal[0] = vertex.normal[1] = vertex.normal[2] = 0;
+        }
+        vertex.normal[3] = 0;
+    }
+}
+
+// Instance an owner into one linear block
+// - failures skip the owner and count it
+RwResEntry *Instance(void *owner, RwResEntry **ownerRef, const InstanceSource &source)
+{
+    const RpMeshHeader *header = source.meshHeader;
+    GPU_Primitive_t primitive;
+    if ((header->flags & rpMESHHEADERUNINDEXED) || !MeshPrimitive(header->flags, &primitive)) {
+        PortRenderRejectMesh("mesh primitive");
+        return NULL;
+    }
+    if (source.numVertices > 65536) {
+        PortRenderRejectMesh("mesh vertex count");
+        return NULL;
+    }
+    RwUInt32 totalIndices = 0;
+    const RpMesh *mesh = FirstMesh(header);
+    for (RwUInt16 i = 0; i < header->numMeshes; i++)
+        totalIndices += mesh[i].numIndices;
+
+    RwInt32 entryBytes = (RwInt32)(sizeof(GeometryInstance) + header->numMeshes * sizeof(MeshInstance));
+    RwResEntry *entry = RwResourcesAllocateResEntry(owner, ownerRef, entryBytes, DestroyInstance);
+    if (!entry) {
+        PortRenderRejectMesh("resource arena");
+        return NULL;
+    }
+    GeometryInstance *instance = (GeometryInstance *)(entry + 1);
+    memset(instance, 0, entryBytes);
+    size_t vertexBytes = source.numVertices * sizeof(PortWorldVertex);
+    size_t bytes = vertexBytes + totalIndices * sizeof(RwUInt16);
+    RwUInt8 *storage = (RwUInt8 *)linearAlloc(bytes);
+    if (!storage) {
+        RwResourcesFreeResEntry(entry);
+        PortRenderRejectMesh("geometry linear memory");
+        return NULL;
+    }
+    instance->storage = storage;
+    instance->bytes = bytes;
+    instance->vertices = (PortWorldVertex *)storage;
+    instance->indices = (RwUInt16 *)(storage + vertexBytes);
+    instance->numVertices = source.numVertices;
+    instance->serialNumber = header->serialNum;
+    instance->numMeshes = header->numMeshes;
+    FillVertices(instance->vertices, source, &instance->normals);
+
+    MeshInstance *meshes = (MeshInstance *)(instance + 1);
+    RwUInt32 next = 0;
+    for (RwUInt16 i = 0; i < header->numMeshes; i++) {
+        MeshInstance &out = meshes[i];
+        out.material = mesh[i].material;
+        out.firstIndex = next;
+        out.numIndices = mesh[i].numIndices;
+        out.primitive = primitive;
+        out.vertexAlpha = false;
+        for (RwUInt32 j = 0; j < mesh[i].numIndices; j++) {
+            RwUInt16 index = mesh[i].indices[j];
+            instance->indices[next + j] = index;
+            if (index < source.numVertices &&
+                (instance->vertices[index].color.alpha != 255 || instance->vertices[index].night.alpha != 255))
+                out.vertexAlpha = true;
+        }
+        next += mesh[i].numIndices;
+    }
+    // Before any draw reads the block
+    GSPGPU_FlushDataCache(storage, bytes);
+    PortRenderGeometryAlloc(bytes);
+    return entry;
+}
+
+// Global lights, RenderWare D3D9 rules
+// - ambient lights sum, directionals by frame
+// - local lights are not applied yet
+bool CollectLights(RwUInt32 flag, PortWorldLights *lights)
+{
+    RpWorld *world = (RpWorld *)RWSRCGLOBAL(curWorld);
+    if (!world)
+        return false;
+    memset(lights, 0, sizeof(*lights));
+    bool lighting = false;
+    RwLLLink *current = rwLinkListGetFirstLLLink(&world->directionalLightList);
+    RwLLLink *end = rwLinkListGetTerminator(&world->directionalLightList);
+    while (current != end) {
+        RpLight *light = rwLLLinkGetData(current, RpLight, inWorld);
+        if (light && rwObjectTestFlags(light, flag)) {
+            if (RpLightGetType(light) == rpLIGHTDIRECTIONAL) {
+                if (lights->directionals < PORT_MAX_DIRECTIONALS) {
+                    const RwV3d *at = RwMatrixGetAt(RwFrameGetLTM(RpLightGetFrame(light)));
+                    RwV3d toward = {-at->x, -at->y, -at->z};
+                    RwReal length = RwV3dLength(&toward);
+                    if (length > 0.0f)
+                        RwV3dScale(&toward, &toward, 1.0f / length);
+                    lights->direction[lights->directionals] = toward;
+                    lights->color[lights->directionals] = light->color;
+                    lights->directionals++;
+                }
+            } else {
+                lights->ambient.red += light->color.red;
+                lights->ambient.green += light->color.green;
+                lights->ambient.blue += light->color.blue;
+            }
+            lighting = true;
+        }
+        current = rwLLLinkGetNext(current);
+    }
+    return lighting;
+}
+
+// RenderWare D3D9 render callback semantics
+// - lit: m * (S*ambient + prelit + diffuse*sum)
+// - unlit prelit: vertex colour times m
+// - unlit, not prelit: opaque black
+void RenderInstance(const GeometryInstance *instance, RwUInt32 flags, PortAtomicRender render, bool lit)
+{
+    const MeshInstance *meshes = (const MeshInstance *)(instance + 1);
+    bool prelit = (flags & rpGEOMETRYPRELIT) != 0;
+    bool textured = (flags & (rpGEOMETRYTEXTURED | rpGEOMETRYTEXTURED2)) != 0;
+    bool counted = false;
+    for (RwUInt16 i = 0; i < instance->numMeshes; i++) {
+        const MeshInstance &source = meshes[i];
+        RpMaterial *material = source.material;
+        if (!material || !source.numIndices)
+            continue;
+        PortWorldMesh mesh;
+        memset(&mesh, 0, sizeof(mesh));
+        mesh.vertices = instance->vertices;
+        mesh.indices = instance->indices + source.firstIndex;
+        // Count a shared buffer once
+        mesh.numVertices = counted ? 0 : instance->numVertices;
+        mesh.numIndices = source.numIndices;
+        mesh.primitive = source.primitive;
+        bool white = *(const RwUInt32 *)&material->color == *(const RwUInt32 *)&WHITE;
+        mesh.color = (flags & rpGEOMETRYMODULATEMATERIALCOLOR) && !white ? material->color : WHITE;
+        mesh.surfaceAmbient = material->surfaceProps.ambient;
+        mesh.surfaceDiffuse = material->surfaceProps.diffuse;
+        mesh.lit = lit;
+        mesh.directionals = instance->normals;
+        mesh.vertexAlpha = source.vertexAlpha || material->color.alpha != 255;
+        if (render == PORT_ATOMIC_RENDER_DEFAULT)
+            mesh.texture = textured ? material->texture : NULL;
+        else
+            mesh.texture = material->texture;
+        if (!lit && !prelit) {
+            mesh.texture = NULL;
+            mesh.color = WHITE;
+        }
+        counted = PortRenderDrawMesh(mesh) || counted;
+    }
+}
+
+// Resource entry still matches its owner
+RwResEntry *ValidEntry(RwResEntry *entry, const RpMeshHeader *header, bool stale)
+{
+    if (!entry)
+        return NULL;
+    const GeometryInstance *instance = (const GeometryInstance *)(entry + 1);
+    if (stale || instance->serialNumber != header->serialNum || !instance->storage) {
+        RwResourcesFreeResEntry(entry);
+        return NULL;
+    }
+    RwResourcesUseResEntry(entry);
+    return entry;
+}
+
+RwBool AtomicAllInOneNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
+{
+    RpAtomic *atomic = (RpAtomic *)RxPipelineNodeParamGetData(params);
+    RpGeometry *geometry = RpAtomicGetGeometry(atomic);
+    if (!geometry || geometry->numVertices <= 0 || !geometry->mesh || !geometry->mesh->numMeshes)
+        return TRUE;
+    if (!PortRenderWorldReady())
+        return TRUE;
+    if (geometry->flags & rpGEOMETRYNATIVE) {
+        PortRenderRejectMesh("native geometry");
+        return TRUE;
+    }
+    // Skinned meshes wait for TASK-6.3
+    if (RpSkinGeometryGetSkin(geometry)) {
+        if (!skinnedSkipped++)
+            PortDiagEvent("renderer", "skinned atomics skipped");
+        return TRUE;
+    }
+    RwInt32 numMorphTargets = RpGeometryGetNumMorphTargets(geometry);
+    const RpInterpolator &interpolator = atomic->interpolator;
+    bool morphing = numMorphTargets != 1 && interpolator.startMorphTarget != interpolator.endMorphTarget;
+    RwResEntry **ownerRef = numMorphTargets == 1 ? &geometry->repEntry : &atomic->repEntry;
+    void *owner = numMorphTargets == 1 ? (void *)geometry : (void *)atomic;
+    RwResEntry *entry = ValidEntry(*ownerRef, geometry->mesh, geometry->lockedSinceLastInst != 0 || morphing);
+    if (!entry) {
+        const RpMorphTarget &start = geometry->morphTarget[interpolator.startMorphTarget];
+        const RpMorphTarget &finish = geometry->morphTarget[interpolator.endMorphTarget];
+        InstanceSource source;
+        memset(&source, 0, sizeof(source));
+        source.numVertices = (RwUInt32)geometry->numVertices;
+        source.positions = start.verts;
+        source.normals = (geometry->flags & rpGEOMETRYNORMALS) ? start.normals : NULL;
+        if (morphing) {
+            source.positionsEnd = finish.verts;
+            source.normalsEnd = source.normals ? finish.normals : NULL;
+            source.morph = interpolator.recipTime * interpolator.position;
+        }
+        source.colors = (geometry->flags & rpGEOMETRYPRELIT) ? geometry->preLitLum : NULL;
+        source.night = PortPipeNightColours(geometry);
+        source.texCoords = geometry->numTexCoordSets > 0 ? geometry->texCoords[0] : NULL;
+        source.meshHeader = geometry->mesh;
+        entry = Instance(owner, ownerRef, source);
+        if (!entry)
+            return TRUE;
+        geometry->lockedSinceLastInst = 0;
+    }
+
+    NodeData *data = (NodeData *)self->privateData;
+    PortAtomicRender render = data ? data->render : PORT_ATOMIC_RENDER_DEFAULT;
+    PortWorldLights lights;
+    bool lit = (geometry->flags & rpGEOMETRYLIGHT) && CollectLights(rpLIGHTLIGHTATOMICS, &lights);
+    PortRenderSetLights(lit ? &lights : NULL);
+    PortRenderSetObject(RwFrameGetLTM(RpAtomicGetFrame(atomic)));
+    RwReal balance = -1.0f;
+    if (render == PORT_ATOMIC_RENDER_BUILDING_DN && PortPipeNightColours(geometry)) {
+        balance = PortPipeDayNightBalance();
+    }
+    PortRenderSetDayNight(balance);
+    RenderInstance((const GeometryInstance *)(entry + 1), geometry->flags, render, lit);
+    PortRenderSetDayNight(-1.0f);
+    return TRUE;
+}
+
+RwBool WorldSectorAllInOneNode(RxPipelineNode *, const RxPipelineNodeParam *params)
+{
+    RpWorldSector *sector = (RpWorldSector *)RxPipelineNodeParamGetData(params);
+    RpWorld *world = (RpWorld *)RWSRCGLOBAL(curWorld);
+    if (!world || !sector->numVertices || !sector->mesh || !sector->mesh->numMeshes)
+        return TRUE;
+    if (!PortRenderWorldReady())
+        return TRUE;
+    RwUInt32 flags = RpWorldGetFlags(world);
+    RwResEntry *entry = ValidEntry(sector->repEntry, sector->mesh, false);
+    if (!entry) {
+        InstanceSource source;
+        memset(&source, 0, sizeof(source));
+        source.numVertices = sector->numVertices;
+        source.positions = sector->vertices;
+        source.packedNormals = (flags & rpWORLDNORMALS) ? sector->normals : NULL;
+        source.colors = (flags & rpWORLDPRELIT) ? sector->preLitLum : NULL;
+        source.texCoords = sector->texCoords[0];
+        source.meshHeader = sector->mesh;
+        entry = Instance(sector, &sector->repEntry, source);
+        if (!entry)
+            return TRUE;
+    }
+    PortWorldLights lights;
+    bool lit = (flags & rpWORLDLIGHT) && CollectLights(rpLIGHTLIGHTWORLD, &lights);
+    PortRenderSetLights(lit ? &lights : NULL);
+    PortRenderSetObject(NULL);
+    PortRenderSetDayNight(-1.0f);
+    // World flags share the geometry flag bits
+    RenderInstance((const GeometryInstance *)(entry + 1), flags, PORT_ATOMIC_RENDER_DEFAULT, lit);
+    return TRUE;
+}
+
+RwBool AllInOnePipelineInit(RxPipelineNode *node)
+{
+    NodeData *data = (NodeData *)node->privateData;
+    if (data)
+        data->render = PORT_ATOMIC_RENDER_DEFAULT;
+    return TRUE;
+}
+
+RwBool ImmInstanceNode(RxPipelineNode *, const RxPipelineNodeParam *params)
+{
+    im3dPool = (rwIm3DPool *)RxPipelineNodeParamGetData(params);
+    im3dGeneration++;
+    return TRUE;
+}
+
+bool Im3DPrimitive(RwPrimitiveType type, GPU_Primitive_t *primitive)
+{
+    switch (type) {
+    case rwPRIMTYPETRILIST:
+        *primitive = GPU_TRIANGLES;
+        return true;
+    case rwPRIMTYPETRISTRIP:
+        *primitive = GPU_TRIANGLE_STRIP;
+        return true;
+    case rwPRIMTYPETRIFAN:
+        *primitive = GPU_TRIANGLE_FAN;
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Copy the pool once per transform
+// - world-space pools become camera-relative here
+bool CopyIm3DVertices(const rwIm3DPool *pool, RwUInt32 numVertices)
+{
+    if (im3dVertices && im3dCopiedGeneration == im3dGeneration)
+        return true;
+    im3dVertices = (PortWorldVertex *)PortRenderTransientAlloc(numVertices * sizeof(PortWorldVertex));
+    if (!im3dVertices)
+        return false;
+    const _rwIm3DPoolStash &stash = pool->stash;
+    RwV3d origin = {0.0f, 0.0f, 0.0f};
+    if (!stash.ltm)
+        origin = *PortRenderViewOrigin();
+    bool uv = (stash.flags & rwIM3D_VERTEXUV) != 0;
+    const RwUInt8 *source = (const RwUInt8 *)pool->elements;
+    for (RwUInt32 i = 0; i < numVertices; i++) {
+        const RxObjSpace3DVertex &in = *(const RxObjSpace3DVertex *)(source + i * pool->stride);
+        PortWorldVertex &out = im3dVertices[i];
+        out.position[0] = in.objVertex.x - origin.x;
+        out.position[1] = in.objVertex.y - origin.y;
+        out.position[2] = in.objVertex.z - origin.z;
+        out.texCoord[0] = uv ? in.u : 0.0f;
+        out.texCoord[1] = uv ? in.v : 0.0f;
+        // D3D colour: 0xAARRGGBB
+        out.color.red = (RwUInt8)(in.color >> 16);
+        out.color.green = (RwUInt8)(in.color >> 8);
+        out.color.blue = (RwUInt8)in.color;
+        out.color.alpha = (RwUInt8)(in.color >> 24);
+        out.night = out.color;
+        out.normal[0] = out.normal[1] = out.normal[2] = out.normal[3] = 0;
+    }
+    im3dCopiedGeneration = im3dGeneration;
+    return true;
+}
+
+RwBool SubmitNoLightNode(RxPipelineNode *, const RxPipelineNodeParam *)
+{
+    const rwIm3DPool *pool = im3dPool;
+    if (!pool || !pool->elements || !PortRenderWorldReady())
+        return TRUE;
+    const _rwIm3DPoolStash &stash = pool->stash;
+    RwUInt32 numVertices = pool->numElements;
+    if (!numVertices)
+        return TRUE;
+    GPU_Primitive_t primitive;
+    if (!Im3DPrimitive(stash.primType, &primitive)) {
+        if (!im3dLines++)
+            PortDiagEvent("renderer", "im3d lines and points skipped");
+        return TRUE;
+    }
+    if (!CopyIm3DVertices(pool, numVertices)) {
+        PortRenderRejectMesh("im3d transient buffer");
+        return TRUE;
+    }
+    // Unindexed renders count the pool's vertices
+    RwUInt32 numIndices = stash.numIndices;
+    if (!numIndices || numIndices > 65536)
+        return TRUE;
+    RwUInt16 *indices = (RwUInt16 *)PortRenderTransientAlloc(numIndices * sizeof(RwUInt16));
+    if (!indices) {
+        PortRenderRejectMesh("im3d transient buffer");
+        return TRUE;
+    }
+    for (RwUInt32 i = 0; i < numIndices; i++) {
+        RwUInt32 index = stash.indices ? stash.indices[i] : i;
+        if (index >= numVertices) {
+            PortRenderRejectMesh("im3d index range");
+            return TRUE;
+        }
+        indices[i] = (RwUInt16)index;
+    }
+    if (stash.ltm)
+        PortRenderSetObject(stash.ltm);
+    else
+        PortRenderSetCameraRelative();
+    PortRenderSetLights(NULL);
+    PortRenderSetDayNight(-1.0f);
+    PortWorldMesh mesh;
+    memset(&mesh, 0, sizeof(mesh));
+    mesh.vertices = im3dVertices;
+    mesh.indices = indices;
+    mesh.numVertices = numVertices;
+    mesh.numIndices = numIndices;
+    mesh.primitive = primitive;
+    mesh.stateTexture = true;
+    mesh.color = WHITE;
+    mesh.surfaceAmbient = 1.0f;
+    mesh.surfaceDiffuse = 1.0f;
+    mesh.vertexAlpha = !(stash.flags & rwIM3D_ALLOPAQUE);
+    PortRenderDrawMesh(mesh);
+    return TRUE;
+}
+
+}  // namespace
+
+RxPipeline *PortPipeCreateAtomicPipe(RwUInt32 pluginId, PortAtomicRender render)
+{
+    RxPipeline *pipe = RxPipelineCreate();
+    if (!pipe)
+        return NULL;
+    RxNodeDefinition *definition = RxNodeDefinitionGetD3D9AtomicAllInOne();
+    RxLockedPipe *locked = RxPipelineLock(pipe);
+    if (locked && RxLockedPipeAddFragment(locked, NULL, definition, NULL) && RxLockedPipeUnlock(locked)) {
+        RxPipelineNode *node = RxPipelineFindNodeByName(pipe, definition->name, NULL, NULL);
+        if (node && node->privateData)
+            ((NodeData *)node->privateData)->render = render;
+        pipe->pluginId = pluginId;
+        pipe->pluginData = pluginId;
+        return pipe;
+    }
+    RxPipelineDestroy(pipe);
+    return NULL;
+}
+
+extern "C" {
+
+// Lights are read from the world directly
+RwBool _rpD3D9LightPluginAttach(void)
+{
+    return TRUE;
+}
+
+RwBool _rwD3D9LightsOpen(void)
+{
+    return TRUE;
+}
+
+void _rwD3D9LightsClose(void)
+{
+}
+
+// Im3D uses the per-frame transient ring
+RwBool _rwD3D9Im3DRenderOpen(void)
+{
+    return TRUE;
+}
+
+void _rwD3D9Im3DRenderClose(void)
+{
+    im3dPool = NULL;
+}
+
+RxNodeDefinition *RxNodeDefinitionGetD3D9AtomicAllInOne(void)
+{
+    static RwChar name[] = "nodeD3D9AtomicAllInOne.csl";
+    static RxNodeDefinition node = {
+        name,
+        {AtomicAllInOneNode, NULL, NULL, AllInOnePipelineInit, NULL, NULL, NULL},
+        {0, NULL, NULL, 0, NULL},
+        sizeof(NodeData),
+        rxNODEDEFCONST,
+        0,
+    };
+    return &node;
+}
+
+RxNodeDefinition *RxNodeDefinitionGetD3D9WorldSectorAllInOne(void)
+{
+    static RwChar name[] = "nodeD3D9WorldSectorAllInOne.csl";
+    static RxNodeDefinition node = {
+        name,
+        {WorldSectorAllInOneNode, NULL, NULL, NULL, NULL, NULL, NULL},
+        {0, NULL, NULL, 0, NULL},
+        0,
+        rxNODEDEFCONST,
+        0,
+    };
+    return &node;
+}
+
+RxNodeDefinition *RxNodeDefinitionGetD3D9ImmInstance(void)
+{
+    static RwChar name[] = "nodeD3D9ImmInstance.csl";
+    static RxNodeDefinition node = {
+        name,
+        {ImmInstanceNode, NULL, NULL, NULL, NULL, NULL, NULL},
+        {0, NULL, NULL, 0, NULL},
+        0,
+        rxNODEDEFCONST,
+        0,
+    };
+    return &node;
+}
+
+RxNodeDefinition *RxNodeDefinitionGetD3D9SubmitNoLight(void)
+{
+    static RwChar name[] = "nodeD3D9SubmitNoLight.csl";
+    static RxNodeDefinition node = {
+        name,
+        {SubmitNoLightNode, NULL, NULL, NULL, NULL, NULL, NULL},
+        {0, NULL, NULL, 0, NULL},
+        0,
+        rxNODEDEFCONST,
+        0,
+    };
+    return &node;
+}
+
+}  // extern "C"

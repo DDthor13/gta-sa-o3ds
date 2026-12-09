@@ -1,3 +1,8 @@
+; Output rule for every shader in this port:
+; - write each output register exactly once, as a whole vector
+; - build partial results in temporaries first
+; Per-component output writes stalled the GPU on a console.
+
 .fvec projection[4]
 
 .constf constants(0.0, 1.0, 0.0, 0.0)
@@ -14,10 +19,16 @@
 
 .proc main
 	mov r0, inpos
-	dp4 outpos.x, projection[0], r0
-	dp4 outpos.y, projection[1], r0
-	dp4 outpos.z, projection[2], r0
-	dp4 outpos.w, projection[3], r0
+	; task-6.10: superseded
+	; dp4 outpos.x, projection[0], r0
+	; dp4 outpos.y, projection[1], r0
+	; dp4 outpos.z, projection[2], r0
+	; dp4 outpos.w, projection[3], r0
+	dp4 r1.x, projection[0], r0
+	dp4 r1.y, projection[1], r0
+	dp4 r1.z, projection[2], r0
+	dp4 r1.w, projection[3], r0
+	mov outpos, r1
 	mov outclr, inclr
 	mov outtc0, intex
 	end

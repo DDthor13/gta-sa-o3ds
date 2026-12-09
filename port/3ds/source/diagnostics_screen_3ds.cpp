@@ -21,6 +21,18 @@ char lastFailure[160];
 char grantText[128];
 unsigned long long lastUpdate;
 unsigned long long lastFrameNs;
+// Stops when the main loop stops
+unsigned long frameCount;
+
+// task-5.10: libctru flushes only on newline.
+// Flush the bottom framebuffer, then present it.
+void PresentBottom()
+{
+    u16 width = 0, height = 0;
+    u8 *frame = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &width, &height);
+    GSPGPU_FlushDataCache(frame, (u32)width * height * gspGetBytesPerPixel(gfxGetScreenFormat(GFX_BOTTOM)));
+    gfxScreenSwapBuffers(GFX_BOTTOM, false);
+}
 
 void Render(bool force)
 {
@@ -35,8 +47,8 @@ void Render(bool force)
     PortMemoryGetUsage(&usage);
     consoleClear();
     iprintf("state: %s\n", currentState);
-    iprintf("frame: %llu.%03llu ms\n", lastFrameNs / 1000000, (lastFrameNs % 1000000) / 1000);
-    iprintf("heap free: %lu KiB\n", (unsigned long)(usage.freeHeap / 1024));
+    iprintf("frame: %llu.%03llu ms #%lu\n", lastFrameNs / 1000000, (lastFrameNs % 1000000) / 1000, frameCount);
+    iprintf("heap free: %lu KiB, %u failed\n", (unsigned long)(usage.freeHeap / 1024), usage.failedAllocations);
     iprintf("linear free: %lu KiB\n", (unsigned long)(usage.freeLinear / 1024));
     iprintf("VRAM free: %lu KiB\n", (unsigned long)(usage.freeVram / 1024));
     iprintf("stream: %lu + %lu KiB\n", (unsigned long)(usage.streamingResident / 1024),
@@ -46,6 +58,7 @@ void Render(bool force)
         iprintf("%s\n", grantText);
     if (lastFailure[0])
         iprintf("last failure:\n%s\n", lastFailure);
+    PresentBottom();
 }
 
 void LockScreen()
@@ -106,6 +119,7 @@ void PortDiagScreenFrame(unsigned long long frameStartNs)
 {
     LockScreen();
     lastFrameNs = frameStartNs ? PortNanoseconds() - frameStartNs : 0;
+    frameCount++;
     Render(false);
     LightLock_Unlock(&screenLock);
 }

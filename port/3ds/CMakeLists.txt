@@ -121,16 +121,20 @@ target_link_libraries(gtasa_vorbis PRIVATE gtasa_3ds_flags)
 target_include_directories(gtasa_vorbis PRIVATE ${VORBIS_DIR}/lib)
 target_compile_definitions(gtasa_vorbis PRIVATE HAVE_ALLOCA_H)
 
-set(IM2D_SHBIN ${CMAKE_CURRENT_BINARY_DIR}/im2d.shbin)
-set(IM2D_SHADER_ASM ${CMAKE_CURRENT_BINARY_DIR}/im2d_shbin.s)
-set(IM2D_SHADER_HEADER ${CMAKE_CURRENT_BINARY_DIR}/im2d_shbin.h)
+# One shader binary: entry 0 Im2D, entry 1 world
+set(SHADER_SOURCES
+  ${CMAKE_CURRENT_SOURCE_DIR}/source/im2d.v.pica
+  ${CMAKE_CURRENT_SOURCE_DIR}/source/world.v.pica)
+set(SHADER_SHBIN ${CMAKE_CURRENT_BINARY_DIR}/shaders.shbin)
+set(SHADER_ASM ${CMAKE_CURRENT_BINARY_DIR}/shaders_shbin.s)
+set(SHADER_HEADER ${CMAKE_CURRENT_BINARY_DIR}/shaders_shbin.h)
 add_custom_command(
-  OUTPUT ${IM2D_SHBIN} ${IM2D_SHADER_ASM} ${IM2D_SHADER_HEADER}
-  COMMAND $ENV{DEVKITPRO}/tools/bin/picasso -o ${IM2D_SHBIN} ${CMAKE_CURRENT_SOURCE_DIR}/source/im2d.v.pica
-  COMMAND /bin/sh -c "\"$ENV{DEVKITPRO}/tools/bin/bin2s\" -a 4 -H \"${IM2D_SHADER_HEADER}\" \"${IM2D_SHBIN}\" > \"${IM2D_SHADER_ASM}\""
-  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/source/im2d.v.pica
+  OUTPUT ${SHADER_SHBIN} ${SHADER_ASM} ${SHADER_HEADER}
+  COMMAND $ENV{DEVKITPRO}/tools/bin/picasso -o ${SHADER_SHBIN} ${SHADER_SOURCES}
+  COMMAND /bin/sh -c "\"$ENV{DEVKITPRO}/tools/bin/bin2s\" -a 4 -H \"${SHADER_HEADER}\" \"${SHADER_SHBIN}\" > \"${SHADER_ASM}\""
+  DEPENDS ${SHADER_SOURCES}
   VERBATIM)
-add_library(gtasa_3ds_shaders OBJECT ${IM2D_SHADER_ASM})
+add_library(gtasa_3ds_shaders OBJECT ${SHADER_ASM})
 set_target_properties(gtasa_3ds_shaders PROPERTIES LINKER_LANGUAGE C)
 
 add_library(gtasa_3ds_startup OBJECT source/main_stack.S)
@@ -153,6 +157,8 @@ set(PLATFORM_GAME_SOURCES
   source/heap_split_3ds.cpp
   source/heap_grant_3ds.cpp
   source/render_3ds.cpp
+  source/pipeline_3ds.cpp
+  source/pipes_3ds.cpp
   source/texcache_reader_3ds.cpp
   ${LINUX_PORT}/platform/aliases.cpp
   ${LINUX_PORT}/platform/settings.cpp
@@ -168,6 +174,8 @@ target_include_directories(gtasa_texcache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/te
 
 add_library(gtasa_platform OBJECT
   ${PLATFORM_GAME_SOURCES}
+  source/gpu_release_3ds.cpp
+  source/ctru_abi_3ds.c
   ${LINUX_PORT}/platform/crt.c
   ${LINUX_PORT}/stubs/movie_null.cpp
   ${LINUX_PORT}/stubs/render_null.cpp)
@@ -176,6 +184,8 @@ target_include_directories(gtasa_platform PRIVATE ${ROOT}/src/Game ${ROOT}/src/R
                            ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/texcache)
 add_dependencies(gtasa_platform gtasa_3ds_shaders)
 set_property(SOURCE ${PLATFORM_GAME_SOURCES} APPEND PROPERTY COMPILE_OPTIONS ${GAME_CXX_OPTIONS})
+# libctru's enum sizes for its struct layouts
+set_property(SOURCE source/ctru_abi_3ds.c APPEND PROPERTY COMPILE_OPTIONS -fshort-enums)
 
 add_executable(gtasa-3ds-link
   $<TARGET_OBJECTS:gtasa_game>
@@ -196,19 +206,33 @@ add_custom_command(TARGET gtasa-3ds-link POST_BUILD
   COMMAND $ENV{DEVKITPRO}/tools/bin/3dsxtool $<TARGET_FILE:gtasa-3ds-link> ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.3dsx
   VERBATIM)
 
+# task-5.6: superseded, no icon and old ids
+# add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.cia
+#   COMMAND ${GTASA_MAKEROM_EXECUTABLE} -f cia ... "-DAPP_TITLE=GTA San Andreas" -DAPP_PRODUCT_CODE=CTR-P-GTSA -DAPP_UNIQUE_ID=0x2F63
 set(GTASA_CIA_RSF ${CMAKE_CURRENT_SOURCE_DIR}/packaging/container.rsf)
-find_program(GTASA_MAKEROM_EXECUTABLE NAMES makerom)
-if(GTASA_MAKEROM_EXECUTABLE)
+set(GTASA_CIA_ICON ${CMAKE_CURRENT_SOURCE_DIR}/packaging/icon.png)
+# Title ids avoid the reference ports (0x2F60-0x2F62, 0xF5A35, 0xF5A37).
+set(GTASA_CIA_UNIQUE_ID 0xF8A5A)
+set(GTASA_CIA_PRODUCT_CODE CTR-P-SA3D)
+find_program(GTASA_MAKEROM_EXECUTABLE NAMES makerom HINTS $ENV{DEVKITPRO}/tools/bin)
+find_program(GTASA_SMDHTOOL_EXECUTABLE NAMES smdhtool HINTS $ENV{DEVKITPRO}/tools/bin)
+if(GTASA_MAKEROM_EXECUTABLE AND GTASA_SMDHTOOL_EXECUTABLE)
+  add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh
+    COMMAND ${GTASA_SMDHTOOL_EXECUTABLE} --create "GTA San Andreas" "GTA San Andreas for New Nintendo 3DS"
+      "Community port" ${GTASA_CIA_ICON} ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh
+    DEPENDS ${GTASA_CIA_ICON}
+    VERBATIM)
   add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.cia
     COMMAND ${GTASA_MAKEROM_EXECUTABLE} -f cia
       -o ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.cia
       -rsf ${GTASA_CIA_RSF} -target t -elf $<TARGET_FILE:gtasa-3ds-link>
-      "-DAPP_TITLE=GTA San Andreas" -DAPP_PRODUCT_CODE=CTR-P-GTSA -DAPP_UNIQUE_ID=0x2F63
-    DEPENDS gtasa-3ds-link ${GTASA_CIA_RSF}
+      -icon ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh
+      -DAPP_TITLE=GTASA3DS -DAPP_PRODUCT_CODE=${GTASA_CIA_PRODUCT_CODE} -DAPP_UNIQUE_ID=${GTASA_CIA_UNIQUE_ID}
+    DEPENDS gtasa-3ds-link ${GTASA_CIA_RSF} ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh
     VERBATIM)
   add_custom_target(gtasa-3ds-cia DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.cia)
 else()
-  message(STATUS "makerom not found; gtasa-3ds-cia target unavailable")
+  message(STATUS "makerom or smdhtool not found; gtasa-3ds-cia target unavailable")
 endif()
 
 list(LENGTH GAME_SOURCES GAME_COUNT)

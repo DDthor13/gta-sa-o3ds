@@ -1,0 +1,84 @@
+#ifndef GTASA_3DS_RENDER_H
+#define GTASA_3DS_RENDER_H
+
+#include <3ds.h>
+#include <citro3d.h>
+
+#include <rwcore.h>
+#include <rpworld.h>
+
+// Interface between the device and the pipelines
+// - render_3ds.cpp owns frames, state and the draw helper
+// - pipeline_3ds.cpp instances geometry and submits meshes
+
+const int PORT_MAX_DIRECTIONALS = 8;
+
+// One vertex of world.v.pica, 32 bytes
+struct PortWorldVertex {
+    float position[3];
+    float texCoord[2];
+    // Prelit or day colour
+    RwRGBA color;
+    // Night colour, day when absent
+    RwRGBA night;
+    // Normal times 127, w unused
+    RwInt8 normal[4];
+};
+
+// Lights for one object, RenderWare D3D9 terms
+struct PortWorldLights {
+    // Summed ambient lights
+    RwRGBAReal ambient;
+    // World direction toward each light
+    RwV3d direction[PORT_MAX_DIRECTIONALS];
+    RwRGBAReal color[PORT_MAX_DIRECTIONALS];
+    int directionals;
+};
+
+// One indexed draw of buffered vertices
+struct PortWorldMesh {
+    // Linear memory, flushed before the frame ends
+    const PortWorldVertex *vertices;
+    const RwUInt16 *indices;
+    // Statistics only; 0 for a shared buffer
+    RwUInt32 numVertices;
+    RwUInt32 numIndices;
+    GPU_Primitive_t primitive;
+    // NULL draws white
+    RwTexture *texture;
+    // Im3D: the render state's raster instead
+    bool stateTexture;
+    // White unless the material modulates
+    RwRGBA color;
+    RwReal surfaceAmbient;
+    RwReal surfaceDiffuse;
+    bool lit;
+    bool directionals;
+    bool vertexAlpha;
+};
+
+// A frame is open on a screen camera
+bool PortRenderWorldReady();
+const RwV3d *PortRenderViewOrigin();
+
+// Per object: model matrix, NULL for world space
+void PortRenderSetObject(const RwMatrix *ltm);
+// Vertices already relative to the view origin
+void PortRenderSetCameraRelative();
+void PortRenderSetLights(const PortWorldLights *lights);
+// Day/night balance: 0 day, 1 night, negative off
+void PortRenderSetDayNight(RwReal balance);
+
+// The shared eye-aware draw helper
+bool PortRenderDrawMesh(const PortWorldMesh &mesh);
+// Counts a mesh the pipelines could not draw
+void PortRenderRejectMesh(const char *reason);
+
+// Per-frame linear memory, reset each frame
+void *PortRenderTransientAlloc(size_t bytes);
+
+// Geometry storage accounting, in bytes
+void PortRenderGeometryAlloc(size_t bytes);
+void PortRenderGeometryFree(size_t bytes);
+
+#endif

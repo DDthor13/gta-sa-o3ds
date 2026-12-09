@@ -426,7 +426,8 @@ RwBool Im2DPrimitive(RwPrimitiveType, RwIm2DVertex *, RwInt32) { return TRUE; }
 RwBool Im2DIndexedPrimitive(RwPrimitiveType, RwIm2DVertex *, RwInt32, RwImVertexIndex *, RwInt32) { return TRUE; }
 #endif  // !GTASA_PORT_GLES2
 
-#ifndef GTASA_PORT_GLES2
+// the 3DS build has native nodes (port/3ds/source/pipeline_3ds.cpp)
+#if !defined(GTASA_PORT_GLES2) && !defined(PLATFORM_3DS)
 // a pipeline node that passes nothing on (what the D3D9 nodes would instance and submit)
 RwBool NodeBody(RxPipelineNodeInstance *, const RxPipelineNodeParam *) { return TRUE; }
 RxNodeDefinition MakeNode(const char *name)
@@ -620,7 +621,7 @@ void RwD3D9EngineSetRefreshRate(RwUInt32 refreshRate) { PortWindowSetRefreshRate
 void RwD3D9EngineSetRefreshRate(RwUInt32) {}
 #endif
 
-#ifndef GTASA_PORT_GLES2
+#if !defined(GTASA_PORT_GLES2) && !defined(PLATFORM_3DS)
 // lights and Im3D's vertex buffer: the GL ES 2 renderer's are RWMBR's (renderer/glue/rwmbr_pipes.cpp)
 RwBool _rpD3D9LightPluginAttach(void) { return TRUE; }
 RwBool _rwD3D9LightsOpen(void) { return TRUE; }
@@ -634,7 +635,7 @@ void _rwD3D9DeviceSetRestoreCallback(rwD3D9DeviceRestoreCallBack callback) { res
 void _rpD3D9VertexShaderCacheOpen(void) {}
 void _rpD3D9VertexShaderCachePurge(void) {}
 
-#ifndef GTASA_PORT_GLES2
+#if !defined(GTASA_PORT_GLES2) && !defined(PLATFORM_3DS)
 // the world's, the atomics' and Im3D's nodes: the GL ES 2 renderer's are RWMBR's (renderer/glue/rwmbr_pipes.cpp)
 RxNodeDefinition *RxNodeDefinitionGetD3D9ImmInstance(void)
 {
@@ -704,8 +705,9 @@ RwTexture *RpAnisotTextureSetMaxAnisotropy(RwTexture *tex, RwInt8) { return tex;
 
 // ---- the game's D3D9 units ----
 
-#ifndef GTASA_PORT_GLES2
+#if !defined(GTASA_PORT_GLES2) && !defined(PLATFORM_3DS)
 // the game's custom pipelines: with the GL ES 2 renderer, PC's on RWMBR's (renderer/pipes/, #4451)
+// the 3DS build's building pipelines: port/3ds/source/pipes_3ds.cpp
 RxPipeline *CCustomBuildingPipeline::ObjPipeline;
 RwBool CCustomBuildingPipeline::CreatePipe() { return TRUE; }
 void CCustomBuildingPipeline::DestroyPipe() {}
@@ -721,7 +723,9 @@ uint8 *CCustomBuildingDNPipeline::GetExtraVertColourPtr(RpGeometry *) { return N
 void UpdateDNWorkingIndex(uint32) {}
 void nvc(RpAtomic *, RwBool) {}
 void nvcClump(RpClump *, RwBool) {}
+#endif
 
+#ifndef GTASA_PORT_GLES2
 RxPipeline *CCustomCarEnvMapPipeline::ObjPipeline;
 float CCustomCarEnvMapPipeline::m_EnvMapLightingMult = 1.0f;
 RwBool CCustomCarEnvMapPipeline::RegisterPlugin() { return TRUE; }
