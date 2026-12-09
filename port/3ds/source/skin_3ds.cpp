@@ -11,6 +11,7 @@
 #include <rphanim.h>
 #include <rpskin.h>
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -175,6 +176,9 @@ PortWorldVertex *verifyBuffer[PORT_SKIN_QUEUE_JOBS];
 size_t verifyBytes[PORT_SKIN_QUEUE_JOBS];
 unsigned long verified;
 unsigned long mismatches;
+// task-6.54: against the reference loop
+unsigned normalMax;
+unsigned long normalsOff;
 
 // Statistics
 FrameStats frame;
@@ -420,7 +424,8 @@ void SourceOf(SkinSource &source, RpGeometry *geometry, RpSkin *skin)
 // task-6.43: superseded geometry and shared bones
 // void SkinVertices(PortWorldVertex *out, RpGeometry *geometry, RpSkin *skin, bool blend)
 // - any thread: reads only source and table
-void SkinVertices(PortWorldVertex *out, const SkinSource &source, const Affine *table, bool blend)
+// - task-6.54: the loop before, skin-verify's reference
+void ReferenceVertices(PortWorldVertex *out, const SkinSource &source, const Affine *table, bool blend)
 {
     RwInt32 count = source.count;
     const RwV3d *positions = source.positions;
@@ -473,6 +478,160 @@ void SkinVertices(PortWorldVertex *out, const SkinSource &source, const Affine *
         }
         v.normal[3] = 0;
     }
+}
+
+// task-6.54: twelve matrix terms, held in registers
+struct Terms {
+    float t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11;
+};
+
+inline void LoadTerms(Terms &o, const Affine &a)
+{
+    const float *m = &a.m[0][0];
+    o.t0 = m[0];
+    o.t1 = m[1];
+    o.t2 = m[2];
+    o.t3 = m[3];
+    o.t4 = m[4];
+    o.t5 = m[5];
+    o.t6 = m[6];
+    o.t7 = m[7];
+    o.t8 = m[8];
+    o.t9 = m[9];
+    o.t10 = m[10];
+    o.t11 = m[11];
+}
+
+inline void ScaleTerms(Terms &o, const Affine &a, float w)
+{
+    const float *m = &a.m[0][0];
+    o.t0 = m[0] * w;
+    o.t1 = m[1] * w;
+    o.t2 = m[2] * w;
+    o.t3 = m[3] * w;
+    o.t4 = m[4] * w;
+    o.t5 = m[5] * w;
+    o.t6 = m[6] * w;
+    o.t7 = m[7] * w;
+    o.t8 = m[8] * w;
+    o.t9 = m[9] * w;
+    o.t10 = m[10] * w;
+    o.t11 = m[11] * w;
+}
+
+inline void AddTerms(Terms &o, const Affine &b, float w)
+{
+    const float *m = &b.m[0][0];
+    o.t0 += m[0] * w;
+    o.t1 += m[1] * w;
+    o.t2 += m[2] * w;
+    o.t3 += m[3] * w;
+    o.t4 += m[4] * w;
+    o.t5 += m[5] * w;
+    o.t6 += m[6] * w;
+    o.t7 += m[7] * w;
+    o.t8 += m[8] * w;
+    o.t9 += m[9] * w;
+    o.t10 += m[10] * w;
+    o.t11 += m[11] * w;
+}
+
+// Normal times 127: nearest even, one clamp
+// - adding 1.5 * 2^23 rounds to an integer
+// - no compare, so no status register read
+inline RwUInt32 PackNormalBits(float value)
+{
+    float biased = value * 127.0f + 12582912.0f;
+    RwInt32 bits;
+    memcpy(&bits, &biased, sizeof(bits));
+    RwInt32 packed = bits - 0x4B400000;
+    if (packed > 127)
+        packed = 127;
+    if (packed < -127)
+        packed = -127;
+    return (RwUInt32)packed & 0xff;
+}
+
+const RwTexCoords NO_TEXCOORD = {0.0f, 0.0f};
+// Bits of 1.0f
+const RwInt32 ONE_BITS = 0x3F800000;
+const RwV3d NO_NORMAL = {0.0f, 0.0f, 0.0f};
+
+// task-6.54: the skinning loop, any thread
+// - absent arrays: one default element, step 0
+// - same sums in the same order as before
+// - output written once, after the loads
+template <bool Blend>
+void SkinLoop(PortWorldVertex *__restrict__ out, const SkinSource &source, const Affine *table)
+{
+    RwInt32 count = source.count;
+    const RwV3d *positions = source.positions;
+    const RwV3d *normals = source.normals ? source.normals : &NO_NORMAL;
+    int normalStep = source.normals ? 1 : 0;
+    const RwTexCoords *texCoords = source.texCoords ? source.texCoords : &NO_TEXCOORD;
+    int texStep = source.texCoords ? 1 : 0;
+    const RwRGBA *colors = source.colors ? source.colors : &OPAQUE_BLACK;
+    int colorStep = source.colors ? 1 : 0;
+    const RwMatrixWeights *weights = source.weights;
+    const RwUInt32 *indices = source.indices;
+    for (RwInt32 i = 0; i < count; i++) {
+        Terms m;
+        if (Blend) {
+            const RwMatrixWeights &w = weights[i];
+            RwUInt32 index = indices[i];
+            const Affine &a = table[index & 0xff];
+            // Signed bits order floats: no status read
+            RwInt32 bits[4];
+            memcpy(bits, &w, sizeof(bits));
+            // Weights below one mix up to four bones
+            if (bits[0] < ONE_BITS) {
+                ScaleTerms(m, a, w.w0);
+                // Positive weights only, as before
+                if (bits[1] > 0)
+                    AddTerms(m, table[(index >> 8) & 0xff], w.w1);
+                if (bits[2] > 0)
+                    AddTerms(m, table[(index >> 16) & 0xff], w.w2);
+                if (bits[3] > 0)
+                    AddTerms(m, table[index >> 24], w.w3);
+            } else {
+                LoadTerms(m, a);
+            }
+        } else {
+            LoadTerms(m, table[0]);
+        }
+        float px = positions[i].x;
+        float py = positions[i].y;
+        float pz = positions[i].z;
+        float nx = normals->x;
+        float ny = normals->y;
+        float nz = normals->z;
+        RwTexCoords uv = *texCoords;
+        RwRGBA color = *colors;
+        normals += normalStep;
+        texCoords += texStep;
+        colors += colorStep;
+        PortWorldVertex &v = out[i];
+        v.position[0] = m.t0 * px + m.t1 * py + m.t2 * pz + m.t3;
+        v.position[1] = m.t4 * px + m.t5 * py + m.t6 * pz + m.t7;
+        v.position[2] = m.t8 * px + m.t9 * py + m.t10 * pz + m.t11;
+        v.texCoord[0] = uv.u;
+        v.texCoord[1] = uv.v;
+        v.color = color;
+        v.night = color;
+        // The shader renormalizes; bytes x, y, z, 0
+        RwUInt32 packed = PackNormalBits(m.t0 * nx + m.t1 * ny + m.t2 * nz) |
+                          PackNormalBits(m.t4 * nx + m.t5 * ny + m.t6 * nz) << 8 |
+                          PackNormalBits(m.t8 * nx + m.t9 * ny + m.t10 * nz) << 16;
+        memcpy(v.normal, &packed, sizeof(packed));
+    }
+}
+
+void SkinVertices(PortWorldVertex *out, const SkinSource &source, const Affine *table, bool blend)
+{
+    if (blend)
+        SkinLoop<true>(out, source, table);
+    else
+        SkinLoop<false>(out, source, table);
 }
 
 // task-6.43: from PortSkinAtomic, shared with jobs
@@ -669,18 +828,46 @@ void Reference(SkinJob &job, RpAtomic *atomic, RpGeometry *geometry, RpSkin *ski
     PrepareBones(atomic, skin, plan.hierarchy, plan.count, *PortRenderViewOrigin());
     SkinSource source;
     SourceOf(source, geometry, skin);
-    SkinVertices(verifyBuffer[index], source, bones, plan.blend);
+    // task-6.54: superseded, the same loop
+    // SkinVertices(verifyBuffer[index], source, bones, plan.blend);
+    ReferenceVertices(verifyBuffer[index], source, bones, plan.blend);
     job.reference = verifyBuffer[index];
 }
 
+// task-6.54: normals within one unit, the rest equal
+// - records the largest normal difference
+bool Matches(const PortWorldVertex *reference, const PortWorldVertex *out, RwInt32 count)
+{
+    bool same = true;
+    for (RwInt32 i = 0; i < count; i++) {
+        if (memcmp(&reference[i], &out[i], offsetof(PortWorldVertex, normal)) != 0)
+            same = false;
+        bool off = false;
+        for (int k = 0; k < 4; k++) {
+            int difference = abs(reference[i].normal[k] - out[i].normal[k]);
+            if (difference > 1)
+                same = false;
+            if (difference)
+                off = true;
+            if ((unsigned)difference > normalMax)
+                normalMax = (unsigned)difference;
+        }
+        if (off)
+            normalsOff++;
+    }
+    return same;
+}
+
 // A completed job against its reference
-// - equal bytes: same picture, bones unchanged
+// - matching: same picture, bones unchanged
 void Compare(SkinJob &job)
 {
     if (!job.reference)
         return;
     verified++;
-    if (memcmp(job.reference, job.out, job.bytes) != 0 && !mismatches++)
+    // task-6.54: superseded byte comparison
+    // if (memcmp(job.reference, job.out, job.bytes) != 0 && !mismatches++)
+    if (!Matches(job.reference, job.out, job.source.count) && !mismatches++)
         PortDiagFailure("skin job mismatch", NULL, 0);
     job.reference = NULL;
 }
@@ -780,13 +967,13 @@ void ReportJobs()
         return;
     const JobStats &s = jobLog;
     // Counts as totals, times per frame
-    char detail[240];
+    char detail[288];
     snprintf(detail, sizeof(detail),
              "frames=%u jobs=%u inline=%u unused=%u missed=%u waitUs=%lu kickUs=%lu workerUs=%lu "
-             "workerFlushUs=%lu workerVertices=%u verified=%lu mismatches=%lu",
+             "workerFlushUs=%lu workerVertices=%u verified=%lu mismatches=%lu normalMax=%u normalsOff=%lu",
              s.frames, s.jobs, s.inlined, s.unused, s.missed, PerFrameUs(s.waitTicks, s.frames),
              PerFrameUs(s.kickTicks, s.frames), PerFrameUs(s.workerTicks, s.frames),
-             PerFrameUs(s.flushTicks, s.frames), s.workerVertices, verified, mismatches);
+             PerFrameUs(s.flushTicks, s.frames), s.workerVertices, verified, mismatches, normalMax, normalsOff);
     PortDiagReport("skin jobs", detail);
     memset(&jobLog, 0, sizeof(jobLog));
 }
