@@ -1282,7 +1282,8 @@ class SwitchTableTests(unittest.TestCase):
         self.assertIn("measure.log", self.OUTPUTS)
         text = (ROOT / "port/3ds/console-deploy.md").read_text(encoding="utf-8")
         self.assertTrue("`measure.log`" in text, "console-deploy.md does not name measure.log")
-        self.assertTrue("256 KiB" in text, "console-deploy.md does not state the file's limit")
+        self.assertTrue("1 MiB" in text, "console-deploy.md does not state the file's limit")
+        self.assertFalse("256 KiB" in text.split("`measure.log` is a separate file")[1].split("###")[0])
         self.assertFalse("The log has a size limit that a long script exceeds" in text)
 
     def test_every_entry_has_a_known_kind_and_a_note(self):

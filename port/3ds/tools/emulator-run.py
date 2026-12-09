@@ -28,8 +28,9 @@ The game keeps its log in headless.log and the generation before it in
 headless.prev.log. The runner follows both files during the run, so native.log
 holds the whole run in order and the marker is found after a rotation.
 
-A scripted run also writes measure.log beside them: only the script, player
-control, snap and exit lines, never rotated, at most 256 KiB. The runner removes
+A scripted run also writes measure.log beside them: a header (build, memory
+grant, draw distance, line families), then the script, player control, snap and
+exit lines, never rotated, at most 1 MiB. The runner removes
 a stale copy before the run and saves the file as measure.log next to native.log
 when the run wrote one, so a console run and an emulator run of one script give
 two files that diff.
