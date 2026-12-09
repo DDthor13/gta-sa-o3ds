@@ -18,6 +18,7 @@
 #include "draw_distance_3ds.h"
 #include "vehicle_lod_3ds.h"
 #include "diagnostics_screen_3ds.h"
+#include "grass_3ds.h"
 #include "memory_3ds.h"
 #include "heap_split_3ds.h"
 #include "input_3ds.h"
@@ -79,6 +80,8 @@ void PortMakeUserDirectories();
 bool PortTestNewGameRequested();
 int PortReadTestInputScript(char *text, unsigned size);
 bool PortTestFlushExplicitRequested();
+bool PortTestGrassPerPlantRequested();
+bool PortTestGrassGroupedRequested();
 bool PortTestStreamLegacyRequested();
 int PortReadDrawDistanceFile(char *text, unsigned size);
 int PortReadVehicleLodFile(char *text, unsigned size);
@@ -949,6 +952,16 @@ int main(int, char **)
     if (flushExplicit)
         PortDiagEvent("test switch", "flush explicit");
     PortGpuSetExplicitFlush(flushExplicit);
+    // task-6.53: grass per plant, or one draw per texture
+    PortGrassMode grassMode = PORT_GRASS_RUNS;
+    if (PortTestGrassPerPlantRequested()) {
+        grassMode = PORT_GRASS_PER_PLANT;
+        PortDiagEvent("test switch", "grass per plant");
+    } else if (PortTestGrassGroupedRequested()) {
+        grassMode = PORT_GRASS_GROUPS;
+        PortDiagEvent("test switch", "grass grouped");
+    }
+    PortGrassSetMode(grassMode);
     // task-6.46: world draw path switches
     bool drawCitro3d = PortTestDrawCitro3dRequested();
     if (drawCitro3d)

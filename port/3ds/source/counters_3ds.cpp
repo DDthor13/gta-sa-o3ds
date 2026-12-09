@@ -172,6 +172,14 @@ struct Totals {
     unsigned long long bandDraws[GTASA_3DS_VEHICLE_BANDS];
     unsigned long long bandTriangles[GTASA_3DS_VEHICLE_BANDS];
     unsigned long long bandModelTriangles[GTASA_3DS_VEHICLE_BANDS];
+    // task-6.53: rest class draws and primitives by render stage
+    unsigned long long restDraws[PORT_RENDER_STAGES];
+    unsigned long long restTriangles[PORT_RENDER_STAGES];
+    // Grass plants batched and drawn alone, batch draws
+    unsigned grassBatched;
+    unsigned grassAlone;
+    unsigned grassDraws;
+    unsigned long long grassTransform;
     // task-6.31: frames of half a second or more
     unsigned slowFrames;
     // task-6.46: timed draws' commands, registers, words
@@ -396,6 +404,14 @@ void Add(Totals &into, const Totals &from)
         into.bandTriangles[i] += from.bandTriangles[i];
         into.bandModelTriangles[i] += from.bandModelTriangles[i];
     }
+    for (int i = 0; i < PORT_RENDER_STAGES; i++) {
+        into.restDraws[i] += from.restDraws[i];
+        into.restTriangles[i] += from.restTriangles[i];
+    }
+    into.grassBatched += from.grassBatched;
+    into.grassAlone += from.grassAlone;
+    into.grassDraws += from.grassDraws;
+    into.grassTransform += from.grassTransform;
     into.slowFrames += from.slowFrames;
     into.drawCommands += from.drawCommands;
     into.drawRegisters += from.drawRegisters;
@@ -658,6 +674,11 @@ void WriteDrawCost(const Totals &t)
     PortDiagReport("draw cost", detail);
 }
 
+// task-6.56: log names of the render stages, in enum order
+const char *const RENDER_STAGE_NAMES[PORT_RENDER_STAGES] = {
+    "other",   "sky",   "lists",   "detail", "far",     "veh",  "char", "skin",  "alpha", "water",
+    "shadows", "grass", "coronas", "fx",     "effects", "post", "hud",  "radar", "text",  "end"};
+
 // task-6.35: visibility and draw classes, per frame
 // - classes as draws/primitives/model triangles
 // - primitives count strip degenerates
@@ -688,6 +709,22 @@ void WriteVisibility(const Totals &t, const char *label = NULL)
              PerFrame(t, n[PORT_ENTITY_CHARACTER]), PerFrame(t, m[PORT_ENTITY_CHARACTER]),
              PerFrame(t, d[PORT_ENTITY_REST]), PerFrame(t, n[PORT_ENTITY_REST]));
     PortDiagReport(label ? "visibility snap" : "visibility", detail);
+
+    // task-6.53: rest class by render stage, draws/primitives
+    // - stages with draws, and grass always
+    // - their time is in the render line
+    char rest[512];
+    size_t used = label ? (size_t)snprintf(rest, sizeof(rest), "label=%s", label) : 0;
+    for (int i = 0; i < PORT_RENDER_STAGES && used < sizeof(rest); i++)
+        if (t.restDraws[i] || i == PORT_RENDER_GRASS)
+            used += snprintf(rest + used, sizeof(rest) - used, "%s%s=%lu/%lu", used ? " " : "", RENDER_STAGE_NAMES[i],
+                             PerFrame(t, t.restDraws[i]), PerFrame(t, t.restTriangles[i]));
+    // Grass: plants batched/alone, batch draws, batch microseconds
+    if (used < sizeof(rest))
+        snprintf(rest + used, sizeof(rest) - used, " plants=%lu/%lu batches=%lu transform=%lu submit=%lu",
+                 PerFrame(t, t.grassBatched), PerFrame(t, t.grassAlone), PerFrame(t, t.grassDraws),
+                 PerFrameUs(t, t.grassTransform), PerFrameUs(t, t.cost[PORT_COST_GRASS]));
+    PortDiagReport(label ? "visibility rest snap" : "visibility rest", rest);
 }
 
 // task-6.40: per band, per frame
@@ -1000,11 +1037,6 @@ void WriteUpdateLog(const Totals &t)
 #endif
 
 #ifdef GTASA_3DS_RENDER_STAGES
-// task-6.56: log names of the render stages, in enum order
-const char *const RENDER_STAGE_NAMES[PORT_RENDER_STAGES] = {
-    "other",   "sky",   "lists",   "detail", "far",     "veh",  "char", "skin",  "alpha", "water",
-    "shadows", "grass", "coronas", "fx",     "effects", "post", "hud",  "radar", "text",  "end"};
-
 // task-6.56: render line, microseconds per frame
 // - sum: the named stages; other: the rest
 // - ents: entities per frame by class; skins: skinned atomics
@@ -1228,6 +1260,11 @@ void PortCountersDraw(int primitive, unsigned indices, unsigned vertices, bool i
     }
     if (currentEntity.record >= 0)
         records[currentEntity.record].triangles += triangles;
+    // task-6.53: rest class by the render stage running
+    if (currentEntity.entityClass == PORT_ENTITY_REST) {
+        sample.totals.restDraws[sample.renderCurrent]++;
+        sample.totals.restTriangles[sample.renderCurrent] += triangles;
+    }
 }
 
 bool PortCountersNodeBegin()
@@ -1467,6 +1504,18 @@ void PortCountersSkin(unsigned vertices)
 {
     sample.totals.skinned++;
     sample.totals.skinVertices += vertices;
+}
+
+// One tick read per timed transform leaves it
+void PortCountersGrass(unsigned batched, unsigned alone, unsigned draws, unsigned long long ticks, unsigned timed,
+                       unsigned transforms)
+{
+    sample.totals.grassBatched += batched;
+    sample.totals.grassAlone += alone;
+    sample.totals.grassDraws += draws;
+    unsigned long long reads = (unsigned long long)timed * tickCost;
+    if (timed && ticks > reads)
+        sample.totals.grassTransform += (ticks - reads) * transforms / timed;
 }
 
 void PortCountersStream(size_t bytes, unsigned long long start)

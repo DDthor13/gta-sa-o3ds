@@ -6,6 +6,10 @@
 // the original's file works out Camera.h and handlingMgr.h's constants at startup (850800-8508a0, #383)
 #include "../Core/Camera.h"
 #include "../Vehicles/handlingMgr.h"
+#ifdef PLATFORM_3DS
+// task-6.53: plants drawn in batches
+#include "grass_3ds.h"
+#endif
 
 // The file's .bss, from c02db8: the plain globals defined last to first, then the header constants, then
 // m_vecCameraPos and PPTriPlantBuffer, dynamically initialised, in the order they're met
@@ -219,7 +223,13 @@ RwBool CGrassRenderer::DrawTriPlants(PPTriPlant *triPlants, RwInt32 numTriPlants
 
             RwMatrixUpdate(pRwMatrix);
 
+#ifdef PLATFORM_3DS
+            // task-6.53: queued for a batch, else alone
+            if (!PortGrassAdd(pAtomic))
+                RpAtomicRender(pAtomic);
+#else
             RpAtomicRender(pAtomic);
+#endif
         }
         TriIdx++;
     }
