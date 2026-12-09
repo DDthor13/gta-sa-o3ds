@@ -22,6 +22,12 @@ void SetButton(Port3dsMappedState *output, int button, bool down)
     output->buttons[button] = down ? BUTTON_DOWN : 0;
 }
 
+// JOY1 to JOY16, as mapped below
+const char *const joyButtonNames[16] = {
+    "B",      "A",        "X",        "Y",     "ZL",       "ZR",          "L",          "R",
+    "Select", "Select+L", "Select+R", "Start", "D-Pad Up", "D-Pad Right", "D-Pad Down", "D-Pad Left",
+};
+
 }  // namespace
 
 void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output)
@@ -77,4 +83,11 @@ void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output)
             output->actions |= PORT3DS_ACTION_RADIO_TRACK_SKIP;
         }
     }
+}
+
+const char *Port3dsJoyButtonName(int joyButton)
+{
+    if (joyButton < 1 || joyButton > 16)
+        return NULL;
+    return joyButtonNames[joyButton - 1];
 }

@@ -16,6 +16,10 @@ that many seconds after the marker, watching for a guest fault, before the
 screenshots. The lock file lives in the main checkout so every worktree shares
 it.
 
+--input-script FILE copies FILE to the profile as the test-input script for
+this run only and implies --new-game; from the player-control marker on, the
+game takes its button and stick states from the script.
+
 The game keeps its log in headless.log and the generation before it in
 headless.prev.log. The runner follows both files during the run, so native.log
 holds the whole run in order and the marker is found after a rotation.
@@ -71,6 +75,7 @@ PREVIOUS_NATIVE_LOG = Path("3ds/gtasa/user/headless.prev.log")
 LOG_GAP_LINE = b"[runner] native log gap: rotated more than once between reads\n"
 CONTROL_MARKER = "test switch: player control"
 NEW_GAME_MARKER = Path("3ds/gtasa/user/test-new-game")
+INPUT_SCRIPT = Path("3ds/gtasa/user/test-input")
 AZAHAR_DATA = Path("Library/Application Support/Azahar")
 FAULT_TYPE = re.compile(r"Exception Type:\s*([^\r\n]+)", re.IGNORECASE)
 FAULT_PC = re.compile(r"\bPC\s+0x([0-9a-fA-F]+)(?=\s|$)", re.MULTILINE)
@@ -212,18 +217,31 @@ def set_new_game_marker(profile, enabled):
         marker.unlink(missing_ok=True)
 
 
+def set_input_script(profile, source):
+    # task-7.9: copy the script, or remove it
+    target = profile / AZAHAR_DATA / "sdmc" / INPUT_SCRIPT
+    if source:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    else:
+        target.unlink(missing_ok=True)
+
+
 class NewGameSwitch:
     # Marker present only inside the block; absent before and after.
-    def __init__(self, profile, enabled):
+    def __init__(self, profile, enabled, input_script=None):
         self.profile = profile
         self.enabled = enabled
+        self.input_script = input_script
 
     def __enter__(self):
         set_new_game_marker(self.profile, self.enabled)
+        set_input_script(self.profile, self.input_script)
         return self
 
     def __exit__(self, *_):
         set_new_game_marker(self.profile, False)
+        set_input_script(self.profile, None)
 
 
 def read_snapshot(path):
@@ -482,7 +500,7 @@ def run_attempt(options, profile, app, mode):
         previous_log.unlink(missing_ok=True)
         emulator_log.write_text("", encoding="utf-8")
         configure_profile(profile, mode)
-        with NewGameSwitch(profile, options.new_game), (output / "launcher.log").open("w", encoding="utf-8") as launcher_log:
+        with NewGameSwitch(profile, options.new_game, getattr(options, "input_script", None)), (output / "launcher.log").open("w", encoding="utf-8") as launcher_log:
             try:
                 pid = launch_azahar(app, profile, options.rom, launcher_log)
                 result["pid"] = pid
@@ -570,8 +588,10 @@ def parse_args():
     parser.add_argument("--until-control", action="store_true",
                         help="imply --new-game and wait until the player has control")
     parser.add_argument("--hold", type=float, default=0, help="seconds to keep running after the marker")
+    parser.add_argument("--input-script", type=Path,
+                        help="imply --new-game and drive the controls from this script after player control")
     options = parser.parse_args()
-    if options.until_control:
+    if options.until_control or options.input_script:
         options.new_game = True
     if options.marker is None:
         if options.until_control:
@@ -582,6 +602,10 @@ def parse_args():
     options.elf = (options.elf or options.rom.with_suffix(".elf")).expanduser().resolve()
     options.profile = Path(options.profile).expanduser().resolve()
     options.app = options.app.expanduser().resolve()
+    if options.input_script:
+        options.input_script = options.input_script.expanduser().resolve()
+        if not options.input_script.is_file():
+            parser.error(f"input script does not exist: {options.input_script}")
     options.output = options.output.expanduser().resolve()
     build_root = (ROOT / "build").resolve()
     if options.output == build_root or build_root not in options.output.parents:

@@ -35,6 +35,11 @@
 int32 nUnusedB70178;
 CControllerConfigManager ControlsManager;
 
+#ifdef PLATFORM_3DS
+// task-7.8: New 3DS control name, in osw_3ds.cpp
+const char *PortControlName(e_ControllerAction Action, Int32 JoyButton);
+#endif
+
 // The numbers left bare in this file (#4452) are Android's literals too, or PC's own as Frontend_PC.cpp has them:
 // LoadSettings' 29 bytes of the file's first line into a 50-byte buffer and the settings version 6
 // (Frontend_PC.cpp's SETTINGS_FILE_VERSION, a variable of that unit), the French keyboard's keys by their Latin-1
@@ -2290,6 +2295,10 @@ char *CControllerConfigManager::GetControllerSettingTextWithOrderNumber(e_Contro
 {
     int ControllerTypes;  // at function scope, as libGTASA's DWARF declares it (ControllerConfig.cpp:3897)
 
+#ifdef PLATFORM_3DS
+    // task-7.8: one New 3DS control per action
+    return OrderSet == FIRST ? GetControllerSettingTextJoystick(Action) : NULL;
+#endif
     for (ControllerTypes = KEYBOARD; ControllerTypes < MAX_WAYS_OF_CONTROL; ControllerTypes++)
     {
         if (ConfigurationForAction[Action][ControllerTypes].m_uiSetOrder == OrderSet)
@@ -2531,6 +2540,14 @@ char *CControllerConfigManager::GetControllerSettingTextJoystick(e_ControllerAct
 {
     static char NewStringWithNumber[CONTROLLER_NUMBER_TEXT_SIZE];
 
+#ifdef PLATFORM_3DS
+    // task-7.8: New 3DS name, not JOY~1~
+    const char *Name = PortControlName(Action, ConfigurationForAction[Action][JOY_STICK].m_uiActionInitiator);
+    if (Name == NULL)
+        return NULL;
+    AsciiToGxtChar(Name, NewStringWithNumber);
+    return NewStringWithNumber;
+#endif
     if (ConfigurationForAction[Action][JOY_STICK].m_uiActionInitiator == NO_JOYBUTTONS)
         return NULL;
     CMessages::InsertNumberInString(TheText.Get("FEC_JBO"),

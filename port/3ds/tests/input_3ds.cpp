@@ -91,11 +91,42 @@ static void CheckSelectChords()
     CHECK(output.actions == PORT3DS_ACTION_RADIO_TRACK_SKIP);
 }
 
+static void CheckButtonNames()
+{
+    // Each name is the button mapped to it
+    const unsigned native[] = {
+        PORT3DS_BUTTON_A, PORT3DS_BUTTON_B, PORT3DS_BUTTON_X, PORT3DS_BUTTON_Y,
+        PORT3DS_BUTTON_L, PORT3DS_BUTTON_R, PORT3DS_BUTTON_ZL, PORT3DS_BUTTON_ZR,
+        PORT3DS_BUTTON_SELECT, PORT3DS_BUTTON_START, PORT3DS_BUTTON_DPAD_UP,
+        PORT3DS_BUTTON_DPAD_RIGHT, PORT3DS_BUTTON_DPAD_DOWN, PORT3DS_BUTTON_DPAD_LEFT,
+        PORT3DS_BUTTON_SELECT | PORT3DS_BUTTON_L, PORT3DS_BUTTON_SELECT | PORT3DS_BUTTON_R,
+    };
+    const char *names[] = {
+        "A", "B", "X", "Y", "L", "R", "ZL", "ZR", "Select", "Start", "D-Pad Up",
+        "D-Pad Right", "D-Pad Down", "D-Pad Left", "Select+L", "Select+R",
+    };
+    for (int i = 0; i < 16; i++) {
+        Port3dsMappedState output = Map(native[i]);
+        int pressed = 0;
+        for (int button = 0; button < 16; button++) {
+            if (output.buttons[button]) {
+                pressed++;
+                const char *name = Port3dsJoyButtonName(button + 1);
+                CHECK(name && strcmp(name, names[i]) == 0);
+            }
+        }
+        CHECK(pressed == 1);
+    }
+    CHECK(Port3dsJoyButtonName(0) == NULL);
+    CHECK(Port3dsJoyButtonName(17) == NULL);
+}
+
 int main()
 {
     CheckNeutral();
     CheckButtons();
     CheckSticks();
     CheckSelectChords();
+    CheckButtonNames();
     return failures ? 1 : 0;
 }
