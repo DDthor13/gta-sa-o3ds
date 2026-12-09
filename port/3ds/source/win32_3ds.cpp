@@ -412,8 +412,8 @@ BOOL WINAPI MoveFileExA(LPCSTR from, LPCSTR to, DWORD flags)
     return TRUE;
 }
 
-HANDLE WINAPI CreateThread(LPSECURITY_ATTRIBUTES, SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter,
-                           DWORD flags, LPDWORD id)
+static HANDLE CreateThreadAt(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter, DWORD flags, LPDWORD id,
+                             int priority, int core)
 {
     if (!start) {
         lastError = 87;
@@ -430,7 +430,7 @@ HANDLE WINAPI CreateThread(LPSECURITY_ATTRIBUTES, SIZE_T stack, LPTHREAD_START_R
         return NULL;
     }
     PortMemoryWorkerStackPrepare(&thread->stackWatermark, thread->stackSize);
-    thread->thread = threadCreate(ThreadMain, thread, thread->stackSize, 0x30, -2, true);
+    thread->thread = threadCreate(ThreadMain, thread, thread->stackSize, priority, core, true);
     if (!thread->thread) {
         PortMemoryWorkerStackCancel(&thread->stackWatermark);
         PortMemoryWorkerStackFree(thread->stackSize);
@@ -444,6 +444,18 @@ HANDLE WINAPI CreateThread(LPSECURITY_ATTRIBUTES, SIZE_T stack, LPTHREAD_START_R
     if (id)
         *id = (DWORD)(uintptr_t)thread;
     return thread;
+}
+
+HANDLE WINAPI CreateThread(LPSECURITY_ATTRIBUTES, SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter,
+                           DWORD flags, LPDWORD id)
+{
+    return CreateThreadAt(stack, start, parameter, flags, id, 0x30, -2);
+}
+
+extern "C" HANDLE PortCreateThreadOnCore(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter, DWORD flags,
+                                         LPDWORD id, int priority, int core)
+{
+    return CreateThreadAt(stack, start, parameter, flags, id, priority, core);
 }
 
 DWORD WINAPI ResumeThread(HANDLE object)
