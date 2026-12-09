@@ -129,6 +129,9 @@ void EmptyStreamingFunction3() // real name unknown: an empty function nothing c
 #include "../Core/ModelIds.h"
 #include "../IOP/cdstream/CdStream.h"
 #include "../RwStuff/ClumpLoad.h"
+#ifdef PLATFORM_3DS
+#include "stream_counters_3ds.h"
+#endif
 
 // The numbers left bare in this file (#4452) are Android's literals too: model ids in the tables below, one-off timings
 // (the channels' load times, the next ped, gang and vehicle loads), frame staggers (& 127 == 106, & 63) and random
@@ -397,6 +400,159 @@ void CStreaming::UpdateMemoryUsed()
 {
 }
 
+#ifdef PLATFORM_3DS
+// task-6.34: request age per resource
+// - first: start of the current wanting spell
+// - a gap over REQUEST_GAP_MS starts a new spell
+static uint32 gRequestFirstMs[NUM_RESOURCE_IDS];
+static uint32 gRequestLastMs[NUM_RESOURCE_IDS];
+static const uint32 REQUEST_GAP_MS = 500;
+
+static void NoteRequest(int32 index)
+{
+    uint32 now = PortStreamMs();
+    if (gRequestFirstMs[index] == 0 || now - gRequestLastMs[index] > REQUEST_GAP_MS)
+        gRequestFirstMs[index] = now;
+    gRequestLastMs[index] = now;
+}
+
+// Milliseconds since first requested; clears it
+static uint32 TakeRequestAge(int32 index)
+{
+    uint32 first = gRequestFirstMs[index];
+    gRequestFirstMs[index] = 0;
+    return first ? PortStreamMs() - first : 0;
+}
+
+// Counters kind of one resource
+static int StreamKind(int32 index)
+{
+    if (index < RESOURCE_ID_TXD)
+    {
+        switch (CModelInfo::GetModelInfo(index)->GetModelType())
+        {
+        case MI_TYPE_PED:
+            return PORT_STREAM_PED;
+        case MI_TYPE_VEHICLE:
+            return PORT_STREAM_VEHICLE;
+        case MI_TYPE_WEAPON:
+        case MI_TYPE_CLUMP:
+            return PORT_STREAM_CLUMP;
+        default:
+            return PORT_STREAM_MAP;
+        }
+    }
+    if (index < RESOURCE_ID_COL)
+        return PORT_STREAM_TXD;
+    if (index < RESOURCE_ID_IPL)
+        return PORT_STREAM_COL;
+    return PORT_STREAM_OTHER;
+}
+
+// task-6.34: load-order hint per resource
+// - lowest of the requests since it was listed
+// - callers set gRequestHint around RequestModel
+static uint16 gRequestHintOf[NUM_RESOURCE_IDS];
+static int32 gRequestHint = PORT_STREAM_HINT_GAMEPLAY;
+// Ring centre for ring request distances
+static float gRingCentreX, gRingCentreY;
+
+static void NoteHint(int32 index)
+{
+    if (CStreaming::ms_aInfoForModel[index].GetStatus() == STRINFO_NOTLOADED || gRequestHint < gRequestHintOf[index])
+        gRequestHintOf[index] = (uint16)gRequestHint;
+}
+
+static int32 MetresHint(float metres)
+{
+    if (!(metres > 0.0f))
+        return 0;
+    return metres < PORT_STREAM_HINT_METRES_MAX ? (int32)metres : PORT_STREAM_HINT_METRES_MAX;
+}
+
+static int32 RingHint(CEntity *pEntity)
+{
+    float dx = pEntity->GetPosition().x - gRingCentreX;
+    float dy = pEntity->GetPosition().y - gRingCentreY;
+    return PORT_STREAM_HINT_RING + MetresHint(CMaths::Sqrt(dx * dx + dy * dy));
+}
+
+// Per-frame reads pick by hint, sync loads by CD
+static bool gHintOrder;
+// Per-frame read picks feed the order statistic
+static bool gPerFrameRead;
+
+// Selection key: hint in 8 m steps
+static int32 HintKey(int32 index)
+{
+    return gRequestHintOf[index] >> 3;
+}
+
+void CStreaming::RequestModelWithHint(int32 index, int32 flags, int32 hint)
+{
+    gRequestHint = hint;
+    RequestModel(index, flags);
+    gRequestHint = PORT_STREAM_HINT_GAMEPLAY;
+}
+
+// A renderer request for an entity in view
+void CStreaming::RequestModelInView(int32 index, float metres)
+{
+    RequestModelWithHint(index, 0, MetresHint(metres));
+}
+
+// task-6.34: conversion budget of one frame
+// - the first resource of a frame always converts
+// - the legacy switch keeps the unbounded CD order
+// task-6.50: superseded 60 ms frame target
+// - target frame time minus the rest of the last frame
+// static const uint32 STREAM_FRAME_TARGET_US = 60000;
+// task-6.50: time left to the frame's pacing slot
+// - less the last frame's work after conversion
+// - less a margin; late or no slot: the floor
+static const uint32 STREAM_BUDGET_MARGIN_US = 2000;
+static const uint32 STREAM_BUDGET_MIN_US = 3000;
+static const uint32 STREAM_BUDGET_MAX_US = 20000;
+// Zero outside the per-frame path
+static uint32 gConvertDeadlineUs;
+static uint32 gConvertCount;
+// task-6.50: superseded with the frame target
+// static uint32 gLastFrameUs;
+// static uint32 gLastConvertUs;
+// task-6.50: conversion end, work from there to pacing
+static uint32 gConvertEndUs;
+static uint32 gRestUs;
+// Dictionary read in parts: resource, channel, slot
+static int32 gPartsIndex = -1;
+static int32 gPartsChannel;
+static int32 gPartsSlot;
+
+static bool ConvertTimeLeft()
+{
+    return (int32)(gConvertDeadlineUs - PortStreamUs()) > 0;
+}
+
+// Stop before the next resource
+static bool ConvertBudgetSpent()
+{
+    return gConvertDeadlineUs && gConvertCount && !ConvertTimeLeft();
+}
+
+// Queue length and oldest wanted request
+static void ReportQueue(CStreamingInfo *start, CStreamingInfo *end, int32 requested)
+{
+    uint32 now = PortStreamMs();
+    uint32 oldest = 0;
+    for (CStreamingInfo *info = start->GetNext(); info != end; info = info->GetNext())
+    {
+        uint32 first = gRequestFirstMs[info - CStreaming::ms_aInfoForModel];
+        if (first && now - first > oldest)
+            oldest = now - first;
+    }
+    PortStreamQueue((unsigned int)requested, oldest);
+}
+#endif
+
 void CStreaming::Update()
 {
     bool bOnSubway = false;  // the DWARF's const 0 (unused)
@@ -439,6 +595,9 @@ void CStreaming::Update()
     }
 
     LoadRequestedModels();
+#ifdef PLATFORM_3DS
+    ReportQueue(ms_pStartRequestedList, ms_pEndRequestedList, ms_numModelsRequested);
+#endif
 
     const CVector playerPosn = FindPlayerCoors();
 
@@ -576,6 +735,11 @@ void CStreaming::AddModelsToRequestList(const CVector &posn, uint32 reqFlag)
     MaxX = posn.x + radius;
     MinY = posn.y - radius;
     MaxY = posn.y + radius;
+#ifdef PLATFORM_3DS
+    // task-6.34: ring request distances from here
+    gRingCentreX = posn.x;
+    gRingCentreY = posn.y;
+#endif
 
     int32 visAreaSector = radius / 50.0f;
 #ifdef PLATFORM_3DS
@@ -662,7 +826,11 @@ void CStreaming::ProcessEntitiesInSectorList(CPtrList &list, float CenterX, floa
                 {
                     if (pModelInfo->GetRwObject() && !pEntity->GetRwObject())
                         pEntity->CreateRwObject();
+#ifdef PLATFORM_3DS
+                    RequestModelWithHint(pEntity->GetModelIndex(), reqFlag, RingHint(pEntity));
+#else
                     RequestModel(pEntity->GetModelIndex(), reqFlag);
+#endif
                 }
             }
         }
@@ -699,7 +867,11 @@ void CStreaming::ProcessEntitiesInSectorList(CPtrList &list, uint32 reqFlag)
 
             if (pModelInfo->GetRwObject() && !pEntity->GetRwObject())
                 pEntity->CreateRwObject();
+#ifdef PLATFORM_3DS
+            RequestModelWithHint(pEntity->GetModelIndex(), reqFlag, RingHint(pEntity));
+#else
             RequestModel(pEntity->GetModelIndex(), reqFlag);
+#endif
         }
     }
 }
@@ -793,6 +965,14 @@ bool CStreaming::IsObjectInCdImage(int32 index)
 
 void CStreaming::RequestModel(int32 index, int32 flags)
 {
+#ifdef PLATFORM_3DS
+    // task-6.34: age of requests not yet loaded
+    if (ms_aInfoForModel[index].GetStatus() != STRINFO_LOADED)
+    {
+        NoteRequest(index);
+        NoteHint(index);
+    }
+#endif
     // FAKEMATCH (#4349): an invented dead call (rqa's), which only steers RequestAnimations' copy to its place. cl
     // holds the first precompiled partner of RequestModel's call cycle that it references: this makes that RequestIpl,
     // so RequestAnimations' copy comes out in the head run, as the original's (407120). C2 deletes it: the same bytes
@@ -1023,6 +1203,11 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
         int32 animBlockIndex = pModelInfo->GetAnimFileIndex();
 
         if (CTxdStore::GetTxd(pModelInfo->GetTexDictionary()) &&
+#ifdef PLATFORM_3DS
+            // task-6.34: not on a dictionary still in parts
+            (pModelInfo->GetTexDictionary() + RESOURCE_ID_TXD != gPartsIndex ||
+             ms_aInfoForModel[gPartsIndex].GetStatus() != STRINFO_LOADING_LARGEFILE) &&
+#endif
             (animBlockIndex == -1 || CAnimManager::GetAnimationBlock(animBlockIndex)->m_loaded))
         {
             CTxdStore::AddRef(pModelInfo->GetTexDictionary());
@@ -1107,6 +1292,20 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
                 if (rt)
                     ms_aInfoForModel[index].SetStatus(STRINFO_LOADING_LARGEFILE);
             }
+#ifdef PLATFORM_3DS
+            // task-6.34: per-frame path reads textures over frames
+            // - the reference keeps it from eviction meanwhile
+            else if (gConvertDeadlineUs && gPartsIndex == -1)
+            {
+                rt = CTxdStore::StartLoadTxdParts(txd, pStream);
+                if (rt)
+                {
+                    ms_aInfoForModel[index].SetStatus(STRINFO_LOADING_LARGEFILE);
+                    CTxdStore::AddRef(txd);
+                    gPartsIndex = index;
+                }
+            }
+#endif
             else
                 rt = CTxdStore::LoadTxd(txd, pStream);
 
@@ -1289,7 +1488,14 @@ bool CStreaming::ProcessLoadingChannel(int32 ch)
         {
             index = ms_channel[ch].currentLoading[0];
             ms_channel[ch].status = STATUS_IDLE;
+#ifdef PLATFORM_3DS
+            PortStreamConvertBegin();
+#endif
             FinishLoadingLargeFile(&ms_pStreamingBuffer[ch][ms_channel[ch].bufferOffset[0] * CDSTREAM_SECTOR_SIZE], index);
+#ifdef PLATFORM_3DS
+            PortStreamConvertEnd(index, StreamKind(index), ms_aInfoForModel[index].GetCdSize() * CDSTREAM_SECTOR_SIZE,
+                                 TakeRequestAge(index), gRequestHintOf[index]);
+#endif
             ms_channel[ch].currentLoading[0] = -1;
         }
         else
@@ -1300,6 +1506,23 @@ bool CStreaming::ProcessLoadingChannel(int32 ch)
                 index = ms_channel[ch].currentLoading[i];
                 if (index == -1)
                     continue;
+#ifdef PLATFORM_3DS
+                // task-6.34: the rest waits for a later frame
+                if (ConvertBudgetSpent())
+                {
+                    ms_channel[ch].status = STATUS_LOADING;
+                    break;
+                }
+                if (index == gPartsIndex && ch == gPartsChannel && i == gPartsSlot)
+                {
+                    if (!ContinueTxdParts(ch, i))
+                    {
+                        ms_channel[ch].status = STATUS_LOADING;
+                        break;
+                    }
+                    continue;
+                }
+#endif
 
                 size = ms_aInfoForModel[index].GetCdSize();
 
@@ -1317,14 +1540,40 @@ bool CStreaming::ProcessLoadingChannel(int32 ch)
                 }
 
 #ifdef PLATFORM_3DS
+                PortStreamEvictBegin();
                 if (!ChargesStreamingCounter(index))
                     MakeTexturePoolSpaceFor(size * CDSTREAM_SECTOR_SIZE);
                 else
 #endif
                 if (index < RESOURCE_ID_IPL || index >= RESOURCE_ID_DAT)
                     MakeSpaceFor(size * CDSTREAM_SECTOR_SIZE);
+#ifdef PLATFORM_3DS
+                PortStreamEvictEnd();
+                PortStreamConvertBegin();
+#endif
 
                 ConvertBufferToObject(&ms_pStreamingBuffer[ch][ms_channel[ch].bufferOffset[i] * CDSTREAM_SECTOR_SIZE], index, ch);
+#ifdef PLATFORM_3DS
+                gConvertCount++;
+                // task-6.34: large files finish in a later frame
+                if (ms_aInfoForModel[index].GetStatus() != STRINFO_LOADING_LARGEFILE)
+                    PortStreamConvertEnd(index, StreamKind(index), size * CDSTREAM_SECTOR_SIZE, TakeRequestAge(index),
+                                         gRequestHintOf[index]);
+                else
+                    PortStreamConvertEnd(index, StreamKind(index), 0, 0, gRequestHintOf[index]);
+                // A dictionary in parts keeps its slot
+                if (index == gPartsIndex)
+                {
+                    gPartsChannel = ch;
+                    gPartsSlot = i;
+                    if (!ContinueTxdParts(ch, i))
+                    {
+                        ms_channel[ch].status = STATUS_LOADING;
+                        break;
+                    }
+                    continue;
+                }
+#endif
 
                 if (ms_aInfoForModel[index].GetStatus() == STRINFO_LOADING_LARGEFILE)
                 {
@@ -1367,6 +1616,10 @@ int32 CStreaming::GetNextFileOnCd(int32 cdPosn, bool bUsePriority)
     int32 nextOnCdIndex = -1;
     int32 index;
     uint32 posn;
+#ifdef PLATFORM_3DS
+    int32 bestKey = 0x7fffffff;
+    int32 minKey = 0x7fffffff;
+#endif
 
     pRequest = ms_pStartRequestedList->GetNext();
     while (pRequest != ms_pEndRequestedList)
@@ -1429,6 +1682,26 @@ int32 CStreaming::GetNextFileOnCd(int32 cdPosn, bool bUsePriority)
             }
         }
 
+#ifdef PLATFORM_3DS
+        // task-6.34: lowest hint first, CD order within
+        int32 key = HintKey(index);
+        if (key < minKey)
+            minKey = key;
+        if (gHintOrder)
+        {
+            if (key > bestKey)
+            {
+                pRequest = pNextRequest;
+                continue;
+            }
+            if (key < bestKey)
+            {
+                bestKey = key;
+                nextPosnOnCd = firstPosnOnCd = -1;
+                nextOnCdIndex = firstOnCdIndex = -1;
+            }
+        }
+#endif
         posn = ms_aInfoForModel[index].GetCdPosn();
         if (posn < firstPosnOnCd)
         {
@@ -1445,6 +1718,11 @@ int32 CStreaming::GetNextFileOnCd(int32 cdPosn, bool bUsePriority)
 
     if (nextOnCdIndex == -1)
         nextOnCdIndex = firstOnCdIndex;
+#ifdef PLATFORM_3DS
+    // task-6.34: was a better hint waiting
+    if (gPerFrameRead && nextOnCdIndex != -1)
+        PortStreamPick(HintKey(nextOnCdIndex) << 3, minKey << 3);
+#endif
 
     if (nextOnCdIndex == -1 && ms_numPriorityRequests != 0)
     {
@@ -1671,10 +1949,132 @@ void CStreaming::RequestModelStream(int32 ch)
         gbForceLayerRead = false;
 }
 
+#ifdef PLATFORM_3DS
+// task-6.34: more textures of the dictionary in parts
+// - false while textures remain
+// - true once finished, failed or removed
+bool CStreaming::ContinueTxdParts(int32 ch, int32 slot)
+{
+    int32 index = gPartsIndex;
+    int32 txd = index - RESOURCE_ID_TXD;
+    if (ms_aInfoForModel[index].GetStatus() != STRINFO_LOADING_LARGEFILE)
+    {
+        // Removed meanwhile, with its textures
+        gPartsIndex = -1;
+        CTxdStore::RemoveRefWithoutDelete(txd);
+        ms_channel[ch].currentLoading[slot] = -1;
+        return true;
+    }
+
+    char *pBuffer = &ms_pStreamingBuffer[ch][ms_channel[ch].bufferOffset[slot] * CDSTREAM_SECTOR_SIZE];
+    uint32 bytes = ms_aInfoForModel[index].GetCdSize() * CDSTREAM_SECTOR_SIZE;
+    RwMemory memInfo;
+    memInfo.start = (RwUInt8 *)pBuffer;
+    memInfo.length = bytes;
+    PortStreamConvertBegin();
+    RwStream *pStream = _rwStreamInitialize(&gStreamingStream, FALSE, rwSTREAMMEMORY, rwSTREAMREAD, &memInfo);
+    int32 done = CTxdStore::ContinueLoadTxdParts(txd, pStream, gConvertDeadlineUs);
+    RwStreamClose(pStream, &memInfo);
+    gConvertCount++;
+    if (done == 0)
+    {
+        PortStreamConvertEnd(index, PORT_STREAM_TXD, 0, 0, gRequestHintOf[index]);
+        return false;
+    }
+
+    gPartsIndex = -1;
+    CTxdStore::RemoveRefWithoutDelete(txd);
+    if (done > 0)
+        FinishLoadingLargeFile(pBuffer, index);
+    else
+    {
+        RemoveModel(index);
+        RequestModel(index, ms_aInfoForModel[index].GetFlags());
+    }
+    PortStreamConvertEnd(index, PORT_STREAM_TXD, done > 0 ? bytes : 0, TakeRequestAge(index), gRequestHintOf[index]);
+    ms_channel[ch].currentLoading[slot] = -1;
+    return true;
+}
+
+// task-6.34: LoadRequestedModels under a time budget
+// - a part-converted channel resumes first
+// - spare time takes the other channel too
+// - reads are issued as before
+void CStreaming::LoadRequestedModelsBounded(int32 &currentChannel)
+{
+    uint32 start = PortStreamUs();
+    // task-6.50: superseded 60 ms frame target
+    // uint32 frameUs = start - gLastFrameUs;
+    // uint32 otherUs = frameUs > gLastConvertUs ? frameUs - gLastConvertUs : 0;
+    // uint32 budgetUs = otherUs < STREAM_FRAME_TARGET_US ? STREAM_FRAME_TARGET_US - otherUs : 0;
+    // gLastFrameUs = start;
+    // task-6.50: time left before this frame's slot
+    // - a pacing entry since the last call gives the rest
+    if ((int32)(PortStreamPaceUs() - gConvertEndUs) > 0)
+        gRestUs = PortStreamPaceUs() - gConvertEndUs;
+    uint32 deadlineUs = PortStreamSlotDeadlineUs();
+    int32 leftUs = deadlineUs ? (int32)(deadlineUs - start) : 0;
+    int32 spareUs = leftUs - (int32)gRestUs - (int32)STREAM_BUDGET_MARGIN_US;
+    uint32 budgetUs = spareUs > (int32)STREAM_BUDGET_MIN_US ? (uint32)spareUs : STREAM_BUDGET_MIN_US;
+    if (budgetUs > STREAM_BUDGET_MAX_US)
+        budgetUs = STREAM_BUDGET_MAX_US;
+    PortStreamBudget(budgetUs, budgetUs == STREAM_BUDGET_MIN_US);
+    gConvertDeadlineUs = (start + budgetUs) | 1;
+    gConvertCount = 0;
+    // A channel reset leaves no parts to finish
+    if (gPartsIndex != -1 && (ms_channel[gPartsChannel].currentLoading[gPartsSlot] != gPartsIndex ||
+                              ms_aInfoForModel[gPartsIndex].GetStatus() != STRINFO_LOADING_LARGEFILE))
+    {
+        if (ms_aInfoForModel[gPartsIndex].GetStatus() == STRINFO_LOADING_LARGEFILE)
+            RemoveModel(gPartsIndex);
+        CTxdStore::RemoveRefWithoutDelete(gPartsIndex - RESOURCE_ID_TXD);
+        gPartsIndex = -1;
+    }
+
+    int32 ch = currentChannel;
+    int32 resume = -1;
+    if (ms_channel[ch].status != STATUS_IDLE && ProcessLoadingChannel(ch) && ms_channel[ch].status == STATUS_LOADING)
+        resume = ch;
+    if (resume == -1 && ms_channel[ch].status == STATUS_IDLE && ms_channel[1 - ch].status == STATUS_LOADING &&
+        ConvertTimeLeft() && ProcessLoadingChannel(1 - ch) && ms_channel[1 - ch].status == STATUS_LOADING)
+        resume = 1 - ch;
+    gConvertDeadlineUs = 0;
+    // task-6.50: superseded with the frame target
+    // gLastConvertUs = PortStreamUs() - start;
+    gConvertEndUs = PortStreamUs();
+
+    gHintOrder = true;
+    gPerFrameRead = true;
+    if (!ms_bLoadingBigModel)
+    {
+        if (ms_channel[1 - ch].status == STATUS_IDLE)
+            RequestModelStream(1 - ch);
+        if (ms_channel[ch].status == STATUS_IDLE && !ms_bLoadingBigModel)
+            RequestModelStream(ch);
+    }
+    gHintOrder = false;
+    gPerFrameRead = false;
+
+    if (resume != -1)
+        currentChannel = resume;
+    else if (ms_channel[ch].status != STATUS_LOADING_LARGEFILE)
+        currentChannel = 1 - ch;
+}
+#endif
+
 void CStreaming::LoadRequestedModels()
 {
     static int32 currentChannel;
 
+#ifdef PLATFORM_3DS
+    // task-6.34: bounded unless a big model or the switch
+    if (!ms_bLoadingBigModel && !PortStreamLegacy())
+    {
+        LoadRequestedModelsBounded(currentChannel);
+        return;
+    }
+    gPerFrameRead = true;
+#endif
     if (ms_bLoadingBigModel)
         currentChannel = 0;
 
@@ -1691,6 +2091,9 @@ void CStreaming::LoadRequestedModels()
 
     if (ms_channel[currentChannel].status != STATUS_LOADING_LARGEFILE)
         currentChannel = 1 - currentChannel;
+#ifdef PLATFORM_3DS
+    gPerFrameRead = false;
+#endif
 }
 
 // Android's sorted, numberOfEntries, hasSortError, CompareRequest and SortRequests (a qsort of a request list by CD
@@ -1707,6 +2110,11 @@ void CStreaming::LoadAllRequestedModels(bool bPriorityRequestsOnly)
         return;
 
     bInsideLoadAll = true;
+#ifdef PLATFORM_3DS
+    // task-6.34: synchronous loads stall the frame
+    uint32 syncStart = PortStreamMs();
+    int32 syncRequests = ms_numModelsRequested;
+#endif
 
     FlushChannels();
 
@@ -1752,6 +2160,9 @@ void CStreaming::LoadAllRequestedModels(bool bPriorityRequestsOnly)
 
     FlushChannels();
     bInsideLoadAll = false;
+#ifdef PLATFORM_3DS
+    PortStreamSyncLoad(PortStreamMs() - syncStart, (unsigned int)syncRequests, __builtin_return_address(0));
+#endif
 
 }
 
@@ -1818,6 +2229,10 @@ void CStreaming::LoadScene(const CVector &posn)
 {
     eLevelName level = CTheZones::GetLevelFromPosition(&posn);
     CVector playerCoors(0.0f, 0.0f, 0.0f);
+#ifdef PLATFORM_3DS
+    // task-6.34: scene load time and caller
+    uint32 sceneStart = PortStreamMs();
+#endif
 
     bLoadingScene = true;
 
@@ -1865,6 +2280,11 @@ void CStreaming::LoadScene(const CVector &posn)
 
     if (CWorld::Players[0].pPed)
         CPopulation::ManageAllPopulation();
+#ifdef PLATFORM_3DS
+    PortStreamLoadScene(PortStreamMs() - sceneStart, __builtin_return_address(0));
+    // task-6.30: stack scan inside the long load
+    PortMemoryStackCheck();
+#endif
 }
 
 // Equivalent: only the padding differs, as the original has a jmp over three nops, which no source gives. It stays out of

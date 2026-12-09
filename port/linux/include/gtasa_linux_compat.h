@@ -115,6 +115,10 @@ char *_itoa(int value, char *buffer, int radix);
    #4569). Written in crt.c. */
 int gtasa_rand(void);
 void gtasa_srand(unsigned int seed);
+/* task-6.47: the calling thread's seed */
+unsigned int gtasa_rand_seed(void);
+/* task-6.47: rand calls from one seed to another */
+unsigned int gtasa_rand_calls(unsigned int from, unsigned int to, unsigned int limit);
 #ifdef __cplusplus
 }
 #endif

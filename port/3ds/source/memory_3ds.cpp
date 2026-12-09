@@ -77,6 +77,8 @@ volatile uint32_t workerHighWater;
 volatile uint32_t workerUsedHighWater;
 volatile uint32_t workerLastUsed;
 volatile uint32_t mainStackHighWater;
+// task-6.30: last full scan, reused by periodic reports
+uint32_t mainStackLastUsed;
 
 void RaiseHighWater(volatile uint32_t *highWater, uint32_t value)
 {
@@ -98,6 +100,7 @@ size_t MeasureMainStack()
         unused++;
     size_t used = size - unused;
     RaiseHighWater(&mainStackHighWater, (uint32_t)used);
+    mainStackLastUsed = (uint32_t)used;
     return used;
 }
 
@@ -354,7 +357,10 @@ void Snapshot(const char *stage, bool periodic)
     size_t staticBytes = (size_t)(__end__ - __start__);
     size_t mainStackSize = portMainStackBottom && portMainStackTop > portMainStackBottom
                                ? (size_t)(portMainStackTop - portMainStackBottom) : 0;
-    size_t mainStackUsed = MeasureMainStack();
+    // task-6.30: superseded scan in every snapshot
+    // size_t mainStackUsed = MeasureMainStack();
+    // task-6.30: the scan costs 23 to 30 ms
+    size_t mainStackUsed = periodic ? mainStackLastUsed : MeasureMainStack();
 
     snprintf(detail, sizeof(detail), "%s static=%lu/%u appFree=%lu heapSize=%lu linearSize=%lu heap=%lu heapHW=%lu/%u arena=%lu inUse=%lu free=%lu failed=%lu",
              stage, (unsigned long)staticBytes, GTASA_3DS_STATIC_IMAGE_BUDGET,
@@ -404,6 +410,11 @@ void PortMemorySnapshot(const char *stage)
 void PortMemoryReport(const char *stage)
 {
     Snapshot(stage, true);
+}
+
+void PortMemoryStackCheck()
+{
+    MeasureMainStack();
 }
 
 void PortMemoryGetUsage(PortMemoryUsage *usage)

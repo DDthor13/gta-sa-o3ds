@@ -24,6 +24,9 @@ enum Port3dsAction
     PORT3DS_ACTION_ESCAPE = 1u << 0,
     PORT3DS_ACTION_WALK = 1u << 1,
     PORT3DS_ACTION_RADIO_TRACK_SKIP = 1u << 2,
+    // task-8.10: lower screen chords, not game keys
+    PORT3DS_ACTION_SCREEN_PAGE = 1u << 3,
+    PORT3DS_ACTION_SCREEN_LOG = 1u << 4,
 };
 
 struct Port3dsInputState

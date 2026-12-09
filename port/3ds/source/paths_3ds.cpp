@@ -24,12 +24,16 @@ const char USER_DIRECTORY[] = "sdmc:/3ds/gtasa/user";
 const char NEW_GAME_MARKER[] = "sdmc:/3ds/gtasa/user/test-new-game";
 const char TEST_INPUT_SCRIPT[] = "sdmc:/3ds/gtasa/user/test-input";
 const char FLUSH_EXPLICIT_MARKER[] = "sdmc:/3ds/gtasa/user/flush-explicit";
+const char DRAW_CITRO3D_MARKER[] = "sdmc:/3ds/gtasa/user/draw-citro3d";
+const char DRAW_COMPARE_MARKER[] = "sdmc:/3ds/gtasa/user/draw-compare";
 // task-8.9: port threads stay on core 0
 const char CORE0_ONLY_MARKER[] = "sdmc:/3ds/gtasa/user/core0-only";
 // task-6.53: grass one draw per plant, or per texture
 const char GRASS_PER_PLANT_MARKER[] = "sdmc:/3ds/gtasa/user/grass-per-plant";
 const char GRASS_GROUPED_MARKER[] = "sdmc:/3ds/gtasa/user/grass-grouped";
 const char DRAW_DISTANCE_FILE[] = "sdmc:/3ds/gtasa/user/draw-distance";
+// task-6.34: CD-order, unbounded streaming for comparison
+const char STREAM_LEGACY_MARKER[] = "sdmc:/3ds/gtasa/user/stream-legacy";
 const size_t MAX_CACHED_DIRECTORIES = 64;
 const size_t MAX_CACHED_DIRECTORY_ENTRIES = 2048;
 const size_t MAX_CACHED_PATH_LENGTH = 1024;
@@ -268,6 +272,23 @@ int PortReadTestInputScript(char *text, unsigned size)
 bool PortTestFlushExplicitRequested()
 {
     return access(FLUSH_EXPLICIT_MARKER, F_OK) == 0;
+}
+
+// task-6.46: world draws through citro3d
+bool PortTestDrawCitro3dRequested()
+{
+    return access(DRAW_CITRO3D_MARKER, F_OK) == 0;
+}
+
+// task-6.46: frozen frames, both draw paths
+bool PortTestDrawCompareRequested()
+{
+    return access(DRAW_COMPARE_MARKER, F_OK) == 0;
+}
+
+bool PortTestStreamLegacyRequested()
+{
+    return access(STREAM_LEGACY_MARKER, F_OK) == 0;
 }
 
 bool PortTestCore0Requested()

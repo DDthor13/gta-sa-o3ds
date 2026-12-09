@@ -1163,6 +1163,11 @@ static void AddBuildingInstancesToWorld(uint32 extra)
             pEntity->SetLod(NULL);
     }
 
+#ifdef PLATFORM_3DS
+    // task-6.47: LOD counts as the related IPLs give
+    CColAccel::addRelatedLodChildren(gpLoadedBuildings, gNumLoadedBuildings, (int32)extra);
+#endif
+
     // extra: the related IPLs' instances SetupRelatedIpls put after this file's
     for (i = 0; i < gNumLoadedBuildings + extra; i++)
     {
@@ -2225,9 +2230,16 @@ void CFileLoader::LoadScene(const char *pFilename)
             }
         }
 
+#ifdef PLATFORM_3DS
+        // task-6.47: check the cache for this file
+        CColAccel::beginSection();
+#endif
         int32 num = CIplStore::SetupRelatedIpls(pFilename, iplIndex, &gpLoadedBuildings[gNumLoadedBuildings]);
         AddBuildingInstancesToWorld(num);
         CIplStore::RemoveRelatedIpls(iplIndex);
+#ifdef PLATFORM_3DS
+        CColAccel::endSection(gpLoadedBuildings, gNumLoadedBuildings);
+#endif
     }
 }
 
@@ -3034,7 +3046,14 @@ void CFileLoader::LoadLevel(const char *pDatFilename)
 
     if (startedLoadingIPLs)
     {
+#ifdef PLATFORM_3DS
+        // task-6.47: check and replay around the remaining IPLs
+        CColAccel::beginRemainingIpls();
         CIplStore::LoadAllRemainingIpls();
+        CColAccel::endRemainingIpls();
+#else
+        CIplStore::LoadAllRemainingIpls();
+#endif
         CColStore::BoundingBoxesPostProcess();
         CTrain::InitTrains();
         CColStore::RemoveAllCollision();

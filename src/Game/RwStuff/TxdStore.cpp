@@ -225,6 +225,28 @@ bool CTxdStore::FinishLoadTxd(int32 index, RwStream *pStream)
     return pTxdDef->pTxd != NULL;
 }
 
+#ifdef PLATFORM_3DS
+bool CTxdStore::StartLoadTxdParts(int32 index, RwStream *pStream)
+{
+    TxdDef *pTxdDef = ms_pTxdPool->GetSlot(index);
+    if (!RwStreamFindChunk(pStream, rwID_TEXDICTIONARY, NULL, NULL))
+        return false;
+    pTxdDef->pTxd = RwTexDictionaryGtaStreamReadBegin(pStream);
+    return pTxdDef->pTxd != NULL;
+}
+
+// The last part leaves FinishLoadTxd nothing to read
+int32 CTxdStore::ContinueLoadTxdParts(int32 index, RwStream *pStream, uint32 deadlineUs)
+{
+    TxdDef *pTxdDef = ms_pTxdPool->GetSlot(index);
+    RwInt32 remaining = 0;
+    pTxdDef->pTxd = RwTexDictionaryGtaStreamReadSome(pStream, pTxdDef->pTxd, deadlineUs, &remaining);
+    if (!pTxdDef->pTxd)
+        return -1;
+    return remaining ? 0 : 1;
+}
+#endif
+
 void CTxdStore::Create(int32 index)
 {
     TxdDef *pTxdDef = ms_pTxdPool->GetSlot(index);

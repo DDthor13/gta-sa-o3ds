@@ -41,6 +41,11 @@ public:
     void LoadPool();
     static int32 GetStorageSize() { return sizeof(S); }
     int32 GetSize() { return m_nSize; }
+#ifdef PLATFORM_3DS
+    // task-6.47: where New's search resumes
+    int32 GetSearchIndex() { return m_nFreeIndex; }
+    void SetSearchIndex(int32 index) { m_nFreeIndex = index; }
+#endif
     int32 GetFreeIndex();
     int32 GetNoOfUsedSpaces();
     // the DWARF records GetNoOfUsedSpaces inlined in it (CEscalator::Update)

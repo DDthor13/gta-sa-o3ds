@@ -6,6 +6,9 @@
 
 // InitUserDirectories, the PC's own, which isn't on Android
 #include "../win/osw.h"
+#ifdef PLATFORM_3DS
+#include "colcache_3ds.h"
+#endif
 
 // The ports' handles (#4849): the FILE pointer shifted right a bit. The original's callers test a handle for failure
 // with `<= 0` (LoadDecisionMaker, text.cpp, fxLoad, the bank loader...) or for success with `> 0`, which holds for any
@@ -79,6 +82,10 @@ int32 CFileMgr::LoadFile(const char *pFilename, uint8 *pBuffer, int32 bufferSize
         numRead = (int32)fread(&pBuffer[total], 1, FILEMGR_READ_CHUNK_SIZE, fp);
         if (numRead < 0)
             return -1;
+#ifdef PLATFORM_3DS
+        // task-6.47: the collision cache's data hash
+        PortColCacheHashRead(&pBuffer[total], numRead);
+#endif
         total += numRead;
     } while (numRead == FILEMGR_READ_CHUNK_SIZE);
 
@@ -104,7 +111,15 @@ s_native CFileMgr::OpenFileForAppending(const char *pFilename)
 
 int32 CFileMgr::Read(s_native id, char *pData, int32 size)
 {
+#ifdef PLATFORM_3DS
+    // task-6.47: the collision cache's data hash
+    int32 numRead = (int32)fread(pData, 1, size, HANDLE_FILE(id));
+    if (numRead > 0)
+        PortColCacheHashRead(pData, numRead);
+    return numRead;
+#else
     return (int32)fread(pData, 1, size, HANDLE_FILE(id));
+#endif
 }
 
 int32 CFileMgr::Write(s_native id, char *pData, int32 size)
@@ -119,7 +134,15 @@ bool CFileMgr::Seek(s_native id, int32 offset, int32 origin)
 
 bool CFileMgr::ReadLine(s_native id, char *pLine, int32 maxLen)
 {
+#ifdef PLATFORM_3DS
+    // task-6.47: the collision cache's data hash
+    if (!fgets(pLine, maxLen, HANDLE_FILE(id)))
+        return false;
+    PortColCacheHashRead(pLine, strlen(pLine));
+    return true;
+#else
     return fgets(pLine, maxLen, HANDLE_FILE(id));
+#endif
 }
 
 int32 CFileMgr::CloseFile(s_native id)

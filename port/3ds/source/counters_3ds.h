@@ -2,6 +2,7 @@
 #define GTASA_3DS_COUNTERS_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 // Frame cost counters for the bottom screen and log
 // - times are system ticks (svcGetSystemTick)
@@ -44,6 +45,8 @@ enum PortStateChange {
     PORT_CHANGE_STENCIL,
     PORT_CHANGE_BUFFER,
     PORT_CHANGE_PROGRAM,
+    // task-6.46: citro3d state flushed, direct path entered
+    PORT_CHANGE_HANDOVER,
     PORT_CHANGES
 };
 
@@ -80,6 +83,11 @@ unsigned long long PortCountersStage(PortDrawStage stage, unsigned long long sta
 void PortCountersChange(PortStateChange change);
 // Uniform registers written: float, int, bool
 void PortCountersUniforms(unsigned registers);
+// task-6.46: GX words of one timed world draw
+// - counts commands and registers they write
+void PortCountersDrawCommands(const uint32_t *commands, unsigned words);
+// task-6.46: world draws by the direct path
+void PortCountersDirectDraw();
 void PortCountersSkin(unsigned vertices);
 // task-6.53: one CPlantMgr::Render's grass
 // - plants batched and drawn alone, batch draws
@@ -123,6 +131,8 @@ static inline unsigned long long PortCountersStage(PortDrawStage, unsigned long 
 }
 static inline void PortCountersChange(PortStateChange) {}
 static inline void PortCountersUniforms(unsigned) {}
+static inline void PortCountersDrawCommands(const uint32_t *, unsigned) {}
+static inline void PortCountersDirectDraw() {}
 static inline void PortCountersSkin(unsigned) {}
 static inline void PortCountersGrass(unsigned, unsigned, unsigned, unsigned long long, unsigned, unsigned) {}
 static inline void PortCountersStream(size_t, unsigned long long) {}
@@ -130,6 +140,20 @@ static inline void PortCountersLog(unsigned long long) {}
 static inline void PortCountersPlace(float, float, float) {}
 static inline void PortCountersOrigin() {}
 static inline void PortCountersSnap(const char *) {}
+#endif
+
+// task-6.34: first-draw geometry instancing
+#ifdef GTASA_3DS_COUNTERS
+void PortCountersInstance(unsigned long long start, unsigned vertices);
+#else
+static inline void PortCountersInstance(unsigned long long, unsigned) {}
+#endif
+
+// task-6.50: one paced frame start, late ticks or 0
+#ifdef GTASA_3DS_COUNTERS
+void PortCountersSlot(bool late, unsigned long long lateTicks);
+#else
+static inline void PortCountersSlot(bool, unsigned long long) {}
 #endif
 
 #endif
