@@ -123,6 +123,10 @@ add_custom_command(
 add_library(gtasa_3ds_shaders OBJECT ${IM2D_SHADER_ASM})
 set_target_properties(gtasa_3ds_shaders PROPERTIES LINKER_LANGUAGE C)
 
+add_library(gtasa_3ds_startup OBJECT source/main_stack.S)
+target_include_directories(gtasa_3ds_startup PRIVATE $ENV{DEVKITPRO}/libctru/include)
+set_target_properties(gtasa_3ds_startup PROPERTIES LINKER_LANGUAGE C)
+
 set(LINUX_PORT ${ROOT}/port/linux)
 set(PLATFORM_GAME_SOURCES
   source/osw_3ds.cpp
@@ -157,7 +161,8 @@ add_executable(gtasa-3ds-link
   $<TARGET_OBJECTS:gtasa_ogg>
   $<TARGET_OBJECTS:gtasa_vorbis>
   $<TARGET_OBJECTS:gtasa_platform>
-  $<TARGET_OBJECTS:gtasa_3ds_shaders>)
+  $<TARGET_OBJECTS:gtasa_3ds_shaders>
+  $<TARGET_OBJECTS:gtasa_3ds_startup>)
 set_target_properties(gtasa-3ds-link PROPERTIES LINKER_LANGUAGE CXX SUFFIX ".elf")
 target_link_options(gtasa-3ds-link PRIVATE -Wl,--no-undefined -Wl,-Map,gtasa-3ds-link.map
   -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free -Wl,--wrap=memalign)

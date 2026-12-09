@@ -18,6 +18,8 @@ void *__wrap_memalign(size_t alignment, size_t size);
 char __start__[1];
 char __end__[1];
 const size_t __tdata_align = 8;
+unsigned char *portMainStackBottom;
+unsigned char *portMainStackTop;
 }
 
 asm(".globl ___tls_start\n"
@@ -42,6 +44,25 @@ void CheckRange(const unsigned char *memory, size_t size, unsigned char expected
 {
     for (size_t i = 0; i < size; i++)
         CHECK(memory[i] == expected);
+}
+
+void TestMainWatermark()
+{
+    static unsigned char stack[STACK_BYTES];
+    memset(stack, 0xa5, sizeof(stack));
+    portMainStackBottom = stack;
+    portMainStackTop = stack + sizeof(stack);
+
+    PortMemorySnapshot("main-empty");
+    CHECK(strstr(lastEvent, "mainUsed=0 mainHW=0 mainSize=16384") != NULL);
+    stack[sizeof(stack) - 4096] = 0;
+    PortMemorySnapshot("main-partial");
+    CHECK(strstr(lastEvent, "mainUsed=4096 mainHW=4096 mainSize=16384") != NULL);
+    stack[0] = 0;
+    PortMemorySnapshot("main-full");
+    CHECK(strstr(lastEvent, "mainUsed=16384 mainHW=16384 mainSize=16384") != NULL);
+    portMainStackBottom = NULL;
+    portMainStackTop = NULL;
 }
 
 void TestWorkerWatermarks()
@@ -146,6 +167,7 @@ void PortDiagFailure(const char *, const char *, int) {}
 int main()
 {
     TestAllocator();
+    TestMainWatermark();
     TestWorkerWatermarks();
     CHECK(PortMemoryWorkerStackAlloc(GTASA_3DS_WORKER_STACK_BUDGET));
     CHECK(!PortMemoryWorkerStackAlloc(1));
@@ -157,6 +179,6 @@ int main()
         printf("%d checks failed\n", failures);
         return 1;
     }
-    printf("all memory and non-destructive worker watermark checks passed\n");
+    printf("all memory and non-destructive stack watermark checks passed\n");
     return 0;
 }

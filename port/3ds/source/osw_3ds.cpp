@@ -50,6 +50,7 @@ RwBool dontCreateVideoPlayer = TRUE;
 
 extern "C" {
 D3DGAMMARAMP savedGamma;
+uint32_t __stacksize__ __attribute__((used, section(".data.__stacksize__"))) = GTASA_3DS_MAIN_STACK_SIZE;
 }
 
 void PortMakeUserDirectories();
@@ -478,6 +479,7 @@ extern "C" BOOL WINAPI SetCursorPos(int, int)
 
 int main(int, char **)
 {
+    osSetSpeedupEnable(true);
     bool firstRun = true;
     RwV2d pos;
 
