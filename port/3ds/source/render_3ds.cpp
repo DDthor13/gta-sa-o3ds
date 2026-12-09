@@ -4,6 +4,7 @@
 #include <rwcore.h>
 #include <rpworld.h>
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -25,6 +26,14 @@ const int MAX_VERTICES = 1536;
 const int MAX_INDICES = 4096;
 const int MAX_TEXTURE_SIZE = 1024;
 const RwUInt32 TOP_TARGET_BYTES = 240 * 400 * 8;
+// Reference renderer size: 2 MiB
+const size_t GX_COMMAND_BUFFER_BYTES = C3D_DEFAULT_CMDBUF_SIZE * 8;
+// Three immediate attributes, four words each
+const u32 GX_WORDS_PER_VERTEX = 12;
+// State updates and frame-end commands
+const u32 GX_RESERVED_WORDS = 1024;
+const unsigned GX_REPORT_INTERVAL = 512;
+const RwUInt32 WHITE_TEXTURE_SIZE = 8;
 const size_t MAX_GPU_TEXTURE_BYTES = GTASA_3DS_TEXTURE_BUDGET;
 const size_t MAX_LOCKED_TEXTURE_BYTES = GTASA_3DS_LOCKED_TEXTURE_BUDGET;
 const size_t MAX_TEXTURE_SOURCE_BYTES = GTASA_3DS_TEXTURE_CONVERSION_BUDGET;
@@ -89,6 +98,35 @@ struct RenderState {
     bool stencil;
 };
 
+// Last native state sent to citro3d
+// - texture always mirrors the unit 0 binding
+// - valid flags force a resend when cleared
+struct NativeState {
+    C3D_Tex *texture;
+    GPU_BLENDFACTOR sourceBlend;
+    GPU_BLENDFACTOR destBlend;
+    GPU_TESTFUNC alphaFunction;
+    GPU_TESTFUNC depthFunction;
+    GPU_TESTFUNC stencilFunction;
+    GPU_WRITEMASK writeMask;
+    GPU_STENCILOP stencilFail;
+    GPU_STENCILOP stencilZFail;
+    GPU_STENCILOP stencilPass;
+    int alphaReference;
+    int stencilReference;
+    int stencilMask;
+    int stencilWriteMask;
+    bool alphaTest;
+    bool depthTest;
+    bool stencil;
+    bool textureValid;
+    bool fixedValid;
+    bool blendValid;
+    bool alphaValid;
+    bool depthValid;
+    bool stencilValid;
+};
+
 std::map<RwRaster *, RasterData> rasterData;
 size_t gpuTextureBytes;
 size_t lockedTextureBytes;
@@ -96,10 +134,14 @@ C3D_RenderTarget *topTarget;
 DVLB_s *im2dDvlb;
 shaderProgram_s im2dProgram;
 C3D_Mtx im2dProjection;
+C3D_Tex whiteTexture;
 RenderState state;
+NativeState native;
 bool graphicsOpen;
 bool frameActive;
 unsigned presentedFrames;
+unsigned droppedDraws;
+float commandPeak;
 int projectionUniform;
 
 RwUInt16 Read16(const RwUInt8 *data)
@@ -125,9 +167,18 @@ RasterData *GetRasterData(RwRaster *raster)
 {
     if (!raster)
         return NULL;
+    // task-6.1: superseded
+    // while (raster->parent && raster->parent != raster)
+    //     raster = raster->parent;
+    // std::map<RwRaster *, RasterData>::iterator found = rasterData.find(raster);
+    // return found == rasterData.end() ? NULL : &found->second;
+    // Owned rasters resolve without dereferencing
+    std::map<RwRaster *, RasterData>::iterator found = rasterData.find(raster);
+    if (found != rasterData.end())
+        return &found->second;
     while (raster->parent && raster->parent != raster)
         raster = raster->parent;
-    std::map<RwRaster *, RasterData>::iterator found = rasterData.find(raster);
+    found = rasterData.find(raster);
     return found == rasterData.end() ? NULL : &found->second;
 }
 
@@ -193,6 +244,13 @@ void WriteTexel(RasterData *data, RwUInt32 level, RwUInt32 x, RwUInt32 y, RwUInt
     }
 }
 
+// Rebinding clears the GPU texture cache
+void TextureContentsChanged(RasterData *data)
+{
+    if (native.texture == &data->texture)
+        native.textureValid = false;
+}
+
 void UploadRGBA(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt32 width, RwUInt32 height)
 {
     for (RwUInt32 y = 0; y < data->texture.height >> level; y++) {
@@ -204,6 +262,7 @@ void UploadRGBA(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt3
         }
     }
     GSPGPU_FlushDataCache(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
+    TextureContentsChanged(data);
 }
 
 void Expand565(RwUInt16 pixel, RwUInt8 *rgba)
@@ -303,6 +362,7 @@ void UploadDXT(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt32
         }
     }
     GSPGPU_FlushDataCache(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
+    TextureContentsChanged(data);
 }
 
 void FillGpuTexture(RasterData *data)
@@ -376,18 +436,58 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
     return true;
 }
 
+// Forget cached state; next draw resends it
+void InvalidateNativeState()
+{
+    native.textureValid = false;
+    native.fixedValid = false;
+    native.blendValid = false;
+    native.alphaValid = false;
+    native.depthValid = false;
+    native.stencilValid = false;
+}
+
+// Untextured draws sample this white texture
+bool CreateWhiteTexture()
+{
+    if (!C3D_TexInit(&whiteTexture, WHITE_TEXTURE_SIZE, WHITE_TEXTURE_SIZE, GPU_RGBA4))
+        return false;
+    memset(whiteTexture.data, 0xff, whiteTexture.size);
+    C3D_TexFlush(&whiteTexture);
+    C3D_TexSetFilter(&whiteTexture, GPU_NEAREST, GPU_NEAREST);
+    C3D_TexSetWrap(&whiteTexture, GPU_REPEAT, GPU_REPEAT);
+    gpuTextureBytes += whiteTexture.size;
+    PortMemoryTextureAlloc(whiteTexture.size, false);
+    return true;
+}
+
+void DeleteWhiteTexture()
+{
+    gpuTextureBytes -= whiteTexture.size;
+    PortMemoryTextureFree(whiteTexture.size, false);
+    C3D_TexDelete(&whiteTexture);
+}
+
 bool InitializeGraphics()
 {
     if (graphicsOpen)
         return true;
     gfxInitDefault();
     gfxSet3D(false);
-    if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE)) {
+    // task-6.1: superseded
+    // if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE)) {
+    if (!C3D_Init(GX_COMMAND_BUFFER_BYTES)) {
+        gfxExit();
+        return false;
+    }
+    if (!CreateWhiteTexture()) {
+        C3D_Fini();
         gfxExit();
         return false;
     }
     topTarget = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
     if (!topTarget) {
+        DeleteWhiteTexture();
         C3D_Fini();
         gfxExit();
         return false;
@@ -400,11 +500,14 @@ bool InitializeGraphics()
         shaderProgramSetVsh(&im2dProgram, &im2dDvlb->DVLE[0]) != 0) {
         C3D_RenderTargetDelete(topTarget);
         PortMemoryRenderTargetFree(TOP_TARGET_BYTES);
+        DeleteWhiteTexture();
         C3D_Fini();
         gfxExit();
         return false;
     }
     C3D_BindProgram(&im2dProgram);
+    native.texture = NULL;
+    InvalidateNativeState();
     projectionUniform = shaderInstanceGetUniformLocation(im2dProgram.vertexShader, "projection");
     // task-6.1: superseded
     // Mtx_OrthoTilt(&im2dProjection, 0.0f, 400.0f, 0.0f, 240.0f, 0.0f, 1.0f, true);
@@ -432,11 +535,15 @@ void ShutdownGraphics()
     for (std::map<RwRaster *, RasterData>::iterator item = rasterData.begin(); item != rasterData.end(); ++item)
         ReleaseRaster(item->second);
     rasterData.clear();
+    state.texture = NULL;
+    native.texture = NULL;
+    InvalidateNativeState();
     shaderProgramFree(&im2dProgram);
     DVLB_Free(im2dDvlb);
     C3D_RenderTargetDelete(topTarget);
     PortMemoryRenderTargetFree(TOP_TARGET_BYTES);
     topTarget = NULL;
+    DeleteWhiteTexture();
     C3D_Fini();
     gfxExit();
     graphicsOpen = false;
@@ -484,49 +591,168 @@ GPU_TEXTURE_WRAP_PARAM WrapMode(RwTextureAddressMode mode)
     }
 }
 
-void ApplyRenderState()
+// task-6.1: superseded
+// void ApplyRenderState()
+// {
+//     RasterData *data = GetRasterData(state.texture);
+//     C3D_TexBind(0, data && data->allocated ? &data->texture : NULL);
+//     if (data && data->allocated) {
+//         bool linear = state.filter == rwFILTERLINEAR || state.filter == rwFILTERMIPLINEAR ||
+//                       state.filter == rwFILTERLINEARMIPNEAREST || state.filter == rwFILTERLINEARMIPLINEAR;
+//         C3D_TexSetFilter(&data->texture, linear ? GPU_LINEAR : GPU_NEAREST, linear ? GPU_LINEAR : GPU_NEAREST);
+//         C3D_TexSetFilterMipmap(&data->texture,
+//                                state.filter == rwFILTERMIPLINEAR || state.filter == rwFILTERLINEARMIPLINEAR
+//                                    ? GPU_LINEAR : GPU_NEAREST);
+//         C3D_TexSetWrap(&data->texture, WrapMode(state.addressU), WrapMode(state.addressV));
+//     }
+//
+//     C3D_TexEnv *environment = C3D_GetTexEnv(0);
+//     C3D_TexEnvInit(environment);
+//     if (data && data->allocated) {
+//         C3D_TexEnvSrc(environment, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+//         C3D_TexEnvFunc(environment, C3D_Both, GPU_MODULATE);
+//     } else {
+//         C3D_TexEnvSrc(environment, C3D_Both, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+//         C3D_TexEnvFunc(environment, C3D_Both, GPU_REPLACE);
+//     }
+//     for (int unit = 1; unit < 6; unit++) {
+//         environment = C3D_GetTexEnv(unit);
+//         C3D_TexEnvInit(environment);
+//     }
+//
+//     bool blend = state.vertexAlpha || (data && data->alpha);
+//     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD,
+//                    blend ? BlendFactor(state.sourceBlend) : GPU_ONE,
+//                    blend ? BlendFactor(state.destBlend) : GPU_ZERO,
+//                    blend ? BlendFactor(state.sourceBlend) : GPU_ONE,
+//                    blend ? BlendFactor(state.destBlend) : GPU_ZERO);
+//     bool alphaTest = state.alphaFunction != rwALPHATESTFUNCTIONALWAYS && (blend || (data && data->alpha));
+//     C3D_AlphaTest(alphaTest, TestFunction(state.alphaFunction), (int)state.alphaReference);
+//     C3D_DepthTest(state.depthTest, state.depthTest ? GPU_LEQUAL : GPU_ALWAYS,
+//                   state.depthWrite ? GPU_WRITE_ALL : GPU_WRITE_COLOR);
+//     C3D_CullFace(GPU_CULL_NONE);
+//     C3D_StencilTest(state.stencil, (GPU_TESTFUNC)(state.stencilFunction - rwSTENCILFUNCTIONNEVER),
+//                     state.stencilReference, state.stencilMask, state.stencilWriteMask);
+//     C3D_StencilOp(StencilOperation(state.stencilFail), StencilOperation(state.stencilZFail),
+//                   StencilOperation(state.stencilPass));
+// }
+
+// Bind a raster texture, or white for none
+void ApplyTexture(RasterData *data)
 {
-    RasterData *data = GetRasterData(state.texture);
-    C3D_TexBind(0, data && data->allocated ? &data->texture : NULL);
-    if (data && data->allocated) {
+    C3D_Tex *texture = data && data->allocated ? &data->texture : &whiteTexture;
+    u32 param = texture->param;
+    if (texture != &whiteTexture) {
         bool linear = state.filter == rwFILTERLINEAR || state.filter == rwFILTERMIPLINEAR ||
                       state.filter == rwFILTERLINEARMIPNEAREST || state.filter == rwFILTERLINEARMIPLINEAR;
-        C3D_TexSetFilter(&data->texture, linear ? GPU_LINEAR : GPU_NEAREST, linear ? GPU_LINEAR : GPU_NEAREST);
-        C3D_TexSetFilterMipmap(&data->texture,
+        C3D_TexSetFilter(texture, linear ? GPU_LINEAR : GPU_NEAREST, linear ? GPU_LINEAR : GPU_NEAREST);
+        C3D_TexSetFilterMipmap(texture,
                                state.filter == rwFILTERMIPLINEAR || state.filter == rwFILTERLINEARMIPLINEAR
                                    ? GPU_LINEAR : GPU_NEAREST);
-        C3D_TexSetWrap(&data->texture, WrapMode(state.addressU), WrapMode(state.addressV));
+        C3D_TexSetWrap(texture, WrapMode(state.addressU), WrapMode(state.addressV));
     }
+    // Sampler changes need a rebind too
+    if (!native.textureValid || texture != native.texture || texture->param != param) {
+        C3D_TexBind(0, texture);
+        native.texture = texture;
+        native.textureValid = true;
+    }
+}
 
+// TEV and cull mode never vary
+void ApplyFixedState()
+{
+    if (native.fixedValid)
+        return;
     C3D_TexEnv *environment = C3D_GetTexEnv(0);
     C3D_TexEnvInit(environment);
-    if (data && data->allocated) {
-        C3D_TexEnvSrc(environment, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
-        C3D_TexEnvFunc(environment, C3D_Both, GPU_MODULATE);
-    } else {
-        C3D_TexEnvSrc(environment, C3D_Both, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
-        C3D_TexEnvFunc(environment, C3D_Both, GPU_REPLACE);
-    }
+    C3D_TexEnvSrc(environment, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+    C3D_TexEnvFunc(environment, C3D_Both, GPU_MODULATE);
     for (int unit = 1; unit < 6; unit++) {
         environment = C3D_GetTexEnv(unit);
         C3D_TexEnvInit(environment);
     }
+    C3D_CullFace(GPU_CULL_NONE);
+    native.fixedValid = true;
+}
+
+void ApplyRenderState()
+{
+    RasterData *data = GetRasterData(state.texture);
+    ApplyTexture(data);
+    ApplyFixedState();
 
     bool blend = state.vertexAlpha || (data && data->alpha);
-    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD,
-                   blend ? BlendFactor(state.sourceBlend) : GPU_ONE,
-                   blend ? BlendFactor(state.destBlend) : GPU_ZERO,
-                   blend ? BlendFactor(state.sourceBlend) : GPU_ONE,
-                   blend ? BlendFactor(state.destBlend) : GPU_ZERO);
+    GPU_BLENDFACTOR sourceBlend = blend ? BlendFactor(state.sourceBlend) : GPU_ONE;
+    GPU_BLENDFACTOR destBlend = blend ? BlendFactor(state.destBlend) : GPU_ZERO;
+    if (!native.blendValid || sourceBlend != native.sourceBlend || destBlend != native.destBlend) {
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, sourceBlend, destBlend, sourceBlend, destBlend);
+        native.sourceBlend = sourceBlend;
+        native.destBlend = destBlend;
+        native.blendValid = true;
+    }
+
     bool alphaTest = state.alphaFunction != rwALPHATESTFUNCTIONALWAYS && (blend || (data && data->alpha));
-    C3D_AlphaTest(alphaTest, TestFunction(state.alphaFunction), (int)state.alphaReference);
-    C3D_DepthTest(state.depthTest, state.depthTest ? GPU_LEQUAL : GPU_ALWAYS,
-                  state.depthWrite ? GPU_WRITE_ALL : GPU_WRITE_COLOR);
-    C3D_CullFace(GPU_CULL_NONE);
-    C3D_StencilTest(state.stencil, (GPU_TESTFUNC)(state.stencilFunction - rwSTENCILFUNCTIONNEVER),
-                    state.stencilReference, state.stencilMask, state.stencilWriteMask);
-    C3D_StencilOp(StencilOperation(state.stencilFail), StencilOperation(state.stencilZFail),
-                  StencilOperation(state.stencilPass));
+    GPU_TESTFUNC alphaFunction = TestFunction(state.alphaFunction);
+    int alphaReference = (int)state.alphaReference;
+    if (!native.alphaValid || alphaTest != native.alphaTest || alphaFunction != native.alphaFunction ||
+        alphaReference != native.alphaReference) {
+        C3D_AlphaTest(alphaTest, alphaFunction, alphaReference);
+        native.alphaTest = alphaTest;
+        native.alphaFunction = alphaFunction;
+        native.alphaReference = alphaReference;
+        native.alphaValid = true;
+    }
+
+    GPU_TESTFUNC depthFunction = state.depthTest ? GPU_LEQUAL : GPU_ALWAYS;
+    GPU_WRITEMASK writeMask = state.depthWrite ? GPU_WRITE_ALL : GPU_WRITE_COLOR;
+    if (!native.depthValid || state.depthTest != native.depthTest || depthFunction != native.depthFunction ||
+        writeMask != native.writeMask) {
+        C3D_DepthTest(state.depthTest, depthFunction, writeMask);
+        native.depthTest = state.depthTest;
+        native.depthFunction = depthFunction;
+        native.writeMask = writeMask;
+        native.depthValid = true;
+    }
+
+    GPU_TESTFUNC stencilFunction = (GPU_TESTFUNC)(state.stencilFunction - rwSTENCILFUNCTIONNEVER);
+    GPU_STENCILOP stencilFail = StencilOperation(state.stencilFail);
+    GPU_STENCILOP stencilZFail = StencilOperation(state.stencilZFail);
+    GPU_STENCILOP stencilPass = StencilOperation(state.stencilPass);
+    int stencilMask = (int)state.stencilMask;
+    int stencilWriteMask = (int)state.stencilWriteMask;
+    if (!native.stencilValid || state.stencil != native.stencil || stencilFunction != native.stencilFunction ||
+        state.stencilReference != native.stencilReference || stencilMask != native.stencilMask ||
+        stencilWriteMask != native.stencilWriteMask || stencilFail != native.stencilFail ||
+        stencilZFail != native.stencilZFail || stencilPass != native.stencilPass) {
+        C3D_StencilTest(state.stencil, stencilFunction, state.stencilReference, stencilMask, stencilWriteMask);
+        C3D_StencilOp(stencilFail, stencilZFail, stencilPass);
+        native.stencil = state.stencil;
+        native.stencilFunction = stencilFunction;
+        native.stencilReference = state.stencilReference;
+        native.stencilMask = stencilMask;
+        native.stencilWriteMask = stencilWriteMask;
+        native.stencilFail = stencilFail;
+        native.stencilZFail = stencilZFail;
+        native.stencilPass = stencilPass;
+        native.stencilValid = true;
+    }
+}
+
+// Reject a whole draw that cannot fit
+// - libctru panics on overflow mid-draw
+// - citro3d splits never free space inside a frame
+bool ReserveCommands(RwInt32 vertices)
+{
+    u32 size, offset;
+    GPUCMD_GetBuffer(NULL, &size, &offset);
+    u32 needed = (u32)vertices * GX_WORDS_PER_VERTEX + GX_RESERVED_WORDS;
+    if (offset <= size && needed <= size - offset)
+        return true;
+    if (!droppedDraws)
+        PortDiagFailure("gx command buffer", NULL, (int)(needed * 4));
+    droppedDraws++;
+    return false;
 }
 
 void SendVertex(const RwIm2DVertex *input)
@@ -561,6 +787,8 @@ RwBool SubmitIndexed(RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32
     for (RwInt32 i = 0; i < numIndices; i++)
         if (indices[i] >= numVertices)
             return FALSE;
+    if (!ReserveCommands(numIndices))
+        return FALSE;
     ApplyRenderState();
     C3D_ImmDrawBegin(PrimitiveType(type));
     for (RwInt32 i = 0; i < numIndices; i++)
@@ -576,6 +804,8 @@ RwBool SubmitPrimitive(RwPrimitiveType type, RwIm2DVertex *vertices, RwInt32 num
     if (type == rwPRIMTYPELINELIST || type == rwPRIMTYPEPOLYLINE)
         return FALSE;
     if (type != rwPRIMTYPETRILIST && type != rwPRIMTYPETRISTRIP && type != rwPRIMTYPETRIFAN)
+        return FALSE;
+    if (!ReserveCommands(numVertices))
         return FALSE;
     ApplyRenderState();
     C3D_ImmDrawBegin(PrimitiveType(type));
@@ -794,10 +1024,37 @@ RwBool RasterCreate(void *, void *rasterIn, RwInt32 flags)
     return TRUE;
 }
 
+// Unbind a raster before its storage goes
+// - clears the RW binding, or one through it
+// - unit 0 falls back to white
+void ForgetBoundRaster(RwRaster *raster, RasterData *data)
+{
+    RwRaster *bound = state.texture;
+    while (bound) {
+        if (bound == raster) {
+            state.texture = NULL;
+            break;
+        }
+        if (!bound->parent || bound->parent == bound)
+            break;
+        bound = bound->parent;
+    }
+    if (data && native.texture == &data->texture) {
+        C3D_TexBind(0, &whiteTexture);
+        native.texture = &whiteTexture;
+    }
+}
+
 RwBool RasterDestroy(void *, void *rasterIn, RwInt32)
 {
     RwRaster *raster = (RwRaster *)rasterIn;
     std::map<RwRaster *, RasterData>::iterator found = rasterData.find(raster);
+    // task-6.1: superseded
+    // if (found != rasterData.end()) {
+    //     ReleaseRaster(found->second);
+    //     rasterData.erase(found);
+    // }
+    ForgetBoundRaster(raster, found != rasterData.end() ? &found->second : NULL);
     if (found != rasterData.end()) {
         ReleaseRaster(found->second);
         rasterData.erase(found);
@@ -891,15 +1148,35 @@ RwBool RasterUnlockPalette(void *, void *rasterIn, RwInt32)
     return TRUE;
 }
 
+// Log GX command-buffer use, sparsely
+void ReportCommandBuffer()
+{
+    float usage = C3D_GetCmdBufUsage();
+    if (usage > commandPeak)
+        commandPeak = usage;
+    if (presentedFrames != 1 && presentedFrames % GX_REPORT_INTERVAL)
+        return;
+    char detail[128];
+    snprintf(detail, sizeof(detail), "gx frames=%u last=%lu peak=%lu/%lu dropped=%u", presentedFrames,
+             (unsigned long)(usage * GX_COMMAND_BUFFER_BYTES), (unsigned long)(commandPeak * GX_COMMAND_BUFFER_BYTES),
+             (unsigned long)GX_COMMAND_BUFFER_BYTES, droppedDraws);
+    PortDiagEvent("renderer", detail);
+}
+
 RwBool RasterShow(void *, void *, RwInt32)
 {
     if (frameActive) {
         C3D_FrameEnd(0);
         frameActive = false;
-        if (presentedFrames < 1) {
-            presentedFrames++;
+        // task-6.1: superseded
+        // if (presentedFrames < 1) {
+        //     presentedFrames++;
+        //     PortDiagEvent("renderer", "frame presented");
+        // }
+        presentedFrames++;
+        if (presentedFrames == 1)
             PortDiagEvent("renderer", "frame presented");
-        }
+        ReportCommandBuffer();
     }
     return TRUE;
 }
@@ -912,6 +1189,7 @@ RwBool CameraBegin(void *, void *, RwInt32)
         if (!C3D_FrameBegin(C3D_FRAME_SYNCDRAW))
             return FALSE;
         frameActive = true;
+        InvalidateNativeState();
         C3D_RenderTargetClear(topTarget, C3D_CLEAR_ALL, 0x000000ff, 0);
     }
     C3D_FrameDrawOn(topTarget);
