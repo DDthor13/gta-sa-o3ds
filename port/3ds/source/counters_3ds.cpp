@@ -38,6 +38,26 @@ unsigned int PortStreamMs()
     return (unsigned int)osGetTime();
 }
 
+// task-6.34: about 268 ticks per microsecond
+unsigned int PortStreamUs()
+{
+    return (unsigned int)(svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000000));
+}
+
+namespace {
+bool streamLegacy;
+}
+
+void PortStreamSetLegacy(bool legacy)
+{
+    streamLegacy = legacy;
+}
+
+bool PortStreamLegacy()
+{
+    return streamLegacy;
+}
+
 #ifndef GTASA_3DS_COUNTERS
 
 void PortGpuFlush(const void *data, size_t bytes)
@@ -467,6 +487,13 @@ const unsigned HISTOGRAM_BUCKETS = 200;
 const unsigned long long BUCKET_US = 2000;
 const unsigned long long SLOW_FRAME_US = 66000;
 const unsigned SLOW_LINES = 16;
+// Completion order lines per log interval
+const unsigned ORDER_LINES = 12;
+// Hint groups: in view, gameplay, ring
+const int HINT_GAMEPLAY = PORT_STREAM_HINT_GAMEPLAY;
+const int HINT_RING = PORT_STREAM_HINT_RING;
+const int HINT_GROUPS = 3;
+const char HINT_GROUP_NAMES[HINT_GROUPS] = {'v', 'g', 'r'};
 
 struct StreamFrame {
     unsigned converted;
@@ -479,6 +506,7 @@ struct StreamFrame {
     unsigned long long syncTicks;
     unsigned requested;
     unsigned oldestMs;
+    unsigned missing;
 };
 
 struct StreamKindTotals {
@@ -507,10 +535,30 @@ struct StreamTotals {
     unsigned histogram[HISTOGRAM_BUCKETS + 1];
     unsigned slowFrames;
     unsigned slowLines;
+    // Models per hint group: count, age sum, age max
+    unsigned groupCount[HINT_GROUPS];
+    unsigned long long groupAgeMs[HINT_GROUPS];
+    unsigned groupMaxAgeMs[HINT_GROUPS];
+    unsigned orderLines;
+    // In-view entities drawn without their model
+    unsigned long long missing;
+    unsigned missingFrames;
+    unsigned maxMissing;
+    unsigned long long maxFrameInstance;
+    // Read picks: total, worse group, farther, metres
+    unsigned picks;
+    unsigned pickCross;
+    unsigned pickFar;
+    unsigned long long pickFarMetres;
+    // Frames by conversion ms: 3, 8, 20, more
+    unsigned convRanges[4];
 };
 
 StreamFrame streamFrame;
 StreamTotals streamTotals;
+// Completion order, flushed as report lines
+char orderText[240];
+size_t orderLength;
 unsigned long long convertStart;
 unsigned long long convertTexture;
 unsigned long long evictStart;
@@ -543,6 +591,8 @@ void StreamFrameEnd(const Totals &t)
     const StreamFrame &f = streamFrame;
     if (f.converted) {
         s.convertFrames++;
+        unsigned long long convUs = TicksToUs(f.convertTicks);
+        s.convRanges[convUs <= 3000 ? 0 : convUs <= 8000 ? 1 : convUs <= 20000 ? 2 : 3]++;
         if (f.convertTicks > s.maxFrameConvert)
             s.maxFrameConvert = f.convertTicks;
         if (f.converted > s.maxFrameConverted)
@@ -552,6 +602,14 @@ void StreamFrameEnd(const Totals &t)
         s.maxRequested = f.requested;
     if (f.oldestMs > s.maxOldestMs)
         s.maxOldestMs = f.oldestMs;
+    if (f.missing) {
+        s.missing += f.missing;
+        s.missingFrames++;
+        if (f.missing > s.maxMissing)
+            s.maxMissing = f.missing;
+    }
+    if (f.instanceTicks > s.maxFrameInstance)
+        s.maxFrameInstance = f.instanceTicks;
     if (us < SLOW_FRAME_US)
         return;
     s.slowFrames++;
@@ -603,7 +661,47 @@ void WriteStreamLog()
              (unsigned long)TicksToUs(s.maxInstance), (unsigned long)s.instanceVertices,
              (unsigned long)TicksToUs(s.evictTicks), s.maxRequested, s.maxOldestMs);
     PortDiagReport("stream frames", detail);
+    snprintf(detail, sizeof(detail), "view=%u/%lu/%u game=%u/%lu/%u ring=%u/%lu/%u missing=%lu/%u/%u instFrame=%lu "
+             "picks=%u cross=%u far=%u/%lum conv=%u/%u/%u/%u",
+             s.groupCount[0],
+             s.groupCount[0] ? (unsigned long)(s.groupAgeMs[0] / s.groupCount[0]) : 0, s.groupMaxAgeMs[0],
+             s.groupCount[1], s.groupCount[1] ? (unsigned long)(s.groupAgeMs[1] / s.groupCount[1]) : 0,
+             s.groupMaxAgeMs[1], s.groupCount[2],
+             s.groupCount[2] ? (unsigned long)(s.groupAgeMs[2] / s.groupCount[2]) : 0, s.groupMaxAgeMs[2],
+             (unsigned long)s.missing, s.missingFrames, s.maxMissing, (unsigned long)TicksToUs(s.maxFrameInstance),
+             s.picks, s.pickCross, s.pickFar, s.pickFar ? (unsigned long)(s.pickFarMetres / s.pickFar) : 0,
+             s.convRanges[0], s.convRanges[1], s.convRanges[2], s.convRanges[3]);
+    PortDiagReport("stream groups", detail);
     memset(&streamTotals, 0, sizeof(streamTotals));
+}
+
+int HintGroup(int hint)
+{
+    return hint < HINT_GAMEPLAY ? 0 : hint < HINT_RING ? 1 : 2;
+}
+
+// Index, group, metres, age ms per completion
+void NoteOrder(int index, int hint, unsigned ageMs)
+{
+    StreamTotals &s = streamTotals;
+    int group = HintGroup(hint);
+    s.groupCount[group]++;
+    s.groupAgeMs[group] += ageMs;
+    if (ageMs > s.groupMaxAgeMs[group])
+        s.groupMaxAgeMs[group] = ageMs;
+    if (s.orderLines >= ORDER_LINES)
+        return;
+    unsigned metres = group == 0 ? (unsigned)hint : group == 2 ? (unsigned)(hint - HINT_RING) : 0;
+    int written = snprintf(orderText + orderLength, sizeof(orderText) - orderLength, " %d:%c%u:%u", index,
+                           HINT_GROUP_NAMES[group], metres, ageMs);
+    if (written > 0 && orderLength + written < sizeof(orderText))
+        orderLength += written;
+    if (orderLength < sizeof(orderText) - 24)
+        return;
+    PortDiagReport("stream order", orderText);
+    s.orderLines++;
+    orderLength = 0;
+    orderText[0] = '\0';
 }
 
 }  // namespace
@@ -614,7 +712,7 @@ void PortStreamConvertBegin()
     convertTexture = sample.totals.cost[PORT_COST_TEXTURE];
 }
 
-void PortStreamConvertEnd(int kind, unsigned int bytes, unsigned int ageMs)
+void PortStreamConvertEnd(int index, int kind, unsigned int bytes, unsigned int ageMs, int hint)
 {
     unsigned long long ticks = Tick() - convertStart;
     if (kind < 0 || kind >= PORT_STREAM_KINDS)
@@ -636,6 +734,9 @@ void PortStreamConvertEnd(int kind, unsigned int bytes, unsigned int ageMs)
     kt.ageMs += ageMs;
     if (ageMs > kt.maxAgeMs)
         kt.maxAgeMs = ageMs;
+    // Finished models only; parts report no bytes
+    if (bytes && kind <= PORT_STREAM_VEHICLE)
+        NoteOrder(index, hint, ageMs);
 }
 
 void PortStreamEvictBegin()
@@ -664,6 +765,30 @@ void PortStreamSyncLoad(unsigned int ms, unsigned int requests, const void *call
     char detail[96];
     snprintf(detail, sizeof(detail), "ms=%u requests=%u caller=%p", ms, requests, caller);
     PortDiagEvent("stream sync load", detail);
+}
+
+void PortStreamPick(int hint, int bestHint)
+{
+    StreamTotals &s = streamTotals;
+    s.picks++;
+    if (HintGroup(hint) > HintGroup(bestHint))
+        s.pickCross++;
+    else if (hint > bestHint) {
+        s.pickFar++;
+        s.pickFarMetres += (unsigned)(hint - bestHint);
+    }
+}
+
+void PortStreamMissingInView()
+{
+    streamFrame.missing++;
+}
+
+void PortStreamLoadScene(unsigned int ms, const void *caller)
+{
+    char detail[64];
+    snprintf(detail, sizeof(detail), "ms=%u caller=%p", ms, caller);
+    PortDiagEvent("stream load scene", detail);
 }
 
 void PortCountersInstance(unsigned long long start, unsigned vertices)

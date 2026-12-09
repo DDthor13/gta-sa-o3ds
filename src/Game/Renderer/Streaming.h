@@ -312,6 +312,13 @@ public:
     static bool ProcessLoadingChannel(int32 ch);
     static bool ConvertBufferToObject(char *pBuffer, int32 index, int32 ch);
     static bool FinishLoadingLargeFile(char *pBuffer, int32 index);
+#ifdef PLATFORM_3DS
+    // task-6.34: conversion bounded per frame, nearer first
+    static void LoadRequestedModelsBounded(int32 &currentChannel);
+    static bool ContinueTxdParts(int32 ch, int32 slot);
+    static void RequestModelWithHint(int32 index, int32 flags, int32 hint);
+    static void RequestModelInView(int32 index, float metres);
+#endif
     static void RetryLoadFile(int32 ch);
     static void StreamOneNewCar();
     static bool PlayerIsFlyingFast();
