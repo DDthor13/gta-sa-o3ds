@@ -384,9 +384,11 @@ void TestInputWarp(CPlayerPed *ped, const Port3dsScriptStep &step)
     CTimer::Stop();
     CStreaming::LoadSceneCollision(CVector(x, y, 0.0f));
     bool ground = false;
-    float z = CWorld::FindGroundZFor3DCoord(x, y, 1000.0f, &ground, NULL);
+    // Below a given height, else the highest
+    float from = step.args[4] ? (float)step.args[3] + 2.0f : 1000.0f;
+    float z = CWorld::FindGroundZFor3DCoord(x, y, from, &ground, NULL);
     if (!ground)
-        z = 20.0f;
+        z = step.args[4] ? (float)step.args[3] : 20.0f;
     ped->Teleport(CVector(x, y, z + ped->GetDistanceFromCentreOfMassToBaseOfModel()), false);
     TestInputLook(ped, (float)step.args[2]);
     CStreaming::LoadScene(CVector(x, y, z));

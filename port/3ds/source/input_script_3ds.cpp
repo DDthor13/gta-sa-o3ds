@@ -17,6 +17,7 @@ const float FULL_STEER_DEGREES = 45.0f;
 const float DEGREES = 57.29578f;
 // task-7.13: command limits
 const long HEADING_MAX = 360;
+const long HEIGHT_MAX = 1000;
 const long WEATHER_MAX = 22;
 
 struct CommandName
@@ -109,13 +110,15 @@ bool ParseLabel(const char *field, char *label)
 // task-7.13: fields after a command name
 bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step)
 {
-    long value[3] = {0, 0, 0};
+    long value[5] = {0, 0, 0, 0, 0};
     switch (command) {
     case PORT3DS_SCRIPT_WARP:
-        if (count < 2 || count > 3 || !ParseNumber(fields[0], -MAP_MAX, MAP_MAX, &value[0]) ||
+        if (count < 2 || count > 4 || !ParseNumber(fields[0], -MAP_MAX, MAP_MAX, &value[0]) ||
             !ParseNumber(fields[1], -MAP_MAX, MAP_MAX, &value[1]) ||
-            (count == 3 && !ParseNumber(fields[2], -HEADING_MAX, HEADING_MAX, &value[2])))
+            (count >= 3 && !ParseNumber(fields[2], -HEADING_MAX, HEADING_MAX, &value[2])) ||
+            (count == 4 && !ParseNumber(fields[3], -HEIGHT_MAX, HEIGHT_MAX, &value[3])))
             return false;
+        value[4] = count == 4;
         break;
     case PORT3DS_SCRIPT_LOOK:
         if (count != 1 || !ParseNumber(fields[0], -HEADING_MAX, HEADING_MAX, &value[0]))
@@ -140,7 +143,7 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         break;
     }
     step->command = command;
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 5; i++)
         step->args[i] = (int)value[i];
     return true;
 }

@@ -19,7 +19,8 @@ enum
 enum Port3dsScriptCommand
 {
     PORT3DS_SCRIPT_INPUT,
-    // warp X Y [H]: place the player, load the scene
+    // warp X Y [H [Z]]: place the player, load the scene
+    // - ground searched down from Z, else from 1000
     PORT3DS_SCRIPT_WARP,
     // look H: player heading, camera behind
     PORT3DS_SCRIPT_LOOK,
@@ -40,7 +41,8 @@ struct Port3dsScriptStep
     int targetX, targetY;
     // task-7.13: command, its numbers and label
     int command;
-    int args[3];
+    // warp: X, Y, H, Z, Z given
+    int args[5];
     char label[PORT3DS_SCRIPT_LABEL];
 };
 
