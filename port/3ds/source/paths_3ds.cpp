@@ -24,6 +24,8 @@ const char USER_DIRECTORY[] = "sdmc:/3ds/gtasa/user";
 const char NEW_GAME_MARKER[] = "sdmc:/3ds/gtasa/user/test-new-game";
 const char TEST_INPUT_SCRIPT[] = "sdmc:/3ds/gtasa/user/test-input";
 const char FLUSH_EXPLICIT_MARKER[] = "sdmc:/3ds/gtasa/user/flush-explicit";
+const char DRAW_CITRO3D_MARKER[] = "sdmc:/3ds/gtasa/user/draw-citro3d";
+const char DRAW_COMPARE_MARKER[] = "sdmc:/3ds/gtasa/user/draw-compare";
 // task-8.9: port threads stay on core 0
 const char CORE0_ONLY_MARKER[] = "sdmc:/3ds/gtasa/user/core0-only";
 const char DRAW_DISTANCE_FILE[] = "sdmc:/3ds/gtasa/user/draw-distance";
@@ -269,6 +271,18 @@ int PortReadTestInputScript(char *text, unsigned size)
 bool PortTestFlushExplicitRequested()
 {
     return access(FLUSH_EXPLICIT_MARKER, F_OK) == 0;
+}
+
+// task-6.46: world draws through citro3d
+bool PortTestDrawCitro3dRequested()
+{
+    return access(DRAW_CITRO3D_MARKER, F_OK) == 0;
+}
+
+// task-6.46: frozen frames, both draw paths
+bool PortTestDrawCompareRequested()
+{
+    return access(DRAW_COMPARE_MARKER, F_OK) == 0;
 }
 
 bool PortTestStreamLegacyRequested()

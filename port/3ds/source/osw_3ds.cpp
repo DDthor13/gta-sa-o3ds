@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "platform/platform.h"
+#include "build_id_3ds.h"
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "draw_distance_3ds.h"
@@ -79,6 +80,10 @@ int PortReadTestInputScript(char *text, unsigned size);
 bool PortTestFlushExplicitRequested();
 bool PortTestStreamLegacyRequested();
 int PortReadDrawDistanceFile(char *text, unsigned size);
+bool PortTestDrawCitro3dRequested();
+bool PortTestDrawCompareRequested();
+void PortRenderSetDirectDraws(bool enabled);
+void PortRenderCompareFrame(int label, bool directPath);
 
 namespace {
 
@@ -91,6 +96,8 @@ int nullWindow;
 const char *exitReason;
 Port3dsInputState nativeInput;
 unsigned previousActions;
+// task-8.10: lower screen chords held last time
+unsigned previousScreenActions;
 // Control held this long counts as lasting
 const int CONTROL_FRAMES = 60;
 // task-6.21: test runs skip cutscenes with A
@@ -108,6 +115,14 @@ bool testInputActive;
 uint32 testInputLast;
 uint32 testInputClock;
 int testInputStep;
+// task-6.46: draw-compare windows after control
+// - settle, then frozen windows at intervals
+// - window: one settling frame, then CCDDCCDD
+bool testDrawCompare;
+int testCompareFrame;
+const int COMPARE_SETTLE = 150;
+const int COMPARE_INTERVAL = 600;
+const int COMPARE_FRAMES = 9;
 // task-7.13: command step to run, warp in progress
 int testInputCommand = -1;
 bool testInputHold;
@@ -163,6 +178,45 @@ void SendNativeActions(unsigned actions)
         RsKeyboardEventHandler(actions & actionBits[i] ? rsKEYDOWN : rsKEYUP, &key);
     }
     previousActions = actions;
+}
+
+// task-8.10: lower screen chords act on press
+void ScreenActions(unsigned actions)
+{
+    unsigned pressed = actions & ~previousScreenActions;
+    if (pressed & PORT3DS_ACTION_SCREEN_PAGE)
+        PortDiagScreenNextPage();
+    if (pressed & PORT3DS_ACTION_SCREEN_LOG)
+        PortDiagScreenLogPages();
+    previousScreenActions = actions;
+}
+
+// task-8.10: build, cores and clock for the pages
+void DescribeSystem()
+{
+    char text[48];
+    // PortDiagScreenText(PORT_TEXT_BUILD, GTASA_3DS_BUILD_ID);
+    // PortDiagEvent("build", GTASA_3DS_BUILD_ID);
+    // task-8.10: superseded, a direct 3dsx load has no list
+    // // Loader service list: started as a 3dsx
+    // snprintf(text, sizeof(text), "%s %s", GTASA_3DS_BUILD_ID, envIsHomebrew() ? "3dsx" : "cia");
+    // Our CIA's title id; anything else ran the 3dsx
+    u64 program = 0;
+    const u64 titleId = 0x0004000000000000ULL | ((u64)GTASA_3DS_CIA_UNIQUE_ID << 8);
+    bool installed = R_SUCCEEDED(APT_GetProgramID(&program)) && program == titleId;
+    snprintf(text, sizeof(text), "%s %s", GTASA_3DS_BUILD_ID, installed ? "cia" : "3dsx");
+    PortDiagScreenText(PORT_TEXT_BUILD, text);
+    PortDiagEvent("build", text);
+    u32 limit = 0;
+    if (R_SUCCEEDED(APT_GetAppCpuTimeLimit(&limit)))
+        snprintf(text, sizeof(text), "main on %d, core 1 limit %lu%%", svcGetProcessorID(), (unsigned long)limit);
+    else
+        snprintf(text, sizeof(text), "main on %d", svcGetProcessorID());
+    PortDiagScreenText(PORT_TEXT_CORES, text);
+    bool newModel = false;
+    if (R_FAILED(APT_CheckNew3DS(&newModel)))
+        return;
+    PortDiagScreenText(PORT_TEXT_CPU, newModel ? "New 3DS, 804 MHz and L2 requested" : "Old 3DS, 268 MHz");
 }
 
 void InitialiseNativeControls()
@@ -262,6 +316,23 @@ void TestSkipUpdate()
         testInputClock = 0;
         testInputStep = -1;
     }
+}
+
+// task-6.46: freezes the game, picks each frame's path
+// - only this test sets or clears the code pause
+void DrawCompareUpdate()
+{
+    int position = testCompareFrame++ - COMPARE_SETTLE;
+    if (position >= 0)
+        position %= COMPARE_INTERVAL;
+    bool frozen = position >= 0 && position < COMPARE_FRAMES;
+    if (frozen != CTimer::m_CodePause)
+        CTimer::m_CodePause = frozen;
+    if (!frozen)
+        return;
+    int window = (testCompareFrame - 1 - COMPARE_SETTLE) / COMPARE_INTERVAL;
+    bool directPath = position > 0 && ((position - 1) / 2) % 2 == 1;
+    PortRenderCompareFrame(position > 0 ? window * 100 + position : -1, directPath);
 }
 
 // task-7.9: script file beside the test switch
@@ -680,6 +751,12 @@ void MessageLoop()
     }
     hidScanInput();
     ScanNativeInput();
+    // task-8.10: touch picks a lower screen page
+    if (hidKeysDown() & KEY_TOUCH) {
+        touchPosition touch;
+        hidTouchRead(&touch);
+        PortDiagScreenTouch(touch.px, touch.py);
+    }
     // task-7.1: superseded Start exit.
     // if (hidKeysDown() & KEY_START) {
     //     exitReason = "Start";
@@ -717,6 +794,7 @@ int CapturePad(unsigned int padID)
         TestInputApply(&input);
     Port3dsMapInput(input, &mapped);
     SendNativeActions(mapped.actions);
+    ScreenActions(mapped.actions);
 
     DIJOYSTATE2 state;
     memset(&state, 0, sizeof(state));
@@ -828,6 +906,7 @@ int main(int, char **)
 
     PortDiagScreenInit();
     PortDiagEvent("startup", "native citro3d");
+    DescribeSystem();
     if (!PortHeapGrantReport()) {
         PortHeapGrantHalt();
         return 1;
@@ -848,6 +927,14 @@ int main(int, char **)
     if (flushExplicit)
         PortDiagEvent("test switch", "flush explicit");
     PortGpuSetExplicitFlush(flushExplicit);
+    // task-6.46: world draw path switches
+    bool drawCitro3d = PortTestDrawCitro3dRequested();
+    if (drawCitro3d)
+        PortDiagEvent("test switch", "draw citro3d");
+    PortRenderSetDirectDraws(!drawCitro3d);
+    testDrawCompare = PortTestDrawCompareRequested();
+    if (testDrawCompare)
+        PortDiagEvent("test switch", "draw compare");
     // task-6.34: streaming as before the bound
     bool streamLegacy = PortTestStreamLegacyRequested();
     if (streamLegacy)
@@ -998,6 +1085,9 @@ int main(int, char **)
                 // task-7.13: scripted warps and snaps
                 if (testInputActive)
                     TestInputCommandUpdate();
+                // task-6.46: frozen frames after control
+                if (testDrawCompare && testControlLogged)
+                    DrawCompareUpdate();
                 RsEventHandler(rsIDLE, (void *)TRUE);
                 // task-6.31: player position for the counters
                 if (FindPlayerPed()) {

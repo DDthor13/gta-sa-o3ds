@@ -397,6 +397,9 @@ bool8 CPlantMgr::ReloadConfig()
         pEntry->m_pEntity = NULL;
         pEntry->m_LocTriArray = NULL;
         pEntry->m_nNumTris = 0;
+#ifdef PLATFORM_3DS
+        pEntry->m_nNumLocTris = 0;
+#endif
 
         // the links through the array with an if each, as above: the i == 0 arm stores straight to m_ColEntCacheTab[0]
         if (i == 0)

@@ -7,8 +7,12 @@ usage: console-deploy.py [options] COMMAND ...
   push-build --put LOCAL SD    upload a .3dsx or .cia to an SD path, verified
   sync-data --game-dir DIR     mirror the game folders to /3ds/gtasa
             --cache FILE       and the texture cache to /3ds/gtasa/texcache
+            --exclude GLOB     leave out names the game never opens (backup copies)
   switch set|clear|list NAME   place or remove a switch file under user/
+  script place FILE|remove     place or remove the scripted input and its marker
   fetch-logs --out DIR         download the logs into a dated directory
+  install [--put LOCAL]        install the CIA on the card (upload it first)
+  launch                       start the installed home-menu title
 
 The console address is never stored. --url (or CONSOLE_DEPLOY_URL) names the
 server, --proxy (or CONSOLE_DEPLOY_PROXY) an optional HTTP proxy that is used
@@ -21,11 +25,17 @@ console at all and treats the console as empty, so the plan is an upper bound.
 With --compare it reads the console's listing (read-only requests) first.
 
 Nothing is deleted on the console unless a command says so: sync-data
---delete-extra lists the extra entries of the managed folders and deletes
-them only with --yes; switch clear removes the one named file. Files go up as
+--delete-extra lists the extra entries of the managed folders (a left-out file
+on the console is one) and deletes them only with --yes; switch clear removes the one named file, script remove
+the script and the new-game marker. Files go up as
 one resumable request: after a dropped connection the next request continues
 from the bytes the console holds, once its transfer list shows it idle.
 Requests run one at a time.
+
+install reads the title id from the CIA header and waits for the console's
+install result. launch starts an installed title; the file server application
+closes when it does, so the server stops answering. A 3dsx cannot be started
+through the server.
 
 Exit status: 0 done, 1 failed, 2 refused for missing or invalid configuration.
 """
@@ -60,8 +70,37 @@ SYNC_ORDER = ("text", "data", "anim", "models", "audio")
 CACHE_REMOTE = GAME_ROOT + "/texcache/textures.cache"
 CACHE_FOLDER = GAME_ROOT + "/texcache"
 USER_ROOT = GAME_ROOT + "/user"
-SWITCHES = {"flush-explicit": False, "draw-distance": True, "test-new-game": False}
+# task-8.17: superseded, three switches
+# SWITCHES = {"flush-explicit": False, "draw-distance": True, "test-new-game": False}
+# Every file the game reads under user/, in listing order.
+# - source of truth: the user/ constants in port/3ds/source/paths_3ds.cpp
+# - kinds: marker (empty file), scale, caps, script
+SWITCHES = {
+    "test-new-game": ("marker", "leaves the menu, skips cutscenes, starts a new game"),
+    "test-input": ("script", "scripted input from player control; needs test-new-game"),
+    "flush-explicit": ("marker", "frame end flushes named buffers, not the whole heap"),
+    "draw-citro3d": ("marker", "world draws go through citro3d, not direct commands"),
+    "draw-compare": ("marker", "freezes frames and draws them through both paths"),
+    "core0-only": ("marker", "port threads stay on core 0"),
+    "draw-distance": ("scale", "draw distance scale, 0.3 to 1.0 (default 1.0)"),
+    "stream-legacy": ("marker", "streams in CD order without a frame budget"),
+    "skin-inline": ("marker", "skins on the main thread, no core 2 worker"),
+    "skin-verify": ("marker", "checks each skin job against inline skinning"),
+    "skin-join-draw": ("marker", "joins skin jobs at each draw, not at submission"),
+    "memory-caps": ("caps", "TEXTURE STREAMING pool caps in MiB, each 1 to 64"),
+}
 DRAW_DISTANCE_RANGE = (0.3, 1.0)
+CAPS_RANGE = (1, 64)
+# task-8.17: the game's limits for test-input
+SCRIPT_SWITCH = "test-input"
+SCRIPT_MARKER = "test-new-game"
+SCRIPT_MAX_BYTES = 8190
+SCRIPT_MAX_LINE = 127
+SCRIPT_MAX_STEPS = 256
+SCRIPT_FIELDS = (2, 6)
+SCRIPT_LIST_BYTES = 16 * 1024
+# task-8.18: names the game never opens
+DEFAULT_EXCLUDES = ("*.jpb", "*.bak", "*.orig", "*.old", "*~")
 BUILD_SUFFIXES = (".3dsx", ".cia")
 JUNK_NAMES = (".DS_Store",)
 JUNK_PREFIX = "._"
@@ -87,6 +126,21 @@ RETRYABLE_CODES = {"request_timeout", "upload_in_progress", "upload_running", "u
                    "transfers_running", "resume_mismatch"}
 NOT_RETRIED = (503, 507)
 USER_AGENT = "console-deploy"
+# task-8.13: the home-menu build and its CIA
+CIA_PATH = "/cias/gtasa-3ds.cia"
+UNIQUE_ID = 0xF8A5A
+TITLE_ID = 0x0004000000000000 | UNIQUE_ID << 8
+CIA_HEADER_BYTES = 0x2020
+CIA_HEAD_BYTES = 64 * 1024
+CIA_SIGNATURE_SIZES = (0x240, 0x140, 0x80, 0x240, 0x140, 0x80)
+CIA_SIGNATURE_FIRST = 0x10000
+TMD_TITLE_AT = 0x4C
+TMD_VERSION_AT = 0x9C
+INSTALL_WAIT = 600.0
+INSTALL_POLL_FIRST = 1.0
+INSTALL_POLL_MAX = 10.0
+LIST_WAIT = 30.0
+LIST_POLL = 2.0
 
 
 class DeployError(Exception):
@@ -129,6 +183,8 @@ class Step:
     size: int = 0
     local: object = None
     held: int = 0
+    # task-8.18: why an entry is left out or extra
+    note: str = ""
 
 
 @dataclass
@@ -293,14 +349,33 @@ def scan_folder(top, remote_top):
     return sorted(files, key=lambda item: item.remote)
 
 
-def collect_local(game_dir, cache, folders):
+def excluded_by(remote, patterns):
+    # first matching pattern, by path or name
+    relative = remote[len(GAME_ROOT) + 1:].lower()
+    name = posixpath.basename(relative)
+    for pattern in patterns:
+        if fnmatch.fnmatchcase(relative, pattern.lower()) or fnmatch.fnmatchcase(name, pattern.lower()):
+            return pattern
+    return None
+
+
+# task-8.18: superseded, no exclusion
+# def collect_local(game_dir, cache, folders):
+def collect_local(game_dir, cache, folders, excludes=(), left_out=None):
     files = []
     if game_dir is not None:
         missing = [name for name in folders if not (game_dir / name).is_dir()]
         if missing:
             raise ConfigError(f"the game directory lacks: {', '.join(missing)}")
         for name in [name for name in SYNC_ORDER if name in folders]:
-            files.extend(scan_folder(game_dir / name, f"{GAME_ROOT}/{name}"))
+            # task-8.18: superseded, every file is kept
+            # files.extend(scan_folder(game_dir / name, f"{GAME_ROOT}/{name}"))
+            for item in scan_folder(game_dir / name, f"{GAME_ROOT}/{name}"):
+                pattern = excluded_by(item.remote, excludes)
+                if pattern is None:
+                    files.append(item)
+                elif left_out is not None:
+                    left_out.append((item, pattern))
     if cache is not None:
         if not cache.is_file():
             raise ConfigError(f"the texture cache {cache} is not a file")
@@ -339,6 +414,78 @@ def part_name(remote):
     return posixpath.join(posixpath.dirname(remote), "." + posixpath.basename(remote) + ".part")
 
 
+# Titles and CIA files
+
+def cia_align(count):
+    return (count + 63) & ~63
+
+
+def read_cia_head(data):
+    # (title id, version) from a CIA head
+    if len(data) < 0x20 or int.from_bytes(data[0:4], "little") != CIA_HEADER_BYTES:
+        raise DeployError("not a CIA: its header is not the 0x2020 byte one")
+    certificates = int.from_bytes(data[8:12], "little")
+    ticket = int.from_bytes(data[12:16], "little")
+    tmd = cia_align(CIA_HEADER_BYTES) + cia_align(certificates) + cia_align(ticket)
+    if len(data) < tmd + 4:
+        raise DeployError("the CIA head ends before its title metadata")
+    kind = int.from_bytes(data[tmd:tmd + 4], "big") - CIA_SIGNATURE_FIRST
+    if not 0 <= kind < len(CIA_SIGNATURE_SIZES):
+        raise DeployError("the CIA's title metadata has an unknown signature type")
+    body = tmd + CIA_SIGNATURE_SIZES[kind]
+    if len(data) < body + TMD_VERSION_AT + 2:
+        raise DeployError("the CIA head ends before its title version")
+    title = int.from_bytes(data[body + TMD_TITLE_AT:body + TMD_TITLE_AT + 8], "big")
+    if not title:
+        raise DeployError("the CIA names no title")
+    return title, int.from_bytes(data[body + TMD_VERSION_AT:body + TMD_VERSION_AT + 2], "big")
+
+
+def read_local_cia(path):
+    with open(path, "rb") as handle:
+        return read_cia_head(handle.read(CIA_HEAD_BYTES))
+
+
+def title_media(title):
+    # where the console installs a title
+    platform, category = title >> 48, (title >> 32) & 0xFFFF
+    system_app = category == 0 and title & 0xFF == 2
+    nand = platform == 3 or (platform == 4 and (category & 0x8011 or system_app))
+    return "nand" if nand else "sd"
+
+
+def version_text(version):
+    return f"{version >> 10}.{(version >> 4) & 63}.{version & 15}"
+
+
+def parse_title(text):
+    digits = text[2:] if text.lower().startswith("0x") else text
+    if not re.fullmatch(r"[0-9a-fA-F]{16}", digits):
+        raise ConfigError(f"{text!r} is not a title id: give 16 hexadecimal digits")
+    return int(digits, 16)
+
+
+def installed_row(titles, title):
+    wanted, media = f"{title:016X}", title_media(title)
+    for row in titles:
+        if str(row.get("id", "")).upper() == wanted and row.get("media") == media:
+            return row
+    return None
+
+
+def install_case(row, brings):
+    # what installing does to the installed title
+    if row is None:
+        return "new", "not installed yet"
+    have = row.get("version")
+    if brings is None or have is None:
+        return "replace", "installed; the package replaces it"
+    if have == brings:
+        return "reinstall", f"version {version_text(have)} is installed and the package has the same version"
+    kind = "update" if have < brings else "downgrade"
+    return kind, f"version {version_text(have)} is installed, the package has {version_text(brings)}"
+
+
 # The plan
 
 def under(path, roots):
@@ -350,7 +497,9 @@ def managed_roots(folders, with_cache):
     return roots + ([CACHE_FOLDER] if with_cache else [])
 
 
-def build_plan(files, remote, roots, verify):
+# task-8.18: superseded, no left-out files
+# def build_plan(files, remote, roots, verify):
+def build_plan(files, remote, roots, verify, left_out=()):
     steps = []
     wanted_dirs = {parent for item in files for parent in ancestors(item.remote)}
     for path in sorted(wanted_dirs, key=lambda text: (text.count("/"), text)):
@@ -371,14 +520,21 @@ def build_plan(files, remote, roots, verify):
         else:
             action = "skip" if verify == "size" else "check"
         steps.append(Step(action, item.remote, item.size, item.path, remote.get(part_name(item.remote)) or 0))
+    # task-8.18: left-out files and their interrupted uploads
+    left = [Step("leave", item.remote, item.size, item.path, note=f"matches {pattern}") for item, pattern in left_out]
+    reasons = {step.remote: f"left out: {step.note}" for step in left}
+    reasons.update({part_name(step.remote): f"partial upload of {posixpath.basename(step.remote)}, left out: "
+                    f"{step.note}" for step in left})
     extras = []
     for path in sorted(remote):
         if not under(path, roots) or path in wanted_dirs or path in targets or path in parts:
             continue
         if any(path.startswith(extra.remote + "/") for extra in extras):
             continue
-        extras.append(Step("extra", path, remote[path] or 0))
-    return steps + extras
+        # task-8.18: superseded, no reason
+        # extras.append(Step("extra", path, remote[path] or 0))
+        extras.append(Step("extra", path, remote[path] or 0, note=reasons.get(path, "")))
+    return steps + sorted(left, key=lambda step: step.remote) + extras
 
 
 def totals(steps):
@@ -388,9 +544,11 @@ def totals(steps):
     def size(*actions):
         return sum(step.size for step in steps if step.action in actions)
 
-    names = ("mkdir", "send", "replace", "check", "skip", "extra", "delete", "fetch")
+    # task-8.18: superseded, no left-out count
+    # names = ("mkdir", "send", "replace", "check", "skip", "extra", "delete", "fetch")
+    names = ("mkdir", "send", "replace", "check", "skip", "extra", "delete", "fetch", "leave")
     figure = {name: count(name) for name in names}
-    figure.update(send_bytes=size("send", "replace", "fetch"), check_bytes=size("check"))
+    figure.update(send_bytes=size("send", "replace", "fetch"), check_bytes=size("check"), leave_bytes=size("leave"))
     return figure
 
 
@@ -404,8 +562,12 @@ def print_plan(title, steps, rate, offline=False, delete_extra=False):
             detail = f"  {step.size:,} bytes"
             if step.held:
                 detail += f"  (a part of {step.held:,} bytes is on the console)"
+        elif step.action == "leave":
+            detail = f"  {step.size:,} bytes  ({step.note})"
         elif step.action == "extra":
-            detail = "  (deleted with --yes)" if delete_extra else "  (kept)"
+            # task-8.18: superseded, no reason
+            # detail = "  (deleted with --yes)" if delete_extra else "  (kept)"
+            detail = f"  ({'deleted with --yes' if delete_extra else 'kept'}{'; ' + step.note if step.note else ''})"
         say(f"  {step.action:<8}{step.remote}{detail}")
     figure = totals(steps)
     say("summary:")
@@ -414,6 +576,8 @@ def print_plan(title, steps, rate, offline=False, delete_extra=False):
     say(f"  same size, hashes compared in a real run: {figure['check']} files, {format_size(figure['check_bytes'])}")
     say(f"  skipped by size: {figure['skip']}; folders to make: {figure['mkdir']}; "
         f"extra console entries: {figure['extra']}; deletions: {figure['delete']}")
+    if figure["leave"]:
+        say(f"  left out by name, not sent: {figure['leave']} files, {format_size(figure['leave_bytes'])}")
     seconds = figure["send_bytes"] / (rate * 1_000_000)
     say(f"estimate: {format_duration(seconds)} at {rate:g} MB/s for the transfer alone; "
         "the console's hash pass over each sent file comes on top")
@@ -571,6 +735,20 @@ class Console:
 
     def fetch(self, path):
         return self.call("GET", path).body
+
+    def head_bytes(self, path, count=CIA_HEAD_BYTES):
+        return self.call("GET", path, headers={"Range": f"bytes=0-{count - 1}"}).body[:count]
+
+    def titles(self):
+        body = self.call("GET", "/:api/titles").json()
+        return body.get("reading", 0), body.get("titles", [])
+
+    def recent(self):
+        return self.call("GET", "/:api/recent").json()
+
+    def installs_ended(self):
+        installs = self.info().get("installs") or {}
+        return installs.get("ok", 0) + installs.get("failed", 0)
 
     def part_received(self, path, size):
         return self.call("GET", "/:api/part", {"path": path, "size": size}).json()["received"]
@@ -787,7 +965,9 @@ def remove_extras(console, extras, requested, confirmed, roots):
         return 0
     say("entries on the console that are not in the local set:")
     for step in extras:
-        say(f"  extra    {step.remote}")
+        # task-8.18: superseded, no reason
+        # say(f"  extra    {step.remote}")
+        say(f"  extra    {step.remote}" + (f"  ({step.note})" if step.note else ""))
     if not requested:
         say("kept: nothing on the console is deleted without --delete-extra and --yes")
         return 0
@@ -806,9 +986,16 @@ def run_steps(console, options, steps, roots=(), delete_extra=False, confirmed=F
     sender = Sender(console, options)
     extras = [step for step in steps if step.action == "extra"]
     files = [step for step in steps if step.action in ("send", "replace", "check", "skip")]
+    left = [step for step in steps if step.action == "leave"]
     began = clock()
     console.wait_idle()
     check_free_space(console, steps)
+    # task-8.18: say what stays on the laptop
+    if left:
+        say("left out by name, not sent:")
+        for step in left:
+            say(f"  leave    {step.remote}  {step.size:,} bytes  ({step.note})")
+        say(f"  {len(left)} files, {format_size(sum(step.size for step in left))}")
     for step in [step for step in steps if step.action == "mkdir"]:
         say(f"  mkdir    {step.remote}")
         console.make_folder(step.remote)
@@ -868,9 +1055,12 @@ def ensure_folder(console, path):
 
 def command_status(options, environ):
     refuse_compare(options, "status")
+    title = title_of(options)
     if options.dry_run:
         say("plan: status")
-        say("  GET /:api/info and GET /:api/transfers; nothing is sent")
+        # task-8.13: superseded, no title list
+        # say("  GET /:api/info and GET /:api/transfers; nothing is sent")
+        say("  GET /:api/info, /:api/transfers and /:api/titles; nothing is sent")
         return 0
     console = connect(options, environ)
     console.retries = 0
@@ -893,7 +1083,26 @@ def command_status(options, environ):
         say(f"transfers: idle ({len(rows)} held or queued: {describe_rows(rows)})")
     else:
         say("transfers: idle")
+    say(title_line(console, title))
     return 0
+
+
+def title_line(console, title):
+    media = title_media(title)
+    try:
+        reading, titles = console.titles()
+    except DeployError as error:
+        return f"title {title:016X}: the console's title list is unavailable ({error})"
+    row = installed_row(titles, title)
+    lag = f"; {reading} titles are still being read, so the list may lag" if reading else ""
+    if row is None:
+        return f"title {title:016X}: not installed on {media}{lag}"
+    return (f"title {title:016X}: installed on {media}, version {version_text(row.get('version', 0))}, "
+            f"{row.get('size', 0):,} bytes{lag}")
+
+
+def title_of(options):
+    return TITLE_ID if options.title is None else parse_title(options.title)
 
 
 def command_push_build(options, environ):
@@ -918,15 +1127,27 @@ def command_push_build(options, environ):
     return 0
 
 
+def exclude_patterns(options):
+    patterns = ([] if options.no_default_excludes else list(DEFAULT_EXCLUDES)) + list(options.exclude or [])
+    if any(not pattern.strip() for pattern in patterns):
+        raise ConfigError("--exclude needs a non-empty pattern")
+    return patterns
+
+
 def command_sync_data(options, environ):
     if options.game_dir is None and options.cache is None:
         raise ConfigError("give --game-dir, --cache or both")
     folders = (options.folder or list(GAME_FOLDERS)) if options.game_dir else []
-    files = collect_local(options.game_dir, options.cache, folders)
+    # task-8.18: superseded, no exclusion
+    # files = collect_local(options.game_dir, options.cache, folders)
+    excludes = exclude_patterns(options)
+    left_out = []
+    files = collect_local(options.game_dir, options.cache, folders, excludes, left_out)
     roots = managed_roots(folders, options.cache is not None)
     offline = options.dry_run and not options.compare
     console = None if offline else connect(options, environ)
-    steps = build_plan(files, {} if offline else read_game_tree(console), roots, options.verify)
+    # steps = build_plan(files, {} if offline else read_game_tree(console), roots, options.verify)
+    steps = build_plan(files, {} if offline else read_game_tree(console), roots, options.verify, left_out)
     if options.dry_run:
         print_plan("sync-data", steps, options.rate, offline, options.delete_extra)
         return 0
@@ -934,30 +1155,188 @@ def command_sync_data(options, environ):
     return 0
 
 
-def switch_value(name, value):
-    if not SWITCHES[name]:
-        if value is not None:
+# task-8.17: superseded, three switches and no script
+# def switch_value(name, value):
+#     if not SWITCHES[name]:
+#         if value is not None:
+#             raise ConfigError(f"{name} is a plain marker file and takes no value")
+#         return b""
+#     if value is None or not re.fullmatch(r"[0-9]+(\.[0-9]+)?", value):
+#         raise ConfigError(f"{name} needs one unsigned decimal number")
+#     low, high = DRAW_DISTANCE_RANGE
+#     if not low <= float(value) <= high:
+#         say(f"note: the game limits {name} to {low:g} through {high:g}")
+#     return (value + "\n").encode()
+#
+#
+# def command_switch(options, environ):
+#     refuse_compare(options, "switch")
+#     action, name = options.action, options.name
+#     if action == "list":
+#         if name or options.value:
+#             raise ConfigError("switch list takes no name")
+#     elif name is None:
+#         raise ConfigError(f"switch {action} needs a name: {', '.join(SWITCHES)}")
+#     elif action == "clear" and options.value is not None:
+#         raise ConfigError("switch clear takes no value")
+#     data = switch_value(name, options.value) if action == "set" else b""
+#     remote = f"{USER_ROOT}/{name}"
+#     if options.dry_run:
+#         if action == "list":
+#             say("plan: switch list\n  GET the user folder listing; nothing is sent")
+#         else:
+#             step = Step("send" if action == "set" else "delete", remote, len(data))
+#             print_plan(f"switch {action} {name}", [step], options.rate, True)
+#         return 0
+#     console = connect(options, environ)
+#     console.wait_idle()
+#     if action == "list":
+#         listing = console.tree(USER_ROOT, 1) or {}
+#         for switch in SWITCHES:
+#             size = listing.get(f"{USER_ROOT}/{switch}")
+#             shown = "absent" if size is None else f"present, {size} bytes"
+#             if size and SWITCHES[switch]:
+#                 shown += f": {console.fetch(f'{USER_ROOT}/{switch}').decode('utf-8', 'replace').strip()}"
+#             say(f"{switch}: {shown}")
+#         return 0
+#     if action == "clear":
+#         if console.tree(remote, 0) is None:
+#             say(f"{name}: already absent")
+#         else:
+#             console.delete(remote)
+#             say(f"{name}: removed")
+#         return 0
+#     ensure_folder(console, USER_ROOT)
+#     console.put_bytes(remote, data)
+#     if options.verify == "hash" and console.hash(remote, len(data), options.algo) != bytes_digest(data, options.algo):
+#         raise DeployError(f"{name} differs on the console after it was placed")
+#     say(f"{name}: placed ({len(data)} bytes)")
+#     return 0
+
+
+def count_steps(data):
+    # lines the game reads as steps
+    steps = 0
+    for line in data.split(b"\n"):
+        if re.split(rb"[ \t\r]+", line.split(b"#", 1)[0].strip(b" \t\r")) != [b""]:
+            steps += 1
+    return steps
+
+
+def read_script(path):
+    # (bytes, steps) of a script within the game's limits
+    try:
+        data = Path(path).read_bytes()
+    except OSError as error:
+        raise ConfigError(f"script file {path}: {error.strerror or error}")
+    if len(data) > SCRIPT_MAX_BYTES:
+        raise ConfigError(f"the script has {len(data):,} bytes; the game reads at most {SCRIPT_MAX_BYTES:,}")
+    if b"\0" in data:
+        raise ConfigError("the script holds a zero byte; the game reads only up to it")
+    steps = 0
+    low, high = SCRIPT_FIELDS
+    for number, line in enumerate(data.split(b"\n"), 1):
+        if len(line) > SCRIPT_MAX_LINE:
+            raise ConfigError(f"script line {number} has {len(line)} bytes; the game reads at most {SCRIPT_MAX_LINE}")
+        fields = [field for field in re.split(rb"[ \t\r]+", line.split(b"#", 1)[0]) if field]
+        if not fields:
+            continue
+        if not low <= len(fields) <= high:
+            raise ConfigError(f"script line {number} has {len(fields)} fields; the game takes {low} to {high}")
+        steps += 1
+    if steps > SCRIPT_MAX_STEPS:
+        raise ConfigError(f"the script has {steps} steps; the game reads at most {SCRIPT_MAX_STEPS}")
+    return data, steps
+
+
+def switch_data(name, values):
+    # the bytes of a switch file, or a refusal
+    kind = SWITCHES[name][0]
+    if kind == "marker":
+        if values:
             raise ConfigError(f"{name} is a plain marker file and takes no value")
         return b""
-    if value is None or not re.fullmatch(r"[0-9]+(\.[0-9]+)?", value):
-        raise ConfigError(f"{name} needs one unsigned decimal number")
-    low, high = DRAW_DISTANCE_RANGE
-    if not low <= float(value) <= high:
-        say(f"note: the game limits {name} to {low:g} through {high:g}")
-    return (value + "\n").encode()
+    if kind == "scale":
+        if len(values) != 1 or not re.fullmatch(r"[0-9]+(\.[0-9]+)?", values[0]):
+            raise ConfigError(f"{name} needs one unsigned decimal number")
+        low, high = DRAW_DISTANCE_RANGE
+        if not low <= float(values[0]) <= high:
+            say(f"note: the game limits {name} to {low:g} through {high:g}")
+        return (values[0] + "\n").encode()
+    if kind == "caps":
+        low, high = CAPS_RANGE
+        if len(values) != 2 or not all(re.fullmatch(r"[0-9]+", value) for value in values):
+            raise ConfigError(f"{name} needs two whole numbers, TEXTURE STREAMING, in MiB")
+        if not all(low <= int(value) <= high for value in values):
+            raise ConfigError(f"{name} takes each number from {low} to {high}; the game ignores the file otherwise")
+        return (" ".join(str(int(value)) for value in values) + "\n").encode()
+    if len(values) != 1:
+        raise ConfigError(f"{name} needs one script file; script place also places {SCRIPT_MARKER}")
+    return read_script(values[0])[0]
+
+
+def describe_switch(console, name, size):
+    if size is None:
+        return "absent"
+    shown = f"present, {size} bytes"
+    kind = SWITCHES[name][0]
+    if size and kind in ("scale", "caps"):
+        shown += f": {console.fetch(f'{USER_ROOT}/{name}').decode('utf-8', 'replace').strip()}"
+    elif size and kind == "script" and size <= SCRIPT_LIST_BYTES:
+        shown += f", {count_steps(console.fetch(f'{USER_ROOT}/{name}'))} steps"
+    return shown
+
+
+def read_switches(console):
+    # sizes by name, other file names
+    listing = console.tree(USER_ROOT, 1) or {}
+    sizes = {name: listing.get(f"{USER_ROOT}/{name}") for name in SWITCHES}
+    others = sorted(posixpath.basename(path) for path, size in listing.items()
+                    if size is not None and posixpath.dirname(path) == USER_ROOT
+                    and posixpath.basename(path) not in SWITCHES)
+    return sizes, others
+
+
+def place_switch(console, options, name, data):
+    remote = f"{USER_ROOT}/{name}"
+    console.put_bytes(remote, data)
+    if options.verify == "hash" and console.hash(remote, len(data), options.algo) != bytes_digest(data, options.algo):
+        raise DeployError(f"{name} differs on the console after it was placed")
+    say(f"{name}: placed ({len(data)} bytes)")
+
+
+def remove_switch(console, name):
+    remote = f"{USER_ROOT}/{name}"
+    if console.tree(remote, 0) is None:
+        say(f"{name}: already absent")
+    else:
+        console.delete(remote)
+        say(f"{name}: removed")
+
+
+def report_present(console, skip=()):
+    # the switches still on the console, after a change
+    sizes, _ = read_switches(console)
+    present = [name for name, size in sizes.items() if size is not None and name not in skip]
+    if not present:
+        say("no other switch is present")
+        return
+    say("other switches present:")
+    for name in present:
+        say(f"  {name}: {describe_switch(console, name, sizes[name])}")
 
 
 def command_switch(options, environ):
     refuse_compare(options, "switch")
-    action, name = options.action, options.name
+    action, name, values = options.action, options.name, options.value or []
     if action == "list":
-        if name or options.value:
+        if name or values:
             raise ConfigError("switch list takes no name")
     elif name is None:
         raise ConfigError(f"switch {action} needs a name: {', '.join(SWITCHES)}")
-    elif action == "clear" and options.value is not None:
+    elif action == "clear" and values:
         raise ConfigError("switch clear takes no value")
-    data = switch_value(name, options.value) if action == "set" else b""
+    data = switch_data(name, values) if action == "set" else b""
     remote = f"{USER_ROOT}/{name}"
     if options.dry_run:
         if action == "list":
@@ -969,26 +1348,270 @@ def command_switch(options, environ):
     console = connect(options, environ)
     console.wait_idle()
     if action == "list":
-        listing = console.tree(USER_ROOT, 1) or {}
-        for switch in SWITCHES:
-            size = listing.get(f"{USER_ROOT}/{switch}")
-            shown = "absent" if size is None else f"present, {size} bytes"
-            if size and SWITCHES[switch]:
-                shown += f": {console.fetch(f'{USER_ROOT}/{switch}').decode('utf-8', 'replace').strip()}"
-            say(f"{switch}: {shown}")
+        sizes, others = read_switches(console)
+        for switch, size in sizes.items():
+            say(f"{switch}: {describe_switch(console, switch, size)}")
+        if others:
+            say(f"other files: {', '.join(others)}")
         return 0
     if action == "clear":
-        if console.tree(remote, 0) is None:
-            say(f"{name}: already absent")
-        else:
-            console.delete(remote)
-            say(f"{name}: removed")
+        remove_switch(console, name)
         return 0
     ensure_folder(console, USER_ROOT)
-    console.put_bytes(remote, data)
-    if options.verify == "hash" and console.hash(remote, len(data), options.algo) != bytes_digest(data, options.algo):
-        raise DeployError(f"{name} differs on the console after it was placed")
-    say(f"{name}: placed ({len(data)} bytes)")
+    place_switch(console, options, name, data)
+    return 0
+
+
+def command_script(options, environ):
+    refuse_compare(options, "script")
+    place = options.action == "place"
+    if place and options.file is None:
+        raise ConfigError("script place needs the script file")
+    if not place and (options.file is not None or options.draw_distance is not None):
+        raise ConfigError("script remove takes no file and no draw distance")
+    files = []
+    if place:
+        data, steps = read_script(options.file)
+        if options.draw_distance is not None:
+            files.append(("draw-distance", switch_data("draw-distance", [options.draw_distance])))
+        # marker last: armed only when both exist
+        files += [(SCRIPT_SWITCH, data), (SCRIPT_MARKER, b"")]
+    else:
+        files = [(SCRIPT_MARKER, b""), (SCRIPT_SWITCH, b"")]
+    if options.dry_run:
+        steps_plan = [Step("send" if place else "delete", f"{USER_ROOT}/{name}", len(content)) for name, content in files]
+        print_plan(f"script {options.action}", steps_plan, options.rate, True)
+        return 0
+    console = connect(options, environ)
+    console.wait_idle()
+    if place:
+        ensure_folder(console, USER_ROOT)
+        for name, content in files:
+            place_switch(console, options, name, content)
+        say(f"script: {steps} steps placed; the game starts a new game and runs them from player control")
+    else:
+        for name, _ in files:
+            remove_switch(console, name)
+    report_present(console, skip=[name for name, _ in files])
+    return 0
+
+
+def print_install_plan(options, path, title, how, steps, case, offline):
+    if steps:
+        print_plan("install", steps, options.rate, offline)
+    else:
+        say("plan: install")
+        if offline:
+            say("  the console was not contacted")
+    say("then:")
+    say(f"  title    {title:016X} on {title_media(title)} ({how})")
+    if case:
+        say(f"  case     {case[0]}: {case[1]}")
+    say(f"  install  POST /:api/install?path={path} once the transfer list is idle; "
+        f"wait up to {options.install_wait:g} s for the job result")
+    say("  verify   GET /:api/titles until the title is listed")
+
+
+def queue_install(console, path, name, before):
+    delay = BACKOFF_FIRST
+    for attempt in range(console.retries + 1):
+        try:
+            console.check(console.exchange("POST", "/:api/install", {"path": path}))
+            return
+        except Refused as error:
+            if not error.retryable or attempt == console.retries:
+                raise
+            failure = error
+        except Dropped as error:
+            if attempt == console.retries:
+                raise
+            failure = error
+            # the console may have queued it before the drop
+            pause(delay)
+            if console.installs_ended() > before or any(
+                    row.get("kind") in ("install", "queued") for row in console.transfers()):
+                return
+        say(f"install request: {failure}; trying again in {delay:g} s")
+        pause(delay)
+        delay = min(delay * 2, BACKOFF_MAX)
+        console.wait_idle()
+
+
+def await_install(console, before, limit):
+    waited, delay, shown = 0.0, INSTALL_POLL_FIRST, None
+    while console.installs_ended() <= before:
+        if waited >= limit:
+            raise DeployError(f"no install result after {limit:g} s; the console may still be installing: "
+                              "run status before installing again")
+        rows = [row for row in console.transfers() if row.get("kind") in ("install", "queued")]
+        text = ", ".join(f"{row.get('job')} {row.get('name')} {row.get('done', 0):,} of {row.get('total') or 0:,} bytes"
+                         for row in rows) or "waiting for the job to start"
+        if text != shown:
+            say(f"  installing: {text}")
+            shown = text
+        pause(delay)
+        waited += delay
+        delay = min(delay * 1.5, INSTALL_POLL_MAX)
+
+
+def install_result(console, name):
+    rows = [row for row in console.recent() if row.get("kind") == "install" and row.get("name") == name]
+    if not rows:
+        raise DeployError(f"the install ended but {name} is not in the console's list of finished installs")
+    return rows[-1]
+
+
+def failure_text(row):
+    text = f"{row.get('code', 'error')}: {row.get('error') or row.get('message', '')}"
+    if row.get("detail"):
+        text += f" ({row['detail']})"
+    return text + (f". {row['fix']}" if row.get("fix") else "")
+
+
+def wait_listed(console, title):
+    waited = 0.0
+    while True:
+        reading, titles = console.titles()
+        row = installed_row(titles, title)
+        if row is not None or waited >= LIST_WAIT:
+            return row
+        pause(LIST_POLL)
+        waited += LIST_POLL
+
+
+def command_install(options, environ):
+    given = None if options.title is None else parse_title(options.title)
+    path, local = options.path, options.put
+    if not path.startswith("/") or posixpath.normpath(path) != path or not path.lower().endswith(".cia"):
+        raise ConfigError(f"{path}: the SD path must be absolute, tidy and end in .cia")
+    if options.install_wait <= 0:
+        raise ConfigError("--install-wait must be positive")
+    item, title, brings, how = None, given, None, "given by --title"
+    if local is not None:
+        if local.suffix.lower() != ".cia" or not local.is_file():
+            raise ConfigError(f"{local} is not a .cia file")
+        try:
+            title, brings = read_local_cia(local)
+        except DeployError as error:
+            raise ConfigError(f"{local}: {error}") from None
+        if given is not None and given != title:
+            raise ConfigError(f"{local} holds title {title:016X}, not {given:016X}")
+        item, how = LocalFile(path, local, local.stat().st_size), f"read from the header of {local.name}"
+        check_names([item])
+    else:
+        check_names([LocalFile(path, None, 0)])
+        if title is None:
+            title, how = TITLE_ID, "the default of this port; the CIA header on the card must match it"
+    offline = options.dry_run and not options.compare
+    console = None if offline else connect(options, environ)
+    if options.dry_run:
+        steps = [] if item is None else build_plan([item], {} if offline else read_folders(console, [item]), [],
+                                                  options.verify)
+        case = None
+        if console is not None:
+            try:
+                case = install_case(installed_row(console.titles()[1], title), brings)
+            except DeployError as error:
+                case = ("unknown", f"the title list could not be read ({error})")
+        print_install_plan(options, path, title, how, steps, case, offline)
+        return 0
+    console.wait_idle()
+    if item is not None:
+        run_steps(console, options, build_plan([item], read_folders(console, [item]), [], options.verify))
+    else:
+        entry = console.tree(path, 0)
+        if entry is None or entry.get(path, None) is None:
+            raise DeployError(f"{path} is not a file on the card: send it with --put or push-build")
+        found, brings = read_cia_head(console.head_bytes(path))
+        if given is not None and given != found:
+            raise DeployError(f"{path} holds title {found:016X}, not {given:016X}")
+        title, how = found, f"read from the header of {path}"
+    name = posixpath.basename(path)
+    try:
+        return install_and_report(console, options, path, name, title, brings, how)
+    except Dropped as error:
+        raise DeployError(f"lost the console during the install: {error}; run status and check the title before "
+                          "installing again") from None
+
+
+def install_and_report(console, options, path, name, title, brings, how):
+    media = title_media(title)
+    say(f"title: {title:016X} on {media}, version {version_text(brings)} ({how})")
+    try:
+        before_row = installed_row(console.titles()[1], title)
+        kind, text = install_case(before_row, brings)
+        say(f"case: {kind}: {text}")
+        if before_row is not None:
+            say("the console deletes the installed title and its ticket before it installs the package")
+    except DeployError as error:
+        before_row = None
+        say(f"case: unknown: the title list could not be read ({error})")
+    before = console.installs_ended()
+    console.wait_idle()
+    queue_install(console, path, name, before)
+    say(f"queued: the console accepted {path}")
+    await_install(console, before, options.install_wait)
+    result = install_result(console, name)
+    words = " ".join(str(result[key]) for key in ("job", "text") if result.get(key))
+    if result.get("state") in ("failed", "cancelled"):
+        note = ""
+        if before_row is not None:
+            try:
+                if installed_row(console.titles()[1], title) is None:
+                    note = "; the title that was installed is gone from the console's list"
+            except DeployError:
+                pass
+        raise DeployError(f"the install {result.get('state')}: {failure_text(result)}{note}")
+    say(f"install: {result.get('state')}: {result.get('message')} ({words})")
+    row = wait_listed(console, title)
+    if row is None:
+        raise DeployError(f"the install is recorded as {result.get('state')} but the title list does not show "
+                          f"{title:016X}; run status again later")
+    say(f"listed: {title:016X} on {media}, version {version_text(row.get('version', 0))}, "
+        f"{row.get('size', 0):,} bytes; launchable: {'yes' if row.get('launchable') else 'no'}")
+    return 0
+
+
+def post_launch(console, title, media):
+    delay = BACKOFF_FIRST
+    for attempt in range(console.retries + 1):
+        try:
+            console.check(console.exchange("POST", "/:api/launch", {"id": f"{title:016X}", "media": media}))
+            return
+        except Refused as error:
+            if not error.retryable or attempt == console.retries:
+                raise
+            say(f"launch request: {error}; trying again in {delay:g} s")
+            pause(delay)
+            delay = min(delay * 2, BACKOFF_MAX)
+            console.wait_idle()
+
+
+def command_launch(options, environ):
+    refuse_compare(options, "launch")
+    title = title_of(options)
+    media = title_media(title)
+    if options.dry_run:
+        say("plan: launch")
+        say(f"  POST /:api/launch?id={title:016X}&media={media} once the transfer list is idle; nothing is sent")
+        say("  the file server application closes when the title starts, so the server stops answering")
+        return 0
+    console = connect(options, environ)
+    console.wait_idle()
+    reading, titles = console.titles()
+    row = installed_row(titles, title)
+    if row is None:
+        lag = f" ({reading} titles are still being read)" if reading else ""
+        raise DeployError(f"title {title:016X} is not installed on {media}{lag}: run install first")
+    if row.get("launchable") is False:
+        raise DeployError(f"the console lists {title:016X} as not launchable")
+    try:
+        post_launch(console, title, media)
+    except Dropped as error:
+        raise DeployError(f"no answer to the launch request: {error}; the console may have started the title, "
+                          "which closes the file server: run status to see whether it still answers") from None
+    say(f"launch: the console accepted {title:016X} on {media}; the file server application closes and the "
+        "title starts, so the server stops answering until it is started again")
     return 0
 
 
@@ -1048,8 +1671,24 @@ def command_fetch_logs(options, environ):
     return 0
 
 
+# task-8.13: superseded, no install or launch
+# COMMANDS = {"status": command_status, "push-build": command_push_build, "sync-data": command_sync_data,
+#             "switch": command_switch, "fetch-logs": command_fetch_logs}
+# task-8.17: superseded, no script command
+# COMMANDS = {"status": command_status, "push-build": command_push_build, "sync-data": command_sync_data,
+#             "switch": command_switch, "fetch-logs": command_fetch_logs, "install": command_install,
+#             "launch": command_launch}
 COMMANDS = {"status": command_status, "push-build": command_push_build, "sync-data": command_sync_data,
-            "switch": command_switch, "fetch-logs": command_fetch_logs}
+            "switch": command_switch, "script": command_script, "fetch-logs": command_fetch_logs,
+            "install": command_install, "launch": command_launch}
+
+
+def switch_help():
+    lines = ["switches (a marker is an empty file; the game reads each once at start-up):"]
+    width = max(len(name) for name in SWITCHES)
+    for name, (kind, note) in SWITCHES.items():
+        lines.append(f"  {name:<{width}}  {kind:<7} {note}")
+    return "\n".join(lines)
 
 
 def add_global_options(parser, defaults):
@@ -1082,7 +1721,10 @@ def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     add_global_options(parser, True)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("status", parents=[common], help="is the server answering and idle")
+    # task-8.13: superseded, no title option
+    # commands.add_parser("status", parents=[common], help="is the server answering and idle")
+    status = commands.add_parser("status", parents=[common], help="is the server answering and idle")
+    status.add_argument("--title", metavar="ID", help="title id to look up, 16 hex digits (default: this port's)")
     build = commands.add_parser("push-build", parents=[common], help="upload a .3dsx or .cia")
     build.add_argument("--put", nargs=2, action="append", required=True, metavar=("LOCAL", "SDPATH"),
                        help="a build file and its absolute SD path (repeatable)")
@@ -1090,17 +1732,43 @@ def parse_args(argv):
     data.add_argument("--game-dir", type=Path, help="directory holding anim, audio, data, models and text")
     data.add_argument("--cache", type=Path, help="textures.cache to send to /3ds/gtasa/texcache")
     data.add_argument("--folder", action="append", choices=GAME_FOLDERS, help="only this folder (repeatable)")
+    data.add_argument("--exclude", action="append", default=[], metavar="GLOB",
+                      help="leave out files whose name or path below the game folder matches, any case "
+                           f"(repeatable; always on: {', '.join(DEFAULT_EXCLUDES)})")
+    data.add_argument("--no-default-excludes", action="store_true",
+                      help=f"send the names {', '.join(DEFAULT_EXCLUDES)} too, unless --exclude names them")
     data.add_argument("--delete-extra", action="store_true",
                       help="list console entries that are not local, and delete them with --yes")
     data.add_argument("--yes", action="store_true", help="confirm --delete-extra")
-    switch = commands.add_parser("switch", parents=[common], help="place or remove a switch file under user/")
+    # task-8.17: superseded, three switches
+    # switch = commands.add_parser("switch", parents=[common], help="place or remove a switch file under user/")
+    # switch.add_argument("action", choices=("set", "clear", "list"))
+    # switch.add_argument("name", nargs="?", choices=tuple(SWITCHES))
+    # switch.add_argument("value", nargs="?", help="the number for draw-distance")
+    switch = commands.add_parser("switch", parents=[common], help="place or remove a switch file under user/",
+                                 description="Place, remove or list the files the game reads under user/ at start-up.",
+                                 epilog=switch_help(), formatter_class=argparse.RawDescriptionHelpFormatter)
     switch.add_argument("action", choices=("set", "clear", "list"))
     switch.add_argument("name", nargs="?", choices=tuple(SWITCHES))
-    switch.add_argument("value", nargs="?", help="the number for draw-distance")
+    switch.add_argument("value", nargs="*", help="the value: a number, two numbers for memory-caps, a script file")
+    script = commands.add_parser("script", parents=[common], help="place or remove the scripted input",
+                                 description=f"place puts FILE as {SCRIPT_SWITCH} and the {SCRIPT_MARKER} marker the "
+                                 "game needs to read it; remove takes both away.")
+    script.add_argument("action", choices=("place", "remove"))
+    script.add_argument("file", nargs="?", type=Path, help="the input script, for place")
+    script.add_argument("--draw-distance", metavar="SCALE", help="also place the draw-distance file, for place")
     logs = commands.add_parser("fetch-logs", parents=[common], help="download logs into a dated directory")
     logs.add_argument("--out", type=Path, required=True, help="directory that receives the dated directory")
     logs.add_argument("--include", action="append", metavar="PATTERN",
                       help="more names under user/ to fetch, matched like a shell pattern (default *.log)")
+    install = commands.add_parser("install", parents=[common], help="install the CIA on the card")
+    install.add_argument("--path", default=CIA_PATH, metavar="SDPATH", help=f"the CIA on the card (default {CIA_PATH})")
+    install.add_argument("--put", type=Path, metavar="LOCAL", help="upload this CIA to --path first")
+    install.add_argument("--title", metavar="ID", help="expected title id, 16 hex digits; the CIA header must match")
+    install.add_argument("--install-wait", type=float, default=INSTALL_WAIT, metavar="SECONDS",
+                         help=f"how long to wait for the install result (default {INSTALL_WAIT:g})")
+    launch = commands.add_parser("launch", parents=[common], help="start the installed title")
+    launch.add_argument("--title", metavar="ID", help="title id to start, 16 hex digits (default: this port's)")
     options = parser.parse_args(argv)
     if options.compare and not options.dry_run:
         parser.error("--compare needs --dry-run")

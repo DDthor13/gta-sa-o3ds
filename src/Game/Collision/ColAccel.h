@@ -52,6 +52,40 @@ struct CColDefAccelItem
 #define MAX_IPLDEFS 256  // the IPL pool's size (CIplStore)
 #define MAX_COL_DEFS 256
 
+#ifdef PLATFORM_3DS
+// task-6.47: one IPL file's checks and end state
+struct CColAccelSection
+{
+    uint32 hash;  // data hash before its related IPLs
+    int32 lodEnd;  // its LOD counts end here
+    int32 buildingSearch;  // pool search index after it
+    int32 dummySearch;
+    uint32 randCalls;  // rand calls its related IPLs make
+};
+
+// task-6.47: a LOD's children in the related IPLs
+struct CColAccelLodCount
+{
+    int32 index;  // in the file's instances
+    int32 count;
+};
+
+// task-6.47: the file's counts, checks and end state
+struct CColAccelTotals
+{
+    uint32 colHash;  // data hash before the collision bounds
+    uint32 endHash;  // data hash before the remaining IPLs
+    int32 numColItems;
+    int32 numSections;
+    int32 numColBounds;
+    int32 numIPLItems;
+    int32 numLodCounts;
+    int32 endBuildingSearch;
+    int32 endDummySearch;
+    uint32 endRandCalls;
+};
+#endif
+
 class CColAccel
 {
 public:
@@ -87,4 +121,34 @@ public:
     static IplDef getIplDef(int32 index);
     static void addColDef(ColDef colDef);
     static void getColDef(ColDef &colDef);
+#ifdef PLATFORM_3DS
+    // task-6.47: the port's checks and replay
+    // - each check hashes the data read so far
+    // - a failed check rebuilds from that point
+    static bool isColCacheLoading();
+    static void checkCollision();
+    static void beginSection();
+    static void addRelatedLodChildren(CEntity **ppListIn, int32 iListSize, int32 extra);
+    static void endSection(CEntity **ppListIn, int32 iListSize);
+    static void beginRemainingIpls();
+    static void endRemainingIpls();
+protected:
+    static bool ms_colCached;
+    static bool ms_saveFailed;
+    static int32 ms_section;
+    static CColAccelTotals ms_totals;
+    static CColAccelSection *ms_sections;
+    static CColAccelLodCount *ms_lodCounts;
+    static int32 ms_numLodCounts;
+    static int32 ms_lodCountSize;
+    static uint32 ms_randStart;
+    static uint32 layoutKey();
+    static bool readCache();
+    static void writeCache();
+    static void rebuildFrom(const char *pWhere);
+    static bool growIPLItems(int32 size);
+    static bool growLodCounts(int32 size);
+    static uint32 countRandCalls(bool *pFailed);
+    static void skipRandCalls(uint32 calls);
+#endif
 };

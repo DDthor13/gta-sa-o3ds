@@ -7,8 +7,29 @@ option(GTASA_3DS_COUNTERS "Report frame cost counters in test builds" ON)
 option(GTASA_3DS_UPDATE_STAGES "Time the game update per subsystem in test builds" ON)
 # task-6.52: needs the update stages
 option(GTASA_3DS_VIS_PARTS "Time render-list decisions in test builds" OFF)
+# task-6.56: needs the counters
+option(GTASA_3DS_RENDER_STAGES "Time the render part of the frame per stage in test builds" ON)
 set(GTASA_3DS_TEST_GRANT_MIB 0 CACHE STRING "Test builds: pretend the memory grant is this many MiB; 0 is off")
 set(GTASA_3DS_RENDER_DEBUG 0 CACHE STRING "Test builds: world colour debug mode (render_3ds.cpp); 0 is off")
+
+# task-8.15: code generation candidates, both off by default
+# - the level goes after the build type's own, so it wins
+# - LTO covers every unit built in this tree, not the libctru and citro3d archives
+set(GTASA_3DS_OPT_LEVEL "" CACHE STRING "Test builds: optimisation level such as O3 for every unit; empty keeps the build type's")
+option(GTASA_3DS_LTO "Test builds: link-time optimisation of every unit built here" OFF)
+set(GTASA_3DS_LTO_JOBS 8 CACHE STRING "Link-time optimisation partitions built at once")
+if(GTASA_3DS_OPT_LEVEL)
+  add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-${GTASA_3DS_OPT_LEVEL}>)
+endif()
+if(GTASA_3DS_LTO)
+  add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-flto=${GTASA_3DS_LTO_JOBS}>)
+  # The link line carries the level the units were built at
+  if(GTASA_3DS_OPT_LEVEL)
+    add_link_options(-flto=${GTASA_3DS_LTO_JOBS} -${GTASA_3DS_OPT_LEVEL})
+  else()
+    add_link_options(-flto=${GTASA_3DS_LTO_JOBS} -O2)
+  endif()
+endif()
 
 get_filename_component(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../.. ABSOLUTE)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -44,6 +65,9 @@ if(GTASA_3DS_COUNTERS)
     if(GTASA_3DS_VIS_PARTS)
       target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_VIS_PARTS=1)
     endif()
+  endif()
+  if(GTASA_3DS_RENDER_STAGES)
+    target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_RENDER_STAGES=1)
   endif()
 endif()
 if(GTASA_3DS_TEST_GRANT_MIB GREATER 0)
@@ -198,6 +222,7 @@ add_library(gtasa_platform OBJECT
   source/counters_3ds.cpp
   source/threads_3ds.cpp
   source/draw_distance_3ds.cpp
+  source/colcache_3ds.cpp
   source/ctru_abi_3ds.c
   ${LINUX_PORT}/platform/crt.c
   ${LINUX_PORT}/stubs/movie_null.cpp
@@ -206,6 +231,13 @@ target_link_libraries(gtasa_platform PRIVATE gtasa_3ds_flags)
 target_include_directories(gtasa_platform PRIVATE ${ROOT}/src/Game ${ROOT}/src/RenderWare ${LINUX_PORT}
                            ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/texcache)
 add_dependencies(gtasa_platform gtasa_3ds_shaders)
+# task-8.10: commit shown on the lower screen
+add_custom_target(gtasa_3ds_build_id
+  COMMAND ${CMAKE_COMMAND} -DROOT=${ROOT} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/build_id_3ds.h
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/build-id.cmake
+  BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/build_id_3ds.h
+  VERBATIM)
+add_dependencies(gtasa_platform gtasa_3ds_build_id)
 set_property(SOURCE ${PLATFORM_GAME_SOURCES} APPEND PROPERTY COMPILE_OPTIONS ${GAME_CXX_OPTIONS})
 # libctru's enum sizes for its struct layouts
 set_property(SOURCE source/ctru_abi_3ds.c APPEND PROPERTY COMPILE_OPTIONS -fshort-enums)
@@ -259,6 +291,9 @@ set(GTASA_CIA_RSF ${CMAKE_CURRENT_SOURCE_DIR}/packaging/container.rsf)
 set(GTASA_CIA_ICON ${CMAKE_CURRENT_SOURCE_DIR}/packaging/icon.png)
 # Title ids avoid the reference ports (0x2F60-0x2F62, 0xF5A35, 0xF5A37).
 set(GTASA_CIA_UNIQUE_ID 0xF8A5A)
+# task-8.10: the build text names the installed title
+set_property(SOURCE source/osw_3ds.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+             GTASA_3DS_CIA_UNIQUE_ID=${GTASA_CIA_UNIQUE_ID})
 set(GTASA_CIA_PRODUCT_CODE CTR-P-SA3D)
 find_program(GTASA_MAKEROM_EXECUTABLE NAMES makerom HINTS $ENV{DEVKITPRO}/tools/bin)
 find_program(GTASA_SMDHTOOL_EXECUTABLE NAMES smdhtool HINTS $ENV{DEVKITPRO}/tools/bin)
