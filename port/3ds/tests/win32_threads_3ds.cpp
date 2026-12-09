@@ -19,6 +19,8 @@
 // - the kernel handle signals only after that exit
 // - threadGetHandle answers ~0 once finished is set
 // - each block freed once, by another thread, after its end
+// - the creator stores the handle after the svc returns
+// - a higher-priority worker runs first, until it blocks
 
 struct Thread_tag {
     pthread_t pthread;
@@ -29,6 +31,10 @@ struct Thread_tag {
     volatile bool finished;
     volatile bool ended;
     volatile int freed;
+    // 0 until threadCreate stores it
+    volatile Handle handle;
+    // Waited on something: the creator runs
+    volatile bool blocked;
 };
 
 extern "C" HANDLE PortCreateThreadCore2(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter, DWORD flags,
@@ -65,6 +71,13 @@ void *Begin(void *argument)
     return NULL;
 }
 
+// A worker that waits lets its creator run
+void Blocks()
+{
+    if (current)
+        current->blocked = true;
+}
+
 Thread_tag *Lookup(Handle handle)
 {
     pthread_mutex_lock(&registryLock);
@@ -92,6 +105,12 @@ Thread threadCreate(ThreadFunc entry, void *argument, size_t, int, int, bool det
         return NULL;
     }
     pthread_detach(thread->pthread);
+    // svcCreateThread's wrapper stores the handle last
+    unsigned long long start = NowNs();
+    while (!thread->finished && !thread->blocked && NowNs() - start < 1000000000ull)
+        usleep(50);
+    __sync_synchronize();
+    thread->handle = (Handle)thread->index;
     return thread;
 }
 
@@ -128,7 +147,7 @@ void threadFree(Thread thread)
 // libctru: ~0 once finished is set
 Handle threadGetHandle(Thread thread)
 {
-    return thread->finished ? ~(Handle)0 : (Handle)thread->index;
+    return thread->finished ? ~(Handle)0 : thread->handle;
 }
 
 Result svcWaitSynchronization(Handle handle, s64 nanoseconds)
@@ -153,6 +172,7 @@ Result svcSetThreadPriority(Handle, s32)
 
 void svcSleepThread(int64_t nanoseconds)
 {
+    Blocks();
     usleep((useconds_t)(nanoseconds / 1000));
 }
 
@@ -180,8 +200,10 @@ void LightLock_Init(LightLock *lock)
 
 void LightLock_Lock(LightLock *lock)
 {
-    while (__sync_lock_test_and_set(lock, 1))
+    while (__sync_lock_test_and_set(lock, 1)) {
+        Blocks();
         sched_yield();
+    }
 }
 
 void LightLock_Unlock(LightLock *lock)
@@ -198,6 +220,7 @@ void CondVar_Init(CondVar *cv)
 int CondVar_WaitTimeout(CondVar *cv, LightLock *lock, s64 timeout_ns)
 {
     int seen = __sync_fetch_and_add(cv, 0);
+    Blocks();
     LightLock_Unlock(lock);
     unsigned long long start = NowNs();
     int timedOut = 0;

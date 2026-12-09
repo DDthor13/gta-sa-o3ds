@@ -54,6 +54,8 @@ volatile unsigned rotationUs;
 volatile bool rotationDone;
 // task-6.63: the worker, freed when its file is taken
 Thread rotateThread;
+// task-6.63: the creator holds it across threadCreate
+LightLock rotateGate;
 
 void EnsureUserDirectory()
 {
@@ -148,8 +150,12 @@ void RotateMain(void *worker)
     rotatedFile = file;
     rotationUs = (unsigned)((svcGetSystemTick() - start) / (SYSCLOCK_ARM11 / 1000000));
     // task-6.63: listed before done, freed by the taker
-    if (worker)
+    // - past the gate the handle is stored
+    if (worker) {
+        LightLock_Lock(&rotateGate);
+        LightLock_Unlock(&rotateGate);
         PortThreadRetire(threadGetCurrent());
+    }
     __sync_synchronize();
     rotationDone = true;
 }
@@ -168,9 +174,12 @@ void StartRotation()
     //     return;
     // if (core != -2 && threadCreate(RotateMain, NULL, ROTATE_STACK_BYTES, ROTATE_PRIORITY, -2, true))
     //     return;
+    // task-6.63: held until the handle is stored
+    LightLock_Lock(&rotateGate);
     rotateThread = threadCreate(RotateMain, &rotateThread, ROTATE_STACK_BYTES, ROTATE_PRIORITY, core, false);
     if (!rotateThread && core != -2)
         rotateThread = threadCreate(RotateMain, &rotateThread, ROTATE_STACK_BYTES, ROTATE_PRIORITY, -2, false);
+    LightLock_Unlock(&rotateGate);
     if (rotateThread)
         return;
     // No thread: rotate here, as before
@@ -287,6 +296,7 @@ void LockDiagnostics()
 {
     if (!diagnosticReady) {
         LightLock_Init(&diagnosticLock);
+        LightLock_Init(&rotateGate);
         diagnosticReady = true;
     }
     LightLock_Lock(&diagnosticLock);

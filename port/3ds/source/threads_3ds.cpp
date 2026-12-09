@@ -102,6 +102,8 @@ namespace {
 // task-6.63: ended threads awaiting a free
 // - the handle is taken while the thread runs
 // - threadGetHandle answers ~0 once finished is set
+// - svcCreateThread's wrapper stores it in the creator
+// - a higher-priority thread can run before that store
 struct RetiredThread {
     Thread thread;
     Handle handle;
@@ -128,6 +130,11 @@ bool PortThreadRetire(Thread thread)
     if (!thread)
         return false;
     RetiredThread entry = {thread, threadGetHandle(thread)};
+    // No wait could end on these
+    // - 0: the creator has not stored it yet
+    // - ~0: finished already set
+    if (entry.handle == 0 || entry.handle == ~(Handle)0)
+        return false;
     bool listed = false;
     LightLock_Lock(&retiredLock);
     for (int i = 0; i < RETIRED_SLOTS && !listed; i++) {

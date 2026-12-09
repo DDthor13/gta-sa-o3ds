@@ -10,6 +10,7 @@
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <vector>
 
 namespace {
 
@@ -32,6 +33,11 @@ bool inWorker;
 Thread retiredThread;
 int sleeps;
 int lineNumber;
+// task-6.63: locks held now, and at the create
+// - the worker lists itself past a create-time lock
+std::vector<LightLock *> heldLocks;
+std::vector<LightLock *> heldAtCreate;
+bool passedGate;
 
 #define CHECK(condition) do { if (!(condition)) { printf("FAIL line %d: %s\n", __LINE__, #condition); failures++; } } while (0)
 
@@ -172,8 +178,31 @@ void TestNoThread()
 extern "C" {
 
 void LightLock_Init(LightLock *) {}
-void LightLock_Lock(LightLock *) {}
-void LightLock_Unlock(LightLock *) {}
+
+// The worker never meets a held lock here
+void LightLock_Lock(LightLock *lock)
+{
+    bool held = false;
+    for (size_t i = 0; i < heldLocks.size(); i++)
+        held = held || heldLocks[i] == lock;
+    if (inWorker) {
+        CHECK(!held);
+        for (size_t i = 0; i < heldAtCreate.size(); i++)
+            passedGate = passedGate || heldAtCreate[i] == lock;
+    }
+    heldLocks.push_back(lock);
+}
+
+void LightLock_Unlock(LightLock *lock)
+{
+    for (size_t i = heldLocks.size(); i-- > 0;) {
+        if (heldLocks[i] == lock) {
+            heldLocks.erase(heldLocks.begin() + i);
+            return;
+        }
+    }
+    CHECK(!"unlock of a lock not held");
+}
 
 u64 osGetTime()
 {
@@ -207,6 +236,9 @@ Thread threadCreate(ThreadFunc entrypoint, void *arg, size_t, int, int, bool det
     if (refuseThreads)
         return NULL;
     startedThreads++;
+    // task-6.63: its handle is stored once this returns
+    heldAtCreate = heldLocks;
+    passedGate = false;
     pendingEntry = entrypoint;
     pendingArgument = arg;
     return (Thread)&pendingEntry;
@@ -229,6 +261,7 @@ bool PortThreadRetire(Thread thread)
 {
     CHECK(inWorker);
     CHECK(thread == (Thread)&pendingEntry);
+    CHECK(passedGate);
     retiredThreads++;
     retiredThread = thread;
     return true;

@@ -61,10 +61,12 @@ void Reset()
 // task-6.63: an ending thread, libctru's and the kernel's view
 // - finished: set by threadExit before the exit
 // - ended: the kernel handle is signaled
+// - stored: the creator wrote the handle after the svc
 struct Thread_tag {
     bool finished;
     bool ended;
     int freed;
+    bool stored;
 };
 
 namespace {
@@ -77,15 +79,19 @@ void ResetEnding()
         ending[i].finished = false;
         ending[i].ended = false;
         ending[i].freed = 0;
+        ending[i].stored = true;
     }
 }
 
 }  // namespace
 
 // libctru: ~0 once finished is set
+// - task-6.63: 0 until the creator stores it
 extern "C" Handle threadGetHandle(Thread thread)
 {
-    return thread->finished ? ~(Handle)0 : (Handle)(thread - ending) + 1;
+    if (thread->finished)
+        return ~(Handle)0;
+    return thread->stored ? (Handle)(thread - ending) + 1 : 0;
 }
 
 // Signaled only once the kernel ended the thread
@@ -345,6 +351,19 @@ void Reaping()
     // Not listed: nothing to wait for
     PortThreadReap(third);
     CHECK(third->freed == 1);
+    CHECK(lockDepth == 0);
+
+    // No wait could end: not stored, or finished
+    ResetEnding();
+    ending[0].stored = false;
+    CHECK(!PortThreadRetire(&ending[0]));
+    ending[1].finished = true;
+    CHECK(!PortThreadRetire(&ending[1]));
+    End(&ending[0]);
+    End(&ending[1]);
+    PortThreadReap(NULL);
+    CHECK(ending[0].freed == 0);
+    CHECK(ending[1].freed == 0);
     CHECK(lockDepth == 0);
 
     // A full list leaves the thread unfreed

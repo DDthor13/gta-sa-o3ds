@@ -231,6 +231,7 @@ void ThreadMain(void *parameter)
     ThreadHandle *thread = static_cast<ThreadHandle *>(parameter);
     currentThread = thread;
     thread->stackMeasured = thread->stackWatermark.bottom != NULL;
+    // task-6.63: also the start gate, see CreateThreadAt
     WaitWhileSuspended();
     LightLock_Lock(&thread->lock);
     bool terminate = thread->terminateRequested;
@@ -442,6 +443,10 @@ static HANDLE CreateThreadAt(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID 
         return NULL;
     }
     PortMemoryWorkerStackPrepare(&thread->stackWatermark, thread->stackSize);
+    // task-6.63: held until the handle is stored
+    // - a higher-priority worker may run first
+    // - it waits in WaitWhileSuspended, before retiring
+    LightLock_Lock(&thread->lock);
     // task-8.9: superseded, no core 0 fallback
     // thread->thread = threadCreate(ThreadMain, thread, thread->stackSize, priority, core, true);
     // task-6.63: superseded, a detached exit frees its running stack
@@ -452,13 +457,15 @@ static HANDLE CreateThreadAt(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID 
                                                    false, &thread->stackWatermark)
                                 : threadCreate(ThreadMain, thread, thread->stackSize, priority, core, false);
     if (!thread->thread) {
+        LightLock_Unlock(&thread->lock);
         PortMemoryWorkerStackCancel(&thread->stackWatermark);
         PortMemoryWorkerStackFree(thread->stackSize);
         delete thread;
         lastError = 31;
         return NULL;
     }
-    LightLock_Lock(&thread->lock);
+    // task-6.63: superseded, locked only after the create
+    // LightLock_Lock(&thread->lock);
     thread->started = true;
     LightLock_Unlock(&thread->lock);
     if (id)

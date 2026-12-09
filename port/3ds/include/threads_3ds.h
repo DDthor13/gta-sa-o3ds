@@ -33,6 +33,9 @@ int PortThreadCore(PortThread which);
 // - the kernel handle signals only after the exit
 // The ending thread lists itself; false: list full
 // - keeps the handle: threadGetHandle fails once finished
+// - the creator stores the handle after svcCreateThread returns
+// - so the thread first passes a gate the creator held
+// - false also for a handle not stored or finished
 bool PortThreadRetire(struct Thread_tag *thread);
 // Other threads: frees the listed threads that ended
 // - waitFor, if listed, is waited for and freed
