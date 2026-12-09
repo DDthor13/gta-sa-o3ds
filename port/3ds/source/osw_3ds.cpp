@@ -479,6 +479,7 @@ extern "C" BOOL WINAPI SetCursorPos(int, int)
 int main(int, char **)
 {
     bool firstRun = true;
+    bool menuMemoryLogged = false;
     RwV2d pos;
 
     PortDiagEvent("startup", "native citro3d");
@@ -575,9 +576,15 @@ int main(int, char **)
                 PortDiagEvent("state", "GS_FRONTEND");
                 PortMemorySnapshot("frontend");
                 CLoadingScreen::DoPCTitleFadeOut();
+                CLoadingScreen::Shutdown(false);
+                PortMemorySnapshot("splash release");
                 break;
             case GS_FRONTEND:
                 RsEventHandler(rsFRONTENDIDLE, NULL);
+                if (!menuMemoryLogged) {
+                    PortMemorySnapshot("menu");
+                    menuMemoryLogged = true;
+                }
                 // task-6.1: superseded automatic frontend exit.
                 // FrontEndMenuManager.m_field5c = false;
                 // CTimer::EndUserPause();
