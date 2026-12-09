@@ -200,7 +200,13 @@ static bool bLoadVehiclesWhenLoadingScene = true;
 #define STREAMING_HIGH_CAMERA_HEIGHT 50.0f  // real name unknown
 // AddModelsToRequestList's and InstanceLoadedModels' reach round the camera, on the main map and in an interior. Real
 // names unknown: Android has the literals
+#ifdef PLATFORM_3DS
+// task-8.7: the detail ring follows the run-time draw distance scale
+#include "draw_distance_3ds.h"
+#define STREAMING_RADIUS (80.0f * PortDrawDistanceScale())  // real name unknown
+#else
 #define STREAMING_RADIUS 80.0f  // real name unknown
+#endif
 #define STREAMING_INTERIOR_RADIUS 40.0f  // real name unknown
 // the fewest zone ped models StreamZoneModels loads and RemoveLeastUsedModel keeps, and the fewest vehicle models it
 // keeps on the main map, or with the camera high or in an interior. Real names unknown: Android has the literals
@@ -572,6 +578,11 @@ void CStreaming::AddModelsToRequestList(const CVector &posn, uint32 reqFlag)
     MaxY = posn.y + radius;
 
     int32 visAreaSector = radius / 50.0f;
+#ifdef PLATFORM_3DS
+    // task-8.7: a radius below one sector would otherwise load whole neighbours
+    if (visAreaSector < 1)
+        visAreaSector = 1;
+#endif
 
     nMiddleX = SECTOR_FROM_COORD(posn.x);
     nMiddleY = SECTOR_FROM_COORD(posn.y);
@@ -844,6 +855,28 @@ void CStreaming::RequestModel(int32 index, int32 flags)
     }
 }
 
+#ifdef PLATFORM_3DS
+// task-6.28: dictionaries charge the texture pool instead
+// - the counter keeps models and other heap resources
+static bool ChargesStreamingCounter(int32 index)
+{
+    return index < RESOURCE_ID_TXD || index >= RESOURCE_ID_COL;
+}
+
+// task-6.28: texture pool room before a dictionary loads
+// - least recently used first, as MakeSpaceFor
+// - queued releases count as free
+// - nothing removable: creation substitutes white
+static void MakeTexturePoolSpaceFor(int32 bytes)
+{
+    while (PortMemoryTexturePoolFree() < (size_t)bytes + GTASA_3DS_TEXTURE_POOL_RESERVE)
+    {
+        if (!CStreaming::RemoveLeastUsedModel(STRFLAG_LOADSCENE))
+            return;
+    }
+}
+#endif
+
 void CStreaming::RemoveModel(int32 index)
 {
     if (ms_aInfoForModel[index].GetStatus() == STRINFO_NOTLOADED)
@@ -885,6 +918,9 @@ void CStreaming::RemoveModel(int32 index)
         else
             CTheScripts::StreamedScripts.RemoveStreamedScriptFromMemory(index - RESOURCE_ID_SCM);
 
+#ifdef PLATFORM_3DS
+        if (ChargesStreamingCounter(index))
+#endif
         ms_memoryUsed -= ms_aInfoForModel[index].GetCdSize() * CDSTREAM_SECTOR_SIZE;
 #ifdef PLATFORM_3DS
         PortMemoryStreamingResident(ms_memoryUsed);
@@ -1169,6 +1205,9 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
         pHasLoaded->SetStatus(STRINFO_LOADED);
         // Accepted as the original's: class U, maintainer 2026-11-20 on #3296 (was FAKEMATCH #2832).
         // ms_aInfoForModel[index] for Android's pHasLoaded, which then takes a stack slot
+#ifdef PLATFORM_3DS
+        if (ChargesStreamingCounter(index))
+#endif
         ms_memoryUsed += ms_aInfoForModel[index].GetCdSize() * CDSTREAM_SECTOR_SIZE;
 #ifdef PLATFORM_3DS
         PortMemoryStreamingResident(ms_memoryUsed);
@@ -1218,6 +1257,9 @@ bool CStreaming::FinishLoadingLargeFile(char *pBuffer, int32 index)
     RwStreamClose(pStream, &memInfo);
 
     ms_aInfoForModel[index].SetStatus(STRINFO_LOADED);
+#ifdef PLATFORM_3DS
+    if (ChargesStreamingCounter(index))
+#endif
     ms_memoryUsed += ms_aInfoForModel[index].GetCdSize() * CDSTREAM_SECTOR_SIZE;
 #ifdef PLATFORM_3DS
     PortMemoryStreamingResident(ms_memoryUsed);
@@ -1274,6 +1316,11 @@ bool CStreaming::ProcessLoadingChannel(int32 ch)
                     continue;
                 }
 
+#ifdef PLATFORM_3DS
+                if (!ChargesStreamingCounter(index))
+                    MakeTexturePoolSpaceFor(size * CDSTREAM_SECTOR_SIZE);
+                else
+#endif
                 if (index < RESOURCE_ID_IPL || index >= RESOURCE_ID_DAT)
                     MakeSpaceFor(size * CDSTREAM_SECTOR_SIZE);
 
@@ -2360,8 +2407,11 @@ void CStreaming::DeleteRwObjectsBehindCamera(int32 memory)
             }
         }
 
+#ifndef PLATFORM_3DS
+        // task-6.28: dictionaries no longer lower the counter
         if (RemoveLeastUsedTxds(memory))
             return;
+#endif
 
         for (j = nEnd; j != nStart; j -= direction)
         {

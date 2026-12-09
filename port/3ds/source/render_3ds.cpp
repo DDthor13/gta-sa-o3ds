@@ -64,7 +64,8 @@ const RwUInt32 FOG_RAMP_HEIGHT = 8;
 const int DVLE_IM2D = 0;
 const int DVLE_WORLD = 1;
 const RwUInt32 WHITE_TEXTURE_SIZE = 8;
-const size_t MAX_GPU_TEXTURE_BYTES = GTASA_3DS_TEXTURE_BUDGET;
+// task-6.28: superseded, the limit follows the heap split
+// const size_t MAX_GPU_TEXTURE_BYTES = GTASA_3DS_TEXTURE_BUDGET;
 const size_t MAX_LOCKED_TEXTURE_BYTES = GTASA_3DS_LOCKED_TEXTURE_BUDGET;
 const size_t MAX_TEXTURE_SOURCE_BYTES = GTASA_3DS_TEXTURE_CONVERSION_BUDGET;
 // Deferred bytes held between frames before waiting
@@ -405,11 +406,21 @@ void ReclaimBetweenFrames()
     releaseWaits++;
 }
 
+// task-6.28: queued bytes count as pool room
+void FreeQueuedTextureStorage(void *storage, size_t bytes)
+{
+    PortMemoryTextureDequeued(bytes);
+    FreeTextureStorage(storage, bytes);
+}
+
 // The GPU may read it until next frame
 // - accounting drops only at the real free
 void ReleaseTextureStorage(void *storage, size_t bytes)
 {
-    if (graphicsOpen && PortGpuReleaseDefer(FreeTextureStorage, storage, bytes)) {
+    // task-6.28: superseded
+    // if (graphicsOpen && PortGpuReleaseDefer(FreeTextureStorage, storage, bytes)) {
+    if (graphicsOpen && PortGpuReleaseDefer(FreeQueuedTextureStorage, storage, bytes)) {
+        PortMemoryTextureQueued(bytes);
         ReclaimBetweenFrames();
         return;
     }
@@ -668,6 +679,23 @@ bool DegradeTexture(RasterData *data, int maxLevel, bool alpha, size_t bytes)
 // task-6.8: set while a cache raster is created
 int pendingEtcFormat = -1;
 
+// task-6.28: room in the texture pool
+// - queued storage waits for submitted frames
+// - between frames: wait for the GPU, free it
+// - inside a frame: the open list may read it
+bool TexturePoolFits(size_t bytes)
+{
+    size_t budget = PortMemoryTextureBudget();
+    if (gpuTextureBytes <= budget && bytes <= budget - gpuTextureBytes)
+        return true;
+    if (frameActive || bytes > PortMemoryTexturePoolFree())
+        return false;
+    C3Di_RenderQueueWaitDone();
+    PortGpuReleaseFrameBegin();
+    releaseWaits++;
+    return gpuTextureBytes <= budget && bytes <= budget - gpuTextureBytes;
+}
+
 bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool alpha, bool degrade)
 {
     RwUInt32 width = PowerOfTwo(raster->width);
@@ -691,7 +719,9 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
         level0 = gpuFormat == GPU_ETC1A4 ? width * height : width * height / 2;
     }
     size_t bytes = C3D_TexCalcTotalSize(level0, maxLevel);
-    if (bytes > MAX_GPU_TEXTURE_BYTES - gpuTextureBytes) {
+    // task-6.28: superseded fixed cap
+    // if (bytes > MAX_GPU_TEXTURE_BYTES - gpuTextureBytes) {
+    if (!TexturePoolFits(bytes)) {
         if (degrade)
             return DegradeTexture(data, maxLevel, alpha, bytes);
         PortDiagFailure("texture gpu cap", NULL, 0);

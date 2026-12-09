@@ -41,5 +41,7 @@ struct Port3dsMappedState
 };
 
 void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output);
+// task-7.8: control name of a JOY button
+const char *Port3dsJoyButtonName(int joyButton);
 
 #endif

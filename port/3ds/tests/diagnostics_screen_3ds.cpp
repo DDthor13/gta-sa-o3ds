@@ -152,6 +152,10 @@ extern "C" void PortMemoryGetUsage(PortMemoryUsage *usage)
     usage->freeVram = 16384;
     usage->streamingResident = 2048;
     usage->streamingBuffers = 1024;
+    usage->streamingBudget = 20480 * 1024;
+    usage->textureUsed = 7168;
+    usage->textureQueued = 3072;
+    usage->textureBudget = 32768 * 1024;
     usage->failedAllocations = 0;
     usage->degradedTextures = 3;
     usage->degradedBytes = 5120;
@@ -182,8 +186,12 @@ int main()
     CHECK(Contains("heap free: 4 KiB, 0 failed"));
     CHECK(Contains("linear free: 8 KiB"));
     CHECK(Contains("VRAM free: 16 KiB"));
-    CHECK(Contains("stream: 2 + 1 KiB"));
-    CHECK(Contains("degraded: 3 tex, 5 KiB"));
+    // task-6.28: superseded single streaming figure
+    // CHECK(Contains("stream: 2 + 1 KiB"));
+    // CHECK(Contains("degraded: 3 tex, 5 KiB"));
+    CHECK(Contains("tex pool: 7/32768 KiB, 3 queued"));
+    CHECK(Contains("stream: 2/20480 KiB + 1 buf"));
+    CHECK(Contains("substituted: 3 tex, 5 KiB"));
     CHECK(flushCount == 2 && presentCount == 2);
     CHECK(memcmp(screenAtFlush, screen, sizeof(screen)) == 0);
 
@@ -219,6 +227,15 @@ int main()
     PortDiagScreenState("GS_PLAYING_GAME");
     CHECK(Contains("state: GS_PLAYING_GAME"));
     CHECK(Contains("grant 98304 of 126976 KiB (full)"));
+    CHECK(Contains("second failure errno=3 data/gta.dat"));
+
+    // task-8.7: the active scale stays on screen with the other rows
+    CHECK(!Contains("draw scale:"));
+    PortDiagScreenDrawDistance("0.700 file");
+    CHECK(Contains("draw scale: 0.700 file"));
+    hostNow = 6400;
+    PortDiagScreenState("GS_PLAYING_GAME");
+    CHECK(Contains("draw scale: 0.700 file"));
     CHECK(Contains("second failure errno=3 data/gta.dat"));
 
     CHECK(flushCount == presentCount);

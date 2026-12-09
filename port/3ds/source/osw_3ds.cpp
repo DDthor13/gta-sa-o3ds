@@ -14,10 +14,12 @@
 #include "platform/platform.h"
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
+#include "draw_distance_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "memory_3ds.h"
 #include "heap_split_3ds.h"
 #include "input_3ds.h"
+#include "input_script_3ds.h"
 #include "persistence_3ds.h"
 #include "Audio/AudioEngine.h"
 #include "Audio/AEStreamingChannel.h"
@@ -34,6 +36,8 @@
 #include "Core/World.h"
 #include "Core/controllerconfig.h"
 #include "Core/player.h"
+#include "Peds/PlayerPed.h"
+#include "Vehicles/Vehicle.h"
 #include "FrontEnd/Frontend.h"
 #include "FrontEnd/loadingscreen.h"
 #include "Renderer/PostEffects.h"
@@ -65,7 +69,9 @@ uint32_t __stacksize__ __attribute__((used, section(".data.__stacksize__"))) = G
 
 void PortMakeUserDirectories();
 bool PortTestNewGameRequested();
+int PortReadTestInputScript(char *text, unsigned size);
 bool PortTestFlushExplicitRequested();
+int PortReadDrawDistanceFile(char *text, unsigned size);
 
 namespace {
 
@@ -88,6 +94,13 @@ bool testControlLogged;
 int testControlFrames;
 CRunningScript *testScript;
 Int32 testScriptEnd;
+// task-7.9: scripted input from player control
+Port3dsInputScript testInput;
+bool testInputLoaded;
+bool testInputActive;
+uint32 testInputLast;
+uint32 testInputClock;
+int testInputStep;
 
 struct NativeButton
 {
@@ -151,6 +164,37 @@ void InitialiseNativeControls()
     CCamera::m_bUseMouse3rdPerson = false;
 }
 
+// task-7.8: controls that are not JOY buttons
+// - stick actions name the direction giving their pad state
+// - chords send keyboard events, see input_3ds.cpp
+struct NativeControlName
+{
+    e_ControllerAction action;
+    const char *name;
+};
+
+const NativeControlName nativeControlNames[] = {
+    {GO_FORWARD, "Circle Pad Up"},
+    {GO_BACK, "Circle Pad Down"},
+    {GO_LEFT, "Circle Pad Left"},
+    {GO_RIGHT, "Circle Pad Right"},
+    {VEHICLE_STEER_UP, "Circle Pad Up"},
+    {VEHICLE_STEER_DOWN, "Circle Pad Down"},
+    {VEHICLE_STEER_LEFT, "Circle Pad Left"},
+    {VEHICLE_STEER_RIGHT, "Circle Pad Right"},
+    {VEHICLE_TURRETLEFT, "C-Stick Left"},
+    {VEHICLE_TURRETRIGHT, "C-Stick Right"},
+    {VEHICLE_TURRETUP, "C-Stick Down"},
+    {VEHICLE_TURRETDOWN, "C-Stick Up"},
+    {PED_1RST_PERSON_LOOK_LEFT, "C-Stick Left"},
+    {PED_1RST_PERSON_LOOK_RIGHT, "C-Stick Right"},
+    {PED_1RST_PERSON_LOOK_UP, "C-Stick Down"},
+    {PED_1RST_PERSON_LOOK_DOWN, "C-Stick Up"},
+    {PED_WALK, "Select+D-Pad Up"},
+    {VEHICLE_RADIO_TRACK_SKIP, "Select+D-Pad Down"},
+    {VEHICLE_LOOKBEHIND, "ZL+ZR"},
+};
+
 CRunningScript *ScriptedCutsceneScript()
 {
     for (CRunningScript *script = CTheScripts::pActiveScripts; script; script = script->pNext)
@@ -195,10 +239,98 @@ void TestSkipUpdate()
     if (testControlFrames == CONTROL_FRAMES && !testControlLogged) {
         PortDiagEvent("test switch", "player control");
         testControlLogged = true;
+        // task-7.9: script time starts here
+        testInputActive = testInputLoaded;
+        testInputLast = CTimer::GetCurrentTimeInPauseMode();
+        testInputClock = 0;
+        testInputStep = -1;
     }
 }
 
+// task-7.9: script file beside the test switch
+void TestInputLoad()
+{
+    char text[8192];
+    int length = PortReadTestInputScript(text, sizeof(text));
+    if (length < 0)
+        return;
+    int line = length >= (int)sizeof(text) - 1 ? -1 : Port3dsParseInputScript(text, &testInput);
+    char detail[32];
+    if (line) {
+        if (line < 0)
+            snprintf(detail, sizeof(detail), "too large");
+        else
+            snprintf(detail, sizeof(detail), "line %d", line);
+        PortDiagEvent("test input: script error", detail);
+        return;
+    }
+    snprintf(detail, sizeof(detail), "%d steps", testInput.count);
+    PortDiagEvent("test input: script loaded", detail);
+    testInputLoaded = true;
+}
+
+// One line per step, before its input
+// - position, heading and speed of the player or vehicle
+// - camera heading, pad state of the last frame
+void TestInputLog(int step, unsigned elapsed)
+{
+    CPlayerPed *ped = FindPlayerPed();
+    CVehicle *vehicle = FindPlayerVehicle();
+    CPhysical *body = vehicle ? (CPhysical *)vehicle : (CPhysical *)ped;
+    CVector position(0.0f, 0.0f, 0.0f);
+    float heading = 0.0f;
+    float speed = 0.0f;
+    if (body) {
+        position = body->GetPosition();
+        heading = body->GetHeading() * 180.0f / PI;
+        speed = body->m_vecMoveSpeed.Magnitude() * 50.0f;
+    }
+    CVector forward = TheCamera.GetForward();
+    float camera = atan2f(-forward.x, forward.y) * 180.0f / PI;
+    float pitch = asinf(forward.z < -1.0f ? -1.0f : forward.z > 1.0f ? 1.0f : forward.z) * 180.0f / PI;
+    const CControllerState &pad = CPad::GetPad(0)->NewState;
+    char detail[224];
+    snprintf(detail, sizeof(detail),
+             "%d t=%u f=%u pos=%.1f,%.1f,%.1f head=%.0f cam=%.0f,%.0f veh=%d speed=%.2f ls=%d,%d rs=%d,%d "
+             "x=%d sq=%d tr=%d ci=%d menu=%d,%d",
+             step, elapsed, (unsigned)CTimer::m_FrameCounter, position.x, position.y, position.z, heading, camera, pitch,
+             vehicle ? (int)vehicle->GetModelIndex() : -1, speed, pad.LeftStickX, pad.LeftStickY, pad.RightStickX,
+             pad.RightStickY, pad.ButtonCross, pad.ButtonSquare, pad.ButtonTriangle, pad.ButtonCircle,
+             FrontEndMenuManager.m_field5c ? 1 : 0, FrontEndMenuManager.CurrentOption);
+    PortDiagEvent("test input: step", detail);
+}
+
+// Script state replaces native input
+void TestInputApply(Port3dsInputState *input)
+{
+    // Physics time in play, real time paused
+    uint32 now = CTimer::GetCurrentTimeInPauseMode();
+    testInputClock += TIMER_PAUSED ? now - testInputLast : CTimer::GetTimeElapsedInMilliseconds();
+    testInputLast = now;
+    unsigned elapsed = testInputClock;
+    int step = Port3dsInputScriptStep(testInput, testInputStep, elapsed);
+    if (step != testInputStep) {
+        testInputStep = step;
+        TestInputLog(step, elapsed);
+    }
+    if (step < 0)
+        memset(input, 0, sizeof(*input));
+    else
+        *input = testInput.steps[step].input;
+}
+
 }  // namespace
+
+// task-7.8: name of the New 3DS control
+const char *PortControlName(e_ControllerAction action, Int32 joyButton)
+{
+    if (joyButton != NO_JOYBUTTONS)
+        return Port3dsJoyButtonName(joyButton);
+    for (unsigned i = 0; i < sizeof(nativeControlNames) / sizeof(nativeControlNames[0]); i++)
+        if (nativeControlNames[i].action == action)
+            return nativeControlNames[i].name;
+    return NULL;
+}
 
 CGamma::CGamma() {}
 CGamma::~CGamma() {}
@@ -445,7 +577,12 @@ int CapturePad(unsigned int padID)
         InitialiseNativeControls();
 
     Port3dsMappedState mapped;
-    Port3dsMapInput(nativeInput, &mapped);
+    // task-7.9: superseded
+    // Port3dsMapInput(nativeInput, &mapped);
+    Port3dsInputState input = nativeInput;
+    if (testInputActive)
+        TestInputApply(&input);
+    Port3dsMapInput(input, &mapped);
     SendNativeActions(mapped.actions);
 
     DIJOYSTATE2 state;
@@ -571,11 +708,21 @@ int main(int, char **)
     if (testNewGame)
         PortDiagEvent("test switch", "new game");
     testSkip = testNewGame;
+    if (testNewGame)
+        TestInputLoad();
     // task-8.6: frame end without whole-heap flush
     bool flushExplicit = PortTestFlushExplicitRequested();
     if (flushExplicit)
         PortDiagEvent("test switch", "flush explicit");
     PortGpuSetExplicitFlush(flushExplicit);
+    // task-8.7: optional draw distance scale
+    char drawDistanceFile[32];
+    bool drawDistanceFound = PortReadDrawDistanceFile(drawDistanceFile, sizeof(drawDistanceFile)) >= 0;
+    PortDrawDistanceLoad(drawDistanceFound ? drawDistanceFile : NULL);
+    char drawDistanceText[48];
+    PortDrawDistanceDescribe(drawDistanceText, sizeof(drawDistanceText));
+    PortDiagEvent("draw distance", drawDistanceText);
+    PortDiagScreenDrawDistance(drawDistanceText);
     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR) {
         PortDiagFailure("startup initialize", "rsINITIALIZE", 0);
         return 1;
