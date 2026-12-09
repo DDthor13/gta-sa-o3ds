@@ -10,6 +10,7 @@
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <vector>
 
 namespace {
 
@@ -27,8 +28,19 @@ ThreadFunc pendingEntry;
 void *pendingArgument;
 int createCalls;
 bool refuseThreads;
+// task-6.63: workers started, listed by themselves, freed
+int startedThreads;
+int retiredThreads;
+int freedThreads;
+bool inWorker;
+Thread retiredThread;
 int sleeps;
 int lineNumber;
+// task-6.63: locks held now, and at the create
+// - the worker lists itself past a create-time lock
+std::vector<LightLock *> heldLocks;
+std::vector<LightLock *> heldAtCreate;
+bool passedGate;
 
 #define CHECK(condition) do { if (!(condition)) { printf("FAIL line %d: %s\n", __LINE__, #condition); failures++; } } while (0)
 
@@ -50,8 +62,10 @@ void RunWorker()
 {
     ThreadFunc entry = pendingEntry;
     pendingEntry = NULL;
+    inWorker = true;
     if (entry)
         entry(pendingArgument);
+    inWorker = false;
 }
 
 // One numbered event of about 120 bytes
@@ -108,9 +122,11 @@ void TestRotationOffThread()
     RunWorker();
     CHECK(ReadFile(PREVIOUS_LOG_PATH) == first);
     CHECK(ReadFile(LOG_PATH).empty());
+    CHECK(freedThreads == startedThreads - 1);
 
     // The next line takes the waiting ones along
     NumberedEvent();
+    CHECK(freedThreads == startedThreads);
     std::string second = ReadFile(LOG_PATH);
     CHECK(second.find("log rotated: worker=") != std::string::npos);
     CHECK(second.find("report: while rotating") != std::string::npos);
@@ -127,6 +143,7 @@ void TestExitWaits()
     PortDiagEvent("clean exit", "test");
     CHECK(sleeps > 0);
     CHECK(pendingEntry == NULL);
+    CHECK(freedThreads == startedThreads);
     std::string current = ReadFile(LOG_PATH);
     CHECK(current.find("clean exit: test") != std::string::npos);
     std::string previous = ReadFile(PREVIOUS_LOG_PATH);
@@ -140,6 +157,7 @@ void TestFailureWaits()
     int slept = sleeps;
     PortDiagFailure("open", "sdmc:/missing", 2);
     CHECK(sleeps > slept);
+    CHECK(freedThreads == startedThreads);
     CHECK(ReadFile(LOG_PATH).find("open failed errno=2 path=sdmc:/missing") != std::string::npos);
 }
 
@@ -150,6 +168,7 @@ void TestNoThread()
     FillUntilRotation();
     // Rotated on the writing thread instead
     CHECK(pendingEntry == NULL);
+    CHECK(freedThreads == startedThreads);
     std::string previous = ReadFile(PREVIOUS_LOG_PATH);
     CHECK(previous.compare(0, before.size(), before) == 0);
     NumberedEvent();
@@ -342,8 +361,31 @@ void TestMeasurementOpenFailure()
 extern "C" {
 
 void LightLock_Init(LightLock *) {}
-void LightLock_Lock(LightLock *) {}
-void LightLock_Unlock(LightLock *) {}
+
+// The worker never meets a held lock here
+void LightLock_Lock(LightLock *lock)
+{
+    bool held = false;
+    for (size_t i = 0; i < heldLocks.size(); i++)
+        held = held || heldLocks[i] == lock;
+    if (inWorker) {
+        CHECK(!held);
+        for (size_t i = 0; i < heldAtCreate.size(); i++)
+            passedGate = passedGate || heldAtCreate[i] == lock;
+    }
+    heldLocks.push_back(lock);
+}
+
+void LightLock_Unlock(LightLock *lock)
+{
+    for (size_t i = heldLocks.size(); i-- > 0;) {
+        if (heldLocks[i] == lock) {
+            heldLocks.erase(heldLocks.begin() + i);
+            return;
+        }
+    }
+    CHECK(!"unlock of a lock not held");
+}
 
 u64 osGetTime()
 {
@@ -362,12 +404,24 @@ void svcSleepThread(int64_t)
     RunWorker();
 }
 
+// task-6.63: the worker's thread while it runs
+Thread threadGetCurrent()
+{
+    return inWorker ? (Thread)&pendingEntry : NULL;
+}
+
 Thread threadCreate(ThreadFunc entrypoint, void *arg, size_t, int, int, bool detached)
 {
     createCalls++;
-    CHECK(detached);
+    // task-6.63: superseded, the worker was detached
+    // CHECK(detached);
+    CHECK(!detached);
     if (refuseThreads)
         return NULL;
+    startedThreads++;
+    // task-6.63: its handle is stored once this returns
+    heldAtCreate = heldLocks;
+    passedGate = false;
     pendingEntry = entrypoint;
     pendingArgument = arg;
     return (Thread)&pendingEntry;
@@ -383,6 +437,26 @@ const char *PortGameUserDirectory()
 int PortThreadCore(PortThread)
 {
     return -1;
+}
+
+// task-6.63: only the worker lists itself
+bool PortThreadRetire(Thread thread)
+{
+    CHECK(inWorker);
+    CHECK(thread == (Thread)&pendingEntry);
+    CHECK(passedGate);
+    retiredThreads++;
+    retiredThread = thread;
+    return true;
+}
+
+// The taker frees the listed worker
+void PortThreadReap(Thread waitFor)
+{
+    CHECK(waitFor == retiredThread);
+    CHECK(retiredThreads == freedThreads + 1);
+    retiredThread = NULL;
+    freedThreads++;
 }
 
 int main()
