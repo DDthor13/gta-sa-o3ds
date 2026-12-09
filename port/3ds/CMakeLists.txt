@@ -158,6 +158,7 @@ set(PLATFORM_GAME_SOURCES
   ${LINUX_PORT}/stubs/usertracks_null.cpp)
 add_library(gtasa_platform OBJECT
   ${PLATFORM_GAME_SOURCES}
+  source/gpu_release_3ds.cpp
   ${LINUX_PORT}/platform/crt.c
   ${LINUX_PORT}/stubs/movie_null.cpp
   ${LINUX_PORT}/stubs/render_null.cpp)

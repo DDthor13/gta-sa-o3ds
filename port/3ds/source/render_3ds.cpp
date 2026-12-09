@@ -1,3 +1,7 @@
+// Console rules the emulator does not enforce:
+// - shaders write each output once, whole
+// - FlushForGpu before the GPU reads a buffer
+// - BindTexture never binds NULL on any unit
 #include <3ds.h>
 #include <citro3d.h>
 
@@ -11,11 +15,14 @@
 #include <map>
 
 #include "diagnostics_3ds.h"
+#include "gpu_release_3ds.h"
 #include "memory_3ds.h"
 
 extern "C" {
 #include "im2d_shbin.h"
 RwDevice *_rwDeviceGetHandle(void);
+// citro3d internal: waits for submitted GPU work
+void C3Di_RenderQueueWaitDone(void);
 }
 
 namespace {
@@ -37,6 +44,8 @@ const RwUInt32 WHITE_TEXTURE_SIZE = 8;
 const size_t MAX_GPU_TEXTURE_BYTES = GTASA_3DS_TEXTURE_BUDGET;
 const size_t MAX_LOCKED_TEXTURE_BYTES = GTASA_3DS_LOCKED_TEXTURE_BUDGET;
 const size_t MAX_TEXTURE_SOURCE_BYTES = GTASA_3DS_TEXTURE_CONVERSION_BUDGET;
+// Deferred bytes held between frames before waiting
+const size_t MAX_DEFERRED_RELEASE_BYTES = 2 * 1024 * 1024;
 const RwUInt32 D3DFMT_A8R8G8B8 = 21;
 const RwUInt32 D3DFMT_X8R8G8B8 = 22;
 const RwUInt32 D3DFMT_R5G6B5 = 23;
@@ -141,6 +150,7 @@ bool graphicsOpen;
 bool frameActive;
 unsigned presentedFrames;
 unsigned droppedDraws;
+unsigned releaseWaits;
 float commandPeak;
 int projectionUniform;
 
@@ -193,12 +203,50 @@ void ReleasePixels(RasterData &data)
     }
 }
 
+// Free texture storage the GPU finished with
+// - raster textures are 2D in linear memory
+void FreeTextureStorage(void *storage, size_t bytes)
+{
+    linearFree(storage);
+    gpuTextureBytes -= bytes;
+    PortMemoryTextureFree(bytes, false);
+}
+
+// Bound deferred storage between frames
+// - only submitted frames can read it then
+// - wait for them, then release everything
+void ReclaimBetweenFrames()
+{
+    PortGpuReleaseStats stats;
+    PortGpuReleaseStatsGet(&stats);
+    if (frameActive || stats.pendingBytes <= MAX_DEFERRED_RELEASE_BYTES)
+        return;
+    C3Di_RenderQueueWaitDone();
+    PortGpuReleaseFrameBegin();
+    releaseWaits++;
+}
+
+// The GPU may read it until next frame
+// - accounting drops only at the real free
+void ReleaseTextureStorage(void *storage, size_t bytes)
+{
+    if (graphicsOpen && PortGpuReleaseDefer(FreeTextureStorage, storage, bytes)) {
+        ReclaimBetweenFrames();
+        return;
+    }
+    if (graphicsOpen)
+        PortDiagFailure("gpu release queue", NULL, 0);
+    FreeTextureStorage(storage, bytes);
+}
+
 void ReleaseRaster(RasterData &data)
 {
     if (data.allocated) {
-        gpuTextureBytes -= data.gpuBytes;
-        C3D_TexDelete(&data.texture);
-        PortMemoryTextureFree(data.gpuBytes, false);
+        // task-6.14: superseded
+        // gpuTextureBytes -= data.gpuBytes;
+        // C3D_TexDelete(&data.texture);
+        // PortMemoryTextureFree(data.gpuBytes, false);
+        ReleaseTextureStorage(data.texture.data, data.gpuBytes);
         data.allocated = false;
         data.gpuBytes = 0;
     }
@@ -224,6 +272,15 @@ RwUInt32 TexelOffset(const C3D_Tex &texture, RwUInt32 level, RwUInt32 x, RwUInt3
     RwUInt32 width = (RwUInt32)texture.width >> level;
     RwUInt32 height = (RwUInt32)texture.height >> level;
     return TiledOffset(x, height - 1 - y, width);
+}
+
+// Make CPU writes visible to the GPU
+// - every linear buffer the GPU reads goes through here
+// - call it before the draw that reads the buffer
+void FlushForGpu(const void *data, size_t bytes)
+{
+    if (data && bytes)
+        GSPGPU_FlushDataCache(data, bytes);
 }
 
 void WriteTexel(RasterData *data, RwUInt32 level, RwUInt32 x, RwUInt32 y, RwUInt32 width,
@@ -264,7 +321,7 @@ void UploadRGBA(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt3
             WriteTexel(data, level, x, y, width, pixel[2], pixel[1], pixel[0], data->alpha ? pixel[3] : 255);
         }
     }
-    GSPGPU_FlushDataCache(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
+    FlushForGpu(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
     TextureContentsChanged(data);
 }
 
@@ -378,7 +435,7 @@ void FillGpuTexture(RasterData *data)
         for (RwUInt32 y = 0; y < data->texture.height >> level; y++)
             for (RwUInt32 x = 0; x < data->texture.width >> level; x++)
                 WriteTexel(data, level, x, y, data->texture.width, 255, 255, 255, 255);
-    GSPGPU_FlushDataCache(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
+    FlushForGpu(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
 }
 
 void ReadbackRGBA(RasterData *data, RwUInt32 level, RwUInt8 *destination, RwUInt32 width, RwUInt32 height)
@@ -567,6 +624,8 @@ void ShutdownGraphics()
     topTarget = NULL;
     DeleteWhiteTexture();
     C3D_Fini();
+    // C3D_Fini waited for the GPU
+    PortGpuReleaseFrameBegin();
     gfxExit();
     graphicsOpen = false;
     frameActive = false;
@@ -659,6 +718,14 @@ GPU_TEXTURE_WRAP_PARAM WrapMode(RwTextureAddressMode mode)
 //                   StencilOperation(state.stencilPass));
 // }
 
+// Bind a texture, never NULL
+// - citro3d reads a unit's type through the pointer
+// - a NULL there aborts on the console
+void BindTexture(int unit, C3D_Tex *texture)
+{
+    C3D_TexBind(unit, texture ? texture : &whiteTexture);
+}
+
 // Bind a raster texture, or white for none
 void ApplyTexture(RasterData *data)
 {
@@ -675,7 +742,7 @@ void ApplyTexture(RasterData *data)
     }
     // Sampler changes need a rebind too
     if (!native.textureValid || texture != native.texture || texture->param != param) {
-        C3D_TexBind(0, texture);
+        BindTexture(0, texture);
         native.texture = texture;
         native.textureValid = true;
     }
@@ -1066,7 +1133,7 @@ void ForgetBoundRaster(RwRaster *raster, RasterData *data)
         bound = bound->parent;
     }
     if (data && native.texture == &data->texture) {
-        C3D_TexBind(0, &whiteTexture);
+        BindTexture(0, &whiteTexture);
         native.texture = &whiteTexture;
     }
 }
@@ -1188,6 +1255,12 @@ void ReportCommandBuffer()
              (unsigned long)(usage * GX_COMMAND_BUFFER_BYTES), (unsigned long)(commandPeak * GX_COMMAND_BUFFER_BYTES),
              (unsigned long)GX_COMMAND_BUFFER_BYTES, droppedDraws);
     PortDiagEvent("renderer", detail);
+    PortGpuReleaseStats release;
+    PortGpuReleaseStatsGet(&release);
+    snprintf(detail, sizeof(detail), "release pending=%lu bytes=%lu peak=%lu peakBytes=%lu released=%lu waits=%u",
+             (unsigned long)release.pending, (unsigned long)release.pendingBytes, (unsigned long)release.peak,
+             (unsigned long)release.peakBytes, release.released, releaseWaits);
+    PortDiagEvent("renderer", detail);
 }
 
 RwBool RasterShow(void *, void *, RwInt32)
@@ -1215,6 +1288,8 @@ RwBool CameraBegin(void *, void *, RwInt32)
     if (!frameActive) {
         if (!C3D_FrameBegin(C3D_FRAME_SYNCDRAW))
             return FALSE;
+        // Previous frame done; free what it read
+        PortGpuReleaseFrameBegin();
         frameActive = true;
         InvalidateNativeState();
         C3D_RenderTargetClear(topTarget, C3D_CLEAR_ALL, 0x000000ff, 0);
