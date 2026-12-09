@@ -3,9 +3,11 @@
 import importlib.util
 from pathlib import Path
 import struct
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location("emulator_run", ROOT / "port" / "3ds" / "tools" / "emulator-run.py")
@@ -78,6 +80,59 @@ sdmc_directory=/private/assets/
             data = (output / name).read_bytes()
             self.assertTrue(data.startswith(b"\x89PNG\r\n\x1a\n"))
             self.assertEqual(struct.unpack(">II", data[16:24]), dimensions)
+
+    def test_new_game_marker_exists_only_inside_the_run(self):
+        profile = Path(self.temporary.name)
+        marker = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.NEW_GAME_MARKER
+        self.assertFalse(marker.exists())
+        with emulator_run.NewGameSwitch(profile, True):
+            self.assertTrue(marker.is_file())
+        self.assertFalse(marker.exists())
+        with self.assertRaises(RuntimeError):
+            with emulator_run.NewGameSwitch(profile, True):
+                raise RuntimeError("run failed")
+        self.assertFalse(marker.exists())
+
+    def test_disabled_switch_removes_a_stale_marker(self):
+        profile = Path(self.temporary.name)
+        emulator_run.set_new_game_marker(profile, True)
+        with emulator_run.NewGameSwitch(profile, False):
+            marker = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.NEW_GAME_MARKER
+            self.assertFalse(marker.exists())
+
+    def test_lock_path_is_shared_by_worktrees(self):
+        base = Path(self.temporary.name)
+        main = base / "main"
+        gitdir = main / ".git" / "worktrees" / "feature"
+        gitdir.mkdir(parents=True)
+        (gitdir / "commondir").write_text("../..\n", encoding="utf-8")
+        worktree = base / "elsewhere" / "feature"
+        worktree.mkdir(parents=True)
+        (worktree / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+        self.assertEqual(emulator_run.main_checkout_root(worktree), main.resolve())
+        self.assertEqual(emulator_run.main_checkout_root(main), main)
+        plain = base / "plain"
+        plain.mkdir()
+        self.assertEqual(emulator_run.main_checkout_root(plain), plain)
+
+    def test_new_game_selects_the_playing_marker(self):
+        argv = ["emulator-run.py", "--profile", self.temporary.name]
+        elf = Path(self.temporary.name) / "game.elf"
+        rom = Path(self.temporary.name) / "game.3dsx"
+        for path in (elf, rom):
+            path.write_text("", encoding="utf-8")
+        app = Path(self.temporary.name) / "Azahar.app" / "Contents" / "MacOS"
+        app.mkdir(parents=True)
+        (app / "azahar").write_text("", encoding="utf-8")
+        base = argv + ["--elf", str(elf), "--app", str(app.parent.parent), "--output", str(emulator_run.ROOT / "build" / "3ds" / "emulator" / "unit"), str(rom)]
+        with mock.patch.object(sys, "argv", base):
+            self.assertEqual(emulator_run.parse_args().marker, "state: GS_FRONTEND")
+        with mock.patch.object(sys, "argv", base + ["--new-game"]):
+            options = emulator_run.parse_args()
+        self.assertEqual(options.marker, "state: GS_PLAYING_GAME")
+        self.assertTrue(options.new_game)
+        with mock.patch.object(sys, "argv", base + ["--new-game", "--marker", "custom"]):
+            self.assertEqual(emulator_run.parse_args().marker, "custom")
 
 
 if __name__ == "__main__":
