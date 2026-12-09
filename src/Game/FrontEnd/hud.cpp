@@ -42,6 +42,12 @@ int IsInRange10To15(int n) // real name unknown: named from what it does; nothin
 #include "../Peds/PlayerPed.h"
 #include "hud_colour.h"
 #include "../Renderer/font.h"
+#ifdef PLATFORM_3DS
+// task-6.56: render time per stage
+#include "render_stage_3ds.h"
+#else
+#define PORT_RENDER(stage, statement) statement
+#endif
 #include "../RwStuff/TxdStore.h"
 #include "../RwStuff/handy.h"
 #include "../ModelInfo/ModelInfo.h"
@@ -1763,7 +1769,7 @@ void CHud::Draw()
         else
         {
             bDrawingVitalStats = false;
-            DrawRadar();
+            PORT_RENDER(PORT_RENDER_RADAR, DrawRadar());
         }
 
         static bool DisplayedHelperTextForTripSkip = false;

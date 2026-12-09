@@ -24,30 +24,6 @@ struct PortEntityScope {
     int record;
 };
 
-// task-6.53: source of draws outside entities
-// - the game's render sequence marks its stages
-// - a nested stage restores the outer one
-enum PortRestSource {
-    // Unmarked: 2D, mirrors, motion blur
-    PORT_REST_OTHER,
-    // Clouds, horizon, rain, sun reflection
-    PORT_REST_SKY,
-    // Renderer lists outside an entity scope
-    PORT_REST_WORLD,
-    PORT_REST_WATER,
-    // Static, stored and stencil shadows
-    PORT_REST_SHADOWS,
-    // CPlantMgr::Render
-    PORT_REST_GRASS,
-    PORT_REST_SKIDMARKS,
-    PORT_REST_CORONAS,
-    // g_fx.Render, the particle systems
-    PORT_REST_PARTICLES,
-    // The rest of RenderEffects
-    PORT_REST_EFFECTS,
-    PORT_REST_SOURCES
-};
-
 // Projected diameter counted as small, pixels
 #define GTASA_3DS_SMALL_PIXELS 4.0f
 
@@ -72,29 +48,7 @@ void PortVisibilityLeave(PortEntityScope outer);
 void PortVisibilityCull(bool culled);
 // One atomic's model triangles, to the current class
 void PortVisibilityModelTriangles(int triangles);
-// task-6.53: returns the outer source for Leave
-int PortRestEnter(int source);
-void PortRestLeave(int outer);
-
-class PortRestScope {
-public:
-    explicit PortRestScope(int source) : outer(PortRestEnter(source)) {}
-    ~PortRestScope() { PortRestLeave(outer); }
-
-private:
-    int outer;
-    PortRestScope(const PortRestScope &);
-    PortRestScope &operator=(const PortRestScope &);
-};
-
-// Runs one statement as a rest source
-#define PORT_REST(source, statement)                                                                                   \
-    do {                                                                                                               \
-        PortRestScope portRestScope(source);                                                                           \
-        statement;                                                                                                     \
-    } while (0)
 #else
-#define PORT_REST(source, statement) statement
 static inline bool PortVisibilityCounting()
 {
     return false;

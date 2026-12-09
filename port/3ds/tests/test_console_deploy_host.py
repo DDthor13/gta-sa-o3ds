@@ -256,6 +256,98 @@ class HostServerTests(unittest.TestCase):
         path.write_bytes(unit.make_cia(**fields))
         return path
 
+    def test_every_switch_and_the_scripted_input_land_on_the_card(self):
+        table = unit.console_deploy.SWITCHES
+        markers = [name for name, (kind, _) in table.items() if kind == "marker"]
+        for name in markers:
+            self.assertEqual(self.deploy("switch", "set", name)[0], 0, name)
+            self.assertEqual(self.server.gtasa("user", name).read_bytes(), b"", name)
+        self.assertEqual(self.deploy("switch", "set", "memory-caps", "32", "24")[0], 0)
+        self.assertEqual(self.server.gtasa("user", "memory-caps").read_bytes(), b"32 24\n")
+        code, out, err = self.deploy("switch", "list")
+        self.assertEqual((code, err), (0, ""), out)
+        for name in markers:
+            self.assertIn(f"{name}: present, 0 bytes", out)
+        self.assertIn("memory-caps: present, 6 bytes: 32 24", out)
+        for name in markers + ["memory-caps"]:
+            self.assertEqual(self.deploy("switch", "clear", name)[0], 0, name)
+        self.assertEqual([path.name for path in self.server.gtasa("user").iterdir()], [])
+        for source in sorted((ROOT / "port" / "3ds" / "tools").glob("*.input")):
+            code, out, err = self.deploy("script", "place", str(source), "--draw-distance", "0.8")
+            self.assertEqual((code, err), (0, ""), out)
+            self.assertEqual(sha(self.server.gtasa("user", "test-input")), sha(source), source.name)
+            self.assertEqual(self.server.gtasa("user", "test-new-game").read_bytes(), b"")
+            self.assertEqual(self.server.gtasa("user", "draw-distance").read_bytes(), b"0.8\n")
+            self.assertIn("steps placed", out)
+            code, out, _ = self.deploy("switch", "list")
+            self.assertIn(f"test-input: present, {source.stat().st_size} bytes,", out)
+            self.assertEqual(self.deploy("script", "remove")[0], 0)
+            self.assertFalse(self.server.gtasa("user", "test-input").exists())
+            self.assertFalse(self.server.gtasa("user", "test-new-game").exists())
+            self.assertTrue(self.server.gtasa("user", "draw-distance").exists())
+            self.assertEqual(self.deploy("switch", "clear", "draw-distance")[0], 0)
+        leftovers = [path.name for path in self.server.gtasa("user").rglob("*")]
+        self.assertEqual(leftovers, [])
+        long, short = ROOT / "port" / "3ds" / "tools" / "places.input", ROOT / "port" / "3ds" / "tools" / "tour.input"
+        self.assertGreater(long.stat().st_size, short.stat().st_size)
+        for source in (long, short):
+            self.assertEqual(self.deploy("script", "place", str(source))[0], 0)
+            self.assertEqual(sha(self.server.gtasa("user", "test-input")), sha(source))
+        self.assertEqual([path.name for path in self.server.gtasa("user").rglob(".*")], [])
+        code, out, err = self.deploy("script", "place", str(self.local / "missing.input"))
+        self.assertEqual(code, 2)
+
+    def test_backup_copies_stay_off_the_card_and_leftovers_go_only_with_yes(self):
+        game, _ = self.make_game(big=MIB)
+        backups = {"models/gta3.img.jpb": 300_000, "audio/streams/BEATS.jpb": 5000, "data/script/main.scm.jpb": 40,
+                   "data/maps/la.ide.BAK": 9}
+        for name, size in backups.items():
+            path = game / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(os.urandom(size))
+        code, out, err = self.deploy("--dry-run", "sync-data", "--game-dir", str(game))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn(f"left out by name, not sent: {len(backups)} files, {sum(backups.values()):,} bytes", out)
+        for name in backups:
+            self.assertIn(f"/3ds/gtasa/{name}", out)
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("left out by name, not sent:", out)
+        for path in game.rglob("*"):
+            if path.is_file():
+                remote = self.server.gtasa(*path.relative_to(game).parts)
+                if path.relative_to(game).as_posix() in backups:
+                    self.assertFalse(remote.exists(), remote)
+                else:
+                    self.assertEqual(sha(remote), sha(path), remote)
+        # an earlier sync that sent them, and a part cut off mid-upload
+        for name in backups:
+            target = self.server.gtasa(*name.split("/"))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((game / name).read_bytes())
+        part = self.server.gtasa("models", ".gta3.img.jpb.part")
+        part.write_bytes(b"cut" * 100)
+        for extra in ([], ["--delete-extra"]):
+            code, out, err = self.deploy("sync-data", "--game-dir", str(game), *extra)
+            self.assertEqual((code, err), (0, ""), out)
+            self.assertIn("extra    /3ds/gtasa/models/gta3.img.jpb  (left out: matches *.jpb)", out)
+            self.assertIn("extra    /3ds/gtasa/models/.gta3.img.jpb.part  (partial upload of gta3.img.jpb, left out: "
+                          "matches *.jpb)", out)
+            self.assertIn("extra    /3ds/gtasa/data/maps/la.ide.BAK  (left out: matches *.bak)", out)
+            self.assertTrue(part.exists())
+            for name in backups:
+                self.assertTrue(self.server.gtasa(*name.split("/")).exists(), name)
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game), "--delete-extra", "--yes")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertFalse(part.exists())
+        for name in backups:
+            self.assertFalse(self.server.gtasa(*name.split("/")).exists(), name)
+        self.assertEqual([path for path in self.server.gtasa().rglob("*.jpb*")], [])
+        self.assertEqual(sha(self.server.gtasa("data", "gta.dat")), sha(game / "data" / "gta.dat"))
+        code, out, err = self.deploy("--dry-run", "--compare", "sync-data", "--game-dir", str(game),
+                                     "--no-default-excludes")
+        self.assertIn("send    /3ds/gtasa/models/gta3.img.jpb", out)
+
     def test_install_launch_and_status_follow_the_servers_own_rules(self):
         title = f"{unit.console_deploy.TITLE_ID:016X}"
         code, out, err = self.deploy("status")
