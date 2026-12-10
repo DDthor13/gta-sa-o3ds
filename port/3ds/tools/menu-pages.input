@@ -1,0 +1,185 @@
+# Test input script: visit every pause menu page and snap it.
+# Use: emulator-run.py --until-control --repeatable --hold 450
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+# Without --repeatable a run takes about half as long (--hold 230).
+# Times are script milliseconds after the player-control marker.
+# Each page is entered with A, snapped after 0.8 s and left 5 s
+# later with B (Y on the map); the step lines' screen field shows
+# the page. A is pressed only on entries that open a page, and B
+# answers each confirmation, so no setting changes.
+0      -
+1000   START
+1150   -
+3100   snap pause
+8100   DDOWN
+8250   -
+8600   A
+8750   -
+9900   snap game
+14900  DDOWN
+15050  -
+15400  A
+15550  -
+16700  snap game.load
+21700  B
+21850  -
+22500  DDOWN
+22650  -
+23000  A
+23150  -
+24300  snap game.del
+29300  B
+29450  -
+30100  B
+30250  -
+30900  DDOWN
+31050  -
+31400  A
+31550  -
+34200  snap map
+39200  Y
+39350  -
+40200  DDOWN
+40350  -
+40700  A
+40850  -
+42500  snap stats
+47500  B
+47650  -
+48300  DDOWN
+48450  -
+48800  A
+48950  -
+50100  snap brief
+55100  B
+55250  -
+55900  DDOWN
+56050  -
+56400  A
+56550  -
+57700  snap options
+62700  A
+62850  -
+64000  snap controller
+69000  DDOWN
+69150  -
+69500  A
+69650  -
+70800  snap choice
+75800  A
+75950  -
+77600  snap foot
+82600  DUP
+82750  -
+83900  snap foot.end
+88900  B
+89050  -
+89700  DDOWN
+89850  -
+90200  A
+90350  -
+92000  snap car
+97000  DUP
+97150  -
+98300  snap car.end
+103300 B
+103450 -
+104100 B
+104250 -
+104900 DDOWN
+105050 -
+105400 A
+105550 -
+106700 snap joypad
+111700 B
+111850 -
+112500 DDOWN
+112650 -
+113000 A
+113150 -
+114300 snap ctl.def
+119300 B
+119450 -
+120100 B
+120250 -
+120900 DDOWN
+121050 -
+121400 A
+121550 -
+122700 snap audio
+127700 DDOWN
+127850 -
+128200 DDOWN
+128350 -
+128700 DDOWN
+128850 -
+129200 DDOWN
+129350 -
+129700 A
+129850 -
+131000 snap audio.tracks
+136000 B
+136150 -
+136800 DDOWN
+136950 -
+137300 DDOWN
+137450 -
+137800 A
+137950 -
+139100 snap audio.def
+144100 B
+144250 -
+144900 B
+145050 -
+145700 DDOWN
+145850 -
+146200 A
+146350 -
+147500 snap display
+152500 DDOWN
+152650 -
+153000 DDOWN
+153150 -
+153500 DDOWN
+153650 -
+154000 DDOWN
+154150 -
+154500 DDOWN
+154650 -
+155000 DDOWN
+155150 -
+155500 DDOWN
+155650 -
+156000 A
+156150 -
+157300 snap display.def
+162300 B
+162450 -
+163100 DUP
+163250 -
+163600 A
+163750 -
+164900 snap display.adv
+169900 B
+170050 -
+170700 B
+170850 -
+171500 DDOWN
+171650 -
+172000 A
+172150 -
+173300 snap language
+178300 B
+178450 -
+179100 B
+179250 -
+179900 DDOWN
+180050 -
+180400 A
+180550 -
+181700 snap quit
+186700 B
+186850 -
+187500 B
+187650 -
+189500 -

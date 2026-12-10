@@ -115,6 +115,24 @@ void CLoadingScreen::NewChunkLoaded()
     }
 }
 
+#ifdef PLATFORM_3DS
+// task-7.18: the title shown without its small print
+// - the notice is part of the 1024 by 1024 art
+// - its lines span 870 texels, 3.5 pixels per letter here
+// - texel rows 760 on hold only the notice
+#define PORT_TITLE_ART_END (760.0f / 1024.0f)
+static bool PortTitleLoaded;
+
+// Black over the notice, when the splash is the title
+static void PortCoverTitleNotice(int32 Splash, const CRect &Rect, const CRGBA &Color)
+{
+    if (Splash != 0 || !PortTitleLoaded)
+        return;
+    float Cut = Rect.bottom + (Rect.top - Rect.bottom) * PORT_TITLE_ART_END;
+    CSprite2d::DrawRect(CRect(Rect.left, Cut, Rect.right, Rect.top), CRGBA(0, 0, 0, Color.alpha));
+}
+#endif
+
 void CLoadingScreen::RenderSplash()
 {
     CSprite2d::InitPerFrame();
@@ -127,11 +145,19 @@ void CLoadingScreen::RenderSplash()
     if (!m_bFading)
     {
         if (!m_bReadyToDelete)
+        {
             m_aSplashes[m_currDisplayedSplash].Draw(ScreenRect, ScreenColor);
+#ifdef PLATFORM_3DS
+            PortCoverTitleNotice(m_currDisplayedSplash, ScreenRect, ScreenColor);
+#endif
+        }
         return;
     }
 
     m_aSplashes[m_currDisplayedSplash].Draw(ScreenRect, ScreenColor);
+#ifdef PLATFORM_3DS
+    PortCoverTitleNotice(m_currDisplayedSplash, ScreenRect, ScreenColor);
+#endif
 
     if (m_bFadeInNextSplashFromBlack || m_bFadeOutCurrSplashToBlack)
     {
@@ -148,6 +174,9 @@ void CLoadingScreen::RenderSplash()
     {
         ScreenColor.alpha = 255 - m_FadeAlpha;
         m_aSplashes[m_currDisplayedSplash - 1].Draw(ScreenRect, ScreenColor);
+#ifdef PLATFORM_3DS
+        PortCoverTitleNotice(m_currDisplayedSplash - 1, ScreenRect, ScreenColor);
+#endif
     }
 }
 
@@ -213,6 +242,9 @@ void CLoadingScreen::LoadSplashes(bool8 use_splash_id, uint8 id)
 
         m_aSplashes[i].SetTexture(texName);
     }
+#ifdef PLATFORM_3DS
+    PortTitleLoaded = !use_splash_id;
+#endif
 
     CTxdStore::PopCurrentTxd();
 
