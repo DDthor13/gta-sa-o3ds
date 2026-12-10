@@ -818,6 +818,14 @@ def conversion_section(session):
     add_resources("dictionary not loaded", [entry for entry in models if entry.number("txdLoaded") == 0])
     counts = [entry.number("count") for entry in events]
     section.add("most failures of one resource", number_text(max(counts)), max(counts))
+    # task-8.47: logged events by path, kind and why
+    paths = Counter((entry.kv.get("kind", "?"), entry.kv["why"]) for entry in events if "why" in entry.kv)
+    for (kind, why), count in sorted(paths.items(), key=lambda item: (-item[1], item[0])):
+        section.add(f"  kind {kind} {why}", number_text(count), float(count))
+    # task-8.49: model data read again, logged events
+    reread = [entry.number("kib") for entry in models if entry.number("kib") is not None]
+    if reread:
+        section.add("model KiB read again", kib_text(sum(reread)), float(sum(reread)))
     return section
 
 
