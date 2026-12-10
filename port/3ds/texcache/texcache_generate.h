@@ -20,6 +20,14 @@ const int STATUS_RETRY = -1;
 // Sources Only can keep
 const unsigned MAX_ONLY = 16;
 
+// task-6.94: a directory listing with file sizes
+// - add(context, name, directory, bytes) per entry
+// - false: not listed; the plan falls back to readdir
+typedef bool (*ListAdd)(void *context, const char *name, bool directory, uint64_t bytes);
+typedef bool (*ListDirectory)(const char *path, ListAdd add, void *context);
+// A size the listing did not give
+const uint64_t UNLISTED_BYTES = ~(uint64_t)0;
+
 enum GenerateAction {
     GENERATE_KEEP = 0,
     GENERATE_CONVERT = 1,
@@ -77,14 +85,19 @@ public:
     // Before Plan: keep only the named sources
     // - like the host converter's --only; false when full
     bool Only(const char *path);
+    // task-6.94: before Plan; loose sizes come from it
+    // - without one: readdir, then a stat per file
+    void SetLister(ListDirectory lister) { lister_ = lister; }
     // The host converter's sources under a game directory
     // - IMG archives, then models/ dictionaries by path
     // - excluded sources are left out
     bool Plan(const char *gameDirectory);
     // Plan, in the host converter's source order
     // - false: unreadable source or path too long
-    bool AddImg(const char *normalizedPath, const char *fullPath);
-    bool AddLoose(const char *normalizedPath, const char *fullPath);
+    // - file: the archive already open, or NULL
+    // - bytes: the listed size, or UNLISTED_BYTES
+    bool AddImg(const char *normalizedPath, const char *fullPath, FILE *file = NULL);
+    bool AddLoose(const char *normalizedPath, const char *fullPath, uint64_t bytes = UNLISTED_BYTES);
 
     // Picks the target and each entry's action
     // - cachePath must not lie in a source directory
@@ -151,6 +164,7 @@ private:
     uint32_t itemCapacity_;
     char *only_[MAX_ONLY];
     uint32_t onlyCount_;
+    ListDirectory lister_;
 
     int target_;
     const char *reason_;
