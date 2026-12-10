@@ -708,6 +708,78 @@ void TestGenerator()
     CHECK(before == after);
 }
 
+// task-6.94: listed sizes, as the console lists
+int listings = 0;
+
+bool HostList(const char *path, TexCache::ListAdd add, void *context)
+{
+    DIR *directory = opendir(path);
+    if (!directory)
+        return false;
+    listings++;
+    bool ok = true;
+    while (ok) {
+        struct dirent *entry = readdir(directory);
+        if (!entry)
+            break;
+        struct stat info;
+        std::string full = std::string(path) + "/" + entry->d_name;
+        ok = stat(full.c_str(), &info) == 0 &&
+             add(context, entry->d_name, S_ISDIR(info.st_mode), (uint64_t)info.st_size);
+    }
+    closedir(directory);
+    return ok;
+}
+
+// A listing that fails after one entry
+bool FailingList(const char *path, TexCache::ListAdd add, void *context)
+{
+    (void)path;
+    add(context, "ghost.txd", false, 1);
+    return false;
+}
+
+bool SamePlan(const TexCache::CacheGenerator &a, const TexCache::CacheGenerator &b)
+{
+    if (a.SourceCount() != b.SourceCount() || a.ItemCount() != b.ItemCount())
+        return false;
+    for (uint32_t i = 0; i < a.SourceCount(); i++) {
+        const TexCache::GenerateSource &x = a.Source(i), &y = b.Source(i);
+        if (strcmp(x.path, y.path) || strcmp(x.fullPath, y.fullPath) || x.kind != y.kind || x.bytes != y.bytes ||
+            x.entries != y.entries || x.directoryHash != y.directoryHash || x.firstItem != y.firstItem ||
+            x.itemCount != y.itemCount)
+            return false;
+    }
+    for (uint32_t i = 0; i < a.ItemCount(); i++) {
+        const TexCache::GenerateItem &x = a.Item(i), &y = b.Item(i);
+        if (memcmp(x.slot.name, y.slot.name, sizeof(x.slot.name)) || x.slot.sourceSector != y.slot.sourceSector ||
+            x.slot.sourceSectors != y.slot.sourceSectors || x.source != y.source)
+            return false;
+    }
+    return true;
+}
+
+// The same sources and decision with a lister
+void TestPlanLister()
+{
+    std::string cache = Cache(work + "/host-medium");
+    TexCache::CacheGenerator plain(TexCache::ENCODER_FAST_WORST, TexCache::GENERATOR_CONSOLE);
+    CHECK(plain.Plan(game.c_str()));
+    CHECK(plain.Open(cache.c_str(), (cache + ".tmp").c_str(), true) == TexCache::OK);
+    // gta3.img, EXTRA.IMG, fonts, LOADSCS, empty
+    CHECK(plain.Target() == TexCache::TARGET_COMPLETE && plain.SourceCount() == 5);
+    TexCache::ListDirectory listers[] = {HostList, FailingList};
+    for (size_t i = 0; i < sizeof(listers) / sizeof(listers[0]); i++) {
+        TexCache::CacheGenerator listed(TexCache::ENCODER_FAST_WORST, TexCache::GENERATOR_CONSOLE);
+        listed.SetLister(listers[i]);
+        CHECK(listed.Plan(game.c_str()));
+        CHECK(SamePlan(plain, listed));
+        CHECK(listed.Open(cache.c_str(), (cache + ".tmp").c_str(), true) == TexCache::OK);
+        CHECK(listed.Target() == plain.Target() && listed.PendingCount() == plain.PendingCount());
+    }
+    CHECK(listings == 2);
+}
+
 void TestMissingGame()
 {
     TexCacheHost::Options options;
@@ -736,6 +808,7 @@ int main(int argc, char **argv)
     TestMissingGame();
     TestConverter();
     TestGenerator();
+    TestPlanLister();
     fclose(quiet);
     if (failures) {
         fprintf(stderr, "%d texcache tool check(s) failed\n", failures);

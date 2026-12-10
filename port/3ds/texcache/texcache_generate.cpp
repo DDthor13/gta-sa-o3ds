@@ -13,6 +13,7 @@
 
 #include <algorithm>
 
+
 namespace TexCache {
 
 namespace {
@@ -116,13 +117,15 @@ bool RemoveIfMadeBy(const char *path, uint16_t maker)
 }
 
 // Growable list of malloc'd strings
+// - task-6.94: bytes, a listed size per name
 struct Names {
     char **items;
+    uint64_t *bytes;
     size_t count;
     size_t capacity;
 };
 
-bool AddName(Names *names, const char *text)
+bool AddName(Names *names, const char *text, uint64_t bytes = UNLISTED_BYTES)
 {
     if (names->count == names->capacity) {
         size_t capacity = names->capacity ? names->capacity * 2 : 64;
@@ -130,11 +133,16 @@ bool AddName(Names *names, const char *text)
         if (!grown)
             return false;
         names->items = grown;
+        uint64_t *sizes = (uint64_t *)realloc(names->bytes, capacity * sizeof(uint64_t));
+        if (!sizes)
+            return false;
+        names->bytes = sizes;
         names->capacity = capacity;
     }
     char *copy = Duplicate(text);
     if (!copy)
         return false;
+    names->bytes[names->count] = bytes;
     names->items[names->count++] = copy;
     return true;
 }
@@ -144,8 +152,27 @@ void FreeNames(Names *names)
     for (size_t i = 0; i < names->count; i++)
         free(names->items[i]);
     free(names->items);
+    free(names->bytes);
     names->items = NULL;
+    names->bytes = NULL;
     names->count = names->capacity = 0;
+}
+
+// task-6.94: a lister's entries, as readdir gives them
+struct Listing {
+    Names *children;
+    Names *kinds;
+    bool ok;
+};
+
+bool AddListed(void *context, const char *name, bool directory, uint64_t bytes)
+{
+    Listing *listing = (Listing *)context;
+    if (!strcmp(name, ".") || !strcmp(name, ".."))
+        return true;
+    listing->ok = listing->ok && AddName(listing->children, name, directory ? UNLISTED_BYTES : bytes) &&
+                  AddName(listing->kinds, directory ? "d" : "f");
+    return listing->ok;
 }
 
 bool IsDirectory(const char *path)
@@ -203,27 +230,38 @@ bool ResolveCase(const char *root, const char *relative, char *output, size_t by
 }
 
 // Dictionaries under a directory, relative paths
-bool WalkTxd(const char *root, const char *relative, Names *files, int depth)
+// - task-6.94: listed sizes kept, opened false if unlistable
+bool WalkTxd(const char *root, const char *relative, Names *files, int depth, ListDirectory lister, bool *opened)
 {
     char path[512];
     snprintf(path, sizeof(path), "%s/%s", root, relative);
-    DIR *directory = opendir(path);
-    if (!directory)
-        return true;
-    Names children = {NULL, 0, 0};
+    Names children = {NULL, NULL, 0, 0};
     // Listed type, or a stat where unknown
-    Names kinds = {NULL, 0, 0};
+    Names kinds = {NULL, NULL, 0, 0};
     bool ok = true;
-    for (;;) {
-        struct dirent *entry = readdir(directory);
-        if (!entry)
-            break;
-        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
-            continue;
-        const char *kind = entry->d_type == DT_DIR ? "d" : entry->d_type == DT_REG ? "f" : "?";
-        ok = ok && AddName(&children, entry->d_name) && AddName(&kinds, kind);
+    Listing listing = {&children, &kinds, true};
+    *opened = lister && lister(path, AddListed, &listing);
+    if (*opened) {
+        ok = listing.ok;
+    } else {
+        // A partial listing is dropped
+        FreeNames(&kinds);
+        FreeNames(&children);
+        DIR *directory = opendir(path);
+        if (!directory)
+            return true;
+        *opened = true;
+        for (;;) {
+            struct dirent *entry = readdir(directory);
+            if (!entry)
+                break;
+            if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+                continue;
+            const char *kind = entry->d_type == DT_DIR ? "d" : entry->d_type == DT_REG ? "f" : "?";
+            ok = ok && AddName(&children, entry->d_name) && AddName(&kinds, kind);
+        }
+        closedir(directory);
     }
-    closedir(directory);
     for (size_t i = 0; ok && i < children.count; i++) {
         const char *name = children.items[i];
         char child[512], full[512];
@@ -232,10 +270,11 @@ bool WalkTxd(const char *root, const char *relative, Names *files, int depth)
         size_t length = strlen(name);
         bool txd = length > 4 && strcasecmp(name + length - 4, ".txd") == 0;
         char kind = kinds.items[i][0];
+        bool below = false;
         if (kind == 'd' || (kind == '?' && IsDirectory(full))) {
-            ok = depth < 8 && WalkTxd(root, child, files, depth + 1);
+            ok = depth < 8 && WalkTxd(root, child, files, depth + 1, lister, &below);
         } else if (txd && (kind == 'f' || (kind == '?' && IsFile(full)))) {
-            ok = AddName(files, child);
+            ok = AddName(files, child, children.bytes[i]);
         }
     }
     FreeNames(&kinds);
@@ -254,6 +293,15 @@ struct NormalizedOrder {
     }
 };
 
+// task-6.94: indices, so listed sizes follow their names
+struct NamesOrder {
+    const Names *names;
+    bool operator()(size_t left, size_t right) const
+    {
+        return NormalizedOrder()(names->items[left], names->items[right]);
+    }
+};
+
 struct EntryOrder {
     const ImgEntry *entries;
     bool operator()(uint32_t left, uint32_t right) const
@@ -269,11 +317,11 @@ struct EntryOrder {
 
 CacheGenerator::CacheGenerator(int encoder, uint16_t generator)
     : encoder_(encoder), generator_(generator), sources_(NULL), sourceCount_(0), sourceCapacity_(0), items_(NULL),
-      itemCount_(0), itemCapacity_(0), onlyCount_(0), target_(TARGET_COMPLETE), reason_(""), cachePath_(NULL),
-      temporaryPath_(NULL), file_(NULL), appendSector_(0), clearCanonical_(false), rewriteSections_(false),
-      prepared_(false), removeTemporary_(false), cacheUsable_(false), replaceCache_(false), removedTemporary_(false),
-      foreignPath_(NULL), pendingCount_(0), pendingBytes_(0), cursor_(0), copyFile_(NULL), copySections_(NULL),
-      copySlots_(NULL), copySlotValid_(NULL)
+      itemCount_(0), itemCapacity_(0), onlyCount_(0), lister_(NULL), target_(TARGET_COMPLETE), reason_(""),
+      cachePath_(NULL), temporaryPath_(NULL), file_(NULL), appendSector_(0), clearCanonical_(false),
+      rewriteSections_(false), prepared_(false), removeTemporary_(false), cacheUsable_(false), replaceCache_(false),
+      removedTemporary_(false), foreignPath_(NULL), pendingCount_(0), pendingBytes_(0), cursor_(0), copyFile_(NULL),
+      copySections_(NULL), copySlots_(NULL), copySlotValid_(NULL)
 {
     memset(&header_, 0, sizeof(header_));
     memset(&copyHeader_, 0, sizeof(copyHeader_));
@@ -345,12 +393,16 @@ bool CacheGenerator::AddItem(const GenerateItem &item)
 
 bool CacheGenerator::Plan(const char *gameDirectory)
 {
-    Names candidates = {NULL, 0, 0};
+    Names candidates = {NULL, NULL, 0, 0};
     bool ok = AddName(&candidates, "models/gta3.img") && AddName(&candidates, "models/gta_int.img");
     char dat[256], full[512];
-    if (ok && ResolveCase(gameDirectory, "data/gta.dat", dat, sizeof(dat))) {
-        snprintf(full, sizeof(full), "%s/%s", gameDirectory, dat);
-        FILE *file = fopen(full, "rb");
+    // task-6.94: the name as written opens on FAT
+    // - else the stored spelling, as before
+    snprintf(full, sizeof(full), "%s/%s", gameDirectory, "data/gta.dat");
+    FILE *opened = ok ? fopen(full, "rb") : NULL;
+    if (opened || (ok && ResolveCase(gameDirectory, "data/gta.dat", dat, sizeof(dat)))) {
+        snprintf(full, sizeof(full), "%s/%s", gameDirectory, opened ? "data/gta.dat" : dat);
+        FILE *file = opened ? opened : fopen(full, "rb");
         char line[512];
         while (ok && file && fgets(line, sizeof(line), file)) {
             if (strncmp(line, "IMG", 3) != 0 || (line[3] != ' ' && line[3] != '\t'))
@@ -374,42 +426,68 @@ bool CacheGenerator::Plan(const char *gameDirectory)
             NormalizePath(candidates.items[j], other, sizeof(other));
             seen = strcmp(other, normalized) == 0;
         }
-        if (seen || !ResolveCase(gameDirectory, candidates.items[i], relative, sizeof(relative)))
+        // task-6.94: left-out sources cost no card call
+        if (seen || !Selected(normalized))
             continue;
-        snprintf(full, sizeof(full), "%s/%s", gameDirectory, relative);
-        ok = AddImg(normalized, full);
+        // As written first, as for gta.dat
+        snprintf(full, sizeof(full), "%s/%s", gameDirectory, normalized);
+        FILE *file = fopen(full, "rb");
+        if (!file) {
+            if (!ResolveCase(gameDirectory, candidates.items[i], relative, sizeof(relative)))
+                continue;
+            snprintf(full, sizeof(full), "%s/%s", gameDirectory, relative);
+        }
+        ok = AddImg(normalized, full, file);
     }
     FreeNames(&candidates);
 
-    Names loose = {NULL, 0, 0};
+    Names loose = {NULL, NULL, 0, 0};
     char models[256];
-    if (ok && ResolveCase(gameDirectory, "models", models, sizeof(models)))
-        ok = WalkTxd(gameDirectory, models, &loose, 0);
+    // task-6.94: as written first, then the stored spelling
+    bool listed = false;
     if (ok)
-        std::sort(loose.items, loose.items + loose.count, NormalizedOrder());
+        ok = WalkTxd(gameDirectory, "models", &loose, 0, lister_, &listed);
+    if (ok && !listed && ResolveCase(gameDirectory, "models", models, sizeof(models)))
+        ok = WalkTxd(gameDirectory, models, &loose, 0, lister_, &listed);
+    // task-6.94: superseded, sizes now follow names
+    // if (ok)
+    //     std::sort(loose.items, loose.items + loose.count, NormalizedOrder());
+    // task-6.94: sorted by index, sizes kept with names
+    size_t *order = (size_t *)malloc((loose.count ? loose.count : 1) * sizeof(size_t));
+    ok = ok && order;
+    for (size_t i = 0; ok && i < loose.count; i++)
+        order[i] = i;
+    if (ok) {
+        NamesOrder compare = {&loose};
+        std::sort(order, order + loose.count, compare);
+    }
     for (size_t i = 0; ok && i < loose.count; i++) {
         char normalized[256], previous[256];
-        NormalizePath(loose.items[i], normalized, sizeof(normalized));
+        NormalizePath(loose.items[order[i]], normalized, sizeof(normalized));
         if (i) {
-            NormalizePath(loose.items[i - 1], previous, sizeof(previous));
+            NormalizePath(loose.items[order[i - 1]], previous, sizeof(previous));
             if (!strcmp(previous, normalized))
                 continue;
         }
-        snprintf(full, sizeof(full), "%s/%s", gameDirectory, loose.items[i]);
-        ok = AddLoose(normalized, full);
+        snprintf(full, sizeof(full), "%s/%s", gameDirectory, loose.items[order[i]]);
+        ok = AddLoose(normalized, full, loose.bytes[order[i]]);
     }
+    free(order);
     FreeNames(&loose);
     return ok;
 }
 
-bool CacheGenerator::AddImg(const char *normalizedPath, const char *fullPath)
+bool CacheGenerator::AddImg(const char *normalizedPath, const char *fullPath, FILE *file)
 {
-    if (!Selected(normalizedPath))
-        return true;
-    if (strlen(normalizedPath) >= sizeof(((GenerateSource *)0)->path))
-        return false;
+    bool selected = Selected(normalizedPath);
+    if (!selected || strlen(normalizedPath) >= sizeof(((GenerateSource *)0)->path)) {
+        if (file)
+            fclose(file);
+        return !selected;
+    }
     uint32_t firstItem = itemCount_;
-    FILE *file = fopen(fullPath, "rb");
+    if (!file)
+        file = fopen(fullPath, "rb");
     if (!file)
         return errno == ENOENT;
     GenerateSource source;
@@ -469,20 +547,25 @@ bool CacheGenerator::AddImg(const char *normalizedPath, const char *fullPath)
     return true;
 }
 
-bool CacheGenerator::AddLoose(const char *normalizedPath, const char *fullPath)
+bool CacheGenerator::AddLoose(const char *normalizedPath, const char *fullPath, uint64_t bytes)
 {
     if (!Selected(normalizedPath))
         return true;
     if (strlen(normalizedPath) >= sizeof(((GenerateSource *)0)->path))
         return false;
-    struct stat info;
-    if (stat(fullPath, &info) != 0)
-        return false;
+    // task-6.94: a listed size needs no stat
+    // - a stat opens and closes the file
+    if (bytes == UNLISTED_BYTES) {
+        struct stat info;
+        if (stat(fullPath, &info) != 0)
+            return false;
+        bytes = (uint64_t)info.st_size;
+    }
     GenerateSource source;
     memset(&source, 0, sizeof(source));
     strcpy(source.path, normalizedPath);
     source.kind = SECTION_LOOSE;
-    source.bytes = (uint64_t)info.st_size;
+    source.bytes = bytes;
     source.entries = 1;
     source.firstItem = itemCount_;
     source.itemCount = 1;
