@@ -17,6 +17,7 @@
 #include <map>
 
 #include "platform/platform.h"
+#include "command_parts_3ds.h"
 #include "counters_3ds.h"
 #include "ctru_abi_3ds.h"
 #include "diagnostics_3ds.h"
@@ -481,8 +482,14 @@ struct CommandParts {
     size_t flushed;
     unsigned long long firstTick;
     bool clashLogged;
+    // task-6.106: tail points: switch, frame, points sent
+    bool tail;
+    bool tailFrame;
+    unsigned tailSent;
 };
-CommandParts parts;
+// task-6.106: superseded, no tail points
+// CommandParts parts;
+CommandParts parts = {false, false, 0, 0, 0, 0, false, true, false, 0};
 // The compare alternates parts, not world paths
 bool compareParts;
 // task-6.99: first part after these world draws
@@ -493,6 +500,9 @@ const int PARTS_MAX = 6;
 // GX queue entries kept free for the frame end
 // - final list, display transfer, two spare
 const int PARTS_QUEUE_RESERVE = 4;
+// task-6.106: a tail part needs this many words
+// - 4 KiB of commands, some 20 draws
+const u32 PARTS_TAIL_MIN_WORDS = 1024;
 // The frame-begin clear colour, RGBA
 const u32 BEGIN_CLEAR_COLOUR = 0x000000ff;
 // task-6.99: the frame's draws, order hashed
@@ -936,6 +946,9 @@ void BeginDirectFrame()
     // task-6.99: this frame's parts, from the start
     parts.frame = compare.set && compareParts ? compare.direct : parts.enabled;
     parts.count = 0;
+    // task-6.106: tail points from a frame start
+    parts.tailFrame = parts.tail;
+    parts.tailSent = 0;
     parts.nextDraws = PARTS_FIRST_DRAWS;
     parts.flushed = 0;
     frameDrawOrder = 2166136261u;
@@ -3344,22 +3357,19 @@ void PortRenderCompareParts(bool enabled)
     compareParts = enabled;
 }
 
-// task-6.99: the list so far to the GPU
-// - called between entities: no half-written data
-// - first part starts the queue citro3d holds
-// - not with a filter quad pending: it would split
-void PortRenderPartPoint()
+// task-6.106: tail points from the next frame on
+void PortRenderSetPartTail(bool enabled)
 {
-    if (!parts.frame || !frameActive || frameStats.draws < parts.nextDraws || parts.count >= PARTS_MAX ||
-        colourFilter.pending)
-        return;
-    gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
-    if (queue->numEntries + PARTS_QUEUE_RESERVE > queue->maxEntries)
-        return;
-    // Skin jobs still on core 2: a later entity
-    // - half a step late: main thread finishes them
-    if (!PortSkinJobsDrawnDone() && frameStats.draws < parts.nextDraws + PARTS_STEP_DRAWS / 2)
-        return;
+    parts.tail = enabled;
+}
+
+namespace {
+
+// task-6.99: the list so far to the GPU
+// - task-6.106: entity and tail points share it
+// - first part starts the queue citro3d holds
+void SendPart(gxCmdQueue_s *queue)
+{
     unsigned long long start = PortCountersNow();
     // Direct draws: the split flushes the framebuffer
     // - direct writes follow gpuCmdBuf: path stays
@@ -3379,6 +3389,46 @@ void PortRenderPartPoint()
     }
     parts.count++;
     parts.nextDraws = frameStats.draws + PARTS_STEP_DRAWS;
+}
+
+}  // namespace
+
+// task-6.99: the list so far to the GPU
+// - called between entities: no half-written data
+// - not with a filter quad pending: it would split
+void PortRenderPartPoint()
+{
+    if (!parts.frame || !frameActive || frameStats.draws < parts.nextDraws || parts.count >= PARTS_MAX ||
+        colourFilter.pending)
+        return;
+    gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
+    if (queue->numEntries + PARTS_QUEUE_RESERVE > queue->maxEntries)
+        return;
+    // Skin jobs still on core 2: a later entity
+    // - half a step late: main thread finishes them
+    if (!PortSkinJobsDrawnDone() && frameStats.draws < parts.nextDraws + PARTS_STEP_DRAWS / 2)
+        return;
+    SendPart(queue);
+}
+
+// task-6.106: the list so far, between passes
+// - no draw step: a minimum of commands instead
+// - skin jobs unfinished: the next point, or 2D's
+// - before 2D the filter is complete: drawn first
+void PortRenderPartTail(int point)
+{
+    if (!parts.frame || !parts.tailFrame || !frameActive || parts.count >= PARTS_MAX)
+        return;
+    gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
+    if (queue->numEntries + PARTS_QUEUE_RESERVE > queue->maxEntries)
+        return;
+    if (point != PORT_PART_BEFORE_2D && (colourFilter.pending || !PortSkinJobsDrawnDone()))
+        return;
+    FlushColourFilter();
+    if (gpuCmdBufOffset < PARTS_TAIL_MIN_WORDS)
+        return;
+    SendPart(queue);
+    parts.tailSent |= 1u << point;
 }
 
 bool PortRenderWorldReady()
@@ -4492,6 +4542,7 @@ RwBool RasterShow(void *, void *, RwInt32)
         unsigned long long latched = PortCountersNow();
         // task-6.99: parts out, first one's lead
         PortCountersParts((unsigned)parts.count, parts.count ? latched - parts.firstTick : 0);
+        PortCountersPartTail(parts.tailSent);
         // task-6.99: a drained queue stops: frame end as before
         // - else adds restart it ahead of the swap request
         // - running: the adds wait behind the parts

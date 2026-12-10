@@ -372,6 +372,12 @@ static void CheckCommandParts()
     CHECK(script.steps[1].command == PORT3DS_SCRIPT_COMMAND_PARTS && script.steps[1].args[0] == 0);
     CHECK(Port3dsParseInputScript("0 parts 2\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 parts\n", &script) == 1);
+    // task-6.106: the tail points on and off
+    CHECK(Port3dsParseInputScript("0 ptail 0\n10 PTAIL 1\n", &script) == 0);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_PART_TAIL && script.steps[0].args[0] == 0);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_PART_TAIL && script.steps[1].args[0] == 1);
+    CHECK(Port3dsParseInputScript("0 ptail 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 ptail\n", &script) == 1);
 }
 
 // task-6.100: the GPU cost session's steps

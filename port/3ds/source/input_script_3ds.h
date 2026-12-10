@@ -59,6 +59,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_WORLD_PROGRAM,
     // task-5.13: quit: leave by the game's exit path
     PORT3DS_SCRIPT_QUIT,
+    // task-6.106: ptail 0|1: parts at the tail points
+    PORT3DS_SCRIPT_PART_TAIL,
 };
 
 struct Port3dsScriptStep
