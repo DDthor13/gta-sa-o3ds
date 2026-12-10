@@ -224,6 +224,7 @@ add_library(gtasa_texcache OBJECT
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/texcache_pack.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/texcache_generate.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/etc1_fast.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/texcache/geocache.cpp
   ${ROOT}/thirdparty/rg_etc1/rg_etc1.cpp)
 target_compile_options(gtasa_texcache PRIVATE -std=gnu++98 -fno-exceptions -fno-rtti -ffp-contract=off -fno-short-enums)
 target_include_directories(gtasa_texcache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/texcache ${ROOT}/thirdparty/rg_etc1)
@@ -235,6 +236,7 @@ add_library(gtasa_platform OBJECT
   source/threads_3ds.cpp
   source/draw_distance_3ds.cpp
   source/vehicle_lod_3ds.cpp
+  source/repeatable_3ds.cpp
   source/colcache_3ds.cpp
   source/playercache_3ds.cpp
   source/etc1_bench_3ds.cpp

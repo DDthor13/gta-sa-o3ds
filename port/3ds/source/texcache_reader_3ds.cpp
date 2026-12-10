@@ -28,6 +28,9 @@
 #include "texcache_reader_3ds.h"
 #include "Renderer/Streaming.h"
 
+// task-6.84: the texcache-off switch file
+bool PortTestTexCacheOffRequested();
+
 namespace {
 
 // task-6.12: superseded, the path follows the test switch
@@ -244,6 +247,11 @@ bool LoadTables()
     if (tablesTried)
         return sections != NULL;
     tablesTried = true;
+    // task-6.84: switch file: as with no cache
+    if (PortTestTexCacheOffRequested()) {
+        PortDiagEvent("texcache unavailable", "texcache-off switch; textures decode");
+        return false;
+    }
     FILE *file = fopen(PortTexCachePath(), "rb");
     if (!file) {
         char detail[96];

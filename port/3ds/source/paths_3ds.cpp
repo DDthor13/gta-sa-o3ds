@@ -50,12 +50,16 @@ const char VEHICLE_FAR_WHEELS_MARKER[] = "sdmc:/3ds/gtasa/user/vehicle-far-wheel
 const char MEMORY_CAPS_FILE[] = "sdmc:/3ds/gtasa/user/memory-caps";
 // task-6.86: ETC1 encoder benchmark before the game
 const char ETC1_BENCH_MARKER[] = "sdmc:/3ds/gtasa/user/etc1-bench";
+// task-8.16: fixed seeds and frame step
+const char REPEATABLE_MARKER[] = "sdmc:/3ds/gtasa/user/repeatable";
 // task-6.34: CD-order, unbounded streaming for comparison
 const char STREAM_LEGACY_MARKER[] = "sdmc:/3ds/gtasa/user/stream-legacy";
 // task-6.12: texture cache in user/, generated there
 const char TEXCACHE_TEST_MARKER[] = "sdmc:/3ds/gtasa/user/texcache-test";
 // task-6.12: a third generation worker on core 1
 const char TEXCACHE_CORE1_MARKER[] = "sdmc:/3ds/gtasa/user/texcache-core1";
+// task-6.84: start as if no texture cache
+const char TEXCACHE_OFF_MARKER[] = "sdmc:/3ds/gtasa/user/texcache-off";
 const size_t MAX_CACHED_DIRECTORIES = 64;
 const size_t MAX_CACHED_DIRECTORY_ENTRIES = 2048;
 const size_t MAX_CACHED_PATH_LENGTH = 1024;
@@ -335,6 +339,12 @@ bool PortTestTexCacheCore1Requested()
     return access(TEXCACHE_CORE1_MARKER, F_OK) == 0;
 }
 
+// task-6.84: every texture through the decoder
+bool PortTestTexCacheOffRequested()
+{
+    return access(TEXCACHE_OFF_MARKER, F_OK) == 0;
+}
+
 bool PortTestCore0Requested()
 {
     return access(CORE0_ONLY_MARKER, F_OK) == 0;
@@ -378,6 +388,12 @@ bool PortTestVehicleFarWheelsRequested()
 bool PortTestGrassKeptRequested()
 {
     return access(GRASS_KEPT_MARKER, F_OK) == 0;
+}
+
+// task-8.16: fixed seeds and frame step
+bool PortTestRepeatableRequested()
+{
+    return access(REPEATABLE_MARKER, F_OK) == 0;
 }
 
 // task-8.7: bytes read, -1 when absent

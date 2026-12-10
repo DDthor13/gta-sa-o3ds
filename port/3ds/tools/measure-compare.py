@@ -44,6 +44,8 @@ columns present in one file only, differing builds and differing scenes
 The ratio is B/A and exists where both figures are above zero. The summary
 gives per column the number of ratios, their geometric mean, minimum, maximum
 and geometric standard deviation, and the three labels furthest from the mean.
+A snap line of a script that holds a clock or weather ends in want=HH:MM/W
+(- for one it does not hold); a snap that differs from it is listed in the notes.
 Time bases differ: the emulator's clock is emulated and the console's is real.
 The tool compares the logged figures and claims nothing beyond them.
 
@@ -324,6 +326,25 @@ def header_notes(first, second):
     return notes
 
 
+def stated_notes(tag, run, width):
+    # Snaps taken off the clock or weather the script holds (want=HH:MM/W)
+    off = []
+    for record in run.snaps.values():
+        match = re.match(r"^(\d+:\d+|-)/(\d+|-)$", record.context.get("want", ""))
+        if not match:
+            continue
+        wrong = []
+        if match.group(1) != "-" and record.context.get("clock") != match.group(1):
+            wrong.append("clock")
+        if match.group(2) != "-" and record.context.get("weather", "").split("/") != [match.group(2)] * 2:
+            wrong.append("weather")
+        if wrong:
+            off.append(f"{record.name()}({'/'.join(wrong)})")
+    if not off:
+        return []
+    return wrap_list(f"{tag}: {len(off)} snaps off the clock or weather the script holds:", off, width)
+
+
 def absence_reasons(tag, columns, other_tag, other):
     # Why the other file lacks the groups of these columns
     notes = []
@@ -441,6 +462,7 @@ def compare_notes(first, second, patterns_missing, width):
     if only_second:
         notes += wrap_list(f"snaps only in B ({len(only_second)}):", only_second, width)
     notes += header_notes(first, second)
+    notes += stated_notes("A", first, width) + stated_notes("B", second, width)
     sides = (("A", first, "B", second), ("B", second, "A", first))
     for tag, run, other_tag, other in sides:
         extra = [name for name in run.snap_columns if name not in other.snap_columns]
@@ -542,8 +564,9 @@ def main(argv=None):
         summary = summarize(rows, snap_columns)
         notes = compare_notes(first, second, missing, options.width)
     else:
+        notes = stated_notes("file", first, options.width)
         if explicit and missing:
-            notes = [f"no column matches {pattern}" for pattern in missing]
+            notes += [f"no column matches {pattern}" for pattern in missing]
 
     table = options.table
     if options.csv:

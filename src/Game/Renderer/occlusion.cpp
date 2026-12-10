@@ -11,6 +11,7 @@
 // the original's file works out Camera.h and handlingMgr.h's constants at startup (855010-8550b0, #383)
 #include "../Vehicles/handlingMgr.h"
 #ifdef PLATFORM_3DS
+#include <string.h>
 #include "visibility_3ds.h"
 // task-6.52: occlusion test time in decisions
 #include "update_stage_3ds.h"
@@ -119,8 +120,50 @@ bool DoesInfiniteLineTouchScreen(float BaseX, float BaseY, float DeltaX, float D
 // ahead of it (c73c64) are the alignment of this file's 8-aligned .bss after mblur.cpp's
 RwIm2DVertex vertexbufferT[2];
 
+#ifdef PLATFORM_3DS
+// task-6.75: what ProcessBeforeRendering reads besides the lists
+// - camera and view matrices, view window, far clip, field of view
+// - screen size and current area; compared bit for bit
+struct PortOcclusionView
+{
+    RwMatrix Camera;
+    RwMatrix View;
+    RwV2d Window;
+    float FarClip;
+    float Fov;
+    Int32 Width;
+    Int32 Height;
+    Int32 Area;
+};
+static PortOcclusionView gOcclusionView;
+static bool gOcclusionViewKept;
+
+// True when the inputs match the frame before
+static bool PortOcclusionSameView()
+{
+    PortOcclusionView Now;
+    memset(&Now, 0, sizeof(Now));
+    Now.Camera = *(const RwMatrix *)&TheCamera.GetMatrix();
+    Now.View = *(const RwMatrix *)&TheCamera.GetViewMatrix();
+    Now.Window = *RwCameraGetViewWindow(TheCamera.m_pRwCamera);
+    Now.FarClip = RwCameraGetFarClipPlane(TheCamera.m_pRwCamera);
+    Now.Fov = CDraw::GetFOV();
+    Now.Width = RsGlobal.screenWidth;
+    Now.Height = RsGlobal.screenHeight;
+    Now.Area = CGame::currArea;
+    bool bSame = gOcclusionViewKept && memcmp(&Now, &gOcclusionView, sizeof(Now)) == 0;
+    gOcclusionView = Now;
+    gOcclusionViewKept = true;
+    return bSame;
+}
+#endif
+
 void COcclusion::Init()
 {
+#ifdef PLATFORM_3DS
+    // task-6.75: lists rebuilt, nothing to reuse
+    gOcclusionViewKept = false;
+#endif
     NumOccludersOnMap = 0;
     NumInteriorOccludersOnMap = 0;
 
@@ -133,6 +176,10 @@ void COcclusion::Init()
 void COcclusion::AddOne(float X, float Y, float Z, float ArgWidth, float ArgLength, float ArgHeight, float ZRot,
                         float YRot, float XRot, UInt32 Flags, bool bInterior)
 {
+#ifdef PLATFORM_3DS
+    // task-6.75: a new occluder, nothing to reuse
+    gOcclusionViewKept = false;
+#endif
     Int32 Length, Width, Height;
     Int32 NumZeros;
 
@@ -588,6 +635,8 @@ bool CEntity::IsEntityOccluded()
         {
             if (OnScreenCoors.z - GetBoundRadius() > COcclusion::aActiveOccluders[ActiveOcc].DistToCam)
             {
+                // task-6.74: one occluder's tests, corners apart
+                PORT_VIS_SCOPE(PORT_UPDATE_VIS_OCC_AREA);
                 if (COcclusion::aActiveOccluders[ActiveOcc].IsPointWithinOcclusionArea(OnScreenCoors.x, OnScreenCoors.y,
                                                                                        Size) &&
                     COcclusion::aActiveOccluders[ActiveOcc].IsPointBehindOccluder(Coors, GetBoundRadius()))
@@ -601,6 +650,8 @@ bool CEntity::IsEntityOccluded()
                 if (COcclusion::aActiveOccluders[ActiveOcc].IsPointWithinOcclusionArea(OnScreenCoors.x, OnScreenCoors.y,
                                                                                        0.0f))
                 {
+                    // task-6.74: the corner path, timed apart
+                    PORT_VIS_SCOPE(PORT_UPDATE_VIS_OCC_CORNERS);
                     bool bVisible = false;
                     COccVector OnScreenCoors;
 
@@ -724,6 +775,15 @@ void COcclusion::ProcessBeforeRendering()
 {
     Int32 ActiveOccluder, HideBehindOccluder, C;
     Int16 ListWalkThrough, PreviousListWalkThrough;
+#ifdef PLATFORM_3DS
+    // task-6.75: last frame's set, if nothing it reads changed
+    // - the far-away walk still runs; a move into the list recomputes
+    Int32 PreviousActive = NumActiveOccluders;
+    bool bSameView = PortOcclusionSameView();
+    bool bMovedNear = false;
+    if (bSameView)
+        PORT_UPDATE_COUNT(PORT_UPDATE_COUNT_VIS_VIEW_SAME);
+#endif
 
     NumActiveOccluders = 0;
 
@@ -757,6 +817,9 @@ void COcclusion::ProcessBeforeRendering()
 
                     aOccluders[OurIndex].NextInList = NearbyList;
                     NearbyList = OurIndex;
+#ifdef PLATFORM_3DS
+                    bMovedNear = true;
+#endif
                 }
                 else
                 {
@@ -766,6 +829,14 @@ void COcclusion::ProcessBeforeRendering()
             }
         }
 
+#ifdef PLATFORM_3DS
+        if (bSameView && !bMovedNear)
+        {
+            PORT_UPDATE_COUNT(PORT_UPDATE_COUNT_VIS_VIEW_REUSED);
+            NumActiveOccluders = PreviousActive;
+            return;
+        }
+#endif
         // the nearby ones: processed, and moved back to the far-away list when they're no longer near
         ListWalkThrough = NearbyList;
         PreviousListWalkThrough = -1;
@@ -798,6 +869,14 @@ void COcclusion::ProcessBeforeRendering()
     }
     else
     {
+#ifdef PLATFORM_3DS
+        if (bSameView)
+        {
+            PORT_UPDATE_COUNT(PORT_UPDATE_COUNT_VIS_VIEW_REUSED);
+            NumActiveOccluders = PreviousActive;
+            return;
+        }
+#endif
         for (Int32 IntOcc = 0; IntOcc < NumInteriorOccludersOnMap; IntOcc++)
         {
             if (NumActiveOccluders < NUM_ACTIVE_OCCLUDERS &&

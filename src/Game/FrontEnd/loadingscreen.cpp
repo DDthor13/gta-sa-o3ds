@@ -1,4 +1,7 @@
 #include "loadingscreen.h"
+#ifdef PLATFORM_3DS
+#include "repeatable_3ds.h"
+#endif
 #include "hud_colour.h"
 // for MIN_HORIZONTAL_ACCEL: the original's file works it out at startup, before AudioEngine.h's handlingMgr.h constants (84f210)
 #include "../Core/Camera.h"
@@ -171,6 +174,11 @@ void CLoadingScreen::LoadSplashes(bool8 use_splash_id, uint8 id)
         choices[i] = i;
 
     QueryPerformanceCounter(&seed);
+#ifdef PLATFORM_3DS
+    // task-8.16: fixed seed in repeatable runs
+    if (PortRepeatable())
+        seed.LowPart = PortRepeatableSeed(0);
+#endif
     srand(seed.LowPart);
 
     for (i = 0, lastChoice = NUM_LOADSCS_SPLASHES - 1; i < NUM_LOADSCS_SPLASHES; lastChoice--, i++)

@@ -1287,6 +1287,15 @@ void PortDiagScreenFailure(const char *operation, const char *path, int error)
     LightLock_Unlock(&screenLock);
 }
 
+void PortDiagScreenNote(const char *text)
+{
+    LockScreen();
+    AddEvent(NORMAL, "%s", text ? text : "");
+    page = PAGE_EVENTS;
+    Render(true);
+    LightLock_Unlock(&screenLock);
+}
+
 void PortDiagScreenGrant(const char *text)
 {
     LockScreen();
