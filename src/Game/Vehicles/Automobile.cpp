@@ -72,6 +72,12 @@
 #include "../Weapons/explosion.h"
 #include "../Core/ModelIds.h"
 #include "../Control/replay.h"
+#ifdef PLATFORM_3DS
+// task-6.81: collision parts
+#include "update_stage_3ds.h"
+#else
+#define PORT_COLL_SCOPE(stage)
+#endif
 
 // The file's own .rdata (870fd4-8710d0), after the header constants: cl writes it in definition order, and the
 // original's is Android's order of these definitions (Automobile.cpp:87-88, 500-513, 861-868, 2418, 2815-2819,
@@ -5782,6 +5788,7 @@ void CAutomobile::CustomCarPlate_AfterRenderingStop(CVehicleModelInfo *pModelInf
 // PC tests STATUS_GHOST the other way round from Android's
 int32 CAutomobile::ProcessEntityCollision(CEntity *pEntity, CColPoint *aColPoints)
 {
+    PORT_COLL_SCOPE(PORT_UPDATE_COLL_ENTITY);
     if (GetStatus() != STATUS_SIMPLE)
     {
         m_nVehicleFlags.bVehicleColProcessed = true;

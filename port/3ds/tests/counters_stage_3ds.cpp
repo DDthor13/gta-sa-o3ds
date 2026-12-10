@@ -7,6 +7,7 @@
 
 #include <3ds.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "diagnostics_3ds.h"
@@ -27,6 +28,9 @@ char countsReport[512];
 int updateReports;
 char renderReport[512];
 int renderReports;
+// task-6.81: collision lines
+char collReport[512];
+char collPartsReport[512];
 
 #define CHECK(condition) do { if (!(condition)) { printf("FAIL line %d: %s\n", __LINE__, #condition); failures++; } } while (0)
 
@@ -68,6 +72,62 @@ void Frame(u64 base, bool begin)
     tick = base + FRAME_MS * MS;
     PortCountersFrameEnd();
 }
+
+#ifdef GTASA_3DS_COLL_PARTS
+// task-6.81: one frame of collision calls, 7 ms of update
+// - ctlPed: 640 queries of 500 ticks, 300 in a line test
+// - each query holds a nested query, not counted
+// - coll: 64 ProcessCollision calls of 1000 ticks, one CheckCollision each
+// - stream: one store call of 2000 ticks
+const int QUERIES = 640;
+const int COLLISIONS = 64;
+void CollFrame(u64 base)
+{
+    tick = base;
+    PortCountersFrameStart();
+    tick = base + 1 * MS;
+    int ped = PortUpdateEnter(PORT_UPDATE_CONTROL_PED);
+    for (int i = 0; i < QUERIES; i++) {
+        PortCollCallScope call(-1);
+        tick += 100;
+        {
+            PortCollCallScope nested(-1);
+            PortCollPartScope part(PORT_UPDATE_COLL_LINE_TEST);
+            tick += 300;
+        }
+        tick += 100;
+    }
+    PortUpdateLeave(ped);
+    tick = base + 3 * MS;
+    int coll = PortUpdateEnter(PORT_UPDATE_COLLISION);
+    for (int i = 0; i < COLLISIONS; i++) {
+        PortCollCallScope call(PORT_UPDATE_COLL_PED);
+        tick += 200;
+        PortCollCallScope check(PORT_UPDATE_COLL_TEST);
+        PortCollPartScope walk(PORT_UPDATE_COLL_WALK);
+        tick += 800;
+    }
+    PortUpdateLeave(coll);
+    tick = base + 5 * MS;
+    int stream = PortUpdateEnter(PORT_UPDATE_STREAM);
+    {
+        PortCollAlwaysScope store(PORT_UPDATE_COLL_STORE);
+        tick += 2000;
+    }
+    PortUpdateLeave(stream);
+    tick = base + 7 * MS;
+    PortCountersFrameBegin(tick, tick, tick, 0.0f);
+    tick = base + FRAME_MS * MS;
+    PortCountersFrameEnd();
+}
+
+// A field's first number in a report, or -1
+long Field(const char *report, const char *name)
+{
+    const char *at = strstr(report, name);
+    return at ? atol(at + strlen(name)) : -1;
+}
+#endif
 
 // task-6.56: a frame rendering from 1 to 20 ms
 // - sky 2, lists 1, detail 2
@@ -151,6 +211,10 @@ void PortDiagReport(const char *event, const char *detail)
         updateReports++;
     } else if (strcmp(event, "counters update counts") == 0)
         snprintf(countsReport, sizeof(countsReport), "%s", detail);
+    else if (strcmp(event, "counters coll") == 0)
+        snprintf(collReport, sizeof(collReport), "%s", detail);
+    else if (strcmp(event, "counters coll parts") == 0)
+        snprintf(collPartsReport, sizeof(collPartsReport), "%s", detail);
     else if (strcmp(event, "counters render") == 0) {
         snprintf(renderReport, sizeof(renderReport), "%s", detail);
         renderReports++;
@@ -238,6 +302,32 @@ int main()
                                "veh=2000 char=4000 skin=2000 alpha=2000 water=0 ") == renderReport);
     CHECK(strstr(renderReport, " hud=0 radar=0 text=0 end=0 switches=16 ") != NULL);
     CHECK(strstr(renderReport, " ents=1/0/1/3 skins=1") != NULL);
+
+#ifdef GTASA_3DS_COLL_PARTS
+    // task-6.81: collision calls fold back into their stages
+    base += 10 * FRAME_MS * MS;
+    updateReports = 0;
+    for (int i = 0; i < 10; i++)
+        CollFrame(base + (u64)i * FRAME_MS * MS);
+    CHECK(updateReports == 1);
+    long ctlPed = Field(updateReport, " ctlPed=");
+    long collUs = Field(updateReport, " coll=");
+    long streamUs = Field(updateReport, " stream=");
+    // 640 x 500 ticks, 64 x 1000 ticks, 2000 ticks
+    CHECK(ctlPed == (long)(QUERIES * 500ull * 1000000 / SYSCLOCK_ARM11));
+    CHECK(collUs == (long)(COLLISIONS * 1000ull * 1000000 / SYSCLOCK_ARM11));
+    CHECK(streamUs == (long)(2000ull * 1000000 / SYSCLOCK_ARM11));
+    // Callers: all calls counted, timed ones scaled; nested ones not
+    CHECK(Field(collReport, " queryPed=") == ctlPed);
+    CHECK(strstr(collReport, " queryPed=") && Field(strstr(collReport, " queryPed=") + 10, "/") == QUERIES);
+    CHECK(Field(collReport, " collPed=") == collUs);
+    CHECK(Field(collReport, " collTest=") == 0);
+    CHECK(Field(collReport, " passes=") == collUs && Field(collReport, " rest=") == 0);
+    // Parts: the line test is 3/5 of a query, the walk 4/5 of a call
+    CHECK(Field(collPartsReport, " lineTest=") == (long)(QUERIES * 300ull * 1000000 / SYSCLOCK_ARM11));
+    CHECK(Field(collPartsReport, " walk=") == (long)(COLLISIONS * 800ull * 1000000 / SYSCLOCK_ARM11));
+    CHECK(Field(collPartsReport, " store=") == streamUs);
+#endif
 
     if (failures) {
         printf("%d checks failed\n", failures);

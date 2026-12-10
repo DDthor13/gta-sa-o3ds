@@ -29,6 +29,18 @@
 #include "../Task/TaskTypes.h"
 #include "../ModelInfo/ModelInfo.h"
 #include "../ModelInfo/BaseModelInfo.h"
+#ifdef PLATFORM_3DS
+// task-6.81: collision parts
+#include "update_stage_3ds.h"
+#else
+#define PORT_COLL_QUERY()
+#define PORT_COLL_SCOPE(stage)
+#define PORT_COLL_BEGIN(name, stage)
+#define PORT_COLL_BEGIN_IF(name, stage, condition)
+#define PORT_COLL_END(name)
+#define PORT_COLL_TESTS(test, count)
+#define PORT_COLL_TALLY(tally)
+#endif
 
 // libGTASA's DWARF has this class (Collision.cpp:51, size 0x32c) and an unused file static of it (Collision.cpp:85,
 // _ZL9loopTimer, no location); Android's text leaves both out. Nothing reads loopTimer, but its constructor's copy is
@@ -1602,6 +1614,7 @@ bool CCollision::ProcessLineTriangle(const CColLine &line, const CollisionVector
 bool CCollision::TestLineOfSight(const CColLine &line, const CMatrix &mat, CColModel &colModel, bool bSeeThroughStuff,
                                  bool bShootThroughStuff)
 {
+    PORT_COLL_SCOPE(PORT_UPDATE_COLL_LINE_TEST);
     CCollisionData *pColData = colModel.GetCollisionData();
     if (pColData == NULL)
         return false;
@@ -1655,6 +1668,7 @@ bool CCollision::TestLineOfSight(const CColLine &line, const CMatrix &mat, CColM
 bool CCollision::ProcessLineOfSight(const CColLine &line, const CMatrix &mat, CColModel &colModel, CColPoint &colPoint,
                                     float &fCollisionRatio, bool bSeeThroughStuff, bool bShootThroughStuff)
 {
+    PORT_COLL_SCOPE(PORT_UPDATE_COLL_LINE_TEST);
     static CMatrix matTransform;
     CCollisionData *pColData = colModel.GetCollisionData();
     if (pColData == NULL)
@@ -1872,6 +1886,7 @@ bool CCollision::ProcessVerticalLine(const CColLine &Line, const CMatrix &mat, C
                                      float &fCollisionRatio, bool bSeeThroughStuff, bool bShootThroughStuff,
                                      CStoredCollPoly *pStoredPoly)
 {
+    PORT_COLL_SCOPE(PORT_UPDATE_COLL_LINE_TEST);
     CCollisionData *pColData = colModel.GetCollisionData();
     if (pColData == NULL)
         return false;
@@ -2149,6 +2164,9 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
     static CMatrix matBA;
 
     CColSphere *pSphere;
+    // task-6.81: set-up and bound test, less the parts
+    PORT_COLL_SCOPE(PORT_UPDATE_COLL_MODEL);
+    PORT_COLL_TALLY(PORT_COLL_TALLY_MODELS);
 
     CCollisionData *pColDataA = colModelA.GetCollisionData();
     CCollisionData *pColDataB = colModelB.GetCollisionData();
@@ -2168,6 +2186,8 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
 
     if (!TestSphereBox(sphereBoundA, colModelB.GetBoundBox()))
         return 0;
+    PORT_COLL_TALLY(PORT_COLL_TALLY_MODELS_NEAR);
+    PORT_COLL_BEGIN(select, PORT_UPDATE_COLL_SELECT);
 
     matBA = Invert(matA, matBA);
     matBA *= matB;
@@ -2260,6 +2280,7 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
                 const CColModelSection &section = pColDataB->GetColModelSection(i);
                 if (TestSphereBox(sphereBoundA, section.bb))
                 {
+                    PORT_COLL_TESTS(PORT_COLL_TEST_SELECT, section.endIndex - section.startIndex + 1);
                     for (j = section.startIndex; j <= section.endIndex; j++)
                     {
                         if (TestSphereTriangle(sphereBoundA, pColDataB->m_pTriCompressedVectorArray,
@@ -2277,6 +2298,7 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
         }
         else
         {
+            PORT_COLL_TESTS(PORT_COLL_TEST_SELECT, pColDataB->m_nNoOfTriangles);
             for (i = 0; i < pColDataB->m_nNoOfTriangles; i++)
             {
                 if (TestSphereTriangle(sphereBoundA, pColDataB->m_pTriCompressedVectorArray,
@@ -2292,6 +2314,7 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
         }
     }
 
+    PORT_COLL_END(select);
     if (nNoOfSphereIndicesB == 0 && nNoOfBoxIndicesB == 0 && nNoOfTriangleIndicesB == 0)
         return 0;
 
@@ -2304,6 +2327,8 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
         pSphere = &pColDataA->m_pSphereArray[aSphereIndicesA[j]];
         float fDistanceSqr = 1.0e24f;  // farther than any hit (as the other passes' 1.0e24f)
 
+        PORT_COLL_BEGIN_IF(sphere, PORT_UPDATE_COLL_SPHERE, nNoOfSphereIndicesB);
+        PORT_COLL_TESTS(PORT_COLL_TEST_SPHERE, nNoOfSphereIndicesB);
         for (i = 0; i < nNoOfSphereIndicesB; i++)
         {
             if (aSphereIndicesB[i] < pColDataB->m_nNoOfSpheres)
@@ -2320,7 +2345,10 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
                     bCollided = true;
             }
         }
+        PORT_COLL_END(sphere);
 
+        PORT_COLL_BEGIN_IF(box, PORT_UPDATE_COLL_BOX, nNoOfBoxIndicesB);
+        PORT_COLL_TESTS(PORT_COLL_TEST_BOX, nNoOfBoxIndicesB);
         for (i = 0; i < nNoOfBoxIndicesB; i++)
         {
             if (ProcessSphereBox(aSpheresA[aSphereIndicesA[j]], pColDataB->m_pBoxArray[aBoxIndicesB[i]],
@@ -2340,7 +2368,10 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
                     bCollided = true;
             }
         }
+        PORT_COLL_END(box);
 
+        PORT_COLL_BEGIN_IF(triangle, PORT_UPDATE_COLL_TRIANGLE, nNoOfTriangleIndicesB);
+        PORT_COLL_TESTS(PORT_COLL_TEST_TRIANGLE, nNoOfTriangleIndicesB);
         for (i = 0; i < nNoOfTriangleIndicesB; i++)
         {
             if (ProcessSphereTriangle(aSpheresA[aSphereIndicesA[j]], pColDataB->m_pTriCompressedVectorArray,
@@ -2360,6 +2391,7 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
                     bCollided = true;
             }
         }
+        PORT_COLL_END(triangle);
 
         if (bCollided)
         {
@@ -2374,6 +2406,8 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
 
     if (pColDataA->m_useDisksNotLines)
     {
+        // task-6.81: disks are wheels, timed as lines
+        PORT_COLL_BEGIN(disks, PORT_UPDATE_COLL_LINE);
         CVector vecTemp;
         CVector vecTempColPt, vecTempColNorm;
         float fWheelOffsetCalc;
@@ -2515,9 +2549,13 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
                     aLineRatios[i] = -1.0e8f;
             }
         }
+        PORT_COLL_END(disks);
     }
     else
     {
+        PORT_COLL_BEGIN_IF(lines, PORT_UPDATE_COLL_LINE, pColDataA->m_nNoOfLines);
+        PORT_COLL_TESTS(PORT_COLL_TEST_LINE, pColDataA->m_nNoOfLines *
+                                                 (nNoOfSphereIndicesB + nNoOfBoxIndicesB + nNoOfTriangleIndicesB));
         for (i = 0; i < pColDataA->m_nNoOfLines; i++)
         {
             aLinesA[i].m_vecStart = matAB * pColDataA->m_pLineArray[i].m_vecStart;
@@ -2565,6 +2603,7 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
                     Multiply3x3(matB, aLineColPoints[aLineIndicesA[j]].GetNormal()));
             }
         }
+        PORT_COLL_END(lines);
     }
 
     for (i = 0; i < nNoOfCollisions; i++)
@@ -2579,6 +2618,7 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
 
     if (nNoOfSphereIndicesB > 0 && (pColDataA->m_nNoOfTriangles || pColDataA->m_nNoOfBoxes))
     {
+        PORT_COLL_BEGIN(selectA, PORT_UPDATE_COLL_SELECT);
         CColSphere sphereBoundB;
         sphereBoundB.m_fRadius = colModelB.GetBoundSphere().m_fRadius;
         sphereBoundB.m_vecCentre = matBA * colModelB.GetBoundSphere().m_vecCentre;
@@ -2589,6 +2629,7 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
         {
             CalculateTrianglePlanes(&colModelA);
 
+            PORT_COLL_TESTS(PORT_COLL_TEST_SELECT, pColDataA->m_nNoOfTriangles);
             for (i = 0; i < pColDataA->m_nNoOfTriangles; i++)
             {
                 if (TestSphereTriangle(sphereBoundB, pColDataA->m_pTriCompressedVectorArray,
@@ -2612,8 +2653,12 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
             }
         }
 
+        PORT_COLL_END(selectA);
+
         if (nNoOfTriangleIndicesA)
         {
+            PORT_COLL_BEGIN(triangleA, PORT_UPDATE_COLL_TRIANGLE);
+            PORT_COLL_TESTS(PORT_COLL_TEST_TRIANGLE, (nNoOfSphereIndicesB - nNoOfDiskIndicesB) * nNoOfTriangleIndicesA);
             aColPoints[nNoOfCollisions].SetDepth(-1.0f);
 
             for (j = 0; j < nNoOfSphereIndicesB - nNoOfDiskIndicesB; j++)
@@ -2644,10 +2689,13 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
                         break;
                 }
             }
+            PORT_COLL_END(triangleA);
         }
 
         if (nNoOfBoxIndicesA)
         {
+            PORT_COLL_BEGIN(boxA, PORT_UPDATE_COLL_BOX);
+            PORT_COLL_TESTS(PORT_COLL_TEST_BOX, (nNoOfSphereIndicesB - nNoOfDiskIndicesB) * nNoOfBoxIndicesA);
             for (j = 0; j < nNoOfSphereIndicesB - nNoOfDiskIndicesB; j++)
             {
                 float fDistanceSqr = 1.0e24f;
@@ -3108,6 +3156,8 @@ void ResetMadeInvisibleObjects()
 
 bool CCollision::CameraConeCastVsWorldCollision(CColSphere *pA, CColSphere *pB, float *pDist, float minDist)
 {
+    // task-6.81: the camera's world query
+    PORT_COLL_QUERY();
     CColCacheEntry colCache[NUM_COL_CACHE_ENTRIES];
     CColCacheEntry colCache2[NUM_COL_CACHE_ENTRIES];
 

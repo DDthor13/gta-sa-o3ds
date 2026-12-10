@@ -13,6 +13,12 @@
 #include "../Core/ModelIds.h"
 
 #include "../Collision/Collision.h"
+#ifdef PLATFORM_3DS
+// task-6.81: collision parts
+#include "update_stage_3ds.h"
+#else
+#define PORT_COLL_SCOPE(stage)
+#endif
 
 float CMonsterTruck::DUMPER_COL_ANGLEMULT = 0.0002f;
 float fWheelExtensionRate = 0.1f;
@@ -333,6 +339,7 @@ void CMonsterTruck::ProcessSuspension()
 
 int32 CMonsterTruck::ProcessEntityCollision(CEntity *pEntity, CColPoint *aColPoints)
 {
+    PORT_COLL_SCOPE(PORT_UPDATE_COLL_ENTITY);
     if (GetStatus() != STATUS_SIMPLE)
     {
         m_nVehicleFlags.bVehicleColProcessed = true;

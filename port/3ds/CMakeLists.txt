@@ -7,6 +7,8 @@ option(GTASA_3DS_COUNTERS "Report frame cost counters in test builds" ON)
 option(GTASA_3DS_UPDATE_STAGES "Time the game update per subsystem in test builds" ON)
 # task-6.52: needs the update stages
 option(GTASA_3DS_VIS_PARTS "Time render-list decisions in test builds" OFF)
+# task-6.81: needs the update stages
+option(GTASA_3DS_COLL_PARTS "Time collision callers and parts in test builds" OFF)
 # task-6.56: needs the counters
 option(GTASA_3DS_RENDER_STAGES "Time the render part of the frame per stage in test builds" ON)
 set(GTASA_3DS_TEST_GRANT_MIB 0 CACHE STRING "Test builds: pretend the memory grant is this many MiB; 0 is off")
@@ -64,6 +66,9 @@ if(GTASA_3DS_COUNTERS)
     target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_UPDATE_STAGES=1)
     if(GTASA_3DS_VIS_PARTS)
       target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_VIS_PARTS=1)
+    endif()
+    if(GTASA_3DS_COLL_PARTS)
+      target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_COLL_PARTS=1)
     endif()
   endif()
   if(GTASA_3DS_RENDER_STAGES)

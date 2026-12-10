@@ -57,6 +57,12 @@
 #include "../Weapons/explosion.h"
 #include <stdio.h>
 #include "../Core/ModelIds.h"
+#ifdef PLATFORM_3DS
+// task-6.81: collision parts
+#include "update_stage_3ds.h"
+#else
+#define PORT_COLL_SCOPE(stage)
+#endif
 
 // Maths.h's DEGTORAD: libGTASA has each conversion's operations at one column (Bike.cpp:180, 4232:40, 4706:26) (was
 // written out, `x * PI / 180.0f`)
@@ -2580,6 +2586,7 @@ void CBike::Render()
 
 int32 CBike::ProcessEntityCollision(CEntity *pEntity, CColPoint *aColPoints)
 {
+    PORT_COLL_SCOPE(PORT_UPDATE_COLL_ENTITY);
     if (GetStatus() != STATUS_SIMPLE)
         m_nVehicleFlags.bVehicleColProcessed = true;
 

@@ -85,6 +85,7 @@ static int ControlStage(CEntity *pEntity)
 #define PORT_UPDATE_BEGIN(name, stage)
 #define PORT_UPDATE_END(name)
 #define PORT_UPDATE_COUNT(count)
+#define PORT_COLL_QUERY()
 #endif
 
 CPlayerInfo CWorld::Players[2];
@@ -370,6 +371,7 @@ bool CWorld::GetIsLineOfSightClear(const CVector &vecStart, const CVector &vecEn
                                    bool bCheckVehicles, bool bCheckPeds, bool bCheckObjects, bool bCheckDummies,
                                    bool bSeeThroughStuff, bool bIgnoreSomeObjectsForCamera)
 {
+    PORT_COLL_QUERY();
     AdvanceCurrentScanCode();
     // PC's own (#4843): the walk below takes the ends to sector numbers with an int conversion, 0x80000000 for a
     // coordinate that's not a number or beyond the int's range, and then walks some 2^31 sectors from it to the other
@@ -675,6 +677,7 @@ bool CWorld::ProcessLineOfSight(const CVector &vecStart, const CVector &vecEnd, 
                                 bool bCheckObjects, bool bCheckDummies, bool bSeeThroughStuff,
                                 bool bIgnoreSomeObjectsForCamera, bool bShootThroughStuff)
 {
+    PORT_COLL_QUERY();
     AdvanceCurrentScanCode();
 
     ms_iProcessLineNumCrossings = 0;
@@ -1182,6 +1185,7 @@ bool CWorld::ProcessVerticalLine(const CVector &vecStart, float zEnd, CColPoint 
                                  bool bCheckBuildings, bool bCheckVehicles, bool bCheckPeds, bool bCheckObjects,
                                  bool bCheckDummies, bool bSeeThroughStuff, CStoredCollPoly *pStoredPoly)
 {
+    PORT_COLL_QUERY();
     AdvanceCurrentScanCode();
 
     ms_iProcessLineNumCrossings = 0;
@@ -1202,6 +1206,7 @@ bool CWorld::ProcessVerticalLine_FillGlobeColPoints(const CVector &vecStart, flo
                                                     bool bCheckObjects, bool bCheckDummies, bool bSeeThroughStuff,
                                                     CStoredCollPoly *pStoredPoly)
 {
+    PORT_COLL_QUERY();
     AdvanceCurrentScanCode();
 
     int32 nStartX = SECTOR_FROM_COORD(vecStart.x);
@@ -2817,6 +2822,7 @@ void CWorld::FindNearestObjectOfTypeSectorList(Int32 ModelIndex, CPtrList &list,
 
 float CWorld::FindGroundZForCoord(float x, float y)
 {
+    PORT_COLL_QUERY();
     CVector TestCoors;
     CColPoint TestColPoint;
     CEntity *TestEntity;
@@ -2837,6 +2843,7 @@ float CWorld::FindGroundZForCoord(float x, float y)
 
 float CWorld::FindGroundZFor3DCoord(float x, float y, float z, bool *pBool, CEntity **ppEnt)
 {
+    PORT_COLL_QUERY();
     CVector TestCoors;
     CColPoint TestColPoint;
     CEntity *TestEntity;
@@ -2870,6 +2877,7 @@ float CWorld::FindGroundZFor3DCoord(float x, float y, float z, bool *pBool, CEnt
 // Up from the point: the first surface above it. PC prints when there's nowhere to put the answer
 float CWorld::FindRoofZFor3DCoord(float x, float y, float z, bool *pBool)
 {
+    PORT_COLL_QUERY();
     CVector TestCoors;
     CColPoint TestColPoint;
     CEntity *TestEntity;
@@ -2902,6 +2910,7 @@ float CWorld::FindRoofZFor3DCoord(float x, float y, float z, bool *pBool)
 // Up from below the world: the lowest surface at x, y
 float CWorld::FindLowestZForCoord(float x, float y)
 {
+    PORT_COLL_QUERY();
     CVector TestCoors;
     CColPoint TestColPoint;
     CEntity *TestEntity;
@@ -3326,6 +3335,7 @@ CEntity *CWorld::TestSphereAgainstWorld(CVector Coors, float Radius, CEntity *pE
                                         bool bCheckVehicles, bool bCheckPeds, bool bCheckObjects, bool bCheckDummies,
                                         bool bCamIgnoreCertainObjects)
 {
+    PORT_COLL_QUERY();
     CEntity *pColEnt = NULL;
     int32 nLeft = SECTOR_FROM_COORD(Coors.x - Radius);
     int32 nBottom = SECTOR_FROM_COORD(Coors.y - Radius);
