@@ -116,6 +116,11 @@ bool PortTestIm2DCompareRequested();
 void PortRenderSetIm2DBuffer(bool enabled);
 void PortRenderCompareIm2D(bool im2d);
 void PortRenderCompareFrame(int label, bool directPath);
+// task-6.99: the command list in parts
+bool PortTestCommandPartsRequested();
+bool PortTestPartsCompareRequested();
+void PortRenderSetCommandParts(bool enabled);
+void PortRenderCompareParts(bool enabled);
 
 namespace {
 
@@ -429,6 +434,9 @@ void DrawCompareUpdate()
         CTimer::m_CodePause = frozen;
     if (!frozen)
         return;
+    // task-6.99: repeatable: one random state per frame
+    if (PortRepeatable())
+        CGeneral::SetRandomSeed(PortRepeatableSeed(1));
     int window = (testCompareFrame - 1 - COMPARE_SETTLE) / COMPARE_INTERVAL;
     bool directPath = position > 0 && ((position - 1) / 2) % 2 == 1;
     PortRenderCompareFrame(position > 0 ? window * 100 + position : -1, directPath);
@@ -852,6 +860,10 @@ void TestInputCommandUpdate()
         case PORT3DS_SCRIPT_WHEEL_SETS:
             PortVehicleLodSetWheelSets(step.args[0] != 0);
             PortDiagEvent("vehicle wheel sets", step.args[0] ? "on script" : "off script");
+            break;
+        case PORT3DS_SCRIPT_COMMAND_PARTS:
+            PortRenderSetCommandParts(step.args[0] != 0);
+            PortDiagEvent("command parts", step.args[0] ? "on script" : "off script");
             break;
         case PORT3DS_SCRIPT_QUIT:
             // task-5.13: the loop ends as on Home
@@ -1360,6 +1372,16 @@ int main(int, char **)
         PortDiagEvent("test switch", "im2d compare");
     PortRenderCompareIm2D(im2dCompare);
     testDrawCompare = testDrawCompare || im2dCompare;
+    // task-6.99: command list parts, or compares of both
+    bool commandParts = PortTestCommandPartsRequested();
+    if (commandParts)
+        PortDiagEvent("test switch", "command parts");
+    PortRenderSetCommandParts(commandParts);
+    bool partsCompare = PortTestPartsCompareRequested();
+    if (partsCompare)
+        PortDiagEvent("test switch", "parts compare");
+    PortRenderCompareParts(partsCompare);
+    testDrawCompare = testDrawCompare || partsCompare;
     // task-6.34: streaming as before the bound
     bool streamLegacy = PortTestStreamLegacyRequested();
     if (streamLegacy)

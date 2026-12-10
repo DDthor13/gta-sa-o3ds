@@ -40,6 +40,8 @@
 #include "ModelIds.h"
 #include "../Control/replay.h"
 #ifdef PLATFORM_3DS
+// task-6.99: the command list in parts
+#include "command_parts_3ds.h"
 #include "skin_jobs_3ds.h"
 #include "visibility_3ds.h"
 // task-6.52: render-list parts
@@ -403,6 +405,10 @@ void CRenderer::RenderRoads()
         if (pEntity->GetIsTypeBuilding() &&
             ((CAtomicModelInfo *)CModelInfo::GetModelInfo(pEntity->GetModelIndex()))->GetWetRoadReflection())
             RenderOneRoad(pEntity);
+#ifdef PLATFORM_3DS
+        // task-6.99: between entities, a part may go
+        PortRenderPartPoint();
+#endif
     }
 }
 
@@ -482,6 +488,10 @@ void CRenderer::RenderEverythingBarRoads()
         }
 
         RenderOneNonRoad(pEntity);
+#ifdef PLATFORM_3DS
+        // task-6.99: between entities, a part may go
+        PortRenderPartPoint();
+#endif
     }
 
 #ifdef PLATFORM_3DS
@@ -497,7 +507,13 @@ void CRenderer::RenderEverythingBarRoads()
 #endif
 
     for (int32 i = 0; i < ms_nNoOfVisibleLods; i++)
+    {
         RenderOneNonRoad(ms_aVisibleLodPtrs[i]);
+#ifdef PLATFORM_3DS
+        // task-6.99: between entities, a part may go
+        PortRenderPartPoint();
+#endif
+    }
 
 #ifdef PLATFORM_3DS
     cameraSpan = PortVisibilitySpanBegin(PORT_SPAN_CAMERA);

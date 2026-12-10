@@ -41,6 +41,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_SWEEP,
     // task-6.83: wsets 0|1: wheels apart or as sets
     PORT3DS_SCRIPT_WHEEL_SETS,
+    // task-6.99: parts 0|1: command list whole or in parts
+    PORT3DS_SCRIPT_COMMAND_PARTS,
     // task-5.13: quit: leave by the game's exit path
     PORT3DS_SCRIPT_QUIT,
 };

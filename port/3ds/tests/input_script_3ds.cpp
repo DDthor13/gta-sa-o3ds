@@ -362,6 +362,17 @@ static void CheckWheelSets()
     CHECK(Port3dsParseInputScript("0 wsets\n", &script) == 1);
 }
 
+// task-6.99: command list whole or in parts
+static void CheckCommandParts()
+{
+    CHECK(Port3dsParseInputScript("0 parts 1\n10 PARTS 0\n", &script) == 0);
+    CHECK(script.count == 2);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_COMMAND_PARTS && script.steps[0].args[0] == 1);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_COMMAND_PARTS && script.steps[1].args[0] == 0);
+    CHECK(Port3dsParseInputScript("0 parts 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 parts\n", &script) == 1);
+}
+
 // task-5.13: quit takes no argument
 static void CheckQuit()
 {
@@ -378,6 +389,7 @@ int main()
     CheckVehicleLod();
     CheckVehicleWheels();
     CheckWheelSets();
+    CheckCommandParts();
     CheckQuit();
     CheckSteer();
     CheckPace();

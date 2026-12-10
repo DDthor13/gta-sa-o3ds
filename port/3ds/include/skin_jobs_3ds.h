@@ -15,5 +15,8 @@ void PortSkinJobsAddClump(RpClump *clump);
 void PortSkinJobsQueued();
 // Before the frame's command list goes out
 void PortSkinJobsEnd();
+// task-6.99: before a part of it goes out
+bool PortSkinJobsDrawnDone();
+void PortSkinJobsJoinDrawn();
 
 #endif
