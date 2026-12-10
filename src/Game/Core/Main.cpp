@@ -32,6 +32,8 @@
 #include "startup_3ds.h"
 // task-6.100: passes a script turns off
 #include "draw_passes_3ds.h"
+// task-6.106: command list parts between passes
+#include "command_parts_3ds.h"
 #else
 #define PORT_UPDATE(stage, statement) statement
 // task-6.92: update parts
@@ -625,6 +627,11 @@ void RenderScene()
 #endif
     PORT_RENDER(PORT_RENDER_ALPHA, CRenderer::RenderFadingInEntities());
 
+#ifdef PLATFORM_3DS
+    // task-6.106: after the alpha lists, a part may go
+    PortRenderPartTail(PORT_PART_AFTER_ALPHA);
+#endif
+
     if (!CMirrors::bRenderingReflection)
     {
         float zFix = smallestZUnit * gBufferFixAmount;
@@ -663,6 +670,11 @@ void RenderScene()
     if (PortDrawPassOn(PORT_PASS_GRASS))
 #endif
     PORT_RENDER(PORT_RENDER_GRASS, CPlantMgr::Render());
+
+#ifdef PLATFORM_3DS
+    // task-6.106: after grass, a part may go
+    PortRenderPartTail(PORT_PART_AFTER_GRASS);
+#endif
 
     RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
 
@@ -1059,6 +1071,11 @@ void Idle(void *param)
             TheCamera.SetMotionBlurAlpha(150);
 
         PORT_RENDER(PORT_RENDER_POST, TheCamera.RenderMotionBlur());
+
+#ifdef PLATFORM_3DS
+        // task-6.106: before the 2D, a part may go
+        PortRenderPartTail(PORT_PART_BEFORE_2D);
+#endif
 
         PORT_RENDER(PORT_RENDER_HUD, Render2dStuff());
     }

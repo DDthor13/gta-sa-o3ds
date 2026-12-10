@@ -1,0 +1,80 @@
+# Test input script: command list parts with and without the tail
+# points (after the alpha lists, after grass, before the 2D), in turn.
+# Console session: one start covers both, no switch file.
+# Use: emulator-run.py --until-control --hold 240 --hold-until 'clean exit'
+#      --input-script FILE
+# The places of parts.input, 12:00: settle 6 s after a warp, 4 s
+# after a turn, then four 5 s snaps in the order tail points on,
+# off, off, on (PLACE.HEADING.ton1, toff1, toff2, ton2). Parts stay
+# on throughout. Ends with quit, 126 s after player control.
+0      -
+5      parts 1
+10     weather 1
+20     time 12:00
+30     warp 2267 -1171 0
+6010   time 12:00
+6020   ptail 1
+6030   snap -
+11010  snap ls.0.ton1
+11020  ptail 0
+16000  snap ls.0.toff1
+16010  ptail 0
+20990  snap ls.0.toff2
+21000  ptail 1
+25980  snap ls.0.ton2
+25990  ptail 0
+26000  time 12:00
+26010  look 180
+29990  time 12:00
+30000  ptail 1
+30010  snap -
+34990  snap ls.180.ton1
+35000  ptail 0
+39980  snap ls.180.toff1
+39990  ptail 0
+44970  snap ls.180.toff2
+44980  ptail 1
+49960  snap ls.180.ton2
+49970  ptail 0
+49980  weather 5
+49990  time 12:00
+50000  warp -1753 905 0 24
+55980  time 12:00
+55990  ptail 1
+56000  snap -
+60980  snap sf.0.ton1
+60990  ptail 0
+65970  snap sf.0.toff1
+65980  ptail 0
+70960  snap sf.0.toff2
+70970  ptail 1
+75950  snap sf.0.ton2
+75960  ptail 0
+75970  weather 10
+75980  time 12:00
+75990  warp 2030 1340 0
+81970  time 12:00
+81980  ptail 1
+81990  snap -
+86970  snap lv.0.ton1
+86980  ptail 0
+91960  snap lv.0.toff1
+91970  ptail 0
+96950  snap lv.0.toff2
+96960  ptail 1
+101940 snap lv.0.ton2
+101950 ptail 0
+101960 time 12:00
+101970 look 180
+105950 time 12:00
+105960 ptail 1
+105970 snap -
+110950 snap lv.180.ton1
+110960 ptail 0
+115940 snap lv.180.toff1
+115950 ptail 0
+120930 snap lv.180.toff2
+120940 ptail 1
+125920 snap lv.180.ton2
+125930 ptail 0
+125940 quit

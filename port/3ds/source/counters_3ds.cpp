@@ -152,6 +152,8 @@ struct Totals {
     // task-6.99: command list parts, first part's lead
     unsigned parts;
     unsigned long long partLead;
+    // task-6.106: parts sent at each tail point
+    unsigned partTail[3];
     unsigned skinned;
     unsigned long long skinVertices;
     unsigned streamReads;
@@ -580,6 +582,8 @@ void Add(Totals &into, const Totals &from)
     into.presents += from.presents;
     into.parts += from.parts;
     into.partLead += from.partLead;
+    for (int i = 0; i < 3; i++)
+        into.partTail[i] += from.partTail[i];
     into.skinned += from.skinned;
     into.skinVertices += from.skinVertices;
     into.streamReads += from.streamReads;
@@ -1248,6 +1252,13 @@ void WriteLog(const Totals &t, const char *label = NULL)
     unsigned long parts100 = PerFrame(t, t.parts * 100ULL);
     snprintf(detail + used, sizeof(detail) - used, " parts=%lu.%02lu lead=%lu", parts100 / 100, parts100 % 100,
              PerFrameUs(t, t.partLead));
+    // task-6.106: of those, per tail point and frame
+    for (int i = 0; i < 3; i++) {
+        used = strlen(detail);
+        unsigned long tail100 = PerFrame(t, t.partTail[i] * 100ULL);
+        snprintf(detail + used, sizeof(detail) - used, "%s%lu.%02lu", i ? "/" : " tail=", tail100 / 100,
+                 tail100 % 100);
+    }
     tour.heapMin = 0;
     tour.linearMin = 0;
     // task-6.29: periodic, batched
@@ -2152,6 +2163,12 @@ void PortCountersParts(unsigned parts, unsigned long long lead)
 {
     sample.totals.parts += parts;
     sample.totals.partLead += lead;
+}
+
+void PortCountersPartTail(unsigned points)
+{
+    for (int i = 0; i < 3; i++)
+        sample.totals.partTail[i] += (points >> i) & 1;
 }
 
 void PortCountersDraw(int primitive, unsigned indices, unsigned vertices, bool im2d)

@@ -124,6 +124,8 @@ bool PortTestCommandWholeRequested();
 bool PortTestPartsCompareRequested();
 void PortRenderSetCommandParts(bool enabled);
 void PortRenderCompareParts(bool enabled);
+// task-6.106: parts at the points after the entities
+void PortRenderSetPartTail(bool enabled);
 // task-6.100: GPU cost session switches
 void PortRenderSetViewSide(unsigned thousandths);
 void PortRenderSetFillScreens(int screens);
@@ -927,6 +929,10 @@ void TestInputCommandUpdate()
         case PORT3DS_SCRIPT_COMMAND_PARTS:
             PortRenderSetCommandParts(step.args[0] != 0);
             PortDiagEvent("command parts", step.args[0] ? "on script" : "off script");
+            break;
+        case PORT3DS_SCRIPT_PART_TAIL:
+            PortRenderSetPartTail(step.args[0] != 0);
+            PortDiagEvent("command parts", step.args[0] ? "tail on script" : "tail off script");
             break;
         case PORT3DS_SCRIPT_DRAW_PASS:
         case PORT3DS_SCRIPT_DRAW_DISTANCE:
