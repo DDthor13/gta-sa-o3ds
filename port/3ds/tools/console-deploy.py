@@ -43,6 +43,12 @@ output names the cause the console's log gives (a lost Wi-Fi link, a slow
 card). When the console holds nothing after a break, or loses the part of a
 resumed request, the output says so and the rest of the run sends whole
 files. --max-rate MB/S bounds the send rate. Files go smallest first.
+A file of at least 1.5 ranges (--range-size MB, default 320; 0 switches this off)
+goes up in ranges, and after each range the console copies the partial file to a
+second name (NAME.ckA, NAME.ckB, kept as partial files). A lost Wi-Fi link
+removes the partial file of a running request; the next request restores it from
+the newest copy and goes on from there. The copies are removed once the whole
+file is verified.
 Requests run one at a time. Every wait for a reply has a bound; while a hash or an upload answer is awaited,
 the transfers list is read every 15 s, and an answer is taken as lost when the console no longer lists the job.
 
@@ -186,6 +192,20 @@ LOG_POLL_PAUSE = 3.0
 CARD_LULL_SHARE = 0.5
 SERVER_LOG_NAME = "console-server.log"
 LOST_PART_BYTES = 2**20
+# task-8.27: ranges with console-side copies
+RANGE_MB = 320.0
+# The step, or a third of what is held
+RANGE_GROWTH = 3
+COPY_SLOTS = (".ckA", ".ckB")
+COPY_REPLY_SECONDS = 300.0
+COPY_FLOOR_RATE = 250_000
+COPY_ROOM = 64 * 2**20
+COPY_TRIES = 5
+# Measured copy rate on the console, MB/s
+COPY_RATE = 3.8
+# A lost link is waited for this long
+RECOVERY_SECONDS = 900.0
+RECOVERY_POLL = 5.0
 # Stall 60 s plus held row 120 s
 WAIT_IDLE = 200.0
 RETRYABLE_CODES = {"request_timeout", "upload_in_progress", "upload_running", "upload_interrupted",
@@ -262,6 +282,8 @@ class Step:
     held: int = 0
     # task-8.18: why an entry is left out or extra
     note: str = ""
+    # task-8.27: bytes of the longest copy on the console
+    copied: int = 0
 
 
 @dataclass
@@ -491,6 +513,62 @@ def ancestors(remote):
 
 def part_name(remote):
     return posixpath.join(posixpath.dirname(remote), "." + posixpath.basename(remote) + ".part")
+
+
+# task-8.27: ranges and copies
+
+def range_end(start, size, step):
+    # End of the range that begins at `start`
+    end = min(size, start + max(step, start // RANGE_GROWTH))
+    # A short remainder joins this range
+    return size if size - end < step // 2 else end
+
+
+def is_ranged(size, step):
+    return step > 0 and size > 0 and range_end(0, size, step) < size
+
+
+def range_ends(size, step):
+    ends, start = [], 0
+    while start < size:
+        start = range_end(start, size, step)
+        ends.append(start)
+    return ends
+
+
+# task-8.27: superseded, the loop never exceeded the last sum
+# def copy_peak(size, step):
+#     held = [0, 0] + range_ends(size, step)[:-1]
+#     peak = size + held[-1] + held[-2]
+#     for index in range(2, len(held)):
+#         peak = max(peak, 2 * held[index] + held[index - 1])
+#     return peak
+def copy_peak(size, step):
+    # Peak bytes: the file and two copies
+    held = [0, 0] + range_ends(size, step)[:-1]
+    return size + held[-1] + held[-2]
+
+
+def copy_names(remote):
+    return [remote + slot for slot in COPY_SLOTS]
+
+
+COPY_PART = re.compile(r"^(?P<folder>.*/)\.(?P<name>[^/]+?)(?P<slot>\.ck[AB])\.part$")
+
+
+def copy_target(path):
+    # A copy's name from its part path
+    found = COPY_PART.match(path)
+    return found["folder"] + found["name"] + found["slot"] if found else None
+
+
+def range_bytes_of(options):
+    return int(number_of(options, "range_size", RANGE_MB) * 1e6)
+
+
+def copy_note(path):
+    found = COPY_PART.match(path)
+    return f"checkpoint copy of {found['name']}, made by this tool" if found else ""
 
 
 # Titles and CIA files
@@ -740,7 +818,10 @@ def build_plan(files, remote, roots, verify, left_out=()):
             action = "replace"
         else:
             action = "skip" if verify == "size" else "check"
-        sending.append(Step(action, item.remote, item.size, item.path, remote.get(part_name(item.remote)) or 0))
+        # task-8.27: the longest copy is shown
+        sending.append(Step(action, item.remote, item.size, item.path, remote.get(part_name(item.remote)) or 0,
+                            copied=max((remote.get(part_name(name)) or 0 for name in copy_names(item.remote)),
+                                       default=0)))
     # task-8.23: smallest first, so a loss costs little
     steps += sorted(sending, key=lambda step: (step.size, step.remote))
     # task-8.18: left-out files and their interrupted uploads
@@ -748,15 +829,20 @@ def build_plan(files, remote, roots, verify, left_out=()):
     reasons = {step.remote: f"left out: {step.note}" for step in left}
     reasons.update({part_name(step.remote): f"partial upload of {posixpath.basename(step.remote)}, left out: "
                     f"{step.note}" for step in left})
+    # task-8.27: copies of a sent file stay
+    resumed = {part_name(name) for step in sending if step.action in ("send", "replace")
+               for name in copy_names(step.remote)}
+    reasons.update({part_name(name): f"checkpoint copy of {posixpath.basename(step.remote)}, left out: {step.note}"
+                    for step in left for name in copy_names(step.remote)})
     extras = []
     for path in sorted(remote):
-        if not under(path, roots) or path in wanted_dirs or path in targets or path in parts:
+        if not under(path, roots) or path in wanted_dirs or path in targets or path in parts or path in resumed:
             continue
         if any(path.startswith(extra.remote + "/") for extra in extras):
             continue
         # task-8.18: superseded, no reason
         # extras.append(Step("extra", path, remote[path] or 0))
-        extras.append(Step("extra", path, remote[path] or 0, note=reasons.get(path, "")))
+        extras.append(Step("extra", path, remote[path] or 0, note=reasons.get(path) or copy_note(path)))
     return steps + sorted(left, key=lambda step: step.remote) + extras
 
 
@@ -775,7 +861,9 @@ def totals(steps):
     return figure
 
 
-def print_plan(title, steps, rate, offline=False, delete_extra=False):
+# task-8.27: superseded, no ranges
+# def print_plan(title, steps, rate, offline=False, delete_extra=False):
+def print_plan(title, steps, rate, offline=False, delete_extra=False, range_bytes=0):
     say(f"plan: {title}")
     if offline:
         say("  the console was not contacted: every file is listed as new and every folder as missing")
@@ -785,6 +873,10 @@ def print_plan(title, steps, rate, offline=False, delete_extra=False):
             detail = f"  {step.size:,} bytes"
             if step.held:
                 detail += f"  (a part of {step.held:,} bytes is on the console)"
+            if step.copied:
+                detail += f"  (a copy of {step.copied:,} bytes is on the console)"
+            if step.action in ("send", "replace") and is_ranged(step.size, range_bytes):
+                detail += f"  (in {len(range_ends(step.size, range_bytes))} ranges, copied on the console)"
         elif step.action == "leave":
             detail = f"  {step.size:,} bytes  ({step.note})"
         elif step.action == "extra":
@@ -804,6 +896,11 @@ def print_plan(title, steps, rate, offline=False, delete_extra=False):
     seconds = figure["send_bytes"] / (rate * 1_000_000)
     say(f"estimate: {format_duration(seconds)} at {rate:g} MB/s for the transfer alone; "
         "the console's hash pass over each sent file comes on top")
+    ranged = [step for step in steps if step.action in ("send", "replace") and is_ranged(step.size, range_bytes)]
+    if ranged:
+        copied = sum(sum(range_ends(step.size, range_bytes)[:-1]) for step in ranged)
+        say(f"console-side copies: {len(ranged)} files in ranges of {range_bytes / 1e6:g} MB, {format_size(copied)} "
+            f"copied in all, about {format_duration(copied / (COPY_RATE * 1e6))} at {COPY_RATE:g} MB/s on top")
 
 
 # The server
@@ -933,6 +1030,9 @@ class Console:
             self.rate_floor = self.max_rate / 2
         self.algo = options.algo
         self.verify = options.verify
+        # task-8.27: bytes of a range, 0 for none
+        self.range_bytes = range_bytes_of(options)
+        self.copy_error = ""
 
     def connection(self, timeout):
         config = self.config
@@ -1160,6 +1260,48 @@ class Console:
     def discard_part(self, path):
         self.call("DELETE", "/:api/part", {"path": path}, allow=(404,))
 
+    def free_bytes(self):
+        return (self.info().get("sd") or {}).get("free")
+
+    def patiently(self, action, what="the console"):
+        # A lost link comes back; one try each
+        waited = 0.0
+        while True:
+            try:
+                return self.quiet(action)
+            except (Dropped, Refused) as error:
+                if isinstance(error, Refused) and not error.retryable:
+                    raise
+                if waited >= RECOVERY_SECONDS:
+                    raise
+                if not waited:
+                    say(f"    {what} does not answer: {error}; waiting up to {RECOVERY_SECONDS:g} s")
+                pause(RECOVERY_POLL)
+                waited += RECOVERY_POLL
+
+    def copy_part(self, source, target, size, skip=()):
+        # One COPY; the length read back counts
+        self.copy_error = ""
+        limit = COPY_REPLY_SECONDS + size / COPY_FLOOR_RATE
+        headers = {"Destination": self.target(part_name(target)), "Overwrite": "F"}
+
+        def copying(row):
+            return f"the console is copying: {row.get('done', 0):,} of {row.get('total') or size:,} bytes"
+
+        def watching():
+            return self.watcher(lambda row: (row.get("job") or row.get("kind")) == "copy",
+                                f"the copy to {posixpath.basename(part_name(target))}", copying)
+
+        self.patiently(lambda: self.wait_idle(limit, skip))
+        try:
+            self.quiet(lambda: self.call("COPY", part_name(source), headers=headers, reply_timeout=limit,
+                                         watching=watching))
+        except (Dropped, Refused) as error:
+            self.copy_error = str(error)
+        # The console copies in its own time
+        self.patiently(lambda: self.wait_idle(limit, skip))
+        return self.patiently(lambda: self.part_length(target)) == size
+
     def quiet(self, action):
         # One try, no backoff
         kept, self.retries = self.retries, 0
@@ -1208,10 +1350,17 @@ class Console:
     def put_bytes(self, path, data):
         self.call("PUT", path, body=data, reply_timeout=PUT_REPLY_SECONDS)
 
-    def upload(self, remote, local, size, start, replace, progress=None, floor=True):
-        headers = {"Content-Type": "application/octet-stream", "Content-Length": str(size - start)}
+    # task-8.27: superseded, always to the end of the file
+    # def upload(self, remote, local, size, start, replace, progress=None, floor=True):
+    #     headers = {"Content-Type": "application/octet-stream", "Content-Length": str(size - start)}
+    #     if size:
+    #         headers["Content-Range"] = f"bytes {start}-{size - 1}/{size}"
+    def upload(self, remote, local, size, start, replace, progress=None, floor=True, end=None):
+        # An `end` below `size` sends one range of the file
+        end = size if end is None else end
+        headers = {"Content-Type": "application/octet-stream", "Content-Length": str(end - start)}
         if size:
-            headers["Content-Range"] = f"bytes {start}-{size - 1}/{size}"
+            headers["Content-Range"] = f"bytes {start}-{end - 1}/{size}"
         if not replace:
             headers["If-None-Match"] = "*"
         connection = self.connection(max(self.timeout, UPLOAD_STALL_SECONDS))
@@ -1222,13 +1371,13 @@ class Console:
                     for name, value in self.head(headers).items():
                         connection.putheader(name, value)
                     connection.endheaders()
-                pace = Pace(self.rate_floor if floor else 0, self.rate_window, size - start)
+                pace = Pace(self.rate_floor if floor else 0, self.rate_window, end - start)
                 throttle = Throttle(self.max_rate) if self.max_rate else None
-                self.send_body(connection, local, start, size - start, progress, pace, throttle)
+                self.send_body(connection, local, start, end - start, progress, pace, throttle)
                 with network(f"no complete answer to PUT {remote}"):
                     # task-8.25: superseded, a silent wait
                     # connection.sock.settimeout(PUT_REPLY_SECONDS + (size - start) / PUT_FLOOR_RATE)
-                    self.await_reply(connection, PUT_REPLY_SECONDS + (size - start) / PUT_FLOOR_RATE,
+                    self.await_reply(connection, PUT_REPLY_SECONDS + (end - start) / PUT_FLOOR_RATE,
                                      self.watcher(lambda row: own_upload(row, (remote,)), f"the upload of {remote}"))
                     connection.sock.settimeout(self.timeout)
                     reply = self.reply_of(connection.getresponse())
@@ -1320,6 +1469,114 @@ class Progress:
             say(f"    {self.label}: {done * 100 // max(self.size, 1)}% ({done:,} of {self.size:,} bytes), {rate:.2f} MB/s")
 
 
+# task-8.27: console-side copies of a partial upload
+
+class Checkpoints:
+    # Copies of one file's partial file, in two alternating names
+    def __init__(self, console, remote, local, size, algo):
+        self.console, self.remote, self.local, self.size, self.algo = console, remote, local, size, algo
+        self.step = console.range_bytes
+        self.names = copy_names(remote)
+        # Copies whole and a prefix of the file, by length
+        self.known = {}
+        self.protected = 0
+
+    @staticmethod
+    def label(name):
+        return posixpath.basename(part_name(name))
+
+    def read(self):
+        # The known copies as the console holds them now
+        for name in list(self.known):
+            length = self.console.patiently(lambda: self.console.part_length(name))
+            if length != self.known[name]:
+                say(f"    the copy {self.label(name)} holds {length:,} bytes, not the {self.known[name]:,} it was "
+                    "made with: not used")
+                del self.known[name]
+        self.protected = max(self.known.values(), default=0)
+        return dict(self.known)
+
+    def newest(self):
+        return max(self.read().values(), default=0)
+
+    def due(self, start):
+        # Half a range since the copy, and left
+        return start - self.protected >= self.step // 2 and self.size - start >= self.step // 2
+
+    def copy(self, source, target, length):
+        # True when the target holds `length` bytes
+        console = self.console
+        for attempt in range(1, COPY_TRIES + 1):
+            if console.copy_part(source, target, length, (self.remote,)):
+                return True
+            say(f"    copy {attempt} of {COPY_TRIES} did not arrive: "
+                f"{console.copy_error or 'the console holds no whole copy'}")
+            console.patiently(lambda: console.discard_part(target))
+            pause(RECONNECT_PAUSE)
+        return False
+
+    def keep(self, held):
+        # The older gives way; the newer stays
+        console = self.console
+        known = self.read()
+        length = console.patiently(lambda: console.part_length(self.remote))
+        if length != held:
+            raise Dropped(f"the partial file holds {length:,} bytes, not {held:,}")
+        free = console.patiently(console.free_bytes)
+        if free is not None and free < held + COPY_ROOM:
+            say(f"    no copy kept: the card has {free:,} bytes free and the copy needs {held + COPY_ROOM:,}")
+            return
+        slot = min(self.names, key=lambda name: known.get(name, 0))
+        console.patiently(lambda: console.discard_part(slot))
+        self.known.pop(slot, None)
+        say(f"  keep     the first {held:,} bytes as {self.label(slot)} at {stamp()}")
+        if self.copy(self.remote, slot, held):
+            self.known[slot] = held
+            self.protected = max(self.known.values())
+        else:
+            say("    no copy kept: the upload goes on without it")
+            self.protected = max(self.known.values(), default=0)
+
+    def restore(self):
+        # The newest copy back; its length, or 0
+        console = self.console
+        known = self.read()
+        console.patiently(lambda: console.discard_part(self.remote))
+        if not known:
+            return 0
+        name = max(known, key=known.get)
+        say(f"  restore  the partial file from {self.label(name)}: {known[name]:,} bytes at {stamp()}")
+        if not self.copy(name, self.remote, known[name]):
+            raise DeployError(f"the console could not restore {self.remote} from {self.label(name)}; "
+                              "the copies stay for the next run")
+        return known[name]
+
+    def resume(self, start):
+        # Copies left earlier: the newest prefix is used
+        console = self.console
+        left = sorted(((console.patiently(lambda: console.part_length(name)), name) for name in self.names),
+                      reverse=True)
+        for length, name in left:
+            if not length:
+                continue
+            if self.known:
+                reason = "the newer copy is used"
+            elif length >= self.size:
+                reason = "as long as the whole file"
+            elif console.hash(part_name(name), length, self.algo) != file_digest(self.local, self.algo, length):
+                reason = f"not a prefix of {self.local.name}"
+            else:
+                self.known[name] = length
+                say(f"    {self.label(name)} of {length:,} bytes, left by an earlier run, is a prefix of the file")
+                continue
+            say(f"    removing {self.label(name)} of {length:,} bytes: {reason}")
+            console.patiently(lambda: console.discard_part(name))
+        self.protected = max(self.known.values(), default=0)
+        if self.protected > start:
+            return self.restore()
+        return start
+
+
 class Sender:
     def __init__(self, console, options):
         self.console = console
@@ -1333,6 +1590,9 @@ class Sender:
         self.parts_lost = 0
         self.reconnects = 0
         self.restarts = 0
+        # task-8.27: copies kept until the size check
+        self.ranged = set()
+        self.pending = []
 
     def leftover_offset(self, remote, local, size):
         console = self.console
@@ -1495,21 +1755,150 @@ class Sender:
             f"the upload began{hint}")
         return found
 
+    def checkpoints(self, remote, local, size, held):
+        # Copies of a ranged file, if the card has room
+        console = self.console
+        if not is_ranged(size, console.range_bytes):
+            return None
+        free = console.patiently(console.free_bytes)
+        need = copy_peak(size, console.range_bytes) - held
+        if free is not None and free < need + COPY_ROOM:
+            say(f"    no copies on the console: the card has {free:,} bytes free and the copies need up to "
+                f"{need + COPY_ROOM:,}")
+            return None
+        return Checkpoints(console, remote, local, size, self.algo)
+
+    def recover(self, copies, remote, size):
+        # After a break: the part, restored if lost
+        console = self.console
+        held = console.patiently(lambda: console.part_received(remote, size))
+        newest = copies.newest()
+        say(f"    the console holds {held:,} of {size:,} bytes; its newest copy holds {newest:,}")
+        if held >= newest:
+            if not held and not newest:
+                say("    the console has no partial file and no copy yet: the file starts again")
+            return held
+        say("    the console lost the partial file: restoring it from the newest copy")
+        return copies.restore()
+
+    def discard_copies(self, remote):
+        # Directly, not through the undo space
+        console = self.console
+        for name in copy_names(remote):
+            if console.patiently(lambda: console.part_length(name)):
+                console.patiently(lambda: console.discard_part(name))
+                say(f"  removed  the copy {posixpath.basename(part_name(name))}")
+
+    def verified(self, step):
+        # The file is checked; its copies go
+        if step.remote not in self.ranged:
+            return
+        if self.verify == "hash":
+            self.discard_copies(step.remote)
+        else:
+            self.pending.append(step.remote)
+
+    def finish_copies(self):
+        # After the size check of the run
+        for remote in self.pending:
+            self.discard_copies(remote)
+        self.pending = []
+
+    # task-8.27: superseded, one request to the end of the file
+    # def put(self, remote, local, size, replace, held):
+    #     console = self.console
+    #     start = self.leftover_offset(remote, local, size) if held else 0
+    #     if start:
+    #         say(f"    resuming at {start:,} of {size:,} bytes")
+    #     failures, delay, reconnects, restarts, calm = 0, BACKOFF_FIRST, 0, 0, False
+    #     while True:
+    #         console.wait_idle(skip=(remote,))
+    #         progress = Progress(posixpath.basename(remote), size, start)
+    #         began = start
+    #         mark = console.log_mark() if size - start >= LOG_MIN_BYTES else None
+    #         try:
+    #             console.upload(remote, local, size, start, replace, progress, not calm)
+    #             self.sent_bytes += size - start
+    #             return True
+    #         except Refused as error:
+    #             if error.code == "destination_exists" and not replace:
+    #                 say("    the file is on the console already: comparing it")
+    #                 return False
+    #             if not error.retryable:
+    #                 raise
+    #             failure = error
+    #         except TooSlow as error:
+    #             # Deliberate close; the log tells which side is slow
+    #             said = self.account(remote, mark, LOG_WAIT)
+    #             sent = began + progress.sent
+    #             slow_part = said.verdict == "card" or (said.verdict == "unknown" and sent < RESTART_BYTES)
+    #             if slow_part and restarts < console.max_restarts:
+    #                 restarts += 1
+    #                 self.restarts += 1
+    #                 say(f"    {error}; discarding the slow partial file and sending the file again "
+    #                     f"(restart {restarts} of {console.max_restarts})")
+    #                 console.discard_part(remote)
+    #                 start = 0
+    #             else:
+    #                 # Calm ends the watching before the bound runs out
+    #                 reconnects += 1
+    #                 self.reconnects += 1
+    #                 say(f"    {error}; reconnecting ({reconnects} of {console.max_reconnects})")
+    #                 pause(RECONNECT_PAUSE)
+    #                 start = self.resync(remote, size, began, progress)
+    #             # Calm ends the watching
+    #             calm = (restarts >= console.max_restarts and reconnects >= console.max_reconnects) or (
+    #                 reconnects >= console.max_reconnects and not slow_part)
+    #             if calm:
+    #                 say("    no further restart or reconnect applies to this file: the next connection stays as it is")
+    #             continue
+    #         except Dropped as error:
+    #             failure = error
+    #         failures += 1
+    #         if failures > console.retries:
+    #             self.account(remote, mark)
+    #             raise failure
+    #         say(f"    {failure}; trying again in {delay:g} s")
+    #         pause(delay)
+    #         delay = min(delay * 2, BACKOFF_MAX)
+    #         start = self.resync(remote, size, began, progress)
+    #         if isinstance(failure, Dropped):
+    #             self.account(remote, mark)
     def put(self, remote, local, size, replace, held):
         console = self.console
         start = self.leftover_offset(remote, local, size) if held else 0
+        # task-8.27: a large file goes in ranges with copies
+        copies = self.checkpoints(remote, local, size, start)
+        if copies:
+            self.ranged.add(remote)
+            start = copies.resume(start)
         if start:
             say(f"    resuming at {start:,} of {size:,} bytes")
         failures, delay, reconnects, restarts, calm = 0, BACKOFF_FIRST, 0, 0, False
+        first, stop = 0, 0
         while True:
             console.wait_idle(skip=(remote,))
             progress = Progress(posixpath.basename(remote), size, start)
             began = start
-            mark = console.log_mark() if size - start >= LOG_MIN_BYTES else None
+            # A new range, or one after a restore
+            fresh = copies is not None and (start >= stop or start < first)
+            end = size if copies is None else (range_end(start, size, console.range_bytes) if fresh else stop)
+            mark = None
             try:
-                console.upload(remote, local, size, start, replace, progress, not calm)
-                self.sent_bytes += size - start
-                return True
+                if fresh:
+                    if copies.due(start):
+                        copies.keep(start)
+                    first, stop = start, end
+                mark = console.log_mark() if end - start >= LOG_MIN_BYTES else None
+                reply = console.upload(remote, local, size, start, replace, progress, not calm, end)
+                self.sent_bytes += end - start
+                if end >= size:
+                    return True
+                got = self.received(reply)
+                if got != end:
+                    raise Dropped(f"the console reports {got} bytes after the range that ends at {end:,}")
+                start, failures, delay = end, 0, BACKOFF_FIRST
+                continue
             except Refused as error:
                 if error.code == "destination_exists" and not replace:
                     say("    the file is on the console already: comparing it")
@@ -1525,17 +1914,22 @@ class Sender:
                 if slow_part and restarts < console.max_restarts:
                     restarts += 1
                     self.restarts += 1
-                    say(f"    {error}; discarding the slow partial file and sending the file again "
+                    say(f"    {error}; discarding the slow partial file and "
+                        f"{'restoring it from the newest copy' if copies else 'sending the file again'} "
                         f"(restart {restarts} of {console.max_restarts})")
-                    console.discard_part(remote)
-                    start = 0
+                    if copies:
+                        start = copies.restore()
+                    else:
+                        console.discard_part(remote)
+                        start = 0
                 else:
                     # Calm ends the watching before the bound runs out
                     reconnects += 1
                     self.reconnects += 1
                     say(f"    {error}; reconnecting ({reconnects} of {console.max_reconnects})")
                     pause(RECONNECT_PAUSE)
-                    start = self.resync(remote, size, began, progress)
+                    start = (self.recover(copies, remote, size) if copies
+                             else self.resync(remote, size, began, progress))
                 # Calm ends the watching
                 calm = (restarts >= console.max_restarts and reconnects >= console.max_reconnects) or (
                     reconnects >= console.max_reconnects and not slow_part)
@@ -1551,9 +1945,17 @@ class Sender:
             say(f"    {failure}; trying again in {delay:g} s")
             pause(delay)
             delay = min(delay * 2, BACKOFF_MAX)
-            start = self.resync(remote, size, began, progress)
+            start = self.recover(copies, remote, size) if copies else self.resync(remote, size, began, progress)
             if isinstance(failure, Dropped):
                 self.account(remote, mark)
+
+    @staticmethod
+    def received(reply):
+        # Bytes the console says it holds after a range
+        try:
+            return reply.json().get("received")
+        except (ValueError, AttributeError):
+            return None
 
     def deliver(self, step):
         replace = step.action != "send"
@@ -1578,6 +1980,8 @@ class Sender:
             self.put(step.remote, step.local, step.size, True, 0)
         if self.verify == "hash":
             self.confirm(step)
+        # task-8.27: whole and checked, so its copies go
+        self.verified(step)
         self.sent_files += 1
         seconds = max(clock() - began, 1e-6)
         say(f"    done in {format_duration(seconds)} ({(self.sent_bytes - before) / seconds / 1e6:.2f} MB/s)")
@@ -1588,6 +1992,9 @@ class Sender:
         if console.hash(step.remote, step.size, self.algo) == mine:
             return
         say(f"    the console's {self.algo} differs: sending {step.remote} again")
+        # Copies of a failed file are not trusted
+        if step.remote in self.ranged:
+            self.discard_copies(step.remote)
         self.put(step.remote, step.local, step.size, True, 0)
         if console.hash(step.remote, step.size, self.algo) != mine:
             raise DeployError(f"{step.remote} still differs after a second send; the card or the link is at fault")
@@ -1630,7 +2037,12 @@ def remove_extras(console, extras, requested, confirmed, roots):
         if not under(step.remote, roots):
             raise DeployError(f"refusing to delete {step.remote}: outside the managed folders")
         say(f"  delete   {step.remote}")
-        console.delete(step.remote)
+        # task-8.27: a copy goes directly, not through the undo space
+        target = copy_target(step.remote)
+        if target:
+            console.discard_part(target)
+        else:
+            console.delete(step.remote)
     return len(extras)
 
 
@@ -1658,6 +2070,8 @@ def run_steps(console, options, steps, roots=(), delete_extra=False, confirmed=F
         sender.deliver(step)
     if options.verify == "size":
         check_sizes(console, steps)
+    # task-8.27: sizes agree, so the copies go
+    sender.finish_copies()
     deleted = remove_extras(console, extras, delete_extra, confirmed, roots)
     seconds = max(clock() - began, 1e-6)
     say(f"done: sent {sender.sent_files} files, {sender.sent_bytes:,} bytes in {format_duration(seconds)} "
@@ -1775,7 +2189,7 @@ def command_push_build(options, environ):
     console = None if offline else connect(options, environ)
     steps = build_plan(items, {} if offline else read_folders(console, items), [], options.verify)
     if options.dry_run:
-        print_plan("push-build", steps, options.rate, offline)
+        print_plan("push-build", steps, options.rate, offline, range_bytes=range_bytes_of(options))
         return 0
     run_steps(console, options, steps)
     return 0
@@ -1852,7 +2266,7 @@ def command_sync_data(options, environ):
     # steps = build_plan(files, {} if offline else read_game_tree(console), roots, options.verify)
     steps = build_plan(files, {} if offline else read_game_tree(console), roots, options.verify, left_out)
     if options.dry_run:
-        print_plan("sync-data", steps, options.rate, offline, options.delete_extra)
+        print_plan("sync-data", steps, options.rate, offline, options.delete_extra, range_bytes_of(options))
     else:
         run_steps(console, options, steps, roots, options.delete_extra, options.yes)
     if packed:
@@ -1874,7 +2288,7 @@ def command_send_file(options, environ):
     console = None if offline else connect(options, environ)
     steps = build_plan([item], {} if offline else read_folders(console, [item]), [], options.verify)
     if options.dry_run:
-        print_plan("send-file", steps, options.rate, offline)
+        print_plan("send-file", steps, options.rate, offline, range_bytes=range_bytes_of(options))
     else:
         run_steps(console, options, steps)
     if options.remote.lower().endswith(ARCHIVE_SUFFIXES):
@@ -2481,6 +2895,9 @@ def add_global_options(parser, defaults):
                              f"(default {MAX_RESTARTS})")
     parser.add_argument("--max-rate", type=float, default=default(0.0), metavar="MB/S",
                         help="hold the average send rate of a connection at or under this (default: no bound)")
+    parser.add_argument("--range-size", type=float, default=default(RANGE_MB), metavar="MB",
+                        help=f"a file of at least 1.5 ranges goes up in ranges of this size, the console copying the "
+                             f"partial file after each (default {RANGE_MB:g}; 0 switches it off)")
     parser.add_argument("--verify", choices=("hash", "size"), default=default("hash"),
                         help="compare by hash on the console (default) or by size only")
     parser.add_argument("--algo", choices=("sha256", "crc32"), default=default("sha256"),
@@ -2563,6 +2980,8 @@ def parse_args(argv):
         parser.error("--compare needs --dry-run")
     if options.rate <= 0:
         parser.error("--rate must be positive")
+    if options.range_size < 0:
+        parser.error("--range-size must not be negative")
     return options
 
 
