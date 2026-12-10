@@ -343,6 +343,9 @@ def script_last_snap(script):
         words = line.split("#", 1)[0].split()
         if len(words) >= 3 and words[1] == "snap" and words[2] != "-":
             last = words[2]
+        # task-8.31: a sweep's label snaps too
+        elif len(words) >= 6 and words[1] == "sweep" and words[5] != "-":
+            last = words[5]
     if last is None:
         raise CompareError(f"{script} has no labelled snap")
     return last

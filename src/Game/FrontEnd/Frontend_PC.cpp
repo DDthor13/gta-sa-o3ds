@@ -1949,7 +1949,11 @@ void CMenuManager::DrawControllerBound(uint16 StartingYPos, bool bOppositeScreen
             }
             else if (NumOfOptionsFoundWithOrder == 0)
             {
+#ifdef PLATFORM_3DS
+                // task-7.17: read-only list, leaving never blocked
+#else
                 MenuIsAbleToQuit = false;
+#endif
 
                 if (ListSelection != OptionProcessing)
                 {
@@ -2001,7 +2005,10 @@ void CMenuManager::DrawControllerBound(uint16 StartingYPos, bool bOppositeScreen
             }
             else
             {
+#ifndef PLATFORM_3DS
+                // task-7.17: the 3DS list offers no change
                 DisplayHelperText((char *)"FET_CIG");
+#endif
                 CanBeDefined = false;
                 m_DeleteAllBoundControls = false;
             }
@@ -2041,6 +2048,12 @@ void CMenuManager::RedefineScreenUserInput(bool8 *EnterMenuOption, bool8 *GoBack
         }
     }
 
+#ifdef PLATFORM_3DS
+    // task-7.17: the list is read-only here
+    // - bindings come from the port's tables
+    // - no edit or clear mode to enter
+    JustExitedRedefine = false;
+#else
     if ((CPad::GetPad(0)->GetReturnJustDown() && m_field30 < 0) || CPad::GetPad(0)->ButtonCrossJustDown())
     {
         DisplayTheMouse = false;
@@ -2057,6 +2070,7 @@ void CMenuManager::RedefineScreenUserInput(bool8 *EnterMenuOption, bool8 *GoBack
     }
     else
         JustExitedRedefine = false;
+#endif
 
     static UInt32 LastPressed;
 
