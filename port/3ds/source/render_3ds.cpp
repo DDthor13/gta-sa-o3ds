@@ -2014,13 +2014,33 @@ float F24Value(float value)
 float im2dChannel[256];
 bool im2dChannelReady;
 
+// task-6.69: source vertex of list vertex i
+// - fans and strips become lists, triangle by triangle
+// - strip triangles keep their alternating order
+RwInt32 ListedVertex(RwPrimitiveType type, RwInt32 i)
+{
+    RwInt32 triangle = i / 3;
+    RwInt32 corner = i % 3;
+    if (type == rwPRIMTYPETRIFAN)
+        return corner ? triangle + corner : 0;
+    if (type == rwPRIMTYPETRISTRIP && (triangle & 1) && corner < 2)
+        return triangle + 1 - corner;
+    return type == rwPRIMTYPETRILIST ? i : triangle + corner;
+}
+
 // task-6.69: Im2D vertices from the transient ring
 // - sending them one by one took 2.7 ms a frame
+// - every draw a triangle list: Azahar misdrew fans
 // - false when the ring is full
-bool DrawIm2DBuffer(GPU_Primitive_t primitive, const RwIm2DVertex *vertices, const RwImVertexIndex *indices,
+bool DrawIm2DBuffer(RwPrimitiveType type, const RwIm2DVertex *vertices, const RwImVertexIndex *indices,
                     RwInt32 count)
 {
-    Im2DBufferVertex *out = (Im2DBufferVertex *)PortRenderTransientAlloc((size_t)count * sizeof(Im2DBufferVertex));
+    RwInt32 triangles = type == rwPRIMTYPETRILIST ? count / 3 : count - 2;
+    // Nothing to draw, as on the GPU
+    if (triangles <= 0)
+        return true;
+    RwInt32 listed = triangles * 3;
+    Im2DBufferVertex *out = (Im2DBufferVertex *)PortRenderTransientAlloc((size_t)listed * sizeof(Im2DBufferVertex));
     if (!out)
         return false;
     if (!im2dChannelReady) {
@@ -2028,8 +2048,9 @@ bool DrawIm2DBuffer(GPU_Primitive_t primitive, const RwIm2DVertex *vertices, con
             im2dChannel[i] = F24Value(i / 255.0f);
         im2dChannelReady = true;
     }
-    for (RwInt32 i = 0; i < count; i++) {
-        const RwIm2DVertex &input = vertices[indices ? indices[i] : i];
+    for (RwInt32 i = 0; i < listed; i++) {
+        RwInt32 source = ListedVertex(type, i);
+        const RwIm2DVertex &input = vertices[indices ? indices[source] : source];
         Im2DBufferVertex &vertex = out[i];
         vertex.position[0] = F24Value(input.x);
         vertex.position[1] = F24Value(input.y);
@@ -2049,23 +2070,33 @@ bool DrawIm2DBuffer(GPU_Primitive_t primitive, const RwIm2DVertex *vertices, con
     native.bufferValid = false;
     direct.bufferValid = false;
     PortCountersChange(PORT_CHANGE_BUFFER);
-    C3D_DrawArrays(primitive, 0, count);
+    C3D_DrawArrays(GPU_TRIANGLES, 0, listed);
     return true;
 }
 
 // task-6.69: one Im2D draw, buffered unless switched off
 // - indices: NULL for a plain primitive
-void DrawIm2D(GPU_Primitive_t primitive, const RwIm2DVertex *vertices, const RwImVertexIndex *indices, RwInt32 count)
+void DrawIm2D(RwPrimitiveType type, const RwIm2DVertex *vertices, const RwImVertexIndex *indices, RwInt32 count)
 {
-    if (im2dBuffer && DrawIm2DBuffer(primitive, vertices, indices, count))
+    if (im2dBuffer && DrawIm2DBuffer(type, vertices, indices, count))
         return;
     // task-6.62: counted; the old path draws it
     if (im2dBuffer)
         im2dRingRefused++;
-    C3D_ImmDrawBegin(primitive);
+    C3D_ImmDrawBegin(PrimitiveType(type));
     for (RwInt32 i = 0; i < count; i++)
         SendVertex(&vertices[indices ? indices[i] : i]);
     C3D_ImmDrawEnd();
+}
+
+// task-6.69: primitive types received, session totals
+// - Im2D by RwPrimitiveType; Im3D from the pipeline
+unsigned long im2dTypes[rwPRIMTYPEPOINTLIST + 1];
+unsigned long im3dTypes[rwPRIMTYPEPOINTLIST + 1];
+
+void CountType(unsigned long *types, RwPrimitiveType type)
+{
+    types[type >= rwPRIMTYPELINELIST && type <= rwPRIMTYPEPOINTLIST ? type : 0]++;
 }
 
 // A camera texture holds no image here
@@ -2214,6 +2245,7 @@ void FlushColourFilter()
 RwBool SubmitIndexed(RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32 numVertices,
                      const RwImVertexIndex *indices, RwInt32 numIndices)
 {
+    CountType(im2dTypes, type);
     if (!frameActive || numVertices <= 0 || numIndices <= 0 || numVertices > MAX_VERTICES || numIndices > MAX_INDICES)
         return FALSE;
     if (type != rwPRIMTYPETRILIST && type != rwPRIMTYPETRISTRIP && type != rwPRIMTYPETRIFAN)
@@ -2240,13 +2272,14 @@ RwBool SubmitIndexed(RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32
     // for (RwInt32 i = 0; i < numIndices; i++)
     //     SendVertex(&vertices[indices[i]]);
     // C3D_ImmDrawEnd();
-    DrawIm2D(PrimitiveType(type), vertices, indices, numIndices);
+    DrawIm2D(type, vertices, indices, numIndices);
     PortCountersDraw(PrimitiveType(type), (unsigned)numIndices, (unsigned)numIndices, true);
     return TRUE;
 }
 
 RwBool SubmitPrimitive(RwPrimitiveType type, RwIm2DVertex *vertices, RwInt32 numVertices)
 {
+    CountType(im2dTypes, type);
     if (!frameActive || numVertices <= 0 || numVertices > MAX_VERTICES)
         return FALSE;
     if (type == rwPRIMTYPELINELIST || type == rwPRIMTYPEPOLYLINE)
@@ -2269,13 +2302,15 @@ RwBool SubmitPrimitive(RwPrimitiveType type, RwIm2DVertex *vertices, RwInt32 num
     // for (RwInt32 i = 0; i < numVertices; i++)
     //     SendVertex(&vertices[i]);
     // C3D_ImmDrawEnd();
-    DrawIm2D(PrimitiveType(type), vertices, NULL, numVertices);
+    DrawIm2D(type, vertices, NULL, numVertices);
     PortCountersDraw(PrimitiveType(type), (unsigned)numVertices, (unsigned)numVertices, true);
     return TRUE;
 }
 
 RwBool Im2DLine(RwIm2DVertex *vertices, RwInt32 numVertices, RwInt32 first, RwInt32 second)
 {
+    // task-6.69: lines are counted, not drawn
+    CountType(im2dTypes, rwPRIMTYPELINELIST);
     (void)vertices;
     (void)numVertices;
     (void)first;
@@ -2733,6 +2768,14 @@ void ReportScene()
              sceneTotals.cameraTextureDraws / sceneFrames, sceneTotals.filterQuads / sceneFrames);
     // task-6.29: periodic, batched
     PortDiagReport("renderer", detail);
+    // task-6.69: types received; strips, fans drawn as lists
+    snprintf(detail, sizeof(detail), "primitives im2d=%lu/%lu/%lu/%lu/%lu/%lu im3d=%lu/%lu/%lu/%lu/%lu/%lu",
+             im2dTypes[rwPRIMTYPETRILIST], im2dTypes[rwPRIMTYPETRISTRIP], im2dTypes[rwPRIMTYPETRIFAN],
+             im2dTypes[rwPRIMTYPELINELIST], im2dTypes[rwPRIMTYPEPOLYLINE],
+             im2dTypes[rwPRIMTYPEPOINTLIST] + im2dTypes[0], im3dTypes[rwPRIMTYPETRILIST],
+             im3dTypes[rwPRIMTYPETRISTRIP], im3dTypes[rwPRIMTYPETRIFAN], im3dTypes[rwPRIMTYPELINELIST],
+             im3dTypes[rwPRIMTYPEPOLYLINE], im3dTypes[rwPRIMTYPEPOINTLIST] + im3dTypes[0]);
+    PortDiagReport("renderer", detail);
     memset(&sceneTotals, 0, sizeof(sceneTotals));
     sceneFrames = 0;
 }
@@ -2755,6 +2798,12 @@ void PortRenderSetIm2DBuffer(bool enabled)
 void PortRenderCompareIm2D(bool im2d)
 {
     compareIm2D = im2d;
+}
+
+// task-6.69: one Im3D primitive received
+void PortRenderCountIm3DType(RwPrimitiveType type)
+{
+    CountType(im3dTypes, type);
 }
 
 // task-6.46: draw-compare test, the coming frame
