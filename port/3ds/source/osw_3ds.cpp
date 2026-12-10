@@ -25,6 +25,7 @@
 #include "input_script_3ds.h"
 #include "persistence_3ds.h"
 #include "render_3ds.h"
+#include "startup_3ds.h"
 #include "stream_counters_3ds.h"
 #include "Audio/AudioEngine.h"
 #include "Audio/AEStreamingChannel.h"
@@ -122,6 +123,8 @@ bool testSkipPress;
 bool testCutsceneLogged;
 bool testControlLogged;
 int testControlFrames;
+// task-6.91: control frames for the start-up table
+int startupControlFrames;
 CRunningScript *testScript;
 Int32 testScriptEnd;
 // task-7.9: scripted input from player control
@@ -353,6 +356,26 @@ void TestSkipUpdate()
         testInputClock = 0;
         testInputStep = -1;
     }
+}
+
+// task-6.91: the start-up table ends at player control
+// - test runs: when the skip test logs control
+// - otherwise: the same test without the skips
+void StartupControlUpdate()
+{
+    if (!PortStartupOpen())
+        return;
+    bool control = testControlLogged;
+    if (!testSkip) {
+        bool disabled = CPad::GetPad(0)->IsDisabled();
+        bool held = !CCutsceneMgr::IsCutsceneRunning() && !CCutsceneMgr::IsCutsceneProcessing() &&
+                    !ScriptedCutsceneScript() && !disabled && TheCamera.GetScreenFadeStatus() == CLEAR_SCREEN &&
+                    CWorld::Players[0].PlayerState == CPlayerInfo::PLAYERSTATE_PLAYING && FindPlayerPed();
+        startupControlFrames = held ? startupControlFrames + 1 : 0;
+        control = startupControlFrames == CONTROL_FRAMES;
+    }
+    if (control)
+        PortStartupReport();
 }
 
 // task-6.46: freezes the game, picks each frame's path
@@ -979,6 +1002,8 @@ extern "C" BOOL WINAPI SetCursorPos(int, int)
 int main(int, char **)
 {
     osSetSpeedupEnable(true);
+    // task-6.91: first stage of the start-up table
+    PortStartupMark("system and data directory");
     bool firstRun = true;
     bool menuMemoryLogged = false;
     RwV2d pos;
@@ -1067,6 +1092,7 @@ int main(int, char **)
     if (farWheels)
         PortDiagEvent("test switch", "vehicle far wheels");
     PortVehicleLodSetFarWheels(farWheels);
+    PortStartupMark("rsINITIALIZE");
     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR) {
         PortDiagFailure("startup initialize", "rsINITIALIZE", 0);
         return 1;
@@ -1076,12 +1102,14 @@ int main(int, char **)
     ControlsManager.InitDefaultControlConfiguration();
     ControlsManager.InitDefaultControlConfigMouse(MousePointerStateHelper.GetMouseSetUp(),
                                                   FrontEndMenuManager.m_ControlMethod == 0);
+    PortStartupMark("rsRWINITIALIZE");
     if (!RsEventHandler(rsRWINITIALIZE, PsGlobal.m_field0)) {
         PortDiagFailure("startup initialize", "rsRWINITIALIZE", 0);
         RsEventHandler(rsTERMINATE, NULL);
         return 1;
     }
 
+    PortStartupMark("settings and controls");
     PortDiagScreenReset();
     PortMemorySnapshot("renderer");
     RwRect rect = {0, 0, RsGlobal.screenWidth, RsGlobal.screenHeight};
@@ -1115,16 +1143,21 @@ int main(int, char **)
 
             switch (gGameState) {
             case GS_START_UP:
+                PortStartupMark("logo 1 splashes");
                 CLoadingScreen::LoadSplashes(true, false);
+                PortStartupMark("logo 1 fades");
                 CLoadingScreen::Init(true, true);
                 CLoadingScreen::DoPCTitleFadeIn();
                 CLoadingScreen::DoPCTitleFadeOut();
                 CLoadingScreen::Shutdown(false);
+                PortStartupMark("logo 2 splashes");
                 CLoadingScreen::LoadSplashes(true, true);
+                PortStartupMark("logo 2 fades");
                 CLoadingScreen::Init(true, true);
                 CLoadingScreen::DoPCTitleFadeIn();
                 CLoadingScreen::DoPCTitleFadeOut();
                 CLoadingScreen::Shutdown(false);
+                PortStartupMark("movie states");
                 gGameState = GS_INIT_LOGO_MPEG;
                 break;
             case GS_INIT_LOGO_MPEG:
@@ -1143,10 +1176,14 @@ int main(int, char **)
                 break;
             case GS_INIT_ONCE:
                 PortDiagEvent("state", "GS_INIT_ONCE");
+                PortStartupMark("title splashes");
                 CLoadingScreen::Init(true, false);
+                PortStartupMark("title fade in");
                 CLoadingScreen::DoPCTitleFadeIn();
+                PortStartupMark("essentials after RW");
                 if (!CGame::InitialiseEssentialsAfterRW())
                     RsGlobal.quit = TRUE;
+                PortStartupMark("core data after RW");
                 CGame::InitialiseCoreDataAfterRW();
                 PortMemorySnapshot("init");
                 gGameState = GS_INIT_FRONTEND;
@@ -1157,9 +1194,12 @@ int main(int, char **)
                 gGameState = GS_FRONTEND;
                 PortDiagEvent("state", "GS_FRONTEND");
                 PortMemorySnapshot("frontend");
+                PortStartupMark("title fade out");
                 CLoadingScreen::DoPCTitleFadeOut();
+                PortStartupMark("splash release");
                 CLoadingScreen::Shutdown(false);
                 PortMemorySnapshot("splash release");
+                PortStartupMark("menu");
                 break;
             case GS_FRONTEND:
                 RsEventHandler(rsFRONTENDIDLE, NULL);
@@ -1190,17 +1230,21 @@ int main(int, char **)
                 } else
                     break;
             case GS_INIT_PLAYING_GAME:
+                PortStartupMark("loading tune");
                 AudioEngine.StartLoadingTune();
                 InitialiseGame();
                 gGameState = GS_PLAYING_GAME;
                 PortDiagEvent("state", "GS_PLAYING_GAME");
                 PortMemorySnapshot("playing");
                 FrontEndMenuManager.m_MainMenu = false;
+                PortStartupMark("audio after loading");
                 AudioEngine.InitialisePostLoading();
+                PortStartupMark("intro to control");
                 break;
             case GS_PLAYING_GAME:
                 if (testSkip)
                     TestSkipUpdate();
+                StartupControlUpdate();
                 // task-7.13: scripted warps and snaps
                 if (testInputActive)
                     TestInputCommandUpdate();

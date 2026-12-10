@@ -186,6 +186,9 @@ void PortDiagScreenFigure(PortScreenFigure figure, long long value, long long ca
     figureCapacity[figure] = capacity;
 }
 void PortDiagScreenText(PortScreenText, const char *) {}
+// task-6.91: the start-up table's waits
+void PortStartupWaited(int, unsigned long long) {}
+void PortStartupFrame(unsigned long long) {}
 
 int main()
 {

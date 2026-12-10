@@ -27,6 +27,8 @@
 #include "update_stage_3ds.h"
 // task-6.56: render time per stage
 #include "render_stage_3ds.h"
+// task-6.91: start-up split by stage
+#include "startup_3ds.h"
 #else
 #define PORT_UPDATE(stage, statement) statement
 #define PORT_RENDER(stage, statement) statement
@@ -536,6 +538,10 @@ char *GetLevelSplashScreen(int32 level)
 
 void LoadingScreen(const char *pMsg, const char *pMsg2, const char *pSplashName)
 {
+#ifdef PLATFORM_3DS
+    // task-6.91: the message names the next stage
+    PortStartupMark(pMsg ? (pMsg2 ? pMsg2 : pMsg) : NULL);
+#endif
     if (pMsg)
         CLoadingScreen::SetLoadingBarMsg(pMsg, pMsg2);
 
