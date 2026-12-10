@@ -282,6 +282,16 @@ struct SceneStats {
 };
 
 std::map<RwRaster *, RasterData> rasterData;
+// task-6.110: owned rasters' data by pointer hash
+// - direct-mapped in front of rasterData
+// - map nodes stay put until erased
+// - a destroy or the shutdown clears its slot
+const unsigned RASTER_SLOT_BITS = 10;
+struct RasterSlot {
+    RwRaster *raster;
+    RasterData *data;
+};
+RasterSlot rasterSlots[1u << RASTER_SLOT_BITS];
 // task-6.70: the env map's last lookup
 // - forgotten when any raster comes or goes
 RwRaster *passRaster;
@@ -1082,10 +1092,20 @@ RwUInt32 PowerOfTwo(RwUInt32 value)
     return result;
 }
 
+// task-6.110: Fibonacci hash of the raster address
+RasterSlot &RasterSlotOf(const RwRaster *raster)
+{
+    return rasterSlots[((u32)(uintptr_t)raster * 2654435761u) >> (32 - RASTER_SLOT_BITS)];
+}
+
 RasterData *GetRasterData(RwRaster *raster)
 {
     if (!raster)
         return NULL;
+    // task-6.110: one load for a raster seen before
+    RasterSlot &slot = RasterSlotOf(raster);
+    if (slot.raster == raster)
+        return slot.data;
     // task-6.1: superseded
     // while (raster->parent && raster->parent != raster)
     //     raster = raster->parent;
@@ -1093,8 +1113,14 @@ RasterData *GetRasterData(RwRaster *raster)
     // return found == rasterData.end() ? NULL : &found->second;
     // Owned rasters resolve without dereferencing
     std::map<RwRaster *, RasterData>::iterator found = rasterData.find(raster);
-    if (found != rasterData.end())
-        return &found->second;
+    // task-6.110: superseded, the map walk every draw
+    // if (found != rasterData.end())
+    //     return &found->second;
+    if (found != rasterData.end()) {
+        slot.raster = raster;
+        slot.data = &found->second;
+        return slot.data;
+    }
     while (raster->parent && raster->parent != raster)
         raster = raster->parent;
     found = rasterData.find(raster);
@@ -1913,6 +1939,8 @@ void ShutdownGraphics()
     for (std::map<RwRaster *, RasterData>::iterator item = rasterData.begin(); item != rasterData.end(); ++item)
         ReleaseRaster(item->second);
     rasterData.clear();
+    // task-6.110: no slot outlives its node
+    memset(rasterSlots, 0, sizeof(rasterSlots));
     passRaster = NULL;
     passRasterData = NULL;
     state.texture = NULL;
@@ -4324,6 +4352,10 @@ RwBool RasterDestroy(void *, void *rasterIn, RwInt32)
         ReleaseRaster(found->second);
         rasterData.erase(found);
     }
+    // task-6.110: its slot goes with the node
+    RasterSlot &slot = RasterSlotOf(raster);
+    if (slot.raster == raster)
+        slot.raster = NULL;
     return TRUE;
 }
 
