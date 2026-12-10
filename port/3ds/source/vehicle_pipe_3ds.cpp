@@ -14,6 +14,7 @@ namespace {
 // task-6.24: superseded
 // unsigned envMapsSkipped;
 // unsigned speculars;
+// task-6.96: the renderer reads it at each draw
 PortRenderPass pass;
 
 void Update()

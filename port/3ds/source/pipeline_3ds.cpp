@@ -21,7 +21,9 @@
 #include "render_3ds.h"
 #include "render_stage_3ds.h"
 #include "skin_3ds.h"
+#include "vehicle_lod_3ds.h"
 #include "visibility_3ds.h"
+#include "Pipes/MBR/CustomPipelinesCommon.h"
 
 namespace {
 
@@ -49,6 +51,11 @@ struct GeometryInstance {
     RwUInt16 serialNumber;
     RwUInt16 numMeshes;
     bool normals;
+    // task-6.83: copies for one wheel-set draw
+    // - entry-shaped heap block, not in the arena
+    // - in the set itself: its number of copies
+    RwResEntry *wheels;
+    int wheelCount;
 };
 
 // What an owner instances from
@@ -98,6 +105,12 @@ void FreeGeometryStorage(void *storage, size_t bytes)
 void DestroyInstance(RwResEntry *entry)
 {
     GeometryInstance *instance = (GeometryInstance *)(entry + 1);
+    // task-6.83: its wheel set goes with it
+    if (instance->wheels) {
+        DestroyInstance(instance->wheels);
+        free(instance->wheels);
+        instance->wheels = NULL;
+    }
     if (!instance->storage)
         return;
     if (!PortGpuReleaseDefer(FreeGeometryStorage, instance->storage, instance->bytes)) {
@@ -326,6 +339,10 @@ bool CollectLights(RwUInt32 flag, PortWorldLights *lights)
     return lighting;
 }
 
+// task-6.83: wheels drawn from a set, else 0
+// - the first copies of each mesh: fewer wheels
+int drawingWheels;
+
 // RenderWare D3D9 render callback semantics
 // - lit: clamp(m * (S*ambient + prelit + diffuse*sum))
 // - unlit prelit: vertex colour times m
@@ -360,6 +377,12 @@ bool RenderMesh(const GeometryInstance *instance, RwUInt16 i, RwUInt32 flags, Po
     mesh.lit = lit;
     mesh.directionals = instance->normals;
     mesh.vertexAlpha = source.vertexAlpha || material->color.alpha != 255;
+    // task-6.83: fewer wheels: the first copies
+    // - counted vertices: those copies' only
+    if (drawingWheels > 0 && drawingWheels < instance->wheelCount) {
+        mesh.numIndices = source.numIndices / instance->wheelCount * drawingWheels;
+        mesh.numVertices = mesh.numVertices / instance->wheelCount * drawingWheels;
+    }
     // task-6.20: superseded
     // if (render == PORT_ATOMIC_RENDER_DEFAULT)
     //     mesh.texture = textured ? material->texture : NULL;
@@ -383,6 +406,142 @@ void RenderInstance(const GeometryInstance *instance, RwUInt32 flags, PortAtomic
     bool counted = false;
     for (RwUInt16 i = 0; i < instance->numMeshes; i++)
         counted = RenderMesh(instance, i, flags, render, lit, vertices, counted, drawClass) || counted;
+}
+
+// task-6.83: list indices of one mesh, NULL counts
+// - strips: odd triangles swapped, as the GPU orders them
+// - fans from the first index; degenerates dropped
+RwUInt32 ListIndices(GPU_Primitive_t primitive, const RwUInt16 *in, RwUInt32 count, RwUInt16 offset, RwUInt16 *out)
+{
+    if (primitive == GPU_TRIANGLES) {
+        if (out)
+            for (RwUInt32 i = 0; i < count; i++)
+                out[i] = (RwUInt16)(in[i] + offset);
+        return count;
+    }
+    RwUInt32 used = 0;
+    for (RwUInt32 i = 0; i + 2 < count; i++) {
+        RwUInt16 a = primitive == GPU_TRIANGLE_FAN ? in[0] : in[i];
+        RwUInt16 b = in[i + 1];
+        RwUInt16 c = in[i + 2];
+        if (a == b || b == c || a == c)
+            continue;
+        if (primitive == GPU_TRIANGLE_STRIP && (i & 1)) {
+            RwUInt16 swap = a;
+            a = b;
+            b = swap;
+        }
+        if (out) {
+            out[used] = (RwUInt16)(a + offset);
+            out[used + 1] = (RwUInt16)(b + offset);
+            out[used + 2] = (RwUInt16)(c + offset);
+        }
+        used += 3;
+    }
+    return used;
+}
+
+// task-6.83: count copies of an instance, one block
+// - copy k: normal w = 7(k+1), its first shader row
+// - per mesh: copy 0's triangles, then copy 1's
+RwResEntry *BuildWheelSet(const GeometryInstance *instance, int count)
+{
+    if (!instance->vertices || instance->numVertices * count > 65536)
+        return NULL;
+    const MeshInstance *meshes = (const MeshInstance *)(instance + 1);
+    RwUInt32 totalIndices = 0;
+    for (RwUInt16 i = 0; i < instance->numMeshes; i++)
+        totalIndices += count * ListIndices(meshes[i].primitive, instance->indices + meshes[i].firstIndex,
+                                            meshes[i].numIndices, 0, NULL);
+    size_t entryBytes = sizeof(RwResEntry) + sizeof(GeometryInstance) + instance->numMeshes * sizeof(MeshInstance);
+    RwResEntry *entry = (RwResEntry *)malloc(entryBytes);
+    if (!entry)
+        return NULL;
+    memset(entry, 0, entryBytes);
+    size_t vertexBytes = instance->numVertices * count * sizeof(PortWorldVertex);
+    size_t bytes = vertexBytes + totalIndices * sizeof(RwUInt16);
+    RwUInt8 *storage = (RwUInt8 *)linearAlloc(bytes);
+    if (!storage) {
+        free(entry);
+        PortMemoryLinearShortfall(bytes);
+        return NULL;
+    }
+    GeometryInstance *set = (GeometryInstance *)(entry + 1);
+    set->storage = storage;
+    set->bytes = bytes;
+    set->vertices = (PortWorldVertex *)storage;
+    set->indices = (RwUInt16 *)(storage + vertexBytes);
+    set->numVertices = instance->numVertices * count;
+    set->serialNumber = instance->serialNumber;
+    set->numMeshes = instance->numMeshes;
+    set->normals = instance->normals;
+    set->wheelCount = count;
+    for (int k = 0; k < count; k++) {
+        PortWorldVertex *copy = set->vertices + k * instance->numVertices;
+        memcpy(copy, instance->vertices, instance->numVertices * sizeof(PortWorldVertex));
+        for (RwUInt32 v = 0; v < instance->numVertices; v++)
+            copy[v].normal[3] = (RwInt8)(7 * (k + 1));
+    }
+    MeshInstance *out = (MeshInstance *)(set + 1);
+    RwUInt32 next = 0;
+    for (RwUInt16 i = 0; i < instance->numMeshes; i++) {
+        out[i] = meshes[i];
+        out[i].firstIndex = next;
+        out[i].primitive = GPU_TRIANGLES;
+        for (int k = 0; k < count; k++)
+            next += ListIndices(meshes[i].primitive, instance->indices + meshes[i].firstIndex, meshes[i].numIndices,
+                                (RwUInt16)(k * instance->numVertices), set->indices + next);
+        out[i].numIndices = next - out[i].firstIndex;
+    }
+    PortGpuFlush(storage, bytes);
+    PortRenderGeometryAlloc(bytes);
+    return entry;
+}
+
+// task-6.83: this frame's wheel group of a clump
+// - atomics with the same geometry and callback, drawn
+// - exact: its materials allow one draw each
+// - ready: the leader draws the set
+struct WheelGroup {
+    RpClump *clump;
+    RpGeometry *geometry;
+    RwUInt32 frame;
+    RpAtomicCallBackRender callback;
+    int count;
+    bool exact;
+    bool ready;
+    RpAtomic *atomics[PORT_MAX_WHEEL_SET + 1];
+};
+WheelGroup wheelGroup;
+// The leader drawing its group now, else NULL
+RpAtomic *wheelLeader;
+
+RpAtomic *GatherWheel(RpAtomic *atomic, void *data)
+{
+    WheelGroup *group = (WheelGroup *)data;
+    if (RpAtomicGetGeometry(atomic) == group->geometry && RpAtomicGetRenderCallBack(atomic) == group->callback &&
+        (RpAtomicGetFlags(atomic) & rpATOMICRENDER) && group->count <= PORT_MAX_WHEEL_SET)
+        group->atomics[group->count++] = atomic;
+    return atomic;
+}
+
+// task-6.83: materials one set draws exactly
+// - opaque: blending order would change across wheels
+// - no env map 2: its scroll is per atomic
+bool WheelSetExact(const GeometryInstance *instance, RwUInt32 flags)
+{
+    const MeshInstance *meshes = (const MeshInstance *)(instance + 1);
+    for (RwUInt16 i = 0; i < instance->numMeshes; i++) {
+        RpMaterial *material = meshes[i].material;
+        if (!material || meshes[i].vertexAlpha || material->color.alpha != 255)
+            return false;
+        if ((CARFX_GET_PASS_CFG(material) & CARFX_ENVMAP2_PASS_BIT) && (flags & rpGEOMETRYTEXTURED2))
+            return false;
+        RwTexture *texture = (flags & (rpGEOMETRYTEXTURED | rpGEOMETRYTEXTURED2)) ? material->texture : NULL;
+        if (texture && PortRenderTextureAlpha(texture) != 0)
+            return false;
+    }
+    return true;
 }
 
 // Debug class of an atomic render kind
@@ -417,6 +576,75 @@ RwResEntry *ValidEntry(RwResEntry *entry, const RpMeshHeader *header, bool stale
     RwResourcesUseResEntry(entry);
     return entry;
 }
+
+}  // namespace
+
+// task-6.83: decide for one wheel atomic
+// - group of 2 to 6 with exact materials
+// - the group's first atomic draws them all
+// - false: drawn with its group, skip it
+bool PortVehicleWheelSetBegin(RpAtomic *atomic)
+{
+    wheelLeader = NULL;
+    if (!PortVehicleLodWheelSets() || !PortRenderWheelSetsReady())
+        return true;
+    RpClump *clump = RpAtomicGetClump(atomic);
+    RpGeometry *geometry = RpAtomicGetGeometry(atomic);
+    if (!clump || !geometry || !geometry->mesh || RpGeometryGetNumMorphTargets(geometry) != 1 ||
+        RpSkinGeometryGetSkin(geometry) || (geometry->flags & rpGEOMETRYNATIVE))
+        return true;
+    RwUInt32 frame = PortRenderFrameSerial();
+    RpAtomicCallBackRender callback = RpAtomicGetRenderCallBack(atomic);
+    WheelGroup &group = wheelGroup;
+    bool first = group.clump != clump || group.geometry != geometry || group.frame != frame ||
+                 group.callback != callback;
+    if (first) {
+        group.clump = clump;
+        group.geometry = geometry;
+        group.frame = frame;
+        group.callback = callback;
+        group.count = 0;
+        group.exact = false;
+        group.ready = false;
+        RpClumpForAllAtomics(clump, GatherWheel, &group);
+    }
+    if (group.count < 2 || group.count > PORT_MAX_WHEEL_SET)
+        return true;
+    if (group.atomics[0] != atomic)
+        return !group.ready;
+    // The leader: materials as this frame set them
+    RwResEntry *entry = ValidEntry(geometry->repEntry, geometry->mesh, geometry->lockedSinceLastInst != 0);
+    if (!entry)
+        return true;
+    GeometryInstance *instance = (GeometryInstance *)(entry + 1);
+    group.exact = WheelSetExact(instance, geometry->flags);
+    if (!group.exact)
+        return true;
+    // Built for the most wheels seen
+    RwResEntry *wheels = instance->wheels;
+    if (!wheels || ((const GeometryInstance *)(wheels + 1))->wheelCount < group.count) {
+        if (wheels) {
+            DestroyInstance(wheels);
+            free(wheels);
+        }
+        instance->wheels = BuildWheelSet(instance, group.count);
+        if (!instance->wheels)
+            return true;
+    }
+    group.ready = true;
+    wheelLeader = atomic;
+    return true;
+}
+
+// task-6.83: the leader not drawn: others alone
+void PortVehicleWheelSetEnd()
+{
+    if (wheelLeader)
+        wheelGroup.ready = false;
+    wheelLeader = NULL;
+}
+
+namespace {
 
 // task-6.33: the node body, timed by its wrapper
 RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
@@ -487,8 +715,20 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
     }
     NodeData *data = (NodeData *)self->privateData;
     PortAtomicRender render = data ? data->render : PORT_ATOMIC_RENDER_DEFAULT;
+    // task-6.83: a wheel set: its copies, every frame matrix
+    RwResEntry *wheels = NULL;
+    const RwMatrix *wheelMatrices[PORT_MAX_WHEEL_SET];
+    if (atomic == wheelLeader && !skinned && entry == geometry->repEntry) {
+        wheels = ((const GeometryInstance *)(entry + 1))->wheels;
+        for (int k = 0; wheels && k < wheelGroup.count; k++)
+            wheelMatrices[k] = RwFrameGetLTM(RpAtomicGetFrame(wheelGroup.atomics[k]));
+        wheelGroup.ready = wheels != NULL;
+        wheelLeader = NULL;
+    }
     // task-6.35: model triangles, beside strip primitives
-    PortVisibilityModelTriangles(geometry->numTriangles);
+    // task-6.83: superseded, one atomic's
+    // PortVisibilityModelTriangles(geometry->numTriangles);
+    PortVisibilityModelTriangles(geometry->numTriangles * (wheels ? wheelGroup.count : 1));
     bool timing = PortCountersTiming();
     unsigned long long stage = timing ? PortCountersNow() : 0;
     PortWorldLights lights;
@@ -500,10 +740,17 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
     // PortRenderSetObject(RwFrameGetLTM(RpAtomicGetFrame(atomic)));
     if (skinned)
         PortRenderSetCameraRelative();
+    else if (wheels)
+        PortRenderSetWheelSet(wheelMatrices, wheelGroup.count);
     else
         PortRenderSetObject(RwFrameGetLTM(RpAtomicGetFrame(atomic)));
     if (timing)
         PortCountersStage(PORT_STAGE_MATRIX, stage);
+    // task-6.83: the set's copies stand in
+    if (wheels) {
+        entry = wheels;
+        drawingWheels = wheelGroup.count;
+    }
     RwReal balance = -1.0f;
     if (render == PORT_ATOMIC_RENDER_BUILDING_DN && PortPipeNightColours(geometry)) {
         balance = PortPipeDayNightBalance();
@@ -525,6 +772,7 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
                        AtomicDrawClass(render));
     }
     PortRenderSetDayNight(-1.0f);
+    drawingWheels = 0;
     return TRUE;
 }
 

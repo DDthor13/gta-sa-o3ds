@@ -39,6 +39,8 @@ enum Port3dsScriptCommand
     // - ends on reaching the point
     // - LABEL snaps there, as a snap step would
     PORT3DS_SCRIPT_SWEEP,
+    // task-6.83: wsets 0|1: wheels apart or as sets
+    PORT3DS_SCRIPT_WHEEL_SETS,
 };
 
 struct Port3dsScriptStep

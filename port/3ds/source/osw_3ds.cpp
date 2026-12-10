@@ -87,10 +87,13 @@ bool PortTestGrassPerPlantRequested();
 bool PortTestGrassGroupedRequested();
 bool PortTestGrassKeptRequested();
 bool PortTestStreamLegacyRequested();
+// task-6.70: untimed nodes timed whole
+bool PortTestDrawCostWholeRequested();
 bool PortTestRepeatableRequested();
 int PortReadDrawDistanceFile(char *text, unsigned size);
 int PortReadVehicleLodFile(char *text, unsigned size);
 bool PortTestVehicleFarWheelsRequested();
+bool PortTestVehicleWheelsApartRequested();
 // task-6.86: ETC1 encoder benchmark
 bool PortTestEtc1BenchRequested();
 void PortEtc1Bench();
@@ -795,6 +798,10 @@ void TestInputCommandUpdate()
         case PORT3DS_SCRIPT_SWEEP:
             TestInputSweepStart(ped, (int)(&step - testInput.steps));
             break;
+        case PORT3DS_SCRIPT_WHEEL_SETS:
+            PortVehicleLodSetWheelSets(step.args[0] != 0);
+            PortDiagEvent("vehicle wheel sets", step.args[0] ? "on script" : "off script");
+            break;
         }
     }
     // task-7.16: one sweep move per frame
@@ -1283,6 +1290,11 @@ int main(int, char **)
     if (streamLegacy)
         PortDiagEvent("test switch", "stream legacy");
     PortStreamSetLegacy(streamLegacy);
+    // task-6.70: draw cost lines from whole nodes
+    bool drawCostWhole = PortTestDrawCostWholeRequested();
+    if (drawCostWhole)
+        PortDiagEvent("test switch", "draw cost whole");
+    PortCountersSetWholeNodes(drawCostWhole);
     // task-8.16: fixed seeds, frame step and streaming
     bool repeatable = PortTestRepeatableRequested();
     if (repeatable)
@@ -1307,6 +1319,11 @@ int main(int, char **)
     if (farWheels)
         PortDiagEvent("test switch", "vehicle far wheels");
     PortVehicleLodSetFarWheels(farWheels);
+    // task-6.83: wheels apart, as before
+    bool wheelsApart = PortTestVehicleWheelsApartRequested();
+    if (wheelsApart)
+        PortDiagEvent("test switch", "vehicle wheels apart");
+    PortVehicleLodSetWheelSets(!wheelsApart);
     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR) {
         PortDiagFailure("startup initialize", "rsINITIALIZE", 0);
         return 1;
