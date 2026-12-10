@@ -72,6 +72,15 @@
 #include "../Weapons/explosion.h"
 #include "../Core/ModelIds.h"
 #include "../Control/replay.h"
+#ifdef PLATFORM_3DS
+// task-6.92: update parts
+#include "update_stage_3ds.h"
+#else
+#define PORT_UPDATE_PART(stage, statement) statement
+#define PORT_UPDATE_PART_SCOPE(stage)
+#define PORT_UPDATE_PART_BEGIN(name, stage)
+#define PORT_UPDATE_PART_END(name)
+#endif
 
 // The file's own .rdata (870fd4-8710d0), after the header constants: cl writes it in definition order, and the
 // original's is Android's order of these definitions (Automobile.cpp:87-88, 500-513, 861-868, 2418, 2815-2819,
@@ -3083,7 +3092,7 @@ void CAutomobile::ProcessControl()
     m_nAutomobileFlags.bIsBoggedDownInSand = false;
     m_nVehicleFlags.bRestingOnPhysical = false;
 
-    m_VehicleAudioEntity.Service();
+    PORT_UPDATE_PART(PORT_UPDATE_AUDIO_ENTITY, m_VehicleAudioEntity.Service());
 
     if (GetVehicleType() == VEHICLE_TYPE_PLANE || GetVehicleType() == VEHICLE_TYPE_HELI)
     {
@@ -3339,6 +3348,7 @@ void CAutomobile::ProcessControl()
         }
     }
 
+    PORT_UPDATE_PART_BEGIN(physics, PORT_UPDATE_VEH_PHYSICS);
     if (bSkipPhysics)
     {
         SkipPhysics();
@@ -3639,6 +3649,7 @@ void CAutomobile::ProcessControl()
         if (GetModelIndex() != MODEL_RCBARON)
             ProcessFlyingCarStuff();
     }
+    PORT_UPDATE_PART_END(physics);
 
     ProcessCarOnFireAndExplode(forceExplode);
 
@@ -3914,6 +3925,7 @@ void CAutomobile::ProcessControl()
    (the roll's `fRotForce * (fStickX * time step)` form schedules its `mov edi, eax` two instructions later) */
 bool CAutomobile::ProcessAI(uint32 &nProcContFlags)
 {
+    PORT_UPDATE_PART_SCOPE(PORT_UPDATE_VEH_AI);
     CColModel *pColModel = &GetColModel();
 
     AutoPilot.SlowingDownForCar = false;
@@ -4901,6 +4913,7 @@ void CAutomobile::UpdateWheelMatrix(int32 nWheelIndex, int32 nOptionFlags)
    871014). CEMENT_TILT_ANGLE and CEMENT_ROT_SPEED_MULT are read-only (871050, 871054). */
 void CAutomobile::PreRender()
 {
+    PORT_UPDATE_PART_SCOPE(PORT_UPDATE_PRE_VEHICLE);
     CVector SirenCoors, SirenCoorsL, SirenCoorsR;
     UInt8 SirenNum, SirenState;
     UInt8 Red1, Green1, Blue1, Red2, Green2, Blue2;

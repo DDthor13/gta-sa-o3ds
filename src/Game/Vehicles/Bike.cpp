@@ -57,6 +57,15 @@
 #include "../Weapons/explosion.h"
 #include <stdio.h>
 #include "../Core/ModelIds.h"
+#ifdef PLATFORM_3DS
+// task-6.92: update parts
+#include "update_stage_3ds.h"
+#else
+#define PORT_UPDATE_PART(stage, statement) statement
+#define PORT_UPDATE_PART_SCOPE(stage)
+#define PORT_UPDATE_PART_BEGIN(name, stage)
+#define PORT_UPDATE_PART_END(name)
+#endif
 
 // Maths.h's DEGTORAD: libGTASA has each conversion's operations at one column (Bike.cpp:180, 4232:40, 4706:26) (was
 // written out, `x * PI / 180.0f`)
@@ -961,7 +970,7 @@ void CBike::ProcessControl()
     const float fUpsideDownDot = -0.5f;
     const float fBurnoutGasPedal = 0.75f;
 
-    m_VehicleAudioEntity.Service();
+    PORT_UPDATE_PART(PORT_UPDATE_AUDIO_ENTITY, m_VehicleAudioEntity.Service());
 
     m_nVehicleFlags.bWarnedPeds = false;
 
@@ -1149,6 +1158,7 @@ void CBike::ProcessControl()
     else if (m_nBikeFlags.bGettingPickedUp)
         bStabiliseToVertical = true;
 
+    PORT_UPDATE_PART_BEGIN(physics, PORT_UPDATE_VEH_PHYSICS);
     if (bSkipPhysics)
     {
         SkipPhysics();
@@ -1829,6 +1839,7 @@ void CBike::ProcessControl()
         else
             ReduceHornCounter();
     }
+    PORT_UPDATE_PART_END(physics);
 
     if (m_nHealth < VEHICLE_HEALTH_ON_FIRE && GetStatus() != STATUS_WRECKED)
     {
@@ -2037,6 +2048,7 @@ void CBike::ProcessControl()
 // and the lean force is scaled by half the sum of the pedal and the speed scale
 bool CBike::ProcessAI(uint32 &nProcContFlags)
 {
+    PORT_UPDATE_PART_SCOPE(PORT_UPDATE_VEH_AI);
     CVehicleModelInfo *pModelInfo = (CVehicleModelInfo *)CModelInfo::GetModelInfo(m_nModelIndex);
 
     AutoPilot.SlowingDownForCar = false;
@@ -2288,6 +2300,7 @@ void CBike::ResetSuspension()
 // and the status test written out as CBmx's is
 void CBike::PreRender()
 {
+    PORT_UPDATE_PART_SCOPE(PORT_UPDATE_PRE_VEHICLE);
     CVehicle::PreRender();
 
     CColModel &colModel = GetColModel();

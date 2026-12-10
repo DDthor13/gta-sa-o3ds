@@ -10,6 +10,12 @@
 #include "../Maths/Maths.h"
 #include "../Pipes/CustomBuildingRenderer.h"
 #include "../RwStuff/TxdStore.h"
+#ifdef PLATFORM_3DS
+// task-6.92: update parts
+#include "update_stage_3ds.h"
+#else
+#define PORT_UPDATE_PART_COUNT(count)
+#endif
 
 // The numbers left bare in this file (#4452), Android's literals too: a triangle's 180 degrees, the brightness' 0.6f
 // and 0.4f over the day and night balance, and the debug text's 128 bytes
@@ -118,6 +124,7 @@ void FxManager_c::Update(RwCamera *camPtr, float deltaTime)
     while (fxSysPtr)
     {
         FxSystem_c *nextPtr = (FxSystem_c *)m_fxSystemList.GetNext(fxSysPtr);
+        PORT_UPDATE_PART_COUNT(PORT_UPDATE_COUNT_FX_SYSTEMS);
 
         if (fxSysPtr->Update(camPtr, deltaTime))
             DestroyFxSystem(fxSysPtr);
