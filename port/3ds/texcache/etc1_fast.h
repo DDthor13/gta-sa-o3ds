@@ -18,9 +18,12 @@ const unsigned int ETC1_FAST_REFINE_ALL = 0;
 const unsigned int ETC1_FAST_REFINE_WORST = 48 * 8 * 8;
 const unsigned int ETC1_FAST_REFINE_NONE = 0xffffffffu;
 
+// Grey rounding: each base channel up or down
+// - the remainder kept grey, for the modifiers
+// - else each channel to its nearest level
 // Returns the block's squared RGB error
 unsigned int PackEtc1Fast(void *block, const unsigned int *pixels,
-                          unsigned int refineAbove = ETC1_FAST_REFINE_WORST);
+                          unsigned int refineAbove = ETC1_FAST_REFINE_WORST, bool greyRounding = true);
 
 }  // namespace TexCache
 
