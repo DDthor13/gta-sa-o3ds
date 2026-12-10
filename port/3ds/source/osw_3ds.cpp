@@ -19,6 +19,7 @@
 #include "draw_passes_3ds.h"
 #include "fs_objects_3ds.h"
 #include "vertex_path_3ds.h"
+#include "view_aspect_3ds.h"
 #include "gamma_3ds.h"
 #include "vehicle_lod_3ds.h"
 #include "lines_rate_3ds.h"
@@ -1009,6 +1010,13 @@ void TestInputCommandUpdate()
             else
                 snprintf(reach, sizeof(reach), "game script");
             PortDiagEvent("grass reach", reach);
+            break;
+        }
+        case PORT3DS_SCRIPT_VIEW_ASPECT: {
+            PortViewAspectSetMode(step.args[0]);
+            char aspect[16];
+            snprintf(aspect, sizeof(aspect), "aspect %d", step.args[0]);
+            PortDiagEvent("test input", aspect);
             break;
         }
         case PORT3DS_SCRIPT_DRAW_PASS:
