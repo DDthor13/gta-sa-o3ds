@@ -125,8 +125,13 @@ struct PortRenderPass {
     float specularPower;
 };
 // NULL ends the terms
+// task-6.96: read at each draw, not copied
+// - the caller keeps it until the terms end
 void PortRenderSetPass(const PortRenderPass *pass);
-// After an atomic: unit 2 white, chain rebuilt
+// task-6.96: superseded, unit 2 no longer reset
+// // After an atomic: unit 2 white, chain rebuilt
+// After an atomic: the terms end
+// - unit 2 keeps its map until it is destroyed
 void PortRenderEndPasses();
 
 // The shared eye-aware draw helper

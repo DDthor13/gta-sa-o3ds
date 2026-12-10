@@ -3146,7 +3146,10 @@ void PortRenderSetDayNight(RwReal balance)
 namespace {
 
 // task-6.24: car pipeline terms, set per mesh
-PortRenderPass renderPass;
+// task-6.96: superseded, a copy per set or reset
+// PortRenderPass renderPass;
+// - the caller's terms, read at each draw
+const PortRenderPass *renderPass;
 bool renderPassSet;
 // Pass bools now on in the shader
 bool passUniforms;
@@ -3348,7 +3351,9 @@ void ApplyPass(bool lit)
         }
         return;
     }
-    const PortRenderPass &pass = renderPass;
+    // task-6.96: superseded, the copy
+    // const PortRenderPass &pass = renderPass;
+    const PortRenderPass &pass = *renderPass;
     // task-6.70: superseded, a map lookup per draw
     // RasterData *data = pass.envTexture ? GetRasterData(RwTextureGetRaster(pass.envTexture)) : NULL;
     RwRaster *raster = pass.envTexture ? RwTextureGetRaster(pass.envTexture) : NULL;
@@ -3480,8 +3485,10 @@ void ApplyPass(bool lit)
 void PortRenderSetPass(const PortRenderPass *pass)
 {
     renderPassSet = pass != NULL;
-    if (pass)
-        renderPass = *pass;
+    // task-6.96: superseded, copied each call
+    // if (pass)
+    //     renderPass = *pass;
+    renderPass = pass;
 }
 
 void PortRenderEndPasses()
@@ -3494,11 +3501,12 @@ void PortRenderEndPasses()
     //     native.fixedValid = false;
     // }
     // Chain stays: the next draw keeps or restores
-    // Unit 2 never keeps a raster past an atomic
-    if (passTexture) {
-        BindTexture(2, &whiteTexture);
-        passTexture = NULL;
-    }
+    // task-6.96: superseded, unit 2 kept across atomics
+    // // Unit 2 never keeps a raster past an atomic
+    // if (passTexture) {
+    //     BindTexture(2, &whiteTexture);
+    //     passTexture = NULL;
+    // }
 }
 
 // The shared eye-aware draw helper
@@ -3806,6 +3814,7 @@ RwBool RasterCreate(void *, void *rasterIn, RwInt32 flags)
 // Unbind a raster before its storage goes
 // - clears the RW binding, or one through it
 // - unit 0 falls back to white
+// - task-6.96: unit 2, the car env map, too
 void ForgetBoundRaster(RwRaster *raster, RasterData *data)
 {
     RwRaster *bound = state.texture;
@@ -3821,6 +3830,11 @@ void ForgetBoundRaster(RwRaster *raster, RasterData *data)
     if (data && native.texture == &data->texture) {
         BindTexture(0, &whiteTexture);
         native.texture = &whiteTexture;
+    }
+    // task-6.96: unit 2 keeps its map until then
+    if (data && passTexture == &data->texture) {
+        BindTexture(2, &whiteTexture);
+        passTexture = NULL;
     }
 }
 
