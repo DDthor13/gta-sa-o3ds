@@ -3555,8 +3555,9 @@ def dump_summary(text):
     # The short line from a decoded page
     lines = text.splitlines()
     process = next((line[len("process name "):] for line in lines if line.startswith("process name ")), "?")
+    title = next((line[len("title id "):] for line in lines if line.startswith("title id ")), "?")
     if "other process: not this title" in lines:
-        return f"other process {process}"
+        return f"other process: {process}, title {title}"
     parts = []
     for prefix in ("exception ", "fault address ", "pc "):
         found = next((line for line in lines if line.startswith(prefix)), None)

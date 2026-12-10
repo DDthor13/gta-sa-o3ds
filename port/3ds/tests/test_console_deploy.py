@@ -5189,6 +5189,12 @@ class SessionDumpTests(SessionCase):
                 self.assertEqual(method, "GET")
                 self.assertTrue(path == "/:api/tree" or path.startswith(console_deploy.DUMP_FOLDER + "/"))
 
+    def test_another_process_dump_summary_names_its_process_and_title(self):
+        self.game_with_dump(self.dump(process=b"ptm", title=0x0004013000002202))
+        code, out, err = self.session("--launch")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn(f"fault dump: {self.NAME}: other process: ptm, title 0004013000002202", out)
+
     def test_a_dump_already_there_with_the_same_size_is_not_downloaded(self):
         self.add_dump(self.dump())
         self.game()

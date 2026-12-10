@@ -41,6 +41,15 @@ def sample_dump(registers=None, stack=b"", code=b"", process=b"gtasa", title=TIT
     return header + register_bytes + code + stack + additional
 
 
+def short_additional_dump():
+    data = bytearray(sample_dump(stack=struct.pack("<1018I", *range(1018)), code=bytes(range(96)),
+                                 process=b"ptm", title=0x0004013000002202))
+    struct.pack_into("<I", data, 12, 0x0005000B)
+    struct.pack_into("<I", data, 16, 2)
+    struct.pack_into("<I", data, 36, 1040)
+    return bytes(data)
+
+
 def tiny_elf(words, address=0x1000):
     names = b"\0.text\0.shstrtab\0"
     code = struct.pack(f"<{len(words)}I", *words)
@@ -119,6 +128,7 @@ class DecodeTests(DumpCase):
         excessive = bytearray(sample_dump())
         struct.pack_into("<I", excessive, 20, len(excessive) + 4)
         struct.pack_into("<I", excessive, 32, 4)
+        excessive.extend(b"extra")
         sizes = self.dump_file(excessive, "sizes.dmp")
         good = self.dump_file(name="good.dmp")
         code, out, err = run_decoder(truncated, magic, sizes, good)
@@ -137,6 +147,47 @@ class DecodeTests(DumpCase):
         self.assertIn("other process: not this title", out)
         self.assertNotIn("     r0", out)
         self.assertNotIn("fault address", out)
+
+    def test_short_additional_area_decodes_present_process_data(self):
+        path = self.dump_file(short_additional_dump())
+        decoded = crash_dump.decode(path.read_bytes())
+        self.assertEqual((decoded["process"], decoded["title"]), ("ptm", 0x0004013000002202))
+        self.assertEqual(decoded["additional_declared"], 1040)
+        self.assertEqual(len(decoded["additional"]), 16)
+        code, out, err = run_decoder(path)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("exception prefetch abort\nadditional area: header says 1040 bytes, 16 present\n", out)
+
+    def test_short_additional_area_of_another_process_stops_decoding(self):
+        path = self.dump_file(short_additional_dump())
+        code, out, err = run_decoder(path, "--title", f"{TITLE:016X}")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("other process: not this title", out)
+        self.assertNotIn("       r0", out)
+        self.assertNotIn("fault address", out)
+
+    def test_cut_stack_decodes_whole_words_without_additional_data(self):
+        data = sample_dump(stack=struct.pack("<16I", *range(16)))
+        stack_at = 40 + 92
+        cut_at = stack_at + 30
+        path = self.dump_file(data[:cut_at])
+        decoded = crash_dump.decode(path.read_bytes())
+        self.assertEqual(decoded["cut"], (cut_at, len(data)))
+        self.assertEqual(decoded["stack"], data[stack_at:cut_at - 2])
+        self.assertEqual(decoded["additional"], b"")
+        code, out, err = run_decoder(path)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(f"cut file: {cut_at} of {len(data)} bytes", out)
+
+    def test_cut_inside_register_area_is_refused(self):
+        data = sample_dump()
+        with self.assertRaisesRegex(ValueError, f"total size {len(data)} does not match file size 60"):
+            crash_dump.decode(data[:60])
+
+    def test_complete_dump_has_no_truncation_keys(self):
+        decoded = crash_dump.decode(sample_dump())
+        self.assertNotIn("additional_declared", decoded)
+        self.assertNotIn("cut", decoded)
 
     def test_text_section_and_likely_return_addresses(self):
         words = [0xEB000000, 0xE1A00000, 0xFA000000, 0xE12FFF30, 0xE1A00000]
