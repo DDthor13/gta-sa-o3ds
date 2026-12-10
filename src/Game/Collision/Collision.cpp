@@ -634,7 +634,7 @@ bool CCollision::TestSphereTriangle(const CColSphere &sphere, const CollisionVec
 #ifdef GTASA_3DS_COLL_CHECK
     bool bApart = SphereTriangleApart(sphere, normal, plane.GetNormalOffset(), vec1, vec2, vec3);
 #else
-    if (SphereTriangleApart(sphere, normal, plane.GetNormalOffset(), vec1, vec2, vec3))
+    if (PORT_COLL_AB_ON() && SphereTriangleApart(sphere, normal, plane.GetNormalOffset(), vec1, vec2, vec3))
         return false;
 #endif
 #endif

@@ -5,6 +5,7 @@
 #ifdef PLATFORM_3DS
 // task-6.81: memcpy for the heading cache
 #include <string.h>
+#include "update_stage_3ds.h"
 #endif
 
 CMatrix gDummyMatrix(1.0f);
@@ -159,6 +160,12 @@ static inline void GetHeadingSinCos(float heading, float &s, float &c)
             aHeadingCache[i].c = CMaths::Cos(0.0f);
         }
         bHeadingCacheReady = true;
+    }
+    if (!PORT_COLL_AB_ON())
+    {
+        s = CMaths::Sin(heading);
+        c = CMaths::Cos(heading);
+        return;
     }
     uint32 bits;
     memcpy(&bits, &heading, sizeof(bits));

@@ -224,6 +224,14 @@ struct Totals {
     unsigned long long collTaken[PORT_UPDATE_STAGES];
     unsigned collTally[PORT_COLL_TALLIES];
 #endif
+#ifdef GTASA_3DS_COLL_AB
+    // task-6.81: new code [0], old code [1]
+    unsigned abFrames[2];
+    unsigned long long abColl[2];
+    unsigned long long abVis[2];
+    unsigned long long abUpdate[2];
+    unsigned abCalls[2];
+#endif
     // task-6.56: render time and entries per stage
     unsigned long long renderStage[PORT_RENDER_STAGES];
     unsigned renderCalls[PORT_RENDER_STAGES];
@@ -550,6 +558,15 @@ void Add(Totals &into, const Totals &from)
     }
     for (int i = 0; i < PORT_COLL_TALLIES; i++)
         into.collTally[i] += from.collTally[i];
+#endif
+#ifdef GTASA_3DS_COLL_AB
+    for (int i = 0; i < 2; i++) {
+        into.abFrames[i] += from.abFrames[i];
+        into.abColl[i] += from.abColl[i];
+        into.abVis[i] += from.abVis[i];
+        into.abUpdate[i] += from.abUpdate[i];
+        into.abCalls[i] += from.abCalls[i];
+    }
 #endif
     for (int i = 0; i < PORT_UPDATE_COUNTS; i++)
         into.updateCounts[i] += from.updateCounts[i];
@@ -1344,6 +1361,29 @@ void WriteCollLog(const Totals &t, const char *label)
 // - sum is the named stages; other is the rest of update
 // - ovh is the stage tick reads at the measured cost of one read
 // task-8.21: a label makes snap lines of all three
+#ifdef GTASA_3DS_COLL_AB
+// task-6.81: per-frame means, new code then old
+void WriteAbLog(const Totals &t, const char *label)
+{
+    unsigned long us[2][3];
+    unsigned long calls[2];
+    for (int i = 0; i < 2; i++) {
+        unsigned frames = t.abFrames[i] ? t.abFrames[i] : 1;
+        us[i][0] = (unsigned long)(TicksToUs(t.abColl[i]) / frames);
+        us[i][1] = (unsigned long)(TicksToUs(t.abVis[i]) / frames);
+        us[i][2] = (unsigned long)(TicksToUs(t.abUpdate[i]) / frames);
+        calls[i] = (unsigned long)(t.abCalls[i] * 10 / frames);
+    }
+    char detail[256];
+    int used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    snprintf(detail + used, sizeof(detail) - used,
+             "n=%u/%u coll=%lu/%lu vis=%lu/%lu update=%lu/%lu calls=%lu.%lu/%lu.%lu", t.abFrames[0], t.abFrames[1],
+             us[0][0], us[1][0], us[0][1], us[1][1], us[0][2], us[1][2], calls[0] / 10, calls[0] % 10, calls[1] / 10,
+             calls[1] % 10);
+    PortDiagReport(label ? "counters coll ab snap" : "counters coll ab", detail);
+}
+#endif
+
 void WriteUpdateLog(const Totals &t, const char *label = NULL)
 {
     unsigned long long named = 0;
@@ -1396,6 +1436,9 @@ void WriteUpdateLog(const Totals &t, const char *label = NULL)
     WriteVisLog(t, label);
 #ifdef GTASA_3DS_COLL_PARTS
     WriteCollLog(t, label);
+#endif
+#ifdef GTASA_3DS_COLL_AB
+    WriteAbLog(t, label);
 #endif
 }
 #endif
@@ -1556,6 +1599,10 @@ void PortCountersFrameStart()
     if (!tickCost)
         Calibrate();
     memset(&sample, 0, sizeof(sample));
+#ifdef GTASA_3DS_COLL_AB
+    // task-6.81: old and new code take turns
+    portCollAbOff = !portCollAbOff;
+#endif
 #ifdef GTASA_3DS_COLL_PARTS
     // task-6.81: tallies count from the frame start
     memset(portCollTally, 0, sizeof(portCollTally));
@@ -2081,6 +2128,11 @@ __attribute__((noinline)) int PortVisPartEnter(int stage, bool always)
 }
 #endif
 
+#ifdef GTASA_3DS_COLL_AB
+// task-6.81: odd frames run the old code
+bool portCollAbOff;
+#endif
+
 #ifdef GTASA_3DS_COLL_PARTS
 // task-6.81: read by the part scopes inline
 bool portCollTimed;
@@ -2258,6 +2310,17 @@ void PortCountersFrameEnd()
         t.updateStage[sample.updateCurrent] += now - sample.updateSince;
         sample.began = true;
     }
+#ifdef GTASA_3DS_COLL_AB
+    // task-6.81: this frame by the code it ran
+    int ab = portCollAbOff ? 1 : 0;
+    t.abFrames[ab] = 1;
+    t.abColl[ab] = StageTicks(t, PORT_UPDATE_COLLISION);
+    for (int i = 0; i < PORT_UPDATE_STAGES; i++)
+        if (VIS_STAGE_BITS & STAGE_BIT(i))
+            t.abVis[ab] += StageTicks(t, i);
+    t.abUpdate[ab] = t.update;
+    t.abCalls[ab] = t.updateCounts[PORT_UPDATE_COUNT_COLLISION_FIRST];
+#endif
     // task-6.35: pairs need the whole frame
     CloseRecords(t);
     unsigned long long named = t.update + t.sync + t.gpuWait + t.render + t.end;

@@ -158,6 +158,15 @@ enum PortCollTally {
 // task-6.52: first render-list part
 #define PORT_UPDATE_VIS_FIRST PORT_UPDATE_VIS_PREP
 
+// task-6.81: A/B builds run the old code on odd frames
+// - the triangle pre-test and the heading cache
+#ifdef GTASA_3DS_COLL_AB
+extern bool portCollAbOff;
+#define PORT_COLL_AB_ON() (!portCollAbOff)
+#else
+#define PORT_COLL_AB_ON() true
+#endif
+
 // Counts per frame, beside the stage entries
 enum PortUpdateTally {
     // UpdateAnim calls, and those with an animation to blend
