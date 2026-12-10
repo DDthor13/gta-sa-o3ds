@@ -1,6 +1,8 @@
 #ifndef GTASA_3DS_PIPELINE_H
 #define GTASA_3DS_PIPELINE_H
 
+#include <3ds.h>
+
 #include <rwcore.h>
 #include <rpworld.h>
 
@@ -25,5 +27,8 @@ RwReal PortPipeDayNightBalance();
 void PortPipeDescribeFrame(char *out, size_t size);
 // task-6.24: logs MatFX passes drawn base-only
 void PortMatFXSkipped(RpAtomic *atomic);
+// task-6.112: a strip or fan as list indices, NULL counts
+// - degenerates dropped
+RwUInt32 PortPipeListIndices(GPU_Primitive_t primitive, const RwUInt16 *in, RwUInt32 count, RwUInt16 *out);
 
 #endif

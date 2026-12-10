@@ -1,5 +1,6 @@
 #include "../source/input_script_3ds.h"
 #include "draw_passes_3ds.h"
+#include "vertex_path_3ds.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -441,6 +442,39 @@ static void CheckGpuCost()
     CHECK(Port3dsParseInputScript("0 vprog\n", &script) == 1);
 }
 
+// task-6.112: the per-triangle session's steps
+static void CheckVertexPath()
+{
+    CHECK(Port3dsParseInputScript("0 vpath attr 2\n10 VPATH Index 8\n20 vpath tris 200\n30 vpath cull 2\n", &script) ==
+          0);
+    CHECK(script.count == 4);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_VERTEX_PATH && script.steps[0].args[0] == PORT_VPATH_ATTRIBUTES &&
+          script.steps[0].args[1] == 2);
+    CHECK(script.steps[1].args[0] == PORT_VPATH_INDEX && script.steps[1].args[1] == 8);
+    CHECK(script.steps[2].args[0] == PORT_VPATH_TRIS && script.steps[2].args[1] == 200);
+    CHECK(script.steps[3].args[0] == PORT_VPATH_CULL && script.steps[3].args[1] == 2);
+    for (int part = 0; part < PORT_VPATHS; part++) {
+        char line[40];
+        snprintf(line, sizeof(line), "0 vpath %s 1\n", Port3dsScriptVertexPathName(part));
+        bool takesOne = part != PORT_VPATH_INDEX && part != PORT_VPATH_TRIS;
+        CHECK((Port3dsParseInputScript(line, &script) == 0) == takesOne);
+    }
+    CHECK(Port3dsScriptVertexPathName(PORT_VPATHS) == NULL && Port3dsScriptVertexPathName(-1) == NULL);
+    CHECK(Port3dsParseInputScript("0 vpath attr 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vpath attr 6\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vpath index 12\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vpath cull 3\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vpath tris 150\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vpath clip 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vpath skin 1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vpath attr\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 traffic 0\n10 TRAFFIC 1\n", &script) == 0);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_TRAFFIC && script.steps[0].args[0] == 0);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_TRAFFIC && script.steps[1].args[0] == 1);
+    CHECK(Port3dsParseInputScript("0 traffic 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 traffic\n", &script) == 1);
+}
+
 // task-5.13: quit takes no argument
 static void CheckQuit()
 {
@@ -461,6 +495,7 @@ int main()
     CheckStreamOrder();
     CheckGrassReach();
     CheckGpuCost();
+    CheckVertexPath();
     CheckQuit();
     CheckSteer();
     CheckPace();

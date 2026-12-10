@@ -71,6 +71,10 @@ struct PortWorldMesh {
     // - bend: world x and y offset per weight unit
     bool grassBend;
     RwReal bend;
+    // task-6.112: kept until PortRenderGeometryGone
+    // - vpath steps copy only such data
+    bool lastingIndices;
+    bool lastingVertices;
 };
 
 // A frame is open on a screen camera
@@ -148,6 +152,8 @@ void PortRenderCountIm3DType(RwPrimitiveType type);
 // Geometry storage accounting, in bytes
 void PortRenderGeometryAlloc(size_t bytes);
 void PortRenderGeometryFree(size_t bytes);
+// task-6.112: storage freed; vpath copies of it dropped
+void PortRenderGeometryGone(const void *storage, size_t bytes);
 
 // task-6.62: linear memory figures tagged for a snap
 void PortRenderLinearSnap(const char *label);

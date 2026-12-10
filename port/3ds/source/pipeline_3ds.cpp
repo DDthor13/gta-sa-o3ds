@@ -96,6 +96,8 @@ unsigned im3dLines;
 
 void FreeGeometryStorage(void *storage, size_t bytes)
 {
+    // task-6.112: before the address is reused
+    PortRenderGeometryGone(storage, bytes);
     linearFree(storage);
     PortRenderGeometryFree(bytes);
 }
@@ -370,6 +372,9 @@ bool RenderMesh(const GeometryInstance *instance, RwUInt16 i, RwUInt32 flags, Po
     mesh.numVertices = counted ? 0 : instance->numVertices;
     mesh.numIndices = source.numIndices;
     mesh.primitive = source.primitive;
+    // task-6.112: instance storage; skinned copies per frame
+    mesh.lastingIndices = true;
+    mesh.lastingVertices = !vertices;
     bool white = *(const RwUInt32 *)&material->color == *(const RwUInt32 *)&WHITE;
     mesh.color = (flags & rpGEOMETRYMODULATEMATERIALCOLOR) && !white ? material->color : WHITE;
     mesh.surfaceAmbient = material->surfaceProps.ambient;
@@ -578,6 +583,12 @@ RwResEntry *ValidEntry(RwResEntry *entry, const RpMeshHeader *header, bool stale
 }
 
 }  // namespace
+
+// task-6.112: ListIndices without an offset
+RwUInt32 PortPipeListIndices(GPU_Primitive_t primitive, const RwUInt16 *in, RwUInt32 count, RwUInt16 *out)
+{
+    return ListIndices(primitive, in, count, 0, out);
+}
 
 // task-6.83: decide for one wheel atomic
 // - group of 2 to 6 with exact materials

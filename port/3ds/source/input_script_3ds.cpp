@@ -1,6 +1,7 @@
 #include "input_script_3ds.h"
 
 #include "draw_passes_3ds.h"
+#include "vertex_path_3ds.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -31,11 +32,15 @@ const long SCALE_MIN = 300;
 const long SCALE_MAX = 1000;
 const long FILL_MAX = 16;
 const long WORLD_PROGRAM_MAX = 2;
+// task-6.112: the largest vpath value, tris 200
+const long VERTEX_PATH_MAX = 200;
 // task-6.115: grass fade metres
 const long GRASS_REACH_MAX = 300;
 
 // task-6.100: draw step names, in PortDrawPass order
 const char *const passNames[PORT_PASSES] = {"far", "alpha", "grass", "fx", "fog", "fogtex", "blend"};
+// task-6.112: vpath step names, in PortVertexPath order
+const char *const vertexPathNames[PORT_VPATHS] = {"attr", "pack", "vram", "index", "list", "cull", "clip", "tris"};
 
 struct CommandName
 {
@@ -52,6 +57,7 @@ const CommandName commandNames[] = {
     {"mlod", PORT3DS_SCRIPT_MODEL_DETAIL}, {"view", PORT3DS_SCRIPT_VIEW}, {"fill", PORT3DS_SCRIPT_FILL},
     {"vprog", PORT3DS_SCRIPT_WORLD_PROGRAM}, {"ptail", PORT3DS_SCRIPT_PART_TAIL},
     {"order", PORT3DS_SCRIPT_STREAM_ORDER}, {"greach", PORT3DS_SCRIPT_GRASS_REACH},
+    {"vpath", PORT3DS_SCRIPT_VERTEX_PATH}, {"traffic", PORT3DS_SCRIPT_TRAFFIC},
 };
 
 struct ButtonName
@@ -130,6 +136,23 @@ bool ParseLabel(const char *field, char *label)
     return true;
 }
 
+// task-6.112: a vpath value in its part's set
+bool VertexPathValue(int part, long value)
+{
+    switch (part) {
+    case PORT_VPATH_ATTRIBUTES:
+        return value >= 1 && value <= 5;
+    case PORT_VPATH_INDEX:
+        return value == 8 || value == 16;
+    case PORT_VPATH_CULL:
+        return value >= 0 && value <= 2;
+    case PORT_VPATH_TRIS:
+        return value == 50 || value == 100 || value == 200;
+    default:
+        return value == 0 || value == 1;
+    }
+}
+
 // task-7.13: fields after a command name
 bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step)
 {
@@ -173,6 +196,7 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
     case PORT3DS_SCRIPT_COMMAND_PARTS:
     case PORT3DS_SCRIPT_PART_TAIL:
     case PORT3DS_SCRIPT_STREAM_ORDER:
+    case PORT3DS_SCRIPT_TRAFFIC:
         if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
             return false;
         break;
@@ -208,6 +232,15 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         break;
     case PORT3DS_SCRIPT_WORLD_PROGRAM:
         if (count != 1 || !ParseNumber(fields[0], 0, WORLD_PROGRAM_MAX, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_VERTEX_PATH:
+        if (count != 2 || !ParseNumber(fields[1], 0, VERTEX_PATH_MAX, &value[1]))
+            return false;
+        value[0] = 0;
+        while (value[0] < PORT_VPATHS && strcasecmp(fields[0], vertexPathNames[value[0]]) != 0)
+            value[0]++;
+        if (value[0] == PORT_VPATHS || !VertexPathValue((int)value[0], value[1]))
             return false;
         break;
     case PORT3DS_SCRIPT_GRASS_REACH:
@@ -298,6 +331,11 @@ int Fail(Port3dsInputScript *script, int lineNumber)
 const char *Port3dsScriptPassName(int pass)
 {
     return pass >= 0 && pass < PORT_PASSES ? passNames[pass] : NULL;
+}
+
+const char *Port3dsScriptVertexPathName(int part)
+{
+    return part >= 0 && part < PORT_VPATHS ? vertexPathNames[part] : NULL;
 }
 
 int Port3dsParseInputScript(const char *text, Port3dsInputScript *script)
