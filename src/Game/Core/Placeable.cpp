@@ -2,6 +2,10 @@
 #include <stdio.h>
 #include "Game.h"
 #include <rwcore.h>
+#ifdef PLATFORM_3DS
+// task-6.81: memcpy for the heading cache
+#include <string.h>
+#endif
 
 CMatrix gDummyMatrix(1.0f);
 
@@ -127,11 +131,59 @@ void PrintNumMatrices(char *pChar)
             gMatrixList.GetNumUsed2());
 }
 
+#ifdef PLATFORM_3DS
+// task-6.81: sine and cosine by exact heading bits
+// - a hit returns what sinf and cosf returned
+// - buildings keep their headings from frame to frame
+// - main thread only: no locking
+#define HEADING_CACHE_SIZE 512  // a power of two
+
+struct HeadingSinCos
+{
+    uint32 bits;
+    float s;
+    float c;
+};
+static HeadingSinCos aHeadingCache[HEADING_CACHE_SIZE];
+static bool bHeadingCacheReady;
+
+static inline void GetHeadingSinCos(float heading, float &s, float &c)
+{
+    if (!bHeadingCacheReady)
+    {
+        // Every entry starts as heading +0
+        for (int32 i = 0; i < HEADING_CACHE_SIZE; i++)
+        {
+            aHeadingCache[i].bits = 0;
+            aHeadingCache[i].s = CMaths::Sin(0.0f);
+            aHeadingCache[i].c = CMaths::Cos(0.0f);
+        }
+        bHeadingCacheReady = true;
+    }
+    uint32 bits;
+    memcpy(&bits, &heading, sizeof(bits));
+    HeadingSinCos &entry = aHeadingCache[((bits * 2654435761u) >> 23) & (HEADING_CACHE_SIZE - 1)];
+    if (entry.bits != bits)
+    {
+        entry.bits = bits;
+        entry.s = CMaths::Sin(heading);
+        entry.c = CMaths::Cos(heading);
+    }
+    s = entry.s;
+    c = entry.c;
+}
+#endif
+
 RwV3d TransformPoint(const CSimpleTransform &t, const RwV3d &v)
 {
     RwV3d result;
+#ifdef PLATFORM_3DS
+    float c, s;
+    GetHeadingSinCos(t.GetHeading(), s, c);
+#else
     float c = CMaths::Cos(t.GetHeading());
     float s = CMaths::Sin(t.GetHeading());
+#endif
     result.x = c * v.x - s * v.y + t.GetTranslate().x;
     result.y = s * v.x + c * v.y + t.GetTranslate().y;
     result.z = v.z + t.GetTranslate().z;
@@ -140,8 +192,13 @@ RwV3d TransformPoint(const CSimpleTransform &t, const RwV3d &v)
 
 void TransformPoint(RwV3d &result, const CSimpleTransform &t, const RwV3d &v)
 {
+#ifdef PLATFORM_3DS
+    float c, s;
+    GetHeadingSinCos(t.GetHeading(), s, c);
+#else
     float c = CMaths::Cos(t.GetHeading());
     float s = CMaths::Sin(t.GetHeading());
+#endif
     result.x = c * v.x - s * v.y + t.GetTranslate().x;
     result.y = s * v.x + c * v.y + t.GetTranslate().y;
     result.z = v.z + t.GetTranslate().z;

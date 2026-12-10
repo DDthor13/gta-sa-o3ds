@@ -66,6 +66,10 @@ public:
     CollisionVector m_compressedNormal;
     CompressedFloat m_compressedNormalOffset;
     uint8 m_nPrincipalAxis;  // ePrincipalAxis
+#ifdef PLATFORM_3DS
+    // task-6.81: in the pad byte, plane fits the pre-test
+    uint8 m_nPortFits;
+#endif
     void Set(const CollisionVector *aVectors, CColTriangle &tri);
     void GetNormal(CVector &normal) const
     {

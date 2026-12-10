@@ -80,11 +80,18 @@ static int ControlStage(CEntity *pEntity)
         return PORT_UPDATE_CONTROL_OBJECT;
     }
 }
+
+// task-6.88: a line walk that tests this entity only
+static CEntity *pPortLineOnly;
+static bool bPortLineOnlyBlocks;
+// The entity a line-of-sight walk tested last
+static CEntity *pPortLineTested;
 #else
 #define PORT_UPDATE(stage, statement) statement
 #define PORT_UPDATE_BEGIN(name, stage)
 #define PORT_UPDATE_END(name)
 #define PORT_UPDATE_COUNT(count)
+#define PORT_COLL_QUERY()
 // task-6.92: update parts
 #define PORT_UPDATE_PART_SCOPE(stage)
 #endif
@@ -372,6 +379,11 @@ bool CWorld::GetIsLineOfSightClear(const CVector &vecStart, const CVector &vecEn
                                    bool bCheckVehicles, bool bCheckPeds, bool bCheckObjects, bool bCheckDummies,
                                    bool bSeeThroughStuff, bool bIgnoreSomeObjectsForCamera)
 {
+    PORT_COLL_QUERY();
+#ifdef PLATFORM_3DS
+    // task-6.88: a one-entity walk keeps the scan codes
+    if (!pPortLineOnly)
+#endif
     AdvanceCurrentScanCode();
     // PC's own (#4843): the walk below takes the ends to sector numbers with an int conversion, 0x80000000 for a
     // coordinate that's not a number or beyond the int's range, and then walks some 2^31 sectors from it to the other
@@ -677,6 +689,7 @@ bool CWorld::ProcessLineOfSight(const CVector &vecStart, const CVector &vecEnd, 
                                 bool bCheckObjects, bool bCheckDummies, bool bSeeThroughStuff,
                                 bool bIgnoreSomeObjectsForCamera, bool bShootThroughStuff)
 {
+    PORT_COLL_QUERY();
     AdvanceCurrentScanCode();
 
     ms_iProcessLineNumCrossings = 0;
@@ -1184,6 +1197,7 @@ bool CWorld::ProcessVerticalLine(const CVector &vecStart, float zEnd, CColPoint 
                                  bool bCheckBuildings, bool bCheckVehicles, bool bCheckPeds, bool bCheckObjects,
                                  bool bCheckDummies, bool bSeeThroughStuff, CStoredCollPoly *pStoredPoly)
 {
+    PORT_COLL_QUERY();
     AdvanceCurrentScanCode();
 
     ms_iProcessLineNumCrossings = 0;
@@ -1204,6 +1218,7 @@ bool CWorld::ProcessVerticalLine_FillGlobeColPoints(const CVector &vecStart, flo
                                                     bool bCheckObjects, bool bCheckDummies, bool bSeeThroughStuff,
                                                     CStoredCollPoly *pStoredPoly)
 {
+    PORT_COLL_QUERY();
     AdvanceCurrentScanCode();
 
     int32 nStartX = SECTOR_FROM_COORD(vecStart.x);
@@ -2166,6 +2181,47 @@ bool CWorld::GetIsLineOfSightSectorClear(CSector &sector, CRepeatSector &rsector
     return true;
 }
 
+#ifdef PLATFORM_3DS
+// task-6.88: GetIsLineOfSightClear's answer, the last blocker first
+// - blocked when the walk reaches that entity and it blocks
+// - the walk's other entities cannot clear a blocked line
+// - else the full walk, which notes the new blocker
+// - pBlocker is only compared until a list holds it
+bool CWorld::PortIsLineOfSightClear(CEntity *&pBlocker, const CVector &vecStart, const CVector &vecEnd,
+                                    bool bCheckBuildings, bool bCheckVehicles, bool bCheckPeds, bool bCheckObjects,
+                                    bool bCheckDummies, bool bSeeThroughStuff, bool bIgnoreSomeObjectsForCamera)
+{
+    PORT_COLL_QUERY();
+    if (pBlocker && PORT_COLL_AB_ON())
+    {
+        pPortLineOnly = pBlocker;
+        bPortLineOnlyBlocks = false;
+        GetIsLineOfSightClear(vecStart, vecEnd, bCheckBuildings, bCheckVehicles, bCheckPeds, bCheckObjects,
+                              bCheckDummies, bSeeThroughStuff, bIgnoreSomeObjectsForCamera);
+        pPortLineOnly = NULL;
+        if (bPortLineOnlyBlocks)
+        {
+            PORT_COLL_TALLY(PORT_COLL_TALLY_LINE_BLOCKER);
+#ifdef GTASA_3DS_COLL_CHECK
+            // Check builds: the full walk must agree
+            if (GetIsLineOfSightClear(vecStart, vecEnd, bCheckBuildings, bCheckVehicles, bCheckPeds, bCheckObjects,
+                                      bCheckDummies, bSeeThroughStuff, bIgnoreSomeObjectsForCamera))
+            {
+                float aValues[] = {vecStart.x, vecStart.y, vecStart.z, vecEnd.x, vecEnd.y, vecEnd.z, -3.0f};
+                PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+            }
+#endif
+            return false;
+        }
+    }
+    pPortLineTested = NULL;
+    bool bClear = GetIsLineOfSightClear(vecStart, vecEnd, bCheckBuildings, bCheckVehicles, bCheckPeds, bCheckObjects,
+                                        bCheckDummies, bSeeThroughStuff, bIgnoreSomeObjectsForCamera);
+    pBlocker = bClear ? NULL : pPortLineTested;
+    return bClear;
+}
+#endif
+
 bool CWorld::GetIsLineOfSightSectorListClear(CPtrList &list, const CColLine &line, bool bSeeThroughStuff,
                                              bool bIgnoreSomeObjectsForCamera)
 {
@@ -2176,6 +2232,20 @@ bool CWorld::GetIsLineOfSightSectorListClear(CPtrList &list, const CColLine &lin
         CEntity *pEntity7 = (CEntity *)pNode->GetPtr();
         pNode = pNode->GetNextPtr();
 
+#ifdef PLATFORM_3DS
+        // task-6.88: a one-entity walk stops at it
+        // - the tests below, without the scan code
+        if (pPortLineOnly)
+        {
+            if (pEntity7 != pPortLineOnly)
+                continue;
+            bPortLineOnlyBlocks = pEntity7->GetUsesCollision() && pEntity7 != pIgnoreEntity &&
+                                  !(bIgnoreSomeObjectsForCamera && CameraToIgnoreThisObject(pEntity7)) &&
+                                  CCollision::TestLineOfSight(line, pEntity7->GetMatrix(), pEntity7->GetColModel(),
+                                                              bSeeThroughStuff, false);
+            return false;
+        }
+#endif
         if (pEntity7->GetScanCode() != GetCurrentScanCode() && pEntity7->GetUsesCollision())
         {
             pEntity7->SetScanCode(GetCurrentScanCode());
@@ -2184,6 +2254,10 @@ bool CWorld::GetIsLineOfSightSectorListClear(CPtrList &list, const CColLine &lin
             {
                 if (!(bIgnoreSomeObjectsForCamera && CameraToIgnoreThisObject(pEntity7)))
                 {
+#ifdef PLATFORM_3DS
+                    // task-6.88: the blocker, when the test returns
+                    pPortLineTested = pEntity7;
+#endif
                     if (CCollision::TestLineOfSight(line, pEntity7->GetMatrix(), pEntity7->GetColModel(),
                                                     bSeeThroughStuff, false))
                         return false;
@@ -2820,6 +2894,7 @@ void CWorld::FindNearestObjectOfTypeSectorList(Int32 ModelIndex, CPtrList &list,
 
 float CWorld::FindGroundZForCoord(float x, float y)
 {
+    PORT_COLL_QUERY();
     CVector TestCoors;
     CColPoint TestColPoint;
     CEntity *TestEntity;
@@ -2840,6 +2915,7 @@ float CWorld::FindGroundZForCoord(float x, float y)
 
 float CWorld::FindGroundZFor3DCoord(float x, float y, float z, bool *pBool, CEntity **ppEnt)
 {
+    PORT_COLL_QUERY();
     CVector TestCoors;
     CColPoint TestColPoint;
     CEntity *TestEntity;
@@ -2873,6 +2949,7 @@ float CWorld::FindGroundZFor3DCoord(float x, float y, float z, bool *pBool, CEnt
 // Up from the point: the first surface above it. PC prints when there's nowhere to put the answer
 float CWorld::FindRoofZFor3DCoord(float x, float y, float z, bool *pBool)
 {
+    PORT_COLL_QUERY();
     CVector TestCoors;
     CColPoint TestColPoint;
     CEntity *TestEntity;
@@ -2905,6 +2982,7 @@ float CWorld::FindRoofZFor3DCoord(float x, float y, float z, bool *pBool)
 // Up from below the world: the lowest surface at x, y
 float CWorld::FindLowestZForCoord(float x, float y)
 {
+    PORT_COLL_QUERY();
     CVector TestCoors;
     CColPoint TestColPoint;
     CEntity *TestEntity;
@@ -3329,6 +3407,7 @@ CEntity *CWorld::TestSphereAgainstWorld(CVector Coors, float Radius, CEntity *pE
                                         bool bCheckVehicles, bool bCheckPeds, bool bCheckObjects, bool bCheckDummies,
                                         bool bCamIgnoreCertainObjects)
 {
+    PORT_COLL_QUERY();
     CEntity *pColEnt = NULL;
     int32 nLeft = SECTOR_FROM_COORD(Coors.x - Radius);
     int32 nBottom = SECTOR_FROM_COORD(Coors.y - Radius);

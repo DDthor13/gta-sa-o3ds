@@ -156,6 +156,7 @@ SWITCHES = {
     "skin-join-draw": ("marker", "joins skin jobs at each draw, not at submission"),
     "memory-caps": ("caps", "TEXTURE STREAMING pool caps in MiB, each 1 to 64"),
     "texcache-off": ("marker", "ignores the texture cache; every texture decodes"),
+    "lines-half-rate": ("marker", "corona and city-noise lines every second frame"),
 }
 DRAW_DISTANCE_RANGE = (0.3, 1.0)
 CAPS_RANGE = (1, 64)
