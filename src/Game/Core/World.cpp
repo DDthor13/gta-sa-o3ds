@@ -66,6 +66,8 @@
 #ifdef PLATFORM_3DS
 // task-8.8: update time per subsystem
 #include "update_stage_3ds.h"
+// task-6.109: a ped clump's hierarchy
+#include "../RwStuff/handy.h"
 
 // Stage of an entity's control code
 static int ControlStage(CEntity *pEntity)
@@ -2093,6 +2095,41 @@ void CWorld::ProcessPedsAfterPreRender()
         }
     }
 }
+
+#ifdef PLATFORM_3DS
+// task-6.109: the frame sync takes a ped's root alone
+// - HAnim writes no ped bone frame: nodes unattached
+// - bone LTMs keep their last rebuild, read by nothing
+// - drawing reads the root and the matrix array
+// - basync.c's root step; objects still synced
+void CWorld::PortSyncPedRoots()
+{
+    const RwInt32 dirty = rwFRAMEPRIVATEHIERARCHYSYNCLTM | rwFRAMEPRIVATEHIERARCHYSYNCOBJ;
+    const RwUInt32 own = rpHANIMHIERARCHYUPDATEMODELLINGMATRICES | rpHANIMHIERARCHYUPDATELTMS;
+    uint32 roots = 0;
+    CPedPool &pool = CPools::GetPedPool();
+    int32 i = pool.GetSize();
+    while (i--)
+    {
+        CPed *pPed = pool.GetSlot(i);
+        if (!pPed || !pPed->GetRwObject() || RwObjectGetType(pPed->GetRwObject()) != rpCLUMP)
+            continue;
+        RpClump *pClump = (RpClump *)pPed->GetRwObject();
+        RwFrame *pRoot = RpClumpGetFrame(pClump);
+        RwInt32 flags = rwObjectGetPrivateFlags(pRoot);
+        if ((flags & dirty) != dirty || RwFrameGetParent(pRoot))
+            continue;
+        RpHAnimHierarchy *pHierarchy = GetAnimHierarchyFromSkinClump(pClump);
+        if (!pHierarchy || pHierarchy->flags != own)
+            continue;
+        if (flags & rwFRAMEPRIVATESUBTREESYNCLTM)
+            RwMatrixCopy(&pRoot->ltm, &pRoot->modelling);
+        rwObjectSetPrivateFlags(pRoot, flags & ~(rwFRAMEPRIVATEHIERARCHYSYNCLTM | rwFRAMEPRIVATESUBTREESYNCLTM));
+        roots++;
+    }
+    PORT_UPDATE_PART_ADD(PORT_UPDATE_COUNT_SYNC_PEDS, roots);
+}
+#endif
 
 // For when the scan code wraps (AdvanceCurrentScanCode), so that an old stamp can't pass for the new code
 void CWorld::ClearScanCodes()

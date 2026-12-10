@@ -1826,6 +1826,12 @@ void WriteUpdatePartsLog(const Totals &t, const char *label = NULL)
             snprintf(detail + used, sizeof(detail) - used, " %s=%lu/%lu/%lu", SYNC_KINDS[kind], PerFrame(t, c[0]),
                      PerFrame(t, c[1]), PerFrame(t, c[2]));
     }
+    // task-6.109: ped roots taken before the sync
+    used = (int)strlen(detail);
+    if ((size_t)used < sizeof(detail)) {
+        unsigned long tenths = PerFrame(t, (unsigned long long)t.updateCounts[PORT_UPDATE_COUNT_SYNC_PEDS] * 10);
+        snprintf(detail + used, sizeof(detail) - used, " peds=%lu.%lu", tenths / 10, tenths % 10);
+    }
     PortDiagReport(label ? "counters update shadow snap" : "counters update shadow", detail);
     // The stages less their switch costs, as the parts
     used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;

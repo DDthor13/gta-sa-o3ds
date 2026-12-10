@@ -324,6 +324,8 @@ enum PortUpdateTally {
     // - skinned clump, other clump, lone atomic, none
     PORT_UPDATE_COUNT_SYNC_KIND_FIRST,
     PORT_UPDATE_COUNT_SYNC_KIND_END = PORT_UPDATE_COUNT_SYNC_KIND_FIRST + 12,
+    // task-6.109: ped roots synced without their bones
+    PORT_UPDATE_COUNT_SYNC_PEDS,
     PORT_UPDATE_COUNTS
 };
 

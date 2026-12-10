@@ -1131,6 +1131,12 @@ void CRealTimeShadowManager::Exit()
 
 void CRealTimeShadowManager::Update()
 {
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_UPDATE_PARTS)
+    // task-6.109: the frame sync, timed apart
+    // - no shadow camera runs it since task-6.107
+    CountDirtyFrames();
+    PORT_UPDATE_PART(PORT_UPDATE_SHADOW_SYNC, _rwFrameSyncDirty());
+#endif
     if (m_initialised && m_needReinit)
     {
         ReInit();
