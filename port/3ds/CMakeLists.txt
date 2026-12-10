@@ -306,15 +306,45 @@ target_link_options(gtasa-3ds-link PRIVATE -Wl,--no-undefined -Wl,--no-enum-size
   -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free -Wl,--wrap=memalign)
 target_link_directories(gtasa-3ds-link PRIVATE $ENV{DEVKITPRO}/libctru/lib)
 target_link_libraries(gtasa-3ds-link PRIVATE citro3d ctru m)
-add_custom_command(TARGET gtasa-3ds-link POST_BUILD
-  COMMAND $ENV{DEVKITPRO}/tools/bin/3dsxtool $<TARGET_FILE:gtasa-3ds-link> ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.3dsx
-  VERBATIM)
+# task-8.36: superseded, no icon in the 3dsx
+# add_custom_command(TARGET gtasa-3ds-link POST_BUILD
+#   COMMAND $ENV{DEVKITPRO}/tools/bin/3dsxtool $<TARGET_FILE:gtasa-3ds-link> ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.3dsx
+#   VERBATIM)
+# task-8.36: the title's icon, decision-23
+# - packaging/icon.png unless a folder is given
+# - the folder holds the builder's own icon.png
+set(GTASA_TITLE_ART_DIR "" CACHE PATH "Folder with the builder's own icon.png, 48 x 48")
+set(GTASA_CIA_ICON ${CMAKE_CURRENT_SOURCE_DIR}/packaging/icon.png)
+if(GTASA_TITLE_ART_DIR AND EXISTS ${GTASA_TITLE_ART_DIR}/icon.png)
+  set(GTASA_CIA_ICON ${GTASA_TITLE_ART_DIR}/icon.png)
+  message(STATUS "Title icon from GTASA_TITLE_ART_DIR")
+endif()
+find_program(GTASA_SMDHTOOL_EXECUTABLE NAMES smdhtool HINTS $ENV{DEVKITPRO}/tools/bin)
+if(GTASA_SMDHTOOL_EXECUTABLE)
+  add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh
+    COMMAND ${GTASA_SMDHTOOL_EXECUTABLE} --create "GTA San Andreas" "GTA San Andreas for New Nintendo 3DS"
+      "Community port" ${GTASA_CIA_ICON} ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh
+    DEPENDS ${GTASA_CIA_ICON}
+    VERBATIM)
+  add_custom_target(gtasa_3ds_smdh DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh)
+  add_dependencies(gtasa-3ds-link gtasa_3ds_smdh)
+  # The 3dsx carries the same icon
+  add_custom_command(TARGET gtasa-3ds-link POST_BUILD
+    COMMAND $ENV{DEVKITPRO}/tools/bin/3dsxtool $<TARGET_FILE:gtasa-3ds-link> ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.3dsx
+      --smdh=${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh
+    VERBATIM)
+else()
+  add_custom_command(TARGET gtasa-3ds-link POST_BUILD
+    COMMAND $ENV{DEVKITPRO}/tools/bin/3dsxtool $<TARGET_FILE:gtasa-3ds-link> ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.3dsx
+    VERBATIM)
+endif()
 
 # task-5.6: superseded, no icon and old ids
 # add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.cia
 #   COMMAND ${GTASA_MAKEROM_EXECUTABLE} -f cia ... "-DAPP_TITLE=GTA San Andreas" -DAPP_PRODUCT_CODE=CTR-P-GTSA -DAPP_UNIQUE_ID=0x2F63
 set(GTASA_CIA_RSF ${CMAKE_CURRENT_SOURCE_DIR}/packaging/container.rsf)
-set(GTASA_CIA_ICON ${CMAKE_CURRENT_SOURCE_DIR}/packaging/icon.png)
+# task-8.36: superseded, the icon is set above
+# set(GTASA_CIA_ICON ${CMAKE_CURRENT_SOURCE_DIR}/packaging/icon.png)
 # Title ids avoid the reference ports (0x2F60-0x2F62, 0xF5A35, 0xF5A37).
 set(GTASA_CIA_UNIQUE_ID 0xF8A5A)
 # task-8.10: the build text names the installed title
@@ -322,13 +352,8 @@ set_property(SOURCE source/osw_3ds.cpp APPEND PROPERTY COMPILE_DEFINITIONS
              GTASA_3DS_CIA_UNIQUE_ID=${GTASA_CIA_UNIQUE_ID})
 set(GTASA_CIA_PRODUCT_CODE CTR-P-SA3D)
 find_program(GTASA_MAKEROM_EXECUTABLE NAMES makerom HINTS $ENV{DEVKITPRO}/tools/bin)
-find_program(GTASA_SMDHTOOL_EXECUTABLE NAMES smdhtool HINTS $ENV{DEVKITPRO}/tools/bin)
 if(GTASA_MAKEROM_EXECUTABLE AND GTASA_SMDHTOOL_EXECUTABLE)
-  add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh
-    COMMAND ${GTASA_SMDHTOOL_EXECUTABLE} --create "GTA San Andreas" "GTA San Andreas for New Nintendo 3DS"
-      "Community port" ${GTASA_CIA_ICON} ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh
-    DEPENDS ${GTASA_CIA_ICON}
-    VERBATIM)
+  # task-8.36: the SMDH is built above
   add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.cia
     COMMAND ${GTASA_MAKEROM_EXECUTABLE} -f cia
       -o ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.cia
