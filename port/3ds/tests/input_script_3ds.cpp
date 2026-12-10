@@ -392,6 +392,22 @@ static void CheckStreamOrder()
     CHECK(Port3dsParseInputScript("0 order\n", &script) == 1);
 }
 
+// task-6.115: grass fade metres, or the game's
+static void CheckGrassReach()
+{
+    CHECK(Port3dsParseInputScript("0 greach 30 50\n10 GREACH 0 0\n", &script) == 0);
+    CHECK(script.count == 2);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_GRASS_REACH && script.steps[0].args[0] == 30 &&
+          script.steps[0].args[1] == 50);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_GRASS_REACH && script.steps[1].args[0] == 0 &&
+          script.steps[1].args[1] == 0);
+    CHECK(Port3dsParseInputScript("0 greach 50 30\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 greach 30 30\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 greach 30 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 greach 30 301\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 greach 30\n", &script) == 1);
+}
+
 // task-6.100: the GPU cost session's steps
 static void CheckGpuCost()
 {
@@ -477,6 +493,7 @@ int main()
     CheckWheelSets();
     CheckCommandParts();
     CheckStreamOrder();
+    CheckGrassReach();
     CheckGpuCost();
     CheckVertexPath();
     CheckQuit();
