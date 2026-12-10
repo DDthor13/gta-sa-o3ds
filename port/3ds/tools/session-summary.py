@@ -340,6 +340,8 @@ class Window:
         self.update = entry.number("update")
         self.render = entry.number("render")
         self.vsync = entry.number("vsync")
+        self.gpu_wait = entry.number("gpuWait")
+        self.gpu = entry.number("gpu")
         self.skin = entry.number("skin")
         self.draws = entry.number("draws", 0)
         self.tris = entry.number("tris")
@@ -626,11 +628,15 @@ def frame_section(session, windows, snaps, limit):
         frames = sum(w.n for w in windows)
         section.add("windows", str(len(windows)), float(len(windows)))
         section.add("frames", number_text(frames), float(frames))
-        for label, key in (("frame ms mean", "frame"), ("update ms mean", "update"), ("render ms mean", "render"),
-                           ("vsync ms mean", "vsync"), ("skin ms mean", "skin")):
+        for label, key, field in (("frame ms mean", "frame", ""), ("update ms mean", "update", ""),
+                                  ("render ms mean", "render", ""), ("vsync ms mean", "vsync", ""),
+                                  ("gpu wait ms mean", "gpu_wait", "gpuWait"), ("gpu ms mean", "gpu", "gpu"),
+                                  ("skin ms mean", "skin", "")):
             value = window_mean(windows, key)
             if value is not None:
                 section.add(label, ms_text(value, 2), value)
+            elif field:
+                section.absent(label, f"no {field} field")
         fps = window_mean(windows, "fps")
         if fps is not None:
             section.add("fps mean", f"{fps:,.1f}", fps)
@@ -877,7 +883,8 @@ WINDOW_COLUMNS = (("#", lambda w: str(w.ordinal)), ("at s", lambda w: f"{w.at:,.
                   ("n", lambda w: number_text(w.n)), ("frame", lambda w: ms_text(w.frame)),
                   ("max", lambda w: ms_text(w.frame_max)), ("fps", lambda w: number_text(w.fps, 1)),
                   ("update", lambda w: ms_text(w.update)), ("render", lambda w: ms_text(w.render)),
-                  ("vsync", lambda w: ms_text(w.vsync)), ("draws", lambda w: number_text(w.draws)),
+                  ("vsync", lambda w: ms_text(w.vsync)), ("gpuWait", lambda w: ms_text(w.gpu_wait)),
+                  ("gpu", lambda w: ms_text(w.gpu)), ("draws", lambda w: number_text(w.draws)),
                   ("tris", lambda w: number_text(w.tris)), ("slow", lambda w: number_text(w.slow)),
                   ("heapMin", lambda w: number_text(w.heap_min)), ("linMin", lambda w: number_text(w.linear_min)),
                   ("pos", lambda w: w.pos))
@@ -956,7 +963,8 @@ def pair_window_table(a, b, limit):
     if limit > 0 and count > limit:
         head = (limit + 1) // 2
         ordinals = ordinals[:head] + [None] + ordinals[count - (limit - head):]
-    rows = [["#", "A frame", "B frame", "B/A", "A fps", "B fps", "A max", "B max", "A slow", "B slow"]]
+    rows = [["#", "A frame", "B frame", "B/A", "A fps", "B fps", "A max", "B max", "A slow", "B slow",
+             "A gpuWait", "B gpuWait", "A gpu", "B gpu"]]
     gap = None
     for index in ordinals:
         if index is None:
@@ -969,7 +977,9 @@ def pair_window_table(a, b, limit):
                      ratio_text(ratio(wa.frame if wa else None, wb.frame if wb else None)),
                      number_text(wa.fps, 1) if wa else "-", number_text(wb.fps, 1) if wb else "-",
                      ms_text(wa.frame_max) if wa else "-", ms_text(wb.frame_max) if wb else "-",
-                     number_text(wa.slow) if wa else "-", number_text(wb.slow) if wb else "-"])
+                     number_text(wa.slow) if wa else "-", number_text(wb.slow) if wb else "-",
+                     ms_text(wa.gpu_wait) if wa else "-", ms_text(wb.gpu_wait) if wb else "-",
+                     ms_text(wa.gpu) if wa else "-", ms_text(wb.gpu) if wb else "-"])
     body = [row for row in rows if row is not None]
     lines = grid(body, right=range(1, len(body[0])))
     if gap is not None:
