@@ -473,6 +473,9 @@ void CLoadingScreen::DoPCTitleFadeIn()
     m_bFadeInNextSplashFromBlack = true;
     m_currDisplayedSplash = 0;
     m_bFading = true;
+#ifdef PLATFORM_3DS
+    PortTitleFramePacing(true);  // task-6.108
+#endif
 
     for (i = 0; i < LOADING_FADE_FRAMES; i++)
     {
@@ -487,6 +490,9 @@ void CLoadingScreen::DoPCTitleFadeIn()
 
     m_FadeAlpha = 255;
     DisplayPCScreen();
+#ifdef PLATFORM_3DS
+    PortTitleFramePacing(false);  // task-6.108
+#endif
 
     m_bFading = false;
 }
@@ -498,6 +504,9 @@ void CLoadingScreen::DoPCTitleFadeOut()
     m_bFadeInNextSplashFromBlack = true;
     m_currDisplayedSplash = 0;
     m_bFading = true;
+#ifdef PLATFORM_3DS
+    PortTitleFramePacing(true);  // task-6.108
+#endif
 
     for (i = 0; i < LOADING_TITLE_HOLD_FRAMES; i++)
     {
@@ -520,6 +529,9 @@ void CLoadingScreen::DoPCTitleFadeOut()
         m_FadeAlpha = i * LOADING_FADE_ALPHA_STEP;
         DisplayPCScreen();
     }
+#ifdef PLATFORM_3DS
+    PortTitleFramePacing(false);  // task-6.108
+#endif
 
     m_bFadeInNextSplashFromBlack = true;
 }

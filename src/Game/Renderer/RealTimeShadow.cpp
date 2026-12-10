@@ -13,11 +13,21 @@
 #include "../Vehicles/Vehicle.h"
 #include "../Weapons/Weapon.h"
 #include <rphanim.h>
+#ifdef PLATFORM_3DS
+// task-6.104: skinned roots in the sync counts
+#include <rpskin.h>
+#endif
 #include "../Animation/AnimManagerData.h"
 #include "../Peds/PedIK.h"
 #include "../Task/TaskJumpFall.h"
 #include "../Weapons/WeaponInfo.h"
 #include <stdlib.h>
+#ifdef PLATFORM_3DS
+// task-6.104: real-time shadow parts
+#include "update_stage_3ds.h"
+#else
+#define PORT_UPDATE_PART(stage, statement) statement
+#endif
 
 CRealTimeShadowManager g_realTimeShadowMan;
 
@@ -837,6 +847,89 @@ CShadowCamera *CRealTimeShadow::GetShadowCamera()
     return &m_ShadowCamera;
 }
 
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_UPDATE_PARTS)
+// task-6.104: objects tied to one frame
+static unsigned CountFrameObjects(RwFrame *frame)
+{
+    unsigned objects = 0;
+    RwLLLink *end = rwLinkListGetTerminator(&frame->objectList);
+    for (RwLLLink *link = rwLinkListGetFirstLLLink(&frame->objectList); link != end; link = rwLLLinkGetNext(link))
+        objects++;
+    return objects;
+}
+
+// task-6.104: a dirty root's descendants, as basync.c walks them
+// - frames, LTMs rebuilt, objects synced
+static void CountSyncFrames(RwFrame *frame, RwInt32 flags, bool ltm, unsigned *counts)
+{
+    for (; frame; frame = frame->next)
+    {
+        RwInt32 accumulated = flags | rwObjectGetPrivateFlags(frame);
+        counts[1]++;
+        if (ltm && (accumulated & rwFRAMEPRIVATESUBTREESYNCLTM))
+            counts[2]++;
+        counts[3] += CountFrameObjects(frame);
+        CountSyncFrames(frame->child, accumulated, ltm, counts);
+    }
+}
+
+// task-6.104: a frame's first atomic, depth first
+static RpAtomic *FrameAtomic(RwFrame *frame, bool siblings)
+{
+    for (; frame; frame = siblings ? frame->next : NULL)
+    {
+        RwLLLink *end = rwLinkListGetTerminator(&frame->objectList);
+        for (RwLLLink *link = rwLinkListGetFirstLLLink(&frame->objectList); link != end; link = rwLLLinkGetNext(link))
+        {
+            RwObject *object = (RwObject *)rwLLLinkGetData(link, RwObjectHasFrame, lFrame);
+            if (RwObjectGetType(object) == rpATOMIC)
+                return (RpAtomic *)object;
+        }
+        RpAtomic *atomic = FrameAtomic(frame->child, true);
+        if (atomic)
+            return atomic;
+    }
+    return NULL;
+}
+
+// Skinned clump, other clump, lone atomic, none
+static int RootKind(RwFrame *root)
+{
+    RpAtomic *atomic = FrameAtomic(root, false);
+    if (!atomic)
+        return 3;
+    if (RpAtomicGetGeometry(atomic) && RpSkinGeometryGetSkin(RpAtomicGetGeometry(atomic)))
+        return 0;
+    return RpAtomicGetClump(atomic) ? 1 : 2;
+}
+
+// task-6.104: what the next frame sync will visit
+static void CountDirtyFrames()
+{
+    unsigned counts[4] = {0, 0, 0, 0};
+    RwLLLink *end = rwLinkListGetTerminator(&RWSRCGLOBAL(dirtyFrameList));
+    for (RwLLLink *link = rwLinkListGetFirstLLLink(&RWSRCGLOBAL(dirtyFrameList)); link != end;
+         link = rwLLLinkGetNext(link))
+    {
+        RwFrame *root = rwLLLinkGetData(link, RwFrame, inDirtyListLink);
+        RwInt32 flags = rwObjectGetPrivateFlags(root);
+        unsigned before[3] = {counts[0], counts[1], counts[2]};
+        counts[0]++;
+        counts[1]++;
+        counts[3] += CountFrameObjects(root);
+        CountSyncFrames(root->child, flags & rwFRAMEPRIVATESUBTREESYNCLTM,
+                        (flags & rwFRAMEPRIVATEHIERARCHYSYNCLTM) != 0, counts);
+        int kind = PORT_UPDATE_COUNT_SYNC_KIND_FIRST + RootKind(root) * 3;
+        for (int i = 0; i < 3; i++)
+            PORT_UPDATE_PART_ADD(kind + i, counts[i] - before[i]);
+    }
+    PORT_UPDATE_PART_ADD(PORT_UPDATE_COUNT_SYNC_ROOTS, counts[0]);
+    PORT_UPDATE_PART_ADD(PORT_UPDATE_COUNT_SYNC_FRAMES, counts[1]);
+    PORT_UPDATE_PART_ADD(PORT_UPDATE_COUNT_SYNC_LTMS, counts[2]);
+    PORT_UPDATE_PART_ADD(PORT_UPDATE_COUNT_SYNC_OBJECTS, counts[3]);
+}
+#endif
+
 RwTexture *CRealTimeShadow::Update()
 {
     switch (m_rpObjectType)
@@ -861,28 +954,54 @@ RwTexture *CRealTimeShadow::Update()
 
     m_ShadowCamera.SetCenter(&m_ClumpWorldBoundingSphere.center);
 
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_UPDATE_PARTS)
+    // task-6.104: the begin's frame sync, timed apart
+    // - the begin then finds no dirty frame
+    CountDirtyFrames();
+    PORT_UPDATE_PART(PORT_UPDATE_SHADOW_SYNC, _rwFrameSyncDirty());
+    bool begunBefore = PortUpdateFrameBegun();
+#endif
     switch (m_rpObjectType)
     {
     case rpCLUMP:
         // Fix from SilentPatch (MIT, by Silent): a ped's weapon and jetpack are drawn into its shadow too
-        m_ShadowCamera.Update((RpClump *)m_pPhysical->GetRwObject(),
-                              m_pPhysical->GetIsTypePed() ? (CPed *)m_pPhysical : NULL);
+        // task-6.104: superseded, without the shadow parts
+        // m_ShadowCamera.Update((RpClump *)m_pPhysical->GetRwObject(),
+        //                       m_pPhysical->GetIsTypePed() ? (CPed *)m_pPhysical : NULL);
+        PORT_UPDATE_PART(PORT_UPDATE_SHADOW_DRAW,
+                         m_ShadowCamera.Update((RpClump *)m_pPhysical->GetRwObject(),
+                                               m_pPhysical->GetIsTypePed() ? (CPed *)m_pPhysical : NULL));
         break;
     case rpATOMIC:
-        m_ShadowCamera.Update((RpAtomic *)m_pPhysical->GetRwObject());
+        // task-6.104: superseded, without the shadow parts
+        // m_ShadowCamera.Update((RpAtomic *)m_pPhysical->GetRwObject());
+        PORT_UPDATE_PART(PORT_UPDATE_SHADOW_DRAW, m_ShadowCamera.Update((RpAtomic *)m_pPhysical->GetRwObject()));
         break;
     }
 
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_UPDATE_PARTS)
+    PortUpdateShadowDrawn(begunBefore);
+#endif
     RwRaster *shadowRaster = m_ShadowCamera.GetRwRenderRaster();
 
+    // task-6.104: superseded, without the shadow parts
+    // if (m_bAAResample)
+    //     shadowRaster = m_ResampleCamera.RasterResample(shadowRaster);
+    //
+    // if (m_nNumBlurPass > 0)
+    //     shadowRaster = g_realTimeShadowMan.m_IPCameraMB.RasterBlur(shadowRaster, m_nNumBlurPass);
+    //
+    // if (m_bGradientDistDisappear)
+    //     g_realTimeShadowMan.m_IPCameraGradient.RasterGradient(shadowRaster);
     if (m_bAAResample)
-        shadowRaster = m_ResampleCamera.RasterResample(shadowRaster);
+        PORT_UPDATE_PART(PORT_UPDATE_SHADOW_RESAMPLE, shadowRaster = m_ResampleCamera.RasterResample(shadowRaster));
 
     if (m_nNumBlurPass > 0)
-        shadowRaster = g_realTimeShadowMan.m_IPCameraMB.RasterBlur(shadowRaster, m_nNumBlurPass);
+        PORT_UPDATE_PART(PORT_UPDATE_SHADOW_BLUR,
+                         shadowRaster = g_realTimeShadowMan.m_IPCameraMB.RasterBlur(shadowRaster, m_nNumBlurPass));
 
     if (m_bGradientDistDisappear)
-        g_realTimeShadowMan.m_IPCameraGradient.RasterGradient(shadowRaster);
+        PORT_UPDATE_PART(PORT_UPDATE_SHADOW_GRADIENT, g_realTimeShadowMan.m_IPCameraGradient.RasterGradient(shadowRaster));
 
     return GetShadowRwTexture();
 }

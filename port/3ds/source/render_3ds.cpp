@@ -105,6 +105,9 @@ const size_t MAX_DEFERRED_RELEASE_BYTES = 2 * 1024 * 1024;
 // - 2 blanks of the 60 Hz top screen: 30 per second
 // - RsGlobal.maxFPS, PC's limiter rate
 const u32 FRAME_VBLANKS = 2;
+// task-6.108: blanks per frame now
+// - 1 for the title: the PC's 60 Hz fades
+u32 frameVBlanks = FRAME_VBLANKS;
 // Blank waits for a latched present, at most
 const int MAX_PRESENT_WAITS = 3;
 const RwUInt32 D3DFMT_A8R8G8B8 = 21;
@@ -1209,18 +1212,62 @@ void TextureContentsChanged(RasterData *data)
         native.textureValid = false;
 }
 
+// task-6.103: TiledOffset split into its x and y bits
+// - the bits never overlap, so the parts add
+RwUInt32 TiledXBits(RwUInt32 x)
+{
+    return (x & 1) | ((x & 2) << 1) | ((x & 4) << 2);
+}
+
+RwUInt32 TiledYBits(RwUInt32 y)
+{
+    return ((y & 1) << 1) | ((y & 2) << 2) | ((y & 4) << 3);
+}
+
+// TexelOffset of a row's first texel, without x
+RwUInt32 TiledRowBase(RwUInt32 y, RwUInt32 levelWidth, RwUInt32 levelHeight)
+{
+    RwUInt32 tiledY = levelHeight - 1 - y;
+    return (tiledY >> 3) * (levelWidth >> 3) * 64 + TiledYBits(tiledY);
+}
+
 void UploadRGBA(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt32 width, RwUInt32 height)
 {
     // task-6.13: degraded rasters keep no texels
     if (!data->allocated)
         return;
     unsigned long long start = PortCountersNow();
-    for (RwUInt32 y = 0; y < data->texture.height >> level; y++) {
-        for (RwUInt32 x = 0; x < data->texture.width >> level; x++) {
+    // task-6.103: superseded, a call and an image look-up per texel
+    // for (RwUInt32 y = 0; y < data->texture.height >> level; y++) {
+    //     for (RwUInt32 x = 0; x < data->texture.width >> level; x++) {
+    //         RwUInt32 sx = x < width ? x : width - 1;
+    //         RwUInt32 sy = y < height ? y : height - 1;
+    //         const RwUInt8 *pixel = source + (sy * width + sx) * 4;
+    //         WriteTexel(data, level, x, y, width, pixel[2], pixel[1], pixel[0], data->alpha ? pixel[3] : 255);
+    //     }
+    // }
+    // WriteTexel's texels, row by row
+    u32 size;
+    RwUInt16 *pixels = (RwUInt16 *)C3D_Tex2DGetImagePtr(&data->texture, (int)level, &size);
+    RwUInt32 levelWidth = (RwUInt32)data->texture.width >> level;
+    RwUInt32 levelHeight = (RwUInt32)data->texture.height >> level;
+    bool rgb565 = data->texture.fmt == GPU_RGB565;
+    for (RwUInt32 y = 0; y < levelHeight; y++) {
+        RwUInt32 sy = y < height ? y : height - 1;
+        const RwUInt8 *row = source + sy * width * 4;
+        RwUInt32 rowBase = TiledRowBase(y, levelWidth, levelHeight);
+        for (RwUInt32 x = 0; x < levelWidth; x++) {
             RwUInt32 sx = x < width ? x : width - 1;
-            RwUInt32 sy = y < height ? y : height - 1;
-            const RwUInt8 *pixel = source + (sy * width + sx) * 4;
-            WriteTexel(data, level, x, y, width, pixel[2], pixel[1], pixel[0], data->alpha ? pixel[3] : 255);
+            const RwUInt8 *pixel = row + sx * 4;
+            RwUInt32 offset = rowBase + (x >> 3) * 64 + TiledXBits(x);
+            RwUInt8 red = pixel[2], green = pixel[1], blue = pixel[0];
+            if (rgb565) {
+                pixels[offset] = ((RwUInt16)(red >> 3) << 11) | ((RwUInt16)(green >> 2) << 5) | (blue >> 3);
+            } else {
+                RwUInt8 alpha = data->alpha ? pixel[3] : 255;
+                pixels[offset] = ((RwUInt16)(red >> 4) << 12) | ((RwUInt16)(green >> 4) << 8) |
+                                 ((RwUInt16)(blue >> 4) << 4) | (alpha >> 4);
+            }
         }
     }
     PortCountersAdd(PORT_COST_TEXTURE, start);
@@ -1349,11 +1396,17 @@ void ReadbackRGBA(RasterData *data, RwUInt32 level, RwUInt8 *destination, RwUInt
 {
     u32 size;
     RwUInt16 *source = (RwUInt16 *)C3D_Tex2DGetImagePtr(&data->texture, (int)level, &size);
+    // task-6.103: TexelOffset's sum, a row at a time
+    RwUInt32 levelWidth = (RwUInt32)data->texture.width >> level;
+    RwUInt32 levelHeight = (RwUInt32)data->texture.height >> level;
     for (RwUInt32 y = 0; y < height; y++) {
+        RwUInt32 rowBase = TiledRowBase(y, levelWidth, levelHeight);
         for (RwUInt32 x = 0; x < width; x++) {
             // task-6.1: superseded
             // RwUInt16 pixel = source[TiledOffset(x, y, data->texture.width)];
-            RwUInt16 pixel = source[TexelOffset(data->texture, level, x, y)];
+            // task-6.103: superseded, the whole sum per texel
+            // RwUInt16 pixel = source[TexelOffset(data->texture, level, x, y)];
+            RwUInt16 pixel = source[rowBase + (x >> 3) * 64 + TiledXBits(x)];
             RwUInt8 rgba[4];
             if (data->texture.fmt == GPU_RGB565) {
                 Expand565(pixel, rgba);
@@ -4350,7 +4403,9 @@ void PaceFrame()
         s64 lateTicks = late && blankAnchored ? (s64)entered - SlotDeadlineTick() : 0;
         PortCountersSlot(late, lateTicks > 0 ? (unsigned long long)lateTicks : 0);
     }
-    if (!framePaced || (s32)(now - nextFrameVBlank) > (s32)FRAME_VBLANKS)
+    // task-6.108: superseded fixed blanks per frame
+    // if (!framePaced || (s32)(now - nextFrameVBlank) > (s32)FRAME_VBLANKS)
+    if (!framePaced || (s32)(now - nextFrameVBlank) > (s32)frameVBlanks)
         nextFrameVBlank = now;
     // As C3D_FrameSync: vblank callback runs before the wake
     bool waited = false;
@@ -4363,7 +4418,9 @@ void PaceFrame()
         blankAnchorCount = C3D_FrameCounter(0);
         blankAnchored = true;
     }
-    nextFrameVBlank += FRAME_VBLANKS;
+    // task-6.108: superseded fixed blanks per frame
+    // nextFrameVBlank += FRAME_VBLANKS;
+    nextFrameVBlank += frameVBlanks;
     framePaced = true;
 }
 
@@ -4951,4 +5008,10 @@ unsigned int PortStreamSlotDeadlineUs()
 unsigned int PortStreamPaceUs()
 {
     return (unsigned int)(paceEnteredTick / (SYSCLOCK_ARM11 / 1000000));
+}
+
+// task-6.108: the title's frames at every blank
+void PortTitleFramePacing(bool title)
+{
+    frameVBlanks = title ? 1 : FRAME_VBLANKS;
 }

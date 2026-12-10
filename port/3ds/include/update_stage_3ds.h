@@ -134,6 +134,15 @@ enum PortUpdateStage {
     // Hardware: deferred 3D settings; volume rescaling
     PORT_UPDATE_SOUND_HW_COMMIT,
     PORT_UPDATE_SOUND_HW_RESCALE,
+    // task-6.104: inside the real-time shadow update
+    // RenderWare's frame sync, else the camera's first begin
+    PORT_UPDATE_SHADOW_SYNC,
+    // The player drawn into the shadow raster
+    PORT_UPDATE_SHADOW_DRAW,
+    // Resample, blur passes, distance gradient
+    PORT_UPDATE_SHADOW_RESAMPLE,
+    PORT_UPDATE_SHADOW_BLUR,
+    PORT_UPDATE_SHADOW_GRADIENT,
 #ifdef GTASA_3DS_COLL_PARTS
     // task-6.81: collision callers, their own code
     // - one call in PORT_COLL_SAMPLE_EVERY is timed
@@ -250,6 +259,9 @@ enum PortCollTally {
 #define PORT_UPDATE_EXTRA_FIRST PORT_UPDATE_SOUND_POSITION
 // task-6.95: first stage after the sound parts
 #define PORT_UPDATE_SOUND_END (PORT_UPDATE_SOUND_HW_RESCALE + 1)
+// task-6.104: shadow parts; the parts past the bits end there
+#define PORT_UPDATE_SHADOW_FIRST PORT_UPDATE_SHADOW_SYNC
+#define PORT_UPDATE_EXTRA_END (PORT_UPDATE_SHADOW_GRADIENT + 1)
 
 // task-6.81: A/B builds run the old code on odd frames
 // - task-6.87: the grid test of the triangle cull
@@ -300,6 +312,18 @@ enum PortUpdateTally {
     PORT_UPDATE_COUNT_SOUND_CHANNELS,
     PORT_UPDATE_COUNT_SOUND_PLAYS,
     PORT_UPDATE_COUNT_SOUND_STOPS,
+    // task-6.104: the frame sync's dirty roots, frames visited,
+    // - LTMs rebuilt, objects synced
+    PORT_UPDATE_COUNT_SYNC_ROOTS,
+    PORT_UPDATE_COUNT_SYNC_FRAMES,
+    PORT_UPDATE_COUNT_SYNC_LTMS,
+    PORT_UPDATE_COUNT_SYNC_OBJECTS,
+    // Shadow draw ticks after a frame begin inside it
+    PORT_UPDATE_COUNT_SHADOW_DRAW_TICKS,
+    // Roots, frames, LTMs by the root's first atomic
+    // - skinned clump, other clump, lone atomic, none
+    PORT_UPDATE_COUNT_SYNC_KIND_FIRST,
+    PORT_UPDATE_COUNT_SYNC_KIND_END = PORT_UPDATE_COUNT_SYNC_KIND_FIRST + 12,
     PORT_UPDATE_COUNTS
 };
 
@@ -348,6 +372,9 @@ void PortUpdateAdd(int count, unsigned amount);
 #define PORT_UPDATE_PART_END(name) PORT_UPDATE_END(name)
 #define PORT_UPDATE_PART_COUNT(count) PortUpdateCount(count)
 #define PORT_UPDATE_PART_ADD(count, amount) PortUpdateAdd(count, amount)
+// task-6.104: the frame begun before; ticks past one begun inside
+bool PortUpdateFrameBegun();
+void PortUpdateShadowDrawn(bool begunBefore);
 #else
 #define PORT_UPDATE_PART(stage, statement) statement
 #define PORT_UPDATE_PART_SCOPE(stage)
