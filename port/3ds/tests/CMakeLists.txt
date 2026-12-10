@@ -20,6 +20,11 @@ set_property(TARGET vehicle_lod_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(vehicle_lod_3ds_test PRIVATE ../include)
 add_test(NAME vehicle_lod_3ds COMMAND vehicle_lod_3ds_test)
 
+add_executable(repeatable_3ds_test repeatable_3ds.cpp ../source/repeatable_3ds.cpp)
+set_property(TARGET repeatable_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(repeatable_3ds_test PRIVATE ../include)
+add_test(NAME repeatable_3ds COMMAND repeatable_3ds_test)
+
 add_executable(persistence_test
   persistence.cpp
   ../source/persistence_3ds.cpp
@@ -67,7 +72,7 @@ target_link_libraries(win32_threads_3ds_test PRIVATE Threads::Threads)
 add_test(NAME win32_threads_3ds COMMAND win32_threads_3ds_test)
 
 # task-6.66: the SD reader's shutdown on a libctru model
-add_executable(cdstream_3ds_test cdstream_3ds.cpp ../source/cdstream_3ds.cpp ../source/threads_3ds.cpp)
+add_executable(cdstream_3ds_test cdstream_3ds.cpp ../source/cdstream_3ds.cpp ../source/threads_3ds.cpp ../source/repeatable_3ds.cpp)
 target_compile_features(cdstream_3ds_test PRIVATE cxx_std_98)
 # The build's forced compat header maps it
 target_compile_definitions(cdstream_3ds_test PRIVATE PLATFORM_3DS __int64=long\ long gtasa_fopen=fopen)
@@ -112,6 +117,12 @@ target_compile_features(texcache_test PRIVATE cxx_std_98)
 target_include_directories(texcache_test PRIVATE ../../../thirdparty/rg_etc1)
 target_link_libraries(texcache_test PRIVATE gtasa_texcache)
 add_test(NAME texcache COMMAND texcache_test)
+
+# task-6.57: geometry cache container
+add_executable(geocache_test geocache.cpp)
+target_compile_features(geocache_test PRIVATE cxx_std_98)
+target_link_libraries(geocache_test PRIVATE gtasa_texcache)
+add_test(NAME geocache COMMAND geocache_test)
 
 # task-6.86: fast ETC1 encoder
 add_executable(etc1_fast_test etc1_fast.cpp)

@@ -13,6 +13,7 @@ import importlib.util
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -506,6 +507,51 @@ class HostServerTests(unittest.TestCase):
         second = relay.sent - before
         remaining = sum(path.stat().st_size for path in game.rglob("*") if path.is_file()) - held
         self.assertLess(second, remaining + 2 * MIB)
+
+    def test_send_file_resumes_a_cut_upload_in_the_next_run(self):
+        # task-8.26: one file, the sync's sender
+        data = self.local / "pack.bin"
+        data.write_bytes(os.urandom(24 * MIB))
+        relay = Relay(self.server.port, cut_after=9 * MIB)
+        self.addCleanup(relay.stop)
+        relayed = f"http://127.0.0.1:{relay.port}"
+        code, out, _ = self.deploy("--retries", "0", "send-file", str(data), "/3ds/gtasa/extra/pack.bin", url=relayed)
+        self.assertEqual(code, 1, out)
+        part = self.server.gtasa("extra", ".pack.bin.part")
+        self.assertTrue(0 < part.stat().st_size < data.stat().st_size)
+        code, out, err = self.deploy("send-file", str(data), "/3ds/gtasa/extra/pack.bin", url=relayed)
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertRegex(out, r"resuming at [\d,]+ of")
+        self.assertEqual(sha(self.server.gtasa("extra", "pack.bin")), sha(data))
+        self.assertFalse(part.exists())
+
+    def test_send_file_refuses_a_path_outside_the_game_folder(self):
+        data = self.local / "pack.bin"
+        data.write_bytes(b"x")
+        code, out, err = self.deploy("send-file", str(data), "/3ds/other/pack.bin")
+        self.assertEqual(code, 2, out)
+        self.assertIn("only paths below /3ds/gtasa/", err)
+        self.assertFalse((self.server.card / "3ds" / "other").exists())
+
+    @unittest.skipUnless(shutil.which("7zz") or shutil.which("7z"), "no 7z program")
+    def test_the_packed_cache_arrives_as_an_archive_that_unpacks_to_the_cache(self):
+        program = shutil.which("7zz") or shutil.which("7z")
+        cache = self.local / "textures.cache"
+        cache.write_bytes(os.urandom(200_000) + b"t" * 3_000_000)
+        pack = self.local / "pack"
+        code, out, err = self.deploy("sync-data", "--pack-cache", str(cache), "--pack-dir", str(pack))
+        self.assertEqual((code, err), (0, ""), out)
+        archive = self.server.gtasa("texcache", "textures.7z")
+        self.assertEqual(sha(archive), sha(pack / "textures.7z"))
+        self.assertFalse(self.server.gtasa("texcache", "textures.cache").exists())
+        self.assertIn("unpack on the console: this tool does not start it and does not delete textures.7z", out)
+        unpacked = self.local / "unpacked"
+        subprocess.run([program, "x", "-y", f"-o{unpacked}", str(archive)], check=True, capture_output=True)
+        self.assertEqual(sha(unpacked / "textures.cache"), sha(cache))
+        code, out, _ = self.deploy("sync-data", "--pack-cache", str(cache), "--pack-dir", str(pack), "--delete-extra", "--yes")
+        self.assertEqual(code, 0, out)
+        self.assertIn("packed cache: reusing", out)
+        self.assertTrue(archive.is_file())
 
     def test_a_part_of_another_file_is_not_resumed(self):
         game, _ = self.make_game(big=2 * MIB)

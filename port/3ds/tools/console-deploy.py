@@ -7,6 +7,8 @@ usage: console-deploy.py [options] COMMAND ...
   push-build --put LOCAL SD    upload a .3dsx or .cia to an SD path, verified
   sync-data --game-dir DIR     mirror the game folders to /3ds/gtasa
             --cache FILE       and the texture cache to /3ds/gtasa/texcache
+            --pack-cache FILE  or the cache packed as a 7z (unpacked on the console)
+  send-file LOCAL SDPATH       send one file to a path below /3ds/gtasa
             --exclude GLOB     leave out names the game never opens (backup copies)
   switch set|clear|list NAME   place or remove a switch file under user/
   script place FILE|remove     place or remove the scripted input and its marker
@@ -41,7 +43,8 @@ output names the cause the console's log gives (a lost Wi-Fi link, a slow
 card). When the console holds nothing after a break, or loses the part of a
 resumed request, the output says so and the rest of the run sends whole
 files. --max-rate MB/S bounds the send rate. Files go smallest first.
-Requests run one at a time.
+Requests run one at a time. Every wait for a reply has a bound; while a hash or an upload answer is awaited,
+the transfers list is read every 15 s, and an answer is taken as lost when the console no longer lists the job.
 
 install reads the title id from the CIA header and waits for the console's
 install result. launch starts an installed title; the file server application
@@ -66,8 +69,11 @@ from pathlib import Path
 import posixpath
 import re
 import select
+import shutil
 import signal
+import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 import urllib.parse
@@ -82,6 +88,18 @@ GAME_FOLDERS = ("anim", "audio", "data", "models", "text")
 SYNC_ORDER = ("text", "data", "anim", "models", "audio")
 CACHE_REMOTE = GAME_ROOT + "/texcache/textures.cache"
 CACHE_FOLDER = GAME_ROOT + "/texcache"
+# task-8.26: the cache packed, any single file
+CACHE_NAME = "textures.cache"
+PACK_REMOTE = CACHE_FOLDER + "/textures.7z"
+PACK_NAME = "textures.7z"
+PACK_DICTIONARY_MIB = 8
+# The file server's memory budget for a 7z
+PACK_BUDGET_MIB = 48
+PACK_ADVISED_MIB = 16
+PACK_DECODER_BYTES = 128 * 1024
+PACK_THREADS = 2
+SEVENZIP_NAMES = ("7zz", "7z", "7za", "7zr")
+ARCHIVE_SUFFIXES = (".7z", ".zip", ".rar")
 USER_ROOT = GAME_ROOT + "/user"
 # task-8.17: superseded, three switches
 # SWITCHES = {"flush-explicit": False, "draw-distance": True, "test-new-game": False}
@@ -105,6 +123,7 @@ SWITCHES = {
     "vehicle-far-wheels": ("marker", "low-detail vehicles draw their wheels, as on PC"),
     "etc1-bench": ("marker", "times the ETC1 encoders on a gta3.img sample before the game"),
     "stream-legacy": ("marker", "streams in CD order without a frame budget"),
+    "repeatable": ("marker", "fixed seeds, frame step and streaming; scripted snaps freeze the game"),
     "skin-inline": ("marker", "skins on the main thread, no core 2 worker"),
     "skin-verify": ("marker", "checks each skin job against inline skinning"),
     "skin-join-draw": ("marker", "joins skin jobs at each draw, not at submission"),
@@ -144,6 +163,9 @@ PUT_REPLY_SECONDS = 180.0
 PUT_FLOOR_RATE = 500_000
 UPLOAD_STALL_SECONDS = 180.0
 EARLY_ANSWER_SECONDS = 2.0
+# task-8.25: a wait for a reply is watched
+WATCH_SECONDS = 15.0
+WATCH_GONE = 2
 # task-8.22: slow connections reconnect
 RATE_FLOOR = 0.3
 RATE_WINDOW = 20.0
@@ -416,7 +438,7 @@ def excluded_by(remote, patterns):
 
 # task-8.18: superseded, no exclusion
 # def collect_local(game_dir, cache, folders):
-def collect_local(game_dir, cache, folders, excludes=(), left_out=None):
+def collect_local(game_dir, cache, folders, excludes=(), left_out=None, extra=()):
     files = []
     if game_dir is not None:
         missing = [name for name in folders if not (game_dir / name).is_dir()]
@@ -435,6 +457,8 @@ def collect_local(game_dir, cache, folders, excludes=(), left_out=None):
         if not cache.is_file():
             raise ConfigError(f"the texture cache {cache} is not a file")
         files.append(LocalFile(CACHE_REMOTE, cache, cache.stat().st_size))
+    # task-8.26: never excluded, like the cache
+    files.extend(extra)
     if not files:
         raise ConfigError("nothing to send: no files under the chosen folders")
     check_names(files)
@@ -539,6 +563,147 @@ def install_case(row, brings):
         return "reinstall", f"version {version_text(have)} is installed and the package has the same version"
     kind = "update" if have < brings else "downgrade"
     return kind, f"version {version_text(have)} is installed, the package has {version_text(brings)}"
+
+
+# task-8.26: single files and the packed cache
+
+def game_path_problem(remote):
+    # Why `remote` is no path for a single file, or None
+    if not remote.startswith("/"):
+        return f"{remote}: the SD path must be absolute"
+    tidy = posixpath.normpath(remote)
+    if not tidy.startswith(GAME_ROOT + "/"):
+        return f"{remote}: only paths below {GAME_ROOT}/ are accepted"
+    if tidy != remote:
+        return f"{remote}: the SD path must be tidy, as {tidy}"
+    name = posixpath.basename(remote)
+    if name.startswith(".") and name.endswith(".part"):
+        return f"{remote}: the name is the console's partial-file name for another file"
+    return None
+
+
+def dictionary_problem(mib):
+    # The file server holds a 7z's dictionary plus a block in its budget
+    if mib < 1:
+        return f"--pack-dictionary {mib}: at least 1 MiB"
+    if mib * 2**20 + PACK_DECODER_BYTES > PACK_BUDGET_MIB * 2**20:
+        return (f"--pack-dictionary {mib}: the dictionary plus {PACK_DECODER_BYTES // 1024} KiB must fit the file "
+                f"server's {PACK_BUDGET_MIB} MiB budget ({PACK_ADVISED_MIB} MiB advised)")
+    return None
+
+
+def find_sevenzip(given=None):
+    if given:
+        found = shutil.which(given)
+        if found is None:
+            raise ConfigError(f"--sevenzip {given}: no such program")
+        return found
+    for name in SEVENZIP_NAMES:
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def pack_command(program, archive, source, mib):
+    # One LZMA2 block; the dictionary is what the console must hold
+    return [program, "a", "-t7z", "-m0=lzma2", f"-md={mib}m", "-mx=9", "-mfb=273", f"-mmt={PACK_THREADS}", "-bd", "-y",
+            str(archive), str(source)]
+
+
+def archive_contents(program, archive):
+    # ([(name, size)], largest LZMA2 dictionary in bytes) from a listing; None if unreadable
+    try:
+        run = subprocess.run([program, "l", "-slt", str(archive)], capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if run.returncode != 0:
+        return None
+    entries, dictionary, name, started = [], 0, None, False
+    for line in run.stdout.splitlines():
+        if line.startswith("----------"):
+            started = True
+        elif not started:
+            continue
+        elif line.startswith("Path = "):
+            name = line[len("Path = "):]
+        elif line.startswith("Size = ") and name is not None:
+            entries.append((name, int(line[len("Size = "):] or 0)))
+            name = None
+        elif line.startswith("Method = LZMA2:"):
+            word = line[len("Method = LZMA2:"):].strip()
+            if word.isdigit():
+                dictionary = max(dictionary, 2 ** int(word))
+    return entries, dictionary
+
+
+def pack_reusable(program, archive, cache, mib):
+    # An archive built from this cache: one entry, within the dictionary
+    try:
+        if archive.stat().st_mtime < cache.stat().st_mtime:
+            return False
+    except OSError:
+        return False
+    found = archive_contents(program, archive)
+    if found is None:
+        return False
+    entries, dictionary = found
+    return entries == [(CACHE_NAME, cache.stat().st_size)] and 0 < dictionary <= mib * 2**20
+
+
+def pack_cache(program, cache, directory, mib, build=True):
+    # Path of the archive and its size; built unless a matching one is there
+    archive = directory / PACK_NAME
+    if pack_reusable(program, archive, cache, mib):
+        say(f"packed cache: reusing {archive} ({archive.stat().st_size:,} bytes), built from this cache")
+        return archive, archive.stat().st_size
+    if not build:
+        return archive, cache.stat().st_size
+    directory.mkdir(parents=True, exist_ok=True)
+    building = directory / ("building-" + PACK_NAME)
+    building.unlink(missing_ok=True)
+    say(f"packing {cache.name} ({cache.stat().st_size:,} bytes) into {archive} with {program}: "
+        f"LZMA2, dictionary {mib} MiB; this takes minutes")
+    began = clock()
+    try:
+        run = subprocess.run(pack_command(program, building, cache, mib), capture_output=True, text=True)
+    except OSError as error:
+        raise DeployError(f"{program} could not run: {error}") from None
+    if run.returncode != 0:
+        building.unlink(missing_ok=True)
+        tail = "\n".join((run.stdout + run.stderr).strip().splitlines()[-5:])
+        raise DeployError(f"{program} failed with status {run.returncode}:\n{tail}")
+    os.replace(building, archive)
+    size = archive.stat().st_size
+    say(f"packed {cache.stat().st_size:,} bytes into {size:,} in {format_duration(clock() - began)}")
+    return archive, size
+
+
+def unpack_steps(remote, into_note):
+    # What to do on the console; the tool starts nothing
+    folder, name = posixpath.dirname(remote), posixpath.basename(remote)
+    return [
+        f"unpack on the console: this tool does not start it and does not delete {name}",
+        f"  1. open the file server's Files screen and go to {folder}",
+        f"  2. select {name} and choose Extract",
+        f"  3. in the Extract? prompt {into_note}; tick Delete the archive after to free the card; confirm with A",
+        "  4. a long job asks whether to run in the background: Y does, X waits on screen; progress is on the "
+        "Activity tab",
+        f"limits: one self-contained ZIP, 7z or RAR; a multi-part archive is refused; a 7z's dictionary plus "
+        f"{PACK_DECODER_BYTES // 1024} KiB must fit the file server's {PACK_BUDGET_MIB} MiB budget "
+        f"({PACK_ADVISED_MIB} MiB advised)",
+    ]
+
+
+def cache_unpack_steps(remote, mib):
+    steps = unpack_steps(remote, f"untick Into a new folder, so that {CACHE_NAME} lands in {posixpath.dirname(remote)}")
+    return steps + [f"this archive is built with a dictionary of {mib} MiB"]
+
+
+def archive_unpack_steps(remote):
+    stem = posixpath.splitext(posixpath.basename(remote))[0]
+    return unpack_steps(remote, f"leave Into a new folder ticked to unpack into a folder named {stem}, or untick it "
+                                "to unpack beside the archive")
 
 
 # The plan
@@ -797,16 +962,67 @@ class Console:
         headers = {key.lower(): value for key, value in response.getheaders()}
         return Reply(response.status, headers, response.read())
 
-    def exchange(self, method, path, query=None, headers=None, body=None, reply_timeout=None):
+    # task-8.25: superseded, one silent wait for the reply
+    # def exchange(self, method, path, query=None, headers=None, body=None, reply_timeout=None):
+    #     connection = self.connection(self.timeout)
+    #     try:
+    #         with network(f"no complete answer to {method}"):
+    #             connection.request(method, self.target(path, query), body=body, headers=self.head(headers))
+    #             if reply_timeout:
+    #                 connection.sock.settimeout(reply_timeout)
+    #             return self.reply_of(connection.getresponse())
+    #     finally:
+    #         connection.close()
+    def exchange(self, method, path, query=None, headers=None, body=None, reply_timeout=None, watch=None):
         connection = self.connection(self.timeout)
         try:
-            with network(f"no complete answer to {method}"):
+            with network(f"no complete answer to {method} {path}"):
                 connection.request(method, self.target(path, query), body=body, headers=self.head(headers))
-                if reply_timeout:
-                    connection.sock.settimeout(reply_timeout)
+                self.await_reply(connection, reply_timeout or self.timeout, watch)
                 return self.reply_of(connection.getresponse())
         finally:
             connection.close()
+
+    @staticmethod
+    def await_reply(connection, limit, watch=None):
+        # Waits for the first reply byte, watching in steps
+        began = clock()
+        while True:
+            left = limit - (clock() - began)
+            if left <= 0:
+                raise TimeoutError(f"no answer within {limit:g} s")
+            if select.select([connection.sock], [], [], min(WATCH_SECONDS, left))[0]:
+                return
+            if watch:
+                try:
+                    watch(clock() - began)
+                except Dropped:
+                    # An answer that came meanwhile wins
+                    if select.select([connection.sock], [], [], 0)[0]:
+                        return
+                    raise
+
+    def watcher(self, match, what, progress=None):
+        # Ends a wait when the job is unlisted
+        state = {"seen": False, "gone": 0, "told": 0.0}
+
+        def watch(elapsed):
+            try:
+                rows = [row for row in self.quiet(self.transfers) if match(row)]
+            except (DeployError, ValueError, AttributeError, TypeError):
+                return
+            if rows:
+                state["seen"], state["gone"] = True, 0
+                if progress and elapsed - state["told"] >= PROGRESS_SECONDS:
+                    state["told"] = elapsed
+                    say(f"    {progress(rows[0])}")
+                return
+            state["gone"] += 1
+            # A job never listed gets a longer grace
+            if state["gone"] >= (WATCH_GONE if state["seen"] else 2 * WATCH_GONE):
+                raise Dropped(f"the console no longer lists {what} and has sent no answer after {elapsed:.0f} s")
+
+        return watch
 
     def check(self, reply, allow=()):
         if reply.status < 400 or reply.status in allow:
@@ -847,9 +1063,12 @@ class Console:
                 self.wait_idle()
         raise failure
 
-    def call(self, method, path, query=None, headers=None, body=None, allow=(), reply_timeout=None, settle=False):
+    def call(self, method, path, query=None, headers=None, body=None, allow=(), reply_timeout=None, settle=False,
+             watching=None):
         def once():
-            return self.check(self.exchange(method, path, query, headers, body, reply_timeout), allow)
+            # A new watch for every try
+            return self.check(self.exchange(method, path, query, headers, body, reply_timeout,
+                                            watching() if watching else None), allow)
 
         return self.retrying(f"{method} {path}", once, settle)
 
@@ -894,7 +1113,18 @@ class Console:
     def hash(self, path, size, algo=None):
         algo = algo or self.algo
         timeout = self.timeout + size / HASH_FLOOR_RATE
-        reply = self.call("GET", "/:api/hash", {"path": path, "algo": algo}, reply_timeout=timeout, settle=True)
+
+        def hashing(row):
+            return f"the console is hashing {posixpath.basename(path)}: {row.get('done', 0):,} of {row.get('total') or size:,} bytes"
+
+        def watching():
+            return self.watcher(lambda row: row.get("name") == path and (row.get("job") or row.get("kind")) == "hash",
+                                f"a hash of {path}", hashing)
+
+        # task-8.25: superseded, a silent wait
+        # reply = self.call("GET", "/:api/hash", {"path": path, "algo": algo}, reply_timeout=timeout, settle=True)
+        reply = self.call("GET", "/:api/hash", {"path": path, "algo": algo}, reply_timeout=timeout, settle=True,
+                          watching=watching)
         return reply.json()[algo]
 
     def make_folder(self, path):
@@ -995,8 +1225,12 @@ class Console:
                 pace = Pace(self.rate_floor if floor else 0, self.rate_window, size - start)
                 throttle = Throttle(self.max_rate) if self.max_rate else None
                 self.send_body(connection, local, start, size - start, progress, pace, throttle)
-                with network("no complete answer to PUT"):
-                    connection.sock.settimeout(PUT_REPLY_SECONDS + (size - start) / PUT_FLOOR_RATE)
+                with network(f"no complete answer to PUT {remote}"):
+                    # task-8.25: superseded, a silent wait
+                    # connection.sock.settimeout(PUT_REPLY_SECONDS + (size - start) / PUT_FLOOR_RATE)
+                    self.await_reply(connection, PUT_REPLY_SECONDS + (size - start) / PUT_FLOOR_RATE,
+                                     self.watcher(lambda row: own_upload(row, (remote,)), f"the upload of {remote}"))
+                    connection.sock.settimeout(self.timeout)
                     reply = self.reply_of(connection.getresponse())
             except Answered as answered:
                 reply = answered.reply
@@ -1438,7 +1672,7 @@ def connect(options, environ):
 
 def refuse_compare(options, command):
     if options.compare:
-        raise ConfigError(f"--compare applies to push-build, sync-data and fetch-logs, not {command}")
+        raise ConfigError(f"--compare applies to push-build, sync-data, send-file and fetch-logs, not {command}")
 
 
 def read_game_tree(console):
@@ -1554,15 +1788,64 @@ def exclude_patterns(options):
     return patterns
 
 
+# task-8.26: superseded, no packed cache
+# def command_sync_data(options, environ):
+#     if options.game_dir is None and options.cache is None:
+#         raise ConfigError("give --game-dir, --cache or both")
+#     folders = (options.folder or list(GAME_FOLDERS)) if options.game_dir else []
+#     # task-8.18: superseded, no exclusion
+#     # files = collect_local(options.game_dir, options.cache, folders)
+#     excludes = exclude_patterns(options)
+#     left_out = []
+#     files = collect_local(options.game_dir, options.cache, folders, excludes, left_out)
+#     roots = managed_roots(folders, options.cache is not None)
+#     offline = options.dry_run and not options.compare
+#     console = None if offline else connect(options, environ)
+#     # steps = build_plan(files, {} if offline else read_game_tree(console), roots, options.verify)
+#     steps = build_plan(files, {} if offline else read_game_tree(console), roots, options.verify, left_out)
+#     if options.dry_run:
+#         print_plan("sync-data", steps, options.rate, offline, options.delete_extra)
+#         return 0
+#     run_steps(console, options, steps, roots, options.delete_extra, options.yes)
+#     return 0
+
+def prepare_pack(options):
+    # The packed cache as a local file for the plan
+    cache = options.pack_cache
+    if not cache.is_file():
+        raise ConfigError(f"the texture cache {cache} is not a file")
+    if cache.name != CACHE_NAME:
+        raise ConfigError(f"{cache}: the archive must hold {CACHE_NAME}; the file's name is what the game opens")
+    problem = dictionary_problem(options.pack_dictionary)
+    if problem:
+        raise ConfigError(problem)
+    if options.pack_dictionary > PACK_ADVISED_MIB:
+        say(f"note: a dictionary above {PACK_ADVISED_MIB} MiB is more than the file server advises")
+    program = find_sevenzip(options.sevenzip)
+    if program is None:
+        raise ConfigError(f"no 7z program found ({', '.join(SEVENZIP_NAMES)}): install one, name it with --sevenzip, "
+                          "or send a ready archive with send-file")
+    directory = options.pack_dir or Path(tempfile.gettempdir()) / "console-deploy-pack"
+    archive, size = pack_cache(program, cache, directory, options.pack_dictionary, build=not options.dry_run)
+    if options.dry_run and not archive.is_file():
+        say(f"pack: {cache.name} would be built into {archive} with {program} (LZMA2, dictionary "
+            f"{options.pack_dictionary} MiB) before sending; the plan counts the cache's size, an upper bound")
+    return LocalFile(PACK_REMOTE, archive, size)
+
+
 def command_sync_data(options, environ):
-    if options.game_dir is None and options.cache is None:
-        raise ConfigError("give --game-dir, --cache or both")
+    if options.game_dir is None and options.cache is None and options.pack_cache is None:
+        raise ConfigError("give --game-dir, --cache, --pack-cache or a combination")
+    if options.cache is not None and options.pack_cache is not None:
+        raise ConfigError("--cache and --pack-cache are two ways to send the texture cache: give one")
     folders = (options.folder or list(GAME_FOLDERS)) if options.game_dir else []
     # task-8.18: superseded, no exclusion
     # files = collect_local(options.game_dir, options.cache, folders)
     excludes = exclude_patterns(options)
     left_out = []
-    files = collect_local(options.game_dir, options.cache, folders, excludes, left_out)
+    packed = [prepare_pack(options)] if options.pack_cache is not None else []
+    files = collect_local(options.game_dir, options.cache, folders, excludes, left_out, packed)
+    # The packed cache leaves texcache unmanaged: the console holds what it unpacks
     roots = managed_roots(folders, options.cache is not None)
     offline = options.dry_run and not options.compare
     console = None if offline else connect(options, environ)
@@ -1570,8 +1853,33 @@ def command_sync_data(options, environ):
     steps = build_plan(files, {} if offline else read_game_tree(console), roots, options.verify, left_out)
     if options.dry_run:
         print_plan("sync-data", steps, options.rate, offline, options.delete_extra)
-        return 0
-    run_steps(console, options, steps, roots, options.delete_extra, options.yes)
+    else:
+        run_steps(console, options, steps, roots, options.delete_extra, options.yes)
+    if packed:
+        for line in cache_unpack_steps(PACK_REMOTE, options.pack_dictionary):
+            say(line)
+    return 0
+
+
+def command_send_file(options, environ):
+    local = options.local
+    if not local.is_file():
+        raise ConfigError(f"{local} is not a file")
+    problem = game_path_problem(options.remote)
+    if problem:
+        raise ConfigError(problem)
+    item = LocalFile(options.remote, local, local.stat().st_size)
+    check_names([item])
+    offline = options.dry_run and not options.compare
+    console = None if offline else connect(options, environ)
+    steps = build_plan([item], {} if offline else read_folders(console, [item]), [], options.verify)
+    if options.dry_run:
+        print_plan("send-file", steps, options.rate, offline)
+    else:
+        run_steps(console, options, steps)
+    if options.remote.lower().endswith(ARCHIVE_SUFFIXES):
+        for line in archive_unpack_steps(options.remote):
+            say(line)
     return 0
 
 
@@ -2126,6 +2434,7 @@ def command_server_log(options, environ):
 #             "switch": command_switch, "script": command_script, "fetch-logs": command_fetch_logs,
 #             "install": command_install, "launch": command_launch}
 COMMANDS = {"status": command_status, "push-build": command_push_build, "sync-data": command_sync_data,
+            "send-file": command_send_file,
             "switch": command_switch, "script": command_script, "fetch-logs": command_fetch_logs,
             "server-log": command_server_log, "install": command_install, "launch": command_launch}
 
@@ -2194,6 +2503,16 @@ def parse_args(argv):
     data = commands.add_parser("sync-data", parents=[common], help="mirror game folders and the texture cache")
     data.add_argument("--game-dir", type=Path, help="directory holding anim, audio, data, models and text")
     data.add_argument("--cache", type=Path, help="textures.cache to send to /3ds/gtasa/texcache")
+    data.add_argument("--pack-cache", type=Path, metavar="FILE",
+                      help=f"{CACHE_NAME} to pack as a 7z and send as {PACK_REMOTE}; unpack it on the console")
+    data.add_argument("--pack-dictionary", type=int, default=PACK_DICTIONARY_MIB, metavar="MIB",
+                      help=f"7z dictionary of the packed cache (default {PACK_DICTIONARY_MIB}; the file server "
+                           f"advises at most {PACK_ADVISED_MIB})")
+    data.add_argument("--pack-dir", type=Path, metavar="DIR",
+                      help=f"where {PACK_NAME} is built and kept for the next run (default: a folder of the "
+                           "system's temporary directory)")
+    data.add_argument("--sevenzip", metavar="PROGRAM",
+                      help=f"the 7z program (default: the first of {', '.join(SEVENZIP_NAMES)} on the path)")
     data.add_argument("--folder", action="append", choices=GAME_FOLDERS, help="only this folder (repeatable)")
     data.add_argument("--exclude", action="append", default=[], metavar="GLOB",
                       help="leave out files whose name or path below the game folder matches, any case "
@@ -2203,6 +2522,9 @@ def parse_args(argv):
     data.add_argument("--delete-extra", action="store_true",
                       help="list console entries that are not local, and delete them with --yes")
     data.add_argument("--yes", action="store_true", help="confirm --delete-extra")
+    sending = commands.add_parser("send-file", parents=[common], help="send one file to a path below /3ds/gtasa")
+    sending.add_argument("local", type=Path, help="the local file")
+    sending.add_argument("remote", metavar="SDPATH", help=f"the absolute SD path, below {GAME_ROOT}/")
     # task-8.17: superseded, three switches
     # switch = commands.add_parser("switch", parents=[common], help="place or remove a switch file under user/")
     # switch.add_argument("action", choices=("set", "clear", "list"))
