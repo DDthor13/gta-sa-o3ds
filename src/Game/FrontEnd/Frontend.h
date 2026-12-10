@@ -502,6 +502,10 @@ private:
     Int8 CurrentScreen;  // 0x15d
     Int8 PreviousScreen;  // 0x15e
 public:
+#ifdef PLATFORM_3DS
+    // task-7.17: the screen, for the test log
+    Int8 PortCurrentScreen() const { return CurrentScreen; }
+#endif
     int8 m_field15f;  // 0x15f: the save slot chosen (Android's gMobileMenu.SelectedSlot)
 private:
     uint8 CurrentSelectedMissionPack;  // 0x160
