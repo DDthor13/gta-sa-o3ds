@@ -27,6 +27,7 @@
 bool PortTestTexCacheRequested();
 bool PortTestTexCacheCore1Requested();
 bool PortTestCore0Requested();
+bool PortTestTexCacheOffRequested();
 
 extern "C" {
 // 8x8 font, one byte per row
@@ -59,6 +60,8 @@ const s32 IO_PRIORITY = 0x2f;
 // Application share of core 1 for its worker
 const u32 CORE1_LIMIT = 80;
 const u64 DRAW_MS = 500;
+// A message about a file left as is
+const u64 FOREIGN_MESSAGE_MS = 10000;
 const u64 LOG_MS = 60000;
 const s64 POLL_NS = 100 * 1000 * 1000LL;
 // An exit waits this long for the I/O thread
@@ -645,6 +648,31 @@ uint64_t NeededBytes(const TexCache::CacheGenerator &plan)
     return bytes;
 }
 
+// Top-screen message until a button or the timeout
+// - timeoutMs 0: no timeout
+// - false: exit requested
+bool ShowMessage(const char *const *top, int count, u64 timeoutMs)
+{
+    for (int i = 0; i < 2; i++)
+        Present(GFX_TOP, TOP_WIDTH, top, count);
+    const char *none[] = {""};
+    for (int i = 0; i < 2; i++)
+        Present(GFX_BOTTOM, BOTTOM_WIDTH, none, 1);
+    u64 start = osGetTime();
+    bool released = false;
+    while (aptMainLoop()) {
+        hidScanInput();
+        // Release the launch button, then wait for a press
+        if (released && hidKeysDown())
+            return true;
+        released = released || !hidKeysHeld();
+        if (timeoutMs && osGetTime() - start >= timeoutMs)
+            return true;
+        gspWaitForVBlank();
+    }
+    return false;
+}
+
 // Plain message, then any button; false: exit requested
 bool ShowNoSpace(uint64_t needed, uint64_t available)
 {
@@ -662,23 +690,30 @@ bool ShowNoSpace(uint64_t needed, uint64_t available)
                          "",
                          "  Press any button to play now with slower",
                          "  texture loading."};
-    for (int i = 0; i < 2; i++)
-        Present(GFX_TOP, TOP_WIDTH, top, sizeof(top) / sizeof(top[0]));
-    const char *none[] = {""};
-    for (int i = 0; i < 2; i++)
-        Present(GFX_BOTTOM, BOTTOM_WIDTH, none, 1);
-    // Release the launch button, then wait for a press
-    do {
-        hidScanInput();
-        gspWaitForVBlank();
-    } while (aptMainLoop() && hidKeysHeld());
-    while (aptMainLoop()) {
-        hidScanInput();
-        if (hidKeysDown())
-            return true;
-        gspWaitForVBlank();
-    }
-    return false;
+    return ShowMessage(top, sizeof(top) / sizeof(top[0]), 0);
+}
+
+// A file of another maker the game cannot use
+bool ShowForeign(const char *path, const char *reason)
+{
+    char line1[64], line2[64];
+    const char *shown = strncmp(path, "sdmc:", 5) == 0 ? path + 5 : path;
+    snprintf(line1, sizeof(line1), "  %s", shown);
+    snprintf(line2, sizeof(line2), "  (%s)", reason);
+    const char *top[] = {"",
+                         "  A texture cache file on the SD card was",
+                         "  not made on this console and cannot be",
+                         "  used, so it is left as it is:",
+                         "",
+                         line1,
+                         line2,
+                         "",
+                         "  Unpack or copy it again, or delete it so",
+                         "  that the console prepares its own.",
+                         "",
+                         "  Starting with slower texture loading in",
+                         "  10 s; press any button to start now."};
+    return ShowMessage(top, sizeof(top) / sizeof(top[0]), FOREIGN_MESSAGE_MS);
 }
 
 }  // namespace
@@ -691,6 +726,11 @@ const char *PortTexCachePath()
 bool PortTexCacheGenerate()
 {
     u64 planStart = osGetTime();
+    // task-6.84: as with no cache, nothing generated
+    if (PortTestTexCacheOffRequested()) {
+        PortDiagEvent("texcache generate", "texcache-off switch; not run");
+        return true;
+    }
     bool test = TestMode();
     if (test)
         PortDiagEvent("test switch", "texcache test, user/textures.cache");
@@ -721,17 +761,43 @@ bool PortTexCacheGenerate()
         generator = NULL;
         return true;
     }
-    static const char *const targets[] = {"complete", "fill in place", "new file"};
+    static const char *const targets[] = {"complete", "fill in place", "new file", "left as is"};
     snprintf(detail, sizeof(detail),
              "%u sources, %u dictionaries, %u pending (%llu source bytes), %s: %s; plan %llu ms, open %llu ms",
              (unsigned)plan.SourceCount(), (unsigned)plan.ItemCount(), (unsigned)plan.PendingCount(),
              (unsigned long long)plan.PendingSourceBytes(), targets[plan.Target()], plan.TargetReason(),
              (unsigned long long)planMs, (unsigned long long)openMs);
+    // Another maker's file: never written or removed
+    if (plan.Target() == TexCache::TARGET_FOREIGN) {
+        bool usable = plan.CacheUsable();
+        bool play = true;
+        if (usable) {
+            // The reader uses its current entries
+            PortDiagEvent("texcache plan", detail);
+        } else {
+            Report("texcache plan", detail);
+            gfxInitDefault();
+            gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
+            gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
+            play = ShowForeign(plan.ForeignPath(), plan.TargetReason());
+        }
+        plan.Finish();
+        delete generator;
+        generator = NULL;
+        if (!usable)
+            PortDiagScreenReset();
+        if (!play)
+            PortDiagEvent("exit requested", "Home");
+        return play;
+    }
     // A complete cache: one headless line, nothing written
     if (!plan.PendingCount()) {
         PortDiagEvent("texcache plan", detail);
         if (plan.Finish() != TexCache::OK)
             Report("texcache generate", "rename failed");
+        // Our leftover temporary file: the complete one wins
+        if (plan.RemovedTemporary())
+            Report("texcache generate", "removed textures.cache.tmp; the complete cache wins");
         delete generator;
         generator = NULL;
         return true;

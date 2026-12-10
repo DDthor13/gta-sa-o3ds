@@ -1137,7 +1137,9 @@ int Plan(const std::string &gameDirectory, const std::string &cacheDirectory, FI
         fprintf(log, "texcache: %s: %s\n", cache.c_str(), TexCache::StatusText(status));
         return 1;
     }
-    static const char *const targets[] = {"complete", "fill in place", "new file"};
+    // task-6.12: superseded, three targets
+    // static const char *const targets[] = {"complete", "fill in place", "new file"};
+    static const char *const targets[] = {"complete", "fill in place", "new file", "left as is"};
     unsigned copies = 0;
     for (uint32_t i = 0; i < generator.ItemCount(); i++)
         copies += generator.Item(i).action == TexCache::GENERATE_COPY;
@@ -1145,7 +1147,8 @@ int Plan(const std::string &gameDirectory, const std::string &cacheDirectory, FI
             (unsigned)generator.SourceCount(), (unsigned)generator.ItemCount(), targets[generator.Target()],
             generator.TargetReason(), (unsigned)generator.PendingCount(), copies,
             (unsigned long long)generator.PendingSourceBytes());
-    for (uint32_t i = 0, shown = 0; i < generator.ItemCount() && shown < 20; i++) {
+    // Left as is: nothing pending to list
+    for (uint32_t i = 0, shown = 0; generator.PendingCount() && i < generator.ItemCount() && shown < 20; i++) {
         const TexCache::GenerateItem &item = generator.Item(i);
         if (item.action == TexCache::GENERATE_KEEP)
             continue;

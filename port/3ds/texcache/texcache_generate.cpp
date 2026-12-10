@@ -71,6 +71,8 @@ bool FileBytes(FILE *file, uint64_t *bytes)
 // - same format major and conversion version
 uint8_t *ReadCache(const char *path, PackHeader *header, uint64_t *fileBytes, const char **reason)
 {
+    // task-6.12: a header that fails reads as no maker
+    memset(header, 0, sizeof(*header));
     FILE *file = fopen(path, "rb");
     if (!file) {
         *reason = errno == ENOENT ? "missing" : "unreadable";
@@ -79,8 +81,10 @@ uint8_t *ReadCache(const char *path, PackHeader *header, uint64_t *fileBytes, co
     uint8_t head[HEADER_BYTES];
     uint8_t *tables = NULL;
     *reason = "header";
-    if (FileBytes(file, fileBytes) && ReadAt(file, 0, head, sizeof(head)) &&
-        ReadHeader(head, sizeof(head), header) == OK) {
+    if (!FileBytes(file, fileBytes) || !ReadAt(file, 0, head, sizeof(head)) ||
+        ReadHeader(head, sizeof(head), header) != OK) {
+        memset(header, 0, sizeof(*header));
+    } else {
         *reason = "conversion version";
         if (header->conversionMajor == CONVERSION_MAJOR && header->conversionMinor == CONVERSION_MINOR &&
             header->conversionPatch == CONVERSION_PATCH) {
@@ -95,6 +99,20 @@ uint8_t *ReadCache(const char *path, PackHeader *header, uint64_t *fileBytes, co
     }
     fclose(file);
     return tables;
+}
+
+// Removes path only if its header names maker
+bool RemoveIfMadeBy(const char *path, uint16_t maker)
+{
+    FILE *file = fopen(path, "rb");
+    if (!file)
+        return false;
+    uint8_t head[HEADER_BYTES];
+    PackHeader header;
+    bool own = ReadAt(file, 0, head, sizeof(head)) && ReadHeader(head, sizeof(head), &header) == OK &&
+               header.generator == maker;
+    fclose(file);
+    return own && remove(path) == 0;
 }
 
 // Growable list of malloc'd strings
@@ -253,7 +271,8 @@ CacheGenerator::CacheGenerator(int encoder, uint16_t generator)
     : encoder_(encoder), generator_(generator), sources_(NULL), sourceCount_(0), sourceCapacity_(0), items_(NULL),
       itemCount_(0), itemCapacity_(0), onlyCount_(0), target_(TARGET_COMPLETE), reason_(""), cachePath_(NULL),
       temporaryPath_(NULL), file_(NULL), appendSector_(0), clearCanonical_(false), rewriteSections_(false),
-      prepared_(false), pendingCount_(0), pendingBytes_(0), cursor_(0), copyFile_(NULL), copySections_(NULL),
+      prepared_(false), removeTemporary_(false), cacheUsable_(false), replaceCache_(false), removedTemporary_(false),
+      foreignPath_(NULL), pendingCount_(0), pendingBytes_(0), cursor_(0), copyFile_(NULL), copySections_(NULL),
       copySlots_(NULL), copySlotValid_(NULL)
 {
     memset(&header_, 0, sizeof(header_));
@@ -667,6 +686,10 @@ int CacheGenerator::Open(const char *cachePath, const char *temporaryPath, bool 
     const char *reason = NULL;
     uint8_t *tables = ReadCache(cachePath, &header, &bytes, &reason);
     bool cacheUsable = tables != NULL;
+    cacheUsable_ = cacheUsable;
+    // task-6.12: only this maker's files are written
+    bool cachePresent = cacheUsable || strcmp(reason, "missing") != 0;
+    bool cacheOwn = header.generator == generator_;
     bool rewrite = false;
     if (tables && LayoutMatches(header, tables, &rewrite)) {
         ClassifyAgainst(NULL, bytes, header, tables);
@@ -680,6 +703,17 @@ int CacheGenerator::Open(const char *cachePath, const char *temporaryPath, bool 
         if (!pendingCount_) {
             target_ = TARGET_COMPLETE;
             reason_ = "every entry current";
+            // Our leftover temporary file goes at Finish
+            removeTemporary_ = !readOnly;
+            return OK;
+        }
+        if (!cacheOwn) {
+            // Its current entries still serve the reader
+            target_ = TARGET_FOREIGN;
+            foreignPath_ = cachePath_;
+            reason_ = "missing or stale entries in a file made elsewhere";
+            pendingCount_ = 0;
+            pendingBytes_ = 0;
             return OK;
         }
         target_ = TARGET_IN_PLACE;
@@ -694,11 +728,26 @@ int CacheGenerator::Open(const char *cachePath, const char *temporaryPath, bool 
     }
     free(tables);
     reason_ = cacheUsable ? "different sources" : reason;
+    if (cachePresent && !cacheOwn) {
+        target_ = TARGET_FOREIGN;
+        foreignPath_ = cachePath_;
+        reason_ = cacheUsable ? "different sources in a file made elsewhere" : reason;
+        return OK;
+    }
+    replaceCache_ = cachePresent;
 
     // A new file: resume the temporary one if it fits
     target_ = TARGET_NEW;
     rewriteSections_ = true;
     tables = ReadCache(temporaryPath, &header, &bytes, &reason);
+    // A readable temporary file of another maker stays
+    if (header.formatMajor != 0 && header.generator != generator_) {
+        free(tables);
+        target_ = TARGET_FOREIGN;
+        foreignPath_ = temporaryPath_;
+        reason_ = "temporary file made elsewhere";
+        return OK;
+    }
     if (tables && LayoutMatches(header, tables, &rewrite)) {
         ClassifyAgainst(NULL, bytes, header, tables);
         header_ = header;
@@ -756,6 +805,9 @@ unsigned CacheGenerator::CountTextures(uint32_t index)
 
 bool CacheGenerator::Next(uint32_t *index)
 {
+    // task-6.12: nothing to write elsewhere
+    if (target_ != TARGET_IN_PLACE && target_ != TARGET_NEW)
+        return false;
     while (cursor_ < itemCount_ && (items_[cursor_].action == GENERATE_KEEP || items_[cursor_].done))
         cursor_++;
     if (cursor_ >= itemCount_)
@@ -932,6 +984,11 @@ int CacheGenerator::Commit(GenerateWork *work)
 int CacheGenerator::Finish()
 {
     int status = OK;
+    // task-6.12: a complete cache wins over our temporary file
+    if (removeTemporary_ && temporaryPath_) {
+        removeTemporary_ = false;
+        removedTemporary_ = RemoveIfMadeBy(temporaryPath_, generator_);
+    }
     bool finished = true;
     for (uint32_t i = 0; i < itemCount_; i++)
         finished = finished && items_[i].done == 1;
@@ -964,7 +1021,11 @@ int CacheGenerator::Finish()
     }
     // A finished new file replaces the cache
     if (target_ == TARGET_NEW && finished && status == OK && temporaryPath_) {
-        remove(cachePath_);
+        // task-6.12: superseded, removed any file at the cache path
+        // remove(cachePath_);
+        // Only a file of this maker, checked at Open
+        if (replaceCache_)
+            remove(cachePath_);
         if (rename(temporaryPath_, cachePath_) != 0)
             status = ERR_TRUNCATED;
         target_ = TARGET_COMPLETE;

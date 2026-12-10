@@ -33,6 +33,8 @@ enum GenerateTarget {
     TARGET_IN_PLACE = 1,
     // textures.cache.tmp, renamed when finished
     TARGET_NEW = 2,
+    // task-6.12: another maker's file, incomplete; untouched
+    TARGET_FOREIGN = 3,
 };
 
 struct GenerateSource {
@@ -87,9 +89,16 @@ public:
     // Picks the target and each entry's action
     // - cachePath must not lie in a source directory
     // - readOnly: decides only, opens nothing for writing
+    // - files whose header names another maker are never written
     int Open(const char *cachePath, const char *temporaryPath, bool readOnly = false);
     int Target() const { return target_; }
     const char *TargetReason() const { return reason_; }
+    // The cache file's tables read and checked
+    bool CacheUsable() const { return cacheUsable_; }
+    // Finish removed this maker's leftover temporary file
+    bool RemovedTemporary() const { return removedTemporary_; }
+    // TARGET_FOREIGN: the file left as is
+    const char *ForeignPath() const { return foreignPath_; }
 
     uint32_t SourceCount() const { return sourceCount_; }
     const GenerateSource &Source(uint32_t index) const { return sources_[index]; }
@@ -113,6 +122,7 @@ public:
     int Commit(GenerateWork *work);
 
     // Closes files; renames a finished new file
+    // - complete: removes this maker's temporary file
     int Finish();
 
 private:
@@ -152,6 +162,13 @@ private:
     bool clearCanonical_;
     bool rewriteSections_;
     bool prepared_;
+    // Complete at Open: Finish removes our temporary file
+    bool removeTemporary_;
+    bool cacheUsable_;
+    // An own file at the cache path, replaced at the end
+    bool replaceCache_;
+    bool removedTemporary_;
+    const char *foreignPath_;
     uint32_t pendingCount_;
     uint64_t pendingBytes_;
     uint32_t cursor_;
