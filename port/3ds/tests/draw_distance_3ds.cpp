@@ -116,7 +116,9 @@ static void CheckScriptScales()
     CHECK(Near(PortDrawDistanceScale(), GTASA_3DS_DRAW_DISTANCE_MIN));
     PortDrawDistanceSet(2.0f);
     CHECK(Near(PortDrawDistanceScale(), GTASA_3DS_DRAW_DISTANCE_MAX));
-    CHECK(PortModelDetailScale() == 1.0f);
+    // task-6.116: the default is decision-24's
+    CHECK(PortModelDetailScale() == GTASA_3DS_MODEL_DETAIL_DEFAULT);
+    CHECK(Near(PortModelDetailScale(), 0.65f));
     PortModelDetailSet(0.4f);
     CHECK(Near(PortModelDetailScale(), 0.4f));
     PortModelDetailSet(0.0f);

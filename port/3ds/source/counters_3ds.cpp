@@ -53,6 +53,8 @@ unsigned int PortStreamUs()
 
 namespace {
 bool streamLegacy;
+// task-8.56: on unless the order step clears it
+bool streamReadOrder = true;
 }
 
 void PortStreamSetLegacy(bool legacy)
@@ -63,6 +65,16 @@ void PortStreamSetLegacy(bool legacy)
 bool PortStreamLegacy()
 {
     return streamLegacy;
+}
+
+void PortStreamSetReadOrder(bool readOrder)
+{
+    streamReadOrder = readOrder;
+}
+
+bool PortStreamReadOrder()
+{
+    return streamReadOrder;
 }
 
 #ifndef GTASA_3DS_COUNTERS

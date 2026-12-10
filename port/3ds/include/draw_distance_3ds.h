@@ -6,6 +6,9 @@
 // - read once at start-up from user/draw-distance
 #define GTASA_3DS_DRAW_DISTANCE_MIN 0.3f
 #define GTASA_3DS_DRAW_DISTANCE_MAX 1.0f
+// task-6.116: default LOD distance factor
+// - decision-24
+#define GTASA_3DS_MODEL_DETAIL_DEFAULT 0.65f
 
 enum PortDrawDistanceSource {
     // no file, scale 1.0
@@ -29,7 +32,7 @@ void PortDrawDistanceDescribe(char *text, unsigned size);
 bool PortParseDecimal(const char *text, double *value);
 // task-6.100: run-time scales for the GPU cost session
 // - draw distance from a script, limited to the range
-// - model detail: LOD switch distances alone, 1.0 default
+// - model detail: LOD switch distances alone
 void PortDrawDistanceSet(float scale);
 void PortModelDetailSet(float scale);
 float PortModelDetailScale();
