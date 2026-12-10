@@ -4,6 +4,7 @@
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
+#include "repeatable_3ds.h"
 #include "startup_3ds.h"
 #include "threads_3ds.h"
 #include "IOP/cdstream/CdStream.h"
@@ -247,6 +248,10 @@ int CdStreamRead(int cid, void *buffer, unsigned int posn, unsigned int size)
     queue[queueLast] = cid;
     queueLast = (queueLast + 1) % (numChannels + 1);
     CondVar_Signal(&queued);
+    // task-8.16: repeatable runs complete the read here
+    if (PortRepeatable())
+        while (channel.size || channel.loading)
+            CondVar_Wait(&done, &lock);
     LightLock_Unlock(&lock);
     return 1;
 }

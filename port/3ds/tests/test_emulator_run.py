@@ -490,6 +490,25 @@ sdmc_directory=/private/assets/
                 mock.patch("sys.stderr"), self.assertRaises(SystemExit):
             emulator_run.parse_args()
 
+    def test_repeatable_option_places_the_marker_once(self):
+        # task-8.16: --repeatable is --sd-file repeatable=
+        elf = Path(self.temporary.name) / "game.elf"
+        rom = Path(self.temporary.name) / "game.3dsx"
+        for path in (elf, rom):
+            path.write_text("", encoding="utf-8")
+        app = Path(self.temporary.name) / "Azahar.app" / "Contents" / "MacOS"
+        app.mkdir(parents=True)
+        (app / "azahar").write_text("", encoding="utf-8")
+        base = ["emulator-run.py", "--profile", self.temporary.name, "--elf", str(elf), "--app",
+                str(app.parent.parent), "--output", str(emulator_run.ROOT / "build" / "3ds" / "emulator" / "unit"),
+                str(rom)]
+        with mock.patch.object(sys, "argv", base):
+            self.assertEqual(emulator_run.parse_args().sd_files, [])
+        with mock.patch.object(sys, "argv", base + ["--repeatable"]):
+            self.assertEqual(emulator_run.parse_args().sd_files, [("repeatable", None)])
+        with mock.patch.object(sys, "argv", base + ["--repeatable", "--sd-file", "repeatable="]):
+            self.assertEqual(emulator_run.parse_args().sd_files, [("repeatable", None)])
+
     def test_capture_on_option_is_parsed_and_checked(self):
         elf = Path(self.temporary.name) / "game.elf"
         rom = Path(self.temporary.name) / "game.3dsx"

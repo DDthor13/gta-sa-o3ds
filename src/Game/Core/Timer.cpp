@@ -7,6 +7,9 @@
 #include "../Renderer/specialfx.h"
 #include "../Maths/Maths.h"
 #include "../skeleton/skeleton.h"
+#ifdef PLATFORM_3DS
+#include "repeatable_3ds.h"
+#endif
 
 // The numbers left bare in this file (#4452) are the milliseconds a second (the performance counter's ticks a
 // millisecond, the frame rate, GTA_FIXES' elapsed milliseconds), as Android has them
@@ -56,10 +59,36 @@ uint32 CTimer::ms_nTimeElapsedInMillisecondsNonClipped;
 float CTimer::ms_fTimeStepOfElapsed;
 float CTimer::ms_fTimeStepNonClippedOfElapsed;
 
+#ifdef PLATFORM_3DS
+// task-8.16: repeatable runs read a frame clock
+static uint64 gRepeatableTime;
+static bool RepeatableClock()
+{
+    return PortRepeatable();
+}
+static uint64 RepeatableStepTicks()
+{
+    return (uint64)timerDef.millisecondRatio * 1000 / PORT_REPEATABLE_FPS;
+}
+#else
+static bool RepeatableClock()
+{
+    return false;
+}
+static uint64 RepeatableStepTicks()
+{
+    return 0;
+}
+#endif
+
 uint64 GetPerformanceTime()
 {
     LARGE_INTEGER counter;
 
+#ifdef PLATFORM_3DS
+    if (RepeatableClock())
+        return gRepeatableTime;
+#endif
     QueryPerformanceCounter(&counter);
     return counter.QuadPart;
 }
@@ -134,6 +163,11 @@ void CTimer::Update()
     m_snPreviousTimeInMilliseconds = m_snTimeInMilliseconds;
     m_snPreviousTimeInMillisecondsNonClipped = m_snTimeInMillisecondsNonClipped;
 
+#ifdef PLATFORM_3DS
+    // task-8.16: one fixed step a frame
+    if (RepeatableClock())
+        gRepeatableTime += RepeatableStepTicks();
+#endif
     uint64 time = timerDef.GetTime();
 
     // A fix of PC's own frame-rate dependence (#4956, GTA_FIXES: the wiki's Fixes page). UpdateVariables gives a frame
@@ -142,7 +176,7 @@ void CTimer::Update()
     // cutscene ended 2.3 s early at 5,300 fps headless, the intro 11 s), and so did the fades and the physics. A frame
     // that short waits here for the rest of the step, as a frame limit of about 5,000 fps would. The pauses and the
     // camera's snapshot, which have no least step, don't wait
-    if (!m_UserPause && !m_CodePause && !CSpecialFX::bSnapShotActive && ms_fTimeScale > 0.0f)
+    if (!m_UserPause && !m_CodePause && !CSpecialFX::bSnapShotActive && ms_fTimeScale > 0.0f && !RepeatableClock())
     {
         const double leastElapsed = LEAST_TIME_STEP_MILLISECONDS * timerDef.millisecondRatio / ms_fTimeScale;
         while ((double)(time - oldTimerValue) < leastElapsed)
@@ -157,6 +191,10 @@ void CTimer::Update()
         timeElapsed *= ms_fTimeScale;
 
     oldTimerValue = time;
+#ifdef PLATFORM_3DS
+    // task-8.16: a repeatable freeze holds this clock
+    if (!(RepeatableClock() && m_CodePause))
+#endif
     {
         // as UpdateVariables' clocks: the fraction carried to the next frame
         double pauseModeMilliseconds = timeElapsed / timerDef.millisecondRatio + gTimeFractionPauseMode;

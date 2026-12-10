@@ -1241,7 +1241,10 @@ void WriteVisLog(const Totals &t, const char *label = NULL)
                          PerFrameUs(t, estimate[i]), PerFrame(t, t.visVisits[SAMPLED[i]]));
     if (used > 0 && (size_t)used < sizeof(detail))
         snprintf(detail + used, sizeof(detail) - used,
-                 " sectors=%lu/%lu nodes=%lu/%lu decisions=%lu/%lu lodList=%lu timed=%lu every=%u switch=%luns",
+                 // task-6.75: superseded, without the view counts
+                 // " sectors=%lu/%lu nodes=%lu/%lu decisions=%lu/%lu lodList=%lu timed=%lu every=%u switch=%luns",
+                 " sectors=%lu/%lu nodes=%lu/%lu decisions=%lu/%lu lodList=%lu timed=%lu every=%u switch=%luns "
+                 "viewSame=%u viewReused=%u",
                  PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_VIS_SECTORS]),
                  PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_VIS_LOD_SECTORS]),
                  PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_VIS_NODES]),
@@ -1253,7 +1256,8 @@ void WriteVisLog(const Totals &t, const char *label = NULL)
 #else
                  PerFrame(t, t.updateCalls[PORT_UPDATE_VIS_DECIDE]), 0u,
 #endif
-                 (unsigned long)(VisSwitchTicks(t) * 1000000000ULL / SYSCLOCK_ARM11));
+                 (unsigned long)(VisSwitchTicks(t) * 1000000000ULL / SYSCLOCK_ARM11),
+                 t.updateCounts[PORT_UPDATE_COUNT_VIS_VIEW_SAME], t.updateCounts[PORT_UPDATE_COUNT_VIS_VIEW_REUSED]);
     PortDiagReport(label ? "counters vis snap" : "counters vis", detail);
 }
 
