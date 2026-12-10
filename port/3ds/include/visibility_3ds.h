@@ -93,6 +93,8 @@ void PortVisibilityVehicleDistance(float metres, int model, const char *name);
 int PortVisibilityVehiclePart(int part);
 // task-6.71: entity already entered, nested call
 bool PortVisibilityEntered(const void *entity);
+// task-6.72: one frame's render-list checksums
+void PortVisibilityRenderList(unsigned long mapSum, unsigned long restSum);
 #else
 static inline bool PortVisibilityCounting()
 {
@@ -123,6 +125,7 @@ static inline bool PortVisibilityEntered(const void *)
 {
     return false;
 }
+static inline void PortVisibilityRenderList(unsigned long, unsigned long) {}
 #endif
 
 #ifdef GTASA_3DS_ENTITY_PARTS

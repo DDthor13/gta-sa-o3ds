@@ -299,6 +299,16 @@ Totals logged;
 Totals snapped;
 // task-8.10: longest frame of the interval
 Totals longest;
+// task-6.72: render-list checksums folded over a window
+// - a frame folds in only when its sum changed
+// - [0] map entities, [1] the rest
+struct ListFold {
+    u32 sum[2];
+    u32 last[2];
+    unsigned runs[2];
+};
+ListFold loggedLists;
+ListFold snappedLists;
 unsigned long long intervalStart;
 unsigned intervals;
 // Logging cost, charged to the next frame
@@ -879,6 +889,11 @@ void WriteVisibility(const Totals &t, const char *label = NULL)
              PerFrame(t, m[PORT_ENTITY_VEHICLE]), PerFrame(t, d[PORT_ENTITY_CHARACTER]),
              PerFrame(t, n[PORT_ENTITY_CHARACTER]), PerFrame(t, m[PORT_ENTITY_CHARACTER]),
              PerFrame(t, d[PORT_ENTITY_REST]), PerFrame(t, n[PORT_ENTITY_REST]));
+    // task-6.72: render-list checksums of the window
+    const ListFold &lists = label ? snappedLists : loggedLists;
+    size_t end = strlen(detail);
+    snprintf(detail + end, sizeof(detail) - end, " listSum=%08lx/%08lx listRuns=%u/%u", (unsigned long)lists.sum[0],
+             (unsigned long)lists.sum[1], lists.runs[0], lists.runs[1]);
     PortDiagReport(label ? "visibility snap" : "visibility", detail);
 
     // task-6.53: rest class by render stage, draws/primitives
@@ -1346,6 +1361,7 @@ void Snap(const char *label)
 #endif
     }
     memset(&snapped, 0, sizeof(snapped));
+    memset(&snappedLists, 0, sizeof(snappedLists));
 }
 
 // Close the interval: screen each, log every fifth
@@ -1390,6 +1406,7 @@ void EndInterval(unsigned long long now)
     WriteRenderLog(logged);
 #endif
     memset(&logged, 0, sizeof(logged));
+    memset(&loggedLists, 0, sizeof(loggedLists));
     // task-6.34: streaming lines with the counters
     WriteStreamLog();
 }
@@ -1915,6 +1932,26 @@ int PortVisibilityVehiclePart(int part)
     int outer = currentPart;
     currentPart = part >= 0 && part < PORT_VEHICLE_PARTS ? part : PORT_VEHICLE_OTHER;
     return outer;
+}
+
+// task-6.72: fold a changed sum into a window
+static void FoldList(ListFold &fold, const u32 *sums)
+{
+    for (int k = 0; k < 2; k++) {
+        if (fold.runs[k] && sums[k] == fold.last[k])
+            continue;
+        u32 sum = (fold.sum[k] ^ sums[k]) * 0x9E3779B1u;
+        fold.sum[k] = sum ^ (sum >> 15);
+        fold.last[k] = sums[k];
+        fold.runs[k]++;
+    }
+}
+
+void PortVisibilityRenderList(unsigned long mapSum, unsigned long restSum)
+{
+    u32 sums[2] = {(u32)mapSum, (u32)restSum};
+    FoldList(loggedLists, sums);
+    FoldList(snappedLists, sums);
 }
 
 void PortCountersSkin(unsigned vertices)

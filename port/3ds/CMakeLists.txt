@@ -201,6 +201,7 @@ set(PLATFORM_GAME_SOURCES
   source/memory_3ds.cpp
   source/heap_split_3ds.cpp
   source/heap_grant_3ds.cpp
+  source/exit_3ds.cpp
   source/render_3ds.cpp
   source/pipeline_3ds.cpp
   source/pipes_3ds.cpp

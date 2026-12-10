@@ -974,6 +974,10 @@ void Idle(void *param)
         RsMouseSetPos(&pos);
 
         PORT_UPDATE(PORT_UPDATE_VISIBLE, CRenderer::ConstructRenderList());
+#ifdef PLATFORM_3DS
+        // task-6.72: checksums outside the vis stage
+        CRenderer::PortSumRenderList();
+#endif
 
         PORT_UPDATE(PORT_UPDATE_PRERENDER, CRenderer::PreRender());
         PORT_UPDATE(PORT_UPDATE_PRERENDER, CWorld::ProcessPedsAfterPreRender());
