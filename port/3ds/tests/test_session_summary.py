@@ -173,6 +173,17 @@ class LineTests(unittest.TestCase):
         self.assertEqual(session_summary.seconds_text(1500), "1.5 s")
         self.assertEqual(session_summary.kib_text(1234.5), "1,234 KiB")
 
+    def test_a_negative_errno_is_decoded_as_a_system_result(self):
+        self.assertEqual(session_summary.result_text(-664779156),
+                         "result 0xD860466C (level 27 permanent, summary 3 out of resource, module 17 FS, description 620)")
+
+    def test_a_nonnegative_errno_keeps_its_text(self):
+        self.assertEqual(session_summary.result_text(5), "errno=5")
+
+    def test_unknown_system_result_fields_print_numbers_only(self):
+        self.assertEqual(session_summary.result_text(-2122272761),
+                         "result 0x8180B007 (level 16, summary 12, module 44, description 7)")
+
     def test_a_ratio_needs_two_figures_above_zero(self):
         ratio = session_summary.ratio
         self.assertEqual((ratio(2, 5), ratio(0, 5), ratio(5, 0), ratio(None, 1), ratio(1, None), ratio(-1, 2)),
@@ -498,7 +509,9 @@ class TourTests(unittest.TestCase):
     def test_faults_and_warnings_are_told_apart(self):
         title = "Faults"
         self.assertEqual(self.row(title, "faults").value, 1)
-        self.assertEqual(self.row(title, "  audio ndspInit").text, "1 x errno=-662657030 path=ndsp")
+        self.assertEqual(self.row(title, "  audio ndspInit").text,
+                         "1 x result 0xD880A7FA (level 27 permanent, summary 4 not found, module 41, description 1018) "
+                         "path=ndsp")
         self.assertEqual(self.row(title, "warnings (file open, errno 2)").value, 5)
         self.assertEqual(self.row(title, "  missing sdmc:/3ds/gtasa/user\\GTASAsf2.b").text, "1 x")
         self.assertEqual(self.row(title, "  more missing files").text, "2")
@@ -715,6 +728,19 @@ class SyntheticTests(unittest.TestCase):
         self.assertEqual(rows["failure lines suppressed"].text, "yes")
         self.assertEqual(rows["warnings (file open, errno 2)"].value, 2)
         self.assertEqual(rows["  missing gta3.ini"].text, "2 x")
+
+    def test_a_negative_errno_fault_is_grouped_and_decoded(self):
+        rows = self.sections("[1] file open failed errno=-664779156 path=data\\script\\main.scm\n"
+                             "[2] file open failed errno=-664779156 path=data\\script\\main.scm\n")["Faults"]
+        self.assertEqual(rows["faults"].value, 2)
+        self.assertTrue(rows["  file open"].text.startswith("2 x result 0xD860466C"))
+        self.assertEqual(rows["  file open"].text,
+                         "2 x result 0xD860466C (level 27 permanent, summary 3 out of resource, module 17 FS, "
+                         "description 620) path=data\\script\\main.scm")
+
+    def test_a_positive_errno_fault_keeps_its_text(self):
+        rows = self.sections("[1] file open failed errno=5 path=data\\script\\main.scm\n")["Faults"]
+        self.assertEqual(rows["  file open"].text, "1 x errno=5 path=data\\script\\main.scm")
 
     def test_only_the_first_fault_kinds_get_a_row(self):
         lines = "".join(f"[{n}] op{n} failed errno=5 path=p\n" for n in range(1, 13))

@@ -125,7 +125,7 @@
 
 -- Faults --
   faults                                     1
-    audio ndspInit                           1 x errno=-662657030 path=ndsp
+    audio ndspInit                           1 x result 0xD880A7FA (level 27 permanent, summary 4 not found, module 41, description 1018) path=ndsp
   failure lines suppressed                   no
   warnings (file open, errno 2)              5
     missing sdmc:/3ds/gtasa/user\GTASAsf2.b  1 x
