@@ -74,6 +74,22 @@ target_include_directories(win32_threads_3ds_test PRIVATE stubs ../include ../so
 target_link_libraries(win32_threads_3ds_test PRIVATE Threads::Threads)
 add_test(NAME win32_threads_3ds COMMAND win32_threads_3ds_test)
 
+# task-6.66: the SD reader's shutdown on a libctru model
+add_executable(cdstream_3ds_test cdstream_3ds.cpp ../source/cdstream_3ds.cpp ../source/threads_3ds.cpp)
+target_compile_features(cdstream_3ds_test PRIVATE cxx_std_98)
+# The build's forced compat header maps it
+target_compile_definitions(cdstream_3ds_test PRIVATE PLATFORM_3DS __int64=long\ long gtasa_fopen=fopen)
+target_include_directories(cdstream_3ds_test PRIVATE stubs ../include ../source ../../linux ../../../src/Game)
+target_link_libraries(cdstream_3ds_test PRIVATE Threads::Threads)
+add_test(NAME cdstream_3ds COMMAND cdstream_3ds_test)
+
+# task-6.66: the process end with a running worker
+add_executable(exit_3ds_test exit_3ds.cpp ../source/exit_3ds.cpp)
+target_compile_features(exit_3ds_test PRIVATE cxx_std_98)
+target_include_directories(exit_3ds_test PRIVATE stubs)
+target_link_libraries(exit_3ds_test PRIVATE Threads::Threads)
+add_test(NAME exit_3ds COMMAND exit_3ds_test)
+
 add_executable(threads_3ds_test threads_3ds.cpp ../source/threads_3ds.cpp)
 target_compile_features(threads_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(threads_3ds_test PRIVATE GTASA_3DS_COUNTERS=1 GTASA_3DS_DIAGNOSTICS_SCREEN=1)
@@ -104,6 +120,13 @@ target_compile_features(texcache_test PRIVATE cxx_std_98)
 target_include_directories(texcache_test PRIVATE ../../../thirdparty/rg_etc1)
 target_link_libraries(texcache_test PRIVATE gtasa_texcache)
 add_test(NAME texcache COMMAND texcache_test)
+
+# task-6.86: fast ETC1 encoder
+add_executable(etc1_fast_test etc1_fast.cpp)
+target_compile_features(etc1_fast_test PRIVATE cxx_std_98)
+target_include_directories(etc1_fast_test PRIVATE ../../../thirdparty/rg_etc1)
+target_link_libraries(etc1_fast_test PRIVATE gtasa_texcache)
+add_test(NAME etc1_fast COMMAND etc1_fast_test)
 
 add_executable(texcache_tool_test texcache_tool.cpp)
 set_property(TARGET texcache_tool_test PROPERTY CXX_STANDARD 17)

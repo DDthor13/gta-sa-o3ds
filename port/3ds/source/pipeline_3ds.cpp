@@ -607,6 +607,8 @@ RwBool ImmInstanceNode(RxPipelineNode *, const RxPipelineNodeParam *params)
 
 bool Im3DPrimitive(RwPrimitiveType type, GPU_Primitive_t *primitive)
 {
+    // task-6.69: types the game sends
+    PortRenderCountIm3DType(type);
     switch (type) {
     case rwPRIMTYPETRILIST:
         *primitive = GPU_TRIANGLES;

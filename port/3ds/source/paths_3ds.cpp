@@ -39,6 +39,8 @@ const char SKIN_JOIN_DRAW_MARKER[] = "sdmc:/3ds/gtasa/user/skin-join-draw";
 // task-6.53: grass one draw per plant, or per texture
 const char GRASS_PER_PLANT_MARKER[] = "sdmc:/3ds/gtasa/user/grass-per-plant";
 const char GRASS_GROUPED_MARKER[] = "sdmc:/3ds/gtasa/user/grass-grouped";
+// task-6.78: grass vertices kept across frames
+const char GRASS_KEPT_MARKER[] = "sdmc:/3ds/gtasa/user/grass-kept";
 const char DRAW_DISTANCE_FILE[] = "sdmc:/3ds/gtasa/user/draw-distance";
 // task-6.40: vehicle low-detail switch scale
 const char VEHICLE_LOD_FILE[] = "sdmc:/3ds/gtasa/user/vehicle-lod";
@@ -46,8 +48,12 @@ const char VEHICLE_LOD_FILE[] = "sdmc:/3ds/gtasa/user/vehicle-lod";
 const char VEHICLE_FAR_WHEELS_MARKER[] = "sdmc:/3ds/gtasa/user/vehicle-far-wheels";
 // task-6.49: texture and streaming caps, MiB
 const char MEMORY_CAPS_FILE[] = "sdmc:/3ds/gtasa/user/memory-caps";
+// task-6.86: ETC1 encoder benchmark before the game
+const char ETC1_BENCH_MARKER[] = "sdmc:/3ds/gtasa/user/etc1-bench";
 // task-6.34: CD-order, unbounded streaming for comparison
 const char STREAM_LEGACY_MARKER[] = "sdmc:/3ds/gtasa/user/stream-legacy";
+// task-6.84: start as if no texture cache
+const char TEXCACHE_OFF_MARKER[] = "sdmc:/3ds/gtasa/user/texcache-off";
 const size_t MAX_CACHED_DIRECTORIES = 64;
 const size_t MAX_CACHED_DIRECTORY_ENTRIES = 2048;
 const size_t MAX_CACHED_PATH_LENGTH = 1024;
@@ -317,6 +323,12 @@ bool PortTestStreamLegacyRequested()
     return access(STREAM_LEGACY_MARKER, F_OK) == 0;
 }
 
+// task-6.84: every texture through the decoder
+bool PortTestTexCacheOffRequested()
+{
+    return access(TEXCACHE_OFF_MARKER, F_OK) == 0;
+}
+
 bool PortTestCore0Requested()
 {
     return access(CORE0_ONLY_MARKER, F_OK) == 0;
@@ -347,9 +359,19 @@ bool PortTestGrassGroupedRequested()
     return access(GRASS_GROUPED_MARKER, F_OK) == 0;
 }
 
+bool PortTestEtc1BenchRequested()
+{
+    return access(ETC1_BENCH_MARKER, F_OK) == 0;
+}
+
 bool PortTestVehicleFarWheelsRequested()
 {
     return access(VEHICLE_FAR_WHEELS_MARKER, F_OK) == 0;
+}
+
+bool PortTestGrassKeptRequested()
+{
+    return access(GRASS_KEPT_MARKER, F_OK) == 0;
 }
 
 // task-8.7: bytes read, -1 when absent

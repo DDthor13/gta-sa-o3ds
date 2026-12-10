@@ -83,10 +83,14 @@ int PortReadTestInputScript(char *text, unsigned size);
 bool PortTestFlushExplicitRequested();
 bool PortTestGrassPerPlantRequested();
 bool PortTestGrassGroupedRequested();
+bool PortTestGrassKeptRequested();
 bool PortTestStreamLegacyRequested();
 int PortReadDrawDistanceFile(char *text, unsigned size);
 int PortReadVehicleLodFile(char *text, unsigned size);
 bool PortTestVehicleFarWheelsRequested();
+// task-6.86: ETC1 encoder benchmark
+bool PortTestEtc1BenchRequested();
+void PortEtc1Bench();
 bool PortTestDrawCitro3dRequested();
 bool PortTestDrawCompareRequested();
 void PortRenderSetDirectDraws(bool enabled);
@@ -127,6 +131,13 @@ bool testInputActive;
 uint32 testInputLast;
 uint32 testInputClock;
 int testInputStep;
+// task-7.15: clock and weather the script holds
+// - set by a time or weather step, until the next one
+bool testClockHeld;
+int testClockHours;
+int testClockMinutes;
+bool testWeatherHeld;
+int testWeatherType;
 // task-6.46: draw-compare windows after control
 // - settle, then frozen windows at intervals
 // - window: one settling frame, then CCDDCCDD
@@ -507,8 +518,14 @@ void TestInputWarp(CPlayerPed *ped, const Port3dsScriptStep &step)
 // task-7.13: run a command step, release a loaded warp
 void TestInputCommandUpdate()
 {
-    char detail[128];
+    char detail[160];
     CPlayerPed *ped = FindPlayerPed();
+    // task-7.15: the game's own changes do not stay
+    if (testClockHeld &&
+        (CClock::GetGameClockHours() != testClockHours || CClock::GetGameClockMinutes() != testClockMinutes))
+        CClock::SetGameClock(testClockHours, testClockMinutes, 0);
+    if (testWeatherHeld)
+        CWeather::ForceWeatherNow(testWeatherType);
     if (testInputCommand >= 0 && ped) {
         const Port3dsScriptStep &step = testInput.steps[testInputCommand];
         testInputCommand = -1;
@@ -521,9 +538,24 @@ void TestInputCommandUpdate()
             break;
         case PORT3DS_SCRIPT_SNAP:
             if (strcmp(step.label, "-") != 0) {
-                snprintf(detail, sizeof(detail), "%s clock=%02d:%02d weather=%d/%d far=%.0f", step.label,
-                         CClock::GetGameClockHours(), CClock::GetGameClockMinutes(), CWeather::OldWeatherType,
-                         CWeather::NewWeatherType, CTimeCycle::GetFarClip());
+                // task-7.15: superseded, no stated values
+                // snprintf(detail, sizeof(detail), "%s clock=%02d:%02d weather=%d/%d far=%.0f", step.label,
+                //          CClock::GetGameClockHours(), CClock::GetGameClockMinutes(), CWeather::OldWeatherType,
+                //          CWeather::NewWeatherType, CTimeCycle::GetFarClip());
+                size_t used = (size_t)snprintf(detail, sizeof(detail), "%s clock=%02d:%02d weather=%d/%d far=%.0f",
+                                               step.label, CClock::GetGameClockHours(), CClock::GetGameClockMinutes(),
+                                               CWeather::OldWeatherType, CWeather::NewWeatherType,
+                                               CTimeCycle::GetFarClip());
+                // want: clock/weather the script holds, - for none
+                if (used < sizeof(detail)) {
+                    char clock[8] = "-";
+                    char weather[8] = "-";
+                    if (testClockHeld)
+                        snprintf(clock, sizeof(clock), "%02d:%02d", testClockHours, testClockMinutes);
+                    if (testWeatherHeld)
+                        snprintf(weather, sizeof(weather), "%d", testWeatherType);
+                    snprintf(detail + used, sizeof(detail) - used, " want=%s/%s", clock, weather);
+                }
                 PortDiagEvent("test input: snap", detail);
             }
             PortCountersSnap(step.label);
@@ -533,9 +565,15 @@ void TestInputCommandUpdate()
             break;
         case PORT3DS_SCRIPT_TIME:
             CClock::SetGameClock(step.args[0], step.args[1], 0);
+            // task-7.15: held from here
+            testClockHeld = true;
+            testClockHours = step.args[0];
+            testClockMinutes = step.args[1];
             break;
         case PORT3DS_SCRIPT_WEATHER:
             CWeather::ForceWeatherNow(step.args[0]);
+            testWeatherHeld = true;
+            testWeatherType = step.args[0];
             break;
         case PORT3DS_SCRIPT_VEHICLE_LOD:
             PortVehicleLodSet(step.args[0] / 1000.0f);
@@ -957,6 +995,11 @@ int main(int, char **)
         PortDiagEvent("startup failed", "data directory");
         return 1;
     }
+    // task-6.86: encoder benchmark, then the game
+    if (PortTestEtc1BenchRequested()) {
+        PortDiagEvent("test switch", "etc1 bench");
+        PortEtc1Bench();
+    }
     bool testNewGame = PortTestNewGameRequested();
     if (testNewGame)
         PortDiagEvent("test switch", "new game");
@@ -976,6 +1019,10 @@ int main(int, char **)
     } else if (PortTestGrassGroupedRequested()) {
         grassMode = PORT_GRASS_GROUPS;
         PortDiagEvent("test switch", "grass grouped");
+    } else if (PortTestGrassKeptRequested()) {
+        // task-6.78: kept vertices, grass shader bend
+        grassMode = PORT_GRASS_KEPT;
+        PortDiagEvent("test switch", "grass kept");
     }
     PortGrassSetMode(grassMode);
     // task-6.46: world draw path switches

@@ -15,6 +15,8 @@ option(GTASA_3DS_COLL_CHECK "Run the full sphere test the triangle pre-test skip
 option(GTASA_3DS_COLL_AB "Run the old collision code on odd frames and compare" OFF)
 # task-6.56: needs the counters
 option(GTASA_3DS_RENDER_STAGES "Time the render part of the frame per stage in test builds" ON)
+# task-6.71: needs the render stages
+option(GTASA_3DS_ENTITY_PARTS "Time map model entities in parts in test builds" OFF)
 set(GTASA_3DS_TEST_GRANT_MIB 0 CACHE STRING "Test builds: pretend the memory grant is this many MiB; 0 is off")
 set(GTASA_3DS_RENDER_DEBUG 0 CACHE STRING "Test builds: world colour debug mode (render_3ds.cpp); 0 is off")
 
@@ -83,6 +85,9 @@ if(GTASA_3DS_COUNTERS)
   endif()
   if(GTASA_3DS_RENDER_STAGES)
     target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_RENDER_STAGES=1)
+    if(GTASA_3DS_ENTITY_PARTS)
+      target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_ENTITY_PARTS=1)
+    endif()
   endif()
 endif()
 if(GTASA_3DS_TEST_GRANT_MIB GREATER 0)
@@ -175,10 +180,11 @@ target_link_libraries(gtasa_vorbis PRIVATE gtasa_3ds_flags)
 target_include_directories(gtasa_vorbis PRIVATE ${VORBIS_DIR}/lib)
 target_compile_definitions(gtasa_vorbis PRIVATE HAVE_ALLOCA_H)
 
-# One shader binary: entry 0 Im2D, entry 1 world
+# One shader binary: entry 0 Im2D, entry 1 world, entry 2 kept grass
 set(SHADER_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/source/im2d.v.pica
-  ${CMAKE_CURRENT_SOURCE_DIR}/source/world.v.pica)
+  ${CMAKE_CURRENT_SOURCE_DIR}/source/world.v.pica
+  ${CMAKE_CURRENT_SOURCE_DIR}/source/grass.v.pica)
 set(SHADER_SHBIN ${CMAKE_CURRENT_BINARY_DIR}/shaders.shbin)
 set(SHADER_ASM ${CMAKE_CURRENT_BINARY_DIR}/shaders_shbin.s)
 set(SHADER_HEADER ${CMAKE_CURRENT_BINARY_DIR}/shaders_shbin.h)
@@ -211,6 +217,7 @@ set(PLATFORM_GAME_SOURCES
   source/memory_3ds.cpp
   source/heap_split_3ds.cpp
   source/heap_grant_3ds.cpp
+  source/exit_3ds.cpp
   source/render_3ds.cpp
   source/pipeline_3ds.cpp
   source/pipes_3ds.cpp
@@ -229,6 +236,7 @@ set(PLATFORM_GAME_SOURCES
 add_library(gtasa_texcache OBJECT
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/texcache_convert.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/texcache_pack.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/texcache/etc1_fast.cpp
   ${ROOT}/thirdparty/rg_etc1/rg_etc1.cpp)
 target_compile_options(gtasa_texcache PRIVATE -std=gnu++98 -fno-exceptions -fno-rtti -ffp-contract=off -fno-short-enums)
 target_include_directories(gtasa_texcache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/texcache ${ROOT}/thirdparty/rg_etc1)
@@ -242,13 +250,15 @@ add_library(gtasa_platform OBJECT
   source/vehicle_lod_3ds.cpp
   source/colcache_3ds.cpp
   source/playercache_3ds.cpp
+  source/etc1_bench_3ds.cpp
   source/ctru_abi_3ds.c
   ${LINUX_PORT}/platform/crt.c
   ${LINUX_PORT}/stubs/movie_null.cpp
   ${LINUX_PORT}/stubs/render_null.cpp)
 target_link_libraries(gtasa_platform PRIVATE gtasa_3ds_flags)
 target_include_directories(gtasa_platform PRIVATE ${ROOT}/src/Game ${ROOT}/src/RenderWare ${LINUX_PORT}
-                           ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/texcache)
+                           ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/texcache
+                           ${ROOT}/thirdparty/rg_etc1)
 add_dependencies(gtasa_platform gtasa_3ds_shaders)
 # task-8.10: commit shown on the lower screen
 add_custom_target(gtasa_3ds_build_id

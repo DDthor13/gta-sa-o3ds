@@ -320,6 +320,72 @@ void CRenderer::PortQueueSkinJobs()
     }
     PortSkinJobsQueued();
 }
+
+// task-6.72: order-sensitive word mix
+static uint32 PortListMix(uint32 sum, uint32 word)
+{
+    sum = (sum ^ word) * 0x9E3779B1u;
+    return sum ^ (sum >> 15);
+}
+
+// task-6.72: model and position, never addresses
+// - sums[0] buildings and dummies, sums[1] the rest
+static void PortListEntity(uint32 *sums, uint32 *counts, CEntity *pEntity)
+{
+    int32 k = pEntity->GetIsTypeBuilding() || pEntity->GetIsTypeDummy() ? 0 : 1;
+    const CVector &pos = pEntity->GetPosition();
+    uint32 words[4];
+    words[0] = (uint32)pEntity->GetModelIndex();
+    memcpy(&words[1], &pos.x, sizeof(uint32));
+    memcpy(&words[2], &pos.y, sizeof(uint32));
+    memcpy(&words[3], &pos.z, sizeof(uint32));
+    for (int32 i = 0; i < 4; i++)
+        sums[k] = PortListMix(sums[k], words[i]);
+    counts[k]++;
+}
+
+// task-6.72: list number and length close each list
+static void PortListEnd(uint32 *sums, uint32 *counts, uint32 list)
+{
+    for (int32 k = 0; k < 2; k++)
+    {
+        sums[k] = PortListMix(PortListMix(sums[k], list), counts[k]);
+        counts[k] = 0;
+    }
+}
+
+// task-6.72: after ConstructRenderList, in counters builds
+// - visible, LOD, invisible, alpha, underwater alpha
+// - in list order; alpha entries that are entities
+void CRenderer::PortSumRenderList()
+{
+    if (!PortVisibilityCounting())
+        return;
+    uint32 sums[2] = {0, 0};
+    uint32 counts[2] = {0, 0};
+    for (int32 i = 0; i < ms_nNoOfVisibleEntities; i++)
+        PortListEntity(sums, counts, ms_aVisibleEntityPtrs[i]);
+    PortListEnd(sums, counts, 1);
+    for (int32 i = 0; i < ms_nNoOfVisibleLods; i++)
+        PortListEntity(sums, counts, ms_aVisibleLodPtrs[i]);
+    PortListEnd(sums, counts, 2);
+    for (int32 i = 0; i < ms_nNoOfInVisibleEntities; i++)
+        PortListEntity(sums, counts, ms_aInVisibleEntityPtrs[i]);
+    PortListEnd(sums, counts, 3);
+    CLinkList<CVisibilityPlugins::AlphaObjectInfo> *lists[2] = {&CVisibilityPlugins::GetAlphaList(),
+                                                                &CVisibilityPlugins::GetAlphaUnderwaterList()};
+    for (int32 k = 0; k < 2; k++)
+    {
+        for (CLink<CVisibilityPlugins::AlphaObjectInfo> *pLink = lists[k]->GetFirst()->GetNext();
+             pLink != lists[k]->GetLast(); pLink = pLink->GetNext())
+        {
+            if (pLink->item.RenderFn == CVisibilityPlugins::RenderEntity)
+                PortListEntity(sums, counts, (CEntity *)pLink->item.pObj);
+        }
+        PortListEnd(sums, counts, 4 + k);
+    }
+    PortVisibilityRenderList(sums[0], sums[1]);
+}
 #endif
 
 void CRenderer::RenderRoads()
@@ -418,17 +484,30 @@ void CRenderer::RenderEverythingBarRoads()
         RenderOneNonRoad(pEntity);
     }
 
+#ifdef PLATFORM_3DS
+    // task-6.71: the far models' camera pairs
+    unsigned long long cameraSpan = PortVisibilitySpanBegin(PORT_SPAN_CAMERA);
+#endif
     float oldZShift = Scene.camera->zShift;
     RwCameraEndUpdate(Scene.camera);
     Scene.camera->zShift += gfLodZShift;
     RwCameraBeginUpdate(Scene.camera);
+#ifdef PLATFORM_3DS
+    PortVisibilitySpanEnd(PORT_SPAN_CAMERA, cameraSpan);
+#endif
 
     for (int32 i = 0; i < ms_nNoOfVisibleLods; i++)
         RenderOneNonRoad(ms_aVisibleLodPtrs[i]);
 
+#ifdef PLATFORM_3DS
+    cameraSpan = PortVisibilitySpanBegin(PORT_SPAN_CAMERA);
+#endif
     RwCameraEndUpdate(Scene.camera);
     Scene.camera->zShift = oldZShift;
     RwCameraBeginUpdate(Scene.camera);
+#ifdef PLATFORM_3DS
+    PortVisibilitySpanEnd(PORT_SPAN_CAMERA, cameraSpan);
+#endif
 }
 
 void CRenderer::RenderFirstPersonVehicle()
@@ -546,9 +625,12 @@ void CRenderer::RenderOneNonRoad(CEntity *pEntity)
 static float PortEntityPixels(CEntity *pEntity)
 {
     CVector centre;
-    pEntity->GetBoundCentre(centre);
+    // task-6.73: superseded, computed on every call
+    // pEntity->GetBoundCentre(centre);
+    // float radius = pEntity->GetBoundRadius();
+    float radius;
+    pEntity->PortGetBoundSphere(centre, radius);
     float dist = (centre - TheCamera.GetPosition()).Magnitude();
-    float radius = pEntity->GetBoundRadius();
     const RwV2d *pVw = RwCameraGetViewWindow(TheCamera.m_pRwCamera);
     return dist > radius && pVw->y > 0.0f ? 240.0f * radius / (dist * pVw->y) : 240.0f;
 }
@@ -569,6 +651,15 @@ PortEntityScope PortEnterEntity(CEntity *pEntity)
 {
     if (!PortVisibilityCounting())
         return PortVisibilityEnter(NULL, NULL, PORT_ENTITY_REST, 0.0f);
+    // task-6.71: this call's cost, sampled
+    unsigned long long span = PortVisibilitySpanBegin(PORT_SPAN_ENTER);
+    // task-6.71: nested call, scope unchanged
+    // - CEntity::Render inside RenderOneNonRoad
+    if (PortVisibilityEntered(pEntity)) {
+        PortEntityScope same = PortVisibilityEnter(pEntity, NULL, PORT_ENTITY_REST, 0.0f);
+        PortVisibilitySpanEnd(PORT_SPAN_ENTER, span);
+        return same;
+    }
     PortEntityClass entityClass = PORT_ENTITY_DETAIL;
     if (pEntity->GetIsTypePed())
         entityClass = PORT_ENTITY_CHARACTER;
@@ -587,6 +678,7 @@ PortEntityScope PortEnterEntity(CEntity *pEntity)
         PortVisibilityVehicleDistance((pEntity->GetPosition() - TheCamera.GetPosition()).Magnitude(),
                                       pEntity->GetModelIndex(), pVehicleInfo->GetGameName());
     }
+    PortVisibilitySpanEnd(PORT_SPAN_ENTER, span);
     return outer;
 }
 #endif
@@ -1308,6 +1400,8 @@ void CRenderer::ScanSectorList(Int32 BlockX, Int32 BlockY)
                 pEntity->m_nFlags.bOffscreen = false;
 
 #ifdef PLATFORM_3DS
+                // task-6.73: bound sphere kept until the end
+                CEntity::PortDecisionBegin();
                 // task-6.35: count this decision's tests
                 PortVisibilityTest(true);
                 PORT_VIS_DECISION(PORT_UPDATE_COUNT_VIS_DECISIONS);
@@ -1377,6 +1471,9 @@ void CRenderer::ScanSectorList(Int32 BlockX, Int32 BlockY)
                     break;
                 }
                 PORT_VIS_DECISION_END();
+#ifdef PLATFORM_3DS
+                CEntity::PortDecisionEnd();
+#endif
             }
         }
         ppPtrListArray++;
@@ -1419,6 +1516,8 @@ void CRenderer::ScanBigBuildingList(Int32 BlockX, Int32 BlockY)
             pEntity->SetScanCode(CWorld::GetCurrentScanCode());
 
 #ifdef PLATFORM_3DS
+            // task-6.73: bound sphere kept until the end
+            CEntity::PortDecisionBegin();
             // task-6.35: count this decision's tests
             PortVisibilityTest(true);
             PORT_VIS_DECISION(PORT_UPDATE_COUNT_VIS_LOD_DECISIONS);
@@ -1448,6 +1547,9 @@ void CRenderer::ScanBigBuildingList(Int32 BlockX, Int32 BlockY)
                 break;
             }
             PORT_VIS_DECISION_END();
+#ifdef PLATFORM_3DS
+            CEntity::PortDecisionEnd();
+#endif
         }
     }
 }

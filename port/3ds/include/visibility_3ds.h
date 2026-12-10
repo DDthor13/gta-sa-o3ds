@@ -57,6 +57,17 @@ class CEntity;
 // Game renderer: class and projected size, then Enter
 PortEntityScope PortEnterEntity(CEntity *entity);
 
+// task-6.71: timed spans, entity parts builds
+enum PortVisibilitySpan {
+    // PortEnterEntity, one call in 8
+    PORT_SPAN_ENTER,
+    // Atomic or clump render of a timed entity
+    PORT_SPAN_RENDER,
+    // Far models' camera end and begin, each
+    PORT_SPAN_CAMERA,
+    PORT_SPANS
+};
+
 #ifdef GTASA_3DS_COUNTERS
 bool PortVisibilityCounting();
 // Brackets one entity's visibility decision
@@ -80,6 +91,10 @@ void PortVisibilityModelTriangles(int triangles);
 void PortVisibilityVehicleDistance(float metres, int model, const char *name);
 // task-6.79: part drawing now; returns the outer one
 int PortVisibilityVehiclePart(int part);
+// task-6.71: entity already entered, nested call
+bool PortVisibilityEntered(const void *entity);
+// task-6.72: one frame's render-list checksums
+void PortVisibilityRenderList(unsigned long mapSum, unsigned long restSum);
 #else
 static inline bool PortVisibilityCounting()
 {
@@ -106,6 +121,23 @@ static inline int PortVisibilityVehiclePart(int)
 {
     return PORT_VEHICLE_OTHER;
 }
+static inline bool PortVisibilityEntered(const void *)
+{
+    return false;
+}
+static inline void PortVisibilityRenderList(unsigned long, unsigned long) {}
+#endif
+
+#ifdef GTASA_3DS_ENTITY_PARTS
+// task-6.71: start tick, 0 when not timed
+unsigned long long PortVisibilitySpanBegin(int span);
+void PortVisibilitySpanEnd(int span, unsigned long long start);
+#else
+static inline unsigned long long PortVisibilitySpanBegin(int)
+{
+    return 0;
+}
+static inline void PortVisibilitySpanEnd(int, unsigned long long) {}
 #endif
 
 // task-6.79: one part for a block

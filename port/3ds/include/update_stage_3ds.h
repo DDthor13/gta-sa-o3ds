@@ -67,6 +67,11 @@ enum PortUpdateStage {
     PORT_UPDATE_VIS_LOD,
     // Empty part per timed decision: one switch pair's cost
     PORT_UPDATE_VIS_EMPTY,
+    // task-6.74: inside the occlusion test, sampled
+    // Area and behind tests of one occluder
+    PORT_UPDATE_VIS_OCC_AREA,
+    // Bounding-box corner path of one occluder
+    PORT_UPDATE_VIS_OCC_CORNERS,
 #ifdef GTASA_3DS_COLL_PARTS
     // task-6.81: collision callers, their own code
     // - one call in PORT_COLL_SAMPLE_EVERY is timed
