@@ -34,6 +34,7 @@
 #include "stream_counters_3ds.h"
 #include "texcache_reader_3ds.h"
 #include "vertex_path_3ds.h"
+#include "view_aspect_3ds.h"
 #include "visibility_3ds.h"
 
 extern "C" {
@@ -380,6 +381,8 @@ RwUInt32 frameSerial;
 size_t transientUsed;
 size_t transientPeak;
 C3D_Mtx im2dProjection;
+float im2dProjectionLeft = 0.0f;
+float im2dProjectionRight = DISPLAY_WIDTH;
 C3D_Tex whiteTexture;
 RenderState state;
 NativeState native;
@@ -2179,11 +2182,33 @@ shaderProgram_s *WorldVariantProgram()
     return &worldProgram;
 }
 
+void UpdateIm2DProjection()
+{
+    float left;
+    float right;
+    PortHudSqueezeRange(DISPLAY_WIDTH, DISPLAY_HEIGHT, PortHudFrontendActive(), &left, &right);
+    if (left == im2dProjectionLeft && right == im2dProjectionRight)
+        return;
+
+    Mtx_OrthoTilt(&im2dProjection, left, right, 240.0f, 0.0f, 0.0f, 1.0f, true);
+    im2dProjectionLeft = left;
+    im2dProjectionRight = right;
+    if (activeProgram != PROGRAM_IM2D) {
+        projectionProgram = PROGRAM_NONE;
+        return;
+    }
+    SetMatrixUniform(projectionUniform, &im2dProjection, 4);
+    projectionProgram = PROGRAM_IM2D;
+    PortCountersUniforms(4);
+}
+
 // Programs share one DVLP: switching skips code upload
 // - the shared projection register is reloaded
 // - attribute layouts differ per program
 void UseProgram(ShaderProgram program)
 {
+    if (program == PROGRAM_IM2D)
+        UpdateIm2DProjection();
     if (program == activeProgram)
         return;
     // task-6.46: citro3d binds programs
@@ -2328,6 +2353,8 @@ bool InitializeGraphics()
     // Mtx_OrthoTilt(&im2dProjection, 0.0f, 400.0f, 0.0f, 240.0f, 0.0f, 1.0f, true);
     // RenderWare screen space: y grows downward
     Mtx_OrthoTilt(&im2dProjection, 0.0f, 400.0f, 240.0f, 0.0f, 0.0f, 1.0f, true);
+    im2dProjectionLeft = 0.0f;
+    im2dProjectionRight = DISPLAY_WIDTH;
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &im2dProjection);
 
     // task-6.16: superseded
@@ -5155,6 +5182,7 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         InvalidateNativeState();
         BeginDirectFrame();
         C3D_RenderTargetClear(topTarget, C3D_CLEAR_ALL, BEGIN_CLEAR_COLOUR, 0);
+        UpdateIm2DProjection();
         // The GPU finished reading the ring
         transientUsed = 0;
         frameMeshBytes = 0;

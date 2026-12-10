@@ -12,6 +12,7 @@ void PortHudLayoutSetMode(int mode);
 int PortHudLayoutMode();
 float PortHudMultX(float screenWidth, float screenHeight, bool frontend);
 float PortHudCanvasLeft(float screenWidth, float screenHeight, bool frontend);
+void PortHudSqueezeRange(float screenWidth, float screenHeight, bool frontend, float *left, float *right);
 void PortHudCanvasSpan(float *left, float *right, float screenWidth, float screenHeight, bool frontend);
 bool PortHudFrontendActive();
 

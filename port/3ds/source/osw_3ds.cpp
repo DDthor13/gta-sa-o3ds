@@ -90,7 +90,9 @@ RwBool dontCreateVideoPlayer = TRUE;
 
 bool PortHudFrontendActive()
 {
-    return FrontEndMenuManager.m_field5c != false;
+    // task-6.118: superseded
+    // return FrontEndMenuManager.m_field5c != false;
+    return FrontEndMenuManager.m_field5c != false || CLoadingScreen::IsActive();
 }
 
 extern "C" {
