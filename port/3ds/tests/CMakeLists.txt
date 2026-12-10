@@ -113,6 +113,12 @@ target_include_directories(texcache_test PRIVATE ../../../thirdparty/rg_etc1)
 target_link_libraries(texcache_test PRIVATE gtasa_texcache)
 add_test(NAME texcache COMMAND texcache_test)
 
+# task-6.57: geometry cache container
+add_executable(geocache_test geocache.cpp)
+target_compile_features(geocache_test PRIVATE cxx_std_98)
+target_link_libraries(geocache_test PRIVATE gtasa_texcache)
+add_test(NAME geocache COMMAND geocache_test)
+
 # task-6.86: fast ETC1 encoder
 add_executable(etc1_fast_test etc1_fast.cpp)
 target_compile_features(etc1_fast_test PRIVATE cxx_std_98)
