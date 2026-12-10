@@ -16,6 +16,7 @@
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "draw_distance_3ds.h"
+#include "gamma_3ds.h"
 #include "vehicle_lod_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "grass_3ds.h"
@@ -876,7 +877,9 @@ const char *PortControlName(e_ControllerAction action, Int32 joyButton)
 CGamma::CGamma() {}
 CGamma::~CGamma() {}
 void CGamma::init() { m_field0 = 0; }
-void CGamma::setGamma(float, bool) {}
+// task-6.101: superseded, the setting had no effect
+// void CGamma::setGamma(float, bool) {}
+void CGamma::setGamma(float fGamma, bool bApply) { PortGammaSet(fGamma, bApply); }
 
 CJoySticks::CJoySticks()
 {

@@ -107,6 +107,11 @@ target_compile_features(gpu_release_3ds_test PRIVATE cxx_std_98)
 target_include_directories(gpu_release_3ds_test PRIVATE ../source)
 add_test(NAME gpu_release_3ds COMMAND gpu_release_3ds_test)
 
+add_executable(gamma_3ds_test gamma_3ds.cpp)
+target_compile_features(gamma_3ds_test PRIVATE cxx_std_98)
+target_include_directories(gamma_3ds_test PRIVATE ../source)
+add_test(NAME gamma_3ds COMMAND gamma_3ds_test)
+
 add_executable(heap_split_3ds_test heap_split_3ds.cpp ../source/heap_split_3ds.cpp)
 target_compile_features(heap_split_3ds_test PRIVATE cxx_std_98)
 target_include_directories(heap_split_3ds_test PRIVATE ../include ../source)
