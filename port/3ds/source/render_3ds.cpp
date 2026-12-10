@@ -312,6 +312,8 @@ RenderState state;
 NativeState native;
 bool graphicsOpen;
 bool frameActive;
+// task-6.71: this frame draws on topTarget
+bool topBound;
 unsigned presentedFrames;
 // task-6.32: blank count the next frame starts at
 u32 nextFrameVBlank;
@@ -1606,6 +1608,7 @@ void ShutdownGraphics()
     gfxExit();
     graphicsOpen = false;
     frameActive = false;
+    topBound = false;
 }
 
 GPU_BLENDFACTOR BlendFactor(RwBlendFunction blend)
@@ -3230,6 +3233,7 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     for (int eye = 0; !direct.active && eye < view.eyes; eye++) {
         if (view.eyes > 1) {
             C3D_FrameDrawOn(view.target[eye]);
+            topBound = false;
             C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &view.projection[eye]);
         }
         C3D_DrawElements(mesh.primitive, (int)mesh.numIndices, C3D_UNSIGNED_SHORT, mesh.indices);
@@ -3624,6 +3628,7 @@ RwBool RasterShow(void *, void *, RwInt32)
         // PortCountersFramePresent(ending, PortCountersNow(), commandBytes);
         PortCountersFramePresent(ending, PortCountersNow(), commandBytes, latched - latch);
         frameActive = false;
+        topBound = false;
         // task-6.1: superseded
         // if (presentedFrames < 1) {
         //     presentedFrames++;
@@ -3641,6 +3646,14 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
 {
     if (!graphicsOpen)
         return FALSE;
+    // task-6.71: re-begin on the bound target
+    // - no handover, no framebuffer flush
+    // - the far models' camera pairs
+    if (frameActive && topBound && direct.active) {
+        if (cameraIn)
+            SetupView((RwCamera *)cameraIn);
+        return TRUE;
+    }
     // task-6.46: citro3d switches targets
     ExitDirect();
     if (!frameActive) {
@@ -3671,6 +3684,7 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         memset(&debugFilter, 0, sizeof(debugFilter));
     }
     C3D_FrameDrawOn(topTarget);
+    topBound = true;
     // task-6.16: superseded
     // C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &im2dProjection);
     if (cameraIn)
@@ -3689,6 +3703,8 @@ RwBool CameraClear(void *, void *colorIn, RwInt32 mode)
     FlushColourFilter();
     // task-6.46: a clear splits citro3d's frame
     ExitDirect();
+    // task-6.71: next begin binds again
+    topBound = false;
     RwRGBA *color = (RwRGBA *)colorIn;
     RwUInt32 clearColor = ((RwUInt32)color->red << 24) | ((RwUInt32)color->green << 16) |
                           ((RwUInt32)color->blue << 8) | color->alpha;

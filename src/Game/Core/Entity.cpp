@@ -984,10 +984,17 @@ void CEntity::Render()
 #endif
 
     m_nFlags.bImBeingRendered = true;
+#ifdef PLATFORM_3DS
+    // task-6.71: render call of a timed entity
+    unsigned long long renderSpan = PortVisibilitySpanBegin(PORT_SPAN_RENDER);
+#endif
     if (RwObjectGetType(m_pRwObject) == rpATOMIC)
         RpAtomicRender((RpAtomic *)m_pRwObject);
     else
         RpClumpRender((RpClump *)m_pRwObject);
+#ifdef PLATFORM_3DS
+    PortVisibilitySpanEnd(PORT_SPAN_RENDER, renderSpan);
+#endif
 
     CStreaming::RenderEntity(m_pLastRenderedLink);
 

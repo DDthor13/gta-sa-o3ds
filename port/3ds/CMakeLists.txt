@@ -9,6 +9,8 @@ option(GTASA_3DS_UPDATE_STAGES "Time the game update per subsystem in test build
 option(GTASA_3DS_VIS_PARTS "Time render-list decisions in test builds" OFF)
 # task-6.56: needs the counters
 option(GTASA_3DS_RENDER_STAGES "Time the render part of the frame per stage in test builds" ON)
+# task-6.71: needs the render stages
+option(GTASA_3DS_ENTITY_PARTS "Time map model entities in parts in test builds" OFF)
 set(GTASA_3DS_TEST_GRANT_MIB 0 CACHE STRING "Test builds: pretend the memory grant is this many MiB; 0 is off")
 set(GTASA_3DS_RENDER_DEBUG 0 CACHE STRING "Test builds: world colour debug mode (render_3ds.cpp); 0 is off")
 
@@ -68,6 +70,9 @@ if(GTASA_3DS_COUNTERS)
   endif()
   if(GTASA_3DS_RENDER_STAGES)
     target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_RENDER_STAGES=1)
+    if(GTASA_3DS_ENTITY_PARTS)
+      target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_ENTITY_PARTS=1)
+    endif()
   endif()
 endif()
 if(GTASA_3DS_TEST_GRANT_MIB GREATER 0)
