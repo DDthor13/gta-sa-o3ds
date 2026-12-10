@@ -150,7 +150,14 @@ RwBool CGrassRenderer::DrawTriPlants(PPTriPlant *triPlants, RwInt32 numTriPlants
             farDist = m_farDist * 0.5f;
         }
 
+#ifdef PLATFORM_3DS
+        // task-6.115: a test script step's reach
+        float fadeLength = GRASS_FAR_FADE_DIST;
+        PortGrassReach(&farDist, &fadeLength);
+        const float farFadeLimit = farDist + fadeLength;
+#else
         const float farFadeLimit = farDist + GRASS_FAR_FADE_DIST;
+#endif
 
         if (dist > farFadeLimit)
         {
@@ -172,7 +179,11 @@ RwBool CGrassRenderer::DrawTriPlants(PPTriPlant *triPlants, RwInt32 numTriPlants
             PCcolour.alpha = srcAlpha;
         else
         {
+#ifdef PLATFORM_3DS
+            int32 alpha = CMaths::Floor((farFadeLimit - dist) / fadeLength * srcAlpha);
+#else
             int32 alpha = CMaths::Floor((farFadeLimit - dist) / GRASS_FAR_FADE_DIST * srcAlpha);
+#endif
             // #4452: the alpha and intensity clamp to a byte's 255
             alpha = CMaths::Min(alpha, 255.0f);
             alpha = CMaths::Max(alpha, 0.0f);

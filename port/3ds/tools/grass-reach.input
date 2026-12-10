@@ -1,0 +1,129 @@
+# Test input script: the grass reach on the legs of red.1000,
+# flint.1000 and wet.1000 of woods-console.input, one start. Each
+# leg: warp to its start and sweep its 250 m four times, unlabelled,
+# then at the game's reach (PLACE.b1), the PC's Medium reach
+# (greach 30 50, PLACE.med) and the game's reach again (PLACE.b2).
+# A snap of 1 s standing at the leg's end follows each (PLACE.b1.v,
+# PLACE.med.v, PLACE.b2.v): a sweep ends on arrival, so a held "-"
+# step makes the second. wet1000 is the Red County leg in rain
+# (weather 16). quit ends the run. Use: console-deploy.py --script
+#      FILE, or emulator-run.py --hold-until 'clean exit'
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+#      (--repeatable for pictures).
+0      -
+10     time 12:00
+20     weather 14
+30     warp 669 222 270 24
+2030   snap -
+2040   sweep 686 223 30
+2728   sweep 736 213 30
+4548   sweep 813 214 30
+7235   sweep 856 223 30
+8820   sweep 913 200 30
+11169  greach 0 0  # the game's reach
+11179  warp 669 222 270 24
+13179  snap -
+13189  sweep 686 223 30
+13877  sweep 736 213 30
+15697  sweep 813 214 30
+18384  sweep 856 223 30
+19969  sweep 913 200 30 red1000.b1
+22138  -
+23138  snap red1000.b1.v
+23328  greach 30 50  # the PC's Medium reach
+23338  warp 669 222 270 24
+25338  snap -
+25348  sweep 686 223 30
+26036  sweep 736 213 30
+27856  sweep 813 214 30
+30543  sweep 856 223 30
+32128  sweep 913 200 30 red1000.med
+34297  -
+35297  snap red1000.med.v
+35487  greach 0 0  # the game's reach
+35497  warp 669 222 270 24
+37497  snap -
+37507  sweep 686 223 30
+38195  sweep 736 213 30
+40015  sweep 813 214 30
+42702  sweep 856 223 30
+44287  sweep 913 200 30 red1000.b2
+46456  -
+47456  snap red1000.b2.v
+47646  weather 14
+47656  warp -412 -1686 90 14
+49656  snap -
+49666  sweep -455 -1684 30
+51221  sweep -492 -1667 30
+52699  sweep -539 -1612 30
+55231  sweep -564 -1604 30
+56226  sweep -632 -1599 30
+58799  greach 0 0  # the game's reach
+58809  warp -412 -1686 90 14
+60809  snap -
+60819  sweep -455 -1684 30
+62374  sweep -492 -1667 30
+63852  sweep -539 -1612 30
+66384  sweep -564 -1604 30
+67379  sweep -632 -1599 30 flint1000.b1
+69772  -
+70772  snap flint1000.b1.v
+70962  greach 30 50  # the PC's Medium reach
+70972  warp -412 -1686 90 14
+72972  snap -
+72982  sweep -455 -1684 30
+74537  sweep -492 -1667 30
+76015  sweep -539 -1612 30
+78547  sweep -564 -1604 30
+79542  sweep -632 -1599 30 flint1000.med
+81935  -
+82935  snap flint1000.med.v
+83125  greach 0 0  # the game's reach
+83135  warp -412 -1686 90 14
+85135  snap -
+85145  sweep -455 -1684 30
+86700  sweep -492 -1667 30
+88178  sweep -539 -1612 30
+90710  sweep -564 -1604 30
+91705  sweep -632 -1599 30 flint1000.b2
+94098  -
+95098  snap flint1000.b2.v
+95288  weather 16
+95298  warp 669 222 270 24
+97298  snap -
+97308  sweep 686 223 30
+97996  sweep 736 213 30
+99816  sweep 813 214 30
+102503 sweep 856 223 30
+104088 sweep 913 200 30
+106437 greach 0 0  # the game's reach
+106447 warp 669 222 270 24
+108447 snap -
+108457 sweep 686 223 30
+109145 sweep 736 213 30
+110965 sweep 813 214 30
+113652 sweep 856 223 30
+115237 sweep 913 200 30 wet1000.b1
+117406 -
+118406 snap wet1000.b1.v
+118596 greach 30 50  # the PC's Medium reach
+118606 warp 669 222 270 24
+120606 snap -
+120616 sweep 686 223 30
+121304 sweep 736 213 30
+123124 sweep 813 214 30
+125811 sweep 856 223 30
+127396 sweep 913 200 30 wet1000.med
+129565 -
+130565 snap wet1000.med.v
+130755 greach 0 0  # the game's reach
+130765 warp 669 222 270 24
+132765 snap -
+132775 sweep 686 223 30
+133463 sweep 736 213 30
+135283 sweep 813 214 30
+137970 sweep 856 223 30
+139555 sweep 913 200 30 wet1000.b2
+141724 -
+142724 snap wet1000.b2.v
+147614 quit

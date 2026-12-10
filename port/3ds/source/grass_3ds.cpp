@@ -111,6 +111,9 @@ struct KeptDraw {
 };
 
 PortGrassMode mode = PORT_GRASS_RUNS;
+// task-6.115: script reach, zero end when unset
+float reachStart;
+float reachEnd;
 // Between Begin and Flush in a drawable frame
 bool active;
 // Vertices of the queued plants, one block
@@ -817,6 +820,21 @@ void PortGrassSetMode(PortGrassMode grassMode)
         mode = PORT_GRASS_RUNS;
     if (mode == PORT_GRASS_KEPT)
         PortRenderSetTransientBytes(KEPT_TRANSIENT_BYTES);
+}
+
+void PortGrassSetReach(float fadeStart, float fadeEnd)
+{
+    reachStart = fadeStart;
+    reachEnd = fadeEnd;
+}
+
+bool PortGrassReach(float *fadeStart, float *fadeLength)
+{
+    if (reachEnd <= 0.0f)
+        return false;
+    *fadeStart = reachStart;
+    *fadeLength = reachEnd - reachStart;
+    return true;
 }
 
 void PortGrassBegin()
