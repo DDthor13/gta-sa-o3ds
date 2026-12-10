@@ -46,6 +46,8 @@ const char DRAW_DISTANCE_FILE[] = "sdmc:/3ds/gtasa/user/draw-distance";
 const char VEHICLE_LOD_FILE[] = "sdmc:/3ds/gtasa/user/vehicle-lod";
 // task-6.79: low-detail vehicles draw their wheels
 const char VEHICLE_FAR_WHEELS_MARKER[] = "sdmc:/3ds/gtasa/user/vehicle-far-wheels";
+// task-6.83: each wheel its own draws
+const char VEHICLE_WHEELS_APART_MARKER[] = "sdmc:/3ds/gtasa/user/vehicle-wheels-apart";
 // task-6.49: texture and streaming caps, MiB
 const char MEMORY_CAPS_FILE[] = "sdmc:/3ds/gtasa/user/memory-caps";
 // task-6.34: CD-order, unbounded streaming for comparison
@@ -359,6 +361,11 @@ bool PortTestGrassGroupedRequested()
 bool PortTestVehicleFarWheelsRequested()
 {
     return access(VEHICLE_FAR_WHEELS_MARKER, F_OK) == 0;
+}
+
+bool PortTestVehicleWheelsApartRequested()
+{
+    return access(VEHICLE_WHEELS_APART_MARKER, F_OK) == 0;
 }
 
 bool PortTestGrassKeptRequested()

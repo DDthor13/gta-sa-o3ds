@@ -281,6 +281,10 @@ shaderProgram_s worldProgram;
 shaderProgram_s grassProgram;
 bool grassProgramReady;
 int grassBendUniform = -1;
+// task-6.83: wheels 1-6 of a set, after normalMatrix
+// - not marked: written before each set draw
+// - no program's constants share their registers
+int wheelRowsUniform = -1;
 ShaderProgram activeProgram;
 ShaderProgram projectionProgram;
 WorldUniforms worldUniforms;
@@ -1462,6 +1466,10 @@ void FindWorldUniforms()
     worldUniforms.projection = WorldUniform("projection");
     worldUniforms.modelview = WorldUniform("modelview");
     worldUniforms.normalMatrix = WorldUniform("normalMatrix");
+    // task-6.83: usable only right after the object rows
+    wheelRowsUniform = WorldUniform("wheelRows");
+    if (wheelRowsUniform != worldUniforms.normalMatrix + 3 || worldUniforms.normalMatrix != worldUniforms.modelview + 4)
+        wheelRowsUniform = -1;
     worldUniforms.lightDirection = WorldUniform("lightDirection");
     worldUniforms.lightColor = WorldUniform("lightColor");
     worldUniforms.ambient = WorldUniform("ambient");
@@ -3015,6 +3023,63 @@ void PortRenderSetObject(const RwMatrix *ltm)
         translation[2] += ltm->pos.z;
     }
     SetObjectMatrix(model, translation);
+}
+
+// task-6.83: each wheel's rows, as SetObjectMatrix
+// - modelview rows 0-3, normal rows 4-6, per wheel
+// - one write; spinning wheels change every frame
+void PortRenderSetWheelSet(const RwMatrix *const *ltms, int count)
+{
+    if (count < 1 || count > PORT_MAX_WHEEL_SET || wheelRowsUniform < 0)
+        return;
+    C3D_FVec rows[PORT_MAX_WHEEL_SET * 7];
+    for (int k = 0; k < count; k++) {
+        const RwMatrix *ltm = ltms[k];
+        const RwV3d *axes[3] = {&ltm->right, &ltm->up, &ltm->at};
+        float model[3][3];
+        for (int j = 0; j < 3; j++) {
+            model[j][0] = axes[j]->x;
+            model[j][1] = axes[j]->y;
+            model[j][2] = axes[j]->z;
+        }
+        float translation[3] = {-view.origin.x + ltm->pos.x, -view.origin.y + ltm->pos.y,
+                                -view.origin.z + ltm->pos.z};
+        C3D_FVec *slot = rows + k * 7;
+        for (int i = 0; i < 3; i++) {
+            float m[4];
+            for (int j = 0; j < 3; j++)
+                m[j] = view.rotation[i][0] * model[j][0] + view.rotation[i][1] * model[j][1] +
+                       view.rotation[i][2] * model[j][2];
+            m[3] = view.rotation[i][0] * translation[0] + view.rotation[i][1] * translation[1] +
+                   view.rotation[i][2] * translation[2];
+            slot[i].x = m[0];
+            slot[i].y = m[1];
+            slot[i].z = m[2];
+            slot[i].w = m[3];
+            slot[4 + i].x = model[0][i];
+            slot[4 + i].y = model[1][i];
+            slot[4 + i].z = model[2][i];
+            slot[4 + i].w = 0.0f;
+        }
+        slot[3].x = 0.0f;
+        slot[3].y = 0.0f;
+        slot[3].z = 0.0f;
+        slot[3].w = 1.0f;
+    }
+    SetFloatUniforms(wheelRowsUniform, rows, count * 7);
+    PortCountersUniforms(count * 7);
+}
+
+bool PortRenderWheelSetsReady()
+{
+    return wheelRowsUniform >= 0;
+}
+
+// task-6.83: blending, as ApplyRenderState decides
+bool PortRenderTextureAlpha(RwTexture *texture)
+{
+    RasterData *data = texture ? GetRasterData(RwTextureGetRaster(texture)) : NULL;
+    return data && data->alpha;
 }
 
 void PortRenderSetCameraRelative()

@@ -103,6 +103,7 @@ SWITCHES = {
     "draw-distance": ("scale", "draw distance scale, 0.3 to 1.0 (default 1.0)"),
     "vehicle-lod": ("scale", "vehicle low-detail switch scale, 0.3 to 1.0 (default 0.536)"),
     "vehicle-far-wheels": ("marker", "low-detail vehicles draw their wheels, as on PC"),
+    "vehicle-wheels-apart": ("marker", "each wheel of a vehicle is drawn on its own"),
     "stream-legacy": ("marker", "streams in CD order without a frame budget"),
     "draw-cost-whole": ("marker", "times every world node whole for the draw cost lines"),
     "skin-inline": ("marker", "skins on the main thread, no core 2 worker"),

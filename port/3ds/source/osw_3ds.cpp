@@ -90,6 +90,7 @@ bool PortTestDrawCostWholeRequested();
 int PortReadDrawDistanceFile(char *text, unsigned size);
 int PortReadVehicleLodFile(char *text, unsigned size);
 bool PortTestVehicleFarWheelsRequested();
+bool PortTestVehicleWheelsApartRequested();
 bool PortTestDrawCitro3dRequested();
 bool PortTestDrawCompareRequested();
 void PortRenderSetDirectDraws(bool enabled);
@@ -547,6 +548,10 @@ void TestInputCommandUpdate()
         case PORT3DS_SCRIPT_VEHICLE_WHEELS:
             PortVehicleLodSetFarWheels(step.args[0] != 0);
             PortDiagEvent("vehicle far wheels", step.args[0] ? "drawn script" : "skipped script");
+            break;
+        case PORT3DS_SCRIPT_WHEEL_SETS:
+            PortVehicleLodSetWheelSets(step.args[0] != 0);
+            PortDiagEvent("vehicle wheel sets", step.args[0] ? "on script" : "off script");
             break;
         }
     }
@@ -1032,6 +1037,11 @@ int main(int, char **)
     if (farWheels)
         PortDiagEvent("test switch", "vehicle far wheels");
     PortVehicleLodSetFarWheels(farWheels);
+    // task-6.83: wheels apart, as before
+    bool wheelsApart = PortTestVehicleWheelsApartRequested();
+    if (wheelsApart)
+        PortDiagEvent("test switch", "vehicle wheels apart");
+    PortVehicleLodSetWheelSets(!wheelsApart);
     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR) {
         PortDiagFailure("startup initialize", "rsINITIALIZE", 0);
         return 1;

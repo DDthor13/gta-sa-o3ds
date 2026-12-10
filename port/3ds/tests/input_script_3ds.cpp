@@ -248,11 +248,23 @@ static void CheckVehicleWheels()
     CHECK(Port3dsParseInputScript("0 vwheels\n", &script) == 1);
 }
 
+// task-6.83: wheels apart or as sets, 0 or 1
+static void CheckWheelSets()
+{
+    CHECK(Port3dsParseInputScript("0 wsets 0\n10 WSETS 1\n", &script) == 0);
+    CHECK(script.count == 2);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_WHEEL_SETS && script.steps[0].args[0] == 0);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_WHEEL_SETS && script.steps[1].args[0] == 1);
+    CHECK(Port3dsParseInputScript("0 wsets 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 wsets\n", &script) == 1);
+}
+
 int main()
 {
     CheckCommands();
     CheckVehicleLod();
     CheckVehicleWheels();
+    CheckWheelSets();
     CheckSteer();
     CheckParse();
     CheckEveryButtonName();

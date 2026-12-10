@@ -416,6 +416,12 @@ RpAtomic *CVisibilityPlugins::RenderWheelAtomicCB(RpAtomic *pAtomic)
         if (gVehicleDistanceFromCamera >= (big ? ms_bigVehicleLod0Dist : ms_vehicleLod0Dist))
             return pAtomic;
     }
+    // task-6.83: the first wheel draws them all
+    if (!PortVehicleWheelSetBegin(pAtomic))
+        return pAtomic;
+    AtomicDefaultRenderCallBack(pAtomic);
+    PortVehicleWheelSetEnd();
+    return pAtomic;
 #endif
     AtomicDefaultRenderCallBack(pAtomic);
     return pAtomic;

@@ -34,6 +34,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_VEHICLE_LOD,
     // task-6.79: vwheels 0|1: low-detail vehicles' wheels
     PORT3DS_SCRIPT_VEHICLE_WHEELS,
+    // task-6.83: wsets 0|1: wheels apart or as sets
+    PORT3DS_SCRIPT_WHEEL_SETS,
 };
 
 struct Port3dsScriptStep
