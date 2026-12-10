@@ -48,6 +48,8 @@ const char VEHICLE_FAR_WHEELS_MARKER[] = "sdmc:/3ds/gtasa/user/vehicle-far-wheel
 const char MEMORY_CAPS_FILE[] = "sdmc:/3ds/gtasa/user/memory-caps";
 // task-6.34: CD-order, unbounded streaming for comparison
 const char STREAM_LEGACY_MARKER[] = "sdmc:/3ds/gtasa/user/stream-legacy";
+// task-6.84: start as if no texture cache
+const char TEXCACHE_OFF_MARKER[] = "sdmc:/3ds/gtasa/user/texcache-off";
 const size_t MAX_CACHED_DIRECTORIES = 64;
 const size_t MAX_CACHED_DIRECTORY_ENTRIES = 2048;
 const size_t MAX_CACHED_PATH_LENGTH = 1024;
@@ -315,6 +317,12 @@ bool PortTestIm2DCompareRequested()
 bool PortTestStreamLegacyRequested()
 {
     return access(STREAM_LEGACY_MARKER, F_OK) == 0;
+}
+
+// task-6.84: every texture through the decoder
+bool PortTestTexCacheOffRequested()
+{
+    return access(TEXCACHE_OFF_MARKER, F_OK) == 0;
 }
 
 bool PortTestCore0Requested()
