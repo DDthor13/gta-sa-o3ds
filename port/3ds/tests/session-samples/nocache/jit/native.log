@@ -1,0 +1,64 @@
+[4005871426210] startup: native citro3d
+[4005871426231] build: 5ccd6f5e4 3dsx
+[4005871426247] memory grant: limit=126976 KiB used=9312 KiB granted=117664 KiB memtype=6 region=98304 KiB mode=full required=70656 KiB heap=56224 KiB linear=61440 KiB forced=0 KiB texturePool=32768 KiB streaming=20480 KiB
+[4005871426272] memory heap: startup static=9515508/12582912 appFree=4265607168 heapSize=57573376 linearSize=62914560 heap=33953 heapHW=34005/50331648 arena=40960 inUse=34520 free=6440 failed=0
+[4005871426272] memory streaming: startup resident=0 residentHW=0/20971520 buffers=0 buffersHW=0/3145728 rejected=0
+[4005871426272] memory decoder: startup decoder=0 decoderHW=0/4194304 rejected=0 stack=131072
+[4005871426272] memory renderer: startup texture=0 textureHW=0/33554432 queued=0 degraded=0/0 vram=0 vramHW=0 raster=0 rasterHW=0 target=0 targetHW=0/1048576
+[4005871426273] memory workers: startup stacks=0 stacksHW=0/524288 usedLast=0 usedHW=0 mainUsed=2784 mainHW=2784 mainSize=1048576 linearFree=61301760 vramFree=0
+[4005871426648] draw distance: 1.000 default
+[4005871426649] vehicle lod: 0.536 default
+[4005871426682] thread: reader on core 2 priority 0x2f
+[4005871429398] renderer: citro3d 400x240
+[4005871429573] texcache unavailable: texcache-off switch; textures decode
+[4005871429624] texcache: img hit=0 fallback=0; loose hit=0 fallback=0; textures cache=0 (0 KiB, 0 degraded) decoded=1 failed=0
+[4005871429625] memory heap: texcache static=9515508/12582912 appFree=4265607168 heapSize=57573376 linearSize=62914560 heap=4594868 heapHW=4595458/50331648 arena=4599808 inUse=4596968 free=2840 failed=0
+[4005871429625] memory streaming: texcache resident=0 residentHW=0/20971520 buffers=0 buffersHW=0/3145728 rejected=0
+[4005871429625] memory decoder: texcache decoder=0 decoderHW=0/4194304 rejected=0 stack=131072
+[4005871429625] memory renderer: texcache texture=1152 textureHW=1152/33554432 queued=0 degraded=0/0 vram=0 vramHW=0 raster=0 rasterHW=0 target=768000 targetHW=768000/1048576
+[4005871429625] memory workers: texcache stacks=65536 stacksHW=65536/524288 usedLast=0 usedHW=0 mainUsed=2784 mainHW=2784 mainSize=1048576 linearFree=57106304 vramFree=5523456
+[4005871430259] renderer: camera textures are placeholders without storage
+[4005871430345] memory heap: renderer static=9515508/12582912 appFree=4265607168 heapSize=57573376 linearSize=62914560 heap=4605247 heapHW=4867415/50331648 arena=4616192 inUse=4606912 free=9280 failed=0
+[4005871430346] memory streaming: renderer resident=0 residentHW=0/20971520 buffers=0 buffersHW=0/3145728 rejected=0
+[4005871430346] memory decoder: renderer decoder=0 decoderHW=0/4194304 rejected=0 stack=131072
+[4005871430346] memory renderer: renderer texture=1290368 textureHW=1290368/33554432 queued=0 degraded=0/0 vram=0 vramHW=0 raster=0 rasterHW=262144 target=768000 targetHW=768000/1048576
+[4005871430346] memory workers: renderer stacks=65536 stacksHW=65536/524288 usedLast=0 usedHW=0 mainUsed=4032 mainHW=4032 mainSize=1048576 linearFree=55817088 vramFree=5523456
+[4005871434922] renderer: frame presented
+[4005871434923] renderer: gx frames=1 last=2768 peak=2768/2097152 dropped=0
+[4005871434923] renderer: release pending=0 bytes=0 peak=0 peakBytes=0 released=0 waits=0
+[4005871434923] renderer: linear largestMesh=0 largestTexture=2097152 frameMeshes=0 room=38515584 texLinear=0 rejected=0 im2dRefused=0
+[4005871434923] texcache: frames img hit=0 fallback=0; loose hit=0 fallback=0; textures cache=0 (0 KiB, 0 degraded) decoded=94 failed=0
+[4005871445051] texcache: img hit=0 fallback=0; loose hit=0 fallback=0; textures cache=0 (0 KiB, 0 degraded) decoded=95 failed=0
+[4005871445051] memory heap: texcache static=9515508/12582912 appFree=4265607168 heapSize=57573376 linearSize=62914560 heap=4609496 heapHW=5130976/50331648 arena=4624384 inUse=4612240 free=12144 failed=0
+[4005871445051] memory streaming: texcache resident=0 residentHW=0/20971520 buffers=0 buffersHW=0/3145728 rejected=0
+[4005871445052] memory decoder: texcache decoder=0 decoderHW=0/4194304 rejected=0 stack=131072
+[4005871445052] memory renderer: texcache texture=2338944 textureHW=14397568/33554432 queued=1048576 degraded=0/0 vram=0 vramHW=0 raster=0 rasterHW=524288 target=768000 targetHW=768000/1048576
+[4005871445052] memory workers: texcache stacks=65536 stacksHW=65536/524288 usedLast=0 usedHW=0 mainUsed=4032 mainHW=4032 mainSize=1048576 linearFree=54768512 vramFree=5523456
+[4005871455421] renderer: gx frames=512 last=1056 peak=2768/2097152 dropped=0
+[4005871455422] renderer: release pending=0 bytes=0 peak=5 peakBytes=4194304 released=19 waits=4
+[4005871455422] renderer: linear largestMesh=0 largestTexture=2097152 frameMeshes=0 room=38515584 texLinear=0 rejected=0 im2dRefused=0
+[4005871455422] texcache: frames img hit=0 fallback=0; loose hit=0 fallback=0; textures cache=0 (0 KiB, 0 degraded) decoded=113 failed=0
+[4005871458431] stream slow: frame=26993.2 update=3484.3 render=73.0 end=227.7 convert=0x0.0 max=0.0/- inst=0x0.0 evict=0.0 sync=0.0 tex=5346.0 req=0 oldest=0
+[4005871458432] state: GS_INIT_ONCE
+[4005871458539] texcache: img hit=0 fallback=0; loose hit=0 fallback=0; textures cache=0 (0 KiB, 0 degraded) decoded=114 failed=0
+[4005871458539] memory heap: texcache static=9515508/12582912 appFree=4265607168 heapSize=57573376 linearSize=62914560 heap=4609536 heapHW=5134384/50331648 arena=4624384 inUse=4612288 free=12096 failed=0
+[4005871458539] memory streaming: texcache resident=0 residentHW=0/20971520 buffers=0 buffersHW=0/3145728 rejected=0
+[4005871458539] memory decoder: texcache decoder=0 decoderHW=0/4194304 rejected=0 stack=131072
+[4005871458539] memory renderer: texcache texture=2338944 textureHW=15446144/33554432 queued=1048576 degraded=0/0 vram=0 vramHW=0 raster=0 rasterHW=524288 target=768000 targetHW=768000/1048576
+[4005871458540] memory workers: texcache stacks=65536 stacksHW=65536/524288 usedLast=0 usedHW=0 mainUsed=4032 mainHW=4032 mainSize=1048576 linearFree=54768512 vramFree=5523456
+[4005871469004] audio ndspInit failed errno=-662657030 path=ndsp
+[4005871469004] thread: mixer on core 2 priority 0x2f
+[4005871469005] audio: silent mixer fallback: 32728 Hz; 24 channels; 48 KiB stream
+[4005871469006] thread: stream on core 2 priority 0x31
+[4005871469343] memory heap: init static=9515508/12582912 appFree=4265607168 heapSize=57573376 linearSize=62914560 heap=14218167 heapHW=14218327/50331648 arena=14249984 inUse=14221616 free=28368 failed=0
+[4005871469343] memory streaming: init resident=0 residentHW=0/20971520 buffers=0 buffersHW=0/3145728 rejected=0
+[4005871469343] memory decoder: init decoder=0 decoderHW=0/4194304 rejected=0 stack=131072
+[4005871469343] memory renderer: init texture=14397568 textureHW=15446144/33554432 queued=0 degraded=0/0 vram=0 vramHW=0 raster=0 rasterHW=524288 target=768000 targetHW=768000/1048576
+[4005871469344] memory workers: init stacks=278528 stacksHW=278528/524288 usedLast=0 usedHW=0 mainUsed=8704 mainHW=8704 mainSize=1048576 linearFree=42709888 vramFree=5523456
+[4005871469344] stream slow: frame=10911.9 update=3467.4 render=6.1 end=19.2 convert=0x0.0 max=0.0/- inst=0x0.0 evict=0.0 sync=0.0 tex=2672.9 req=0 oldest=0
+[4005871469344] state: GS_FRONTEND
+[4005871469368] memory heap: frontend static=9515508/12582912 appFree=4265607168 heapSize=57573376 linearSize=62914560 heap=14218167 heapHW=14218327/50331648 arena=14249984 inUse=14221616 free=28368 failed=0
+[4005871469368] memory streaming: frontend resident=0 residentHW=0/20971520 buffers=0 buffersHW=0/3145728 rejected=0
+[4005871469369] memory decoder: frontend decoder=0 decoderHW=0/4194304 rejected=0 stack=131072
+[4005871469369] memory renderer: frontend texture=14397568 textureHW=15446144/33554432 queued=0 degraded=0/0 vram=0 vramHW=0 raster=0 rasterHW=524288 target=768000 targetHW=768000/1048576
+[4005871469369] memory workers: frontend stacks=278528 stacksHW=278528/524288 usedLast=0 usedHW=0 mainUsed=8704 mainHW=8704 mainSize=1048576 linearFree=42709888 vramFree=5523456

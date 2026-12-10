@@ -168,6 +168,13 @@ static const float FALL_HURT_SPEED_DIE = -0.6f;
 const float BIKE_RIDING_SKILL_LIMIT = 1000.0f;
 
 #include "../Core/Main.h"
+#ifdef PLATFORM_3DS
+// task-6.92: update parts
+#include "update_stage_3ds.h"
+#else
+#define PORT_UPDATE_PART(stage, statement) statement
+#define PORT_UPDATE_PART_SCOPE(stage)
+#endif
 
 static CColPoint aTempPedColPts[MAX_COLLISION_POINTS];
 
@@ -1704,7 +1711,7 @@ void CPed::ProcessBuoyancy()
 // bFiringWeapon is the only place that gives the original's register for each flag word.
 void CPed::ProcessControl()
 {
-    m_PedAudioEntity.Service();
+    PORT_UPDATE_PART(PORT_UPDATE_AUDIO_ENTITY, m_PedAudioEntity.Service());
 
     if (IsPlayer())
     {
@@ -1860,7 +1867,7 @@ void CPed::ProcessControl()
         }
     }
 
-    GetPedIntelligence()->ProcessFirst();
+    PORT_UPDATE_PART(PORT_UPDATE_PED_SCAN, GetPedIntelligence()->ProcessFirst());
 
     if (!GetIsStanding() && m_vecMoveSpeed.z > 0.25)
     {
@@ -1878,7 +1885,7 @@ void CPed::ProcessControl()
         CPhysical::SkipPhysics();
     }
     else
-        CPhysical::ProcessControl();
+        PORT_UPDATE_PART(PORT_UPDATE_PED_PHYSICS, CPhysical::ProcessControl());
 
     RequestDelayedWeapon();
 
@@ -1887,7 +1894,7 @@ void CPed::ProcessControl()
     m_nPedFlags.bTestForBlockedPositions = false;
     m_nPedFlags.bFallenDown = false;
 
-    GetPedIntelligence()->Process();
+    PORT_UPDATE_PART(PORT_UPDATE_PED_AI, GetPedIntelligence()->Process());
 
     if (GetPedState() != PED_DEAD)
         CalculateNewVelocity();
@@ -1956,7 +1963,7 @@ void CPed::ProcessControl()
         !GetPedIntelligence()->GetTaskSwim())
         m_PedWeaponAudioEntity.AddAudioEvent(AUDIO_EVENT_WEAPON_CHAINSAW_IDLE);
 
-    m_PedWeaponAudioEntity.Service();
+    PORT_UPDATE_PART(PORT_UPDATE_AUDIO_ENTITY, m_PedWeaponAudioEntity.Service());
 }
 
 
@@ -3598,6 +3605,7 @@ void CPed::PreRender()
 // (docs/symptoms/2026-11-13-0426-a-vector-copied-*)
 void CPed::PreRenderAfterTest()
 {
+    PORT_UPDATE_PART_SCOPE(PORT_UPDATE_PRE_PED);
     if (GetPedIntelligence()->GetTaskSwim())
     {
         GetPedIntelligence()->GetTaskSwim()->ApplyRollAndPitch(this);

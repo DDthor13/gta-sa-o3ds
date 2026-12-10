@@ -86,6 +86,8 @@ static int ControlStage(CEntity *pEntity)
 #define PORT_UPDATE_END(name)
 #define PORT_UPDATE_COUNT(count)
 #define PORT_COLL_QUERY()
+// task-6.92: update parts
+#define PORT_UPDATE_PART_SCOPE(stage)
 #endif
 
 CPlayerInfo CWorld::Players[2];
@@ -2064,6 +2066,7 @@ void CWorld::ProcessAttachedEntities()
 
 void CWorld::ProcessPedsAfterPreRender()
 {
+    PORT_UPDATE_PART_SCOPE(PORT_UPDATE_PRE_AFTER);
     if (CTimer::bSkipProcessThisFrame)
         return;
 

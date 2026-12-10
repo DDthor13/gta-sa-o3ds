@@ -63,6 +63,13 @@
 #include "../Effects/fxSystem.h"
 #include "../RwStuff/handy.h"
 #include <rphanim.h>
+#ifdef PLATFORM_3DS
+// task-6.92: update parts
+#include "update_stage_3ds.h"
+#else
+#define PORT_UPDATE_PART_BEGIN(name, stage)
+#define PORT_UPDATE_PART_END(name)
+#endif
 
 // The original's .bss (c0afe0-c0b03c): CDecisionMakerTypes' m_types, ScriptReferenceIndex and m_bIsActive (defined
 // below, at Android's PedIntelligence.cpp:1690-1692), then m_pPedDecisionTypes, then the two with a zero initialiser in
@@ -3251,10 +3258,12 @@ void CPedIntelligence::Process()
 {
     g_LoadMonitor.StartTimer(ePedAI);
 
+    PORT_UPDATE_PART_BEGIN(scan, PORT_UPDATE_PED_SCAN);
     m_vehicleScanner.ScanForVehiclesInRange(*m_pPed);
     m_pedScanner.ScanForPedsInRange(*m_pPed);
 
     m_eventScanner.ScanForEvents(*m_pPed);
+    PORT_UPDATE_PART_END(scan);
 
     m_eventHandler.HandleEvents();
 
