@@ -33,6 +33,11 @@ set_property(TARGET view_aspect_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(view_aspect_3ds_test PRIVATE ../include)
 add_test(NAME view_aspect_3ds COMMAND view_aspect_3ds_test)
 
+add_executable(fx_fill_3ds_test fx_fill_3ds.cpp ../source/fx_fill_3ds.cpp)
+set_property(TARGET fx_fill_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(fx_fill_3ds_test PRIVATE ../include)
+add_test(NAME fx_fill_3ds COMMAND fx_fill_3ds_test)
+
 add_executable(repeatable_3ds_test repeatable_3ds.cpp ../source/repeatable_3ds.cpp)
 set_property(TARGET repeatable_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(repeatable_3ds_test PRIVATE ../include)
@@ -67,7 +72,7 @@ target_compile_definitions(diagnostics_screen_3ds_test PRIVATE GTASA_3DS_DIAGNOS
 target_include_directories(diagnostics_screen_3ds_test PRIVATE stubs ../include ../source ../../linux)
 add_test(NAME diagnostics_screen_3ds COMMAND diagnostics_screen_3ds_test)
 
-add_executable(counters_stage_3ds_test counters_stage_3ds.cpp ../source/counters_3ds.cpp)
+add_executable(counters_stage_3ds_test counters_stage_3ds.cpp ../source/counters_3ds.cpp ../source/fx_fill_3ds.cpp)
 target_compile_features(counters_stage_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(counters_stage_3ds_test PRIVATE GTASA_3DS_COUNTERS=1 GTASA_3DS_UPDATE_STAGES=1
                            GTASA_3DS_RENDER_STAGES=1 GTASA_3DS_DIAGNOSTICS_SCREEN=1)
@@ -76,7 +81,7 @@ add_test(NAME counters_stage_3ds COMMAND counters_stage_3ds_test)
 
 # task-6.81: the same checks with the collision parts
 # task-6.88: with the world query split
-add_executable(counters_coll_3ds_test counters_stage_3ds.cpp ../source/counters_3ds.cpp ../source/coll_lines_3ds.cpp)
+add_executable(counters_coll_3ds_test counters_stage_3ds.cpp ../source/counters_3ds.cpp ../source/coll_lines_3ds.cpp ../source/fx_fill_3ds.cpp)
 target_compile_features(counters_coll_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(counters_coll_3ds_test PRIVATE GTASA_3DS_COUNTERS=1 GTASA_3DS_UPDATE_STAGES=1
                            GTASA_3DS_RENDER_STAGES=1 GTASA_3DS_DIAGNOSTICS_SCREEN=1 GTASA_3DS_COLL_PARTS=1)

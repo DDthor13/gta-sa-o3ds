@@ -11,6 +11,9 @@
 #include "../Renderer/Sprite.h"
 #include "../Renderer/weather.h"
 #include "../Vehicles/WaterLevel.h"
+#ifdef PLATFORM_3DS
+#include "fx_fill_3ds.h"
+#endif
 #include <math.h>
 #include <stdlib.h>
 
@@ -636,6 +639,15 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
         RwV3dScale(&bottom, &prtUp, renderInfo.size.y * renderInfo.spriteRect.y);
         RwV3dScale(&left, &prtRight, renderInfo.size.x * renderInfo.spriteRect.z);
         RwV3dScale(&right, &prtRight, renderInfo.size.x * renderInfo.spriteRect.w);
+
+#ifdef PLATFORM_3DS
+        float halfWidth = renderInfo.size.x * (renderInfo.spriteRect.z - renderInfo.spriteRect.w) * 0.5f;
+        float halfHeight = renderInfo.size.y * (renderInfo.spriteRect.x - renderInfo.spriteRect.y) * 0.5f;
+        CVector toParticle = CVector(prtPos) - TheCamera.GetPosition();
+        float depth = DotProduct(toParticle, TheCamera.GetForward());
+        const RwV2d *viewWindow = RwCameraGetViewWindow(camPtr);
+        PortFxFillAdd(PortFxQuadScreens(halfWidth, halfHeight, depth, viewWindow->x, viewWindow->y));
+#endif
 
         RenderAddTri(prtPos.x + top.x + left.x, prtPos.y + top.y + left.y, prtPos.z + top.z + left.z,
                      prtPos.x + bottom.x + right.x, prtPos.y + bottom.y + right.y, prtPos.z + bottom.z + right.z,

@@ -48,6 +48,7 @@
 #include "Core/General.h"
 #include "Core/Game.h"
 #include "Core/Main.h"
+#include "Core/ModelIds.h"
 #include "Core/Pad.h"
 #include "Core/TimeCycle.h"
 #include "Core/Timer.h"
@@ -58,9 +59,12 @@
 #include "Core/Pools.h"
 #include "Peds/copped.h"
 #include "Peds/population.h"
+#include "Peds/PedIntelligence.h"
 #include "Peds/PlayerPed.h"
 #include "Vehicles/Heli.h"
+#include "Vehicles/Planes.h"
 #include "Vehicles/Vehicle.h"
+#include "Task/TaskCarAccessories.h"
 #include "FrontEnd/Frontend.h"
 #include "FrontEnd/loadingscreen.h"
 #include "Renderer/PostEffects.h"
@@ -214,6 +218,10 @@ u64 testInputQuietSince;
 // Requests idle this long count as loaded
 const u64 WARP_QUIET_MS = 1000;
 const u64 WARP_TIMEOUT_MS = 30000;
+// task-6.119: burning aircraft and pending spawn
+const Port3dsScriptStep *testBurn;
+CPlane *testBurnPlane;
+float testBurnZ, testBurnHeading, testBurnSpeed;
 // task-8.16: snap waiting for streaming, frozen frames left
 const Port3dsScriptStep *testSnap;
 int testSnapFreeze;
@@ -692,6 +700,79 @@ void TestInputWarp(CPlayerPed *ped, const Port3dsScriptStep &step)
     PortDiagEvent("test input: warp", detail);
 }
 
+// task-6.119: load the scene before spawning
+void TestInputBurnStart(const Port3dsScriptStep &step)
+{
+    CWanted::SetMaximumWantedLevel(WANTED_CLEAN);
+    CVector position((float)step.args[0], (float)step.args[1], (float)step.args[2]);
+    CTimer::Stop();
+    CStreaming::LoadSceneCollision(position);
+    CStreaming::LoadScene(position);
+    CTimer::Update();
+    testBurn = &step;
+    testInputHold = true;
+    testInputHoldStart = TestInputNow();
+    testInputQuietSince = 0;
+}
+
+// task-6.119: create the aircraft and its driver
+void TestInputBurnCreate(CPlayerPed *ped)
+{
+    const Port3dsScriptStep &step = *testBurn;
+    testBurn = NULL;
+    if (!ped) {
+        PortDiagEvent("test input: burn failed", "no player");
+        return;
+    }
+    CStreaming::RequestModel(MODEL_DODO, STRFLAG_DONTDELETE);
+    CStreaming::LoadAllRequestedModels(false);
+    if (!CStreaming::HasModelLoaded(MODEL_DODO)) {
+        PortDiagEvent("test input: burn failed", "model not loaded");
+        return;
+    }
+
+    CPlane *plane = new CPlane(MODEL_DODO, MISSION_VEHICLE);
+    plane->SetPosition(CVector((float)step.args[0], (float)step.args[1], (float)step.args[2]));
+    plane->SetHeading(DEGTORAD(step.args[3]));
+    CWorld::Add(plane);
+
+    ped->GetPedIntelligence()->FlushImmediately(false);
+    CTaskSimpleCarSetPedInAsDriver task(plane, NULL);
+    task.SetIsWarpingPedIntoCar();
+    task.ProcessPed(ped);
+    plane->m_nHealth = VEHICLE_HEALTH_ON_FIRE - 1.0f;
+    plane->SetMoveSpeed(plane->GetMatrix().GetForward() * (step.args[4] / 50.0f));
+    plane->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+    TheCamera.RestoreWithJumpCut();
+    TheCamera.SetCameraDirectlyBehindForFollowPed_CamOnAString();
+
+    testBurnPlane = plane;
+    testBurnZ = (float)step.args[2];
+    testBurnHeading = DEGTORAD(step.args[3]);
+    testBurnSpeed = step.args[4] / 50.0f;
+    char detail[96];
+    snprintf(detail, sizeof(detail), "%d %d %d %d %d", step.args[0], step.args[1], step.args[2], step.args[3],
+             step.args[4]);
+    PortDiagEvent("test input: burn", detail);
+}
+
+// task-6.119: hold straight level flight and burning
+void TestInputBurnMove()
+{
+    if (!CPools::GetVehiclePool().IsValidPtr(testBurnPlane)) {
+        testBurnPlane = NULL;
+        PortDiagEvent("test input: burn ended");
+        return;
+    }
+    CVector position = testBurnPlane->GetPosition();
+    testBurnPlane->SetPosition(position.x, position.y, testBurnZ);
+    testBurnPlane->SetOrientation(0.0f, 0.0f, testBurnHeading);
+    testBurnPlane->SetMoveSpeed(testBurnPlane->GetMatrix().GetForward() * testBurnSpeed);
+    testBurnPlane->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+    testBurnPlane->m_BlowUpTimer = 3000.0f;
+    testBurnPlane->m_nHealth = VEHICLE_HEALTH_ON_FIRE - 1.0f;
+}
+
 void TestInputSnapReport(const Port3dsScriptStep &step);
 void TestInputSnapLine(const Port3dsScriptStep &step);
 void TestInputSnapCounters(const Port3dsScriptStep &step);
@@ -921,12 +1002,20 @@ void TestInputCommandUpdate()
         CPopulation::PedDensityMultiplier = 0.0f;
         CCarCtrl::CarDensityMultiplier = 0.0f;
     }
+    if (testInputCommand >= 0 && !ped &&
+        testInput.steps[testInputCommand].command == PORT3DS_SCRIPT_BURN) {
+        testInputCommand = -1;
+        PortDiagEvent("test input: burn failed", "no player");
+    }
     if (testInputCommand >= 0 && ped) {
         const Port3dsScriptStep &step = testInput.steps[testInputCommand];
         testInputCommand = -1;
         switch (step.command) {
         case PORT3DS_SCRIPT_WARP:
             TestInputWarp(ped, step);
+            break;
+        case PORT3DS_SCRIPT_BURN:
+            TestInputBurnStart(step);
             break;
         case PORT3DS_SCRIPT_LOOK:
             TestInputLook(ped, (float)step.args[0]);
@@ -1057,6 +1146,8 @@ void TestInputCommandUpdate()
     // task-7.16: one sweep move per frame
     if (testSweepStep >= 0 && !testInputHold && ped)
         TestInputSweepMove(ped);
+    if (testBurnPlane)
+        TestInputBurnMove();
     if (!testInputHold)
         return;
     // task-8.16: superseded, wall clock
@@ -1098,6 +1189,10 @@ void TestInputCommandUpdate()
         return;
     }
     testInputHold = false;
+    if (testBurn) {
+        TestInputBurnCreate(ped);
+        return;
+    }
     snprintf(detail, sizeof(detail), "%s after %llums requests=%d", loaded ? "loaded" : "timed out",
              (unsigned long long)(now - testInputHoldStart), requests);
     PortDiagEvent("test input: warp", detail);

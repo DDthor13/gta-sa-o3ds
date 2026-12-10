@@ -292,6 +292,25 @@ static void CheckCommands()
     CHECK(Port3dsParseInputScript("0 weather 23\n", &script) == 1);
 }
 
+// task-6.119: burning aircraft in level flight
+static void CheckBurn()
+{
+    CHECK(Port3dsParseInputScript("0 burn 2800 -2950 150 90 40\n10 BURN -4000 4000 -1000 -360 1\n", &script) == 0);
+    CHECK(script.count == 2);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_BURN && script.steps[0].args[0] == 2800 &&
+          script.steps[0].args[1] == -2950 && script.steps[0].args[2] == 150 && script.steps[0].args[3] == 90 &&
+          script.steps[0].args[4] == 40);
+    CHECK(script.steps[1].args[0] == -4000 && script.steps[1].args[1] == 4000 && script.steps[1].args[2] == -1000 &&
+          script.steps[1].args[3] == -360 && script.steps[1].args[4] == 1);
+    CHECK(Port3dsParseInputScript("0 burn 1 2 3 4\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 burn 1 2 3 4 5 6\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 burn 4001 2 3 4 5\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 burn 1 2 1001 4 5\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 burn 1 2 3 361 5\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 burn 1 2 3 4 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 burn 1 2 3 4 61\n", &script) == 1);
+}
+
 // task-6.40: vehicle low-detail scale in thousandths
 static void CheckVehicleLod()
 {
@@ -518,6 +537,7 @@ static void CheckFsProbe()
 int main()
 {
     CheckCommands();
+    CheckBurn();
     CheckSweep();
     CheckVehicleLod();
     CheckVehicleWheels();
