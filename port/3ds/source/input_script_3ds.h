@@ -22,6 +22,8 @@ enum Port3dsScriptCommand
     // warp X Y [H [Z]]: place the player, load the scene
     // - ground searched down from Z, else from 1000
     PORT3DS_SCRIPT_WARP,
+    // task-6.119: burn X Y Z H SPEED: burning level flight
+    PORT3DS_SCRIPT_BURN,
     // look H: player heading, camera behind
     PORT3DS_SCRIPT_LOOK,
     // snap LABEL: counters since the last snap
@@ -86,6 +88,7 @@ struct Port3dsScriptStep
     // task-7.13: command, its numbers and label
     int command;
     // warp: X, Y, H, Z, Z given
+    // burn: X, Y, Z, H, SPEED
     int args[5];
     char label[PORT3DS_SCRIPT_LABEL];
 };

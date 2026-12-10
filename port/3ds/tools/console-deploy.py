@@ -170,7 +170,7 @@ SCRIPT_MAX_LINE = 127
 SCRIPT_MAX_STEPS = 256
 # PORT3DS_SCRIPT_LABEL includes its terminator.
 SCRIPT_MAX_LABEL = 15
-SCRIPT_FIELDS = (2, 6)
+SCRIPT_FIELDS = (2, 7)
 SCRIPT_LIST_BYTES = 16 * 1024
 # task-8.18: names the game never opens
 DEFAULT_EXCLUDES = ("*.jpb", "*.bak", "*.orig", "*.old", "*~")
@@ -2539,8 +2539,8 @@ def read_script(path):
         fields = [field for field in re.split(rb"[ \t\r]+", line.split(b"#", 1)[0]) if field]
         if not fields:
             continue
-        if not low <= len(fields) <= high:
-            raise ConfigError(f"script line {number} has {len(fields)} fields; the game takes {low} to {high}")
+        if not low <= len(fields) <= high or (len(fields) > 6 and fields[1].lower() != b"burn"):
+            raise ConfigError(f"script line {number} has {len(fields)} fields; ordinary steps take 2 to 6, burn takes 7")
         if len(fields) >= 4 and fields[1].lower() == b"vpath" and fields[2].lower() == b"vram" and fields[3] != b"0":
             argument = fields[3].decode("utf-8", "replace")
             raise ConfigError(f"script line {number} has 'vpath vram {argument}': the title maps VRAM read-only and "

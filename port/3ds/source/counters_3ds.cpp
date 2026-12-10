@@ -9,6 +9,7 @@
 
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
+#include "fx_fill_3ds.h"
 #include "memory_3ds.h"
 #include "render_stage_3ds.h"
 #include "startup_3ds.h"
@@ -1181,6 +1182,20 @@ void WriteVisibility(const Totals &t, const char *label = NULL)
         snprintf(rest + used, sizeof(rest) - used, " kept=%lu/%lu/%u pages=%u", PerFrame(t, t.grassKept),
                  PerFrame(t, t.grassBuilt), t.grassNear, t.grassPages);
     PortDiagReport(label ? "visibility rest snap" : "visibility rest", rest);
+
+    // task-6.119: particle count and screen fill
+    unsigned particles;
+    float screens, largest;
+    PortFxFillFrame(&particles, &screens, &largest);
+    float frames = t.frames ? (float)t.frames : 1.0f;
+    char fill[96];
+    if (label)
+        snprintf(fill, sizeof(fill), "label=%s particles=%.2f screens=%.2f largest=%.2f", label,
+                 particles / frames, screens / frames, largest);
+    else
+        snprintf(fill, sizeof(fill), "particles=%.2f screens=%.2f largest=%.2f", particles / frames,
+                 screens / frames, largest);
+    PortDiagReport(label ? "counters fx fill snap" : "counters fx fill", fill);
 }
 
 // task-6.79: vehicle atomics/draws by part, per frame

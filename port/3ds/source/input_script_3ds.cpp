@@ -13,7 +13,7 @@ namespace {
 const long STICK_MAX = 156;
 const long TIME_MAX = 0x7fffffffL;
 const int MIN_FIELDS = 2;
-const int MAX_FIELDS = 6;
+const int MAX_FIELDS = 7;
 // task-7.11: map points and steering
 const long MAP_MAX = 4000;
 const float FULL_STEER_DEGREES = 45.0f;
@@ -49,7 +49,8 @@ struct CommandName
 };
 
 const CommandName commandNames[] = {
-    {"warp", PORT3DS_SCRIPT_WARP}, {"look", PORT3DS_SCRIPT_LOOK},   {"snap", PORT3DS_SCRIPT_SNAP},
+    {"warp", PORT3DS_SCRIPT_WARP}, {"burn", PORT3DS_SCRIPT_BURN}, {"look", PORT3DS_SCRIPT_LOOK},
+    {"snap", PORT3DS_SCRIPT_SNAP},
     {"time", PORT3DS_SCRIPT_TIME}, {"weather", PORT3DS_SCRIPT_WEATHER}, {"vlod", PORT3DS_SCRIPT_VEHICLE_LOD},
     {"vwheels", PORT3DS_SCRIPT_VEHICLE_WHEELS}, {"sweep", PORT3DS_SCRIPT_SWEEP},
     {"wsets", PORT3DS_SCRIPT_WHEEL_SETS}, {"parts", PORT3DS_SCRIPT_COMMAND_PARTS}, {"quit", PORT3DS_SCRIPT_QUIT},
@@ -166,6 +167,14 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             (count == 4 && !ParseNumber(fields[3], -HEIGHT_MAX, HEIGHT_MAX, &value[3])))
             return false;
         value[4] = count == 4;
+        break;
+    case PORT3DS_SCRIPT_BURN:
+        if (count != 5 || !ParseNumber(fields[0], -MAP_MAX, MAP_MAX, &value[0]) ||
+            !ParseNumber(fields[1], -MAP_MAX, MAP_MAX, &value[1]) ||
+            !ParseNumber(fields[2], -HEIGHT_MAX, HEIGHT_MAX, &value[2]) ||
+            !ParseNumber(fields[3], -HEADING_MAX, HEADING_MAX, &value[3]) ||
+            !ParseNumber(fields[4], 1, SWEEP_SPEED_MAX, &value[4]))
+            return false;
         break;
     case PORT3DS_SCRIPT_LOOK:
         if (count != 1 || !ParseNumber(fields[0], -HEADING_MAX, HEADING_MAX, &value[0]))
@@ -305,7 +314,7 @@ int ParseLine(char *line, Port3dsScriptStep *step)
             return ParseCommand(commandNames[i].command, fields + 2, count - 2, step) ? count : -1;
     // task-7.13: superseded, time parsed above
     // if (!ParseNumber(fields[0], 0, TIME_MAX, &values[0]) || !ParseButtons(fields[1], &step->input.buttons))
-    if (!ParseButtons(fields[1], &step->input.buttons))
+    if (count > 6 || !ParseButtons(fields[1], &step->input.buttons))
         return -1;
     step->steer = false;
     step->targetX = step->targetY = 0;
