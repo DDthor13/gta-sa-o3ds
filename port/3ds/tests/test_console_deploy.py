@@ -4006,6 +4006,21 @@ class ScriptTests(DeployCase):
         }.items():
             check(self.script(data))
 
+    def test_vpath_vram_write_is_refused(self):
+        refused = b"0 -\n10 vpath vram 1\n"
+        with self.assertRaises(console_deploy.ConfigError) as caught:
+            console_deploy.read_script(self.script(refused))
+        self.assertEqual(str(caught.exception), "script line 2 has 'vpath vram 1': the title maps VRAM read-only and "
+                                                "the step faults on the console")
+
+    def test_vpath_vram_zero_is_accepted(self):
+        accepted = b"0 vpath vram 0\n"
+        self.assertEqual(console_deploy.read_script(self.script(accepted)), (accepted, 1))
+
+    def test_vpath_attr_is_accepted(self):
+        accepted = b"0 vpath attr 3\n"
+        self.assertEqual(console_deploy.read_script(self.script(accepted)), (accepted, 1))
+
     def test_snap_labels_fit_the_game(self):
         accepted = b"0 snap " + b"a" * 15 + b"\n"
         self.assertEqual(console_deploy.read_script(self.script(accepted)), (accepted, 1))
