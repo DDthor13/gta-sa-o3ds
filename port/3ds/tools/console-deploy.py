@@ -15,6 +15,7 @@ usage: console-deploy.py [options] COMMAND ...
   switch set|clear|list NAME   place or remove a switch file under user/
   script place FILE|remove     place or remove the scripted input and its marker
   fetch-logs --out DIR         download the logs into a dated directory
+  crash-dumps --out DIR        download the newest, named, or all ARM11 crash dumps
   server-log --out DIR         save the file server's own log lines into DIR
   install [--put LOCAL]        install the CIA on the card (upload it first)
   launch                       start the installed home-menu title
@@ -121,6 +122,7 @@ PACK_THREADS = 2
 SEVENZIP_NAMES = ("7zz", "7z", "7za", "7zr")
 ARCHIVE_SUFFIXES = (".7z", ".zip", ".rar")
 USER_ROOT = GAME_ROOT + "/user"
+DUMP_FOLDER = "/luma/dumps/arm11"
 # task-8.17: superseded, three switches
 # SWITCHES = {"flush-explicit": False, "draw-distance": True, "test-new-game": False}
 # Every file the game reads under user/, in listing order.
@@ -2962,6 +2964,47 @@ def command_fetch_logs(options, environ):
     return 0
 
 
+def command_crash_dumps(options, environ):
+    refuse_compare(options, "crash-dumps")
+    console = connect(options, environ)
+    listing = console.tree(DUMP_FOLDER)
+    if listing is None:
+        say("no dump folder on the card")
+        return 0
+    found = {path: size for path, size in sorted(listing.items())
+             if size is not None and posixpath.dirname(path) == DUMP_FOLDER}
+    for path, size in found.items():
+        say(f"{path}  {size:,} bytes")
+    if not found:
+        say("no dump files on the card")
+        return 0
+    if options.dry_run:
+        return 0
+    if options.all:
+        chosen = list(found)
+    elif options.name:
+        remote = f"{DUMP_FOLDER}/{options.name}"
+        if remote not in found:
+            raise DeployError(f"{options.name}: no such dump file on the card")
+        chosen = [remote]
+    else:
+        def number(path):
+            digits = re.findall(r"\d+", posixpath.basename(path))
+            return int(digits[-1]) if digits else -1
+
+        chosen = [max(found, key=lambda path: (number(path), path))]
+    destination = options.out / "dumps"
+    destination.mkdir(parents=True, exist_ok=True)
+    for remote in chosen:
+        target = destination / posixpath.basename(remote)
+        got = console.download(remote, target)
+        if got != found[remote]:
+            raise DeployError(f"{remote}: received {got:,} bytes, the console lists {found[remote]:,}")
+        say(f"  fetched  {remote}  {got:,} bytes")
+    say(f"done: {len(chosen)} dump files in {destination}")
+    return 0
+
+
 def download_logs(console, options, found):
     base = stamp()
     destination, number = options.out / base, 1
@@ -3617,6 +3660,7 @@ def guarded(state, state_path, action):
 COMMANDS = {"status": command_status, "push-build": command_push_build, "sync-data": command_sync_data,
             "send-file": command_send_file,
             "switch": command_switch, "script": command_script, "fetch-logs": command_fetch_logs,
+            "crash-dumps": command_crash_dumps,
             "server-log": command_server_log, "install": command_install, "launch": command_launch,
             "session": command_session}
 
@@ -3779,6 +3823,11 @@ def parse_args(argv):
     logs.add_argument("--out", type=Path, required=True, help="directory that receives the dated directory")
     logs.add_argument("--include", action="append", metavar="PATTERN",
                       help="more names under user/ to fetch, matched like a shell pattern (default *.log)")
+    dumps = commands.add_parser("crash-dumps", parents=[common], help="download ARM11 exception dumps")
+    dumps.add_argument("--out", type=Path, required=True, help="directory that receives the dumps directory")
+    choice = dumps.add_mutually_exclusive_group()
+    choice.add_argument("--name", metavar="FILE", help="download this file instead of the highest-numbered one")
+    choice.add_argument("--all", action="store_true", help="download every dump file")
     server_log = commands.add_parser("server-log", parents=[common], help="save the file server's log lines")
     server_log.add_argument("--out", type=Path, required=True,
                             help=f"directory that receives {SERVER_LOG_NAME} (the dated directory of fetch-logs, "
