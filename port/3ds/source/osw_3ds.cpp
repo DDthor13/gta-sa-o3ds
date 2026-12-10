@@ -17,6 +17,7 @@
 #include "diagnostics_3ds.h"
 #include "draw_distance_3ds.h"
 #include "draw_passes_3ds.h"
+#include "vertex_path_3ds.h"
 #include "gamma_3ds.h"
 #include "vehicle_lod_3ds.h"
 #include "lines_rate_3ds.h"
@@ -35,6 +36,7 @@
 #include "Audio/AudioEngine.h"
 #include "Audio/AEStreamingChannel.h"
 #include "Animation/CutsceneMgr.h"
+#include "Control/carctrl.h"
 #include "Control/cheat.h"
 #include "Control/replay.h"
 #include "Control/script.h"
@@ -51,7 +53,11 @@
 #include "Core/World.h"
 #include "Core/controllerconfig.h"
 #include "Core/player.h"
+#include "Core/Pools.h"
+#include "Peds/copped.h"
+#include "Peds/population.h"
 #include "Peds/PlayerPed.h"
+#include "Vehicles/Heli.h"
 #include "Vehicles/Vehicle.h"
 #include "FrontEnd/Frontend.h"
 #include "FrontEnd/loadingscreen.h"
@@ -181,6 +187,10 @@ int testClockHours;
 int testClockMinutes;
 bool testWeatherHeld;
 int testWeatherType;
+// task-6.112: traffic off: densities held at 0
+bool testTrafficOff;
+// Cleared box half size around the player
+const float TRAFFIC_CLEAR_RANGE = 400.0f;
 // task-6.46: draw-compare windows after control
 // - settle, then frozen windows at intervals
 // - window: one settling frame, then CCDDCCDD
@@ -831,10 +841,55 @@ void TestInputGpuCost(const Port3dsScriptStep &step)
         PortRenderSetFillScreens(value);
         snprintf(detail, sizeof(detail), "fill %d", value);
         break;
+    // task-6.112: one part of the vertex path
+    case PORT3DS_SCRIPT_VERTEX_PATH:
+        snprintf(detail, sizeof(detail), "vpath %s %d%s", Port3dsScriptVertexPathName(value), step.args[1],
+                 PortRenderSetVertexPath(value, step.args[1]) ? "" : " refused");
+        break;
     default:
         snprintf(detail, sizeof(detail), "vprog %d%s", value, PortRenderSetWorldVariant(value) ? "" : " refused");
         break;
     }
+    PortDiagEvent("gpu cost", detail);
+}
+
+// task-6.112: used slots of the ped and vehicle pools
+void TestInputTrafficCount(int *peds, int *vehicles)
+{
+    *peds = 0;
+    *vehicles = 0;
+    CPedPool &pedPool = CPools::GetPedPool();
+    for (int i = 0; i < pedPool.GetSize(); i++)
+        *peds += pedPool.GetSlot(i) != NULL;
+    CVehiclePool &vehiclePool = CPools::GetVehiclePool();
+    for (int i = 0; i < vehiclePool.GetSize(); i++)
+        *vehicles += vehiclePool.GetSlot(i) != NULL;
+}
+
+// task-6.112: traffic 0: no new cars or peds
+// - those near the player removed, mission ones stay
+// - traffic 1: the game's densities back
+void TestInputTraffic(CPlayerPed *ped, bool on)
+{
+    testTrafficOff = !on;
+    CPopulation::PedDensityMultiplier = on ? 1.0f : 0.0f;
+    CCarCtrl::CarDensityMultiplier = on ? 1.0f : 0.0f;
+    char detail[80];
+    if (on) {
+        PortDiagEvent("gpu cost", "traffic on");
+        return;
+    }
+    int peds, vehicles;
+    TestInputTrafficCount(&peds, &vehicles);
+    CVector position = ped->GetPosition();
+    const float range = TRAFFIC_CLEAR_RANGE;
+    CWorld::ClearCarsFromArea(position.x - range, position.y - range, position.z - range, position.x + range,
+                              position.y + range, position.z + range);
+    CWorld::ClearPedsFromArea(position.x - range, position.y - range, position.z - range, position.x + range,
+                              position.y + range, position.z + range);
+    int pedsLeft, vehiclesLeft;
+    TestInputTrafficCount(&pedsLeft, &vehiclesLeft);
+    snprintf(detail, sizeof(detail), "traffic off peds=%d>%d vehicles=%d>%d", peds, pedsLeft, vehicles, vehiclesLeft);
     PortDiagEvent("gpu cost", detail);
 }
 
@@ -852,6 +907,11 @@ void TestInputCommandUpdate()
         CClock::SetGameClock(testClockHours, testClockMinutes, 0);
     if (testWeatherHeld)
         CWeather::ForceWeatherNow(testWeatherType);
+    // task-6.112: scripts reset the densities
+    if (testTrafficOff) {
+        CPopulation::PedDensityMultiplier = 0.0f;
+        CCarCtrl::CarDensityMultiplier = 0.0f;
+    }
     if (testInputCommand >= 0 && ped) {
         const Port3dsScriptStep &step = testInput.steps[testInputCommand];
         testInputCommand = -1;
@@ -944,7 +1004,11 @@ void TestInputCommandUpdate()
         case PORT3DS_SCRIPT_VIEW:
         case PORT3DS_SCRIPT_FILL:
         case PORT3DS_SCRIPT_WORLD_PROGRAM:
+        case PORT3DS_SCRIPT_VERTEX_PATH:
             TestInputGpuCost(step);
+            break;
+        case PORT3DS_SCRIPT_TRAFFIC:
+            TestInputTraffic(ped, step.args[0] != 0);
             break;
         case PORT3DS_SCRIPT_QUIT:
             // task-5.13: the loop ends as on Home

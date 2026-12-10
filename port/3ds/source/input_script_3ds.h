@@ -63,6 +63,11 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_QUIT,
     // task-6.106: ptail 0|1: parts at the tail points
     PORT3DS_SCRIPT_PART_TAIL,
+    // task-6.112: vpath PART N: one part of the vertex path
+    // - args: the PortVertexPath, then its value
+    PORT3DS_SCRIPT_VERTEX_PATH,
+    // traffic 0|1: no ambient cars or peds, area cleared
+    PORT3DS_SCRIPT_TRAFFIC,
 };
 
 struct Port3dsScriptStep
@@ -89,6 +94,8 @@ struct Port3dsInputScript
 int Port3dsParseInputScript(const char *text, Port3dsInputScript *script);
 // task-6.100: a draw step's pass name, NULL past the last
 const char *Port3dsScriptPassName(int pass);
+// task-6.112: a vpath step's part name, NULL past the last
+const char *Port3dsScriptVertexPathName(int part);
 // Step in force, at most one past current.
 // -1 before the first step.
 // task-7.11: superseded, without arrival

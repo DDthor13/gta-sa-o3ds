@@ -1,0 +1,246 @@
+# Test input script: what the time per triangle on the graphics processor is.
+# Console session: one start, no switch file; under 6 minutes after control.
+# Use: emulator-run.py --until-control --hold 420 --input-script FILE
+# The list goes whole (parts 0), so gpu= is the frame's GPU time.
+# Places as gpu-cost.input, ambient cars and peds off (traffic 0): the
+# start street south, San Fierro downtown north, the Las Venturas Strip
+# at 22:00. At each, one change per 4 s snap after 1.5 s settling, then
+# back: PLACE.base1, attr4, attr3, attr2 (fields fetched, the rest
+# fixed), copy (vertices and indices copied as they are), pack2 (copy at
+# 20 bytes, 2 fields), vram (copy in VRAM), index8, list (on the copy),
+# cull1 (all back faces), cull2 (none), clip (no triangle rasterised),
+# clip200 (clip, each draw twice), tris200, tris50 (each draw twice, half
+# of it), mlod1000 (after 4 s for streaming), then parts on: pbase,
+# pmlod1000; base2. The base is the default detail scale, mlod 650.
+# Settle 8 s after a warp, traffic cleared then. Ends with quit.
+0      -
+10     parts 0
+20     weather 1   # start street, facing south
+30     time 12:00
+40     warp 2267 -1171 180
+8040   traffic 0
+9550   snap -
+13550  snap ls.base1
+13560  vpath attr 4
+15060  snap -
+19060  snap ls.attr4
+19070  vpath attr 5
+19080  vpath attr 3
+20580  snap -
+24580  snap ls.attr3
+24590  vpath attr 5
+24600  vpath attr 2
+26100  snap -
+30100  snap ls.attr2
+30110  vpath attr 5
+30120  vpath pack 1
+31620  snap -
+35620  snap ls.copy
+35630  vpath attr 2
+37130  snap -
+41130  snap ls.pack2
+41140  vpath attr 5
+41150  vpath vram 1
+42650  snap -
+46650  snap ls.vram
+46660  vpath vram 0
+46670  vpath index 8
+48170  snap -
+52170  snap ls.index8
+52180  vpath index 16
+52190  vpath list 1
+53690  snap -
+57690  snap ls.list
+57700  vpath list 0
+57710  vpath pack 0
+57720  vpath cull 1
+59220  snap -
+63220  snap ls.cull1
+63230  vpath cull 0
+63240  vpath cull 2
+64740  snap -
+68740  snap ls.cull2
+68750  vpath cull 0
+68760  vpath clip 1
+70260  snap -
+74260  snap ls.clip
+74270  vpath tris 200
+75770  snap -
+79770  snap ls.clip200
+79780  vpath clip 0
+79790  vpath tris 100
+79800  vpath tris 200
+81300  snap -
+85300  snap ls.tris200
+85310  vpath tris 100
+85320  vpath tris 50
+86820  snap -
+90820  snap ls.tris50
+90830  vpath tris 100
+90840  mlod 1000
+94840  snap -
+98840  snap ls.mlod1000
+98850  mlod 650
+98860  parts 1
+100360 snap -
+104360 snap ls.pbase
+104370 mlod 1000
+105870 snap -
+109870 snap ls.pmlod1000
+109880 mlod 650
+109890 parts 0
+111390 snap -
+115390 snap ls.base2
+115400 weather 5   # San Fierro downtown, facing north
+115410 time 12:00
+115420 warp -1753 905 0 24
+123420 traffic 0
+124930 snap -
+128930 snap sf.base1
+128940 vpath attr 4
+130440 snap -
+134440 snap sf.attr4
+134450 vpath attr 5
+134460 vpath attr 3
+135960 snap -
+139960 snap sf.attr3
+139970 vpath attr 5
+139980 vpath attr 2
+141480 snap -
+145480 snap sf.attr2
+145490 vpath attr 5
+145500 vpath pack 1
+147000 snap -
+151000 snap sf.copy
+151010 vpath attr 2
+152510 snap -
+156510 snap sf.pack2
+156520 vpath attr 5
+156530 vpath vram 1
+158030 snap -
+162030 snap sf.vram
+162040 vpath vram 0
+162050 vpath index 8
+163550 snap -
+167550 snap sf.index8
+167560 vpath index 16
+167570 vpath list 1
+169070 snap -
+173070 snap sf.list
+173080 vpath list 0
+173090 vpath pack 0
+173100 vpath cull 1
+174600 snap -
+178600 snap sf.cull1
+178610 vpath cull 0
+178620 vpath cull 2
+180120 snap -
+184120 snap sf.cull2
+184130 vpath cull 0
+184140 vpath clip 1
+185640 snap -
+189640 snap sf.clip
+189650 vpath tris 200
+191150 snap -
+195150 snap sf.clip200
+195160 vpath clip 0
+195170 vpath tris 100
+195180 vpath tris 200
+196680 snap -
+200680 snap sf.tris200
+200690 vpath tris 100
+200700 vpath tris 50
+202200 snap -
+206200 snap sf.tris50
+206210 vpath tris 100
+206220 mlod 1000
+210220 snap -
+214220 snap sf.mlod1000
+214230 mlod 650
+214240 parts 1
+215740 snap -
+219740 snap sf.pbase
+219750 mlod 1000
+221250 snap -
+225250 snap sf.pmlod1000
+225260 mlod 650
+225270 parts 0
+226770 snap -
+230770 snap sf.base2
+230780 weather 10   # Las Venturas Strip, facing north
+230790 time 22:00
+230800 warp 2030 1340 0
+238800 traffic 0
+240310 snap -
+244310 snap lv.base1
+244320 vpath attr 4
+245820 snap -
+249820 snap lv.attr4
+249830 vpath attr 5
+249840 vpath attr 3
+251340 snap -
+255340 snap lv.attr3
+255350 vpath attr 5
+255360 vpath attr 2
+256860 snap -
+260860 snap lv.attr2
+260870 vpath attr 5
+260880 vpath pack 1
+262380 snap -
+266380 snap lv.copy
+266390 vpath attr 2
+267890 snap -
+271890 snap lv.pack2
+271900 vpath attr 5
+271910 vpath vram 1
+273410 snap -
+277410 snap lv.vram
+277420 vpath vram 0
+277430 vpath index 8
+278930 snap -
+282930 snap lv.index8
+282940 vpath index 16
+282950 vpath list 1
+284450 snap -
+288450 snap lv.list
+288460 vpath list 0
+288470 vpath pack 0
+288480 vpath cull 1
+289980 snap -
+293980 snap lv.cull1
+293990 vpath cull 0
+294000 vpath cull 2
+295500 snap -
+299500 snap lv.cull2
+299510 vpath cull 0
+299520 vpath clip 1
+301020 snap -
+305020 snap lv.clip
+305030 vpath tris 200
+306530 snap -
+310530 snap lv.clip200
+310540 vpath clip 0
+310550 vpath tris 100
+310560 vpath tris 200
+312060 snap -
+316060 snap lv.tris200
+316070 vpath tris 100
+316080 vpath tris 50
+317580 snap -
+321580 snap lv.tris50
+321590 vpath tris 100
+321600 mlod 1000
+325600 snap -
+329600 snap lv.mlod1000
+329610 mlod 650
+329620 parts 1
+331120 snap -
+335120 snap lv.pbase
+335130 mlod 1000
+336630 snap -
+340630 snap lv.pmlod1000
+340640 mlod 650
+340650 parts 0
+342150 snap -
+346150 snap lv.base2
+346160 quit

@@ -33,6 +33,7 @@
 #include "skin_jobs_3ds.h"
 #include "stream_counters_3ds.h"
 #include "texcache_reader_3ds.h"
+#include "vertex_path_3ds.h"
 #include "visibility_3ds.h"
 
 extern "C" {
@@ -440,6 +441,8 @@ struct DirectState {
     // Buffer registers hold the world layout
     bool bufferValid;
     const void *vertexBuffer;
+    // task-6.112: buffer 0's stride, bytes
+    u32 bufferStride;
     // Written at the next draw
     bool boolsPending;
     bool cachePending;
@@ -544,6 +547,98 @@ const u32 BUFFER_BASE = 0x18000000;
 // World buffer: stride 32, 5 attributes, loaders 0-4
 const u32 WORLD_BUFFER_PERMUTATION = 0x43210;
 const u32 WORLD_BUFFER_CONFIG = (sizeof(PortWorldVertex) << 16) | (5u << 28);
+// task-6.112: the per-triangle session's switches
+// - attributes: world attributes fetched, 1 to 5
+// - pack: vertices copied at the fetched size
+// - vram: copies in VRAM, else linear memory
+// - indexBits: 8 where a draw's indices fit
+// - lists: strips and fans copied as lists
+// - cull: 0 as drawn, 1 back faces, 2 none
+// - clip: every world vertex outside the view
+// - percent: of each draw's indices drawn
+struct VertexPathSwitches {
+    int attributes;
+    bool pack;
+    bool vram;
+    int indexBits;
+    bool lists;
+    int cull;
+    bool clip;
+    int percent;
+};
+const VertexPathSwitches VERTEX_PATH_START = {5, false, false, 16, false, 0, false, 100};
+VertexPathSwitches vpath = VERTEX_PATH_START;
+VertexPathSwitches vpathWanted = VERTEX_PATH_START;
+// Bytes of the first n PortWorldVertex fields
+const u32 FIELD_BYTES[6] = {0, 12, 20, 24, 28, 32};
+// task-6.112: copied world geometry for vpath steps
+// - keyed by source address and index count
+// - one bump arena, linear memory or VRAM
+// - closed on a change, its figures logged
+struct IndexCopy {
+    const RwUInt16 *source;
+    RwUInt32 sourceCount;
+    const void *copy;
+    RwUInt32 count;
+    GPU_Primitive_t primitive;
+    bool narrow;
+    RwUInt16 maxIndex;
+};
+struct VertexCopy {
+    const PortWorldVertex *source;
+    const void *copy;
+    RwUInt32 count;
+};
+const unsigned COPY_SLOT_BITS = 12;
+const unsigned COPY_SLOTS = 1u << COPY_SLOT_BITS;
+const unsigned COPY_PROBES = 32;
+const size_t COPY_LINEAR_BYTES = 8u << 20;
+const size_t COPY_VRAM_BYTES = 5u << 20;
+const size_t COPY_VRAM_SPARE = 256u << 10;
+const size_t COPY_STEP_BYTES = 256u << 10;
+const size_t COPY_MIN_BYTES = 1u << 20;
+// A freed source's slot: lookups pass it
+const RwUInt16 *const COPY_GONE = (const RwUInt16 *)1;
+struct GeometryCopies {
+    IndexCopy *indices;
+    VertexCopy *vertices;
+    RwUInt8 *arena;
+    size_t size;
+    size_t used;
+    bool vram;
+    u32 stride;
+    unsigned frames;
+    unsigned draws;
+    unsigned copied;
+    unsigned fallbacks;
+    unsigned narrowed;
+    unsigned listed;
+    unsigned gone;
+};
+GeometryCopies copies;
+// task-6.112: direct draws' bytes while a setting holds
+// - vertices: counted vertices of the draws
+// - fetched: those times the fields' bytes
+// - footprint: those times the buffer stride
+// - indices: index bytes the GPU reads
+// - logged per frame when a setting changes
+struct PathFigures {
+    unsigned frames;
+    unsigned long long draws;
+    unsigned long long vertices;
+    unsigned long long fetched;
+    unsigned long long footprint;
+    unsigned long long indices;
+    unsigned long long arenaDraws;
+};
+PathFigures pathFigures;
+// task-6.112: what DrawDirect gave the GPU
+struct DrawSubmitted {
+    GPU_Primitive_t primitive;
+    RwUInt32 indices;
+    int repeats;
+};
+DrawSubmitted submitted;
 
 // Room for words, keeping the frame-end reserve
 bool DirectRoom(u32 words)
@@ -799,30 +894,284 @@ void ExitDirect()
     direct.cachePending = false;
 }
 
+// task-6.112: buffer 0's components for a stride
+// - the first n fields, in memory order
+// - padding components up to the stride
+// - 5 fields at 32 bytes: the constants above
+void WorldBufferLayout(u32 stride, u32 *permutation, u32 *config)
+{
+    u32 order = WORLD_BUFFER_PERMUTATION & ((1u << (4 * vpath.attributes)) - 1);
+    u32 components = (u32)vpath.attributes;
+    u32 rest = stride - FIELD_BYTES[vpath.attributes];
+    while (rest) {
+        u32 pad = rest > 16 ? 16 : rest;
+        order |= (0xBu + pad / 4) << (4 * components);
+        components++;
+        rest -= pad;
+    }
+    *permutation = order;
+    *config = (stride << 16) | (components << 28);
+}
+
+// task-6.112: the closing setting's bytes per frame
+void LogPathFigures()
+{
+    unsigned frames = pathFigures.frames;
+    if (frames) {
+        char detail[200];
+        snprintf(detail, sizeof(detail),
+                 "path attr=%d pack=%d vram=%d index=%d list=%d cull=%d clip=%d tris=%d frames=%u draws=%llu "
+                 "verts=%llu fetch=%llu footprint=%llu ibytes=%llu arena=%llu",
+                 vpath.attributes, vpath.pack, vpath.vram, vpath.indexBits, vpath.lists, vpath.cull, vpath.clip,
+                 vpath.percent, frames, pathFigures.draws / frames, pathFigures.vertices / frames,
+                 pathFigures.fetched / frames, pathFigures.footprint / frames, pathFigures.indices / frames,
+                 pathFigures.arenaDraws / frames);
+        PortDiagEvent("gpu cost", detail);
+    }
+    memset(&pathFigures, 0, sizeof(pathFigures));
+}
+
+// task-6.112: the copy arena's figures, then freed
+void CloseCopies()
+{
+    if (!copies.arena)
+        return;
+    unsigned frames = copies.frames ? copies.frames : 1;
+    char detail[200];
+    snprintf(detail, sizeof(detail),
+             "copies %s frames=%u draws=%u copied=%u fallback=%u narrow=%u lists=%u gone=%u bytes=%lu/%lu stride=%lu",
+             copies.vram ? "vram" : "linear", copies.frames, copies.draws / frames, copies.copied,
+             copies.fallbacks / frames, copies.narrowed, copies.listed, copies.gone, (unsigned long)copies.used,
+             (unsigned long)copies.size, (unsigned long)copies.stride);
+    PortDiagEvent("gpu cost", detail);
+    if (copies.vram)
+        vramFree(copies.arena);
+    else
+        linearFree(copies.arena);
+    free(copies.indices);
+    free(copies.vertices);
+    memset(&copies, 0, sizeof(copies));
+}
+
+// task-6.112: an arena for the steps that copy
+void OpenCopies()
+{
+    if (!vpath.pack && !vpath.vram && vpath.indexBits == 16 && !vpath.lists)
+        return;
+    copies.indices = (IndexCopy *)calloc(COPY_SLOTS, sizeof(IndexCopy));
+    copies.vertices = (VertexCopy *)calloc(COPY_SLOTS, sizeof(VertexCopy));
+    size_t size = COPY_LINEAR_BYTES;
+    if (vpath.vram) {
+        size_t room = vramSpaceFree();
+        size = room > COPY_VRAM_SPARE ? room - COPY_VRAM_SPARE : 0;
+        if (size > COPY_VRAM_BYTES)
+            size = COPY_VRAM_BYTES;
+    }
+    // - smaller by a step until a block fits
+    while (copies.indices && copies.vertices && size >= COPY_MIN_BYTES && !copies.arena) {
+        copies.arena = (RwUInt8 *)(vpath.vram ? vramAlloc(size) : linearAlloc(size));
+        if (!copies.arena)
+            size -= COPY_STEP_BYTES;
+    }
+    if (!copies.arena) {
+        free(copies.indices);
+        free(copies.vertices);
+        memset(&copies, 0, sizeof(copies));
+        PortDiagEvent("gpu cost", vpath.vram ? "copies refused vram" : "copies refused linear");
+        return;
+    }
+    copies.size = size;
+    copies.vram = vpath.vram;
+    copies.stride = vpath.pack ? FIELD_BYTES[vpath.attributes] : sizeof(PortWorldVertex);
+}
+
+void *CopyAlloc(size_t bytes)
+{
+    size_t aligned = (bytes + 15) & ~(size_t)15;
+    if (aligned > copies.size - copies.used)
+        return NULL;
+    void *memory = copies.arena + copies.used;
+    copies.used += aligned;
+    return memory;
+}
+
+unsigned CopySlot(const void *source, RwUInt32 count)
+{
+    return (((u32)(uintptr_t)source ^ (count * 40503u)) * 2654435761u) >> (32 - COPY_SLOT_BITS);
+}
+
+// task-6.112: a draw's indices, as the steps want
+// - lists: strips and fans, degenerates dropped
+// - 8 bits where the largest index fits
+const IndexCopy *CopyIndices(const PortWorldMesh &mesh)
+{
+    unsigned slot = CopySlot(mesh.indices, mesh.numIndices);
+    IndexCopy *entry = NULL;
+    for (unsigned probe = 0; probe < COPY_PROBES && !entry; probe++) {
+        IndexCopy &candidate = copies.indices[(slot + probe) & (COPY_SLOTS - 1)];
+        if (candidate.source == mesh.indices && candidate.sourceCount == mesh.numIndices)
+            return &candidate;
+        if (!candidate.source)
+            entry = &candidate;
+    }
+    if (!entry)
+        return NULL;
+    bool list = vpath.lists && mesh.primitive != GPU_TRIANGLES;
+    RwUInt32 count =
+        list ? PortPipeListIndices(mesh.primitive, mesh.indices, mesh.numIndices, NULL) : mesh.numIndices;
+    RwUInt16 maxIndex = 0;
+    for (RwUInt32 i = 0; i < mesh.numIndices; i++)
+        if (mesh.indices[i] > maxIndex)
+            maxIndex = mesh.indices[i];
+    RwUInt16 *copy = count ? (RwUInt16 *)CopyAlloc(count * sizeof(RwUInt16)) : NULL;
+    if (!copy)
+        return NULL;
+    if (list)
+        PortPipeListIndices(mesh.primitive, mesh.indices, mesh.numIndices, copy);
+    else
+        memcpy(copy, mesh.indices, count * sizeof(RwUInt16));
+    bool narrow = vpath.indexBits == 8 && maxIndex < 256;
+    // In place: byte i after reading short i
+    if (narrow)
+        for (RwUInt32 i = 0; i < count; i++)
+            ((RwUInt8 *)copy)[i] = (RwUInt8)copy[i];
+    PortGpuFlush(copy, count * (narrow ? 1 : sizeof(RwUInt16)));
+    entry->source = mesh.indices;
+    entry->sourceCount = mesh.numIndices;
+    entry->copy = copy;
+    entry->count = count;
+    entry->primitive = list ? GPU_TRIANGLES : mesh.primitive;
+    entry->narrow = narrow;
+    entry->maxIndex = maxIndex;
+    copies.copied++;
+    copies.narrowed += narrow;
+    copies.listed += list;
+    return entry;
+}
+
+// task-6.112: vertices up to an index, at the stride
+// - all of a counted buffer at its first draw
+// - a larger need copies the buffer again
+const VertexCopy *CopyVertices(const PortWorldVertex *source, RwUInt16 maxIndex, RwUInt32 numVertices)
+{
+    unsigned slot = CopySlot(source, 0);
+    VertexCopy *entry = NULL;
+    for (unsigned probe = 0; probe < COPY_PROBES && !entry; probe++) {
+        VertexCopy &candidate = copies.vertices[(slot + probe) & (COPY_SLOTS - 1)];
+        if (candidate.source == source) {
+            if (candidate.count > maxIndex)
+                return &candidate;
+            entry = &candidate;
+        } else if (!candidate.source) {
+            entry = &candidate;
+        }
+    }
+    if (!entry)
+        return NULL;
+    RwUInt32 count = (RwUInt32)maxIndex + 1;
+    if (numVertices > count)
+        count = numVertices;
+    RwUInt8 *copy = (RwUInt8 *)CopyAlloc(count * copies.stride);
+    if (!copy)
+        return NULL;
+    if (copies.stride == sizeof(PortWorldVertex))
+        memcpy(copy, source, count * sizeof(PortWorldVertex));
+    else
+        for (RwUInt32 i = 0; i < count; i++)
+            memcpy(copy + i * copies.stride, source + i, copies.stride);
+    PortGpuFlush(copy, count * copies.stride);
+    entry->source = source;
+    entry->copy = copy;
+    entry->count = count;
+    copies.copied++;
+    return entry;
+}
+
 // One indexed draw, as C3D_DrawElements writes it
 // - buffer base fixed: only buffer 0's offset changes
 bool DrawDirect(const PortWorldMesh &mesh)
 {
-    if (direct.lost || !DirectRoom(80))
+    // task-6.112: the vpath steps' copies and counts
+    const void *vertices = mesh.vertices;
+    const void *indexData = mesh.indices;
+    RwUInt32 count = mesh.numIndices;
+    GPU_Primitive_t primitive = mesh.primitive;
+    bool narrow = false;
+    u32 stride = sizeof(PortWorldVertex);
+    if (copies.arena && mesh.lastingIndices) {
+        bool wantVertices = (vpath.pack || vpath.vram) && mesh.lastingVertices;
+        const IndexCopy *indexCopy = CopyIndices(mesh);
+        const VertexCopy *vertexCopy =
+            indexCopy && wantVertices ? CopyVertices(mesh.vertices, indexCopy->maxIndex, mesh.numVertices) : NULL;
+        if (indexCopy) {
+            indexData = indexCopy->copy;
+            count = indexCopy->count;
+            primitive = indexCopy->primitive;
+            narrow = indexCopy->narrow;
+        }
+        if (vertexCopy) {
+            vertices = vertexCopy->copy;
+            stride = copies.stride;
+        }
+        copies.draws++;
+        if (!indexCopy || (wantVertices && !vertexCopy))
+            copies.fallbacks++;
+    }
+    RwUInt32 drawn = count;
+    if (vpath.percent == 50) {
+        RwUInt32 half = primitive == GPU_TRIANGLES ? count / 6 * 3 : count / 2;
+        if (half >= 3)
+            drawn = half;
+    }
+    int repeats = vpath.percent == 200 ? 2 : 1;
+    // task-6.112: superseded, one draw's words
+    // if (direct.lost || !DirectRoom(80))
+    if (direct.lost || !DirectRoom(80 + 32 * (repeats - 1)))
         return false;
-    u32 indices = osConvertVirtToPhys(mesh.indices);
+    // task-6.112: superseded, the mesh's own indices
+    // u32 indices = osConvertVirtToPhys(mesh.indices);
+    u32 indices = osConvertVirtToPhys(indexData);
     // As C3D_DrawElements: nothing below the base
     if (indices < BUFFER_BASE)
         return false;
+    // task-6.112: superseded, the mesh's own vertices
+    // if (!direct.bufferValid) {
+    //     u32 buffers[36] = {0};
+    //     buffers[0] = osConvertVirtToPhys(mesh.vertices) - BUFFER_BASE;
+    //     buffers[1] = WORLD_BUFFER_PERMUTATION;
+    //     buffers[2] = WORLD_BUFFER_CONFIG;
+    //     Emit(GPUREG_ATTRIBBUFFERS_LOC, 0xF, BUFFER_BASE >> 3);
+    //     EmitWrites(GPUREG_ATTRIBBUFFER0_OFFSET, true, buffers, 36);
+    //     direct.bufferValid = true;
+    //     direct.vertexBuffer = mesh.vertices;
+    //     PortCountersChange(PORT_CHANGE_BUFFER);
+    // } else if (direct.vertexBuffer != mesh.vertices) {
+    //     Emit(GPUREG_ATTRIBBUFFER0_OFFSET, 0xF, osConvertVirtToPhys(mesh.vertices) - BUFFER_BASE);
+    //     direct.vertexBuffer = mesh.vertices;
+    //     PortCountersChange(PORT_CHANGE_BUFFER);
+    // }
     if (!direct.bufferValid) {
         u32 buffers[36] = {0};
-        buffers[0] = osConvertVirtToPhys(mesh.vertices) - BUFFER_BASE;
-        buffers[1] = WORLD_BUFFER_PERMUTATION;
-        buffers[2] = WORLD_BUFFER_CONFIG;
+        buffers[0] = osConvertVirtToPhys(vertices) - BUFFER_BASE;
+        WorldBufferLayout(stride, &buffers[1], &buffers[2]);
         Emit(GPUREG_ATTRIBBUFFERS_LOC, 0xF, BUFFER_BASE >> 3);
         EmitWrites(GPUREG_ATTRIBBUFFER0_OFFSET, true, buffers, 36);
         direct.bufferValid = true;
-        direct.vertexBuffer = mesh.vertices;
+        direct.vertexBuffer = vertices;
+        direct.bufferStride = stride;
         PortCountersChange(PORT_CHANGE_BUFFER);
-    } else if (direct.vertexBuffer != mesh.vertices) {
-        Emit(GPUREG_ATTRIBBUFFER0_OFFSET, 0xF, osConvertVirtToPhys(mesh.vertices) - BUFFER_BASE);
-        direct.vertexBuffer = mesh.vertices;
-        PortCountersChange(PORT_CHANGE_BUFFER);
+    } else {
+        if (direct.vertexBuffer != vertices) {
+            Emit(GPUREG_ATTRIBBUFFER0_OFFSET, 0xF, osConvertVirtToPhys(vertices) - BUFFER_BASE);
+            direct.vertexBuffer = vertices;
+            PortCountersChange(PORT_CHANGE_BUFFER);
+        }
+        if (direct.bufferStride != stride) {
+            u32 layout[2];
+            WorldBufferLayout(stride, &layout[0], &layout[1]);
+            EmitWrites(GPUREG_ATTRIBBUFFER0_CONFIG1, true, layout, 2);
+            direct.bufferStride = stride;
+        }
     }
     // As citro3d: units, then a texture cache clear
     // task-6.100: superseded, units as bound
@@ -848,27 +1197,62 @@ bool DrawDirect(const PortWorldMesh &mesh)
         Emit(GPUREG_VSH_BOOLUNIFORM, 0xF, 0x7FFF0000u | C3D_BoolUnifs[GPU_VERTEX_SHADER]);
         direct.boolsPending = false;
     }
-    bool triangles = mesh.primitive == GPU_TRIANGLES;
-    Emit(GPUREG_PRIMITIVE_CONFIG, 0x2, triangles ? GPU_GEOMETRY_PRIM : mesh.primitive);
-    Emit(GPUREG_RESTART_PRIMITIVE, 0xF, 1);
-    Emit(GPUREG_INDEXBUFFER_CONFIG, 0xF, (indices - BUFFER_BASE) | ((u32)C3D_UNSIGNED_SHORT << 31));
-    Emit(GPUREG_NUMVERTICES, 0xF, mesh.numIndices);
-    Emit(GPUREG_VERTEX_OFFSET, 0xF, 0);
-    if (triangles) {
-        Emit(GPUREG_GEOSTAGE_CONFIG, 0x2, 0x100);
-        Emit(GPUREG_GEOSTAGE_CONFIG2, 0x2, 0x100);
+    // task-6.112: superseded, one draw of the mesh's indices
+    // bool triangles = mesh.primitive == GPU_TRIANGLES;
+    // Emit(GPUREG_PRIMITIVE_CONFIG, 0x2, triangles ? GPU_GEOMETRY_PRIM : mesh.primitive);
+    // Emit(GPUREG_RESTART_PRIMITIVE, 0xF, 1);
+    // Emit(GPUREG_INDEXBUFFER_CONFIG, 0xF, (indices - BUFFER_BASE) | ((u32)C3D_UNSIGNED_SHORT << 31));
+    // Emit(GPUREG_NUMVERTICES, 0xF, mesh.numIndices);
+    // Emit(GPUREG_VERTEX_OFFSET, 0xF, 0);
+    // if (triangles) {
+    //     Emit(GPUREG_GEOSTAGE_CONFIG, 0x2, 0x100);
+    //     Emit(GPUREG_GEOSTAGE_CONFIG2, 0x2, 0x100);
+    // }
+    // Emit(GPUREG_START_DRAW_FUNC0, 0x1, 0);
+    // Emit(GPUREG_DRAWELEMENTS, 0xF, 1);
+    // Emit(GPUREG_START_DRAW_FUNC0, 0x1, 1);
+    // if (triangles) {
+    //     Emit(GPUREG_GEOSTAGE_CONFIG, 0x2, 0);
+    //     Emit(GPUREG_GEOSTAGE_CONFIG2, 0x2, 0);
+    // }
+    // // Post-vertex cache clear, written twice as citro3d does
+    // Emit(GPUREG_VTX_FUNC, 0xF, 1);
+    // Emit(GPUREG_PRIMITIVE_CONFIG, 0x8, 0);
+    // Emit(GPUREG_PRIMITIVE_CONFIG, 0x8, 0);
+    // - the tris step draws it twice
+    bool triangles = primitive == GPU_TRIANGLES;
+    u32 indexType = narrow ? C3D_UNSIGNED_BYTE : C3D_UNSIGNED_SHORT;
+    for (int repeat = 0; repeat < repeats; repeat++) {
+        Emit(GPUREG_PRIMITIVE_CONFIG, 0x2, triangles ? GPU_GEOMETRY_PRIM : primitive);
+        Emit(GPUREG_RESTART_PRIMITIVE, 0xF, 1);
+        Emit(GPUREG_INDEXBUFFER_CONFIG, 0xF, (indices - BUFFER_BASE) | (indexType << 31));
+        Emit(GPUREG_NUMVERTICES, 0xF, drawn);
+        Emit(GPUREG_VERTEX_OFFSET, 0xF, 0);
+        if (triangles) {
+            Emit(GPUREG_GEOSTAGE_CONFIG, 0x2, 0x100);
+            Emit(GPUREG_GEOSTAGE_CONFIG2, 0x2, 0x100);
+        }
+        Emit(GPUREG_START_DRAW_FUNC0, 0x1, 0);
+        Emit(GPUREG_DRAWELEMENTS, 0xF, 1);
+        Emit(GPUREG_START_DRAW_FUNC0, 0x1, 1);
+        if (triangles) {
+            Emit(GPUREG_GEOSTAGE_CONFIG, 0x2, 0);
+            Emit(GPUREG_GEOSTAGE_CONFIG2, 0x2, 0);
+        }
+        // Post-vertex cache clear, written twice as citro3d does
+        Emit(GPUREG_VTX_FUNC, 0xF, 1);
+        Emit(GPUREG_PRIMITIVE_CONFIG, 0x8, 0);
+        Emit(GPUREG_PRIMITIVE_CONFIG, 0x8, 0);
     }
-    Emit(GPUREG_START_DRAW_FUNC0, 0x1, 0);
-    Emit(GPUREG_DRAWELEMENTS, 0xF, 1);
-    Emit(GPUREG_START_DRAW_FUNC0, 0x1, 1);
-    if (triangles) {
-        Emit(GPUREG_GEOSTAGE_CONFIG, 0x2, 0);
-        Emit(GPUREG_GEOSTAGE_CONFIG2, 0x2, 0);
-    }
-    // Post-vertex cache clear, written twice as citro3d does
-    Emit(GPUREG_VTX_FUNC, 0xF, 1);
-    Emit(GPUREG_PRIMITIVE_CONFIG, 0x8, 0);
-    Emit(GPUREG_PRIMITIVE_CONFIG, 0x8, 0);
+    submitted.primitive = primitive;
+    submitted.indices = drawn;
+    submitted.repeats = repeats;
+    pathFigures.draws += repeats;
+    pathFigures.vertices += mesh.numVertices;
+    pathFigures.fetched += (unsigned long long)mesh.numVertices * FIELD_BYTES[vpath.attributes];
+    pathFigures.footprint += (unsigned long long)mesh.numVertices * stride;
+    pathFigures.indices += (unsigned long long)drawn * repeats * (narrow ? 1 : 2);
+    pathFigures.arenaDraws += indexData != mesh.indices;
     direct.drawn = true;
     PortCountersDirectDraw();
     return true;
@@ -930,6 +1314,28 @@ void BeginCostFrame()
         gpuCost.unitOff = unitOff;
         BindTexture(1, &fogRamp);
     }
+    // task-6.112: the vpath steps; the GPU is idle here
+    // - new attributes: world and grass bind again
+    // - a copy change closes and opens the arena
+    const VertexPathSwitches &want = vpathWanted;
+    bool changed = want.attributes != vpath.attributes || want.pack != vpath.pack || want.vram != vpath.vram ||
+                   want.indexBits != vpath.indexBits || want.lists != vpath.lists || want.cull != vpath.cull ||
+                   want.clip != vpath.clip || want.percent != vpath.percent;
+    if (changed)
+        LogPathFigures();
+    bool attributes = want.attributes != vpath.attributes;
+    bool copying = want.pack != vpath.pack || want.vram != vpath.vram || want.indexBits != vpath.indexBits ||
+                   want.lists != vpath.lists || (want.pack && attributes);
+    if (copying)
+        CloseCopies();
+    vpath = want;
+    if (attributes && (activeProgram == PROGRAM_WORLD || activeProgram == PROGRAM_GRASS))
+        activeProgram = PROGRAM_NONE;
+    if (copying)
+        OpenCopies();
+    if (copies.arena)
+        copies.frames++;
+    pathFigures.frames++;
 }
 
 // task-6.46: frame start: the path and fresh shadows
@@ -1664,15 +2070,36 @@ void SetIm2DAttributes()
 
 // PortWorldVertex fields, in memory order
 // - loader i reads buffer component i
+// task-6.112: the attr step keeps the first n
+// - the rest fixed: no UV, white, front normal
 void SetWorldAttributes()
 {
     C3D_AttrInfo *attributes = C3D_GetAttrInfo();
     AttrInfo_Init(attributes);
-    AttrInfo_AddLoader(attributes, 0, GPU_FLOAT, 3);
-    AttrInfo_AddLoader(attributes, 2, GPU_FLOAT, 2);
-    AttrInfo_AddLoader(attributes, 1, GPU_UNSIGNED_BYTE, 4);
-    AttrInfo_AddLoader(attributes, 4, GPU_UNSIGNED_BYTE, 4);
-    AttrInfo_AddLoader(attributes, 3, GPU_BYTE, 4);
+    // task-6.112: superseded, all five loaded
+    // AttrInfo_AddLoader(attributes, 0, GPU_FLOAT, 3);
+    // AttrInfo_AddLoader(attributes, 2, GPU_FLOAT, 2);
+    // AttrInfo_AddLoader(attributes, 1, GPU_UNSIGNED_BYTE, 4);
+    // AttrInfo_AddLoader(attributes, 4, GPU_UNSIGNED_BYTE, 4);
+    // AttrInfo_AddLoader(attributes, 3, GPU_BYTE, 4);
+    static const int REGISTERS[5] = {0, 2, 1, 4, 3};
+    static const GPU_FORMATS FORMATS[5] = {GPU_FLOAT, GPU_FLOAT, GPU_UNSIGNED_BYTE, GPU_UNSIGNED_BYTE, GPU_BYTE};
+    static const int SIZES[5] = {3, 2, 4, 4, 4};
+    static const float FIXED[5][4] = {
+        {0.0f, 0.0f, 0.0f, 1.0f},
+        {0.0f, 0.0f, 0.0f, 0.0f},
+        {255.0f, 255.0f, 255.0f, 255.0f},
+        {255.0f, 255.0f, 255.0f, 255.0f},
+        {0.0f, 0.0f, 127.0f, 0.0f},
+    };
+    for (int i = 0; i < 5; i++) {
+        if (i < vpath.attributes) {
+            AttrInfo_AddLoader(attributes, REGISTERS[i], FORMATS[i], SIZES[i]);
+            continue;
+        }
+        int id = AttrInfo_AddFixed(attributes, REGISTERS[i]);
+        C3D_FixedAttribSet(id, FIXED[i][0], FIXED[i][1], FIXED[i][2], FIXED[i][3]);
+    }
 }
 
 int WorldUniform(const char *name)
@@ -1941,6 +2368,8 @@ void ShutdownGraphics()
     rasterData.clear();
     // task-6.110: no slot outlives its node
     memset(rasterSlots, 0, sizeof(rasterSlots));
+    // task-6.112: the copy arena's figures, then freed
+    CloseCopies();
     passRaster = NULL;
     passRasterData = NULL;
     state.texture = NULL;
@@ -2266,7 +2695,13 @@ void ApplyRenderState(const DrawTexture &texture, bool world)
     // task-6.100: superseded, fog stage always on
     // ApplyCombiner(world && state.fog, world);
     ApplyCombiner(world && FogStage(), world);
-    ApplyCull(world ? CullMode(state.cullMode) : GPU_CULL_NONE);
+    // task-6.112: superseded, RW's mode only
+    // ApplyCull(world ? CullMode(state.cullMode) : GPU_CULL_NONE);
+    // - the cull step: back faces or none
+    GPU_CULLMODE cull = world ? CullMode(state.cullMode) : GPU_CULL_NONE;
+    if (world && vpath.cull)
+        cull = vpath.cull == 1 ? CullMode(rwCULLMODECULLBACK) : GPU_CULL_NONE;
+    ApplyCull(cull);
 
     bool blend = state.vertexAlpha || (data && data->alpha);
     // task-6.100: superseded, blending always on
@@ -2986,6 +3421,17 @@ void SetupView(RwCamera *camera)
     projection.r[3].y = d3dW[1];
     projection.r[3].z = d3dW[2];
     projection.r[3].w = d3dW[3];
+    // task-6.112: the clip step, every vertex at (2,2,2,1)
+    // - beyond x, y and the far plane
+    // - the same draws, no triangle rasterised
+    if (vpath.clip) {
+        for (int row = 0; row < 4; row++) {
+            projection.r[row].x = 0.0f;
+            projection.r[row].y = 0.0f;
+            projection.r[row].z = 0.0f;
+            projection.r[row].w = row == 3 ? 1.0f : 2.0f;
+        }
+    }
     view.projection[1] = projection;
 
     // RW linear fog: fogPlane to farPlane
@@ -3322,6 +3768,68 @@ void PortRenderSetFillScreens(int screens)
 }
 
 // From the next frame; false when not loaded
+// task-6.112: a vpath step, from the next frame
+bool PortRenderSetVertexPath(int part, int value)
+{
+    VertexPathSwitches &want = vpathWanted;
+    bool flag = value == 0 || value == 1;
+    switch (part) {
+    case PORT_VPATH_ATTRIBUTES:
+        if (value < 1 || value > 5)
+            return false;
+        want.attributes = value;
+        return true;
+    case PORT_VPATH_PACK:
+        want.pack = flag ? value != 0 : want.pack;
+        return flag;
+    case PORT_VPATH_VRAM:
+        want.vram = flag ? value != 0 : want.vram;
+        return flag;
+    case PORT_VPATH_INDEX:
+        if (value != 8 && value != 16)
+            return false;
+        want.indexBits = value;
+        return true;
+    case PORT_VPATH_LIST:
+        want.lists = flag ? value != 0 : want.lists;
+        return flag;
+    case PORT_VPATH_CULL:
+        if (value < 0 || value > 2)
+            return false;
+        want.cull = value;
+        return true;
+    case PORT_VPATH_CLIP:
+        want.clip = flag ? value != 0 : want.clip;
+        return flag;
+    case PORT_VPATH_TRIS:
+        if (value != 50 && value != 100 && value != 200)
+            return false;
+        want.percent = value;
+        return true;
+    default:
+        return false;
+    }
+}
+
+// task-6.112: copies of freed storage not used again
+// - before the address can be handed out again
+void PortRenderGeometryGone(const void *storage, size_t bytes)
+{
+    if (!copies.arena)
+        return;
+    uintptr_t start = (uintptr_t)storage;
+    for (unsigned i = 0; i < COPY_SLOTS; i++) {
+        if ((uintptr_t)copies.indices[i].source - start < bytes) {
+            copies.indices[i].source = COPY_GONE;
+            copies.gone++;
+        }
+        if ((uintptr_t)copies.vertices[i].source - start < bytes) {
+            copies.vertices[i].source = (const PortWorldVertex *)COPY_GONE;
+            copies.gone++;
+        }
+    }
+}
+
 bool PortRenderSetWorldVariant(int variant)
 {
     if (variant < WORLD_START || variant > WORLD_SHORT || !worldVariantReady[variant])
@@ -4137,6 +4645,10 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     if (timing)
         stage = PortCountersStage(PORT_STAGE_PASS, stage);
 
+    // task-6.112: the mesh as drawn, unless DrawDirect changes it
+    submitted.primitive = mesh.primitive;
+    submitted.indices = mesh.numIndices;
+    submitted.repeats = 1;
     // task-6.46: the direct path, citro3d bypassed
     if (direct.active) {
         if (!DrawDirect(mesh)) {
@@ -4146,7 +4658,11 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     } else if (!native.bufferValid || native.vertexBuffer != mesh.vertices) {
         C3D_BufInfo *buffers = C3D_GetBufInfo();
         BufInfo_Init(buffers);
-        BufInfo_Add(buffers, mesh.vertices, sizeof(PortWorldVertex), 5, 0x43210);
+        // task-6.112: superseded, all five fields
+        // BufInfo_Add(buffers, mesh.vertices, sizeof(PortWorldVertex), 5, 0x43210);
+        u32 layout[2];
+        WorldBufferLayout(sizeof(PortWorldVertex), &layout[0], &layout[1]);
+        BufInfo_Add(buffers, mesh.vertices, sizeof(PortWorldVertex), layout[1] >> 28, layout[0]);
         native.vertexBuffer = mesh.vertices;
         native.bufferValid = true;
         // task-6.46: the GPU's buffers now citro3d's
@@ -4173,7 +4689,11 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     frameStats.draws++;
     frameStats.vertices += mesh.numVertices;
     frameStats.indices += mesh.numIndices;
-    PortCountersDraw(mesh.primitive, mesh.numIndices, mesh.numVertices, false);
+    // task-6.112: superseded, the mesh's indices counted
+    // PortCountersDraw(mesh.primitive, mesh.numIndices, mesh.numVertices, false);
+    PortCountersDraw(submitted.primitive, submitted.indices, mesh.numVertices, false);
+    for (int repeat = 1; repeat < submitted.repeats; repeat++)
+        PortCountersDraw(submitted.primitive, submitted.indices, 0, false);
     NoteDraw(mesh.primitive, mesh.numIndices, mesh.indices);
     return true;
 }
