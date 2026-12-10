@@ -205,6 +205,12 @@ public:
     }
     CVector GetBoundCentre() const;
     void GetBoundCentre(CVector &centre) const;
+#ifdef PLATFORM_3DS
+    // task-6.73: bound sphere, kept within one decision
+    void PortGetBoundSphere(CVector &centre, float &radius) const;
+    static void PortDecisionBegin();
+    static void PortDecisionEnd();
+#endif
     float GetBoundRadius() const;  // defined after the class, as the DWARF has it (:512)
     virtual CRect GetBoundRect() const;  // vtable 9
     CColModel &GetColModel();

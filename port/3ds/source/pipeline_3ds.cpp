@@ -15,6 +15,7 @@
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "gpu_release_3ds.h"
+#include "memory_3ds.h"
 #include "pipeline_3ds.h"
 #include "renderer/glue/custompipes.h"
 #include "render_3ds.h"
@@ -234,6 +235,8 @@ RwResEntry *Instance(void *owner, RwResEntry **ownerRef, const InstanceSource &s
     RwUInt8 *storage = (RwUInt8 *)linearAlloc(bytes);
     if (!storage) {
         RwResourcesFreeResEntry(entry);
+        // task-6.62: the pool yields before the next frame
+        PortMemoryLinearShortfall(bytes);
         PortRenderRejectMesh("geometry linear memory");
         return NULL;
     }
@@ -604,6 +607,8 @@ RwBool ImmInstanceNode(RxPipelineNode *, const RxPipelineNodeParam *params)
 
 bool Im3DPrimitive(RwPrimitiveType type, GPU_Primitive_t *primitive)
 {
+    // task-6.69: types the game sends
+    PortRenderCountIm3DType(type);
     switch (type) {
     case rwPRIMTYPETRILIST:
         *primitive = GPU_TRIANGLES;

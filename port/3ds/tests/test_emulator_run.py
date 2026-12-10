@@ -341,10 +341,13 @@ sdmc_directory=/private/assets/
         self.assertEqual([call.args[0].name for call in calls], ["log-01", "log-02", "jit"])
         self.assertEqual({call.args[1] for call in calls}, {(emulator_run.RPC_ADDRESS[0], port)})
 
-    def run_scripted_attempt(self, steps, hold, limit=160, extra=None):
+    def run_scripted_attempt(self, steps, hold, limit=160, extra=None, stale=None):
         profile = Path(self.temporary.name) / "profile"
         sdmc = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.NATIVE_LOG.parent
         sdmc.mkdir(parents=True)
+        # task-8.19: files left by an earlier run
+        for name, text in (stale or {}).items():
+            (sdmc / name).write_text(text, encoding="utf-8")
         (sdmc / "headless.prev.log").write_text("[0] stale line from an earlier run\n", encoding="utf-8")
         (sdmc / "headless.log").write_text("[0] stale current line\n", encoding="utf-8")
         output = Path(self.temporary.name) / "output"
@@ -410,6 +413,30 @@ sdmc_directory=/private/assets/
         self.assertIn(b"[100] test switch: skipped cutscene: PROLOG1\n", saved)
         # the saved log is longer than the two files the game still holds
         self.assertGreater(len(saved), game.current.stat().st_size + game.previous.stat().st_size)
+
+    def test_measurement_file_is_saved_beside_the_native_log(self):
+        # task-8.19: never rotated, so copied whole
+        body = "".join(f"[{number}] counters snap: label=snap{number:03d}\n" for number in range(48))
+
+        def scripted(game):
+            game.write("[1] test switch: player control")
+            (game.current.parent / "measure.log").write_text(body, encoding="utf-8")
+
+        steps = [scripted, lambda game: game.write("[2] filler"), lambda game: game.write("[3] filler")]
+        result, game, saved = self.run_scripted_attempt(steps, hold=2, stale={"measure.log": "stale snap\n"})
+        copied = Path(result["path"]) / "measure.log"
+        self.assertEqual(copied.read_text(encoding="utf-8"), body)
+        self.assertEqual(result["measure_log_bytes"], len(body.encode()))
+        self.assertNotIn("stale", copied.read_text(encoding="utf-8"))
+        self.assertNotIn(b"snap", saved)
+
+    def test_a_run_without_a_measurement_file_saves_none(self):
+        steps = [lambda game: game.write("[1] test switch: player control"), lambda game: game.write("[2] filler"),
+                 lambda game: game.write("[3] filler")]
+        result, game, saved = self.run_scripted_attempt(steps, hold=2, stale={"measure.log": "stale snap\n"})
+        self.assertFalse((Path(result["path"]) / "measure.log").exists())
+        self.assertIsNone(result["measure_log_bytes"])
+        self.assertFalse((game.current.parent / "measure.log").exists())
 
     def test_marker_that_rotated_before_the_first_read_ends_the_wait(self):
         def burst(game):

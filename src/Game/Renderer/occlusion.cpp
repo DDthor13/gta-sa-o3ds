@@ -12,6 +12,10 @@
 #include "../Vehicles/handlingMgr.h"
 #ifdef PLATFORM_3DS
 #include "visibility_3ds.h"
+// task-6.52: occlusion test time in decisions
+#include "update_stage_3ds.h"
+#else
+#define PORT_VIS_SCOPE(stage)
 #endif
 
 // The numbers left bare in this file (#4452) are a box occluder's geometry: its 8 corners and 6 faces, the corners and
@@ -555,15 +559,26 @@ bool CActiveOccluder::IsPointBehindOccluder(CVector Pos, float Radius)
 //   and 1046:23 are.
 bool CEntity::IsEntityOccluded()
 {
+    PORT_VIS_SCOPE(PORT_UPDATE_VIS_OCCLUDED);
     COccVector OnScreenCoors;
     float ScaleX, ScaleY, Size;
     Int32 ActiveOcc;
 
     CVector Coors;
+#ifdef PLATFORM_3DS
+    // task-6.73: superseded, centre before the occluder test
+    // GetBoundCentre(Coors);
+    if (!COcclusion::NumActiveOccluders)
+        return false;
+    // Kept within one visibility decision
+    float radius;
+    PortGetBoundSphere(Coors, radius);
+#else
     GetBoundCentre(Coors);
 
     if (!COcclusion::NumActiveOccluders)
         return false;
+#endif
 
     if (CalcScreenCoors(Coors, &OnScreenCoors, &ScaleX, &ScaleY))
     {
@@ -573,6 +588,8 @@ bool CEntity::IsEntityOccluded()
         {
             if (OnScreenCoors.z - GetBoundRadius() > COcclusion::aActiveOccluders[ActiveOcc].DistToCam)
             {
+                // task-6.74: one occluder's tests, corners apart
+                PORT_VIS_SCOPE(PORT_UPDATE_VIS_OCC_AREA);
                 if (COcclusion::aActiveOccluders[ActiveOcc].IsPointWithinOcclusionArea(OnScreenCoors.x, OnScreenCoors.y,
                                                                                        Size) &&
                     COcclusion::aActiveOccluders[ActiveOcc].IsPointBehindOccluder(Coors, GetBoundRadius()))
@@ -586,6 +603,8 @@ bool CEntity::IsEntityOccluded()
                 if (COcclusion::aActiveOccluders[ActiveOcc].IsPointWithinOcclusionArea(OnScreenCoors.x, OnScreenCoors.y,
                                                                                        0.0f))
                 {
+                    // task-6.74: the corner path, timed apart
+                    PORT_VIS_SCOPE(PORT_UPDATE_VIS_OCC_CORNERS);
                     bool bVisible = false;
                     COccVector OnScreenCoors;
 

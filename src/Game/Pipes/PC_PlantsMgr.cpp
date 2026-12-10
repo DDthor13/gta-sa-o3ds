@@ -32,6 +32,10 @@
 #include "../RwStuff/handy.h"
 #include "../VU/CustomGrassPipe/PlantSurfPropMgr.h"
 #include <stdio.h>
+#ifdef PLATFORM_3DS
+// task-6.53: plants drawn in batches
+#include "grass_3ds.h"
+#endif
 
 // The numbers left bare in this file (#4452) are Android's literals too: the wind's bending (its amounts, the 4096 ms
 // sine period and WindTabel's 16 steps through a 65536 cycle), the ambient colour's scale and floor (2.5f, + 64,
@@ -248,6 +252,9 @@ void CPlantMgr::Render()
     RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)TRUE);
     RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void *)0);
     RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void *)rwALPHATESTFUNCTIONALWAYS);
+#ifdef PLATFORM_3DS
+    PortGrassBegin();
+#endif
 
     for (int32 slot = 0; slot < NUM_PLANT_SLOTS; slot++)
     {
@@ -311,6 +318,9 @@ void CPlantMgr::Render()
                         plant.scale_var_z = pPlantData->m_fScaleVarZ;
                         plant.wind_bend_scale = pPlantData->m_fWindBendScale;
                         plant.wind_bend_var = pPlantData->m_fWindBendVar;
+#ifdef PLATFORM_3DS
+                        plant.kept_slot = (int16)((pLocTri - m_LocTrisTab) * NUM_PLANTS_PER_LOCTRI + n);
+#endif
 
                         CGrassRenderer::AddTriPlant(&plant, ePlantModelSet);
                     }
@@ -322,6 +332,10 @@ void CPlantMgr::Render()
 
         CGrassRenderer::FlushTriPlantBuffer();
     }
+#ifdef PLATFORM_3DS
+    // Queued plants, before the state changes
+    PortGrassFlush();
+#endif
 
     RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)TRUE);
     RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
@@ -935,6 +949,10 @@ CPlantLocTri *CPlantLocTri::Add(const RwV3d &v1, const RwV3d &v2, const RwV3d &v
 
 void CPlantLocTri::Release()
 {
+#ifdef PLATFORM_3DS
+    // task-6.78: kept plant vertices freed
+    PortGrassForget((int32)(this - CPlantMgr::m_LocTrisTab) * NUM_PLANTS_PER_LOCTRI, NUM_PLANTS_PER_LOCTRI);
+#endif
     for (int32 n = 0; n < PLANTSURFPROP_NUM_PLANTS; n++)
         m_nMaxNumPlants[n] = 0;
 

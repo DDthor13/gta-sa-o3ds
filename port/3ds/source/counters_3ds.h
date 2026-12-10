@@ -14,6 +14,8 @@ enum PortCost {
     PORT_COST_FLUSH,
     PORT_COST_BLANKET,
     PORT_COST_DIAGNOSTICS,
+    // task-6.53: grass batch index building and draws
+    PORT_COST_GRASS,
     PORT_COSTS
 };
 
@@ -87,6 +89,14 @@ void PortCountersDrawCommands(const uint32_t *commands, unsigned words);
 // task-6.46: world draws by the direct path
 void PortCountersDirectDraw();
 void PortCountersSkin(unsigned vertices);
+// task-6.53: one CPlantMgr::Render's grass
+// - plants batched and drawn alone, batch draws
+// - ticks of timed transforms, scaled to all of them
+void PortCountersGrass(unsigned batched, unsigned alone, unsigned draws, unsigned long long ticks, unsigned timed,
+                       unsigned transforms);
+// task-6.78: kept plants drawn, built, near cut; pool pages
+void PortCountersGrassKept(unsigned kept, unsigned built, unsigned nearCut, unsigned pages,
+                           unsigned long long buildTicks);
 // Any thread: one stream read finished
 void PortCountersStream(size_t bytes, unsigned long long start);
 // Any thread: one log line written
@@ -98,6 +108,8 @@ void PortCountersOrigin();
 // task-7.13: log counters since the last snap
 // - label "-" only restarts the snap
 void PortCountersSnap(const char *label);
+// task-8.21: line families this build writes, as KEY=0|1 pairs
+const char *PortCountersFamilies();
 #else
 static inline unsigned long long PortCountersNow()
 {
@@ -127,11 +139,17 @@ static inline void PortCountersUniforms(unsigned) {}
 static inline void PortCountersDrawCommands(const uint32_t *, unsigned) {}
 static inline void PortCountersDirectDraw() {}
 static inline void PortCountersSkin(unsigned) {}
+static inline void PortCountersGrass(unsigned, unsigned, unsigned, unsigned long long, unsigned, unsigned) {}
+static inline void PortCountersGrassKept(unsigned, unsigned, unsigned, unsigned, unsigned long long) {}
 static inline void PortCountersStream(size_t, unsigned long long) {}
 static inline void PortCountersLog(unsigned long long) {}
 static inline void PortCountersPlace(float, float, float) {}
 static inline void PortCountersOrigin() {}
 static inline void PortCountersSnap(const char *) {}
+static inline const char *PortCountersFamilies()
+{
+    return "counters=0 visibility=0 visrest=0 bands=0 update=0 render=0 visparts=0";
+}
 #endif
 
 // task-6.34: first-draw geometry instancing

@@ -27,6 +27,9 @@
 #include "texcache_reader_3ds.h"
 #include "Renderer/Streaming.h"
 
+// task-6.84: the texcache-off switch file
+bool PortTestTexCacheOffRequested();
+
 namespace {
 
 const char CACHE_PATH[] = "sdmc:/3ds/gtasa/texcache/textures.cache";
@@ -241,6 +244,11 @@ bool LoadTables()
     if (tablesTried)
         return sections != NULL;
     tablesTried = true;
+    // task-6.84: switch file: as with no cache
+    if (PortTestTexCacheOffRequested()) {
+        PortDiagEvent("texcache unavailable", "texcache-off switch; textures decode");
+        return false;
+    }
     FILE *file = fopen(CACHE_PATH, "rb");
     if (!file) {
         char detail[96];

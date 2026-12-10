@@ -15,6 +15,11 @@ set_property(TARGET draw_distance_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(draw_distance_3ds_test PRIVATE ../include)
 add_test(NAME draw_distance_3ds COMMAND draw_distance_3ds_test)
 
+add_executable(vehicle_lod_3ds_test vehicle_lod_3ds.cpp ../source/vehicle_lod_3ds.cpp ../source/draw_distance_3ds.cpp)
+set_property(TARGET vehicle_lod_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(vehicle_lod_3ds_test PRIVATE ../include)
+add_test(NAME vehicle_lod_3ds COMMAND vehicle_lod_3ds_test)
+
 add_executable(repeatable_3ds_test repeatable_3ds.cpp ../source/repeatable_3ds.cpp)
 set_property(TARGET repeatable_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(repeatable_3ds_test PRIVATE ../include)
@@ -29,12 +34,12 @@ target_compile_features(persistence_test PRIVATE cxx_std_98)
 target_include_directories(persistence_test PRIVATE ../../linux ../../linux/include)
 add_test(NAME persistence COMMAND persistence_test)
 
-add_executable(memory_3ds_test memory_3ds.cpp ../source/memory_3ds.cpp)
+add_executable(memory_3ds_test memory_3ds.cpp ../source/memory_3ds.cpp ../source/gpu_release_3ds.cpp)
 target_compile_features(memory_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(memory_3ds_test PRIVATE
   __real_malloc=malloc __real_calloc=calloc __real_realloc=realloc __real_free=free
   __real_memalign=hostMemalign)
-target_include_directories(memory_3ds_test PRIVATE stubs ../include)
+target_include_directories(memory_3ds_test PRIVATE stubs ../include ../source)
 add_test(NAME memory_3ds COMMAND memory_3ds_test)
 
 add_executable(diagnostics_screen_3ds_test diagnostics_screen_3ds.cpp ../source/diagnostics_screen_3ds.cpp)
@@ -55,12 +60,46 @@ target_compile_features(diagnostics_3ds_test PRIVATE cxx_std_98)
 target_include_directories(diagnostics_3ds_test PRIVATE stubs ../include ../source ../../linux)
 add_test(NAME diagnostics_3ds COMMAND diagnostics_3ds_test)
 
+# task-6.63: the Win32 thread emulation on a libctru model
+find_package(Threads REQUIRED)
+add_executable(win32_threads_3ds_test win32_threads_3ds.cpp ../source/win32_3ds.cpp ../source/threads_3ds.cpp)
+target_compile_features(win32_threads_3ds_test PRIVATE cxx_std_98)
+target_compile_definitions(win32_threads_3ds_test PRIVATE PLATFORM_3DS)
+# WINAPI's __stdcall means nothing on the host
+target_compile_options(win32_threads_3ds_test PRIVATE -Wno-ignored-attributes)
+target_include_directories(win32_threads_3ds_test PRIVATE stubs ../include ../source ../../linux ../../linux/include)
+target_link_libraries(win32_threads_3ds_test PRIVATE Threads::Threads)
+add_test(NAME win32_threads_3ds COMMAND win32_threads_3ds_test)
+
+# task-6.66: the SD reader's shutdown on a libctru model
+add_executable(cdstream_3ds_test cdstream_3ds.cpp ../source/cdstream_3ds.cpp ../source/threads_3ds.cpp ../source/repeatable_3ds.cpp)
+target_compile_features(cdstream_3ds_test PRIVATE cxx_std_98)
+# The build's forced compat header maps it
+target_compile_definitions(cdstream_3ds_test PRIVATE PLATFORM_3DS __int64=long\ long gtasa_fopen=fopen)
+target_include_directories(cdstream_3ds_test PRIVATE stubs ../include ../source ../../linux ../../../src/Game)
+target_link_libraries(cdstream_3ds_test PRIVATE Threads::Threads)
+add_test(NAME cdstream_3ds COMMAND cdstream_3ds_test)
+
+# task-6.66: the process end with a running worker
+add_executable(exit_3ds_test exit_3ds.cpp ../source/exit_3ds.cpp)
+target_compile_features(exit_3ds_test PRIVATE cxx_std_98)
+target_include_directories(exit_3ds_test PRIVATE stubs)
+target_link_libraries(exit_3ds_test PRIVATE Threads::Threads)
+add_test(NAME exit_3ds COMMAND exit_3ds_test)
+
 add_executable(threads_3ds_test threads_3ds.cpp ../source/threads_3ds.cpp)
 target_compile_features(threads_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(threads_3ds_test PRIVATE GTASA_3DS_COUNTERS=1 GTASA_3DS_DIAGNOSTICS_SCREEN=1)
 target_include_directories(threads_3ds_test PRIVATE stubs ../include ../source)
 add_test(NAME threads_3ds COMMAND threads_3ds_test)
 add_test(NAME threads_3ds_marker COMMAND threads_3ds_test marker)
+
+add_executable(skin_queue_3ds_test skin_queue_3ds.cpp ../source/skin_queue_3ds.cpp)
+target_compile_features(skin_queue_3ds_test PRIVATE cxx_std_98)
+target_include_directories(skin_queue_3ds_test PRIVATE stubs ../source)
+find_package(Threads REQUIRED)
+target_link_libraries(skin_queue_3ds_test PRIVATE Threads::Threads)
+add_test(NAME skin_queue_3ds COMMAND skin_queue_3ds_test)
 
 add_executable(gpu_release_3ds_test gpu_release_3ds.cpp ../source/gpu_release_3ds.cpp)
 target_compile_features(gpu_release_3ds_test PRIVATE cxx_std_98)
@@ -89,3 +128,9 @@ target_compile_features(colcache_3ds_test PRIVATE cxx_std_98)
 target_include_directories(colcache_3ds_test PRIVATE ../include)
 target_link_libraries(colcache_3ds_test PRIVATE gtasa_texcache)
 add_test(NAME colcache_3ds COMMAND colcache_3ds_test ${CMAKE_CURRENT_BINARY_DIR}/colcache-work)
+
+add_executable(playercache_3ds_test playercache_3ds.cpp ../source/playercache_3ds.cpp ../source/colcache_3ds.cpp)
+target_compile_features(playercache_3ds_test PRIVATE cxx_std_98)
+target_include_directories(playercache_3ds_test PRIVATE ../include)
+target_link_libraries(playercache_3ds_test PRIVATE gtasa_texcache)
+add_test(NAME playercache_3ds COMMAND playercache_3ds_test ${CMAKE_CURRENT_BINARY_DIR}/playercache-work)

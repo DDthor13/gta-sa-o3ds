@@ -19,6 +19,9 @@ const float DEGREES = 57.29578f;
 const long HEADING_MAX = 360;
 const long HEIGHT_MAX = 1000;
 const long WEATHER_MAX = 22;
+// task-6.40: vehicle low-detail scale, thousandths
+const long VEHICLE_LOD_MIN = 300;
+const long VEHICLE_LOD_MAX = 1000;
 
 struct CommandName
 {
@@ -28,7 +31,8 @@ struct CommandName
 
 const CommandName commandNames[] = {
     {"warp", PORT3DS_SCRIPT_WARP}, {"look", PORT3DS_SCRIPT_LOOK},   {"snap", PORT3DS_SCRIPT_SNAP},
-    {"time", PORT3DS_SCRIPT_TIME}, {"weather", PORT3DS_SCRIPT_WEATHER},
+    {"time", PORT3DS_SCRIPT_TIME}, {"weather", PORT3DS_SCRIPT_WEATHER}, {"vlod", PORT3DS_SCRIPT_VEHICLE_LOD},
+    {"vwheels", PORT3DS_SCRIPT_VEHICLE_WHEELS},
 };
 
 struct ButtonName
@@ -139,6 +143,14 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
     }
     case PORT3DS_SCRIPT_WEATHER:
         if (count != 1 || !ParseNumber(fields[0], 0, WEATHER_MAX, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_VEHICLE_LOD:
+        if (count != 1 || !ParseNumber(fields[0], VEHICLE_LOD_MIN, VEHICLE_LOD_MAX, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_VEHICLE_WHEELS:
+        if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
             return false;
         break;
     }

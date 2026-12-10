@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 
 import base64
+import argparse
 import contextlib
+import fnmatch
 import hashlib
 import http.server
 import importlib.util
@@ -15,6 +17,7 @@ import socket
 import socketserver
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 import urllib.parse
@@ -44,6 +47,7 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def fault(self, status, code, message="refused", headers=None):
+        self.server.state.refusals.append((status, code))
         self.reply(status, {"code": code, "error": message, "fix": "Fix it"}, headers)
 
     def handle_any(self):
@@ -96,10 +100,11 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
                                     "sd": {"free": state.free, "total": 2 * state.free},
                                     "installs": {"ok": state.installs_ok, "failed": state.installs_failed,
                                                  "queued": 0}})
+        state.settle()
         if name == "transfers":
             if state.transfers:
                 return self.reply(200, state.transfers.pop(0))
-            return self.reply(200, state.job_rows())
+            return self.reply(200, state.job_rows() + state.holding_rows())
         if name == "titles" and self.command == "GET":
             return self.titles(state)
         if name == "recent":
@@ -128,6 +133,11 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
             return self.reply(200, body)
         if name == "part":
             return self.part(state, query)
+        if name == "log":
+            # The lines after `since`, as the server counts them
+            fresh = min(max(len(state.log_lines) - int(query.get("since", 0)), 0), len(state.log_lines))
+            lines = state.log_lines[len(state.log_lines) - fresh:]
+            return self.reply(200, {"seq": len(state.log_lines), "level": "verbose", "lines": lines})
         self.fault(404, "unknown_endpoint", "unknown")
 
     def tree(self, state, query):
@@ -148,13 +158,29 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
         walk(path, depth)
         self.reply(200, "".join(json.dumps(line) + "\n" for line in lines).encode())
 
+    def takeover(self, state, path):
+        # A ranged request or part query takes over
+        deadline = time.time() + 5
+        while True:
+            with state.lock:
+                writer = state.writers.get(path)
+            if writer is None or time.time() > deadline:
+                return
+            with contextlib.suppress(OSError):
+                writer.shutdown(socket.SHUT_RDWR)
+            time.sleep(0.01)
+
     def part(self, state, query):
+        self.takeover(state, query["path"])
         part = console_deploy.part_name(query["path"])
         if self.command == "DELETE":
+            if query["path"] in state.holding:
+                return self.fault(409, "upload_running", "the upload is still running")
             state.files.pop(part, None)
             return self.reply(204)
         held = len(state.files.get(part, b""))
-        if held and held >= int(query.get("size", 0)):
+        # No size: nothing is stale
+        if held and "size" in query and held >= int(query["size"]):
             del state.files[part]
             held = 0
         self.reply(200, {"received": held})
@@ -251,10 +277,19 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
         span = self.headers.get("Content-Range")
         part = console_deploy.part_name(path)
         start, total = 0, length
+        # task-8.22: seconds per 64 KiB
+        delay = state.speeds.pop(0) if state.speeds else 0
         if span:
             first, rest = span[len("bytes "):].split("-")
             last, total = rest.split("/")
             start, total = int(first), int(total)
+            if start > 0 and state.close_continuation:
+                # Closes silently and loses the part
+                state.close_continuation -= 1
+                state.files.pop(part, None)
+                self.close_connection = True
+                self.connection.shutdown(socket.SHUT_RDWR)
+                return
             if start == 0:
                 state.files[part] = bytearray()
             elif len(state.files.get(part, b"")) != start:
@@ -262,6 +297,33 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
                 return self.fault(416, "resume_mismatch", "cannot resume")
         else:
             state.files[part] = bytearray()
+        if span:
+            self.takeover(state, path)
+        with state.lock:
+            state.writers[path] = self.connection
+        try:
+            self.take_body(state, path, part, length, delay, start, total)
+        finally:
+            with state.lock:
+                if state.writers.get(path) is self.connection:
+                    del state.writers[path]
+
+    @staticmethod
+    def leave_part(state, part, total, path=None):
+        # What a broken request leaves
+        lines = [dict(line) for line in state.log_on_break]
+        state.log_lines.extend(dict(line) for line in state.log_at_break)
+        if state.linger and path:
+            # The console ends the upload later
+            state.holding[path] = (state.now + state.linger, lines)
+        else:
+            state.log_lines.extend(lines)
+        if state.discard_on_short:
+            state.files.pop(part, None)
+        elif state.untrimmed and part in state.files:
+            state.files[part] += bytes(max(total - len(state.files[part]), 0))
+
+    def take_body(self, state, path, part, length, delay, start, total):
         received = 0
         while received < length:
             chunk = self.rfile.read(min(65536, length - received))
@@ -269,11 +331,27 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
                 break
             state.files[part] += chunk
             received += len(chunk)
+            if delay:
+                time.sleep(delay)
+            if state.refuse_midway and received >= state.refuse_midway[2]:
+                status, code, _ = state.refuse_midway
+                state.refuse_midway = None
+                # Answers mid-body, then lingers
+                self.fault(status, code)
+                time.sleep(0.5)
+                self.close_connection = True
+                return
             if state.drop_after is not None and len(state.files[part]) >= state.drop_after:
                 state.drop_after = None
+                self.leave_part(state, part, total, path)
                 self.close_connection = True
                 self.connection.shutdown(socket.SHUT_RDWR)
                 return
+        if received < length:
+            # Body ended short: client closed
+            self.leave_part(state, part, total, path)
+            self.close_connection = True
+            return
         existed = path in state.files
         state.files[path] = state.files.pop(part)
         state.puts.append((path, start, length))
@@ -296,6 +374,24 @@ class FakeConsole:
         self.free = 100 * 2**30
         self.drop_after = None
         self.discard_refused_bodies = True
+        # task-8.22: slow and lossy modes
+        self.speeds = []
+        self.writers = {}
+        self.discard_on_short = False
+        # Part left at full size
+        self.untrimmed = False
+        # task-8.23: the log, and what a break adds
+        self.log_lines = []
+        self.log_on_break = []
+        # task-8.24: uploads the console ends late
+        self.now = 0.0
+        # Lines written at the break, not at the end
+        self.log_at_break = []
+        self.refusals = []
+        self.linger = 0.0
+        self.holding = {}
+        self.close_continuation = 0
+        self.refuse_midway = None
         # task-8.13: installs, titles and launches
         self.titles = []
         self.hidden = {}
@@ -325,6 +421,21 @@ class FakeConsole:
     def stop(self):
         self.server.shutdown()
         self.server.server_close()
+
+    def settle(self):
+        # Uploads whose time has come end and log
+        with self.lock:
+            for path, (ends, lines) in list(self.holding.items()):
+                if ends <= self.now:
+                    self.log_lines.extend(lines)
+                    del self.holding[path]
+
+    def holding_rows(self):
+        # Listed while handled or held
+        with self.lock:
+            paths = sorted(set(self.holding) | set(self.writers))
+        return [{"kind": "upload", "job": "upload", "phase": "running", "name": path, "device": None}
+                for path in paths]
 
     def methods(self):
         return [method for method, _, _ in self.requests]
@@ -1091,6 +1202,640 @@ class ResumeTests(DeployCase):
         self.assertEqual((sender.skipped, sender.sent_files, self.console.puts), (1, 0, []))
 
 
+SIZE = 16_000_000
+
+
+def log_line(key, text, level="normal", **values):
+    return {"time": "03:12:44", "key": key, "type": "transfer", "level": level, "text": text, "values": values}
+
+
+def stat_line(path, ms=20000, lull_ms=19400, lulls=10, lull_max=2010, wifi=(3, 3)):
+    # A STAT line as the console's server words it
+    text = (f"STAT receive PUT {path} bytes=1200000 ms={ms} mb_s=0.06 reads=300 read_avg=27000 read_max=49152 "
+            f"read_waits=5 writes=0 write_avg=0 write_max=0 write_waits=0 rcvbuf=49152 sndbuf=32768 "
+            f"wifi_start={wifi[0]} wifi_end={wifi[1]} lulls={lulls} lull_max={lull_max} lull_ms={lull_ms}")
+    return log_line("transfer_stats_in", text, "verbose", request=f"PUT {path}")
+
+
+def wifi_loss(path):
+    cause = "operation failed (Network interface is not configured (os error 115))"
+    return [log_line("wifi_lost", "WIFI home lost", network="home"),
+            log_line("server_stopped", "STOP server: waiting for Wi-Fi", why="waiting for Wi-Fi"),
+            log_line("request_failed", f"ANSWER PUT {path}: {cause}", method="PUT", path=path, cause=cause)]
+
+
+class BreakTests(DeployCase):
+    # task-8.22: slow, lost, early, own rows
+    PATH = "/3ds/gtasa/data/big.bin"
+
+    def setUp(self):
+        super().setUp()
+        # Larger than the socket buffers
+        self.data = os.urandom(SIZE)
+        self.game = self.make_game({"data/big.bin": self.data, "text/t": b"t", "anim/a": b"a", "audio/a": b"a",
+                                    "models/m": b"m"})
+        # Small remainders still reconnect
+        for name in ("RATE_MIN_LEFT", "LOG_MIN_BYTES"):
+            patcher = mock.patch.object(console_deploy, name, 500_000)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        # Short real naps let the handler log
+        patcher = mock.patch.object(console_deploy, "pause", self.nap)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def nap(self, seconds):
+        self.sleeps.append(seconds)
+        # The fake console's clock runs on the pauses
+        self.console.now += seconds
+        time.sleep(min(seconds, 0.05))
+
+    def sync(self, *extra):
+        return self.deploy("sync-data", "--game-dir", str(self.game), "--folder", "data", *extra)
+
+    def big_puts(self):
+        return [item for item in self.console.puts if item[0] == self.PATH]
+
+    def test_a_connection_below_the_floor_is_closed_and_the_file_continues_on_a_new_one(self):
+        # Card kept up: the part is worth continuing
+        self.console.log_on_break = [stat_line(self.PATH, lull_ms=1000)]
+        self.console.speeds = [0.005]
+        code, out, _ = self.sync("--rate-floor", "50", "--rate-window", "0.3")
+        self.assertEqual(code, 0, out)
+        self.assertIn("below the floor of 50.00 MB/s", out)
+        self.assertIn("reconnecting (1 of 6)", out)
+        self.assertEqual(bytes(self.console.files[self.PATH]), self.data)
+        puts = self.big_puts()
+        self.assertEqual(len(puts), 1)
+        self.assertGreater(puts[0][1], 0)
+        self.assertEqual(puts[0][1] + puts[0][2], len(self.data))
+        self.assertIn(console_deploy.RECONNECT_PAUSE, self.sleeps)
+        self.assertNotIn("discarded the part", out)
+
+    def test_reconnects_are_bounded_and_the_last_connection_stays_as_it_is(self):
+        # Every connection slow; only the bound stops
+        self.console.log_on_break = [stat_line(self.PATH, lull_ms=1000)]
+        self.console.speeds = [0.005] * 4
+        code, out, _ = self.sync("--rate-floor", "50", "--rate-window", "0.3", "--max-reconnects", "2")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.count("reconnecting ("), 2)
+        self.assertIn("reconnecting (2 of 2)", out)
+        self.assertEqual(self.console.speeds, [0.005])
+        self.assertIn("no further restart or reconnect applies to this file", out)
+        self.assertEqual(bytes(self.console.files[self.PATH]), self.data)
+        self.assertEqual(len(self.big_puts()), 1)
+
+    def test_a_floor_of_zero_leaves_a_slow_connection_alone(self):
+        self.console.speeds = [0.005]
+        code, out, _ = self.sync("--rate-floor", "0", "--rate-window", "0.3")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("reconnecting", out)
+        self.assertEqual([item[1] for item in self.big_puts()], [0])
+
+    def test_the_rest_of_a_file_too_small_to_pay_for_a_reconnect_is_sent_as_it_is(self):
+        self.console.speeds = [0.005]
+        with mock.patch.object(console_deploy, "RATE_MIN_LEFT", SIZE + 1):
+            code, out, _ = self.sync("--rate-floor", "50", "--rate-window", "0.3")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("reconnecting", out)
+
+    def test_a_console_that_discards_the_part_when_the_request_ends_short_is_named(self):
+        self.console.discard_on_short = True
+        self.console.drop_after = 3_000_000
+        self.console.recent = [{"kind": "upload", "name": self.PATH, "state": "failed", "message": "the connection broke"}]
+        code, out, _ = self.sync("--rate-floor", "0")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"the console holds 0 of {SIZE:,} bytes", out)
+        self.assertIn("the console discarded the part: it holds 0 bytes after", out)
+        self.assertIn("its last activity line is failed (the connection broke)", out)
+        self.assertNotIn("resuming is off", out)
+        self.assertEqual(bytes(self.console.files[self.PATH]), self.data)
+        self.assertEqual([item[1] for item in self.big_puts()], [0])
+
+    def test_a_part_left_at_its_full_size_is_named_and_the_file_goes_up_whole(self):
+        self.console.untrimmed = True
+        self.console.drop_after = 3_000_000
+        code, out, _ = self.sync("--rate-floor", "0")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"the console's part is {SIZE:,} bytes, the whole file's size: it was not cut back", out)
+        self.assertIn("the console discarded the part: it holds 0 bytes after", out)
+        self.assertEqual(bytes(self.console.files[self.PATH]), self.data)
+        self.assertEqual([item[1] for item in self.big_puts()], [0])
+
+    def test_a_part_kept_after_a_break_is_not_called_lost(self):
+        self.console.drop_after = 3_000_000
+        code, out, _ = self.sync("--rate-floor", "0")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("discarded the part", out)
+        self.assertGreaterEqual(self.big_puts()[0][1], 3_000_000)
+
+    def test_a_continuation_the_console_closes_without_an_answer_turns_resuming_off(self):
+        self.console.dirs |= {"/3ds/gtasa", "/3ds/gtasa/data"}
+        self.console.files["/3ds/gtasa/data/.big.bin.part"] = bytearray(self.data[:900_000])
+        # A later file with a resumable part
+        later = os.urandom(SIZE + 1_000_000)
+        (self.game / "data" / "z.bin").write_bytes(later)
+        self.console.files["/3ds/gtasa/data/.z.bin.part"] = bytearray(later[:100_000])
+        self.console.close_continuation = 1
+        code, out, _ = self.sync("--rate-floor", "0")
+        self.assertEqual(code, 0, out)
+        self.assertIn("resuming at 900,000", out)
+        self.assertIn("not resuming: the console lost the part of a resumed request earlier in this run; "
+                      "discarding 100,000 bytes", out)
+        self.assertEqual([item for item in self.console.puts if item[0].endswith("z.bin")],
+                         [("/3ds/gtasa/data/z.bin", 0, len(later))])
+        self.assertIn("the console discarded the part: it holds 0 bytes after", out)
+        self.assertIn("that request was a resume: resuming is off for the rest of this run", out)
+        self.assertEqual(bytes(self.console.files[self.PATH]), self.data)
+        self.assertEqual([item[1] for item in self.big_puts()], [0])
+
+    def test_with_resuming_off_a_part_kept_after_a_break_is_discarded_and_the_file_restarts(self):
+        self.console.dirs |= {"/3ds/gtasa", "/3ds/gtasa/data"}
+        console = console_deploy.Console(console_deploy.Config(self.console.url), mock.Mock(
+            timeout=5.0, retries=2, wait_idle=0, algo="sha256", verify="hash"))
+        sender = console_deploy.Sender(console, mock.Mock(algo="sha256", verify="hash"))
+        sender.resume_off = True
+        self.console.drop_after = 3_000_000
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            sender.put(self.PATH, self.game / "data" / "big.bin", len(self.data), False, False)
+        self.assertIn("not resuming: discarding the", out.getvalue())
+        self.assertEqual(self.console.puts, [(self.PATH, 0, len(self.data))])
+
+    def test_with_resuming_off_a_part_found_later_is_discarded_unhashed(self):
+        self.console.dirs |= {"/3ds/gtasa", "/3ds/gtasa/data"}
+        console = console_deploy.Console(console_deploy.Config(self.console.url), mock.Mock(
+            timeout=5.0, retries=2, wait_idle=0, algo="sha256", verify="hash"))
+        sender = console_deploy.Sender(console, mock.Mock(algo="sha256", verify="hash"))
+        sender.resume_off = True
+        self.console.files["/3ds/gtasa/data/.big.bin.part"] = bytearray(self.data[:900_000])
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            start = sender.leftover_offset(self.PATH, self.game / "data" / "big.bin", len(self.data))
+        self.assertEqual(start, 0)
+        self.assertIn("not resuming", out.getvalue())
+        self.assertEqual(self.console.count("GET", "/:api/hash"), 0)
+        self.assertEqual(self.console.count("DELETE", "/:api/part"), 1)
+
+    def test_an_answer_that_arrives_mid_body_is_read_as_its_status(self):
+        self.console.refuse_midway = (409, "upload_running", 400_000)
+        # Only the check between writes sees it
+        with mock.patch.object(console_deploy.Console, "early_answer", return_value=None):
+            code, out, _ = self.sync("--rate-floor", "0")
+        self.assertEqual(code, 0, out)
+        self.assertIn("the console refused the request (409 upload_running)", out)
+        self.assertNotIn("BrokenPipe", out)
+        self.assertEqual(bytes(self.console.files[self.PATH]), self.data)
+
+    def test_the_rows_of_a_files_own_earlier_upload_do_not_hold_up_its_send(self):
+        row = {"kind": "upload", "job": "upload", "phase": "running", "name": self.PATH, "device": None}
+        self.console.transfers = [[row]] * 40
+        code, out, _ = self.sync("--wait-idle", "0", "--rate-floor", "0")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("stays busy", out)
+        self.assertEqual(bytes(self.console.files[self.PATH]), self.data)
+
+    def test_the_rows_of_another_path_still_hold_it_up(self):
+        row = {"kind": "upload", "job": "upload", "phase": "running", "name": "/3ds/other", "device": None}
+        self.console.transfers = [[row]] * 40
+        code, _, err = self.sync("--wait-idle", "0", "--rate-floor", "0")
+        self.assertEqual(code, 1)
+        self.assertIn("the console stays busy: upload /3ds/other", err)
+
+    def test_a_wifi_loss_is_named_from_the_console_log(self):
+        self.console.log_on_break = wifi_loss(self.PATH)
+        self.console.drop_after = 3_000_000
+        code, out, _ = self.sync("--rate-floor", "0")
+        self.assertEqual(code, 0, out)
+        self.assertIn("console log: the console lost Wi-Fi ('WIFI home lost' at 03:12:44; the request ended: "
+                      "operation failed (Network interface is not configured (os error 115))", out)
+        self.assertIn("the server discards the part when a request ends this way", out)
+        self.assertEqual(bytes(self.console.files[self.PATH]), self.data)
+
+    def test_a_slow_card_is_named_with_the_lull_figures_and_the_partial_file_starts_again(self):
+        self.console.log_on_break = [stat_line(self.PATH)]
+        self.console.speeds = [0.005]
+        code, out, _ = self.sync("--rate-floor", "50", "--rate-window", "0.3")
+        self.assertEqual(code, 0, out)
+        self.assertIn("console log: the card side is slow: 97% of 20 s went in 10 lulls (longest 2.01 s) with reads "
+                      "of 26 KiB, so the reader waited for the card queue", out)
+        self.assertIn("discarding the slow partial file and sending the file again (restart 1 of 3)", out)
+        self.assertEqual(self.console.count("DELETE", "/:api/part"), 1)
+        self.assertEqual(self.big_puts(), [(self.PATH, 0, SIZE)])
+        self.assertEqual(bytes(self.console.files[self.PATH]), self.data)
+        self.assertNotIn("reconnecting", out)
+
+    def test_a_slow_resumed_part_restarts_from_byte_zero(self):
+        self.console.dirs |= {"/3ds/gtasa", "/3ds/gtasa/data"}
+        self.console.files["/3ds/gtasa/data/.big.bin.part"] = bytearray(self.data[:900_000])
+        self.console.log_on_break = [stat_line(self.PATH)]
+        self.console.speeds = [0.005]
+        code, out, _ = self.sync("--rate-floor", "50", "--rate-window", "0.3")
+        self.assertEqual(code, 0, out)
+        self.assertIn("resuming at 900,000", out)
+        self.assertIn("(restart 1 of 3)", out)
+        self.assertEqual(self.big_puts(), [(self.PATH, 0, SIZE)])
+
+    def test_a_failure_that_ends_the_run_still_names_its_cause(self):
+        self.console.log_on_break = wifi_loss(self.PATH)
+        self.console.drop_after = 3_000_000
+        code, out, err = self.sync("--rate-floor", "0", "--retries", "0")
+        self.assertEqual(code, 1, out)
+        self.assertIn("console log: the console lost Wi-Fi", out)
+        self.assertRegex(err, "closed the connection|connection broke")
+
+    def slow_close_after(self, linger, *extra, at_break=()):
+        # The console ends the closed upload `linger` seconds later
+        self.console.linger = linger
+        self.console.log_at_break = list(at_break)
+        self.console.log_on_break = [stat_line(self.PATH)]
+        self.console.speeds = [0.005]
+        return self.sync("--rate-floor", "50", "--rate-window", "0.3", *extra)
+
+    def test_the_summary_written_forty_seconds_after_the_close_is_read(self):
+        # Console: line and part came 35-60 s late
+        code, out, _ = self.slow_close_after(40.0)
+        self.assertEqual(code, 0, out)
+        self.assertIn("waiting up to 130 s for the console to end the upload and write its summary", out)
+        self.assertIn("console log: the card side is slow", out)
+        waited = int(re.search(r"\(after waiting (\d+) s for the console to end the upload\)", out).group(1))
+        self.assertGreaterEqual(waited, 40)
+        self.assertLess(waited, console_deploy.LOG_WAIT)
+        self.assertNotIn("no entry names a cause", out)
+        self.assertIn("(restart 1 of 3)", out)
+        # No refused delete: the row went first
+        self.assertEqual(self.console.count("DELETE", "/:api/part"), 1)
+        self.assertNotIn((409, "upload_running"), self.console.refusals)
+        self.assertEqual(bytes(self.console.files[self.PATH]), self.data)
+
+    def test_the_wait_stops_at_its_limit_and_says_how_long_it_looked(self):
+        code, out, err = self.slow_close_after(10_000.0)
+        self.assertIn("console log: no entry names a cause after looking 130 s: the console still listed the upload;", out)
+        # Row stays: delete refused, run ends
+        self.assertEqual(code, 1, out)
+        self.assertIn((409, "upload_running"), self.console.refusals)
+        self.assertIn("409 upload_running", err)
+        self.assertEqual(self.sleeps[:44], [console_deploy.LOG_POLL_PAUSE] * 43 + [1.0])
+
+    def test_a_loss_line_ends_the_wait_before_the_row_is(self):
+        code, out, _ = self.slow_close_after(40.0, at_break=wifi_loss(self.PATH))
+        self.assertEqual(code, 0, out)
+        self.assertIn("console log: the console lost Wi-Fi", out)
+        self.assertNotIn("after waiting 130", out)
+        self.assertLess(self.sleeps.count(console_deploy.LOG_POLL_PAUSE) * console_deploy.LOG_POLL_PAUSE, 40)
+
+    def test_a_log_without_verbose_lines_says_the_level_may_hide_the_summary(self):
+        self.console.log_on_break = [log_line("request_failed", "ANSWER PUT elsewhere: reset", "normal", path="/elsewhere")]
+        self.console.speeds = [0.005]
+        code, out, _ = self.sync("--rate-floor", "50", "--rate-window", "0.3")
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 lines read since the upload began; none of them is verbose, so the log level may hide the summary", out)
+
+    def test_a_log_with_verbose_lines_does_not_blame_the_level(self):
+        self.console.log_on_break = [log_line("transfer_stats_in", "STAT receive PUT /elsewhere bytes=1", "verbose")]
+        self.console.speeds = [0.005]
+        code, out, _ = self.sync("--rate-floor", "50", "--rate-window", "0.3")
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 lines read since the upload began\n", out)
+        self.assertNotIn("log level may hide", out)
+
+    def test_restarts_of_a_slow_partial_file_are_bounded_per_file(self):
+        self.console.log_on_break = [stat_line(self.PATH)]
+        self.console.speeds = [0.005] * 4
+        code, out, _ = self.sync("--rate-floor", "50", "--rate-window", "0.3", "--max-restarts", "2",
+                                 "--max-reconnects", "1")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.count("discarding the slow partial file"), 2)
+        self.assertEqual(out.count("reconnecting ("), 1)
+        self.assertIn("no further restart or reconnect applies to this file", out)
+        self.assertEqual(self.console.count("DELETE", "/:api/part"), 2)
+        self.assertEqual(self.console.speeds, [])
+        self.assertEqual(bytes(self.console.files[self.PATH]), self.data)
+
+    def test_a_fast_partial_file_is_never_discarded(self):
+        self.console.log_on_break = [stat_line(self.PATH)]
+        code, out, _ = self.sync("--rate-floor", "5", "--rate-window", "0.1")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("discarding", out)
+        self.assertEqual(self.console.count("DELETE", "/:api/part"), 0)
+        self.assertEqual(self.big_puts(), [(self.PATH, 0, SIZE)])
+
+    def test_a_slow_link_with_a_card_that_kept_up_is_continued_not_discarded(self):
+        self.console.log_on_break = [stat_line(self.PATH, lull_ms=2000)]
+        self.console.speeds = [0.005]
+        code, out, _ = self.sync("--rate-floor", "50", "--rate-window", "0.3")
+        self.assertEqual(code, 0, out)
+        self.assertIn("console log: the card side kept up (10% of 20 s in lulls, 0.06 MB/s)", out)
+        self.assertEqual(self.console.count("DELETE", "/:api/part"), 0)
+        self.assertGreater(self.big_puts()[0][1], 0)
+
+    def test_without_a_stat_line_a_small_slow_part_restarts_and_a_large_one_continues(self):
+        self.console.speeds = [0.005]
+        code, out, _ = self.sync("--rate-floor", "50", "--rate-window", "0.3")
+        self.assertEqual(code, 0, out)
+        self.assertRegex(out, r"console log: no entry names a cause after looking \d+ s: the console had ended "
+                              r"the upload; 0 lines read since the upload began\n")
+        self.assertNotIn("log level may hide", out)
+        self.assertIn("(restart 1 of 3)", out)
+        self.assertIn(console_deploy.LOG_POLL_PAUSE, self.sleeps)
+        self.console.files.clear()
+        self.console.dirs.clear()
+        self.console.dirs |= {"/", "/3ds"}
+        self.console.speeds = [0.005]
+        with mock.patch.object(console_deploy, "RESTART_BYTES", 1):
+            code, out, _ = self.sync("--rate-floor", "50", "--rate-window", "0.3")
+        self.assertEqual(code, 0, out)
+        self.assertIn("reconnecting (1 of 6)", out)
+        self.assertNotIn("discarding the slow partial file", out)
+
+    def test_a_file_too_small_for_the_log_makes_no_log_request(self):
+        with mock.patch.object(console_deploy, "LOG_MIN_BYTES", SIZE + 1):
+            code, out, _ = self.sync("--rate-floor", "0")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.console.count("GET", "/:api/log"), 0)
+
+    def test_the_default_wait_outlasts_a_stalled_upload_and_its_held_row(self):
+        # Stall 60 s plus held row 120 s
+        self.assertGreaterEqual(console_deploy.WAIT_IDLE, 60 + 120)
+        options = console_deploy.parse_args(["status"])
+        self.assertEqual((options.wait_idle, options.rate_floor, options.rate_window, options.max_reconnects),
+                         (console_deploy.WAIT_IDLE, console_deploy.RATE_FLOOR, console_deploy.RATE_WINDOW,
+                          console_deploy.MAX_RECONNECTS))
+
+
+class ExplainTests(unittest.TestCase):
+    PATH = "/3ds/gtasa/audio/sfx/SPC GA"
+
+    def test_the_radio_alone_names_a_loss(self):
+        lines = [stat_line(self.PATH, wifi=(3, 0), lull_ms=10)]
+        found = console_deploy.explain_log(lines, self.PATH)
+        self.assertEqual(found.verdict, "wifi")
+        self.assertIn("the signal went from 3 bars to 0", found.text)
+
+    def test_a_path_with_a_space_matches_its_quoted_form(self):
+        quoted = self.PATH.replace(" ", "%20")
+        found = console_deploy.explain_log([stat_line(quoted)], self.PATH)
+        self.assertEqual(found.verdict, "card")
+
+    def test_the_stat_of_another_file_is_not_this_ones(self):
+        found = console_deploy.explain_log([stat_line("/3ds/gtasa/other.bin")], self.PATH)
+        self.assertEqual((found.verdict, found.text), ("unknown", ""))
+
+    def test_the_share_of_lulls_decides_between_card_and_link(self):
+        slow = console_deploy.explain_log([stat_line(self.PATH, ms=1000, lull_ms=500)], self.PATH)
+        quick = console_deploy.explain_log([stat_line(self.PATH, ms=1000, lull_ms=499)], self.PATH)
+        self.assertEqual((slow.verdict, quick.verdict), ("card", "network"))
+
+    def test_lull_time_without_a_lull_is_not_a_slow_card(self):
+        found = console_deploy.explain_log([stat_line(self.PATH, lulls=0, lull_ms=19400)], self.PATH)
+        self.assertEqual(found.verdict, "network")
+
+    def test_a_stat_line_without_figures_is_unknown(self):
+        line = log_line("transfer_stats_in", f"STAT receive PUT {self.PATH} bytes=5")
+        self.assertEqual(console_deploy.explain_log([line], self.PATH).verdict, "unknown")
+
+    def test_the_error_of_the_request_alone_names_a_loss(self):
+        found = console_deploy.explain_log(wifi_loss(self.PATH)[2:], self.PATH)
+        self.assertEqual(found.verdict, "wifi")
+        self.assertIn("the request ended: operation failed (Network interface is not configured", found.text)
+        self.assertNotIn("'", found.text)
+
+    def test_the_server_stopping_for_wifi_alone_names_a_loss(self):
+        found = console_deploy.explain_log(wifi_loss(self.PATH)[1:2], self.PATH)
+        self.assertEqual(found.verdict, "wifi")
+        self.assertIn("'STOP server: waiting for Wi-Fi' at 03:12:44", found.text)
+
+    def test_a_server_stop_for_another_reason_is_no_loss(self):
+        line = log_line("server_stopped", "STOP server: closed by the user", why="closed by the user")
+        self.assertEqual(console_deploy.explain_log([line], self.PATH).verdict, "unknown")
+
+    def test_a_wifi_loss_wins_over_a_card_reading(self):
+        lines = [stat_line(self.PATH)] + wifi_loss(self.PATH)
+        self.assertEqual(console_deploy.explain_log(lines, self.PATH).verdict, "wifi")
+
+
+class OrderTests(DeployCase):
+    def test_files_go_smallest_first_across_folders_and_the_cache(self):
+        game = self.make_game({"data/mid.bin": os.urandom(5_000), "text/t": b"t" * 10, "anim/a": os.urandom(20_000),
+                               "audio/a": os.urandom(300), "models/m": os.urandom(70_000)})
+        cache = self.root / "textures.cache"
+        cache.write_bytes(os.urandom(1_000))
+        code, out, _ = self.deploy("sync-data", "--game-dir", str(game), "--cache", str(cache))
+        self.assertEqual(code, 0, out)
+        sizes = [length for _, _, length in self.console.puts]
+        self.assertEqual(sizes, sorted(sizes))
+        self.assertEqual([path for path, _, _ in self.console.puts][0], "/3ds/gtasa/text/t")
+        self.assertEqual([path for path, _, _ in self.console.puts][-1], "/3ds/gtasa/models/m")
+        self.assertEqual(len(sizes), 6)
+
+    def test_the_plan_lists_them_in_the_same_order(self):
+        game = self.make_game({"data/mid.bin": os.urandom(5_000), "text/t": b"t" * 10, "anim/a": os.urandom(20_000),
+                               "audio/a": os.urandom(300), "models/m": os.urandom(70_000)})
+        _, out, _ = self.deploy("--dry-run", "sync-data", "--game-dir", str(game))
+        sends = [line.split()[1] for line in out.splitlines() if line.startswith("  send")]
+        self.assertEqual(sends, ["/3ds/gtasa/text/t", "/3ds/gtasa/audio/a", "/3ds/gtasa/data/mid.bin",
+                                 "/3ds/gtasa/anim/a", "/3ds/gtasa/models/m"])
+
+    def test_equal_sizes_keep_the_path_order(self):
+        game = self.make_game({"data/b": b"1" * 7, "data/a": b"2" * 7, "text/c": b"3" * 7, "anim/a": b"4" * 8,
+                               "audio/a": b"5" * 9, "models/m": b"6" * 10})
+        self.deploy("sync-data", "--game-dir", str(game))
+        self.assertEqual([path for path, _, _ in self.console.puts],
+                         ["/3ds/gtasa/data/a", "/3ds/gtasa/data/b", "/3ds/gtasa/text/c", "/3ds/gtasa/anim/a",
+                          "/3ds/gtasa/audio/a", "/3ds/gtasa/models/m"])
+
+
+class MaxRateTests(DeployCase):
+    def console_with(self, **options):
+        values = dict(timeout=5.0, retries=2, wait_idle=0, algo="sha256", verify="hash", **options)
+        return console_deploy.Console(console_deploy.Config(self.console.url), mock.Mock(**values))
+
+    def test_the_send_rate_stays_within_five_percent_of_the_bound(self):
+        data = os.urandom(3_000_000)
+        local = self.root / "payload.bin"
+        local.write_bytes(data)
+        self.console.dirs.add("/3ds/gtasa")
+        console = self.console_with(max_rate=3.0, rate_floor=0.0)
+        began = time.monotonic()
+        console.upload("/3ds/gtasa/payload.bin", local, len(data), 0, False)
+        rate = len(data) / (time.monotonic() - began) / 1e6
+        self.assertLessEqual(rate, 3.0 * 1.05)
+        self.assertGreaterEqual(rate, 3.0 * 0.95)
+        self.assertEqual(bytes(self.console.files["/3ds/gtasa/payload.bin"]), data)
+
+    def test_no_bound_sends_at_once(self):
+        data = os.urandom(3_000_000)
+        local = self.root / "payload.bin"
+        local.write_bytes(data)
+        self.console.dirs.add("/3ds/gtasa")
+        began = time.monotonic()
+        self.console_with(rate_floor=0.0).upload("/3ds/gtasa/payload.bin", local, len(data), 0, False)
+        self.assertLess(time.monotonic() - began, 0.5)
+
+    def test_a_bound_below_twice_the_floor_lowers_the_floor_so_it_does_not_trip(self):
+        self.assertEqual(self.console_with(max_rate=0.2, rate_floor=0.3).rate_floor, 0.1 * 1e6)
+        self.assertEqual(self.console_with(max_rate=5.0, rate_floor=0.3).rate_floor, 0.3 * 1e6)
+        self.assertEqual(self.console_with(rate_floor=0.3).max_rate, 0)
+
+    def test_the_option_comes_before_or_after_the_command(self):
+        for arguments in (["--max-rate", "2.5", "status"], ["status", "--max-rate", "2.5"]):
+            self.assertEqual(console_deploy.parse_args(arguments).max_rate, 2.5)
+        self.assertEqual(console_deploy.parse_args(["status"]).max_rate, 0)
+
+
+class ServerLogTests(DeployCase):
+    def setUp(self):
+        super().setUp()
+        self.console.log_lines = [log_line("wifi_lost", "WIFI home lost", network="home"),
+                                  log_line("file_uploaded", "PUT /a\tb\n2 MiB", path="/a")]
+
+    def test_the_lines_are_saved_beside_the_game_logs(self):
+        out_dir = self.root / "logs" / "20261210-0100"
+        code, out, _ = self.deploy("server-log", "--out", str(out_dir))
+        self.assertEqual(code, 0, out)
+        text = (out_dir / "console-server.log").read_text(encoding="utf-8").splitlines()
+        self.assertTrue(text[0].startswith("# console server log: 2 lines, sequence 2, level verbose, saved "), text[0])
+        self.assertEqual(text[1], "03:12:44\tnormal\twifi_lost\tWIFI home lost")
+        self.assertEqual(text[2], "03:12:44\tnormal\tfile_uploaded\tPUT /a b 2 MiB")
+        self.assertEqual(len(text), 3)
+        self.assertIn("done: 2 lines in", out)
+
+    def test_a_second_save_keeps_the_first(self):
+        out_dir = self.root / "logs"
+        self.deploy("server-log", "--out", str(out_dir))
+        self.console.log_lines.append(log_line("wifi_connected", "WIFI home connected", network="home"))
+        self.deploy("server-log", "--out", str(out_dir))
+        self.assertEqual(len((out_dir / "console-server.log").read_text().splitlines()), 3)
+        self.assertEqual(len((out_dir / "console-server.log.2").read_text().splitlines()), 4)
+
+    def test_a_dry_run_names_the_target_and_contacts_nothing(self):
+        with mock.patch("http.client.HTTPConnection", side_effect=AssertionError("contacted")):
+            code, out, _ = run("--dry-run", "server-log", "--out", str(self.root / "x"), environ={})
+        self.assertEqual(code, 0, out)
+        self.assertIn("console-server.log", out)
+        self.assertFalse((self.root / "x").exists())
+
+    def test_compare_is_refused(self):
+        code, _, err = self.deploy("--dry-run", "--compare", "server-log", "--out", str(self.root / "x"))
+        self.assertEqual(code, 2)
+        self.assertIn("--compare applies to", err)
+
+
+class WaitTests(unittest.TestCase):
+    # task-8.24: when the summary line is read
+    PATH = "/3ds/gtasa/data/big.bin"
+
+    class Console:
+        # Line and row change between calls 5 and 6
+        def __init__(self, line, clears=5, unreadable=False):
+            self.calls, self.line, self.clears, self.unreadable = 0, line, clears, unreadable
+
+        def listed(self, path):
+            self.calls += 1
+            return None if self.unreadable else self.calls <= self.clears
+
+        def log_since(self, mark):
+            self.calls += 1
+            return [self.line] if self.calls > self.clears else []
+
+    def account(self, console, wait=console_deploy.LOG_WAIT):
+        sender = console_deploy.Sender(console, mock.Mock(algo="sha256", verify="hash"))
+        sleeps, out = [], io.StringIO()
+        with mock.patch.object(console_deploy, "pause", sleeps.append), contextlib.redirect_stdout(out):
+            found = sender.account(self.PATH, 7, wait)
+        return found, sleeps, out.getvalue()
+
+    def test_the_line_written_just_before_the_row_clears_is_not_missed(self):
+        found, sleeps, _ = self.account(self.Console(stat_line(self.PATH)))
+        self.assertEqual(found.verdict, "card")
+        self.assertEqual(len(sleeps), 2)
+
+    def test_an_unreadable_row_list_keeps_the_wait_to_its_limit(self):
+        found, sleeps, out = self.account(self.Console(log_line("x", "y"), unreadable=True), 10.0)
+        self.assertEqual((found.verdict, sleeps), ("unknown", [3.0, 3.0, 3.0, 1.0]))
+        self.assertIn("after looking 10 s: the console still listed the upload", out)
+
+    def test_without_a_wait_the_log_is_read_once(self):
+        console = self.Console(stat_line(self.PATH))
+        found, sleeps, out = self.account(console, 0.0)
+        self.assertEqual((found.verdict, sleeps, console.calls), ("unknown", [], 1))
+        self.assertIn("no entry names a cause at once: the console had ended the upload", out)
+
+    def test_no_mark_names_nothing_and_asks_nothing(self):
+        console = self.Console(stat_line(self.PATH))
+        sender = console_deploy.Sender(console, mock.Mock(algo="sha256", verify="hash"))
+        self.assertEqual(sender.account(self.PATH, None, 130.0).verdict, "unknown")
+        self.assertEqual(console.calls, 0)
+
+    def test_the_limit_is_stated_and_covers_the_held_row(self):
+        self.assertGreaterEqual(console_deploy.LOG_WAIT, 120)
+
+
+class ListedTests(DeployCase):
+    # task-8.24: whether the console still lists the upload
+    PATH = "/3ds/gtasa/data/big.bin"
+
+    def console_of(self):
+        options = mock.Mock(timeout=5.0, retries=3, wait_idle=0, algo="sha256", verify="hash")
+        return console_deploy.Console(console_deploy.Config(self.console.url), options)
+
+    def test_an_upload_row_of_the_path_is_listed(self):
+        row = {"kind": "upload", "job": "upload", "phase": "running", "name": self.PATH, "device": None}
+        self.console.transfers = [[row]]
+        self.assertIs(self.console_of().listed(self.PATH), True)
+
+    def test_other_paths_and_other_jobs_are_not(self):
+        rows = [{"kind": "upload", "job": "upload", "phase": "running", "name": "/3ds/other", "device": None},
+                {"kind": "download", "job": "download", "phase": "running", "name": self.PATH, "device": None}]
+        self.console.transfers = [rows]
+        self.assertIs(self.console_of().listed(self.PATH), False)
+        self.assertIs(self.console_of().listed(self.PATH), False)
+
+    def test_a_list_that_cannot_be_read_is_unknown_and_asked_once(self):
+        self.console.injected = {"GET": [(500, "internal_error")] * 5}
+        self.assertIsNone(self.console_of().listed(self.PATH))
+        self.assertEqual(self.console.count("GET", "/:api/transfers"), 1)
+
+
+class PaceTests(unittest.TestCase):
+    def pace(self, floor=1_000_000, window=10.0, left=100 * 2**20):
+        self.now = 100.0
+        patcher = mock.patch.object(console_deploy, "clock", lambda: self.now)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return console_deploy.Pace(floor, window, left)
+
+    def feed(self, pace, seconds, rate, step=1.0):
+        # Sends at `rate` for `seconds`
+        for _ in range(int(seconds / step)):
+            self.now += step
+            pace.note(int(rate * step))
+
+    def test_a_rate_below_the_floor_for_a_whole_window_raises(self):
+        pace = self.pace()
+        self.feed(pace, 9, 100_000)
+        with self.assertRaises(console_deploy.TooSlow) as caught:
+            self.feed(pace, 3, 100_000)
+        self.assertIn("0.10 MB/s, below the floor of 1.00 MB/s, for 10 s", str(caught.exception))
+
+    def test_a_fast_start_does_not_hide_a_slow_window(self):
+        pace = self.pace()
+        self.feed(pace, 3, 5_000_000)
+        with self.assertRaises(console_deploy.TooSlow):
+            self.feed(pace, 20, 100_000)
+
+    def test_a_steady_rate_above_the_floor_never_raises(self):
+        self.feed(self.pace(), 30, 2_000_000)
+
+    def test_no_raise_before_a_window_is_full_without_a_floor_or_with_little_left(self):
+        self.feed(self.pace(), 9, 1_000)
+        self.feed(self.pace(floor=0), 60, 1_000)
+        self.feed(self.pace(left=console_deploy.RATE_MIN_LEFT + 5_000), 60, 1_000)
+
+    def test_a_stall_then_a_fast_spell_does_not_raise_when_the_window_average_is_above(self):
+        pace = self.pace(window=10.0)
+        self.feed(pace, 5, 0)
+        self.feed(pace, 5, 4_000_000)
+
+
 class RetryTests(DeployCase):
     def test_a_server_error_is_retried_with_a_growing_wait(self):
         self.console.injected["GET"] = [(500, "error"), (500, "error")]
@@ -1229,10 +1974,9 @@ class SwitchTests(DeployCase):
 class SwitchTableTests(unittest.TestCase):
     # task-8.17: the table against the sources
     # - paths_3ds.cpp holds every user/ file the game reads
-    OUTPUTS = {"Gallery", "User Tracks", "headless.log", "headless.prev.log", "colour.log", "colour.tmp"}
+    OUTPUTS = {"Gallery", "User Tracks", "headless.log", "headless.prev.log", "measure.log", "colour.log", "colour.tmp"}
     # Switches whose reader is on a branch not yet merged here
-    NOT_YET_IN_SOURCES = {"skin-inline": "3ds-world", "skin-verify": "3ds-world", "skin-join-draw": "3ds-world",
-                          "memory-caps": "3ds-ingame"}
+    NOT_YET_IN_SOURCES = {}
 
     @staticmethod
     def source_names():
@@ -1269,6 +2013,21 @@ class SwitchTableTests(unittest.TestCase):
         text = (ROOT / "port/3ds/console-deploy.md").read_text(encoding="utf-8")
         for name in console_deploy.SWITCHES:
             self.assertTrue(f"`{name}`" in text, f"console-deploy.md does not name {name}")
+
+    def test_the_measurement_file_is_one_name_in_the_game_the_runner_and_the_document(self):
+        # task-8.19: one file name everywhere
+        game = (ROOT / "port/3ds/source/diagnostics_3ds.cpp").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r'MEASURE_PATH\[\] = "sdmc:/3ds/gtasa/user/([^"]+)"', game), ["measure.log"])
+        runner = (ROOT / "port/3ds/tools/emulator-run.py").read_text(encoding="utf-8")
+        self.assertIn('MEASURE_LOG = Path("3ds/gtasa/user/measure.log")', runner)
+        self.assertTrue(any(fnmatch.fnmatchcase("measure.log", pattern) for pattern in console_deploy.log_patterns(
+            argparse.Namespace(include=[]))))
+        self.assertIn("measure.log", self.OUTPUTS)
+        text = (ROOT / "port/3ds/console-deploy.md").read_text(encoding="utf-8")
+        self.assertTrue("`measure.log`" in text, "console-deploy.md does not name measure.log")
+        self.assertTrue("2 MiB" in text, "console-deploy.md does not state the file's limit")
+        self.assertFalse("256 KiB" in text.split("`measure.log` is a separate file")[1].split("###")[0])
+        self.assertFalse("The log has a size limit that a long script exceeds" in text)
 
     def test_every_entry_has_a_known_kind_and_a_note(self):
         for name, (kind, note) in console_deploy.SWITCHES.items():
@@ -1540,6 +2299,20 @@ class FetchLogsTests(DeployCase):
         self.assertEqual((dated / "headless.log").read_bytes(), b"[1] startup\n[2] state: GS_FRONTEND\n")
         self.assertEqual(self.console.count("GET", "/:api/hash"), 3)
         self.assertEqual(self.console.count("DELETE") + self.console.count("PUT"), 0)
+
+    def test_the_measurement_file_comes_back_with_the_logs(self):
+        # task-8.19: the whole file, far past the log's own size
+        snaps = "".join(f"[{number}] counters snap: label=snap{number:03d} " + "x" * 400 + "\n" for number in range(200))
+        self.console.files["/3ds/gtasa/user/measure.log"] = bytearray(snaps.encode())
+        out_dir = self.root / "logs"
+        code, out, _ = self.deploy("fetch-logs", "--out", str(out_dir))
+        self.assertEqual(code, 0, out)
+        dated = out_dir / "20261209-120000"
+        self.assertEqual(sorted(path.name for path in dated.iterdir()),
+                         ["colour.log", "headless.log", "headless.prev.log", "measure.log"])
+        self.assertEqual((dated / "measure.log").read_bytes(), snaps.encode())
+        self.assertGreater(len(snaps), 64 * 1024)
+        self.assertEqual(self.console.count("GET", "/:api/hash"), 4)
 
     def test_a_second_fetch_in_the_same_second_gets_its_own_directory(self):
         out_dir = self.root / "logs"

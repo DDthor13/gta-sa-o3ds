@@ -4,7 +4,12 @@
 #include "memory_3ds.h"
 
 // Heap minimum: logical budget plus main stack.
-#define GTASA_3DS_HEAP_MIN (GTASA_3DS_HEAP_BUDGET + GTASA_3DS_MAIN_STACK_SIZE)
+// task-6.62: superseded, no margin above the budget
+// #define GTASA_3DS_HEAP_MIN (GTASA_3DS_HEAP_BUDGET + GTASA_3DS_MAIN_STACK_SIZE)
+// task-6.62: 1 MiB more keeps 5 MiB free
+// - reduced grant, laps: 4,993 KiB free at 49 MiB
+#define GTASA_3DS_HEAP_MARGIN (1024 * 1024)
+#define GTASA_3DS_HEAP_MIN (GTASA_3DS_HEAP_BUDGET + GTASA_3DS_MAIN_STACK_SIZE + GTASA_3DS_HEAP_MARGIN)
 
 // Linear minimum from measured use:
 // - texture cap 16 MiB
@@ -45,6 +50,9 @@ struct PortHeapSplit {
 
 // granted: memory left after the image is committed.
 PortHeapSplit PortHeapSplitForGrant(unsigned int granted);
+// task-6.49: both pools again under other caps
+// - same reserves; a cap above the room is cut
+void PortHeapSplitSetCaps(PortHeapSplit *split, unsigned int textureCap, unsigned int streamingCap);
 const char *PortHeapModeName(PortHeapMode mode);
 
 // Defined in heap_grant_3ds.cpp.

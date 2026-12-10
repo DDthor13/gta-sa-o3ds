@@ -188,12 +188,16 @@ void CdStreamInit(int count)
 void CdStreamShutdown()
 {
     if (readerRunning) {
+        // task-6.66: taken while the reader still runs
+        Handle readerHandle = threadGetHandle(reader);
         LightLock_Lock(&lock);
         readerStopping = true;
         CondVar_Broadcast(&queued);
         LightLock_Unlock(&lock);
-        threadJoin(reader, U64_MAX);
-        threadFree(reader);
+        // task-6.66: superseded, freed before the kernel exit
+        // threadJoin(reader, U64_MAX);
+        // threadFree(reader);
+        PortThreadFreeEnded(reader, readerHandle);
         PortMemoryWorkerStackFree(GTASA_3DS_WORKER_STACK_SIZE);
         readerRunning = false;
         reader = NULL;

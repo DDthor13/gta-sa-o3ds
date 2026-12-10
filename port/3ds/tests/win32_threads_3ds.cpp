@@ -1,0 +1,460 @@
+#include <3ds.h>
+#include <windows.h>
+
+#include "platform/platform.h"
+#include "memory_3ds.h"
+#include "threads_3ds.h"
+
+#include <pthread.h>
+#include <sched.h>
+#include <stdio.h>
+#include <string>
+#include <time.h>
+#include <unistd.h>
+#include <vector>
+
+// task-6.63: the Win32 thread emulation on a libctru model
+// - libctru's exit frees a detached thread's block, stack included
+// - the thread runs on it until the kernel exit
+// - the kernel handle signals only after that exit
+// - threadGetHandle answers ~0 once finished is set
+// - each block freed once, by another thread, after its end
+// - the creator stores the handle after the svc returns
+// - a higher-priority worker runs first, until it blocks
+
+struct Thread_tag {
+    pthread_t pthread;
+    ThreadFunc entry;
+    void *argument;
+    int index;
+    bool detached;
+    volatile bool finished;
+    volatile bool ended;
+    volatile int freed;
+    // 0 until threadCreate stores it
+    volatile Handle handle;
+    // Waited on something: the creator runs
+    volatile bool blocked;
+};
+
+extern "C" HANDLE PortCreateThreadCore2(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter, DWORD flags,
+                                        LPDWORD id, int priority, int which);
+
+namespace {
+
+int failures;
+pthread_mutex_t registryLock = PTHREAD_MUTEX_INITIALIZER;
+std::vector<Thread_tag *> threads;
+// Frees by the ending thread, and before the end
+volatile int selfFrees;
+volatile int runningFrees;
+__thread Thread_tag *current;
+// Not negative: R_FAILED misses it
+const Result WAIT_TIMED_OUT = 0x09401BFE;
+const Result INVALID_HANDLE = (Result)0xD8E007F7;
+
+#define CHECK(condition) do { if (!(condition)) { printf("FAIL line %d: %s\n", __LINE__, #condition); failures++; } } while (0)
+
+unsigned long long NowNs()
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (unsigned long long)now.tv_sec * 1000000000ull + (unsigned long long)now.tv_nsec;
+}
+
+void *Begin(void *argument)
+{
+    Thread_tag *thread = static_cast<Thread_tag *>(argument);
+    current = thread;
+    thread->entry(thread->argument);
+    threadExit(0);
+    return NULL;
+}
+
+// A worker that waits lets its creator run
+void Blocks()
+{
+    if (current)
+        current->blocked = true;
+}
+
+Thread_tag *Lookup(Handle handle)
+{
+    pthread_mutex_lock(&registryLock);
+    Thread_tag *thread = handle >= 1 && handle <= threads.size() ? threads[handle - 1] : NULL;
+    pthread_mutex_unlock(&registryLock);
+    return thread;
+}
+
+}  // namespace
+
+extern "C" {
+
+Thread threadCreate(ThreadFunc entry, void *argument, size_t, int, int, bool detached)
+{
+    Thread_tag *thread = new Thread_tag();
+    thread->entry = entry;
+    thread->argument = argument;
+    thread->detached = detached;
+    pthread_mutex_lock(&registryLock);
+    threads.push_back(thread);
+    thread->index = (int)threads.size();
+    pthread_mutex_unlock(&registryLock);
+    if (pthread_create(&thread->pthread, NULL, Begin, thread) != 0) {
+        thread->ended = true;
+        return NULL;
+    }
+    pthread_detach(thread->pthread);
+    // svcCreateThread's wrapper stores the handle last
+    unsigned long long start = NowNs();
+    while (!thread->finished && !thread->blocked && NowNs() - start < 1000000000ull)
+        usleep(50);
+    __sync_synchronize();
+    thread->handle = (Handle)thread->index;
+    return thread;
+}
+
+Thread threadGetCurrent()
+{
+    return current;
+}
+
+// libctru: the flag, a detached free, the kernel exit
+void threadExit(int)
+{
+    Thread_tag *thread = current;
+    thread->finished = true;
+    if (thread->detached) {
+        __sync_fetch_and_add(&selfFrees, 1);
+        threadFree(thread);
+    }
+    // Still running: the window a free must miss
+    usleep(200);
+    __sync_synchronize();
+    thread->ended = true;
+    pthread_exit(NULL);
+}
+
+void threadFree(Thread thread)
+{
+    if (!thread || !thread->finished)
+        return;
+    if (!thread->ended)
+        __sync_fetch_and_add(&runningFrees, 1);
+    __sync_fetch_and_add(&thread->freed, 1);
+}
+
+// libctru: ~0 once finished is set
+Handle threadGetHandle(Thread thread)
+{
+    return thread->finished ? ~(Handle)0 : thread->handle;
+}
+
+Result svcWaitSynchronization(Handle handle, s64 nanoseconds)
+{
+    Thread_tag *thread = Lookup(handle);
+    CHECK(thread != NULL);
+    if (!thread)
+        return INVALID_HANDLE;
+    unsigned long long start = NowNs();
+    while (!thread->ended) {
+        if (nanoseconds >= 0 && NowNs() - start >= (unsigned long long)nanoseconds)
+            return WAIT_TIMED_OUT;
+        usleep(50);
+    }
+    return 0;
+}
+
+Result svcSetThreadPriority(Handle, s32)
+{
+    return 0;
+}
+
+void svcSleepThread(int64_t nanoseconds)
+{
+    Blocks();
+    usleep((useconds_t)(nanoseconds / 1000));
+}
+
+u64 svcGetSystemTick()
+{
+    return NowNs() / 1000 * (SYSCLOCK_ARM11 / 1000000);
+}
+
+u64 osGetTime()
+{
+    return NowNs() / 1000000;
+}
+
+osTimeRef_s osGetTimeRef()
+{
+    osTimeRef_s reference = {0, 0, SYSCLOCK_ARM11, 0};
+    return reference;
+}
+
+// Spin lock: 0 free, 1 held
+void LightLock_Init(LightLock *lock)
+{
+    __sync_lock_release(lock);
+}
+
+void LightLock_Lock(LightLock *lock)
+{
+    while (__sync_lock_test_and_set(lock, 1)) {
+        Blocks();
+        sched_yield();
+    }
+}
+
+void LightLock_Unlock(LightLock *lock)
+{
+    __sync_lock_release(lock);
+}
+
+// Condition: a counter bumped by each wake
+void CondVar_Init(CondVar *cv)
+{
+    *cv = 0;
+}
+
+int CondVar_WaitTimeout(CondVar *cv, LightLock *lock, s64 timeout_ns)
+{
+    int seen = __sync_fetch_and_add(cv, 0);
+    Blocks();
+    LightLock_Unlock(lock);
+    unsigned long long start = NowNs();
+    int timedOut = 0;
+    while (__sync_fetch_and_add(cv, 0) == seen) {
+        if (timeout_ns >= 0 && NowNs() - start >= (unsigned long long)timeout_ns) {
+            timedOut = 1;
+            break;
+        }
+        usleep(50);
+    }
+    LightLock_Lock(lock);
+    return timedOut;
+}
+
+void CondVar_Wait(CondVar *cv, LightLock *lock)
+{
+    CondVar_WaitTimeout(cv, lock, -1);
+}
+
+void CondVar_WakeUp(CondVar *cv, s32)
+{
+    __sync_fetch_and_add(cv, 1);
+}
+
+void CondVar_Broadcast(CondVar *cv)
+{
+    __sync_fetch_and_add(cv, 1);
+}
+
+void RecursiveLock_Init(RecursiveLock *lock)
+{
+    lock->lock = 0;
+    lock->thread_tag = 0;
+    lock->counter = 0;
+}
+
+void RecursiveLock_Lock(RecursiveLock *lock)
+{
+    u32 tag = (u32)(uintptr_t)current + 1;
+    if (lock->thread_tag != tag) {
+        LightLock_Lock(&lock->lock);
+        lock->thread_tag = tag;
+    }
+    lock->counter++;
+}
+
+void RecursiveLock_Unlock(RecursiveLock *lock)
+{
+    if (--lock->counter == 0) {
+        lock->thread_tag = 0;
+        LightLock_Unlock(&lock->lock);
+    }
+}
+
+Result APT_CheckNew3DS(bool *out)
+{
+    *out = false;
+    return 0;
+}
+
+int PortMemoryWorkerStackAlloc(size_t)
+{
+    return 1;
+}
+
+void PortMemoryWorkerStackFree(size_t) {}
+void PortMemoryWorkerStackPrepare(PortWorkerStackWatermark *, size_t) {}
+void PortMemoryWorkerStackCancel(PortWorkerStackWatermark *) {}
+
+size_t PortMemoryWorkerStackLeave(PortWorkerStackWatermark *)
+{
+    return 0;
+}
+
+}  // extern "C"
+
+bool PortTestCore0Requested()
+{
+    return false;
+}
+
+void PortDiagEvent(const char *, const char *) {}
+void PortDiagFailure(const char *, const char *, int) {}
+
+bool PortPersistReplace(const char *, const char *, bool)
+{
+    return false;
+}
+
+std::string ResolvePath(const char *path)
+{
+    return path;
+}
+
+namespace {
+
+volatile int quickRuns;
+volatile bool released;
+
+DWORD WINAPI Quick(LPVOID)
+{
+    __sync_fetch_and_add(&quickRuns, 1);
+    return 3;
+}
+
+DWORD WINAPI Waits(LPVOID)
+{
+    while (!released)
+        Sleep(1);
+    return 4;
+}
+
+DWORD WINAPI Loops(LPVOID)
+{
+    for (;;)
+        Sleep(1);
+    return 0;
+}
+
+// Until the kernel ended every thread
+void AwaitEnded()
+{
+    for (;;) {
+        bool all = true;
+        pthread_mutex_lock(&registryLock);
+        for (size_t i = 0; i < threads.size(); i++)
+            all = all && threads[i]->ended;
+        pthread_mutex_unlock(&registryLock);
+        if (all)
+            return;
+        usleep(100);
+    }
+}
+
+int FreedThreads()
+{
+    int freed = 0;
+    pthread_mutex_lock(&registryLock);
+    for (size_t i = 0; i < threads.size(); i++)
+        freed += threads[i]->freed;
+    pthread_mutex_unlock(&registryLock);
+    return freed;
+}
+
+// Each block once, never by itself or early
+void CheckAllFreed()
+{
+    AwaitEnded();
+    PortThreadReap(NULL);
+    pthread_mutex_lock(&registryLock);
+    for (size_t i = 0; i < threads.size(); i++)
+        CHECK(threads[i]->freed == 1);
+    pthread_mutex_unlock(&registryLock);
+    CHECK(selfFrees == 0);
+    CHECK(runningFrees == 0);
+}
+
+void RunToEnd()
+{
+    for (int i = 0; i < 40; i++) {
+        HANDLE thread = CreateThread(NULL, 0, Quick, NULL, 0, NULL);
+        CHECK(thread != NULL);
+        CHECK(WaitForSingleObject(thread, INFINITE) == WAIT_OBJECT_0);
+        CHECK(CloseHandle(thread));
+    }
+    CHECK(quickRuns == 40);
+    AwaitEnded();
+    // The next create frees every ended worker
+    HANDLE last = CreateThread(NULL, 0, Quick, NULL, 0, NULL);
+    CHECK(FreedThreads() == (int)threads.size() - 1);
+    CHECK(WaitForSingleObject(last, INFINITE) == WAIT_OBJECT_0);
+    CHECK(CloseHandle(last));
+    CheckAllFreed();
+}
+
+void ClosedFirst()
+{
+    released = false;
+    HANDLE thread = CreateThread(NULL, 0, Waits, NULL, 0, NULL);
+    CHECK(thread != NULL);
+    CHECK(CloseHandle(thread));
+    released = true;
+    CheckAllFreed();
+}
+
+void Terminated()
+{
+    HANDLE thread = CreateThread(NULL, 0, Loops, NULL, 0, NULL);
+    CHECK(thread != NULL);
+    usleep(2000);
+    CHECK(TerminateThread(thread, 7));
+    CHECK(WaitForSingleObject(thread, INFINITE) == WAIT_OBJECT_0);
+    CHECK(CloseHandle(thread));
+    CheckAllFreed();
+}
+
+void Suspended()
+{
+    int runs = quickRuns;
+    HANDLE thread = CreateThread(NULL, 0, Quick, NULL, CREATE_SUSPENDED, NULL);
+    CHECK(thread != NULL);
+    usleep(2000);
+    CHECK(quickRuns == runs);
+    CHECK(ResumeThread(thread) == 1);
+    CHECK(WaitForSingleObject(thread, INFINITE) == WAIT_OBJECT_0);
+    CHECK(quickRuns == runs + 1);
+    CHECK(CloseHandle(thread));
+    CheckAllFreed();
+}
+
+// The placed path: core 2, else core 0
+void Placed()
+{
+    HANDLE thread = PortCreateThreadCore2(0, Quick, NULL, CREATE_SUSPENDED, NULL, 0x31, PORT_THREAD_STREAM);
+    CHECK(thread != NULL);
+    CHECK(ResumeThread(thread) == 1);
+    CHECK(WaitForSingleObject(thread, INFINITE) == WAIT_OBJECT_0);
+    CHECK(CloseHandle(thread));
+    CheckAllFreed();
+}
+
+}  // namespace
+
+int main()
+{
+    RunToEnd();
+    ClosedFirst();
+    Terminated();
+    Suspended();
+    Placed();
+    if (failures) {
+        printf("%d failure(s)\n", failures);
+        return 1;
+    }
+    printf("win32_threads_3ds: all checks passed\n");
+    return 0;
+}

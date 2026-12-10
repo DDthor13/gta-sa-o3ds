@@ -26,13 +26,34 @@ const char TEST_INPUT_SCRIPT[] = "sdmc:/3ds/gtasa/user/test-input";
 const char FLUSH_EXPLICIT_MARKER[] = "sdmc:/3ds/gtasa/user/flush-explicit";
 const char DRAW_CITRO3D_MARKER[] = "sdmc:/3ds/gtasa/user/draw-citro3d";
 const char DRAW_COMPARE_MARKER[] = "sdmc:/3ds/gtasa/user/draw-compare";
+// task-6.69: Im2D through immediate mode; compares of both
+const char IM2D_IMMEDIATE_MARKER[] = "sdmc:/3ds/gtasa/user/im2d-immediate";
+const char IM2D_COMPARE_MARKER[] = "sdmc:/3ds/gtasa/user/im2d-compare";
 // task-8.9: port threads stay on core 0
 const char CORE0_ONLY_MARKER[] = "sdmc:/3ds/gtasa/user/core0-only";
+// task-6.43: skinning inline, or jobs checked
+const char SKIN_INLINE_MARKER[] = "sdmc:/3ds/gtasa/user/skin-inline";
+const char SKIN_VERIFY_MARKER[] = "sdmc:/3ds/gtasa/user/skin-verify";
+// task-6.55: skin jobs joined at each draw
+const char SKIN_JOIN_DRAW_MARKER[] = "sdmc:/3ds/gtasa/user/skin-join-draw";
+// task-6.53: grass one draw per plant, or per texture
+const char GRASS_PER_PLANT_MARKER[] = "sdmc:/3ds/gtasa/user/grass-per-plant";
+const char GRASS_GROUPED_MARKER[] = "sdmc:/3ds/gtasa/user/grass-grouped";
+// task-6.78: grass vertices kept across frames
+const char GRASS_KEPT_MARKER[] = "sdmc:/3ds/gtasa/user/grass-kept";
 const char DRAW_DISTANCE_FILE[] = "sdmc:/3ds/gtasa/user/draw-distance";
+// task-6.40: vehicle low-detail switch scale
+const char VEHICLE_LOD_FILE[] = "sdmc:/3ds/gtasa/user/vehicle-lod";
+// task-6.79: low-detail vehicles draw their wheels
+const char VEHICLE_FAR_WHEELS_MARKER[] = "sdmc:/3ds/gtasa/user/vehicle-far-wheels";
+// task-6.49: texture and streaming caps, MiB
+const char MEMORY_CAPS_FILE[] = "sdmc:/3ds/gtasa/user/memory-caps";
 // task-8.16: fixed seeds and frame step
 const char REPEATABLE_MARKER[] = "sdmc:/3ds/gtasa/user/repeatable";
 // task-6.34: CD-order, unbounded streaming for comparison
 const char STREAM_LEGACY_MARKER[] = "sdmc:/3ds/gtasa/user/stream-legacy";
+// task-6.84: start as if no texture cache
+const char TEXCACHE_OFF_MARKER[] = "sdmc:/3ds/gtasa/user/texcache-off";
 const size_t MAX_CACHED_DIRECTORIES = 64;
 const size_t MAX_CACHED_DIRECTORY_ENTRIES = 2048;
 const size_t MAX_CACHED_PATH_LENGTH = 1024;
@@ -285,14 +306,67 @@ bool PortTestDrawCompareRequested()
     return access(DRAW_COMPARE_MARKER, F_OK) == 0;
 }
 
+// task-6.69: Im2D as before the buffers
+bool PortTestIm2DImmediateRequested()
+{
+    return access(IM2D_IMMEDIATE_MARKER, F_OK) == 0;
+}
+
+// task-6.69: frozen frames, both Im2D paths
+bool PortTestIm2DCompareRequested()
+{
+    return access(IM2D_COMPARE_MARKER, F_OK) == 0;
+}
+
 bool PortTestStreamLegacyRequested()
 {
     return access(STREAM_LEGACY_MARKER, F_OK) == 0;
 }
 
+// task-6.84: every texture through the decoder
+bool PortTestTexCacheOffRequested()
+{
+    return access(TEXCACHE_OFF_MARKER, F_OK) == 0;
+}
+
 bool PortTestCore0Requested()
 {
     return access(CORE0_ONLY_MARKER, F_OK) == 0;
+}
+
+bool PortTestSkinInlineRequested()
+{
+    return access(SKIN_INLINE_MARKER, F_OK) == 0;
+}
+
+bool PortTestSkinVerifyRequested()
+{
+    return access(SKIN_VERIFY_MARKER, F_OK) == 0;
+}
+
+bool PortTestSkinJoinDrawRequested()
+{
+    return access(SKIN_JOIN_DRAW_MARKER, F_OK) == 0;
+}
+
+bool PortTestGrassPerPlantRequested()
+{
+    return access(GRASS_PER_PLANT_MARKER, F_OK) == 0;
+}
+
+bool PortTestGrassGroupedRequested()
+{
+    return access(GRASS_GROUPED_MARKER, F_OK) == 0;
+}
+
+bool PortTestVehicleFarWheelsRequested()
+{
+    return access(VEHICLE_FAR_WHEELS_MARKER, F_OK) == 0;
+}
+
+bool PortTestGrassKeptRequested()
+{
+    return access(GRASS_KEPT_MARKER, F_OK) == 0;
 }
 
 // task-8.16: fixed seeds and frame step
@@ -305,6 +379,30 @@ bool PortTestRepeatableRequested()
 int PortReadDrawDistanceFile(char *text, unsigned size)
 {
     FILE *file = fopen(DRAW_DISTANCE_FILE, "rb");
+    if (!file)
+        return -1;
+    size_t length = fread(text, 1, size - 1, file);
+    fclose(file);
+    text[length] = '\0';
+    return (int)length;
+}
+
+// task-6.40: bytes read, -1 when absent
+int PortReadVehicleLodFile(char *text, unsigned size)
+{
+    FILE *file = fopen(VEHICLE_LOD_FILE, "rb");
+    if (!file)
+        return -1;
+    size_t length = fread(text, 1, size - 1, file);
+    fclose(file);
+    text[length] = '\0';
+    return (int)length;
+}
+
+// task-6.49: bytes read, -1 when absent
+int PortReadMemoryCapsFile(char *text, unsigned size)
+{
+    FILE *file = fopen(MEMORY_CAPS_FILE, "rb");
     if (!file)
         return -1;
     size_t length = fread(text, 1, size - 1, file);
