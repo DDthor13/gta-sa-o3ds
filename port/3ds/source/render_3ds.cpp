@@ -20,6 +20,7 @@
 #include "counters_3ds.h"
 #include "ctru_abi_3ds.h"
 #include "diagnostics_3ds.h"
+#include "gamma_3ds.h"
 #include "gpu_release_3ds.h"
 #include "memory_3ds.h"
 #include "pipeline_3ds.h"
@@ -1665,6 +1666,8 @@ bool InitializeGraphics()
     C3D_SetViewport(0, 0, 240, 400);
     graphicsOpen = true;
     PortDiagEvent("renderer", "citro3d 400x240");
+    // task-6.101: brightness, from the colour table
+    PortGammaStart();
     return true;
 }
 
@@ -1693,6 +1696,8 @@ void ShutdownGraphics()
     DVLB_Free(im2dDvlb);
     activeProgram = PROGRAM_NONE;
     projectionProgram = PROGRAM_NONE;
+    // task-6.101: the found colour table returns
+    PortGammaStop();
     C3D_RenderTargetDelete(topTarget);
     PortMemoryRenderTargetFree(TOP_TARGET_BYTES);
     topTarget = NULL;

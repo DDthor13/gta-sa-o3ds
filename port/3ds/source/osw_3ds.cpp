@@ -16,6 +16,7 @@
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "draw_distance_3ds.h"
+#include "gamma_3ds.h"
 #include "vehicle_lod_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "grass_3ds.h"
@@ -370,7 +371,7 @@ void TestSkipUpdate()
     testControlFrames = control ? testControlFrames + 1 : 0;
     if (testControlFrames == CONTROL_FRAMES && !testControlLogged) {
         // task-6.91: table first, so the marker outlives rotation
-        // - the table's burst rotates the 32 KiB log
+        // - the table's burst could rotate the log
         if (PortStartupOpen())
             PortStartupReport();
         PortDiagEvent("test switch", "player control");
@@ -496,14 +497,24 @@ void TestInputLog(int step, unsigned elapsed)
     float camera = atan2f(-forward.x, forward.y) * 180.0f / PI;
     float pitch = asinf(forward.z < -1.0f ? -1.0f : forward.z > 1.0f ? 1.0f : forward.z) * 180.0f / PI;
     const CControllerState &pad = CPad::GetPad(0)->NewState;
-    char detail[224];
+    char detail[240];
+    // task-7.17: superseded, without the menu screen
+    // snprintf(detail, sizeof(detail),
+    //          "%d t=%u f=%u pos=%.1f,%.1f,%.1f head=%.0f cam=%.0f,%.0f veh=%d speed=%.2f ls=%d,%d rs=%d,%d "
+    //          "x=%d sq=%d tr=%d ci=%d menu=%d,%d",
+    //          step, elapsed, (unsigned)CTimer::m_FrameCounter, position.x, position.y, position.z, heading, camera,
+    //          pitch, vehicle ? (int)vehicle->GetModelIndex() : -1, speed, pad.LeftStickX, pad.LeftStickY,
+    //          pad.RightStickX, pad.RightStickY, pad.ButtonCross, pad.ButtonSquare, pad.ButtonTriangle,
+    //          pad.ButtonCircle, FrontEndMenuManager.m_field5c ? 1 : 0, FrontEndMenuManager.CurrentOption);
+    // screen: menu screen, then foot 0 or vehicle 1
     snprintf(detail, sizeof(detail),
              "%d t=%u f=%u pos=%.1f,%.1f,%.1f head=%.0f cam=%.0f,%.0f veh=%d speed=%.2f ls=%d,%d rs=%d,%d "
-             "x=%d sq=%d tr=%d ci=%d menu=%d,%d",
+             "x=%d sq=%d tr=%d ci=%d menu=%d,%d screen=%d,%d",
              step, elapsed, (unsigned)CTimer::m_FrameCounter, position.x, position.y, position.z, heading, camera, pitch,
              vehicle ? (int)vehicle->GetModelIndex() : -1, speed, pad.LeftStickX, pad.LeftStickY, pad.RightStickX,
              pad.RightStickY, pad.ButtonCross, pad.ButtonSquare, pad.ButtonTriangle, pad.ButtonCircle,
-             FrontEndMenuManager.m_field5c ? 1 : 0, FrontEndMenuManager.CurrentOption);
+             FrontEndMenuManager.m_field5c ? 1 : 0, FrontEndMenuManager.CurrentOption,
+             (int)FrontEndMenuManager.PortCurrentScreen(), (int)FrontEndMenuManager.RedefiningControls);
     PortDiagEvent("test input: step", detail);
 }
 
@@ -831,6 +842,12 @@ void TestInputCommandUpdate()
             PortVehicleLodSetWheelSets(step.args[0] != 0);
             PortDiagEvent("vehicle wheel sets", step.args[0] ? "on script" : "off script");
             break;
+        case PORT3DS_SCRIPT_QUIT:
+            // task-5.13: the loop ends as on Home
+            exitReason = "Script";
+            PortDiagEvent("exit requested", exitReason);
+            RsGlobal.quit = TRUE;
+            break;
         }
     }
     // task-7.16: one sweep move per frame
@@ -889,7 +906,9 @@ const char *PortControlName(e_ControllerAction action, Int32 joyButton)
 CGamma::CGamma() {}
 CGamma::~CGamma() {}
 void CGamma::init() { m_field0 = 0; }
-void CGamma::setGamma(float, bool) {}
+// task-6.101: superseded, the setting had no effect
+// void CGamma::setGamma(float, bool) {}
+void CGamma::setGamma(float fGamma, bool bApply) { PortGammaSet(fGamma, bApply); }
 
 CJoySticks::CJoySticks()
 {

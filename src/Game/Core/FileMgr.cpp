@@ -8,6 +8,8 @@
 #include "../win/osw.h"
 #ifdef PLATFORM_3DS
 #include "colcache_3ds.h"
+// task-5.14: the port's failure report
+void PortDiagFailure(const char *operation, const char *path, int error);
 // task-6.91: large card reads for read-only files
 #include "startup_3ds.h"
 #endif
@@ -20,6 +22,21 @@
 // so the shift loses nothing, and any pointer becomes a positive number (NULL stays 0)
 #define FILE_HANDLE(fp) ((s_native)((u_native)(fp) >> 1))
 #define HANDLE_FILE(id) ((FILE *)((u_native)(id) << 1))
+
+#ifdef PLATFORM_3DS
+// task-5.14: use of a handle that did not open
+// - the PC code reads some handles unchecked
+// - reported with the last name that failed
+static char gUnopenedName[96];
+
+static bool PortUnopened(s_native id, const char *operation)
+{
+    if (id)
+        return false;
+    PortDiagFailure(operation, gUnopenedName[0] ? gUnopenedName : "unknown", 0);
+    return true;
+}
+#endif
 
 // Android defines ms_dualLayer and ms_layerStart after the two names: the .bss has them after the names, which with the
 // precompiled header means defined ahead of them (b71b60, b71b64)
@@ -99,9 +116,12 @@ int32 CFileMgr::LoadFile(const char *pFilename, uint8 *pBuffer, int32 bufferSize
 s_native CFileMgr::OpenFile(const char *pFilename, const char *pReadString)
 {
 #ifdef PLATFORM_3DS
+    // task-5.14: keep a name that failed
+    FILE *fp = fopen(pFilename, pReadString);
+    if (!fp)
+        snprintf(gUnopenedName, sizeof(gUnopenedName), "%s", pFilename ? pFilename : "");
     // task-6.91: binary reads in 32 KiB card reads
     // - lines and small records read 1 KiB a call
-    FILE *fp = fopen(pFilename, pReadString);
     if (fp && pReadString[0] == 'r' && strchr(pReadString, 'b') && !strchr(pReadString, '+'))
         PortReadBuffered(fp);
     return FILE_HANDLE(fp);
@@ -123,6 +143,9 @@ s_native CFileMgr::OpenFileForAppending(const char *pFilename)
 int32 CFileMgr::Read(s_native id, char *pData, int32 size)
 {
 #ifdef PLATFORM_3DS
+    // task-5.14
+    if (PortUnopened(id, "file read without open"))
+        return 0;
     // task-6.47: the collision cache's data hash
     int32 numRead = (int32)fread(pData, 1, size, HANDLE_FILE(id));
     if (numRead > 0)
@@ -135,12 +158,20 @@ int32 CFileMgr::Read(s_native id, char *pData, int32 size)
 
 int32 CFileMgr::Write(s_native id, char *pData, int32 size)
 {
+#ifdef PLATFORM_3DS
+    // task-5.14
+    if (PortUnopened(id, "file write without open"))
+        return 0;
+#endif
     return (int32)fwrite(pData, 1, size, HANDLE_FILE(id));
 }
 
 bool CFileMgr::Seek(s_native id, int32 offset, int32 origin)
 {
 #ifdef PLATFORM_3DS
+    // task-5.14: true is failure, as fseek
+    if (PortUnopened(id, "file seek without open"))
+        return true;
     // task-6.91: relative seeks made absolute
     // - newlib's relative seek drops the read buffer
     // - gta_sa.set's controls skip 8 bytes per entry
@@ -159,6 +190,9 @@ bool CFileMgr::Seek(s_native id, int32 offset, int32 origin)
 bool CFileMgr::ReadLine(s_native id, char *pLine, int32 maxLen)
 {
 #ifdef PLATFORM_3DS
+    // task-5.14
+    if (PortUnopened(id, "file read without open"))
+        return false;
     // task-6.47: the collision cache's data hash
     if (!fgets(pLine, maxLen, HANDLE_FILE(id)))
         return false;
@@ -172,6 +206,9 @@ bool CFileMgr::ReadLine(s_native id, char *pLine, int32 maxLen)
 int32 CFileMgr::CloseFile(s_native id)
 {
 #ifdef PLATFORM_3DS
+    // task-5.14: nothing to close
+    if (!id)
+        return EOF;
     // task-6.91: the buffer outlives the close
     int32 result = fclose(HANDLE_FILE(id));
     PortReadBufferedEnd(HANDLE_FILE(id));
@@ -183,6 +220,11 @@ int32 CFileMgr::CloseFile(s_native id)
 
 int32 CFileMgr::GetTotalSize(s_native id)
 {
+#ifdef PLATFORM_3DS
+    // task-5.14
+    if (PortUnopened(id, "file size without open"))
+        return 0;
+#endif
     int32 pos = RwOsGetFileInterface()->rwftell(HANDLE_FILE(id));
     RwOsGetFileInterface()->rwfseek(HANDLE_FILE(id), 0, SEEK_END);
     int32 size = RwOsGetFileInterface()->rwftell(HANDLE_FILE(id));
@@ -192,6 +234,11 @@ int32 CFileMgr::GetTotalSize(s_native id)
 
 int32 CFileMgr::Tell(s_native id)
 {
+#ifdef PLATFORM_3DS
+    // task-5.14
+    if (PortUnopened(id, "file tell without open"))
+        return -1;
+#endif
     return RwOsGetFileInterface()->rwftell(HANDLE_FILE(id));
 }
 
@@ -205,6 +252,11 @@ void CFileMgr::InitCd()
 
 int CFileMgr::GetErrorReadWrite(s_native FileHandle)
 {
+#ifdef PLATFORM_3DS
+    // task-5.14: an unopened handle is an error
+    if (!FileHandle)
+        return 1;
+#endif
     return ferror(HANDLE_FILE(FileHandle));
 }
 

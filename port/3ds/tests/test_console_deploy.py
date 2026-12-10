@@ -17,6 +17,7 @@ import select
 import shutil
 import socket
 import socketserver
+import struct
 import sys
 import tempfile
 import threading
@@ -59,6 +60,11 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
         parts = urllib.parse.urlsplit(self.path)
         path = urllib.parse.unquote(parts.path)
         query = {key: values[0] for key, values in urllib.parse.parse_qs(parts.query).items()}
+        # task-8.30: while the game runs the server does not answer
+        if state.cut(path):
+            self.close_connection = True
+            self.connection.shutdown(socket.SHUT_RDWR)
+            return
         with state.lock:
             state.requests.append((self.command, path, query))
             state.headers.append(dict(self.headers))
@@ -99,11 +105,19 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
         fs = state.files
         if name == "info":
             state.advance_install()
-            return self.reply(200, {"name": "fake", "version": "1.0", "model": "Host", "firmware": "test", "uptime": 5,
-                                    "wifi": 3, "ip": "address-not-shown", "battery": None, "charging": False,
-                                    "sd": {"free": state.free, "total": 2 * state.free},
-                                    "installs": {"ok": state.installs_ok, "failed": state.installs_failed,
-                                                 "queued": 0}})
+            # task-8.30: superseded, a fixed uptime
+            # return self.reply(200, {"name": "fake", "version": "1.0", "model": "Host", "firmware": "test", "uptime": 5,
+            #                         "wifi": 3, "ip": "address-not-shown", "battery": None, "charging": False,
+            #                         "sd": {"free": state.free, "total": 2 * state.free},
+            #                         "installs": {"ok": state.installs_ok, "failed": state.installs_failed,
+            #                                      "queued": 0}})
+            body = {"name": "fake", "version": "1.0", "model": "Host", "firmware": "test", "uptime": state.read_uptime(),
+                    "wifi": 3, "ip": "address-not-shown", "battery": None, "charging": False,
+                    "sd": {"free": state.free, "total": 2 * state.free},
+                    "installs": {"ok": state.installs_ok, "failed": state.installs_failed, "queued": 0}}
+            if body["uptime"] is None:
+                del body["uptime"]
+            return self.reply(200, body)
         state.settle()
         if name == "transfers":
             if state.transfers:
@@ -262,11 +276,13 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
             return self.fault(409, "transfers_running", "busy")
         if state.drop_launch:
             state.closing = True
+            state.away = state.away_for
             self.close_connection = True
             self.connection.shutdown(socket.SHUT_RDWR)
             return
         state.closing = True
         state.launched.append((digits.upper(), query["media"]))
+        state.away = state.away_for
         self.reply(202, {"ok": True})
 
     def mkcol(self, state, path):
@@ -529,6 +545,14 @@ class FakeConsole:
         self.title_lag = 0
         self.closing = False
         self.launched = []
+        # task-8.30: the game runs while the server is away
+        self.uptime = 5
+        self.uptime_step = 0
+        self.away = 0
+        self.away_for = 0
+        self.leave_after = None
+        self.on_return = None
+        self.cuts = 0
         self.install_fault_deletes = False
         self.server = socketserver.ThreadingMixIn
         self.server = type("Server", (socketserver.ThreadingMixIn, http.server.HTTPServer), {"daemon_threads": True})(
@@ -541,6 +565,30 @@ class FakeConsole:
     def stop(self):
         self.server.shutdown()
         self.server.server_close()
+
+    def read_uptime(self):
+        with self.lock:
+            value = self.uptime
+            if value is not None:
+                self.uptime += self.uptime_step
+            return value
+
+    def cut(self, path):
+        # True for a request the away server drops
+        with self.lock:
+            if self.leave_after is not None and path == "/:api/info":
+                if self.leave_after > 0:
+                    self.leave_after -= 1
+                else:
+                    self.leave_after, self.away = None, self.away_for
+            if self.away <= 0:
+                return False
+            self.away -= 1
+            self.cuts += 1
+            back = self.on_return if self.away == 0 else None
+        if back:
+            back(self)
+        return True
 
     def settle(self):
         # Uploads whose time has come end and log
@@ -742,6 +790,16 @@ class DeployCase(unittest.TestCase):
         patcher = mock.patch.object(console_deploy, "pause", self.sleeps.append)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # task-8.35: a run names no game file unless a test lists some
+        self.game_files = self.root / "game-files.list"
+        self.game_files.write_text("# no files\n")
+        listed = mock.patch.object(console_deploy, "GAME_FILES", self.game_files)
+        listed.start()
+        self.addCleanup(listed.stop)
+
+    def list_files(self, required=(), optional=()):
+        lines = [f"required {name}" for name in required] + [f"optional {name}" for name in optional]
+        self.game_files.write_text("\n".join(lines) + "\n")
 
     def deploy(self, *arguments, pin=None, console=None):
         environ = {"CONSOLE_DEPLOY_URL": (console or self.console).url}
@@ -3334,8 +3392,12 @@ class CopyPlanTests(RangeCase):
         code, out, _ = self.sync("--dry-run")
         self.assertEqual(code, 0, out)
         self.assertIn("send    /3ds/gtasa/data/big.bin  6,000,000 bytes  (in 3 ranges, copied on the console)", out)
+        # task-8.14: superseded, the copy rate was 3.8
+        # self.assertIn("console-side copies: 1 files in ranges of 2 MB, 6,000,000 bytes copied in all, about 2 s at "
+        #               "3.8 MB/s on top", out)
         self.assertIn("console-side copies: 1 files in ranges of 2 MB, 6,000,000 bytes copied in all, about 2 s at "
-                      "3.8 MB/s on top", out)
+                      "3.5 MB/s on top", out)
+        self.assertIn("estimate: 5 s at 1.2 MB/s for the transfer alone", out)
 
     def test_a_small_file_has_no_copy_line(self):
         code, out, _ = self.sync("--dry-run", step=0)
@@ -4546,6 +4608,1091 @@ class ProxyTests(DeployCase):
         self.assertEqual(self.console.requests, [])
         self.assertEqual(len([line for line in proxy.seen if line.startswith("CONNECT")]), 1)
         self.assertEqual(self.sleeps, [])
+
+
+class SessionPureTests(unittest.TestCase):
+    # task-8.30: the judgements of a session, without a console
+    def state(self, **logs):
+        return {name: {"size": len(data), "digest": sha(data)} for name, data in logs.items()}
+
+    def test_a_log_that_only_grew_gives_the_new_part(self):
+        old, new = b"[1] startup: a\n", b"[9] startup: b\n[9] build: x cia\n"
+        text, how = console_deploy.new_log_text(self.state(**{"headless.log": old}), old + new, None, "sha256")
+        self.assertEqual((text, how), (new, "appended"))
+
+    def test_a_log_that_did_not_change_gives_nothing(self):
+        old = b"[1] startup: a\n"
+        text, how = console_deploy.new_log_text(self.state(**{"headless.log": old}), old, b"x", "sha256")
+        self.assertEqual((text, how), (b"", "appended"))
+
+    def test_a_rotated_log_gives_the_rest_of_the_previous_and_the_new_log(self):
+        old, tail, fresh = b"[1] startup: a\n", b"[2] more\n", b"[3] startup: b\n"
+        before = self.state(**{"headless.log": old})
+        text, how = console_deploy.new_log_text(before, fresh, old + tail, "sha256")
+        self.assertEqual((text, how), (tail + fresh, "rotated"))
+
+    def test_a_log_without_a_state_before_is_new_whole(self):
+        text, how = console_deploy.new_log_text({}, b"[3] b\n", b"[2] a\n", "sha256")
+        self.assertEqual((text, how), (b"[2] a\n[3] b\n", "whole"))
+
+    def test_a_log_that_does_not_hold_the_old_one_is_taken_whole_with_a_new_previous_log(self):
+        before = self.state(**{"headless.log": b"[1] old log of some length\n", "headless.prev.log": b"[0] older\n"})
+        text, how = console_deploy.new_log_text(before, b"[7] fresh\n", b"[6] rotated\n", "sha256")
+        self.assertEqual((text, how), (b"[6] rotated\n[7] fresh\n", "replaced"))
+        text, how = console_deploy.new_log_text(before, b"[7] fresh\n", b"[0] older\n", "sha256")
+        self.assertEqual((text, how), (b"[7] fresh\n", "replaced"))
+
+    def test_a_log_shorter_than_the_old_one_is_not_a_continuation(self):
+        old = b"[1] startup: a\n" * 4
+        text, how = console_deploy.new_log_text(self.state(**{"headless.log": old}), old[:10], None, "sha256")
+        self.assertEqual(how, "replaced")
+
+    def test_no_main_log_at_all_gives_nothing(self):
+        self.assertEqual(console_deploy.new_log_text({}, None, None, "sha256"), (b"", "absent"))
+
+    def test_the_verdict_needs_a_stamped_line_or_a_fresh_measurement(self):
+        old = b"[1] startup: a\n"
+        before = self.state(**{"headless.log": old, "measure.log": b"[1] m\n"})
+        same = console_deploy.judge_logs(before, {"headless.log": old, "measure.log": b"[1] m\n"}, "sha256")
+        self.assertFalse(same.new)
+        self.assertIsNone(same.measure)
+        grown = console_deploy.judge_logs(before, {"headless.log": old + b"[2] startup: b\n"}, "sha256")
+        self.assertEqual((grown.new, grown.start, grown.how), (True, True, "appended"))
+        loose = console_deploy.judge_logs(before, {"headless.log": old + b"half a line"}, "sha256")
+        self.assertFalse(loose.new)
+        measured = console_deploy.judge_logs(before, {"headless.log": old, "measure.log": b"[2] m\n"}, "sha256")
+        self.assertTrue(measured.new)
+        self.assertEqual(measured.measure, b"[2] m\n")
+        no_start = console_deploy.judge_logs(before, {"headless.log": old + b"[2] exit requested: Home\n"}, "sha256")
+        self.assertEqual((no_start.new, no_start.start), (True, False))
+        first = console_deploy.judge_logs({}, {"headless.log": b"[2] build: x cia\n", "measure.log": b"[2] m\n"}, "sha256")
+        self.assertEqual((first.new, first.start, first.measure), (True, True, b"[2] m\n"))
+
+    def test_the_build_line_and_the_commit_compare_by_prefix_without_the_dirty_mark(self):
+        self.assertEqual(console_deploy.build_ran(b"[1] build: aaa cia\n[2] build: 5ccd6f5e4+ 3dsx\n"),
+                         ("5ccd6f5e4+", "3dsx"))
+        self.assertIsNone(console_deploy.build_ran(b"[1] startup: x\n"))
+        self.assertTrue(console_deploy.same_commit("5ccd6f5e4+", "5ccd6f5e4"))
+        self.assertTrue(console_deploy.same_commit("5ccd6f5", "5ccd6f5e4"))
+        self.assertTrue(console_deploy.same_commit("5ccd6f5e4abcd", "5ccd6f5e4"))
+        self.assertFalse(console_deploy.same_commit("5ccd6f5e4", "bdf338790"))
+        self.assertFalse(console_deploy.same_commit("", "5ccd6f5e4"))
+        self.assertFalse(console_deploy.same_commit("5ccd6f5e4", ""))
+
+    def test_a_restart_is_an_uptime_that_did_not_keep_pace_with_the_clock(self):
+        restarted = console_deploy.restarted
+        self.assertTrue(restarted((100, 0.0), (3, 600.0)))
+        self.assertTrue(restarted((100, 0.0), (200, 600.0)))
+        self.assertFalse(restarted((100, 0.0), (700, 600.0)))
+        self.assertFalse(restarted((100, 0.0), (695, 600.0)))
+        self.assertTrue(restarted((100, 0.0), (694, 600.0)))
+        self.assertIsNone(restarted((None, 0.0), (3, 600.0)))
+        self.assertIsNone(restarted((100, 0.0), (None, 600.0)))
+
+    def test_a_server_younger_than_the_slack_cannot_be_told_from_a_new_one(self):
+        restarted = console_deploy.restarted
+        self.assertTrue(restarted((4, 0.0), (1, 600.0)))
+        self.assertIsNone(restarted((4, 0.0), (600, 600.0)))
+        self.assertIsNone(restarted((0, 0.0), (8, 10.0)))
+        self.assertFalse(restarted((5, 0.0), (12, 10.0)))
+        self.assertIsNone(restarted((4.9, 0.0), (12, 10.0)))
+
+    def test_an_uptime_is_a_number_and_not_a_flag(self):
+        self.assertEqual(console_deploy.uptime_of({"uptime": 12}), 12)
+        self.assertEqual(console_deploy.uptime_of({"uptime": 1.5}), 1.5)
+        self.assertIsNone(console_deploy.uptime_of({"uptime": True}))
+        self.assertIsNone(console_deploy.uptime_of({"uptime": "12"}))
+        self.assertIsNone(console_deploy.uptime_of({}))
+
+
+class SessionCase(InstallCase):
+    user = "/3ds/gtasa/user"
+    OLD = (b"[1000] startup: mode=old\n[1001] build: aaaaaaaaa cia\n[1100] test switch: player control\n"
+           b"[1200] exit requested: Home\n")
+    NEW = (b"[5000] startup: mode=cia\n[5001] build: 5ccd6f5e4 cia\n[6000] test switch: player control\n"
+           b"[9000] exit requested: Home\n")
+    MEASURE = b"[5001] build: 5ccd6f5e4 cia\n[6000] test input: script loaded: 2 steps\n[7000] counters snap: label=a\n"
+    SCRIPT = b"0 -\n10 A\n"
+
+    def setUp(self):
+        super().setUp()
+        self.virtual = 0.0
+
+        def advance(seconds):
+            self.sleeps.append(seconds)
+            self.virtual += seconds
+
+        for name, value in (("pause", advance), ("clock", lambda: self.virtual),
+                            ("stamp", lambda: "20261210-120000")):
+            patcher = mock.patch.object(console_deploy, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.console.dirs |= {"/3ds/gtasa", self.user}
+        self.console.files[f"{self.user}/headless.log"] = bytearray(self.OLD)
+        self.installed(0x800)
+        self.out = self.root / "logs"
+        self.script = self.root / "run.input"
+        self.script.write_bytes(self.SCRIPT)
+        self.state_file = self.out / "session-20261210-120000.json"
+
+    def session(self, *arguments):
+        return self.deploy("session", "--out", str(self.out), "--poll", "5", *arguments)
+
+    def game(self, new=None, measure=None, away=3, uptime=2):
+        # the console while the game runs: away for some probes, then the logs it wrote
+        def effect(state):
+            path = f"{self.user}/headless.log"
+            state.files[path] = bytearray(bytes(state.files.get(path, b"")) + (self.NEW if new is None else new))
+            if measure:
+                state.files[f"{self.user}/measure.log"] = bytearray(measure)
+            state.uptime = uptime
+            state.closing = False
+
+        self.console.away_for = away
+        self.console.on_return = effect
+        self.console.uptime, self.console.uptime_step = 100, 5
+
+    def on_card(self):
+        return sorted(posixpath.basename(path) for path in self.console.files if path.startswith(self.user + "/"))
+
+    def play_build(self, card=True, commit="5ccd6f5e4 merge(3ds): something", cia=None):
+        folder = self.root / "play"
+        folder.mkdir(exist_ok=True)
+        data = make_cia(size=0x4000) if cia is None else cia
+        (folder / "gtasa-3ds-link.cia").write_bytes(data)
+        (folder / "gtasa-3ds-link.3dsx").write_bytes(b"3dsx" * 100)
+        (folder / "commit.txt").write_text(commit + "\n")
+        if card:
+            self.console.dirs.add("/cias")
+            self.console.files["/cias/gtasa-3ds.cia"] = bytearray(data)
+        return folder
+
+    def puts(self):
+        return [path for method, path, _ in self.console.requests if method == "PUT"]
+
+
+class SessionTests(SessionCase):
+    def test_a_launched_session_runs_the_sequence_and_ends_with_the_summary(self):
+        self.game(measure=self.MEASURE)
+        code, out, err = self.session("--launch", "--set", "etc1-bench", "--set", "memory-caps", "32", "32",
+                                      "--script", str(self.script))
+        self.assertEqual((code, err), (0, ""), out)
+        # checks, placing, start, wait, return, logs, clean-up, summary
+        marks = ["session: the console (read only)", "title 000400000F8A5A00: installed on sd",
+                 "etc1-bench: placed (0 bytes)", "memory-caps: placed (6 bytes)", "test-input: placed (9 bytes)",
+                 "test-new-game: placed (0 bytes)", "script: 2 steps placed", "launch: the console accepted",
+                 "the file server stopped answering", "session: the file server left and came back",
+                 "fetched  headless.log", "test-new-game: removed", "test-input: removed", "memory-caps: removed",
+                 "etc1-bench: removed", "session: new session in", "-- Session --"]
+        positions = [out.index(mark) for mark in marks]
+        self.assertEqual(positions, sorted(positions), out)
+        self.assertEqual(self.console.launched, [("000400000F8A5A00", "sd")])
+        self.assertEqual(self.on_card(), ["headless.log", "measure.log"])
+        session = self.out / "20261210-120000" / "session"
+        self.assertEqual((session / "headless.log").read_bytes(), self.NEW)
+        self.assertEqual((session / "measure.log").read_bytes(), self.MEASURE)
+        self.assertIn("build            5ccd6f5e4 cia", out)
+        self.assertIn("it restarted", out)
+        # nothing was placed before the checks, and nothing else was written
+        self.assertEqual(self.puts(), [f"{self.user}/{name}" for name in
+                                       ("etc1-bench", "memory-caps", "test-input", "test-new-game")]
+                         + [f"{self.user}/.{name}.part" for name in ()])
+
+    def test_the_summary_sits_beside_an_emulator_run_when_one_is_named(self):
+        self.game()
+        against = Path(__file__).with_name("session-samples") / "tour"
+        code, out, err = self.session("--launch", "--against", str(against))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("B/A", out)
+        self.assertIn("== ", out)
+        code, out, err = self.session("--launch", "--against", str(self.root / "nowhere"))
+        self.assertEqual(code, 2)
+        self.assertIn("--against", err)
+
+    def test_the_summary_tool_gets_the_session_folder_the_emulator_run_and_the_window_count(self):
+        self.game()
+        calls = []
+        tool = mock.Mock()
+        tool.main.side_effect = lambda arguments: calls.append(arguments) or 0
+        with mock.patch.object(console_deploy, "load_summary_tool", return_value=tool):
+            code, out, _ = self.session("--launch", "--windows", "3")
+            self.assertEqual(code, 0, out)
+            code, out, _ = self.session("--launch", "--against", str(self.root))
+        self.assertEqual(calls[0], [str(self.out / "20261210-120000" / "session"), "--windows", "3"])
+        self.assertEqual(calls[1], [str(self.out / "20261210-120000-2" / "session"), str(self.root), "--windows", "24"])
+
+    def test_a_summary_that_fails_fails_the_session(self):
+        self.game()
+        tool = mock.Mock()
+        tool.main.return_value = 2
+        with mock.patch.object(console_deploy, "load_summary_tool", return_value=tool):
+            code, out, _ = self.session("--launch")
+        self.assertEqual(code, 1)
+        self.assertIn("session: new session in", out)
+
+    def test_a_3dsx_started_by_hand_is_waited_for_the_same_way(self):
+        self.game(away=4, new=self.NEW.replace(b"cia", b"3dsx"))
+        self.console.leave_after = 2
+        code, out, err = self.session("--set", "core0-only")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("start: start the 3dsx from the Homebrew Launcher on the console; this command waits", out)
+        self.assertEqual(self.console.launched, [])
+        self.assertEqual(self.console.count("POST", "/:api/launch"), 0)
+        self.assertIn("session: new session in", out)
+        self.assertEqual(self.on_card(), ["headless.log"])
+
+    def test_a_hand_start_may_take_longer_than_a_launch(self):
+        # the leave bound is 900 s by hand and 120 s for a launch
+        code, out, _ = self.session("--set", "core0-only")
+        self.assertEqual(code, 1)
+        self.assertIn("did not leave", out)
+        self.assertGreaterEqual(self.virtual, 900)
+        self.assertLess(self.virtual, 910)
+        self.virtual = 0.0
+        self.console.launched.clear()
+        self.console.closing = False
+        code, out, _ = self.session("--launch", "--set", "core0-only")
+        self.assertEqual(code, 1)
+        self.assertGreaterEqual(self.virtual, 120)
+        self.assertLess(self.virtual, 130)
+
+    def test_a_server_that_never_leaves_is_a_session_that_did_not_start(self):
+        code, out, _ = self.session("--launch", "--set", "etc1-bench", "--leave-wait", "30")
+        self.assertEqual(code, 1)
+        self.assertIn("the file server did not leave", out)
+        self.assertIn("the title did not start", out)
+        self.assertIn("etc1-bench: removed", out)
+        self.assertEqual(self.on_card(), ["headless.log"])
+        self.assertEqual(self.console.count("GET", f"{self.user}/headless.log"), 0)
+        self.assertNotIn("fetched", out)
+        self.assertFalse((self.out / "20261210-120000").exists())
+        self.assertGreaterEqual(self.virtual, 30)
+        self.assertLess(self.virtual, 40)
+
+    def test_a_server_that_does_not_return_in_time_leaves_its_files_and_says_how_to_finish(self):
+        self.console.away_for = 100000
+        code, out, _ = self.session("--launch", "--set", "etc1-bench", "--script", str(self.script),
+                                    "--return-wait", "300")
+        self.assertEqual(code, 1)
+        self.assertIn("session: the file server did not return within 5 min 0 s", out)
+        self.assertIn("files placed for it are still on the card: etc1-bench, test-input, test-new-game", out)
+        self.assertIn(f"--resume {self.state_file}", out)
+        self.assertEqual(self.on_card(), ["etc1-bench", "headless.log", "test-input", "test-new-game"])
+        state = json.loads(self.state_file.read_text())
+        self.assertEqual((state["placed"], state["kept"], state["cleaned"]),
+                         (["etc1-bench", "test-input", "test-new-game"], [], False))
+        self.assertGreaterEqual(self.virtual, 300)
+        self.assertLess(self.virtual, 320)
+        # the console is back later: the same session is finished from the state file
+        self.console.away = 0
+        self.game(measure=self.MEASURE, away=0)
+        self.console.on_return(self.console)
+        code, out, err = self.session("--resume", str(self.state_file))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("resuming", out)
+        self.assertNotIn("launch", out)
+        self.assertEqual(self.on_card(), ["headless.log", "measure.log"])
+        self.assertIn("session: new session in", out)
+        self.assertTrue(json.loads(self.state_file.read_text())["cleaned"])
+        # a finished session is not finished twice
+        code, _, err = self.session("--resume", str(self.state_file))
+        self.assertEqual(code, 2)
+        self.assertIn("finished", err)
+
+    def test_every_minute_of_the_wait_has_a_line(self):
+        self.game(away=38)
+        code, out, _ = self.session("--launch")
+        self.assertEqual(code, 0, out)
+        lines = [line for line in out.splitlines() if line.startswith("away for ")]
+        self.assertEqual(lines, [f"away for {minutes} min 0 s of up to 1 h 0 min: waiting for the file server to return"
+                                 for minutes in (1, 2, 3)])
+
+    def test_a_server_that_still_answers_is_reported_every_minute_until_the_bound(self):
+        code, out, _ = self.session("--launch", "--leave-wait", "200")
+        self.assertEqual(code, 1)
+        lines = [line for line in out.splitlines() if line.startswith("the file server still answers")]
+        self.assertEqual(lines[0], "the file server still answers after 1 min 0 s of up to 3 min 20 s: "
+                                   "the title has not started")
+        self.assertEqual(len(lines), 3)
+
+    def test_a_short_break_without_a_restart_is_not_a_session(self):
+        # the server missed two probes and its uptime kept counting
+        self.console.away_for = 2
+        self.console.uptime, self.console.uptime_step = 100, 5
+        code, out, _ = self.session("--launch", "--leave-wait", "60")
+        self.assertEqual(code, 1)
+        self.assertIn("without a restart: a network break, not a session", out)
+        self.assertIn("the file server did not leave", out)
+        self.assertNotIn("left and came back", out)
+
+    def test_without_an_uptime_the_time_away_decides(self):
+        self.game(away=14, uptime=None)
+        self.console.uptime = None
+        code, out, _ = self.session("--launch", "--leave-wait", "100")
+        self.assertEqual(code, 0, out)
+        self.assertIn("its uptime could not be compared", out)
+        self.assertIn("uptime now ? s", out)
+
+    def test_without_an_uptime_a_short_break_is_not_a_session(self):
+        self.console.away_for = 4
+        self.console.uptime = None
+        code, out, _ = self.session("--launch", "--leave-wait", "100")
+        self.assertEqual(code, 1)
+        self.assertIn("a network break, not a session", out)
+
+    def test_a_restart_between_two_probes_is_a_return_too(self):
+        self.console.uptime, self.console.uptime_step = 100, 5
+        calls = []
+        real = self.console.read_uptime
+
+        def reading():
+            calls.append(1)
+            # the preflight reads twice, the first probe once: then the server starts again
+            return 2 if len(calls) == 4 else real()
+
+        self.console.read_uptime = reading
+        self.console.files[f"{self.user}/headless.log"] = bytearray(self.OLD + self.NEW)
+        code, out, _ = self.session("--launch")
+        self.assertEqual(code, 1, out)
+        self.assertIn("the file server left and came back (0 s away; it restarted;", out)
+        self.assertIn("no new session", out)
+
+    def test_a_session_with_no_new_logs_is_no_new_session(self):
+        self.game(new=b"")
+        code, out, _ = self.session("--launch", "--set", "etc1-bench")
+        self.assertEqual(code, 1)
+        self.assertIn("session: no new session: the logs on the card are the logs it held when the session began", out)
+        self.assertNotIn("-- Session --", out)
+        self.assertNotIn("session: new session", out)
+        self.assertFalse((self.out / "20261210-120000" / "session").exists())
+        self.assertEqual(self.on_card(), ["headless.log"])
+
+    def test_no_log_at_all_is_no_new_session_and_the_files_still_go(self):
+        del self.console.files[f"{self.user}/headless.log"]
+        self.game(new=b"")
+        self.console.on_return = lambda state: setattr(state, "uptime", 2)
+        code, out, _ = self.session("--launch", "--set", "etc1-bench")
+        self.assertEqual(code, 1)
+        self.assertIn("nothing under /3ds/gtasa/user matches *.log", out)
+        self.assertIn("no new session", out)
+        self.assertEqual(self.on_card(), [])
+
+    def test_the_old_session_in_the_log_is_not_summarised_as_the_new_one(self):
+        self.game()
+        code, out, _ = self.session("--launch")
+        self.assertEqual(code, 0, out)
+        session = self.out / "20261210-120000" / "session" / "headless.log"
+        self.assertNotIn(b"mode=old", session.read_bytes())
+        self.assertNotIn("aaaaaaaaa", out)
+        whole = self.out / "20261210-120000" / "headless.log"
+        self.assertIn(b"mode=old", whole.read_bytes())
+
+    def test_a_rotated_log_is_followed_across_the_rotation(self):
+        tail, fresh = b"[3000] more of the old\n", self.NEW
+
+        def effect(state):
+            old = bytes(state.files[f"{self.user}/headless.log"])
+            state.files[f"{self.user}/headless.prev.log"] = bytearray(old + tail)
+            state.files[f"{self.user}/headless.log"] = bytearray(fresh)
+            state.uptime = 2
+
+        self.game()
+        self.console.on_return = effect
+        code, out, _ = self.session("--launch")
+        self.assertEqual(code, 0, out)
+        self.assertIn("(rotated,", out)
+        self.assertEqual((self.out / "20261210-120000" / "session" / "headless.log").read_bytes(), tail + fresh)
+
+    def test_a_switch_that_was_on_the_card_stays_and_is_not_written_again(self):
+        self.console.files[f"{self.user}/core0-only"] = bytearray()
+        self.console.files[f"{self.user}/draw-distance"] = bytearray(b"0.8\n")
+        self.game()
+        code, out, _ = self.session("--launch", "--set", "core0-only", "--set", "draw-distance", "0.8",
+                                    "--set", "etc1-bench")
+        self.assertEqual(code, 0, out)
+        self.assertIn("core0-only: on the card already with this content; it stays", out)
+        self.assertIn("draw-distance: on the card already with this content; it stays", out)
+        self.assertEqual(self.puts(), [f"{self.user}/etc1-bench"])
+        self.assertEqual(self.on_card(), ["core0-only", "draw-distance", "headless.log"])
+        self.assertIn("session: removed etc1-bench; left as they were: core0-only, draw-distance", out)
+        self.assertEqual(json.loads(self.state_file.read_text())["kept"], ["core0-only", "draw-distance"])
+
+    def test_a_switch_with_other_content_refuses_the_session_before_anything_changes(self):
+        self.console.files[f"{self.user}/draw-distance"] = bytearray(b"0.5\n")
+        code, out, err = self.session("--launch", "--set", "etc1-bench", "--set", "draw-distance", "0.8")
+        self.assertEqual(code, 1)
+        self.assertIn("draw-distance is on the card with other content", err)
+        self.assertIn("switch clear draw-distance", err)
+        self.assertEqual(self.puts(), [])
+        self.assertEqual(self.console.count("DELETE"), 0)
+        self.assertEqual(self.console.launched, [])
+        self.assertEqual(self.on_card(), ["draw-distance", "headless.log"])
+        self.assertFalse(self.state_file.exists())
+
+    def test_a_switch_of_another_size_or_a_marker_with_content_is_other_content(self):
+        self.console.files[f"{self.user}/etc1-bench"] = bytearray(b"x")
+        code, _, err = self.session("--launch", "--set", "etc1-bench")
+        self.assertEqual(code, 1)
+        self.assertIn("etc1-bench is on the card with other content", err)
+        del self.console.files[f"{self.user}/etc1-bench"]
+        self.console.files[f"{self.user}/draw-distance"] = bytearray(b"0.9\n")
+        code, _, err = self.session("--launch", "--set", "draw-distance", "0.8")
+        self.assertEqual(code, 1)
+        self.assertIn("draw-distance is on the card with other content", err)
+
+    def test_a_script_on_the_card_with_other_steps_refuses_and_the_same_one_stays(self):
+        self.console.files[f"{self.user}/test-input"] = bytearray(b"0 -\n99 B\n")
+        code, _, err = self.session("--launch", "--script", str(self.script))
+        self.assertEqual(code, 1)
+        self.assertIn("test-input is on the card with other content", err)
+        self.console.files[f"{self.user}/test-input"] = bytearray(self.SCRIPT)
+        self.game(measure=self.MEASURE)
+        code, out, _ = self.session("--launch", "--script", str(self.script))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.on_card(), ["headless.log", "measure.log", "test-input"])
+        self.assertEqual(self.puts(), [f"{self.user}/test-new-game"])
+
+    def test_other_switches_on_the_card_are_listed_and_left_alone(self):
+        self.console.files[f"{self.user}/texcache-off"] = bytearray()
+        self.game()
+        code, out, _ = self.session("--launch", "--set", "etc1-bench")
+        self.assertEqual(code, 0, out)
+        self.assertIn("not set by this session, and on the card: texcache-off", out)
+        self.assertIn("texcache-off: present, 0 bytes", out)
+        self.assertEqual(self.on_card(), ["headless.log", "texcache-off"])
+
+    def test_a_script_that_did_not_write_its_measurement_is_a_warning(self):
+        self.game()
+        code, out, _ = self.session("--launch", "--script", str(self.script))
+        self.assertEqual(code, 1)
+        self.assertIn("WARNING: a script was placed but measure.log did not change: the script did not run", out)
+        self.assertIn("-- Session --", out)
+
+    def test_the_game_is_not_started_when_the_title_is_not_installed(self):
+        self.console.titles.clear()
+        code, out, err = self.session("--launch", "--set", "etc1-bench")
+        self.assertEqual(code, 1)
+        self.assertIn("is not installed: run install first; nothing was changed", err)
+        self.assertEqual(self.puts(), [])
+        self.assertEqual(self.console.count("POST"), 0)
+
+    def test_a_launch_whose_answer_is_lost_is_waited_out_as_well(self):
+        self.game(away=3)
+        self.console.drop_launch = True
+        code, out, _ = self.session("--launch")
+        self.assertEqual(code, 0, out)
+        self.assertIn("session: no answer to the launch request", out)
+        self.assertIn("session: new session in", out)
+
+    def test_state_and_files_are_named_when_the_command_stops_in_the_wait(self):
+        self.game()
+        with mock.patch.object(console_deploy, "await_server", side_effect=KeyboardInterrupt):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = console_deploy.main(["session", "--out", str(self.out), "--launch", "--set", "etc1-bench"],
+                                           {"CONSOLE_DEPLOY_URL": self.console.url})
+        self.assertEqual(code, 130)
+        self.assertIn("files placed for it are still on the card: etc1-bench", out.getvalue())
+        self.assertIn(f"--resume {self.state_file}", out.getvalue())
+
+    def test_a_failure_after_the_files_are_placed_names_them(self):
+        self.game()
+        self.console.hash_hold = []
+        with mock.patch.object(console_deploy, "list_logs", side_effect=console_deploy.Dropped("link lost")):
+            code, out, err = self.session("--launch", "--set", "etc1-bench")
+        self.assertEqual(code, 1)
+        self.assertIn("files placed for it are still on the card: etc1-bench", out)
+        self.assertIn("link lost", err)
+
+
+class SessionDumpTests(SessionCase):
+    NAME = "crash_dump_00000002.dmp"
+
+    def dump(self, process=b"gtasa", title=console_deploy.TITLE_ID):
+        registers = list(range(23))
+        registers[15] = 0x1010
+        registers[17] = 0
+        registers[19] = 0x1DE
+        packed = struct.pack("<23I", *registers)
+        additional = process[:8].ljust(8, b"\0") + struct.pack("<Q", title)
+        total = 40 + len(packed) + len(additional)
+        header = struct.pack("<10I", 0xDEADC0DE, 0xDEADCAFE, 0x00010003, 11, 3, total,
+                             len(packed), 0, 0, len(additional))
+        return header + packed + additional
+
+    def add_dump(self, data, name=NAME):
+        self.console.dirs |= {"/luma", "/luma/dumps", console_deploy.DUMP_FOLDER}
+        self.console.files[f"{console_deploy.DUMP_FOLDER}/{name}"] = bytearray(data)
+
+    def game_with_dump(self, data, name=NAME):
+        self.game()
+        effect = self.console.on_return
+
+        def returned(state):
+            effect(state)
+            self.add_dump(data, name)
+
+        self.console.on_return = returned
+
+    def interrupted(self, data, recorded=True):
+        self.console.away_for = 100000
+        code, _, _ = self.session("--launch", "--return-wait", "300")
+        self.assertEqual(code, 1)
+        if not recorded:
+            state = json.loads(self.state_file.read_text())
+            del state["dumps"]
+            self.state_file.write_text(json.dumps(state))
+        self.console.away = 0
+        self.game(away=0)
+        self.console.on_return(self.console)
+        self.add_dump(data)
+
+    def test_a_dump_produced_by_the_session_is_downloaded_decoded_and_printed(self):
+        data = self.dump()
+        self.game_with_dump(data)
+        code, out, err = self.session("--launch")
+        self.assertEqual((code, err), (0, ""), out)
+        dated = self.out / "20261210-120000"
+        self.assertEqual((dated / "dumps" / self.NAME).read_bytes(), data)
+        page = (dated / "dumps" / (self.NAME + ".txt")).read_text()
+        self.assertIn("exception data abort", page)
+        self.assertEqual((dated / "session" / "dumps" / (self.NAME + ".txt")).read_text(), page)
+        self.assertIn("dumps on the card: 0", out)
+        self.assertIn(f"fault dump: {self.NAME}: data abort, fault address 0x000001DE (read), pc 0x00001010", out)
+        self.assertIn("fault dumps", out)
+        self.assertEqual(json.loads(self.state_file.read_text())["dumps"], {})
+        for method, path, query in self.console.requests:
+            if path.startswith(console_deploy.DUMP_FOLDER) or query.get("path") == console_deploy.DUMP_FOLDER:
+                self.assertEqual(method, "GET")
+                self.assertTrue(path == "/:api/tree" or path.startswith(console_deploy.DUMP_FOLDER + "/"))
+
+    def test_a_dump_already_there_with_the_same_size_is_not_downloaded(self):
+        self.add_dump(self.dump())
+        self.game()
+        code, out, err = self.session("--launch")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("dumps on the card: 1", out)
+        self.assertIn("fault dumps: none new", out)
+        self.assertEqual(self.console.count("GET", f"{console_deploy.DUMP_FOLDER}/{self.NAME}"), 0)
+        self.assertFalse((self.out / "20261210-120000" / "dumps").exists())
+
+    def test_a_dump_whose_size_changed_is_downloaded(self):
+        self.add_dump(b"before")
+        self.game_with_dump(self.dump())
+        code, out, err = self.session("--launch")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual((self.out / "20261210-120000" / "dumps" / self.NAME).read_bytes(), self.dump())
+        self.assertEqual(self.console.count("GET", f"{console_deploy.DUMP_FOLDER}/{self.NAME}"), 1)
+
+    def test_resume_uses_the_dump_state_recorded_at_the_start(self):
+        self.interrupted(self.dump())
+        code, out, err = self.session("--resume", str(self.state_file))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn(f"fault dump: {self.NAME}: data abort", out)
+        self.assertEqual((self.out / "20261210-120000" / "dumps" / self.NAME).read_bytes(), self.dump())
+
+    def test_resume_without_a_dump_state_takes_nothing_as_new(self):
+        self.interrupted(self.dump(), recorded=False)
+        code, out, err = self.session("--resume", str(self.state_file))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("dumps: not recorded at the start; none taken as new", out)
+        self.assertEqual(self.console.count("GET", f"{console_deploy.DUMP_FOLDER}/{self.NAME}"), 0)
+        self.assertFalse((self.out / "20261210-120000" / "dumps").exists())
+        self.assertIn("absent (no dumps directory)", out)
+
+    def test_a_missing_dump_folder_before_and_after_is_empty(self):
+        self.game()
+        code, out, err = self.session("--launch")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("dumps on the card: 0", out)
+        self.assertIn("fault dumps: none new", out)
+        self.assertFalse((self.out / "20261210-120000" / "dumps").exists())
+
+    def test_a_download_error_does_not_stop_the_summary(self):
+        self.game_with_dump(self.dump())
+        original = console_deploy.Console.download
+
+        def download(console, remote, destination):
+            if remote.startswith(console_deploy.DUMP_FOLDER + "/"):
+                raise console_deploy.DeployError("dump download failed")
+            return original(console, remote, destination)
+
+        with mock.patch.object(console_deploy.Console, "download", download):
+            code, out, err = self.session("--launch")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("dumps: dump download failed", out)
+        self.assertIn("-- Session --", out)
+        self.assertTrue((self.out / "20261210-120000" / "headless.log").is_file())
+
+
+class SessionBuildTests(SessionCase):
+    def test_the_build_on_the_card_is_compared_with_the_play_build(self):
+        build = self.play_build()
+        self.game()
+        code, out, _ = self.session("--launch", "--build", str(build))
+        self.assertEqual(code, 0, out)
+        self.assertIn("build on the card: /cias/gtasa-3ds.cia is the play build gtasa-3ds-link.cia, commit 5ccd6f5e4", out)
+        self.assertIn("build: ran 5ccd6f5e4 cia; the play build is 5ccd6f5e4: the same commit", out)
+
+    def test_a_card_build_that_differs_is_refused_before_anything_is_placed(self):
+        build = self.play_build()
+        for change, reason in ((lambda: self.console.files.pop("/cias/gtasa-3ds.cia"), "absent"),
+                               (lambda: self.console.files.__setitem__("/cias/gtasa-3ds.cia", bytearray(b"short")),
+                                "5 bytes there, 16,384 here"),
+                               (lambda: self.console.files.__setitem__("/cias/gtasa-3ds.cia",
+                                                                       bytearray(make_cia(size=0x4000, version=7))),
+                                "the same size, other content")):
+            self.console.files["/cias/gtasa-3ds.cia"] = bytearray(build.joinpath("gtasa-3ds-link.cia").read_bytes())
+            change()
+            code, out, err = self.session("--launch", "--build", str(build), "--set", "etc1-bench")
+            self.assertEqual(code, 1)
+            self.assertIn(f"differs from the play build {build / 'gtasa-3ds-link.cia'} ({reason})", err)
+            self.assertIn("pass --any-build", err)
+            self.assertEqual(self.puts(), [])
+            self.assertEqual(self.console.launched, [])
+
+    def test_any_build_goes_on_with_a_different_build(self):
+        build = self.play_build(card=False)
+        self.game()
+        code, out, _ = self.session("--launch", "--build", str(build), "--any-build")
+        self.assertEqual(code, 0, out)
+        self.assertIn("(absent); going on with --any-build", out)
+
+    def test_the_3dsx_on_the_card_is_compared_when_its_path_is_given(self):
+        build = self.play_build()
+        self.console.dirs.add("/3ds/gtasa-3ds")
+        self.console.files["/3ds/gtasa-3ds/gtasa.3dsx"] = bytearray(b"3dsx" * 100)
+        self.game(away=4)
+        self.console.leave_after = 1
+        code, out, _ = self.session("--build", str(build), "--3dsx-path", "/3ds/gtasa-3ds/gtasa.3dsx")
+        self.assertEqual(code, 1, out)
+        self.assertIn("build on the card: /3ds/gtasa-3ds/gtasa.3dsx is the play build gtasa-3ds-link.3dsx", out)
+        self.assertIn("start: start the 3dsx (/3ds/gtasa-3ds/gtasa.3dsx) from the Homebrew Launcher", out)
+        # the log says cia, the 3dsx was meant
+        self.assertIn("WARNING: the session ran as cia, it was started as a 3dsx", out)
+        self.console.files["/3ds/gtasa-3ds/gtasa.3dsx"] = bytearray(b"old")
+        code, _, err = self.session("--build", str(build), "--3dsx-path", "/3ds/gtasa-3ds/gtasa.3dsx")
+        self.assertEqual(code, 1)
+        self.assertIn("(3 bytes there, 400 here)", err)
+
+    def test_the_3dsx_without_a_path_is_not_compared(self):
+        build = self.play_build()
+        self.game(away=4, new=self.NEW.replace(b"cia", b"3dsx"))
+        self.console.leave_after = 1
+        code, out, _ = self.session("--build", str(build))
+        self.assertEqual(code, 0, out)
+        self.assertIn("build on the card: the 3dsx is not compared (no --3dsx-path)", out)
+
+    def test_a_session_that_ran_another_commit_is_a_failed_session(self):
+        build = self.play_build(commit="bdf338790 merge(3ds): other")
+        self.game()
+        code, out, _ = self.session("--launch", "--build", str(build))
+        self.assertEqual(code, 1)
+        self.assertIn("WARNING: the session ran build 5ccd6f5e4, the play build is bdf338790", out)
+        self.assertIn("-- Session --", out)
+
+    def test_without_a_build_the_build_line_is_shown_and_not_compared(self):
+        self.game()
+        code, out, _ = self.session("--launch")
+        self.assertEqual(code, 0, out)
+        self.assertIn("build on the card: not compared (no --build)", out)
+        self.assertIn("build: ran 5ccd6f5e4 cia (no --build: not compared)", out)
+
+    def test_a_session_without_a_build_line_says_so(self):
+        self.game(new=b"[5000] startup: mode=cia\n[9000] exit requested: Home\n")
+        code, out, _ = self.session("--launch")
+        self.assertEqual(code, 0, out)
+        self.assertIn("build: the session wrote no build line", out)
+
+    def test_a_build_folder_must_hold_the_files_the_comparison_needs(self):
+        empty = self.root / "empty"
+        empty.mkdir()
+        code, _, err = self.session("--launch", "--build", str(empty))
+        self.assertEqual(code, 2)
+        self.assertIn("holds no .cia", err)
+        code, _, err = self.session("--build", str(empty), "--3dsx-path", "/3ds/x.3dsx")
+        self.assertEqual(code, 2)
+        self.assertIn("holds no .3dsx", err)
+        (empty / "a.cia").write_bytes(b"x")
+        (empty / "b.cia").write_bytes(b"x")
+        code, _, err = self.session("--launch", "--build", str(empty))
+        self.assertEqual(code, 2)
+        self.assertIn("holds 2 .cia files", err)
+        code, _, err = self.session("--launch", "--build", str(self.root / "missing"))
+        self.assertEqual(code, 2)
+        self.assertIn("is not a directory", err)
+        self.assertEqual(self.console.requests, [])
+
+
+
+class GameFilesTests(DeployCase):
+    # task-8.35: the files the game opens must be on the card
+    NAMES = ("stream.ini", "data/gta.dat", "data/maps/LA/la.ide", "anim/anim.img", "models/gta3.img",
+             "text/american.gxt")
+
+    def card(self, *names):
+        for name in names:
+            path = f"/3ds/gtasa/{name}"
+            self.console.files[path] = bytearray(b"x")
+            self.console.dirs.update(console_deploy.ancestors(path))
+
+    def game_dir(self, *names):
+        game = self.root / "game"
+        for folder in console_deploy.GAME_FOLDERS:
+            (game / folder).mkdir(parents=True, exist_ok=True)
+        for name in names:
+            path = game / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(name.encode())
+        return game
+
+    def puts(self):
+        return [path for method, path, _ in self.console.requests if method == "PUT"]
+
+    def test_the_list_holds_required_and_optional_names_and_comments(self):
+        self.game_files.write_text("# a comment\nrequired stream.ini  # why\n\nrequired data/name with space.dat\n"
+                                   "optional gta3.ini\noptional user/GTASAsf*.b\n")
+        game = console_deploy.load_game_files()
+        self.assertEqual(game.required, ["stream.ini", "data/name with space.dat"])
+        self.assertEqual(game.optional, ["gta3.ini", "user/GTASAsf*.b"])
+        # the sync sends names, never patterns
+        self.assertEqual(game.root_names(), ["stream.ini", "gta3.ini"])
+
+    def test_the_tracked_list_is_sound(self):
+        tracked = Path(console_deploy.__file__).with_name("game-files.list")
+        game = console_deploy.load_game_files({console_deploy.ENV_GAME_FILES: str(tracked)})
+        names = [name.lower() for name in game.required + game.optional]
+        self.assertEqual(len(names), len(set(names)), "a name is listed twice")
+        # the stream list that the console lacked, and the files that start the game
+        for name in ("stream.ini", "data/gta.dat", "models/gta3.img", "text/american.gxt", "anim/ped.ifp"):
+            self.assertIn(name, [item.lower() for item in game.required])
+        for name in ("gta3.ini", "user/*", "cache/*"):
+            self.assertIn(name, game.optional)
+        # every required file sits in a folder the sync sends, or beside them
+        folders = {"anim", "audio", "data", "models", "text"}
+        for name in game.required:
+            self.assertTrue("/" not in name or name.split("/", 1)[0].lower() in folders, name)
+        self.assertEqual(game.root_names(), ["stream.ini", "gta3.ini"])
+
+    def test_a_bad_list_line_is_refused_with_its_place(self):
+        for line in ("stream.ini", "wanted stream.ini", "required /stream.ini", "required data\\gta.dat", "required",
+                     "required data/*.dat"):
+            self.game_files.write_text(f"required ok.dat\n{line}\n")
+            code, _, err = self.deploy("status")
+            self.assertEqual(code, 2, line)
+            self.assertIn("game-files.list:2", err)
+        self.game_files.unlink()
+        code, _, err = self.deploy("status")
+        self.assertEqual(code, 2)
+        self.assertIn("No such file", err)
+
+    def test_the_environment_names_another_list(self):
+        other = self.root / "other.list"
+        other.write_text("required only.dat\n")
+        self.assertEqual(console_deploy.load_game_files({console_deploy.ENV_GAME_FILES: str(other)}).required,
+                         ["only.dat"])
+
+    def test_status_on_a_card_with_everything_says_so(self):
+        self.list_files(self.NAMES, ["gta3.ini"])
+        self.card(*self.NAMES)
+        code, out, err = self.deploy("status")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("game files: all 6 required files are on the card", out)
+        self.assertNotIn("WARNING", out)
+
+    def test_status_names_a_missing_required_root_file(self):
+        self.list_files(self.NAMES)
+        self.card(*[name for name in self.NAMES if name != "stream.ini"])
+        code, out, err = self.deploy("status")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("WARNING: 1 of 6 required game files are missing on the card", out)
+        self.assertIn("  stream.ini\n", out)
+        self.assertNotIn("all 6", out)
+
+    def test_status_does_not_name_a_missing_optional_file(self):
+        self.list_files(self.NAMES, ["gta3.ini", "user/GTASAsf1.b"])
+        self.card(*self.NAMES)
+        code, out, _ = self.deploy("status")
+        self.assertEqual(code, 0)
+        self.assertNotIn("gta3.ini", out)
+        self.assertIn("all 6 required", out)
+
+    def test_names_match_in_any_case_and_the_card_may_hold_more(self):
+        self.list_files(["Data/GTA.dat", "stream.INI"])
+        self.card("data/gta.dat", "STREAM.ini", "extra/file.bin")
+        self.assertIn("all 2 required", self.deploy("status")[1])
+
+    def test_a_card_without_the_game_folder_lacks_every_file(self):
+        self.list_files(self.NAMES)
+        code, out, _ = self.deploy("status")
+        self.assertEqual(code, 0)
+        self.assertIn("WARNING: 6 of 6 required game files are missing", out)
+        for name in self.NAMES:
+            self.assertIn(f"  {name}\n", out)
+
+    def test_many_missing_files_are_counted_by_folder_and_the_first_are_named(self):
+        names = [f"data/f{n:03d}.dat" for n in range(50)] + [f"models/m{n}.dff" for n in range(5)] + ["stream.ini"]
+        self.list_files(names)
+        code, out, _ = self.deploy("status")
+        self.assertEqual(code, 0)
+        self.assertIn("WARNING: 56 of 56 required game files are missing", out)
+        self.assertIn("by folder: (root) 1, data 50, models 5", out)
+        self.assertEqual(out.count("  data/f"), console_deploy.MISSING_NAMES)
+        self.assertIn(f"and {56 - console_deploy.MISSING_NAMES} more", out)
+
+    def test_a_card_that_cannot_be_listed_is_said_not_taken_for_empty(self):
+        self.list_files(self.NAMES)
+        with mock.patch.object(console_deploy, "read_game_tree", side_effect=console_deploy.DeployError("no answer")):
+            code, out, _ = self.deploy("status")
+        self.assertEqual(code, 0)
+        self.assertIn("game files: the card could not be listed (no answer)", out)
+        self.assertNotIn("WARNING", out)
+
+    def test_the_status_dry_run_names_the_listing_and_sends_nothing(self):
+        code, out, _ = self.deploy("--dry-run", "status")
+        self.assertEqual(code, 0)
+        self.assertIn("GET /:api/tree for /3ds/gtasa", out)
+        self.assertEqual(self.console.requests, [])
+
+    def test_a_sync_sends_the_root_file_of_the_list_and_nothing_else_beside_the_folders(self):
+        game = self.game_dir("stream.ini", "gta_sa.exe", "version.txt", "data/gta.dat")
+        self.list_files(["stream.ini", "data/gta.dat"], ["gta3.ini"])
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("/3ds/gtasa/stream.ini", self.console.files)
+        self.assertNotIn("/3ds/gtasa/gta_sa.exe", self.console.files)
+        self.assertNotIn("/3ds/gtasa/version.txt", self.console.files)
+        self.assertIn("all 2 required files are sent or on the card", out)
+        # a second sync has nothing to send
+        before = len(self.puts())
+        self.assertEqual(self.deploy("sync-data", "--game-dir", str(game))[0], 0)
+        self.assertEqual(len(self.puts()), before)
+
+    def test_an_optional_root_file_is_sent_when_it_is_there(self):
+        game = self.game_dir("stream.ini", "GTA3.INI", "data/gta.dat")
+        self.list_files(["stream.ini", "data/gta.dat"], ["gta3.ini"])
+        self.assertEqual(self.deploy("sync-data", "--game-dir", str(game))[0], 0)
+        self.assertIn("/3ds/gtasa/GTA3.INI", self.console.files)
+
+    def test_a_folder_subset_sends_no_root_file(self):
+        game = self.game_dir("stream.ini", "data/gta.dat", "text/american.gxt")
+        self.list_files(["stream.ini", "data/gta.dat", "text/american.gxt"])
+        code, out, _ = self.deploy("sync-data", "--game-dir", str(game), "--folder", "text")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(sorted(self.console.files), ["/3ds/gtasa/text/american.gxt"])
+        # the rest is named, not refused
+        self.assertIn("WARNING: 2 of 3 required game files are missing", out)
+
+    def test_a_required_root_file_missing_here_and_on_the_card_refuses_before_any_send(self):
+        game = self.game_dir("data/gta.dat", "text/american.gxt")
+        self.list_files(["stream.ini", "data/gta.dat"])
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game))
+        self.assertEqual(code, 2)
+        self.assertIn("  stream.ini\n", out)
+        self.assertIn("neither in the game directory nor on the card", err)
+        self.assertEqual(self.puts(), [])
+        self.assertEqual(self.console.files, {})
+
+    def test_a_root_file_on_the_card_already_is_enough(self):
+        game = self.game_dir("data/gta.dat")
+        self.list_files(["stream.ini", "data/gta.dat"])
+        self.card("stream.ini")
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("all 2 required files are sent or on the card", out)
+
+    def test_allow_missing_names_the_gap_and_sends_the_rest(self):
+        game = self.game_dir("data/gta.dat")
+        self.list_files(["stream.ini", "data/gta.dat"])
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game), "--allow-missing")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("WARNING: 1 of 2 required game files are missing", out)
+        self.assertIn("/3ds/gtasa/data/gta.dat", self.console.files)
+
+    def test_a_required_file_left_out_by_exclude_is_a_gap(self):
+        game = self.game_dir("stream.ini", "data/gta.dat")
+        self.list_files(["stream.ini", "data/gta.dat"])
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game), "--exclude", "stream.ini")
+        self.assertEqual(code, 2)
+        self.assertIn("  stream.ini\n", out)
+        self.assertEqual(self.puts(), [])
+
+    def test_a_dry_run_shows_the_root_file_and_ends_in_the_same_refusal(self):
+        game = self.game_dir("stream.ini", "data/gta.dat")
+        self.list_files(["stream.ini", "data/gta.dat", "data/missing.dat"])
+        code, out, err = self.deploy("--dry-run", "--compare", "sync-data", "--game-dir", str(game))
+        self.assertEqual(code, 2)
+        self.assertIn("/3ds/gtasa/stream.ini", out)
+        self.assertIn("  data/missing.dat\n", out)
+        self.assertEqual({method for method, _, _ in self.console.requests}, {"GET"})
+        code, out, err = run("--dry-run", "sync-data", "--game-dir", str(game))
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("/3ds/gtasa/stream.ini", out)
+        self.assertIn("note: the required game files already on the card are not known", out)
+
+    def test_a_cache_only_sync_does_not_look_at_the_list(self):
+        cache = self.root / "textures.cache"
+        cache.write_bytes(b"c" * 100)
+        self.list_files(["stream.ini"])
+        code, out, err = self.deploy("sync-data", "--cache", str(cache))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertNotIn("required", out)
+
+
+class SessionGameFilesTests(SessionCase):
+    # task-8.35: the card is checked before the title starts
+    NAMES = ("stream.ini", "data/gta.dat")
+
+    def card(self, *names):
+        for name in names:
+            path = f"/3ds/gtasa/{name}"
+            self.console.files[path] = bytearray(b"x")
+            self.console.dirs.update(console_deploy.ancestors(path))
+
+    def test_a_missing_required_file_stops_the_session_before_anything_changes(self):
+        self.list_files(self.NAMES)
+        self.card("data/gta.dat")
+        code, out, err = self.session("--launch", "--set", "etc1-bench")
+        self.assertEqual(code, 1)
+        self.assertIn("WARNING: 1 of 2 required game files are missing on the card", out)
+        self.assertIn("  stream.ini\n", out)
+        self.assertIn("nothing was changed", err)
+        self.assertEqual(self.puts(), [])
+        self.assertEqual(self.console.launched, [])
+        self.assertEqual(self.on_card(), ["headless.log"])
+        self.assertFalse(self.state_file.exists())
+
+    def test_allow_missing_goes_on_and_still_names_the_file(self):
+        self.list_files(self.NAMES)
+        self.game()
+        code, out, err = self.session("--launch", "--allow-missing")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("  stream.ini\n", out)
+        self.assertIn("session: going on with --allow-missing", out)
+        self.assertEqual(self.console.launched, [("000400000F8A5A00", "sd")])
+
+    def test_a_card_with_everything_starts_the_title(self):
+        self.list_files(self.NAMES, ["gta3.ini"])
+        self.card(*self.NAMES)
+        self.game()
+        code, out, err = self.session("--launch")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("game files: all 2 required files are on the card", out)
+        self.assertLess(out.index("game files: all 2"), out.index("launch: the console accepted"))
+
+    def test_a_3dsx_start_by_hand_is_checked_too(self):
+        self.list_files(self.NAMES)
+        code, out, err = self.session("--set", "core0-only")
+        self.assertEqual(code, 1)
+        self.assertIn("  stream.ini\n", out)
+        self.assertEqual(self.puts(), [])
+
+    def test_the_plan_with_compare_reads_the_card_and_says_what_would_happen(self):
+        self.list_files(self.NAMES)
+        self.card("data/gta.dat")
+        code, out, _ = self.deploy("--dry-run", "--compare", "session", "--out", str(self.out), "--launch")
+        self.assertEqual(code, 0)
+        self.assertIn("  stream.ini\n", out)
+        self.assertIn("the session would be refused", out)
+        code, out, _ = self.deploy("--dry-run", "--compare", "session", "--out", str(self.out), "--launch",
+                                   "--allow-missing")
+        self.assertIn("the session would go on with --allow-missing", out)
+        self.assertEqual(self.puts(), [])
+
+    def test_a_resumed_session_does_not_check_the_card(self):
+        self.list_files(self.NAMES)
+        self.console.away_for = 100000
+        self.card(*self.NAMES)
+        code, _, _ = self.session("--launch", "--set", "etc1-bench", "--return-wait", "300")
+        self.assertEqual(code, 1)
+        self.console.away = 0
+        self.game(away=0)
+        self.console.on_return(self.console)
+        for name in self.NAMES:
+            del self.console.files[f"/3ds/gtasa/{name}"]
+        code, out, err = self.session("--resume", str(self.state_file))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertNotIn("required", out)
+
+
+class SessionOptionTests(SessionCase):
+    def test_the_input_is_checked_before_the_console_is_contacted(self):
+        bad = self.root / "bad.input"
+        bad.write_bytes(b"x" * 9000)
+        for arguments, reason in ((("--set", "nonsense"), "not a switch"),
+                                  (("--set", "test-input", "x"), "give the script with --script"),
+                                  (("--set", "etc1-bench", "--set", "etc1-bench"), "given twice"),
+                                  (("--set", "draw-distance", "wide"), "one unsigned decimal number"),
+                                  (("--set", "etc1-bench", "1"), "takes no value"),
+                                  (("--script", str(bad)), "at most"),
+                                  (("--script", str(self.root / "none.input")), "script file"),
+                                  (("--resume", str(self.root / "none.json")), "--resume")):
+            code, out, err = self.session("--launch", *arguments)
+            self.assertEqual(code, 2, (arguments, out, err))
+            self.assertIn(reason, err)
+        self.assertEqual(self.console.requests, [])
+
+    def test_the_numbers_and_combinations_are_checked_by_the_parser(self):
+        for arguments in (("--poll", "0"), ("--return-wait", "0"), ("--leave-wait", "-1"), ("--windows", "-1"),
+                          ("--resume", "x.json", "--launch"), ("--resume", "x.json", "--set", "etc1-bench"),
+                          ("--resume", "x.json", "--script", "a"), ("--resume", "x.json", "--build", "b")):
+            code, _, err = self.session(*arguments)
+            self.assertEqual(code, 2, arguments)
+        self.assertEqual(self.console.requests, [])
+
+    def test_the_resume_file_must_be_a_session_state(self):
+        broken = self.root / "state.json"
+        broken.write_text("[1, 2]")
+        code, _, err = self.session("--resume", str(broken))
+        self.assertEqual(code, 2)
+        self.assertIn("not a session state of this tool", err)
+        broken.write_text(json.dumps({"version": 99, "placed": []}))
+        code, _, err = self.session("--resume", str(broken))
+        self.assertEqual(code, 2)
+        broken.write_text("not json")
+        code, _, err = self.session("--resume", str(broken))
+        self.assertEqual(code, 2)
+
+    def test_a_dry_run_lists_the_plan_and_does_not_contact_the_console(self):
+        code, out, err = self.deploy("--dry-run", "session", "--out", str(self.out), "--launch", "--set", "etc1-bench",
+                                     "--script", str(self.script), "--against", str(self.root))
+        self.assertEqual(code, 2, err)
+        code, out, err = self.deploy("--dry-run", "session", "--out", str(self.out), "--launch", "--set", "etc1-bench",
+                                     "--script", str(self.script))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(self.console.requests, [])
+        self.assertFalse(self.out.exists())
+        lines = out.splitlines()
+        self.assertEqual(lines[0], "plan: session")
+        self.assertIn(f"  place    {self.user}/etc1-bench  0 bytes  (removed after the session)", lines)
+        self.assertIn(f"  place    {self.user}/test-input  9 bytes  (removed after the session)", lines)
+        self.assertIn(f"  place    {self.user}/test-new-game  0 bytes  (removed after the session)", lines)
+        self.assertLess(lines.index(f"  place    {self.user}/test-input  9 bytes  (removed after the session)"),
+                        lines.index(f"  place    {self.user}/test-new-game  0 bytes  (removed after the session)"))
+        self.assertIn("  launch   title 000400000F8A5A00 through the file server; the server stops answering", lines)
+        self.assertIn("  wait     for the file server to leave (up to 2 min 0 s) and to return (up to 1 h 0 min), a line "
+                      "every minute", lines)
+        self.assertIn("the console was not contacted; nothing was sent", lines)
+        code, hand, _ = self.deploy("--dry-run", "session", "--out", str(self.out), "--3dsx-path", "/3ds/a.3dsx",
+                                    "--leave-wait", "30", "--against", str(Path(__file__).with_name("session-samples") / "tour"))
+        self.assertEqual(code, 0, hand)
+        self.assertIn("  start    by hand: start the 3dsx from the Homebrew Launcher (/3ds/a.3dsx); this command waits "
+                      "for it", hand)
+        self.assertIn("to leave (up to 30 s)", hand)
+        self.assertIn("summary  session-summary.py on the new session against", hand)
+
+    def test_a_compare_dry_run_reads_the_card_and_changes_nothing(self):
+        self.console.files[f"{self.user}/core0-only"] = bytearray()
+        self.console.files[f"{self.user}/draw-distance"] = bytearray(b"0.5\n")
+        code, out, err = self.deploy("--dry-run", "--compare", "session", "--out", str(self.out), "--launch", "--set",
+                                     "core0-only", "--set", "draw-distance", "0.8", "--set", "etc1-bench")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn(f"  keep     {self.user}/core0-only  0 bytes  (on the card already, it stays)", out)
+        self.assertIn(f"  refused  {self.user}/draw-distance  4 bytes  (on the card with other content)", out)
+        self.assertIn(f"  place    {self.user}/etc1-bench  0 bytes  (removed after the session)", out)
+        self.assertIn("the console was read, nothing was sent", out)
+        self.assertEqual({method for method, _, _ in self.console.requests}, {"GET"})
+        self.assertEqual(self.console.launched, [])
 
 
 if __name__ == "__main__":

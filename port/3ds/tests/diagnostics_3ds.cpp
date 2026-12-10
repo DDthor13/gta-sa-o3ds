@@ -16,7 +16,11 @@ namespace {
 
 const char LOG_PATH[] = "sdmc:/3ds/gtasa/user/headless.log";
 const char PREVIOUS_LOG_PATH[] = "sdmc:/3ds/gtasa/user/headless.prev.log";
+#ifdef GTASA_3DS_LOG_SIZE_LIMIT
+const size_t LOG_SIZE_LIMIT = GTASA_3DS_LOG_SIZE_LIMIT;
+#else
 const size_t LOG_SIZE_LIMIT = 32 * 1024;
+#endif
 // task-8.19: the measurement file of a scripted run
 const char MEASURE_PATH[] = "sdmc:/3ds/gtasa/user/measure.log";
 const size_t MEASURE_LIMIT = 2 * 1024 * 1024;

@@ -10,6 +10,7 @@ touches a real console: every address is 127.0.0.1 on a port chosen at run time.
 
 import hashlib
 import importlib.util
+import json
 import os
 from pathlib import Path
 import re
@@ -41,9 +42,15 @@ def sha(path):
 
 class HostServer:
     # The server starts with its PIN on.
-    def __init__(self, env=None):
-        self.directory = tempfile.TemporaryDirectory(prefix="console-deploy-card-")
-        self.card = Path(self.directory.name)
+    def __init__(self, env=None, card=None, pin=None):
+        # task-8.30: a fixed PIN and a card kept for the next start
+        self.directory = None if card else tempfile.TemporaryDirectory(prefix="console-deploy-card-")
+        self.card = Path(card or self.directory.name)
+        if pin:
+            settings = self.card / "3ds" / "hub3d" / "settings.ini"
+            settings.parent.mkdir(parents=True, exist_ok=True)
+            settings.write_text(f"pin=on\npin_code={pin}\n")
+        self.started = time.monotonic()
         self.process = subprocess.Popen([str(SERVER), str(self.card), "0"], stdout=subprocess.PIPE, text=True,
                                         env=dict(os.environ, **(env or {})))
         line = self.process.stdout.readline()
@@ -54,11 +61,12 @@ class HostServer:
         self.port, self.pin = int(match.group(1)), match.group(2)
         self.url = f"http://127.0.0.1:{self.port}"
 
-    def stop(self):
+    def stop(self, keep_card=False):
         self.process.terminate()
         self.process.wait(timeout=10)
         self.process.stdout.close()
-        self.directory.cleanup()
+        if self.directory and not keep_card:
+            self.directory.cleanup()
 
     def gtasa(self, *names):
         return self.card.joinpath("3ds", "gtasa", *names)
@@ -76,6 +84,8 @@ class Relay:
         self.sent = 0
         self.cuts = 0
         self.lock = threading.Lock()
+        # task-8.30: the server is away
+        self.down = False
         self.listener = socket.socket()
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen(16)
@@ -88,6 +98,9 @@ class Relay:
                 client, _ = self.listener.accept()
             except OSError:
                 return
+            if self.down:
+                client.close()
+                continue
             threading.Thread(target=self.serve, args=(client,), daemon=True).start()
 
     def serve(self, client):
@@ -145,9 +158,13 @@ class HostServerTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="console-deploy-local-")
         self.addCleanup(self.temporary.cleanup)
         self.local = Path(self.temporary.name)
+        # task-8.35: a run names no game file unless a test lists some
+        self.game_files = self.local / "game-files.list"
+        self.game_files.write_text("# no files\n")
 
     def deploy(self, *arguments, url=None, env=None, pin=True):
-        environment = {"PATH": os.environ.get("PATH", ""), "CONSOLE_DEPLOY_URL": url or self.server.url}
+        environment = {"PATH": os.environ.get("PATH", ""), "CONSOLE_DEPLOY_URL": url or self.server.url,
+                       "CONSOLE_DEPLOY_GAME_FILES": str(self.game_files)}
         if pin:
             environment["CONSOLE_DEPLOY_PIN"] = self.server.pin
         environment.update(env or {})
@@ -315,6 +332,35 @@ class HostServerTests(unittest.TestCase):
         self.assertEqual([path.name for path in self.server.gtasa("user").rglob(".*")], [])
         code, out, err = self.deploy("script", "place", str(self.local / "missing.input"))
         self.assertEqual(code, 2)
+
+    def test_required_game_files_are_sent_checked_and_named_when_missing(self):
+        # task-8.35: the root-level file of the list goes with the folders, a gap is named
+        game, _ = self.make_game(big=MIB)
+        (game / "stream.ini").write_bytes(b"stream\n" * 20)
+        (game / "gta_sa.exe").write_bytes(os.urandom(500))
+        self.game_files.write_text("required stream.ini\nrequired data/gta.dat\nrequired text/american.gxt\n"
+                                   "optional gta3.ini\n")
+        code, out, err = self.deploy("status")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("WARNING: 3 of 3 required game files are missing", out)
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("all 3 required files are sent or on the card", out)
+        self.assertEqual(self.server.gtasa("stream.ini").read_bytes(), b"stream\n" * 20)
+        self.assertFalse(self.server.gtasa("gta_sa.exe").exists())
+        code, out, err = self.deploy("status")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("game files: all 3 required files are on the card", out)
+        # a file lost from the card is named again, and a sync with it gone locally too is refused
+        self.server.gtasa("stream.ini").unlink()
+        (game / "stream.ini").unlink()
+        code, out, err = self.deploy("status")
+        self.assertIn("WARNING: 1 of 3 required game files are missing", out)
+        self.assertIn("  stream.ini\n", out)
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game))
+        self.assertEqual(code, 2, out)
+        self.assertIn("neither in the game directory nor on the card", err)
+        self.assertFalse(self.server.gtasa("stream.ini").exists())
 
     def test_backup_copies_stay_off_the_card_and_leftovers_go_only_with_yes(self):
         game, _ = self.make_game(big=MIB)
@@ -684,6 +730,228 @@ class HostServerTests(unittest.TestCase):
         self.assert_mirrored(game, cache)
         self.assertTrue(proxy.seen[0].startswith(f"CONNECT 127.0.0.1:{self.server.port} HTTP/1.1"))
         self.assertNotIn("key", out + err)
+
+
+@unittest.skipUnless(SERVER.is_file(), "no host build of the console file server; set CONSOLE_DEPLOY_TEST_SERVER")
+class HostSessionTests(unittest.TestCase):
+    # task-8.30: the server leaves for the game and comes back; a relay in front of it keeps the address
+    PIN = "654321"
+    OLD = b"[1000] startup: mode=old\n[1001] build: aaaaaaaaa cia\n[1200] exit requested: Home\n"
+    NEW = (b"[5000] startup: mode=cia\n[5001] build: 5ccd6f5e4 cia\n[6000] test switch: player control\n"
+           b"[9000] exit requested: Home\n")
+
+    def setUp(self):
+        self.server = HostServer(pin=self.PIN)
+        self.servers = [self.server]
+        self.relay = Relay(self.server.port)
+        self.addCleanup(self.relay.stop)
+        self.retired = []
+        self.addCleanup(lambda: [server.stop() for server in self.servers[::-1]])
+        self.addCleanup(lambda: [server.directory.cleanup() for server in self.retired])
+        self.temporary = tempfile.TemporaryDirectory(prefix="console-deploy-local-")
+        self.addCleanup(self.temporary.cleanup)
+        self.local = Path(self.temporary.name)
+        self.out = self.local / "logs"
+        self.game_files = self.local / "game-files.list"
+        self.game_files.write_text("# no files\n")
+        self.environment = {"PATH": os.environ.get("PATH", ""), "CONSOLE_DEPLOY_URL": f"http://127.0.0.1:{self.relay.port}",
+                            "CONSOLE_DEPLOY_PIN": self.PIN, "CONSOLE_DEPLOY_GAME_FILES": str(self.game_files)}
+        self.deploy_run("install", "--put", str(self.write("build.cia", unit.make_cia(size=300_000))))
+        self.user = self.server.card / "3ds" / "gtasa" / "user"
+        self.user.mkdir(parents=True, exist_ok=True)
+        (self.user / "headless.log").write_bytes(self.OLD)
+        self.process = None
+        self.lines = []
+
+    def write(self, name, data):
+        path = self.local / name
+        path.write_bytes(data)
+        return path
+
+    def deploy_run(self, *arguments):
+        done = subprocess.run([sys.executable, "-I", str(SCRIPT), *arguments], env=self.environment, text=True,
+                              capture_output=True, timeout=120)
+        self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
+        return done.stdout
+
+    def start(self, *arguments):
+        self.process = subprocess.Popen([sys.executable, "-I", str(SCRIPT), "session", "--out", str(self.out),
+                                         "--poll", "0.2", *arguments], env=self.environment, text=True,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(self.stop_session, self.process)
+        threading.Thread(target=lambda: [self.lines.append(line.rstrip("\n")) for line in self.process.stdout],
+                         daemon=True).start()
+
+    @staticmethod
+    def stop_session(process):
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+        process.stdout.close()
+        process.stderr.close()
+
+    def wait_for(self, text, seconds=60):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if any(text in line for line in list(self.lines)):
+                return
+            if self.process.poll() is not None:
+                time.sleep(0.2)
+                if any(text in line for line in list(self.lines)):
+                    return
+                break
+            time.sleep(0.05)
+        self.fail(f"{text!r} did not appear in {self.lines}")
+
+    def finish(self, seconds=90):
+        code = self.process.wait(timeout=seconds)
+        time.sleep(0.2)
+        return code, "\n".join(self.lines), self.process.stderr.read()
+
+    def age(self):
+        # a server younger than the slack cannot be told from a new one
+        time.sleep(max(0.0, 6.5 - (time.monotonic() - self.server.started)))
+
+    def game_runs(self, text=None, measure=None, restart=True):
+        # the title takes the console: the server goes, the game writes, the server comes back
+        self.relay.down = True
+        self.wait_for("the file server stopped answering")
+        old = self.server
+        old.stop(keep_card=True)
+        self.servers.remove(old)
+        # its card stays while the next server runs on it
+        self.retired.append(old)
+        if text is not None:
+            with open(self.user / "headless.log", "ab") as handle:
+                handle.write(text)
+        if measure is not None:
+            (self.user / "measure.log").write_bytes(measure)
+        self.server = HostServer(card=old.card, pin=self.PIN)
+        self.servers.append(self.server)
+        self.relay.target_port = self.server.port
+        self.relay.down = False
+
+    def card_files(self):
+        return sorted(path.name for path in self.user.iterdir() if path.is_file())
+
+    def test_the_server_leaves_with_the_game_and_the_session_ends_with_the_summary(self):
+        self.age()
+        script = self.write("run.input", b"0 -\n10 A\n")
+        (self.user / "core0-only").write_bytes(b"")
+        self.start("--launch", "--set", "etc1-bench", "--set", "core0-only", "--script", str(script))
+        self.wait_for("launch: the console accepted")
+        self.game_runs(self.NEW, measure=b"[5001] build: 5ccd6f5e4 cia\n[6000] test input: script loaded: 2 steps\n")
+        code, out, err = self.finish()
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("the file server left and came back", out)
+        self.assertIn("it restarted", out)
+        self.assertIn("core0-only: on the card already with this content; it stays", out)
+        self.assertIn("session: new session in", out)
+        self.assertIn("-- Session --", out)
+        self.assertIn("build            5ccd6f5e4 cia", out)
+        self.assertEqual(self.card_files(), ["core0-only", "headless.log", "measure.log"])
+        dated = next(path for path in self.out.iterdir() if path.is_dir())
+        self.assertEqual((dated / "session" / "headless.log").read_bytes(), self.NEW)
+        self.assertEqual((dated / "headless.log").read_bytes(), self.OLD + self.NEW)
+
+    def test_a_session_with_a_required_game_file_missing_is_refused_before_the_title_starts(self):
+        # task-8.35: nothing is placed and the title is not started
+        self.game_files.write_text("required stream.ini\n")
+        script = self.write("run.input", b"0 -\n")
+        before = self.card_files()
+        self.start("--launch", "--set", "etc1-bench", "--script", str(script))
+        code, out, err = self.finish()
+        self.assertEqual(code, 1, out)
+        self.assertIn("WARNING: 1 of 1 required game files are missing on the card", out)
+        self.assertIn("\n  stream.ini", out)
+        self.assertIn("nothing was changed", err)
+        self.assertNotIn("launch: the console accepted", out)
+        self.assertEqual(self.card_files(), before)
+
+    def test_a_session_with_every_required_game_file_on_the_card_starts_the_title(self):
+        self.game_files.write_text("required stream.ini\n")
+        self.server.gtasa("stream.ini").write_bytes(b"x")
+        self.age()
+        self.start("--launch", "--set", "etc1-bench")
+        self.wait_for("game files: all 1 required files are on the card")
+        self.wait_for("launch: the console accepted")
+        self.game_runs(self.NEW)
+        code, out, err = self.finish()
+        self.assertEqual((code, err), (0, ""), out)
+
+    def test_the_session_summary_sits_beside_an_emulator_run(self):
+        self.age()
+        self.start("--launch", "--against", str(Path(__file__).with_name("session-samples") / "tour"))
+        self.wait_for("launch: the console accepted")
+        self.game_runs(self.NEW)
+        code, out, err = self.finish()
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("B/A", out)
+
+    def test_a_server_that_does_not_come_back_leaves_its_files_and_a_state_to_finish_from(self):
+        self.age()
+        self.start("--launch", "--set", "etc1-bench", "--return-wait", "3")
+        self.wait_for("launch: the console accepted")
+        self.relay.down = True
+        code, out, err = self.finish()
+        self.assertEqual(code, 1, out)
+        self.assertIn("did not return within 3 s", out)
+        self.assertEqual(self.card_files(), ["etc1-bench", "headless.log"])
+        state = next(self.out.glob("session-*.json"))
+        self.assertEqual(json.loads(state.read_text())["placed"], ["etc1-bench"])
+        # the server is back, the game never ran: no new session, and the file goes
+        self.relay.down = False
+        self.start("--resume", str(state))
+        code, out, err = self.finish()
+        self.assertEqual(code, 1, out)
+        self.assertIn("session: no new session", out)
+        self.assertEqual(self.card_files(), ["headless.log"])
+
+    def test_a_session_with_no_new_logs_is_reported_and_the_files_go(self):
+        self.age()
+        self.start("--launch", "--set", "etc1-bench")
+        self.wait_for("launch: the console accepted")
+        self.game_runs()
+        code, out, err = self.finish()
+        self.assertEqual(code, 1, out)
+        self.assertIn("session: no new session: the logs on the card are the logs it held when the session began", out)
+        self.assertNotIn("-- Session --", out)
+        self.assertEqual(self.card_files(), ["headless.log"])
+        self.assertEqual((self.user / "headless.log").read_bytes(), self.OLD)
+
+    def test_a_server_that_never_leaves_means_the_title_did_not_start(self):
+        self.start("--launch", "--set", "etc1-bench", "--leave-wait", "2")
+        code, out, err = self.finish()
+        self.assertEqual(code, 1, out)
+        self.assertIn("the file server did not leave within 2 s: the title did not start", out)
+        self.assertEqual(self.card_files(), ["headless.log"])
+
+    def test_a_switch_that_was_there_before_stays_and_one_with_other_content_stops_the_session(self):
+        (self.user / "draw-distance").write_bytes(b"0.5\n")
+        self.start("--launch", "--set", "draw-distance", "0.8", "--set", "etc1-bench")
+        code, out, err = self.finish()
+        self.assertEqual(code, 1, out)
+        self.assertIn("draw-distance is on the card with other content", err)
+        self.assertEqual(self.card_files(), ["draw-distance", "headless.log"])
+        self.assertEqual((self.user / "draw-distance").read_bytes(), b"0.5\n")
+        (self.user / "draw-distance").write_bytes(b"0.8\n")
+        self.age()
+        self.start("--launch", "--set", "draw-distance", "0.8", "--set", "etc1-bench")
+        self.wait_for("launch: the console accepted")
+        self.game_runs(self.NEW)
+        code, out, err = self.finish()
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(self.card_files(), ["draw-distance", "headless.log"])
+        self.assertEqual((self.user / "draw-distance").read_bytes(), b"0.8\n")
+
+    def test_a_dry_run_changes_nothing_on_the_card(self):
+        before = sorted(str(path.relative_to(self.server.card)) for path in self.server.card.rglob("*"))
+        out = self.deploy_run("--dry-run", "--compare", "session", "--out", str(self.out), "--launch", "--set",
+                              "etc1-bench")
+        self.assertIn("plan: session", out)
+        self.assertIn("the console was read, nothing was sent", out)
+        self.assertEqual(sorted(str(path.relative_to(self.server.card)) for path in self.server.card.rglob("*")), before)
+        self.assertFalse(self.out.exists())
 
 
 def tearDownModule():

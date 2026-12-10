@@ -1,0 +1,141 @@
+# Test input script: enter and leave the controls lists.
+# Use: emulator-run.py --until-control --hold 60 --input-script FILE
+# Times are script milliseconds after the player-control marker.
+# Opens the pause menu, Options, Controller Setup, Redefine
+# Controls, then Foot Controls and Vehicle Controls: moves to
+# the last row of each, presses A and leaves with B. The step
+# lines' screen field shows each menu screen reached.
+0      -
+1000   START   # open the pause menu
+1150   -
+2500   DDOWN
+2650   -
+3000   DDOWN
+3150   -
+3500   DDOWN
+3650   -
+4000   DDOWN
+4150   -
+4500   DDOWN
+4650   -
+5000   A       # Options
+5150   -
+6000   A       # Controller Setup
+6150   -
+7000   DDOWN
+7150   -
+7500   A       # Redefine Controls
+7650   -
+8500   A       # Foot Controls
+8650   -
+10500  DDOWN
+10600  -
+10800  DDOWN
+10900  -
+11100  DDOWN
+11200  -
+11400  DDOWN
+11500  -
+11700  DDOWN
+11800  -
+12000  DDOWN
+12100  -
+12300  DDOWN
+12400  -
+12600  DDOWN
+12700  -
+12900  DDOWN
+13000  -
+13200  DDOWN
+13300  -
+13500  DDOWN
+13600  -
+13800  DDOWN
+13900  -
+14100  DDOWN
+14200  -
+14400  DDOWN
+14500  -
+14700  DDOWN
+14800  -
+15000  DDOWN
+15100  -
+15300  DDOWN
+15400  -
+15600  DDOWN
+15700  -
+15900  DDOWN
+16000  -
+16200  DDOWN
+16300  -
+16500  DDOWN
+16600  -
+16800  DDOWN
+16900  -
+17100  DDOWN
+17200  -
+17400  DDOWN
+17500  -
+17700  DDOWN
+17800  -
+18000  DDOWN
+18100  -
+18300  DDOWN
+18400  -
+18600  A       # no edit mode on a row
+18750  -
+20100  B       # leave Foot Controls
+20250  -
+21100  DDOWN
+21250  -
+21600  A       # Vehicle Controls
+21750  -
+23600  DDOWN
+23700  -
+23900  DDOWN
+24000  -
+24200  DDOWN
+24300  -
+24500  DDOWN
+24600  -
+24800  DDOWN
+24900  -
+25100  DDOWN
+25200  -
+25400  DDOWN
+25500  -
+25700  DDOWN
+25800  -
+26000  DDOWN
+26100  -
+26300  DDOWN
+26400  -
+26600  DDOWN
+26700  -
+26900  DDOWN
+27000  -
+27200  DDOWN
+27300  -
+27500  DDOWN
+27600  -
+27800  DDOWN
+27900  -
+28100  DDOWN
+28200  -
+28400  DDOWN
+28500  -
+28700  DDOWN
+28800  -
+29000  A       # no edit mode on Mouse Look
+29150  -
+30500  B       # leave Vehicle Controls
+30650  -
+31500  B       # leave the choice
+31650  -
+32500  B       # leave Controller Setup
+32650  -
+33500  B       # leave Options
+33650  -
+34500  B       # resume
+34650  -
+36500  -

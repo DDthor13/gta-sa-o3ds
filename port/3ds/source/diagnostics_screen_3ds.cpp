@@ -242,6 +242,9 @@ void PresentBottom()
 {
     u16 width = 0, height = 0;
     u8 *frame = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &width, &height);
+    // task-5.13: no buffer once screens are released
+    if (!frame)
+        return;
     GSPGPU_FlushDataCache(frame, (u32)width * height * gspGetBytesPerPixel(gfxGetScreenFormat(GFX_BOTTOM)));
     gfxScreenSwapBuffers(GFX_BOTTOM, false);
 }
@@ -1196,7 +1199,11 @@ void Render(bool force)
     u16 width = 0, height = 0;
     u16 *frame = (u16 *)gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &width, &height);
     // The renderer's gfx setup is BGR8 until reset
-    if (width != BOTTOM_HEIGHT || height != BOTTOM_WIDTH || gfxGetScreenFormat(GFX_BOTTOM) != GSP_RGB565_OES)
+    // task-5.13: superseded, no test of the buffer
+    // if (width != BOTTOM_HEIGHT || height != BOTTOM_WIDTH || gfxGetScreenFormat(GFX_BOTTOM) != GSP_RGB565_OES)
+    // task-5.13: no buffer once screens are released
+    if (!frame || width != BOTTOM_HEIGHT || height != BOTTOM_WIDTH ||
+        gfxGetScreenFormat(GFX_BOTTOM) != GSP_RGB565_OES)
         return;
     bool drawn = false;
     for (int row = 0; row < ROWS; row++) {
