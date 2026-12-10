@@ -75,6 +75,8 @@ const int BOTTOM_WIDTH = 320;
 const int FRAME_HEIGHT = 240;
 const int BYTES_PER_PIXEL = 3;
 const int ROW_PIXELS = 16;
+// task-6.102: the top screen's bar
+const int BAR_ROW = 5;
 
 enum WorkState {
     WORK_FREE,
@@ -443,10 +445,16 @@ void Draw(const Progress &now, const Totals &totals, const Rates &rates, const c
     snprintf(percent, sizeof(percent), "%3u%%", (unsigned)(rates.fraction * 100 + 0.5) > 100
                                                      ? 100
                                                      : (unsigned)(rates.fraction * 100 + 0.5));
+    // task-6.102: superseded wording
+    // "  First start: the PC textures are converted once.",
+    // "  Closing the game or switching it off is safe:",
+    // "  the next start continues where this one stopped.",
+    // 15 rows of 50 columns
     const char *top[] = {
         "",
         "  Preparing textures for the 3DS",
-        "  First start: the PC textures are converted once.",
+        "  First start: the PC textures are converted",
+        "  for 3DS. This activity is done only once.",
         "",
         "",
         "",
@@ -456,23 +464,26 @@ void Draw(const Progress &now, const Totals &totals, const Rates &rates, const c
         left,
         "",
         "  Keep the console on the charger.",
-        "  Closing the game or switching it off is safe:",
-        "  the next start continues where this one stopped.",
+        "  If the game is closed or console is turned off,",
+        "  the activity will be resumed on the next launch.",
     };
     u8 *frame = BeginFrame(GFX_TOP, TOP_WIDTH);
     if (frame) {
         for (int row = 0; row < (int)(sizeof(top) / sizeof(top[0])); row++)
             DrawText(frame, TOP_WIDTH, row, top[row]);
-        DrawBar(frame, 4, 16, 340, rates.fraction);
+        // task-6.102: the bar, one row lower
+        DrawBar(frame, BAR_ROW, 16, 340, rates.fraction);
         // Percentage right of the bar
         char line[64];
         snprintf(line, sizeof(line), "%44s%s", "", percent);
-        DrawText(frame, TOP_WIDTH, 4, line);
+        DrawText(frame, TOP_WIDTH, BAR_ROW, line);
         EndFrame(GFX_TOP, TOP_WIDTH, frame);
     }
 
     Stages stages = ComputeStages(now, rates.seconds);
-    char b[12][48];
+    // task-6.102: Rate and Stages only
+    const int BOTTOM_ROWS = 8;
+    char b[BOTTOM_ROWS][48];
     snprintf(b[0], sizeof(b[0]), "Rate");
     snprintf(b[1], sizeof(b[1]), " %.1f tex/s  %.2f Mpx/s", rates.texturesPerSecond, rates.megapixelsPerSecond);
     snprintf(b[2], sizeof(b[2]), " card in %.2f MB/s, out %.2f MB/s", rates.readPerSecond / 1e6,
@@ -483,15 +494,18 @@ void Draw(const Progress &now, const Totals &totals, const Rates &rates, const c
     snprintf(b[5], sizeof(b[5]), " read %.1f s, write %.1f s", stages.readMs / 1000.0, stages.writeMs / 1000.0);
     snprintf(b[6], sizeof(b[6]), " I/O busy %u%%, encoder busy %u%%", stages.ioBusy, stages.encoderBusy);
     snprintf(b[7], sizeof(b[7]), " workers waiting %u%%, limit %s", stages.workersWaiting, stages.limit);
-    snprintf(b[8], sizeof(b[8]), "Setup");
-    snprintf(b[9], sizeof(b[9]), " ETC1 %s, workers on cores %s", TexCache::EncoderName(ENCODER), cores);
-    snprintf(b[10], sizeof(b[10]), " heap %u KiB above the start", (unsigned)(peakHeap / 1024));
-    // The top screen's remaining time, here too
-    snprintf(b[11], sizeof(b[11]), " %s", left + 2);
-    const char *bottom[12];
-    for (int i = 0; i < 12; i++)
+    // task-6.102: superseded, the Setup block
+    // - the log's rate line keeps these values
+    // snprintf(b[8], sizeof(b[8]), "Setup");
+    // snprintf(b[9], sizeof(b[9]), " ETC1 %s, workers on cores %s", TexCache::EncoderName(ENCODER), cores);
+    // snprintf(b[10], sizeof(b[10]), " heap %u KiB above the start", (unsigned)(peakHeap / 1024));
+    // snprintf(b[11], sizeof(b[11]), " %s", left + 2);
+    (void)cores;
+    (void)peakHeap;
+    const char *bottom[BOTTOM_ROWS];
+    for (int i = 0; i < BOTTOM_ROWS; i++)
         bottom[i] = b[i];
-    Present(GFX_BOTTOM, BOTTOM_WIDTH, bottom, 12);
+    Present(GFX_BOTTOM, BOTTOM_WIDTH, bottom, BOTTOM_ROWS);
 }
 
 // Rates, for the screen's figures and measure.log
