@@ -265,7 +265,9 @@ public:
         size = desc->dwBufferBytes / blockAlign * blockAlign;
         if (!size || size > MAX_BUFFER_BYTES)
             return DSERR_INVALIDPARAM;
-        data = (unsigned char *)calloc(1, size);
+        // task-6.95: superseded, zeroed though the creator fills it
+        // data = (unsigned char *)calloc(1, size);
+        data = (unsigned char *)(caps & GTASA_3DS_DSBCAPS_UNCLEARED ? malloc(size) : calloc(1, size));
         if (!data)
             return DSERR_GENERIC;
         UpdatePan();
@@ -390,8 +392,13 @@ public:
         if (value > DSBVOLUME_MAX)
             value = DSBVOLUME_MAX;
         LightLock_Lock(&lock);
-        volume = value;
-        gain = GainFromVolume(value);
+        // task-6.95: superseded, powf for an unchanged volume
+        // volume = value;
+        // gain = GainFromVolume(value);
+        if (value != volume) {
+            volume = value;
+            gain = GainFromVolume(value);
+        }
         LightLock_Unlock(&lock);
         return DS_OK;
     }
