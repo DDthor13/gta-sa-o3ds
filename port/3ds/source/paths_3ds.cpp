@@ -56,6 +56,10 @@ const char ETC1_BENCH_MARKER[] = "sdmc:/3ds/gtasa/user/etc1-bench";
 const char REPEATABLE_MARKER[] = "sdmc:/3ds/gtasa/user/repeatable";
 // task-6.34: CD-order, unbounded streaming for comparison
 const char STREAM_LEGACY_MARKER[] = "sdmc:/3ds/gtasa/user/stream-legacy";
+// task-6.12: texture cache in user/, generated there
+const char TEXCACHE_TEST_MARKER[] = "sdmc:/3ds/gtasa/user/texcache-test";
+// task-6.12: a third generation worker on core 1
+const char TEXCACHE_CORE1_MARKER[] = "sdmc:/3ds/gtasa/user/texcache-core1";
 // task-6.70: every node timed for the draw cost
 const char DRAW_COST_WHOLE_MARKER[] = "sdmc:/3ds/gtasa/user/draw-cost-whole";
 // task-6.84: start as if no texture cache
@@ -327,6 +331,16 @@ bool PortTestIm2DCompareRequested()
 bool PortTestStreamLegacyRequested()
 {
     return access(STREAM_LEGACY_MARKER, F_OK) == 0;
+}
+
+bool PortTestTexCacheRequested()
+{
+    return access(TEXCACHE_TEST_MARKER, F_OK) == 0;
+}
+
+bool PortTestTexCacheCore1Requested()
+{
+    return access(TEXCACHE_CORE1_MARKER, F_OK) == 0;
 }
 
 bool PortTestDrawCostWholeRequested()

@@ -1,5 +1,6 @@
 #include "texcache.h"
 
+#include "etc1_fast.h"
 #include "rg_etc1.h"
 
 #include <stdlib.h>
@@ -292,7 +293,8 @@ uint8_t Alpha4(uint8_t alpha)
 }
 
 // Pack one 4x4 block, little-endian
-void EncodeBlock(const uint8_t *rgba, unsigned width, unsigned x0, unsigned y0, bool alpha, uint8_t *output)
+void EncodeBlock(const uint8_t *rgba, unsigned width, unsigned x0, unsigned y0, bool alpha, uint8_t *output,
+                 int encoder)
 {
     uint8_t block[4 * 4 * 4];
     uint8_t alphaBits[8] = {0, 0, 0, 0, 0, 0, 0, 0};
@@ -308,14 +310,25 @@ void EncodeBlock(const uint8_t *rgba, unsigned width, unsigned x0, unsigned y0, 
                 alphaBits[2 * x + y / 2] |= (uint8_t)(Alpha4(pixel[3]) << ((y & 1) * 4));
         }
     }
-    rg_etc1::etc1_pack_params params;
-    params.clear();
-    params.m_quality = rg_etc1::cMediumQuality;
-    params.m_dithering = false;
     uint8_t packed[8];
     unsigned int pixels[16];
     memcpy(pixels, block, sizeof(pixels));
-    rg_etc1::pack_etc1_block(packed, pixels, params);
+    // Same byte order from both encoders
+    if (encoder == ENCODER_FAST_WORST) {
+        PackEtc1Fast(packed, pixels, ETC1_FAST_REFINE_WORST);
+    } else if (encoder == ENCODER_FAST_NONE) {
+        PackEtc1Fast(packed, pixels, ETC1_FAST_REFINE_NONE);
+    } else if (encoder == ENCODER_FAST_ALL) {
+        PackEtc1Fast(packed, pixels, ETC1_FAST_REFINE_ALL);
+    } else {
+        rg_etc1::etc1_pack_params params;
+        params.clear();
+        // task-6.12: superseded, medium only
+        // params.m_quality = rg_etc1::cMediumQuality;
+        params.m_quality = encoder == ENCODER_LOW ? rg_etc1::cLowQuality : rg_etc1::cMediumQuality;
+        params.m_dithering = false;
+        rg_etc1::pack_etc1_block(packed, pixels, params);
+    }
     if (alpha) {
         memcpy(output, alphaBits, 8);
         output += 8;
@@ -406,6 +419,12 @@ const char *StatusText(int status)
     default:
         return "unknown error";
     }
+}
+
+const char *EncoderName(int encoder)
+{
+    static const char *const names[ENCODER_COUNT] = {"medium", "low", "fast-worst", "fast-none", "fast-all"};
+    return encoder >= 0 && encoder < ENCODER_COUNT ? names[encoder] : "unknown";
 }
 
 const char *PixelFormatName(int format)
@@ -607,13 +626,14 @@ void FlipRows(uint8_t *rgba, unsigned width, unsigned height)
     }
 }
 
-void EncodeEtc(const uint8_t *rgba, unsigned width, unsigned height, bool alpha, uint8_t *output)
+void EncodeEtc(const uint8_t *rgba, unsigned width, unsigned height, bool alpha, uint8_t *output, int encoder)
 {
     unsigned blockBytes = alpha ? 16 : 8;
     for (unsigned ty = 0; ty < height / 8; ty++)
         for (unsigned tx = 0; tx < width / 8; tx++)
             for (unsigned block = 0; block < 4; block++) {
-                EncodeBlock(rgba, width, tx * 8 + (block & 1) * 4, ty * 8 + (block >> 1) * 4, alpha, output);
+                EncodeBlock(rgba, width, tx * 8 + (block & 1) * 4, ty * 8 + (block >> 1) * 4, alpha, output,
+                            encoder);
                 output += blockBytes;
             }
 }
@@ -688,8 +708,10 @@ int ReadNativeHeader(const uint8_t *data, size_t bytes, NativeHeader *header)
     return OK;
 }
 
-int ConvertTexture(const SourceTexture &texture, Buffer *output, ConvertStats *stats)
+// task-6.12: decode, mips and header, before encoding
+int PrepareTexture(const SourceTexture &texture, PreparedTexture *prepared)
 {
+    memset(prepared, 0, sizeof(*prepared));
     if (texture.levelBytes[0] < SourceLevelBytes(texture, 0))
         return ERR_LEVEL;
     unsigned width = texture.width < MIN_SIZE ? MIN_SIZE : texture.width;
@@ -698,7 +720,7 @@ int ConvertTexture(const SourceTexture &texture, Buffer *output, ConvertStats *s
     unsigned levels = MaxLevel(width, height) + 1;
 
     size_t chainPixels = 0;
-    size_t levelOffsets[MAX_LEVELS];
+    size_t *levelOffsets = prepared->levelOffsets;
     for (unsigned level = 0; level < levels; level++) {
         levelOffsets[level] = chainPixels * 4;
         chainPixels += (size_t)(width >> level) * (height >> level);
@@ -742,8 +764,7 @@ int ConvertTexture(const SourceTexture &texture, Buffer *output, ConvertStats *s
         for (size_t i = 0; i < chainPixels && !alpha; i++)
             alpha = Alpha4(chain[i * 4 + 3]) < 15;
 
-    NativeHeader header;
-    memset(&header, 0, sizeof(header));
+    NativeHeader &header = prepared->header;
     header.filterAddressing = texture.filterAddressing;
     memcpy(header.name, texture.name, 32);
     memcpy(header.mask, texture.mask, 32);
@@ -760,40 +781,66 @@ int ConvertTexture(const SourceTexture &texture, Buffer *output, ConvertStats *s
     header.keptLevels = (uint8_t)kept;
     header.sourcePlatform = (uint8_t)texture.platform;
     header.sourceD3DFormat = texture.d3dFormat;
-    uint32_t level0 = Level0Bytes(header.gpuFormat, width, height);
-    header.payloadBytes = ChainBytes(level0, levels);
+    header.payloadBytes = ChainBytes(Level0Bytes(header.gpuFormat, width, height), levels);
+    for (unsigned level = 0; level < levels; level++)
+        FlipRows(chain + levelOffsets[level], width >> level, height >> level);
+    prepared->chain = chain;
+    prepared->chainPixels = chainPixels;
+    return OK;
+}
 
+void EncodePrepared(const PreparedTexture &prepared, uint8_t *payload, int encoder)
+{
+    const NativeHeader &header = prepared.header;
+    bool alpha = header.gpuFormat == GPU_FORMAT_ETC1A4;
+    uint32_t level0 = Level0Bytes(header.gpuFormat, header.width, header.height);
+    for (unsigned level = 0; level < header.levels; level++)
+        EncodeEtc(prepared.chain + prepared.levelOffsets[level], header.width >> level, header.height >> level, alpha,
+                  payload + LevelOffset(level0, level), encoder);
+}
+
+void FreePrepared(PreparedTexture *prepared)
+{
+    free(prepared->chain);
+    prepared->chain = NULL;
+}
+
+int ConvertTexture(const SourceTexture &texture, Buffer *output, ConvertStats *stats, int encoder)
+{
+    PreparedTexture prepared;
+    int status = PrepareTexture(texture, &prepared);
+    if (status != OK)
+        return status;
+    const NativeHeader &header = prepared.header;
     uint8_t *target = output->Grow(NATIVE_HEADER_BYTES + header.payloadBytes);
     if (!target) {
-        free(chain);
+        FreePrepared(&prepared);
         return ERR_MEMORY;
     }
     WriteNativeHeader(header, target);
-    target += NATIVE_HEADER_BYTES;
-    for (unsigned level = 0; level < levels; level++) {
-        FlipRows(chain + levelOffsets[level], width >> level, height >> level);
-        EncodeEtc(chain + levelOffsets[level], width >> level, height >> level, alpha,
-                  target + LevelOffset(level0, level));
-    }
-    free(chain);
+    EncodePrepared(prepared, target + NATIVE_HEADER_BYTES, encoder);
+    FreePrepared(&prepared);
 
     if (stats) {
+        bool alpha = header.gpuFormat == GPU_FORMAT_ETC1A4;
         stats->textures++;
         if (alpha)
             stats->etc1a4++;
         else
             stats->etc1++;
-        stats->keptLevels += kept;
-        stats->generatedLevels += levels - kept;
-        if (upscaled)
+        stats->keptLevels += header.keptLevels;
+        stats->generatedLevels += header.levels - header.keptLevels;
+        if (header.flags & NATIVE_UPSCALED)
             stats->upscaled++;
         stats->sourceFormats[texture.pixelFormat]++;
         stats->payloadBytes += header.payloadBytes;
+        stats->pixels += prepared.chainPixels;
     }
     return OK;
 }
 
-int ConvertDictionary(const uint8_t *data, size_t bytes, Buffer *output, unsigned *textures, ConvertStats *stats)
+int ConvertDictionary(const uint8_t *data, size_t bytes, Buffer *output, unsigned *textures, ConvertStats *stats,
+                      int encoder)
 {
     uint32_t type, length;
     if (!ReadChunk(data, bytes, 0, &type, &length))
@@ -845,7 +892,7 @@ int ConvertDictionary(const uint8_t *data, size_t bytes, Buffer *output, unsigne
         size_t nativeStart = output->Size();
         if (!AppendChunk(output, RW_TEXTURENATIVE, 0) || !AppendChunk(output, RW_STRUCT, 0))
             return ERR_MEMORY;
-        status = ConvertTexture(texture, output, &local);
+        status = ConvertTexture(texture, output, &local, encoder);
         if (status != OK)
             return status;
         uint32_t structBytes = (uint32_t)(output->Size() - nativeStart - 2 * CHUNK_HEADER_BYTES);
@@ -870,6 +917,7 @@ int ConvertDictionary(const uint8_t *data, size_t bytes, Buffer *output, unsigne
         for (int format = 0; format < PIXEL_COUNT; format++)
             stats->sourceFormats[format] += local.sourceFormats[format];
         stats->payloadBytes += local.payloadBytes;
+        stats->pixels += local.pixels;
     }
     return OK;
 }

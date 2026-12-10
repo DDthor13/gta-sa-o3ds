@@ -215,6 +215,7 @@ set(PLATFORM_GAME_SOURCES
   source/skin_queue_3ds.cpp
   source/grass_3ds.cpp
   source/texcache_reader_3ds.cpp
+  source/texcache_generate_3ds.cpp
   source/vehicle_pipe_3ds.cpp
   source/matfx_3ds.cpp
   ${LINUX_PORT}/renderer/pipes/CustomCarEnvMapPipeline.cpp
@@ -226,6 +227,7 @@ set(PLATFORM_GAME_SOURCES
 add_library(gtasa_texcache OBJECT
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/texcache_convert.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/texcache_pack.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/texcache/texcache_generate.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/etc1_fast.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/geocache.cpp
   ${ROOT}/thirdparty/rg_etc1/rg_etc1.cpp)

@@ -1,5 +1,7 @@
 #include "texcache_host.h"
 
+#include "texcache.h"
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -8,14 +10,20 @@ namespace {
 int Usage()
 {
     fprintf(stderr,
-            "usage: texcache-convert [--jobs N] [--rebuild] [--only PATH]... GAME_DIR OUTPUT_DIR\n"
+            "usage: texcache-convert [--jobs N] [--rebuild] [--encoder SETTING] [--only PATH]... GAME_DIR OUTPUT_DIR\n"
             "       texcache-convert --dump GAME_DIR CACHE_DIR SECTION ENTRY PNG_DIR\n"
+            "       texcache-convert --plan GAME_DIR CACHE_DIR\n"
+            "       texcache-convert --verify GAME_DIR CACHE_FILE\n"
             "\n"
             "Converts the PC TXD sources under GAME_DIR (read only) into OUTPUT_DIR/%s.\n"
             "  --jobs N      worker threads (default: every host core)\n"
             "  --rebuild     convert every entry, ignoring an existing cache\n"
+            "  --encoder S   ETC1 setting: medium (default), low, fast-worst (the console's),\n"
+            "                fast-none, fast-all\n"
             "  --only PATH   convert only this source, e.g. models/gta3.img (repeatable)\n"
-            "  --dump        decode one entry's source and native levels to PNG files\n",
+            "  --dump        decode one entry's source and native levels to PNG files\n"
+            "  --plan        what the console generator would do with CACHE_DIR (read only)\n"
+            "  --verify      compare each committed entry with a fresh conversion at its setting\n",
             TexCacheHost::CACHE_FILE);
     return 2;
 }
@@ -24,6 +32,16 @@ int Usage()
 
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "--verify")) {
+        if (argc != 4)
+            return Usage();
+        return TexCacheHost::Verify(argv[2], argv[3], 0, stdout);
+    }
+    if (argc > 1 && !strcmp(argv[1], "--plan")) {
+        if (argc != 4)
+            return Usage();
+        return TexCacheHost::Plan(argv[2], argv[3], stdout);
+    }
     if (argc > 1 && !strcmp(argv[1], "--dump")) {
         if (argc != 7)
             return Usage();
@@ -39,6 +57,15 @@ int main(int argc, char **argv)
                 return Usage();
         } else if (!strcmp(argv[i], "--rebuild")) {
             options.rebuild = true;
+        } else if (!strcmp(argv[i], "--encoder") && i + 1 < argc) {
+            // task-6.12: the console's setting, for comparison
+            options.encoder = -1;
+            for (int e = 0; e < TexCache::ENCODER_COUNT; e++)
+                if (!strcmp(argv[i + 1], TexCache::EncoderName(e)))
+                    options.encoder = e;
+            i++;
+            if (options.encoder < 0)
+                return Usage();
         } else if (!strcmp(argv[i], "--only") && i + 1 < argc) {
             options.only.push_back(argv[++i]);
         } else if (argv[i][0] == '-') {

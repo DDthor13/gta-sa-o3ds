@@ -146,6 +146,8 @@ SWITCHES = {
     "vehicle-wheels-apart": ("marker", "each wheel of a vehicle is drawn on its own"),
     "etc1-bench": ("marker", "times the ETC1 encoders on a gta3.img sample before the game"),
     "stream-legacy": ("marker", "streams in CD order without a frame budget"),
+    "texcache-test": ("marker", "texture cache generated and read in user/, not texcache/"),
+    "texcache-core1": ("marker", "texture cache generation adds a worker on core 1"),
     "draw-cost-whole": ("marker", "times every world node whole for the draw cost lines"),
     "repeatable": ("marker", "fixed seeds, frame step and streaming; scripted snaps freeze the game"),
     "skin-inline": ("marker", "skins on the main thread, no core 2 worker"),
