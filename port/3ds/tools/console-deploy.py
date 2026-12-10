@@ -41,7 +41,8 @@ output names the cause the console's log gives (a lost Wi-Fi link, a slow
 card). When the console holds nothing after a break, or loses the part of a
 resumed request, the output says so and the rest of the run sends whole
 files. --max-rate MB/S bounds the send rate. Files go smallest first.
-Requests run one at a time.
+Requests run one at a time. Every wait for a reply has a bound; while a hash or an upload answer is awaited,
+the transfers list is read every 15 s, and an answer is taken as lost when the console no longer lists the job.
 
 install reads the title id from the CIA header and waits for the console's
 install result. launch starts an installed title; the file server application
@@ -138,6 +139,9 @@ PUT_REPLY_SECONDS = 180.0
 PUT_FLOOR_RATE = 500_000
 UPLOAD_STALL_SECONDS = 180.0
 EARLY_ANSWER_SECONDS = 2.0
+# task-8.25: a wait for a reply is watched
+WATCH_SECONDS = 15.0
+WATCH_GONE = 2
 # task-8.22: slow connections reconnect
 RATE_FLOOR = 0.3
 RATE_WINDOW = 20.0
@@ -791,16 +795,67 @@ class Console:
         headers = {key.lower(): value for key, value in response.getheaders()}
         return Reply(response.status, headers, response.read())
 
-    def exchange(self, method, path, query=None, headers=None, body=None, reply_timeout=None):
+    # task-8.25: superseded, one silent wait for the reply
+    # def exchange(self, method, path, query=None, headers=None, body=None, reply_timeout=None):
+    #     connection = self.connection(self.timeout)
+    #     try:
+    #         with network(f"no complete answer to {method}"):
+    #             connection.request(method, self.target(path, query), body=body, headers=self.head(headers))
+    #             if reply_timeout:
+    #                 connection.sock.settimeout(reply_timeout)
+    #             return self.reply_of(connection.getresponse())
+    #     finally:
+    #         connection.close()
+    def exchange(self, method, path, query=None, headers=None, body=None, reply_timeout=None, watch=None):
         connection = self.connection(self.timeout)
         try:
-            with network(f"no complete answer to {method}"):
+            with network(f"no complete answer to {method} {path}"):
                 connection.request(method, self.target(path, query), body=body, headers=self.head(headers))
-                if reply_timeout:
-                    connection.sock.settimeout(reply_timeout)
+                self.await_reply(connection, reply_timeout or self.timeout, watch)
                 return self.reply_of(connection.getresponse())
         finally:
             connection.close()
+
+    @staticmethod
+    def await_reply(connection, limit, watch=None):
+        # Waits for the first reply byte, watching in steps
+        began = clock()
+        while True:
+            left = limit - (clock() - began)
+            if left <= 0:
+                raise TimeoutError(f"no answer within {limit:g} s")
+            if select.select([connection.sock], [], [], min(WATCH_SECONDS, left))[0]:
+                return
+            if watch:
+                try:
+                    watch(clock() - began)
+                except Dropped:
+                    # An answer that came meanwhile wins
+                    if select.select([connection.sock], [], [], 0)[0]:
+                        return
+                    raise
+
+    def watcher(self, match, what, progress=None):
+        # Ends a wait when the job is unlisted
+        state = {"seen": False, "gone": 0, "told": 0.0}
+
+        def watch(elapsed):
+            try:
+                rows = [row for row in self.quiet(self.transfers) if match(row)]
+            except (DeployError, ValueError, AttributeError, TypeError):
+                return
+            if rows:
+                state["seen"], state["gone"] = True, 0
+                if progress and elapsed - state["told"] >= PROGRESS_SECONDS:
+                    state["told"] = elapsed
+                    say(f"    {progress(rows[0])}")
+                return
+            state["gone"] += 1
+            # A job never listed gets a longer grace
+            if state["gone"] >= (WATCH_GONE if state["seen"] else 2 * WATCH_GONE):
+                raise Dropped(f"the console no longer lists {what} and has sent no answer after {elapsed:.0f} s")
+
+        return watch
 
     def check(self, reply, allow=()):
         if reply.status < 400 or reply.status in allow:
@@ -841,9 +896,12 @@ class Console:
                 self.wait_idle()
         raise failure
 
-    def call(self, method, path, query=None, headers=None, body=None, allow=(), reply_timeout=None, settle=False):
+    def call(self, method, path, query=None, headers=None, body=None, allow=(), reply_timeout=None, settle=False,
+             watching=None):
         def once():
-            return self.check(self.exchange(method, path, query, headers, body, reply_timeout), allow)
+            # A new watch for every try
+            return self.check(self.exchange(method, path, query, headers, body, reply_timeout,
+                                            watching() if watching else None), allow)
 
         return self.retrying(f"{method} {path}", once, settle)
 
@@ -888,7 +946,18 @@ class Console:
     def hash(self, path, size, algo=None):
         algo = algo or self.algo
         timeout = self.timeout + size / HASH_FLOOR_RATE
-        reply = self.call("GET", "/:api/hash", {"path": path, "algo": algo}, reply_timeout=timeout, settle=True)
+
+        def hashing(row):
+            return f"the console is hashing {posixpath.basename(path)}: {row.get('done', 0):,} of {row.get('total') or size:,} bytes"
+
+        def watching():
+            return self.watcher(lambda row: row.get("name") == path and (row.get("job") or row.get("kind")) == "hash",
+                                f"a hash of {path}", hashing)
+
+        # task-8.25: superseded, a silent wait
+        # reply = self.call("GET", "/:api/hash", {"path": path, "algo": algo}, reply_timeout=timeout, settle=True)
+        reply = self.call("GET", "/:api/hash", {"path": path, "algo": algo}, reply_timeout=timeout, settle=True,
+                          watching=watching)
         return reply.json()[algo]
 
     def make_folder(self, path):
@@ -989,8 +1058,12 @@ class Console:
                 pace = Pace(self.rate_floor if floor else 0, self.rate_window, size - start)
                 throttle = Throttle(self.max_rate) if self.max_rate else None
                 self.send_body(connection, local, start, size - start, progress, pace, throttle)
-                with network("no complete answer to PUT"):
-                    connection.sock.settimeout(PUT_REPLY_SECONDS + (size - start) / PUT_FLOOR_RATE)
+                with network(f"no complete answer to PUT {remote}"):
+                    # task-8.25: superseded, a silent wait
+                    # connection.sock.settimeout(PUT_REPLY_SECONDS + (size - start) / PUT_FLOOR_RATE)
+                    self.await_reply(connection, PUT_REPLY_SECONDS + (size - start) / PUT_FLOOR_RATE,
+                                     self.watcher(lambda row: own_upload(row, (remote,)), f"the upload of {remote}"))
+                    connection.sock.settimeout(self.timeout)
                     reply = self.reply_of(connection.getresponse())
             except Answered as answered:
                 reply = answered.reply

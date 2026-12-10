@@ -13,11 +13,13 @@ import os
 from pathlib import Path
 import posixpath
 import re
+import select
 import socket
 import socketserver
 import tempfile
 import threading
 import time
+import types
 import unittest
 from unittest import mock
 import urllib.parse
@@ -120,6 +122,8 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
             if path not in fs:
                 return self.fault(404, "not_found", "not found")
             data = bytes(fs[path])
+            if state.hash_hold and not self.held(state, path, state.hash_hold.pop(0), "hash", len(data)):
+                return
             body = {"path": path, "size": len(data)}
             algo = query.get("algo")
             if algo in (None, "crc32"):
@@ -139,6 +143,25 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
             lines = state.log_lines[len(state.log_lines) - fresh:]
             return self.reply(200, {"seq": len(state.log_lines), "level": "verbose", "lines": lines})
         self.fault(404, "unknown_endpoint", "unknown")
+
+    def held(self, state, path, spec, job, total):
+        # Holds the reply; False if client left
+        if spec.get("listed"):
+            with state.lock:
+                state.hashing[path] = (spec.get("job", job), total, spec.get("shown", 0))
+        try:
+            ends = time.monotonic() + spec["seconds"]
+            while time.monotonic() < ends:
+                if spec.get("row_for") is not None and time.monotonic() > ends - spec["seconds"] + spec["row_for"]:
+                    with state.lock:
+                        state.hashing.pop(path, None)
+                readable = select.select([self.connection], [], [], 0.01)[0]
+                if readable and not self.connection.recv(1, socket.MSG_PEEK):
+                    return False
+            return not spec.get("never")
+        finally:
+            with state.lock:
+                state.hashing.pop(path, None)
 
     def tree(self, state, query):
         path, depth = query["path"], int(query.get("depth", 32))
@@ -352,6 +375,13 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
             self.leave_part(state, part, total, path)
             self.close_connection = True
             return
+        if state.reply_hold:
+            spec = state.reply_hold.pop(0)
+            if not spec.get("listed"):
+                with state.lock:
+                    state.writers.pop(path, None)
+            if not self.held(state, path, {"seconds": spec["seconds"], "never": spec.get("never")}, "upload", length):
+                return
         existed = path in state.files
         state.files[path] = state.files.pop(part)
         state.puts.append((path, start, length))
@@ -383,6 +413,10 @@ class FakeConsole:
         # task-8.23: the log, and what a break adds
         self.log_lines = []
         self.log_on_break = []
+        # task-8.25: replies held back, rows shown meanwhile
+        self.hash_hold = []
+        self.reply_hold = []
+        self.hashing = {}
         # task-8.24: uploads the console ends late
         self.now = 0.0
         # Lines written at the break, not at the end
@@ -434,8 +468,12 @@ class FakeConsole:
         # Listed while handled or held
         with self.lock:
             paths = sorted(set(self.holding) | set(self.writers))
-        return [{"kind": "upload", "job": "upload", "phase": "running", "name": path, "device": None}
+            jobs = dict(self.hashing)
+        rows = [{"kind": "upload", "job": "upload", "phase": "running", "name": path, "device": None}
                 for path in paths]
+        rows += [{"kind": job, "job": job, "phase": "running", "name": path, "done": shown, "total": total,
+                  "device": None} for path, (job, total, shown) in sorted(jobs.items())]
+        return rows
 
     def methods(self):
         return [method for method, _, _ in self.requests]
@@ -1793,6 +1831,221 @@ class ListedTests(DeployCase):
         self.console.injected = {"GET": [(500, "internal_error")] * 5}
         self.assertIsNone(self.console_of().listed(self.PATH))
         self.assertEqual(self.console.count("GET", "/:api/transfers"), 1)
+
+
+class WatchTests(DeployCase):
+    # task-8.25: bounded and watched reply waits
+    PATH = "/3ds/gtasa/data/big.bin"
+
+    def setUp(self):
+        super().setUp()
+        for name, value in (("WATCH_SECONDS", 0.05), ("HASH_FLOOR_RATE", 10**15), ("PROGRESS_SECONDS", 0.1),
+                            ("EARLY_ANSWER_SECONDS", 0.1)):
+            patcher = mock.patch.object(console_deploy, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        # Short naps; held handler ends on leave
+        patcher = mock.patch.object(console_deploy, "pause", self.nap)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.data = os.urandom(900_000)
+        self.console.files[self.PATH] = bytearray(self.data)
+
+    def nap(self, seconds):
+        self.sleeps.append(seconds)
+        time.sleep(0.03)
+
+    def console_with(self, timeout=30.0):
+        options = mock.Mock(timeout=timeout, retries=2, wait_idle=5.0, algo="sha256", verify="hash", max_rate=0,
+                            rate_floor=0.0)
+        return console_deploy.Console(console_deploy.Config(self.console.url), options)
+
+    def hashed(self, console, **extra):
+        out = io.StringIO()
+        began = time.monotonic()
+        with contextlib.redirect_stdout(out):
+            digest = console.hash(self.PATH, len(self.data))
+        return digest, out.getvalue(), time.monotonic() - began
+
+    def test_a_reply_held_past_its_bound_is_reported_with_the_request_and_asked_again(self):
+        # Bound: timeout plus size at floor, 0.4 s
+        self.console.hash_hold = [{"seconds": 5.0, "listed": True}]
+        digest, out, took = self.hashed(self.console_with(0.4))
+        self.assertEqual(digest, hashlib.sha256(self.data).hexdigest())
+        self.assertIn("GET /:api/hash: no complete answer to GET /:api/hash: TimeoutError: no answer within 0.4 s; "
+                      "trying again in 2 s", out)
+        self.assertEqual(self.console.count("GET", "/:api/hash"), 2)
+        self.assertLess(took, 3.0)
+
+    def test_a_reply_that_never_comes_while_the_console_lists_no_hash_ends_the_wait_early(self):
+        self.console.hash_hold = [{"seconds": 30.0, "never": True}]
+        digest, out, took = self.hashed(self.console_with(60.0))
+        self.assertEqual(digest, hashlib.sha256(self.data).hexdigest())
+        self.assertIn(f"the console no longer lists a hash of {self.PATH} and has sent no answer after", out)
+        self.assertIn("trying again in 2 s", out)
+        self.assertLess(took, 5.0)
+
+    def test_a_hash_the_console_lists_and_then_drops_ends_the_wait_after_two_looks(self):
+        self.console.hash_hold = [{"seconds": 30.0, "never": True, "listed": True, "row_for": 0.2, "shown": 5}]
+        digest, out, took = self.hashed(self.console_with(60.0))
+        self.assertIn("no longer lists a hash", out)
+        self.assertLess(took, 5.0)
+        self.assertEqual(self.console.count("GET", "/:api/hash"), 2)
+
+    def test_a_hash_the_console_still_lists_is_waited_for_and_its_progress_is_printed(self):
+        self.console.hash_hold = [{"seconds": 0.6, "listed": True, "shown": 123_456}]
+        digest, out, _ = self.hashed(self.console_with(60.0))
+        self.assertEqual(digest, hashlib.sha256(self.data).hexdigest())
+        self.assertIn("the console is hashing big.bin: 123,456 of 900,000 bytes", out)
+        self.assertNotIn("trying again", out)
+        self.assertEqual(self.console.count("GET", "/:api/hash"), 1)
+
+    def test_the_resume_path_checks_the_part_again_after_a_held_hash_reply(self):
+        part = console_deploy.part_name(self.PATH)
+        del self.console.files[self.PATH]
+        self.console.dirs |= {"/3ds/gtasa", "/3ds/gtasa/data"}
+        self.console.files[part] = bytearray(self.data)
+        game = self.make_game({"data/big.bin": self.data + os.urandom(400_000), "text/t": b"t", "anim/a": b"a",
+                               "audio/a": b"a", "models/m": b"m"})
+        # Part is a prefix; first hash held back
+        self.console.hash_hold = [{"seconds": 5.0, "listed": True}]
+        code, out, err = self.deploy("--timeout", "0.4", "--verify", "size", "sync-data", "--game-dir", str(game),
+                                     "--folder", "data")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"GET /:api/hash: no complete answer to GET /:api/hash: TimeoutError: no answer within 0.4 s; "
+                      "trying again in 2 s", out)
+        self.assertIn("resuming at 900,000 of 1,300,000 bytes", out)
+        self.assertEqual(bytes(self.console.files[self.PATH]), self.data + (game / "data/big.bin").read_bytes()[900_000:])
+
+    def test_an_ordinary_request_has_the_timeout_as_its_bound(self):
+        self.console.injected = {}
+        out = io.StringIO()
+        original = FakeHandler.api
+
+        def slow(handler, state, name, query):
+            if name == "info" and state.hash_hold:
+                state.hash_hold.pop(0)
+                time.sleep(2.0)
+            return original(handler, state, name, query)
+
+        self.console.hash_hold = [{"seconds": 0}]
+        with mock.patch.object(FakeHandler, "api", slow), contextlib.redirect_stdout(out):
+            began = time.monotonic()
+            info = self.console_with(0.3).info()
+            took = time.monotonic() - began
+        self.assertEqual(info["name"], "fake")
+        self.assertIn("GET /:api/info: no complete answer to GET /:api/info: TimeoutError: no answer within 0.3 s", out.getvalue())
+        self.assertLess(took, 1.9)
+
+    def test_a_watch_that_ends_with_an_answer_in_hand_returns_the_answer(self):
+        left, right = socket.socketpair()
+        self.addCleanup(left.close)
+        self.addCleanup(right.close)
+
+        def watch(elapsed):
+            right.send(b"x")
+            raise console_deploy.Dropped("gone")
+
+        console_deploy.Console.await_reply(types.SimpleNamespace(sock=left), 5.0, watch)
+        self.assertEqual(left.recv(1), b"x")
+
+    def test_a_hash_row_must_be_a_hash_of_that_path(self):
+        # An upload row is not a hash row
+        self.console.hash_hold = [{"seconds": 30.0, "never": True, "listed": True, "job": "upload"}]
+        _, out, took = self.hashed(self.console_with(60.0))
+        self.assertIn("no longer lists a hash", out)
+        self.assertLess(took, 5.0)
+
+    def test_the_answer_to_a_put_has_its_own_bound(self):
+        game = self.make_game({"data/big.bin": self.data, "text/t": b"t", "anim/a": b"a", "audio/a": b"a",
+                               "models/m": b"m"})
+        self.console.files.clear()
+        self.console.dirs |= {"/3ds/gtasa", "/3ds/gtasa/data"}
+        self.console.reply_hold = [{"seconds": 30.0, "never": True, "listed": True}]
+        began = time.monotonic()
+        # 0.1 s and 0.9 MB at 3.6 MB/s
+        with mock.patch.object(console_deploy, "PUT_REPLY_SECONDS", 0.1), \
+                mock.patch.object(console_deploy, "PUT_FLOOR_RATE", 3_600_000), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(console_deploy.Dropped) as raised:
+            self.console_with(60.0).upload(self.PATH, game / "data/big.bin", len(self.data), 0, True)
+        self.assertIn(f"no complete answer to PUT {self.PATH}: TimeoutError: no answer within 0.35 s", str(raised.exception))
+        self.assertLess(time.monotonic() - began, 5.0)
+
+    def test_the_watch_steps_and_looks_are_stated_and_end_a_lost_answer_within_a_minute(self):
+        self.assertEqual(self.watch_constants(), (15.0, 2))
+        self.assertLessEqual(self.watch_constants()[0] * 2 * self.watch_constants()[1], 60)
+
+    @staticmethod
+    def watch_constants():
+        # Values as stated, not patched
+        source = Path(console_deploy.__file__).read_text()
+        return (float(re.search(r"^WATCH_SECONDS = ([\d.]+)$", source, re.M).group(1)),
+                int(re.search(r"^WATCH_GONE = (\d+)$", source, re.M).group(1)))
+
+    def test_a_put_answer_held_back_while_the_console_lists_no_upload_ends_the_wait_early(self):
+        game = self.make_game({"data/big.bin": self.data, "text/t": b"t", "anim/a": b"a", "audio/a": b"a",
+                               "models/m": b"m"})
+        self.console.files.clear()
+        self.console.dirs |= {"/3ds/gtasa", "/3ds/gtasa/data"}
+        self.console.reply_hold = [{"seconds": 30.0, "never": True}]
+        began = time.monotonic()
+        console = self.console_with(60.0)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(console_deploy.Dropped) as raised:
+            console.upload(self.PATH, game / "data/big.bin", len(self.data), 0, True)
+        self.assertIn(f"the console no longer lists the upload of {self.PATH} and has sent no answer after",
+                      str(raised.exception))
+        self.assertLess(time.monotonic() - began, 5.0)
+
+
+class WatcherTests(DeployCase):
+    # task-8.25: the watch's counting, per look
+    PATH = "/3ds/gtasa/data/big.bin"
+    ROW = {"kind": "hash", "job": "hash", "phase": "running", "name": PATH, "done": 5, "total": 10, "device": None}
+
+    def watch(self, looks, progress=None):
+        options = mock.Mock(timeout=5.0, retries=0, wait_idle=0, algo="sha256", verify="hash")
+        console = console_deploy.Console(console_deploy.Config(self.console.url), options)
+        watch = console.watcher(lambda row: row.get("name") == self.PATH and row.get("job") == "hash", "a hash",
+                                progress)
+        seen = []
+        for elapsed, rows in looks:
+            with mock.patch.object(console_deploy.Console, "transfers", return_value=rows):
+                try:
+                    watch(elapsed)
+                    seen.append("ok")
+                except console_deploy.Dropped as error:
+                    seen.append("dropped")
+        return seen
+
+    def test_a_job_that_was_listed_is_gone_after_two_empty_looks(self):
+        self.assertEqual(self.watch([(15, [self.ROW]), (30, []), (45, [])]), ["ok", "ok", "dropped"])
+
+    def test_a_look_that_finds_the_job_again_starts_the_count_over(self):
+        self.assertEqual(self.watch([(15, [self.ROW]), (30, []), (45, [self.ROW]), (60, [])]), ["ok"] * 4)
+
+    def test_a_job_never_listed_gets_four_empty_looks(self):
+        self.assertEqual(self.watch([(15, []), (30, []), (45, []), (60, [])]), ["ok", "ok", "ok", "dropped"])
+
+    def test_other_rows_do_not_count_as_the_job(self):
+        other = [dict(self.ROW, name="/3ds/other"), dict(self.ROW, job="upload", kind="upload")]
+        self.assertEqual(self.watch([(15, other), (30, other), (45, other), (60, other)]),
+                         ["ok", "ok", "ok", "dropped"])
+
+    def test_progress_is_told_every_thirty_seconds_of_a_listed_job(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.watch([(15, [self.ROW]), (31, [self.ROW]), (35, [self.ROW]), (62, [self.ROW])],
+                       lambda row: f"{row['done']} of {row['total']}")
+        self.assertEqual(out.getvalue().count("5 of 10"), 2)
+
+    def test_an_unreadable_list_neither_counts_nor_ends_the_wait(self):
+        options = mock.Mock(timeout=5.0, retries=0, wait_idle=0, algo="sha256", verify="hash")
+        console = console_deploy.Console(console_deploy.Config(self.console.url), options)
+        watch = console.watcher(lambda row: True, "a hash")
+        with mock.patch.object(console_deploy.Console, "transfers", side_effect=console_deploy.Dropped("down")):
+            for elapsed in range(15, 200, 15):
+                watch(elapsed)
 
 
 class PaceTests(unittest.TestCase):
