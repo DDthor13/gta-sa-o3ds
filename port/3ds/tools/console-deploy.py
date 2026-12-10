@@ -168,6 +168,8 @@ SCRIPT_MARKER = "test-new-game"
 SCRIPT_MAX_BYTES = 8190
 SCRIPT_MAX_LINE = 127
 SCRIPT_MAX_STEPS = 256
+# PORT3DS_SCRIPT_LABEL includes its terminator.
+SCRIPT_MAX_LABEL = 15
 SCRIPT_FIELDS = (2, 6)
 SCRIPT_LIST_BYTES = 16 * 1024
 # task-8.18: names the game never opens
@@ -2539,6 +2541,14 @@ def read_script(path):
             continue
         if not low <= len(fields) <= high:
             raise ConfigError(f"script line {number} has {len(fields)} fields; the game takes {low} to {high}")
+        label = None
+        if len(fields) >= 3 and fields[1].lower() == b"snap" and fields[2] != b"-":
+            label = fields[2]
+        elif len(fields) == 6 and fields[1].lower() == b"sweep":
+            label = fields[5]
+        if label is not None and len(label) > SCRIPT_MAX_LABEL:
+            raise ConfigError(f"script line {number} has label {label.decode('utf-8', 'replace')!r} with {len(label)} "
+                              f"characters; the game reads at most {SCRIPT_MAX_LABEL}")
         steps += 1
     if steps > SCRIPT_MAX_STEPS:
         raise ConfigError(f"the script has {steps} steps; the game reads at most {SCRIPT_MAX_STEPS}")
