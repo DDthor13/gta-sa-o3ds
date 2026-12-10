@@ -812,7 +812,7 @@ void PortGrassSetMode(PortGrassMode grassMode)
 {
     mode = grassMode;
     // task-6.78: grass vertices leave the ring
-    // - pool refused: batched runs, 2 MiB ring
+    // - pool refused: batched runs, 3.5 MiB ring
     if (mode == PORT_GRASS_KEPT && !KeptPoolAlloc())
         mode = PORT_GRASS_RUNS;
     if (mode == PORT_GRASS_KEPT)
