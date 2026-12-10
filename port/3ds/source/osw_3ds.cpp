@@ -24,6 +24,7 @@
 #include "input_3ds.h"
 #include "input_script_3ds.h"
 #include "persistence_3ds.h"
+#include "render_3ds.h"
 #include "stream_counters_3ds.h"
 #include "Audio/AudioEngine.h"
 #include "Audio/AEStreamingChannel.h"
@@ -89,6 +90,11 @@ bool PortTestVehicleFarWheelsRequested();
 bool PortTestDrawCitro3dRequested();
 bool PortTestDrawCompareRequested();
 void PortRenderSetDirectDraws(bool enabled);
+// task-6.69: Im2D path switches
+bool PortTestIm2DImmediateRequested();
+bool PortTestIm2DCompareRequested();
+void PortRenderSetIm2DBuffer(bool enabled);
+void PortRenderCompareIm2D(bool im2d);
 void PortRenderCompareFrame(int label, bool directPath);
 
 namespace {
@@ -363,7 +369,9 @@ void TestInputLoad()
     if (length < 0)
         return;
     // task-8.19: a scripted run keeps its measurements apart
-    PortDiagMeasureBegin();
+    // task-8.21: superseded, no header
+    // PortDiagMeasureBegin();
+    PortDiagMeasureBegin(PortCountersFamilies());
     int line = length >= (int)sizeof(text) - 1 ? -1 : Port3dsParseInputScript(text, &testInput);
     char detail[32];
     if (line) {
@@ -519,6 +527,9 @@ void TestInputCommandUpdate()
                 PortDiagEvent("test input: snap", detail);
             }
             PortCountersSnap(step.label);
+            // task-6.62: linear memory at the snap
+            if (strcmp(step.label, "-") != 0)
+                PortRenderLinearSnap(step.label);
             break;
         case PORT3DS_SCRIPT_TIME:
             CClock::SetGameClock(step.args[0], step.args[1], 0);
@@ -975,6 +986,16 @@ int main(int, char **)
     testDrawCompare = PortTestDrawCompareRequested();
     if (testDrawCompare)
         PortDiagEvent("test switch", "draw compare");
+    // task-6.69: Im2D path switches
+    bool im2dImmediate = PortTestIm2DImmediateRequested();
+    if (im2dImmediate)
+        PortDiagEvent("test switch", "im2d immediate");
+    PortRenderSetIm2DBuffer(!im2dImmediate);
+    bool im2dCompare = PortTestIm2DCompareRequested();
+    if (im2dCompare)
+        PortDiagEvent("test switch", "im2d compare");
+    PortRenderCompareIm2D(im2dCompare);
+    testDrawCompare = testDrawCompare || im2dCompare;
     // task-6.34: streaming as before the bound
     bool streamLegacy = PortTestStreamLegacyRequested();
     if (streamLegacy)

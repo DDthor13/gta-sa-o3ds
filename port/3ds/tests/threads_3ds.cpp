@@ -34,6 +34,13 @@ char lastReport[320];
 char screenText[160];
 u64 hostTick;
 struct Thread_tag *const FAKE_THREAD = (struct Thread_tag *)0x1000;
+// task-6.63: threads the kernel has or has not ended
+const int ENDING_THREADS = 20;
+// Not negative: R_FAILED misses it
+const Result WAIT_TIMED_OUT = 0x09401BFE;
+const Result INVALID_HANDLE = (Result)0xD8E007F7;
+s64 lastTimeout;
+int lockDepth;
 
 #define CHECK(condition) do { if (!(condition)) { printf("FAIL line %d: %s\n", __LINE__, #condition); failures++; } } while (0)
 
@@ -50,6 +57,64 @@ void Reset()
 }
 
 }  // namespace
+
+// task-6.63: an ending thread, libctru's and the kernel's view
+// - finished: set by threadExit before the exit
+// - ended: the kernel handle is signaled
+// - stored: the creator wrote the handle after the svc
+struct Thread_tag {
+    bool finished;
+    bool ended;
+    int freed;
+    bool stored;
+};
+
+namespace {
+
+Thread_tag ending[ENDING_THREADS];
+
+void ResetEnding()
+{
+    for (int i = 0; i < ENDING_THREADS; i++) {
+        ending[i].finished = false;
+        ending[i].ended = false;
+        ending[i].freed = 0;
+        ending[i].stored = true;
+    }
+}
+
+}  // namespace
+
+// libctru: ~0 once finished is set
+// - task-6.63: 0 until the creator stores it
+extern "C" Handle threadGetHandle(Thread thread)
+{
+    if (thread->finished)
+        return ~(Handle)0;
+    return thread->stored ? (Handle)(thread - ending) + 1 : 0;
+}
+
+// Signaled only once the kernel ended the thread
+extern "C" Result svcWaitSynchronization(Handle handle, s64 nanoseconds)
+{
+    lastTimeout = nanoseconds;
+    CHECK(handle >= 1 && handle <= (Handle)ENDING_THREADS);
+    if (handle < 1 || handle > (Handle)ENDING_THREADS)
+        return INVALID_HANDLE;
+    return ending[handle - 1].ended ? 0 : WAIT_TIMED_OUT;
+}
+
+// A free before the end would pull its running stack
+extern "C" void threadFree(Thread thread)
+{
+    CHECK(thread->finished);
+    CHECK(thread->ended);
+    thread->freed++;
+}
+
+extern "C" void LightLock_Init(LightLock *) {}
+extern "C" void LightLock_Lock(LightLock *) { lockDepth++; }
+extern "C" void LightLock_Unlock(LightLock *) { lockDepth--; }
 
 extern "C" Thread threadCreate(ThreadFunc, void *, size_t stack_size, int prio, int core_id, bool detached)
 {
@@ -117,7 +182,7 @@ void OldConsole()
     CHECK(markerReads == 0);
     CHECK(PortThreadCore(PORT_THREAD_READER) == 0);
     CHECK(strcmp(lastEvent, "thread: reader on core 0 priority 0x2f, not a New 3DS") == 0);
-    CHECK(strcmp(screenText, "cores: mix - cd 0 ogg -") == 0);
+    CHECK(strcmp(screenText, "cores: mix - cd 0 ogg - sk -") == 0);
 
     // A failed check counts as an Old 3DS
     Reset();
@@ -146,7 +211,7 @@ void Granted()
     CHECK(markerReads == 1);
     CHECK(PortThreadCore(PORT_THREAD_MIXER) == 2);
     CHECK(strcmp(lastEvent, "thread: mixer on core 2 priority 0x2f") == 0);
-    CHECK(strcmp(screenText, "cores: mix 2 cd 0 ogg -") == 0);
+    CHECK(strcmp(screenText, "cores: mix 2 cd 0 ogg - sk -") == 0);
 
     // A lower priority stays on core 2
     Reset();
@@ -205,8 +270,43 @@ void Failed()
     CHECK(createCalls == 2);
     CHECK(PortThreadCore(PORT_THREAD_STREAM) == -1);
     CHECK(strcmp(lastEvent, "thread: stream not started") == 0);
-    CHECK(strcmp(screenText, "cores: mix 2 cd 0 ogg -") == 0);
+    CHECK(strcmp(screenText, "cores: mix 2 cd 0 ogg - sk -") == 0);
     refuseAll = false;
+}
+
+// task-6.43: core 2 or nothing
+void Core2Only()
+{
+    Reset();
+    new3ds = false;
+    PortWorkerStackWatermark watermark;
+    CHECK(PortThreadCreateCore2Only(PORT_THREAD_SKIN, Entry, NULL, 0x4000, 0x30, false, &watermark) == NULL);
+    CHECK(createCalls == 0);
+    CHECK(PortThreadCore(PORT_THREAD_SKIN) == -1);
+    CHECK(strcmp(lastEvent, "thread: skin not started, not a New 3DS") == 0);
+
+    // Refused: no core 0 retry
+    Reset();
+    new3ds = true;
+    refuseCore2 = true;
+    CHECK(PortThreadCreateCore2Only(PORT_THREAD_SKIN, Entry, NULL, 0x4000, 0x30, false, &watermark) == NULL);
+    CHECK(createCalls == 1);
+    CHECK(createCores[0] == 2);
+    CHECK(PortThreadCore(PORT_THREAD_SKIN) == -1);
+    CHECK(strcmp(lastEvent, "thread: skin not started, core 2 refused") == 0);
+    CHECK(strcmp(screenText, "cores: mix 2 cd 0 ogg - sk -") == 0);
+    refuseCore2 = false;
+
+    // Granted: core 2, priority kept
+    Reset();
+    Thread thread = PortThreadCreateCore2Only(PORT_THREAD_SKIN, Entry, NULL, 0x4000, 0x30, false, &watermark);
+    CHECK(thread == FAKE_THREAD);
+    CHECK(createCalls == 1);
+    CHECK(createCores[0] == 2);
+    CHECK(createPriorities[0] == 0x30);
+    CHECK(PortThreadCore(PORT_THREAD_SKIN) == 2);
+    CHECK(strcmp(lastEvent, "thread: skin on core 2 priority 0x30") == 0);
+    CHECK(strcmp(screenText, "cores: mix 2 cd 0 ogg - sk 2") == 0);
 }
 
 void Busy()
@@ -223,24 +323,108 @@ void Busy()
     start = PortThreadsNow();
     hostTick += SYSCLOCK_ARM11 / 500;
     PortThreadsBusy(PORT_THREAD_READER, start);
+    // task-6.43: skin worker, one 4 ms job
+    start = PortThreadsNow();
+    hostTick += SYSCLOCK_ARM11 / 250;
+    PortThreadsBusy(PORT_THREAD_SKIN, start);
 
     lastReport[0] = '\0';
     PortThreadsInterval(SYSCLOCK_ARM11, false);
-    CHECK(strcmp(screenText, "cores: mix 2 cd 0 ogg -\nbusy %: mix 0.9 cd 0.1 ogg 0.0") == 0);
+    CHECK(strcmp(screenText, "cores: mix 2 cd 0 ogg - sk 2\nbusy %: mix 0.9 cd 0.1 ogg 0.0 sk 0.3") == 0);
     CHECK(lastReport[0] == '\0');
 
     // Drained: the next interval starts at zero
     PortThreadsInterval(SYSCLOCK_ARM11, true);
-    CHECK(strcmp(screenText, "cores: mix 2 cd 0 ogg -\nbusy %: mix 0.0 cd 0.0 ogg 0.0") == 0);
+    CHECK(strcmp(screenText, "cores: mix 2 cd 0 ogg - sk 2\nbusy %: mix 0.0 cd 0.0 ogg 0.0 sk 0.0") == 0);
     // Two seconds: per-second figures halve
     CHECK(strcmp(lastReport, "threads: mixer core=2 busy=4999us/s wakes=1.0/s; reader core=0 busy=999us/s "
-                             "wakes=0.5/s; stream core=-1 busy=0us/s wakes=0.0/s") == 0);
+                             "wakes=0.5/s; stream core=-1 busy=0us/s wakes=0.0/s; skin core=2 busy=1999us/s "
+                             "wakes=0.5/s") == 0);
 
     // The log sums restart after a log line
     lastReport[0] = '\0';
     PortThreadsInterval(SYSCLOCK_ARM11, true);
     CHECK(strcmp(lastReport, "threads: mixer core=2 busy=0us/s wakes=0.0/s; reader core=0 busy=0us/s "
-                             "wakes=0.0/s; stream core=-1 busy=0us/s wakes=0.0/s") == 0);
+                             "wakes=0.0/s; stream core=-1 busy=0us/s wakes=0.0/s; skin core=2 busy=0us/s "
+                             "wakes=0.0/s") == 0);
+}
+
+// task-6.63: retired threads are freed once ended
+// The thread's exit, as threadExit runs it
+void End(Thread thread)
+{
+    thread->finished = true;
+    thread->ended = true;
+}
+
+void Reaping()
+{
+    ResetEnding();
+    Thread first = &ending[0];
+    Thread second = &ending[1];
+    Thread third = &ending[2];
+    CHECK(!PortThreadRetire(NULL));
+    CHECK(PortThreadRetire(first));
+    CHECK(PortThreadRetire(second));
+    CHECK(PortThreadRetire(third));
+    // Finished but not ended: still running
+    first->finished = true;
+    PortThreadReap(NULL);
+    CHECK(first->freed == 0);
+    CHECK(second->freed == 0);
+    CHECK(lastTimeout == 0);
+    // The handle kept from before finished
+    first->ended = true;
+    End(second);
+    PortThreadReap(NULL);
+    CHECK(first->freed == 1);
+    CHECK(second->freed == 1);
+    CHECK(third->freed == 0);
+    // Freed once, then off the list
+    PortThreadReap(NULL);
+    CHECK(first->freed == 1);
+    CHECK(second->freed == 1);
+    // A waited thread waits without a timeout
+    End(third);
+    PortThreadReap(third);
+    CHECK(third->freed == 1);
+    CHECK(lastTimeout == -1);
+    // Not listed: nothing to wait for
+    PortThreadReap(third);
+    CHECK(third->freed == 1);
+    CHECK(lockDepth == 0);
+
+    // No wait could end: not stored, or finished
+    ResetEnding();
+    ending[0].stored = false;
+    CHECK(!PortThreadRetire(&ending[0]));
+    ending[1].finished = true;
+    CHECK(!PortThreadRetire(&ending[1]));
+    End(&ending[0]);
+    End(&ending[1]);
+    PortThreadReap(NULL);
+    CHECK(ending[0].freed == 0);
+    CHECK(ending[1].freed == 0);
+    CHECK(lockDepth == 0);
+
+    // A full list leaves the thread unfreed
+    ResetEnding();
+    for (int i = 0; i < 16; i++)
+        CHECK(PortThreadRetire(&ending[i]));
+    CHECK(!PortThreadRetire(&ending[16]));
+    for (int i = 0; i < ENDING_THREADS; i++)
+        End(&ending[i]);
+    PortThreadReap(NULL);
+    for (int i = 0; i < 16; i++)
+        CHECK(ending[i].freed == 1);
+    CHECK(ending[16].freed == 0);
+    // Slots come back once freed
+    ending[16].finished = false;
+    CHECK(PortThreadRetire(&ending[16]));
+    End(&ending[16]);
+    PortThreadReap(NULL);
+    CHECK(ending[16].freed == 1);
+    CHECK(lockDepth == 0);
 }
 
 void Marker()
@@ -258,6 +442,10 @@ void Marker()
     PortThreadCreate(PORT_THREAD_READER, Entry, NULL, 0x10000, 0x2f, false, &watermark);
     CHECK(createCores[1] == 0);
     CHECK(markerReads == 1);
+    // task-6.43: the marker keeps skinning off core 2
+    CHECK(PortThreadCreateCore2Only(PORT_THREAD_SKIN, Entry, NULL, 0x4000, 0x30, false, &watermark) == NULL);
+    CHECK(createCalls == 2);
+    CHECK(strcmp(lastEvent, "thread: skin not started, core0-only test switch") == 0);
 }
 
 }  // namespace
@@ -272,7 +460,9 @@ int main(int argc, char **argv)
         Granted();
         Refused();
         Failed();
+        Core2Only();
         Busy();
+        Reaping();
     }
     if (failures) {
         printf("%d failure(s)\n", failures);

@@ -551,6 +551,9 @@ static void ReportQueue(CStreamingInfo *start, CStreamingInfo *end, int32 reques
     }
     PortStreamQueue((unsigned int)requested, oldest);
 }
+
+// task-6.62: defined with the pool eviction
+static void MakeLinearSpaceFor(int32 bytes);
 #endif
 
 void CStreaming::Update()
@@ -594,6 +597,12 @@ void CStreaming::Update()
         }
     }
 
+#ifdef PLATFORM_3DS
+    // task-6.62: room for what a frame refused
+    size_t shortfall = PortMemoryTakeLinearShortfall();
+    if (shortfall)
+        MakeLinearSpaceFor((int32)shortfall);
+#endif
     LoadRequestedModels();
 #ifdef PLATFORM_3DS
     ReportQueue(ms_pStartRequestedList, ms_pEndRequestedList, ms_numModelsRequested);
@@ -1050,6 +1059,18 @@ static bool ChargesStreamingCounter(int32 index)
 static void MakeTexturePoolSpaceFor(int32 bytes)
 {
     while (PortMemoryTexturePoolFree() < (size_t)bytes + GTASA_3DS_TEXTURE_POOL_RESERVE)
+    {
+        if (!CStreaming::RemoveLeastUsedModel(STRFLAG_LOADSCENE))
+            return;
+    }
+}
+
+// task-6.62: linear room before a model loads
+// - its image size bounds its geometry
+// - the pool yields, as for a dictionary
+static void MakeLinearSpaceFor(int32 bytes)
+{
+    while (PortMemoryLinearRoom() < (size_t)bytes)
     {
         if (!CStreaming::RemoveLeastUsedModel(STRFLAG_LOADSCENE))
             return;
@@ -1550,6 +1571,8 @@ bool CStreaming::ProcessLoadingChannel(int32 ch)
                 if (index < RESOURCE_ID_IPL || index >= RESOURCE_ID_DAT)
                     MakeSpaceFor(size * CDSTREAM_SECTOR_SIZE);
 #ifdef PLATFORM_3DS
+                if (index < RESOURCE_ID_TXD)
+                    MakeLinearSpaceFor(size * CDSTREAM_SECTOR_SIZE);
                 PortStreamEvictEnd();
                 PortStreamConvertBegin();
 #endif
