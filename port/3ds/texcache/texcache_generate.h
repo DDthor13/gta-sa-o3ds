@@ -14,6 +14,12 @@
 
 namespace TexCache {
 
+// Commit status of a copy whose bytes failed their CRC
+// - the entry is queued again, as a conversion
+const int STATUS_RETRY = -1;
+// Sources Only can keep
+const unsigned MAX_ONLY = 16;
+
 enum GenerateAction {
     GENERATE_KEEP = 0,
     GENERATE_CONVERT = 1,
@@ -66,6 +72,9 @@ public:
     CacheGenerator(int encoder, uint16_t generator);
     ~CacheGenerator();
 
+    // Before Plan: keep only the named sources
+    // - like the host converter's --only; false when full
+    bool Only(const char *path);
     // The host converter's sources under a game directory
     // - IMG archives, then models/ dictionaries by path
     // - excluded sources are left out
@@ -109,6 +118,7 @@ public:
 private:
     CacheGenerator(const CacheGenerator &);
     CacheGenerator &operator=(const CacheGenerator &);
+    bool Selected(const char *normalizedPath) const;
     bool AddSource(const GenerateSource &source);
     bool AddItem(const GenerateItem &item);
     bool LayoutMatches(const PackHeader &header, const uint8_t *tables, bool *rewriteSections);
@@ -129,6 +139,8 @@ private:
     GenerateItem *items_;
     uint32_t itemCount_;
     uint32_t itemCapacity_;
+    char *only_[MAX_ONLY];
+    uint32_t onlyCount_;
 
     int target_;
     const char *reason_;

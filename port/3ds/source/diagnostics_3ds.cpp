@@ -53,7 +53,8 @@ size_t measureUsed;
 // const char *const HEADER_PREFIXES[] = {"build: ", "memory grant: "};
 // task-6.12: superseded, without the cache generation
 // const char *const HEADER_PREFIXES[] = {"build: ", "memory grant: ", "draw distance: "};
-const char *const HEADER_PREFIXES[] = {"build: ", "memory grant: ", "draw distance: ", "texcache generate: "};
+const char *const HEADER_PREFIXES[] = {"build: ", "memory grant: ", "draw distance: ", "texcache rate: ",
+                                       "texcache stages: "};
 const size_t HEADER_LINES = sizeof(HEADER_PREFIXES) / sizeof(HEADER_PREFIXES[0]);
 char headerLine[HEADER_LINES][384];
 size_t headerLength[HEADER_LINES];
@@ -279,7 +280,7 @@ bool IsMeasurement(const char *text)
     static const char *const prefixes[] = {
         "test input: snap: ", "test input: script loaded", "test input: script error", "test switch: player control",
         "exit requested: ",   "build: ",                   "memory grant: ",          "draw distance: ",
-        "texcache generate: ",
+        "texcache rate: ",    "texcache stages: ",
     };
     for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++)
         if (strncmp(text, prefixes[i], strlen(prefixes[i])) == 0)

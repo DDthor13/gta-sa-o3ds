@@ -260,9 +260,14 @@ void FlipRows(uint8_t *rgba, unsigned width, unsigned height);
 // task-6.12: ETC1 block encoder settings
 // - medium: rg_etc1 medium, the host converter's
 // - low: rg_etc1 low
+// - fast: PackEtc1Fast and its refinement (task-6.86)
+// - fast-worst is the console generator's
 enum Encoder {
     ENCODER_MEDIUM = 0,
     ENCODER_LOW = 1,
+    ENCODER_FAST_WORST = 2,
+    ENCODER_FAST_NONE = 3,
+    ENCODER_FAST_ALL = 4,
     ENCODER_COUNT
 };
 const char *EncoderName(int encoder);

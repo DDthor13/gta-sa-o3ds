@@ -1,5 +1,6 @@
 #include "texcache.h"
 
+#include "etc1_fast.h"
 #include "rg_etc1.h"
 
 #include <stdlib.h>
@@ -310,15 +311,24 @@ void EncodeBlock(const uint8_t *rgba, unsigned width, unsigned x0, unsigned y0, 
         }
     }
     uint8_t packed[8];
-    rg_etc1::etc1_pack_params params;
-    params.clear();
-    // task-6.12: superseded, medium only
-    // params.m_quality = rg_etc1::cMediumQuality;
-    params.m_quality = encoder == ENCODER_LOW ? rg_etc1::cLowQuality : rg_etc1::cMediumQuality;
-    params.m_dithering = false;
     unsigned int pixels[16];
     memcpy(pixels, block, sizeof(pixels));
-    rg_etc1::pack_etc1_block(packed, pixels, params);
+    // Same byte order from both encoders
+    if (encoder == ENCODER_FAST_WORST) {
+        PackEtc1Fast(packed, pixels, ETC1_FAST_REFINE_WORST);
+    } else if (encoder == ENCODER_FAST_NONE) {
+        PackEtc1Fast(packed, pixels, ETC1_FAST_REFINE_NONE);
+    } else if (encoder == ENCODER_FAST_ALL) {
+        PackEtc1Fast(packed, pixels, ETC1_FAST_REFINE_ALL);
+    } else {
+        rg_etc1::etc1_pack_params params;
+        params.clear();
+        // task-6.12: superseded, medium only
+        // params.m_quality = rg_etc1::cMediumQuality;
+        params.m_quality = encoder == ENCODER_LOW ? rg_etc1::cLowQuality : rg_etc1::cMediumQuality;
+        params.m_dithering = false;
+        rg_etc1::pack_etc1_block(packed, pixels, params);
+    }
     if (alpha) {
         memcpy(output, alphaBits, 8);
         output += 8;
@@ -413,7 +423,7 @@ const char *StatusText(int status)
 
 const char *EncoderName(int encoder)
 {
-    static const char *const names[ENCODER_COUNT] = {"medium", "low"};
+    static const char *const names[ENCODER_COUNT] = {"medium", "low", "fast-worst", "fast-none", "fast-all"};
     return encoder >= 0 && encoder < ENCODER_COUNT ? names[encoder] : "unknown";
 }
 

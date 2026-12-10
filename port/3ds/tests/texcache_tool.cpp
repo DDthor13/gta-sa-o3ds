@@ -411,12 +411,15 @@ struct Generated {
 };
 
 // stopAfter: commits before an abrupt stop
-Generated Generate(const std::string &output, uint32_t stopAfter = 0xffffffffu)
+Generated Generate(const std::string &output, uint32_t stopAfter = 0xffffffffu, int encoder = TexCache::ENCODER_LOW,
+                   const char *only = NULL)
 {
     Generated result;
     mkdir(output.c_str(), 0755);
     std::string cache = Cache(output), temporary = cache + ".tmp";
-    TexCache::CacheGenerator generator(TexCache::ENCODER_LOW, TexCache::GENERATOR_CONSOLE);
+    TexCache::CacheGenerator generator(encoder, TexCache::GENERATOR_CONSOLE);
+    if (only)
+        CHECK(generator.Only(only));
     CHECK(generator.Plan(game.c_str()));
     result.open = generator.Open(cache.c_str(), temporary.c_str());
     result.target = generator.Target();
@@ -547,6 +550,16 @@ void TestGenerator()
     std::string damagedPath = work + "/damaged.cache";
     CHECK(WriteFile(damagedPath, damaged));
     CHECK(TexCacheHost::Verify(game, damagedPath, 2, quiet) == 1);
+
+    // The console's setting, and one source only
+    std::string hostFast = work + "/host-fast", genFast = work + "/gen-fast";
+    CHECK(Run(hostFast, 2, false, &summary, std::vector<std::string>(1, "MODELS\\GTA3.IMG"),
+              TexCache::ENCODER_FAST_WORST));
+    result = Generate(genFast, 0xffffffffu, TexCache::ENCODER_FAST_WORST, "MODELS\\GTA3.IMG");
+    CHECK(result.target == TexCache::TARGET_NEW && result.finish == TexCache::OK);
+    Bytes fast = ReadFile(Cache(genFast));
+    CHECK(SameContent(fast, ReadFile(Cache(hostFast))) && fast != generated);
+    CHECK(TexCacheHost::Verify(game, Cache(genFast), 2, quiet) == 0);
 
     // Second launch: nothing to do, nothing written
     result = Generate(fresh);

@@ -1097,6 +1097,7 @@ int Verify(const std::string &gameDirectory, const std::string &cacheFile, unsig
         check.result = same ? 1 : 2;
     });
     unsigned same = 0, different = 0, skipped = 0, settings[TexCache::ENCODER_COUNT] = {};
+    // Same, by the setting each slot records
     for (const Check &check : checks) {
         if (check.result == 1) {
             same++;
@@ -1110,15 +1111,19 @@ int Verify(const std::string &gameDirectory, const std::string &cacheFile, unsig
             skipped++;
         }
     }
-    fprintf(log, "verify: %u entries identical to a fresh conversion (medium %u, low %u), %u different, %u not "
-                 "committed\n",
-            same, settings[TexCache::ENCODER_MEDIUM], settings[TexCache::ENCODER_LOW], different, skipped);
+    std::string bySetting;
+    for (int e = 0; e < TexCache::ENCODER_COUNT; e++)
+        if (settings[e])
+            bySetting += std::string(bySetting.empty() ? "" : ", ") + TexCache::EncoderName(e) + " " +
+                         std::to_string(settings[e]);
+    fprintf(log, "verify: %u entries identical to a fresh conversion (%s), %u different, %u not committed\n", same,
+            bySetting.c_str(), different, skipped);
     return different ? 1 : 0;
 }
 
 int Plan(const std::string &gameDirectory, const std::string &cacheDirectory, FILE *log)
 {
-    TexCache::CacheGenerator generator(TexCache::ENCODER_LOW, TexCache::GENERATOR_CONSOLE);
+    TexCache::CacheGenerator generator(TexCache::ENCODER_FAST_WORST, TexCache::GENERATOR_CONSOLE);
     std::string game = RealPath(gameDirectory);
     if (game.empty() || !generator.Plan(game.c_str())) {
         fprintf(log, "texcache: %s: sources unreadable\n", gameDirectory.c_str());

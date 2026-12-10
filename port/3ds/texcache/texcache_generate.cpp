@@ -19,7 +19,6 @@ namespace {
 
 const uint32_t MAX_SECTORS = 1u << 24;
 const uint32_t CHUNK_HEAD_BYTES = 12;
-const int STATUS_RETRY = -1;
 
 uint32_t Sectors(uint64_t bytes)
 {
@@ -238,7 +237,7 @@ struct EntryOrder {
 
 CacheGenerator::CacheGenerator(int encoder, uint16_t generator)
     : encoder_(encoder), generator_(generator), sources_(NULL), sourceCount_(0), sourceCapacity_(0), items_(NULL),
-      itemCount_(0), itemCapacity_(0), target_(TARGET_COMPLETE), reason_(""), cachePath_(NULL),
+      itemCount_(0), itemCapacity_(0), onlyCount_(0), target_(TARGET_COMPLETE), reason_(""), cachePath_(NULL),
       temporaryPath_(NULL), file_(NULL), appendSector_(0), clearCanonical_(false), rewriteSections_(false),
       prepared_(false), pendingCount_(0), pendingBytes_(0), cursor_(0), copyFile_(NULL), copySections_(NULL),
       copySlots_(NULL), copySlotValid_(NULL)
@@ -256,6 +255,31 @@ CacheGenerator::~CacheGenerator()
     free(items_);
     free(cachePath_);
     free(temporaryPath_);
+    for (uint32_t i = 0; i < onlyCount_; i++)
+        free(only_[i]);
+}
+
+bool CacheGenerator::Only(const char *path)
+{
+    char normalized[256];
+    if (onlyCount_ >= MAX_ONLY || strlen(path) >= sizeof(normalized))
+        return false;
+    NormalizePath(path, normalized, sizeof(normalized));
+    only_[onlyCount_] = Duplicate(normalized);
+    if (!only_[onlyCount_])
+        return false;
+    onlyCount_++;
+    return true;
+}
+
+bool CacheGenerator::Selected(const char *normalizedPath) const
+{
+    if (IsExcludedSource(normalizedPath))
+        return false;
+    for (uint32_t i = 0; i < onlyCount_; i++)
+        if (!strcmp(only_[i], normalizedPath))
+            return true;
+    return !onlyCount_;
 }
 
 bool CacheGenerator::AddSource(const GenerateSource &source)
@@ -347,7 +371,7 @@ bool CacheGenerator::Plan(const char *gameDirectory)
 
 bool CacheGenerator::AddImg(const char *normalizedPath, const char *fullPath)
 {
-    if (IsExcludedSource(normalizedPath))
+    if (!Selected(normalizedPath))
         return true;
     if (strlen(normalizedPath) >= sizeof(((GenerateSource *)0)->path))
         return false;
@@ -414,7 +438,7 @@ bool CacheGenerator::AddImg(const char *normalizedPath, const char *fullPath)
 
 bool CacheGenerator::AddLoose(const char *normalizedPath, const char *fullPath)
 {
-    if (IsExcludedSource(normalizedPath))
+    if (!Selected(normalizedPath))
         return true;
     if (strlen(normalizedPath) >= sizeof(((GenerateSource *)0)->path))
         return false;
