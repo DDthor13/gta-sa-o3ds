@@ -1,11 +1,15 @@
 #include "platform/platform.h"
 #include "diagnostics_3ds.h"
+#include "startup_3ds.h"
 
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
 #undef fopen
+
+// task-6.91: opens without an existence check
+FILE *PortOpenPath(const char *path, const char *mode);
 
 namespace {
 
@@ -53,6 +57,8 @@ int TextClose(void *cookie)
 {
     TextReader *reader = static_cast<TextReader *>(cookie);
     int result = fclose(reader->file);
+    // task-6.91: the buffer outlives the close
+    PortReadBufferedEnd(reader->file);
     delete reader;
     return result;
 }
@@ -61,7 +67,9 @@ int TextClose(void *cookie)
 
 extern "C" FILE *gtasa_fopen(const char *name, const char *mode)
 {
-    FILE *file = fopen(ResolvePath(name).c_str(), mode);
+    // task-6.91: superseded, existence check before the open
+    // FILE *file = fopen(ResolvePath(name).c_str(), mode);
+    FILE *file = PortOpenPath(name, mode);
     if (!file) {
         int error = errno;
         PortDiagFailure("file open", name, error);
@@ -69,11 +77,14 @@ extern "C" FILE *gtasa_fopen(const char *name, const char *mode)
     }
     if (strchr(mode, 'b') || strchr(mode, 'w') || strchr(mode, 'a') || strchr(mode, '+'))
         return file;
+    // task-6.91: 32 KiB card reads, not 1 KiB
+    PortReadBuffered(file);
     TextReader *reader = new TextReader;
     reader->file = file;
     FILE *text = funopen(reader, TextRead, NULL, TextSeek, TextClose);
     if (!text) {
         fclose(file);
+        PortReadBufferedEnd(file);
         delete reader;
     }
     return text;

@@ -13,6 +13,10 @@
 #include "../RwStuff/MemoryMgr.h"
 #include <stdio.h>
 #include <string.h>
+#ifdef PLATFORM_3DS
+// task-6.91: large card reads for the files
+#include "startup_3ds.h"
+#endif
 
 // The numbers left bare in this file (#4452) are Android's literals too: the anim files' four-character chunk tags
 // (ANP2, ANP3, KRTS, KRT0, KR00) and the file name's 260 (Windows' MAX_PATH, which this file doesn't include)
@@ -934,9 +938,18 @@ void CAnimManager::LoadAnimFile(const char *pShortName)
 
     pStream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, pFilename);
 
+#ifdef PLATFORM_3DS
+    // task-6.91: small reads served from 32 KiB
+    void *file = pStream ? pStream->Type.file.fpFile : NULL;
+    PortReadBuffered(file);
+#endif
+
     LoadAnimFile(pStream, true, NULL);
 
     RwStreamClose(pStream, NULL);
+#ifdef PLATFORM_3DS
+    PortReadBufferedEnd(file);
+#endif
 }
 
 void CAnimManager::RemoveLastAnimFile()

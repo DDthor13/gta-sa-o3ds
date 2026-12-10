@@ -58,9 +58,11 @@
 #include <stdio.h>
 #include "../Core/ModelIds.h"
 #ifdef PLATFORM_3DS
+// task-6.81: collision parts
 // task-6.92: update parts
 #include "update_stage_3ds.h"
 #else
+#define PORT_COLL_SCOPE(stage)
 #define PORT_UPDATE_PART(stage, statement) statement
 #define PORT_UPDATE_PART_SCOPE(stage)
 #define PORT_UPDATE_PART_BEGIN(name, stage)
@@ -2593,6 +2595,7 @@ void CBike::Render()
 
 int32 CBike::ProcessEntityCollision(CEntity *pEntity, CColPoint *aColPoints)
 {
+    PORT_COLL_SCOPE(PORT_UPDATE_COLL_ENTITY);
     if (GetStatus() != STATUS_SIMPLE)
         m_nVehicleFlags.bVehicleColProcessed = true;
 

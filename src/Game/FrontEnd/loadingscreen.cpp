@@ -1,6 +1,8 @@
 #include "loadingscreen.h"
 #ifdef PLATFORM_3DS
 #include "repeatable_3ds.h"
+// task-6.91: splash fades end on a button
+#include "startup_3ds.h"
 #endif
 #include "hud_colour.h"
 // for MIN_HORIZONTAL_ACCEL: the original's file works it out at startup, before AudioEngine.h's handlingMgr.h constants (84f210)
@@ -442,6 +444,11 @@ void CLoadingScreen::DoPCTitleFadeIn()
 
     for (i = 0; i < LOADING_FADE_FRAMES; i++)
     {
+#ifdef PLATFORM_3DS
+        // task-6.91: a button ends the fade
+        if (PortSplashSkip())
+            break;
+#endif
         m_FadeAlpha = i * LOADING_FADE_ALPHA_STEP;
         DisplayPCScreen();
     }
@@ -462,12 +469,22 @@ void CLoadingScreen::DoPCTitleFadeOut()
 
     for (i = 0; i < LOADING_TITLE_HOLD_FRAMES; i++)
     {
+#ifdef PLATFORM_3DS
+        // task-6.91: a button ends the hold
+        if (PortSplashSkip())
+            break;
+#endif
         m_FadeAlpha = 255;
         DisplayPCScreen();
     }
 
     for (i = LOADING_FADE_FRAMES; i > 0; i--)
     {
+#ifdef PLATFORM_3DS
+        // task-6.91: and the fade
+        if (PortSplashSkip())
+            break;
+#endif
         m_FadeAlpha = i * LOADING_FADE_ALPHA_STEP;
         DisplayPCScreen();
     }

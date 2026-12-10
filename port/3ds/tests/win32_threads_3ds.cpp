@@ -315,6 +315,12 @@ std::string ResolvePath(const char *path)
     return path;
 }
 
+// task-6.91: the port's open, as given here
+FILE *PortOpenPath(const char *path, const char *mode)
+{
+    return fopen(path, mode);
+}
+
 namespace {
 
 volatile int quickRuns;

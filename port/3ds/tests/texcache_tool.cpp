@@ -1,4 +1,5 @@
 #include "texcache.h"
+#include "texcache_generate.h"
 #include "texcache_host.h"
 
 #include <dirent.h>
@@ -233,7 +234,7 @@ void BuildGame()
 }
 
 bool Run(const std::string &output, unsigned jobs, bool rebuild, TexCacheHost::Summary *summary,
-         std::vector<std::string> only = std::vector<std::string>())
+         std::vector<std::string> only = std::vector<std::string>(), int encoder = TexCache::ENCODER_MEDIUM)
 {
     TexCacheHost::Options options;
     options.gameDirectory = game;
@@ -241,6 +242,7 @@ bool Run(const std::string &output, unsigned jobs, bool rebuild, TexCacheHost::S
     options.jobs = jobs;
     options.rebuild = rebuild;
     options.only = only;
+    options.encoder = encoder;
     options.log = quiet;
     return TexCacheHost::Convert(options, summary) == 0;
 }
@@ -263,6 +265,7 @@ void TestStructure(const Bytes &cache)
     CHECK(TexCache::ReadHeader(cache.data(), cache.size(), &header) == TexCache::OK);
     CHECK(header.sectionCount == 5 && header.slotCount == 9);
     CHECK(header.generator == TexCache::GENERATOR_HOST && (header.flags & TexCache::HEADER_CANONICAL));
+    CHECK(header.formatMinor == TexCache::FORMAT_MINOR && header.encoders == 1u << TexCache::ENCODER_MEDIUM);
     const char *paths[5] = {"models/gta3.img", "models/extra.img", "models/fonts.txd", "models/txd/empty.txd",
                             "models/txd/loadscs.txd"};
     unsigned converted = 0, unsupported = 0;
@@ -399,6 +402,312 @@ void TestConverter()
     CHECK(stat((png + "/ONE-alpha-source-L0.png").c_str(), &info) == 0);
 }
 
+// task-6.12: the console generator, driven as the console does
+struct Generated {
+    int open = -1;
+    int target = -1;
+    uint32_t pending = 0;
+    uint32_t committed = 0;
+    int finish = -1;
+};
+
+// stopAfter: commits before an abrupt stop
+Generated Generate(const std::string &output, uint32_t stopAfter = 0xffffffffu, int encoder = TexCache::ENCODER_LOW,
+                   const char *only = NULL)
+{
+    Generated result;
+    mkdir(output.c_str(), 0755);
+    std::string cache = Cache(output), temporary = cache + ".tmp";
+    TexCache::CacheGenerator generator(encoder, TexCache::GENERATOR_CONSOLE);
+    if (only)
+        CHECK(generator.Only(only));
+    CHECK(generator.Plan(game.c_str()));
+    result.open = generator.Open(cache.c_str(), temporary.c_str());
+    result.target = generator.Target();
+    result.pending = generator.PendingCount();
+    if (result.open != TexCache::OK)
+        return result;
+    TexCache::GenerateWork work;
+    uint32_t index;
+    while (result.committed < stopAfter && generator.Next(&index)) {
+        work.index = index;
+        CHECK(generator.Read(&work) == TexCache::OK);
+        generator.Convert(&work);
+        CHECK(generator.Commit(&work) == TexCache::OK);
+        result.committed++;
+    }
+    if (result.committed < stopAfter)
+        result.finish = generator.Finish();
+    return result;
+}
+
+struct Entry2 {
+    TexCache::PackSlot slot;
+    Bytes native;
+};
+
+// Sections and entries, independent of file order
+bool Logical(const Bytes &cache, std::vector<TexCache::PackSection> *sections, std::vector<Entry2> *entries)
+{
+    TexCache::PackHeader header;
+    if (TexCache::ReadHeader(cache.data(), cache.size(), &header) != TexCache::OK)
+        return false;
+    for (uint32_t i = 0; i < header.sectionCount; i++) {
+        TexCache::PackSection section;
+        if (TexCache::ReadSection(cache.data() + header.sectionTableSector * 2048 + i * 128, &section) != TexCache::OK)
+            return false;
+        sections->push_back(section);
+    }
+    for (uint32_t i = 0; i < header.slotCount; i++) {
+        Entry2 entry;
+        if (TexCache::ReadSlot(cache.data() + header.slotTableSector * 2048 + i * 64, &entry.slot) != TexCache::OK)
+            return false;
+        if (entry.slot.state == TexCache::SLOT_CONVERTED) {
+            if (!TexCache::SlotUsable(entry.slot) ||
+                (size_t)entry.slot.nativeSector * 2048 + entry.slot.nativeBytes > cache.size())
+                return false;
+            const uint8_t *native = cache.data() + (size_t)entry.slot.nativeSector * 2048;
+            entry.native.assign(native, native + entry.slot.nativeBytes);
+            if (TexCache::Crc32(0, native, entry.slot.nativeBytes) != entry.slot.nativeCrc)
+                return false;
+        }
+        entry.slot.nativeSector = 0;
+        entries->push_back(entry);
+    }
+    return true;
+}
+
+bool SameSection(const TexCache::PackSection &a, const TexCache::PackSection &b)
+{
+    return !strcmp(a.path, b.path) && a.kind == b.kind && a.firstSlot == b.firstSlot && a.slotCount == b.slotCount &&
+           a.sourceEntries == b.sourceEntries && a.sourceBytes == b.sourceBytes &&
+           a.sourceDirectoryHash == b.sourceDirectoryHash;
+}
+
+bool SameSlot(const TexCache::PackSlot &a, const TexCache::PackSlot &b)
+{
+    return !memcmp(a.name, b.name, sizeof(a.name)) && a.sourceSector == b.sourceSector &&
+           a.sourceSectors == b.sourceSectors && a.sourceHash == b.sourceHash && a.nativeSectors == b.nativeSectors &&
+           a.nativeBytes == b.nativeBytes && a.nativeCrc == b.nativeCrc && a.textureCount == b.textureCount &&
+           a.state == b.state && a.status == b.status;
+}
+
+// Same sections and entries as the host converter
+bool SameContent(const Bytes &generated, const Bytes &host)
+{
+    std::vector<TexCache::PackSection> a, b;
+    std::vector<Entry2> x, y;
+    if (!Logical(generated, &a, &x) || !Logical(host, &b, &y) || a.size() != b.size() || x.size() != y.size())
+        return false;
+    for (size_t i = 0; i < a.size(); i++)
+        if (!SameSection(a[i], b[i]))
+            return false;
+    for (size_t i = 0; i < x.size(); i++)
+        if (!SameSlot(x[i].slot, y[i].slot) || x[i].native != y[i].native)
+            return false;
+    return true;
+}
+
+void TestGenerator()
+{
+    std::map<std::string, Bytes> before, after;
+    Snapshot(game, "", &before);
+    TexCacheHost::Summary summary;
+    std::string hostLow = work + "/host-low", hostMedium = work + "/host-medium";
+    CHECK(Run(hostLow, 2, false, &summary, std::vector<std::string>(), TexCache::ENCODER_LOW));
+    CHECK(summary.encoder == TexCache::ENCODER_LOW && summary.converted == 9);
+    CHECK(Run(hostMedium, 2, false, &summary));
+    Bytes low = ReadFile(Cache(hostLow)), medium = ReadFile(Cache(hostMedium));
+    CHECK(low != medium);
+
+    // The host's low entries are not reused for medium
+    std::string switched = work + "/host-switch";
+    CHECK(Run(switched, 2, false, &summary, std::vector<std::string>(), TexCache::ENCODER_LOW));
+    CHECK(Run(switched, 2, false, &summary));
+    // Unsupported entries do not depend on it
+    CHECK(summary.converted == 7 && summary.reused == 2 && ReadFile(Cache(switched)) == medium);
+
+    // No cache: a new file, the host's low entries
+    std::string fresh = work + "/gen-fresh";
+    Generated result = Generate(fresh);
+    CHECK(result.open == TexCache::OK && result.target == TexCache::TARGET_NEW && result.pending == 9);
+    CHECK(result.committed == 9 && result.finish == TexCache::OK);
+    Bytes generated = ReadFile(Cache(fresh));
+    struct stat info;
+    CHECK(stat((Cache(fresh) + ".tmp").c_str(), &info) != 0);
+    CHECK(SameContent(generated, low));
+    TexCache::PackHeader header;
+    CHECK(TexCache::ReadHeader(generated.data(), generated.size(), &header) == TexCache::OK);
+    CHECK(header.generator == TexCache::GENERATOR_CONSOLE && !(header.flags & TexCache::HEADER_CANONICAL));
+    CHECK(header.encoders == 1u << TexCache::ENCODER_LOW);
+    CHECK(header.formatMinor == TexCache::FORMAT_MINOR);
+
+    // Each entry equals a fresh conversion at its setting
+    CHECK(TexCacheHost::Verify(game, Cache(fresh), 2, quiet) == 0);
+    CHECK(TexCacheHost::Verify(game, Cache(hostMedium), 2, quiet) == 0);
+    Bytes damaged = generated;
+    TexCache::PackSlot first;
+    CHECK(TexCache::ReadSlot(damaged.data() + header.slotTableSector * 2048, &first) == TexCache::OK);
+    damaged[(size_t)first.nativeSector * 2048 + 300] ^= 1;
+    std::string damagedPath = work + "/damaged.cache";
+    CHECK(WriteFile(damagedPath, damaged));
+    CHECK(TexCacheHost::Verify(game, damagedPath, 2, quiet) == 1);
+
+    // The console's setting, and one source only
+    std::string hostFast = work + "/host-fast", genFast = work + "/gen-fast";
+    CHECK(Run(hostFast, 2, false, &summary, std::vector<std::string>(1, "MODELS\\GTA3.IMG"),
+              TexCache::ENCODER_FAST_WORST));
+    result = Generate(genFast, 0xffffffffu, TexCache::ENCODER_FAST_WORST, "MODELS\\GTA3.IMG");
+    CHECK(result.target == TexCache::TARGET_NEW && result.finish == TexCache::OK);
+    Bytes fast = ReadFile(Cache(genFast));
+    CHECK(SameContent(fast, ReadFile(Cache(hostFast))) && fast != generated);
+    CHECK(TexCacheHost::Verify(game, Cache(genFast), 2, quiet) == 0);
+
+    // Second launch: nothing to do, nothing written
+    result = Generate(fresh);
+    CHECK(result.open == TexCache::OK && result.target == TexCache::TARGET_COMPLETE && result.pending == 0);
+    CHECK(ReadFile(Cache(fresh)) == generated);
+
+    // Interrupted after 4 entries, a torn slot and garbage
+    std::string stopped = work + "/gen-stopped";
+    result = Generate(stopped, 4);
+    CHECK(result.committed == 4 && stat(Cache(stopped).c_str(), &info) != 0);
+    std::string temporary = Cache(stopped) + ".tmp";
+    Bytes partial = ReadFile(temporary);
+    CHECK(TexCache::ReadHeader(partial.data(), partial.size(), &header) == TexCache::OK);
+    unsigned committed = 0;
+    for (uint32_t i = 0; i < header.slotCount; i++) {
+        TexCache::PackSlot slot;
+        bool valid = TexCache::ReadSlot(partial.data() + header.slotTableSector * 2048 + i * 64, &slot) == TexCache::OK;
+        committed += valid && slot.state != TexCache::SLOT_EMPTY;
+    }
+    CHECK(committed == 4);
+    partial.insert(partial.end(), 3000, 0x5a);
+    // The fifth slot torn mid-write
+    memset(partial.data() + header.slotTableSector * 2048 + 4 * 64 + 20, 0x77, 10);
+    CHECK(WriteFile(temporary, partial));
+    result = Generate(stopped);
+    CHECK(result.target == TexCache::TARGET_NEW && result.pending == 5 && result.committed == 5);
+    CHECK(result.finish == TexCache::OK && SameContent(ReadFile(Cache(stopped)), low));
+
+    // Unpacked beside a stopped run: the complete file wins
+    std::string unpacked = work + "/gen-unpacked";
+    result = Generate(unpacked, 3);
+    CHECK(result.committed == 3 && stat((Cache(unpacked) + ".tmp").c_str(), &info) == 0);
+    Bytes archive(5000, 0x37);
+    CHECK(WriteFile(Cache(unpacked), medium) && WriteFile(unpacked + "/textures.7z", archive));
+    result = Generate(unpacked);
+    CHECK(result.target == TexCache::TARGET_COMPLETE && result.pending == 0 && result.finish == TexCache::OK);
+    CHECK(stat((Cache(unpacked) + ".tmp").c_str(), &info) != 0 && ReadFile(Cache(unpacked)) == medium);
+    CHECK(ReadFile(unpacked + "/textures.7z") == archive);
+
+    // Files of another maker are never written or removed
+    std::string truncated = work + "/gen-truncated";
+    mkdir(truncated.c_str(), 0755);
+    Bytes part(medium.begin(), medium.begin() + 4096);
+    CHECK(WriteFile(Cache(truncated), part));
+    result = Generate(truncated);
+    CHECK(result.target == TexCache::TARGET_FOREIGN && result.pending == 0 && result.finish == TexCache::OK);
+    CHECK(ReadFile(Cache(truncated)) == part && stat((Cache(truncated) + ".tmp").c_str(), &info) != 0);
+    std::string foreignTemporary = work + "/gen-foreign-tmp";
+    mkdir(foreignTemporary.c_str(), 0755);
+    CHECK(WriteFile(Cache(foreignTemporary) + ".tmp", medium));
+    result = Generate(foreignTemporary);
+    CHECK(result.target == TexCache::TARGET_FOREIGN && result.finish == TexCache::OK);
+    CHECK(ReadFile(Cache(foreignTemporary) + ".tmp") == medium && stat(Cache(foreignTemporary).c_str(), &info) != 0);
+    // A complete cache leaves another maker's temporary file
+    CHECK(WriteFile(Cache(foreignTemporary), generated));
+    result = Generate(foreignTemporary);
+    CHECK(result.target == TexCache::TARGET_COMPLETE && ReadFile(Cache(foreignTemporary) + ".tmp") == medium);
+
+    // task-6.12: superseded, a host cache filled in place
+    // A host medium cache stays, and stays as is when stale
+    std::string mixed = work + "/gen-mixed", own = work + "/gen-own";
+    mkdir(mixed.c_str(), 0755);
+    mkdir(own.c_str(), 0755);
+    CHECK(WriteFile(Cache(mixed), medium) && WriteFile(Cache(own), generated));
+    result = Generate(mixed);
+    CHECK(result.target == TexCache::TARGET_COMPLETE && ReadFile(Cache(mixed)) == medium);
+    Bytes fonts = ReadFile(game + "/models/fonts.txd");
+    CHECK(WriteFile(game + "/models/fonts.txd", Txd({Texture("font", 64, 32, 9, true)})));
+    result = Generate(mixed);
+    CHECK(result.target == TexCache::TARGET_FOREIGN && result.pending == 0 && result.finish == TexCache::OK);
+    CHECK(ReadFile(Cache(mixed)) == medium && stat((Cache(mixed) + ".tmp").c_str(), &info) != 0);
+    // A console-made file: the stale entry filled in place
+    result = Generate(own, 0xffffffffu, TexCache::ENCODER_FAST_WORST);
+    CHECK(result.target == TexCache::TARGET_IN_PLACE && result.pending == 1 && result.finish == TexCache::OK);
+    Bytes filled = ReadFile(Cache(own));
+    std::vector<TexCache::PackSection> sections, oldSections;
+    std::vector<Entry2> entries, oldEntries;
+    CHECK(Logical(filled, &sections, &entries) && Logical(generated, &oldSections, &oldEntries));
+    CHECK(entries.size() == 9 && oldEntries.size() == 9);
+    unsigned same = 0, fastEntries = 0;
+    for (size_t i = 0; i < entries.size() && i < oldEntries.size(); i++) {
+        same += SameSlot(entries[i].slot, oldEntries[i].slot) && entries[i].native == oldEntries[i].native;
+        fastEntries += entries[i].slot.state == TexCache::SLOT_CONVERTED &&
+                       entries[i].slot.status == TexCache::ENCODER_FAST_WORST;
+    }
+    CHECK(same == 8 && fastEntries == 1);
+    CHECK(TexCache::ReadHeader(filled.data(), filled.size(), &header) == TexCache::OK);
+    CHECK(header.generator == TexCache::GENERATOR_CONSOLE && !(header.flags & TexCache::HEADER_CANONICAL));
+    // Low entries kept, a fast one added
+    CHECK(header.encoders == ((1u << TexCache::ENCODER_LOW) | (1u << TexCache::ENCODER_FAST_WORST)));
+    CHECK(sections.size() == 5 && sections[2].sourceBytes == ReadFile(game + "/models/fonts.txd").size());
+    result = Generate(own);
+    CHECK(result.target == TexCache::TARGET_COMPLETE);
+
+    // A new source: other entries copied, not converted
+    CHECK(WriteFile(game + "/models/fonts.txd", fonts));
+    CHECK(WriteFile(game + "/models/added.txd", Txd({Texture("added", 16, 16, 11, false)})));
+    std::string grown = work + "/gen-grown";
+    mkdir(grown.c_str(), 0755);
+    // task-6.12: superseded, grown from the host's file
+    // CHECK(WriteFile(Cache(grown), medium));
+    CHECK(WriteFile(Cache(grown), generated));
+    result = Generate(grown);
+    CHECK(result.target == TexCache::TARGET_NEW && result.pending == 10 && result.finish == TexCache::OK);
+    sections.clear();
+    entries.clear();
+    CHECK(Logical(ReadFile(Cache(grown)), &sections, &entries));
+    CHECK(sections.size() == 6 && entries.size() == 10 && !strcmp(sections[2].path, "models/added.txd"));
+    unsigned copied = 0;
+    for (size_t i = 0; i < entries.size(); i++)
+        for (size_t j = 0; j < oldEntries.size(); j++)
+            copied += SameSlot(entries[i].slot, oldEntries[j].slot) && entries[i].native == oldEntries[j].native;
+    CHECK(copied == 9 && entries[sections[2].firstSlot].slot.status == TexCache::ENCODER_LOW);
+    // The host's file with other sources stays as is
+    result = Generate(mixed);
+    CHECK(result.target == TexCache::TARGET_FOREIGN && ReadFile(Cache(mixed)) == medium);
+    unlink((game + "/models/added.txd").c_str());
+
+    // Another conversion version: a new file, no copies
+    std::string version = work + "/gen-version";
+    mkdir(version.c_str(), 0755);
+    // task-6.12: superseded, the host's file replaced
+    // Bytes bumped = medium;
+    Bytes bumped = generated;
+    CHECK(TexCache::ReadHeader(bumped.data(), bumped.size(), &header) == TexCache::OK);
+    header.conversionMinor++;
+    TexCache::WriteHeader(header, bumped.data());
+    CHECK(WriteFile(Cache(version), bumped));
+    result = Generate(version);
+    CHECK(result.target == TexCache::TARGET_NEW && result.finish == TexCache::OK);
+    CHECK(SameContent(ReadFile(Cache(version)), low));
+    // The host's file of another version stays as is
+    std::string hostVersion = work + "/gen-host-version";
+    mkdir(hostVersion.c_str(), 0755);
+    bumped = medium;
+    CHECK(TexCache::ReadHeader(bumped.data(), bumped.size(), &header) == TexCache::OK);
+    header.conversionMinor++;
+    TexCache::WriteHeader(header, bumped.data());
+    CHECK(WriteFile(Cache(hostVersion), bumped));
+    result = Generate(hostVersion);
+    CHECK(result.target == TexCache::TARGET_FOREIGN && ReadFile(Cache(hostVersion)) == bumped);
+
+    Snapshot(game, "", &after);
+    CHECK(before == after);
+}
+
 void TestMissingGame()
 {
     TexCacheHost::Options options;
@@ -426,6 +735,7 @@ int main(int argc, char **argv)
     BuildGame();
     TestMissingGame();
     TestConverter();
+    TestGenerator();
     fclose(quiet);
     if (failures) {
         fprintf(stderr, "%d texcache tool check(s) failed\n", failures);
