@@ -337,7 +337,7 @@ target_link_libraries(gtasa-3ds-link PRIVATE citro3d ctru m)
 # task-8.36: the title's icon, decision-23
 # - packaging/icon.png unless a folder is given
 # - the folder holds the builder's own icon.png
-set(GTASA_TITLE_ART_DIR "" CACHE PATH "Folder with the builder's own icon.png, 48 x 48")
+set(GTASA_TITLE_ART_DIR "" CACHE PATH "Folder with the builder's own icon.png, banner.png and banner.wav")
 set(GTASA_CIA_ICON ${CMAKE_CURRENT_SOURCE_DIR}/packaging/icon.png)
 if(GTASA_TITLE_ART_DIR AND EXISTS ${GTASA_TITLE_ART_DIR}/icon.png)
   set(GTASA_CIA_ICON ${GTASA_TITLE_ART_DIR}/icon.png)
@@ -367,6 +367,30 @@ endif()
 # add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.cia
 #   COMMAND ${GTASA_MAKEROM_EXECUTABLE} -f cia ... "-DAPP_TITLE=GTA San Andreas" -DAPP_PRODUCT_CODE=CTR-P-GTSA -DAPP_UNIQUE_ID=0x2F63
 set(GTASA_CIA_RSF ${CMAKE_CURRENT_SOURCE_DIR}/packaging/container.rsf)
+# task-8.36: the title's banner, decision-23
+# - packaging/banner.bnr unless a folder is given
+# - the folder holds the builder's own banner.png
+# - banner.wav there is optional
+# - a folder's banner needs bannertool
+set(GTASA_CIA_BANNER ${CMAKE_CURRENT_SOURCE_DIR}/packaging/banner.bnr)
+find_program(GTASA_BANNERTOOL_EXECUTABLE NAMES bannertool HINTS $ENV{DEVKITPRO}/tools/bin)
+if(GTASA_TITLE_ART_DIR AND EXISTS ${GTASA_TITLE_ART_DIR}/banner.png)
+  if(GTASA_BANNERTOOL_EXECUTABLE)
+    set(GTASA_BANNER_SOUND ${CMAKE_CURRENT_SOURCE_DIR}/packaging/banner.wav)
+    if(EXISTS ${GTASA_TITLE_ART_DIR}/banner.wav)
+      set(GTASA_BANNER_SOUND ${GTASA_TITLE_ART_DIR}/banner.wav)
+    endif()
+    set(GTASA_CIA_BANNER ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.bnr)
+    add_custom_command(OUTPUT ${GTASA_CIA_BANNER}
+      COMMAND ${GTASA_BANNERTOOL_EXECUTABLE} makebanner -i ${GTASA_TITLE_ART_DIR}/banner.png
+        -a ${GTASA_BANNER_SOUND} -o ${GTASA_CIA_BANNER}
+      DEPENDS ${GTASA_TITLE_ART_DIR}/banner.png ${GTASA_BANNER_SOUND}
+      VERBATIM)
+    message(STATUS "Title banner from GTASA_TITLE_ART_DIR")
+  else()
+    message(WARNING "bannertool not found: banner.png of GTASA_TITLE_ART_DIR is not used")
+  endif()
+endif()
 # task-8.36: superseded, the icon is set above
 # set(GTASA_CIA_ICON ${CMAKE_CURRENT_SOURCE_DIR}/packaging/icon.png)
 # Title ids avoid the reference ports (0x2F60-0x2F62, 0xF5A35, 0xF5A37).
@@ -383,8 +407,9 @@ if(GTASA_MAKEROM_EXECUTABLE AND GTASA_SMDHTOOL_EXECUTABLE)
       -o ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.cia
       -rsf ${GTASA_CIA_RSF} -target t -elf $<TARGET_FILE:gtasa-3ds-link>
       -icon ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh
+      -banner ${GTASA_CIA_BANNER}
       -DAPP_TITLE=GTASA3DS -DAPP_PRODUCT_CODE=${GTASA_CIA_PRODUCT_CODE} -DAPP_UNIQUE_ID=${GTASA_CIA_UNIQUE_ID}
-    DEPENDS gtasa-3ds-link ${GTASA_CIA_RSF} ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh
+    DEPENDS gtasa-3ds-link ${GTASA_CIA_RSF} ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh ${GTASA_CIA_BANNER}
     VERBATIM)
   add_custom_target(gtasa-3ds-cia DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.cia)
 else()

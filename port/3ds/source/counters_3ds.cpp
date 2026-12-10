@@ -149,6 +149,9 @@ struct Totals {
     unsigned long long commandBytes;
     unsigned long long commandPeak;
     unsigned presents;
+    // task-6.99: command list parts, first part's lead
+    unsigned parts;
+    unsigned long long partLead;
     unsigned skinned;
     unsigned long long skinVertices;
     unsigned streamReads;
@@ -575,6 +578,8 @@ void Add(Totals &into, const Totals &from)
     if (from.commandPeak > into.commandPeak)
         into.commandPeak = from.commandPeak;
     into.presents += from.presents;
+    into.parts += from.parts;
+    into.partLead += from.partLead;
     into.skinned += from.skinned;
     into.skinVertices += from.skinVertices;
     into.streamReads += from.streamReads;
@@ -1238,6 +1243,11 @@ void WriteLog(const Totals &t, const char *label = NULL)
              " slow=%u pos=%.0f,%.0f,%.0f dist=%.0f path=%.0f heapMin=%lu linMin=%lu", t.slowFrames, tour.x, tour.y,
              tour.z, tour.origin ? sqrtf(dx * dx + dy * dy) : 0.0f, tour.path, (unsigned long)(tour.heapMin / 1024),
              (unsigned long)(tour.linearMin / 1024));
+    // task-6.99: parts per frame in hundredths, lead
+    used = strlen(detail);
+    unsigned long parts100 = PerFrame(t, t.parts * 100ULL);
+    snprintf(detail + used, sizeof(detail) - used, " parts=%lu.%02lu lead=%lu", parts100 / 100, parts100 % 100,
+             PerFrameUs(t, t.partLead));
     tour.heapMin = 0;
     tour.linearMin = 0;
     // task-6.29: periodic, batched
@@ -2042,6 +2052,12 @@ void PortCountersFramePresent(unsigned long long ending, unsigned long long ende
     if (commandBytes > sample.totals.commandPeak)
         sample.totals.commandPeak = commandBytes;
     sample.totals.presents++;
+}
+
+void PortCountersParts(unsigned parts, unsigned long long lead)
+{
+    sample.totals.parts += parts;
+    sample.totals.partLead += lead;
 }
 
 void PortCountersDraw(int primitive, unsigned indices, unsigned vertices, bool im2d)

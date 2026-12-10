@@ -57,6 +57,13 @@ FAILURES = """[10] cd read failed errno=5 path=models\\gta3.img
 [16] startup failed: data directory
 [17] failure detail limit reached; later unique failures suppressed
 """
+CONVERSION_FAILURES = """[1] stream convert failed: index=10 kind=0 txd=90 txdLoaded=0 count=1 total=1
+[2] stream convert failed: index=10 kind=0 txd=90 txdLoaded=0 count=2 total=2
+[3] stream convert failed: index=10 kind=0 txd=90 txdLoaded=0 count=4 total=4
+[4] stream convert failed: index=11 kind=0 txd=91 txdLoaded=1 count=1 total=5
+[5] stream convert failed: index=20 kind=4 txd=-1 txdLoaded=0 count=1 total=6
+[6] stream convert failed: index=30 kind=2 txd=-1 txdLoaded=0 count=1 total=7
+"""
 DUMP_PAGE = """== crash_dump_00000002.dmp (148 bytes) ==
 exception data abort
 process name gtasa
@@ -499,7 +506,8 @@ class TourTests(unittest.TestCase):
         code, page, error = run_main(self.session.source)
         self.assertEqual((code, error), (0, ""))
         for title in ("Session", "Build, memory grant and SETUP", "Thread cores", "Texture cache", "Encoder benchmark",
-                      "Load totals", "Frame windows", "Long frames", "Memory lows", "Refusals", "Faults", "Switches"):
+                      "Load totals", "Frame windows", "Long frames", "Memory lows", "Refusals", "Failed conversions",
+                      "Faults", "Switches"):
             self.assertIn(f"-- {title} --", page)
         self.assertIn("windows (ms per frame; heapMin and linMin in KiB)", page)
         lines = page.splitlines()
@@ -796,6 +804,20 @@ class SyntheticTests(unittest.TestCase):
         self.assertEqual({label: rows[label].value for label in expected}, expected)
         self.assertEqual(rows["textures degraded"].text, "12 (2 KiB)")
         self.assertEqual(rows["removed for memory"].text, "14 (4,096 KiB)")
+
+    def test_failed_conversions_count_distinct_resources_and_the_largest_counts(self):
+        rows = self.sections(CONVERSION_FAILURES)["Failed conversions"]
+        expected = {"failures": 7, "resources named": 4, "models": 2, "texture dictionaries": 1, "other kinds": 1,
+                    "dictionary not loaded": 1, "most failures of one resource": 4}
+        self.assertEqual(list(rows), list(expected))
+        self.assertEqual({label: rows[label].value for label in expected}, expected)
+        self.assertEqual({label: rows[label].text for label in expected},
+                         {label: str(value) for label, value in expected.items()})
+
+    def test_failed_conversions_are_absent_without_their_log_line(self):
+        rows = self.sections("[1] build: a 3dsx\n")["Failed conversions"]
+        self.assertEqual(list(rows), ["failures"])
+        self.assertEqual(rows["failures"].shown(), "absent (no stream convert failed line)")
 
     def test_the_frame_ranges_are_shares_of_all_the_frames(self):
         text = ("[1] stream frames: frames=100 p50=34000 p95=40000 p99=70000 ranges=90/5/3/2/0/0 slow=2\n"
@@ -1188,6 +1210,14 @@ class PairTests(unittest.TestCase):
         self.assertEqual(self.cells(page, "Texture cache", "image")[:2], ["image", "image=5"])
         self.assertEqual(self.cells(page, "Texture cache", "image")[2], "absent")
         self.assertEqual(self.cells(page, "Switches", "texcache-off"), ["texcache-off", "absent", "set"])
+
+    def test_failed_conversions_sit_side_by_side_with_an_absent_session(self):
+        first = logs(self.temp.name, "conversion-a", native_log=CONVERSION_FAILURES)
+        second = logs(self.temp.name, "conversion-b", native_log="[1] startup: x\n")
+        page = self.page(first, second)
+        self.assertEqual(self.cells(page, "Failed conversions", "failures"), ["failures", "7", "absent"])
+        self.assertEqual(self.cells(page, "Failed conversions", "models"), ["models", "2", "absent"])
+        self.assertEqual(self.cells(page, "Failed conversions", "other kinds"), ["other kinds", "1", "absent"])
 
     def test_dump_rows_sit_side_by_side_with_an_absent_directory(self):
         first = logs(self.temp.name, "dump-a", native_log="[1] startup: x\n")

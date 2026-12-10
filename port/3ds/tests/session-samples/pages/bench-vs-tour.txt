@@ -140,6 +140,10 @@
   skin jobs missed         absent     0
   skin mismatches          absent     0
 
+-- Failed conversions --
+            A       B       B/A
+  failures  absent  absent
+
 -- Faults --
                                              A       B                               B/A
   faults                                     0       1
