@@ -182,6 +182,116 @@ void TestNoThread()
     refuseThreads = false;
 }
 
+// task-8.38: where a line is in the log, or npos
+size_t Find(const char *needle)
+{
+    return ReadFile(LOG_PATH).find(needle);
+}
+
+// task-8.38: the numbered lines from first on, once, in order
+void CheckLinesFrom(int first)
+{
+    std::string text = ReadFile(PREVIOUS_LOG_PATH) + ReadFile(LOG_PATH);
+    size_t at = 0;
+    for (int i = first; i < lineNumber; i++) {
+        char key[32];
+        snprintf(key, sizeof(key), "line %05d ", i);
+        size_t found = text.find(key, at);
+        CHECK(found != std::string::npos);
+        if (found == std::string::npos)
+            return;
+        CHECK(text.find(key, found + 1) == std::string::npos);
+        at = found;
+    }
+}
+
+// task-8.38: where the last numbered line is in the log
+size_t FindLastLine()
+{
+    char key[32];
+    snprintf(key, sizeof(key), "line %05d ", lineNumber - 1);
+    return Find(key);
+}
+
+// task-8.38: the periodic append runs on a worker
+void TestPeriodicAppendOffThread()
+{
+    NumberedEvent();
+    int first = lineNumber - 1;
+    int calls = createCalls;
+    int slept = sleeps;
+    std::string before = ReadFile(LOG_PATH);
+    now += 10000;
+    PortDiagReport("report", "periodic one");
+    // Handed to a worker: nothing written yet
+    CHECK(createCalls == calls + 1);
+    CHECK(pendingEntry != NULL);
+    CHECK(ReadFile(LOG_PATH) == before);
+    // A busy worker: the next report waits, no second worker
+    now += 10000;
+    PortDiagReport("report", "periodic two");
+    CHECK(createCalls == calls + 1);
+    RunWorker();
+    CHECK(Find("report: periodic one") != std::string::npos);
+    CHECK(Find("report: periodic two") == std::string::npos);
+    // The next event takes the worker's file and the waiting report
+    NumberedEvent();
+    CHECK(freedThreads == startedThreads);
+    CHECK(sleeps == slept);
+    size_t one = Find("report: periodic one");
+    size_t two = Find("report: periodic two");
+    size_t event = FindLastLine();
+    CHECK(one < two && two != std::string::npos && two < event && event != std::string::npos);
+    CHECK(Find("log rotated: worker=") == before.find("log rotated: worker="));
+    CheckLinesFrom(first);
+}
+
+// task-8.38: lines that arrive while an append is pending
+// - a failure waits for it and follows its reports
+// - an ordinary event waits too: lines stay synchronous
+void TestLinesWhileAppendPending()
+{
+    NumberedEvent();
+    int first = lineNumber - 1;
+    now += 10000;
+    PortDiagReport("report", "before failure");
+    CHECK(pendingEntry != NULL);
+    int slept = sleeps;
+    PortDiagFailure("open", "sdmc:/pending", 2);
+    CHECK(sleeps > slept);
+    CHECK(pendingEntry == NULL);
+    CHECK(freedThreads == startedThreads);
+    size_t report = Find("report: before failure");
+    size_t failure = Find("open failed errno=2 path=sdmc:/pending");
+    CHECK(report != std::string::npos && failure != std::string::npos && report < failure);
+
+    now += 10000;
+    PortDiagReport("report", "before event");
+    CHECK(pendingEntry != NULL);
+    slept = sleeps;
+    NumberedEvent();
+    CHECK(sleeps > slept);
+    report = Find("report: before event");
+    size_t event = FindLastLine();
+    CHECK(report != std::string::npos && event != std::string::npos && report < event);
+    CheckLinesFrom(first);
+}
+
+// task-8.38: no worker: the append happens on the caller
+void TestPeriodicNoThread()
+{
+    NumberedEvent();
+    refuseThreads = true;
+    now += 10000;
+    PortDiagReport("report", "no worker");
+    CHECK(pendingEntry == NULL);
+    CHECK(Find("report: no worker") != std::string::npos);
+    NumberedEvent();
+    CHECK(Find("report: no worker") < FindLastLine());
+    CHECK(FindLastLine() != std::string::npos);
+    refuseThreads = false;
+}
+
 size_t Count(const std::string &text, const char *needle)
 {
     size_t count = 0;
@@ -550,6 +660,10 @@ int main()
     TestExitWaits();
     TestFailureWaits();
     TestNoThread();
+    // task-8.38: the periodic append
+    TestPeriodicAppendOffThread();
+    TestLinesWhileAppendPending();
+    TestPeriodicNoThread();
     // task-8.19: the measurement file
     TestMeasurementNeedsAScript();
     TestMeasurementSurvivesRotation();
