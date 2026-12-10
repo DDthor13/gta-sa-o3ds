@@ -687,7 +687,9 @@ bool CCollision::TestSphereTriangle(const CColSphere &sphere, const CollisionVec
 #ifdef PLATFORM_3DS
     // task-6.87: the cull's far triangles stay compressed
     PORT_COLL_TALLY(PORT_COLL_TALLY_NEAR_PLANE);
-    const SphereGridBounds *pGrid = PORT_COLL_AB_ON() ? pPortGrid : NULL;
+    // task-6.88: superseded, the A/B switch is the line test's
+    // const SphereGridBounds *pGrid = PORT_COLL_AB_ON() ? pPortGrid : NULL;
+    const SphereGridBounds *pGrid = pPortGrid;
 #ifdef GTASA_3DS_COLL_CHECK
     bool bApart = pGrid && SphereGridApart(*pGrid, aVectors[triangle.m_nIndex1], aVectors[triangle.m_nIndex2],
                                            aVectors[triangle.m_nIndex3], plane);
@@ -1757,6 +1759,44 @@ bool CCollision::ProcessLineTriangle(const CColLine &line, const CollisionVector
     return false;
 }
 
+#ifdef PLATFORM_3DS
+// task-6.88: the line-triangle tests' first test, inline
+// - their own operations, so the same result
+// - false there returns false with no write
+static inline bool LineMeetsPlane(const CColLine &line, const CColTrianglePlane &plane)
+{
+    CVector normal;
+    plane.GetNormal(normal);
+
+    float fNormalOffset = plane.GetNormalOffset();
+    float fDistanceToPlane1 = DotProduct(line.m_vecStart, normal) - fNormalOffset;
+    float fDistanceToPlane2 = DotProduct(line.m_vecEnd, normal) - fNormalOffset;
+    return fDistanceToPlane1 * fDistanceToPlane2 <= 0.0f;
+}
+
+// True: the triangle's test would return false
+// - check builds run the full test as well
+static inline bool LineSkipsTriangle(const CColLine &line, const CollisionVector *aVectors,
+                                     const CColTriangle &triangle, const CColTrianglePlane &plane)
+{
+    if (!PORT_COLL_AB_ON() || LineMeetsPlane(line, plane))
+        return false;
+    PORT_COLL_TALLY(PORT_COLL_TALLY_LINE_SKIPS);
+#ifdef GTASA_3DS_COLL_CHECK
+    if (CCollision::TestLineTriangle(line, aVectors, triangle, plane))
+    {
+        CVector normal;
+        plane.GetNormal(normal);
+        float aValues[] = {line.m_vecStart.x, line.m_vecStart.y, line.m_vecStart.z, line.m_vecEnd.x,
+                           line.m_vecEnd.y,   line.m_vecEnd.z,   normal.x,          normal.y,
+                           normal.z,          plane.GetNormalOffset(), -2.0f};
+        PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+    }
+#endif
+    return true;
+}
+#endif
+
 // Defined ahead of ProcessLineOfSight and ProcessVerticalLine, as Android has it and as its address (417730) is, so
 // that its static matrix and guard come out first, at the original's 965960 and 9659a8 (#3750). Equivalent: every
 // instruction is the original's but four surface-type loads, where the original has base and index the other way
@@ -1814,6 +1854,12 @@ bool CCollision::TestLineOfSight(const CColLine &line, const CMatrix &mat, CColM
             (bShootThroughStuff && g_surfaceInfos.IsShootThrough(pColData->m_pTriangleArray[i].m_nSurfaceType)))
             continue;
 
+#ifdef PLATFORM_3DS
+        // task-6.88: the plane-side test inline
+        if (LineSkipsTriangle(lineTransform, pColData->m_pTriCompressedVectorArray, pColData->m_pTriangleArray[i],
+                              pColData->m_pTrianglePlaneArray[i]))
+            continue;
+#endif
         if (TestLineTriangle(lineTransform, pColData->m_pTriCompressedVectorArray, pColData->m_pTriangleArray[i],
                              pColData->m_pTrianglePlaneArray[i]))
             return true;
@@ -1874,6 +1920,12 @@ bool CCollision::ProcessLineOfSight(const CColLine &line, const CMatrix &mat, CC
         if (bShootThroughStuff && g_surfaceInfos.IsShootThrough(pColData->m_pTriangleArray[i].m_nSurfaceType))
             continue;
 
+#ifdef PLATFORM_3DS
+        // task-6.88: the plane-side test inline
+        if (LineSkipsTriangle(lineTransform, pColData->m_pTriCompressedVectorArray, pColData->m_pTriangleArray[i],
+                              pColData->m_pTrianglePlaneArray[i]))
+            continue;
+#endif
         if (ProcessLineTriangle(lineTransform, pColData->m_pTriCompressedVectorArray, pColData->m_pTriangleArray[i],
                                 pColData->m_pTrianglePlaneArray[i], colPoint, fRatio, NULL))
             ms_iProcessLineNumCrossings++;
@@ -2106,6 +2158,12 @@ bool CCollision::ProcessVerticalLine(const CColLine &Line, const CMatrix &mat, C
         if (bSeeThroughStuff && g_surfaceInfos.IsSeeThrough(pColData->m_pTriangleArray[i].m_nSurfaceType))
             continue;
 
+#ifdef PLATFORM_3DS
+        // task-6.88: the plane-side test inline
+        if (LineSkipsTriangle(TempLine, pColData->m_pTriCompressedVectorArray, pColData->m_pTriangleArray[i],
+                              pColData->m_pTrianglePlaneArray[i]))
+            continue;
+#endif
         ProcessLineTriangle(TempLine, pColData->m_pTriCompressedVectorArray, pColData->m_pTriangleArray[i],
                             pColData->m_pTrianglePlaneArray[i], colPoint, fRatio, &TempStoredPoly);
     }

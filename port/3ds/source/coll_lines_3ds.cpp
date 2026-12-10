@@ -10,7 +10,21 @@
 #include <string.h>
 
 #include "diagnostics_3ds.h"
+#include "lines_rate_3ds.h"
 #include "update_stage_3ds.h"
+
+// task-6.88: the half-rate marker, read at start-up
+static bool linesHalfRate;
+
+void PortLinesHalfRateSet(bool on)
+{
+    linesHalfRate = on;
+}
+
+bool PortLinesHalfRate()
+{
+    return linesHalfRate;
+}
 
 #ifdef GTASA_3DS_COLL_PARTS
 
@@ -30,6 +44,8 @@ struct Counts {
     unsigned tests;
     unsigned passes;
     unsigned triangles;
+    unsigned skips;
+    unsigned blockers;
     unsigned long long ticks;
 };
 
@@ -39,7 +55,9 @@ struct Window {
 };
 
 // Short names of the query functions
+// task-6.88: clear1st, the last blocker tested first
 const char *const QUERY_NAMES[][2] = {{"GetIsLineOfSightClear", "clear"},
+                                      {"PortIsLineOfSightClear", "clear1st"},
                                       {"ProcessLineOfSight", "process"},
                                       {"ProcessVerticalLine", "vertical"},
                                       {"ProcessVerticalLine_FillGlobeColPoints", "globe"},
@@ -52,6 +70,8 @@ const char *const QUERY_NAMES[][2] = {{"GetIsLineOfSightClear", "clear"},
 
 Slot slots[SLOTS];
 int slotCount;
+// task-6.88: this frame's query ticks, for A/B halves
+unsigned long long frameTicks;
 Window logged;
 Window snapped;
 int depth;
@@ -60,6 +80,8 @@ unsigned long long start;
 unsigned startTests;
 unsigned startPasses;
 unsigned startTriangles;
+unsigned startSkips;
+unsigned startBlockers;
 
 const char *ShortName(const char *query)
 {
@@ -87,6 +109,8 @@ void AddTo(Counts &into, const Counts &from)
     into.tests += from.tests;
     into.passes += from.passes;
     into.triangles += from.triangles;
+    into.skips += from.skips;
+    into.blockers += from.blockers;
     into.ticks += from.ticks;
 }
 
@@ -120,6 +144,8 @@ int PortCollLinesEnter(const char *query, const void *caller)
     startTests = portCollTally[PORT_COLL_TALLY_LINE_TESTS];
     startPasses = portCollTally[PORT_COLL_TALLY_LINE_PASSES];
     startTriangles = portCollTally[PORT_COLL_TALLY_LINE_TRIANGLES];
+    startSkips = portCollTally[PORT_COLL_TALLY_LINE_SKIPS];
+    startBlockers = portCollTally[PORT_COLL_TALLY_LINE_BLOCKER];
     start = svcGetSystemTick();
     return 2;
 }
@@ -133,12 +159,23 @@ void PortCollLinesLeave(int state)
         return;
     Counts call;
     call.ticks = svcGetSystemTick() - start;
+    frameTicks += call.ticks;
     call.calls = 1;
     call.tests = portCollTally[PORT_COLL_TALLY_LINE_TESTS] - startTests;
     call.passes = portCollTally[PORT_COLL_TALLY_LINE_PASSES] - startPasses;
     call.triangles = portCollTally[PORT_COLL_TALLY_LINE_TRIANGLES] - startTriangles;
+    call.skips = portCollTally[PORT_COLL_TALLY_LINE_SKIPS] - startSkips;
+    call.blockers = portCollTally[PORT_COLL_TALLY_LINE_BLOCKER] - startBlockers;
     AddTo(logged.slot[current], call);
     AddTo(snapped.slot[current], call);
+}
+
+// The frame's query ticks since the last take
+unsigned long long PortCollLinesFrameTake()
+{
+    unsigned long long ticks = frameTicks;
+    frameTicks = 0;
+    return ticks;
 }
 
 // Totals, then slots: query@caller=calls/tests/passes/triangles/us
@@ -155,9 +192,12 @@ void PortCollLinesWrite(unsigned frames, const char *label)
     int used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
     used += snprintf(detail + used, sizeof(detail) - used, "n=%u calls=", frames);
     used += Tenths(detail + used, sizeof(detail) - used, total.calls, frames);
-    used += snprintf(detail + used, sizeof(detail) - used, " tests=%lu passes=%lu tris=%lu us=%lu",
+    // task-6.88: triangles skipped, lines the last blocker answered
+    used += snprintf(detail + used, sizeof(detail) - used, " tests=%lu passes=%lu tris=%lu skips=%lu blockers=",
                      PerFrame(total.tests, frames), PerFrame(total.passes, frames), PerFrame(total.triangles, frames),
-                     PerFrameUs(total.ticks, frames));
+                     PerFrame(total.skips, frames));
+    used += Tenths(detail + used, sizeof(detail) - used, total.blockers, frames);
+    used += snprintf(detail + used, sizeof(detail) - used, " us=%lu", PerFrameUs(total.ticks, frames));
     // Largest first; written slots are cleared
     Counts taken[SLOTS + 1];
     memcpy(taken, w.slot, sizeof(taken));

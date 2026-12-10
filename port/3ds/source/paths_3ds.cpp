@@ -56,6 +56,8 @@ const char REPEATABLE_MARKER[] = "sdmc:/3ds/gtasa/user/repeatable";
 const char STREAM_LEGACY_MARKER[] = "sdmc:/3ds/gtasa/user/stream-legacy";
 // task-6.84: start as if no texture cache
 const char TEXCACHE_OFF_MARKER[] = "sdmc:/3ds/gtasa/user/texcache-off";
+// task-6.88: two callers' lines every second frame
+const char LINES_HALF_RATE_MARKER[] = "sdmc:/3ds/gtasa/user/lines-half-rate";
 const size_t MAX_CACHED_DIRECTORIES = 64;
 const size_t MAX_CACHED_DIRECTORY_ENTRIES = 2048;
 const size_t MAX_CACHED_PATH_LENGTH = 1024;
@@ -374,6 +376,12 @@ bool PortTestVehicleFarWheelsRequested()
 bool PortTestGrassKeptRequested()
 {
     return access(GRASS_KEPT_MARKER, F_OK) == 0;
+}
+
+// task-6.88: coronas and city noise at half rate
+bool PortTestLinesHalfRateRequested()
+{
+    return access(LINES_HALF_RATE_MARKER, F_OK) == 0;
 }
 
 // task-8.16: fixed seeds and frame step

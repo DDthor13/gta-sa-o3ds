@@ -158,8 +158,8 @@ enum PortUpdateStage {
 
 #ifdef GTASA_3DS_COLL_PARTS
 // task-6.88: not built with the update parts
-// - both move a call's ticks between stages
-// - query callers follow the stage a part replaces
+// - their log reads stage time less collision calls
+// - and would list the collision stages as parts
 #ifdef GTASA_3DS_UPDATE_PARTS
 #error "GTASA_3DS_COLL_PARTS and GTASA_3DS_UPDATE_PARTS are built apart"
 #endif
@@ -205,6 +205,10 @@ enum PortCollTally {
     PORT_COLL_TALLY_LINE_TESTS,
     PORT_COLL_TALLY_LINE_PASSES,
     PORT_COLL_TALLY_LINE_TRIANGLES,
+    // Of those, skipped by the inline plane-side test
+    PORT_COLL_TALLY_LINE_SKIPS,
+    // Lines of sight the last blocker answered
+    PORT_COLL_TALLY_LINE_BLOCKER,
     PORT_COLL_TALLIES
 };
 #endif
@@ -216,6 +220,8 @@ enum PortCollTally {
 
 // task-6.81: A/B builds run the old code on odd frames
 // - task-6.87: the grid test of the triangle cull
+// - task-6.88: the line tests' plane-side test, the last blocker
+// - the grid test always on
 #ifdef GTASA_3DS_COLL_AB
 extern bool portCollAbOff;
 #define PORT_COLL_AB_ON() (!portCollAbOff)
@@ -377,6 +383,7 @@ int PortCollLinesEnter(const char *query, const void *caller);
 void PortCollLinesLeave(int state);
 void PortCollLinesWrite(unsigned frames, const char *label);
 void PortCollLinesSnap();
+unsigned long long PortCollLinesFrameTake();
 
 class PortCollLinesScope {
 public:

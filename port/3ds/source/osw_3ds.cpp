@@ -17,6 +17,7 @@
 #include "diagnostics_3ds.h"
 #include "draw_distance_3ds.h"
 #include "vehicle_lod_3ds.h"
+#include "lines_rate_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "grass_3ds.h"
 #include "memory_3ds.h"
@@ -91,6 +92,8 @@ bool PortTestRepeatableRequested();
 int PortReadDrawDistanceFile(char *text, unsigned size);
 int PortReadVehicleLodFile(char *text, unsigned size);
 bool PortTestVehicleFarWheelsRequested();
+// task-6.88: coronas and city noise at half rate
+bool PortTestLinesHalfRateRequested();
 // task-6.86: ETC1 encoder benchmark
 bool PortTestEtc1BenchRequested();
 void PortEtc1Bench();
@@ -1197,6 +1200,11 @@ int main(int, char **)
     if (farWheels)
         PortDiagEvent("test switch", "vehicle far wheels");
     PortVehicleLodSetFarWheels(farWheels);
+    // task-6.88: two callers' lines every second frame
+    bool linesHalfRate = PortTestLinesHalfRateRequested();
+    if (linesHalfRate)
+        PortDiagEvent("test switch", "lines half rate");
+    PortLinesHalfRateSet(linesHalfRate);
     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR) {
         PortDiagFailure("startup initialize", "rsINITIALIZE", 0);
         return 1;

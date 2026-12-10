@@ -236,6 +236,8 @@ struct Totals {
     unsigned long long abVis[2];
     unsigned long long abUpdate[2];
     unsigned abCalls[2];
+    // task-6.88: world queries, with the collision parts
+    unsigned long long abLines[2];
 #endif
     // task-6.56: render time and entries per stage
     unsigned long long renderStage[PORT_RENDER_STAGES];
@@ -670,6 +672,7 @@ void Add(Totals &into, const Totals &from)
         into.abVis[i] += from.abVis[i];
         into.abUpdate[i] += from.abUpdate[i];
         into.abCalls[i] += from.abCalls[i];
+        into.abLines[i] += from.abLines[i];
     }
 #endif
     for (int i = 0; i < PORT_UPDATE_COUNTS; i++)
@@ -1630,6 +1633,13 @@ void WriteAbLog(const Totals &t, const char *label)
              "n=%u/%u coll=%lu/%lu vis=%lu/%lu update=%lu/%lu calls=%lu.%lu/%lu.%lu", t.abFrames[0], t.abFrames[1],
              us[0][0], us[1][0], us[0][1], us[1][1], us[0][2], us[1][2], calls[0] / 10, calls[0] % 10, calls[1] / 10,
              calls[1] % 10);
+#ifdef GTASA_3DS_COLL_PARTS
+    // task-6.88: and the world queries
+    used = (int)strlen(detail);
+    snprintf(detail + used, sizeof(detail) - used, " lines=%lu/%lu",
+             (unsigned long)(TicksToUs(t.abLines[0]) / (t.abFrames[0] ? t.abFrames[0] : 1)),
+             (unsigned long)(TicksToUs(t.abLines[1]) / (t.abFrames[1] ? t.abFrames[1] : 1)));
+#endif
     PortDiagReport(label ? "counters coll ab snap" : "counters coll ab", detail);
 }
 #endif
@@ -1863,7 +1873,12 @@ void PortCountersFrameStart()
     memset(&sample, 0, sizeof(sample));
 #ifdef GTASA_3DS_COLL_AB
     // task-6.81: old and new code take turns
-    portCollAbOff = !portCollAbOff;
+    // task-6.88: superseded, halves by a pseudo-random bit
+    // - work every second or fourth frame splits evenly
+    // portCollAbOff = !portCollAbOff;
+    static unsigned abBits = 0xace1u;
+    abBits = (abBits >> 1) ^ (-(abBits & 1u) & 0xb400u);
+    portCollAbOff = (abBits & 1u) != 0;
 #endif
 #ifdef GTASA_3DS_COLL_PARTS
     // task-6.81: tallies count from the frame start
@@ -2752,6 +2767,9 @@ void PortCountersFrameEnd()
             t.abVis[ab] += StageTicks(t, i);
     t.abUpdate[ab] = t.update;
     t.abCalls[ab] = t.updateCounts[PORT_UPDATE_COUNT_COLLISION_FIRST];
+#ifdef GTASA_3DS_COLL_PARTS
+    t.abLines[ab] = PortCollLinesFrameTake();
+#endif
 #endif
     // task-6.35: pairs need the whole frame
     CloseRecords(t);
