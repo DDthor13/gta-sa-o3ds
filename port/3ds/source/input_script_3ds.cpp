@@ -49,7 +49,8 @@ struct CommandName
 };
 
 const CommandName commandNames[] = {
-    {"warp", PORT3DS_SCRIPT_WARP}, {"burn", PORT3DS_SCRIPT_BURN}, {"look", PORT3DS_SCRIPT_LOOK},
+    {"warp", PORT3DS_SCRIPT_WARP}, {"burn", PORT3DS_SCRIPT_BURN}, {"fxcap", PORT3DS_SCRIPT_FX_CAP},
+    {"fxbudget", PORT3DS_SCRIPT_FX_BUDGET}, {"look", PORT3DS_SCRIPT_LOOK},
     {"snap", PORT3DS_SCRIPT_SNAP},
     {"time", PORT3DS_SCRIPT_TIME}, {"weather", PORT3DS_SCRIPT_WEATHER}, {"vlod", PORT3DS_SCRIPT_VEHICLE_LOD},
     {"vwheels", PORT3DS_SCRIPT_VEHICLE_WHEELS}, {"sweep", PORT3DS_SCRIPT_SWEEP},
@@ -175,6 +176,14 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             !ParseNumber(fields[2], -HEIGHT_MAX, HEIGHT_MAX, &value[2]) ||
             !ParseNumber(fields[3], -HEADING_MAX, HEADING_MAX, &value[3]) ||
             !ParseNumber(fields[4], 1, SWEEP_SPEED_MAX, &value[4]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_FX_CAP:
+        if (count != 1 || !ParseNumber(fields[0], 0, 100, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_FX_BUDGET:
+        if (count != 1 || !ParseNumber(fields[0], 0, 1000, &value[0]))
             return false;
         break;
     case PORT3DS_SCRIPT_LOOK:

@@ -311,6 +311,25 @@ static void CheckBurn()
     CHECK(Port3dsParseInputScript("0 burn 1 2 3 4 61\n", &script) == 1);
 }
 
+// task-6.119: particle fill cut steps
+static void CheckFxCuts()
+{
+    CHECK(Port3dsParseInputScript("0 fxcap 0\n10 FXCAP 100\n20 fxbudget 0\n30 FXBUDGET 1000\n", &script) == 0);
+    CHECK(script.count == 4);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_FX_CAP && script.steps[0].args[0] == 0);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_FX_CAP && script.steps[1].args[0] == 100);
+    CHECK(script.steps[2].command == PORT3DS_SCRIPT_FX_BUDGET && script.steps[2].args[0] == 0);
+    CHECK(script.steps[3].command == PORT3DS_SCRIPT_FX_BUDGET && script.steps[3].args[0] == 1000);
+    CHECK(Port3dsParseInputScript("0 fxcap\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fxcap -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fxcap 101\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fxcap 1 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fxbudget\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fxbudget -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fxbudget 1001\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fxbudget 1 2\n", &script) == 1);
+}
+
 // task-6.40: vehicle low-detail scale in thousandths
 static void CheckVehicleLod()
 {
@@ -538,6 +557,7 @@ int main()
 {
     CheckCommands();
     CheckBurn();
+    CheckFxCuts();
     CheckSweep();
     CheckVehicleLod();
     CheckVehicleWheels();

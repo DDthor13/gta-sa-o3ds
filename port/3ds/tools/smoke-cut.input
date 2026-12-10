@@ -1,0 +1,34 @@
+# Burning aircraft in level flight; the particle cuts one after another.
+# Windows: none, cap 50 25 12 6 percent, budget 8 4 2 screens.
+0      -
+5      traffic 0
+10     weather 1
+20     time 12:00
+30     burn 2800 -2950 150 90 40
+6030   snap -
+9030   snap cut.none
+11030  fxcap 50
+12530  snap -
+15530  snap cut.cap50
+17530  fxcap 25
+19030  snap -
+22030  snap cut.cap25
+24030  fxcap 12
+25530  snap -
+28530  snap cut.cap12
+30530  fxcap 6
+32030  snap -
+35030  snap cut.cap6
+37030  fxcap 0
+37040  fxbudget 80
+38540  snap -
+41540  snap cut.budget80
+43540  fxbudget 40
+45040  snap -
+48040  snap cut.budget40
+50040  fxbudget 20
+51540  snap -
+54540  snap cut.budget20
+56540  fxbudget 0
+56550  traffic 1
+58550  quit
