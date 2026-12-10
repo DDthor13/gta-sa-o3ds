@@ -112,6 +112,11 @@ target_compile_features(gamma_3ds_test PRIVATE cxx_std_98)
 target_include_directories(gamma_3ds_test PRIVATE ../source)
 add_test(NAME gamma_3ds COMMAND gamma_3ds_test)
 
+add_executable(stream_failure_3ds_test stream_failure_3ds.cpp)
+target_compile_features(stream_failure_3ds_test PRIVATE cxx_std_98)
+target_include_directories(stream_failure_3ds_test PRIVATE ../include)
+add_test(NAME stream_failure_3ds COMMAND stream_failure_3ds_test)
+
 add_executable(heap_split_3ds_test heap_split_3ds.cpp ../source/heap_split_3ds.cpp)
 target_compile_features(heap_split_3ds_test PRIVATE cxx_std_98)
 target_include_directories(heap_split_3ds_test PRIVATE ../include ../source)

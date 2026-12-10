@@ -240,6 +240,7 @@ add_library(gtasa_platform OBJECT
   ${PLATFORM_GAME_SOURCES}
   source/gpu_release_3ds.cpp
   source/gamma_3ds.cpp
+  source/stream_failure_3ds.cpp
   source/counters_3ds.cpp
   source/threads_3ds.cpp
   source/draw_distance_3ds.cpp
