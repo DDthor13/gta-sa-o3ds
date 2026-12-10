@@ -1337,13 +1337,23 @@ typedef char StageBitsFit[PORT_UPDATE_EXTRA_FIRST <= 64 ? 1 : -1];
 const int EXTRA_PARENT[] = {PORT_UPDATE_SOUND_PARAMETERS, PORT_UPDATE_SOUND_PARAMETERS, PORT_UPDATE_SOUND_PRIORITY,
                             PORT_UPDATE_SOUND_HW_SERVICE, PORT_UPDATE_SOUND_HW_SERVICE, PORT_UPDATE_SOUND_HW_SERVICE,
                             PORT_UPDATE_SOUND_PRIORITY,   PORT_UPDATE_SOUND_PRIORITY,   PORT_UPDATE_SOUND_HW_SERVICE,
-                            PORT_UPDATE_SOUND_HW_SERVICE};
+                            PORT_UPDATE_SOUND_HW_SERVICE,
+                            // task-6.104: shadow parts in the real-time shadow
+                            PORT_UPDATE_SHADOW_REAL, PORT_UPDATE_SHADOW_REAL, PORT_UPDATE_SHADOW_REAL,
+                            PORT_UPDATE_SHADOW_REAL, PORT_UPDATE_SHADOW_REAL};
+// task-6.104: superseded, the sound parts ended them
+// typedef char ExtraParentsFit[sizeof(EXTRA_PARENT) / sizeof(EXTRA_PARENT[0]) ==
+//                                      PORT_UPDATE_SOUND_END - PORT_UPDATE_EXTRA_FIRST
+//                                  ? 1
+//                                  : -1];
+// // task-6.95: masked stages end with the sound parts
+// typedef char MaskedEndFit[STAGE_MASKED == PORT_UPDATE_SOUND_END ? 1 : -1];
 typedef char ExtraParentsFit[sizeof(EXTRA_PARENT) / sizeof(EXTRA_PARENT[0]) ==
-                                     PORT_UPDATE_SOUND_END - PORT_UPDATE_EXTRA_FIRST
+                                     PORT_UPDATE_EXTRA_END - PORT_UPDATE_EXTRA_FIRST
                                  ? 1
                                  : -1];
-// task-6.95: masked stages end with the sound parts
-typedef char MaskedEndFit[STAGE_MASKED == PORT_UPDATE_SOUND_END ? 1 : -1];
+// task-6.104: masked stages end with the shadow parts
+typedef char MaskedEndFit[STAGE_MASKED == PORT_UPDATE_EXTRA_END ? 1 : -1];
 // task-6.95: a masked stage's group bit
 int StageBit(int stage)
 {
@@ -1490,7 +1500,9 @@ const char *const STAGE_NAMES[PORT_UPDATE_STAGES] = {"other", "stream", "script"
                                               // task-6.95: inside the sound manager
                                               "sndHwRead", "sndParams", "sndVolume", "sndPriority", "sndChannels",
                                               "sndHw", "sndPos", "sndEntity", "sndInsert", "sndHwSync", "sndHwChan",
-                                              "sndHwBank", "sndPlay", "sndStop", "sndHwCommit", "sndHwRescale"
+                                              "sndHwBank", "sndPlay", "sndStop", "sndHwCommit", "sndHwRescale",
+                                              // task-6.104: inside the real-time shadow
+                                              "shSync", "shDraw", "shResample", "shBlur", "shGradient"
 #ifdef GTASA_3DS_COLL_PARTS
                                               , "collPed", "collVeh", "collObj", "collTest", "queryPed", "queryVeh",
                                               "queryCam", "queryAudio", "queryOther", "walk", "bound", "entity",
@@ -1766,6 +1778,32 @@ void WriteUpdatePartsLog(const Totals &t, const char *label = NULL)
         snprintf(detail + used, sizeof(detail) - used, "%s%lu.%lu", SOUND_SEPARATORS[i], tenths / 10, tenths % 10);
     }
     PortDiagReport(label ? "counters update sound snap" : "counters update sound", detail);
+    // task-6.104: real-time shadow parts, as the parts
+    used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    used += snprintf(detail + used, sizeof(detail) - used, "n=%u", t.frames);
+    for (int i = PORT_UPDATE_SHADOW_FIRST; i < PORT_UPDATE_EXTRA_END && used > 0 && (size_t)used < sizeof(detail); i++) {
+        unsigned long tenths = PerFrame(t, (unsigned long long)t.updateCalls[i] * 10);
+        used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu/%lu.%lu", STAGE_NAMES[i],
+                         PerFrameUs(t, VisTicks(t, i)), tenths / 10, tenths % 10);
+    }
+    used = (int)strlen(detail);
+    if ((size_t)used < sizeof(detail))
+        snprintf(detail + used, sizeof(detail) - used, " sync=%lu/%lu/%lu/%lu drawAfterBegin=%lu",
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_SYNC_ROOTS]),
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_SYNC_FRAMES]),
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_SYNC_LTMS]),
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_SYNC_OBJECTS]),
+                 PerFrameUs(t, t.updateCounts[PORT_UPDATE_COUNT_SHADOW_DRAW_TICKS]));
+    // Roots/frames/LTMs by kind
+    static const char *const SYNC_KINDS[] = {"skin", "clump", "atomic", "none"};
+    for (int kind = 0; kind < 4; kind++) {
+        used = (int)strlen(detail);
+        const unsigned *c = &t.updateCounts[PORT_UPDATE_COUNT_SYNC_KIND_FIRST + kind * 3];
+        if ((size_t)used < sizeof(detail))
+            snprintf(detail + used, sizeof(detail) - used, " %s=%lu/%lu/%lu", SYNC_KINDS[kind], PerFrame(t, c[0]),
+                     PerFrame(t, c[1]), PerFrame(t, c[2]));
+    }
+    PortDiagReport(label ? "counters update shadow snap" : "counters update shadow", detail);
     // The stages less their switch costs, as the parts
     used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
     used += snprintf(detail + used, sizeof(detail) - used, "n=%u", t.frames);
@@ -2742,6 +2780,19 @@ void PortUpdateAdd(int count, unsigned amount)
 {
     if (sample.start && !sample.began)
         sample.totals.updateCounts[count] += amount;
+}
+
+// task-6.104: the shadow draw starts the frame
+bool PortUpdateFrameBegun()
+{
+    return sample.began;
+}
+
+// Its time after the frame begin, in render
+void PortUpdateShadowDrawn(bool begunBefore)
+{
+    if (sample.start && sample.began && !begunBefore)
+        sample.totals.updateCounts[PORT_UPDATE_COUNT_SHADOW_DRAW_TICKS] += (unsigned)(PortCountersNow() - sample.begun);
 }
 #endif
 
