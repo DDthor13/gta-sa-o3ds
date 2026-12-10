@@ -27,6 +27,9 @@ void PortReadBufferedEnd(void *file);
 // Logo and title fades end once a button is pressed
 // - true from the press on, for every later fade
 bool PortSplashSkip();
+// task-6.108: title frames at 60 Hz, others at 30
+// - the PC's title length, same frame counts
+void PortTitleFramePacing(bool title);
 
 #ifdef GTASA_3DS_COUNTERS
 // stage: what runs from here; NULL continues the last
