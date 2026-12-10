@@ -32,6 +32,9 @@ const int MAX_PLANTS = 2048;
 const int MAX_GROUPS = 16;
 // Ring room left for later Im3D draws
 const size_t IM3D_RESERVE_BYTES = 768 * 1024;
+// task-8.51: batched runs: later Im3D and 2D only
+// - the queued batches' indices are counted apart
+const size_t LATER_RESERVE_BYTES = 256 * 1024;
 // One plant in this many is timed
 const unsigned TIMING_SAMPLE = 8;
 // task-6.78: kept plant pool
@@ -253,6 +256,26 @@ int FindGroup(RwTexture *texture)
     return groupCount++;
 }
 
+// task-8.51: ring bytes of the queued indices
+// - with this plant's strip in its group
+// - each group's allocation in 16-byte steps
+size_t QueuedIndexBytes(RwTexture *texture, RwUInt32 numIndices)
+{
+    size_t bytes = 0;
+    bool found = false;
+    for (int i = 0; i < groupCount; i++) {
+        RwUInt32 count = groups[i].numIndices;
+        if (groups[i].texture == texture) {
+            count += JoinIndices(count) + numIndices;
+            found = true;
+        }
+        bytes += (count * sizeof(RwUInt16) + 15) & ~(size_t)15;
+    }
+    if (!found)
+        bytes += (numIndices * sizeof(RwUInt16) + 15) & ~(size_t)15;
+    return bytes;
+}
+
 // The plant's mesh, when the batch can draw it
 // - one indexed strip, prelit, unlit, one morph target
 // - texture coordinates present
@@ -352,7 +375,10 @@ bool Add(RpAtomic *atomic)
     size_t bytes = numVertices * sizeof(PortWorldVertex);
     // task-6.78: superseded, Im3D reserve only
     // PortWorldVertex *vertices = (PortWorldVertex *)PortRenderTransientAlloc(bytes, IM3D_RESERVE_BYTES);
-    size_t keep = mode == PORT_GRASS_KEPT ? IM3D_RESERVE_BYTES + KEPT_INDEX_RESERVE_BYTES : IM3D_RESERVE_BYTES;
+    // task-8.51: superseded, indices inside the reserve
+    // size_t keep = mode == PORT_GRASS_KEPT ? IM3D_RESERVE_BYTES + KEPT_INDEX_RESERVE_BYTES : IM3D_RESERVE_BYTES;
+    size_t keep = mode == PORT_GRASS_KEPT ? IM3D_RESERVE_BYTES + KEPT_INDEX_RESERVE_BYTES
+                                          : LATER_RESERVE_BYTES + QueuedIndexBytes(texture, mesh->numIndices);
     PortWorldVertex *vertices = (PortWorldVertex *)PortRenderTransientAlloc(bytes, keep);
     if (!vertices) {
         DrawQueued();
