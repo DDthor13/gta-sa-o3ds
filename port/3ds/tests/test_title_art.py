@@ -7,6 +7,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+import wave
 import zlib
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -252,6 +253,117 @@ class CommandTests(TitleArtCase):
         self.assertEqual(title_art.read_png(banner_output)[:2], (256, 128))
         self.assertEqual(out, f"title-art: wrote {banner_output}, 256 x 128, "
                               f"from 0,0,4,2 of {banner_source}\n")
+
+
+def write_game(root, tunes, rate=8000, folder="CONFIG", right_rate=None, pack_name="GENRL"):
+    """A game folder holding only the loading tune bank."""
+    sounds = []
+    for left, right in tunes:
+        sounds.append((struct.pack(f"<{len(left)}h", *left), rate))
+        sounds.append((struct.pack(f"<{len(right)}h", *right), right_rate or rate))
+    header = bytearray(title_art.BANK_HEADER_BYTES)
+    struct.pack_into("<H", header, 0, len(sounds))
+    data = b""
+    for index, (samples, sound_rate) in enumerate(sounds):
+        struct.pack_into("<iiHh", header, 4 + index * 12, len(data), 0, sound_rate, 200)
+        data += samples
+    lead = b"\x55" * 100
+    (root / "audio" / folder).mkdir(parents=True)
+    (root / "audio" / "SFX").mkdir()
+    (root / "audio" / "SFX" / pack_name).write_bytes(lead + bytes(header) + data)
+    lookup = bytearray((title_art.LOADING_BANK + 1) * 12)
+    struct.pack_into("<B3xII", lookup, title_art.LOADING_BANK * 12, 1, len(lead), len(data))
+    (root / "audio" / folder / "BankLkup.dat").write_bytes(lookup)
+    packs = bytearray(2 * 52)
+    packs[0:4] = b"FEET"
+    packs[52:52 + len(pack_name)] = pack_name.encode()
+    (root / "audio" / folder / "PakFiles.dat").write_bytes(packs)
+    return root
+
+
+def read_wav(path):
+    with wave.open(str(path), "rb") as handle:
+        frames = handle.getnframes()
+        samples = struct.unpack(f"<{frames * 2}h", handle.readframes(frames))
+        return handle.getnchannels(), handle.getsampwidth(), handle.getframerate(), samples
+
+
+class SoundTests(TitleArtCase):
+    def tune(self, base, frames):
+        return [base + n % 1000 for n in range(frames)], [-(base + n % 1000) for n in range(frames)]
+
+    def assert_sound_failure(self, game, *extra):
+        output = self.root / "out.wav"
+        code, out, err = run_tool("sound", game, output, *extra)
+        self.assertEqual((code, out), (1, ""))
+        self.assertTrue(err.startswith("title-art: "), err)
+        self.assertEqual(len(err.splitlines()), 1)
+        self.assertFalse(output.exists())
+        self.assertFalse(Path(str(output) + ".tmp").exists())
+
+    def test_piece_interleaves_the_two_halves(self):
+        game = write_game(self.root / "game", [self.tune(1000, 32000), self.tune(5000, 32000)])
+        output = self.root / "banner.wav"
+        code, out, err = run_tool("sound", game, output, "--seconds", "2")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(out, f"title-art: wrote {output}, 2.00 s at 8000 Hz stereo, from 0 s of tune 0\n")
+        channels, width, rate, samples = read_wav(output)
+        self.assertEqual((channels, width, rate, len(samples)), (2, 2, 8000, 32000))
+        # before the fade: right is minus left
+        self.assertEqual(samples[:4], (1000, -1000, 1001, -1001))
+        self.assertEqual(samples[2 * 13999:2 * 13999 + 2], (1999, -1999))
+
+    def test_second_tune_and_start(self):
+        game = write_game(self.root / "game", [self.tune(1000, 32000), self.tune(5000, 32000)])
+        output = self.root / "banner.wav"
+        code, _, err = run_tool("sound", game, output, "--tune", "1", "--start", "0.5", "--seconds", "1")
+        self.assertEqual((code, err), (0, ""))
+        _, _, _, samples = read_wav(output)
+        self.assertEqual(len(samples), 16000)
+        self.assertEqual(samples[:2], (5000, -5000))
+
+    def test_end_fades_to_silence(self):
+        left = [20000] * 16000
+        game = write_game(self.root / "game", [(left, left)])
+        output = self.root / "banner.wav"
+        self.assertEqual(run_tool("sound", game, output, "--seconds", "1")[0], 0)
+        _, _, _, samples = read_wav(output)
+        fade = int(title_art.FADE_SECONDS * 8000)
+        self.assertEqual(samples[2 * (8000 - fade - 1)], 20000)
+        self.assertEqual(samples[-2:], (0, 0))
+        tail = samples[2 * (8000 - fade)::2]
+        self.assertEqual(list(tail), sorted(tail, reverse=True))
+        self.assertEqual(tail[fade // 2], 20000 * (fade - 1 - fade // 2) // fade)
+
+    def test_piece_ends_with_the_tune(self):
+        game = write_game(self.root / "game", [self.tune(0, 4000)])
+        output = self.root / "banner.wav"
+        code, out, _ = run_tool("sound", game, output)
+        self.assertEqual(code, 0)
+        self.assertIn("0.50 s at 8000 Hz", out)
+        self.assertEqual(len(read_wav(output)[3]), 8000)
+
+    def test_folder_names_match_without_case(self):
+        game = write_game(self.root / "game", [self.tune(0, 4000)], folder="config", pack_name="genrl")
+        self.assertEqual(run_tool("sound", game, self.root / "banner.wav")[0], 0)
+
+    def test_failures_leave_no_file(self):
+        game = write_game(self.root / "game", [self.tune(0, 4000)])
+        self.assert_sound_failure(game, "--tune", "1")
+        self.assert_sound_failure(game, "--tune", "-1")
+        self.assert_sound_failure(game, "--start", "0.5")
+        self.assert_sound_failure(game, "--seconds", "0")
+        self.assert_sound_failure(game, "--crop", "0,0,1,1")
+        self.assert_sound_failure(self.root / "absent")
+        uneven = write_game(self.root / "uneven", [self.tune(0, 4000)], right_rate=4000)
+        self.assert_sound_failure(uneven)
+        short = write_game(self.root / "short", [self.tune(0, 4000)])
+        pack = short / "audio" / "SFX" / "GENRL"
+        pack.write_bytes(pack.read_bytes()[:-10])
+        self.assert_sound_failure(short)
+        missing = write_game(self.root / "missing", [self.tune(0, 4000)])
+        (missing / "audio" / "SFX" / "GENRL").unlink()
+        self.assert_sound_failure(missing)
 
 
 if __name__ == "__main__":
