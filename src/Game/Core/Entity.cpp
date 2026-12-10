@@ -88,6 +88,7 @@ inline void UpdateClumpDNColours(RpClump *pClump, RwBool bForce)
 #define PORT_UPDATE_COUNT(count)
 #define PORT_VIS_SCOPE(stage)
 #define PORT_VIS_SCOPE_ALWAYS(stage)
+#define PORT_COLL_SCOPE(stage)
 #endif
 
 #ifdef PLATFORM_3DS
@@ -1081,6 +1082,8 @@ bool CEntity::GetIsTouching(CEntity *pEntity) const
 
 bool CEntity::GetIsTouching(const CVector &centre, float radius) const
 {
+    // task-6.81: sampled bound test of the walk
+    PORT_COLL_SCOPE(PORT_UPDATE_COLL_BOUND);
     CVector vecCentreB;
     GetBoundCentre(vecCentreB);
     radius += GetBoundRadius();

@@ -31,6 +31,10 @@
 // LittleTest
 #include "../Core/Pad.h"
 #include "../skeleton/skeleton.h"
+#ifdef PLATFORM_3DS
+// task-6.88: the half-rate marker
+#include "lines_rate_3ds.h"
+#endif
 
 // what the lights' fast and slow blinks count in place of frames (#4956): 40 ms of the game clock, PC's frame at its
 // 25 fps
@@ -168,6 +172,31 @@ float GetDayNightBalance()
     return fBDN;
 }
 
+#ifdef PLATFORM_3DS
+// task-6.88: each corona slot's last line-of-sight blocker
+// - a hint only: compared, never read, until found
+static CEntity *apPortCoronaBlocker[MAX_NUM_CORONAS];
+// Its last answer and frame, for the half-rate marker
+static bool abPortCoronaBlocked[MAX_NUM_CORONAS];
+static UInt32 anPortCoronaTested[MAX_NUM_CORONAS];
+
+// The corona's line to the camera blocked
+// - half rate: kept a frame after each test
+// - new coronas always tested
+static bool PortCoronaLineBlocked(const CRegisteredCorona &corona)
+{
+    int32 nSlot = &corona - CCoronas::aCoronas;
+    UInt32 nFrame = CTimer::m_FrameCounter;
+    if (PortLinesHalfRate() && !corona.JustCreated && anPortCoronaTested[nSlot] + 1 == nFrame)
+        return abPortCoronaBlocked[nSlot];
+    anPortCoronaTested[nSlot] = nFrame;
+    abPortCoronaBlocked[nSlot] =
+        !CWorld::PortIsLineOfSightClear(apPortCoronaBlocker[nSlot], corona.Coordinates,
+                                        CVector(TheCamera.GetPosition()), true, false, false, false, false, false, false);
+    return abPortCoronaBlocked[nSlot];
+}
+#endif
+
 void CRegisteredCorona::Update()
 {
     if (!RegisteredThisFrame)
@@ -196,9 +225,15 @@ void CRegisteredCorona::Update()
                                                      CORONA_FADE_MS_PER_TIME_STEP) -
                                                floor((CTimer::GetPreviousTimeInMilliseconds() & TIMER_PHASE_MASK) *
                                                      (double)FadeSpeed / CORONA_FADE_MS_PER_TIME_STEP)));
+#ifdef PLATFORM_3DS
+    // task-6.88: the same test, this corona's last blocker first
+    if (LOSCheck &&
+        ((CCoronas::SunBlockedByClouds && Identifier == SPECIALCORONA_SUNCORONA) || PortCoronaLineBlocked(*this)))
+#else
     if (LOSCheck && ((CCoronas::SunBlockedByClouds && Identifier == SPECIALCORONA_SUNCORONA) ||
                      !CWorld::GetIsLineOfSightClear(Coordinates, CVector(TheCamera.GetPosition()), true, false, false,
                                                     false, false, false, false)))
+#endif
     {
         FadedIntensity = CMaths::Max(0.0f, FadedIntensity - FadeStep);
     }

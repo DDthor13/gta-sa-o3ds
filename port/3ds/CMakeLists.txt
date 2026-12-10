@@ -7,6 +7,12 @@ option(GTASA_3DS_COUNTERS "Report frame cost counters in test builds" ON)
 option(GTASA_3DS_UPDATE_STAGES "Time the game update per subsystem in test builds" ON)
 # task-6.52: needs the update stages
 option(GTASA_3DS_VIS_PARTS "Time render-list decisions in test builds" OFF)
+# task-6.81: needs the update stages
+option(GTASA_3DS_COLL_PARTS "Time collision callers and parts in test builds" OFF)
+# task-6.81: needs the collision parts
+option(GTASA_3DS_COLL_CHECK "Run the full sphere test the triangle pre-test skips" OFF)
+# task-6.81: needs the update stages
+option(GTASA_3DS_COLL_AB "Run the old collision code on odd frames and compare" OFF)
 # task-6.92: needs the update stages
 option(GTASA_3DS_UPDATE_PARTS "Time the update stages in finer parts in test builds" OFF)
 # task-6.56: needs the counters
@@ -68,6 +74,15 @@ if(GTASA_3DS_COUNTERS)
     target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_UPDATE_STAGES=1)
     if(GTASA_3DS_VIS_PARTS)
       target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_VIS_PARTS=1)
+    endif()
+    if(GTASA_3DS_COLL_AB)
+      target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_COLL_AB=1)
+    endif()
+    if(GTASA_3DS_COLL_PARTS)
+      target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_COLL_PARTS=1)
+      if(GTASA_3DS_COLL_CHECK)
+        target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_COLL_CHECK=1)
+      endif()
     endif()
     if(GTASA_3DS_UPDATE_PARTS)
       target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_UPDATE_PARTS=1)
@@ -241,6 +256,7 @@ add_library(gtasa_platform OBJECT
   source/gpu_release_3ds.cpp
   source/gamma_3ds.cpp
   source/counters_3ds.cpp
+  source/coll_lines_3ds.cpp
   source/threads_3ds.cpp
   source/draw_distance_3ds.cpp
   source/vehicle_lod_3ds.cpp
