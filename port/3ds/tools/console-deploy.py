@@ -103,6 +103,7 @@ SWITCHES = {
     "vehicle-lod": ("scale", "vehicle low-detail switch scale, 0.3 to 1.0 (default 0.536)"),
     "vehicle-far-wheels": ("marker", "low-detail vehicles draw their wheels, as on PC"),
     "stream-legacy": ("marker", "streams in CD order without a frame budget"),
+    "texcache-test": ("marker", "texture cache generated and read in user/, not texcache/"),
     "skin-inline": ("marker", "skins on the main thread, no core 2 worker"),
     "skin-verify": ("marker", "checks each skin job against inline skinning"),
     "skin-join-draw": ("marker", "joins skin jobs at each draw, not at submission"),

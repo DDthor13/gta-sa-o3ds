@@ -12,8 +12,11 @@ namespace TexCache {
 
 const uint32_t SECTOR_BYTES = 2048;
 // task-6.8: 2.0.0 stores rows bottom first
+// task-6.12: 2.1.0 records each entry's encoder
 const uint16_t FORMAT_MAJOR = 2;
-const uint16_t FORMAT_MINOR = 0;
+// task-6.12: superseded, before the encoder field
+// const uint16_t FORMAT_MINOR = 0;
+const uint16_t FORMAT_MINOR = 1;
 const uint16_t FORMAT_PATCH = 0;
 const uint16_t CONVERSION_MAJOR = 2;
 const uint16_t CONVERSION_MINOR = 0;
@@ -117,6 +120,7 @@ struct PackSlot {
     uint32_t nativeCrc;
     uint16_t textureCount;
     uint8_t state;
+    // Unsupported: Status; converted: Encoder (task-6.12)
     uint8_t status;
 };
 
@@ -193,6 +197,8 @@ struct ConvertStats {
     unsigned upscaled;
     unsigned sourceFormats[PIXEL_COUNT];
     uint64_t payloadBytes;
+    // task-6.12: texels encoded, every level
+    uint64_t pixels;
 };
 
 // Growable byte buffer without exceptions
@@ -251,16 +257,41 @@ void Downsample(const uint8_t *source, unsigned width, unsigned height, bool alp
 // Native levels store the bottom row first
 void FlipRows(uint8_t *rgba, unsigned width, unsigned height);
 
+// task-6.12: ETC1 block encoder settings
+// - medium: rg_etc1 medium, the host converter's
+// - low: rg_etc1 low
+enum Encoder {
+    ENCODER_MEDIUM = 0,
+    ENCODER_LOW = 1,
+    ENCODER_COUNT
+};
+const char *EncoderName(int encoder);
+
 // PICA200 tiled ETC1 or ETC1A4, memory row order
 uint32_t EncodedBytes(bool alpha, unsigned width, unsigned height);
-void EncodeEtc(const uint8_t *rgba, unsigned width, unsigned height, bool alpha, uint8_t *output);
+void EncodeEtc(const uint8_t *rgba, unsigned width, unsigned height, bool alpha, uint8_t *output,
+               int encoder = ENCODER_MEDIUM);
 void DecodeEtc(const uint8_t *data, unsigned width, unsigned height, bool alpha, uint8_t *rgba);
 
+// task-6.12: a texture's levels, ready to encode
+// - chain: malloc'd RGBA, rows bottom first
+// - header: as stored, payload size included
+struct PreparedTexture {
+    NativeHeader header;
+    uint8_t *chain;
+    size_t chainPixels;
+    size_t levelOffsets[MAX_LEVELS];
+};
+int PrepareTexture(const SourceTexture &texture, PreparedTexture *prepared);
+void EncodePrepared(const PreparedTexture &prepared, uint8_t *payload, int encoder);
+void FreePrepared(PreparedTexture *prepared);
+
 // One native texture: header plus payload
-int ConvertTexture(const SourceTexture &texture, Buffer *output, ConvertStats *stats);
+int ConvertTexture(const SourceTexture &texture, Buffer *output, ConvertStats *stats, int encoder = ENCODER_MEDIUM);
 
 // A whole TXD chunk stream into a native one
-int ConvertDictionary(const uint8_t *data, size_t bytes, Buffer *output, unsigned *textures, ConvertStats *stats);
+int ConvertDictionary(const uint8_t *data, size_t bytes, Buffer *output, unsigned *textures, ConvertStats *stats,
+                      int encoder = ENCODER_MEDIUM);
 
 // Native texture header
 void WriteNativeHeader(const NativeHeader &header, uint8_t *output);

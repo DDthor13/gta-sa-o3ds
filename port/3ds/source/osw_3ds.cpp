@@ -26,6 +26,7 @@
 #include "persistence_3ds.h"
 #include "render_3ds.h"
 #include "stream_counters_3ds.h"
+#include "texcache_generate_3ds.h"
 #include "Audio/AudioEngine.h"
 #include "Audio/AEStreamingChannel.h"
 #include "Animation/CutsceneMgr.h"
@@ -951,6 +952,11 @@ int main(int, char **)
     if (!PortHeapGrantReport()) {
         PortHeapGrantHalt();
         return 1;
+    }
+    // task-6.12: the cache is complete before the pools
+    if (!PortTexCacheGenerate()) {
+        PortDiagEvent("clean exit", "Home");
+        return 0;
     }
     PortMemoryInit();
     if (!PortSelectDataDirectory(NULL, NULL)) {

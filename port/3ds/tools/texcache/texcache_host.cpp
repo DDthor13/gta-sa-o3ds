@@ -1,6 +1,7 @@
 #include "texcache_host.h"
 
 #include "texcache.h"
+#include "texcache_generate.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -519,7 +520,8 @@ void LoadOldPack(const std::string &path, OldPack *old, FILE *log)
 }
 
 // Reuse only verified, matching entries
-void CheckReuse(const OldPack &old, const Source &source, Item *item)
+// task-6.12: converted ones of the same encoder
+void CheckReuse(const OldPack &old, const Source &source, Item *item, int encoder)
 {
     if (!old.valid)
         return;
@@ -544,7 +546,7 @@ void CheckReuse(const OldPack &old, const Source &source, Item *item)
         item->reuse = true;
         return;
     }
-    if (!TexCache::SlotUsable(slot) || slot.nativeSector < old.header.dataSector)
+    if (!TexCache::SlotUsable(slot) || slot.nativeSector < old.header.dataSector || slot.status != encoder)
         return;
     uint64_t start = (uint64_t)slot.nativeSector * TexCache::SECTOR_BYTES;
     if (start + slot.nativeBytes > old.file.size)
@@ -553,6 +555,7 @@ void CheckReuse(const OldPack &old, const Source &source, Item *item)
     if (TexCache::Crc32(0, data, slot.nativeBytes) != slot.nativeCrc)
         return;
     item->slot.state = slot.state;
+    item->slot.status = slot.status;
     item->slot.textureCount = slot.textureCount;
     item->slot.nativeBytes = slot.nativeBytes;
     item->slot.nativeCrc = slot.nativeCrc;
@@ -619,6 +622,7 @@ void AddStats(TexCache::ConvertStats *total, const TexCache::ConvertStats &stats
     for (int format = 0; format < TexCache::PIXEL_COUNT; format++)
         total->sourceFormats[format] += stats.sourceFormats[format];
     total->payloadBytes += stats.payloadBytes;
+    total->pixels += stats.pixels;
 }
 
 double MiB(uint64_t bytes)
@@ -648,8 +652,11 @@ void PrintSummary(const Summary &summary, const TexCache::ConvertStats &stats, F
     fprintf(log, "cache: %llu bytes (%.2f MiB); largest entry %s, %u sectors\n",
             (unsigned long long)summary.cacheBytes, MiB(summary.cacheBytes), summary.largestEntry.c_str(),
             summary.largestEntrySectors);
-    fprintf(log, "wall time: %.2f s; threads: %u%s\n", summary.seconds, summary.threads,
-            summary.upToDate ? "; cache was up to date" : "");
+    // task-6.12: superseded, without the encoder
+    // fprintf(log, "wall time: %.2f s; threads: %u%s\n", summary.seconds, summary.threads,
+    //         summary.upToDate ? "; cache was up to date" : "");
+    fprintf(log, "wall time: %.2f s; threads: %u; encoder: %s%s\n", summary.seconds, summary.threads,
+            TexCache::EncoderName(summary.encoder), summary.upToDate ? "; cache was up to date" : "");
 }
 
 std::string SafeName(const std::string &name)
@@ -812,6 +819,7 @@ int Convert(const Options &options, Summary *summary)
 
     unsigned threads = options.jobs ? options.jobs : std::max(1u, std::thread::hardware_concurrency());
     summary->threads = threads;
+    summary->encoder = options.encoder;
     std::string cachePath = Join(output, CACHE_FILE);
     OldPack old;
     if (!options.rebuild)
@@ -822,7 +830,7 @@ int Convert(const Options &options, Summary *summary)
         Item &item = *items[index];
         const Source &source = *sources[item.source];
         item.slot.sourceHash = item.inRange ? TexCache::Fnv1a64(TexCache::FNV_OFFSET, item.data, item.bytes) : 0;
-        CheckReuse(old, source, &item);
+        CheckReuse(old, source, &item, options.encoder);
     });
     for (const std::unique_ptr<Source> &source : sources)
         if (source->kind == TexCache::SECTION_LOOSE)
@@ -904,9 +912,11 @@ int Convert(const Options &options, Summary *summary)
                     int status = TexCache::ERR_RANGE;
                     unsigned textures = 0;
                     if (item.inRange)
-                        status = TexCache::ConvertDictionary(item.data, item.bytes, &item.native, &textures, &item.stats);
+                        status = TexCache::ConvertDictionary(item.data, item.bytes, &item.native, &textures, &item.stats,
+                                                             options.encoder);
                     if (status == TexCache::OK) {
                         item.slot.state = TexCache::SLOT_CONVERTED;
+                        item.slot.status = (uint8_t)options.encoder;
                         item.slot.textureCount = (uint16_t)textures;
                     } else {
                         item.slot.state = TexCache::SLOT_UNSUPPORTED;
@@ -1008,6 +1018,134 @@ int Convert(const Options &options, Summary *summary)
     summary->seconds = Seconds(start);
     fprintf(log, "texcache: game %s\ntexcache: cache %s\n", game.c_str(), cachePath.c_str());
     PrintSummary(*summary, stats, log);
+    return 0;
+}
+
+int Verify(const std::string &gameDirectory, const std::string &cacheFile, unsigned jobs, FILE *log)
+{
+    std::string game = RealPath(gameDirectory);
+    MappedFile cache;
+    std::string error;
+    TexCache::PackHeader header;
+    if (game.empty() || !cache.Open(cacheFile, &error) ||
+        TexCache::ReadHeader(cache.data, cache.size, &header) != TexCache::OK ||
+        (uint64_t)header.dataSector * TexCache::SECTOR_BYTES > cache.size) {
+        fprintf(log, "texcache: %s: not a readable cache %s\n", cacheFile.c_str(), error.c_str());
+        return 1;
+    }
+    TexCache::Initialise();
+    struct Check {
+        TexCache::PackSlot slot;
+        bool valid = false;
+        const uint8_t *source = nullptr;
+        size_t sourceBytes = 0;
+        int result = 0;
+    };
+    std::vector<std::unique_ptr<MappedFile>> files;
+    std::vector<Check> checks(header.slotCount);
+    const uint8_t *slots = cache.data + (size_t)header.slotTableSector * TexCache::SECTOR_BYTES;
+    for (uint32_t i = 0; i < header.sectionCount; i++) {
+        TexCache::PackSection section;
+        if (TexCache::ReadSection(cache.data + (size_t)header.sectionTableSector * TexCache::SECTOR_BYTES +
+                                      i * TexCache::SECTION_BYTES,
+                                  &section) != TexCache::OK ||
+            (uint64_t)section.firstSlot + section.slotCount > header.slotCount)
+            continue;
+        std::string relative = ResolveCase(game, section.path);
+        std::unique_ptr<MappedFile> file(new MappedFile);
+        if (relative.empty() || !file->Open(Join(game, relative), &error))
+            continue;
+        for (uint32_t s = section.firstSlot; s < section.firstSlot + section.slotCount; s++) {
+            Check &check = checks[s];
+            check.valid = TexCache::ReadSlot(slots + (size_t)s * TexCache::SLOT_BYTES, &check.slot) == TexCache::OK;
+            uint64_t start = section.kind == TexCache::SECTION_IMG
+                                 ? (uint64_t)check.slot.sourceSector * TexCache::SECTOR_BYTES
+                                 : 0;
+            uint64_t bytes = section.kind == TexCache::SECTION_IMG
+                                 ? (uint64_t)check.slot.sourceSectors * TexCache::SECTOR_BYTES
+                                 : file->size;
+            if (start + bytes <= file->size) {
+                check.source = file->data + start;
+                check.sourceBytes = (size_t)bytes;
+            }
+        }
+        files.push_back(std::move(file));
+    }
+    // 0 skipped, 1 same, 2 different
+    RunParallel(checks.size(), jobs ? jobs : std::max(1u, std::thread::hardware_concurrency()), [&](size_t index) {
+        Check &check = checks[index];
+        if (!check.valid || check.slot.state == TexCache::SLOT_EMPTY || !check.source)
+            return;
+        TexCache::Buffer native;
+        unsigned textures = 0;
+        int encoder = check.slot.state == TexCache::SLOT_CONVERTED ? check.slot.status : TexCache::ENCODER_MEDIUM;
+        bool same = TexCache::Fnv1a64(TexCache::FNV_OFFSET, check.source, check.sourceBytes) == check.slot.sourceHash;
+        if (encoder >= TexCache::ENCODER_COUNT) {
+            check.result = 2;
+            return;
+        }
+        int status = TexCache::ConvertDictionary(check.source, check.sourceBytes, &native, &textures, nullptr, encoder);
+        if (check.slot.state == TexCache::SLOT_UNSUPPORTED) {
+            same = same && status == check.slot.status;
+        } else {
+            uint64_t start = (uint64_t)check.slot.nativeSector * TexCache::SECTOR_BYTES;
+            same = same && status == TexCache::OK && start + check.slot.nativeBytes <= cache.size &&
+                   native.Size() == check.slot.nativeBytes && textures == check.slot.textureCount &&
+                   memcmp(native.Data(), cache.data + start, native.Size()) == 0 &&
+                   TexCache::Crc32(0, native.Data(), native.Size()) == check.slot.nativeCrc;
+        }
+        check.result = same ? 1 : 2;
+    });
+    unsigned same = 0, different = 0, skipped = 0, settings[TexCache::ENCODER_COUNT] = {};
+    for (const Check &check : checks) {
+        if (check.result == 1) {
+            same++;
+            if (check.slot.state == TexCache::SLOT_CONVERTED && check.slot.status < TexCache::ENCODER_COUNT)
+                settings[check.slot.status]++;
+        } else if (check.result == 2) {
+            different++;
+            if (different <= 20)
+                fprintf(log, "different: %.24s sector %u\n", check.slot.name, check.slot.sourceSector);
+        } else {
+            skipped++;
+        }
+    }
+    fprintf(log, "verify: %u entries identical to a fresh conversion (medium %u, low %u), %u different, %u not "
+                 "committed\n",
+            same, settings[TexCache::ENCODER_MEDIUM], settings[TexCache::ENCODER_LOW], different, skipped);
+    return different ? 1 : 0;
+}
+
+int Plan(const std::string &gameDirectory, const std::string &cacheDirectory, FILE *log)
+{
+    TexCache::CacheGenerator generator(TexCache::ENCODER_LOW, TexCache::GENERATOR_CONSOLE);
+    std::string game = RealPath(gameDirectory);
+    if (game.empty() || !generator.Plan(game.c_str())) {
+        fprintf(log, "texcache: %s: sources unreadable\n", gameDirectory.c_str());
+        return 1;
+    }
+    std::string cache = Join(cacheDirectory, CACHE_FILE);
+    int status = generator.Open(cache.c_str(), (cache + ".tmp").c_str(), true);
+    if (status != TexCache::OK) {
+        fprintf(log, "texcache: %s: %s\n", cache.c_str(), TexCache::StatusText(status));
+        return 1;
+    }
+    static const char *const targets[] = {"complete", "fill in place", "new file"};
+    unsigned copies = 0;
+    for (uint32_t i = 0; i < generator.ItemCount(); i++)
+        copies += generator.Item(i).action == TexCache::GENERATE_COPY;
+    fprintf(log, "plan: %u sources, %u dictionaries; %s (%s); pending %u (%u copies), %llu source bytes to convert\n",
+            (unsigned)generator.SourceCount(), (unsigned)generator.ItemCount(), targets[generator.Target()],
+            generator.TargetReason(), (unsigned)generator.PendingCount(), copies,
+            (unsigned long long)generator.PendingSourceBytes());
+    for (uint32_t i = 0, shown = 0; i < generator.ItemCount() && shown < 20; i++) {
+        const TexCache::GenerateItem &item = generator.Item(i);
+        if (item.action == TexCache::GENERATE_KEEP)
+            continue;
+        fprintf(log, "pending: %s:%.24s %s\n", generator.Source(item.source).path, item.slot.name,
+                item.action == TexCache::GENERATE_COPY ? "copy" : "convert");
+        shown++;
+    }
     return 0;
 }
 

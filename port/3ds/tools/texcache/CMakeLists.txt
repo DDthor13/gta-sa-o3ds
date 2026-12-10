@@ -10,6 +10,7 @@ endif()
 add_library(gtasa_texcache STATIC
   ${ROOT}/port/3ds/texcache/texcache_convert.cpp
   ${ROOT}/port/3ds/texcache/texcache_pack.cpp
+  ${ROOT}/port/3ds/texcache/texcache_generate.cpp
   ${ROOT}/thirdparty/rg_etc1/rg_etc1.cpp)
 set_property(TARGET gtasa_texcache PROPERTY CXX_STANDARD 98)
 target_compile_options(gtasa_texcache PRIVATE -ffp-contract=off)
