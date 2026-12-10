@@ -27,6 +27,7 @@
 #include "input_script_3ds.h"
 #include "persistence_3ds.h"
 #include "render_3ds.h"
+#include "startup_3ds.h"
 #include "stream_counters_3ds.h"
 #include "repeatable_3ds.h"
 #include "texcache_generate_3ds.h"
@@ -93,6 +94,8 @@ bool PortTestStreamLegacyRequested();
 // task-6.70: untimed nodes timed whole
 bool PortTestDrawCostWholeRequested();
 bool PortTestRepeatableRequested();
+// task-6.91: the PC's two vendor logos
+bool PortPcLogosRequested();
 int PortReadDrawDistanceFile(char *text, unsigned size);
 int PortReadVehicleLodFile(char *text, unsigned size);
 bool PortTestVehicleFarWheelsRequested();
@@ -135,6 +138,8 @@ bool testSkipPress;
 bool testCutsceneLogged;
 bool testControlLogged;
 int testControlFrames;
+// task-6.91: control frames for the start-up table
+int startupControlFrames;
 CRunningScript *testScript;
 Int32 testScriptEnd;
 // task-7.9: scripted input from player control
@@ -371,6 +376,10 @@ void TestSkipUpdate()
                    CWorld::Players[0].PlayerState == CPlayerInfo::PLAYERSTATE_PLAYING && FindPlayerPed();
     testControlFrames = control ? testControlFrames + 1 : 0;
     if (testControlFrames == CONTROL_FRAMES && !testControlLogged) {
+        // task-6.91: table first, so the marker outlives rotation
+        // - the table's burst could rotate the log
+        if (PortStartupOpen())
+            PortStartupReport();
         PortDiagEvent("test switch", "player control");
         testControlLogged = true;
         // task-7.9: script time starts here
@@ -381,6 +390,26 @@ void TestSkipUpdate()
         testInputClock = 0;
         testInputStep = -1;
     }
+}
+
+// task-6.91: the start-up table ends at player control
+// - test runs: when the skip test logs control
+// - otherwise: the same test without the skips
+void StartupControlUpdate()
+{
+    if (!PortStartupOpen())
+        return;
+    bool control = testControlLogged;
+    if (!testSkip) {
+        bool disabled = CPad::GetPad(0)->IsDisabled();
+        bool held = !CCutsceneMgr::IsCutsceneRunning() && !CCutsceneMgr::IsCutsceneProcessing() &&
+                    !ScriptedCutsceneScript() && !disabled && TheCamera.GetScreenFadeStatus() == CLEAR_SCREEN &&
+                    CWorld::Players[0].PlayerState == CPlayerInfo::PLAYERSTATE_PLAYING && FindPlayerPed();
+        startupControlFrames = held ? startupControlFrames + 1 : 0;
+        control = startupControlFrames == CONTROL_FRAMES;
+    }
+    if (control)
+        PortStartupReport();
 }
 
 // task-6.46: freezes the game, picks each frame's path
@@ -904,8 +933,17 @@ void CJoySticks::ClearJoyInfo(int index)
 char *InitUserDirectories()
 {
     snprintf(userPath, sizeof(userPath), "%s", PortGameUserDirectory());
-    PortMakeUserDirectories();
-    PortPersistRecoverUserFiles();
+    // task-6.91: superseded, on every call
+    // PortMakeUserDirectories();
+    // PortPersistRecoverUserFiles();
+    // Once a run; the game calls this often
+    // - a later save recovers its own file first
+    static bool prepared;
+    if (!prepared) {
+        prepared = true;
+        PortMakeUserDirectories();
+        PortPersistRecoverUserFiles();
+    }
     return userPath;
 }
 
@@ -1246,6 +1284,8 @@ extern "C" BOOL WINAPI SetCursorPos(int, int)
 int main(int, char **)
 {
     osSetSpeedupEnable(true);
+    // task-6.91: first stage of the start-up table
+    PortStartupMark("system and data directory");
     bool firstRun = true;
     bool menuMemoryLogged = false;
     RwV2d pos;
@@ -1330,6 +1370,13 @@ int main(int, char **)
     if (repeatable)
         PortDiagEvent("test switch", "repeatable");
     PortRepeatableSet(repeatable);
+    // task-6.91: vendor logos only with the marker
+    // - decision-22
+    bool pcLogos = PortPcLogosRequested();
+    if (pcLogos)
+        PortDiagEvent("test switch", "pc logos");
+    // task-8.33: set by a new game's load
+    bool repeatableStart = false;
     // task-8.7: optional draw distance scale
     char drawDistanceFile[32];
     bool drawDistanceFound = PortReadDrawDistanceFile(drawDistanceFile, sizeof(drawDistanceFile)) >= 0;
@@ -1361,6 +1408,7 @@ int main(int, char **)
     if (linesHalfRate)
         PortDiagEvent("test switch", "lines half rate");
     PortLinesHalfRateSet(linesHalfRate);
+    PortStartupMark("rsINITIALIZE");
     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR) {
         PortDiagFailure("startup initialize", "rsINITIALIZE", 0);
         return 1;
@@ -1370,12 +1418,14 @@ int main(int, char **)
     ControlsManager.InitDefaultControlConfiguration();
     ControlsManager.InitDefaultControlConfigMouse(MousePointerStateHelper.GetMouseSetUp(),
                                                   FrontEndMenuManager.m_ControlMethod == 0);
+    PortStartupMark("rsRWINITIALIZE");
     if (!RsEventHandler(rsRWINITIALIZE, PsGlobal.m_field0)) {
         PortDiagFailure("startup initialize", "rsRWINITIALIZE", 0);
         RsEventHandler(rsTERMINATE, NULL);
         return 1;
     }
 
+    PortStartupMark("settings and controls");
     PortDiagScreenReset();
     PortMemorySnapshot("renderer");
     RwRect rect = {0, 0, RsGlobal.screenWidth, RsGlobal.screenHeight};
@@ -1409,16 +1459,25 @@ int main(int, char **)
 
             switch (gGameState) {
             case GS_START_UP:
-                CLoadingScreen::LoadSplashes(true, false);
-                CLoadingScreen::Init(true, true);
-                CLoadingScreen::DoPCTitleFadeIn();
-                CLoadingScreen::DoPCTitleFadeOut();
-                CLoadingScreen::Shutdown(false);
-                CLoadingScreen::LoadSplashes(true, true);
-                CLoadingScreen::Init(true, true);
-                CLoadingScreen::DoPCTitleFadeIn();
-                CLoadingScreen::DoPCTitleFadeOut();
-                CLoadingScreen::Shutdown(false);
+                // task-6.91: the logos only with pc-logos
+                // - decision-22; the title loads loadscs.txd
+                if (pcLogos) {
+                    PortStartupMark("logo 1 splashes");
+                    CLoadingScreen::LoadSplashes(true, false);
+                    PortStartupMark("logo 1 fades");
+                    CLoadingScreen::Init(true, true);
+                    CLoadingScreen::DoPCTitleFadeIn();
+                    CLoadingScreen::DoPCTitleFadeOut();
+                    CLoadingScreen::Shutdown(false);
+                    PortStartupMark("logo 2 splashes");
+                    CLoadingScreen::LoadSplashes(true, true);
+                    PortStartupMark("logo 2 fades");
+                    CLoadingScreen::Init(true, true);
+                    CLoadingScreen::DoPCTitleFadeIn();
+                    CLoadingScreen::DoPCTitleFadeOut();
+                    CLoadingScreen::Shutdown(false);
+                }
+                PortStartupMark("movie states");
                 gGameState = GS_INIT_LOGO_MPEG;
                 break;
             case GS_INIT_LOGO_MPEG:
@@ -1437,10 +1496,14 @@ int main(int, char **)
                 break;
             case GS_INIT_ONCE:
                 PortDiagEvent("state", "GS_INIT_ONCE");
+                PortStartupMark("title splashes");
                 CLoadingScreen::Init(true, false);
+                PortStartupMark("title fade in");
                 CLoadingScreen::DoPCTitleFadeIn();
+                PortStartupMark("essentials after RW");
                 if (!CGame::InitialiseEssentialsAfterRW())
                     RsGlobal.quit = TRUE;
+                PortStartupMark("core data after RW");
                 CGame::InitialiseCoreDataAfterRW();
                 PortMemorySnapshot("init");
                 gGameState = GS_INIT_FRONTEND;
@@ -1451,9 +1514,12 @@ int main(int, char **)
                 gGameState = GS_FRONTEND;
                 PortDiagEvent("state", "GS_FRONTEND");
                 PortMemorySnapshot("frontend");
+                PortStartupMark("title fade out");
                 CLoadingScreen::DoPCTitleFadeOut();
+                PortStartupMark("splash release");
                 CLoadingScreen::Shutdown(false);
                 PortMemorySnapshot("splash release");
+                PortStartupMark("menu");
                 break;
             case GS_FRONTEND:
                 RsEventHandler(rsFRONTENDIDLE, NULL);
@@ -1484,17 +1550,31 @@ int main(int, char **)
                 } else
                     break;
             case GS_INIT_PLAYING_GAME:
+                PortStartupMark("loading tune");
                 AudioEngine.StartLoadingTune();
                 InitialiseGame();
                 gGameState = GS_PLAYING_GAME;
                 PortDiagEvent("state", "GS_PLAYING_GAME");
                 PortMemorySnapshot("playing");
                 FrontEndMenuManager.m_MainMenu = false;
+                PortStartupMark("audio after loading");
                 AudioEngine.InitialisePostLoading();
+                PortStartupMark("intro to control");
+                repeatableStart = PortRepeatable();
                 break;
             case GS_PLAYING_GAME:
+                // task-8.33: repeatable play starts from fixed state
+                // - first frame of the game: generator seeded
+                // - snap counters restart, the load's presents left out
+                // - the population forms later, before player control
+                if (repeatableStart) {
+                    repeatableStart = false;
+                    CGeneral::SetRandomSeed(PortRepeatableSeed(2));
+                    PortCountersSnap("-");
+                }
                 if (testSkip)
                     TestSkipUpdate();
+                StartupControlUpdate();
                 // task-7.13: scripted warps and snaps
                 if (testInputActive)
                     TestInputCommandUpdate();

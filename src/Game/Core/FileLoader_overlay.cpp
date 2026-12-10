@@ -75,6 +75,8 @@ typedef struct
 #include "Main.h"
 #ifdef PLATFORM_3DS
 #include "texcache_3ds.h"
+// task-6.91: start-up split by stage
+#include "startup_3ds.h"
 #endif
 
 void MatchAllModelStrings();
@@ -3047,6 +3049,8 @@ void CFileLoader::LoadLevel(const char *pDatFilename)
     if (startedLoadingIPLs)
     {
 #ifdef PLATFORM_3DS
+        // task-6.91: the level's tail, its own stage
+        PortStartupMark("remaining IPLs");
         // task-6.47: check and replay around the remaining IPLs
         CColAccel::beginRemainingIpls();
         CIplStore::LoadAllRemainingIpls();

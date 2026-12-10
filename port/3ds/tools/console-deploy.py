@@ -150,6 +150,7 @@ SWITCHES = {
     "texcache-core1": ("marker", "texture cache generation adds a worker on core 1"),
     "draw-cost-whole": ("marker", "times every world node whole for the draw cost lines"),
     "repeatable": ("marker", "fixed seeds, frame step and streaming; scripted snaps freeze the game"),
+    "pc-logos": ("marker", "shows the PC's two vendor logos before the title, as the PC game does"),
     "skin-inline": ("marker", "skins on the main thread, no core 2 worker"),
     "skin-verify": ("marker", "checks each skin job against inline skinning"),
     "skin-join-draw": ("marker", "joins skin jobs at each draw, not at submission"),

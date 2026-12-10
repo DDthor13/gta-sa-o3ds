@@ -5,6 +5,7 @@
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
 #include "repeatable_3ds.h"
+#include "startup_3ds.h"
 #include "threads_3ds.h"
 #include "IOP/cdstream/CdStream.h"
 
@@ -214,7 +215,9 @@ int CdStreamOpen(const char *filename, bool)
             break;
     if (i == MAX_CDIMAGES)
         return 0;
-    FILE *file = gtasa_fopen(ResolvePath(filename).c_str(), "rb");
+    // task-6.91: superseded, resolved twice before the open
+    // FILE *file = gtasa_fopen(ResolvePath(filename).c_str(), "rb");
+    FILE *file = gtasa_fopen(filename, "rb");
     if (!file) {
         PortDiagFailure("cd open", filename, errno);
         return 0;
@@ -285,8 +288,12 @@ int CdStreamSync(int cid)
         return CDSTREAM_STATUS_READ_ERROR;
     LightLock_Lock(&lock);
     Channel &channel = channels[cid];
+    // task-6.91: main thread time waiting for reads
+    unsigned long long waitStart = channel.size ? PortStartupNow() : 0;
     while (channel.size)
         CondVar_Wait(&done, &lock);
+    if (waitStart)
+        PortStartupWaited(PORT_STARTUP_WAIT_READER, PortStartupNow() - waitStart);
     channel.loading = false;
     int error = channel.error;
     LightLock_Unlock(&lock);

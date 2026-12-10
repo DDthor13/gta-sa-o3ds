@@ -265,6 +265,7 @@ add_library(gtasa_platform OBJECT
   source/colcache_3ds.cpp
   source/playercache_3ds.cpp
   source/etc1_bench_3ds.cpp
+  source/startup_3ds.cpp
   source/ctru_abi_3ds.c
   ${LINUX_PORT}/platform/crt.c
   ${LINUX_PORT}/stubs/movie_null.cpp
@@ -321,6 +322,12 @@ add_dependencies(gtasa-3ds-link gtasa_3ds_abi_check)
 # task-5.11: enum crossings are audited, see platform-inventory.md
 target_link_options(gtasa-3ds-link PRIVATE -Wl,--no-undefined -Wl,--no-enum-size-warning -Wl,-Map,gtasa-3ds-link.map
   -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free -Wl,--wrap=memalign)
+# task-6.91: card calls timed for the start-up table
+if(GTASA_3DS_COUNTERS)
+  target_link_options(gtasa-3ds-link PRIVATE
+    -Wl,--wrap=FSFILE_Read -Wl,--wrap=FSFILE_Write -Wl,--wrap=FSUSER_OpenFile -Wl,--wrap=FSFILE_Close
+    -Wl,--wrap=FSFILE_GetSize -Wl,--wrap=FSUSER_OpenDirectory -Wl,--wrap=FSDIR_Read -Wl,--wrap=FSDIR_Close)
+endif()
 target_link_directories(gtasa-3ds-link PRIVATE $ENV{DEVKITPRO}/libctru/lib)
 target_link_libraries(gtasa-3ds-link PRIVATE citro3d ctru m)
 # task-8.36: superseded, no icon in the 3dsx

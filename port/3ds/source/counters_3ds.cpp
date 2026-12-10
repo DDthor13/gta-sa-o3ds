@@ -11,6 +11,7 @@
 #include "diagnostics_screen_3ds.h"
 #include "memory_3ds.h"
 #include "render_stage_3ds.h"
+#include "startup_3ds.h"
 #include "stream_counters_3ds.h"
 #include "threads_3ds.h"
 #include "update_stage_3ds.h"
@@ -2017,6 +2018,8 @@ void PortCountersFrameBegin(unsigned long long start, unsigned long long synced,
     sample.renderSince = begun;
     sample.totals.sync += synced - start;
     sample.totals.gpuWait += begun - synced;
+    // task-6.91: pacing and GPU waits per start-up stage
+    PortStartupWaited(PORT_STARTUP_WAIT_PRESENT, begun - start);
     if (gpuDrawMs > 0.0f)
         sample.totals.gpuDrawUs += (unsigned long long)(gpuDrawMs * 1000.0f);
 }
@@ -2034,6 +2037,7 @@ void PortCountersFramePresent(unsigned long long ending, unsigned long long ende
     // sample.totals.end += ended - ending;
     sample.totals.end += ended - ending - latchWait;
     sample.totals.sync += latchWait;
+    PortStartupWaited(PORT_STARTUP_WAIT_LATCH, latchWait);
     sample.totals.commandBytes += commandBytes;
     if (commandBytes > sample.totals.commandPeak)
         sample.totals.commandPeak = commandBytes;
@@ -2905,6 +2909,8 @@ void PortCountersFrameEnd()
         longest = t;
     // task-6.34: histogram and slow-frame breakdown
     StreamFrameEnd(t);
+    // task-6.91: card and waits of slow start-up frames
+    PortStartupFrame(t.frame);
     Add(screen, t);
     Add(logged, t);
     Add(snapped, t);
@@ -3049,6 +3055,31 @@ unsigned long Percentile(const StreamTotals &s, unsigned percent)
     return 0;
 }
 
+// task-6.91: the frame's two largest update stages
+// - " top=name:ms,name:ms", or empty without the stages
+void TopStages(const Totals &t, char *text, size_t size)
+{
+    text[0] = '\0';
+#ifdef GTASA_3DS_UPDATE_STAGES
+    int first = 0;
+    int second = 1;
+    for (int stage = 1; stage < PORT_UPDATE_STAGES; stage++) {
+        if (t.updateStage[stage] > t.updateStage[first]) {
+            second = first;
+            first = stage;
+        } else if (stage != first && (second == first || t.updateStage[stage] > t.updateStage[second]))
+            second = stage;
+    }
+    char v[2][12];
+    snprintf(text, size, " top=%s:%s,%s:%s", STAGE_NAMES[first],
+             Ms(v[0], (unsigned long)TicksToUs(t.updateStage[first])), STAGE_NAMES[second],
+             Ms(v[1], (unsigned long)TicksToUs(t.updateStage[second])));
+#else
+    (void)t;
+    (void)size;
+#endif
+}
+
 void StreamFrameEnd(const Totals &t)
 {
     StreamTotals &s = streamTotals;
@@ -3097,17 +3128,21 @@ void StreamFrameEnd(const Totals &t)
         return;
     s.slowLines++;
     char v[10][12];
-    char detail[240];
+    // task-6.91: superseded, no room for the top stages
+    // char detail[240];
+    char detail[300];
+    char top[64];
+    TopStages(t, top, sizeof(top));
     snprintf(detail, sizeof(detail),
              "frame=%s update=%s render=%s end=%s convert=%ux%s max=%s/%s inst=%ux%s evict=%s sync=%s tex=%s "
-             "req=%u oldest=%u",
+             "req=%u oldest=%u%s",
              Ms(v[0], (unsigned long)us), Ms(v[1], (unsigned long)TicksToUs(t.update)),
              Ms(v[2], (unsigned long)TicksToUs(t.render)), Ms(v[3], (unsigned long)TicksToUs(t.end)), f.converted,
              Ms(v[4], (unsigned long)TicksToUs(f.convertTicks)), Ms(v[5], (unsigned long)TicksToUs(f.maxConvert)),
              f.converted ? STREAM_KIND_NAMES[f.maxKind] : "-", f.instanced,
              Ms(v[6], (unsigned long)TicksToUs(f.instanceTicks)), Ms(v[7], (unsigned long)TicksToUs(f.evictTicks)),
              Ms(v[8], (unsigned long)TicksToUs(f.syncTicks)),
-             Ms(v[9], (unsigned long)TicksToUs(t.cost[PORT_COST_TEXTURE])), f.requested, f.oldestMs);
+             Ms(v[9], (unsigned long)TicksToUs(t.cost[PORT_COST_TEXTURE])), f.requested, f.oldestMs, top);
     PortDiagReport("stream slow", detail);
 }
 
