@@ -1,0 +1,11 @@
+# Test input script: the file system objects the game holds. The
+# player-control lines give the files and directories held then, with
+# their names ('fs objects: control', 'fs objects: held'). After 5 s
+# standing, fsprobe opens one existing file until an open is refused
+# or 128 are held, closes them, and logs the count and the result
+# ('fs objects: probe held=N/128 result=...'). quit ends the run.
+# Use: console-deploy.py --script FILE, or emulator-run.py
+#      --hold-until 'clean exit' --input-script FILE.
+0      -
+5000   fsprobe
+7000   quit

@@ -111,5 +111,21 @@ enum MemOp { MEMOP_FREE = 1 };
 enum MemPerm { MEMPERM_NONE = 0 };
 extern "C" Result svcControlMemory(u32 *addr_out, u32 addr0, u32 addr1, u32 size, MemOp op, MemPerm perm);
 extern "C" void svcExitProcess() __attribute__((noreturn));
+// task-8.60: file system objects and result fields
+#define R_LEVEL(res) (((res) >> 27) & 0x1F)
+#define R_SUMMARY(res) (((res) >> 21) & 0x3F)
+#define R_MODULE(res) (((res) >> 10) & 0xFF)
+#define R_DESCRIPTION(res) ((res) & 0x3FF)
+enum { RS_OUTOFRESOURCE = 3, RS_NOTFOUND = 4 };
+enum FS_PathType { PATH_INVALID = 0, PATH_EMPTY = 1, PATH_BINARY = 2, PATH_ASCII = 3, PATH_UTF16 = 4 };
+enum FS_ArchiveID { ARCHIVE_SDMC = 9 };
+enum { FS_OPEN_READ = 1 };
+typedef struct { FS_PathType type; u32 size; const void *data; } FS_Path;
+typedef u64 FS_Archive;
+extern "C" FS_Path fsMakePath(FS_PathType type, const void *path);
+extern "C" Result FSUSER_OpenArchive(FS_Archive *archive, FS_ArchiveID id, FS_Path path);
+extern "C" Result FSUSER_CloseArchive(FS_Archive archive);
+#define CUR_THREAD_HANDLE 0xFFFF8000
+extern "C" Result svcGetThreadPriority(s32 *out, Handle handle);
 
 #endif

@@ -17,6 +17,7 @@
 #include "diagnostics_3ds.h"
 #include "draw_distance_3ds.h"
 #include "draw_passes_3ds.h"
+#include "fs_objects_3ds.h"
 #include "vertex_path_3ds.h"
 #include "gamma_3ds.h"
 #include "vehicle_lod_3ds.h"
@@ -1021,6 +1022,9 @@ void TestInputCommandUpdate()
             break;
         case PORT3DS_SCRIPT_TRAFFIC:
             TestInputTraffic(ped, step.args[0] != 0);
+            break;
+        case PORT3DS_SCRIPT_FS_PROBE:
+            PortFsProbe();
             break;
         case PORT3DS_SCRIPT_QUIT:
             // task-5.13: the loop ends as on Home

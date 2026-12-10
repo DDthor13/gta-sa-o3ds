@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "diagnostics_3ds.h"
+#include "fs_objects_3ds.h"
 
 namespace {
 
@@ -371,6 +372,8 @@ extern "C" Result __wrap_FSFILE_Write(Handle handle, u32 *bytesWritten, u64 offs
 
 extern "C" Result __wrap_FSFILE_Close(Handle handle)
 {
+    // task-8.60: out of the table before the close
+    PortFsClosing(PORT_FS_FILE, handle);
     TIMED_CALL(CALL_CLOSE, __real_FSFILE_Close(handle));
 }
 
@@ -381,7 +384,18 @@ extern "C" Result __wrap_FSFILE_GetSize(Handle handle, u64 *size)
 
 extern "C" Result __wrap_FSUSER_OpenDirectory(Handle *out, FS_Archive archive, FS_Path path)
 {
-    TIMED_CALL(CALL_DIR, __real_FSUSER_OpenDirectory(out, archive, path));
+    // task-8.60: superseded, timed only
+    // TIMED_CALL(CALL_DIR, __real_FSUSER_OpenDirectory(out, archive, path));
+    unsigned long long start = svcGetSystemTick();
+    Result result = __real_FSUSER_OpenDirectory(out, archive, path);
+    if (started && !closed)
+        Count(CALL_DIR, 0, start);
+    // task-8.60: held, or the refusal reported
+    if (R_SUCCEEDED(result))
+        PortFsOpened(PORT_FS_DIRECTORY, *out, path);
+    else
+        PortFsRefused(PORT_FS_DIRECTORY, result, path);
+    return result;
 }
 
 extern "C" Result __wrap_FSDIR_Read(Handle handle, u32 *entriesRead, u32 entryCount, FS_DirectoryEntry *entries)
@@ -391,6 +405,8 @@ extern "C" Result __wrap_FSDIR_Read(Handle handle, u32 *entriesRead, u32 entryCo
 
 extern "C" Result __wrap_FSDIR_Close(Handle handle)
 {
+    // task-8.60: out of the table before the close
+    PortFsClosing(PORT_FS_DIRECTORY, handle);
     TIMED_CALL(CALL_DIR, __real_FSDIR_Close(handle));
 }
 
@@ -401,6 +417,11 @@ extern "C" Result __wrap_FSUSER_OpenFile(Handle *out, FS_Archive archive, FS_Pat
     Result result = __real_FSUSER_OpenFile(out, archive, path, openFlags, attributes);
     if (started && !closed)
         Count(CALL_OPEN, 0, start, R_FAILED(result));
+    // task-8.60: held, or the refusal reported
+    if (R_SUCCEEDED(result))
+        PortFsOpened(PORT_FS_FILE, *out, path);
+    else
+        PortFsRefused(PORT_FS_FILE, result, path);
     return result;
 }
 
@@ -493,6 +514,8 @@ void PortStartupReport()
         snprintf(detail, sizeof(detail), "%d stages merged into the last row", stagesMerged);
         PortDiagReport("startup total", detail);
     }
+    // task-8.60: objects held at player control
+    PortFsReport("control");
 }
 
 #endif

@@ -72,6 +72,21 @@ target_compile_definitions(counters_coll_3ds_test PRIVATE GTASA_3DS_COUNTERS=1 G
 target_include_directories(counters_coll_3ds_test PRIVATE stubs ../include ../source)
 add_test(NAME counters_coll_3ds COMMAND counters_coll_3ds_test)
 
+# task-8.60: held file system objects
+add_executable(fs_objects_3ds_test fs_objects_3ds.cpp ../source/fs_objects_3ds.cpp)
+target_compile_features(fs_objects_3ds_test PRIVATE cxx_std_98)
+target_compile_definitions(fs_objects_3ds_test PRIVATE GTASA_3DS_COUNTERS=1)
+target_include_directories(fs_objects_3ds_test PRIVATE stubs ../include ../source)
+add_test(NAME fs_objects_3ds COMMAND fs_objects_3ds_test)
+
+# task-8.60: no image directory from an unopened file
+add_executable(directory_3ds_test directory_3ds.cpp ../../../src/Game/Core/Directory.cpp)
+target_compile_features(directory_3ds_test PRIVATE cxx_std_98)
+target_compile_definitions(directory_3ds_test PRIVATE PLATFORM_3DS __int64=long\ long _stricmp=strcasecmp)
+target_compile_options(directory_3ds_test PRIVATE -include strings.h)
+target_include_directories(directory_3ds_test PRIVATE ../../../src/Game)
+add_test(NAME directory_3ds COMMAND directory_3ds_test)
+
 add_executable(diagnostics_3ds_test diagnostics_3ds.cpp ../source/diagnostics_3ds.cpp)
 target_compile_features(diagnostics_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(diagnostics_3ds_test PRIVATE GTASA_3DS_LOG_SIZE_LIMIT=32768)

@@ -484,6 +484,15 @@ static void CheckQuit()
     CHECK(Port3dsParseInputScript("0 quit 1\n", &script) == 1);
 }
 
+// task-8.60: fsprobe takes no argument
+static void CheckFsProbe()
+{
+    CHECK(Port3dsParseInputScript("0 fsprobe\n10 FSPROBE\n", &script) == 0);
+    CHECK(script.count == 2 && script.steps[0].command == PORT3DS_SCRIPT_FS_PROBE &&
+          script.steps[1].command == PORT3DS_SCRIPT_FS_PROBE && script.steps[1].time == 10);
+    CHECK(Port3dsParseInputScript("0 fsprobe 128\n", &script) == 1);
+}
+
 int main()
 {
     CheckCommands();
@@ -497,6 +506,7 @@ int main()
     CheckGpuCost();
     CheckVertexPath();
     CheckQuit();
+    CheckFsProbe();
     CheckSteer();
     CheckPace();
     CheckParse();

@@ -96,6 +96,8 @@ void EmptyScriptFunction2() // real name unknown: an empty function nothing call
 #ifdef PLATFORM_3DS
 // task-6.91: slow commands before player control
 #include "startup_3ds.h"
+// task-8.60: the port's failure report
+void PortDiagFailure(const char *operation, const char *path, int error);
 #endif
 
 // The numbers left bare in this file (#4452) are Android's literals too: the mission cleanup's defaults (fires spread
@@ -3334,8 +3336,19 @@ void CTheScripts::Init()
     {
         CFileMgr::SetDir("data\\script");
         s_native id = CFileMgr::OpenFile("main.scm", "rb");
-        CFileMgr::Read(id, (char *)ScriptSpace, SIZE_MAIN_SCRIPT);
-        CFileMgr::CloseFile(id);
+        // task-8.60: superseded, read whether or not it opened
+        // CFileMgr::Read(id, (char *)ScriptSpace, SIZE_MAIN_SCRIPT);
+        // CFileMgr::CloseFile(id);
+        if (id > 0)
+        {
+            CFileMgr::Read(id, (char *)ScriptSpace, SIZE_MAIN_SCRIPT);
+            CFileMgr::CloseFile(id);
+        }
+#ifdef PLATFORM_3DS
+        // task-8.60: reported, not read
+        else
+            PortDiagFailure("main script read without open", "data\\script\\main.scm", 0);
+#endif
     }
 
     CFileMgr::SetDir("");
