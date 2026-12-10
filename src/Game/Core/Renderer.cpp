@@ -484,17 +484,30 @@ void CRenderer::RenderEverythingBarRoads()
         RenderOneNonRoad(pEntity);
     }
 
+#ifdef PLATFORM_3DS
+    // task-6.71: the far models' camera pairs
+    unsigned long long cameraSpan = PortVisibilitySpanBegin(PORT_SPAN_CAMERA);
+#endif
     float oldZShift = Scene.camera->zShift;
     RwCameraEndUpdate(Scene.camera);
     Scene.camera->zShift += gfLodZShift;
     RwCameraBeginUpdate(Scene.camera);
+#ifdef PLATFORM_3DS
+    PortVisibilitySpanEnd(PORT_SPAN_CAMERA, cameraSpan);
+#endif
 
     for (int32 i = 0; i < ms_nNoOfVisibleLods; i++)
         RenderOneNonRoad(ms_aVisibleLodPtrs[i]);
 
+#ifdef PLATFORM_3DS
+    cameraSpan = PortVisibilitySpanBegin(PORT_SPAN_CAMERA);
+#endif
     RwCameraEndUpdate(Scene.camera);
     Scene.camera->zShift = oldZShift;
     RwCameraBeginUpdate(Scene.camera);
+#ifdef PLATFORM_3DS
+    PortVisibilitySpanEnd(PORT_SPAN_CAMERA, cameraSpan);
+#endif
 }
 
 void CRenderer::RenderFirstPersonVehicle()
@@ -635,6 +648,15 @@ PortEntityScope PortEnterEntity(CEntity *pEntity)
 {
     if (!PortVisibilityCounting())
         return PortVisibilityEnter(NULL, NULL, PORT_ENTITY_REST, 0.0f);
+    // task-6.71: this call's cost, sampled
+    unsigned long long span = PortVisibilitySpanBegin(PORT_SPAN_ENTER);
+    // task-6.71: nested call, scope unchanged
+    // - CEntity::Render inside RenderOneNonRoad
+    if (PortVisibilityEntered(pEntity)) {
+        PortEntityScope same = PortVisibilityEnter(pEntity, NULL, PORT_ENTITY_REST, 0.0f);
+        PortVisibilitySpanEnd(PORT_SPAN_ENTER, span);
+        return same;
+    }
     PortEntityClass entityClass = PORT_ENTITY_DETAIL;
     if (pEntity->GetIsTypePed())
         entityClass = PORT_ENTITY_CHARACTER;
@@ -653,6 +675,7 @@ PortEntityScope PortEnterEntity(CEntity *pEntity)
         PortVisibilityVehicleDistance((pEntity->GetPosition() - TheCamera.GetPosition()).Magnitude(),
                                       pEntity->GetModelIndex(), pVehicleInfo->GetGameName());
     }
+    PortVisibilitySpanEnd(PORT_SPAN_ENTER, span);
     return outer;
 }
 #endif
