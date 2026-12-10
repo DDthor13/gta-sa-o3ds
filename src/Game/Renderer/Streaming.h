@@ -318,6 +318,8 @@ public:
     static bool ContinueTxdParts(int32 ch, int32 slot);
     static void RequestModelWithHint(int32 index, int32 flags, int32 hint);
     static void RequestModelInView(int32 index, float metres);
+    // task-8.49: model channel reading it, or -1
+    static int32 ChannelOf(int32 index);
 #endif
     static void RetryLoadFile(int32 ch);
     static void StreamOneNewCar();
