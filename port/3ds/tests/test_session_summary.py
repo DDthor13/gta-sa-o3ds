@@ -57,6 +57,19 @@ FAILURES = """[10] cd read failed errno=5 path=models\\gta3.img
 [16] startup failed: data directory
 [17] failure detail limit reached; later unique failures suppressed
 """
+DUMP_PAGE = """== crash_dump_00000002.dmp (148 bytes) ==
+exception data abort
+process name gtasa
+title id 000400000F8A5A00
+fault address 0x000001DE (read)
+pc 0x00001010 crash | game.c:10
+"""
+OTHER_DUMP_PAGE = """== crash_dump_00000003.dmp (148 bytes) ==
+exception data abort
+process name other
+title id 0004000000012300
+other process: not this title
+"""
 
 
 def window(n, frame, fps, slow=0, heap=10000, linear=20000, maximum=None, update=10000, at=0, pos="1,2,3", label=""):
@@ -77,6 +90,12 @@ def logs(root, name, **files):
     for key, text in files.items():
         (directory / key.replace("__", ".prev.").replace("_", ".")).write_text(text)
     return directory
+
+
+def dump_page(directory, name="crash_dump_00000002.dmp", text=DUMP_PAGE):
+    folder = Path(directory) / "dumps"
+    folder.mkdir(exist_ok=True)
+    (folder / (name + ".txt")).write_text(text)
 
 
 def sections_of(path, limit=24):
@@ -687,6 +706,37 @@ class SyntheticTests(unittest.TestCase):
         rows = self.sections("[1] build: a 3dsx\n")["Faults"]
         self.assertEqual((rows["faults"].value, rows["warnings (file open, errno 2)"].value), (0, 0))
 
+    def test_a_dump_of_this_title_marks_the_missing_exit_as_a_fault(self):
+        directory = logs(self.root, "dump", headless_log="[1] startup: x\n")
+        dump_page(directory)
+        _, sections = sections_of(directory)
+        self.assertEqual(sections["Session"]["exit"].text,
+                         "absent (no exit requested line); ended by a fault, crash_dump_00000002.dmp")
+        faults = sections["Faults"]
+        self.assertEqual(faults["fault dumps"].value, 1)
+        self.assertEqual(faults["  crash_dump_00000002.dmp"].text,
+                         "data abort, fault address 0x000001DE (read), pc 0x00001010 crash | game.c:10")
+
+    def test_an_exit_line_wins_over_a_dump_page(self):
+        directory = logs(self.root, "exit", headless_log="[1] startup: x\n[2] exit requested: Home\n")
+        dump_page(directory)
+        _, sections = sections_of(directory)
+        self.assertEqual(sections["Session"]["exit"].text, "Home")
+        self.assertEqual(sections["Faults"]["fault dumps"].value, 1)
+
+    def test_a_dump_of_another_process_does_not_mark_the_exit(self):
+        directory = logs(self.root, "other", headless_log="[1] startup: x\n")
+        dump_page(directory, "crash_dump_00000003.dmp", OTHER_DUMP_PAGE)
+        _, sections = sections_of(directory)
+        self.assertEqual(sections["Session"]["exit"].shown(), "absent (no exit requested line)")
+        faults = sections["Faults"]
+        self.assertEqual(faults["fault dumps"].value, 1)
+        self.assertEqual(faults["  crash_dump_00000003.dmp"].text, "other process other")
+
+    def test_a_folder_without_dumps_names_the_absent_directory(self):
+        rows = self.sections("[1] startup: x\n")["Faults"]
+        self.assertEqual(rows["fault dumps"].shown(), "absent (no dumps directory)")
+
     def test_lines_without_a_stamp_show_in_the_session_block_only_when_there_are_some(self):
         rows = self.sections("[1] startup: x\nlost\n[2] startup: y\n")["Session"]
         self.assertEqual((rows["lines without a stamp"].text, rows["lines without a stamp"].value), ("1", 1))
@@ -1078,6 +1128,18 @@ class PairTests(unittest.TestCase):
         self.assertEqual(self.cells(page, "Texture cache", "image")[:2], ["image", "image=5"])
         self.assertEqual(self.cells(page, "Texture cache", "image")[2], "absent")
         self.assertEqual(self.cells(page, "Switches", "texcache-off"), ["texcache-off", "absent", "set"])
+
+    def test_dump_rows_sit_side_by_side_with_an_absent_directory(self):
+        first = logs(self.temp.name, "dump-a", native_log="[1] startup: x\n")
+        second = logs(self.temp.name, "dump-b", native_log="[1] startup: x\n")
+        dump_page(first)
+        page = self.page(first, second)
+        self.assertEqual(self.cells(page, "Faults", "fault dumps")[:3], ["fault dumps", "1", "absent"])
+        self.assertEqual(self.cells(page, "Faults", "crash_dump_00000002.dmp"),
+                         ["crash_dump_00000002.dmp", "data abort, fault address 0x000001DE (read), "
+                          "pc 0x00001010 crash | game.c:10", "absent"])
+        self.assertEqual(self.cells(page, "Session", "exit")[:3],
+                         ["exit", "absent (no exit requested line); ended by a fault, crash_dump_00000002.dmp", "absent"])
 
     def test_a_missing_kind_row_beside_no_row_is_not_repeated(self):
         page = self.page(self.tour, self.nocache)

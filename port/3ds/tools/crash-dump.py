@@ -2,6 +2,8 @@
 """Decode an ARM11 exception dump and resolve its code addresses."""
 
 import argparse
+import contextlib
+import io
 import os
 from pathlib import Path
 import shutil
@@ -227,6 +229,27 @@ def print_dump(path, decoded, options, text=None):
         print("thumb state: return addresses not checked")
 
 
+def page(path, elf=None, addr2line=None, title=None):
+    options = argparse.Namespace(elf=elf, addr2line=addr2line, title=title)
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        text = None
+        if elf:
+            try:
+                text = text_section(elf)
+            except (OSError, ValueError) as error:
+                print(f"crash-dump: {elf}: {error}")
+                return output.getvalue(), False
+        try:
+            decoded = decode(Path(path).read_bytes())
+        except (OSError, ValueError) as error:
+            reason = error.strerror if isinstance(error, OSError) and error.strerror else str(error)
+            print(f"{path}: not a readable dump: {reason}")
+            return output.getvalue(), False
+        print_dump(path, decoded, options, text)
+    return output.getvalue(), True
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dumps", nargs="+", metavar="DUMP")
@@ -244,15 +267,9 @@ def main(argv=None):
             return 1
     failed = False
     for name in options.dumps:
-        try:
-            data = Path(name).read_bytes()
-            decoded = decode(data)
-        except (OSError, ValueError) as error:
-            reason = error.strerror if isinstance(error, OSError) and error.strerror else str(error)
-            print(f"{name}: not a readable dump: {reason}")
-            failed = True
-            continue
-        print_dump(name, decoded, options, text)
+        text, ok = page(name, options.elf, options.addr2line, options.title)
+        print(text, end="")
+        failed |= not ok
     return int(failed)
 
 

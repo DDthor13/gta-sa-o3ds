@@ -3070,6 +3070,7 @@ STAMPED_LINE = re.compile(rb"^\[\d+\] ", re.M)
 BUILD_LINE = re.compile(rb"^\[\d+\] build: (\S+) (\S+)", re.M)
 STATE_VERSION = 1
 SUMMARY_TOOL = "session-summary.py"
+CRASH_DUMP_TOOL = "crash-dump.py"
 SUMMARY_WINDOWS = 24
 
 
@@ -3167,6 +3168,16 @@ def load_summary_tool():
     return module
 
 
+def load_crash_dump_tool():
+    path = Path(__file__).with_name(CRASH_DUMP_TOOL)
+    spec = importlib.util.spec_from_file_location("crash_dump", path)
+    if spec is None or not path.is_file():
+        raise ConfigError(f"{path} is missing: the session decodes dumps with it")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def prepare_session(options):
     files, steps = session_files(options)
     title = title_of(options)
@@ -3193,6 +3204,13 @@ def log_state(console, algo):
         digest = bytes_digest(b"", algo) if size == 0 else console.hash(f"{USER_ROOT}/{name}", size, algo)
         state[name] = {"size": size, "digest": digest}
     return state
+
+
+def list_dumps(console):
+    # Direct files by name and size
+    listing = console.tree(DUMP_FOLDER) or {}
+    return {posixpath.basename(path): size for path, size in sorted(listing.items())
+            if size is not None and posixpath.dirname(path) == DUMP_FOLDER}
 
 
 def new_log_text(before, log, prev, algo):
@@ -3229,6 +3247,11 @@ def write_session(destination, judgement):
         (directory / "headless.log").write_bytes(judgement.text)
     if judgement.measure is not None:
         (directory / "measure.log").write_bytes(judgement.measure)
+    pages = sorted((destination / "dumps").glob("*.txt"))
+    if pages:
+        (directory / "dumps").mkdir()
+        for page in pages:
+            shutil.copyfile(page, directory / "dumps" / page.name)
     return directory
 
 
@@ -3502,6 +3525,56 @@ def print_session_plan(options, plan, console, environ=None):
     say("the console was " + ("read, nothing was sent" if console is not None else "not contacted; nothing was sent"))
 
 
+def session_elf(options):
+    if options.elf is not None:
+        return options.elf
+    if options.build is not None:
+        found = sorted(options.build.glob("*.elf"))
+        if len(found) == 1:
+            return found[0]
+    return None
+
+
+def dump_summary(text):
+    # The short line from a decoded page
+    lines = text.splitlines()
+    process = next((line[len("process name "):] for line in lines if line.startswith("process name ")), "?")
+    if "other process: not this title" in lines:
+        return f"other process {process}"
+    parts = []
+    for prefix in ("exception ", "fault address ", "pc "):
+        found = next((line for line in lines if line.startswith(prefix)), None)
+        if found is not None:
+            parts.append(found[len("exception "):] if prefix == "exception " else found)
+    return ", ".join(parts) or "not decoded"
+
+
+def fetch_session_dumps(console, destination, state, options):
+    found = list_dumps(console)
+    if "dumps" not in state:
+        say("dumps: not recorded at the start; none taken as new")
+        return
+    before = state["dumps"]
+    new = [(name, size) for name, size in found.items() if before.get(name) != size]
+    if not new:
+        say("fault dumps: none new")
+        return
+    tool = load_crash_dump_tool()
+    elf = session_elf(options)
+    title = state.get("title", title_of(options))
+    target_folder = destination / "dumps"
+    target_folder.mkdir(parents=True, exist_ok=True)
+    for name, size in new:
+        remote = f"{DUMP_FOLDER}/{name}"
+        target = target_folder / name
+        got = console.download(remote, target)
+        if got != size:
+            raise DeployError(f"{remote}: received {got:,} bytes, the console lists {size:,}")
+        text, _ = tool.page(target, elf=elf, title=title)
+        target.with_name(name + ".txt").write_text(text)
+        say(f"fault dump: {name}: {dump_summary(text)}")
+
+
 def finish_session(console, options, state, state_path, watched):
     # the server is back: logs, verdict, clean-up, summary; the exit status
     problems = []
@@ -3517,6 +3590,10 @@ def finish_session(console, options, state, state_path, watched):
         destination = download_logs(console, options, found)
         fetched = {name: (destination / name).read_bytes() for name in SESSION_LOGS if (destination / name).is_file()}
         judgement = judge_logs(state["logs"], fetched, state["algo"])
+        try:
+            fetch_session_dumps(console, destination, state, options)
+        except DeployError as error:
+            say(f"dumps: {error}")
     clean_session(console, state)
     save_state(state_path, state)
     if judgement is None or not judgement.new:
@@ -3595,12 +3672,21 @@ def command_session(options, environ):
     before = log_state(console, options.algo)
     held = [f"{name} {item['size']:,} bytes" for name, item in before.items()]
     say(f"logs on the card: {', '.join(held) or 'none'}")
+    try:
+        dumps = list_dumps(console)
+        say(f"dumps on the card: {len(dumps)}")
+    except DeployError as error:
+        dumps = None
+        say(f"dumps: {error}")
     ensure_folder(console, USER_ROOT)
     reading_at = clock()
     started = stamp()
     state = {"version": STATE_VERSION, "started": started, "placed": [], "kept": kept, "logs": before,
              "algo": options.algo, "launch": plan.launch, "scripted": plan.steps > 0,
-             "commit": plan.build.commit if plan.build else "", "out": str(options.out), "cleaned": False}
+             "commit": plan.build.commit if plan.build else "", "out": str(options.out), "cleaned": False,
+             "title": plan.title}
+    if dumps is not None:
+        state["dumps"] = dumps
     state_path = session_state_path(options, started)
     save_state(state_path, state)
 
@@ -3731,6 +3817,8 @@ def add_session_options(session):
     session.add_argument("--build", type=Path, metavar="DIR",
                          help="the play build: a folder with the .cia, the .3dsx and commit.txt; the build on the "
                               "card is compared with it and the build the session ran is checked against its commit")
+    session.add_argument("--elf", type=Path, metavar="FILE",
+                         help="ELF used to decode a fault dump produced by the session")
     session.add_argument("--cia-path", default=CIA_PATH, metavar="SDPATH",
                          help=f"the CIA on the card, compared with --build for --launch (default {CIA_PATH})")
     session.add_argument("--3dsx-path", dest="dsx_path", metavar="SDPATH",

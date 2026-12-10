@@ -127,6 +127,7 @@
     missing sdmc:/3ds/gtasa/user\GTASAsf3.b  1 x
     missing sdmc:/3ds/gtasa/user\GTASAsf4.b  1 x
     more missing files                       2
+  fault dumps                                absent (no dumps directory)
 
 -- Switches --
   test switch new game                   set
