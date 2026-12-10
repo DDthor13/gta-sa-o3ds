@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Crop and scale a PNG for the 3DS title artwork.
+"""Crop and scale a PNG for the 3DS title artwork, or cut the banner sound.
 
 Call title-art.py icon SOURCE.png OUT.png [--crop X,Y,W,H].
 Call title-art.py banner SOURCE.png OUT.png [--crop X,Y,W,H].
+Call title-art.py sound GAME_DIR OUT.wav [--tune N] [--start S] [--seconds S].
 Icons are 48 x 48; banners are 256 x 128.
 The default crop is the largest centred output shape.
 Explicit crops may have another shape and are stretched.
 Scaling uses area averages and alpha-weighted colours.
 Only non-interlaced, eight-bit RGB and RGBA PNG files are supported.
+The sound is a piece of the game's loading tune, read from GAME_DIR.
+The tune has four variants; each is a left and a right mono sound.
+The piece is 3 seconds from the start unless stated, faded out at its end.
 The output is written through a temporary file and renamed.
 """
 
@@ -15,10 +19,19 @@ import argparse
 import os
 import struct
 import sys
+import wave
 import zlib
 
 SIGNATURE = b"\x89PNG\r\n\x1a\n"
 SIZES = {"icon": (48, 48), "banner": (256, 128)}
+# The game's bank of loading tunes
+LOADING_BANK = 82
+# Sound count, then 400 records
+BANK_HEADER_BYTES = 4804
+SOUND_RECORD_BYTES = 12
+LOOKUP_RECORD_BYTES = 12
+PACK_RECORD_BYTES = 52
+FADE_SECONDS = 0.25
 
 
 def paeth(left, above, upper_left):
@@ -220,13 +233,126 @@ def parse_crop(text):
     return values
 
 
+def resolve(directory, *names):
+    """Follow names below directory, ignoring letter case."""
+    path = directory
+    for name in names:
+        try:
+            entries = os.listdir(path)
+        except NotADirectoryError:
+            raise ValueError(f"{path} is not a folder") from None
+        matches = [entry for entry in entries if entry.lower() == name.lower()]
+        if not matches:
+            raise ValueError(f"{name} not found in {path}")
+        path = os.path.join(path, name if name in matches else matches[0])
+    return path
+
+
+def read_tune(game, tune):
+    """Return the rate and the two mono halves of a loading tune."""
+    with open(resolve(game, "audio", "config", "BankLkup.dat"), "rb") as handle:
+        lookup = handle.read()
+    with open(resolve(game, "audio", "config", "PakFiles.dat"), "rb") as handle:
+        packs = handle.read()
+    if (LOADING_BANK + 1) * LOOKUP_RECORD_BYTES > len(lookup):
+        raise ValueError("BankLkup.dat has no loading tune bank")
+    pack, offset, data_bytes = struct.unpack_from("<B3xII", lookup, LOADING_BANK * LOOKUP_RECORD_BYTES)
+    if (pack + 1) * PACK_RECORD_BYTES > len(packs):
+        raise ValueError("PakFiles.dat does not name the loading tune's file")
+    record = packs[pack * PACK_RECORD_BYTES:(pack + 1) * PACK_RECORD_BYTES]
+    name = record.split(b"\0")[0].decode("ascii", "replace")
+    with open(resolve(game, "audio", "sfx", name), "rb") as handle:
+        handle.seek(offset)
+        header = handle.read(BANK_HEADER_BYTES)
+        if len(header) != BANK_HEADER_BYTES:
+            raise ValueError("the loading tune bank is cut short")
+        count = struct.unpack_from("<H", header, 0)[0]
+        if tune < 0 or 2 * tune + 1 >= count:
+            raise ValueError(f"tune {tune} is not in the bank; it holds {count // 2}")
+        halves = []
+        rates = []
+        for sound in (2 * tune, 2 * tune + 1):
+            start, _, rate, _ = struct.unpack_from("<iiHh", header, 4 + sound * SOUND_RECORD_BYTES)
+            end = data_bytes
+            if sound + 1 < count:
+                end = struct.unpack_from("<i", header, 4 + (sound + 1) * SOUND_RECORD_BYTES)[0]
+            if start < 0 or end < start or end > data_bytes or rate == 0:
+                raise ValueError("the loading tune bank is not as expected")
+            handle.seek(offset + BANK_HEADER_BYTES + start)
+            samples = handle.read(end - start)
+            if len(samples) != end - start:
+                raise ValueError("the loading tune bank is cut short")
+            halves.append(samples[:len(samples) & ~1])
+            rates.append(rate)
+    if rates[0] != rates[1]:
+        raise ValueError("the tune's halves have different rates")
+    return rates[0], halves[0], halves[1]
+
+
+def cut_sound(rate, left, right, start, seconds):
+    """Interleave a faded piece of two mono sounds."""
+    frames = min(len(left), len(right)) // 2
+    first = int(round(start * rate))
+    count = min(int(round(seconds * rate)), frames - first)
+    if first < 0 or count <= 0:
+        raise ValueError("the piece lies outside the tune")
+    fade = min(int(round(FADE_SECONDS * rate)), count)
+    output = bytearray(count * 4)
+    for frame in range(count):
+        remaining = count - 1 - frame
+        for channel, half in enumerate((left, right)):
+            value = struct.unpack_from("<h", half, (first + frame) * 2)[0]
+            if remaining < fade:
+                value = value * remaining // fade
+            struct.pack_into("<h", output, frame * 4 + channel * 2, value)
+    return count, bytes(output)
+
+
+def write_wav(path, rate, frames):
+    temporary = path + ".tmp"
+    try:
+        with wave.open(temporary, "wb") as handle:
+            handle.setnchannels(2)
+            handle.setsampwidth(2)
+            handle.setframerate(rate)
+            handle.writeframes(frames)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def sound_main(options):
+    if options.crop is not None:
+        raise ValueError("--crop does not apply to the sound")
+    rate, left, right = read_tune(options.source, options.tune)
+    count, frames = cut_sound(rate, left, right, options.start, options.seconds)
+    write_wav(options.output, rate, frames)
+    print(f"title-art: wrote {options.output}, {count / rate:.2f} s at {rate} Hz stereo, "
+          f"from {options.start:g} s of tune {options.tune}")
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=tuple(SIZES))
-    parser.add_argument("source", metavar="SOURCE.png")
-    parser.add_argument("output", metavar="OUT.png")
+    parser.add_argument("kind", choices=tuple(SIZES) + ("sound",))
+    parser.add_argument("source", metavar="SOURCE")
+    parser.add_argument("output", metavar="OUT")
     parser.add_argument("--crop", type=parse_crop, metavar="X,Y,W,H")
+    parser.add_argument("--tune", type=int, default=0, metavar="N")
+    parser.add_argument("--start", type=float, default=0.0, metavar="S")
+    parser.add_argument("--seconds", type=float, default=3.0, metavar="S")
     options = parser.parse_args(argv)
+    if options.kind == "sound":
+        try:
+            sound_main(options)
+        except (OSError, ValueError) as error:
+            reason = error.strerror if isinstance(error, OSError) and error.strerror else str(error)
+            print(f"title-art: {reason}", file=sys.stderr)
+            return 1
+        return 0
     try:
         width, height, pixels = read_png(options.source)
         crop = options.crop or default_crop(options.kind, width, height)

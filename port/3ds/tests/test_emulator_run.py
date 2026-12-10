@@ -381,7 +381,54 @@ sdmc_directory=/private/assets/
                 mock.patch("sys.stderr"), self.assertRaises(SystemExit):
             emulator_run.parse_args()
 
-    def run_scripted_attempt(self, steps, hold, limit=160, extra=None, stale=None):
+    def test_clean_exit_skips_final_capture_and_passes(self):
+        def marker(game):
+            game.write("[4005887140000] test switch: player control")
+
+        def quit_game(game):
+            game.write("[4005887148734] exit requested: Script")
+            game.write("[4005887149320] clean exit: Script")
+
+        with mock.patch("sys.stdout", io.StringIO()) as stdout:
+            result, _, _ = self.run_scripted_attempt([marker, quit_game], hold=60, limit=400,
+                                                     extra={"hold_until": r"clean exit"})
+        self.capture.assert_not_called()
+        self.assertEqual(result["left"], "Script")
+        self.assertFalse(result["screenshots"])
+        self.assertEqual(stdout.getvalue(),
+                         "the game left by itself (clean exit: Script); final capture skipped\n")
+        options = SimpleNamespace(mode="jit", marker="test switch: player control")
+        self.assertEqual(emulator_run.summarize(options, [result]),
+                         ("pass", "PASS: jit reached 'test switch: player control'"))
+        self.lock_directory()
+        code, _, _, _, output = self.run_main(attempt=result)
+        self.assertEqual(code, 0)
+        summary = emulator_run.json.loads((output / "summary.json").read_text(encoding="utf-8"))
+        self.assertEqual(summary["status"], "pass")
+        self.assertEqual(summary["attempts"][0]["left"], "Script")
+
+    def test_capture_failure_without_clean_exit_still_fails(self):
+        def marker(game):
+            game.write("[1] test switch: player control")
+
+        message = "could not capture both screens: screenshot RPC timed out"
+        result, _, _ = self.run_scripted_attempt([marker], hold=0,
+                                                 capture_error=emulator_run.RunnerError(message))
+        self.capture.assert_called_once()
+        self.assertIsNone(result["left"])
+        self.assertEqual(result["error"], message)
+        options = SimpleNamespace(mode="jit", marker="test switch: player control")
+        self.assertEqual(emulator_run.summarize(options, [result]), ("fail", f"FAIL: {message}"))
+
+    def test_game_left_returns_the_last_clean_exit_reason(self):
+        game, tail = self.make_tail()
+        game.write("[1] still running")
+        self.assertIsNone(emulator_run.game_left(tail))
+        game.write("[2] clean exit: Script")
+        game.write("[3] clean exit: HOME menu")
+        self.assertEqual(emulator_run.game_left(tail), "HOME menu")
+
+    def run_scripted_attempt(self, steps, hold, limit=160, extra=None, stale=None, capture_error=None):
         profile = Path(self.temporary.name) / "profile"
         sdmc = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.NATIVE_LOG.parent
         sdmc.mkdir(parents=True)
@@ -396,7 +443,7 @@ sdmc_directory=/private/assets/
                                   marker="test switch: player control", timeout=60, hold=hold, new_game=True)
         options.__dict__.update(extra or {})
         self.launch_calls = []
-        self.capture = mock.Mock()
+        self.capture = mock.Mock(side_effect=capture_error)
 
         class Clock:
             def __init__(self):
@@ -426,7 +473,8 @@ sdmc_directory=/private/assets/
                 mock.patch.object(emulator_run, "close_emulator"), \
                 mock.patch.object(emulator_run, "capture_with_retries", self.capture):
             result = emulator_run.run_attempt(options, profile, Path("Azahar.app"), "jit")
-        self.assertIsNone(result["error"])
+        if capture_error is None:
+            self.assertIsNone(result["error"])
         return result, clock.game, (output / "jit" / "native.log").read_bytes()
 
     def test_run_saves_the_whole_log_across_two_rotations_and_finds_the_marker(self):
@@ -946,8 +994,8 @@ int main(void) {
 
         def fake_attempt(options, profile, app, mode):
             calls.append((options, profile, mode))
-            return {"mode": mode, "path": str(options.output / mode), "marker_seen": True, "screenshots": True,
-                    "fault": None, "error": None}
+            return attempt or {"mode": mode, "path": str(options.output / mode), "marker_seen": True, "screenshots": True,
+                               "fault": None, "error": None}
 
         output = Path(self.temporary.name) / "emulator" / "latest"
         argv = self.base_argv(*extra)
