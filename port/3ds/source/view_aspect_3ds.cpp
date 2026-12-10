@@ -55,6 +55,21 @@ float PortHudCanvasLeft(float screenWidth, float screenHeight, bool frontend)
     return left > 0.0f ? left : 0.0f;
 }
 
+void PortHudSqueezeRange(float screenWidth, float screenHeight, bool frontend, float *left, float *right)
+{
+    *left = 0.0f;
+    *right = screenWidth;
+    if (hudLayoutMode == 0 || !frontend || screenWidth <= 0.0f || screenHeight <= 0.0f)
+        return;
+
+    float s = (screenHeight * 4.0f / 3.0f) / screenWidth;
+    if (s >= 1.0f)
+        return;
+    float margin = screenWidth * (1.0f - s) / 2.0f;
+    *left = -margin / s;
+    *right = screenWidth + margin / s;
+}
+
 void PortHudCanvasSpan(float *left, float *right, float screenWidth, float screenHeight, bool frontend)
 {
     if (*left <= 0.0f && *right >= 640.0f) {

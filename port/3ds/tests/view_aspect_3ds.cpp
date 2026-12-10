@@ -86,6 +86,27 @@ static void CheckHudLayout()
     CHECK(PortHudLayoutMode() == 1);
 }
 
+static void CheckHudSqueezeRange()
+{
+    PortHudLayoutSetMode(1);
+    float left;
+    float right;
+    PortHudSqueezeRange(400.0f, 240.0f, true, &left, &right);
+    CHECK(Near(left, -50.0f) && Near(right, 450.0f));
+    PortHudSqueezeRange(400.0f, 240.0f, false, &left, &right);
+    CHECK(Near(left, 0.0f) && Near(right, 400.0f));
+    PortHudLayoutSetMode(0);
+    PortHudSqueezeRange(400.0f, 240.0f, true, &left, &right);
+    CHECK(Near(left, 0.0f) && Near(right, 400.0f));
+    PortHudLayoutSetMode(1);
+    PortHudSqueezeRange(640.0f, 480.0f, true, &left, &right);
+    CHECK(Near(left, 0.0f) && Near(right, 640.0f));
+    PortHudSqueezeRange(300.0f, 240.0f, true, &left, &right);
+    CHECK(Near(left, 0.0f) && Near(right, 300.0f));
+    PortHudSqueezeRange(400.0f, 0.0f, true, &left, &right);
+    CHECK(Near(left, 0.0f) && Near(right, 400.0f));
+}
+
 static void CheckHudCanvasSpan()
 {
     PortHudLayoutSetMode(1);
@@ -117,6 +138,7 @@ int main()
     CheckBadDimensions();
     CheckOutOfRangeMode();
     CheckHudLayout();
+    CheckHudSqueezeRange();
     CheckHudCanvasSpan();
     if (failures)
         return 1;
