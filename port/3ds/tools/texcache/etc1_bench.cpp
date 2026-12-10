@@ -36,25 +36,49 @@ struct Sample {
     std::vector<Texture> textures;
     // 16 RGBA words per block, row by row
     std::vector<uint32_t> blocks;
+    // Only these textures, first of each name
+    std::vector<std::string> only;
+    // Print the textures, encode nothing
+    bool list = false;
 };
+
+bool Wanted(Sample *sample, const char *name, const char *dictionary, const TexCache::SourceTexture &texture)
+{
+    if (sample->list) {
+        printf("%s %s %ux%u %s%s\n", dictionary, name, texture.width, texture.height,
+               TexCache::PixelFormatName(texture.pixelFormat), texture.declaredAlpha ? " alpha" : "");
+        return false;
+    }
+    if (sample->only.empty())
+        return true;
+    for (size_t i = 0; i < sample->only.size(); i++) {
+        if (sample->only[i] == name) {
+            sample->only[i].clear();
+            return true;
+        }
+    }
+    return false;
+}
 
 struct Encoder {
     const char *name;
     // -1 fast, else rg_etc1 quality
     int quality;
     unsigned refineAbove;
+    bool grey;
 };
 
 const Encoder ENCODERS[] = {
-    {"fast none", -1, TexCache::ETC1_FAST_REFINE_NONE},
-    {"fast worst", -1, TexCache::ETC1_FAST_REFINE_WORST},
-    {"fast all", -1, TexCache::ETC1_FAST_REFINE_ALL},
-    {"rg_etc1 low", rg_etc1::cLowQuality, 0},
-    {"rg_etc1 medium", rg_etc1::cMediumQuality, 0},
+    {"fast none", -1, TexCache::ETC1_FAST_REFINE_NONE, true},
+    {"fast worst", -1, TexCache::ETC1_FAST_REFINE_WORST, true},
+    {"fast all", -1, TexCache::ETC1_FAST_REFINE_ALL, true},
+    {"fast worst near", -1, TexCache::ETC1_FAST_REFINE_WORST, false},
+    {"rg_etc1 low", rg_etc1::cLowQuality, 0, false},
+    {"rg_etc1 medium", rg_etc1::cMediumQuality, 0, false},
 };
-const int ENCODER_COUNT = 5;
+const int ENCODER_COUNT = 6;
 // Crops: source, fast worst, medium
-const int CROP_PANELS[3] = {-1, 1, 4};
+const int CROP_PANELS[3] = {-1, 1, 5};
 
 bool ReadChunk(const uint8_t *data, size_t end, size_t offset, uint32_t *type, uint32_t *length)
 {
@@ -66,7 +90,7 @@ bool ReadChunk(const uint8_t *data, size_t end, size_t offset, uint32_t *type, u
 }
 
 // Level 0 of each texture as 4x4 blocks
-void AddDictionary(const uint8_t *data, size_t bytes, Sample *sample)
+void AddDictionary(const uint8_t *data, size_t bytes, const char *dictionary, Sample *sample)
 {
     uint32_t type, length;
     if (!ReadChunk(data, bytes, 0, &type, &length) || type != TexCache::RW_TEXDICTIONARY)
@@ -82,7 +106,8 @@ void AddDictionary(const uint8_t *data, size_t bytes, Sample *sample)
             TexCache::SourceTexture texture;
             const uint8_t *body = data + offset + 2 * CHUNK_HEADER_BYTES;
             if (TexCache::ParseTexture(body, structLength, &texture) == TexCache::OK && texture.width >= 4 &&
-                texture.height >= 4 && !(texture.width & 3) && !(texture.height & 3)) {
+                texture.height >= 4 && !(texture.width & 3) && !(texture.height & 3) &&
+                Wanted(sample, texture.name, dictionary, texture)) {
                 std::vector<uint8_t> rgba((size_t)texture.width * texture.height * 4);
                 if (TexCache::DecodeLevel(texture, 0, rgba.data()) == TexCache::OK) {
                     Texture entry;
@@ -135,7 +160,7 @@ bool LoadSample(const char *imgPath, unsigned stride, Sample *sample)
         uint64_t start = (uint64_t)entries[i].sector * TexCache::SECTOR_BYTES;
         uint64_t length = (uint64_t)entries[i].sectors * TexCache::SECTOR_BYTES;
         if (start + length <= bytes)
-            AddDictionary(data + start, (size_t)length, sample);
+            AddDictionary(data + start, (size_t)length, entries[i].name, sample);
     }
     munmap(mapped, bytes);
     return ok;
@@ -144,7 +169,7 @@ bool LoadSample(const char *imgPath, unsigned stride, Sample *sample)
 void Encode(const Encoder &encoder, const uint32_t *pixels, uint8_t *block)
 {
     if (encoder.quality < 0) {
-        TexCache::PackEtc1Fast(block, pixels, encoder.refineAbove);
+        TexCache::PackEtc1Fast(block, pixels, encoder.refineAbove, encoder.grey);
         return;
     }
     rg_etc1::etc1_pack_params params;
@@ -223,9 +248,77 @@ const Texture &TextureOf(const Sample &sample, size_t block)
     return sample.textures[low];
 }
 
-// Source, fast, medium side by side, scaled up
+// One pixel of a panel: source or decoded
+// - drawn over grey by the source alpha
+void CropPixel(const Sample &sample, const std::vector<std::vector<uint8_t> > &packed, const Texture &texture,
+               int panel, unsigned x, unsigned y, uint8_t *target)
+{
+    size_t block = texture.firstBlock + (y / 4) * (texture.width / 4) + x / 4;
+    unsigned p = (y & 3) * 4 + (x & 3);
+    uint32_t pixels[16];
+    if (CROP_PANELS[panel] < 0)
+        memcpy(pixels, &sample.blocks[block * 16], sizeof(pixels));
+    else
+        rg_etc1::unpack_etc1_block(&packed[CROP_PANELS[panel]][block * 8], pixels, false);
+    const uint8_t *colour = (const uint8_t *)&pixels[p];
+    unsigned alpha = ((const uint8_t *)&sample.blocks[block * 16 + p])[3];
+    for (int c = 0; c < 3; c++)
+        target[c] = (uint8_t)((colour[c] * alpha + 128 * (255 - alpha) + 127) / 255);
+    target[3] = 255;
+}
+
+// The panels side by side over a window, scaled up
+bool WriteWindow(const Sample &sample, const std::vector<std::vector<uint8_t> > &packed, const Texture &texture,
+                 unsigned x0, unsigned y0, unsigned w, unsigned h, unsigned scale, const std::string &path)
+{
+    const unsigned gap = 4;
+    unsigned outW = (w * 3 + gap * 2) * scale, outH = h * scale;
+    std::vector<uint8_t> out((size_t)outW * outH * 4, 0);
+    for (int panel = 0; panel < 3; panel++)
+        for (unsigned y = 0; y < h; y++)
+            for (unsigned x = 0; x < w; x++) {
+                uint8_t rgba[4];
+                CropPixel(sample, packed, texture, panel, x0 + x, y0 + y, rgba);
+                for (unsigned sy = 0; sy < scale; sy++)
+                    for (unsigned sx = 0; sx < scale; sx++) {
+                        size_t ox = (panel * (w + gap) + x) * scale + sx, oy = y * scale + sy;
+                        memcpy(&out[(oy * outW + ox) * 4], rgba, 4);
+                    }
+            }
+    return TexCacheHost::WritePng(path, out.data(), outW, outH);
+}
+
+// Squared RGB error of one decoded block
+uint32_t BlockError(const uint32_t *source, const uint8_t *block)
+{
+    uint32_t decoded[16];
+    rg_etc1::unpack_etc1_block(block, decoded, false);
+    uint32_t error = 0;
+    for (int p = 0; p < 16; p++)
+        for (int c = 0; c < 3; c++) {
+            int d = ((const uint8_t *)&source[p])[c] - ((const uint8_t *)&decoded[p])[c];
+            error += (uint32_t)(d * d);
+        }
+    return error;
+}
+
+// A 48-pixel window around a block
+void ZoomWindow(const Texture &texture, size_t block, unsigned *x0, unsigned *y0, unsigned *w, unsigned *h)
+{
+    const unsigned zoom = 48;
+    unsigned bx = (unsigned)(block % (texture.width / 4)) * 4, by = (unsigned)(block / (texture.width / 4)) * 4;
+    *w = std::min(zoom, texture.width);
+    *h = std::min(zoom, texture.height);
+    *x0 = std::min(bx > *w / 2 ? bx - *w / 2 : 0, texture.width - *w);
+    *y0 = std::min(by > *h / 2 ? by - *h / 2 : 0, texture.height - *h);
+}
+
+// Per texture: the whole at 2x, two zooms at 6x
+// - zoom: on the worst fast block
+// - diff: where fast loses most to medium
+// - panels: source, fast worst, medium
 void WriteCrops(const Sample &sample, const std::vector<std::vector<uint8_t> > &packed, const char *directory,
-                const std::vector<std::string> &names, unsigned scale)
+                const std::vector<std::string> &names)
 {
     for (size_t n = 0; n < names.size(); n++) {
         for (size_t t = 0; t < sample.textures.size(); t++) {
@@ -233,36 +326,31 @@ void WriteCrops(const Sample &sample, const std::vector<std::vector<uint8_t> > &
             if (texture.name != names[n])
                 continue;
             unsigned w = texture.width, h = texture.height;
-            unsigned outW = (w * 3 + 8) * scale, outH = h * scale;
-            std::vector<uint8_t> out((size_t)outW * outH * 4, 0);
-            for (int panel = 0; panel < 3; panel++) {
-                for (unsigned by = 0; by < h / 4; by++) {
-                    for (unsigned bx = 0; bx < w / 4; bx++) {
-                        size_t block = texture.firstBlock + by * (w / 4) + bx;
-                        uint32_t pixels[16];
-                        if (CROP_PANELS[panel] < 0)
-                            memcpy(pixels, &sample.blocks[block * 16], sizeof(pixels));
-                        else
-                            rg_etc1::unpack_etc1_block(&packed[CROP_PANELS[panel]][block * 8], pixels, false);
-                        for (unsigned p = 0; p < 16; p++) {
-                            const uint8_t *rgb = (const uint8_t *)&pixels[p];
-                            unsigned x = (panel * (w + 4) + bx * 4 + p % 4) * scale;
-                            unsigned y = (by * 4 + p / 4) * scale;
-                            for (unsigned sy = 0; sy < scale; sy++)
-                                for (unsigned sx = 0; sx < scale; sx++) {
-                                    uint8_t *target = &out[((size_t)(y + sy) * outW + x + sx) * 4];
-                                    target[0] = rgb[0];
-                                    target[1] = rgb[1];
-                                    target[2] = rgb[2];
-                                    target[3] = 255;
-                                }
-                        }
-                    }
+            size_t worst = 0, loss = 0;
+            uint32_t worstError = 0;
+            int largestLoss = 0;
+            for (size_t b = 0; b < (size_t)(w / 4) * (h / 4); b++) {
+                size_t block = texture.firstBlock + b;
+                uint32_t fast = BlockError(&sample.blocks[block * 16], &packed[CROP_PANELS[1]][block * 8]);
+                uint32_t medium = BlockError(&sample.blocks[block * 16], &packed[CROP_PANELS[2]][block * 8]);
+                if (fast > worstError) {
+                    worstError = fast;
+                    worst = b;
+                }
+                if ((int)fast - (int)medium > largestLoss) {
+                    largestLoss = (int)fast - (int)medium;
+                    loss = b;
                 }
             }
-            std::string path = std::string(directory) + "/" + texture.name + ".png";
-            if (TexCacheHost::WritePng(path, out.data(), outW, outH))
-                printf("crop %s %ux%u\n", path.c_str(), w, h);
+            unsigned x0, y0, zw, zh, dx0, dy0, dw, dh;
+            ZoomWindow(texture, worst, &x0, &y0, &zw, &zh);
+            ZoomWindow(texture, loss, &dx0, &dy0, &dw, &dh);
+            std::string base = std::string(directory) + "/" + texture.name;
+            if (WriteWindow(sample, packed, texture, 0, 0, w, h, 2, base + ".png") &&
+                WriteWindow(sample, packed, texture, x0, y0, zw, zh, 6, base + "-zoom.png") &&
+                WriteWindow(sample, packed, texture, dx0, dy0, dw, dh, 6, base + "-diff.png"))
+                printf("crop %s %ux%u, zoom at (%u,%u) worst RMS %.1f, diff at (%u,%u) loss %d\n", base.c_str(), w,
+                       h, x0, y0, sqrt(worstError / 48.0), dx0, dy0, largestLoss);
             break;
         }
     }
@@ -271,11 +359,15 @@ void WriteCrops(const Sample &sample, const std::vector<std::vector<uint8_t> > &
 int Usage()
 {
     fprintf(stderr,
-            "usage: etc1-bench [--stride N] [--repeat N] [--only E] [--crops DIR NAME...] IMG\n"
+            "usage: etc1-bench [--stride N] [--repeat N] [--only E] [--list] [--crops DIR NAME...] IMG\n"
             "  level 0 of every texture of each N-th dictionary (default 64)\n"
             "  --repeat N  time each encoder N times, keep the fastest\n"
             "  --only E    one encoder: 0 fast none, 1 fast worst, 2 fast all,\n"
-            "              3 rg_etc1 low, 4 rg_etc1 medium\n");
+            "              3 fast worst with nearest rounding,\n"
+            "              4 rg_etc1 low, 5 rg_etc1 medium\n"
+            "  --list      print the sampled textures, encode nothing\n"
+            "  --crops     these textures only: source, fast worst, medium PNGs,\n"
+            "              whole at 2x and a zoom on the worst fast block at 6x\n");
     return 2;
 }
 
@@ -285,6 +377,7 @@ int main(int argc, char **argv)
 {
     unsigned stride = 64;
     unsigned repeats = 1;
+    bool list = false;
     int only = -1;
     const char *imgPath = NULL;
     const char *cropDirectory = NULL;
@@ -296,6 +389,8 @@ int main(int argc, char **argv)
             repeats = (unsigned)strtoul(argv[++i], NULL, 10);
         } else if (!strcmp(argv[i], "--only") && i + 1 < argc) {
             only = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--list")) {
+            list = true;
         } else if (!strcmp(argv[i], "--crops") && i + 1 < argc) {
             cropDirectory = argv[++i];
             while (i + 1 < argc && strncmp(argv[i + 1], "--", 2) && i + 2 < argc)
@@ -310,10 +405,17 @@ int main(int argc, char **argv)
         return Usage();
     TexCache::Initialise();
     Sample sample;
+    sample.list = list;
+    // Crops: the named textures from every dictionary
+    sample.only = cropNames;
+    if (!cropNames.empty())
+        stride = 1;
     if (!LoadSample(imgPath, stride, &sample)) {
         fprintf(stderr, "etc1-bench: cannot read %s\n", imgPath);
         return 1;
     }
+    if (list)
+        return 0;
     size_t blocks = sample.blocks.size() / 16;
     double pixels = (double)blocks * 16;
     printf("sample: %s, every %u-th dictionary, %zu textures, %zu blocks, %.2f Mpx\n", imgPath, stride,
@@ -332,16 +434,17 @@ int main(int argc, char **argv)
             seconds = r == 0 || elapsed < seconds ? elapsed : seconds;
         }
         Errors errors = Measure(sample, packed[e]);
+        uint32_t crc = TexCache::Crc32(0, packed[e].data(), packed[e].size());
         const Texture &worst = TextureOf(sample, errors.worstIndex);
         size_t local = errors.worstIndex - worst.firstBlock;
         printf("%-15s %8.3f s %7.2f Mpx/s  PSNR R %.2f G %.2f B %.2f dB  RMS worst 1%% %.2f 0.1%% %.2f  "
-               "worst block %u (RMS %.1f) %s (%zu,%zu)\n",
+               "worst block %u (RMS %.1f) %s (%zu,%zu)  crc %08x\n",
                ENCODERS[e].name, seconds, pixels / seconds / 1e6, Psnr(errors.channel[0], pixels),
                Psnr(errors.channel[1], pixels), Psnr(errors.channel[2], pixels), WorstRms(errors, 0.01),
                WorstRms(errors, 0.001), errors.worstBlock, sqrt(errors.worstBlock / 48.0), worst.name.c_str(),
-               local % (worst.width / 4) * 4, local / (worst.width / 4) * 4);
+               local % (worst.width / 4) * 4, local / (worst.width / 4) * 4, (unsigned)crc);
     }
     if (cropDirectory)
-        WriteCrops(sample, packed, cropDirectory, cropNames, 2);
+        WriteCrops(sample, packed, cropDirectory, cropNames);
     return 0;
 }

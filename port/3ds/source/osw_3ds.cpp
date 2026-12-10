@@ -89,6 +89,9 @@ bool PortTestStreamLegacyRequested();
 int PortReadDrawDistanceFile(char *text, unsigned size);
 int PortReadVehicleLodFile(char *text, unsigned size);
 bool PortTestVehicleFarWheelsRequested();
+// task-6.86: ETC1 encoder benchmark
+bool PortTestEtc1BenchRequested();
+void PortEtc1Bench();
 bool PortTestDrawCitro3dRequested();
 bool PortTestDrawCompareRequested();
 void PortRenderSetDirectDraws(bool enabled);
@@ -963,6 +966,11 @@ int main(int, char **)
     if (!PortSelectDataDirectory(NULL, NULL)) {
         PortDiagEvent("startup failed", "data directory");
         return 1;
+    }
+    // task-6.86: encoder benchmark, then the game
+    if (PortTestEtc1BenchRequested()) {
+        PortDiagEvent("test switch", "etc1 bench");
+        PortEtc1Bench();
     }
     bool testNewGame = PortTestNewGameRequested();
     if (testNewGame)

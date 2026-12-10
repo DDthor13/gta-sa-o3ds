@@ -48,6 +48,8 @@ const char VEHICLE_LOD_FILE[] = "sdmc:/3ds/gtasa/user/vehicle-lod";
 const char VEHICLE_FAR_WHEELS_MARKER[] = "sdmc:/3ds/gtasa/user/vehicle-far-wheels";
 // task-6.49: texture and streaming caps, MiB
 const char MEMORY_CAPS_FILE[] = "sdmc:/3ds/gtasa/user/memory-caps";
+// task-6.86: ETC1 encoder benchmark before the game
+const char ETC1_BENCH_MARKER[] = "sdmc:/3ds/gtasa/user/etc1-bench";
 // task-6.34: CD-order, unbounded streaming for comparison
 const char STREAM_LEGACY_MARKER[] = "sdmc:/3ds/gtasa/user/stream-legacy";
 // task-6.12: texture cache in user/, generated there
@@ -354,6 +356,11 @@ bool PortTestGrassPerPlantRequested()
 bool PortTestGrassGroupedRequested()
 {
     return access(GRASS_GROUPED_MARKER, F_OK) == 0;
+}
+
+bool PortTestEtc1BenchRequested()
+{
+    return access(ETC1_BENCH_MARKER, F_OK) == 0;
 }
 
 bool PortTestVehicleFarWheelsRequested()

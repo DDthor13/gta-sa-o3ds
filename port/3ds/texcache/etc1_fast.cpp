@@ -4,6 +4,7 @@
 
 // One pass per block (task-6.86):
 // - both flips: sub-block averages as base colours
+// - optional grey rounding of the base colours
 // - differential when the 5-bit deltas fit; else the better
 //   of individual and deltas clamped into range
 // - per sub-block: every table, each pixel's nearest modifier
@@ -74,6 +75,45 @@ int Quantise4(int sum)
 inline int Quantise(int sum, bool differential)
 {
     return differential ? Quantise5(sum) : Quantise4(sum);
+}
+
+// Per channel: nearest level or its other neighbour
+// - the combination whose remainder is most grey,
+//   which the modifiers can then add back
+// - for the sub-block average only
+// - table 0 modifiers, 8 pixels: sums 16 and 64
+// - levels: nearest in, chosen out
+void GreyLevels(const int *sums, bool differential, int *levels)
+{
+    const int top = differential ? 31 : 15;
+    int choices[3][2], remainders[3][2], squares[3][2];
+    for (int c = 0; c < 3; c++) {
+        int level = levels[c];
+        int remainder = sums[c] - Expand(level, differential) * 8;
+        int other = remainder > 0 ? level + 1 : level - 1;
+        other = other < 0 || other > top ? level : other;
+        choices[c][0] = level;
+        choices[c][1] = other;
+        remainders[c][0] = remainder;
+        remainders[c][1] = sums[c] - Expand(other, differential) * 8;
+        squares[c][0] = remainder * remainder;
+        squares[c][1] = remainders[c][1] * remainders[c][1];
+    }
+    int bestCost = 0x7fffffff, bestCombo = 0;
+    for (int combo = 0; combo < 8; combo++) {
+        const int r = combo & 1, g = (combo >> 1) & 1, b = combo >> 2;
+        int s = remainders[0][r] + remainders[1][g] + remainders[2][b];
+        // Cost 3m^2 - 2ms; 16 and 64 tie at 120
+        int m = s >= 0 ? (s > 120 ? 64 : 16) : (s < -120 ? -64 : -16);
+        int cost = squares[0][r] + squares[1][g] + squares[2][b] + m * (3 * m - 2 * s);
+        if (cost < bestCost) {
+            bestCost = cost;
+            bestCombo = combo;
+        }
+    }
+    levels[0] = choices[0][bestCombo & 1];
+    levels[1] = choices[1][(bestCombo >> 1) & 1];
+    levels[2] = choices[2][bestCombo >> 2];
 }
 
 struct SubBlock {
@@ -245,7 +285,7 @@ bool Refine(const int sums[2][3], const Pair &pair, Pair *refined)
 
 }  // namespace
 
-unsigned int PackEtc1Fast(void *block, const unsigned int *pixels, unsigned int refineAbove)
+unsigned int PackEtc1Fast(void *block, const unsigned int *pixels, unsigned int refineAbove, bool greyRounding)
 {
     // Column order, as ETC1 numbers pixels
     const uint8_t *source = (const uint8_t *)pixels;
@@ -273,6 +313,19 @@ unsigned int PackEtc1Fast(void *block, const unsigned int *pixels, unsigned int 
         for (int s = 0; s < 2; s++)
             for (int c = 0; c < 3; c++)
                 pair.levels[s][c] = Quantise(sums[s][c], true);
+        if (greyRounding) {
+            // Kept if the deltas still fit
+            int grey[2][3];
+            for (int s = 0; s < 2; s++) {
+                for (int c = 0; c < 3; c++)
+                    grey[s][c] = pair.levels[s][c];
+                GreyLevels(sums[s], true, grey[s]);
+            }
+            if (DeltasFit(grey) || !DeltasFit(pair.levels))
+                for (int s = 0; s < 2; s++)
+                    for (int c = 0; c < 3; c++)
+                        pair.levels[s][c] = grey[s][c];
+        }
         if (DeltasFit(pair.levels)) {
             EvaluatePair(column, order, &pair);
         } else {
@@ -283,6 +336,10 @@ unsigned int PackEtc1Fast(void *block, const unsigned int *pixels, unsigned int 
             for (int s = 0; s < 2; s++)
                 for (int c = 0; c < 3; c++)
                     individual.levels[s][c] = Quantise(sums[s][c], false);
+            if (greyRounding) {
+                GreyLevels(sums[0], false, individual.levels[0]);
+                GreyLevels(sums[1], false, individual.levels[1]);
+            }
             EvaluatePair(column, order, &individual);
             if (individual.error < pair.error)
                 pair = individual;

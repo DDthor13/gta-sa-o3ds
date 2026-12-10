@@ -30,7 +30,14 @@ const unsigned SETTINGS[3] = {
 };
 
 // Checksums of the pseudo-random blocks, per setting
-const uint32_t RANDOM_CRC[3] = {0x68fd0467, 0x84143016, 0xd1010f3d};
+// - nearest rounding, then grey rounding
+const uint32_t RANDOM_CRC[2][3] = {
+    {0x68fd0467, 0x84143016, 0xd1010f3d},
+    {0x6313ccc7, 0x879c6fc5, 0x7357156d},
+};
+
+// Rounding of the run: every test runs both
+bool greyRounding;
 
 uint32_t randomState = 12345;
 
@@ -73,7 +80,7 @@ uint32_t Pack(const uint8_t *block, unsigned setting, uint8_t *packed, int *larg
 {
     unsigned int pixels[16];
     memcpy(pixels, block, sizeof(pixels));
-    uint32_t reported = TexCache::PackEtc1Fast(packed, pixels, setting);
+    uint32_t reported = TexCache::PackEtc1Fast(packed, pixels, setting, greyRounding);
     uint32_t decoded = DecodedError(block, packed, largest);
     CHECK(reported == decoded);
     return decoded;
@@ -200,6 +207,27 @@ void TestClamped()
     CHECK(largest <= 8);
 }
 
+// Grey rounding keeps a near-grey colour's hue
+void TestGrey()
+{
+    uint8_t block[64], packed[8];
+    int largest;
+    // Nearest levels 99, 107, 99: remainders +3, -3, +3
+    for (int x = 0; x < 4; x++)
+        for (int y = 0; y < 4; y++)
+            SetPixel(block, x, y, 102, 104, 102);
+    bool saved = greyRounding;
+    greyRounding = false;
+    uint32_t nearest = Pack(block, TexCache::ETC1_FAST_REFINE_NONE, packed, &largest);
+    CHECK(largest == 5);
+    greyRounding = true;
+    uint32_t grey = Pack(block, TexCache::ETC1_FAST_REFINE_NONE, packed, &largest);
+    // 99 grey plus modifier 5 of table 1
+    CHECK(largest == 2);
+    CHECK(grey < nearest);
+    greyRounding = saved;
+}
+
 // Pseudo-random blocks: fixed checksum, deterministic
 void TestChecksum()
 {
@@ -220,9 +248,11 @@ void TestChecksum()
             Pack(block, SETTINGS[s], packed, &largest);
             crc = TexCache::Crc32(crc, packed, sizeof(packed));
         }
-        if (crc != RANDOM_CRC[s])
-            fprintf(stderr, "setting %d: crc %08x, expected %08x\n", s, (unsigned)crc, (unsigned)RANDOM_CRC[s]);
-        CHECK(crc == RANDOM_CRC[s]);
+        uint32_t expected = RANDOM_CRC[greyRounding][s];
+        if (crc != expected)
+            fprintf(stderr, "grey %d setting %d: crc %08x, expected %08x\n", greyRounding, s, (unsigned)crc,
+                    (unsigned)expected);
+        CHECK(crc == expected);
     }
 }
 
@@ -231,11 +261,16 @@ void TestChecksum()
 int main()
 {
     TexCache::Initialise();
-    TestSolid();
-    TestHalves();
-    TestGradients();
-    TestClamped();
-    TestChecksum();
+    for (int grey = 0; grey < 2; grey++) {
+        greyRounding = grey != 0;
+        randomState = 12345;
+        TestSolid();
+        TestHalves();
+        TestGradients();
+        TestClamped();
+        TestChecksum();
+    }
+    TestGrey();
     if (failures) {
         fprintf(stderr, "%d etc1_fast check(s) failed\n", failures);
         return 1;
