@@ -23,6 +23,21 @@
 #include "eax.h"
 
 #include "AESmoothFadeThread.h"
+#ifdef PLATFORM_3DS
+// task-6.95: sound manager parts
+#include "update_stage_3ds.h"
+#else
+#define PORT_UPDATE_PART(stage, statement) statement
+#define PORT_UPDATE_PART_BEGIN(name, stage)
+#define PORT_UPDATE_PART_END(name)
+#endif
+#ifdef PLATFORM_3DS
+// task-6.95: last pow and log10 per channel
+// - recomputed only when their input changes
+static float RescalePowInput[AE_NUM_PHYSICAL_CHANNELS], RescalePowOutput[AE_NUM_PHYSICAL_CHANNELS];
+static float RescaleLogInput[AE_NUM_PHYSICAL_CHANNELS], RescaleLogOutput[AE_NUM_PHYSICAL_CHANNELS];
+static bool RescalePowKnown[AE_NUM_PHYSICAL_CHANNELS], RescaleLogKnown[AE_NUM_PHYSICAL_CHANNELS];
+#endif
 
 // The numbers left bare in this file (#4452), with no name in Android's or the SDKs' headers: the wave formats'
 // (16-bit samples, 44100 and 48000 Hz, a 1024-byte probe buffer), the decibel conversions (10 to the dB / 20),
@@ -194,22 +209,28 @@ void CAEAudioHardware::Service()
 {
     IsForeground();
 
-    field_E0C->CommitDeferredSettings();
+    PORT_UPDATE_PART(PORT_UPDATE_SOUND_HW_COMMIT, field_E0C->CommitDeferredSettings());
 
-    RescaleChannelVolumes();
+    PORT_UPDATE_PART(PORT_UPDATE_SOUND_HW_RESCALE, RescaleChannelVolumes());
 
     if (m_nDA8)
         UpdateReverbEnvironment();
 
+    PORT_UPDATE_PART_BEGIN(sync, PORT_UPDATE_SOUND_HW_SYNC);
     for (int i = 1; i < m_nNumAudioChannels; i++)
         m_pPhysicalAudioChannels[i]->SynchPlayback();
+    PORT_UPDATE_PART_END(sync);
 
+    PORT_UPDATE_PART_BEGIN(channels, PORT_UPDATE_SOUND_HW_CHANNELS);
     for (int i = 1; i < m_nNumAudioChannels; i++)
         m_pPhysicalAudioChannels[i]->Service();
+    PORT_UPDATE_PART_END(channels);
 
+    PORT_UPDATE_PART_BEGIN(bank, PORT_UPDATE_SOUND_HW_BANK);
     m_pBankLoader->UpdateVirtualChannels(&m_VirtualChannelSettings, m_VirtualChannelSoundLengths,
                                          m_VirtualChannelLoopTimes);
     m_pBankLoader->readAudioStreams();
+    PORT_UPDATE_PART_END(bank);
 }
 
 void CAEAudioHardware::PlaySound(Int16 ClientHandle, UInt16 Channel, UInt16 SoundID, UInt16 BankSlotID,
@@ -410,7 +431,18 @@ void CAEAudioHardware::RescaleChannelVolumes()
                 m_fRequestedChannelVolumeList[Channel] -= fLoudest;
         }
 
+#ifdef PLATFORM_3DS
+        // task-6.95: pow only for a changed volume
+        if (!RescalePowKnown[Channel] || m_fRequestedChannelVolumeList[Channel] != RescalePowInput[Channel])
+        {
+            RescalePowInput[Channel] = m_fRequestedChannelVolumeList[Channel];
+            RescalePowOutput[Channel] = CMaths::Pow(10.0f, m_fRequestedChannelVolumeList[Channel] / 20.0f);
+            RescalePowKnown[Channel] = true;
+        }
+        m_fLinearChannelVolumeList[Channel] = RescalePowOutput[Channel];
+#else
         m_fLinearChannelVolumeList[Channel] = CMaths::Pow(10.0f, m_fRequestedChannelVolumeList[Channel] / 20.0f);
+#endif
 
         if (m_nRequestedChannelSoundFlagsList[Channel] & AE_CHANNEL_UNCOMPRESSABLE)
             fTotalUncompressableVolume += m_fLinearChannelVolumeList[Channel];
@@ -471,9 +503,24 @@ void CAEAudioHardware::RescaleChannelVolumes()
         }
         else
         {
+#ifdef PLATFORM_3DS
+            // task-6.95: log10 only for a changed volume
+            if (m_pPhysicalAudioChannels[Channel])
+            {
+                if (!RescaleLogKnown[Channel] || m_fLinearChannelVolumeList[Channel] != RescaleLogInput[Channel])
+                {
+                    RescaleLogInput[Channel] = m_fLinearChannelVolumeList[Channel];
+                    RescaleLogOutput[Channel] =
+                        CAEAudioUtility::AudioLog10(m_fLinearChannelVolumeList[Channel] / 16383.0f) * 20.0f;
+                    RescaleLogKnown[Channel] = true;
+                }
+                m_pPhysicalAudioChannels[Channel]->SetVolume(RescaleLogOutput[Channel]);
+            }
+#else
             if (m_pPhysicalAudioChannels[Channel])
                 m_pPhysicalAudioChannels[Channel]->SetVolume(
                     CAEAudioUtility::AudioLog10(m_fLinearChannelVolumeList[Channel] / 16383.0f) * 20.0f);
+#endif
         }
 
         if (m_pPhysicalAudioChannels[Channel])

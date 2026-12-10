@@ -249,6 +249,21 @@ void PresentBottom()
     gfxScreenSwapBuffers(GFX_BOTTOM, false);
 }
 
+// task-5.15: zeros the shown lower buffer
+// - black in every format, so a format change agrees
+// - single buffering selects the shown buffer
+void BlankShownBottom()
+{
+    gfxSetDoubleBuffering(GFX_BOTTOM, false);
+    u16 width = 0, height = 0;
+    u8 *frame = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &width, &height);
+    if (!frame)
+        return;
+    u32 bytes = (u32)width * height * gspGetBytesPerPixel(gfxGetScreenFormat(GFX_BOTTOM));
+    memset(frame, 0, bytes);
+    GSPGPU_FlushDataCache(frame, bytes);
+}
+
 // task-8.10: superseded text rows
 // // Split at newlines, wrap at the screen width
 // void AddRows(const char *text)
@@ -1205,7 +1220,7 @@ void Render(bool force)
     BuildTabs();
     u16 width = 0, height = 0;
     u16 *frame = (u16 *)gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &width, &height);
-    // The renderer's gfx setup is BGR8 until reset
+    // BGR8 while the generator or the halt draws
     // task-5.13: superseded, no test of the buffer
     // if (width != BOTTOM_HEIGHT || height != BOTTOM_WIDTH || gfxGetScreenFormat(GFX_BOTTOM) != GSP_RGB565_OES)
     // task-5.13: no buffer once screens are released
@@ -1266,6 +1281,10 @@ void PortDiagScreenInit()
 void PortDiagScreenReset()
 {
     LockScreen();
+    // task-5.15: consoleInit shows the buffer before clearing
+    // - so a BGR8 picture goes black first
+    if (gfxGetScreenFormat(GFX_BOTTOM) != GSP_RGB565_OES)
+        BlankShownBottom();
     consoleInit(GFX_BOTTOM, NULL);
     shownValid = false;
     Render(true);

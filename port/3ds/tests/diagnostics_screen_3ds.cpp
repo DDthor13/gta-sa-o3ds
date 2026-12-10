@@ -18,8 +18,12 @@ bool gfxReady;
 u64 hostNow;
 PrintConsole console;
 u8 testFont[256 * 8];
-u16 bottomFrame[240 * 320];
+// task-5.15: room for a BGR8 frame
+u16 bottomFrame[240 * 320 * 3 / 2];
 GSPGPU_FramebufferFormat bottomFormat = GSP_RGB565_OES;
+// task-5.15: double buffering, and a black picture at consoleInit
+bool doubleBuffered;
+bool blankAtInit;
 int flushCount;
 int presentCount;
 int presentWithoutFlush;
@@ -246,6 +250,12 @@ extern "C" u8 *gfxGetFramebuffer(gfxScreen_t screen, gfx3dSide_t, u16 *width, u1
     return (u8 *)bottomFrame;
 }
 
+extern "C" void gfxSetDoubleBuffering(gfxScreen_t screen, bool enable)
+{
+    CHECK(screen == GFX_BOTTOM);
+    doubleBuffered = enable;
+}
+
 extern "C" GSPGPU_FramebufferFormat gfxGetScreenFormat(gfxScreen_t screen)
 {
     CHECK(screen == GFX_BOTTOM);
@@ -280,6 +290,14 @@ extern "C" PrintConsole *consoleInit(gfxScreen_t, PrintConsole *)
 {
     CHECK(gfxReady);
     initCount++;
+    // task-5.15: shown before the clear, in RGB565
+    blankAtInit = true;
+    if (bottomFormat != GSP_RGB565_OES)
+        for (size_t i = 0; i < 240 * 320 * 3; i++)
+            if (((const u8 *)bottomFrame)[i])
+                blankAtInit = false;
+    bottomFormat = GSP_RGB565_OES;
+    doubleBuffered = false;
     memset(bottomFrame, 0, sizeof(bottomFrame));
     return &console;
 }
@@ -751,6 +769,16 @@ void CheckRedraw()
     CHECK(Poisoned(14));
     bottomFormat = GSP_RGB565_OES;
     PortDiagScreenReset();
+    // task-5.15: from BGR8, black before the switch
+    bottomFormat = GSP_BGR8_OES;
+    doubleBuffered = true;
+    memset(bottomFrame, 0x5a, sizeof(bottomFrame));
+    PortDiagScreenReset();
+    CHECK(blankAtInit);
+    CHECK(!doubleBuffered);
+    CHECK(initCount == 4);
+    for (int row = 0; row < 15; row++)
+        CHECK(!Poisoned(row));
 }
 
 // The log chord: every page, written after the lock

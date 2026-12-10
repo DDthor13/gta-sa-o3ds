@@ -8,6 +8,7 @@
 
 #include <3ds.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <malloc.h>
 #include <stdint.h>
@@ -28,6 +29,7 @@ bool PortTestTexCacheRequested();
 bool PortTestTexCacheCore1Requested();
 bool PortTestCore0Requested();
 bool PortTestTexCacheOffRequested();
+
 
 extern "C" {
 // 8x8 font, one byte per row
@@ -284,6 +286,19 @@ void WorkerMain(void *argument)
     LightLock_Unlock(&lock);
     self.stackUsed = PortMemoryWorkerStackLeave(&self.watermark);
     self.finished = true;
+}
+
+// task-5.15: BGR8 from the next present on
+// - libctru opened once: a second init shows BGR8
+//   under the lower screen's RGB565 picture
+// - frames go to the back buffers, then present
+void ScreensToBgr8()
+{
+    if (!gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL))
+        gfxInitDefault();
+    gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
+    gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
+    gfxSetDoubleBuffering(GFX_BOTTOM, true);
 }
 
 // The back buffer, cleared; NULL if not BGR8
@@ -629,6 +644,52 @@ bool ThreadsFinished()
     return true;
 }
 
+// task-6.94: the SD card, opened once for the plan
+FS_Archive listArchive;
+bool listArchiveOpen;
+// One directory read: up to this many entries
+const u32 LIST_BATCH = 32;
+
+// task-6.94: SD card listing with sizes
+// - readdir drops the size; stat opens the file
+// - false: unlisted, the plan uses readdir
+bool ListWithSizes(const char *path, TexCache::ListAdd add, void *context)
+{
+    static const char DEVICE[] = "sdmc:";
+    if (strncmp(path, DEVICE, sizeof(DEVICE) - 1) != 0)
+        return false;
+    // An ASCII path, or readdir
+    for (const char *c = path; *c; c++)
+        if ((unsigned char)*c >= 0x80)
+            return false;
+    if (!listArchiveOpen)
+        return false;
+    Handle directory;
+    bool ok = R_SUCCEEDED(
+        FSUSER_OpenDirectory(&directory, listArchive, fsMakePath(PATH_ASCII, path + sizeof(DEVICE) - 1)));
+    bool opened = ok;
+    static FS_DirectoryEntry entries[LIST_BATCH];
+    while (ok) {
+        u32 count = 0;
+        ok = R_SUCCEEDED(FSDIR_Read(directory, &count, LIST_BATCH, entries));
+        if (!ok || !count)
+            break;
+        for (u32 i = 0; ok && i < count; i++) {
+            uint8_t name[256 * 3 + 1];
+            ssize_t units = utf16_to_utf8(name, entries[i].name, sizeof(name) - 1);
+            ok = units > 0 && (size_t)units < sizeof(name) - 1;
+            if (!ok)
+                break;
+            name[units] = '\0';
+            bool folder = (entries[i].attributes & FS_ATTRIBUTE_DIRECTORY) != 0;
+            ok = add(context, (const char *)name, folder, entries[i].fileSize);
+        }
+    }
+    if (opened)
+        FSDIR_Close(directory);
+    return ok;
+}
+
 // Test switch content: one source path a line
 void ReadTestSources(TexCache::CacheGenerator *plan)
 {
@@ -748,16 +809,30 @@ bool PortTexCacheGenerate()
     bool test = TestMode();
     if (test)
         PortDiagEvent("test switch", "texcache test, user/textures.cache");
-    else
-        mkdir(CACHE_DIRECTORY, 0777);
-    TexCache::Initialise();
+    else {
+        // task-6.94: superseded, a failing mkdir took 50 ms
+        // mkdir(CACHE_DIRECTORY, 0777);
+        // An open costs less than a failed mkdir
+        DIR *existing = opendir(CACHE_DIRECTORY);
+        if (existing)
+            closedir(existing);
+        else
+            mkdir(CACHE_DIRECTORY, 0777);
+    }
+    // task-6.94: superseded, tables only when generating
+    // TexCache::Initialise();
     // Kept on exit: workers may still hold it
     generator = new TexCache::CacheGenerator(ENCODER, TexCache::GENERATOR_CONSOLE);
     TexCache::CacheGenerator &plan = *generator;
     if (test)
         ReadTestSources(&plan);
+    plan.SetLister(ListWithSizes);
     char detail[360];
+    listArchiveOpen = R_SUCCEEDED(FSUSER_OpenArchive(&listArchive, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, "")));
     bool planned = plan.Plan(DATA_DIRECTORY);
+    if (listArchiveOpen)
+        FSUSER_CloseArchive(listArchive);
+    listArchiveOpen = false;
     u64 openStart = osGetTime();
     if (!planned) {
         Report("texcache generate", "sources unreadable; the game decodes textures");
@@ -790,9 +865,11 @@ bool PortTexCacheGenerate()
             PortDiagEvent("texcache plan", detail);
         } else {
             Report("texcache plan", detail);
-            gfxInitDefault();
-            gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
-            gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
+            // task-5.15: superseded, BGR8 under the console's picture
+            // gfxInitDefault();
+            // gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
+            // gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
+            ScreensToBgr8();
             play = ShowForeign(plan.ForeignPath(), plan.TargetReason());
         }
         plan.Finish();
@@ -817,11 +894,15 @@ bool PortTexCacheGenerate()
         return true;
     }
     Report("texcache plan", detail);
+    // task-6.94: encoder tables, now that entries are pending
+    TexCache::Initialise();
 
     // The diagnostics console set RGB565; it skips BGR8
-    gfxInitDefault();
-    gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
-    gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
+    // task-5.15: superseded, BGR8 under the console's picture
+    // gfxInitDefault();
+    // gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
+    // gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
+    ScreensToBgr8();
 
     // Before any append: room for the output
     uint64_t needed = NeededBytes(plan), available = 0;
@@ -977,7 +1058,7 @@ bool PortTexCacheGenerate()
     const char *none[] = {""};
     Present(GFX_TOP, TOP_WIDTH, none, 1);
     Present(GFX_TOP, TOP_WIDTH, none, 1);
-    // The startup screen again, until the renderer's reset
+    // The startup screen again, kept by the renderer
     PortDiagScreenReset();
     return true;
 }
