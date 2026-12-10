@@ -85,6 +85,9 @@
   skin jobs missed         absent (no line with missed)
   skin mismatches          absent (no line with mismatches)
 
+-- Failed conversions --
+  failures  absent (no stream convert failed line)
+
 -- Faults --
   faults                         0
   failure lines suppressed       no

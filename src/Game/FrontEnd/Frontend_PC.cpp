@@ -112,6 +112,50 @@ static const int ControllerActionsAvailableInCar[NUM_REDEFINE_CAR_ACTIONS] = {CO
                                                         CONT_TURRETUP,
                                                         CONT_TURRETDOWN};
 
+#ifdef PLATFORM_3DS
+// task-7.18: the controls list at 400 by 240
+// - 14 rows of 24 units, scrolled to the cursor
+// - text 1.7 high: capitals 8.6 and 9.6 pixels
+// - capitals span texel rows 11-29 and 9-29 of 40
+// - one height, so both columns share the baseline
+// - a row too wide is narrowed, not cut
+#define PORT_REDEFINE_ROWS 14
+#define PORT_REDEFINE_LIST_Y 52
+#define PORT_REDEFINE_LINE 24
+#define PORT_REDEFINE_BAR_TOP 5
+#define PORT_REDEFINE_SCALE_Y 1.7f
+#define PORT_REDEFINE_LABEL_SCALE_X 0.9f
+#define PORT_REDEFINE_LABEL_WIDTH 300.0f
+#define PORT_REDEFINE_BINDINGS_X 360.0f
+#define PORT_REDEFINE_BINDING_SCALE_X 0.8f
+#define PORT_REDEFINE_BINDING_WIDTH 240.0f
+#define PORT_REDEFINE_SCROLL_X 610.0f
+static int PortRedefineFirstRow;
+
+// First row shown, keeping the cursor in view
+static int PortRedefineFirst(int selection, int rows)
+{
+    if (selection < PortRedefineFirstRow)
+        PortRedefineFirstRow = selection;
+    if (selection >= PortRedefineFirstRow + PORT_REDEFINE_ROWS)
+        PortRedefineFirstRow = selection - PORT_REDEFINE_ROWS + 1;
+    if (PortRedefineFirstRow > rows - PORT_REDEFINE_ROWS)
+        PortRedefineFirstRow = rows - PORT_REDEFINE_ROWS;
+    if (PortRedefineFirstRow < 0)
+        PortRedefineFirstRow = 0;
+    return PortRedefineFirstRow;
+}
+
+// Narrow the scale so the text fits
+static void PortRedefineFit(char *text, float scaleX, float scaleY, float width)
+{
+    CFont::SetScale(scaleX, scaleY);
+    float used = text ? CFont::GetStringWidth(text, true, false) : 0.0f;
+    if (used > width)
+        CFont::SetScale(scaleX * width / used, scaleY);
+}
+#endif
+
 // PcSaveHelper's error codes come in groups, each with its own error screen
 void CMenuManager::SaveLoadFileError_SetUpErrorScreen()
 {
@@ -1605,6 +1649,10 @@ void CMenuManager::DrawControllerBound(uint16 StartingYPos, bool bOppositeScreen
         NewLineSize = REDEFINE_LINE_SIZE_CAR;
         break;
     }
+#ifdef PLATFORM_3DS
+    // task-7.18: taller rows, see PORT_REDEFINE_ROWS
+    NewLineSize = PORT_REDEFINE_LINE;
+#endif
 
     int x_pos;
     int OptionToDisplay = 0;
@@ -1632,9 +1680,21 @@ void CMenuManager::DrawControllerBound(uint16 StartingYPos, bool bOppositeScreen
 
     StretchY(StartingYPos);
 
+#ifdef PLATFORM_3DS
+    int FirstRow = PortRedefineFirst(ListSelection, NumOptions);
+#endif
+
     while (OptionProcessing < NumOptions)
     {
         x_pos = StretchX(REDEFINE_BINDINGS_X);
+#ifdef PLATFORM_3DS
+        // task-7.18: rows out of view drawn off screen
+        x_pos = StretchX(PORT_REDEFINE_BINDINGS_X);
+        if (OptionProcessing < FirstRow || OptionProcessing >= FirstRow + PORT_REDEFINE_ROWS)
+            CurrentYPos = -RsGlobal.screenHeight;
+        else
+            CurrentYPos = StretchY(StartingYPos + (OptionProcessing - FirstRow) * NewLineSize);
+#endif
         char *NoOptionSetText;
         UInt32 TimeForFlash = 1500;  // unused: libGTASA's DWARF (1073, const 1500)
         int OptionOrderToDisplay = FIRST;
@@ -1906,14 +1966,29 @@ void CMenuManager::DrawControllerBound(uint16 StartingYPos, bool bOppositeScreen
         {
             Int16 TopBox = StartingYPos + ListSelection * NewLineSize + 1;
 
+#ifdef PLATFORM_3DS
+            // task-7.18: the row's own height and column
+            TopBox = StartingYPos + (ListSelection - FirstRow) * NewLineSize + PORT_REDEFINE_BAR_TOP;
+            CSprite2d::DrawRect(CRect(StretchX(PORT_REDEFINE_BINDINGS_X - 10.0f), StretchY(TopBox),
+                                      StretchX(PORT_REDEFINE_SCROLL_X - 4.0f), StretchY(TopBox + NewLineSize)),
+                                CRGBA(172, 203, 241, 255));
+#else
             CSprite2d::DrawRect(CRect(StretchX(260.0f), StretchY(TopBox), RsGlobal.screenWidth - StretchX(20.0f),
                                       StretchY(TopBox + 10)),
                                 CRGBA(172, 203, 241, 255));
+#endif
             CFont::SetColor(CRGBA(255, 255, 255, 255));
+#ifdef PLATFORM_3DS
+            // task-7.18: dark text, white is lost on the bar
+            CFont::SetColor(CRGBA(0, 0, 0, 255));
+#endif
         }
 
         CFont::SetOrientation(FO_LEFT);
         CFont::SetScale(StretchX(0.3f), StretchY(0.6f));
+#ifdef PLATFORM_3DS
+        CFont::SetScale(StretchX(PORT_REDEFINE_BINDING_SCALE_X), StretchY(PORT_REDEFINE_SCALE_Y));
+#endif
         CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
         CFont::SetWrapx(RsGlobal.screenWidth + StretchX(100.0f));
 
@@ -1929,10 +2004,21 @@ void CMenuManager::DrawControllerBound(uint16 StartingYPos, bool bOppositeScreen
 
             if (ControllerActionText)
             {
+#ifdef PLATFORM_3DS
+                // task-7.18: fit the room left in the row
+                PortRedefineFit(ControllerActionText, StretchX(PORT_REDEFINE_BINDING_SCALE_X),
+                                StretchY(PORT_REDEFINE_SCALE_Y),
+                                StretchX(PORT_REDEFINE_BINDINGS_X + PORT_REDEFINE_BINDING_WIDTH) - x_pos);
+#endif
                 if (!bOppositeScreen)
                     CFont::PrintString(x_pos, CurrentYPos, ControllerActionText);
 
+#ifdef PLATFORM_3DS
+                // task-7.18: next binding after this one's text
+                x_pos += CFont::GetStringWidth(ControllerActionText, true, false) + StretchX(10.0f);
+#else
                 x_pos += StretchX(REDEFINE_COLUMN_WIDTH);
+#endif
             }
         }
 
@@ -2277,6 +2363,10 @@ void CMenuManager::DrawControllerSetupScreen()
         NewLineSize = REDEFINE_LINE_SIZE_CAR;
         break;
     }
+#ifdef PLATFORM_3DS
+    // task-7.18: taller rows, see PORT_REDEFINE_ROWS
+    NewLineSize = PORT_REDEFINE_LINE;
+#endif
 
     CSprite2d::DrawRect(CRect(StretchX(20.0f), StretchY(50.0f), RsGlobal.screenWidth - StretchX(20.0f),
                               RsGlobal.screenHeight - StretchY(50.0f)),
@@ -2298,6 +2388,10 @@ void CMenuManager::DrawControllerSetupScreen()
         max_action = NUM_REDEFINE_CAR_ACTIONS;
         break;
     }
+
+#ifdef PLATFORM_3DS
+    int FirstRow = PortRedefineFirst(ListSelection, max_action);
+#endif
 
     for (uint8 i = 0; i < max_action; i++)
     {
@@ -2334,6 +2428,18 @@ void CMenuManager::DrawControllerSetupScreen()
         CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
         CFont::SetWrapx(RsGlobal.screenWidth + StretchX(100.0f));
 
+#ifdef PLATFORM_3DS
+        // task-7.18: rows in view, narrowed to the column
+        {
+            char *Label = RedefiningControls == REDEFINE_FOOT ? ControllerList[ControllerActionsAvailableOnFoot[i]]
+                                                              : ControllerList[ControllerActionsAvailableInCar[i]];
+            PortRedefineFit(Label, StretchX(PORT_REDEFINE_LABEL_SCALE_X), StretchY(PORT_REDEFINE_SCALE_Y),
+                            StretchX(PORT_REDEFINE_LABEL_WIDTH));
+            if (i >= FirstRow && i < FirstRow + PORT_REDEFINE_ROWS)
+                CFont::PrintString(StretchX(40.0f), StretchY((i - FirstRow) * NewLineSize + PORT_REDEFINE_LIST_Y),
+                                   Label);
+        }
+#else
         switch (RedefiningControls)
         {
         case REDEFINE_FOOT:
@@ -2345,11 +2451,29 @@ void CMenuManager::DrawControllerSetupScreen()
                                ControllerList[ControllerActionsAvailableInCar[i]]);
             break;
         }
+#endif
 
         ypos++;
     }
 
+#ifdef PLATFORM_3DS
+    // task-7.18: scroll bar when rows are hidden
+    if (max_action > PORT_REDEFINE_ROWS)
+    {
+        float Top = PORT_REDEFINE_LIST_Y + PORT_REDEFINE_BAR_TOP, Height = PORT_REDEFINE_ROWS * NewLineSize;
+        float ThumbTop = Top + Height * FirstRow / max_action;
+        float ThumbHeight = Height * PORT_REDEFINE_ROWS / max_action;
+        CSprite2d::DrawRect(CRect(StretchX(PORT_REDEFINE_SCROLL_X), StretchY(Top),
+                                  StretchX(PORT_REDEFINE_SCROLL_X + 6.0f), StretchY(Top + Height)),
+                            CRGBA(74, 90, 107, 255));
+        CSprite2d::DrawRect(CRect(StretchX(PORT_REDEFINE_SCROLL_X), StretchY(ThumbTop),
+                                  StretchX(PORT_REDEFINE_SCROLL_X + 6.0f), StretchY(ThumbTop + ThumbHeight)),
+                            CRGBA(172, 203, 241, 255));
+    }
+    DrawControllerBound(PORT_REDEFINE_LIST_Y, false);
+#else
     DrawControllerBound(REDEFINE_LIST_Y, false);
+#endif
 
     if (!m_EditingControlOptions)
     {

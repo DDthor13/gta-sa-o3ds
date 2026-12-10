@@ -132,6 +132,10 @@
   skin jobs missed         0                   absent
   skin mismatches          0                   absent
 
+-- Failed conversions --
+            A       B       B/A
+  failures  absent  absent
+
 -- Faults --
                                              A                               B                               B/A
   faults                                     1                               1                               x1.00

@@ -119,6 +119,9 @@
   skin jobs missed         0
   skin mismatches          0
 
+-- Failed conversions --
+  failures  absent (no stream convert failed line)
+
 -- Faults --
   faults                                     1
     audio ndspInit                           1 x errno=-662657030 path=ndsp
