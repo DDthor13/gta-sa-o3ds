@@ -100,6 +100,10 @@ enum PortUpdateTally {
     PORT_UPDATE_COUNT_VIS_LOD_DECISIONS,
     // LOD render list entries
     PORT_UPDATE_COUNT_VIS_LOD_LIST,
+    // task-6.75: frames with the occluders' inputs unchanged
+    // - and of those, frames that reused the active set
+    PORT_UPDATE_COUNT_VIS_VIEW_SAME,
+    PORT_UPDATE_COUNT_VIS_VIEW_REUSED,
     PORT_UPDATE_COUNTS
 };
 
