@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""Crop and scale a PNG for the 3DS title artwork.
+
+Call title-art.py icon SOURCE.png OUT.png [--crop X,Y,W,H].
+Call title-art.py banner SOURCE.png OUT.png [--crop X,Y,W,H].
+Icons are 48 x 48; banners are 256 x 128.
+The default crop is the largest centred output shape.
+Explicit crops may have another shape and are stretched.
+Scaling uses area averages and alpha-weighted colours.
+Only non-interlaced, eight-bit RGB and RGBA PNG files are supported.
+The output is written through a temporary file and renamed.
+"""
+
+import argparse
+import os
+import struct
+import sys
+import zlib
+
+SIGNATURE = b"\x89PNG\r\n\x1a\n"
+SIZES = {"icon": (48, 48), "banner": (256, 128)}
+
+
+def paeth(left, above, upper_left):
+    estimate = left + above - upper_left
+    left_distance = abs(estimate - left)
+    above_distance = abs(estimate - above)
+    diagonal_distance = abs(estimate - upper_left)
+    if left_distance <= above_distance and left_distance <= diagonal_distance:
+        return left
+    if above_distance <= diagonal_distance:
+        return above
+    return upper_left
+
+
+def unfilter(raw, width, height, channels):
+    stride = width * channels
+    expected = height * (stride + 1)
+    if len(raw) < expected:
+        raise ValueError("inflated data ends early")
+    rows = bytearray()
+    previous = bytearray(stride)
+    offset = 0
+    for _ in range(height):
+        filter_number = raw[offset]
+        offset += 1
+        if filter_number > 4:
+            raise ValueError(f"unsupported row filter {filter_number}")
+        row = bytearray(raw[offset:offset + stride])
+        offset += stride
+        for index in range(stride):
+            left = row[index - channels] if index >= channels else 0
+            above = previous[index]
+            upper_left = previous[index - channels] if index >= channels else 0
+            if filter_number == 1:
+                row[index] = (row[index] + left) & 255
+            elif filter_number == 2:
+                row[index] = (row[index] + above) & 255
+            elif filter_number == 3:
+                row[index] = (row[index] + (left + above) // 2) & 255
+            elif filter_number == 4:
+                row[index] = (row[index] + paeth(left, above, upper_left)) & 255
+        rows.extend(row)
+        previous = row
+    return rows
+
+
+def read_png(path):
+    with open(path, "rb") as handle:
+        data = handle.read()
+    if len(data) < 8 or data[:8] != SIGNATURE:
+        raise ValueError("wrong PNG signature")
+    header = None
+    compressed = bytearray()
+    offset = 8
+    while offset < len(data):
+        if len(data) - offset < 12:
+            raise ValueError("PNG chunk ends early")
+        length = struct.unpack_from(">I", data, offset)[0]
+        kind = data[offset + 4:offset + 8]
+        offset += 8
+        if length > len(data) - offset - 4:
+            raise ValueError("PNG chunk ends early")
+        contents = data[offset:offset + length]
+        offset += length + 4
+        if kind == b"IHDR":
+            if len(contents) != 13:
+                raise ValueError("invalid IHDR chunk")
+            header = struct.unpack(">IIBBBBB", contents)
+        elif kind == b"IDAT":
+            compressed.extend(contents)
+        elif kind == b"IEND":
+            break
+    if header is None:
+        raise ValueError("missing IHDR")
+    if not compressed:
+        raise ValueError("missing IDAT")
+    width, height, depth, colour, compression, filtering, interlace = header
+    if width == 0 or height == 0:
+        raise ValueError("empty picture")
+    if depth != 8:
+        raise ValueError("only 8-bit channels are supported")
+    if colour not in (2, 6):
+        raise ValueError("only RGB and RGBA pictures are supported")
+    if compression != 0 or filtering != 0:
+        raise ValueError("unsupported PNG compression or filtering")
+    if interlace != 0:
+        raise ValueError("interlaced PNG is not supported")
+    try:
+        raw = zlib.decompress(bytes(compressed))
+    except zlib.error:
+        raise ValueError("IDAT data does not inflate") from None
+    channels = 3 if colour == 2 else 4
+    rows = unfilter(raw, width, height, channels)
+    pixels = bytearray(width * height * 4)
+    source = 0
+    for target in range(0, len(pixels), 4):
+        pixels[target] = rows[source]
+        pixels[target + 1] = rows[source + 1]
+        pixels[target + 2] = rows[source + 2]
+        pixels[target + 3] = rows[source + 3] if channels == 4 else 255
+        source += channels
+    return width, height, pixels
+
+
+def coverage(start, source_size, output_size):
+    result = []
+    for output in range(output_size):
+        begin = output * source_size
+        end = (output + 1) * source_size
+        first = begin // output_size
+        last = (end - 1) // output_size
+        spans = []
+        for source in range(first, last + 1):
+            weight = min(end, (source + 1) * output_size) - max(begin, source * output_size)
+            if weight:
+                spans.append((start + source, weight))
+        result.append(spans)
+    return result
+
+
+def rounded(numerator, denominator):
+    return (2 * numerator + denominator) // (2 * denominator)
+
+
+def scale(width, height, pixels, crop, out_width, out_height):
+    left, top, crop_width, crop_height = crop
+    columns = coverage(left, crop_width, out_width)
+    rows = coverage(top, crop_height, out_height)
+    total_weight = crop_width * crop_height
+    output = bytearray(out_width * out_height * 4)
+    for out_y, y_spans in enumerate(rows):
+        for out_x, x_spans in enumerate(columns):
+            alpha_sum = 0
+            channel_sums = [0, 0, 0]
+            for source_y, y_weight in y_spans:
+                for source_x, x_weight in x_spans:
+                    weight = x_weight * y_weight
+                    source = (source_y * width + source_x) * 4
+                    alpha = pixels[source + 3] * weight
+                    alpha_sum += alpha
+                    for channel in range(3):
+                        channel_sums[channel] += pixels[source + channel] * alpha
+            target = (out_y * out_width + out_x) * 4
+            if alpha_sum:
+                for channel in range(3):
+                    output[target + channel] = rounded(channel_sums[channel], alpha_sum)
+                output[target + 3] = rounded(alpha_sum, total_weight)
+    return output
+
+
+def png_chunk(kind, contents):
+    checksum = zlib.crc32(kind + contents) & 0xFFFFFFFF
+    return struct.pack(">I", len(contents)) + kind + contents + struct.pack(">I", checksum)
+
+
+def write_png(path, width, height, pixels):
+    raw = bytearray()
+    stride = width * 4
+    for row in range(height):
+        raw.append(0)
+        raw.extend(pixels[row * stride:(row + 1) * stride])
+    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    data = SIGNATURE
+    data += png_chunk(b"IHDR", header)
+    data += png_chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+    data += png_chunk(b"IEND", b"")
+    temporary = os.fspath(path) + ".tmp"
+    try:
+        with open(temporary, "wb") as handle:
+            handle.write(data)
+        os.replace(temporary, path)
+    except OSError:
+        try:
+            os.remove(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def default_crop(kind, width, height):
+    if kind == "icon":
+        side = min(width, height)
+        crop_width = crop_height = side
+    else:
+        crop_height = min(height, width // 2)
+        crop_width = crop_height * 2
+    left = (width - crop_width) // 2
+    top = (height - crop_height) // 2
+    return left, top, crop_width, crop_height
+
+
+def parse_crop(text):
+    try:
+        values = tuple(int(value) for value in text.split(","))
+    except ValueError:
+        raise argparse.ArgumentTypeError("crop must be X,Y,W,H") from None
+    if len(values) != 4:
+        raise argparse.ArgumentTypeError("crop must be X,Y,W,H")
+    return values
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("kind", choices=tuple(SIZES))
+    parser.add_argument("source", metavar="SOURCE.png")
+    parser.add_argument("output", metavar="OUT.png")
+    parser.add_argument("--crop", type=parse_crop, metavar="X,Y,W,H")
+    options = parser.parse_args(argv)
+    try:
+        width, height, pixels = read_png(options.source)
+        crop = options.crop or default_crop(options.kind, width, height)
+        left, top, crop_width, crop_height = crop
+        if crop_width <= 0 or crop_height <= 0:
+            raise ValueError("crop is empty")
+        if left < 0 or top < 0 or left + crop_width > width or top + crop_height > height:
+            raise ValueError("crop reaches outside the picture")
+        out_width, out_height = SIZES[options.kind]
+        result = scale(width, height, pixels, crop, out_width, out_height)
+        write_png(options.output, out_width, out_height, result)
+    except (OSError, ValueError) as error:
+        reason = error.strerror if isinstance(error, OSError) and error.strerror else str(error)
+        print(f"title-art: {reason}", file=sys.stderr)
+        return 1
+    crop_text = ",".join(str(value) for value in crop)
+    print(f"title-art: wrote {options.output}, {out_width} x {out_height}, "
+          f"from {crop_text} of {options.source}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
