@@ -541,8 +541,13 @@ void CSpecialFX::Render2DFXs()
     {
         Int32 ScanLine, BarPos;
 
+#ifdef PLATFORM_3DS
+        CFont::SetScale(1.5f * HUD_MULT_X,
+                        1.5f * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT)));
+#else
         CFont::SetScale(1.5f * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)),
                         1.5f * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT)));
+#endif
         CFont::SetBackground(false, false);
         CFont::SetProportional(true);
         CFont::SetOrientation(FO_LEFT);
@@ -580,8 +585,13 @@ void CSpecialFX::Render2DFXs()
     {
         Int32 ScanLine, BarPos;
 
+#ifdef PLATFORM_3DS
+        CFont::SetScale(1.5f * HUD_MULT_X,
+                        1.5f * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT)));
+#else
         CFont::SetScale(1.5f * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)),
                         1.5f * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT)));
+#endif
         CFont::SetBackground(false, false);
         CFont::SetOrientation(FO_LEFT);
         CFont::SetProportional(true);

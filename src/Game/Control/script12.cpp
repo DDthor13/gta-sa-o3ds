@@ -661,7 +661,11 @@ Int8 CRunningScript::ProcessCommands2200To2299(Int32 CurrCommand)
 
             int32 orientation = ScriptParams[6];
 
+#ifdef PLATFORM_3DS
+            NewX = HUD_CANVAS_X(NewX);
+#else
             NewX = NewX * HUD_MULT_X;
+#endif
             column_size = column_size * HUD_MULT_X;
             NewY = NewY * HUD_MULT_Y;
 
@@ -1534,8 +1538,13 @@ Int8 CRunningScript::ProcessCommands2300To2399(Int32 CurrCommand)
 
             int32 nSwirl = ScriptParams[0];
 
+#ifdef PLATFORM_3DS
+            PortHudCanvasSpan(&fPosXTop, &fPosXBottom, (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight,
+                              PortHudFrontendActive());
+#else
             fPosXTop = fPosXTop * HUD_MULT_X;
             fPosXBottom = fPosXBottom * HUD_MULT_X;
+#endif
             fPosYTop = fPosYTop * HUD_MULT_Y;
             fPosYBottom = fPosYBottom * HUD_MULT_Y;
 
@@ -1993,7 +2002,11 @@ Int8 CRunningScript::ProcessCommands2400To2499(Int32 CurrCommand)
         Bool bInput = ScriptParams[4];
         Bool bBorder = ScriptParams[5];
         int32 orientation = ScriptParams[6];
+#ifdef PLATFORM_3DS
+        NewX = HUD_CANVAS_X(NewX);
+#else
         NewX = NewX * HUD_MULT_X;
+#endif
         // Android scales it by the screen's height here
         column_size = column_size * HUD_MULT_X;
         NewY = NewY * HUD_MULT_Y;

@@ -101,7 +101,11 @@ void CDarkel::DrawMessages()
         CFont::SetOrientation(FO_RIGHT);
         CFont::SetRightJustifyWrap(0.0f);
         CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
+#ifdef PLATFORM_3DS
+        CFont::SetWrapx(SCREEN_WIDTH);
+#else
         CFont::SetWrapx(SCALE_HUD_X(DEFAULT_HUD_WIDTH));
+#endif
         CFont::SetEdge(2);
         CFont::SetDropColor(CRGBA(0, 0, 0, 255));
         CFont::SetColor(HudColour.GetRGBA(HUD_COLOUR_WHITE));

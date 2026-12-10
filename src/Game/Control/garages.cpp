@@ -1871,12 +1871,21 @@ void CGarages::PrintMessages()
         // arguments right to left, and the original calls Get before the numbers are pushed
         char *pString;
 
+#ifdef PLATFORM_3DS
+        CFont::SetScale(GARAGE_MESSAGE_SCALE_X * HUD_MULT_X,
+                        GARAGE_MESSAGE_SCALE_Y * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT)));
+#else
         CFont::SetScale(GARAGE_MESSAGE_SCALE_X * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)),
                         GARAGE_MESSAGE_SCALE_Y * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT)));
+#endif
         CFont::SetProportional(true);
         CFont::SetBackground(false, false);
+#ifdef PLATFORM_3DS
+        CFont::SetCentreSize(RsGlobal.screenWidth - GARAGE_MESSAGE_SIDE_MARGIN * HUD_MULT_X);
+#else
         CFont::SetCentreSize(RsGlobal.screenWidth -
                              GARAGE_MESSAGE_SIDE_MARGIN * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)));
+#endif
         CFont::SetOrientation(FO_CENTRE);
         CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
         CFont::SetColor(HudColour.GetRGBA(HUD_COLOUR_LIGHTBLUE));

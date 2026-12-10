@@ -4,6 +4,7 @@
 namespace {
 
 int viewAspectMode = 1;
+int hudLayoutMode = 1;
 
 bool SameAspect(float left, float right)
 {
@@ -23,6 +24,50 @@ void PortViewAspectSetMode(int mode)
 int PortViewAspectMode()
 {
     return viewAspectMode;
+}
+
+void PortHudLayoutSetMode(int mode)
+{
+    hudLayoutMode = mode == 0 ? 0 : 1;
+}
+
+int PortHudLayoutMode()
+{
+    return hudLayoutMode;
+}
+
+float PortHudMultX(float screenWidth, float screenHeight, bool frontend)
+{
+    float oldMult = screenWidth / 640.0f;
+    if (hudLayoutMode == 0 || frontend || screenWidth <= 0.0f || screenHeight <= 0.0f)
+        return oldMult;
+
+    float mult = (screenHeight * 4.0f / 3.0f) / 640.0f;
+    return mult < oldMult ? mult : oldMult;
+}
+
+float PortHudCanvasLeft(float screenWidth, float screenHeight, bool frontend)
+{
+    if (hudLayoutMode == 0 || frontend || screenWidth <= 0.0f || screenHeight <= 0.0f)
+        return 0.0f;
+
+    float left = (screenWidth - screenHeight * 4.0f / 3.0f) / 2.0f;
+    return left > 0.0f ? left : 0.0f;
+}
+
+void PortHudCanvasSpan(float *left, float *right, float screenWidth, float screenHeight, bool frontend)
+{
+    if (*left <= 0.0f && *right >= 640.0f) {
+        float mult = screenWidth / 640.0f;
+        *left *= mult;
+        *right *= mult;
+        return;
+    }
+
+    float canvasLeft = PortHudCanvasLeft(screenWidth, screenHeight, frontend);
+    float mult = PortHudMultX(screenWidth, screenHeight, frontend);
+    *left = canvasLeft + *left * mult;
+    *right = canvasLeft + *right * mult;
 }
 
 float PortViewAspect(float gameAspect, float screenWidth, float screenHeight)

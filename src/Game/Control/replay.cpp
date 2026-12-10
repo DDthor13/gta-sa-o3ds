@@ -612,8 +612,13 @@ void CReplay::Display()
     nReplayDisplayFrameCounter = (nReplayDisplayFrameCounter + 1) & 0xffff;
     if (nReplayDisplayFrameCounter & REPLAY_TEXT_FLASH_BIT)
     {
+#ifdef PLATFORM_3DS
+        CFont::SetScale(REPLAY_TEXT_SCALE * HUD_MULT_X,
+                        REPLAY_TEXT_SCALE * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT)));
+#else
         CFont::SetScale(REPLAY_TEXT_SCALE * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)),
                         REPLAY_TEXT_SCALE * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT)));
+#endif
         CFont::SetOrientation(FO_LEFT);
         CFont::SetBackground(false, false);
         CFont::SetCentreSize(RsGlobal.screenWidth - REPLAY_TEXT_MARGIN);
