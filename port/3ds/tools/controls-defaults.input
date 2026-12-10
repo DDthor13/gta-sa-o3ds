@@ -1,0 +1,93 @@
+# Test input script: the controls lists at start and after Restore Defaults.
+# Use: emulator-run.py --until-control --repeatable --hold 300
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+# Times are script milliseconds after the player-control marker.
+# Snaps each list's first and last rows, answers Restore Default
+# Controls with Yes, then snaps the lists again; the step lines'
+# screen field shows the page. Restoring saves the settings file.
+0      -
+1000   START
+1150   -
+2300   DDOWN
+2450   -
+2800   DDOWN
+2950   -
+3300   DDOWN
+3450   -
+3800   DDOWN
+3950   -
+4300   DDOWN
+4450   -
+4800   A
+4950   -
+5300   A
+5450   -
+5800   DDOWN
+5950   -
+6300   A
+6450   -
+6800   A
+6950   -
+8600   snap foot
+13600  DUP
+13750  -
+14900  snap foot.end
+19900  B
+20050  -
+20700  DDOWN
+20850  -
+21200  A
+21350  -
+23000  snap car
+28000  DUP
+28150  -
+29300  snap car.end
+34300  B
+34450  -
+35100  B
+35250  -
+35900  DDOWN
+36050  -
+36400  DDOWN
+36550  -
+36900  A
+37050  -
+37400  DDOWN
+37550  -
+37900  A
+38050  -
+39200  B
+39350  -
+40000  A
+40150  -
+40500  DDOWN
+40650  -
+41000  A
+41150  -
+41500  A
+41650  -
+43300  snap foot.def
+48300  DUP
+48450  -
+49600  snap foot.def.end
+54600  B
+54750  -
+55400  DDOWN
+55550  -
+55900  A
+56050  -
+57700  snap car.def
+62700  DUP
+62850  -
+64000  snap car.def.end
+69000  B
+69150  -
+69800  B
+69950  -
+70600  B
+70750  -
+71400  B
+71550  -
+72200  B
+72350  -
+73000  -

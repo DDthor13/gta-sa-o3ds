@@ -52,7 +52,9 @@ capture lands in the freeze.
 
 --hold-until REGEX ends the hold at the first log line written during it that
 matches, after the --capture-on capture of that line, so a script that ends in
-a snap does not wait out the longest --hold.
+a snap does not wait out the longest --hold. A run whose game leaves by itself,
+such as a script's quit step logging "clean exit:", skips the final capture and
+passes when its marker was seen and no fault or other error was found.
 
 --pc-logos places the pc-logos marker (--sd-file pc-logos=): the game shows
 the PC's two vendor logos before the title, as the PC game does, about 22 s
@@ -710,6 +712,12 @@ def capture_with_retries(output, address=RPC_ADDRESS):
     raise RunnerError(f"could not capture both screens: {last_error}")
 
 
+def game_left(native):
+    native.poll()
+    matches = re.findall(r"^\[\d+\] clean exit: (.*)$", native.text(), re.MULTILINE)
+    return matches[-1] if matches else None
+
+
 def find_fault(emulator_log):
     match = FAULT_TYPE.search(emulator_log)
     if not match:
@@ -774,6 +782,7 @@ def run_attempt(options, profile, app, mode):
         "path": str(output),
         "marker_seen": False,
         "screenshots": False,
+        "left": None,
         "fault": None,
         "error": None,
         "measure_log_bytes": None,
@@ -844,9 +853,17 @@ def run_attempt(options, profile, app, mode):
                     hold_run(pid, emulator_log, options.hold, native, captures, log_captures, stop)
                     emulator_text = emulator_log.read_text(encoding="utf-8", errors="replace")
                 if result["marker_seen"] and not find_fault(emulator_text):
+                    left = game_left(native)
+                    # task-8.46: superseded, unconditional final capture
                     # capture_with_retries(output)
-                    capture_with_retries(output, (RPC_ADDRESS[0], rpc_port))
-                    result["screenshots"] = True
+                    # capture_with_retries(output, (RPC_ADDRESS[0], rpc_port))
+                    # result["screenshots"] = True
+                    if left is not None:
+                        result["left"] = left
+                        print(f"the game left by itself (clean exit: {left}); final capture skipped", flush=True)
+                    else:
+                        capture_with_retries(output, (RPC_ADDRESS[0], rpc_port))
+                        result["screenshots"] = True
             finally:
                 close_emulator(pid, launcher_log)
     except (RunnerError, OSError, subprocess.SubprocessError) as error:
@@ -873,7 +890,8 @@ def run_attempt(options, profile, app, mode):
 
 
 def completed(attempt):
-    return attempt["marker_seen"] and attempt["screenshots"] and not attempt["fault"] and not attempt["error"]
+    return (attempt["marker_seen"] and (attempt["screenshots"] or attempt.get("left") is not None)
+            and not attempt["fault"] and not attempt["error"])
 
 
 def summarize(options, attempts):
