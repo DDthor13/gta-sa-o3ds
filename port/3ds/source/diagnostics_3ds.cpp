@@ -18,7 +18,12 @@
 
 namespace {
 
-const unsigned int LOG_SIZE_LIMIT = 32 * 1024;
+#ifndef GTASA_3DS_LOG_SIZE_LIMIT
+#define GTASA_3DS_LOG_SIZE_LIMIT (2 * 1024 * 1024)
+#endif
+// task-8.39: superseded
+// const unsigned int LOG_SIZE_LIMIT = 32 * 1024;
+const unsigned int LOG_SIZE_LIMIT = GTASA_3DS_LOG_SIZE_LIMIT;
 const unsigned int MAX_FAILURE_DETAILS = 48;
 const unsigned int RECENT_FAILURE_COUNT = 16;
 const char LOG_PATH[] = "sdmc:/3ds/gtasa/user/headless.log";
