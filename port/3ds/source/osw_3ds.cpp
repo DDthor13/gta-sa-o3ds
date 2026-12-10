@@ -102,6 +102,8 @@ void PortEtc1Bench();
 bool PortTestDrawCitro3dRequested();
 bool PortTestDrawCompareRequested();
 void PortRenderSetDirectDraws(bool enabled);
+// task-6.97: world program before wheel sets
+void PortRenderSetWorldApart(bool apart);
 // task-6.69: Im2D path switches
 bool PortTestIm2DImmediateRequested();
 bool PortTestIm2DCompareRequested();
@@ -1349,6 +1351,8 @@ int main(int, char **)
     if (wheelsApart)
         PortDiagEvent("test switch", "vehicle wheels apart");
     PortVehicleLodSetWheelSets(!wheelsApart);
+    // task-6.97: and the world program before them
+    PortRenderSetWorldApart(wheelsApart);
     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR) {
         PortDiagFailure("startup initialize", "rsINITIALIZE", 0);
         return 1;

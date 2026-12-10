@@ -20,6 +20,7 @@
 #include "counters_3ds.h"
 #include "ctru_abi_3ds.h"
 #include "diagnostics_3ds.h"
+#include "diagnostics_screen_3ds.h"
 #include "gamma_3ds.h"
 #include "gpu_release_3ds.h"
 #include "memory_3ds.h"
@@ -88,6 +89,8 @@ const int DVLE_IM2D = 0;
 const int DVLE_WORLD = 1;
 // task-6.78: kept grass, the world outputs plus bend
 const int DVLE_GRASS = 2;
+// task-6.97: the world before wheel sets
+const int DVLE_WORLD_APART = 3;
 const RwUInt32 WHITE_TEXTURE_SIZE = 8;
 // task-6.28: superseded, the limit follows the heap split
 // const size_t MAX_GPU_TEXTURE_BYTES = GTASA_3DS_TEXTURE_BUDGET;
@@ -286,6 +289,8 @@ int grassBendUniform = -1;
 // - not marked: written before each set draw
 // - no program's constants share their registers
 int wheelRowsUniform = -1;
+// task-6.97: earlier world program, chosen at start
+bool worldApartRequested;
 ShaderProgram activeProgram;
 ShaderProgram projectionProgram;
 WorldUniforms worldUniforms;
@@ -1604,13 +1609,19 @@ bool InitializeGraphics()
     // transientBuffer = (RwUInt8 *)linearAlloc(TRANSIENT_BYTES);
     transientBuffer = (RwUInt8 *)linearAlloc(transientBytes);
     const char *failed = NULL;
+    // task-6.97: the earlier entry when asked
+    bool worldApart = worldApartRequested && im2dDvlb && im2dDvlb->numDVLE > DVLE_WORLD_APART;
+    int worldEntry = worldApart ? DVLE_WORLD_APART : DVLE_WORLD;
     if (!im2dDvlb || im2dDvlb->numDVLE <= DVLE_WORLD)
         failed = "shader binary";
     else if (shaderProgramInit(&im2dProgram) != 0 ||
              shaderProgramSetVsh(&im2dProgram, PortShaderEntry(im2dDvlb, DVLE_IM2D)) != 0)
         failed = "im2d shader";
+    // task-6.97: superseded, one world entry
+    // else if (shaderProgramInit(&worldProgram) != 0 ||
+    //          shaderProgramSetVsh(&worldProgram, PortShaderEntry(im2dDvlb, DVLE_WORLD)) != 0)
     else if (shaderProgramInit(&worldProgram) != 0 ||
-             shaderProgramSetVsh(&worldProgram, PortShaderEntry(im2dDvlb, DVLE_WORLD)) != 0)
+             shaderProgramSetVsh(&worldProgram, PortShaderEntry(im2dDvlb, worldEntry)) != 0)
         failed = "world shader";
     else if (!transientBuffer)
         failed = "transient buffer";
@@ -1666,6 +1677,12 @@ bool InitializeGraphics()
     C3D_SetViewport(0, 0, 240, 400);
     graphicsOpen = true;
     PortDiagEvent("renderer", "citro3d 400x240");
+    // task-6.97: which world program runs
+    // - apart: no wheel rows, so no sets
+    if (worldApartRequested && !worldApart)
+        PortDiagFailure("renderer init", "world apart shader", 0);
+    PortDiagEvent("world program", worldApart ? "apart, rows per draw" : "sets, rows per vertex");
+    PortDiagScreenText(PORT_TEXT_WORLD, worldApart ? "apart shader" : "sets shader");
     // task-6.101: brightness, from the colour table
     PortGammaStart();
     return true;
@@ -2959,6 +2976,12 @@ void ReportScene()
 void PortRenderSetDirectDraws(bool enabled)
 {
     direct.enabled = enabled;
+}
+
+// task-6.97: read once, at graphics start
+void PortRenderSetWorldApart(bool apart)
+{
+    worldApartRequested = apart;
 }
 
 // task-6.69: Im2D path switch, and what compares alternate

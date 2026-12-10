@@ -890,7 +890,14 @@ const char *GrantLine(char *buffer, size_t size, int n)
 void BuildSetup(Row *page)
 {
     char line[COLUMNS + 1];
-    TextRow(page[0], "build", texts[PORT_TEXT_BUILD]);
+    // task-6.97: superseded, build alone
+    // TextRow(page[0], "build", texts[PORT_TEXT_BUILD]);
+    // - the world program follows the build
+    if (texts[PORT_TEXT_BUILD][0] && texts[PORT_TEXT_WORLD][0]) {
+        snprintf(line, sizeof(line), "%s, %s", texts[PORT_TEXT_BUILD], texts[PORT_TEXT_WORLD]);
+        TextRow(page[0], "build", line);
+    } else
+        TextRow(page[0], "build", texts[PORT_TEXT_BUILD]);
     // "grant G of L KiB (mode)": mode first
     unsigned long granted = 0, limit = 0;
     char mode[16] = "";

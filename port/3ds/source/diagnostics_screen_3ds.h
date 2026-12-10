@@ -123,6 +123,8 @@ enum PortScreenText
     PORT_TEXT_DRAW_STAGES,
     // task-8.10: superseded, update groups are figures
     // PORT_TEXT_UPDATE_PARTS,
+    // task-6.97: world program, "sets shader" or "apart shader"
+    PORT_TEXT_WORLD,
     PORT_TEXTS
 };
 
