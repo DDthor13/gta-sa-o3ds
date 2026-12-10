@@ -83,5 +83,16 @@ struct LightEvent {
 extern "C" void LightEvent_Init(LightEvent *event, ResetType reset_type);
 extern "C" void LightEvent_Signal(LightEvent *event);
 extern "C" void LightEvent_Wait(LightEvent *event);
+// task-6.66: joins, the process end, heap teardown
+#define U64_MAX UINT64_MAX
+extern "C" Result threadJoin(Thread thread, u64 timeout_ns);
+static inline void CondVar_Signal(CondVar *cv)
+{
+    CondVar_WakeUp(cv, 1);
+}
+enum MemOp { MEMOP_FREE = 1 };
+enum MemPerm { MEMPERM_NONE = 0 };
+extern "C" Result svcControlMemory(u32 *addr_out, u32 addr0, u32 addr1, u32 size, MemOp op, MemPerm perm);
+extern "C" void svcExitProcess() __attribute__((noreturn));
 
 #endif
