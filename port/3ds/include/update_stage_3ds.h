@@ -72,11 +72,47 @@ enum PortUpdateStage {
     PORT_UPDATE_VIS_OCC_AREA,
     // Bounding-box corner path of one occluder
     PORT_UPDATE_VIS_OCC_CORNERS,
+    // task-6.92: update parts, with GTASA_3DS_UPDATE_PARTS
+    // - nested: each takes its time from the stage around it
+    // Ped intelligence Process; its scanners and ProcessFirst
+    PORT_UPDATE_PED_AI,
+    PORT_UPDATE_PED_SCAN,
+    // CPhysical::ProcessControl from CPed::ProcessControl
+    PORT_UPDATE_PED_PHYSICS,
+    // Vehicle ProcessAI; vehicle physics and wheels block
+    PORT_UPDATE_VEH_AI,
+    PORT_UPDATE_VEH_PHYSICS,
+    // Route searches and nearest-node searches
+    PORT_UPDATE_PATHS,
+    // Ped and vehicle audio entities' Service
+    PORT_UPDATE_AUDIO_ENTITY,
+    // AudioEngine.Service: track managers; sound manager
+    PORT_UPDATE_AUDIO_TRACKS,
+    PORT_UPDATE_AUDIO_SOUNDS,
+    // PreRender of peds and vehicles; ped pass after it
+    PORT_UPDATE_PRE_PED,
+    PORT_UPDATE_PRE_VEHICLE,
+    PORT_UPDATE_PRE_AFTER,
+    // Permanent, stencil and real-time shadow updates
+    PORT_UPDATE_SHADOW_PERMANENT,
+    PORT_UPDATE_SHADOW_STENCIL,
+    PORT_UPDATE_SHADOW_REAL,
+    // CGame::Process outside every stage and part
+    PORT_UPDATE_GAME_MISC,
+    // Zones, cover, audio zones, wind
+    PORT_UPDATE_ZONES,
+    PORT_UPDATE_REPLAY,
+    // Pickups, garages, entry exits, stunt jumps, birds, ropes
+    PORT_UPDATE_PICKUPS,
+    // Break, interior, procedural object, water creature managers
+    PORT_UPDATE_OBJECT_MANAGERS,
     PORT_UPDATE_STAGES
 };
 
 // task-6.52: first render-list part
 #define PORT_UPDATE_VIS_FIRST PORT_UPDATE_VIS_PREP
+// task-6.92: first update part; render-list parts end here
+#define PORT_UPDATE_PART_FIRST PORT_UPDATE_PED_AI
 
 // Counts per frame, beside the stage entries
 enum PortUpdateTally {
@@ -104,6 +140,10 @@ enum PortUpdateTally {
     // - and of those, frames that reused the active set
     PORT_UPDATE_COUNT_VIS_VIEW_SAME,
     PORT_UPDATE_COUNT_VIS_VIEW_REUSED,
+    // task-6.92: scripts run, script commands, particle systems
+    PORT_UPDATE_COUNT_SCRIPTS,
+    PORT_UPDATE_COUNT_SCRIPT_COMMANDS,
+    PORT_UPDATE_COUNT_FX_SYSTEMS,
     PORT_UPDATE_COUNTS
 };
 
@@ -135,6 +175,31 @@ private:
 #define PORT_UPDATE_BEGIN(name, stage) int portStage_##name = PortUpdateEnter(stage)
 #define PORT_UPDATE_END(name) PortUpdateLeave(portStage_##name)
 #define PORT_UPDATE_COUNT(count) PortUpdateCount(count)
+
+#ifdef GTASA_3DS_UPDATE_PARTS
+// task-6.92: adds amount to a count
+void PortUpdateAdd(int count, unsigned amount);
+
+// task-6.92: update parts, as the stage forms
+#define PORT_UPDATE_PART(stage, statement)                                                                              \
+    do {                                                                                                               \
+        PortUpdateScope portPartScope(stage);                                                                           \
+        statement;                                                                                                     \
+    } while (0)
+// Rest of the enclosing block
+#define PORT_UPDATE_PART_SCOPE(stage) PortUpdateScope portPartScope(stage)
+#define PORT_UPDATE_PART_BEGIN(name, stage) PORT_UPDATE_BEGIN(name, stage)
+#define PORT_UPDATE_PART_END(name) PORT_UPDATE_END(name)
+#define PORT_UPDATE_PART_COUNT(count) PortUpdateCount(count)
+#define PORT_UPDATE_PART_ADD(count, amount) PortUpdateAdd(count, amount)
+#else
+#define PORT_UPDATE_PART(stage, statement) statement
+#define PORT_UPDATE_PART_SCOPE(stage)
+#define PORT_UPDATE_PART_BEGIN(name, stage)
+#define PORT_UPDATE_PART_END(name)
+#define PORT_UPDATE_PART_COUNT(count)
+#define PORT_UPDATE_PART_ADD(count, amount)
+#endif
 
 #ifdef GTASA_3DS_VIS_PARTS
 // task-6.52: one visibility decision; tally names the scan
@@ -185,6 +250,12 @@ private:
 #define PORT_UPDATE_BEGIN(name, stage)
 #define PORT_UPDATE_END(name)
 #define PORT_UPDATE_COUNT(count)
+#define PORT_UPDATE_PART(stage, statement) statement
+#define PORT_UPDATE_PART_SCOPE(stage)
+#define PORT_UPDATE_PART_BEGIN(name, stage)
+#define PORT_UPDATE_PART_END(name)
+#define PORT_UPDATE_PART_COUNT(count)
+#define PORT_UPDATE_PART_ADD(count, amount)
 #define PORT_VIS_DECISION(tally)
 #define PORT_VIS_DECISION_END()
 #define PORT_VIS_SCOPE(stage)

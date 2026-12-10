@@ -39,6 +39,14 @@
 
 // IsForeground, for Shutdown
 #include "../win/osw.h"
+#ifdef PLATFORM_3DS
+// task-6.92: update parts
+#include "update_stage_3ds.h"
+#else
+#define PORT_UPDATE_PART(stage, statement) statement
+#define PORT_UPDATE_PART_BEGIN(name, stage)
+#define PORT_UPDATE_PART_END(name)
+#endif
 
 // The numbers left bare in this file (#4452): the effects fader's 0.005f step a frame, and the menu volumes' 64
 // (Frontend.h's VOLUME_MAX, which this file doesn't include)
@@ -54,6 +62,7 @@ void CAudioEngine::Service()
     if (TIMER_NOT_PAUSED)
         ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_RADIO_RETUNE_STOP_PAUSED, 0.0f, 1.0f);
 
+    PORT_UPDATE_PART_BEGIN(tracks, PORT_UPDATE_AUDIO_TRACKS);
     TrackPlayTime = AEAudioHardware.GetTrackPlayTime();
     AEAudioHardware.GetChannelPlayTimes(m_nAudioStreamClientHandle, NULL);
 
@@ -72,6 +81,7 @@ void CAudioEngine::Service()
     AECutsceneTrackManager.Service(TrackPlayTime);
     AEAmbienceTrackManager.Service(TrackPlayTime);
     AERadioTrackManager.Service(TrackPlayTime);
+    PORT_UPDATE_PART_END(tracks);
 
     // A memory-safety fix of PC's own code (#4427, ubG; GTA_FIXES: the wiki's Fixes page): InitialisePostLoading
     // calls Service before it makes m_pGlobalWeaponAudioEntity, so after a load PC calls ServiceAmbientGunFire on
@@ -98,7 +108,7 @@ void CAudioEngine::Service()
     m_ScriptAudioEntity.Service();
     CAEPedSpeechAudioEntity::Service();
 
-    AESoundManager.Service();
+    PORT_UPDATE_PART(PORT_UPDATE_AUDIO_SOUNDS, AESoundManager.Service());
 
     CAEPoliceScannerAudioEntity::Service();
 }

@@ -1092,6 +1092,8 @@ struct StageGroup {
 // task-6.52: superseded, 32 stages at most
 // #define STAGE_BIT(stage) (1u << (stage))
 #define STAGE_BIT(stage) (1ull << (stage))
+// task-6.92: every stage needs a mask bit
+typedef char StageBitsFit[PORT_UPDATE_STAGES <= 64 ? 1 : -1];
 // task-6.52: the vis stage and its parts
 #define VIS_STAGE_BITS                                                                                                 \
     (STAGE_BIT(PORT_UPDATE_VISIBLE) | STAGE_BIT(PORT_UPDATE_VIS_PREP) | STAGE_BIT(PORT_UPDATE_VIS_OCCLUDERS) |        \
@@ -1104,21 +1106,43 @@ const StageGroup STAGE_GROUPS[] = {
     {"st", STAGE_BIT(PORT_UPDATE_STREAM), PORT_FIGURE_UPDATE_STREAM},
     {"sc", STAGE_BIT(PORT_UPDATE_SCRIPT), PORT_FIGURE_UPDATE_SCRIPT},
     {"pc", STAGE_BIT(PORT_UPDATE_POPULATION) | STAGE_BIT(PORT_UPDATE_CARS), PORT_FIGURE_UPDATE_POPULATION},
-    {"pd", STAGE_BIT(PORT_UPDATE_EVENTS) | STAGE_BIT(PORT_UPDATE_CONTROL_PED) | STAGE_BIT(PORT_UPDATE_AFTER_COLLISION), PORT_FIGURE_UPDATE_PEDS},
-    {"vh", STAGE_BIT(PORT_UPDATE_CONTROL_VEHICLE), PORT_FIGURE_UPDATE_VEHICLES},
+    // task-6.92: superseded, without the update parts
+    // {"pd", STAGE_BIT(PORT_UPDATE_EVENTS) | STAGE_BIT(PORT_UPDATE_CONTROL_PED) | STAGE_BIT(PORT_UPDATE_AFTER_COLLISION), PORT_FIGURE_UPDATE_PEDS},
+    // {"vh", STAGE_BIT(PORT_UPDATE_CONTROL_VEHICLE), PORT_FIGURE_UPDATE_VEHICLES},
+    {"pd", STAGE_BIT(PORT_UPDATE_EVENTS) | STAGE_BIT(PORT_UPDATE_CONTROL_PED) | STAGE_BIT(PORT_UPDATE_AFTER_COLLISION) |
+               STAGE_BIT(PORT_UPDATE_PED_AI) | STAGE_BIT(PORT_UPDATE_PED_SCAN) | STAGE_BIT(PORT_UPDATE_PED_PHYSICS),
+     PORT_FIGURE_UPDATE_PEDS},
+    {"vh", STAGE_BIT(PORT_UPDATE_CONTROL_VEHICLE) | STAGE_BIT(PORT_UPDATE_VEH_AI) | STAGE_BIT(PORT_UPDATE_VEH_PHYSICS),
+     PORT_FIGURE_UPDATE_VEHICLES},
     {"an", STAGE_BIT(PORT_UPDATE_ANIM), PORT_FIGURE_UPDATE_ANIM},
     {"wd", STAGE_BIT(PORT_UPDATE_CONTROL_OBJECT) | STAGE_BIT(PORT_UPDATE_OBJECT_LOGIC) | STAGE_BIT(PORT_UPDATE_WORLD), PORT_FIGURE_UPDATE_WORLD},
     {"cl", STAGE_BIT(PORT_UPDATE_COLLISION) | STAGE_BIT(PORT_UPDATE_SHIFT), PORT_FIGURE_UPDATE_COLLISION},
     {"cm", STAGE_BIT(PORT_UPDATE_CAMERA), PORT_FIGURE_UPDATE_CAMERA},
     {"fx", STAGE_BIT(PORT_UPDATE_PARTICLES) | STAGE_BIT(PORT_UPDATE_EFFECTS) | STAGE_BIT(PORT_UPDATE_WATER), PORT_FIGURE_UPDATE_EFFECTS},
     {"pl", STAGE_BIT(PORT_UPDATE_PLANTS), PORT_FIGURE_UPDATE_PLANTS},
-    {"sh", STAGE_BIT(PORT_UPDATE_SHADOWS), PORT_FIGURE_UPDATE_SHADOWS},
-    {"au", STAGE_BIT(PORT_UPDATE_AUDIO), PORT_FIGURE_UPDATE_AUDIO},
+    // task-6.92: superseded, without the update parts
+    // {"sh", STAGE_BIT(PORT_UPDATE_SHADOWS), PORT_FIGURE_UPDATE_SHADOWS},
+    // {"au", STAGE_BIT(PORT_UPDATE_AUDIO), PORT_FIGURE_UPDATE_AUDIO},
+    {"sh", STAGE_BIT(PORT_UPDATE_SHADOWS) | STAGE_BIT(PORT_UPDATE_SHADOW_PERMANENT) | STAGE_BIT(PORT_UPDATE_SHADOW_STENCIL) |
+               STAGE_BIT(PORT_UPDATE_SHADOW_REAL),
+     PORT_FIGURE_UPDATE_SHADOWS},
+    {"au", STAGE_BIT(PORT_UPDATE_AUDIO) | STAGE_BIT(PORT_UPDATE_AUDIO_ENTITY) | STAGE_BIT(PORT_UPDATE_AUDIO_TRACKS) |
+               STAGE_BIT(PORT_UPDATE_AUDIO_SOUNDS),
+     PORT_FIGURE_UPDATE_AUDIO},
     // task-6.52: superseded, before the vis parts
     // {"vs", STAGE_BIT(PORT_UPDATE_VISIBLE), PORT_FIGURE_UPDATE_VISIBLE},
     {"vs", VIS_STAGE_BITS, PORT_FIGURE_UPDATE_VISIBLE},
-    {"pr", STAGE_BIT(PORT_UPDATE_PRERENDER), PORT_FIGURE_UPDATE_PRERENDER},
-    {"ot", STAGE_BIT(PORT_UPDATE_OTHER), PORT_FIGURE_UPDATE_OTHER}};
+    // task-6.92: superseded, without the update parts
+    // {"pr", STAGE_BIT(PORT_UPDATE_PRERENDER), PORT_FIGURE_UPDATE_PRERENDER},
+    // {"ot", STAGE_BIT(PORT_UPDATE_OTHER), PORT_FIGURE_UPDATE_OTHER}};
+    {"pr", STAGE_BIT(PORT_UPDATE_PRERENDER) | STAGE_BIT(PORT_UPDATE_PRE_PED) | STAGE_BIT(PORT_UPDATE_PRE_VEHICLE) |
+               STAGE_BIT(PORT_UPDATE_PRE_AFTER),
+     PORT_FIGURE_UPDATE_PRERENDER},
+    // Paths nest in several stages; other holds them
+    {"ot", STAGE_BIT(PORT_UPDATE_OTHER) | STAGE_BIT(PORT_UPDATE_PATHS) | STAGE_BIT(PORT_UPDATE_GAME_MISC) |
+               STAGE_BIT(PORT_UPDATE_ZONES) | STAGE_BIT(PORT_UPDATE_REPLAY) | STAGE_BIT(PORT_UPDATE_PICKUPS) |
+               STAGE_BIT(PORT_UPDATE_OBJECT_MANAGERS),
+     PORT_FIGURE_UPDATE_OTHER}};
 const int STAGE_GROUP_COUNT = sizeof(STAGE_GROUPS) / sizeof(STAGE_GROUPS[0]);
 
 #if 0  // task-8.10: superseded by ReportUpdate
@@ -1175,7 +1199,12 @@ const char *const STAGE_NAMES[PORT_UPDATE_STAGES] = {"other", "stream", "script"
                                               "ctlVeh", "ctlObj", "objLogic", "coll", "shift", "afterCol", "world",
                                               "cam",   "fx",     "fxMisc", "plants", "shadows", "water", "audio", "vis", "pre",
                                               "prep",  "occluders", "near", "far", "decide", "screen", "occluded", "add",
-                                              "request", "create", "lod", "empty", "occArea", "occCorners"};
+                                              "request", "create", "lod", "empty", "occArea", "occCorners",
+                                              // task-6.92: the update parts
+                                              "pedAi", "pedScan", "pedPhys", "vehAi", "vehPhys", "paths", "audEnt",
+                                              "audTracks", "audSounds", "prePed", "preVeh", "preAfter", "shPerm",
+                                              "shStencil", "shReal", "gameMisc", "zones", "replay", "pickups",
+                                              "objMgrs"};
 
 // task-6.52: ticks one side of a switch pair costs
 // - the empty part's ticks per entry; else one read
@@ -1260,6 +1289,40 @@ void WriteVisLog(const Totals &t, const char *label = NULL)
     PortDiagReport(label ? "counters vis snap" : "counters vis", detail);
 }
 
+#ifdef GTASA_3DS_UPDATE_PARTS
+// task-6.92: update parts line, microseconds per frame
+// - each part less its switch costs, then entries in tenths
+// - its stage around it holds no part's time
+// - then scripts run, commands, particle systems
+// - a net line: the stages less switch costs, vis aside
+void WriteUpdatePartsLog(const Totals &t, const char *label = NULL)
+{
+    char detail[560];
+    int used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    used += snprintf(detail + used, sizeof(detail) - used, "n=%u", t.frames);
+    for (int i = PORT_UPDATE_PART_FIRST; i < PORT_UPDATE_STAGES && used > 0 && (size_t)used < sizeof(detail); i++) {
+        // Entries in tenths: path searches are rare
+        unsigned long tenths = PerFrame(t, (unsigned long long)t.updateCalls[i] * 10);
+        used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu/%lu.%lu", STAGE_NAMES[i],
+                         PerFrameUs(t, VisTicks(t, i)), tenths / 10, tenths % 10);
+    }
+    if (used > 0 && (size_t)used < sizeof(detail))
+        snprintf(detail + used, sizeof(detail) - used, " switch=%luns scripts=%lu commands=%lu fxSystems=%lu",
+                 (unsigned long)(VisSwitchTicks(t) * 1000000000ULL / SYSCLOCK_ARM11),
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_SCRIPTS]),
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_SCRIPT_COMMANDS]),
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_FX_SYSTEMS]));
+    PortDiagReport(label ? "counters update parts snap" : "counters update parts", detail);
+    // The stages less their switch costs, as the parts
+    used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    used += snprintf(detail + used, sizeof(detail) - used, "n=%u", t.frames);
+    for (int i = 0; i < PORT_UPDATE_VIS_FIRST && used > 0 && (size_t)used < sizeof(detail); i++)
+        if (i != PORT_UPDATE_VISIBLE)
+            used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu", STAGE_NAMES[i], PerFrameUs(t, VisTicks(t, i)));
+    PortDiagReport(label ? "counters update net snap" : "counters update net", detail);
+}
+#endif
+
 // task-8.8: second log line, microseconds per frame
 // - sum is the named stages; other is the rest of update
 // - ovh is the stage tick reads at the measured cost of one read
@@ -1283,7 +1346,9 @@ void WriteUpdateLog(const Totals &t, const char *label = NULL)
     // vis sums its parts; they have their own line
     for (int i = 0; i < PORT_UPDATE_VIS_FIRST && used > 0 && (size_t)used < sizeof(detail); i++) {
         unsigned long long ticks = t.updateStage[i];
-        for (int part = PORT_UPDATE_VIS_FIRST; i == PORT_UPDATE_VISIBLE && part < PORT_UPDATE_STAGES; part++)
+        // task-6.92: superseded, update parts came after
+        // for (int part = PORT_UPDATE_VIS_FIRST; i == PORT_UPDATE_VISIBLE && part < PORT_UPDATE_STAGES; part++)
+        for (int part = PORT_UPDATE_VIS_FIRST; i == PORT_UPDATE_VISIBLE && part < PORT_UPDATE_PART_FIRST; part++)
             ticks += t.updateStage[part];
         used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu", STAGE_NAMES[i], PerFrameUs(t, ticks));
     }
@@ -1308,6 +1373,9 @@ void WriteUpdateLog(const Totals &t, const char *label = NULL)
              PerFrame(t, t.updateCalls[PORT_UPDATE_CARS]));
     PortDiagReport(label ? "counters update counts snap" : "counters update counts", detail);
     WriteVisLog(t, label);
+#ifdef GTASA_3DS_UPDATE_PARTS
+    WriteUpdatePartsLog(t, label);
+#endif
 }
 #endif
 
@@ -2119,6 +2187,14 @@ void PortUpdateCount(int count)
     if (sample.start && !sample.began)
         sample.totals.updateCounts[count]++;
 }
+
+#ifdef GTASA_3DS_UPDATE_PARTS
+void PortUpdateAdd(int count, unsigned amount)
+{
+    if (sample.start && !sample.began)
+        sample.totals.updateCounts[count] += amount;
+}
+#endif
 
 #ifdef GTASA_3DS_VIS_PARTS
 // task-6.52: begin a decision, sampled one in VIS_SAMPLE_EVERY
