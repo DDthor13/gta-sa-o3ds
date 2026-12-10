@@ -293,6 +293,11 @@ void InitialiseNativeControls()
 {
     // ReinitControls has no native DirectInput device.
     AllValidWinJoys.JoyStickNum[0].bJoyAttachedToPort = false;
+    // task-7.19: saved bindings never outlast the port's mapping
+    // - blank, then keyboard defaults: the chords send keys
+    // - the joypad defaults below then set every button
+    FrontEndMenuManager.m_ControlMethod = CONTROL_METHOD_JOYPAD;
+    ControlsManager.ReinitControls();
     AllValidWinJoys.JoyStickNum[0].bZAxisPresent = true;
     AllValidWinJoys.JoyStickNum[0].bZRotPresent = true;
     ControlsManager.InitDefaultControlConfigJoyPad(JOYBUTTON_SIXTEEN);
