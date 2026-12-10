@@ -270,6 +270,73 @@ bool ReadOnlyMode(const char *mode)
     return mode && mode[0] == 'r' && !strchr(mode, '+');
 }
 
+// task-6.103: user/ listed once for the test switches
+// - a missing switch costs no failed card open
+// - names without case, as the card's file system
+// - the game writes none of these files
+DirectoryEntries userFiles;
+// 0 not tried, 1 listed, -1 not listed
+int userListing;
+
+// A file's name in user/, or NULL
+const char *UserFileName(const char *path)
+{
+    size_t folder = strlen(USER_DIRECTORY);
+    if (strncmp(path, USER_DIRECTORY, folder) != 0 || path[folder] != '/')
+        return NULL;
+    return path + folder + 1;
+}
+
+// False only when the listing lacks it
+bool UserFileMayExist(const char *path)
+{
+    const char *name = UserFileName(path);
+    if (!name)
+        return true;
+    if (userListing == 0) {
+        userListing = -1;
+        if (DIR *dir = opendir(USER_DIRECTORY)) {
+            while (struct dirent *entry = readdir(dir))
+                userFiles[entry->d_name] = entry->d_name;
+            closedir(dir);
+            userListing = 1;
+        }
+    }
+    return userListing != 1 || userFiles.find(name) != userFiles.end();
+}
+
+// Superseded per switch: access(path, F_OK) == 0
+bool UserFileExists(const char *path)
+{
+    if (!UserFileMayExist(path))
+        return false;
+    if (userListing == 1 && UserFileName(path))
+        return true;
+    return access(path, F_OK) == 0;
+}
+
+// task-6.103: the folder chdir last entered, absolute
+// - a chdir there again is skipped
+// - empty: unknown, the next chdir runs
+std::string currentFolder;
+
+bool Absolute(const std::string &path)
+{
+    return !path.empty() && (path[0] == '/' || path.find(':') != std::string::npos);
+}
+
+// task-6.103: one check of a file found as given
+// - ResolvePath's check, then access's, was two
+bool FoundReadable(const char *path)
+{
+    std::string text = NormalizePath(path);
+    if (text.empty())
+        return false;
+    if (access(text.c_str(), R_OK) == 0)
+        return true;
+    return access(ResolveComponents(text).c_str(), R_OK) == 0;
+}
+
 }  // namespace
 
 std::string ResolvePath(const char *path)
@@ -312,17 +379,34 @@ const char *PortUserDirectory()
 
 bool PortSelectDataDirectory(int *, char **)
 {
+    // task-6.103: the game's next chdir runs
+    currentFolder.clear();
     if (chdir(DATA_DIRECTORY) != 0) {
         PortDiagFailure("data chdir", DATA_DIRECTORY, errno);
         return false;
     }
-    bool imageReady = access(ResolvePath("models\\gta3.img").c_str(), R_OK) == 0;
+    // task-6.103: superseded, the file checked twice
+    // bool imageReady = access(ResolvePath("models\\gta3.img").c_str(), R_OK) == 0;
+    bool imageReady = FoundReadable("models\\gta3.img");
     if (!imageReady)
         PortDiagFailure("data access", "models\\gta3.img", errno);
-    bool dataReady = access(ResolvePath("data\\gta.dat").c_str(), R_OK) == 0;
+    // bool dataReady = access(ResolvePath("data\\gta.dat").c_str(), R_OK) == 0;
+    bool dataReady = FoundReadable("data\\gta.dat");
     if (!dataReady)
         PortDiagFailure("data access", "data\\gta.dat", errno);
     return imageReady && dataReady;
+}
+
+// task-6.103: stat(ResolvePath(path)) with one card check
+// - ResolvePath checks the path as given, then stat
+bool PortStatPath(const char *path, struct stat *info)
+{
+    std::string text = NormalizePath(path);
+    if (text.empty())
+        return false;
+    if (stat(text.c_str(), info) == 0)
+        return true;
+    return stat(ResolveComponents(text).c_str(), info) == 0;
 }
 
 extern "C" int gtasa_chdir(const char *path)
@@ -330,8 +414,18 @@ extern "C" int gtasa_chdir(const char *path)
     // task-6.91: superseded, existence check first
     // return chdir(ResolvePath(path).c_str());
     // As given first; the case walk on failure
-    if (chdir(NormalizePath(path).c_str()) == 0)
+    // task-6.103: superseded, every chdir on the card
+    // if (chdir(NormalizePath(path).c_str()) == 0)
+    //     return 0;
+    // return chdir(ResolvePath(path).c_str());
+    std::string folder = NormalizePath(path);
+    if (Absolute(folder) && folder == currentFolder)
         return 0;
+    currentFolder.clear();
+    if (chdir(folder.c_str()) == 0) {
+        currentFolder = folder;
+        return 0;
+    }
     return chdir(ResolvePath(path).c_str());
 }
 
@@ -347,12 +441,15 @@ extern "C" char *gtasa_getcwd(char *buffer, size_t size)
 
 bool PortTestNewGameRequested()
 {
-    return access(NEW_GAME_MARKER, F_OK) == 0;
+    return UserFileExists(NEW_GAME_MARKER);
 }
 
 // task-7.9: bytes read, -1 when absent
 int PortReadTestInputScript(char *text, unsigned size)
 {
+    // task-6.103: no failed open when not listed
+    if (!UserFileMayExist(TEST_INPUT_SCRIPT))
+        return -1;
     FILE *file = fopen(TEST_INPUT_SCRIPT, "rb");
     if (!file)
         return -1;
@@ -364,31 +461,31 @@ int PortReadTestInputScript(char *text, unsigned size)
 
 bool PortTestFlushExplicitRequested()
 {
-    return access(FLUSH_EXPLICIT_MARKER, F_OK) == 0;
+    return UserFileExists(FLUSH_EXPLICIT_MARKER);
 }
 
 // task-6.46: world draws through citro3d
 bool PortTestDrawCitro3dRequested()
 {
-    return access(DRAW_CITRO3D_MARKER, F_OK) == 0;
+    return UserFileExists(DRAW_CITRO3D_MARKER);
 }
 
 // task-6.46: frozen frames, both draw paths
 bool PortTestDrawCompareRequested()
 {
-    return access(DRAW_COMPARE_MARKER, F_OK) == 0;
+    return UserFileExists(DRAW_COMPARE_MARKER);
 }
 
 // task-6.69: Im2D as before the buffers
 bool PortTestIm2DImmediateRequested()
 {
-    return access(IM2D_IMMEDIATE_MARKER, F_OK) == 0;
+    return UserFileExists(IM2D_IMMEDIATE_MARKER);
 }
 
 // task-6.69: frozen frames, both Im2D paths
 bool PortTestIm2DCompareRequested()
 {
-    return access(IM2D_COMPARE_MARKER, F_OK) == 0;
+    return UserFileExists(IM2D_COMPARE_MARKER);
 }
 
 // task-6.99: the command list in parts
@@ -405,101 +502,104 @@ bool PortTestPartsCompareRequested()
 
 bool PortTestStreamLegacyRequested()
 {
-    return access(STREAM_LEGACY_MARKER, F_OK) == 0;
+    return UserFileExists(STREAM_LEGACY_MARKER);
 }
 
 bool PortTestTexCacheRequested()
 {
-    return access(TEXCACHE_TEST_MARKER, F_OK) == 0;
+    return UserFileExists(TEXCACHE_TEST_MARKER);
 }
 
 bool PortTestTexCacheCore1Requested()
 {
-    return access(TEXCACHE_CORE1_MARKER, F_OK) == 0;
+    return UserFileExists(TEXCACHE_CORE1_MARKER);
 }
 
 bool PortTestDrawCostWholeRequested()
 {
-    return access(DRAW_COST_WHOLE_MARKER, F_OK) == 0;
+    return UserFileExists(DRAW_COST_WHOLE_MARKER);
 }
 
 // task-6.84: every texture through the decoder
 bool PortTestTexCacheOffRequested()
 {
-    return access(TEXCACHE_OFF_MARKER, F_OK) == 0;
+    return UserFileExists(TEXCACHE_OFF_MARKER);
 }
 
 bool PortTestCore0Requested()
 {
-    return access(CORE0_ONLY_MARKER, F_OK) == 0;
+    return UserFileExists(CORE0_ONLY_MARKER);
 }
 
 bool PortTestSkinInlineRequested()
 {
-    return access(SKIN_INLINE_MARKER, F_OK) == 0;
+    return UserFileExists(SKIN_INLINE_MARKER);
 }
 
 bool PortTestSkinVerifyRequested()
 {
-    return access(SKIN_VERIFY_MARKER, F_OK) == 0;
+    return UserFileExists(SKIN_VERIFY_MARKER);
 }
 
 bool PortTestSkinJoinDrawRequested()
 {
-    return access(SKIN_JOIN_DRAW_MARKER, F_OK) == 0;
+    return UserFileExists(SKIN_JOIN_DRAW_MARKER);
 }
 
 bool PortTestGrassPerPlantRequested()
 {
-    return access(GRASS_PER_PLANT_MARKER, F_OK) == 0;
+    return UserFileExists(GRASS_PER_PLANT_MARKER);
 }
 
 bool PortTestGrassGroupedRequested()
 {
-    return access(GRASS_GROUPED_MARKER, F_OK) == 0;
+    return UserFileExists(GRASS_GROUPED_MARKER);
 }
 
 bool PortTestEtc1BenchRequested()
 {
-    return access(ETC1_BENCH_MARKER, F_OK) == 0;
+    return UserFileExists(ETC1_BENCH_MARKER);
 }
 
 bool PortTestVehicleFarWheelsRequested()
 {
-    return access(VEHICLE_FAR_WHEELS_MARKER, F_OK) == 0;
+    return UserFileExists(VEHICLE_FAR_WHEELS_MARKER);
 }
 
 bool PortTestVehicleWheelsApartRequested()
 {
-    return access(VEHICLE_WHEELS_APART_MARKER, F_OK) == 0;
+    return UserFileExists(VEHICLE_WHEELS_APART_MARKER);
 }
 
 bool PortTestGrassKeptRequested()
 {
-    return access(GRASS_KEPT_MARKER, F_OK) == 0;
+    return UserFileExists(GRASS_KEPT_MARKER);
 }
 
 // task-6.88: coronas and city noise at half rate
 bool PortTestLinesHalfRateRequested()
 {
-    return access(LINES_HALF_RATE_MARKER, F_OK) == 0;
+    return UserFileExists(LINES_HALF_RATE_MARKER);
 }
 
 // task-8.16: fixed seeds and frame step
 bool PortTestRepeatableRequested()
 {
-    return access(REPEATABLE_MARKER, F_OK) == 0;
+    return UserFileExists(REPEATABLE_MARKER);
 }
 
 // task-6.91: the PC's vendor logos before the title
 bool PortPcLogosRequested()
 {
-    return access(PC_LOGOS_MARKER, F_OK) == 0;
+    return UserFileExists(PC_LOGOS_MARKER);
 }
 
 // task-8.7: bytes read, -1 when absent
 int PortReadDrawDistanceFile(char *text, unsigned size)
 {
+    // task-6.103: no failed open when not listed
+    if (!UserFileMayExist(DRAW_DISTANCE_FILE))
+        return -1;
     FILE *file = fopen(DRAW_DISTANCE_FILE, "rb");
     if (!file)
         return -1;
@@ -512,6 +612,9 @@ int PortReadDrawDistanceFile(char *text, unsigned size)
 // task-6.40: bytes read, -1 when absent
 int PortReadVehicleLodFile(char *text, unsigned size)
 {
+    // task-6.103: no failed open when not listed
+    if (!UserFileMayExist(VEHICLE_LOD_FILE))
+        return -1;
     FILE *file = fopen(VEHICLE_LOD_FILE, "rb");
     if (!file)
         return -1;
@@ -524,6 +627,9 @@ int PortReadVehicleLodFile(char *text, unsigned size)
 // task-6.49: bytes read, -1 when absent
 int PortReadMemoryCapsFile(char *text, unsigned size)
 {
+    // task-6.103: no failed open when not listed
+    if (!UserFileMayExist(MEMORY_CAPS_FILE))
+        return -1;
     FILE *file = fopen(MEMORY_CAPS_FILE, "rb");
     if (!file)
         return -1;

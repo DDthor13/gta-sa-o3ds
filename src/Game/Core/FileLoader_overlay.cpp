@@ -77,6 +77,8 @@ typedef struct
 #include "texcache_3ds.h"
 // task-6.91: start-up split by stage
 #include "startup_3ds.h"
+// task-6.103: lookups of the level load by key
+#include "lookup_3ds.h"
 #endif
 
 void MatchAllModelStrings();
@@ -2956,6 +2958,10 @@ void CFileLoader::LoadLevel(const char *pDatFilename)
         RwTexDictionarySetCurrent(pCurrentTxd);
     }
 
+#ifdef PLATFORM_3DS
+    // task-6.103: dictionary lookups by key until the end
+    PortLookupOpen(PORT_LOOKUP_TXDS);
+#endif
     fd = CFileMgr::OpenFile(pDatFilename, "r");
 
     while ((pLine = LoadLine(fd)) != NULL)
@@ -3006,6 +3012,12 @@ void CFileLoader::LoadLevel(const char *pDatFilename)
         }
         else if (!strncmp("IPL", pLine, 3))
         {
+#ifdef PLATFORM_3DS
+            // task-6.103: model lookups by key until streaming's set
+            // - no model is added or renamed in between
+            if (!startedLoadingIPLs)
+                PortLookupOpen(PORT_LOOKUP_MODELS);
+#endif
             if (!startedLoadingIPLs)
                 MatchAllModelStrings();
 
@@ -3019,6 +3031,9 @@ void CFileLoader::LoadLevel(const char *pDatFilename)
                 CVehicleModelInfo::SetupCommonData();
                 LoadingScreenLoadingFile("Streaming Init");
                 CStreaming::Init();
+#ifdef PLATFORM_3DS
+                PortLookupClose(PORT_LOOKUP_MODELS);
+#endif
                 CLoadingScreen::NewChunkLoaded();
                 LoadingScreenLoadingFile("Collision");
                 CColStore::LoadAllBoundingBoxes();
@@ -3043,6 +3058,9 @@ void CFileLoader::LoadLevel(const char *pDatFilename)
     }
 
     CFileMgr::CloseFile(fd);
+#ifdef PLATFORM_3DS
+    PortLookupClose(PORT_LOOKUP_TXDS);
+#endif
 
     RwTexDictionarySetCurrent(pCurrentTxd);
 

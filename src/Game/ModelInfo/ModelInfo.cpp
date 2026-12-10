@@ -10,6 +10,9 @@
 #include "../Core/KeyGen.h"
 #include "../Renderer/2DEffect.h"
 #include "VehicleModelInfo.h"
+#ifdef PLATFORM_3DS
+#include "lookup_3ds.h"
+#endif
 
 static CStore<CAtomicModelInfo, NUM_ATOMIC_MODEL_INFOS> ms_atomicModelStore;
 static CStore<CDamageAtomicModelInfo, NUM_DAMAGE_ATOMIC_MODEL_INFOS> ms_damageAtomicModelStore;
@@ -136,6 +139,32 @@ CBaseModelInfo *CModelInfo::GetModelInfo(const char *pName, int32 *pIndex)
     uint32 hashKey = CKeyGen::GetUppercaseKey(pName);
 
     CBaseModelInfo *pModel;
+
+#ifdef PLATFORM_3DS
+    // task-6.103: the level load's lookups by key
+    // - the scans' model and search position
+    if (PortLookupWanted(PORT_LOOKUP_MODELS) && PortLookupStart(PORT_LOOKUP_MODELS, NUM_MODEL_INFOS))
+    {
+        for (int32 i = 0; i < NUM_MODEL_INFOS; i++)
+        {
+            if (ms_modelInfoPtrs[i])
+                PortLookupAdd(PORT_LOOKUP_MODELS, ms_modelInfoPtrs[i]->GetHashKey(), i);
+        }
+    }
+    if (PortLookupReady(PORT_LOOKUP_MODELS))
+    {
+        // the first scan's (at or after) else the second's
+        int32 below, above;
+        PortLookupFind(PORT_LOOKUP_MODELS, hashKey, ms_lastPositionSearched, &below, &above);
+        int32 found = above >= 0 ? above : below;
+        if (found < 0)
+            return NULL;
+        if (pIndex)
+            *pIndex = found;
+        ms_lastPositionSearched = found;
+        return ms_modelInfoPtrs[found];
+    }
+#endif
 
     for (int32 i = ms_lastPositionSearched; i < NUM_MODEL_INFOS; i++)
     {

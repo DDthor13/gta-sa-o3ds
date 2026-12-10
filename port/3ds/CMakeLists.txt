@@ -266,6 +266,7 @@ add_library(gtasa_platform OBJECT
   source/playercache_3ds.cpp
   source/etc1_bench_3ds.cpp
   source/startup_3ds.cpp
+  source/lookup_3ds.cpp
   source/ctru_abi_3ds.c
   ${LINUX_PORT}/platform/crt.c
   ${LINUX_PORT}/stubs/movie_null.cpp

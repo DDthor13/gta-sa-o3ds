@@ -28,6 +28,9 @@
 #include "texcache_reader_3ds.h"
 #include "Renderer/Streaming.h"
 
+// task-6.103: paths_3ds.cpp's
+bool PortStatPath(const char *path, struct stat *info);
+
 // task-6.84: the texcache-off switch file
 bool PortTestTexCacheOffRequested();
 
@@ -302,7 +305,10 @@ RwStream *OpenCachedTxd(const char *path)
         return NULL;
     }
     struct stat info;
-    if (stat(ResolvePath(full.c_str()).c_str(), &info) != 0 || (uint64_t)info.st_size != sections[index].sourceBytes) {
+    // task-6.103: superseded, the file checked twice
+    // if (stat(ResolvePath(full.c_str()).c_str(), &info) != 0 ||
+    //     (uint64_t)info.st_size != sections[index].sourceBytes) {
+    if (!PortStatPath(full.c_str(), &info) || (uint64_t)info.st_size != sections[index].sourceBytes) {
         LooseFallback(relative, "stale entry");
         return NULL;
     }
