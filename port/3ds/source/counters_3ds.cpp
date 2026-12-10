@@ -161,6 +161,21 @@ struct Totals {
     unsigned long long stage[PORT_STAGES];
     unsigned long long changes[PORT_CHANGES];
     unsigned long long uniforms;
+    // task-6.70: the same by list class
+    // - task-6.71: alpha-list map models count as rest
+    // - timed nodes: stage ticks, nodes, draws
+    unsigned listNodes[PORT_ENTITY_CLASSES];
+    unsigned listDraws[PORT_ENTITY_CLASSES];
+    unsigned listTimedNodes[PORT_ENTITY_CLASSES];
+    unsigned listTimedDraws[PORT_ENTITY_CLASSES];
+    unsigned long long listStage[PORT_ENTITY_CLASSES][PORT_STAGES];
+    unsigned long long listChanges[PORT_ENTITY_CLASSES][PORT_CHANGES];
+    unsigned long long listUniforms[PORT_ENTITY_CLASSES];
+    // Vehicles' lighting and material setup, inside veh
+    unsigned long long vehicleSetup;
+    // Untimed nodes timed whole, draw-cost-whole
+    unsigned long long listWholeTicks[PORT_ENTITY_CLASSES];
+    unsigned listWholeNodes[PORT_ENTITY_CLASSES];
     // task-6.35: visibility and draw classes
     unsigned long long visibility[VIS_COUNTS];
     unsigned long long classDraws[PORT_ENTITY_CLASSES];
@@ -216,19 +231,11 @@ struct Totals {
     unsigned im2dInCalls[PORT_RENDER_STAGES];
 #ifdef GTASA_3DS_ENTITY_PARTS
     // task-6.71: entity lists by class, alpha list apart
-    // - entities, nodes, draws, vertices, model triangles
+    // - entities, vertices, model triangles
+    // - task-6.70: nodes, draws, stages, changes above
     unsigned listEntities[PORT_ENTITY_CLASSES];
-    unsigned listNodes[PORT_ENTITY_CLASSES];
-    unsigned listDraws[PORT_ENTITY_CLASSES];
     unsigned long long listVertices[PORT_ENTITY_CLASSES];
     unsigned long long listTriangles[PORT_ENTITY_CLASSES];
-    // Texture and all native state changes
-    unsigned long long listTextures[PORT_ENTITY_CLASSES];
-    unsigned long long listChanges[PORT_ENTITY_CLASSES];
-    // Timed nodes: stage ticks, nodes, draws
-    unsigned long long listStage[PORT_ENTITY_CLASSES][PORT_STAGES];
-    unsigned listTimedNodes[PORT_ENTITY_CLASSES];
-    unsigned listTimedDraws[PORT_ENTITY_CLASSES];
     // Timed entities: whole, render span, nodes inside
     unsigned listTimed[PORT_ENTITY_CLASSES];
     unsigned long long listEntityTicks[PORT_ENTITY_CLASSES];
@@ -351,13 +358,16 @@ unsigned long long tickCost;
 const unsigned NODE_SAMPLE = 16;
 unsigned nodeCalls;
 bool nodeTiming;
+// task-6.70: the node's list class at its begin
+int nodeClass;
+// Untimed nodes timed whole: switch, this node's start
+bool wholeEnabled;
+unsigned long long wholeStart;
 // Tick reads before the timed node began
 unsigned nodeTickReads;
 #ifdef GTASA_3DS_ENTITY_PARTS
 // task-6.71: regular sample; others time an entity
 bool nodeSampled;
-// Node's list class at its begin
-int nodeClass;
 // task-6.71: one list entity in this many is timed
 // - its nodes and render span with it
 const unsigned ENTITY_SAMPLE = 4;
@@ -398,16 +408,20 @@ unsigned visDecisions;
 #endif
 PortEntityScope currentEntity = {NULL, PORT_ENTITY_REST, -1, 0};
 
-#ifdef GTASA_3DS_ENTITY_PARTS
 // task-6.71: entity class outside the alpha list
 // - alpha-list map models count as rest
+// - task-6.70: as their render stage, alpha
 int ListClass()
 {
-    if (sample.renderList == PORT_RENDER_ALPHA)
+    // task-6.70: superseded, vehicles and characters too
+    // if (sample.renderList == PORT_RENDER_ALPHA)
+    //     return PORT_ENTITY_REST;
+    int entityClass = currentEntity.entityClass;
+    if (sample.renderList == PORT_RENDER_ALPHA &&
+        (entityClass == PORT_ENTITY_DETAIL || entityClass == PORT_ENTITY_FAR))
         return PORT_ENTITY_REST;
-    return currentEntity.entityClass;
+    return entityClass;
 }
-#endif
 
 unsigned long long Tick()
 {
@@ -487,6 +501,20 @@ void Add(Totals &into, const Totals &from)
     into.timedDraws += from.timedDraws;
     for (int i = 0; i < PORT_STAGES; i++)
         into.stage[i] += from.stage[i];
+    for (int k = 0; k < PORT_ENTITY_CLASSES; k++) {
+        into.listNodes[k] += from.listNodes[k];
+        into.listDraws[k] += from.listDraws[k];
+        into.listTimedNodes[k] += from.listTimedNodes[k];
+        into.listTimedDraws[k] += from.listTimedDraws[k];
+        for (int i = 0; i < PORT_STAGES; i++)
+            into.listStage[k][i] += from.listStage[k][i];
+        for (int i = 0; i < PORT_CHANGES; i++)
+            into.listChanges[k][i] += from.listChanges[k][i];
+        into.listUniforms[k] += from.listUniforms[k];
+        into.listWholeTicks[k] += from.listWholeTicks[k];
+        into.listWholeNodes[k] += from.listWholeNodes[k];
+    }
+    into.vehicleSetup += from.vehicleSetup;
     for (int i = 0; i < PORT_CHANGES; i++)
         into.changes[i] += from.changes[i];
     into.uniforms += from.uniforms;
@@ -499,16 +527,8 @@ void Add(Totals &into, const Totals &from)
 #ifdef GTASA_3DS_ENTITY_PARTS
         // task-6.71: list figures by class
         into.listEntities[i] += from.listEntities[i];
-        into.listNodes[i] += from.listNodes[i];
-        into.listDraws[i] += from.listDraws[i];
         into.listVertices[i] += from.listVertices[i];
         into.listTriangles[i] += from.listTriangles[i];
-        into.listTextures[i] += from.listTextures[i];
-        into.listChanges[i] += from.listChanges[i];
-        for (int j = 0; j < PORT_STAGES; j++)
-            into.listStage[i][j] += from.listStage[i][j];
-        into.listTimedNodes[i] += from.listTimedNodes[i];
-        into.listTimedDraws[i] += from.listTimedDraws[i];
         into.listTimed[i] += from.listTimed[i];
         into.listEntityTicks[i] += from.listEntityTicks[i];
         into.listRenderTicks[i] += from.listRenderTicks[i];
@@ -785,8 +805,12 @@ unsigned long long ModelTriangles(const Totals &t)
 void WriteDrawCost(const Totals &t)
 {
     const unsigned long long *s = t.stage;
+    // task-6.70: superseded, unif held the pass
+    // unsigned long long inner = s[PORT_STAGE_LIGHTS] + s[PORT_STAGE_MATRIX] + s[PORT_STAGE_LOOKUP] +
+    //                            s[PORT_STAGE_STATE] + s[PORT_STAGE_UNIFORMS] + s[PORT_STAGE_SUBMIT];
+    unsigned long long uniforms = s[PORT_STAGE_UNIFORMS] + s[PORT_STAGE_PASS];
     unsigned long long inner = s[PORT_STAGE_LIGHTS] + s[PORT_STAGE_MATRIX] + s[PORT_STAGE_LOOKUP] +
-                               s[PORT_STAGE_STATE] + s[PORT_STAGE_UNIFORMS] + s[PORT_STAGE_SUBMIT];
+                               s[PORT_STAGE_STATE] + uniforms + s[PORT_STAGE_SUBMIT];
     unsigned long long other = s[PORT_STAGE_NODE] > inner ? s[PORT_STAGE_NODE] - inner : 0;
     const unsigned long long *c = t.changes;
     // task-6.46: superseded, room for commands and path
@@ -802,7 +826,7 @@ void WriteDrawCost(const Totals &t)
              PerFrame(t, t.nodes), t.timedNodes, t.timedDraws, NsPer(s[PORT_STAGE_NODE], t.timedNodes),
              NsPer(s[PORT_STAGE_LIGHTS], t.timedNodes), NsPer(s[PORT_STAGE_MATRIX], t.timedNodes),
              NsPer(other, t.timedNodes), NsPer(s[PORT_STAGE_LOOKUP], t.timedDraws),
-             NsPer(s[PORT_STAGE_STATE], t.timedDraws), NsPer(s[PORT_STAGE_UNIFORMS], t.timedDraws),
+             NsPer(s[PORT_STAGE_STATE], t.timedDraws), NsPer(uniforms, t.timedDraws),
              NsPer(s[PORT_STAGE_SUBMIT], t.timedDraws), PerFrame(t, StateChanges(t)),
              PerFrame(t, c[PORT_CHANGE_TEXTURE]), PerFrame(t, c[PORT_CHANGE_COMBINER]),
              PerFrame(t, c[PORT_CHANGE_CULL]), PerFrame(t, c[PORT_CHANGE_BLEND]), PerFrame(t, c[PORT_CHANGE_ALPHA]),
@@ -813,6 +837,63 @@ void WriteDrawCost(const Totals &t)
     PortDiagReport("draw cost", detail);
 }
 
+// task-6.70: draw cost of one entity class
+// - the draw cost fields, its nodes only
+// - stage: its render stage, us per frame
+// - inNodes: its nodes at the sampled cost; out: the rest
+// - whole: untimed nodes, ns each; then inNodes from it
+// - setup: vehicles' lighting and materials, part of out
+// - written with snaps; task-6.71: every line, entity parts
+void WriteClassCost(const Totals &t, const char *label)
+{
+    static const int classes[] = {PORT_ENTITY_DETAIL, PORT_ENTITY_FAR, PORT_ENTITY_VEHICLE, PORT_ENTITY_CHARACTER};
+    static const char *const names[] = {"detail", "far", "veh", "char"};
+    static const int stages[] = {PORT_RENDER_DETAIL, PORT_RENDER_FAR, PORT_RENDER_VEHICLES, PORT_RENDER_CHARACTERS};
+    for (int k = 0; k < 4; k++) {
+        int entityClass = classes[k];
+        const unsigned long long *s = t.listStage[entityClass];
+        const unsigned long long *c = t.listChanges[entityClass];
+        unsigned nodes = t.listTimedNodes[entityClass];
+        unsigned draws = t.listTimedDraws[entityClass];
+        unsigned long long inner = s[PORT_STAGE_LIGHTS] + s[PORT_STAGE_MATRIX] + s[PORT_STAGE_LOOKUP] +
+                                   s[PORT_STAGE_STATE] + s[PORT_STAGE_UNIFORMS] + s[PORT_STAGE_PASS] +
+                                   s[PORT_STAGE_SUBMIT];
+        unsigned long long other = s[PORT_STAGE_NODE] > inner ? s[PORT_STAGE_NODE] - inner : 0;
+        unsigned long long inNodes = nodes ? s[PORT_STAGE_NODE] * t.listNodes[entityClass] / nodes : 0;
+        // Untimed nodes timed whole, when switched on
+        unsigned whole = t.listWholeNodes[entityClass];
+        if (whole)
+            inNodes = t.listWholeTicks[entityClass] * t.listNodes[entityClass] / whole;
+        unsigned long long stage = t.renderStage[stages[k]];
+        // Character nodes hold their skinning
+        if (entityClass == PORT_ENTITY_CHARACTER)
+            stage += t.renderStage[PORT_RENDER_SKIN];
+        unsigned long long changes = 0;
+        for (int i = 0; i < PORT_CHANGES; i++)
+            if (i != PORT_CHANGE_HANDOVER)
+                changes += c[i];
+        char detail[400];
+        int used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+        snprintf(detail + used, sizeof(detail) - used,
+                 "n=%u nodes=%lu draws=%lu timed=%u/%u node=%lu lights=%lu matrix=%lu other=%lu lookup=%lu state=%lu "
+                 "unif=%lu pass=%lu submit=%lu changes=%lu tex=%lu comb=%lu buf=%lu uniforms=%lu stage=%lu "
+                 "whole=%lu inNodes=%lu out=%lu setup=%lu",
+                 t.frames, PerFrame(t, t.listNodes[entityClass]), PerFrame(t, t.listDraws[entityClass]), nodes,
+                 draws, NsPer(s[PORT_STAGE_NODE], nodes), NsPer(s[PORT_STAGE_LIGHTS], nodes),
+                 NsPer(s[PORT_STAGE_MATRIX], nodes), NsPer(other, nodes), NsPer(s[PORT_STAGE_LOOKUP], draws),
+                 NsPer(s[PORT_STAGE_STATE], draws), NsPer(s[PORT_STAGE_UNIFORMS], draws),
+                 NsPer(s[PORT_STAGE_PASS], draws), NsPer(s[PORT_STAGE_SUBMIT], draws),
+                 PerFrame(t, changes), PerFrame(t, c[PORT_CHANGE_TEXTURE]), PerFrame(t, c[PORT_CHANGE_COMBINER]),
+                 PerFrame(t, c[PORT_CHANGE_BUFFER]), PerFrame(t, t.listUniforms[entityClass]), PerFrameUs(t, stage),
+                 NsPer(t.listWholeTicks[entityClass], whole), PerFrameUs(t, inNodes),
+                 PerFrameUs(t, stage > inNodes ? stage - inNodes : 0),
+                 PerFrameUs(t, entityClass == PORT_ENTITY_VEHICLE ? t.vehicleSetup : 0));
+        char tag[32];
+        snprintf(tag, sizeof(tag), label ? "draw cost %s snap" : "draw cost %s", names[k]);
+        PortDiagReport(tag, detail);
+    }
+}
+
 #ifdef GTASA_3DS_ENTITY_PARTS
 // task-6.71: tenths of a count per item
 unsigned long TenthsPer(unsigned long long count, unsigned long long items)
@@ -821,10 +902,10 @@ unsigned long TenthsPer(unsigned long long count, unsigned long long items)
 }
 
 // task-6.71: detail and far map models of the lists
-// - per frame: entities, nodes, draws, changes
+// - per frame: entities, nodes, draws
 // - per draw: model triangles, vertices (tenths)
 // - ns per timed entity: whole, render, its nodes
-// - ns per timed node, and per timed draw by stage
+// - task-6.70: node and draw stages on the class lines
 void WriteDrawClass(const Totals &t, const char *label)
 {
     char detail[640];
@@ -835,29 +916,41 @@ void WriteDrawClass(const Totals &t, const char *label)
     static const char *const names[2] = {"detail", "far"};
     for (int k = 0; k < 2 && used < sizeof(detail); k++) {
         int c = classes[k];
-        const unsigned long long *s = t.listStage[c];
-        unsigned long long draw = s[PORT_STAGE_LOOKUP] + s[PORT_STAGE_STATE] + s[PORT_STAGE_UNIFORMS] +
-                                  s[PORT_STAGE_SUBMIT];
-        unsigned long long inner = s[PORT_STAGE_LIGHTS] + s[PORT_STAGE_MATRIX] + draw;
-        unsigned long long other = s[PORT_STAGE_NODE] > inner ? s[PORT_STAGE_NODE] - inner : 0;
+        // task-6.70: superseded, stages on the class lines
+        // const unsigned long long *s = t.listStage[c];
+        // unsigned long long draw = s[PORT_STAGE_LOOKUP] + s[PORT_STAGE_STATE] + s[PORT_STAGE_UNIFORMS] +
+        //                           s[PORT_STAGE_SUBMIT];
+        // unsigned long long inner = s[PORT_STAGE_LIGHTS] + s[PORT_STAGE_MATRIX] + draw;
+        // unsigned long long other = s[PORT_STAGE_NODE] > inner ? s[PORT_STAGE_NODE] - inner : 0;
         unsigned long tris = TenthsPer(t.listTriangles[c], t.listDraws[c]);
         unsigned long verts = TenthsPer(t.listVertices[c], t.listDraws[c]);
         unsigned long dpe = TenthsPer(t.listTimedEntityDraws[c], t.listTimed[c]);
         unsigned long npe = TenthsPer(t.listTimedEntityNodes[c], t.listTimed[c]);
+        // task-6.70: superseded, stages on the class lines
+        // used += snprintf(detail + used, sizeof(detail) - used,
+        //                  " %s=%lu/%lu/%lu tris=%lu.%lu verts=%lu.%lu ent=%lu render=%lu nodes=%lu npe=%lu.%lu "
+        //                  "dpe=%lu.%lu node=%lu lights=%lu matrix=%lu nother=%lu lookup=%lu state=%lu unif=%lu "
+        //                  "submit=%lu tex=%lu chg=%lu timed=%u/%u",
+        //                  names[k], PerFrame(t, t.listEntities[c]), PerFrame(t, t.listNodes[c]),
+        //                  PerFrame(t, t.listDraws[c]), tris / 10, tris % 10, verts / 10, verts % 10,
+        //                  NsPer(t.listEntityTicks[c], t.listTimed[c]), NsPer(t.listRenderTicks[c], t.listTimed[c]),
+        //                  NsPer(t.listNodeTicks[c], t.listTimed[c]), npe / 10, npe % 10, dpe / 10, dpe % 10,
+        //                  NsPer(s[PORT_STAGE_NODE], t.listTimedNodes[c]),
+        //                  NsPer(s[PORT_STAGE_LIGHTS], t.listTimedNodes[c]),
+        //                  NsPer(s[PORT_STAGE_MATRIX], t.listTimedNodes[c]), NsPer(other, t.listTimedNodes[c]),
+        //                  NsPer(s[PORT_STAGE_LOOKUP], t.listTimedDraws[c]),
+        //                  NsPer(s[PORT_STAGE_STATE], t.listTimedDraws[c]),
+        //                  NsPer(s[PORT_STAGE_UNIFORMS], t.listTimedDraws[c]),
+        //                  NsPer(s[PORT_STAGE_SUBMIT], t.listTimedDraws[c]), PerFrame(t, t.listTextures[c]),
+        //                  PerFrame(t, t.listChanges[c]), t.listTimed[c], t.listTimedNodes[c]);
         used += snprintf(detail + used, sizeof(detail) - used,
                          " %s=%lu/%lu/%lu tris=%lu.%lu verts=%lu.%lu ent=%lu render=%lu nodes=%lu npe=%lu.%lu "
-                         "dpe=%lu.%lu node=%lu lights=%lu matrix=%lu nother=%lu lookup=%lu state=%lu unif=%lu "
-                         "submit=%lu tex=%lu chg=%lu timed=%u/%u",
+                         "dpe=%lu.%lu timed=%u",
                          names[k], PerFrame(t, t.listEntities[c]), PerFrame(t, t.listNodes[c]),
                          PerFrame(t, t.listDraws[c]), tris / 10, tris % 10, verts / 10, verts % 10,
                          NsPer(t.listEntityTicks[c], t.listTimed[c]), NsPer(t.listRenderTicks[c], t.listTimed[c]),
                          NsPer(t.listNodeTicks[c], t.listTimed[c]), npe / 10, npe % 10, dpe / 10, dpe % 10,
-                         NsPer(s[PORT_STAGE_NODE], t.listTimedNodes[c]), NsPer(s[PORT_STAGE_LIGHTS], t.listTimedNodes[c]),
-                         NsPer(s[PORT_STAGE_MATRIX], t.listTimedNodes[c]), NsPer(other, t.listTimedNodes[c]),
-                         NsPer(s[PORT_STAGE_LOOKUP], t.listTimedDraws[c]), NsPer(s[PORT_STAGE_STATE], t.listTimedDraws[c]),
-                         NsPer(s[PORT_STAGE_UNIFORMS], t.listTimedDraws[c]),
-                         NsPer(s[PORT_STAGE_SUBMIT], t.listTimedDraws[c]), PerFrame(t, t.listTextures[c]),
-                         PerFrame(t, t.listChanges[c]), t.listTimed[c], t.listTimedNodes[c]);
+                         t.listTimed[c]);
     }
     PortDiagReport(label ? "draw class snap" : "draw class", detail);
 }
@@ -1033,7 +1126,13 @@ void WriteLog(const Totals &t, const char *label = NULL)
     WriteDrawCost(t);
 #ifdef GTASA_3DS_ENTITY_PARTS
     // task-6.71: map model cost by class
+    // - task-6.70: class lines every time
+    WriteClassCost(t, label);
     WriteDrawClass(t, label);
+#else
+    // task-6.70: then by entity class, snaps only
+    if (label)
+        WriteClassCost(t, label);
 #endif
     WriteVisibility(t, label);
     WriteVehicleBands(t, label);
@@ -1093,6 +1192,8 @@ struct StageGroup {
 // task-6.52: superseded, 32 stages at most
 // #define STAGE_BIT(stage) (1u << (stage))
 #define STAGE_BIT(stage) (1ull << (stage))
+// task-6.92: every stage needs a mask bit
+typedef char StageBitsFit[PORT_UPDATE_STAGES <= 64 ? 1 : -1];
 // task-6.52: the vis stage and its parts
 #define VIS_STAGE_BITS                                                                                                 \
     (STAGE_BIT(PORT_UPDATE_VISIBLE) | STAGE_BIT(PORT_UPDATE_VIS_PREP) | STAGE_BIT(PORT_UPDATE_VIS_OCCLUDERS) |        \
@@ -1105,21 +1206,43 @@ const StageGroup STAGE_GROUPS[] = {
     {"st", STAGE_BIT(PORT_UPDATE_STREAM), PORT_FIGURE_UPDATE_STREAM},
     {"sc", STAGE_BIT(PORT_UPDATE_SCRIPT), PORT_FIGURE_UPDATE_SCRIPT},
     {"pc", STAGE_BIT(PORT_UPDATE_POPULATION) | STAGE_BIT(PORT_UPDATE_CARS), PORT_FIGURE_UPDATE_POPULATION},
-    {"pd", STAGE_BIT(PORT_UPDATE_EVENTS) | STAGE_BIT(PORT_UPDATE_CONTROL_PED) | STAGE_BIT(PORT_UPDATE_AFTER_COLLISION), PORT_FIGURE_UPDATE_PEDS},
-    {"vh", STAGE_BIT(PORT_UPDATE_CONTROL_VEHICLE), PORT_FIGURE_UPDATE_VEHICLES},
+    // task-6.92: superseded, without the update parts
+    // {"pd", STAGE_BIT(PORT_UPDATE_EVENTS) | STAGE_BIT(PORT_UPDATE_CONTROL_PED) | STAGE_BIT(PORT_UPDATE_AFTER_COLLISION), PORT_FIGURE_UPDATE_PEDS},
+    // {"vh", STAGE_BIT(PORT_UPDATE_CONTROL_VEHICLE), PORT_FIGURE_UPDATE_VEHICLES},
+    {"pd", STAGE_BIT(PORT_UPDATE_EVENTS) | STAGE_BIT(PORT_UPDATE_CONTROL_PED) | STAGE_BIT(PORT_UPDATE_AFTER_COLLISION) |
+               STAGE_BIT(PORT_UPDATE_PED_AI) | STAGE_BIT(PORT_UPDATE_PED_SCAN) | STAGE_BIT(PORT_UPDATE_PED_PHYSICS),
+     PORT_FIGURE_UPDATE_PEDS},
+    {"vh", STAGE_BIT(PORT_UPDATE_CONTROL_VEHICLE) | STAGE_BIT(PORT_UPDATE_VEH_AI) | STAGE_BIT(PORT_UPDATE_VEH_PHYSICS),
+     PORT_FIGURE_UPDATE_VEHICLES},
     {"an", STAGE_BIT(PORT_UPDATE_ANIM), PORT_FIGURE_UPDATE_ANIM},
     {"wd", STAGE_BIT(PORT_UPDATE_CONTROL_OBJECT) | STAGE_BIT(PORT_UPDATE_OBJECT_LOGIC) | STAGE_BIT(PORT_UPDATE_WORLD), PORT_FIGURE_UPDATE_WORLD},
     {"cl", STAGE_BIT(PORT_UPDATE_COLLISION) | STAGE_BIT(PORT_UPDATE_SHIFT), PORT_FIGURE_UPDATE_COLLISION},
     {"cm", STAGE_BIT(PORT_UPDATE_CAMERA), PORT_FIGURE_UPDATE_CAMERA},
     {"fx", STAGE_BIT(PORT_UPDATE_PARTICLES) | STAGE_BIT(PORT_UPDATE_EFFECTS) | STAGE_BIT(PORT_UPDATE_WATER), PORT_FIGURE_UPDATE_EFFECTS},
     {"pl", STAGE_BIT(PORT_UPDATE_PLANTS), PORT_FIGURE_UPDATE_PLANTS},
-    {"sh", STAGE_BIT(PORT_UPDATE_SHADOWS), PORT_FIGURE_UPDATE_SHADOWS},
-    {"au", STAGE_BIT(PORT_UPDATE_AUDIO), PORT_FIGURE_UPDATE_AUDIO},
+    // task-6.92: superseded, without the update parts
+    // {"sh", STAGE_BIT(PORT_UPDATE_SHADOWS), PORT_FIGURE_UPDATE_SHADOWS},
+    // {"au", STAGE_BIT(PORT_UPDATE_AUDIO), PORT_FIGURE_UPDATE_AUDIO},
+    {"sh", STAGE_BIT(PORT_UPDATE_SHADOWS) | STAGE_BIT(PORT_UPDATE_SHADOW_PERMANENT) | STAGE_BIT(PORT_UPDATE_SHADOW_STENCIL) |
+               STAGE_BIT(PORT_UPDATE_SHADOW_REAL),
+     PORT_FIGURE_UPDATE_SHADOWS},
+    {"au", STAGE_BIT(PORT_UPDATE_AUDIO) | STAGE_BIT(PORT_UPDATE_AUDIO_ENTITY) | STAGE_BIT(PORT_UPDATE_AUDIO_TRACKS) |
+               STAGE_BIT(PORT_UPDATE_AUDIO_SOUNDS),
+     PORT_FIGURE_UPDATE_AUDIO},
     // task-6.52: superseded, before the vis parts
     // {"vs", STAGE_BIT(PORT_UPDATE_VISIBLE), PORT_FIGURE_UPDATE_VISIBLE},
     {"vs", VIS_STAGE_BITS, PORT_FIGURE_UPDATE_VISIBLE},
-    {"pr", STAGE_BIT(PORT_UPDATE_PRERENDER), PORT_FIGURE_UPDATE_PRERENDER},
-    {"ot", STAGE_BIT(PORT_UPDATE_OTHER), PORT_FIGURE_UPDATE_OTHER}};
+    // task-6.92: superseded, without the update parts
+    // {"pr", STAGE_BIT(PORT_UPDATE_PRERENDER), PORT_FIGURE_UPDATE_PRERENDER},
+    // {"ot", STAGE_BIT(PORT_UPDATE_OTHER), PORT_FIGURE_UPDATE_OTHER}};
+    {"pr", STAGE_BIT(PORT_UPDATE_PRERENDER) | STAGE_BIT(PORT_UPDATE_PRE_PED) | STAGE_BIT(PORT_UPDATE_PRE_VEHICLE) |
+               STAGE_BIT(PORT_UPDATE_PRE_AFTER),
+     PORT_FIGURE_UPDATE_PRERENDER},
+    // Paths nest in several stages; other holds them
+    {"ot", STAGE_BIT(PORT_UPDATE_OTHER) | STAGE_BIT(PORT_UPDATE_PATHS) | STAGE_BIT(PORT_UPDATE_GAME_MISC) |
+               STAGE_BIT(PORT_UPDATE_ZONES) | STAGE_BIT(PORT_UPDATE_REPLAY) | STAGE_BIT(PORT_UPDATE_PICKUPS) |
+               STAGE_BIT(PORT_UPDATE_OBJECT_MANAGERS),
+     PORT_FIGURE_UPDATE_OTHER}};
 const int STAGE_GROUP_COUNT = sizeof(STAGE_GROUPS) / sizeof(STAGE_GROUPS[0]);
 
 #if 0  // task-8.10: superseded by ReportUpdate
@@ -1176,7 +1299,12 @@ const char *const STAGE_NAMES[PORT_UPDATE_STAGES] = {"other", "stream", "script"
                                               "ctlVeh", "ctlObj", "objLogic", "coll", "shift", "afterCol", "world",
                                               "cam",   "fx",     "fxMisc", "plants", "shadows", "water", "audio", "vis", "pre",
                                               "prep",  "occluders", "near", "far", "decide", "screen", "occluded", "add",
-                                              "request", "create", "lod", "empty", "occArea", "occCorners"};
+                                              "request", "create", "lod", "empty", "occArea", "occCorners",
+                                              // task-6.92: the update parts
+                                              "pedAi", "pedScan", "pedPhys", "vehAi", "vehPhys", "paths", "audEnt",
+                                              "audTracks", "audSounds", "prePed", "preVeh", "preAfter", "shPerm",
+                                              "shStencil", "shReal", "gameMisc", "zones", "replay", "pickups",
+                                              "objMgrs"};
 
 // task-6.52: ticks one side of a switch pair costs
 // - the empty part's ticks per entry; else one read
@@ -1261,6 +1389,40 @@ void WriteVisLog(const Totals &t, const char *label = NULL)
     PortDiagReport(label ? "counters vis snap" : "counters vis", detail);
 }
 
+#ifdef GTASA_3DS_UPDATE_PARTS
+// task-6.92: update parts line, microseconds per frame
+// - each part less its switch costs, then entries in tenths
+// - its stage around it holds no part's time
+// - then scripts run, commands, particle systems
+// - a net line: the stages less switch costs, vis aside
+void WriteUpdatePartsLog(const Totals &t, const char *label = NULL)
+{
+    char detail[560];
+    int used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    used += snprintf(detail + used, sizeof(detail) - used, "n=%u", t.frames);
+    for (int i = PORT_UPDATE_PART_FIRST; i < PORT_UPDATE_STAGES && used > 0 && (size_t)used < sizeof(detail); i++) {
+        // Entries in tenths: path searches are rare
+        unsigned long tenths = PerFrame(t, (unsigned long long)t.updateCalls[i] * 10);
+        used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu/%lu.%lu", STAGE_NAMES[i],
+                         PerFrameUs(t, VisTicks(t, i)), tenths / 10, tenths % 10);
+    }
+    if (used > 0 && (size_t)used < sizeof(detail))
+        snprintf(detail + used, sizeof(detail) - used, " switch=%luns scripts=%lu commands=%lu fxSystems=%lu",
+                 (unsigned long)(VisSwitchTicks(t) * 1000000000ULL / SYSCLOCK_ARM11),
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_SCRIPTS]),
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_SCRIPT_COMMANDS]),
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_FX_SYSTEMS]));
+    PortDiagReport(label ? "counters update parts snap" : "counters update parts", detail);
+    // The stages less their switch costs, as the parts
+    used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    used += snprintf(detail + used, sizeof(detail) - used, "n=%u", t.frames);
+    for (int i = 0; i < PORT_UPDATE_VIS_FIRST && used > 0 && (size_t)used < sizeof(detail); i++)
+        if (i != PORT_UPDATE_VISIBLE)
+            used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu", STAGE_NAMES[i], PerFrameUs(t, VisTicks(t, i)));
+    PortDiagReport(label ? "counters update net snap" : "counters update net", detail);
+}
+#endif
+
 // task-8.8: second log line, microseconds per frame
 // - sum is the named stages; other is the rest of update
 // - ovh is the stage tick reads at the measured cost of one read
@@ -1284,7 +1446,9 @@ void WriteUpdateLog(const Totals &t, const char *label = NULL)
     // vis sums its parts; they have their own line
     for (int i = 0; i < PORT_UPDATE_VIS_FIRST && used > 0 && (size_t)used < sizeof(detail); i++) {
         unsigned long long ticks = t.updateStage[i];
-        for (int part = PORT_UPDATE_VIS_FIRST; i == PORT_UPDATE_VISIBLE && part < PORT_UPDATE_STAGES; part++)
+        // task-6.92: superseded, update parts came after
+        // for (int part = PORT_UPDATE_VIS_FIRST; i == PORT_UPDATE_VISIBLE && part < PORT_UPDATE_STAGES; part++)
+        for (int part = PORT_UPDATE_VIS_FIRST; i == PORT_UPDATE_VISIBLE && part < PORT_UPDATE_PART_FIRST; part++)
             ticks += t.updateStage[part];
         used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu", STAGE_NAMES[i], PerFrameUs(t, ticks));
     }
@@ -1309,6 +1473,9 @@ void WriteUpdateLog(const Totals &t, const char *label = NULL)
              PerFrame(t, t.updateCalls[PORT_UPDATE_CARS]));
     PortDiagReport(label ? "counters update counts snap" : "counters update counts", detail);
     WriteVisLog(t, label);
+#ifdef GTASA_3DS_UPDATE_PARTS
+    WriteUpdatePartsLog(t, label);
+#endif
 }
 #endif
 
@@ -1568,10 +1735,10 @@ void PortCountersDraw(int primitive, unsigned indices, unsigned vertices, bool i
         sample.totals.restDraws[sample.renderCurrent]++;
         sample.totals.restTriangles[sample.renderCurrent] += triangles;
     }
-#ifdef GTASA_3DS_ENTITY_PARTS
     // task-6.71: list draws by class
     int listClass = ListClass();
     sample.totals.listDraws[listClass]++;
+#ifdef GTASA_3DS_ENTITY_PARTS
     sample.totals.listVertices[listClass] += vertices;
     if (spanEntity)
         sample.totals.listTimedEntityDraws[spanClass]++;
@@ -1581,11 +1748,12 @@ void PortCountersDraw(int primitive, unsigned indices, unsigned vertices, bool i
 bool PortCountersNodeBegin()
 {
     sample.totals.nodes++;
+    // task-6.70: nodes and timed nodes by class
+    nodeClass = ListClass();
+    sample.totals.listNodes[nodeClass]++;
 #ifdef GTASA_3DS_ENTITY_PARTS
     // task-6.71: a timed entity times all its nodes
     nodeSampled = ++nodeCalls % NODE_SAMPLE == 0;
-    nodeClass = ListClass();
-    sample.totals.listNodes[nodeClass]++;
     nodeTiming = nodeSampled || spanEntity;
     if (nodeSampled)
         sample.totals.timedNodes++;
@@ -1597,15 +1765,24 @@ bool PortCountersNodeBegin()
     nodeTiming = ++nodeCalls % NODE_SAMPLE == 0;
     if (nodeTiming) {
         sample.totals.timedNodes++;
+        sample.totals.listTimedNodes[nodeClass]++;
         nodeTickReads = tickReads;
     }
 #endif
+    // task-6.70: sampled nodes carry inner timing
+    wholeStart = wholeEnabled && !nodeTiming ? Tick() : 0;
     return nodeTiming;
 }
 
 // Inner tick reads leave the node total
 void PortCountersNodeEnd(unsigned long long start)
 {
+    if (wholeStart) {
+        unsigned long long ticks = Tick() - wholeStart;
+        sample.totals.listWholeTicks[nodeClass] += ticks > tickCost ? ticks - tickCost : 0;
+        sample.totals.listWholeNodes[nodeClass]++;
+        wholeStart = 0;
+    }
     if (!nodeTiming)
         return;
     unsigned long long ticks = Tick() - start;
@@ -1624,6 +1801,7 @@ void PortCountersNodeEnd(unsigned long long start)
     nodeSampled = false;
 #else
     sample.totals.stage[PORT_STAGE_NODE] += ticks > reads ? ticks - reads : 0;
+    sample.totals.listStage[nodeClass][PORT_STAGE_NODE] += ticks > reads ? ticks - reads : 0;
 #endif
     nodeTiming = false;
 }
@@ -1631,6 +1809,11 @@ void PortCountersNodeEnd(unsigned long long start)
 bool PortCountersTiming()
 {
     return nodeTiming;
+}
+
+void PortCountersSetWholeNodes(bool enabled)
+{
+    wholeEnabled = enabled;
 }
 
 // One tick read per stage leaves it
@@ -1651,28 +1834,25 @@ unsigned long long PortCountersStage(PortDrawStage stage, unsigned long long sta
         sample.totals.listTimedDraws[nodeClass]++;
 #else
     sample.totals.stage[stage] += ticks > tickCost ? ticks - tickCost : 0;
-    if (stage == PORT_STAGE_SUBMIT)
+    sample.totals.listStage[nodeClass][stage] += ticks > tickCost ? ticks - tickCost : 0;
+    if (stage == PORT_STAGE_SUBMIT) {
         sample.totals.timedDraws++;
+        sample.totals.listTimedDraws[nodeClass]++;
+    }
 #endif
     return now;
 }
 
 void PortCountersChange(PortStateChange change)
 {
-    sample.totals.changes[change]++;
-#ifdef GTASA_3DS_ENTITY_PARTS
-    // task-6.71: list changes by class
-    int listClass = ListClass();
-    if (change != PORT_CHANGE_HANDOVER)
-        sample.totals.listChanges[listClass]++;
-    if (change == PORT_CHANGE_TEXTURE)
-        sample.totals.listTextures[listClass]++;
-#endif
+    // task-6.70: by kind; task-6.71: by list class
+    sample.totals.listChanges[ListClass()][change]++;
 }
 
 void PortCountersUniforms(unsigned registers)
 {
     sample.totals.uniforms += registers;
+    sample.totals.listUniforms[ListClass()] += registers;
 }
 
 // task-6.46: walk the draw's command headers
@@ -1980,6 +2160,20 @@ void PortVisibilityRenderList(unsigned long mapSum, unsigned long restSum)
     FoldList(snappedLists, sums);
 }
 
+// task-6.70: render part of a frame only
+unsigned long long PortVisibilityVehicleSetupBegin(bool vehicle)
+{
+    return vehicle && sample.open ? Tick() : 0;
+}
+
+void PortVisibilityVehicleSetupEnd(unsigned long long start)
+{
+    if (!start || !sample.open)
+        return;
+    unsigned long long ticks = Tick() - start;
+    sample.totals.vehicleSetup += ticks > tickCost ? ticks - tickCost : 0;
+}
+
 void PortCountersSkin(unsigned vertices)
 {
     sample.totals.skinned++;
@@ -2123,6 +2317,14 @@ void PortUpdateCount(int count)
     if (sample.start && !sample.began)
         sample.totals.updateCounts[count]++;
 }
+
+#ifdef GTASA_3DS_UPDATE_PARTS
+void PortUpdateAdd(int count, unsigned amount)
+{
+    if (sample.start && !sample.began)
+        sample.totals.updateCounts[count] += amount;
+}
+#endif
 
 #ifdef GTASA_3DS_VIS_PARTS
 // task-6.52: begin a decision, sampled one in VIS_SAMPLE_EVERY

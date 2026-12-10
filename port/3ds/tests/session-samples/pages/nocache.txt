@@ -1,0 +1,102 @@
+== <samples>/nocache/jit ==
+
+-- Session --
+  log files                native.log
+  log lines                64
+  span                     43.2 s
+  start to player control  absent (no test switch: player control line)
+  exit                     absent (no exit requested line)
+  log rotations            0
+
+-- Build, memory grant and SETUP --
+  build             5ccd6f5e4 3dsx
+  memory grant      full, 117,664 of 126,976 KiB
+    required        70,656 KiB
+    heap            56,224 KiB
+    linear          61,440 KiB
+    texture pool    32,768 KiB
+    streaming pool  20,480 KiB
+    forced          0 KiB
+  SETUP memory      ok: grant mode full
+  SETUP thread      ok: all 3 on core 2
+  SETUP result      PASS
+  SETUP page rows   absent (no screen: SETUP lines; the log chord was not used)
+
+-- Thread cores --
+  reader  core 2 priority 0x2f; no threads line
+  mixer   core 2 priority 0x2f; no threads line
+  stream  core 2 priority 0x31; no threads line
+
+-- Texture cache --
+  state                  unavailable: texcache-off switch; textures decode
+  image                  absent (no texcache image line)
+  directories            absent (no texcache directories line)
+    img hits             0
+    img fallbacks        0
+    loose hits           0
+    loose fallbacks      0
+    textures from cache  0
+    cache KiB            0
+    cache degraded       0
+    decoded              114
+    failed               0
+  fallback lines         0
+  generator rate         absent (no texcache rate line)
+  generator stages       absent (no texcache stage line)
+
+-- Encoder benchmark --
+  etc1 bench  absent (no etc1 bench line; the etc1-bench marker was not set)
+
+-- Load totals --
+  load totals  absent (no startup stage or total line)
+
+-- Frame windows --
+  counters  absent (no counters line)
+
+-- Long frames --
+  counters                 absent (no counters line)
+  frames of 66 ms or more  absent (no counters pools line with slow66)
+  frame time spread        absent (no stream frames line)
+  stream slow lines        2
+    slowest 1              26993.2 ms at 32.2 s; convert=0x0.0 sync=0.0 tex=5346.0 req=0
+    slowest 2              10911.9 ms at 43.1 s; convert=0x0.0 sync=0.0 tex=2672.9 req=0
+
+-- Memory lows --
+  heap free low (per window)     absent (no counters line with heapMin and linMin)
+  linear free low (per window)   absent (no counters line with heapMin and linMin)
+  heap high water                13,885 KiB of 49,152 KiB
+  streaming resident high water  0 KiB of 20,480 KiB
+  texture high water             15,084 KiB of 32,768 KiB
+  decoder high water             0 KiB of 4,096 KiB
+  worker stacks high water       272 KiB of 512 KiB
+  linear free low (snapshots)    41,709 KiB
+  vram free low (snapshots)      0 KiB
+  heap allocations failed        0
+
+-- Refusals --
+  streaming rejected       0
+  decoder rejected         0
+  scene draws rejected     absent (no line with rejected)
+  linear rejected          0
+  im2d refused             0
+  texture linear refused   0
+  gx draws dropped         0
+  textures degraded        0 (0 KiB)
+  texture degraded events  0
+  substituted textures     absent (no line with substituted)
+  missing models           absent (no line with missing)
+  removed for memory       absent (no counters pools line with removed)
+  skin jobs missed         absent (no line with missed)
+  skin mismatches          absent (no line with mismatches)
+
+-- Faults --
+  faults                         1
+    audio ndspInit               1 x errno=-662657030 path=ndsp
+  failure lines suppressed       no
+  warnings (file open, errno 2)  0
+
+-- Switches --
+  draw distance  1.000 default
+  vehicle lod    0.536 default
+  texcache-off   set
+  test switches  absent (no test switch line besides player control)

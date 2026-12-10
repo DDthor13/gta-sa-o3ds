@@ -46,6 +46,8 @@ const char DRAW_DISTANCE_FILE[] = "sdmc:/3ds/gtasa/user/draw-distance";
 const char VEHICLE_LOD_FILE[] = "sdmc:/3ds/gtasa/user/vehicle-lod";
 // task-6.79: low-detail vehicles draw their wheels
 const char VEHICLE_FAR_WHEELS_MARKER[] = "sdmc:/3ds/gtasa/user/vehicle-far-wheels";
+// task-6.83: each wheel its own draws
+const char VEHICLE_WHEELS_APART_MARKER[] = "sdmc:/3ds/gtasa/user/vehicle-wheels-apart";
 // task-6.49: texture and streaming caps, MiB
 const char MEMORY_CAPS_FILE[] = "sdmc:/3ds/gtasa/user/memory-caps";
 // task-6.86: ETC1 encoder benchmark before the game
@@ -56,6 +58,8 @@ const char REPEATABLE_MARKER[] = "sdmc:/3ds/gtasa/user/repeatable";
 const char PC_LOGOS_MARKER[] = "sdmc:/3ds/gtasa/user/pc-logos";
 // task-6.34: CD-order, unbounded streaming for comparison
 const char STREAM_LEGACY_MARKER[] = "sdmc:/3ds/gtasa/user/stream-legacy";
+// task-6.70: every node timed for the draw cost
+const char DRAW_COST_WHOLE_MARKER[] = "sdmc:/3ds/gtasa/user/draw-cost-whole";
 // task-6.84: start as if no texture cache
 const char TEXCACHE_OFF_MARKER[] = "sdmc:/3ds/gtasa/user/texcache-off";
 const size_t MAX_CACHED_DIRECTORIES = 64;
@@ -383,6 +387,11 @@ bool PortTestStreamLegacyRequested()
     return access(STREAM_LEGACY_MARKER, F_OK) == 0;
 }
 
+bool PortTestDrawCostWholeRequested()
+{
+    return access(DRAW_COST_WHOLE_MARKER, F_OK) == 0;
+}
+
 // task-6.84: every texture through the decoder
 bool PortTestTexCacheOffRequested()
 {
@@ -427,6 +436,11 @@ bool PortTestEtc1BenchRequested()
 bool PortTestVehicleFarWheelsRequested()
 {
     return access(VEHICLE_FAR_WHEELS_MARKER, F_OK) == 0;
+}
+
+bool PortTestVehicleWheelsApartRequested()
+{
+    return access(VEHICLE_WHEELS_APART_MARKER, F_OK) == 0;
 }
 
 bool PortTestGrassKeptRequested()

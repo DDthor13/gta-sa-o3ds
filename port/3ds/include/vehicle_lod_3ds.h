@@ -26,4 +26,14 @@ void PortVehicleLodDescribe(char *text, unsigned size);
 void PortVehicleLodSetFarWheels(bool draw);
 bool PortVehicleLodFarWheels();
 
+// task-6.83: a vehicle's wheels in one draw
+// - default: on; user/vehicle-wheels-apart turns off
+// - Begin false: drawn with its group, skip
+// - in source/pipeline_3ds.cpp
+struct RpAtomic;
+void PortVehicleLodSetWheelSets(bool draw);
+bool PortVehicleLodWheelSets();
+bool PortVehicleWheelSetBegin(RpAtomic *atomic);
+void PortVehicleWheelSetEnd();
+
 #endif

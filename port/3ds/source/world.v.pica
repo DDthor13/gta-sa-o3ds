@@ -9,6 +9,9 @@
 ; - day/night: blends the day and night colours
 ; - fog: texcoord1.x is the linear fog amount
 ; - texcoord2: car env map coordinates (task-6.24)
+; task-6.83: object rows chosen per vertex
+; - normal w byte: first row, 0 for one object
+; - wheel set copies: 7, 14 .. 42, into wheelRows
 
 ; Assembled with im2d.v.pica into one shader binary
 ; - procedure names are global across the files
@@ -17,6 +20,9 @@
 .fvec modelview[4]
 ; Object to world rotation, for normals
 .fvec normalMatrix[3]
+; task-6.83: wheels 1-6 of a set, 7 rows each
+; - declared here: follows normalMatrix in registers
+.fvec wheelRows[42]
 ; World direction toward each light
 .fvec lightDirection[8]
 .fvec lightColor[8]
@@ -87,13 +93,20 @@
 
 .entry worldMain
 .proc worldMain
+	; task-6.83: rows of this vertex's object
+	mova a0.x, innormal.w
 	; Position: r1 view space, r2 clip space
 	mov r0.xyz, inpos
 	mov r0.w, wone
-	dp4 r1.x, modelview[0], r0
-	dp4 r1.y, modelview[1], r0
-	dp4 r1.z, modelview[2], r0
-	dp4 r1.w, modelview[3], r0
+	; task-6.83: superseded, one object per draw
+	; dp4 r1.x, modelview[0], r0
+	; dp4 r1.y, modelview[1], r0
+	; dp4 r1.z, modelview[2], r0
+	; dp4 r1.w, modelview[3], r0
+	dp4 r1.x, modelview[a0.x+0], r0
+	dp4 r1.y, modelview[a0.x+1], r0
+	dp4 r1.z, modelview[a0.x+2], r0
+	dp4 r1.w, modelview[a0.x+3], r0
 	dp4 r2.x, projection[0], r1
 	dp4 r2.y, projection[1], r1
 	dp4 r2.z, projection[2], r1
@@ -117,9 +130,13 @@
 		ifu directionals
 			; World normal, normalized, in r6
 			mul r7, normalScale, innormal
-			dp3 r6.x, normalMatrix[0], r7
-			dp3 r6.y, normalMatrix[1], r7
-			dp3 r6.z, normalMatrix[2], r7
+			; task-6.83: superseded, one object per draw
+			; dp3 r6.x, normalMatrix[0], r7
+			; dp3 r6.y, normalMatrix[1], r7
+			; dp3 r6.z, normalMatrix[2], r7
+			dp3 r6.x, normalMatrix[a0.x+0], r7
+			dp3 r6.y, normalMatrix[a0.x+1], r7
+			dp3 r6.z, normalMatrix[a0.x+2], r7
 			dp3 r8.x, r6.xyz, r6.xyz
 			rsq r8.x, r8.x
 			mul r6.xyz, r6.xyz, r8.xxx
@@ -159,9 +176,13 @@
 	; task-6.24: camera-space normal in r4
 	ifu cameraNormal
 		mul r7, normalScale, innormal
-		dp3 r4.x, modelview[0], r7
-		dp3 r4.y, modelview[1], r7
-		dp3 r4.z, modelview[2], r7
+		; task-6.83: superseded, one object per draw
+		; dp3 r4.x, modelview[0], r7
+		; dp3 r4.y, modelview[1], r7
+		; dp3 r4.z, modelview[2], r7
+		dp3 r4.x, modelview[a0.x+0], r7
+		dp3 r4.y, modelview[a0.x+1], r7
+		dp3 r4.z, modelview[a0.x+2], r7
 		dp3 r8.x, r4.xyz, r4.xyz
 		max r8.x, envFloor, r8.x
 		rsq r8.x, r8.x

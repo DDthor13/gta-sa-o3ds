@@ -17,6 +17,12 @@
 #include <stdio.h>
 #include <string.h>
 #include "../Core/Arch64Serialize.h"
+#ifdef PLATFORM_3DS
+// task-6.92: update parts
+#include "update_stage_3ds.h"
+#else
+#define PORT_UPDATE_PART_SCOPE(stage)
+#endif
 
 // CPathNode as nodes*.dat stores it (#4421; Android's Arch64Serialize.h has it, the arm64 DWARF's): PC's 28 bytes, the
 // list pointers as plain 32-bit values
@@ -304,6 +310,7 @@ void CPathFind::DoPathSearch(UInt8 GraphType, CVector StartCoors, CNodeAddress S
                              float CutoffDistForNodeSearch, CNodeAddress *pGivenTargetNode, float MaxSearchDistance,
                              bool bDontGoAgainstTraffic, CNodeAddress NodeToAvoid, bool bAmphibiousVehicle, bool bBoat)
 {
+    PORT_UPDATE_PART_SCOPE(PORT_UPDATE_PATHS);
     Int32 NumNodesToBeCleared;
     Int32 CandidateDist, Node;
     // CurrentRoughDist first (the DWARF lists it first): the loop's phis, and arm64's zeroing order, follow
@@ -1222,6 +1229,7 @@ CNodeAddress CPathFind::FindNodeClosestToCoors(CVector SearchCoors, UInt8 GraphT
                                                bool bIgnoreSwitchedOff, bool bIgnoreBetweenLevels,
                                                bool bIgnoreAlreadyFound, bool bBoatNodes, bool bIgnoreInteriors)
 {
+    PORT_UPDATE_PART_SCOPE(PORT_UPDATE_PATHS);
     Int32 CenterRegionX, CenterRegionY, RegionX, RegionY;
     Int32 Area;
     CNodeAddress ClosestNode;
@@ -1324,6 +1332,7 @@ CNodeAddress CPathFind::FindNthNodeClosestToCoors(CVector SearchCoors, UInt8 Gra
                                                   bool bIgnoreSwitchedOff, bool bIgnoreBetweenLevels, Int32 N,
                                                   bool bWaterNode, bool bIgnoreInteriors, CNodeAddress *pNMinus1th)
 {
+    PORT_UPDATE_PART_SCOPE(PORT_UPDATE_PATHS);
     Int32 Region, StartNode, EndNode, Node;
     CNodeAddress NodeFound;
 
@@ -1530,6 +1539,7 @@ Int32 CPathFind::RecordNodesInCircle(const CVector &Centre, const float Radius, 
 CNodeAddress CPathFind::FindNodeClosestToCoorsFavourDirection(CVector SearchCoors, UInt8 GraphType, float DirX,
                                                               float DirY)
 {
+    PORT_UPDATE_PART_SCOPE(PORT_UPDATE_PATHS);
     Int32 Region, Node;
     float ClosestDist, ThisDist;
     Int32 StartNode, EndNode;
@@ -1608,6 +1618,7 @@ void CPathFind::FindNodePairClosestToCoors(CVector SearchCoors, UInt8 GraphType,
                                            float CutoffDistForNodeSearch, bool bIgnoreSwitchedOff,
                                            bool bIgnoreBetweenLevels, bool bWaterNode)
 {
+    PORT_UPDATE_PART_SCOPE(PORT_UPDATE_PATHS);
     float ClosestDist, ThisDist;
     Int32 Region, StartNode, EndNode, Node, Neighbour;
     CNodeAddress ClosestNode, ClosestOtherNode, OtherNode;

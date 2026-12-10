@@ -65,10 +65,14 @@ class HostServer:
 
 
 class Relay:
-    # Forwards a port; can cut one upload.
-    def __init__(self, target_port, cut_after=None):
+    # Forwards a port; cuts an upload or a COPY reply.
+    def __init__(self, target_port, cut_after=None, on_cut=None, drop_copy_replies=0):
         self.target_port = target_port
         self.cut_after = cut_after
+        # task-8.27: after a cut; COPY replies to drop
+        self.on_cut = on_cut
+        self.drop_copy_replies = drop_copy_replies
+        self.dropped_copies = 0
         self.sent = 0
         self.cuts = 0
         self.lock = threading.Lock()
@@ -88,15 +92,25 @@ class Relay:
 
     def serve(self, client):
         upstream = socket.create_connection(("127.0.0.1", self.target_port))
-        threading.Thread(target=self.forward, args=(client, upstream, True), daemon=True).start()
-        threading.Thread(target=self.forward, args=(upstream, client, False), daemon=True).start()
+        request = {"copy": False}
+        threading.Thread(target=self.forward, args=(client, upstream, True, request), daemon=True).start()
+        threading.Thread(target=self.forward, args=(upstream, client, False, request), daemon=True).start()
 
-    def forward(self, source, target, counted):
+    def forward(self, source, target, counted, request):
         try:
             while True:
                 data = source.recv(65536)
                 if not data:
                     break
+                if counted and data.startswith(b"COPY "):
+                    request["copy"] = True
+                if not counted and request["copy"]:
+                    with self.lock:
+                        if self.drop_copy_replies:
+                            # The copy is made; its answer never arrives
+                            self.drop_copy_replies -= 1
+                            self.dropped_copies += 1
+                            break
                 if counted:
                     with self.lock:
                         if self.cut_after is not None and self.sent + len(data) >= self.cut_after:
@@ -104,6 +118,8 @@ class Relay:
                             self.sent += len(data)
                             self.cut_after = None
                             self.cuts += 1
+                            if self.on_cut:
+                                threading.Timer(0.5, self.on_cut).start()
                             target.sendall(data)
                             break
                         self.sent += len(data)
@@ -552,6 +568,89 @@ class HostServerTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("packed cache: reusing", out)
         self.assertTrue(archive.is_file())
+
+    def pack(self, size=12 * MIB):
+        data = self.local / "pack.bin"
+        data.write_bytes(os.urandom(size))
+        return data
+
+    def left_over(self):
+        return sorted(path.name for path in self.server.gtasa("extra").glob(".*"))
+
+    def ranged_send(self, data, *extra, url=None):
+        return self.deploy("--range-size", "4", "send-file", str(data), "/3ds/gtasa/extra/pack.bin", *extra, url=url)
+
+    def test_a_lost_partial_file_is_copied_back_and_the_ranges_end_the_file(self):
+        # task-8.27: the card loses the part
+        data = self.pack()
+        part = self.server.gtasa("extra", ".pack.bin.part")
+        relay = Relay(self.server.port, cut_after=6_000_000, on_cut=lambda: part.unlink(missing_ok=True))
+        self.addCleanup(relay.stop)
+        code, out, err = self.ranged_send(data, url=f"http://127.0.0.1:{relay.port}")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(relay.cuts, 1)
+        self.assertIn("the console lost the partial file: restoring it from the newest copy", out)
+        self.assertIn("restore  the partial file from .pack.bin.ckA.part: 4,000,000 bytes", out)
+        self.assertEqual(sha(self.server.gtasa("extra", "pack.bin")), sha(data))
+        self.assertEqual(self.left_over(), [])
+
+    def test_a_copy_whose_answer_is_lost_is_read_back_and_not_made_twice(self):
+        data = self.pack()
+        relay = Relay(self.server.port, drop_copy_replies=1)
+        self.addCleanup(relay.stop)
+        code, out, err = self.ranged_send(data, url=f"http://127.0.0.1:{relay.port}")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(relay.dropped_copies, 1)
+        self.assertNotIn("did not arrive", out)
+        self.assertEqual(out.count("keep     the first"), 2)
+        self.assertEqual(sha(self.server.gtasa("extra", "pack.bin")), sha(data))
+        self.assertEqual(self.left_over(), [])
+
+    def test_a_run_that_ends_after_a_loss_leaves_a_copy_the_next_run_uses(self):
+        data = self.pack()
+        part = self.server.gtasa("extra", ".pack.bin.part")
+        relay = Relay(self.server.port, cut_after=6_000_000, on_cut=lambda: part.unlink(missing_ok=True))
+        self.addCleanup(relay.stop)
+        code, out, _ = self.ranged_send(data, "--retries", "0", url=f"http://127.0.0.1:{relay.port}")
+        self.assertEqual(code, 1, out)
+        for _ in range(100):
+            if not part.exists():
+                break
+            time.sleep(0.1)
+        self.assertEqual(self.left_over(), [".pack.bin.ckA.part"])
+        self.assertEqual(self.server.gtasa("extra", ".pack.bin.ckA.part").stat().st_size, 4_000_000)
+        code, out, err = self.ranged_send(data)
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn(".pack.bin.ckA.part of 4,000,000 bytes, left by an earlier run, is a prefix of the file", out)
+        self.assertIn("resuming at 4,000,000 of 12,582,912 bytes", out)
+        self.assertEqual(sha(self.server.gtasa("extra", "pack.bin")), sha(data))
+        self.assertEqual(self.left_over(), [])
+
+    def test_a_copy_that_is_not_a_prefix_is_removed_by_the_next_run(self):
+        data = self.pack()
+        self.server.gtasa("extra").mkdir(parents=True)
+        self.server.gtasa("extra", ".pack.bin.ckA.part").write_bytes(os.urandom(4_000_000))
+        code, out, err = self.ranged_send(data)
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("removing .pack.bin.ckA.part of 4,000,000 bytes: not a prefix of pack.bin", out)
+        self.assertEqual(sha(self.server.gtasa("extra", "pack.bin")), sha(data))
+        self.assertEqual(self.left_over(), [])
+
+    def test_a_leftover_copy_is_named_as_the_tools_own_and_removed_without_the_undo_space(self):
+        game, _ = self.make_game(big=MIB)
+        folder = self.server.gtasa("audio")
+        folder.mkdir(parents=True, exist_ok=True)
+        stray = folder / ".gone.bin.ckB.part"
+        stray.write_bytes(b"x" * 1000)
+        # An ordinary extra goes through the undo space
+        other = folder / "other.bin"
+        other.write_bytes(b"y" * 2000)
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game), "--delete-extra", "--yes")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("checkpoint copy of gone.bin, made by this tool", out)
+        self.assertFalse(stray.exists() or other.exists())
+        kept = sorted(path.stat().st_size for path in self.server.card.joinpath("3ds", "hub3d", "undo").rglob("0"))
+        self.assertEqual(kept, [2000])
 
     def test_a_part_of_another_file_is_not_resumed(self):
         game, _ = self.make_game(big=2 * MIB)

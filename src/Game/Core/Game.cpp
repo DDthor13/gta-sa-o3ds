@@ -33,6 +33,12 @@
 #include "update_stage_3ds.h"
 #else
 #define PORT_UPDATE(stage, statement) statement
+// task-6.92: update parts
+#define PORT_UPDATE_PART(stage, statement) statement
+#define PORT_UPDATE_PART_SCOPE(stage)
+#define PORT_UPDATE_PART_BEGIN(name, stage)
+#define PORT_UPDATE_PART_END(name)
+#define PORT_UPDATE_PART_ADD(count, amount)
 #endif
 #include "../Control/entryexits.h"
 #include "../SaveLoad/GenericGameStorage.h"
@@ -556,6 +562,8 @@ void CGame::InitialiseWhenRestarting()
 void CGame::Process()
 {
     uint32 millisecondTimer;
+    // task-6.92: time outside the stages below
+    PORT_UPDATE_PART_SCOPE(PORT_UPDATE_GAME_MISC);
 
     CPad::UpdatePads();
 
@@ -570,11 +578,13 @@ void CGame::Process()
     if (!CCutsceneMgr::IsCutsceneProcessing() && !CTimer::m_CodePause)
         FrontEndMenuManager.Process();
 
+    PORT_UPDATE_PART_BEGIN(zones, PORT_UPDATE_ZONES);
     CTheZones::Update();
     CCover::Update();
     CAudioZones::Update(false, TheCamera.GetPosition());
 
     CWindModifiers::Update();
+    PORT_UPDATE_PART_END(zones);
 
     if (TIMER_NOT_PAUSED)
     {
@@ -589,6 +599,8 @@ void CGame::Process()
         CWeather::Update();
 
         PORT_UPDATE(PORT_UPDATE_SCRIPT, CTheScripts::Process());
+        PORT_UPDATE_PART_ADD(PORT_UPDATE_COUNT_SCRIPTS, CTheScripts::ScriptsUpdated);
+        PORT_UPDATE_PART_ADD(PORT_UPDATE_COUNT_SCRIPT_COMMANDS, CTheScripts::CommandsExecuted);
 
         PORT_UPDATE(PORT_UPDATE_COLLISION, CCollision::Update());
 
@@ -635,7 +647,7 @@ void CGame::Process()
 
         CUserDisplay::Process();
 
-        CReplay::Update();
+        PORT_UPDATE_PART(PORT_UPDATE_REPLAY, CReplay::Update());
 
         PORT_UPDATE(PORT_UPDATE_WORLD, CWorld::Process());
 
@@ -646,6 +658,7 @@ void CGame::Process()
 
         if (!CTimer::bSkipProcessThisFrame)
         {
+            PORT_UPDATE_PART_BEGIN(pickups, PORT_UPDATE_PICKUPS);
             CPickups::Update();
             PORT_UPDATE(PORT_UPDATE_CARS, CCarCtrl::PruneVehiclesOfInterest());
 
@@ -656,6 +669,7 @@ void CGame::Process()
 
             PORT_UPDATE(PORT_UPDATE_EFFECTS, CSpecialFX::Update());
             CRopes::Update();
+            PORT_UPDATE_PART_END(pickups);
         }
 
         CPostEffects::Update();
@@ -687,7 +701,10 @@ void CGame::Process()
         CCoronas::DoSunAndMoon();
         PORT_UPDATE(PORT_UPDATE_EFFECTS, CCoronas::Update());
 
-        PORT_UPDATE(PORT_UPDATE_SHADOWS, CShadows::UpdatePermanentShadows());
+        // task-6.92: superseded, without the shadow parts
+        // PORT_UPDATE(PORT_UPDATE_SHADOWS, CShadows::UpdatePermanentShadows());
+        PORT_UPDATE(PORT_UPDATE_SHADOWS,
+                    PORT_UPDATE_PART(PORT_UPDATE_SHADOW_PERMANENT, CShadows::UpdatePermanentShadows()));
 
         PORT_UPDATE(PORT_UPDATE_PLANTS, CPlantMgr::Update(TheCamera.GetPosition()));
 
@@ -699,7 +716,10 @@ void CGame::Process()
             GAME_STENCIL_SHADOW_DIR_Z);
         SetStencilShadowLightDirection(vecShadowDir);
 
-        PORT_UPDATE(PORT_UPDATE_SHADOWS, CStencilShadows__Process(TheCamera.GetPosition()));
+        // task-6.92: superseded, without the shadow parts
+        // PORT_UPDATE(PORT_UPDATE_SHADOWS, CStencilShadows__Process(TheCamera.GetPosition()));
+        PORT_UPDATE(PORT_UPDATE_SHADOWS,
+                    PORT_UPDATE_PART(PORT_UPDATE_SHADOW_STENCIL, CStencilShadows__Process(TheCamera.GetPosition())));
 
         if (CReplay::Mode != REPLAY_MODE_PLAYBACK)
         {
@@ -713,6 +733,7 @@ void CGame::Process()
 
         PORT_UPDATE(PORT_UPDATE_PARTICLES, g_fx.Update(TheCamera.m_pRwCamera, CTimer::GetTimeStepInSeconds()));
 
+        PORT_UPDATE_PART_BEGIN(managers, PORT_UPDATE_OBJECT_MANAGERS);
         g_breakMan.Update(CTimer::ms_fTimeStep);
 
         g_interiorMan.Update();
@@ -720,6 +741,7 @@ void CGame::Process()
         g_procObjMan.Update();
 
         g_waterCreatureMan.Update(CTimer::GetTimeStepInSeconds());
+        PORT_UPDATE_PART_END(managers);
     }
 
     PORT_UPDATE(PORT_UPDATE_WATER, CWaterLevel::PreRenderWater());

@@ -32,6 +32,8 @@
 #include "startup_3ds.h"
 #else
 #define PORT_UPDATE(stage, statement) statement
+// task-6.92: update parts
+#define PORT_UPDATE_PART(stage, statement) statement
 #define PORT_RENDER(stage, statement) statement
 #define PORT_RENDER_BEGIN(name, stage)
 #define PORT_RENDER_END(name)
@@ -994,7 +996,9 @@ void Idle(void *param)
         PORT_UPDATE(PORT_UPDATE_PRERENDER, CRenderer::PreRender());
         PORT_UPDATE(PORT_UPDATE_PRERENDER, CWorld::ProcessPedsAfterPreRender());
 
-        PORT_UPDATE(PORT_UPDATE_SHADOWS, g_realTimeShadowMan.Update());
+        // task-6.92: superseded, without the shadow parts
+        // PORT_UPDATE(PORT_UPDATE_SHADOWS, g_realTimeShadowMan.Update());
+        PORT_UPDATE(PORT_UPDATE_SHADOWS, PORT_UPDATE_PART(PORT_UPDATE_SHADOW_REAL, g_realTimeShadowMan.Update()));
 
         CMirrors::BeforeMainRender();
 

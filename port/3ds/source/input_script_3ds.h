@@ -34,6 +34,13 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_VEHICLE_LOD,
     // task-6.79: vwheels 0|1: low-detail vehicles' wheels
     PORT3DS_SCRIPT_VEHICLE_WHEELS,
+    // task-7.16: sweep X Y SPEED [LABEL]: placed along a line
+    // - from where the player stands, SPEED m/s
+    // - ends on reaching the point
+    // - LABEL snaps there, as a snap step would
+    PORT3DS_SCRIPT_SWEEP,
+    // task-6.83: wsets 0|1: wheels apart or as sets
+    PORT3DS_SCRIPT_WHEEL_SETS,
 };
 
 struct Port3dsScriptStep
@@ -70,7 +77,55 @@ bool Port3dsInputScriptArrived(const Port3dsScriptStep &step, float x, float y);
 // - angles in degrees, 0 north, positive to the left
 // - vehicle: X follows the heading error
 // - on foot: X and Y point at the target
+// task-7.11: superseded, without a side-step
+// void Port3dsInputScriptSteer(const Port3dsScriptStep &step, float x, float y, float heading, float camera,
+//                              bool vehicle, Port3dsInputState *input);
+// task-7.12: aside turns the bearing, degrees left
 void Port3dsInputScriptSteer(const Port3dsScriptStep &step, float x, float y, float heading, float camera,
-                             bool vehicle, Port3dsInputState *input);
+                             bool vehicle, Port3dsInputState *input, float aside = 0.0f);
+
+// task-7.16: a sweep's point after a distance
+// - from the start toward the step's point
+// - heading in degrees, 0 north, positive left
+// - true once the point is reached
+bool Port3dsInputScriptSweep(const Port3dsScriptStep &step, float startX, float startY, float travelled, float *x,
+                             float *y, float *heading);
+
+// task-7.12: progress check for steering steps
+struct Port3dsSteerState
+{
+    float x, y;
+    unsigned checked;
+    unsigned asideUntil;
+    int side;
+};
+
+// task-7.12: tuning, metres, milliseconds, metres a second
+enum
+{
+    PORT3DS_SCRIPT_STALL_MS = 1500,
+    PORT3DS_SCRIPT_ASIDE_MS = 1500,
+};
+const float PORT3DS_SCRIPT_STALL_METRES = 1.5f;
+const float PORT3DS_SCRIPT_ASIDE_DEGREES = 90.0f;
+// About a running player's pace
+const float PORT3DS_SCRIPT_SPEED_MAX = 7.0f;
+// Gaps between centres
+const float PORT3DS_SCRIPT_COAST_GAP = 20.0f;
+const float PORT3DS_SCRIPT_BRAKE_GAP = 10.0f;
+const float PORT3DS_SCRIPT_BRAKE_SPEED = 3.0f;
+
+// task-7.12: side-step angle while stalled
+// - restarts the check outside steering steps
+// - moved under STALL_METRES in STALL_MS: aside
+// - sides alternate, left first
+// - returns degrees left, 0 when not aside
+float Port3dsInputScriptAside(Port3dsSteerState *state, bool steering, float x, float y, unsigned elapsed);
+// task-7.12: pedal and brake in a vehicle
+// - no pedal above SPEED_MAX or near traffic
+// - brake when traffic is close
+// - ahead: metres to the vehicle in the lane
+// - stalled: Y alone, leaving the vehicle
+void Port3dsInputScriptPace(bool vehicle, float speed, float ahead, bool stalled, Port3dsInputState *input);
 
 #endif
