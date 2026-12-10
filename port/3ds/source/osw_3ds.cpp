@@ -117,7 +117,9 @@ void PortRenderSetIm2DBuffer(bool enabled);
 void PortRenderCompareIm2D(bool im2d);
 void PortRenderCompareFrame(int label, bool directPath);
 // task-6.99: the command list in parts
-bool PortTestCommandPartsRequested();
+// task-6.105: superseded, parts asked by a marker
+// bool PortTestCommandPartsRequested();
+bool PortTestCommandWholeRequested();
 bool PortTestPartsCompareRequested();
 void PortRenderSetCommandParts(bool enabled);
 void PortRenderCompareParts(bool enabled);
@@ -1373,10 +1375,16 @@ int main(int, char **)
     PortRenderCompareIm2D(im2dCompare);
     testDrawCompare = testDrawCompare || im2dCompare;
     // task-6.99: command list parts, or compares of both
-    bool commandParts = PortTestCommandPartsRequested();
-    if (commandParts)
-        PortDiagEvent("test switch", "command parts");
-    PortRenderSetCommandParts(commandParts);
+    // task-6.105: superseded, parts asked by a marker
+    // bool commandParts = PortTestCommandPartsRequested();
+    // if (commandParts)
+    //     PortDiagEvent("test switch", "command parts");
+    // PortRenderSetCommandParts(commandParts);
+    // - parts by default; the marker sends it whole
+    bool commandWhole = PortTestCommandWholeRequested();
+    if (commandWhole)
+        PortDiagEvent("test switch", "command whole");
+    PortRenderSetCommandParts(!commandWhole);
     bool partsCompare = PortTestPartsCompareRequested();
     if (partsCompare)
         PortDiagEvent("test switch", "parts compare");

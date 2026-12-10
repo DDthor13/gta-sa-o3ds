@@ -30,7 +30,8 @@ const char DRAW_COMPARE_MARKER[] = "sdmc:/3ds/gtasa/user/draw-compare";
 const char IM2D_IMMEDIATE_MARKER[] = "sdmc:/3ds/gtasa/user/im2d-immediate";
 const char IM2D_COMPARE_MARKER[] = "sdmc:/3ds/gtasa/user/im2d-compare";
 // task-6.99: command list in parts; compares of both
-const char COMMAND_PARTS_MARKER[] = "sdmc:/3ds/gtasa/user/command-parts";
+// task-6.105: parts by default; this sends it whole
+const char COMMAND_WHOLE_MARKER[] = "sdmc:/3ds/gtasa/user/command-whole";
 const char PARTS_COMPARE_MARKER[] = "sdmc:/3ds/gtasa/user/parts-compare";
 // task-8.9: port threads stay on core 0
 const char CORE0_ONLY_MARKER[] = "sdmc:/3ds/gtasa/user/core0-only";
@@ -391,10 +392,10 @@ bool PortTestIm2DCompareRequested()
     return access(IM2D_COMPARE_MARKER, F_OK) == 0;
 }
 
-// task-6.99: the command list in parts
-bool PortTestCommandPartsRequested()
+// task-6.105: the command list whole, as before parts
+bool PortTestCommandWholeRequested()
 {
-    return access(COMMAND_PARTS_MARKER, F_OK) == 0;
+    return access(COMMAND_WHOLE_MARKER, F_OK) == 0;
 }
 
 // task-6.99: frozen frames, whole and in parts
