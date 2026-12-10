@@ -418,6 +418,8 @@ void TestSkipUpdate()
         testControlLogged = true;
         // task-7.9: script time starts here
         testInputActive = testInputLoaded;
+        // task-8.58: its lines leave through the log's worker
+        PortDiagScriptLines(testInputActive);
         // task-6.31: tour distances from here
         PortCountersOrigin();
         testInputLast = CTimer::GetCurrentTimeInPauseMode();
@@ -1780,6 +1782,9 @@ int main(int, char **)
                 if (testDrawCompare && testControlLogged)
                     DrawCompareUpdate();
                 RsEventHandler(rsIDLE, (void *)TRUE);
+                // task-8.58: the frame's script lines to the worker
+                if (testInputActive)
+                    PortDiagPoll();
                 // task-6.31: player position for the counters
                 if (FindPlayerPed()) {
                     CVector place = FindPlayerCoors();

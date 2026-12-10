@@ -14,5 +14,12 @@ void PortDiagReport(const char *event, const char *detail);
 // - task-8.21: starts with the build and grant lines of
 //   the start-up and a measure line: families, KEY=0|1
 void PortDiagMeasureBegin(const char *families);
+// task-8.58: a running script's event lines join the reports
+// - handed to the log's worker at the frame's poll
+// - failures and the last lines stay synchronous and
+//   write what waits first
+void PortDiagScriptLines(bool on);
+// Once a frame: hands waiting lines to a free worker
+void PortDiagPoll();
 
 #endif

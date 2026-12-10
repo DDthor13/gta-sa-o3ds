@@ -99,6 +99,11 @@ size_t jobMeasureUsed;
 Thread rotateThread;
 // task-6.63: the creator holds it across threadCreate
 LightLock rotateGate;
+// task-8.58: a running script's lines go to the worker
+// - scriptLines: events join the reports
+// - scriptPending: lines not yet handed to it
+bool scriptLines;
+bool scriptPending;
 
 void EnsureUserDirectory()
 {
@@ -330,6 +335,13 @@ size_t FormatLine(char *line, size_t size, const char *text)
     return length;
 }
 
+// task-8.58: a "<tag> snap: " line; the tag ends at the first colon
+bool IsSnap(const char *text)
+{
+    const char *colon = strchr(text, ':');
+    return colon && colon - text > 5 && strncmp(colon - 5, " snap", 5) == 0;
+}
+
 // task-8.19: lines that belong in the measurement file
 // - any "<tag> snap: " line, so a new family needs no change here
 // - the other lines by prefix
@@ -357,9 +369,7 @@ bool IsMeasurement(const char *text)
     for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++)
         if (strncmp(text, prefixes[i], strlen(prefixes[i])) == 0)
             return true;
-    // The tag ends at the first colon
-    const char *colon = strchr(text, ':');
-    return colon && colon - text > 5 && strncmp(colon - 5, " snap", 5) == 0;
+    return IsSnap(text);
 }
 
 // Pending bytes out in one synced append
@@ -378,8 +388,13 @@ void FlushMeasurement()
     measureUsed = 0;
 }
 
+void HandOff();
+
 void AddMeasurement(const char *line, size_t length)
 {
+    // task-8.58: a script's lines: an idle worker first
+    if (measureUsed + length > sizeof(measureBuffer) && scriptLines)
+        HandOff();
     // task-8.38: an append job may hold the file
     if (measureUsed + length > sizeof(measureBuffer) && rotating && jobAppends)
         FinishRotation();
@@ -456,6 +471,7 @@ void WriteLog(const char *line, size_t length, bool wait = false)
     }
     // An unwritable log drops the reports
     reportUsed = 0;
+    scriptPending = false;
     reportWritten = osGetTime();
     // task-6.42: past the limit, a worker rotates
     if (logFile >= 0 && logSize > LOG_SIZE_LIMIT)
@@ -483,6 +499,7 @@ void QueueReports()
     memcpy(jobBuffer, reportBuffer, reportUsed);
     jobUsed = reportUsed;
     reportUsed = 0;
+    scriptPending = false;
     jobMeasureUsed = 0;
     if (measureFile >= 0) {
         memcpy(jobMeasure, measureBuffer, measureUsed);
@@ -493,6 +510,34 @@ void QueueReports()
     reportWritten = osGetTime();
     StartWorker();
     PortCountersLog(start);
+}
+
+// task-8.58: waiting lines to an idle worker
+// - a busy one: they wait for the next poll
+void HandOff()
+{
+    if (rotating && !rotationDone)
+        return;
+    QueueReports();
+}
+
+// task-8.58: a script's event line joins the reports
+// - the frame's lines leave together at its poll
+// - full buffer: as PortDiagReport, written rather than dropped
+void QueueEvent(const char *text)
+{
+    char line[384];
+    size_t length = FormatLine(line, sizeof(line), text);
+    QueueMeasurement(text, line, length);
+    if (!length)
+        return;
+    if (reportUsed + length > sizeof(reportBuffer))
+        HandOff();
+    if (reportUsed + length > sizeof(reportBuffer))
+        WriteLog(NULL, 0, true);
+    memcpy(reportBuffer + reportUsed, line, length);
+    reportUsed += length;
+    scriptPending = true;
 }
 
 // task-6.42: wait: lines that must reach the file
@@ -571,7 +616,13 @@ void PortDiagEvent(const char *event, const char *detail)
         PortDiagScreenState(event);
 
     LockDiagnostics();
-    WriteEvent(text, last);
+    // task-8.58: superseded, every event synchronous
+    // WriteEvent(text, last);
+    // - a script's lines to the worker, the last ones not
+    if (scriptLines && !last)
+        QueueEvent(text);
+    else
+        WriteEvent(text, last);
     LightLock_Unlock(&diagnosticLock);
     errno = savedError;
 }
@@ -612,6 +663,9 @@ void PortDiagReport(const char *event, const char *detail)
         WriteLog(NULL, 0, true);
     memcpy(reportBuffer + reportUsed, line, length);
     reportUsed += length;
+    // task-8.58: a script's snap reports leave at the next poll
+    // - the periodic ones go with them or at the interval
+    scriptPending = scriptPending || (scriptLines && IsSnap(text));
     // task-8.38: superseded, appended on this thread
     // if (osGetTime() - reportWritten >= REPORT_INTERVAL_MS)
     //     WriteLog(NULL, 0);
@@ -656,6 +710,27 @@ void PortDiagMeasureBegin(const char *families)
         if (length)
             AddMeasurement(line, length);
     }
+    LightLock_Unlock(&diagnosticLock);
+    errno = savedError;
+}
+
+// task-8.58: a running script's lines off the caller
+void PortDiagScriptLines(bool on)
+{
+    LockDiagnostics();
+    scriptLines = on;
+    LightLock_Unlock(&diagnosticLock);
+}
+
+// task-8.58: waiting lines to the worker once it is free
+void PortDiagPoll()
+{
+    if (!scriptPending)
+        return;
+    int savedError = errno;
+    LockDiagnostics();
+    if (scriptPending)
+        HandOff();
     LightLock_Unlock(&diagnosticLock);
     errno = savedError;
 }

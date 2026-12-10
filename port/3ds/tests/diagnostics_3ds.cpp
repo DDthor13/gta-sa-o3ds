@@ -292,6 +292,82 @@ void TestPeriodicNoThread()
     refuseThreads = false;
 }
 
+// task-8.58: a running script's lines go to the worker
+// - a frame's lines wait for its poll, then leave together
+// - a failure while some wait: they go first, then it
+void TestScriptLinesQueued()
+{
+    NumberedEvent();
+    int first = lineNumber - 1;
+    PortDiagScriptLines(true);
+    std::string before = ReadFile(LOG_PATH);
+    int calls = createCalls;
+    int slept = sleeps;
+    NumberedEvent();
+    int handed = lineNumber - 1;
+    CHECK(createCalls == calls);
+    PortDiagPoll();
+    CHECK(createCalls == calls + 1);
+    CHECK(pendingEntry != NULL);
+    CHECK(ReadFile(LOG_PATH) == before);
+    // A busy worker: lines and reports wait, no second worker
+    NumberedEvent();
+    NumberedEvent();
+    PortDiagReport("report snap", "script report");
+    PortDiagPoll();
+    CHECK(createCalls == calls + 1);
+    CHECK(ReadFile(LOG_PATH) == before);
+    RunWorker();
+    char key[32];
+    snprintf(key, sizeof(key), "line %05d ", handed);
+    CHECK(Find(key) != std::string::npos);
+    CHECK(FindLastLine() == std::string::npos);
+    // The poll takes the worker's file and hands the rest
+    PortDiagPoll();
+    CHECK(createCalls == calls + 2);
+    CHECK(freedThreads == startedThreads - 1);
+    RunWorker();
+    size_t last = FindLastLine();
+    size_t report = Find("report snap: script report");
+    CHECK(last != std::string::npos && report != std::string::npos && last < report);
+    CHECK(sleeps == slept);
+    // Nothing waits: a poll starts no worker
+    PortDiagPoll();
+    CHECK(createCalls == calls + 2);
+    // A periodic report alone waits for its interval
+    PortDiagReport("report", "periodic in script");
+    PortDiagPoll();
+    CHECK(createCalls == calls + 2);
+
+    // A failure while lines wait for a busy worker
+    NumberedEvent();
+    PortDiagPoll();
+    CHECK(createCalls == calls + 3);
+    NumberedEvent();
+    NumberedEvent();
+    PortDiagPoll();
+    CHECK(createCalls == calls + 3);
+    PortDiagFailure("open", "sdmc:/script", 2);
+    CHECK(sleeps > slept);
+    CHECK(pendingEntry == NULL);
+    CHECK(freedThreads == startedThreads);
+    last = FindLastLine();
+    size_t failure = Find("open failed errno=2 path=sdmc:/script");
+    CHECK(last != std::string::npos && failure != std::string::npos && last < failure);
+    CheckLinesFrom(first);
+
+    // The last lines stay synchronous and take the waiting ones
+    NumberedEvent();
+    NumberedEvent();
+    PortDiagEvent("shutdown", "script");
+    CHECK(pendingEntry == NULL);
+    last = FindLastLine();
+    size_t shutdown = Find("shutdown: script");
+    CHECK(last != std::string::npos && shutdown != std::string::npos && last < shutdown);
+    CheckLinesFrom(first);
+    PortDiagScriptLines(false);
+}
+
 size_t Count(const std::string &text, const char *needle)
 {
     size_t count = 0;
@@ -664,6 +740,8 @@ int main()
     TestPeriodicAppendOffThread();
     TestLinesWhileAppendPending();
     TestPeriodicNoThread();
+    // task-8.58: a running script's lines
+    TestScriptLinesQueued();
     // task-8.19: the measurement file
     TestMeasurementNeedsAScript();
     TestMeasurementSurvivesRotation();
