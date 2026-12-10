@@ -84,6 +84,11 @@ int32 PC_Scratch[4096];
 uint32 gGameState;
 RwBool dontCreateVideoPlayer = TRUE;
 
+bool PortHudFrontendActive()
+{
+    return FrontEndMenuManager.m_field5c != false;
+}
+
 extern "C" {
 D3DGAMMARAMP savedGamma;
 uint32_t __stacksize__ __attribute__((used, section(".data.__stacksize__"))) = GTASA_3DS_MAIN_STACK_SIZE;
@@ -1017,6 +1022,13 @@ void TestInputCommandUpdate()
             char aspect[16];
             snprintf(aspect, sizeof(aspect), "aspect %d", step.args[0]);
             PortDiagEvent("test input", aspect);
+            break;
+        }
+        case PORT3DS_SCRIPT_HUD_LAYOUT: {
+            PortHudLayoutSetMode(step.args[0]);
+            char layout[16];
+            snprintf(layout, sizeof(layout), "layout %d", step.args[0]);
+            PortDiagEvent("test input", layout);
             break;
         }
         case PORT3DS_SCRIPT_DRAW_PASS:

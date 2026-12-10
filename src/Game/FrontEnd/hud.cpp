@@ -601,7 +601,11 @@ void CHud::DrawVitalStats()
 
     CFont::SetBackground(false, false);
     CFont::SetColor(CRGBA(225, 225, 225, 255));
+#ifdef PLATFORM_3DS
+    CFont::SetWrapx(SCREEN_WIDTH);
+#else
     CFont::SetWrapx(SCALE_HUD_X(DEFAULT_HUD_WIDTH));
+#endif
     CFont::SetRightJustifyWrap(0.0f);
     CFont::SetProportional(true);
 
@@ -978,7 +982,11 @@ void CHud::DrawAreaName()
                 CFont::SetScaleLang(SCALE_HUD_X(HUD_ZONE_NAME_SCALE_X), SCALE_HUD_Y(HUD_ZONE_NAME_SCALE_Y));
                 CFont::SetEdge(2);
                 CFont::SetOrientation(FO_RIGHT);
+#ifdef PLATFORM_3DS
+                CFont::SetRightJustifyWrap(SCREEN_WIDTH - SCALE_HUD_X(DEFAULT_HUD_WIDTH - HUD_ZONE_NAME_WRAP));
+#else
                 CFont::SetRightJustifyWrap(SCALE_HUD_X(HUD_ZONE_NAME_WRAP));
+#endif
                 CFont::SetDropColor(CRGBA(0, 0, 0, ZoneTextAlpha));
                 CFont::SetFontStyle(FO_FONT_STYLE_BANK);
 
@@ -1145,7 +1153,11 @@ void CHud::DrawMissionTimers()
     CFont::SetOrientation(FO_RIGHT);
     CFont::SetRightJustifyWrap(0.0f);
     CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
+#ifdef PLATFORM_3DS
+    CFont::SetWrapx(SCREEN_WIDTH);
+#else
     CFont::SetWrapx(SCALE_HUD_X(DEFAULT_HUD_WIDTH));
+#endif
     CFont::SetEdge(2);
     CFont::SetDropColor(CRGBA(0, 0, 0, 255));
 
@@ -1488,8 +1500,12 @@ void CHud::DrawScriptText(Bool8 bBeforeFade)
                 else
                     CFont::SetOrientation(FO_LEFT);
 
+#ifdef PLATFORM_3DS
+                CFont::SetWrapx(HUD_CANVAS_X(CTheScripts::IntroTextLines[loop].ScriptTextWrapX));
+#else
                 CFont::SetWrapx(CTheScripts::IntroTextLines[loop].ScriptTextWrapX *
                                 HUD_MULT_X);
+#endif
                 CFont::SetCentreSize(CTheScripts::IntroTextLines[loop].ScriptTextCentreSize *
                                      HUD_MULT_X);
                 CFont::SetBackground(CTheScripts::IntroTextLines[loop].ScriptTextBackgrnd, false);
@@ -1511,12 +1527,20 @@ void CHud::DrawScriptText(Bool8 bBeforeFade)
                                                 TempString);
                 CMessages::InsertPlayerControlKeysInString(TempString);
 
+#ifdef PLATFORM_3DS
+                CFont::PrintString(
+                    HUD_CANVAS_X(CTheScripts::IntroTextLines[loop].ScriptTextAtX),
+                    RsGlobal.screenHeight - (DEFAULT_HUD_HEIGHT - CTheScripts::IntroTextLines[loop].ScriptTextAtY) *
+                                                HUD_MULT_Y,
+                    TempString);
+#else
                 CFont::PrintString(
                     RsGlobal.screenWidth - (DEFAULT_HUD_WIDTH - CTheScripts::IntroTextLines[loop].ScriptTextAtX) *
                                                HUD_MULT_X,
                     RsGlobal.screenHeight - (DEFAULT_HUD_HEIGHT - CTheScripts::IntroTextLines[loop].ScriptTextAtY) *
                                                 HUD_MULT_Y,
                     TempString);
+#endif
 
                 CFont::SetEdge(0);
             }
@@ -1575,8 +1599,13 @@ void CHud::DrawSubtitles()
             if (CTheScripts::bUseMessageFormatting)
             {
                 CFont::SetCentreSize(CTheScripts::MessageWidth * HUD_MULT_X);
+#ifdef PLATFORM_3DS
+                CFont::PrintString(HUD_CANVAS_X(CTheScripts::MessageCentre),
+                                   HUD_BOTTOM_Y(HUD_SUBTITLE_Y) - SCALE_HUD_Y(2.0f), m_Message);
+#else
                 CFont::PrintString(CTheScripts::MessageCentre * HUD_MULT_X,
                                    HUD_BOTTOM_Y(HUD_SUBTITLE_Y) - SCALE_HUD_Y(2.0f), m_Message);
+#endif
             }
             else if (bDrawingVitalStats)
             {

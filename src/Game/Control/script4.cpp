@@ -1232,6 +1232,9 @@ Int8 CRunningScript::ProcessCommands900To999(Int32 CurrCommand)
     CVector CurrentObjectSpeed;
     float CentreX, CentreY, CentreZ;
     float Width, Height, Depth;
+#ifdef PLATFORM_3DS
+    float CanvasLeft, CanvasRight;
+#endif
     float MinX, MinY, MinZ;
     float MaxX, MaxY, MaxZ;
     float temp_float;
@@ -1321,12 +1324,24 @@ Int8 CRunningScript::ProcessCommands900To999(Int32 CurrCommand)
             WINDOW_SPRITE_NO_ROTATION;
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptSpriteIndex =
             ScriptParams[0] - 1;
+#ifdef PLATFORM_3DS
+        CanvasLeft = CentreX - Width;
+        CanvasRight = CentreX + Width;
+        PortHudCanvasSpan(&CanvasLeft, &CanvasRight, (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight,
+                          PortHudFrontendActive());
+        CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMinX = CanvasLeft;
+#else
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMinX =
             ((CentreX - Width) * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)));
+#endif
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMinY =
             (CentreY - Height) * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT));
+#ifdef PLATFORM_3DS
+        CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMaxX = CanvasRight;
+#else
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMaxX =
             ((CentreX + Width) * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)));
+#endif
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMaxY =
             (CentreY + Height) * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT));
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectRotation = 0.0f;
@@ -1343,12 +1358,24 @@ Int8 CRunningScript::ProcessCommands900To999(Int32 CurrCommand)
         Height = *(float *)&ScriptParams[3] * 0.5f;
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].eWindowType = WINDOW_SOLID_COLOUR;
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptSpriteIndex = -1;
+#ifdef PLATFORM_3DS
+        CanvasLeft = CentreX - Width;
+        CanvasRight = CentreX + Width;
+        PortHudCanvasSpan(&CanvasLeft, &CanvasRight, (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight,
+                          PortHudFrontendActive());
+        CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMinX = CanvasLeft;
+#else
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMinX =
             ((CentreX - Width) * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)));
+#endif
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMinY =
             (CentreY - Height) * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT));
+#ifdef PLATFORM_3DS
+        CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMaxX = CanvasRight;
+#else
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMaxX =
             ((CentreX + Width) * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)));
+#endif
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMaxY =
             (CentreY + Height) * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT));
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectRotation = 0.0f;

@@ -318,19 +318,35 @@ void ConvertingTexturesScreen(uint32 num, uint32 total, const char *pMsg)
 
         CLoadingScreen::RenderSplash();
 
+#ifdef PLATFORM_3DS
+        CSprite2d::DrawRect(CRect(HUD_CANVAS_X(200.0f),
+                                  240.0f * HUD_MULT_Y,
+                                  HUD_CANVAS_X(440.0f),
+                                  248.0f * HUD_MULT_Y),
+                            CRGBA(64, 64, 64, 255));
+#else
         CSprite2d::DrawRect(CRect(200.0f * HUD_MULT_X,
                                   240.0f * HUD_MULT_Y,
                                   440.0f * HUD_MULT_X,
                                   248.0f * HUD_MULT_Y),
                             CRGBA(64, 64, 64, 255));
+#endif
 
         float barSize = (float)num / (float)total;
 
+#ifdef PLATFORM_3DS
+        CSprite2d::DrawRect(CRect(HUD_CANVAS_X(200.0f),
+                                  240.0f * HUD_MULT_Y,
+                                  HUD_CANVAS_X(200.0f + barSize * 240.0f),
+                                  248.0f * HUD_MULT_Y),
+                            CRGBA(255, 217, 106, 255));
+#else
         CSprite2d::DrawRect(CRect(200.0f * HUD_MULT_X,
                                   240.0f * HUD_MULT_Y,
                                   (200.0f + barSize * 240.0f) * HUD_MULT_X,
                                   248.0f * HUD_MULT_Y),
                             CRGBA(255, 217, 106, 255));
+#endif
         CSprite2d::DrawRect(CRect(120.0f * HUD_MULT_X,
                                   150.0f * HUD_MULT_Y,
                                   RsGlobal.screenWidth - 120.0f * HUD_MULT_X,

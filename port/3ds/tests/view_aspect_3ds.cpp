@@ -28,6 +28,9 @@ static void CheckDefault()
     CHECK(Near(PortViewAspect(5.0f / 4.0f, 400.0f, 240.0f), 1.5625f));
     CHECK(PortViewSpriteHeight(400.0f, 240.0f) == 300.0f);
     CHECK(PortViewSpriteHeight(640.0f, 480.0f) == 480.0f);
+    CHECK(PortHudLayoutMode() == 1);
+    CHECK(Near(PortHudMultX(400.0f, 240.0f, false), 0.5f));
+    CHECK(Near(PortHudCanvasLeft(400.0f, 240.0f, false), 40.0f));
 }
 
 static void CheckGameAspect()
@@ -46,6 +49,8 @@ static void CheckBadDimensions()
     PortViewAspectSetMode(1);
     CHECK(PortViewAspect(4.0f / 3.0f, 400.0f, 0.0f) == 4.0f / 3.0f);
     CHECK(PortViewAspect(16.0f / 9.0f, 0.0f, 240.0f) == 16.0f / 9.0f);
+    CHECK(Near(PortHudMultX(400.0f, 0.0f, false), 0.625f));
+    CHECK(Near(PortHudCanvasLeft(400.0f, 0.0f, false), 0.0f));
 }
 
 static void CheckOutOfRangeMode()
@@ -58,12 +63,61 @@ static void CheckOutOfRangeMode()
     CHECK(PortViewAspectMode() == 1);
 }
 
+static void CheckHudLayout()
+{
+    PortHudLayoutSetMode(1);
+    CHECK(Near(PortHudMultX(400.0f, 240.0f, true), 0.625f));
+    CHECK(Near(PortHudCanvasLeft(400.0f, 240.0f, true), 0.0f));
+    CHECK(Near(PortHudMultX(640.0f, 480.0f, false), 1.0f));
+    CHECK(Near(PortHudCanvasLeft(640.0f, 480.0f, false), 0.0f));
+    CHECK(Near(PortHudMultX(640.0f, 480.0f, true), 1.0f));
+    CHECK(Near(PortHudCanvasLeft(640.0f, 480.0f, true), 0.0f));
+    CHECK(Near(PortHudMultX(300.0f, 240.0f, false), 0.46875f));
+    CHECK(Near(PortHudCanvasLeft(300.0f, 240.0f, false), 0.0f));
+
+    PortHudLayoutSetMode(0);
+    CHECK(PortHudLayoutMode() == 0);
+    CHECK(Near(PortHudMultX(400.0f, 240.0f, false), 0.625f));
+    CHECK(Near(PortHudCanvasLeft(400.0f, 240.0f, false), 0.0f));
+    CHECK(Near(PortHudMultX(640.0f, 480.0f, false), 1.0f));
+    CHECK(Near(PortHudCanvasLeft(640.0f, 480.0f, false), 0.0f));
+
+    PortHudLayoutSetMode(2);
+    CHECK(PortHudLayoutMode() == 1);
+}
+
+static void CheckHudCanvasSpan()
+{
+    PortHudLayoutSetMode(1);
+    float left = 0.0f;
+    float right = 640.0f;
+    PortHudCanvasSpan(&left, &right, 400.0f, 240.0f, false);
+    CHECK(Near(left, 0.0f) && Near(right, 400.0f));
+    left = -10.0f;
+    right = 700.0f;
+    PortHudCanvasSpan(&left, &right, 400.0f, 240.0f, false);
+    CHECK(Near(left, -6.25f) && Near(right, 437.5f));
+    left = 100.0f;
+    right = 300.0f;
+    PortHudCanvasSpan(&left, &right, 400.0f, 240.0f, false);
+    CHECK(Near(left, 90.0f) && Near(right, 190.0f));
+
+    PortHudLayoutSetMode(0);
+    left = 100.0f;
+    right = 300.0f;
+    PortHudCanvasSpan(&left, &right, 400.0f, 240.0f, false);
+    CHECK(Near(left, 62.5f) && Near(right, 187.5f));
+    PortHudLayoutSetMode(1);
+}
+
 int main()
 {
     CheckDefault();
     CheckGameAspect();
     CheckBadDimensions();
     CheckOutOfRangeMode();
+    CheckHudLayout();
+    CheckHudCanvasSpan();
     if (failures)
         return 1;
     printf("view aspect ok\n");

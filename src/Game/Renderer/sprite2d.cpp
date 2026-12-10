@@ -205,7 +205,11 @@ void CSprite2d::Draw2DPolygon(float x1, float y1, float x2, float y2, float x3, 
 // slots and copies the bar's end into CMaths::Min's argument each time, as the original does
 #define BAR_END (x + (value * 0.01f) * w)
 #define BORDER_HEIGHT (2.0f * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT)))
+#ifdef PLATFORM_3DS
+#define BORDER_WIDTH (2.0f * HUD_MULT_X)
+#else
 #define BORDER_WIDTH (2.0f * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)))
+#endif
 
 void CSprite2d::DrawBarChart(float x, float y, uint16 w, uint8 h, float value, int8 increase, bool legend,
                              bool border, CRGBA c, CRGBA c2)

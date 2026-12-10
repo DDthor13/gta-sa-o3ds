@@ -419,6 +419,17 @@ static void CheckViewAspect()
     CHECK(Port3dsParseInputScript("0 aspect\n", &script) == 1);
 }
 
+// task-6.118: stretched or PC-proportioned HUD
+static void CheckHudLayout()
+{
+    CHECK(Port3dsParseInputScript("0 layout 0\n10 LAYOUT 1\n", &script) == 0);
+    CHECK(script.count == 2);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_HUD_LAYOUT && script.steps[0].args[0] == 0);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_HUD_LAYOUT && script.steps[1].args[0] == 1);
+    CHECK(Port3dsParseInputScript("0 layout 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 layout\n", &script) == 1);
+}
+
 // task-6.100: the GPU cost session's steps
 static void CheckGpuCost()
 {
@@ -515,6 +526,7 @@ int main()
     CheckStreamOrder();
     CheckGrassReach();
     CheckViewAspect();
+    CheckHudLayout();
     CheckGpuCost();
     CheckVertexPath();
     CheckQuit();
