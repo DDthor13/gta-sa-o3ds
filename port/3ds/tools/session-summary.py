@@ -136,12 +136,13 @@ def first_number(value, index=0):
 
 
 class Session:
-    def __init__(self, source, files, entries, unparsed, note=""):
+    def __init__(self, source, files, entries, unparsed, note="", dumps=()):
         self.source = source
         self.files = files
         self.entries = entries
         self.unparsed = unparsed
         self.note = note
+        self.dumps = list(dumps)
         self.by_tag = {}
         for entry in entries:
             self.by_tag.setdefault(entry.tag, []).append(entry)
@@ -200,6 +201,31 @@ def parse_lines(lines):
     return parsed, unparsed
 
 
+def read_dump_page(path):
+    lines = path.read_bytes().decode("utf-8", errors="replace").splitlines()
+    process = next((line[len("process name "):] for line in lines if line.startswith("process name ")), "?")
+    other = "other process: not this title" in lines
+    if other:
+        text = f"other process {process}"
+    else:
+        parts = []
+        for prefix in ("exception ", "fault address ", "pc "):
+            found = next((line for line in lines if line.startswith(prefix)), None)
+            if found is not None:
+                parts.append(found[len("exception "):] if prefix == "exception " else found)
+        text = ", ".join(parts) or "not decoded"
+    return {"name": path.name.removesuffix(".txt"), "text": text, "other": other}
+
+
+def read_dump_pages(directory):
+    return [read_dump_page(path) for path in sorted((directory / "dumps").glob("*.txt"))]
+
+
+def dump_order(dump):
+    digits = re.findall(r"\d+", dump["name"])
+    return int(digits[-1]) if digits else -1, dump["name"]
+
+
 def read_session(path):
     path = Path(path)
     directory, names, note = find_logs(path)
@@ -226,7 +252,7 @@ def read_session(path):
                 extra.append(line)
     merged = sorted(primary + extra, key=lambda item: item[0])
     entries = [Entry(stamp, text) for stamp, text in merged]
-    return Session(directory, names, entries, unparsed, note)
+    return Session(directory, names, entries, unparsed, note, read_dump_pages(directory))
 
 
 class Row:
@@ -361,7 +387,12 @@ def session_section(session, windows):
     if exits:
         section.add("exit", exits[-1].detail)
     else:
-        section.absent("exit", "no exit requested line")
+        own = [dump for dump in session.dumps if not dump["other"]]
+        if own:
+            newest = max(own, key=dump_order)
+            section.add("exit", f"absent (no exit requested line); ended by a fault, {newest['name']}")
+        else:
+            section.absent("exit", "no exit requested line")
     rotated = session.of("log rotated")
     section.add("log rotations", str(len(rotated)), float(len(rotated)))
     return section
@@ -790,6 +821,12 @@ def fault_section(session):
         section.add(f"  missing {path}", f"{count} x", float(count))
     if len(warnings) > MISSING_ROWS:
         section.add("  more missing files", str(len(warnings) - MISSING_ROWS))
+    if not (session.source / "dumps").is_dir():
+        section.absent("fault dumps", "no dumps directory")
+    else:
+        section.add("fault dumps", str(len(session.dumps)), float(len(session.dumps)))
+        for dump in session.dumps:
+            section.add(f"  {dump['name']}", dump["text"])
     return section
 
 

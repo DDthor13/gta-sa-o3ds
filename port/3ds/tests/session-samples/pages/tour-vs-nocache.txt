@@ -140,6 +140,7 @@
     missing sdmc:/3ds/gtasa/user\GTASAsf3.b  1 x                             absent
     missing sdmc:/3ds/gtasa/user\GTASAsf4.b  1 x                             absent
     more missing files                       2                               absent
+  fault dumps                                absent                          absent
 
 -- Switches --
                                          A              B              B/A

@@ -101,6 +101,16 @@ class DecodeTests(DumpCase):
         self.assertIn("       r0 00000000       r1 00000001       r2 00000002       r3 00000003\n", out)
         self.assertIn("   dfsr 00000800     ifsr 00000012      far 000001DE", out)
 
+    def test_page_returns_the_whole_page_and_its_verdict(self):
+        path = self.dump_file()
+        text, ok = crash_dump.page(path, title=TITLE)
+        self.assertTrue(ok)
+        self.assertIn("exception data abort", text)
+        self.assertIn("pc 0x00001010", text)
+        text, ok = crash_dump.page(self.root / "missing.dmp")
+        self.assertFalse(ok)
+        self.assertIn("not a readable dump", text)
+
     def test_bad_magic_truncation_and_exceeding_sizes_continue(self):
         wrong = bytearray(sample_dump())
         struct.pack_into("<I", wrong, 0, 0)

@@ -17,6 +17,7 @@ import select
 import shutil
 import socket
 import socketserver
+import struct
 import sys
 import tempfile
 import threading
@@ -5102,6 +5103,126 @@ class SessionTests(SessionCase):
         self.assertEqual(code, 1)
         self.assertIn("files placed for it are still on the card: etc1-bench", out)
         self.assertIn("link lost", err)
+
+
+class SessionDumpTests(SessionCase):
+    NAME = "crash_dump_00000002.dmp"
+
+    def dump(self, process=b"gtasa", title=console_deploy.TITLE_ID):
+        registers = list(range(23))
+        registers[15] = 0x1010
+        registers[17] = 0
+        registers[19] = 0x1DE
+        packed = struct.pack("<23I", *registers)
+        additional = process[:8].ljust(8, b"\0") + struct.pack("<Q", title)
+        total = 40 + len(packed) + len(additional)
+        header = struct.pack("<10I", 0xDEADC0DE, 0xDEADCAFE, 0x00010003, 11, 3, total,
+                             len(packed), 0, 0, len(additional))
+        return header + packed + additional
+
+    def add_dump(self, data, name=NAME):
+        self.console.dirs |= {"/luma", "/luma/dumps", console_deploy.DUMP_FOLDER}
+        self.console.files[f"{console_deploy.DUMP_FOLDER}/{name}"] = bytearray(data)
+
+    def game_with_dump(self, data, name=NAME):
+        self.game()
+        effect = self.console.on_return
+
+        def returned(state):
+            effect(state)
+            self.add_dump(data, name)
+
+        self.console.on_return = returned
+
+    def interrupted(self, data, recorded=True):
+        self.console.away_for = 100000
+        code, _, _ = self.session("--launch", "--return-wait", "300")
+        self.assertEqual(code, 1)
+        if not recorded:
+            state = json.loads(self.state_file.read_text())
+            del state["dumps"]
+            self.state_file.write_text(json.dumps(state))
+        self.console.away = 0
+        self.game(away=0)
+        self.console.on_return(self.console)
+        self.add_dump(data)
+
+    def test_a_dump_produced_by_the_session_is_downloaded_decoded_and_printed(self):
+        data = self.dump()
+        self.game_with_dump(data)
+        code, out, err = self.session("--launch")
+        self.assertEqual((code, err), (0, ""), out)
+        dated = self.out / "20261210-120000"
+        self.assertEqual((dated / "dumps" / self.NAME).read_bytes(), data)
+        page = (dated / "dumps" / (self.NAME + ".txt")).read_text()
+        self.assertIn("exception data abort", page)
+        self.assertEqual((dated / "session" / "dumps" / (self.NAME + ".txt")).read_text(), page)
+        self.assertIn("dumps on the card: 0", out)
+        self.assertIn(f"fault dump: {self.NAME}: data abort, fault address 0x000001DE (read), pc 0x00001010", out)
+        self.assertIn("fault dumps", out)
+        self.assertEqual(json.loads(self.state_file.read_text())["dumps"], {})
+        for method, path, query in self.console.requests:
+            if path.startswith(console_deploy.DUMP_FOLDER) or query.get("path") == console_deploy.DUMP_FOLDER:
+                self.assertEqual(method, "GET")
+                self.assertTrue(path == "/:api/tree" or path.startswith(console_deploy.DUMP_FOLDER + "/"))
+
+    def test_a_dump_already_there_with_the_same_size_is_not_downloaded(self):
+        self.add_dump(self.dump())
+        self.game()
+        code, out, err = self.session("--launch")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("dumps on the card: 1", out)
+        self.assertIn("fault dumps: none new", out)
+        self.assertEqual(self.console.count("GET", f"{console_deploy.DUMP_FOLDER}/{self.NAME}"), 0)
+        self.assertFalse((self.out / "20261210-120000" / "dumps").exists())
+
+    def test_a_dump_whose_size_changed_is_downloaded(self):
+        self.add_dump(b"before")
+        self.game_with_dump(self.dump())
+        code, out, err = self.session("--launch")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual((self.out / "20261210-120000" / "dumps" / self.NAME).read_bytes(), self.dump())
+        self.assertEqual(self.console.count("GET", f"{console_deploy.DUMP_FOLDER}/{self.NAME}"), 1)
+
+    def test_resume_uses_the_dump_state_recorded_at_the_start(self):
+        self.interrupted(self.dump())
+        code, out, err = self.session("--resume", str(self.state_file))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn(f"fault dump: {self.NAME}: data abort", out)
+        self.assertEqual((self.out / "20261210-120000" / "dumps" / self.NAME).read_bytes(), self.dump())
+
+    def test_resume_without_a_dump_state_takes_nothing_as_new(self):
+        self.interrupted(self.dump(), recorded=False)
+        code, out, err = self.session("--resume", str(self.state_file))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("dumps: not recorded at the start; none taken as new", out)
+        self.assertEqual(self.console.count("GET", f"{console_deploy.DUMP_FOLDER}/{self.NAME}"), 0)
+        self.assertFalse((self.out / "20261210-120000" / "dumps").exists())
+        self.assertIn("absent (no dumps directory)", out)
+
+    def test_a_missing_dump_folder_before_and_after_is_empty(self):
+        self.game()
+        code, out, err = self.session("--launch")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("dumps on the card: 0", out)
+        self.assertIn("fault dumps: none new", out)
+        self.assertFalse((self.out / "20261210-120000" / "dumps").exists())
+
+    def test_a_download_error_does_not_stop_the_summary(self):
+        self.game_with_dump(self.dump())
+        original = console_deploy.Console.download
+
+        def download(console, remote, destination):
+            if remote.startswith(console_deploy.DUMP_FOLDER + "/"):
+                raise console_deploy.DeployError("dump download failed")
+            return original(console, remote, destination)
+
+        with mock.patch.object(console_deploy.Console, "download", download):
+            code, out, err = self.session("--launch")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("dumps: dump download failed", out)
+        self.assertIn("-- Session --", out)
+        self.assertTrue((self.out / "20261210-120000" / "headless.log").is_file())
 
 
 class SessionBuildTests(SessionCase):
