@@ -15,10 +15,10 @@ measure.log repeats from the others is counted once.
 One directory gives the page: build id, memory grant and the SETUP verdict, the
 thread cores, the texture cache state, the encoder benchmark lines, the load
 totals, a table of the frame windows, the long frames, the memory lows, the
-refusals, the failed conversions, the faults and the switches. Two directories give the same page with
-the figures of both and the ratio B/A per figure; the ratio exists where both
-figures are above zero. A common use is A from the console and B from the
-emulator for one script and one build.
+refusals, the failed conversions, the faults and the switches. Two directories
+give the same page with the figures of both and the ratio B/A per figure; the
+ratio exists where both figures are above zero. A common use is A from the
+console and B from the emulator for one script and one build.
 
 A kind of line that the log does not hold is printed as absent, never skipped:
 the page says what it looked for. Lines are read by KEY=VALUE, so a key that a
