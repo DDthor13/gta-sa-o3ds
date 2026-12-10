@@ -548,6 +548,13 @@ sdmc_directory=/private/assets/
             self.assertEqual(emulator_run.parse_args().sd_files, [("repeatable", None)])
         with mock.patch.object(sys, "argv", base + ["--repeatable", "--sd-file", "repeatable="]):
             self.assertEqual(emulator_run.parse_args().sd_files, [("repeatable", None)])
+        # task-6.91: --pc-logos the same way
+        with mock.patch.object(sys, "argv", base + ["--pc-logos"]):
+            self.assertEqual(emulator_run.parse_args().sd_files, [("pc-logos", None)])
+        with mock.patch.object(sys, "argv", base + ["--pc-logos", "--sd-file", "pc-logos="]):
+            self.assertEqual(emulator_run.parse_args().sd_files, [("pc-logos", None)])
+        with mock.patch.object(sys, "argv", base + ["--repeatable", "--pc-logos"]):
+            self.assertEqual(emulator_run.parse_args().sd_files, [("repeatable", None), ("pc-logos", None)])
 
     def test_capture_on_option_is_parsed_and_checked(self):
         elf = Path(self.temporary.name) / "game.elf"

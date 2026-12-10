@@ -54,12 +54,20 @@ const char MEMORY_CAPS_FILE[] = "sdmc:/3ds/gtasa/user/memory-caps";
 const char ETC1_BENCH_MARKER[] = "sdmc:/3ds/gtasa/user/etc1-bench";
 // task-8.16: fixed seeds and frame step
 const char REPEATABLE_MARKER[] = "sdmc:/3ds/gtasa/user/repeatable";
+// task-6.91: the PC's vendor logos before the title
+const char PC_LOGOS_MARKER[] = "sdmc:/3ds/gtasa/user/pc-logos";
 // task-6.34: CD-order, unbounded streaming for comparison
 const char STREAM_LEGACY_MARKER[] = "sdmc:/3ds/gtasa/user/stream-legacy";
+// task-6.12: texture cache in user/, generated there
+const char TEXCACHE_TEST_MARKER[] = "sdmc:/3ds/gtasa/user/texcache-test";
+// task-6.12: a third generation worker on core 1
+const char TEXCACHE_CORE1_MARKER[] = "sdmc:/3ds/gtasa/user/texcache-core1";
 // task-6.70: every node timed for the draw cost
 const char DRAW_COST_WHOLE_MARKER[] = "sdmc:/3ds/gtasa/user/draw-cost-whole";
 // task-6.84: start as if no texture cache
 const char TEXCACHE_OFF_MARKER[] = "sdmc:/3ds/gtasa/user/texcache-off";
+// task-6.88: two callers' lines every second frame
+const char LINES_HALF_RATE_MARKER[] = "sdmc:/3ds/gtasa/user/lines-half-rate";
 const size_t MAX_CACHED_DIRECTORIES = 64;
 const size_t MAX_CACHED_DIRECTORY_ENTRIES = 2048;
 const size_t MAX_CACHED_PATH_LENGTH = 1024;
@@ -82,6 +90,9 @@ DirectoryCache directoryCache[MAX_CACHED_DIRECTORIES];
 size_t directoryCacheSize;
 size_t directoryEntryCount;
 bool directoryCacheSaturated;
+// task-6.91: folders a walk matched, by path
+// - missing files skip the per-folder existence checks
+DirectoryEntries matchedFolders;
 
 std::string JoinPath(const std::string &folder, const std::string &name)
 {
@@ -173,10 +184,12 @@ DirectoryCache *CacheDirectory(const std::string &folder)
     return cached;
 }
 
-std::string MatchComponent(const std::string &folder, const std::string &name)
+std::string MatchComponent(const std::string &folder, const std::string &name, bool checkDirect = true)
 {
     std::string direct = JoinPath(folder, name);
-    if (access(direct.c_str(), F_OK) == 0 || name == "..")
+    // task-6.91: superseded, checked when known missing
+    // if (access(direct.c_str(), F_OK) == 0 || name == "..")
+    if (name == ".." || (checkDirect && access(direct.c_str(), F_OK) == 0))
         return name;
 
     // task-6.2: superseded
@@ -206,14 +219,10 @@ void MakeDirectory(const char *path)
     mkdir(native.c_str(), 0755);
 }
 
-}  // namespace
-
-std::string ResolvePath(const char *path)
+// A normalized path's components matched by case
+// - callers have found the path as given missing
+std::string ResolveComponents(const std::string &text)
 {
-    std::string text = NormalizePath(path);
-    if (text.empty() || access(text.c_str(), F_OK) == 0)
-        return text;
-
     std::string resolved;
     size_t start = 0;
     if (text[0] == '/') {
@@ -231,11 +240,61 @@ std::string ResolvePath(const char *path)
         if (end == std::string::npos)
             end = text.size();
         std::string part = text.substr(start, end - start);
-        if (!part.empty())
-            resolved = JoinPath(resolved, MatchComponent(resolved, part));
+        if (!part.empty() && end < text.size()) {
+            // A folder: matched once per run
+            std::string folder = text.substr(0, end);
+            DirectoryEntries::const_iterator known = matchedFolders.find(folder);
+            if (known != matchedFolders.end())
+                resolved = known->second;
+            else {
+                resolved = JoinPath(resolved, MatchComponent(resolved, part));
+                if (matchedFolders.size() < MAX_CACHED_DIRECTORIES)
+                    matchedFolders[folder] = resolved;
+            }
+        } else if (!part.empty()) {
+            // Folders as given: no second check
+            bool asGiven = JoinPath(resolved, part) == text;
+            resolved = JoinPath(resolved, MatchComponent(resolved, part, !asGiven));
+        }
         start = end + 1;
     }
     return resolved;
+}
+
+// Plain reads; writes keep the existence check
+bool ReadOnlyMode(const char *mode)
+{
+    return mode && mode[0] == 'r' && !strchr(mode, '+');
+}
+
+}  // namespace
+
+std::string ResolvePath(const char *path)
+{
+    std::string text = NormalizePath(path);
+    if (text.empty() || access(text.c_str(), F_OK) == 0)
+        return text;
+    return ResolveComponents(text);
+}
+
+// task-6.91: open as given, match case on failure
+// - an existing file costs one card open, not two
+// - a missing one skips the existence check and reopen
+FILE *PortOpenPath(const char *path, const char *mode)
+{
+    if (!ReadOnlyMode(mode))
+        return fopen(ResolvePath(path).c_str(), mode);
+    std::string text = NormalizePath(path);
+    FILE *file = fopen(text.c_str(), mode);
+    if (file || text.empty())
+        return file;
+    int error = errno;
+    std::string resolved = ResolveComponents(text);
+    if (resolved == text) {
+        errno = error;
+        return NULL;
+    }
+    return fopen(resolved.c_str(), mode);
 }
 
 const char *PortGameUserDirectory()
@@ -265,6 +324,11 @@ bool PortSelectDataDirectory(int *, char **)
 
 extern "C" int gtasa_chdir(const char *path)
 {
+    // task-6.91: superseded, existence check first
+    // return chdir(ResolvePath(path).c_str());
+    // As given first; the case walk on failure
+    if (chdir(NormalizePath(path).c_str()) == 0)
+        return 0;
     return chdir(ResolvePath(path).c_str());
 }
 
@@ -329,6 +393,16 @@ bool PortTestStreamLegacyRequested()
     return access(STREAM_LEGACY_MARKER, F_OK) == 0;
 }
 
+bool PortTestTexCacheRequested()
+{
+    return access(TEXCACHE_TEST_MARKER, F_OK) == 0;
+}
+
+bool PortTestTexCacheCore1Requested()
+{
+    return access(TEXCACHE_CORE1_MARKER, F_OK) == 0;
+}
+
 bool PortTestDrawCostWholeRequested()
 {
     return access(DRAW_COST_WHOLE_MARKER, F_OK) == 0;
@@ -390,10 +464,22 @@ bool PortTestGrassKeptRequested()
     return access(GRASS_KEPT_MARKER, F_OK) == 0;
 }
 
+// task-6.88: coronas and city noise at half rate
+bool PortTestLinesHalfRateRequested()
+{
+    return access(LINES_HALF_RATE_MARKER, F_OK) == 0;
+}
+
 // task-8.16: fixed seeds and frame step
 bool PortTestRepeatableRequested()
 {
     return access(REPEATABLE_MARKER, F_OK) == 0;
+}
+
+// task-6.91: the PC's vendor logos before the title
+bool PortPcLogosRequested()
+{
+    return access(PC_LOGOS_MARKER, F_OK) == 0;
 }
 
 // task-8.7: bytes read, -1 when absent

@@ -53,22 +53,24 @@
   load totals  absent (no startup stage or total line)
 
 -- Frame windows --
-  windows         4
-  frames          985
-  frame ms mean   109.33
-  update ms mean  46.07
-  render ms mean  11.31
-  vsync ms mean   41.38
-  skin ms mean    0.23
-  fps mean        25.6
-  draws mean      644.0
-  triangles mean  36,928.9
+  windows           4
+  frames            985
+  frame ms mean     109.33
+  update ms mean    46.07
+  render ms mean    11.31
+  vsync ms mean     41.38
+  gpu wait ms mean  0.01
+  gpu ms mean       0.55
+  skin ms mean      0.23
+  fps mean          25.6
+  draws mean        644.0
+  triangles mean    36,928.9
   windows (ms per frame; heapMin and linMin in KiB)
-  #  at s    n  frame       max   fps  update  render  vsync  draws    tris  slow  heapMin  linMin  pos
-  1    81  125  605.1  29,970.0  13.5   263.2     1.1  260.6      0      65     6   21,650  42,979  2489,-1667,13
-  2    93  260   46.6   2,579.8  21.4    20.0     9.2   16.9    545  28,787     2   16,492  31,181  2250,-1262,23
-  3   103  300   33.2      36.8  30.0    10.0    13.1    9.7    804  46,103     0   13,982  24,921  2265,-1198,24
-  4   324  300   33.2      43.5  30.0    14.2    15.7    2.9    838  50,171     0   13,286  16,260  904,-1155,24
+  #  at s    n  frame       max   fps  update  render  vsync  gpuWait  gpu  draws    tris  slow  heapMin  linMin  pos
+  1    81  125  605.1  29,970.0  13.5   263.2     1.1  260.6      0.0  2.0      0      65     6   21,650  42,979  2489,-1667,13
+  2    93  260   46.6   2,579.8  21.4    20.0     9.2   16.9      0.0  0.3    545  28,787     2   16,492  31,181  2250,-1262,23
+  3   103  300   33.2      36.8  30.0    10.0    13.1    9.7      0.0  0.3    804  46,103     0   13,982  24,921  2265,-1198,24
+  4   324  300   33.2      43.5  30.0    14.2    15.7    2.9      0.0  0.3    838  50,171     0   13,286  16,260  904,-1155,24
 
 -- Long frames --
   frames of 500 ms or more       8
@@ -118,6 +120,9 @@
   skin jobs missed         0
   skin mismatches          0
 
+-- Failed conversions --
+  failures  absent (no stream convert failed line)
+
 -- Faults --
   faults                                     1
     audio ndspInit                           1 x errno=-662657030 path=ndsp
@@ -127,6 +132,7 @@
     missing sdmc:/3ds/gtasa/user\GTASAsf3.b  1 x
     missing sdmc:/3ds/gtasa/user\GTASAsf4.b  1 x
     more missing files                       2
+  fault dumps                                absent (no dumps directory)
 
 -- Switches --
   test switch new game                   set

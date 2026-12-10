@@ -23,6 +23,12 @@
 #include "../Vehicles/Vehicle.h"
 
 #include <string.h>
+#ifdef PLATFORM_3DS
+// task-6.81: collision store time
+#include "update_stage_3ds.h"
+#else
+#define PORT_COLL_ALWAYS(stage)
+#endif
 
 // Android's strncasecmp, as the CRT's old name (General.h has strcasecmp)
 #define strncasecmp strnicmp
@@ -125,6 +131,7 @@ void CColStore::LoadCol(int32 index, const char *pFilename)
 // Equivalent: 1 byte: GetSlot gives cmp byte ptr [index + flags], where the original has [flags + index], a single byte of the SIB.
 bool CColStore::LoadCol(int32 index, uint8 *pBuffer, int32 size)
 {
+    PORT_COLL_ALWAYS(PORT_UPDATE_COLL_STORE);
     ColDef *pColDef = ms_pColPool->GetSlot(index);
 
     {
@@ -148,6 +155,7 @@ bool CColStore::LoadCol(int32 index, uint8 *pBuffer, int32 size)
 // Equivalent: 1 byte: GetSlot gives cmp byte ptr [index + flags], where the original has [flags + index], a single byte of the SIB.
 void CColStore::RemoveCol(int32 index)
 {
+    PORT_COLL_ALWAYS(PORT_UPDATE_COLL_STORE);
     ColDef *pColDef = ms_pColPool->GetSlot(index);
 
     pColDef->loaded = false;
@@ -261,6 +269,7 @@ void CColStore::SetCollisionRequired(const CVector &posn, int32 areaCode)
 
 void CColStore::LoadCollision(CVector posn, bool bLoadScene)
 {
+    PORT_COLL_ALWAYS(PORT_UPDATE_COLL_STORE);
     if (CStreaming::IsStreamingDisabled())
         return;
 
@@ -335,6 +344,7 @@ void CColStore::LoadCollision(CVector posn, bool bLoadScene)
 // with no player the area is the current one, where Android only tests the player's
 void CColStore::EnsureCollisionIsInMemory(const CVector &posn)
 {
+    PORT_COLL_ALWAYS(PORT_UPDATE_COLL_STORE);
     if (CStreaming::IsStreamingDisabled())
         return;
 
@@ -372,6 +382,7 @@ void CColStore::EnsureCollisionIsInMemory(const CVector &posn)
 
 void CColStore::RequestCollision(const CVector &posn, int32 areaCode)
 {
+    PORT_COLL_ALWAYS(PORT_UPDATE_COLL_STORE);
     SetCollisionRequired(posn, areaCode);
 
     for (int32 i = 1; i < NUM_COL_SLOTS; i++)

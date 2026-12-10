@@ -93,6 +93,12 @@
 #include "../Task/TaskAttack.h"
 #include "../Core/ModelIds.h"
 #include "../Control/replay.h"
+#ifdef PLATFORM_3DS
+// task-6.81: collision parts
+#include "update_stage_3ds.h"
+#else
+#define PORT_COLL_SCOPE(stage)
+#endif
 
 // Maths.h's DEGTORAD and RADTODEG: libGTASA has CanSeeEntity's conversion at one column (Ped.cpp:935), and
 // PreRenderAfterTest's minigun spin has the time step's multiply, the multiply by 180 and the divide by PI all at one
@@ -1974,6 +1980,7 @@ void CPed::ProcessControl()
 // sorted the 20-byte vector slot ahead of the 8-byte one (docs/symptoms/2026-11-13-0710-code-cl-merges-*).
 int32 CPed::ProcessEntityCollision(CEntity *pEntity, CColPoint *aColPoints)
 {
+    PORT_COLL_SCOPE(PORT_UPDATE_COLL_ENTITY);
     float aLegLineRatios[2] = {1.0f, 1.0f};
     CColPoint aLegColPoints[2];
     CVector vecHitHead_LegNormal(0.0f, 0.0f, 1.0f);

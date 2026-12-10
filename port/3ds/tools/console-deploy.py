@@ -3,16 +3,19 @@
 
 usage: console-deploy.py [options] COMMAND ...
 
-  status                       is the server answering, is a transfer running
+  status                       is the server answering, is a transfer running, are the
+                               files the game opens on the card
   push-build --put LOCAL SD    upload a .3dsx or .cia to an SD path, verified
   sync-data --game-dir DIR     mirror the game folders to /3ds/gtasa
             --cache FILE       and the texture cache to /3ds/gtasa/texcache
             --pack-cache FILE  or the cache packed as a 7z (unpacked on the console)
+            --allow-missing    go on when a required game file is nowhere
   send-file LOCAL SDPATH       send one file to a path below /3ds/gtasa
             --exclude GLOB     leave out names the game never opens (backup copies)
   switch set|clear|list NAME   place or remove a switch file under user/
   script place FILE|remove     place or remove the scripted input and its marker
   fetch-logs --out DIR         download the logs into a dated directory
+  crash-dumps --out DIR        download the newest, named, or all ARM11 crash dumps
   server-log --out DIR         save the file server's own log lines into DIR
   install [--put LOCAL]        install the CIA on the card (upload it first)
   launch                       start the installed home-menu title
@@ -98,6 +101,8 @@ import zlib
 ENV_URL = "CONSOLE_DEPLOY_URL"
 ENV_PROXY = "CONSOLE_DEPLOY_PROXY"
 ENV_PIN = "CONSOLE_DEPLOY_PIN"
+# task-8.35: another list of the game's files
+ENV_GAME_FILES = "CONSOLE_DEPLOY_GAME_FILES"
 GAME_ROOT = "/3ds/gtasa"
 GAME_FOLDERS = ("anim", "audio", "data", "models", "text")
 # Smallest folders first.
@@ -117,6 +122,7 @@ PACK_THREADS = 2
 SEVENZIP_NAMES = ("7zz", "7z", "7za", "7zr")
 ARCHIVE_SUFFIXES = (".7z", ".zip", ".rar")
 USER_ROOT = GAME_ROOT + "/user"
+DUMP_FOLDER = "/luma/dumps/arm11"
 # task-8.17: superseded, three switches
 # SWITCHES = {"flush-explicit": False, "draw-distance": True, "test-new-game": False}
 # Every file the game reads under user/, in listing order.
@@ -140,13 +146,17 @@ SWITCHES = {
     "vehicle-wheels-apart": ("marker", "each wheel of a vehicle is drawn on its own"),
     "etc1-bench": ("marker", "times the ETC1 encoders on a gta3.img sample before the game"),
     "stream-legacy": ("marker", "streams in CD order without a frame budget"),
+    "texcache-test": ("marker", "texture cache generated and read in user/, not texcache/"),
+    "texcache-core1": ("marker", "texture cache generation adds a worker on core 1"),
     "draw-cost-whole": ("marker", "times every world node whole for the draw cost lines"),
     "repeatable": ("marker", "fixed seeds, frame step and streaming; scripted snaps freeze the game"),
+    "pc-logos": ("marker", "shows the PC's two vendor logos before the title, as the PC game does"),
     "skin-inline": ("marker", "skins on the main thread, no core 2 worker"),
     "skin-verify": ("marker", "checks each skin job against inline skinning"),
     "skin-join-draw": ("marker", "joins skin jobs at each draw, not at submission"),
     "memory-caps": ("caps", "TEXTURE STREAMING pool caps in MiB, each 1 to 64"),
     "texcache-off": ("marker", "ignores the texture cache; every texture decodes"),
+    "lines-half-rate": ("marker", "corona and city-noise lines every second frame"),
 }
 DRAW_DISTANCE_RANGE = (0.3, 1.0)
 CAPS_RANGE = (1, 64)
@@ -479,8 +489,24 @@ def excluded_by(remote, patterns):
 
 # task-8.18: superseded, no exclusion
 # def collect_local(game_dir, cache, folders):
-def collect_local(game_dir, cache, folders, excludes=(), left_out=None, extra=()):
+# task-8.35: superseded, no root-level files
+# def collect_local(game_dir, cache, folders, excludes=(), left_out=None, extra=()):
+def collect_local(game_dir, cache, folders, excludes=(), left_out=None, extra=(), root_names=()):
     files = []
+    if game_dir is not None and root_names:
+        # the files of the list that sit beside the folders, matched in any case
+        beside = {entry.name.lower(): entry for entry in sorted(Path(game_dir).iterdir())
+                  if entry.is_file() and not is_junk(entry.name)}
+        for name in root_names:
+            entry = beside.get(name.lower())
+            if entry is None:
+                continue
+            item = LocalFile(f"{GAME_ROOT}/{entry.name}", entry, entry.stat().st_size)
+            pattern = excluded_by(item.remote, excludes)
+            if pattern is None:
+                files.append(item)
+            elif left_out is not None:
+                left_out.append((item, pattern))
     if game_dir is not None:
         missing = [name for name in folders if not (game_dir / name).is_dir()]
         if missing:
@@ -2140,6 +2166,76 @@ def ensure_folder(console, path):
             console.make_folder(parent)
 
 
+# task-8.35: the files the game opens, from an emulator run
+GAME_FILES = Path(__file__).with_name("game-files.list")
+MISSING_NAMES = 40
+
+
+@dataclass
+class GameFiles:
+    required: list
+    optional: list
+
+    def root_names(self):
+        # root-level names that are not patterns: the sync sends them from the game directory
+        return [name for name in self.required + self.optional if "/" not in name and not set("*?[") & set(name)]
+
+
+def load_game_files(environ=None):
+    # "required PATH" or "optional PATH" per line, PATH below the game folder; # starts a comment
+    path = Path((environ or {}).get(ENV_GAME_FILES) or GAME_FILES)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise ConfigError(f"the list of the game's files {path}: {error.strerror or error}") from None
+    kinds = {"required": [], "optional": []}
+    for number, line in enumerate(text.splitlines(), 1):
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if len(parts) != 2 or parts[0] not in kinds or parts[1].startswith("/") or "\\" in parts[1]:
+            raise ConfigError(f"{path}:{number}: expected 'required PATH' or 'optional PATH' with a relative path")
+        if parts[0] == "required" and set("*?[") & set(parts[1]):
+            raise ConfigError(f"{path}:{number}: a required line names one file, not a pattern")
+        kinds[parts[0]].append(parts[1])
+    return GameFiles(kinds["required"], kinds["optional"])
+
+
+def present_files(listing):
+    # lower-case names below the game folder of the files in a tree listing
+    prefix = GAME_ROOT + "/"
+    return {path[len(prefix):].lower() for path, size in listing.items() if size is not None and path.startswith(prefix)}
+
+
+def missing_required(game, present):
+    return [name for name in game.required if name.lower() not in present]
+
+
+def say_missing(game, missing, indent=""):
+    # every missing name, or the counts per folder and the first names when there are many
+    say(f"{indent}WARNING: {len(missing)} of {len(game.required)} required game files are missing on the card; the game "
+        "faults or runs wrong without them:")
+    if len(missing) > MISSING_NAMES:
+        folders = collections.Counter(name.split("/", 1)[0] if "/" in name else "(root)" for name in missing)
+        say(f"{indent}  by folder: " + ", ".join(f"{folder} {count}" for folder, count in sorted(folders.items())))
+    for name in missing[:MISSING_NAMES]:
+        say(f"{indent}  {name}")
+    if len(missing) > MISSING_NAMES:
+        say(f"{indent}  and {len(missing) - MISSING_NAMES} more")
+
+
+def card_missing(console, environ):
+    # (list, missing names, None) or (list, None, why) when the card cannot be listed
+    game = load_game_files(environ)
+    if not game.required:
+        return game, [], None
+    try:
+        return game, missing_required(game, present_files(read_game_tree(console))), None
+    except DeployError as error:
+        return game, None, str(error)
+
+
 def command_status(options, environ):
     refuse_compare(options, "status")
     title = title_of(options)
@@ -2148,6 +2244,7 @@ def command_status(options, environ):
         # task-8.13: superseded, no title list
         # say("  GET /:api/info and GET /:api/transfers; nothing is sent")
         say("  GET /:api/info, /:api/transfers and /:api/titles; nothing is sent")
+        say(f"  GET /:api/tree for {GAME_ROOT} to name the required game files missing on the card; nothing is sent")
         return 0
     console = connect(options, environ)
     console.retries = 0
@@ -2171,6 +2268,14 @@ def command_status(options, environ):
     else:
         say("transfers: idle")
     say(title_line(console, title))
+    # task-8.35: the files the game opens must be on the card
+    game, missing, why = card_missing(console, environ)
+    if why is not None:
+        say(f"game files: the card could not be listed ({why})")
+    elif missing:
+        say_missing(game, missing)
+    elif game.required:
+        say(f"game files: all {len(game.required)} required files are on the card")
     return 0
 
 
@@ -2277,21 +2382,49 @@ def command_sync_data(options, environ):
     excludes = exclude_patterns(options)
     left_out = []
     packed = [prepare_pack(options)] if options.pack_cache is not None else []
-    files = collect_local(options.game_dir, options.cache, folders, excludes, left_out, packed)
+    # task-8.35: the root-level files of the list go with the whole game directory
+    game = load_game_files(environ)
+    whole = options.game_dir is not None and not options.folder
+    files = collect_local(options.game_dir, options.cache, folders, excludes, left_out, packed,
+                          game.root_names() if whole else ())
     # The packed cache leaves texcache unmanaged: the console holds what it unpacks
     roots = managed_roots(folders, options.cache is not None)
     offline = options.dry_run and not options.compare
     console = None if offline else connect(options, environ)
+    # task-8.35: superseded, the tree was read inline
     # steps = build_plan(files, {} if offline else read_game_tree(console), roots, options.verify)
-    steps = build_plan(files, {} if offline else read_game_tree(console), roots, options.verify, left_out)
+    remote = {} if offline else read_game_tree(console)
+    steps = build_plan(files, remote, roots, options.verify, left_out)
     if options.dry_run:
         print_plan("sync-data", steps, options.rate, offline, options.delete_extra, range_bytes_of(options))
-    else:
+    problem = sync_gaps(options, game, files, remote, offline, whole)
+    if problem:
+        raise ConfigError(problem)
+    if not options.dry_run:
         run_steps(console, options, steps, roots, options.delete_extra, options.yes)
     if packed:
         for line in cache_unpack_steps(PACK_REMOTE, options.pack_dictionary):
             say(line)
     return 0
+
+
+def sync_gaps(options, game, files, remote, offline, whole):
+    # required files neither sent now nor on the card: a refusal text for a whole game directory, else a note
+    if options.game_dir is None or not game.required:
+        return None
+    sent = present_files({item.remote: item.size for item in files})
+    if offline:
+        say("note: the required game files already on the card are not known without --compare or a run")
+        return None
+    missing = missing_required(game, present_files(remote) | sent)
+    if not missing:
+        say(f"game files: all {len(game.required)} required files are sent or on the card")
+        return None
+    say_missing(game, missing)
+    if options.allow_missing or not whole:
+        return None
+    return (f"{len(missing)} required game files are neither in the game directory nor on the card (listed above); "
+            "nothing was sent. Add them to the game directory, or pass --allow-missing")
 
 
 def command_send_file(options, environ):
@@ -2835,6 +2968,47 @@ def command_fetch_logs(options, environ):
     return 0
 
 
+def command_crash_dumps(options, environ):
+    refuse_compare(options, "crash-dumps")
+    console = connect(options, environ)
+    listing = console.tree(DUMP_FOLDER)
+    if listing is None:
+        say("no dump folder on the card")
+        return 0
+    found = {path: size for path, size in sorted(listing.items())
+             if size is not None and posixpath.dirname(path) == DUMP_FOLDER}
+    for path, size in found.items():
+        say(f"{path}  {size:,} bytes")
+    if not found:
+        say("no dump files on the card")
+        return 0
+    if options.dry_run:
+        return 0
+    if options.all:
+        chosen = list(found)
+    elif options.name:
+        remote = f"{DUMP_FOLDER}/{options.name}"
+        if remote not in found:
+            raise DeployError(f"{options.name}: no such dump file on the card")
+        chosen = [remote]
+    else:
+        def number(path):
+            digits = re.findall(r"\d+", posixpath.basename(path))
+            return int(digits[-1]) if digits else -1
+
+        chosen = [max(found, key=lambda path: (number(path), path))]
+    destination = options.out / "dumps"
+    destination.mkdir(parents=True, exist_ok=True)
+    for remote in chosen:
+        target = destination / posixpath.basename(remote)
+        got = console.download(remote, target)
+        if got != found[remote]:
+            raise DeployError(f"{remote}: received {got:,} bytes, the console lists {found[remote]:,}")
+        say(f"  fetched  {remote}  {got:,} bytes")
+    say(f"done: {len(chosen)} dump files in {destination}")
+    return 0
+
+
 def download_logs(console, options, found):
     base = stamp()
     destination, number = options.out / base, 1
@@ -2900,6 +3074,7 @@ STAMPED_LINE = re.compile(rb"^\[\d+\] ", re.M)
 BUILD_LINE = re.compile(rb"^\[\d+\] build: (\S+) (\S+)", re.M)
 STATE_VERSION = 1
 SUMMARY_TOOL = "session-summary.py"
+CRASH_DUMP_TOOL = "crash-dump.py"
 SUMMARY_WINDOWS = 24
 
 
@@ -2997,6 +3172,16 @@ def load_summary_tool():
     return module
 
 
+def load_crash_dump_tool():
+    path = Path(__file__).with_name(CRASH_DUMP_TOOL)
+    spec = importlib.util.spec_from_file_location("crash_dump", path)
+    if spec is None or not path.is_file():
+        raise ConfigError(f"{path} is missing: the session decodes dumps with it")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def prepare_session(options):
     files, steps = session_files(options)
     title = title_of(options)
@@ -3023,6 +3208,13 @@ def log_state(console, algo):
         digest = bytes_digest(b"", algo) if size == 0 else console.hash(f"{USER_ROOT}/{name}", size, algo)
         state[name] = {"size": size, "digest": digest}
     return state
+
+
+def list_dumps(console):
+    # Direct files by name and size
+    listing = console.tree(DUMP_FOLDER) or {}
+    return {posixpath.basename(path): size for path, size in sorted(listing.items())
+            if size is not None and posixpath.dirname(path) == DUMP_FOLDER}
 
 
 def new_log_text(before, log, prev, algo):
@@ -3059,6 +3251,11 @@ def write_session(destination, judgement):
         (directory / "headless.log").write_bytes(judgement.text)
     if judgement.measure is not None:
         (directory / "measure.log").write_bytes(judgement.measure)
+    pages = sorted((destination / "dumps").glob("*.txt"))
+    if pages:
+        (directory / "dumps").mkdir()
+        for page in pages:
+            shutil.copyfile(page, directory / "dumps" / page.name)
     return directory
 
 
@@ -3207,6 +3404,21 @@ def check_build(console, options, plan):
     raise DeployError(message + "; send the play build first (install --put or push-build --put) or pass --any-build")
 
 
+def check_game_files(console, options, environ):
+    # task-8.35: a file the game opens and the card lacks is named before the title starts
+    game, missing, why = card_missing(console, environ)
+    if why is not None:
+        say(f"game files: the card could not be listed ({why})")
+    elif missing:
+        say_missing(game, missing)
+        if not options.allow_missing:
+            raise DeployError(f"{len(missing)} required game files are missing on the card (listed above); nothing was "
+                              "changed. Send them with sync-data, or pass --allow-missing")
+        say("session: going on with --allow-missing")
+    elif game.required:
+        say(f"game files: all {len(game.required)} required files are on the card")
+
+
 def classify_files(console, files):
     # names whose file is on the card already with this content; a file with other content refuses
     sizes, others = read_switches(console)
@@ -3273,7 +3485,7 @@ def clean_session(console, state):
     state["cleaned"] = True
 
 
-def print_session_plan(options, plan, console):
+def print_session_plan(options, plan, console, environ=None):
     verdicts = {}
     if console is not None:
         console.wait_idle()
@@ -3286,7 +3498,8 @@ def print_session_plan(options, plan, console):
             verdicts[name] = ("keep", "on the card already, it stays") if same else (
                 "refused", "on the card with other content")
     say("plan: session")
-    say("  check    the server, idle transfers, the title, the build on the card and the log state (read only)")
+    say("  check    the server, idle transfers, the title, the build on the card, the required game files "
+        "on the card and the log state (read only)")
     for name, data in plan.files:
         action, note = verdicts.get(name, ("place", "removed after the session"))
         say(f"  {action:<8} {USER_ROOT}/{name}  {len(data):,} bytes  ({note})")
@@ -3304,7 +3517,66 @@ def print_session_plan(options, plan, console):
     say("  remove   the files placed above, listed afterwards; files already on the card stay")
     against = f" against {options.against}" if plan.against is not None else ""
     say(f"  summary  {SUMMARY_TOOL} on the new session{against}")
+    if console is not None:
+        game, missing, why = card_missing(console, environ)
+        if why is not None:
+            say(f"game files: the card could not be listed ({why})")
+        elif missing:
+            say_missing(game, missing)
+            say("the session would " + ("go on with --allow-missing" if options.allow_missing else "be refused"))
+        elif game.required:
+            say(f"game files: all {len(game.required)} required files are on the card")
     say("the console was " + ("read, nothing was sent" if console is not None else "not contacted; nothing was sent"))
+
+
+def session_elf(options):
+    if options.elf is not None:
+        return options.elf
+    if options.build is not None:
+        found = sorted(options.build.glob("*.elf"))
+        if len(found) == 1:
+            return found[0]
+    return None
+
+
+def dump_summary(text):
+    # The short line from a decoded page
+    lines = text.splitlines()
+    process = next((line[len("process name "):] for line in lines if line.startswith("process name ")), "?")
+    if "other process: not this title" in lines:
+        return f"other process {process}"
+    parts = []
+    for prefix in ("exception ", "fault address ", "pc "):
+        found = next((line for line in lines if line.startswith(prefix)), None)
+        if found is not None:
+            parts.append(found[len("exception "):] if prefix == "exception " else found)
+    return ", ".join(parts) or "not decoded"
+
+
+def fetch_session_dumps(console, destination, state, options):
+    found = list_dumps(console)
+    if "dumps" not in state:
+        say("dumps: not recorded at the start; none taken as new")
+        return
+    before = state["dumps"]
+    new = [(name, size) for name, size in found.items() if before.get(name) != size]
+    if not new:
+        say("fault dumps: none new")
+        return
+    tool = load_crash_dump_tool()
+    elf = session_elf(options)
+    title = state.get("title", title_of(options))
+    target_folder = destination / "dumps"
+    target_folder.mkdir(parents=True, exist_ok=True)
+    for name, size in new:
+        remote = f"{DUMP_FOLDER}/{name}"
+        target = target_folder / name
+        got = console.download(remote, target)
+        if got != size:
+            raise DeployError(f"{remote}: received {got:,} bytes, the console lists {size:,}")
+        text, _ = tool.page(target, elf=elf, title=title)
+        target.with_name(name + ".txt").write_text(text)
+        say(f"fault dump: {name}: {dump_summary(text)}")
 
 
 def finish_session(console, options, state, state_path, watched):
@@ -3322,6 +3594,10 @@ def finish_session(console, options, state, state_path, watched):
         destination = download_logs(console, options, found)
         fetched = {name: (destination / name).read_bytes() for name in SESSION_LOGS if (destination / name).is_file()}
         judgement = judge_logs(state["logs"], fetched, state["algo"])
+        try:
+            fetch_session_dumps(console, destination, state, options)
+        except DeployError as error:
+            say(f"dumps: {error}")
     clean_session(console, state)
     save_state(state_path, state)
     if judgement is None or not judgement.new:
@@ -3385,7 +3661,7 @@ def command_session(options, environ):
         return guarded(state, state_path, lambda: run_session(console, options, state, state_path, "resume"))
     plan = prepare_session(options)
     if options.dry_run:
-        print_session_plan(options, plan, connect(options, environ) if options.compare else None)
+        print_session_plan(options, plan, connect(options, environ) if options.compare else None, environ)
         return 0
     console = connect(options, environ)
     say("session: the console (read only)")
@@ -3395,16 +3671,26 @@ def command_session(options, environ):
     if plan.launch and installed_row(console.titles()[1], plan.title) is None:
         raise DeployError(f"title {plan.title:016X} is not installed: run install first; nothing was changed")
     check_build(console, options, plan)
+    check_game_files(console, options, environ)
     kept, present = classify_files(console, plan.files)
     before = log_state(console, options.algo)
     held = [f"{name} {item['size']:,} bytes" for name, item in before.items()]
     say(f"logs on the card: {', '.join(held) or 'none'}")
+    try:
+        dumps = list_dumps(console)
+        say(f"dumps on the card: {len(dumps)}")
+    except DeployError as error:
+        dumps = None
+        say(f"dumps: {error}")
     ensure_folder(console, USER_ROOT)
     reading_at = clock()
     started = stamp()
     state = {"version": STATE_VERSION, "started": started, "placed": [], "kept": kept, "logs": before,
              "algo": options.algo, "launch": plan.launch, "scripted": plan.steps > 0,
-             "commit": plan.build.commit if plan.build else "", "out": str(options.out), "cleaned": False}
+             "commit": plan.build.commit if plan.build else "", "out": str(options.out), "cleaned": False,
+             "title": plan.title}
+    if dumps is not None:
+        state["dumps"] = dumps
     state_path = session_state_path(options, started)
     save_state(state_path, state)
 
@@ -3464,6 +3750,7 @@ def guarded(state, state_path, action):
 COMMANDS = {"status": command_status, "push-build": command_push_build, "sync-data": command_sync_data,
             "send-file": command_send_file,
             "switch": command_switch, "script": command_script, "fetch-logs": command_fetch_logs,
+            "crash-dumps": command_crash_dumps,
             "server-log": command_server_log, "install": command_install, "launch": command_launch,
             "session": command_session}
 
@@ -3534,11 +3821,15 @@ def add_session_options(session):
     session.add_argument("--build", type=Path, metavar="DIR",
                          help="the play build: a folder with the .cia, the .3dsx and commit.txt; the build on the "
                               "card is compared with it and the build the session ran is checked against its commit")
+    session.add_argument("--elf", type=Path, metavar="FILE",
+                         help="ELF used to decode a fault dump produced by the session")
     session.add_argument("--cia-path", default=CIA_PATH, metavar="SDPATH",
                          help=f"the CIA on the card, compared with --build for --launch (default {CIA_PATH})")
     session.add_argument("--3dsx-path", dest="dsx_path", metavar="SDPATH",
                          help="the 3dsx on the card, compared with --build when it is started by hand")
     session.add_argument("--any-build", action="store_true", help="go on when the build on the card is not the play build")
+    session.add_argument("--allow-missing", action="store_true",
+                         help="go on when required game files are missing on the card")
     session.add_argument("--against", type=Path, metavar="DIR",
                          help="an emulator run folder: the summary prints the session beside it")
     session.add_argument("--windows", type=int, default=SUMMARY_WINDOWS, metavar="N",
@@ -3598,6 +3889,8 @@ def parse_args(argv):
     data.add_argument("--delete-extra", action="store_true",
                       help="list console entries that are not local, and delete them with --yes")
     data.add_argument("--yes", action="store_true", help="confirm --delete-extra")
+    data.add_argument("--allow-missing", action="store_true",
+                      help="go on when required game files are neither in the game directory nor on the card")
     sending = commands.add_parser("send-file", parents=[common], help="send one file to a path below /3ds/gtasa")
     sending.add_argument("local", type=Path, help="the local file")
     sending.add_argument("remote", metavar="SDPATH", help=f"the absolute SD path, below {GAME_ROOT}/")
@@ -3622,6 +3915,11 @@ def parse_args(argv):
     logs.add_argument("--out", type=Path, required=True, help="directory that receives the dated directory")
     logs.add_argument("--include", action="append", metavar="PATTERN",
                       help="more names under user/ to fetch, matched like a shell pattern (default *.log)")
+    dumps = commands.add_parser("crash-dumps", parents=[common], help="download ARM11 exception dumps")
+    dumps.add_argument("--out", type=Path, required=True, help="directory that receives the dumps directory")
+    choice = dumps.add_mutually_exclusive_group()
+    choice.add_argument("--name", metavar="FILE", help="download this file instead of the highest-numbered one")
+    choice.add_argument("--all", action="store_true", help="download every dump file")
     server_log = commands.add_parser("server-log", parents=[common], help="save the file server's log lines")
     server_log.add_argument("--out", type=Path, required=True,
                             help=f"directory that receives {SERVER_LOG_NAME} (the dated directory of fetch-logs, "

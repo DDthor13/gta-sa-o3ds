@@ -1,0 +1,151 @@
+#include "gamma_3ds.h"
+
+#include <3ds.h>
+#include <stdio.h>
+
+#include "diagnostics_3ds.h"
+#include "gamma_table_3ds.h"
+
+namespace {
+
+// task-6.101: GSP register offsets, top screen
+// - index selects one of 256 entries
+// - element holds its red, green and blue
+const u32 TABLE_INDEX = 0x400480;
+const u32 TABLE_ELEMENT = 0x400484;
+const u32 COLOUR_BITS = 0x00FFFFFF;
+const int ENTRIES = 256;
+
+u32 foundTable[ENTRIES];
+u32 ownTable[ENTRIES];
+bool started;
+bool haveFound;
+bool wanted;
+bool loaded;
+float wantedExponent;
+aptHookCookie hookCookie;
+
+// The index is set for every entry
+// - no reliance on the register's own step
+Result SelectEntry(int index)
+{
+    u32 at = (u32)index;
+    return GSPGPU_WriteHWRegs(TABLE_INDEX, &at, 4);
+}
+
+Result ReadTable(u32 *table)
+{
+    for (int i = 0; i < ENTRIES; i++) {
+        Result result = SelectEntry(i);
+        if (R_SUCCEEDED(result))
+            result = GSPGPU_ReadHWRegs(TABLE_ELEMENT, &table[i], 4);
+        if (R_FAILED(result))
+            return result;
+    }
+    return 0;
+}
+
+Result WriteTable(const u32 *table)
+{
+    for (int i = 0; i < ENTRIES; i++) {
+        Result result = SelectEntry(i);
+        if (R_SUCCEEDED(result))
+            result = GSPGPU_WriteHWRegs(TABLE_ELEMENT, &table[i], 4);
+        if (R_FAILED(result))
+            return result;
+    }
+    return 0;
+}
+
+// Entries the controller holds as written
+int CountHeld(const u32 *table)
+{
+    u32 held[ENTRIES];
+    if (R_FAILED(ReadTable(held)))
+        return 0;
+    int same = 0;
+    for (int i = 0; i < ENTRIES; i++)
+        if ((held[i] & COLOUR_BITS) == (table[i] & COLOUR_BITS))
+            same++;
+    return same;
+}
+
+void Load()
+{
+    if (!started || !haveFound || !wanted)
+        return;
+    // Through the found table: a set filter stays
+    for (int i = 0; i < ENTRIES; i++)
+        ownTable[i] = foundTable[PortGammaEntry(i, wantedExponent)];
+    Result result = WriteTable(ownTable);
+    loaded = R_SUCCEEDED(result);
+    char detail[96];
+    snprintf(detail, sizeof(detail), "exponent=%.3f result=%08lx held=%d/%d", wantedExponent, (unsigned long)result,
+             loaded ? CountHeld(ownTable) : 0, ENTRIES);
+    PortDiagReport("gamma", detail);
+}
+
+void Restore()
+{
+    if (!started || !haveFound || !loaded)
+        return;
+    WriteTable(foundTable);
+    loaded = false;
+}
+
+// Other software sees the table it left
+void Hook(APT_HookType type, void *)
+{
+    switch (type) {
+    case APTHOOK_ONSUSPEND:
+    case APTHOOK_ONSLEEP:
+    case APTHOOK_ONEXIT:
+        Restore();
+        break;
+    case APTHOOK_ONRESTORE:
+    case APTHOOK_ONWAKEUP:
+        Load();
+        break;
+    default:
+        break;
+    }
+}
+
+}  // namespace
+
+void PortGammaStart()
+{
+    if (started)
+        return;
+    started = true;
+    Result result = ReadTable(foundTable);
+    haveFound = R_SUCCEEDED(result);
+    if (!haveFound) {
+        char detail[48];
+        snprintf(detail, sizeof(detail), "table read result=%08lx", (unsigned long)result);
+        PortDiagReport("gamma", detail);
+    }
+    aptHook(&hookCookie, Hook, NULL);
+    Load();
+}
+
+void PortGammaStop()
+{
+    if (!started)
+        return;
+    Restore();
+    aptUnhook(&hookCookie);
+    started = false;
+    haveFound = false;
+}
+
+void PortGammaSet(float gamma, bool apply)
+{
+    float exponent = PortGammaExponent(gamma);
+    // As on the PC: an equal value loads once
+    if (wanted && loaded && exponent == wantedExponent && !apply)
+        return;
+    wanted = true;
+    wantedExponent = exponent;
+    Load();
+}

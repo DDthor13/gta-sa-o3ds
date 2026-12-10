@@ -136,6 +136,10 @@
 // MessageLoop
 #include "../win/osw.h"
 #include "MovieTool.h"
+#ifdef PLATFORM_3DS
+// task-6.91: start-up split by stage
+#include "startup_3ds.h"
+#endif
 
 class CAutomobile;
 class CBoat;
@@ -219,13 +223,23 @@ void CGame::InitAfterLostFocus()
 
 bool CGame::Initialise(const char *pDatFile)
 {
+#ifdef PLATFORM_3DS
+    // task-6.91: stages the loading screen does not name
+    PortStartupMark("Init1");
+#endif
     Init1(pDatFile);
 
+#ifdef PLATFORM_3DS
+    PortStartupMark("collision cache start");
+#endif
     CColAccel::startCache();
 
     CFileLoader::LoadLevel("DATA\\DEFAULT.DAT");
     CFileLoader::LoadLevel(pDatFile);
 
+#ifdef PLATFORM_3DS
+    PortStartupMark("collision cache end");
+#endif
     CColAccel::endCache();
 
     Init2(pDatFile);

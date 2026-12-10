@@ -7,6 +7,12 @@ option(GTASA_3DS_COUNTERS "Report frame cost counters in test builds" ON)
 option(GTASA_3DS_UPDATE_STAGES "Time the game update per subsystem in test builds" ON)
 # task-6.52: needs the update stages
 option(GTASA_3DS_VIS_PARTS "Time render-list decisions in test builds" OFF)
+# task-6.81: needs the update stages
+option(GTASA_3DS_COLL_PARTS "Time collision callers and parts in test builds" OFF)
+# task-6.81: needs the collision parts
+option(GTASA_3DS_COLL_CHECK "Run the full sphere test the triangle pre-test skips" OFF)
+# task-6.81: needs the update stages
+option(GTASA_3DS_COLL_AB "Run the old collision code on odd frames and compare" OFF)
 # task-6.92: needs the update stages
 option(GTASA_3DS_UPDATE_PARTS "Time the update stages in finer parts in test builds" OFF)
 # task-6.56: needs the counters
@@ -68,6 +74,15 @@ if(GTASA_3DS_COUNTERS)
     target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_UPDATE_STAGES=1)
     if(GTASA_3DS_VIS_PARTS)
       target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_VIS_PARTS=1)
+    endif()
+    if(GTASA_3DS_COLL_AB)
+      target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_COLL_AB=1)
+    endif()
+    if(GTASA_3DS_COLL_PARTS)
+      target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_COLL_PARTS=1)
+      if(GTASA_3DS_COLL_CHECK)
+        target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_COLL_CHECK=1)
+      endif()
     endif()
     if(GTASA_3DS_UPDATE_PARTS)
       target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_UPDATE_PARTS=1)
@@ -171,10 +186,12 @@ target_include_directories(gtasa_vorbis PRIVATE ${VORBIS_DIR}/lib)
 target_compile_definitions(gtasa_vorbis PRIVATE HAVE_ALLOCA_H)
 
 # One shader binary: entry 0 Im2D, entry 1 world, entry 2 kept grass
+# task-6.97: entry 3 the world before wheel sets
 set(SHADER_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/source/im2d.v.pica
   ${CMAKE_CURRENT_SOURCE_DIR}/source/world.v.pica
-  ${CMAKE_CURRENT_SOURCE_DIR}/source/grass.v.pica)
+  ${CMAKE_CURRENT_SOURCE_DIR}/source/grass.v.pica
+  ${CMAKE_CURRENT_SOURCE_DIR}/source/world_apart.v.pica)
 set(SHADER_SHBIN ${CMAKE_CURRENT_BINARY_DIR}/shaders.shbin)
 set(SHADER_ASM ${CMAKE_CURRENT_BINARY_DIR}/shaders_shbin.s)
 set(SHADER_HEADER ${CMAKE_CURRENT_BINARY_DIR}/shaders_shbin.h)
@@ -215,6 +232,7 @@ set(PLATFORM_GAME_SOURCES
   source/skin_queue_3ds.cpp
   source/grass_3ds.cpp
   source/texcache_reader_3ds.cpp
+  source/texcache_generate_3ds.cpp
   source/vehicle_pipe_3ds.cpp
   source/matfx_3ds.cpp
   ${LINUX_PORT}/renderer/pipes/CustomCarEnvMapPipeline.cpp
@@ -226,6 +244,7 @@ set(PLATFORM_GAME_SOURCES
 add_library(gtasa_texcache OBJECT
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/texcache_convert.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/texcache_pack.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/texcache/texcache_generate.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/etc1_fast.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/geocache.cpp
   ${ROOT}/thirdparty/rg_etc1/rg_etc1.cpp)
@@ -235,7 +254,10 @@ target_include_directories(gtasa_texcache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/te
 add_library(gtasa_platform OBJECT
   ${PLATFORM_GAME_SOURCES}
   source/gpu_release_3ds.cpp
+  source/gamma_3ds.cpp
+  source/stream_failure_3ds.cpp
   source/counters_3ds.cpp
+  source/coll_lines_3ds.cpp
   source/threads_3ds.cpp
   source/draw_distance_3ds.cpp
   source/vehicle_lod_3ds.cpp
@@ -243,6 +265,7 @@ add_library(gtasa_platform OBJECT
   source/colcache_3ds.cpp
   source/playercache_3ds.cpp
   source/etc1_bench_3ds.cpp
+  source/startup_3ds.cpp
   source/ctru_abi_3ds.c
   ${LINUX_PORT}/platform/crt.c
   ${LINUX_PORT}/stubs/movie_null.cpp
@@ -299,17 +322,77 @@ add_dependencies(gtasa-3ds-link gtasa_3ds_abi_check)
 # task-5.11: enum crossings are audited, see platform-inventory.md
 target_link_options(gtasa-3ds-link PRIVATE -Wl,--no-undefined -Wl,--no-enum-size-warning -Wl,-Map,gtasa-3ds-link.map
   -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free -Wl,--wrap=memalign)
+# task-6.91: card calls timed for the start-up table
+if(GTASA_3DS_COUNTERS)
+  target_link_options(gtasa-3ds-link PRIVATE
+    -Wl,--wrap=FSFILE_Read -Wl,--wrap=FSFILE_Write -Wl,--wrap=FSUSER_OpenFile -Wl,--wrap=FSFILE_Close
+    -Wl,--wrap=FSFILE_GetSize -Wl,--wrap=FSUSER_OpenDirectory -Wl,--wrap=FSDIR_Read -Wl,--wrap=FSDIR_Close)
+endif()
 target_link_directories(gtasa-3ds-link PRIVATE $ENV{DEVKITPRO}/libctru/lib)
 target_link_libraries(gtasa-3ds-link PRIVATE citro3d ctru m)
-add_custom_command(TARGET gtasa-3ds-link POST_BUILD
-  COMMAND $ENV{DEVKITPRO}/tools/bin/3dsxtool $<TARGET_FILE:gtasa-3ds-link> ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.3dsx
-  VERBATIM)
+# task-8.36: superseded, no icon in the 3dsx
+# add_custom_command(TARGET gtasa-3ds-link POST_BUILD
+#   COMMAND $ENV{DEVKITPRO}/tools/bin/3dsxtool $<TARGET_FILE:gtasa-3ds-link> ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.3dsx
+#   VERBATIM)
+# task-8.36: the title's icon, decision-23
+# - packaging/icon.png unless a folder is given
+# - the folder holds the builder's own icon.png
+set(GTASA_TITLE_ART_DIR "" CACHE PATH "Folder with the builder's own icon.png, banner.png and banner.wav")
+set(GTASA_CIA_ICON ${CMAKE_CURRENT_SOURCE_DIR}/packaging/icon.png)
+if(GTASA_TITLE_ART_DIR AND EXISTS ${GTASA_TITLE_ART_DIR}/icon.png)
+  set(GTASA_CIA_ICON ${GTASA_TITLE_ART_DIR}/icon.png)
+  message(STATUS "Title icon from GTASA_TITLE_ART_DIR")
+endif()
+find_program(GTASA_SMDHTOOL_EXECUTABLE NAMES smdhtool HINTS $ENV{DEVKITPRO}/tools/bin)
+if(GTASA_SMDHTOOL_EXECUTABLE)
+  add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh
+    COMMAND ${GTASA_SMDHTOOL_EXECUTABLE} --create "GTA San Andreas" "GTA San Andreas for New Nintendo 3DS"
+      "Community port" ${GTASA_CIA_ICON} ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh
+    DEPENDS ${GTASA_CIA_ICON}
+    VERBATIM)
+  add_custom_target(gtasa_3ds_smdh DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh)
+  add_dependencies(gtasa-3ds-link gtasa_3ds_smdh)
+  # The 3dsx carries the same icon
+  add_custom_command(TARGET gtasa-3ds-link POST_BUILD
+    COMMAND $ENV{DEVKITPRO}/tools/bin/3dsxtool $<TARGET_FILE:gtasa-3ds-link> ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.3dsx
+      --smdh=${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh
+    VERBATIM)
+else()
+  add_custom_command(TARGET gtasa-3ds-link POST_BUILD
+    COMMAND $ENV{DEVKITPRO}/tools/bin/3dsxtool $<TARGET_FILE:gtasa-3ds-link> ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.3dsx
+    VERBATIM)
+endif()
 
 # task-5.6: superseded, no icon and old ids
 # add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.cia
 #   COMMAND ${GTASA_MAKEROM_EXECUTABLE} -f cia ... "-DAPP_TITLE=GTA San Andreas" -DAPP_PRODUCT_CODE=CTR-P-GTSA -DAPP_UNIQUE_ID=0x2F63
 set(GTASA_CIA_RSF ${CMAKE_CURRENT_SOURCE_DIR}/packaging/container.rsf)
-set(GTASA_CIA_ICON ${CMAKE_CURRENT_SOURCE_DIR}/packaging/icon.png)
+# task-8.36: the title's banner, decision-23
+# - packaging/banner.bnr unless a folder is given
+# - the folder holds the builder's own banner.png
+# - banner.wav there is optional
+# - a folder's banner needs bannertool
+set(GTASA_CIA_BANNER ${CMAKE_CURRENT_SOURCE_DIR}/packaging/banner.bnr)
+find_program(GTASA_BANNERTOOL_EXECUTABLE NAMES bannertool HINTS $ENV{DEVKITPRO}/tools/bin)
+if(GTASA_TITLE_ART_DIR AND EXISTS ${GTASA_TITLE_ART_DIR}/banner.png)
+  if(GTASA_BANNERTOOL_EXECUTABLE)
+    set(GTASA_BANNER_SOUND ${CMAKE_CURRENT_SOURCE_DIR}/packaging/banner.wav)
+    if(EXISTS ${GTASA_TITLE_ART_DIR}/banner.wav)
+      set(GTASA_BANNER_SOUND ${GTASA_TITLE_ART_DIR}/banner.wav)
+    endif()
+    set(GTASA_CIA_BANNER ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.bnr)
+    add_custom_command(OUTPUT ${GTASA_CIA_BANNER}
+      COMMAND ${GTASA_BANNERTOOL_EXECUTABLE} makebanner -i ${GTASA_TITLE_ART_DIR}/banner.png
+        -a ${GTASA_BANNER_SOUND} -o ${GTASA_CIA_BANNER}
+      DEPENDS ${GTASA_TITLE_ART_DIR}/banner.png ${GTASA_BANNER_SOUND}
+      VERBATIM)
+    message(STATUS "Title banner from GTASA_TITLE_ART_DIR")
+  else()
+    message(WARNING "bannertool not found: banner.png of GTASA_TITLE_ART_DIR is not used")
+  endif()
+endif()
+# task-8.36: superseded, the icon is set above
+# set(GTASA_CIA_ICON ${CMAKE_CURRENT_SOURCE_DIR}/packaging/icon.png)
 # Title ids avoid the reference ports (0x2F60-0x2F62, 0xF5A35, 0xF5A37).
 set(GTASA_CIA_UNIQUE_ID 0xF8A5A)
 # task-8.10: the build text names the installed title
@@ -317,20 +400,16 @@ set_property(SOURCE source/osw_3ds.cpp APPEND PROPERTY COMPILE_DEFINITIONS
              GTASA_3DS_CIA_UNIQUE_ID=${GTASA_CIA_UNIQUE_ID})
 set(GTASA_CIA_PRODUCT_CODE CTR-P-SA3D)
 find_program(GTASA_MAKEROM_EXECUTABLE NAMES makerom HINTS $ENV{DEVKITPRO}/tools/bin)
-find_program(GTASA_SMDHTOOL_EXECUTABLE NAMES smdhtool HINTS $ENV{DEVKITPRO}/tools/bin)
 if(GTASA_MAKEROM_EXECUTABLE AND GTASA_SMDHTOOL_EXECUTABLE)
-  add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh
-    COMMAND ${GTASA_SMDHTOOL_EXECUTABLE} --create "GTA San Andreas" "GTA San Andreas for New Nintendo 3DS"
-      "Community port" ${GTASA_CIA_ICON} ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh
-    DEPENDS ${GTASA_CIA_ICON}
-    VERBATIM)
+  # task-8.36: the SMDH is built above
   add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.cia
     COMMAND ${GTASA_MAKEROM_EXECUTABLE} -f cia
       -o ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.cia
       -rsf ${GTASA_CIA_RSF} -target t -elf $<TARGET_FILE:gtasa-3ds-link>
       -icon ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh
+      -banner ${GTASA_CIA_BANNER}
       -DAPP_TITLE=GTASA3DS -DAPP_PRODUCT_CODE=${GTASA_CIA_PRODUCT_CODE} -DAPP_UNIQUE_ID=${GTASA_CIA_UNIQUE_ID}
-    DEPENDS gtasa-3ds-link ${GTASA_CIA_RSF} ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh
+    DEPENDS gtasa-3ds-link ${GTASA_CIA_RSF} ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh ${GTASA_CIA_BANNER}
     VERBATIM)
   add_custom_target(gtasa-3ds-cia DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.cia)
 else()

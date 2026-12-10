@@ -93,6 +93,10 @@ void EmptyScriptFunction2() // real name unknown: an empty function nothing call
 #include <stdio.h>
 #include <string.h>
 #include "../Core/ModelIds.h"
+#ifdef PLATFORM_3DS
+// task-6.91: slow commands before player control
+#include "startup_3ds.h"
+#endif
 
 // The numbers left bare in this file (#4452) are Android's literals too: the mission cleanup's defaults (fires spread
 // for 99999 generations, the player's gang limited to 99, i.e. not at all), a car's 4 wheels on the ground, 4 bytes a
@@ -3980,6 +3984,18 @@ Int8 CRunningScript::ProcessOneCommand()
         return ProcessCommands0To99(COMMAND_TERMINATE_THIS_SCRIPT);
     }
     fn = processCommandFuncs[CurrentCommand / NUM_COMMANDS_PER_PROCESS_FUNCTION];
+#ifdef PLATFORM_3DS
+    // task-6.91: timed only while the table is open
+    if (PortStartupOpen())
+    {
+        char name[sizeof(ScriptName)];
+        memcpy(name, ScriptName, sizeof(name));
+        unsigned long long start = PortStartupNow();
+        Int8 result = (this->*fn)(CurrentCommand);
+        PortStartupCommand(name, CurrentCommand, start);
+        return result;
+    }
+#endif
     return (this->*fn)(CurrentCommand);
 }
 

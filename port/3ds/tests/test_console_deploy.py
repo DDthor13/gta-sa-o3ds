@@ -17,6 +17,7 @@ import select
 import shutil
 import socket
 import socketserver
+import struct
 import sys
 import tempfile
 import threading
@@ -789,6 +790,16 @@ class DeployCase(unittest.TestCase):
         patcher = mock.patch.object(console_deploy, "pause", self.sleeps.append)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # task-8.35: a run names no game file unless a test lists some
+        self.game_files = self.root / "game-files.list"
+        self.game_files.write_text("# no files\n")
+        listed = mock.patch.object(console_deploy, "GAME_FILES", self.game_files)
+        listed.start()
+        self.addCleanup(listed.stop)
+
+    def list_files(self, required=(), optional=()):
+        lines = [f"required {name}" for name in required] + [f"optional {name}" for name in optional]
+        self.game_files.write_text("\n".join(lines) + "\n")
 
     def deploy(self, *arguments, pin=None, console=None):
         environ = {"CONSOLE_DEPLOY_URL": (console or self.console).url}
@@ -3721,7 +3732,9 @@ class SwitchTests(DeployCase):
 class SwitchTableTests(unittest.TestCase):
     # task-8.17: the table against the sources
     # - paths_3ds.cpp holds every user/ file the game reads
-    OUTPUTS = {"Gallery", "User Tracks", "headless.log", "headless.prev.log", "measure.log", "colour.log", "colour.tmp"}
+    # task-6.12: the test texture cache
+    OUTPUTS = {"Gallery", "User Tracks", "headless.log", "headless.prev.log", "measure.log", "colour.log", "colour.tmp",
+               "textures.cache", "textures.cache.tmp", "texcache.log"}
     # Switches whose reader is on a branch not yet merged here
     NOT_YET_IN_SOURCES = {}
 
@@ -5094,6 +5107,126 @@ class SessionTests(SessionCase):
         self.assertIn("link lost", err)
 
 
+class SessionDumpTests(SessionCase):
+    NAME = "crash_dump_00000002.dmp"
+
+    def dump(self, process=b"gtasa", title=console_deploy.TITLE_ID):
+        registers = list(range(23))
+        registers[15] = 0x1010
+        registers[17] = 0
+        registers[19] = 0x1DE
+        packed = struct.pack("<23I", *registers)
+        additional = process[:8].ljust(8, b"\0") + struct.pack("<Q", title)
+        total = 40 + len(packed) + len(additional)
+        header = struct.pack("<10I", 0xDEADC0DE, 0xDEADCAFE, 0x00010003, 11, 3, total,
+                             len(packed), 0, 0, len(additional))
+        return header + packed + additional
+
+    def add_dump(self, data, name=NAME):
+        self.console.dirs |= {"/luma", "/luma/dumps", console_deploy.DUMP_FOLDER}
+        self.console.files[f"{console_deploy.DUMP_FOLDER}/{name}"] = bytearray(data)
+
+    def game_with_dump(self, data, name=NAME):
+        self.game()
+        effect = self.console.on_return
+
+        def returned(state):
+            effect(state)
+            self.add_dump(data, name)
+
+        self.console.on_return = returned
+
+    def interrupted(self, data, recorded=True):
+        self.console.away_for = 100000
+        code, _, _ = self.session("--launch", "--return-wait", "300")
+        self.assertEqual(code, 1)
+        if not recorded:
+            state = json.loads(self.state_file.read_text())
+            del state["dumps"]
+            self.state_file.write_text(json.dumps(state))
+        self.console.away = 0
+        self.game(away=0)
+        self.console.on_return(self.console)
+        self.add_dump(data)
+
+    def test_a_dump_produced_by_the_session_is_downloaded_decoded_and_printed(self):
+        data = self.dump()
+        self.game_with_dump(data)
+        code, out, err = self.session("--launch")
+        self.assertEqual((code, err), (0, ""), out)
+        dated = self.out / "20261210-120000"
+        self.assertEqual((dated / "dumps" / self.NAME).read_bytes(), data)
+        page = (dated / "dumps" / (self.NAME + ".txt")).read_text()
+        self.assertIn("exception data abort", page)
+        self.assertEqual((dated / "session" / "dumps" / (self.NAME + ".txt")).read_text(), page)
+        self.assertIn("dumps on the card: 0", out)
+        self.assertIn(f"fault dump: {self.NAME}: data abort, fault address 0x000001DE (read), pc 0x00001010", out)
+        self.assertIn("fault dumps", out)
+        self.assertEqual(json.loads(self.state_file.read_text())["dumps"], {})
+        for method, path, query in self.console.requests:
+            if path.startswith(console_deploy.DUMP_FOLDER) or query.get("path") == console_deploy.DUMP_FOLDER:
+                self.assertEqual(method, "GET")
+                self.assertTrue(path == "/:api/tree" or path.startswith(console_deploy.DUMP_FOLDER + "/"))
+
+    def test_a_dump_already_there_with_the_same_size_is_not_downloaded(self):
+        self.add_dump(self.dump())
+        self.game()
+        code, out, err = self.session("--launch")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("dumps on the card: 1", out)
+        self.assertIn("fault dumps: none new", out)
+        self.assertEqual(self.console.count("GET", f"{console_deploy.DUMP_FOLDER}/{self.NAME}"), 0)
+        self.assertFalse((self.out / "20261210-120000" / "dumps").exists())
+
+    def test_a_dump_whose_size_changed_is_downloaded(self):
+        self.add_dump(b"before")
+        self.game_with_dump(self.dump())
+        code, out, err = self.session("--launch")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual((self.out / "20261210-120000" / "dumps" / self.NAME).read_bytes(), self.dump())
+        self.assertEqual(self.console.count("GET", f"{console_deploy.DUMP_FOLDER}/{self.NAME}"), 1)
+
+    def test_resume_uses_the_dump_state_recorded_at_the_start(self):
+        self.interrupted(self.dump())
+        code, out, err = self.session("--resume", str(self.state_file))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn(f"fault dump: {self.NAME}: data abort", out)
+        self.assertEqual((self.out / "20261210-120000" / "dumps" / self.NAME).read_bytes(), self.dump())
+
+    def test_resume_without_a_dump_state_takes_nothing_as_new(self):
+        self.interrupted(self.dump(), recorded=False)
+        code, out, err = self.session("--resume", str(self.state_file))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("dumps: not recorded at the start; none taken as new", out)
+        self.assertEqual(self.console.count("GET", f"{console_deploy.DUMP_FOLDER}/{self.NAME}"), 0)
+        self.assertFalse((self.out / "20261210-120000" / "dumps").exists())
+        self.assertIn("absent (no dumps directory)", out)
+
+    def test_a_missing_dump_folder_before_and_after_is_empty(self):
+        self.game()
+        code, out, err = self.session("--launch")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("dumps on the card: 0", out)
+        self.assertIn("fault dumps: none new", out)
+        self.assertFalse((self.out / "20261210-120000" / "dumps").exists())
+
+    def test_a_download_error_does_not_stop_the_summary(self):
+        self.game_with_dump(self.dump())
+        original = console_deploy.Console.download
+
+        def download(console, remote, destination):
+            if remote.startswith(console_deploy.DUMP_FOLDER + "/"):
+                raise console_deploy.DeployError("dump download failed")
+            return original(console, remote, destination)
+
+        with mock.patch.object(console_deploy.Console, "download", download):
+            code, out, err = self.session("--launch")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("dumps: dump download failed", out)
+        self.assertIn("-- Session --", out)
+        self.assertTrue((self.out / "20261210-120000" / "headless.log").is_file())
+
+
 class SessionBuildTests(SessionCase):
     def test_the_build_on_the_card_is_compared_with_the_play_build(self):
         build = self.play_build()
@@ -5191,6 +5324,297 @@ class SessionBuildTests(SessionCase):
         self.assertEqual(code, 2)
         self.assertIn("is not a directory", err)
         self.assertEqual(self.console.requests, [])
+
+
+
+class GameFilesTests(DeployCase):
+    # task-8.35: the files the game opens must be on the card
+    NAMES = ("stream.ini", "data/gta.dat", "data/maps/LA/la.ide", "anim/anim.img", "models/gta3.img",
+             "text/american.gxt")
+
+    def card(self, *names):
+        for name in names:
+            path = f"/3ds/gtasa/{name}"
+            self.console.files[path] = bytearray(b"x")
+            self.console.dirs.update(console_deploy.ancestors(path))
+
+    def game_dir(self, *names):
+        game = self.root / "game"
+        for folder in console_deploy.GAME_FOLDERS:
+            (game / folder).mkdir(parents=True, exist_ok=True)
+        for name in names:
+            path = game / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(name.encode())
+        return game
+
+    def puts(self):
+        return [path for method, path, _ in self.console.requests if method == "PUT"]
+
+    def test_the_list_holds_required_and_optional_names_and_comments(self):
+        self.game_files.write_text("# a comment\nrequired stream.ini  # why\n\nrequired data/name with space.dat\n"
+                                   "optional gta3.ini\noptional user/GTASAsf*.b\n")
+        game = console_deploy.load_game_files()
+        self.assertEqual(game.required, ["stream.ini", "data/name with space.dat"])
+        self.assertEqual(game.optional, ["gta3.ini", "user/GTASAsf*.b"])
+        # the sync sends names, never patterns
+        self.assertEqual(game.root_names(), ["stream.ini", "gta3.ini"])
+
+    def test_the_tracked_list_is_sound(self):
+        tracked = Path(console_deploy.__file__).with_name("game-files.list")
+        game = console_deploy.load_game_files({console_deploy.ENV_GAME_FILES: str(tracked)})
+        names = [name.lower() for name in game.required + game.optional]
+        self.assertEqual(len(names), len(set(names)), "a name is listed twice")
+        # the stream list that the console lacked, and the files that start the game
+        for name in ("stream.ini", "data/gta.dat", "models/gta3.img", "text/american.gxt", "anim/ped.ifp"):
+            self.assertIn(name, [item.lower() for item in game.required])
+        for name in ("gta3.ini", "user/*", "cache/*"):
+            self.assertIn(name, game.optional)
+        # every required file sits in a folder the sync sends, or beside them
+        folders = {"anim", "audio", "data", "models", "text"}
+        for name in game.required:
+            self.assertTrue("/" not in name or name.split("/", 1)[0].lower() in folders, name)
+        self.assertEqual(game.root_names(), ["stream.ini", "gta3.ini"])
+
+    def test_a_bad_list_line_is_refused_with_its_place(self):
+        for line in ("stream.ini", "wanted stream.ini", "required /stream.ini", "required data\\gta.dat", "required",
+                     "required data/*.dat"):
+            self.game_files.write_text(f"required ok.dat\n{line}\n")
+            code, _, err = self.deploy("status")
+            self.assertEqual(code, 2, line)
+            self.assertIn("game-files.list:2", err)
+        self.game_files.unlink()
+        code, _, err = self.deploy("status")
+        self.assertEqual(code, 2)
+        self.assertIn("No such file", err)
+
+    def test_the_environment_names_another_list(self):
+        other = self.root / "other.list"
+        other.write_text("required only.dat\n")
+        self.assertEqual(console_deploy.load_game_files({console_deploy.ENV_GAME_FILES: str(other)}).required,
+                         ["only.dat"])
+
+    def test_status_on_a_card_with_everything_says_so(self):
+        self.list_files(self.NAMES, ["gta3.ini"])
+        self.card(*self.NAMES)
+        code, out, err = self.deploy("status")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("game files: all 6 required files are on the card", out)
+        self.assertNotIn("WARNING", out)
+
+    def test_status_names_a_missing_required_root_file(self):
+        self.list_files(self.NAMES)
+        self.card(*[name for name in self.NAMES if name != "stream.ini"])
+        code, out, err = self.deploy("status")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("WARNING: 1 of 6 required game files are missing on the card", out)
+        self.assertIn("  stream.ini\n", out)
+        self.assertNotIn("all 6", out)
+
+    def test_status_does_not_name_a_missing_optional_file(self):
+        self.list_files(self.NAMES, ["gta3.ini", "user/GTASAsf1.b"])
+        self.card(*self.NAMES)
+        code, out, _ = self.deploy("status")
+        self.assertEqual(code, 0)
+        self.assertNotIn("gta3.ini", out)
+        self.assertIn("all 6 required", out)
+
+    def test_names_match_in_any_case_and_the_card_may_hold_more(self):
+        self.list_files(["Data/GTA.dat", "stream.INI"])
+        self.card("data/gta.dat", "STREAM.ini", "extra/file.bin")
+        self.assertIn("all 2 required", self.deploy("status")[1])
+
+    def test_a_card_without_the_game_folder_lacks_every_file(self):
+        self.list_files(self.NAMES)
+        code, out, _ = self.deploy("status")
+        self.assertEqual(code, 0)
+        self.assertIn("WARNING: 6 of 6 required game files are missing", out)
+        for name in self.NAMES:
+            self.assertIn(f"  {name}\n", out)
+
+    def test_many_missing_files_are_counted_by_folder_and_the_first_are_named(self):
+        names = [f"data/f{n:03d}.dat" for n in range(50)] + [f"models/m{n}.dff" for n in range(5)] + ["stream.ini"]
+        self.list_files(names)
+        code, out, _ = self.deploy("status")
+        self.assertEqual(code, 0)
+        self.assertIn("WARNING: 56 of 56 required game files are missing", out)
+        self.assertIn("by folder: (root) 1, data 50, models 5", out)
+        self.assertEqual(out.count("  data/f"), console_deploy.MISSING_NAMES)
+        self.assertIn(f"and {56 - console_deploy.MISSING_NAMES} more", out)
+
+    def test_a_card_that_cannot_be_listed_is_said_not_taken_for_empty(self):
+        self.list_files(self.NAMES)
+        with mock.patch.object(console_deploy, "read_game_tree", side_effect=console_deploy.DeployError("no answer")):
+            code, out, _ = self.deploy("status")
+        self.assertEqual(code, 0)
+        self.assertIn("game files: the card could not be listed (no answer)", out)
+        self.assertNotIn("WARNING", out)
+
+    def test_the_status_dry_run_names_the_listing_and_sends_nothing(self):
+        code, out, _ = self.deploy("--dry-run", "status")
+        self.assertEqual(code, 0)
+        self.assertIn("GET /:api/tree for /3ds/gtasa", out)
+        self.assertEqual(self.console.requests, [])
+
+    def test_a_sync_sends_the_root_file_of_the_list_and_nothing_else_beside_the_folders(self):
+        game = self.game_dir("stream.ini", "gta_sa.exe", "version.txt", "data/gta.dat")
+        self.list_files(["stream.ini", "data/gta.dat"], ["gta3.ini"])
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("/3ds/gtasa/stream.ini", self.console.files)
+        self.assertNotIn("/3ds/gtasa/gta_sa.exe", self.console.files)
+        self.assertNotIn("/3ds/gtasa/version.txt", self.console.files)
+        self.assertIn("all 2 required files are sent or on the card", out)
+        # a second sync has nothing to send
+        before = len(self.puts())
+        self.assertEqual(self.deploy("sync-data", "--game-dir", str(game))[0], 0)
+        self.assertEqual(len(self.puts()), before)
+
+    def test_an_optional_root_file_is_sent_when_it_is_there(self):
+        game = self.game_dir("stream.ini", "GTA3.INI", "data/gta.dat")
+        self.list_files(["stream.ini", "data/gta.dat"], ["gta3.ini"])
+        self.assertEqual(self.deploy("sync-data", "--game-dir", str(game))[0], 0)
+        self.assertIn("/3ds/gtasa/GTA3.INI", self.console.files)
+
+    def test_a_folder_subset_sends_no_root_file(self):
+        game = self.game_dir("stream.ini", "data/gta.dat", "text/american.gxt")
+        self.list_files(["stream.ini", "data/gta.dat", "text/american.gxt"])
+        code, out, _ = self.deploy("sync-data", "--game-dir", str(game), "--folder", "text")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(sorted(self.console.files), ["/3ds/gtasa/text/american.gxt"])
+        # the rest is named, not refused
+        self.assertIn("WARNING: 2 of 3 required game files are missing", out)
+
+    def test_a_required_root_file_missing_here_and_on_the_card_refuses_before_any_send(self):
+        game = self.game_dir("data/gta.dat", "text/american.gxt")
+        self.list_files(["stream.ini", "data/gta.dat"])
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game))
+        self.assertEqual(code, 2)
+        self.assertIn("  stream.ini\n", out)
+        self.assertIn("neither in the game directory nor on the card", err)
+        self.assertEqual(self.puts(), [])
+        self.assertEqual(self.console.files, {})
+
+    def test_a_root_file_on_the_card_already_is_enough(self):
+        game = self.game_dir("data/gta.dat")
+        self.list_files(["stream.ini", "data/gta.dat"])
+        self.card("stream.ini")
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("all 2 required files are sent or on the card", out)
+
+    def test_allow_missing_names_the_gap_and_sends_the_rest(self):
+        game = self.game_dir("data/gta.dat")
+        self.list_files(["stream.ini", "data/gta.dat"])
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game), "--allow-missing")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("WARNING: 1 of 2 required game files are missing", out)
+        self.assertIn("/3ds/gtasa/data/gta.dat", self.console.files)
+
+    def test_a_required_file_left_out_by_exclude_is_a_gap(self):
+        game = self.game_dir("stream.ini", "data/gta.dat")
+        self.list_files(["stream.ini", "data/gta.dat"])
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game), "--exclude", "stream.ini")
+        self.assertEqual(code, 2)
+        self.assertIn("  stream.ini\n", out)
+        self.assertEqual(self.puts(), [])
+
+    def test_a_dry_run_shows_the_root_file_and_ends_in_the_same_refusal(self):
+        game = self.game_dir("stream.ini", "data/gta.dat")
+        self.list_files(["stream.ini", "data/gta.dat", "data/missing.dat"])
+        code, out, err = self.deploy("--dry-run", "--compare", "sync-data", "--game-dir", str(game))
+        self.assertEqual(code, 2)
+        self.assertIn("/3ds/gtasa/stream.ini", out)
+        self.assertIn("  data/missing.dat\n", out)
+        self.assertEqual({method for method, _, _ in self.console.requests}, {"GET"})
+        code, out, err = run("--dry-run", "sync-data", "--game-dir", str(game))
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("/3ds/gtasa/stream.ini", out)
+        self.assertIn("note: the required game files already on the card are not known", out)
+
+    def test_a_cache_only_sync_does_not_look_at_the_list(self):
+        cache = self.root / "textures.cache"
+        cache.write_bytes(b"c" * 100)
+        self.list_files(["stream.ini"])
+        code, out, err = self.deploy("sync-data", "--cache", str(cache))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertNotIn("required", out)
+
+
+class SessionGameFilesTests(SessionCase):
+    # task-8.35: the card is checked before the title starts
+    NAMES = ("stream.ini", "data/gta.dat")
+
+    def card(self, *names):
+        for name in names:
+            path = f"/3ds/gtasa/{name}"
+            self.console.files[path] = bytearray(b"x")
+            self.console.dirs.update(console_deploy.ancestors(path))
+
+    def test_a_missing_required_file_stops_the_session_before_anything_changes(self):
+        self.list_files(self.NAMES)
+        self.card("data/gta.dat")
+        code, out, err = self.session("--launch", "--set", "etc1-bench")
+        self.assertEqual(code, 1)
+        self.assertIn("WARNING: 1 of 2 required game files are missing on the card", out)
+        self.assertIn("  stream.ini\n", out)
+        self.assertIn("nothing was changed", err)
+        self.assertEqual(self.puts(), [])
+        self.assertEqual(self.console.launched, [])
+        self.assertEqual(self.on_card(), ["headless.log"])
+        self.assertFalse(self.state_file.exists())
+
+    def test_allow_missing_goes_on_and_still_names_the_file(self):
+        self.list_files(self.NAMES)
+        self.game()
+        code, out, err = self.session("--launch", "--allow-missing")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("  stream.ini\n", out)
+        self.assertIn("session: going on with --allow-missing", out)
+        self.assertEqual(self.console.launched, [("000400000F8A5A00", "sd")])
+
+    def test_a_card_with_everything_starts_the_title(self):
+        self.list_files(self.NAMES, ["gta3.ini"])
+        self.card(*self.NAMES)
+        self.game()
+        code, out, err = self.session("--launch")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("game files: all 2 required files are on the card", out)
+        self.assertLess(out.index("game files: all 2"), out.index("launch: the console accepted"))
+
+    def test_a_3dsx_start_by_hand_is_checked_too(self):
+        self.list_files(self.NAMES)
+        code, out, err = self.session("--set", "core0-only")
+        self.assertEqual(code, 1)
+        self.assertIn("  stream.ini\n", out)
+        self.assertEqual(self.puts(), [])
+
+    def test_the_plan_with_compare_reads_the_card_and_says_what_would_happen(self):
+        self.list_files(self.NAMES)
+        self.card("data/gta.dat")
+        code, out, _ = self.deploy("--dry-run", "--compare", "session", "--out", str(self.out), "--launch")
+        self.assertEqual(code, 0)
+        self.assertIn("  stream.ini\n", out)
+        self.assertIn("the session would be refused", out)
+        code, out, _ = self.deploy("--dry-run", "--compare", "session", "--out", str(self.out), "--launch",
+                                   "--allow-missing")
+        self.assertIn("the session would go on with --allow-missing", out)
+        self.assertEqual(self.puts(), [])
+
+    def test_a_resumed_session_does_not_check_the_card(self):
+        self.list_files(self.NAMES)
+        self.console.away_for = 100000
+        self.card(*self.NAMES)
+        code, _, _ = self.session("--launch", "--set", "etc1-bench", "--return-wait", "300")
+        self.assertEqual(code, 1)
+        self.console.away = 0
+        self.game(away=0)
+        self.console.on_return(self.console)
+        for name in self.NAMES:
+            del self.console.files[f"/3ds/gtasa/{name}"]
+        code, out, err = self.session("--resume", str(self.state_file))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertNotIn("required", out)
 
 
 class SessionOptionTests(SessionCase):

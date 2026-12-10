@@ -15,10 +15,10 @@ measure.log repeats from the others is counted once.
 One directory gives the page: build id, memory grant and the SETUP verdict, the
 thread cores, the texture cache state, the encoder benchmark lines, the load
 totals, a table of the frame windows, the long frames, the memory lows, the
-refusals, the faults and the switches. Two directories give the same page with
-the figures of both and the ratio B/A per figure; the ratio exists where both
-figures are above zero. A common use is A from the console and B from the
-emulator for one script and one build.
+refusals, the failed conversions, the faults and the switches. Two directories
+give the same page with the figures of both and the ratio B/A per figure; the
+ratio exists where both figures are above zero. A common use is A from the
+console and B from the emulator for one script and one build.
 
 A kind of line that the log does not hold is printed as absent, never skipped:
 the page says what it looked for. Lines are read by KEY=VALUE, so a key that a
@@ -136,12 +136,13 @@ def first_number(value, index=0):
 
 
 class Session:
-    def __init__(self, source, files, entries, unparsed, note=""):
+    def __init__(self, source, files, entries, unparsed, note="", dumps=()):
         self.source = source
         self.files = files
         self.entries = entries
         self.unparsed = unparsed
         self.note = note
+        self.dumps = list(dumps)
         self.by_tag = {}
         for entry in entries:
             self.by_tag.setdefault(entry.tag, []).append(entry)
@@ -200,6 +201,31 @@ def parse_lines(lines):
     return parsed, unparsed
 
 
+def read_dump_page(path):
+    lines = path.read_bytes().decode("utf-8", errors="replace").splitlines()
+    process = next((line[len("process name "):] for line in lines if line.startswith("process name ")), "?")
+    other = "other process: not this title" in lines
+    if other:
+        text = f"other process {process}"
+    else:
+        parts = []
+        for prefix in ("exception ", "fault address ", "pc "):
+            found = next((line for line in lines if line.startswith(prefix)), None)
+            if found is not None:
+                parts.append(found[len("exception "):] if prefix == "exception " else found)
+        text = ", ".join(parts) or "not decoded"
+    return {"name": path.name.removesuffix(".txt"), "text": text, "other": other}
+
+
+def read_dump_pages(directory):
+    return [read_dump_page(path) for path in sorted((directory / "dumps").glob("*.txt"))]
+
+
+def dump_order(dump):
+    digits = re.findall(r"\d+", dump["name"])
+    return int(digits[-1]) if digits else -1, dump["name"]
+
+
 def read_session(path):
     path = Path(path)
     directory, names, note = find_logs(path)
@@ -226,7 +252,7 @@ def read_session(path):
                 extra.append(line)
     merged = sorted(primary + extra, key=lambda item: item[0])
     entries = [Entry(stamp, text) for stamp, text in merged]
-    return Session(directory, names, entries, unparsed, note)
+    return Session(directory, names, entries, unparsed, note, read_dump_pages(directory))
 
 
 class Row:
@@ -314,6 +340,8 @@ class Window:
         self.update = entry.number("update")
         self.render = entry.number("render")
         self.vsync = entry.number("vsync")
+        self.gpu_wait = entry.number("gpuWait")
+        self.gpu = entry.number("gpu")
         self.skin = entry.number("skin")
         self.draws = entry.number("draws", 0)
         self.tris = entry.number("tris")
@@ -361,7 +389,12 @@ def session_section(session, windows):
     if exits:
         section.add("exit", exits[-1].detail)
     else:
-        section.absent("exit", "no exit requested line")
+        own = [dump for dump in session.dumps if not dump["other"]]
+        if own:
+            newest = max(own, key=dump_order)
+            section.add("exit", f"absent (no exit requested line); ended by a fault, {newest['name']}")
+        else:
+            section.absent("exit", "no exit requested line")
     rotated = session.of("log rotated")
     section.add("log rotations", str(len(rotated)), float(len(rotated)))
     return section
@@ -595,11 +628,15 @@ def frame_section(session, windows, snaps, limit):
         frames = sum(w.n for w in windows)
         section.add("windows", str(len(windows)), float(len(windows)))
         section.add("frames", number_text(frames), float(frames))
-        for label, key in (("frame ms mean", "frame"), ("update ms mean", "update"), ("render ms mean", "render"),
-                           ("vsync ms mean", "vsync"), ("skin ms mean", "skin")):
+        for label, key, field in (("frame ms mean", "frame", ""), ("update ms mean", "update", ""),
+                                  ("render ms mean", "render", ""), ("vsync ms mean", "vsync", ""),
+                                  ("gpu wait ms mean", "gpu_wait", "gpuWait"), ("gpu ms mean", "gpu", "gpu"),
+                                  ("skin ms mean", "skin", "")):
             value = window_mean(windows, key)
             if value is not None:
                 section.add(label, ms_text(value, 2), value)
+            elif field:
+                section.absent(label, f"no {field} field")
         fps = window_mean(windows, "fps")
         if fps is not None:
             section.add("fps mean", f"{fps:,.1f}", fps)
@@ -759,6 +796,31 @@ def refusal_section(session):
     return section
 
 
+def conversion_section(session):
+    section = Section("Failed conversions")
+    events = session.of("stream convert failed")
+    if not events:
+        return section.absent("failures", "no stream convert failed line")
+
+    def add_resources(label, selected):
+        count = len({entry.number("index") for entry in selected})
+        section.add(label, number_text(count), float(count))
+
+    totals = [entry.number("total") for entry in events]
+    section.add("failures", number_text(max(totals)), max(totals))
+    add_resources("resources named", events)
+    models = [entry for entry in events if entry.number("kind") == 0]
+    add_resources("models", models)
+    add_resources("texture dictionaries", [entry for entry in events if entry.number("kind") == 4])
+    other = [entry for entry in events if entry.number("kind") not in (0, 4)]
+    if other:
+        add_resources("other kinds", other)
+    add_resources("dictionary not loaded", [entry for entry in models if entry.number("txdLoaded") == 0])
+    counts = [entry.number("count") for entry in events]
+    section.add("most failures of one resource", number_text(max(counts)), max(counts))
+    return section
+
+
 def fault_section(session):
     section = Section("Faults")
     faults, warnings = Counter(), Counter()
@@ -790,6 +852,12 @@ def fault_section(session):
         section.add(f"  missing {path}", f"{count} x", float(count))
     if len(warnings) > MISSING_ROWS:
         section.add("  more missing files", str(len(warnings) - MISSING_ROWS))
+    if not (session.source / "dumps").is_dir():
+        section.absent("fault dumps", "no dumps directory")
+    else:
+        section.add("fault dumps", str(len(session.dumps)), float(len(session.dumps)))
+        for dump in session.dumps:
+            section.add(f"  {dump['name']}", dump["text"])
     return section
 
 
@@ -821,8 +889,8 @@ def summarise(session, limit):
     sections = [session_section(session, windows), grant_section(session), thread_section(session),
                 texcache_section(session), bench_section(session), load_section(session),
                 frame_section(session, windows, snaps, limit), long_frame_section(session, windows),
-                memory_section(session, windows), refusal_section(session), fault_section(session),
-                switch_section(session)]
+                memory_section(session, windows), refusal_section(session), conversion_section(session),
+                fault_section(session), switch_section(session)]
     return sections
 
 
@@ -840,7 +908,8 @@ WINDOW_COLUMNS = (("#", lambda w: str(w.ordinal)), ("at s", lambda w: f"{w.at:,.
                   ("n", lambda w: number_text(w.n)), ("frame", lambda w: ms_text(w.frame)),
                   ("max", lambda w: ms_text(w.frame_max)), ("fps", lambda w: number_text(w.fps, 1)),
                   ("update", lambda w: ms_text(w.update)), ("render", lambda w: ms_text(w.render)),
-                  ("vsync", lambda w: ms_text(w.vsync)), ("draws", lambda w: number_text(w.draws)),
+                  ("vsync", lambda w: ms_text(w.vsync)), ("gpuWait", lambda w: ms_text(w.gpu_wait)),
+                  ("gpu", lambda w: ms_text(w.gpu)), ("draws", lambda w: number_text(w.draws)),
                   ("tris", lambda w: number_text(w.tris)), ("slow", lambda w: number_text(w.slow)),
                   ("heapMin", lambda w: number_text(w.heap_min)), ("linMin", lambda w: number_text(w.linear_min)),
                   ("pos", lambda w: w.pos))
@@ -919,7 +988,8 @@ def pair_window_table(a, b, limit):
     if limit > 0 and count > limit:
         head = (limit + 1) // 2
         ordinals = ordinals[:head] + [None] + ordinals[count - (limit - head):]
-    rows = [["#", "A frame", "B frame", "B/A", "A fps", "B fps", "A max", "B max", "A slow", "B slow"]]
+    rows = [["#", "A frame", "B frame", "B/A", "A fps", "B fps", "A max", "B max", "A slow", "B slow",
+             "A gpuWait", "B gpuWait", "A gpu", "B gpu"]]
     gap = None
     for index in ordinals:
         if index is None:
@@ -932,7 +1002,9 @@ def pair_window_table(a, b, limit):
                      ratio_text(ratio(wa.frame if wa else None, wb.frame if wb else None)),
                      number_text(wa.fps, 1) if wa else "-", number_text(wb.fps, 1) if wb else "-",
                      ms_text(wa.frame_max) if wa else "-", ms_text(wb.frame_max) if wb else "-",
-                     number_text(wa.slow) if wa else "-", number_text(wb.slow) if wb else "-"])
+                     number_text(wa.slow) if wa else "-", number_text(wb.slow) if wb else "-",
+                     ms_text(wa.gpu_wait) if wa else "-", ms_text(wb.gpu_wait) if wb else "-",
+                     ms_text(wa.gpu) if wa else "-", ms_text(wb.gpu) if wb else "-"])
     body = [row for row in rows if row is not None]
     lines = grid(body, right=range(1, len(body[0])))
     if gap is not None:

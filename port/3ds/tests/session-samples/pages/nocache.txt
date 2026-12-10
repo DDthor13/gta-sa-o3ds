@@ -89,11 +89,15 @@
   skin jobs missed         absent (no line with missed)
   skin mismatches          absent (no line with mismatches)
 
+-- Failed conversions --
+  failures  absent (no stream convert failed line)
+
 -- Faults --
   faults                         1
     audio ndspInit               1 x errno=-662657030 path=ndsp
   failure lines suppressed       no
   warnings (file open, errno 2)  0
+  fault dumps                    absent (no dumps directory)
 
 -- Switches --
   draw distance  1.000 default

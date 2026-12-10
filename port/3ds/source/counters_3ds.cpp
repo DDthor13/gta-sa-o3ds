@@ -11,6 +11,7 @@
 #include "diagnostics_screen_3ds.h"
 #include "memory_3ds.h"
 #include "render_stage_3ds.h"
+#include "startup_3ds.h"
 #include "stream_counters_3ds.h"
 #include "threads_3ds.h"
 #include "update_stage_3ds.h"
@@ -122,6 +123,12 @@ enum VisibilityCount {
 };
 
 // Sums over frames; times in ticks
+#ifdef GTASA_3DS_COLL_PARTS
+// task-6.81: collision callers and parts, counted from the first
+const int COLL_CALLERS = PORT_UPDATE_COLL_PARTS - PORT_UPDATE_COLL_FIRST;
+const int COLL_PART_STAGES = PORT_UPDATE_STAGES - PORT_UPDATE_COLL_PARTS;
+#endif
+
 struct Totals {
     unsigned frames;
     unsigned long long frame;
@@ -221,6 +228,33 @@ struct Totals {
     // task-6.52: part visits in decisions; timed entries inside
     unsigned visVisits[PORT_UPDATE_STAGES];
     unsigned visNested[PORT_UPDATE_STAGES];
+#ifdef GTASA_3DS_COLL_PARTS
+    // task-6.81: calls, timed calls and their time, per caller
+    // - inclusive ticks, and the switches inside them
+    unsigned collCalls[COLL_CALLERS];
+    unsigned collTimed[COLL_CALLERS];
+    unsigned long long collInclusive[COLL_CALLERS];
+    unsigned collSwitches[COLL_CALLERS];
+    // Parts inside timed calls, per caller: ticks, entries, visits
+    // - entries count those into stages inside, for the correction
+    unsigned long long collPartTicks[COLL_CALLERS][COLL_PART_STAGES];
+    unsigned collPartEntries[COLL_CALLERS][COLL_PART_STAGES];
+    unsigned collPartVisits[COLL_CALLERS][COLL_PART_STAGES];
+    unsigned collTests[COLL_CALLERS][PORT_COLL_TESTS];
+    // Timed ticks, by the stage they were taken from
+    unsigned long long collTaken[PORT_UPDATE_STAGES];
+    unsigned collTally[PORT_COLL_TALLIES];
+#endif
+#ifdef GTASA_3DS_COLL_AB
+    // task-6.81: new code [0], old code [1]
+    unsigned abFrames[2];
+    unsigned long long abColl[2];
+    unsigned long long abVis[2];
+    unsigned long long abUpdate[2];
+    unsigned abCalls[2];
+    // task-6.88: world queries, with the collision parts
+    unsigned long long abLines[2];
+#endif
     // task-6.56: render time and entries per stage
     unsigned long long renderStage[PORT_RENDER_STAGES];
     unsigned renderCalls[PORT_RENDER_STAGES];
@@ -405,6 +439,62 @@ bool visDecision;
 bool visSampled;
 unsigned visDecisions;
 #endif
+#ifdef GTASA_3DS_COLL_PARTS
+// task-6.81: collision call nesting and the timed call
+// - one call in COLL_SAMPLE_EVERY is timed, chosen at random
+const unsigned COLL_SAMPLE_EVERY = 64;
+// GetIsTouching: one visit in COLL_BOUND_EVERY timed in the walk
+const unsigned COLL_BOUND_EVERY = 8;
+int collDepth;
+unsigned collRandom = 0x2545F491u;
+unsigned collBoundVisits;
+int collCaller;
+int collOrigin;
+unsigned long long collStart;
+unsigned collStartSwitches;
+// Part totals when the timed call began
+unsigned long long collStartTicks[COLL_PART_STAGES];
+unsigned collStartEntries[COLL_PART_STAGES];
+unsigned collStartVisits[COLL_PART_STAGES];
+unsigned collStartTests[PORT_COLL_TESTS];
+unsigned collTests[PORT_COLL_TESTS];
+
+bool IsCollStage(int stage)
+{
+    return stage >= PORT_UPDATE_COLL_FIRST;
+}
+
+// The query caller for the stage that calls it
+int QueryCaller(int stage)
+{
+    switch (stage) {
+    case PORT_UPDATE_POPULATION:
+    case PORT_UPDATE_EVENTS:
+    case PORT_UPDATE_ANIM:
+    case PORT_UPDATE_CONTROL_PED:
+    case PORT_UPDATE_AFTER_COLLISION:
+        return PORT_UPDATE_COLL_QUERY_PED;
+    case PORT_UPDATE_CARS:
+    case PORT_UPDATE_CONTROL_VEHICLE:
+        return PORT_UPDATE_COLL_QUERY_VEHICLE;
+    case PORT_UPDATE_CAMERA:
+        return PORT_UPDATE_COLL_QUERY_CAMERA;
+    case PORT_UPDATE_AUDIO:
+        return PORT_UPDATE_COLL_QUERY_AUDIO;
+    default:
+        return PORT_UPDATE_COLL_QUERY_OTHER;
+    }
+}
+
+// xorshift32: true once in COLL_SAMPLE_EVERY on average
+bool CollSample()
+{
+    collRandom ^= collRandom << 13;
+    collRandom ^= collRandom >> 17;
+    collRandom ^= collRandom << 5;
+    return collRandom % COLL_SAMPLE_EVERY == 0;
+}
+#endif
 PortEntityScope currentEntity = {NULL, PORT_ENTITY_REST, -1, 0};
 
 // task-6.71: entity class outside the alpha list
@@ -575,7 +665,37 @@ void Add(Totals &into, const Totals &from)
         into.updateCalls[i] += from.updateCalls[i];
         into.visVisits[i] += from.visVisits[i];
         into.visNested[i] += from.visNested[i];
+#ifdef GTASA_3DS_COLL_PARTS
+        into.collTaken[i] += from.collTaken[i];
+#endif
     }
+#ifdef GTASA_3DS_COLL_PARTS
+    for (int c = 0; c < COLL_CALLERS; c++) {
+        into.collCalls[c] += from.collCalls[c];
+        into.collTimed[c] += from.collTimed[c];
+        into.collInclusive[c] += from.collInclusive[c];
+        into.collSwitches[c] += from.collSwitches[c];
+        for (int p = 0; p < COLL_PART_STAGES; p++) {
+            into.collPartTicks[c][p] += from.collPartTicks[c][p];
+            into.collPartEntries[c][p] += from.collPartEntries[c][p];
+            into.collPartVisits[c][p] += from.collPartVisits[c][p];
+        }
+        for (int i = 0; i < PORT_COLL_TESTS; i++)
+            into.collTests[c][i] += from.collTests[c][i];
+    }
+    for (int i = 0; i < PORT_COLL_TALLIES; i++)
+        into.collTally[i] += from.collTally[i];
+#endif
+#ifdef GTASA_3DS_COLL_AB
+    for (int i = 0; i < 2; i++) {
+        into.abFrames[i] += from.abFrames[i];
+        into.abColl[i] += from.abColl[i];
+        into.abVis[i] += from.abVis[i];
+        into.abUpdate[i] += from.abUpdate[i];
+        into.abCalls[i] += from.abCalls[i];
+        into.abLines[i] += from.abLines[i];
+    }
+#endif
     for (int i = 0; i < PORT_UPDATE_COUNTS; i++)
         into.updateCounts[i] += from.updateCounts[i];
     into.updateSwitches += from.updateSwitches;
@@ -1192,7 +1312,15 @@ struct StageGroup {
 // #define STAGE_BIT(stage) (1u << (stage))
 #define STAGE_BIT(stage) (1ull << (stage))
 // task-6.92: every stage needs a mask bit
-typedef char StageBitsFit[PORT_UPDATE_STAGES <= 64 ? 1 : -1];
+// task-6.88: superseded, masks hold the stages before collision
+// - collision stages give their ticks back, no group
+#ifdef GTASA_3DS_COLL_PARTS
+#define STAGE_MASKED PORT_UPDATE_COLL_FIRST
+#else
+#define STAGE_MASKED PORT_UPDATE_STAGES
+#endif
+// typedef char StageBitsFit[PORT_UPDATE_STAGES <= 64 ? 1 : -1];
+typedef char StageBitsFit[STAGE_MASKED <= 64 ? 1 : -1];
 // task-6.52: the vis stage and its parts
 #define VIS_STAGE_BITS                                                                                                 \
     (STAGE_BIT(PORT_UPDATE_VISIBLE) | STAGE_BIT(PORT_UPDATE_VIS_PREP) | STAGE_BIT(PORT_UPDATE_VIS_OCCLUDERS) |        \
@@ -1272,6 +1400,19 @@ void ShowUpdate(const Totals &t)
 }
 #endif
 
+// task-6.81: a stage's ticks, its timed collision calls included
+// - collision stages give 0: the stage they left has them
+unsigned long long StageTicks(const Totals &t, int stage)
+{
+#ifdef GTASA_3DS_COLL_PARTS
+    if (stage >= PORT_UPDATE_COLL_FIRST)
+        return 0;
+    return t.updateStage[stage] + t.collTaken[stage];
+#else
+    return t.updateStage[stage];
+#endif
+}
+
 // task-8.10: groups, entities and collisions, per frame
 // - a group's capacity is the update time
 void ReportUpdate(const Totals &t)
@@ -1279,9 +1420,13 @@ void ReportUpdate(const Totals &t)
     long long update = (long long)PerFrameUs(t, t.update);
     for (int i = 0; i < STAGE_GROUP_COUNT; i++) {
         unsigned long long ticks = 0;
-        for (int stage = 0; stage < PORT_UPDATE_STAGES; stage++)
+        // task-6.88: superseded, collision stages have no bit
+        // for (int stage = 0; stage < PORT_UPDATE_STAGES; stage++)
+        for (int stage = 0; stage < STAGE_MASKED; stage++)
             if (STAGE_GROUPS[i].mask & STAGE_BIT(stage))
-                ticks += t.updateStage[stage];
+                // task-6.81: superseded, before the collision parts
+                // ticks += t.updateStage[stage];
+                ticks += StageTicks(t, stage);
         PortDiagScreenFigure(STAGE_GROUPS[i].figure, PerFrameUs(t, ticks), update);
     }
     PortDiagScreenFigure(PORT_FIGURE_PEDS, PerFrame(t, t.updateCalls[PORT_UPDATE_CONTROL_PED]), 0);
@@ -1303,7 +1448,14 @@ const char *const STAGE_NAMES[PORT_UPDATE_STAGES] = {"other", "stream", "script"
                                               "pedAi", "pedScan", "pedPhys", "vehAi", "vehPhys", "paths", "audEnt",
                                               "audTracks", "audSounds", "prePed", "preVeh", "preAfter", "shPerm",
                                               "shStencil", "shReal", "gameMisc", "zones", "replay", "pickups",
-                                              "objMgrs"};
+                                              "objMgrs"
+#ifdef GTASA_3DS_COLL_PARTS
+                                              , "collPed", "collVeh", "collObj", "collTest", "queryPed", "queryVeh",
+                                              "queryCam", "queryAudio", "queryOther", "walk", "bound", "entity",
+                                              "model", "select", "planes", "cull", "sphere", "box", "triangle", "line", "response",
+                                              "relink", "lineTest", "linePrims", "store", "collEmpty"
+#endif
+};
 
 // task-6.52: ticks one side of a switch pair costs
 // - the empty part's ticks per entry; else one read
@@ -1388,6 +1540,142 @@ void WriteVisLog(const Totals &t, const char *label = NULL)
     PortDiagReport(label ? "counters vis snap" : "counters vis", detail);
 }
 
+#ifdef GTASA_3DS_COLL_PARTS
+// task-6.81: ticks one side of a switch pair costs
+// - the empty part's ticks per entry; else one read
+unsigned long long CollSwitchTicks(const Totals &t)
+{
+    unsigned calls = t.updateCalls[PORT_UPDATE_COLL_EMPTY];
+    return calls ? t.updateStage[PORT_UPDATE_COLL_EMPTY] / calls : tickCost;
+}
+
+// A stage's ticks less one side per entry into it or inside
+unsigned long long CollTicks(const Totals &t, int stage)
+{
+    unsigned long long costs = (unsigned long long)(t.updateCalls[stage] + t.visNested[stage]) * CollSwitchTicks(t);
+    return t.updateStage[stage] > costs ? t.updateStage[stage] - costs : 0;
+}
+
+unsigned long long Scale(unsigned long long value, unsigned long long all, unsigned long long timed)
+{
+    return timed ? value * all / timed : 0;
+}
+
+// A timed caller's inclusive ticks, less its switches
+unsigned long long CallerTicks(const Totals &t, int c)
+{
+    unsigned long long costs = (unsigned long long)t.collSwitches[c] * CollSwitchTicks(t);
+    return t.collInclusive[c] > costs ? t.collInclusive[c] - costs : 0;
+}
+
+// A part's ticks in a caller's timed calls, less its switches
+unsigned long long PartTicks(const Totals &t, int c, int p)
+{
+    unsigned long long costs = (unsigned long long)t.collPartEntries[c][p] * CollSwitchTicks(t);
+    return t.collPartTicks[c][p] > costs ? t.collPartTicks[c][p] - costs : 0;
+}
+
+// task-6.81: collision callers and parts, microseconds per frame
+// - callers: timed inclusive time, scaled by calls over timed calls
+// - parts: summed over callers, each scaled the same way
+// - bound also by walk visits over timed visits; walk less that
+// - store is timed at every call and not scaled
+// - after each figure its calls or visits per frame
+void WriteCollLog(const Totals &t, const char *label)
+{
+    const int walk = PORT_UPDATE_COLL_WALK - PORT_UPDATE_COLL_PARTS;
+    const int bound = PORT_UPDATE_COLL_BOUND - PORT_UPDATE_COLL_PARTS;
+    const int store = PORT_UPDATE_COLL_STORE - PORT_UPDATE_COLL_PARTS;
+    unsigned long long caller[COLL_CALLERS];
+    unsigned long long part[COLL_PART_STAGES] = {0};
+    unsigned long long visits[COLL_PART_STAGES] = {0};
+    unsigned long long tests[PORT_COLL_TESTS] = {0};
+    unsigned long long passes = 0;
+    unsigned long long timed = 0;
+    // Callers' own code: passes, then queries and tests
+    unsigned long long own[2] = {0, 0};
+    // Per caller group: ped, vehicle, object and test, queries
+    static unsigned long long group[4][COLL_PART_STAGES + 1];
+    memset(group, 0, sizeof(group));
+    for (int c = 0; c < COLL_CALLERS; c++) {
+        unsigned calls = t.collCalls[c];
+        unsigned callerTimed = t.collTimed[c];
+        caller[c] = Scale(CallerTicks(t, c), calls, callerTimed);
+        if (c + PORT_UPDATE_COLL_FIRST <= PORT_UPDATE_COLL_OBJECT)
+            passes += caller[c];
+        timed += callerTimed;
+        // Bound visits not timed stay in the walk
+        unsigned long long boundTimed = PartTicks(t, c, bound);
+        unsigned long long boundAll = Scale(boundTimed, t.collPartVisits[c][bound], t.collPartEntries[c][bound]);
+        unsigned long long inside = 0;
+        for (int p = 0; p < COLL_PART_STAGES; p++) {
+            unsigned long long ticks = PartTicks(t, c, p);
+            if (p == bound)
+                ticks = boundAll;
+            else if (p == walk)
+                ticks = ticks > boundAll - boundTimed ? ticks - (boundAll - boundTimed) : 0;
+            part[p] += Scale(ticks, calls, callerTimed);
+            visits[p] += Scale(t.collPartVisits[c][p], calls, callerTimed);
+            if (p != store)
+                inside += Scale(ticks, calls, callerTimed);
+            group[c < 3 ? c : c == 3 ? 2 : 3][1 + p] += Scale(ticks, calls, callerTimed);
+        }
+        unsigned long long callerOwn = caller[c] > inside ? caller[c] - inside : 0;
+        own[c + PORT_UPDATE_COLL_FIRST <= PORT_UPDATE_COLL_OBJECT ? 0 : 1] += callerOwn;
+        group[c < 3 ? c : c == 3 ? 2 : 3][0] += callerOwn;
+        for (int i = 0; i < PORT_COLL_TESTS; i++)
+            tests[i] += Scale(t.collTests[c][i], calls, callerTimed);
+    }
+    part[store] = CollTicks(t, PORT_UPDATE_COLL_STORE);
+    visits[store] = t.updateCalls[PORT_UPDATE_COLL_STORE];
+    unsigned long long coll = StageTicks(t, PORT_UPDATE_COLLISION);
+    char detail[480];
+    // task-8.21: snap copies carry the label
+    int used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    used += snprintf(detail + used, sizeof(detail) - used, "n=%u coll=%lu passes=%lu rest=%lu", t.frames,
+                     PerFrameUs(t, coll), PerFrameUs(t, passes), PerFrameUs(t, coll > passes ? coll - passes : 0));
+    for (int c = 0; c < COLL_CALLERS && used > 0 && (size_t)used < sizeof(detail); c++)
+        used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu/%lu", STAGE_NAMES[PORT_UPDATE_COLL_FIRST + c],
+                         PerFrameUs(t, caller[c]), PerFrame(t, t.collCalls[c]));
+    if (used > 0 && (size_t)used < sizeof(detail))
+        snprintf(detail + used, sizeof(detail) - used, " own=%lu/%lu timed=%lu every=%u switch=%luns",
+                 PerFrameUs(t, own[0]), PerFrameUs(t, own[1]), (unsigned long)timed, COLL_SAMPLE_EVERY, (unsigned long)(CollSwitchTicks(t) * 1000000000ULL / SYSCLOCK_ARM11));
+    PortDiagReport(label ? "counters coll snap" : "counters coll", detail);
+
+    used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    used += snprintf(detail + used, sizeof(detail) - used, "n=%u", t.frames);
+    for (int p = 0; p < COLL_PART_STAGES - 1 && used > 0 && (size_t)used < sizeof(detail); p++)
+        used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu/%lu", STAGE_NAMES[PORT_UPDATE_COLL_PARTS + p],
+                         PerFrameUs(t, part[p]), PerFrame(t, visits[p]));
+    if (used > 0 && (size_t)used < sizeof(detail))
+        snprintf(detail + used, sizeof(detail) - used,
+                 " tests=%lu/%lu/%lu/%lu culls=%lu sections=%lu moved=%lu nodes=%lu models=%lu/%lu computed=%lu/%lu"
+                 " plane=%lu apart=%lu/%lu grid=%lu mismatch=%u",
+                 PerFrame(t, tests[PORT_COLL_TEST_SPHERE]), PerFrame(t, tests[PORT_COLL_TEST_BOX]),
+                 PerFrame(t, tests[PORT_COLL_TEST_TRIANGLE]), PerFrame(t, tests[PORT_COLL_TEST_LINE]),
+                 PerFrame(t, tests[PORT_COLL_TEST_SELECT]), PerFrame(t, tests[PORT_COLL_TEST_SECTION]),
+                 PerFrame(t, tests[PORT_COLL_TEST_TRANSFORM]), PerFrame(t, t.collTally[PORT_COLL_TALLY_NODES]),
+                 PerFrame(t, t.collTally[PORT_COLL_TALLY_MODELS]), PerFrame(t, t.collTally[PORT_COLL_TALLY_MODELS_NEAR]),
+                 PerFrame(t, t.collTally[PORT_COLL_TALLY_PLANE_MODELS]),
+                 PerFrame(t, t.collTally[PORT_COLL_TALLY_PLANE_TRIANGLES]),
+                 PerFrame(t, t.collTally[PORT_COLL_TALLY_NEAR_PLANE]), PerFrame(t, t.collTally[PORT_COLL_TALLY_APART]),
+                 PerFrame(t, t.collTally[PORT_COLL_TALLY_APART_GUARD]), PerFrame(t, t.collTally[PORT_COLL_TALLY_GRID_APART]),
+                 t.collTally[PORT_COLL_TALLY_MISMATCH]);
+    PortDiagReport(label ? "counters coll parts snap" : "counters coll parts", detail);
+
+    // Own code, then each part but the empty one, per group
+    static const char *const GROUPS[4] = {"ped", "veh", "obj", "query"};
+    used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    used += snprintf(detail + used, sizeof(detail) - used, "n=%u", t.frames);
+    for (int g = 0; g < 4 && used > 0 && (size_t)used < sizeof(detail); g++) {
+        used += snprintf(detail + used, sizeof(detail) - used, " %s=", GROUPS[g]);
+        for (int p = 0; p < COLL_PART_STAGES && used > 0 && (size_t)used < sizeof(detail); p++)
+            used += snprintf(detail + used, sizeof(detail) - used, p ? "/%lu" : "%lu", PerFrameUs(t, group[g][p]));
+    }
+    PortDiagReport(label ? "counters coll callers snap" : "counters coll callers", detail);
+}
+#endif
+
 #ifdef GTASA_3DS_UPDATE_PARTS
 // task-6.92: update parts line, microseconds per frame
 // - each part less its switch costs, then entries in tenths
@@ -1426,11 +1714,43 @@ void WriteUpdatePartsLog(const Totals &t, const char *label = NULL)
 // - sum is the named stages; other is the rest of update
 // - ovh is the stage tick reads at the measured cost of one read
 // task-8.21: a label makes snap lines of all three
+#ifdef GTASA_3DS_COLL_AB
+// task-6.81: per-frame means, new code then old
+void WriteAbLog(const Totals &t, const char *label)
+{
+    unsigned long us[2][3];
+    unsigned long calls[2];
+    for (int i = 0; i < 2; i++) {
+        unsigned frames = t.abFrames[i] ? t.abFrames[i] : 1;
+        us[i][0] = (unsigned long)(TicksToUs(t.abColl[i]) / frames);
+        us[i][1] = (unsigned long)(TicksToUs(t.abVis[i]) / frames);
+        us[i][2] = (unsigned long)(TicksToUs(t.abUpdate[i]) / frames);
+        calls[i] = (unsigned long)(t.abCalls[i] * 10 / frames);
+    }
+    char detail[256];
+    int used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    snprintf(detail + used, sizeof(detail) - used,
+             "n=%u/%u coll=%lu/%lu vis=%lu/%lu update=%lu/%lu calls=%lu.%lu/%lu.%lu", t.abFrames[0], t.abFrames[1],
+             us[0][0], us[1][0], us[0][1], us[1][1], us[0][2], us[1][2], calls[0] / 10, calls[0] % 10, calls[1] / 10,
+             calls[1] % 10);
+#ifdef GTASA_3DS_COLL_PARTS
+    // task-6.88: and the world queries
+    used = (int)strlen(detail);
+    snprintf(detail + used, sizeof(detail) - used, " lines=%lu/%lu",
+             (unsigned long)(TicksToUs(t.abLines[0]) / (t.abFrames[0] ? t.abFrames[0] : 1)),
+             (unsigned long)(TicksToUs(t.abLines[1]) / (t.abFrames[1] ? t.abFrames[1] : 1)));
+#endif
+    PortDiagReport(label ? "counters coll ab snap" : "counters coll ab", detail);
+}
+#endif
+
 void WriteUpdateLog(const Totals &t, const char *label = NULL)
 {
     unsigned long long named = 0;
     for (int i = PORT_UPDATE_OTHER + 1; i < PORT_UPDATE_STAGES; i++)
-        named += t.updateStage[i];
+        // task-6.81: superseded, before the collision parts
+        // named += t.updateStage[i];
+        named += StageTicks(t, i);
     // task-8.21: superseded, room for the label
     // char detail[340];
     // int used = snprintf(detail, sizeof(detail), "n=%u update=%lu sum=%lu", t.frames, PerFrameUs(t, t.update),
@@ -1444,11 +1764,15 @@ void WriteUpdateLog(const Totals &t, const char *label = NULL)
     //     used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu", STAGE_NAMES[i], PerFrameUs(t, t.updateStage[i]));
     // vis sums its parts; they have their own line
     for (int i = 0; i < PORT_UPDATE_VIS_FIRST && used > 0 && (size_t)used < sizeof(detail); i++) {
-        unsigned long long ticks = t.updateStage[i];
+        // task-6.81: superseded, before the collision parts
+        // unsigned long long ticks = t.updateStage[i];
+        // for (int part = PORT_UPDATE_VIS_FIRST; i == PORT_UPDATE_VISIBLE && part < PORT_UPDATE_STAGES; part++)
+        //     ticks += t.updateStage[part];
+        unsigned long long ticks = StageTicks(t, i);
         // task-6.92: superseded, update parts came after
         // for (int part = PORT_UPDATE_VIS_FIRST; i == PORT_UPDATE_VISIBLE && part < PORT_UPDATE_STAGES; part++)
         for (int part = PORT_UPDATE_VIS_FIRST; i == PORT_UPDATE_VISIBLE && part < PORT_UPDATE_PART_FIRST; part++)
-            ticks += t.updateStage[part];
+            ticks += StageTicks(t, part);
         used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu", STAGE_NAMES[i], PerFrameUs(t, ticks));
     }
     if (used > 0 && (size_t)used < sizeof(detail))
@@ -1472,6 +1796,14 @@ void WriteUpdateLog(const Totals &t, const char *label = NULL)
              PerFrame(t, t.updateCalls[PORT_UPDATE_CARS]));
     PortDiagReport(label ? "counters update counts snap" : "counters update counts", detail);
     WriteVisLog(t, label);
+#ifdef GTASA_3DS_COLL_PARTS
+    WriteCollLog(t, label);
+    // task-6.88: world queries by caller
+    PortCollLinesWrite(t.frames, label);
+#endif
+#ifdef GTASA_3DS_COLL_AB
+    WriteAbLog(t, label);
+#endif
 #ifdef GTASA_3DS_UPDATE_PARTS
     WriteUpdatePartsLog(t, label);
 #endif
@@ -1551,6 +1883,9 @@ void Snap(const char *label)
     }
     memset(&snapped, 0, sizeof(snapped));
     memset(&snappedLists, 0, sizeof(snappedLists));
+#ifdef GTASA_3DS_COLL_PARTS
+    PortCollLinesSnap();
+#endif
 }
 
 // Close the interval: screen each, log every fifth
@@ -1636,6 +1971,19 @@ void PortCountersFrameStart()
     if (!tickCost)
         Calibrate();
     memset(&sample, 0, sizeof(sample));
+#ifdef GTASA_3DS_COLL_AB
+    // task-6.81: old and new code take turns
+    // task-6.88: superseded, halves by a pseudo-random bit
+    // - work every second or fourth frame splits evenly
+    // portCollAbOff = !portCollAbOff;
+    static unsigned abBits = 0xace1u;
+    abBits = (abBits >> 1) ^ (-(abBits & 1u) & 0xb400u);
+    portCollAbOff = (abBits & 1u) != 0;
+#endif
+#ifdef GTASA_3DS_COLL_PARTS
+    // task-6.81: tallies count from the frame start
+    memset(portCollTally, 0, sizeof(portCollTally));
+#endif
     sample.totals.cost[PORT_COST_DIAGNOSTICS] = pendingDiagnostics;
     sample.totals.self = pendingDiagnostics;
     // task-6.29: superseded, carried only the counters' share
@@ -1670,6 +2018,8 @@ void PortCountersFrameBegin(unsigned long long start, unsigned long long synced,
     sample.renderSince = begun;
     sample.totals.sync += synced - start;
     sample.totals.gpuWait += begun - synced;
+    // task-6.91: pacing and GPU waits per start-up stage
+    PortStartupWaited(PORT_STARTUP_WAIT_PRESENT, begun - start);
     if (gpuDrawMs > 0.0f)
         sample.totals.gpuDrawUs += (unsigned long long)(gpuDrawMs * 1000.0f);
 }
@@ -1687,6 +2037,7 @@ void PortCountersFramePresent(unsigned long long ending, unsigned long long ende
     // sample.totals.end += ended - ending;
     sample.totals.end += ended - ending - latchWait;
     sample.totals.sync += latchWait;
+    PortStartupWaited(PORT_STARTUP_WAIT_LATCH, latchWait);
     sample.totals.commandBytes += commandBytes;
     if (commandBytes > sample.totals.commandPeak)
         sample.totals.commandPeak = commandBytes;
@@ -2353,6 +2704,133 @@ __attribute__((noinline)) int PortVisPartEnter(int stage, bool always)
     return PortUpdateEnter(stage);
 }
 #endif
+
+#ifdef GTASA_3DS_COLL_AB
+// task-6.81: odd frames run the old code
+bool portCollAbOff;
+#endif
+
+#ifdef GTASA_3DS_COLL_PARTS
+// task-6.81: read by the part scopes inline
+bool portCollTimed;
+unsigned portCollTally[PORT_COLL_TALLIES];
+
+// Outermost calls in the update counted; one in COLL_SAMPLE_EVERY timed
+int PortCollCallEnter(int caller)
+{
+    if (collDepth++ || !sample.start || sample.began)
+        return -1;
+    if (caller < 0)
+        caller = QueryCaller(sample.updateCurrent);
+    sample.totals.collCalls[caller - PORT_UPDATE_COLL_FIRST]++;
+    if (!CollSample())
+        return -1;
+    sample.totals.collTimed[caller - PORT_UPDATE_COLL_FIRST]++;
+    // The empty pair's ticks go back to the calling stage
+    int origin = sample.updateCurrent;
+    unsigned long long empty = sample.totals.updateStage[PORT_UPDATE_COLL_EMPTY];
+    PortUpdateLeave(PortUpdateEnter(PORT_UPDATE_COLL_EMPTY));
+    if (!IsCollStage(origin))
+        sample.totals.collTaken[origin] += sample.totals.updateStage[PORT_UPDATE_COLL_EMPTY] - empty;
+    collCaller = caller;
+    collOrigin = origin;
+    int previous = PortUpdateEnter(caller);
+    collStart = sample.updateSince;
+    collStartSwitches = sample.totals.updateSwitches;
+    const Totals &t = sample.totals;
+    for (int p = 0; p < COLL_PART_STAGES; p++) {
+        int stage = PORT_UPDATE_COLL_PARTS + p;
+        collStartTicks[p] = t.updateStage[stage];
+        collStartEntries[p] = t.updateCalls[stage] + t.visNested[stage];
+        collStartVisits[p] = t.visVisits[stage];
+    }
+    memcpy(collStartTests, collTests, sizeof(collTests));
+    collBoundVisits = 0;
+    portCollTimed = true;
+    return previous;
+}
+
+void PortCollCallLeave(int previous)
+{
+    collDepth--;
+    if (previous < 0)
+        return;
+    portCollTimed = false;
+    PortUpdateLeave(previous);
+    // Every tick since the entry is a collision stage's
+    unsigned long long raw = sample.updateSince - collStart;
+    Totals &t = sample.totals;
+    int c = collCaller - PORT_UPDATE_COLL_FIRST;
+    t.collInclusive[c] += raw;
+    t.collSwitches[c] += t.updateSwitches - collStartSwitches;
+    if (!IsCollStage(collOrigin))
+        t.collTaken[collOrigin] += raw;
+    // The parts of this call go to its caller
+    for (int p = 0; p < COLL_PART_STAGES; p++) {
+        int stage = PORT_UPDATE_COLL_PARTS + p;
+        t.collPartTicks[c][p] += t.updateStage[stage] - collStartTicks[p];
+        t.collPartEntries[c][p] += t.updateCalls[stage] + t.visNested[stage] - collStartEntries[p];
+        t.collPartVisits[c][p] += t.visVisits[stage] - collStartVisits[p];
+    }
+    for (int i = 0; i < PORT_COLL_TESTS; i++)
+        t.collTests[c][i] += collTests[i] - collStartTests[i];
+}
+
+// Inside a timed call; bound only from the walk, sampled
+__attribute__((noinline)) int PortCollPartEnter(int stage)
+{
+    if (!sample.start || sample.began)
+        return -1;
+    if (stage == PORT_UPDATE_COLL_BOUND) {
+        if (sample.updateCurrent != PORT_UPDATE_COLL_WALK)
+            return -1;
+        sample.totals.visVisits[stage]++;
+        return ++collBoundVisits % COLL_BOUND_EVERY ? -1 : PortUpdateEnter(stage);
+    }
+    sample.totals.visVisits[stage]++;
+    return PortUpdateEnter(stage);
+}
+
+int PortCollAlwaysEnter(int stage, unsigned long long *start)
+{
+    *start = 0;
+    if (!sample.start || sample.began)
+        return -1;
+    int previous = PortUpdateEnter(stage);
+    *start = sample.updateSince;
+    return previous;
+}
+
+void PortCollAlwaysLeave(int previous, unsigned long long start)
+{
+    if (previous < 0 || !sample.start || sample.began)
+        return;
+    PortUpdateLeave(previous);
+    if (!IsCollStage(previous))
+        sample.totals.collTaken[previous] += sample.updateSince - start;
+}
+
+// Counted while a call is timed, given to it when it ends
+void PortCollTests(int test, int count)
+{
+    collTests[test] += count;
+}
+
+// Counted always; the first few logged
+void PortCollMismatch(const float *values, int count)
+{
+    static int logged;
+    portCollTally[PORT_COLL_TALLY_MISMATCH]++;
+    if (logged >= 8)
+        return;
+    logged++;
+    char detail[400];
+    int used = snprintf(detail, sizeof(detail), "n=%d", logged);
+    for (int i = 0; i < count && used > 0 && (size_t)used < sizeof(detail); i++)
+        used += snprintf(detail + used, sizeof(detail) - used, " %.9g", (double)values[i]);
+    PortDiagReport("counters coll mismatch", detail);
+}
+#endif
 #endif
 
 #ifdef GTASA_3DS_RENDER_STAGES
@@ -2391,6 +2869,10 @@ void PortCountersFrameEnd()
         return;
     unsigned long long now = Tick();
     Totals &t = sample.totals;
+#ifdef GTASA_3DS_COLL_PARTS
+    // task-6.81: this frame's collision tallies
+    memcpy(t.collTally, portCollTally, sizeof(t.collTally));
+#endif
     // task-6.29: superseded; the block's drawing is in refresh
     // t.self += tickReads * tickCost + PortDiagScreenCountersTicks();
     t.self += tickReads * tickCost;
@@ -2405,6 +2887,20 @@ void PortCountersFrameEnd()
         t.updateStage[sample.updateCurrent] += now - sample.updateSince;
         sample.began = true;
     }
+#ifdef GTASA_3DS_COLL_AB
+    // task-6.81: this frame by the code it ran
+    int ab = portCollAbOff ? 1 : 0;
+    t.abFrames[ab] = 1;
+    t.abColl[ab] = StageTicks(t, PORT_UPDATE_COLLISION);
+    for (int i = 0; i < STAGE_MASKED; i++)
+        if (VIS_STAGE_BITS & STAGE_BIT(i))
+            t.abVis[ab] += StageTicks(t, i);
+    t.abUpdate[ab] = t.update;
+    t.abCalls[ab] = t.updateCounts[PORT_UPDATE_COUNT_COLLISION_FIRST];
+#ifdef GTASA_3DS_COLL_PARTS
+    t.abLines[ab] = PortCollLinesFrameTake();
+#endif
+#endif
     // task-6.35: pairs need the whole frame
     CloseRecords(t);
     unsigned long long named = t.update + t.sync + t.gpuWait + t.render + t.end;
@@ -2413,6 +2909,8 @@ void PortCountersFrameEnd()
         longest = t;
     // task-6.34: histogram and slow-frame breakdown
     StreamFrameEnd(t);
+    // task-6.91: card and waits of slow start-up frames
+    PortStartupFrame(t.frame);
     Add(screen, t);
     Add(logged, t);
     Add(snapped, t);
@@ -2557,6 +3055,31 @@ unsigned long Percentile(const StreamTotals &s, unsigned percent)
     return 0;
 }
 
+// task-6.91: the frame's two largest update stages
+// - " top=name:ms,name:ms", or empty without the stages
+void TopStages(const Totals &t, char *text, size_t size)
+{
+    text[0] = '\0';
+#ifdef GTASA_3DS_UPDATE_STAGES
+    int first = 0;
+    int second = 1;
+    for (int stage = 1; stage < PORT_UPDATE_STAGES; stage++) {
+        if (t.updateStage[stage] > t.updateStage[first]) {
+            second = first;
+            first = stage;
+        } else if (stage != first && (second == first || t.updateStage[stage] > t.updateStage[second]))
+            second = stage;
+    }
+    char v[2][12];
+    snprintf(text, size, " top=%s:%s,%s:%s", STAGE_NAMES[first],
+             Ms(v[0], (unsigned long)TicksToUs(t.updateStage[first])), STAGE_NAMES[second],
+             Ms(v[1], (unsigned long)TicksToUs(t.updateStage[second])));
+#else
+    (void)t;
+    (void)size;
+#endif
+}
+
 void StreamFrameEnd(const Totals &t)
 {
     StreamTotals &s = streamTotals;
@@ -2605,17 +3128,21 @@ void StreamFrameEnd(const Totals &t)
         return;
     s.slowLines++;
     char v[10][12];
-    char detail[240];
+    // task-6.91: superseded, no room for the top stages
+    // char detail[240];
+    char detail[300];
+    char top[64];
+    TopStages(t, top, sizeof(top));
     snprintf(detail, sizeof(detail),
              "frame=%s update=%s render=%s end=%s convert=%ux%s max=%s/%s inst=%ux%s evict=%s sync=%s tex=%s "
-             "req=%u oldest=%u",
+             "req=%u oldest=%u%s",
              Ms(v[0], (unsigned long)us), Ms(v[1], (unsigned long)TicksToUs(t.update)),
              Ms(v[2], (unsigned long)TicksToUs(t.render)), Ms(v[3], (unsigned long)TicksToUs(t.end)), f.converted,
              Ms(v[4], (unsigned long)TicksToUs(f.convertTicks)), Ms(v[5], (unsigned long)TicksToUs(f.maxConvert)),
              f.converted ? STREAM_KIND_NAMES[f.maxKind] : "-", f.instanced,
              Ms(v[6], (unsigned long)TicksToUs(f.instanceTicks)), Ms(v[7], (unsigned long)TicksToUs(f.evictTicks)),
              Ms(v[8], (unsigned long)TicksToUs(f.syncTicks)),
-             Ms(v[9], (unsigned long)TicksToUs(t.cost[PORT_COST_TEXTURE])), f.requested, f.oldestMs);
+             Ms(v[9], (unsigned long)TicksToUs(t.cost[PORT_COST_TEXTURE])), f.requested, f.oldestMs, top);
     PortDiagReport("stream slow", detail);
 }
 

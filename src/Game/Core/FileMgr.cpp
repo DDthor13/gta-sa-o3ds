@@ -10,6 +10,8 @@
 #include "colcache_3ds.h"
 // task-5.14: the port's failure report
 void PortDiagFailure(const char *operation, const char *path, int error);
+// task-6.91: large card reads for read-only files
+#include "startup_3ds.h"
 #endif
 
 // The ports' handles (#4849): the FILE pointer shifted right a bit. The original's callers test a handle for failure
@@ -115,10 +117,14 @@ s_native CFileMgr::OpenFile(const char *pFilename, const char *pReadString)
 {
 #ifdef PLATFORM_3DS
     // task-5.14: keep a name that failed
-    s_native id = FILE_HANDLE(fopen(pFilename, pReadString));
-    if (!id)
+    FILE *fp = fopen(pFilename, pReadString);
+    if (!fp)
         snprintf(gUnopenedName, sizeof(gUnopenedName), "%s", pFilename ? pFilename : "");
-    return id;
+    // task-6.91: binary reads in 32 KiB card reads
+    // - lines and small records read 1 KiB a call
+    if (fp && pReadString[0] == 'r' && strchr(pReadString, 'b') && !strchr(pReadString, '+'))
+        PortReadBuffered(fp);
+    return FILE_HANDLE(fp);
 #else
     return FILE_HANDLE(fopen(pFilename, pReadString));
 #endif
@@ -166,8 +172,19 @@ bool CFileMgr::Seek(s_native id, int32 offset, int32 origin)
     // task-5.14: true is failure, as fseek
     if (PortUnopened(id, "file seek without open"))
         return true;
-#endif
+    // task-6.91: relative seeks made absolute
+    // - newlib's relative seek drops the read buffer
+    // - gta_sa.set's controls skip 8 bytes per entry
+    FILE *fp = HANDLE_FILE(id);
+    if (origin == SEEK_CUR) {
+        long position = ftell(fp);
+        if (position >= 0)
+            return fseek(fp, position + offset, SEEK_SET);
+    }
+    return fseek(fp, offset, origin);
+#else
     return fseek(HANDLE_FILE(id), offset, origin);
+#endif
 }
 
 bool CFileMgr::ReadLine(s_native id, char *pLine, int32 maxLen)
@@ -192,8 +209,13 @@ int32 CFileMgr::CloseFile(s_native id)
     // task-5.14: nothing to close
     if (!id)
         return EOF;
-#endif
+    // task-6.91: the buffer outlives the close
+    int32 result = fclose(HANDLE_FILE(id));
+    PortReadBufferedEnd(HANDLE_FILE(id));
+    return result;
+#else
     return fclose(HANDLE_FILE(id));
+#endif
 }
 
 int32 CFileMgr::GetTotalSize(s_native id)

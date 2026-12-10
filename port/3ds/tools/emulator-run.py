@@ -29,8 +29,8 @@ headless.prev.log. The runner follows both files during the run, so native.log
 holds the whole run in order and the marker is found after a rotation.
 
 A scripted run also writes measure.log beside them: a header (build, memory
-grant, draw distance, line families), then the script, player control, snap and
-exit lines, never rotated, at most 2 MiB. The runner removes
+grant, draw distance, line families), then the script, player control, snap,
+start-up table and exit lines, never rotated, at most 2 MiB. The runner removes
 a stale copy before the run and saves the file as measure.log next to native.log
 when the run wrote one, so a console run and an emulator run of one script give
 two files that diff.
@@ -41,15 +41,22 @@ host file places an empty marker such as flush-explicit. NAME stays inside the
 user directory.
 
 --repeatable places the repeatable marker (--sd-file repeatable=): the game
-seeds its random numbers with fixed values, steps its clock 1/30 s a frame,
-completes disc reads in the frame and converts one resource a frame, and each
-labelled snap of an input script waits until no model is requested, then
-freezes the game for 150 frames so that --capture-on 'snap: \\S+ ' captures
-the same picture whenever the capture lands in the freeze.
+seeds its random numbers with fixed values, again at the first frame of a new
+game, where the snap counters also restart, so builds whose start-ups differ
+in length play alike (platform-inventory.md, Repeatable runs, Start-up length);
+it steps its clock 1/30 s a frame, completes disc reads in the frame and
+converts one resource a frame, and each labelled snap of an input script
+waits until no model is requested, then freezes the game for 150 frames so
+that --capture-on 'snap: \\S+ ' captures the same picture whenever the
+capture lands in the freeze.
 
 --hold-until REGEX ends the hold at the first log line written during it that
 matches, after the --capture-on capture of that line, so a script that ends in
 a snap does not wait out the longest --hold.
+
+--pc-logos places the pc-logos marker (--sd-file pc-logos=): the game shows
+the PC's two vendor logos before the title, as the PC game does, about 22 s
+more to the menu; without it the game opens on the title.
 
 Up to three runs execute at once, one per slot. A run takes the first free slot
 and fails with "holds the lock" when none is free; --wait-lock SECONDS waits for
@@ -1193,6 +1200,9 @@ def parse_args():
     parser.add_argument("--repeatable", action="store_true",
                         help="place the repeatable marker for this run: fixed seeds, game step and streaming, "
                              "and scripted snaps that wait, then freeze the game")
+    # task-6.91: marker for the PC's vendor logos
+    parser.add_argument("--pc-logos", action="store_true",
+                        help="place the pc-logos marker for this run: the PC's two vendor logos before the title")
     parser.add_argument("--wait-lock", type=float, default=0, metavar="SECONDS",
                         help="wait up to this long for a free emulator slot instead of failing")
     parser.add_argument("--slot", type=int, choices=range(SLOT_COUNT), metavar="N",
@@ -1203,6 +1213,9 @@ def parse_args():
     # task-8.16: --repeatable is --sd-file repeatable=
     if options.repeatable and "repeatable" not in [name for name, _ in options.sd_files]:
         options.sd_files.append(("repeatable", None))
+    # task-6.91: --pc-logos is --sd-file pc-logos=
+    if options.pc_logos and "pc-logos" not in [name for name, _ in options.sd_files]:
+        options.sd_files.append(("pc-logos", None))
     names = [name for name, _ in options.sd_files]
     if len(set(names)) != len(names):
         parser.error("--sd-file names must be distinct")

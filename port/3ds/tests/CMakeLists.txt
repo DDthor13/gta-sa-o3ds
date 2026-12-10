@@ -55,8 +55,18 @@ target_compile_definitions(counters_stage_3ds_test PRIVATE GTASA_3DS_COUNTERS=1 
 target_include_directories(counters_stage_3ds_test PRIVATE stubs ../include ../source)
 add_test(NAME counters_stage_3ds COMMAND counters_stage_3ds_test)
 
+# task-6.81: the same checks with the collision parts
+# task-6.88: with the world query split
+add_executable(counters_coll_3ds_test counters_stage_3ds.cpp ../source/counters_3ds.cpp ../source/coll_lines_3ds.cpp)
+target_compile_features(counters_coll_3ds_test PRIVATE cxx_std_98)
+target_compile_definitions(counters_coll_3ds_test PRIVATE GTASA_3DS_COUNTERS=1 GTASA_3DS_UPDATE_STAGES=1
+                           GTASA_3DS_RENDER_STAGES=1 GTASA_3DS_DIAGNOSTICS_SCREEN=1 GTASA_3DS_COLL_PARTS=1)
+target_include_directories(counters_coll_3ds_test PRIVATE stubs ../include ../source)
+add_test(NAME counters_coll_3ds COMMAND counters_coll_3ds_test)
+
 add_executable(diagnostics_3ds_test diagnostics_3ds.cpp ../source/diagnostics_3ds.cpp)
 target_compile_features(diagnostics_3ds_test PRIVATE cxx_std_98)
+target_compile_definitions(diagnostics_3ds_test PRIVATE GTASA_3DS_LOG_SIZE_LIMIT=32768)
 target_include_directories(diagnostics_3ds_test PRIVATE stubs ../include ../source ../../linux)
 add_test(NAME diagnostics_3ds COMMAND diagnostics_3ds_test)
 
@@ -105,6 +115,16 @@ add_executable(gpu_release_3ds_test gpu_release_3ds.cpp ../source/gpu_release_3d
 target_compile_features(gpu_release_3ds_test PRIVATE cxx_std_98)
 target_include_directories(gpu_release_3ds_test PRIVATE ../source)
 add_test(NAME gpu_release_3ds COMMAND gpu_release_3ds_test)
+
+add_executable(gamma_3ds_test gamma_3ds.cpp)
+target_compile_features(gamma_3ds_test PRIVATE cxx_std_98)
+target_include_directories(gamma_3ds_test PRIVATE ../source)
+add_test(NAME gamma_3ds COMMAND gamma_3ds_test)
+
+add_executable(stream_failure_3ds_test stream_failure_3ds.cpp)
+target_compile_features(stream_failure_3ds_test PRIVATE cxx_std_98)
+target_include_directories(stream_failure_3ds_test PRIVATE ../include)
+add_test(NAME stream_failure_3ds COMMAND stream_failure_3ds_test)
 
 add_executable(heap_split_3ds_test heap_split_3ds.cpp ../source/heap_split_3ds.cpp)
 target_compile_features(heap_split_3ds_test PRIVATE cxx_std_98)

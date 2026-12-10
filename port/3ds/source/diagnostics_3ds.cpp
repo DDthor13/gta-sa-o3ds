@@ -18,7 +18,12 @@
 
 namespace {
 
-const unsigned int LOG_SIZE_LIMIT = 32 * 1024;
+#ifndef GTASA_3DS_LOG_SIZE_LIMIT
+#define GTASA_3DS_LOG_SIZE_LIMIT (2 * 1024 * 1024)
+#endif
+// task-8.39: superseded
+// const unsigned int LOG_SIZE_LIMIT = 32 * 1024;
+const unsigned int LOG_SIZE_LIMIT = GTASA_3DS_LOG_SIZE_LIMIT;
 const unsigned int MAX_FAILURE_DETAILS = 48;
 const unsigned int RECENT_FAILURE_COUNT = 16;
 const char LOG_PATH[] = "sdmc:/3ds/gtasa/user/headless.log";
@@ -51,7 +56,10 @@ size_t measureUsed;
 // - kept whenever they are written
 // task-8.21: superseded, no draw distance
 // const char *const HEADER_PREFIXES[] = {"build: ", "memory grant: "};
-const char *const HEADER_PREFIXES[] = {"build: ", "memory grant: ", "draw distance: "};
+// task-6.12: superseded, without the cache generation
+// const char *const HEADER_PREFIXES[] = {"build: ", "memory grant: ", "draw distance: "};
+const char *const HEADER_PREFIXES[] = {"build: ", "memory grant: ", "draw distance: ", "texcache rate: ",
+                                       "texcache stages: "};
 const size_t HEADER_LINES = sizeof(HEADER_PREFIXES) / sizeof(HEADER_PREFIXES[0]);
 char headerLine[HEADER_LINES][384];
 size_t headerLength[HEADER_LINES];
@@ -273,9 +281,17 @@ bool IsMeasurement(const char *text)
     //     "counters render snap: ", "counters update snap: ", "counters update counts snap: ", "counters vis snap: ",
     //     "build: ", "memory grant: ", "draw distance: ",
     // };
+    // task-6.91: superseded, before the start-up table
+    // static const char *const prefixes[] = {
+    //     "test input: snap: ", "test input: script loaded", "test input: script error", "test switch: player control",
+    //     "exit requested: ",   "build: ",                   "memory grant: ",          "draw distance: ",
+    // };
+    // task-6.12: and the cache generation lines
     static const char *const prefixes[] = {
         "test input: snap: ", "test input: script loaded", "test input: script error", "test switch: player control",
         "exit requested: ",   "build: ",                   "memory grant: ",          "draw distance: ",
+        "startup stage: ",    "startup total: ",           "startup frame: ",         "startup command: ",
+        "texcache rate: ",    "texcache stages: ",
     };
     for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++)
         if (strncmp(text, prefixes[i], strlen(prefixes[i])) == 0)
