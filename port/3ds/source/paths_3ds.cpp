@@ -26,6 +26,9 @@ const char TEST_INPUT_SCRIPT[] = "sdmc:/3ds/gtasa/user/test-input";
 const char FLUSH_EXPLICIT_MARKER[] = "sdmc:/3ds/gtasa/user/flush-explicit";
 const char DRAW_CITRO3D_MARKER[] = "sdmc:/3ds/gtasa/user/draw-citro3d";
 const char DRAW_COMPARE_MARKER[] = "sdmc:/3ds/gtasa/user/draw-compare";
+// task-6.69: Im2D through immediate mode; compares of both
+const char IM2D_IMMEDIATE_MARKER[] = "sdmc:/3ds/gtasa/user/im2d-immediate";
+const char IM2D_COMPARE_MARKER[] = "sdmc:/3ds/gtasa/user/im2d-compare";
 // task-8.9: port threads stay on core 0
 const char CORE0_ONLY_MARKER[] = "sdmc:/3ds/gtasa/user/core0-only";
 // task-6.43: skinning inline, or jobs checked
@@ -39,6 +42,8 @@ const char GRASS_GROUPED_MARKER[] = "sdmc:/3ds/gtasa/user/grass-grouped";
 const char DRAW_DISTANCE_FILE[] = "sdmc:/3ds/gtasa/user/draw-distance";
 // task-6.40: vehicle low-detail switch scale
 const char VEHICLE_LOD_FILE[] = "sdmc:/3ds/gtasa/user/vehicle-lod";
+// task-6.79: low-detail vehicles draw their wheels
+const char VEHICLE_FAR_WHEELS_MARKER[] = "sdmc:/3ds/gtasa/user/vehicle-far-wheels";
 // task-6.49: texture and streaming caps, MiB
 const char MEMORY_CAPS_FILE[] = "sdmc:/3ds/gtasa/user/memory-caps";
 // task-6.34: CD-order, unbounded streaming for comparison
@@ -295,6 +300,18 @@ bool PortTestDrawCompareRequested()
     return access(DRAW_COMPARE_MARKER, F_OK) == 0;
 }
 
+// task-6.69: Im2D as before the buffers
+bool PortTestIm2DImmediateRequested()
+{
+    return access(IM2D_IMMEDIATE_MARKER, F_OK) == 0;
+}
+
+// task-6.69: frozen frames, both Im2D paths
+bool PortTestIm2DCompareRequested()
+{
+    return access(IM2D_COMPARE_MARKER, F_OK) == 0;
+}
+
 bool PortTestStreamLegacyRequested()
 {
     return access(STREAM_LEGACY_MARKER, F_OK) == 0;
@@ -328,6 +345,11 @@ bool PortTestGrassPerPlantRequested()
 bool PortTestGrassGroupedRequested()
 {
     return access(GRASS_GROUPED_MARKER, F_OK) == 0;
+}
+
+bool PortTestVehicleFarWheelsRequested()
+{
+    return access(VEHICLE_FAR_WHEELS_MARKER, F_OK) == 0;
 }
 
 // task-8.7: bytes read, -1 when absent

@@ -1,0 +1,357 @@
+// Assembled player model cache files (task-6.48)
+// - container only: CClothesBuilder fills and reads the model
+// - payload: key, counts, texture records, geometry, texels
+
+#include "playercache_3ds.h"
+
+#include "colcache_3ds.h"
+
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#ifdef __3DS__
+#include <3ds.h>
+
+#include "diagnostics_3ds.h"
+#include "platform/platform.h"
+#endif
+
+// libc's own calls for absolute paths
+#undef fopen
+#undef mkdir
+
+namespace {
+
+const uint64_t FNV64_SEED = 14695981039346656037ull;
+const uint64_t FNV64_PRIME = 1099511628211ull;
+// Bounds a damaged count cannot pass
+const uint32_t MAX_GEOMETRY_BYTES = 4u << 20;
+const int32_t MAX_SIDE = 2048;
+const size_t MAX_KEY_BYTES = 1024;
+const unsigned MAX_LISTED = 64;
+
+struct StoredModel {
+    uint32_t geometryBytes, textureCount;
+};
+
+struct StoredTexture {
+    char name[32];
+    char mask[32];
+    int32_t width, height, depth, format;
+    uint32_t filterAddressing, texels, packedBytes;
+};
+
+uint32_t Layout()
+{
+    uint32_t words[4] = {GTASA_3DS_PLAYERCACHE_FORMAT, (uint32_t)sizeof(StoredModel), (uint32_t)sizeof(StoredTexture),
+                         0x504c4159u};
+    return PortColCacheHash(GTASA_3DS_COLCACHE_HASH_SEED, words, sizeof(words));
+}
+
+bool FiveBit(uint8_t value)
+{
+    return (uint8_t)(((value >> 3) << 3) | (value >> 5)) == value;
+}
+
+bool SixBit(uint8_t value)
+{
+    return (uint8_t)(((value >> 2) << 2) | (value >> 6)) == value;
+}
+
+uint8_t Expand5(uint32_t value)
+{
+    return (uint8_t)((value << 3) | (value >> 2));
+}
+
+uint8_t Expand6(uint32_t value)
+{
+    return (uint8_t)((value << 2) | (value >> 4));
+}
+
+bool ValidTexture(const StoredTexture &stored)
+{
+    if (stored.width <= 0 || stored.height <= 0 || stored.width > MAX_SIDE || stored.height > MAX_SIDE)
+        return false;
+    if (stored.texels > PORT_PLAYER_TEXELS_RGB565)
+        return false;
+    size_t count = (size_t)stored.width * (size_t)stored.height;
+    return stored.packedBytes == PortPlayerTexelsBytes((PortPlayerTexels)stored.texels, count);
+}
+
+void Add(PortColCacheChunk *chunks, unsigned *count, const void *data, size_t bytes)
+{
+    chunks[*count].data = data;
+    chunks[*count].bytes = bytes;
+    (*count)++;
+}
+
+bool EndsWith(const char *name, const char *suffix)
+{
+    size_t length = strlen(name), tail = strlen(suffix);
+    return length >= tail && strcmp(name + length - tail, suffix) == 0;
+}
+
+// Oldest first beyond the limit, never keep
+void Evict(const char *dir, const char *keep, unsigned limit)
+{
+    DIR *listing = opendir(dir);
+    if (!listing)
+        return;
+    char names[MAX_LISTED][32];
+    long times[MAX_LISTED];
+    unsigned count = 0;
+    struct dirent *entry;
+    while ((entry = readdir(listing)) != NULL && count < MAX_LISTED) {
+        if (!EndsWith(entry->d_name, ".cache") || strlen(entry->d_name) >= sizeof(names[0]))
+            continue;
+        char path[160];
+        snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name);
+        struct stat info;
+        if (stat(path, &info) != 0)
+            continue;
+        snprintf(names[count], sizeof(names[count]), "%s", entry->d_name);
+        times[count] = (long)info.st_mtime;
+        count++;
+    }
+    closedir(listing);
+    while (count > limit) {
+        int oldest = -1;
+        for (unsigned i = 0; i < count; i++) {
+            if (strcmp(names[i], keep) == 0)
+                continue;
+            if (oldest < 0 || times[i] < times[oldest])
+                oldest = (int)i;
+        }
+        if (oldest < 0)
+            return;
+        char path[160];
+        snprintf(path, sizeof(path), "%s/%s", dir, names[oldest]);
+        remove(path);
+        count--;
+        memmove(names[oldest], names[count], sizeof(names[0]));
+        times[oldest] = times[count];
+    }
+}
+
+}  // namespace
+
+PortPlayerTexels PortPlayerTexelsChoose(const uint8_t *pixels, size_t count)
+{
+    bool rgba4 = true, rgb565 = true;
+    for (size_t i = 0; i < count && (rgba4 || rgb565); i++) {
+        const uint8_t *pixel = pixels + i * 4;
+        for (int channel = 0; channel < 4 && rgba4; channel++)
+            rgba4 = (uint8_t)((pixel[channel] >> 4) * 17) == pixel[channel];
+        rgb565 = rgb565 && pixel[3] == 255 && FiveBit(pixel[0]) && SixBit(pixel[1]) && FiveBit(pixel[2]);
+    }
+    if (rgba4)
+        return PORT_PLAYER_TEXELS_RGBA4;
+    return rgb565 ? PORT_PLAYER_TEXELS_RGB565 : PORT_PLAYER_TEXELS_RGBA8;
+}
+
+size_t PortPlayerTexelsBytes(PortPlayerTexels texels, size_t count)
+{
+    return count * (texels == PORT_PLAYER_TEXELS_RGBA8 ? 4 : 2);
+}
+
+void PortPlayerTexelsPack(PortPlayerTexels texels, const uint8_t *pixels, size_t count, uint8_t *out)
+{
+    if (texels == PORT_PLAYER_TEXELS_RGBA8) {
+        memcpy(out, pixels, count * 4);
+        return;
+    }
+    for (size_t i = 0; i < count; i++) {
+        const uint8_t *pixel = pixels + i * 4;
+        uint32_t value;
+        if (texels == PORT_PLAYER_TEXELS_RGBA4)
+            value = (pixel[0] >> 4) | ((pixel[1] >> 4) << 4) | ((pixel[2] >> 4) << 8) | ((uint32_t)(pixel[3] >> 4) << 12);
+        else
+            value = (pixel[0] >> 3) | ((pixel[1] >> 2) << 5) | ((uint32_t)(pixel[2] >> 3) << 11);
+        out[i * 2] = (uint8_t)value;
+        out[i * 2 + 1] = (uint8_t)(value >> 8);
+    }
+}
+
+void PortPlayerTexelsUnpack(PortPlayerTexels texels, const uint8_t *packed, size_t count, uint8_t *pixels)
+{
+    if (texels == PORT_PLAYER_TEXELS_RGBA8) {
+        memmove(pixels, packed, count * 4);
+        return;
+    }
+    for (size_t i = 0; i < count; i++) {
+        uint32_t value = packed[i * 2] | ((uint32_t)packed[i * 2 + 1] << 8);
+        uint8_t *pixel = pixels + i * 4;
+        if (texels == PORT_PLAYER_TEXELS_RGBA4) {
+            pixel[0] = (uint8_t)((value & 15) * 17);
+            pixel[1] = (uint8_t)(((value >> 4) & 15) * 17);
+            pixel[2] = (uint8_t)(((value >> 8) & 15) * 17);
+            pixel[3] = (uint8_t)(((value >> 12) & 15) * 17);
+        } else {
+            pixel[0] = Expand5(value & 31);
+            pixel[1] = Expand6((value >> 5) & 63);
+            pixel[2] = Expand5((value >> 11) & 31);
+            pixel[3] = 255;
+        }
+    }
+}
+
+uint64_t PortPlayerCacheKeyHash(const void *key, size_t bytes)
+{
+    uint64_t hash = FNV64_SEED;
+    const uint8_t *data = (const uint8_t *)key;
+    for (size_t i = 0; i < bytes; i++) {
+        hash ^= data[i];
+        hash *= FNV64_PRIME;
+    }
+    return hash;
+}
+
+void PortPlayerCachePath(char *path, size_t size, const char *dir, const void *key, size_t bytes)
+{
+    uint64_t hash = PortPlayerCacheKeyHash(key, bytes);
+    snprintf(path, size, "%s/%08lx%08lx.cache", dir, (unsigned long)(hash >> 32), (unsigned long)(hash & 0xffffffffu));
+}
+
+PortPlayerModel *PortPlayerCacheLoad(const char *dir, const void *key, size_t keyBytes)
+{
+    if (keyBytes > MAX_KEY_BYTES)
+        return NULL;
+    char path[160];
+    PortPlayerCachePath(path, sizeof(path), dir, key, keyBytes);
+    PortColCacheReader reader;
+    if (PortColCacheOpen(&reader, path, Layout()) != PORT_COLCACHE_OK)
+        return NULL;
+
+    // The full key: the name is only its hash
+    uint32_t storedKeyBytes = 0;
+    uint8_t storedKey[MAX_KEY_BYTES];
+    StoredModel stored;
+    StoredTexture textures[GTASA_3DS_PLAYERCACHE_TEXTURES];
+    bool read = PortColCacheRead(&reader, &storedKeyBytes, sizeof(storedKeyBytes)) && storedKeyBytes == keyBytes &&
+                PortColCacheRead(&reader, storedKey, keyBytes) && memcmp(storedKey, key, keyBytes) == 0 &&
+                PortColCacheRead(&reader, &stored, sizeof(stored)) && stored.geometryBytes &&
+                stored.geometryBytes <= MAX_GEOMETRY_BYTES && stored.textureCount <= GTASA_3DS_PLAYERCACHE_TEXTURES;
+    size_t total = read ? stored.geometryBytes : 0;
+    for (uint32_t i = 0; read && i < stored.textureCount; i++) {
+        read = PortColCacheRead(&reader, &textures[i], sizeof(textures[i])) && ValidTexture(textures[i]);
+        total += read ? textures[i].packedBytes : 0;
+    }
+    PortPlayerModel *model = read ? (PortPlayerModel *)calloc(1, sizeof(PortPlayerModel) + total) : NULL;
+    if (!model) {
+        PortColCacheAbandon(&reader);
+        return NULL;
+    }
+
+    uint8_t *cursor = (uint8_t *)(model + 1);
+    model->geometryBytes = stored.geometryBytes;
+    model->geometry = cursor;
+    cursor += stored.geometryBytes;
+    model->textureCount = stored.textureCount;
+    for (uint32_t i = 0; i < stored.textureCount; i++) {
+        PortPlayerTexture &out = model->textures[i];
+        memcpy(out.name, textures[i].name, sizeof(out.name));
+        memcpy(out.mask, textures[i].mask, sizeof(out.mask));
+        out.name[sizeof(out.name) - 1] = out.mask[sizeof(out.mask) - 1] = '\0';
+        out.width = textures[i].width;
+        out.height = textures[i].height;
+        out.depth = textures[i].depth;
+        out.format = textures[i].format;
+        out.filterAddressing = textures[i].filterAddressing;
+        out.texels = textures[i].texels;
+        out.packedBytes = textures[i].packedBytes;
+        out.packed = cursor;
+        cursor += out.packedBytes;
+    }
+    // Geometry and texels are contiguous
+    if (!PortColCacheRead(&reader, model->geometry, total)) {
+        PortPlayerCacheFree(model);
+        return NULL;
+    }
+    if (PortColCacheClose(&reader) != PORT_COLCACHE_OK) {
+        PortPlayerCacheFree(model);
+        return NULL;
+    }
+    return model;
+}
+
+void PortPlayerCacheFree(PortPlayerModel *model)
+{
+    free(model);
+}
+
+bool PortPlayerCacheSave(const char *parent, const char *dir, const void *key, size_t keyBytes,
+                         const PortPlayerModel *model, unsigned limit, uint32_t *fileBytes)
+{
+    if (keyBytes > MAX_KEY_BYTES || !model->geometryBytes || model->geometryBytes > MAX_GEOMETRY_BYTES ||
+        model->textureCount > GTASA_3DS_PLAYERCACHE_TEXTURES)
+        return false;
+    uint32_t storedKeyBytes = (uint32_t)keyBytes;
+    StoredModel stored = {model->geometryBytes, model->textureCount};
+    StoredTexture textures[GTASA_3DS_PLAYERCACHE_TEXTURES];
+    PortColCacheChunk chunks[4 + 2 * GTASA_3DS_PLAYERCACHE_TEXTURES];
+    unsigned count = 0;
+    Add(chunks, &count, &storedKeyBytes, sizeof(storedKeyBytes));
+    Add(chunks, &count, key, keyBytes);
+    Add(chunks, &count, &stored, sizeof(stored));
+    for (uint32_t i = 0; i < model->textureCount; i++) {
+        const PortPlayerTexture &texture = model->textures[i];
+        StoredTexture &out = textures[i];
+        memset(&out, 0, sizeof(out));
+        memcpy(out.name, texture.name, sizeof(out.name));
+        memcpy(out.mask, texture.mask, sizeof(out.mask));
+        out.width = texture.width;
+        out.height = texture.height;
+        out.depth = texture.depth;
+        out.format = texture.format;
+        out.filterAddressing = texture.filterAddressing;
+        out.texels = texture.texels;
+        out.packedBytes = texture.packedBytes;
+        if (!ValidTexture(out) || !texture.packed)
+            return false;
+        Add(chunks, &count, &out, sizeof(out));
+    }
+    Add(chunks, &count, model->geometry, model->geometryBytes);
+    for (uint32_t i = 0; i < model->textureCount; i++)
+        Add(chunks, &count, model->textures[i].packed, model->textures[i].packedBytes);
+
+    char path[160];
+    PortPlayerCachePath(path, sizeof(path), dir, key, keyBytes);
+    mkdir(parent, 0755);
+    if (PortColCacheWrite(dir, path, Layout(), chunks, count, fileBytes) != PORT_COLCACHE_OK)
+        return false;
+    Evict(dir, strrchr(path, '/') + 1, limit);
+    return true;
+}
+
+uint32_t PortPlayerCacheSourceBytes(const char *path)
+{
+    struct stat info;
+#ifdef __3DS__
+    if (stat(ResolvePath(path).c_str(), &info) != 0)
+#else
+    if (stat(path, &info) != 0)
+#endif
+        return 0;
+    return (uint32_t)info.st_size;
+}
+
+void PortPlayerCacheReport(const char *detail)
+{
+#ifdef __3DS__
+    PortDiagEvent("player cache", detail);
+#else
+    (void)detail;
+#endif
+}
+
+uint32_t PortPlayerCacheMicroseconds()
+{
+#ifdef __3DS__
+    return (uint32_t)(svcGetSystemTick() * 1000000ull / SYSCLOCK_ARM11);
+#else
+    return 0;
+#endif
+}

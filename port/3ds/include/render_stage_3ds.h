@@ -46,6 +46,25 @@ enum PortRenderStage {
     PORT_RENDER_TEXT,
     // DoRWStuffEndOfFrame up to the present
     PORT_RENDER_END,
+    // task-6.69: 2D stages, on their own log line
+    // Im2D submission in the port, inside any stage
+    PORT_RENDER_IM2D,
+    // CHud::Draw parts
+    PORT_RENDER_HUD_CROSS,
+    PORT_RENDER_HUD_INFO,
+    PORT_RENDER_HUD_WANTED,
+    PORT_RENDER_HUD_VEHICLE,
+    PORT_RENDER_HUD_TIMERS,
+    // 3D markers, script text and menus
+    PORT_RENDER_HUD_SCRIPT,
+    // Help text and subtitles
+    PORT_RENDER_HUD_HELP,
+    // Odd job, passed, failed, busted, wasted
+    PORT_RENDER_HUD_BIG,
+    // Render2dStuff around CHud::Draw: replay, pickups, radio, messages
+    PORT_RENDER_MESSAGES,
+    // CHud::DrawAfterFade and its messages
+    PORT_RENDER_AFTER_FADE,
     PORT_RENDER_STAGES
 };
 
