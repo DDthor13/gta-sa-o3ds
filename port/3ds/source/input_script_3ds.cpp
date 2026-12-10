@@ -35,7 +35,7 @@ const CommandName commandNames[] = {
     {"warp", PORT3DS_SCRIPT_WARP}, {"look", PORT3DS_SCRIPT_LOOK},   {"snap", PORT3DS_SCRIPT_SNAP},
     {"time", PORT3DS_SCRIPT_TIME}, {"weather", PORT3DS_SCRIPT_WEATHER}, {"vlod", PORT3DS_SCRIPT_VEHICLE_LOD},
     {"vwheels", PORT3DS_SCRIPT_VEHICLE_WHEELS}, {"sweep", PORT3DS_SCRIPT_SWEEP},
-    {"wsets", PORT3DS_SCRIPT_WHEEL_SETS}, {"quit", PORT3DS_SCRIPT_QUIT},
+    {"wsets", PORT3DS_SCRIPT_WHEEL_SETS}, {"parts", PORT3DS_SCRIPT_COMMAND_PARTS}, {"quit", PORT3DS_SCRIPT_QUIT},
 };
 
 struct ButtonName
@@ -154,6 +154,7 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         break;
     case PORT3DS_SCRIPT_VEHICLE_WHEELS:
     case PORT3DS_SCRIPT_WHEEL_SETS:
+    case PORT3DS_SCRIPT_COMMAND_PARTS:
         if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
             return false;
         break;

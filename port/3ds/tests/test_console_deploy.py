@@ -4005,6 +4005,26 @@ class ScriptTests(DeployCase):
         }.items():
             check(self.script(data))
 
+    def test_snap_labels_fit_the_game(self):
+        accepted = b"0 snap " + b"a" * 15 + b"\n"
+        self.assertEqual(console_deploy.read_script(self.script(accepted)), (accepted, 1))
+        refused = b"0 -\n10 snap " + b"a" * 16 + b"\n"
+        with self.assertRaises(console_deploy.ConfigError) as caught:
+            console_deploy.read_script(self.script(refused))
+        self.assertIn("script line 2", str(caught.exception))
+
+    def test_sweep_labels_fit_the_game(self):
+        accepted = b"0 sweep 1 2 3 " + b"a" * 15 + b"\n"
+        self.assertEqual(console_deploy.read_script(self.script(accepted)), (accepted, 1))
+        refused = b"0 -\n10 sweep 1 2 3 " + b"a" * 16 + b"\n"
+        with self.assertRaises(console_deploy.ConfigError) as caught:
+            console_deploy.read_script(self.script(refused))
+        self.assertIn("script line 2", str(caught.exception))
+
+    def test_snap_dash_means_no_label(self):
+        accepted = b"0 snap -\n"
+        self.assertEqual(console_deploy.read_script(self.script(accepted)), (accepted, 1))
+
     def test_steps_count_only_lines_with_fields(self):
         self.assertEqual(console_deploy.read_script(self.script(b"# a\n\n0 -\n  \t 10 A # b\n"))[1], 2)
         self.assertEqual(console_deploy.read_script(self.script(b""))[1], 0)

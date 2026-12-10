@@ -454,6 +454,35 @@ bool im2dEnabled = true;
 bool im2dBuffer = true;
 // The compare alternates Im2D paths, not world ones
 bool compareIm2D;
+// task-6.99: the command list in parts
+// - enabled: switch; frame: this frame's mode
+// - flushed: ring bytes the parts flushed
+// - firstTick: the first part's submission
+struct CommandParts {
+    bool enabled;
+    bool frame;
+    int count;
+    unsigned nextDraws;
+    size_t flushed;
+    unsigned long long firstTick;
+    bool clashLogged;
+};
+CommandParts parts;
+// The compare alternates parts, not world paths
+bool compareParts;
+// task-6.99: first part after these world draws
+// - then one every step, at most the maximum
+const unsigned PARTS_FIRST_DRAWS = 48;
+const unsigned PARTS_STEP_DRAWS = 192;
+const int PARTS_MAX = 6;
+// GX queue entries kept free for the frame end
+// - final list, display transfer, two spare
+const int PARTS_QUEUE_RESERVE = 4;
+// The frame-begin clear colour, RGBA
+const u32 BEGIN_CLEAR_COLOUR = 0x000000ff;
+// task-6.99: the frame's draws, order hashed
+u32 frameDrawOrder;
+unsigned frameDrawCount;
 // Units citro3d holds a texture for
 u8 boundUnits;
 // BufInfo_Init's base: buffer offsets count from it
@@ -798,14 +827,24 @@ void LogCompareHash()
         }
         snprintf(strips + strip * 9, 10, "%08lx%s", (unsigned long)part, strip < STRIPS - 1 ? "," : "");
     }
-    char detail[160];
+    // task-6.99: superseded, room for draws and parts
+    // char detail[160];
+    char detail[224];
     // task-6.69: superseded, world paths only
     // snprintf(detail, sizeof(detail), "frame=%d path=%s hash=%08lx strips=%s", compare.pendingLabel,
     //          compare.pendingDirect ? "direct" : "citro3d", (unsigned long)hash, strips);
-    const char *path = compareIm2D ? (compare.pendingDirect ? "buffer" : "immediate")
-                                   : (compare.pendingDirect ? "direct" : "citro3d");
-    snprintf(detail, sizeof(detail), "frame=%d path=%s hash=%08lx strips=%s", compare.pendingLabel, path,
-             (unsigned long)hash, strips);
+    // task-6.99: superseded, no parts compare
+    // const char *path = compareIm2D ? (compare.pendingDirect ? "buffer" : "immediate")
+    //                                : (compare.pendingDirect ? "direct" : "citro3d");
+    const char *path = compareParts  ? (compare.pendingDirect ? "parts" : "whole")
+                       : compareIm2D ? (compare.pendingDirect ? "buffer" : "immediate")
+                                     : (compare.pendingDirect ? "direct" : "citro3d");
+    // task-6.99: superseded, no draw order
+    // snprintf(detail, sizeof(detail), "frame=%d path=%s hash=%08lx strips=%s", compare.pendingLabel, path,
+    //          (unsigned long)hash, strips);
+    snprintf(detail, sizeof(detail), "frame=%d path=%s hash=%08lx strips=%s draws=%u order=%08lx parts=%d",
+             compare.pendingLabel, path, (unsigned long)hash, strips, frameDrawCount, (unsigned long)frameDrawOrder,
+             parts.count);
     PortDiagEvent("draw compare", detail);
 }
 
@@ -825,13 +864,32 @@ void BeginDirectFrame()
     compare.pendingLabel = compare.label;
     // task-6.69: superseded, world paths only
     // direct.frame = (compare.set ? compare.direct : direct.enabled) && !direct.refused;
-    bool worldCompare = compare.set && !compareIm2D;
+    // task-6.99: superseded, no parts compare
+    // bool worldCompare = compare.set && !compareIm2D;
+    bool worldCompare = compare.set && !compareIm2D && !compareParts;
     direct.frame = (worldCompare ? compare.direct : direct.enabled) && !direct.refused;
     im2dBuffer = compare.set && compareIm2D ? compare.direct : im2dEnabled;
+    // task-6.99: this frame's parts, from the start
+    parts.frame = compare.set && compareParts ? compare.direct : parts.enabled;
+    parts.count = 0;
+    parts.nextDraws = PARTS_FIRST_DRAWS;
+    parts.flushed = 0;
+    frameDrawOrder = 2166136261u;
+    frameDrawCount = 0;
     compare.set = false;
     direct.stageValid = 0;
     direct.bufferValid = false;
     direct.lost = false;
+}
+
+// task-6.99: one draw into the order hash
+// - primitive, count and its data
+void NoteDraw(u32 primitive, u32 count, const void *data)
+{
+    const u32 words[3] = {primitive, count, (u32)data};
+    for (int i = 0; i < 3; i++)
+        frameDrawOrder = (frameDrawOrder ^ words[i]) * 16777619u;
+    frameDrawCount++;
 }
 
 void BindTexture(int unit, C3D_Tex *texture);
@@ -2422,6 +2480,7 @@ RwBool SubmitIndexed(RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32
     // C3D_ImmDrawEnd();
     DrawIm2D(type, vertices, indices, numIndices);
     PortCountersDraw(PrimitiveType(type), (unsigned)numIndices, (unsigned)numIndices, true);
+    NoteDraw(PrimitiveType(type), (u32)numIndices, state.texture);
     return TRUE;
 }
 
@@ -2452,6 +2511,7 @@ RwBool SubmitPrimitive(RwPrimitiveType type, RwIm2DVertex *vertices, RwInt32 num
     // C3D_ImmDrawEnd();
     DrawIm2D(type, vertices, NULL, numVertices);
     PortCountersDraw(PrimitiveType(type), (unsigned)numVertices, (unsigned)numVertices, true);
+    NoteDraw(PrimitiveType(type), (u32)numVertices, state.texture);
     return TRUE;
 }
 
@@ -3031,6 +3091,54 @@ void PortRenderCompareFrame(int label, bool directPath)
     compare.set = true;
     compare.label = label;
     compare.direct = directPath;
+}
+
+// task-6.99: parts from the next frame on
+void PortRenderSetCommandParts(bool enabled)
+{
+    parts.enabled = enabled;
+}
+
+void PortRenderCompareParts(bool enabled)
+{
+    compareParts = enabled;
+}
+
+// task-6.99: the list so far to the GPU
+// - called between entities: no half-written data
+// - first part starts the queue citro3d holds
+// - not with a filter quad pending: it would split
+void PortRenderPartPoint()
+{
+    if (!parts.frame || !frameActive || frameStats.draws < parts.nextDraws || parts.count >= PARTS_MAX ||
+        colourFilter.pending)
+        return;
+    gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
+    if (queue->numEntries + PARTS_QUEUE_RESERVE > queue->maxEntries)
+        return;
+    // Skin jobs still on core 2: a later entity
+    // - half a step late: main thread finishes them
+    if (!PortSkinJobsDrawnDone() && frameStats.draws < parts.nextDraws + PARTS_STEP_DRAWS / 2)
+        return;
+    unsigned long long start = PortCountersNow();
+    // Direct draws: the split flushes the framebuffer
+    // - direct writes follow gpuCmdBuf: path stays
+    if (direct.active && direct.drawn) {
+        __C3D_Context.flags |= BIT(1);
+        direct.drawn = false;
+    }
+    PortSkinJobsJoinDrawn();
+    FlushForGpu(transientBuffer + parts.flushed, transientUsed - parts.flushed);
+    parts.flushed = transientUsed;
+    // Blanket mode: the whole heap, per part
+    PortGpuFrameFlush();
+    C3D_FrameSplit(GX_CMDLIST_FLUSH);
+    if (!parts.count) {
+        gxCmdQueueRun(queue);
+        parts.firstTick = start;
+    }
+    parts.count++;
+    parts.nextDraws = frameStats.draws + PARTS_STEP_DRAWS;
 }
 
 bool PortRenderWorldReady()
@@ -3711,6 +3819,7 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     frameStats.vertices += mesh.numVertices;
     frameStats.indices += mesh.numIndices;
     PortCountersDraw(mesh.primitive, mesh.numIndices, mesh.numVertices, false);
+    NoteDraw(mesh.primitive, mesh.numIndices, mesh.indices);
     return true;
 }
 
@@ -4086,7 +4195,9 @@ RwBool RasterShow(void *, void *, RwInt32)
         // task-6.46: citro3d ends the frame
         ExitDirect();
         // Im3D data, before any draw executes
-        FlushForGpu(transientBuffer, transientUsed);
+        // task-6.99: superseded, parts flushed their share
+        // FlushForGpu(transientBuffer, transientUsed);
+        FlushForGpu(transientBuffer + parts.flushed, transientUsed - parts.flushed);
         ReportScene();
         // task-8.5: command bytes and frame end time
         size_t commandBytes = (size_t)(C3D_GetCmdBufUsage() * GX_COMMAND_BUFFER_BYTES);
@@ -4097,6 +4208,14 @@ RwBool RasterShow(void *, void *, RwInt32)
         unsigned long long latch = PortCountersNow();
         WaitPresentLatched();
         unsigned long long latched = PortCountersNow();
+        // task-6.99: parts out, first one's lead
+        PortCountersParts((unsigned)parts.count, parts.count ? latched - parts.firstTick : 0);
+        // task-6.99: a drained queue stops: frame end as before
+        // - else adds restart it ahead of the swap request
+        // - running: the adds wait behind the parts
+        // - drained stays drained: only this thread queues
+        if (parts.count && gxCmdQueueWait(&__C3D_Context.gxQueue, 0))
+            gxCmdQueueStop(&__C3D_Context.gxQueue);
         // GSP flushes the command list itself
         C3D_FrameEnd(GX_CMDLIST_FLUSH);
         // task-6.32: superseded, no present wait
@@ -4150,7 +4269,7 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         frameActive = true;
         InvalidateNativeState();
         BeginDirectFrame();
-        C3D_RenderTargetClear(topTarget, C3D_CLEAR_ALL, 0x000000ff, 0);
+        C3D_RenderTargetClear(topTarget, C3D_CLEAR_ALL, BEGIN_CLEAR_COLOUR, 0);
         // The GPU finished reading the ring
         transientUsed = 0;
         frameMeshBytes = 0;
@@ -4187,6 +4306,16 @@ RwBool CameraClear(void *, void *colorIn, RwInt32 mode)
     C3D_ClearBits bits = C3D_CLEAR_ALL;
     if (!(mode & rwCAMERACLEARIMAGE))
         bits = C3D_CLEAR_DEPTH;
+    // task-6.99: after a part a fill runs late
+    // - a frame's fills run before its one list
+    // - depth or begin colour then: no change
+    if (parts.count) {
+        if ((bits & C3D_CLEAR_COLOR) && clearColor != BEGIN_CLEAR_COLOUR && !parts.clashLogged) {
+            parts.clashLogged = true;
+            PortDiagEvent("command parts", "colour clear after a part skipped");
+        }
+        return TRUE;
+    }
     C3D_RenderTargetClear(topTarget, bits, clearColor, 0);
     return TRUE;
 }

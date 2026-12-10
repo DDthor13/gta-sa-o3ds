@@ -1,0 +1,77 @@
+# Test input script: the command list whole and in parts, in turn.
+# Console session: one start covers both modes, no switch file.
+# Use: emulator-run.py --until-control --hold 140 --input-script FILE
+# Five headings of 600 to 1,150 draws in the emulator, 12:00: settle
+# 6 s after a warp, 4 s after a turn, then four 5 s snaps in the
+# order parts on, off, off, on (PLACE.HEADING.on1, off1, off2, on2).
+# Ends with quit, 126 s after player control.
+0      -
+10     weather 1
+20     time 12:00
+30     warp 2267 -1171 0
+6010   time 12:00
+6020   parts 1
+6030   snap -
+11010  snap ls.0.on1
+11020  parts 0
+16000  snap ls.0.off1
+16010  parts 0
+20990  snap ls.0.off2
+21000  parts 1
+25980  snap ls.0.on2
+25990  parts 0
+26000  time 12:00
+26010  look 180
+29990  time 12:00
+30000  parts 1
+30010  snap -
+34990  snap ls.180.on1
+35000  parts 0
+39980  snap ls.180.off1
+39990  parts 0
+44970  snap ls.180.off2
+44980  parts 1
+49960  snap ls.180.on2
+49970  parts 0
+49980  weather 5
+49990  time 12:00
+50000  warp -1753 905 0 24
+55980  time 12:00
+55990  parts 1
+56000  snap -
+60980  snap sf.0.on1
+60990  parts 0
+65970  snap sf.0.off1
+65980  parts 0
+70960  snap sf.0.off2
+70970  parts 1
+75950  snap sf.0.on2
+75960  parts 0
+75970  weather 10
+75980  time 12:00
+75990  warp 2030 1340 0
+81970  time 12:00
+81980  parts 1
+81990  snap -
+86970  snap lv.0.on1
+86980  parts 0
+91960  snap lv.0.off1
+91970  parts 0
+96950  snap lv.0.off2
+96960  parts 1
+101940 snap lv.0.on2
+101950 parts 0
+101960 time 12:00
+101970 look 180
+105950 time 12:00
+105960 parts 1
+105970 snap -
+110950 snap lv.180.on1
+110960 parts 0
+115940 snap lv.180.off1
+115950 parts 0
+120930 snap lv.180.off2
+120940 parts 1
+125920 snap lv.180.on2
+125930 parts 0
+125940 quit

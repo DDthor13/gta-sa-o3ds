@@ -29,6 +29,9 @@ const char DRAW_COMPARE_MARKER[] = "sdmc:/3ds/gtasa/user/draw-compare";
 // task-6.69: Im2D through immediate mode; compares of both
 const char IM2D_IMMEDIATE_MARKER[] = "sdmc:/3ds/gtasa/user/im2d-immediate";
 const char IM2D_COMPARE_MARKER[] = "sdmc:/3ds/gtasa/user/im2d-compare";
+// task-6.99: command list in parts; compares of both
+const char COMMAND_PARTS_MARKER[] = "sdmc:/3ds/gtasa/user/command-parts";
+const char PARTS_COMPARE_MARKER[] = "sdmc:/3ds/gtasa/user/parts-compare";
 // task-8.9: port threads stay on core 0
 const char CORE0_ONLY_MARKER[] = "sdmc:/3ds/gtasa/user/core0-only";
 // task-6.43: skinning inline, or jobs checked
@@ -386,6 +389,18 @@ bool PortTestIm2DImmediateRequested()
 bool PortTestIm2DCompareRequested()
 {
     return access(IM2D_COMPARE_MARKER, F_OK) == 0;
+}
+
+// task-6.99: the command list in parts
+bool PortTestCommandPartsRequested()
+{
+    return access(COMMAND_PARTS_MARKER, F_OK) == 0;
+}
+
+// task-6.99: frozen frames, whole and in parts
+bool PortTestPartsCompareRequested()
+{
+    return access(PARTS_COMPARE_MARKER, F_OK) == 0;
 }
 
 bool PortTestStreamLegacyRequested()

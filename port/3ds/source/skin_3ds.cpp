@@ -1104,6 +1104,37 @@ void PortSkinJobsQueued()
     PortCountersAdd(PORT_COST_SKIN, kickStart);
 }
 
+// task-6.99: every drawn job done, no wait
+bool PortSkinJobsDrawnDone()
+{
+    if (!batchOpen || joinAtDraw)
+        return true;
+    for (int i = 0; i < queue.used; i++) {
+        if (jobs[i].joined && queue.state[i] != PORT_SKIN_JOB_DONE)
+            return false;
+    }
+    return true;
+}
+
+// task-6.99: drawn jobs complete, the batch stays
+// - as PortSkinJobsEnd: main from the top down
+// - undrawn jobs stay queued for the worker
+void PortSkinJobsJoinDrawn()
+{
+    if (!batchOpen || joinAtDraw)
+        return;
+    u64 start = svcGetSystemTick();
+    u64 waited = 0;
+    unsigned inlined = jobLog.inlined;
+    for (int i = queue.used - 1; i >= 0; i--) {
+        if (jobs[i].joined)
+            Complete(jobs[i], waited);
+    }
+    jobLog.waitTicks += waited;
+    if (waited || jobLog.inlined != inlined)
+        PortCountersAdd(PORT_COST_SKIN, start);
+}
+
 void PortSkinJobsEnd()
 {
     if (!batchOpen)
