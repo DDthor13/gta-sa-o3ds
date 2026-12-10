@@ -102,6 +102,9 @@ const size_t MAX_DEFERRED_RELEASE_BYTES = 2 * 1024 * 1024;
 // - 2 blanks of the 60 Hz top screen: 30 per second
 // - RsGlobal.maxFPS, PC's limiter rate
 const u32 FRAME_VBLANKS = 2;
+// task-6.108: blanks per frame now
+// - 1 for the title: the PC's 60 Hz fades
+u32 frameVBlanks = FRAME_VBLANKS;
 // Blank waits for a latched present, at most
 const int MAX_PRESENT_WAITS = 3;
 const RwUInt32 D3DFMT_A8R8G8B8 = 21;
@@ -4209,7 +4212,9 @@ void PaceFrame()
         s64 lateTicks = late && blankAnchored ? (s64)entered - SlotDeadlineTick() : 0;
         PortCountersSlot(late, lateTicks > 0 ? (unsigned long long)lateTicks : 0);
     }
-    if (!framePaced || (s32)(now - nextFrameVBlank) > (s32)FRAME_VBLANKS)
+    // task-6.108: superseded fixed blanks per frame
+    // if (!framePaced || (s32)(now - nextFrameVBlank) > (s32)FRAME_VBLANKS)
+    if (!framePaced || (s32)(now - nextFrameVBlank) > (s32)frameVBlanks)
         nextFrameVBlank = now;
     // As C3D_FrameSync: vblank callback runs before the wake
     bool waited = false;
@@ -4222,7 +4227,9 @@ void PaceFrame()
         blankAnchorCount = C3D_FrameCounter(0);
         blankAnchored = true;
     }
-    nextFrameVBlank += FRAME_VBLANKS;
+    // task-6.108: superseded fixed blanks per frame
+    // nextFrameVBlank += FRAME_VBLANKS;
+    nextFrameVBlank += frameVBlanks;
     framePaced = true;
 }
 
@@ -4807,4 +4814,10 @@ unsigned int PortStreamSlotDeadlineUs()
 unsigned int PortStreamPaceUs()
 {
     return (unsigned int)(paceEnteredTick / (SYSCLOCK_ARM11 / 1000000));
+}
+
+// task-6.108: the title's frames at every blank
+void PortTitleFramePacing(bool title)
+{
+    frameVBlanks = title ? 1 : FRAME_VBLANKS;
 }
