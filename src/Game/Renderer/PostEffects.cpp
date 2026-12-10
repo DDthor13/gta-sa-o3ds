@@ -1,5 +1,6 @@
 #include "PostEffects.h"
 #ifdef PLATFORM_3DS
+#include "raster_texels_3ds.h"
 #include "repeatable_3ds.h"
 #endif
 #include "../RwStuff/handy.h"
@@ -1867,14 +1868,71 @@ static time_t GrainClock()
     return time(NULL);
 }
 
+#ifdef PLATFORM_3DS
+// task-8.54: Grain's noise straight into the stored texels
+// - same seeds and numbers, same texels as unlocking
+// - no lock, CPU copy or conversion pass
+// - rand inline: crt.c's gtasa_rand generator
+// - the thread's seed ends where rand would leave it
+// - false: the texture needs the lock
+static bool GrainUpdateTexels(RwRaster *raster, Int32 &grainSeed)
+{
+    PortRasterTexels texels;
+    if (!PortRasterTexelsGet(raster, &texels) || texels.width != GRAIN_RASTER_SIZE ||
+        texels.height != GRAIN_RASTER_SIZE)
+        return false;
+    RwUInt16 gray[256];
+    for (Int32 value = 0; value < 256; value++)
+        gray[value] = PortRasterGrayTexel(texels, (RwUInt8)value);
+    RwUInt16 columns[GRAIN_RASTER_SIZE];
+    for (RwUInt32 x = 0; x < GRAIN_RASTER_SIZE; x++)
+        columns[x] = (RwUInt16)PortRasterTexelColumn(x);
+    RwUInt32 count = 0;
+    // task-8.16: no count kept between updates
+    if (PortRepeatable())
+        grainSeed = 0;
+    srand((unsigned int)(GrainClock() + CTimer::GetTimeInMilliseconds()));
+    unsigned int seed = CTimer::GetCurrentTimeInMilleseconds();
+    for (RwUInt32 y = 0; y < GRAIN_RASTER_SIZE; y++)
+    {
+        RwUInt16 *row = texels.texels + PortRasterTexelRow(texels, y);
+        for (RwUInt32 x = 0; x < GRAIN_RASTER_SIZE; x++)
+        {
+            if (++count >= 100)
+            {
+                count = 0;
+                grainSeed++;
+                seed = (unsigned int)(GrainClock() + grainSeed + CTimer::GetTimeInMilliseconds());
+            }
+            // gtasa_rand's step; the low byte of its number
+            seed = seed * 214013u + 2531011u;
+            row[columns[x]] = gray[(seed >> 16) & 0xff];
+        }
+    }
+    srand(seed);
+    PortRasterTexelsWritten(raster);
+    return true;
+}
+#endif
+
 // PC's grain, where Android's is empty: m_pGrainRaster, refilled with noise when update is set, tiled over the screen
 void CPostEffects::Grain(int32 strengthMask, bool update)
 {
     static Int32 grainSeed;  // not Android's name: its Grain is empty
 
+#ifdef PLATFORM_3DS
+    // task-8.54: in place when the texture allows
+    if (update && GrainUpdateTexels(m_pGrainRaster, grainSeed))
+        update = false;
+#endif
     if (update)
     {
+#ifdef PLATFORM_3DS
+        // task-8.54: every byte is rewritten: no readback
+        RwUInt8 *pPixels = RwRasterLock(m_pGrainRaster, 0, rwRASTERLOCKWRITE | rwRASTERLOCKNOFETCH);
+#else
         RwUInt8 *pPixels = RwRasterLock(m_pGrainRaster, 0, rwRASTERLOCKWRITE);
+#endif
         RwUInt32 count = 0;
 #ifdef PLATFORM_3DS
         // task-8.16: no count kept between updates
