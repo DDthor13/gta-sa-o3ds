@@ -16,6 +16,14 @@ enum PortStartupWait {
 };
 
 // task-6.91: in every build
+// A stdio file read in 32 KiB card reads
+// - before its first read; four files at a time
+// - main thread; others read as before
+// - the port owns the buffer: stdio's own frees
+//   with newlib's free, not the wrapped one
+void PortReadBuffered(void *file);
+// After that file's close: frees its buffer
+void PortReadBufferedEnd(void *file);
 // Logo and title fades end once a button is pressed
 // - true from the press on, for every later fade
 bool PortSplashSkip();

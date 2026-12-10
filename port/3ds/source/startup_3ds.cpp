@@ -3,19 +3,75 @@
 #include <3ds.h>
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "diagnostics_3ds.h"
 
 namespace {
 
-// task-6.91: buttons that skip the fades; not the touch screen
+// task-6.91: stdio's default reads 1 KiB a call
+const size_t READ_BUFFER_BYTES = 32 * 1024;
+// Buttons that skip the fades; not the touch screen
 const u32 SPLASH_SKIP_KEYS = KEY_A | KEY_B | KEY_X | KEY_Y | KEY_L | KEY_R | KEY_ZL | KEY_ZR | KEY_START |
                              KEY_SELECT | KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT;
 
+// Files buffered at once; more read as before
+const int READ_BUFFERS = 4;
+
 bool splashSkip;
 
+// One buffered file and its buffer
+struct ReadBuffer {
+    void *file;
+    char *buffer;
+};
+
+ReadBuffer readBuffers[READ_BUFFERS];
+
 }  // namespace
+
+void PortReadBuffered(void *file)
+{
+    // Main thread only; the table has no lock
+    if (!file || threadGetCurrent() != NULL)
+        return;
+    for (int i = 0; i < READ_BUFFERS; i++) {
+        ReadBuffer &slot = readBuffers[i];
+        if (slot.file)
+            continue;
+        slot.buffer = static_cast<char *>(malloc(READ_BUFFER_BYTES));
+        if (!slot.buffer)
+            return;
+        FILE *stream = static_cast<FILE *>(file);
+        if (setvbuf(stream, slot.buffer, _IOFBF, READ_BUFFER_BYTES) != 0) {
+            free(slot.buffer);
+            slot.buffer = NULL;
+            return;
+        }
+        // Seeks inside the buffer stay free
+        // - setvbuf turns that off for a size not st_blksize
+        // - refills start on 32 KiB boundaries
+        stream->_flags = (stream->_flags & ~__SNPT) | __SOPT;
+        stream->_blksize = READ_BUFFER_BYTES;
+        slot.file = file;
+        return;
+    }
+}
+
+void PortReadBufferedEnd(void *file)
+{
+    if (threadGetCurrent() != NULL)
+        return;
+    for (int i = 0; i < READ_BUFFERS; i++) {
+        ReadBuffer &slot = readBuffers[i];
+        if (!file || slot.file != file)
+            continue;
+        free(slot.buffer);
+        slot.file = NULL;
+        slot.buffer = NULL;
+    }
+}
 
 bool PortSplashSkip()
 {

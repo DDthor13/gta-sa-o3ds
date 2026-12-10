@@ -735,8 +735,17 @@ void CJoySticks::ClearJoyInfo(int index)
 char *InitUserDirectories()
 {
     snprintf(userPath, sizeof(userPath), "%s", PortGameUserDirectory());
-    PortMakeUserDirectories();
-    PortPersistRecoverUserFiles();
+    // task-6.91: superseded, on every call
+    // PortMakeUserDirectories();
+    // PortPersistRecoverUserFiles();
+    // Once a run; the game calls this often
+    // - a later save recovers its own file first
+    static bool prepared;
+    if (!prepared) {
+        prepared = true;
+        PortMakeUserDirectories();
+        PortPersistRecoverUserFiles();
+    }
     return userPath;
 }
 

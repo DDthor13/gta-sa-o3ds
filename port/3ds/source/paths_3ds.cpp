@@ -80,6 +80,9 @@ DirectoryCache directoryCache[MAX_CACHED_DIRECTORIES];
 size_t directoryCacheSize;
 size_t directoryEntryCount;
 bool directoryCacheSaturated;
+// task-6.91: folders a walk matched, by path
+// - missing files skip the per-folder existence checks
+DirectoryEntries matchedFolders;
 
 std::string JoinPath(const std::string &folder, const std::string &name)
 {
@@ -171,10 +174,12 @@ DirectoryCache *CacheDirectory(const std::string &folder)
     return cached;
 }
 
-std::string MatchComponent(const std::string &folder, const std::string &name)
+std::string MatchComponent(const std::string &folder, const std::string &name, bool checkDirect = true)
 {
     std::string direct = JoinPath(folder, name);
-    if (access(direct.c_str(), F_OK) == 0 || name == "..")
+    // task-6.91: superseded, checked when known missing
+    // if (access(direct.c_str(), F_OK) == 0 || name == "..")
+    if (name == ".." || (checkDirect && access(direct.c_str(), F_OK) == 0))
         return name;
 
     // task-6.2: superseded
@@ -204,14 +209,10 @@ void MakeDirectory(const char *path)
     mkdir(native.c_str(), 0755);
 }
 
-}  // namespace
-
-std::string ResolvePath(const char *path)
+// A normalized path's components matched by case
+// - callers have found the path as given missing
+std::string ResolveComponents(const std::string &text)
 {
-    std::string text = NormalizePath(path);
-    if (text.empty() || access(text.c_str(), F_OK) == 0)
-        return text;
-
     std::string resolved;
     size_t start = 0;
     if (text[0] == '/') {
@@ -229,11 +230,61 @@ std::string ResolvePath(const char *path)
         if (end == std::string::npos)
             end = text.size();
         std::string part = text.substr(start, end - start);
-        if (!part.empty())
-            resolved = JoinPath(resolved, MatchComponent(resolved, part));
+        if (!part.empty() && end < text.size()) {
+            // A folder: matched once per run
+            std::string folder = text.substr(0, end);
+            DirectoryEntries::const_iterator known = matchedFolders.find(folder);
+            if (known != matchedFolders.end())
+                resolved = known->second;
+            else {
+                resolved = JoinPath(resolved, MatchComponent(resolved, part));
+                if (matchedFolders.size() < MAX_CACHED_DIRECTORIES)
+                    matchedFolders[folder] = resolved;
+            }
+        } else if (!part.empty()) {
+            // Folders as given: no second check
+            bool asGiven = JoinPath(resolved, part) == text;
+            resolved = JoinPath(resolved, MatchComponent(resolved, part, !asGiven));
+        }
         start = end + 1;
     }
     return resolved;
+}
+
+// Plain reads; writes keep the existence check
+bool ReadOnlyMode(const char *mode)
+{
+    return mode && mode[0] == 'r' && !strchr(mode, '+');
+}
+
+}  // namespace
+
+std::string ResolvePath(const char *path)
+{
+    std::string text = NormalizePath(path);
+    if (text.empty() || access(text.c_str(), F_OK) == 0)
+        return text;
+    return ResolveComponents(text);
+}
+
+// task-6.91: open as given, match case on failure
+// - an existing file costs one card open, not two
+// - a missing one skips the existence check and reopen
+FILE *PortOpenPath(const char *path, const char *mode)
+{
+    if (!ReadOnlyMode(mode))
+        return fopen(ResolvePath(path).c_str(), mode);
+    std::string text = NormalizePath(path);
+    FILE *file = fopen(text.c_str(), mode);
+    if (file || text.empty())
+        return file;
+    int error = errno;
+    std::string resolved = ResolveComponents(text);
+    if (resolved == text) {
+        errno = error;
+        return NULL;
+    }
+    return fopen(resolved.c_str(), mode);
 }
 
 const char *PortGameUserDirectory()
@@ -263,6 +314,11 @@ bool PortSelectDataDirectory(int *, char **)
 
 extern "C" int gtasa_chdir(const char *path)
 {
+    // task-6.91: superseded, existence check first
+    // return chdir(ResolvePath(path).c_str());
+    // As given first; the case walk on failure
+    if (chdir(NormalizePath(path).c_str()) == 0)
+        return 0;
     return chdir(ResolvePath(path).c_str());
 }
 

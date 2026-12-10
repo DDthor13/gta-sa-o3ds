@@ -215,7 +215,9 @@ int CdStreamOpen(const char *filename, bool)
             break;
     if (i == MAX_CDIMAGES)
         return 0;
-    FILE *file = gtasa_fopen(ResolvePath(filename).c_str(), "rb");
+    // task-6.91: superseded, resolved twice before the open
+    // FILE *file = gtasa_fopen(ResolvePath(filename).c_str(), "rb");
+    FILE *file = gtasa_fopen(filename, "rb");
     if (!file) {
         PortDiagFailure("cd open", filename, errno);
         return 0;

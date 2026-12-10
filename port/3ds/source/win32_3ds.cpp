@@ -20,6 +20,9 @@
 #undef mkdir
 #undef getcwd
 
+// task-6.91: opens without an existence check
+FILE *PortOpenPath(const char *path, const char *mode);
+
 namespace {
 
 enum HandleKind { HANDLE_FILE, HANDLE_THREAD, HANDLE_SEMAPHORE };
@@ -142,7 +145,9 @@ FileHandle *AsFile(HANDLE object)
 
 FILE *OpenNative(const char *name, const char *mode)
 {
-    FILE *file = fopen(name, mode);
+    // task-6.91: superseded, callers passed resolved paths
+    // FILE *file = fopen(name, mode);
+    FILE *file = PortOpenPath(name, mode);
     if (!file) {
         int error = errno;
         lastError = FromErrno(error);
@@ -322,7 +327,9 @@ HANDLE WINAPI CreateFileA(LPCSTR name, DWORD access, DWORD, LPSECURITY_ATTRIBUTE
     bool write = (access & GENERIC_WRITE) != 0;
     bool read = (access & GENERIC_READ) != 0 || !write;
     const char *mode = disposition == CREATE_ALWAYS ? (read ? "w+b" : "wb") : (write ? "r+b" : "rb");
-    FILE *file = OpenNative(ResolvePath(name).c_str(), mode);
+    // task-6.91: superseded, resolved before the open
+    // FILE *file = OpenNative(ResolvePath(name).c_str(), mode);
+    FILE *file = OpenNative(name, mode);
     return file ? new FileHandle(file) : INVALID_HANDLE_VALUE;
 }
 
