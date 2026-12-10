@@ -341,6 +341,46 @@ sdmc_directory=/private/assets/
         self.assertEqual([call.args[0].name for call in calls], ["log-01", "log-02", "jit"])
         self.assertEqual({call.args[1] for call in calls}, {(emulator_run.RPC_ADDRESS[0], port)})
 
+    # task-8.28: the hold ends at a log line, after that line's capture
+    def test_hold_ends_at_the_matching_log_line(self):
+        def marker(game):
+            game.write("[0] test switch: player control")
+
+        def first(game):
+            game.write("[1] test input: snap: a.0 clock=12:00")
+
+        def last(game):
+            game.write("[2] test input: snap: b.0 clock=12:00")
+
+        def after(game):
+            game.write("[3] test input: snap: c.0 clock=12:00")
+
+        port = emulator_run.RPC_ADDRESS[1] + 2
+        extra = {"capture_on": r"snap: \S+ ", "hold_until": r"snap: b\.0 ", "rpc_port": port}
+        result, _, _ = self.run_scripted_attempt([marker, first, last, after], hold=60, limit=400, extra=extra)
+        # the line after the matching one is not captured: the hold ended
+        self.assertEqual([c["name"] for c in result["log_captures"]], ["log-01", "log-02"])
+        self.assertTrue(result["log_captures"][1]["line"].endswith("snap: b.0 clock=12:00"))
+
+    def test_hold_until_option_is_checked(self):
+        elf = Path(self.temporary.name) / "game.elf"
+        rom = Path(self.temporary.name) / "game.3dsx"
+        for path in (elf, rom):
+            path.write_text("", encoding="utf-8")
+        app = Path(self.temporary.name) / "Azahar.app" / "Contents" / "MacOS"
+        app.mkdir(parents=True)
+        (app / "azahar").write_text("", encoding="utf-8")
+        base = ["emulator-run.py", "--profile", self.temporary.name, "--elf", str(elf), "--app",
+                str(app.parent.parent), "--output", str(emulator_run.ROOT / "build" / "3ds" / "emulator" / "unit"),
+                str(rom)]
+        with mock.patch.object(sys, "argv", base):
+            self.assertIsNone(emulator_run.parse_args().hold_until)
+        with mock.patch.object(sys, "argv", base + ["--hold-until", r"snap: b\.0 "]):
+            self.assertEqual(emulator_run.parse_args().hold_until, r"snap: b\.0 ")
+        with mock.patch.object(sys, "argv", base + ["--hold-until", "snap: (b"]), \
+                mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            emulator_run.parse_args()
+
     def run_scripted_attempt(self, steps, hold, limit=160, extra=None, stale=None):
         profile = Path(self.temporary.name) / "profile"
         sdmc = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.NATIVE_LOG.parent

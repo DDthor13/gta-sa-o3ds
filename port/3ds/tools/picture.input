@@ -1,0 +1,36 @@
+# Test input script for picture-compare.py: eight snaps over six places.
+# Use: emulator-run.py --repeatable --until-control --input-script FILE
+#      --capture-on 'test input: snap: \S+ '
+# A labelled snap waits for streaming, then freezes the game for the capture.
+# Los Santos start street, Grove Street, the Market and its park, Glen Park
+# and downtown carry lawn, vehicles, characters and far buildings.
+0      -
+10     weather 1   # Los Santos start street
+20     time 12:00
+30     warp 2267 -1171 0
+3030   snap ls-start.0
+3040   look 90
+6040   snap ls-start.90
+6050   weather 1   # Grove Street
+6060   time 12:00
+6070   warp 2495 -1687 0
+9070   snap grove.0
+9080   look 90
+12080  snap grove.90
+12090  weather 1   # Market
+12100  time 12:00
+12110  warp 872 -1160 0
+15110  snap market.0
+15120  weather 1   # Park north of the Market
+15130  time 12:00
+15140  warp 872 -1110 0
+18140  snap market-park.0
+18150  weather 1   # Glen Park
+18160  time 12:00
+18170  warp 1960 -1190 0
+21170  snap glen-park.0
+21180  weather 1   # downtown
+21190  time 12:00
+21200  warp 1480 -1640 0
+24200  snap ls-down.0
+24210  look 0
