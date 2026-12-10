@@ -928,6 +928,10 @@ void TestInputCommandUpdate()
             PortRenderSetCommandParts(step.args[0] != 0);
             PortDiagEvent("command parts", step.args[0] ? "on script" : "off script");
             break;
+        case PORT3DS_SCRIPT_STREAM_ORDER:
+            PortStreamSetReadOrder(step.args[0] != 0);
+            PortDiagEvent("stream order", step.args[0] ? "read script" : "alternate script");
+            break;
         case PORT3DS_SCRIPT_DRAW_PASS:
         case PORT3DS_SCRIPT_DRAW_DISTANCE:
         case PORT3DS_SCRIPT_MODEL_DETAIL:

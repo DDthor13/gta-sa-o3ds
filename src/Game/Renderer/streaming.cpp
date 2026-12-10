@@ -485,6 +485,11 @@ static const char *const gDictionaryStateName[] = {"none", "loaded", "requested"
 // The converting model's states, kept at its conversion's start
 // - a failed conversion requests it again, which rewrites them
 static uint8 gConvertStates;
+// task-8.56: issue order of each channel's read
+static uint32 gReadSerial;
+static uint32 gReadSerialOf[NUM_STREAMING_CHANNELS];
+// Channel converted first this frame, -1 outside
+static int32 gFirstConverted = -1;
 
 // A dictionary's state; ch: the model's channel
 static uint8 DictionaryStateOf(int32 txdIndex, int32 ch)
@@ -514,11 +519,14 @@ static uint8 DictionaryStateOf(int32 txdIndex, int32 ch)
 // task-8.47: with the path; ch: the channel it came in
 // - a model: its channel, KiB, dictionary states
 // - a dictionary: parent slot, pool KiB free, name key
+// task-8.56: a model: channel read and convert orders
+// - readOrder: reads in issue order, the other if loading
+// - convertOrder: this frame's order, sync outside it
 static void ReportConvertFailed(int32 index, int32 ch)
 {
     int32 dictionary = -1;
     bool loaded = false;
-    char more[128];
+    char more[160];
     more[0] = '\0';
     uint32 kib = CStreaming::ms_aInfoForModel[index].GetCdSize() * (CDSTREAM_SECTOR_SIZE / 1024);
     if (index < RESOURCE_ID_TXD)
@@ -526,9 +534,27 @@ static void ReportConvertFailed(int32 index, int32 ch)
         dictionary = CModelInfo::GetModelInfo(index)->GetTexDictionary();
         loaded = CTxdStore::GetTxd(dictionary) != NULL;
         uint8 states = gConvertStates;
-        snprintf(more, sizeof(more), "ch=%d kib=%u txdAtRequest=%s txdAtRead=%s txdNow=%s", (int)ch, (unsigned)kib,
-                 gDictionaryStateName[states & 15], gDictionaryStateName[states >> 4],
-                 gDictionaryStateName[DictionaryStateOf(dictionary + RESOURCE_ID_TXD, ch)]);
+        // task-8.56: superseded, without the channel orders
+        // snprintf(more, sizeof(more), "ch=%d kib=%u txdAtRequest=%s txdAtRead=%s txdNow=%s", (int)ch, (unsigned)kib,
+        //          gDictionaryStateName[states & 15], gDictionaryStateName[states >> 4],
+        //          gDictionaryStateName[DictionaryStateOf(dictionary + RESOURCE_ID_TXD, ch)]);
+        int32 other = 1 - ch;
+        char reads[16];
+        if (CStreaming::ChannelLoading(other))
+        {
+            bool otherFirst = (int32)(gReadSerialOf[other] - gReadSerialOf[ch]) < 0;
+            snprintf(reads, sizeof(reads), "ch%d,ch%d", (int)(otherFirst ? other : ch), (int)(otherFirst ? ch : other));
+        }
+        else
+            snprintf(reads, sizeof(reads), "ch%d", (int)ch);
+        char converts[16];
+        if (gFirstConverted == -1)
+            snprintf(converts, sizeof(converts), "sync");
+        else
+            snprintf(converts, sizeof(converts), "ch%d,ch%d", (int)gFirstConverted, (int)(1 - gFirstConverted));
+        snprintf(more, sizeof(more), "ch=%d kib=%u txdAtRequest=%s txdAtRead=%s txdNow=%s readOrder=%s convertOrder=%s",
+                 (int)ch, (unsigned)kib, gDictionaryStateName[states & 15], gDictionaryStateName[states >> 4],
+                 gDictionaryStateName[DictionaryStateOf(dictionary + RESOURCE_ID_TXD, ch)], reads, converts);
     }
     else if (index < RESOURCE_ID_COL)
         snprintf(more, sizeof(more), "ch=%d kib=%u parent=%d poolFreeKiB=%u key=%08x", (int)ch, (unsigned)kib,
@@ -782,6 +808,9 @@ void CStreaming::RetryLoadFile(int32 ch)
                 break;
         case STATUS_IDLE:
             CdStreamRead(ch, ms_pStreamingBuffer[ch], ms_channel[ch].loadStart, ms_channel[ch].loadSize);
+#ifdef PLATFORM_3DS
+            gReadSerialOf[ch] = ++gReadSerial;  // task-8.56
+#endif
             ms_channel[ch].status = STATUS_LOADING;
             ms_channel[ch].loadTime = -600;
             break;
@@ -2133,6 +2162,9 @@ void CStreaming::RequestModelStream(int32 ch)
         ms_channel[ch].currentLoading[i] = -1;
 
     CdStreamRead(ch, ms_pStreamingBuffer[ch], startPosn, totalSize);
+#ifdef PLATFORM_3DS
+    gReadSerialOf[ch] = ++gReadSerial;  // task-8.56
+#endif
 
     ms_channel[ch].status = STATUS_LOADING;
     ms_channel[ch].loadTime = 0;
@@ -2152,6 +2184,11 @@ int32 CStreaming::ChannelOf(int32 index)
             if (ms_channel[ch].currentLoading[i] == index)
                 return ch;
     return -1;
+}
+
+bool CStreaming::ChannelLoading(int32 ch)
+{
+    return ms_channel[ch].status == STATUS_LOADING;
 }
 
 // task-6.34: more textures of the dictionary in parts
@@ -2245,6 +2282,14 @@ void CStreaming::LoadRequestedModelsBounded(int32 &currentChannel)
     }
 
     int32 ch = currentChannel;
+    // task-8.56: the earlier read converts first
+    // - reads finish in issue order
+    // - a model's dictionary is in an earlier read
+    // - the order step 0 alternates, as the PC
+    if (PortStreamReadOrder() && ms_channel[ch].status == STATUS_LOADING &&
+        ms_channel[1 - ch].status == STATUS_LOADING && (int32)(gReadSerialOf[1 - ch] - gReadSerialOf[ch]) < 0)
+        ch = 1 - ch;
+    gFirstConverted = ms_channel[ch].status != STATUS_IDLE ? ch : 1 - ch;
     int32 resume = -1;
     if (ms_channel[ch].status != STATUS_IDLE && ProcessLoadingChannel(ch) && ms_channel[ch].status == STATUS_LOADING)
         resume = ch;
@@ -2252,6 +2297,7 @@ void CStreaming::LoadRequestedModelsBounded(int32 &currentChannel)
         ConvertTimeLeft() && ProcessLoadingChannel(1 - ch) && ms_channel[1 - ch].status == STATUS_LOADING)
         resume = 1 - ch;
     gConvertDeadlineUs = 0;
+    gFirstConverted = -1;
     // task-6.50: superseded with the frame target
     // gLastConvertUs = PortStreamUs() - start;
     gConvertEndUs = PortStreamUs();

@@ -33,6 +33,9 @@ unsigned int PortStreamPaceUs();
 // Test switch: CD order, unbounded conversion
 void PortStreamSetLegacy(bool legacy);
 bool PortStreamLegacy();
+// task-8.56: earlier read converts first, else alternate
+void PortStreamSetReadOrder(bool readOrder);
+bool PortStreamReadOrder();
 
 #ifdef GTASA_3DS_COUNTERS
 // Around one resource conversion

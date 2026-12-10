@@ -57,6 +57,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_FILL,
     // vprog N: world program, 0 start, 1 apart, 2 short
     PORT3DS_SCRIPT_WORLD_PROGRAM,
+    // task-8.56: order 0|1: channels alternate, or earlier read first
+    PORT3DS_SCRIPT_STREAM_ORDER,
     // task-5.13: quit: leave by the game's exit path
     PORT3DS_SCRIPT_QUIT,
 };
