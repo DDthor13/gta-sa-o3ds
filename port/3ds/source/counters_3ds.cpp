@@ -1084,7 +1084,7 @@ struct StageGroup {
      STAGE_BIT(PORT_UPDATE_VIS_SECTORS) | STAGE_BIT(PORT_UPDATE_VIS_LOD_SECTORS) | STAGE_BIT(PORT_UPDATE_VIS_DECIDE) |  \
      STAGE_BIT(PORT_UPDATE_VIS_SCREEN) | STAGE_BIT(PORT_UPDATE_VIS_OCCLUDED) | STAGE_BIT(PORT_UPDATE_VIS_ADD) |         \
      STAGE_BIT(PORT_UPDATE_VIS_REQUEST) | STAGE_BIT(PORT_UPDATE_VIS_CREATE) | STAGE_BIT(PORT_UPDATE_VIS_LOD) |          \
-     STAGE_BIT(PORT_UPDATE_VIS_EMPTY))
+     STAGE_BIT(PORT_UPDATE_VIS_EMPTY) | STAGE_BIT(PORT_UPDATE_VIS_OCC_AREA) | STAGE_BIT(PORT_UPDATE_VIS_OCC_CORNERS))
 
 const StageGroup STAGE_GROUPS[] = {
     {"st", STAGE_BIT(PORT_UPDATE_STREAM), PORT_FIGURE_UPDATE_STREAM},
@@ -1161,7 +1161,7 @@ const char *const STAGE_NAMES[PORT_UPDATE_STAGES] = {"other", "stream", "script"
                                               "ctlVeh", "ctlObj", "objLogic", "coll", "shift", "afterCol", "world",
                                               "cam",   "fx",     "fxMisc", "plants", "shadows", "water", "audio", "vis", "pre",
                                               "prep",  "occluders", "near", "far", "decide", "screen", "occluded", "add",
-                                              "request", "create", "lod", "empty"};
+                                              "request", "create", "lod", "empty", "occArea", "occCorners"};
 
 // task-6.52: ticks one side of a switch pair costs
 // - the empty part's ticks per entry; else one read
@@ -1186,8 +1186,12 @@ unsigned long long VisTicks(const Totals &t, int stage)
 // task-8.21: a label makes it a snap line
 void WriteVisLog(const Totals &t, const char *label = NULL)
 {
-    static const int SAMPLED[] = {PORT_UPDATE_VIS_DECIDE, PORT_UPDATE_VIS_SCREEN, PORT_UPDATE_VIS_OCCLUDED,
-                                  PORT_UPDATE_VIS_ADD, PORT_UPDATE_VIS_REQUEST};
+    // task-6.74: superseded, without the occlusion parts
+    // static const int SAMPLED[] = {PORT_UPDATE_VIS_DECIDE, PORT_UPDATE_VIS_SCREEN, PORT_UPDATE_VIS_OCCLUDED,
+    //                               PORT_UPDATE_VIS_ADD, PORT_UPDATE_VIS_REQUEST};
+    static const int SAMPLED[] = {PORT_UPDATE_VIS_DECIDE,      PORT_UPDATE_VIS_SCREEN,  PORT_UPDATE_VIS_OCCLUDED,
+                                  PORT_UPDATE_VIS_OCC_AREA,    PORT_UPDATE_VIS_OCC_CORNERS, PORT_UPDATE_VIS_ADD,
+                                  PORT_UPDATE_VIS_REQUEST};
     const int sampledCount = sizeof(SAMPLED) / sizeof(SAMPLED[0]);
     unsigned long long estimate[sampledCount];
     unsigned long long untimed = 0;
