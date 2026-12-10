@@ -369,6 +369,10 @@ void TestSkipUpdate()
                    CWorld::Players[0].PlayerState == CPlayerInfo::PLAYERSTATE_PLAYING && FindPlayerPed();
     testControlFrames = control ? testControlFrames + 1 : 0;
     if (testControlFrames == CONTROL_FRAMES && !testControlLogged) {
+        // task-6.91: table first, so the marker outlives rotation
+        // - the table's burst rotates the 32 KiB log
+        if (PortStartupOpen())
+            PortStartupReport();
         PortDiagEvent("test switch", "player control");
         testControlLogged = true;
         // task-7.9: script time starts here
