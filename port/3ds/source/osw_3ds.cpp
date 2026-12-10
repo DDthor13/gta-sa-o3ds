@@ -1426,7 +1426,8 @@ int main(int, char **)
     }
 
     PortStartupMark("settings and controls");
-    PortDiagScreenReset();
+    // task-5.15: superseded, the renderer keeps the lower screen
+    // PortDiagScreenReset();
     PortMemorySnapshot("renderer");
     RwRect rect = {0, 0, RsGlobal.screenWidth, RsGlobal.screenHeight};
     RsEventHandler(rsCAMERASIZE, &rect);

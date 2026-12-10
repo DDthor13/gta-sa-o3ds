@@ -211,7 +211,15 @@ void PortHeapGrantHalt()
                            "Press any button to exit."};
 
     // The diagnostics console may have set another format.
-    gfxInitDefault();
+    // task-5.15: superseded, BGR8 shown under the console's picture
+    // gfxInitDefault();
+    // task-5.15: the new format shows with the drawn picture
+    // - drawn into the back buffers, then presented
+    if (!gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL))
+        gfxInitDefault();
+    gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
+    gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
+    gfxSetDoubleBuffering(GFX_BOTTOM, true);
     u16 width = 0, height = 0;
     u8 *top = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &width, &height);
     memset(top, 0, (u32)width * height * HALT_BYTES_PER_PIXEL);

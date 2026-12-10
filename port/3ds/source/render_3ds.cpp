@@ -1577,7 +1577,12 @@ bool InitializeGraphics()
 {
     if (graphicsOpen)
         return true;
-    gfxInitDefault();
+    // task-5.15: superseded, BGR8 under the lower RGB565 picture
+    // gfxInitDefault();
+    // task-5.15: screens stay open from the diagnostics screen
+    // - top stays BGR8, lower screen keeps its format
+    if (!gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL))
+        gfxInitDefault();
     gfxSet3D(false);
     // task-6.1: superseded
     // if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE)) {

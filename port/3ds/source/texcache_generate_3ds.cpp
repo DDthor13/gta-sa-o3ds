@@ -286,6 +286,19 @@ void WorkerMain(void *argument)
     self.finished = true;
 }
 
+// task-5.15: BGR8 from the next present on
+// - libctru opened once: a second init shows BGR8
+//   under the lower screen's RGB565 picture
+// - frames go to the back buffers, then present
+void ScreensToBgr8()
+{
+    if (!gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL))
+        gfxInitDefault();
+    gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
+    gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
+    gfxSetDoubleBuffering(GFX_BOTTOM, true);
+}
+
 // The back buffer, cleared; NULL if not BGR8
 u8 *BeginFrame(gfxScreen_t screen, int width)
 {
@@ -790,9 +803,11 @@ bool PortTexCacheGenerate()
             PortDiagEvent("texcache plan", detail);
         } else {
             Report("texcache plan", detail);
-            gfxInitDefault();
-            gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
-            gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
+            // task-5.15: superseded, BGR8 under the console's picture
+            // gfxInitDefault();
+            // gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
+            // gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
+            ScreensToBgr8();
             play = ShowForeign(plan.ForeignPath(), plan.TargetReason());
         }
         plan.Finish();
@@ -819,9 +834,11 @@ bool PortTexCacheGenerate()
     Report("texcache plan", detail);
 
     // The diagnostics console set RGB565; it skips BGR8
-    gfxInitDefault();
-    gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
-    gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
+    // task-5.15: superseded, BGR8 under the console's picture
+    // gfxInitDefault();
+    // gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
+    // gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
+    ScreensToBgr8();
 
     // Before any append: room for the output
     uint64_t needed = NeededBytes(plan), available = 0;
@@ -977,7 +994,7 @@ bool PortTexCacheGenerate()
     const char *none[] = {""};
     Present(GFX_TOP, TOP_WIDTH, none, 1);
     Present(GFX_TOP, TOP_WIDTH, none, 1);
-    // The startup screen again, until the renderer's reset
+    // The startup screen again, kept by the renderer
     PortDiagScreenReset();
     return true;
 }
