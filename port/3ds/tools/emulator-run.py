@@ -44,8 +44,12 @@ user directory.
 seeds its random numbers with fixed values, steps its clock 1/30 s a frame,
 completes disc reads in the frame and converts one resource a frame, and each
 labelled snap of an input script waits until no model is requested, then
-freezes the game for 150 frames so that --capture-on 'snap: \S+ ' captures
+freezes the game for 150 frames so that --capture-on 'snap: \\S+ ' captures
 the same picture whenever the capture lands in the freeze.
+
+--hold-until REGEX ends the hold at the first log line written during it that
+matches, after the --capture-on capture of that line, so a script that ends in
+a snap does not wait out the longest --hold.
 
 Up to three runs execute at once, one per slot. A run takes the first free slot
 and fails with "holds the lock" when none is free; --wait-lock SECONDS waits for
@@ -495,27 +499,34 @@ class NativeLogTail:
 
 
 # def hold_run(pid, emulator_log, seconds, native=None, captures=None):
-def hold_run(pid, emulator_log, seconds, native=None, captures=None, log_captures=None):
+# task-8.28: superseded, no early end
+# def hold_run(pid, emulator_log, seconds, native=None, captures=None, log_captures=None):
+def hold_run(pid, emulator_log, seconds, native=None, captures=None, log_captures=None, stop=None):
     start = time.monotonic()
     deadline = start + seconds
     # task-6.31: (directory, interval, taken, RPC address)
     next_capture = captures[1] if captures else None
     # task-7.13: (directory, pattern, taken, RPC address)
     # - only lines written during the hold count
-    scanned = len(native.text()) if native is not None and log_captures else 0
+    # scanned = len(native.text()) if native is not None and log_captures else 0
+    scanned = len(native.text()) if native is not None and (log_captures or stop) else 0
     while time.monotonic() < deadline:
         if native is not None:
             native.poll()
-        if native is not None and log_captures:
+        # if native is not None and log_captures:
+        if native is not None and (log_captures or stop):
             text = native.text()
             end = text.rfind("\n") + 1
             for line in text[scanned:end].splitlines():
-                if log_captures[1].search(line):
+                if log_captures and log_captures[1].search(line):
                     directory = log_captures[0] / f"log-{len(log_captures[2]) + 1:02d}"
                     directory.mkdir(parents=True, exist_ok=True)
                     capture_with_retries(directory, log_captures[3])
                     log_captures[2].append({"name": directory.name, "seconds": round(time.monotonic() - start, 1),
                                             "line": line})
+                # task-8.28: the hold ends after the capture of this line
+                if stop and stop.search(line):
+                    return
             scanned = max(scanned, end)
         if find_fault(emulator_log.read_text(encoding="utf-8", errors="replace")):
             return
@@ -820,7 +831,10 @@ def run_attempt(options, profile, app, mode):
                         log_captures = (output / "captures", re.compile(options.capture_on), result["log_captures"],
                                         (RPC_ADDRESS[0], rpc_port))
                     # hold_run(pid, emulator_log, options.hold, native, captures)
-                    hold_run(pid, emulator_log, options.hold, native, captures, log_captures)
+                    # task-8.28: end the hold at a log line
+                    stop = re.compile(options.hold_until) if getattr(options, "hold_until", None) else None
+                    # hold_run(pid, emulator_log, options.hold, native, captures, log_captures)
+                    hold_run(pid, emulator_log, options.hold, native, captures, log_captures, stop)
                     emulator_text = emulator_log.read_text(encoding="utf-8", errors="replace")
                 if result["marker_seen"] and not find_fault(emulator_text):
                     # capture_with_retries(output)
@@ -1159,6 +1173,10 @@ def parse_args():
     parser.add_argument("--until-control", action="store_true",
                         help="imply --new-game and wait until the player has control")
     parser.add_argument("--hold", type=float, default=0, help="seconds to keep running after the marker")
+    # task-8.28: end the hold early
+    parser.add_argument("--hold-until", metavar="REGEX",
+                        help="end the hold at the first log line written during it that matches, after any "
+                             "--capture-on capture of that line; --hold stays the longest wait")
     parser.add_argument("--input-script", type=Path,
                         help="imply --new-game and drive the controls from this script after player control")
     parser.add_argument("--capture-every", type=float, default=0,
@@ -1238,6 +1256,12 @@ def parse_args():
             re.compile(options.capture_on)
         except re.error as error:
             parser.error(f"--capture-on is not a valid expression: {error}")
+    # task-8.28: the early end needs a valid expression
+    if options.hold_until is not None:
+        try:
+            re.compile(options.hold_until)
+        except re.error as error:
+            parser.error(f"--hold-until is not a valid expression: {error}")
     if not options.marker:
         parser.error("--marker must not be empty")
     return options
