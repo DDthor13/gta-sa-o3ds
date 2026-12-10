@@ -802,6 +802,12 @@ void TestInputCommandUpdate()
             PortVehicleLodSetWheelSets(step.args[0] != 0);
             PortDiagEvent("vehicle wheel sets", step.args[0] ? "on script" : "off script");
             break;
+        case PORT3DS_SCRIPT_QUIT:
+            // task-5.13: the loop ends as on Home
+            exitReason = "Script";
+            PortDiagEvent("exit requested", exitReason);
+            RsGlobal.quit = TRUE;
+            break;
         }
     }
     // task-7.16: one sweep move per frame

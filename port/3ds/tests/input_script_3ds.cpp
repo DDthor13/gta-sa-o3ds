@@ -362,6 +362,15 @@ static void CheckWheelSets()
     CHECK(Port3dsParseInputScript("0 wsets\n", &script) == 1);
 }
 
+// task-5.13: quit takes no argument
+static void CheckQuit()
+{
+    CHECK(Port3dsParseInputScript("0 quit\n", &script) == 0);
+    CHECK(script.count == 1 && script.steps[0].command == PORT3DS_SCRIPT_QUIT);
+    CHECK(Port3dsParseInputScript("0 QUIT\n", &script) == 0);
+    CHECK(Port3dsParseInputScript("0 quit 1\n", &script) == 1);
+}
+
 int main()
 {
     CheckCommands();
@@ -369,6 +378,7 @@ int main()
     CheckVehicleLod();
     CheckVehicleWheels();
     CheckWheelSets();
+    CheckQuit();
     CheckSteer();
     CheckPace();
     CheckParse();
