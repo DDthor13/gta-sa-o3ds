@@ -14,6 +14,8 @@ PortDrawDistanceSource vehicleLodSource = PORT_DRAW_DISTANCE_DEFAULT;
 bool vehicleLodScripted;
 // task-6.79: low-detail vehicles draw their wheels
 bool vehicleFarWheels;
+// task-6.83: wheels drawn as sets
+bool vehicleWheelSets = true;
 
 float Clamp(float scale, bool *clamped)
 {
@@ -74,4 +76,14 @@ void PortVehicleLodSetFarWheels(bool draw)
 bool PortVehicleLodFarWheels()
 {
     return vehicleFarWheels;
+}
+
+void PortVehicleLodSetWheelSets(bool draw)
+{
+    vehicleWheelSets = draw;
+}
+
+bool PortVehicleLodWheelSets()
+{
+    return vehicleWheelSets;
 }

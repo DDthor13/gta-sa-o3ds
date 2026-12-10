@@ -561,9 +561,14 @@ void CRenderer::RenderOneNonRoad(CEntity *pEntity)
 #ifdef PLATFORM_3DS
     // task-6.35: draws count to this entity
     PortEntityScope outerEntity = PortEnterEntity(pEntity);
+    // task-6.70: a vehicle's lighting and materials, timed
+    unsigned long long vehicleSetup = PortVisibilityVehicleSetupBegin(pEntity->GetIsTypeVehicle());
 #endif
 
     ResetColours = pEntity->SetupLighting();
+#ifdef PLATFORM_3DS
+    PortVisibilityVehicleSetupEnd(vehicleSetup);
+#endif
 
     if (pEntity->GetIsTypeVehicle())
     {
@@ -576,10 +581,14 @@ void CRenderer::RenderOneNonRoad(CEntity *pEntity)
             PortVehiclePartScope crew(PORT_VEHICLE_CREW);
             pVehicle->RenderDriverAndPassengers();
         }
+        vehicleSetup = PortVisibilityVehicleSetupBegin(true);
 #else
         pVehicle->RenderDriverAndPassengers();
 #endif
         pVehicle->SetupRender();
+#ifdef PLATFORM_3DS
+        PortVisibilityVehicleSetupEnd(vehicleSetup);
+#endif
     }
     else if (!pEntity->m_nFlags.bBackfaceCulled)
     {
@@ -606,6 +615,9 @@ void CRenderer::RenderOneNonRoad(CEntity *pEntity)
         pEntity->m_nFlags.bImBeingRendered = true;
         CVisibilityPlugins::RenderAlphaAtomics();
         pEntity->m_nFlags.bImBeingRendered = false;
+#ifdef PLATFORM_3DS
+        vehicleSetup = PortVisibilityVehicleSetupBegin(true);
+#endif
         ((CVehicle *)pEntity)->ResetAfterRender();
     }
     else if (!pEntity->m_nFlags.bBackfaceCulled)
@@ -615,6 +627,8 @@ void CRenderer::RenderOneNonRoad(CEntity *pEntity)
 
     pEntity->RemoveLighting(ResetColours);
 #ifdef PLATFORM_3DS
+    // Non-vehicles kept 0 from the first begin
+    PortVisibilityVehicleSetupEnd(vehicleSetup);
     PortVisibilityLeave(outerEntity);
 #endif
 }

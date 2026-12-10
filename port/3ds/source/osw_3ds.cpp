@@ -88,10 +88,13 @@ bool PortTestGrassPerPlantRequested();
 bool PortTestGrassGroupedRequested();
 bool PortTestGrassKeptRequested();
 bool PortTestStreamLegacyRequested();
+// task-6.70: untimed nodes timed whole
+bool PortTestDrawCostWholeRequested();
 bool PortTestRepeatableRequested();
 int PortReadDrawDistanceFile(char *text, unsigned size);
 int PortReadVehicleLodFile(char *text, unsigned size);
 bool PortTestVehicleFarWheelsRequested();
+bool PortTestVehicleWheelsApartRequested();
 // task-6.86: ETC1 encoder benchmark
 bool PortTestEtc1BenchRequested();
 void PortEtc1Bench();
@@ -138,6 +141,14 @@ int testInputStep;
 // task-7.12: stall check and its last logged side-step
 Port3dsSteerState testSteer;
 unsigned testAsideLogged;
+// task-7.16: the sweep in progress
+// - its step, start, ground height and distance
+int testSweepStep = -1;
+float testSweepStartX, testSweepStartY, testSweepZ, testSweepTravelled;
+int testSweepMisses;
+// Ground height at the last sweep's point
+float testSweepGround;
+bool testSweepArrived;
 // task-7.15: clock and weather the script holds
 // - set by a time or weather step, until the next one
 bool testClockHeld;
@@ -457,14 +468,24 @@ void TestInputLog(int step, unsigned elapsed)
     float camera = atan2f(-forward.x, forward.y) * 180.0f / PI;
     float pitch = asinf(forward.z < -1.0f ? -1.0f : forward.z > 1.0f ? 1.0f : forward.z) * 180.0f / PI;
     const CControllerState &pad = CPad::GetPad(0)->NewState;
-    char detail[224];
+    char detail[240];
+    // task-7.17: superseded, without the menu screen
+    // snprintf(detail, sizeof(detail),
+    //          "%d t=%u f=%u pos=%.1f,%.1f,%.1f head=%.0f cam=%.0f,%.0f veh=%d speed=%.2f ls=%d,%d rs=%d,%d "
+    //          "x=%d sq=%d tr=%d ci=%d menu=%d,%d",
+    //          step, elapsed, (unsigned)CTimer::m_FrameCounter, position.x, position.y, position.z, heading, camera,
+    //          pitch, vehicle ? (int)vehicle->GetModelIndex() : -1, speed, pad.LeftStickX, pad.LeftStickY,
+    //          pad.RightStickX, pad.RightStickY, pad.ButtonCross, pad.ButtonSquare, pad.ButtonTriangle,
+    //          pad.ButtonCircle, FrontEndMenuManager.m_field5c ? 1 : 0, FrontEndMenuManager.CurrentOption);
+    // screen: menu screen, then foot 0 or vehicle 1
     snprintf(detail, sizeof(detail),
              "%d t=%u f=%u pos=%.1f,%.1f,%.1f head=%.0f cam=%.0f,%.0f veh=%d speed=%.2f ls=%d,%d rs=%d,%d "
-             "x=%d sq=%d tr=%d ci=%d menu=%d,%d",
+             "x=%d sq=%d tr=%d ci=%d menu=%d,%d screen=%d,%d",
              step, elapsed, (unsigned)CTimer::m_FrameCounter, position.x, position.y, position.z, heading, camera, pitch,
              vehicle ? (int)vehicle->GetModelIndex() : -1, speed, pad.LeftStickX, pad.LeftStickY, pad.RightStickX,
              pad.RightStickY, pad.ButtonCross, pad.ButtonSquare, pad.ButtonTriangle, pad.ButtonCircle,
-             FrontEndMenuManager.m_field5c ? 1 : 0, FrontEndMenuManager.CurrentOption);
+             FrontEndMenuManager.m_field5c ? 1 : 0, FrontEndMenuManager.CurrentOption,
+             (int)FrontEndMenuManager.PortCurrentScreen(), (int)FrontEndMenuManager.RedefiningControls);
     PortDiagEvent("test input: step", detail);
 }
 
@@ -487,11 +508,16 @@ void TestInputApply(Port3dsInputState *input)
     CVehicle *vehicle = FindPlayerVehicle();
     CPhysical *body = vehicle ? (CPhysical *)vehicle : (CPhysical *)FindPlayerPed();
     CVector position = body ? body->GetPosition() : CVector(0.0f, 0.0f, 0.0f);
+    // task-7.16: superseded, steering arrival alone
+    // bool arrived = body && testInputStep >= 0 &&
+    //                Port3dsInputScriptArrived(testInput.steps[testInputStep], position.x, position.y);
     bool arrived = body && testInputStep >= 0 &&
-                   Port3dsInputScriptArrived(testInput.steps[testInputStep], position.x, position.y);
+                   (Port3dsInputScriptArrived(testInput.steps[testInputStep], position.x, position.y) ||
+                    testSweepArrived);
     int step = Port3dsInputScriptStep(testInput, testInputStep, elapsed, arrived);
     if (step != testInputStep) {
         testInputStep = step;
+        testSweepArrived = false;
         TestInputLog(step, elapsed);
         // task-7.13: commands run between frames
         if (testInput.steps[step].command != PORT3DS_SCRIPT_INPUT)
@@ -583,6 +609,97 @@ void TestInputWarp(CPlayerPed *ped, const Port3dsScriptStep &step)
     snprintf(detail, sizeof(detail), "%.0f,%.0f,%.1f ground=%d scene=%llums requests=%d", x, y, z, ground ? 1 : 0,
              (unsigned long long)(testInputHoldStart - start), (int)CStreaming::GetNumberModelsRequested());
     PortDiagEvent("test input: warp", detail);
+}
+
+void TestInputSnapReport(const Port3dsScriptStep &step);
+
+// task-7.16: start a sweep where the player stands
+void TestInputSweepStart(CPlayerPed *ped, int index)
+{
+    char detail[128];
+    const Port3dsScriptStep &step = testInput.steps[index];
+    if (FindPlayerVehicle()) {
+        PortDiagEvent("test input: sweep", "skipped in a vehicle");
+        testSweepArrived = true;
+        return;
+    }
+    // Traffic neither hurts nor stops it
+    CWanted::SetMaximumWantedLevel(WANTED_CLEAN);
+    ped->m_nPhysicalFlags.bNotDamagedByCollisions = true;
+    testSweepStep = index;
+    testSweepStartX = ped->GetPosition().x;
+    testSweepStartY = ped->GetPosition().y;
+    testSweepZ = ped->GetPosition().z - ped->GetDistanceFromCentreOfMassToBaseOfModel();
+    // After a sweep, from its point, not the drift
+    const Port3dsScriptStep &before = testInput.steps[index > 0 ? index - 1 : 0];
+    if (index > 0 && before.command == PORT3DS_SCRIPT_SWEEP) {
+        testSweepStartX = (float)before.args[0];
+        testSweepStartY = (float)before.args[1];
+        testSweepZ = testSweepGround;
+    }
+    testSweepTravelled = 0.0f;
+    testSweepMisses = 0;
+    snprintf(detail, sizeof(detail), "from %.1f,%.1f,%.1f to %d,%d speed=%d", testSweepStartX, testSweepStartY,
+             testSweepZ, step.args[0], step.args[1], step.args[2]);
+    PortDiagEvent("test input: sweep", detail);
+}
+
+// task-7.16: one frame of a sweep
+// - placed on the ground below the last height
+// - velocity set, so streaming sees the motion
+// - facing along the line, camera behind
+void TestInputSweepMove(CPlayerPed *ped)
+{
+    const float CLIMB = 3.0f;
+    char detail[128];
+    // A deadline ended the step
+    if (testSweepStep != testInputStep || FindPlayerVehicle()) {
+        testSweepStep = -1;
+        return;
+    }
+    const Port3dsScriptStep &step = testInput.steps[testSweepStep];
+    // The speed as the streaming last saw it
+    float seen = FindPlayerSpeed().Magnitude() * 50.0f;
+    testSweepTravelled += step.args[2] * CTimer::GetTimeStepInSeconds();
+    float x, y, heading;
+    bool done = Port3dsInputScriptSweep(step, testSweepStartX, testSweepStartY, testSweepTravelled, &x, &y, &heading);
+    bool ground = false;
+    float z = CWorld::FindGroundZFor3DCoord(x, y, testSweepZ + CLIMB, &ground, NULL);
+    if (ground)
+        testSweepZ = z;
+    else
+        testSweepMisses++;
+    ped->Teleport(CVector(x, y, testSweepZ + ped->GetDistanceFromCentreOfMassToBaseOfModel()), false);
+    TestInputLook(ped, heading);
+    // Moving on into another sweep keeps the speed
+    // - not into a snap that waits for streaming
+    bool next =
+        testSweepStep + 1 < testInput.count && testInput.steps[testSweepStep + 1].command == PORT3DS_SCRIPT_SWEEP;
+    bool waits = step.label[0] && strcmp(step.label, "-") != 0 && PortRepeatable();
+    if (!done || (next && !waits)) {
+        float speed = step.args[2] / 50.0f;
+        ped->SetMoveSpeed(-sinf(DEGTORAD(heading)) * speed, cosf(DEGTORAD(heading)) * speed, 0.0f);
+    }
+    if (!done)
+        return;
+    testSweepArrived = true;
+    testSweepStep = -1;
+    testSweepGround = testSweepZ;
+    // misses: frames with no ground found
+    snprintf(detail, sizeof(detail), "at %.1f,%.1f,%.1f seen=%.1f m/s misses=%d", x, y, testSweepZ, seen,
+             testSweepMisses);
+    PortDiagEvent("test input: sweep", detail);
+    if (!step.label[0])
+        return;
+    // A label snaps here, as a snap step does
+    if (waits) {
+        testSnap = &step;
+        testInputHold = true;
+        testInputHoldStart = TestInputNow();
+        testInputQuietSince = 0;
+    } else {
+        TestInputSnapReport(step);
+    }
 }
 
 // task-8.16: snap line and counters, as a step logs them
@@ -689,8 +806,24 @@ void TestInputCommandUpdate()
             PortVehicleLodSetFarWheels(step.args[0] != 0);
             PortDiagEvent("vehicle far wheels", step.args[0] ? "drawn script" : "skipped script");
             break;
+        case PORT3DS_SCRIPT_SWEEP:
+            TestInputSweepStart(ped, (int)(&step - testInput.steps));
+            break;
+        case PORT3DS_SCRIPT_WHEEL_SETS:
+            PortVehicleLodSetWheelSets(step.args[0] != 0);
+            PortDiagEvent("vehicle wheel sets", step.args[0] ? "on script" : "off script");
+            break;
+        case PORT3DS_SCRIPT_QUIT:
+            // task-5.13: the loop ends as on Home
+            exitReason = "Script";
+            PortDiagEvent("exit requested", exitReason);
+            RsGlobal.quit = TRUE;
+            break;
         }
     }
+    // task-7.16: one sweep move per frame
+    if (testSweepStep >= 0 && !testInputHold && ped)
+        TestInputSweepMove(ped);
     if (!testInputHold)
         return;
     // task-8.16: superseded, wall clock
@@ -1179,6 +1312,11 @@ int main(int, char **)
     if (streamLegacy)
         PortDiagEvent("test switch", "stream legacy");
     PortStreamSetLegacy(streamLegacy);
+    // task-6.70: draw cost lines from whole nodes
+    bool drawCostWhole = PortTestDrawCostWholeRequested();
+    if (drawCostWhole)
+        PortDiagEvent("test switch", "draw cost whole");
+    PortCountersSetWholeNodes(drawCostWhole);
     // task-8.16: fixed seeds, frame step and streaming
     bool repeatable = PortTestRepeatableRequested();
     if (repeatable)
@@ -1203,6 +1341,11 @@ int main(int, char **)
     if (farWheels)
         PortDiagEvent("test switch", "vehicle far wheels");
     PortVehicleLodSetFarWheels(farWheels);
+    // task-6.83: wheels apart, as before
+    bool wheelsApart = PortTestVehicleWheelsApartRequested();
+    if (wheelsApart)
+        PortDiagEvent("test switch", "vehicle wheels apart");
+    PortVehicleLodSetWheelSets(!wheelsApart);
     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR) {
         PortDiagFailure("startup initialize", "rsINITIALIZE", 0);
         return 1;

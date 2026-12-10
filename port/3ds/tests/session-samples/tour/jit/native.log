@@ -1,0 +1,87 @@
+[4005866922219] startup: native citro3d
+[4005866922240] build: 5ccd6f5e4 3dsx
+[4005866922256] memory grant: limit=126976 KiB used=9312 KiB granted=117664 KiB memtype=6 region=98304 KiB mode=full required=70656 KiB heap=56224 KiB linear=61440 KiB forced=0 KiB texturePool=32768 KiB streaming=20480 KiB
+[4005866922281] memory heap: startup static=9515508/12582912 appFree=4265607168 heapSize=57573376 linearSize=62914560 heap=33953 heapHW=34005/50331648 arena=40960 inUse=34520 free=6440 failed=0
+[4005866922281] memory streaming: startup resident=0 residentHW=0/20971520 buffers=0 buffersHW=0/3145728 rejected=0
+[4005866922281] memory decoder: startup decoder=0 decoderHW=0/4194304 rejected=0 stack=131072
+[4005866922281] memory renderer: startup texture=0 textureHW=0/33554432 queued=0 degraded=0/0 vram=0 vramHW=0 raster=0 rasterHW=0 target=0 targetHW=0/1048576
+[4005866922282] memory workers: startup stacks=0 stacksHW=0/524288 usedLast=0 usedHW=0 mainUsed=2784 mainHW=2784 mainSize=1048576 linearFree=61301760 vramFree=0
+[4005866922474] test switch: new game
+[4005866922608] test input: script loaded: 59 steps
+[4005866922808] draw distance: 1.000 default
+[4005866922808] vehicle lod: 0.536 default
+[4005866922842] thread: reader on core 2 priority 0x2f
+[4005866925558] renderer: citro3d 400x240
+[4005866925741] texcache open: sections=64 slots=3654 format=2.0.0 conversion=2.0.0
+[4005866957291] audio ndspInit failed errno=-662657030 path=ndsp
+[4005866957292] thread: mixer on core 2 priority 0x2f
+[4005866957292] audio: silent mixer fallback: 32728 Hz; 24 channels; 48 KiB stream
+[4005866957293] thread: stream on core 2 priority 0x31
+[4005866966411] file open failed errno=2 path=sdmc:/3ds/gtasa/user\GTASAsf2.b
+[4005866966530] file open failed errno=2 path=sdmc:/3ds/gtasa/user\GTASAsf3.b
+[4005866966665] file open failed errno=2 path=sdmc:/3ds/gtasa/user\GTASAsf4.b
+[4005866967958] file open failed errno=2 path=gta3.ini
+[4005866980303] texcache image: image=5
+[4005866984116] texcache directories: img hit=3589 fallback=0 largest=1263 sectors
+[4005866989531] file open failed errno=2 path=models\generic\player.bmp
+[4005867004730] test switch: skipped cutscene: PROLOG1
+[4005867008092] thread: skin on core 2 priority 0x30
+[4005867011577] test switch: player control
+[4005867003266] counters: n=125 frame=605080/29969970 fps=13.5 update=263185 render=1085 end=3115 vsync=260650 gpuWait=25 rest=77017 skin=0 tex=24648 screen=192 flush=1241x19 blanket=508 gpu=2035 draws=0/15 prims=65 tris=65 verts=164 gx=1044/2848 skinned=0/0 stream=319/29372KiB/5862339us log=79/30524us/20295us refresh=1764 self=443 slow=6 pos=2489,-1667,13 dist=0 path=0 heapMin=21650 linMin=42979
+[4005867003266] counters pools: texture=12788/32768 queued=0 streaming=10644/20480 substituted=0 removed=17/198 reloaded=0/0 reloadedTxd=0/0 missing=0 slow66=9
+[4005867003268] stream frames: frames=125 p50=34000 p95=402000 p99=402000 ranges=112/4/0/0/2/7 slow=9 convFrames=29 maxConv=305306/675 inst=0/0us/max0/0v evict=1216 reqMax=21 oldestMax=605
+[4005867004041] stream slow: frame=776.9 update=771.9 render=0.3 end=0.3 convert=0x0.0 max=0.0/- inst=0x0.0 evict=0.0 sync=0.0 tex=0.0 req=0 oldest=0
+[4005867004062] renderer: gx frames=1024 last=1184 peak=2848/2097152 dropped=0
+[4005867004062] renderer: release pending=0 bytes=0 peak=23 peakBytes=2490368 released=102 waits=3
+[4005867004062] renderer: linear largestMesh=0 largestTexture=524288 frameMeshes=0 room=39816192 texLinear=0 rejected=0 im2dRefused=0
+[4005867004062] texcache: frames img hit=3589 fallback=0; loose hit=11 fallback=0; textures cache=1404 (20169 KiB, 0 degraded) decoded=53 failed=0
+[4005867007389] stream slow: frame=2579.7 update=2576.7 render=0.1 end=0.3 convert=255x209.6 max=14.0/txd inst=0x0.0 evict=0.4 sync=2525.9 tex=25.5 req=6 oldest=5
+[4005867007553] stream slow: frame=164.3 update=162.6 render=0.1 end=0.3 convert=8x7.5 max=1.8/col inst=0x0.0 evict=0.0 sync=149.9 tex=0.7 req=4 oldest=0
+[4005867008125] skin jobs: core 2, joined at submission
+[4005867008125] renderer: im3d lines and points skipped
+[4005867008153] renderer: vehicle specular
+[4005867008162] stream slow: frame=122.1 update=9.4 render=88.9 end=0.2 convert=0x0.0 max=0.0/- inst=177x25.9 evict=0.0 sync=0.0 tex=0.0 req=0 oldest=0
+[4005867013850] texcache: img hit=3589 fallback=0; loose hit=11 fallback=0; textures cache=2275 (30094 KiB, 0 degraded) decoded=53 failed=0
+[4005867013851] memory heap: texcache static=9515508/12582912 appFree=4265607168 heapSize=57573376 linearSize=62914560 heap=39268855 heapHW=39273699/50331648 arena=39706624 inUse=39369480 free=337144 failed=0
+[4005867013851] memory streaming: texcache resident=15863808 residentHW=15863808/20971520 buffers=2588672 buffersHW=2588672/3145728 rejected=0
+[4005867013851] memory decoder: texcache decoder=179775 decoderHW=318842/4194304 rejected=0 stack=131072
+[4005867013851] memory renderer: texcache texture=23216544 textureHW=23216544/33554432 queued=0 degraded=0/0 vram=0 vramHW=0 raster=98304 rasterHW=589824 target=768000 targetHW=768000/1048576
+[4005867013851] memory workers: texcache stacks=294912 stacksHW=294912/524288 usedLast=0 usedHW=0 mainUsed=10480 mainHW=10480 mainSize=1048576 linearFree=32169344 vramFree=5523456
+[4005867014448] renderer: vehicle env map at second uv: xvehicleenv128 128x128 rgb565
+[4005867015426] threads: mixer core=2 busy=68588us/s wakes=62.0/s; reader core=2 busy=307100us/s wakes=19.6/s; stream core=2 busy=71us/s wakes=9.5/s; skin core=2 busy=20827us/s wakes=20.6/s
+[4005867015426] counters: n=260 frame=46601/2579799 fps=21.4 update=20046 render=9186 end=311 vsync=16896 gpuWait=3 rest=157 skin=66 tex=158 screen=152 flush=338x5 blanket=62 gpu=318 draws=545/28 prims=68102 tris=28787 verts=43904 gx=119556/167408 skinned=0/1531 stream=239/18446KiB/3734011us log=14/1900us/249us refresh=2475 self=780 slow=2 pos=2250,-1262,23 dist=10 path=10 heapMin=16492 linMin=31181
+[4005867015428] counters pools: texture=22687/32768 queued=0 streaming=15540/20480 substituted=0 removed=43/1616 reloaded=17/506 reloadedTxd=6/72 missing=186 slow66=13
+[4005867015429] stream frames: frames=260 p50=34000 p95=36000 p99=166000 ranges=244/12/0/0/2/2 slow=4 convFrames=44 maxConv=209643/255 inst=239/37794us/max1364/49218v evict=544 reqMax=22 oldestMax=858
+[4005867018125] skin jobs: frames=299 jobs=615 inline=0 unused=106 missed=0 waitUs=0 kickUs=106 workerUs=1693 workerFlushUs=178 workerVertices=801018 verified=0 mismatches=0 normalMax=0 normalsOff=0
+[4005867018165] renderer: scene draws=679 vertices=53173 indices=88601 white=0 rejected=0 offscreen=1 gx=184432 geometry=1802924/1802924 transient=148080 frameUs=33357 degraded=0 texLinear=0 fog=35/1500/ffbf916a camtex=11 filter=1
+[4005867018165] renderer: primitives im2d=2597/3311/10121/64/301/0 im3d=3117/0/0/903/0/0
+[4005867019736] log rotated: worker=57931us
+[4005867023913] renderer: gx frames=1536 last=135040 peak=237152/2097152 dropped=0
+[4005867023913] renderer: release pending=1 bytes=0 peak=23 peakBytes=2490368 released=625 waits=3
+[4005867023913] renderer: linear largestMesh=94760 largestTexture=524288 frameMeshes=1097710 room=21917696 texLinear=0 rejected=0 im2dRefused=0
+[4005867023914] texcache: frames img hit=3589 fallback=0; loose hit=11 fallback=0; textures cache=2522 (33836 KiB, 0 degraded) decoded=53 failed=0
+[4005867023980] texcache: img hit=3589 fallback=0; loose hit=11 fallback=0; textures cache=2523 (33900 KiB, 0 degraded) decoded=53 failed=0
+[4005867023981] memory heap: texcache static=9515508/12582912 appFree=4265607168 heapSize=57573376 linearSize=62914560 heap=41979474 heapHW=42033605/50331648 arena=42471424 inUse=42088536 free=382888 failed=0
+[4005867023981] memory streaming: texcache resident=17803264 residentHW=17803264/20971520 buffers=2588672 buffersHW=2588672/3145728 rejected=0
+[4005867023981] memory decoder: texcache decoder=179775 decoderHW=318842/4194304 rejected=0 stack=131072
+[4005867023981] memory renderer: texcache texture=27204096 textureHW=27204096/33554432 queued=0 degraded=0/0 vram=0 vramHW=0 raster=98304 rasterHW=589824 target=768000 targetHW=768000/1048576
+[4005867023981] memory workers: texcache stacks=294912 stacksHW=294912/524288 usedLast=0 usedHW=0 mainUsed=10480 mainHW=10480 mainSize=1048576 linearFree=26046464 vramFree=5523456
+[4005867025452] threads: mixer core=2 busy=155806us/s wakes=56.2/s; reader core=2 busy=180662us/s wakes=8.1/s; stream core=2 busy=18us/s wakes=9.3/s; skin core=2 busy=110357us/s wakes=149.8/s
+[4005867025453] counters: n=300 frame=33233/36780 fps=30.0 update=10034 render=13064 end=299 vsync=9684 gpuWait=3 rest=147 skin=214 tex=118 screen=142 flush=169x2 blanket=62 gpu=332 draws=804/33 prims=104340 tris=46103 verts=67711 gx=175658/237152 skinned=4/5367 stream=82/9038KiB/1811232us log=2/350us/194us refresh=2296 self=1033 slow=0 pos=2265,-1198,24 dist=68 path=89 heapMin=13982 linMin=24921
+[4005867025454] counters pools: texture=26941/32768 queued=0 streaming=17694/20480 substituted=0 removed=47/1788 reloaded=17/506 reloadedTxd=6/72 missing=274 slow66=13
+[4005867025456] stream frames: frames=300 p50=34000 p95=36000 p99=36000 ranges=278/22/0/0/0/0 slow=0 convFrames=56 maxConv=8155/3 inst=164/34690us/max1696/55206v evict=134 reqMax=10 oldestMax=897
+[4005867028146] skin jobs: frames=300 jobs=1401 inline=0 unused=31 missed=0 waitUs=0 kickUs=192 workerUs=3579 workerFlushUs=317 workerVertices=1663737 verified=0 mismatches=0 normalMax=0 normalsOff=0
+[4005867028221] renderer: scene draws=773 vertices=65680 indices=115703 white=0 rejected=0 offscreen=1 gx=113232 geometry=3643674/3643674 transient=418256 frameUs=33421 degraded=0 texLinear=0 fog=19/1500/ffbc916f camtex=11 filter=1
+[4005867028221] renderer: primitives im2d=4712/6622/17538/64/602/0 im3d=7334/0/0/1806/0/0
+[4005867030024] renderer: vehicle env map at camera normal: vehicleenvmap128 128x128 rgb565
+[4005867035485] threads: mixer core=2 busy=154092us/s wakes=56.3/s; reader core=2 busy=91327us/s wakes=9.4/s; stream core=2 busy=18us/s wakes=9.3/s; skin core=2 busy=57694us/s wakes=63.6/s
+[4005867246145] counters: n=300 frame=33237/43452 fps=30.0 update=14205 render=15666 end=299 vsync=2921 gpuWait=3 rest=140 skin=484 tex=27 screen=137 flush=93x1 blanket=62 gpu=336 draws=838/35 prims=121305 tris=50171 verts=80249 gx=198732/229824 skinned=5/6898 stream=62/2770KiB/607846us log=1/192us/192us refresh=2750 self=1170 slow=0 pos=904,-1155,24 dist=1340 path=1672 heapMin=13286 linMin=16260
+[4005867246147] counters pools: texture=31436/32768 queued=0 streaming=17812/20480 substituted=0 removed=1457/68506 reloaded=166/3630 reloadedTxd=22/580 missing=278 slow66=13
+[4005867246149] stream frames: frames=300 p50=34000 p95=36000 p99=38000 ranges=274/26/0/0/0/0 slow=0 convFrames=45 maxConv=12981/4 inst=52/16124us/max1627/24581v evict=9274 reqMax=12 oldestMax=304
+[4005867246409] renderer: gx frames=8192 last=176112 peak=237696/2097152 dropped=0
+[4005867246409] renderer: release pending=2 bytes=0 peak=222 peakBytes=2490368 released=13878 waits=5
+[4005867246409] renderer: linear largestMesh=121528 largestTexture=524288 frameMeshes=1097710 room=12706688 texLinear=0 rejected=0 im2dRefused=0
+[4005867246409] texcache: frames img hit=3589 fallback=0; loose hit=11 fallback=0; textures cache=4746 (73212 KiB, 0 degraded) decoded=53 failed=0
+[4005867248533] skin jobs: frames=300 jobs=3794 inline=0 unused=1354 missed=0 waitUs=0 kickUs=461 workerUs=9026 workerFlushUs=960 workerVertices=4196579 verified=0 mismatches=0 normalMax=0 normalsOff=0
+[4005867249551] renderer: scene draws=792 vertices=80577 indices=141137 white=0 rejected=0 offscreen=1 gx=136544 geometry=7053810/7856896 transient=1086192 frameUs=33439 degraded=0 texLinear=0 fog=36/800/ff338dd7 camtex=12 filter=1
+[4005867249551] renderer: primitives im2d=56705/79222/191452/64/7202/0 im3d=60321/0/0/21669/0/0

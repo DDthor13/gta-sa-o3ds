@@ -1,5 +1,6 @@
 #include "../source/input_script_3ds.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -314,11 +315,70 @@ static void CheckVehicleWheels()
     CHECK(Port3dsParseInputScript("0 vwheels\n", &script) == 1);
 }
 
+// task-7.16: sweep steps and their geometry
+static void CheckSweep()
+{
+    CHECK(Port3dsParseInputScript("0 sweep 2271 -1149 15\n10 SWEEP -4000 4000 60\n", &script) == 0);
+    CHECK(script.count == 2);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_SWEEP && script.steps[0].args[0] == 2271 &&
+          script.steps[0].args[1] == -1149 && script.steps[0].args[2] == 15);
+    CHECK(script.steps[1].args[2] == 60 && !script.steps[1].steer);
+    CHECK(Port3dsParseInputScript("0 sweep 1 1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 sweep 1 1 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 sweep 1 1 61\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 sweep 4001 1 10\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 sweep 1 1 10 a/b\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 sweep 1 1 10 v15.200 x\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 sweep 1 1 10 v15.200\n", &script) == 0);
+    CHECK(strcmp(script.steps[0].label, "v15.200") == 0);
+
+    Port3dsScriptStep step;
+    memset(&step, 0, sizeof(step));
+    step.command = PORT3DS_SCRIPT_SWEEP;
+    step.args[0] = -30;
+    step.args[1] = 40;
+    float x, y, heading;
+    // Part way along, facing the point
+    CHECK(!Port3dsInputScriptSweep(step, 0.0f, 0.0f, 25.0f, &x, &y, &heading));
+    CHECK(fabsf(x + 15.0f) < 0.001f && fabsf(y - 20.0f) < 0.001f);
+    CHECK(fabsf(heading - 36.8699f) < 0.01f);
+    // At and past the end: the point exactly
+    CHECK(Port3dsInputScriptSweep(step, 0.0f, 0.0f, 50.0f, &x, &y, &heading));
+    CHECK(x == -30.0f && y == 40.0f);
+    CHECK(Port3dsInputScriptSweep(step, 0.0f, 0.0f, 80.0f, &x, &y, &heading));
+    CHECK(x == -30.0f && y == 40.0f);
+    // Already there
+    CHECK(Port3dsInputScriptSweep(step, -30.0f, 40.0f, 0.0f, &x, &y, &heading));
+}
+
+// task-6.83: wheels apart or as sets, 0 or 1
+static void CheckWheelSets()
+{
+    CHECK(Port3dsParseInputScript("0 wsets 0\n10 WSETS 1\n", &script) == 0);
+    CHECK(script.count == 2);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_WHEEL_SETS && script.steps[0].args[0] == 0);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_WHEEL_SETS && script.steps[1].args[0] == 1);
+    CHECK(Port3dsParseInputScript("0 wsets 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 wsets\n", &script) == 1);
+}
+
+// task-5.13: quit takes no argument
+static void CheckQuit()
+{
+    CHECK(Port3dsParseInputScript("0 quit\n", &script) == 0);
+    CHECK(script.count == 1 && script.steps[0].command == PORT3DS_SCRIPT_QUIT);
+    CHECK(Port3dsParseInputScript("0 QUIT\n", &script) == 0);
+    CHECK(Port3dsParseInputScript("0 quit 1\n", &script) == 1);
+}
+
 int main()
 {
     CheckCommands();
+    CheckSweep();
     CheckVehicleLod();
     CheckVehicleWheels();
+    CheckWheelSets();
+    CheckQuit();
     CheckSteer();
     CheckPace();
     CheckParse();

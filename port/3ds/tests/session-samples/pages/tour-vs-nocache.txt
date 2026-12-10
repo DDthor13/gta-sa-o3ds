@@ -1,0 +1,153 @@
+== A <samples>/tour/jit ==
+== B <samples>/nocache/jit ==
+   ratio = B / A, shown where both figures are above zero
+
+-- Session --
+                           A                        B           B/A
+  log files                native.log, measure.log  native.log
+  log lines                88                       64          x0.73
+  span                     327.3 s                  43.2 s      x0.13
+  start to player control  89.4 s                   absent
+  exit                     absent                   absent
+  log rotations            1                        0
+
+-- Build, memory grant and SETUP --
+                    A                             B                             B/A
+  build             5ccd6f5e4 3dsx                5ccd6f5e4 3dsx
+  memory grant      full, 117,664 of 126,976 KiB  full, 117,664 of 126,976 KiB  x1.00
+    required        70,656 KiB                    70,656 KiB                    x1.00
+    heap            56,224 KiB                    56,224 KiB                    x1.00
+    linear          61,440 KiB                    61,440 KiB                    x1.00
+    texture pool    32,768 KiB                    32,768 KiB                    x1.00
+    streaming pool  20,480 KiB                    20,480 KiB                    x1.00
+    forced          0 KiB                         0 KiB
+  SETUP memory      ok: grant mode full           ok: grant mode full
+  SETUP thread      ok: all 4 on core 2           ok: all 3 on core 2
+  SETUP result      PASS                          PASS
+  SETUP page rows   absent                        absent
+
+-- Thread cores --
+          A                                                                    B                                      B/A
+  reader  core 2 priority 0x2f; busy 193.0 ms/s mean, 307.1 max; wakes 12.4/s  core 2 priority 0x2f; no threads line
+  mixer   core 2 priority 0x2f; busy 126.2 ms/s mean, 155.8 max; wakes 58.2/s  core 2 priority 0x2f; no threads line
+  stream  core 2 priority 0x31; busy 0.0 ms/s mean, 0.1 max; wakes 9.4/s       core 2 priority 0x31; no threads line
+  skin    core 2 priority 0x30; busy 63.0 ms/s mean, 110.4 max; wakes 78.0/s   absent
+
+-- Texture cache --
+                         A                                     B                                                  B/A
+  state                  open: 64 sections, 3654 slots         unavailable: texcache-off switch; textures decode
+    format               2.0.0, conversion 2.0.0               absent
+  image                  image=5                               absent
+  directories            hit 3,589, fallback 0, largest 1,263  absent
+    img hits             3,589                                 0
+    img fallbacks        0                                     0
+    loose hits           11                                    0
+    loose fallbacks      0                                     0
+    textures from cache  4,746                                 0
+    cache KiB            73,212                                0
+    cache degraded       0                                     0
+    decoded              53                                    114                                                x2.15
+    failed               0                                     0
+  fallback lines         0                                     0
+  generator rate         absent                                absent
+  generator stages       absent                                absent
+
+-- Encoder benchmark --
+              A       B       B/A
+  etc1 bench  absent  absent
+
+-- Load totals --
+               A       B       B/A
+  load totals  absent  absent
+
+-- Frame windows --
+                  A         B       B/A
+  windows         4         absent
+  frames          985       absent
+  frame ms mean   109.33    absent
+  update ms mean  46.07     absent
+  render ms mean  11.31     absent
+  vsync ms mean   41.38     absent
+  skin ms mean    0.23      absent
+  fps mean        25.6      absent
+  draws mean      644.0     absent
+  triangles mean  36,928.9  absent
+  windows by order (ms per frame; the n-th window of A beside the n-th of B)
+  #  A frame  B frame  B/A  A fps  B fps     A max  B max  A slow  B slow
+  1    605.1        -        13.5      -  29,970.0      -       6       -
+  2     46.6        -        21.4      -   2,579.8      -       2       -
+  3     33.2        -        30.0      -      36.8      -       0       -
+  4     33.2        -        30.0      -      43.5      -       0       -
+
+-- Long frames --
+                                 A                                                                  B                                                              B/A
+  frames of 500 ms or more       8                                                                  absent
+  worst frame ms                 29,970.0 (window 1, at 81 s)                                       absent
+  worst frame ms after window 1  2,579.8 (window 2, at 93 s)                                        absent
+  frames of 66 ms or more        13                                                                 absent
+  p50 ms, worst window           34.0                                                               absent
+  p95 ms, worst window           402.0                                                              absent
+  p99 ms, worst window           402.0                                                              absent
+  frames <=34 ms                 92.18 % (908)                                                      absent
+  frames <=50 ms                 6.50 % (64)                                                        absent
+  frames <=66 ms                 0.00 % (0)                                                         absent
+  frames <=100 ms                0.00 % (0)                                                         absent
+  frames <=200 ms                0.41 % (4)                                                         absent
+  frames >200 ms                 0.91 % (9)                                                         absent
+  stream slow lines              4                                                                  2                                                              x0.50
+    slowest 1                    2579.7 ms at 85.2 s; convert=255x209.6 sync=2525.9 tex=25.5 req=6  26993.2 ms at 32.2 s; convert=0x0.0 sync=0.0 tex=5346.0 req=0  x10.46
+    slowest 2                    776.9 ms at 81.8 s; convert=0x0.0 sync=0.0 tex=0.0 req=0           10911.9 ms at 43.1 s; convert=0x0.0 sync=0.0 tex=2672.9 req=0  x14.05
+    slowest 3                    164.3 ms at 85.3 s; convert=8x7.5 sync=149.9 tex=0.7 req=4         absent
+    slowest 4                    122.1 ms at 85.9 s; convert=0x0.0 sync=0.0 tex=0.0 req=0           absent
+
+-- Memory lows --
+                                 A                                B                         B/A
+  heap free low (per window)     13,286 KiB (window 4, at 324 s)  absent
+  linear free low (per window)   16,260 KiB (window 4, at 324 s)  absent
+  heap high water                41,048 KiB of 49,152 KiB         13,885 KiB of 49,152 KiB  x0.34
+  streaming resident high water  17,386 KiB of 20,480 KiB         0 KiB of 20,480 KiB
+  texture high water             26,566 KiB of 32,768 KiB         15,084 KiB of 32,768 KiB  x0.57
+  decoder high water             311 KiB of 4,096 KiB             0 KiB of 4,096 KiB
+  worker stacks high water       288 KiB of 512 KiB               272 KiB of 512 KiB        x0.94
+  linear free low (snapshots)    25,436 KiB                       41,709 KiB                x1.64
+  vram free low (snapshots)      0 KiB                            0 KiB
+  heap allocations failed        0                                0
+
+-- Refusals --
+                           A                   B          B/A
+  streaming rejected       0                   0
+  decoder rejected         0                   0
+  scene draws rejected     0                   absent
+  linear rejected          0                   0
+  im2d refused             0                   0
+  texture linear refused   0                   0
+  gx draws dropped         0                   0
+  textures degraded        0 (0 KiB)           0 (0 KiB)
+  texture degraded events  0                   0
+  substituted textures     0                   absent
+  missing models           278                 absent
+  removed for memory       1,457 (68,506 KiB)  absent
+  skin jobs missed         0                   absent
+  skin mismatches          0                   absent
+
+-- Faults --
+                                             A                               B                               B/A
+  faults                                     1                               1                               x1.00
+    audio ndspInit                           1 x errno=-662657030 path=ndsp  1 x errno=-662657030 path=ndsp  x1.00
+  failure lines suppressed                   no                              no
+  warnings (file open, errno 2)              5                               0
+    missing sdmc:/3ds/gtasa/user\GTASAsf2.b  1 x                             absent
+    missing sdmc:/3ds/gtasa/user\GTASAsf3.b  1 x                             absent
+    missing sdmc:/3ds/gtasa/user\GTASAsf4.b  1 x                             absent
+    more missing files                       2                               absent
+
+-- Switches --
+                                         A              B              B/A
+  test switch new game                   set            absent
+  test switch skipped cutscene: PROLOG1  set            absent
+  draw distance                          1.000 default  1.000 default
+  vehicle lod                            0.536 default  0.536 default
+  texcache-off                           absent         set
+
+-- Notes --
+  none
