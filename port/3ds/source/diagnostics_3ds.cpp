@@ -104,6 +104,9 @@ LightLock rotateGate;
 // - scriptPending: lines not yet handed to it
 bool scriptLines;
 bool scriptPending;
+// task-8.60: this thread inside the log's code
+// - its opens fail under the lock; no line then
+__thread int diagnosticDepth;
 
 void EnsureUserDirectory()
 {
@@ -203,6 +206,7 @@ size_t WriteAll(int file, const char *data, size_t length)
 void RotateMain(void *worker)
 {
     u64 start = svcGetSystemTick();
+    diagnosticDepth++;
     // task-8.38: superseded, rotation only
     // close(retiredFile);
     // remove(PREVIOUS_LOG_PATH);
@@ -240,6 +244,7 @@ void RotateMain(void *worker)
         LightLock_Unlock(&rotateGate);
         PortThreadRetire(threadGetCurrent());
     }
+    diagnosticDepth--;
     __sync_synchronize();
     rotationDone = true;
 }
@@ -566,6 +571,13 @@ void LockDiagnostics()
         diagnosticReady = true;
     }
     LightLock_Lock(&diagnosticLock);
+    diagnosticDepth++;
+}
+
+void UnlockDiagnostics()
+{
+    diagnosticDepth--;
+    LightLock_Unlock(&diagnosticLock);
 }
 
 bool SuppressFailure(const char *text)
@@ -623,7 +635,7 @@ void PortDiagEvent(const char *event, const char *detail)
         QueueEvent(text);
     else
         WriteEvent(text, last);
-    LightLock_Unlock(&diagnosticLock);
+    UnlockDiagnostics();
     errno = savedError;
 }
 
@@ -638,8 +650,25 @@ void PortDiagFailure(const char *operation, const char *path, int error)
     // task-6.42: a failure may precede a crash
     if (!SuppressFailure(text))
         WriteEvent(text, true);
-    LightLock_Unlock(&diagnosticLock);
+    UnlockDiagnostics();
     errno = savedError;
+}
+
+// task-8.60: written at once, as a failure is
+void PortDiagEventNow(const char *event, const char *detail)
+{
+    int savedError = errno;
+    char text[360];
+    snprintf(text, sizeof(text), "%s: %s", event, detail);
+    LockDiagnostics();
+    WriteEvent(text, true);
+    UnlockDiagnostics();
+    errno = savedError;
+}
+
+bool PortDiagHeldHere()
+{
+    return diagnosticDepth > 0;
 }
 
 void PortDiagReport(const char *event, const char *detail)
@@ -671,7 +700,7 @@ void PortDiagReport(const char *event, const char *detail)
     //     WriteLog(NULL, 0);
     if (osGetTime() - reportWritten >= REPORT_INTERVAL_MS)
         QueueReports();
-    LightLock_Unlock(&diagnosticLock);
+    UnlockDiagnostics();
     errno = savedError;
 }
 
@@ -710,7 +739,7 @@ void PortDiagMeasureBegin(const char *families)
         if (length)
             AddMeasurement(line, length);
     }
-    LightLock_Unlock(&diagnosticLock);
+    UnlockDiagnostics();
     errno = savedError;
 }
 
@@ -719,7 +748,7 @@ void PortDiagScriptLines(bool on)
 {
     LockDiagnostics();
     scriptLines = on;
-    LightLock_Unlock(&diagnosticLock);
+    UnlockDiagnostics();
 }
 
 // task-8.58: waiting lines to the worker once it is free
@@ -731,6 +760,6 @@ void PortDiagPoll()
     LockDiagnostics();
     if (scriptPending)
         HandOff();
-    LightLock_Unlock(&diagnosticLock);
+    UnlockDiagnostics();
     errno = savedError;
 }

@@ -3,6 +3,10 @@
 #include "KeyGen.h"
 #include <stdio.h>
 #include <string.h>
+#ifdef PLATFORM_3DS
+// task-8.60: the port's failure report
+void PortDiagFailure(const char *operation, const char *path, int error);
+#endif
 
 CDirectory::CDirectory()
 {
@@ -48,6 +52,15 @@ void CDirectory::ReadDirFile(const char *pFilename)
     DirectoryInfo info;
 
     fid = CFileMgr::OpenFile(pFilename, "rb");
+    // task-8.60: no entries from an unopened file
+    // - the count was read from nothing, then looped
+    if (fid <= 0)
+    {
+#ifdef PLATFORM_3DS
+        PortDiagFailure("directory read without open", pFilename, 0);
+#endif
+        return;
+    }
 
     char tag[5] = "";  // #4452: the 4-byte tag and a terminator
     int32 numEntries;

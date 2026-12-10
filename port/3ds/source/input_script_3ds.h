@@ -70,6 +70,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_VERTEX_PATH,
     // traffic 0|1: no ambient cars or peds, area cleared
     PORT3DS_SCRIPT_TRAFFIC,
+    // task-8.60: fsprobe: file opens until refused or 128
+    PORT3DS_SCRIPT_FS_PROBE,
 };
 
 struct Port3dsScriptStep

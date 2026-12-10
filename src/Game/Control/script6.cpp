@@ -53,6 +53,10 @@
 #include "../skeleton/skeleton.h"
 #include <stdio.h>
 #include <string.h>
+#ifdef PLATFORM_3DS
+// task-8.60: the port's failure report
+void PortDiagFailure(const char *operation, const char *path, int error);
+#endif
 // Maths.h's DEGTORAD: libGTASA's rows 3216:9, 3823:19 and 4210:61 put the multiply and the divide in one column (was
 // written out, `x * PI / 180.0f`)
 
@@ -325,6 +329,16 @@ Int8 CRunningScript::ProcessCommands1000To1099(Int32 CurrCommand)
         if (!CGame::bMissionPackGame)
         {
             s_native id = CFileMgr::OpenFile("data\\script\\main.scm", "rb");
+            // task-8.60: no mission from an unopened file
+            // - it ran whatever the mission space held
+            if (id <= 0)
+            {
+#ifdef PLATFORM_3DS
+                PortDiagFailure("mission read without open", "data\\script\\main.scm", 0);
+#endif
+                CTimer::Resume();
+                return 0;
+            }
             CFileMgr::Seek(id, SeekPosition, 0);
             CFileMgr::Read(id, (char *)&CTheScripts::ScriptSpace[SIZE_MAIN_SCRIPT], SIZE_MISSION_SCRIPT);
             CFileMgr::CloseFile(id);
