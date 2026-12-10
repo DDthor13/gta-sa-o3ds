@@ -57,6 +57,10 @@ struct PPTriPlant
     float scale_var_z;
     float wind_bend_scale;
     float wind_bend_var;
+#ifdef PLATFORM_3DS
+    // task-6.78: location triangle index times sets, plus the set
+    int16 kept_slot;
+#endif
 };
 
 class CPlantColEntEntry

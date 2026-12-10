@@ -2,6 +2,7 @@
 #define GTASA_3DS_THREADS_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 struct PortWorkerStackWatermark;
 // libctru's Thread is a struct Thread_tag pointer
@@ -47,6 +48,13 @@ bool PortThreadRetire(struct Thread_tag *thread);
 // Other threads: frees the listed threads that ended
 // - waitFor, if listed, is waited for and freed
 void PortThreadReap(struct Thread_tag *waitFor);
+
+// task-6.66: the owner's free after its stop request
+// - threadJoin returns once finished is set, before the exit
+// - handle: threadGetHandle while the thread still runs
+// - waits for the kernel's end, then frees
+// false: handle 0 or ~0, the block stays allocated
+bool PortThreadFreeEnded(struct Thread_tag *thread, uint32_t handle);
 
 #ifdef GTASA_3DS_COUNTERS
 // Tick read, not counted as counter overhead

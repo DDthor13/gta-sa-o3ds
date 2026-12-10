@@ -565,10 +565,20 @@ bool CEntity::IsEntityOccluded()
     Int32 ActiveOcc;
 
     CVector Coors;
+#ifdef PLATFORM_3DS
+    // task-6.73: superseded, centre before the occluder test
+    // GetBoundCentre(Coors);
+    if (!COcclusion::NumActiveOccluders)
+        return false;
+    // Kept within one visibility decision
+    float radius;
+    PortGetBoundSphere(Coors, radius);
+#else
     GetBoundCentre(Coors);
 
     if (!COcclusion::NumActiveOccluders)
         return false;
+#endif
 
     if (CalcScreenCoors(Coors, &OnScreenCoors, &ScaleX, &ScaleY))
     {

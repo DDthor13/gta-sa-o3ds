@@ -39,6 +39,8 @@ const char SKIN_JOIN_DRAW_MARKER[] = "sdmc:/3ds/gtasa/user/skin-join-draw";
 // task-6.53: grass one draw per plant, or per texture
 const char GRASS_PER_PLANT_MARKER[] = "sdmc:/3ds/gtasa/user/grass-per-plant";
 const char GRASS_GROUPED_MARKER[] = "sdmc:/3ds/gtasa/user/grass-grouped";
+// task-6.78: grass vertices kept across frames
+const char GRASS_KEPT_MARKER[] = "sdmc:/3ds/gtasa/user/grass-kept";
 const char DRAW_DISTANCE_FILE[] = "sdmc:/3ds/gtasa/user/draw-distance";
 // task-6.40: vehicle low-detail switch scale
 const char VEHICLE_LOD_FILE[] = "sdmc:/3ds/gtasa/user/vehicle-lod";
@@ -357,6 +359,11 @@ bool PortTestGrassGroupedRequested()
 bool PortTestVehicleFarWheelsRequested()
 {
     return access(VEHICLE_FAR_WHEELS_MARKER, F_OK) == 0;
+}
+
+bool PortTestGrassKeptRequested()
+{
+    return access(GRASS_KEPT_MARKER, F_OK) == 0;
 }
 
 // task-8.7: bytes read, -1 when absent

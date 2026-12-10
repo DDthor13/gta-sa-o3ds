@@ -95,12 +95,15 @@ extern "C" Handle threadGetHandle(Thread thread)
 }
 
 // Signaled only once the kernel ended the thread
+// - task-6.66: an endless wait outlasts the thread's exit
 extern "C" Result svcWaitSynchronization(Handle handle, s64 nanoseconds)
 {
     lastTimeout = nanoseconds;
     CHECK(handle >= 1 && handle <= (Handle)ENDING_THREADS);
     if (handle < 1 || handle > (Handle)ENDING_THREADS)
         return INVALID_HANDLE;
+    if (nanoseconds < 0 && ending[handle - 1].finished)
+        ending[handle - 1].ended = true;
     return ending[handle - 1].ended ? 0 : WAIT_TIMED_OUT;
 }
 
@@ -427,6 +430,30 @@ void Reaping()
     CHECK(lockDepth == 0);
 }
 
+// task-6.66: an owner frees what it stopped
+void FreeAfterEnd()
+{
+    ResetEnding();
+    // Read while running, then the stop
+    Handle handle = threadGetHandle(&ending[0]);
+    ending[0].finished = true;
+    // threadJoin would return here, before the end
+    CHECK(!ending[0].ended);
+    CHECK(PortThreadFreeEnded(&ending[0], handle));
+    CHECK(ending[0].ended);
+    CHECK(ending[0].freed == 1);
+    CHECK(lastTimeout == -1);
+    // Read too late, or never stored: kept
+    ending[1].finished = true;
+    CHECK(!PortThreadFreeEnded(&ending[1], threadGetHandle(&ending[1])));
+    ending[2].stored = false;
+    CHECK(!PortThreadFreeEnded(&ending[2], threadGetHandle(&ending[2])));
+    CHECK(!PortThreadFreeEnded(NULL, 1));
+    CHECK(ending[1].freed == 0);
+    CHECK(ending[2].freed == 0);
+    CHECK(lockDepth == 0);
+}
+
 void Marker()
 {
     Reset();
@@ -463,6 +490,7 @@ int main(int argc, char **argv)
         Core2Only();
         Busy();
         Reaping();
+        FreeAfterEnd();
     }
     if (failures) {
         printf("%d failure(s)\n", failures);
