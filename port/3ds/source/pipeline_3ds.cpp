@@ -378,8 +378,11 @@ bool RenderMesh(const GeometryInstance *instance, RwUInt16 i, RwUInt32 flags, Po
     mesh.directionals = instance->normals;
     mesh.vertexAlpha = source.vertexAlpha || material->color.alpha != 255;
     // task-6.83: fewer wheels: the first copies
-    if (drawingWheels > 0 && drawingWheels < instance->wheelCount)
+    // - counted vertices: those copies' only
+    if (drawingWheels > 0 && drawingWheels < instance->wheelCount) {
         mesh.numIndices = source.numIndices / instance->wheelCount * drawingWheels;
+        mesh.numVertices = mesh.numVertices / instance->wheelCount * drawingWheels;
+    }
     // task-6.20: superseded
     // if (render == PORT_ATOMIC_RENDER_DEFAULT)
     //     mesh.texture = textured ? material->texture : NULL;
