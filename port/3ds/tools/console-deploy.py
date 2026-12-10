@@ -150,11 +150,13 @@ SWITCHES = {
     "texcache-core1": ("marker", "texture cache generation adds a worker on core 1"),
     "draw-cost-whole": ("marker", "times every world node whole for the draw cost lines"),
     "repeatable": ("marker", "fixed seeds, frame step and streaming; scripted snaps freeze the game"),
+    "pc-logos": ("marker", "shows the PC's two vendor logos before the title, as the PC game does"),
     "skin-inline": ("marker", "skins on the main thread, no core 2 worker"),
     "skin-verify": ("marker", "checks each skin job against inline skinning"),
     "skin-join-draw": ("marker", "joins skin jobs at each draw, not at submission"),
     "memory-caps": ("caps", "TEXTURE STREAMING pool caps in MiB, each 1 to 64"),
     "texcache-off": ("marker", "ignores the texture cache; every texture decodes"),
+    "lines-half-rate": ("marker", "corona and city-noise lines every second frame"),
 }
 DRAW_DISTANCE_RANGE = (0.3, 1.0)
 CAPS_RANGE = (1, 64)

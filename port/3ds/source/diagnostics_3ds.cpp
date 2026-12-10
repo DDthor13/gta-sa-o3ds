@@ -342,10 +342,16 @@ bool IsMeasurement(const char *text)
     //     "counters render snap: ", "counters update snap: ", "counters update counts snap: ", "counters vis snap: ",
     //     "build: ", "memory grant: ", "draw distance: ",
     // };
+    // task-6.91: superseded, before the start-up table
+    // static const char *const prefixes[] = {
+    //     "test input: snap: ", "test input: script loaded", "test input: script error", "test switch: player control",
+    //     "exit requested: ",   "build: ",                   "memory grant: ",          "draw distance: ",
+    // };
     // task-6.12: and the cache generation lines
     static const char *const prefixes[] = {
         "test input: snap: ", "test input: script loaded", "test input: script error", "test switch: player control",
         "exit requested: ",   "build: ",                   "memory grant: ",          "draw distance: ",
+        "startup stage: ",    "startup total: ",           "startup frame: ",         "startup command: ",
         "texcache rate: ",    "texcache stages: ",
     };
     for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++)

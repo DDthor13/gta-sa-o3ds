@@ -29,6 +29,10 @@
 #define AE_WEATHER_SOUND_WIND_LEFT 4
 #define AE_WEATHER_SOUND_WIND_RIGHT 5
 #include "../Core/Timer.h"
+#ifdef PLATFORM_3DS
+// task-6.88: the half-rate marker
+#include "lines_rate_3ds.h"
+#endif
 #define AE_WIND_FRAME_MS 40                        // PC's frame at its 25 fps (#4956): the wind gusts' draw
 #define AE_RAIN_VOLUME_STEP_PER_TIME_STEP 0.25f    // the rain volume's 0.5 dB a frame at 25 fps (#4956)
 // A fix of PC's own frame-rate dependence (#4956, GTA_FIXES: the wiki's Fixes page). The city noise follows its level
@@ -254,6 +258,21 @@ float gfThunderFrequencyVariations[3] = {1.15f, 1.0f, 0.85f};
 float CAEWeatherAudioEntity::m_sfRainVolume = AE_VOLUME_SILENT;
 Int16 CAEWeatherAudioEntity::m_snLastRainDropSoundID = SND_GENRL_RAIN_DROP01;
 
+#ifdef PLATFORM_3DS
+// task-6.88: half rate: each side's city-noise line kept this frame
+// - left tested on even frames, right on odd
+// - kept only when tested the frame before
+static bool PortNoiseLineKept(int32 nSide)
+{
+    static UInt32 anTested[2];
+    UInt32 nFrame = CTimer::m_FrameCounter;
+    if (PortLinesHalfRate() && (int32)(nFrame & 1) != nSide && anTested[nSide] + 1 == nFrame)
+        return true;
+    anTested[nSide] = nFrame;
+    return false;
+}
+#endif
+
 // Written from Android's source and the asm. PC's events are tested with an if chain, each case returns, the
 // city noise's boost and frequency scaling are set at the top, and the volume steps down by
 // AE_WIND_VOLUME_STEP_DOWN_SIZE outside the main map, for the city noise too. The right side's distance is from
@@ -373,6 +392,13 @@ void CAEWeatherAudioEntity::UpdateParameters(CAESound *pSound, Int16 PlayTime)
 
             if (*pSound->GetpPosition() == vLeft65)
             {
+#ifdef PLATFORM_3DS
+                // task-6.88: half rate: the left line on even frames
+                // - kept: the last entity, so no new boost
+                if (PortNoiseLineKept(0))
+                    pEntity = pLastEntityLeft;
+                else
+#endif
                 CWorld::ProcessLineOfSight(vCentre + vLeftStartOffset, vCentre + vLeftEndOffset, CamColPoint, pEntity,
                                            true, true, false, true, true, false, false, false);
 
@@ -432,6 +458,12 @@ void CAEWeatherAudioEntity::UpdateParameters(CAESound *pSound, Int16 PlayTime)
 
                 CVector vRightStartOffset = vLeftStartOffset * -1.0f;
                 CVector vRightEndOffset = vLeftEndOffset * -1.0f;
+#ifdef PLATFORM_3DS
+                // task-6.88: half rate: the right line on odd frames
+                if (PortNoiseLineKept(1))
+                    pEntity = pLastEntityRight;
+                else
+#endif
                 CWorld::ProcessLineOfSight(vCentre + vRightStartOffset, vCentre + vRightEndOffset, CamColPoint, pEntity,
                                            true, true, false, true, true, false, false, false);
 

@@ -251,6 +251,12 @@ public:
     static bool GetIsLineOfSightClear(const CVector &vecStart, const CVector &vecEnd, bool bCheckBuildings,
                                       bool bCheckVehicles, bool bCheckPeds, bool bCheckObjects, bool bCheckDummies,
                                       bool bSeeThroughStuff, bool bIgnoreSomeObjectsForCamera);
+#ifdef PLATFORM_3DS
+    // task-6.88: the same answer, the last blocker tested first
+    static bool PortIsLineOfSightClear(CEntity *&pBlocker, const CVector &vecStart, const CVector &vecEnd,
+                                       bool bCheckBuildings, bool bCheckVehicles, bool bCheckPeds, bool bCheckObjects,
+                                       bool bCheckDummies, bool bSeeThroughStuff, bool bIgnoreSomeObjectsForCamera);
+#endif
     static void SetAllCarsCanBeDamaged(bool DmgeFlag);
     static void ExtinguishAllCarFiresInArea(CVector Centre, float Radius);
     static void StopAllLawEnforcersInTheirTracks();

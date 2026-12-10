@@ -54,6 +54,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef PLATFORM_3DS
+// task-6.91: large card reads for the animations
+#include "startup_3ds.h"
+#endif
 
 // The numbers left bare in this file (#4452): an attachment's three CUTS_ATTACH_* columns, the "offset"
 // keyword's 6 characters and the space after it, and the cutscene timer's 1000 ms a second
@@ -752,6 +756,12 @@ void CCutsceneMgr::LoadCutsceneData_postload()
 
     pStream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, "ANIM\\CUTS.IMG");
 
+#ifdef PLATFORM_3DS
+    // task-6.91: small reads served from 32 KiB
+    void *file = pStream ? pStream->Type.file.fpFile : NULL;
+    PortReadBuffered(file);
+#endif
+
     sprintf(gString, "%s.IFP", ms_cutsceneName);
 
     // PC reads the animations straight from the image, where Android copies them to memory first
@@ -778,6 +788,9 @@ void CCutsceneMgr::LoadCutsceneData_postload()
     }
 
     RwStreamClose(pStream, NULL);
+#ifdef PLATFORM_3DS
+    PortReadBufferedEnd(file);
+#endif
 
     fid = CFileMgr::OpenFile("ANIM\\CUTS.IMG", "rb");
 

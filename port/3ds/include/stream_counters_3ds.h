@@ -56,6 +56,8 @@ void PortStreamPick(int hint, int bestHint);
 void PortStreamBudget(unsigned int budgetUs, bool floor);
 // task-6.49: one loaded resource removed, its bytes
 void PortStreamRemoved(int index, unsigned int bytes);
+// task-6.17: one conversion failed and was requested again
+void PortStreamConvertFailed(int index, int kind, int dictionary, bool dictionaryLoaded);
 #else
 static inline void PortStreamConvertBegin() {}
 static inline void PortStreamConvertEnd(int, int, unsigned int, unsigned int, int) {}
@@ -68,6 +70,7 @@ static inline void PortStreamMissingInView() {}
 static inline void PortStreamPick(int, int) {}
 static inline void PortStreamBudget(unsigned int, bool) {}
 static inline void PortStreamRemoved(int, unsigned int) {}
+static inline void PortStreamConvertFailed(int, int, int, bool) {}
 #endif
 
 #endif

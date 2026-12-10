@@ -17,6 +17,12 @@
 #include "../Control/record.h"
 
 #include "../Collision/Collision.h"
+#ifdef PLATFORM_3DS
+// task-6.81: collision parts
+#include "update_stage_3ds.h"
+#else
+#define PORT_COLL_SCOPE(stage)
+#endif
 
 // Android has literals, but these are constants of this file: other files' 0.002f, 1.0f and so on are elsewhere, and two of
 // these hold the same value
@@ -639,6 +645,7 @@ void CTrailer::ScanForTowLink()
 
 int32 CTrailer::ProcessEntityCollision(CEntity *pEntity, CColPoint *aColPoints)
 {
+    PORT_COLL_SCOPE(PORT_UPDATE_COLL_ENTITY);
     if (m_fSupportExtension == TRAILER_NO_SUPPORTS)
     {
         return CAutomobile::ProcessEntityCollision(pEntity, aColPoints);

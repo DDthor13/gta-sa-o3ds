@@ -450,6 +450,19 @@ static int StreamKind(int32 index)
     return PORT_STREAM_OTHER;
 }
 
+// task-6.17: report one failed conversion
+static void ReportConvertFailed(int32 index)
+{
+    int32 dictionary = -1;
+    bool loaded = false;
+    if (index < RESOURCE_ID_TXD)
+    {
+        dictionary = CModelInfo::GetModelInfo(index)->GetTexDictionary();
+        loaded = CTxdStore::GetTxd(dictionary) != NULL;
+    }
+    PortStreamConvertFailed(index, StreamKind(index), dictionary, loaded);
+}
+
 // task-6.34: load-order hint per resource
 // - lowest of the requests since it was listed
 // - callers set gRequestHint around RequestModel
@@ -1518,7 +1531,13 @@ bool CStreaming::ProcessLoadingChannel(int32 ch)
 #ifdef PLATFORM_3DS
             PortStreamConvertBegin();
 #endif
+#ifdef PLATFORM_3DS
+            // task-6.17: a failed conversion is logged
+            if (!FinishLoadingLargeFile(&ms_pStreamingBuffer[ch][ms_channel[ch].bufferOffset[0] * CDSTREAM_SECTOR_SIZE], index))
+                ReportConvertFailed(index);
+#else
             FinishLoadingLargeFile(&ms_pStreamingBuffer[ch][ms_channel[ch].bufferOffset[0] * CDSTREAM_SECTOR_SIZE], index);
+#endif
 #ifdef PLATFORM_3DS
             PortStreamConvertEnd(index, StreamKind(index), ms_aInfoForModel[index].GetCdSize() * CDSTREAM_SECTOR_SIZE,
                                  TakeRequestAge(index), gRequestHintOf[index]);
@@ -1581,7 +1600,13 @@ bool CStreaming::ProcessLoadingChannel(int32 ch)
                 PortStreamConvertBegin();
 #endif
 
+#ifdef PLATFORM_3DS
+                // task-6.17: a failed conversion is logged
+                if (!ConvertBufferToObject(&ms_pStreamingBuffer[ch][ms_channel[ch].bufferOffset[i] * CDSTREAM_SECTOR_SIZE], index, ch))
+                    ReportConvertFailed(index);
+#else
                 ConvertBufferToObject(&ms_pStreamingBuffer[ch][ms_channel[ch].bufferOffset[i] * CDSTREAM_SECTOR_SIZE], index, ch);
+#endif
 #ifdef PLATFORM_3DS
                 gConvertCount++;
                 // task-6.34: large files finish in a later frame
@@ -2013,8 +2038,14 @@ bool CStreaming::ContinueTxdParts(int32 ch, int32 slot)
 
     gPartsIndex = -1;
     CTxdStore::RemoveRefWithoutDelete(txd);
+    // task-6.17: superseded, result ignored
+    // if (done > 0)
+    //     FinishLoadingLargeFile(pBuffer, index);
     if (done > 0)
-        FinishLoadingLargeFile(pBuffer, index);
+    {
+        if (!FinishLoadingLargeFile(pBuffer, index))
+            ReportConvertFailed(index);
+    }
     else
     {
         RemoveModel(index);

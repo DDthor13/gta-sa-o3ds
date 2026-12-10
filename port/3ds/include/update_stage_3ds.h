@@ -134,8 +134,112 @@ enum PortUpdateStage {
     // Hardware: deferred 3D settings; volume rescaling
     PORT_UPDATE_SOUND_HW_COMMIT,
     PORT_UPDATE_SOUND_HW_RESCALE,
+#ifdef GTASA_3DS_COLL_PARTS
+    // task-6.81: collision callers, their own code
+    // - one call in PORT_COLL_SAMPLE_EVERY is timed
+    // ProcessCollision by entity type
+    PORT_UPDATE_COLL_PED,
+    PORT_UPDATE_COLL_VEHICLE,
+    PORT_UPDATE_COLL_OBJECT,
+    // CheckCollision outside ProcessCollision, as TestCollision
+    PORT_UPDATE_COLL_TEST,
+    // World line, sphere and ground queries, by calling stage
+    PORT_UPDATE_COLL_QUERY_PED,
+    PORT_UPDATE_COLL_QUERY_VEHICLE,
+    PORT_UPDATE_COLL_QUERY_CAMERA,
+    PORT_UPDATE_COLL_QUERY_AUDIO,
+    PORT_UPDATE_COLL_QUERY_OTHER,
+    // task-6.81: parts inside timed calls
+    // CheckCollision sector loops, less the parts below
+    PORT_UPDATE_COLL_WALK,
+    // CEntity::GetIsTouching; one visit in 8 from the walk
+    PORT_UPDATE_COLL_BOUND,
+    // ProcessEntityCollision, less ProcessColModels
+    PORT_UPDATE_COLL_ENTITY,
+    // ProcessColModels: set-up and bound test, primitive culling
+    PORT_UPDATE_COLL_MODEL,
+    PORT_UPDATE_COLL_SELECT,
+    // CalculateTrianglePlanes: cache upkeep, planes when missing
+    PORT_UPDATE_COLL_PLANES,
+    // Triangles culled against the other model's bound sphere
+    PORT_UPDATE_COLL_CULL,
+    // Spheres against spheres, boxes, triangles; lines and disks
+    PORT_UPDATE_COLL_SPHERE,
+    PORT_UPDATE_COLL_BOX,
+    PORT_UPDATE_COLL_TRIANGLE,
+    PORT_UPDATE_COLL_LINE,
+    // ApplyCollision, ApplySoftCollision, ApplyFriction
+    PORT_UPDATE_COLL_RESPONSE,
+    // RemoveAndAdd: sector list relinking
+    PORT_UPDATE_COLL_RELINK,
+    // A query's line or sphere test of one model
+    PORT_UPDATE_COLL_LINE_TEST,
+    // task-6.88: its primitives, past the bound box
+    PORT_UPDATE_COLL_LINE_PRIMS,
+    // Collision store calls, timed at every call
+    PORT_UPDATE_COLL_STORE,
+    // Empty part per timed call: one switch pair's cost
+    PORT_UPDATE_COLL_EMPTY,
+#endif
     PORT_UPDATE_STAGES
 };
+
+#ifdef GTASA_3DS_COLL_PARTS
+// task-6.88: not built with the update parts
+// - their log reads stage time less collision calls
+// - and would list the collision stages as parts
+#ifdef GTASA_3DS_UPDATE_PARTS
+#error "GTASA_3DS_COLL_PARTS and GTASA_3DS_UPDATE_PARTS are built apart"
+#endif
+// task-6.81: first caller, first part
+#define PORT_UPDATE_COLL_FIRST PORT_UPDATE_COLL_PED
+#define PORT_UPDATE_COLL_PARTS PORT_UPDATE_COLL_WALK
+
+// Primitive tests in timed calls, beside the part visits
+enum PortCollTest {
+    PORT_COLL_TEST_SPHERE,
+    PORT_COLL_TEST_BOX,
+    PORT_COLL_TEST_TRIANGLE,
+    PORT_COLL_TEST_LINE,
+    // Triangles culled against a bound sphere
+    PORT_COLL_TEST_SELECT,
+    // Sections tested; spheres and disks moved into the other's space
+    PORT_COLL_TEST_SECTION,
+    PORT_COLL_TEST_TRANSFORM,
+    PORT_COLL_TESTS
+};
+
+// Counted at every call, timed or not
+enum PortCollTally {
+    // Sector list nodes walked by ProcessCollisionSectorList
+    PORT_COLL_TALLY_NODES,
+    // ProcessColModels calls, and those past the bound test
+    PORT_COLL_TALLY_MODELS,
+    PORT_COLL_TALLY_MODELS_NEAR,
+    // Triangle planes worked out: models, triangles
+    PORT_COLL_TALLY_PLANE_MODELS,
+    PORT_COLL_TALLY_PLANE_TRIANGLES,
+    // Sphere-triangle tests past the plane test
+    PORT_COLL_TALLY_NEAR_PLANE,
+    // Of those: proved apart, apart but guard failed
+    PORT_COLL_TALLY_APART,
+    PORT_COLL_TALLY_APART_GUARD,
+    // task-6.87: culled triangles proved apart on the grid
+    PORT_COLL_TALLY_GRID_APART,
+    // Check builds: proved apart, full test touched
+    PORT_COLL_TALLY_MISMATCH,
+    // task-6.88: model line tests, past the bound box
+    // - and triangles of the models past it
+    PORT_COLL_TALLY_LINE_TESTS,
+    PORT_COLL_TALLY_LINE_PASSES,
+    PORT_COLL_TALLY_LINE_TRIANGLES,
+    // Of those, skipped by the inline plane-side test
+    PORT_COLL_TALLY_LINE_SKIPS,
+    // Lines of sight the last blocker answered
+    PORT_COLL_TALLY_LINE_BLOCKER,
+    PORT_COLL_TALLIES
+};
+#endif
 
 // task-6.52: first render-list part
 #define PORT_UPDATE_VIS_FIRST PORT_UPDATE_VIS_PREP
@@ -144,6 +248,19 @@ enum PortUpdateStage {
 // task-6.95: first sound manager part; first without a group bit
 #define PORT_UPDATE_SOUND_FIRST PORT_UPDATE_SOUND_HW_READ
 #define PORT_UPDATE_EXTRA_FIRST PORT_UPDATE_SOUND_POSITION
+// task-6.95: first stage after the sound parts
+#define PORT_UPDATE_SOUND_END (PORT_UPDATE_SOUND_HW_RESCALE + 1)
+
+// task-6.81: A/B builds run the old code on odd frames
+// - task-6.87: the grid test of the triangle cull
+// - task-6.88: the line tests' plane-side test, the last blocker
+// - the grid test always on
+#ifdef GTASA_3DS_COLL_AB
+extern bool portCollAbOff;
+#define PORT_COLL_AB_ON() (!portCollAbOff)
+#else
+#define PORT_COLL_AB_ON() true
+#endif
 
 // Counts per frame, beside the stage entries
 enum PortUpdateTally {
@@ -283,6 +400,121 @@ private:
 
 #endif
 
+#ifdef GTASA_3DS_COLL_PARTS
+// task-6.81: collision calls and their parts
+// - a call is outermost; nested calls belong to it
+// - one call in PORT_COLL_SAMPLE_EVERY, chosen at random, is timed
+// - parts are timed only inside a timed call
+extern bool portCollTimed;
+extern unsigned portCollTally[PORT_COLL_TALLIES];
+// caller -1: a world query, its stage from the caller's
+int PortCollCallEnter(int caller);
+void PortCollCallLeave(int previous);
+int PortCollPartEnter(int stage);
+// Every call in the update, for rare long parts
+int PortCollAlwaysEnter(int stage, unsigned long long *start);
+void PortCollAlwaysLeave(int previous, unsigned long long start);
+void PortCollTests(int test, int count);
+// Check builds: logs a pre-test that disagreed
+void PortCollMismatch(const float *values, int count);
+// task-6.88: world queries by function and caller
+// - outermost queries of the main thread, all timed
+// - written beside the parts; snaps restart it
+int PortCollLinesEnter(const char *query, const void *caller);
+void PortCollLinesLeave(int state);
+void PortCollLinesWrite(unsigned frames, const char *label);
+void PortCollLinesSnap();
+unsigned long long PortCollLinesFrameTake();
+
+class PortCollLinesScope {
+public:
+    PortCollLinesScope(const char *query, const void *caller) : state(PortCollLinesEnter(query, caller)) {}
+    ~PortCollLinesScope() { PortCollLinesLeave(state); }
+
+private:
+    int state;
+    PortCollLinesScope(const PortCollLinesScope &);
+    PortCollLinesScope &operator=(const PortCollLinesScope &);
+};
+
+class PortCollCallScope {
+public:
+    explicit PortCollCallScope(int caller) : previous(PortCollCallEnter(caller)) {}
+    ~PortCollCallScope() { PortCollCallLeave(previous); }
+
+private:
+    int previous;
+    PortCollCallScope(const PortCollCallScope &);
+    PortCollCallScope &operator=(const PortCollCallScope &);
+};
+
+class PortCollPartScope {
+public:
+    // A negative stage times nothing
+    explicit PortCollPartScope(int stage) : previous(portCollTimed && stage >= 0 ? PortCollPartEnter(stage) : -1) {}
+    ~PortCollPartScope() { End(); }
+    // Leaves early; the destructor then does nothing
+    void End()
+    {
+        if (previous >= 0)
+            PortUpdateLeave(previous);
+        previous = -1;
+    }
+
+private:
+    int previous;
+    PortCollPartScope(const PortCollPartScope &);
+    PortCollPartScope &operator=(const PortCollPartScope &);
+};
+
+class PortCollAlwaysScope {
+public:
+    explicit PortCollAlwaysScope(int stage) : previous(PortCollAlwaysEnter(stage, &start)) {}
+    ~PortCollAlwaysScope() { PortCollAlwaysLeave(previous, start); }
+
+private:
+    unsigned long long start;
+    int previous;
+    PortCollAlwaysScope(const PortCollAlwaysScope &);
+    PortCollAlwaysScope &operator=(const PortCollAlwaysScope &);
+};
+
+// Rest of the enclosing block
+#define PORT_COLL_CALL(caller) PortCollCallScope portCollCall(caller)
+// task-6.88: superseded, without the caller split
+// #define PORT_COLL_QUERY() PortCollCallScope portCollCall(-1)
+#define PORT_COLL_QUERY()                                                                                              \
+    PortCollLinesScope portCollLines(__FUNCTION__, __builtin_return_address(0));                                       \
+    PortCollCallScope portCollCall(-1)
+#define PORT_COLL_SCOPE(stage) PortCollPartScope portCollScope(stage)
+#define PORT_COLL_ALWAYS(stage) PortCollAlwaysScope portCollAlways(stage)
+// A part to its matching end, or the block's end
+#define PORT_COLL_BEGIN(name, stage) PortCollPartScope portColl_##name(stage)
+#define PORT_COLL_BEGIN_IF(name, stage, condition) PortCollPartScope portColl_##name((condition) ? (stage) : -1)
+#define PORT_COLL_END(name) portColl_##name.End()
+#define PORT_COLL_TESTS(test, count)                                                                                    \
+    do {                                                                                                               \
+        if (portCollTimed)                                                                                             \
+            PortCollTests(test, count);                                                                                \
+    } while (0)
+#define PORT_COLL_TALLY(tally) (portCollTally[tally]++)
+#define PORT_COLL_TALLY_ADD(tally, count) (portCollTally[tally] += (count))
+
+#else
+
+#define PORT_COLL_CALL(caller)
+#define PORT_COLL_QUERY()
+#define PORT_COLL_SCOPE(stage)
+#define PORT_COLL_ALWAYS(stage)
+#define PORT_COLL_BEGIN(name, stage)
+#define PORT_COLL_BEGIN_IF(name, stage, condition)
+#define PORT_COLL_END(name)
+#define PORT_COLL_TESTS(test, count)
+#define PORT_COLL_TALLY(tally)
+#define PORT_COLL_TALLY_ADD(tally, count)
+
+#endif
+
 #else
 
 #define PORT_UPDATE(stage, statement) statement
@@ -301,6 +533,16 @@ private:
 #define PORT_VIS_SCOPE_ALWAYS(stage)
 #define PORT_VIS_PART(stage, statement) statement
 #define PORT_VIS_COUNT(count)
+#define PORT_COLL_CALL(caller)
+#define PORT_COLL_QUERY()
+#define PORT_COLL_SCOPE(stage)
+#define PORT_COLL_ALWAYS(stage)
+#define PORT_COLL_BEGIN(name, stage)
+#define PORT_COLL_BEGIN_IF(name, stage, condition)
+#define PORT_COLL_END(name)
+#define PORT_COLL_TESTS(test, count)
+#define PORT_COLL_TALLY(tally)
+#define PORT_COLL_TALLY_ADD(tally, count)
 
 #endif
 

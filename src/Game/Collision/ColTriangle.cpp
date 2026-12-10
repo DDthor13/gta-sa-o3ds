@@ -1,6 +1,33 @@
 #include "ColTriangle.h"
 #include "../Maths/Maths.h"
 
+#ifdef PLATFORM_3DS
+// task-6.81: the pad byte keeps the size
+typedef char PortTrianglePlaneSize[sizeof(CColTrianglePlane) == 10 ? 1 : -1];
+
+// task-6.81: conditions of the far-triangle pre-test
+// - normal within 5e-4 of both edges from vec1
+// - normal length near 1, offset error under 0.0085
+// - no needle: cross area at least span squared over 100
+// - CCollision::TestSphereTriangle states the bound
+static bool PlaneFitsTriangle(const CVector &vec1, const CVector &vec2, const CVector &vec3, const CVector &normal,
+                              float fOffset)
+{
+    float fSpan = CMaths::Max(vec1.x, CMaths::Max(vec2.x, vec3.x)) - CMaths::Min(vec1.x, CMaths::Min(vec2.x, vec3.x));
+    fSpan += CMaths::Max(vec1.y, CMaths::Max(vec2.y, vec3.y)) - CMaths::Min(vec1.y, CMaths::Min(vec2.y, vec3.y));
+    fSpan += CMaths::Max(vec1.z, CMaths::Max(vec2.z, vec3.z)) - CMaths::Min(vec1.z, CMaths::Min(vec2.z, vec3.z));
+    CVector edge2 = vec2 - vec1;
+    CVector edge3 = vec3 - vec1;
+    float fSpanSqr = fSpan * fSpan;
+    float fAcross2 = DotProduct(edge2, normal);
+    float fAcross3 = DotProduct(edge3, normal);
+    float fOffsetError = DotProduct(vec1, normal) - fOffset;
+    return CrossProduct(edge2, edge3).MagnitudeSqr() >= 1.0e-4f * fSpanSqr * fSpanSqr &&
+           normal.MagnitudeSqr() >= 0.999f && fAcross2 * fAcross2 <= 2.5e-7f * edge2.MagnitudeSqr() &&
+           fAcross3 * fAcross3 <= 2.5e-7f * edge3.MagnitudeSqr() && CMaths::Abs(fOffsetError) <= 0.0085f;
+}
+#endif
+
 void CColTrianglePlane::Set(const CollisionVector *aVectors, CColTriangle &tri)
 {
     CVector normal;
@@ -21,6 +48,9 @@ void CColTrianglePlane::Set(const CollisionVector *aVectors, CColTriangle &tri)
     GetNormal(normal);
     normalOffset = DotProduct(vec1, normal);
     m_compressedNormalOffset = CompressTranslationFloat(normalOffset);
+#ifdef PLATFORM_3DS
+    m_nPortFits = PlaneFitsTriangle(vec1, vec2, vec3, normal, GetNormalOffset());
+#endif
 
     if (ABS(normal.x) > ABS(normal.y) && ABS(normal.x) > ABS(normal.z))
     {
