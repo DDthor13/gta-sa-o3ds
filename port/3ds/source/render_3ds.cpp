@@ -80,8 +80,11 @@ const u32 GX_WORDS_PER_WORLD_DRAW = 512;
 const u64 SCENE_REPORT_TICKS = 10ULL * SYSCLOCK_ARM11;
 // task-6.53: superseded, Im3D alone
 // const size_t TRANSIENT_BYTES = 1024 * 1024;
+// task-8.55: superseded, dense grass drew plants alone
+// const size_t TRANSIENT_BYTES = 2 * 1024 * 1024;
 // Per-frame Im3D and grass vertices and indices
-const size_t TRANSIENT_BYTES = 2 * 1024 * 1024;
+// - 3.5 MiB: every plant of the woods batched
+const size_t TRANSIENT_BYTES = 7 * 512 * 1024;
 // Linear fog amount ramp on texture unit 1
 const RwUInt32 FOG_RAMP_WIDTH = 128;
 const RwUInt32 FOG_RAMP_HEIGHT = 8;
