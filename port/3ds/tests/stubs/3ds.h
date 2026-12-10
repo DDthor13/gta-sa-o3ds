@@ -42,6 +42,22 @@ extern "C" GSPGPU_FramebufferFormat gfxGetScreenFormat(gfxScreen_t screen);
 extern "C" void gfxSetDoubleBuffering(gfxScreen_t screen, bool enable);
 extern "C" u32 gspGetBytesPerPixel(GSPGPU_FramebufferFormat format);
 extern "C" Result GSPGPU_FlushDataCache(const void *address, u32 size);
+// task-6.113: the GSP's performance log
+enum GSPGPU_Event {
+    GSPGPU_EVENT_PSC0 = 0,
+    GSPGPU_EVENT_PSC1,
+    GSPGPU_EVENT_VBlank0,
+    GSPGPU_EVENT_VBlank1,
+    GSPGPU_EVENT_PPF,
+    GSPGPU_EVENT_P3D,
+    GSPGPU_EVENT_DMA,
+    GSPGPU_EVENT_MAX
+};
+struct GSPGPU_PerfLogEntry { u32 lastDurationUs; u32 totalDurationUs; };
+struct GSPGPU_PerfLog { GSPGPU_PerfLogEntry entries[GSPGPU_EVENT_MAX]; };
+extern "C" Result GSPGPU_SetPerfLogMode(bool enabled);
+extern "C" Result GSPGPU_GetPerfLog(GSPGPU_PerfLog *outPerfLog);
+extern "C" u32 *getThreadCommandBuffer();
 extern "C" void gfxScreenSwapBuffers(gfxScreen_t screen, bool hasStereo);
 extern "C" PrintConsole *consoleInit(gfxScreen_t screen, PrintConsole *console);
 extern "C" int consoleClear();

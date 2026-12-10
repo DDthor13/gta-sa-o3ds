@@ -134,6 +134,15 @@ enum VisibilityCount {
     VIS_COUNTS
 };
 
+// task-6.113: GPU operations by completion event
+// - fills: colour on PSC0, depth on PSC1, at once
+// - a depth-only fill runs on PSC0
+enum GpuPart { GPU_FILL0, GPU_FILL1, GPU_LIST, GPU_XFER, GPU_PARTS };
+const GSPGPU_Event GPU_PART_EVENTS[GPU_PARTS] = {GSPGPU_EVENT_PSC0, GSPGPU_EVENT_PSC1, GSPGPU_EVENT_P3D,
+                                                 GSPGPU_EVENT_PPF};
+// A difference beyond the time between reads: a reset log
+const unsigned long long GPU_PART_SLACK_US = 1000;
+
 // Sums over frames; times in ticks
 #ifdef GTASA_3DS_COLL_PARTS
 // task-6.81: collision callers and parts, counted from the first
@@ -153,6 +162,9 @@ struct Totals {
     unsigned long long rest;
     unsigned long long cost[PORT_COSTS];
     unsigned long long gpuDrawUs;
+    // task-6.113: the GSP's operation times, frames counted
+    unsigned gpuPartFrames;
+    unsigned long long gpuPartUs[GPU_PARTS];
     unsigned flushes;
     unsigned worldDraws;
     unsigned im2dDraws;
@@ -404,6 +416,13 @@ Tour tour;
 // Tick reads by this module, and one read's cost
 unsigned tickReads;
 unsigned long long tickCost;
+// task-6.113: perf log state, totals of the last read
+// - its tick, and frames begun since
+bool gpuPartsOn;
+bool gpuPartsFailed;
+u32 gpuPartLast[GPU_PARTS];
+unsigned long long gpuPartRead;
+unsigned gpuPartPending;
 // task-6.33: one node in this many is timed
 const unsigned NODE_SAMPLE = 16;
 unsigned nodeCalls;
@@ -583,6 +602,9 @@ void Add(Totals &into, const Totals &from)
     for (int i = 0; i < PORT_COSTS; i++)
         into.cost[i] += from.cost[i];
     into.gpuDrawUs += from.gpuDrawUs;
+    into.gpuPartFrames += from.gpuPartFrames;
+    for (int i = 0; i < GPU_PARTS; i++)
+        into.gpuPartUs[i] += from.gpuPartUs[i];
     into.flushes += from.flushes;
     into.worldDraws += from.worldDraws;
     into.im2dDraws += from.im2dDraws;
@@ -1271,6 +1293,16 @@ void WriteLog(const Totals &t, const char *label = NULL)
         snprintf(detail + used, sizeof(detail) - used, "%s%lu.%02lu", i ? "/" : " tail=", tail100 / 100,
                  tail100 % 100);
     }
+    // task-6.113: fill0/fill1/list/transfer, us per counted frame
+    used = strlen(detail);
+    if (t.gpuPartFrames)
+        snprintf(detail + used, sizeof(detail) - used, " gpuparts=%lu/%lu/%lu/%lu",
+                 (unsigned long)(t.gpuPartUs[GPU_FILL0] / t.gpuPartFrames),
+                 (unsigned long)(t.gpuPartUs[GPU_FILL1] / t.gpuPartFrames),
+                 (unsigned long)(t.gpuPartUs[GPU_LIST] / t.gpuPartFrames),
+                 (unsigned long)(t.gpuPartUs[GPU_XFER] / t.gpuPartFrames));
+    else
+        snprintf(detail + used, sizeof(detail) - used, " gpuparts=-");
     tour.heapMin = 0;
     tour.linearMin = 0;
     // task-6.29: periodic, batched
@@ -1982,6 +2014,73 @@ void WriteRenderLog(const Totals &t, const char *label = NULL)
 }
 #endif
 
+// task-6.113: the GSP's log, false on a failure
+// - an emulator without the call reads zeros
+// - a failure stops the reads for the session
+bool ReadPerfLog(GSPGPU_PerfLog *log, Result result)
+{
+    if (R_SUCCEEDED(result)) {
+        // An unimplemented call leaves these words
+        memset(getThreadCommandBuffer() + 2, 0, sizeof(*log));
+        result = GSPGPU_GetPerfLog(log);
+    }
+    if (R_SUCCEEDED(result))
+        return true;
+    gpuPartsFailed = true;
+    char detail[64];
+    snprintf(detail, sizeof(detail), "gpu parts: perf log failed 0x%08lx", (unsigned long)(u32)result);
+    PortDiagEvent("counters", detail);
+    return false;
+}
+
+// task-6.113: on at the first frame begin, then counted
+// - after C3D_FrameBegin's wait the GPU is idle
+// - the log is cleared to zero when turned on
+void GpuPartsFrame()
+{
+    if (gpuPartsOn) {
+        gpuPartPending++;
+        return;
+    }
+    gpuPartsOn = true;
+    GSPGPU_PerfLog log;
+    if (!ReadPerfLog(&log, GSPGPU_SetPerfLogMode(true)))
+        return;
+    for (int i = 0; i < GPU_PARTS; i++)
+        gpuPartLast[i] = log.entries[GPU_PART_EVENTS[i]].totalDurationUs;
+    gpuPartRead = svcGetSystemTick();
+}
+
+// task-6.113: GPU operation times since the last read
+// - read as windows close: one request a second
+// - a reset log or no command list: not counted
+// - an operation running now counts at the next read
+void TakeGpuParts(Totals &into)
+{
+    if (!gpuPartsOn || gpuPartsFailed)
+        return;
+    GSPGPU_PerfLog log;
+    if (!ReadPerfLog(&log, 0))
+        return;
+    unsigned long long now = svcGetSystemTick();
+    unsigned long long limit = TicksToUs(now - gpuPartRead) + GPU_PART_SLACK_US;
+    u32 delta[GPU_PARTS];
+    bool valid = true;
+    for (int i = 0; i < GPU_PARTS; i++) {
+        u32 total = log.entries[GPU_PART_EVENTS[i]].totalDurationUs;
+        delta[i] = total - gpuPartLast[i];
+        gpuPartLast[i] = total;
+        valid = valid && delta[i] <= limit;
+    }
+    gpuPartRead = now;
+    if (valid && delta[GPU_LIST]) {
+        into.gpuPartFrames = gpuPartPending;
+        for (int i = 0; i < GPU_PARTS; i++)
+            into.gpuPartUs[i] = delta[i];
+    }
+    gpuPartPending = 0;
+}
+
 // task-7.13: snap line, then restart the snap
 void Snap(const char *label)
 {
@@ -1992,6 +2091,7 @@ void Snap(const char *label)
     stream.streamUs = __sync_lock_test_and_set(&streamUs, 0);
     stream.logLines = __sync_lock_test_and_set(&logLines, 0);
     stream.logUs = __sync_lock_test_and_set(&logUs, 0);
+    TakeGpuParts(stream);
     Add(screen, stream);
     Add(logged, stream);
     Add(snapped, stream);
@@ -2026,6 +2126,7 @@ void EndInterval(unsigned long long now)
     stream.logLines = __sync_lock_test_and_set(&logLines, 0);
     stream.logUs = __sync_lock_test_and_set(&logUs, 0);
     stream.logMaxUs = __sync_lock_test_and_set(&logMaxUs, 0);
+    TakeGpuParts(stream);
     Add(screen, stream);
     Add(logged, stream);
     Add(snapped, stream);
@@ -2149,6 +2250,8 @@ void PortCountersFrameBegin(unsigned long long start, unsigned long long synced,
     PortStartupWaited(PORT_STARTUP_WAIT_PRESENT, begun - start);
     if (gpuDrawMs > 0.0f)
         sample.totals.gpuDrawUs += (unsigned long long)(gpuDrawMs * 1000.0f);
+    // task-6.113: frames for the GSP's operation times
+    GpuPartsFrame();
 }
 
 void PortCountersFramePresent(unsigned long long ending, unsigned long long ended, size_t commandBytes,
