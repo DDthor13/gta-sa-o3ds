@@ -3334,8 +3334,12 @@ class CopyPlanTests(RangeCase):
         code, out, _ = self.sync("--dry-run")
         self.assertEqual(code, 0, out)
         self.assertIn("send    /3ds/gtasa/data/big.bin  6,000,000 bytes  (in 3 ranges, copied on the console)", out)
+        # task-8.14: superseded, the copy rate was 3.8
+        # self.assertIn("console-side copies: 1 files in ranges of 2 MB, 6,000,000 bytes copied in all, about 2 s at "
+        #               "3.8 MB/s on top", out)
         self.assertIn("console-side copies: 1 files in ranges of 2 MB, 6,000,000 bytes copied in all, about 2 s at "
-                      "3.8 MB/s on top", out)
+                      "3.5 MB/s on top", out)
+        self.assertIn("estimate: 5 s at 1.2 MB/s for the transfer alone", out)
 
     def test_a_small_file_has_no_copy_line(self):
         code, out, _ = self.sync("--dry-run", step=0)

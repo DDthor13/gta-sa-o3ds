@@ -157,8 +157,11 @@ FAT_FILE_MAX = 0xFFFFFFFF
 NAME_MAX_BYTES = 255
 RESERVED_CHARACTERS = '/\\:*?"<>|'
 WALK_DEPTH = 32
-# Measured card rates: 1.15 to 1.84 MB/s.
-DEFAULT_RATE = 1.5
+# task-8.14: superseded, 1.15 to 1.84 MB/s was the server's own figure
+# DEFAULT_RATE = 1.5
+# Median of 52 fast connections: 1.17 MB/s
+DEFAULT_RATE = 1.2
+# Console hash measured at 9.5 MB/s or more
 HASH_FLOOR_RATE = 1_000_000
 CHUNK = 256 * 1024
 PROGRESS_SECONDS = 30.0
@@ -175,6 +178,7 @@ EARLY_ANSWER_SECONDS = 2.0
 WATCH_SECONDS = 15.0
 WATCH_GONE = 2
 # task-8.22: slow connections reconnect
+# Slow ones 0.07 to 0.12, fast ones 0.53 to 1.61
 RATE_FLOOR = 0.3
 RATE_WINDOW = 20.0
 RATE_MIN_LEFT = 16 * 2**20
@@ -195,6 +199,7 @@ CARD_LULL_SHARE = 0.5
 SERVER_LOG_NAME = "console-server.log"
 LOST_PART_BYTES = 2**20
 # task-8.27: ranges with console-side copies
+# Checked at 1.17 MB/s upload, 3.5 MB/s copy
 RANGE_MB = 320.0
 # The step, or a third of what is held
 RANGE_GROWTH = 3
@@ -203,8 +208,10 @@ COPY_REPLY_SECONDS = 300.0
 COPY_FLOOR_RATE = 250_000
 COPY_ROOM = 64 * 2**20
 COPY_TRIES = 5
-# Measured copy rate on the console, MB/s
-COPY_RATE = 3.8
+# task-8.14: superseded, only the first copy (280 MB) ran at 3.8
+# COPY_RATE = 3.8
+# Five copies, 3,360 MB in 965 s: 3.5 MB/s
+COPY_RATE = 3.5
 # A lost link is waited for this long
 RECOVERY_SECONDS = 900.0
 RECOVERY_POLL = 5.0
