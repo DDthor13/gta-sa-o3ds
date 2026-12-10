@@ -39,9 +39,10 @@ A long frame is one of 500 ms or more (the slow= figure of a window); frames of
 66 ms or more are the slow66 total of the pools line and the slow= of the
 stream frames line. Faults are the failed errno= lines other than a missing
 file (errno 2), which is counted as a warning, the start-up failures and a
-thread that did not start. Refusals are the figures where the game declined to
-allocate, draw or keep something (rejected, refused, degraded, dropped,
-substituted, missing).
+thread that did not start. A negative errno is shown as a system result with
+its level, summary, module and description. Refusals are the figures where the
+game declined to allocate, draw or keep something (rejected, refused, degraded,
+dropped, substituted, missing).
 
 --windows N limits the window table to N rows (the first and the last ones,
 the long frames below name the worst); 0 prints every window.
@@ -78,6 +79,16 @@ SETUP_PREFIX = "SETUP:"
 # SETUP verdict states from best to worst
 VERDICTS = {"ok": "PASS", "warn": "WARN", "fail": "FAIL"}
 WINDOW_LIMIT = 24
+RESULT_LEVEL_NAMES = {
+    0: "success", 1: "info", 25: "status", 26: "temporary", 27: "permanent",
+    28: "usage", 29: "reinitialize", 30: "reset", 31: "fatal",
+}
+RESULT_SUMMARY_NAMES = {
+    0: "success", 1: "nothing happened", 2: "would block", 3: "out of resource",
+    4: "not found", 5: "invalid state", 6: "not supported", 7: "invalid argument",
+    8: "wrong argument", 9: "canceled", 10: "status changed", 11: "internal",
+}
+RESULT_MODULE_NAMES = {1: "kernel", 6: "OS", 17: "FS"}
 
 
 class SummaryError(Exception):
@@ -831,6 +842,23 @@ def conversion_section(session):
     return section
 
 
+def result_text(errno):
+    if errno >= 0:
+        return f"errno={errno}"
+    result = errno & 0xFFFFFFFF
+    fields = []
+    for label, value, names in (
+            ("level", (result >> 27) & 0x1F, RESULT_LEVEL_NAMES),
+            ("summary", (result >> 21) & 0x3F, RESULT_SUMMARY_NAMES),
+            ("module", (result >> 10) & 0xFF, RESULT_MODULE_NAMES)):
+        text = f"{label} {value}"
+        if value in names:
+            text += f" {names[value]}"
+        fields.append(text)
+    fields.append(f"description {result & 0x3FF}")
+    return f"result 0x{result:08X} ({', '.join(fields)})"
+
+
 def fault_section(session):
     section = Section("Faults")
     faults, warnings = Counter(), Counter()
@@ -848,7 +876,7 @@ def fault_section(session):
     total = sum(faults.values()) + len(other) + len(unstarted)
     section.add("faults", str(total), float(total))
     for (operation, errno), count in faults.most_common(FAULT_ROWS):
-        section.add(f"  {operation}", f"{count} x errno={errno} path={first_path[(operation, errno)]}", float(count))
+        section.add(f"  {operation}", f"{count} x {result_text(errno)} path={first_path[(operation, errno)]}", float(count))
     if len(faults) > FAULT_ROWS:
         section.add("  more kinds", str(len(faults) - FAULT_ROWS))
     for entry in other:

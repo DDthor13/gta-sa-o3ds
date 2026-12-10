@@ -138,16 +138,16 @@
   failures  absent  absent
 
 -- Faults --
-                                             A                               B                               B/A
-  faults                                     1                               1                               x1.00
-    audio ndspInit                           1 x errno=-662657030 path=ndsp  1 x errno=-662657030 path=ndsp  x1.00
-  failure lines suppressed                   no                              no
-  warnings (file open, errno 2)              5                               0
-    missing sdmc:/3ds/gtasa/user\GTASAsf2.b  1 x                             absent
-    missing sdmc:/3ds/gtasa/user\GTASAsf3.b  1 x                             absent
-    missing sdmc:/3ds/gtasa/user\GTASAsf4.b  1 x                             absent
-    more missing files                       2                               absent
-  fault dumps                                absent                          absent
+                                             A                                                                                                       B                                                                                                       B/A
+  faults                                     1                                                                                                       1                                                                                                       x1.00
+    audio ndspInit                           1 x result 0xD880A7FA (level 27 permanent, summary 4 not found, module 41, description 1018) path=ndsp  1 x result 0xD880A7FA (level 27 permanent, summary 4 not found, module 41, description 1018) path=ndsp  x1.00
+  failure lines suppressed                   no                                                                                                      no
+  warnings (file open, errno 2)              5                                                                                                       0
+    missing sdmc:/3ds/gtasa/user\GTASAsf2.b  1 x                                                                                                     absent
+    missing sdmc:/3ds/gtasa/user\GTASAsf3.b  1 x                                                                                                     absent
+    missing sdmc:/3ds/gtasa/user\GTASAsf4.b  1 x                                                                                                     absent
+    more missing files                       2                                                                                                       absent
+  fault dumps                                absent                                                                                                  absent
 
 -- Switches --
                                          A              B              B/A

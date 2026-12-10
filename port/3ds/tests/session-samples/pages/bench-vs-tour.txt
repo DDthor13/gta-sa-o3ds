@@ -146,12 +146,12 @@
   failures  absent  absent
 
 -- Faults --
-                                             A       B                               B/A
+                                             A       B                                                                                                       B/A
   faults                                     0       1
   failure lines suppressed                   no      no
   warnings (file open, errno 2)              0       5
   fault dumps                                absent  absent
-    audio ndspInit                           absent  1 x errno=-662657030 path=ndsp
+    audio ndspInit                           absent  1 x result 0xD880A7FA (level 27 permanent, summary 4 not found, module 41, description 1018) path=ndsp
     missing sdmc:/3ds/gtasa/user\GTASAsf2.b  absent  1 x
     missing sdmc:/3ds/gtasa/user\GTASAsf3.b  absent  1 x
     missing sdmc:/3ds/gtasa/user\GTASAsf4.b  absent  1 x
