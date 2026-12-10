@@ -16,6 +16,7 @@
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "draw_distance_3ds.h"
+#include "draw_passes_3ds.h"
 #include "gamma_3ds.h"
 #include "vehicle_lod_3ds.h"
 #include "lines_rate_3ds.h"
@@ -117,10 +118,16 @@ void PortRenderSetIm2DBuffer(bool enabled);
 void PortRenderCompareIm2D(bool im2d);
 void PortRenderCompareFrame(int label, bool directPath);
 // task-6.99: the command list in parts
-bool PortTestCommandPartsRequested();
+// task-6.105: superseded, parts asked by a marker
+// bool PortTestCommandPartsRequested();
+bool PortTestCommandWholeRequested();
 bool PortTestPartsCompareRequested();
 void PortRenderSetCommandParts(bool enabled);
 void PortRenderCompareParts(bool enabled);
+// task-6.100: GPU cost session switches
+void PortRenderSetViewSide(unsigned thousandths);
+void PortRenderSetFillScreens(int screens);
+bool PortRenderSetWorldVariant(int variant);
 
 namespace {
 
@@ -795,11 +802,48 @@ void TestInputSnapCounters(const Port3dsScriptStep &step)
         PortRenderLinearSnap(step.label);
 }
 
+// task-6.100: a GPU cost session step, logged
+// - "gpu cost: draw far off", "dist 500", ...
+void TestInputGpuCost(const Port3dsScriptStep &step)
+{
+    char detail[48];
+    int value = step.args[0];
+    switch (step.command) {
+    case PORT3DS_SCRIPT_DRAW_PASS:
+        PortDrawPassSet(value, step.args[1] != 0);
+        snprintf(detail, sizeof(detail), "draw %s %s", Port3dsScriptPassName(value), step.args[1] ? "on" : "off");
+        break;
+    case PORT3DS_SCRIPT_DRAW_DISTANCE:
+        PortDrawDistanceSet(value / 1000.0f);
+        snprintf(detail, sizeof(detail), "dist %d", value);
+        break;
+    case PORT3DS_SCRIPT_MODEL_DETAIL:
+        PortModelDetailSet(value / 1000.0f);
+        snprintf(detail, sizeof(detail), "mlod %d", value);
+        break;
+    case PORT3DS_SCRIPT_VIEW:
+        PortRenderSetViewSide((unsigned)value);
+        snprintf(detail, sizeof(detail), "view %d", value);
+        break;
+    case PORT3DS_SCRIPT_FILL:
+        PortRenderSetFillScreens(value);
+        snprintf(detail, sizeof(detail), "fill %d", value);
+        break;
+    default:
+        snprintf(detail, sizeof(detail), "vprog %d%s", value, PortRenderSetWorldVariant(value) ? "" : " refused");
+        break;
+    }
+    PortDiagEvent("gpu cost", detail);
+}
+
 // task-7.13: run a command step, release a loaded warp
 void TestInputCommandUpdate()
 {
     char detail[160];
     CPlayerPed *ped = FindPlayerPed();
+    // task-8.53: the pad counts as touched every frame
+    // - the idle camera starts after 90 s untouched
+    CPad::GetPad(0)->LastTimeTouched = CTimer::GetTimeInMilliseconds();
     // task-7.15: the game's own changes do not stay
     if (testClockHeld &&
         (CClock::GetGameClockHours() != testClockHours || CClock::GetGameClockMinutes() != testClockMinutes))
@@ -883,6 +927,14 @@ void TestInputCommandUpdate()
         case PORT3DS_SCRIPT_COMMAND_PARTS:
             PortRenderSetCommandParts(step.args[0] != 0);
             PortDiagEvent("command parts", step.args[0] ? "on script" : "off script");
+            break;
+        case PORT3DS_SCRIPT_DRAW_PASS:
+        case PORT3DS_SCRIPT_DRAW_DISTANCE:
+        case PORT3DS_SCRIPT_MODEL_DETAIL:
+        case PORT3DS_SCRIPT_VIEW:
+        case PORT3DS_SCRIPT_FILL:
+        case PORT3DS_SCRIPT_WORLD_PROGRAM:
+            TestInputGpuCost(step);
             break;
         case PORT3DS_SCRIPT_QUIT:
             // task-5.13: the loop ends as on Home
@@ -1401,10 +1453,16 @@ int main(int, char **)
     PortRenderCompareIm2D(im2dCompare);
     testDrawCompare = testDrawCompare || im2dCompare;
     // task-6.99: command list parts, or compares of both
-    bool commandParts = PortTestCommandPartsRequested();
-    if (commandParts)
-        PortDiagEvent("test switch", "command parts");
-    PortRenderSetCommandParts(commandParts);
+    // task-6.105: superseded, parts asked by a marker
+    // bool commandParts = PortTestCommandPartsRequested();
+    // if (commandParts)
+    //     PortDiagEvent("test switch", "command parts");
+    // PortRenderSetCommandParts(commandParts);
+    // - parts by default; the marker sends it whole
+    bool commandWhole = PortTestCommandWholeRequested();
+    if (commandWhole)
+        PortDiagEvent("test switch", "command whole");
+    PortRenderSetCommandParts(!commandWhole);
     bool partsCompare = PortTestPartsCompareRequested();
     if (partsCompare)
         PortDiagEvent("test switch", "parts compare");

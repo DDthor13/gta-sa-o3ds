@@ -1,4 +1,5 @@
 #include "../source/input_script_3ds.h"
+#include "draw_passes_3ds.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -373,6 +374,40 @@ static void CheckCommandParts()
     CHECK(Port3dsParseInputScript("0 parts\n", &script) == 1);
 }
 
+// task-6.100: the GPU cost session's steps
+static void CheckGpuCost()
+{
+    CHECK(Port3dsParseInputScript("0 draw far 0\n10 DRAW Blend 1\n20 draw fogtex 0\n", &script) == 0);
+    CHECK(script.count == 3);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_DRAW_PASS && script.steps[0].args[0] == PORT_PASS_FAR &&
+          script.steps[0].args[1] == 0);
+    CHECK(script.steps[1].args[0] == PORT_PASS_BLEND && script.steps[1].args[1] == 1);
+    CHECK(script.steps[2].args[0] == PORT_PASS_FOG_UNIT);
+    for (int pass = 0; pass < PORT_PASSES; pass++) {
+        char line[40];
+        snprintf(line, sizeof(line), "0 draw %s 1\n", Port3dsScriptPassName(pass));
+        CHECK(Port3dsParseInputScript(line, &script) == 0 && script.steps[0].args[0] == pass);
+    }
+    CHECK(Port3dsScriptPassName(PORT_PASSES) == NULL && Port3dsScriptPassName(-1) == NULL);
+    CHECK(Port3dsParseInputScript("0 draw sky 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 draw far 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 draw far\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 dist 500\n10 mlod 300\n20 view 1000\n30 fill 16\n40 vprog 2\n", &script) ==
+          0);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_DRAW_DISTANCE && script.steps[0].args[0] == 500);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_MODEL_DETAIL && script.steps[1].args[0] == 300);
+    CHECK(script.steps[2].command == PORT3DS_SCRIPT_VIEW && script.steps[2].args[0] == 1000);
+    CHECK(script.steps[3].command == PORT3DS_SCRIPT_FILL && script.steps[3].args[0] == 16);
+    CHECK(script.steps[4].command == PORT3DS_SCRIPT_WORLD_PROGRAM && script.steps[4].args[0] == 2);
+    CHECK(Port3dsParseInputScript("0 dist 299\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 mlod 1001\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 view 200\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fill 17\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fill -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vprog 3\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vprog\n", &script) == 1);
+}
+
 // task-5.13: quit takes no argument
 static void CheckQuit()
 {
@@ -390,6 +425,7 @@ int main()
     CheckVehicleWheels();
     CheckWheelSets();
     CheckCommandParts();
+    CheckGpuCost();
     CheckQuit();
     CheckSteer();
     CheckPace();

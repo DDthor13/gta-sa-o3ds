@@ -43,6 +43,20 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_WHEEL_SETS,
     // task-6.99: parts 0|1: command list whole or in parts
     PORT3DS_SCRIPT_COMMAND_PARTS,
+    // task-6.100: steps of the GPU cost session
+    // draw PASS 0|1: far, alpha, grass, fx, fog, fogtex, blend
+    // - args: the PortDrawPass, then on
+    PORT3DS_SCRIPT_DRAW_PASS,
+    // dist N: draw distance scale, thousandths
+    PORT3DS_SCRIPT_DRAW_DISTANCE,
+    // mlod N: LOD switch distance scale, thousandths
+    PORT3DS_SCRIPT_MODEL_DETAIL,
+    // view N: 3D view side, thousandths, centred
+    PORT3DS_SCRIPT_VIEW,
+    // fill N: blended screens over each frame
+    PORT3DS_SCRIPT_FILL,
+    // vprog N: world program, 0 start, 1 apart, 2 short
+    PORT3DS_SCRIPT_WORLD_PROGRAM,
     // task-5.13: quit: leave by the game's exit path
     PORT3DS_SCRIPT_QUIT,
 };
@@ -69,6 +83,8 @@ struct Port3dsInputScript
 
 // Returns 0, or the first bad line number.
 int Port3dsParseInputScript(const char *text, Port3dsInputScript *script);
+// task-6.100: a draw step's pass name, NULL past the last
+const char *Port3dsScriptPassName(int pass);
 // Step in force, at most one past current.
 // -1 before the first step.
 // task-7.11: superseded, without arrival

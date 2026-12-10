@@ -30,6 +30,8 @@
 #include "repeatable_3ds.h"
 // task-6.91: start-up split by stage
 #include "startup_3ds.h"
+// task-6.100: passes a script turns off
+#include "draw_passes_3ds.h"
 #else
 #define PORT_UPDATE(stage, statement) statement
 // task-6.92: update parts
@@ -605,6 +607,10 @@ void RenderScene()
 
     PORT_RENDER(PORT_RENDER_EFFECTS, g_breakMan.Render(false));
 
+#ifdef PLATFORM_3DS
+    // task-6.100: the alpha pass, unless turned off
+    if (PortDrawPassOn(PORT_PASS_ALPHA))
+#endif
     PORT_RENDER(PORT_RENDER_ALPHA, CRenderer::RenderFadingInUnderwaterEntities());
 
     if (!bUnderWater)
@@ -614,6 +620,9 @@ void RenderScene()
         RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLBACK);
     }
 
+#ifdef PLATFORM_3DS
+    if (PortDrawPassOn(PORT_PASS_ALPHA))
+#endif
     PORT_RENDER(PORT_RENDER_ALPHA, CRenderer::RenderFadingInEntities());
 
     if (!CMirrors::bRenderingReflection)
@@ -649,6 +658,10 @@ void RenderScene()
 
     PORT_RENDER(PORT_RENDER_EFFECTS, g_breakMan.Render(true));
 
+#ifdef PLATFORM_3DS
+    // task-6.100: grass, unless turned off
+    if (PortDrawPassOn(PORT_PASS_GRASS))
+#endif
     PORT_RENDER(PORT_RENDER_GRASS, CPlantMgr::Render());
 
     RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
@@ -1036,6 +1049,10 @@ void Idle(void *param)
         PORT_RENDER(PORT_RENDER_ALPHA, CVisibilityPlugins::RenderWeaponPedsForPC());
         CVisibilityPlugins::ResetWeaponPedsForPC();
 
+#ifdef PLATFORM_3DS
+        // task-6.100: effects, unless turned off
+        if (PortDrawPassOn(PORT_PASS_EFFECTS))
+#endif
         RenderEffects();
 
         if ((TheCamera.GetBlurType() == 0 || TheCamera.GetBlurType() == 2) && TheCamera.m_ScreenReductionPercentage > 0.0f)
