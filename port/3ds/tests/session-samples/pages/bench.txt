@@ -1,0 +1,96 @@
+== <samples>/bench/jit ==
+
+-- Session --
+  log files                native.log
+  log lines                21
+  span                     26.7 s
+  start to player control  absent (no test switch: player control line)
+  exit                     absent (no exit requested line)
+  log rotations            0
+
+-- Build, memory grant and SETUP --
+  build             5ccd6f5e4 3dsx
+  memory grant      full, 117,664 of 126,976 KiB
+    required        70,656 KiB
+    heap            56,224 KiB
+    linear          61,440 KiB
+    texture pool    32,768 KiB
+    streaming pool  20,480 KiB
+    forced          0 KiB
+  SETUP memory      ok: grant mode full
+  SETUP thread      ok: all 1 on core 2
+  SETUP result      PASS
+  SETUP page rows   absent (no screen: SETUP lines; the log chord was not used)
+
+-- Thread cores --
+  reader  core 2 priority 0x2f; no threads line
+
+-- Texture cache --
+  state             absent (no texcache open or unavailable line)
+  image             absent (no texcache image line)
+  directories       absent (no texcache directories line)
+  totals            absent (no texcache totals line)
+  fallback lines    0
+  generator rate    absent (no texcache rate line)
+  generator stages  absent (no texcache stage line)
+
+-- Encoder benchmark --
+  bench calibration      instructions=20000000 ticks=20068049
+  bench read             MB/s=5.30 ms=3311
+  bench fast none        Mpx/s=0.321 ms=3163 crc=0a8fba80
+  bench fast worst       Mpx/s=0.300 ms=3386 crc=ab43f08e
+  bench fast all         Mpx/s=0.244 ms=4160 crc=0d5ac08b
+  bench fast worst near  Mpx/s=0.348 ms=2918 crc=fc68ab54
+  bench rg_etc1 low      Mpx/s=0.062 ms=4114 crc=eb3bfa13
+  bench rg_etc1 medium   Mpx/s=0.006 ms=2813 crc=c88ecd6b
+  bench done             ms=26235
+
+-- Load totals --
+  load totals  absent (no startup stage or total line)
+
+-- Frame windows --
+  counters  absent (no counters line)
+
+-- Long frames --
+  counters                 absent (no counters line)
+  frames of 66 ms or more  absent (no counters pools line with slow66)
+  frame time spread        absent (no stream frames line)
+  stream slow              absent (no stream slow line)
+
+-- Memory lows --
+  heap free low (per window)     absent (no counters line with heapMin and linMin)
+  linear free low (per window)   absent (no counters line with heapMin and linMin)
+  heap high water                33 KiB of 49,152 KiB
+  streaming resident high water  0 KiB of 20,480 KiB
+  texture high water             0 KiB of 32,768 KiB
+  decoder high water             0 KiB of 4,096 KiB
+  worker stacks high water       0 KiB of 512 KiB
+  linear free low (snapshots)    59,865 KiB
+  vram free low (snapshots)      0 KiB
+  heap allocations failed        0
+
+-- Refusals --
+  streaming rejected       0
+  decoder rejected         0
+  scene draws rejected     absent (no line with rejected)
+  linear rejected          absent (no line with rejected)
+  im2d refused             absent (no line with im2dRefused)
+  texture linear refused   absent (no line with texLinear)
+  gx draws dropped         absent (no line with dropped)
+  textures degraded        0 (0 KiB)
+  texture degraded events  0
+  substituted textures     absent (no line with substituted)
+  missing models           absent (no line with missing)
+  removed for memory       absent (no counters pools line with removed)
+  skin jobs missed         absent (no line with missed)
+  skin mismatches          absent (no line with mismatches)
+
+-- Faults --
+  faults                         0
+  failure lines suppressed       no
+  warnings (file open, errno 2)  0
+
+-- Switches --
+  test switch etc1 bench  set
+  draw distance           1.000 default
+  vehicle lod             0.536 default

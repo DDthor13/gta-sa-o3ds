@@ -1,0 +1,134 @@
+== <samples>/tour/jit ==
+
+-- Session --
+  log files                native.log, measure.log
+  log lines                88
+  span                     327.3 s
+  start to player control  89.4 s
+  exit                     absent (no exit requested line)
+  log rotations            1
+
+-- Build, memory grant and SETUP --
+  build             5ccd6f5e4 3dsx
+  memory grant      full, 117,664 of 126,976 KiB
+    required        70,656 KiB
+    heap            56,224 KiB
+    linear          61,440 KiB
+    texture pool    32,768 KiB
+    streaming pool  20,480 KiB
+    forced          0 KiB
+  SETUP memory      ok: grant mode full
+  SETUP thread      ok: all 4 on core 2
+  SETUP result      PASS
+  SETUP page rows   absent (no screen: SETUP lines; the log chord was not used)
+
+-- Thread cores --
+  reader  core 2 priority 0x2f; busy 193.0 ms/s mean, 307.1 max; wakes 12.4/s
+  mixer   core 2 priority 0x2f; busy 126.2 ms/s mean, 155.8 max; wakes 58.2/s
+  stream  core 2 priority 0x31; busy 0.0 ms/s mean, 0.1 max; wakes 9.4/s
+  skin    core 2 priority 0x30; busy 63.0 ms/s mean, 110.4 max; wakes 78.0/s
+
+-- Texture cache --
+  state                  open: 64 sections, 3654 slots
+    format               2.0.0, conversion 2.0.0
+  image                  image=5
+  directories            hit 3,589, fallback 0, largest 1,263
+    img hits             3,589
+    img fallbacks        0
+    loose hits           11
+    loose fallbacks      0
+    textures from cache  4,746
+    cache KiB            73,212
+    cache degraded       0
+    decoded              53
+    failed               0
+  fallback lines         0
+  generator rate         absent (no texcache rate line)
+  generator stages       absent (no texcache stage line)
+
+-- Encoder benchmark --
+  etc1 bench  absent (no etc1 bench line; the etc1-bench marker was not set)
+
+-- Load totals --
+  load totals  absent (no startup stage or total line)
+
+-- Frame windows --
+  windows         4
+  frames          985
+  frame ms mean   109.33
+  update ms mean  46.07
+  render ms mean  11.31
+  vsync ms mean   41.38
+  skin ms mean    0.23
+  fps mean        25.6
+  draws mean      644.0
+  triangles mean  36,928.9
+  windows (ms per frame; heapMin and linMin in KiB)
+  #  at s    n  frame       max   fps  update  render  vsync  draws    tris  slow  heapMin  linMin  pos
+  1    81  125  605.1  29,970.0  13.5   263.2     1.1  260.6      0      65     6   21,650  42,979  2489,-1667,13
+  ... 2 windows not shown (--windows 0 prints all)
+  4   324  300   33.2      43.5  30.0    14.2    15.7    2.9    838  50,171     0   13,286  16,260  904,-1155,24
+
+-- Long frames --
+  frames of 500 ms or more       8
+  worst frame ms                 29,970.0 (window 1, at 81 s)
+  worst frame ms after window 1  2,579.8 (window 2, at 93 s)
+  frames of 66 ms or more        13
+  p50 ms, worst window           34.0
+  p95 ms, worst window           402.0
+  p99 ms, worst window           402.0
+  frames <=34 ms                 92.18 % (908)
+  frames <=50 ms                 6.50 % (64)
+  frames <=66 ms                 0.00 % (0)
+  frames <=100 ms                0.00 % (0)
+  frames <=200 ms                0.41 % (4)
+  frames >200 ms                 0.91 % (9)
+  stream slow lines              4
+    slowest 1                    2579.7 ms at 85.2 s; convert=255x209.6 sync=2525.9 tex=25.5 req=6
+    slowest 2                    776.9 ms at 81.8 s; convert=0x0.0 sync=0.0 tex=0.0 req=0
+    slowest 3                    164.3 ms at 85.3 s; convert=8x7.5 sync=149.9 tex=0.7 req=4
+    slowest 4                    122.1 ms at 85.9 s; convert=0x0.0 sync=0.0 tex=0.0 req=0
+
+-- Memory lows --
+  heap free low (per window)     13,286 KiB (window 4, at 324 s)
+  linear free low (per window)   16,260 KiB (window 4, at 324 s)
+  heap high water                41,048 KiB of 49,152 KiB
+  streaming resident high water  17,386 KiB of 20,480 KiB
+  texture high water             26,566 KiB of 32,768 KiB
+  decoder high water             311 KiB of 4,096 KiB
+  worker stacks high water       288 KiB of 512 KiB
+  linear free low (snapshots)    25,436 KiB
+  vram free low (snapshots)      0 KiB
+  heap allocations failed        0
+
+-- Refusals --
+  streaming rejected       0
+  decoder rejected         0
+  scene draws rejected     0
+  linear rejected          0
+  im2d refused             0
+  texture linear refused   0
+  gx draws dropped         0
+  textures degraded        0 (0 KiB)
+  texture degraded events  0
+  substituted textures     0
+  missing models           278
+  removed for memory       1,457 (68,506 KiB)
+  skin jobs missed         0
+  skin mismatches          0
+
+-- Faults --
+  faults                                     1
+    audio ndspInit                           1 x errno=-662657030 path=ndsp
+  failure lines suppressed                   no
+  warnings (file open, errno 2)              5
+    missing sdmc:/3ds/gtasa/user\GTASAsf2.b  1 x
+    missing sdmc:/3ds/gtasa/user\GTASAsf3.b  1 x
+    missing sdmc:/3ds/gtasa/user\GTASAsf4.b  1 x
+    more missing files                       2
+
+-- Switches --
+  test switch new game                   set
+  test switch skipped cutscene: PROLOG1  set
+  draw distance                          1.000 default
+  vehicle lod                            0.536 default
