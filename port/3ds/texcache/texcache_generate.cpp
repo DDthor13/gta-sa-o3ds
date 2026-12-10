@@ -150,6 +150,14 @@ bool ResolveCase(const char *root, const char *relative, char *output, size_t by
     char current[512];
     size_t used = 0;
     output[0] = '\0';
+    // One stat where the names open as written
+    // - the SD card's FAT ignores case
+    snprintf(current, sizeof(current), "%s/%s", root, normalized);
+    struct stat info;
+    if (stat(current, &info) == 0 && strlen(normalized) < bytes) {
+        strcpy(output, normalized);
+        return output[0] != '\0';
+    }
     const char *part = normalized;
     while (*part) {
         const char *end = strchr(part, '/');
@@ -185,6 +193,8 @@ bool WalkTxd(const char *root, const char *relative, Names *files, int depth)
     if (!directory)
         return true;
     Names children = {NULL, 0, 0};
+    // Listed type, or a stat where unknown
+    Names kinds = {NULL, 0, 0};
     bool ok = true;
     for (;;) {
         struct dirent *entry = readdir(directory);
@@ -192,7 +202,8 @@ bool WalkTxd(const char *root, const char *relative, Names *files, int depth)
             break;
         if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
             continue;
-        ok = ok && AddName(&children, entry->d_name);
+        const char *kind = entry->d_type == DT_DIR ? "d" : entry->d_type == DT_REG ? "f" : "?";
+        ok = ok && AddName(&children, entry->d_name) && AddName(&kinds, kind);
     }
     closedir(directory);
     for (size_t i = 0; ok && i < children.count; i++) {
@@ -201,12 +212,15 @@ bool WalkTxd(const char *root, const char *relative, Names *files, int depth)
         snprintf(child, sizeof(child), "%s/%s", relative, name);
         snprintf(full, sizeof(full), "%s/%s", root, child);
         size_t length = strlen(name);
-        if (IsDirectory(full)) {
+        bool txd = length > 4 && strcasecmp(name + length - 4, ".txd") == 0;
+        char kind = kinds.items[i][0];
+        if (kind == 'd' || (kind == '?' && IsDirectory(full))) {
             ok = depth < 8 && WalkTxd(root, child, files, depth + 1);
-        } else if (length > 4 && strcasecmp(name + length - 4, ".txd") == 0 && IsFile(full)) {
+        } else if (txd && (kind == 'f' || (kind == '?' && IsFile(full)))) {
             ok = AddName(files, child);
         }
     }
+    FreeNames(&kinds);
     FreeNames(&children);
     return ok;
 }
@@ -602,6 +616,7 @@ int CacheGenerator::CreateNew()
     header.conversionPatch = CONVERSION_PATCH;
     header.generator = generator_;
     header.flags = 0;
+    header.encoders = 1u << encoder_;
     header.sectionCount = sourceCount_;
     header.sectionTableSector = 1;
     header.slotCount = itemCount_;
@@ -834,14 +849,25 @@ bool CacheGenerator::Sync()
 }
 
 // Before the first change: the canonical flag goes
+// - the settings it may write join the header's
 int CacheGenerator::PrepareWrites()
 {
     if (prepared_)
         return OK;
     prepared_ = true;
-    if (!clearCanonical_)
+    uint32_t encoders = header_.formatMinor ? header_.encoders : 1u << ENCODER_MEDIUM;
+    encoders |= 1u << encoder_;
+    for (uint32_t i = 0; i < itemCount_; i++)
+        if (items_[i].action == GENERATE_COPY && items_[i].copy.state == SLOT_CONVERTED &&
+            items_[i].copy.status < ENCODER_COUNT)
+            encoders |= 1u << items_[i].copy.status;
+    bool changed = clearCanonical_ || encoders != header_.encoders || header_.formatMinor != FORMAT_MINOR;
+    if (!changed)
         return OK;
     header_.flags &= ~(uint32_t)HEADER_CANONICAL;
+    header_.encoders = encoders;
+    header_.formatMinor = FORMAT_MINOR;
+    header_.formatPatch = FORMAT_PATCH;
     uint8_t head[HEADER_BYTES];
     WriteHeader(header_, head);
     return WriteAt(0, head, sizeof(head)) && Sync() ? OK : ERR_TRUNCATED;

@@ -106,6 +106,7 @@ SWITCHES = {
     "etc1-bench": ("marker", "times the ETC1 encoders on gta3.img before the game"),
     "stream-legacy": ("marker", "streams in CD order without a frame budget"),
     "texcache-test": ("marker", "texture cache generated and read in user/, not texcache/"),
+    "texcache-core1": ("marker", "texture cache generation adds a worker on core 1"),
     "skin-inline": ("marker", "skins on the main thread, no core 2 worker"),
     "skin-verify": ("marker", "checks each skin job against inline skinning"),
     "skin-join-draw": ("marker", "joins skin jobs at each draw, not at submission"),

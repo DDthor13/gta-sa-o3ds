@@ -265,6 +265,7 @@ void TestStructure(const Bytes &cache)
     CHECK(TexCache::ReadHeader(cache.data(), cache.size(), &header) == TexCache::OK);
     CHECK(header.sectionCount == 5 && header.slotCount == 9);
     CHECK(header.generator == TexCache::GENERATOR_HOST && (header.flags & TexCache::HEADER_CANONICAL));
+    CHECK(header.formatMinor == TexCache::FORMAT_MINOR && header.encoders == 1u << TexCache::ENCODER_MEDIUM);
     const char *paths[5] = {"models/gta3.img", "models/extra.img", "models/fonts.txd", "models/txd/empty.txd",
                             "models/txd/loadscs.txd"};
     unsigned converted = 0, unsupported = 0;
@@ -538,6 +539,7 @@ void TestGenerator()
     TexCache::PackHeader header;
     CHECK(TexCache::ReadHeader(generated.data(), generated.size(), &header) == TexCache::OK);
     CHECK(header.generator == TexCache::GENERATOR_CONSOLE && !(header.flags & TexCache::HEADER_CANONICAL));
+    CHECK(header.encoders == 1u << TexCache::ENCODER_LOW);
     CHECK(header.formatMinor == TexCache::FORMAT_MINOR);
 
     // Each entry equals a fresh conversion at its setting
@@ -611,6 +613,8 @@ void TestGenerator()
     CHECK(same == 8 && lowEntries == 1);
     CHECK(TexCache::ReadHeader(filled.data(), filled.size(), &header) == TexCache::OK);
     CHECK(header.generator == TexCache::GENERATOR_HOST && !(header.flags & TexCache::HEADER_CANONICAL));
+    // Medium entries kept, low ones added
+    CHECK(header.encoders == ((1u << TexCache::ENCODER_MEDIUM) | (1u << TexCache::ENCODER_LOW)));
     CHECK(sections.size() == 5 && sections[2].sourceBytes == ReadFile(game + "/models/fonts.txd").size());
     result = Generate(mixed);
     CHECK(result.target == TexCache::TARGET_COMPLETE);

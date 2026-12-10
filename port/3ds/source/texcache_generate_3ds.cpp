@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "diagnostics_3ds.h"
@@ -24,6 +25,8 @@
 #include "threads_3ds.h"
 
 bool PortTestTexCacheRequested();
+bool PortTestTexCacheCore1Requested();
+bool PortTestCore0Requested();
 
 extern "C" {
 // 8x8 font, one byte per row
@@ -40,20 +43,30 @@ const char TEMPORARY_PATH[] = "sdmc:/3ds/gtasa/texcache/textures.cache.tmp";
 const char TEST_MARKER[] = "sdmc:/3ds/gtasa/user/texcache-test";
 const char TEST_CACHE_PATH[] = "sdmc:/3ds/gtasa/user/textures.cache";
 const char TEST_TEMPORARY_PATH[] = "sdmc:/3ds/gtasa/user/textures.cache.tmp";
+// Appended, never rotated: the rate after a session
+const char CARD_LOG[] = "sdmc:/3ds/gtasa/user/texcache.log";
 // The console's ETC1 setting (task-6.86)
 const int ENCODER = TexCache::ENCODER_FAST_WORST;
-const int WORKERS = 2;
+// Core 2, core 0, and core 1 behind a switch
+const int WORKERS = 3;
+const int WORKER_CORES[WORKERS] = {2, 0, 1};
 // Entries in flight: one per worker, two read ahead
 const int WORK_SLOTS = WORKERS + 2;
 // Measured use is logged
 const size_t STACK_BYTES = 32 * 1024;
 // Core 0: I/O above main, worker below
 const s32 IO_PRIORITY = 0x2f;
+// Application share of core 1 for its worker
+const u32 CORE1_LIMIT = 80;
 const u64 DRAW_MS = 500;
-const u64 LOG_MS = 10000;
+const u64 LOG_MS = 60000;
 const s64 POLL_NS = 100 * 1000 * 1000LL;
 // An exit waits this long for the I/O thread
 const s64 STOP_WAIT_NS = 5000 * 1000 * 1000LL;
+// Free space: native output against source, and margin
+const uint64_t OUTPUT_PER_SOURCE_NUM = 5;
+const uint64_t OUTPUT_PER_SOURCE_DEN = 4;
+const uint64_t SPACE_MARGIN = 16 * 1024 * 1024;
 const int TOP_WIDTH = 400;
 const int BOTTOM_WIDTH = 320;
 const int FRAME_HEIGHT = 240;
@@ -124,6 +137,22 @@ bool TestMode()
 u64 TicksToMs(u64 ticks)
 {
     return ticks / (SYSCLOCK_ARM11 / 1000);
+}
+
+// headless.log, and the card log with the date
+void Report(const char *event, const char *detail)
+{
+    PortDiagEvent(event, detail);
+    FILE *file = fopen(CARD_LOG, "a");
+    if (!file)
+        return;
+    time_t now = time(NULL);
+    struct tm *local = gmtime(&now);
+    char stamp[24] = "";
+    if (local)
+        strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", local);
+    fprintf(file, "%s %s: %s\n", stamp, event, detail);
+    fclose(file);
 }
 
 int FindSlot(int state)
@@ -252,6 +281,30 @@ void WorkerMain(void *argument)
     self.finished = true;
 }
 
+// The back buffer, cleared; NULL if not BGR8
+u8 *BeginFrame(gfxScreen_t screen, int width)
+{
+    u16 frameWidth = 0, frameHeight = 0;
+    u8 *frame = gfxGetFramebuffer(screen, GFX_LEFT, &frameWidth, &frameHeight);
+    if (!frame || frameWidth != FRAME_HEIGHT || frameHeight != width || gfxGetScreenFormat(screen) != GSP_BGR8_OES)
+        return NULL;
+    memset(frame, 0, (size_t)width * FRAME_HEIGHT * BYTES_PER_PIXEL);
+    return frame;
+}
+
+void EndFrame(gfxScreen_t screen, int width, u8 *frame)
+{
+    GSPGPU_FlushDataCache(frame, (size_t)width * FRAME_HEIGHT * BYTES_PER_PIXEL);
+    gfxScreenSwapBuffers(screen, false);
+}
+
+// Column-major, origin bottom-left, BGR8
+void Plot(u8 *frame, int px, int py, u8 value)
+{
+    u8 *pixel = frame + (px * FRAME_HEIGHT + (FRAME_HEIGHT - 1 - py)) * BYTES_PER_PIXEL;
+    pixel[0] = pixel[1] = pixel[2] = value;
+}
+
 // Text in an 8x16 cell grid, white on black
 void DrawText(u8 *frame, int width, int row, const char *text)
 {
@@ -260,31 +313,35 @@ void DrawText(u8 *frame, int width, int row, const char *text)
         const u8 *glyph = default_font_bin + 8 * (u8)text[column];
         for (int y = 0; y < ROW_PIXELS; y++) {
             u8 bits = glyph[y / 2];
-            for (int x = 0; x < 8; x++) {
-                if (!(bits & (0x80 >> x)))
-                    continue;
-                int px = column * 8 + x;
-                int py = row * ROW_PIXELS + y;
-                // Column-major, origin bottom-left, BGR8
-                u8 *pixel = frame + (px * FRAME_HEIGHT + (FRAME_HEIGHT - 1 - py)) * BYTES_PER_PIXEL;
-                pixel[0] = pixel[1] = pixel[2] = 0xff;
-            }
+            for (int x = 0; x < 8; x++)
+                if (bits & (0x80 >> x))
+                    Plot(frame, column * 8 + x, row * ROW_PIXELS + y, 0xff);
         }
     }
 }
 
+// Outline, filled to the fraction
+void DrawBar(u8 *frame, int row, int left, int right, double fraction)
+{
+    int top = row * ROW_PIXELS + 2, bottom = row * ROW_PIXELS + 13;
+    int filled = left + 2 + (int)((right - left - 4) * (fraction < 0 ? 0 : fraction > 1 ? 1 : fraction));
+    for (int x = left; x <= right; x++)
+        for (int y = top; y <= bottom; y++) {
+            bool edge = x == left || x == right || y == top || y == bottom;
+            bool inside = x >= left + 2 && x < filled && y >= top + 2 && y <= bottom - 2;
+            if (edge || inside)
+                Plot(frame, x, y, 0xff);
+        }
+}
+
 void Present(gfxScreen_t screen, int width, const char *const *lines, int count)
 {
-    u16 frameWidth = 0, frameHeight = 0;
-    u8 *frame = gfxGetFramebuffer(screen, GFX_LEFT, &frameWidth, &frameHeight);
-    if (!frame || frameWidth != FRAME_HEIGHT || frameHeight != width || gfxGetScreenFormat(screen) != GSP_BGR8_OES)
+    u8 *frame = BeginFrame(screen, width);
+    if (!frame)
         return;
-    size_t bytes = (size_t)width * FRAME_HEIGHT * BYTES_PER_PIXEL;
-    memset(frame, 0, bytes);
     for (int row = 0; row < count; row++)
         DrawText(frame, width, row, lines[row]);
-    GSPGPU_FlushDataCache(frame, bytes);
-    gfxScreenSwapBuffers(screen, false);
+    EndFrame(screen, width, frame);
 }
 
 void FormatDuration(char *text, size_t size, u64 seconds)
@@ -308,6 +365,7 @@ struct Rates {
     double readPerSecond;
     double writtenPerSecond;
     double remainingSeconds;
+    double fraction;
 };
 
 Rates ComputeRates(const Progress &now, const Totals &totals, u64 startMs)
@@ -315,6 +373,9 @@ Rates ComputeRates(const Progress &now, const Totals &totals, u64 startMs)
     Rates rates;
     memset(&rates, 0, sizeof(rates));
     rates.remainingSeconds = -1;
+    rates.fraction = totals.sourceBytes ? (double)now.convertedSourceBytes / totals.sourceBytes
+                     : totals.dictionaries ? (double)now.dictionaries / totals.dictionaries
+                                           : 0;
     rates.seconds = (osGetTime() - startMs) / 1000.0;
     if (rates.seconds <= 0)
         return rates;
@@ -330,47 +391,103 @@ Rates ComputeRates(const Progress &now, const Totals &totals, u64 startMs)
     return rates;
 }
 
-void Draw(const Progress &now, const Totals &totals, const Rates &rates, const char *cores, bool counting)
+struct Stages {
+    u64 readMs, writeMs, ioIdleMs;
+    unsigned ioBusy, encoderBusy, workersWaiting;
+    const char *limit;
+};
+
+// Workers waiting for reads: the card limits
+Stages ComputeStages(const Progress &now, double seconds)
 {
-    char textures[48], dictionaries[48], rate[48], disk[48], elapsed[48], left[48], encoder[48];
-    snprintf(textures, sizeof(textures), "Textures      %u / %u", now.textures, totals.textures);
-    snprintf(dictionaries, sizeof(dictionaries), "Dictionaries  %u / %u", now.dictionaries, totals.dictionaries);
-    snprintf(rate, sizeof(rate), "Rate     %.2f Mpx/s, %.1f tex/s", rates.megapixelsPerSecond, rates.texturesPerSecond);
-    snprintf(disk, sizeof(disk), "Card     %.2f MB/s in, %.2f out", rates.readPerSecond / 1e6,
-             rates.writtenPerSecond / 1e6);
-    char duration[24];
+    Stages stages;
+    u64 elapsedMs = (u64)(seconds * 1000);
+    u64 convertMs = 0, waitMs = 0;
+    int running = 0;
+    for (int i = 0; i < WORKERS; i++) {
+        if (workers[i].core < 0)
+            continue;
+        convertMs += TicksToMs(now.convertTicks[i]);
+        waitMs += TicksToMs(now.waitTicks[i]);
+        running++;
+    }
+    stages.readMs = TicksToMs(now.readTicks);
+    stages.writeMs = TicksToMs(now.writeTicks);
+    stages.ioIdleMs = TicksToMs(now.ioWaitTicks);
+    stages.ioBusy = elapsedMs ? (unsigned)((stages.readMs + stages.writeMs) * 100 / elapsedMs) : 0;
+    stages.encoderBusy = elapsedMs && running ? (unsigned)(convertMs * 100 / (elapsedMs * running)) : 0;
+    stages.workersWaiting = elapsedMs && running ? (unsigned)(waitMs * 100 / (elapsedMs * running)) : 0;
+    stages.limit = stages.workersWaiting > 10 ? "card" : "encoder";
+    return stages;
+}
+
+void Draw(const Progress &now, const Totals &totals, const Rates &rates, const char *cores, size_t peakHeap,
+          bool counting)
+{
+    char textures[64], dictionaries[64], elapsed[64], left[64], percent[16], duration[24];
+    snprintf(textures, sizeof(textures), "  Textures       %u / %u", now.textures, totals.textures);
+    snprintf(dictionaries, sizeof(dictionaries), "  Dictionaries   %u / %u", now.dictionaries, totals.dictionaries);
     FormatDuration(duration, sizeof(duration), (u64)rates.seconds);
-    snprintf(elapsed, sizeof(elapsed), "Elapsed  %s", duration);
+    snprintf(elapsed, sizeof(elapsed), "  Elapsed        %s", duration);
     if (counting) {
-        snprintf(left, sizeof(left), "Left     counting textures");
+        snprintf(left, sizeof(left), "  Remaining      counting textures");
     } else if (rates.remainingSeconds < 0) {
-        snprintf(left, sizeof(left), "Left     estimating");
+        snprintf(left, sizeof(left), "  Remaining      estimating");
     } else {
         FormatDuration(duration, sizeof(duration), (u64)rates.remainingSeconds);
-        snprintf(left, sizeof(left), "Left     about %s", duration);
+        snprintf(left, sizeof(left), "  Remaining      about %s", duration);
     }
-    snprintf(encoder, sizeof(encoder), "ETC1 %s, %s", TexCache::EncoderName(ENCODER), cores);
-    const char *bottom[] = {
-        "Preparing textures (first start)",
+    snprintf(percent, sizeof(percent), "%3u%%", (unsigned)(rates.fraction * 100 + 0.5) > 100
+                                                     ? 100
+                                                     : (unsigned)(rates.fraction * 100 + 0.5));
+    const char *top[] = {
         "",
-        "Converting the PC textures for the",
-        "3DS. Keep the console on the charger.",
-        "It is safe to close the game: done",
-        "work is kept, and the next start",
-        "continues from there.",
+        "  Preparing textures for the 3DS",
+        "  First start: the PC textures are converted once.",
+        "",
+        "",
         "",
         textures,
         dictionaries,
-        rate,
-        disk,
         elapsed,
         left,
-        encoder,
+        "",
+        "  Keep the console on the charger.",
+        "  Closing the game or switching it off is safe:",
+        "  the next start continues where this one stopped.",
     };
-    Present(GFX_BOTTOM, BOTTOM_WIDTH, bottom, sizeof(bottom) / sizeof(bottom[0]));
-    const char *top[] = {"", "", "", "", "", "", "          Preparing textures", "",
-                         "      Progress is on the lower screen."};
-    Present(GFX_TOP, TOP_WIDTH, top, sizeof(top) / sizeof(top[0]));
+    u8 *frame = BeginFrame(GFX_TOP, TOP_WIDTH);
+    if (frame) {
+        for (int row = 0; row < (int)(sizeof(top) / sizeof(top[0])); row++)
+            DrawText(frame, TOP_WIDTH, row, top[row]);
+        DrawBar(frame, 4, 16, 340, rates.fraction);
+        // Percentage right of the bar
+        char line[64];
+        snprintf(line, sizeof(line), "%44s%s", "", percent);
+        DrawText(frame, TOP_WIDTH, 4, line);
+        EndFrame(GFX_TOP, TOP_WIDTH, frame);
+    }
+
+    Stages stages = ComputeStages(now, rates.seconds);
+    char b[12][48];
+    snprintf(b[0], sizeof(b[0]), "Rate");
+    snprintf(b[1], sizeof(b[1]), " %.1f tex/s  %.2f Mpx/s", rates.texturesPerSecond, rates.megapixelsPerSecond);
+    snprintf(b[2], sizeof(b[2]), " card in %.2f MB/s, out %.2f MB/s", rates.readPerSecond / 1e6,
+             rates.writtenPerSecond / 1e6);
+    snprintf(b[3], sizeof(b[3]), " %.1f Mpx, %.1f MB in, %.1f MB out", now.pixels / 1e6, now.sourceBytes / 1e6,
+             now.cacheBytes / 1e6);
+    snprintf(b[4], sizeof(b[4]), "Stages");
+    snprintf(b[5], sizeof(b[5]), " read %.1f s, write %.1f s", stages.readMs / 1000.0, stages.writeMs / 1000.0);
+    snprintf(b[6], sizeof(b[6]), " I/O busy %u%%, encoder busy %u%%", stages.ioBusy, stages.encoderBusy);
+    snprintf(b[7], sizeof(b[7]), " workers waiting %u%%, limit %s", stages.workersWaiting, stages.limit);
+    snprintf(b[8], sizeof(b[8]), "Setup");
+    snprintf(b[9], sizeof(b[9]), " ETC1 %s, workers on cores %s", TexCache::EncoderName(ENCODER), cores);
+    snprintf(b[10], sizeof(b[10]), " heap %u KiB above the start", (unsigned)(peakHeap / 1024));
+    snprintf(b[11], sizeof(b[11]), "%s", counting ? " counting textures" : "");
+    const char *bottom[12];
+    for (int i = 0; i < 12; i++)
+        bottom[i] = b[i];
+    Present(GFX_BOTTOM, BOTTOM_WIDTH, bottom, 12);
 }
 
 // Rates, for the screen's figures and measure.log
@@ -386,34 +503,28 @@ void RateLine(char *text, size_t size, const char *state, const Progress &now, c
              (unsigned)(peakHeap / 1024));
 }
 
-// Stage times: which stage limits the rate
-// - workers waiting for reads: the card
-// - otherwise the encoder
+// Painted stack scanned; the end value once ended
+unsigned StackUsed(Runner &runner)
+{
+    if (runner.core < 0 && &runner != &ioThread)
+        return 0;
+    return (unsigned)(runner.finished ? runner.stackUsed : PortMemoryWorkerStackLeave(&runner.watermark));
+}
+
+// Stage times and shares, worker by worker
 void StageLine(char *text, size_t size, const Progress &now, double seconds)
 {
-    u64 elapsedMs = (u64)(seconds * 1000);
-    u64 convertMs = 0, waitMs = 0;
-    int running = 0;
-    for (int i = 0; i < WORKERS; i++) {
-        if (workers[i].core < 0)
-            continue;
-        convertMs += TicksToMs(now.convertTicks[i]);
-        waitMs += TicksToMs(now.waitTicks[i]);
-        running++;
-    }
-    u64 ioMs = TicksToMs(now.readTicks + now.writeTicks);
-    unsigned ioBusy = elapsedMs ? (unsigned)(ioMs * 100 / elapsedMs) : 0;
-    unsigned encoderBusy = elapsedMs && running ? (unsigned)(convertMs * 100 / (elapsedMs * running)) : 0;
-    unsigned starved = elapsedMs && running ? (unsigned)(waitMs * 100 / (elapsedMs * running)) : 0;
+    Stages stages = ComputeStages(now, seconds);
     snprintf(text, size,
-             "readMs=%llu writeMs=%llu ioIdleMs=%llu convertMs=%llu,%llu waitMs=%llu,%llu ioBusy=%u%% "
-             "encoderBusy=%u%% workersWaiting=%u%% limit=%s stackKB=%u,%u,%u",
-             (unsigned long long)TicksToMs(now.readTicks), (unsigned long long)TicksToMs(now.writeTicks),
-             (unsigned long long)TicksToMs(now.ioWaitTicks), (unsigned long long)TicksToMs(now.convertTicks[0]),
-             (unsigned long long)TicksToMs(now.convertTicks[1]), (unsigned long long)TicksToMs(now.waitTicks[0]),
-             (unsigned long long)TicksToMs(now.waitTicks[1]), ioBusy, encoderBusy, starved,
-             starved > 10 ? "card" : "encoder", (unsigned)(ioThread.stackUsed / 1024),
-             (unsigned)(workers[0].stackUsed / 1024), (unsigned)(workers[1].stackUsed / 1024));
+             "readMs=%llu writeMs=%llu ioIdleMs=%llu convertMs=%llu,%llu,%llu waitMs=%llu,%llu,%llu ioBusy=%u%% "
+             "encoderBusy=%u%% workersWaiting=%u%% limit=%s stackB=%u,%u,%u,%u",
+             (unsigned long long)stages.readMs, (unsigned long long)stages.writeMs,
+             (unsigned long long)stages.ioIdleMs, (unsigned long long)TicksToMs(now.convertTicks[0]),
+             (unsigned long long)TicksToMs(now.convertTicks[1]), (unsigned long long)TicksToMs(now.convertTicks[2]),
+             (unsigned long long)TicksToMs(now.waitTicks[0]), (unsigned long long)TicksToMs(now.waitTicks[1]),
+             (unsigned long long)TicksToMs(now.waitTicks[2]), stages.ioBusy, stages.encoderBusy,
+             stages.workersWaiting, stages.limit, StackUsed(ioThread), StackUsed(workers[0]), StackUsed(workers[1]),
+             StackUsed(workers[2]));
 }
 
 size_t HeapInUse()
@@ -444,22 +555,39 @@ bool StartRunner(Runner *runner, ThreadFunc entry, void *argument, int core, s32
 }
 
 // Under the lock, so no thread passes its first wait
-bool StartThreads(char *cores, size_t size)
+// - core 2 on a New 3DS, unless core0-only
+// - core 1 only with texcache-core1, under a time limit
+bool StartThreads(char *cores, size_t size, u32 *core1Limit)
 {
     s32 mainPriority = 0x30;
     svcGetThreadPriority(&mainPriority, CUR_THREAD_HANDLE);
     if (!StartRunner(&ioThread, IoMain, NULL, 0, IO_PRIORITY))
         return false;
     bool new3ds = false;
-    bool core2 = R_SUCCEEDED(APT_CheckNew3DS(&new3ds)) && new3ds &&
-                 StartRunner(&workers[0], WorkerMain, (void *)0, 2, mainPriority);
-    if (!core2) {
-        workers[0].core = -1;
-        workers[0].finished = true;
+    bool core0Only = PortTestCore0Requested();
+    bool allowed[WORKERS] = {R_SUCCEEDED(APT_CheckNew3DS(&new3ds)) && new3ds && !core0Only, true,
+                             !core0Only && PortTestTexCacheCore1Requested()};
+    *core1Limit = 0;
+    if (allowed[2]) {
+        APT_GetAppCpuTimeLimit(core1Limit);
+        allowed[2] = R_SUCCEEDED(APT_SetAppCpuTimeLimit(CORE1_LIMIT));
     }
-    bool core0 = StartRunner(&workers[1], WorkerMain, (void *)1, 0, mainPriority + 1);
-    snprintf(cores, size, "%s%s%s", core2 ? "2" : "", core2 && core0 ? "," : "", core0 ? "0" : "");
-    return core2 || core0;
+    int started = 0;
+    size_t used = 0;
+    cores[0] = '\0';
+    for (int i = 0; i < WORKERS; i++) {
+        s32 priority = WORKER_CORES[i] == 0 ? mainPriority + 1 : mainPriority;
+        workers[i].core = -1;
+        workers[i].priority = priority;
+        workers[i].finished = true;
+        if (!allowed[i] || !StartRunner(&workers[i], WorkerMain, (void *)(intptr_t)i, WORKER_CORES[i], priority))
+            continue;
+        used += snprintf(cores + used, size - used, "%s%d", started ? "," : "", WORKER_CORES[i]);
+        if (used >= size)
+            used = size - 1;
+        started++;
+    }
+    return started > 0;
 }
 
 // After the stop or the end: the kernel's end, then the free
@@ -501,6 +629,57 @@ void ReadTestSources(TexCache::CacheGenerator *plan)
         fclose(file);
 }
 
+// Bytes the pending entries may append
+uint64_t NeededBytes(const TexCache::CacheGenerator &plan)
+{
+    uint64_t bytes = SPACE_MARGIN;
+    for (uint32_t i = 0; i < plan.ItemCount(); i++) {
+        const TexCache::GenerateItem &item = plan.Item(i);
+        if (item.action == TexCache::GENERATE_CONVERT)
+            bytes += (uint64_t)item.slot.sourceSectors * TexCache::SECTOR_BYTES * OUTPUT_PER_SOURCE_NUM /
+                     OUTPUT_PER_SOURCE_DEN;
+        else if (item.action == TexCache::GENERATE_COPY)
+            bytes += (uint64_t)item.copy.nativeSectors * TexCache::SECTOR_BYTES;
+    }
+    return bytes;
+}
+
+// Plain message, then any button; false: exit requested
+bool ShowNoSpace(uint64_t needed, uint64_t available)
+{
+    char line1[64], line2[64];
+    snprintf(line1, sizeof(line1), "  Needed: about %llu MB", (unsigned long long)(needed / 1000000));
+    snprintf(line2, sizeof(line2), "  Free:   %llu MB", (unsigned long long)(available / 1000000));
+    const char *top[] = {"",
+                         "  Not enough free space on the SD card",
+                         "  to prepare the textures.",
+                         "",
+                         line1,
+                         line2,
+                         "",
+                         "  Free up space, then start the game again.",
+                         "",
+                         "  Press any button to play now with slower",
+                         "  texture loading."};
+    for (int i = 0; i < 2; i++)
+        Present(GFX_TOP, TOP_WIDTH, top, sizeof(top) / sizeof(top[0]));
+    const char *none[] = {""};
+    for (int i = 0; i < 2; i++)
+        Present(GFX_BOTTOM, BOTTOM_WIDTH, none, 1);
+    // Release the launch button, then wait for a press
+    do {
+        hidScanInput();
+        gspWaitForVBlank();
+    } while (aptMainLoop() && hidKeysHeld());
+    while (aptMainLoop()) {
+        hidScanInput();
+        if (hidKeysDown())
+            return true;
+        gspWaitForVBlank();
+    }
+    return false;
+}
+
 }  // namespace
 
 const char *PortTexCachePath()
@@ -523,40 +702,67 @@ bool PortTexCacheGenerate()
     if (test)
         ReadTestSources(&plan);
     char detail[360];
-    if (!plan.Plan(DATA_DIRECTORY)) {
-        PortDiagEvent("texcache generate", "sources unreadable; the game decodes textures");
+    bool planned = plan.Plan(DATA_DIRECTORY);
+    u64 openStart = osGetTime();
+    if (!planned) {
+        Report("texcache generate", "sources unreadable; the game decodes textures");
         delete generator;
         generator = NULL;
         return true;
     }
     int status = plan.Open(test ? TEST_CACHE_PATH : CACHE_PATH, test ? TEST_TEMPORARY_PATH : TEMPORARY_PATH);
-    u64 planMs = osGetTime() - planStart;
+    u64 planMs = openStart - planStart, openMs = osGetTime() - openStart;
     if (status != TexCache::OK) {
         snprintf(detail, sizeof(detail), "cache unwritable: %s; the game decodes textures",
                  TexCache::StatusText(status));
-        PortDiagEvent("texcache generate", detail);
+        Report("texcache generate", detail);
         delete generator;
         generator = NULL;
         return true;
     }
     static const char *const targets[] = {"complete", "fill in place", "new file"};
-    snprintf(detail, sizeof(detail), "%u sources, %u dictionaries, %u pending (%llu source bytes), %s: %s, %llu ms",
+    snprintf(detail, sizeof(detail),
+             "%u sources, %u dictionaries, %u pending (%llu source bytes), %s: %s; plan %llu ms, open %llu ms",
              (unsigned)plan.SourceCount(), (unsigned)plan.ItemCount(), (unsigned)plan.PendingCount(),
              (unsigned long long)plan.PendingSourceBytes(), targets[plan.Target()], plan.TargetReason(),
-             (unsigned long long)planMs);
-    PortDiagEvent("texcache plan", detail);
+             (unsigned long long)planMs, (unsigned long long)openMs);
+    // A complete cache: one headless line, nothing written
     if (!plan.PendingCount()) {
+        PortDiagEvent("texcache plan", detail);
         if (plan.Finish() != TexCache::OK)
-            PortDiagEvent("texcache generate", "rename failed");
+            Report("texcache generate", "rename failed");
         delete generator;
         generator = NULL;
         return true;
     }
+    Report("texcache plan", detail);
 
     // The diagnostics console set RGB565; it skips BGR8
     gfxInitDefault();
     gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
     gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
+
+    // Before any append: room for the output
+    uint64_t needed = NeededBytes(plan), available = 0;
+    FS_ArchiveResource resource;
+    if (R_SUCCEEDED(FSUSER_GetSdmcArchiveResource(&resource)))
+        available = (uint64_t)resource.freeClusters * resource.clusterSize;
+    else
+        available = needed;
+    snprintf(detail, sizeof(detail), "space: %llu bytes needed, %llu free", (unsigned long long)needed,
+             (unsigned long long)available);
+    Report("texcache generate", detail);
+    if (available < needed) {
+        bool play = ShowNoSpace(needed, available);
+        plan.Finish();
+        delete generator;
+        generator = NULL;
+        PortDiagScreenReset();
+        if (!play)
+            PortDiagEvent("exit requested", "Home");
+        return play;
+    }
+
     LightLock_Init(&lock);
     CondVar_Init(&changed);
     memset(slots, 0, sizeof(slots));
@@ -583,19 +789,20 @@ bool PortTexCacheGenerate()
             totals.textures += plan.CountTextures(i);
         if (osGetTime() - drawnMs >= DRAW_MS) {
             exitRequested = !aptMainLoop();
-            Draw(progress, totals, rates, cores, true);
+            Draw(progress, totals, rates, cores, peakHeap, true);
             drawnMs = osGetTime();
         }
     }
     snprintf(detail, sizeof(detail), "%u dictionaries, %u textures to convert or copy; counted in %llu ms",
              totals.dictionaries, totals.textures, (unsigned long long)(osGetTime() - startMs));
-    PortDiagEvent("texcache generate", detail);
+    Report("texcache generate", detail);
 
     startMs = osGetTime();
     bool started = false;
+    u32 core1Limit = 0;
     if (!exitRequested) {
         LightLock_Lock(&lock);
-        started = StartThreads(cores, sizeof(cores));
+        started = StartThreads(cores, sizeof(cores), &core1Limit);
         if (!started) {
             stopRequested = true;
             CondVar_Broadcast(&changed);
@@ -605,13 +812,16 @@ bool PortTexCacheGenerate()
         if (!started)
             FreeRunner(&ioThread);
         snprintf(detail, sizeof(detail),
-                 "I/O thread core 0 priority 0x%lx; workers on cores %s (core 2 0x%lx, core 0 0x%lx); stacks %u; "
-                 "encoder %s",
+                 "I/O thread core 0 priority 0x%lx; workers on cores %s (core 2 0x%lx, core 0 0x%lx, core 1 0x%lx "
+                 "limit %u%% %s); stacks %u; encoder %s",
                  (unsigned long)ioThread.priority, cores, (unsigned long)workers[0].priority,
-                 (unsigned long)workers[1].priority, (unsigned)STACK_BYTES, TexCache::EncoderName(ENCODER));
-        PortDiagEvent("texcache generate", started ? detail : "threads not started; the game decodes textures");
+                 (unsigned long)workers[1].priority, (unsigned long)workers[2].priority,
+                 (unsigned)CORE1_LIMIT, workers[2].core >= 0 ? "used" : "unused", (unsigned)STACK_BYTES,
+                 TexCache::EncoderName(ENCODER));
+        Report("texcache generate", started ? detail : "threads not started; the game decodes textures");
     }
     u64 loggedMs = startMs;
+    unsigned minute = 0;
     Progress now = progress;
     while (started && !ThreadsFinished()) {
         if (!aptMainLoop()) {
@@ -626,12 +836,16 @@ bool PortTexCacheGenerate()
         if (heap > baseHeap && heap - baseHeap > peakHeap)
             peakHeap = heap - baseHeap;
         if (osGetTime() - drawnMs >= DRAW_MS) {
-            Draw(now, totals, rates, cores, false);
+            Draw(now, totals, rates, cores, peakHeap, false);
             drawnMs = osGetTime();
         }
         if (osGetTime() - loggedMs >= LOG_MS) {
-            RateLine(detail, sizeof(detail), "progress", now, rates, cores, peakHeap);
-            PortDiagEvent("texcache generate", detail);
+            char state[24];
+            snprintf(state, sizeof(state), "progress minute=%u", ++minute);
+            RateLine(detail, sizeof(detail), state, now, rates, cores, peakHeap);
+            Report("texcache generate", detail);
+            StageLine(detail, sizeof(detail), now, rates.seconds);
+            Report("texcache generate", detail);
             loggedMs = osGetTime();
         }
         svcSleepThread(POLL_NS);
@@ -648,6 +862,9 @@ bool PortTexCacheGenerate()
         FreeRunner(&ioThread);
         for (int i = 0; i < WORKERS; i++)
             FreeRunner(&workers[i]);
+        // Core 1 back to its earlier share
+        if (workers[2].core >= 0 && core1Limit >= 5)
+            APT_SetAppCpuTimeLimit(core1Limit);
     }
     LightLock_Lock(&lock);
     now = progress;
@@ -662,12 +879,12 @@ bool PortTexCacheGenerate()
     // The run's rate starts measure.log
     PortDiagMeasureBegin("texcache=1");
     RateLine(detail, sizeof(detail), state, now, rates, cores, peakHeap);
-    PortDiagEvent("texcache rate", detail);
+    Report("texcache rate", detail);
     StageLine(detail, sizeof(detail), now, rates.seconds);
-    PortDiagEvent("texcache stages", detail);
+    Report("texcache stages", detail);
     if (failure) {
         snprintf(detail, sizeof(detail), "stopped: %s; the rest decodes", TexCache::StatusText(failure));
-        PortDiagEvent("texcache generate", detail);
+        Report("texcache generate", detail);
     }
     if (exitRequested) {
         PortDiagEvent("exit requested", "Home");
@@ -675,8 +892,10 @@ bool PortTexCacheGenerate()
     }
     delete generator;
     generator = NULL;
-    // A black top screen until the renderer's
-    Present(GFX_TOP, TOP_WIDTH, NULL, 0);
+    // Both top buffers black until the renderer's
+    const char *none[] = {""};
+    Present(GFX_TOP, TOP_WIDTH, none, 1);
+    Present(GFX_TOP, TOP_WIDTH, none, 1);
     // The startup screen again, until the renderer's reset
     PortDiagScreenReset();
     return true;

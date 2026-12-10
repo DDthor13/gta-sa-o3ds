@@ -54,6 +54,8 @@ const char ETC1_BENCH_MARKER[] = "sdmc:/3ds/gtasa/user/etc1-bench";
 const char STREAM_LEGACY_MARKER[] = "sdmc:/3ds/gtasa/user/stream-legacy";
 // task-6.12: texture cache in user/, generated there
 const char TEXCACHE_TEST_MARKER[] = "sdmc:/3ds/gtasa/user/texcache-test";
+// task-6.12: a third generation worker on core 1
+const char TEXCACHE_CORE1_MARKER[] = "sdmc:/3ds/gtasa/user/texcache-core1";
 const size_t MAX_CACHED_DIRECTORIES = 64;
 const size_t MAX_CACHED_DIRECTORY_ENTRIES = 2048;
 const size_t MAX_CACHED_PATH_LENGTH = 1024;
@@ -326,6 +328,11 @@ bool PortTestStreamLegacyRequested()
 bool PortTestTexCacheRequested()
 {
     return access(TEXCACHE_TEST_MARKER, F_OK) == 0;
+}
+
+bool PortTestTexCacheCore1Requested()
+{
+    return access(TEXCACHE_CORE1_MARKER, F_OK) == 0;
 }
 
 bool PortTestCore0Requested()

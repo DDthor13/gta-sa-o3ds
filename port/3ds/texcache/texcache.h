@@ -97,6 +97,9 @@ struct PackHeader {
     uint32_t slotTableSector;
     uint32_t dataSector;
     uint32_t flags;
+    // task-6.12: bit n, entries of setting n may exist
+    // - 0 in format 2.0.x: medium entries only
+    uint32_t encoders;
 };
 
 struct PackSection {

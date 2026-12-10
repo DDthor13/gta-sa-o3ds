@@ -846,6 +846,8 @@ int Convert(const Options &options, Summary *summary)
     header.conversionPatch = TexCache::CONVERSION_PATCH;
     header.generator = TexCache::GENERATOR_HOST;
     header.flags = TexCache::HEADER_CANONICAL;
+    // Reused entries share the setting
+    header.encoders = 1u << options.encoder;
     header.sectionCount = (uint32_t)sources.size();
     header.sectionTableSector = 1;
     header.slotCount = (uint32_t)items.size();

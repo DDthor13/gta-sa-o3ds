@@ -1809,7 +1809,7 @@ class SwitchTableTests(unittest.TestCase):
     # - paths_3ds.cpp holds every user/ file the game reads
     # task-6.12: the test texture cache
     OUTPUTS = {"Gallery", "User Tracks", "headless.log", "headless.prev.log", "measure.log", "colour.log", "colour.tmp",
-               "textures.cache", "textures.cache.tmp"}
+               "textures.cache", "textures.cache.tmp", "texcache.log"}
     # Switches whose reader is on a branch not yet merged here
     NOT_YET_IN_SOURCES = {}
 
