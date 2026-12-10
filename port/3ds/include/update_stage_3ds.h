@@ -106,6 +106,34 @@ enum PortUpdateStage {
     PORT_UPDATE_PICKUPS,
     // Break, interior, procedural object, water creature managers
     PORT_UPDATE_OBJECT_MANAGERS,
+    // task-6.95: inside AESoundManager.Service
+    // Hardware play times, sound lengths, loop starts
+    PORT_UPDATE_SOUND_HW_READ,
+    // UpdateParameters, then CalculateVolume, over sounds in use
+    PORT_UPDATE_SOUND_PARAMETERS,
+    PORT_UPDATE_SOUND_VOLUME,
+    // Priority order, channel stops and starts
+    PORT_UPDATE_SOUND_PRIORITY,
+    // Volume, frequency, position of playing channels
+    PORT_UPDATE_SOUND_CHANNELS,
+    // AEAudioHardware.Service
+    PORT_UPDATE_SOUND_HW_SERVICE,
+    // Past 64: no screen group bit of their own
+    // Entity-tied position; the audio entity's UpdateParameters
+    PORT_UPDATE_SOUND_POSITION,
+    PORT_UPDATE_SOUND_ENTITY,
+    // Contenders' insertion into the priority list
+    PORT_UPDATE_SOUND_INSERT,
+    // Hardware: SynchPlayback, channel Service, bank loader
+    PORT_UPDATE_SOUND_HW_SYNC,
+    PORT_UPDATE_SOUND_HW_CHANNELS,
+    PORT_UPDATE_SOUND_HW_BANK,
+    // A channel start with its settings; a channel stop
+    PORT_UPDATE_SOUND_PLAY,
+    PORT_UPDATE_SOUND_STOP,
+    // Hardware: deferred 3D settings; volume rescaling
+    PORT_UPDATE_SOUND_HW_COMMIT,
+    PORT_UPDATE_SOUND_HW_RESCALE,
 #ifdef GTASA_3DS_COLL_PARTS
     // task-6.81: collision callers, their own code
     // - one call in PORT_COLL_SAMPLE_EVERY is timed
@@ -217,6 +245,11 @@ enum PortCollTally {
 #define PORT_UPDATE_VIS_FIRST PORT_UPDATE_VIS_PREP
 // task-6.92: first update part; render-list parts end here
 #define PORT_UPDATE_PART_FIRST PORT_UPDATE_PED_AI
+// task-6.95: first sound manager part; first without a group bit
+#define PORT_UPDATE_SOUND_FIRST PORT_UPDATE_SOUND_HW_READ
+#define PORT_UPDATE_EXTRA_FIRST PORT_UPDATE_SOUND_POSITION
+// task-6.95: first stage after the sound parts
+#define PORT_UPDATE_SOUND_END (PORT_UPDATE_SOUND_HW_RESCALE + 1)
 
 // task-6.81: A/B builds run the old code on odd frames
 // - task-6.87: the grid test of the triangle cull
@@ -259,6 +292,14 @@ enum PortUpdateTally {
     PORT_UPDATE_COUNT_SCRIPTS,
     PORT_UPDATE_COUNT_SCRIPT_COMMANDS,
     PORT_UPDATE_COUNT_FX_SYSTEMS,
+    // task-6.95: sounds in use, above silence, on a channel
+    PORT_UPDATE_COUNT_SOUNDS_IN_USE,
+    PORT_UPDATE_COUNT_SOUNDS_AUDIBLE,
+    PORT_UPDATE_COUNT_SOUNDS_PHYSICAL,
+    // Channels allocated; channel starts and stops
+    PORT_UPDATE_COUNT_SOUND_CHANNELS,
+    PORT_UPDATE_COUNT_SOUND_PLAYS,
+    PORT_UPDATE_COUNT_SOUND_STOPS,
     PORT_UPDATE_COUNTS
 };
 

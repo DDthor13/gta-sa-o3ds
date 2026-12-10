@@ -39,6 +39,7 @@ extern "C" void svcSleepThread(int64_t ns);
 extern "C" void gfxInitDefault();
 extern "C" u8 *gfxGetFramebuffer(gfxScreen_t screen, gfx3dSide_t side, u16 *width, u16 *height);
 extern "C" GSPGPU_FramebufferFormat gfxGetScreenFormat(gfxScreen_t screen);
+extern "C" void gfxSetDoubleBuffering(gfxScreen_t screen, bool enable);
 extern "C" u32 gspGetBytesPerPixel(GSPGPU_FramebufferFormat format);
 extern "C" Result GSPGPU_FlushDataCache(const void *address, u32 size);
 extern "C" void gfxScreenSwapBuffers(gfxScreen_t screen, bool hasStereo);

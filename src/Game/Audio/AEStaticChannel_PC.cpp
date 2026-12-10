@@ -2,6 +2,10 @@
 #include "AESmoothFadeThread.h"
 #include "../Core/Timer.h"
 #include <string.h>
+#ifdef PLATFORM_3DS
+// task-6.95: the uncleared buffer flag
+#include "memory_3ds.h"
+#endif
 
 // The numbers left bare in this file (#4452): the 16-bit samples (a loop start's samples * 16 >> 3 in bytes), a
 // looped buffer's 24000-byte least size, the silent -100 dB and DirectSound's hundredths of a dB (* 100)
@@ -116,6 +120,12 @@ Bool8 CAEStaticChannel::SetAudioData(void *buffer, UInt32 numBytes, UInt16 Sound
     m_WaveFormat.wBitsPerSample = 16;
     m_WaveFormat.nBlockAlign = 2;
     m_WaveFormat.wFormatTag = WAVE_FORMAT_PCM;
+#ifdef PLATFORM_3DS
+    // task-6.95: whole frames: every byte is written below
+    // - the sample, or the head, loop copies and gap
+    if (!(desc.dwBufferBytes % m_WaveFormat.nBlockAlign))
+        desc.dwFlags |= GTASA_3DS_DSBCAPS_UNCLEARED;
+#endif
     if (m_pDirectSound->CreateSoundBuffer(&desc, &m_pDirectSoundBuffer, NULL) < 0)
         return false;
 
@@ -145,6 +155,11 @@ Bool8 CAEStaticChannel::SetAudioData(void *buffer, UInt32 numBytes, UInt16 Sound
 
         m_preLoopSlots = m_dwLoopStart / m_dwLoopLength + 1;
         m_plOffset = m_dwTotalBufferBytes - m_preLoopSlots * m_dwLoopLength;
+#ifdef PLATFORM_3DS
+        // task-6.95: zero the gap Service fills later
+        // - from the last loop copy to the head
+        memset((void *)((u_native)pAudioPtr + m_plOffset), 0, offset - m_plOffset);
+#endif
 
         for (UInt16 c = 0; c < m_dwLoopSlots - m_preLoopSlots; c++)
             memcpy((void *)((u_native)pAudioPtr + c * m_dwLoopLength), (void *)((u_native)m_pAudioData + m_dwLoopStart),

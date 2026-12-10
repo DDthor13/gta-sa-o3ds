@@ -21,6 +21,8 @@
 #define GTASA_3DS_AUDIO_MAX_BUFFERS 32
 #define GTASA_3DS_AUDIO_MAX_BUFFER_BYTES (1024 * 1024)
 #define GTASA_3DS_AUDIO_PCM_BUDGET (4 * 1024 * 1024)
+// task-6.95: buffer flag, creator writes every byte
+#define GTASA_3DS_DSBCAPS_UNCLEARED 0x80000000u
 #define GTASA_3DS_AUDIO_STREAM_SLOT_SIZE 0x6000
 // task-6.28: pool cap; smaller grants get less
 #define GTASA_3DS_TEXTURE_BUDGET (32 * 1024 * 1024)

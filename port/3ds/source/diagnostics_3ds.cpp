@@ -79,12 +79,22 @@ unsigned long long reportWritten;
 // task-6.42: rotation on a worker thread
 // - writers then never close, rename or open
 // - lines meanwhile wait in the report buffer
+// task-8.38: the worker also takes the periodic append
+// - rotating: a worker holds the log's file
+// - jobAppends: it writes the reports handed to it
 bool rotating;
 int retiredFile = -1;
+size_t retiredSize;
 volatile int rotatedFile = -1;
 volatile size_t rotatedSize;
 volatile unsigned rotationUs;
 volatile bool rotationDone;
+volatile bool jobRotated;
+bool jobAppends;
+char jobBuffer[REPORT_BUFFER_BYTES];
+size_t jobUsed;
+char jobMeasure[MEASURE_BUFFER_BYTES];
+size_t jobMeasureUsed;
 // task-6.63: the worker, freed when its file is taken
 Thread rotateThread;
 // task-6.63: the creator holds it across threadCreate
@@ -168,19 +178,55 @@ bool OpenLog()
 //     OpenLog();
 // }
 
+// task-8.38: all of the bytes, or up to a failed write
+size_t WriteAll(int file, const char *data, size_t length)
+{
+    size_t done = 0;
+    while (done < length) {
+        ssize_t written = write(file, data + done, length - done);
+        if (written <= 0)
+            break;
+        done += (size_t)written;
+    }
+    return done;
+}
+
 // task-6.42: same rule: keep the previous generation
 // worker: non-NULL on the rotation thread
+// task-8.38: first the handed measurement lines and reports
+// - then a rotation once the log is past its limit
 void RotateMain(void *worker)
 {
     u64 start = svcGetSystemTick();
-    close(retiredFile);
-    remove(PREVIOUS_LOG_PATH);
-    if (rename(LOG_PATH, PREVIOUS_LOG_PATH) != 0)
-        remove(LOG_PATH);
-    int file = open(LOG_PATH, LOG_FLAGS, 0644);
-    off_t size = file >= 0 ? lseek(file, 0, SEEK_END) : 0;
-    rotatedSize = size > 0 ? (size_t)size : 0;
+    // task-8.38: superseded, rotation only
+    // close(retiredFile);
+    // remove(PREVIOUS_LOG_PATH);
+    // if (rename(LOG_PATH, PREVIOUS_LOG_PATH) != 0)
+    //     remove(LOG_PATH);
+    // int file = open(LOG_PATH, LOG_FLAGS, 0644);
+    // off_t size = file >= 0 ? lseek(file, 0, SEEK_END) : 0;
+    // rotatedSize = size > 0 ? (size_t)size : 0;
+    // rotatedFile = file;
+    if (jobMeasureUsed)
+        WriteAll(measureFile, jobMeasure, jobMeasureUsed);
+    int file = retiredFile;
+    size_t size = retiredSize;
+    if (jobUsed && file >= 0)
+        size += WriteAll(file, jobBuffer, jobUsed);
+    bool rotate = file >= 0 && size > LOG_SIZE_LIMIT;
+    if (rotate) {
+        start = svcGetSystemTick();
+        close(file);
+        remove(PREVIOUS_LOG_PATH);
+        if (rename(LOG_PATH, PREVIOUS_LOG_PATH) != 0)
+            remove(LOG_PATH);
+        file = open(LOG_PATH, LOG_FLAGS, 0644);
+        off_t opened = file >= 0 ? lseek(file, 0, SEEK_END) : 0;
+        size = opened > 0 ? (size_t)opened : 0;
+    }
+    rotatedSize = size;
     rotatedFile = file;
+    jobRotated = rotate;
     rotationUs = (unsigned)((svcGetSystemTick() - start) / (SYSCLOCK_ARM11 / 1000000));
     // task-6.63: listed before done, freed by the taker
     // - past the gate the handle is stored
@@ -194,9 +240,11 @@ void RotateMain(void *worker)
 }
 
 // Hands the full log to a worker
-void StartRotation()
+// task-8.38: with the job set by the caller
+void StartWorker()
 {
     retiredFile = logFile;
+    retiredSize = logSize;
     logFile = -1;
     rotationDone = false;
     rotating = true;
@@ -219,6 +267,15 @@ void StartRotation()
     RotateMain(NULL);
 }
 
+// task-8.38: a worker job without lines: rotation only
+void StartRotation()
+{
+    jobAppends = false;
+    jobUsed = 0;
+    jobMeasureUsed = 0;
+    StartWorker();
+}
+
 size_t FormatLine(char *line, size_t size, const char *text);
 
 // Takes the worker's file, waiting if needed
@@ -234,6 +291,10 @@ void FinishRotation()
     logFile = rotatedFile;
     logSize = rotatedSize;
     rotating = false;
+    jobAppends = false;
+    // task-8.38: an append job may end without rotating
+    if (!jobRotated)
+        return;
     char text[64];
     snprintf(text, sizeof(text), "log rotated: worker=%uus", rotationUs);
     char line[96];
@@ -319,6 +380,9 @@ void FlushMeasurement()
 
 void AddMeasurement(const char *line, size_t length)
 {
+    // task-8.38: an append job may hold the file
+    if (measureUsed + length > sizeof(measureBuffer) && rotating && jobAppends)
+        FinishRotation();
     if (measureUsed + length > sizeof(measureBuffer))
         FlushMeasurement();
     memcpy(measureBuffer + measureUsed, line, length);
@@ -354,13 +418,19 @@ void QueueMeasurement(const char *text, const char *line, size_t length)
 
 // One synced append: pending reports, then the line
 // - task-6.42: wait: write now even while rotating
+// task-8.38: an append job is waited for, a rotation is not
+// - lines stay synchronous and in order, as before
 void WriteLog(const char *line, size_t length, bool wait = false)
 {
     unsigned long long start = PortCountersNow();
+    // task-8.38: superseded, flushed before the job check
+    // FlushMeasurement();
+    // if (rotating && (rotationDone || wait))
+    //     FinishRotation();
+    if (rotating && (rotationDone || wait || jobAppends))
+        FinishRotation();
     // task-8.19: the measurement file goes out with each flush
     FlushMeasurement();
-    if (rotating && (rotationDone || wait))
-        FinishRotation();
     // Rotating: the line joins the waiting reports
     if (rotating && reportUsed + length <= sizeof(reportBuffer)) {
         if (length)
@@ -390,6 +460,38 @@ void WriteLog(const char *line, size_t length, bool wait = false)
     // task-6.42: past the limit, a worker rotates
     if (logFile >= 0 && logSize > LOG_SIZE_LIMIT)
         StartRotation();
+    PortCountersLog(start);
+}
+
+// task-8.38: the periodic append, handed to a worker
+// - a busy worker: the reports wait for the next call
+// - no worker: written here, as WriteLog did
+void QueueReports()
+{
+    unsigned long long start = PortCountersNow();
+    if (rotating && rotationDone)
+        FinishRotation();
+    if (rotating) {
+        PortCountersLog(start);
+        return;
+    }
+    if (!OpenLog()) {
+        WriteLog(NULL, 0);
+        return;
+    }
+    jobAppends = true;
+    memcpy(jobBuffer, reportBuffer, reportUsed);
+    jobUsed = reportUsed;
+    reportUsed = 0;
+    jobMeasureUsed = 0;
+    if (measureFile >= 0) {
+        memcpy(jobMeasure, measureBuffer, measureUsed);
+        jobMeasureUsed = measureUsed;
+        measureSize += measureUsed;
+        measureUsed = 0;
+    }
+    reportWritten = osGetTime();
+    StartWorker();
     PortCountersLog(start);
 }
 
@@ -503,12 +605,18 @@ void PortDiagReport(const char *event, const char *detail)
     LockDiagnostics();
     QueueMeasurement(text, line, length);
     // Full buffer: write it now rather than drop
+    // task-8.38: to a worker; a busy one is waited for
+    if (reportUsed + length > sizeof(reportBuffer))
+        QueueReports();
     if (reportUsed + length > sizeof(reportBuffer))
         WriteLog(NULL, 0, true);
     memcpy(reportBuffer + reportUsed, line, length);
     reportUsed += length;
+    // task-8.38: superseded, appended on this thread
+    // if (osGetTime() - reportWritten >= REPORT_INTERVAL_MS)
+    //     WriteLog(NULL, 0);
     if (osGetTime() - reportWritten >= REPORT_INTERVAL_MS)
-        WriteLog(NULL, 0);
+        QueueReports();
     LightLock_Unlock(&diagnosticLock);
     errno = savedError;
 }
@@ -520,6 +628,9 @@ void PortDiagMeasureBegin(const char *families)
 {
     int savedError = errno;
     LockDiagnostics();
+    // task-8.38: an append job may hold the file
+    if (rotating && jobAppends)
+        FinishRotation();
     if (measureFile >= 0)
         close(measureFile);
     measureFile = -1;
