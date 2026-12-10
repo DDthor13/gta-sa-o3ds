@@ -7,7 +7,9 @@ namespace {
 float drawDistanceScale = 1.0f;
 PortDrawDistanceSource drawDistanceSource = PORT_DRAW_DISTANCE_DEFAULT;
 // task-6.100: LOD switch distance factor
-float modelDetailScale = 1.0f;
+// task-6.116: superseded, the PC's distance
+// float modelDetailScale = 1.0f;
+float modelDetailScale = GTASA_3DS_MODEL_DETAIL_DEFAULT;
 
 float Limited(float scale)
 {

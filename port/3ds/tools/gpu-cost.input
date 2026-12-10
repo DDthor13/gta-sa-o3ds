@@ -8,6 +8,7 @@
 # then back: PLACE.base1, far0, alpha0, grass0, fx0, fog0, fogtex0,
 # blend0, view707, view500, fill4, fill8, vshort, vapart, wsets0,
 # vlod300, vlod1000, base2; then mlod500 and dist500 settle 4 s.
+# The base is the default detail scale, mlod 650.
 # Settle 8 s after a warp. Ends with quit.
 0      -
 10     parts 0
@@ -87,7 +88,7 @@
 107400 mlod 500
 111400 snap -
 115400 snap ls.mlod500
-115410 mlod 1000
+115410 mlod 650
 115420 dist 500
 119420 snap -
 123420 snap ls.dist500
@@ -168,7 +169,7 @@
 230820 mlod 500
 234820 snap -
 238820 snap sf.mlod500
-238830 mlod 1000
+238830 mlod 650
 238840 dist 500
 242840 snap -
 246840 snap sf.dist500
@@ -249,7 +250,7 @@
 354240 mlod 500
 358240 snap -
 362240 snap lv.mlod500
-362250 mlod 1000
+362250 mlod 650
 362260 dist 500
 366260 snap -
 370260 snap lv.dist500
