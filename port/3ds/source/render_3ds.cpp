@@ -346,6 +346,11 @@ C3D_Mtx im2dProjection;
 C3D_Tex whiteTexture;
 RenderState state;
 NativeState native;
+// task-6.85: ApplyCombiner's stages 1-3, for restoring
+C3D_TexEnv baseStages[4];
+// Stages 1-3 hold the car pass chain
+// - task-6.85: kept past the atomic; was below
+bool passStages;
 bool graphicsOpen;
 bool frameActive;
 // task-6.71: this frame draws on topTarget
@@ -554,15 +559,30 @@ void EmitTexture(int unit, const C3D_Tex *texture)
 }
 
 // One TEV stage, unless the GPU holds it
+// - task-6.85: a colour-only change writes one register
 void SetStage(int id, const C3D_TexEnv &environment)
 {
     if (!direct.active) {
         *C3D_GetTexEnv(id) = environment;
     } else if (!(direct.stageValid & BIT(id)) || memcmp(&direct.stage[id], &environment, sizeof(environment))) {
-        if (!DirectRoom(6))
+        // task-6.85: superseded, five words each change
+        // if (!DirectRoom(6))
+        //     return;
+        // // Stages 4 and 5 follow a gap
+        // EmitWrites(GPUREG_TEXENV0_SOURCE + (id < 4 ? id : id + 2) * 8, true, (const u32 *)&environment, 5);
+        // Words: source, operand, combiner, colour, scale
+        const u32 *held = (const u32 *)&direct.stage[id];
+        const u32 *wanted = (const u32 *)&environment;
+        bool colour = (direct.stageValid & BIT(id)) && held[0] == wanted[0] && held[1] == wanted[1] &&
+                      held[2] == wanted[2] && held[4] == wanted[4];
+        if (!DirectRoom(colour ? 2 : 6))
             return;
         // Stages 4 and 5 follow a gap
-        EmitWrites(GPUREG_TEXENV0_SOURCE + (id < 4 ? id : id + 2) * 8, true, (const u32 *)&environment, 5);
+        u32 reg = GPUREG_TEXENV0_SOURCE + (id < 4 ? id : id + 2) * 8;
+        if (colour)
+            Emit(reg + 3, 0xF, environment.color);
+        else
+            EmitWrites(reg, true, (const u32 *)&environment, 5);
         direct.changedStages |= (u8)BIT(id);
     }
     direct.stage[id] = environment;
@@ -1849,12 +1869,29 @@ u32 CombinerColor(RwUInt32 argb)
 // - stage 0: texture 0 times vertex colour
 // - stage 1: fog, toward the fog colour by unit 1
 // - stages 2-5 pass through
+// task-6.85: stages 1-3 back from the kept base
+// - after the car pass chain; base current
+void RestoreBaseStages()
+{
+    for (int unit = 1; unit < 4; unit++)
+        SetStage(unit, baseStages[unit]);
+    passStages = false;
+    PortCountersChange(PORT_CHANGE_COMBINER);
+}
+
 void ApplyCombiner(bool fog, bool world)
 {
     RwUInt32 fogColor = fog ? state.fogColor : 0;
     // Debug modes differ per program: no cache
-    if (!RENDER_DEBUG && native.fixedValid && native.fog == fog && native.fogColor == fogColor)
+    // task-6.85: superseded, pass chain left for others
+    // if (!RENDER_DEBUG && native.fixedValid && native.fog == fog && native.fogColor == fogColor)
+    //     return;
+    if (!RENDER_DEBUG && native.fixedValid && native.fog == fog && native.fogColor == fogColor) {
+        // World draws: ApplyPass keeps or restores
+        if (passStages && !world)
+            RestoreBaseStages();
         return;
+    }
     // task-6.46: superseded, citro3d's stages written in place
     // C3D_TexEnv *environment = C3D_GetTexEnv(0);
     // - stages built here, then SetStage
@@ -1898,6 +1935,9 @@ void ApplyCombiner(bool fog, bool world)
         C3D_TexEnvInit(&stages[unit]);
     for (int unit = 0; unit < 6; unit++)
         SetStage(unit, stages[unit]);
+    // task-6.85: the base, for RestoreBaseStages
+    memcpy(baseStages + 1, stages + 1, 3 * sizeof(C3D_TexEnv));
+    passStages = false;
     native.fog = fog;
     native.fogColor = fogColor;
     native.fixedValid = true;
@@ -3047,13 +3087,21 @@ bool renderPassSet;
 bool passUniforms;
 // Env stages in the TEV chain, and their key
 // - kept across one atomic's meshes
-bool passStages;
+// task-6.85: passStages defined above
+// bool passStages;
 float passBlend;
 float passCoefficient;
 bool passFog;
 RwUInt32 passFogColor;
 // Unit 2's map, NULL when white
 C3D_Tex *passTexture;
+// task-6.85: the chain on the GPU, stages 1-3
+// - its constants and which stages it has
+C3D_TexEnv passChain[4];
+u32 passBlendGrey;
+u32 passCoefficientGrey;
+bool passHasBlend;
+bool passHasCoefficient;
 // task-6.70: camera-space specular light
 // - again after SetupView or a light change
 struct PassLight {
@@ -3102,6 +3150,29 @@ u32 CombinerGrey(float value)
 // - the fog stage follows, then pass-through
 void SetPassStages(const PortRenderPass &pass)
 {
+    // task-6.85: same stages: the constants alone
+    // - the chain is built from these greys
+    u32 blendGrey = CombinerGrey(pass.blend);
+    u32 coefficientGrey = CombinerGrey(pass.coefficient);
+    bool hasBlend = pass.blend > 0.0f;
+    bool hasCoefficient = pass.coefficient > 0.0f;
+    if (passStages && passFog == native.fog && passFogColor == native.fogColor && passHasBlend == hasBlend &&
+        passHasCoefficient == hasCoefficient) {
+        int constant = 1;
+        if (hasBlend)
+            passChain[constant++].color = blendGrey;
+        if (hasCoefficient)
+            passChain[constant++].color = coefficientGrey;
+        if (blendGrey != passBlendGrey || coefficientGrey != passCoefficientGrey) {
+            for (int unit = 1; unit < constant; unit++)
+                SetStage(unit, passChain[unit]);
+        }
+        passBlend = pass.blend;
+        passCoefficient = pass.coefficient;
+        passBlendGrey = blendGrey;
+        passCoefficientGrey = coefficientGrey;
+        return;
+    }
     int stage = 1;
     // task-6.46: built here, then SetStage
     C3D_TexEnv stages[4];
@@ -3150,6 +3221,12 @@ void SetPassStages(const PortRenderPass &pass)
     passCoefficient = pass.coefficient;
     passFog = native.fog;
     passFogColor = native.fogColor;
+    // task-6.85: the chain and its key
+    memcpy(passChain + 1, stages + 1, 3 * sizeof(C3D_TexEnv));
+    passBlendGrey = blendGrey;
+    passCoefficientGrey = coefficientGrey;
+    passHasBlend = hasBlend;
+    passHasCoefficient = hasCoefficient;
 }
 
 // Back to ApplyCombiner's chain
@@ -3157,8 +3234,16 @@ void RestoreStages()
 {
     if (!passStages)
         return;
+    // task-6.85: superseded, the whole chain rebuilt
+    // passStages = false;
+    // native.fixedValid = false;
+    // ApplyCombiner(state.fog, true);
+    // This draw's ApplyCombiner made the base current
+    if (native.fixedValid) {
+        RestoreBaseStages();
+        return;
+    }
     passStages = false;
-    native.fixedValid = false;
     ApplyCombiner(state.fog, true);
 }
 
@@ -3337,11 +3422,13 @@ void PortRenderSetPass(const PortRenderPass *pass)
 void PortRenderEndPasses()
 {
     renderPassSet = false;
-    // The next draw rebuilds the chain
-    if (passStages) {
-        passStages = false;
-        native.fixedValid = false;
-    }
+    // task-6.85: superseded, the next draw rebuilt it all
+    // // The next draw rebuilds the chain
+    // if (passStages) {
+    //     passStages = false;
+    //     native.fixedValid = false;
+    // }
+    // Chain stays: the next draw keeps or restores
     // Unit 2 never keeps a raster past an atomic
     if (passTexture) {
         BindTexture(2, &whiteTexture);
