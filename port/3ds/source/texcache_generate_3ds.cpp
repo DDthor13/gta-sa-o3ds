@@ -483,7 +483,8 @@ void Draw(const Progress &now, const Totals &totals, const Rates &rates, const c
     snprintf(b[8], sizeof(b[8]), "Setup");
     snprintf(b[9], sizeof(b[9]), " ETC1 %s, workers on cores %s", TexCache::EncoderName(ENCODER), cores);
     snprintf(b[10], sizeof(b[10]), " heap %u KiB above the start", (unsigned)(peakHeap / 1024));
-    snprintf(b[11], sizeof(b[11]), "%s", counting ? " counting textures" : "");
+    // The top screen's remaining time, here too
+    snprintf(b[11], sizeof(b[11]), " %s", left + 2);
     const char *bottom[12];
     for (int i = 0; i < 12; i++)
         bottom[i] = b[i];
