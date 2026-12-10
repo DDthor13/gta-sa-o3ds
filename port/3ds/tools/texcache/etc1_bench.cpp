@@ -40,6 +40,8 @@ struct Sample {
     std::vector<std::string> only;
     // Print the textures, encode nothing
     bool list = false;
+    // Blocks kept per dictionary, 0 for all
+    size_t perDictionary = 0;
 };
 
 bool Wanted(Sample *sample, const char *name, const char *dictionary, const TexCache::SourceTexture &texture)
@@ -77,8 +79,9 @@ const Encoder ENCODERS[] = {
     {"rg_etc1 medium", rg_etc1::cMediumQuality, 0, false},
 };
 const int ENCODER_COUNT = 6;
-// Crops: source, fast worst, medium
-const int CROP_PANELS[3] = {-1, 1, 5};
+// Crops: source, fast worst, low, medium
+const int CROP_PANELS[4] = {-1, 1, 4, 5};
+const int CROP_PANEL_COUNT = 4;
 
 bool ReadChunk(const uint8_t *data, size_t end, size_t offset, uint32_t *type, uint32_t *length)
 {
@@ -159,8 +162,16 @@ bool LoadSample(const char *imgPath, unsigned stride, Sample *sample)
             continue;
         uint64_t start = (uint64_t)entries[i].sector * TexCache::SECTOR_BYTES;
         uint64_t length = (uint64_t)entries[i].sectors * TexCache::SECTOR_BYTES;
+        size_t first = sample->blocks.size() / 16;
         if (start + length <= bytes)
             AddDictionary(data + start, (size_t)length, entries[i].name, sample);
+        // The console sample: a quota per dictionary
+        if (sample->perDictionary && sample->blocks.size() / 16 > first + sample->perDictionary) {
+            size_t kept = first + sample->perDictionary;
+            sample->blocks.resize(kept * 16);
+            while (!sample->textures.empty() && sample->textures.back().firstBlock >= kept)
+                sample->textures.pop_back();
+        }
     }
     munmap(mapped, bytes);
     return ok;
@@ -272,9 +283,9 @@ bool WriteWindow(const Sample &sample, const std::vector<std::vector<uint8_t> > 
                  unsigned x0, unsigned y0, unsigned w, unsigned h, unsigned scale, const std::string &path)
 {
     const unsigned gap = 4;
-    unsigned outW = (w * 3 + gap * 2) * scale, outH = h * scale;
+    unsigned outW = (w * CROP_PANEL_COUNT + gap * (CROP_PANEL_COUNT - 1)) * scale, outH = h * scale;
     std::vector<uint8_t> out((size_t)outW * outH * 4, 0);
-    for (int panel = 0; panel < 3; panel++)
+    for (int panel = 0; panel < CROP_PANEL_COUNT; panel++)
         for (unsigned y = 0; y < h; y++)
             for (unsigned x = 0; x < w; x++) {
                 uint8_t rgba[4];
@@ -316,7 +327,7 @@ void ZoomWindow(const Texture &texture, size_t block, unsigned *x0, unsigned *y0
 // Per texture: the whole at 2x, two zooms at 6x
 // - zoom: on the worst fast block
 // - diff: where fast loses most to medium
-// - panels: source, fast worst, medium
+// - panels: source, fast worst, rg_etc1 low, medium
 void WriteCrops(const Sample &sample, const std::vector<std::vector<uint8_t> > &packed, const char *directory,
                 const std::vector<std::string> &names)
 {
@@ -332,7 +343,7 @@ void WriteCrops(const Sample &sample, const std::vector<std::vector<uint8_t> > &
             for (size_t b = 0; b < (size_t)(w / 4) * (h / 4); b++) {
                 size_t block = texture.firstBlock + b;
                 uint32_t fast = BlockError(&sample.blocks[block * 16], &packed[CROP_PANELS[1]][block * 8]);
-                uint32_t medium = BlockError(&sample.blocks[block * 16], &packed[CROP_PANELS[2]][block * 8]);
+                uint32_t medium = BlockError(&sample.blocks[block * 16], &packed[CROP_PANELS[3]][block * 8]);
                 if (fast > worstError) {
                     worstError = fast;
                     worst = b;
@@ -359,15 +370,20 @@ void WriteCrops(const Sample &sample, const std::vector<std::vector<uint8_t> > &
 int Usage()
 {
     fprintf(stderr,
-            "usage: etc1-bench [--stride N] [--repeat N] [--only E] [--list] [--crops DIR NAME...] IMG\n"
+            "usage: etc1-bench [--stride N] [--per-dictionary N] [--blocks N] [--repeat N] [--only E] [--list]\n"
+            "                  [--crops DIR NAME...] IMG\n"
             "  level 0 of every texture of each N-th dictionary (default 64)\n"
+            "  --per-dictionary N  the first N blocks of each dictionary\n"
+            "  --blocks N  the first N blocks only\n"
+            "  console sample: --stride 32 --per-dictionary 768 --blocks 65536\n"
             "  --repeat N  time each encoder N times, keep the fastest\n"
             "  --only E    one encoder: 0 fast none, 1 fast worst, 2 fast all,\n"
             "              3 fast worst with nearest rounding,\n"
             "              4 rg_etc1 low, 5 rg_etc1 medium\n"
             "  --list      print the sampled textures, encode nothing\n"
-            "  --crops     these textures only: source, fast worst, medium PNGs,\n"
-            "              whole at 2x and a zoom on the worst fast block at 6x\n");
+            "  --crops     these textures only: source, fast worst, low, medium,\n"
+            "              whole at 2x; zooms at 6x on the worst fast block\n"
+            "              and where fast loses most to medium\n");
     return 2;
 }
 
@@ -377,6 +393,7 @@ int main(int argc, char **argv)
 {
     unsigned stride = 64;
     unsigned repeats = 1;
+    size_t limit = 0, perDictionary = 0;
     bool list = false;
     int only = -1;
     const char *imgPath = NULL;
@@ -389,6 +406,10 @@ int main(int argc, char **argv)
             repeats = (unsigned)strtoul(argv[++i], NULL, 10);
         } else if (!strcmp(argv[i], "--only") && i + 1 < argc) {
             only = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--per-dictionary") && i + 1 < argc) {
+            perDictionary = (size_t)strtoul(argv[++i], NULL, 10);
+        } else if (!strcmp(argv[i], "--blocks") && i + 1 < argc) {
+            limit = (size_t)strtoul(argv[++i], NULL, 10);
         } else if (!strcmp(argv[i], "--list")) {
             list = true;
         } else if (!strcmp(argv[i], "--crops") && i + 1 < argc) {
@@ -406,6 +427,7 @@ int main(int argc, char **argv)
     TexCache::Initialise();
     Sample sample;
     sample.list = list;
+    sample.perDictionary = perDictionary;
     // Crops: the named textures from every dictionary
     sample.only = cropNames;
     if (!cropNames.empty())
@@ -416,6 +438,12 @@ int main(int argc, char **argv)
     }
     if (list)
         return 0;
+    // The console sample: the first blocks only
+    if (limit && sample.blocks.size() / 16 > limit) {
+        sample.blocks.resize(limit * 16);
+        while (!sample.textures.empty() && sample.textures.back().firstBlock >= limit)
+            sample.textures.pop_back();
+    }
     size_t blocks = sample.blocks.size() / 16;
     double pixels = (double)blocks * 16;
     printf("sample: %s, every %u-th dictionary, %zu textures, %zu blocks, %.2f Mpx\n", imgPath, stride,
