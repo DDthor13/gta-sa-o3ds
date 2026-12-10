@@ -131,6 +131,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef PLATFORM_3DS
+#include "view_aspect_3ds.h"
+#endif
 
 // the HUD's sprites and their masks (Android's name and type). Defined ahead of the named constants below, which
 // libGTASA's DWARF has after it (WeaponFilenames at Init_overlay.cpp:1795, MIN_REAL_GROUND_DIST and
@@ -265,7 +268,14 @@ bool CGame::InitialiseRenderWare()
     RwCameraSetFarClipPlane(Scene.camera, 2000.0f);
     RwCameraSetNearClipPlane(Scene.camera, 0.9f);
 
+#ifdef PLATFORM_3DS
+    // task-6.117: superseded
+    // CameraSize(Scene.camera, NULL, DEFAULT_VIEWWINDOW, DEFAULT_ASPECTRATIO);
+    CameraSize(Scene.camera, NULL, DEFAULT_VIEWWINDOW,
+               PortViewAspect(DEFAULT_ASPECTRATIO, (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight));
+#else
     CameraSize(Scene.camera, NULL, DEFAULT_VIEWWINDOW, DEFAULT_ASPECTRATIO);
+#endif
 
     bbox.sup.x = bbox.sup.y = bbox.sup.z = 10000.0f;
     bbox.inf.x = bbox.inf.y = bbox.inf.z = -10000.0f;

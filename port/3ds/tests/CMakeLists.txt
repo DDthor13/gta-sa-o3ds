@@ -28,6 +28,11 @@ set_property(TARGET grass_reach_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(grass_reach_3ds_test PRIVATE ../include ../../../src/RenderWare/include)
 add_test(NAME grass_reach_3ds COMMAND grass_reach_3ds_test)
 
+add_executable(view_aspect_3ds_test view_aspect_3ds.cpp ../source/view_aspect_3ds.cpp)
+set_property(TARGET view_aspect_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(view_aspect_3ds_test PRIVATE ../include)
+add_test(NAME view_aspect_3ds COMMAND view_aspect_3ds_test)
+
 add_executable(repeatable_3ds_test repeatable_3ds.cpp ../source/repeatable_3ds.cpp)
 set_property(TARGET repeatable_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(repeatable_3ds_test PRIVATE ../include)

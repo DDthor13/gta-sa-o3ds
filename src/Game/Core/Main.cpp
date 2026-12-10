@@ -1126,7 +1126,13 @@ RsEventStatus AppEventHandler(RsEvent event, void *param)
     case rsCAMERASIZE:
     {
         float ViewWindow = CMaths::Tan(CDraw::GetFOV() * (PI / 360.0f));
+#ifdef PLATFORM_3DS
+        // task-6.117: superseded
+        // CameraSize(Scene.camera, (RwRect *)param, ViewWindow, DEFAULT_ASPECTRATIO);
+        CameraSize(Scene.camera, (RwRect *)param, ViewWindow, CDraw::CalculateAspectRatio());
+#else
         CameraSize(Scene.camera, (RwRect *)param, ViewWindow, DEFAULT_ASPECTRATIO);
+#endif
         return rsEVENTPROCESSED;
     }
 

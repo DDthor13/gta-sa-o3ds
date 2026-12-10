@@ -11,6 +11,9 @@
 #include "../RwStuff/handy.h"
 #include "../RwStuff/setup.h"
 #include "../skeleton/skeleton.h"
+#ifdef PLATFORM_3DS
+#include "view_aspect_3ds.h"
+#endif
 
 // The numbers left bare in this file (#4452) are Android's literals too: the quad's corner subscripts (explained above
 // RenderBufferedOneXLUSprite), u and v's 0 and 1 at the texture's edges, the 0.5f by which a corner clipped to the
@@ -57,7 +60,13 @@ bool CSprite::CalcScreenCoors(const RwV3d &In, RwV3d *pResult, float *pScaleX, f
 
     // PC writes both scales unconditionally, and has no aspect correction
     *pScaleX = recipZ * RsGlobal.screenWidth;
+#ifdef PLATFORM_3DS
+    // task-6.117: superseded
+    // *pScaleY = recipZ * RsGlobal.screenHeight;
+    *pScaleY = recipZ * PortViewSpriteHeight((float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight);
+#else
     *pScaleY = recipZ * RsGlobal.screenHeight;
+#endif
 
     *pScaleX *= DEFAULT_FOV / CDraw::GetFOV();
     *pScaleY *= DEFAULT_FOV / CDraw::GetFOV();

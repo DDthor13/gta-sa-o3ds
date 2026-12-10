@@ -61,6 +61,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_STREAM_ORDER,
     // task-6.115: greach START END: grass fade metres, 0 0 the game's
     PORT3DS_SCRIPT_GRASS_REACH,
+    // task-6.117: aspect 0|1: game's 4:3 or screen's
+    PORT3DS_SCRIPT_VIEW_ASPECT,
     // task-5.13: quit: leave by the game's exit path
     PORT3DS_SCRIPT_QUIT,
     // task-6.106: ptail 0|1: parts at the tail points

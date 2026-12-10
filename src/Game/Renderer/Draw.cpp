@@ -2,6 +2,9 @@
 // the original's file works out Camera.h's constants at startup (8546d0, #383)
 #include "../Core/Camera.h"
 #include "../FrontEnd/Frontend.h"
+#ifdef PLATFORM_3DS
+#include "view_aspect_3ds.h"
+#endif
 
 // The number left bare in this file (#4452) is ms_fFOV's 45.0f to start with, as Android has it. Named since: the wide
 // screen aspect ratios (Draw.h)
@@ -48,5 +51,8 @@ float CDraw::CalculateAspectRatio()
             ms_fAspectRatio = DEFAULT_ASPECTRATIO;
     }
 
+#ifdef PLATFORM_3DS
+    ms_fAspectRatio = PortViewAspect(ms_fAspectRatio, (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight);
+#endif
     return ms_fAspectRatio;
 }

@@ -264,6 +264,7 @@ add_library(gtasa_platform OBJECT
   source/draw_distance_3ds.cpp
   source/vehicle_lod_3ds.cpp
   source/grass_reach_3ds.cpp
+  source/view_aspect_3ds.cpp
   source/repeatable_3ds.cpp
   source/colcache_3ds.cpp
   source/playercache_3ds.cpp
