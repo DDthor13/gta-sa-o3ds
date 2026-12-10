@@ -575,6 +575,46 @@ void CEntity::GetBoundCentre(CVector &centre) const
     TransformIntoWorldSpace(centre, CModelInfo::GetBoundingBox(m_nModelIndex).GetBoundOffset());
 }
 
+#ifdef PLATFORM_3DS
+// task-6.73: the last entity's sphere in a decision
+// - no entity moves inside ConstructRenderList
+// - outside a decision it is computed every call
+static bool gSphereKept;
+static const CEntity *gSphereEntity;
+static CVector gSphereCentre;
+static float gSphereRadius;
+
+void CEntity::PortDecisionBegin()
+{
+    gSphereKept = true;
+    gSphereEntity = NULL;
+}
+
+void CEntity::PortDecisionEnd()
+{
+    gSphereKept = false;
+    gSphereEntity = NULL;
+}
+
+void CEntity::PortGetBoundSphere(CVector &centre, float &radius) const
+{
+    if (gSphereEntity == this)
+    {
+        centre = gSphereCentre;
+        radius = gSphereRadius;
+        return;
+    }
+    GetBoundCentre(centre);
+    radius = GetBoundRadius();
+    if (gSphereKept)
+    {
+        gSphereEntity = this;
+        gSphereCentre = centre;
+        gSphereRadius = radius;
+    }
+}
+#endif
+
 void CEntity::UpdateRwFrame()
 {
     if (m_pRwObject)
@@ -1032,13 +1072,18 @@ bool CEntity::GetIsOnScreen()
 {
     PORT_VIS_SCOPE(PORT_UPDATE_VIS_SCREEN);
     CVector centre;
-    GetBoundCentre(centre);
 #ifdef PLATFORM_3DS
+    // task-6.73: superseded, computed on every call
+    // GetBoundCentre(centre);
+    // bool onScreen = TheCamera.IsSphereVisible(centre, GetBoundRadius());
+    float radius;
+    PortGetBoundSphere(centre, radius);
     // task-6.35: counted inside visibility decisions
-    bool onScreen = TheCamera.IsSphereVisible(centre, GetBoundRadius());
+    bool onScreen = TheCamera.IsSphereVisible(centre, radius);
     PortVisibilityOnScreen(onScreen);
     return onScreen;
 #else
+    GetBoundCentre(centre);
     return TheCamera.IsSphereVisible(centre, GetBoundRadius());
 #endif
 }

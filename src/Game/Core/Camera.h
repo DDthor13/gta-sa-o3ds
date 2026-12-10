@@ -842,8 +842,20 @@ public:
     const float *GetFrustumPlaneOffsets_Mirror() const { return m_fFrustumPlaneOffsets_Mirror; }
     bool IsSphereVisible(const CVector &posn, float radius, const CMatrix *pMat)
     {
+#ifdef PLATFORM_3DS
+        // task-6.73: superseded, an indirect call and loop
+        // CVector vecCentre(posn.x, posn.y, posn.z);
+        // RwV3dTransformPoints(&vecCentre, &vecCentre, 1, (const RwMatrix *)pMat);
+        // VectorMultPoints' products and sums, same order
+        const RwMatrix *pRw = (const RwMatrix *)pMat;
+        CVector vecCentre;
+        vecCentre.x = posn.x * pRw->right.x + posn.y * pRw->up.x + posn.z * pRw->at.x + pRw->pos.x;
+        vecCentre.y = posn.x * pRw->right.y + posn.y * pRw->up.y + posn.z * pRw->at.y + pRw->pos.y;
+        vecCentre.z = posn.x * pRw->right.z + posn.y * pRw->up.z + posn.z * pRw->at.z + pRw->pos.z;
+#else
         CVector vecCentre(posn.x, posn.y, posn.z);
         RwV3dTransformPoints(&vecCentre, &vecCentre, 1, (const RwMatrix *)pMat);
+#endif
         if (vecCentre.y + radius < CDraw::GetNearClipZ())
             return false;
         if (vecCentre.y - radius > CDraw::GetFarClipZ())
