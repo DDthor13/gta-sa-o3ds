@@ -180,6 +180,72 @@ static void CheckSteer()
     CHECK(!Port3dsInputScriptArrived(step, 10.0f, 10.0f));
 }
 
+// task-7.12: side-steps and pace
+static void CheckPace()
+{
+    Port3dsScriptStep step;
+    memset(&step, 0, sizeof(step));
+    step.steer = true;
+    step.targetX = 0;
+    step.targetY = 100;
+    Port3dsInputState input;
+    memset(&input, 0, sizeof(input));
+    // A side-step turns the bearing left
+    Port3dsInputScriptSteer(step, 0.0f, 0.0f, 0.0f, 0.0f, true, &input, 30.0f);
+    CHECK(input.circleX == -104);
+    Port3dsInputScriptSteer(step, 0.0f, 0.0f, 0.0f, 0.0f, false, &input, -90.0f);
+    CHECK(input.circleX == 156 && input.circleY == 0);
+
+    Port3dsSteerState state;
+    memset(&state, 0, sizeof(state));
+    CHECK(Port3dsInputScriptAside(&state, false, 0.0f, 0.0f, 1000) == 0.0f);
+    // Moving: no side-step
+    CHECK(Port3dsInputScriptAside(&state, true, 0.0f, 1.0f, 2000) == 0.0f);
+    CHECK(Port3dsInputScriptAside(&state, true, 0.0f, 3.0f, 2500) == 0.0f);
+    // Checked once per interval
+    CHECK(Port3dsInputScriptAside(&state, true, 0.0f, 3.2f, 3000) == 0.0f);
+    // Stalled over the interval: left
+    CHECK(Port3dsInputScriptAside(&state, true, 0.0f, 3.5f, 4000) == 90.0f);
+    CHECK(Port3dsInputScriptAside(&state, true, 5.0f, 3.5f, 5499) == 90.0f);
+    // Its end restarts the check
+    CHECK(Port3dsInputScriptAside(&state, true, 6.0f, 3.5f, 5500) == 0.0f);
+    CHECK(Port3dsInputScriptAside(&state, true, 6.5f, 3.5f, 6999) == 0.0f);
+    // Stalled again: right
+    CHECK(Port3dsInputScriptAside(&state, true, 6.5f, 3.5f, 7000) == -90.0f);
+    // Outside steering the side-step ends
+    CHECK(Port3dsInputScriptAside(&state, false, 6.5f, 3.5f, 7100) == 0.0f);
+    CHECK(Port3dsInputScriptAside(&state, true, 6.5f, 3.5f, 7200) == 0.0f);
+
+    // Pace: on foot unchanged
+    input.buttons = PORT3DS_BUTTON_A;
+    Port3dsInputScriptPace(false, 20.0f, 0.0f, false, &input);
+    CHECK(input.buttons == PORT3DS_BUTTON_A);
+    // Clear road under the cap: pedal
+    Port3dsInputScriptPace(true, 6.0f, 25.0f, false, &input);
+    CHECK(input.buttons == PORT3DS_BUTTON_A);
+    // Over the cap: coast
+    Port3dsInputScriptPace(true, 8.0f, 25.0f, false, &input);
+    CHECK(input.buttons == 0);
+    // Traffic within the coast gap
+    input.buttons = PORT3DS_BUTTON_A;
+    Port3dsInputScriptPace(true, 5.0f, 15.0f, false, &input);
+    CHECK(input.buttons == 0);
+    // Close traffic: brake, unless nearly stopped
+    input.buttons = PORT3DS_BUTTON_A;
+    Port3dsInputScriptPace(true, 5.0f, 8.0f, false, &input);
+    CHECK(input.buttons == PORT3DS_BUTTON_X);
+    input.buttons = PORT3DS_BUTTON_A;
+    Port3dsInputScriptPace(true, 2.0f, 8.0f, false, &input);
+    CHECK(input.buttons == 0);
+    // Stalled in a vehicle: Y alone
+    input.buttons = PORT3DS_BUTTON_A;
+    Port3dsInputScriptPace(true, 0.0f, 25.0f, true, &input);
+    CHECK(input.buttons == PORT3DS_BUTTON_Y);
+    input.buttons = PORT3DS_BUTTON_A;
+    Port3dsInputScriptPace(false, 0.0f, 25.0f, true, &input);
+    CHECK(input.buttons == PORT3DS_BUTTON_A);
+}
+
 // task-7.13: warp, look, snap, time and weather steps
 static void CheckCommands()
 {
@@ -254,6 +320,7 @@ int main()
     CheckVehicleLod();
     CheckVehicleWheels();
     CheckSteer();
+    CheckPace();
     CheckParse();
     CheckEveryButtonName();
     CheckErrors();
