@@ -31,6 +31,17 @@ int renderReports;
 // task-6.81: collision lines
 char collReport[512];
 char collPartsReport[512];
+// task-6.113: the counters line and the GSP's log
+char countersReport[512];
+char snapReport[512];
+char eventReport[128];
+GSPGPU_PerfLog perfLog;
+int perfLogModeCalls;
+int perfLogReads;
+Result perfLogResult;
+// An emulator: success, the stale words copied
+bool perfLogUnimplemented;
+u32 commandBuffer[64];
 
 #define CHECK(condition) do { if (!(condition)) { printf("FAIL line %d: %s\n", __LINE__, #condition); failures++; } } while (0)
 
@@ -192,6 +203,27 @@ void RenderFrame(u64 base)
     PortCountersFrameEnd();
 }
 
+// task-6.113: frames whose GSP totals advance
+// - fill0, fill1, list, transfer us each frame
+void GpuFrames(u64 base, int frames, u32 fill0, u32 fill1, u32 list, u32 xfer)
+{
+    for (int i = 0; i < frames; i++) {
+        perfLog.entries[GSPGPU_EVENT_PSC0].totalDurationUs += fill0;
+        perfLog.entries[GSPGPU_EVENT_PSC1].totalDurationUs += fill1;
+        perfLog.entries[GSPGPU_EVENT_P3D].totalDurationUs += list;
+        perfLog.entries[GSPGPU_EVENT_PPF].totalDurationUs += xfer;
+        // Stale words that would pass as a log
+        for (int w = 0; w < 64; w++)
+            commandBuffer[w] += 1000;
+        Frame(base + (u64)i * FRAME_MS * MS, true);
+    }
+}
+
+bool CountersHas(const char *text)
+{
+    return strstr(countersReport, text) != NULL;
+}
+
 }  // namespace
 
 extern "C" {
@@ -201,6 +233,25 @@ u64 svcGetSystemTick() { return tick; }
 // Main thread: no libctru thread object
 Thread threadGetCurrent() { return NULL; }
 Result GSPGPU_FlushDataCache(const void *, u32) { return 0; }
+// task-6.113: the GSP's log as the test sets it
+Result GSPGPU_SetPerfLogMode(bool enabled)
+{
+    perfLogModeCalls++;
+    if (enabled)
+        memset(&perfLog, 0, sizeof(perfLog));
+    return perfLogResult;
+}
+Result GSPGPU_GetPerfLog(GSPGPU_PerfLog *outPerfLog)
+{
+    perfLogReads++;
+    if (R_FAILED(perfLogResult))
+        return perfLogResult;
+    // As libctru: the reply words after the result
+    memcpy(outPerfLog, perfLogUnimplemented ? (const void *)(commandBuffer + 2) : (const void *)&perfLog,
+           sizeof(*outPerfLog));
+    return 0;
+}
+u32 *getThreadCommandBuffer() { return commandBuffer; }
 u32 envGetHeapSize() { return 0; }
 }
 
@@ -215,6 +266,10 @@ void PortDiagReport(const char *event, const char *detail)
         snprintf(collReport, sizeof(collReport), "%s", detail);
     else if (strcmp(event, "counters coll parts") == 0)
         snprintf(collPartsReport, sizeof(collPartsReport), "%s", detail);
+    else if (strcmp(event, "counters") == 0)
+        snprintf(countersReport, sizeof(countersReport), "%s", detail);
+    else if (strcmp(event, "counters snap") == 0)
+        snprintf(snapReport, sizeof(snapReport), "%s", detail);
     else if (strcmp(event, "counters render") == 0) {
         snprintf(renderReport, sizeof(renderReport), "%s", detail);
         renderReports++;
@@ -229,7 +284,13 @@ void PortMemoryGetUsage(PortMemoryUsage *usage)
 void PortDiagScreenCounters(const char *) {}
 void PortThreadsInterval(unsigned long long, bool) {}
 // task-6.34: stream counters' dependencies
-void PortDiagEvent(const char *, const char *) {}
+// task-6.113: superseded, the GPU parts log one
+// void PortDiagEvent(const char *, const char *) {}
+void PortDiagEvent(const char *event, const char *detail)
+{
+    if (strncmp(detail, "gpu parts", 9) == 0)
+        snprintf(eventReport, sizeof(eventReport), "%s: %s", event, detail);
+}
 extern "C" u64 osGetTime()
 {
     return 0;
@@ -282,6 +343,9 @@ int main()
     // Entries and counts per frame
     CHECK(strstr(countsReport, "n=10 ctlPed=1 ctlVeh=0 ") == countsReport);
     CHECK(strstr(countsReport, " anim=3/1 ") != NULL);
+    // task-6.113: on at the first begin, read as each second closes
+    CHECK(perfLogModeCalls == 1 && perfLogReads == 11);
+    CHECK(CountersHas(" gpuparts=-"));
 
     // Frames without a camera begin: the whole frame is update
     base += 10 * FRAME_MS * MS;
@@ -331,6 +395,47 @@ int main()
     CHECK(Field(collPartsReport, " walk=") == (long)(COLLISIONS * 800ull * 1000000 / SYSCLOCK_ARM11));
     CHECK(Field(collPartsReport, " store=") == streamUs);
 #endif
+
+    // task-6.113: the GSP's operation times per frame
+    // - the first frame jumps across the wrap: not counted
+    // - eight frames advance; the last has no list
+    base += 10 * FRAME_MS * MS;
+    countersReport[0] = 0;
+    for (int i = 0; i < GSPGPU_EVENT_MAX; i++)
+        perfLog.entries[i].totalDurationUs = 0xffffe000u;
+    GpuFrames(base, 9, 300, 250, 5000, 900);
+    GpuFrames(base + 9 * FRAME_MS * MS, 1, 40, 0, 0, 0);
+    CHECK(CountersHas(" gpuparts=300/250/5000/900"));
+    CHECK(perfLog.entries[GSPGPU_EVENT_P3D].totalDurationUs < 0x10000u);
+    // A reset log: that frame is not counted
+    base += 10 * FRAME_MS * MS;
+    countersReport[0] = 0;
+    perfLog.entries[GSPGPU_EVENT_P3D].totalDurationUs = 0;
+    GpuFrames(base, 10, 100, 100, 4000, 800);
+    CHECK(CountersHas(" gpuparts=100/100/4000/800"));
+    // A snap reads as it opens and closes
+    base += 10 * FRAME_MS * MS;
+    PortCountersSnap("-");
+    GpuFrames(base, 10, 200, 150, 3000, 700);
+    PortCountersSnap("g");
+    CHECK(strstr(snapReport, "label=g n=10 ") == snapReport);
+    CHECK(strstr(snapReport, " gpuparts=200/150/3000/700") != NULL);
+    // An emulator without the call: stale words cleared
+    base += 10 * FRAME_MS * MS;
+    countersReport[0] = 0;
+    perfLogUnimplemented = true;
+    GpuFrames(base, 10, 100, 100, 4000, 800);
+    CHECK(CountersHas(" gpuparts=-"));
+    // A failed read: logged once, no more reads
+    base += 10 * FRAME_MS * MS;
+    countersReport[0] = 0;
+    perfLogUnimplemented = false;
+    perfLogResult = (Result)0xd8e007f7;
+    int reads = perfLogReads;
+    GpuFrames(base, 10, 100, 100, 4000, 800);
+    CHECK(perfLogReads == reads + 1 && perfLogModeCalls == 1);
+    CHECK(strcmp(eventReport, "counters: gpu parts: perf log failed 0xd8e007f7") == 0);
+    CHECK(CountersHas(" gpuparts=-"));
 
     if (failures) {
         printf("%d checks failed\n", failures);
