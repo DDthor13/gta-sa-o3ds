@@ -21,6 +21,7 @@
 #include "ctru_abi_3ds.h"
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
+#include "gamma_3ds.h"
 #include "gpu_release_3ds.h"
 #include "memory_3ds.h"
 #include "pipeline_3ds.h"
@@ -1682,6 +1683,8 @@ bool InitializeGraphics()
         PortDiagFailure("renderer init", "world apart shader", 0);
     PortDiagEvent("world program", worldApart ? "apart, rows per draw" : "sets, rows per vertex");
     PortDiagScreenText(PORT_TEXT_WORLD, worldApart ? "apart shader" : "sets shader");
+    // task-6.101: brightness, from the colour table
+    PortGammaStart();
     return true;
 }
 
@@ -1710,6 +1713,8 @@ void ShutdownGraphics()
     DVLB_Free(im2dDvlb);
     activeProgram = PROGRAM_NONE;
     projectionProgram = PROGRAM_NONE;
+    // task-6.101: the found colour table returns
+    PortGammaStop();
     C3D_RenderTargetDelete(topTarget);
     PortMemoryRenderTargetFree(TOP_TARGET_BYTES);
     topTarget = NULL;
