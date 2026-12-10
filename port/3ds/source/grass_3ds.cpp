@@ -127,7 +127,6 @@ unsigned timedTransforms;
 unsigned long long transformTicks;
 // task-6.78: kept mode state
 PortWorldVertex *pool;
-bool poolTried;
 RwV3d poolOrigin;
 bool originSet;
 KeptBlock blocks[KEPT_PAGES];
@@ -397,16 +396,10 @@ PortWorldVertex *KeptVertices(int page, int plant)
     return pool + (RwUInt32)page * KEPT_PAGE_VERTICES + (RwUInt32)plant * KEPT_PLANT_VERTICES;
 }
 
-// The pool, once; false without it
-bool KeptReady()
+// The pool, taken once at startup
+// - a fixed linear consumer, like the ring
+bool KeptPoolAlloc()
 {
-    if (pool)
-        return true;
-    if (poolTried)
-        return false;
-    poolTried = true;
-    if (!PortRenderGrassProgramReady())
-        return false;
     pool = (PortWorldVertex *)linearAlloc(KEPT_POOL_BYTES);
     char detail[96];
     snprintf(detail, sizeof(detail), "pool=%u pages=%d plants=%d%s", (unsigned)KEPT_POOL_BYTES, KEPT_PAGES,
@@ -418,6 +411,11 @@ bool KeptReady()
         freePages[i] = (RwUInt8)(KEPT_PAGES - 1 - i);
     freeCount = KEPT_PAGES;
     return true;
+}
+
+bool KeptReady()
+{
+    return pool && PortRenderGrassProgramReady();
 }
 
 void FreeBlock(int index)
@@ -788,6 +786,9 @@ void PortGrassSetMode(PortGrassMode grassMode)
 {
     mode = grassMode;
     // task-6.78: grass vertices leave the ring
+    // - pool refused: batched runs, 2 MiB ring
+    if (mode == PORT_GRASS_KEPT && !KeptPoolAlloc())
+        mode = PORT_GRASS_RUNS;
     if (mode == PORT_GRASS_KEPT)
         PortRenderSetTransientBytes(KEPT_TRANSIENT_BYTES);
 }
