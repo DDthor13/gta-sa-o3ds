@@ -103,6 +103,7 @@ SWITCHES = {
     "draw-distance": ("scale", "draw distance scale, 0.3 to 1.0 (default 1.0)"),
     "vehicle-lod": ("scale", "vehicle low-detail switch scale, 0.3 to 1.0 (default 0.536)"),
     "vehicle-far-wheels": ("marker", "low-detail vehicles draw their wheels, as on PC"),
+    "etc1-bench": ("marker", "times the ETC1 encoders on gta3.img before the game"),
     "stream-legacy": ("marker", "streams in CD order without a frame budget"),
     "skin-inline": ("marker", "skins on the main thread, no core 2 worker"),
     "skin-verify": ("marker", "checks each skin job against inline skinning"),
