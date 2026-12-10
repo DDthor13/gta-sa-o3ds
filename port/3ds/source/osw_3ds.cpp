@@ -83,6 +83,7 @@ int PortReadTestInputScript(char *text, unsigned size);
 bool PortTestFlushExplicitRequested();
 bool PortTestGrassPerPlantRequested();
 bool PortTestGrassGroupedRequested();
+bool PortTestGrassKeptRequested();
 bool PortTestStreamLegacyRequested();
 int PortReadDrawDistanceFile(char *text, unsigned size);
 int PortReadVehicleLodFile(char *text, unsigned size);
@@ -976,6 +977,10 @@ int main(int, char **)
     } else if (PortTestGrassGroupedRequested()) {
         grassMode = PORT_GRASS_GROUPS;
         PortDiagEvent("test switch", "grass grouped");
+    } else if (PortTestGrassKeptRequested()) {
+        // task-6.78: kept vertices, grass shader bend
+        grassMode = PORT_GRASS_KEPT;
+        PortDiagEvent("test switch", "grass kept");
     }
     PortGrassSetMode(grassMode);
     // task-6.46: world draw path switches
