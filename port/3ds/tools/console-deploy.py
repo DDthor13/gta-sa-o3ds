@@ -29,8 +29,13 @@ Nothing is deleted on the console unless a command says so: sync-data
 on the console is one) and deletes them only with --yes; switch clear removes the one named file, script remove
 the script and the new-game marker. Files go up as
 one resumable request: after a dropped connection the next request continues
-from the bytes the console holds, once its transfer list shows it idle.
-Requests run one at a time.
+from the bytes the console holds, once its transfer list shows it idle (a row
+of the file's own earlier upload does not count: the console takes it over).
+A connection that stays below --rate-floor MB/s for --rate-window seconds is
+closed and the file continues on a new one, at most --max-reconnects times;
+--rate-floor 0 switches this off. When the console holds nothing after a
+break, or loses the part of a resumed request, the output says so and the
+rest of the run sends whole files. Requests run one at a time.
 
 install reads the title id from the CIA header and waits for the console's
 install result. launch starts an installed title; the file server application
@@ -42,6 +47,7 @@ Exit status: 0 done, 1 failed, 2 refused for missing or invalid configuration.
 
 import argparse
 import base64
+import collections
 import contextlib
 from dataclasses import dataclass
 import datetime
@@ -53,6 +59,7 @@ import os
 from pathlib import Path
 import posixpath
 import re
+import select
 import signal
 import sys
 import time
@@ -125,6 +132,15 @@ PUT_REPLY_SECONDS = 180.0
 PUT_FLOOR_RATE = 500_000
 UPLOAD_STALL_SECONDS = 180.0
 EARLY_ANSWER_SECONDS = 2.0
+# task-8.22: slow connections reconnect
+RATE_FLOOR = 0.3
+RATE_WINDOW = 20.0
+RATE_MIN_LEFT = 16 * 2**20
+MAX_RECONNECTS = 6
+RECONNECT_PAUSE = 1.0
+LOST_PART_BYTES = 2**20
+# Stall 60 s plus held row 120 s
+WAIT_IDLE = 200.0
 RETRYABLE_CODES = {"request_timeout", "upload_in_progress", "upload_running", "upload_interrupted",
                    "transfers_running", "resume_mismatch"}
 NOT_RETRIED = (503, 507)
@@ -156,6 +172,17 @@ class ConfigError(DeployError):
 
 class Dropped(DeployError):
     pass
+
+
+class TooSlow(Dropped):
+    pass
+
+
+class Answered(DeployError):
+    # Reply arrived mid-body
+    def __init__(self, reply):
+        super().__init__("the console answered before the body ended")
+        self.reply = reply
 
 
 class Refused(DeployError):
@@ -596,12 +623,49 @@ def describe_rows(rows):
     return ", ".join(f"{row.get('job') or row.get('kind')} {row.get('name')}" for row in rows)
 
 
+def number_of(options, name, default):
+    # Option an options object may lack
+    value = getattr(options, name, default)
+    return value if isinstance(value, (int, float)) else default
+
+
+def own_upload(row, paths):
+    # Own upload row; the console takes it over
+    return bool(paths) and row.get("name") in paths and (row.get("job") or row.get("kind")) in ("upload", "replace")
+
+
+class Pace:
+    # Send rate against the floor
+    def __init__(self, floor, window, left):
+        self.floor, self.window, self.left = floor, window, left
+        self.sent = 0
+        self.samples = collections.deque([(clock(), 0)])
+
+    def note(self, count):
+        now = clock()
+        self.sent += count
+        self.samples.append((now, self.sent))
+        while len(self.samples) > 2 and self.samples[1][0] <= now - self.window:
+            self.samples.popleft()
+        then, before = self.samples[0]
+        if not self.floor or now - then < self.window or self.left - self.sent < RATE_MIN_LEFT:
+            return
+        rate = (self.sent - before) / (now - then)
+        if rate < self.floor:
+            raise TooSlow(f"the rate stayed at {rate / 1e6:.2f} MB/s, below the floor of {self.floor / 1e6:.2f} MB/s, "
+                          f"for {self.window:g} s")
+
+
 class Console:
     def __init__(self, config, options):
         self.config = config
         self.timeout = options.timeout
         self.retries = options.retries
         self.wait_limit = options.wait_idle
+        # task-8.22: floor in bytes per second
+        self.rate_floor = number_of(options, "rate_floor", RATE_FLOOR) * 1e6
+        self.rate_window = number_of(options, "rate_window", RATE_WINDOW)
+        self.max_reconnects = number_of(options, "max_reconnects", MAX_RECONNECTS)
         self.algo = options.algo
         self.verify = options.verify
 
@@ -695,11 +759,14 @@ class Console:
     def transfers(self):
         return self.call("GET", "/:api/transfers").json()
 
-    def wait_idle(self, limit=None):
+    # task-8.22: superseded, every row counted
+    # def wait_idle(self, limit=None):
+    def wait_idle(self, limit=None, skip=()):
+        # skip: paths whose own rows are ignored
         limit = self.wait_limit if limit is None else limit
         waited, delay = 0.0, IDLE_POLL_FIRST
         while True:
-            busy = busy_rows(self.transfers())
+            busy = [row for row in busy_rows(self.transfers()) if not own_upload(row, skip)]
             if not busy:
                 return
             if waited >= limit:
@@ -756,13 +823,33 @@ class Console:
     def part_received(self, path, size):
         return self.call("GET", "/:api/part", {"path": path, "size": size}).json()["received"]
 
+    def part_length(self, path):
+        # No size: nothing counts as stale
+        return self.call("GET", "/:api/part", {"path": path}).json()["received"]
+
     def discard_part(self, path):
         self.call("DELETE", "/:api/part", {"path": path}, allow=(404,))
+
+    def describe_break(self, path):
+        # The console's own account; never fatal
+        try:
+            rows = [row for row in self.transfers() if row.get("name") == path]
+            lines = [row for row in self.recent() if row.get("name") == path]
+        except (DeployError, ValueError, AttributeError):
+            return ""
+        said = []
+        if rows:
+            said.append(f"it lists the upload as {rows[0].get('phase', '?')}")
+        if lines:
+            last = lines[-1]
+            said.append(f"its last activity line is {last.get('state', '?')}"
+                        + (f" ({last['message']})" if last.get("message") else ""))
+        return "; ".join(said)
 
     def put_bytes(self, path, data):
         self.call("PUT", path, body=data, reply_timeout=PUT_REPLY_SECONDS)
 
-    def upload(self, remote, local, size, start, replace, progress=None):
+    def upload(self, remote, local, size, start, replace, progress=None, floor=True):
         headers = {"Content-Type": "application/octet-stream", "Content-Length": str(size - start)}
         if size:
             headers["Content-Range"] = f"bytes {start}-{size - 1}/{size}"
@@ -776,10 +863,15 @@ class Console:
                     for name, value in self.head(headers).items():
                         connection.putheader(name, value)
                     connection.endheaders()
-                self.send_body(connection, local, start, size - start, progress)
+                pace = Pace(self.rate_floor if floor else 0, self.rate_window, size - start)
+                self.send_body(connection, local, start, size - start, progress, pace)
                 with network("no complete answer to PUT"):
                     connection.sock.settimeout(PUT_REPLY_SECONDS + (size - start) / PUT_FLOOR_RATE)
                     reply = self.reply_of(connection.getresponse())
+            except Answered as answered:
+                reply = answered.reply
+            except TooSlow:
+                raise
             except Dropped:
                 reply = self.early_answer(connection)
                 if reply is None:
@@ -796,8 +888,11 @@ class Console:
         except (OSError, http.client.HTTPException, AttributeError):
             return None
 
+    # task-8.22: superseded, no pace and no early answer
+    # @staticmethod
+    # def send_body(connection, local, start, length, progress):
     @staticmethod
-    def send_body(connection, local, start, length, progress):
+    def send_body(connection, local, start, length, progress, pace=None):
         with open(local, "rb") as handle:
             handle.seek(start)
             left = length
@@ -805,11 +900,17 @@ class Console:
                 data = handle.read(min(CHUNK, left))
                 if not data:
                     raise DeployError(f"{local} is shorter than it was when the plan was made")
+                # task-8.22: read an early answer
+                if select.select([connection.sock], [], [], 0)[0]:
+                    with network("the console closed the connection while the body was being sent"):
+                        raise Answered(Console.reply_of(connection.getresponse()))
                 with network("the connection broke while sending"):
                     connection.send(data)
                 left -= len(data)
                 if progress:
                     progress(len(data))
+                if pace:
+                    pace.note(len(data))
 
     def download(self, remote, destination):
         def once():
@@ -859,6 +960,10 @@ class Sender:
         self.sent_bytes = 0
         self.sent_files = 0
         self.skipped = 0
+        # task-8.22: a resumed part was lost
+        self.resume_off = False
+        self.parts_lost = 0
+        self.reconnects = 0
 
     def leftover_offset(self, remote, local, size):
         console = self.console
@@ -868,6 +973,11 @@ class Sender:
         if received >= size:
             console.discard_part(remote)
             return 0
+        if self.resume_off:
+            say(f"    not resuming: the console lost the part of a resumed request earlier in this run; "
+                f"discarding {received:,} bytes")
+            console.discard_part(remote)
+            return 0
         held = console.hash(part_name(remote), received, self.algo)
         if held != file_digest(local, self.algo, received):
             say(f"    the part on the console is not a prefix of {local.name}: starting again")
@@ -875,17 +985,75 @@ class Sender:
             return 0
         return received
 
+    def resync(self, remote, size, began, progress):
+        # What the console holds after a break
+        console = self.console
+        length = console.part_length(remote)
+        if length >= size:
+            say(f"    the console's part is {length:,} bytes, the whole file's size: it was not cut back after the "
+                "break, so the bytes that arrived are unknown and the console drops it when asked")
+        held = console.part_received(remote, size)
+        say(f"    the console holds {held:,} of {size:,} bytes")
+        sent = began + progress.sent
+        # A resume had a part; a fresh send needs bytes
+        if held == 0 and (began > 0 or progress.sent >= LOST_PART_BYTES):
+            self.parts_lost += 1
+            said = console.describe_break(remote)
+            say(f"    the console discarded the part: it holds 0 bytes after {sent:,} were sent"
+                + (f" ({said})" if said else ""))
+            if began > 0 and not self.resume_off:
+                self.resume_off = True
+                say("    that request was a resume: resuming is off for the rest of this run, "
+                    "and the files that follow are sent whole")
+        if held and self.resume_off:
+            say(f"    not resuming: discarding the {held:,} bytes the console holds")
+            console.discard_part(remote)
+            held = 0
+        return held
+
+    # task-8.22: superseded, no floor and no loss report
+    # def put(self, remote, local, size, replace, held):
+    #     console = self.console
+    #     start = self.leftover_offset(remote, local, size) if held else 0
+    #     if start:
+    #         say(f"    resuming at {start:,} of {size:,} bytes")
+    #     failures, delay = 0, BACKOFF_FIRST
+    #     while True:
+    #         console.wait_idle()
+    #         progress = Progress(posixpath.basename(remote), size, start)
+    #         try:
+    #             console.upload(remote, local, size, start, replace, progress)
+    #             self.sent_bytes += size - start
+    #             return True
+    #         except Refused as error:
+    #             if error.code == "destination_exists" and not replace:
+    #                 say("    the file is on the console already: comparing it")
+    #                 return False
+    #             if not error.retryable:
+    #                 raise
+    #             failure = error
+    #         except Dropped as error:
+    #             failure = error
+    #         failures += 1
+    #         if failures > console.retries:
+    #             raise failure
+    #         say(f"    {failure}; trying again in {delay:g} s")
+    #         pause(delay)
+    #         delay = min(delay * 2, BACKOFF_MAX)
+    #         start = console.part_received(remote, size)
+    #         say(f"    the console holds {start:,} of {size:,} bytes")
     def put(self, remote, local, size, replace, held):
         console = self.console
         start = self.leftover_offset(remote, local, size) if held else 0
         if start:
             say(f"    resuming at {start:,} of {size:,} bytes")
-        failures, delay = 0, BACKOFF_FIRST
+        failures, delay, reconnects = 0, BACKOFF_FIRST, 0
         while True:
-            console.wait_idle()
+            console.wait_idle(skip=(remote,))
             progress = Progress(posixpath.basename(remote), size, start)
+            began = start
             try:
-                console.upload(remote, local, size, start, replace, progress)
+                console.upload(remote, local, size, start, replace, progress, reconnects < console.max_reconnects)
                 self.sent_bytes += size - start
                 return True
             except Refused as error:
@@ -895,6 +1063,16 @@ class Sender:
                 if not error.retryable:
                     raise
                 failure = error
+            except TooSlow as error:
+                # Deliberate close; read the part, continue
+                reconnects += 1
+                self.reconnects += 1
+                say(f"    {error}; reconnecting ({reconnects} of {console.max_reconnects})")
+                if reconnects >= console.max_reconnects:
+                    say("    the limit of reconnects for this file is reached: the next connection stays as it is")
+                pause(RECONNECT_PAUSE)
+                start = self.resync(remote, size, began, progress)
+                continue
             except Dropped as error:
                 failure = error
             failures += 1
@@ -903,8 +1081,7 @@ class Sender:
             say(f"    {failure}; trying again in {delay:g} s")
             pause(delay)
             delay = min(delay * 2, BACKOFF_MAX)
-            start = console.part_received(remote, size)
-            say(f"    the console holds {start:,} of {size:,} bytes")
+            start = self.resync(remote, size, began, progress)
 
     def deliver(self, step):
         replace = step.action != "send"
@@ -991,7 +1168,9 @@ def run_steps(console, options, steps, roots=(), delete_extra=False, confirmed=F
     files = [step for step in steps if step.action in ("send", "replace", "check", "skip")]
     left = [step for step in steps if step.action == "leave"]
     began = clock()
-    console.wait_idle()
+    # task-8.22: superseded, own upload rows blocked the wait
+    # console.wait_idle()
+    console.wait_idle(skip={step.remote for step in files})
     check_free_space(console, steps)
     # task-8.18: say what stays on the laptop
     if left:
@@ -1710,8 +1889,19 @@ def add_global_options(parser, defaults):
                         help="socket timeout of one request (default 60)")
     parser.add_argument("--retries", type=int, default=default(4), metavar="N",
                         help="retries of one request after a drop or a busy answer (default 4)")
-    parser.add_argument("--wait-idle", type=float, default=default(120.0), metavar="SECONDS",
-                        help="how long to wait for the console's transfers to end (default 120)")
+    # task-8.22: superseded, 120 s is shorter than a stopped upload's row lives
+    # parser.add_argument("--wait-idle", type=float, default=default(120.0), metavar="SECONDS",
+    #                     help="how long to wait for the console's transfers to end (default 120)")
+    parser.add_argument("--wait-idle", type=float, default=default(WAIT_IDLE), metavar="SECONDS",
+                        help=f"how long to wait for the console's transfers to end (default {WAIT_IDLE:g}: the console "
+                             "ends a stalled upload after 60 s and lists its part for 120 s more)")
+    parser.add_argument("--rate-floor", type=float, default=default(RATE_FLOOR), metavar="MB/S",
+                        help=f"close a connection that stays below this rate and continue on a new one "
+                             f"(default {RATE_FLOOR:g}; 0 switches it off)")
+    parser.add_argument("--rate-window", type=float, default=default(RATE_WINDOW), metavar="SECONDS",
+                        help=f"how long the rate must stay below the floor (default {RATE_WINDOW:g})")
+    parser.add_argument("--max-reconnects", type=int, default=default(MAX_RECONNECTS), metavar="N",
+                        help=f"reconnects of one file for a low rate (default {MAX_RECONNECTS})")
     parser.add_argument("--verify", choices=("hash", "size"), default=default("hash"),
                         help="compare by hash on the console (default) or by size only")
     parser.add_argument("--algo", choices=("sha256", "crc32"), default=default("sha256"),
