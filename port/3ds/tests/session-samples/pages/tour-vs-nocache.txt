@@ -61,23 +61,25 @@
   load totals  absent  absent
 
 -- Frame windows --
-                  A         B       B/A
-  windows         4         absent
-  frames          985       absent
-  frame ms mean   109.33    absent
-  update ms mean  46.07     absent
-  render ms mean  11.31     absent
-  vsync ms mean   41.38     absent
-  skin ms mean    0.23      absent
-  fps mean        25.6      absent
-  draws mean      644.0     absent
-  triangles mean  36,928.9  absent
+                    A         B       B/A
+  windows           4         absent
+  frames            985       absent
+  frame ms mean     109.33    absent
+  update ms mean    46.07     absent
+  render ms mean    11.31     absent
+  vsync ms mean     41.38     absent
+  gpu wait ms mean  0.01      absent
+  gpu ms mean       0.55      absent
+  skin ms mean      0.23      absent
+  fps mean          25.6      absent
+  draws mean        644.0     absent
+  triangles mean    36,928.9  absent
   windows by order (ms per frame; the n-th window of A beside the n-th of B)
-  #  A frame  B frame  B/A  A fps  B fps     A max  B max  A slow  B slow
-  1    605.1        -        13.5      -  29,970.0      -       6       -
-  2     46.6        -        21.4      -   2,579.8      -       2       -
-  3     33.2        -        30.0      -      36.8      -       0       -
-  4     33.2        -        30.0      -      43.5      -       0       -
+  #  A frame  B frame  B/A  A fps  B fps     A max  B max  A slow  B slow  A gpuWait  B gpuWait  A gpu  B gpu
+  1    605.1        -        13.5      -  29,970.0      -       6       -        0.0          -    2.0      -
+  2     46.6        -        21.4      -   2,579.8      -       2       -        0.0          -    0.3      -
+  3     33.2        -        30.0      -      36.8      -       0       -        0.0          -    0.3      -
+  4     33.2        -        30.0      -      43.5      -       0       -        0.0          -    0.3      -
 
 -- Long frames --
                                  A                                                                  B                                                              B/A

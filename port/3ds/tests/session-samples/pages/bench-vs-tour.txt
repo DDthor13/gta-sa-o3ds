@@ -69,23 +69,25 @@
   load totals  absent  absent
 
 -- Frame windows --
-                  A       B         B/A
-  windows         absent  4
-  frames          absent  985
-  frame ms mean   absent  109.33
-  update ms mean  absent  46.07
-  render ms mean  absent  11.31
-  vsync ms mean   absent  41.38
-  skin ms mean    absent  0.23
-  fps mean        absent  25.6
-  draws mean      absent  644.0
-  triangles mean  absent  36,928.9
+                    A       B         B/A
+  windows           absent  4
+  frames            absent  985
+  frame ms mean     absent  109.33
+  update ms mean    absent  46.07
+  render ms mean    absent  11.31
+  vsync ms mean     absent  41.38
+  gpu wait ms mean  absent  0.01
+  gpu ms mean       absent  0.55
+  skin ms mean      absent  0.23
+  fps mean          absent  25.6
+  draws mean        absent  644.0
+  triangles mean    absent  36,928.9
   windows by order (ms per frame; the n-th window of A beside the n-th of B)
-  #  A frame  B frame  B/A  A fps  B fps  A max     B max  A slow  B slow
-  1        -    605.1           -   13.5      -  29,970.0       -       6
-  2        -     46.6           -   21.4      -   2,579.8       -       2
-  3        -     33.2           -   30.0      -      36.8       -       0
-  4        -     33.2           -   30.0      -      43.5       -       0
+  #  A frame  B frame  B/A  A fps  B fps  A max     B max  A slow  B slow  A gpuWait  B gpuWait  A gpu  B gpu
+  1        -    605.1           -   13.5      -  29,970.0       -       6          -        0.0      -    2.0
+  2        -     46.6           -   21.4      -   2,579.8       -       2          -        0.0      -    0.3
+  3        -     33.2           -   30.0      -      36.8       -       0          -        0.0      -    0.3
+  4        -     33.2           -   30.0      -      43.5       -       0          -        0.0      -    0.3
 
 -- Long frames --
                                  A       B                                                                  B/A

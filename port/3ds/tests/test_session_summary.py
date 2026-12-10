@@ -72,14 +72,17 @@ other process: not this title
 """
 
 
-def window(n, frame, fps, slow=0, heap=10000, linear=20000, maximum=None, update=10000, at=0, pos="1,2,3", label=""):
+def window(n, frame, fps, slow=0, heap=10000, linear=20000, maximum=None, update=10000, at=0, pos="1,2,3", label="",
+           gpu_wait=3, gpu=330):
     """A counters line with the figures a test sets, in the order the game writes them."""
     prefix = f"label={label} " if label else ""
     tag = "counters snap" if label else "counters"
+    gpu_wait_field = f" gpuWait={gpu_wait}" if gpu_wait is not None else ""
+    gpu_field = f" gpu={gpu}" if gpu is not None else ""
     return (f"[{at}] {tag}: {prefix}n={n} frame={frame}/{maximum or frame} fps={fps} update={update} render=5000 end=300 "
-            f"vsync=7000 gpuWait=3 rest=100 skin=400 tex=10 screen=120 flush=80x1 blanket=62 gpu=330 draws=700/30 "
-            f"prims=80000 tris=40000 verts=56000 gx=1/2 skinned=1/2 stream=1/2KiB/3us log=1/2us/3us refresh=100 "
-            f"self=100 slow={slow} pos={pos} dist=1 path=2 heapMin={heap} linMin={linear}")
+            f"vsync=7000{gpu_wait_field} rest=100 skin=400 tex=10 screen=120 flush=80x1 blanket=62{gpu_field} "
+            f"draws=700/30 prims=80000 tris=40000 verts=56000 gx=1/2 skinned=1/2 stream=1/2KiB/3us "
+            f"log=1/2us/3us refresh=100 self=100 slow={slow} pos={pos} dist=1 path=2 heapMin={heap} linMin={linear}")
 
 
 def logs(root, name, **files):
@@ -824,6 +827,47 @@ class SyntheticTests(unittest.TestCase):
         self.assertEqual(rows["frame ms mean"].text, "45.00")
         self.assertAlmostEqual(rows["fps mean"].value, 23.325)
 
+    def test_gpu_means_and_window_columns(self):
+        text = "\n".join([window(100, 30000, 33.3, at=1000, gpu_wait=10000, gpu=20000),
+                          window(300, 50000, 20.0, at=2000, gpu_wait=20000, gpu=40000)]) + "\n"
+        rows = self.sections(text)["Frame windows"]
+        self.assertEqual(rows["gpu wait ms mean"].text, "17.50")
+        self.assertEqual(rows["gpu ms mean"].text, "35.00")
+        directory = logs(self.root, "gpu", native_log=text)
+        _, page, _ = run_main(directory)
+        lines = page.splitlines()
+        header = next(line for line in lines if line.split()[:2] == ["#", "at"])
+        self.assertIn("vsync gpuWait gpu draws", " ".join(header.split()))
+        table = lines[lines.index(header) + 1:lines.index(header) + 3]
+        self.assertEqual([line.split()[8:11] for line in table],
+                         [["7.0", "10.0", "20.0"], ["7.0", "20.0", "40.0"]])
+
+    def test_windows_without_gpu_fields_have_absent_means_and_dashes(self):
+        text = window(100, 30000, 33.3, at=1000, gpu_wait=None, gpu=None) + "\n"
+        rows = self.sections(text)["Frame windows"]
+        self.assertEqual(rows["gpu wait ms mean"].shown(), "absent (no gpuWait field)")
+        self.assertEqual(rows["gpu ms mean"].shown(), "absent (no gpu field)")
+        directory = logs(self.root, "no-gpu", native_log=text)
+        _, page, _ = run_main(directory)
+        lines = page.splitlines()
+        header = next(line for line in lines if line.split()[:2] == ["#", "at"])
+        self.assertEqual(lines[lines.index(header) + 1].split()[8:11], ["7.0", "-", "-"])
+
+    def test_gpu_means_use_only_windows_with_each_field(self):
+        text = "\n".join([window(100, 30000, 33.3, at=1000, gpu_wait=10000, gpu=20000),
+                          window(200, 30000, 33.3, at=2000, gpu_wait=None, gpu=None),
+                          window(300, 30000, 33.3, at=3000, gpu_wait=None, gpu=60000)]) + "\n"
+        rows = self.sections(text)["Frame windows"]
+        self.assertEqual(rows["gpu wait ms mean"].text, "10.00")
+        self.assertEqual(rows["gpu ms mean"].text, "50.00")
+        directory = logs(self.root, "some-gpu", native_log=text)
+        _, page, _ = run_main(directory)
+        lines = page.splitlines()
+        header = next(line for line in lines if line.split()[:2] == ["#", "at"])
+        table = lines[lines.index(header) + 1:lines.index(header) + 4]
+        self.assertEqual([line.split()[8:11] for line in table],
+                         [["7.0", "10.0", "20.0"], ["7.0", "-", "-"], ["7.0", "-", "60.0"]])
+
     def test_memory_lows_name_the_window(self):
         text = "\n".join([window(300, 33000, 30.0, heap=9000, linear=8000, at=11000),
                           window(300, 33000, 30.0, heap=5000, linear=9000, at=21000)]) + "\n"
@@ -1113,6 +1157,22 @@ class PairTests(unittest.TestCase):
         self.assertEqual(self.cells(page, "Frame windows", "fps mean"), ["fps mean", "25.0", "50.0", "x2.00"])
         self.assertEqual(self.cells(page, "Frame windows", "frames"), ["frames", "100", "100", "x1.00"])
 
+    def test_gpu_means_and_columns_are_compared(self):
+        a = logs(self.temp.name, "gpu-a",
+                 native_log=window(100, 40000, 25.0, at=1000, gpu_wait=10000, gpu=20000) + "\n")
+        b = logs(self.temp.name, "gpu-b",
+                 native_log=window(100, 20000, 50.0, at=1000, gpu_wait=20000, gpu=60000) + "\n")
+        page = self.page(a, b)
+        self.assertEqual(self.cells(page, "Frame windows", "gpu wait ms mean"),
+                         ["gpu wait ms mean", "10.00", "20.00", "x2.00"])
+        self.assertEqual(self.cells(page, "Frame windows", "gpu ms mean"),
+                         ["gpu ms mean", "20.00", "60.00", "x3.00"])
+        lines = self.table(page, "Frame windows").splitlines()
+        header = next(line for line in lines if line.split()[:3] == ["#", "A", "frame"])
+        self.assertEqual(header.split()[-8:], ["A", "gpuWait", "B", "gpuWait", "A", "gpu", "B", "gpu"])
+        row = lines[lines.index(header) + 1].split()
+        self.assertEqual(row[-4:], ["10.0", "20.0", "20.0", "60.0"])
+
     def test_no_ratio_where_a_figure_is_zero_and_big_ratios_have_no_decimals(self):
         a = logs(self.temp.name, "zero-a", native_log=window(100, 1000, 25.0, slow=0, at=1000) + "\n")
         b = logs(self.temp.name, "zero-b", native_log=window(100, 250000, 25.0, slow=4, at=1000) + "\n")
@@ -1231,8 +1291,9 @@ class PairTests(unittest.TestCase):
         page = self.page(a, b)
         table = self.table(page, "Frame windows")
         rows = [line.split() for line in table.splitlines() if line.strip()[:1] in "123"]
-        self.assertEqual(rows[0], ["1", "40.0", "20.0", "x0.50", "25.0", "50.0", "40.0", "20.0", "0", "0"])
-        self.assertEqual(rows[2], ["3", "40.0", "-", "25.0", "-", "40.0", "-", "0", "-"])
+        self.assertEqual(rows[0], ["1", "40.0", "20.0", "x0.50", "25.0", "50.0", "40.0", "20.0", "0", "0",
+                                   "0.0", "0.0", "0.3", "0.3"])
+        self.assertEqual(rows[2], ["3", "40.0", "-", "25.0", "-", "40.0", "-", "0", "-", "0.0", "-", "0.3", "-"])
 
     def test_the_pair_table_keeps_the_first_and_last_windows_of_a_long_run(self):
         text = "\n".join(window(300, 33000, 30.0, at=1000 * n) for n in range(1, 11)) + "\n"
