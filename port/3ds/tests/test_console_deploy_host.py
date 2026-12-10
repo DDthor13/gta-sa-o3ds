@@ -158,9 +158,13 @@ class HostServerTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="console-deploy-local-")
         self.addCleanup(self.temporary.cleanup)
         self.local = Path(self.temporary.name)
+        # task-8.35: a run names no game file unless a test lists some
+        self.game_files = self.local / "game-files.list"
+        self.game_files.write_text("# no files\n")
 
     def deploy(self, *arguments, url=None, env=None, pin=True):
-        environment = {"PATH": os.environ.get("PATH", ""), "CONSOLE_DEPLOY_URL": url or self.server.url}
+        environment = {"PATH": os.environ.get("PATH", ""), "CONSOLE_DEPLOY_URL": url or self.server.url,
+                       "CONSOLE_DEPLOY_GAME_FILES": str(self.game_files)}
         if pin:
             environment["CONSOLE_DEPLOY_PIN"] = self.server.pin
         environment.update(env or {})
@@ -328,6 +332,35 @@ class HostServerTests(unittest.TestCase):
         self.assertEqual([path.name for path in self.server.gtasa("user").rglob(".*")], [])
         code, out, err = self.deploy("script", "place", str(self.local / "missing.input"))
         self.assertEqual(code, 2)
+
+    def test_required_game_files_are_sent_checked_and_named_when_missing(self):
+        # task-8.35: the root-level file of the list goes with the folders, a gap is named
+        game, _ = self.make_game(big=MIB)
+        (game / "stream.ini").write_bytes(b"stream\n" * 20)
+        (game / "gta_sa.exe").write_bytes(os.urandom(500))
+        self.game_files.write_text("required stream.ini\nrequired data/gta.dat\nrequired text/american.gxt\n"
+                                   "optional gta3.ini\n")
+        code, out, err = self.deploy("status")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("WARNING: 3 of 3 required game files are missing", out)
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("all 3 required files are sent or on the card", out)
+        self.assertEqual(self.server.gtasa("stream.ini").read_bytes(), b"stream\n" * 20)
+        self.assertFalse(self.server.gtasa("gta_sa.exe").exists())
+        code, out, err = self.deploy("status")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("game files: all 3 required files are on the card", out)
+        # a file lost from the card is named again, and a sync with it gone locally too is refused
+        self.server.gtasa("stream.ini").unlink()
+        (game / "stream.ini").unlink()
+        code, out, err = self.deploy("status")
+        self.assertIn("WARNING: 1 of 3 required game files are missing", out)
+        self.assertIn("  stream.ini\n", out)
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game))
+        self.assertEqual(code, 2, out)
+        self.assertIn("neither in the game directory nor on the card", err)
+        self.assertFalse(self.server.gtasa("stream.ini").exists())
 
     def test_backup_copies_stay_off_the_card_and_leftovers_go_only_with_yes(self):
         game, _ = self.make_game(big=MIB)
@@ -719,8 +752,10 @@ class HostSessionTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.local = Path(self.temporary.name)
         self.out = self.local / "logs"
+        self.game_files = self.local / "game-files.list"
+        self.game_files.write_text("# no files\n")
         self.environment = {"PATH": os.environ.get("PATH", ""), "CONSOLE_DEPLOY_URL": f"http://127.0.0.1:{self.relay.port}",
-                            "CONSOLE_DEPLOY_PIN": self.PIN}
+                            "CONSOLE_DEPLOY_PIN": self.PIN, "CONSOLE_DEPLOY_GAME_FILES": str(self.game_files)}
         self.deploy_run("install", "--put", str(self.write("build.cia", unit.make_cia(size=300_000))))
         self.user = self.server.card / "3ds" / "gtasa" / "user"
         self.user.mkdir(parents=True, exist_ok=True)
@@ -818,6 +853,31 @@ class HostSessionTests(unittest.TestCase):
         dated = next(path for path in self.out.iterdir() if path.is_dir())
         self.assertEqual((dated / "session" / "headless.log").read_bytes(), self.NEW)
         self.assertEqual((dated / "headless.log").read_bytes(), self.OLD + self.NEW)
+
+    def test_a_session_with_a_required_game_file_missing_is_refused_before_the_title_starts(self):
+        # task-8.35: nothing is placed and the title is not started
+        self.game_files.write_text("required stream.ini\n")
+        script = self.write("run.input", b"0 -\n")
+        before = self.card_files()
+        self.start("--launch", "--set", "etc1-bench", "--script", str(script))
+        code, out, err = self.finish()
+        self.assertEqual(code, 1, out)
+        self.assertIn("WARNING: 1 of 1 required game files are missing on the card", out)
+        self.assertIn("\n  stream.ini", out)
+        self.assertIn("nothing was changed", err)
+        self.assertNotIn("launch: the console accepted", out)
+        self.assertEqual(self.card_files(), before)
+
+    def test_a_session_with_every_required_game_file_on_the_card_starts_the_title(self):
+        self.game_files.write_text("required stream.ini\n")
+        self.server.gtasa("stream.ini").write_bytes(b"x")
+        self.age()
+        self.start("--launch", "--set", "etc1-bench")
+        self.wait_for("game files: all 1 required files are on the card")
+        self.wait_for("launch: the console accepted")
+        self.game_runs(self.NEW)
+        code, out, err = self.finish()
+        self.assertEqual((code, err), (0, ""), out)
 
     def test_the_session_summary_sits_beside_an_emulator_run(self):
         self.age()

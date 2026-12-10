@@ -3,11 +3,13 @@
 
 usage: console-deploy.py [options] COMMAND ...
 
-  status                       is the server answering, is a transfer running
+  status                       is the server answering, is a transfer running, are the
+                               files the game opens on the card
   push-build --put LOCAL SD    upload a .3dsx or .cia to an SD path, verified
   sync-data --game-dir DIR     mirror the game folders to /3ds/gtasa
             --cache FILE       and the texture cache to /3ds/gtasa/texcache
             --pack-cache FILE  or the cache packed as a 7z (unpacked on the console)
+            --allow-missing    go on when a required game file is nowhere
   send-file LOCAL SDPATH       send one file to a path below /3ds/gtasa
             --exclude GLOB     leave out names the game never opens (backup copies)
   switch set|clear|list NAME   place or remove a switch file under user/
@@ -98,6 +100,8 @@ import zlib
 ENV_URL = "CONSOLE_DEPLOY_URL"
 ENV_PROXY = "CONSOLE_DEPLOY_PROXY"
 ENV_PIN = "CONSOLE_DEPLOY_PIN"
+# task-8.35: another list of the game's files
+ENV_GAME_FILES = "CONSOLE_DEPLOY_GAME_FILES"
 GAME_ROOT = "/3ds/gtasa"
 GAME_FOLDERS = ("anim", "audio", "data", "models", "text")
 # Smallest folders first.
@@ -479,8 +483,24 @@ def excluded_by(remote, patterns):
 
 # task-8.18: superseded, no exclusion
 # def collect_local(game_dir, cache, folders):
-def collect_local(game_dir, cache, folders, excludes=(), left_out=None, extra=()):
+# task-8.35: superseded, no root-level files
+# def collect_local(game_dir, cache, folders, excludes=(), left_out=None, extra=()):
+def collect_local(game_dir, cache, folders, excludes=(), left_out=None, extra=(), root_names=()):
     files = []
+    if game_dir is not None and root_names:
+        # the files of the list that sit beside the folders, matched in any case
+        beside = {entry.name.lower(): entry for entry in sorted(Path(game_dir).iterdir())
+                  if entry.is_file() and not is_junk(entry.name)}
+        for name in root_names:
+            entry = beside.get(name.lower())
+            if entry is None:
+                continue
+            item = LocalFile(f"{GAME_ROOT}/{entry.name}", entry, entry.stat().st_size)
+            pattern = excluded_by(item.remote, excludes)
+            if pattern is None:
+                files.append(item)
+            elif left_out is not None:
+                left_out.append((item, pattern))
     if game_dir is not None:
         missing = [name for name in folders if not (game_dir / name).is_dir()]
         if missing:
@@ -2140,6 +2160,76 @@ def ensure_folder(console, path):
             console.make_folder(parent)
 
 
+# task-8.35: the files the game opens, from an emulator run
+GAME_FILES = Path(__file__).with_name("game-files.list")
+MISSING_NAMES = 40
+
+
+@dataclass
+class GameFiles:
+    required: list
+    optional: list
+
+    def root_names(self):
+        # root-level names that are not patterns: the sync sends them from the game directory
+        return [name for name in self.required + self.optional if "/" not in name and not set("*?[") & set(name)]
+
+
+def load_game_files(environ=None):
+    # "required PATH" or "optional PATH" per line, PATH below the game folder; # starts a comment
+    path = Path((environ or {}).get(ENV_GAME_FILES) or GAME_FILES)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise ConfigError(f"the list of the game's files {path}: {error.strerror or error}") from None
+    kinds = {"required": [], "optional": []}
+    for number, line in enumerate(text.splitlines(), 1):
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if len(parts) != 2 or parts[0] not in kinds or parts[1].startswith("/") or "\\" in parts[1]:
+            raise ConfigError(f"{path}:{number}: expected 'required PATH' or 'optional PATH' with a relative path")
+        if parts[0] == "required" and set("*?[") & set(parts[1]):
+            raise ConfigError(f"{path}:{number}: a required line names one file, not a pattern")
+        kinds[parts[0]].append(parts[1])
+    return GameFiles(kinds["required"], kinds["optional"])
+
+
+def present_files(listing):
+    # lower-case names below the game folder of the files in a tree listing
+    prefix = GAME_ROOT + "/"
+    return {path[len(prefix):].lower() for path, size in listing.items() if size is not None and path.startswith(prefix)}
+
+
+def missing_required(game, present):
+    return [name for name in game.required if name.lower() not in present]
+
+
+def say_missing(game, missing, indent=""):
+    # every missing name, or the counts per folder and the first names when there are many
+    say(f"{indent}WARNING: {len(missing)} of {len(game.required)} required game files are missing on the card; the game "
+        "faults or runs wrong without them:")
+    if len(missing) > MISSING_NAMES:
+        folders = collections.Counter(name.split("/", 1)[0] if "/" in name else "(root)" for name in missing)
+        say(f"{indent}  by folder: " + ", ".join(f"{folder} {count}" for folder, count in sorted(folders.items())))
+    for name in missing[:MISSING_NAMES]:
+        say(f"{indent}  {name}")
+    if len(missing) > MISSING_NAMES:
+        say(f"{indent}  and {len(missing) - MISSING_NAMES} more")
+
+
+def card_missing(console, environ):
+    # (list, missing names, None) or (list, None, why) when the card cannot be listed
+    game = load_game_files(environ)
+    if not game.required:
+        return game, [], None
+    try:
+        return game, missing_required(game, present_files(read_game_tree(console))), None
+    except DeployError as error:
+        return game, None, str(error)
+
+
 def command_status(options, environ):
     refuse_compare(options, "status")
     title = title_of(options)
@@ -2148,6 +2238,7 @@ def command_status(options, environ):
         # task-8.13: superseded, no title list
         # say("  GET /:api/info and GET /:api/transfers; nothing is sent")
         say("  GET /:api/info, /:api/transfers and /:api/titles; nothing is sent")
+        say(f"  GET /:api/tree for {GAME_ROOT} to name the required game files missing on the card; nothing is sent")
         return 0
     console = connect(options, environ)
     console.retries = 0
@@ -2171,6 +2262,14 @@ def command_status(options, environ):
     else:
         say("transfers: idle")
     say(title_line(console, title))
+    # task-8.35: the files the game opens must be on the card
+    game, missing, why = card_missing(console, environ)
+    if why is not None:
+        say(f"game files: the card could not be listed ({why})")
+    elif missing:
+        say_missing(game, missing)
+    elif game.required:
+        say(f"game files: all {len(game.required)} required files are on the card")
     return 0
 
 
@@ -2277,21 +2376,49 @@ def command_sync_data(options, environ):
     excludes = exclude_patterns(options)
     left_out = []
     packed = [prepare_pack(options)] if options.pack_cache is not None else []
-    files = collect_local(options.game_dir, options.cache, folders, excludes, left_out, packed)
+    # task-8.35: the root-level files of the list go with the whole game directory
+    game = load_game_files(environ)
+    whole = options.game_dir is not None and not options.folder
+    files = collect_local(options.game_dir, options.cache, folders, excludes, left_out, packed,
+                          game.root_names() if whole else ())
     # The packed cache leaves texcache unmanaged: the console holds what it unpacks
     roots = managed_roots(folders, options.cache is not None)
     offline = options.dry_run and not options.compare
     console = None if offline else connect(options, environ)
+    # task-8.35: superseded, the tree was read inline
     # steps = build_plan(files, {} if offline else read_game_tree(console), roots, options.verify)
-    steps = build_plan(files, {} if offline else read_game_tree(console), roots, options.verify, left_out)
+    remote = {} if offline else read_game_tree(console)
+    steps = build_plan(files, remote, roots, options.verify, left_out)
     if options.dry_run:
         print_plan("sync-data", steps, options.rate, offline, options.delete_extra, range_bytes_of(options))
-    else:
+    problem = sync_gaps(options, game, files, remote, offline, whole)
+    if problem:
+        raise ConfigError(problem)
+    if not options.dry_run:
         run_steps(console, options, steps, roots, options.delete_extra, options.yes)
     if packed:
         for line in cache_unpack_steps(PACK_REMOTE, options.pack_dictionary):
             say(line)
     return 0
+
+
+def sync_gaps(options, game, files, remote, offline, whole):
+    # required files neither sent now nor on the card: a refusal text for a whole game directory, else a note
+    if options.game_dir is None or not game.required:
+        return None
+    sent = present_files({item.remote: item.size for item in files})
+    if offline:
+        say("note: the required game files already on the card are not known without --compare or a run")
+        return None
+    missing = missing_required(game, present_files(remote) | sent)
+    if not missing:
+        say(f"game files: all {len(game.required)} required files are sent or on the card")
+        return None
+    say_missing(game, missing)
+    if options.allow_missing or not whole:
+        return None
+    return (f"{len(missing)} required game files are neither in the game directory nor on the card (listed above); "
+            "nothing was sent. Add them to the game directory, or pass --allow-missing")
 
 
 def command_send_file(options, environ):
@@ -3207,6 +3334,21 @@ def check_build(console, options, plan):
     raise DeployError(message + "; send the play build first (install --put or push-build --put) or pass --any-build")
 
 
+def check_game_files(console, options, environ):
+    # task-8.35: a file the game opens and the card lacks is named before the title starts
+    game, missing, why = card_missing(console, environ)
+    if why is not None:
+        say(f"game files: the card could not be listed ({why})")
+    elif missing:
+        say_missing(game, missing)
+        if not options.allow_missing:
+            raise DeployError(f"{len(missing)} required game files are missing on the card (listed above); nothing was "
+                              "changed. Send them with sync-data, or pass --allow-missing")
+        say("session: going on with --allow-missing")
+    elif game.required:
+        say(f"game files: all {len(game.required)} required files are on the card")
+
+
 def classify_files(console, files):
     # names whose file is on the card already with this content; a file with other content refuses
     sizes, others = read_switches(console)
@@ -3273,7 +3415,7 @@ def clean_session(console, state):
     state["cleaned"] = True
 
 
-def print_session_plan(options, plan, console):
+def print_session_plan(options, plan, console, environ=None):
     verdicts = {}
     if console is not None:
         console.wait_idle()
@@ -3286,7 +3428,8 @@ def print_session_plan(options, plan, console):
             verdicts[name] = ("keep", "on the card already, it stays") if same else (
                 "refused", "on the card with other content")
     say("plan: session")
-    say("  check    the server, idle transfers, the title, the build on the card and the log state (read only)")
+    say("  check    the server, idle transfers, the title, the build on the card, the required game files "
+        "on the card and the log state (read only)")
     for name, data in plan.files:
         action, note = verdicts.get(name, ("place", "removed after the session"))
         say(f"  {action:<8} {USER_ROOT}/{name}  {len(data):,} bytes  ({note})")
@@ -3304,6 +3447,15 @@ def print_session_plan(options, plan, console):
     say("  remove   the files placed above, listed afterwards; files already on the card stay")
     against = f" against {options.against}" if plan.against is not None else ""
     say(f"  summary  {SUMMARY_TOOL} on the new session{against}")
+    if console is not None:
+        game, missing, why = card_missing(console, environ)
+        if why is not None:
+            say(f"game files: the card could not be listed ({why})")
+        elif missing:
+            say_missing(game, missing)
+            say("the session would " + ("go on with --allow-missing" if options.allow_missing else "be refused"))
+        elif game.required:
+            say(f"game files: all {len(game.required)} required files are on the card")
     say("the console was " + ("read, nothing was sent" if console is not None else "not contacted; nothing was sent"))
 
 
@@ -3385,7 +3537,7 @@ def command_session(options, environ):
         return guarded(state, state_path, lambda: run_session(console, options, state, state_path, "resume"))
     plan = prepare_session(options)
     if options.dry_run:
-        print_session_plan(options, plan, connect(options, environ) if options.compare else None)
+        print_session_plan(options, plan, connect(options, environ) if options.compare else None, environ)
         return 0
     console = connect(options, environ)
     say("session: the console (read only)")
@@ -3395,6 +3547,7 @@ def command_session(options, environ):
     if plan.launch and installed_row(console.titles()[1], plan.title) is None:
         raise DeployError(f"title {plan.title:016X} is not installed: run install first; nothing was changed")
     check_build(console, options, plan)
+    check_game_files(console, options, environ)
     kept, present = classify_files(console, plan.files)
     before = log_state(console, options.algo)
     held = [f"{name} {item['size']:,} bytes" for name, item in before.items()]
@@ -3539,6 +3692,8 @@ def add_session_options(session):
     session.add_argument("--3dsx-path", dest="dsx_path", metavar="SDPATH",
                          help="the 3dsx on the card, compared with --build when it is started by hand")
     session.add_argument("--any-build", action="store_true", help="go on when the build on the card is not the play build")
+    session.add_argument("--allow-missing", action="store_true",
+                         help="go on when required game files are missing on the card")
     session.add_argument("--against", type=Path, metavar="DIR",
                          help="an emulator run folder: the summary prints the session beside it")
     session.add_argument("--windows", type=int, default=SUMMARY_WINDOWS, metavar="N",
@@ -3598,6 +3753,8 @@ def parse_args(argv):
     data.add_argument("--delete-extra", action="store_true",
                       help="list console entries that are not local, and delete them with --yes")
     data.add_argument("--yes", action="store_true", help="confirm --delete-extra")
+    data.add_argument("--allow-missing", action="store_true",
+                      help="go on when required game files are neither in the game directory nor on the card")
     sending = commands.add_parser("send-file", parents=[common], help="send one file to a path below /3ds/gtasa")
     sending.add_argument("local", type=Path, help="the local file")
     sending.add_argument("remote", metavar="SDPATH", help=f"the absolute SD path, below {GAME_ROOT}/")
