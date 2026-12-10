@@ -121,6 +121,14 @@ RwBool CGrassRenderer::DrawTriPlants(PPTriPlant *triPlants, RwInt32 numTriPlants
     // line; only two steps, merged into one, take the keyword's column (a step-less `for` gives the same rows). On PC
     // the two steps keep the three induction pointers apart, as the original's; Android's `for` merges them
     TriIdx = 0;
+#ifdef PLATFORM_3DS
+    // task-6.78: plants of the last kept set, random state
+    int32 keptPlants = 0;
+    {
+        RwV3d camera = {m_vecCameraPos.x, m_vecCameraPos.y, m_vecCameraPos.z};
+        PortGrassKeptView(&camera, m_closeDist - 2.0f, m_windBending);
+    }
+#endif
     while (TriIdx < numTriPlants)
     {
         PPTriPlant *pCurrTriPlant = &triPlants[TriIdx];
@@ -182,6 +190,44 @@ RwBool CGrassRenderer::DrawTriPlants(PPTriPlant *triPlants, RwInt32 numTriPlants
         SetMaterialColourAndTexture(pAtomic, PCcolour, pCurrTriPlant->texture_ptr);
 
         const int32 count = pCurrTriPlant->num_plants;
+#ifdef PLATFORM_3DS
+        // task-6.78: kept vertices drawn, else built once
+        // - a build draws the loop's random numbers
+        // - kept plants near the camera are cut at the draw
+        PortGrassTri tri;
+        tri.slot = pCurrTriPlant->kept_slot;
+        tri.atomic = pAtomic;
+        tri.plants = count;
+        tri.seed = pCurrTriPlant->seed;
+        tri.center.x = pCurrTriPlant->center.x;
+        tri.center.y = pCurrTriPlant->center.y;
+        tri.center.z = pCurrTriPlant->center.z;
+        tri.bendLimit = CMaths::Abs(pCurrTriPlant->wind_bend_scale) * (1.0f + CMaths::Abs(pCurrTriPlant->wind_bend_var));
+        const PortGrassKept kept = PortGrassKeptBegin(tri);
+        keptPlants = kept == PORT_GRASS_KEPT_DRAWN ? count : 0;
+        if (kept == PORT_GRASS_KEPT_BUILD)
+        {
+            for (int32 i = 0; i < count; i++)
+            {
+                const float s = CGeneral::GetRandomNumberInRange(0.0f, 1.0f);
+                const float t = CGeneral::GetRandomNumberInRange(0.0f, 1.0f);
+                CVector posPlant;
+                GenPointInTriangle(&posPlant, v1, v2, v3, s, t);
+                const float scaleXY = pCurrTriPlant->scale.x + pCurrTriPlant->scale_var_xy * CGeneral::GetRandomNumberInRange(0.0f, 1.0f);
+                const float scaleZ = pCurrTriPlant->scale.y + pCurrTriPlant->scale_var_z * CGeneral::GetRandomNumberInRange(0.0f, 1.0f);
+                const float bend = (1.0f + (pCurrTriPlant->wind_bend_var * CGeneral::GetRandomNumberInRange(0.0f, 1.0f))) *
+                                   pCurrTriPlant->wind_bend_scale;
+                RwV3d position = {posPlant.x, posPlant.y, posPlant.z};
+                PortGrassKeptPlant(&position, scaleXY, scaleZ, bend);
+            }
+            PortGrassKeptEnd();
+        }
+        if (kept != PORT_GRASS_KEPT_NONE)
+        {
+            TriIdx++;
+            continue;
+        }
+#endif
         for (int32 i = 0; i < count; i++)
         {
             const float s = CGeneral::GetRandomNumberInRange(0.0f, 1.0f);
@@ -233,6 +279,14 @@ RwBool CGrassRenderer::DrawTriPlants(PPTriPlant *triPlants, RwInt32 numTriPlants
         }
         TriIdx++;
     }
+#ifdef PLATFORM_3DS
+    // task-6.78: the random numbers the skipped loop drew
+    if (keptPlants)
+    {
+        for (int32 i = 0; i < keptPlants * 5; i++)
+            CGeneral::GetRandomNumberInRange(0.0f, 1.0f);
+    }
+#endif
 
     return TRUE;
 }

@@ -160,10 +160,11 @@ target_link_libraries(gtasa_vorbis PRIVATE gtasa_3ds_flags)
 target_include_directories(gtasa_vorbis PRIVATE ${VORBIS_DIR}/lib)
 target_compile_definitions(gtasa_vorbis PRIVATE HAVE_ALLOCA_H)
 
-# One shader binary: entry 0 Im2D, entry 1 world
+# One shader binary: entry 0 Im2D, entry 1 world, entry 2 kept grass
 set(SHADER_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/source/im2d.v.pica
-  ${CMAKE_CURRENT_SOURCE_DIR}/source/world.v.pica)
+  ${CMAKE_CURRENT_SOURCE_DIR}/source/world.v.pica
+  ${CMAKE_CURRENT_SOURCE_DIR}/source/grass.v.pica)
 set(SHADER_SHBIN ${CMAKE_CURRENT_BINARY_DIR}/shaders.shbin)
 set(SHADER_ASM ${CMAKE_CURRENT_BINARY_DIR}/shaders_shbin.s)
 set(SHADER_HEADER ${CMAKE_CURRENT_BINARY_DIR}/shaders_shbin.h)

@@ -180,6 +180,11 @@ struct Totals {
     unsigned grassAlone;
     unsigned grassDraws;
     unsigned long long grassTransform;
+    // task-6.78: kept plants drawn, built; pages at most
+    unsigned grassKept;
+    unsigned grassBuilt;
+    unsigned grassNear;
+    unsigned grassPages;
     // task-6.31: frames of half a second or more
     unsigned slowFrames;
     // task-6.46: timed draws' commands, registers, words
@@ -412,6 +417,10 @@ void Add(Totals &into, const Totals &from)
     into.grassAlone += from.grassAlone;
     into.grassDraws += from.grassDraws;
     into.grassTransform += from.grassTransform;
+    into.grassKept += from.grassKept;
+    into.grassBuilt += from.grassBuilt;
+    into.grassNear += from.grassNear;
+    into.grassPages = from.grassPages > into.grassPages ? from.grassPages : into.grassPages;
     into.slowFrames += from.slowFrames;
     into.drawCommands += from.drawCommands;
     into.drawRegisters += from.drawRegisters;
@@ -724,6 +733,11 @@ void WriteVisibility(const Totals &t, const char *label = NULL)
         snprintf(rest + used, sizeof(rest) - used, " plants=%lu/%lu batches=%lu transform=%lu submit=%lu",
                  PerFrame(t, t.grassBatched), PerFrame(t, t.grassAlone), PerFrame(t, t.grassDraws),
                  PerFrameUs(t, t.grassTransform), PerFrameUs(t, t.cost[PORT_COST_GRASS]));
+    // task-6.78: kept plants drawn/built/near cut, pages at most
+    used = strlen(rest);
+    if (used < sizeof(rest) && (t.grassKept || t.grassBuilt || t.grassPages))
+        snprintf(rest + used, sizeof(rest) - used, " kept=%lu/%lu/%u pages=%u", PerFrame(t, t.grassKept),
+                 PerFrame(t, t.grassBuilt), t.grassNear, t.grassPages);
     PortDiagReport(label ? "visibility rest snap" : "visibility rest", rest);
 }
 
@@ -1516,6 +1530,18 @@ void PortCountersGrass(unsigned batched, unsigned alone, unsigned draws, unsigne
     unsigned long long reads = (unsigned long long)timed * tickCost;
     if (timed && ticks > reads)
         sample.totals.grassTransform += (ticks - reads) * transforms / timed;
+}
+
+void PortCountersGrassKept(unsigned kept, unsigned built, unsigned nearCut, unsigned pages,
+                           unsigned long long buildTicks)
+{
+    sample.totals.grassKept += kept;
+    sample.totals.grassBuilt += built;
+    sample.totals.grassNear += nearCut;
+    if (pages > sample.totals.grassPages)
+        sample.totals.grassPages = pages;
+    // Builds are vertex transforms too
+    sample.totals.grassTransform += buildTicks;
 }
 
 void PortCountersStream(size_t bytes, unsigned long long start)

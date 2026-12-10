@@ -94,6 +94,9 @@ void PortCountersSkin(unsigned vertices);
 // - ticks of timed transforms, scaled to all of them
 void PortCountersGrass(unsigned batched, unsigned alone, unsigned draws, unsigned long long ticks, unsigned timed,
                        unsigned transforms);
+// task-6.78: kept plants drawn, built, near cut; pool pages
+void PortCountersGrassKept(unsigned kept, unsigned built, unsigned nearCut, unsigned pages,
+                           unsigned long long buildTicks);
 // Any thread: one stream read finished
 void PortCountersStream(size_t bytes, unsigned long long start);
 // Any thread: one log line written
@@ -135,6 +138,7 @@ static inline void PortCountersDrawCommands(const uint32_t *, unsigned) {}
 static inline void PortCountersDirectDraw() {}
 static inline void PortCountersSkin(unsigned) {}
 static inline void PortCountersGrass(unsigned, unsigned, unsigned, unsigned long long, unsigned, unsigned) {}
+static inline void PortCountersGrassKept(unsigned, unsigned, unsigned, unsigned, unsigned long long) {}
 static inline void PortCountersStream(size_t, unsigned long long) {}
 static inline void PortCountersLog(unsigned long long) {}
 static inline void PortCountersPlace(float, float, float) {}

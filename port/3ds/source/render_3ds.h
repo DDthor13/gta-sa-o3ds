@@ -67,10 +67,21 @@ struct PortWorldMesh {
     bool lit;
     bool directionals;
     bool vertexAlpha;
+    // task-6.78: grass program, normal w as bend weight
+    // - bend: world x and y offset per weight unit
+    bool grassBend;
+    RwReal bend;
 };
 
 // A frame is open on a screen camera
 bool PortRenderWorldReady();
+// task-6.78: kept grass support
+// - ring size, before the renderer opens
+// - grass program loaded
+// - frames begun; a frame's buffers free at the next
+void PortRenderSetTransientBytes(size_t bytes);
+bool PortRenderGrassProgramReady();
+RwUInt32 PortRenderFrameSerial();
 const RwV3d *PortRenderViewOrigin();
 
 // Per object: model matrix, NULL for world space
