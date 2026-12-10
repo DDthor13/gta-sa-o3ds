@@ -22,6 +22,12 @@ set_property(TARGET vehicle_lod_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(vehicle_lod_3ds_test PRIVATE ../include)
 add_test(NAME vehicle_lod_3ds COMMAND vehicle_lod_3ds_test)
 
+# task-6.120: the grass reach and its default
+add_executable(grass_reach_3ds_test grass_reach_3ds.cpp ../source/grass_reach_3ds.cpp)
+set_property(TARGET grass_reach_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(grass_reach_3ds_test PRIVATE ../include ../../../src/RenderWare/include)
+add_test(NAME grass_reach_3ds COMMAND grass_reach_3ds_test)
+
 add_executable(repeatable_3ds_test repeatable_3ds.cpp ../source/repeatable_3ds.cpp)
 set_property(TARGET repeatable_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(repeatable_3ds_test PRIVATE ../include)

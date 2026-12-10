@@ -152,6 +152,7 @@ RwBool CGrassRenderer::DrawTriPlants(PPTriPlant *triPlants, RwInt32 numTriPlants
 
 #ifdef PLATFORM_3DS
         // task-6.115: a test script step's reach
+        // task-6.120: else decision-25's; greach 0 0 the game's
         float fadeLength = GRASS_FAR_FADE_DIST;
         PortGrassReach(&farDist, &fadeLength);
         const float farFadeLimit = farDist + fadeLength;

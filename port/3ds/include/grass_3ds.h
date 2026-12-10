@@ -63,6 +63,10 @@ void PortGrassForget(int firstSlot, int count);
 // task-6.115: grass reach from a test script step
 // - fade start and end in metres
 // - both zero: the game's own reach
+// task-6.120: default reach, the PC's Medium
+// - decision-25
+#define GTASA_3DS_GRASS_FADE_START_DEFAULT 30.0f
+#define GTASA_3DS_GRASS_FADE_END_DEFAULT 50.0f
 void PortGrassSetReach(float fadeStart, float fadeEnd);
 // false: the game's reach; else start and fade length
 bool PortGrassReach(float *fadeStart, float *fadeLength);

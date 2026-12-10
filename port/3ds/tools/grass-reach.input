@@ -3,6 +3,8 @@
 # leg: warp to its start and sweep its 250 m four times, unlabelled,
 # then at the game's reach (PLACE.b1), the PC's Medium reach
 # (greach 30 50, PLACE.med) and the game's reach again (PLACE.b2).
+# Steps set both reaches: greach 0 0 comes first, so the unlabelled
+# passes also run at the game's reach, not the default 30 to 50 m.
 # A snap of 1 s standing at the leg's end follows each (PLACE.b1.v,
 # PLACE.med.v, PLACE.b2.v): a sweep ends on arrival, so a held "-"
 # step makes the second. wet1000 is the Red County leg in rain
@@ -13,6 +15,7 @@
 0      -
 10     time 12:00
 20     weather 14
+25     greach 0 0  # the game's reach
 30     warp 669 222 270 24
 2030   snap -
 2040   sweep 686 223 30
