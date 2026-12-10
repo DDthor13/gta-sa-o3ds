@@ -59,6 +59,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_WORLD_PROGRAM,
     // task-8.56: order 0|1: channels alternate, or earlier read first
     PORT3DS_SCRIPT_STREAM_ORDER,
+    // task-6.115: greach START END: grass fade metres, 0 0 the game's
+    PORT3DS_SCRIPT_GRASS_REACH,
     // task-5.13: quit: leave by the game's exit path
     PORT3DS_SCRIPT_QUIT,
     // task-6.106: ptail 0|1: parts at the tail points

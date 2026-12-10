@@ -60,4 +60,11 @@ void PortGrassKeptPlant(const RwV3d *position, float scaleXY, float scaleZ, floa
 void PortGrassKeptEnd();
 void PortGrassForget(int firstSlot, int count);
 
+// task-6.115: grass reach from a test script step
+// - fade start and end in metres
+// - both zero: the game's own reach
+void PortGrassSetReach(float fadeStart, float fadeEnd);
+// false: the game's reach; else start and fade length
+bool PortGrassReach(float *fadeStart, float *fadeLength);
+
 #endif

@@ -31,6 +31,8 @@ const long SCALE_MIN = 300;
 const long SCALE_MAX = 1000;
 const long FILL_MAX = 16;
 const long WORLD_PROGRAM_MAX = 2;
+// task-6.115: grass fade metres
+const long GRASS_REACH_MAX = 300;
 
 // task-6.100: draw step names, in PortDrawPass order
 const char *const passNames[PORT_PASSES] = {"far", "alpha", "grass", "fx", "fog", "fogtex", "blend"};
@@ -49,7 +51,7 @@ const CommandName commandNames[] = {
     {"draw", PORT3DS_SCRIPT_DRAW_PASS}, {"dist", PORT3DS_SCRIPT_DRAW_DISTANCE},
     {"mlod", PORT3DS_SCRIPT_MODEL_DETAIL}, {"view", PORT3DS_SCRIPT_VIEW}, {"fill", PORT3DS_SCRIPT_FILL},
     {"vprog", PORT3DS_SCRIPT_WORLD_PROGRAM}, {"ptail", PORT3DS_SCRIPT_PART_TAIL},
-    {"order", PORT3DS_SCRIPT_STREAM_ORDER},
+    {"order", PORT3DS_SCRIPT_STREAM_ORDER}, {"greach", PORT3DS_SCRIPT_GRASS_REACH},
 };
 
 struct ButtonName
@@ -206,6 +208,13 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         break;
     case PORT3DS_SCRIPT_WORLD_PROGRAM:
         if (count != 1 || !ParseNumber(fields[0], 0, WORLD_PROGRAM_MAX, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_GRASS_REACH:
+        // Start before end, or both zero
+        if (count != 2 || !ParseNumber(fields[0], 0, GRASS_REACH_MAX, &value[0]) ||
+            !ParseNumber(fields[1], 0, GRASS_REACH_MAX, &value[1]) ||
+            (value[0] >= value[1] && (value[0] != 0 || value[1] != 0)))
             return false;
         break;
     }

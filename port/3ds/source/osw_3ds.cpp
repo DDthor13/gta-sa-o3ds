@@ -938,6 +938,16 @@ void TestInputCommandUpdate()
             PortStreamSetReadOrder(step.args[0] != 0);
             PortDiagEvent("stream order", step.args[0] ? "read script" : "alternate script");
             break;
+        case PORT3DS_SCRIPT_GRASS_REACH: {
+            PortGrassSetReach((float)step.args[0], (float)step.args[1]);
+            char reach[32];
+            if (step.args[1])
+                snprintf(reach, sizeof(reach), "%d-%d m script", step.args[0], step.args[1]);
+            else
+                snprintf(reach, sizeof(reach), "game script");
+            PortDiagEvent("grass reach", reach);
+            break;
+        }
         case PORT3DS_SCRIPT_DRAW_PASS:
         case PORT3DS_SCRIPT_DRAW_DISTANCE:
         case PORT3DS_SCRIPT_MODEL_DETAIL:
