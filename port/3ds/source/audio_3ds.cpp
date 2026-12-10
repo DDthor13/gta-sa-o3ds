@@ -743,10 +743,14 @@ public:
     ~Device()
     {
         if (mixerThread) {
+            // task-6.66: taken while the mixer still runs
+            Handle mixerHandle = threadGetHandle(mixerThread);
             __atomic_store_n(&quit, true, __ATOMIC_RELEASE);
             LightEvent_Signal(&wake);
-            threadJoin(mixerThread, UINT64_MAX);
-            threadFree(mixerThread);
+            // task-6.66: superseded, freed before the kernel exit
+            // threadJoin(mixerThread, UINT64_MAX);
+            // threadFree(mixerThread);
+            PortThreadFreeEnded(mixerThread, mixerHandle);
         }
         if (mixerStackReserved) {
             PortMemoryWorkerStackFree(GTASA_3DS_MIXER_STACK_SIZE);

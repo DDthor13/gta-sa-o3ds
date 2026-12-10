@@ -182,6 +182,14 @@ void PortThreadReap(Thread waitFor)
         FreeEnded(waited, -1);
 }
 
+bool PortThreadFreeEnded(Thread thread, uint32_t handle)
+{
+    if (!thread || handle == 0 || handle == ~(uint32_t)0)
+        return false;
+    RetiredThread entry = {thread, (Handle)handle};
+    return FreeEnded(entry, -1);
+}
+
 #ifdef GTASA_3DS_COUNTERS
 
 namespace {
