@@ -484,17 +484,30 @@ void CRenderer::RenderEverythingBarRoads()
         RenderOneNonRoad(pEntity);
     }
 
+#ifdef PLATFORM_3DS
+    // task-6.71: the far models' camera pairs
+    unsigned long long cameraSpan = PortVisibilitySpanBegin(PORT_SPAN_CAMERA);
+#endif
     float oldZShift = Scene.camera->zShift;
     RwCameraEndUpdate(Scene.camera);
     Scene.camera->zShift += gfLodZShift;
     RwCameraBeginUpdate(Scene.camera);
+#ifdef PLATFORM_3DS
+    PortVisibilitySpanEnd(PORT_SPAN_CAMERA, cameraSpan);
+#endif
 
     for (int32 i = 0; i < ms_nNoOfVisibleLods; i++)
         RenderOneNonRoad(ms_aVisibleLodPtrs[i]);
 
+#ifdef PLATFORM_3DS
+    cameraSpan = PortVisibilitySpanBegin(PORT_SPAN_CAMERA);
+#endif
     RwCameraEndUpdate(Scene.camera);
     Scene.camera->zShift = oldZShift;
     RwCameraBeginUpdate(Scene.camera);
+#ifdef PLATFORM_3DS
+    PortVisibilitySpanEnd(PORT_SPAN_CAMERA, cameraSpan);
+#endif
 }
 
 void CRenderer::RenderFirstPersonVehicle()
@@ -612,9 +625,12 @@ void CRenderer::RenderOneNonRoad(CEntity *pEntity)
 static float PortEntityPixels(CEntity *pEntity)
 {
     CVector centre;
-    pEntity->GetBoundCentre(centre);
+    // task-6.73: superseded, computed on every call
+    // pEntity->GetBoundCentre(centre);
+    // float radius = pEntity->GetBoundRadius();
+    float radius;
+    pEntity->PortGetBoundSphere(centre, radius);
     float dist = (centre - TheCamera.GetPosition()).Magnitude();
-    float radius = pEntity->GetBoundRadius();
     const RwV2d *pVw = RwCameraGetViewWindow(TheCamera.m_pRwCamera);
     return dist > radius && pVw->y > 0.0f ? 240.0f * radius / (dist * pVw->y) : 240.0f;
 }
@@ -635,6 +651,15 @@ PortEntityScope PortEnterEntity(CEntity *pEntity)
 {
     if (!PortVisibilityCounting())
         return PortVisibilityEnter(NULL, NULL, PORT_ENTITY_REST, 0.0f);
+    // task-6.71: this call's cost, sampled
+    unsigned long long span = PortVisibilitySpanBegin(PORT_SPAN_ENTER);
+    // task-6.71: nested call, scope unchanged
+    // - CEntity::Render inside RenderOneNonRoad
+    if (PortVisibilityEntered(pEntity)) {
+        PortEntityScope same = PortVisibilityEnter(pEntity, NULL, PORT_ENTITY_REST, 0.0f);
+        PortVisibilitySpanEnd(PORT_SPAN_ENTER, span);
+        return same;
+    }
     PortEntityClass entityClass = PORT_ENTITY_DETAIL;
     if (pEntity->GetIsTypePed())
         entityClass = PORT_ENTITY_CHARACTER;
@@ -653,6 +678,7 @@ PortEntityScope PortEnterEntity(CEntity *pEntity)
         PortVisibilityVehicleDistance((pEntity->GetPosition() - TheCamera.GetPosition()).Magnitude(),
                                       pEntity->GetModelIndex(), pVehicleInfo->GetGameName());
     }
+    PortVisibilitySpanEnd(PORT_SPAN_ENTER, span);
     return outer;
 }
 #endif
@@ -1374,6 +1400,8 @@ void CRenderer::ScanSectorList(Int32 BlockX, Int32 BlockY)
                 pEntity->m_nFlags.bOffscreen = false;
 
 #ifdef PLATFORM_3DS
+                // task-6.73: bound sphere kept until the end
+                CEntity::PortDecisionBegin();
                 // task-6.35: count this decision's tests
                 PortVisibilityTest(true);
                 PORT_VIS_DECISION(PORT_UPDATE_COUNT_VIS_DECISIONS);
@@ -1443,6 +1471,9 @@ void CRenderer::ScanSectorList(Int32 BlockX, Int32 BlockY)
                     break;
                 }
                 PORT_VIS_DECISION_END();
+#ifdef PLATFORM_3DS
+                CEntity::PortDecisionEnd();
+#endif
             }
         }
         ppPtrListArray++;
@@ -1485,6 +1516,8 @@ void CRenderer::ScanBigBuildingList(Int32 BlockX, Int32 BlockY)
             pEntity->SetScanCode(CWorld::GetCurrentScanCode());
 
 #ifdef PLATFORM_3DS
+            // task-6.73: bound sphere kept until the end
+            CEntity::PortDecisionBegin();
             // task-6.35: count this decision's tests
             PortVisibilityTest(true);
             PORT_VIS_DECISION(PORT_UPDATE_COUNT_VIS_LOD_DECISIONS);
@@ -1514,6 +1547,9 @@ void CRenderer::ScanBigBuildingList(Int32 BlockX, Int32 BlockY)
                 break;
             }
             PORT_VIS_DECISION_END();
+#ifdef PLATFORM_3DS
+            CEntity::PortDecisionEnd();
+#endif
         }
     }
 }

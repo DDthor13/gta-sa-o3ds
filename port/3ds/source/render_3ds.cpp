@@ -85,6 +85,8 @@ const RwUInt32 FOG_RAMP_HEIGHT = 8;
 // Shader binary entries, in assembly order
 const int DVLE_IM2D = 0;
 const int DVLE_WORLD = 1;
+// task-6.78: kept grass, the world outputs plus bend
+const int DVLE_GRASS = 2;
 const RwUInt32 WHITE_TEXTURE_SIZE = 8;
 // task-6.28: superseded, the limit follows the heap split
 // const size_t MAX_GPU_TEXTURE_BYTES = GTASA_3DS_TEXTURE_BUDGET;
@@ -198,6 +200,8 @@ enum ShaderProgram {
     PROGRAM_NONE,
     PROGRAM_IM2D,
     PROGRAM_WORLD,
+    // task-6.78: world inputs and outputs, bent
+    PROGRAM_GRASS,
 };
 
 // One render view of the camera
@@ -269,6 +273,10 @@ C3D_RenderTarget *topTarget;
 DVLB_s *im2dDvlb;
 shaderProgram_s im2dProgram;
 shaderProgram_s worldProgram;
+// task-6.78: kept grass; ready when the entry loads
+shaderProgram_s grassProgram;
+bool grassProgramReady;
+int grassBendUniform = -1;
 ShaderProgram activeProgram;
 ShaderProgram projectionProgram;
 WorldUniforms worldUniforms;
@@ -304,6 +312,10 @@ u64 sceneStartTick;
 size_t geometryBytes;
 size_t geometryPeak;
 RwUInt8 *transientBuffer;
+// task-6.78: smaller with kept grass
+size_t transientBytes = TRANSIENT_BYTES;
+// task-6.78: frames begun, for kept grass reuse
+RwUInt32 frameSerial;
 size_t transientUsed;
 size_t transientPeak;
 C3D_Mtx im2dProjection;
@@ -312,6 +324,8 @@ RenderState state;
 NativeState native;
 bool graphicsOpen;
 bool frameActive;
+// task-6.71: this frame draws on topTarget
+bool topBound;
 unsigned presentedFrames;
 // task-6.32: blank count the next frame starts at
 u32 nextFrameVBlank;
@@ -1440,6 +1454,7 @@ void MarkWorldUniforms()
         {worldUniforms.specularDirection, 1},
         {worldUniforms.specularHalf, 1},
         {worldUniforms.specularColor, 1},
+        {grassBendUniform, 1},
     };
     for (unsigned i = 0; i < sizeof(floats) / sizeof(floats[0]); i++)
         if (floats[i][0] >= 0 && floats[i][0] + floats[i][1] <= C3D_FVUNIF_COUNT)
@@ -1460,6 +1475,10 @@ void UseProgram(ShaderProgram program)
     if (program == PROGRAM_WORLD) {
         C3D_BindProgram(&worldProgram);
         SetWorldAttributes();
+    } else if (program == PROGRAM_GRASS) {
+        // task-6.78: same DVLP, attributes and outputs
+        C3D_BindProgram(&grassProgram);
+        SetWorldAttributes();
     } else {
         C3D_BindProgram(&im2dProgram);
         SetIm2DAttributes();
@@ -1471,12 +1490,19 @@ void UseProgram(ShaderProgram program)
     // Binding reloads shader bools and constants
     InvalidateUniformCache();
     PortCountersChange(PORT_CHANGE_PROGRAM);
-    if (projectionProgram != program) {
+    // task-6.78: grass shares the world projection
+    ShaderProgram projection = program == PROGRAM_IM2D ? PROGRAM_IM2D : PROGRAM_WORLD;
+    // task-6.78: superseded, one projection per program
+    // if (projectionProgram != program) {
+    if (projectionProgram != projection) {
         // task-6.46: superseded, citro3d only
         // C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform,
         //                  program == PROGRAM_WORLD ? &view.projection[0] : &im2dProjection);
-        SetMatrixUniform(projectionUniform, program == PROGRAM_WORLD ? &view.projection[0] : &im2dProjection, 4);
-        projectionProgram = program;
+        // task-6.78: superseded, by program
+        // SetMatrixUniform(projectionUniform, program == PROGRAM_WORLD ? &view.projection[0] : &im2dProjection, 4);
+        // projectionProgram = program;
+        SetMatrixUniform(projectionUniform, projection == PROGRAM_WORLD ? &view.projection[0] : &im2dProjection, 4);
+        projectionProgram = projection;
         PortCountersUniforms(4);
     }
 }
@@ -1513,7 +1539,9 @@ bool InitializeGraphics()
     // if (!im2dDvlb || shaderProgramInit(&im2dProgram) != 0 ||
     //     shaderProgramSetVsh(&im2dProgram, &im2dDvlb->DVLE[0]) != 0) {
     im2dDvlb = DVLB_ParseFile((u32 *)shaders_shbin, shaders_shbin_size);
-    transientBuffer = (RwUInt8 *)linearAlloc(TRANSIENT_BYTES);
+    // task-6.78: superseded, one size
+    // transientBuffer = (RwUInt8 *)linearAlloc(TRANSIENT_BYTES);
+    transientBuffer = (RwUInt8 *)linearAlloc(transientBytes);
     const char *failed = NULL;
     if (!im2dDvlb || im2dDvlb->numDVLE <= DVLE_WORLD)
         failed = "shader binary";
@@ -1539,6 +1567,14 @@ bool InitializeGraphics()
         gfxExit();
         return false;
     }
+    // task-6.78: optional; grass falls back without it
+    grassProgramReady = im2dDvlb->numDVLE > DVLE_GRASS && shaderProgramInit(&grassProgram) == 0 &&
+                        shaderProgramSetVsh(&grassProgram, PortShaderEntry(im2dDvlb, DVLE_GRASS)) == 0;
+    if (grassProgramReady)
+        grassBendUniform = shaderInstanceGetUniformLocation(grassProgram.vertexShader, "bend");
+    grassProgramReady = grassProgramReady && grassBendUniform >= 0;
+    if (!grassProgramReady)
+        PortDiagFailure("renderer init", "grass shader", 0);
     C3D_BindProgram(&im2dProgram);
     activeProgram = PROGRAM_IM2D;
     projectionProgram = PROGRAM_IM2D;
@@ -1590,6 +1626,8 @@ void ShutdownGraphics()
     InvalidateNativeState();
     shaderProgramFree(&im2dProgram);
     shaderProgramFree(&worldProgram);
+    shaderProgramFree(&grassProgram);
+    grassProgramReady = false;
     DVLB_Free(im2dDvlb);
     activeProgram = PROGRAM_NONE;
     projectionProgram = PROGRAM_NONE;
@@ -1606,6 +1644,7 @@ void ShutdownGraphics()
     gfxExit();
     graphicsOpen = false;
     frameActive = false;
+    topBound = false;
 }
 
 GPU_BLENDFACTOR BlendFactor(RwBlendFunction blend)
@@ -2544,7 +2583,9 @@ void SetupView(RwCamera *camera)
     view.offscreen = raster && RwRasterGetType(raster) == rwRASTERTYPECAMERATEXTURE;
     view.valid = !view.offscreen;
     objectValid = false;
-    if (activeProgram == PROGRAM_WORLD) {
+    // task-6.78: superseded, world only
+    // if (activeProgram == PROGRAM_WORLD) {
+    if (activeProgram == PROGRAM_WORLD || activeProgram == PROGRAM_GRASS) {
         // task-6.46: superseded, citro3d only
         // C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &view.projection[0]);
         SetMatrixUniform(projectionUniform, &view.projection[0], 4);
@@ -2804,6 +2845,23 @@ void PortRenderCompareIm2D(bool im2d)
 void PortRenderCountIm3DType(RwPrimitiveType type)
 {
     CountType(im3dTypes, type);
+}
+
+void PortRenderSetTransientBytes(size_t bytes)
+{
+    // Startup only: the ring is allocated once
+    if (!transientBuffer)
+        transientBytes = bytes;
+}
+
+bool PortRenderGrassProgramReady()
+{
+    return grassProgramReady;
+}
+
+RwUInt32 PortRenderFrameSerial()
+{
+    return frameSerial;
 }
 
 // task-6.46: draw-compare test, the coming frame
@@ -3165,7 +3223,10 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         (RENDER_DEBUG == 7 && mesh.drawClass != PORT_DRAW_BUILDING && mesh.drawClass != PORT_DRAW_BUILDING_DN) ||
         (RENDER_DEBUG == 8 && mesh.drawClass != PORT_DRAW_ATOMIC))
         return true;
-    UseProgram(PROGRAM_WORLD);
+    // task-6.78: superseded, world program only
+    // UseProgram(PROGRAM_WORLD);
+    bool grass = mesh.grassBend && grassProgramReady;
+    UseProgram(grass ? PROGRAM_GRASS : PROGRAM_WORLD);
     // task-6.46: one eye writes commands directly
     if (direct.frame && view.eyes == 1)
         EnterDirect();
@@ -3213,6 +3274,9 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
                view.fogOffset, 0.0f);
     // task-6.24: car env map and specular
     ApplyPass(lit && mesh.directionals);
+    // task-6.78: wind bend, both draw paths
+    if (grass)
+        SetFloatUniform(grassBendUniform, mesh.bend, mesh.bend, 0.0f, 0.0f);
     if (RENDER_DEBUG) {
         // task-6.46: superseded, citro3d only
         // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.lightOnly, RENDER_DEBUG == 4);
@@ -3279,6 +3343,7 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     for (int eye = 0; !direct.active && eye < view.eyes; eye++) {
         if (view.eyes > 1) {
             C3D_FrameDrawOn(view.target[eye]);
+            topBound = false;
             C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &view.projection[eye]);
         }
         C3D_DrawElements(mesh.primitive, (int)mesh.numIndices, C3D_UNSIGNED_SHORT, mesh.indices);
@@ -3312,7 +3377,9 @@ void *PortRenderTransientAlloc(size_t bytes, size_t keep)
     // task-6.53: superseded, nothing kept free
     // if (!transientBuffer || !frameActive || aligned > TRANSIENT_BYTES - transientUsed)
     //     return NULL;
-    size_t room = TRANSIENT_BYTES - transientUsed;
+    // task-6.78: superseded, one size
+    // size_t room = TRANSIENT_BYTES - transientUsed;
+    size_t room = transientBytes - transientUsed;
     if (!transientBuffer || !frameActive || keep > room || aligned > room - keep)
         return NULL;
     void *memory = transientBuffer + transientUsed;
@@ -3673,6 +3740,7 @@ RwBool RasterShow(void *, void *, RwInt32)
         // PortCountersFramePresent(ending, PortCountersNow(), commandBytes);
         PortCountersFramePresent(ending, PortCountersNow(), commandBytes, latched - latch);
         frameActive = false;
+        topBound = false;
         // task-6.1: superseded
         // if (presentedFrames < 1) {
         //     presentedFrames++;
@@ -3690,6 +3758,14 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
 {
     if (!graphicsOpen)
         return FALSE;
+    // task-6.71: re-begin on the bound target
+    // - no handover, no framebuffer flush
+    // - the far models' camera pairs
+    if (frameActive && topBound && direct.active) {
+        if (cameraIn)
+            SetupView((RwCamera *)cameraIn);
+        return TRUE;
+    }
     // task-6.46: citro3d switches targets
     ExitDirect();
     if (!frameActive) {
@@ -3707,6 +3783,7 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         PortCountersFrameBegin(start, synced, PortCountersNow(), C3D_GetDrawingTime());
         // Previous frame done; free what it read
         PortGpuReleaseFrameBegin();
+        frameSerial++;
         frameActive = true;
         InvalidateNativeState();
         BeginDirectFrame();
@@ -3720,6 +3797,7 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         memset(&debugFilter, 0, sizeof(debugFilter));
     }
     C3D_FrameDrawOn(topTarget);
+    topBound = true;
     // task-6.16: superseded
     // C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &im2dProjection);
     if (cameraIn)
@@ -3738,6 +3816,8 @@ RwBool CameraClear(void *, void *colorIn, RwInt32 mode)
     FlushColourFilter();
     // task-6.46: a clear splits citro3d's frame
     ExitDirect();
+    // task-6.71: next begin binds again
+    topBound = false;
     RwRGBA *color = (RwRGBA *)colorIn;
     RwUInt32 clearColor = ((RwUInt32)color->red << 24) | ((RwUInt32)color->green << 16) |
                           ((RwUInt32)color->blue << 8) | color->alpha;

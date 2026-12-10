@@ -99,6 +99,7 @@ SWITCHES = {
     "core0-only": ("marker", "port threads stay on core 0"),
     "grass-per-plant": ("marker", "draws every grass plant alone, not in batches"),
     "grass-grouped": ("marker", "batches grass by texture, reordering plants"),
+    "grass-kept": ("marker", "keeps grass vertices across frames, bent by the shader"),
     "draw-distance": ("scale", "draw distance scale, 0.3 to 1.0 (default 1.0)"),
     "vehicle-lod": ("scale", "vehicle low-detail switch scale, 0.3 to 1.0 (default 0.536)"),
     "vehicle-far-wheels": ("marker", "low-detail vehicles draw their wheels, as on PC"),

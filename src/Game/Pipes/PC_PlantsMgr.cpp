@@ -318,6 +318,9 @@ void CPlantMgr::Render()
                         plant.scale_var_z = pPlantData->m_fScaleVarZ;
                         plant.wind_bend_scale = pPlantData->m_fWindBendScale;
                         plant.wind_bend_var = pPlantData->m_fWindBendVar;
+#ifdef PLATFORM_3DS
+                        plant.kept_slot = (int16)((pLocTri - m_LocTrisTab) * NUM_PLANTS_PER_LOCTRI + n);
+#endif
 
                         CGrassRenderer::AddTriPlant(&plant, ePlantModelSet);
                     }
@@ -946,6 +949,10 @@ CPlantLocTri *CPlantLocTri::Add(const RwV3d &v1, const RwV3d &v2, const RwV3d &v
 
 void CPlantLocTri::Release()
 {
+#ifdef PLATFORM_3DS
+    // task-6.78: kept plant vertices freed
+    PortGrassForget((int32)(this - CPlantMgr::m_LocTrisTab) * NUM_PLANTS_PER_LOCTRI, NUM_PLANTS_PER_LOCTRI);
+#endif
     for (int32 n = 0; n < PLANTSURFPROP_NUM_PLANTS; n++)
         m_nMaxNumPlants[n] = 0;
 

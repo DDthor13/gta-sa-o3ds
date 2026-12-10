@@ -183,6 +183,11 @@ struct Totals {
     unsigned grassAlone;
     unsigned grassDraws;
     unsigned long long grassTransform;
+    // task-6.78: kept plants drawn, built; pages at most
+    unsigned grassKept;
+    unsigned grassBuilt;
+    unsigned grassNear;
+    unsigned grassPages;
     // task-6.31: frames of half a second or more
     unsigned slowFrames;
     // task-6.46: timed draws' commands, registers, words
@@ -208,6 +213,35 @@ struct Totals {
     // task-6.69: Im2D time and draws by interrupted stage
     unsigned long long im2dIn[PORT_RENDER_STAGES];
     unsigned im2dInCalls[PORT_RENDER_STAGES];
+#ifdef GTASA_3DS_ENTITY_PARTS
+    // task-6.71: entity lists by class, alpha list apart
+    // - entities, nodes, draws, vertices, model triangles
+    unsigned listEntities[PORT_ENTITY_CLASSES];
+    unsigned listNodes[PORT_ENTITY_CLASSES];
+    unsigned listDraws[PORT_ENTITY_CLASSES];
+    unsigned long long listVertices[PORT_ENTITY_CLASSES];
+    unsigned long long listTriangles[PORT_ENTITY_CLASSES];
+    // Texture and all native state changes
+    unsigned long long listTextures[PORT_ENTITY_CLASSES];
+    unsigned long long listChanges[PORT_ENTITY_CLASSES];
+    // Timed nodes: stage ticks, nodes, draws
+    unsigned long long listStage[PORT_ENTITY_CLASSES][PORT_STAGES];
+    unsigned listTimedNodes[PORT_ENTITY_CLASSES];
+    unsigned listTimedDraws[PORT_ENTITY_CLASSES];
+    // Timed entities: whole, render span, nodes inside
+    unsigned listTimed[PORT_ENTITY_CLASSES];
+    unsigned long long listEntityTicks[PORT_ENTITY_CLASSES];
+    unsigned long long listRenderTicks[PORT_ENTITY_CLASSES];
+    unsigned long long listNodeTicks[PORT_ENTITY_CLASSES];
+    unsigned listTimedEntityNodes[PORT_ENTITY_CLASSES];
+    unsigned listTimedEntityDraws[PORT_ENTITY_CLASSES];
+    // Timed PortEnterEntity calls
+    unsigned enterTimed;
+    unsigned long long enterTicks;
+    // Far models' camera pairs, all timed
+    unsigned cameraSpans;
+    unsigned long long cameraTicks;
+#endif
 };
 
 // task-6.35: one entity drawn this frame
@@ -318,6 +352,25 @@ unsigned nodeCalls;
 bool nodeTiming;
 // Tick reads before the timed node began
 unsigned nodeTickReads;
+#ifdef GTASA_3DS_ENTITY_PARTS
+// task-6.71: regular sample; others time an entity
+bool nodeSampled;
+// Node's list class at its begin
+int nodeClass;
+// task-6.71: one list entity in this many is timed
+// - its nodes and render span with it
+const unsigned ENTITY_SAMPLE = 4;
+unsigned entityCalls;
+const void *spanEntity;
+int spanClass;
+unsigned long long spanStart;
+unsigned spanReads;
+// task-6.71: one PortEnterEntity call in this many
+const unsigned ENTER_SAMPLE = 8;
+unsigned enterCalls;
+// Tick reads before each open span
+unsigned spanBeginReads[PORT_SPANS];
+#endif
 // task-6.35: entities drawn this frame
 // - slots hold record index + 1; 0 is empty
 const int MAX_RECORDS = 1024;
@@ -343,6 +396,17 @@ bool visSampled;
 unsigned visDecisions;
 #endif
 PortEntityScope currentEntity = {NULL, PORT_ENTITY_REST, -1, 0};
+
+#ifdef GTASA_3DS_ENTITY_PARTS
+// task-6.71: entity class outside the alpha list
+// - alpha-list map models count as rest
+int ListClass()
+{
+    if (sample.renderList == PORT_RENDER_ALPHA)
+        return PORT_ENTITY_REST;
+    return currentEntity.entityClass;
+}
+#endif
 
 unsigned long long Tick()
 {
@@ -431,7 +495,33 @@ void Add(Totals &into, const Totals &from)
         into.classDraws[i] += from.classDraws[i];
         into.classTriangles[i] += from.classTriangles[i];
         into.classModelTriangles[i] += from.classModelTriangles[i];
+#ifdef GTASA_3DS_ENTITY_PARTS
+        // task-6.71: list figures by class
+        into.listEntities[i] += from.listEntities[i];
+        into.listNodes[i] += from.listNodes[i];
+        into.listDraws[i] += from.listDraws[i];
+        into.listVertices[i] += from.listVertices[i];
+        into.listTriangles[i] += from.listTriangles[i];
+        into.listTextures[i] += from.listTextures[i];
+        into.listChanges[i] += from.listChanges[i];
+        for (int j = 0; j < PORT_STAGES; j++)
+            into.listStage[i][j] += from.listStage[i][j];
+        into.listTimedNodes[i] += from.listTimedNodes[i];
+        into.listTimedDraws[i] += from.listTimedDraws[i];
+        into.listTimed[i] += from.listTimed[i];
+        into.listEntityTicks[i] += from.listEntityTicks[i];
+        into.listRenderTicks[i] += from.listRenderTicks[i];
+        into.listNodeTicks[i] += from.listNodeTicks[i];
+        into.listTimedEntityNodes[i] += from.listTimedEntityNodes[i];
+        into.listTimedEntityDraws[i] += from.listTimedEntityDraws[i];
+#endif
     }
+#ifdef GTASA_3DS_ENTITY_PARTS
+    into.enterTimed += from.enterTimed;
+    into.enterTicks += from.enterTicks;
+    into.cameraSpans += from.cameraSpans;
+    into.cameraTicks += from.cameraTicks;
+#endif
     for (int i = 0; i < GTASA_3DS_VEHICLE_BANDS; i++) {
         into.bandVehicles[i] += from.bandVehicles[i];
         into.bandDraws[i] += from.bandDraws[i];
@@ -450,6 +540,10 @@ void Add(Totals &into, const Totals &from)
     into.grassAlone += from.grassAlone;
     into.grassDraws += from.grassDraws;
     into.grassTransform += from.grassTransform;
+    into.grassKept += from.grassKept;
+    into.grassBuilt += from.grassBuilt;
+    into.grassNear += from.grassNear;
+    into.grassPages = from.grassPages > into.grassPages ? from.grassPages : into.grassPages;
     into.slowFrames += from.slowFrames;
     into.drawCommands += from.drawCommands;
     into.drawRegisters += from.drawRegisters;
@@ -718,6 +812,56 @@ void WriteDrawCost(const Totals &t)
     PortDiagReport("draw cost", detail);
 }
 
+#ifdef GTASA_3DS_ENTITY_PARTS
+// task-6.71: tenths of a count per item
+unsigned long TenthsPer(unsigned long long count, unsigned long long items)
+{
+    return items ? (unsigned long)(count * 10 / items) : 0;
+}
+
+// task-6.71: detail and far map models of the lists
+// - per frame: entities, nodes, draws, changes
+// - per draw: model triangles, vertices (tenths)
+// - ns per timed entity: whole, render, its nodes
+// - ns per timed node, and per timed draw by stage
+void WriteDrawClass(const Totals &t, const char *label)
+{
+    char detail[640];
+    size_t used = label ? (size_t)snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    used += snprintf(detail + used, sizeof(detail) - used, "enter=%lu camera=%lu/%lu",
+                     NsPer(t.enterTicks, t.enterTimed), PerFrameUs(t, t.cameraTicks), PerFrame(t, t.cameraSpans));
+    static const int classes[2] = {PORT_ENTITY_DETAIL, PORT_ENTITY_FAR};
+    static const char *const names[2] = {"detail", "far"};
+    for (int k = 0; k < 2 && used < sizeof(detail); k++) {
+        int c = classes[k];
+        const unsigned long long *s = t.listStage[c];
+        unsigned long long draw = s[PORT_STAGE_LOOKUP] + s[PORT_STAGE_STATE] + s[PORT_STAGE_UNIFORMS] +
+                                  s[PORT_STAGE_SUBMIT];
+        unsigned long long inner = s[PORT_STAGE_LIGHTS] + s[PORT_STAGE_MATRIX] + draw;
+        unsigned long long other = s[PORT_STAGE_NODE] > inner ? s[PORT_STAGE_NODE] - inner : 0;
+        unsigned long tris = TenthsPer(t.listTriangles[c], t.listDraws[c]);
+        unsigned long verts = TenthsPer(t.listVertices[c], t.listDraws[c]);
+        unsigned long dpe = TenthsPer(t.listTimedEntityDraws[c], t.listTimed[c]);
+        unsigned long npe = TenthsPer(t.listTimedEntityNodes[c], t.listTimed[c]);
+        used += snprintf(detail + used, sizeof(detail) - used,
+                         " %s=%lu/%lu/%lu tris=%lu.%lu verts=%lu.%lu ent=%lu render=%lu nodes=%lu npe=%lu.%lu "
+                         "dpe=%lu.%lu node=%lu lights=%lu matrix=%lu nother=%lu lookup=%lu state=%lu unif=%lu "
+                         "submit=%lu tex=%lu chg=%lu timed=%u/%u",
+                         names[k], PerFrame(t, t.listEntities[c]), PerFrame(t, t.listNodes[c]),
+                         PerFrame(t, t.listDraws[c]), tris / 10, tris % 10, verts / 10, verts % 10,
+                         NsPer(t.listEntityTicks[c], t.listTimed[c]), NsPer(t.listRenderTicks[c], t.listTimed[c]),
+                         NsPer(t.listNodeTicks[c], t.listTimed[c]), npe / 10, npe % 10, dpe / 10, dpe % 10,
+                         NsPer(s[PORT_STAGE_NODE], t.listTimedNodes[c]), NsPer(s[PORT_STAGE_LIGHTS], t.listTimedNodes[c]),
+                         NsPer(s[PORT_STAGE_MATRIX], t.listTimedNodes[c]), NsPer(other, t.listTimedNodes[c]),
+                         NsPer(s[PORT_STAGE_LOOKUP], t.listTimedDraws[c]), NsPer(s[PORT_STAGE_STATE], t.listTimedDraws[c]),
+                         NsPer(s[PORT_STAGE_UNIFORMS], t.listTimedDraws[c]),
+                         NsPer(s[PORT_STAGE_SUBMIT], t.listTimedDraws[c]), PerFrame(t, t.listTextures[c]),
+                         PerFrame(t, t.listChanges[c]), t.listTimed[c], t.listTimedNodes[c]);
+    }
+    PortDiagReport(label ? "draw class snap" : "draw class", detail);
+}
+#endif
+
 // task-6.56: log names of the render stages, in enum order
 const char *const RENDER_STAGE_NAMES[PORT_RENDER_STAGES] = {
     "other",   "sky",   "lists",   "detail", "far",     "veh",    "char",    "skin",    "alpha",  "water",
@@ -775,6 +919,11 @@ void WriteVisibility(const Totals &t, const char *label = NULL)
         snprintf(rest + used, sizeof(rest) - used, " plants=%lu/%lu batches=%lu transform=%lu submit=%lu",
                  PerFrame(t, t.grassBatched), PerFrame(t, t.grassAlone), PerFrame(t, t.grassDraws),
                  PerFrameUs(t, t.grassTransform), PerFrameUs(t, t.cost[PORT_COST_GRASS]));
+    // task-6.78: kept plants drawn/built/near cut, pages at most
+    used = strlen(rest);
+    if (used < sizeof(rest) && (t.grassKept || t.grassBuilt || t.grassPages))
+        snprintf(rest + used, sizeof(rest) - used, " kept=%lu/%lu/%u pages=%u", PerFrame(t, t.grassKept),
+                 PerFrame(t, t.grassBuilt), t.grassNear, t.grassPages);
     PortDiagReport(label ? "visibility rest snap" : "visibility rest", rest);
 }
 
@@ -881,6 +1030,10 @@ void WriteLog(const Totals &t, const char *label = NULL)
     // task-6.29: periodic, batched
     PortDiagReport(label ? "counters snap" : "counters", detail);
     WriteDrawCost(t);
+#ifdef GTASA_3DS_ENTITY_PARTS
+    // task-6.71: map model cost by class
+    WriteDrawClass(t, label);
+#endif
     WriteVisibility(t, label);
     WriteVehicleBands(t, label);
 
@@ -1403,16 +1556,38 @@ void PortCountersDraw(int primitive, unsigned indices, unsigned vertices, bool i
         sample.totals.restDraws[sample.renderCurrent]++;
         sample.totals.restTriangles[sample.renderCurrent] += triangles;
     }
+#ifdef GTASA_3DS_ENTITY_PARTS
+    // task-6.71: list draws by class
+    int listClass = ListClass();
+    sample.totals.listDraws[listClass]++;
+    sample.totals.listVertices[listClass] += vertices;
+    if (spanEntity)
+        sample.totals.listTimedEntityDraws[spanClass]++;
+#endif
 }
 
 bool PortCountersNodeBegin()
 {
     sample.totals.nodes++;
+#ifdef GTASA_3DS_ENTITY_PARTS
+    // task-6.71: a timed entity times all its nodes
+    nodeSampled = ++nodeCalls % NODE_SAMPLE == 0;
+    nodeClass = ListClass();
+    sample.totals.listNodes[nodeClass]++;
+    nodeTiming = nodeSampled || spanEntity;
+    if (nodeSampled)
+        sample.totals.timedNodes++;
+    if (nodeTiming) {
+        sample.totals.listTimedNodes[nodeClass]++;
+        nodeTickReads = tickReads;
+    }
+#else
     nodeTiming = ++nodeCalls % NODE_SAMPLE == 0;
     if (nodeTiming) {
         sample.totals.timedNodes++;
         nodeTickReads = tickReads;
     }
+#endif
     return nodeTiming;
 }
 
@@ -1424,7 +1599,20 @@ void PortCountersNodeEnd(unsigned long long start)
     unsigned long long ticks = Tick() - start;
     // Start and end reads count as one
     unsigned long long reads = (unsigned long long)(tickReads - nodeTickReads - 1) * tickCost;
+#ifdef GTASA_3DS_ENTITY_PARTS
+    // task-6.71: global figures, regular sample only
+    unsigned long long net = ticks > reads ? ticks - reads : 0;
+    if (nodeSampled)
+        sample.totals.stage[PORT_STAGE_NODE] += net;
+    sample.totals.listStage[nodeClass][PORT_STAGE_NODE] += net;
+    if (spanEntity) {
+        sample.totals.listNodeTicks[spanClass] += net;
+        sample.totals.listTimedEntityNodes[spanClass]++;
+    }
+    nodeSampled = false;
+#else
     sample.totals.stage[PORT_STAGE_NODE] += ticks > reads ? ticks - reads : 0;
+#endif
     nodeTiming = false;
 }
 
@@ -1438,15 +1626,36 @@ unsigned long long PortCountersStage(PortDrawStage stage, unsigned long long sta
 {
     unsigned long long now = Tick();
     unsigned long long ticks = now - start;
+#ifdef GTASA_3DS_ENTITY_PARTS
+    // task-6.71: global figures, regular sample only
+    unsigned long long net = ticks > tickCost ? ticks - tickCost : 0;
+    if (nodeSampled) {
+        sample.totals.stage[stage] += net;
+        if (stage == PORT_STAGE_SUBMIT)
+            sample.totals.timedDraws++;
+    }
+    sample.totals.listStage[nodeClass][stage] += net;
+    if (stage == PORT_STAGE_SUBMIT)
+        sample.totals.listTimedDraws[nodeClass]++;
+#else
     sample.totals.stage[stage] += ticks > tickCost ? ticks - tickCost : 0;
     if (stage == PORT_STAGE_SUBMIT)
         sample.totals.timedDraws++;
+#endif
     return now;
 }
 
 void PortCountersChange(PortStateChange change)
 {
     sample.totals.changes[change]++;
+#ifdef GTASA_3DS_ENTITY_PARTS
+    // task-6.71: list changes by class
+    int listClass = ListClass();
+    if (change != PORT_CHANGE_HANDOVER)
+        sample.totals.listChanges[listClass]++;
+    if (change == PORT_CHANGE_TEXTURE)
+        sample.totals.listTextures[listClass]++;
+#endif
 }
 
 void PortCountersUniforms(unsigned registers)
@@ -1459,6 +1668,11 @@ void PortCountersUniforms(unsigned registers)
 // - odd extra parameter counts pad one word
 void PortCountersDrawCommands(const uint32_t *commands, unsigned words)
 {
+#ifdef GTASA_3DS_ENTITY_PARTS
+    // task-6.71: entity-timed draws stay out
+    if (!nodeSampled)
+        return;
+#endif
     unsigned position = 0;
     while (position + 1 < words) {
         unsigned extra = (commands[position + 1] >> 20) & 0xff;
@@ -1599,16 +1813,80 @@ PortEntityScope PortVisibilityEnter(const void *entity, const void *lod, PortEnt
 #ifdef GTASA_3DS_RENDER_STAGES
     RenderEntityClass(entityClass);
 #endif
+#ifdef GTASA_3DS_ENTITY_PARTS
+    // task-6.71: list map models, one in four timed
+    int listClass = ListClass();
+    if (listClass == PORT_ENTITY_DETAIL || listClass == PORT_ENTITY_FAR) {
+        sample.totals.listEntities[listClass]++;
+        if (!spanEntity && ++entityCalls % ENTITY_SAMPLE == 0) {
+            spanEntity = entity;
+            spanClass = listClass;
+            spanReads = tickReads;
+            spanStart = Tick();
+        }
+    }
+#endif
     return outer;
 }
 
 void PortVisibilityLeave(PortEntityScope outer)
 {
+#ifdef GTASA_3DS_ENTITY_PARTS
+    // task-6.71: the timed entity ends, before switching
+    if (spanEntity && currentEntity.entity == spanEntity && outer.entity != spanEntity) {
+        unsigned long long ticks = Tick() - spanStart;
+        unsigned long long reads = (unsigned long long)(tickReads - spanReads - 1) * tickCost;
+        sample.totals.listEntityTicks[spanClass] += ticks > reads ? ticks - reads : 0;
+        sample.totals.listTimed[spanClass]++;
+        spanEntity = NULL;
+    }
+#endif
 #ifdef GTASA_3DS_RENDER_STAGES
     if (outer.entity != currentEntity.entity)
         RenderEntityLeave(outer);
 #endif
     currentEntity = outer;
+}
+
+#ifdef GTASA_3DS_ENTITY_PARTS
+// task-6.71: enter spans sampled, render spans
+// - in a timed entity; camera spans always
+unsigned long long PortVisibilitySpanBegin(int span)
+{
+    if (span == PORT_SPAN_ENTER && ++enterCalls % ENTER_SAMPLE)
+        return 0;
+    if (span == PORT_SPAN_RENDER && !spanEntity)
+        return 0;
+    if (span < 0 || span >= PORT_SPANS)
+        return 0;
+    spanBeginReads[span] = tickReads;
+    return Tick();
+}
+
+void PortVisibilitySpanEnd(int span, unsigned long long start)
+{
+    if (!start || span < 0 || span >= PORT_SPANS)
+        return;
+    unsigned long long ticks = Tick() - start;
+    unsigned long long reads = (unsigned long long)(tickReads - spanBeginReads[span] - 1) * tickCost;
+    unsigned long long net = ticks > reads ? ticks - reads : 0;
+    if (span == PORT_SPAN_ENTER) {
+        sample.totals.enterTicks += net;
+        sample.totals.enterTimed++;
+    } else if (span == PORT_SPAN_RENDER) {
+        if (spanEntity)
+            sample.totals.listRenderTicks[spanClass] += net;
+    } else {
+        sample.totals.cameraTicks += net;
+        sample.totals.cameraSpans++;
+    }
+}
+#endif
+
+// task-6.71: the nested scope check
+bool PortVisibilityEntered(const void *entity)
+{
+    return entity && entity == currentEntity.entity;
 }
 
 void PortVisibilityCull(bool culled)
@@ -1621,6 +1899,11 @@ void PortVisibilityModelTriangles(int triangles)
 {
     if (triangles > 0)
         sample.totals.classModelTriangles[currentEntity.entityClass] += (unsigned)triangles;
+#ifdef GTASA_3DS_ENTITY_PARTS
+    // task-6.71: list model triangles by class
+    if (triangles > 0)
+        sample.totals.listTriangles[ListClass()] += (unsigned)triangles;
+#endif
     if (triangles > 0 && currentEntity.band)
         sample.totals.bandModelTriangles[currentEntity.band - 1] += (unsigned)triangles;
     // task-6.79: one call per atomic drawn
@@ -1701,6 +1984,18 @@ void PortCountersGrass(unsigned batched, unsigned alone, unsigned draws, unsigne
     unsigned long long reads = (unsigned long long)timed * tickCost;
     if (timed && ticks > reads)
         sample.totals.grassTransform += (ticks - reads) * transforms / timed;
+}
+
+void PortCountersGrassKept(unsigned kept, unsigned built, unsigned nearCut, unsigned pages,
+                           unsigned long long buildTicks)
+{
+    sample.totals.grassKept += kept;
+    sample.totals.grassBuilt += built;
+    sample.totals.grassNear += nearCut;
+    if (pages > sample.totals.grassPages)
+        sample.totals.grassPages = pages;
+    // Builds are vertex transforms too
+    sample.totals.grassTransform += buildTicks;
 }
 
 void PortCountersStream(size_t bytes, unsigned long long start)
