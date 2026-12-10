@@ -469,14 +469,24 @@ void TestInputLog(int step, unsigned elapsed)
     float camera = atan2f(-forward.x, forward.y) * 180.0f / PI;
     float pitch = asinf(forward.z < -1.0f ? -1.0f : forward.z > 1.0f ? 1.0f : forward.z) * 180.0f / PI;
     const CControllerState &pad = CPad::GetPad(0)->NewState;
-    char detail[224];
+    char detail[240];
+    // task-7.17: superseded, without the menu screen
+    // snprintf(detail, sizeof(detail),
+    //          "%d t=%u f=%u pos=%.1f,%.1f,%.1f head=%.0f cam=%.0f,%.0f veh=%d speed=%.2f ls=%d,%d rs=%d,%d "
+    //          "x=%d sq=%d tr=%d ci=%d menu=%d,%d",
+    //          step, elapsed, (unsigned)CTimer::m_FrameCounter, position.x, position.y, position.z, heading, camera,
+    //          pitch, vehicle ? (int)vehicle->GetModelIndex() : -1, speed, pad.LeftStickX, pad.LeftStickY,
+    //          pad.RightStickX, pad.RightStickY, pad.ButtonCross, pad.ButtonSquare, pad.ButtonTriangle,
+    //          pad.ButtonCircle, FrontEndMenuManager.m_field5c ? 1 : 0, FrontEndMenuManager.CurrentOption);
+    // screen: menu screen, then foot 0 or vehicle 1
     snprintf(detail, sizeof(detail),
              "%d t=%u f=%u pos=%.1f,%.1f,%.1f head=%.0f cam=%.0f,%.0f veh=%d speed=%.2f ls=%d,%d rs=%d,%d "
-             "x=%d sq=%d tr=%d ci=%d menu=%d,%d",
+             "x=%d sq=%d tr=%d ci=%d menu=%d,%d screen=%d,%d",
              step, elapsed, (unsigned)CTimer::m_FrameCounter, position.x, position.y, position.z, heading, camera, pitch,
              vehicle ? (int)vehicle->GetModelIndex() : -1, speed, pad.LeftStickX, pad.LeftStickY, pad.RightStickX,
              pad.RightStickY, pad.ButtonCross, pad.ButtonSquare, pad.ButtonTriangle, pad.ButtonCircle,
-             FrontEndMenuManager.m_field5c ? 1 : 0, FrontEndMenuManager.CurrentOption);
+             FrontEndMenuManager.m_field5c ? 1 : 0, FrontEndMenuManager.CurrentOption,
+             (int)FrontEndMenuManager.PortCurrentScreen(), (int)FrontEndMenuManager.RedefiningControls);
     PortDiagEvent("test input: step", detail);
 }
 
@@ -803,6 +813,12 @@ void TestInputCommandUpdate()
         case PORT3DS_SCRIPT_WHEEL_SETS:
             PortVehicleLodSetWheelSets(step.args[0] != 0);
             PortDiagEvent("vehicle wheel sets", step.args[0] ? "on script" : "off script");
+            break;
+        case PORT3DS_SCRIPT_QUIT:
+            // task-5.13: the loop ends as on Home
+            exitReason = "Script";
+            PortDiagEvent("exit requested", exitReason);
+            RsGlobal.quit = TRUE;
             break;
         }
     }
