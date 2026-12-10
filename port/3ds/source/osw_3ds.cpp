@@ -134,6 +134,9 @@ bool testInputActive;
 uint32 testInputLast;
 uint32 testInputClock;
 int testInputStep;
+// task-7.12: stall check and its last logged side-step
+Port3dsSteerState testSteer;
+unsigned testAsideLogged;
 // task-7.15: clock and weather the script holds
 // - set by a time or weather step, until the next one
 bool testClockHeld;
@@ -405,6 +408,34 @@ void TestInputLoad()
     testInputLoaded = true;
 }
 
+// task-7.12: metres to traffic in the lane
+// - vehicles and peds ahead of the body
+// - within half a lane either side
+// - the player and the ridden vehicle skipped
+float TestInputAhead(CPhysical *body)
+{
+    const float RANGE = 25.0f;
+    const float HALF_LANE = 2.0f;
+    const Int16 MAX_FOUND = 16;
+    CEntity *found[MAX_FOUND];
+    Int16 count = 0;
+    CVector position = body->GetPosition();
+    CWorld::FindObjectsInRange(position, RANGE, true, &count, MAX_FOUND, found, false, true, true, false, false);
+    float heading = body->GetHeading();
+    float forwardX = -sinf(heading), forwardY = cosf(heading);
+    float nearest = RANGE;
+    for (int i = 0; i < count; i++) {
+        if (found[i] == body || found[i] == FindPlayerPed())
+            continue;
+        CVector offset = found[i]->GetPosition() - position;
+        float along = offset.x * forwardX + offset.y * forwardY;
+        float across = offset.x * forwardY - offset.y * forwardX;
+        if (along > 0.0f && along < nearest && fabsf(across) < HALF_LANE)
+            nearest = along;
+    }
+    return nearest;
+}
+
 // One line per step, before its input
 // - position, heading and speed of the player or vehicle
 // - camera heading, pad state of the last frame
@@ -470,11 +501,32 @@ void TestInputApply(Port3dsInputState *input)
     else
         *input = testInput.steps[step].input;
     // task-7.11: steering steps follow the player
-    if (step >= 0 && testInput.steps[step].steer && body) {
-        CVector forward = TheCamera.GetForward();
-        Port3dsInputScriptSteer(testInput.steps[step], position.x, position.y, body->GetHeading() * 180.0f / PI,
-                                atan2f(-forward.x, forward.y) * 180.0f / PI, vehicle != NULL, input);
+    // task-7.12: superseded, without pace or side-steps
+    // if (step >= 0 && testInput.steps[step].steer && body) {
+    //     CVector forward = TheCamera.GetForward();
+    //     Port3dsInputScriptSteer(testInput.steps[step], position.x, position.y, body->GetHeading() * 180.0f / PI,
+    //                             atan2f(-forward.x, forward.y) * 180.0f / PI, vehicle != NULL, input);
+    // }
+    bool steering = step >= 0 && testInput.steps[step].steer && body;
+    float aside = Port3dsInputScriptAside(&testSteer, steering, position.x, position.y, elapsed);
+    if (!steering)
+        return;
+    // task-7.12: one line per side-step
+    if (aside != 0.0f && testSteer.asideUntil != testAsideLogged) {
+        testAsideLogged = testSteer.asideUntil;
+        char detail[96];
+        snprintf(detail, sizeof(detail), "t=%u pos=%.1f,%.1f side=%s veh=%d", elapsed, position.x, position.y,
+                 aside > 0.0f ? "left" : "right", vehicle ? (int)vehicle->GetModelIndex() : -1);
+        PortDiagEvent("test input: aside", detail);
     }
+    // On foot it steps aside; a vehicle is left
+    CVector forward = TheCamera.GetForward();
+    Port3dsInputScriptSteer(testInput.steps[step], position.x, position.y, body->GetHeading() * 180.0f / PI,
+                            atan2f(-forward.x, forward.y) * 180.0f / PI, vehicle != NULL, input,
+                            vehicle ? 0.0f : aside);
+    if (vehicle)
+        Port3dsInputScriptPace(true, body->m_vecMoveSpeed.Magnitude() * 50.0f, TestInputAhead(body), aside != 0.0f,
+                               input);
 }
 
 // task-7.13: player heading in degrees, camera behind
