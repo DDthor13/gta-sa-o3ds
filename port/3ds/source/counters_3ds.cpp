@@ -1208,6 +1208,8 @@ struct StageGroup {
 // task-6.52: superseded, 32 stages at most
 // #define STAGE_BIT(stage) (1u << (stage))
 #define STAGE_BIT(stage) (1ull << (stage))
+// task-6.88: every stage needs a mask bit
+typedef char StageBitsFit[PORT_UPDATE_STAGES <= 64 ? 1 : -1];
 // task-6.52: the vis stage and its parts
 #define VIS_STAGE_BITS                                                                                                 \
     (STAGE_BIT(PORT_UPDATE_VISIBLE) | STAGE_BIT(PORT_UPDATE_VIS_PREP) | STAGE_BIT(PORT_UPDATE_VIS_OCCLUDERS) |        \
@@ -1311,7 +1313,7 @@ const char *const STAGE_NAMES[PORT_UPDATE_STAGES] = {"other", "stream", "script"
                                               , "collPed", "collVeh", "collObj", "collTest", "queryPed", "queryVeh",
                                               "queryCam", "queryAudio", "queryOther", "walk", "bound", "entity",
                                               "model", "select", "planes", "cull", "sphere", "box", "triangle", "line", "response",
-                                              "relink", "lineTest", "store", "collEmpty"
+                                              "relink", "lineTest", "linePrims", "store", "collEmpty"
 #endif
 };
 
@@ -1609,6 +1611,8 @@ void WriteUpdateLog(const Totals &t, const char *label = NULL)
     WriteVisLog(t, label);
 #ifdef GTASA_3DS_COLL_PARTS
     WriteCollLog(t, label);
+    // task-6.88: world queries by caller
+    PortCollLinesWrite(t.frames, label);
 #endif
 #ifdef GTASA_3DS_COLL_AB
     WriteAbLog(t, label);
@@ -1689,6 +1693,9 @@ void Snap(const char *label)
     }
     memset(&snapped, 0, sizeof(snapped));
     memset(&snappedLists, 0, sizeof(snappedLists));
+#ifdef GTASA_3DS_COLL_PARTS
+    PortCollLinesSnap();
+#endif
 }
 
 // Close the interval: screen each, log every fifth

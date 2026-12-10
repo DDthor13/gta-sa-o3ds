@@ -51,7 +51,8 @@ target_include_directories(counters_stage_3ds_test PRIVATE stubs ../include ../s
 add_test(NAME counters_stage_3ds COMMAND counters_stage_3ds_test)
 
 # task-6.81: the same checks with the collision parts
-add_executable(counters_coll_3ds_test counters_stage_3ds.cpp ../source/counters_3ds.cpp)
+# task-6.88: with the world query split
+add_executable(counters_coll_3ds_test counters_stage_3ds.cpp ../source/counters_3ds.cpp ../source/coll_lines_3ds.cpp)
 target_compile_features(counters_coll_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(counters_coll_3ds_test PRIVATE GTASA_3DS_COUNTERS=1 GTASA_3DS_UPDATE_STAGES=1
                            GTASA_3DS_RENDER_STAGES=1 GTASA_3DS_DIAGNOSTICS_SCREEN=1 GTASA_3DS_COLL_PARTS=1)

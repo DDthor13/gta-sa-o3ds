@@ -1767,6 +1767,7 @@ bool CCollision::TestLineOfSight(const CColLine &line, const CMatrix &mat, CColM
                                  bool bShootThroughStuff)
 {
     PORT_COLL_SCOPE(PORT_UPDATE_COLL_LINE_TEST);
+    PORT_COLL_TALLY(PORT_COLL_TALLY_LINE_TESTS);
     CCollisionData *pColData = colModel.GetCollisionData();
     if (pColData == NULL)
         return false;
@@ -1779,6 +1780,10 @@ bool CCollision::TestLineOfSight(const CColLine &line, const CMatrix &mat, CColM
 
     if (!TestLineBox(lineTransform, colModel.GetBoundBox()))
         return false;
+    // task-6.88: past the bound box
+    PORT_COLL_TALLY(PORT_COLL_TALLY_LINE_PASSES);
+    PORT_COLL_TALLY_ADD(PORT_COLL_TALLY_LINE_TRIANGLES, pColData->m_nNoOfTriangles);
+    PORT_COLL_BEGIN(prims, PORT_UPDATE_COLL_LINE_PRIMS);
 
     for (int32 i = 0; i < pColData->m_nNoOfSpheres; i++)
     {
@@ -1821,6 +1826,7 @@ bool CCollision::ProcessLineOfSight(const CColLine &line, const CMatrix &mat, CC
                                     float &fCollisionRatio, bool bSeeThroughStuff, bool bShootThroughStuff)
 {
     PORT_COLL_SCOPE(PORT_UPDATE_COLL_LINE_TEST);
+    PORT_COLL_TALLY(PORT_COLL_TALLY_LINE_TESTS);
     static CMatrix matTransform;
     CCollisionData *pColData = colModel.GetCollisionData();
     if (pColData == NULL)
@@ -1832,6 +1838,10 @@ bool CCollision::ProcessLineOfSight(const CColLine &line, const CMatrix &mat, CC
 
     if (!TestLineBox(lineTransform, colModel.GetBoundBox()))
         return false;
+    // task-6.88: past the bound box
+    PORT_COLL_TALLY(PORT_COLL_TALLY_LINE_PASSES);
+    PORT_COLL_TALLY_ADD(PORT_COLL_TALLY_LINE_TRIANGLES, pColData->m_nNoOfTriangles);
+    PORT_COLL_BEGIN(prims, PORT_UPDATE_COLL_LINE_PRIMS);
 
     float fRatio = fCollisionRatio;
 
@@ -2039,6 +2049,7 @@ bool CCollision::ProcessVerticalLine(const CColLine &Line, const CMatrix &mat, C
                                      CStoredCollPoly *pStoredPoly)
 {
     PORT_COLL_SCOPE(PORT_UPDATE_COLL_LINE_TEST);
+    PORT_COLL_TALLY(PORT_COLL_TALLY_LINE_TESTS);
     CCollisionData *pColData = colModel.GetCollisionData();
     if (pColData == NULL)
         return false;
@@ -2064,6 +2075,10 @@ bool CCollision::ProcessVerticalLine(const CColLine &Line, const CMatrix &mat, C
 
     if (!TestLineBox(TempLine, colModel.GetBoundBox()))
         return false;
+    // task-6.88: past the bound box
+    PORT_COLL_TALLY(PORT_COLL_TALLY_LINE_PASSES);
+    PORT_COLL_TALLY_ADD(PORT_COLL_TALLY_LINE_TRIANGLES, pColData->m_nNoOfTriangles);
+    PORT_COLL_BEGIN(prims, PORT_UPDATE_COLL_LINE_PRIMS);
 
     float fRatio = fCollisionRatio;
 

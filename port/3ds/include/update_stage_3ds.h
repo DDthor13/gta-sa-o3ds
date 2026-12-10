@@ -112,6 +112,8 @@ enum PortUpdateStage {
     PORT_UPDATE_COLL_RELINK,
     // A query's line or sphere test of one model
     PORT_UPDATE_COLL_LINE_TEST,
+    // task-6.88: its primitives, past the bound box
+    PORT_UPDATE_COLL_LINE_PRIMS,
     // Collision store calls, timed at every call
     PORT_UPDATE_COLL_STORE,
     // Empty part per timed call: one switch pair's cost
@@ -158,6 +160,11 @@ enum PortCollTally {
     PORT_COLL_TALLY_GRID_APART,
     // Check builds: proved apart, full test touched
     PORT_COLL_TALLY_MISMATCH,
+    // task-6.88: model line tests, past the bound box
+    // - and triangles of the models past it
+    PORT_COLL_TALLY_LINE_TESTS,
+    PORT_COLL_TALLY_LINE_PASSES,
+    PORT_COLL_TALLY_LINE_TRIANGLES,
     PORT_COLL_TALLIES
 };
 #endif
@@ -288,6 +295,24 @@ void PortCollAlwaysLeave(int previous, unsigned long long start);
 void PortCollTests(int test, int count);
 // Check builds: logs a pre-test that disagreed
 void PortCollMismatch(const float *values, int count);
+// task-6.88: world queries by function and caller
+// - outermost queries of the main thread, all timed
+// - written beside the parts; snaps restart it
+int PortCollLinesEnter(const char *query, const void *caller);
+void PortCollLinesLeave(int state);
+void PortCollLinesWrite(unsigned frames, const char *label);
+void PortCollLinesSnap();
+
+class PortCollLinesScope {
+public:
+    PortCollLinesScope(const char *query, const void *caller) : state(PortCollLinesEnter(query, caller)) {}
+    ~PortCollLinesScope() { PortCollLinesLeave(state); }
+
+private:
+    int state;
+    PortCollLinesScope(const PortCollLinesScope &);
+    PortCollLinesScope &operator=(const PortCollLinesScope &);
+};
 
 class PortCollCallScope {
 public:
@@ -333,7 +358,11 @@ private:
 
 // Rest of the enclosing block
 #define PORT_COLL_CALL(caller) PortCollCallScope portCollCall(caller)
-#define PORT_COLL_QUERY() PortCollCallScope portCollCall(-1)
+// task-6.88: superseded, without the caller split
+// #define PORT_COLL_QUERY() PortCollCallScope portCollCall(-1)
+#define PORT_COLL_QUERY()                                                                                              \
+    PortCollLinesScope portCollLines(__FUNCTION__, __builtin_return_address(0));                                       \
+    PortCollCallScope portCollCall(-1)
 #define PORT_COLL_SCOPE(stage) PortCollPartScope portCollScope(stage)
 #define PORT_COLL_ALWAYS(stage) PortCollAlwaysScope portCollAlways(stage)
 // A part to its matching end, or the block's end
