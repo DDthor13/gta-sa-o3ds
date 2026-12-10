@@ -160,6 +160,18 @@ struct Totals {
     unsigned long long stage[PORT_STAGES];
     unsigned long long changes[PORT_CHANGES];
     unsigned long long uniforms;
+    // task-6.70: the same by entity class
+    unsigned classNodes[PORT_ENTITY_CLASSES];
+    unsigned classTimedNodes[PORT_ENTITY_CLASSES];
+    unsigned classTimedDraws[PORT_ENTITY_CLASSES];
+    unsigned long long classStage[PORT_ENTITY_CLASSES][PORT_STAGES];
+    unsigned long long classChanges[PORT_ENTITY_CLASSES][PORT_CHANGES];
+    unsigned long long classUniforms[PORT_ENTITY_CLASSES];
+    // Vehicles' lighting and material setup, inside veh
+    unsigned long long vehicleSetup;
+    // Untimed nodes timed whole, draw-cost-whole
+    unsigned long long classWholeTicks[PORT_ENTITY_CLASSES];
+    unsigned classWholeNodes[PORT_ENTITY_CLASSES];
     // task-6.35: visibility and draw classes
     unsigned long long visibility[VIS_COUNTS];
     unsigned long long classDraws[PORT_ENTITY_CLASSES];
@@ -316,6 +328,11 @@ unsigned long long tickCost;
 const unsigned NODE_SAMPLE = 16;
 unsigned nodeCalls;
 bool nodeTiming;
+// task-6.70: entity class of the timed node
+int nodeClass;
+// Untimed nodes timed whole: switch, this node's start
+bool wholeEnabled;
+unsigned long long wholeStart;
 // Tick reads before the timed node began
 unsigned nodeTickReads;
 // task-6.35: entities drawn this frame
@@ -422,6 +439,19 @@ void Add(Totals &into, const Totals &from)
     into.timedDraws += from.timedDraws;
     for (int i = 0; i < PORT_STAGES; i++)
         into.stage[i] += from.stage[i];
+    for (int k = 0; k < PORT_ENTITY_CLASSES; k++) {
+        into.classNodes[k] += from.classNodes[k];
+        into.classTimedNodes[k] += from.classTimedNodes[k];
+        into.classTimedDraws[k] += from.classTimedDraws[k];
+        for (int i = 0; i < PORT_STAGES; i++)
+            into.classStage[k][i] += from.classStage[k][i];
+        for (int i = 0; i < PORT_CHANGES; i++)
+            into.classChanges[k][i] += from.classChanges[k][i];
+        into.classUniforms[k] += from.classUniforms[k];
+        into.classWholeTicks[k] += from.classWholeTicks[k];
+        into.classWholeNodes[k] += from.classWholeNodes[k];
+    }
+    into.vehicleSetup += from.vehicleSetup;
     for (int i = 0; i < PORT_CHANGES; i++)
         into.changes[i] += from.changes[i];
     into.uniforms += from.uniforms;
@@ -690,8 +720,12 @@ unsigned long long ModelTriangles(const Totals &t)
 void WriteDrawCost(const Totals &t)
 {
     const unsigned long long *s = t.stage;
+    // task-6.70: superseded, unif held the pass
+    // unsigned long long inner = s[PORT_STAGE_LIGHTS] + s[PORT_STAGE_MATRIX] + s[PORT_STAGE_LOOKUP] +
+    //                            s[PORT_STAGE_STATE] + s[PORT_STAGE_UNIFORMS] + s[PORT_STAGE_SUBMIT];
+    unsigned long long uniforms = s[PORT_STAGE_UNIFORMS] + s[PORT_STAGE_PASS];
     unsigned long long inner = s[PORT_STAGE_LIGHTS] + s[PORT_STAGE_MATRIX] + s[PORT_STAGE_LOOKUP] +
-                               s[PORT_STAGE_STATE] + s[PORT_STAGE_UNIFORMS] + s[PORT_STAGE_SUBMIT];
+                               s[PORT_STAGE_STATE] + uniforms + s[PORT_STAGE_SUBMIT];
     unsigned long long other = s[PORT_STAGE_NODE] > inner ? s[PORT_STAGE_NODE] - inner : 0;
     const unsigned long long *c = t.changes;
     // task-6.46: superseded, room for commands and path
@@ -707,7 +741,7 @@ void WriteDrawCost(const Totals &t)
              PerFrame(t, t.nodes), t.timedNodes, t.timedDraws, NsPer(s[PORT_STAGE_NODE], t.timedNodes),
              NsPer(s[PORT_STAGE_LIGHTS], t.timedNodes), NsPer(s[PORT_STAGE_MATRIX], t.timedNodes),
              NsPer(other, t.timedNodes), NsPer(s[PORT_STAGE_LOOKUP], t.timedDraws),
-             NsPer(s[PORT_STAGE_STATE], t.timedDraws), NsPer(s[PORT_STAGE_UNIFORMS], t.timedDraws),
+             NsPer(s[PORT_STAGE_STATE], t.timedDraws), NsPer(uniforms, t.timedDraws),
              NsPer(s[PORT_STAGE_SUBMIT], t.timedDraws), PerFrame(t, StateChanges(t)),
              PerFrame(t, c[PORT_CHANGE_TEXTURE]), PerFrame(t, c[PORT_CHANGE_COMBINER]),
              PerFrame(t, c[PORT_CHANGE_CULL]), PerFrame(t, c[PORT_CHANGE_BLEND]), PerFrame(t, c[PORT_CHANGE_ALPHA]),
@@ -716,6 +750,63 @@ void WriteDrawCost(const Totals &t)
              cmds / 10, cmds % 10, regs / 10, regs % 10, words / 10, words % 10, PerFrame(t, t.directDraws),
              PerFrame(t, c[PORT_CHANGE_HANDOVER]));
     PortDiagReport("draw cost", detail);
+}
+
+// task-6.70: draw cost of one entity class
+// - the draw cost fields, its nodes only
+// - stage: its render stage, us per frame
+// - inNodes: its nodes at the sampled cost; out: the rest
+// - whole: untimed nodes, ns each; then inNodes from it
+// - setup: vehicles' lighting and materials, part of out
+// - written with snaps only
+void WriteClassCost(const Totals &t, const char *label)
+{
+    static const int classes[] = {PORT_ENTITY_DETAIL, PORT_ENTITY_FAR, PORT_ENTITY_VEHICLE, PORT_ENTITY_CHARACTER};
+    static const char *const names[] = {"detail", "far", "veh", "char"};
+    static const int stages[] = {PORT_RENDER_DETAIL, PORT_RENDER_FAR, PORT_RENDER_VEHICLES, PORT_RENDER_CHARACTERS};
+    for (int k = 0; k < 4; k++) {
+        int entityClass = classes[k];
+        const unsigned long long *s = t.classStage[entityClass];
+        const unsigned long long *c = t.classChanges[entityClass];
+        unsigned nodes = t.classTimedNodes[entityClass];
+        unsigned draws = t.classTimedDraws[entityClass];
+        unsigned long long inner = s[PORT_STAGE_LIGHTS] + s[PORT_STAGE_MATRIX] + s[PORT_STAGE_LOOKUP] +
+                                   s[PORT_STAGE_STATE] + s[PORT_STAGE_UNIFORMS] + s[PORT_STAGE_PASS] +
+                                   s[PORT_STAGE_SUBMIT];
+        unsigned long long other = s[PORT_STAGE_NODE] > inner ? s[PORT_STAGE_NODE] - inner : 0;
+        unsigned long long inNodes = nodes ? s[PORT_STAGE_NODE] * t.classNodes[entityClass] / nodes : 0;
+        // Untimed nodes timed whole, when switched on
+        unsigned whole = t.classWholeNodes[entityClass];
+        if (whole)
+            inNodes = t.classWholeTicks[entityClass] * t.classNodes[entityClass] / whole;
+        unsigned long long stage = t.renderStage[stages[k]];
+        // Character nodes hold their skinning
+        if (entityClass == PORT_ENTITY_CHARACTER)
+            stage += t.renderStage[PORT_RENDER_SKIN];
+        unsigned long long changes = 0;
+        for (int i = 0; i < PORT_CHANGES; i++)
+            if (i != PORT_CHANGE_HANDOVER)
+                changes += c[i];
+        char detail[400];
+        int used = snprintf(detail, sizeof(detail), "label=%s ", label);
+        snprintf(detail + used, sizeof(detail) - used,
+                 "n=%u nodes=%lu draws=%lu timed=%u/%u node=%lu lights=%lu matrix=%lu other=%lu lookup=%lu state=%lu "
+                 "unif=%lu pass=%lu submit=%lu changes=%lu tex=%lu comb=%lu buf=%lu uniforms=%lu stage=%lu "
+                 "whole=%lu inNodes=%lu out=%lu setup=%lu",
+                 t.frames, PerFrame(t, t.classNodes[entityClass]), PerFrame(t, t.classDraws[entityClass]), nodes,
+                 draws, NsPer(s[PORT_STAGE_NODE], nodes), NsPer(s[PORT_STAGE_LIGHTS], nodes),
+                 NsPer(s[PORT_STAGE_MATRIX], nodes), NsPer(other, nodes), NsPer(s[PORT_STAGE_LOOKUP], draws),
+                 NsPer(s[PORT_STAGE_STATE], draws), NsPer(s[PORT_STAGE_UNIFORMS], draws),
+                 NsPer(s[PORT_STAGE_PASS], draws), NsPer(s[PORT_STAGE_SUBMIT], draws),
+                 PerFrame(t, changes), PerFrame(t, c[PORT_CHANGE_TEXTURE]), PerFrame(t, c[PORT_CHANGE_COMBINER]),
+                 PerFrame(t, c[PORT_CHANGE_BUFFER]), PerFrame(t, t.classUniforms[entityClass]), PerFrameUs(t, stage),
+                 NsPer(t.classWholeTicks[entityClass], whole), PerFrameUs(t, inNodes),
+                 PerFrameUs(t, stage > inNodes ? stage - inNodes : 0),
+                 PerFrameUs(t, entityClass == PORT_ENTITY_VEHICLE ? t.vehicleSetup : 0));
+        char tag[32];
+        snprintf(tag, sizeof(tag), "draw cost %s snap", names[k]);
+        PortDiagReport(tag, detail);
+    }
 }
 
 // task-6.56: log names of the render stages, in enum order
@@ -881,6 +972,9 @@ void WriteLog(const Totals &t, const char *label = NULL)
     // task-6.29: periodic, batched
     PortDiagReport(label ? "counters snap" : "counters", detail);
     WriteDrawCost(t);
+    // task-6.70: then by entity class, snaps only
+    if (label)
+        WriteClassCost(t, label);
     WriteVisibility(t, label);
     WriteVehicleBands(t, label);
 
@@ -1408,23 +1502,36 @@ void PortCountersDraw(int primitive, unsigned indices, unsigned vertices, bool i
 bool PortCountersNodeBegin()
 {
     sample.totals.nodes++;
+    // task-6.70: nodes and timed nodes by class
+    nodeClass = currentEntity.entityClass;
+    sample.totals.classNodes[nodeClass]++;
     nodeTiming = ++nodeCalls % NODE_SAMPLE == 0;
     if (nodeTiming) {
         sample.totals.timedNodes++;
+        sample.totals.classTimedNodes[nodeClass]++;
         nodeTickReads = tickReads;
     }
+    // task-6.70: sampled nodes carry inner timing
+    wholeStart = wholeEnabled && !nodeTiming ? Tick() : 0;
     return nodeTiming;
 }
 
 // Inner tick reads leave the node total
 void PortCountersNodeEnd(unsigned long long start)
 {
+    if (wholeStart) {
+        unsigned long long ticks = Tick() - wholeStart;
+        sample.totals.classWholeTicks[nodeClass] += ticks > tickCost ? ticks - tickCost : 0;
+        sample.totals.classWholeNodes[nodeClass]++;
+        wholeStart = 0;
+    }
     if (!nodeTiming)
         return;
     unsigned long long ticks = Tick() - start;
     // Start and end reads count as one
     unsigned long long reads = (unsigned long long)(tickReads - nodeTickReads - 1) * tickCost;
     sample.totals.stage[PORT_STAGE_NODE] += ticks > reads ? ticks - reads : 0;
+    sample.totals.classStage[nodeClass][PORT_STAGE_NODE] += ticks > reads ? ticks - reads : 0;
     nodeTiming = false;
 }
 
@@ -1433,25 +1540,35 @@ bool PortCountersTiming()
     return nodeTiming;
 }
 
+void PortCountersSetWholeNodes(bool enabled)
+{
+    wholeEnabled = enabled;
+}
+
 // One tick read per stage leaves it
 unsigned long long PortCountersStage(PortDrawStage stage, unsigned long long start)
 {
     unsigned long long now = Tick();
     unsigned long long ticks = now - start;
     sample.totals.stage[stage] += ticks > tickCost ? ticks - tickCost : 0;
-    if (stage == PORT_STAGE_SUBMIT)
+    sample.totals.classStage[nodeClass][stage] += ticks > tickCost ? ticks - tickCost : 0;
+    if (stage == PORT_STAGE_SUBMIT) {
         sample.totals.timedDraws++;
+        sample.totals.classTimedDraws[nodeClass]++;
+    }
     return now;
 }
 
 void PortCountersChange(PortStateChange change)
 {
     sample.totals.changes[change]++;
+    sample.totals.classChanges[currentEntity.entityClass][change]++;
 }
 
 void PortCountersUniforms(unsigned registers)
 {
     sample.totals.uniforms += registers;
+    sample.totals.classUniforms[currentEntity.entityClass] += registers;
 }
 
 // task-6.46: walk the draw's command headers
@@ -1683,6 +1800,20 @@ void PortVisibilityRenderList(unsigned long mapSum, unsigned long restSum)
     u32 sums[2] = {(u32)mapSum, (u32)restSum};
     FoldList(loggedLists, sums);
     FoldList(snappedLists, sums);
+}
+
+// task-6.70: render part of a frame only
+unsigned long long PortVisibilityVehicleSetupBegin(bool vehicle)
+{
+    return vehicle && sample.open ? Tick() : 0;
+}
+
+void PortVisibilityVehicleSetupEnd(unsigned long long start)
+{
+    if (!start || !sample.open)
+        return;
+    unsigned long long ticks = Tick() - start;
+    sample.totals.vehicleSetup += ticks > tickCost ? ticks - tickCost : 0;
 }
 
 void PortCountersSkin(unsigned vertices)

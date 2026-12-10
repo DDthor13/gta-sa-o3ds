@@ -82,6 +82,10 @@ void PortVisibilityVehicleDistance(float metres, int model, const char *name);
 int PortVisibilityVehiclePart(int part);
 // task-6.72: one frame's render-list checksums
 void PortVisibilityRenderList(unsigned long mapSum, unsigned long restSum);
+// task-6.70: a vehicle's setup time, inside its stage
+// - Begin returns 0 when not a vehicle or not counted
+unsigned long long PortVisibilityVehicleSetupBegin(bool vehicle);
+void PortVisibilityVehicleSetupEnd(unsigned long long start);
 #else
 static inline bool PortVisibilityCounting()
 {
@@ -109,6 +113,11 @@ static inline int PortVisibilityVehiclePart(int)
     return PORT_VEHICLE_OTHER;
 }
 static inline void PortVisibilityRenderList(unsigned long, unsigned long) {}
+static inline unsigned long long PortVisibilityVehicleSetupBegin(bool)
+{
+    return 0;
+}
+static inline void PortVisibilityVehicleSetupEnd(unsigned long long) {}
 #endif
 
 // task-6.79: one part for a block

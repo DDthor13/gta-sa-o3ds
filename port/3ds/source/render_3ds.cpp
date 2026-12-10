@@ -3211,6 +3211,9 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
                mesh.surfaceDiffuse, 0.0f, 0.0f);
     SetUniform(worldUniforms.shading, uniformCache.shading, uniformCache.shadingValid, dayNightBalance, view.fogScale,
                view.fogOffset, 0.0f);
+    // task-6.70: the car terms timed apart
+    if (timing)
+        stage = PortCountersStage(PORT_STAGE_UNIFORMS, stage);
     // task-6.24: car env map and specular
     ApplyPass(lit && mesh.directionals);
     if (RENDER_DEBUG) {
@@ -3257,8 +3260,11 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         }
     }
 
+    // task-6.70: superseded, the pass apart
+    // if (timing)
+    //     stage = PortCountersStage(PORT_STAGE_UNIFORMS, stage);
     if (timing)
-        stage = PortCountersStage(PORT_STAGE_UNIFORMS, stage);
+        stage = PortCountersStage(PORT_STAGE_PASS, stage);
 
     // task-6.46: the direct path, citro3d bypassed
     if (direct.active) {

@@ -84,6 +84,8 @@ bool PortTestFlushExplicitRequested();
 bool PortTestGrassPerPlantRequested();
 bool PortTestGrassGroupedRequested();
 bool PortTestStreamLegacyRequested();
+// task-6.70: untimed nodes timed whole
+bool PortTestDrawCostWholeRequested();
 int PortReadDrawDistanceFile(char *text, unsigned size);
 int PortReadVehicleLodFile(char *text, unsigned size);
 bool PortTestVehicleFarWheelsRequested();
@@ -1001,6 +1003,11 @@ int main(int, char **)
     if (streamLegacy)
         PortDiagEvent("test switch", "stream legacy");
     PortStreamSetLegacy(streamLegacy);
+    // task-6.70: draw cost lines from whole nodes
+    bool drawCostWhole = PortTestDrawCostWholeRequested();
+    if (drawCostWhole)
+        PortDiagEvent("test switch", "draw cost whole");
+    PortCountersSetWholeNodes(drawCostWhole);
     // task-8.7: optional draw distance scale
     char drawDistanceFile[32];
     bool drawDistanceFound = PortReadDrawDistanceFile(drawDistanceFile, sizeof(drawDistanceFile)) >= 0;
