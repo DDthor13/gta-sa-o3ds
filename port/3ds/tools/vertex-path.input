@@ -7,12 +7,13 @@
 # at 22:00. At each, one change per 4 s snap after 1.5 s settling, then
 # back: PLACE.base1, attr4, attr3, attr2 (fields fetched, the rest
 # fixed), copy (vertices and indices copied as they are), pack2 (copy at
-# 20 bytes, 2 fields), vram (copy in VRAM), index8, list (on the copy),
-# cull1 (all back faces), cull2 (none), clip (no triangle rasterised),
-# clip200 (clip, each draw twice), tris200, tris50 (each draw twice, half
-# of it), mlod1000 (after 4 s for streaming), then parts on: pbase,
-# pmlod1000; base2. The base is the default detail scale, mlod 650.
+# 20 bytes, 2 fields), index8, list (on the copy), cull1 (all back
+# faces), cull2 (none), clip (no triangle rasterised), clip200 (clip,
+# each draw twice), tris200, tris50 (each draw twice, half of it),
+# mlod1000 (after 4 s for streaming), then parts on: pbase, pmlod1000;
+# base2. The base is the default detail scale, mlod 650.
 # Settle 8 s after a warp, traffic cleared then. Ends with quit.
+# No vram step: the title maps VRAM read-only; a processor write faults.
 0      -
 10     parts 0
 20     weather 1   # start street, facing south
@@ -40,10 +41,6 @@
 37130  snap -
 41130  snap ls.pack2
 41140  vpath attr 5
-41150  vpath vram 1
-42650  snap -
-46650  snap ls.vram
-46660  vpath vram 0
 46670  vpath index 8
 48170  snap -
 52170  snap ls.index8
@@ -116,10 +113,6 @@
 152510 snap -
 156510 snap sf.pack2
 156520 vpath attr 5
-156530 vpath vram 1
-158030 snap -
-162030 snap sf.vram
-162040 vpath vram 0
 162050 vpath index 8
 163550 snap -
 167550 snap sf.index8
@@ -192,10 +185,6 @@
 267890 snap -
 271890 snap lv.pack2
 271900 vpath attr 5
-271910 vpath vram 1
-273410 snap -
-277410 snap lv.vram
-277420 vpath vram 0
 277430 vpath index 8
 278930 snap -
 282930 snap lv.index8

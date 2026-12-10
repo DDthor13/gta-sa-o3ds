@@ -2541,6 +2541,10 @@ def read_script(path):
             continue
         if not low <= len(fields) <= high:
             raise ConfigError(f"script line {number} has {len(fields)} fields; the game takes {low} to {high}")
+        if len(fields) >= 4 and fields[1].lower() == b"vpath" and fields[2].lower() == b"vram" and fields[3] != b"0":
+            argument = fields[3].decode("utf-8", "replace")
+            raise ConfigError(f"script line {number} has 'vpath vram {argument}': the title maps VRAM read-only and "
+                              "the step faults on the console")
         label = None
         if len(fields) >= 3 and fields[1].lower() == b"snap" and fields[2] != b"-":
             label = fields[2]
