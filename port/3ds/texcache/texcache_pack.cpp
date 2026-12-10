@@ -184,6 +184,7 @@ void WriteHeader(const PackHeader &header, uint8_t *output)
     Write32(output + 48, SECTION_BYTES);
     Write32(output + 52, SLOT_BYTES);
     Write32(output + 56, header.flags);
+    Write32(output + 60, header.encoders);
     Write32(output + 124, TableCrc(output, 124));
 }
 
@@ -209,6 +210,7 @@ int ReadHeader(const uint8_t *data, size_t bytes, PackHeader *header)
     header->slotTableSector = Read32(data + 40);
     header->dataSector = Read32(data + 44);
     header->flags = Read32(data + 56);
+    header->encoders = Read32(data + 60);
     if (header->formatMajor != FORMAT_MAJOR)
         return ERR_VERSION;
     if (Read16(data + 14) != HEADER_BYTES || Read32(data + 24) != SECTOR_BYTES || Read32(data + 48) != SECTION_BYTES ||

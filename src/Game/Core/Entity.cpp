@@ -75,6 +75,7 @@ inline void UpdateClumpDNColours(RpClump *pClump, RwBool bForce)
 #include "ModelIds.h"
 #ifdef PLATFORM_3DS
 #include "visibility_3ds.h"
+#include "repeatable_3ds.h"
 #endif
 
 // RenderWare's UV animation and MatFX plugins
@@ -87,6 +88,24 @@ inline void UpdateClumpDNColours(RpClump *pClump, RwBool bForce)
 #define PORT_UPDATE_COUNT(count)
 #define PORT_VIS_SCOPE(stage)
 #define PORT_VIS_SCOPE_ALWAYS(stage)
+#endif
+
+#ifdef PLATFORM_3DS
+// task-6.93: seed and phase source of an entity
+// - the address, which moves with the heap layout
+// - a repeatable run uses the model and position
+static s_native EntityKey(CEntity *entity)
+{
+    if (PortRepeatable())
+    {
+        const CVector &pos = entity->GetPosition();
+        return PortRepeatableKey(pos.x, pos.y, pos.z, (unsigned int)entity->m_nModelIndex);
+    }
+    return (s_native)entity;
+}
+#define ENTITY_KEY(entity) EntityKey(entity)
+#else
+#define ENTITY_KEY(entity) ((s_native)(entity))
 #endif
 
 CEntity::CEntity()
@@ -264,7 +283,8 @@ void CEntity::CreateEffects()
                 uint32 day = CClock::GetGameClockDays();
                 if (ee.openTime > ee.shutTime && CClock::GetGameClockHours() < ee.shutTime)
                     day--;
-                CGeneral::SetRandomSeed(day + (s_native)this);
+                // task-6.93: superseded CGeneral::SetRandomSeed(day + (s_native)this);
+                CGeneral::SetRandomSeed(day + ENTITY_KEY(this));
             }
 
             int32 eeIndex = CEntryExitManager::AddOne(
@@ -1330,11 +1350,17 @@ void CEntity::ModifyMatrixForTreeInWind()
         if (CWeather::Wind < 0.5f)
         {
             if (CWeather::Wind < 0.2f)
+                // task-6.93: superseded, the address in the phase
+                // pRwMatrix->at.x =
+                //     CMaths::Sin(((CTimer::GetTimeInMilliseconds() + (s_native)this) & 4095) * (6.28f / 4096.0f)) * 0.005f;
                 pRwMatrix->at.x =
-                    CMaths::Sin(((CTimer::GetTimeInMilliseconds() + (s_native)this) & 4095) * (6.28f / 4096.0f)) * 0.005f;
+                    CMaths::Sin(((CTimer::GetTimeInMilliseconds() + ENTITY_KEY(this)) & 4095) * (6.28f / 4096.0f)) * 0.005f;
             else
+                // task-6.93: superseded, the address in the phase
+                // pRwMatrix->at.x =
+                //     CMaths::Sin(((CTimer::GetTimeInMilliseconds() + (s_native)this) & 4095) * (6.28f / 4096.0f)) * 0.008f;
                 pRwMatrix->at.x =
-                    CMaths::Sin(((CTimer::GetTimeInMilliseconds() + (s_native)this) & 4095) * (6.28f / 4096.0f)) * 0.008f;
+                    CMaths::Sin(((CTimer::GetTimeInMilliseconds() + ENTITY_KEY(this)) & 4095) * (6.28f / 4096.0f)) * 0.008f;
         }
         else
         {

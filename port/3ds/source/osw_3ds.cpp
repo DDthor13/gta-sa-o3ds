@@ -16,6 +16,7 @@
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "draw_distance_3ds.h"
+#include "gamma_3ds.h"
 #include "vehicle_lod_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "grass_3ds.h"
@@ -27,6 +28,7 @@
 #include "render_3ds.h"
 #include "stream_counters_3ds.h"
 #include "repeatable_3ds.h"
+#include "texcache_generate_3ds.h"
 #include "Audio/AudioEngine.h"
 #include "Audio/AEStreamingChannel.h"
 #include "Animation/CutsceneMgr.h"
@@ -100,6 +102,8 @@ void PortEtc1Bench();
 bool PortTestDrawCitro3dRequested();
 bool PortTestDrawCompareRequested();
 void PortRenderSetDirectDraws(bool enabled);
+// task-6.97: world program before wheel sets
+void PortRenderSetWorldApart(bool apart);
 // task-6.69: Im2D path switches
 bool PortTestIm2DImmediateRequested();
 bool PortTestIm2DCompareRequested();
@@ -876,7 +880,9 @@ const char *PortControlName(e_ControllerAction action, Int32 joyButton)
 CGamma::CGamma() {}
 CGamma::~CGamma() {}
 void CGamma::init() { m_field0 = 0; }
-void CGamma::setGamma(float, bool) {}
+// task-6.101: superseded, the setting had no effect
+// void CGamma::setGamma(float, bool) {}
+void CGamma::setGamma(float fGamma, bool bApply) { PortGammaSet(fGamma, bApply); }
 
 CJoySticks::CJoySticks()
 {
@@ -1248,6 +1254,11 @@ int main(int, char **)
         PortHeapGrantHalt();
         return 1;
     }
+    // task-6.12: the cache is complete before the pools
+    if (!PortTexCacheGenerate()) {
+        PortDiagEvent("clean exit", "Home");
+        return 0;
+    }
     PortMemoryInit();
     if (!PortSelectDataDirectory(NULL, NULL)) {
         PortDiagEvent("startup failed", "data directory");
@@ -1340,6 +1351,8 @@ int main(int, char **)
     if (wheelsApart)
         PortDiagEvent("test switch", "vehicle wheels apart");
     PortVehicleLodSetWheelSets(!wheelsApart);
+    // task-6.97: and the world program before them
+    PortRenderSetWorldApart(wheelsApart);
     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR) {
         PortDiagFailure("startup initialize", "rsINITIALIZE", 0);
         return 1;

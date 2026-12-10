@@ -24,6 +24,7 @@
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
 #include "texcache_3ds.h"
+#include "texcache_generate_3ds.h"
 #include "texcache_reader_3ds.h"
 #include "Renderer/Streaming.h"
 
@@ -32,7 +33,9 @@ bool PortTestTexCacheOffRequested();
 
 namespace {
 
-const char CACHE_PATH[] = "sdmc:/3ds/gtasa/texcache/textures.cache";
+// task-6.12: superseded, the path follows the test switch
+// const char CACHE_PATH[] = "sdmc:/3ds/gtasa/texcache/textures.cache";
+const char CACHE_PATH_LONGEST[] = "sdmc:/3ds/gtasa/texcache/textures.cache";
 const char DATA_PREFIX[] = "sdmc:/3ds/gtasa/";
 const unsigned MAX_REPORTS = 64;
 // task-6.29: superseded 5 s progress
@@ -41,7 +44,7 @@ const u64 PROGRESS_INTERVAL_MS = 10000;
 const uint32_t MAX_SECTIONS = 4096;
 
 // ms_files keeps the image name
-typedef char CachePathFits[sizeof(CACHE_PATH) <= sizeof(((CStreamingFile *)0)->m_name) ? 1 : -1]
+typedef char CachePathFits[sizeof(CACHE_PATH_LONGEST) <= sizeof(((CStreamingFile *)0)->m_name) ? 1 : -1]
     __attribute__((unused));
 
 bool tablesTried;
@@ -249,10 +252,10 @@ bool LoadTables()
         PortDiagEvent("texcache unavailable", "texcache-off switch; textures decode");
         return false;
     }
-    FILE *file = fopen(CACHE_PATH, "rb");
+    FILE *file = fopen(PortTexCachePath(), "rb");
     if (!file) {
         char detail[96];
-        snprintf(detail, sizeof(detail), "%s errno=%d", CACHE_PATH, errno);
+        snprintf(detail, sizeof(detail), "%s errno=%d", PortTexCachePath(), errno);
         PortDiagEvent("texcache unavailable", detail);
         return false;
     }
@@ -265,7 +268,7 @@ bool LoadTables()
         fclose(file);
         FreeTables();
         char detail[96];
-        snprintf(detail, sizeof(detail), "%s: %s", CACHE_PATH, TexCache::StatusText(status));
+        snprintf(detail, sizeof(detail), "%s: %s", PortTexCachePath(), TexCache::StatusText(status));
         PortDiagEvent("texcache unavailable", detail);
         return false;
     }
@@ -308,7 +311,7 @@ RwStream *OpenCachedTxd(const char *path)
         LooseFallback(relative, "unusable entry");
         return NULL;
     }
-    RwStream *stream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, CACHE_PATH);
+    RwStream *stream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, PortTexCachePath());
     if (!stream) {
         LooseFallback(relative, "cache open failed");
         return NULL;
@@ -336,7 +339,7 @@ void PortTexCacheOpen()
     if (imageTried || !LoadTables())
         return;
     imageTried = true;
-    int32_t image = CStreaming::AddImageToList(CACHE_PATH, false);
+    int32_t image = CStreaming::AddImageToList(PortTexCachePath(), false);
     // Slot 0 is gta3.img, so 0 means full
     if (image <= 0) {
         PortDiagEvent("texcache image unavailable", "no free streaming image; IMG dictionaries decode");

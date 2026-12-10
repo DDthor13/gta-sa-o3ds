@@ -171,10 +171,12 @@ target_include_directories(gtasa_vorbis PRIVATE ${VORBIS_DIR}/lib)
 target_compile_definitions(gtasa_vorbis PRIVATE HAVE_ALLOCA_H)
 
 # One shader binary: entry 0 Im2D, entry 1 world, entry 2 kept grass
+# task-6.97: entry 3 the world before wheel sets
 set(SHADER_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/source/im2d.v.pica
   ${CMAKE_CURRENT_SOURCE_DIR}/source/world.v.pica
-  ${CMAKE_CURRENT_SOURCE_DIR}/source/grass.v.pica)
+  ${CMAKE_CURRENT_SOURCE_DIR}/source/grass.v.pica
+  ${CMAKE_CURRENT_SOURCE_DIR}/source/world_apart.v.pica)
 set(SHADER_SHBIN ${CMAKE_CURRENT_BINARY_DIR}/shaders.shbin)
 set(SHADER_ASM ${CMAKE_CURRENT_BINARY_DIR}/shaders_shbin.s)
 set(SHADER_HEADER ${CMAKE_CURRENT_BINARY_DIR}/shaders_shbin.h)
@@ -215,6 +217,7 @@ set(PLATFORM_GAME_SOURCES
   source/skin_queue_3ds.cpp
   source/grass_3ds.cpp
   source/texcache_reader_3ds.cpp
+  source/texcache_generate_3ds.cpp
   source/vehicle_pipe_3ds.cpp
   source/matfx_3ds.cpp
   ${LINUX_PORT}/renderer/pipes/CustomCarEnvMapPipeline.cpp
@@ -226,6 +229,7 @@ set(PLATFORM_GAME_SOURCES
 add_library(gtasa_texcache OBJECT
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/texcache_convert.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/texcache_pack.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/texcache/texcache_generate.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/etc1_fast.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/geocache.cpp
   ${ROOT}/thirdparty/rg_etc1/rg_etc1.cpp)
@@ -235,6 +239,7 @@ target_include_directories(gtasa_texcache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/te
 add_library(gtasa_platform OBJECT
   ${PLATFORM_GAME_SOURCES}
   source/gpu_release_3ds.cpp
+  source/gamma_3ds.cpp
   source/counters_3ds.cpp
   source/threads_3ds.cpp
   source/draw_distance_3ds.cpp

@@ -89,6 +89,7 @@
   faults                         0
   failure lines suppressed       no
   warnings (file open, errno 2)  0
+  fault dumps                    absent (no dumps directory)
 
 -- Switches --
   test switch etc1 bench  set

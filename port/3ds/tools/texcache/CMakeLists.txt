@@ -10,6 +10,7 @@ endif()
 add_library(gtasa_texcache STATIC
   ${ROOT}/port/3ds/texcache/texcache_convert.cpp
   ${ROOT}/port/3ds/texcache/texcache_pack.cpp
+  ${ROOT}/port/3ds/texcache/texcache_generate.cpp
   ${ROOT}/port/3ds/texcache/etc1_fast.cpp
   ${ROOT}/port/3ds/texcache/geocache.cpp
   ${ROOT}/thirdparty/rg_etc1/rg_etc1.cpp)

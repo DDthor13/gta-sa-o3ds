@@ -27,6 +27,21 @@ int main()
     CHECK(PortRepeatableSeed(0) != PortRepeatableSeed(1));
     CHECK(PortRepeatableSeed(1) != PortRepeatableSeed(2));
 
+    // task-6.93: an entity key follows the model and place, not an address
+    CHECK(PortRepeatableKey(10.0f, 20.0f, 3.0f, 700) == PortRepeatableKey(10.0f, 20.0f, 3.0f, 700));
+    CHECK(PortRepeatableKey(10.0f, 20.0f, 3.0f, 700) != PortRepeatableKey(10.0f, 20.0f, 3.0f, 701));
+    CHECK(PortRepeatableKey(10.0f, 20.0f, 3.0f, 700) != PortRepeatableKey(10.5f, 20.0f, 3.0f, 700));
+    CHECK(PortRepeatableKey(10.0f, 20.0f, 3.0f, 700) != PortRepeatableKey(10.0f, 21.0f, 3.0f, 700));
+    CHECK(PortRepeatableKey(10.0f, 20.0f, 3.0f, 700) != PortRepeatableKey(10.0f, 20.0f, 4.0f, 700));
+
+    // task-6.93: an address key is the order the addresses were first seen
+    char things[4];
+    CHECK(PortRepeatableAddressKey(&things[2]) == PortRepeatableSeed(1));
+    CHECK(PortRepeatableAddressKey(&things[0]) == PortRepeatableSeed(2));
+    CHECK(PortRepeatableAddressKey(&things[2]) == PortRepeatableSeed(1));
+    CHECK(PortRepeatableAddressKey(&things[3]) == PortRepeatableSeed(3));
+    CHECK(PortRepeatableAddressKey(&things[0]) == PortRepeatableSeed(2));
+
     CHECK(PORT_REPEATABLE_FPS == 30);
     return failures ? 1 : 0;
 }

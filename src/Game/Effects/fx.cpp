@@ -14,6 +14,9 @@
 #include "../Vehicles/Vehicle.h"
 #include "../ModelInfo/VehicleModelInfo.h"
 #include "../Renderer/weather.h"
+#ifdef PLATFORM_3DS
+#include "repeatable_3ds.h"
+#endif
 #include <stdlib.h>
 
 // how far back along this frame's move the i-th of n particles goes, as AddSparks, AddWheelSand and AddWheelDust write
@@ -1016,6 +1019,11 @@ int32 FxParticlesThisFrame(int32 countPerFrame, const void *pOwner)
     // wrapped at 2^32 ms (49.7 days, which a save carries on), and as an int32 that could be about 100 million
     // particles, a frozen frame
     UInt32 offset = (UInt32)(((u_native)pOwner >> 4) % FX_FRAME_MS);
+#ifdef PLATFORM_3DS
+    // task-6.93: repeatable runs, not the heap address
+    if (PortRepeatable())
+        offset = (UInt32)((PortRepeatableAddressKey(pOwner) >> 4) % FX_FRAME_MS);
+#endif
     Int64 phase = (CTimer::GetPreviousTimeInMilliseconds() + offset) % FX_FRAME_MS;
     Int64 elapsed = (Int32)(CTimer::GetTimeInMilliseconds() - CTimer::GetPreviousTimeInMilliseconds());
     return (int32)((phase + elapsed) * countPerFrame / FX_FRAME_MS - phase * countPerFrame / FX_FRAME_MS);

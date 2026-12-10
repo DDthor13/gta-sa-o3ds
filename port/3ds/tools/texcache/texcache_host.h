@@ -17,6 +17,8 @@ struct Options {
     std::vector<std::string> only;
     unsigned jobs = 0;
     bool rebuild = false;
+    // task-6.12: ETC1 setting, TexCache::Encoder
+    int encoder = 0;
     FILE *log = stdout;
 };
 
@@ -38,6 +40,7 @@ struct Summary {
     unsigned unsupported = 0;
     unsigned textures = 0;
     unsigned threads = 0;
+    int encoder = 0;
     uint64_t cacheBytes = 0;
     uint32_t largestEntrySectors = 0;
     std::string largestEntry;
@@ -53,6 +56,14 @@ int Dump(const std::string &gameDirectory, const std::string &cacheDirectory, co
          const std::string &entry, const std::string &pngDirectory);
 
 bool WritePng(const std::string &path, const uint8_t *rgba, unsigned width, unsigned height);
+
+// task-6.12: the console generator's decision, read only
+int Plan(const std::string &gameDirectory, const std::string &cacheDirectory, FILE *log);
+
+// task-6.12: each committed entry against a fresh conversion
+// - at the encoder setting its slot records
+// - 0 when every committed entry is identical
+int Verify(const std::string &gameDirectory, const std::string &cacheFile, unsigned jobs, FILE *log);
 
 }  // namespace TexCacheHost
 
