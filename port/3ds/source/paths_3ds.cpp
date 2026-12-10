@@ -50,6 +50,8 @@ const char VEHICLE_FAR_WHEELS_MARKER[] = "sdmc:/3ds/gtasa/user/vehicle-far-wheel
 const char MEMORY_CAPS_FILE[] = "sdmc:/3ds/gtasa/user/memory-caps";
 // task-6.86: ETC1 encoder benchmark before the game
 const char ETC1_BENCH_MARKER[] = "sdmc:/3ds/gtasa/user/etc1-bench";
+// task-8.16: fixed seeds and frame step
+const char REPEATABLE_MARKER[] = "sdmc:/3ds/gtasa/user/repeatable";
 // task-6.34: CD-order, unbounded streaming for comparison
 const char STREAM_LEGACY_MARKER[] = "sdmc:/3ds/gtasa/user/stream-legacy";
 // task-6.84: start as if no texture cache
@@ -372,6 +374,12 @@ bool PortTestVehicleFarWheelsRequested()
 bool PortTestGrassKeptRequested()
 {
     return access(GRASS_KEPT_MARKER, F_OK) == 0;
+}
+
+// task-8.16: fixed seeds and frame step
+bool PortTestRepeatableRequested()
+{
+    return access(REPEATABLE_MARKER, F_OK) == 0;
 }
 
 // task-8.7: bytes read, -1 when absent
