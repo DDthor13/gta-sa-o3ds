@@ -52,6 +52,8 @@ const char MEMORY_CAPS_FILE[] = "sdmc:/3ds/gtasa/user/memory-caps";
 const char ETC1_BENCH_MARKER[] = "sdmc:/3ds/gtasa/user/etc1-bench";
 // task-8.16: fixed seeds and frame step
 const char REPEATABLE_MARKER[] = "sdmc:/3ds/gtasa/user/repeatable";
+// task-6.91: the PC's vendor logos before the title
+const char PC_LOGOS_MARKER[] = "sdmc:/3ds/gtasa/user/pc-logos";
 // task-6.34: CD-order, unbounded streaming for comparison
 const char STREAM_LEGACY_MARKER[] = "sdmc:/3ds/gtasa/user/stream-legacy";
 // task-6.84: start as if no texture cache
@@ -380,6 +382,12 @@ bool PortTestGrassKeptRequested()
 bool PortTestRepeatableRequested()
 {
     return access(REPEATABLE_MARKER, F_OK) == 0;
+}
+
+// task-6.91: the PC's vendor logos before the title
+bool PortPcLogosRequested()
+{
+    return access(PC_LOGOS_MARKER, F_OK) == 0;
 }
 
 // task-8.7: bytes read, -1 when absent

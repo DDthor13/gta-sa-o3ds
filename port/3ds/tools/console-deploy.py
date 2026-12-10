@@ -124,6 +124,7 @@ SWITCHES = {
     "etc1-bench": ("marker", "times the ETC1 encoders on a gta3.img sample before the game"),
     "stream-legacy": ("marker", "streams in CD order without a frame budget"),
     "repeatable": ("marker", "fixed seeds, frame step and streaming; scripted snaps freeze the game"),
+    "pc-logos": ("marker", "shows the PC's two vendor logos before the title, as the PC game does"),
     "skin-inline": ("marker", "skins on the main thread, no core 2 worker"),
     "skin-verify": ("marker", "checks each skin job against inline skinning"),
     "skin-join-draw": ("marker", "joins skin jobs at each draw, not at submission"),

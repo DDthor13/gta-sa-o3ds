@@ -47,6 +47,10 @@ labelled snap of an input script waits until no model is requested, then
 freezes the game for 150 frames so that --capture-on 'snap: \S+ ' captures
 the same picture whenever the capture lands in the freeze.
 
+--pc-logos places the pc-logos marker (--sd-file pc-logos=): the game shows
+the PC's two vendor logos before the title, as the PC game does, about 22 s
+more to the menu; without it the game opens on the title.
+
 Up to three runs execute at once, one per slot. A run takes the first free slot
 and fails with "holds the lock" when none is free; --wait-lock SECONDS waits for
 a slot that long instead, in arrival order: a waiting run registers a ticket
@@ -1175,6 +1179,9 @@ def parse_args():
     parser.add_argument("--repeatable", action="store_true",
                         help="place the repeatable marker for this run: fixed seeds, game step and streaming, "
                              "and scripted snaps that wait, then freeze the game")
+    # task-6.91: marker for the PC's vendor logos
+    parser.add_argument("--pc-logos", action="store_true",
+                        help="place the pc-logos marker for this run: the PC's two vendor logos before the title")
     parser.add_argument("--wait-lock", type=float, default=0, metavar="SECONDS",
                         help="wait up to this long for a free emulator slot instead of failing")
     parser.add_argument("--slot", type=int, choices=range(SLOT_COUNT), metavar="N",
@@ -1185,6 +1192,9 @@ def parse_args():
     # task-8.16: --repeatable is --sd-file repeatable=
     if options.repeatable and "repeatable" not in [name for name, _ in options.sd_files]:
         options.sd_files.append(("repeatable", None))
+    # task-6.91: --pc-logos is --sd-file pc-logos=
+    if options.pc_logos and "pc-logos" not in [name for name, _ in options.sd_files]:
+        options.sd_files.append(("pc-logos", None))
     names = [name for name, _ in options.sd_files]
     if len(set(names)) != len(names):
         parser.error("--sd-file names must be distinct")

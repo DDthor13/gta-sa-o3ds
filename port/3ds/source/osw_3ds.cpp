@@ -89,6 +89,8 @@ bool PortTestGrassGroupedRequested();
 bool PortTestGrassKeptRequested();
 bool PortTestStreamLegacyRequested();
 bool PortTestRepeatableRequested();
+// task-6.91: the PC's two vendor logos
+bool PortPcLogosRequested();
 int PortReadDrawDistanceFile(char *text, unsigned size);
 int PortReadVehicleLodFile(char *text, unsigned size);
 bool PortTestVehicleFarWheelsRequested();
@@ -1151,6 +1153,11 @@ int main(int, char **)
     if (repeatable)
         PortDiagEvent("test switch", "repeatable");
     PortRepeatableSet(repeatable);
+    // task-6.91: vendor logos only with the marker
+    // - decision-22
+    bool pcLogos = PortPcLogosRequested();
+    if (pcLogos)
+        PortDiagEvent("test switch", "pc logos");
     // task-8.7: optional draw distance scale
     char drawDistanceFile[32];
     bool drawDistanceFound = PortReadDrawDistanceFile(drawDistanceFile, sizeof(drawDistanceFile)) >= 0;
@@ -1221,20 +1228,24 @@ int main(int, char **)
 
             switch (gGameState) {
             case GS_START_UP:
-                PortStartupMark("logo 1 splashes");
-                CLoadingScreen::LoadSplashes(true, false);
-                PortStartupMark("logo 1 fades");
-                CLoadingScreen::Init(true, true);
-                CLoadingScreen::DoPCTitleFadeIn();
-                CLoadingScreen::DoPCTitleFadeOut();
-                CLoadingScreen::Shutdown(false);
-                PortStartupMark("logo 2 splashes");
-                CLoadingScreen::LoadSplashes(true, true);
-                PortStartupMark("logo 2 fades");
-                CLoadingScreen::Init(true, true);
-                CLoadingScreen::DoPCTitleFadeIn();
-                CLoadingScreen::DoPCTitleFadeOut();
-                CLoadingScreen::Shutdown(false);
+                // task-6.91: the logos only with pc-logos
+                // - decision-22; the title loads loadscs.txd
+                if (pcLogos) {
+                    PortStartupMark("logo 1 splashes");
+                    CLoadingScreen::LoadSplashes(true, false);
+                    PortStartupMark("logo 1 fades");
+                    CLoadingScreen::Init(true, true);
+                    CLoadingScreen::DoPCTitleFadeIn();
+                    CLoadingScreen::DoPCTitleFadeOut();
+                    CLoadingScreen::Shutdown(false);
+                    PortStartupMark("logo 2 splashes");
+                    CLoadingScreen::LoadSplashes(true, true);
+                    PortStartupMark("logo 2 fades");
+                    CLoadingScreen::Init(true, true);
+                    CLoadingScreen::DoPCTitleFadeIn();
+                    CLoadingScreen::DoPCTitleFadeOut();
+                    CLoadingScreen::Shutdown(false);
+                }
                 PortStartupMark("movie states");
                 gGameState = GS_INIT_LOGO_MPEG;
                 break;

@@ -15,6 +15,11 @@ enum PortStartupWait {
     PORT_STARTUP_WAITS
 };
 
+// task-6.91: in every build
+// Logo and title fades end once a button is pressed
+// - true from the press on, for every later fade
+bool PortSplashSkip();
+
 #ifdef GTASA_3DS_COUNTERS
 // stage: what runs from here; NULL continues the last
 void PortStartupMark(const char *stage);

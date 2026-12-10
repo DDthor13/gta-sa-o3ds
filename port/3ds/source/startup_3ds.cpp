@@ -7,6 +7,25 @@
 
 #include "diagnostics_3ds.h"
 
+namespace {
+
+// task-6.91: buttons that skip the fades; not the touch screen
+const u32 SPLASH_SKIP_KEYS = KEY_A | KEY_B | KEY_X | KEY_Y | KEY_L | KEY_R | KEY_ZL | KEY_ZR | KEY_START |
+                             KEY_SELECT | KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT;
+
+bool splashSkip;
+
+}  // namespace
+
+bool PortSplashSkip()
+{
+    if (splashSkip)
+        return true;
+    hidScanInput();
+    splashSkip = (hidKeysDown() & SPLASH_SKIP_KEYS) != 0;
+    return splashSkip;
+}
+
 #ifdef GTASA_3DS_COUNTERS
 
 // task-6.91: card calls timed through the linker
@@ -36,14 +55,16 @@ namespace {
 
 // Main thread, then every other thread
 enum Side { SIDE_MAIN, SIDE_OTHER, SIDES };
-// Other: closes, sizes, directories
-enum Call { CALL_READ, CALL_WRITE, CALL_OPEN, CALL_OTHER, CALLS };
+// Directories: opens, reads and closes
+enum Call { CALL_READ, CALL_WRITE, CALL_OPEN, CALL_CLOSE, CALL_SIZE, CALL_DIR, CALLS };
 
 // Running totals since the first stage
 struct Totals {
     unsigned long long count[SIDES][CALLS];
     unsigned long long bytes[SIDES][CALLS];
     unsigned long long ticks[SIDES][CALLS];
+    // File opens that failed, main thread
+    unsigned long long failedOpens;
     unsigned long long waitCount[PORT_STARTUP_WAITS];
     unsigned long long waitTicks[PORT_STARTUP_WAITS];
 };
@@ -79,7 +100,7 @@ bool MainThread()
     return threadGetCurrent() == NULL;
 }
 
-void Count(Call call, unsigned long long bytes, unsigned long long start)
+void Count(Call call, unsigned long long bytes, unsigned long long start, bool failed = false)
 {
     unsigned long long ticks = svcGetSystemTick() - start;
     int side = MainThread() ? SIDE_MAIN : SIDE_OTHER;
@@ -87,6 +108,8 @@ void Count(Call call, unsigned long long bytes, unsigned long long start)
     totals.count[side][call]++;
     totals.bytes[side][call] += bytes;
     totals.ticks[side][call] += ticks;
+    if (failed && side == SIDE_MAIN)
+        totals.failedOpens++;
     LightLock_Unlock(&lock);
 }
 
@@ -98,6 +121,7 @@ void Subtract(Totals &into, const Totals &now, const Totals &before)
             into.bytes[s][c] = now.bytes[s][c] - before.bytes[s][c];
             into.ticks[s][c] = now.ticks[s][c] - before.ticks[s][c];
         }
+    into.failedOpens = now.failedOpens - before.failedOpens;
     for (int w = 0; w < PORT_STARTUP_WAITS; w++) {
         into.waitCount[w] = now.waitCount[w] - before.waitCount[w];
         into.waitTicks[w] = now.waitTicks[w] - before.waitTicks[w];
@@ -112,6 +136,7 @@ void AddTotals(Totals &into, const Totals &from)
             into.bytes[s][c] += from.bytes[s][c];
             into.ticks[s][c] += from.ticks[s][c];
         }
+    into.failedOpens += from.failedOpens;
     for (int w = 0; w < PORT_STARTUP_WAITS; w++) {
         into.waitCount[w] += from.waitCount[w];
         into.waitTicks[w] += from.waitTicks[w];
@@ -165,24 +190,27 @@ void EndStage(unsigned long long now)
 // One row: a stage, a slow frame or the total
 void WriteRow(const char *event, int index, unsigned long long wall, const Totals &t, const char *name)
 {
-    unsigned long long open = t.ticks[SIDE_MAIN][CALL_OPEN];
-    unsigned long long other = t.ticks[SIDE_MAIN][CALL_OTHER];
-    unsigned long long card = t.ticks[SIDE_MAIN][CALL_READ] + open + other;
-    unsigned long long write = t.ticks[SIDE_MAIN][CALL_WRITE];
+    const unsigned long long *spent = t.ticks[SIDE_MAIN];
+    const unsigned long long *count = t.count[SIDE_MAIN];
+    unsigned long long card =
+        spent[CALL_READ] + spent[CALL_OPEN] + spent[CALL_CLOSE] + spent[CALL_SIZE] + spent[CALL_DIR];
+    unsigned long long write = spent[CALL_WRITE];
     unsigned long long reader = t.waitTicks[PORT_STARTUP_WAIT_READER];
     unsigned long long present = t.waitTicks[PORT_STARTUP_WAIT_PRESENT] + t.waitTicks[PORT_STARTUP_WAIT_LATCH];
     unsigned long long named = card + write + reader + present;
     unsigned long long cpu = wall > named ? wall - named : 0;
-    char v[9][16];
-    char detail[360];
+    char v[12][16];
+    char detail[420];
     snprintf(detail, sizeof(detail),
-             "%d ms=%s card=%s reads=%llu/%lluK opens=%llu/%s misc=%llu/%s write=%s reader=%s/%llu present=%s/%llu "
-             "cpu=%s bg=%llu/%lluK/%s %s",
-             index, Ms(v[0], wall), Ms(v[1], card), t.count[SIDE_MAIN][CALL_READ], t.bytes[SIDE_MAIN][CALL_READ] / 1024,
-             t.count[SIDE_MAIN][CALL_OPEN], Ms(v[2], open), t.count[SIDE_MAIN][CALL_OTHER], Ms(v[3], other),
-             Ms(v[4], write), Ms(v[5], reader), t.waitCount[PORT_STARTUP_WAIT_READER], Ms(v[6], present),
-             t.waitCount[PORT_STARTUP_WAIT_PRESENT], Ms(v[7], cpu), t.count[SIDE_OTHER][CALL_READ],
-             t.bytes[SIDE_OTHER][CALL_READ] / 1024, Ms(v[8], t.ticks[SIDE_OTHER][CALL_READ]), name);
+             "%d ms=%s card=%s reads=%llu/%lluK/%s opens=%llu/%s fail=%llu closes=%llu/%s sizes=%llu/%s "
+             "dirs=%llu/%s write=%s reader=%s/%llu present=%s/%llu cpu=%s bg=%llu/%lluK/%s %s",
+             index, Ms(v[0], wall), Ms(v[1], card), count[CALL_READ], t.bytes[SIDE_MAIN][CALL_READ] / 1024,
+             Ms(v[2], spent[CALL_READ]), count[CALL_OPEN], Ms(v[3], spent[CALL_OPEN]), t.failedOpens,
+             count[CALL_CLOSE], Ms(v[4], spent[CALL_CLOSE]), count[CALL_SIZE], Ms(v[5], spent[CALL_SIZE]),
+             count[CALL_DIR], Ms(v[6], spent[CALL_DIR]), Ms(v[7], write), Ms(v[8], reader),
+             t.waitCount[PORT_STARTUP_WAIT_READER], Ms(v[9], present), t.waitCount[PORT_STARTUP_WAIT_PRESENT],
+             Ms(v[10], cpu), t.count[SIDE_OTHER][CALL_READ], t.bytes[SIDE_OTHER][CALL_READ] / 1024,
+             Ms(v[11], t.ticks[SIDE_OTHER][CALL_READ]), name);
     PortDiagReport(event, detail);
 }
 
@@ -192,6 +220,7 @@ void WriteStage(int index, const Stage &stage)
 }
 
 }  // namespace
+
 
 extern "C" Result __wrap_FSFILE_Read(Handle handle, u32 *bytesRead, u64 offset, void *buffer, u32 size)
 {
@@ -212,37 +241,37 @@ extern "C" Result __wrap_FSFILE_Write(Handle handle, u32 *bytesWritten, u64 offs
     return result;
 }
 
-// Timed as other card time
-#define TIMED_OTHER(call)                                                                                              \
+// Timed as card time of a kind
+#define TIMED_CALL(kind, call)                                                                                         \
     unsigned long long start = svcGetSystemTick();                                                                     \
     Result result = call;                                                                                              \
     if (started && !closed)                                                                                            \
-        Count(CALL_OTHER, 0, start);                                                                                   \
+        Count(kind, 0, start);                                                                                         \
     return result
 
 extern "C" Result __wrap_FSFILE_Close(Handle handle)
 {
-    TIMED_OTHER(__real_FSFILE_Close(handle));
+    TIMED_CALL(CALL_CLOSE, __real_FSFILE_Close(handle));
 }
 
 extern "C" Result __wrap_FSFILE_GetSize(Handle handle, u64 *size)
 {
-    TIMED_OTHER(__real_FSFILE_GetSize(handle, size));
+    TIMED_CALL(CALL_SIZE, __real_FSFILE_GetSize(handle, size));
 }
 
 extern "C" Result __wrap_FSUSER_OpenDirectory(Handle *out, FS_Archive archive, FS_Path path)
 {
-    TIMED_OTHER(__real_FSUSER_OpenDirectory(out, archive, path));
+    TIMED_CALL(CALL_DIR, __real_FSUSER_OpenDirectory(out, archive, path));
 }
 
 extern "C" Result __wrap_FSDIR_Read(Handle handle, u32 *entriesRead, u32 entryCount, FS_DirectoryEntry *entries)
 {
-    TIMED_OTHER(__real_FSDIR_Read(handle, entriesRead, entryCount, entries));
+    TIMED_CALL(CALL_DIR, __real_FSDIR_Read(handle, entriesRead, entryCount, entries));
 }
 
 extern "C" Result __wrap_FSDIR_Close(Handle handle)
 {
-    TIMED_OTHER(__real_FSDIR_Close(handle));
+    TIMED_CALL(CALL_DIR, __real_FSDIR_Close(handle));
 }
 
 extern "C" Result __wrap_FSUSER_OpenFile(Handle *out, FS_Archive archive, FS_Path path, u32 openFlags,
@@ -251,7 +280,7 @@ extern "C" Result __wrap_FSUSER_OpenFile(Handle *out, FS_Archive archive, FS_Pat
     unsigned long long start = svcGetSystemTick();
     Result result = __real_FSUSER_OpenFile(out, archive, path, openFlags, attributes);
     if (started && !closed)
-        Count(CALL_OPEN, 0, start);
+        Count(CALL_OPEN, 0, start, R_FAILED(result));
     return result;
 }
 
