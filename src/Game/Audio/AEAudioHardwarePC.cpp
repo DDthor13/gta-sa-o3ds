@@ -23,6 +23,14 @@
 #include "eax.h"
 
 #include "AESmoothFadeThread.h"
+#ifdef PLATFORM_3DS
+// task-6.95: sound manager parts
+#include "update_stage_3ds.h"
+#else
+#define PORT_UPDATE_PART(stage, statement) statement
+#define PORT_UPDATE_PART_BEGIN(name, stage)
+#define PORT_UPDATE_PART_END(name)
+#endif
 
 // The numbers left bare in this file (#4452), with no name in Android's or the SDKs' headers: the wave formats'
 // (16-bit samples, 44100 and 48000 Hz, a 1024-byte probe buffer), the decibel conversions (10 to the dB / 20),
@@ -194,22 +202,28 @@ void CAEAudioHardware::Service()
 {
     IsForeground();
 
-    field_E0C->CommitDeferredSettings();
+    PORT_UPDATE_PART(PORT_UPDATE_SOUND_HW_COMMIT, field_E0C->CommitDeferredSettings());
 
-    RescaleChannelVolumes();
+    PORT_UPDATE_PART(PORT_UPDATE_SOUND_HW_RESCALE, RescaleChannelVolumes());
 
     if (m_nDA8)
         UpdateReverbEnvironment();
 
+    PORT_UPDATE_PART_BEGIN(sync, PORT_UPDATE_SOUND_HW_SYNC);
     for (int i = 1; i < m_nNumAudioChannels; i++)
         m_pPhysicalAudioChannels[i]->SynchPlayback();
+    PORT_UPDATE_PART_END(sync);
 
+    PORT_UPDATE_PART_BEGIN(channels, PORT_UPDATE_SOUND_HW_CHANNELS);
     for (int i = 1; i < m_nNumAudioChannels; i++)
         m_pPhysicalAudioChannels[i]->Service();
+    PORT_UPDATE_PART_END(channels);
 
+    PORT_UPDATE_PART_BEGIN(bank, PORT_UPDATE_SOUND_HW_BANK);
     m_pBankLoader->UpdateVirtualChannels(&m_VirtualChannelSettings, m_VirtualChannelSoundLengths,
                                          m_VirtualChannelLoopTimes);
     m_pBankLoader->readAudioStreams();
+    PORT_UPDATE_PART_END(bank);
 }
 
 void CAEAudioHardware::PlaySound(Int16 ClientHandle, UInt16 Channel, UInt16 SoundID, UInt16 BankSlotID,

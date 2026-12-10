@@ -1093,7 +1093,18 @@ struct StageGroup {
 // #define STAGE_BIT(stage) (1u << (stage))
 #define STAGE_BIT(stage) (1ull << (stage))
 // task-6.92: every stage needs a mask bit
-typedef char StageBitsFit[PORT_UPDATE_STAGES <= 64 ? 1 : -1];
+// task-6.95: superseded, stages past 64 take a parent's
+// typedef char StageBitsFit[PORT_UPDATE_STAGES <= 64 ? 1 : -1];
+typedef char StageBitsFit[PORT_UPDATE_EXTRA_FIRST <= 64 ? 1 : -1];
+// task-6.95: the group of each stage past the bits
+const int EXTRA_PARENT[] = {PORT_UPDATE_SOUND_PARAMETERS, PORT_UPDATE_SOUND_PARAMETERS, PORT_UPDATE_SOUND_PRIORITY,
+                            PORT_UPDATE_SOUND_HW_SERVICE, PORT_UPDATE_SOUND_HW_SERVICE, PORT_UPDATE_SOUND_HW_SERVICE,
+                            PORT_UPDATE_SOUND_PRIORITY,   PORT_UPDATE_SOUND_PRIORITY,   PORT_UPDATE_SOUND_HW_SERVICE,
+                            PORT_UPDATE_SOUND_HW_SERVICE};
+typedef char ExtraParentsFit[sizeof(EXTRA_PARENT) / sizeof(EXTRA_PARENT[0]) ==
+                                     PORT_UPDATE_STAGES - PORT_UPDATE_EXTRA_FIRST
+                                 ? 1
+                                 : -1];
 // task-6.52: the vis stage and its parts
 #define VIS_STAGE_BITS                                                                                                 \
     (STAGE_BIT(PORT_UPDATE_VISIBLE) | STAGE_BIT(PORT_UPDATE_VIS_PREP) | STAGE_BIT(PORT_UPDATE_VIS_OCCLUDERS) |        \
@@ -1126,8 +1137,15 @@ const StageGroup STAGE_GROUPS[] = {
     {"sh", STAGE_BIT(PORT_UPDATE_SHADOWS) | STAGE_BIT(PORT_UPDATE_SHADOW_PERMANENT) | STAGE_BIT(PORT_UPDATE_SHADOW_STENCIL) |
                STAGE_BIT(PORT_UPDATE_SHADOW_REAL),
      PORT_FIGURE_UPDATE_SHADOWS},
+    // task-6.95: superseded, without the sound manager parts
+    // {"au", STAGE_BIT(PORT_UPDATE_AUDIO) | STAGE_BIT(PORT_UPDATE_AUDIO_ENTITY) | STAGE_BIT(PORT_UPDATE_AUDIO_TRACKS) |
+    //            STAGE_BIT(PORT_UPDATE_AUDIO_SOUNDS),
+    //  PORT_FIGURE_UPDATE_AUDIO},
     {"au", STAGE_BIT(PORT_UPDATE_AUDIO) | STAGE_BIT(PORT_UPDATE_AUDIO_ENTITY) | STAGE_BIT(PORT_UPDATE_AUDIO_TRACKS) |
-               STAGE_BIT(PORT_UPDATE_AUDIO_SOUNDS),
+               STAGE_BIT(PORT_UPDATE_AUDIO_SOUNDS) | STAGE_BIT(PORT_UPDATE_SOUND_HW_READ) |
+               STAGE_BIT(PORT_UPDATE_SOUND_PARAMETERS) | STAGE_BIT(PORT_UPDATE_SOUND_VOLUME) |
+               STAGE_BIT(PORT_UPDATE_SOUND_PRIORITY) | STAGE_BIT(PORT_UPDATE_SOUND_CHANNELS) |
+               STAGE_BIT(PORT_UPDATE_SOUND_HW_SERVICE),
      PORT_FIGURE_UPDATE_AUDIO},
     // task-6.52: superseded, before the vis parts
     // {"vs", STAGE_BIT(PORT_UPDATE_VISIBLE), PORT_FIGURE_UPDATE_VISIBLE},
@@ -1180,9 +1198,15 @@ void ReportUpdate(const Totals &t)
     long long update = (long long)PerFrameUs(t, t.update);
     for (int i = 0; i < STAGE_GROUP_COUNT; i++) {
         unsigned long long ticks = 0;
-        for (int stage = 0; stage < PORT_UPDATE_STAGES; stage++)
-            if (STAGE_GROUPS[i].mask & STAGE_BIT(stage))
+        // task-6.95: superseded, 64 stages at most
+        // for (int stage = 0; stage < PORT_UPDATE_STAGES; stage++)
+        //     if (STAGE_GROUPS[i].mask & STAGE_BIT(stage))
+        //         ticks += t.updateStage[stage];
+        for (int stage = 0; stage < PORT_UPDATE_STAGES; stage++) {
+            int bit = stage < PORT_UPDATE_EXTRA_FIRST ? stage : EXTRA_PARENT[stage - PORT_UPDATE_EXTRA_FIRST];
+            if (STAGE_GROUPS[i].mask & STAGE_BIT(bit))
                 ticks += t.updateStage[stage];
+        }
         PortDiagScreenFigure(STAGE_GROUPS[i].figure, PerFrameUs(t, ticks), update);
     }
     PortDiagScreenFigure(PORT_FIGURE_PEDS, PerFrame(t, t.updateCalls[PORT_UPDATE_CONTROL_PED]), 0);
@@ -1204,7 +1228,11 @@ const char *const STAGE_NAMES[PORT_UPDATE_STAGES] = {"other", "stream", "script"
                                               "pedAi", "pedScan", "pedPhys", "vehAi", "vehPhys", "paths", "audEnt",
                                               "audTracks", "audSounds", "prePed", "preVeh", "preAfter", "shPerm",
                                               "shStencil", "shReal", "gameMisc", "zones", "replay", "pickups",
-                                              "objMgrs"};
+                                              "objMgrs",
+                                              // task-6.95: inside the sound manager
+                                              "sndHwRead", "sndParams", "sndVolume", "sndPriority", "sndChannels",
+                                              "sndHw", "sndPos", "sndEntity", "sndInsert", "sndHwSync", "sndHwChan",
+                                              "sndHwBank", "sndPlay", "sndStop", "sndHwCommit", "sndHwRescale"};
 
 // task-6.52: ticks one side of a switch pair costs
 // - the empty part's ticks per entry; else one read
@@ -1300,7 +1328,9 @@ void WriteUpdatePartsLog(const Totals &t, const char *label = NULL)
     char detail[560];
     int used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
     used += snprintf(detail + used, sizeof(detail) - used, "n=%u", t.frames);
-    for (int i = PORT_UPDATE_PART_FIRST; i < PORT_UPDATE_STAGES && used > 0 && (size_t)used < sizeof(detail); i++) {
+    // task-6.95: superseded, the sound parts have a line
+    // for (int i = PORT_UPDATE_PART_FIRST; i < PORT_UPDATE_STAGES && used > 0 && (size_t)used < sizeof(detail); i++) {
+    for (int i = PORT_UPDATE_PART_FIRST; i < PORT_UPDATE_SOUND_FIRST && used > 0 && (size_t)used < sizeof(detail); i++) {
         // Entries in tenths: path searches are rare
         unsigned long tenths = PerFrame(t, (unsigned long long)t.updateCalls[i] * 10);
         used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu/%lu.%lu", STAGE_NAMES[i],
@@ -1313,6 +1343,28 @@ void WriteUpdatePartsLog(const Totals &t, const char *label = NULL)
                  PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_SCRIPT_COMMANDS]),
                  PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_FX_SYSTEMS]));
     PortDiagReport(label ? "counters update parts snap" : "counters update parts", detail);
+    // task-6.95: sound manager parts, as the parts
+    // - then sounds in use, audible, on a channel, channels
+    // - then channel starts and stops; counts in tenths
+    used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    used += snprintf(detail + used, sizeof(detail) - used, "n=%u", t.frames);
+    for (int i = PORT_UPDATE_SOUND_FIRST; i < PORT_UPDATE_STAGES && used > 0 && (size_t)used < sizeof(detail); i++) {
+        unsigned long tenths = PerFrame(t, (unsigned long long)t.updateCalls[i] * 10);
+        used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu/%lu.%lu", STAGE_NAMES[i],
+                         PerFrameUs(t, VisTicks(t, i)), tenths / 10, tenths % 10);
+    }
+    static const int SOUND_COUNTS[] = {PORT_UPDATE_COUNT_SOUNDS_IN_USE, PORT_UPDATE_COUNT_SOUNDS_AUDIBLE,
+                                       PORT_UPDATE_COUNT_SOUNDS_PHYSICAL, PORT_UPDATE_COUNT_SOUND_CHANNELS,
+                                       PORT_UPDATE_COUNT_SOUND_PLAYS, PORT_UPDATE_COUNT_SOUND_STOPS};
+    static const char *const SOUND_SEPARATORS[] = {" sounds=", "/", "/", "/", " plays=", " stops="};
+    for (int i = 0; i < 6; i++) {
+        used = (int)strlen(detail);
+        if ((size_t)used >= sizeof(detail))
+            break;
+        unsigned long tenths = PerFrame(t, (unsigned long long)t.updateCounts[SOUND_COUNTS[i]] * 10);
+        snprintf(detail + used, sizeof(detail) - used, "%s%lu.%lu", SOUND_SEPARATORS[i], tenths / 10, tenths % 10);
+    }
+    PortDiagReport(label ? "counters update sound snap" : "counters update sound", detail);
     // The stages less their switch costs, as the parts
     used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
     used += snprintf(detail + used, sizeof(detail) - used, "n=%u", t.frames);

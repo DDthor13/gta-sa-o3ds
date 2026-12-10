@@ -6,6 +6,16 @@
 #include "../Core/Camera.h"
 #include "../Core/Entity.h"
 #include "../Core/Timer.h"
+#ifdef PLATFORM_3DS
+// task-6.95: sound manager parts
+#include "update_stage_3ds.h"
+#else
+#define PORT_UPDATE_PART(stage, statement) statement
+#define PORT_UPDATE_PART_BEGIN(name, stage)
+#define PORT_UPDATE_PART_END(name)
+#define PORT_UPDATE_PART_COUNT(count)
+#define PORT_UPDATE_PART_ADD(count, amount)
+#endif
 
 static float AE_SLOW_MO_FREQ_SCALING_FACTOR = 0.5f;
 // the Doppler shift's shortest interval (CAESound::SetPosition, #4923): PC's 25 fps frame, 40 ms
@@ -207,7 +217,7 @@ void CAESound::UpdateParameters(Int16 PlayTime)
     {
         if (m_pPhysicalEntity)
         {
-            SetPosition(m_pPhysicalEntity->GetPosition());
+            PORT_UPDATE_PART(PORT_UPDATE_SOUND_POSITION, SetPosition(m_pPhysicalEntity->GetPosition()));
         }
         else
         {
@@ -219,7 +229,7 @@ void CAESound::UpdateParameters(Int16 PlayTime)
     {
         if (m_pAudioEntity)
         {
-            m_pAudioEntity->UpdateParameters(this, PlayTime);
+            PORT_UPDATE_PART(PORT_UPDATE_SOUND_ENTITY, m_pAudioEntity->UpdateParameters(this, PlayTime));
             UpdateFrequency();
         }
     }
@@ -666,9 +676,12 @@ void CAESoundManager::Service()
         m_GamePausedLastFrame = FALSE;
     }
 
+    PORT_UPDATE_PART_ADD(PORT_UPDATE_COUNT_SOUND_CHANNELS, m_AllocatedPhysicalChannels);
+    PORT_UPDATE_PART_BEGIN(hwRead, PORT_UPDATE_SOUND_HW_READ);
     AEAudioHardware.GetChannelPlayTimes(m_AudioHardwareHandle, m_ChannelPosition);
     AEAudioHardware.GetVirtualChannelSoundLengths(m_VirtualChannelSoundLengths);
     AEAudioHardware.GetVirtualChannelSoundLoopStartTimes(m_VirtualChannelSoundLoopStartTimes);
+    PORT_UPDATE_PART_END(hwRead);
 
     for (i = 0; i < MAX_VIRTUAL_SOUNDS; i++)
     {
@@ -694,7 +707,8 @@ void CAESoundManager::Service()
 
             if (m_VirtuallyPlayingSoundList[m_PhysicallyPlayingSoundList[i].GetSoundReference()].GetRequestedStopped())
             {
-                AEAudioHardware.StopSound(m_AudioHardwareHandle, i);
+                PORT_UPDATE_PART(PORT_UPDATE_SOUND_STOP, AEAudioHardware.StopSound(m_AudioHardwareHandle, i));
+                PORT_UPDATE_PART_COUNT(PORT_UPDATE_COUNT_SOUND_STOPS);
             }
         }
     }
@@ -738,6 +752,7 @@ void CAESoundManager::Service()
         }
     }
 
+    PORT_UPDATE_PART_BEGIN(parameters, PORT_UPDATE_SOUND_PARAMETERS);
     for (i = 0; i < MAX_VIRTUAL_SOUNDS; i++)
     {
         if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
@@ -745,15 +760,25 @@ void CAESoundManager::Service()
             m_VirtuallyPlayingSoundList[i].UpdateParameters(m_VirtuallyPlayingSoundList[i].GetPlayTime());
         }
     }
+    PORT_UPDATE_PART_END(parameters);
 
+    PORT_UPDATE_PART_BEGIN(volume, PORT_UPDATE_SOUND_VOLUME);
     for (i = 0; i < MAX_VIRTUAL_SOUNDS; i++)
     {
         if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
         {
             m_VirtuallyPlayingSoundList[i].CalculateVolume();
+#ifdef PLATFORM_3DS
+            // task-6.95: sounds in use, and above silence
+            PORT_UPDATE_PART_COUNT(PORT_UPDATE_COUNT_SOUNDS_IN_USE);
+            if (m_VirtuallyPlayingSoundList[i].GetListenerVolume() > AE_VOLUME_SILENT)
+                PORT_UPDATE_PART_COUNT(PORT_UPDATE_COUNT_SOUNDS_AUDIBLE);
+#endif
         }
     }
+    PORT_UPDATE_PART_END(volume);
 
+    PORT_UPDATE_PART_BEGIN(priority, PORT_UPDATE_SOUND_PRIORITY);
     FirstFreeSlot = 0;
     for (i = 0; i < m_AllocatedPhysicalChannels; i++)
     {
@@ -766,6 +791,7 @@ void CAESoundManager::Service()
         }
     }
 
+    PORT_UPDATE_PART_BEGIN(insert, PORT_UPDATE_SOUND_INSERT);
     for (i = 0; i < MAX_VIRTUAL_SOUNDS; i++)
     {
         if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse() &&
@@ -806,6 +832,7 @@ void CAESoundManager::Service()
             }
         }
     }
+    PORT_UPDATE_PART_END(insert);
 
     for (i = 0; i < m_AllocatedPhysicalChannels; i++)
     {
@@ -826,7 +853,8 @@ void CAESoundManager::Service()
                 m_VirtuallyPlayingSoundList[m_PhysicallyPlayingSoundList[i].GetSoundReference()].SetPhysicallyPlaying(
                     FALSE);
                 m_PhysicallyPlayingSoundList[i].SetSoundReference(-1);
-                AEAudioHardware.StopSound(m_AudioHardwareHandle, i);
+                PORT_UPDATE_PART(PORT_UPDATE_SOUND_STOP, AEAudioHardware.StopSound(m_AudioHardwareHandle, i));
+                PORT_UPDATE_PART_COUNT(PORT_UPDATE_COUNT_SOUND_STOPS);
             }
         }
     }
@@ -851,6 +879,7 @@ void CAESoundManager::Service()
                     float freq = pSoundPlaying->GetRelativePlaybackFrequencyWithDoppler() *
                                  pSoundPlaying->GetSlowMoFrequencyScalingFactor();
 
+                    PORT_UPDATE_PART_BEGIN(play, PORT_UPDATE_SOUND_PLAY);
                     AEAudioHardware.PlaySound(
                         m_AudioHardwareHandle, NextPotentialPhysicalSlot, pSoundPlaying->GetSoundID(),
                         pSoundPlaying->m_BankSlotID, pSoundPlaying->m_nPlayTime,
@@ -875,19 +904,24 @@ void CAESoundManager::Service()
 
                     AEAudioHardware.SetChannelFrequencyScalingFactor(m_AudioHardwareHandle, NextPotentialPhysicalSlot,
                                                                      freq);
+                    PORT_UPDATE_PART_END(play);
+                    PORT_UPDATE_PART_COUNT(PORT_UPDATE_COUNT_SOUND_PLAYS);
                     NextPotentialPhysicalSlot++;
                     break;
                 }
             }
         }
     }
+    PORT_UPDATE_PART_END(priority);
 
+    PORT_UPDATE_PART_BEGIN(channels, PORT_UPDATE_SOUND_CHANNELS);
     for (i = 0; i < m_AllocatedPhysicalChannels; i++)
     {
         if (m_PhysicallyPlayingSoundList[i].m_SoundReference != -1)
         {
             if (m_VirtuallyPlayingSoundList[m_PhysicallyPlayingSoundList[i].GetSoundReference()].GetCurrentlyInUse())
             {
+                PORT_UPDATE_PART_COUNT(PORT_UPDATE_COUNT_SOUNDS_PHYSICAL);
                 pTempSound = &m_VirtuallyPlayingSoundList[m_PhysicallyPlayingSoundList[i].GetSoundReference()];
                 if (CTimer::m_UserPause || CTimer::m_CodePause || m_bManualPause)
                 {
@@ -937,7 +971,9 @@ void CAESoundManager::Service()
         }
     }
 
-    AEAudioHardware.Service();
+    PORT_UPDATE_PART_END(channels);
+
+    PORT_UPDATE_PART(PORT_UPDATE_SOUND_HW_SERVICE, AEAudioHardware.Service());
 
     for (i = 0; i < MAX_VIRTUAL_SOUNDS; i++)
     {
