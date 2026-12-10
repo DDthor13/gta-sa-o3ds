@@ -122,8 +122,8 @@ RwBool CGrassRenderer::DrawTriPlants(PPTriPlant *triPlants, RwInt32 numTriPlants
     // the two steps keep the three induction pointers apart, as the original's; Android's `for` merges them
     TriIdx = 0;
 #ifdef PLATFORM_3DS
-    // task-6.78: plants of the last kept set, random state
-    int32 keptPlants = 0;
+    // task-6.78: view for the kept sets
+    // task-6.93: superseded, the drawn plant count for the random state: int32 keptPlants = 0;
     {
         RwV3d camera = {m_vecCameraPos.x, m_vecCameraPos.y, m_vecCameraPos.z};
         PortGrassKeptView(&camera, m_closeDist - 2.0f, m_windBending);
@@ -204,7 +204,7 @@ RwBool CGrassRenderer::DrawTriPlants(PPTriPlant *triPlants, RwInt32 numTriPlants
         tri.center.z = pCurrTriPlant->center.z;
         tri.bendLimit = CMaths::Abs(pCurrTriPlant->wind_bend_scale) * (1.0f + CMaths::Abs(pCurrTriPlant->wind_bend_var));
         const PortGrassKept kept = PortGrassKeptBegin(tri);
-        keptPlants = kept == PORT_GRASS_KEPT_DRAWN ? count : 0;
+        // task-6.93: superseded keptPlants = kept == PORT_GRASS_KEPT_DRAWN ? count : 0;
         if (kept == PORT_GRASS_KEPT_BUILD)
         {
             for (int32 i = 0; i < count; i++)
@@ -280,12 +280,13 @@ RwBool CGrassRenderer::DrawTriPlants(PPTriPlant *triPlants, RwInt32 numTriPlants
         TriIdx++;
     }
 #ifdef PLATFORM_3DS
-    // task-6.78: the random numbers the skipped loop drew
-    if (keptPlants)
-    {
-        for (int32 i = 0; i < keptPlants * 5; i++)
-            CGeneral::GetRandomNumberInRange(0.0f, 1.0f);
-    }
+    // task-6.93: superseded, Flush restores the seed
+    // - the state after the call is the same with or without these draws
+    // if (keptPlants)
+    // {
+    //     for (int32 i = 0; i < keptPlants * 5; i++)
+    //         CGeneral::GetRandomNumberInRange(0.0f, 1.0f);
+    // }
 #endif
 
     return TRUE;
