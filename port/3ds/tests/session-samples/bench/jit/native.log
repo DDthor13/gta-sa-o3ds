@@ -1,0 +1,21 @@
+[4005870745123] startup: native citro3d
+[4005870745144] build: 5ccd6f5e4 3dsx
+[4005870745160] memory grant: limit=126976 KiB used=9312 KiB granted=117664 KiB memtype=6 region=98304 KiB mode=full required=70656 KiB heap=56224 KiB linear=61440 KiB forced=0 KiB texturePool=32768 KiB streaming=20480 KiB
+[4005870745185] memory heap: startup static=9515508/12582912 appFree=4265607168 heapSize=57573376 linearSize=62914560 heap=33953 heapHW=34005/50331648 arena=40960 inUse=34520 free=6440 failed=0
+[4005870745185] memory streaming: startup resident=0 residentHW=0/20971520 buffers=0 buffersHW=0/3145728 rejected=0
+[4005870745185] memory decoder: startup decoder=0 decoderHW=0/4194304 rejected=0 stack=131072
+[4005870745185] memory renderer: startup texture=0 textureHW=0/33554432 queued=0 degraded=0/0 vram=0 vramHW=0 raster=0 rasterHW=0 target=0 targetHW=0/1048576
+[4005870745186] memory workers: startup stacks=0 stacksHW=0/524288 usedLast=0 usedHW=0 mainUsed=2784 mainHW=2784 mainSize=1048576 linearFree=61301760 vramFree=0
+[4005870745361] test switch: etc1 bench
+[4005870745436] etc1 bench: calibration instructions=20000000 ticks=20068049
+[4005870749272] etc1 bench: read dictionaries=87 bytes=17551240 ms=3311 MB/s=5.30 decode ms=431 textures=141 Mpx=1.015
+[4005870752848] etc1 bench: fast none Mpx=1.015 ms=3163 Mpx/s=0.321 blocks=63424 perBlock=13372 crc=0a8fba80 psnr=34.34/36.00/35.04
+[4005870756648] etc1 bench: fast worst Mpx=1.015 ms=3386 Mpx/s=0.300 blocks=63424 perBlock=14313 crc=ab43f08e psnr=34.81/36.52/35.48
+[4005870761222] etc1 bench: fast all Mpx=1.015 ms=4160 Mpx/s=0.244 blocks=63424 perBlock=17585 crc=0d5ac08b psnr=34.96/36.77/35.67
+[4005870764553] etc1 bench: fast worst near Mpx=1.015 ms=2918 Mpx/s=0.348 blocks=63424 perBlock=12335 crc=fc68ab54 psnr=34.66/36.26/35.33
+[4005870768772] etc1 bench: rg_etc1 low Mpx=0.254 ms=4114 Mpx/s=0.062 blocks=15856 perBlock=69561 crc=eb3bfa13 psnr=34.91/36.68/35.65
+[4005870771594] etc1 bench: rg_etc1 medium Mpx=0.016 ms=2813 Mpx/s=0.006 blocks=991 perBlock=761135 crc=c88ecd6b psnr=35.12/37.74/36.03
+[4005870771596] etc1 bench: done ms=26235
+[4005870771819] draw distance: 1.000 default
+[4005870771819] vehicle lod: 0.536 default
+[4005870771852] thread: reader on core 2 priority 0x2f

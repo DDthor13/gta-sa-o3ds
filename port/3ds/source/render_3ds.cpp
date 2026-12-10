@@ -267,6 +267,10 @@ struct SceneStats {
 };
 
 std::map<RwRaster *, RasterData> rasterData;
+// task-6.70: the env map's last lookup
+// - forgotten when any raster comes or goes
+RwRaster *passRaster;
+RasterData *passRasterData;
 size_t gpuTextureBytes;
 size_t lockedTextureBytes;
 C3D_RenderTarget *topTarget;
@@ -277,14 +281,23 @@ shaderProgram_s worldProgram;
 shaderProgram_s grassProgram;
 bool grassProgramReady;
 int grassBendUniform = -1;
+// task-6.83: wheels 1-6 of a set, after normalMatrix
+// - not marked: written before each set draw
+// - no program's constants share their registers
+int wheelRowsUniform = -1;
 ShaderProgram activeProgram;
 ShaderProgram projectionProgram;
 WorldUniforms worldUniforms;
 RenderView view;
+// task-6.70: counts SetupView calls
+unsigned viewSerial;
 C3D_Tex fogRamp;
 // Last per-object uniforms sent
-C3D_Mtx objectModelview;
-C3D_Mtx objectNormal;
+// task-6.70: superseded, kept as their inputs
+// C3D_Mtx objectModelview;
+// C3D_Mtx objectNormal;
+float objectModel[3][3];
+float objectTranslation[3];
 bool objectValid;
 // task-6.33: last world uniform values set
 // - an equal value is skipped: citro3d holds it
@@ -295,11 +308,26 @@ struct UniformCache {
     C3D_FVec shading;
     PortWorldLights lights;
     u16 bools;
+    // task-6.70: car pass terms
+    C3D_FVec envU;
+    C3D_FVec envV;
+    C3D_FVec envW;
+    C3D_FVec specularDirection;
+    C3D_FVec specularHalf;
+    C3D_FVec specularColor;
+    u16 passBools;
     bool materialValid;
     bool surfaceValid;
     bool shadingValid;
     bool lightsValid;
     bool boolsValid;
+    bool envUValid;
+    bool envVValid;
+    bool envWValid;
+    bool specularDirectionValid;
+    bool specularHalfValid;
+    bool specularColorValid;
+    bool passBoolsValid;
 };
 UniformCache uniformCache;
 float dayNightBalance = -1.0f;
@@ -322,6 +350,11 @@ C3D_Mtx im2dProjection;
 C3D_Tex whiteTexture;
 RenderState state;
 NativeState native;
+// task-6.85: ApplyCombiner's stages 1-3, for restoring
+C3D_TexEnv baseStages[4];
+// Stages 1-3 hold the car pass chain
+// - task-6.85: kept past the atomic; was below
+bool passStages;
 bool graphicsOpen;
 bool frameActive;
 // task-6.71: this frame draws on topTarget
@@ -530,15 +563,30 @@ void EmitTexture(int unit, const C3D_Tex *texture)
 }
 
 // One TEV stage, unless the GPU holds it
+// - task-6.85: a colour-only change writes one register
 void SetStage(int id, const C3D_TexEnv &environment)
 {
     if (!direct.active) {
         *C3D_GetTexEnv(id) = environment;
     } else if (!(direct.stageValid & BIT(id)) || memcmp(&direct.stage[id], &environment, sizeof(environment))) {
-        if (!DirectRoom(6))
+        // task-6.85: superseded, five words each change
+        // if (!DirectRoom(6))
+        //     return;
+        // // Stages 4 and 5 follow a gap
+        // EmitWrites(GPUREG_TEXENV0_SOURCE + (id < 4 ? id : id + 2) * 8, true, (const u32 *)&environment, 5);
+        // Words: source, operand, combiner, colour, scale
+        const u32 *held = (const u32 *)&direct.stage[id];
+        const u32 *wanted = (const u32 *)&environment;
+        bool colour = (direct.stageValid & BIT(id)) && held[0] == wanted[0] && held[1] == wanted[1] &&
+                      held[2] == wanted[2] && held[4] == wanted[4];
+        if (!DirectRoom(colour ? 2 : 6))
             return;
         // Stages 4 and 5 follow a gap
-        EmitWrites(GPUREG_TEXENV0_SOURCE + (id < 4 ? id : id + 2) * 8, true, (const u32 *)&environment, 5);
+        u32 reg = GPUREG_TEXENV0_SOURCE + (id < 4 ? id : id + 2) * 8;
+        if (colour)
+            Emit(reg + 3, 0xF, environment.color);
+        else
+            EmitWrites(reg, true, (const u32 *)&environment, 5);
         direct.changedStages |= (u8)BIT(id);
     }
     direct.stage[id] = environment;
@@ -1316,6 +1364,14 @@ void InvalidateUniformCache()
     uniformCache.shadingValid = false;
     uniformCache.lightsValid = false;
     uniformCache.boolsValid = false;
+    // task-6.70: car pass terms
+    uniformCache.envUValid = false;
+    uniformCache.envVValid = false;
+    uniformCache.envWValid = false;
+    uniformCache.specularDirectionValid = false;
+    uniformCache.specularHalfValid = false;
+    uniformCache.specularColorValid = false;
+    uniformCache.passBoolsValid = false;
 }
 
 void InvalidateNativeState()
@@ -1410,6 +1466,10 @@ void FindWorldUniforms()
     worldUniforms.projection = WorldUniform("projection");
     worldUniforms.modelview = WorldUniform("modelview");
     worldUniforms.normalMatrix = WorldUniform("normalMatrix");
+    // task-6.83: usable only right after the object rows
+    wheelRowsUniform = WorldUniform("wheelRows");
+    if (wheelRowsUniform != worldUniforms.normalMatrix + 3 || worldUniforms.normalMatrix != worldUniforms.modelview + 4)
+        wheelRowsUniform = -1;
     worldUniforms.lightDirection = WorldUniform("lightDirection");
     worldUniforms.lightColor = WorldUniform("lightColor");
     worldUniforms.ambient = WorldUniform("ambient");
@@ -1621,6 +1681,8 @@ void ShutdownGraphics()
     for (std::map<RwRaster *, RasterData>::iterator item = rasterData.begin(); item != rasterData.end(); ++item)
         ReleaseRaster(item->second);
     rasterData.clear();
+    passRaster = NULL;
+    passRasterData = NULL;
     state.texture = NULL;
     native.texture = NULL;
     InvalidateNativeState();
@@ -1815,12 +1877,29 @@ u32 CombinerColor(RwUInt32 argb)
 // - stage 0: texture 0 times vertex colour
 // - stage 1: fog, toward the fog colour by unit 1
 // - stages 2-5 pass through
+// task-6.85: stages 1-3 back from the kept base
+// - after the car pass chain; base current
+void RestoreBaseStages()
+{
+    for (int unit = 1; unit < 4; unit++)
+        SetStage(unit, baseStages[unit]);
+    passStages = false;
+    PortCountersChange(PORT_CHANGE_COMBINER);
+}
+
 void ApplyCombiner(bool fog, bool world)
 {
     RwUInt32 fogColor = fog ? state.fogColor : 0;
     // Debug modes differ per program: no cache
-    if (!RENDER_DEBUG && native.fixedValid && native.fog == fog && native.fogColor == fogColor)
+    // task-6.85: superseded, pass chain left for others
+    // if (!RENDER_DEBUG && native.fixedValid && native.fog == fog && native.fogColor == fogColor)
+    //     return;
+    if (!RENDER_DEBUG && native.fixedValid && native.fog == fog && native.fogColor == fogColor) {
+        // World draws: ApplyPass keeps or restores
+        if (passStages && !world)
+            RestoreBaseStages();
         return;
+    }
     // task-6.46: superseded, citro3d's stages written in place
     // C3D_TexEnv *environment = C3D_GetTexEnv(0);
     // - stages built here, then SetStage
@@ -1864,6 +1943,9 @@ void ApplyCombiner(bool fog, bool world)
         C3D_TexEnvInit(&stages[unit]);
     for (int unit = 0; unit < 6; unit++)
         SetStage(unit, stages[unit]);
+    // task-6.85: the base, for RestoreBaseStages
+    memcpy(baseStages + 1, stages + 1, 3 * sizeof(C3D_TexEnv));
+    passStages = false;
     native.fog = fog;
     native.fogColor = fogColor;
     native.fixedValid = true;
@@ -2535,6 +2617,7 @@ void SetupView(RwCamera *camera)
         view.rotation[2][k] = rows[k]->z;
     }
     view.origin = *RwMatrixGetPos(ltm);
+    viewSerial++;
 
     float nearPlane = camera->nearPlane;
     float farPlane = camera->farPlane;
@@ -2599,12 +2682,52 @@ void SetupView(RwCamera *camera)
 // Object matrix composed on the CPU
 // - float32 camera-relative translation
 // - PICA float24 then sees small values only
+// task-6.70: superseded, composed before the compare
+// void SetObjectMatrix(const float model[3][3], const float translation[3])
+// {
+//     C3D_Mtx modelview;
+//     C3D_Mtx normal;
+//     Mtx_Identity(&modelview);
+//     Mtx_Identity(&normal);
+//     for (int i = 0; i < 3; i++) {
+//         float m[4];
+//         for (int j = 0; j < 3; j++)
+//             m[j] = view.rotation[i][0] * model[j][0] + view.rotation[i][1] * model[j][1] +
+//                    view.rotation[i][2] * model[j][2];
+//         m[3] = view.rotation[i][0] * translation[0] + view.rotation[i][1] * translation[1] +
+//                view.rotation[i][2] * translation[2];
+//         modelview.r[i].x = m[0];
+//         modelview.r[i].y = m[1];
+//         modelview.r[i].z = m[2];
+//         modelview.r[i].w = m[3];
+//         normal.r[i].x = model[0][i];
+//         normal.r[i].y = model[1][i];
+//         normal.r[i].z = model[2][i];
+//         normal.r[i].w = 0.0f;
+//     }
+//     if (objectValid && !memcmp(&modelview, &objectModelview, sizeof(modelview)) &&
+//         !memcmp(&normal, &objectNormal, sizeof(normal)))
+//         return;
+//     objectModelview = modelview;
+//     objectNormal = normal;
+//     objectValid = true;
+//     // task-6.46: superseded, citro3d only
+//     // C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, worldUniforms.modelview, &modelview);
+//     // C3D_FVUnifMtx3x4(GPU_VERTEX_SHADER, worldUniforms.normalMatrix, &normal);
+//     SetMatrixUniform(worldUniforms.modelview, &modelview, 4);
+//     SetMatrixUniform(worldUniforms.normalMatrix, &normal, 3);
+//     PortCountersUniforms(7);
+// }
+
+// task-6.70: inputs compared, one upload
+// - same inputs in one view give the same rows
+// - rows: modelview 0-3, then normal 0-2
 void SetObjectMatrix(const float model[3][3], const float translation[3])
 {
-    C3D_Mtx modelview;
-    C3D_Mtx normal;
-    Mtx_Identity(&modelview);
-    Mtx_Identity(&normal);
+    if (objectValid && !memcmp(model, objectModel, sizeof(objectModel)) &&
+        !memcmp(translation, objectTranslation, sizeof(objectTranslation)))
+        return;
+    C3D_FVec rows[7];
     for (int i = 0; i < 3; i++) {
         float m[4];
         for (int j = 0; j < 3; j++)
@@ -2612,26 +2735,30 @@ void SetObjectMatrix(const float model[3][3], const float translation[3])
                    view.rotation[i][2] * model[j][2];
         m[3] = view.rotation[i][0] * translation[0] + view.rotation[i][1] * translation[1] +
                view.rotation[i][2] * translation[2];
-        modelview.r[i].x = m[0];
-        modelview.r[i].y = m[1];
-        modelview.r[i].z = m[2];
-        modelview.r[i].w = m[3];
-        normal.r[i].x = model[0][i];
-        normal.r[i].y = model[1][i];
-        normal.r[i].z = model[2][i];
-        normal.r[i].w = 0.0f;
+        rows[i].x = m[0];
+        rows[i].y = m[1];
+        rows[i].z = m[2];
+        rows[i].w = m[3];
+        rows[4 + i].x = model[0][i];
+        rows[4 + i].y = model[1][i];
+        rows[4 + i].z = model[2][i];
+        rows[4 + i].w = 0.0f;
     }
-    if (objectValid && !memcmp(&modelview, &objectModelview, sizeof(modelview)) &&
-        !memcmp(&normal, &objectNormal, sizeof(normal)))
-        return;
-    objectModelview = modelview;
-    objectNormal = normal;
+    // As Mtx_Identity's last row
+    rows[3].x = 0.0f;
+    rows[3].y = 0.0f;
+    rows[3].z = 0.0f;
+    rows[3].w = 1.0f;
+    memcpy(objectModel, model, sizeof(objectModel));
+    memcpy(objectTranslation, translation, sizeof(objectTranslation));
     objectValid = true;
-    // task-6.46: superseded, citro3d only
-    // C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, worldUniforms.modelview, &modelview);
-    // C3D_FVUnifMtx3x4(GPU_VERTEX_SHADER, worldUniforms.normalMatrix, &normal);
-    SetMatrixUniform(worldUniforms.modelview, &modelview, 4);
-    SetMatrixUniform(worldUniforms.normalMatrix, &normal, 3);
+    // Adjacent in the shader: one write
+    if (worldUniforms.normalMatrix == worldUniforms.modelview + 4) {
+        SetFloatUniforms(worldUniforms.modelview, rows, 7);
+    } else {
+        SetFloatUniforms(worldUniforms.modelview, rows, 4);
+        SetFloatUniforms(worldUniforms.normalMatrix, rows + 4, 3);
+    }
     PortCountersUniforms(7);
 }
 
@@ -2898,6 +3025,63 @@ void PortRenderSetObject(const RwMatrix *ltm)
     SetObjectMatrix(model, translation);
 }
 
+// task-6.83: each wheel's rows, as SetObjectMatrix
+// - modelview rows 0-3, normal rows 4-6, per wheel
+// - one write; spinning wheels change every frame
+void PortRenderSetWheelSet(const RwMatrix *const *ltms, int count)
+{
+    if (count < 1 || count > PORT_MAX_WHEEL_SET || wheelRowsUniform < 0)
+        return;
+    C3D_FVec rows[PORT_MAX_WHEEL_SET * 7];
+    for (int k = 0; k < count; k++) {
+        const RwMatrix *ltm = ltms[k];
+        const RwV3d *axes[3] = {&ltm->right, &ltm->up, &ltm->at};
+        float model[3][3];
+        for (int j = 0; j < 3; j++) {
+            model[j][0] = axes[j]->x;
+            model[j][1] = axes[j]->y;
+            model[j][2] = axes[j]->z;
+        }
+        float translation[3] = {-view.origin.x + ltm->pos.x, -view.origin.y + ltm->pos.y,
+                                -view.origin.z + ltm->pos.z};
+        C3D_FVec *slot = rows + k * 7;
+        for (int i = 0; i < 3; i++) {
+            float m[4];
+            for (int j = 0; j < 3; j++)
+                m[j] = view.rotation[i][0] * model[j][0] + view.rotation[i][1] * model[j][1] +
+                       view.rotation[i][2] * model[j][2];
+            m[3] = view.rotation[i][0] * translation[0] + view.rotation[i][1] * translation[1] +
+                   view.rotation[i][2] * translation[2];
+            slot[i].x = m[0];
+            slot[i].y = m[1];
+            slot[i].z = m[2];
+            slot[i].w = m[3];
+            slot[4 + i].x = model[0][i];
+            slot[4 + i].y = model[1][i];
+            slot[4 + i].z = model[2][i];
+            slot[4 + i].w = 0.0f;
+        }
+        slot[3].x = 0.0f;
+        slot[3].y = 0.0f;
+        slot[3].z = 0.0f;
+        slot[3].w = 1.0f;
+    }
+    SetFloatUniforms(wheelRowsUniform, rows, count * 7);
+    PortCountersUniforms(count * 7);
+}
+
+bool PortRenderWheelSetsReady()
+{
+    return wheelRowsUniform >= 0;
+}
+
+// task-6.83: blending, as ApplyRenderState decides
+bool PortRenderTextureAlpha(RwTexture *texture)
+{
+    RasterData *data = texture ? GetRasterData(RwTextureGetRaster(texture)) : NULL;
+    return data && data->alpha;
+}
+
 void PortRenderSetCameraRelative()
 {
     static const float model[3][3] = {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}};
@@ -2962,19 +3146,40 @@ void PortRenderSetDayNight(RwReal balance)
 namespace {
 
 // task-6.24: car pipeline terms, set per mesh
-PortRenderPass renderPass;
+// task-6.96: superseded, a copy per set or reset
+// PortRenderPass renderPass;
+// - the caller's terms, read at each draw
+const PortRenderPass *renderPass;
 bool renderPassSet;
 // Pass bools now on in the shader
 bool passUniforms;
 // Env stages in the TEV chain, and their key
 // - kept across one atomic's meshes
-bool passStages;
+// task-6.85: passStages defined above
+// bool passStages;
 float passBlend;
 float passCoefficient;
 bool passFog;
 RwUInt32 passFogColor;
 // Unit 2's map, NULL when white
 C3D_Tex *passTexture;
+// task-6.85: the chain on the GPU, stages 1-3
+// - its constants and which stages it has
+C3D_TexEnv passChain[4];
+u32 passBlendGrey;
+u32 passCoefficientGrey;
+bool passHasBlend;
+bool passHasCoefficient;
+// task-6.70: camera-space specular light
+// - again after SetupView or a light change
+struct PassLight {
+    bool valid;
+    unsigned view;
+    RwV3d toLight;
+    float direction[3];
+    float half[3];
+};
+PassLight passLight;
 // First draw of each term, logged once
 enum PassLog { PASS_LOG_NORMAL, PASS_LOG_UV, PASS_LOG_SPECULAR, PASS_LOG_MISSING, PASS_LOGS };
 bool passLogged[PASS_LOGS];
@@ -3013,6 +3218,29 @@ u32 CombinerGrey(float value)
 // - the fog stage follows, then pass-through
 void SetPassStages(const PortRenderPass &pass)
 {
+    // task-6.85: same stages: the constants alone
+    // - the chain is built from these greys
+    u32 blendGrey = CombinerGrey(pass.blend);
+    u32 coefficientGrey = CombinerGrey(pass.coefficient);
+    bool hasBlend = pass.blend > 0.0f;
+    bool hasCoefficient = pass.coefficient > 0.0f;
+    if (passStages && passFog == native.fog && passFogColor == native.fogColor && passHasBlend == hasBlend &&
+        passHasCoefficient == hasCoefficient) {
+        int constant = 1;
+        if (hasBlend)
+            passChain[constant++].color = blendGrey;
+        if (hasCoefficient)
+            passChain[constant++].color = coefficientGrey;
+        if (blendGrey != passBlendGrey || coefficientGrey != passCoefficientGrey) {
+            for (int unit = 1; unit < constant; unit++)
+                SetStage(unit, passChain[unit]);
+        }
+        passBlend = pass.blend;
+        passCoefficient = pass.coefficient;
+        passBlendGrey = blendGrey;
+        passCoefficientGrey = coefficientGrey;
+        return;
+    }
     int stage = 1;
     // task-6.46: built here, then SetStage
     C3D_TexEnv stages[4];
@@ -3061,6 +3289,12 @@ void SetPassStages(const PortRenderPass &pass)
     passCoefficient = pass.coefficient;
     passFog = native.fog;
     passFogColor = native.fogColor;
+    // task-6.85: the chain and its key
+    memcpy(passChain + 1, stages + 1, 3 * sizeof(C3D_TexEnv));
+    passBlendGrey = blendGrey;
+    passCoefficientGrey = coefficientGrey;
+    passHasBlend = hasBlend;
+    passHasCoefficient = hasCoefficient;
 }
 
 // Back to ApplyCombiner's chain
@@ -3068,9 +3302,31 @@ void RestoreStages()
 {
     if (!passStages)
         return;
+    // task-6.85: superseded, the whole chain rebuilt
+    // passStages = false;
+    // native.fixedValid = false;
+    // ApplyCombiner(state.fog, true);
+    // This draw's ApplyCombiner made the base current
+    if (native.fixedValid) {
+        RestoreBaseStages();
+        return;
+    }
     passStages = false;
-    native.fixedValid = false;
     ApplyCombiner(state.fog, true);
+}
+
+// task-6.70: the pass bools, on change only
+void SetPassBools(bool envMap, bool envNormal, bool cameraNormal, bool specular)
+{
+    u16 bits = (envMap ? 1 : 0) | (envNormal ? 2 : 0) | (cameraNormal ? 4 : 0) | (specular ? 8 : 0);
+    if (uniformCache.passBoolsValid && uniformCache.passBools == bits)
+        return;
+    SetBoolUniform(worldUniforms.envMap, envMap);
+    SetBoolUniform(worldUniforms.envNormal, envNormal);
+    SetBoolUniform(worldUniforms.cameraNormal, cameraNormal);
+    SetBoolUniform(worldUniforms.specular, specular);
+    uniformCache.passBools = bits;
+    uniformCache.passBoolsValid = true;
 }
 
 // The car pipeline terms of one draw
@@ -3090,11 +3346,22 @@ void ApplyPass(bool lit)
             SetBoolUniform(worldUniforms.cameraNormal, false);
             SetBoolUniform(worldUniforms.specular, false);
             passUniforms = false;
+            // task-6.70: envNormal kept: bits unknown
+            uniformCache.passBoolsValid = false;
         }
         return;
     }
-    const PortRenderPass &pass = renderPass;
-    RasterData *data = pass.envTexture ? GetRasterData(RwTextureGetRaster(pass.envTexture)) : NULL;
+    // task-6.96: superseded, the copy
+    // const PortRenderPass &pass = renderPass;
+    const PortRenderPass &pass = *renderPass;
+    // task-6.70: superseded, a map lookup per draw
+    // RasterData *data = pass.envTexture ? GetRasterData(RwTextureGetRaster(pass.envTexture)) : NULL;
+    RwRaster *raster = pass.envTexture ? RwTextureGetRaster(pass.envTexture) : NULL;
+    if (raster != passRaster) {
+        passRasterData = GetRasterData(raster);
+        passRaster = raster;
+    }
+    RasterData *data = passRasterData;
     bool envMap = data && data->allocated;
     if (pass.envTexture && !envMap)
         LogPass(PASS_LOG_MISSING, pass.envTexture, data);
@@ -3122,9 +3389,16 @@ void ApplyPass(bool lit)
         //               pass.envV[3]);
         // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.envW, pass.envW[0], pass.envW[1], pass.envW[2],
         //               pass.envW[3]);
-        SetFloatUniform(worldUniforms.envU, pass.envU[0], pass.envU[1], pass.envU[2], pass.envU[3]);
-        SetFloatUniform(worldUniforms.envV, pass.envV[0], pass.envV[1], pass.envV[2], pass.envV[3]);
-        SetFloatUniform(worldUniforms.envW, pass.envW[0], pass.envW[1], pass.envW[2], pass.envW[3]);
+        // task-6.70: superseded, sent every draw
+        // SetFloatUniform(worldUniforms.envU, pass.envU[0], pass.envU[1], pass.envU[2], pass.envU[3]);
+        // SetFloatUniform(worldUniforms.envV, pass.envV[0], pass.envV[1], pass.envV[2], pass.envV[3]);
+        // SetFloatUniform(worldUniforms.envW, pass.envW[0], pass.envW[1], pass.envW[2], pass.envW[3]);
+        SetUniform(worldUniforms.envU, uniformCache.envU, uniformCache.envUValid, pass.envU[0], pass.envU[1],
+                   pass.envU[2], pass.envU[3]);
+        SetUniform(worldUniforms.envV, uniformCache.envV, uniformCache.envVValid, pass.envV[0], pass.envV[1],
+                   pass.envV[2], pass.envV[3]);
+        SetUniform(worldUniforms.envW, uniformCache.envW, uniformCache.envWValid, pass.envW[0], pass.envW[1],
+                   pass.envW[2], pass.envW[3]);
         // ApplyCombiner rebuilds on a fog change
         if (!passStages || passBlend != pass.blend || passCoefficient != pass.coefficient ||
             passFog != native.fog || passFogColor != native.fogColor)
@@ -3136,29 +3410,60 @@ void ApplyPass(bool lit)
         LogPass(PASS_LOG_SPECULAR, NULL, NULL);
         // Camera space, as the view rotation
         const RwV3d &toLight = pass.specularToLight;
-        float l[3];
-        for (int i = 0; i < 3; i++)
-            l[i] = view.rotation[i][0] * toLight.x + view.rotation[i][1] * toLight.y +
-                   view.rotation[i][2] * toLight.z;
-        float length = sqrtf(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]);
-        if (length > 0.0f)
+        // task-6.70: superseded, worked out every draw
+        // float l[3];
+        // for (int i = 0; i < 3; i++)
+        //     l[i] = view.rotation[i][0] * toLight.x + view.rotation[i][1] * toLight.y +
+        //            view.rotation[i][2] * toLight.z;
+        // float length = sqrtf(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]);
+        // if (length > 0.0f)
+        //     for (int i = 0; i < 3; i++)
+        //         l[i] /= length;
+        // // Viewer at infinity: toward -z
+        // float h[3] = {l[0], l[1], l[2] - 1.0f};
+        // length = sqrtf(h[0] * h[0] + h[1] * h[1] + h[2] * h[2]);
+        // if (length > 0.0f)
+        //     for (int i = 0; i < 3; i++)
+        //         h[i] /= length;
+        float *l = passLight.direction;
+        float *h = passLight.half;
+        if (!passLight.valid || passLight.view != viewSerial ||
+            memcmp(&passLight.toLight, &toLight, sizeof(toLight))) {
             for (int i = 0; i < 3; i++)
-                l[i] /= length;
-        // Viewer at infinity: toward -z
-        float h[3] = {l[0], l[1], l[2] - 1.0f};
-        length = sqrtf(h[0] * h[0] + h[1] * h[1] + h[2] * h[2]);
-        if (length > 0.0f)
-            for (int i = 0; i < 3; i++)
-                h[i] /= length;
+                l[i] = view.rotation[i][0] * toLight.x + view.rotation[i][1] * toLight.y +
+                       view.rotation[i][2] * toLight.z;
+            float length = sqrtf(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]);
+            if (length > 0.0f)
+                for (int i = 0; i < 3; i++)
+                    l[i] /= length;
+            // Viewer at infinity: toward -z
+            h[0] = l[0];
+            h[1] = l[1];
+            h[2] = l[2] - 1.0f;
+            length = sqrtf(h[0] * h[0] + h[1] * h[1] + h[2] * h[2]);
+            if (length > 0.0f)
+                for (int i = 0; i < 3; i++)
+                    h[i] /= length;
+            passLight.toLight = toLight;
+            passLight.view = viewSerial;
+            passLight.valid = true;
+        }
         // task-6.46: superseded, citro3d only
         // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.specularDirection, l[0], l[1], l[2], 0.0f);
         // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.specularHalf, h[0], h[1], h[2], 0.0f);
         // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.specularColor, pass.specularColor[0], pass.specularColor[1],
         //               pass.specularColor[2], pass.specularPower);
-        SetFloatUniform(worldUniforms.specularDirection, l[0], l[1], l[2], 0.0f);
-        SetFloatUniform(worldUniforms.specularHalf, h[0], h[1], h[2], 0.0f);
-        SetFloatUniform(worldUniforms.specularColor, pass.specularColor[0], pass.specularColor[1],
-                        pass.specularColor[2], pass.specularPower);
+        // task-6.70: superseded, sent every draw
+        // SetFloatUniform(worldUniforms.specularDirection, l[0], l[1], l[2], 0.0f);
+        // SetFloatUniform(worldUniforms.specularHalf, h[0], h[1], h[2], 0.0f);
+        // SetFloatUniform(worldUniforms.specularColor, pass.specularColor[0], pass.specularColor[1],
+        //                 pass.specularColor[2], pass.specularPower);
+        SetUniform(worldUniforms.specularDirection, uniformCache.specularDirection,
+                   uniformCache.specularDirectionValid, l[0], l[1], l[2], 0.0f);
+        SetUniform(worldUniforms.specularHalf, uniformCache.specularHalf, uniformCache.specularHalfValid, h[0], h[1],
+                   h[2], 0.0f);
+        SetUniform(worldUniforms.specularColor, uniformCache.specularColor, uniformCache.specularColorValid,
+                   pass.specularColor[0], pass.specularColor[1], pass.specularColor[2], pass.specularPower);
     }
     bool envNormal = envMap && pass.envNormal;
     // task-6.46: superseded, citro3d only
@@ -3166,10 +3471,12 @@ void ApplyPass(bool lit)
     // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.envNormal, envNormal);
     // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.cameraNormal, envNormal || specular);
     // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.specular, specular);
-    SetBoolUniform(worldUniforms.envMap, envMap);
-    SetBoolUniform(worldUniforms.envNormal, envNormal);
-    SetBoolUniform(worldUniforms.cameraNormal, envNormal || specular);
-    SetBoolUniform(worldUniforms.specular, specular);
+    // task-6.70: superseded, four calls every draw
+    // SetBoolUniform(worldUniforms.envMap, envMap);
+    // SetBoolUniform(worldUniforms.envNormal, envNormal);
+    // SetBoolUniform(worldUniforms.cameraNormal, envNormal || specular);
+    // SetBoolUniform(worldUniforms.specular, specular);
+    SetPassBools(envMap, envNormal, envNormal || specular, specular);
     passUniforms = true;
 }
 
@@ -3178,23 +3485,28 @@ void ApplyPass(bool lit)
 void PortRenderSetPass(const PortRenderPass *pass)
 {
     renderPassSet = pass != NULL;
-    if (pass)
-        renderPass = *pass;
+    // task-6.96: superseded, copied each call
+    // if (pass)
+    //     renderPass = *pass;
+    renderPass = pass;
 }
 
 void PortRenderEndPasses()
 {
     renderPassSet = false;
-    // The next draw rebuilds the chain
-    if (passStages) {
-        passStages = false;
-        native.fixedValid = false;
-    }
-    // Unit 2 never keeps a raster past an atomic
-    if (passTexture) {
-        BindTexture(2, &whiteTexture);
-        passTexture = NULL;
-    }
+    // task-6.85: superseded, the next draw rebuilt it all
+    // // The next draw rebuilds the chain
+    // if (passStages) {
+    //     passStages = false;
+    //     native.fixedValid = false;
+    // }
+    // Chain stays: the next draw keeps or restores
+    // task-6.96: superseded, unit 2 kept across atomics
+    // // Unit 2 never keeps a raster past an atomic
+    // if (passTexture) {
+    //     BindTexture(2, &whiteTexture);
+    //     passTexture = NULL;
+    // }
 }
 
 // The shared eye-aware draw helper
@@ -3272,6 +3584,9 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
                mesh.surfaceDiffuse, 0.0f, 0.0f);
     SetUniform(worldUniforms.shading, uniformCache.shading, uniformCache.shadingValid, dayNightBalance, view.fogScale,
                view.fogOffset, 0.0f);
+    // task-6.70: the car terms timed apart
+    if (timing)
+        stage = PortCountersStage(PORT_STAGE_UNIFORMS, stage);
     // task-6.24: car env map and specular
     ApplyPass(lit && mesh.directionals);
     // task-6.78: wind bend, both draw paths
@@ -3321,8 +3636,11 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         }
     }
 
+    // task-6.70: superseded, the pass apart
+    // if (timing)
+    //     stage = PortCountersStage(PORT_STAGE_UNIFORMS, stage);
     if (timing)
-        stage = PortCountersStage(PORT_STAGE_UNIFORMS, stage);
+        stage = PortCountersStage(PORT_STAGE_PASS, stage);
 
     // task-6.46: the direct path, citro3d bypassed
     if (direct.active) {
@@ -3439,6 +3757,9 @@ void ReportRefusedRaster(const RwRaster *raster, RwInt32 flags)
 RwBool RasterCreate(void *, void *rasterIn, RwInt32 flags)
 {
     RwRaster *raster = (RwRaster *)rasterIn;
+    // task-6.70: the env lookup again
+    passRaster = NULL;
+    passRasterData = NULL;
     raster->cType = (RwUInt8)(flags & rwRASTERTYPEMASK);
     raster->cFormat = (RwUInt8)((flags & rwRASTERFORMATMASK) >> 8);
     raster->cFlags = (RwUInt8)(flags & ~(rwRASTERTYPEMASK | rwRASTERFORMATMASK));
@@ -3493,6 +3814,7 @@ RwBool RasterCreate(void *, void *rasterIn, RwInt32 flags)
 // Unbind a raster before its storage goes
 // - clears the RW binding, or one through it
 // - unit 0 falls back to white
+// - task-6.96: unit 2, the car env map, too
 void ForgetBoundRaster(RwRaster *raster, RasterData *data)
 {
     RwRaster *bound = state.texture;
@@ -3509,6 +3831,11 @@ void ForgetBoundRaster(RwRaster *raster, RasterData *data)
         BindTexture(0, &whiteTexture);
         native.texture = &whiteTexture;
     }
+    // task-6.96: unit 2 keeps its map until then
+    if (data && passTexture == &data->texture) {
+        BindTexture(2, &whiteTexture);
+        passTexture = NULL;
+    }
 }
 
 RwBool RasterDestroy(void *, void *rasterIn, RwInt32)
@@ -3521,6 +3848,9 @@ RwBool RasterDestroy(void *, void *rasterIn, RwInt32)
     //     rasterData.erase(found);
     // }
     ForgetBoundRaster(raster, found != rasterData.end() ? &found->second : NULL);
+    // task-6.70: the env lookup again
+    passRaster = NULL;
+    passRasterData = NULL;
     if (found != rasterData.end()) {
         ReleaseRaster(found->second);
         rasterData.erase(found);

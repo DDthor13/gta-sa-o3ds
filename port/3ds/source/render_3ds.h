@@ -82,6 +82,15 @@ bool PortRenderWorldReady();
 void PortRenderSetTransientBytes(size_t bytes);
 bool PortRenderGrassProgramReady();
 RwUInt32 PortRenderFrameSerial();
+// task-6.83: a vehicle's wheels in one draw
+// - at most this many wheels, 7 rows each
+// - the shader's wheel rows follow the object's
+// - each wheel's frame matrix, copy order
+#define PORT_MAX_WHEEL_SET 6
+bool PortRenderWheelSetsReady();
+void PortRenderSetWheelSet(const RwMatrix *const *ltms, int count);
+// The texture's alpha makes its draws blend
+bool PortRenderTextureAlpha(RwTexture *texture);
 const RwV3d *PortRenderViewOrigin();
 
 // Per object: model matrix, NULL for world space
@@ -116,8 +125,13 @@ struct PortRenderPass {
     float specularPower;
 };
 // NULL ends the terms
+// task-6.96: read at each draw, not copied
+// - the caller keeps it until the terms end
 void PortRenderSetPass(const PortRenderPass *pass);
-// After an atomic: unit 2 white, chain rebuilt
+// task-6.96: superseded, unit 2 no longer reset
+// // After an atomic: unit 2 white, chain rebuilt
+// After an atomic: the terms end
+// - unit 2 keeps its map until it is destroyed
 void PortRenderEndPasses();
 
 // The shared eye-aware draw helper

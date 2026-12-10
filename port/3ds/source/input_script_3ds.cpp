@@ -22,6 +22,8 @@ const long WEATHER_MAX = 22;
 // task-6.40: vehicle low-detail scale, thousandths
 const long VEHICLE_LOD_MIN = 300;
 const long VEHICLE_LOD_MAX = 1000;
+// task-7.16: sweep speed, metres a second
+const long SWEEP_SPEED_MAX = 60;
 
 struct CommandName
 {
@@ -32,7 +34,8 @@ struct CommandName
 const CommandName commandNames[] = {
     {"warp", PORT3DS_SCRIPT_WARP}, {"look", PORT3DS_SCRIPT_LOOK},   {"snap", PORT3DS_SCRIPT_SNAP},
     {"time", PORT3DS_SCRIPT_TIME}, {"weather", PORT3DS_SCRIPT_WEATHER}, {"vlod", PORT3DS_SCRIPT_VEHICLE_LOD},
-    {"vwheels", PORT3DS_SCRIPT_VEHICLE_WHEELS},
+    {"vwheels", PORT3DS_SCRIPT_VEHICLE_WHEELS}, {"sweep", PORT3DS_SCRIPT_SWEEP},
+    {"wsets", PORT3DS_SCRIPT_WHEEL_SETS}, {"quit", PORT3DS_SCRIPT_QUIT},
 };
 
 struct ButtonName
@@ -150,7 +153,19 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             return false;
         break;
     case PORT3DS_SCRIPT_VEHICLE_WHEELS:
+    case PORT3DS_SCRIPT_WHEEL_SETS:
         if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_SWEEP:
+        if (count < 3 || count > 4 || !ParseNumber(fields[0], -MAP_MAX, MAP_MAX, &value[0]) ||
+            !ParseNumber(fields[1], -MAP_MAX, MAP_MAX, &value[1]) ||
+            !ParseNumber(fields[2], 1, SWEEP_SPEED_MAX, &value[2]) ||
+            (count == 4 && !ParseLabel(fields[3], step->label)))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_QUIT:
+        if (count != 0)
             return false;
         break;
     }
@@ -286,6 +301,22 @@ void Port3dsInputScriptSteer(const Port3dsScriptStep &step, float x, float y, fl
     float relative = Wrap(bearing - camera) / DEGREES;
     input->circleX = (int)floorf(-sinf(relative) * STICK_MAX + 0.5f);
     input->circleY = (int)floorf(cosf(relative) * STICK_MAX + 0.5f);
+}
+
+bool Port3dsInputScriptSweep(const Port3dsScriptStep &step, float startX, float startY, float travelled, float *x,
+                             float *y, float *heading)
+{
+    float dx = step.args[0] - startX, dy = step.args[1] - startY;
+    float length = sqrtf(dx * dx + dy * dy);
+    *heading = length > 0.0f ? atan2f(-dx, dy) * DEGREES : 0.0f;
+    if (travelled >= length) {
+        *x = (float)step.args[0];
+        *y = (float)step.args[1];
+        return true;
+    }
+    *x = startX + dx * travelled / length;
+    *y = startY + dy * travelled / length;
+    return false;
 }
 
 float Port3dsInputScriptAside(Port3dsSteerState *state, bool steering, float x, float y, unsigned elapsed)

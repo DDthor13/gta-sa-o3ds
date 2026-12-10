@@ -1,0 +1,6 @@
+[4005866922240] build: 5ccd6f5e4 3dsx
+[4005866922256] memory grant: limit=126976 KiB used=9312 KiB granted=117664 KiB memtype=6 region=98304 KiB mode=full required=70656 KiB heap=56224 KiB linear=61440 KiB forced=0 KiB texturePool=32768 KiB streaming=20480 KiB
+[4005866922607] measure: counters=1 visibility=1 visrest=1 bands=1 update=1 render=1 visparts=0
+[4005866922608] test input: script loaded: 59 steps
+[4005866922808] draw distance: 1.000 default
+[4005867011577] test switch: player control
