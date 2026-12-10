@@ -335,6 +335,8 @@ size_t frameMeshBytes;
 size_t frameMeshPeak;
 // task-6.62: refused mesh draws since start
 unsigned long rejectedTotal;
+// task-6.62: 2D draws the transient ring refused
+unsigned long im2dRingRefused;
 float commandPeak;
 int projectionUniform;
 
@@ -2078,6 +2080,9 @@ void DrawIm2D(RwPrimitiveType type, const RwIm2DVertex *vertices, const RwImVert
 {
     if (im2dBuffer && DrawIm2DBuffer(type, vertices, indices, count))
         return;
+    // task-6.62: counted; the old path draws it
+    if (im2dBuffer)
+        im2dRingRefused++;
     C3D_ImmDrawBegin(PrimitiveType(type));
     for (RwInt32 i = 0; i < count; i++)
         SendVertex(&vertices[indices ? indices[i] : i]);
@@ -3555,9 +3560,10 @@ RwBool RasterUnlockPalette(void *, void *rasterIn, RwInt32)
 // task-6.62: linear figures, periodic and per snap
 void FormatLinear(char *detail, size_t size)
 {
-    snprintf(detail, size, "largestMesh=%lu largestTexture=%lu frameMeshes=%lu room=%lu texLinear=%u rejected=%lu",
+    snprintf(detail, size,
+             "largestMesh=%lu largestTexture=%lu frameMeshes=%lu room=%lu texLinear=%u rejected=%lu im2dRefused=%lu",
              (unsigned long)largestMesh, (unsigned long)largestTexture, (unsigned long)frameMeshPeak,
-             (unsigned long)PortMemoryLinearRoom(), textureLinearFails, rejectedTotal);
+             (unsigned long)PortMemoryLinearRoom(), textureLinearFails, rejectedTotal, im2dRingRefused);
 }
 
 void ReportCommandBuffer()
@@ -3567,7 +3573,9 @@ void ReportCommandBuffer()
         commandPeak = usage;
     if (presentedFrames != 1 && presentedFrames % GX_REPORT_INTERVAL)
         return;
-    char detail[128];
+    // task-6.62: superseded, too short for the linear line
+    // char detail[128];
+    char detail[192];
     snprintf(detail, sizeof(detail), "gx frames=%u last=%lu peak=%lu/%lu dropped=%u", presentedFrames,
              (unsigned long)(usage * GX_COMMAND_BUFFER_BYTES), (unsigned long)(commandPeak * GX_COMMAND_BUFFER_BYTES),
              (unsigned long)GX_COMMAND_BUFFER_BYTES, droppedDraws);

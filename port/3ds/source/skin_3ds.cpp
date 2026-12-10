@@ -193,6 +193,8 @@ unsigned maxSkinVertices;
 unsigned long overflows;
 unsigned long fallbacks;
 unsigned long dropped;
+// task-6.62: job outputs refused ring memory
+unsigned long jobRefused;
 u64 lastReport;
 
 void FromRw(Affine &out, const RwMatrix &in)
@@ -396,12 +398,12 @@ void Report()
     unsigned n = intervalFrames;
     snprintf(detail, sizeof(detail),
              "frames=%u atomics=%u/%u vertices=%u/%u cpuUs=%lu/%lu flushUs=%lu/%lu ring=%lu/%lu of %lu bones=%u "
-             "skinVertices=%u overflow=%lu fallback=%lu dropped=%lu",
+             "skinVertices=%u overflow=%lu fallback=%lu dropped=%lu jobRefused=%lu",
              n, intervalSum.atomics / n, intervalPeak.atomics, intervalSum.vertices / n, intervalPeak.vertices,
              TicksToUs(intervalSum.ticks / n), TicksToUs(intervalPeak.ticks), TicksToUs(intervalSum.flushTicks / n),
              TicksToUs(intervalPeak.flushTicks),
              (unsigned long)(intervalSum.ringBytes / n), (unsigned long)intervalPeak.ringBytes,
-             (unsigned long)ringAllocated, maxBones, maxSkinVertices, overflows, fallbacks, dropped);
+             (unsigned long)ringAllocated, maxBones, maxSkinVertices, overflows, fallbacks, dropped, jobRefused);
     // task-6.29: periodic, batched
     PortDiagReport("skin", detail);
     // task-6.43: the jobs block, same period
@@ -767,8 +769,11 @@ RpAtomic *QueueAtomic(RpAtomic *atomic, void *)
         return atomic;
     size_t bytes = (size_t)geometry->numVertices * sizeof(PortWorldVertex);
     PortWorldVertex *out = (PortWorldVertex *)RingAlloc(bytes);
-    if (!out)
+    // task-6.62: counted; the inline path tries again
+    if (!out) {
+        jobRefused++;
         return atomic;
+    }
     int index = PortSkinQueueReserve(&queue);
     if (index < 0)
         return atomic;

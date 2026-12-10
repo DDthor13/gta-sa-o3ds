@@ -80,6 +80,8 @@ void PortVisibilityModelTriangles(int triangles);
 void PortVisibilityVehicleDistance(float metres, int model, const char *name);
 // task-6.79: part drawing now; returns the outer one
 int PortVisibilityVehiclePart(int part);
+// task-6.72: one frame's render-list checksums
+void PortVisibilityRenderList(unsigned long mapSum, unsigned long restSum);
 #else
 static inline bool PortVisibilityCounting()
 {
@@ -106,6 +108,7 @@ static inline int PortVisibilityVehiclePart(int)
 {
     return PORT_VEHICLE_OTHER;
 }
+static inline void PortVisibilityRenderList(unsigned long, unsigned long) {}
 #endif
 
 // task-6.79: one part for a block
