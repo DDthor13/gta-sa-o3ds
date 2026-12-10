@@ -14,8 +14,10 @@ from pathlib import Path
 import posixpath
 import re
 import select
+import shutil
 import socket
 import socketserver
+import sys
 import tempfile
 import threading
 import time
@@ -1996,6 +1998,381 @@ class WatchTests(DeployCase):
         self.assertIn(f"the console no longer lists the upload of {self.PATH} and has sent no answer after",
                       str(raised.exception))
         self.assertLess(time.monotonic() - began, 5.0)
+
+
+class SendFileTests(DeployCase):
+    # task-8.26: one named file below the game folder
+    def local_file(self, size=5000, name="payload.bin"):
+        path = self.root / name
+        path.write_bytes(os.urandom(size))
+        return path
+
+    def test_a_file_goes_to_a_path_below_the_game_folder_and_is_verified(self):
+        local = self.local_file()
+        code, out, err = self.deploy("send-file", str(local), "/3ds/gtasa/extra/deep/payload.bin")
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertEqual(bytes(self.console.files["/3ds/gtasa/extra/deep/payload.bin"]), local.read_bytes())
+        self.assertIn("mkdir    /3ds/gtasa/extra/deep", out)
+        self.assertEqual(self.console.count("GET", "/:api/hash"), 1)
+        self.assertNotIn("unpack on the console", out)
+
+    def test_paths_outside_the_game_folder_are_refused_before_any_request(self):
+        local = self.local_file()
+        refused = {"/3ds/other/x": "only paths below /3ds/gtasa/", "/3ds/gtasa": "only paths below /3ds/gtasa/",
+                   "/3ds/gtasa/": "only paths below /3ds/gtasa/", "/3ds/gtasax/y": "only paths below /3ds/gtasa/",
+                   "/": "only paths below /3ds/gtasa/", "/cias/x.cia": "only paths below /3ds/gtasa/",
+                   "/3ds/gtasa/../x": "only paths below /3ds/gtasa/", "3ds/gtasa/x": "must be absolute",
+                   "x": "must be absolute", "/3ds/gtasa/a/../x": "must be tidy, as /3ds/gtasa/x",
+                   "/3ds/gtasa/./x": "must be tidy, as /3ds/gtasa/x", "/3ds/gtasa//x": "must be tidy, as /3ds/gtasa/x",
+                   "/3ds/gtasa/d/x/": "must be tidy, as /3ds/gtasa/d/x",
+                   "/3ds/gtasa/data/.x.part": "partial-file name"}
+        with mock.patch("http.client.HTTPConnection", side_effect=AssertionError("contacted")):
+            for remote, reason in refused.items():
+                code, out, err = run("--url", "http://127.0.0.1:9", "send-file", str(local), remote, environ={})
+                self.assertEqual(code, 2, remote)
+                self.assertIn("console-deploy: refused:", err, remote)
+                self.assertIn(reason, err, remote)
+                self.assertEqual(out, "", remote)
+
+    def test_a_missing_file_and_a_folder_are_refused(self):
+        for local in (self.root / "absent", self.root):
+            code, _, err = self.deploy("send-file", str(local), "/3ds/gtasa/x")
+            self.assertEqual(code, 2)
+            self.assertIn("is not a file", err)
+        self.assertEqual(self.console.requests, [])
+
+    def test_names_the_card_cannot_take_are_refused(self):
+        code, _, err = self.deploy("send-file", str(self.local_file()), "/3ds/gtasa/a:b")
+        self.assertEqual(code, 2)
+        self.assertIn("the card cannot take these names", err)
+
+    def test_the_plan_and_the_sender_are_those_of_sync_data(self):
+        local = self.local_file()
+        with mock.patch.object(console_deploy, "run_steps") as run_steps:
+            code, _, _ = self.deploy("--verify", "size", "send-file", str(local), "/3ds/gtasa/x/payload.bin")
+        self.assertEqual(code, 0)
+        _, options, steps = run_steps.call_args.args[:3]
+        self.assertEqual([(step.action, step.remote) for step in steps],
+                         [("mkdir", "/3ds/gtasa"), ("mkdir", "/3ds/gtasa/x"), ("send", "/3ds/gtasa/x/payload.bin")])
+        self.assertEqual(options.verify, "size")
+
+    def test_a_second_send_of_the_same_file_changes_nothing(self):
+        local = self.local_file()
+        self.deploy("send-file", str(local), "/3ds/gtasa/payload.bin")
+        count = len(self.console.puts)
+        hashed = self.console.count("GET", "/:api/hash")
+        code, out, _ = self.deploy("send-file", str(local), "/3ds/gtasa/payload.bin")
+        self.assertEqual(code, 0)
+        self.assertIn("same     /3ds/gtasa/payload.bin", out)
+        self.assertEqual(len(self.console.puts), count)
+        self.assertEqual(self.console.count("GET", "/:api/hash"), hashed + 1)
+        code, out, _ = self.deploy("--verify", "size", "send-file", str(local), "/3ds/gtasa/payload.bin")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.console.count("GET", "/:api/hash"), hashed + 1)
+
+    def test_a_kept_part_is_checked_and_continued(self):
+        local = self.local_file(2_000_000)
+        remote = "/3ds/gtasa/data/payload.bin"
+        self.console.dirs |= {"/3ds/gtasa", "/3ds/gtasa/data"}
+        self.console.files[console_deploy.part_name(remote)] = bytearray(local.read_bytes()[:900_000])
+        code, out, err = self.deploy("send-file", str(local), remote)
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("resuming at 900,000 of 2,000,000 bytes", out)
+        self.assertEqual(bytes(self.console.files[remote]), local.read_bytes())
+
+    def test_a_dry_run_contacts_nothing_and_a_compare_reads_the_listing(self):
+        local = self.local_file()
+        with mock.patch("http.client.HTTPConnection", side_effect=AssertionError("contacted")):
+            code, out, _ = run("--url", "http://127.0.0.1:9", "--dry-run", "send-file", str(local),
+                               "/3ds/gtasa/payload.bin", environ={})
+        self.assertEqual(code, 0, out)
+        self.assertIn("send    /3ds/gtasa/payload.bin  5,000 bytes", out)
+        code, out, _ = self.deploy("--dry-run", "--compare", "send-file", str(local), "/3ds/gtasa/payload.bin")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.console.puts, [])
+        self.assertIn(("GET", "/:api/tree"), [(method, path) for method, path, _ in self.console.requests])
+
+    def test_an_archive_name_prints_the_unpack_steps_and_starts_nothing(self):
+        local = self.local_file(name="pack.7z")
+        code, out, _ = self.deploy("send-file", str(local), "/3ds/gtasa/texcache/pack.7z")
+        self.assertEqual(code, 0, out)
+        self.assertIn("unpack on the console: this tool does not start it and does not delete pack.7z", out)
+        self.assertIn("1. open the file server's Files screen and go to /3ds/gtasa/texcache", out)
+        self.assertIn("select pack.7z and choose Extract", out)
+        self.assertIn("folder named pack", out)
+        self.assertEqual(self.console.count("POST", "/:api/install"), 0)
+        self.assertEqual(self.console.count("DELETE", "/3ds/gtasa/texcache/pack.7z"), 0)
+        self.assertIn(bytes(self.console.files["/3ds/gtasa/texcache/pack.7z"]), (local.read_bytes(),))
+
+    def test_the_other_archive_names_get_the_steps_too(self):
+        for name in ("a.zip", "b.RAR"):
+            code, out, _ = self.deploy("--dry-run", "send-file", str(self.local_file(name=name)), f"/3ds/gtasa/{name}")
+            self.assertIn("select " + name + " and choose Extract", out)
+
+    def test_the_compare_refusal_for_other_commands_names_send_file(self):
+        code, _, err = self.deploy("--dry-run", "--compare", "status")
+        self.assertEqual(code, 2)
+        self.assertIn("push-build, sync-data, send-file and fetch-logs", err)
+
+
+class SendFileBreakTests(DeployCase):
+    # task-8.26: a slow partial file restarts, as in a sync
+    def test_a_slow_connection_is_closed_and_the_file_goes_on(self):
+        for name in ("RATE_MIN_LEFT", "LOG_MIN_BYTES"):
+            patcher = mock.patch.object(console_deploy, name, 500_000)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(console_deploy, "pause", lambda seconds: time.sleep(min(seconds, 0.05)))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        data = os.urandom(SIZE)
+        local = self.root / "big.bin"
+        local.write_bytes(data)
+        self.console.speeds = [0.005]
+        self.console.log_on_break = [stat_line("/3ds/gtasa/big.bin", lull_ms=1000)]
+        code, out, _ = self.deploy("send-file", str(local), "/3ds/gtasa/big.bin", "--rate-floor", "50",
+                                   "--rate-window", "0.3")
+        self.assertEqual(code, 0, out)
+        self.assertIn("below the floor of 50.00 MB/s", out)
+        self.assertIn("reconnecting (1 of 6)", out)
+        self.assertEqual(bytes(self.console.files["/3ds/gtasa/big.bin"]), data)
+
+
+class FakeSevenZip:
+    # A stand-in 7z program: writes a small archive and lists it as 7z does
+    SCRIPT = """#!{python}
+import json, os, sys, zlib
+args = sys.argv[1:]
+log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "calls.log")
+with open(log, "a") as handle:
+    handle.write(json.dumps(args) + "\\n")
+if os.environ.get("FAKE_7Z_FAIL") and args[0] == "a":
+    with open(args[-2], "wb") as handle:
+        handle.write(b"half")
+    sys.stderr.write("ERROR: Can not open the file as archive\\n")
+    sys.exit(2)
+if args[0] == "a":
+    with open(args[-1], "rb") as handle:
+        data = handle.read()
+    with open(args[-2], "wb") as handle:
+        handle.write(("7zFAKE %d %s\\n" % (len(data), os.path.basename(args[-1]))).encode() + zlib.compress(data))
+elif args[0] == "l":
+    with open(args[-1], "rb") as handle:
+        size, name = handle.readline().decode().split()[1:3]
+    print("\\n7-Zip (z) 26.06\\n\\nListing archive: x\\n\\n--\\nPath = x\\nType = 7z\\nMethod = LZMA2:23\\n\\n----------")
+    print("Path = %s\\nSize = %s\\nPacked Size = 1\\nMethod = LZMA2:23\\n" % (name, size))
+"""
+
+    def __init__(self, directory):
+        self.path = Path(directory) / "fake7z"
+        self.path.write_text(self.SCRIPT.format(python=sys.executable))
+        self.path.chmod(0o755)
+        self.calls = Path(directory) / "calls.log"
+
+    def runs(self, action=None):
+        lines = self.calls.read_text().splitlines() if self.calls.exists() else []
+        found = [json.loads(line) for line in lines]
+        return [args for args in found if action is None or args[0] == action]
+
+
+class PackCacheTests(DeployCase):
+    # task-8.26: the texture cache packed as a 7z
+    def setUp(self):
+        super().setUp()
+        self.tools = self.root / "tools"
+        self.tools.mkdir()
+        self.seven = FakeSevenZip(self.tools)
+        self.cache = self.root / "textures.cache"
+        self.cache.write_bytes(os.urandom(70_000) + b"c" * 30_000)
+        self.pack_dir = self.root / "packs"
+
+    def sync(self, *extra, game=True):
+        arguments = ["sync-data"] + (["--game-dir", str(self.make_game())] if game else [])
+        return self.deploy(*arguments, "--pack-cache", str(self.cache), "--pack-dir", str(self.pack_dir),
+                           "--sevenzip", str(self.seven.path), *extra)
+
+    def test_the_cache_is_packed_and_sent_as_textures_7z_with_the_stated_dictionary(self):
+        code, out, err = self.sync(game=False)
+        self.assertEqual((code, err), (0, ""), out)
+        packed = (self.pack_dir / "textures.7z").read_bytes()
+        self.assertEqual(bytes(self.console.files["/3ds/gtasa/texcache/textures.7z"]), packed)
+        self.assertNotIn("/3ds/gtasa/texcache/textures.cache", self.console.files)
+        arguments = self.seven.runs("a")[0]
+        for word in ("-t7z", "-m0=lzma2", "-md=8m", "-mx=9", "-mfb=273", "-mmt=2"):
+            self.assertIn(word, arguments)
+        self.assertEqual(arguments[-1], str(self.cache))
+        self.assertIn("LZMA2, dictionary 8 MiB", out)
+
+    def test_the_unpack_steps_for_the_files_screen_are_printed_after_the_send(self):
+        code, out, _ = self.sync(game=False)
+        self.assertEqual(code, 0, out)
+        steps = out[out.index("unpack on the console"):]
+        self.assertIn("this tool does not start it and does not delete textures.7z", steps)
+        self.assertIn("1. open the file server's Files screen and go to /3ds/gtasa/texcache", steps)
+        self.assertIn("2. select textures.7z and choose Extract", steps)
+        self.assertIn("untick Into a new folder, so that textures.cache lands in /3ds/gtasa/texcache", steps)
+        self.assertIn("Delete the archive after", steps)
+        self.assertIn("limits: one self-contained ZIP, 7z or RAR; a multi-part archive is refused", steps)
+        self.assertIn("plus 128 KiB must fit the file server's 48 MiB budget (16 MiB advised)", steps)
+        self.assertIn("built with a dictionary of 8 MiB", steps)
+        self.assertGreater(out.index("unpack on the console"), out.index("done: sent"))
+
+    def test_the_dictionary_is_an_option_within_the_servers_budget(self):
+        self.assertEqual(self.sync("--pack-dictionary", "12", game=False)[0], 0)
+        self.assertIn("-md=12m", self.seven.runs("a")[0])
+        code, out, _ = self.sync("--pack-dictionary", "20", game=False)
+        self.assertIn("a dictionary above 16 MiB is more than the file server advises", out)
+        for mib in ("48", "0", "-3"):
+            code, out, err = self.sync("--pack-dictionary", mib, game=False)
+            self.assertEqual(code, 2, mib)
+            self.assertIn("--pack-dictionary", err)
+
+    def test_without_a_7z_program_the_run_is_refused_before_any_request(self):
+        before = len(self.console.requests)
+        with mock.patch.object(console_deploy.shutil, "which", return_value=None):
+            code, _, err = self.deploy("sync-data", "--pack-cache", str(self.cache))
+        self.assertEqual(code, 2)
+        self.assertIn("no 7z program found (7zz, 7z, 7za, 7zr)", err)
+        self.assertIn("send-file", err)
+        code, _, err = self.deploy("sync-data", "--pack-cache", str(self.cache), "--sevenzip", "/absent/7z")
+        self.assertEqual(code, 2)
+        self.assertIn("--sevenzip /absent/7z: no such program", err)
+        self.assertEqual(len(self.console.requests), before)
+
+    def test_the_program_is_found_on_the_path_in_order(self):
+        asked = []
+
+        def which(name):
+            asked.append(name)
+            return str(self.seven.path) if name == "7za" else None
+
+        with mock.patch.object(console_deploy.shutil, "which", which):
+            self.assertEqual(console_deploy.find_sevenzip(), str(self.seven.path))
+        self.assertEqual(asked, ["7zz", "7z", "7za"])
+
+    def test_without_the_option_the_cache_is_not_sent_and_its_folder_is_not_managed(self):
+        self.console.dirs |= {"/3ds/gtasa", "/3ds/gtasa/texcache"}
+        for name in ("textures.cache", "textures.7z", "other"):
+            self.console.files[f"/3ds/gtasa/texcache/{name}"] = bytearray(b"kept")
+        game = self.make_game()
+        code, out, _ = self.deploy("sync-data", "--game-dir", str(game), "--delete-extra", "--yes")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("texcache", out)
+        self.assertEqual(sorted(path for path in self.console.files if "texcache" in path),
+                         sorted(f"/3ds/gtasa/texcache/{name}" for name in ("other", "textures.7z", "textures.cache")))
+        self.assertEqual(self.seven.runs(), [])
+
+    def test_the_packed_cache_leaves_what_the_console_unpacked_alone(self):
+        self.console.dirs |= {"/3ds/gtasa", "/3ds/gtasa/texcache"}
+        self.console.files["/3ds/gtasa/texcache/textures.cache"] = bytearray(b"unpacked on the console")
+        code, out, _ = self.sync("--delete-extra", "--yes")
+        self.assertEqual(code, 0, out)
+        self.assertNotRegex(out, r"(?m)^  extra\s.*texcache")
+        self.assertEqual(bytes(self.console.files["/3ds/gtasa/texcache/textures.cache"]), b"unpacked on the console")
+        self.assertIn("/3ds/gtasa/texcache/textures.7z", self.console.files)
+
+    def test_exclude_never_reaches_the_archive(self):
+        code, out, _ = self.sync("--exclude", "*", "--exclude", "*.7z", "--exclude", "texcache/*", game=False)
+        self.assertEqual(code, 0, out)
+        self.assertIn("/3ds/gtasa/texcache/textures.7z", self.console.files)
+
+    def test_the_two_ways_to_send_the_cache_exclude_each_other_and_the_name_is_checked(self):
+        code, _, err = self.deploy("sync-data", "--cache", str(self.cache), "--pack-cache", str(self.cache))
+        self.assertEqual(code, 2)
+        self.assertIn("give one", err)
+        other = self.root / "other.cache"
+        other.write_bytes(b"x")
+        code, _, err = self.deploy("sync-data", "--pack-cache", str(other), "--sevenzip", str(self.seven.path))
+        self.assertEqual(code, 2)
+        self.assertIn("the archive must hold textures.cache", err)
+        code, _, err = self.deploy("sync-data", "--pack-cache", str(self.root / "absent.cache"))
+        self.assertEqual(code, 2)
+        self.assertIn("is not a file", err)
+
+    def test_a_matching_archive_is_reused_and_a_changed_cache_packs_again(self):
+        self.assertEqual(self.sync(game=False)[0], 0)
+        code, out, _ = self.sync(game=False)
+        self.assertEqual(code, 0, out)
+        self.assertIn("packed cache: reusing", out)
+        self.assertEqual(len(self.seven.runs("a")), 1)
+        self.cache.write_bytes(os.urandom(60_000))
+        code, out, _ = self.sync(game=False)
+        self.assertNotIn("reusing", out)
+        self.assertEqual(len(self.seven.runs("a")), 2)
+        self.assertEqual(bytes(self.console.files["/3ds/gtasa/texcache/textures.7z"]),
+                         (self.pack_dir / "textures.7z").read_bytes())
+
+    def test_an_archive_older_than_the_cache_is_built_again(self):
+        self.assertEqual(self.sync(game=False)[0], 0)
+        now = time.time()
+        os.utime(self.pack_dir / "textures.7z", (now - 100, now - 100))
+        os.utime(self.cache, (now, now))
+        self.assertNotIn("reusing", self.sync(game=False)[1])
+        self.assertEqual(len(self.seven.runs("a")), 2)
+
+    def test_a_dry_run_builds_nothing_and_says_what_would_be_built(self):
+        code, out, _ = self.sync("--dry-run", game=False)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.seven.runs(), [])
+        self.assertFalse(self.pack_dir.exists())
+        self.assertIn("would be built into", out)
+        self.assertIn("the plan counts the cache's size, an upper bound", out)
+        self.assertIn(f"send    /3ds/gtasa/texcache/textures.7z  {self.cache.stat().st_size:,} bytes", out)
+        self.assertIn("unpack on the console", out)
+        self.assertEqual(self.console.requests, [])
+
+    def test_a_dry_run_counts_an_existing_archive(self):
+        self.assertEqual(self.sync(game=False)[0], 0)
+        size = (self.pack_dir / "textures.7z").stat().st_size
+        code, out, _ = self.sync("--dry-run", game=False)
+        self.assertIn(f"textures.7z  {size:,} bytes", out)
+        self.assertNotIn("would be built", out)
+
+    def test_a_failing_program_ends_the_run_and_leaves_no_archive(self):
+        with mock.patch.dict(os.environ, {"FAKE_7Z_FAIL": "1"}):
+            code, out, err = self.sync(game=False)
+        self.assertEqual(code, 1)
+        self.assertIn("failed with status 2", err)
+        self.assertIn("Can not open the file as archive", err)
+        self.assertEqual(list(self.pack_dir.iterdir()), [])
+        self.assertNotIn("/3ds/gtasa/texcache/textures.7z", self.console.files)
+
+    def test_the_listing_of_a_real_archive_is_read(self):
+        sample = ("7-Zip (z) 26.06\n\nListing archive: textures.7z\n\n--\nPath = textures.7z\nType = 7z\n"
+                  "Physical Size = 300776\nMethod = LZMA2:23\nSolid = -\n\n----------\nPath = textures.cache\n"
+                  "Size = 3300000\nPacked Size = 300638\nMethod = LZMA2:23\nBlock = 0\n\n")
+        done = mock.Mock(returncode=0, stdout=sample)
+        with mock.patch.object(console_deploy.subprocess, "run", return_value=done):
+            self.assertEqual(console_deploy.archive_contents("7zz", Path("x")), ([("textures.cache", 3300000)], 2**23))
+        with mock.patch.object(console_deploy.subprocess, "run", return_value=mock.Mock(returncode=2, stdout="")):
+            self.assertIsNone(console_deploy.archive_contents("7zz", Path("x")))
+
+    def test_an_archive_with_a_larger_dictionary_or_other_content_is_not_reused(self):
+        archive = self.root / "textures.7z"
+        archive.write_bytes(b"x")
+        size = self.cache.stat().st_size
+        now = time.time()
+        os.utime(archive, (now + 10, now + 10))
+        for found, expected in ((([("textures.cache", size)], 2**23), True),
+                                (([("textures.cache", size)], 2**24), False),
+                                (([("textures.cache", size + 1)], 2**23), False),
+                                (([("other", size)], 2**23), False),
+                                (([("textures.cache", size), ("more", 1)], 2**23), False),
+                                (([("textures.cache", size)], 0), False), (None, False)):
+            with mock.patch.object(console_deploy, "archive_contents", return_value=found):
+                self.assertIs(console_deploy.pack_reusable("7zz", archive, self.cache, 8), expected, found)
+
+    @unittest.skipUnless(shutil.which("7zz") or shutil.which("7z"), "no 7z program")
+    def test_a_real_7z_program_builds_an_archive_that_holds_the_cache_and_is_reused(self):
+        program = shutil.which("7zz") or shutil.which("7z")
+        with contextlib.redirect_stdout(io.StringIO()):
+            archive, size = console_deploy.pack_cache(program, self.cache, self.pack_dir, 8)
+        self.assertEqual(size, archive.stat().st_size)
+        found = console_deploy.archive_contents(program, archive)
+        self.assertEqual(found[0], [("textures.cache", self.cache.stat().st_size)])
+        self.assertLessEqual(found[1], 8 * 2**20)
+        self.assertTrue(console_deploy.pack_reusable(program, archive, self.cache, 8))
+        self.assertEqual(console_deploy.pack_command(program, "a.7z", "textures.cache", 8)[:3], [program, "a", "-t7z"])
 
 
 class WatcherTests(DeployCase):
