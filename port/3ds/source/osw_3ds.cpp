@@ -783,6 +783,9 @@ void TestInputCommandUpdate()
 {
     char detail[160];
     CPlayerPed *ped = FindPlayerPed();
+    // task-8.53: the pad counts as touched every frame
+    // - the idle camera starts after 90 s untouched
+    CPad::GetPad(0)->LastTimeTouched = CTimer::GetTimeInMilliseconds();
     // task-7.15: the game's own changes do not stay
     if (testClockHeld &&
         (CClock::GetGameClockHours() != testClockHours || CClock::GetGameClockMinutes() != testClockMinutes))
