@@ -1192,6 +1192,13 @@ void CRealTimeShadowManager::ReInit()
 
 void CRealTimeShadowManager::DoShadowThisFrame(CPhysical *pPhysical)
 {
+#ifdef PLATFORM_3DS
+    // task-6.107: no real-time shadow on this port
+    // - camera textures have no storage: never reaches the screen
+    // - no shadow kept: callers store the blob shadow
+    // - Update then renders and casts nothing
+    return;
+#endif
     bool8 isPlayer = false;
     if (pPhysical->GetIsTypePed())
         isPlayer = ((CPed *)pPhysical)->GetPedType() == PEDTYPE_PLAYER1;
