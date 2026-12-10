@@ -1125,7 +1125,7 @@ const char *const STAGE_NAMES[PORT_UPDATE_STAGES] = {"other", "stream", "script"
 #ifdef GTASA_3DS_COLL_PARTS
                                               , "collPed", "collVeh", "collObj", "collTest", "queryPed", "queryVeh",
                                               "queryCam", "queryAudio", "queryOther", "walk", "bound", "entity",
-                                              "model", "select", "sphere", "box", "triangle", "line", "response",
+                                              "model", "select", "planes", "cull", "sphere", "box", "triangle", "line", "response",
                                               "relink", "lineTest", "store", "collEmpty"
 #endif
 };
@@ -1257,6 +1257,11 @@ void WriteCollLog(const Totals &t, const char *label)
     unsigned long long tests[PORT_COLL_TESTS] = {0};
     unsigned long long passes = 0;
     unsigned long long timed = 0;
+    // Callers' own code: passes, then queries and tests
+    unsigned long long own[2] = {0, 0};
+    // Per caller group: ped, vehicle, object and test, queries
+    static unsigned long long group[4][COLL_PART_STAGES + 1];
+    memset(group, 0, sizeof(group));
     for (int c = 0; c < COLL_CALLERS; c++) {
         unsigned calls = t.collCalls[c];
         unsigned callerTimed = t.collTimed[c];
@@ -1267,6 +1272,7 @@ void WriteCollLog(const Totals &t, const char *label)
         // Bound visits not timed stay in the walk
         unsigned long long boundTimed = PartTicks(t, c, bound);
         unsigned long long boundAll = Scale(boundTimed, t.collPartVisits[c][bound], t.collPartEntries[c][bound]);
+        unsigned long long inside = 0;
         for (int p = 0; p < COLL_PART_STAGES; p++) {
             unsigned long long ticks = PartTicks(t, c, p);
             if (p == bound)
@@ -1275,7 +1281,13 @@ void WriteCollLog(const Totals &t, const char *label)
                 ticks = ticks > boundAll - boundTimed ? ticks - (boundAll - boundTimed) : 0;
             part[p] += Scale(ticks, calls, callerTimed);
             visits[p] += Scale(t.collPartVisits[c][p], calls, callerTimed);
+            if (p != store)
+                inside += Scale(ticks, calls, callerTimed);
+            group[c < 3 ? c : c == 3 ? 2 : 3][1 + p] += Scale(ticks, calls, callerTimed);
         }
+        unsigned long long callerOwn = caller[c] > inside ? caller[c] - inside : 0;
+        own[c + PORT_UPDATE_COLL_FIRST <= PORT_UPDATE_COLL_OBJECT ? 0 : 1] += callerOwn;
+        group[c < 3 ? c : c == 3 ? 2 : 3][0] += callerOwn;
         for (int i = 0; i < PORT_COLL_TESTS; i++)
             tests[i] += Scale(t.collTests[c][i], calls, callerTimed);
     }
@@ -1291,8 +1303,8 @@ void WriteCollLog(const Totals &t, const char *label)
         used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu/%lu", STAGE_NAMES[PORT_UPDATE_COLL_FIRST + c],
                          PerFrameUs(t, caller[c]), PerFrame(t, t.collCalls[c]));
     if (used > 0 && (size_t)used < sizeof(detail))
-        snprintf(detail + used, sizeof(detail) - used, " timed=%lu every=%u switch=%luns", PerFrame(t, timed),
-                 COLL_SAMPLE_EVERY, (unsigned long)(CollSwitchTicks(t) * 1000000000ULL / SYSCLOCK_ARM11));
+        snprintf(detail + used, sizeof(detail) - used, " own=%lu/%lu timed=%lu every=%u switch=%luns",
+                 PerFrameUs(t, own[0]), PerFrameUs(t, own[1]), (unsigned long)timed, COLL_SAMPLE_EVERY, (unsigned long)(CollSwitchTicks(t) * 1000000000ULL / SYSCLOCK_ARM11));
     PortDiagReport(label ? "counters coll snap" : "counters coll", detail);
 
     used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
@@ -1301,12 +1313,27 @@ void WriteCollLog(const Totals &t, const char *label)
         used += snprintf(detail + used, sizeof(detail) - used, " %s=%lu/%lu", STAGE_NAMES[PORT_UPDATE_COLL_PARTS + p],
                          PerFrameUs(t, part[p]), PerFrame(t, visits[p]));
     if (used > 0 && (size_t)used < sizeof(detail))
-        snprintf(detail + used, sizeof(detail) - used, " tests=%lu/%lu/%lu/%lu select=%lu nodes=%lu models=%lu/%lu",
+        snprintf(detail + used, sizeof(detail) - used,
+                 " tests=%lu/%lu/%lu/%lu culls=%lu sections=%lu moved=%lu nodes=%lu models=%lu/%lu computed=%lu/%lu",
                  PerFrame(t, tests[PORT_COLL_TEST_SPHERE]), PerFrame(t, tests[PORT_COLL_TEST_BOX]),
                  PerFrame(t, tests[PORT_COLL_TEST_TRIANGLE]), PerFrame(t, tests[PORT_COLL_TEST_LINE]),
-                 PerFrame(t, tests[PORT_COLL_TEST_SELECT]), PerFrame(t, t.collTally[PORT_COLL_TALLY_NODES]),
-                 PerFrame(t, t.collTally[PORT_COLL_TALLY_MODELS]), PerFrame(t, t.collTally[PORT_COLL_TALLY_MODELS_NEAR]));
+                 PerFrame(t, tests[PORT_COLL_TEST_SELECT]), PerFrame(t, tests[PORT_COLL_TEST_SECTION]),
+                 PerFrame(t, tests[PORT_COLL_TEST_TRANSFORM]), PerFrame(t, t.collTally[PORT_COLL_TALLY_NODES]),
+                 PerFrame(t, t.collTally[PORT_COLL_TALLY_MODELS]), PerFrame(t, t.collTally[PORT_COLL_TALLY_MODELS_NEAR]),
+                 PerFrame(t, t.collTally[PORT_COLL_TALLY_PLANE_MODELS]),
+                 PerFrame(t, t.collTally[PORT_COLL_TALLY_PLANE_TRIANGLES]));
     PortDiagReport(label ? "counters coll parts snap" : "counters coll parts", detail);
+
+    // Own code, then each part but the empty one, per group
+    static const char *const GROUPS[4] = {"ped", "veh", "obj", "query"};
+    used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    used += snprintf(detail + used, sizeof(detail) - used, "n=%u", t.frames);
+    for (int g = 0; g < 4 && used > 0 && (size_t)used < sizeof(detail); g++) {
+        used += snprintf(detail + used, sizeof(detail) - used, " %s=", GROUPS[g]);
+        for (int p = 0; p < COLL_PART_STAGES && used > 0 && (size_t)used < sizeof(detail); p++)
+            used += snprintf(detail + used, sizeof(detail) - used, p ? "/%lu" : "%lu", PerFrameUs(t, group[g][p]));
+    }
+    PortDiagReport(label ? "counters coll callers snap" : "counters coll callers", detail);
 }
 #endif
 

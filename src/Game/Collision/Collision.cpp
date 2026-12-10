@@ -40,6 +40,7 @@
 #define PORT_COLL_END(name)
 #define PORT_COLL_TESTS(test, count)
 #define PORT_COLL_TALLY(tally)
+#define PORT_COLL_TALLY_ADD(tally, count)
 #endif
 
 // libGTASA's DWARF has this class (Collision.cpp:51, size 0x32c) and an unused file static of it (Collision.cpp:85,
@@ -165,6 +166,7 @@ void CCollision::CalculateTrianglePlanes(CColModel *pModel)
 
 void CCollision::CalculateTrianglePlanes(CCollisionData *pColData)
 {
+    PORT_COLL_SCOPE(PORT_UPDATE_COLL_PLANES);
     CLink<CCollisionData *> *pLink;
 
     if (pColData->m_nNoOfTriangles == 0)
@@ -186,6 +188,8 @@ void CCollision::CalculateTrianglePlanes(CCollisionData *pColData)
             ms_colModelCache.Remove(pOldLink);
             pLink = ms_colModelCache.Insert(pColData);
         }
+        PORT_COLL_TALLY(PORT_COLL_TALLY_PLANE_MODELS);
+        PORT_COLL_TALLY_ADD(PORT_COLL_TALLY_PLANE_TRIANGLES, pColData->m_nNoOfTriangles);
         pColData->CalculateTrianglePlanes();
         pColData->SetLinkPtr(pLink);
     }
@@ -2192,6 +2196,7 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
     matBA = Invert(matA, matBA);
     matBA *= matB;
 
+    PORT_COLL_TESTS(PORT_COLL_TEST_TRANSFORM, pColDataA->m_nNoOfSpheres + pColDataB->m_nNoOfSpheres);
     for (i = 0; i < pColDataA->m_nNoOfSpheres; i++)
     {
         aSpheresA[i].m_fRadius = pColDataA->m_pSphereArray[i].m_fRadius;
@@ -2232,6 +2237,7 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
     int32 nNoOfDiskIndicesB = 0;
     if (pColDataB->m_useDisksNotLines && pColDataB->m_nNoOfDisks)
     {
+        PORT_COLL_TESTS(PORT_COLL_TEST_TRANSFORM, pColDataB->m_nNoOfDisks);
         for (i = 0; i < pColDataB->m_nNoOfDisks; i++)
         {
             aSpheresB[i + pColDataB->m_nNoOfSpheres].m_fRadius = pColDataB->m_pDiskArray[i].m_fRadius;
@@ -2271,10 +2277,12 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
     CColTrianglePlane *pPlanesB = pColDataB->m_pTrianglePlaneArray;
 
     int32 nNoOfTriangleIndicesB = 0;
+    PORT_COLL_BEGIN_IF(cull, PORT_UPDATE_COLL_CULL, pColDataB->m_nNoOfTriangles);
     if (pColDataB->m_nNoOfTriangles)
     {
         if (pColDataB->m_useColModelSections)
         {
+            PORT_COLL_TESTS(PORT_COLL_TEST_SECTION, pColDataB->GetNoOfColModelSections());
             for (i = 0; i < pColDataB->GetNoOfColModelSections(); i++)
             {
                 const CColModelSection &section = pColDataB->GetColModelSection(i);
@@ -2314,6 +2322,7 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
         }
     }
 
+    PORT_COLL_END(cull);
     PORT_COLL_END(select);
     if (nNoOfSphereIndicesB == 0 && nNoOfBoxIndicesB == 0 && nNoOfTriangleIndicesB == 0)
         return 0;
@@ -2630,6 +2639,7 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
             CalculateTrianglePlanes(&colModelA);
 
             PORT_COLL_TESTS(PORT_COLL_TEST_SELECT, pColDataA->m_nNoOfTriangles);
+            PORT_COLL_BEGIN(cullA, PORT_UPDATE_COLL_CULL);
             for (i = 0; i < pColDataA->m_nNoOfTriangles; i++)
             {
                 if (TestSphereTriangle(sphereBoundB, pColDataA->m_pTriCompressedVectorArray,
@@ -2642,6 +2652,7 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
                         break;
                 }
             }
+            PORT_COLL_END(cullA);
         }
 
         for (i = 0; i < pColDataA->m_nNoOfBoxes; i++)

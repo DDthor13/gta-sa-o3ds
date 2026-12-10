@@ -92,6 +92,10 @@ enum PortUpdateStage {
     // ProcessColModels: set-up and bound test, primitive culling
     PORT_UPDATE_COLL_MODEL,
     PORT_UPDATE_COLL_SELECT,
+    // CalculateTrianglePlanes: cache upkeep, planes when missing
+    PORT_UPDATE_COLL_PLANES,
+    // Triangles culled against the other model's bound sphere
+    PORT_UPDATE_COLL_CULL,
     // Spheres against spheres, boxes, triangles; lines and disks
     PORT_UPDATE_COLL_SPHERE,
     PORT_UPDATE_COLL_BOX,
@@ -124,6 +128,9 @@ enum PortCollTest {
     PORT_COLL_TEST_LINE,
     // Triangles culled against a bound sphere
     PORT_COLL_TEST_SELECT,
+    // Sections tested; spheres and disks moved into the other's space
+    PORT_COLL_TEST_SECTION,
+    PORT_COLL_TEST_TRANSFORM,
     PORT_COLL_TESTS
 };
 
@@ -134,6 +141,9 @@ enum PortCollTally {
     // ProcessColModels calls, and those past the bound test
     PORT_COLL_TALLY_MODELS,
     PORT_COLL_TALLY_MODELS_NEAR,
+    // Triangle planes worked out: models, triangles
+    PORT_COLL_TALLY_PLANE_MODELS,
+    PORT_COLL_TALLY_PLANE_TRIANGLES,
     PORT_COLL_TALLIES
 };
 #endif
@@ -311,6 +321,7 @@ private:
             PortCollTests(test, count);                                                                                \
     } while (0)
 #define PORT_COLL_TALLY(tally) (portCollTally[tally]++)
+#define PORT_COLL_TALLY_ADD(tally, count) (portCollTally[tally] += (count))
 
 #else
 
@@ -323,6 +334,7 @@ private:
 #define PORT_COLL_END(name)
 #define PORT_COLL_TESTS(test, count)
 #define PORT_COLL_TALLY(tally)
+#define PORT_COLL_TALLY_ADD(tally, count)
 
 #endif
 
@@ -347,6 +359,7 @@ private:
 #define PORT_COLL_END(name)
 #define PORT_COLL_TESTS(test, count)
 #define PORT_COLL_TALLY(tally)
+#define PORT_COLL_TALLY_ADD(tally, count)
 
 #endif
 
