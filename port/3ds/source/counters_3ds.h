@@ -74,6 +74,9 @@ void PortCountersFrameBegin(unsigned long long start, unsigned long long synced,
 // - latchWait: blank wait inside, counted as vsync
 void PortCountersFramePresent(unsigned long long ending, unsigned long long ended, size_t commandBytes,
                               unsigned long long latchWait);
+// task-6.99: command list parts this frame
+// - lead: first part to the frame end, ticks
+void PortCountersParts(unsigned parts, unsigned long long lead);
 void PortCountersDraw(int primitive, unsigned indices, unsigned vertices, bool im2d);
 // task-6.33: node entry; true times this node
 // - one node in 16; Timing() holds until NodeEnd
@@ -125,6 +128,7 @@ static inline void PortCountersFrameStart() {}
 static inline void PortCountersFrameEnd() {}
 static inline void PortCountersFrameBegin(unsigned long long, unsigned long long, unsigned long long, float) {}
 static inline void PortCountersFramePresent(unsigned long long, unsigned long long, size_t, unsigned long long) {}
+static inline void PortCountersParts(unsigned, unsigned long long) {}
 static inline void PortCountersDraw(int, unsigned, unsigned, bool) {}
 static inline bool PortCountersNodeBegin()
 {

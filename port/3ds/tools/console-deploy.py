@@ -136,6 +136,8 @@ SWITCHES = {
     "draw-compare": ("marker", "freezes frames and draws them through both paths"),
     "im2d-immediate": ("marker", "2D draws send vertices one by one, as before buffers"),
     "im2d-compare": ("marker", "freezes frames and draws 2D through both paths"),
+    "command-parts": ("marker", "the render stage sends its command list in parts"),
+    "parts-compare": ("marker", "freezes frames and sends the list whole and in parts"),
     "core0-only": ("marker", "port threads stay on core 0"),
     "grass-per-plant": ("marker", "draws every grass plant alone, not in batches"),
     "grass-grouped": ("marker", "batches grass by texture, reordering plants"),
