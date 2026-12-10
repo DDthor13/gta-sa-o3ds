@@ -128,9 +128,14 @@ void PortRenderRejectMesh(const char *reason);
 // Per-frame linear memory, reset each frame
 // task-6.53: keep: bytes left free after it
 void *PortRenderTransientAlloc(size_t bytes, size_t keep = 0);
+// task-6.69: Im3D primitive types, for the renderer report
+void PortRenderCountIm3DType(RwPrimitiveType type);
 
 // Geometry storage accounting, in bytes
 void PortRenderGeometryAlloc(size_t bytes);
 void PortRenderGeometryFree(size_t bytes);
+
+// task-6.62: linear memory figures tagged for a snap
+void PortRenderLinearSnap(const char *label);
 
 #endif

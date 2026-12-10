@@ -13,6 +13,8 @@
 #define GTASA_3DS_DECODER_STACK_SIZE (128 * 1024)
 #define GTASA_3DS_WORKER_STACK_SIZE (64 * 1024)
 #define GTASA_3DS_MIXER_STACK_SIZE (16 * 1024)
+// task-6.43: skinning worker, no deep calls
+#define GTASA_3DS_SKIN_STACK_SIZE (16 * 1024)
 #define GTASA_3DS_WORKER_STACK_BUDGET (512 * 1024)
 #define GTASA_3DS_AUDIO_OUTPUT_FRAMES 512
 #define GTASA_3DS_AUDIO_OUTPUT_BUFFERS 4
@@ -24,6 +26,8 @@
 #define GTASA_3DS_TEXTURE_BUDGET (32 * 1024 * 1024)
 // task-6.28: pool room kept for unstreamed textures
 #define GTASA_3DS_TEXTURE_POOL_RESERVE (1024 * 1024)
+// task-6.62: linear memory the pool leaves free
+#define GTASA_3DS_LINEAR_SPARE (4 * 1024 * 1024)
 #define GTASA_3DS_LOCKED_TEXTURE_BUDGET (8 * 1024 * 1024)
 #define GTASA_3DS_TEXTURE_CONVERSION_BUDGET (4 * 1024 * 1024)
 #define GTASA_3DS_RENDER_TARGET_BUDGET (1024 * 1024)
@@ -87,7 +91,15 @@ size_t PortMemoryStreamingBudget();
 void PortMemoryTextureQueued(size_t bytes);
 void PortMemoryTextureDequeued(size_t bytes);
 // Pool room; queued bytes count as free
+// - task-6.62: at most the linear room
 size_t PortMemoryTexturePoolFree();
+// task-6.62: free linear memory above the spare
+// - pending GPU releases count as free
+size_t PortMemoryLinearRoom();
+// task-6.62: linear bytes refused inside a frame
+// - taken before the next streaming update
+void PortMemoryLinearShortfall(size_t bytes);
+size_t PortMemoryTakeLinearShortfall();
 
 void PortMemoryTextureAlloc(size_t bytes, int onVram);
 void PortMemoryTextureFree(size_t bytes, int onVram);

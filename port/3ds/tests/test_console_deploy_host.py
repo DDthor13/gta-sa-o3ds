@@ -18,7 +18,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "port" / "3ds" / "tools" / "console-deploy.py"
@@ -447,6 +449,40 @@ class HostServerTests(unittest.TestCase):
         self.assert_mirrored(game)
         total = sum(path.stat().st_size for path in game.rglob("*") if path.is_file())
         self.assertLess(relay.sent, total + 2 * MIB, "bytes sent through the relay: the cut part was sent again")
+
+    def test_max_rate_holds_the_send_rate_within_five_percent_of_the_bound(self):
+        data = os.urandom(12_000_000)
+        local = self.local / "payload.bin"
+        local.write_bytes(data)
+        module = unit.console_deploy
+        bound = 4.0
+        options = mock.Mock(timeout=30.0, retries=0, wait_idle=0, algo="sha256", verify="hash", max_rate=bound,
+                            rate_floor=0.0)
+        console = module.Console(module.Config(self.server.url, None, self.server.pin), options)
+        with mock.patch.object(module, "say"):
+            module.ensure_folder(console, "/3ds/gtasa")
+        began = time.monotonic()
+        console.upload("/3ds/gtasa/payload.bin", local, len(data), 0, False)
+        rate = len(data) / (time.monotonic() - began) / 1e6
+        FIGURES.append(f"max-rate {bound:g} MB/s bound held at {rate:.2f} MB/s on loopback")
+        self.assertLessEqual(rate, bound * 1.05)
+        self.assertGreaterEqual(rate, bound * 0.95)
+        self.assertEqual(sha(self.server.gtasa("payload.bin")), sha(local))
+
+    def test_the_command_line_bound_applies_to_a_sync(self):
+        game, _ = self.make_game(big=12 * MIB)
+        code, out, err = self.deploy("sync-data", "--game-dir", str(game), "--folder", "audio", "--max-rate", "6")
+        self.assertEqual((code, err), (0, ""), out)
+        match = re.search(r"streams\.bin  [\d,]+ bytes\n    done in .*? \(([\d.]+) MB/s\)", out)
+        self.assertTrue(match, out)
+        self.assertLessEqual(float(match.group(1)), 6 * 1.05)
+        self.assertGreater(float(match.group(1)), 6 * 0.8)
+
+    def test_the_log_is_saved_by_one_command(self):
+        code, out, err = self.deploy("server-log", "--out", str(self.local / "logs"))
+        self.assertEqual((code, err), (0, ""), out)
+        text = (self.local / "logs" / "console-server.log").read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("# console server log: "), text[:80])
 
     def test_an_interrupted_run_resumes_in_the_next_run_after_checking_the_part(self):
         game, _ = self.make_game(big=24 * MIB)

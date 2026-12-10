@@ -94,6 +94,13 @@ public:
     static RpAtomic *RenderVehicleLoDetailCB_Boat(RpAtomic *pAtomic);
     static RpAtomic *RenderPlayerCB(RpAtomic *pAtomic);
     static RpAtomic *RenderPedCB(RpAtomic *pAtomic);
+#ifdef PLATFORM_3DS
+    // task-6.43: RenderPedCB's distance test
+    static bool PortPedInDrawRange(RpClump *pClump)
+    {
+        return GetDistanceSquaredFromCamera(RpClumpGetFrame(pClump)) < ms_pedLodDist;
+    }
+#endif
     static RpAtomic *RenderWeaponCB(RpAtomic *pAtomic);
     static RpAtomic *RenderFadingClumpCB(RpAtomic *pAtomic);
     static void SetAtomicRenderCallback(RpAtomic *pAtomic, RpAtomicCallBackRender renderCB);

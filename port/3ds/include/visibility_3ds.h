@@ -24,6 +24,24 @@ struct PortEntityScope {
     int record;
     // task-6.40: vehicle distance band, 0 none
     int band;
+    // task-6.79: vehicle table entry + 1, 0 none
+    int vehicle;
+};
+
+// task-6.79: where a vehicle's draws come from
+// - set by the vehicle render callbacks
+enum PortVehiclePart {
+    // Drawn without a part set
+    PORT_VEHICLE_OTHER,
+    PORT_VEHICLE_BODY,
+    // Alpha and windscreen atomics
+    PORT_VEHICLE_ALPHA,
+    // The low-detail model (_vlo)
+    PORT_VEHICLE_LOW,
+    PORT_VEHICLE_WHEEL,
+    // Driver and passengers
+    PORT_VEHICLE_CREW,
+    PORT_VEHICLE_PARTS
 };
 
 // task-6.40: vehicle bands' upper edges, metres
@@ -57,7 +75,13 @@ void PortVisibilityCull(bool culled);
 // One atomic's model triangles, to the current class
 void PortVisibilityModelTriangles(int triangles);
 // task-6.40: current vehicle's camera distance, metres
-void PortVisibilityVehicleDistance(float metres);
+// task-6.79: superseded, with model and name
+// void PortVisibilityVehicleDistance(float metres);
+void PortVisibilityVehicleDistance(float metres, int model, const char *name);
+// task-6.79: part drawing now; returns the outer one
+int PortVisibilityVehiclePart(int part);
+// task-6.72: one frame's render-list checksums
+void PortVisibilityRenderList(unsigned long mapSum, unsigned long restSum);
 #else
 static inline bool PortVisibilityCounting()
 {
@@ -79,7 +103,19 @@ static inline PortEntityScope PortVisibilityEnter(const void *, const void *, Po
 static inline void PortVisibilityLeave(PortEntityScope) {}
 static inline void PortVisibilityCull(bool) {}
 static inline void PortVisibilityModelTriangles(int) {}
-static inline void PortVisibilityVehicleDistance(float) {}
+static inline void PortVisibilityVehicleDistance(float, int, const char *) {}
+static inline int PortVisibilityVehiclePart(int)
+{
+    return PORT_VEHICLE_OTHER;
+}
+static inline void PortVisibilityRenderList(unsigned long, unsigned long) {}
 #endif
+
+// task-6.79: one part for a block
+struct PortVehiclePartScope {
+    int outer;
+    explicit PortVehiclePartScope(int part) : outer(PortVisibilityVehiclePart(part)) {}
+    ~PortVehiclePartScope() { PortVisibilityVehiclePart(outer); }
+};
 
 #endif

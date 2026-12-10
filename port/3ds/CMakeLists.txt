@@ -201,6 +201,7 @@ set(PLATFORM_GAME_SOURCES
   source/pipeline_3ds.cpp
   source/pipes_3ds.cpp
   source/skin_3ds.cpp
+  source/skin_queue_3ds.cpp
   source/grass_3ds.cpp
   source/texcache_reader_3ds.cpp
   source/vehicle_pipe_3ds.cpp
@@ -226,6 +227,7 @@ add_library(gtasa_platform OBJECT
   source/draw_distance_3ds.cpp
   source/vehicle_lod_3ds.cpp
   source/colcache_3ds.cpp
+  source/playercache_3ds.cpp
   source/ctru_abi_3ds.c
   ${LINUX_PORT}/platform/crt.c
   ${LINUX_PORT}/stubs/movie_null.cpp

@@ -17,9 +17,11 @@ enum PortScreenFigure
     // PORT_FIGURE_CORE2,
     // Port thread busy per second, us; capacity 1,000,000
     // - mixer, reader, stream, from PortDiagScreenThreads
+    // - task-6.43: and the skinning worker
     PORT_FIGURE_THREAD0,
     PORT_FIGURE_THREAD1,
     PORT_FIGURE_THREAD2,
+    PORT_FIGURE_THREAD3,
     // Busy time per frame, us; capacity: mean frame
     PORT_FIGURE_MAIN,
     PORT_FIGURE_GPU,

@@ -108,6 +108,8 @@ void PortCountersOrigin();
 // task-7.13: log counters since the last snap
 // - label "-" only restarts the snap
 void PortCountersSnap(const char *label);
+// task-8.21: line families this build writes, as KEY=0|1 pairs
+const char *PortCountersFamilies();
 #else
 static inline unsigned long long PortCountersNow()
 {
@@ -144,6 +146,10 @@ static inline void PortCountersLog(unsigned long long) {}
 static inline void PortCountersPlace(float, float, float) {}
 static inline void PortCountersOrigin() {}
 static inline void PortCountersSnap(const char *) {}
+static inline const char *PortCountersFamilies()
+{
+    return "counters=0 visibility=0 visrest=0 bands=0 update=0 render=0 visparts=0";
+}
 #endif
 
 // task-6.34: first-draw geometry instancing

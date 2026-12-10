@@ -40,6 +40,7 @@
 #include "ModelIds.h"
 #include "../Control/replay.h"
 #ifdef PLATFORM_3DS
+#include "skin_jobs_3ds.h"
 #include "visibility_3ds.h"
 // task-6.52: render-list parts
 #include "update_stage_3ds.h"
@@ -254,6 +255,139 @@ void CRenderer::PreRender()
     CShadows::RenderExtraPlayerShadows();
 }
 
+#ifdef PLATFORM_3DS
+// task-6.43: one entity's skinned clump, if drawn
+static void PortQueueSkinnedEntity(CEntity *pEntity)
+{
+    RwObject *pObject = pEntity->GetRwObject();
+    if (!pObject || RwObjectGetType(pObject) != rpCLUMP)
+        return;
+    // CPed::Render's and RenderPedCB's early exits
+    if (pEntity->GetIsTypePed() && (((CPed *)pEntity)->m_nPedFlags.bDontRender || !pEntity->m_nFlags.bIsVisible ||
+                                    !CVisibilityPlugins::PortPedInDrawRange((RpClump *)pObject)))
+        return;
+    PortSkinJobsAddClump((RpClump *)pObject);
+}
+
+// task-6.43: a vehicle's occupants drawn through it
+static void PortQueueSkinnedOccupants(CVehicle *pVehicle)
+{
+    if (pVehicle->pDriver && pVehicle->pDriver->DoesRenderAndPreRenderThroughVehicle())
+        PortQueueSkinnedEntity(pVehicle->pDriver);
+    for (int32 i = 0; i < MAX_PASSENGERS; i++)
+    {
+        if (pVehicle->pPassengers[i] && pVehicle->pPassengers[i]->DoesRenderAndPreRenderThroughVehicle())
+            PortQueueSkinnedEntity(pVehicle->pPassengers[i]);
+    }
+}
+
+// task-6.43: after PreRender and ProcessPedsAfterPreRender
+// - bones are final; RenderScene only reads them
+// - visible entities first, in RenderEverythingBarRoads order
+// - then vehicle occupants and the alpha lists
+void CRenderer::PortQueueSkinJobs()
+{
+    if (!PortSkinJobsBegin())
+        return;
+    for (int32 i = 0; i < ms_nNoOfVisibleEntities; i++)
+    {
+        CEntity *pEntity = ms_aVisibleEntityPtrs[i];
+        if (pEntity->GetIsTypeVehicle() ||
+            (pEntity->GetIsTypePed() && ((CPed *)pEntity)->GetPedState() == PED_DRIVING))
+            continue;
+        PortQueueSkinnedEntity(pEntity);
+    }
+    for (int32 i = 0; i < ms_nNoOfVisibleEntities; i++)
+    {
+        if (ms_aVisibleEntityPtrs[i]->GetIsTypeVehicle())
+            PortQueueSkinnedOccupants((CVehicle *)ms_aVisibleEntityPtrs[i]);
+    }
+    CLinkList<CVisibilityPlugins::AlphaObjectInfo> *lists[2] = {&CVisibilityPlugins::GetAlphaList(),
+                                                                &CVisibilityPlugins::GetAlphaUnderwaterList()};
+    for (int32 k = 0; k < 2; k++)
+    {
+        for (CLink<CVisibilityPlugins::AlphaObjectInfo> *pLink = lists[k]->GetFirst()->GetNext();
+             pLink != lists[k]->GetLast(); pLink = pLink->GetNext())
+        {
+            if (pLink->item.RenderFn != CVisibilityPlugins::RenderEntity)
+                continue;
+            CEntity *pEntity = (CEntity *)pLink->item.pObj;
+            if (pEntity->GetIsTypeVehicle())
+                PortQueueSkinnedOccupants((CVehicle *)pEntity);
+            else
+                PortQueueSkinnedEntity(pEntity);
+        }
+    }
+    PortSkinJobsQueued();
+}
+
+// task-6.72: order-sensitive word mix
+static uint32 PortListMix(uint32 sum, uint32 word)
+{
+    sum = (sum ^ word) * 0x9E3779B1u;
+    return sum ^ (sum >> 15);
+}
+
+// task-6.72: model and position, never addresses
+// - sums[0] buildings and dummies, sums[1] the rest
+static void PortListEntity(uint32 *sums, uint32 *counts, CEntity *pEntity)
+{
+    int32 k = pEntity->GetIsTypeBuilding() || pEntity->GetIsTypeDummy() ? 0 : 1;
+    const CVector &pos = pEntity->GetPosition();
+    uint32 words[4];
+    words[0] = (uint32)pEntity->GetModelIndex();
+    memcpy(&words[1], &pos.x, sizeof(uint32));
+    memcpy(&words[2], &pos.y, sizeof(uint32));
+    memcpy(&words[3], &pos.z, sizeof(uint32));
+    for (int32 i = 0; i < 4; i++)
+        sums[k] = PortListMix(sums[k], words[i]);
+    counts[k]++;
+}
+
+// task-6.72: list number and length close each list
+static void PortListEnd(uint32 *sums, uint32 *counts, uint32 list)
+{
+    for (int32 k = 0; k < 2; k++)
+    {
+        sums[k] = PortListMix(PortListMix(sums[k], list), counts[k]);
+        counts[k] = 0;
+    }
+}
+
+// task-6.72: after ConstructRenderList, in counters builds
+// - visible, LOD, invisible, alpha, underwater alpha
+// - in list order; alpha entries that are entities
+void CRenderer::PortSumRenderList()
+{
+    if (!PortVisibilityCounting())
+        return;
+    uint32 sums[2] = {0, 0};
+    uint32 counts[2] = {0, 0};
+    for (int32 i = 0; i < ms_nNoOfVisibleEntities; i++)
+        PortListEntity(sums, counts, ms_aVisibleEntityPtrs[i]);
+    PortListEnd(sums, counts, 1);
+    for (int32 i = 0; i < ms_nNoOfVisibleLods; i++)
+        PortListEntity(sums, counts, ms_aVisibleLodPtrs[i]);
+    PortListEnd(sums, counts, 2);
+    for (int32 i = 0; i < ms_nNoOfInVisibleEntities; i++)
+        PortListEntity(sums, counts, ms_aInVisibleEntityPtrs[i]);
+    PortListEnd(sums, counts, 3);
+    CLinkList<CVisibilityPlugins::AlphaObjectInfo> *lists[2] = {&CVisibilityPlugins::GetAlphaList(),
+                                                                &CVisibilityPlugins::GetAlphaUnderwaterList()};
+    for (int32 k = 0; k < 2; k++)
+    {
+        for (CLink<CVisibilityPlugins::AlphaObjectInfo> *pLink = lists[k]->GetFirst()->GetNext();
+             pLink != lists[k]->GetLast(); pLink = pLink->GetNext())
+        {
+            if (pLink->item.RenderFn == CVisibilityPlugins::RenderEntity)
+                PortListEntity(sums, counts, (CEntity *)pLink->item.pObj);
+        }
+        PortListEnd(sums, counts, 4 + k);
+    }
+    PortVisibilityRenderList(sums[0], sums[1]);
+}
+#endif
+
 void CRenderer::RenderRoads()
 {
     RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)TRUE);
@@ -423,7 +557,15 @@ void CRenderer::RenderOneNonRoad(CEntity *pEntity)
         CVisibilityPlugins::SetupVehicleVariables((RpClump *)pEntity->GetRwObject());
         CVisibilityPlugins::InitAlphaAtomicList();
         CVehicle *pVehicle = (CVehicle *)pEntity;
+#ifdef PLATFORM_3DS
+        // task-6.79: occupants' draws as the crew
+        {
+            PortVehiclePartScope crew(PORT_VEHICLE_CREW);
+            pVehicle->RenderDriverAndPassengers();
+        }
+#else
         pVehicle->RenderDriverAndPassengers();
+#endif
         pVehicle->SetupRender();
     }
     else if (!pEntity->m_nFlags.bBackfaceCulled)
@@ -503,8 +645,14 @@ PortEntityScope PortEnterEntity(CEntity *pEntity)
     // task-6.40: superseded, vehicles add their band
     // return PortVisibilityEnter(pEntity, pEntity->GetLod(), entityClass, PortEntityPixels(pEntity));
     PortEntityScope outer = PortVisibilityEnter(pEntity, pEntity->GetLod(), entityClass, PortEntityPixels(pEntity));
-    if (entityClass == PORT_ENTITY_VEHICLE)
-        PortVisibilityVehicleDistance((pEntity->GetPosition() - TheCamera.GetPosition()).Magnitude());
+    // task-6.79: superseded, with model and name
+    // if (entityClass == PORT_ENTITY_VEHICLE)
+    //     PortVisibilityVehicleDistance((pEntity->GetPosition() - TheCamera.GetPosition()).Magnitude());
+    if (entityClass == PORT_ENTITY_VEHICLE) {
+        CVehicleModelInfo *pVehicleInfo = (CVehicleModelInfo *)CModelInfo::GetModelInfo(pEntity->GetModelIndex());
+        PortVisibilityVehicleDistance((pEntity->GetPosition() - TheCamera.GetPosition()).Magnitude(),
+                                      pEntity->GetModelIndex(), pVehicleInfo->GetGameName());
+    }
     return outer;
 }
 #endif

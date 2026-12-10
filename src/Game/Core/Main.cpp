@@ -732,6 +732,7 @@ void Render2dStuff()
 
     RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
 
+    PORT_RENDER_BEGIN(messages, PORT_RENDER_MESSAGES);
     CReplay::Display();
 
     CPopCycle::Display();
@@ -786,14 +787,17 @@ void Render2dStuff()
     }
 
     AudioEngine.DisplayRadioStationName();
+    PORT_RENDER_END(messages);
 
     CHud::Draw();
 
+    PORT_RENDER_BEGIN(messages2, PORT_RENDER_MESSAGES);
     CSpecialFX::Render2DFXs();
     CUserDisplay::OnscnTimer.ProcessForDisplay();
     CMessages::Display(true);
     CDarkel::DrawMessages();
     CGarages::PrintMessages();
+    PORT_RENDER_END(messages2);
     PORT_RENDER(PORT_RENDER_TEXT, RenderFontBuffer());
 }
 
@@ -805,9 +809,11 @@ void drawMenu()
 
 void Render2dStuffAfterFade()
 {
+    PORT_RENDER_BEGIN(afterFade, PORT_RENDER_AFTER_FADE);
     CHud::DrawAfterFade();
 
     CMessages::Display(false);
+    PORT_RENDER_END(afterFade);
     PORT_RENDER(PORT_RENDER_TEXT, RenderFontBuffer());
     CCredits::Render();
 }
@@ -968,6 +974,10 @@ void Idle(void *param)
         RsMouseSetPos(&pos);
 
         PORT_UPDATE(PORT_UPDATE_VISIBLE, CRenderer::ConstructRenderList());
+#ifdef PLATFORM_3DS
+        // task-6.72: checksums outside the vis stage
+        CRenderer::PortSumRenderList();
+#endif
 
         PORT_UPDATE(PORT_UPDATE_PRERENDER, CRenderer::PreRender());
         PORT_UPDATE(PORT_UPDATE_PRERENDER, CWorld::ProcessPedsAfterPreRender());
@@ -999,6 +1009,11 @@ void Idle(void *param)
         Scene.camera->fogPlane = CTimeCycle::GetFogStart();
 
         CMirrors::RenderMirrorBuffer();
+
+#ifdef PLATFORM_3DS
+        // task-6.43: characters skinned on core 2
+        CRenderer::PortQueueSkinJobs();
+#endif
 
         RenderScene();
 
