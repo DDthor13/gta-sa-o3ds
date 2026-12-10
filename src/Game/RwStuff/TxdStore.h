@@ -41,6 +41,10 @@ public:
     static RwTexDictionary *GetTxd(int32 index) { return ms_pTxdPool->GetSlot(index)->pTxd; }
     static void SetParentTxdSlot(int32 index, int32 parent) { ms_pTxdPool->GetSlot(index)->parentId = parent; }
     static int32 GetParentTxdSlot(int32 index) { return ms_pTxdPool->GetSlot(index)->parentId; }
+#ifdef PLATFORM_3DS
+    // task-8.47: the name's key, for logs
+    static uint32 GetTxdHashKey(int32 index) { return ms_pTxdPool->GetSlot(index)->m_hashKey; }
+#endif
     static int32 FindTxdSlot(const char *pName);
     static int32 FindTxdSlotFromHashKey(const int32 hashKey);
     static void Create(int32 index);

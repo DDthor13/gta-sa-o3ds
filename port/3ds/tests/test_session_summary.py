@@ -64,6 +64,16 @@ CONVERSION_FAILURES = """[1] stream convert failed: index=10 kind=0 txd=90 txdLo
 [5] stream convert failed: index=20 kind=4 txd=-1 txdLoaded=0 count=1 total=6
 [6] stream convert failed: index=30 kind=2 txd=-1 txdLoaded=0 count=1 total=7
 """
+# task-8.47: the path and the trace fields
+CONVERSION_PATHS = """[1] stream convert failed: index=10 kind=0 txd=90 txdLoaded=0 why=txd ch=0 kib=12 txdAtRequest=none \
+txdAtRead=ch1 txdNow=ch1 count=1 total=1
+[2] stream convert failed: index=11 kind=0 txd=90 txdLoaded=0 why=txd ch=0 kib=20 txdAtRequest=none \
+txdAtRead=ch1 txdNow=ch1 count=1 total=2
+[3] stream convert failed: index=20020 kind=4 txd=-1 txdLoaded=0 why=unused ch=1 kib=64 parent=-1 \
+poolFreeKiB=2048 count=1 total=3
+[4] stream convert failed: index=20030 kind=4 txd=-1 txdLoaded=0 why=parent ch=1 kib=32 parent=7 \
+poolFreeKiB=1024 count=1 total=4
+"""
 DUMP_PAGE = """== crash_dump_00000002.dmp (148 bytes) ==
 exception data abort
 process name gtasa
@@ -813,6 +823,14 @@ class SyntheticTests(unittest.TestCase):
         self.assertEqual({label: rows[label].value for label in expected}, expected)
         self.assertEqual({label: rows[label].text for label in expected},
                          {label: str(value) for label, value in expected.items()})
+
+    def test_failed_conversions_split_by_path_and_sum_the_model_kib(self):
+        rows = self.sections(CONVERSION_PATHS)["Failed conversions"]
+        self.assertEqual(rows["  kind 0 txd"].value, 2)
+        self.assertEqual(rows["  kind 4 unused"].value, 1)
+        self.assertEqual(rows["  kind 4 parent"].value, 1)
+        self.assertEqual(list(rows)[-4:], ["  kind 0 txd", "  kind 4 parent", "  kind 4 unused", "model KiB read again"])
+        self.assertEqual(rows["model KiB read again"].text, "32 KiB")
 
     def test_failed_conversions_are_absent_without_their_log_line(self):
         rows = self.sections("[1] build: a 3dsx\n")["Failed conversions"]

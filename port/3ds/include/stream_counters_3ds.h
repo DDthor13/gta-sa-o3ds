@@ -57,7 +57,11 @@ void PortStreamBudget(unsigned int budgetUs, bool floor);
 // task-6.49: one loaded resource removed, its bytes
 void PortStreamRemoved(int index, unsigned int bytes);
 // task-6.17: one conversion failed and was requested again
-void PortStreamConvertFailed(int index, int kind, int dictionary, bool dictionaryLoaded);
+// task-8.47: superseded, without the path
+// void PortStreamConvertFailed(int index, int kind, int dictionary, bool dictionaryLoaded);
+// task-8.47: also why, and more key=value pairs
+void PortStreamConvertFailed(int index, int kind, int dictionary, bool dictionaryLoaded, const char *why,
+                             const char *more);
 #else
 static inline void PortStreamConvertBegin() {}
 static inline void PortStreamConvertEnd(int, int, unsigned int, unsigned int, int) {}
@@ -70,7 +74,7 @@ static inline void PortStreamMissingInView() {}
 static inline void PortStreamPick(int, int) {}
 static inline void PortStreamBudget(unsigned int, bool) {}
 static inline void PortStreamRemoved(int, unsigned int) {}
-static inline void PortStreamConvertFailed(int, int, int, bool) {}
+static inline void PortStreamConvertFailed(int, int, int, bool, const char *, const char *) {}
 #endif
 
 #endif

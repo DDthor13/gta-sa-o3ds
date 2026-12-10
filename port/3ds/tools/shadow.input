@@ -1,0 +1,26 @@
+# Test input script: the player's shadow, standing and on the bicycle,
+# at noon and at dusk, at the start street. quit ends the run.
+# Use: picture-compare.py --script FILE, or emulator-run.py --repeatable
+#      --until-control --hold 300 --hold-until 'clean exit'
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+# Snaps after riding count the moving frames since the snap before.
+0      -
+10     weather 1
+20     time 12:00
+3000   snap stand.noon
+3010   time 20:30
+6010   snap stand.dusk
+6020   time 12:00
+6030   Y           # get on the bicycle
+6530   -
+11000  A           # pedal east down the alley
+13670  A -156 0    # full left onto the street
+14270  A           # pedal north along the street
+18000  snap bike.noon
+18010  time 20:30
+21010  snap bike.dusk
+21020  time 12:00
+21030  A           # pedal on north
+23500  X           # brake before the street bends
+25000  snap bike.end
+25010  quit
