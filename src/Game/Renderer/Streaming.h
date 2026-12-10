@@ -320,6 +320,8 @@ public:
     static void RequestModelInView(int32 index, float metres);
     // task-8.49: model channel reading it, or -1
     static int32 ChannelOf(int32 index);
+    // task-8.56: a channel's read not yet converted
+    static bool ChannelLoading(int32 ch);
 #endif
     static void RetryLoadFile(int32 ch);
     static void StreamOneNewCar();

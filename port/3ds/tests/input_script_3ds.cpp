@@ -380,6 +380,17 @@ static void CheckCommandParts()
     CHECK(Port3dsParseInputScript("0 ptail\n", &script) == 1);
 }
 
+// task-8.56: channels alternate or earlier read first
+static void CheckStreamOrder()
+{
+    CHECK(Port3dsParseInputScript("0 order 0\n10 ORDER 1\n", &script) == 0);
+    CHECK(script.count == 2);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_STREAM_ORDER && script.steps[0].args[0] == 0);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_STREAM_ORDER && script.steps[1].args[0] == 1);
+    CHECK(Port3dsParseInputScript("0 order 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 order\n", &script) == 1);
+}
+
 // task-6.100: the GPU cost session's steps
 static void CheckGpuCost()
 {
@@ -431,6 +442,7 @@ int main()
     CheckVehicleWheels();
     CheckWheelSets();
     CheckCommandParts();
+    CheckStreamOrder();
     CheckGpuCost();
     CheckQuit();
     CheckSteer();
