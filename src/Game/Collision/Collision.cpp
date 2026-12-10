@@ -624,7 +624,7 @@ bool CCollision::TestSphereTriangle(const CColSphere &sphere, const CollisionVec
 #ifdef GTASA_3DS_COLL_CHECK
     bool bApart = SphereTriangleApart(sphere, plane, vec1, vec2, vec3);
 #else
-    if (PORT_COLL_AB_ON() && SphereTriangleApart(sphere, plane, vec1, vec2, vec3))
+    if (SphereTriangleApart(sphere, plane, vec1, vec2, vec3))
         return false;
 #endif
 #endif
@@ -770,6 +770,108 @@ bool CCollision::TestSphereTriangle(const CColSphere &sphere, const CollisionVec
         return true;
     return false;
 }
+#ifdef PLATFORM_3DS
+// task-6.87: the pre-test's axis gaps on compressed vertices
+// - set once per sphere, tested per triangle in integers
+// - units of 1/12800 m: 100 times the vertex grid
+// - bounds rounded outward, so it never rejects more
+//   than reach 1.01 r + 0.01 + 0.01 s allows
+#define GRID_BOUND_MIN (-2147483647 - 1)
+#define GRID_BOUND_MAX 2147483647
+
+struct SphereGridBounds
+{
+    int32 aLow[3];
+    int32 aHigh[3];
+    void Set(const CColSphere &sphere);
+    bool Apart(const CollisionVector *aVectors, const CColTriangle &triangle, const CColTrianglePlane &plane) const;
+};
+
+void SphereGridBounds::Set(const CColSphere &sphere)
+{
+    // Doubles: errors far under one unit
+    double fBase = 128.0 * (1.01 * sphere.m_fRadius + 0.01);
+    const float *aCentre = &sphere.m_vecCentre.x;
+    for (int32 i = 0; i < 3; i++)
+    {
+        double fHigh = 100.0 * (128.0 * aCentre[i] + fBase);
+        double fLow = 100.0 * (128.0 * aCentre[i] - fBase);
+        // NaN and overflow never reject
+        if (fHigh < -2.0e9)
+            aHigh[i] = GRID_BOUND_MIN;
+        else if (!(fHigh < 2.0e9))
+            aHigh[i] = GRID_BOUND_MAX;
+        else
+            aHigh[i] = (int32)floor(fHigh) + 2;
+        if (!(fLow > -2.0e9))
+            aLow[i] = GRID_BOUND_MIN;
+        else if (fLow > 2.0e9)
+            aLow[i] = GRID_BOUND_MAX;
+        else
+            aLow[i] = (int32)floor(fLow) - 1;
+    }
+}
+
+static inline void SpanOf(int32 a, int32 b, int32 c, int32 &low, int32 &high)
+{
+    low = a < b ? a : b;
+    high = a < b ? b : a;
+    if (c < low)
+        low = c;
+    if (c > high)
+        high = c;
+}
+
+bool SphereGridBounds::Apart(const CollisionVector *aVectors, const CColTriangle &triangle,
+                             const CColTrianglePlane &plane) const
+{
+    const CollisionVector &v1 = aVectors[triangle.m_nIndex1];
+    const CollisionVector &v2 = aVectors[triangle.m_nIndex2];
+    const CollisionVector &v3 = aVectors[triangle.m_nIndex3];
+    int32 nLowX, nHighX, nLowY, nHighY, nLowZ, nHighZ;
+    SpanOf(v1.x, v2.x, v3.x, nLowX, nHighX);
+    SpanOf(v1.y, v2.y, v3.y, nLowY, nHighY);
+    SpanOf(v1.z, v2.z, v3.z, nLowZ, nHighZ);
+    int32 nSpan = (nHighX - nLowX) + (nHighY - nLowY) + (nHighZ - nLowZ);
+    // Gap past reach: 100 g > 128 (1.01 r + 0.01) 100 + s
+    if (100 * nLowX - nSpan > aHigh[0] || 100 * nHighX + nSpan < aLow[0] || 100 * nLowY - nSpan > aHigh[1] ||
+        100 * nHighY + nSpan < aLow[1] || 100 * nLowZ - nSpan > aHigh[2] || 100 * nHighZ + nSpan < aLow[2])
+    {
+        if (plane.m_nPortFits)
+        {
+            PORT_COLL_TALLY(PORT_COLL_TALLY_GRID_APART);
+            return true;
+        }
+    }
+    return false;
+}
+
+// task-6.87: grid test, then the full sphere test
+static inline bool CullSphereTriangle(const CColSphere &sphere, const SphereGridBounds &grid,
+                                      const CollisionVector *aVectors, const CColTriangle &triangle,
+                                      const CColTrianglePlane &plane)
+{
+#ifdef GTASA_3DS_COLL_CHECK
+    bool bApart = PORT_COLL_AB_ON() && grid.Apart(aVectors, triangle, plane);
+    bool bTouch = CCollision::TestSphereTriangle(sphere, aVectors, triangle, plane);
+    if (bApart && bTouch)
+    {
+        float aValues[] = {sphere.m_vecCentre.x, sphere.m_vecCentre.y, sphere.m_vecCentre.z, sphere.m_fRadius,
+                           (float)aVectors[triangle.m_nIndex1].x, (float)aVectors[triangle.m_nIndex1].y,
+                           (float)aVectors[triangle.m_nIndex1].z, (float)aVectors[triangle.m_nIndex2].x,
+                           (float)aVectors[triangle.m_nIndex2].y, (float)aVectors[triangle.m_nIndex2].z,
+                           (float)aVectors[triangle.m_nIndex3].x, (float)aVectors[triangle.m_nIndex3].y,
+                           (float)aVectors[triangle.m_nIndex3].z, -1.0f};
+        PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+    }
+    return bTouch;
+#else
+    if (PORT_COLL_AB_ON() && grid.Apart(aVectors, triangle, plane))
+        return false;
+    return CCollision::TestSphereTriangle(sphere, aVectors, triangle, plane);
+#endif
+}
+#endif
 // Android's, without its default case (the original's switch goes straight to the test after it when no case is
 // taken). Each edge and corner case works out fFinalDistance BEFORE it copies vecFinalPoint (the original's calls to
 // operator- and Magnitude come ahead of the vector's copy in every case, and case 3's fabs copy ahead of its vector),
@@ -2340,6 +2442,11 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
     PORT_COLL_BEGIN_IF(cull, PORT_UPDATE_COLL_CULL, pColDataB->m_nNoOfTriangles);
     if (pColDataB->m_nNoOfTriangles)
     {
+#ifdef PLATFORM_3DS
+        // task-6.87: A's bound on B's vertex grid
+        SphereGridBounds gridA;
+        gridA.Set(sphereBoundA);
+#endif
         if (pColDataB->m_useColModelSections)
         {
             PORT_COLL_TESTS(PORT_COLL_TEST_SECTION, pColDataB->GetNoOfColModelSections());
@@ -2351,8 +2458,13 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
                     PORT_COLL_TESTS(PORT_COLL_TEST_SELECT, section.endIndex - section.startIndex + 1);
                     for (j = section.startIndex; j <= section.endIndex; j++)
                     {
+#ifdef PLATFORM_3DS
+                        if (CullSphereTriangle(sphereBoundA, gridA, pColDataB->m_pTriCompressedVectorArray,
+                                               pColDataB->m_pTriangleArray[j], pColDataB->m_pTrianglePlaneArray[j]))
+#else
                         if (TestSphereTriangle(sphereBoundA, pColDataB->m_pTriCompressedVectorArray,
                                                pColDataB->m_pTriangleArray[j], pColDataB->m_pTrianglePlaneArray[j]))
+#endif
                         {
                             aTriangleIndicesB[nNoOfTriangleIndicesB] = j;
                             nNoOfTriangleIndicesB++;
@@ -2369,8 +2481,13 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
             PORT_COLL_TESTS(PORT_COLL_TEST_SELECT, pColDataB->m_nNoOfTriangles);
             for (i = 0; i < pColDataB->m_nNoOfTriangles; i++)
             {
+#ifdef PLATFORM_3DS
+                if (CullSphereTriangle(sphereBoundA, gridA, pColDataB->m_pTriCompressedVectorArray,
+                                       pColDataB->m_pTriangleArray[i], pColDataB->m_pTrianglePlaneArray[i]))
+#else
                 if (TestSphereTriangle(sphereBoundA, pColDataB->m_pTriCompressedVectorArray,
                                        pColDataB->m_pTriangleArray[i], pColDataB->m_pTrianglePlaneArray[i]))
+#endif
                 {
                     aTriangleIndicesB[nNoOfTriangleIndicesB] = i;
                     nNoOfTriangleIndicesB++;
@@ -2700,10 +2817,20 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
 
             PORT_COLL_TESTS(PORT_COLL_TEST_SELECT, pColDataA->m_nNoOfTriangles);
             PORT_COLL_BEGIN(cullA, PORT_UPDATE_COLL_CULL);
+#ifdef PLATFORM_3DS
+            // task-6.87: B's bound on A's vertex grid
+            SphereGridBounds gridB;
+            gridB.Set(sphereBoundB);
+#endif
             for (i = 0; i < pColDataA->m_nNoOfTriangles; i++)
             {
+#ifdef PLATFORM_3DS
+                if (CullSphereTriangle(sphereBoundB, gridB, pColDataA->m_pTriCompressedVectorArray,
+                                       pColDataA->m_pTriangleArray[i], pColDataA->m_pTrianglePlaneArray[i]))
+#else
                 if (TestSphereTriangle(sphereBoundB, pColDataA->m_pTriCompressedVectorArray,
                                        pColDataA->m_pTriangleArray[i], pColDataA->m_pTrianglePlaneArray[i]))
+#endif
                 {
                     aTriangleIndicesA[nNoOfTriangleIndicesA] = i;
                     nNoOfTriangleIndicesA++;

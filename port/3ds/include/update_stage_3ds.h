@@ -154,6 +154,8 @@ enum PortCollTally {
     // Of those: proved apart, apart but guard failed
     PORT_COLL_TALLY_APART,
     PORT_COLL_TALLY_APART_GUARD,
+    // task-6.87: culled triangles proved apart on the grid
+    PORT_COLL_TALLY_GRID_APART,
     // Check builds: proved apart, full test touched
     PORT_COLL_TALLY_MISMATCH,
     PORT_COLL_TALLIES
@@ -164,7 +166,7 @@ enum PortCollTally {
 #define PORT_UPDATE_VIS_FIRST PORT_UPDATE_VIS_PREP
 
 // task-6.81: A/B builds run the old code on odd frames
-// - the triangle pre-test and the heading cache
+// - task-6.87: the grid test of the triangle cull
 #ifdef GTASA_3DS_COLL_AB
 extern bool portCollAbOff;
 #define PORT_COLL_AB_ON() (!portCollAbOff)

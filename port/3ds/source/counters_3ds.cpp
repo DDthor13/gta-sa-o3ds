@@ -1504,7 +1504,7 @@ void WriteCollLog(const Totals &t, const char *label)
     if (used > 0 && (size_t)used < sizeof(detail))
         snprintf(detail + used, sizeof(detail) - used,
                  " tests=%lu/%lu/%lu/%lu culls=%lu sections=%lu moved=%lu nodes=%lu models=%lu/%lu computed=%lu/%lu"
-                 " plane=%lu apart=%lu/%lu mismatch=%u",
+                 " plane=%lu apart=%lu/%lu grid=%lu mismatch=%u",
                  PerFrame(t, tests[PORT_COLL_TEST_SPHERE]), PerFrame(t, tests[PORT_COLL_TEST_BOX]),
                  PerFrame(t, tests[PORT_COLL_TEST_TRIANGLE]), PerFrame(t, tests[PORT_COLL_TEST_LINE]),
                  PerFrame(t, tests[PORT_COLL_TEST_SELECT]), PerFrame(t, tests[PORT_COLL_TEST_SECTION]),
@@ -1513,7 +1513,8 @@ void WriteCollLog(const Totals &t, const char *label)
                  PerFrame(t, t.collTally[PORT_COLL_TALLY_PLANE_MODELS]),
                  PerFrame(t, t.collTally[PORT_COLL_TALLY_PLANE_TRIANGLES]),
                  PerFrame(t, t.collTally[PORT_COLL_TALLY_NEAR_PLANE]), PerFrame(t, t.collTally[PORT_COLL_TALLY_APART]),
-                 PerFrame(t, t.collTally[PORT_COLL_TALLY_APART_GUARD]), t.collTally[PORT_COLL_TALLY_MISMATCH]);
+                 PerFrame(t, t.collTally[PORT_COLL_TALLY_APART_GUARD]), PerFrame(t, t.collTally[PORT_COLL_TALLY_GRID_APART]),
+                 t.collTally[PORT_COLL_TALLY_MISMATCH]);
     PortDiagReport(label ? "counters coll parts snap" : "counters coll parts", detail);
 
     // Own code, then each part but the empty one, per group
