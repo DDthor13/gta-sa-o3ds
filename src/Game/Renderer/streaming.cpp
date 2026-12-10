@@ -131,6 +131,7 @@ void EmptyStreamingFunction3() // real name unknown: an empty function nothing c
 #include "../RwStuff/ClumpLoad.h"
 #ifdef PLATFORM_3DS
 #include "stream_counters_3ds.h"
+#include "repeatable_3ds.h"
 #endif
 
 // The numbers left bare in this file (#4452) are Android's literals too: model ids in the tables below, one-off timings
@@ -529,6 +530,9 @@ static int32 gPartsSlot;
 
 static bool ConvertTimeLeft()
 {
+    // task-8.16: repeatable runs convert one unit a frame
+    if (PortRepeatable())
+        return false;
     return (int32)(gConvertDeadlineUs - PortStreamUs()) > 0;
 }
 

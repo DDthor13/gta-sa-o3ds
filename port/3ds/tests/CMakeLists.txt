@@ -15,6 +15,11 @@ set_property(TARGET draw_distance_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(draw_distance_3ds_test PRIVATE ../include)
 add_test(NAME draw_distance_3ds COMMAND draw_distance_3ds_test)
 
+add_executable(repeatable_3ds_test repeatable_3ds.cpp ../source/repeatable_3ds.cpp)
+set_property(TARGET repeatable_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(repeatable_3ds_test PRIVATE ../include)
+add_test(NAME repeatable_3ds COMMAND repeatable_3ds_test)
+
 add_executable(persistence_test
   persistence.cpp
   ../source/persistence_3ds.cpp

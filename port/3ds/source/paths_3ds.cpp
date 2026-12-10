@@ -29,6 +29,8 @@ const char DRAW_COMPARE_MARKER[] = "sdmc:/3ds/gtasa/user/draw-compare";
 // task-8.9: port threads stay on core 0
 const char CORE0_ONLY_MARKER[] = "sdmc:/3ds/gtasa/user/core0-only";
 const char DRAW_DISTANCE_FILE[] = "sdmc:/3ds/gtasa/user/draw-distance";
+// task-8.16: fixed seeds and frame step
+const char REPEATABLE_MARKER[] = "sdmc:/3ds/gtasa/user/repeatable";
 // task-6.34: CD-order, unbounded streaming for comparison
 const char STREAM_LEGACY_MARKER[] = "sdmc:/3ds/gtasa/user/stream-legacy";
 const size_t MAX_CACHED_DIRECTORIES = 64;
@@ -291,6 +293,12 @@ bool PortTestStreamLegacyRequested()
 bool PortTestCore0Requested()
 {
     return access(CORE0_ONLY_MARKER, F_OK) == 0;
+}
+
+// task-8.16: fixed seeds and frame step
+bool PortTestRepeatableRequested()
+{
+    return access(REPEATABLE_MARKER, F_OK) == 0;
 }
 
 // task-8.7: bytes read, -1 when absent

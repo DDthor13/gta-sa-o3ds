@@ -33,6 +33,13 @@ sdmc/3ds/gtasa/user/ of the run's profile for this run only; NAME= with no
 host file places an empty marker such as flush-explicit. NAME stays inside the
 user directory.
 
+--repeatable places the repeatable marker (--sd-file repeatable=): the game
+seeds its random numbers with fixed values, steps its clock 1/30 s a frame,
+completes disc reads in the frame and converts one resource a frame, and each
+labelled snap of an input script waits until no model is requested, then
+freezes the game for 150 frames so that --capture-on 'snap: \S+ ' captures
+the same picture whenever the capture lands in the freeze.
+
 Up to three runs execute at once, one per slot. A run takes the first free slot
 and fails with "holds the lock" when none is free; --wait-lock SECONDS waits for
 a slot that long instead, in arrival order: a waiting run registers a ticket
@@ -1147,6 +1154,10 @@ def parse_args():
     parser.add_argument("--sd-file", dest="sd_files", metavar="NAME=HOSTFILE", action="append", default=[],
                         type=parse_sd_file,
                         help="place HOSTFILE as NAME in the user directory for this run; NAME= places an empty file")
+    # task-8.16: marker for fixed seeds and steps
+    parser.add_argument("--repeatable", action="store_true",
+                        help="place the repeatable marker for this run: fixed seeds, game step and streaming, "
+                             "and scripted snaps that wait, then freeze the game")
     parser.add_argument("--wait-lock", type=float, default=0, metavar="SECONDS",
                         help="wait up to this long for a free emulator slot instead of failing")
     parser.add_argument("--slot", type=int, choices=range(SLOT_COUNT), metavar="N",
@@ -1154,6 +1165,9 @@ def parse_args():
     parser.add_argument("--front", action="store_true",
                         help="with --wait-lock, be served before waiting runs that lack --front")
     options = parser.parse_args()
+    # task-8.16: --repeatable is --sd-file repeatable=
+    if options.repeatable and "repeatable" not in [name for name, _ in options.sd_files]:
+        options.sd_files.append(("repeatable", None))
     names = [name for name, _ in options.sd_files]
     if len(set(names)) != len(names):
         parser.error("--sd-file names must be distinct")

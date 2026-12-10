@@ -84,6 +84,7 @@ SWITCHES = {
     "core0-only": ("marker", "port threads stay on core 0"),
     "draw-distance": ("scale", "draw distance scale, 0.3 to 1.0 (default 1.0)"),
     "stream-legacy": ("marker", "streams in CD order without a frame budget"),
+    "repeatable": ("marker", "fixed seeds, frame step and streaming; scripted snaps freeze the game"),
     "skin-inline": ("marker", "skins on the main thread, no core 2 worker"),
     "skin-verify": ("marker", "checks each skin job against inline skinning"),
     "skin-join-draw": ("marker", "joins skin jobs at each draw, not at submission"),
