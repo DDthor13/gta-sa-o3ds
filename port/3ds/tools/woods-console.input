@@ -1,0 +1,92 @@
+# Test input script: woods.input for the console, then the Red
+# County leg again in rain (weather 16, labels wet.*). quit ends
+# the run. Use: console-deploy.py --script FILE, or emulator-run.py
+#      --hold-until 'clean exit' --capture-on 'test input: snap: \S+ '
+#      --input-script FILE (--repeatable for pictures).
+0      -
+10     time 12:00
+20     weather 14
+30     warp 233 -156 0 2
+2030   snap -
+2040   sweep 233 -72 30
+4952   sweep 323 -72 30
+8056   sweep 332 -78 30
+8526   sweep 333 -96 30
+9231   sweep 379 -92 30 red.250
+10873  sweep 385 -92 30
+11191  sweep 393 -20 30
+13689  sweep 470 40 30
+17035  sweep 528 56 30
+19150  sweep 527 69 30 red.500
+19706  sweep 520 150 30
+22523  sweep 540 157 30
+23300  sweep 630 218 30
+27015  sweep 669 222 30 red.750
+28440  sweep 686 223 30
+29107  sweep 736 213 30
+30905  sweep 813 214 30
+33572  sweep 856 223 30
+35119  sweep 913 200 30 red.1000
+37273  sweep 920 197 30
+37624  sweep 957 168 30
+39308  sweep 983 161 30
+40291  sweep 1086 203 30
+44109  sweep 1119 243 30 red.end
+46936  weather 14
+46946  warp -150 -1403 5 3
+48946  snap -
+48956  sweep -153 -1368 30
+50234  sweep -133 -1312 30
+52303  sweep -117 -1296 30
+53169  sweep -86 -1294 30
+54293  sweep -61 -1311 30
+55398  sweep -54 -1338 30
+56435  sweep -67 -1378 30
+57935  sweep -68 -1379 30 flint.250
+58089  sweep -144 -1454 30
+61757  sweep -208 -1529 30
+65108  sweep -234 -1566 30 flint.500
+66722  sweep -270 -1616 30
+68903  sweep -294 -1678 30
+71196  sweep -354 -1668 30
+73325  sweep -414 -1686 30
+75504  sweep -412 -1686 30 flint.750
+75652  sweep -455 -1684 30
+77165  sweep -492 -1667 30
+78646  sweep -539 -1612 30
+81140  sweep -564 -1604 30
+82104  sweep -632 -1599 30 flint.1000
+84485  sweep -663 -1596 30
+85620  sweep -680 -1688 30
+88834  sweep -700 -1716 30
+90095  sweep -708 -1717 30
+90484  sweep -716 -1705 30
+91064  sweep -720 -1643 30 flint.end
+94232  weather 16
+94242  warp 233 -156 0 2
+96242  snap -
+96252  sweep 233 -72 30
+99164  sweep 323 -72 30
+102268 sweep 332 -78 30
+102738 sweep 333 -96 30
+103443 sweep 379 -92 30 wet.250
+105085 sweep 385 -92 30
+105403 sweep 393 -20 30
+107901 sweep 470 40 30
+111247 sweep 528 56 30
+113362 sweep 527 69 30 wet.500
+113918 sweep 520 150 30
+116735 sweep 540 157 30
+117512 sweep 630 218 30
+121227 sweep 669 222 30 wet.750
+122652 sweep 686 223 30
+123319 sweep 736 213 30
+125117 sweep 813 214 30
+127784 sweep 856 223 30
+129331 sweep 913 200 30 wet.1000
+131485 sweep 920 197 30
+131836 sweep 957 168 30
+133520 sweep 983 161 30
+134503 sweep 1086 203 30
+138321 sweep 1119 243 30 wet.end
+143321 quit
