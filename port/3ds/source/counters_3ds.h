@@ -30,6 +30,8 @@ enum PortDrawStage {
     PORT_STAGE_LOOKUP,
     PORT_STAGE_STATE,
     PORT_STAGE_UNIFORMS,
+    // task-6.70: car env map and specular terms
+    PORT_STAGE_PASS,
     PORT_STAGE_SUBMIT,
     PORT_STAGES
 };
@@ -78,6 +80,9 @@ void PortCountersDraw(int primitive, unsigned indices, unsigned vertices, bool i
 bool PortCountersNodeBegin();
 void PortCountersNodeEnd(unsigned long long start);
 bool PortCountersTiming();
+// task-6.70: every other node timed whole, by class
+// - draw-cost-whole; a tick read pair a node
+void PortCountersSetWholeNodes(bool enabled);
 // Adds now - start to stage; returns now
 unsigned long long PortCountersStage(PortDrawStage stage, unsigned long long start);
 void PortCountersChange(PortStateChange change);
@@ -130,6 +135,7 @@ static inline bool PortCountersTiming()
 {
     return false;
 }
+static inline void PortCountersSetWholeNodes(bool) {}
 static inline unsigned long long PortCountersStage(PortDrawStage, unsigned long long)
 {
     return 0;
