@@ -41,11 +41,14 @@ host file places an empty marker such as flush-explicit. NAME stays inside the
 user directory.
 
 --repeatable places the repeatable marker (--sd-file repeatable=): the game
-seeds its random numbers with fixed values, steps its clock 1/30 s a frame,
-completes disc reads in the frame and converts one resource a frame, and each
-labelled snap of an input script waits until no model is requested, then
-freezes the game for 150 frames so that --capture-on 'snap: \\S+ ' captures
-the same picture whenever the capture lands in the freeze.
+seeds its random numbers with fixed values, again at the first frame of a new
+game, where the snap counters also restart, so builds whose start-ups differ
+in length play alike (platform-inventory.md, Repeatable runs, Start-up length);
+it steps its clock 1/30 s a frame, completes disc reads in the frame and
+converts one resource a frame, and each labelled snap of an input script
+waits until no model is requested, then freezes the game for 150 frames so
+that --capture-on 'snap: \\S+ ' captures the same picture whenever the
+capture lands in the freeze.
 
 --hold-until REGEX ends the hold at the first log line written during it that
 matches, after the --capture-on capture of that line, so a script that ends in

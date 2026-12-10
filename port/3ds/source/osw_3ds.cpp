@@ -1364,6 +1364,8 @@ int main(int, char **)
     bool pcLogos = PortPcLogosRequested();
     if (pcLogos)
         PortDiagEvent("test switch", "pc logos");
+    // task-8.33: set by a new game's load
+    bool repeatableStart = false;
     // task-8.7: optional draw distance scale
     char drawDistanceFile[32];
     bool drawDistanceFound = PortReadDrawDistanceFile(drawDistanceFile, sizeof(drawDistanceFile)) >= 0;
@@ -1540,8 +1542,18 @@ int main(int, char **)
                 PortStartupMark("audio after loading");
                 AudioEngine.InitialisePostLoading();
                 PortStartupMark("intro to control");
+                repeatableStart = PortRepeatable();
                 break;
             case GS_PLAYING_GAME:
+                // task-8.33: repeatable play starts from fixed state
+                // - first frame of the game: generator seeded
+                // - snap counters restart, the load's presents left out
+                // - the population forms later, before player control
+                if (repeatableStart) {
+                    repeatableStart = false;
+                    CGeneral::SetRandomSeed(PortRepeatableSeed(2));
+                    PortCountersSnap("-");
+                }
                 if (testSkip)
                     TestSkipUpdate();
                 StartupControlUpdate();
