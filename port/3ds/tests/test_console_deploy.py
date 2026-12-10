@@ -47,6 +47,7 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def fault(self, status, code, message="refused", headers=None):
+        self.server.state.refusals.append((status, code))
         self.reply(status, {"code": code, "error": message, "fix": "Fix it"}, headers)
 
     def handle_any(self):
@@ -99,10 +100,11 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
                                     "sd": {"free": state.free, "total": 2 * state.free},
                                     "installs": {"ok": state.installs_ok, "failed": state.installs_failed,
                                                  "queued": 0}})
+        state.settle()
         if name == "transfers":
             if state.transfers:
                 return self.reply(200, state.transfers.pop(0))
-            return self.reply(200, state.job_rows())
+            return self.reply(200, state.job_rows() + state.holding_rows())
         if name == "titles" and self.command == "GET":
             return self.titles(state)
         if name == "recent":
@@ -172,6 +174,8 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
         self.takeover(state, query["path"])
         part = console_deploy.part_name(query["path"])
         if self.command == "DELETE":
+            if query["path"] in state.holding:
+                return self.fault(409, "upload_running", "the upload is still running")
             state.files.pop(part, None)
             return self.reply(204)
         held = len(state.files.get(part, b""))
@@ -305,9 +309,15 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
                     del state.writers[path]
 
     @staticmethod
-    def leave_part(state, part, total):
+    def leave_part(state, part, total, path=None):
         # What a broken request leaves
-        state.log_lines.extend(dict(line) for line in state.log_on_break)
+        lines = [dict(line) for line in state.log_on_break]
+        state.log_lines.extend(dict(line) for line in state.log_at_break)
+        if state.linger and path:
+            # The console ends the upload later
+            state.holding[path] = (state.now + state.linger, lines)
+        else:
+            state.log_lines.extend(lines)
         if state.discard_on_short:
             state.files.pop(part, None)
         elif state.untrimmed and part in state.files:
@@ -333,13 +343,13 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
                 return
             if state.drop_after is not None and len(state.files[part]) >= state.drop_after:
                 state.drop_after = None
-                self.leave_part(state, part, total)
+                self.leave_part(state, part, total, path)
                 self.close_connection = True
                 self.connection.shutdown(socket.SHUT_RDWR)
                 return
         if received < length:
             # Body ended short: client closed
-            self.leave_part(state, part, total)
+            self.leave_part(state, part, total, path)
             self.close_connection = True
             return
         existed = path in state.files
@@ -373,6 +383,13 @@ class FakeConsole:
         # task-8.23: the log, and what a break adds
         self.log_lines = []
         self.log_on_break = []
+        # task-8.24: uploads the console ends late
+        self.now = 0.0
+        # Lines written at the break, not at the end
+        self.log_at_break = []
+        self.refusals = []
+        self.linger = 0.0
+        self.holding = {}
         self.close_continuation = 0
         self.refuse_midway = None
         # task-8.13: installs, titles and launches
@@ -404,6 +421,21 @@ class FakeConsole:
     def stop(self):
         self.server.shutdown()
         self.server.server_close()
+
+    def settle(self):
+        # Uploads whose time has come end and log
+        with self.lock:
+            for path, (ends, lines) in list(self.holding.items()):
+                if ends <= self.now:
+                    self.log_lines.extend(lines)
+                    del self.holding[path]
+
+    def holding_rows(self):
+        # Listed while handled or held
+        with self.lock:
+            paths = sorted(set(self.holding) | set(self.writers))
+        return [{"kind": "upload", "job": "upload", "phase": "running", "name": path, "device": None}
+                for path in paths]
 
     def methods(self):
         return [method for method, _, _ in self.requests]
@@ -1173,8 +1205,8 @@ class ResumeTests(DeployCase):
 SIZE = 16_000_000
 
 
-def log_line(key, text, **values):
-    return {"time": "03:12:44", "key": key, "type": "transfer", "level": "info", "text": text, "values": values}
+def log_line(key, text, level="normal", **values):
+    return {"time": "03:12:44", "key": key, "type": "transfer", "level": level, "text": text, "values": values}
 
 
 def stat_line(path, ms=20000, lull_ms=19400, lulls=10, lull_max=2010, wifi=(3, 3)):
@@ -1182,7 +1214,7 @@ def stat_line(path, ms=20000, lull_ms=19400, lulls=10, lull_max=2010, wifi=(3, 3
     text = (f"STAT receive PUT {path} bytes=1200000 ms={ms} mb_s=0.06 reads=300 read_avg=27000 read_max=49152 "
             f"read_waits=5 writes=0 write_avg=0 write_max=0 write_waits=0 rcvbuf=49152 sndbuf=32768 "
             f"wifi_start={wifi[0]} wifi_end={wifi[1]} lulls={lulls} lull_max={lull_max} lull_ms={lull_ms}")
-    return log_line("transfer_stats_in", text, request=f"PUT {path}")
+    return log_line("transfer_stats_in", text, "verbose", request=f"PUT {path}")
 
 
 def wifi_loss(path):
@@ -1214,6 +1246,8 @@ class BreakTests(DeployCase):
 
     def nap(self, seconds):
         self.sleeps.append(seconds)
+        # The fake console's clock runs on the pauses
+        self.console.now += seconds
         time.sleep(min(seconds, 0.05))
 
     def sync(self, *extra):
@@ -1408,6 +1442,61 @@ class BreakTests(DeployCase):
         self.assertIn("console log: the console lost Wi-Fi", out)
         self.assertRegex(err, "closed the connection|connection broke")
 
+    def slow_close_after(self, linger, *extra, at_break=()):
+        # The console ends the closed upload `linger` seconds later
+        self.console.linger = linger
+        self.console.log_at_break = list(at_break)
+        self.console.log_on_break = [stat_line(self.PATH)]
+        self.console.speeds = [0.005]
+        return self.sync("--rate-floor", "50", "--rate-window", "0.3", *extra)
+
+    def test_the_summary_written_forty_seconds_after_the_close_is_read(self):
+        # Console: line and part came 35-60 s late
+        code, out, _ = self.slow_close_after(40.0)
+        self.assertEqual(code, 0, out)
+        self.assertIn("waiting up to 130 s for the console to end the upload and write its summary", out)
+        self.assertIn("console log: the card side is slow", out)
+        waited = int(re.search(r"\(after waiting (\d+) s for the console to end the upload\)", out).group(1))
+        self.assertGreaterEqual(waited, 40)
+        self.assertLess(waited, console_deploy.LOG_WAIT)
+        self.assertNotIn("no entry names a cause", out)
+        self.assertIn("(restart 1 of 3)", out)
+        # No refused delete: the row went first
+        self.assertEqual(self.console.count("DELETE", "/:api/part"), 1)
+        self.assertNotIn((409, "upload_running"), self.console.refusals)
+        self.assertEqual(bytes(self.console.files[self.PATH]), self.data)
+
+    def test_the_wait_stops_at_its_limit_and_says_how_long_it_looked(self):
+        code, out, err = self.slow_close_after(10_000.0)
+        self.assertIn("console log: no entry names a cause after looking 130 s: the console still listed the upload;", out)
+        # Row stays: delete refused, run ends
+        self.assertEqual(code, 1, out)
+        self.assertIn((409, "upload_running"), self.console.refusals)
+        self.assertIn("409 upload_running", err)
+        self.assertEqual(self.sleeps[:44], [console_deploy.LOG_POLL_PAUSE] * 43 + [1.0])
+
+    def test_a_loss_line_ends_the_wait_before_the_row_is(self):
+        code, out, _ = self.slow_close_after(40.0, at_break=wifi_loss(self.PATH))
+        self.assertEqual(code, 0, out)
+        self.assertIn("console log: the console lost Wi-Fi", out)
+        self.assertNotIn("after waiting 130", out)
+        self.assertLess(self.sleeps.count(console_deploy.LOG_POLL_PAUSE) * console_deploy.LOG_POLL_PAUSE, 40)
+
+    def test_a_log_without_verbose_lines_says_the_level_may_hide_the_summary(self):
+        self.console.log_on_break = [log_line("request_failed", "ANSWER PUT elsewhere: reset", "normal", path="/elsewhere")]
+        self.console.speeds = [0.005]
+        code, out, _ = self.sync("--rate-floor", "50", "--rate-window", "0.3")
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 lines read since the upload began; none of them is verbose, so the log level may hide the summary", out)
+
+    def test_a_log_with_verbose_lines_does_not_blame_the_level(self):
+        self.console.log_on_break = [log_line("transfer_stats_in", "STAT receive PUT /elsewhere bytes=1", "verbose")]
+        self.console.speeds = [0.005]
+        code, out, _ = self.sync("--rate-floor", "50", "--rate-window", "0.3")
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 lines read since the upload began\n", out)
+        self.assertNotIn("log level may hide", out)
+
     def test_restarts_of_a_slow_partial_file_are_bounded_per_file(self):
         self.console.log_on_break = [stat_line(self.PATH)]
         self.console.speeds = [0.005] * 4
@@ -1442,9 +1531,11 @@ class BreakTests(DeployCase):
         self.console.speeds = [0.005]
         code, out, _ = self.sync("--rate-floor", "50", "--rate-window", "0.3")
         self.assertEqual(code, 0, out)
-        self.assertIn("console log: no entry names a cause", out)
+        self.assertRegex(out, r"console log: no entry names a cause after looking \d+ s: the console had ended "
+                              r"the upload; 0 lines read since the upload began\n")
+        self.assertNotIn("log level may hide", out)
         self.assertIn("(restart 1 of 3)", out)
-        self.assertGreaterEqual(self.sleeps.count(console_deploy.LOG_POLL_PAUSE), console_deploy.LOG_POLLS - 1)
+        self.assertIn(console_deploy.LOG_POLL_PAUSE, self.sleeps)
         self.console.files.clear()
         self.console.dirs.clear()
         self.console.dirs |= {"/", "/3ds"}
@@ -1602,8 +1693,8 @@ class ServerLogTests(DeployCase):
         self.assertEqual(code, 0, out)
         text = (out_dir / "console-server.log").read_text(encoding="utf-8").splitlines()
         self.assertTrue(text[0].startswith("# console server log: 2 lines, sequence 2, level verbose, saved "), text[0])
-        self.assertEqual(text[1], "03:12:44\tinfo\twifi_lost\tWIFI home lost")
-        self.assertEqual(text[2], "03:12:44\tinfo\tfile_uploaded\tPUT /a b 2 MiB")
+        self.assertEqual(text[1], "03:12:44\tnormal\twifi_lost\tWIFI home lost")
+        self.assertEqual(text[2], "03:12:44\tnormal\tfile_uploaded\tPUT /a b 2 MiB")
         self.assertEqual(len(text), 3)
         self.assertIn("done: 2 lines in", out)
 
@@ -1626,6 +1717,82 @@ class ServerLogTests(DeployCase):
         code, _, err = self.deploy("--dry-run", "--compare", "server-log", "--out", str(self.root / "x"))
         self.assertEqual(code, 2)
         self.assertIn("--compare applies to", err)
+
+
+class WaitTests(unittest.TestCase):
+    # task-8.24: when the summary line is read
+    PATH = "/3ds/gtasa/data/big.bin"
+
+    class Console:
+        # Line and row change between calls 5 and 6
+        def __init__(self, line, clears=5, unreadable=False):
+            self.calls, self.line, self.clears, self.unreadable = 0, line, clears, unreadable
+
+        def listed(self, path):
+            self.calls += 1
+            return None if self.unreadable else self.calls <= self.clears
+
+        def log_since(self, mark):
+            self.calls += 1
+            return [self.line] if self.calls > self.clears else []
+
+    def account(self, console, wait=console_deploy.LOG_WAIT):
+        sender = console_deploy.Sender(console, mock.Mock(algo="sha256", verify="hash"))
+        sleeps, out = [], io.StringIO()
+        with mock.patch.object(console_deploy, "pause", sleeps.append), contextlib.redirect_stdout(out):
+            found = sender.account(self.PATH, 7, wait)
+        return found, sleeps, out.getvalue()
+
+    def test_the_line_written_just_before_the_row_clears_is_not_missed(self):
+        found, sleeps, _ = self.account(self.Console(stat_line(self.PATH)))
+        self.assertEqual(found.verdict, "card")
+        self.assertEqual(len(sleeps), 2)
+
+    def test_an_unreadable_row_list_keeps_the_wait_to_its_limit(self):
+        found, sleeps, out = self.account(self.Console(log_line("x", "y"), unreadable=True), 10.0)
+        self.assertEqual((found.verdict, sleeps), ("unknown", [3.0, 3.0, 3.0, 1.0]))
+        self.assertIn("after looking 10 s: the console still listed the upload", out)
+
+    def test_without_a_wait_the_log_is_read_once(self):
+        console = self.Console(stat_line(self.PATH))
+        found, sleeps, out = self.account(console, 0.0)
+        self.assertEqual((found.verdict, sleeps, console.calls), ("unknown", [], 1))
+        self.assertIn("no entry names a cause at once: the console had ended the upload", out)
+
+    def test_no_mark_names_nothing_and_asks_nothing(self):
+        console = self.Console(stat_line(self.PATH))
+        sender = console_deploy.Sender(console, mock.Mock(algo="sha256", verify="hash"))
+        self.assertEqual(sender.account(self.PATH, None, 130.0).verdict, "unknown")
+        self.assertEqual(console.calls, 0)
+
+    def test_the_limit_is_stated_and_covers_the_held_row(self):
+        self.assertGreaterEqual(console_deploy.LOG_WAIT, 120)
+
+
+class ListedTests(DeployCase):
+    # task-8.24: whether the console still lists the upload
+    PATH = "/3ds/gtasa/data/big.bin"
+
+    def console_of(self):
+        options = mock.Mock(timeout=5.0, retries=3, wait_idle=0, algo="sha256", verify="hash")
+        return console_deploy.Console(console_deploy.Config(self.console.url), options)
+
+    def test_an_upload_row_of_the_path_is_listed(self):
+        row = {"kind": "upload", "job": "upload", "phase": "running", "name": self.PATH, "device": None}
+        self.console.transfers = [[row]]
+        self.assertIs(self.console_of().listed(self.PATH), True)
+
+    def test_other_paths_and_other_jobs_are_not(self):
+        rows = [{"kind": "upload", "job": "upload", "phase": "running", "name": "/3ds/other", "device": None},
+                {"kind": "download", "job": "download", "phase": "running", "name": self.PATH, "device": None}]
+        self.console.transfers = [rows]
+        self.assertIs(self.console_of().listed(self.PATH), False)
+        self.assertIs(self.console_of().listed(self.PATH), False)
+
+    def test_a_list_that_cannot_be_read_is_unknown_and_asked_once(self):
+        self.console.injected = {"GET": [(500, "internal_error")] * 5}
+        self.assertIsNone(self.console_of().listed(self.PATH))
+        self.assertEqual(self.console.count("GET", "/:api/transfers"), 1)
 
 
 class PaceTests(unittest.TestCase):
