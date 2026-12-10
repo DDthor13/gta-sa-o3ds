@@ -29,27 +29,36 @@ def decode(data: bytes) -> dict:
     version, processor, kind, total, register_bytes, code_bytes, stack_bytes, additional_bytes = struct.unpack_from(
         "<8I", data, 8)
     expected = HEADER_BYTES + register_bytes + code_bytes + stack_bytes + additional_bytes
+    code_at = HEADER_BYTES + register_bytes
+    stack_at = code_at + code_bytes
+    additional_at = stack_at + stack_bytes
+    additional_declared = cut = None
     if register_bytes % 4:
         raise ValueError("register size is not a whole number of words")
     if register_bytes < 17 * 4:
         raise ValueError("register area ends before cpsr")
     if total != expected:
-        raise ValueError(f"total size {total} does not match areas {expected}")
-    if len(data) != total:
-        raise ValueError(f"total size {total} does not match file size {len(data)}")
+        if len(data) != total or not additional_at <= len(data) < expected:
+            raise ValueError(f"total size {total} does not match areas {expected}")
+        additional_declared = additional_bytes
+        additional_bytes = len(data) - additional_at
+    elif len(data) != total:
+        if len(data) > total or stack_at > len(data):
+            raise ValueError(f"total size {total} does not match file size {len(data)}")
+        cut = (len(data), total)
+        stack_bytes = min(stack_bytes, (len(data) - stack_at) // 4 * 4)
+        additional_at = stack_at + stack_bytes
+        additional_bytes = 0
 
     register_count = register_bytes // 4
     registers = list(struct.unpack_from(f"<{register_count}I", data, HEADER_BYTES))
-    code_at = HEADER_BYTES + register_bytes
-    stack_at = code_at + code_bytes
-    additional_at = stack_at + stack_bytes
     additional = data[additional_at:additional_at + additional_bytes]
     number = processor & 0xFFFF
     process = title = None
     if number == 11 and len(additional) >= 16:
         process = additional[:8].split(b"\0", 1)[0].decode("ascii", "replace")
         title = struct.unpack_from("<Q", additional, 8)[0]
-    return {
+    decoded = {
         "version": (version >> 16, version & 0xFFFF),
         "processor": number,
         "core": processor >> 16,
@@ -63,6 +72,11 @@ def decode(data: bytes) -> dict:
         "process": process,
         "title": title,
     }
+    if additional_declared is not None:
+        decoded["additional_declared"] = additional_declared
+    if cut is not None:
+        decoded["cut"] = cut
+    return decoded
 
 
 def text_section(elf_path) -> (int, int, bytes):
@@ -191,6 +205,10 @@ def print_dump(path, decoded, options, text=None):
     print(f"version {major}.{minor}")
     print(f"processor {decoded['processor']} core {decoded['core']}")
     print(f"exception {decoded['exception']}")
+    if "additional_declared" in decoded:
+        print(f"additional area: header says {decoded['additional_declared']} bytes, {len(decoded['additional'])} present")
+    if "cut" in decoded:
+        print(f"cut file: {decoded['cut'][0]} of {decoded['cut'][1]} bytes")
     if decoded["process"] is not None:
         print(f"process name {decoded['process']}")
         print(f"title id {decoded['title']:016X}")
