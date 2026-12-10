@@ -1,0 +1,91 @@
+# Test input script: sweep the tour's route at a set speed.
+# Use: emulator-run.py --until-control --hold 260 --input-script FILE
+#      --capture-on 'test input: snap: \S+ '
+#      (--hold 600 with --repeatable, whose snaps wait for streaming)
+# Times are script milliseconds after the player-control marker;
+# a warp holds script time until the scene has loaded. Sweep
+# steps place the player along the route and end on reaching
+# their point, so their times are deadlines. Each pass runs from
+# the spawn point to the tour's turning point at x 872, 1680 m,
+# with a labelled snap every 200 m and at the end.
+0      -
+10     weather 1
+20     time 12:00
+30     warp 2240 -1262 270 24
+1030   snap -
+1040   sweep 2266 -1258 15
+10853  sweep 2271 -1149 15
+18188  sweep 2236 -1136 15
+20737  sweep 2210 -1128 15 v15.200
+22610  sweep 2203 -1126 15
+23155  sweep 2144 -1113 15
+27243  sweep 2093 -1097 15
+30867  sweep 2030 -1069 15
+35523  sweep 2021 -1065 15 v15.400
+36239  sweep 1983 -1051 15
+38999  sweep 1928 -1039 15
+42812  sweep 1895 -1039 15
+45072  sweep 1874 -1048 15
+46655  sweep 1865 -1070 15
+48300  sweep 1865 -1094 15 v15.600
+49960  sweep 1865 -1136 15
+52820  sweep 1864 -1174 15
+55414  sweep 1858 -1179 15
+55995  sweep 1828 -1179 15
+58055  sweep 1787 -1170 15
+60913  sweep 1748 -1161 15 v15.800
+63641  sweep 1743 -1160 15
+64041  sweep 1652 -1159 15
+70168  sweep 1548 -1158 15
+77162  sweep 1548 -1158 15 v15.1000
+77222  sweep 1445 -1159 15
+84149  sweep 1412 -1152 15
+86458  sweep 1395 -1142 15
+87833  sweep 1370 -1139 15
+89572  sweep 1352 -1142 15 v15.1200
+90848  sweep 1342 -1143 15
+91578  sweep 1216 -1142 15
+100038 sweep 1152 -1142 15 v15.1400
+104365 sweep 1059 -1142 15
+110625 sweep 952 -1142 15 v15.1600
+117818 sweep 872 -1142 15 v15.end
+# The same route again at 30 m/s
+123212 warp 2240 -1262 270 24
+124212 snap -
+124222 sweep 2266 -1258 30
+133158 sweep 2271 -1149 30
+136856 sweep 2236 -1136 30
+138160 sweep 2210 -1128 30 v30.200
+139127 sweep 2203 -1126 30
+139429 sweep 2144 -1113 30
+141503 sweep 2093 -1097 30
+143345 sweep 2030 -1069 30
+145703 sweep 2021 -1065 30 v30.400
+146091 sweep 1983 -1051 30
+147501 sweep 1928 -1039 30
+149438 sweep 1895 -1039 30
+150598 sweep 1874 -1048 30
+151419 sweep 1865 -1070 30
+152272 sweep 1865 -1094 30 v30.600
+153132 sweep 1865 -1136 30
+154592 sweep 1864 -1174 30
+155919 sweep 1858 -1179 30
+156239 sweep 1828 -1179 30
+157299 sweep 1787 -1170 30
+158758 sweep 1748 -1161 30 v30.800
+160152 sweep 1743 -1160 30
+160382 sweep 1652 -1159 30
+163476 sweep 1548 -1158 30
+167003 sweep 1548 -1158 30 v30.1000
+167063 sweep 1445 -1159 30
+170556 sweep 1412 -1152 30
+171741 sweep 1395 -1142 30
+172458 sweep 1370 -1139 30
+173358 sweep 1352 -1142 30 v30.1200
+174026 sweep 1342 -1143 30
+174421 sweep 1216 -1142 30
+178681 sweep 1152 -1142 30 v30.1400
+180874 sweep 1059 -1142 30
+184034 sweep 952 -1142 30 v30.1600
+187661 sweep 872 -1142 30 v30.end
+191388 -

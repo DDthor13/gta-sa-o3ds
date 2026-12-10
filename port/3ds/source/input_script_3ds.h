@@ -34,6 +34,11 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_VEHICLE_LOD,
     // task-6.79: vwheels 0|1: low-detail vehicles' wheels
     PORT3DS_SCRIPT_VEHICLE_WHEELS,
+    // task-7.16: sweep X Y SPEED [LABEL]: placed along a line
+    // - from where the player stands, SPEED m/s
+    // - ends on reaching the point
+    // - LABEL snaps there, as a snap step would
+    PORT3DS_SCRIPT_SWEEP,
 };
 
 struct Port3dsScriptStep
@@ -76,6 +81,13 @@ bool Port3dsInputScriptArrived(const Port3dsScriptStep &step, float x, float y);
 // task-7.12: aside turns the bearing, degrees left
 void Port3dsInputScriptSteer(const Port3dsScriptStep &step, float x, float y, float heading, float camera,
                              bool vehicle, Port3dsInputState *input, float aside = 0.0f);
+
+// task-7.16: a sweep's point after a distance
+// - from the start toward the step's point
+// - heading in degrees, 0 north, positive left
+// - true once the point is reached
+bool Port3dsInputScriptSweep(const Port3dsScriptStep &step, float startX, float startY, float travelled, float *x,
+                             float *y, float *heading);
 
 // task-7.12: progress check for steering steps
 struct Port3dsSteerState
