@@ -15,7 +15,7 @@ measure.log repeats from the others is counted once.
 One directory gives the page: build id, memory grant and the SETUP verdict, the
 thread cores, the texture cache state, the encoder benchmark lines, the load
 totals, a table of the frame windows, the long frames, the memory lows, the
-refusals, the faults and the switches. Two directories give the same page with
+refusals, the failed conversions, the faults and the switches. Two directories give the same page with
 the figures of both and the ratio B/A per figure; the ratio exists where both
 figures are above zero. A common use is A from the console and B from the
 emulator for one script and one build.
@@ -796,6 +796,31 @@ def refusal_section(session):
     return section
 
 
+def conversion_section(session):
+    section = Section("Failed conversions")
+    events = session.of("stream convert failed")
+    if not events:
+        return section.absent("failures", "no stream convert failed line")
+
+    def add_resources(label, selected):
+        count = len({entry.number("index") for entry in selected})
+        section.add(label, number_text(count), float(count))
+
+    totals = [entry.number("total") for entry in events]
+    section.add("failures", number_text(max(totals)), max(totals))
+    add_resources("resources named", events)
+    models = [entry for entry in events if entry.number("kind") == 0]
+    add_resources("models", models)
+    add_resources("texture dictionaries", [entry for entry in events if entry.number("kind") == 4])
+    other = [entry for entry in events if entry.number("kind") not in (0, 4)]
+    if other:
+        add_resources("other kinds", other)
+    add_resources("dictionary not loaded", [entry for entry in models if entry.number("txdLoaded") == 0])
+    counts = [entry.number("count") for entry in events]
+    section.add("most failures of one resource", number_text(max(counts)), max(counts))
+    return section
+
+
 def fault_section(session):
     section = Section("Faults")
     faults, warnings = Counter(), Counter()
@@ -864,8 +889,8 @@ def summarise(session, limit):
     sections = [session_section(session, windows), grant_section(session), thread_section(session),
                 texcache_section(session), bench_section(session), load_section(session),
                 frame_section(session, windows, snaps, limit), long_frame_section(session, windows),
-                memory_section(session, windows), refusal_section(session), fault_section(session),
-                switch_section(session)]
+                memory_section(session, windows), refusal_section(session), conversion_section(session),
+                fault_section(session), switch_section(session)]
     return sections
 
 
