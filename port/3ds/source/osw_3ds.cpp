@@ -199,6 +199,11 @@ const u64 WARP_TIMEOUT_MS = 30000;
 const Port3dsScriptStep *testSnap;
 int testSnapFreeze;
 const int SNAP_FREEZE_FRAMES = 150;
+// task-8.31: snap whose line waits for frozen frames
+// - the snap frame keeps its random state
+// - the first frozen frame can still differ
+const Port3dsScriptStep *testSnapLine;
+const int SNAP_LINE_FRAMES = 2;
 
 struct NativeButton
 {
@@ -667,6 +672,8 @@ void TestInputWarp(CPlayerPed *ped, const Port3dsScriptStep &step)
 }
 
 void TestInputSnapReport(const Port3dsScriptStep &step);
+void TestInputSnapLine(const Port3dsScriptStep &step);
+void TestInputSnapCounters(const Port3dsScriptStep &step);
 
 // task-7.16: start a sweep where the player stands
 void TestInputSweepStart(CPlayerPed *ped, int index)
@@ -760,6 +767,13 @@ void TestInputSweepMove(CPlayerPed *ped)
 // task-8.16: snap line and counters, as a step logs them
 void TestInputSnapReport(const Port3dsScriptStep &step)
 {
+    TestInputSnapLine(step);
+    TestInputSnapCounters(step);
+}
+
+// task-8.31: the snap line, the capture's cue
+void TestInputSnapLine(const Port3dsScriptStep &step)
+{
     char detail[160];
     if (strcmp(step.label, "-") != 0) {
         size_t used = (size_t)snprintf(detail, sizeof(detail), "%s clock=%02d:%02d weather=%d/%d far=%.0f", step.label,
@@ -777,6 +791,11 @@ void TestInputSnapReport(const Port3dsScriptStep &step)
         }
         PortDiagEvent("test input: snap", detail);
     }
+}
+
+// task-8.31: counters and linear memory of the snap
+void TestInputSnapCounters(const Port3dsScriptStep &step)
+{
     PortCountersSnap(step.label);
     // task-6.62: linear memory at the snap
     if (strcmp(step.label, "-") != 0)
@@ -937,6 +956,11 @@ void TestInputCommandUpdate()
     if (testSnapFreeze) {
         // task-8.16: same random state every frozen frame
         CGeneral::SetRandomSeed(PortRepeatableSeed(1));
+        // task-8.31: the line once frozen frames show
+        if (testSnapLine && SNAP_FREEZE_FRAMES - testSnapFreeze == SNAP_LINE_FRAMES) {
+            TestInputSnapLine(*testSnapLine);
+            testSnapLine = NULL;
+        }
         if (--testSnapFreeze == 0) {
             CTimer::m_CodePause = false;
             testInputHold = false;
@@ -953,7 +977,11 @@ void TestInputCommandUpdate()
         return;
     // task-8.16: snap logs when quiet, then freezes the game
     if (testSnap) {
-        TestInputSnapReport(*testSnap);
+        // task-8.31: superseded, line on the snap frame
+        // TestInputSnapReport(*testSnap);
+        // task-8.31: counters from the freeze, line later
+        TestInputSnapCounters(*testSnap);
+        testSnapLine = testSnap;
         testSnap = NULL;
         CTimer::m_CodePause = true;
         testSnapFreeze = SNAP_FREEZE_FRAMES;

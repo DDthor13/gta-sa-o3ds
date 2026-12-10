@@ -26,6 +26,7 @@
 #include "gpu_release_3ds.h"
 #include "memory_3ds.h"
 #include "pipeline_3ds.h"
+#include "raster_texels_3ds.h"
 #include "render_3ds.h"
 #include "render_stage_3ds.h"
 #include "skin_jobs_3ds.h"
@@ -80,8 +81,11 @@ const u32 GX_WORDS_PER_WORLD_DRAW = 512;
 const u64 SCENE_REPORT_TICKS = 10ULL * SYSCLOCK_ARM11;
 // task-6.53: superseded, Im3D alone
 // const size_t TRANSIENT_BYTES = 1024 * 1024;
+// task-8.55: superseded, dense grass drew plants alone
+// const size_t TRANSIENT_BYTES = 2 * 1024 * 1024;
 // Per-frame Im3D and grass vertices and indices
-const size_t TRANSIENT_BYTES = 2 * 1024 * 1024;
+// - 3.5 MiB: every plant of the woods batched
+const size_t TRANSIENT_BYTES = 7 * 512 * 1024;
 // Linear fog amount ramp on texture unit 1
 const RwUInt32 FOG_RAMP_WIDTH = 128;
 const RwUInt32 FOG_RAMP_HEIGHT = 8;
@@ -3462,6 +3466,35 @@ bool PortRenderTextureAlpha(RwTexture *texture)
 {
     RasterData *data = texture ? GetRasterData(RwTextureGetRaster(texture)) : NULL;
     return data && data->alpha;
+}
+
+// task-8.54: level 0's storage, for writes in place
+bool PortRasterTexelsGet(RwRaster *raster, PortRasterTexels *out)
+{
+    RasterData *data = raster ? GetRasterData(raster) : NULL;
+    if (!data || (raster->parent && raster->parent != raster) || raster->cpPixels || !data->allocated)
+        return false;
+    if (data->texture.fmt != GPU_RGBA4 && data->texture.fmt != GPU_RGB565)
+        return false;
+    if ((RwUInt32)raster->width != data->texture.width || (RwUInt32)raster->height != data->texture.height)
+        return false;
+    u32 size;
+    out->texels = (RwUInt16 *)C3D_Tex2DGetImagePtr(&data->texture, 0, &size);
+    out->width = data->texture.width;
+    out->height = data->texture.height;
+    out->rgb565 = data->texture.fmt == GPU_RGB565;
+    out->alpha = data->alpha;
+    return out->texels != NULL;
+}
+
+// task-8.54: as UploadRGBA ends
+void PortRasterTexelsWritten(RwRaster *raster)
+{
+    RasterData *data = raster ? GetRasterData(raster) : NULL;
+    if (!data || !data->allocated)
+        return;
+    FlushForGpu(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
+    TextureContentsChanged(data);
 }
 
 void PortRenderSetCameraRelative()

@@ -3763,11 +3763,12 @@ class SwitchTableTests(unittest.TestCase):
         text = (ROOT / "port/3ds/source/paths_3ds.cpp").read_text(encoding="utf-8")
         constants = dict((constant, name) for constant, name in
                          re.findall(r'const char (\w+)\[\] = "sdmc:/3ds/gtasa/user/([A-Za-z0-9._-]+)";', text))
-        reads = {constants[constant]: call for call, constant in re.findall(r"\b(access|fopen)\((\w+),", text)
-                 if constant in constants}
+        # task-6.103: markers tested through the folder listing
+        calls = re.findall(r"\b(access|fopen|UserFileExists)\((\w+)[,)]", text)
+        reads = {constants[constant]: call for call, constant in calls if constant in constants}
         self.assertGreaterEqual(len(reads), 8)
         for name, call in reads.items():
-            self.assertEqual(console_deploy.SWITCHES[name][0] == "marker", call == "access", name)
+            self.assertEqual(console_deploy.SWITCHES[name][0] == "marker", call != "fopen", name)
 
     def test_the_document_names_every_switch(self):
         text = (ROOT / "port/3ds/console-deploy.md").read_text(encoding="utf-8")

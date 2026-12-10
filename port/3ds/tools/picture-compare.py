@@ -32,10 +32,10 @@ and --b-sd grass-kept= . --a-run and --b-run use the output directory of an
 earlier run of that side instead of running it again.
 
 Each run is emulator-run.py with --repeatable --until-control --input-script,
---capture-on at the snap lines and --hold-until at the visibility line of the
-last snap of the script (the game writes it after the counters line, and the
-log reaches the file with the first event after the freeze), so a run lasts the
-start-up, the script and the freeze of the last snap. A snap whose counters
+--capture-on at the snap lines and --hold-until at the snap line of the last
+snap of the script (the game writes it a few frozen frames after the counters
+and visibility lines of that snap), so a run lasts the start-up, the script and the
+first frames of the freeze of the last snap. A snap whose counters
 line is not in a log is reported as missing. The
 two runs queue for slots like any other run (--wait-lock), so a comparison
 waits when other runs hold the slots; the report states each side's wait for a
@@ -360,10 +360,15 @@ def build_files(build):
 
 def runner_command(options, side, build, sd_files, output, last_snap):
     elf, image = build_files(build)
+    # command = [sys.executable, str(options.runner), "--repeatable", "--until-control", "--hold", str(options.hold),
+    #            "--timeout", str(options.timeout), "--wait-lock", str(options.wait_lock), "--output", str(output),
+    #            "--input-script", str(options.script), "--capture-on", r"test input: snap: \S+ ", "--hold-until",
+    #            "visibility snap: label=" + re.escape(last_snap) + " ", "--elf", str(elf)]
+    # task-8.31: the snap line now follows the counters
     command = [sys.executable, str(options.runner), "--repeatable", "--until-control", "--hold", str(options.hold),
                "--timeout", str(options.timeout), "--wait-lock", str(options.wait_lock), "--output", str(output),
                "--input-script", str(options.script), "--capture-on", r"test input: snap: \S+ ", "--hold-until",
-               "visibility snap: label=" + re.escape(last_snap) + " ", "--elf", str(elf)]
+               "test input: snap: " + re.escape(last_snap) + " ", "--elf", str(elf)]
     if options.profile:
         command += ["--profile", str(options.profile)]
     for item in sd_files:
