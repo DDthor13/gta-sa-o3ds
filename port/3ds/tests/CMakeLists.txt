@@ -8,6 +8,8 @@ add_test(NAME input_3ds COMMAND input_3ds_test)
 
 add_executable(input_script_3ds_test input_script_3ds.cpp ../source/input_script_3ds.cpp)
 set_property(TARGET input_script_3ds_test PROPERTY CXX_STANDARD 98)
+# task-6.100: the draw step's pass names
+target_include_directories(input_script_3ds_test PRIVATE ../include)
 add_test(NAME input_script_3ds COMMAND input_script_3ds_test)
 
 add_executable(draw_distance_3ds_test draw_distance_3ds.cpp ../source/draw_distance_3ds.cpp)

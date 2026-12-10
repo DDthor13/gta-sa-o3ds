@@ -345,6 +345,8 @@ class Window:
         self.skin = entry.number("skin")
         self.draws = entry.number("draws", 0)
         self.tris = entry.number("tris")
+        # task-6.100: vertices per frame
+        self.verts = entry.number("verts")
         self.slow = entry.number("slow") or 0
         self.heap_min = entry.number("heapMin")
         self.linear_min = entry.number("linMin")
@@ -640,7 +642,7 @@ def frame_section(session, windows, snaps, limit):
         fps = window_mean(windows, "fps")
         if fps is not None:
             section.add("fps mean", f"{fps:,.1f}", fps)
-        for label, key in (("draws mean", "draws"), ("triangles mean", "tris")):
+        for label, key in (("draws mean", "draws"), ("triangles mean", "tris"), ("vertices mean", "verts")):
             value = window_mean(windows, key)
             if value is not None:
                 section.add(label, number_text(value), value)
@@ -910,7 +912,8 @@ WINDOW_COLUMNS = (("#", lambda w: str(w.ordinal)), ("at s", lambda w: f"{w.at:,.
                   ("update", lambda w: ms_text(w.update)), ("render", lambda w: ms_text(w.render)),
                   ("vsync", lambda w: ms_text(w.vsync)), ("gpuWait", lambda w: ms_text(w.gpu_wait)),
                   ("gpu", lambda w: ms_text(w.gpu)), ("draws", lambda w: number_text(w.draws)),
-                  ("tris", lambda w: number_text(w.tris)), ("slow", lambda w: number_text(w.slow)),
+                  ("tris", lambda w: number_text(w.tris)), ("verts", lambda w: number_text(w.verts)),
+                  ("slow", lambda w: number_text(w.slow)),
                   ("heapMin", lambda w: number_text(w.heap_min)), ("linMin", lambda w: number_text(w.linear_min)),
                   ("pos", lambda w: w.pos))
 

@@ -16,6 +16,7 @@
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "draw_distance_3ds.h"
+#include "draw_passes_3ds.h"
 #include "gamma_3ds.h"
 #include "vehicle_lod_3ds.h"
 #include "lines_rate_3ds.h"
@@ -123,6 +124,10 @@ bool PortTestCommandWholeRequested();
 bool PortTestPartsCompareRequested();
 void PortRenderSetCommandParts(bool enabled);
 void PortRenderCompareParts(bool enabled);
+// task-6.100: GPU cost session switches
+void PortRenderSetViewSide(unsigned thousandths);
+void PortRenderSetFillScreens(int screens);
+bool PortRenderSetWorldVariant(int variant);
 
 namespace {
 
@@ -778,6 +783,40 @@ void TestInputSnapReport(const Port3dsScriptStep &step)
         PortRenderLinearSnap(step.label);
 }
 
+// task-6.100: a GPU cost session step, logged
+// - "gpu cost: draw far off", "dist 500", ...
+void TestInputGpuCost(const Port3dsScriptStep &step)
+{
+    char detail[48];
+    int value = step.args[0];
+    switch (step.command) {
+    case PORT3DS_SCRIPT_DRAW_PASS:
+        PortDrawPassSet(value, step.args[1] != 0);
+        snprintf(detail, sizeof(detail), "draw %s %s", Port3dsScriptPassName(value), step.args[1] ? "on" : "off");
+        break;
+    case PORT3DS_SCRIPT_DRAW_DISTANCE:
+        PortDrawDistanceSet(value / 1000.0f);
+        snprintf(detail, sizeof(detail), "dist %d", value);
+        break;
+    case PORT3DS_SCRIPT_MODEL_DETAIL:
+        PortModelDetailSet(value / 1000.0f);
+        snprintf(detail, sizeof(detail), "mlod %d", value);
+        break;
+    case PORT3DS_SCRIPT_VIEW:
+        PortRenderSetViewSide((unsigned)value);
+        snprintf(detail, sizeof(detail), "view %d", value);
+        break;
+    case PORT3DS_SCRIPT_FILL:
+        PortRenderSetFillScreens(value);
+        snprintf(detail, sizeof(detail), "fill %d", value);
+        break;
+    default:
+        snprintf(detail, sizeof(detail), "vprog %d%s", value, PortRenderSetWorldVariant(value) ? "" : " refused");
+        break;
+    }
+    PortDiagEvent("gpu cost", detail);
+}
+
 // task-7.13: run a command step, release a loaded warp
 void TestInputCommandUpdate()
 {
@@ -869,6 +908,14 @@ void TestInputCommandUpdate()
         case PORT3DS_SCRIPT_COMMAND_PARTS:
             PortRenderSetCommandParts(step.args[0] != 0);
             PortDiagEvent("command parts", step.args[0] ? "on script" : "off script");
+            break;
+        case PORT3DS_SCRIPT_DRAW_PASS:
+        case PORT3DS_SCRIPT_DRAW_DISTANCE:
+        case PORT3DS_SCRIPT_MODEL_DETAIL:
+        case PORT3DS_SCRIPT_VIEW:
+        case PORT3DS_SCRIPT_FILL:
+        case PORT3DS_SCRIPT_WORLD_PROGRAM:
+            TestInputGpuCost(step);
             break;
         case PORT3DS_SCRIPT_QUIT:
             // task-5.13: the loop ends as on Home

@@ -1,0 +1,257 @@
+# Test input script: what the graphics processor's time depends on.
+# Console session: one start, no switch file; under 10 minutes.
+# Use: emulator-run.py --until-control --hold 420 --input-script FILE
+# The list goes whole (parts 0), so gpu= is the frame's GPU time.
+# Three places: the start street south (grass, far models), San
+# Fierro downtown north (traffic), the Las Venturas Strip at 22:00
+# (lights). At each, one change per 4 s snap after 1.5 s settling,
+# then back: PLACE.base1, far0, alpha0, grass0, fx0, fog0, fogtex0,
+# blend0, view707, view500, fill4, fill8, vshort, vapart, wsets0,
+# vlod300, vlod1000, base2; then mlod500 and dist500 settle 4 s.
+# Settle 8 s after a warp. Ends with quit.
+0      -
+10     parts 0
+20     weather 1   # start street, facing south
+30     time 12:00
+40     warp 2267 -1171 180
+9550   snap -
+13550  snap ls.base1
+13560  draw far 0
+15060  snap -
+19060  snap ls.far0
+19070  draw far 1
+19080  draw alpha 0
+20580  snap -
+24580  snap ls.alpha0
+24590  draw alpha 1
+24600  draw grass 0
+26100  snap -
+30100  snap ls.grass0
+30110  draw grass 1
+30120  draw fx 0
+31620  snap -
+35620  snap ls.fx0
+35630  draw fx 1
+35640  draw fog 0
+37140  snap -
+41140  snap ls.fog0
+41150  draw fog 1
+41160  draw fog 0
+41170  draw fogtex 0
+42660  snap -
+46660  snap ls.fogtex0
+46670  draw fogtex 1
+46680  draw fog 1
+46690  draw blend 0
+48190  snap -
+52190  snap ls.blend0
+52200  draw blend 1
+52210  view 707
+53710  snap -
+57710  snap ls.view707
+57720  view 1000
+57730  view 500
+59230  snap -
+63230  snap ls.view500
+63240  view 1000
+63250  fill 4
+64750  snap -
+68750  snap ls.fill4
+68760  fill 0
+68770  fill 8
+70270  snap -
+74270  snap ls.fill8
+74280  fill 0
+74290  vprog 2
+75790  snap -
+79790  snap ls.vshort
+79800  vprog 0
+79810  vprog 1
+81310  snap -
+85310  snap ls.vapart
+85320  vprog 0
+85330  wsets 0
+86830  snap -
+90830  snap ls.wsets0
+90840  wsets 1
+90850  vlod 300
+92350  snap -
+96350  snap ls.vlod300
+96360  vlod 536
+96370  vlod 1000
+97870  snap -
+101870 snap ls.vlod1000
+101880 vlod 536
+103390 snap -
+107390 snap ls.base2
+107400 mlod 500
+111400 snap -
+115400 snap ls.mlod500
+115410 mlod 1000
+115420 dist 500
+119420 snap -
+123420 snap ls.dist500
+123430 dist 1000
+123440 weather 5   # San Fierro downtown, facing north
+123450 time 12:00
+123460 warp -1753 905 0 24
+132970 snap -
+136970 snap sf.base1
+136980 draw far 0
+138480 snap -
+142480 snap sf.far0
+142490 draw far 1
+142500 draw alpha 0
+144000 snap -
+148000 snap sf.alpha0
+148010 draw alpha 1
+148020 draw grass 0
+149520 snap -
+153520 snap sf.grass0
+153530 draw grass 1
+153540 draw fx 0
+155040 snap -
+159040 snap sf.fx0
+159050 draw fx 1
+159060 draw fog 0
+160560 snap -
+164560 snap sf.fog0
+164570 draw fog 1
+164580 draw fog 0
+164590 draw fogtex 0
+166080 snap -
+170080 snap sf.fogtex0
+170090 draw fogtex 1
+170100 draw fog 1
+170110 draw blend 0
+171610 snap -
+175610 snap sf.blend0
+175620 draw blend 1
+175630 view 707
+177130 snap -
+181130 snap sf.view707
+181140 view 1000
+181150 view 500
+182650 snap -
+186650 snap sf.view500
+186660 view 1000
+186670 fill 4
+188170 snap -
+192170 snap sf.fill4
+192180 fill 0
+192190 fill 8
+193690 snap -
+197690 snap sf.fill8
+197700 fill 0
+197710 vprog 2
+199210 snap -
+203210 snap sf.vshort
+203220 vprog 0
+203230 vprog 1
+204730 snap -
+208730 snap sf.vapart
+208740 vprog 0
+208750 wsets 0
+210250 snap -
+214250 snap sf.wsets0
+214260 wsets 1
+214270 vlod 300
+215770 snap -
+219770 snap sf.vlod300
+219780 vlod 536
+219790 vlod 1000
+221290 snap -
+225290 snap sf.vlod1000
+225300 vlod 536
+226810 snap -
+230810 snap sf.base2
+230820 mlod 500
+234820 snap -
+238820 snap sf.mlod500
+238830 mlod 1000
+238840 dist 500
+242840 snap -
+246840 snap sf.dist500
+246850 dist 1000
+246860 weather 10   # Las Venturas Strip, facing north
+246870 time 22:00
+246880 warp 2030 1340 0
+256390 snap -
+260390 snap lv.base1
+260400 draw far 0
+261900 snap -
+265900 snap lv.far0
+265910 draw far 1
+265920 draw alpha 0
+267420 snap -
+271420 snap lv.alpha0
+271430 draw alpha 1
+271440 draw grass 0
+272940 snap -
+276940 snap lv.grass0
+276950 draw grass 1
+276960 draw fx 0
+278460 snap -
+282460 snap lv.fx0
+282470 draw fx 1
+282480 draw fog 0
+283980 snap -
+287980 snap lv.fog0
+287990 draw fog 1
+288000 draw fog 0
+288010 draw fogtex 0
+289500 snap -
+293500 snap lv.fogtex0
+293510 draw fogtex 1
+293520 draw fog 1
+293530 draw blend 0
+295030 snap -
+299030 snap lv.blend0
+299040 draw blend 1
+299050 view 707
+300550 snap -
+304550 snap lv.view707
+304560 view 1000
+304570 view 500
+306070 snap -
+310070 snap lv.view500
+310080 view 1000
+310090 fill 4
+311590 snap -
+315590 snap lv.fill4
+315600 fill 0
+315610 fill 8
+317110 snap -
+321110 snap lv.fill8
+321120 fill 0
+321130 vprog 2
+322630 snap -
+326630 snap lv.vshort
+326640 vprog 0
+326650 vprog 1
+328150 snap -
+332150 snap lv.vapart
+332160 vprog 0
+332170 wsets 0
+333670 snap -
+337670 snap lv.wsets0
+337680 wsets 1
+337690 vlod 300
+339190 snap -
+343190 snap lv.vlod300
+343200 vlod 536
+343210 vlod 1000
+344710 snap -
+348710 snap lv.vlod1000
+348720 vlod 536
+350230 snap -
+354230 snap lv.base2
+354240 mlod 500
+358240 snap -
+362240 snap lv.mlod500
+362250 mlod 1000
+362260 dist 500
+366260 snap -
+370260 snap lv.dist500
+370270 dist 1000
+370280 quit

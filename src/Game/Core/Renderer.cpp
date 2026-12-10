@@ -42,6 +42,8 @@
 #ifdef PLATFORM_3DS
 // task-6.99: the command list in parts
 #include "command_parts_3ds.h"
+// task-6.100: passes a script turns off
+#include "draw_passes_3ds.h"
 #include "skin_jobs_3ds.h"
 #include "visibility_3ds.h"
 // task-6.52: render-list parts
@@ -506,7 +508,14 @@ void CRenderer::RenderEverythingBarRoads()
     PortVisibilitySpanEnd(PORT_SPAN_CAMERA, cameraSpan);
 #endif
 
+#ifdef PLATFORM_3DS
+    // task-6.100: superseded, the far pass always drawn
+    // for (int32 i = 0; i < ms_nNoOfVisibleLods; i++)
+    int32 visibleLods = PortDrawPassOn(PORT_PASS_FAR) ? ms_nNoOfVisibleLods : 0;
+    for (int32 i = 0; i < visibleLods; i++)
+#else
     for (int32 i = 0; i < ms_nNoOfVisibleLods; i++)
+#endif
     {
         RenderOneNonRoad(ms_aVisibleLodPtrs[i]);
 #ifdef PLATFORM_3DS

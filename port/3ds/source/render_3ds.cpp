@@ -21,6 +21,7 @@
 #include "ctru_abi_3ds.h"
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
+#include "draw_passes_3ds.h"
 #include "gamma_3ds.h"
 #include "gpu_release_3ds.h"
 #include "memory_3ds.h"
@@ -91,6 +92,8 @@ const int DVLE_WORLD = 1;
 const int DVLE_GRASS = 2;
 // task-6.97: the world before wheel sets
 const int DVLE_WORLD_APART = 3;
+// task-6.100: the shortest world program
+const int DVLE_WORLD_SHORT = 4;
 const RwUInt32 WHITE_TEXTURE_SIZE = 8;
 // task-6.28: superseded, the limit follows the heap split
 // const size_t MAX_GPU_TEXTURE_BYTES = GTASA_3DS_TEXTURE_BUDGET;
@@ -291,6 +294,11 @@ int grassBendUniform = -1;
 int wheelRowsUniform = -1;
 // task-6.97: earlier world program, chosen at start
 bool worldApartRequested;
+// task-6.100: world programs a script picks
+// - by WorldVariant; ready when the entry loads
+shaderProgram_s worldApartProgram;
+shaderProgram_s worldShortProgram;
+bool worldVariantReady[3];
 ShaderProgram activeProgram;
 ShaderProgram projectionProgram;
 WorldUniforms worldUniforms;
@@ -485,6 +493,25 @@ u32 frameDrawOrder;
 unsigned frameDrawCount;
 // Units citro3d holds a texture for
 u8 boundUnits;
+// task-6.100: the GPU cost session's switches
+// - passesOff: PortDrawPass bits turned off
+// - viewSide: 3D view side, thousandths
+// - fillScreens: blended screens over each frame
+// - world: this frame's WorldVariant
+// - unitOff: fog unit off for direct draws
+struct GpuCostSwitches {
+    unsigned passesOff;
+    unsigned viewSide;
+    int fillScreens;
+    int worldWanted;
+    int world;
+    bool unitOff;
+};
+GpuCostSwitches gpuCost = {0, 1000, 0, 0, 0, false};
+// task-6.100: the vprog step's values
+enum WorldVariant { WORLD_START, WORLD_APART, WORLD_SHORT };
+// The fill colour: white at alpha 16
+const RwUInt32 FILL_COLOUR = 0x10ffffff;
 // BufInfo_Init's base: buffer offsets count from it
 const u32 BUFFER_BASE = 0x18000000;
 // World buffer: stride 32, 5 attributes, loaders 0-4
@@ -771,10 +798,21 @@ bool DrawDirect(const PortWorldMesh &mesh)
         PortCountersChange(PORT_CHANGE_BUFFER);
     }
     // As citro3d: units, then a texture cache clear
-    if (direct.cachePending) {
-        if (direct.units != boundUnits) {
-            Emit(GPUREG_TEXUNIT_CONFIG, 0x1, boundUnits);
-            direct.units = boundUnits;
+    // task-6.100: superseded, units as bound
+    // if (direct.cachePending) {
+    //     if (direct.units != boundUnits) {
+    //         Emit(GPUREG_TEXUNIT_CONFIG, 0x1, boundUnits);
+    //         direct.units = boundUnits;
+    //     }
+    //     Emit(GPUREG_TEXUNIT_CONFIG, 0x4, BIT(16));
+    //     direct.cachePending = false;
+    // }
+    // - the fog unit left out when switched off
+    u8 units = gpuCost.unitOff ? (u8)(boundUnits & ~BIT(1)) : boundUnits;
+    if (direct.cachePending || direct.units != units) {
+        if (direct.units != units) {
+            Emit(GPUREG_TEXUNIT_CONFIG, 0x1, units);
+            direct.units = units;
         }
         Emit(GPUREG_TEXUNIT_CONFIG, 0x4, BIT(16));
         direct.cachePending = false;
@@ -848,6 +886,25 @@ void LogCompareHash()
     PortDiagEvent("draw compare", detail);
 }
 
+void BindTexture(int unit, C3D_Tex *texture);
+
+// task-6.100: the script's program and fog unit
+// - a new program binds at its next use
+// - unit 1 bound again: citro3d enables it
+void BeginCostFrame()
+{
+    if (gpuCost.worldWanted != gpuCost.world) {
+        gpuCost.world = gpuCost.worldWanted;
+        if (activeProgram == PROGRAM_WORLD)
+            activeProgram = PROGRAM_NONE;
+    }
+    bool unitOff = !PortDrawPassOn(PORT_PASS_FOG) && !PortDrawPassOn(PORT_PASS_FOG_UNIT);
+    if (unitOff != gpuCost.unitOff) {
+        gpuCost.unitOff = unitOff;
+        BindTexture(1, &fogRamp);
+    }
+}
+
 // task-6.46: frame start: the path and fresh shadows
 // - shadows reset: APT restore loses GPU state
 void BeginDirectFrame()
@@ -876,6 +933,8 @@ void BeginDirectFrame()
     parts.flushed = 0;
     frameDrawOrder = 2166136261u;
     frameDrawCount = 0;
+    // task-6.100: switches take effect at a frame start
+    BeginCostFrame();
     compare.set = false;
     direct.stageValid = 0;
     direct.bufferValid = false;
@@ -1587,6 +1646,16 @@ void MarkWorldUniforms()
         C3D_IVUnifWritePtr(GPU_VERTEX_SHADER, worldUniforms.lightLoop);
 }
 
+// task-6.100: this frame's world program
+shaderProgram_s *WorldVariantProgram()
+{
+    if (gpuCost.world == WORLD_APART)
+        return &worldApartProgram;
+    if (gpuCost.world == WORLD_SHORT)
+        return &worldShortProgram;
+    return &worldProgram;
+}
+
 // Programs share one DVLP: switching skips code upload
 // - the shared projection register is reloaded
 // - attribute layouts differ per program
@@ -1597,7 +1666,9 @@ void UseProgram(ShaderProgram program)
     // task-6.46: citro3d binds programs
     ExitDirect();
     if (program == PROGRAM_WORLD) {
-        C3D_BindProgram(&worldProgram);
+        // task-6.100: superseded, one world program
+        // C3D_BindProgram(&worldProgram);
+        C3D_BindProgram(WorldVariantProgram());
         SetWorldAttributes();
     } else if (program == PROGRAM_GRASS) {
         // task-6.78: same DVLP, attributes and outputs
@@ -1710,6 +1781,14 @@ bool InitializeGraphics()
     grassProgramReady = grassProgramReady && grassBendUniform >= 0;
     if (!grassProgramReady)
         PortDiagFailure("renderer init", "grass shader", 0);
+    // task-6.100: run-time world programs, optional
+    worldVariantReady[WORLD_START] = true;
+    worldVariantReady[WORLD_APART] =
+        im2dDvlb->numDVLE > DVLE_WORLD_APART && shaderProgramInit(&worldApartProgram) == 0 &&
+        shaderProgramSetVsh(&worldApartProgram, PortShaderEntry(im2dDvlb, DVLE_WORLD_APART)) == 0;
+    worldVariantReady[WORLD_SHORT] =
+        im2dDvlb->numDVLE > DVLE_WORLD_SHORT && shaderProgramInit(&worldShortProgram) == 0 &&
+        shaderProgramSetVsh(&worldShortProgram, PortShaderEntry(im2dDvlb, DVLE_WORLD_SHORT)) == 0;
     C3D_BindProgram(&im2dProgram);
     activeProgram = PROGRAM_IM2D;
     projectionProgram = PROGRAM_IM2D;
@@ -1772,6 +1851,11 @@ void ShutdownGraphics()
     shaderProgramFree(&im2dProgram);
     shaderProgramFree(&worldProgram);
     shaderProgramFree(&grassProgram);
+    // task-6.100: freeing an unloaded one is harmless
+    shaderProgramFree(&worldApartProgram);
+    shaderProgramFree(&worldShortProgram);
+    worldVariantReady[WORLD_APART] = worldVariantReady[WORLD_SHORT] = false;
+    gpuCost.world = gpuCost.worldWanted = WORLD_START;
     grassProgramReady = false;
     DVLB_Free(im2dDvlb);
     activeProgram = PROGRAM_NONE;
@@ -1972,6 +2056,12 @@ void RestoreBaseStages()
     PortCountersChange(PORT_CHANGE_COMBINER);
 }
 
+// task-6.100: fog asked and its stage on
+bool FogStage()
+{
+    return state.fog && PortDrawPassOn(PORT_PASS_FOG);
+}
+
 void ApplyCombiner(bool fog, bool world)
 {
     RwUInt32 fogColor = fog ? state.fogColor : 0;
@@ -2075,12 +2165,19 @@ void ApplyRenderState(const DrawTexture &texture, bool world)
 {
     RasterData *data = texture.data;
     ApplyTexture(texture);
-    ApplyCombiner(world && state.fog, world);
+    // task-6.100: superseded, fog stage always on
+    // ApplyCombiner(world && state.fog, world);
+    ApplyCombiner(world && FogStage(), world);
     ApplyCull(world ? CullMode(state.cullMode) : GPU_CULL_NONE);
 
     bool blend = state.vertexAlpha || (data && data->alpha);
-    GPU_BLENDFACTOR sourceBlend = blend ? BlendFactor(state.sourceBlend) : GPU_ONE;
-    GPU_BLENDFACTOR destBlend = blend ? BlendFactor(state.destBlend) : GPU_ZERO;
+    // task-6.100: superseded, blending always on
+    // GPU_BLENDFACTOR sourceBlend = blend ? BlendFactor(state.sourceBlend) : GPU_ONE;
+    // GPU_BLENDFACTOR destBlend = blend ? BlendFactor(state.destBlend) : GPU_ZERO;
+    // - world draws opaque when switched off
+    bool blended = blend && (!world || PortDrawPassOn(PORT_PASS_BLEND));
+    GPU_BLENDFACTOR sourceBlend = blended ? BlendFactor(state.sourceBlend) : GPU_ONE;
+    GPU_BLENDFACTOR destBlend = blended ? BlendFactor(state.destBlend) : GPU_ZERO;
     if (!native.blendValid || sourceBlend != native.sourceBlend || destBlend != native.destBlend) {
         // task-6.46: superseded, citro3d only
         // C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, sourceBlend, destBlend, sourceBlend, destBlend);
@@ -2380,6 +2477,57 @@ void DrawDebugPatch(float x, RwUInt32 color)
         SendVertex(&vertex);
     }
     C3D_ImmDrawEnd();
+}
+
+// task-6.100: the 3D view shrunk about its centre
+// - side in thousandths: pixels go as its square
+// - draws, triangles and vertices unchanged
+void ApplyViewSide()
+{
+    if (gpuCost.viewSide >= 1000)
+        return;
+    int width = (int)(240 * gpuCost.viewSide / 1000);
+    int height = (int)(400 * gpuCost.viewSide / 1000);
+    C3D_SetViewport((240 - width) / 2, (400 - height) / 2, width, height);
+}
+
+// task-6.100: blended screens over the frame
+// - white at alpha 16, no depth test, no texture
+// - through citro3d, counted as Im2D draws
+void DrawFillScreens()
+{
+    static const float corners[6][2] = {{0, 0}, {400, 0}, {0, 240}, {400, 0}, {400, 240}, {0, 240}};
+    if (gpuCost.fillScreens <= 0 || !frameActive)
+        return;
+    ExitDirect();
+    RenderState saved = state;
+    state.texture = NULL;
+    state.vertexAlpha = true;
+    state.fog = false;
+    state.depthTest = false;
+    state.depthWrite = false;
+    state.stencil = false;
+    state.alphaFunction = rwALPHATESTFUNCTIONALWAYS;
+    state.sourceBlend = rwBLENDSRCALPHA;
+    state.destBlend = rwBLENDINVSRCALPHA;
+    DrawTexture texture = {NULL, rwFILTERNEAREST, rwTEXTUREADDRESSCLAMP, rwTEXTUREADDRESSCLAMP};
+    UseProgram(PROGRAM_IM2D);
+    ApplyRenderState(texture, false);
+    for (int screen = 0; screen < gpuCost.fillScreens && ReserveCommands(6); screen++) {
+        C3D_ImmDrawBegin(GPU_TRIANGLES);
+        for (int i = 0; i < 6; i++) {
+            RwIm2DVertex vertex;
+            memset(&vertex, 0, sizeof(vertex));
+            vertex.x = corners[i][0];
+            vertex.y = corners[i][1];
+            vertex.z = 0.5f;
+            vertex.emissiveColor = FILL_COLOUR;
+            SendVertex(&vertex);
+        }
+        C3D_ImmDrawEnd();
+        PortCountersDraw(GPU_TRIANGLES, 6, 6, true);
+    }
+    state = saved;
 }
 
 // Draw the pending filter: frame * (1 + k)
@@ -3049,6 +3197,41 @@ void PortRenderSetWorldApart(bool apart)
     worldApartRequested = apart;
 }
 
+// task-6.100: the GPU cost session's switches
+bool PortDrawPassOn(int pass)
+{
+    return !(gpuCost.passesOff & (1u << pass));
+}
+
+void PortDrawPassSet(int pass, bool on)
+{
+    if (pass < 0 || pass >= PORT_PASSES)
+        return;
+    if (on)
+        gpuCost.passesOff &= ~(1u << pass);
+    else
+        gpuCost.passesOff |= 1u << pass;
+}
+
+void PortRenderSetViewSide(unsigned thousandths)
+{
+    gpuCost.viewSide = thousandths < 1000 ? thousandths : 1000;
+}
+
+void PortRenderSetFillScreens(int screens)
+{
+    gpuCost.fillScreens = screens > 0 ? screens : 0;
+}
+
+// From the next frame; false when not loaded
+bool PortRenderSetWorldVariant(int variant)
+{
+    if (variant < WORLD_START || variant > WORLD_SHORT || !worldVariantReady[variant])
+        return false;
+    gpuCost.worldWanted = variant;
+    return true;
+}
+
 // task-6.69: Im2D path switch, and what compares alternate
 void PortRenderSetIm2DBuffer(bool enabled)
 {
@@ -3171,7 +3354,9 @@ void PortRenderSetObject(const RwMatrix *ltm)
 // - one write; spinning wheels change every frame
 void PortRenderSetWheelSet(const RwMatrix *const *ltms, int count)
 {
-    if (count < 1 || count > PORT_MAX_WHEEL_SET || wheelRowsUniform < 0)
+    // task-6.100: superseded, rows alone
+    // if (count < 1 || count > PORT_MAX_WHEEL_SET || wheelRowsUniform < 0)
+    if (count < 1 || count > PORT_MAX_WHEEL_SET || !PortRenderWheelSetsReady())
         return;
     C3D_FVec rows[PORT_MAX_WHEEL_SET * 7];
     for (int k = 0; k < count; k++) {
@@ -3213,7 +3398,10 @@ void PortRenderSetWheelSet(const RwMatrix *const *ltms, int count)
 
 bool PortRenderWheelSetsReady()
 {
-    return wheelRowsUniform >= 0;
+    // task-6.100: superseded, one world program
+    // return wheelRowsUniform >= 0;
+    // - the apart program reads no wheel rows
+    return wheelRowsUniform >= 0 && gpuCost.world != WORLD_APART;
 }
 
 // task-6.83: blending, as ApplyRenderState decides
@@ -3453,7 +3641,9 @@ void RestoreStages()
         return;
     }
     passStages = false;
-    ApplyCombiner(state.fog, true);
+    // task-6.100: superseded, fog stage always on
+    // ApplyCombiner(state.fog, true);
+    ApplyCombiner(FogStage(), true);
 }
 
 // task-6.70: the pass bools, on change only
@@ -3802,6 +3992,7 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     for (int eye = 0; !direct.active && eye < view.eyes; eye++) {
         if (view.eyes > 1) {
             C3D_FrameDrawOn(view.target[eye]);
+            ApplyViewSide();
             topBound = false;
             C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &view.projection[eye]);
         }
@@ -4192,6 +4383,7 @@ RwBool RasterShow(void *, void *, RwInt32)
         // task-6.43: skin jobs done and flushed
         PortSkinJobsEnd();
         FlushColourFilter();
+        DrawFillScreens();
         // task-6.46: citro3d ends the frame
         ExitDirect();
         // Im3D data, before any draw executes
@@ -4279,6 +4471,8 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         memset(&debugFilter, 0, sizeof(debugFilter));
     }
     C3D_FrameDrawOn(topTarget);
+    // task-6.100: after the target's full viewport
+    ApplyViewSide();
     topBound = true;
     // task-6.16: superseded
     // C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &im2dProjection);

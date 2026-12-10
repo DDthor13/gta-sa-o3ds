@@ -65,11 +65,12 @@
   fps mean          25.6
   draws mean        644.0
   triangles mean    36,928.9
+  vertices mean     56,673.6
   windows (ms per frame; heapMin and linMin in KiB)
-  #  at s    n  frame       max   fps  update  render  vsync  gpuWait  gpu  draws    tris  slow  heapMin  linMin  pos
-  1    81  125  605.1  29,970.0  13.5   263.2     1.1  260.6      0.0  2.0      0      65     6   21,650  42,979  2489,-1667,13
+  #  at s    n  frame       max   fps  update  render  vsync  gpuWait  gpu  draws    tris   verts  slow  heapMin  linMin  pos
+  1    81  125  605.1  29,970.0  13.5   263.2     1.1  260.6      0.0  2.0      0      65     164     6   21,650  42,979  2489,-1667,13
   ... 2 windows not shown (--windows 0 prints all)
-  4   324  300   33.2      43.5  30.0    14.2    15.7    2.9      0.0  0.3    838  50,171     0   13,286  16,260  904,-1155,24
+  4   324  300   33.2      43.5  30.0    14.2    15.7    2.9      0.0  0.3    838  50,171  80,249     0   13,286  16,260  904,-1155,24
 
 -- Long frames --
   frames of 500 ms or more       8

@@ -1,5 +1,7 @@
 #include "input_script_3ds.h"
 
+#include "draw_passes_3ds.h"
+
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +26,14 @@ const long VEHICLE_LOD_MIN = 300;
 const long VEHICLE_LOD_MAX = 1000;
 // task-7.16: sweep speed, metres a second
 const long SWEEP_SPEED_MAX = 60;
+// task-6.100: scale steps, thousandths; fill screens
+const long SCALE_MIN = 300;
+const long SCALE_MAX = 1000;
+const long FILL_MAX = 16;
+const long WORLD_PROGRAM_MAX = 2;
+
+// task-6.100: draw step names, in PortDrawPass order
+const char *const passNames[PORT_PASSES] = {"far", "alpha", "grass", "fx", "fog", "fogtex", "blend"};
 
 struct CommandName
 {
@@ -36,6 +46,9 @@ const CommandName commandNames[] = {
     {"time", PORT3DS_SCRIPT_TIME}, {"weather", PORT3DS_SCRIPT_WEATHER}, {"vlod", PORT3DS_SCRIPT_VEHICLE_LOD},
     {"vwheels", PORT3DS_SCRIPT_VEHICLE_WHEELS}, {"sweep", PORT3DS_SCRIPT_SWEEP},
     {"wsets", PORT3DS_SCRIPT_WHEEL_SETS}, {"parts", PORT3DS_SCRIPT_COMMAND_PARTS}, {"quit", PORT3DS_SCRIPT_QUIT},
+    {"draw", PORT3DS_SCRIPT_DRAW_PASS}, {"dist", PORT3DS_SCRIPT_DRAW_DISTANCE},
+    {"mlod", PORT3DS_SCRIPT_MODEL_DETAIL}, {"view", PORT3DS_SCRIPT_VIEW}, {"fill", PORT3DS_SCRIPT_FILL},
+    {"vprog", PORT3DS_SCRIPT_WORLD_PROGRAM},
 };
 
 struct ButtonName
@@ -169,6 +182,29 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         if (count != 0)
             return false;
         break;
+    case PORT3DS_SCRIPT_DRAW_PASS:
+        if (count != 2 || !ParseNumber(fields[1], 0, 1, &value[1]))
+            return false;
+        value[0] = 0;
+        while (value[0] < PORT_PASSES && strcasecmp(fields[0], passNames[value[0]]) != 0)
+            value[0]++;
+        if (value[0] == PORT_PASSES)
+            return false;
+        break;
+    case PORT3DS_SCRIPT_DRAW_DISTANCE:
+    case PORT3DS_SCRIPT_MODEL_DETAIL:
+    case PORT3DS_SCRIPT_VIEW:
+        if (count != 1 || !ParseNumber(fields[0], SCALE_MIN, SCALE_MAX, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_FILL:
+        if (count != 1 || !ParseNumber(fields[0], 0, FILL_MAX, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_WORLD_PROGRAM:
+        if (count != 1 || !ParseNumber(fields[0], 0, WORLD_PROGRAM_MAX, &value[0]))
+            return false;
+        break;
     }
     step->command = command;
     for (int i = 0; i < 5; i++)
@@ -246,6 +282,11 @@ int Fail(Port3dsInputScript *script, int lineNumber)
 }
 
 }  // namespace
+
+const char *Port3dsScriptPassName(int pass)
+{
+    return pass >= 0 && pass < PORT_PASSES ? passNames[pass] : NULL;
+}
 
 int Port3dsParseInputScript(const char *text, Port3dsInputScript *script)
 {

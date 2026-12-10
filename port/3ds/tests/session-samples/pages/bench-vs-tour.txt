@@ -82,6 +82,7 @@
   fps mean          absent  25.6
   draws mean        absent  644.0
   triangles mean    absent  36,928.9
+  vertices mean     absent  56,673.6
   windows by order (ms per frame; the n-th window of A beside the n-th of B)
   #  A frame  B frame  B/A  A fps  B fps  A max     B max  A slow  B slow  A gpuWait  B gpuWait  A gpu  B gpu
   1        -    605.1           -   13.5      -  29,970.0       -       6          -        0.0      -    2.0

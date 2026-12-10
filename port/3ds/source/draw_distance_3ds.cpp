@@ -6,6 +6,15 @@ namespace {
 
 float drawDistanceScale = 1.0f;
 PortDrawDistanceSource drawDistanceSource = PORT_DRAW_DISTANCE_DEFAULT;
+// task-6.100: LOD switch distance factor
+float modelDetailScale = 1.0f;
+
+float Limited(float scale)
+{
+    if (scale < GTASA_3DS_DRAW_DISTANCE_MIN)
+        return GTASA_3DS_DRAW_DISTANCE_MIN;
+    return scale > GTASA_3DS_DRAW_DISTANCE_MAX ? GTASA_3DS_DRAW_DISTANCE_MAX : scale;
+}
 
 bool IsSpace(char c)
 {
@@ -84,7 +93,9 @@ float PortDrawDistanceScale()
 
 void PortDrawDistanceDescribe(char *text, unsigned size)
 {
-    static const char *const names[] = {"default", "file", "clamped", "malformed"};
+    // task-6.100: superseded, no script source
+    // static const char *const names[] = {"default", "file", "clamped", "malformed"};
+    static const char *const names[] = {"default", "file", "clamped", "malformed", "script"};
     unsigned thousandths = (unsigned)(drawDistanceScale * 1000.0f + 0.5f);
     snprintf(text, size, "%u.%03u %s", thousandths / 1000, thousandths % 1000, names[drawDistanceSource]);
 }
@@ -92,4 +103,20 @@ void PortDrawDistanceDescribe(char *text, unsigned size)
 bool PortParseDecimal(const char *text, double *value)
 {
     return ParseNumber(text, value);
+}
+
+void PortDrawDistanceSet(float scale)
+{
+    drawDistanceScale = Limited(scale);
+    drawDistanceSource = PORT_DRAW_DISTANCE_SCRIPT;
+}
+
+void PortModelDetailSet(float scale)
+{
+    modelDetailScale = Limited(scale);
+}
+
+float PortModelDetailScale()
+{
+    return modelDetailScale;
 }

@@ -104,6 +104,27 @@ static void CheckDescription()
     CHECK(small[4] == '\0' && small[5] == 'x');
 }
 
+// task-6.100: script scales, limited to the range
+static void CheckScriptScales()
+{
+    char text[32];
+    PortDrawDistanceSet(0.5f);
+    CHECK(Near(PortDrawDistanceScale(), 0.5f));
+    PortDrawDistanceDescribe(text, sizeof(text));
+    CHECK(strcmp(text, "0.500 script") == 0);
+    PortDrawDistanceSet(0.1f);
+    CHECK(Near(PortDrawDistanceScale(), GTASA_3DS_DRAW_DISTANCE_MIN));
+    PortDrawDistanceSet(2.0f);
+    CHECK(Near(PortDrawDistanceScale(), GTASA_3DS_DRAW_DISTANCE_MAX));
+    CHECK(PortModelDetailScale() == 1.0f);
+    PortModelDetailSet(0.4f);
+    CHECK(Near(PortModelDetailScale(), 0.4f));
+    PortModelDetailSet(0.0f);
+    CHECK(Near(PortModelDetailScale(), GTASA_3DS_DRAW_DISTANCE_MIN));
+    PortModelDetailSet(1.0f);
+    CHECK(Load(NULL, 1.0f) == PORT_DRAW_DISTANCE_DEFAULT);
+}
+
 int main()
 {
     CheckDefaults();
@@ -111,6 +132,7 @@ int main()
     CheckRange();
     CheckMalformed();
     CheckDescription();
+    CheckScriptScales();
     if (failures)
         return 1;
     printf("draw distance parser ok\n");

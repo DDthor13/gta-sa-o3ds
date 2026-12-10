@@ -15,7 +15,9 @@ enum PortDrawDistanceSource {
     // file value outside the range, limited
     PORT_DRAW_DISTANCE_CLAMPED,
     // file not one decimal number, scale 1.0
-    PORT_DRAW_DISTANCE_MALFORMED
+    PORT_DRAW_DISTANCE_MALFORMED,
+    // task-6.100: set by a script step
+    PORT_DRAW_DISTANCE_SCRIPT
 };
 
 // text is the file content, NULL when the file is absent
@@ -25,5 +27,11 @@ float PortDrawDistanceScale();
 void PortDrawDistanceDescribe(char *text, unsigned size);
 // task-6.40: the same number format, for other scale files
 bool PortParseDecimal(const char *text, double *value);
+// task-6.100: run-time scales for the GPU cost session
+// - draw distance from a script, limited to the range
+// - model detail: LOD switch distances alone, 1.0 default
+void PortDrawDistanceSet(float scale);
+void PortModelDetailSet(float scale);
+float PortModelDetailScale();
 
 #endif

@@ -1,0 +1,54 @@
+; task-6.100: the shortest world program, for timing
+; - places and textures; no lighting, fog or env
+; - colour: the material colour alone
+; - chosen at run time by the vprog step
+; - object rows per vertex, as world.v.pica
+;
+; Output rule for every shader in this port:
+; - write each output register exactly once, as a whole vector
+; - build partial results in temporaries first
+; Per-component output writes stalled the GPU on a console.
+
+; Assembled with world.v.pica into one shader binary
+; - same-named uniforms share registers
+.fvec projection[4]
+.fvec modelview[4]
+.fvec materialColor
+
+.constf shortConstants(0.0, 1.0, 0.0, 0.0)
+.alias szero shortConstants.xxxx
+.alias sone shortConstants.yyyy
+
+.out outpos position
+.out outclr color
+.out outtc0 texcoord0
+.out outtc1 texcoord1
+.out outtc2 texcoord2
+
+.alias inpos v0
+.alias intex v2
+.alias innormal v3
+
+.entry worldShortMain
+.proc worldShortMain
+	; Rows of this vertex's object
+	mova a0.x, innormal.w
+	; Position: r1 view space, r2 clip space
+	mov r0.xyz, inpos
+	mov r0.w, sone
+	dp4 r1.x, modelview[a0.x+0], r0
+	dp4 r1.y, modelview[a0.x+1], r0
+	dp4 r1.z, modelview[a0.x+2], r0
+	dp4 r1.w, modelview[a0.x+3], r0
+	dp4 r2.x, projection[0], r1
+	dp4 r2.y, projection[1], r1
+	dp4 r2.z, projection[2], r1
+	dp4 r2.w, projection[3], r1
+
+	mov outpos, r2
+	mov outclr, materialColor
+	mov outtc0, intex
+	mov outtc1, szero
+	mov outtc2, szero
+	end
+.end
