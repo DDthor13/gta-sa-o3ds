@@ -578,10 +578,9 @@ static inline void SpanOf(float a, float b, float c, float &low, float &high)
 // task-6.81: true only where the full test fails
 // - an axis gap past reach rules out a touch
 // - reach covers plane compression and rounding errors
-// - plane checked: normal within 5e-4 of both edges
-// - normal length near 1, offset error under 0.0085
-// - needles keep the full test: area against span
-static bool SphereTriangleApart(const CColSphere &sphere, const CVector &normal, float fOffset, const CVector &vec1,
+// - the plane's own conditions are checked at Set
+//   (CColTrianglePlane::m_nPortFits, ColTriangle.cpp)
+static bool SphereTriangleApart(const CColSphere &sphere, const CColTrianglePlane &plane, const CVector &vec1,
                                 const CVector &vec2, const CVector &vec3)
 {
     const CVector &centre = sphere.m_vecCentre;
@@ -594,16 +593,7 @@ static bool SphereTriangleApart(const CColSphere &sphere, const CVector &normal,
     if (fLowX - centre.x <= fReach && centre.x - fHighX <= fReach && fLowY - centre.y <= fReach &&
         centre.y - fHighY <= fReach && fLowZ - centre.z <= fReach && centre.z - fHighZ <= fReach)
         return false;
-
-    CVector edge2 = vec2 - vec1;
-    CVector edge3 = vec3 - vec1;
-    float fSpanSqr = fSpan * fSpan;
-    float fAcross2 = DotProduct(edge2, normal);
-    float fAcross3 = DotProduct(edge3, normal);
-    float fOffsetError = DotProduct(vec1, normal) - fOffset;
-    if (CrossProduct(edge2, edge3).MagnitudeSqr() >= 1.0e-4f * fSpanSqr * fSpanSqr &&
-        normal.MagnitudeSqr() >= 0.999f && fAcross2 * fAcross2 <= 2.5e-7f * edge2.MagnitudeSqr() &&
-        fAcross3 * fAcross3 <= 2.5e-7f * edge3.MagnitudeSqr() && CMaths::Abs(fOffsetError) <= 0.0085f)
+    if (plane.m_nPortFits)
     {
         PORT_COLL_TALLY(PORT_COLL_TALLY_APART);
         return true;
@@ -632,9 +622,9 @@ bool CCollision::TestSphereTriangle(const CColSphere &sphere, const CollisionVec
     // task-6.81: far triangles skip the full test
     PORT_COLL_TALLY(PORT_COLL_TALLY_NEAR_PLANE);
 #ifdef GTASA_3DS_COLL_CHECK
-    bool bApart = SphereTriangleApart(sphere, normal, plane.GetNormalOffset(), vec1, vec2, vec3);
+    bool bApart = SphereTriangleApart(sphere, plane, vec1, vec2, vec3);
 #else
-    if (PORT_COLL_AB_ON() && SphereTriangleApart(sphere, normal, plane.GetNormalOffset(), vec1, vec2, vec3))
+    if (PORT_COLL_AB_ON() && SphereTriangleApart(sphere, plane, vec1, vec2, vec3))
         return false;
 #endif
 #endif
