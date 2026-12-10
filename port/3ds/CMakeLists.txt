@@ -221,6 +221,7 @@ set(PLATFORM_GAME_SOURCES
 add_library(gtasa_texcache OBJECT
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/texcache_convert.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/texcache_pack.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/texcache/etc1_fast.cpp
   ${ROOT}/thirdparty/rg_etc1/rg_etc1.cpp)
 target_compile_options(gtasa_texcache PRIVATE -std=gnu++98 -fno-exceptions -fno-rtti -ffp-contract=off -fno-short-enums)
 target_include_directories(gtasa_texcache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/texcache ${ROOT}/thirdparty/rg_etc1)
