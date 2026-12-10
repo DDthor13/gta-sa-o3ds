@@ -565,10 +565,20 @@ bool CEntity::IsEntityOccluded()
     Int32 ActiveOcc;
 
     CVector Coors;
+#ifdef PLATFORM_3DS
+    // task-6.73: superseded, centre before the occluder test
+    // GetBoundCentre(Coors);
+    if (!COcclusion::NumActiveOccluders)
+        return false;
+    // Kept within one visibility decision
+    float radius;
+    PortGetBoundSphere(Coors, radius);
+#else
     GetBoundCentre(Coors);
 
     if (!COcclusion::NumActiveOccluders)
         return false;
+#endif
 
     if (CalcScreenCoors(Coors, &OnScreenCoors, &ScaleX, &ScaleY))
     {
@@ -578,6 +588,8 @@ bool CEntity::IsEntityOccluded()
         {
             if (OnScreenCoors.z - GetBoundRadius() > COcclusion::aActiveOccluders[ActiveOcc].DistToCam)
             {
+                // task-6.74: one occluder's tests, corners apart
+                PORT_VIS_SCOPE(PORT_UPDATE_VIS_OCC_AREA);
                 if (COcclusion::aActiveOccluders[ActiveOcc].IsPointWithinOcclusionArea(OnScreenCoors.x, OnScreenCoors.y,
                                                                                        Size) &&
                     COcclusion::aActiveOccluders[ActiveOcc].IsPointBehindOccluder(Coors, GetBoundRadius()))
@@ -591,6 +603,8 @@ bool CEntity::IsEntityOccluded()
                 if (COcclusion::aActiveOccluders[ActiveOcc].IsPointWithinOcclusionArea(OnScreenCoors.x, OnScreenCoors.y,
                                                                                        0.0f))
                 {
+                    // task-6.74: the corner path, timed apart
+                    PORT_VIS_SCOPE(PORT_UPDATE_VIS_OCC_CORNERS);
                     bool bVisible = false;
                     COccVector OnScreenCoors;
 

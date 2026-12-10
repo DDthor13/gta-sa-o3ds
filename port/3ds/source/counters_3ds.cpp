@@ -183,6 +183,11 @@ struct Totals {
     unsigned grassAlone;
     unsigned grassDraws;
     unsigned long long grassTransform;
+    // task-6.78: kept plants drawn, built; pages at most
+    unsigned grassKept;
+    unsigned grassBuilt;
+    unsigned grassNear;
+    unsigned grassPages;
     // task-6.31: frames of half a second or more
     unsigned slowFrames;
     // task-6.46: timed draws' commands, registers, words
@@ -535,6 +540,10 @@ void Add(Totals &into, const Totals &from)
     into.grassAlone += from.grassAlone;
     into.grassDraws += from.grassDraws;
     into.grassTransform += from.grassTransform;
+    into.grassKept += from.grassKept;
+    into.grassBuilt += from.grassBuilt;
+    into.grassNear += from.grassNear;
+    into.grassPages = from.grassPages > into.grassPages ? from.grassPages : into.grassPages;
     into.slowFrames += from.slowFrames;
     into.drawCommands += from.drawCommands;
     into.drawRegisters += from.drawRegisters;
@@ -910,6 +919,11 @@ void WriteVisibility(const Totals &t, const char *label = NULL)
         snprintf(rest + used, sizeof(rest) - used, " plants=%lu/%lu batches=%lu transform=%lu submit=%lu",
                  PerFrame(t, t.grassBatched), PerFrame(t, t.grassAlone), PerFrame(t, t.grassDraws),
                  PerFrameUs(t, t.grassTransform), PerFrameUs(t, t.cost[PORT_COST_GRASS]));
+    // task-6.78: kept plants drawn/built/near cut, pages at most
+    used = strlen(rest);
+    if (used < sizeof(rest) && (t.grassKept || t.grassBuilt || t.grassPages))
+        snprintf(rest + used, sizeof(rest) - used, " kept=%lu/%lu/%u pages=%u", PerFrame(t, t.grassKept),
+                 PerFrame(t, t.grassBuilt), t.grassNear, t.grassPages);
     PortDiagReport(label ? "visibility rest snap" : "visibility rest", rest);
 }
 
@@ -1084,7 +1098,7 @@ struct StageGroup {
      STAGE_BIT(PORT_UPDATE_VIS_SECTORS) | STAGE_BIT(PORT_UPDATE_VIS_LOD_SECTORS) | STAGE_BIT(PORT_UPDATE_VIS_DECIDE) |  \
      STAGE_BIT(PORT_UPDATE_VIS_SCREEN) | STAGE_BIT(PORT_UPDATE_VIS_OCCLUDED) | STAGE_BIT(PORT_UPDATE_VIS_ADD) |         \
      STAGE_BIT(PORT_UPDATE_VIS_REQUEST) | STAGE_BIT(PORT_UPDATE_VIS_CREATE) | STAGE_BIT(PORT_UPDATE_VIS_LOD) |          \
-     STAGE_BIT(PORT_UPDATE_VIS_EMPTY))
+     STAGE_BIT(PORT_UPDATE_VIS_EMPTY) | STAGE_BIT(PORT_UPDATE_VIS_OCC_AREA) | STAGE_BIT(PORT_UPDATE_VIS_OCC_CORNERS))
 
 const StageGroup STAGE_GROUPS[] = {
     {"st", STAGE_BIT(PORT_UPDATE_STREAM), PORT_FIGURE_UPDATE_STREAM},
@@ -1161,7 +1175,7 @@ const char *const STAGE_NAMES[PORT_UPDATE_STAGES] = {"other", "stream", "script"
                                               "ctlVeh", "ctlObj", "objLogic", "coll", "shift", "afterCol", "world",
                                               "cam",   "fx",     "fxMisc", "plants", "shadows", "water", "audio", "vis", "pre",
                                               "prep",  "occluders", "near", "far", "decide", "screen", "occluded", "add",
-                                              "request", "create", "lod", "empty"};
+                                              "request", "create", "lod", "empty", "occArea", "occCorners"};
 
 // task-6.52: ticks one side of a switch pair costs
 // - the empty part's ticks per entry; else one read
@@ -1186,8 +1200,12 @@ unsigned long long VisTicks(const Totals &t, int stage)
 // task-8.21: a label makes it a snap line
 void WriteVisLog(const Totals &t, const char *label = NULL)
 {
-    static const int SAMPLED[] = {PORT_UPDATE_VIS_DECIDE, PORT_UPDATE_VIS_SCREEN, PORT_UPDATE_VIS_OCCLUDED,
-                                  PORT_UPDATE_VIS_ADD, PORT_UPDATE_VIS_REQUEST};
+    // task-6.74: superseded, without the occlusion parts
+    // static const int SAMPLED[] = {PORT_UPDATE_VIS_DECIDE, PORT_UPDATE_VIS_SCREEN, PORT_UPDATE_VIS_OCCLUDED,
+    //                               PORT_UPDATE_VIS_ADD, PORT_UPDATE_VIS_REQUEST};
+    static const int SAMPLED[] = {PORT_UPDATE_VIS_DECIDE,      PORT_UPDATE_VIS_SCREEN,  PORT_UPDATE_VIS_OCCLUDED,
+                                  PORT_UPDATE_VIS_OCC_AREA,    PORT_UPDATE_VIS_OCC_CORNERS, PORT_UPDATE_VIS_ADD,
+                                  PORT_UPDATE_VIS_REQUEST};
     const int sampledCount = sizeof(SAMPLED) / sizeof(SAMPLED[0]);
     unsigned long long estimate[sampledCount];
     unsigned long long untimed = 0;
@@ -1970,6 +1988,18 @@ void PortCountersGrass(unsigned batched, unsigned alone, unsigned draws, unsigne
     unsigned long long reads = (unsigned long long)timed * tickCost;
     if (timed && ticks > reads)
         sample.totals.grassTransform += (ticks - reads) * transforms / timed;
+}
+
+void PortCountersGrassKept(unsigned kept, unsigned built, unsigned nearCut, unsigned pages,
+                           unsigned long long buildTicks)
+{
+    sample.totals.grassKept += kept;
+    sample.totals.grassBuilt += built;
+    sample.totals.grassNear += nearCut;
+    if (pages > sample.totals.grassPages)
+        sample.totals.grassPages = pages;
+    // Builds are vertex transforms too
+    sample.totals.grassTransform += buildTicks;
 }
 
 void PortCountersStream(size_t bytes, unsigned long long start)

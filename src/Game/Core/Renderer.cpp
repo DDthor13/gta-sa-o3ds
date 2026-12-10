@@ -625,9 +625,12 @@ void CRenderer::RenderOneNonRoad(CEntity *pEntity)
 static float PortEntityPixels(CEntity *pEntity)
 {
     CVector centre;
-    pEntity->GetBoundCentre(centre);
+    // task-6.73: superseded, computed on every call
+    // pEntity->GetBoundCentre(centre);
+    // float radius = pEntity->GetBoundRadius();
+    float radius;
+    pEntity->PortGetBoundSphere(centre, radius);
     float dist = (centre - TheCamera.GetPosition()).Magnitude();
-    float radius = pEntity->GetBoundRadius();
     const RwV2d *pVw = RwCameraGetViewWindow(TheCamera.m_pRwCamera);
     return dist > radius && pVw->y > 0.0f ? 240.0f * radius / (dist * pVw->y) : 240.0f;
 }
@@ -1397,6 +1400,8 @@ void CRenderer::ScanSectorList(Int32 BlockX, Int32 BlockY)
                 pEntity->m_nFlags.bOffscreen = false;
 
 #ifdef PLATFORM_3DS
+                // task-6.73: bound sphere kept until the end
+                CEntity::PortDecisionBegin();
                 // task-6.35: count this decision's tests
                 PortVisibilityTest(true);
                 PORT_VIS_DECISION(PORT_UPDATE_COUNT_VIS_DECISIONS);
@@ -1466,6 +1471,9 @@ void CRenderer::ScanSectorList(Int32 BlockX, Int32 BlockY)
                     break;
                 }
                 PORT_VIS_DECISION_END();
+#ifdef PLATFORM_3DS
+                CEntity::PortDecisionEnd();
+#endif
             }
         }
         ppPtrListArray++;
@@ -1508,6 +1516,8 @@ void CRenderer::ScanBigBuildingList(Int32 BlockX, Int32 BlockY)
             pEntity->SetScanCode(CWorld::GetCurrentScanCode());
 
 #ifdef PLATFORM_3DS
+            // task-6.73: bound sphere kept until the end
+            CEntity::PortDecisionBegin();
             // task-6.35: count this decision's tests
             PortVisibilityTest(true);
             PORT_VIS_DECISION(PORT_UPDATE_COUNT_VIS_LOD_DECISIONS);
@@ -1537,6 +1547,9 @@ void CRenderer::ScanBigBuildingList(Int32 BlockX, Int32 BlockY)
                 break;
             }
             PORT_VIS_DECISION_END();
+#ifdef PLATFORM_3DS
+            CEntity::PortDecisionEnd();
+#endif
         }
     }
 }

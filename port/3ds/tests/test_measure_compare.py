@@ -699,6 +699,51 @@ class SnapFamilyTests(MeasureTests):
         self.has("line families differ: visibility A=1 B=?, visrest A=1 B=?, bands A=1 B=?", out)
 
 
+class StatedTests(MeasureTests):
+    def with_want(self, text, wants):
+        # Appends want=... to the snap lines of the labels given
+        for label, want in wants.items():
+            text = re.sub(r"(test input: snap: " + re.escape(label) + r" clock=\S+ weather=\S+ far=\S+)", r"\1 want=" + want,
+                          text)
+        return text
+
+    def test_snaps_on_the_held_clock_and_weather_raise_no_note(self):
+        text = self.with_want(CLEAN, {"grove.0": "12:04/1", "grove.90": "12:05/1", "market.0": "-/-"})
+        _, out, _ = self.run_tool(self.write("on.log", text))
+        self.lacks("off the clock or weather", out)
+        run = measure_compare.parse_run(self.write("on2.log", text))
+        self.assertEqual(run.snaps[("grove.0", 0)].context["want"], "12:04/1")
+
+    def test_snaps_off_the_held_values_are_listed_in_one_file_and_in_two(self):
+        text = self.with_want(CLEAN, {"grove.0": "12:00/1", "grove.90": "12:05/2", "market.0": "11:00/3"})
+        _, out, _ = self.run_tool(self.write("off.log", text))
+        notes = out[out.index("== Notes =="):]
+        self.has("file: 3 snaps off the clock or weather the script holds: grove.0(clock), grove.90(weather), "
+                 "market.0(clock/weather)", notes)
+        first, second = self.write("a.log", CLEAN), self.write("b.log", text)
+        _, out, _ = self.run_tool(first, second)
+        self.has("B: 3 snaps off the clock or weather the script holds", out)
+        self.lacks("A: 3 snaps off", out)
+        _, out, _ = self.run_tool(second, first)
+        self.has("A: 3 snaps off the clock or weather the script holds", out)
+        self.lacks("B: 3 snaps off", out)
+
+    def test_a_part_the_script_does_not_hold_is_not_checked(self):
+        text = self.with_want(CLEAN, {"grove.0": "12:00/-", "grove.90": "-/2", "market.0": "-/-"})
+        _, out, _ = self.run_tool(self.write("part.log", text))
+        notes = out[out.index("== Notes =="):] if "== Notes ==" in out else ""
+        self.has("grove.0(clock)", notes)
+        self.has("grove.90(weather)", notes)
+        self.lacks("market.0", notes)
+        self.lacks("grove.0(clock/weather)", notes)
+
+    def test_a_weather_that_moves_between_two_types_is_off(self):
+        text = CLEAN.replace("snap: grove.0 clock=12:04 weather=1/1", "snap: grove.0 clock=12:04 weather=1/2")
+        text = self.with_want(text, {"grove.0": "12:04/1"})
+        _, out, _ = self.run_tool(self.write("move.log", text))
+        self.has("grove.0(weather)", out)
+
+
 class DocumentTests(MeasureTests):
     def test_the_measurement_session_names_the_tool_after_fetch_logs(self):
         text = (ROOT / "port/3ds/console-deploy.md").read_text(encoding="utf-8")

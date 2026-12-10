@@ -113,6 +113,13 @@ target_include_directories(texcache_test PRIVATE ../../../thirdparty/rg_etc1)
 target_link_libraries(texcache_test PRIVATE gtasa_texcache)
 add_test(NAME texcache COMMAND texcache_test)
 
+# task-6.86: fast ETC1 encoder
+add_executable(etc1_fast_test etc1_fast.cpp)
+target_compile_features(etc1_fast_test PRIVATE cxx_std_98)
+target_include_directories(etc1_fast_test PRIVATE ../../../thirdparty/rg_etc1)
+target_link_libraries(etc1_fast_test PRIVATE gtasa_texcache)
+add_test(NAME etc1_fast COMMAND etc1_fast_test)
+
 add_executable(texcache_tool_test texcache_tool.cpp)
 set_property(TARGET texcache_tool_test PROPERTY CXX_STANDARD 17)
 target_link_libraries(texcache_tool_test PRIVATE gtasa_texcache_host)

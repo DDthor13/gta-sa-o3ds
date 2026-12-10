@@ -99,9 +99,11 @@ SWITCHES = {
     "core0-only": ("marker", "port threads stay on core 0"),
     "grass-per-plant": ("marker", "draws every grass plant alone, not in batches"),
     "grass-grouped": ("marker", "batches grass by texture, reordering plants"),
+    "grass-kept": ("marker", "keeps grass vertices across frames, bent by the shader"),
     "draw-distance": ("scale", "draw distance scale, 0.3 to 1.0 (default 1.0)"),
     "vehicle-lod": ("scale", "vehicle low-detail switch scale, 0.3 to 1.0 (default 0.536)"),
     "vehicle-far-wheels": ("marker", "low-detail vehicles draw their wheels, as on PC"),
+    "etc1-bench": ("marker", "times the ETC1 encoders on a gta3.img sample before the game"),
     "stream-legacy": ("marker", "streams in CD order without a frame budget"),
     "skin-inline": ("marker", "skins on the main thread, no core 2 worker"),
     "skin-verify": ("marker", "checks each skin job against inline skinning"),
@@ -153,8 +155,12 @@ MAX_RESTARTS = 3
 RESTART_BYTES = 32 * 2**20
 LOG_NOW = 2**62
 LOG_MIN_BYTES = 16 * 2**20
-LOG_POLLS = 10
-LOG_POLL_PAUSE = 2.0
+# task-8.24: superseded, ten polls of two seconds
+# LOG_POLLS = 10
+# LOG_POLL_PAUSE = 2.0
+# Held row 120 s plus margin
+LOG_WAIT = 130.0
+LOG_POLL_PAUSE = 3.0
 CARD_LULL_SHARE = 0.5
 SERVER_LOG_NAME = "console-server.log"
 LOST_PART_BYTES = 2**20
@@ -932,6 +938,14 @@ class Console:
         finally:
             self.retries = kept
 
+    def listed(self, path):
+        # Upload row of `path` shown; None if unread
+        try:
+            rows = self.quiet(self.transfers)
+            return any(own_upload(row, (path,)) for row in rows)
+        except (DeployError, ValueError, AttributeError, TypeError):
+            return None
+
     def log_mark(self):
         # The log's sequence now; None if unread
         try:
@@ -1204,17 +1218,47 @@ class Sender:
     #         pause(delay)
     #         delay = min(delay * 2, BACKOFF_MAX)
     #         start = self.resync(remote, size, began, progress)
-    def account(self, remote, mark, polls=1):
-        # Names the log's cause; polls await STAT
+    # task-8.24: superseded, ten polls of two seconds
+    # def account(self, remote, mark, polls=1):
+    #     # Names the log's cause; polls await STAT
+    #     if mark is None:
+    #         return Account("unknown", "")
+    #     found = Account("unknown", "")
+    #     for attempt in range(polls):
+    #         found = explain_log(self.console.log_since(mark), remote)
+    #         if found.verdict != "unknown" or attempt == polls - 1:
+    #             break
+    #         pause(LOG_POLL_PAUSE)
+    #     say(f"    console log: {found.text or 'no entry names a cause (a STAT line needs a verbose log)'}")
+    #     return found
+    def account(self, remote, mark, wait=0.0):
+        # Names the log's cause; waits for the end
         if mark is None:
             return Account("unknown", "")
-        found = Account("unknown", "")
-        for attempt in range(polls):
-            found = explain_log(self.console.log_since(mark), remote)
-            if found.verdict != "unknown" or attempt == polls - 1:
+        console = self.console
+        waited, announced = 0.0, False
+        while True:
+            listed = console.listed(remote) if wait else False
+            lines = console.log_since(mark)
+            found = explain_log(lines, remote)
+            if found.verdict != "unknown" or listed is False or waited >= wait:
                 break
-            pause(LOG_POLL_PAUSE)
-        say(f"    console log: {found.text or 'no entry names a cause (a STAT line needs a verbose log)'}")
+            if not announced:
+                say(f"    waiting up to {wait:g} s for the console to end the upload and write its summary")
+                announced = True
+            step = min(LOG_POLL_PAUSE, wait - waited)
+            pause(step)
+            waited += step
+        if found.text:
+            after = f" (after waiting {waited:g} s for the console to end the upload)" if waited else ""
+            say(f"    console log: {found.text}{after}")
+            return found
+        looked = f"after looking {waited:g} s" if waited else "at once"
+        ended = "the console had ended the upload" if listed is False else "the console still listed the upload"
+        verbose = any(line.get("level") == "verbose" for line in lines)
+        hint = "" if verbose or not lines else "; none of them is verbose, so the log level may hide the summary"
+        say(f"    console log: no entry names a cause {looked}: {ended}; {len(lines)} lines read since "
+            f"the upload began{hint}")
         return found
 
     def put(self, remote, local, size, replace, held):
@@ -1241,7 +1285,7 @@ class Sender:
                 failure = error
             except TooSlow as error:
                 # Deliberate close; the log tells which side is slow
-                said = self.account(remote, mark, LOG_POLLS)
+                said = self.account(remote, mark, LOG_WAIT)
                 sent = began + progress.sent
                 slow_part = said.verdict == "card" or (said.verdict == "unknown" and sent < RESTART_BYTES)
                 if slow_part and restarts < console.max_restarts:
