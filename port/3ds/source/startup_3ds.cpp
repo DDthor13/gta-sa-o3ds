@@ -25,9 +25,61 @@ bool splashSkip;
 struct ReadBuffer {
     void *file;
     char *buffer;
+    // task-6.103: the card offset; the end once a read fell short
+    long position;
+    long end;
+    bool endKnown;
 };
 
 ReadBuffer readBuffers[READ_BUFFERS];
+
+// task-6.103: newlib's own calls, the same for every fopen
+_READ_WRITE_RETURN_TYPE (*stdioRead)(struct _reent *, void *, char *, _READ_WRITE_BUFSIZE_TYPE);
+_fpos_t (*stdioSeek)(struct _reent *, void *, _fpos_t, int);
+
+ReadBuffer *FindReadBuffer(void *file)
+{
+    for (int i = 0; i < READ_BUFFERS; i++)
+        if (readBuffers[i].file == file)
+            return &readBuffers[i];
+    return NULL;
+}
+
+// task-6.103: no card read past a known end
+// - a short card read ends the file: the refill after it
+//   read nothing, one card call per file
+// - seeks move the offset; reads past the end give 0
+_READ_WRITE_RETURN_TYPE BufferedRead(struct _reent *reent, void *cookie, char *data, _READ_WRITE_BUFSIZE_TYPE size)
+{
+    ReadBuffer *slot = FindReadBuffer(cookie);
+    if (slot && slot->endKnown && slot->position >= slot->end)
+        return 0;
+    _READ_WRITE_RETURN_TYPE result = stdioRead(reent, cookie, data, size);
+    if (!slot)
+        return result;
+    if (result < 0) {
+        slot->endKnown = false;
+        return result;
+    }
+    slot->position += result;
+    if ((_READ_WRITE_BUFSIZE_TYPE)result < size) {
+        slot->end = slot->position;
+        slot->endKnown = true;
+    }
+    return result;
+}
+
+_fpos_t BufferedSeek(struct _reent *reent, void *cookie, _fpos_t offset, int whence)
+{
+    _fpos_t result = stdioSeek(reent, cookie, offset, whence);
+    if (ReadBuffer *slot = FindReadBuffer(cookie)) {
+        if (result >= 0)
+            slot->position = result;
+        else
+            slot->endKnown = false;
+    }
+    return result;
+}
 
 }  // namespace
 
@@ -55,6 +107,17 @@ void PortReadBuffered(void *file)
         stream->_flags = (stream->_flags & ~__SNPT) | __SOPT;
         stream->_blksize = READ_BUFFER_BYTES;
         slot.file = file;
+        // task-6.103: reads and seeks through the end check
+        // - only a plain fopen's; nothing buffered yet
+        slot.position = ftell(stream);
+        slot.endKnown = false;
+        if (slot.position >= 0 && stream->_cookie == stream && stream->_read && stream->_seek &&
+            (!stdioRead || (stream->_read == stdioRead && stream->_seek == stdioSeek))) {
+            stdioRead = stream->_read;
+            stdioSeek = stream->_seek;
+            stream->_read = BufferedRead;
+            stream->_seek = BufferedSeek;
+        }
         return;
     }
 }
@@ -70,6 +133,7 @@ void PortReadBufferedEnd(void *file)
         free(slot.buffer);
         slot.file = NULL;
         slot.buffer = NULL;
+        slot.endKnown = false;
     }
 }
 

@@ -12,6 +12,7 @@
 #include "TxdLoad.h"
 #ifdef PLATFORM_3DS
 #include "texcache_3ds.h"
+#include "lookup_3ds.h"
 #endif
 
 static RwInt32 ms_txdPluginOffset;
@@ -65,6 +66,10 @@ bool CTxdStore::PluginAttach()
 // round it tests the copy
 void CTxdStore::Shutdown()
 {
+#ifdef PLATFORM_3DS
+    // task-6.103: the slots go with the pool
+    PortLookupDrop(PORT_LOOKUP_TXDS);
+#endif
     delete ms_pTxdPool;
 }
 
@@ -87,7 +92,14 @@ int32 CTxdStore::AddTxdSlot(const char *pName)
 
     pTxdDef->m_hashKey = CKeyGen::GetUppercaseKey(pName);
 
+#ifdef PLATFORM_3DS
+    // task-6.103: the new slot known to lookups
+    int32 index = ms_pTxdPool->GetJustIndex(pTxdDef);
+    PortLookupAdd(PORT_LOOKUP_TXDS, pTxdDef->m_hashKey, index);
+    return index;
+#else
     return ms_pTxdPool->GetJustIndex(pTxdDef);
+#endif
 }
 
 void CTxdStore::RemoveTxdSlot(int32 index)
@@ -98,12 +110,40 @@ void CTxdStore::RemoveTxdSlot(int32 index)
         RwTexDictionaryDestroy(pTxdDef->pTxd);
 
     ms_pTxdPool->Delete(ms_pTxdPool->GetSlot(index));
+#ifdef PLATFORM_3DS
+    // task-6.103: filled again at the next lookup
+    PortLookupDrop(PORT_LOOKUP_TXDS);
+#endif
 }
 
 int32 CTxdStore::FindTxdSlot(const char *pName)
 {
     TxdDef *pTxdDef;
     uint32 key = CKeyGen::GetUppercaseKey(pName);
+
+#ifdef PLATFORM_3DS
+    // task-6.103: the level load's lookups by key
+    // - the scans' slot and search position
+    if (PortLookupWanted(PORT_LOOKUP_TXDS) && PortLookupStart(PORT_LOOKUP_TXDS, TXDSTORE_SIZE))
+    {
+        for (int32 i = 0; i < ms_pTxdPool->GetSize(); i++)
+        {
+            pTxdDef = ms_pTxdPool->GetSlot(i);
+            if (pTxdDef)
+                PortLookupAdd(PORT_LOOKUP_TXDS, pTxdDef->m_hashKey, i);
+        }
+    }
+    if (PortLookupReady(PORT_LOOKUP_TXDS))
+    {
+        // the first scan's (at or before) else the second's
+        int32 below, above;
+        PortLookupFind(PORT_LOOKUP_TXDS, key, ms_lastSlotFound, &below, &above);
+        int32 found = below >= 0 ? below : above;
+        if (found >= 0)
+            ms_lastSlotFound = found;
+        return found;
+    }
+#endif
 
     for (int32 i = ms_lastSlotFound; i >= 0; i--)
     {

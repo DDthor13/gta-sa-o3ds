@@ -25,6 +25,12 @@ set_property(TARGET repeatable_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(repeatable_3ds_test PRIVATE ../include)
 add_test(NAME repeatable_3ds COMMAND repeatable_3ds_test)
 
+# task-6.103: lookups by key, the scans' results
+add_executable(lookup_3ds_test lookup_3ds.cpp ../source/lookup_3ds.cpp)
+set_property(TARGET lookup_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(lookup_3ds_test PRIVATE ../include)
+add_test(NAME lookup_3ds COMMAND lookup_3ds_test)
+
 add_executable(persistence_test
   persistence.cpp
   ../source/persistence_3ds.cpp
