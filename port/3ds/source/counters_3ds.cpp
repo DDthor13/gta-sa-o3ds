@@ -1314,14 +1314,17 @@ void WriteCollLog(const Totals &t, const char *label)
                          PerFrameUs(t, part[p]), PerFrame(t, visits[p]));
     if (used > 0 && (size_t)used < sizeof(detail))
         snprintf(detail + used, sizeof(detail) - used,
-                 " tests=%lu/%lu/%lu/%lu culls=%lu sections=%lu moved=%lu nodes=%lu models=%lu/%lu computed=%lu/%lu",
+                 " tests=%lu/%lu/%lu/%lu culls=%lu sections=%lu moved=%lu nodes=%lu models=%lu/%lu computed=%lu/%lu"
+                 " plane=%lu apart=%lu/%lu mismatch=%u",
                  PerFrame(t, tests[PORT_COLL_TEST_SPHERE]), PerFrame(t, tests[PORT_COLL_TEST_BOX]),
                  PerFrame(t, tests[PORT_COLL_TEST_TRIANGLE]), PerFrame(t, tests[PORT_COLL_TEST_LINE]),
                  PerFrame(t, tests[PORT_COLL_TEST_SELECT]), PerFrame(t, tests[PORT_COLL_TEST_SECTION]),
                  PerFrame(t, tests[PORT_COLL_TEST_TRANSFORM]), PerFrame(t, t.collTally[PORT_COLL_TALLY_NODES]),
                  PerFrame(t, t.collTally[PORT_COLL_TALLY_MODELS]), PerFrame(t, t.collTally[PORT_COLL_TALLY_MODELS_NEAR]),
                  PerFrame(t, t.collTally[PORT_COLL_TALLY_PLANE_MODELS]),
-                 PerFrame(t, t.collTally[PORT_COLL_TALLY_PLANE_TRIANGLES]));
+                 PerFrame(t, t.collTally[PORT_COLL_TALLY_PLANE_TRIANGLES]),
+                 PerFrame(t, t.collTally[PORT_COLL_TALLY_NEAR_PLANE]), PerFrame(t, t.collTally[PORT_COLL_TALLY_APART]),
+                 PerFrame(t, t.collTally[PORT_COLL_TALLY_APART_GUARD]), t.collTally[PORT_COLL_TALLY_MISMATCH]);
     PortDiagReport(label ? "counters coll parts snap" : "counters coll parts", detail);
 
     // Own code, then each part but the empty one, per group
@@ -2182,6 +2185,21 @@ void PortCollAlwaysLeave(int previous, unsigned long long start)
 void PortCollTests(int test, int count)
 {
     collTests[test] += count;
+}
+
+// Counted always; the first few logged
+void PortCollMismatch(const float *values, int count)
+{
+    static int logged;
+    portCollTally[PORT_COLL_TALLY_MISMATCH]++;
+    if (logged >= 8)
+        return;
+    logged++;
+    char detail[400];
+    int used = snprintf(detail, sizeof(detail), "n=%d", logged);
+    for (int i = 0; i < count && used > 0 && (size_t)used < sizeof(detail); i++)
+        used += snprintf(detail + used, sizeof(detail) - used, " %.9g", (double)values[i]);
+    PortDiagReport("counters coll mismatch", detail);
 }
 #endif
 #endif

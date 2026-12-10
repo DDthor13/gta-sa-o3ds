@@ -144,6 +144,13 @@ enum PortCollTally {
     // Triangle planes worked out: models, triangles
     PORT_COLL_TALLY_PLANE_MODELS,
     PORT_COLL_TALLY_PLANE_TRIANGLES,
+    // Sphere-triangle tests past the plane test
+    PORT_COLL_TALLY_NEAR_PLANE,
+    // Of those: proved apart, apart but guard failed
+    PORT_COLL_TALLY_APART,
+    PORT_COLL_TALLY_APART_GUARD,
+    // Check builds: proved apart, full test touched
+    PORT_COLL_TALLY_MISMATCH,
     PORT_COLL_TALLIES
 };
 #endif
@@ -263,6 +270,8 @@ int PortCollPartEnter(int stage);
 int PortCollAlwaysEnter(int stage, unsigned long long *start);
 void PortCollAlwaysLeave(int previous, unsigned long long start);
 void PortCollTests(int test, int count);
+// Check builds: logs a pre-test that disagreed
+void PortCollMismatch(const float *values, int count);
 
 class PortCollCallScope {
 public:

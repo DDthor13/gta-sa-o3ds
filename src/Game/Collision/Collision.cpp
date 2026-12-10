@@ -563,6 +563,56 @@ bool CCollision::PointInTriangle(const CVector &testPoint, const CVector *triPts
 // before DecompressTranslationVector's parentheses, and parentheses round any one assignment don't help now
 // (free3, 2026-11-13) Vector.h's bracket round operator/='s reciprocal was kept for this draft, but it is 782 bytes
 // either way now; it's gone, as ProcessSphereTriangle matches without it.
+#ifdef PLATFORM_3DS
+// task-6.81: lowest and highest of three
+static inline void SpanOf(float a, float b, float c, float &low, float &high)
+{
+    low = a < b ? a : b;
+    high = a < b ? b : a;
+    if (c < low)
+        low = c;
+    if (c > high)
+        high = c;
+}
+
+// task-6.81: true only where the full test fails
+// - an axis gap past reach rules out a touch
+// - reach covers plane compression and rounding errors
+// - plane checked: normal within 5e-4 of both edges
+// - normal length near 1, offset error under 0.0085
+// - needles keep the full test: area against span
+static bool SphereTriangleApart(const CColSphere &sphere, const CVector &normal, float fOffset, const CVector &vec1,
+                                const CVector &vec2, const CVector &vec3)
+{
+    const CVector &centre = sphere.m_vecCentre;
+    float fLowX, fHighX, fLowY, fHighY, fLowZ, fHighZ;
+    SpanOf(vec1.x, vec2.x, vec3.x, fLowX, fHighX);
+    SpanOf(vec1.y, vec2.y, vec3.y, fLowY, fHighY);
+    SpanOf(vec1.z, vec2.z, vec3.z, fLowZ, fHighZ);
+    float fSpan = (fHighX - fLowX) + (fHighY - fLowY) + (fHighZ - fLowZ);
+    float fReach = sphere.m_fRadius * 1.01f + 0.01f + fSpan * 0.01f;
+    if (fLowX - centre.x <= fReach && centre.x - fHighX <= fReach && fLowY - centre.y <= fReach &&
+        centre.y - fHighY <= fReach && fLowZ - centre.z <= fReach && centre.z - fHighZ <= fReach)
+        return false;
+
+    CVector edge2 = vec2 - vec1;
+    CVector edge3 = vec3 - vec1;
+    float fSpanSqr = fSpan * fSpan;
+    float fAcross2 = DotProduct(edge2, normal);
+    float fAcross3 = DotProduct(edge3, normal);
+    float fOffsetError = DotProduct(vec1, normal) - fOffset;
+    if (CrossProduct(edge2, edge3).MagnitudeSqr() >= 1.0e-4f * fSpanSqr * fSpanSqr &&
+        normal.MagnitudeSqr() >= 0.999f && fAcross2 * fAcross2 <= 2.5e-7f * edge2.MagnitudeSqr() &&
+        fAcross3 * fAcross3 <= 2.5e-7f * edge3.MagnitudeSqr() && CMaths::Abs(fOffsetError) <= 0.0085f)
+    {
+        PORT_COLL_TALLY(PORT_COLL_TALLY_APART);
+        return true;
+    }
+    PORT_COLL_TALLY(PORT_COLL_TALLY_APART_GUARD);
+    return false;
+}
+#endif
+
 bool CCollision::TestSphereTriangle(const CColSphere &sphere, const CollisionVector *aVectors,
                                     const CColTriangle &triangle, const CColTrianglePlane &plane)
 {
@@ -578,6 +628,16 @@ bool CCollision::TestSphereTriangle(const CColSphere &sphere, const CollisionVec
     DecompressTranslationVector(vec1, aVectors[triangle.m_nIndex1]);
     DecompressTranslationVector(vec2, aVectors[triangle.m_nIndex2]);
     DecompressTranslationVector(vec3, aVectors[triangle.m_nIndex3]);
+#ifdef PLATFORM_3DS
+    // task-6.81: far triangles skip the full test
+    PORT_COLL_TALLY(PORT_COLL_TALLY_NEAR_PLANE);
+#ifdef GTASA_3DS_COLL_CHECK
+    bool bApart = SphereTriangleApart(sphere, normal, plane.GetNormalOffset(), vec1, vec2, vec3);
+#else
+    if (SphereTriangleApart(sphere, normal, plane.GetNormalOffset(), vec1, vec2, vec3))
+        return false;
+#endif
+#endif
 
     CVector vecAxisA = vec2 - vec1;
     float fMagnitude = vecAxisA.Magnitude();
@@ -706,6 +766,16 @@ bool CCollision::TestSphereTriangle(const CColSphere &sphere, const CollisionVec
     {
         fFinalDistance = (vec1 - vec2).Magnitude();
     }
+#ifdef GTASA_3DS_COLL_CHECK
+    // task-6.81: a touch the pre-test ruled out
+    if (bApart && fFinalDistance < sphere.m_fRadius)
+    {
+        float aValues[] = {sphere.m_vecCentre.x, sphere.m_vecCentre.y, sphere.m_vecCentre.z, sphere.m_fRadius,
+                           vec1.x, vec1.y, vec1.z, vec2.x, vec2.y, vec2.z, vec3.x, vec3.y, vec3.z,
+                           normal.x, normal.y, normal.z, plane.GetNormalOffset(), fFinalDistance};
+        PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+    }
+#endif
     if (fFinalDistance < sphere.m_fRadius)
         return true;
     return false;
