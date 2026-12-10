@@ -261,8 +261,11 @@ int Port3dsParseInputScript(const char *text, Port3dsInputScript *script)
     return 0;
 }
 
+// task-7.11: superseded, without a side-step
+// void Port3dsInputScriptSteer(const Port3dsScriptStep &step, float x, float y, float heading, float camera,
+//                              bool vehicle, Port3dsInputState *input)
 void Port3dsInputScriptSteer(const Port3dsScriptStep &step, float x, float y, float heading, float camera,
-                             bool vehicle, Port3dsInputState *input)
+                             bool vehicle, Port3dsInputState *input, float aside)
 {
     if (!step.steer)
         return;
@@ -270,7 +273,9 @@ void Port3dsInputScriptSteer(const Port3dsScriptStep &step, float x, float y, fl
     if (dx == 0.0f && dy == 0.0f)
         return;
     // Bearing: 0 north, positive to the left
-    float bearing = atan2f(-dx, dy) * DEGREES;
+    // task-7.12: superseded, without a side-step
+    // float bearing = atan2f(-dx, dy) * DEGREES;
+    float bearing = atan2f(-dx, dy) * DEGREES + aside;
     if (vehicle) {
         float error = Wrap(bearing - heading);
         float steer = -error / FULL_STEER_DEGREES;
@@ -282,6 +287,55 @@ void Port3dsInputScriptSteer(const Port3dsScriptStep &step, float x, float y, fl
     float relative = Wrap(bearing - camera) / DEGREES;
     input->circleX = (int)floorf(-sinf(relative) * STICK_MAX + 0.5f);
     input->circleY = (int)floorf(cosf(relative) * STICK_MAX + 0.5f);
+}
+
+float Port3dsInputScriptAside(Port3dsSteerState *state, bool steering, float x, float y, unsigned elapsed)
+{
+    if (!steering) {
+        state->x = x;
+        state->y = y;
+        state->checked = elapsed;
+        state->asideUntil = 0;
+        return 0.0f;
+    }
+    if (state->asideUntil) {
+        if (elapsed < state->asideUntil)
+            return state->side * PORT3DS_SCRIPT_ASIDE_DEGREES;
+        // Progress counts from the side-step's end
+        state->asideUntil = 0;
+        state->x = x;
+        state->y = y;
+        state->checked = elapsed;
+        return 0.0f;
+    }
+    if (elapsed - state->checked < PORT3DS_SCRIPT_STALL_MS)
+        return 0.0f;
+    float dx = x - state->x, dy = y - state->y;
+    bool stalled = dx * dx + dy * dy < PORT3DS_SCRIPT_STALL_METRES * PORT3DS_SCRIPT_STALL_METRES;
+    state->x = x;
+    state->y = y;
+    state->checked = elapsed;
+    if (!stalled)
+        return 0.0f;
+    // Left first, then alternate
+    state->side = state->side > 0 ? -1 : 1;
+    state->asideUntil = elapsed + PORT3DS_SCRIPT_ASIDE_MS;
+    return state->side * PORT3DS_SCRIPT_ASIDE_DEGREES;
+}
+
+void Port3dsInputScriptPace(bool vehicle, float speed, float ahead, bool stalled, Port3dsInputState *input)
+{
+    if (!vehicle)
+        return;
+    // A vehicle cannot step aside
+    if (stalled) {
+        input->buttons = PORT3DS_BUTTON_Y;
+        return;
+    }
+    if (speed > PORT3DS_SCRIPT_SPEED_MAX || ahead < PORT3DS_SCRIPT_COAST_GAP)
+        input->buttons &= ~PORT3DS_BUTTON_A;
+    if (ahead < PORT3DS_SCRIPT_BRAKE_GAP && speed > PORT3DS_SCRIPT_BRAKE_SPEED)
+        input->buttons |= PORT3DS_BUTTON_X;
 }
 
 bool Port3dsInputScriptArrived(const Port3dsScriptStep &step, float x, float y)

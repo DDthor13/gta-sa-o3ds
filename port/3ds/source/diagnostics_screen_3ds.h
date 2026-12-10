@@ -154,6 +154,9 @@ void PortDiagScreenTouch(int x, int y);
 void PortDiagScreenNextPage();
 // Every page to the log, as "screen" reports
 void PortDiagScreenLogPages();
+// task-6.86: an event line, events page shown
+// - drawn at once, for work before the game
+void PortDiagScreenNote(const char *text);
 #else
 static inline void PortDiagScreenInit() {}
 static inline void PortDiagScreenReset() {}
@@ -175,6 +178,7 @@ static inline void PortDiagScreenText(PortScreenText, const char *) {}
 static inline void PortDiagScreenTouch(int, int) {}
 static inline void PortDiagScreenNextPage() {}
 static inline void PortDiagScreenLogPages() {}
+static inline void PortDiagScreenNote(const char *) {}
 #endif
 
 #endif

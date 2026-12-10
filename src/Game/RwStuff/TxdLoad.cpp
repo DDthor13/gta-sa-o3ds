@@ -23,6 +23,7 @@
 #include "handy.h"
 #ifdef PLATFORM_3DS
 #include "stream_counters_3ds.h"
+#include "repeatable_3ds.h"
 #endif
 
 // The numbers left bare in this file (#4452): ConvertingTexturesScreen's layout on the 640 x 448 screen (the bar, the
@@ -243,7 +244,11 @@ RwTexDictionary *RwTexDictionaryGtaStreamReadSome(RwStream *pStream, RwTexDictio
 {
     RwStreamSkip(pStream, streamPosition - pStream->Type.memory.position);
     bool first = true;
-    while (numberTextures > 0 && (first || !deadlineUs || (RwInt32)(deadlineUs - PortStreamUs()) > 0))
+    // task-8.16: repeatable runs read one texture a call
+    // - superseded, deadline alone
+    // while (numberTextures > 0 && (first || !deadlineUs || (RwInt32)(deadlineUs - PortStreamUs()) > 0))
+    while (numberTextures > 0 &&
+           (first || !deadlineUs || (!PortRepeatable() && (RwInt32)(deadlineUs - PortStreamUs()) > 0)))
     {
         RwTexture *pTexture = RwTextureGtaStreamRead(pStream);
         if (!pTexture)

@@ -50,10 +50,16 @@ const char VEHICLE_FAR_WHEELS_MARKER[] = "sdmc:/3ds/gtasa/user/vehicle-far-wheel
 const char VEHICLE_WHEELS_APART_MARKER[] = "sdmc:/3ds/gtasa/user/vehicle-wheels-apart";
 // task-6.49: texture and streaming caps, MiB
 const char MEMORY_CAPS_FILE[] = "sdmc:/3ds/gtasa/user/memory-caps";
+// task-6.86: ETC1 encoder benchmark before the game
+const char ETC1_BENCH_MARKER[] = "sdmc:/3ds/gtasa/user/etc1-bench";
+// task-8.16: fixed seeds and frame step
+const char REPEATABLE_MARKER[] = "sdmc:/3ds/gtasa/user/repeatable";
 // task-6.34: CD-order, unbounded streaming for comparison
 const char STREAM_LEGACY_MARKER[] = "sdmc:/3ds/gtasa/user/stream-legacy";
 // task-6.70: every node timed for the draw cost
 const char DRAW_COST_WHOLE_MARKER[] = "sdmc:/3ds/gtasa/user/draw-cost-whole";
+// task-6.84: start as if no texture cache
+const char TEXCACHE_OFF_MARKER[] = "sdmc:/3ds/gtasa/user/texcache-off";
 const size_t MAX_CACHED_DIRECTORIES = 64;
 const size_t MAX_CACHED_DIRECTORY_ENTRIES = 2048;
 const size_t MAX_CACHED_PATH_LENGTH = 1024;
@@ -328,6 +334,12 @@ bool PortTestDrawCostWholeRequested()
     return access(DRAW_COST_WHOLE_MARKER, F_OK) == 0;
 }
 
+// task-6.84: every texture through the decoder
+bool PortTestTexCacheOffRequested()
+{
+    return access(TEXCACHE_OFF_MARKER, F_OK) == 0;
+}
+
 bool PortTestCore0Requested()
 {
     return access(CORE0_ONLY_MARKER, F_OK) == 0;
@@ -358,6 +370,11 @@ bool PortTestGrassGroupedRequested()
     return access(GRASS_GROUPED_MARKER, F_OK) == 0;
 }
 
+bool PortTestEtc1BenchRequested()
+{
+    return access(ETC1_BENCH_MARKER, F_OK) == 0;
+}
+
 bool PortTestVehicleFarWheelsRequested()
 {
     return access(VEHICLE_FAR_WHEELS_MARKER, F_OK) == 0;
@@ -371,6 +388,12 @@ bool PortTestVehicleWheelsApartRequested()
 bool PortTestGrassKeptRequested()
 {
     return access(GRASS_KEPT_MARKER, F_OK) == 0;
+}
+
+// task-8.16: fixed seeds and frame step
+bool PortTestRepeatableRequested()
+{
+    return access(REPEATABLE_MARKER, F_OK) == 0;
 }
 
 // task-8.7: bytes read, -1 when absent

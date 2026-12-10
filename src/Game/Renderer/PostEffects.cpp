@@ -1,4 +1,7 @@
 #include "PostEffects.h"
+#ifdef PLATFORM_3DS
+#include "repeatable_3ds.h"
+#endif
 #include "../RwStuff/handy.h"
 #include "../RwStuff/lights.h"
 #include "../RwStuff/setup.h"
@@ -1854,6 +1857,16 @@ void CPostEffects::ColourFilter(RwRGBA col1, RwRGBA col2)
     RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
 }
 
+// task-8.16: wall clock, fixed in repeatable runs
+static time_t GrainClock()
+{
+#ifdef PLATFORM_3DS
+    if (PortRepeatable())
+        return 0;
+#endif
+    return time(NULL);
+}
+
 // PC's grain, where Android's is empty: m_pGrainRaster, refilled with noise when update is set, tiled over the screen
 void CPostEffects::Grain(int32 strengthMask, bool update)
 {
@@ -1863,7 +1876,14 @@ void CPostEffects::Grain(int32 strengthMask, bool update)
     {
         RwUInt8 *pPixels = RwRasterLock(m_pGrainRaster, 0, rwRASTERLOCKWRITE);
         RwUInt32 count = 0;
-        srand((unsigned int)(time(NULL) + CTimer::GetTimeInMilliseconds()));
+#ifdef PLATFORM_3DS
+        // task-8.16: no count kept between updates
+        if (PortRepeatable())
+            grainSeed = 0;
+#endif
+        // task-8.16: superseded, wall clock
+        // srand((unsigned int)(time(NULL) + CTimer::GetTimeInMilliseconds()));
+        srand((unsigned int)(GrainClock() + CTimer::GetTimeInMilliseconds()));
         srand(CTimer::GetCurrentTimeInMilleseconds());
         for (Int32 i = 0; i < GRAIN_RASTER_SIZE * GRAIN_RASTER_SIZE * GRAIN_PIXEL_BYTES; i += GRAIN_PIXEL_BYTES)
         {
@@ -1871,7 +1891,9 @@ void CPostEffects::Grain(int32 strengthMask, bool update)
             {
                 count = 0;
                 grainSeed++;
-                srand((unsigned int)(time(NULL) + grainSeed + CTimer::GetTimeInMilliseconds()));
+                // task-8.16: superseded, wall clock
+                // srand((unsigned int)(time(NULL) + grainSeed + CTimer::GetTimeInMilliseconds()));
+                srand((unsigned int)(GrainClock() + grainSeed + CTimer::GetTimeInMilliseconds()));
             }
             pPixels[i] = pPixels[i + 1] = pPixels[i + 2] = pPixels[i + 3] = rand();
         }

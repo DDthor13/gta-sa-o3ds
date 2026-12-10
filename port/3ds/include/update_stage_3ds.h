@@ -67,6 +67,11 @@ enum PortUpdateStage {
     PORT_UPDATE_VIS_LOD,
     // Empty part per timed decision: one switch pair's cost
     PORT_UPDATE_VIS_EMPTY,
+    // task-6.74: inside the occlusion test, sampled
+    // Area and behind tests of one occluder
+    PORT_UPDATE_VIS_OCC_AREA,
+    // Bounding-box corner path of one occluder
+    PORT_UPDATE_VIS_OCC_CORNERS,
     PORT_UPDATE_STAGES
 };
 
@@ -95,6 +100,10 @@ enum PortUpdateTally {
     PORT_UPDATE_COUNT_VIS_LOD_DECISIONS,
     // LOD render list entries
     PORT_UPDATE_COUNT_VIS_LOD_LIST,
+    // task-6.75: frames with the occluders' inputs unchanged
+    // - and of those, frames that reused the active set
+    PORT_UPDATE_COUNT_VIS_VIEW_SAME,
+    PORT_UPDATE_COUNT_VIS_VIEW_REUSED,
     PORT_UPDATE_COUNTS
 };
 

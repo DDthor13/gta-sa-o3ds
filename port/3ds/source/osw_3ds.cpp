@@ -26,6 +26,7 @@
 #include "persistence_3ds.h"
 #include "render_3ds.h"
 #include "stream_counters_3ds.h"
+#include "repeatable_3ds.h"
 #include "Audio/AudioEngine.h"
 #include "Audio/AEStreamingChannel.h"
 #include "Animation/CutsceneMgr.h"
@@ -35,6 +36,7 @@
 #include "Core/Camera.h"
 #include "Core/Clock.h"
 #include "Core/FileMgr.h"
+#include "Core/General.h"
 #include "Core/Game.h"
 #include "Core/Main.h"
 #include "Core/Pad.h"
@@ -87,10 +89,14 @@ bool PortTestGrassKeptRequested();
 bool PortTestStreamLegacyRequested();
 // task-6.70: untimed nodes timed whole
 bool PortTestDrawCostWholeRequested();
+bool PortTestRepeatableRequested();
 int PortReadDrawDistanceFile(char *text, unsigned size);
 int PortReadVehicleLodFile(char *text, unsigned size);
 bool PortTestVehicleFarWheelsRequested();
 bool PortTestVehicleWheelsApartRequested();
+// task-6.86: ETC1 encoder benchmark
+bool PortTestEtc1BenchRequested();
+void PortEtc1Bench();
 bool PortTestDrawCitro3dRequested();
 bool PortTestDrawCompareRequested();
 void PortRenderSetDirectDraws(bool enabled);
@@ -131,6 +137,16 @@ bool testInputActive;
 uint32 testInputLast;
 uint32 testInputClock;
 int testInputStep;
+// task-7.12: stall check and its last logged side-step
+Port3dsSteerState testSteer;
+unsigned testAsideLogged;
+// task-7.15: clock and weather the script holds
+// - set by a time or weather step, until the next one
+bool testClockHeld;
+int testClockHours;
+int testClockMinutes;
+bool testWeatherHeld;
+int testWeatherType;
 // task-6.46: draw-compare windows after control
 // - settle, then frozen windows at intervals
 // - window: one settling frame, then CCDDCCDD
@@ -147,6 +163,10 @@ u64 testInputQuietSince;
 // Requests idle this long count as loaded
 const u64 WARP_QUIET_MS = 1000;
 const u64 WARP_TIMEOUT_MS = 30000;
+// task-8.16: snap waiting for streaming, frozen frames left
+const Port3dsScriptStep *testSnap;
+int testSnapFreeze;
+const int SNAP_FREEZE_FRAMES = 150;
 
 struct NativeButton
 {
@@ -391,6 +411,34 @@ void TestInputLoad()
     testInputLoaded = true;
 }
 
+// task-7.12: metres to traffic in the lane
+// - vehicles and peds ahead of the body
+// - within half a lane either side
+// - the player and the ridden vehicle skipped
+float TestInputAhead(CPhysical *body)
+{
+    const float RANGE = 25.0f;
+    const float HALF_LANE = 2.0f;
+    const Int16 MAX_FOUND = 16;
+    CEntity *found[MAX_FOUND];
+    Int16 count = 0;
+    CVector position = body->GetPosition();
+    CWorld::FindObjectsInRange(position, RANGE, true, &count, MAX_FOUND, found, false, true, true, false, false);
+    float heading = body->GetHeading();
+    float forwardX = -sinf(heading), forwardY = cosf(heading);
+    float nearest = RANGE;
+    for (int i = 0; i < count; i++) {
+        if (found[i] == body || found[i] == FindPlayerPed())
+            continue;
+        CVector offset = found[i]->GetPosition() - position;
+        float along = offset.x * forwardX + offset.y * forwardY;
+        float across = offset.x * forwardY - offset.y * forwardX;
+        if (along > 0.0f && along < nearest && fabsf(across) < HALF_LANE)
+            nearest = along;
+    }
+    return nearest;
+}
+
 // One line per step, before its input
 // - position, heading and speed of the player or vehicle
 // - camera heading, pad state of the last frame
@@ -456,11 +504,32 @@ void TestInputApply(Port3dsInputState *input)
     else
         *input = testInput.steps[step].input;
     // task-7.11: steering steps follow the player
-    if (step >= 0 && testInput.steps[step].steer && body) {
-        CVector forward = TheCamera.GetForward();
-        Port3dsInputScriptSteer(testInput.steps[step], position.x, position.y, body->GetHeading() * 180.0f / PI,
-                                atan2f(-forward.x, forward.y) * 180.0f / PI, vehicle != NULL, input);
+    // task-7.12: superseded, without pace or side-steps
+    // if (step >= 0 && testInput.steps[step].steer && body) {
+    //     CVector forward = TheCamera.GetForward();
+    //     Port3dsInputScriptSteer(testInput.steps[step], position.x, position.y, body->GetHeading() * 180.0f / PI,
+    //                             atan2f(-forward.x, forward.y) * 180.0f / PI, vehicle != NULL, input);
+    // }
+    bool steering = step >= 0 && testInput.steps[step].steer && body;
+    float aside = Port3dsInputScriptAside(&testSteer, steering, position.x, position.y, elapsed);
+    if (!steering)
+        return;
+    // task-7.12: one line per side-step
+    if (aside != 0.0f && testSteer.asideUntil != testAsideLogged) {
+        testAsideLogged = testSteer.asideUntil;
+        char detail[96];
+        snprintf(detail, sizeof(detail), "t=%u pos=%.1f,%.1f side=%s veh=%d", elapsed, position.x, position.y,
+                 aside > 0.0f ? "left" : "right", vehicle ? (int)vehicle->GetModelIndex() : -1);
+        PortDiagEvent("test input: aside", detail);
     }
+    // On foot it steps aside; a vehicle is left
+    CVector forward = TheCamera.GetForward();
+    Port3dsInputScriptSteer(testInput.steps[step], position.x, position.y, body->GetHeading() * 180.0f / PI,
+                            atan2f(-forward.x, forward.y) * 180.0f / PI, vehicle != NULL, input,
+                            vehicle ? 0.0f : aside);
+    if (vehicle)
+        Port3dsInputScriptPace(true, body->m_vecMoveSpeed.Magnitude() * 50.0f, TestInputAhead(body), aside != 0.0f,
+                               input);
 }
 
 // task-7.13: player heading in degrees, camera behind
@@ -472,6 +541,12 @@ void TestInputLook(CPlayerPed *ped, float degrees)
     ped->SetHeading(heading);
     ped->UpdateRwMatrix();
     TheCamera.SetCameraDirectlyBehindForFollowPed_CamOnAString();
+}
+
+// task-8.16: game clock in repeatable runs
+u64 TestInputNow()
+{
+    return PortRepeatable() ? (u64)CTimer::GetCurrentTimeInPauseMode() : osGetTime();
 }
 
 // task-7.13: place the player as mission scripts do
@@ -487,7 +562,9 @@ void TestInputWarp(CPlayerPed *ped, const Port3dsScriptStep &step)
     // The locked cities would raise four stars
     CWanted::SetMaximumWantedLevel(WANTED_CLEAN);
     float x = (float)step.args[0], y = (float)step.args[1];
-    u64 start = osGetTime();
+    // task-8.16: superseded, wall clock
+    // u64 start = osGetTime();
+    u64 start = TestInputNow();
     CTimer::Stop();
     CStreaming::LoadSceneCollision(CVector(x, y, 0.0f));
     bool ground = false;
@@ -501,18 +578,52 @@ void TestInputWarp(CPlayerPed *ped, const Port3dsScriptStep &step)
     CStreaming::LoadScene(CVector(x, y, z));
     CTimer::Update();
     testInputHold = true;
-    testInputHoldStart = osGetTime();
+    // task-8.16: superseded, wall clock
+    // testInputHoldStart = osGetTime();
+    testInputHoldStart = TestInputNow();
     testInputQuietSince = 0;
     snprintf(detail, sizeof(detail), "%.0f,%.0f,%.1f ground=%d scene=%llums requests=%d", x, y, z, ground ? 1 : 0,
              (unsigned long long)(testInputHoldStart - start), (int)CStreaming::GetNumberModelsRequested());
     PortDiagEvent("test input: warp", detail);
 }
 
+// task-8.16: snap line and counters, as a step logs them
+void TestInputSnapReport(const Port3dsScriptStep &step)
+{
+    char detail[160];
+    if (strcmp(step.label, "-") != 0) {
+        size_t used = (size_t)snprintf(detail, sizeof(detail), "%s clock=%02d:%02d weather=%d/%d far=%.0f", step.label,
+                                       CClock::GetGameClockHours(), CClock::GetGameClockMinutes(),
+                                       CWeather::OldWeatherType, CWeather::NewWeatherType, CTimeCycle::GetFarClip());
+        // want: clock/weather the script holds, - for none
+        if (used < sizeof(detail)) {
+            char clock[8] = "-";
+            char weather[8] = "-";
+            if (testClockHeld)
+                snprintf(clock, sizeof(clock), "%02d:%02d", testClockHours, testClockMinutes);
+            if (testWeatherHeld)
+                snprintf(weather, sizeof(weather), "%d", testWeatherType);
+            snprintf(detail + used, sizeof(detail) - used, " want=%s/%s", clock, weather);
+        }
+        PortDiagEvent("test input: snap", detail);
+    }
+    PortCountersSnap(step.label);
+    // task-6.62: linear memory at the snap
+    if (strcmp(step.label, "-") != 0)
+        PortRenderLinearSnap(step.label);
+}
+
 // task-7.13: run a command step, release a loaded warp
 void TestInputCommandUpdate()
 {
-    char detail[128];
+    char detail[160];
     CPlayerPed *ped = FindPlayerPed();
+    // task-7.15: the game's own changes do not stay
+    if (testClockHeld &&
+        (CClock::GetGameClockHours() != testClockHours || CClock::GetGameClockMinutes() != testClockMinutes))
+        CClock::SetGameClock(testClockHours, testClockMinutes, 0);
+    if (testWeatherHeld)
+        CWeather::ForceWeatherNow(testWeatherType);
     if (testInputCommand >= 0 && ped) {
         const Port3dsScriptStep &step = testInput.steps[testInputCommand];
         testInputCommand = -1;
@@ -524,22 +635,53 @@ void TestInputCommandUpdate()
             TestInputLook(ped, (float)step.args[0]);
             break;
         case PORT3DS_SCRIPT_SNAP:
-            if (strcmp(step.label, "-") != 0) {
-                snprintf(detail, sizeof(detail), "%s clock=%02d:%02d weather=%d/%d far=%.0f", step.label,
-                         CClock::GetGameClockHours(), CClock::GetGameClockMinutes(), CWeather::OldWeatherType,
-                         CWeather::NewWeatherType, CTimeCycle::GetFarClip());
-                PortDiagEvent("test input: snap", detail);
+            // task-8.16: a labelled snap waits for streaming, then freezes
+            if (PortRepeatable() && strcmp(step.label, "-") != 0) {
+                testSnap = &step;
+                testInputHold = true;
+                testInputHoldStart = TestInputNow();
+                testInputQuietSince = 0;
+                break;
             }
-            PortCountersSnap(step.label);
-            // task-6.62: linear memory at the snap
-            if (strcmp(step.label, "-") != 0)
-                PortRenderLinearSnap(step.label);
+            // task-8.16: superseded, shared report
+            // if (strcmp(step.label, "-") != 0) {
+            //     // task-7.15: superseded, no stated values
+            //     // snprintf(detail, sizeof(detail), "%s clock=%02d:%02d weather=%d/%d far=%.0f", step.label,
+            //     //          CClock::GetGameClockHours(), CClock::GetGameClockMinutes(), CWeather::OldWeatherType,
+            //     //          CWeather::NewWeatherType, CTimeCycle::GetFarClip());
+            //     size_t used = (size_t)snprintf(detail, sizeof(detail), "%s clock=%02d:%02d weather=%d/%d far=%.0f",
+            //                                    step.label, CClock::GetGameClockHours(), CClock::GetGameClockMinutes(),
+            //                                    CWeather::OldWeatherType, CWeather::NewWeatherType,
+            //                                    CTimeCycle::GetFarClip());
+            //     // want: clock/weather the script holds, - for none
+            //     if (used < sizeof(detail)) {
+            //         char clock[8] = "-";
+            //         char weather[8] = "-";
+            //         if (testClockHeld)
+            //             snprintf(clock, sizeof(clock), "%02d:%02d", testClockHours, testClockMinutes);
+            //         if (testWeatherHeld)
+            //             snprintf(weather, sizeof(weather), "%d", testWeatherType);
+            //         snprintf(detail + used, sizeof(detail) - used, " want=%s/%s", clock, weather);
+            //     }
+            //     PortDiagEvent("test input: snap", detail);
+            // }
+            // PortCountersSnap(step.label);
+            // // task-6.62: linear memory at the snap
+            // if (strcmp(step.label, "-") != 0)
+            //     PortRenderLinearSnap(step.label);
+            TestInputSnapReport(step);
             break;
         case PORT3DS_SCRIPT_TIME:
             CClock::SetGameClock(step.args[0], step.args[1], 0);
+            // task-7.15: held from here
+            testClockHeld = true;
+            testClockHours = step.args[0];
+            testClockMinutes = step.args[1];
             break;
         case PORT3DS_SCRIPT_WEATHER:
             CWeather::ForceWeatherNow(step.args[0]);
+            testWeatherHeld = true;
+            testWeatherType = step.args[0];
             break;
         case PORT3DS_SCRIPT_VEHICLE_LOD:
             PortVehicleLodSet(step.args[0] / 1000.0f);
@@ -557,7 +699,19 @@ void TestInputCommandUpdate()
     }
     if (!testInputHold)
         return;
-    u64 now = osGetTime();
+    // task-8.16: superseded, wall clock
+    // u64 now = osGetTime();
+    u64 now = TestInputNow();
+    // task-8.16: frozen snap, the game resumes after the frames
+    if (testSnapFreeze) {
+        // task-8.16: same random state every frozen frame
+        CGeneral::SetRandomSeed(PortRepeatableSeed(1));
+        if (--testSnapFreeze == 0) {
+            CTimer::m_CodePause = false;
+            testInputHold = false;
+        }
+        return;
+    }
     int requests = CStreaming::GetNumberModelsRequested();
     if (requests)
         testInputQuietSince = 0;
@@ -566,6 +720,14 @@ void TestInputCommandUpdate()
     bool loaded = testInputQuietSince && now - testInputQuietSince >= WARP_QUIET_MS;
     if (!loaded && now - testInputHoldStart < WARP_TIMEOUT_MS)
         return;
+    // task-8.16: snap logs when quiet, then freezes the game
+    if (testSnap) {
+        TestInputSnapReport(*testSnap);
+        testSnap = NULL;
+        CTimer::m_CodePause = true;
+        testSnapFreeze = SNAP_FREEZE_FRAMES;
+        return;
+    }
     testInputHold = false;
     snprintf(detail, sizeof(detail), "%s after %llums requests=%d", loaded ? "loaded" : "timed out",
              (unsigned long long)(now - testInputHoldStart), requests);
@@ -965,6 +1127,11 @@ int main(int, char **)
         PortDiagEvent("startup failed", "data directory");
         return 1;
     }
+    // task-6.86: encoder benchmark, then the game
+    if (PortTestEtc1BenchRequested()) {
+        PortDiagEvent("test switch", "etc1 bench");
+        PortEtc1Bench();
+    }
     bool testNewGame = PortTestNewGameRequested();
     if (testNewGame)
         PortDiagEvent("test switch", "new game");
@@ -1018,6 +1185,11 @@ int main(int, char **)
     if (drawCostWhole)
         PortDiagEvent("test switch", "draw cost whole");
     PortCountersSetWholeNodes(drawCostWhole);
+    // task-8.16: fixed seeds, frame step and streaming
+    bool repeatable = PortTestRepeatableRequested();
+    if (repeatable)
+        PortDiagEvent("test switch", "repeatable");
+    PortRepeatableSet(repeatable);
     // task-8.7: optional draw distance scale
     char drawDistanceFile[32];
     bool drawDistanceFound = PortReadDrawDistanceFile(drawDistanceFile, sizeof(drawDistanceFile)) >= 0;

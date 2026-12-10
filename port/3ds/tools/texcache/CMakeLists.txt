@@ -10,6 +10,8 @@ endif()
 add_library(gtasa_texcache STATIC
   ${ROOT}/port/3ds/texcache/texcache_convert.cpp
   ${ROOT}/port/3ds/texcache/texcache_pack.cpp
+  ${ROOT}/port/3ds/texcache/etc1_fast.cpp
+  ${ROOT}/port/3ds/texcache/geocache.cpp
   ${ROOT}/thirdparty/rg_etc1/rg_etc1.cpp)
 set_property(TARGET gtasa_texcache PROPERTY CXX_STANDARD 98)
 target_compile_options(gtasa_texcache PRIVATE -ffp-contract=off)
@@ -24,3 +26,9 @@ target_link_libraries(gtasa_texcache_host PUBLIC gtasa_texcache Threads::Threads
 add_executable(texcache-convert texcache_main.cpp)
 set_property(TARGET texcache-convert PROPERTY CXX_STANDARD 17)
 target_link_libraries(texcache-convert PRIVATE gtasa_texcache_host)
+
+# task-6.86: ETC1 encoders compared on PC textures
+add_executable(etc1-bench etc1_bench.cpp)
+set_property(TARGET etc1-bench PROPERTY CXX_STANDARD 17)
+target_include_directories(etc1-bench PRIVATE ${ROOT}/thirdparty/rg_etc1)
+target_link_libraries(etc1-bench PRIVATE gtasa_texcache_host)
