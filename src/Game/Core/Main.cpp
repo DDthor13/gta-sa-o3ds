@@ -1020,6 +1020,10 @@ void Idle(void *param)
 
         PORT_UPDATE(PORT_UPDATE_PRERENDER, CRenderer::PreRender());
         PORT_UPDATE(PORT_UPDATE_PRERENDER, CWorld::ProcessPedsAfterPreRender());
+#ifdef PLATFORM_3DS
+        // task-6.109: after the last bone write
+        PORT_UPDATE_PART(PORT_UPDATE_SHADOW_SYNC, CWorld::PortSyncPedRoots());
+#endif
 
         // task-6.92: superseded, without the shadow parts
         // PORT_UPDATE(PORT_UPDATE_SHADOWS, g_realTimeShadowMan.Update());

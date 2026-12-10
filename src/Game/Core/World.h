@@ -256,6 +256,8 @@ public:
     static bool PortIsLineOfSightClear(CEntity *&pBlocker, const CVector &vecStart, const CVector &vecEnd,
                                        bool bCheckBuildings, bool bCheckVehicles, bool bCheckPeds, bool bCheckObjects,
                                        bool bCheckDummies, bool bSeeThroughStuff, bool bIgnoreSomeObjectsForCamera);
+    // task-6.109: ped roots synced without their bones
+    static void PortSyncPedRoots();
 #endif
     static void SetAllCarsCanBeDamaged(bool DmgeFlag);
     static void ExtinguishAllCarFiresInArea(CVector Centre, float Radius);
