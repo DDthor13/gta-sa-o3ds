@@ -13,6 +13,7 @@
 #ifdef PLATFORM_3DS
 // task-6.92: update parts
 #include "update_stage_3ds.h"
+#include "fx_fill_3ds.h"
 #else
 #define PORT_UPDATE_PART_COUNT(count)
 #endif
@@ -135,6 +136,9 @@ void FxManager_c::Update(RwCamera *camPtr, float deltaTime)
 
 void FxManager_c::Render(RwCamera *camPtr, bool8 doHeatHaze)
 {
+#ifdef PLATFORM_3DS
+    PortFxFillBeginFrame();
+#endif
     float brightness = 1.0f;
 
     brightness = 1.0f - cbrGetDayNightBalanceParam();

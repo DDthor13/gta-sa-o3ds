@@ -1,11 +1,14 @@
 // Particle screen-fill totals
 #include "fx_fill_3ds.h"
 
+#include <string.h>
+
 namespace {
 
-unsigned fxParticles;
-float fxScreens;
-float fxLargest;
+PortFxFillTotals fxTotals;
+float fxFrameDrawn;
+int fxCap;
+int fxBudget;
 
 }  // namespace
 
@@ -23,23 +26,66 @@ float PortFxQuadScreens(float halfWidth, float halfHeight, float depth, float vi
     return horizontal * vertical;
 }
 
-void PortFxFillAdd(float screens)
+void PortFxFillSetCap(int percent)
 {
-    fxParticles++;
-    fxScreens += screens;
-    if (screens > fxLargest)
-        fxLargest = screens;
+    fxCap = percent < 0 ? 0 : percent > 100 ? 100 : percent;
 }
 
-void PortFxFillFrame(unsigned *particles, float *screens, float *largest)
+void PortFxFillSetBudget(int tenths)
 {
-    if (particles)
-        *particles = fxParticles;
-    if (screens)
-        *screens = fxScreens;
-    if (largest)
-        *largest = fxLargest;
-    fxParticles = 0;
-    fxScreens = 0.0f;
-    fxLargest = 0.0f;
+    fxBudget = tenths < 0 ? 0 : tenths;
 }
+
+void PortFxFillBeginFrame()
+{
+    fxFrameDrawn = 0.0f;
+}
+
+bool PortFxFillTake(float screens)
+{
+    fxTotals.particles++;
+    fxTotals.screens += screens;
+    if (screens > fxTotals.largest)
+        fxTotals.largest = screens;
+    int sizeClass = screens < 1.0f / 16.0f ? 0 : screens < 1.0f / 4.0f ? 1 : screens < 1.0f / 2.0f ? 2 : 3;
+    fxTotals.sizeParticles[sizeClass]++;
+    fxTotals.sizeScreens[sizeClass] += screens;
+
+    if (fxCap && screens > fxCap / 100.0f)
+        return false;
+    if (fxBudget && fxFrameDrawn >= fxBudget / 10.0f)
+        return false;
+    fxTotals.drawnParticles++;
+    fxTotals.drawnScreens += screens;
+    fxFrameDrawn += screens;
+    return true;
+}
+
+// task-6.119: superseded
+// void PortFxFillAdd(float screens)
+// {
+//     fxParticles++;
+//     fxScreens += screens;
+//     if (screens > fxLargest)
+//         fxLargest = screens;
+// }
+
+void PortFxFillWindow(PortFxFillTotals *totals)
+{
+    *totals = fxTotals;
+    memset(&fxTotals, 0, sizeof(fxTotals));
+}
+
+// task-6.119: superseded
+// void PortFxFillFrame(unsigned *particles, float *screens, float *largest)
+// {
+//     if (particles)
+//         *particles = fxParticles;
+//     if (screens)
+//         *screens = fxScreens;
+//     if (largest)
+//         *largest = fxLargest;
+//     fxParticles = 0;
+//     fxScreens = 0.0f;
+//     fxLargest = 0.0f;
+// }

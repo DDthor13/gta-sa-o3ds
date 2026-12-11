@@ -18,6 +18,7 @@
 #include "draw_distance_3ds.h"
 #include "draw_passes_3ds.h"
 #include "fs_objects_3ds.h"
+#include "fx_fill_3ds.h"
 #include "vertex_path_3ds.h"
 #include "view_aspect_3ds.h"
 #include "gamma_3ds.h"
@@ -1018,6 +1019,16 @@ void TestInputCommandUpdate()
             break;
         case PORT3DS_SCRIPT_BURN:
             TestInputBurnStart(step);
+            break;
+        case PORT3DS_SCRIPT_FX_CAP:
+            PortFxFillSetCap(step.args[0]);
+            snprintf(detail, sizeof(detail), "fxcap %d", step.args[0]);
+            PortDiagEvent("test input", detail);
+            break;
+        case PORT3DS_SCRIPT_FX_BUDGET:
+            PortFxFillSetBudget(step.args[0]);
+            snprintf(detail, sizeof(detail), "fxbudget %d", step.args[0]);
+            PortDiagEvent("test input", detail);
             break;
         case PORT3DS_SCRIPT_LOOK:
             TestInputLook(ped, (float)step.args[0]);

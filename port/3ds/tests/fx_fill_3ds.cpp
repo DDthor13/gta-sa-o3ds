@@ -28,36 +28,83 @@ static void CheckQuads()
     CHECK(PortFxQuadScreens(1.0f, 1.0f, 10.0f, 0.0f, 0.3f) == 0.0f);
 }
 
-static void CheckFrameTotals()
+static void ResetFill()
 {
-    PortFxFillFrame(NULL, NULL, NULL);
-    PortFxFillAdd(0.5f);
-    PortFxFillAdd(0.25f);
-    PortFxFillAdd(1.0f);
+    PortFxFillSetCap(0);
+    PortFxFillSetBudget(0);
+    PortFxFillBeginFrame();
+    PortFxFillTotals totals;
+    PortFxFillWindow(&totals);
+}
 
-    unsigned particles = 0;
-    float screens = 0.0f;
-    float largest = 0.0f;
-    PortFxFillFrame(&particles, &screens, &largest);
-    CHECK(particles == 3);
-    CHECK(Near(screens, 1.75f));
-    CHECK(largest == 1.0f);
+static void CheckWindowTotals()
+{
+    ResetFill();
+    CHECK(PortFxFillTake(0.5f));
+    CHECK(PortFxFillTake(0.25f));
+    CHECK(PortFxFillTake(1.0f));
+    CHECK(PortFxFillTake(0.01f));
 
-    particles = 99;
-    screens = largest = 99.0f;
-    PortFxFillFrame(&particles, &screens, &largest);
-    CHECK(particles == 0 && screens == 0.0f && largest == 0.0f);
+    PortFxFillTotals totals;
+    PortFxFillWindow(&totals);
+    CHECK(totals.particles == 4);
+    CHECK(Near(totals.screens, 1.76f));
+    CHECK(totals.largest == 1.0f);
+    CHECK(totals.drawnParticles == 4);
+    CHECK(Near(totals.drawnScreens, 1.76f));
+    CHECK(totals.sizeParticles[0] == 1 && Near(totals.sizeScreens[0], 0.01f));
+    CHECK(totals.sizeParticles[1] == 0 && totals.sizeScreens[1] == 0.0f);
+    CHECK(totals.sizeParticles[2] == 1 && Near(totals.sizeScreens[2], 0.25f));
+    CHECK(totals.sizeParticles[3] == 2 && Near(totals.sizeScreens[3], 1.5f));
 
-    PortFxFillAdd(0.5f);
-    PortFxFillFrame(NULL, NULL, NULL);
-    PortFxFillFrame(&particles, &screens, &largest);
-    CHECK(particles == 0 && screens == 0.0f && largest == 0.0f);
+    PortFxFillWindow(&totals);
+    CHECK(totals.particles == 0 && totals.screens == 0.0f && totals.largest == 0.0f);
+    CHECK(totals.drawnParticles == 0 && totals.drawnScreens == 0.0f);
+    for (int i = 0; i < 4; i++)
+        CHECK(totals.sizeParticles[i] == 0 && totals.sizeScreens[i] == 0.0f);
+}
+
+static void CheckCap()
+{
+    ResetFill();
+    PortFxFillSetCap(30);
+    CHECK(!PortFxFillTake(0.5f));
+    CHECK(PortFxFillTake(0.25f));
+    CHECK(!PortFxFillTake(1.0f));
+    CHECK(PortFxFillTake(0.01f));
+
+    PortFxFillTotals totals;
+    PortFxFillWindow(&totals);
+    CHECK(totals.drawnParticles == 2);
+    CHECK(Near(totals.drawnScreens, 0.26f));
+}
+
+static void CheckBudget()
+{
+    ResetFill();
+    PortFxFillSetBudget(5);
+    PortFxFillBeginFrame();
+    CHECK(PortFxFillTake(0.3f));
+    CHECK(PortFxFillTake(0.3f));
+    CHECK(!PortFxFillTake(0.3f));
+    CHECK(!PortFxFillTake(0.01f));
+    PortFxFillBeginFrame();
+    CHECK(PortFxFillTake(0.3f));
+
+    PortFxFillSetCap(0);
+    PortFxFillSetBudget(0);
+    CHECK(PortFxFillTake(0.5f));
+    CHECK(PortFxFillTake(0.25f));
+    CHECK(PortFxFillTake(1.0f));
+    CHECK(PortFxFillTake(0.01f));
 }
 
 int main()
 {
     CheckQuads();
-    CheckFrameTotals();
+    CheckWindowTotals();
+    CheckCap();
+    CheckBudget();
     if (failures)
         return 1;
     printf("fx fill ok\n");

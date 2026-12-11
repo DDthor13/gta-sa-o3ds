@@ -646,7 +646,12 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
         CVector toParticle = CVector(prtPos) - TheCamera.GetPosition();
         float depth = DotProduct(toParticle, TheCamera.GetForward());
         const RwV2d *viewWindow = RwCameraGetViewWindow(camPtr);
-        PortFxFillAdd(PortFxQuadScreens(halfWidth, halfHeight, depth, viewWindow->x, viewWindow->y));
+        float screens = PortFxQuadScreens(halfWidth, halfHeight, depth, viewWindow->x, viewWindow->y);
+        if (!PortFxFillTake(screens))
+        {
+            prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
+            continue;
+        }
 #endif
 
         RenderAddTri(prtPos.x + top.x + left.x, prtPos.y + top.y + left.y, prtPos.z + top.z + left.z,

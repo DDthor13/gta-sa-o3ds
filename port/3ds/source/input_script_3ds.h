@@ -24,6 +24,10 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_WARP,
     // task-6.119: burn X Y Z H SPEED: burning level flight
     PORT3DS_SCRIPT_BURN,
+    // fxcap PERCENT: skip particles above this fraction
+    PORT3DS_SCRIPT_FX_CAP,
+    // fxbudget TENTHS: limit each frame's drawn fill
+    PORT3DS_SCRIPT_FX_BUDGET,
     // look H: player heading, camera behind
     PORT3DS_SCRIPT_LOOK,
     // snap LABEL: counters since the last snap

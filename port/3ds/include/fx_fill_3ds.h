@@ -1,9 +1,23 @@
 #ifndef GTASA_3DS_FX_FILL_H
 #define GTASA_3DS_FX_FILL_H
 
+struct PortFxFillTotals
+{
+    unsigned particles;
+    float screens;
+    float largest;
+    unsigned drawnParticles;
+    float drawnScreens;
+    unsigned sizeParticles[4];
+    float sizeScreens[4];
+};
+
 // Particle screen-fill totals
 float PortFxQuadScreens(float halfWidth, float halfHeight, float depth, float viewWindowX, float viewWindowY);
-void PortFxFillAdd(float screens);
-void PortFxFillFrame(unsigned *particles, float *screens, float *largest);
+void PortFxFillSetCap(int percent);
+void PortFxFillSetBudget(int tenths);
+void PortFxFillBeginFrame();
+bool PortFxFillTake(float screens);
+void PortFxFillWindow(PortFxFillTotals *totals);
 
 #endif
