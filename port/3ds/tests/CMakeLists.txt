@@ -155,6 +155,11 @@ target_compile_features(gpu_release_3ds_test PRIVATE cxx_std_98)
 target_include_directories(gpu_release_3ds_test PRIVATE ../source)
 add_test(NAME gpu_release_3ds COMMAND gpu_release_3ds_test)
 
+add_executable(gpu_writer_3ds_test gpu_writer_3ds.cpp)
+target_compile_features(gpu_writer_3ds_test PRIVATE cxx_std_98)
+target_include_directories(gpu_writer_3ds_test PRIVATE ../source)
+add_test(NAME gpu_writer_3ds COMMAND gpu_writer_3ds_test)
+
 add_executable(gamma_3ds_test gamma_3ds.cpp)
 target_compile_features(gamma_3ds_test PRIVATE cxx_std_98)
 target_include_directories(gamma_3ds_test PRIVATE ../source)

@@ -25,6 +25,7 @@
 #include "draw_passes_3ds.h"
 #include "gamma_3ds.h"
 #include "gpu_release_3ds.h"
+#include "gpu_writer_3ds.h"
 #include "memory_3ds.h"
 #include "pipeline_3ds.h"
 #include "raster_texels_3ds.h"
@@ -673,11 +674,12 @@ struct DrawSubmitted {
     int repeats;
 };
 DrawSubmitted submitted;
+PortGpuWriter mainWriter = {&gpuCmdBuf, &gpuCmdBufOffset, &gpuCmdBufSize, GX_RESERVED_WORDS};
 
 // Room for words, keeping the frame-end reserve
 bool DirectRoom(u32 words)
 {
-    if (gpuCmdBufOffset + words + GX_RESERVED_WORDS <= gpuCmdBufSize)
+    if (PortGpuRoom(mainWriter, words))
         return true;
     direct.lost = true;
     return false;
@@ -686,24 +688,14 @@ bool DirectRoom(u32 words)
 // One register write, masked bytes
 inline void Emit(u32 reg, u32 mask, u32 value)
 {
-    u32 *out = gpuCmdBuf + gpuCmdBufOffset;
-    out[0] = value;
-    out[1] = GPUCMD_HEADER(0, mask, reg);
-    gpuCmdBufOffset += 2;
+    PortGpuEmit(mainWriter, reg, mask, value);
 }
 
 // Values to one register, or consecutive ones
 // - as GPUCMD_Add: pad when count is even
 void EmitWrites(u32 reg, bool incremental, const u32 *values, u32 count)
 {
-    u32 *out = gpuCmdBuf + gpuCmdBufOffset;
-    out[0] = values[0];
-    out[1] = GPUCMD_HEADER(incremental ? 1 : 0, 0xF, reg) | ((count - 1) << 20);
-    memcpy(out + 2, values + 1, (count - 1) * sizeof(u32));
-    u32 used = count + 1;
-    if (!(count & 1))
-        out[used++] = 0;
-    gpuCmdBufOffset += used;
+    PortGpuEmitWrites(mainWriter, reg, incremental, values, count);
 }
 
 // Float uniforms id onward, w z y x order
@@ -1426,7 +1418,7 @@ void BeginCostFrame()
 void BeginDirectFrame()
 {
     // Layout check: C3D_FrameBegin set this buffer
-    if (!direct.refused && (!(__C3D_Context.flags & BIT(0)) || __C3D_Context.cmdBuf != gpuCmdBuf)) {
+    if (!direct.refused && (!(__C3D_Context.flags & BIT(0)) || __C3D_Context.cmdBuf != *mainWriter.buffer)) {
         direct.refused = true;
         PortDiagFailure("direct draws", "citro3d context layout", 0);
     }
@@ -4091,7 +4083,7 @@ void PortRenderPartTail(int point)
     if (point != PORT_PART_BEFORE_2D && (colourFilter.pending || !PortSkinJobsDrawnDone()))
         return;
     FlushColourFilter();
-    if (gpuCmdBufOffset < PARTS_TAIL_MIN_WORDS)
+    if (*mainWriter.offset < PARTS_TAIL_MIN_WORDS)
         return;
     SendPart(queue);
     parts.tailSent |= 1u << point;
@@ -4652,7 +4644,7 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     bool timing = PortCountersTiming();
     unsigned long long stage = timing ? PortCountersNow() : 0;
     // task-6.46: the draw's GX words start here
-    u32 commandStart = gpuCmdBufOffset;
+    u32 commandStart = *mainWriter.offset;
     if (!PortRenderWorldReady() || !mesh.vertices || !mesh.indices || !mesh.numIndices) {
         PortRenderRejectMesh("world draw outside frame");
         return false;
@@ -4810,7 +4802,7 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     }
     if (timing) {
         PortCountersStage(PORT_STAGE_SUBMIT, stage);
-        PortCountersDrawCommands(gpuCmdBuf + commandStart, gpuCmdBufOffset - commandStart);
+        PortCountersDrawCommands(*mainWriter.buffer + commandStart, *mainWriter.offset - commandStart);
     }
     // task-6.46: no atomic geometry: primitives
     if (mesh.drawClass == PORT_DRAW_IM3D || mesh.drawClass == PORT_DRAW_SECTOR)
