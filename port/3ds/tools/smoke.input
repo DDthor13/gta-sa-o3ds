@@ -4,6 +4,7 @@
 0 name smoke
 1      -
 5      traffic 0
+7      fxcap 0
 10     weather 1
 20     time 12:00
 30     burn 2800 -2950 150 90 40

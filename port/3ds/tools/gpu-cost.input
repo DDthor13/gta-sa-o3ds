@@ -13,6 +13,7 @@
 0 name gpucost
 1      -
 10     parts 0
+15     fxcap 0
 20     weather 1   # start street, facing south
 30     time 12:00
 40     warp 2267 -1171 180

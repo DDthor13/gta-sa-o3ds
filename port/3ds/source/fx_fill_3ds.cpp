@@ -10,7 +10,10 @@ namespace {
 // Windows: 0 periodic report, 1 snap
 PortFxFillTotals fxTotals[2];
 float fxFrameDrawn;
-int fxCap;
+// task-6.128: superseded, cut off
+// int fxCap;
+// decision-29: skip above a quarter
+int fxCap = 25;
 int fxBudget;
 
 }  // namespace
