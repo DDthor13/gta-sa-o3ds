@@ -37,6 +37,7 @@
 #include "texcache_reader_3ds.h"
 #include "vertex_path_3ds.h"
 #include "view_aspect_3ds.h"
+#include "world_layout_3ds.h"
 #include "visibility_3ds.h"
 
 extern "C" {
@@ -285,6 +286,13 @@ struct SceneStats {
     // Colour filter multiply quads drawn
     unsigned filterQuads;
 };
+// task-6.126: the main context's last direct frame
+struct ComponentStats {
+    unsigned fourDraws;
+    unsigned fourVertices;
+    unsigned fiveDraws;
+    unsigned fiveVertices;
+};
 
 std::map<RwRaster *, RasterData> rasterData;
 // task-6.110: owned rasters' data by pointer hash
@@ -414,6 +422,8 @@ struct DirectState {
     bool refused;
     // A write found no command space
     bool lost;
+    // task-6.126: the GPU's world component layout
+    bool four;
     // Buffer registers hold the world layout
     bool bufferValid;
     const void *vertexBuffer;
@@ -537,6 +547,7 @@ const u32 WORLD_BUFFER_CONFIG = (sizeof(PortWorldVertex) << 16) | (5u << 28);
 // - cull: 0 as drawn, 1 back faces, 2 none
 // - clip: every world vertex outside the view
 // - percent: of each draw's indices drawn
+// task-6.126: four: fixed normal where unused
 struct VertexPathSwitches {
     int attributes;
     int fields;
@@ -547,14 +558,15 @@ struct VertexPathSwitches {
     int cull;
     bool clip;
     int percent;
+    bool four;
 };
 // task-6.124: superseded
 // const VertexPathSwitches VERTEX_PATH_START = {5, false, false, 16, false, 0, false, 100};
-const VertexPathSwitches VERTEX_PATH_START = {5, 0, false, false, 16, false, 0, false, 100};
+const VertexPathSwitches VERTEX_PATH_START = {5, 0, false, false, 16, false, 0, false, 100, true};
 VertexPathSwitches vpath = VERTEX_PATH_START;
 VertexPathSwitches vpathWanted = VERTEX_PATH_START;
 // Bytes of the first n PortWorldVertex fields
-const u32 FIELD_BYTES[6] = {0, 12, 20, 24, 28, 32};
+const u32 FIELD_BYTES[6] = {0, 12, 16, 24, 28, 32};
 // task-6.124: position always comes from the buffer
 bool WorldFieldLoaded(int field)
 {
@@ -653,6 +665,8 @@ struct DirectGeometry {
     int repeats;
     bool narrow;
     bool unitOff;
+    // task-6.126: four loaded components, fixed normal
+    bool four;
 };
 // task-6.27: PC colour filter as one multiply
 // - PC: frame + copy*c1*a1 + copy*c2*a2
@@ -785,6 +799,7 @@ struct RenderContext {
     unsigned frameDrawCount;
     PathFigures pathFigures;
     DrawSubmitted submitted;
+    ComponentStats components;
 };
 RenderContext mainContext = {
     {&gpuCmdBuf, &gpuCmdBufOffset, &gpuCmdBufSize, GX_RESERVED_WORDS, NULL, NULL, false},
@@ -1099,6 +1114,9 @@ void SetStencil(RenderContext &c, bool enable, GPU_TESTFUNC function, int refere
     }
 }
 
+// task-6.126: defined with the world attributes
+void WriteDirectComponents(RenderContext &c, bool four);
+
 // Direct writes from here; citro3d's pending state first
 void EnterDirect(RenderContext &c)
 {
@@ -1111,6 +1129,8 @@ void EnterDirect(RenderContext &c)
         openLogged = true;
     }
     C3Di_UpdateContext();
+    // task-6.126: citro3d installed five components
+    c.direct.four = false;
     // task-8.64: citro3d finished moving the position
     PortGpuOpen(c.writer);
     c.direct.active = true;
@@ -1127,6 +1147,9 @@ void ExitDirect(RenderContext &c)
 {
     if (!c.direct.active)
         return;
+    // task-6.126: restore citro3d's five before publishing
+    if (c.direct.four && DirectRoom(c, 14))
+        WriteDirectComponents(c, false);
     // task-8.64: publish before citro3d takes over
     PortGpuCommit(c.writer);
     // task-8.65: leaving direct breaks recording
@@ -1407,7 +1430,10 @@ const VertexCopy *CopyVertices(const PortWorldVertex *source, RwUInt16 maxIndex,
 // - buffer base fixed: only buffer 0's offset changes
 bool WriteDirect(RenderContext &c, const PortWorldMesh &mesh, const DirectGeometry &geometry)
 {
-    if (c.direct.lost || !DirectRoom(c, 80 + 32 * (geometry.repeats - 1)))
+    // task-6.126: superseded, room for four components
+    // if (c.direct.lost || !DirectRoom(c, 80 + 32 * (geometry.repeats - 1)))
+    //     return false;
+    if (c.direct.lost || !DirectRoom(c, 94 + 32 * (geometry.repeats - 1)))
         return false;
     // As C3D_DrawElements: nothing below the base
     if (geometry.indexAddress < BUFFER_BASE)
@@ -1428,6 +1454,9 @@ bool WriteDirect(RenderContext &c, const PortWorldMesh &mesh, const DirectGeomet
     //     direct.vertexBuffer = mesh.vertices;
     //     PortCountersChange(PORT_CHANGE_BUFFER);
     // }
+    // task-6.126: formats, fixed normal and buffer layout
+    if (geometry.four != c.direct.four)
+        WriteDirectComponents(c, geometry.four);
     if (!c.direct.bufferValid) {
         u32 buffers[36] = {0};
         buffers[0] = geometry.vertexAddress - BUFFER_BASE;
@@ -1534,8 +1563,17 @@ bool WriteDirect(RenderContext &c, const PortWorldMesh &mesh, const DirectGeomet
     c.pathFigures.indices += (unsigned long long)geometry.drawn * geometry.repeats * (geometry.narrow ? 1 : 2);
     c.pathFigures.arenaDraws += geometry.indices != mesh.indices;
     c.direct.drawn = true;
-    if (c.main)
+    if (c.main) {
+        // task-6.126: last frame's component figures
+        if (geometry.four) {
+            c.components.fourDraws++;
+            c.components.fourVertices += mesh.numVertices;
+        } else {
+            c.components.fiveDraws++;
+            c.components.fiveVertices += mesh.numVertices;
+        }
         PortCountersDirectDraw();
+    }
     return true;
 }
 
@@ -1648,7 +1686,8 @@ void BeginCostFrame(RenderContext &c)
     //                want.clip != vpath.clip || want.percent != vpath.percent;
     bool changed = want.attributes != vpath.attributes || want.fields != vpath.fields || want.pack != vpath.pack ||
                    want.vram != vpath.vram || want.indexBits != vpath.indexBits || want.lists != vpath.lists ||
-                   want.cull != vpath.cull || want.clip != vpath.clip || want.percent != vpath.percent;
+                   want.cull != vpath.cull || want.clip != vpath.clip || want.percent != vpath.percent ||
+                   want.four != vpath.four;
     if (changed)
         LogPathFigures(c);
     // task-6.124: superseded
@@ -2332,9 +2371,9 @@ void SetIm2DAttributes()
 // task-6.112: the attr step keeps the first n
 // task-6.124: fields selects them instead
 // - the rest fixed: no UV, white, front normal
-void SetWorldAttributes()
+// task-6.126: build current, four or five attributes
+void BuildWorldAttributes(C3D_AttrInfo *attributes, bool four, bool diagnostic)
 {
-    C3D_AttrInfo *attributes = C3D_GetAttrInfo();
     AttrInfo_Init(attributes);
     // task-6.112: superseded, all five loaded
     // AttrInfo_AddLoader(attributes, 0, GPU_FLOAT, 3);
@@ -2342,26 +2381,60 @@ void SetWorldAttributes()
     // AttrInfo_AddLoader(attributes, 1, GPU_UNSIGNED_BYTE, 4);
     // AttrInfo_AddLoader(attributes, 4, GPU_UNSIGNED_BYTE, 4);
     // AttrInfo_AddLoader(attributes, 3, GPU_BYTE, 4);
-    static const int REGISTERS[5] = {0, 2, 1, 4, 3};
-    static const GPU_FORMATS FORMATS[5] = {GPU_FLOAT, GPU_FLOAT, GPU_UNSIGNED_BYTE, GPU_UNSIGNED_BYTE, GPU_BYTE};
-    static const int SIZES[5] = {3, 2, 4, 4, 4};
+    static const int REGISTERS[5] = {0, 3, 2, 1, 4};
+    static const GPU_FORMATS FORMATS[5] = {GPU_FLOAT, GPU_BYTE, GPU_FLOAT, GPU_UNSIGNED_BYTE, GPU_UNSIGNED_BYTE};
+    static const int SIZES[5] = {3, 4, 2, 4, 4};
     static const float FIXED[5][4] = {
         {0.0f, 0.0f, 0.0f, 1.0f},
+        {0.0f, 0.0f, 127.0f, 0.0f},
         {0.0f, 0.0f, 0.0f, 0.0f},
         {255.0f, 255.0f, 255.0f, 255.0f},
         {255.0f, 255.0f, 255.0f, 255.0f},
-        {0.0f, 0.0f, 127.0f, 0.0f},
     };
     for (int i = 0; i < 5; i++) {
-        // task-6.124: superseded
-        // if (i < vpath.attributes) {
-        if (WorldFieldLoaded(i)) {
-            AttrInfo_AddLoader(attributes, REGISTERS[i], FORMATS[i], SIZES[i]);
+        // task-6.126: superseded, direct layouts are fixed
+        // if (WorldFieldLoaded(i)) {
+        bool loaded = diagnostic ? WorldFieldLoaded(i) : !four || i != 1;
+        if (loaded) {
+            int size = four && i == 0 ? 4 : SIZES[i];
+            AttrInfo_AddLoader(attributes, REGISTERS[i], FORMATS[i], size);
             continue;
         }
         int id = AttrInfo_AddFixed(attributes, REGISTERS[i]);
-        C3D_FixedAttribSet(id, FIXED[i][0], FIXED[i][1], FIXED[i][2], FIXED[i][3]);
+        if (diagnostic)
+            C3D_FixedAttribSet(id, FIXED[i][0], FIXED[i][1], FIXED[i][2], FIXED[i][3]);
     }
+}
+
+void SetWorldAttributes()
+{
+    BuildWorldAttributes(C3D_GetAttrInfo(), false, true);
+}
+
+// task-6.126: change direct world components and layout
+void WriteDirectComponents(RenderContext &c, bool four)
+{
+    static C3D_AttrInfo layouts[2];
+    static u32 fixedNormal[3];
+    static bool ready;
+    if (!ready) {
+        BuildWorldAttributes(&layouts[0], false, false);
+        BuildWorldAttributes(&layouts[1], true, false);
+        const u32 values[4] = {f32tof24(0.0f), f32tof24(0.0f), f32tof24(127.0f), f32tof24(0.0f)};
+        PortWorldPackFixed(values, fixedNormal);
+        ready = true;
+    }
+    const C3D_AttrInfo &layout = layouts[four ? 1 : 0];
+    EmitWrites(c, GPUREG_ATTRIBBUFFERS_FORMAT_LOW, true, layout.flags, 2);
+    if (four) {
+        Emit(c, GPUREG_FIXEDATTRIB_INDEX, 0xF, 1);
+        EmitWrites(c, GPUREG_FIXEDATTRIB_DATA0, true, fixedNormal, 3);
+    }
+    u32 buffer[2];
+    PortWorldComponentLayout(four, &buffer[0], &buffer[1]);
+    EmitWrites(c, GPUREG_ATTRIBBUFFER0_CONFIG1, true, buffer, 2);
+    c.direct.four = four;
+    c.direct.bufferStride = sizeof(PortWorldVertex);
 }
 
 int WorldUniform(const char *name)
@@ -4058,13 +4131,15 @@ void ReportScene(RenderContext &c)
     char detail[256];
     snprintf(detail, sizeof(detail),
              "scene draws=%u vertices=%u indices=%u white=%u rejected=%u offscreen=%u gx=%lu geometry=%lu/%lu "
-             "transient=%lu frameUs=%lu degraded=%u texLinear=%u fog=%d/%d/%08lx camtex=%u filter=%u",
+             "transient=%lu frameUs=%lu degraded=%u texLinear=%u fog=%d/%d/%08lx camtex=%u filter=%u "
+             "four=%u/%u five=%u/%u",
              c.sceneTotals.draws / sceneFrames, c.sceneTotals.vertices / sceneFrames, c.sceneTotals.indices / sceneFrames,
              c.sceneTotals.whiteDraws / sceneFrames, c.sceneTotals.rejected, c.sceneTotals.offscreen / sceneFrames,
              (unsigned long)(C3D_GetCmdBufUsage() * GX_COMMAND_BUFFER_BYTES), (unsigned long)geometryBytes,
              (unsigned long)geometryPeak, (unsigned long)transientPeak, frameUs, usage.degradedTextures,
              textureLinearFails, (int)c.view.fogStart, (int)c.view.farPlane, (unsigned long)c.state.fogColor,
-             c.sceneTotals.cameraTextureDraws / sceneFrames, c.sceneTotals.filterQuads / sceneFrames);
+             c.sceneTotals.cameraTextureDraws / sceneFrames, c.sceneTotals.filterQuads / sceneFrames,
+             c.components.fourDraws, c.components.fourVertices, c.components.fiveDraws, c.components.fiveVertices);
     // task-6.29: periodic, batched
     PortDiagReport("renderer", detail);
     // task-6.69: types received; strips, fans drawn as lists
@@ -4168,6 +4243,10 @@ bool PortRenderSetVertexPath(int part, int value)
             return false;
         want.percent = value;
         return true;
+    case PORT_VPATH_FOUR:
+        // task-6.126: fixed normal where unused
+        want.four = flag ? value != 0 : want.four;
+        return flag;
     default:
         return false;
     }
@@ -4863,6 +4942,9 @@ struct ResolvedDraw {
     bool plain;
 };
 
+// task-6.126: four requires every other default
+bool DefaultVertexPath();
+
 // task-8.65: resolve one plain direct draw
 ResolvedDraw ResolveDraw(RenderContext &c, const PortWorldMesh &mesh, const DrawTexture &texture, bool grass)
 {
@@ -4901,7 +4983,11 @@ ResolvedDraw ResolveDraw(RenderContext &c, const PortWorldMesh &mesh, const Draw
     draw.geometry.repeats = vpath.percent == 200 ? 2 : 1;
     draw.geometry.vertexAddress = osConvertVirtToPhys(mesh.vertices);
     draw.geometry.indexAddress = osConvertVirtToPhys(mesh.indices);
+    // task-6.126: plain world, no directionals or rows
+    draw.geometry.four = draw.plain && !grass && !draw.directionals && !mesh.rows && DefaultVertexPath();
     WorldBufferLayout(sizeof(PortWorldVertex), &draw.geometry.permutation, &draw.geometry.config);
+    if (draw.geometry.four)
+        PortWorldComponentLayout(true, &draw.geometry.permutation, &draw.geometry.config);
     draw.geometry.fetchedBytes = WorldFetchedBytes();
     draw.geometry.unitOff = gpuCost.unitOff;
     return draw;
@@ -4980,7 +5066,7 @@ bool DefaultVertexPath()
            vpath.pack == VERTEX_PATH_START.pack && vpath.vram == VERTEX_PATH_START.vram &&
            vpath.indexBits == VERTEX_PATH_START.indexBits && vpath.lists == VERTEX_PATH_START.lists &&
            vpath.cull == VERTEX_PATH_START.cull && vpath.clip == VERTEX_PATH_START.clip &&
-           vpath.percent == VERTEX_PATH_START.percent;
+           vpath.percent == VERTEX_PATH_START.percent && vpath.four == VERTEX_PATH_START.four;
 }
 
 // task-8.65: reset the independent replay context
@@ -5896,6 +5982,8 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         transientUsed = 0;
         frameMeshBytes = 0;
         memset(&mainContext.frameStats, 0, sizeof(mainContext.frameStats));
+        // task-6.126: direct component counts restart
+        memset(&mainContext.components, 0, sizeof(mainContext.components));
         mainContext.debugDrawCount = 0;
         mainContext.colourFilter.pending = false;
         memset(&mainContext.debugFilter, 0, sizeof(mainContext.debugFilter));

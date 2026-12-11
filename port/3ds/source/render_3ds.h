@@ -16,14 +16,14 @@ const int PORT_MAX_DIRECTIONALS = 8;
 // One vertex of world.v.pica, 32 bytes
 struct PortWorldVertex {
     float position[3];
+    // Normal times 127, w unused
+    RwInt8 normal[4];
     float texCoord[2];
     // Prelit or day colour
     RwRGBA color;
     // Night colour, day when absent
     // - car pipeline: packed second UV (task-6.24)
     RwRGBA night;
-    // Normal times 127, w unused
-    RwInt8 normal[4];
 };
 
 // Lights for one object, RenderWare D3D9 terms
@@ -66,6 +66,8 @@ struct PortWorldMesh {
     RwReal surfaceDiffuse;
     bool lit;
     bool directionals;
+    // task-6.126: nonzero normal w selects matrix rows
+    bool rows;
     bool vertexAlpha;
     // task-6.78: grass program, normal w as bend weight
     // - bend: world x and y offset per weight unit

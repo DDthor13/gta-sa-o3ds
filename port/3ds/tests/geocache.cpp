@@ -284,7 +284,7 @@ void TestVersions()
         int reason;
     } cases[] = {
         {8, GeoCache::CONTAINER_MAJOR + 1, GeoCache::REASON_CONTAINER_VERSION},
-        {16, GeoCache::CONVERTER_MAJOR + 1, GeoCache::REASON_CONVERTER_VERSION},
+        {16, GeoCache::CONVERTER_MAJOR - 1, GeoCache::REASON_CONVERTER_VERSION},
         {18, GeoCache::CONVERTER_MINOR + 1, GeoCache::REASON_CONVERTER_VERSION},
         {20, GeoCache::CONVERTER_PATCH + 1, GeoCache::REASON_CONVERTER_VERSION},
         {14, 64, GeoCache::REASON_LAYOUT},

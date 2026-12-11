@@ -18,7 +18,7 @@ const uint16_t CONTAINER_MINOR = 0;
 const uint16_t CONTAINER_PATCH = 0;
 // Converter: vertex layout, shader inputs, groups, code
 // - another version discards the whole file
-const uint16_t CONVERTER_MAJOR = 1;
+const uint16_t CONVERTER_MAJOR = 2;
 const uint16_t CONVERTER_MINOR = 0;
 const uint16_t CONVERTER_PATCH = 0;
 

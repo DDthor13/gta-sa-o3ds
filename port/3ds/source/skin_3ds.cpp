@@ -850,7 +850,13 @@ bool Matches(const PortWorldVertex *reference, const PortWorldVertex *out, RwInt
 {
     bool same = true;
     for (RwInt32 i = 0; i < count; i++) {
-        if (memcmp(&reference[i], &out[i], offsetof(PortWorldVertex, normal)) != 0)
+        // task-6.126: superseded, normal follows position
+        // if (memcmp(&reference[i], &out[i], offsetof(PortWorldVertex, normal)) != 0)
+        //     same = false;
+        if (memcmp(reference[i].position, out[i].position, sizeof(reference[i].position)) != 0 ||
+            memcmp(reference[i].texCoord, out[i].texCoord, sizeof(reference[i].texCoord)) != 0 ||
+            memcmp(&reference[i].color, &out[i].color, sizeof(reference[i].color)) != 0 ||
+            memcmp(&reference[i].night, &out[i].night, sizeof(reference[i].night)) != 0)
             same = false;
         bool off = false;
         for (int k = 0; k < 4; k++) {

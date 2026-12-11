@@ -42,7 +42,8 @@ const char *const passNames[PORT_PASSES] = {"far", "alpha", "grass", "fx", "fog"
 // task-6.112: vpath step names, in PortVertexPath order
 // task-6.124: superseded
 // const char *const vertexPathNames[PORT_VPATHS] = {"attr", "pack", "vram", "index", "list", "cull", "clip", "tris"};
-const char *const vertexPathNames[PORT_VPATHS] = {"attr", "fields", "pack", "vram", "index", "list", "cull", "clip", "tris"};
+const char *const vertexPathNames[PORT_VPATHS] = {"attr", "fields", "pack", "vram", "index", "list", "cull", "clip", "tris",
+                                                  "four"};
 
 struct CommandName
 {
