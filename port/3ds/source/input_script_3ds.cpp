@@ -52,7 +52,8 @@ struct CommandName
 };
 
 const CommandName commandNames[] = {
-    {"warp", PORT3DS_SCRIPT_WARP}, {"burn", PORT3DS_SCRIPT_BURN}, {"fxcap", PORT3DS_SCRIPT_FX_CAP},
+    {"warp", PORT3DS_SCRIPT_WARP}, {"burn", PORT3DS_SCRIPT_BURN}, {"damage", PORT3DS_SCRIPT_DAMAGE},
+    {"fxcap", PORT3DS_SCRIPT_FX_CAP},
     {"fxbudget", PORT3DS_SCRIPT_FX_BUDGET}, {"look", PORT3DS_SCRIPT_LOOK},
     {"snap", PORT3DS_SCRIPT_SNAP}, {"name", PORT3DS_SCRIPT_NAME},
     {"time", PORT3DS_SCRIPT_TIME}, {"weather", PORT3DS_SCRIPT_WEATHER}, {"vlod", PORT3DS_SCRIPT_VEHICLE_LOD},
@@ -200,6 +201,14 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             !ParseNumber(fields[2], -HEIGHT_MAX, HEIGHT_MAX, &value[2]) ||
             !ParseNumber(fields[3], -HEADING_MAX, HEADING_MAX, &value[3]) ||
             !ParseNumber(fields[4], 1, SWEEP_SPEED_MAX, &value[4]))
+            return false;
+        break;
+    // task-6.128: speed and health bounds
+    case PORT3DS_SCRIPT_DAMAGE:
+        if (count != 5 || !ParseNumber(fields[0], -MAP_MAX, MAP_MAX, &value[0]) ||
+            !ParseNumber(fields[1], -MAP_MAX, MAP_MAX, &value[1]) ||
+            !ParseNumber(fields[2], -HEADING_MAX, HEADING_MAX, &value[2]) ||
+            !ParseNumber(fields[3], 0, 40, &value[3]) || !ParseNumber(fields[4], 1, 1000, &value[4]))
             return false;
         break;
     case PORT3DS_SCRIPT_FX_CAP:

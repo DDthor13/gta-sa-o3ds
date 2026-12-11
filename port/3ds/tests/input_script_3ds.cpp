@@ -324,6 +324,28 @@ static void CheckBurn()
     CHECK(Port3dsParseInputScript("0 burn 1 2 3 4 61\n", &script) == 1);
 }
 
+// task-6.128: damaged car parser cases
+static void CheckDamage()
+{
+    CHECK(Port3dsParseInputScript("0 damage 2050 1340 180 15 640\n10 DAMAGE -4000 4000 -360 0 1\n"
+                                  "20 damage 4000 -4000 360 40 1000\n",
+                                  &script) == 0);
+    CHECK(script.count == 3);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_DAMAGE && script.steps[0].args[0] == 2050 &&
+          script.steps[0].args[1] == 1340 && script.steps[0].args[2] == 180 && script.steps[0].args[3] == 15 &&
+          script.steps[0].args[4] == 640);
+    CHECK(script.steps[1].args[0] == -4000 && script.steps[1].args[1] == 4000 && script.steps[1].args[2] == -360 &&
+          script.steps[1].args[3] == 0 && script.steps[1].args[4] == 1);
+    CHECK(script.steps[2].args[3] == 40 && script.steps[2].args[4] == 1000);
+    CHECK(Port3dsParseInputScript("0 damage 1 2 3 4\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 damage 1 2 3 4 5 6\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 damage 1 2 361 4 5\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 damage 1 2 3 -1 5\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 damage 1 2 3 41 5\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 damage 1 2 3 4 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 damage 1 2 3 4 1001\n", &script) == 1);
+}
+
 // task-6.119: particle fill cut steps
 static void CheckFxCuts()
 {
@@ -610,6 +632,7 @@ int main()
     CheckCommands();
     CheckName();
     CheckBurn();
+    CheckDamage();
     CheckFxCuts();
     CheckSweep();
     CheckVehicleLod();

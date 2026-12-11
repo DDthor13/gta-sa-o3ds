@@ -1,0 +1,114 @@
+# Car damage stages (TASK-6.128): an Admiral on the Las Venturas Strip's
+# straight southbound road, in the normal follow camera. Standing and driving
+# passes visit health 1000, 640, 520, 400, 280 and 240. Each health has two
+# windows, with no particle cut and then a 25 percent screen-size cut.
+#
+# Each window: damage, fxcap after 10 ms, snap - after 2.5 s, the labelled
+# snap after 3 s, then 0.5 s before the next window. The first damage step
+# gets 12 s to load the scene. Below 250 health the engine burns without the
+# car exploding. Labels are stHEALTH.cutN and drHEALTH.cutN.
+#
+# Emulator: --hold 300. The script quits at about 156 s.
+0      name dmgsmk
+1      traffic 0
+5      weather 1
+10     time 12:00
+20     draw fx 1
+30     fxbudget 0
+40     damage 2050 1340 180 0 1000
+12040  fxcap 0
+14540  snap -
+17540  snap st1000.cut0
+18040  damage 2050 1340 180 0 1000
+18050  fxcap 25
+20550  snap -
+23550  snap st1000.cut25
+24050  damage 2050 1340 180 0 640
+24060  fxcap 0
+26560  snap -
+29560  snap st640.cut0
+30060  damage 2050 1340 180 0 640
+30070  fxcap 25
+32570  snap -
+35570  snap st640.cut25
+36070  damage 2050 1340 180 0 520
+36080  fxcap 0
+38580  snap -
+41580  snap st520.cut0
+42080  damage 2050 1340 180 0 520
+42090  fxcap 25
+44590  snap -
+47590  snap st520.cut25
+48090  damage 2050 1340 180 0 400
+48100  fxcap 0
+50600  snap -
+53600  snap st400.cut0
+54100  damage 2050 1340 180 0 400
+54110  fxcap 25
+56610  snap -
+59610  snap st400.cut25
+60110  damage 2050 1340 180 0 280
+60120  fxcap 0
+62620  snap -
+65620  snap st280.cut0
+66120  damage 2050 1340 180 0 280
+66130  fxcap 25
+68630  snap -
+71630  snap st280.cut25
+72130  damage 2050 1340 180 0 240
+72140  fxcap 0
+74640  snap -
+77640  snap st240.cut0
+78140  damage 2050 1340 180 0 240
+78150  fxcap 25
+80650  snap -
+83650  snap st240.cut25
+84150  damage 2050 1340 180 15 1000
+84160  fxcap 0
+86660  snap -
+89660  snap dr1000.cut0
+90160  damage 2050 1340 180 15 1000
+90170  fxcap 25
+92670  snap -
+95670  snap dr1000.cut25
+96170  damage 2050 1340 180 15 640
+96180  fxcap 0
+98680  snap -
+101680 snap dr640.cut0
+102180 damage 2050 1340 180 15 640
+102190 fxcap 25
+104690 snap -
+107690 snap dr640.cut25
+108190 damage 2050 1340 180 15 520
+108200 fxcap 0
+110700 snap -
+113700 snap dr520.cut0
+114200 damage 2050 1340 180 15 520
+114210 fxcap 25
+116710 snap -
+119710 snap dr520.cut25
+120210 damage 2050 1340 180 15 400
+120220 fxcap 0
+122720 snap -
+125720 snap dr400.cut0
+126220 damage 2050 1340 180 15 400
+126230 fxcap 25
+128730 snap -
+131730 snap dr400.cut25
+132230 damage 2050 1340 180 15 280
+132240 fxcap 0
+134740 snap -
+137740 snap dr280.cut0
+138240 damage 2050 1340 180 15 280
+138250 fxcap 25
+140750 snap -
+143750 snap dr280.cut25
+144250 damage 2050 1340 180 15 240
+144260 fxcap 0
+146760 snap -
+149760 snap dr240.cut0
+150260 damage 2050 1340 180 15 240
+150270 fxcap 25
+152770 snap -
+155770 snap dr240.cut25
+156270 quit

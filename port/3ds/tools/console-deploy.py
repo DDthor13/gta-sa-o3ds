@@ -2542,8 +2542,9 @@ def read_script(path):
         fields = [field for field in re.split(rb"[ \t\r]+", line.split(b"#", 1)[0]) if field]
         if not fields:
             continue
-        if not low <= len(fields) <= high or (len(fields) > 6 and fields[1].lower() != b"burn"):
-            raise ConfigError(f"script line {number} has {len(fields)} fields; ordinary steps take 2 to 6, burn takes 7")
+        if not low <= len(fields) <= high or (len(fields) > 6 and fields[1].lower() not in (b"burn", b"damage")):
+            raise ConfigError(f"script line {number} has {len(fields)} fields; ordinary steps take 2 to 6, "
+                              "burn and damage take 7")
         if fields[1].lower() == b"fsprobe":
             raise ConfigError(f"script line {number} has 'fsprobe': the step froze the console and stays off it "
                               "until it logs each open")
