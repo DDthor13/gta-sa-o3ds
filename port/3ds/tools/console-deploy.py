@@ -19,8 +19,9 @@ usage: console-deploy.py [options] COMMAND ...
   server-log --out DIR         save the file server's own log lines into DIR
   install [--put LOCAL]        install the CIA on the card (upload it first)
   launch                       start the installed home-menu title
-  session --out DIR            one test session: place switches and script, start the
-                               title, wait for the server, fetch logs, clean up, summarise
+  session --out DIR            one test session: place switches and script, start the title,
+            --keep-open        leave the script unchanged instead of appending quit;
+                               wait for the server, fetch logs, clean up, summarise
 
 The console address is never stored. --url (or CONSOLE_DEPLOY_URL) names the
 server, --proxy (or CONSOLE_DEPLOY_PROXY) an optional HTTP proxy that is used
@@ -67,7 +68,9 @@ session places the files named by --set and --script, starts the title
 server to leave and to return (--leave-wait, --return-wait), fetches the logs,
 decides from the log state at the start whether a new session ran, removes
 the files it placed and prints the session summary, beside an emulator run
-with --against. A file that was on the card before the session stays.
+with --against. Unless --keep-open is given, a script without quit gets one
+appended on the card 2000 ms after its last step; the local file is unchanged.
+A file that was on the card before the session stays.
 
 Exit status: 0 done, 1 failed, 2 refused for missing or invalid configuration.
 """
@@ -3131,6 +3134,23 @@ class Judgement:
     start: bool
 
 
+def session_script(data, keep_open):
+    # task-8.67: append quit two seconds after the last step
+    if keep_open:
+        return data, None
+    last = 0
+    for line in data.split(b"\n"):
+        fields = [field for field in re.split(rb"[ \t\r]+", line.split(b"#", 1)[0]) if field]
+        if not fields:
+            continue
+        if fields[1].lower() == b"quit":
+            return data, None
+        last = int(fields[0])
+    when = last + 2000
+    newline = b"" if not data or data.endswith(b"\n") else b"\n"
+    return data + newline + f"{when} quit\n".encode(), when
+
+
 def session_files(options):
     # (name, bytes) in placement order, and the script's steps
     chosen = {}
@@ -3146,6 +3166,10 @@ def session_files(options):
     steps = 0
     if options.script is not None:
         data, steps = read_script(options.script)
+        data, quit_time = session_script(data, options.keep_open)
+        if quit_time is not None:
+            steps += 1
+            say(f"script: quit step appended at {quit_time} ms")
         chosen[SCRIPT_SWITCH] = data
         chosen.setdefault(SCRIPT_MARKER, b"")
     # marker last: armed only when the script is there
@@ -3833,7 +3857,11 @@ def add_session_options(session):
                          help="a switch for this session only, with its values as for switch set (repeatable, one "
                               "switch each); a file already on the card with the same content stays")
     session.add_argument("--script", type=Path, metavar="FILE",
-                         help=f"the scripted input for this session: places {SCRIPT_SWITCH} and {SCRIPT_MARKER}")
+                         help=f"the scripted input for this session: places {SCRIPT_SWITCH} and {SCRIPT_MARKER}; "
+                              "appends quit 2000 ms after the last step when missing")
+    # task-8.67: keep the session's script unchanged
+    session.add_argument("--keep-open", action="store_true",
+                         help="place --script unchanged, without appending a quit step")
     session.add_argument("--launch", action="store_true",
                          help="start the installed title through the file server; without it the 3dsx is started by "
                               "hand from the Homebrew Launcher")
@@ -3955,7 +3983,8 @@ def parse_args(argv):
     add_session_options(commands.add_parser(
         "session", parents=[common], help="run one console test session",
         description="Check the console, place the session's switches and script, start the title, wait for the "
-                    "file server to return, fetch the logs, remove what was placed and print the session summary."))
+                    "file server to return, fetch the logs, remove what was placed and print the session summary. "
+                    "A script without quit gets one appended unless --keep-open is given."))
     options = parser.parse_args(argv)
     if options.compare and not options.dry_run:
         parser.error("--compare needs --dry-run")

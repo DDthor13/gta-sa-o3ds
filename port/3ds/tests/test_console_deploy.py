@@ -4760,8 +4760,9 @@ class SessionCase(InstallCase):
            b"[1200] exit requested: Home\n")
     NEW = (b"[5000] startup: mode=cia\n[5001] build: 5ccd6f5e4 cia\n[6000] test switch: player control\n"
            b"[9000] exit requested: Home\n")
-    MEASURE = b"[5001] build: 5ccd6f5e4 cia\n[6000] test input: script loaded: 2 steps\n[7000] counters snap: label=a\n"
+    MEASURE = b"[5001] build: 5ccd6f5e4 cia\n[6000] test input: script loaded: 3 steps\n[7000] counters snap: label=a\n"
     SCRIPT = b"0 -\n10 A\n"
+    SESSION_SCRIPT = SCRIPT + b"2010 quit\n"
 
     def setUp(self):
         super().setUp()
@@ -4821,6 +4822,41 @@ class SessionCase(InstallCase):
 
 
 class SessionTests(SessionCase):
+    def placed_script(self, *arguments):
+        # task-8.67: bytes and count prepared for the card
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            options = console_deploy.parse_args(["session", "--out", str(self.out), "--script", str(self.script),
+                                                *arguments])
+            files, steps = console_deploy.session_files(options)
+        return dict(files)[console_deploy.SCRIPT_SWITCH], steps, out.getvalue()
+
+    def test_a_session_script_without_quit_gets_one_two_seconds_later(self):
+        # task-8.67: only the card's copy changes
+        original = b"0 name run\n1500 A"
+        self.script.write_bytes(original)
+        data, steps, out = self.placed_script()
+        self.assertEqual(data, original + b"\n3500 quit\n")
+        self.assertEqual(steps, 3)
+        self.assertEqual(out, "script: quit step appended at 3500 ms\n")
+        self.assertEqual(self.script.read_bytes(), original)
+
+    def test_a_session_script_that_already_quits_is_unchanged(self):
+        # task-8.67: an existing quit needs no addition
+        original = b"0 -\n500 QUIT  # done"
+        self.script.write_bytes(original)
+        data, steps, out = self.placed_script()
+        self.assertEqual((data, steps, out), (original, 2, ""))
+        self.assertEqual(self.script.read_bytes(), original)
+
+    def test_keep_open_places_the_session_script_unchanged(self):
+        # task-8.67: keep-open suppresses the addition
+        original = b"0 -\n1500 A"
+        self.script.write_bytes(original)
+        data, steps, out = self.placed_script("--keep-open")
+        self.assertEqual((data, steps, out), (original, 2, ""))
+        self.assertEqual(self.script.read_bytes(), original)
+
     def test_a_launched_session_runs_the_sequence_and_ends_with_the_summary(self):
         self.game(measure=self.MEASURE)
         code, out, err = self.session("--launch", "--set", "etc1-bench", "--set", "memory-caps", "32", "32",
@@ -4828,8 +4864,8 @@ class SessionTests(SessionCase):
         self.assertEqual((code, err), (0, ""), out)
         # checks, placing, start, wait, return, logs, clean-up, summary
         marks = ["session: the console (read only)", "title 000400000F8A5A00: installed on sd",
-                 "etc1-bench: placed (0 bytes)", "memory-caps: placed (6 bytes)", "test-input: placed (9 bytes)",
-                 "test-new-game: placed (0 bytes)", "script: 2 steps placed", "launch: the console accepted",
+                 "etc1-bench: placed (0 bytes)", "memory-caps: placed (6 bytes)", "test-input: placed (19 bytes)",
+                 "test-new-game: placed (0 bytes)", "script: 3 steps placed", "launch: the console accepted",
                  "the file server stopped answering", "session: the file server left and came back",
                  "fetched  headless.log", "test-new-game: removed", "test-input: removed", "memory-caps: removed",
                  "etc1-bench: removed", "session: new session in", "-- Session --"]
@@ -5094,7 +5130,7 @@ class SessionTests(SessionCase):
         code, _, err = self.session("--launch", "--script", str(self.script))
         self.assertEqual(code, 1)
         self.assertIn("test-input is on the card with other content", err)
-        self.console.files[f"{self.user}/test-input"] = bytearray(self.SCRIPT)
+        self.console.files[f"{self.user}/test-input"] = bytearray(self.SESSION_SCRIPT)
         self.game(measure=self.MEASURE)
         code, out, _ = self.session("--launch", "--script", str(self.script))
         self.assertEqual(code, 0, out)
@@ -5718,11 +5754,12 @@ class SessionOptionTests(SessionCase):
         self.assertEqual(self.console.requests, [])
         self.assertFalse(self.out.exists())
         lines = out.splitlines()
+        self.assertEqual(lines.pop(0), "script: quit step appended at 2010 ms")
         self.assertEqual(lines[0], "plan: session")
         self.assertIn(f"  place    {self.user}/etc1-bench  0 bytes  (removed after the session)", lines)
-        self.assertIn(f"  place    {self.user}/test-input  9 bytes  (removed after the session)", lines)
+        self.assertIn(f"  place    {self.user}/test-input  19 bytes  (removed after the session)", lines)
         self.assertIn(f"  place    {self.user}/test-new-game  0 bytes  (removed after the session)", lines)
-        self.assertLess(lines.index(f"  place    {self.user}/test-input  9 bytes  (removed after the session)"),
+        self.assertLess(lines.index(f"  place    {self.user}/test-input  19 bytes  (removed after the session)"),
                         lines.index(f"  place    {self.user}/test-new-game  0 bytes  (removed after the session)"))
         self.assertIn("  launch   title 000400000F8A5A00 through the file server; the server stops answering", lines)
         self.assertIn("  wait     for the file server to leave (up to 2 min 0 s) and to return (up to 1 h 0 min), a line "

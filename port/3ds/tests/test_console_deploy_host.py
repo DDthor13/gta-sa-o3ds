@@ -845,7 +845,7 @@ class HostSessionTests(unittest.TestCase):
         (self.user / "core0-only").write_bytes(b"")
         self.start("--launch", "--set", "etc1-bench", "--set", "core0-only", "--script", str(script))
         self.wait_for("launch: the console accepted")
-        self.game_runs(self.NEW, measure=b"[5001] build: 5ccd6f5e4 cia\n[6000] test input: script loaded: 2 steps\n")
+        self.game_runs(self.NEW, measure=b"[5001] build: 5ccd6f5e4 cia\n[6000] test input: script loaded: 3 steps\n")
         code, out, err = self.finish()
         self.assertEqual((code, err), (0, ""), out)
         self.assertIn("the file server left and came back", out)
