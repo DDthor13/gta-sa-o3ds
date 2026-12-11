@@ -46,6 +46,7 @@ RwDevice *_rwDeviceGetHandle(void);
 void C3Di_RenderQueueWaitDone(void);
 // citro3d internal: pending state to commands
 void C3Di_UpdateContext(void);
+Result __real_GX_ProcessCommandList(u32 *buffer, u32 size, u8 flags);
 }
 
 // task-6.46: citro3d 1.7.1 context head
@@ -506,6 +507,16 @@ struct CommandParts {
 // task-6.106: superseded, no tail points
 // CommandParts parts;
 CommandParts parts = {false, false, 0, 0, 0, 0, false, true, false, 0};
+// task-8.64: submitted command words by frame
+struct CommandChecksum {
+    bool enabled;
+    unsigned frame;
+    unsigned lists;
+    u32 words;
+    u32 sum;
+    u32 parts[8];
+};
+CommandChecksum commandChecksum;
 // The compare alternates parts, not world paths
 bool compareParts;
 // task-6.99: first part after these world draws
@@ -3997,6 +4008,16 @@ void PortRenderSetCommandParts(bool enabled)
     parts.enabled = enabled;
 }
 
+void PortRenderSetCommandChecksum(bool enabled)
+{
+    commandChecksum.enabled = enabled;
+    commandChecksum.frame = 0;
+    commandChecksum.lists = 0;
+    commandChecksum.words = 0;
+    commandChecksum.sum = 2166136261u;
+    memset(commandChecksum.parts, 0, sizeof(commandChecksum.parts));
+}
+
 void PortRenderCompareParts(bool enabled)
 {
     compareParts = enabled;
@@ -5212,6 +5233,24 @@ RwBool RasterShow(void *, void *, RwInt32)
             gxCmdQueueStop(&__C3D_Context.gxQueue);
         // GSP flushes the command list itself
         C3D_FrameEnd(GX_CMDLIST_FLUSH);
+        if (commandChecksum.enabled) {
+            char listParts[96] = {0};
+            size_t used = 0;
+            unsigned count = commandChecksum.lists < 8 ? commandChecksum.lists : 8;
+            for (unsigned i = 0; i < count; i++)
+                used += snprintf(listParts + used, sizeof(listParts) - used, "%s%lu", i ? "/" : "",
+                                 (unsigned long)commandChecksum.parts[i]);
+            char detail[192];
+            snprintf(detail, sizeof(detail), "frame=%u lists=%u words=%lu sum=%08lx parts=%s", commandChecksum.frame,
+                     commandChecksum.lists, (unsigned long)commandChecksum.words, (unsigned long)commandChecksum.sum,
+                     listParts);
+            PortDiagEvent("cmdsum", detail);
+            commandChecksum.frame++;
+            commandChecksum.lists = 0;
+            commandChecksum.words = 0;
+            commandChecksum.sum = 2166136261u;
+            memset(commandChecksum.parts, 0, sizeof(commandChecksum.parts));
+        }
         // task-6.32: superseded, no present wait
         // PortCountersFramePresent(ending, PortCountersNow(), commandBytes);
         PortCountersFramePresent(ending, PortCountersNow(), commandBytes, latched - latch);
@@ -5760,4 +5799,18 @@ unsigned int PortStreamPaceUs()
 void PortTitleFramePacing(bool title)
 {
     frameVBlanks = title ? 1 : FRAME_VBLANKS;
+}
+
+extern "C" Result __wrap_GX_ProcessCommandList(u32 *buffer, u32 size, u8 flags)
+{
+    if (commandChecksum.enabled) {
+        u32 words = size / sizeof(u32);
+        for (u32 i = 0; i < words; i++)
+            commandChecksum.sum = (commandChecksum.sum ^ buffer[i]) * 16777619u;
+        commandChecksum.words += words;
+        if (commandChecksum.lists < 8)
+            commandChecksum.parts[commandChecksum.lists] = words;
+        commandChecksum.lists++;
+    }
+    return __real_GX_ProcessCommandList(buffer, size, flags);
 }
