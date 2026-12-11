@@ -31,6 +31,8 @@
 #ifdef PLATFORM_3DS
 // task-8.8: update time per subsystem
 #include "update_stage_3ds.h"
+// task-8.66: thrown pedestrian update hook
+void PortThrownPedsUpdate();
 #else
 #define PORT_UPDATE(stage, statement) statement
 // task-6.92: update parts
@@ -742,6 +744,10 @@ void CGame::Process()
 
         g_waterCreatureMan.Update(CTimer::GetTimeStepInSeconds());
         PORT_UPDATE_PART_END(managers);
+#ifdef PLATFORM_3DS
+        // task-8.66: count throws after world updates
+        PortThrownPedsUpdate();
+#endif
     }
 
     PORT_UPDATE(PORT_UPDATE_WATER, CWaterLevel::PreRenderWater());

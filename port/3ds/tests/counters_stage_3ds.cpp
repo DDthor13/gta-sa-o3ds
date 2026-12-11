@@ -25,6 +25,8 @@ char updateReport[512];
 long long figureValue[PORT_FIGURES];
 long long figureCapacity[PORT_FIGURES];
 char countsReport[512];
+// task-8.66: labelled throw totals
+char countsSnapReport[512];
 int updateReports;
 char renderReport[512];
 int renderReports;
@@ -74,6 +76,8 @@ void Frame(u64 base, bool begin)
     for (int i = 0; i < 3; i++)
         PortUpdateCount(PORT_UPDATE_COUNT_ANIM);
     PortUpdateCount(PORT_UPDATE_COUNT_ANIM_ACTIVE);
+    // task-8.66: one throw per update
+    PortCountersThrown();
     tick = base + 7 * MS;
     if (begin) {
         PortCountersFrameBegin(tick, tick, tick, 0.0f);
@@ -262,6 +266,9 @@ void PortDiagReport(const char *event, const char *detail)
         updateReports++;
     } else if (strcmp(event, "counters update counts") == 0)
         snprintf(countsReport, sizeof(countsReport), "%s", detail);
+    // task-8.66: keep the labelled counts too
+    else if (strcmp(event, "counters update counts snap") == 0)
+        snprintf(countsSnapReport, sizeof(countsSnapReport), "%s", detail);
     else if (strcmp(event, "counters coll") == 0)
         snprintf(collReport, sizeof(collReport), "%s", detail);
     else if (strcmp(event, "counters coll parts") == 0)
@@ -343,6 +350,8 @@ int main()
     // Entries and counts per frame
     CHECK(strstr(countsReport, "n=10 ctlPed=1 ctlVeh=0 ") == countsReport);
     CHECK(strstr(countsReport, " anim=3/1 ") != NULL);
+    // task-8.66: throws are raw window totals
+    CHECK(strstr(countsReport, " thrown=10") != NULL);
     // task-6.113: on at the first begin, read as each second closes
     CHECK(perfLogModeCalls == 1 && perfLogReads == 11);
     CHECK(CountersHas(" gpuparts=-"));
@@ -420,6 +429,9 @@ int main()
     PortCountersSnap("g");
     CHECK(strstr(snapReport, "label=g n=10 ") == snapReport);
     CHECK(strstr(snapReport, " gpuparts=200/150/3000/700") != NULL);
+    // task-8.66: snap counts restart and stay raw
+    CHECK(strstr(countsSnapReport, "label=g ") == countsSnapReport);
+    CHECK(strstr(countsSnapReport, " thrown=10") != NULL);
     // An emulator without the call: stale words cleared
     base += 10 * FRAME_MS * MS;
     countersReport[0] = 0;
