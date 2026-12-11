@@ -5,7 +5,10 @@
 
 namespace {
 
-PortFxFillTotals fxTotals;
+// task-6.119: superseded, one window
+// PortFxFillTotals fxTotals;
+// Windows: 0 periodic report, 1 snap
+PortFxFillTotals fxTotals[2];
 float fxFrameDrawn;
 int fxCap;
 int fxBudget;
@@ -38,28 +41,52 @@ void PortFxFillSetBudget(int tenths)
 
 void PortFxFillBeginFrame()
 {
-    fxTotals.frames++;
+    // task-6.119: superseded
+    // fxTotals.frames++;
+    for (PortFxFillTotals &totals : fxTotals)
+        totals.frames++;
     fxFrameDrawn = 0.0f;
 }
 
+// task-6.119: superseded, one window
+// bool PortFxFillTake(float screens)
+// {
+//     fxTotals.particles++;
+//     fxTotals.screens += screens;
+//     if (screens > fxTotals.largest)
+//         fxTotals.largest = screens;
+//     int sizeClass = screens < 1.0f / 16.0f ? 0 : screens < 1.0f / 4.0f ? 1 : screens < 1.0f / 2.0f ? 2 : 3;
+//     fxTotals.sizeParticles[sizeClass]++;
+//     fxTotals.sizeScreens[sizeClass] += screens;
+//
+//     if (fxCap && screens > fxCap / 100.0f)
+//         return false;
+//     if (fxBudget && fxFrameDrawn >= fxBudget / 10.0f)
+//         return false;
+//     fxTotals.drawnParticles++;
+//     fxTotals.drawnScreens += screens;
+//     fxFrameDrawn += screens;
+//     return true;
+// }
 bool PortFxFillTake(float screens)
 {
-    fxTotals.particles++;
-    fxTotals.screens += screens;
-    if (screens > fxTotals.largest)
-        fxTotals.largest = screens;
     int sizeClass = screens < 1.0f / 16.0f ? 0 : screens < 1.0f / 4.0f ? 1 : screens < 1.0f / 2.0f ? 2 : 3;
-    fxTotals.sizeParticles[sizeClass]++;
-    fxTotals.sizeScreens[sizeClass] += screens;
-
-    if (fxCap && screens > fxCap / 100.0f)
-        return false;
-    if (fxBudget && fxFrameDrawn >= fxBudget / 10.0f)
-        return false;
-    fxTotals.drawnParticles++;
-    fxTotals.drawnScreens += screens;
-    fxFrameDrawn += screens;
-    return true;
+    bool drawn = !(fxCap && screens > fxCap / 100.0f) && !(fxBudget && fxFrameDrawn >= fxBudget / 10.0f);
+    for (PortFxFillTotals &totals : fxTotals) {
+        totals.particles++;
+        totals.screens += screens;
+        if (screens > totals.largest)
+            totals.largest = screens;
+        totals.sizeParticles[sizeClass]++;
+        totals.sizeScreens[sizeClass] += screens;
+        if (drawn) {
+            totals.drawnParticles++;
+            totals.drawnScreens += screens;
+        }
+    }
+    if (drawn)
+        fxFrameDrawn += screens;
+    return drawn;
 }
 
 // task-6.119: superseded
@@ -71,10 +98,18 @@ bool PortFxFillTake(float screens)
 //         fxLargest = screens;
 // }
 
-void PortFxFillWindow(PortFxFillTotals *totals)
+// task-6.119: superseded, one window
+// void PortFxFillWindow(PortFxFillTotals *totals)
+// {
+//     *totals = fxTotals;
+//     memset(&fxTotals, 0, sizeof(fxTotals));
+// }
+void PortFxFillWindow(PortFxFillTotals *totals, bool snap)
 {
-    *totals = fxTotals;
-    memset(&fxTotals, 0, sizeof(fxTotals));
+    PortFxFillTotals &window = fxTotals[snap ? 1 : 0];
+    if (totals)
+        *totals = window;
+    memset(&window, 0, sizeof(window));
 }
 
 // task-6.119: superseded

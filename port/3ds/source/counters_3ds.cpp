@@ -1185,7 +1185,9 @@ void WriteVisibility(const Totals &t, const char *label = NULL)
 
     // task-6.119: particle count and screen fill
     PortFxFillTotals fx;
-    PortFxFillWindow(&fx);
+    // task-6.119: superseded, one window
+    // PortFxFillWindow(&fx);
+    PortFxFillWindow(&fx, label != NULL);
     // task-6.119: superseded
     // float frames = t.frames ? (float)t.frames : 1.0f;
     float frames = fx.frames ? (float)fx.frames : 1.0f;
@@ -2132,6 +2134,9 @@ void Snap(const char *label)
         WriteRenderLog(snapped, label);
 #endif
     }
+    // task-6.119: the fill's snap window restarts
+    if (strcmp(label, "-") == 0)
+        PortFxFillWindow(NULL, true);
     memset(&snapped, 0, sizeof(snapped));
     memset(&snappedLists, 0, sizeof(snappedLists));
 #ifdef GTASA_3DS_COLL_PARTS

@@ -19,6 +19,11 @@ void PortFxFillSetCap(int percent);
 void PortFxFillSetBudget(int tenths);
 void PortFxFillBeginFrame();
 bool PortFxFillTake(float screens);
-void PortFxFillWindow(PortFxFillTotals *totals);
+// task-6.119: superseded, one window
+// void PortFxFillWindow(PortFxFillTotals *totals);
+// Reads and clears one window
+// - snap: the snap's, else the report's
+// - totals may be null: clear only
+void PortFxFillWindow(PortFxFillTotals *totals, bool snap = false);
 
 #endif

@@ -83,6 +83,26 @@ static void CheckCap()
     CHECK(Near(totals.drawnScreens, 0.26f));
 }
 
+// task-6.119: two windows, read apart
+static void CheckWindows()
+{
+    ResetFill();
+    PortFxFillTotals totals;
+    PortFxFillWindow(NULL, true);
+    PortFxFillBeginFrame();
+    CHECK(PortFxFillTake(0.5f));
+    PortFxFillWindow(&totals);
+    CHECK(totals.frames == 1 && totals.particles == 1);
+    PortFxFillBeginFrame();
+    CHECK(PortFxFillTake(0.25f));
+    PortFxFillWindow(&totals, true);
+    CHECK(totals.frames == 2 && totals.particles == 2 && Near(totals.screens, 0.75f));
+    PortFxFillWindow(&totals, true);
+    CHECK(totals.frames == 0 && totals.particles == 0);
+    PortFxFillWindow(&totals);
+    CHECK(totals.frames == 1 && totals.particles == 1 && Near(totals.screens, 0.25f));
+}
+
 static void CheckBudget()
 {
     ResetFill();
@@ -108,6 +128,7 @@ int main()
     CheckQuads();
     CheckWindowTotals();
     CheckCap();
+    CheckWindows();
     CheckBudget();
     if (failures)
         return 1;
