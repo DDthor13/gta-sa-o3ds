@@ -203,6 +203,10 @@ bool testWeatherHeld;
 int testWeatherType;
 // task-6.112: traffic off: densities held at 0
 bool testTrafficOff;
+// task-6.125: density percentages held against scripts
+bool testDensityHeld;
+int testDensityPeds;
+int testDensityCars;
 // Cleared box half size around the player
 const float TRAFFIC_CLEAR_RANGE = 400.0f;
 // task-6.46: draw-compare windows after control
@@ -996,6 +1000,19 @@ void TestInputTraffic(CPlayerPed *ped, bool on)
     PortDiagEvent("gpu cost", detail);
 }
 
+// task-6.125: density changes future population only
+void TestInputDensity(int peds, int cars)
+{
+    testDensityPeds = peds;
+    testDensityCars = cars;
+    testDensityHeld = peds != 100 || cars != 100;
+    CPopulation::PedDensityMultiplier = peds / 100.0f;
+    CCarCtrl::CarDensityMultiplier = cars / 100.0f;
+    char detail[48];
+    snprintf(detail, sizeof(detail), "density %d %d", peds, cars);
+    PortDiagEvent("test input", detail);
+}
+
 // task-7.13: run a command step, release a loaded warp
 void TestInputCommandUpdate()
 {
@@ -1010,6 +1027,11 @@ void TestInputCommandUpdate()
         CClock::SetGameClock(testClockHours, testClockMinutes, 0);
     if (testWeatherHeld)
         CWeather::ForceWeatherNow(testWeatherType);
+    // task-6.125: scripts reset these multipliers too
+    if (testDensityHeld) {
+        CPopulation::PedDensityMultiplier = testDensityPeds / 100.0f;
+        CCarCtrl::CarDensityMultiplier = testDensityCars / 100.0f;
+    }
     // task-6.112: scripts reset the densities
     if (testTrafficOff) {
         CPopulation::PedDensityMultiplier = 0.0f;
@@ -1154,6 +1176,9 @@ void TestInputCommandUpdate()
             break;
         case PORT3DS_SCRIPT_TRAFFIC:
             TestInputTraffic(ped, step.args[0] != 0);
+            break;
+        case PORT3DS_SCRIPT_DENSITY:
+            TestInputDensity(step.args[0], step.args[1]);
             break;
         case PORT3DS_SCRIPT_FS_PROBE:
             PortFsProbe();

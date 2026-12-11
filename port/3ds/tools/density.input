@@ -1,0 +1,25 @@
+# Test input script: pedestrian and traffic density on the Strip.
+# Console session: one start, no switch file.
+# Use: emulator-run.py --until-control --hold 130 --input-script FILE
+# The Las Venturas Strip facing south (lv.180), 12:00: settle 6 s after
+# the warp. At 100, 50, 25 and 0 percent of both densities, settle 20 s,
+# snap -, wait 5 s, snap lv.dN, then wait 2 s before the next density.
+# Existing peds and cars stay. Ends with density 100 100 and quit.
+0      -
+10     weather 10
+20     time 12:00
+30     warp 2030 1340 180
+6030   density 100 100
+26030  snap -
+31030  snap lv.d100
+33030  density 50 50
+53030  snap -
+58030  snap lv.d50
+60030  density 25 25
+80030  snap -
+85030  snap lv.d25
+87030  density 0 0
+107030 snap -
+112030 snap lv.d0
+114030 density 100 100
+114040 quit
