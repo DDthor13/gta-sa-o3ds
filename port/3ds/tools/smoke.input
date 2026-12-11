@@ -11,6 +11,6 @@
 9040   draw fx 0
 10540  snap -
 13540  snap burn.off
-13550  draw fx 1
-13560  traffic 1
-15560  quit
+15540  draw fx 1
+15550  traffic 1
+17550  quit
