@@ -62,6 +62,7 @@ const CommandName commandNames[] = {
     {"vwheels", PORT3DS_SCRIPT_VEHICLE_WHEELS}, {"sweep", PORT3DS_SCRIPT_SWEEP},
     {"wsets", PORT3DS_SCRIPT_WHEEL_SETS}, {"parts", PORT3DS_SCRIPT_COMMAND_PARTS},
     {"cmdsum", PORT3DS_SCRIPT_COMMAND_CHECKSUM}, {"farverify", PORT3DS_SCRIPT_FAR_VERIFY},
+    {"farlist", PORT3DS_SCRIPT_FAR_LIST},
     {"quit", PORT3DS_SCRIPT_QUIT},
     {"draw", PORT3DS_SCRIPT_DRAW_PASS}, {"dist", PORT3DS_SCRIPT_DRAW_DISTANCE},
     {"mlod", PORT3DS_SCRIPT_MODEL_DETAIL}, {"view", PORT3DS_SCRIPT_VIEW}, {"fill", PORT3DS_SCRIPT_FILL},
@@ -276,6 +277,10 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
     case PORT3DS_SCRIPT_HUD_LAYOUT:
     case PORT3DS_SCRIPT_TRAFFIC:
         if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_FAR_LIST:
+        if (count != 1 || !ParseNumber(fields[0], 0, 2, &value[0]))
             return false;
         break;
     case PORT3DS_SCRIPT_DENSITY:

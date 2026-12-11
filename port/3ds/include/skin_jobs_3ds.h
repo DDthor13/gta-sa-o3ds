@@ -19,4 +19,9 @@ void PortSkinJobsEnd();
 bool PortSkinJobsDrawnDone();
 void PortSkinJobsJoinDrawn();
 
+// task-8.65: one prioritized far-replay job
+typedef void (*PortSkinFarJobEntry)(void *argument);
+bool PortSkinJobsFarStart(PortSkinFarJobEntry entry, void *argument);
+void PortSkinJobsFarJoin(unsigned long long *waited);
+
 #endif
