@@ -349,8 +349,6 @@ struct UniformCache {
     bool specularColorValid;
     bool passBoolsValid;
 };
-SceneStats frameStats;
-SceneStats sceneTotals;
 unsigned sceneFrames;
 u64 sceneStartTick;
 size_t geometryBytes;
@@ -382,7 +380,6 @@ u64 paceEnteredTick;
 u64 blankAnchorTick;
 u32 blankAnchorCount;
 bool blankAnchored;
-unsigned droppedDraws;
 unsigned releaseWaits;
 // task-6.62: textures refused by linear memory
 unsigned textureLinearFails;
@@ -505,9 +502,6 @@ const int PARTS_QUEUE_RESERVE = 4;
 const u32 PARTS_TAIL_MIN_WORDS = 1024;
 // The frame-begin clear colour, RGBA
 const u32 BEGIN_CLEAR_COLOUR = 0x000000ff;
-// task-6.99: the frame's draws, order hashed
-u32 frameDrawOrder;
-unsigned frameDrawCount;
 // task-6.100: the GPU cost session's switches
 // - passesOff: PortDrawPass bits turned off
 // - viewSide: 3D view side, thousandths
@@ -636,15 +630,12 @@ struct PathFigures {
     unsigned long long indices;
     unsigned long long arenaDraws;
 };
-PathFigures pathFigures;
 // task-6.112: what DrawDirect gave the GPU
 struct DrawSubmitted {
     GPU_Primitive_t primitive;
     RwUInt32 indices;
     int repeats;
 };
-DrawSubmitted submitted;
-
 // task-6.27: PC colour filter as one multiply
 // - PC: frame + copy*c1*a1 + copy*c2*a2
 // - both quads read one copy: frame*(1 + k)
@@ -769,6 +760,13 @@ struct RenderContext {
     bool passHasCoefficient;
     PassLight passLight;
     bool passLogged[PASS_LOGS];
+    SceneStats frameStats;
+    SceneStats sceneTotals;
+    unsigned droppedDraws;
+    u32 frameDrawOrder;
+    unsigned frameDrawCount;
+    PathFigures pathFigures;
+    DrawSubmitted submitted;
 };
 RenderContext mainContext = {
     {&gpuCmdBuf, &gpuCmdBufOffset, &gpuCmdBufSize, GX_RESERVED_WORDS},
@@ -977,7 +975,8 @@ void EnterDirect(RenderContext &c)
     c.direct.drawn = false;
     // citro3d enables each unit holding a texture
     c.direct.units = c.boundUnits;
-    PortCountersChange(PORT_CHANGE_HANDOVER);
+    if (c.main)
+        PortCountersChange(PORT_CHANGE_HANDOVER);
 }
 
 // Back to citro3d: its context takes the GPU's state
@@ -1076,9 +1075,9 @@ void WorldBufferLayout(u32 stride, u32 *permutation, u32 *config)
 }
 
 // task-6.112: the closing setting's bytes per frame
-void LogPathFigures()
+void LogPathFigures(RenderContext &c)
 {
-    unsigned frames = pathFigures.frames;
+    unsigned frames = c.pathFigures.frames;
     if (frames) {
         char detail[200];
         // task-6.124: superseded
@@ -1093,12 +1092,12 @@ void LogPathFigures()
                  "path attr=%d fields=%d pack=%d vram=%d index=%d list=%d cull=%d clip=%d tris=%d frames=%u draws=%llu "
                  "verts=%llu fetch=%llu footprint=%llu ibytes=%llu arena=%llu",
                  vpath.attributes, vpath.fields, vpath.pack, vpath.vram, vpath.indexBits, vpath.lists, vpath.cull,
-                 vpath.clip, vpath.percent, frames, pathFigures.draws / frames, pathFigures.vertices / frames,
-                 pathFigures.fetched / frames, pathFigures.footprint / frames, pathFigures.indices / frames,
-                 pathFigures.arenaDraws / frames);
+                 vpath.clip, vpath.percent, frames, c.pathFigures.draws / frames, c.pathFigures.vertices / frames,
+                 c.pathFigures.fetched / frames, c.pathFigures.footprint / frames, c.pathFigures.indices / frames,
+                 c.pathFigures.arenaDraws / frames);
         PortDiagEvent("gpu cost", detail);
     }
-    memset(&pathFigures, 0, sizeof(pathFigures));
+    memset(&c.pathFigures, 0, sizeof(c.pathFigures));
 }
 
 // task-6.112: the copy arena's figures, then freed
@@ -1329,12 +1328,14 @@ bool DrawDirect(RenderContext &c, const PortWorldMesh &mesh)
         c.direct.bufferValid = true;
         c.direct.vertexBuffer = vertices;
         c.direct.bufferStride = stride;
-        PortCountersChange(PORT_CHANGE_BUFFER);
+        if (c.main)
+            PortCountersChange(PORT_CHANGE_BUFFER);
     } else {
         if (c.direct.vertexBuffer != vertices) {
             Emit(c, GPUREG_ATTRIBBUFFER0_OFFSET, 0xF, osConvertVirtToPhys(vertices) - BUFFER_BASE);
             c.direct.vertexBuffer = vertices;
-            PortCountersChange(PORT_CHANGE_BUFFER);
+            if (c.main)
+                PortCountersChange(PORT_CHANGE_BUFFER);
         }
         if (c.direct.bufferStride != stride) {
             u32 layout[2];
@@ -1414,26 +1415,27 @@ bool DrawDirect(RenderContext &c, const PortWorldMesh &mesh)
         Emit(c, GPUREG_PRIMITIVE_CONFIG, 0x8, 0);
         Emit(c, GPUREG_PRIMITIVE_CONFIG, 0x8, 0);
     }
-    submitted.primitive = primitive;
-    submitted.indices = drawn;
-    submitted.repeats = repeats;
-    pathFigures.draws += repeats;
-    pathFigures.vertices += mesh.numVertices;
+    c.submitted.primitive = primitive;
+    c.submitted.indices = drawn;
+    c.submitted.repeats = repeats;
+    c.pathFigures.draws += repeats;
+    c.pathFigures.vertices += mesh.numVertices;
     // task-6.124: superseded
     // pathFigures.fetched += (unsigned long long)mesh.numVertices * FIELD_BYTES[vpath.attributes];
-    pathFigures.fetched += (unsigned long long)mesh.numVertices * WorldFetchedBytes();
-    pathFigures.footprint += (unsigned long long)mesh.numVertices * stride;
-    pathFigures.indices += (unsigned long long)drawn * repeats * (narrow ? 1 : 2);
-    pathFigures.arenaDraws += indexData != mesh.indices;
+    c.pathFigures.fetched += (unsigned long long)mesh.numVertices * WorldFetchedBytes();
+    c.pathFigures.footprint += (unsigned long long)mesh.numVertices * stride;
+    c.pathFigures.indices += (unsigned long long)drawn * repeats * (narrow ? 1 : 2);
+    c.pathFigures.arenaDraws += indexData != mesh.indices;
     c.direct.drawn = true;
-    PortCountersDirectDraw();
+    if (c.main)
+        PortCountersDirectDraw();
     return true;
 }
 
 // task-6.46: a finished frame's colour buffer hash
 // - after C3D_FrameBegin the GPU is done with it
 // - also per strip of 50 screen columns
-void LogCompareHash()
+void LogCompareHash(RenderContext &c)
 {
     const int STRIPS = 8;
     const unsigned STRIP_PIXELS = 240 * 400 / STRIPS;
@@ -1464,7 +1466,7 @@ void LogCompareHash()
     // snprintf(detail, sizeof(detail), "frame=%d path=%s hash=%08lx strips=%s", compare.pendingLabel, path,
     //          (unsigned long)hash, strips);
     snprintf(detail, sizeof(detail), "frame=%d path=%s hash=%08lx strips=%s draws=%u order=%08lx parts=%d",
-             compare.pendingLabel, path, (unsigned long)hash, strips, frameDrawCount, (unsigned long)frameDrawOrder,
+             compare.pendingLabel, path, (unsigned long)hash, strips, c.frameDrawCount, (unsigned long)c.frameDrawOrder,
              parts.count);
     PortDiagEvent("draw compare", detail);
 }
@@ -1498,7 +1500,7 @@ void BeginCostFrame(RenderContext &c)
                    want.vram != vpath.vram || want.indexBits != vpath.indexBits || want.lists != vpath.lists ||
                    want.cull != vpath.cull || want.clip != vpath.clip || want.percent != vpath.percent;
     if (changed)
-        LogPathFigures();
+        LogPathFigures(c);
     // task-6.124: superseded
     // bool attributes = want.attributes != vpath.attributes;
     bool attributes = want.attributes != vpath.attributes || want.fields != vpath.fields;
@@ -1513,7 +1515,7 @@ void BeginCostFrame(RenderContext &c)
         OpenCopies();
     if (copies.arena)
         copies.frames++;
-    pathFigures.frames++;
+    c.pathFigures.frames++;
 }
 
 // task-6.46: frame start: the path and fresh shadows
@@ -1526,7 +1528,7 @@ void BeginDirectFrame(RenderContext &c)
         PortDiagFailure("direct draws", "citro3d context layout", 0);
     }
     if (compare.pending)
-        LogCompareHash();
+        LogCompareHash(c);
     compare.pending = compare.set && compare.label >= 0;
     compare.pendingDirect = compare.direct;
     compare.pendingLabel = compare.label;
@@ -1545,8 +1547,8 @@ void BeginDirectFrame(RenderContext &c)
     parts.tailSent = 0;
     parts.nextDraws = PARTS_FIRST_DRAWS;
     parts.flushed = 0;
-    frameDrawOrder = 2166136261u;
-    frameDrawCount = 0;
+    c.frameDrawOrder = 2166136261u;
+    c.frameDrawCount = 0;
     // task-6.100: switches take effect at a frame start
     BeginCostFrame(c);
     compare.set = false;
@@ -1557,12 +1559,12 @@ void BeginDirectFrame(RenderContext &c)
 
 // task-6.99: one draw into the order hash
 // - primitive, count and its data
-void NoteDraw(u32 primitive, u32 count, const void *data)
+void NoteDraw(RenderContext &c, u32 primitive, u32 count, const void *data)
 {
     const u32 words[3] = {primitive, count, (u32)data};
     for (int i = 0; i < 3; i++)
-        frameDrawOrder = (frameDrawOrder ^ words[i]) * 16777619u;
-    frameDrawCount++;
+        c.frameDrawOrder = (c.frameDrawOrder ^ words[i]) * 16777619u;
+    c.frameDrawCount++;
 }
 
 void BindTexture(RenderContext &c, int unit, C3D_Tex *texture);
@@ -2306,7 +2308,8 @@ void UpdateIm2DProjection(RenderContext &c)
     }
     SetMatrixUniform(c, projectionUniform, &im2dProjection, 4);
     c.projectionProgram = PROGRAM_IM2D;
-    PortCountersUniforms(4);
+    if (c.main)
+        PortCountersUniforms(4);
 }
 
 // Programs share one DVLP: switching skips code upload
@@ -2339,7 +2342,8 @@ void UseProgram(RenderContext &c, ShaderProgram program)
     c.native.bufferValid = false;
     // Binding reloads shader bools and constants
     InvalidateUniformCache(c);
-    PortCountersChange(PORT_CHANGE_PROGRAM);
+    if (c.main)
+        PortCountersChange(PORT_CHANGE_PROGRAM);
     // task-6.78: grass shares the world projection
     ShaderProgram projection = program == PROGRAM_IM2D ? PROGRAM_IM2D : PROGRAM_WORLD;
     // task-6.78: superseded, one projection per program
@@ -2354,7 +2358,8 @@ void UseProgram(RenderContext &c, ShaderProgram program)
         SetMatrixUniform(c, projectionUniform,
                          projection == PROGRAM_WORLD ? &c.view.projection[0] : &im2dProjection, 4);
         c.projectionProgram = projection;
-        PortCountersUniforms(4);
+        if (c.main)
+            PortCountersUniforms(4);
     }
 }
 
@@ -2676,7 +2681,8 @@ void ApplyTexture(RenderContext &c, const DrawTexture &source)
         BindTexture(c, 0, texture);
         c.native.texture = texture;
         c.native.textureValid = true;
-        PortCountersChange(PORT_CHANGE_TEXTURE);
+        if (c.main)
+            PortCountersChange(PORT_CHANGE_TEXTURE);
     }
 }
 
@@ -2715,7 +2721,8 @@ void RestoreBaseStages(RenderContext &c)
     for (int unit = 1; unit < 4; unit++)
         SetStage(c, unit, c.baseStages[unit]);
     c.passStages = false;
-    PortCountersChange(PORT_CHANGE_COMBINER);
+    if (c.main)
+        PortCountersChange(PORT_CHANGE_COMBINER);
 }
 
 // task-6.100: fog asked and its stage on
@@ -2786,7 +2793,8 @@ void ApplyCombiner(RenderContext &c, bool fog, bool world)
     c.native.fog = fog;
     c.native.fogColor = fogColor;
     c.native.fixedValid = true;
-    PortCountersChange(PORT_CHANGE_COMBINER);
+    if (c.main)
+        PortCountersChange(PORT_CHANGE_COMBINER);
 }
 
 // D3D9 culls clockwise as back faces
@@ -2812,7 +2820,8 @@ void ApplyCull(RenderContext &c, GPU_CULLMODE mode)
     SetCull(c, mode);
     c.native.cullMode = mode;
     c.native.cullValid = true;
-    PortCountersChange(PORT_CHANGE_CULL);
+    if (c.main)
+        PortCountersChange(PORT_CHANGE_CULL);
 }
 
 // task-6.16: superseded head; body continues below
@@ -2853,7 +2862,8 @@ void ApplyRenderState(RenderContext &c, const DrawTexture &texture, bool world)
         c.native.sourceBlend = sourceBlend;
         c.native.destBlend = destBlend;
         c.native.blendValid = true;
-        PortCountersChange(PORT_CHANGE_BLEND);
+        if (c.main)
+            PortCountersChange(PORT_CHANGE_BLEND);
     }
 
     bool alphaTest = c.state.alphaFunction != rwALPHATESTFUNCTIONALWAYS && (blend || (data && data->alpha));
@@ -2868,7 +2878,8 @@ void ApplyRenderState(RenderContext &c, const DrawTexture &texture, bool world)
         c.native.alphaFunction = alphaFunction;
         c.native.alphaReference = alphaReference;
         c.native.alphaValid = true;
-        PortCountersChange(PORT_CHANGE_ALPHA);
+        if (c.main)
+            PortCountersChange(PORT_CHANGE_ALPHA);
     }
 
     // task-6.16: superseded
@@ -2885,7 +2896,8 @@ void ApplyRenderState(RenderContext &c, const DrawTexture &texture, bool world)
         c.native.depthFunction = depthFunction;
         c.native.writeMask = writeMask;
         c.native.depthValid = true;
-        PortCountersChange(PORT_CHANGE_DEPTH);
+        if (c.main)
+            PortCountersChange(PORT_CHANGE_DEPTH);
     }
 
     GPU_TESTFUNC stencilFunction = (GPU_TESTFUNC)(c.state.stencilFunction - rwSTENCILFUNCTIONNEVER);
@@ -2912,7 +2924,8 @@ void ApplyRenderState(RenderContext &c, const DrawTexture &texture, bool world)
         c.native.stencilZFail = stencilZFail;
         c.native.stencilPass = stencilPass;
         c.native.stencilValid = true;
-        PortCountersChange(PORT_CHANGE_STENCIL);
+        if (c.main)
+            PortCountersChange(PORT_CHANGE_STENCIL);
     }
 }
 
@@ -2925,9 +2938,9 @@ bool ReserveCommands(RenderContext &c, RwInt32 vertices)
     u32 needed = (u32)vertices * GX_WORDS_PER_VERTEX + GX_RESERVED_WORDS;
     if (offset <= size && needed <= size - offset)
         return true;
-    if (!droppedDraws)
+    if (!c.droppedDraws)
         PortDiagFailure("gx command buffer", NULL, (int)(needed * 4));
-    droppedDraws++;
+    c.droppedDraws++;
     return false;
 }
 
@@ -3039,7 +3052,8 @@ bool DrawIm2DBuffer(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *
     // The world paths bind theirs again
     c.native.bufferValid = false;
     c.direct.bufferValid = false;
-    PortCountersChange(PORT_CHANGE_BUFFER);
+    if (c.main)
+        PortCountersChange(PORT_CHANGE_BUFFER);
     C3D_DrawArrays(GPU_TRIANGLES, 0, listed);
     return true;
 }
@@ -3081,11 +3095,11 @@ bool CameraTexture(RwRaster *raster)
 }
 
 // Skip and count a camera-texture draw
-bool SkipCameraTexture(RwRaster *raster)
+bool SkipCameraTexture(RenderContext &c, RwRaster *raster)
 {
     if (!CameraTexture(raster))
         return false;
-    frameStats.cameraTextureDraws++;
+    c.frameStats.cameraTextureDraws++;
     return true;
 }
 
@@ -3194,7 +3208,8 @@ void DrawFillScreens(RenderContext &c)
             SendVertex(&vertex);
         }
         C3D_ImmDrawEnd();
-        PortCountersDraw(GPU_TRIANGLES, 6, 6, true);
+        if (c.main)
+            PortCountersDraw(GPU_TRIANGLES, 6, 6, true);
     }
     c.state = saved;
 }
@@ -3250,7 +3265,7 @@ void FlushColourFilter(RenderContext &c)
             SendVertex(&vertex);
         }
         C3D_ImmDrawEnd();
-        frameStats.filterQuads++;
+        c.frameStats.filterQuads++;
         if (RENDER_DEBUG && c.debugFilter.quads < MAX_FILTER_QUADS)
             c.debugFilter.quad[c.debugFilter.quads++] = color;
     }
@@ -3284,7 +3299,7 @@ RwBool SubmitIndexed(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex 
     ExitDirect(c);
     if (!ReserveCommands(c, numIndices))
         return FALSE;
-    if (SkipCameraTexture(c.state.texture))
+    if (SkipCameraTexture(c, c.state.texture))
         return TRUE;
     // task-6.16: superseded
     // ApplyRenderState();
@@ -3296,8 +3311,9 @@ RwBool SubmitIndexed(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex 
     //     SendVertex(&vertices[indices[i]]);
     // C3D_ImmDrawEnd();
     DrawIm2D(c, type, vertices, indices, numIndices);
-    PortCountersDraw(PrimitiveType(type), (unsigned)numIndices, (unsigned)numIndices, true);
-    NoteDraw(PrimitiveType(type), (u32)numIndices, c.state.texture);
+    if (c.main)
+        PortCountersDraw(PrimitiveType(type), (unsigned)numIndices, (unsigned)numIndices, true);
+    NoteDraw(c, PrimitiveType(type), (u32)numIndices, c.state.texture);
     return TRUE;
 }
 
@@ -3315,7 +3331,7 @@ RwBool SubmitPrimitive(RenderContext &c, RwPrimitiveType type, RwIm2DVertex *ver
     ExitDirect(c);
     if (!ReserveCommands(c, numVertices))
         return FALSE;
-    if (SkipCameraTexture(c.state.texture))
+    if (SkipCameraTexture(c, c.state.texture))
         return TRUE;
     // task-6.16: superseded
     // ApplyRenderState();
@@ -3327,8 +3343,9 @@ RwBool SubmitPrimitive(RenderContext &c, RwPrimitiveType type, RwIm2DVertex *ver
     //     SendVertex(&vertices[i]);
     // C3D_ImmDrawEnd();
     DrawIm2D(c, type, vertices, NULL, numVertices);
-    PortCountersDraw(PrimitiveType(type), (unsigned)numVertices, (unsigned)numVertices, true);
-    NoteDraw(PrimitiveType(type), (u32)numVertices, c.state.texture);
+    if (c.main)
+        PortCountersDraw(PrimitiveType(type), (unsigned)numVertices, (unsigned)numVertices, true);
+    NoteDraw(c, PrimitiveType(type), (u32)numVertices, c.state.texture);
     return TRUE;
 }
 
@@ -3592,7 +3609,8 @@ void SetupView(RenderContext &c, RwCamera *camera)
         // C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &view.projection[0]);
         SetMatrixUniform(c, projectionUniform, &c.view.projection[0], 4);
         c.projectionProgram = PROGRAM_WORLD;
-        PortCountersUniforms(4);
+        if (c.main)
+            PortCountersUniforms(4);
     } else if (c.projectionProgram == PROGRAM_WORLD) {
         c.projectionProgram = PROGRAM_NONE;
     }
@@ -3678,7 +3696,8 @@ void SetObjectMatrix(RenderContext &c, const float model[3][3], const float tran
         SetFloatUniforms(c, worldUniforms.modelview, rows, 4);
         SetFloatUniforms(c, worldUniforms.normalMatrix, rows + 4, 3);
     }
-    PortCountersUniforms(7);
+    if (c.main)
+        PortCountersUniforms(7);
 }
 
 // task-6.33: set unless it holds these bits
@@ -3696,7 +3715,8 @@ void SetUniform(RenderContext &c, int id, C3D_FVec &cached, bool &valid, float x
     SetFloatUniforms(c, id, &value, 1);
     cached = value;
     valid = true;
-    PortCountersUniforms(1);
+    if (c.main)
+        PortCountersUniforms(1);
 }
 
 // task-6.33: the world bools, one register
@@ -3716,7 +3736,8 @@ void SetBoolUniforms(RenderContext &c, bool lit, bool directionals, bool dayNigh
     SetBoolUniform(c, worldUniforms.fog, fog);
     c.uniformCache.bools = bits;
     c.uniformCache.boolsValid = true;
-    PortCountersUniforms(1);
+    if (c.main)
+        PortCountersUniforms(1);
 }
 
 // task-6.33: the uploaded light values, bitwise
@@ -3738,9 +3759,9 @@ bool ReserveWorldCommands(RenderContext &c)
     u32 needed = GX_WORDS_PER_WORLD_DRAW + GX_RESERVED_WORDS;
     if (offset <= size && needed <= size - offset)
         return true;
-    if (!droppedDraws)
+    if (!c.droppedDraws)
         PortDiagFailure("gx command buffer", NULL, (int)(needed * 4));
-    droppedDraws++;
+    c.droppedDraws++;
     return false;
 }
 
@@ -3814,16 +3835,16 @@ void ReportDebug(RenderContext &c)
 // Log scene counters for frames with world draws
 void ReportScene(RenderContext &c)
 {
-    sceneTotals.draws += frameStats.draws;
-    sceneTotals.vertices += frameStats.vertices;
-    sceneTotals.indices += frameStats.indices;
-    sceneTotals.whiteDraws += frameStats.whiteDraws;
-    sceneTotals.rejected += frameStats.rejected;
-    rejectedTotal += frameStats.rejected;
-    sceneTotals.offscreen += frameStats.offscreen;
-    sceneTotals.cameraTextureDraws += frameStats.cameraTextureDraws;
-    sceneTotals.filterQuads += frameStats.filterQuads;
-    if (!frameStats.draws && !frameStats.rejected)
+    c.sceneTotals.draws += c.frameStats.draws;
+    c.sceneTotals.vertices += c.frameStats.vertices;
+    c.sceneTotals.indices += c.frameStats.indices;
+    c.sceneTotals.whiteDraws += c.frameStats.whiteDraws;
+    c.sceneTotals.rejected += c.frameStats.rejected;
+    rejectedTotal += c.frameStats.rejected;
+    c.sceneTotals.offscreen += c.frameStats.offscreen;
+    c.sceneTotals.cameraTextureDraws += c.frameStats.cameraTextureDraws;
+    c.sceneTotals.filterQuads += c.frameStats.filterQuads;
+    if (!c.frameStats.draws && !c.frameStats.rejected)
         return;
     // Every frame: the capture shows the last
     // - mode 9 keeps game speed: patches carry k
@@ -3848,12 +3869,12 @@ void ReportScene(RenderContext &c)
     snprintf(detail, sizeof(detail),
              "scene draws=%u vertices=%u indices=%u white=%u rejected=%u offscreen=%u gx=%lu geometry=%lu/%lu "
              "transient=%lu frameUs=%lu degraded=%u texLinear=%u fog=%d/%d/%08lx camtex=%u filter=%u",
-             sceneTotals.draws / sceneFrames, sceneTotals.vertices / sceneFrames, sceneTotals.indices / sceneFrames,
-             sceneTotals.whiteDraws / sceneFrames, sceneTotals.rejected, sceneTotals.offscreen / sceneFrames,
+             c.sceneTotals.draws / sceneFrames, c.sceneTotals.vertices / sceneFrames, c.sceneTotals.indices / sceneFrames,
+             c.sceneTotals.whiteDraws / sceneFrames, c.sceneTotals.rejected, c.sceneTotals.offscreen / sceneFrames,
              (unsigned long)(C3D_GetCmdBufUsage() * GX_COMMAND_BUFFER_BYTES), (unsigned long)geometryBytes,
              (unsigned long)geometryPeak, (unsigned long)transientPeak, frameUs, usage.degradedTextures,
              textureLinearFails, (int)c.view.fogStart, (int)c.view.farPlane, (unsigned long)c.state.fogColor,
-             sceneTotals.cameraTextureDraws / sceneFrames, sceneTotals.filterQuads / sceneFrames);
+             c.sceneTotals.cameraTextureDraws / sceneFrames, c.sceneTotals.filterQuads / sceneFrames);
     // task-6.29: periodic, batched
     PortDiagReport("renderer", detail);
     // task-6.69: types received; strips, fans drawn as lists
@@ -3864,7 +3885,7 @@ void ReportScene(RenderContext &c)
              im3dTypes[rwPRIMTYPETRISTRIP], im3dTypes[rwPRIMTYPETRIFAN], im3dTypes[rwPRIMTYPELINELIST],
              im3dTypes[rwPRIMTYPEPOLYLINE], im3dTypes[rwPRIMTYPEPOINTLIST] + im3dTypes[0]);
     PortDiagReport("renderer", detail);
-    memset(&sceneTotals, 0, sizeof(sceneTotals));
+    memset(&c.sceneTotals, 0, sizeof(c.sceneTotals));
     sceneFrames = 0;
 }
 
@@ -4085,7 +4106,7 @@ void SendPart(RenderContext &c, gxCmdQueue_s *queue)
         parts.firstTick = start;
     }
     parts.count++;
-    parts.nextDraws = frameStats.draws + PARTS_STEP_DRAWS;
+    parts.nextDraws = c.frameStats.draws + PARTS_STEP_DRAWS;
 }
 
 }  // namespace
@@ -4095,7 +4116,7 @@ void SendPart(RenderContext &c, gxCmdQueue_s *queue)
 // - not with a filter quad pending: it would split
 void PortRenderPartPoint()
 {
-    if (!parts.frame || !frameActive || frameStats.draws < parts.nextDraws || parts.count >= PARTS_MAX ||
+    if (!parts.frame || !frameActive || mainContext.frameStats.draws < parts.nextDraws || parts.count >= PARTS_MAX ||
         mainContext.colourFilter.pending)
         return;
     gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
@@ -4103,7 +4124,7 @@ void PortRenderPartPoint()
         return;
     // Skin jobs still on core 2: a later entity
     // - half a step late: main thread finishes them
-    if (!PortSkinJobsDrawnDone() && frameStats.draws < parts.nextDraws + PARTS_STEP_DRAWS / 2)
+    if (!PortSkinJobsDrawnDone() && mainContext.frameStats.draws < parts.nextDraws + PARTS_STEP_DRAWS / 2)
         return;
     SendPart(mainContext, queue);
 }
@@ -4131,7 +4152,7 @@ void PortRenderPartTail(int point)
 bool PortRenderWorldReady()
 {
     if (frameActive && mainContext.view.offscreen)
-        frameStats.offscreen++;
+        mainContext.frameStats.offscreen++;
     return frameActive && mainContext.view.valid;
 }
 
@@ -4197,7 +4218,8 @@ void PortRenderSetWheelSet(const RwMatrix *const *ltms, int count)
         slot[3].w = 1.0f;
     }
     SetFloatUniforms(mainContext, wheelRowsUniform, rows, count * 7);
-    PortCountersUniforms(count * 7);
+    if (mainContext.main)
+        PortCountersUniforms(count * 7);
 }
 
 bool PortRenderWheelSetsReady()
@@ -4298,7 +4320,8 @@ void PortRenderSetLights(const PortWorldLights *lights)
         SetFloatUniforms(mainContext, worldUniforms.lightColor, colors, count);
         SetIntUniform(mainContext, worldUniforms.lightLoop, count - 1, 0, 1, 0);
     }
-    PortCountersUniforms(1 + 2 * count + (count > 0));
+    if (mainContext.main)
+        PortCountersUniforms(1 + 2 * count + (count > 0));
 }
 
 void PortRenderSetDayNight(RwReal balance)
@@ -4645,7 +4668,7 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
 {
     FlushColourFilter(mainContext);
     // task-6.33: stage times on sampled nodes
-    bool timing = PortCountersTiming();
+    bool timing = mainContext.main && PortCountersTiming();
     unsigned long long stage = timing ? PortCountersNow() : 0;
     // task-6.46: the draw's GX words start here
     u32 commandStart = *mainContext.writer.offset;
@@ -4654,12 +4677,12 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         return false;
     }
     if (!ReserveWorldCommands(mainContext)) {
-        frameStats.rejected++;
+        mainContext.frameStats.rejected++;
         return false;
     }
     RwRaster *sampled = mesh.stateTexture ? mainContext.state.texture
                                            : mesh.texture ? RwTextureGetRaster(mesh.texture) : NULL;
-    if (SkipCameraTexture(sampled))
+    if (SkipCameraTexture(mainContext, sampled))
         return false;
     if ((RENDER_DEBUG == 6 && mesh.drawClass != PORT_DRAW_IM3D) ||
         (RENDER_DEBUG == 7 && mesh.drawClass != PORT_DRAW_BUILDING && mesh.drawClass != PORT_DRAW_BUILDING_DN) ||
@@ -4685,7 +4708,7 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         texture.addressU = mesh.texture ? RwTextureGetAddressingU(mesh.texture) : rwTEXTUREADDRESSWRAP;
         texture.addressV = mesh.texture ? RwTextureGetAddressingV(mesh.texture) : rwTEXTUREADDRESSWRAP;
         if (mesh.texture && !(texture.data && texture.data->allocated))
-            frameStats.whiteDraws++;
+            mainContext.frameStats.whiteDraws++;
     }
     // As _rwD3D9RenderStateVertexAlphaEnable
     mainContext.state.vertexAlpha = mesh.vertexAlpha;
@@ -4776,13 +4799,13 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         stage = PortCountersStage(PORT_STAGE_PASS, stage);
 
     // task-6.112: the mesh as drawn, unless DrawDirect changes it
-    submitted.primitive = mesh.primitive;
-    submitted.indices = mesh.numIndices;
-    submitted.repeats = 1;
+    mainContext.submitted.primitive = mesh.primitive;
+    mainContext.submitted.indices = mesh.numIndices;
+    mainContext.submitted.repeats = 1;
     // task-6.46: the direct path, citro3d bypassed
     if (mainContext.direct.active) {
         if (!DrawDirect(mainContext, mesh)) {
-            frameStats.rejected++;
+            mainContext.frameStats.rejected++;
             return false;
         }
     } else if (!mainContext.native.bufferValid || mainContext.native.vertexBuffer != mesh.vertices) {
@@ -4797,7 +4820,8 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         mainContext.native.bufferValid = true;
         // task-6.46: the GPU's buffers now citro3d's
         mainContext.direct.bufferValid = false;
-        PortCountersChange(PORT_CHANGE_BUFFER);
+        if (mainContext.main)
+            PortCountersChange(PORT_CHANGE_BUFFER);
     }
     for (int eye = 0; !mainContext.direct.active && eye < mainContext.view.eyes; eye++) {
         if (mainContext.view.eyes > 1) {
@@ -4816,23 +4840,25 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     if (mesh.drawClass == PORT_DRAW_IM3D || mesh.drawClass == PORT_DRAW_SECTOR)
         PortVisibilityModelTriangles(mesh.primitive == GPU_TRIANGLES ? (int)mesh.numIndices / 3
                                                                      : (int)mesh.numIndices - 2);
-    frameStats.draws++;
-    frameStats.vertices += mesh.numVertices;
-    frameStats.indices += mesh.numIndices;
+    mainContext.frameStats.draws++;
+    mainContext.frameStats.vertices += mesh.numVertices;
+    mainContext.frameStats.indices += mesh.numIndices;
     // task-6.112: superseded, the mesh's indices counted
     // PortCountersDraw(mesh.primitive, mesh.numIndices, mesh.numVertices, false);
-    PortCountersDraw(submitted.primitive, submitted.indices, mesh.numVertices, false);
-    for (int repeat = 1; repeat < submitted.repeats; repeat++)
-        PortCountersDraw(submitted.primitive, submitted.indices, 0, false);
-    NoteDraw(mesh.primitive, mesh.numIndices, mesh.indices);
+    if (mainContext.main) {
+        PortCountersDraw(mainContext.submitted.primitive, mainContext.submitted.indices, mesh.numVertices, false);
+        for (int repeat = 1; repeat < mainContext.submitted.repeats; repeat++)
+            PortCountersDraw(mainContext.submitted.primitive, mainContext.submitted.indices, 0, false);
+    }
+    NoteDraw(mainContext, mesh.primitive, mesh.numIndices, mesh.indices);
     return true;
 }
 
 void PortRenderRejectMesh(const char *reason)
 {
-    if (!frameStats.rejected && !sceneTotals.rejected)
+    if (!mainContext.frameStats.rejected && !mainContext.sceneTotals.rejected)
         PortDiagFailure(reason, NULL, 0);
-    frameStats.rejected++;
+    mainContext.frameStats.rejected++;
 }
 
 void *PortRenderTransientAlloc(size_t bytes, size_t keep)
@@ -5114,7 +5140,7 @@ void FormatLinear(char *detail, size_t size)
              (unsigned long)PortMemoryLinearRoom(), textureLinearFails, rejectedTotal, im2dRingRefused);
 }
 
-void ReportCommandBuffer()
+void ReportCommandBuffer(RenderContext &c)
 {
     float usage = C3D_GetCmdBufUsage();
     if (usage > commandPeak)
@@ -5126,7 +5152,7 @@ void ReportCommandBuffer()
     char detail[192];
     snprintf(detail, sizeof(detail), "gx frames=%u last=%lu peak=%lu/%lu dropped=%u", presentedFrames,
              (unsigned long)(usage * GX_COMMAND_BUFFER_BYTES), (unsigned long)(commandPeak * GX_COMMAND_BUFFER_BYTES),
-             (unsigned long)GX_COMMAND_BUFFER_BYTES, droppedDraws);
+             (unsigned long)GX_COMMAND_BUFFER_BYTES, c.droppedDraws);
     // task-6.29: periodic, batched
     PortDiagReport("renderer", detail);
     PortGpuReleaseStats release;
@@ -5264,7 +5290,7 @@ RwBool RasterShow(void *, void *, RwInt32)
         presentedFrames++;
         if (presentedFrames == 1)
             PortDiagEvent("renderer", "frame presented");
-        ReportCommandBuffer();
+        ReportCommandBuffer(mainContext);
     }
     return TRUE;
 }
@@ -5307,7 +5333,7 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         // The GPU finished reading the ring
         transientUsed = 0;
         frameMeshBytes = 0;
-        memset(&frameStats, 0, sizeof(frameStats));
+        memset(&mainContext.frameStats, 0, sizeof(mainContext.frameStats));
         mainContext.debugDrawCount = 0;
         mainContext.colourFilter.pending = false;
         memset(&mainContext.debugFilter, 0, sizeof(mainContext.debugFilter));
