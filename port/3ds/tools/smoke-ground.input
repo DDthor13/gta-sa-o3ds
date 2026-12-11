@@ -1,0 +1,76 @@
+# Smoke cuts on the ground (TASK-6.119): a burning aircraft held 25 m over
+# the Las Venturas Strip's road, facing south, at 1 m/s, so every window
+# sees the same view and the same smoke (about 55 to 60 filled screens,
+# three times the flight of smoke-cut.input). The aircraft clears the
+# palms and the traffic below.
+#
+# Pass still.NAME: no traffic. Pass busy.NAME: traffic and pedestrians at
+# full density, settled for 20 s. In each pass eight windows: the steps,
+# 1.5 s, snap -, 4 s, snap PASS.NAME, 2 s. The windows: none, off
+# (draw fx 0), cap50, cap25, cap12, cap6, budget40, none2.
+#
+# Emulator: --hold 300. The script quits at about 152 s.
+0      -
+5      traffic 0
+10     weather 1
+20     time 12:00
+40     burn 2050 1340 36 180 1
+12040  draw fx 1
+12050  fxcap 0
+12060  fxbudget 0
+13570  snap -
+17570  snap still.none
+19570  draw fx 0
+21080  snap -
+25080  snap still.off
+27080  draw fx 1
+27090  fxcap 50
+28600  snap -
+32600  snap still.cap50
+34600  fxcap 25
+36110  snap -
+40110  snap still.cap25
+42110  fxcap 12
+43620  snap -
+47620  snap still.cap12
+49620  fxcap 6
+51130  snap -
+55130  snap still.cap6
+57130  fxcap 0
+57140  fxbudget 40
+58650  snap -
+62650  snap still.budget40
+64650  fxbudget 0
+66160  snap -
+70160  snap still.none2
+72160  traffic 1
+72170  density 100 100
+92170  draw fx 1
+92180  fxcap 0
+92190  fxbudget 0
+93700  snap -
+97700  snap busy.none
+99700  draw fx 0
+101210 snap -
+105210 snap busy.off
+107210 draw fx 1
+107220 fxcap 50
+108730 snap -
+112730 snap busy.cap50
+114730 fxcap 25
+116240 snap -
+120240 snap busy.cap25
+122240 fxcap 12
+123750 snap -
+127750 snap busy.cap12
+129750 fxcap 6
+131260 snap -
+135260 snap busy.cap6
+137260 fxcap 0
+137270 fxbudget 40
+138780 snap -
+142780 snap busy.budget40
+144780 fxbudget 0
+146290 snap -
+150290 snap busy.none2
+152290 quit
