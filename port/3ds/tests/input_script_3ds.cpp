@@ -419,6 +419,17 @@ static void CheckCommandParts()
     CHECK(Port3dsParseInputScript("0 ptail\n", &script) == 1);
 }
 
+// task-8.64: command-word checksum on and off
+static void CheckCommandChecksum()
+{
+    CHECK(Port3dsParseInputScript("0 cmdsum 1\n10 CMDSUM 0\n", &script) == 0);
+    CHECK(script.count == 2);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_COMMAND_CHECKSUM && script.steps[0].args[0] == 1);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_COMMAND_CHECKSUM && script.steps[1].args[0] == 0);
+    CHECK(Port3dsParseInputScript("0 cmdsum 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 cmdsum\n", &script) == 1);
+}
+
 // task-8.56: channels alternate or earlier read first
 static void CheckStreamOrder()
 {
@@ -581,6 +592,7 @@ int main()
     CheckVehicleWheels();
     CheckWheelSets();
     CheckCommandParts();
+    CheckCommandChecksum();
     CheckStreamOrder();
     CheckGrassReach();
     CheckViewAspect();

@@ -25,6 +25,7 @@
 #include "draw_passes_3ds.h"
 #include "gamma_3ds.h"
 #include "gpu_release_3ds.h"
+#include "gpu_writer_3ds.h"
 #include "memory_3ds.h"
 #include "pipeline_3ds.h"
 #include "raster_texels_3ds.h"
@@ -46,6 +47,7 @@ RwDevice *_rwDeviceGetHandle(void);
 void C3Di_RenderQueueWaitDone(void);
 // citro3d internal: pending state to commands
 void C3Di_UpdateContext(void);
+Result __real_GX_ProcessCommandList(u32 *buffer, u32 size, u8 flags);
 }
 
 // task-6.46: citro3d 1.7.1 context head
@@ -294,10 +296,6 @@ struct RasterSlot {
     RasterData *data;
 };
 RasterSlot rasterSlots[1u << RASTER_SLOT_BITS];
-// task-6.70: the env map's last lookup
-// - forgotten when any raster comes or goes
-RwRaster *passRaster;
-RasterData *passRasterData;
 size_t gpuTextureBytes;
 size_t lockedTextureBytes;
 C3D_RenderTarget *topTarget;
@@ -319,20 +317,8 @@ bool worldApartRequested;
 shaderProgram_s worldApartProgram;
 shaderProgram_s worldShortProgram;
 bool worldVariantReady[3];
-ShaderProgram activeProgram;
-ShaderProgram projectionProgram;
 WorldUniforms worldUniforms;
-RenderView view;
-// task-6.70: counts SetupView calls
-unsigned viewSerial;
 C3D_Tex fogRamp;
-// Last per-object uniforms sent
-// task-6.70: superseded, kept as their inputs
-// C3D_Mtx objectModelview;
-// C3D_Mtx objectNormal;
-float objectModel[3][3];
-float objectTranslation[3];
-bool objectValid;
 // task-6.33: last world uniform values set
 // - an equal value is skipped: citro3d holds it
 // - cleared with native state and on program change
@@ -363,12 +349,6 @@ struct UniformCache {
     bool specularColorValid;
     bool passBoolsValid;
 };
-UniformCache uniformCache;
-float dayNightBalance = -1.0f;
-bool lightsLit;
-bool lightsDirectional;
-SceneStats frameStats;
-SceneStats sceneTotals;
 unsigned sceneFrames;
 u64 sceneStartTick;
 size_t geometryBytes;
@@ -384,13 +364,6 @@ C3D_Mtx im2dProjection;
 float im2dProjectionLeft = 0.0f;
 float im2dProjectionRight = DISPLAY_WIDTH;
 C3D_Tex whiteTexture;
-RenderState state;
-NativeState native;
-// task-6.85: ApplyCombiner's stages 1-3, for restoring
-C3D_TexEnv baseStages[4];
-// Stages 1-3 hold the car pass chain
-// - task-6.85: kept past the atomic; was below
-bool passStages;
 bool graphicsOpen;
 bool frameActive;
 // task-6.71: this frame draws on topTarget
@@ -407,7 +380,6 @@ u64 paceEnteredTick;
 u64 blankAnchorTick;
 u32 blankAnchorCount;
 bool blankAnchored;
-unsigned droppedDraws;
 unsigned releaseWaits;
 // task-6.62: textures refused by linear memory
 unsigned textureLinearFails;
@@ -460,7 +432,6 @@ struct DirectState {
     C3D_TexEnv stage[6];
     u8 stageValid;
 };
-DirectState direct;
 // Effect registers written directly
 enum DirectEffect {
     EFFECT_CULL = 1,
@@ -506,6 +477,16 @@ struct CommandParts {
 // task-6.106: superseded, no tail points
 // CommandParts parts;
 CommandParts parts = {false, false, 0, 0, 0, 0, false, true, false, 0};
+// task-8.64: submitted command words by frame
+struct CommandChecksum {
+    bool enabled;
+    unsigned frame;
+    unsigned lists;
+    u32 words;
+    u32 sum;
+    u32 parts[8];
+};
+CommandChecksum commandChecksum;
 // The compare alternates parts, not world paths
 bool compareParts;
 // task-6.99: first part after these world draws
@@ -521,11 +502,6 @@ const int PARTS_QUEUE_RESERVE = 4;
 const u32 PARTS_TAIL_MIN_WORDS = 1024;
 // The frame-begin clear colour, RGBA
 const u32 BEGIN_CLEAR_COLOUR = 0x000000ff;
-// task-6.99: the frame's draws, order hashed
-u32 frameDrawOrder;
-unsigned frameDrawCount;
-// Units citro3d holds a texture for
-u8 boundUnits;
 // task-6.100: the GPU cost session's switches
 // - passesOff: PortDrawPass bits turned off
 // - viewSide: 3D view side, thousandths
@@ -654,267 +630,396 @@ struct PathFigures {
     unsigned long long indices;
     unsigned long long arenaDraws;
 };
-PathFigures pathFigures;
 // task-6.112: what DrawDirect gave the GPU
 struct DrawSubmitted {
     GPU_Primitive_t primitive;
     RwUInt32 indices;
     int repeats;
 };
-DrawSubmitted submitted;
+// task-6.27: PC colour filter as one multiply
+// - PC: frame + copy*c1*a1 + copy*c2*a2
+// - both quads read one copy: frame*(1 + k)
+// - consecutive filter quads sum into k
+struct PendingFilter {
+    bool pending;
+    float k[3];
+    RwIm2DVertex vertices[4];
+    RwImVertexIndex indices[6];
+};
+// A step multiplies by at most 2
+const int MAX_FILTER_QUADS = 3;
+
+// Last frame's filter, for the debug log
+struct DebugFilter {
+    unsigned sources;
+    RwUInt32 source[2];
+    float k[3];
+    unsigned quads;
+    RwUInt32 quad[MAX_FILTER_QUADS];
+};
+
+// Last values sent for one draw class
+struct DebugClass {
+    unsigned draws;
+    bool lit;
+    bool directionals;
+    PortWorldLights lights;
+    RwRGBA color;
+    float surfaceAmbient;
+    float surfaceDiffuse;
+    float balance;
+    bool fog;
+    bool vertexAlpha;
+    bool textureAlpha;
+    bool textured;
+    RwBlendFunction sourceBlend;
+    RwBlendFunction destBlend;
+    RwAlphaTestFunction alphaFunction;
+    RwUInt32 alphaReference;
+    bool depthTest;
+    bool depthWrite;
+    RwCullMode cullMode;
+};
+
+// One draw of the reported frame
+struct DebugDraw {
+    PortDrawClass drawClass;
+    RwRGBA vertex;
+    RwRGBA material;
+    float ambient;
+    float surfaceAmbient;
+    RwUInt32 indices;
+    bool lit;
+    bool fog;
+    bool vertexAlpha;
+    bool textured;
+    bool textureAlpha;
+    RwBlendFunction sourceBlend;
+    RwBlendFunction destBlend;
+    bool depthTest;
+    bool depthWrite;
+};
+const int DEBUG_DRAWS = 96;
+
+// task-6.70: camera-space specular light
+// - again after SetupView or a light change
+struct PassLight {
+    bool valid;
+    unsigned view;
+    RwV3d toLight;
+    float direction[3];
+    float half[3];
+};
+// First draw of each term, logged once
+enum PassLog { PASS_LOG_NORMAL, PASS_LOG_UV, PASS_LOG_SPECULAR, PASS_LOG_MISSING, PASS_LOGS };
+
+// task-8.64: one direct draw path's state
+struct RenderContext {
+    PortGpuWriter writer;
+    float dayNightBalance;
+    C3D_FVec *floatUniforms;
+    u16 *boolUniforms;
+    C3D_IVec *intUniforms;
+    bool main;
+    RenderState state;
+    NativeState native;
+    DirectState direct;
+    ShaderProgram activeProgram;
+    ShaderProgram projectionProgram;
+    C3D_TexEnv baseStages[4];
+    bool passStages;
+    C3D_TexEnv passChain[4];
+    UniformCache uniformCache;
+    bool lightsLit;
+    bool lightsDirectional;
+    float objectModel[3][3];
+    float objectTranslation[3];
+    bool objectValid;
+    RenderView view;
+    unsigned viewSerial;
+    u8 boundUnits;
+    RwRaster *passRaster;
+    RasterData *passRasterData;
+    C3D_Tex *passTexture;
+    PendingFilter colourFilter;
+    DebugFilter debugFilter;
+    DebugClass debugClasses[PORT_DRAW_CLASSES];
+    DebugDraw debugDraws[DEBUG_DRAWS];
+    int debugDrawCount;
+    PortWorldLights debugLights;
+    const PortRenderPass *renderPass;
+    bool renderPassSet;
+    bool passUniforms;
+    float passBlend;
+    float passCoefficient;
+    bool passFog;
+    RwUInt32 passFogColor;
+    u32 passBlendGrey;
+    u32 passCoefficientGrey;
+    bool passHasBlend;
+    bool passHasCoefficient;
+    PassLight passLight;
+    bool passLogged[PASS_LOGS];
+    SceneStats frameStats;
+    SceneStats sceneTotals;
+    unsigned droppedDraws;
+    u32 frameDrawOrder;
+    unsigned frameDrawCount;
+    PathFigures pathFigures;
+    DrawSubmitted submitted;
+};
+RenderContext mainContext = {
+    {&gpuCmdBuf, &gpuCmdBufOffset, &gpuCmdBufSize, GX_RESERVED_WORDS},
+    -1.0f,
+    C3D_FVUnif[GPU_VERTEX_SHADER],
+    &C3D_BoolUnifs[GPU_VERTEX_SHADER],
+    C3D_IVUnif[GPU_VERTEX_SHADER],
+    true,
+};
 
 // Room for words, keeping the frame-end reserve
-bool DirectRoom(u32 words)
+bool DirectRoom(RenderContext &c, u32 words)
 {
-    if (gpuCmdBufOffset + words + GX_RESERVED_WORDS <= gpuCmdBufSize)
+    if (PortGpuRoom(c.writer, words))
         return true;
-    direct.lost = true;
+    c.direct.lost = true;
     return false;
 }
 
 // One register write, masked bytes
-inline void Emit(u32 reg, u32 mask, u32 value)
+inline void Emit(RenderContext &c, u32 reg, u32 mask, u32 value)
 {
-    u32 *out = gpuCmdBuf + gpuCmdBufOffset;
-    out[0] = value;
-    out[1] = GPUCMD_HEADER(0, mask, reg);
-    gpuCmdBufOffset += 2;
+    PortGpuEmit(c.writer, reg, mask, value);
 }
 
 // Values to one register, or consecutive ones
 // - as GPUCMD_Add: pad when count is even
-void EmitWrites(u32 reg, bool incremental, const u32 *values, u32 count)
+void EmitWrites(RenderContext &c, u32 reg, bool incremental, const u32 *values, u32 count)
 {
-    u32 *out = gpuCmdBuf + gpuCmdBufOffset;
-    out[0] = values[0];
-    out[1] = GPUCMD_HEADER(incremental ? 1 : 0, 0xF, reg) | ((count - 1) << 20);
-    memcpy(out + 2, values + 1, (count - 1) * sizeof(u32));
-    u32 used = count + 1;
-    if (!(count & 1))
-        out[used++] = 0;
-    gpuCmdBufOffset += used;
+    PortGpuEmitWrites(c.writer, reg, incremental, values, count);
 }
 
 // Float uniforms id onward, w z y x order
 // - citro3d's copy holds them either way
-void SetFloatUniforms(int id, const C3D_FVec *values, int count)
+void SetFloatUniforms(RenderContext &c, int id, const C3D_FVec *values, int count)
 {
-    if (!direct.active) {
+    if (!c.direct.active) {
         memcpy(C3D_FVUnifWritePtr(GPU_VERTEX_SHADER, id, count), values, count * sizeof(C3D_FVec));
         return;
     }
-    memcpy(&C3D_FVUnif[GPU_VERTEX_SHADER][id], values, count * sizeof(C3D_FVec));
-    if (!DirectRoom(8 + count * 4))
+    memcpy(c.floatUniforms + id, values, count * sizeof(C3D_FVec));
+    if (!DirectRoom(c, 8 + count * 4))
         return;
-    Emit(GPUREG_VSH_FLOATUNIFORM_CONFIG, 0xF, 0x80000000u | (u32)id);
-    EmitWrites(GPUREG_VSH_FLOATUNIFORM_DATA, false, (const u32 *)values, (u32)count * 4);
+    Emit(c, GPUREG_VSH_FLOATUNIFORM_CONFIG, 0xF, 0x80000000u | (u32)id);
+    EmitWrites(c, GPUREG_VSH_FLOATUNIFORM_DATA, false, (const u32 *)values, (u32)count * 4);
 }
 
-void SetFloatUniform(int id, float x, float y, float z, float w)
+void SetFloatUniform(RenderContext &c, int id, float x, float y, float z, float w)
 {
     C3D_FVec value;
     value.x = x;
     value.y = y;
     value.z = z;
     value.w = w;
-    SetFloatUniforms(id, &value, 1);
+    SetFloatUniforms(c, id, &value, 1);
 }
 
-void SetMatrixUniform(int id, const C3D_Mtx *matrix, int rows)
+void SetMatrixUniform(RenderContext &c, int id, const C3D_Mtx *matrix, int rows)
 {
-    SetFloatUniforms(id, matrix->r, rows);
+    SetFloatUniforms(c, id, matrix->r, rows);
 }
 
 // Bool register written at the next draw
-void SetBoolUniform(int id, bool value)
+void SetBoolUniform(RenderContext &c, int id, bool value)
 {
-    if (!direct.active) {
+    if (!c.direct.active) {
         C3D_BoolUnifSet(GPU_VERTEX_SHADER, id, value);
         return;
     }
     u16 bit = (u16)BIT(id - 0x68);
-    u16 bits = value ? C3D_BoolUnifs[GPU_VERTEX_SHADER] | bit : C3D_BoolUnifs[GPU_VERTEX_SHADER] & ~bit;
-    if (bits == C3D_BoolUnifs[GPU_VERTEX_SHADER])
+    u16 bits = value ? *c.boolUniforms | bit : *c.boolUniforms & ~bit;
+    if (bits == *c.boolUniforms)
         return;
-    C3D_BoolUnifs[GPU_VERTEX_SHADER] = bits;
-    direct.boolsPending = true;
+    *c.boolUniforms = bits;
+    c.direct.boolsPending = true;
 }
 
-void SetIntUniform(int id, int x, int y, int z, int w)
+void SetIntUniform(RenderContext &c, int id, int x, int y, int z, int w)
 {
-    if (!direct.active) {
+    if (!c.direct.active) {
         C3D_IVUnifSet(GPU_VERTEX_SHADER, id, x, y, z, w);
         return;
     }
     C3D_IVec packed = IVec_Pack(x, y, z, w);
-    C3D_IVUnif[GPU_VERTEX_SHADER][id - 0x60] = packed;
-    if (DirectRoom(2))
-        Emit(GPUREG_VSH_INTUNIFORM_I0 + (id - 0x60), 0xF, packed);
+    c.intUniforms[id - 0x60] = packed;
+    if (DirectRoom(c, 2))
+        Emit(c, GPUREG_VSH_INTUNIFORM_I0 + (id - 0x60), 0xF, packed);
 }
 
 // A unit's sampler and image, as C3Di_SetTex
-void EmitTexture(int unit, const C3D_Tex *texture)
+void EmitTexture(RenderContext &c, int unit, const C3D_Tex *texture)
 {
     static const u32 firstRegister[3] = {GPUREG_TEXUNIT0_BORDER_COLOR, GPUREG_TEXUNIT1_BORDER_COLOR,
                                          GPUREG_TEXUNIT2_BORDER_COLOR};
     static const u32 typeRegister[3] = {GPUREG_TEXUNIT0_TYPE, GPUREG_TEXUNIT1_TYPE, GPUREG_TEXUNIT2_TYPE};
-    if (!DirectRoom(10))
+    if (!DirectRoom(c, 10))
         return;
     u32 values[5] = {texture->border, texture->dim, texture->param, texture->lodParam,
                      osConvertVirtToPhys(texture->data) >> 3};
-    EmitWrites(firstRegister[unit], true, values, 5);
-    Emit(typeRegister[unit], 0xF, texture->fmt & 0xF);
-    direct.unitTexture[unit] = (C3D_Tex *)texture;
-    direct.changedUnits |= (u8)BIT(unit);
-    direct.cachePending = true;
+    EmitWrites(c, firstRegister[unit], true, values, 5);
+    Emit(c, typeRegister[unit], 0xF, texture->fmt & 0xF);
+    c.direct.unitTexture[unit] = (C3D_Tex *)texture;
+    c.direct.changedUnits |= (u8)BIT(unit);
+    c.direct.cachePending = true;
 }
 
 // One TEV stage, unless the GPU holds it
 // - task-6.85: a colour-only change writes one register
-void SetStage(int id, const C3D_TexEnv &environment)
+void SetStage(RenderContext &c, int id, const C3D_TexEnv &environment)
 {
-    if (!direct.active) {
+    if (!c.direct.active) {
         *C3D_GetTexEnv(id) = environment;
-    } else if (!(direct.stageValid & BIT(id)) || memcmp(&direct.stage[id], &environment, sizeof(environment))) {
+    } else if (!(c.direct.stageValid & BIT(id)) || memcmp(&c.direct.stage[id], &environment, sizeof(environment))) {
         // task-6.85: superseded, five words each change
         // if (!DirectRoom(6))
         //     return;
         // // Stages 4 and 5 follow a gap
         // EmitWrites(GPUREG_TEXENV0_SOURCE + (id < 4 ? id : id + 2) * 8, true, (const u32 *)&environment, 5);
         // Words: source, operand, combiner, colour, scale
-        const u32 *held = (const u32 *)&direct.stage[id];
+        const u32 *held = (const u32 *)&c.direct.stage[id];
         const u32 *wanted = (const u32 *)&environment;
-        bool colour = (direct.stageValid & BIT(id)) && held[0] == wanted[0] && held[1] == wanted[1] &&
+        bool colour = (c.direct.stageValid & BIT(id)) && held[0] == wanted[0] && held[1] == wanted[1] &&
                       held[2] == wanted[2] && held[4] == wanted[4];
-        if (!DirectRoom(colour ? 2 : 6))
+        if (!DirectRoom(c, colour ? 2 : 6))
             return;
         // Stages 4 and 5 follow a gap
         u32 reg = GPUREG_TEXENV0_SOURCE + (id < 4 ? id : id + 2) * 8;
         if (colour)
-            Emit(reg + 3, 0xF, environment.color);
+            Emit(c, reg + 3, 0xF, environment.color);
         else
-            EmitWrites(reg, true, (const u32 *)&environment, 5);
-        direct.changedStages |= (u8)BIT(id);
+            EmitWrites(c, reg, true, (const u32 *)&environment, 5);
+        c.direct.changedStages |= (u8)BIT(id);
     }
-    direct.stage[id] = environment;
-    direct.stageValid |= (u8)BIT(id);
+    c.direct.stage[id] = environment;
+    c.direct.stageValid |= (u8)BIT(id);
 }
 
 // Effect registers, as C3Di_EffectBind writes them
-void SetCull(GPU_CULLMODE mode)
+void SetCull(RenderContext &c, GPU_CULLMODE mode)
 {
-    if (!direct.active) {
+    if (!c.direct.active) {
         C3D_CullFace(mode);
-    } else if (DirectRoom(2)) {
-        Emit(GPUREG_FACECULLING_CONFIG, 0xF, mode & 3);
-        direct.effects |= EFFECT_CULL;
+    } else if (DirectRoom(c, 2)) {
+        Emit(c, GPUREG_FACECULLING_CONFIG, 0xF, mode & 3);
+        c.direct.effects |= EFFECT_CULL;
     }
 }
 
-void SetBlend(GPU_BLENDFACTOR source, GPU_BLENDFACTOR destination)
+void SetBlend(RenderContext &c, GPU_BLENDFACTOR source, GPU_BLENDFACTOR destination)
 {
-    if (!direct.active) {
+    if (!c.direct.active) {
         C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, source, destination, source, destination);
-    } else if (DirectRoom(2)) {
+    } else if (DirectRoom(c, 2)) {
         // Colour operation stays blend: unchanged
-        Emit(GPUREG_BLEND_FUNC, 0xF,
+        Emit(c, GPUREG_BLEND_FUNC, 0xF,
              GPU_BLEND_ADD | (GPU_BLEND_ADD << 8) | (source << 16) | (destination << 20) | (source << 24) |
                  ((u32)destination << 28));
-        direct.effects |= EFFECT_BLEND;
+        c.direct.effects |= EFFECT_BLEND;
     }
 }
 
-void SetAlphaTest(bool enable, GPU_TESTFUNC function, int reference)
+void SetAlphaTest(RenderContext &c, bool enable, GPU_TESTFUNC function, int reference)
 {
-    if (!direct.active) {
+    if (!c.direct.active) {
         C3D_AlphaTest(enable, function, reference);
-    } else if (DirectRoom(2)) {
-        Emit(GPUREG_FRAGOP_ALPHA_TEST, 0xF, (enable ? 1 : 0) | ((function & 7) << 4) | ((u32)reference << 8));
-        direct.effects |= EFFECT_ALPHA;
+    } else if (DirectRoom(c, 2)) {
+        Emit(c, GPUREG_FRAGOP_ALPHA_TEST, 0xF, (enable ? 1 : 0) | ((function & 7) << 4) | ((u32)reference << 8));
+        c.direct.effects |= EFFECT_ALPHA;
     }
 }
 
-void SetDepthTest(bool enable, GPU_TESTFUNC function, GPU_WRITEMASK writeMask)
+void SetDepthTest(RenderContext &c, bool enable, GPU_TESTFUNC function, GPU_WRITEMASK writeMask)
 {
-    if (!direct.active) {
+    if (!c.direct.active) {
         C3D_DepthTest(enable, function, writeMask);
-    } else if (DirectRoom(4)) {
-        Emit(GPUREG_DEPTH_COLOR_MASK, 0xF, (enable ? 1 : 0) | ((function & 7) << 4) | ((u32)writeMask << 8));
+    } else if (DirectRoom(c, 4)) {
+        Emit(c, GPUREG_DEPTH_COLOR_MASK, 0xF, (enable ? 1 : 0) | ((function & 7) << 4) | ((u32)writeMask << 8));
         // As C3Di_EffectBind: gas depth function too
-        Emit(GPUREG_GAS_DELTAZ_DEPTH, 0x8, (u32)GPU_MAKEGASDEPTHFUNC(function & 7) << 24);
-        direct.effects |= EFFECT_DEPTH;
+        Emit(c, GPUREG_GAS_DELTAZ_DEPTH, 0x8, (u32)GPU_MAKEGASDEPTHFUNC(function & 7) << 24);
+        c.direct.effects |= EFFECT_DEPTH;
     }
 }
 
-void SetStencil(bool enable, GPU_TESTFUNC function, int reference, int mask, int writeMask, GPU_STENCILOP fail,
-                GPU_STENCILOP zFail, GPU_STENCILOP pass)
+void SetStencil(RenderContext &c, bool enable, GPU_TESTFUNC function, int reference, int mask, int writeMask,
+                GPU_STENCILOP fail, GPU_STENCILOP zFail, GPU_STENCILOP pass)
 {
-    if (!direct.active) {
+    if (!c.direct.active) {
         C3D_StencilTest(enable, function, reference, mask, writeMask);
         C3D_StencilOp(fail, zFail, pass);
-    } else if (DirectRoom(4)) {
-        Emit(GPUREG_STENCIL_TEST, 0xF,
+    } else if (DirectRoom(c, 4)) {
+        Emit(c, GPUREG_STENCIL_TEST, 0xF,
              (enable ? 1 : 0) | ((function & 7) << 4) | ((u32)writeMask << 8) | ((u32)reference << 16) |
                  ((u32)mask << 24));
-        Emit(GPUREG_STENCIL_OP, 0xF, fail | (zFail << 4) | (pass << 8));
-        direct.effects |= EFFECT_STENCIL;
+        Emit(c, GPUREG_STENCIL_OP, 0xF, fail | (zFail << 4) | (pass << 8));
+        c.direct.effects |= EFFECT_STENCIL;
     }
 }
 
 // Direct writes from here; citro3d's pending state first
-void EnterDirect()
+void EnterDirect(RenderContext &c)
 {
-    if (direct.active)
+    if (c.direct.active)
         return;
     C3Di_UpdateContext();
-    direct.active = true;
-    direct.drawn = false;
+    c.direct.active = true;
+    c.direct.drawn = false;
     // citro3d enables each unit holding a texture
-    direct.units = boundUnits;
-    PortCountersChange(PORT_CHANGE_HANDOVER);
+    c.direct.units = c.boundUnits;
+    if (c.main)
+        PortCountersChange(PORT_CHANGE_HANDOVER);
 }
 
 // Back to citro3d: its context takes the GPU's state
 // - rebinds and stages are sent again: harmless
-void ExitDirect()
+void ExitDirect(RenderContext &c)
 {
-    if (!direct.active)
+    if (!c.direct.active)
         return;
-    direct.active = false;
+    c.direct.active = false;
     // As C3D_DrawElements: the target needs a flush
-    if (direct.drawn)
+    if (c.direct.drawn)
         __C3D_Context.flags |= BIT(1);
     for (int unit = 0; unit < 3; unit++)
-        if (direct.changedUnits & BIT(unit))
-            C3D_TexBind(unit, direct.unitTexture[unit]);
+        if (c.direct.changedUnits & BIT(unit))
+            C3D_TexBind(unit, c.direct.unitTexture[unit]);
     for (int id = 0; id < 6; id++)
-        if (direct.changedStages & BIT(id))
-            C3D_SetTexEnv(id, &direct.stage[id]);
+        if (c.direct.changedStages & BIT(id))
+            C3D_SetTexEnv(id, &c.direct.stage[id]);
     // The native cache holds what was written
-    if (direct.effects & EFFECT_CULL)
-        C3D_CullFace(native.cullMode);
-    if (direct.effects & EFFECT_BLEND)
-        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, native.sourceBlend, native.destBlend, native.sourceBlend,
-                       native.destBlend);
-    if (direct.effects & EFFECT_ALPHA)
-        C3D_AlphaTest(native.alphaTest, native.alphaFunction, native.alphaReference);
-    if (direct.effects & EFFECT_DEPTH)
-        C3D_DepthTest(native.depthTest, native.depthFunction, native.writeMask);
-    if (direct.effects & EFFECT_STENCIL) {
-        C3D_StencilTest(native.stencil, native.stencilFunction, native.stencilReference, native.stencilMask,
-                        native.stencilWriteMask);
-        C3D_StencilOp(native.stencilFail, native.stencilZFail, native.stencilPass);
+    if (c.direct.effects & EFFECT_CULL)
+        C3D_CullFace(c.native.cullMode);
+    if (c.direct.effects & EFFECT_BLEND)
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, c.native.sourceBlend, c.native.destBlend, c.native.sourceBlend,
+                       c.native.destBlend);
+    if (c.direct.effects & EFFECT_ALPHA)
+        C3D_AlphaTest(c.native.alphaTest, c.native.alphaFunction, c.native.alphaReference);
+    if (c.direct.effects & EFFECT_DEPTH)
+        C3D_DepthTest(c.native.depthTest, c.native.depthFunction, c.native.writeMask);
+    if (c.direct.effects & EFFECT_STENCIL) {
+        C3D_StencilTest(c.native.stencil, c.native.stencilFunction, c.native.stencilReference, c.native.stencilMask,
+                        c.native.stencilWriteMask);
+        C3D_StencilOp(c.native.stencilFail, c.native.stencilZFail, c.native.stencilPass);
     }
     // Not on the GPU yet: citro3d sends it
-    if (direct.boolsPending)
+    if (c.direct.boolsPending)
         C3D_BoolUnifsDirty[GPU_VERTEX_SHADER] = true;
     // citro3d's buffer info is not the GPU's
-    native.bufferValid = false;
-    direct.changedUnits = 0;
-    direct.changedStages = 0;
-    direct.effects = 0;
-    direct.boolsPending = false;
-    direct.cachePending = false;
+    c.native.bufferValid = false;
+    c.direct.changedUnits = 0;
+    c.direct.changedStages = 0;
+    c.direct.effects = 0;
+    c.direct.boolsPending = false;
+    c.direct.cachePending = false;
 }
 
 // task-6.124: append 4, 8, 12 or 16-byte padding
@@ -970,9 +1075,9 @@ void WorldBufferLayout(u32 stride, u32 *permutation, u32 *config)
 }
 
 // task-6.112: the closing setting's bytes per frame
-void LogPathFigures()
+void LogPathFigures(RenderContext &c)
 {
-    unsigned frames = pathFigures.frames;
+    unsigned frames = c.pathFigures.frames;
     if (frames) {
         char detail[200];
         // task-6.124: superseded
@@ -987,12 +1092,12 @@ void LogPathFigures()
                  "path attr=%d fields=%d pack=%d vram=%d index=%d list=%d cull=%d clip=%d tris=%d frames=%u draws=%llu "
                  "verts=%llu fetch=%llu footprint=%llu ibytes=%llu arena=%llu",
                  vpath.attributes, vpath.fields, vpath.pack, vpath.vram, vpath.indexBits, vpath.lists, vpath.cull,
-                 vpath.clip, vpath.percent, frames, pathFigures.draws / frames, pathFigures.vertices / frames,
-                 pathFigures.fetched / frames, pathFigures.footprint / frames, pathFigures.indices / frames,
-                 pathFigures.arenaDraws / frames);
+                 vpath.clip, vpath.percent, frames, c.pathFigures.draws / frames, c.pathFigures.vertices / frames,
+                 c.pathFigures.fetched / frames, c.pathFigures.footprint / frames, c.pathFigures.indices / frames,
+                 c.pathFigures.arenaDraws / frames);
         PortDiagEvent("gpu cost", detail);
     }
-    memset(&pathFigures, 0, sizeof(pathFigures));
+    memset(&c.pathFigures, 0, sizeof(c.pathFigures));
 }
 
 // task-6.112: the copy arena's figures, then freed
@@ -1153,7 +1258,7 @@ const VertexCopy *CopyVertices(const PortWorldVertex *source, RwUInt16 maxIndex,
 
 // One indexed draw, as C3D_DrawElements writes it
 // - buffer base fixed: only buffer 0's offset changes
-bool DrawDirect(const PortWorldMesh &mesh)
+bool DrawDirect(RenderContext &c, const PortWorldMesh &mesh)
 {
     // task-6.112: the vpath steps' copies and counts
     const void *vertices = mesh.vertices;
@@ -1190,7 +1295,7 @@ bool DrawDirect(const PortWorldMesh &mesh)
     int repeats = vpath.percent == 200 ? 2 : 1;
     // task-6.112: superseded, one draw's words
     // if (direct.lost || !DirectRoom(80))
-    if (direct.lost || !DirectRoom(80 + 32 * (repeats - 1)))
+    if (c.direct.lost || !DirectRoom(c, 80 + 32 * (repeats - 1)))
         return false;
     // task-6.112: superseded, the mesh's own indices
     // u32 indices = osConvertVirtToPhys(mesh.indices);
@@ -1214,27 +1319,29 @@ bool DrawDirect(const PortWorldMesh &mesh)
     //     direct.vertexBuffer = mesh.vertices;
     //     PortCountersChange(PORT_CHANGE_BUFFER);
     // }
-    if (!direct.bufferValid) {
+    if (!c.direct.bufferValid) {
         u32 buffers[36] = {0};
         buffers[0] = osConvertVirtToPhys(vertices) - BUFFER_BASE;
         WorldBufferLayout(stride, &buffers[1], &buffers[2]);
-        Emit(GPUREG_ATTRIBBUFFERS_LOC, 0xF, BUFFER_BASE >> 3);
-        EmitWrites(GPUREG_ATTRIBBUFFER0_OFFSET, true, buffers, 36);
-        direct.bufferValid = true;
-        direct.vertexBuffer = vertices;
-        direct.bufferStride = stride;
-        PortCountersChange(PORT_CHANGE_BUFFER);
-    } else {
-        if (direct.vertexBuffer != vertices) {
-            Emit(GPUREG_ATTRIBBUFFER0_OFFSET, 0xF, osConvertVirtToPhys(vertices) - BUFFER_BASE);
-            direct.vertexBuffer = vertices;
+        Emit(c, GPUREG_ATTRIBBUFFERS_LOC, 0xF, BUFFER_BASE >> 3);
+        EmitWrites(c, GPUREG_ATTRIBBUFFER0_OFFSET, true, buffers, 36);
+        c.direct.bufferValid = true;
+        c.direct.vertexBuffer = vertices;
+        c.direct.bufferStride = stride;
+        if (c.main)
             PortCountersChange(PORT_CHANGE_BUFFER);
+    } else {
+        if (c.direct.vertexBuffer != vertices) {
+            Emit(c, GPUREG_ATTRIBBUFFER0_OFFSET, 0xF, osConvertVirtToPhys(vertices) - BUFFER_BASE);
+            c.direct.vertexBuffer = vertices;
+            if (c.main)
+                PortCountersChange(PORT_CHANGE_BUFFER);
         }
-        if (direct.bufferStride != stride) {
+        if (c.direct.bufferStride != stride) {
             u32 layout[2];
             WorldBufferLayout(stride, &layout[0], &layout[1]);
-            EmitWrites(GPUREG_ATTRIBBUFFER0_CONFIG1, true, layout, 2);
-            direct.bufferStride = stride;
+            EmitWrites(c, GPUREG_ATTRIBBUFFER0_CONFIG1, true, layout, 2);
+            c.direct.bufferStride = stride;
         }
     }
     // As citro3d: units, then a texture cache clear
@@ -1248,18 +1355,18 @@ bool DrawDirect(const PortWorldMesh &mesh)
     //     direct.cachePending = false;
     // }
     // - the fog unit left out when switched off
-    u8 units = gpuCost.unitOff ? (u8)(boundUnits & ~BIT(1)) : boundUnits;
-    if (direct.cachePending || direct.units != units) {
-        if (direct.units != units) {
-            Emit(GPUREG_TEXUNIT_CONFIG, 0x1, units);
-            direct.units = units;
+    u8 units = gpuCost.unitOff ? (u8)(c.boundUnits & ~BIT(1)) : c.boundUnits;
+    if (c.direct.cachePending || c.direct.units != units) {
+        if (c.direct.units != units) {
+            Emit(c, GPUREG_TEXUNIT_CONFIG, 0x1, units);
+            c.direct.units = units;
         }
-        Emit(GPUREG_TEXUNIT_CONFIG, 0x4, BIT(16));
-        direct.cachePending = false;
+        Emit(c, GPUREG_TEXUNIT_CONFIG, 0x4, BIT(16));
+        c.direct.cachePending = false;
     }
-    if (direct.boolsPending) {
-        Emit(GPUREG_VSH_BOOLUNIFORM, 0xF, 0x7FFF0000u | C3D_BoolUnifs[GPU_VERTEX_SHADER]);
-        direct.boolsPending = false;
+    if (c.direct.boolsPending) {
+        Emit(c, GPUREG_VSH_BOOLUNIFORM, 0xF, 0x7FFF0000u | *c.boolUniforms);
+        c.direct.boolsPending = false;
     }
     // task-6.112: superseded, one draw of the mesh's indices
     // bool triangles = mesh.primitive == GPU_TRIANGLES;
@@ -1287,47 +1394,48 @@ bool DrawDirect(const PortWorldMesh &mesh)
     bool triangles = primitive == GPU_TRIANGLES;
     u32 indexType = narrow ? C3D_UNSIGNED_BYTE : C3D_UNSIGNED_SHORT;
     for (int repeat = 0; repeat < repeats; repeat++) {
-        Emit(GPUREG_PRIMITIVE_CONFIG, 0x2, triangles ? GPU_GEOMETRY_PRIM : primitive);
-        Emit(GPUREG_RESTART_PRIMITIVE, 0xF, 1);
-        Emit(GPUREG_INDEXBUFFER_CONFIG, 0xF, (indices - BUFFER_BASE) | (indexType << 31));
-        Emit(GPUREG_NUMVERTICES, 0xF, drawn);
-        Emit(GPUREG_VERTEX_OFFSET, 0xF, 0);
+        Emit(c, GPUREG_PRIMITIVE_CONFIG, 0x2, triangles ? GPU_GEOMETRY_PRIM : primitive);
+        Emit(c, GPUREG_RESTART_PRIMITIVE, 0xF, 1);
+        Emit(c, GPUREG_INDEXBUFFER_CONFIG, 0xF, (indices - BUFFER_BASE) | (indexType << 31));
+        Emit(c, GPUREG_NUMVERTICES, 0xF, drawn);
+        Emit(c, GPUREG_VERTEX_OFFSET, 0xF, 0);
         if (triangles) {
-            Emit(GPUREG_GEOSTAGE_CONFIG, 0x2, 0x100);
-            Emit(GPUREG_GEOSTAGE_CONFIG2, 0x2, 0x100);
+            Emit(c, GPUREG_GEOSTAGE_CONFIG, 0x2, 0x100);
+            Emit(c, GPUREG_GEOSTAGE_CONFIG2, 0x2, 0x100);
         }
-        Emit(GPUREG_START_DRAW_FUNC0, 0x1, 0);
-        Emit(GPUREG_DRAWELEMENTS, 0xF, 1);
-        Emit(GPUREG_START_DRAW_FUNC0, 0x1, 1);
+        Emit(c, GPUREG_START_DRAW_FUNC0, 0x1, 0);
+        Emit(c, GPUREG_DRAWELEMENTS, 0xF, 1);
+        Emit(c, GPUREG_START_DRAW_FUNC0, 0x1, 1);
         if (triangles) {
-            Emit(GPUREG_GEOSTAGE_CONFIG, 0x2, 0);
-            Emit(GPUREG_GEOSTAGE_CONFIG2, 0x2, 0);
+            Emit(c, GPUREG_GEOSTAGE_CONFIG, 0x2, 0);
+            Emit(c, GPUREG_GEOSTAGE_CONFIG2, 0x2, 0);
         }
         // Post-vertex cache clear, written twice as citro3d does
-        Emit(GPUREG_VTX_FUNC, 0xF, 1);
-        Emit(GPUREG_PRIMITIVE_CONFIG, 0x8, 0);
-        Emit(GPUREG_PRIMITIVE_CONFIG, 0x8, 0);
+        Emit(c, GPUREG_VTX_FUNC, 0xF, 1);
+        Emit(c, GPUREG_PRIMITIVE_CONFIG, 0x8, 0);
+        Emit(c, GPUREG_PRIMITIVE_CONFIG, 0x8, 0);
     }
-    submitted.primitive = primitive;
-    submitted.indices = drawn;
-    submitted.repeats = repeats;
-    pathFigures.draws += repeats;
-    pathFigures.vertices += mesh.numVertices;
+    c.submitted.primitive = primitive;
+    c.submitted.indices = drawn;
+    c.submitted.repeats = repeats;
+    c.pathFigures.draws += repeats;
+    c.pathFigures.vertices += mesh.numVertices;
     // task-6.124: superseded
     // pathFigures.fetched += (unsigned long long)mesh.numVertices * FIELD_BYTES[vpath.attributes];
-    pathFigures.fetched += (unsigned long long)mesh.numVertices * WorldFetchedBytes();
-    pathFigures.footprint += (unsigned long long)mesh.numVertices * stride;
-    pathFigures.indices += (unsigned long long)drawn * repeats * (narrow ? 1 : 2);
-    pathFigures.arenaDraws += indexData != mesh.indices;
-    direct.drawn = true;
-    PortCountersDirectDraw();
+    c.pathFigures.fetched += (unsigned long long)mesh.numVertices * WorldFetchedBytes();
+    c.pathFigures.footprint += (unsigned long long)mesh.numVertices * stride;
+    c.pathFigures.indices += (unsigned long long)drawn * repeats * (narrow ? 1 : 2);
+    c.pathFigures.arenaDraws += indexData != mesh.indices;
+    c.direct.drawn = true;
+    if (c.main)
+        PortCountersDirectDraw();
     return true;
 }
 
 // task-6.46: a finished frame's colour buffer hash
 // - after C3D_FrameBegin the GPU is done with it
 // - also per strip of 50 screen columns
-void LogCompareHash()
+void LogCompareHash(RenderContext &c)
 {
     const int STRIPS = 8;
     const unsigned STRIP_PIXELS = 240 * 400 / STRIPS;
@@ -1358,27 +1466,27 @@ void LogCompareHash()
     // snprintf(detail, sizeof(detail), "frame=%d path=%s hash=%08lx strips=%s", compare.pendingLabel, path,
     //          (unsigned long)hash, strips);
     snprintf(detail, sizeof(detail), "frame=%d path=%s hash=%08lx strips=%s draws=%u order=%08lx parts=%d",
-             compare.pendingLabel, path, (unsigned long)hash, strips, frameDrawCount, (unsigned long)frameDrawOrder,
+             compare.pendingLabel, path, (unsigned long)hash, strips, c.frameDrawCount, (unsigned long)c.frameDrawOrder,
              parts.count);
     PortDiagEvent("draw compare", detail);
 }
 
-void BindTexture(int unit, C3D_Tex *texture);
+void BindTexture(RenderContext &c, int unit, C3D_Tex *texture);
 
 // task-6.100: the script's program and fog unit
 // - a new program binds at its next use
 // - unit 1 bound again: citro3d enables it
-void BeginCostFrame()
+void BeginCostFrame(RenderContext &c)
 {
     if (gpuCost.worldWanted != gpuCost.world) {
         gpuCost.world = gpuCost.worldWanted;
-        if (activeProgram == PROGRAM_WORLD)
-            activeProgram = PROGRAM_NONE;
+        if (c.activeProgram == PROGRAM_WORLD)
+            c.activeProgram = PROGRAM_NONE;
     }
     bool unitOff = !PortDrawPassOn(PORT_PASS_FOG) && !PortDrawPassOn(PORT_PASS_FOG_UNIT);
     if (unitOff != gpuCost.unitOff) {
         gpuCost.unitOff = unitOff;
-        BindTexture(1, &fogRamp);
+        BindTexture(c, 1, &fogRamp);
     }
     // task-6.112: the vpath steps; the GPU is idle here
     // - new attributes: world and grass bind again
@@ -1392,7 +1500,7 @@ void BeginCostFrame()
                    want.vram != vpath.vram || want.indexBits != vpath.indexBits || want.lists != vpath.lists ||
                    want.cull != vpath.cull || want.clip != vpath.clip || want.percent != vpath.percent;
     if (changed)
-        LogPathFigures();
+        LogPathFigures(c);
     // task-6.124: superseded
     // bool attributes = want.attributes != vpath.attributes;
     bool attributes = want.attributes != vpath.attributes || want.fields != vpath.fields;
@@ -1401,26 +1509,26 @@ void BeginCostFrame()
     if (copying)
         CloseCopies();
     vpath = want;
-    if (attributes && (activeProgram == PROGRAM_WORLD || activeProgram == PROGRAM_GRASS))
-        activeProgram = PROGRAM_NONE;
+    if (attributes && (c.activeProgram == PROGRAM_WORLD || c.activeProgram == PROGRAM_GRASS))
+        c.activeProgram = PROGRAM_NONE;
     if (copying)
         OpenCopies();
     if (copies.arena)
         copies.frames++;
-    pathFigures.frames++;
+    c.pathFigures.frames++;
 }
 
 // task-6.46: frame start: the path and fresh shadows
 // - shadows reset: APT restore loses GPU state
-void BeginDirectFrame()
+void BeginDirectFrame(RenderContext &c)
 {
     // Layout check: C3D_FrameBegin set this buffer
-    if (!direct.refused && (!(__C3D_Context.flags & BIT(0)) || __C3D_Context.cmdBuf != gpuCmdBuf)) {
-        direct.refused = true;
+    if (!c.direct.refused && (!(__C3D_Context.flags & BIT(0)) || __C3D_Context.cmdBuf != *c.writer.buffer)) {
+        c.direct.refused = true;
         PortDiagFailure("direct draws", "citro3d context layout", 0);
     }
     if (compare.pending)
-        LogCompareHash();
+        LogCompareHash(c);
     compare.pending = compare.set && compare.label >= 0;
     compare.pendingDirect = compare.direct;
     compare.pendingLabel = compare.label;
@@ -1429,7 +1537,7 @@ void BeginDirectFrame()
     // task-6.99: superseded, no parts compare
     // bool worldCompare = compare.set && !compareIm2D;
     bool worldCompare = compare.set && !compareIm2D && !compareParts;
-    direct.frame = (worldCompare ? compare.direct : direct.enabled) && !direct.refused;
+    c.direct.frame = (worldCompare ? compare.direct : c.direct.enabled) && !c.direct.refused;
     im2dBuffer = compare.set && compareIm2D ? compare.direct : im2dEnabled;
     // task-6.99: this frame's parts, from the start
     parts.frame = compare.set && compareParts ? compare.direct : parts.enabled;
@@ -1439,27 +1547,27 @@ void BeginDirectFrame()
     parts.tailSent = 0;
     parts.nextDraws = PARTS_FIRST_DRAWS;
     parts.flushed = 0;
-    frameDrawOrder = 2166136261u;
-    frameDrawCount = 0;
+    c.frameDrawOrder = 2166136261u;
+    c.frameDrawCount = 0;
     // task-6.100: switches take effect at a frame start
-    BeginCostFrame();
+    BeginCostFrame(c);
     compare.set = false;
-    direct.stageValid = 0;
-    direct.bufferValid = false;
-    direct.lost = false;
+    c.direct.stageValid = 0;
+    c.direct.bufferValid = false;
+    c.direct.lost = false;
 }
 
 // task-6.99: one draw into the order hash
 // - primitive, count and its data
-void NoteDraw(u32 primitive, u32 count, const void *data)
+void NoteDraw(RenderContext &c, u32 primitive, u32 count, const void *data)
 {
     const u32 words[3] = {primitive, count, (u32)data};
     for (int i = 0; i < 3; i++)
-        frameDrawOrder = (frameDrawOrder ^ words[i]) * 16777619u;
-    frameDrawCount++;
+        c.frameDrawOrder = (c.frameDrawOrder ^ words[i]) * 16777619u;
+    c.frameDrawCount++;
 }
 
-void BindTexture(int unit, C3D_Tex *texture);
+void BindTexture(RenderContext &c, int unit, C3D_Tex *texture);
 
 #ifndef GTASA_3DS_RENDER_DEBUG
 #define GTASA_3DS_RENDER_DEBUG 0
@@ -1476,78 +1584,6 @@ const int DEBUG_FILTER_EDGE = DISPLAY_WIDTH - 16;
 // Mode 9: colour log interval, keeps game speed
 const unsigned DEBUG_REPORT_FRAMES = 64;
 
-// task-6.27: PC colour filter as one multiply
-// - PC: frame + copy*c1*a1 + copy*c2*a2
-// - both quads read one copy: frame*(1 + k)
-// - consecutive filter quads sum into k
-struct PendingFilter {
-    bool pending;
-    float k[3];
-    RwIm2DVertex vertices[4];
-    RwImVertexIndex indices[6];
-};
-
-// A step multiplies by at most 2
-const int MAX_FILTER_QUADS = 3;
-PendingFilter colourFilter;
-
-// Last frame's filter, for the debug log
-struct DebugFilter {
-    unsigned sources;
-    RwUInt32 source[2];
-    float k[3];
-    unsigned quads;
-    RwUInt32 quad[MAX_FILTER_QUADS];
-};
-DebugFilter debugFilter;
-
-// Last values sent for one draw class
-struct DebugClass {
-    unsigned draws;
-    bool lit;
-    bool directionals;
-    PortWorldLights lights;
-    RwRGBA color;
-    float surfaceAmbient;
-    float surfaceDiffuse;
-    float balance;
-    bool fog;
-    bool vertexAlpha;
-    bool textureAlpha;
-    bool textured;
-    RwBlendFunction sourceBlend;
-    RwBlendFunction destBlend;
-    RwAlphaTestFunction alphaFunction;
-    RwUInt32 alphaReference;
-    bool depthTest;
-    bool depthWrite;
-    RwCullMode cullMode;
-};
-
-// One draw of the reported frame
-struct DebugDraw {
-    PortDrawClass drawClass;
-    RwRGBA vertex;
-    RwRGBA material;
-    float ambient;
-    float surfaceAmbient;
-    RwUInt32 indices;
-    bool lit;
-    bool fog;
-    bool vertexAlpha;
-    bool textured;
-    bool textureAlpha;
-    RwBlendFunction sourceBlend;
-    RwBlendFunction destBlend;
-    bool depthTest;
-    bool depthWrite;
-};
-
-const int DEBUG_DRAWS = 96;
-DebugClass debugClasses[PORT_DRAW_CLASSES];
-DebugDraw debugDraws[DEBUG_DRAWS];
-int debugDrawCount;
-PortWorldLights debugLights;
 RwRGBA debugClearColor;
 RwInt32 debugClearMode;
 
@@ -1727,10 +1763,10 @@ void WriteTexel(RasterData *data, RwUInt32 level, RwUInt32 x, RwUInt32 y, RwUInt
 }
 
 // Rebinding clears the GPU texture cache
-void TextureContentsChanged(RasterData *data)
+void TextureContentsChanged(RenderContext &c, RasterData *data)
 {
-    if (native.texture == &data->texture)
-        native.textureValid = false;
+    if (c.native.texture == &data->texture)
+        c.native.textureValid = false;
 }
 
 // task-6.103: TiledOffset split into its x and y bits
@@ -1752,7 +1788,8 @@ RwUInt32 TiledRowBase(RwUInt32 y, RwUInt32 levelWidth, RwUInt32 levelHeight)
     return (tiledY >> 3) * (levelWidth >> 3) * 64 + TiledYBits(tiledY);
 }
 
-void UploadRGBA(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt32 width, RwUInt32 height)
+void UploadRGBA(RenderContext &c, RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt32 width,
+                RwUInt32 height)
 {
     // task-6.13: degraded rasters keep no texels
     if (!data->allocated)
@@ -1793,7 +1830,7 @@ void UploadRGBA(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt3
     }
     PortCountersAdd(PORT_COST_TEXTURE, start);
     FlushForGpu(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
-    TextureContentsChanged(data);
+    TextureContentsChanged(c, data);
 }
 
 void Expand565(RwUInt16 pixel, RwUInt8 *rgba)
@@ -1865,8 +1902,8 @@ void DecodeAlphaBlock(const RwUInt8 *block, RwUInt32 format, RwUInt8 rgba[16][4]
     }
 }
 
-void UploadDXT(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt32 width, RwUInt32 height,
-               RwUInt32 format)
+void UploadDXT(RenderContext &c, RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt32 width,
+               RwUInt32 height, RwUInt32 format)
 {
     if (!data->allocated)
         return;
@@ -1899,7 +1936,7 @@ void UploadDXT(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt32
     // task-8.5: superseded untimed flush
     // GSPGPU_FlushDataCache(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
     FlushForGpu(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
-    TextureContentsChanged(data);
+    TextureContentsChanged(c, data);
 }
 
 void FillGpuTexture(RasterData *data)
@@ -2054,34 +2091,34 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
 
 // Forget cached state; next draw resends it
 // task-6.33: next sets reach citro3d again
-void InvalidateUniformCache()
+void InvalidateUniformCache(RenderContext &c)
 {
-    uniformCache.materialValid = false;
-    uniformCache.surfaceValid = false;
-    uniformCache.shadingValid = false;
-    uniformCache.lightsValid = false;
-    uniformCache.boolsValid = false;
+    c.uniformCache.materialValid = false;
+    c.uniformCache.surfaceValid = false;
+    c.uniformCache.shadingValid = false;
+    c.uniformCache.lightsValid = false;
+    c.uniformCache.boolsValid = false;
     // task-6.70: car pass terms
-    uniformCache.envUValid = false;
-    uniformCache.envVValid = false;
-    uniformCache.envWValid = false;
-    uniformCache.specularDirectionValid = false;
-    uniformCache.specularHalfValid = false;
-    uniformCache.specularColorValid = false;
-    uniformCache.passBoolsValid = false;
+    c.uniformCache.envUValid = false;
+    c.uniformCache.envVValid = false;
+    c.uniformCache.envWValid = false;
+    c.uniformCache.specularDirectionValid = false;
+    c.uniformCache.specularHalfValid = false;
+    c.uniformCache.specularColorValid = false;
+    c.uniformCache.passBoolsValid = false;
 }
 
-void InvalidateNativeState()
+void InvalidateNativeState(RenderContext &c)
 {
-    InvalidateUniformCache();
-    native.textureValid = false;
-    native.fixedValid = false;
-    native.blendValid = false;
-    native.alphaValid = false;
-    native.depthValid = false;
-    native.stencilValid = false;
-    native.cullValid = false;
-    native.bufferValid = false;
+    InvalidateUniformCache(c);
+    c.native.textureValid = false;
+    c.native.fixedValid = false;
+    c.native.blendValid = false;
+    c.native.alphaValid = false;
+    c.native.depthValid = false;
+    c.native.stencilValid = false;
+    c.native.cullValid = false;
+    c.native.bufferValid = false;
 }
 
 // Untextured draws sample this white texture
@@ -2254,7 +2291,7 @@ shaderProgram_s *WorldVariantProgram()
     return &worldProgram;
 }
 
-void UpdateIm2DProjection()
+void UpdateIm2DProjection(RenderContext &c)
 {
     float left;
     float right;
@@ -2265,26 +2302,27 @@ void UpdateIm2DProjection()
     Mtx_OrthoTilt(&im2dProjection, left, right, 240.0f, 0.0f, 0.0f, 1.0f, true);
     im2dProjectionLeft = left;
     im2dProjectionRight = right;
-    if (activeProgram != PROGRAM_IM2D) {
-        projectionProgram = PROGRAM_NONE;
+    if (c.activeProgram != PROGRAM_IM2D) {
+        c.projectionProgram = PROGRAM_NONE;
         return;
     }
-    SetMatrixUniform(projectionUniform, &im2dProjection, 4);
-    projectionProgram = PROGRAM_IM2D;
-    PortCountersUniforms(4);
+    SetMatrixUniform(c, projectionUniform, &im2dProjection, 4);
+    c.projectionProgram = PROGRAM_IM2D;
+    if (c.main)
+        PortCountersUniforms(4);
 }
 
 // Programs share one DVLP: switching skips code upload
 // - the shared projection register is reloaded
 // - attribute layouts differ per program
-void UseProgram(ShaderProgram program)
+void UseProgram(RenderContext &c, ShaderProgram program)
 {
     if (program == PROGRAM_IM2D)
-        UpdateIm2DProjection();
-    if (program == activeProgram)
+        UpdateIm2DProjection(c);
+    if (program == c.activeProgram)
         return;
     // task-6.46: citro3d binds programs
-    ExitDirect();
+    ExitDirect(c);
     if (program == PROGRAM_WORLD) {
         // task-6.100: superseded, one world program
         // C3D_BindProgram(&worldProgram);
@@ -2298,27 +2336,30 @@ void UseProgram(ShaderProgram program)
         C3D_BindProgram(&im2dProgram);
         SetIm2DAttributes();
     }
-    activeProgram = program;
-    native.fixedValid = false;
-    native.cullValid = false;
-    native.bufferValid = false;
+    c.activeProgram = program;
+    c.native.fixedValid = false;
+    c.native.cullValid = false;
+    c.native.bufferValid = false;
     // Binding reloads shader bools and constants
-    InvalidateUniformCache();
-    PortCountersChange(PORT_CHANGE_PROGRAM);
+    InvalidateUniformCache(c);
+    if (c.main)
+        PortCountersChange(PORT_CHANGE_PROGRAM);
     // task-6.78: grass shares the world projection
     ShaderProgram projection = program == PROGRAM_IM2D ? PROGRAM_IM2D : PROGRAM_WORLD;
     // task-6.78: superseded, one projection per program
     // if (projectionProgram != program) {
-    if (projectionProgram != projection) {
+    if (c.projectionProgram != projection) {
         // task-6.46: superseded, citro3d only
         // C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform,
         //                  program == PROGRAM_WORLD ? &view.projection[0] : &im2dProjection);
         // task-6.78: superseded, by program
         // SetMatrixUniform(projectionUniform, program == PROGRAM_WORLD ? &view.projection[0] : &im2dProjection, 4);
         // projectionProgram = program;
-        SetMatrixUniform(projectionUniform, projection == PROGRAM_WORLD ? &view.projection[0] : &im2dProjection, 4);
-        projectionProgram = projection;
-        PortCountersUniforms(4);
+        SetMatrixUniform(c, projectionUniform,
+                         projection == PROGRAM_WORLD ? &c.view.projection[0] : &im2dProjection, 4);
+        c.projectionProgram = projection;
+        if (c.main)
+            PortCountersUniforms(4);
     }
 }
 
@@ -2410,16 +2451,16 @@ bool InitializeGraphics()
         im2dDvlb->numDVLE > DVLE_WORLD_SHORT && shaderProgramInit(&worldShortProgram) == 0 &&
         shaderProgramSetVsh(&worldShortProgram, PortShaderEntry(im2dDvlb, DVLE_WORLD_SHORT)) == 0;
     C3D_BindProgram(&im2dProgram);
-    activeProgram = PROGRAM_IM2D;
-    projectionProgram = PROGRAM_IM2D;
+    mainContext.activeProgram = PROGRAM_IM2D;
+    mainContext.projectionProgram = PROGRAM_IM2D;
     FindWorldUniforms();
     // task-6.46: sent by the first citro3d update
     MarkWorldUniforms();
-    BindTexture(1, &fogRamp);
-    view.eyes = 1;
-    view.target[0] = view.target[1] = topTarget;
-    native.texture = NULL;
-    InvalidateNativeState();
+    BindTexture(mainContext, 1, &fogRamp);
+    mainContext.view.eyes = 1;
+    mainContext.view.target[0] = mainContext.view.target[1] = topTarget;
+    mainContext.native.texture = NULL;
+    InvalidateNativeState(mainContext);
     projectionUniform = shaderInstanceGetUniformLocation(im2dProgram.vertexShader, "projection");
     // task-6.1: superseded
     // Mtx_OrthoTilt(&im2dProjection, 0.0f, 400.0f, 0.0f, 240.0f, 0.0f, 1.0f, true);
@@ -2457,7 +2498,7 @@ void ShutdownGraphics()
     if (!graphicsOpen)
         return;
     // task-6.46: citro3d's context consistent
-    ExitDirect();
+    ExitDirect(mainContext);
     // task-6.8: final cache totals
     // task-6.29: superseded one-argument form
     // PortTexCacheReport("shutdown");
@@ -2469,11 +2510,11 @@ void ShutdownGraphics()
     memset(rasterSlots, 0, sizeof(rasterSlots));
     // task-6.112: the copy arena's figures, then freed
     CloseCopies();
-    passRaster = NULL;
-    passRasterData = NULL;
-    state.texture = NULL;
-    native.texture = NULL;
-    InvalidateNativeState();
+    mainContext.passRaster = NULL;
+    mainContext.passRasterData = NULL;
+    mainContext.state.texture = NULL;
+    mainContext.native.texture = NULL;
+    InvalidateNativeState(mainContext);
     shaderProgramFree(&im2dProgram);
     shaderProgramFree(&worldProgram);
     shaderProgramFree(&grassProgram);
@@ -2484,8 +2525,8 @@ void ShutdownGraphics()
     gpuCost.world = gpuCost.worldWanted = WORLD_START;
     grassProgramReady = false;
     DVLB_Free(im2dDvlb);
-    activeProgram = PROGRAM_NONE;
-    projectionProgram = PROGRAM_NONE;
+    mainContext.activeProgram = PROGRAM_NONE;
+    mainContext.projectionProgram = PROGRAM_NONE;
     // task-6.101: the found colour table returns
     PortGammaStop();
     C3D_RenderTargetDelete(topTarget);
@@ -2594,14 +2635,14 @@ GPU_TEXTURE_WRAP_PARAM WrapMode(RwTextureAddressMode mode)
 // Bind a texture, never NULL
 // - citro3d reads a unit's type through the pointer
 // - a NULL there aborts on the console
-void BindTexture(int unit, C3D_Tex *texture)
+void BindTexture(RenderContext &c, int unit, C3D_Tex *texture)
 {
     // task-6.46: superseded, citro3d only
     // C3D_TexBind(unit, texture ? texture : &whiteTexture);
     C3D_Tex *bound = texture ? texture : &whiteTexture;
-    boundUnits |= (u8)BIT(unit);
-    if (direct.active)
-        EmitTexture(unit, bound);
+    c.boundUnits |= (u8)BIT(unit);
+    if (c.direct.active)
+        EmitTexture(c, unit, bound);
     else
         C3D_TexBind(unit, bound);
 }
@@ -2614,14 +2655,14 @@ struct DrawTexture {
     RwTextureAddressMode addressV;
 };
 
-DrawTexture StateTexture()
+DrawTexture StateTexture(RenderContext &c)
 {
-    DrawTexture texture = {GetRasterData(state.texture), state.filter, state.addressU, state.addressV};
+    DrawTexture texture = {GetRasterData(c.state.texture), c.state.filter, c.state.addressU, c.state.addressV};
     return texture;
 }
 
 // Bind a raster texture, or white for none
-void ApplyTexture(const DrawTexture &source)
+void ApplyTexture(RenderContext &c, const DrawTexture &source)
 {
     RasterData *data = source.data;
     C3D_Tex *texture = data && data->allocated ? &data->texture : &whiteTexture;
@@ -2636,11 +2677,12 @@ void ApplyTexture(const DrawTexture &source)
         C3D_TexSetWrap(texture, WrapMode(source.addressU), WrapMode(source.addressV));
     }
     // Sampler changes need a rebind too
-    if (!native.textureValid || texture != native.texture || texture->param != param) {
-        BindTexture(0, texture);
-        native.texture = texture;
-        native.textureValid = true;
-        PortCountersChange(PORT_CHANGE_TEXTURE);
+    if (!c.native.textureValid || texture != c.native.texture || texture->param != param) {
+        BindTexture(c, 0, texture);
+        c.native.texture = texture;
+        c.native.textureValid = true;
+        if (c.main)
+            PortCountersChange(PORT_CHANGE_TEXTURE);
     }
 }
 
@@ -2674,31 +2716,32 @@ u32 CombinerColor(RwUInt32 argb)
 // - stages 2-5 pass through
 // task-6.85: stages 1-3 back from the kept base
 // - after the car pass chain; base current
-void RestoreBaseStages()
+void RestoreBaseStages(RenderContext &c)
 {
     for (int unit = 1; unit < 4; unit++)
-        SetStage(unit, baseStages[unit]);
-    passStages = false;
-    PortCountersChange(PORT_CHANGE_COMBINER);
+        SetStage(c, unit, c.baseStages[unit]);
+    c.passStages = false;
+    if (c.main)
+        PortCountersChange(PORT_CHANGE_COMBINER);
 }
 
 // task-6.100: fog asked and its stage on
-bool FogStage()
+bool FogStage(RenderContext &c)
 {
-    return state.fog && PortDrawPassOn(PORT_PASS_FOG);
+    return c.state.fog && PortDrawPassOn(PORT_PASS_FOG);
 }
 
-void ApplyCombiner(bool fog, bool world)
+void ApplyCombiner(RenderContext &c, bool fog, bool world)
 {
-    RwUInt32 fogColor = fog ? state.fogColor : 0;
+    RwUInt32 fogColor = fog ? c.state.fogColor : 0;
     // Debug modes differ per program: no cache
     // task-6.85: superseded, pass chain left for others
     // if (!RENDER_DEBUG && native.fixedValid && native.fog == fog && native.fogColor == fogColor)
     //     return;
-    if (!RENDER_DEBUG && native.fixedValid && native.fog == fog && native.fogColor == fogColor) {
+    if (!RENDER_DEBUG && c.native.fixedValid && c.native.fog == fog && c.native.fogColor == fogColor) {
         // World draws: ApplyPass keeps or restores
-        if (passStages && !world)
-            RestoreBaseStages();
+        if (c.passStages && !world)
+            RestoreBaseStages(c);
         return;
     }
     // task-6.46: superseded, citro3d's stages written in place
@@ -2743,14 +2786,15 @@ void ApplyCombiner(bool fog, bool world)
     for (int unit = 2; unit < 6; unit++)
         C3D_TexEnvInit(&stages[unit]);
     for (int unit = 0; unit < 6; unit++)
-        SetStage(unit, stages[unit]);
+        SetStage(c, unit, stages[unit]);
     // task-6.85: the base, for RestoreBaseStages
-    memcpy(baseStages + 1, stages + 1, 3 * sizeof(C3D_TexEnv));
-    passStages = false;
-    native.fog = fog;
-    native.fogColor = fogColor;
-    native.fixedValid = true;
-    PortCountersChange(PORT_CHANGE_COMBINER);
+    memcpy(c.baseStages + 1, stages + 1, 3 * sizeof(C3D_TexEnv));
+    c.passStages = false;
+    c.native.fog = fog;
+    c.native.fogColor = fogColor;
+    c.native.fixedValid = true;
+    if (c.main)
+        PortCountersChange(PORT_CHANGE_COMBINER);
 }
 
 // D3D9 culls clockwise as back faces
@@ -2767,16 +2811,17 @@ GPU_CULLMODE CullMode(RwCullMode mode)
     }
 }
 
-void ApplyCull(GPU_CULLMODE mode)
+void ApplyCull(RenderContext &c, GPU_CULLMODE mode)
 {
-    if (native.cullValid && native.cullMode == mode)
+    if (c.native.cullValid && c.native.cullMode == mode)
         return;
     // task-6.46: superseded, citro3d only
     // C3D_CullFace(mode);
-    SetCull(mode);
-    native.cullMode = mode;
-    native.cullValid = true;
-    PortCountersChange(PORT_CHANGE_CULL);
+    SetCull(c, mode);
+    c.native.cullMode = mode;
+    c.native.cullValid = true;
+    if (c.main)
+        PortCountersChange(PORT_CHANGE_CULL);
 }
 
 // task-6.16: superseded head; body continues below
@@ -2787,112 +2832,115 @@ void ApplyCull(GPU_CULLMODE mode)
 //     ApplyFixedState();
 
 // Im2D keeps culling off, world draws follow RW
-void ApplyRenderState(const DrawTexture &texture, bool world)
+void ApplyRenderState(RenderContext &c, const DrawTexture &texture, bool world)
 {
     RasterData *data = texture.data;
-    ApplyTexture(texture);
+    ApplyTexture(c, texture);
     // task-6.100: superseded, fog stage always on
     // ApplyCombiner(world && state.fog, world);
-    ApplyCombiner(world && FogStage(), world);
+    ApplyCombiner(c, world && FogStage(c), world);
     // task-6.112: superseded, RW's mode only
     // ApplyCull(world ? CullMode(state.cullMode) : GPU_CULL_NONE);
     // - the cull step: back faces or none
-    GPU_CULLMODE cull = world ? CullMode(state.cullMode) : GPU_CULL_NONE;
+    GPU_CULLMODE cull = world ? CullMode(c.state.cullMode) : GPU_CULL_NONE;
     if (world && vpath.cull)
         cull = vpath.cull == 1 ? CullMode(rwCULLMODECULLBACK) : GPU_CULL_NONE;
-    ApplyCull(cull);
+    ApplyCull(c, cull);
 
-    bool blend = state.vertexAlpha || (data && data->alpha);
+    bool blend = c.state.vertexAlpha || (data && data->alpha);
     // task-6.100: superseded, blending always on
     // GPU_BLENDFACTOR sourceBlend = blend ? BlendFactor(state.sourceBlend) : GPU_ONE;
     // GPU_BLENDFACTOR destBlend = blend ? BlendFactor(state.destBlend) : GPU_ZERO;
     // - world draws opaque when switched off
     bool blended = blend && (!world || PortDrawPassOn(PORT_PASS_BLEND));
-    GPU_BLENDFACTOR sourceBlend = blended ? BlendFactor(state.sourceBlend) : GPU_ONE;
-    GPU_BLENDFACTOR destBlend = blended ? BlendFactor(state.destBlend) : GPU_ZERO;
-    if (!native.blendValid || sourceBlend != native.sourceBlend || destBlend != native.destBlend) {
+    GPU_BLENDFACTOR sourceBlend = blended ? BlendFactor(c.state.sourceBlend) : GPU_ONE;
+    GPU_BLENDFACTOR destBlend = blended ? BlendFactor(c.state.destBlend) : GPU_ZERO;
+    if (!c.native.blendValid || sourceBlend != c.native.sourceBlend || destBlend != c.native.destBlend) {
         // task-6.46: superseded, citro3d only
         // C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, sourceBlend, destBlend, sourceBlend, destBlend);
-        SetBlend(sourceBlend, destBlend);
-        native.sourceBlend = sourceBlend;
-        native.destBlend = destBlend;
-        native.blendValid = true;
-        PortCountersChange(PORT_CHANGE_BLEND);
+        SetBlend(c, sourceBlend, destBlend);
+        c.native.sourceBlend = sourceBlend;
+        c.native.destBlend = destBlend;
+        c.native.blendValid = true;
+        if (c.main)
+            PortCountersChange(PORT_CHANGE_BLEND);
     }
 
-    bool alphaTest = state.alphaFunction != rwALPHATESTFUNCTIONALWAYS && (blend || (data && data->alpha));
-    GPU_TESTFUNC alphaFunction = TestFunction(state.alphaFunction);
-    int alphaReference = (int)state.alphaReference;
-    if (!native.alphaValid || alphaTest != native.alphaTest || alphaFunction != native.alphaFunction ||
-        alphaReference != native.alphaReference) {
+    bool alphaTest = c.state.alphaFunction != rwALPHATESTFUNCTIONALWAYS && (blend || (data && data->alpha));
+    GPU_TESTFUNC alphaFunction = TestFunction(c.state.alphaFunction);
+    int alphaReference = (int)c.state.alphaReference;
+    if (!c.native.alphaValid || alphaTest != c.native.alphaTest || alphaFunction != c.native.alphaFunction ||
+        alphaReference != c.native.alphaReference) {
         // task-6.46: superseded, citro3d only
         // C3D_AlphaTest(alphaTest, alphaFunction, alphaReference);
-        SetAlphaTest(alphaTest, alphaFunction, alphaReference);
-        native.alphaTest = alphaTest;
-        native.alphaFunction = alphaFunction;
-        native.alphaReference = alphaReference;
-        native.alphaValid = true;
-        PortCountersChange(PORT_CHANGE_ALPHA);
+        SetAlphaTest(c, alphaTest, alphaFunction, alphaReference);
+        c.native.alphaTest = alphaTest;
+        c.native.alphaFunction = alphaFunction;
+        c.native.alphaReference = alphaReference;
+        c.native.alphaValid = true;
+        if (c.main)
+            PortCountersChange(PORT_CHANGE_ALPHA);
     }
 
     // task-6.16: superseded
     // GPU_TESTFUNC depthFunction = state.depthTest ? GPU_LEQUAL : GPU_ALWAYS;
     // Depth is reversed: near 1, far 0
-    GPU_TESTFUNC depthFunction = state.depthTest ? GPU_GEQUAL : GPU_ALWAYS;
-    GPU_WRITEMASK writeMask = state.depthWrite ? GPU_WRITE_ALL : GPU_WRITE_COLOR;
-    if (!native.depthValid || state.depthTest != native.depthTest || depthFunction != native.depthFunction ||
-        writeMask != native.writeMask) {
+    GPU_TESTFUNC depthFunction = c.state.depthTest ? GPU_GEQUAL : GPU_ALWAYS;
+    GPU_WRITEMASK writeMask = c.state.depthWrite ? GPU_WRITE_ALL : GPU_WRITE_COLOR;
+    if (!c.native.depthValid || c.state.depthTest != c.native.depthTest || depthFunction != c.native.depthFunction ||
+        writeMask != c.native.writeMask) {
         // task-6.46: superseded, citro3d only
         // C3D_DepthTest(state.depthTest, depthFunction, writeMask);
-        SetDepthTest(state.depthTest, depthFunction, writeMask);
-        native.depthTest = state.depthTest;
-        native.depthFunction = depthFunction;
-        native.writeMask = writeMask;
-        native.depthValid = true;
-        PortCountersChange(PORT_CHANGE_DEPTH);
+        SetDepthTest(c, c.state.depthTest, depthFunction, writeMask);
+        c.native.depthTest = c.state.depthTest;
+        c.native.depthFunction = depthFunction;
+        c.native.writeMask = writeMask;
+        c.native.depthValid = true;
+        if (c.main)
+            PortCountersChange(PORT_CHANGE_DEPTH);
     }
 
-    GPU_TESTFUNC stencilFunction = (GPU_TESTFUNC)(state.stencilFunction - rwSTENCILFUNCTIONNEVER);
-    GPU_STENCILOP stencilFail = StencilOperation(state.stencilFail);
-    GPU_STENCILOP stencilZFail = StencilOperation(state.stencilZFail);
-    GPU_STENCILOP stencilPass = StencilOperation(state.stencilPass);
-    int stencilMask = (int)state.stencilMask;
-    int stencilWriteMask = (int)state.stencilWriteMask;
-    if (!native.stencilValid || state.stencil != native.stencil || stencilFunction != native.stencilFunction ||
-        state.stencilReference != native.stencilReference || stencilMask != native.stencilMask ||
-        stencilWriteMask != native.stencilWriteMask || stencilFail != native.stencilFail ||
-        stencilZFail != native.stencilZFail || stencilPass != native.stencilPass) {
+    GPU_TESTFUNC stencilFunction = (GPU_TESTFUNC)(c.state.stencilFunction - rwSTENCILFUNCTIONNEVER);
+    GPU_STENCILOP stencilFail = StencilOperation(c.state.stencilFail);
+    GPU_STENCILOP stencilZFail = StencilOperation(c.state.stencilZFail);
+    GPU_STENCILOP stencilPass = StencilOperation(c.state.stencilPass);
+    int stencilMask = (int)c.state.stencilMask;
+    int stencilWriteMask = (int)c.state.stencilWriteMask;
+    if (!c.native.stencilValid || c.state.stencil != c.native.stencil || stencilFunction != c.native.stencilFunction ||
+        c.state.stencilReference != c.native.stencilReference || stencilMask != c.native.stencilMask ||
+        stencilWriteMask != c.native.stencilWriteMask || stencilFail != c.native.stencilFail ||
+        stencilZFail != c.native.stencilZFail || stencilPass != c.native.stencilPass) {
         // task-6.46: superseded, citro3d only
         // C3D_StencilTest(state.stencil, stencilFunction, state.stencilReference, stencilMask, stencilWriteMask);
         // C3D_StencilOp(stencilFail, stencilZFail, stencilPass);
-        SetStencil(state.stencil, stencilFunction, state.stencilReference, stencilMask, stencilWriteMask, stencilFail,
-                   stencilZFail, stencilPass);
-        native.stencil = state.stencil;
-        native.stencilFunction = stencilFunction;
-        native.stencilReference = state.stencilReference;
-        native.stencilMask = stencilMask;
-        native.stencilWriteMask = stencilWriteMask;
-        native.stencilFail = stencilFail;
-        native.stencilZFail = stencilZFail;
-        native.stencilPass = stencilPass;
-        native.stencilValid = true;
-        PortCountersChange(PORT_CHANGE_STENCIL);
+        SetStencil(c, c.state.stencil, stencilFunction, c.state.stencilReference, stencilMask, stencilWriteMask,
+                   stencilFail, stencilZFail, stencilPass);
+        c.native.stencil = c.state.stencil;
+        c.native.stencilFunction = stencilFunction;
+        c.native.stencilReference = c.state.stencilReference;
+        c.native.stencilMask = stencilMask;
+        c.native.stencilWriteMask = stencilWriteMask;
+        c.native.stencilFail = stencilFail;
+        c.native.stencilZFail = stencilZFail;
+        c.native.stencilPass = stencilPass;
+        c.native.stencilValid = true;
+        if (c.main)
+            PortCountersChange(PORT_CHANGE_STENCIL);
     }
 }
 
 // Reject a whole draw that cannot fit
 // - libctru panics on overflow mid-draw
 // - citro3d splits never free space inside a frame
-bool ReserveCommands(RwInt32 vertices)
+bool ReserveCommands(RenderContext &c, RwInt32 vertices)
 {
-    u32 size, offset;
-    GPUCMD_GetBuffer(NULL, &size, &offset);
+    u32 size = *c.writer.size, offset = *c.writer.offset;
     u32 needed = (u32)vertices * GX_WORDS_PER_VERTEX + GX_RESERVED_WORDS;
     if (offset <= size && needed <= size - offset)
         return true;
-    if (!droppedDraws)
+    if (!c.droppedDraws)
         PortDiagFailure("gx command buffer", NULL, (int)(needed * 4));
-    droppedDraws++;
+    c.droppedDraws++;
     return false;
 }
 
@@ -2967,8 +3015,8 @@ RwInt32 ListedVertex(RwPrimitiveType type, RwInt32 i)
 // - sending them one by one took 2.7 ms a frame
 // - every draw a triangle list: Azahar misdrew fans
 // - false when the ring is full
-bool DrawIm2DBuffer(RwPrimitiveType type, const RwIm2DVertex *vertices, const RwImVertexIndex *indices,
-                    RwInt32 count)
+bool DrawIm2DBuffer(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *vertices,
+                    const RwImVertexIndex *indices, RwInt32 count)
 {
     RwInt32 triangles = type == rwPRIMTYPETRILIST ? count / 3 : count - 2;
     // Nothing to draw, as on the GPU
@@ -3002,18 +3050,20 @@ bool DrawIm2DBuffer(RwPrimitiveType type, const RwIm2DVertex *vertices, const Rw
     BufInfo_Init(buffers);
     BufInfo_Add(buffers, out, sizeof(Im2DBufferVertex), 3, 0x210);
     // The world paths bind theirs again
-    native.bufferValid = false;
-    direct.bufferValid = false;
-    PortCountersChange(PORT_CHANGE_BUFFER);
+    c.native.bufferValid = false;
+    c.direct.bufferValid = false;
+    if (c.main)
+        PortCountersChange(PORT_CHANGE_BUFFER);
     C3D_DrawArrays(GPU_TRIANGLES, 0, listed);
     return true;
 }
 
 // task-6.69: one Im2D draw, buffered unless switched off
 // - indices: NULL for a plain primitive
-void DrawIm2D(RwPrimitiveType type, const RwIm2DVertex *vertices, const RwImVertexIndex *indices, RwInt32 count)
+void DrawIm2D(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *vertices, const RwImVertexIndex *indices,
+              RwInt32 count)
 {
-    if (im2dBuffer && DrawIm2DBuffer(type, vertices, indices, count))
+    if (im2dBuffer && DrawIm2DBuffer(c, type, vertices, indices, count))
         return;
     // task-6.62: counted; the old path draws it
     if (im2dBuffer)
@@ -3045,24 +3095,25 @@ bool CameraTexture(RwRaster *raster)
 }
 
 // Skip and count a camera-texture draw
-bool SkipCameraTexture(RwRaster *raster)
+bool SkipCameraTexture(RenderContext &c, RwRaster *raster)
 {
     if (!CameraTexture(raster))
         return false;
-    frameStats.cameraTextureDraws++;
+    c.frameStats.cameraTextureDraws++;
     return true;
 }
 
 // The PC colour filter quad (PostEffects.cpp:1826)
 // - camera texture, SRCALPHA/ONE, vertex alpha
 // - depth test off, one colour, six indices
-bool ColourFilterQuad(RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32 numVertices, RwInt32 numIndices)
+bool ColourFilterQuad(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32 numVertices,
+                      RwInt32 numIndices)
 {
     if (type != rwPRIMTYPETRILIST || numVertices != 4 || numIndices != 6)
         return false;
-    if (!CameraTexture(state.texture) || !state.vertexAlpha || state.depthTest)
+    if (!CameraTexture(c.state.texture) || !c.state.vertexAlpha || c.state.depthTest)
         return false;
-    if (state.sourceBlend != rwBLENDSRCALPHA || state.destBlend != rwBLENDONE)
+    if (c.state.sourceBlend != rwBLENDSRCALPHA || c.state.destBlend != rwBLENDONE)
         return false;
     for (int i = 1; i < 4; i++)
         if (vertices[i].emissiveColor != vertices[0].emissiveColor)
@@ -3073,36 +3124,36 @@ bool ColourFilterQuad(RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt3
 // Add one filter quad's term to k
 // - term: copy * colour * alpha
 // - the copy is opaque, sampled 1:1
-bool DeferColourFilter(RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32 numVertices,
+bool DeferColourFilter(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32 numVertices,
                        const RwImVertexIndex *indices, RwInt32 numIndices)
 {
-    if (!ColourFilterQuad(type, vertices, numVertices, numIndices))
+    if (!ColourFilterQuad(c, type, vertices, numVertices, numIndices))
         return false;
-    if (!colourFilter.pending) {
-        memcpy(colourFilter.vertices, vertices, sizeof(colourFilter.vertices));
-        memcpy(colourFilter.indices, indices, sizeof(colourFilter.indices));
-        colourFilter.k[0] = colourFilter.k[1] = colourFilter.k[2] = 0.0f;
-        colourFilter.pending = true;
+    if (!c.colourFilter.pending) {
+        memcpy(c.colourFilter.vertices, vertices, sizeof(c.colourFilter.vertices));
+        memcpy(c.colourFilter.indices, indices, sizeof(c.colourFilter.indices));
+        c.colourFilter.k[0] = c.colourFilter.k[1] = c.colourFilter.k[2] = 0.0f;
+        c.colourFilter.pending = true;
     }
     RwUInt32 color = vertices[0].emissiveColor;
     float alpha = ((color >> 24) & 0xff) / 255.0f;
-    for (int c = 0; c < 3; c++)
-        colourFilter.k[c] += ((color >> (16 - 8 * c)) & 0xff) / 255.0f * alpha;
+    for (int channel = 0; channel < 3; channel++)
+        c.colourFilter.k[channel] += ((color >> (16 - 8 * channel)) & 0xff) / 255.0f * alpha;
     if (RENDER_DEBUG) {
-        if (debugFilter.sources < 2)
-            debugFilter.source[debugFilter.sources] = color;
-        debugFilter.sources++;
+        if (c.debugFilter.sources < 2)
+            c.debugFilter.source[c.debugFilter.sources] = color;
+        c.debugFilter.sources++;
     }
     return true;
 }
 
 // Mode 9: one opaque 6x6 patch at x
-void DrawDebugPatch(float x, RwUInt32 color)
+void DrawDebugPatch(RenderContext &c, float x, RwUInt32 color)
 {
     static const float corners[6][2] = {{0, 0}, {6, 0}, {0, 6}, {6, 0}, {6, 6}, {0, 6}};
     C3D_ImmDrawBegin(GPU_TRIANGLES);
     for (int i = 0; i < 6; i++) {
-        RwIm2DVertex vertex = colourFilter.vertices[0];
+        RwIm2DVertex vertex = c.colourFilter.vertices[0];
         vertex.x = x + corners[i][0];
         vertex.y = corners[i][1];
         vertex.emissiveColor = color;
@@ -3126,26 +3177,26 @@ void ApplyViewSide()
 // task-6.100: blended screens over the frame
 // - white at alpha 16, no depth test, no texture
 // - through citro3d, counted as Im2D draws
-void DrawFillScreens()
+void DrawFillScreens(RenderContext &c)
 {
     static const float corners[6][2] = {{0, 0}, {400, 0}, {0, 240}, {400, 0}, {400, 240}, {0, 240}};
     if (gpuCost.fillScreens <= 0 || !frameActive)
         return;
-    ExitDirect();
-    RenderState saved = state;
-    state.texture = NULL;
-    state.vertexAlpha = true;
-    state.fog = false;
-    state.depthTest = false;
-    state.depthWrite = false;
-    state.stencil = false;
-    state.alphaFunction = rwALPHATESTFUNCTIONALWAYS;
-    state.sourceBlend = rwBLENDSRCALPHA;
-    state.destBlend = rwBLENDINVSRCALPHA;
+    ExitDirect(c);
+    RenderState saved = c.state;
+    c.state.texture = NULL;
+    c.state.vertexAlpha = true;
+    c.state.fog = false;
+    c.state.depthTest = false;
+    c.state.depthWrite = false;
+    c.state.stencil = false;
+    c.state.alphaFunction = rwALPHATESTFUNCTIONALWAYS;
+    c.state.sourceBlend = rwBLENDSRCALPHA;
+    c.state.destBlend = rwBLENDINVSRCALPHA;
     DrawTexture texture = {NULL, rwFILTERNEAREST, rwTEXTUREADDRESSCLAMP, rwTEXTUREADDRESSCLAMP};
-    UseProgram(PROGRAM_IM2D);
-    ApplyRenderState(texture, false);
-    for (int screen = 0; screen < gpuCost.fillScreens && ReserveCommands(6); screen++) {
+    UseProgram(c, PROGRAM_IM2D);
+    ApplyRenderState(c, texture, false);
+    for (int screen = 0; screen < gpuCost.fillScreens && ReserveCommands(c, 6); screen++) {
         C3D_ImmDrawBegin(GPU_TRIANGLES);
         for (int i = 0; i < 6; i++) {
             RwIm2DVertex vertex;
@@ -3157,9 +3208,10 @@ void DrawFillScreens()
             SendVertex(&vertex);
         }
         C3D_ImmDrawEnd();
-        PortCountersDraw(GPU_TRIANGLES, 6, 6, true);
+        if (c.main)
+            PortCountersDraw(GPU_TRIANGLES, 6, 6, true);
     }
-    state = saved;
+    c.state = saved;
 }
 
 // Draw the pending filter: frame * (1 + k)
@@ -3167,68 +3219,68 @@ void DrawFillScreens()
 // - a quad at most doubles a channel
 // - each step divides the remainder: exact product
 // - error: half of 1/255 of dst per quad
-void FlushColourFilter()
+void FlushColourFilter(RenderContext &c)
 {
-    if (!colourFilter.pending)
+    if (!c.colourFilter.pending)
         return;
-    colourFilter.pending = false;
+    c.colourFilter.pending = false;
     if (!frameActive)
         return;
     // task-6.46: the filter draws through citro3d
-    ExitDirect();
+    ExitDirect(c);
     float factor[3];
-    for (int c = 0; c < 3; c++)
-        factor[c] = 1.0f + colourFilter.k[c];
-    RenderState saved = state;
-    state.texture = NULL;
-    state.vertexAlpha = false;
-    state.fog = false;
-    state.depthTest = false;
-    state.depthWrite = false;
-    state.stencil = false;
-    state.alphaFunction = rwALPHATESTFUNCTIONALWAYS;
+    for (int channel = 0; channel < 3; channel++)
+        factor[channel] = 1.0f + c.colourFilter.k[channel];
+    RenderState saved = c.state;
+    c.state.texture = NULL;
+    c.state.vertexAlpha = false;
+    c.state.fog = false;
+    c.state.depthTest = false;
+    c.state.depthWrite = false;
+    c.state.stencil = false;
+    c.state.alphaFunction = rwALPHATESTFUNCTIONALWAYS;
     DrawTexture texture = {NULL, rwFILTERNEAREST, rwTEXTUREADDRESSCLAMP, rwTEXTUREADDRESSCLAMP};
-    UseProgram(PROGRAM_IM2D);
-    ApplyRenderState(texture, false);
+    UseProgram(c, PROGRAM_IM2D);
+    ApplyRenderState(c, texture, false);
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_DST_COLOR, GPU_ONE, GPU_ZERO, GPU_ONE);
-    native.blendValid = false;
+    c.native.blendValid = false;
     for (int quad = 0; quad < MAX_FILTER_QUADS; quad++) {
         RwUInt32 color = 0xff000000;
-        for (int c = 0; c < 3; c++) {
-            float step = factor[c] > 2.0f ? 1.0f : factor[c] - 1.0f;
+        for (int channel = 0; channel < 3; channel++) {
+            float step = factor[channel] > 2.0f ? 1.0f : factor[channel] - 1.0f;
             int level = (int)(step * 255.0f + 0.5f);
             if (level < 0)
                 level = 0;
-            color |= (RwUInt32)level << (16 - 8 * c);
-            factor[c] /= 1.0f + level / 255.0f;
+            color |= (RwUInt32)level << (16 - 8 * channel);
+            factor[channel] /= 1.0f + level / 255.0f;
         }
-        if (!(color & 0xffffff) || !ReserveCommands(6))
+        if (!(color & 0xffffff) || !ReserveCommands(c, 6))
             break;
         C3D_ImmDrawBegin(GPU_TRIANGLES);
         for (int i = 0; i < 6; i++) {
-            RwIm2DVertex vertex = colourFilter.vertices[colourFilter.indices[i]];
+            RwIm2DVertex vertex = c.colourFilter.vertices[c.colourFilter.indices[i]];
             vertex.emissiveColor = color;
             if (RENDER_DEBUG == 9 && vertex.x > DEBUG_FILTER_EDGE)
                 vertex.x = DEBUG_FILTER_EDGE;
             SendVertex(&vertex);
         }
         C3D_ImmDrawEnd();
-        frameStats.filterQuads++;
-        if (RENDER_DEBUG && debugFilter.quads < MAX_FILTER_QUADS)
-            debugFilter.quad[debugFilter.quads++] = color;
+        c.frameStats.filterQuads++;
+        if (RENDER_DEBUG && c.debugFilter.quads < MAX_FILTER_QUADS)
+            c.debugFilter.quad[c.debugFilter.quads++] = color;
     }
     if (RENDER_DEBUG)
-        memcpy(debugFilter.k, colourFilter.k, sizeof(debugFilter.k));
+        memcpy(c.debugFilter.k, c.colourFilter.k, sizeof(c.debugFilter.k));
     // Mode 9: quad colours as corner patches
     if (RENDER_DEBUG == 9) {
         C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
-        for (unsigned quad = 0; quad < debugFilter.quads && ReserveCommands(6); quad++)
-            DrawDebugPatch(8.0f * quad, debugFilter.quad[quad]);
+        for (unsigned quad = 0; quad < c.debugFilter.quads && ReserveCommands(c, 6); quad++)
+            DrawDebugPatch(c, 8.0f * quad, c.debugFilter.quad[quad]);
     }
-    state = saved;
+    c.state = saved;
 }
 
-RwBool SubmitIndexed(RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32 numVertices,
+RwBool SubmitIndexed(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32 numVertices,
                      const RwImVertexIndex *indices, RwInt32 numIndices)
 {
     CountType(im2dTypes, type);
@@ -3240,31 +3292,32 @@ RwBool SubmitIndexed(RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32
         if (indices[i] >= numVertices)
             return FALSE;
     // task-6.27: filter quads become one multiply
-    if (DeferColourFilter(type, vertices, numVertices, indices, numIndices))
+    if (DeferColourFilter(c, type, vertices, numVertices, indices, numIndices))
         return TRUE;
-    FlushColourFilter();
+    FlushColourFilter(c);
     // task-6.46: Im2D draws through citro3d
-    ExitDirect();
-    if (!ReserveCommands(numIndices))
+    ExitDirect(c);
+    if (!ReserveCommands(c, numIndices))
         return FALSE;
-    if (SkipCameraTexture(state.texture))
+    if (SkipCameraTexture(c, c.state.texture))
         return TRUE;
     // task-6.16: superseded
     // ApplyRenderState();
-    UseProgram(PROGRAM_IM2D);
-    ApplyRenderState(StateTexture(), false);
+    UseProgram(c, PROGRAM_IM2D);
+    ApplyRenderState(c, StateTexture(c), false);
     // task-6.69: superseded by DrawIm2D
     // C3D_ImmDrawBegin(PrimitiveType(type));
     // for (RwInt32 i = 0; i < numIndices; i++)
     //     SendVertex(&vertices[indices[i]]);
     // C3D_ImmDrawEnd();
-    DrawIm2D(type, vertices, indices, numIndices);
-    PortCountersDraw(PrimitiveType(type), (unsigned)numIndices, (unsigned)numIndices, true);
-    NoteDraw(PrimitiveType(type), (u32)numIndices, state.texture);
+    DrawIm2D(c, type, vertices, indices, numIndices);
+    if (c.main)
+        PortCountersDraw(PrimitiveType(type), (unsigned)numIndices, (unsigned)numIndices, true);
+    NoteDraw(c, PrimitiveType(type), (u32)numIndices, c.state.texture);
     return TRUE;
 }
 
-RwBool SubmitPrimitive(RwPrimitiveType type, RwIm2DVertex *vertices, RwInt32 numVertices)
+RwBool SubmitPrimitive(RenderContext &c, RwPrimitiveType type, RwIm2DVertex *vertices, RwInt32 numVertices)
 {
     CountType(im2dTypes, type);
     if (!frameActive || numVertices <= 0 || numVertices > MAX_VERTICES)
@@ -3273,25 +3326,26 @@ RwBool SubmitPrimitive(RwPrimitiveType type, RwIm2DVertex *vertices, RwInt32 num
         return FALSE;
     if (type != rwPRIMTYPETRILIST && type != rwPRIMTYPETRISTRIP && type != rwPRIMTYPETRIFAN)
         return FALSE;
-    FlushColourFilter();
+    FlushColourFilter(c);
     // task-6.46: Im2D draws through citro3d
-    ExitDirect();
-    if (!ReserveCommands(numVertices))
+    ExitDirect(c);
+    if (!ReserveCommands(c, numVertices))
         return FALSE;
-    if (SkipCameraTexture(state.texture))
+    if (SkipCameraTexture(c, c.state.texture))
         return TRUE;
     // task-6.16: superseded
     // ApplyRenderState();
-    UseProgram(PROGRAM_IM2D);
-    ApplyRenderState(StateTexture(), false);
+    UseProgram(c, PROGRAM_IM2D);
+    ApplyRenderState(c, StateTexture(c), false);
     // task-6.69: superseded by DrawIm2D
     // C3D_ImmDrawBegin(PrimitiveType(type));
     // for (RwInt32 i = 0; i < numVertices; i++)
     //     SendVertex(&vertices[i]);
     // C3D_ImmDrawEnd();
-    DrawIm2D(type, vertices, NULL, numVertices);
-    PortCountersDraw(PrimitiveType(type), (unsigned)numVertices, (unsigned)numVertices, true);
-    NoteDraw(PrimitiveType(type), (u32)numVertices, state.texture);
+    DrawIm2D(c, type, vertices, NULL, numVertices);
+    if (c.main)
+        PortCountersDraw(PrimitiveType(type), (unsigned)numVertices, (unsigned)numVertices, true);
+    NoteDraw(c, PrimitiveType(type), (u32)numVertices, c.state.texture);
     return TRUE;
 }
 
@@ -3315,7 +3369,8 @@ RwBool Im2DTriangle(RwIm2DVertex *vertices, RwInt32 numVertices, RwInt32 first, 
     // task-6.69: superseded, untimed
     // return SubmitIndexed(rwPRIMTYPETRILIST, vertices, numVertices, indices, 3);
     RwBool result = FALSE;
-    PORT_RENDER(PORT_RENDER_IM2D, result = SubmitIndexed(rwPRIMTYPETRILIST, vertices, numVertices, indices, 3));
+    PORT_RENDER(PORT_RENDER_IM2D,
+                result = SubmitIndexed(mainContext, rwPRIMTYPETRILIST, vertices, numVertices, indices, 3));
     return result;
 }
 
@@ -3324,7 +3379,7 @@ RwBool Im2DPrimitive(RwPrimitiveType type, RwIm2DVertex *vertices, RwInt32 numVe
     // task-6.69: superseded, untimed
     // return SubmitPrimitive(type, vertices, numVertices);
     RwBool result = FALSE;
-    PORT_RENDER(PORT_RENDER_IM2D, result = SubmitPrimitive(type, vertices, numVertices));
+    PORT_RENDER(PORT_RENDER_IM2D, result = SubmitPrimitive(mainContext, type, vertices, numVertices));
     return result;
 }
 
@@ -3334,7 +3389,8 @@ RwBool Im2DIndexedPrimitive(RwPrimitiveType type, RwIm2DVertex *vertices, RwInt3
     // task-6.69: superseded, untimed
     // return SubmitIndexed(type, vertices, numVertices, indices, numIndices);
     RwBool result = FALSE;
-    PORT_RENDER(PORT_RENDER_IM2D, result = SubmitIndexed(type, vertices, numVertices, indices, numIndices));
+    PORT_RENDER(PORT_RENDER_IM2D,
+                result = SubmitIndexed(mainContext, type, vertices, numVertices, indices, numIndices));
     return result;
 }
 
@@ -3342,82 +3398,82 @@ RwBool SetRenderState(RwRenderState item, void *value)
 {
     switch (item) {
     case rwRENDERSTATETEXTURERASTER:
-        state.texture = (RwRaster *)value;
+        mainContext.state.texture = (RwRaster *)value;
         break;
     case rwRENDERSTATETEXTUREADDRESS:
-        state.addressU = state.addressV = (RwTextureAddressMode)(RwInt32)(u_native)value;
+        mainContext.state.addressU = mainContext.state.addressV = (RwTextureAddressMode)(RwInt32)(u_native)value;
         break;
     case rwRENDERSTATETEXTUREADDRESSU:
-        state.addressU = (RwTextureAddressMode)(RwInt32)(u_native)value;
+        mainContext.state.addressU = (RwTextureAddressMode)(RwInt32)(u_native)value;
         break;
     case rwRENDERSTATETEXTUREADDRESSV:
-        state.addressV = (RwTextureAddressMode)(RwInt32)(u_native)value;
+        mainContext.state.addressV = (RwTextureAddressMode)(RwInt32)(u_native)value;
         break;
     case rwRENDERSTATETEXTUREFILTER:
-        state.filter = (RwTextureFilterMode)(RwInt32)(u_native)value;
+        mainContext.state.filter = (RwTextureFilterMode)(RwInt32)(u_native)value;
         break;
     case rwRENDERSTATESRCBLEND:
-        state.sourceBlend = (RwBlendFunction)(RwInt32)(u_native)value;
+        mainContext.state.sourceBlend = (RwBlendFunction)(RwInt32)(u_native)value;
         break;
     case rwRENDERSTATEDESTBLEND:
-        state.destBlend = (RwBlendFunction)(RwInt32)(u_native)value;
+        mainContext.state.destBlend = (RwBlendFunction)(RwInt32)(u_native)value;
         break;
     case rwRENDERSTATEVERTEXALPHAENABLE:
-        state.vertexAlpha = value != NULL;
+        mainContext.state.vertexAlpha = value != NULL;
         break;
     case rwRENDERSTATEZTESTENABLE:
-        state.depthTest = value != NULL;
+        mainContext.state.depthTest = value != NULL;
         break;
     case rwRENDERSTATEZWRITEENABLE:
-        state.depthWrite = value != NULL;
+        mainContext.state.depthWrite = value != NULL;
         break;
     case rwRENDERSTATESHADEMODE:
-        state.shadeMode = (RwShadeMode)(RwInt32)(u_native)value;
+        mainContext.state.shadeMode = (RwShadeMode)(RwInt32)(u_native)value;
         break;
     case rwRENDERSTATECULLMODE:
-        state.cullMode = (RwCullMode)(RwInt32)(u_native)value;
+        mainContext.state.cullMode = (RwCullMode)(RwInt32)(u_native)value;
         break;
     case rwRENDERSTATEALPHATESTFUNCTION:
-        state.alphaFunction = (RwAlphaTestFunction)(RwInt32)(u_native)value;
+        mainContext.state.alphaFunction = (RwAlphaTestFunction)(RwInt32)(u_native)value;
         break;
     case rwRENDERSTATEALPHATESTFUNCTIONREF:
-        state.alphaReference = (RwUInt32)(u_native)value;
+        mainContext.state.alphaReference = (RwUInt32)(u_native)value;
         break;
     case rwRENDERSTATEFOGENABLE:
-        state.fog = value != NULL;
+        mainContext.state.fog = value != NULL;
         break;
     case rwRENDERSTATEFOGCOLOR:
-        state.fogColor = (RwUInt32)(u_native)value;
+        mainContext.state.fogColor = (RwUInt32)(u_native)value;
         break;
     case rwRENDERSTATEFOGTYPE:
-        state.fogType = (RwFogType)(RwInt32)(u_native)value;
+        mainContext.state.fogType = (RwFogType)(RwInt32)(u_native)value;
         break;
     case rwRENDERSTATEFOGDENSITY:
-        state.fogDensity = *(float *)&value;
+        mainContext.state.fogDensity = *(float *)&value;
         break;
     case rwRENDERSTATESTENCILENABLE:
-        state.stencil = value != NULL;
+        mainContext.state.stencil = value != NULL;
         break;
     case rwRENDERSTATESTENCILFUNCTION:
-        state.stencilFunction = (RwStencilFunction)(RwInt32)(u_native)value;
+        mainContext.state.stencilFunction = (RwStencilFunction)(RwInt32)(u_native)value;
         break;
     case rwRENDERSTATESTENCILFUNCTIONREF:
-        state.stencilReference = (RwInt32)(u_native)value;
+        mainContext.state.stencilReference = (RwInt32)(u_native)value;
         break;
     case rwRENDERSTATESTENCILFUNCTIONMASK:
-        state.stencilMask = (RwUInt32)(u_native)value;
+        mainContext.state.stencilMask = (RwUInt32)(u_native)value;
         break;
     case rwRENDERSTATESTENCILFUNCTIONWRITEMASK:
-        state.stencilWriteMask = (RwUInt32)(u_native)value;
+        mainContext.state.stencilWriteMask = (RwUInt32)(u_native)value;
         break;
     case rwRENDERSTATESTENCILFAIL:
-        state.stencilFail = (RwStencilOperation)(RwInt32)(u_native)value;
+        mainContext.state.stencilFail = (RwStencilOperation)(RwInt32)(u_native)value;
         break;
     case rwRENDERSTATESTENCILZFAIL:
-        state.stencilZFail = (RwStencilOperation)(RwInt32)(u_native)value;
+        mainContext.state.stencilZFail = (RwStencilOperation)(RwInt32)(u_native)value;
         break;
     case rwRENDERSTATESTENCILPASS:
-        state.stencilPass = (RwStencilOperation)(RwInt32)(u_native)value;
+        mainContext.state.stencilPass = (RwStencilOperation)(RwInt32)(u_native)value;
         break;
     case rwRENDERSTATETEXTUREPERSPECTIVE:
         return value != NULL;
@@ -3432,34 +3488,36 @@ RwBool SetRenderState(RwRenderState item, void *value)
 RwBool GetRenderState(RwRenderState item, void *value)
 {
     switch (item) {
-    case rwRENDERSTATETEXTURERASTER: *(RwRaster **)value = state.texture; break;
+    case rwRENDERSTATETEXTURERASTER: *(RwRaster **)value = mainContext.state.texture; break;
     case rwRENDERSTATETEXTUREADDRESS:
-        *(RwTextureAddressMode *)value = state.addressU == state.addressV ? state.addressU : rwTEXTUREADDRESSNATEXTUREADDRESS;
+        *(RwTextureAddressMode *)value = mainContext.state.addressU == mainContext.state.addressV
+                                             ? mainContext.state.addressU
+                                             : rwTEXTUREADDRESSNATEXTUREADDRESS;
         break;
-    case rwRENDERSTATETEXTUREADDRESSU: *(RwTextureAddressMode *)value = state.addressU; break;
-    case rwRENDERSTATETEXTUREADDRESSV: *(RwTextureAddressMode *)value = state.addressV; break;
-    case rwRENDERSTATETEXTUREFILTER: *(RwTextureFilterMode *)value = state.filter; break;
-    case rwRENDERSTATESRCBLEND: *(RwBlendFunction *)value = state.sourceBlend; break;
-    case rwRENDERSTATEDESTBLEND: *(RwBlendFunction *)value = state.destBlend; break;
-    case rwRENDERSTATEVERTEXALPHAENABLE: *(RwBool *)value = state.vertexAlpha; break;
-    case rwRENDERSTATEZTESTENABLE: *(RwBool *)value = state.depthTest; break;
-    case rwRENDERSTATEZWRITEENABLE: *(RwBool *)value = state.depthWrite; break;
-    case rwRENDERSTATESHADEMODE: *(RwShadeMode *)value = state.shadeMode; break;
-    case rwRENDERSTATECULLMODE: *(RwCullMode *)value = state.cullMode; break;
-    case rwRENDERSTATEALPHATESTFUNCTION: *(RwAlphaTestFunction *)value = state.alphaFunction; break;
-    case rwRENDERSTATEALPHATESTFUNCTIONREF: *(RwUInt32 *)value = state.alphaReference; break;
-    case rwRENDERSTATEFOGENABLE: *(RwBool *)value = state.fog; break;
-    case rwRENDERSTATEFOGCOLOR: *(RwUInt32 *)value = state.fogColor; break;
-    case rwRENDERSTATEFOGTYPE: *(RwFogType *)value = state.fogType; break;
-    case rwRENDERSTATEFOGDENSITY: *(float *)value = state.fogDensity; break;
-    case rwRENDERSTATESTENCILENABLE: *(RwBool *)value = state.stencil; break;
-    case rwRENDERSTATESTENCILFUNCTION: *(RwStencilFunction *)value = state.stencilFunction; break;
-    case rwRENDERSTATESTENCILFUNCTIONREF: *(RwInt32 *)value = state.stencilReference; break;
-    case rwRENDERSTATESTENCILFUNCTIONMASK: *(RwUInt32 *)value = state.stencilMask; break;
-    case rwRENDERSTATESTENCILFUNCTIONWRITEMASK: *(RwUInt32 *)value = state.stencilWriteMask; break;
-    case rwRENDERSTATESTENCILFAIL: *(RwStencilOperation *)value = state.stencilFail; break;
-    case rwRENDERSTATESTENCILZFAIL: *(RwStencilOperation *)value = state.stencilZFail; break;
-    case rwRENDERSTATESTENCILPASS: *(RwStencilOperation *)value = state.stencilPass; break;
+    case rwRENDERSTATETEXTUREADDRESSU: *(RwTextureAddressMode *)value = mainContext.state.addressU; break;
+    case rwRENDERSTATETEXTUREADDRESSV: *(RwTextureAddressMode *)value = mainContext.state.addressV; break;
+    case rwRENDERSTATETEXTUREFILTER: *(RwTextureFilterMode *)value = mainContext.state.filter; break;
+    case rwRENDERSTATESRCBLEND: *(RwBlendFunction *)value = mainContext.state.sourceBlend; break;
+    case rwRENDERSTATEDESTBLEND: *(RwBlendFunction *)value = mainContext.state.destBlend; break;
+    case rwRENDERSTATEVERTEXALPHAENABLE: *(RwBool *)value = mainContext.state.vertexAlpha; break;
+    case rwRENDERSTATEZTESTENABLE: *(RwBool *)value = mainContext.state.depthTest; break;
+    case rwRENDERSTATEZWRITEENABLE: *(RwBool *)value = mainContext.state.depthWrite; break;
+    case rwRENDERSTATESHADEMODE: *(RwShadeMode *)value = mainContext.state.shadeMode; break;
+    case rwRENDERSTATECULLMODE: *(RwCullMode *)value = mainContext.state.cullMode; break;
+    case rwRENDERSTATEALPHATESTFUNCTION: *(RwAlphaTestFunction *)value = mainContext.state.alphaFunction; break;
+    case rwRENDERSTATEALPHATESTFUNCTIONREF: *(RwUInt32 *)value = mainContext.state.alphaReference; break;
+    case rwRENDERSTATEFOGENABLE: *(RwBool *)value = mainContext.state.fog; break;
+    case rwRENDERSTATEFOGCOLOR: *(RwUInt32 *)value = mainContext.state.fogColor; break;
+    case rwRENDERSTATEFOGTYPE: *(RwFogType *)value = mainContext.state.fogType; break;
+    case rwRENDERSTATEFOGDENSITY: *(float *)value = mainContext.state.fogDensity; break;
+    case rwRENDERSTATESTENCILENABLE: *(RwBool *)value = mainContext.state.stencil; break;
+    case rwRENDERSTATESTENCILFUNCTION: *(RwStencilFunction *)value = mainContext.state.stencilFunction; break;
+    case rwRENDERSTATESTENCILFUNCTIONREF: *(RwInt32 *)value = mainContext.state.stencilReference; break;
+    case rwRENDERSTATESTENCILFUNCTIONMASK: *(RwUInt32 *)value = mainContext.state.stencilMask; break;
+    case rwRENDERSTATESTENCILFUNCTIONWRITEMASK: *(RwUInt32 *)value = mainContext.state.stencilWriteMask; break;
+    case rwRENDERSTATESTENCILFAIL: *(RwStencilOperation *)value = mainContext.state.stencilFail; break;
+    case rwRENDERSTATESTENCILZFAIL: *(RwStencilOperation *)value = mainContext.state.stencilZFail; break;
+    case rwRENDERSTATESTENCILPASS: *(RwStencilOperation *)value = mainContext.state.stencilPass; break;
     case rwRENDERSTATETEXTUREPERSPECTIVE: *(RwBool *)value = TRUE; break;
     case rwRENDERSTATEBORDERCOLOR: *(RwUInt32 *)value = 0; break;
     default: return FALSE;
@@ -3472,19 +3530,19 @@ RwBool GetRenderState(RwRenderState item, void *value)
 // - PICA rows from D3D clip rows:
 //   x = y, y = -x, z = z - w, w = w
 // - depth is reversed: near 1, far 0
-void SetupView(RwCamera *camera)
+void SetupView(RenderContext &c, RwCamera *camera)
 {
     RwMatrix *ltm = RwFrameGetLTM(RwCameraGetFrame(camera));
     RwMatrix inverse;
     RwMatrixInvert(&inverse, ltm);
     const RwV3d *rows[3] = {&inverse.right, &inverse.up, &inverse.at};
     for (int k = 0; k < 3; k++) {
-        view.rotation[0][k] = -rows[k]->x;
-        view.rotation[1][k] = rows[k]->y;
-        view.rotation[2][k] = rows[k]->z;
+        c.view.rotation[0][k] = -rows[k]->x;
+        c.view.rotation[1][k] = rows[k]->y;
+        c.view.rotation[2][k] = rows[k]->z;
     }
-    view.origin = *RwMatrixGetPos(ltm);
-    viewSerial++;
+    c.view.origin = *RwMatrixGetPos(ltm);
+    c.viewSerial++;
 
     float nearPlane = camera->nearPlane;
     float farPlane = camera->farPlane;
@@ -3503,7 +3561,7 @@ void SetupView(RwCamera *camera)
         d3dW[2] = 1.0f;
     }
     d3dZ[3] = -d3dZ[2] * nearPlane;
-    C3D_Mtx &projection = view.projection[0];
+    C3D_Mtx &projection = c.view.projection[0];
     projection.r[0].x = d3dY[0];
     projection.r[0].y = d3dY[1];
     projection.r[0].z = d3dY[2];
@@ -3531,29 +3589,30 @@ void SetupView(RwCamera *camera)
             projection.r[row].w = row == 3 ? 1.0f : 2.0f;
         }
     }
-    view.projection[1] = projection;
+    c.view.projection[1] = projection;
 
     // RW linear fog: fogPlane to farPlane
     float fogRange = farPlane - camera->fogPlane;
-    view.fogScale = fogRange > 0.0f ? 1.0f / fogRange : 0.0f;
-    view.fogOffset = -camera->fogPlane * view.fogScale;
-    view.fogStart = camera->fogPlane;
-    view.farPlane = farPlane;
+    c.view.fogScale = fogRange > 0.0f ? 1.0f / fogRange : 0.0f;
+    c.view.fogOffset = -camera->fogPlane * c.view.fogScale;
+    c.view.fogStart = camera->fogPlane;
+    c.view.farPlane = farPlane;
     // Render-target cameras are TASK-6.4
     RwRaster *raster = RwCameraGetRaster(camera);
-    view.offscreen = raster && RwRasterGetType(raster) == rwRASTERTYPECAMERATEXTURE;
-    view.valid = !view.offscreen;
-    objectValid = false;
+    c.view.offscreen = raster && RwRasterGetType(raster) == rwRASTERTYPECAMERATEXTURE;
+    c.view.valid = !c.view.offscreen;
+    c.objectValid = false;
     // task-6.78: superseded, world only
     // if (activeProgram == PROGRAM_WORLD) {
-    if (activeProgram == PROGRAM_WORLD || activeProgram == PROGRAM_GRASS) {
+    if (c.activeProgram == PROGRAM_WORLD || c.activeProgram == PROGRAM_GRASS) {
         // task-6.46: superseded, citro3d only
         // C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &view.projection[0]);
-        SetMatrixUniform(projectionUniform, &view.projection[0], 4);
-        projectionProgram = PROGRAM_WORLD;
-        PortCountersUniforms(4);
-    } else if (projectionProgram == PROGRAM_WORLD) {
-        projectionProgram = PROGRAM_NONE;
+        SetMatrixUniform(c, projectionUniform, &c.view.projection[0], 4);
+        c.projectionProgram = PROGRAM_WORLD;
+        if (c.main)
+            PortCountersUniforms(4);
+    } else if (c.projectionProgram == PROGRAM_WORLD) {
+        c.projectionProgram = PROGRAM_NONE;
     }
 }
 
@@ -3600,19 +3659,19 @@ void SetupView(RwCamera *camera)
 // task-6.70: inputs compared, one upload
 // - same inputs in one view give the same rows
 // - rows: modelview 0-3, then normal 0-2
-void SetObjectMatrix(const float model[3][3], const float translation[3])
+void SetObjectMatrix(RenderContext &c, const float model[3][3], const float translation[3])
 {
-    if (objectValid && !memcmp(model, objectModel, sizeof(objectModel)) &&
-        !memcmp(translation, objectTranslation, sizeof(objectTranslation)))
+    if (c.objectValid && !memcmp(model, c.objectModel, sizeof(c.objectModel)) &&
+        !memcmp(translation, c.objectTranslation, sizeof(c.objectTranslation)))
         return;
     C3D_FVec rows[7];
     for (int i = 0; i < 3; i++) {
         float m[4];
         for (int j = 0; j < 3; j++)
-            m[j] = view.rotation[i][0] * model[j][0] + view.rotation[i][1] * model[j][1] +
-                   view.rotation[i][2] * model[j][2];
-        m[3] = view.rotation[i][0] * translation[0] + view.rotation[i][1] * translation[1] +
-               view.rotation[i][2] * translation[2];
+            m[j] = c.view.rotation[i][0] * model[j][0] + c.view.rotation[i][1] * model[j][1] +
+                   c.view.rotation[i][2] * model[j][2];
+        m[3] = c.view.rotation[i][0] * translation[0] + c.view.rotation[i][1] * translation[1] +
+               c.view.rotation[i][2] * translation[2];
         rows[i].x = m[0];
         rows[i].y = m[1];
         rows[i].z = m[2];
@@ -3627,21 +3686,22 @@ void SetObjectMatrix(const float model[3][3], const float translation[3])
     rows[3].y = 0.0f;
     rows[3].z = 0.0f;
     rows[3].w = 1.0f;
-    memcpy(objectModel, model, sizeof(objectModel));
-    memcpy(objectTranslation, translation, sizeof(objectTranslation));
-    objectValid = true;
+    memcpy(c.objectModel, model, sizeof(c.objectModel));
+    memcpy(c.objectTranslation, translation, sizeof(c.objectTranslation));
+    c.objectValid = true;
     // Adjacent in the shader: one write
     if (worldUniforms.normalMatrix == worldUniforms.modelview + 4) {
-        SetFloatUniforms(worldUniforms.modelview, rows, 7);
+        SetFloatUniforms(c, worldUniforms.modelview, rows, 7);
     } else {
-        SetFloatUniforms(worldUniforms.modelview, rows, 4);
-        SetFloatUniforms(worldUniforms.normalMatrix, rows + 4, 3);
+        SetFloatUniforms(c, worldUniforms.modelview, rows, 4);
+        SetFloatUniforms(c, worldUniforms.normalMatrix, rows + 4, 3);
     }
-    PortCountersUniforms(7);
+    if (c.main)
+        PortCountersUniforms(7);
 }
 
 // task-6.33: set unless it holds these bits
-void SetUniform(int id, C3D_FVec &cached, bool &valid, float x, float y, float z, float w)
+void SetUniform(RenderContext &c, int id, C3D_FVec &cached, bool &valid, float x, float y, float z, float w)
 {
     C3D_FVec value;
     value.x = x;
@@ -3652,30 +3712,32 @@ void SetUniform(int id, C3D_FVec &cached, bool &valid, float x, float y, float z
         return;
     // task-6.46: superseded, citro3d only
     // C3D_FVUnifSet(GPU_VERTEX_SHADER, id, x, y, z, w);
-    SetFloatUniforms(id, &value, 1);
+    SetFloatUniforms(c, id, &value, 1);
     cached = value;
     valid = true;
-    PortCountersUniforms(1);
+    if (c.main)
+        PortCountersUniforms(1);
 }
 
 // task-6.33: the world bools, one register
-void SetBoolUniforms(bool lit, bool directionals, bool dayNight, bool fog)
+void SetBoolUniforms(RenderContext &c, bool lit, bool directionals, bool dayNight, bool fog)
 {
     u16 bits = (lit ? 1 : 0) | (directionals ? 2 : 0) | (dayNight ? 4 : 0) | (fog ? 8 : 0);
-    if (uniformCache.boolsValid && uniformCache.bools == bits)
+    if (c.uniformCache.boolsValid && c.uniformCache.bools == bits)
         return;
     // task-6.46: superseded, citro3d only
     // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.lit, lit);
     // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.directionals, directionals);
     // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.dayNight, dayNight);
     // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.fog, fog);
-    SetBoolUniform(worldUniforms.lit, lit);
-    SetBoolUniform(worldUniforms.directionals, directionals);
-    SetBoolUniform(worldUniforms.dayNight, dayNight);
-    SetBoolUniform(worldUniforms.fog, fog);
-    uniformCache.bools = bits;
-    uniformCache.boolsValid = true;
-    PortCountersUniforms(1);
+    SetBoolUniform(c, worldUniforms.lit, lit);
+    SetBoolUniform(c, worldUniforms.directionals, directionals);
+    SetBoolUniform(c, worldUniforms.dayNight, dayNight);
+    SetBoolUniform(c, worldUniforms.fog, fog);
+    c.uniformCache.bools = bits;
+    c.uniformCache.boolsValid = true;
+    if (c.main)
+        PortCountersUniforms(1);
 }
 
 // task-6.33: the uploaded light values, bitwise
@@ -3691,16 +3753,15 @@ bool SameLights(const PortWorldLights &a, const PortWorldLights &b, int count)
 }
 
 // Reserve a whole world draw
-bool ReserveWorldCommands()
+bool ReserveWorldCommands(RenderContext &c)
 {
-    u32 size, offset;
-    GPUCMD_GetBuffer(NULL, &size, &offset);
+    u32 size = *c.writer.size, offset = *c.writer.offset;
     u32 needed = GX_WORDS_PER_WORLD_DRAW + GX_RESERVED_WORDS;
     if (offset <= size && needed <= size - offset)
         return true;
-    if (!droppedDraws)
+    if (!c.droppedDraws)
         PortDiagFailure("gx command buffer", NULL, (int)(needed * 4));
-    droppedDraws++;
+    c.droppedDraws++;
     return false;
 }
 
@@ -3712,7 +3773,7 @@ int Milli(float value)
 // Debug builds: frame inputs and per-class state
 // - colours and factors in thousandths
 // - own file, replaced each frame
-void ReportDebug()
+void ReportDebug(RenderContext &c)
 {
     static const char *names[PORT_DRAW_CLASSES] = {"sector", "atomic", "building", "buildingDN", "im3d"};
     char path[160];
@@ -3727,16 +3788,16 @@ void ReportDebug()
     fprintf(file, "colour frame: %s\n", detail);
     snprintf(detail, sizeof(detail), "clear=%u,%u,%u,%u mode=%ld fogScale=%d fogOffset=%d debug=%d",
              debugClearColor.red, debugClearColor.green, debugClearColor.blue, debugClearColor.alpha,
-             (long)debugClearMode, Milli(view.fogScale * 1000.0f), Milli(view.fogOffset), RENDER_DEBUG);
+             (long)debugClearMode, Milli(c.view.fogScale * 1000.0f), Milli(c.view.fogOffset), RENDER_DEBUG);
     fprintf(file, "colour view: %s\n", detail);
     // Filter sources and quads as ARGB
-    const DebugFilter &f = debugFilter;
+    const DebugFilter &f = c.debugFilter;
     fprintf(file, "colour filter: sources=%u src=%08lx,%08lx k=%d,%d,%d quads=%u quad=%08lx,%08lx,%08lx\n",
             f.sources, (unsigned long)f.source[0], (unsigned long)f.source[1], Milli(f.k[0]), Milli(f.k[1]),
             Milli(f.k[2]), f.quads, (unsigned long)f.quad[0],
             (unsigned long)f.quad[1], (unsigned long)f.quad[2]);
-    for (int i = 0; i < debugDrawCount; i++) {
-        const DebugDraw &d = debugDraws[i];
+    for (int i = 0; i < c.debugDrawCount; i++) {
+        const DebugDraw &d = c.debugDraws[i];
         fprintf(file,
                 "colour draw %d: %s vertex=%u,%u,%u,%u material=%u,%u,%u,%u lit=%d ambient=%d surfaceA=%d "
                 "indices=%lu fog=%d valpha=%d tex=%d talpha=%d blend=%d/%d z=%d/%d\n",
@@ -3746,49 +3807,51 @@ void ReportDebug()
                 d.textureAlpha, (int)d.sourceBlend, (int)d.destBlend, d.depthTest, d.depthWrite);
     }
     for (int i = 0; i < PORT_DRAW_CLASSES; i++) {
-        const DebugClass &c = debugClasses[i];
-        if (!c.draws)
+        const DebugClass &record = c.debugClasses[i];
+        if (!record.draws)
             continue;
         snprintf(detail, sizeof(detail),
                  "%s draws=%u lit=%d dirs=%d ambient=%d,%d,%d dir0=%d,%d,%d col0=%d,%d,%d surface=%d,%d "
                  "material=%u,%u,%u,%u balance=%d fog=%d valpha=%d talpha=%d tex=%d blend=%d/%d atest=%d/%lu "
                  "z=%d/%d cull=%d",
-                 names[i], c.draws, c.lit, c.lights.directionals, Milli(c.lights.ambient.red),
-                 Milli(c.lights.ambient.green), Milli(c.lights.ambient.blue), Milli(c.lights.direction[0].x),
-                 Milli(c.lights.direction[0].y), Milli(c.lights.direction[0].z), Milli(c.lights.color[0].red),
-                 Milli(c.lights.color[0].green), Milli(c.lights.color[0].blue), Milli(c.surfaceAmbient),
-                 Milli(c.surfaceDiffuse), c.color.red, c.color.green, c.color.blue, c.color.alpha, Milli(c.balance),
-                 c.fog, c.vertexAlpha, c.textureAlpha, c.textured, (int)c.sourceBlend, (int)c.destBlend,
-                 (int)c.alphaFunction, (unsigned long)c.alphaReference, c.depthTest, c.depthWrite, (int)c.cullMode);
+                 names[i], record.draws, record.lit, record.lights.directionals, Milli(record.lights.ambient.red),
+                 Milli(record.lights.ambient.green), Milli(record.lights.ambient.blue),
+                 Milli(record.lights.direction[0].x), Milli(record.lights.direction[0].y),
+                 Milli(record.lights.direction[0].z), Milli(record.lights.color[0].red),
+                 Milli(record.lights.color[0].green), Milli(record.lights.color[0].blue), record.color.red,
+                 record.color.green, record.color.blue, record.color.alpha, Milli(record.balance), record.fog,
+                 record.vertexAlpha, record.textureAlpha, record.textured, (int)record.sourceBlend,
+                 (int)record.destBlend, (int)record.alphaFunction, (unsigned long)record.alphaReference,
+                 record.depthTest, record.depthWrite, (int)record.cullMode);
         fprintf(file, "colour class: %s\n", detail);
     }
     fclose(file);
     // Whole files only: a capture may stop mid-write
     remove(path);
     rename(temporary, path);
-    memset(debugClasses, 0, sizeof(debugClasses));
+    memset(c.debugClasses, 0, sizeof(c.debugClasses));
 }
 
 // Log scene counters for frames with world draws
-void ReportScene()
+void ReportScene(RenderContext &c)
 {
-    sceneTotals.draws += frameStats.draws;
-    sceneTotals.vertices += frameStats.vertices;
-    sceneTotals.indices += frameStats.indices;
-    sceneTotals.whiteDraws += frameStats.whiteDraws;
-    sceneTotals.rejected += frameStats.rejected;
-    rejectedTotal += frameStats.rejected;
-    sceneTotals.offscreen += frameStats.offscreen;
-    sceneTotals.cameraTextureDraws += frameStats.cameraTextureDraws;
-    sceneTotals.filterQuads += frameStats.filterQuads;
-    if (!frameStats.draws && !frameStats.rejected)
+    c.sceneTotals.draws += c.frameStats.draws;
+    c.sceneTotals.vertices += c.frameStats.vertices;
+    c.sceneTotals.indices += c.frameStats.indices;
+    c.sceneTotals.whiteDraws += c.frameStats.whiteDraws;
+    c.sceneTotals.rejected += c.frameStats.rejected;
+    rejectedTotal += c.frameStats.rejected;
+    c.sceneTotals.offscreen += c.frameStats.offscreen;
+    c.sceneTotals.cameraTextureDraws += c.frameStats.cameraTextureDraws;
+    c.sceneTotals.filterQuads += c.frameStats.filterQuads;
+    if (!c.frameStats.draws && !c.frameStats.rejected)
         return;
     // Every frame: the capture shows the last
     // - mode 9 keeps game speed: patches carry k
     // task-6.27: superseded
     // if (RENDER_DEBUG)
     if (RENDER_DEBUG && (RENDER_DEBUG != 9 || !(presentedFrames % DEBUG_REPORT_FRAMES)))
-        ReportDebug();
+        ReportDebug(c);
     if (!sceneFrames)
         sceneStartTick = svcGetSystemTick();
     // task-6.29: superseded frame-count trigger
@@ -3806,12 +3869,12 @@ void ReportScene()
     snprintf(detail, sizeof(detail),
              "scene draws=%u vertices=%u indices=%u white=%u rejected=%u offscreen=%u gx=%lu geometry=%lu/%lu "
              "transient=%lu frameUs=%lu degraded=%u texLinear=%u fog=%d/%d/%08lx camtex=%u filter=%u",
-             sceneTotals.draws / sceneFrames, sceneTotals.vertices / sceneFrames, sceneTotals.indices / sceneFrames,
-             sceneTotals.whiteDraws / sceneFrames, sceneTotals.rejected, sceneTotals.offscreen / sceneFrames,
+             c.sceneTotals.draws / sceneFrames, c.sceneTotals.vertices / sceneFrames, c.sceneTotals.indices / sceneFrames,
+             c.sceneTotals.whiteDraws / sceneFrames, c.sceneTotals.rejected, c.sceneTotals.offscreen / sceneFrames,
              (unsigned long)(C3D_GetCmdBufUsage() * GX_COMMAND_BUFFER_BYTES), (unsigned long)geometryBytes,
              (unsigned long)geometryPeak, (unsigned long)transientPeak, frameUs, usage.degradedTextures,
-             textureLinearFails, (int)view.fogStart, (int)view.farPlane, (unsigned long)state.fogColor,
-             sceneTotals.cameraTextureDraws / sceneFrames, sceneTotals.filterQuads / sceneFrames);
+             textureLinearFails, (int)c.view.fogStart, (int)c.view.farPlane, (unsigned long)c.state.fogColor,
+             c.sceneTotals.cameraTextureDraws / sceneFrames, c.sceneTotals.filterQuads / sceneFrames);
     // task-6.29: periodic, batched
     PortDiagReport("renderer", detail);
     // task-6.69: types received; strips, fans drawn as lists
@@ -3822,7 +3885,7 @@ void ReportScene()
              im3dTypes[rwPRIMTYPETRISTRIP], im3dTypes[rwPRIMTYPETRIFAN], im3dTypes[rwPRIMTYPELINELIST],
              im3dTypes[rwPRIMTYPEPOLYLINE], im3dTypes[rwPRIMTYPEPOINTLIST] + im3dTypes[0]);
     PortDiagReport("renderer", detail);
-    memset(&sceneTotals, 0, sizeof(sceneTotals));
+    memset(&c.sceneTotals, 0, sizeof(c.sceneTotals));
     sceneFrames = 0;
 }
 
@@ -3831,7 +3894,7 @@ void ReportScene()
 // task-6.46: world draws direct unless draw-citro3d
 void PortRenderSetDirectDraws(bool enabled)
 {
-    direct.enabled = enabled;
+    mainContext.direct.enabled = enabled;
 }
 
 // task-6.97: read once, at graphics start
@@ -3997,6 +4060,16 @@ void PortRenderSetCommandParts(bool enabled)
     parts.enabled = enabled;
 }
 
+void PortRenderSetCommandChecksum(bool enabled)
+{
+    commandChecksum.enabled = enabled;
+    commandChecksum.frame = 0;
+    commandChecksum.lists = 0;
+    commandChecksum.words = 0;
+    commandChecksum.sum = 2166136261u;
+    memset(commandChecksum.parts, 0, sizeof(commandChecksum.parts));
+}
+
 void PortRenderCompareParts(bool enabled)
 {
     compareParts = enabled;
@@ -4013,14 +4086,14 @@ namespace {
 // task-6.99: the list so far to the GPU
 // - task-6.106: entity and tail points share it
 // - first part starts the queue citro3d holds
-void SendPart(gxCmdQueue_s *queue)
+void SendPart(RenderContext &c, gxCmdQueue_s *queue)
 {
     unsigned long long start = PortCountersNow();
     // Direct draws: the split flushes the framebuffer
     // - direct writes follow gpuCmdBuf: path stays
-    if (direct.active && direct.drawn) {
+    if (c.direct.active && c.direct.drawn) {
         __C3D_Context.flags |= BIT(1);
-        direct.drawn = false;
+        c.direct.drawn = false;
     }
     PortSkinJobsJoinDrawn();
     FlushForGpu(transientBuffer + parts.flushed, transientUsed - parts.flushed);
@@ -4033,7 +4106,7 @@ void SendPart(gxCmdQueue_s *queue)
         parts.firstTick = start;
     }
     parts.count++;
-    parts.nextDraws = frameStats.draws + PARTS_STEP_DRAWS;
+    parts.nextDraws = c.frameStats.draws + PARTS_STEP_DRAWS;
 }
 
 }  // namespace
@@ -4043,17 +4116,17 @@ void SendPart(gxCmdQueue_s *queue)
 // - not with a filter quad pending: it would split
 void PortRenderPartPoint()
 {
-    if (!parts.frame || !frameActive || frameStats.draws < parts.nextDraws || parts.count >= PARTS_MAX ||
-        colourFilter.pending)
+    if (!parts.frame || !frameActive || mainContext.frameStats.draws < parts.nextDraws || parts.count >= PARTS_MAX ||
+        mainContext.colourFilter.pending)
         return;
     gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
     if (queue->numEntries + PARTS_QUEUE_RESERVE > queue->maxEntries)
         return;
     // Skin jobs still on core 2: a later entity
     // - half a step late: main thread finishes them
-    if (!PortSkinJobsDrawnDone() && frameStats.draws < parts.nextDraws + PARTS_STEP_DRAWS / 2)
+    if (!PortSkinJobsDrawnDone() && mainContext.frameStats.draws < parts.nextDraws + PARTS_STEP_DRAWS / 2)
         return;
-    SendPart(queue);
+    SendPart(mainContext, queue);
 }
 
 // task-6.106: the list so far, between passes
@@ -4067,26 +4140,26 @@ void PortRenderPartTail(int point)
     gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
     if (queue->numEntries + PARTS_QUEUE_RESERVE > queue->maxEntries)
         return;
-    if (point != PORT_PART_BEFORE_2D && (colourFilter.pending || !PortSkinJobsDrawnDone()))
+    if (point != PORT_PART_BEFORE_2D && (mainContext.colourFilter.pending || !PortSkinJobsDrawnDone()))
         return;
-    FlushColourFilter();
-    if (gpuCmdBufOffset < PARTS_TAIL_MIN_WORDS)
+    FlushColourFilter(mainContext);
+    if (*mainContext.writer.offset < PARTS_TAIL_MIN_WORDS)
         return;
-    SendPart(queue);
+    SendPart(mainContext, queue);
     parts.tailSent |= 1u << point;
 }
 
 bool PortRenderWorldReady()
 {
-    if (frameActive && view.offscreen)
-        frameStats.offscreen++;
-    return frameActive && view.valid;
+    if (frameActive && mainContext.view.offscreen)
+        mainContext.frameStats.offscreen++;
+    return frameActive && mainContext.view.valid;
 }
 
 void PortRenderSetObject(const RwMatrix *ltm)
 {
     float model[3][3] = {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}};
-    float translation[3] = {-view.origin.x, -view.origin.y, -view.origin.z};
+    float translation[3] = {-mainContext.view.origin.x, -mainContext.view.origin.y, -mainContext.view.origin.z};
     if (ltm) {
         const RwV3d *rows[3] = {&ltm->right, &ltm->up, &ltm->at};
         for (int j = 0; j < 3; j++) {
@@ -4098,7 +4171,7 @@ void PortRenderSetObject(const RwMatrix *ltm)
         translation[1] += ltm->pos.y;
         translation[2] += ltm->pos.z;
     }
-    SetObjectMatrix(model, translation);
+    SetObjectMatrix(mainContext, model, translation);
 }
 
 // task-6.83: each wheel's rows, as SetObjectMatrix
@@ -4120,16 +4193,16 @@ void PortRenderSetWheelSet(const RwMatrix *const *ltms, int count)
             model[j][1] = axes[j]->y;
             model[j][2] = axes[j]->z;
         }
-        float translation[3] = {-view.origin.x + ltm->pos.x, -view.origin.y + ltm->pos.y,
-                                -view.origin.z + ltm->pos.z};
+        float translation[3] = {-mainContext.view.origin.x + ltm->pos.x, -mainContext.view.origin.y + ltm->pos.y,
+                                -mainContext.view.origin.z + ltm->pos.z};
         C3D_FVec *slot = rows + k * 7;
         for (int i = 0; i < 3; i++) {
             float m[4];
             for (int j = 0; j < 3; j++)
-                m[j] = view.rotation[i][0] * model[j][0] + view.rotation[i][1] * model[j][1] +
-                       view.rotation[i][2] * model[j][2];
-            m[3] = view.rotation[i][0] * translation[0] + view.rotation[i][1] * translation[1] +
-                   view.rotation[i][2] * translation[2];
+                m[j] = mainContext.view.rotation[i][0] * model[j][0] + mainContext.view.rotation[i][1] * model[j][1] +
+                       mainContext.view.rotation[i][2] * model[j][2];
+            m[3] = mainContext.view.rotation[i][0] * translation[0] + mainContext.view.rotation[i][1] * translation[1] +
+                   mainContext.view.rotation[i][2] * translation[2];
             slot[i].x = m[0];
             slot[i].y = m[1];
             slot[i].z = m[2];
@@ -4144,8 +4217,9 @@ void PortRenderSetWheelSet(const RwMatrix *const *ltms, int count)
         slot[3].z = 0.0f;
         slot[3].w = 1.0f;
     }
-    SetFloatUniforms(wheelRowsUniform, rows, count * 7);
-    PortCountersUniforms(count * 7);
+    SetFloatUniforms(mainContext, wheelRowsUniform, rows, count * 7);
+    if (mainContext.main)
+        PortCountersUniforms(count * 7);
 }
 
 bool PortRenderWheelSetsReady()
@@ -4189,39 +4263,40 @@ void PortRasterTexelsWritten(RwRaster *raster)
     if (!data || !data->allocated)
         return;
     FlushForGpu(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
-    TextureContentsChanged(data);
+    TextureContentsChanged(mainContext, data);
 }
 
 void PortRenderSetCameraRelative()
 {
     static const float model[3][3] = {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}};
     static const float translation[3] = {0.0f, 0.0f, 0.0f};
-    SetObjectMatrix(model, translation);
+    SetObjectMatrix(mainContext, model, translation);
 }
 
 const RwV3d *PortRenderViewOrigin()
 {
-    return &view.origin;
+    return &mainContext.view.origin;
 }
 
 void PortRenderSetLights(const PortWorldLights *lights)
 {
     if (RENDER_DEBUG && lights)
-        debugLights = *lights;
-    lightsLit = lights != NULL;
-    lightsDirectional = lights && lights->directionals > 0;
+        mainContext.debugLights = *lights;
+    mainContext.lightsLit = lights != NULL;
+    mainContext.lightsDirectional = lights && lights->directionals > 0;
     if (!lights)
         return;
     int count = lights->directionals < PORT_MAX_DIRECTIONALS ? lights->directionals : PORT_MAX_DIRECTIONALS;
     // task-6.33: registers already hold these lights
-    if (uniformCache.lightsValid && SameLights(*lights, uniformCache.lights, count))
+    if (mainContext.uniformCache.lightsValid && SameLights(*lights, mainContext.uniformCache.lights, count))
         return;
-    uniformCache.lights = *lights;
-    uniformCache.lightsValid = true;
+    mainContext.uniformCache.lights = *lights;
+    mainContext.uniformCache.lightsValid = true;
     // task-6.46: superseded, citro3d only
     // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.ambient, lights->ambient.red, lights->ambient.green,
     //               lights->ambient.blue, 0.0f);
-    SetFloatUniform(worldUniforms.ambient, lights->ambient.red, lights->ambient.green, lights->ambient.blue, 0.0f);
+    SetFloatUniform(mainContext, worldUniforms.ambient, lights->ambient.red, lights->ambient.green, lights->ambient.blue,
+                    0.0f);
     // task-6.33: count computed above
     // int count = lights->directionals < PORT_MAX_DIRECTIONALS ? lights->directionals : PORT_MAX_DIRECTIONALS;
     // task-6.46: superseded, one register at a time
@@ -4241,68 +4316,33 @@ void PortRenderSetLights(const PortWorldLights *lights)
         colors[i] = FVec4_New(lights->color[i].red, lights->color[i].green, lights->color[i].blue, 0.0f);
     }
     if (count > 0) {
-        SetFloatUniforms(worldUniforms.lightDirection, directions, count);
-        SetFloatUniforms(worldUniforms.lightColor, colors, count);
-        SetIntUniform(worldUniforms.lightLoop, count - 1, 0, 1, 0);
+        SetFloatUniforms(mainContext, worldUniforms.lightDirection, directions, count);
+        SetFloatUniforms(mainContext, worldUniforms.lightColor, colors, count);
+        SetIntUniform(mainContext, worldUniforms.lightLoop, count - 1, 0, 1, 0);
     }
-    PortCountersUniforms(1 + 2 * count + (count > 0));
+    if (mainContext.main)
+        PortCountersUniforms(1 + 2 * count + (count > 0));
 }
 
 void PortRenderSetDayNight(RwReal balance)
 {
-    dayNightBalance = balance;
+    mainContext.dayNightBalance = balance;
 }
 
 namespace {
 
 // task-6.24: car pipeline terms, set per mesh
-// task-6.96: superseded, a copy per set or reset
-// PortRenderPass renderPass;
 // - the caller's terms, read at each draw
-const PortRenderPass *renderPass;
-bool renderPassSet;
-// Pass bools now on in the shader
-bool passUniforms;
-// Env stages in the TEV chain, and their key
-// - kept across one atomic's meshes
-// task-6.85: passStages defined above
-// bool passStages;
-float passBlend;
-float passCoefficient;
-bool passFog;
-RwUInt32 passFogColor;
-// Unit 2's map, NULL when white
-C3D_Tex *passTexture;
-// task-6.85: the chain on the GPU, stages 1-3
-// - its constants and which stages it has
-C3D_TexEnv passChain[4];
-u32 passBlendGrey;
-u32 passCoefficientGrey;
-bool passHasBlend;
-bool passHasCoefficient;
-// task-6.70: camera-space specular light
-// - again after SetupView or a light change
-struct PassLight {
-    bool valid;
-    unsigned view;
-    RwV3d toLight;
-    float direction[3];
-    float half[3];
-};
-PassLight passLight;
-// First draw of each term, logged once
-enum PassLog { PASS_LOG_NORMAL, PASS_LOG_UV, PASS_LOG_SPECULAR, PASS_LOG_MISSING, PASS_LOGS };
-bool passLogged[PASS_LOGS];
 
-void LogPass(PassLog kind, RwTexture *texture, const RasterData *data)
+void LogPass(RenderContext &c, PassLog kind, RwTexture *texture, const RasterData *data)
 {
     static const char *const kinds[PASS_LOGS] = {"env map at camera normal", "env map at second uv", "specular",
                                                   "env map without gpu texture"};
     static const char *const formats[] = {"rgba8", "rgb8", "rgba5551", "rgb565", "rgba4", "la8", "hilo8",
                                           "l8", "a8", "la4", "l4", "a4", "etc1", "etc1a4"};
-    if (passLogged[kind])
+    if (c.passLogged[kind])
         return;
-    passLogged[kind] = true;
+    c.passLogged[kind] = true;
     char detail[128];
     if (data && data->allocated) {
         unsigned format = (unsigned)data->texture.fmt;
@@ -4326,7 +4366,7 @@ u32 CombinerGrey(float value)
 
 // Env stages: map blended, then added
 // - the fog stage follows, then pass-through
-void SetPassStages(const PortRenderPass &pass)
+void SetPassStages(RenderContext &c, const PortRenderPass &pass)
 {
     // task-6.85: same stages: the constants alone
     // - the chain is built from these greys
@@ -4334,21 +4374,21 @@ void SetPassStages(const PortRenderPass &pass)
     u32 coefficientGrey = CombinerGrey(pass.coefficient);
     bool hasBlend = pass.blend > 0.0f;
     bool hasCoefficient = pass.coefficient > 0.0f;
-    if (passStages && passFog == native.fog && passFogColor == native.fogColor && passHasBlend == hasBlend &&
-        passHasCoefficient == hasCoefficient) {
+    if (c.passStages && c.passFog == c.native.fog && c.passFogColor == c.native.fogColor &&
+        c.passHasBlend == hasBlend && c.passHasCoefficient == hasCoefficient) {
         int constant = 1;
         if (hasBlend)
-            passChain[constant++].color = blendGrey;
+            c.passChain[constant++].color = blendGrey;
         if (hasCoefficient)
-            passChain[constant++].color = coefficientGrey;
-        if (blendGrey != passBlendGrey || coefficientGrey != passCoefficientGrey) {
+            c.passChain[constant++].color = coefficientGrey;
+        if (blendGrey != c.passBlendGrey || coefficientGrey != c.passCoefficientGrey) {
             for (int unit = 1; unit < constant; unit++)
-                SetStage(unit, passChain[unit]);
+                SetStage(c, unit, c.passChain[unit]);
         }
-        passBlend = pass.blend;
-        passCoefficient = pass.coefficient;
-        passBlendGrey = blendGrey;
-        passCoefficientGrey = coefficientGrey;
+        c.passBlend = pass.blend;
+        c.passCoefficient = pass.coefficient;
+        c.passBlendGrey = blendGrey;
+        c.passCoefficientGrey = coefficientGrey;
         return;
     }
     int stage = 1;
@@ -4375,7 +4415,7 @@ void SetPassStages(const PortRenderPass &pass)
         C3D_TexEnvFunc(environment, C3D_RGB, GPU_MULTIPLY_ADD);
         C3D_TexEnvColor(environment, CombinerGrey(pass.coefficient));
     }
-    if (native.fog) {
+    if (c.native.fog) {
         // As ApplyCombiner's fog stage
         // task-6.46: superseded
         // environment = C3D_GetTexEnv(stage++);
@@ -4384,7 +4424,7 @@ void SetPassStages(const PortRenderPass &pass)
         C3D_TexEnvSrc(environment, C3D_RGB, GPU_CONSTANT, GPU_PREVIOUS, GPU_TEXTURE1);
         C3D_TexEnvOpRgb(environment, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA);
         C3D_TexEnvFunc(environment, C3D_RGB, GPU_INTERPOLATE);
-        C3D_TexEnvColor(environment, CombinerColor(native.fogColor));
+        C3D_TexEnvColor(environment, CombinerColor(c.native.fogColor));
     }
     // Stages a longer chain used
     // task-6.46: superseded
@@ -4393,95 +4433,95 @@ void SetPassStages(const PortRenderPass &pass)
     for (; stage < 4; stage++)
         C3D_TexEnvInit(&stages[stage]);
     for (stage = 1; stage < 4; stage++)
-        SetStage(stage, stages[stage]);
-    passStages = true;
-    passBlend = pass.blend;
-    passCoefficient = pass.coefficient;
-    passFog = native.fog;
-    passFogColor = native.fogColor;
+        SetStage(c, stage, stages[stage]);
+    c.passStages = true;
+    c.passBlend = pass.blend;
+    c.passCoefficient = pass.coefficient;
+    c.passFog = c.native.fog;
+    c.passFogColor = c.native.fogColor;
     // task-6.85: the chain and its key
-    memcpy(passChain + 1, stages + 1, 3 * sizeof(C3D_TexEnv));
-    passBlendGrey = blendGrey;
-    passCoefficientGrey = coefficientGrey;
-    passHasBlend = hasBlend;
-    passHasCoefficient = hasCoefficient;
+    memcpy(c.passChain + 1, stages + 1, 3 * sizeof(C3D_TexEnv));
+    c.passBlendGrey = blendGrey;
+    c.passCoefficientGrey = coefficientGrey;
+    c.passHasBlend = hasBlend;
+    c.passHasCoefficient = hasCoefficient;
 }
 
 // Back to ApplyCombiner's chain
-void RestoreStages()
+void RestoreStages(RenderContext &c)
 {
-    if (!passStages)
+    if (!c.passStages)
         return;
     // task-6.85: superseded, the whole chain rebuilt
     // passStages = false;
     // native.fixedValid = false;
     // ApplyCombiner(state.fog, true);
     // This draw's ApplyCombiner made the base current
-    if (native.fixedValid) {
-        RestoreBaseStages();
+    if (c.native.fixedValid) {
+        RestoreBaseStages(c);
         return;
     }
-    passStages = false;
+    c.passStages = false;
     // task-6.100: superseded, fog stage always on
     // ApplyCombiner(state.fog, true);
-    ApplyCombiner(FogStage(), true);
+    ApplyCombiner(c, FogStage(c), true);
 }
 
 // task-6.70: the pass bools, on change only
-void SetPassBools(bool envMap, bool envNormal, bool cameraNormal, bool specular)
+void SetPassBools(RenderContext &c, bool envMap, bool envNormal, bool cameraNormal, bool specular)
 {
     u16 bits = (envMap ? 1 : 0) | (envNormal ? 2 : 0) | (cameraNormal ? 4 : 0) | (specular ? 8 : 0);
-    if (uniformCache.passBoolsValid && uniformCache.passBools == bits)
+    if (c.uniformCache.passBoolsValid && c.uniformCache.passBools == bits)
         return;
-    SetBoolUniform(worldUniforms.envMap, envMap);
-    SetBoolUniform(worldUniforms.envNormal, envNormal);
-    SetBoolUniform(worldUniforms.cameraNormal, cameraNormal);
-    SetBoolUniform(worldUniforms.specular, specular);
-    uniformCache.passBools = bits;
-    uniformCache.passBoolsValid = true;
+    SetBoolUniform(c, worldUniforms.envMap, envMap);
+    SetBoolUniform(c, worldUniforms.envNormal, envNormal);
+    SetBoolUniform(c, worldUniforms.cameraNormal, cameraNormal);
+    SetBoolUniform(c, worldUniforms.specular, specular);
+    c.uniformCache.passBools = bits;
+    c.uniformCache.passBoolsValid = true;
 }
 
 // The car pipeline terms of one draw
 // - env map: unit 2 and TEV stage 1
 // - specular: shader only, lit draws
 // - state stays until a draw without it
-void ApplyPass(bool lit)
+void ApplyPass(RenderContext &c, bool lit)
 {
-    if (!renderPassSet) {
-        RestoreStages();
-        if (passUniforms) {
+    if (!c.renderPassSet) {
+        RestoreStages(c);
+        if (c.passUniforms) {
             // task-6.46: superseded, citro3d only
             // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.envMap, false);
             // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.cameraNormal, false);
             // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.specular, false);
-            SetBoolUniform(worldUniforms.envMap, false);
-            SetBoolUniform(worldUniforms.cameraNormal, false);
-            SetBoolUniform(worldUniforms.specular, false);
-            passUniforms = false;
+            SetBoolUniform(c, worldUniforms.envMap, false);
+            SetBoolUniform(c, worldUniforms.cameraNormal, false);
+            SetBoolUniform(c, worldUniforms.specular, false);
+            c.passUniforms = false;
             // task-6.70: envNormal kept: bits unknown
-            uniformCache.passBoolsValid = false;
+            c.uniformCache.passBoolsValid = false;
         }
         return;
     }
     // task-6.96: superseded, the copy
     // const PortRenderPass &pass = renderPass;
-    const PortRenderPass &pass = *renderPass;
+    const PortRenderPass &pass = *c.renderPass;
     // task-6.70: superseded, a map lookup per draw
     // RasterData *data = pass.envTexture ? GetRasterData(RwTextureGetRaster(pass.envTexture)) : NULL;
     RwRaster *raster = pass.envTexture ? RwTextureGetRaster(pass.envTexture) : NULL;
-    if (raster != passRaster) {
-        passRasterData = GetRasterData(raster);
-        passRaster = raster;
+    if (raster != c.passRaster) {
+        c.passRasterData = GetRasterData(raster);
+        c.passRaster = raster;
     }
-    RasterData *data = passRasterData;
+    RasterData *data = c.passRasterData;
     bool envMap = data && data->allocated;
     if (pass.envTexture && !envMap)
-        LogPass(PASS_LOG_MISSING, pass.envTexture, data);
+        LogPass(c, PASS_LOG_MISSING, pass.envTexture, data);
     // Zero shininess adds nothing
     envMap = envMap && (pass.coefficient > 0.0f || pass.blend > 0.0f);
     bool specular = pass.specular && lit;
     if (envMap) {
-        LogPass(pass.envNormal ? PASS_LOG_NORMAL : PASS_LOG_UV, pass.envTexture, data);
+        LogPass(c, pass.envNormal ? PASS_LOG_NORMAL : PASS_LOG_UV, pass.envTexture, data);
         C3D_Tex *texture = &data->texture;
         u32 param = texture->param;
         RwTextureFilterMode filter = RwTextureGetFilterMode(pass.envTexture);
@@ -4490,9 +4530,9 @@ void ApplyPass(bool lit)
         C3D_TexSetFilter(texture, linear ? GPU_LINEAR : GPU_NEAREST, linear ? GPU_LINEAR : GPU_NEAREST);
         C3D_TexSetWrap(texture, WrapMode(RwTextureGetAddressingU(pass.envTexture)),
                        WrapMode(RwTextureGetAddressingV(pass.envTexture)));
-        if (texture != passTexture || texture->param != param) {
-            BindTexture(2, texture);
-            passTexture = texture;
+        if (texture != c.passTexture || texture->param != param) {
+            BindTexture(c, 2, texture);
+            c.passTexture = texture;
         }
         // task-6.46: superseded, citro3d only
         // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.envU, pass.envU[0], pass.envU[1], pass.envU[2],
@@ -4505,21 +4545,21 @@ void ApplyPass(bool lit)
         // SetFloatUniform(worldUniforms.envU, pass.envU[0], pass.envU[1], pass.envU[2], pass.envU[3]);
         // SetFloatUniform(worldUniforms.envV, pass.envV[0], pass.envV[1], pass.envV[2], pass.envV[3]);
         // SetFloatUniform(worldUniforms.envW, pass.envW[0], pass.envW[1], pass.envW[2], pass.envW[3]);
-        SetUniform(worldUniforms.envU, uniformCache.envU, uniformCache.envUValid, pass.envU[0], pass.envU[1],
+        SetUniform(c, worldUniforms.envU, c.uniformCache.envU, c.uniformCache.envUValid, pass.envU[0], pass.envU[1],
                    pass.envU[2], pass.envU[3]);
-        SetUniform(worldUniforms.envV, uniformCache.envV, uniformCache.envVValid, pass.envV[0], pass.envV[1],
+        SetUniform(c, worldUniforms.envV, c.uniformCache.envV, c.uniformCache.envVValid, pass.envV[0], pass.envV[1],
                    pass.envV[2], pass.envV[3]);
-        SetUniform(worldUniforms.envW, uniformCache.envW, uniformCache.envWValid, pass.envW[0], pass.envW[1],
+        SetUniform(c, worldUniforms.envW, c.uniformCache.envW, c.uniformCache.envWValid, pass.envW[0], pass.envW[1],
                    pass.envW[2], pass.envW[3]);
         // ApplyCombiner rebuilds on a fog change
-        if (!passStages || passBlend != pass.blend || passCoefficient != pass.coefficient ||
-            passFog != native.fog || passFogColor != native.fogColor)
-            SetPassStages(pass);
+        if (!c.passStages || c.passBlend != pass.blend || c.passCoefficient != pass.coefficient ||
+            c.passFog != c.native.fog || c.passFogColor != c.native.fogColor)
+            SetPassStages(c, pass);
     } else {
-        RestoreStages();
+        RestoreStages(c);
     }
     if (specular) {
-        LogPass(PASS_LOG_SPECULAR, NULL, NULL);
+        LogPass(c, PASS_LOG_SPECULAR, NULL, NULL);
         // Camera space, as the view rotation
         const RwV3d &toLight = pass.specularToLight;
         // task-6.70: superseded, worked out every draw
@@ -4537,13 +4577,13 @@ void ApplyPass(bool lit)
         // if (length > 0.0f)
         //     for (int i = 0; i < 3; i++)
         //         h[i] /= length;
-        float *l = passLight.direction;
-        float *h = passLight.half;
-        if (!passLight.valid || passLight.view != viewSerial ||
-            memcmp(&passLight.toLight, &toLight, sizeof(toLight))) {
+        float *l = c.passLight.direction;
+        float *h = c.passLight.half;
+        if (!c.passLight.valid || c.passLight.view != c.viewSerial ||
+            memcmp(&c.passLight.toLight, &toLight, sizeof(toLight))) {
             for (int i = 0; i < 3; i++)
-                l[i] = view.rotation[i][0] * toLight.x + view.rotation[i][1] * toLight.y +
-                       view.rotation[i][2] * toLight.z;
+                l[i] = c.view.rotation[i][0] * toLight.x + c.view.rotation[i][1] * toLight.y +
+                       c.view.rotation[i][2] * toLight.z;
             float length = sqrtf(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]);
             if (length > 0.0f)
                 for (int i = 0; i < 3; i++)
@@ -4556,9 +4596,9 @@ void ApplyPass(bool lit)
             if (length > 0.0f)
                 for (int i = 0; i < 3; i++)
                     h[i] /= length;
-            passLight.toLight = toLight;
-            passLight.view = viewSerial;
-            passLight.valid = true;
+            c.passLight.toLight = toLight;
+            c.passLight.view = c.viewSerial;
+            c.passLight.valid = true;
         }
         // task-6.46: superseded, citro3d only
         // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.specularDirection, l[0], l[1], l[2], 0.0f);
@@ -4570,11 +4610,11 @@ void ApplyPass(bool lit)
         // SetFloatUniform(worldUniforms.specularHalf, h[0], h[1], h[2], 0.0f);
         // SetFloatUniform(worldUniforms.specularColor, pass.specularColor[0], pass.specularColor[1],
         //                 pass.specularColor[2], pass.specularPower);
-        SetUniform(worldUniforms.specularDirection, uniformCache.specularDirection,
-                   uniformCache.specularDirectionValid, l[0], l[1], l[2], 0.0f);
-        SetUniform(worldUniforms.specularHalf, uniformCache.specularHalf, uniformCache.specularHalfValid, h[0], h[1],
-                   h[2], 0.0f);
-        SetUniform(worldUniforms.specularColor, uniformCache.specularColor, uniformCache.specularColorValid,
+        SetUniform(c, worldUniforms.specularDirection, c.uniformCache.specularDirection,
+                   c.uniformCache.specularDirectionValid, l[0], l[1], l[2], 0.0f);
+        SetUniform(c, worldUniforms.specularHalf, c.uniformCache.specularHalf, c.uniformCache.specularHalfValid,
+                   h[0], h[1], h[2], 0.0f);
+        SetUniform(c, worldUniforms.specularColor, c.uniformCache.specularColor, c.uniformCache.specularColorValid,
                    pass.specularColor[0], pass.specularColor[1], pass.specularColor[2], pass.specularPower);
     }
     bool envNormal = envMap && pass.envNormal;
@@ -4588,24 +4628,24 @@ void ApplyPass(bool lit)
     // SetBoolUniform(worldUniforms.envNormal, envNormal);
     // SetBoolUniform(worldUniforms.cameraNormal, envNormal || specular);
     // SetBoolUniform(worldUniforms.specular, specular);
-    SetPassBools(envMap, envNormal, envNormal || specular, specular);
-    passUniforms = true;
+    SetPassBools(c, envMap, envNormal, envNormal || specular, specular);
+    c.passUniforms = true;
 }
 
 }  // namespace
 
 void PortRenderSetPass(const PortRenderPass *pass)
 {
-    renderPassSet = pass != NULL;
+    mainContext.renderPassSet = pass != NULL;
     // task-6.96: superseded, copied each call
     // if (pass)
     //     renderPass = *pass;
-    renderPass = pass;
+    mainContext.renderPass = pass;
 }
 
 void PortRenderEndPasses()
 {
-    renderPassSet = false;
+    mainContext.renderPassSet = false;
     // task-6.85: superseded, the next draw rebuilt it all
     // // The next draw rebuilds the chain
     // if (passStages) {
@@ -4626,22 +4666,23 @@ void PortRenderEndPasses()
 // - one indexed buffered draw per eye
 bool PortRenderDrawMesh(const PortWorldMesh &mesh)
 {
-    FlushColourFilter();
+    FlushColourFilter(mainContext);
     // task-6.33: stage times on sampled nodes
-    bool timing = PortCountersTiming();
+    bool timing = mainContext.main && PortCountersTiming();
     unsigned long long stage = timing ? PortCountersNow() : 0;
     // task-6.46: the draw's GX words start here
-    u32 commandStart = gpuCmdBufOffset;
+    u32 commandStart = *mainContext.writer.offset;
     if (!PortRenderWorldReady() || !mesh.vertices || !mesh.indices || !mesh.numIndices) {
         PortRenderRejectMesh("world draw outside frame");
         return false;
     }
-    if (!ReserveWorldCommands()) {
-        frameStats.rejected++;
+    if (!ReserveWorldCommands(mainContext)) {
+        mainContext.frameStats.rejected++;
         return false;
     }
-    RwRaster *sampled = mesh.stateTexture ? state.texture : mesh.texture ? RwTextureGetRaster(mesh.texture) : NULL;
-    if (SkipCameraTexture(sampled))
+    RwRaster *sampled = mesh.stateTexture ? mainContext.state.texture
+                                           : mesh.texture ? RwTextureGetRaster(mesh.texture) : NULL;
+    if (SkipCameraTexture(mainContext, sampled))
         return false;
     if ((RENDER_DEBUG == 6 && mesh.drawClass != PORT_DRAW_IM3D) ||
         (RENDER_DEBUG == 7 && mesh.drawClass != PORT_DRAW_BUILDING && mesh.drawClass != PORT_DRAW_BUILDING_DN) ||
@@ -4650,16 +4691,16 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     // task-6.78: superseded, world program only
     // UseProgram(PROGRAM_WORLD);
     bool grass = mesh.grassBend && grassProgramReady;
-    UseProgram(grass ? PROGRAM_GRASS : PROGRAM_WORLD);
+    UseProgram(mainContext, grass ? PROGRAM_GRASS : PROGRAM_WORLD);
     // task-6.46: one eye writes commands directly
-    if (direct.frame && view.eyes == 1)
-        EnterDirect();
+    if (mainContext.direct.frame && mainContext.view.eyes == 1)
+        EnterDirect(mainContext);
     else
-        ExitDirect();
+        ExitDirect(mainContext);
 
     DrawTexture texture;
     if (mesh.stateTexture) {
-        texture = StateTexture();
+        texture = StateTexture(mainContext);
     } else {
         RwRaster *raster = mesh.texture ? RwTextureGetRaster(mesh.texture) : NULL;
         texture.data = GetRasterData(raster);
@@ -4667,19 +4708,19 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         texture.addressU = mesh.texture ? RwTextureGetAddressingU(mesh.texture) : rwTEXTUREADDRESSWRAP;
         texture.addressV = mesh.texture ? RwTextureGetAddressingV(mesh.texture) : rwTEXTUREADDRESSWRAP;
         if (mesh.texture && !(texture.data && texture.data->allocated))
-            frameStats.whiteDraws++;
+            mainContext.frameStats.whiteDraws++;
     }
     // As _rwD3D9RenderStateVertexAlphaEnable
-    state.vertexAlpha = mesh.vertexAlpha;
+    mainContext.state.vertexAlpha = mesh.vertexAlpha;
     if (timing)
         stage = PortCountersStage(PORT_STAGE_LOOKUP, stage);
-    ApplyRenderState(texture, true);
+    ApplyRenderState(mainContext, texture, true);
     // task-6.35: back faces culled or not
-    PortVisibilityCull(native.cullMode != GPU_CULL_NONE);
+    PortVisibilityCull(mainContext.native.cullMode != GPU_CULL_NONE);
     if (timing)
         stage = PortCountersStage(PORT_STAGE_STATE, stage);
 
-    bool lit = mesh.lit && lightsLit;
+    bool lit = mesh.lit && mainContext.lightsLit;
     // task-6.33: superseded, every value every draw
     // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.lit, lit);
     // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.directionals, lit && mesh.directionals && lightsDirectional);
@@ -4689,62 +4730,65 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     //               mesh.color.green / 255.0f, mesh.color.blue / 255.0f, mesh.color.alpha / 255.0f);
     // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.surface, mesh.surfaceAmbient, mesh.surfaceDiffuse, 0.0f, 0.0f);
     // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.shading, dayNightBalance, view.fogScale, view.fogOffset, 0.0f);
-    SetBoolUniforms(lit, lit && mesh.directionals && lightsDirectional, dayNightBalance >= 0.0f, state.fog);
-    SetUniform(worldUniforms.materialColor, uniformCache.material, uniformCache.materialValid, mesh.color.red / 255.0f,
-               mesh.color.green / 255.0f, mesh.color.blue / 255.0f, mesh.color.alpha / 255.0f);
-    SetUniform(worldUniforms.surface, uniformCache.surface, uniformCache.surfaceValid, mesh.surfaceAmbient,
-               mesh.surfaceDiffuse, 0.0f, 0.0f);
-    SetUniform(worldUniforms.shading, uniformCache.shading, uniformCache.shadingValid, dayNightBalance, view.fogScale,
-               view.fogOffset, 0.0f);
+    SetBoolUniforms(mainContext, lit, lit && mesh.directionals && mainContext.lightsDirectional,
+                    mainContext.dayNightBalance >= 0.0f, mainContext.state.fog);
+    SetUniform(mainContext, worldUniforms.materialColor, mainContext.uniformCache.material,
+               mainContext.uniformCache.materialValid, mesh.color.red / 255.0f, mesh.color.green / 255.0f,
+               mesh.color.blue / 255.0f, mesh.color.alpha / 255.0f);
+    SetUniform(mainContext, worldUniforms.surface, mainContext.uniformCache.surface,
+               mainContext.uniformCache.surfaceValid, mesh.surfaceAmbient, mesh.surfaceDiffuse, 0.0f, 0.0f);
+    SetUniform(mainContext, worldUniforms.shading, mainContext.uniformCache.shading,
+               mainContext.uniformCache.shadingValid, mainContext.dayNightBalance, mainContext.view.fogScale,
+               mainContext.view.fogOffset, 0.0f);
     // task-6.70: the car terms timed apart
     if (timing)
         stage = PortCountersStage(PORT_STAGE_UNIFORMS, stage);
     // task-6.24: car env map and specular
-    ApplyPass(lit && mesh.directionals);
+    ApplyPass(mainContext, lit && mesh.directionals);
     // task-6.78: wind bend, both draw paths
     if (grass)
-        SetFloatUniform(grassBendUniform, mesh.bend, mesh.bend, 0.0f, 0.0f);
+        SetFloatUniform(mainContext, grassBendUniform, mesh.bend, mesh.bend, 0.0f, 0.0f);
     if (RENDER_DEBUG) {
         // task-6.46: superseded, citro3d only
         // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.lightOnly, RENDER_DEBUG == 4);
-        SetBoolUniform(worldUniforms.lightOnly, RENDER_DEBUG == 4);
-        DebugClass &record = debugClasses[mesh.drawClass];
+        SetBoolUniform(mainContext, worldUniforms.lightOnly, RENDER_DEBUG == 4);
+        DebugClass &record = mainContext.debugClasses[mesh.drawClass];
         record.draws++;
         record.lit = lit;
-        record.directionals = lit && mesh.directionals && lightsDirectional;
-        record.lights = debugLights;
+        record.directionals = lit && mesh.directionals && mainContext.lightsDirectional;
+        record.lights = mainContext.debugLights;
         record.color = mesh.color;
         record.surfaceAmbient = mesh.surfaceAmbient;
         record.surfaceDiffuse = mesh.surfaceDiffuse;
-        record.balance = dayNightBalance;
-        record.fog = state.fog;
-        record.vertexAlpha = state.vertexAlpha;
+        record.balance = mainContext.dayNightBalance;
+        record.fog = mainContext.state.fog;
+        record.vertexAlpha = mainContext.state.vertexAlpha;
         record.textureAlpha = texture.data && texture.data->alpha;
         record.textured = texture.data && texture.data->allocated;
-        record.sourceBlend = state.sourceBlend;
-        record.destBlend = state.destBlend;
-        record.alphaFunction = state.alphaFunction;
-        record.alphaReference = state.alphaReference;
-        record.depthTest = state.depthTest;
-        record.depthWrite = state.depthWrite;
-        record.cullMode = state.cullMode;
-        if (debugDrawCount < DEBUG_DRAWS) {
-            DebugDraw &draw = debugDraws[debugDrawCount++];
+        record.sourceBlend = mainContext.state.sourceBlend;
+        record.destBlend = mainContext.state.destBlend;
+        record.alphaFunction = mainContext.state.alphaFunction;
+        record.alphaReference = mainContext.state.alphaReference;
+        record.depthTest = mainContext.state.depthTest;
+        record.depthWrite = mainContext.state.depthWrite;
+        record.cullMode = mainContext.state.cullMode;
+        if (mainContext.debugDrawCount < DEBUG_DRAWS) {
+            DebugDraw &draw = mainContext.debugDraws[mainContext.debugDrawCount++];
             draw.drawClass = mesh.drawClass;
             draw.vertex = mesh.vertices[mesh.indices[0]].color;
             draw.material = mesh.color;
-            draw.ambient = lit ? debugLights.ambient.red : -1.0f;
+            draw.ambient = lit ? mainContext.debugLights.ambient.red : -1.0f;
             draw.surfaceAmbient = mesh.surfaceAmbient;
             draw.indices = mesh.numIndices;
             draw.lit = lit;
-            draw.fog = state.fog;
-            draw.vertexAlpha = state.vertexAlpha;
+            draw.fog = mainContext.state.fog;
+            draw.vertexAlpha = mainContext.state.vertexAlpha;
             draw.textured = record.textured;
             draw.textureAlpha = record.textureAlpha;
-            draw.sourceBlend = state.sourceBlend;
-            draw.destBlend = state.destBlend;
-            draw.depthTest = state.depthTest;
-            draw.depthWrite = state.depthWrite;
+            draw.sourceBlend = mainContext.state.sourceBlend;
+            draw.destBlend = mainContext.state.destBlend;
+            draw.depthTest = mainContext.state.depthTest;
+            draw.depthWrite = mainContext.state.depthWrite;
         }
     }
 
@@ -4755,16 +4799,16 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         stage = PortCountersStage(PORT_STAGE_PASS, stage);
 
     // task-6.112: the mesh as drawn, unless DrawDirect changes it
-    submitted.primitive = mesh.primitive;
-    submitted.indices = mesh.numIndices;
-    submitted.repeats = 1;
+    mainContext.submitted.primitive = mesh.primitive;
+    mainContext.submitted.indices = mesh.numIndices;
+    mainContext.submitted.repeats = 1;
     // task-6.46: the direct path, citro3d bypassed
-    if (direct.active) {
-        if (!DrawDirect(mesh)) {
-            frameStats.rejected++;
+    if (mainContext.direct.active) {
+        if (!DrawDirect(mainContext, mesh)) {
+            mainContext.frameStats.rejected++;
             return false;
         }
-    } else if (!native.bufferValid || native.vertexBuffer != mesh.vertices) {
+    } else if (!mainContext.native.bufferValid || mainContext.native.vertexBuffer != mesh.vertices) {
         C3D_BufInfo *buffers = C3D_GetBufInfo();
         BufInfo_Init(buffers);
         // task-6.112: superseded, all five fields
@@ -4772,46 +4816,49 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         u32 layout[2];
         WorldBufferLayout(sizeof(PortWorldVertex), &layout[0], &layout[1]);
         BufInfo_Add(buffers, mesh.vertices, sizeof(PortWorldVertex), layout[1] >> 28, layout[0]);
-        native.vertexBuffer = mesh.vertices;
-        native.bufferValid = true;
+        mainContext.native.vertexBuffer = mesh.vertices;
+        mainContext.native.bufferValid = true;
         // task-6.46: the GPU's buffers now citro3d's
-        direct.bufferValid = false;
-        PortCountersChange(PORT_CHANGE_BUFFER);
+        mainContext.direct.bufferValid = false;
+        if (mainContext.main)
+            PortCountersChange(PORT_CHANGE_BUFFER);
     }
-    for (int eye = 0; !direct.active && eye < view.eyes; eye++) {
-        if (view.eyes > 1) {
-            C3D_FrameDrawOn(view.target[eye]);
+    for (int eye = 0; !mainContext.direct.active && eye < mainContext.view.eyes; eye++) {
+        if (mainContext.view.eyes > 1) {
+            C3D_FrameDrawOn(mainContext.view.target[eye]);
             ApplyViewSide();
             topBound = false;
-            C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &view.projection[eye]);
+            C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &mainContext.view.projection[eye]);
         }
         C3D_DrawElements(mesh.primitive, (int)mesh.numIndices, C3D_UNSIGNED_SHORT, mesh.indices);
     }
     if (timing) {
         PortCountersStage(PORT_STAGE_SUBMIT, stage);
-        PortCountersDrawCommands(gpuCmdBuf + commandStart, gpuCmdBufOffset - commandStart);
+        PortCountersDrawCommands(*mainContext.writer.buffer + commandStart, *mainContext.writer.offset - commandStart);
     }
     // task-6.46: no atomic geometry: primitives
     if (mesh.drawClass == PORT_DRAW_IM3D || mesh.drawClass == PORT_DRAW_SECTOR)
         PortVisibilityModelTriangles(mesh.primitive == GPU_TRIANGLES ? (int)mesh.numIndices / 3
                                                                      : (int)mesh.numIndices - 2);
-    frameStats.draws++;
-    frameStats.vertices += mesh.numVertices;
-    frameStats.indices += mesh.numIndices;
+    mainContext.frameStats.draws++;
+    mainContext.frameStats.vertices += mesh.numVertices;
+    mainContext.frameStats.indices += mesh.numIndices;
     // task-6.112: superseded, the mesh's indices counted
     // PortCountersDraw(mesh.primitive, mesh.numIndices, mesh.numVertices, false);
-    PortCountersDraw(submitted.primitive, submitted.indices, mesh.numVertices, false);
-    for (int repeat = 1; repeat < submitted.repeats; repeat++)
-        PortCountersDraw(submitted.primitive, submitted.indices, 0, false);
-    NoteDraw(mesh.primitive, mesh.numIndices, mesh.indices);
+    if (mainContext.main) {
+        PortCountersDraw(mainContext.submitted.primitive, mainContext.submitted.indices, mesh.numVertices, false);
+        for (int repeat = 1; repeat < mainContext.submitted.repeats; repeat++)
+            PortCountersDraw(mainContext.submitted.primitive, mainContext.submitted.indices, 0, false);
+    }
+    NoteDraw(mainContext, mesh.primitive, mesh.numIndices, mesh.indices);
     return true;
 }
 
 void PortRenderRejectMesh(const char *reason)
 {
-    if (!frameStats.rejected && !sceneTotals.rejected)
+    if (!mainContext.frameStats.rejected && !mainContext.sceneTotals.rejected)
         PortDiagFailure(reason, NULL, 0);
-    frameStats.rejected++;
+    mainContext.frameStats.rejected++;
 }
 
 void *PortRenderTransientAlloc(size_t bytes, size_t keep)
@@ -4884,8 +4931,8 @@ RwBool RasterCreate(void *, void *rasterIn, RwInt32 flags)
 {
     RwRaster *raster = (RwRaster *)rasterIn;
     // task-6.70: the env lookup again
-    passRaster = NULL;
-    passRasterData = NULL;
+    mainContext.passRaster = NULL;
+    mainContext.passRasterData = NULL;
     raster->cType = (RwUInt8)(flags & rwRASTERTYPEMASK);
     raster->cFormat = (RwUInt8)((flags & rwRASTERFORMATMASK) >> 8);
     raster->cFlags = (RwUInt8)(flags & ~(rwRASTERTYPEMASK | rwRASTERFORMATMASK));
@@ -4941,26 +4988,26 @@ RwBool RasterCreate(void *, void *rasterIn, RwInt32 flags)
 // - clears the RW binding, or one through it
 // - unit 0 falls back to white
 // - task-6.96: unit 2, the car env map, too
-void ForgetBoundRaster(RwRaster *raster, RasterData *data)
+void ForgetBoundRaster(RenderContext &c, RwRaster *raster, RasterData *data)
 {
-    RwRaster *bound = state.texture;
+    RwRaster *bound = c.state.texture;
     while (bound) {
         if (bound == raster) {
-            state.texture = NULL;
+            c.state.texture = NULL;
             break;
         }
         if (!bound->parent || bound->parent == bound)
             break;
         bound = bound->parent;
     }
-    if (data && native.texture == &data->texture) {
-        BindTexture(0, &whiteTexture);
-        native.texture = &whiteTexture;
+    if (data && c.native.texture == &data->texture) {
+        BindTexture(c, 0, &whiteTexture);
+        c.native.texture = &whiteTexture;
     }
     // task-6.96: unit 2 keeps its map until then
-    if (data && passTexture == &data->texture) {
-        BindTexture(2, &whiteTexture);
-        passTexture = NULL;
+    if (data && c.passTexture == &data->texture) {
+        BindTexture(c, 2, &whiteTexture);
+        c.passTexture = NULL;
     }
 }
 
@@ -4973,10 +5020,10 @@ RwBool RasterDestroy(void *, void *rasterIn, RwInt32)
     //     ReleaseRaster(found->second);
     //     rasterData.erase(found);
     // }
-    ForgetBoundRaster(raster, found != rasterData.end() ? &found->second : NULL);
+    ForgetBoundRaster(mainContext, raster, found != rasterData.end() ? &found->second : NULL);
     // task-6.70: the env lookup again
-    passRaster = NULL;
-    passRasterData = NULL;
+    mainContext.passRaster = NULL;
+    mainContext.passRasterData = NULL;
     if (found != rasterData.end()) {
         ReleaseRaster(found->second);
         rasterData.erase(found);
@@ -5051,7 +5098,7 @@ RwBool RasterUnlock(void *, void *rasterIn, RwInt32)
     if (!data || !raster->cpPixels)
         return FALSE;
     if (data->lockAccess & rwRASTERLOCKWRITE)
-        UploadRGBA(data, data->lockedLevel, data->pixels, raster->width, raster->height);
+        UploadRGBA(mainContext, data, data->lockedLevel, data->pixels, raster->width, raster->height);
     raster->width = raster->originalWidth;
     raster->height = raster->originalHeight;
     raster->stride = raster->originalStride;
@@ -5093,7 +5140,7 @@ void FormatLinear(char *detail, size_t size)
              (unsigned long)PortMemoryLinearRoom(), textureLinearFails, rejectedTotal, im2dRingRefused);
 }
 
-void ReportCommandBuffer()
+void ReportCommandBuffer(RenderContext &c)
 {
     float usage = C3D_GetCmdBufUsage();
     if (usage > commandPeak)
@@ -5105,7 +5152,7 @@ void ReportCommandBuffer()
     char detail[192];
     snprintf(detail, sizeof(detail), "gx frames=%u last=%lu peak=%lu/%lu dropped=%u", presentedFrames,
              (unsigned long)(usage * GX_COMMAND_BUFFER_BYTES), (unsigned long)(commandPeak * GX_COMMAND_BUFFER_BYTES),
-             (unsigned long)GX_COMMAND_BUFFER_BYTES, droppedDraws);
+             (unsigned long)GX_COMMAND_BUFFER_BYTES, c.droppedDraws);
     // task-6.29: periodic, batched
     PortDiagReport("renderer", detail);
     PortGpuReleaseStats release;
@@ -5183,15 +5230,15 @@ RwBool RasterShow(void *, void *, RwInt32)
     if (frameActive) {
         // task-6.43: skin jobs done and flushed
         PortSkinJobsEnd();
-        FlushColourFilter();
-        DrawFillScreens();
+        FlushColourFilter(mainContext);
+        DrawFillScreens(mainContext);
         // task-6.46: citro3d ends the frame
-        ExitDirect();
+        ExitDirect(mainContext);
         // Im3D data, before any draw executes
         // task-6.99: superseded, parts flushed their share
         // FlushForGpu(transientBuffer, transientUsed);
         FlushForGpu(transientBuffer + parts.flushed, transientUsed - parts.flushed);
-        ReportScene();
+        ReportScene(mainContext);
         // task-8.5: command bytes and frame end time
         size_t commandBytes = (size_t)(C3D_GetCmdBufUsage() * GX_COMMAND_BUFFER_BYTES);
         unsigned long long ending = PortCountersNow();
@@ -5212,6 +5259,24 @@ RwBool RasterShow(void *, void *, RwInt32)
             gxCmdQueueStop(&__C3D_Context.gxQueue);
         // GSP flushes the command list itself
         C3D_FrameEnd(GX_CMDLIST_FLUSH);
+        if (commandChecksum.enabled) {
+            char listParts[96] = {0};
+            size_t used = 0;
+            unsigned count = commandChecksum.lists < 8 ? commandChecksum.lists : 8;
+            for (unsigned i = 0; i < count; i++)
+                used += snprintf(listParts + used, sizeof(listParts) - used, "%s%lu", i ? "/" : "",
+                                 (unsigned long)commandChecksum.parts[i]);
+            char detail[192];
+            snprintf(detail, sizeof(detail), "frame=%u lists=%u words=%lu sum=%08lx parts=%s", commandChecksum.frame,
+                     commandChecksum.lists, (unsigned long)commandChecksum.words, (unsigned long)commandChecksum.sum,
+                     listParts);
+            PortDiagEvent("cmdsum", detail);
+            commandChecksum.frame++;
+            commandChecksum.lists = 0;
+            commandChecksum.words = 0;
+            commandChecksum.sum = 2166136261u;
+            memset(commandChecksum.parts, 0, sizeof(commandChecksum.parts));
+        }
         // task-6.32: superseded, no present wait
         // PortCountersFramePresent(ending, PortCountersNow(), commandBytes);
         PortCountersFramePresent(ending, PortCountersNow(), commandBytes, latched - latch);
@@ -5225,7 +5290,7 @@ RwBool RasterShow(void *, void *, RwInt32)
         presentedFrames++;
         if (presentedFrames == 1)
             PortDiagEvent("renderer", "frame presented");
-        ReportCommandBuffer();
+        ReportCommandBuffer(mainContext);
     }
     return TRUE;
 }
@@ -5237,13 +5302,13 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
     // task-6.71: re-begin on the bound target
     // - no handover, no framebuffer flush
     // - the far models' camera pairs
-    if (frameActive && topBound && direct.active) {
+    if (frameActive && topBound && mainContext.direct.active) {
         if (cameraIn)
-            SetupView((RwCamera *)cameraIn);
+            SetupView(mainContext, (RwCamera *)cameraIn);
         return TRUE;
     }
     // task-6.46: citro3d switches targets
-    ExitDirect();
+    ExitDirect(mainContext);
     if (!frameActive) {
         // task-8.5: superseded combined wait
         // if (!C3D_FrameBegin(C3D_FRAME_SYNCDRAW))
@@ -5261,17 +5326,17 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         PortGpuReleaseFrameBegin();
         frameSerial++;
         frameActive = true;
-        InvalidateNativeState();
-        BeginDirectFrame();
+        InvalidateNativeState(mainContext);
+        BeginDirectFrame(mainContext);
         C3D_RenderTargetClear(topTarget, C3D_CLEAR_ALL, BEGIN_CLEAR_COLOUR, 0);
-        UpdateIm2DProjection();
+        UpdateIm2DProjection(mainContext);
         // The GPU finished reading the ring
         transientUsed = 0;
         frameMeshBytes = 0;
-        memset(&frameStats, 0, sizeof(frameStats));
-        debugDrawCount = 0;
-        colourFilter.pending = false;
-        memset(&debugFilter, 0, sizeof(debugFilter));
+        memset(&mainContext.frameStats, 0, sizeof(mainContext.frameStats));
+        mainContext.debugDrawCount = 0;
+        mainContext.colourFilter.pending = false;
+        memset(&mainContext.debugFilter, 0, sizeof(mainContext.debugFilter));
     }
     C3D_FrameDrawOn(topTarget);
     // task-6.100: after the target's full viewport
@@ -5280,7 +5345,7 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
     // task-6.16: superseded
     // C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &im2dProjection);
     if (cameraIn)
-        SetupView((RwCamera *)cameraIn);
+        SetupView(mainContext, (RwCamera *)cameraIn);
     return TRUE;
 }
 
@@ -5292,9 +5357,9 @@ RwBool CameraClear(void *, void *colorIn, RwInt32 mode)
     }
     if (!frameActive)
         return FALSE;
-    FlushColourFilter();
+    FlushColourFilter(mainContext);
     // task-6.46: a clear splits citro3d's frame
-    ExitDirect();
+    ExitDirect(mainContext);
     // task-6.71: next begin binds again
     topBound = false;
     RwRGBA *color = (RwRGBA *)colorIn;
@@ -5515,7 +5580,7 @@ RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
             }
             if (header.d3dFormat == D3DFMT_DXT1 || header.d3dFormat == D3DFMT_DXT3 ||
                 header.d3dFormat == D3DFMT_DXT5) {
-                UploadDXT(data, level, pixels, width, height, header.d3dFormat);
+                UploadDXT(mainContext, data, level, pixels, width, height, header.d3dFormat);
             } else if (header.d3dFormat == D3DFMT_A8R8G8B8 || header.d3dFormat == D3DFMT_X8R8G8B8) {
                 if (size < width * height * 4) {
                     PortMemoryRasterFree(size);
@@ -5523,7 +5588,7 @@ RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
                     RwRasterDestroy(raster);
                     return FALSE;
                 }
-                UploadRGBA(data, level, pixels, width, height);
+                UploadRGBA(mainContext, data, level, pixels, width, height);
             } else {
                 PortMemoryRasterFree(size);
                 free(pixels);
@@ -5565,20 +5630,21 @@ RwBool NativeTextureGetSize(void *sizeOut, void *, RwInt32)
 
 void InitialRenderState()
 {
-    memset(&state, 0, sizeof(state));
-    state.addressU = state.addressV = rwTEXTUREADDRESSWRAP;
-    state.filter = rwFILTERLINEAR;
-    state.sourceBlend = rwBLENDSRCALPHA;
-    state.destBlend = rwBLENDINVSRCALPHA;
-    state.shadeMode = rwSHADEMODEGOURAUD;
-    state.cullMode = rwCULLMODECULLBACK;
-    state.alphaFunction = rwALPHATESTFUNCTIONGREATER;
-    state.fogType = rwFOGTYPELINEAR;
-    state.stencilFunction = rwSTENCILFUNCTIONALWAYS;
-    state.stencilFail = state.stencilZFail = state.stencilPass = rwSTENCILOPERATIONKEEP;
-    state.stencilMask = state.stencilWriteMask = 0xffffffff;
-    state.depthTest = true;
-    state.depthWrite = true;
+    memset(&mainContext.state, 0, sizeof(mainContext.state));
+    mainContext.state.addressU = mainContext.state.addressV = rwTEXTUREADDRESSWRAP;
+    mainContext.state.filter = rwFILTERLINEAR;
+    mainContext.state.sourceBlend = rwBLENDSRCALPHA;
+    mainContext.state.destBlend = rwBLENDINVSRCALPHA;
+    mainContext.state.shadeMode = rwSHADEMODEGOURAUD;
+    mainContext.state.cullMode = rwCULLMODECULLBACK;
+    mainContext.state.alphaFunction = rwALPHATESTFUNCTIONGREATER;
+    mainContext.state.fogType = rwFOGTYPELINEAR;
+    mainContext.state.stencilFunction = rwSTENCILFUNCTIONALWAYS;
+    mainContext.state.stencilFail = mainContext.state.stencilZFail = mainContext.state.stencilPass =
+        rwSTENCILOPERATIONKEEP;
+    mainContext.state.stencilMask = mainContext.state.stencilWriteMask = 0xffffffff;
+    mainContext.state.depthTest = true;
+    mainContext.state.depthWrite = true;
 }
 
 RwBool Standards(void *out, RwInt32 count)
@@ -5740,7 +5806,7 @@ void Port3dsEtcRasterLoaded(RwRaster *raster)
     if (!data || !data->allocated)
         return;
     FlushForGpu(data->texture.data, data->gpuBytes);
-    TextureContentsChanged(data);
+    TextureContentsChanged(mainContext, data);
 }
 
 // task-6.50: for the streaming budget, PortStreamUs domain
@@ -5760,4 +5826,18 @@ unsigned int PortStreamPaceUs()
 void PortTitleFramePacing(bool title)
 {
     frameVBlanks = title ? 1 : FRAME_VBLANKS;
+}
+
+extern "C" Result __wrap_GX_ProcessCommandList(u32 *buffer, u32 size, u8 flags)
+{
+    if (commandChecksum.enabled) {
+        u32 words = size / sizeof(u32);
+        for (u32 i = 0; i < words; i++)
+            commandChecksum.sum = (commandChecksum.sum ^ buffer[i]) * 16777619u;
+        commandChecksum.words += words;
+        if (commandChecksum.lists < 8)
+            commandChecksum.parts[commandChecksum.lists] = words;
+        commandChecksum.lists++;
+    }
+    return __real_GX_ProcessCommandList(buffer, size, flags);
 }
