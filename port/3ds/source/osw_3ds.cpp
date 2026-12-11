@@ -1368,7 +1368,10 @@ void PortThrownPedsUpdate()
             thrownAbove[slot] = false;
         }
         float speedSqr = ped->m_vecMoveSpeed.MagnitudeSqr();
-        bool above = !ped->m_nPedFlags.bInVehicle && speedSqr > 0.09f;
+        // task-8.66: superseded, 15 m/s found none
+        // bool above = !ped->m_nPedFlags.bInVehicle && speedSqr > 0.09f;
+        // 8 m/s, or rising at 4 m/s
+        bool above = !ped->m_nPedFlags.bInVehicle && (speedSqr > 0.0256f || ped->m_vecMoveSpeed.z > 0.08f);
         if (above && !thrownAbove[slot]) {
             PortCountersThrown();
             if (thrownLines < 24) {
