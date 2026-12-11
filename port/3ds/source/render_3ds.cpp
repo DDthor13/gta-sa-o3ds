@@ -859,6 +859,8 @@ struct FarVerifyState {
     bool broken;
     // task-8.65: this pass uses the list
     bool listActive;
+    bool listPending;
+    unsigned long long jobReplayTicks;
     unsigned listMode;
     unsigned wordReserve;
     unsigned frame;
@@ -888,6 +890,7 @@ FarVerifyState farVerify;
 
 // task-8.65: send records before a break
 void FlushFarList();
+void CollectFarList();
 
 // task-8.65: stop recording for this frame
 void FarBreak(FarBreakReason reason)
@@ -928,8 +931,10 @@ void FarAppendObject(const float model[3][3], const float translation[3])
 }
 
 // task-8.65: allocate verify buffers once
+void PrepareDirectComponents();
 void StartFarVerify()
 {
+    PrepareDirectComponents();
     farVerify.records.storage = (uint8_t *)malloc(192 * 1024);
     farVerify.records.capacity = 192 * 1024;
     farVerify.farBuffer = (u32 *)linearAlloc(64 * 1024 * sizeof(u32));
@@ -940,6 +945,7 @@ void StartFarVerify()
 // task-8.65: release verify buffers once
 void StopFarVerify()
 {
+    CollectFarList();
     free(farVerify.records.storage);
     farVerify.records.storage = NULL;
     linearFree(farVerify.farBuffer);
@@ -2453,24 +2459,36 @@ void SetWorldAttributes()
     BuildWorldAttributes(C3D_GetAttrInfo(), false, true);
 }
 
+// task-8.65: immutable component words, prepared on main
+C3D_AttrInfo directComponentLayouts[2];
+u32 directFixedNormal[3];
+void PrepareDirectComponents()
+{
+    BuildWorldAttributes(&directComponentLayouts[0], false, false);
+    BuildWorldAttributes(&directComponentLayouts[1], true, false);
+    const u32 values[4] = {f32tof24(0.0f), f32tof24(0.0f), f32tof24(127.0f), f32tof24(0.0f)};
+    PortWorldPackFixed(values, directFixedNormal);
+}
+
 // task-6.126: change direct world components and layout
 void WriteDirectComponents(RenderContext &c, bool four)
 {
-    static C3D_AttrInfo layouts[2];
-    static u32 fixedNormal[3];
-    static bool ready;
-    if (!ready) {
-        BuildWorldAttributes(&layouts[0], false, false);
-        BuildWorldAttributes(&layouts[1], true, false);
-        const u32 values[4] = {f32tof24(0.0f), f32tof24(0.0f), f32tof24(127.0f), f32tof24(0.0f)};
-        PortWorldPackFixed(values, fixedNormal);
-        ready = true;
-    }
-    const C3D_AttrInfo &layout = layouts[four ? 1 : 0];
+    // task-8.65: superseded lazy initialization
+    // static C3D_AttrInfo layouts[2];
+    // static u32 fixedNormal[3];
+    // static bool ready;
+    // if (!ready) {
+    //     BuildWorldAttributes(&layouts[0], false, false);
+    //     BuildWorldAttributes(&layouts[1], true, false);
+    //     const u32 values[4] = {f32tof24(0.0f), f32tof24(0.0f), f32tof24(127.0f), f32tof24(0.0f)};
+    //     PortWorldPackFixed(values, fixedNormal);
+    //     ready = true;
+    // }
+    const C3D_AttrInfo &layout = directComponentLayouts[four ? 1 : 0];
     EmitWrites(c, GPUREG_ATTRIBBUFFERS_FORMAT_LOW, true, layout.flags, 2);
     if (four) {
         Emit(c, GPUREG_FIXEDATTRIB_INDEX, 0xF, 1);
-        EmitWrites(c, GPUREG_FIXEDATTRIB_DATA0, true, fixedNormal, 3);
+        EmitWrites(c, GPUREG_FIXEDATTRIB_DATA0, true, directFixedNormal, 3);
     }
     u32 buffer[2];
     PortWorldComponentLayout(four, &buffer[0], &buffer[1]);
@@ -2767,6 +2785,8 @@ void ShutdownGraphics()
 {
     if (!graphicsOpen)
         return;
+    // task-8.65: no job outlives the renderer
+    CollectFarList();
     // task-6.46: citro3d's context consistent
     ExitDirect(mainContext);
     // task-6.8: final cache totals
@@ -4414,6 +4434,9 @@ namespace {
 // - first part starts the queue citro3d holds
 void SendPart(RenderContext &c, gxCmdQueue_s *queue)
 {
+    // task-8.65: the far part precedes this one
+    if (c.main)
+        CollectFarList();
     // task-8.65: submitted parts break recording
     if (c.main)
         FarBreak(FAR_BREAK_PART);
@@ -5068,6 +5091,9 @@ void RecordDebugDraw(RenderContext &c, const PortWorldMesh &mesh, bool lit, bool
     if (!RENDER_DEBUG)
         return;
     SetBoolUniform(c, worldUniforms.lightOnly, RENDER_DEBUG == 4);
+    // task-8.65: workers never inspect debug meshes
+    if (!c.main)
+        return;
     DebugClass &record = c.debugClasses[mesh.drawClass];
     record.draws++;
     record.lit = lit;
@@ -5239,7 +5265,70 @@ void QueueFarList()
     farVerify.listStats.words += farVerify.broken ? 0 : words;
 }
 
+// task-8.65: count one queued far part
+void AccountFarList()
+{
+    QueueFarList();
+    if (!farVerify.broken) {
+        farVerify.listStats.listed++;
+        farVerify.listStats.draws += farVerify.drawCount;
+    }
+}
+
 // task-8.65: replay and send this pass
+void ReplayFarListOnMain()
+{
+    ResetFarContext();
+    unsigned long long started = PortCountersNow();
+    int ignored;
+    ReplayFarRecords(farVerify.context, farVerify.records, 0xffffffffu, &ignored);
+    farVerify.listStats.replayTicks += PortCountersNow() - started;
+    CloseFarList();
+    AccountFarList();
+    InvalidateFarState(mainContext);
+}
+
+// task-8.65: worker entry touches private replay state
+void ReplayFarJob(void *)
+{
+    ResetFarContext();
+    unsigned long long started = svcGetSystemTick();
+    int ignored;
+    ReplayFarRecords(farVerify.context, farVerify.records, 0xffffffffu, &ignored);
+    farVerify.jobReplayTicks = svcGetSystemTick() - started;
+    CloseFarList();
+}
+
+// task-8.65: collect before the next main part
+void CollectFarList()
+{
+    if (!farVerify.listPending)
+        return;
+    unsigned long long waited = 0;
+    PortSkinJobsFarJoin(&waited);
+    farVerify.listPending = false;
+    farVerify.listStats.waitTicks += waited;
+    farVerify.listStats.replayTicks += farVerify.jobReplayTicks;
+    AccountFarList();
+}
+
+// task-8.65: hand off, or replay inline
+void DeferFarList()
+{
+    if (!farVerify.listActive)
+        return;
+    farVerify.listActive = false;
+    farVerify.recording = false;
+    SendPart(mainContext, &__C3D_Context.gxQueue);
+    if (PortSkinJobsFarStart(ReplayFarJob, NULL)) {
+        farVerify.listPending = true;
+        InvalidateFarState(mainContext);
+        return;
+    }
+    ReplayFarListOnMain();
+}
+
+// task-8.65: breaks always finish on main
 void FlushFarList()
 {
     if (!farVerify.listActive)
@@ -5247,18 +5336,7 @@ void FlushFarList()
     farVerify.listActive = false;
     farVerify.recording = false;
     SendPart(mainContext, &__C3D_Context.gxQueue);
-    ResetFarContext();
-    unsigned long long started = PortCountersNow();
-    int ignored;
-    ReplayFarRecords(farVerify.context, farVerify.records, 0xffffffffu, &ignored);
-    farVerify.listStats.replayTicks += PortCountersNow() - started;
-    CloseFarList();
-    QueueFarList();
-    if (!farVerify.broken) {
-        farVerify.listStats.listed++;
-        farVerify.listStats.draws += farVerify.drawCount;
-    }
-    InvalidateFarState(mainContext);
+    ReplayFarListOnMain();
 }
 
 // task-8.65: report and reset list totals
@@ -5324,6 +5402,7 @@ void PortRenderSetFarVerify(bool enabled)
 // task-8.65: switch recorded drawing mode
 void PortRenderSetFarList(int mode)
 {
+    CollectFarList();
     farVerify.listMode = (unsigned)mode;
     farVerify.recording = false;
     farVerify.listActive = false;
@@ -5372,7 +5451,11 @@ void PortRenderFarEnd()
 {
     // task-8.65: listed replay replaces comparison
     if (farVerify.listMode) {
-        FlushFarList();
+        // task-8.65: mode two hands off intact passes
+        if (farVerify.listMode == 2)
+            DeferFarList();
+        else
+            FlushFarList();
         farVerify.recording = false;
     } else if (farVerify.enabled && farVerify.recording && !farVerify.broken) {
         ResetFarContext();
@@ -6078,6 +6161,8 @@ void WaitPresentLatched()
 RwBool RasterShow(void *, void *, RwInt32)
 {
     if (frameActive) {
+        // task-8.65: frame end always collects replay
+        CollectFarList();
         // task-6.43: skin jobs done and flushed
         PortSkinJobsEnd();
         FlushColourFilter(mainContext);
@@ -6155,6 +6240,8 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
 {
     if (!graphicsOpen)
         return FALSE;
+    // task-8.65: collect before a new camera
+    CollectFarList();
     // task-6.71: re-begin on the bound target
     // - no handover, no framebuffer flush
     // - the far models' camera pairs

@@ -151,6 +151,12 @@ const int WORKER_PRIORITY = 0x30;
 // const u64 JOB_SCREEN_TICKS = SYSCLOCK_ARM11;
 
 PortSkinQueue queue;
+// task-8.65: far replay shares this worker
+enum FarJobState { FAR_JOB_FREE, FAR_JOB_QUEUED, FAR_JOB_RUNNING, FAR_JOB_DONE };
+volatile int farJobState;
+PortSkinFarJobEntry farJobEntry;
+void *farJobArgument;
+LightEvent farJobDone;
 SkinJob jobs[PORT_SKIN_QUEUE_JOBS];
 Affine jobBones[JOB_BONES];
 int jobBonesUsed;
@@ -672,6 +678,14 @@ void PlanBones(SkinPlan &plan, RpAtomic *atomic, RpSkin *skin)
 void Worker(void *)
 {
     for (;;) {
+        // task-8.65: one far job before skinning
+        if (__sync_bool_compare_and_swap(&farJobState, FAR_JOB_QUEUED, FAR_JOB_RUNNING)) {
+            farJobEntry(farJobArgument);
+            __sync_synchronize();
+            farJobState = FAR_JOB_DONE;
+            LightEvent_Signal(&farJobDone);
+            continue;
+        }
         int index = PortSkinQueueTake(&queue);
         if (index < 0) {
             PortSkinQueueSleep(&queue);
@@ -704,6 +718,8 @@ bool StartWorker()
         off = "stack budget";
     if (!off) {
         PortSkinQueueInit(&queue);
+        LightEvent_Init(&farJobDone, RESET_ONESHOT);
+        farJobState = FAR_JOB_FREE;
         PortMemoryWorkerStackPrepare(&workerWatermark, GTASA_3DS_SKIN_STACK_SIZE);
         if (!PortThreadCreateCore2Only(PORT_THREAD_SKIN, Worker, NULL, GTASA_3DS_SKIN_STACK_SIZE, WORKER_PRIORITY,
                                        false, &workerWatermark)) {
@@ -1192,6 +1208,32 @@ void PortSkinJobsEnd()
     }
     // task-6.43: superseded, no screen row
     // ShowJobs(svcGetSystemTick());
+}
+
+// task-8.65: publish the frame's far job
+bool PortSkinJobsFarStart(PortSkinFarJobEntry entry, void *argument)
+{
+    if (!StartWorker() || farJobState != FAR_JOB_FREE)
+        return false;
+    farJobEntry = entry;
+    farJobArgument = argument;
+    __sync_synchronize();
+    farJobState = FAR_JOB_QUEUED;
+    LightEvent_Signal(&queue.work);
+    return true;
+}
+
+// task-8.65: collect the far job before reuse
+void PortSkinJobsFarJoin(unsigned long long *waited)
+{
+    if (farJobState == FAR_JOB_FREE)
+        return;
+    unsigned long long start = svcGetSystemTick();
+    while (farJobState != FAR_JOB_DONE)
+        LightEvent_Wait(&farJobDone);
+    __sync_synchronize();
+    farJobState = FAR_JOB_FREE;
+    *waited += svcGetSystemTick() - start;
 }
 
 extern "C" {
