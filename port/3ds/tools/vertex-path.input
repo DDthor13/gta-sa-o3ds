@@ -14,7 +14,8 @@
 # base2. The base is the default detail scale, mlod 650.
 # Settle 8 s after a warp, traffic cleared then. Ends with quit.
 # No vram step: the title maps VRAM read-only; a processor write faults.
-0      -
+0 name vpath
+1      -
 10     parts 0
 20     weather 1   # start street, facing south
 30     time 12:00

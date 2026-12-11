@@ -235,6 +235,9 @@ int secondNext;
 bool batteryReady;
 unsigned long long batteryMs;
 char batteryText[COLUMNS + 1];
+// task-8.67: running script name and completion
+char testName[8];
+bool testNameDone;
 
 // task-5.10: libctru flushes only on newline.
 // Flush the bottom framebuffer, then present it.
@@ -609,9 +612,21 @@ void BuildHeader(unsigned long long now)
                      tenths10 / 10, tenths10 % 10);
         column = Write(top, column, HEAD, "  MAX ");
         column = Put(top, column, maxMs <= 50 ? HEAD_GOOD : maxMs <= 100 ? HEAD_WARN : HEAD_BAD, "%ld", maxMs);
-        Write(top, column, HEAD, " ms");
+        column = Write(top, column, HEAD, " ms");
     } else
         Write(top, column, HEAD_DIM, "n/a");
+    int statusColumns = lastWarnMs && now - lastWarnMs < WARN_MS ? 4 : 2;
+    if (faults) {
+        char status[16];
+        snprintf(status, sizeof(status), " !%d ", faults);
+        statusColumns = (int)strlen(status);
+    }
+    // task-8.67: name clipped before the status box
+    if (testName[0] && ns1) {
+        int room = COLUMNS - statusColumns - column - 1;
+        if (room > 0)
+            Put(top, column + 1, testNameDone ? HEAD_GOOD : HEAD_WARN, "%.*s", room, testName);
+    }
     if (faults)
         PutRight(top, COLUMNS, HEAD_BAD, " !%d ", faults);
     else if (lastWarnMs && now - lastWarnMs < WARN_MS)
@@ -1419,6 +1434,16 @@ void PortDiagScreenText(PortScreenText slot, const char *text)
         return;
     LockScreen();
     snprintf(texts[slot], sizeof(texts[slot]), "%s", text ? text : "");
+    LightLock_Unlock(&screenLock);
+}
+
+// task-8.67: set the running script's name
+void PortDiagScreenTestName(const char *name, bool done)
+{
+    LockScreen();
+    snprintf(testName, sizeof(testName), "%s", name ? name : "");
+    testNameDone = done;
+    Render(true);
     LightLock_Unlock(&screenLock);
 }
 

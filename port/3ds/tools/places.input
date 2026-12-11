@@ -7,7 +7,8 @@
 # each heading sets the clock, settles 3 s and snaps 5 s.
 # The start street and Market add dusk and night snaps
 # facing north, each followed by 3 s still for a capture.
-0      -
+0 name places
+1      -
 10     weather 1   # Los Santos start street
 20     time 12:00
 30     warp 2267 -1171 0

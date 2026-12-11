@@ -10,7 +10,8 @@
 # vlod300, vlod1000, base2; then mlod500 and dist500 settle 4 s.
 # The base is the default detail scale, mlod 650.
 # Settle 8 s after a warp. Ends with quit.
-0      -
+0 name gpucost
+1      -
 10     parts 0
 20     weather 1   # start street, facing south
 30     time 12:00

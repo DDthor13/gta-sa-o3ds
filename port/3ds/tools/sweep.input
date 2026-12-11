@@ -8,7 +8,8 @@
 # their point, so their times are deadlines. Each pass runs from
 # the spawn point to the tour's turning point at x 872, 1680 m,
 # with a labelled snap every 200 m and at the end.
-0      -
+0 name sweep
+1      -
 10     weather 1
 20     time 12:00
 30     warp 2240 -1262 270 24

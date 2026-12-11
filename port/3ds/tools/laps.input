@@ -6,7 +6,8 @@
 # Per place: weather, warp facing north, settle 3 s, snap 5 s,
 # face south, settle 3 s, snap 5 s, at 12:00. The pause menu
 # opens at the end and its memory is snapped.
-0      -
+0 name laps
+1      -
 10     weather 1   # Los Santos start street, lap 1
 20     time 12:00
 30     warp 2267 -1171 0

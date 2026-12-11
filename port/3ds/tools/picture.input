@@ -4,7 +4,8 @@
 # A labelled snap waits for streaming, then freezes the game for the capture.
 # Los Santos start street, Grove Street, the Market and its park, Glen Park
 # and downtown carry lawn, vehicles, characters and far buildings.
-0      -
+0 name picture
+1      -
 10     weather 1   # Los Santos start street
 20     time 12:00
 30     warp 2267 -1171 0

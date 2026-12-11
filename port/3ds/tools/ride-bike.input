@@ -1,7 +1,8 @@
 # Test input script: ride the start-area bicycle north.
 # Use: emulator-run.py --until-control --hold 30 --input-script FILE
 # Times are script milliseconds after the player-control marker.
-0     -
+0 name bike
+1     -
 500   Y           # get on the bicycle
 1000  -
 5500  A           # pedal east down the alley

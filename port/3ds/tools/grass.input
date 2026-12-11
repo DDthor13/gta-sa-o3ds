@@ -6,7 +6,8 @@
 # Market north, Grove Street east and the Strip east carry the most
 # draws outside entities in places.input; downtown north has none.
 # The two park views put lawn on screen for the captures.
-0      -
+0 name grass
+1      -
 10     weather 1   # Market facing north
 20     time 12:00
 30     warp 872 -1160 0

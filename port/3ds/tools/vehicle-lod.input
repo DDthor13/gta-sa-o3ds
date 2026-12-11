@@ -6,7 +6,8 @@
 # ls start street, mk Market, dh Doherty, gt Gant Bridge deck,
 # lv the Strip, sf San Fierro downtown. A capture lags its snap line,
 # so captures need each scale held for seconds around the snap.
-0      -
+0 name vehlod
+1      -
 10     weather 1
 20     time 12:00
 30     warp 2267 -1171 0

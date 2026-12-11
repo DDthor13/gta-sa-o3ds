@@ -54,7 +54,7 @@ struct CommandName
 const CommandName commandNames[] = {
     {"warp", PORT3DS_SCRIPT_WARP}, {"burn", PORT3DS_SCRIPT_BURN}, {"fxcap", PORT3DS_SCRIPT_FX_CAP},
     {"fxbudget", PORT3DS_SCRIPT_FX_BUDGET}, {"look", PORT3DS_SCRIPT_LOOK},
-    {"snap", PORT3DS_SCRIPT_SNAP},
+    {"snap", PORT3DS_SCRIPT_SNAP}, {"name", PORT3DS_SCRIPT_NAME},
     {"time", PORT3DS_SCRIPT_TIME}, {"weather", PORT3DS_SCRIPT_WEATHER}, {"vlod", PORT3DS_SCRIPT_VEHICLE_LOD},
     {"vwheels", PORT3DS_SCRIPT_VEHICLE_WHEELS}, {"sweep", PORT3DS_SCRIPT_SWEEP},
     {"wsets", PORT3DS_SCRIPT_WHEEL_SETS}, {"parts", PORT3DS_SCRIPT_COMMAND_PARTS},
@@ -147,6 +147,21 @@ bool ParseLabel(const char *field, char *label)
     return true;
 }
 
+// task-8.67: lower-case name, one through seven characters
+bool ParseName(const char *field, char *name)
+{
+    size_t length = strlen(field);
+    if (length == 0 || length >= PORT3DS_SCRIPT_NAME_MAX)
+        return false;
+    for (size_t i = 0; i < length; i++) {
+        char c = field[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'))
+            return false;
+    }
+    memcpy(name, field, length + 1);
+    return true;
+}
+
 // task-6.112: a vpath value in its part's set
 bool VertexPathValue(int part, long value)
 {
@@ -201,6 +216,10 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         break;
     case PORT3DS_SCRIPT_SNAP:
         if (count != 1 || !ParseLabel(fields[0], step->label))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_NAME:
+        if (count != 1 || !ParseName(fields[0], step->label))
             return false;
         break;
     case PORT3DS_SCRIPT_TIME: {

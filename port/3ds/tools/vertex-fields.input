@@ -13,7 +13,8 @@
 # colour; 27 is four loaders in 24 bytes (no texture coordinate, so
 # texture sampling is cheaper there too). Reset fields 0 after each
 # place. Ends with quit.
-0      -
+0 name vfields
+1      -
 10     parts 0
 20     weather 1   # start street, facing south
 30     time 12:00

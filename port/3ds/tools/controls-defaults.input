@@ -5,7 +5,8 @@
 # Snaps each list's first and last rows, answers Restore Default
 # Controls with Yes, then snaps the lists again; the step lines'
 # screen field shows the page. Restoring saves the settings file.
-0      -
+0 name ctl-def
+1      -
 1000   START
 1150   -
 2300   DDOWN

@@ -7,7 +7,8 @@
 # later with B (Y on the map); the step lines' screen field shows
 # the page. A is pressed only on entries that open a page, and B
 # answers each confirmation, so no setting changes.
-0      -
+0 name menupgs
+1      -
 1000   START
 1150   -
 3100   snap pause

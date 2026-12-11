@@ -292,6 +292,19 @@ static void CheckCommands()
     CHECK(Port3dsParseInputScript("0 weather 23\n", &script) == 1);
 }
 
+// task-8.67: script names for the overlay
+static void CheckName()
+{
+    CHECK(Port3dsParseInputScript("0 name tour-1\n", &script) == 0);
+    CHECK(script.count == 1 && script.steps[0].command == PORT3DS_SCRIPT_NAME);
+    CHECK(strcmp(script.steps[0].label, "tour-1") == 0);
+    CHECK(Port3dsParseInputScript("0 name menupgs\n", &script) == 0);
+    CHECK(Port3dsParseInputScript("0 name menupages\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 name Tour\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 name tour_1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 name\n", &script) == 1);
+}
+
 // task-6.119: burning aircraft in level flight
 static void CheckBurn()
 {
@@ -595,6 +608,7 @@ static void CheckFsProbe()
 int main()
 {
     CheckCommands();
+    CheckName();
     CheckBurn();
     CheckFxCuts();
     CheckSweep();

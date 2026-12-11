@@ -3,7 +3,8 @@
 #      --capture-on 'test input: snap: \S+ ' --input-script FILE,
 #      or picture-compare.py --script FILE. Dense grass: the batch
 #      ring's limit. Weather 16 on both weather lines gives rain.
-0      -
+0 name woods
+1      -
 10     time 12:00
 20     weather 14
 30     warp 233 -156 0 2
