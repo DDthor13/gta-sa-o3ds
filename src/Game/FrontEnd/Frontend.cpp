@@ -665,6 +665,52 @@ void CMenuManager::DrawBackground()
     }
 }
 
+#ifdef PLATFORM_3DS
+bool CMenuManager::PortMenuLargeText() const
+{
+    switch (CurrentScreen) {
+    case SCR_GAME:
+    case SCR_LOADGAME:
+    case SCR_DELETEGAME:
+    case SCR_STATS:
+    case SCR_OPTIONS:
+    case SCR_QUIT:
+    case SCR_LANGUAGE:
+    case SCR_PAUSEMENU:
+    case SCR_REDEFINE_CHOICE:
+    case SCR_CONTROLLER_CONFIG_PC:
+    case SCR_CONTROLLER_JOYPADSETTINGS:
+    case SCR_AUDIO:
+    case SCR_AUDIO_MP3:
+    case SCR_DISPLAY:
+    case SCR_DISPLAY_ADVANCED:
+    case SCR_DEFAULT_DISPLAY:
+    case SCR_DEFAULT_AUDIO:
+    case SCR_DEFAULT_CONTROLS:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool CMenuManager::PortMenuOmitKeyHelp() const
+{
+    switch (CurrentScreen) {
+    case SCR_MAP:
+    case SCR_STATS:
+    case SCR_CONTROLLER_CONFIG_PC:
+    case SCR_CONTROLLER_JOYPADSETTINGS:
+    case SCR_AUDIO:
+    case SCR_AUDIO_MP3:
+    case SCR_DISPLAY:
+    case SCR_DISPLAY_ADVANCED:
+        return true;
+    default:
+        return false;
+    }
+}
+#endif
+
 // Android's, with PC's sizes and options: PC draws the stats, brief and radio screens from here, its save slots are
 // OptionLoop - 1 with no cloud slots, and it has the brightness slider, the resolution and the PC's controls
 void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
@@ -675,6 +721,9 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
     char PrintString[64];
     bool OptionHighlighted;
     UInt32 PIXELSPERLINE = 29;
+#ifdef PLATFORM_3DS
+    const bool largeText = PortMenuLargeText();
+#endif
 
     Y = 0.0f;
     OptionHighlighted = true;
@@ -722,7 +771,13 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
         // Fix from SilentPatch (MIT, by Silent): the subtitle's wrap scales to the resolution, as above
         CFont::SetWrapx(RsGlobal.screenWidth - StretchX(40.0f));
         CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
+#ifdef PLATFORM_3DS
+        // task-7.20: superseded, small instructions
+        // CFont::SetScaleLang(StretchX(0.7f * 0.7f), StretchY(1.2f));
+        CFont::SetScaleLang(StretchX(0.7f * 0.7f), StretchY(largeText ? 1.6f : 1.2f));
+#else
         CFont::SetScaleLang(StretchX(0.7f * 0.7f), StretchY(1.2f));
+#endif
         CFont::SetOrientation(FO_LEFT);
         CFont::SetEdge(2);
         CFont::SetDropColor(CRGBA(0, 0, 0, 255));
@@ -802,13 +857,25 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
         {
             CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
             CFont::SetEdge(1);
+#ifdef PLATFORM_3DS
+            // task-7.20: superseded, small save names
+            // CFont::SetScale(StretchX(0.7f * 0.6f), StretchY(0.95f));
+            CFont::SetScale(StretchX(0.7f * 0.6f), StretchY(largeText ? 1.6f : 0.95f));
+#else
             CFont::SetScale(StretchX(0.7f * 0.6f), StretchY(0.95f));
+#endif
             CFont::SetDropColor(CRGBA(0, 0, 0, 255));
         }
         else
         {
             CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
+#ifdef PLATFORM_3DS
+            // task-7.20: superseded, small menu entries
+            // CFont::SetScale(StretchX(0.7f), StretchY(1.0f));
+            CFont::SetScale(StretchX(0.7f), StretchY(largeText ? 1.6f : 1.0f));
+#else
             CFont::SetScale(StretchX(0.7f), StretchY(1.0f));
+#endif
             CFont::SetEdge(2);
             CFont::SetDropColor(CRGBA(0, 0, 0, 255));
         }
@@ -1170,11 +1237,23 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 CFont::SetOrientation(FO_RIGHT);
                 if (aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nTextType >= TI_SLOT1 &&
                     aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nTextType <= TI_SLOT8)
+#ifdef PLATFORM_3DS
+                    CFont::SetScale(StretchX(0.35f), StretchY(largeText ? 1.6f : 0.95f));
+#else
                     CFont::SetScale(StretchX(0.35f), StretchY(0.95f));
+#endif
                 else if (CurrentScreen == SCR_AUDIO && OptionLoop == 5)
+#ifdef PLATFORM_3DS
+                    CFont::SetScale(StretchX(0.56f), StretchY(largeText ? 1.6f : 1.0f));
+#else
                     CFont::SetScale(StretchX(0.56f), StretchY(1.0f));
+#endif
                 else
+#ifdef PLATFORM_3DS
+                    CFont::SetScale(StretchX(0.7f), StretchY(largeText ? 1.6f : 1.0f));
+#else
                     CFont::SetScale(StretchX(0.7f), StretchY(1.0f));
+#endif
                 CFont::PrintString(RsGlobal.screenWidth - StretchX(MENU_VALUE_RIGHT_MARGIN),
                                    StretchY(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nY), pExtraString);
             }
@@ -1419,7 +1498,13 @@ void CMenuManager::PrintStats()
 
     Int32 NumLines = CStats::ConstructStatLine(STATS_COUNT_LINES, StatCategory);
     CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
+#ifdef PLATFORM_3DS
+    // task-7.20: superseded, small Stats lines
+    // CFont::SetScale(StretchX(0.3f), StretchY(0.75f));
+    CFont::SetScale(StretchX(0.3f), StretchY(1.6f));
+#else
     CFont::SetScale(StretchX(0.3f), StretchY(0.75f));
+#endif
 
     // A fix of PC's own frame-rate dependence (#4956, GTA_FIXES: the wiki's Fixes page). The scroll steps in a frame
     // more than STATS_SCROLL_TIME (40) ms after the last step: every other frame at 25 fps, every third at 60 and every
@@ -1488,7 +1573,13 @@ void CMenuManager::PrintStats()
     CFont::SetDropColor(CRGBA(0, 0, 0, 255));
     CFont::SetColor(CRGBA(225, 225, 225, 255));
     CFont::SetFontStyle(FO_FONT_STYLE_HEADING);
+#ifdef PLATFORM_3DS
+    // task-7.20: superseded, small Stats rating
+    // CFont::SetScale(StretchX(0.6f), StretchY(0.8f));
+    CFont::SetScale(StretchX(0.6f), StretchY(1.6f));
+#else
     CFont::SetScale(StretchX(0.6f), StretchY(0.8f));
+#endif
     CFont::SetOrientation(FO_CENTRE);
     char RatingNumber[80];
     sprintf(gString, "%d", CStats::FindCriminalRatingNumber());

@@ -573,6 +573,10 @@ public:
     void ProcessFileActions();
     void DrawWindowedText(float x, float y, float width, char *Header, char *Body, uint8 align);
     void DrawStandardMenus(bool8 DrawingCurrentScreen);
+#ifdef PLATFORM_3DS
+    bool PortMenuLargeText() const;
+    bool PortMenuOmitKeyHelp() const;
+#endif
     void DrawBackground();
     void CalculateMapLimits(float *pTop, float *pBottom, float *pLeft, float *pRight);
     void DrawWindow(const CRect &Rectangle, char *Header, uint8 FadedAmount, CRGBA colour, uint8 swirls,

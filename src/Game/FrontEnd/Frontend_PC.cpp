@@ -1456,6 +1456,11 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
     CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
     CFont::SetOrientation(FO_RIGHT);
     CFont::SetEdge(0);
+#ifdef PLATFORM_3DS
+    // task-7.20: no PC key help
+    if (passedHelper && PortMenuOmitKeyHelp())
+        return;
+#endif
 
     if (passedHelper)
     {
@@ -1517,6 +1522,10 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
             CFont::PrintStringFromBottom(StretchX(HELPER_TEXT_X), RsGlobal.screenHeight - StretchY(HELPER_TEXT_BOTTOM), pHelperString);
             break;
         default:
+#ifdef PLATFORM_3DS
+            if (PortMenuOmitKeyHelp())
+                break;
+#endif
             switch (aScreens[CurrentScreen].m_aEntries[CurrentOption].m_nAction)
             {
             case MENUOPT_SCAN:
