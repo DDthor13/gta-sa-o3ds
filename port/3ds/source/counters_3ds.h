@@ -112,6 +112,11 @@ void PortCountersGrassKept(unsigned kept, unsigned built, unsigned nearCut, unsi
 void PortCountersStream(size_t bytes, unsigned long long start);
 // Any thread: one log line written
 void PortCountersLog(unsigned long long start);
+// task-8.66: thrown pedestrian update and snap age
+void PortThrownPedsUpdate();
+int PortTestSnapFrames();
+// task-8.66: one newly thrown pedestrian
+void PortCountersThrown();
 // task-6.31: player position, per frame
 void PortCountersPlace(float x, float y, float z);
 // Distances count from the last place
@@ -157,6 +162,7 @@ static inline void PortCountersGrass(unsigned, unsigned, unsigned, unsigned long
 static inline void PortCountersGrassKept(unsigned, unsigned, unsigned, unsigned, unsigned long long) {}
 static inline void PortCountersStream(size_t, unsigned long long) {}
 static inline void PortCountersLog(unsigned long long) {}
+static inline void PortCountersThrown() {}
 static inline void PortCountersPlace(float, float, float) {}
 static inline void PortCountersOrigin() {}
 static inline void PortCountersSnap(const char *) {}

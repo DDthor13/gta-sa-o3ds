@@ -254,6 +254,8 @@ struct Totals {
     unsigned long long updateStage[PORT_UPDATE_STAGES];
     unsigned updateCalls[PORT_UPDATE_STAGES];
     unsigned updateCounts[PORT_UPDATE_COUNTS];
+    // task-8.66: upward speed crossings
+    unsigned thrown;
     unsigned updateSwitches;
     // task-6.52: part visits in decisions; timed entries inside
     unsigned visVisits[PORT_UPDATE_STAGES];
@@ -742,6 +744,8 @@ void Add(Totals &into, const Totals &from)
 #endif
     for (int i = 0; i < PORT_UPDATE_COUNTS; i++)
         into.updateCounts[i] += from.updateCounts[i];
+    // task-8.66: throws accumulate without frame division
+    into.thrown += from.thrown;
     into.updateSwitches += from.updateSwitches;
     for (int i = 0; i < PORT_RENDER_STAGES; i++) {
         into.renderStage[i] += from.renderStage[i];
@@ -1971,14 +1975,14 @@ void WriteUpdateLog(const Totals &t, const char *label = NULL)
     size_t start = label ? (size_t)snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
     snprintf(detail + start, sizeof(detail) - start,
              "n=%u ctlPed=%lu ctlVeh=%lu ctlObj=%lu objLogic=%lu anim=%lu/%lu coll=%lu/%lu/%lu shift=%lu "
-             "popCalls=%lu carCalls=%lu",
+             "popCalls=%lu carCalls=%lu thrown=%u",
              t.frames, PerFrame(t, t.updateCalls[PORT_UPDATE_CONTROL_PED]),
              PerFrame(t, t.updateCalls[PORT_UPDATE_CONTROL_VEHICLE]), PerFrame(t, t.updateCalls[PORT_UPDATE_CONTROL_OBJECT]),
              PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_OBJECT_LOGIC]), PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_ANIM]),
              PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_ANIM_ACTIVE]), PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_COLLISION_FIRST]),
              PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_COLLISION_REPEAT]), PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_COLLISION_STUCK]),
              PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_SHIFT]), PerFrame(t, t.updateCalls[PORT_UPDATE_POPULATION]),
-             PerFrame(t, t.updateCalls[PORT_UPDATE_CARS]));
+             PerFrame(t, t.updateCalls[PORT_UPDATE_CARS]), t.thrown);
     PortDiagReport(label ? "counters update counts snap" : "counters update counts", detail);
     WriteVisLog(t, label);
 #ifdef GTASA_3DS_COLL_PARTS
@@ -2837,6 +2841,12 @@ void PortCountersLog(unsigned long long start)
     // Callers hold the diagnostics lock
     if (us > logMaxUs)
         logMaxUs = us;
+}
+
+// task-8.66: add one throw to this frame
+void PortCountersThrown()
+{
+    sample.totals.thrown++;
 }
 
 void PortCountersPlace(float x, float y, float z)

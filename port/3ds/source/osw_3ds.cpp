@@ -240,6 +240,8 @@ const int SNAP_FREEZE_FRAMES = 150;
 // - the first frozen frame can still differ
 const Port3dsScriptStep *testSnapLine;
 const int SNAP_LINE_FRAMES = 2;
+// task-8.66: frames after the last snap
+int testSnapFrames = -1;
 
 struct NativeButton
 {
@@ -1234,9 +1236,14 @@ void TestInputCommandUpdate()
         if (--testSnapFreeze == 0) {
             CTimer::m_CodePause = false;
             testInputHold = false;
+            // task-8.66: resume at snap age zero
+            testSnapFrames = 0;
         }
         return;
     }
+    // task-8.66: age each frame outside freezes
+    if (testSnapFrames >= 0)
+        testSnapFrames++;
     int requests = CStreaming::GetNumberModelsRequested();
     if (requests)
         testInputQuietSince = 0;
@@ -1268,6 +1275,100 @@ void TestInputCommandUpdate()
 }
 
 }  // namespace
+
+// task-8.66: expose frames since the freeze
+int PortTestSnapFrames()
+{
+    return testSnapFrames;
+}
+
+namespace {
+
+// task-8.66: slot state and detail limit
+bool thrownAbove[NUM_PEDS];
+uint8 thrownReferences[NUM_PEDS];
+unsigned thrownLines;
+
+// task-8.66: describe a new speed crossing
+void LogThrownPed(CPed *ped, float speed)
+{
+    const CVector &position = ped->GetPosition();
+    CVehicle *nearestVehicle = NULL;
+    float vehicleDistanceSqr = 36.0f;
+    CVehiclePool &vehicles = CPools::GetVehiclePool();
+    for (int slot = 0; slot < vehicles.GetSize(); slot++) {
+        CVehicle *vehicle = vehicles.GetSlot(slot);
+        if (!vehicle)
+            continue;
+        float distanceSqr = (vehicle->GetPosition() - position).MagnitudeSqr();
+        if (distanceSqr < vehicleDistanceSqr) {
+            nearestVehicle = vehicle;
+            vehicleDistanceSqr = distanceSqr;
+        }
+    }
+    CPed *nearestPed = NULL;
+    float pedDistanceSqr = 4.0f;
+    CPedPool &peds = CPools::GetPedPool();
+    for (int slot = 0; slot < peds.GetSize(); slot++) {
+        CPed *other = peds.GetSlot(slot);
+        if (!other || other == ped)
+            continue;
+        float distanceSqr = (other->GetPosition() - position).MagnitudeSqr();
+        if (distanceSqr < pedDistanceSqr) {
+            nearestPed = other;
+            pedDistanceSqr = distanceSqr;
+        }
+    }
+
+    char detail[256];
+    const CVector &move = ped->m_vecMoveSpeed;
+    int used = snprintf(detail, sizeof(detail),
+                        "frame=%u model=%u pos=%.2f,%.2f,%.2f speed=%.3f,%.3f,%.3f mag=%.3f age=- screen=%d snap=%d",
+                        (unsigned)CTimer::m_FrameCounter, (unsigned)ped->GetModelIndex(), position.x, position.y, position.z,
+                        move.x, move.y, move.z, speed, ped->GetIsOnScreen() ? 1 : 0, PortTestSnapFrames());
+    if (nearestVehicle)
+        used += snprintf(detail + used, sizeof(detail) - used, " veh=%u vehDist=%.2f vehSpeed=%.3f vehAge=%u",
+                         (unsigned)nearestVehicle->GetModelIndex(), sqrtf(vehicleDistanceSqr),
+                         nearestVehicle->m_vecMoveSpeed.Magnitude(),
+                         (unsigned)(CTimer::GetTimeInMilliseconds() - nearestVehicle->m_TimeOfCreation));
+    else
+        used += snprintf(detail + used, sizeof(detail) - used, " veh=-");
+    if (nearestPed)
+        snprintf(detail + used, sizeof(detail) - used, " ped=%.2f", sqrtf(pedDistanceSqr));
+    else
+        snprintf(detail + used, sizeof(detail) - used, " ped=-");
+    PortDiagEvent("thrown ped", detail);
+}
+
+}  // namespace
+
+// task-8.66: count each upward threshold crossing
+void PortThrownPedsUpdate()
+{
+    CPedPool &peds = CPools::GetPedPool();
+    for (int slot = 0; slot < peds.GetSize(); slot++) {
+        CPed *ped = peds.GetSlot(slot);
+        if (!ped) {
+            thrownAbove[slot] = false;
+            continue;
+        }
+        uint8 reference = (uint8)peds.GetReference(slot);
+        if (thrownReferences[slot] != reference) {
+            thrownReferences[slot] = reference;
+            thrownAbove[slot] = false;
+        }
+        float speedSqr = ped->m_vecMoveSpeed.MagnitudeSqr();
+        bool above = !ped->m_nPedFlags.bInVehicle && speedSqr > 0.09f;
+        if (above && !thrownAbove[slot]) {
+            PortCountersThrown();
+            if (thrownLines < 24) {
+                thrownLines++;
+                LogThrownPed(ped, sqrtf(speedSqr));
+            }
+        }
+        thrownAbove[slot] = above;
+    }
+}
 
 // task-7.8: name of the New 3DS control
 const char *PortControlName(e_ControllerAction action, Int32 joyButton)
