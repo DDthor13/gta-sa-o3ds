@@ -32,6 +32,10 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_FX_CAP,
     // fxbudget TENTHS: limit each frame's drawn fill
     PORT3DS_SCRIPT_FX_BUDGET,
+    // task-6.130: fxmeter 0|1: triangle fill metering
+    PORT3DS_SCRIPT_FX_METER,
+    // fxclass NAME 0|1: one effect class
+    PORT3DS_SCRIPT_FX_CLASS,
     // look H: player heading, camera behind
     PORT3DS_SCRIPT_LOOK,
     // snap LABEL: counters since the last snap

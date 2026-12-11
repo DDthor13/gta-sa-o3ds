@@ -25,6 +25,8 @@
 #ifdef PLATFORM_3DS
 // task-6.104: real-time shadow parts
 #include "update_stage_3ds.h"
+// task-6.130: real-time shadows are ground effects
+#include "fx_fill_3ds.h"
 #else
 #define PORT_UPDATE_PART(stage, statement) statement
 #endif
@@ -1131,6 +1133,10 @@ void CRealTimeShadowManager::Exit()
 
 void CRealTimeShadowManager::Update()
 {
+#ifdef PLATFORM_3DS
+    // task-6.130: class shadow-camera draws
+    PortFxClassScope portFxClass(PORT_FX_GROUND);
+#endif
 #if defined(PLATFORM_3DS) && defined(GTASA_3DS_UPDATE_PARTS)
     // task-6.109: the frame sync, timed apart
     // - no shadow camera runs it since task-6.107

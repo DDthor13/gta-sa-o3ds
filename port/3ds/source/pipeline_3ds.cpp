@@ -932,6 +932,10 @@ RwBool SubmitNoLight()
         return TRUE;
     GPU_Primitive_t primitive;
     if (!Im3DPrimitive(stash.primType, &primitive)) {
+        // task-6.130: lines count, without screen fill
+        if (!PortRenderIm3DMeter(stash.primType, pool->elements, pool->stride, stash.indices, stash.numIndices, stash.ltm,
+                                 !(stash.flags & rwIM3D_ALLOPAQUE)))
+            return TRUE;
         if (!im3dLines++)
             PortDiagEvent("renderer", "im3d lines and points skipped");
         return TRUE;
@@ -957,6 +961,10 @@ RwBool SubmitNoLight()
         }
         indices[i] = (RwUInt16)index;
     }
+    // task-6.130: class switches skip the whole draw
+    if (!PortRenderIm3DMeter(stash.primType, pool->elements, pool->stride, stash.indices, numIndices, stash.ltm,
+                             !(stash.flags & rwIM3D_ALLOPAQUE)))
+        return TRUE;
     if (stash.ltm)
         PortRenderSetObject(stash.ltm);
     else

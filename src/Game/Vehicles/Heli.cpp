@@ -48,6 +48,10 @@
 #include "../Core/ModelIds.h"
 
 #include "../Weapons/Weapon.h"
+#ifdef PLATFORM_3DS
+// task-6.130: searchlight cones within effect draws
+#include "fx_fill_3ds.h"
+#endif
 
 // the plain ones the other way round from the original's .bss (c1c960-c1c974): the precompiled header lays out the
 // last defined first. bHeliControlsCheat (c1c970) follows NumberOfSearchLights (c1c96c), which Heli.h's inline
@@ -1015,6 +1019,10 @@ void CHeli::SearchLightCone(Int32 UniqueID, CVector position, CVector targetPos,
                             CVector *pVecEllipseForward, CVector *pVecEllipseSide, bool bFromScript, float topRadius,
                             float normalX, float normalY, float normalZ)
 {
+#ifdef PLATFORM_3DS
+    // task-6.130: class this cone apart
+    PortFxClassScope portFxClass(PORT_FX_BEAM);
+#endif
     CVector cornerVertices[4];
     float vertexAlphas[82];
     float vertexAlphaMults[82];

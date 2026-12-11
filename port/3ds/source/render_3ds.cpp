@@ -24,6 +24,7 @@
 #include "diagnostics_screen_3ds.h"
 #include "draw_passes_3ds.h"
 #include "far_records_3ds.h"
+#include "fx_fill_3ds.h"
 #include "gamma_3ds.h"
 #include "gpu_release_3ds.h"
 #include "gpu_writer_3ds.h"
@@ -3547,6 +3548,88 @@ void FlushColourFilter(RenderContext &c)
     c.state = saved;
 }
 
+// task-6.130: the immediate-mode blend test
+bool FxBlended(const RenderState &state, bool vertexAlpha)
+{
+    return vertexAlpha || state.sourceBlend != rwBLENDONE || state.destBlend != rwBLENDZERO;
+}
+
+PortFxClass FxClass()
+{
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_RENDER_STAGES)
+    return PortFxClassCurrent(PortRenderStageCurrent());
+#else
+    return PortFxClassCurrent(PORT_RENDER_OTHER);
+#endif
+}
+
+unsigned FxTriangles(RwPrimitiveType type, RwUInt32 count)
+{
+    if (type == rwPRIMTYPETRILIST)
+        return count / 3;
+    if (type == rwPRIMTYPETRISTRIP || type == rwPRIMTYPETRIFAN)
+        return count > 2 ? count - 2 : 0;
+    return 0;
+}
+
+void Im2DClip(const RwIm2DVertex &vertex, float clip[4])
+{
+    clip[0] = 2.0f * (vertex.x - im2dProjectionLeft) / (im2dProjectionRight - im2dProjectionLeft) - 1.0f;
+    clip[1] = 1.0f - 2.0f * vertex.y / DISPLAY_HEIGHT;
+    clip[2] = vertex.z;
+    clip[3] = 1.0f;
+}
+
+// task-6.130: count or drop one blended Im2D draw
+bool MeterIm2D(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *vertices, const RwImVertexIndex *indices,
+               RwUInt32 count)
+{
+    if (!FxBlended(c.state, c.state.vertexAlpha))
+        return true;
+    PortFxClass cls = FxClass();
+    unsigned triangles = FxTriangles(type, count);
+    if (!PortFxClassDraw(cls, triangles))
+        return false;
+    if (!PortFxMeterOn() || !triangles)
+        return true;
+    float screens = 0.0f;
+    for (unsigned triangle = 0; triangle < triangles; triangle++) {
+        float clip[3][4];
+        for (unsigned corner = 0; corner < 3; corner++) {
+            RwUInt32 listed = triangle * 3 + corner;
+            RwUInt32 source = (RwUInt32)ListedVertex(type, (RwInt32)listed);
+            const RwIm2DVertex &vertex = vertices[indices ? indices[source] : source];
+            Im2DClip(vertex, clip[corner]);
+        }
+        screens += PortFxTriangleScreens(clip[0], clip[1], clip[2]);
+    }
+    PortFxClassFill(cls, screens);
+    return true;
+}
+
+void Im3DClip(const RxObjSpace3DVertex &vertex, const RwMatrix *ltm, float clip[4])
+{
+    const RwV3d *axes[3] = {ltm ? &ltm->right : NULL, ltm ? &ltm->up : NULL, ltm ? &ltm->at : NULL};
+    float relative[3];
+    const float input[3] = {vertex.objVertex.x, vertex.objVertex.y, vertex.objVertex.z};
+    const float origin[3] = {mainContext.view.origin.x, mainContext.view.origin.y, mainContext.view.origin.z};
+    for (int i = 0; i < 3; i++) {
+        relative[i] = input[i] - origin[i];
+        if (ltm) {
+            const RwV3d &axis = *axes[i];
+            relative[i] = axis.x * input[0] + axis.y * input[1] + axis.z * input[2] + (&ltm->pos.x)[i] - origin[i];
+        }
+    }
+    float view[3];
+    for (int i = 0; i < 3; i++)
+        view[i] = mainContext.view.rotation[i][0] * relative[0] + mainContext.view.rotation[i][1] * relative[1] +
+                  mainContext.view.rotation[i][2] * relative[2];
+    const C3D_Mtx &projection = mainContext.view.projection[0];
+    for (int i = 0; i < 4; i++)
+        clip[i] = projection.r[i].x * view[0] + projection.r[i].y * view[1] + projection.r[i].z * view[2] +
+                  projection.r[i].w;
+}
+
 RwBool SubmitIndexed(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32 numVertices,
                      const RwImVertexIndex *indices, RwInt32 numIndices)
 {
@@ -3556,11 +3639,20 @@ RwBool SubmitIndexed(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex 
     CountType(im2dTypes, type);
     if (!frameActive || numVertices <= 0 || numIndices <= 0 || numVertices > MAX_VERTICES || numIndices > MAX_INDICES)
         return FALSE;
+    // task-6.130: indexed lines count without fill
+    if (type == rwPRIMTYPELINELIST || type == rwPRIMTYPEPOLYLINE) {
+        if (!MeterIm2D(c, type, vertices, indices, (RwUInt32)numIndices))
+            return TRUE;
+        return FALSE;
+    }
     if (type != rwPRIMTYPETRILIST && type != rwPRIMTYPETRISTRIP && type != rwPRIMTYPETRIFAN)
         return FALSE;
     for (RwInt32 i = 0; i < numIndices; i++)
         if (indices[i] >= numVertices)
             return FALSE;
+    // task-6.130: class switches skip the whole draw
+    if (!MeterIm2D(c, type, vertices, indices, (RwUInt32)numIndices))
+        return TRUE;
     // task-6.27: filter quads become one multiply
     if (DeferColourFilter(c, type, vertices, numVertices, indices, numIndices))
         return TRUE;
@@ -3597,10 +3689,17 @@ RwBool SubmitPrimitive(RenderContext &c, RwPrimitiveType type, RwIm2DVertex *ver
     CountType(im2dTypes, type);
     if (!frameActive || numVertices <= 0 || numVertices > MAX_VERTICES)
         return FALSE;
-    if (type == rwPRIMTYPELINELIST || type == rwPRIMTYPEPOLYLINE)
+    if (type == rwPRIMTYPELINELIST || type == rwPRIMTYPEPOLYLINE) {
+        // task-6.130: plain lines count without fill
+        if (!MeterIm2D(c, type, vertices, NULL, (RwUInt32)numVertices))
+            return TRUE;
         return FALSE;
+    }
     if (type != rwPRIMTYPETRILIST && type != rwPRIMTYPETRISTRIP && type != rwPRIMTYPETRIFAN)
         return FALSE;
+    // task-6.130: class switches skip the whole draw
+    if (!MeterIm2D(c, type, vertices, NULL, (RwUInt32)numVertices))
+        return TRUE;
     FlushColourFilter(c);
     // task-6.46: Im2D draws through citro3d
     ExitDirect(c);
@@ -3630,7 +3729,8 @@ RwBool Im2DLine(RwIm2DVertex *vertices, RwInt32 numVertices, RwInt32 first, RwIn
 {
     // task-6.69: lines are counted, not drawn
     CountType(im2dTypes, rwPRIMTYPELINELIST);
-    (void)vertices;
+    // task-6.130: blended lines count without fill
+    MeterIm2D(mainContext, rwPRIMTYPELINELIST, vertices, NULL, 2);
     (void)numVertices;
     (void)first;
     (void)second;
@@ -4309,6 +4409,34 @@ void PortRenderCompareIm2D(bool im2d)
 void PortRenderCountIm3DType(RwPrimitiveType type)
 {
     CountType(im3dTypes, type);
+}
+
+// task-6.130: count or drop one blended Im3D draw
+bool PortRenderIm3DMeter(RwPrimitiveType type, const void *vertices, RwInt32 stride, const RwImVertexIndex *indices,
+                         RwUInt32 count, const RwMatrix *ltm, bool vertexAlpha)
+{
+    if (!FxBlended(mainContext.state, vertexAlpha))
+        return true;
+    PortFxClass cls = FxClass();
+    unsigned triangles = FxTriangles(type, count);
+    if (!PortFxClassDraw(cls, triangles))
+        return false;
+    if (!PortFxMeterOn() || !triangles)
+        return true;
+    float screens = 0.0f;
+    for (unsigned triangle = 0; triangle < triangles; triangle++) {
+        float clip[3][4];
+        for (unsigned corner = 0; corner < 3; corner++) {
+            RwUInt32 listed = triangle * 3 + corner;
+            RwUInt32 source = (RwUInt32)ListedVertex(type, (RwInt32)listed);
+            RwUInt32 index = indices ? indices[source] : source;
+            const RxObjSpace3DVertex &vertex = *(const RxObjSpace3DVertex *)((const RwUInt8 *)vertices + index * stride);
+            Im3DClip(vertex, ltm, clip[corner]);
+        }
+        screens += PortFxTriangleScreens(clip[0], clip[1], clip[2]);
+    }
+    PortFxClassFill(cls, screens);
+    return true;
 }
 
 void PortRenderSetTransientBytes(size_t bytes)

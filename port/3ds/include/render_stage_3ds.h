@@ -74,6 +74,8 @@ enum PortRenderStage {
 // - -1 outside the render part of a frame
 int PortRenderStageEnter(int stage);
 void PortRenderStageLeave(int previous);
+// task-6.130: current stage, Im2D shows its caller
+int PortRenderStageCurrent();
 
 class PortRenderStageScope {
 public:

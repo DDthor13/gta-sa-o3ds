@@ -36,6 +36,10 @@
 #include "Streaming.h"
 #include <math.h>
 #include <stdio.h>
+#ifdef PLATFORM_3DS
+// task-6.130: finer special-effect classes
+#include "fx_fill_3ds.h"
+#endif
 
 // Maths.h's DEGTORAD: its parentheses are what C3dMarkers::PlaceMarker's scheduling needs, and libGTASA's rows
 // 4085:18, 267:34, 3439:28 and 3515:41 put the multiply and the divide in one column (was written out,
@@ -537,6 +541,10 @@ void CSpecialFX::Render()
 
 void CSpecialFX::Render2DFXs()
 {
+#ifdef PLATFORM_3DS
+    // task-6.130: camera overlays are post effects
+    PortFxClassScope portFxClass(PORT_FX_POST);
+#endif
     if (bVideoCam)
     {
         Int32 ScanLine, BarPos;
@@ -1135,6 +1143,10 @@ void CBrightLights::Init()
 
 void CBrightLights::Render()
 {
+#ifdef PLATFORM_3DS
+    // task-6.130: bright lights are light effects
+    PortFxClassScope portFxClass(PORT_FX_LIGHT);
+#endif
     UInt8 CurrentType;
     UInt8 Red, Green, Blue, Alpha;
     Int32 CurrentLight, Vertex, Index;
@@ -1320,6 +1332,10 @@ void CShinyTexts::Init()
 
 void CShinyTexts::Render()
 {
+#ifdef PLATFORM_3DS
+    // task-6.130: shiny texts are light effects
+    PortFxClassScope portFxClass(PORT_FX_LIGHT);
+#endif
     UInt8 Red, Green, Blue;  // at function level, as libGTASA's DWARF (2247)
     Int32 CurrentText;
     RwTexture *pCurrentTex = NULL;

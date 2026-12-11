@@ -1,6 +1,7 @@
 #include "input_script_3ds.h"
 
 #include "draw_passes_3ds.h"
+#include "fx_fill_3ds.h"
 #include "vertex_path_3ds.h"
 
 #include <math.h>
@@ -54,7 +55,8 @@ struct CommandName
 const CommandName commandNames[] = {
     {"warp", PORT3DS_SCRIPT_WARP}, {"burn", PORT3DS_SCRIPT_BURN}, {"damage", PORT3DS_SCRIPT_DAMAGE},
     {"fxcap", PORT3DS_SCRIPT_FX_CAP},
-    {"fxbudget", PORT3DS_SCRIPT_FX_BUDGET}, {"look", PORT3DS_SCRIPT_LOOK},
+    {"fxbudget", PORT3DS_SCRIPT_FX_BUDGET}, {"fxmeter", PORT3DS_SCRIPT_FX_METER},
+    {"fxclass", PORT3DS_SCRIPT_FX_CLASS}, {"look", PORT3DS_SCRIPT_LOOK},
     {"snap", PORT3DS_SCRIPT_SNAP}, {"name", PORT3DS_SCRIPT_NAME},
     {"time", PORT3DS_SCRIPT_TIME}, {"weather", PORT3DS_SCRIPT_WEATHER}, {"vlod", PORT3DS_SCRIPT_VEHICLE_LOD},
     {"vwheels", PORT3DS_SCRIPT_VEHICLE_WHEELS}, {"sweep", PORT3DS_SCRIPT_SWEEP},
@@ -217,6 +219,21 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         break;
     case PORT3DS_SCRIPT_FX_BUDGET:
         if (count != 1 || !ParseNumber(fields[0], 0, 1000, &value[0]))
+            return false;
+        break;
+    // task-6.130: protected classes stay on
+    case PORT3DS_SCRIPT_FX_METER:
+        if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_FX_CLASS:
+        if (count != 2 || !ParseNumber(fields[1], 0, 1, &value[1]))
+            return false;
+        value[0] = 0;
+        while (value[0] < PORT_FX_CLASSES && strcasecmp(fields[0], PORT_FX_CLASS_NAMES[value[0]]) != 0)
+            value[0]++;
+        if (value[0] == PORT_FX_CLASSES || value[0] == PORT_FX_HUD || value[0] == PORT_FX_WORLD ||
+            value[0] == PORT_FX_UNCLASSED)
             return false;
         break;
     case PORT3DS_SCRIPT_LOOK:

@@ -27,6 +27,8 @@
 #include "update_stage_3ds.h"
 // task-6.56: render time per stage
 #include "render_stage_3ds.h"
+// task-6.130: effect classes within a stage
+#include "fx_fill_3ds.h"
 #include "repeatable_3ds.h"
 // task-6.91: start-up split by stage
 #include "startup_3ds.h"
@@ -39,6 +41,7 @@
 // task-6.92: update parts
 #define PORT_UPDATE_PART(stage, statement) statement
 #define PORT_RENDER(stage, statement) statement
+#define PORT_FX_CLASS(cls, statement) statement
 #define PORT_RENDER_BEGIN(name, stage)
 #define PORT_RENDER_END(name)
 #endif
@@ -366,6 +369,10 @@ void Terminate3D(void *param)
 
 RwCamera *NewTileRendererCB(RwCamera *camera, RwInt32 x, RwInt32 y, void *data)
 {
+#ifdef PLATFORM_3DS
+    // task-6.130: unbracketed tile draws are sky
+    PortFxClassScope portFxClass(PORT_FX_CLOUD);
+#endif
     RwCamera *SaveCamera = Scene.camera;
     Scene.camera = camera;
     CDraw::CalculateAspectRatio();
@@ -455,13 +462,13 @@ gColourBottom.alpha = 255;
     RwCameraSetFarClipPlane(Scene.camera, CTimeCycle::GetFarClip());
     Scene.camera->fogPlane = CTimeCycle::GetFogStart();
 
-    CMovingThings::Render_BeforeClouds();
+    PORT_FX_CLASS(PORT_FX_OTHER, CMovingThings::Render_BeforeClouds());
 
-    CClouds::Render();
+    PORT_FX_CLASS(PORT_FX_CLOUD, CClouds::Render());
 
-    CRenderer::RenderRoads();
+    PORT_FX_CLASS(PORT_FX_WORLD, CRenderer::RenderRoads());
 
-    CCoronas::RenderReflections();
+    PORT_FX_CLASS(PORT_FX_LIGHT, CCoronas::RenderReflections());
 
     DefinedState();
 
@@ -473,11 +480,11 @@ gColourBottom.alpha = 255;
     RwRenderStateSet(rwRENDERSTATEFOGCOLOR, (void *)RWRGBALONG(CTimeCycle::GetFogRed(), CTimeCycle::GetFogGreen(),
                                                                CTimeCycle::GetFogBlue(), 255));
 
-    CRenderer::RenderEverythingBarRoads();
+    PORT_FX_CLASS(PORT_FX_WORLD, CRenderer::RenderEverythingBarRoads());
 
     DefinedState();
 
-    CWaterLevel::RenderWater();
+    PORT_FX_CLASS(PORT_FX_WATER, CWaterLevel::RenderWater());
 
     // the function's statics in libGTASA's DWARF: gDegreeShadowZBufferFix (1993; was gBufferFixAmount, which is
     // RenderScene's) and smallestZUnit (1994), unused by mobile's code; PC reads them at 8cd4d8 and 8cd4d4
@@ -496,20 +503,20 @@ gColourBottom.alpha = 255;
 
         CShadows::UpdateStaticShadows();
         if (!CMirrors::bRenderingReflection)
-            CShadows::RenderStaticShadows();
+            PORT_FX_CLASS(PORT_FX_GROUND, CShadows::RenderStaticShadows());
         if (!CMirrors::bRenderingReflection)
-            CShadows::RenderStoredShadows();
+            PORT_FX_CLASS(PORT_FX_GROUND, CShadows::RenderStoredShadows());
 
         RwCameraSetNearClipPlane(Scene.camera, clipNearOld);
         RwCameraSetFarClipPlane(Scene.camera, clipFarOld);
     }
 
-    CBirds::Render();
-    CGlass::Render();
-    CWaterCannons::Render();
-    CSpecialFX::Render();
-    CRopes::Render();
-    CVehicleRecording::Render();
+    PORT_FX_CLASS(PORT_FX_OTHER, CBirds::Render());
+    PORT_FX_CLASS(PORT_FX_OTHER, CGlass::Render());
+    PORT_FX_CLASS(PORT_FX_WATER, CWaterCannons::Render());
+    PORT_FX_CLASS(PORT_FX_OTHER, CSpecialFX::Render());
+    PORT_FX_CLASS(PORT_FX_OTHER, CRopes::Render());
+    PORT_FX_CLASS(PORT_FX_OTHER, CVehicleRecording::Render());
 
     if (CHeli::GetNumberOfHeliSearchLights() || CTheScripts::GetNumberOfSearchLights())
     {
@@ -519,13 +526,13 @@ gColourBottom.alpha = 255;
         CHeli::Post_SearchLightCone();
     }
 
-    CSkidmarks::Render();
+    PORT_FX_CLASS(PORT_FX_GROUND, CSkidmarks::Render());
 
-    CWeaponEffects::Render();
-    CPointLights::RenderFogEffect();
-    CMovingThings::Render();
+    PORT_FX_CLASS(PORT_FX_OTHER, CWeaponEffects::Render());
+    PORT_FX_CLASS(PORT_FX_LIGHT, CPointLights::RenderFogEffect());
+    PORT_FX_CLASS(PORT_FX_OTHER, CMovingThings::Render());
 
-    g_fx.Render(TheCamera.m_pRwCamera, false);
+    PORT_FX_CLASS(PORT_FX_PARTICLE, g_fx.Render(TheCamera.m_pRwCamera, false));
 
     RwCameraEndUpdate(Scene.camera);
 
@@ -590,8 +597,8 @@ void RenderScene()
     if (CMirrors::TypeOfMirror == CMirrors::MIRTYPE_NONE)
     {
         PORT_RENDER_BEGIN(sky, PORT_RENDER_SKY);
-        CMovingThings::Render_BeforeClouds();
-        CClouds::Render();
+        PORT_FX_CLASS(PORT_FX_OTHER, CMovingThings::Render_BeforeClouds());
+        PORT_FX_CLASS(PORT_FX_CLOUD, CClouds::Render());
         PORT_RENDER_END(sky);
     }
 
@@ -681,7 +688,7 @@ void RenderScene()
     if (CMirrors::TypeOfMirror == CMirrors::MIRTYPE_NONE)
     {
         PORT_RENDER(PORT_RENDER_SKY, CClouds::RenderBottomFromHeight());
-        PORT_RENDER(PORT_RENDER_EFFECTS, CWeather::RenderRainStreaks());
+        PORT_RENDER(PORT_RENDER_EFFECTS, PORT_FX_CLASS(PORT_FX_WEATHER, CWeather::RenderRainStreaks()));
         PORT_RENDER(PORT_RENDER_CORONAS, CCoronas::RenderSunReflection());
     }
 
@@ -702,15 +709,15 @@ void RenderDebugShit()
 void RenderEffects()
 {
     PORT_RENDER_BEGIN(effects, PORT_RENDER_EFFECTS);
-    CBirds::Render();
+    PORT_FX_CLASS(PORT_FX_OTHER, CBirds::Render());
 
-    CSkidmarks::Render();
+    PORT_FX_CLASS(PORT_FX_GROUND, CSkidmarks::Render());
 
-    CRopes::Render();
+    PORT_FX_CLASS(PORT_FX_OTHER, CRopes::Render());
 
-    CGlass::Render();
+    PORT_FX_CLASS(PORT_FX_OTHER, CGlass::Render());
 
-    CMovingThings::Render();
+    PORT_FX_CLASS(PORT_FX_OTHER, CMovingThings::Render());
     PORT_RENDER_END(effects);
 
     PORT_RENDER(PORT_RENDER_ALPHA, CVisibilityPlugins::RenderReallyDrawLastObjects());
@@ -719,7 +726,7 @@ void RenderEffects()
 
     PORT_RENDER(PORT_RENDER_PARTICLES, g_fx.Render(TheCamera.m_pRwCamera, false));
 
-    PORT_RENDER(PORT_RENDER_EFFECTS, CWaterCannons::Render());
+    PORT_RENDER(PORT_RENDER_EFFECTS, PORT_FX_CLASS(PORT_FX_WATER, CWaterCannons::Render()));
 
     PORT_RENDER(PORT_RENDER_WATER, CWaterLevel::RenderWaterFog());
 
@@ -737,15 +744,15 @@ void RenderEffects()
         CHeli::Post_SearchLightCone();
     }
 
-    CWeaponEffects::Render();
+    PORT_FX_CLASS(PORT_FX_OTHER, CWeaponEffects::Render());
 
     if (CReplay::Mode != REPLAY_MODE_PLAYBACK && !CPad::GetPad(0)->IsDisabled())
         FindPlayerPed()->DrawTriangleForMouseRecruitPed();
 
-    CSpecialFX::Render();
-    CVehicleRecording::Render();
+    PORT_FX_CLASS(PORT_FX_OTHER, CSpecialFX::Render());
+    PORT_FX_CLASS(PORT_FX_OTHER, CVehicleRecording::Render());
 
-    CPointLights::RenderFogEffect();
+    PORT_FX_CLASS(PORT_FX_LIGHT, CPointLights::RenderFogEffect());
     PORT_RENDER_END(lights);
 
     PORT_RENDER(PORT_RENDER_ALPHA, CRenderer::RenderFirstPersonVehicle());
@@ -877,6 +884,10 @@ void InitialiseGame()
 
 void DoFade()
 {
+#ifdef PLATFORM_3DS
+    // task-6.130: fades are post effects
+    PortFxClassScope portFxClass(PORT_FX_POST);
+#endif
     if (TIMER_PAUSED)
         return;
 
@@ -964,13 +975,13 @@ void FrontendIdle()
 
     DefinedState();
 
-    drawMenu();
+    PORT_FX_CLASS(PORT_FX_HUD, drawMenu());
 
-    SecuromStateDisplay();
+    PORT_FX_CLASS(PORT_FX_HUD, SecuromStateDisplay());
 
     DoFade();
     Render2dStuffAfterFade();
-    RenderFontBuffer();
+    PORT_FX_CLASS(PORT_FX_HUD, RenderFontBuffer());
     DoRWStuffEndOfFrame();
 }
 
@@ -1053,7 +1064,7 @@ void Idle(void *param)
         RwCameraSetFarClipPlane(Scene.camera, CTimeCycle::GetFarClip());
         Scene.camera->fogPlane = CTimeCycle::GetFogStart();
 
-        CMirrors::RenderMirrorBuffer();
+        PORT_FX_CLASS(PORT_FX_POST, CMirrors::RenderMirrorBuffer());
 
 #ifdef PLATFORM_3DS
         // task-6.43: characters skinned on core 2
@@ -1103,7 +1114,7 @@ void Idle(void *param)
     }
 
     PORT_RENDER_BEGIN(hud, PORT_RENDER_HUD);
-    drawMenu();
+    PORT_FX_CLASS(PORT_FX_HUD, drawMenu());
 
     RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)NULL);
     DoFade();
