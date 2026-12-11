@@ -731,22 +731,31 @@ void TestInputBurnCreate(CPlayerPed *ped)
         PortDiagEvent("test input: burn failed", "no player");
         return;
     }
-    CStreaming::RequestModel(MODEL_DODO, STRFLAG_DONTDELETE);
-    CStreaming::LoadAllRequestedModels(false);
-    if (!CStreaming::HasModelLoaded(MODEL_DODO)) {
-        PortDiagEvent("test input: burn failed", "model not loaded");
-        return;
+    // task-6.119: a later burn step moves the aircraft
+    CPlane *plane = CPools::GetVehiclePool().IsValidPtr(testBurnPlane) ? testBurnPlane : NULL;
+    if (plane) {
+        plane->Teleport(CVector((float)step.args[0], (float)step.args[1], (float)step.args[2]), false);
+        plane->SetHeading(DEGTORAD(step.args[3]));
+    } else {
+        CStreaming::RequestModel(MODEL_DODO, STRFLAG_DONTDELETE);
+        CStreaming::LoadAllRequestedModels(false);
+        if (!CStreaming::HasModelLoaded(MODEL_DODO)) {
+            PortDiagEvent("test input: burn failed", "model not loaded");
+            return;
+        }
+
+        // task-6.119: superseded, declared above
+        // CPlane *plane = new CPlane(MODEL_DODO, MISSION_VEHICLE);
+        plane = new CPlane(MODEL_DODO, MISSION_VEHICLE);
+        plane->SetPosition(CVector((float)step.args[0], (float)step.args[1], (float)step.args[2]));
+        plane->SetHeading(DEGTORAD(step.args[3]));
+        CWorld::Add(plane);
+
+        ped->GetPedIntelligence()->FlushImmediately(false);
+        CTaskSimpleCarSetPedInAsDriver task(plane, NULL);
+        task.SetIsWarpingPedIntoCar();
+        task.ProcessPed(ped);
     }
-
-    CPlane *plane = new CPlane(MODEL_DODO, MISSION_VEHICLE);
-    plane->SetPosition(CVector((float)step.args[0], (float)step.args[1], (float)step.args[2]));
-    plane->SetHeading(DEGTORAD(step.args[3]));
-    CWorld::Add(plane);
-
-    ped->GetPedIntelligence()->FlushImmediately(false);
-    CTaskSimpleCarSetPedInAsDriver task(plane, NULL);
-    task.SetIsWarpingPedIntoCar();
-    task.ProcessPed(ped);
     plane->m_nHealth = VEHICLE_HEALTH_ON_FIRE - 1.0f;
     plane->SetMoveSpeed(plane->GetMatrix().GetForward() * (step.args[4] / 50.0f));
     plane->SetTurnSpeed(0.0f, 0.0f, 0.0f);

@@ -1,88 +1,109 @@
 # Test input script: the particle cuts behind a burning aircraft.
 # Console session: one start, no switch file.
-# Use: emulator-run.py --until-control --hold 220 --input-script FILE
+# Use: emulator-run.py --until-control --hold 320 --input-script FILE
 #      --capture-on 'test input: snap: \S+\.\S+ '
-# A Dodo burns in level flight, heading west over the sea. Two
-# passes of ten windows: the list sent in parts (cut.NAME, the
-# frame rate the player gets), then whole (whole.NAME, the
-# graphics time). Windows: none, off (no effects pass, the floor),
-# cap 50 25 12 6 percent of the screen, budget 8 4 2 screens a
-# frame, none2 (no cut again: the drift over the pass).
-# Each window: its steps, 1.5 s, snap -, 3 s, snap LABEL, 2 s.
+# A Dodo burns in level flight. Two passes of ten windows:
+# - city.NAME: north over the east of Los Santos, the list sent in
+#   parts: the frame rate the player gets in a heavy scene. Every
+#   window starts with a burn step, which moves the aircraft to a
+#   lane of its own; lanes lie 60 m apart and follow each other
+#   300 m apart, so no window sees the smoke of another and all
+#   see the same district;
+# - sea.NAME: one flight east over open sea, the list sent whole:
+#   the graphics time of the smoke alone.
+# Windows: none, off (no effects pass, the floor), cap 50 25 12 6
+# percent of the screen, budget 8 4 2 screens a frame, none2 (no
+# cut again). A city window: burn, its steps, 4 s, snap -, 3 s,
+# snap LABEL, 2 s. A sea window: its steps, 1.5 s, snap -, 3 s,
+# snap LABEL, 2 s. The first burn step of a pass comes 6 s before
+# its first window.
 0      -
 5      traffic 0
 10     weather 1
 20     time 12:00
-30     burn 2800 -2950 150 90 40
-4530   draw fx 1
-4540   fxcap 0
-4550   fxbudget 0
-6050   snap -
-9050   snap cut.none
-11050  draw fx 0
-12550  snap -
-15550  snap cut.off
-17550  draw fx 1
-17560  fxcap 50
-19060  snap -
-22060  snap cut.cap50
-24060  fxcap 25
-25560  snap -
-28560  snap cut.cap25
-30560  fxcap 12
-32060  snap -
-35060  snap cut.cap12
-37060  fxcap 6
-38560  snap -
-41560  snap cut.cap6
-43560  fxcap 0
-43570  fxbudget 80
-45070  snap -
-48070  snap cut.budget80
-50070  fxbudget 40
-51570  snap -
-54570  snap cut.budget40
-56570  fxbudget 20
-58070  snap -
-61070  snap cut.budget20
-63070  fxbudget 0
-64570  snap -
-67570  snap cut.none2
-69570  parts 0
-69580  draw fx 1
-69590  fxcap 0
-69600  fxbudget 0
-71100  snap -
-74100  snap whole.none
-76100  draw fx 0
-77600  snap -
-80600  snap whole.off
-82600  draw fx 1
-82610  fxcap 50
-84110  snap -
-87110  snap whole.cap50
-89110  fxcap 25
-90610  snap -
-93610  snap whole.cap25
-95610  fxcap 12
-97110  snap -
-100110 snap whole.cap12
-102110 fxcap 6
-103610 snap -
-106610 snap whole.cap6
-108610 fxcap 0
-108620 fxbudget 80
-110120 snap -
-113120 snap whole.budget80
-115120 fxbudget 40
-116620 snap -
-119620 snap whole.budget40
-121620 fxbudget 20
-123120 snap -
-126120 snap whole.budget20
-128120 fxbudget 0
-129620 snap -
-132620 snap whole.none2
-134620 parts 1
-134630 traffic 1
-136630 quit
+30     parts 1
+40     burn 1970 -1900 150 0 40
+6040   burn 2030 -1900 150 0 40
+6050   draw fx 1
+6060   fxcap 0
+6070   fxbudget 0
+10070  snap -
+13070  snap city.none
+15070  burn 2330 -1900 150 0 40
+15080  draw fx 0
+19080  snap -
+22080  snap city.off
+24080  burn 2090 -1900 150 0 40
+24090  draw fx 1
+24100  fxcap 50
+28100  snap -
+31100  snap city.cap50
+33100  burn 2390 -1900 150 0 40
+33110  fxcap 25
+37110  snap -
+40110  snap city.cap25
+42110  burn 2150 -1900 150 0 40
+42120  fxcap 12
+46120  snap -
+49120  snap city.cap12
+51120  burn 2450 -1900 150 0 40
+51130  fxcap 6
+55130  snap -
+58130  snap city.cap6
+60130  burn 2210 -1900 150 0 40
+60140  fxcap 0
+60150  fxbudget 80
+64150  snap -
+67150  snap city.budget80
+69150  burn 2510 -1900 150 0 40
+69160  fxbudget 40
+73160  snap -
+76160  snap city.budget40
+78160  burn 2270 -1900 150 0 40
+78170  fxbudget 20
+82170  snap -
+85170  snap city.budget20
+87170  burn 2570 -1900 150 0 40
+87180  fxbudget 0
+91180  snap -
+94180  snap city.none2
+96180  parts 0
+96190  burn 2600 -2950 150 270 40
+102190 draw fx 1
+102200 fxcap 0
+102210 fxbudget 0
+103710 snap -
+106710 snap sea.none
+108710 draw fx 0
+110210 snap -
+113210 snap sea.off
+115210 draw fx 1
+115220 fxcap 50
+116720 snap -
+119720 snap sea.cap50
+121720 fxcap 25
+123220 snap -
+126220 snap sea.cap25
+128220 fxcap 12
+129720 snap -
+132720 snap sea.cap12
+134720 fxcap 6
+136220 snap -
+139220 snap sea.cap6
+141220 fxcap 0
+141230 fxbudget 80
+142730 snap -
+145730 snap sea.budget80
+147730 fxbudget 40
+149230 snap -
+152230 snap sea.budget40
+154230 fxbudget 20
+155730 snap -
+158730 snap sea.budget20
+160730 fxbudget 0
+162230 snap -
+165230 snap sea.none2
+167230 draw fx 1
+167240 parts 1
+167250 traffic 1
+169250 quit
