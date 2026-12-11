@@ -3672,16 +3672,15 @@ bool MeterIm2D(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *verti
 
 void Im3DClip(const RxObjSpace3DVertex &vertex, const RwMatrix *ltm, float clip[4])
 {
-    const RwV3d *axes[3] = {ltm ? &ltm->right : NULL, ltm ? &ltm->up : NULL, ltm ? &ltm->at : NULL};
     float relative[3];
     const float input[3] = {vertex.objVertex.x, vertex.objVertex.y, vertex.objVertex.z};
     const float origin[3] = {mainContext.view.origin.x, mainContext.view.origin.y, mainContext.view.origin.z};
     for (int i = 0; i < 3; i++) {
         relative[i] = input[i] - origin[i];
-        if (ltm) {
-            const RwV3d &axis = *axes[i];
-            relative[i] = axis.x * input[0] + axis.y * input[1] + axis.z * input[2] + (&ltm->pos.x)[i] - origin[i];
-        }
+        // task-6.130: RenderWare row vectors: x right, y up, z at
+        if (ltm)
+            relative[i] = (&ltm->right.x)[i] * input[0] + (&ltm->up.x)[i] * input[1] + (&ltm->at.x)[i] * input[2] +
+                          (&ltm->pos.x)[i] - origin[i];
     }
     float view[3];
     for (int i = 0; i < 3; i++)
