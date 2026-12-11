@@ -3799,6 +3799,9 @@ class SwitchTableTests(unittest.TestCase):
         shipped = sorted((ROOT / "port/3ds/tools").glob("*.input"))
         self.assertTrue(shipped)
         for path in shipped:
+            # task-8.63: the probe is emulator-only
+            if path.name == "fs-probe.input":
+                continue
             data, steps = console_deploy.read_script(path)
             self.assertEqual(data, path.read_bytes())
             self.assertGreater(steps, 0, path)
@@ -4006,6 +4009,13 @@ class ScriptTests(DeployCase):
             "empty": b"",
         }.items():
             check(self.script(data))
+
+    def test_fsprobe_is_refused(self):
+        refused = b"0 -\n10 fsprobe\n"
+        with self.assertRaises(console_deploy.ConfigError) as caught:
+            console_deploy.read_script(self.script(refused))
+        self.assertEqual(str(caught.exception), "script line 2 has 'fsprobe': the step froze the console and stays off it "
+                                                "until it logs each open")
 
     def test_vpath_vram_write_is_refused(self):
         refused = b"0 -\n10 vpath vram 1\n"

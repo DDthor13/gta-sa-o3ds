@@ -4,8 +4,8 @@
 # standing, fsprobe opens one existing file until an open is refused
 # or 128 are held, closes them, and logs the count and the result
 # ('fs objects: probe held=N/128 result=...'). quit ends the run.
-# Use: console-deploy.py --script FILE, or emulator-run.py
-#      --hold-until 'clean exit' --input-script FILE.
+# Emulator only: the session tool refuses this step for the console.
+# Use: emulator-run.py --hold-until 'clean exit' --input-script FILE.
 0      -
 5000   fsprobe
 7000   quit

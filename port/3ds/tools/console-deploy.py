@@ -2541,6 +2541,9 @@ def read_script(path):
             continue
         if not low <= len(fields) <= high or (len(fields) > 6 and fields[1].lower() != b"burn"):
             raise ConfigError(f"script line {number} has {len(fields)} fields; ordinary steps take 2 to 6, burn takes 7")
+        if fields[1].lower() == b"fsprobe":
+            raise ConfigError(f"script line {number} has 'fsprobe': the step froze the console and stays off it "
+                              "until it logs each open")
         if len(fields) >= 4 and fields[1].lower() == b"vpath" and fields[2].lower() == b"vram" and fields[3] != b"0":
             argument = fields[3].decode("utf-8", "replace")
             raise ConfigError(f"script line {number} has 'vpath vram {argument}': the title maps VRAM read-only and "
