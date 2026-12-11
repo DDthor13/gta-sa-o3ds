@@ -160,6 +160,12 @@ target_compile_features(gpu_writer_3ds_test PRIVATE cxx_std_98)
 target_include_directories(gpu_writer_3ds_test PRIVATE ../source)
 add_test(NAME gpu_writer_3ds COMMAND gpu_writer_3ds_test)
 
+# task-8.65: far-pass record buffer, no 3DS types
+add_executable(far_records_3ds_test far_records_3ds.cpp)
+target_compile_features(far_records_3ds_test PRIVATE cxx_std_98)
+target_include_directories(far_records_3ds_test PRIVATE ../source)
+add_test(NAME far_records_3ds COMMAND far_records_3ds_test)
+
 add_executable(gamma_3ds_test gamma_3ds.cpp)
 target_compile_features(gamma_3ds_test PRIVATE cxx_std_98)
 target_include_directories(gamma_3ds_test PRIVATE ../source)

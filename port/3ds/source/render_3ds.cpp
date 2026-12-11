@@ -23,6 +23,7 @@
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "draw_passes_3ds.h"
+#include "far_records_3ds.h"
 #include "gamma_3ds.h"
 #include "gpu_release_3ds.h"
 #include "gpu_writer_3ds.h"
@@ -794,6 +795,118 @@ RenderContext mainContext = {
     true,
 };
 
+// task-8.65: far-record tags and break reasons
+enum FarRecordTag { FAR_RECORD_OBJECT, FAR_RECORD_LIGHTS, FAR_RECORD_DAY_NIGHT, FAR_RECORD_DRAW };
+enum FarBreakReason {
+    FAR_BREAK_PLAIN,
+    FAR_BREAK_PROGRAM,
+    FAR_BREAK_DIRECT,
+    FAR_BREAK_IM,
+    FAR_BREAK_PART,
+    FAR_BREAK_FULL,
+    FAR_BREAK_REASONS,
+};
+struct FarObjectRecord {
+    float model[3][3];
+    float translation[3];
+};
+struct FarLightsRecord {
+    PortWorldLights lights;
+    bool present;
+};
+struct FarVerifyStats {
+    unsigned frames;
+    unsigned recorded;
+    unsigned equal;
+    unsigned mismatch;
+    unsigned moved;
+    unsigned breaks[FAR_BREAK_REASONS];
+    unsigned long long records;
+    unsigned long long draws;
+    unsigned long long words;
+    unsigned long long replayTicks;
+};
+struct FarVerifyState {
+    bool enabled;
+    bool recording;
+    bool broken;
+    unsigned frame;
+    unsigned totalFrames;
+    unsigned mismatchLogs;
+    unsigned recordCount;
+    unsigned drawCount;
+    PortFarRecords records;
+    u32 *farBuffer;
+    u32 *writerBuffer;
+    u32 writerOffset;
+    u32 writerSize;
+    u32 *mainBuffer;
+    u32 mainOffset;
+    RenderContext start;
+    RenderContext context;
+    C3D_FVec startFloats[C3D_FVUNIF_COUNT];
+    C3D_IVec startInts[C3D_IVUNIF_COUNT];
+    C3D_FVec floats[C3D_FVUNIF_COUNT];
+    C3D_IVec ints[C3D_IVUNIF_COUNT];
+    u16 startBools;
+    u16 bools;
+    FarVerifyStats stats;
+};
+FarVerifyState farVerify;
+
+// task-8.65: stop recording for this frame
+void FarBreak(FarBreakReason reason)
+{
+    if (!farVerify.recording)
+        return;
+    farVerify.recording = false;
+    farVerify.broken = true;
+    farVerify.stats.breaks[reason]++;
+}
+
+// task-8.65: append one plain-data record
+template <typename T> void FarAppend(FarRecordTag tag, const T &data)
+{
+    if (!farVerify.recording)
+        return;
+    if (!PortFarRecordsAppend(farVerify.records, tag, &data, sizeof(data))) {
+        FarBreak(FAR_BREAK_FULL);
+        return;
+    }
+    farVerify.recordCount++;
+    farVerify.drawCount += tag == FAR_RECORD_DRAW;
+}
+
+// task-8.65: record composed object inputs
+void FarAppendObject(const float model[3][3], const float translation[3])
+{
+    if (!farVerify.recording)
+        return;
+    FarObjectRecord record;
+    memcpy(record.model, model, sizeof(record.model));
+    memcpy(record.translation, translation, sizeof(record.translation));
+    FarAppend(FAR_RECORD_OBJECT, record);
+}
+
+// task-8.65: allocate verify buffers once
+void StartFarVerify()
+{
+    farVerify.records.storage = (uint8_t *)malloc(192 * 1024);
+    farVerify.records.capacity = 192 * 1024;
+    farVerify.farBuffer = (u32 *)linearAlloc(64 * 1024 * sizeof(u32));
+    if (!farVerify.records.storage || !farVerify.farBuffer)
+        PortDiagFailure("far verify buffers", NULL, 0);
+}
+
+// task-8.65: release verify buffers once
+void StopFarVerify()
+{
+    free(farVerify.records.storage);
+    farVerify.records.storage = NULL;
+    linearFree(farVerify.farBuffer);
+    farVerify.farBuffer = NULL;
+}
+
 // Room for words, keeping the frame-end reserve
 bool DirectRoom(RenderContext &c, u32 words)
 {
@@ -1006,6 +1119,9 @@ void ExitDirect(RenderContext &c)
 {
     if (!c.direct.active)
         return;
+    // task-8.65: leaving direct breaks recording
+    if (c.main)
+        FarBreak(FAR_BREAK_DIRECT);
     c.direct.active = false;
     // As C3D_DrawElements: the target needs a flush
     if (c.direct.drawn)
@@ -2345,6 +2461,9 @@ void UseProgram(RenderContext &c, ShaderProgram program)
         UpdateIm2DProjection(c);
     if (program == c.activeProgram)
         return;
+    // task-8.65: program changes break recording
+    if (c.main)
+        FarBreak(FAR_BREAK_PROGRAM);
     // task-6.46: citro3d binds programs
     ExitDirect(c);
     if (program == PROGRAM_WORLD) {
@@ -2514,6 +2633,7 @@ bool InitializeGraphics()
     PortDiagScreenText(PORT_TEXT_WORLD, worldApart ? "apart shader" : "sets shader");
     // task-6.101: brightness, from the colour table
     PortGammaStart();
+    StartFarVerify();
     return true;
 }
 
@@ -2558,6 +2678,7 @@ void ShutdownGraphics()
     topTarget = NULL;
     DeleteFogRamp();
     DeleteWhiteTexture();
+    StopFarVerify();
     C3D_Fini();
     linearFree(transientBuffer);
     transientBuffer = NULL;
@@ -3336,6 +3457,9 @@ void FlushColourFilter(RenderContext &c)
 RwBool SubmitIndexed(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32 numVertices,
                      const RwImVertexIndex *indices, RwInt32 numIndices)
 {
+    // task-8.65: Im2D breaks recording
+    if (c.main)
+        FarBreak(FAR_BREAK_IM);
     CountType(im2dTypes, type);
     if (!frameActive || numVertices <= 0 || numIndices <= 0 || numVertices > MAX_VERTICES || numIndices > MAX_INDICES)
         return FALSE;
@@ -3372,6 +3496,9 @@ RwBool SubmitIndexed(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex 
 
 RwBool SubmitPrimitive(RenderContext &c, RwPrimitiveType type, RwIm2DVertex *vertices, RwInt32 numVertices)
 {
+    // task-8.65: Im2D breaks recording
+    if (c.main)
+        FarBreak(FAR_BREAK_IM);
     CountType(im2dTypes, type);
     if (!frameActive || numVertices <= 0 || numVertices > MAX_VERTICES)
         return FALSE;
@@ -4141,6 +4268,9 @@ namespace {
 // - first part starts the queue citro3d holds
 void SendPart(RenderContext &c, gxCmdQueue_s *queue)
 {
+    // task-8.65: submitted parts break recording
+    if (c.main)
+        FarBreak(FAR_BREAK_PART);
     unsigned long long start = PortCountersNow();
     // Direct draws: the split flushes the framebuffer
     // - direct writes follow gpuCmdBuf: path stays
@@ -4169,6 +4299,9 @@ void SendPart(RenderContext &c, gxCmdQueue_s *queue)
 // - not with a filter quad pending: it would split
 void PortRenderPartPoint()
 {
+    // task-8.65: recorded ranges never split
+    if (farVerify.recording)
+        return;
     if (!parts.frame || !frameActive || mainContext.frameStats.draws < parts.nextDraws || parts.count >= PARTS_MAX ||
         mainContext.colourFilter.pending)
         return;
@@ -4224,6 +4357,8 @@ void PortRenderSetObject(const RwMatrix *ltm)
         translation[1] += ltm->pos.y;
         translation[2] += ltm->pos.z;
     }
+    // task-8.65: record the object inputs
+    FarAppendObject(model, translation);
     SetObjectMatrix(mainContext, model, translation);
 }
 
@@ -4236,6 +4371,8 @@ void PortRenderSetWheelSet(const RwMatrix *const *ltms, int count)
     // if (count < 1 || count > PORT_MAX_WHEEL_SET || wheelRowsUniform < 0)
     if (count < 1 || count > PORT_MAX_WHEEL_SET || !PortRenderWheelSetsReady())
         return;
+    // task-8.65: wheel uniforms break recording
+    FarBreak(FAR_BREAK_PLAIN);
     C3D_FVec rows[PORT_MAX_WHEEL_SET * 7];
     for (int k = 0; k < count; k++) {
         const RwMatrix *ltm = ltms[k];
@@ -4323,6 +4460,8 @@ void PortRenderSetCameraRelative()
 {
     static const float model[3][3] = {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}};
     static const float translation[3] = {0.0f, 0.0f, 0.0f};
+    // task-8.65: record camera-relative object inputs
+    FarAppendObject(model, translation);
     SetObjectMatrix(mainContext, model, translation);
 }
 
@@ -4363,6 +4502,14 @@ void PortRenderSetLights(const PortWorldLights *lights)
 {
     if (RENDER_DEBUG && lights)
         mainContext.debugLights = *lights;
+    // task-8.65: record the light inputs
+    if (farVerify.recording) {
+        FarLightsRecord record;
+        record.present = lights != NULL;
+        if (lights)
+            record.lights = *lights;
+        FarAppend(FAR_RECORD_LIGHTS, record);
+    }
     SetWorldLights(mainContext, lights);
 }
 
@@ -4374,6 +4521,8 @@ void SetDayNight(RenderContext &c, RwReal balance)
 
 void PortRenderSetDayNight(RwReal balance)
 {
+    // task-8.65: record the day-night input
+    FarAppend(FAR_RECORD_DAY_NIGHT, balance);
     SetDayNight(mainContext, balance);
 }
 
@@ -4808,7 +4957,177 @@ bool WriteDraw(RenderContext &c, const ResolvedDraw &draw)
     return WriteDirect(c, draw.mesh, draw.geometry);
 }
 
+// task-8.65: check all vertex-path defaults
+bool DefaultVertexPath()
+{
+    return vpath.attributes == VERTEX_PATH_START.attributes && vpath.fields == VERTEX_PATH_START.fields &&
+           vpath.pack == VERTEX_PATH_START.pack && vpath.vram == VERTEX_PATH_START.vram &&
+           vpath.indexBits == VERTEX_PATH_START.indexBits && vpath.lists == VERTEX_PATH_START.lists &&
+           vpath.cull == VERTEX_PATH_START.cull && vpath.clip == VERTEX_PATH_START.clip &&
+           vpath.percent == VERTEX_PATH_START.percent;
+}
+
+// task-8.65: reset the independent replay context
+void ResetFarContext()
+{
+    farVerify.context = farVerify.start;
+    farVerify.writerBuffer = farVerify.farBuffer;
+    farVerify.writerOffset = 0;
+    farVerify.writerSize = 64 * 1024;
+    farVerify.context.writer.buffer = &farVerify.writerBuffer;
+    farVerify.context.writer.offset = &farVerify.writerOffset;
+    farVerify.context.writer.size = &farVerify.writerSize;
+    farVerify.context.writer.reserve = GX_RESERVED_WORDS;
+    memcpy(farVerify.floats, farVerify.startFloats, sizeof(farVerify.floats));
+    memcpy(farVerify.ints, farVerify.startInts, sizeof(farVerify.ints));
+    farVerify.bools = farVerify.startBools;
+    farVerify.context.floatUniforms = farVerify.floats;
+    farVerify.context.intUniforms = farVerify.ints;
+    farVerify.context.boolUniforms = &farVerify.bools;
+    farVerify.context.main = false;
+}
+
+// task-8.65: replay records without outside state
+void ReplayFarRecords(RenderContext &c, const PortFarRecords &records, u32 stopWord, int *stopRecord)
+{
+    size_t cursor = 0;
+    uint32_t tag, bytes;
+    const void *data;
+    int index = 0;
+    *stopRecord = -1;
+    while (PortFarRecordsRead(records, &cursor, &tag, &data, &bytes)) {
+        if (tag == FAR_RECORD_OBJECT && bytes == sizeof(FarObjectRecord)) {
+            const FarObjectRecord *object = (const FarObjectRecord *)data;
+            SetObjectMatrix(c, object->model, object->translation);
+        } else if (tag == FAR_RECORD_LIGHTS && bytes == sizeof(FarLightsRecord)) {
+            const FarLightsRecord *lights = (const FarLightsRecord *)data;
+            SetWorldLights(c, lights->present ? &lights->lights : NULL);
+        } else if (tag == FAR_RECORD_DAY_NIGHT && bytes == sizeof(RwReal)) {
+            SetDayNight(c, *(const RwReal *)data);
+        } else if (tag == FAR_RECORD_DRAW && bytes == sizeof(ResolvedDraw)) {
+            WriteDraw(c, *(const ResolvedDraw *)data);
+        }
+        if (*c.writer.offset > stopWord) {
+            *stopRecord = index;
+            return;
+        }
+        index++;
+    }
+}
+
+// task-8.65: report and reset verify totals
+void ReportFarVerify()
+{
+    FarVerifyStats &stats = farVerify.stats;
+    unsigned recorded = stats.recorded;
+    unsigned long long records = recorded ? stats.records / recorded : 0;
+    unsigned long long draws = recorded ? stats.draws / recorded : 0;
+    unsigned long long words = recorded ? stats.words / recorded : 0;
+    unsigned long long replay = recorded ? stats.replayTicks * 1000000ULL / SYSCLOCK_ARM11 / recorded : 0;
+    unsigned breaks = 0;
+    for (int reason = 0; reason < FAR_BREAK_REASONS; reason++)
+        breaks += stats.breaks[reason];
+    char detail[256];
+    snprintf(detail, sizeof(detail),
+             "frames=%u recorded=%u records=%lu draws=%lu words=%lu equal=%u mismatch=%u moved=%u breaks=%u "
+             "(plain=%u program=%u direct=%u im=%u part=%u full=%u) replay=%luus",
+             stats.frames, stats.recorded, (unsigned long)records, (unsigned long)draws, (unsigned long)words,
+             stats.equal, stats.mismatch, stats.moved, breaks, stats.breaks[FAR_BREAK_PLAIN],
+             stats.breaks[FAR_BREAK_PROGRAM], stats.breaks[FAR_BREAK_DIRECT], stats.breaks[FAR_BREAK_IM],
+             stats.breaks[FAR_BREAK_PART], stats.breaks[FAR_BREAK_FULL], (unsigned long)replay);
+    PortDiagEvent("far verify", detail);
+    memset(&stats, 0, sizeof(stats));
+}
+
 }  // namespace
+
+// task-8.65: switch far verification on or off
+void PortRenderSetFarVerify(bool enabled)
+{
+    farVerify.enabled = enabled;
+    farVerify.recording = false;
+    farVerify.broken = false;
+    farVerify.totalFrames = 0;
+    memset(&farVerify.stats, 0, sizeof(farVerify.stats));
+}
+
+// task-8.65: snapshot an eligible far pass
+void PortRenderFarBegin()
+{
+    farVerify.recording = false;
+    farVerify.broken = false;
+    if (!farVerify.enabled)
+        return;
+    farVerify.frame = farVerify.totalFrames++;
+    farVerify.stats.frames++;
+    if (!mainContext.direct.frame || !mainContext.direct.active || compare.pending || !PortDrawPassOn(PORT_PASS_FAR) ||
+        !DefaultVertexPath() || !farVerify.records.storage || !farVerify.farBuffer)
+        return;
+    farVerify.recording = true;
+    farVerify.recordCount = 0;
+    farVerify.drawCount = 0;
+    PortFarRecordsReset(farVerify.records);
+    farVerify.start = mainContext;
+    memcpy(farVerify.startFloats, mainContext.floatUniforms, sizeof(farVerify.startFloats));
+    memcpy(farVerify.startInts, mainContext.intUniforms, sizeof(farVerify.startInts));
+    farVerify.startBools = *mainContext.boolUniforms;
+    farVerify.mainBuffer = *mainContext.writer.buffer;
+    farVerify.mainOffset = *mainContext.writer.offset;
+}
+
+// task-8.65: replay and compare one far pass
+void PortRenderFarEnd()
+{
+    if (farVerify.enabled && farVerify.recording && !farVerify.broken) {
+        ResetFarContext();
+        unsigned long long started = PortCountersNow();
+        int ignored;
+        ReplayFarRecords(farVerify.context, farVerify.records, 0xffffffffu, &ignored);
+        unsigned long long replayTicks = PortCountersNow() - started;
+        u32 farWords = farVerify.writerOffset;
+        farVerify.stats.recorded++;
+        farVerify.stats.records += farVerify.recordCount;
+        farVerify.stats.draws += farVerify.drawCount;
+        farVerify.stats.words += farWords;
+        farVerify.stats.replayTicks += replayTicks;
+        farVerify.recording = false;
+        if (*mainContext.writer.buffer != farVerify.mainBuffer) {
+            farVerify.stats.moved++;
+        } else {
+            u32 mainOffset = *mainContext.writer.offset;
+            u32 mainWords = mainOffset >= farVerify.mainOffset ? mainOffset - farVerify.mainOffset : 0;
+            u32 common = farWords < mainWords ? farWords : mainWords;
+            u32 word = 0;
+            while (word < common && farVerify.farBuffer[word] == farVerify.mainBuffer[farVerify.mainOffset + word])
+                word++;
+            if (word == common && farWords == mainWords) {
+                farVerify.stats.equal++;
+            } else {
+                farVerify.stats.mismatch++;
+                if (farVerify.mismatchLogs < 8) {
+                    farVerify.mismatchLogs++;
+                    int record = -1;
+                    if (word < farWords) {
+                        ResetFarContext();
+                        ReplayFarRecords(farVerify.context, farVerify.records, word, &record);
+                    }
+                    u32 farWord = word < farWords ? farVerify.farBuffer[word] : 0;
+                    u32 mainWord = word < mainWords ? farVerify.mainBuffer[farVerify.mainOffset + word] : 0;
+                    char detail[160];
+                    snprintf(detail, sizeof(detail),
+                             "frame=%u record=%d word=%lu far=%08lx main=%08lx words=%lu/%lu", farVerify.frame,
+                             record, (unsigned long)word, (unsigned long)farWord, (unsigned long)mainWord,
+                             (unsigned long)farWords, (unsigned long)mainWords);
+                    PortDiagEvent("far verify mismatch", detail);
+                }
+            }
+        }
+    } else {
+        farVerify.recording = false;
+    }
+    if (farVerify.enabled && farVerify.stats.frames >= 300)
+        ReportFarVerify();
+}
 
 void PortRenderSetPass(const PortRenderPass *pass)
 {
@@ -4888,6 +5207,14 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     }
     // task-8.65: plain draws resolve then write
     ResolvedDraw resolved = ResolveDraw(mainContext, mesh, texture, grass);
+    if (farVerify.recording) {
+        if (mesh.drawClass == PORT_DRAW_IM3D)
+            FarBreak(FAR_BREAK_IM);
+        else if (!resolved.plain)
+            FarBreak(FAR_BREAK_PLAIN);
+        else
+            FarAppend(FAR_RECORD_DRAW, resolved);
+    }
     if (resolved.plain) {
         if (timing)
             stage = PortCountersStage(PORT_STAGE_LOOKUP, stage);

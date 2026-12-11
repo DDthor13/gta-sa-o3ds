@@ -51,6 +51,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_COMMAND_PARTS,
     // task-8.64: cmdsum 0|1: command-word checksum
     PORT3DS_SCRIPT_COMMAND_CHECKSUM,
+    // task-8.65: farverify 0|1: replay comparison
+    PORT3DS_SCRIPT_FAR_VERIFY,
     // task-6.100: steps of the GPU cost session
     // draw PASS 0|1: far, alpha, grass, fx, fog, fogtex, blend
     // - args: the PortDrawPass, then on
