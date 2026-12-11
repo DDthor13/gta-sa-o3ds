@@ -150,6 +150,7 @@ bool PortTestPartsCompareRequested();
 void PortRenderSetCommandParts(bool enabled);
 void PortRenderSetCommandChecksum(bool enabled);
 void PortRenderSetFarVerify(bool enabled);
+void PortRenderSetFarList(int mode);
 void PortRenderCompareParts(bool enabled);
 // task-6.106: parts at the points after the entities
 void PortRenderSetPartTail(bool enabled);
@@ -1296,6 +1297,11 @@ void TestInputCommandUpdate()
         case PORT3DS_SCRIPT_FAR_VERIFY:
             PortRenderSetFarVerify(step.args[0] != 0);
             snprintf(detail, sizeof(detail), "farverify %d", step.args[0]);
+            PortDiagEvent("test input", detail);
+            break;
+        case PORT3DS_SCRIPT_FAR_LIST:
+            PortRenderSetFarList(step.args[0]);
+            snprintf(detail, sizeof(detail), "farlist %d", step.args[0]);
             PortDiagEvent("test input", detail);
             break;
         case PORT3DS_SCRIPT_PART_TAIL:

@@ -424,6 +424,8 @@ struct DirectState {
     bool lost;
     // task-6.126: the GPU's world component layout
     bool four;
+    // task-8.65: component layout is known
+    bool componentsValid;
     // Buffer registers hold the world layout
     bool bufferValid;
     const void *vertexBuffer;
@@ -841,10 +843,24 @@ struct FarVerifyStats {
     unsigned long long words;
     unsigned long long replayTicks;
 };
+// task-8.65: recorded-list report totals
+struct FarListStats {
+    unsigned frames;
+    unsigned listed;
+    unsigned breaks;
+    unsigned long long draws;
+    unsigned long long words;
+    unsigned long long replayTicks;
+    unsigned long long waitTicks;
+};
 struct FarVerifyState {
     bool enabled;
     bool recording;
     bool broken;
+    // task-8.65: this pass uses the list
+    bool listActive;
+    unsigned listMode;
+    unsigned wordReserve;
     unsigned frame;
     unsigned totalFrames;
     unsigned mismatchLogs;
@@ -866,8 +882,12 @@ struct FarVerifyState {
     u16 startBools;
     u16 bools;
     FarVerifyStats stats;
+    FarListStats listStats;
 };
 FarVerifyState farVerify;
+
+// task-8.65: send records before a break
+void FlushFarList();
 
 // task-8.65: stop recording for this frame
 void FarBreak(FarBreakReason reason)
@@ -877,6 +897,10 @@ void FarBreak(FarBreakReason reason)
     farVerify.recording = false;
     farVerify.broken = true;
     farVerify.stats.breaks[reason]++;
+    if (farVerify.listMode) {
+        farVerify.listStats.breaks++;
+        FlushFarList();
+    }
 }
 
 // task-8.65: append one plain-data record
@@ -1131,6 +1155,7 @@ void EnterDirect(RenderContext &c)
     C3Di_UpdateContext();
     // task-6.126: citro3d installed five components
     c.direct.four = false;
+    c.direct.componentsValid = true;
     // task-8.64: citro3d finished moving the position
     PortGpuOpen(c.writer);
     c.direct.active = true;
@@ -1455,7 +1480,9 @@ bool WriteDirect(RenderContext &c, const PortWorldMesh &mesh, const DirectGeomet
     //     PortCountersChange(PORT_CHANGE_BUFFER);
     // }
     // task-6.126: formats, fixed normal and buffer layout
-    if (geometry.four != c.direct.four)
+    // task-8.65: superseded
+    // if (geometry.four != c.direct.four)
+    if (!c.direct.componentsValid || geometry.four != c.direct.four)
         WriteDirectComponents(c, geometry.four);
     if (!c.direct.bufferValid) {
         u32 buffers[36] = {0};
@@ -2310,6 +2337,21 @@ void InvalidateNativeState(RenderContext &c)
     c.native.bufferValid = false;
 }
 
+// task-8.65: forget all replayed GPU state
+void InvalidateFarState(RenderContext &c)
+{
+    InvalidateNativeState(c);
+    c.direct.stageValid = 0;
+    c.direct.bufferValid = false;
+    c.direct.componentsValid = false;
+    c.direct.boolsPending = true;
+    c.direct.cachePending = true;
+    c.direct.units = 0xff;
+    c.objectValid = false;
+    c.passUniforms = true;
+    C3D_BoolUnifsDirty[GPU_VERTEX_SHADER] = true;
+}
+
 // Untextured draws sample this white texture
 bool CreateWhiteTexture()
 {
@@ -2434,6 +2476,7 @@ void WriteDirectComponents(RenderContext &c, bool four)
     PortWorldComponentLayout(four, &buffer[0], &buffer[1]);
     EmitWrites(c, GPUREG_ATTRIBBUFFER0_CONFIG1, true, buffer, 2);
     c.direct.four = four;
+    c.direct.componentsValid = true;
     c.direct.bufferStride = sizeof(PortWorldVertex);
 }
 
@@ -5088,6 +5131,34 @@ bool WriteDraw(RenderContext &c, const PortWorldMesh &mesh, const ResolvedDraw &
     return WriteDirect(c, mesh, draw.geometry);
 }
 
+// task-8.65: account for an unwritten draw
+bool AccountListedDraw(RenderContext &c, const PortWorldMesh &mesh, const ResolvedDraw &draw)
+{
+    if (draw.geometry.indexAddress < BUFFER_BASE)
+        return false;
+    RecordDebugDraw(c, mesh, draw.lit, draw.textureAlpha, draw.textured);
+    c.native.cullMode = draw.cull;
+    c.submitted.primitive = draw.geometry.primitive;
+    c.submitted.indices = draw.geometry.drawn;
+    c.submitted.repeats = draw.geometry.repeats;
+    c.pathFigures.draws += draw.geometry.repeats;
+    c.pathFigures.vertices += mesh.numVertices;
+    c.pathFigures.fetched += (unsigned long long)mesh.numVertices * draw.geometry.fetchedBytes;
+    c.pathFigures.footprint += (unsigned long long)mesh.numVertices * draw.geometry.stride;
+    c.pathFigures.indices +=
+        (unsigned long long)draw.geometry.drawn * draw.geometry.repeats * (draw.geometry.narrow ? 1 : 2);
+    c.pathFigures.arenaDraws += draw.geometry.indices != mesh.indices;
+    if (draw.geometry.four) {
+        c.components.fourDraws++;
+        c.components.fourVertices += mesh.numVertices;
+    } else {
+        c.components.fiveDraws++;
+        c.components.fiveVertices += mesh.numVertices;
+    }
+    PortCountersDirectDraw();
+    return true;
+}
+
 // task-8.65: check all vertex-path defaults
 bool DefaultVertexPath()
 {
@@ -5150,10 +5221,74 @@ void ReplayFarRecords(RenderContext &c, const PortFarRecords &records, u32 stopW
     }
 }
 
+// task-8.65: finalize like GPUCMD_Split
+void CloseFarList()
+{
+    Emit(farVerify.context, GPUREG_FINALIZE, 0xF, 0x12345678);
+    if (PortGpuWords(farVerify.context.writer) & 3)
+        Emit(farVerify.context, GPUREG_FINALIZE, 0xF, 0x12345678);
+    PortGpuCommit(farVerify.context.writer);
+}
+
+// task-8.65: queue the closed far part
+void QueueFarList()
+{
+    u32 words = PortGpuWords(farVerify.context.writer);
+    GX_ProcessCommandList(farVerify.farBuffer, words * sizeof(u32), GX_CMDLIST_FLUSH);
+    parts.count++;
+    farVerify.listStats.words += farVerify.broken ? 0 : words;
+}
+
+// task-8.65: replay and send this pass
+void FlushFarList()
+{
+    if (!farVerify.listActive)
+        return;
+    farVerify.listActive = false;
+    farVerify.recording = false;
+    SendPart(mainContext, &__C3D_Context.gxQueue);
+    ResetFarContext();
+    unsigned long long started = PortCountersNow();
+    int ignored;
+    ReplayFarRecords(farVerify.context, farVerify.records, 0xffffffffu, &ignored);
+    farVerify.listStats.replayTicks += PortCountersNow() - started;
+    CloseFarList();
+    QueueFarList();
+    if (!farVerify.broken) {
+        farVerify.listStats.listed++;
+        farVerify.listStats.draws += farVerify.drawCount;
+    }
+    InvalidateFarState(mainContext);
+}
+
+// task-8.65: report and reset list totals
+void ReportFarList()
+{
+    FarListStats &stats = farVerify.listStats;
+    unsigned long long draws = stats.listed ? stats.draws / stats.listed : 0;
+    unsigned long long words = stats.listed ? stats.words / stats.listed : 0;
+    unsigned long long replay = stats.frames ? stats.replayTicks * 1000000ULL / SYSCLOCK_ARM11 / stats.frames : 0;
+    unsigned long long wait = stats.frames ? stats.waitTicks * 1000000ULL / SYSCLOCK_ARM11 / stats.frames : 0;
+    char detail[192];
+    snprintf(detail, sizeof(detail), "frames=%u listed=%u draws=%lu words=%lu breaks=%u replay=%luus wait=%luus",
+             stats.frames, stats.listed, (unsigned long)draws, (unsigned long)words, stats.breaks,
+             (unsigned long)replay, (unsigned long)wait);
+    PortDiagEvent("far list", detail);
+    memset(&stats, 0, sizeof(stats));
+}
+
 // task-8.65: report and reset verify totals
 void ReportFarVerify()
 {
     FarVerifyStats &stats = farVerify.stats;
+    // task-8.65: listed passes have no comparison
+    if (farVerify.listMode) {
+        char detail[64];
+        snprintf(detail, sizeof(detail), "comparison=off farlist=%u", farVerify.listMode);
+        PortDiagEvent("far verify", detail);
+        memset(&stats, 0, sizeof(stats));
+        return;
+    }
     unsigned recorded = stats.recorded;
     unsigned long long records = recorded ? stats.records / recorded : 0;
     unsigned long long draws = recorded ? stats.draws / recorded : 0;
@@ -5186,21 +5321,43 @@ void PortRenderSetFarVerify(bool enabled)
     memset(&farVerify.stats, 0, sizeof(farVerify.stats));
 }
 
+// task-8.65: switch recorded drawing mode
+void PortRenderSetFarList(int mode)
+{
+    farVerify.listMode = (unsigned)mode;
+    farVerify.recording = false;
+    farVerify.listActive = false;
+    memset(&farVerify.listStats, 0, sizeof(farVerify.listStats));
+}
+
 // task-8.65: snapshot an eligible far pass
 void PortRenderFarBegin()
 {
     farVerify.recording = false;
     farVerify.broken = false;
-    if (!farVerify.enabled)
+    farVerify.listActive = false;
+    if (farVerify.enabled) {
+        farVerify.frame = farVerify.totalFrames++;
+        farVerify.stats.frames++;
+    }
+    if (farVerify.listMode)
+        farVerify.listStats.frames++;
+    if (!farVerify.enabled && !farVerify.listMode)
         return;
-    farVerify.frame = farVerify.totalFrames++;
-    farVerify.stats.frames++;
     if (!mainContext.direct.frame || !mainContext.direct.active || compare.pending || !PortDrawPassOn(PORT_PASS_FAR) ||
         !DefaultVertexPath() || !farVerify.records.storage || !farVerify.farBuffer)
         return;
+    // task-8.65: reserve two more queue entries
+    if (farVerify.listMode) {
+        gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
+        if (queue->numEntries + PARTS_QUEUE_RESERVE + 2 > queue->maxEntries)
+            return;
+    }
     farVerify.recording = true;
+    farVerify.listActive = farVerify.listMode != 0;
     farVerify.recordCount = 0;
     farVerify.drawCount = 0;
+    farVerify.wordReserve = 0;
     PortFarRecordsReset(farVerify.records);
     farVerify.start = mainContext;
     memcpy(farVerify.startFloats, mainContext.floatUniforms, sizeof(farVerify.startFloats));
@@ -5213,7 +5370,11 @@ void PortRenderFarBegin()
 // task-8.65: replay and compare one far pass
 void PortRenderFarEnd()
 {
-    if (farVerify.enabled && farVerify.recording && !farVerify.broken) {
+    // task-8.65: listed replay replaces comparison
+    if (farVerify.listMode) {
+        FlushFarList();
+        farVerify.recording = false;
+    } else if (farVerify.enabled && farVerify.recording && !farVerify.broken) {
         ResetFarContext();
         unsigned long long started = PortCountersNow();
         int ignored;
@@ -5260,6 +5421,8 @@ void PortRenderFarEnd()
     } else {
         farVerify.recording = false;
     }
+    if (farVerify.listMode && farVerify.listStats.frames >= 300)
+        ReportFarList();
     if (farVerify.enabled && farVerify.stats.frames >= 300)
         ReportFarVerify();
 }
@@ -5343,20 +5506,29 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     // task-8.65: plain draws resolve then write
     ResolvedDraw resolved;
     ResolveDraw(mainContext, mesh, texture, grass, resolved);
+    bool listed = false;
     if (farVerify.recording) {
         if (mesh.drawClass == PORT_DRAW_IM3D)
             FarBreak(FAR_BREAK_IM);
         else if (!resolved.plain)
             FarBreak(FAR_BREAK_PLAIN);
+        else if (farVerify.listMode &&
+                 farVerify.wordReserve + GX_WORDS_PER_WORLD_DRAW > 64 * 1024 - GX_RESERVED_WORDS)
+            FarBreak(FAR_BREAK_FULL);
         else {
             FarDrawRecord record = {mesh, mainContext.state, resolved};
             FarAppend(FAR_RECORD_DRAW, record);
+            listed = farVerify.listMode && farVerify.recording;
+            if (listed)
+                farVerify.wordReserve += GX_WORDS_PER_WORLD_DRAW;
         }
     }
     if (resolved.plain) {
         if (timing)
             stage = PortCountersStage(PORT_STAGE_LOOKUP, stage);
-        bool drawn = WriteDraw(mainContext, mesh, resolved);
+        // task-8.65: superseded
+        // bool drawn = WriteDraw(mainContext, mesh, resolved);
+        bool drawn = listed ? AccountListedDraw(mainContext, mesh, resolved) : WriteDraw(mainContext, mesh, resolved);
         PortVisibilityCull(mainContext.native.cullMode != GPU_CULL_NONE);
         if (timing) {
             stage = PortCountersStage(PORT_STAGE_STATE, stage);
@@ -5369,8 +5541,10 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         }
         if (timing) {
             PortCountersStage(PORT_STAGE_SUBMIT, stage);
-            PortCountersDrawCommands(*mainContext.writer.buffer + commandStart,
-                                     PortGpuWords(mainContext.writer) - commandStart);
+            // task-8.65: listed words have no main range
+            if (!listed)
+                PortCountersDrawCommands(*mainContext.writer.buffer + commandStart,
+                                         PortGpuWords(mainContext.writer) - commandStart);
         }
         if (mesh.drawClass == PORT_DRAW_IM3D || mesh.drawClass == PORT_DRAW_SECTOR)
             PortVisibilityModelTriangles(mesh.primitive == GPU_TRIANGLES ? (int)mesh.numIndices / 3
