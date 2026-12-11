@@ -3,6 +3,7 @@
 
 struct PortFxFillTotals
 {
+    unsigned frames;
     unsigned particles;
     float screens;
     float largest;

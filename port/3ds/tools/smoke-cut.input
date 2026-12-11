@@ -1,34 +1,88 @@
-# Burning aircraft in level flight; the particle cuts one after another.
-# Windows: none, cap 50 25 12 6 percent, budget 8 4 2 screens.
+# Test input script: the particle cuts behind a burning aircraft.
+# Console session: one start, no switch file.
+# Use: emulator-run.py --until-control --hold 220 --input-script FILE
+#      --capture-on 'test input: snap: \S+\.\S+ '
+# A Dodo burns in level flight, heading west over the sea. Two
+# passes of ten windows: the list sent in parts (cut.NAME, the
+# frame rate the player gets), then whole (whole.NAME, the
+# graphics time). Windows: none, off (no effects pass, the floor),
+# cap 50 25 12 6 percent of the screen, budget 8 4 2 screens a
+# frame, none2 (no cut again: the drift over the pass).
+# Each window: its steps, 1.5 s, snap -, 3 s, snap LABEL, 2 s.
 0      -
 5      traffic 0
 10     weather 1
 20     time 12:00
 30     burn 2800 -2950 150 90 40
-6030   snap -
-9030   snap cut.none
-11030  fxcap 50
-12530  snap -
-15530  snap cut.cap50
-17530  fxcap 25
-19030  snap -
-22030  snap cut.cap25
-24030  fxcap 12
-25530  snap -
-28530  snap cut.cap12
-30530  fxcap 6
-32030  snap -
-35030  snap cut.cap6
-37030  fxcap 0
-37040  fxbudget 80
-38540  snap -
-41540  snap cut.budget80
-43540  fxbudget 40
-45040  snap -
-48040  snap cut.budget40
-50040  fxbudget 20
-51540  snap -
-54540  snap cut.budget20
-56540  fxbudget 0
-56550  traffic 1
-58550  quit
+4530   draw fx 1
+4540   fxcap 0
+4550   fxbudget 0
+6050   snap -
+9050   snap cut.none
+11050  draw fx 0
+12550  snap -
+15550  snap cut.off
+17550  draw fx 1
+17560  fxcap 50
+19060  snap -
+22060  snap cut.cap50
+24060  fxcap 25
+25560  snap -
+28560  snap cut.cap25
+30560  fxcap 12
+32060  snap -
+35060  snap cut.cap12
+37060  fxcap 6
+38560  snap -
+41560  snap cut.cap6
+43560  fxcap 0
+43570  fxbudget 80
+45070  snap -
+48070  snap cut.budget80
+50070  fxbudget 40
+51570  snap -
+54570  snap cut.budget40
+56570  fxbudget 20
+58070  snap -
+61070  snap cut.budget20
+63070  fxbudget 0
+64570  snap -
+67570  snap cut.none2
+69570  parts 0
+69580  draw fx 1
+69590  fxcap 0
+69600  fxbudget 0
+71100  snap -
+74100  snap whole.none
+76100  draw fx 0
+77600  snap -
+80600  snap whole.off
+82600  draw fx 1
+82610  fxcap 50
+84110  snap -
+87110  snap whole.cap50
+89110  fxcap 25
+90610  snap -
+93610  snap whole.cap25
+95610  fxcap 12
+97110  snap -
+100110 snap whole.cap12
+102110 fxcap 6
+103610 snap -
+106610 snap whole.cap6
+108610 fxcap 0
+108620 fxbudget 80
+110120 snap -
+113120 snap whole.budget80
+115120 fxbudget 40
+116620 snap -
+119620 snap whole.budget40
+121620 fxbudget 20
+123120 snap -
+126120 snap whole.budget20
+128120 fxbudget 0
+129620 snap -
+132620 snap whole.none2
+134620 parts 1
+134630 traffic 1
+136630 quit

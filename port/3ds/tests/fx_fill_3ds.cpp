@@ -40,6 +40,8 @@ static void ResetFill()
 static void CheckWindowTotals()
 {
     ResetFill();
+    PortFxFillBeginFrame();
+    PortFxFillBeginFrame();
     CHECK(PortFxFillTake(0.5f));
     CHECK(PortFxFillTake(0.25f));
     CHECK(PortFxFillTake(1.0f));
@@ -47,6 +49,7 @@ static void CheckWindowTotals()
 
     PortFxFillTotals totals;
     PortFxFillWindow(&totals);
+    CHECK(totals.frames == 2);
     CHECK(totals.particles == 4);
     CHECK(Near(totals.screens, 1.76f));
     CHECK(totals.largest == 1.0f);
@@ -58,6 +61,7 @@ static void CheckWindowTotals()
     CHECK(totals.sizeParticles[3] == 2 && Near(totals.sizeScreens[3], 1.5f));
 
     PortFxFillWindow(&totals);
+    CHECK(totals.frames == 0);
     CHECK(totals.particles == 0 && totals.screens == 0.0f && totals.largest == 0.0f);
     CHECK(totals.drawnParticles == 0 && totals.drawnScreens == 0.0f);
     for (int i = 0; i < 4; i++)

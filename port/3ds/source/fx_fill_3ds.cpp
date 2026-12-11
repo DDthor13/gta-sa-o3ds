@@ -38,6 +38,7 @@ void PortFxFillSetBudget(int tenths)
 
 void PortFxFillBeginFrame()
 {
+    fxTotals.frames++;
     fxFrameDrawn = 0.0f;
 }
 

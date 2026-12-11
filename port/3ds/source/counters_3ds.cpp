@@ -1186,13 +1186,15 @@ void WriteVisibility(const Totals &t, const char *label = NULL)
     // task-6.119: particle count and screen fill
     PortFxFillTotals fx;
     PortFxFillWindow(&fx);
-    float frames = t.frames ? (float)t.frames : 1.0f;
+    // task-6.119: superseded
+    // float frames = t.frames ? (float)t.frames : 1.0f;
+    float frames = fx.frames ? (float)fx.frames : 1.0f;
     char fill[320];
     size_t fillStart = label ? (size_t)snprintf(fill, sizeof(fill), "label=%s ", label) : 0;
     snprintf(fill + fillStart, sizeof(fill) - fillStart,
-             "particles=%.2f screens=%.2f largest=%.2f drawn=%.2f screens_drawn=%.2f "
+             "frames=%u particles=%.2f screens=%.2f largest=%.2f drawn=%.2f screens_drawn=%.2f "
              "small=%.2f/%.2f mid=%.2f/%.2f large=%.2f/%.2f huge=%.2f/%.2f",
-             fx.particles / frames, fx.screens / frames, fx.largest, fx.drawnParticles / frames,
+             fx.frames, fx.particles / frames, fx.screens / frames, fx.largest, fx.drawnParticles / frames,
              fx.drawnScreens / frames, fx.sizeParticles[0] / frames, fx.sizeScreens[0] / frames,
              fx.sizeParticles[1] / frames, fx.sizeScreens[1] / frames, fx.sizeParticles[2] / frames,
              fx.sizeScreens[2] / frames, fx.sizeParticles[3] / frames, fx.sizeScreens[3] / frames);
