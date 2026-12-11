@@ -5,7 +5,8 @@
 # 6 s after a warp, 4 s after a turn, then four 5 s snaps in the
 # order parts on, off, off, on (PLACE.HEADING.on1, off1, off2, on2).
 # Ends with quit, 126 s after player control.
-0      -
+0 name parts
+1      -
 10     weather 1
 20     time 12:00
 30     warp 2267 -1171 0

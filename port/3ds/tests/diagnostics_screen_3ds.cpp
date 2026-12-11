@@ -393,10 +393,25 @@ void CheckHeader()
     CHECK(ColorOf(0, "250") == WHITE && ColorOf(0, "16.5") == WHITE);
     CHECK(background[0][4] == HEAD_BAD_BACK && background[0][14] == HEAD_BACK);
     CHECK(ColorOf(0, "21.5") == RGB565(255, 220, 0));
+    // task-8.67: the name sits before the status
+    PortDiagScreenTestName("vfields", false);
+    CHECK(RowIs(0, HeaderRow("FPS 16.5  10s 21.5  MAX 250 ms vfields", "OK")));
+    CHECK(ColorOf(0, "vfields") == RGB565(255, 220, 0));
+    PortDiagScreenTestName("vfields", true);
+    CHECK(ColorOf(0, "vfields") == HEAD_GOOD);
+    PortDiagScreenTestName(NULL, false);
+    CHECK(RowIs(0, HeaderRow("FPS 16.5  10s 21.5  MAX 250 ms", "OK")));
     // Ten seconds on: the slow second has left
     RunFrames(15000, 34);
     CHECK(RowIs(0, HeaderRow("FPS 29.4  10s 29.4  MAX 34 ms", "OK")));
     CHECK(ColorOf(0, "29.4") == HEAD_GOOD);
+    // task-8.67: seven characters fit the ordinary header
+    PortDiagScreenTestName("menupgs", false);
+    CHECK(RowIs(0, HeaderRow("FPS 29.4  10s 29.4  MAX 34 ms menupgs", "OK")));
+    CHECK(ColorOf(0, "menupgs") == RGB565(255, 220, 0));
+    PortDiagScreenTestName("menupgs", true);
+    CHECK(ColorOf(0, "menupgs") == HEAD_GOOD);
+    PortDiagScreenTestName(NULL, false);
 }
 
 // Load page: bars against capacity, peaks, colours
@@ -661,6 +676,11 @@ void CheckEvents()
     CHECK(RowIs(1, HeaderRow("build n/a        PLAYING_GAME", "0:27")));
     // Warnings show in the marker for 60 s
     CHECK(RowIs(0, HeaderRow("FPS 29.4  10s 29.4  MAX 34 ms", " !2 ")));
+    // task-8.67: a wider status clips the name
+    PortDiagScreenTestName("vfields", false);
+    CHECK(RowIs(0, HeaderRow("FPS 29.4  10s 29.4  MAX 34 ms vfield", " !2 ")));
+    CHECK(ColorOf(0, "vfield") == RGB565(255, 220, 0));
+    PortDiagScreenTestName(NULL, false);
 }
 
 // Settings page: launch facts first, coloured

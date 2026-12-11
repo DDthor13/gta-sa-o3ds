@@ -5,7 +5,8 @@
 # Controls, then Foot Controls and Vehicle Controls: moves to
 # the last row of each, presses A and leaves with B. The step
 # lines' screen field shows each menu screen reached.
-0      -
+0 name ctl-men
+1      -
 1000   START   # open the pause menu
 1150   -
 2500   DDOWN

@@ -151,6 +151,8 @@ unsigned long long PortDiagScreenRefreshTicks();
 // task-8.10: pages, figures, navigation, log
 void PortDiagScreenFigure(PortScreenFigure figure, long long value, long long capacity);
 void PortDiagScreenText(PortScreenText slot, const char *text);
+// task-8.67: script name, green when finished
+void PortDiagScreenTestName(const char *name, bool done);
 // Bottom-screen pixel touched
 void PortDiagScreenTouch(int x, int y);
 void PortDiagScreenNextPage();
@@ -177,6 +179,7 @@ static inline unsigned long long PortDiagScreenRefreshTicks()
 }
 static inline void PortDiagScreenFigure(PortScreenFigure, long long, long long) {}
 static inline void PortDiagScreenText(PortScreenText, const char *) {}
+static inline void PortDiagScreenTestName(const char *, bool) {}
 static inline void PortDiagScreenTouch(int, int) {}
 static inline void PortDiagScreenNextPage() {}
 static inline void PortDiagScreenLogPages() {}

@@ -7,7 +7,8 @@
 # Routes: Red County, Flint County, Mount Chiliad, San Fierro,
 # Gant Bridge, Garver Bridge, Bone County desert, the Strip,
 # Las Venturas airport. quit ends the run.
-0      -
+0 name regions
+1      -
 10     time 12:00
 20     weather 14
 30     warp 233 -156 0 2

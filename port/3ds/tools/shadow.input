@@ -4,7 +4,8 @@
 #      --until-control --hold 300 --hold-until 'clean exit'
 #      --capture-on 'test input: snap: \S+ ' --input-script FILE
 # Snaps after riding count the moving frames since the snap before.
-0      -
+0 name shadow
+1      -
 10     weather 1
 20     time 12:00
 3000   snap stand.noon

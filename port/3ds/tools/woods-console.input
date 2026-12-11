@@ -3,7 +3,8 @@
 # the run. Use: console-deploy.py --script FILE, or emulator-run.py
 #      --hold-until 'clean exit' --capture-on 'test input: snap: \S+ '
 #      --input-script FILE (--repeatable for pictures).
-0      -
+0 name woodsc
+1      -
 10     time 12:00
 20     weather 14
 30     warp 233 -156 0 2

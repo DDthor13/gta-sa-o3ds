@@ -3,7 +3,8 @@
 # Times are script milliseconds after the player-control marker.
 # @X,Y steps steer toward a map point and end on arrival;
 # their times are deadlines for slow or stuck runs.
-0      -
+0 name tour
+1      -
 500    Y               # get on the bicycle
 1000   -
 5500   A               # pedal east down the alley

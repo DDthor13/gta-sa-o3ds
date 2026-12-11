@@ -185,6 +185,8 @@ bool testInputActive;
 uint32 testInputLast;
 uint32 testInputClock;
 int testInputStep;
+// task-8.67: name shown by the bottom screen
+char testInputName[PORT3DS_SCRIPT_NAME_MAX];
 // task-7.12: stall check and its last logged side-step
 Port3dsSteerState testSteer;
 unsigned testAsideLogged;
@@ -619,6 +621,9 @@ void TestInputApply(Port3dsInputState *input)
         testInputStep = step;
         testSweepArrived = false;
         TestInputLog(step, elapsed);
+        // task-8.67: the last step turns the name green
+        if (testInputName[0])
+            PortDiagScreenTestName(testInputName, step == testInput.count - 1);
         // task-7.13: commands run between frames
         if (testInput.steps[step].command != PORT3DS_SCRIPT_INPUT)
             testInputCommand = step;
@@ -1114,6 +1119,11 @@ void TestInputCommandUpdate()
             // if (strcmp(step.label, "-") != 0)
             //     PortRenderLinearSnap(step.label);
             TestInputSnapReport(step);
+            break;
+        case PORT3DS_SCRIPT_NAME:
+            // task-8.67: the step names its script
+            snprintf(testInputName, sizeof(testInputName), "%s", step.label);
+            PortDiagScreenTestName(testInputName, testInputStep == testInput.count - 1);
             break;
         case PORT3DS_SCRIPT_TIME:
             CClock::SetGameClock(step.args[0], step.args[1], 0);

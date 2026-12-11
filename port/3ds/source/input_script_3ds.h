@@ -11,6 +11,8 @@ enum
     PORT3DS_SCRIPT_MAX_LINE = 128,
     // task-7.13: snap label, terminator included
     PORT3DS_SCRIPT_LABEL = 16,
+    // task-8.67: script name, terminator included
+    PORT3DS_SCRIPT_NAME_MAX = 8,
     // task-7.11: metres that count as arrived
     PORT3DS_SCRIPT_ARRIVED = 6,
 };
@@ -32,6 +34,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_LOOK,
     // snap LABEL: counters since the last snap
     PORT3DS_SCRIPT_SNAP,
+    // task-8.67: name TEXT: overlay's script name
+    PORT3DS_SCRIPT_NAME,
     // time HH:MM: set the game clock and hold it
     PORT3DS_SCRIPT_TIME,
     // weather N: force a weather type and hold it

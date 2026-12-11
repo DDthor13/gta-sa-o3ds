@@ -17,7 +17,8 @@
 # snap LABEL, 2 s. A sea window: its steps, 1.5 s, snap -, 3 s,
 # snap LABEL, 2 s. The first burn step of a pass comes 6 s before
 # its first window.
-0      -
+0 name smokec
+1      -
 5      traffic 0
 10     weather 1
 20     time 12:00

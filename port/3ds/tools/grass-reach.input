@@ -12,7 +12,8 @@
 #      FILE, or emulator-run.py --hold-until 'clean exit'
 #      --capture-on 'test input: snap: \S+ ' --input-script FILE
 #      (--repeatable for pictures).
-0      -
+0 name grreach
+1      -
 10     time 12:00
 20     weather 14
 25     greach 0 0  # the game's reach

@@ -10,7 +10,8 @@
 # (draw fx 0), cap50, cap25, cap12, cap6, budget40, none2.
 #
 # Emulator: --hold 300. The script quits at about 152 s.
-0      -
+0 name smokeg
+1      -
 5      traffic 0
 10     weather 1
 20     time 12:00

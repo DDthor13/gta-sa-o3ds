@@ -6,6 +6,7 @@
 # ('fs objects: probe held=N/128 result=...'). quit ends the run.
 # Emulator only: the session tool refuses this step for the console.
 # Use: emulator-run.py --hold-until 'clean exit' --input-script FILE.
-0      -
+0 name fsprobe
+1      -
 5000   fsprobe
 7000   quit
