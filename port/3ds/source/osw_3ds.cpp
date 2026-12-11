@@ -936,6 +936,16 @@ void TestInputGpuCost(const Port3dsScriptStep &step)
         break;
     // task-6.112: one part of the vertex path
     case PORT3DS_SCRIPT_VERTEX_PATH:
+        // task-6.124: fields have their own refusal
+        if (value == PORT_VPATH_FIELDS) {
+            if (!PortRenderSetVertexPath(value, step.args[1])) {
+                PortDiagEvent("test input", "vpath fields refused: pack on");
+                return;
+            }
+            snprintf(detail, sizeof(detail), "vpath fields %d", step.args[1]);
+            PortDiagEvent("test input", detail);
+            return;
+        }
         snprintf(detail, sizeof(detail), "vpath %s %d%s", Port3dsScriptVertexPathName(value), step.args[1],
                  PortRenderSetVertexPath(value, step.args[1]) ? "" : " refused");
         break;

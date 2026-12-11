@@ -7,6 +7,8 @@
 enum PortVertexPath {
     // World attributes fetched, 1 to 5, the rest fixed [5]
     PORT_VPATH_ATTRIBUTES,
+    // task-6.124: world field mask, 0 follows attributes [0]
+    PORT_VPATH_FIELDS,
     // Vertices copied at the fetched size, 0|1 [0]
     PORT_VPATH_PACK,
     // Vertices and indices copied to VRAM, 0|1 [0]
