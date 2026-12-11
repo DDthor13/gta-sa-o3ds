@@ -296,8 +296,17 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             return false;
         break;
     case PORT3DS_SCRIPT_QUIT:
-    case PORT3DS_SCRIPT_FS_PROBE:
         if (count != 0)
+            return false;
+        break;
+    // task-8.63: superseded, no count
+    // case PORT3DS_SCRIPT_FS_PROBE:
+    //     if (count != 0)
+    //         return false;
+    //     break;
+    case PORT3DS_SCRIPT_FS_PROBE:
+        value[0] = 24;
+        if (count > 1 || (count == 1 && !ParseNumber(fields[0], 1, 128, &value[0])))
             return false;
         break;
     case PORT3DS_SCRIPT_DRAW_PASS:

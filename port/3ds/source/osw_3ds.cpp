@@ -1363,7 +1363,7 @@ void TestInputCommandUpdate()
             TestInputDensity(step.args[0], step.args[1]);
             break;
         case PORT3DS_SCRIPT_FS_PROBE:
-            PortFsProbe();
+            PortFsProbe(step.args[0]);
             break;
         case PORT3DS_SCRIPT_QUIT:
             // task-5.13: the loop ends as on Home

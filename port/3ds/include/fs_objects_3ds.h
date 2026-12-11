@@ -21,13 +21,11 @@ void PortFsClosing(int kind, Handle handle);
 void PortFsRefused(int kind, Result result, const FS_Path &path);
 // Counts and held names; at player control
 void PortFsReport(const char *when);
-// task-8.60: the fsprobe script step
-// - one file opened until refused or 128 held
-// - then all closed; one line with the result
-void PortFsProbe();
+// task-8.63: fsprobe [COUNT], default 24, at most 128
+void PortFsProbe(int limit = 24);
 #else
 static inline void PortFsReport(const char *) {}
-static inline void PortFsProbe() {}
+static inline void PortFsProbe(int = 24) {}
 #endif
 
 #endif

@@ -2545,9 +2545,22 @@ def read_script(path):
         if not low <= len(fields) <= high or (len(fields) > 6 and fields[1].lower() not in (b"burn", b"damage")):
             raise ConfigError(f"script line {number} has {len(fields)} fields; ordinary steps take 2 to 6, "
                               "burn and damage take 7")
+        # task-8.63: superseded, every fsprobe refused
+        # if fields[1].lower() == b"fsprobe":
+        #     raise ConfigError(f"script line {number} has 'fsprobe': the step froze the console and stays off it "
+        #                       "until it logs each open")
         if fields[1].lower() == b"fsprobe":
-            raise ConfigError(f"script line {number} has 'fsprobe': the step froze the console and stays off it "
-                              "until it logs each open")
+            if len(fields) == 2:
+                raise ConfigError(f"script line {number} has bare 'fsprobe': old binaries run its unsafe 128-open "
+                                  "probe; console scripts need an explicit count from 1 to 128")
+            if len(fields) != 3:
+                raise ConfigError(f"script line {number} has 'fsprobe': give one integer count from 1 to 128")
+            try:
+                probe_count = int(fields[2], 10)
+            except ValueError:
+                raise ConfigError(f"script line {number} has 'fsprobe': give one integer count from 1 to 128") from None
+            if not 1 <= probe_count <= 128:
+                raise ConfigError(f"script line {number} has 'fsprobe {probe_count}': the count must be 1 to 128")
         if len(fields) >= 4 and fields[1].lower() == b"vpath" and fields[2].lower() == b"vram" and fields[3] != b"0":
             argument = fields[3].decode("utf-8", "replace")
             raise ConfigError(f"script line {number} has 'vpath vram {argument}': the title maps VRAM read-only and "

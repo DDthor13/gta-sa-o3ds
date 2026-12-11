@@ -98,7 +98,7 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_TRAFFIC,
     // task-6.125: density PEDS CARS: population percentages
     PORT3DS_SCRIPT_DENSITY,
-    // task-8.60: fsprobe: file opens until refused or 128
+    // task-8.63: fsprobe [COUNT], default 24, at most 128
     PORT3DS_SCRIPT_FS_PROBE,
 };
 

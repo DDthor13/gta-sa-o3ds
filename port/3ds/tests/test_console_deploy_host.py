@@ -310,11 +310,6 @@ class HostServerTests(unittest.TestCase):
         self.assertEqual([path.name for path in self.server.gtasa("user").iterdir()], [])
         for source in sorted((ROOT / "port" / "3ds" / "tools").glob("*.input")):
             code, out, err = self.deploy("script", "place", str(source), "--draw-distance", "0.8")
-            # task-8.63: the probe script stays off the console
-            if source.name == "fs-probe.input":
-                self.assertEqual(code, 2, out)
-                self.assertIn("'fsprobe'", err)
-                continue
             self.assertEqual((code, err), (0, ""), out)
             self.assertEqual(sha(self.server.gtasa("user", "test-input")), sha(source), source.name)
             self.assertEqual(self.server.gtasa("user", "test-new-game").read_bytes(), b"")

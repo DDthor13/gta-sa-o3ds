@@ -4011,12 +4011,24 @@ class ScriptTests(DeployCase):
         }.items():
             check(self.script(data))
 
-    def test_fsprobe_is_refused(self):
+    def test_bare_fsprobe_is_refused(self):
         refused = b"0 -\n10 fsprobe\n"
         with self.assertRaises(console_deploy.ConfigError) as caught:
             console_deploy.read_script(self.script(refused))
-        self.assertEqual(str(caught.exception), "script line 2 has 'fsprobe': the step froze the console and stays off it "
-                                                "until it logs each open")
+        self.assertEqual(str(caught.exception), "script line 2 has bare 'fsprobe': old binaries run its unsafe 128-open "
+                                                "probe; console scripts need an explicit count from 1 to 128")
+
+    def test_explicit_fsprobe_is_accepted(self):
+        for count in (1, 24, 128):
+            accepted = f"0 fsprobe {count}\n".encode()
+            self.assertEqual(console_deploy.read_script(self.script(accepted)), (accepted, 1))
+
+    def test_invalid_fsprobe_count_is_refused(self):
+        for count in (b"0", b"129", b"-1", b"nope"):
+            with self.assertRaises(console_deploy.ConfigError, msg=count):
+                console_deploy.read_script(self.script(b"0 fsprobe " + count + b"\n"))
+        with self.assertRaises(console_deploy.ConfigError):
+            console_deploy.read_script(self.script(b"0 fsprobe 1 2\n"))
 
     def test_vpath_vram_write_is_refused(self):
         refused = b"0 -\n10 vpath vram 1\n"

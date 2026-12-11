@@ -650,13 +650,18 @@ static void CheckQuit()
     CHECK(Port3dsParseInputScript("0 quit 1\n", &script) == 1);
 }
 
-// task-8.60: fsprobe takes no argument
+// task-8.63: bare defaults to 24; console requires COUNT
 static void CheckFsProbe()
 {
-    CHECK(Port3dsParseInputScript("0 fsprobe\n10 FSPROBE\n", &script) == 0);
-    CHECK(script.count == 2 && script.steps[0].command == PORT3DS_SCRIPT_FS_PROBE &&
-          script.steps[1].command == PORT3DS_SCRIPT_FS_PROBE && script.steps[1].time == 10);
-    CHECK(Port3dsParseInputScript("0 fsprobe 128\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fsprobe\n10 FSPROBE 1\n20 fsprobe 128\n", &script) == 0);
+    CHECK(script.count == 3 && script.steps[0].command == PORT3DS_SCRIPT_FS_PROBE &&
+          script.steps[0].args[0] == 24 && script.steps[1].command == PORT3DS_SCRIPT_FS_PROBE &&
+          script.steps[1].args[0] == 1 && script.steps[1].time == 10 && script.steps[2].args[0] == 128);
+    CHECK(Port3dsParseInputScript("0 fsprobe 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fsprobe 129\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fsprobe -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fsprobe nope\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fsprobe 1 2\n", &script) == 1);
 }
 
 int main()

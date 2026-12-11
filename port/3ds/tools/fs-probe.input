@@ -1,12 +1,12 @@
 # Test input script: the file system objects the game holds. The
 # player-control lines give the files and directories held then, with
 # their names ('fs objects: control', 'fs objects: held'). After 5 s
-# standing, fsprobe opens one existing file until an open is refused
-# or 128 are held, closes them, and logs the count and the result
-# ('fs objects: probe held=N/128 result=...'). quit ends the run.
-# Emulator only: the session tool refuses this step for the console.
-# Use: emulator-run.py --hold-until 'clean exit' --input-script FILE.
+# standing, fsprobe logs and flushes before its archive call and every
+# open, holds at most COUNT, closes everything, and logs the result.
+# Bare fsprobe defaults to 24 in the game; console deployment requires
+# an explicit COUNT so an old binary cannot run its unsafe 128-open probe.
+# This first rehearsal uses 1. Console use needs the safe build and owner approval.
 0 name fsprobe
 1      -
-5000   fsprobe
+5000   fsprobe 1
 7000   quit

@@ -253,15 +253,55 @@ void PortFsReport(const char *when)
     LightLock_Unlock(&reportLock);
 }
 
-void PortFsProbe()
+// task-8.63: superseded, unlogged 128-open probe
+// void PortFsProbe()
+// {
+//     FS_Archive archive = 0;
+//     Result result = FSUSER_OpenArchive(&archive, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""));
+//     bool archiveOpen = R_SUCCEEDED(result);
+//     int opened = 0;
+//     if (archiveOpen) {
+//         FS_Path path = fsMakePath(PATH_ASCII, PROBE_PATH);
+//         while (opened < PROBE_MAX) {
+//             Handle handle = 0;
+//             result = __real_FSUSER_OpenFile(&handle, archive, path, FS_OPEN_READ, 0);
+//             if (R_FAILED(result))
+//                 break;
+//             probeHandles[opened++] = handle;
+//         }
+//     }
+//     LightLock_Lock(&heldLock);
+//     int files = heldNow[PORT_FS_FILE];
+//     int filesMost = heldMost[PORT_FS_FILE];
+//     int dirs = heldNow[PORT_FS_DIRECTORY];
+//     int dirsMost = heldMost[PORT_FS_DIRECTORY];
+//     LightLock_Unlock(&heldLock);
+//     for (int i = 0; i < opened; i++)
+//         __real_FSFILE_Close(probeHandles[i]);
+//     if (archiveOpen)
+//         FSUSER_CloseArchive(archive);
+//     char decoded[96];
+//     Decode(decoded, sizeof(decoded), R_FAILED(result) ? result : 0);
+//     char detail[256];
+//     snprintf(detail, sizeof(detail), "probe held=%d/%d %s stage=%s game files=%d/%d dirs=%d/%d name=main.scm",
+//              opened, PROBE_MAX, decoded, archiveOpen ? "file" : "archive", files, filesMost, dirs, dirsMost);
+//     PortDiagEvent("fs objects", detail);
+// }
+
+void PortFsProbe(int limit)
 {
     FS_Archive archive = 0;
+    char progress[96];
+    snprintf(progress, sizeof(progress), "probe call archive limit=%d", limit);
+    PortDiagEventNow("fs objects", progress);
     Result result = FSUSER_OpenArchive(&archive, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""));
     bool archiveOpen = R_SUCCEEDED(result);
     int opened = 0;
     if (archiveOpen) {
         FS_Path path = fsMakePath(PATH_ASCII, PROBE_PATH);
-        while (opened < PROBE_MAX) {
+        while (opened < limit) {
+            snprintf(progress, sizeof(progress), "probe call open=%d/%d", opened + 1, limit);
+            PortDiagEventNow("fs objects", progress);
             Handle handle = 0;
             result = __real_FSUSER_OpenFile(&handle, archive, path, FS_OPEN_READ, 0);
             if (R_FAILED(result))
@@ -284,8 +324,8 @@ void PortFsProbe()
     Decode(decoded, sizeof(decoded), R_FAILED(result) ? result : 0);
     char detail[256];
     snprintf(detail, sizeof(detail), "probe held=%d/%d %s stage=%s game files=%d/%d dirs=%d/%d name=main.scm",
-             opened, PROBE_MAX, decoded, archiveOpen ? "file" : "archive", files, filesMost, dirs, dirsMost);
-    PortDiagEvent("fs objects", detail);
+             opened, limit, decoded, archiveOpen ? "file" : "archive", files, filesMost, dirs, dirsMost);
+    PortDiagEventNow("fs objects", detail);
 }
 
 #endif

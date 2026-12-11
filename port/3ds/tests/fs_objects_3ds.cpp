@@ -18,6 +18,9 @@ std::vector<std::string> lines;
 int refuseAfter = -1;
 int probeOpens;
 int probeCloses;
+int archiveCalls;
+int archiveCloses;
+Result archiveResult;
 Handle nextHandle = 0x1000;
 const Result OUT_OF_RESOURCE = (Result)0xD860466C;
 const Result NOT_FOUND = (Result)0xC8804478;
@@ -127,11 +130,13 @@ FS_Path fsMakePath(FS_PathType type, const void *path)
 }
 Result FSUSER_OpenArchive(FS_Archive *archive, FS_ArchiveID, FS_Path)
 {
+    archiveCalls++;
     *archive = 7;
-    return 0;
+    return archiveResult;
 }
 Result FSUSER_CloseArchive(FS_Archive)
 {
+    archiveCloses++;
     return 0;
 }
 Result __real_FSUSER_OpenFile(Handle *out, FS_Archive archive, FS_Path path, u32, u32)
@@ -279,24 +284,53 @@ static void CheckLongList()
     }
 }
 
-// The probe: refused or at 128, all closed
+void ResetProbe()
+{
+    refuseAfter = -1;
+    probeOpens = probeCloses = 0;
+    archiveCalls = archiveCloses = 0;
+    archiveResult = 0;
+    lines.clear();
+}
+
+// Bounded progress, refusal and cleanup
 static void CheckProbe()
 {
     WidePath log("/3ds/gtasa/user/headless.log");
     PortFsOpened(PORT_FS_FILE, 0x40, log.path);
-    refuseAfter = 40;
-    lines.clear();
-    PortFsProbe();
-    CHECK(probeOpens == 40 && probeCloses == 40);
-    CHECK(lines.size() == 1);
-    CHECK(Has(0, "E fs objects: probe held=40/128 result=0xd860466c level=27 summary=3 module=17 description=620 "
+    ResetProbe();
+    PortFsProbe(3);
+    CHECK(probeOpens == 3 && probeCloses == 3 && archiveCalls == 1 && archiveCloses == 1);
+    CHECK(lines.size() == 5);
+    CHECK(Has(0, "N fs objects: probe call archive limit=3"));
+    CHECK(Has(1, "N fs objects: probe call open=1/3"));
+    CHECK(Has(2, "N fs objects: probe call open=2/3"));
+    CHECK(Has(3, "N fs objects: probe call open=3/3"));
+    CHECK(Has(4, "N fs objects: probe held=3/3 result=0x00000000"));
+    ResetProbe();
+    refuseAfter = 2;
+    PortFsProbe(4);
+    CHECK(probeOpens == 2 && probeCloses == 2 && archiveCalls == 1 && archiveCloses == 1);
+    CHECK(lines.size() == 5);
+    CHECK(Has(0, "N fs objects: probe call archive limit=4"));
+    CHECK(Has(3, "N fs objects: probe call open=3/4"));
+    CHECK(Has(4, "N fs objects: probe held=2/4 result=0xd860466c level=27 summary=3 module=17 description=620 "
                  "stage=file game files=1/100 dirs=0/2 name=main.scm"));
-    refuseAfter = -1;
-    probeOpens = probeCloses = 0;
-    lines.clear();
+    ResetProbe();
     PortFsProbe();
-    CHECK(probeOpens == 128 && probeCloses == 128);
-    CHECK(Has(0, "probe held=128/128 result=0x00000000 level=0 summary=0 module=0 description=0 stage=file"));
+    CHECK(probeOpens == 24 && probeCloses == 24 && archiveCalls == 1 && archiveCloses == 1);
+    CHECK(lines.size() == 26);
+    CHECK(Has(0, "N fs objects: probe call archive limit=24"));
+    CHECK(Has(24, "N fs objects: probe call open=24/24"));
+    CHECK(Has(25, "N fs objects: probe held=24/24 result=0x00000000"));
+    ResetProbe();
+    archiveResult = OUT_OF_RESOURCE;
+    PortFsProbe(1);
+    CHECK(probeOpens == 0 && probeCloses == 0 && archiveCalls == 1 && archiveCloses == 0);
+    CHECK(lines.size() == 2);
+    CHECK(Has(0, "N fs objects: probe call archive limit=1"));
+    CHECK(Has(1, "N fs objects: probe held=0/1 result=0xd860466c"));
+    CHECK(Has(1, "stage=archive"));
     // The game's table is untouched by the probe
     lines.clear();
     PortFsReport("control");
