@@ -40,7 +40,9 @@ const long GRASS_REACH_MAX = 300;
 // task-6.100: draw step names, in PortDrawPass order
 const char *const passNames[PORT_PASSES] = {"far", "alpha", "grass", "fx", "fog", "fogtex", "blend"};
 // task-6.112: vpath step names, in PortVertexPath order
-const char *const vertexPathNames[PORT_VPATHS] = {"attr", "pack", "vram", "index", "list", "cull", "clip", "tris"};
+// task-6.124: superseded
+// const char *const vertexPathNames[PORT_VPATHS] = {"attr", "pack", "vram", "index", "list", "cull", "clip", "tris"};
+const char *const vertexPathNames[PORT_VPATHS] = {"attr", "fields", "pack", "vram", "index", "list", "cull", "clip", "tris"};
 
 struct CommandName
 {
@@ -146,6 +148,8 @@ bool VertexPathValue(int part, long value)
     switch (part) {
     case PORT_VPATH_ATTRIBUTES:
         return value >= 1 && value <= 5;
+    case PORT_VPATH_FIELDS:
+        return value >= 0 && value <= 31;
     case PORT_VPATH_INDEX:
         return value == 8 || value == 16;
     case PORT_VPATH_CULL:

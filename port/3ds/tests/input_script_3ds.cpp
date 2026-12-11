@@ -522,6 +522,14 @@ static void CheckVertexPath()
     CHECK(Port3dsScriptVertexPathName(PORT_VPATHS) == NULL && Port3dsScriptVertexPathName(-1) == NULL);
     CHECK(Port3dsParseInputScript("0 vpath attr 0\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 vpath attr 6\n", &script) == 1);
+    // task-6.124: field masks, including the default
+    CHECK(Port3dsParseInputScript("0 vpath fields 23\n10 VPATH Fields 0\n", &script) == 0);
+    CHECK(script.count == 2 && script.steps[0].command == PORT3DS_SCRIPT_VERTEX_PATH &&
+          script.steps[0].args[0] == PORT_VPATH_FIELDS && script.steps[0].args[1] == 23 &&
+          script.steps[1].args[0] == PORT_VPATH_FIELDS && script.steps[1].args[1] == 0);
+    CHECK(Port3dsParseInputScript("0 vpath fields 32\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vpath fields -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vpath fields\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 vpath index 12\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 vpath cull 3\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 vpath tris 150\n", &script) == 1);

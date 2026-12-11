@@ -552,6 +552,7 @@ const u32 WORLD_BUFFER_PERMUTATION = 0x43210;
 const u32 WORLD_BUFFER_CONFIG = (sizeof(PortWorldVertex) << 16) | (5u << 28);
 // task-6.112: the per-triangle session's switches
 // - attributes: world attributes fetched, 1 to 5
+// - fields: selected world fields, 0 follows attributes
 // - pack: vertices copied at the fetched size
 // - vram: copies in VRAM, else linear memory
 // - indexBits: 8 where a draw's indices fit
@@ -561,6 +562,7 @@ const u32 WORLD_BUFFER_CONFIG = (sizeof(PortWorldVertex) << 16) | (5u << 28);
 // - percent: of each draw's indices drawn
 struct VertexPathSwitches {
     int attributes;
+    int fields;
     bool pack;
     bool vram;
     int indexBits;
@@ -569,11 +571,29 @@ struct VertexPathSwitches {
     bool clip;
     int percent;
 };
-const VertexPathSwitches VERTEX_PATH_START = {5, false, false, 16, false, 0, false, 100};
+// task-6.124: superseded
+// const VertexPathSwitches VERTEX_PATH_START = {5, false, false, 16, false, 0, false, 100};
+const VertexPathSwitches VERTEX_PATH_START = {5, 0, false, false, 16, false, 0, false, 100};
 VertexPathSwitches vpath = VERTEX_PATH_START;
 VertexPathSwitches vpathWanted = VERTEX_PATH_START;
 // Bytes of the first n PortWorldVertex fields
 const u32 FIELD_BYTES[6] = {0, 12, 20, 24, 28, 32};
+// task-6.124: position always comes from the buffer
+bool WorldFieldLoaded(int field)
+{
+    return field == 0 || (vpath.fields ? (vpath.fields & BIT(field)) != 0 : field < vpath.attributes);
+}
+
+u32 WorldFetchedBytes()
+{
+    if (!vpath.fields)
+        return FIELD_BYTES[vpath.attributes];
+    u32 bytes = 0;
+    for (int field = 0; field < 5; field++)
+        if (WorldFieldLoaded(field))
+            bytes += FIELD_BYTES[field + 1] - FIELD_BYTES[field];
+    return bytes;
+}
 // task-6.112: copied world geometry for vpath steps
 // - keyed by source address and index count
 // - one bump arena, linear memory or VRAM
@@ -897,21 +917,54 @@ void ExitDirect()
     direct.cachePending = false;
 }
 
+// task-6.124: append 4, 8, 12 or 16-byte padding
+void WorldBufferPad(u32 rest, u32 *order, u32 *components)
+{
+    while (rest) {
+        u32 pad = rest > 16 ? 16 : rest;
+        *order |= (0xBu + pad / 4) << (4 * *components);
+        (*components)++;
+        rest -= pad;
+    }
+}
+
 // task-6.112: buffer 0's components for a stride
-// - the first n fields, in memory order
+// - the first n fields, or the masked fields
+// - skipped fields become padding components
 // - padding components up to the stride
 // - 5 fields at 32 bytes: the constants above
 void WorldBufferLayout(u32 stride, u32 *permutation, u32 *config)
 {
-    u32 order = WORLD_BUFFER_PERMUTATION & ((1u << (4 * vpath.attributes)) - 1);
-    u32 components = (u32)vpath.attributes;
-    u32 rest = stride - FIELD_BYTES[vpath.attributes];
-    while (rest) {
-        u32 pad = rest > 16 ? 16 : rest;
-        order |= (0xBu + pad / 4) << (4 * components);
-        components++;
-        rest -= pad;
+    // task-6.124: superseded
+    // u32 order = WORLD_BUFFER_PERMUTATION & ((1u << (4 * vpath.attributes)) - 1);
+    // u32 components = (u32)vpath.attributes;
+    // u32 rest = stride - FIELD_BYTES[vpath.attributes];
+    // while (rest) {
+    //     u32 pad = rest > 16 ? 16 : rest;
+    //     order |= (0xBu + pad / 4) << (4 * components);
+    //     components++;
+    //     rest -= pad;
+    // }
+    u32 order = 0;
+    u32 components = 0;
+    u32 rest = 0;
+    if (!vpath.fields) {
+        order = WORLD_BUFFER_PERMUTATION & ((1u << (4 * vpath.attributes)) - 1);
+        components = (u32)vpath.attributes;
+        rest = stride - FIELD_BYTES[vpath.attributes];
+    } else {
+        for (int field = 0; field < 5; field++) {
+            if (!WorldFieldLoaded(field)) {
+                rest += FIELD_BYTES[field + 1] - FIELD_BYTES[field];
+                continue;
+            }
+            WorldBufferPad(rest, &order, &components);
+            rest = 0;
+            order |= (u32)field << (4 * components);
+            components++;
+        }
     }
+    WorldBufferPad(rest, &order, &components);
     *permutation = order;
     *config = (stride << 16) | (components << 28);
 }
@@ -922,11 +975,19 @@ void LogPathFigures()
     unsigned frames = pathFigures.frames;
     if (frames) {
         char detail[200];
+        // task-6.124: superseded
+        // snprintf(detail, sizeof(detail),
+        //          "path attr=%d pack=%d vram=%d index=%d list=%d cull=%d clip=%d tris=%d frames=%u draws=%llu "
+        //          "verts=%llu fetch=%llu footprint=%llu ibytes=%llu arena=%llu",
+        //          vpath.attributes, vpath.pack, vpath.vram, vpath.indexBits, vpath.lists, vpath.cull, vpath.clip,
+        //          vpath.percent, frames, pathFigures.draws / frames, pathFigures.vertices / frames,
+        //          pathFigures.fetched / frames, pathFigures.footprint / frames, pathFigures.indices / frames,
+        //          pathFigures.arenaDraws / frames);
         snprintf(detail, sizeof(detail),
-                 "path attr=%d pack=%d vram=%d index=%d list=%d cull=%d clip=%d tris=%d frames=%u draws=%llu "
+                 "path attr=%d fields=%d pack=%d vram=%d index=%d list=%d cull=%d clip=%d tris=%d frames=%u draws=%llu "
                  "verts=%llu fetch=%llu footprint=%llu ibytes=%llu arena=%llu",
-                 vpath.attributes, vpath.pack, vpath.vram, vpath.indexBits, vpath.lists, vpath.cull, vpath.clip,
-                 vpath.percent, frames, pathFigures.draws / frames, pathFigures.vertices / frames,
+                 vpath.attributes, vpath.fields, vpath.pack, vpath.vram, vpath.indexBits, vpath.lists, vpath.cull,
+                 vpath.clip, vpath.percent, frames, pathFigures.draws / frames, pathFigures.vertices / frames,
                  pathFigures.fetched / frames, pathFigures.footprint / frames, pathFigures.indices / frames,
                  pathFigures.arenaDraws / frames);
         PortDiagEvent("gpu cost", detail);
@@ -1252,7 +1313,9 @@ bool DrawDirect(const PortWorldMesh &mesh)
     submitted.repeats = repeats;
     pathFigures.draws += repeats;
     pathFigures.vertices += mesh.numVertices;
-    pathFigures.fetched += (unsigned long long)mesh.numVertices * FIELD_BYTES[vpath.attributes];
+    // task-6.124: superseded
+    // pathFigures.fetched += (unsigned long long)mesh.numVertices * FIELD_BYTES[vpath.attributes];
+    pathFigures.fetched += (unsigned long long)mesh.numVertices * WorldFetchedBytes();
     pathFigures.footprint += (unsigned long long)mesh.numVertices * stride;
     pathFigures.indices += (unsigned long long)drawn * repeats * (narrow ? 1 : 2);
     pathFigures.arenaDraws += indexData != mesh.indices;
@@ -1321,12 +1384,18 @@ void BeginCostFrame()
     // - new attributes: world and grass bind again
     // - a copy change closes and opens the arena
     const VertexPathSwitches &want = vpathWanted;
-    bool changed = want.attributes != vpath.attributes || want.pack != vpath.pack || want.vram != vpath.vram ||
-                   want.indexBits != vpath.indexBits || want.lists != vpath.lists || want.cull != vpath.cull ||
-                   want.clip != vpath.clip || want.percent != vpath.percent;
+    // task-6.124: superseded
+    // bool changed = want.attributes != vpath.attributes || want.pack != vpath.pack || want.vram != vpath.vram ||
+    //                want.indexBits != vpath.indexBits || want.lists != vpath.lists || want.cull != vpath.cull ||
+    //                want.clip != vpath.clip || want.percent != vpath.percent;
+    bool changed = want.attributes != vpath.attributes || want.fields != vpath.fields || want.pack != vpath.pack ||
+                   want.vram != vpath.vram || want.indexBits != vpath.indexBits || want.lists != vpath.lists ||
+                   want.cull != vpath.cull || want.clip != vpath.clip || want.percent != vpath.percent;
     if (changed)
         LogPathFigures();
-    bool attributes = want.attributes != vpath.attributes;
+    // task-6.124: superseded
+    // bool attributes = want.attributes != vpath.attributes;
+    bool attributes = want.attributes != vpath.attributes || want.fields != vpath.fields;
     bool copying = want.pack != vpath.pack || want.vram != vpath.vram || want.indexBits != vpath.indexBits ||
                    want.lists != vpath.lists || (want.pack && attributes);
     if (copying)
@@ -2074,6 +2143,7 @@ void SetIm2DAttributes()
 // PortWorldVertex fields, in memory order
 // - loader i reads buffer component i
 // task-6.112: the attr step keeps the first n
+// task-6.124: fields selects them instead
 // - the rest fixed: no UV, white, front normal
 void SetWorldAttributes()
 {
@@ -2096,7 +2166,9 @@ void SetWorldAttributes()
         {0.0f, 0.0f, 127.0f, 0.0f},
     };
     for (int i = 0; i < 5; i++) {
-        if (i < vpath.attributes) {
+        // task-6.124: superseded
+        // if (i < vpath.attributes) {
+        if (WorldFieldLoaded(i)) {
             AttrInfo_AddLoader(attributes, REGISTERS[i], FORMATS[i], SIZES[i]);
             continue;
         }
@@ -3806,8 +3878,18 @@ bool PortRenderSetVertexPath(int part, int value)
             return false;
         want.attributes = value;
         return true;
+    case PORT_VPATH_FIELDS:
+        if (value < 0 || value > 31 || want.pack)
+            return false;
+        want.fields = value;
+        return true;
     case PORT_VPATH_PACK:
+        // task-6.124: superseded
+        // want.pack = flag ? value != 0 : want.pack;
+        // return flag;
         want.pack = flag ? value != 0 : want.pack;
+        if (want.pack)
+            want.fields = 0;
         return flag;
     case PORT_VPATH_VRAM:
         want.vram = flag ? value != 0 : want.vram;

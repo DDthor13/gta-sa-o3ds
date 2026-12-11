@@ -1,0 +1,105 @@
+# Test input script: which world vertex fields cost graphics time.
+# Console session: one start, no switch file; under 4 minutes after control.
+# Use: emulator-run.py --until-control --hold 200 --input-script FILE
+# Places as vertex-path.input, ambient cars and peds off (traffic 0):
+# the start street south, San Fierro downtown north, the Las Venturas
+# Strip at 22:00. Settle 8 s after a warp, traffic cleared then. At each
+# place run fields 31, 15, 7, 23, 11, 19, 27, 29: snap after 1.5 s,
+# snap PLACE.fMASK after another 3 s, then 2 s before the next mask.
+# 31 is the default; 15, 7 and 3 match attr 4, 3 and 2. The masks
+# separate loaders from bytes and the second colour: 23 is four loaders
+# without the second colour; 11 is three loaders with it; 19 is three
+# loaders, 24 bytes, as a control; 27 is four loaders without the first
+# colour; 29 is four loaders in 24 bytes (no texture coordinate, so
+# texture sampling is cheaper there too). Reset fields 0 after each
+# place. Ends with quit.
+0      -
+10     parts 0
+20     weather 1   # start street, facing south
+30     time 12:00
+40     warp 2267 -1171 180
+8040   traffic 0
+8050   vpath fields 31
+9550   snap -
+12550  snap ls.f31
+14550  vpath fields 15
+16050  snap -
+19050  snap ls.f15
+21050  vpath fields 7
+22550  snap -
+25550  snap ls.f7
+27550  vpath fields 23
+29050  snap -
+32050  snap ls.f23
+34050  vpath fields 11
+35550  snap -
+38550  snap ls.f11
+40550  vpath fields 19
+42050  snap -
+45050  snap ls.f19
+47050  vpath fields 27
+48550  snap -
+51550  snap ls.f27
+53550  vpath fields 29
+55050  snap -
+58050  snap ls.f29
+60050  vpath fields 0
+60060  weather 5   # San Fierro downtown, facing north
+60070  time 12:00
+60080  warp -1753 905 0 24
+68080  traffic 0
+68090  vpath fields 31
+69590  snap -
+72590  snap sf.f31
+74590  vpath fields 15
+76090  snap -
+79090  snap sf.f15
+81090  vpath fields 7
+82590  snap -
+85590  snap sf.f7
+87590  vpath fields 23
+89090  snap -
+92090  snap sf.f23
+94090  vpath fields 11
+95590  snap -
+98590  snap sf.f11
+100590 vpath fields 19
+102090 snap -
+105090 snap sf.f19
+107090 vpath fields 27
+108590 snap -
+111590 snap sf.f27
+113590 vpath fields 29
+115090 snap -
+118090 snap sf.f29
+120090 vpath fields 0
+120100 weather 10  # Las Venturas Strip, facing north
+120110 time 22:00
+120120 warp 2030 1340 0
+128120 traffic 0
+128130 vpath fields 31
+129630 snap -
+132630 snap lv.f31
+134630 vpath fields 15
+136130 snap -
+139130 snap lv.f15
+141130 vpath fields 7
+142630 snap -
+145630 snap lv.f7
+147630 vpath fields 23
+149130 snap -
+152130 snap lv.f23
+154130 vpath fields 11
+155630 snap -
+158630 snap lv.f11
+160630 vpath fields 19
+162130 snap -
+165130 snap lv.f19
+167130 vpath fields 27
+168630 snap -
+171630 snap lv.f27
+173630 vpath fields 29
+175130 snap -
+178130 snap lv.f29
+180130 vpath fields 0
+180140 quit
