@@ -1441,9 +1441,12 @@ void PortDiagScreenText(PortScreenText slot, const char *text)
 void PortDiagScreenTestName(const char *name, bool done)
 {
     LockScreen();
-    snprintf(testName, sizeof(testName), "%s", name ? name : "");
-    testNameDone = done;
-    Render(true);
+    // task-8.67: redraw only on a change
+    if (testNameDone != done || strcmp(testName, name ? name : "") != 0) {
+        snprintf(testName, sizeof(testName), "%s", name ? name : "");
+        testNameDone = done;
+        Render(true);
+    }
     LightLock_Unlock(&screenLock);
 }
 
