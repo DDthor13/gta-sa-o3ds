@@ -3645,7 +3645,7 @@ void Im2DClip(const RwIm2DVertex &vertex, float clip[4])
 
 // task-6.130: count or drop one blended Im2D draw
 bool MeterIm2D(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *vertices, const RwImVertexIndex *indices,
-               RwUInt32 count)
+               RwUInt32 count, float *measured = NULL)
 {
     if (!FxBlended(c.state, c.state.vertexAlpha))
         return true;
@@ -3667,6 +3667,8 @@ bool MeterIm2D(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *verti
         screens += PortFxTriangleScreens(clip[0], clip[1], clip[2]);
     }
     PortFxClassFill(cls, screens);
+    if (measured)
+        *measured = screens;
     return true;
 }
 
@@ -3713,11 +3715,17 @@ RwBool SubmitIndexed(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex 
         if (indices[i] >= numVertices)
             return FALSE;
     // task-6.130: class switches skip the whole draw
-    if (!MeterIm2D(c, type, vertices, indices, (RwUInt32)numIndices))
+    float filterScreens = 0.0f;
+    if (!MeterIm2D(c, type, vertices, indices, (RwUInt32)numIndices, &filterScreens))
         return TRUE;
     // task-6.27: filter quads become one multiply
-    if (DeferColourFilter(c, type, vertices, numVertices, indices, numIndices))
+    // task-6.130: the merged second quad adds no fill
+    bool filterPending = c.colourFilter.pending;
+    if (DeferColourFilter(c, type, vertices, numVertices, indices, numIndices)) {
+        if (filterPending)
+            PortFxClassFill(FxClass(), -filterScreens);
         return TRUE;
+    }
     FlushColourFilter(c);
     // task-6.46: Im2D draws through citro3d
     ExitDirect(c);
