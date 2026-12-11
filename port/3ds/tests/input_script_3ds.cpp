@@ -541,6 +541,16 @@ static void CheckVertexPath()
     CHECK(script.steps[1].command == PORT3DS_SCRIPT_TRAFFIC && script.steps[1].args[0] == 1);
     CHECK(Port3dsParseInputScript("0 traffic 2\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 traffic\n", &script) == 1);
+    // task-6.125: independent ped and car percentages
+    CHECK(Port3dsParseInputScript("0 density 50 25\n10 DENSITY 200 0\n", &script) == 0);
+    CHECK(script.count == 2 && script.steps[0].command == PORT3DS_SCRIPT_DENSITY &&
+          script.steps[0].args[0] == 50 && script.steps[0].args[1] == 25 &&
+          script.steps[1].command == PORT3DS_SCRIPT_DENSITY && script.steps[1].args[0] == 200 &&
+          script.steps[1].args[1] == 0);
+    CHECK(Port3dsParseInputScript("0 density 201 100\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 density 100 -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 density 100\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 density 100 100 100\n", &script) == 1);
 }
 
 // task-5.13: quit takes no argument

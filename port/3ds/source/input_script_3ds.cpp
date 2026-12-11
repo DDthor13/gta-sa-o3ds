@@ -63,7 +63,9 @@ const CommandName commandNames[] = {
     {"order", PORT3DS_SCRIPT_STREAM_ORDER}, {"greach", PORT3DS_SCRIPT_GRASS_REACH},
     {"aspect", PORT3DS_SCRIPT_VIEW_ASPECT}, {"layout", PORT3DS_SCRIPT_HUD_LAYOUT},
     {"vpath", PORT3DS_SCRIPT_VERTEX_PATH}, {"traffic", PORT3DS_SCRIPT_TRAFFIC},
-    {"fsprobe", PORT3DS_SCRIPT_FS_PROBE},
+    // task-6.125: superseded
+    // {"fsprobe", PORT3DS_SCRIPT_FS_PROBE},
+    {"density", PORT3DS_SCRIPT_DENSITY}, {"fsprobe", PORT3DS_SCRIPT_FS_PROBE},
 };
 
 struct ButtonName
@@ -224,6 +226,11 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
     case PORT3DS_SCRIPT_HUD_LAYOUT:
     case PORT3DS_SCRIPT_TRAFFIC:
         if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_DENSITY:
+        if (count != 2 || !ParseNumber(fields[0], 0, 200, &value[0]) ||
+            !ParseNumber(fields[1], 0, 200, &value[1]))
             return false;
         break;
     case PORT3DS_SCRIPT_SWEEP:
