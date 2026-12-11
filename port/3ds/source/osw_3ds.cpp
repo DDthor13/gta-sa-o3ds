@@ -38,7 +38,10 @@
 #include "texcache_generate_3ds.h"
 #include "Audio/AudioEngine.h"
 #include "Audio/AEStreamingChannel.h"
+#include "Animation/AnimBlendAssociation.h"
+#include "Animation/AnimManager.h"
 #include "Animation/CutsceneMgr.h"
+#include "Animation/RpAnimBlend.h"
 #include "Control/carctrl.h"
 #include "Control/cheat.h"
 #include "Control/replay.h"
@@ -66,6 +69,7 @@
 #include "Vehicles/Heli.h"
 #include "Vehicles/Planes.h"
 #include "Vehicles/Vehicle.h"
+#include "Task/Task.h"
 #include "Task/TaskCarAccessories.h"
 #include "FrontEnd/Frontend.h"
 #include "FrontEnd/loadingscreen.h"
@@ -1428,13 +1432,14 @@ int PortTestSnapFrames()
 
 namespace {
 
-// task-8.66: slot state and detail limit
+// task-8.66: episode state and detail limit
 bool thrownAbove[NUM_PEDS];
+uint8 thrownGrounded[NUM_PEDS];
 uint8 thrownReferences[NUM_PEDS];
 unsigned thrownLines;
 
-// task-8.66: describe a new speed crossing
-void LogThrownPed(CPed *ped, float speed)
+// task-8.66: describe a new airborne episode
+void LogThrownPed(CPed *ped, float distance, float height)
 {
     const CVector &position = ped->GetPosition();
     CVehicle *nearestVehicle = NULL;
@@ -1450,70 +1455,107 @@ void LogThrownPed(CPed *ped, float speed)
             vehicleDistanceSqr = distanceSqr;
         }
     }
-    CPed *nearestPed = NULL;
-    float pedDistanceSqr = 4.0f;
-    CPedPool &peds = CPools::GetPedPool();
-    for (int slot = 0; slot < peds.GetSize(); slot++) {
-        CPed *other = peds.GetSlot(slot);
-        if (!other || other == ped)
-            continue;
-        float distanceSqr = (other->GetPosition() - position).MagnitudeSqr();
-        if (distanceSqr < pedDistanceSqr) {
-            nearestPed = other;
-            pedDistanceSqr = distanceSqr;
+
+    CPedIntelligence *intelligence = ped->GetPedIntelligence();
+    CTask *primary = intelligence ? intelligence->GetTaskPrimary() : NULL;
+    CTask *simplest = CTaskManager::GetSimplestTask(primary);
+    const char *anim = "-";
+    if (ped->GetRwObject()) {
+        CAnimBlendAssociation *association =
+            RpAnimBlendClumpGetMainAssociation((RpClump *)ped->GetRwObject(), NULL, NULL);
+        if (association && association->IsFlagSet(ABA_FLAG_ISPLAYING)) {
+            const char *name = CAnimManager::GetAnimName((AssocGroupId)association->GetAnimGrp(),
+                                                         (AnimationId)association->GetAnimId());
+            if (name)
+                anim = name;
+        }
+    }
+    const char *by = "none";
+    int byModel = -1;
+    CEntity *damageEntity = ped->pLastDamageEntity;
+    if (damageEntity) {
+        if (damageEntity->GetIsTypePed()) {
+            by = "ped";
+            byModel = damageEntity->GetModelIndex();
+        } else if (damageEntity->GetIsTypeVehicle()) {
+            by = "vehicle";
+            byModel = damageEntity->GetModelIndex();
+        } else if (damageEntity->GetIsTypeObject()) {
+            by = "object";
+            byModel = damageEntity->GetModelIndex();
         }
     }
 
-    char detail[256];
+    char detail[384];
     const CVector &move = ped->m_vecMoveSpeed;
     int used = snprintf(detail, sizeof(detail),
-                        "frame=%u model=%u pos=%.2f,%.2f,%.2f speed=%.3f,%.3f,%.3f mag=%.3f age=- screen=%d snap=%d",
-                        (unsigned)CTimer::m_FrameCounter, (unsigned)ped->GetModelIndex(), position.x, position.y, position.z,
-                        move.x, move.y, move.z, speed, ped->GetIsOnScreen() ? 1 : 0, PortTestSnapFrames());
+                        "frame=%u model=%u player=%d dist=%.2f pos=%.2f,%.2f,%.2f speed=%.3f,%.3f,%.3f "
+                        "mag=%.3f height=%.2f state=%d move=%d task=%d/%d",
+                        (unsigned)CTimer::m_FrameCounter, (unsigned)ped->GetModelIndex(), ped->IsPlayer() ? 1 : 0,
+                        distance, position.x, position.y, position.z, move.x, move.y, move.z, move.Magnitude(), height,
+                        ped->GetPedState(), (int)ped->GetMoveState(), primary ? primary->GetTaskType() : -1,
+                        simplest ? simplest->GetTaskType() : -1);
+    used += snprintf(detail + used, sizeof(detail) - used, " anim=%s weapon=%d by=%s byModel=%d health=%.1f", anim,
+                     (int)ped->LastDamagedWeaponType, by, byModel, ped->GetHealth());
     if (nearestVehicle)
-        used += snprintf(detail + used, sizeof(detail) - used, " veh=%u vehDist=%.2f vehSpeed=%.3f vehAge=%u",
+        used += snprintf(detail + used, sizeof(detail) - used, " veh=%u vehDist=%.2f vehSpeed=%.3f",
                          (unsigned)nearestVehicle->GetModelIndex(), sqrtf(vehicleDistanceSqr),
-                         nearestVehicle->m_vecMoveSpeed.Magnitude(),
-                         (unsigned)(CTimer::GetTimeInMilliseconds() - nearestVehicle->m_TimeOfCreation));
+                         nearestVehicle->m_vecMoveSpeed.Magnitude());
     else
-        used += snprintf(detail + used, sizeof(detail) - used, " veh=-");
-    if (nearestPed)
-        snprintf(detail + used, sizeof(detail) - used, " ped=%.2f", sqrtf(pedDistanceSqr));
-    else
-        snprintf(detail + used, sizeof(detail) - used, " ped=-");
+        used += snprintf(detail + used, sizeof(detail) - used, " veh=- vehDist=- vehSpeed=-");
+    snprintf(detail + used, sizeof(detail) - used, " snap=%d", PortTestSnapFrames());
     PortDiagEvent("thrown ped", detail);
 }
 
 }  // namespace
 
-// task-8.66: count each upward threshold crossing
+// task-8.66: count airborne episodes near player
 void PortThrownPedsUpdate()
 {
+    CPlayerPed *player = FindPlayerPed();
     CPedPool &peds = CPools::GetPedPool();
     for (int slot = 0; slot < peds.GetSize(); slot++) {
         CPed *ped = peds.GetSlot(slot);
         if (!ped) {
             thrownAbove[slot] = false;
+            thrownGrounded[slot] = 0;
             continue;
         }
         uint8 reference = (uint8)peds.GetReference(slot);
         if (thrownReferences[slot] != reference) {
             thrownReferences[slot] = reference;
             thrownAbove[slot] = false;
+            thrownGrounded[slot] = 0;
         }
-        float speedSqr = ped->m_vecMoveSpeed.MagnitudeSqr();
-        // task-8.66: superseded, 15 m/s found none
-        // bool above = !ped->m_nPedFlags.bInVehicle && speedSqr > 0.09f;
-        // 8 m/s, or rising at 4 m/s
-        bool above = !ped->m_nPedFlags.bInVehicle && (speedSqr > 0.0256f || ped->m_vecMoveSpeed.z > 0.08f);
-        if (above && !thrownAbove[slot]) {
-            PortCountersThrown();
-            if (thrownLines < 24) {
-                thrownLines++;
-                LogThrownPed(ped, sqrtf(speedSqr));
+        float distanceSqr = player ? (ped->GetPosition() - player->GetPosition()).MagnitudeSqr() : 0.0f;
+        bool above = false;
+        float height = 0.0f;
+        if (player && !ped->m_nPedFlags.bInVehicle && distanceSqr <= 1600.0f && !ped->GetIsStanding()) {
+            // task-8.66: query ground only when unstanding
+            bool foundGround = false;
+            const CVector &position = ped->GetPosition();
+            float ground = CWorld::FindGroundZFor3DCoord(position.x, position.y, position.z, &foundGround, NULL);
+            height = position.z - ground;
+            above = foundGround && height > 1.6f;
+        }
+        // task-8.66: superseded
+        // bool above = !ped->m_nPedFlags.bInVehicle && (speedSqr > 0.0256f || ped->m_vecMoveSpeed.z > 0.08f);
+        if (above) {
+            thrownGrounded[slot] = 0;
+            if (!thrownAbove[slot]) {
+                PortCountersThrown();
+                if (thrownLines < 48) {
+                    thrownLines++;
+                    LogThrownPed(ped, sqrtf(distanceSqr), height);
+                }
             }
+            thrownAbove[slot] = true;
+        } else if (thrownAbove[slot] && ++thrownGrounded[slot] >= 10) {
+            thrownAbove[slot] = false;
+            thrownGrounded[slot] = 0;
+        } else if (!thrownAbove[slot]) {
+            thrownGrounded[slot] = 0;
         }
-        thrownAbove[slot] = above;
     }
 }
 

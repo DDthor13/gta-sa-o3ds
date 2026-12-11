@@ -76,7 +76,7 @@ void Frame(u64 base, bool begin)
     for (int i = 0; i < 3; i++)
         PortUpdateCount(PORT_UPDATE_COUNT_ANIM);
     PortUpdateCount(PORT_UPDATE_COUNT_ANIM_ACTIVE);
-    // task-8.66: one throw per update
+    // task-8.66: one airborne episode per update
     PortCountersThrown();
     tick = base + 7 * MS;
     if (begin) {
@@ -350,7 +350,7 @@ int main()
     // Entries and counts per frame
     CHECK(strstr(countsReport, "n=10 ctlPed=1 ctlVeh=0 ") == countsReport);
     CHECK(strstr(countsReport, " anim=3/1 ") != NULL);
-    // task-8.66: throws are raw window totals
+    // task-8.66: episodes are raw window totals
     CHECK(strstr(countsReport, " thrown=10") != NULL);
     // task-6.113: on at the first begin, read as each second closes
     CHECK(perfLogModeCalls == 1 && perfLogReads == 11);
@@ -429,7 +429,7 @@ int main()
     PortCountersSnap("g");
     CHECK(strstr(snapReport, "label=g n=10 ") == snapReport);
     CHECK(strstr(snapReport, " gpuparts=200/150/3000/700") != NULL);
-    // task-8.66: snap counts restart and stay raw
+    // task-8.66: snap episode counts restart raw
     CHECK(strstr(countsSnapReport, "label=g ") == countsSnapReport);
     CHECK(strstr(countsSnapReport, " thrown=10") != NULL);
     // An emulator without the call: stale words cleared

@@ -254,7 +254,7 @@ struct Totals {
     unsigned long long updateStage[PORT_UPDATE_STAGES];
     unsigned updateCalls[PORT_UPDATE_STAGES];
     unsigned updateCounts[PORT_UPDATE_COUNTS];
-    // task-8.66: upward speed crossings
+    // task-8.66: airborne pedestrian episodes
     unsigned thrown;
     unsigned updateSwitches;
     // task-6.52: part visits in decisions; timed entries inside
@@ -2843,7 +2843,7 @@ void PortCountersLog(unsigned long long start)
         logMaxUs = us;
 }
 
-// task-8.66: add one throw to this frame
+// task-8.66: add one episode to this frame
 void PortCountersThrown()
 {
     sample.totals.thrown++;

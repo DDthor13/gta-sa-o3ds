@@ -117,6 +117,17 @@ public:
     static CAnimBlendAssociation *BlendAnimation(RpClump *pClump, CAnimBlendHierarchy *pHier, int32 flags, float delta);
     static const char *GetAnimGroupName(AssocGroupId groupId);
     static const char *GetAnimBlockName(AssocGroupId groupId);
+    // task-8.66: resolve an association's animation name
+    static const char *GetAnimName(AssocGroupId groupId, AnimationId animId)
+    {
+        if (groupId < 0 || groupId >= ANIM_NUM_ASSOCGROUPS || animId < 0)
+            return NULL;
+        const AnimAssocDefinition &definition = ms_aAnimAssocDefinitions[groupId];
+        for (int32 i = 0; i < definition.numReqAnims; i++)
+            if (definition.aAnimDesc[i].id == animId)
+                return definition.aReqAnims[i];
+        return NULL;
+    }
     static CAnimBlendAssocGroup *GetAnimBlendAssoc(AssocGroupId groupId) { return &ms_aAnimAssocGroups[groupId]; }
     static void UncompressAnimation(CAnimBlendHierarchy *pAnim);
     static void RemoveFromUncompressedCache(CAnimBlendHierarchy *pAnim);
