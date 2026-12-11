@@ -112,10 +112,10 @@ void PortCountersGrassKept(unsigned kept, unsigned built, unsigned nearCut, unsi
 void PortCountersStream(size_t bytes, unsigned long long start);
 // Any thread: one log line written
 void PortCountersLog(unsigned long long start);
-// task-8.66: thrown pedestrian update and snap age
+// task-8.66: airborne pedestrian update and snap age
 void PortThrownPedsUpdate();
 int PortTestSnapFrames();
-// task-8.66: one newly thrown pedestrian
+// task-8.66: one new airborne pedestrian episode
 void PortCountersThrown();
 // task-6.31: player position, per frame
 void PortCountersPlace(float x, float y, float z);
