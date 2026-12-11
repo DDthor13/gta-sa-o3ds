@@ -787,7 +787,7 @@ struct RenderContext {
     DrawSubmitted submitted;
 };
 RenderContext mainContext = {
-    {&gpuCmdBuf, &gpuCmdBufOffset, &gpuCmdBufSize, GX_RESERVED_WORDS},
+    {&gpuCmdBuf, &gpuCmdBufOffset, &gpuCmdBufSize, GX_RESERVED_WORDS, NULL, NULL, false},
     -1.0f,
     C3D_FVUnif[GPU_VERTEX_SHADER],
     &C3D_BoolUnifs[GPU_VERTEX_SHADER],
@@ -1104,7 +1104,15 @@ void EnterDirect(RenderContext &c)
 {
     if (c.direct.active)
         return;
+    // task-8.64: entering with an open writer
+    static bool openLogged;
+    if (c.writer.open && !openLogged) {
+        PortDiagEvent("gpu writer", "already open entering direct mode");
+        openLogged = true;
+    }
     C3Di_UpdateContext();
+    // task-8.64: citro3d finished moving the position
+    PortGpuOpen(c.writer);
     c.direct.active = true;
     c.direct.drawn = false;
     // citro3d enables each unit holding a texture
@@ -1119,6 +1127,8 @@ void ExitDirect(RenderContext &c)
 {
     if (!c.direct.active)
         return;
+    // task-8.64: publish before citro3d takes over
+    PortGpuCommit(c.writer);
     // task-8.65: leaving direct breaks recording
     if (c.main)
         FarBreak(FAR_BREAK_DIRECT);
@@ -3108,7 +3118,7 @@ void ApplyRenderState(RenderContext &c, const DrawTexture &texture, bool world)
 // - citro3d splits never free space inside a frame
 bool ReserveCommands(RenderContext &c, RwInt32 vertices)
 {
-    u32 size = *c.writer.size, offset = *c.writer.offset;
+    u32 size = *c.writer.size, offset = PortGpuWords(c.writer);
     u32 needed = (u32)vertices * GX_WORDS_PER_VERTEX + GX_RESERVED_WORDS;
     if (offset <= size && needed <= size - offset)
         return true;
@@ -3935,7 +3945,7 @@ bool SameLights(const PortWorldLights &a, const PortWorldLights &b, int count)
 // Reserve a whole world draw
 bool ReserveWorldCommands(RenderContext &c)
 {
-    u32 size = *c.writer.size, offset = *c.writer.offset;
+    u32 size = *c.writer.size, offset = PortGpuWords(c.writer);
     u32 needed = GX_WORDS_PER_WORLD_DRAW + GX_RESERVED_WORDS;
     if (offset <= size && needed <= size - offset)
         return true;
@@ -4283,7 +4293,13 @@ void SendPart(RenderContext &c, gxCmdQueue_s *queue)
     parts.flushed = transientUsed;
     // Blanket mode: the whole heap, per part
     PortGpuFrameFlush();
+    // task-8.64: synchronize around citro3d's split
+    bool reopen = c.writer.open;
+    if (reopen)
+        PortGpuCommit(c.writer);
     C3D_FrameSplit(GX_CMDLIST_FLUSH);
+    if (reopen)
+        PortGpuOpen(c.writer);
     if (!parts.count) {
         gxCmdQueueRun(queue);
         parts.firstTick = start;
@@ -4329,7 +4345,7 @@ void PortRenderPartTail(int point)
     if (point != PORT_PART_BEFORE_2D && (mainContext.colourFilter.pending || !PortSkinJobsDrawnDone()))
         return;
     FlushColourFilter(mainContext);
-    if (*mainContext.writer.offset < PARTS_TAIL_MIN_WORDS)
+    if (PortGpuWords(mainContext.writer) < PARTS_TAIL_MIN_WORDS)
         return;
     SendPart(mainContext, queue);
     parts.tailSent |= 1u << point;
@@ -4978,6 +4994,8 @@ void ResetFarContext()
     farVerify.context.writer.offset = &farVerify.writerOffset;
     farVerify.context.writer.size = &farVerify.writerSize;
     farVerify.context.writer.reserve = GX_RESERVED_WORDS;
+    // task-8.64: replay keeps its writer open
+    PortGpuOpen(farVerify.context.writer);
     memcpy(farVerify.floats, farVerify.startFloats, sizeof(farVerify.floats));
     memcpy(farVerify.ints, farVerify.startInts, sizeof(farVerify.ints));
     farVerify.bools = farVerify.startBools;
@@ -5007,7 +5025,7 @@ void ReplayFarRecords(RenderContext &c, const PortFarRecords &records, u32 stopW
         } else if (tag == FAR_RECORD_DRAW && bytes == sizeof(ResolvedDraw)) {
             WriteDraw(c, *(const ResolvedDraw *)data);
         }
-        if (*c.writer.offset > stopWord) {
+        if (PortGpuWords(c.writer) > stopWord) {
             *stopRecord = index;
             return;
         }
@@ -5072,7 +5090,7 @@ void PortRenderFarBegin()
     memcpy(farVerify.startInts, mainContext.intUniforms, sizeof(farVerify.startInts));
     farVerify.startBools = *mainContext.boolUniforms;
     farVerify.mainBuffer = *mainContext.writer.buffer;
-    farVerify.mainOffset = *mainContext.writer.offset;
+    farVerify.mainOffset = PortGpuWords(mainContext.writer);
 }
 
 // task-8.65: replay and compare one far pass
@@ -5084,7 +5102,7 @@ void PortRenderFarEnd()
         int ignored;
         ReplayFarRecords(farVerify.context, farVerify.records, 0xffffffffu, &ignored);
         unsigned long long replayTicks = PortCountersNow() - started;
-        u32 farWords = farVerify.writerOffset;
+        u32 farWords = PortGpuWords(farVerify.context.writer);
         farVerify.stats.recorded++;
         farVerify.stats.records += farVerify.recordCount;
         farVerify.stats.draws += farVerify.drawCount;
@@ -5094,7 +5112,7 @@ void PortRenderFarEnd()
         if (*mainContext.writer.buffer != farVerify.mainBuffer) {
             farVerify.stats.moved++;
         } else {
-            u32 mainOffset = *mainContext.writer.offset;
+            u32 mainOffset = PortGpuWords(mainContext.writer);
             u32 mainWords = mainOffset >= farVerify.mainOffset ? mainOffset - farVerify.mainOffset : 0;
             u32 common = farWords < mainWords ? farWords : mainWords;
             u32 word = 0;
@@ -5166,7 +5184,7 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     bool timing = mainContext.main && PortCountersTiming();
     unsigned long long stage = timing ? PortCountersNow() : 0;
     // task-6.46: the draw's GX words start here
-    u32 commandStart = *mainContext.writer.offset;
+    u32 commandStart = PortGpuWords(mainContext.writer);
     if (!PortRenderWorldReady() || !mesh.vertices || !mesh.indices || !mesh.numIndices) {
         PortRenderRejectMesh("world draw outside frame");
         return false;
@@ -5232,7 +5250,7 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         if (timing) {
             PortCountersStage(PORT_STAGE_SUBMIT, stage);
             PortCountersDrawCommands(*mainContext.writer.buffer + commandStart,
-                                     *mainContext.writer.offset - commandStart);
+                                     PortGpuWords(mainContext.writer) - commandStart);
         }
         if (mesh.drawClass == PORT_DRAW_IM3D || mesh.drawClass == PORT_DRAW_SECTOR)
             PortVisibilityModelTriangles(mesh.primitive == GPU_TRIANGLES ? (int)mesh.numIndices / 3
@@ -5372,7 +5390,7 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     }
     if (timing) {
         PortCountersStage(PORT_STAGE_SUBMIT, stage);
-        PortCountersDrawCommands(*mainContext.writer.buffer + commandStart, *mainContext.writer.offset - commandStart);
+        PortCountersDrawCommands(*mainContext.writer.buffer + commandStart, PortGpuWords(mainContext.writer) - commandStart);
     }
     // task-6.46: no atomic geometry: primitives
     if (mesh.drawClass == PORT_DRAW_IM3D || mesh.drawClass == PORT_DRAW_SECTOR)
@@ -5796,6 +5814,12 @@ RwBool RasterShow(void *, void *, RwInt32)
         if (parts.count && gxCmdQueueWait(&__C3D_Context.gxQueue, 0))
             gxCmdQueueStop(&__C3D_Context.gxQueue);
         // GSP flushes the command list itself
+        // task-8.64: direct writer must be closed
+        static bool openLogged;
+        if (mainContext.writer.open && !openLogged) {
+            PortDiagEvent("gpu writer", "still open at frame end");
+            openLogged = true;
+        }
         C3D_FrameEnd(GX_CMDLIST_FLUSH);
         if (commandChecksum.enabled) {
             char listParts[96] = {0};
