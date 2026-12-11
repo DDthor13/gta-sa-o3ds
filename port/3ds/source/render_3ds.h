@@ -150,6 +150,9 @@ void PortRenderRejectMesh(const char *reason);
 void *PortRenderTransientAlloc(size_t bytes, size_t keep = 0);
 // task-6.69: Im3D primitive types, for the renderer report
 void PortRenderCountIm3DType(RwPrimitiveType type);
+// task-6.130: false when the class switch drops it
+bool PortRenderIm3DMeter(RwPrimitiveType type, const void *vertices, RwInt32 stride, const RwImVertexIndex *indices,
+                         RwUInt32 count, const RwMatrix *ltm, bool vertexAlpha);
 
 // Geometry storage accounting, in bytes
 void PortRenderGeometryAlloc(size_t bytes);

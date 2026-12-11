@@ -1212,6 +1212,17 @@ void TestInputCommandUpdate()
             snprintf(detail, sizeof(detail), "fxbudget %d", step.args[0]);
             PortDiagEvent("test input", detail);
             break;
+        // task-6.130: class meter and effect switches
+        case PORT3DS_SCRIPT_FX_METER:
+            PortFxMeterSet(step.args[0] != 0);
+            snprintf(detail, sizeof(detail), "fxmeter %d", step.args[0]);
+            PortDiagEvent("test input", detail);
+            break;
+        case PORT3DS_SCRIPT_FX_CLASS:
+            PortFxClassSet((PortFxClass)step.args[0], step.args[1] != 0);
+            snprintf(detail, sizeof(detail), "fxclass %s %d", PORT_FX_CLASS_NAMES[step.args[0]], step.args[1]);
+            PortDiagEvent("test input", detail);
+            break;
         case PORT3DS_SCRIPT_LOOK:
             TestInputLook(ped, (float)step.args[0]);
             break;

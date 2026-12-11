@@ -365,6 +365,8 @@ struct Sample {
     // task-6.56: the same for the render part
     int renderCurrent;
     unsigned long long renderSince;
+    // task-6.130: stage interrupted by Im2D
+    int renderBeforeIm2D;
     // Entity list running: lists or alpha
     int renderList;
     Totals totals;
@@ -1205,6 +1207,22 @@ void WriteVisibility(const Totals &t, const char *label = NULL)
              fx.sizeParticles[1] / frames, fx.sizeScreens[1] / frames, fx.sizeParticles[2] / frames,
              fx.sizeScreens[2] / frames, fx.sizeParticles[3] / frames, fx.sizeScreens[3] / frames);
     PortDiagReport(label ? "counters fx fill snap" : "counters fx fill", fill);
+
+    // task-6.130: blended immediate draws by class
+    PortFxClassTotals classes;
+    PortFxClassWindow(&classes, label != NULL);
+    float classFrames = classes.frames ? (float)classes.frames : 1.0f;
+    char classFill[800];
+    size_t classUsed = label ? (size_t)snprintf(classFill, sizeof(classFill), "label=%s meter=%d", label,
+                                                PortFxMeterOn() ? 1 : 0)
+                             : (size_t)snprintf(classFill, sizeof(classFill), "meter=%d", PortFxMeterOn() ? 1 : 0);
+    for (int i = 0; i < PORT_FX_CLASSES && classUsed < sizeof(classFill); i++) {
+        const PortFxClassTotal &total = classes.classes[i];
+        classUsed += (size_t)snprintf(classFill + classUsed, sizeof(classFill) - classUsed,
+                                     " %s=%.2f/%.2f/%.2f/%.2f", PORT_FX_CLASS_NAMES[i], total.draws / classFrames,
+                                     total.triangles / classFrames, total.screens / classFrames, total.dropped / classFrames);
+    }
+    PortDiagReport(label ? "counters fx class snap" : "counters fx class", classFill);
 }
 
 // task-6.79: vehicle atomics/draws by part, per frame
@@ -2139,8 +2157,11 @@ void Snap(const char *label)
 #endif
     }
     // task-6.119: the fill's snap window restarts
-    if (strcmp(label, "-") == 0)
+    if (strcmp(label, "-") == 0) {
         PortFxFillWindow(NULL, true);
+        // task-6.130: restart the class snap too
+        PortFxClassWindow(NULL, true);
+    }
     memset(&snapped, 0, sizeof(snapped));
     memset(&snappedLists, 0, sizeof(snappedLists));
 #ifdef GTASA_3DS_COLL_PARTS
@@ -2276,6 +2297,7 @@ void PortCountersFrameBegin(unsigned long long start, unsigned long long synced,
     sample.begun = begun;
     // task-6.56: render stages count from here
     sample.renderCurrent = PORT_RENDER_OTHER;
+    sample.renderBeforeIm2D = PORT_RENDER_OTHER;
     sample.renderSince = begun;
     sample.totals.sync += synced - start;
     sample.totals.gpuWait += begun - synced;
@@ -3138,8 +3160,10 @@ int PortRenderStageEnter(int stage)
     if (stage == PORT_RENDER_LISTS || stage == PORT_RENDER_ALPHA)
         sample.renderList = stage;
     // task-6.69: Im2D draws by interrupted stage
-    if (stage == PORT_RENDER_IM2D)
+    if (stage == PORT_RENDER_IM2D) {
+        sample.renderBeforeIm2D = previous;
         sample.totals.im2dInCalls[previous]++;
+    }
     SwitchStage(sample.renderCurrent, sample.renderSince, sample.totals.renderStage, sample.totals.renderSwitches,
                 stage);
     return previous;
@@ -3154,6 +3178,14 @@ void PortRenderStageLeave(int previous)
     SwitchStage(sample.renderCurrent, sample.renderSince, sample.totals.renderStage, sample.totals.renderSwitches,
                 previous);
     sample.totals.im2dIn[previous] += sample.totals.renderStage[PORT_RENDER_IM2D] - im2d;
+}
+
+// task-6.130: Im2D keeps the interrupted class
+int PortRenderStageCurrent()
+{
+    if (!sample.open)
+        return -1;
+    return sample.renderCurrent == PORT_RENDER_IM2D ? sample.renderBeforeIm2D : sample.renderCurrent;
 }
 #endif
 

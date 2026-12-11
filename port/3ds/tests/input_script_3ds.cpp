@@ -1,5 +1,6 @@
 #include "../source/input_script_3ds.h"
 #include "draw_passes_3ds.h"
+#include "fx_fill_3ds.h"
 #include "vertex_path_3ds.h"
 
 #include <math.h>
@@ -365,6 +366,29 @@ static void CheckFxCuts()
     CHECK(Port3dsParseInputScript("0 fxbudget 1 2\n", &script) == 1);
 }
 
+// task-6.130: class meter and protected switches
+static void CheckFxClasses()
+{
+    CHECK(Port3dsParseInputScript("0 fxmeter 0\n10 FXMETER 1\n20 fxclass particle 0\n30 FXCLASS LIGHT 1\n",
+                                  &script) == 0);
+    CHECK(script.count == 4);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_FX_METER && script.steps[0].args[0] == 0);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_FX_METER && script.steps[1].args[0] == 1);
+    CHECK(script.steps[2].command == PORT3DS_SCRIPT_FX_CLASS && script.steps[2].args[0] == PORT_FX_PARTICLE &&
+          script.steps[2].args[1] == 0);
+    CHECK(script.steps[3].args[0] == PORT_FX_LIGHT && script.steps[3].args[1] == 1);
+    CHECK(Port3dsParseInputScript("0 fxmeter\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fxmeter 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fxmeter 1 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fxclass particle\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fxclass particle 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fxclass unknown 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fxclass hud 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fxclass world 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fxclass unclassed 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fxclass hud 1\n", &script) == 1);
+}
+
 // task-6.40: vehicle low-detail scale in thousandths
 static void CheckVehicleLod()
 {
@@ -634,6 +658,7 @@ int main()
     CheckBurn();
     CheckDamage();
     CheckFxCuts();
+    CheckFxClasses();
     CheckSweep();
     CheckVehicleLod();
     CheckVehicleWheels();

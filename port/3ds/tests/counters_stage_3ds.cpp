@@ -36,6 +36,8 @@ char collPartsReport[512];
 // task-6.113: the counters line and the GSP's log
 char countersReport[512];
 char snapReport[512];
+// task-6.130: per-class report
+char fxClassReport[640];
 char eventReport[128];
 GSPGPU_PerfLog perfLog;
 int perfLogModeCalls;
@@ -277,6 +279,9 @@ void PortDiagReport(const char *event, const char *detail)
         snprintf(countersReport, sizeof(countersReport), "%s", detail);
     else if (strcmp(event, "counters snap") == 0)
         snprintf(snapReport, sizeof(snapReport), "%s", detail);
+    // task-6.130: keep the class report
+    else if (strcmp(event, "counters fx class") == 0)
+        snprintf(fxClassReport, sizeof(fxClassReport), "%s", detail);
     else if (strcmp(event, "counters render") == 0) {
         snprintf(renderReport, sizeof(renderReport), "%s", detail);
         renderReports++;
@@ -355,6 +360,9 @@ int main()
     // task-6.113: on at the first begin, read as each second closes
     CHECK(perfLogModeCalls == 1 && perfLogReads == 11);
     CHECK(CountersHas(" gpuparts=-"));
+    // task-6.130: every class reports two decimals
+    CHECK(strstr(fxClassReport, "meter=0 particle=0.00/0.00/0.00/0.00 light=") == fxClassReport);
+    CHECK(strstr(fxClassReport, " unclassed=0.00/0.00/0.00/0.00") != NULL);
 
     // Frames without a camera begin: the whole frame is update
     base += 10 * FRAME_MS * MS;

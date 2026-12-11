@@ -1,4 +1,5 @@
 #include "fx_fill_3ds.h"
+#include "render_stage_3ds.h"
 
 #include <stdio.h>
 
@@ -26,6 +27,96 @@ static void CheckQuads()
     CHECK(PortFxQuadScreens(1.0f, 1.0f, 1.0f, 0.5f, 0.3f) == 1.0f);
     CHECK(PortFxQuadScreens(1.0f, 1.0f, 0.0f, 0.5f, 0.3f) == 0.0f);
     CHECK(PortFxQuadScreens(1.0f, 1.0f, 10.0f, 0.0f, 0.3f) == 0.0f);
+}
+
+// task-6.130: near and screen clipping
+static void CheckTriangles()
+{
+    const float a[4] = {-1.0f, -1.0f, 0.0f, 1.0f};
+    const float b[4] = {1.0f, -1.0f, 0.0f, 1.0f};
+    const float c[4] = {1.0f, 1.0f, 0.0f, 1.0f};
+    const float d[4] = {-1.0f, 1.0f, 0.0f, 1.0f};
+    CHECK(Near(PortFxTriangleScreens(a, b, c) + PortFxTriangleScreens(a, c, d), 1.0f));
+    CHECK(Near(PortFxTriangleScreens(a, c, b), 0.5f));
+
+    const float off1[4] = {2.0f, 0.0f, 0.0f, 1.0f};
+    const float off2[4] = {3.0f, 0.0f, 0.0f, 1.0f};
+    const float off3[4] = {2.0f, 1.0f, 0.0f, 1.0f};
+    CHECK(PortFxTriangleScreens(off1, off2, off3) == 0.0f);
+
+    const float behind1[4] = {-1.0f, -1.0f, 0.0f, -1.0f};
+    const float behind2[4] = {1.0f, -1.0f, 0.0f, -1.0f};
+    const float behind3[4] = {0.0f, 1.0f, 0.0f, -1.0f};
+    CHECK(PortFxTriangleScreens(behind1, behind2, behind3) == 0.0f);
+
+    const float near1[4] = {-1.0f, -1.0f, 0.0f, 1.0f};
+    const float near2[4] = {1.0f, -1.0f, 0.0f, 1.0f};
+    const float near3[4] = {0.0f, 1.0f, 0.0f, -1.0f};
+    float crossing = PortFxTriangleScreens(near1, near2, near3);
+    CHECK(crossing == crossing && crossing >= 0.0f && crossing <= 1.0f);
+
+    const float huge1[4] = {-100.0f, -100.0f, 0.0f, 1.0f};
+    const float huge2[4] = {100.0f, -100.0f, 0.0f, 1.0f};
+    const float huge3[4] = {0.0f, 100.0f, 0.0f, 1.0f};
+    CHECK(PortFxTriangleScreens(huge1, huge2, huge3) <= 1.0f);
+    CHECK(Near(PortFxTriangleScreens(huge1, huge2, huge3), 1.0f));
+}
+
+static void ResetClasses()
+{
+    for (int i = 0; i < PORT_FX_CLASSES; i++)
+        PortFxClassSet((PortFxClass)i, true);
+    for (int i = 0; i < 4; i++)
+        PortFxClassPop();
+    PortFxMeterSet(false);
+    PortFxClassWindow(NULL);
+    PortFxClassWindow(NULL, true);
+}
+
+// task-6.130: stage lookup, overrides and switches
+static void CheckClasses()
+{
+    ResetClasses();
+    CHECK(PortFxClassForStage(PORT_RENDER_SKY) == PORT_FX_CLOUD);
+    CHECK(PortFxClassForStage(PORT_RENDER_WATER) == PORT_FX_WATER);
+    CHECK(PortFxClassForStage(PORT_RENDER_SHADOWS) == PORT_FX_GROUND);
+    CHECK(PortFxClassForStage(PORT_RENDER_CORONAS) == PORT_FX_LIGHT);
+    CHECK(PortFxClassForStage(PORT_RENDER_PARTICLES) == PORT_FX_PARTICLE);
+    CHECK(PortFxClassForStage(PORT_RENDER_POST) == PORT_FX_POST);
+    CHECK(PortFxClassForStage(PORT_RENDER_HUD) == PORT_FX_HUD);
+    CHECK(PortFxClassForStage(PORT_RENDER_VEHICLES) == PORT_FX_WORLD);
+    CHECK(PortFxClassForStage(PORT_RENDER_OTHER) == PORT_FX_UNCLASSED);
+
+    CHECK(PortFxClassCurrent(PORT_RENDER_SKY) == PORT_FX_CLOUD);
+    {
+        PortFxClassScope light(PORT_FX_LIGHT);
+        CHECK(PortFxClassCurrent(PORT_RENDER_SKY) == PORT_FX_LIGHT);
+        {
+            PortFxClassScope beam(PORT_FX_BEAM);
+            CHECK(PortFxClassCurrent(PORT_RENDER_SKY) == PORT_FX_BEAM);
+        }
+        CHECK(PortFxClassCurrent(PORT_RENDER_SKY) == PORT_FX_LIGHT);
+    }
+    CHECK(PortFxClassCurrent(PORT_RENDER_SKY) == PORT_FX_CLOUD);
+
+    PortFxFillBeginFrame();
+    PortFxFillBeginFrame();
+    CHECK(PortFxClassDraw(PORT_FX_PARTICLE, 2));
+    PortFxClassFill(PORT_FX_PARTICLE, 0.5f);
+    PortFxMeterSet(true);
+    PortFxClassFill(PORT_FX_PARTICLE, 0.25f);
+    PortFxClassSet(PORT_FX_PARTICLE, false);
+    CHECK(!PortFxClassDraw(PORT_FX_PARTICLE, 3));
+    PortFxClassTotals totals;
+    PortFxClassWindow(&totals);
+    CHECK(totals.frames == 2);
+    CHECK(totals.classes[PORT_FX_PARTICLE].draws == 1);
+    CHECK(totals.classes[PORT_FX_PARTICLE].triangles == 2);
+    CHECK(Near(totals.classes[PORT_FX_PARTICLE].screens, 0.25f));
+    CHECK(totals.classes[PORT_FX_PARTICLE].dropped == 1);
+    PortFxClassWindow(&totals);
+    CHECK(totals.frames == 0 && totals.classes[PORT_FX_PARTICLE].draws == 0);
+    ResetClasses();
 }
 
 static void ResetFill()
@@ -126,6 +217,8 @@ static void CheckBudget()
 int main()
 {
     CheckQuads();
+    CheckTriangles();
+    CheckClasses();
     CheckWindowTotals();
     CheckCap();
     CheckWindows();

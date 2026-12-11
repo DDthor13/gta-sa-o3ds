@@ -93,6 +93,10 @@
 #include "../Animation/AnimBlendClumpData.h"
 #include "../Animation/AnimBlendNode.h"
 #include "../Animation/AnimBlendSequence.h"
+#ifdef PLATFORM_3DS
+// task-6.130: headlight beams within vehicle draws
+#include "fx_fill_3ds.h"
+#endif
 
 // The file's own .rdata (871d88-871e30): its constants in the order the original defines them, after the header
 // constants (MAX_HORIZ_MOUSE_ACCEL, HEADER_CONST_3_6, HEADER_CONST_50). cl writes them in definition order; that
@@ -7024,6 +7028,10 @@ bool8 CVehicle::DoHeadLightEffect(int32 lightId, CMatrix &matVehicle, bool8 isRi
 
 void CVehicle::DoHeadLightBeam(int32 lightId, CMatrix &matVehicle, bool8 isRight)
 {
+#ifdef PLATFORM_3DS
+    // task-6.130: class this beam apart
+    PortFxClassScope portFxClass(PORT_FX_BEAM);
+#endif
     CVector lightPosLcl = ((CVehicleModelInfo *)CModelInfo::GetModelInfo(GetModelIndex()))
                               ->GetPosnOnVehicle((VehiclePartPosn)(VEHICLE_HEADLIGHTS_POSN + lightId * 2));
     if (lightId == 1 && lightPosLcl.x == 0.0f && lightPosLcl.y == 0.0f && lightPosLcl.z == 0.0f)
