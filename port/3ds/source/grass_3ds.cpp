@@ -615,6 +615,8 @@ void DrawKept()
         mesh.surfaceAmbient = 1.0f;
         mesh.surfaceDiffuse = 1.0f;
         mesh.vertexAlpha = keptAlpha;
+        // task-6.126: normal w carries bend weight
+        mesh.rows = true;
         mesh.grassBend = true;
         mesh.bend = wind * (KEPT_WEIGHT_RANGE / 127.0f);
         if (PortRenderDrawMesh(mesh))

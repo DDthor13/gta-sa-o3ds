@@ -66,6 +66,8 @@ struct PortWorldMesh {
     RwReal surfaceDiffuse;
     bool lit;
     bool directionals;
+    // task-6.126: nonzero normal w selects matrix rows
+    bool rows;
     bool vertexAlpha;
     // task-6.78: grass program, normal w as bend weight
     // - bend: world x and y offset per weight unit

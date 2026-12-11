@@ -381,6 +381,8 @@ bool RenderMesh(const GeometryInstance *instance, RwUInt16 i, RwUInt32 flags, Po
     mesh.surfaceDiffuse = material->surfaceProps.diffuse;
     mesh.lit = lit;
     mesh.directionals = instance->normals;
+    // task-6.126: wheel copies carry matrix rows
+    mesh.rows = instance->wheelCount != 0;
     mesh.vertexAlpha = source.vertexAlpha || material->color.alpha != 255;
     // task-6.83: fewer wheels: the first copies
     // - counted vertices: those copies' only

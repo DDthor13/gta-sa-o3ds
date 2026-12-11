@@ -160,6 +160,12 @@ target_compile_features(gpu_writer_3ds_test PRIVATE cxx_std_98)
 target_include_directories(gpu_writer_3ds_test PRIVATE ../source)
 add_test(NAME gpu_writer_3ds COMMAND gpu_writer_3ds_test)
 
+# task-6.126: world component and fixed-attribute words
+add_executable(world_layout_3ds_test world_layout_3ds.cpp)
+target_compile_features(world_layout_3ds_test PRIVATE cxx_std_98)
+target_include_directories(world_layout_3ds_test PRIVATE ../include)
+add_test(NAME world_layout_3ds COMMAND world_layout_3ds_test)
+
 # task-8.65: far-pass record buffer, no 3DS types
 add_executable(far_records_3ds_test far_records_3ds.cpp)
 target_compile_features(far_records_3ds_test PRIVATE cxx_std_98)

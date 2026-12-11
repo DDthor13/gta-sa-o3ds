@@ -24,6 +24,8 @@ enum PortVertexPath {
     PORT_VPATH_CLIP,
     // Percent of each draw's indices, 50|100|200 [100]
     PORT_VPATH_TRIS,
+    // task-6.126: fixed normal where unused, 0|1 [1]
+    PORT_VPATH_FOUR,
     PORT_VPATHS
 };
 
