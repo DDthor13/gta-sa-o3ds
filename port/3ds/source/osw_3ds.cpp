@@ -884,6 +884,14 @@ void TestInputDamageStart(const Port3dsScriptStep &step)
     CVector position((float)step.args[0], (float)step.args[1], 0.0f);
     CTimer::Stop();
     CStreaming::LoadSceneCollision(position);
+    // task-6.128: stand there, collision stays loaded
+    bool ground = false;
+    float z = CWorld::FindGroundZFor3DCoord(position.x, position.y, 1000.0f, &ground, NULL);
+    CPlayerPed *ped = FindPlayerPed();
+    if (ground && ped) {
+        position.z = z;
+        ped->Teleport(CVector(position.x, position.y, z + ped->GetDistanceFromCentreOfMassToBaseOfModel()), false);
+    }
     CStreaming::LoadScene(position);
     CTimer::Update();
     testInputHold = true;
