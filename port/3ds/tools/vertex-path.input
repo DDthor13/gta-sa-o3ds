@@ -7,7 +7,7 @@
 # at 22:00. At each, one change per 4 s snap after 1.5 s settling, then
 # back: PLACE.base1, attr4, attr3, attr2 (fields fetched, the rest
 # fixed), copy (vertices and indices copied as they are), pack2 (copy at
-# 20 bytes, 2 fields), index8, list (on the copy), cull1 (all back
+# 16 bytes, 2 fields), index8, list (on the copy), cull1 (all back
 # faces), cull2 (none), clip (no triangle rasterised), clip200 (clip,
 # each draw twice), tris200, tris50 (each draw twice, half of it),
 # mlod1000 (after 4 s for streaming), then parts on: pbase, pmlod1000;

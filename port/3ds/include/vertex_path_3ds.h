@@ -4,10 +4,11 @@
 // task-6.112: parts of the world vertex path a script changes
 // - for the per-triangle session; values at start in brackets
 // - the vpath step names them, in this order
+// task-6.126: position, normal, texture coordinate, colours
 enum PortVertexPath {
-    // World attributes fetched, 1 to 5, the rest fixed [5]
+    // World attributes fetched in memory order, 1 to 5 [5]
     PORT_VPATH_ATTRIBUTES,
-    // task-6.124: world field mask, 0 follows attributes [0]
+    // task-6.124: memory-order field mask, 0 follows attributes [0]
     PORT_VPATH_FIELDS,
     // Vertices copied at the fetched size, 0|1 [0]
     PORT_VPATH_PACK,

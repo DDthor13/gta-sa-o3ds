@@ -554,7 +554,7 @@ const VertexPathSwitches VERTEX_PATH_START = {5, 0, false, false, 16, false, 0, 
 VertexPathSwitches vpath = VERTEX_PATH_START;
 VertexPathSwitches vpathWanted = VERTEX_PATH_START;
 // Bytes of the first n PortWorldVertex fields
-const u32 FIELD_BYTES[6] = {0, 12, 20, 24, 28, 32};
+const u32 FIELD_BYTES[6] = {0, 12, 16, 24, 28, 32};
 // task-6.124: position always comes from the buffer
 bool WorldFieldLoaded(int field)
 {
@@ -2342,15 +2342,15 @@ void SetWorldAttributes()
     // AttrInfo_AddLoader(attributes, 1, GPU_UNSIGNED_BYTE, 4);
     // AttrInfo_AddLoader(attributes, 4, GPU_UNSIGNED_BYTE, 4);
     // AttrInfo_AddLoader(attributes, 3, GPU_BYTE, 4);
-    static const int REGISTERS[5] = {0, 2, 1, 4, 3};
-    static const GPU_FORMATS FORMATS[5] = {GPU_FLOAT, GPU_FLOAT, GPU_UNSIGNED_BYTE, GPU_UNSIGNED_BYTE, GPU_BYTE};
-    static const int SIZES[5] = {3, 2, 4, 4, 4};
+    static const int REGISTERS[5] = {0, 3, 2, 1, 4};
+    static const GPU_FORMATS FORMATS[5] = {GPU_FLOAT, GPU_BYTE, GPU_FLOAT, GPU_UNSIGNED_BYTE, GPU_UNSIGNED_BYTE};
+    static const int SIZES[5] = {3, 4, 2, 4, 4};
     static const float FIXED[5][4] = {
         {0.0f, 0.0f, 0.0f, 1.0f},
+        {0.0f, 0.0f, 127.0f, 0.0f},
         {0.0f, 0.0f, 0.0f, 0.0f},
         {255.0f, 255.0f, 255.0f, 255.0f},
         {255.0f, 255.0f, 255.0f, 255.0f},
-        {0.0f, 0.0f, 127.0f, 0.0f},
     };
     for (int i = 0; i < 5; i++) {
         // task-6.124: superseded
