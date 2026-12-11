@@ -26,6 +26,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_WARP,
     // task-6.119: burn X Y Z H SPEED: burning level flight
     PORT3DS_SCRIPT_BURN,
+    // task-6.128: damage X Y H SPEED HEALTH: car damage
+    PORT3DS_SCRIPT_DAMAGE,
     // fxcap PERCENT: skip particles above this fraction
     PORT3DS_SCRIPT_FX_CAP,
     // fxbudget TENTHS: limit each frame's drawn fill
@@ -105,6 +107,7 @@ struct Port3dsScriptStep
     int command;
     // warp: X, Y, H, Z, Z given
     // burn: X, Y, Z, H, SPEED
+    // task-6.128: damage: X, Y, H, SPEED, HEALTH
     int args[5];
     char label[PORT3DS_SCRIPT_LABEL];
 };

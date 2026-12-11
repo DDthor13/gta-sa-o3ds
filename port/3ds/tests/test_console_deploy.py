@@ -4004,6 +4004,7 @@ class ScriptTests(DeployCase):
             "256 steps": b"".join(b"%d A\n" % number for number in range(256)),
             "six fields": b"0 A 1 2 3 4\n",
             "burn fields": b"0 burn 2800 -2950 150 90 40\n",
+            "damage fields": b"0 damage 2050 1340 180 15 640\n",
             "comments and blanks": b"# only\n\n   \t\n0 -  # note\r\n",
             "no final newline": b"0 -",
             "empty": b"",

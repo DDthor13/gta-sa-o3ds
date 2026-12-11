@@ -62,6 +62,7 @@
 #include "Peds/population.h"
 #include "Peds/PedIntelligence.h"
 #include "Peds/PlayerPed.h"
+#include "Vehicles/Automobile.h"
 #include "Vehicles/Heli.h"
 #include "Vehicles/Planes.h"
 #include "Vehicles/Vehicle.h"
@@ -233,6 +234,10 @@ const u64 WARP_TIMEOUT_MS = 30000;
 const Port3dsScriptStep *testBurn;
 CPlane *testBurnPlane;
 float testBurnZ, testBurnHeading, testBurnSpeed;
+// task-6.128: damaged car and pending spawn
+const Port3dsScriptStep *testDamage;
+CAutomobile *testDamageCar;
+float testDamageHeading, testDamageSpeed, testDamageHealth;
 // task-8.16: snap waiting for streaming, frozen frames left
 const Port3dsScriptStep *testSnap;
 int testSnapFreeze;
@@ -719,6 +724,11 @@ void TestInputWarp(CPlayerPed *ped, const Port3dsScriptStep &step)
 // task-6.119: load the scene before spawning
 void TestInputBurnStart(const Port3dsScriptStep &step)
 {
+    // task-6.128: refuse during car damage
+    if (testDamage || CPools::GetVehiclePool().IsValidPtr(testDamageCar)) {
+        PortDiagEvent("test input: burn failed", "damage car active");
+        return;
+    }
     CWanted::SetMaximumWantedLevel(WANTED_CLEAN);
     CVector position((float)step.args[0], (float)step.args[1], (float)step.args[2]);
     CTimer::Stop();
@@ -796,6 +806,107 @@ void TestInputBurnMove()
     testBurnPlane->SetTurnSpeed(0.0f, 0.0f, 0.0f);
     testBurnPlane->m_BlowUpTimer = 3000.0f;
     testBurnPlane->m_nHealth = VEHICLE_HEALTH_ON_FIRE - 1.0f;
+}
+
+// task-6.128: create or move the car
+void TestInputDamageCreate(CPlayerPed *ped)
+{
+    const Port3dsScriptStep &step = *testDamage;
+    testDamage = NULL;
+    if (!ped) {
+        PortDiagEvent("test input: damage failed", "no player");
+        return;
+    }
+    float x = (float)step.args[0], y = (float)step.args[1];
+    bool ground = false;
+    float z = CWorld::FindGroundZFor3DCoord(x, y, 1000.0f, &ground, NULL);
+    if (!ground) {
+        testDamageCar = NULL;
+        PortDiagEvent("test input: damage failed", "ground not found");
+        return;
+    }
+
+    CAutomobile *car = CPools::GetVehiclePool().IsValidPtr(testDamageCar) ? testDamageCar : NULL;
+    z += car ? car->GetDistanceFromCentreOfMassToBaseOfModel() : 0.0f;
+    if (car) {
+        car->Teleport(CVector(x, y, z), false);
+        car->SetHeading(DEGTORAD(step.args[2]));
+    } else {
+        CStreaming::RequestModel(MODEL_ADMIRAL, STRFLAG_DONTDELETE);
+        CStreaming::LoadAllRequestedModels(false);
+        if (!CStreaming::HasModelLoaded(MODEL_ADMIRAL)) {
+            PortDiagEvent("test input: damage failed", "model not loaded");
+            return;
+        }
+
+        car = new CAutomobile(MODEL_ADMIRAL, MISSION_VEHICLE, true);
+        z += car->GetDistanceFromCentreOfMassToBaseOfModel();
+        car->SetPosition(CVector(x, y, z));
+        car->SetHeading(DEGTORAD(step.args[2]));
+        CWorld::Add(car);
+
+        ped->GetPedIntelligence()->FlushImmediately(false);
+        CTaskSimpleCarSetPedInAsDriver task(car, NULL);
+        task.SetIsWarpingPedIntoCar();
+        task.ProcessPed(ped);
+    }
+    car->m_nHealth = (float)step.args[4];
+    CVector move = car->GetMatrix().GetForward() * (step.args[3] / 50.0f);
+    move.z = car->m_vecMoveSpeed.z;
+    car->SetMoveSpeed(move);
+    car->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+    TheCamera.RestoreWithJumpCut();
+    TheCamera.SetCameraDirectlyBehindForFollowPed_CamOnAString();
+
+    testDamageCar = car;
+    testDamageHeading = DEGTORAD(step.args[2]);
+    testDamageSpeed = step.args[3] / 50.0f;
+    testDamageHealth = (float)step.args[4];
+    char detail[96];
+    snprintf(detail, sizeof(detail), "%d %d %d %d %d", step.args[0], step.args[1], step.args[2], step.args[3],
+             step.args[4]);
+    PortDiagEvent("test input: damage", detail);
+}
+
+// task-6.128: load only before car creation
+void TestInputDamageStart(const Port3dsScriptStep &step)
+{
+    if (testBurn || CPools::GetVehiclePool().IsValidPtr(testBurnPlane)) {
+        PortDiagEvent("test input: damage failed", "burn aircraft active");
+        return;
+    }
+    CWanted::SetMaximumWantedLevel(WANTED_CLEAN);
+    testDamage = &step;
+    if (CPools::GetVehiclePool().IsValidPtr(testDamageCar)) {
+        TestInputDamageCreate(FindPlayerPed());
+        return;
+    }
+    CVector position((float)step.args[0], (float)step.args[1], 0.0f);
+    CTimer::Stop();
+    CStreaming::LoadSceneCollision(position);
+    CStreaming::LoadScene(position);
+    CTimer::Update();
+    testInputHold = true;
+    testInputHoldStart = TestInputNow();
+    testInputQuietSince = 0;
+}
+
+// task-6.128: hold damage, heading and speed
+void TestInputDamageMove()
+{
+    if (!CPools::GetVehiclePool().IsValidPtr(testDamageCar)) {
+        testDamageCar = NULL;
+        PortDiagEvent("test input: damage ended");
+        return;
+    }
+    testDamageCar->SetOrientation(0.0f, 0.0f, testDamageHeading);
+    CVector move = testDamageCar->GetMatrix().GetForward() * testDamageSpeed;
+    move.z = testDamageCar->m_vecMoveSpeed.z;
+    testDamageCar->SetMoveSpeed(move);
+    testDamageCar->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+    testDamageCar->m_nHealth = testDamageHealth;
+    if (testDamageHealth < VEHICLE_HEALTH_ON_FIRE)
+        testDamageCar->m_BlowUpTimer = 3000.0f;
 }
 
 void TestInputSnapReport(const Port3dsScriptStep &step);
@@ -1060,6 +1171,12 @@ void TestInputCommandUpdate()
         testInputCommand = -1;
         PortDiagEvent("test input: burn failed", "no player");
     }
+    // task-6.128: damage also needs a player
+    if (testInputCommand >= 0 && !ped &&
+        testInput.steps[testInputCommand].command == PORT3DS_SCRIPT_DAMAGE) {
+        testInputCommand = -1;
+        PortDiagEvent("test input: damage failed", "no player");
+    }
     if (testInputCommand >= 0 && ped) {
         const Port3dsScriptStep &step = testInput.steps[testInputCommand];
         testInputCommand = -1;
@@ -1069,6 +1186,9 @@ void TestInputCommandUpdate()
             break;
         case PORT3DS_SCRIPT_BURN:
             TestInputBurnStart(step);
+            break;
+        case PORT3DS_SCRIPT_DAMAGE:
+            TestInputDamageStart(step);
             break;
         case PORT3DS_SCRIPT_FX_CAP:
             PortFxFillSetCap(step.args[0]);
@@ -1229,6 +1349,8 @@ void TestInputCommandUpdate()
         TestInputSweepMove(ped);
     if (testBurnPlane)
         TestInputBurnMove();
+    if (testDamageCar)
+        TestInputDamageMove();
     if (!testInputHold)
         return;
     // task-8.16: superseded, wall clock
@@ -1277,6 +1399,10 @@ void TestInputCommandUpdate()
     testInputHold = false;
     if (testBurn) {
         TestInputBurnCreate(ped);
+        return;
+    }
+    if (testDamage) {
+        TestInputDamageCreate(ped);
         return;
     }
     snprintf(detail, sizeof(detail), "%s after %llums requests=%d", loaded ? "loaded" : "timed out",
