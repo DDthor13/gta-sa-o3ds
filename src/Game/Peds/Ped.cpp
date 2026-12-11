@@ -3606,6 +3606,13 @@ void CPed::PreRender()
 void CPed::PreRenderAfterTest()
 {
     PORT_UPDATE_PART_SCOPE(PORT_UPDATE_PRE_PED);
+#ifdef PLATFORM_3DS
+    // task-8.66: a code pause keeps the last lean
+    // - these turn bones in place per drawn frame
+    // - only the paused update resets them
+    if (!CTimer::m_CodePause)
+    {
+#endif
     if (GetPedIntelligence()->GetTaskSwim())
     {
         GetPedIntelligence()->GetTaskSwim()->ApplyRollAndPitch(this);
@@ -3626,6 +3633,9 @@ void CPed::PreRenderAfterTest()
     {
         m_ik.PitchForSlope();
     }
+#ifdef PLATFORM_3DS
+    }
+#endif
 
     m_nPedFlags.bCalledPreRender = true;
 
