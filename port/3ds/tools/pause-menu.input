@@ -1,0 +1,16 @@
+# Test input script: capture the pause menu with both 2D layouts.
+# Use: emulator-run.py --until-control --repeatable --hold 90
+#      --capture-on 'test input: snap: \S+ ' --hold-until 'clean exit'
+#      --input-script FILE
+# The pause step follows the game's normal open and close path.
+0 name pause
+1 -
+1000 layout 0
+2000 pause 1
+4000 snap pause.wide
+5000 pause 0
+6000 layout 1
+7000 pause 1
+9000 snap pause.fit
+10000 pause 0
+11000 quit

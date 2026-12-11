@@ -664,6 +664,19 @@ static void CheckFsProbe()
     CHECK(Port3dsParseInputScript("0 fsprobe 1 2\n", &script) == 1);
 }
 
+// task-6.123: pause opens and leaves the menu
+static void CheckPause()
+{
+    CHECK(Port3dsParseInputScript("0 pause 1\n10 PAUSE 0\n", &script) == 0);
+    CHECK(script.count == 2 && script.steps[0].command == PORT3DS_SCRIPT_PAUSE &&
+          script.steps[0].args[0] == 1 && script.steps[1].command == PORT3DS_SCRIPT_PAUSE &&
+          script.steps[1].args[0] == 0 && script.steps[1].time == 10);
+    CHECK(Port3dsParseInputScript("0 pause\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 pause 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 pause -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 pause 1 0\n", &script) == 1);
+}
+
 int main()
 {
     CheckCommands();
@@ -686,6 +699,7 @@ int main()
     CheckVertexPath();
     CheckQuit();
     CheckFsProbe();
+    CheckPause();
     CheckSteer();
     CheckPace();
     CheckParse();

@@ -1365,6 +1365,20 @@ void TestInputCommandUpdate()
         case PORT3DS_SCRIPT_FS_PROBE:
             PortFsProbe(step.args[0]);
             break;
+        case PORT3DS_SCRIPT_PAUSE: {
+            // task-6.123: use the game's menu requests
+            bool open = step.args[0] != 0;
+            if (open != FrontEndMenuManager.m_field5c) {
+                if (open)
+                    FrontEndMenuManager.m_field33 = true;
+                else
+                    FrontEndMenuManager.m_field32 = true;
+            }
+            snprintf(detail, sizeof(detail), "pause %d%s", open ? 1 : 0,
+                     open == FrontEndMenuManager.m_field5c ? " already" : "");
+            PortDiagEvent("test input", detail);
+            break;
+        }
         case PORT3DS_SCRIPT_QUIT:
             // task-5.13: the loop ends as on Home
             exitReason = "Script";
