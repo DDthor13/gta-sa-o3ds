@@ -2892,17 +2892,27 @@ struct ResolvedTexture {
     bool allocated;
 };
 
-DrawTexture StateTexture(RenderContext &c)
+// task-8.65: superseded
+// DrawTexture StateTexture(RenderContext &c)
+// {
+//     DrawTexture texture = {GetRasterData(c.state.texture), c.state.filter, c.state.addressU, c.state.addressV};
+//     return texture;
+void StateTexture(const RenderContext &c, DrawTexture &texture)
 {
-    DrawTexture texture = {GetRasterData(c.state.texture), c.state.filter, c.state.addressU, c.state.addressV};
-    return texture;
+    texture.data = GetRasterData(c.state.texture);
+    texture.filter = c.state.filter;
+    texture.addressU = c.state.addressU;
+    texture.addressV = c.state.addressV;
 }
 
+// task-8.65: superseded
+// ResolvedTexture ResolveTexture(const DrawTexture &source)
+// {
+//     ResolvedTexture resolved;
 // task-8.65: resolve and mutate the sampler
-ResolvedTexture ResolveTexture(const DrawTexture &source)
+void ResolveTexture(const DrawTexture &source, ResolvedTexture &resolved)
 {
     RasterData *data = source.data;
-    ResolvedTexture resolved;
     resolved.texture = data && data->allocated ? &data->texture : &whiteTexture;
     resolved.previousParam = resolved.texture->param;
     resolved.alpha = data && data->alpha;
@@ -2918,7 +2928,6 @@ ResolvedTexture ResolveTexture(const DrawTexture &source)
     }
     resolved.param = resolved.texture->param;
     resolved.address = osConvertVirtToPhys(resolved.texture->data);
-    return resolved;
 }
 
 // task-8.65: bind resolved texture words
@@ -3181,7 +3190,8 @@ void ApplyRenderState(RenderContext &c, const DrawTexture &texture, bool world)
     GPU_CULLMODE cull = world ? CullMode(c.state.cullMode) : GPU_CULL_NONE;
     if (world && vpath.cull)
         cull = vpath.cull == 1 ? CullMode(rwCULLMODECULLBACK) : GPU_CULL_NONE;
-    ResolvedTexture resolved = ResolveTexture(texture);
+    ResolvedTexture resolved;
+    ResolveTexture(texture, resolved);
     ApplyResolvedRenderState(c, resolved, world, world && FogStage(c), cull,
                              !world || PortDrawPassOn(PORT_PASS_BLEND));
 }
@@ -3564,7 +3574,9 @@ RwBool SubmitIndexed(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex 
     // task-6.16: superseded
     // ApplyRenderState();
     UseProgram(c, PROGRAM_IM2D);
-    ApplyRenderState(c, StateTexture(c), false);
+    DrawTexture texture;
+    StateTexture(c, texture);
+    ApplyRenderState(c, texture, false);
     // task-6.69: superseded by DrawIm2D
     // C3D_ImmDrawBegin(PrimitiveType(type));
     // for (RwInt32 i = 0; i < numIndices; i++)
@@ -3599,7 +3611,9 @@ RwBool SubmitPrimitive(RenderContext &c, RwPrimitiveType type, RwIm2DVertex *ver
     // task-6.16: superseded
     // ApplyRenderState();
     UseProgram(c, PROGRAM_IM2D);
-    ApplyRenderState(c, StateTexture(c), false);
+    DrawTexture texture;
+    StateTexture(c, texture);
+    ApplyRenderState(c, texture, false);
     // task-6.69: superseded by DrawIm2D
     // C3D_ImmDrawBegin(PrimitiveType(type));
     // for (RwInt32 i = 0; i < numVertices; i++)
@@ -4927,8 +4941,9 @@ void ApplyPass(RenderContext &c, bool lit)
 
 // task-8.65: plain draw's resolved inputs
 struct ResolvedDraw {
-    PortWorldMesh mesh;
-    RenderState state;
+    // task-8.65: superseded
+    // PortWorldMesh mesh;
+    // RenderState state;
     ResolvedTexture texture;
     DirectGeometry geometry;
     GPU_CULLMODE cull;
@@ -4942,23 +4957,34 @@ struct ResolvedDraw {
     bool plain;
 };
 
+// task-8.65: recording-only draw snapshot
+struct FarDrawRecord {
+    PortWorldMesh mesh;
+    RenderState state;
+    ResolvedDraw draw;
+};
+
 // task-6.126: four requires every other default
 bool DefaultVertexPath();
 
+// task-8.65: superseded
+// ResolvedDraw ResolveDraw(RenderContext &c, const PortWorldMesh &mesh, const DrawTexture &texture, bool grass)
+// {
+//     ResolvedDraw draw;
+//     memset(&draw, 0, sizeof(draw));
+//     draw.mesh = mesh;
+//     draw.state = c.state;
 // task-8.65: resolve one plain direct draw
-ResolvedDraw ResolveDraw(RenderContext &c, const PortWorldMesh &mesh, const DrawTexture &texture, bool grass)
+void ResolveDraw(RenderContext &c, const PortWorldMesh &mesh, const DrawTexture &texture, bool grass,
+                 ResolvedDraw &draw)
 {
-    ResolvedDraw draw;
-    memset(&draw, 0, sizeof(draw));
-    draw.mesh = mesh;
     c.state.vertexAlpha = mesh.vertexAlpha;
-    draw.state = c.state;
     draw.plain = c.direct.active && !c.renderPassSet && vpath.pack == VERTEX_PATH_START.pack &&
                  vpath.vram == VERTEX_PATH_START.vram && vpath.indexBits == VERTEX_PATH_START.indexBits &&
                  vpath.lists == VERTEX_PATH_START.lists;
     if (!draw.plain)
-        return draw;
-    draw.texture = ResolveTexture(texture);
+        return;
+    ResolveTexture(texture, draw.texture);
     draw.textureAlpha = draw.texture.alpha;
     draw.textured = draw.texture.allocated;
     draw.lit = mesh.lit && c.lightsLit;
@@ -4981,16 +5007,16 @@ ResolvedDraw ResolveDraw(RenderContext &c, const PortWorldMesh &mesh, const Draw
             draw.geometry.drawn = half;
     }
     draw.geometry.repeats = vpath.percent == 200 ? 2 : 1;
+    draw.geometry.narrow = false;
     draw.geometry.vertexAddress = osConvertVirtToPhys(mesh.vertices);
     draw.geometry.indexAddress = osConvertVirtToPhys(mesh.indices);
     // task-6.126: plain world, no directionals or rows
-    draw.geometry.four = draw.plain && !grass && !draw.directionals && !mesh.rows && DefaultVertexPath();
+    draw.geometry.four = vpath.four && draw.plain && !grass && !draw.directionals && !mesh.rows && DefaultVertexPath();
     WorldBufferLayout(sizeof(PortWorldVertex), &draw.geometry.permutation, &draw.geometry.config);
     if (draw.geometry.four)
         PortWorldComponentLayout(true, &draw.geometry.permutation, &draw.geometry.config);
     draw.geometry.fetchedBytes = WorldFetchedBytes();
     draw.geometry.unitOff = gpuCost.unitOff;
-    return draw;
 }
 
 // task-8.65: retain main-thread debug inputs
@@ -5039,24 +5065,27 @@ void RecordDebugDraw(RenderContext &c, const PortWorldMesh &mesh, bool lit, bool
     }
 }
 
+// task-8.65: superseded
+// bool WriteDraw(RenderContext &c, const ResolvedDraw &draw)
+// {
+//     c.state = draw.state;
 // task-8.65: write one resolved plain draw
-bool WriteDraw(RenderContext &c, const ResolvedDraw &draw)
+bool WriteDraw(RenderContext &c, const PortWorldMesh &mesh, const ResolvedDraw &draw)
 {
-    c.state = draw.state;
     ApplyResolvedRenderState(c, draw.texture, true, draw.fogStage, draw.cull, draw.blendPass);
     SetBoolUniforms(c, draw.lit, draw.directionals, c.dayNightBalance >= 0.0f, c.state.fog);
     SetUniform(c, worldUniforms.materialColor, c.uniformCache.material, c.uniformCache.materialValid,
-               draw.mesh.color.red / 255.0f, draw.mesh.color.green / 255.0f, draw.mesh.color.blue / 255.0f,
-               draw.mesh.color.alpha / 255.0f);
+               mesh.color.red / 255.0f, mesh.color.green / 255.0f, mesh.color.blue / 255.0f,
+               mesh.color.alpha / 255.0f);
     SetUniform(c, worldUniforms.surface, c.uniformCache.surface, c.uniformCache.surfaceValid,
-               draw.mesh.surfaceAmbient, draw.mesh.surfaceDiffuse, 0.0f, 0.0f);
+               mesh.surfaceAmbient, mesh.surfaceDiffuse, 0.0f, 0.0f);
     SetUniform(c, worldUniforms.shading, c.uniformCache.shading, c.uniformCache.shadingValid, c.dayNightBalance,
                c.view.fogScale, c.view.fogOffset, 0.0f);
     ApplyPlainPass(c, draw.fogStage);
     if (draw.grass)
-        SetFloatUniform(c, grassBendUniform, draw.mesh.bend, draw.mesh.bend, 0.0f, 0.0f);
-    RecordDebugDraw(c, draw.mesh, draw.lit, draw.textureAlpha, draw.textured);
-    return WriteDirect(c, draw.mesh, draw.geometry);
+        SetFloatUniform(c, grassBendUniform, mesh.bend, mesh.bend, 0.0f, 0.0f);
+    RecordDebugDraw(c, mesh, draw.lit, draw.textureAlpha, draw.textured);
+    return WriteDirect(c, mesh, draw.geometry);
 }
 
 // task-8.65: check all vertex-path defaults
@@ -5066,7 +5095,7 @@ bool DefaultVertexPath()
            vpath.pack == VERTEX_PATH_START.pack && vpath.vram == VERTEX_PATH_START.vram &&
            vpath.indexBits == VERTEX_PATH_START.indexBits && vpath.lists == VERTEX_PATH_START.lists &&
            vpath.cull == VERTEX_PATH_START.cull && vpath.clip == VERTEX_PATH_START.clip &&
-           vpath.percent == VERTEX_PATH_START.percent && vpath.four == VERTEX_PATH_START.four;
+           vpath.percent == VERTEX_PATH_START.percent;
 }
 
 // task-8.65: reset the independent replay context
@@ -5108,8 +5137,10 @@ void ReplayFarRecords(RenderContext &c, const PortFarRecords &records, u32 stopW
             SetWorldLights(c, lights->present ? &lights->lights : NULL);
         } else if (tag == FAR_RECORD_DAY_NIGHT && bytes == sizeof(RwReal)) {
             SetDayNight(c, *(const RwReal *)data);
-        } else if (tag == FAR_RECORD_DRAW && bytes == sizeof(ResolvedDraw)) {
-            WriteDraw(c, *(const ResolvedDraw *)data);
+        } else if (tag == FAR_RECORD_DRAW && bytes == sizeof(FarDrawRecord)) {
+            const FarDrawRecord *record = (const FarDrawRecord *)data;
+            c.state = record->state;
+            WriteDraw(c, record->mesh, record->draw);
         }
         if (PortGpuWords(c.writer) > stopWord) {
             *stopRecord = index;
@@ -5299,7 +5330,7 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
 
     DrawTexture texture;
     if (mesh.stateTexture) {
-        texture = StateTexture(mainContext);
+        StateTexture(mainContext, texture);
     } else {
         RwRaster *raster = mesh.texture ? RwTextureGetRaster(mesh.texture) : NULL;
         texture.data = GetRasterData(raster);
@@ -5310,19 +5341,22 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
             mainContext.frameStats.whiteDraws++;
     }
     // task-8.65: plain draws resolve then write
-    ResolvedDraw resolved = ResolveDraw(mainContext, mesh, texture, grass);
+    ResolvedDraw resolved;
+    ResolveDraw(mainContext, mesh, texture, grass, resolved);
     if (farVerify.recording) {
         if (mesh.drawClass == PORT_DRAW_IM3D)
             FarBreak(FAR_BREAK_IM);
         else if (!resolved.plain)
             FarBreak(FAR_BREAK_PLAIN);
-        else
-            FarAppend(FAR_RECORD_DRAW, resolved);
+        else {
+            FarDrawRecord record = {mesh, mainContext.state, resolved};
+            FarAppend(FAR_RECORD_DRAW, record);
+        }
     }
     if (resolved.plain) {
         if (timing)
             stage = PortCountersStage(PORT_STAGE_LOOKUP, stage);
-        bool drawn = WriteDraw(mainContext, resolved);
+        bool drawn = WriteDraw(mainContext, mesh, resolved);
         PortVisibilityCull(mainContext.native.cullMode != GPU_CULL_NONE);
         if (timing) {
             stage = PortCountersStage(PORT_STAGE_STATE, stage);
