@@ -7,6 +7,10 @@
 // - sends the list so far once enough draws wait
 void PortRenderPartPoint();
 
+// task-8.65: record and verify the far pass
+void PortRenderFarBegin();
+void PortRenderFarEnd();
+
 // task-6.106: points between the passes after them
 // - after the alpha lists, after grass, before 2D
 enum PortPartTail

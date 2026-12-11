@@ -505,6 +505,8 @@ void CRenderer::RenderEverythingBarRoads()
     Scene.camera->zShift += gfLodZShift;
     RwCameraBeginUpdate(Scene.camera);
 #ifdef PLATFORM_3DS
+    // task-8.65: record the shifted-camera pass
+    PortRenderFarBegin();
     PortVisibilitySpanEnd(PORT_SPAN_CAMERA, cameraSpan);
 #endif
 
@@ -525,6 +527,8 @@ void CRenderer::RenderEverythingBarRoads()
     }
 
 #ifdef PLATFORM_3DS
+    // task-8.65: verify the recorded pass
+    PortRenderFarEnd();
     cameraSpan = PortVisibilitySpanBegin(PORT_SPAN_CAMERA);
 #endif
     RwCameraEndUpdate(Scene.camera);

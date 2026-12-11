@@ -428,6 +428,13 @@ static void CheckCommandChecksum()
     CHECK(script.steps[1].command == PORT3DS_SCRIPT_COMMAND_CHECKSUM && script.steps[1].args[0] == 0);
     CHECK(Port3dsParseInputScript("0 cmdsum 2\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 cmdsum\n", &script) == 1);
+    // task-8.65: far-pass replay comparison
+    CHECK(Port3dsParseInputScript("0 farverify 1\n10 FARVERIFY 0\n", &script) == 0);
+    CHECK(script.count == 2);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_FAR_VERIFY && script.steps[0].args[0] == 1);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_FAR_VERIFY && script.steps[1].args[0] == 0);
+    CHECK(Port3dsParseInputScript("0 farverify 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 farverify\n", &script) == 1);
 }
 
 // task-8.56: channels alternate or earlier read first
