@@ -1437,8 +1437,16 @@ void CPickups::RenderPickUpText()
 
             CFont::SetProportional(true);
             CFont::SetBackground(false, false);
+#ifdef PLATFORM_3DS
+            // task-6.122: superseded, integer division gave zero
+            // CFont::SetScale(MIN((float)(RsGlobal.screenWidth / 640), pPickUpMsg->ScaleX / 30.0f),
+            //                 MIN((float)(RsGlobal.screenWidth / 640), pPickUpMsg->ScaleY / 30.0f));
+            CFont::SetScale(MIN(RsGlobal.screenWidth / 640.0f, pPickUpMsg->ScaleX / 30.0f),
+                            MIN(RsGlobal.screenWidth / 640.0f, pPickUpMsg->ScaleY / 30.0f));
+#else
             CFont::SetScale(MIN((float)(RsGlobal.screenWidth / 640), pPickUpMsg->ScaleX / 30.0f),
                             MIN((float)(RsGlobal.screenWidth / 640), pPickUpMsg->ScaleY / 30.0f));
+#endif
             CFont::SetOrientation(FO_CENTRE);
             CFont::SetCentreSize(RsGlobal.screenWidth);
             CFont::SetColor(CRGBA(pPickUpMsg->R, pPickUpMsg->G, pPickUpMsg->B, pPickUpMsg->A));
