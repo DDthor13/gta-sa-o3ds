@@ -153,6 +153,13 @@ target_compile_features(paths_3ds_test PRIVATE cxx_std_98)
 target_include_directories(paths_3ds_test PRIVATE ../include ../source ../../linux)
 add_test(NAME paths_3ds COMMAND paths_3ds_test)
 
+# task-43: GitHub Releases updater core and atomic 3dsx replace
+add_executable(updater_3ds_test updater_3ds.cpp ../source/updater_core_3ds.cpp ../source/persistence_3ds.cpp)
+target_compile_features(updater_3ds_test PRIVATE cxx_std_98)
+target_compile_definitions(updater_3ds_test PRIVATE PLATFORM_3DS)
+target_include_directories(updater_3ds_test PRIVATE ../include ../source ../../linux)
+add_test(NAME updater_3ds COMMAND updater_3ds_test)
+
 add_executable(diagnostics_3ds_test diagnostics_3ds.cpp ../source/diagnostics_3ds.cpp)
 target_compile_features(diagnostics_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(diagnostics_3ds_test PRIVATE GTASA_3DS_LOG_SIZE_LIMIT=32768)

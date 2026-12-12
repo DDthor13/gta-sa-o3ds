@@ -111,6 +111,8 @@ AccessControlInfo:
 
   ServiceAccessControl:
     - APT:U
+    - ac:u
+    - am:u
     - cfg:u
     - csnd:SND
     - dsp::DSP
@@ -118,6 +120,8 @@ AccessControlInfo:
     - gsp::Gpu
     - hid:USER
     - ptm:sysm
+    - soc:U
+    - ssl:C
 
 SystemControlInfo:
   SaveDataSize: 0KB

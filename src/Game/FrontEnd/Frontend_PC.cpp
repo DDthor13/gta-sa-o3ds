@@ -42,6 +42,9 @@ const int32 SETTINGS_FILE_VERSION = 6;
 #include <string.h>
 #include <time.h>
 #include <windows.h>
+#ifdef PLATFORM_3DS
+#include "updater_3ds.h"
+#endif
 
 static bool8 GetFxaaSetting();  // the port's FXAA setting, for the Antialiasing setting (below)
 
@@ -782,6 +785,21 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
     case MENUOPT_QUITGAME:
         SwitchToNewScreen(SCR_QUITTING_TO_OS);
         break;
+#ifdef PLATFORM_3DS
+    case MENUOPT_UPDATE_OPEN:
+        if (m_MainMenu)
+        {
+            // task-43: return to caller (main menu or options)
+            aScreens[SCR_UPDATE].m_nParentScreen = CurrentScreen;
+            aScreens[SCR_UPDATE].m_nParentOption = CurrentOption;
+            SwitchToNewScreen(SCR_UPDATE);
+            PortUpdateStatus status;
+            PortUpdateGetStatus(&status);
+            if (status.state == PORT_UPDATE_IDLE)
+                PortUpdateCheckNow();
+        }
+        break;
+#endif
     case MENUOPT_NOSELECTED:
         SwitchToNewScreen(SCREEN_GO_BACK);
         break;

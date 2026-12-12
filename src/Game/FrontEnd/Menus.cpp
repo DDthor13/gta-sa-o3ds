@@ -337,6 +337,9 @@ sMenuScreen aScreens[] = {
          {MENUOPT_JUMP, "FEO_AUD", TI_ENTER, SCR_AUDIO, 0, 0, 0, {MENU_ALIGN_CENTRE, 0}},
          {MENUOPT_JUMP, "FEO_DIS", TI_ENTER, SCR_DISPLAY, 0, 0, 0, {MENU_ALIGN_CENTRE, 0}},
          {MENUOPT_JUMP, "FEH_LAN", TI_ENTER, SCR_LANGUAGE, 0, 0, 0, {MENU_ALIGN_CENTRE, 0}},
+#ifdef PLATFORM_3DS
+         {MENUOPT_UPDATE_OPEN, "3DS_UPD", TI_ENTER, SCR_UPDATE, 0, 0, 0, {MENU_ALIGN_CENTRE, 0}},
+#endif
          {MENUOPT_BACK, "FEDS_TB", TI_ENTER, 0, 0, 490, 380, {MENU_ALIGN_LEFT, 0}},
      }},
     // 34
@@ -347,6 +350,9 @@ sMenuScreen aScreens[] = {
          {MENUOPT_JUMP, "FEP_STG", TI_ENTER, SCR_GAME, 0, 320, 170, {MENU_ALIGN_CENTRE, 0}},
          {MENUOPT_JUMP, "FEP_OPT", TI_ENTER, SCR_OPTIONS, 0, 0, 0, {MENU_ALIGN_CENTRE, 0}},
          {MENUOPT_JUMP, "FEP_QUI", TI_ENTER, SCR_QUIT, 0, 0, 0, {MENU_ALIGN_CENTRE, 0}},
+#ifdef PLATFORM_3DS
+         {MENUOPT_NONE, "3DS_UAV", TI_ENTER, SCR_UPDATE, 0, 0, 0, {MENU_ALIGN_CENTRE, 0}},
+#endif
      }},
     // 35
     {"FET_QG",
@@ -432,4 +438,13 @@ sMenuScreen aScreens[] = {
      {
          {MENUOPT_NONE, "", TI_ENTER, 0, 0, 0, 0, {0, 0}},
      }},
+#ifdef PLATFORM_3DS
+    // 44: task-43 GitHub Releases update screen
+    {"3DS_UPT",
+     SCR_OPTIONS,
+     4,
+     {
+         {MENUOPT_NONE, "", TI_ENTER, 0, 0, 0, 0, {0, 0}},
+     }},
+#endif
 };

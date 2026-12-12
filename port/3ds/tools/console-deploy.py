@@ -162,6 +162,7 @@ SWITCHES = {
     "memory-caps": ("caps", "TEXTURE STREAMING pool caps in MiB, each 1 to 64"),
     "texcache-off": ("marker", "ignores the texture cache; every texture decodes"),
     "lines-half-rate": ("marker", "corona and city-noise lines every second frame"),
+    "test-update-mock": ("text", "mock updater state for UI verification"),
 }
 DRAW_DISTANCE_RANGE = (0.3, 1.0)
 CAPS_RANGE = (1, 64)
@@ -2600,6 +2601,15 @@ def switch_data(name, values):
         if not all(low <= int(value) <= high for value in values):
             raise ConfigError(f"{name} takes each number from {low} to {high}; the game ignores the file otherwise")
         return (" ".join(str(int(value)) for value in values) + "\n").encode()
+    if kind == "text":
+        # task-43: short ASCII line for updater mock switch
+        text = " ".join(values).strip()
+        if not text:
+            raise ConfigError(f"{name} needs one or more value tokens")
+        data = (text + "\n").encode("utf-8")
+        if len(data) > 159:
+            raise ConfigError(f"{name} value exceeds 159 bytes")
+        return data
     if len(values) != 1:
         raise ConfigError(f"{name} needs one script file; script place also places {SCRIPT_MARKER}")
     return read_script(values[0])[0]
@@ -2610,7 +2620,7 @@ def describe_switch(console, name, size):
         return "absent"
     shown = f"present, {size} bytes"
     kind = SWITCHES[name][0]
-    if size and kind in ("scale", "caps"):
+    if size and kind in ("scale", "caps", "text"):
         shown += f": {console.fetch(f'{USER_ROOT}/{name}').decode('utf-8', 'replace').strip()}"
     elif size and kind == "script" and size <= SCRIPT_LIST_BYTES:
         shown += f", {count_steps(console.fetch(f'{USER_ROOT}/{name}'))} steps"

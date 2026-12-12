@@ -576,6 +576,10 @@ public:
 #ifdef PLATFORM_3DS
     bool PortMenuLargeText() const;
     bool PortMenuOmitKeyHelp() const;
+    // task-43: native GTA SA update screen
+    void DrawUpdateScreen();
+    void ProcessUpdateScreenInput(bool8 GoDownMenu, bool8 GoUpMenu, bool8 EnterMenuOption, bool8 GoBackOneMenu);
+    void SyncMainMenuUpdateEntry();
 #endif
     void DrawBackground();
     void CalculateMapLimits(float *pTop, float *pBottom, float *pLeft, float *pRight);

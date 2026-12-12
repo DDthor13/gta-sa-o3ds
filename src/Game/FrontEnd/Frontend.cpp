@@ -38,6 +38,9 @@
 #include "../RwStuff/TxdStore.h"
 #include "../RwStuff/handy.h"
 #include "../RwStuff/setup.h"
+#ifdef PLATFORM_3DS
+#include "updater_3ds.h"
+#endif
 // Was FAKEMATCH #2915; accepted as class ST under the naming rule and ruling 1, maintainer 2026-11-20 on #3296. It sits
 // in Frontend.cpp's run of header inline copies (fm7), after Pad.h's GetRightMouseButtonJustDown, so it's most likely a
 // header inline this file used. EmptyFrontendFunction2 is written as a free function with an invented name: nothing in
@@ -453,6 +456,9 @@ void CMenuManager::DrawBackground()
     case SCR_GAME:
     case SCR_AUDIO_MP3:
     case SCR_OPTIONS:
+#ifdef PLATFORM_3DS
+    case SCR_UPDATE:
+#endif
         backgroundToDraw = SPRITEI_MENU_BACKGROUND3;
         break;
     case SCR_STATS:
@@ -533,6 +539,11 @@ void CMenuManager::DrawBackground()
     case SCR_QUITTING_TO_OS:
         DrawQuitGameScreen();
         break;
+#ifdef PLATFORM_3DS
+    case SCR_UPDATE:
+        DrawUpdateScreen();
+        break;
+#endif
     default:
         DrawStandardMenus(true);
         break;
@@ -728,6 +739,12 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
     Y = 0.0f;
     OptionHighlighted = true;
 
+    if (CurrentScreen == SCR_MAINMENU)
+    {
+#ifdef PLATFORM_3DS
+        SyncMainMenuUpdateEntry();
+#endif
+    }
     CFont::SetBackground(false, false);
     CFont::SetProportional(true);
     CFont::SetOrientation(FO_LEFT);
@@ -973,6 +990,23 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 else
                     pMainString = TheText.Get("FEJ_TIT");
             }
+#ifdef PLATFORM_3DS
+            else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_UPD") == 0)
+            {
+                // task-43: 3DS label without touching PC GXT files
+                AsciiToGxtChar("CHECK FOR UPDATES", gGxtString);
+                pMainString = gGxtString;
+                if (!m_MainMenu)
+                    CFont::SetColor(CRGBA(14, 30, 47, 255));
+            }
+            else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_UAV") == 0)
+            {
+                AsciiToGxtChar("UPDATE AVAILABLE", gGxtString);
+                pMainString = gGxtString;
+                if (OptionLoop != CurrentOption)
+                    CFont::SetColor(CRGBA(214, 179, 98, 255));
+            }
+#endif
             else
                 pMainString = TheText.Get(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName);
 
@@ -2137,6 +2171,15 @@ void CMenuManager::ProcessUserInput(bool8 GoDownMenu, bool8 GoUpMenu, bool8 Ente
 {
     if (CurrentScreen == SCR_QUITTING_TO_OS)
         return;
+#ifdef PLATFORM_3DS
+    if (CurrentScreen == SCR_MAINMENU)
+        SyncMainMenuUpdateEntry();
+    if (CurrentScreen == SCR_UPDATE)
+    {
+        ProcessUpdateScreenInput(GoDownMenu, GoUpMenu, EnterMenuOption, GoBackOneMenu);
+        return;
+    }
+#endif
     if (CheckRedefineControlInput())
         return;
 
@@ -3417,6 +3460,13 @@ uint8 CMenuManager::GetNumberOfMenuOptions()
 
     if (CurrentScreen != SCR_MAP && CurrentScreen != SCR_BRIEF)
     {
+#ifdef PLATFORM_3DS
+        if (CurrentScreen == SCR_MAINMENU)
+        {
+            SyncMainMenuUpdateEntry();
+            oldCurrentScreen = FRONTEND_NONE;
+        }
+#endif
         if (oldCurrentScreen != CurrentScreen)
         {
             num_options = 0;
@@ -3434,6 +3484,257 @@ uint8 CMenuManager::GetNumberOfMenuOptions()
     }
     return 2;
 }
+
+#ifdef PLATFORM_3DS
+// task-43: native GTA SA GitHub Releases update screen
+namespace {
+
+enum UpdateUiAction {
+    UPD_ACT_CHECK,
+    UPD_ACT_INSTALL,
+    UPD_ACT_CANCEL,
+    UPD_ACT_RESTART,
+    UPD_ACT_BACK
+};
+
+int PortUpdateActions(const PortUpdateStatus &status, UpdateUiAction actions[3], const char *labels[3])
+{
+    switch (status.state) {
+    case PORT_UPDATE_CHECKING:
+    case PORT_UPDATE_DOWNLOADING:
+    case PORT_UPDATE_VERIFYING:
+    case PORT_UPDATE_INSTALLING:
+        actions[0] = UPD_ACT_CANCEL;
+        labels[0] = "CANCEL";
+        return 1;
+    case PORT_UPDATE_AVAILABLE:
+        actions[0] = UPD_ACT_INSTALL;
+        labels[0] = "INSTALL UPDATE";
+        actions[1] = UPD_ACT_CHECK;
+        labels[1] = "CHECK AGAIN";
+        actions[2] = UPD_ACT_BACK;
+        labels[2] = "BACK";
+        return 3;
+    case PORT_UPDATE_READY_RESTART:
+        actions[0] = UPD_ACT_RESTART;
+        labels[0] = "RESTART NOW";
+        actions[1] = UPD_ACT_BACK;
+        labels[1] = "BACK";
+        return 2;
+    default:
+        actions[0] = UPD_ACT_CHECK;
+        labels[0] = "CHECK FOR UPDATES";
+        actions[1] = UPD_ACT_BACK;
+        labels[1] = "BACK";
+        return 2;
+    }
+}
+
+void PrintAsciiLine(float x, float y, const char *ascii)
+{
+    char gxt[160];
+    AsciiToGxtChar(ascii, gxt);
+    CFont::PrintString(x, y, gxt);
+}
+
+}  // namespace
+
+void CMenuManager::SyncMainMenuUpdateEntry()
+{
+    sMenuEntry &entry = aScreens[SCR_MAINMENU].m_aEntries[3];
+    if (m_MainMenu && PortUpdateHasAvailable())
+    {
+        entry.m_nAction = MENUOPT_UPDATE_OPEN;
+        strcpy(entry.m_szName, "3DS_UAV");
+        entry.m_nX = 0;
+        entry.m_nY = 0;
+    }
+    else
+    {
+        entry.m_nAction = MENUOPT_NONE;
+        entry.m_szName[0] = '\0';
+        if (CurrentScreen == SCR_MAINMENU && CurrentOption >= 3)
+            CurrentOption = 0;
+    }
+}
+
+void CMenuManager::DrawUpdateScreen()
+{
+    PortUpdateStatus status;
+    PortUpdateGetStatus(&status);
+
+    UpdateUiAction actions[3];
+    const char *labels[3];
+    int actionCount = PortUpdateActions(status, actions, labels);
+    if (CurrentOption >= actionCount)
+        CurrentOption = 0;
+
+    CFont::SetBackground(false, false);
+    CFont::SetProportional(true);
+    CFont::SetWrapx(RsGlobal.screenWidth - StretchX(24.0f));
+    CFont::SetRightJustifyWrap(StretchX(24.0f));
+    CFont::SetCentreSize(RsGlobal.screenWidth);
+
+    // Authentic GTA SA title styling
+    CFont::SetOrientation(FO_LEFT);
+    CFont::SetFontStyle(FO_FONT_STYLE_BANK);
+    CFont::SetScale(StretchX(MENU_TITLE_SCALE_X), StretchY(MENU_TITLE_SCALE_Y));
+    CFont::SetEdge(1);
+    CFont::SetColor(HudColour.GetRGBA(HUD_COLOUR_LIGHTBLUE));
+    CFont::SetDropColor(HudColour.GetRGBA(HUD_COLOUR_BLACK));
+    PrintAsciiLine(StretchX(MENU_TITLE_X), StretchY(MENU_TITLE_Y), "Updates");
+
+    // Version and status lines in GTA SA subtitle font
+    CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
+    CFont::SetScaleLang(StretchX(0.54f), StretchY(1.35f));
+    CFont::SetEdge(2);
+    CFont::SetDropColor(CRGBA(0, 0, 0, 255));
+    CFont::SetColor(CRGBA(172, 203, 241, 255));
+
+    char line[160];
+    snprintf(line, sizeof(line), "CURRENT: V%s (%s)", status.currentVersion[0] ? status.currentVersion : "0.0.0",
+             status.isCia ? "CIA" : "3DSX");
+    PrintAsciiLine(StretchX(56.0f), StretchY(120.0f), line);
+
+    if (status.latestVersion[0])
+        snprintf(line, sizeof(line), "LATEST: V%s", status.latestVersion);
+    else if (status.state == PORT_UPDATE_CHECKING)
+        snprintf(line, sizeof(line), "LATEST: CHECKING GITHUB...");
+    else
+        snprintf(line, sizeof(line), "LATEST: --");
+    PrintAsciiLine(StretchX(56.0f), StretchY(152.0f), line);
+
+    if (status.state == PORT_UPDATE_ERROR)
+        CFont::SetColor(CRGBA(225, 110, 110, 255));
+    else if (status.state == PORT_UPDATE_READY_RESTART)
+        CFont::SetColor(CRGBA(115, 205, 120, 255));
+    else
+        CFont::SetColor(CRGBA(225, 225, 225, 255));
+    if (status.detail[0])
+        PrintAsciiLine(StretchX(56.0f), StretchY(184.0f), status.detail);
+    else
+        PrintAsciiLine(StretchX(56.0f), StretchY(184.0f), "GITHUB.COM/HARITOS90/GTA-SA-3DS");
+
+    // Segmented GTA SA slider bar for active transfer progress
+    bool showBar = (status.state == PORT_UPDATE_DOWNLOADING || status.state == PORT_UPDATE_VERIFYING ||
+                    status.state == PORT_UPDATE_INSTALLING);
+    if (showBar)
+    {
+        float fraction = 0.0f;
+        if (status.state == PORT_UPDATE_VERIFYING)
+            fraction = 1.0f;
+        else if (status.bytesTotal > 0)
+            fraction = (float)status.bytesDone / (float)status.bytesTotal;
+        if (fraction < 0.0f)
+            fraction = 0.0f;
+        if (fraction > 1.0f)
+            fraction = 1.0f;
+        int segWidth = (int)StretchX(9.0f);
+        if (segWidth < 4)
+            segWidth = 4;
+        DisplaySlider(StretchX(56.0f), StretchY(232.0f), StretchY(8.0f), StretchY(22.0f),
+                      StretchX(240.0f), fraction, segWidth);
+
+        unsigned pct = (unsigned)(fraction * 100.0f + 0.5f);
+        if (status.bytesTotal > 0)
+            snprintf(line, sizeof(line), "%u%% (%u/%u KB)", pct,
+                     (unsigned)(status.bytesDone / 1024u), (unsigned)(status.bytesTotal / 1024u));
+        else
+            snprintf(line, sizeof(line), "%u%%", pct);
+        CFont::SetColor(CRGBA(172, 203, 241, 255));
+        PrintAsciiLine(StretchX(320.0f), StretchY(236.0f), line);
+    }
+
+    // Selectable GTA SA SpaceAge menu options with cursor sprite
+    CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
+    CFont::SetScale(StretchX(0.7f), StretchY(1.6f));
+    CFont::SetEdge(2);
+    CFont::SetDropColor(CRGBA(0, 0, 0, 255));
+    CFont::SetOrientation(FO_CENTRE);
+    float baseY = showBar ? 290.0f : 254.0f;
+    for (int i = 0; i < actionCount; i++)
+    {
+        float itemY = baseY + i * 38.0f;
+        char optGxt[64];
+        AsciiToGxtChar(labels[i], optGxt);
+        CFont::SetColor(i == CurrentOption ? CRGBA(172, 203, 241, 255) : CRGBA(74, 90, 107, 255));
+        CFont::PrintString(StretchX(320.0f), StretchY(itemY), optGxt);
+        if (i == CurrentOption)
+        {
+            float arrowX = StretchX(320.0f) - StretchX(MENU_ARROW_GAP) - CFont::GetStringWidth(optGxt, true, false) / 2.0f;
+            FrontEndSprites[SPRITEI_MENU_ARROW].Draw(
+                CRect(arrowX, StretchY(itemY) - StretchX(5.0f), StretchX(32.0f) + arrowX,
+                      StretchY(itemY) + StretchX(47.0f)),
+                CRGBA(255, 255, 255, 255));
+        }
+    }
+
+    // Bottom helper prompt right-aligned like standard menus
+    CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
+    CFont::SetOrientation(FO_RIGHT);
+    CFont::SetRightJustifyWrap(StretchX(24.0f));
+    CFont::SetScaleLang(StretchX(0.48f), StretchY(1.2f));
+    CFont::SetEdge(1);
+    CFont::SetColor(CRGBA(172, 203, 241, 255));
+    char helpGxt[96];
+    AsciiToGxtChar("A: SELECT   B: BACK", helpGxt);
+    CFont::PrintStringFromBottom(StretchX(HELPER_TEXT_X), RsGlobal.screenHeight - StretchY(HELPER_TEXT_BOTTOM), helpGxt);
+}
+
+void CMenuManager::ProcessUpdateScreenInput(bool8 GoDownMenu, bool8 GoUpMenu, bool8 EnterMenuOption, bool8 GoBackOneMenu)
+{
+    PortUpdateStatus status;
+    PortUpdateGetStatus(&status);
+
+    UpdateUiAction actions[3];
+    const char *labels[3];
+    int actionCount = PortUpdateActions(status, actions, labels);
+    if (CurrentOption >= actionCount)
+        CurrentOption = 0;
+
+    if (actionCount > 1 && GoDownMenu)
+    {
+        AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_HIGHLIGHT, 0.0f, 1.0f);
+        CurrentOption = (CurrentOption + 1) % actionCount;
+    }
+    if (actionCount > 1 && GoUpMenu)
+    {
+        AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_HIGHLIGHT, 0.0f, 1.0f);
+        CurrentOption = CurrentOption > 0 ? CurrentOption - 1 : actionCount - 1;
+    }
+    if (EnterMenuOption)
+    {
+        AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_SELECT, 0.0f, 1.0f);
+        switch (actions[CurrentOption]) {
+        case UPD_ACT_CHECK:
+            PortUpdateCheckNow();
+            break;
+        case UPD_ACT_INSTALL:
+            PortUpdateStartInstall();
+            break;
+        case UPD_ACT_CANCEL:
+            PortUpdateCancel();
+            break;
+        case UPD_ACT_RESTART:
+            PortUpdateRequestRestart();
+            SwitchToNewScreen(SCR_QUITTING_TO_OS);
+            return;
+        case UPD_ACT_BACK:
+            PortUpdateCancel();
+            SwitchToNewScreen(aScreens[SCR_UPDATE].m_nParentScreen);
+            CurrentOption = aScreens[SCR_UPDATE].m_nParentOption;
+            return;
+        }
+    }
+    if (GoBackOneMenu)
+    {
+        AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_BACK, 0.0f, 1.0f);
+        PortUpdateCancel();
+        SwitchToNewScreen(aScreens[SCR_UPDATE].m_nParentScreen);
+        CurrentOption = aScreens[SCR_UPDATE].m_nParentOption;
+    }
+}
+#endif
 
 // The parentheses round SetScaleLang's first argument decide where cl puts its `add esp, 8` (after the load of
 // Rectangle.bottom without them)
