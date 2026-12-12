@@ -119,14 +119,13 @@ add_test(NAME directory_3ds COMMAND directory_3ds_test)
 # task-7.5: streaming ring headroom, refills, cursor and starvation
 add_executable(audio_stream_3ds_test
   audio_stream_3ds.cpp
-  ../source/audio_stats_3ds.cpp
   ../../../src/Game/Audio/AEStreamingChannel.cpp
   ../../../src/Game/Audio/AEAudioChannel.cpp
   ../../../src/Game/Audio/AEStreamingDecoder.cpp)
 target_compile_features(audio_stream_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(audio_stream_3ds_test PRIVATE PLATFORM_3DS PLATFORM_LINUX NOASM __int64=long\ long)
 target_compile_options(audio_stream_3ds_test PRIVATE -Wno-ignored-attributes)
-target_include_directories(audio_stream_3ds_test PRIVATE ../include ../source ../../linux/include ../../../src/Game
+target_include_directories(audio_stream_3ds_test PRIVATE ../include ../../linux/include ../../../src/Game
                            ../../../src/RenderWare/include)
 add_test(NAME audio_stream_3ds COMMAND audio_stream_3ds_test)
 

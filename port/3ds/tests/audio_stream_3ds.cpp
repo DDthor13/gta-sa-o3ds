@@ -432,6 +432,19 @@ Int32 CAEAudioUtility::ConvertFromMSToBytes(UInt32 ms, UInt32 rate, UInt16 chann
 }
 CAEDataStream::~CAEDataStream() {}
 bool CAEDataStream::Initialise() { return true; }
+HRESULT STDMETHODCALLTYPE CAEDataStream::QueryInterface(REFIID, void **) { return E_NOINTERFACE; }
+ULONG STDMETHODCALLTYPE CAEDataStream::AddRef() { return 1; }
+ULONG STDMETHODCALLTYPE CAEDataStream::Release() { return 0; }
+HRESULT STDMETHODCALLTYPE CAEDataStream::Read(void *, ULONG, ULONG *) { return E_NOTIMPL; }
+HRESULT STDMETHODCALLTYPE CAEDataStream::Seek(LARGE_INTEGER, DWORD, ULARGE_INTEGER *) { return E_NOTIMPL; }
+HRESULT STDMETHODCALLTYPE CAEDataStream::Stat(STATSTG *, DWORD) { return E_NOTIMPL; }
+
+extern "C" {
+unsigned long long PortAudioStatsNow() { return 0; }
+unsigned long long PortAudioStatsElapsedUs(unsigned long long) { return 0; }
+void PortAudioStatsStreamRefill(unsigned long long, unsigned long, unsigned long) {}
+void PortAudioStatsStreamStarved() {}
+}
 
 int main()
 {
