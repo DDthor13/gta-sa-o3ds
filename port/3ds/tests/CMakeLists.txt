@@ -69,9 +69,10 @@ add_test(NAME persistence COMMAND persistence_test)
 
 add_executable(memory_3ds_test memory_3ds.cpp ../source/memory_3ds.cpp ../source/gpu_release_3ds.cpp)
 target_compile_features(memory_3ds_test PRIVATE cxx_std_98)
+# task-6.67: track real base pointers and nested _free_r
 target_compile_definitions(memory_3ds_test PRIVATE
-  __real_malloc=malloc __real_calloc=calloc __real_realloc=realloc __real_free=free
-  __real_memalign=hostMemalign)
+  __real_malloc=hostMalloc __real_calloc=calloc __real_realloc=hostRealloc __real_free=hostFree
+  __real_memalign=hostMemalign __real__free_r=hostFreeR)
 target_include_directories(memory_3ds_test PRIVATE stubs ../include ../source)
 add_test(NAME memory_3ds COMMAND memory_3ds_test)
 

@@ -10,12 +10,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+struct _reent;
+
 extern "C" {
 void *__wrap_malloc(size_t size);
 void *__wrap_calloc(size_t count, size_t size);
 void *__wrap_realloc(void *memory, size_t size);
 void __wrap_free(void *memory);
 void *__wrap_memalign(size_t alignment, size_t size);
+void __wrap__free_r(struct _reent *reent, void *memory);
 char __start__[1];
 char __end__[1];
 const size_t __tdata_align = 8;
@@ -50,6 +53,31 @@ const unsigned char SENTINEL = 0x5a;
 int failures;
 char lastEvent[512];
 char heapEvent[512];
+char decoderEvent[512];
+// task-6.67: track real allocator bases and nested frees
+void *liveBases[64];
+size_t liveBaseCount;
+int badFreeCount;
+int freeRCount;
+void *nestedFreeProbe;
+int nestedFreeHits;
+
+void TrackLiveBase(void *ptr)
+{
+    if (ptr && liveBaseCount < sizeof(liveBases) / sizeof(liveBases[0]))
+        liveBases[liveBaseCount++] = ptr;
+}
+
+bool UntrackLiveBase(void *ptr)
+{
+    for (size_t i = 0; i < liveBaseCount; i++) {
+        if (liveBases[i] == ptr) {
+            liveBases[i] = liveBases[--liveBaseCount];
+            return true;
+        }
+    }
+    return false;
+}
 
 #define CHECK(condition) do { if (!(condition)) { printf("FAIL line %d: %s\n", __LINE__, #condition); failures++; } } while (0)
 
@@ -193,13 +221,57 @@ void TestAllocator()
 
 }  // namespace
 
+// task-6.67: simulate newlib free -> _free_r and base checks
+extern "C" void *hostMalloc(size_t size)
+{
+    void *memory = malloc(size);
+    TrackLiveBase(memory);
+    return memory;
+}
+
 extern "C" void *hostMemalign(size_t alignment, size_t size)
 {
     void *memory = NULL;
     if (posix_memalign(&memory, alignment, size) != 0)
         return NULL;
     memset(memory, SENTINEL, size);
+    TrackLiveBase(memory);
     return memory;
+}
+
+extern "C" void *hostRealloc(void *memory, size_t size)
+{
+    if (memory && !UntrackLiveBase(memory))
+        badFreeCount++;
+    if (nestedFreeProbe)
+        __wrap__free_r(NULL, nestedFreeProbe);
+    void *replacement = realloc(memory, size);
+    if (replacement)
+        TrackLiveBase(replacement);
+    else if (memory)
+        TrackLiveBase(memory);
+    return replacement;
+}
+
+extern "C" void hostFree(void *memory)
+{
+    __wrap__free_r(NULL, memory);
+}
+
+extern "C" void hostFreeR(struct _reent *, void *memory)
+{
+    if (!memory)
+        return;
+    freeRCount++;
+    if (memory == nestedFreeProbe) {
+        nestedFreeHits++;
+        return;
+    }
+    if (!UntrackLiveBase(memory)) {
+        badFreeCount++;
+        return;
+    }
+    free(memory);
 }
 
 extern "C" struct mallinfo mallinfo()
@@ -223,6 +295,8 @@ void PortDiagEvent(const char *event, const char *detail)
     snprintf(lastEvent, sizeof(lastEvent), "%s: %s", event, detail);
     if (strcmp(event, "memory heap") == 0)
         snprintf(heapEvent, sizeof(heapEvent), "%s: %s", event, detail);
+    if (strcmp(event, "memory decoder") == 0)
+        snprintf(decoderEvent, sizeof(decoderEvent), "%s: %s", event, detail);
 }
 
 void PortDiagFailure(const char *, const char *, int) {}
@@ -283,14 +357,90 @@ void TestLinearRoom()
     PortMemorySetBudgets(GTASA_3DS_TEXTURE_BUDGET, GTASA_3DS_STREAMING_MEMORY_BUDGET);
 }
 
+// task-6.67: setvbuf/fclose and tzset allocator crossings
+void TestNewlibFreeR()
+{
+    // Buffered setvbuf(NULL) takes wrapped malloc; fclose calls _free_r
+    unsigned char *stdioBuf = (unsigned char *)__wrap_malloc(65536);
+    CHECK(stdioBuf != NULL);
+    memset(stdioBuf, 0x77, 65536);
+    int beforeFreeR = freeRCount;
+    __wrap__free_r(NULL, stdioBuf);
+    CHECK(freeRCount == beforeFreeR + 1);
+    CHECK(badFreeCount == 0);
+    CHECK(liveBaseCount == 0);
+    PortMemorySnapshot("free-r-stdio");
+    CHECK(strstr(heapEvent, "heap=0 ") != NULL);
+
+    // Aligned wrapped block freed via _free_r
+    void *aligned = __wrap_memalign(64, 1024);
+    CHECK(aligned != NULL);
+    __wrap__free_r(NULL, aligned);
+    CHECK(badFreeCount == 0);
+    CHECK(liveBaseCount == 0);
+    PortMemorySnapshot("free-r-aligned");
+    CHECK(strstr(heapEvent, "heap=0 ") != NULL);
+
+    // Decoder-tagged wrapped block freed via _free_r
+    PortMemoryDecoderEnter();
+    void *decBuf = __wrap_malloc(4096);
+    PortMemoryDecoderLeave();
+    CHECK(decBuf != NULL);
+    __wrap__free_r(NULL, decBuf);
+    CHECK(badFreeCount == 0);
+    CHECK(liveBaseCount == 0);
+    PortMemorySnapshot("free-r-decoder");
+    CHECK(strstr(heapEvent, "heap=0 ") != NULL);
+    CHECK(strstr(decoderEvent, "decoder=0 ") != NULL);
+
+    // Unwrapped _malloc_r freed via _free_r and via free (tzset)
+    void *anchorLo = __wrap_malloc(128);
+    void *rawA = hostMalloc(256);
+    void *rawB = hostMalloc(64);
+    void *anchorHi = __wrap_malloc(128);
+    CHECK(anchorLo && rawA && rawB && anchorHi);
+    __wrap__free_r(NULL, rawA);
+    __wrap_free(rawB);
+    __wrap_free(anchorLo);
+    __wrap_free(anchorHi);
+    CHECK(badFreeCount == 0);
+    CHECK(liveBaseCount == 0);
+    PortMemorySnapshot("free-r-unwrapped");
+    CHECK(strstr(heapEvent, "heap=0 ") != NULL);
+
+    // Nested _free_r inside real realloc bypasses header stripping
+    unsigned char *probe = (unsigned char *)__wrap_malloc(64);
+    unsigned char *growing = (unsigned char *)__wrap_malloc(64);
+    CHECK(probe && growing);
+    nestedFreeProbe = probe;
+    nestedFreeHits = 0;
+    growing = (unsigned char *)__wrap_realloc(growing, 256);
+    nestedFreeProbe = NULL;
+    CHECK(growing != NULL);
+    CHECK(nestedFreeHits == 1);
+    __wrap_free(growing);
+    __wrap_free(probe);
+    CHECK(badFreeCount == 0);
+    CHECK(liveBaseCount == 0);
+    PortMemorySnapshot("free-r-nested");
+    CHECK(strstr(heapEvent, "heap=0 ") != NULL);
+
+    __wrap__free_r(NULL, NULL);
+    __wrap_free(NULL);
+    CHECK(badFreeCount == 0);
+}
+
 int main()
 {
     TestReservationBudgets();
     TestTexturePool();
     TestLinearRoom();
     TestAllocator();
+    TestNewlibFreeR();
     TestMainWatermark();
     TestWorkerWatermarks();
+    CHECK(badFreeCount == 0);
+    CHECK(liveBaseCount == 0);
     CHECK(PortMemoryWorkerStackAlloc(GTASA_3DS_WORKER_STACK_BUDGET));
     CHECK(!PortMemoryWorkerStackAlloc(1));
     PortMemoryWorkerStackFree(GTASA_3DS_WORKER_STACK_BUDGET);
