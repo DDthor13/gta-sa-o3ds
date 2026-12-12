@@ -327,8 +327,10 @@ add_executable(gtasa-3ds-link
 set_target_properties(gtasa-3ds-link PROPERTIES LINKER_LANGUAGE CXX SUFFIX ".elf")
 add_dependencies(gtasa-3ds-link gtasa_3ds_abi_check)
 # task-5.11: enum crossings are audited, see platform-inventory.md
+# task-6.67: catch newlib frees of wrapped blocks
 target_link_options(gtasa-3ds-link PRIVATE -Wl,--no-undefined -Wl,--no-enum-size-warning -Wl,-Map,gtasa-3ds-link.map
   -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free -Wl,--wrap=memalign
+  -Wl,--wrap=_free_r
   -Wl,--wrap=GX_ProcessCommandList)
 # task-6.91: card calls timed for the start-up table
 if(GTASA_3DS_COUNTERS)

@@ -15,6 +15,8 @@ extern char __end__[];
 extern unsigned char __tls_start[];
 extern unsigned char __tls_end[];
 
+struct _reent;
+
 extern "C" {
 extern unsigned char *portMainStackBottom;
 extern unsigned char *portMainStackTop;
@@ -23,6 +25,7 @@ void *__real_calloc(size_t count, size_t size);
 void *__real_realloc(void *memory, size_t size);
 void __real_free(void *memory);
 void *__real_memalign(size_t alignment, size_t size);
+void __real__free_r(struct _reent *reent, void *memory);
 }
 
 namespace {
@@ -52,6 +55,10 @@ volatile uint32_t decoderCurrent;
 volatile uint32_t decoderHighWater;
 volatile uint32_t decoderRejected;
 __thread unsigned int decoderDepth;
+// task-6.67: bypass wrap inside real allocator calls
+__thread unsigned int realAllocatorDepth;
+volatile uintptr_t wrappedMin = ~(uintptr_t)0;
+volatile uintptr_t wrappedMax;
 __thread PortWorkerStackWatermark *workerStackPending;
 __thread size_t workerStackPendingBytes;
 
@@ -155,6 +162,57 @@ AllocationHeader *HeaderFrom(void *memory)
     return (AllocationHeader *)((unsigned char *)memory - sizeof(AllocationHeader));
 }
 
+// task-6.67: track live wrapped address bounds
+void TrackWrappedAddress(void *memory)
+{
+    uintptr_t addr = (uintptr_t)memory;
+    uintptr_t previous;
+    do {
+        previous = wrappedMin;
+        if (previous <= addr)
+            break;
+    } while (!__sync_bool_compare_and_swap(&wrappedMin, previous, addr));
+    do {
+        previous = wrappedMax;
+        if (previous >= addr)
+            break;
+    } while (!__sync_bool_compare_and_swap(&wrappedMax, previous, addr));
+}
+
+// task-6.67: validate header before stripping wrapper
+bool IsWrappedHeader(void *memory)
+{
+    uintptr_t addr = (uintptr_t)memory;
+    if (addr < sizeof(AllocationHeader) || addr < wrappedMin || addr > wrappedMax)
+        return false;
+    const AllocationHeader *header = HeaderFrom(memory);
+    if (header->magic != ALLOCATION_MAGIC)
+        return false;
+    if (header->kind != ALLOCATION_HEAP && header->kind != ALLOCATION_DECODER)
+        return false;
+    size_t alignment = header->alignment;
+    if (alignment && ((alignment & (alignment - 1)) != 0 || (addr & (alignment - 1)) != 0))
+        return false;
+    uintptr_t headerAddr = (uintptr_t)header;
+    uintptr_t baseAddr = (uintptr_t)header->base;
+    if (alignment == 0) {
+        if (baseAddr != headerAddr)
+            return false;
+    } else {
+        if (baseAddr > headerAddr || headerAddr - baseAddr >= alignment)
+            return false;
+        if ((baseAddr & (alignment - 1)) != 0)
+            return false;
+    }
+    if (alignment > 0xffffffffu - sizeof(AllocationHeader))
+        return false;
+    if (header->payload > 0xffffffffu - sizeof(AllocationHeader) - alignment)
+        return false;
+    if (header->charge != header->payload + sizeof(AllocationHeader) + alignment)
+        return false;
+    return true;
+}
+
 void *Allocate(size_t size, size_t alignment, AllocationKind kind)
 {
     size_t padding = alignment ? alignment : 0;
@@ -169,7 +227,11 @@ void *Allocate(size_t size, size_t alignment, AllocationKind kind)
     }
 
     size_t total = size + sizeof(AllocationHeader) + padding;
+    // task-6.67: superseded, unguarded call hit wrapped _free_r
+    // void *base = alignment ? __real_memalign(alignment, total) : __real_malloc(total);
+    realAllocatorDepth++;
     void *base = alignment ? __real_memalign(alignment, total) : __real_malloc(total);
+    realAllocatorDepth--;
     if (!base) {
         __sync_add_and_fetch(&heapFailed, 1);
         AllocationHeader failed;
@@ -189,6 +251,7 @@ void *Allocate(size_t size, size_t alignment, AllocationKind kind)
     header->payload = size;
     header->kind = kind;
     header->alignment = alignment;
+    TrackWrappedAddress((void *)aligned);
     RecordAllocation(kind);
     return (void *)aligned;
 }
@@ -263,14 +326,48 @@ extern "C" void __wrap_free(void *memory)
 {
     if (!memory)
         return;
-    AllocationHeader *header = HeaderFrom(memory);
-    if (header->magic != ALLOCATION_MAGIC) {
+    // task-6.67: superseded, checked magic without bounds or depth guard
+    // AllocationHeader *header = HeaderFrom(memory);
+    // if (header->magic != ALLOCATION_MAGIC) {
+    //     __real_free(memory);
+    //     return;
+    // }
+    // ReleaseAllocation(header);
+    // header->magic = 0;
+    // __real_free(header->base);
+    if (!IsWrappedHeader(memory)) {
+        realAllocatorDepth++;
         __real_free(memory);
+        realAllocatorDepth--;
         return;
     }
+    AllocationHeader *header = HeaderFrom(memory);
+    void *base = header->base;
     ReleaseAllocation(header);
     header->magic = 0;
-    __real_free(header->base);
+    realAllocatorDepth++;
+    __real_free(base);
+    realAllocatorDepth--;
+}
+
+// task-6.67: intercept newlib _free_r on wrapped allocations
+extern "C" void __wrap__free_r(struct _reent *reent, void *memory)
+{
+    if (!memory)
+        return;
+    if (realAllocatorDepth || !IsWrappedHeader(memory)) {
+        realAllocatorDepth++;
+        __real__free_r(reent, memory);
+        realAllocatorDepth--;
+        return;
+    }
+    AllocationHeader *header = HeaderFrom(memory);
+    void *base = header->base;
+    ReleaseAllocation(header);
+    header->magic = 0;
+    realAllocatorDepth++;
+    __real__free_r(reent, base);
+    realAllocatorDepth--;
 }
 
 extern "C" void *__wrap_realloc(void *memory, size_t size)
@@ -282,9 +379,17 @@ extern "C" void *__wrap_realloc(void *memory, size_t size)
         return NULL;
     }
 
+    // task-6.67: superseded, checked magic without bounds or depth guard
+    // AllocationHeader *header = HeaderFrom(memory);
+    // if (header->magic != ALLOCATION_MAGIC)
+    //     return __real_realloc(memory, size);
+    if (!IsWrappedHeader(memory)) {
+        realAllocatorDepth++;
+        void *result = __real_realloc(memory, size);
+        realAllocatorDepth--;
+        return result;
+    }
     AllocationHeader *header = HeaderFrom(memory);
-    if (header->magic != ALLOCATION_MAGIC)
-        return __real_realloc(memory, size);
 
     if (header->alignment) {
         void *replacement = Allocate(size, header->alignment, (AllocationKind)header->kind);
@@ -307,7 +412,11 @@ extern "C" void *__wrap_realloc(void *memory, size_t size)
         return NULL;
     }
 
+    // task-6.67: superseded, unguarded call hit wrapped _free_r
+    // AllocationHeader *replacement = (AllocationHeader *)__real_realloc(header->base, charge);
+    realAllocatorDepth++;
     AllocationHeader *replacement = (AllocationHeader *)__real_realloc(header->base, charge);
+    realAllocatorDepth--;
     if (!replacement) {
         __sync_add_and_fetch(&heapFailed, 1);
         if (charge > oldCharge) {
@@ -331,6 +440,7 @@ extern "C" void *__wrap_realloc(void *memory, size_t size)
     replacement->payload = size;
     replacement->kind = kind;
     replacement->alignment = 0;
+    TrackWrappedAddress(replacement + 1);
     RecordAllocation(kind);
     return replacement + 1;
 }
