@@ -5826,6 +5826,8 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     ResolvedDraw resolved;
     ResolveDraw(mainContext, mesh, texture, grass, resolved);
     bool listed = false;
+    // task-8.65: a break sends the list so far
+    unsigned partsBefore = parts.count;
     if (farVerify.recording) {
         if (mesh.drawClass == PORT_DRAW_IM3D)
             FarBreak(FAR_BREAK_IM);
@@ -5842,6 +5844,9 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
                 farVerify.wordReserve += GX_WORDS_PER_WORLD_DRAW;
         }
     }
+    // task-8.65: the draw's range starts in the new list
+    if (parts.count != partsBefore)
+        commandStart = PortGpuWords(mainContext.writer);
     if (resolved.plain) {
         if (timing)
             stage = PortCountersStage(PORT_STAGE_LOOKUP, stage);
