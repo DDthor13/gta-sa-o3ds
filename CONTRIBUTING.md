@@ -65,6 +65,9 @@ cause, the fix, where it is, the pull request and issue, and how it was checked.
 `tools/check-build-tools.py` keeps from importing or running the others: run it if you add a tool or change what one
 imports or runs.
 
+Comments and commit subjects of the New 3DS port carry ids such as `task-6.128` and `decision-23`. They refer to a
+private tracker kept outside this repository; each comment and commit message states the change itself.
+
 ## Upstream merges
 
 gtasa-windows-matching is the `upstream` remote (`git remote add upstream git@github.com:Almamu/gtasa-windows-matching.git`).
