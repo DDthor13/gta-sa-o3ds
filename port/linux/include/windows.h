@@ -211,11 +211,6 @@ void WINAPI LeaveCriticalSection(LPCRITICAL_SECTION section);
 void WINAPI DeleteCriticalSection(LPCRITICAL_SECTION section);
 LONG WINAPI InterlockedIncrement(LONG volatile *value);
 LONG WINAPI InterlockedDecrement(LONG volatile *value);
-#if defined(__LP64__) && defined(__cplusplus)
-/* the game's own counters that Windows' LONG was spelled long for (AEDataStream's m_cRefs): 64-bit on LP64 */
-static inline long InterlockedIncrement(long volatile *value) { return __sync_add_and_fetch(value, 1); }
-static inline long InterlockedDecrement(long volatile *value) { return __sync_sub_and_fetch(value, 1); }
-#endif
 
 DWORD WINAPI SuspendThread(HANDLE thread);
 BOOL WINAPI TerminateThread(HANDLE thread, DWORD exitCode);
@@ -245,6 +240,12 @@ void WINAPI OutputDebugStringA(LPCSTR string);
 char *_strdate(char *buffer);
 #ifdef __cplusplus
 }
+#if defined(__LP64__)
+/* task-41: C++ overloads belong outside extern "C" for GCC */
+/* the game's own counters that Windows' LONG was spelled long for (AEDataStream's m_cRefs): 64-bit on LP64 */
+static inline long InterlockedIncrement(long volatile *value) { return __sync_add_and_fetch(value, 1); }
+static inline long InterlockedDecrement(long volatile *value) { return __sync_sub_and_fetch(value, 1); }
+#endif
 #endif
 #define CreateFile CreateFileA
 #define DeleteFile DeleteFileA

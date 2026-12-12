@@ -23,11 +23,22 @@ unsigned char *portMainStackBottom;
 unsigned char *portMainStackTop;
 }
 
+// task-41: Mach-O prefixes C symbols with an underscore
+#ifdef __APPLE__
 asm(".globl ___tls_start\n"
     ".globl ___tls_end\n"
     "___tls_start:\n"
     ".space 64\n"
     "___tls_end:\n");
+#else
+asm(".section .bss\n"
+    ".globl __tls_start\n"
+    ".globl __tls_end\n"
+    "__tls_start:\n"
+    ".space 64\n"
+    "__tls_end:\n"
+    ".previous\n");
+#endif
 
 namespace {
 

@@ -2,6 +2,10 @@ cmake_minimum_required(VERSION 3.16)
 project(gtasa-3ds-host-tests CXX)
 
 enable_testing()
+# task-41: GCC rejects bare __stdcall outside i386
+if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(i[3-6]86|x86)$")
+  add_compile_definitions(__stdcall=)
+endif()
 add_executable(input_3ds_test input_3ds.cpp ../source/input_3ds.cpp)
 set_property(TARGET input_3ds_test PROPERTY CXX_STANDARD 98)
 add_test(NAME input_3ds COMMAND input_3ds_test)
