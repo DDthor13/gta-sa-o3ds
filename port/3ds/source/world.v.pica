@@ -50,6 +50,8 @@
 .fvec specularHalf
 ; rgb light times material specular, w power
 .fvec specularColor
+; task-6.60: packed UV scale (xy) and offset (zw)
+.fvec uvTransform
 
 ; Directional light loop: count - 1, 0, 1
 .ivec lightLoop
@@ -272,9 +274,15 @@
 		min r3.xyz, wone, r3.xyz
 	.end
 
+	; task-6.60: unpack 16-bit texture coordinates
+	mov r6, uvTransform
+	mad r6.xy, intex.xy, r6.xy, r6.zw
+
 	mov outpos, r2
 	mov outclr, r3
-	mov outtc0, intex
+	; task-6.60: superseded
+	; mov outtc0, intex
+	mov outtc0, r6
 	mov outtc1, r10
 	mov outtc2, r13
 	end

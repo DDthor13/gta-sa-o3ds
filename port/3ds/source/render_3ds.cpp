@@ -212,6 +212,8 @@ struct NativeState {
     int stencilWriteMask;
     GPU_CULLMODE cullMode;
     const void *vertexBuffer;
+    // task-6.60: citro3d world attribute layout
+    int vertexLayout;
     RwUInt32 fogColor;
     bool fog;
     bool opaqueTex;
@@ -288,6 +290,8 @@ struct WorldUniforms {
     int envNormal;
     int cameraNormal;
     int specular;
+    // task-6.60: packed UV scale and offset
+    int uvTransform;
 };
 
 // Draw counters for one frame
@@ -369,6 +373,8 @@ struct UniformCache {
     C3D_FVec specularDirection;
     C3D_FVec specularHalf;
     C3D_FVec specularColor;
+    // task-6.60: packed UV transform
+    C3D_FVec uvTransform;
     u16 passBools;
     bool materialValid;
     bool surfaceValid;
@@ -382,6 +388,7 @@ struct UniformCache {
     bool specularHalfValid;
     bool specularColorValid;
     bool passBoolsValid;
+    bool uvTransformValid;
 };
 unsigned sceneFrames;
 u64 sceneStartTick;
@@ -448,7 +455,9 @@ struct DirectState {
     // A write found no command space
     bool lost;
     // task-6.126: the GPU's world component layout
-    bool four;
+    // task-6.60: superseded
+    // bool four;
+    int layout;
     // task-8.65: component layout is known
     bool componentsValid;
     // Buffer registers hold the world layout
@@ -694,6 +703,8 @@ struct DirectGeometry {
     bool unitOff;
     // task-6.126: four loaded components, fixed normal
     bool four;
+    // task-6.60: world vertex layout
+    int layout;
 };
 // task-6.27: PC colour filter as one multiply
 // - PC: frame + copy*c1*a1 + copy*c2*a2
@@ -795,6 +806,9 @@ struct RenderContext {
     int localCount;
     float objectModel[3][3];
     float objectTranslation[3];
+    // task-6.60: cached packed model offset and scale
+    float objectPosOffset[3];
+    float objectPosScale[3];
     bool objectValid;
     RenderView view;
     unsigned viewSerial;
@@ -853,6 +867,9 @@ enum FarBreakReason {
 struct FarObjectRecord {
     float model[3][3];
     float translation[3];
+    // task-6.60: packed model offset and scale
+    float posOffset[3];
+    float posScale[3];
 };
 struct FarLightsRecord {
     PortWorldLights lights;
@@ -947,13 +964,16 @@ template <typename T> void FarAppend(FarRecordTag tag, const T &data)
 }
 
 // task-8.65: record composed object inputs
-void FarAppendObject(const float model[3][3], const float translation[3])
+void FarAppendObject(const float model[3][3], const float translation[3], const float posOffset[3],
+                     const float posScale[3])
 {
     if (!farVerify.recording)
         return;
     FarObjectRecord record;
     memcpy(record.model, model, sizeof(record.model));
     memcpy(record.translation, translation, sizeof(record.translation));
+    memcpy(record.posOffset, posOffset, sizeof(record.posOffset));
+    memcpy(record.posScale, posScale, sizeof(record.posScale));
     FarAppend(FAR_RECORD_OBJECT, record);
 }
 
@@ -1172,7 +1192,10 @@ void SetStencil(RenderContext &c, bool enable, GPU_TESTFUNC function, int refere
 }
 
 // task-6.126: defined with the world attributes
-void WriteDirectComponents(RenderContext &c, bool four);
+// task-6.60: superseded
+// void WriteDirectComponents(RenderContext &c, bool four);
+void SetWorldAttributes();
+void WriteDirectComponents(RenderContext &c, int layout);
 
 // Direct writes from here; citro3d's pending state first
 void EnterDirect(RenderContext &c)
@@ -1185,9 +1208,16 @@ void EnterDirect(RenderContext &c)
         PortDiagEvent("gpu writer", "already open entering direct mode");
         openLogged = true;
     }
+    // task-6.60: citro3d must hold float-5 before direct mode
+    if (c.native.vertexLayout != PORT_WORLD_LAYOUT_FLOAT_5) {
+        SetWorldAttributes();
+        c.native.vertexLayout = PORT_WORLD_LAYOUT_FLOAT_5;
+    }
     C3Di_UpdateContext();
     // task-6.126: citro3d installed five components
-    c.direct.four = false;
+    // task-6.60: superseded
+    // c.direct.four = false;
+    c.direct.layout = PORT_WORLD_LAYOUT_FLOAT_5;
     c.direct.componentsValid = true;
     // task-8.64: citro3d finished moving the position
     PortGpuOpen(c.writer);
@@ -1206,8 +1236,11 @@ void ExitDirect(RenderContext &c)
     if (!c.direct.active)
         return;
     // task-6.126: restore citro3d's five before publishing
-    if (c.direct.four && DirectRoom(c, 14))
-        WriteDirectComponents(c, false);
+    // task-6.60: superseded
+    // if (c.direct.four && DirectRoom(c, 14))
+    //     WriteDirectComponents(c, false);
+    if (c.direct.layout != PORT_WORLD_LAYOUT_FLOAT_5 && DirectRoom(c, 14))
+        WriteDirectComponents(c, PORT_WORLD_LAYOUT_FLOAT_5);
     // task-8.64: publish before citro3d takes over
     PortGpuCommit(c.writer);
     // task-8.65: leaving direct breaks recording
@@ -1515,8 +1548,11 @@ bool WriteDirect(RenderContext &c, const PortWorldMesh &mesh, const DirectGeomet
     // task-6.126: formats, fixed normal and buffer layout
     // task-8.65: superseded
     // if (geometry.four != c.direct.four)
-    if (!c.direct.componentsValid || geometry.four != c.direct.four)
-        WriteDirectComponents(c, geometry.four);
+    // task-6.60: superseded
+    // if (!c.direct.componentsValid || geometry.four != c.direct.four)
+    //     WriteDirectComponents(c, geometry.four);
+    if (!c.direct.componentsValid || geometry.layout != c.direct.layout)
+        WriteDirectComponents(c, geometry.layout);
     if (!c.direct.bufferValid) {
         u32 buffers[36] = {0};
         buffers[0] = geometry.vertexAddress - BUFFER_BASE;
@@ -1645,12 +1681,17 @@ bool DrawDirect(RenderContext &c, const PortWorldMesh &mesh)
     geometry.indices = mesh.indices;
     geometry.count = mesh.numIndices;
     geometry.primitive = mesh.primitive;
+    geometry.layout = PortWorldLayoutPacked(mesh.vertexLayout) ? mesh.vertexLayout : PORT_WORLD_LAYOUT_FLOAT_5;
+    geometry.four = PortWorldLayoutFour(geometry.layout);
     geometry.stride = sizeof(PortWorldVertex);
     if (copies.arena && mesh.lastingIndices) {
-        bool wantVertices = (vpath.pack || vpath.vram) && mesh.lastingVertices;
+        bool wantVertices =
+            (vpath.pack || vpath.vram) && mesh.lastingVertices && !PortWorldLayoutPacked(geometry.layout);
         const IndexCopy *indexCopy = CopyIndices(mesh);
         const VertexCopy *vertexCopy =
-            indexCopy && wantVertices ? CopyVertices(mesh.vertices, indexCopy->maxIndex, mesh.numVertices) : NULL;
+            indexCopy && wantVertices
+                ? CopyVertices((const PortWorldVertex *)mesh.vertices, indexCopy->maxIndex, mesh.numVertices)
+                : NULL;
         if (indexCopy) {
             geometry.indices = indexCopy->copy;
             geometry.count = indexCopy->count;
@@ -1674,8 +1715,13 @@ bool DrawDirect(RenderContext &c, const PortWorldMesh &mesh)
     geometry.repeats = vpath.percent == 200 ? 2 : 1;
     geometry.vertexAddress = osConvertVirtToPhys(geometry.vertices);
     geometry.indexAddress = osConvertVirtToPhys(geometry.indices);
-    WorldBufferLayout(geometry.stride, &geometry.permutation, &geometry.config);
-    geometry.fetchedBytes = WorldFetchedBytes();
+    if (PortWorldLayoutPacked(geometry.layout)) {
+        PortWorldLayoutBuffer(geometry.layout, &geometry.permutation, &geometry.config, &geometry.stride,
+                              &geometry.fetchedBytes);
+    } else {
+        WorldBufferLayout(geometry.stride, &geometry.permutation, &geometry.config);
+        geometry.fetchedBytes = WorldFetchedBytes();
+    }
     geometry.unitOff = gpuCost.unitOff;
     return WriteDirect(c, mesh, geometry);
 }
@@ -2381,6 +2427,7 @@ void InvalidateUniformCache(RenderContext &c)
     c.uniformCache.specularHalfValid = false;
     c.uniformCache.specularColorValid = false;
     c.uniformCache.passBoolsValid = false;
+    c.uniformCache.uvTransformValid = false;
 }
 
 void InvalidateNativeState(RenderContext &c)
@@ -2473,7 +2520,8 @@ void SetIm2DAttributes()
 // task-6.124: fields selects them instead
 // - the rest fixed: no UV, white, front normal
 // task-6.126: build current, four or five attributes
-void BuildWorldAttributes(C3D_AttrInfo *attributes, bool four, bool diagnostic)
+// task-6.60: four world layouts, keeping slot order v0,v3,v2,v1,v4
+void BuildWorldAttributes(C3D_AttrInfo *attributes, int layout, bool diagnostic)
 {
     AttrInfo_Init(attributes);
     // task-6.112: superseded, all five loaded
@@ -2492,13 +2540,25 @@ void BuildWorldAttributes(C3D_AttrInfo *attributes, bool four, bool diagnostic)
         {255.0f, 255.0f, 255.0f, 255.0f},
         {255.0f, 255.0f, 255.0f, 255.0f},
     };
+    bool packed = !diagnostic && PortWorldLayoutPacked(layout);
+    bool four = !diagnostic && PortWorldLayoutFour(layout);
     for (int i = 0; i < 5; i++) {
         // task-6.126: superseded, direct layouts are fixed
         // if (WorldFieldLoaded(i)) {
         bool loaded = diagnostic ? WorldFieldLoaded(i) : !four || i != 1;
         if (loaded) {
-            int size = four && i == 0 ? 4 : SIZES[i];
-            AttrInfo_AddLoader(attributes, REGISTERS[i], FORMATS[i], size);
+            GPU_FORMATS format = FORMATS[i];
+            int size = SIZES[i];
+            if (packed && i == 0) {
+                format = GPU_SHORT;
+                size = 4;
+            } else if (packed && i == 2) {
+                format = GPU_SHORT;
+                size = 2;
+            } else if (four && i == 0) {
+                size = 4;
+            }
+            AttrInfo_AddLoader(attributes, REGISTERS[i], format, size);
             continue;
         }
         int id = AttrInfo_AddFixed(attributes, REGISTERS[i]);
@@ -2509,22 +2569,24 @@ void BuildWorldAttributes(C3D_AttrInfo *attributes, bool four, bool diagnostic)
 
 void SetWorldAttributes()
 {
-    BuildWorldAttributes(C3D_GetAttrInfo(), false, true);
+    BuildWorldAttributes(C3D_GetAttrInfo(), PORT_WORLD_LAYOUT_FLOAT_5, true);
 }
 
 // task-8.65: immutable component words, prepared on main
-C3D_AttrInfo directComponentLayouts[2];
+// task-6.60: float and packed direct attribute tables
+C3D_AttrInfo directComponentLayouts[PORT_WORLD_LAYOUT_COUNT];
 u32 directFixedNormal[3];
 void PrepareDirectComponents()
 {
-    BuildWorldAttributes(&directComponentLayouts[0], false, false);
-    BuildWorldAttributes(&directComponentLayouts[1], true, false);
+    for (int i = 0; i < PORT_WORLD_LAYOUT_COUNT; i++)
+        BuildWorldAttributes(&directComponentLayouts[i], i, false);
     const u32 values[4] = {f32tof24(0.0f), f32tof24(0.0f), f32tof24(127.0f), f32tof24(0.0f)};
     PortWorldPackFixed(values, directFixedNormal);
 }
 
 // task-6.126: change direct world components and layout
-void WriteDirectComponents(RenderContext &c, bool four)
+// task-6.60: write float or packed direct layout
+void WriteDirectComponents(RenderContext &c, int layout)
 {
     // task-8.65: superseded lazy initialization
     // static C3D_AttrInfo layouts[2];
@@ -2537,18 +2599,21 @@ void WriteDirectComponents(RenderContext &c, bool four)
     //     PortWorldPackFixed(values, fixedNormal);
     //     ready = true;
     // }
-    const C3D_AttrInfo &layout = directComponentLayouts[four ? 1 : 0];
-    EmitWrites(c, GPUREG_ATTRIBBUFFERS_FORMAT_LOW, true, layout.flags, 2);
-    if (four) {
+    if (layout < 0 || layout >= PORT_WORLD_LAYOUT_COUNT)
+        layout = PORT_WORLD_LAYOUT_FLOAT_5;
+    const C3D_AttrInfo &attr = directComponentLayouts[layout];
+    EmitWrites(c, GPUREG_ATTRIBBUFFERS_FORMAT_LOW, true, attr.flags, 2);
+    if (PortWorldLayoutFour(layout)) {
         Emit(c, GPUREG_FIXEDATTRIB_INDEX, 0xF, 1);
         EmitWrites(c, GPUREG_FIXEDATTRIB_DATA0, true, directFixedNormal, 3);
     }
     u32 buffer[2];
-    PortWorldComponentLayout(four, &buffer[0], &buffer[1]);
+    u32 stride;
+    PortWorldLayoutBuffer(layout, &buffer[0], &buffer[1], &stride, NULL);
     EmitWrites(c, GPUREG_ATTRIBBUFFER0_CONFIG1, true, buffer, 2);
-    c.direct.four = four;
+    c.direct.layout = layout;
     c.direct.componentsValid = true;
-    c.direct.bufferStride = sizeof(PortWorldVertex);
+    c.direct.bufferStride = stride;
 }
 
 int WorldUniform(const char *name)
@@ -2593,6 +2658,7 @@ void FindWorldUniforms()
     worldUniforms.envNormal = WorldUniform("envNormal");
     worldUniforms.cameraNormal = WorldUniform("cameraNormal");
     worldUniforms.specular = WorldUniform("specular");
+    worldUniforms.uvTransform = WorldUniform("uvTransform");
 }
 
 // task-6.46: citro3d resends these on program binds
@@ -2619,6 +2685,7 @@ void MarkWorldUniforms()
         {worldUniforms.specularDirection, 1},
         {worldUniforms.specularHalf, 1},
         {worldUniforms.specularColor, 1},
+        {worldUniforms.uvTransform, 1},
         {grassBendUniform, 1},
     };
     for (unsigned i = 0; i < sizeof(floats) / sizeof(floats[0]); i++)
@@ -2680,10 +2747,12 @@ void UseProgram(RenderContext &c, ShaderProgram program)
         // C3D_BindProgram(&worldProgram);
         C3D_BindProgram(WorldVariantProgram());
         SetWorldAttributes();
+        c.native.vertexLayout = PORT_WORLD_LAYOUT_FLOAT_5;
     } else if (program == PROGRAM_GRASS) {
         // task-6.78: same DVLP, attributes and outputs
         C3D_BindProgram(&grassProgram);
         SetWorldAttributes();
+        c.native.vertexLayout = PORT_WORLD_LAYOUT_FLOAT_5;
     } else {
         C3D_BindProgram(&im2dProgram);
         SetIm2DAttributes();
@@ -4310,21 +4379,28 @@ void SetupView(RenderContext &c, RwCamera *camera)
 // task-6.70: inputs compared, one upload
 // - same inputs in one view give the same rows
 // - rows: modelview 0-3, then normal 0-2
-void SetObjectMatrix(RenderContext &c, const float model[3][3], const float translation[3])
+// task-6.60: fold per-model scale and offset into modelview
+void SetObjectMatrix(RenderContext &c, const float model[3][3], const float translation[3], const float posOffset[3],
+                     const float posScale[3])
 {
     if (c.objectValid && !memcmp(model, c.objectModel, sizeof(c.objectModel)) &&
-        !memcmp(translation, c.objectTranslation, sizeof(c.objectTranslation)))
+        !memcmp(translation, c.objectTranslation, sizeof(c.objectTranslation)) &&
+        !memcmp(posOffset, c.objectPosOffset, sizeof(c.objectPosOffset)) &&
+        !memcmp(posScale, c.objectPosScale, sizeof(c.objectPosScale)))
         return;
+    float scaledModel[3][3];
+    float shiftedTranslation[3];
+    PortWorldComposeModel(model, translation, posOffset, posScale, scaledModel, shiftedTranslation);
     C3D_FVec rows[10];
     float cameraNormal[3][3];
     PortCameraNormalMatrix(c.view.rotation, model, cameraNormal);
     for (int i = 0; i < 3; i++) {
         float m[4];
         for (int j = 0; j < 3; j++)
-            m[j] = c.view.rotation[i][0] * model[j][0] + c.view.rotation[i][1] * model[j][1] +
-                   c.view.rotation[i][2] * model[j][2];
-        m[3] = c.view.rotation[i][0] * translation[0] + c.view.rotation[i][1] * translation[1] +
-               c.view.rotation[i][2] * translation[2];
+            m[j] = c.view.rotation[i][0] * scaledModel[j][0] + c.view.rotation[i][1] * scaledModel[j][1] +
+                   c.view.rotation[i][2] * scaledModel[j][2];
+        m[3] = c.view.rotation[i][0] * shiftedTranslation[0] + c.view.rotation[i][1] * shiftedTranslation[1] +
+               c.view.rotation[i][2] * shiftedTranslation[2];
         rows[i].x = m[0];
         rows[i].y = m[1];
         rows[i].z = m[2];
@@ -4342,6 +4418,8 @@ void SetObjectMatrix(RenderContext &c, const float model[3][3], const float tran
     rows[3].w = 1.0f;
     memcpy(c.objectModel, model, sizeof(c.objectModel));
     memcpy(c.objectTranslation, translation, sizeof(c.objectTranslation));
+    memcpy(c.objectPosOffset, posOffset, sizeof(c.objectPosOffset));
+    memcpy(c.objectPosScale, posScale, sizeof(c.objectPosScale));
     c.objectValid = true;
     // Adjacent in the shader: one write
     if (worldUniforms.normalMatrix == worldUniforms.modelview + 4) {
@@ -4877,7 +4955,8 @@ bool PortRenderWorldReady()
     return frameActive && mainContext.view.valid;
 }
 
-void PortRenderSetObject(const RwMatrix *ltm)
+// task-6.60: fold per-model scale and offset into object matrix
+void PortRenderSetObjectPacked(const RwMatrix *ltm, const float posOffset[3], const float posScale[3])
 {
     float model[3][3] = {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}};
     float translation[3] = {-mainContext.view.origin.x, -mainContext.view.origin.y, -mainContext.view.origin.z};
@@ -4893,8 +4972,32 @@ void PortRenderSetObject(const RwMatrix *ltm)
         translation[2] += ltm->pos.z;
     }
     // task-8.65: record the object inputs
-    FarAppendObject(model, translation);
-    SetObjectMatrix(mainContext, model, translation);
+    FarAppendObject(model, translation, posOffset, posScale);
+    SetObjectMatrix(mainContext, model, translation, posOffset, posScale);
+}
+
+void PortRenderSetObject(const RwMatrix *ltm)
+{
+    // task-6.60: superseded
+    // float model[3][3] = {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}};
+    // float translation[3] = {-mainContext.view.origin.x, -mainContext.view.origin.y, -mainContext.view.origin.z};
+    // if (ltm) {
+    //     const RwV3d *rows[3] = {&ltm->right, &ltm->up, &ltm->at};
+    //     for (int j = 0; j < 3; j++) {
+    //         model[j][0] = rows[j]->x;
+    //         model[j][1] = rows[j]->y;
+    //         model[j][2] = rows[j]->z;
+    //     }
+    //     translation[0] += ltm->pos.x;
+    //     translation[1] += ltm->pos.y;
+    //     translation[2] += ltm->pos.z;
+    // }
+    // // task-8.65: record the object inputs
+    // FarAppendObject(model, translation);
+    // SetObjectMatrix(mainContext, model, translation);
+    static const float offset[3] = {0.0f, 0.0f, 0.0f};
+    static const float scale[3] = {1.0f, 1.0f, 1.0f};
+    PortRenderSetObjectPacked(ltm, offset, scale);
 }
 
 // task-6.83: each wheel's rows, as SetObjectMatrix
@@ -4999,9 +5102,14 @@ void PortRenderSetCameraRelative()
 {
     static const float model[3][3] = {{1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}};
     static const float translation[3] = {0.0f, 0.0f, 0.0f};
+    static const float offset[3] = {0.0f, 0.0f, 0.0f};
+    static const float scale[3] = {1.0f, 1.0f, 1.0f};
     // task-8.65: record camera-relative object inputs
-    FarAppendObject(model, translation);
-    SetObjectMatrix(mainContext, model, translation);
+    // task-6.60: superseded
+    // FarAppendObject(model, translation);
+    // SetObjectMatrix(mainContext, model, translation);
+    FarAppendObject(model, translation, offset, scale);
+    SetObjectMatrix(mainContext, model, translation, offset, scale);
 }
 
 const RwV3d *PortRenderViewOrigin()
@@ -5499,13 +5607,46 @@ void ResolveDraw(RenderContext &c, const PortWorldMesh &mesh, const DrawTexture 
     // task-6.126: plain world, no directionals or rows
     // task-6.19: superseded, locals need normals
     // draw.geometry.four = vpath.four && draw.plain && !grass && !draw.directionals && !mesh.rows && DefaultVertexPath();
-    draw.geometry.four = vpath.four && draw.plain && !grass && !draw.directionals && !draw.locals && !mesh.rows &&
-                         DefaultVertexPath();
-    WorldBufferLayout(sizeof(PortWorldVertex), &draw.geometry.permutation, &draw.geometry.config);
-    if (draw.geometry.four)
-        PortWorldComponentLayout(true, &draw.geometry.permutation, &draw.geometry.config);
-    draw.geometry.fetchedBytes = WorldFetchedBytes();
+    // task-6.60: packed layouts fix stride and component count
+    if (PortWorldLayoutPacked(mesh.vertexLayout)) {
+        draw.geometry.layout = mesh.vertexLayout;
+        draw.geometry.four = PortWorldLayoutFour(mesh.vertexLayout);
+        PortWorldLayoutBuffer(draw.geometry.layout, &draw.geometry.permutation, &draw.geometry.config,
+                              &draw.geometry.stride, &draw.geometry.fetchedBytes);
+    } else {
+        draw.geometry.four = vpath.four && draw.plain && !grass && !draw.directionals && !draw.locals && !mesh.rows &&
+                             DefaultVertexPath();
+        draw.geometry.layout = draw.geometry.four ? PORT_WORLD_LAYOUT_FLOAT_4 : PORT_WORLD_LAYOUT_FLOAT_5;
+        WorldBufferLayout(sizeof(PortWorldVertex), &draw.geometry.permutation, &draw.geometry.config);
+        if (draw.geometry.four)
+            PortWorldComponentLayout(true, &draw.geometry.permutation, &draw.geometry.config);
+        draw.geometry.fetchedBytes = WorldFetchedBytes();
+    }
     draw.geometry.unitOff = gpuCost.unitOff;
+}
+
+// task-6.60: debug vertex colour across packed and float layouts
+RwRGBA MeshVertexColor(const PortWorldMesh &mesh, RwUInt16 index)
+{
+    if (mesh.vertexLayout == PORT_WORLD_LAYOUT_PACKED_20)
+        return ((const PortWorldPackedVertex *)mesh.vertices)[index].color;
+    if (mesh.vertexLayout == PORT_WORLD_LAYOUT_PACKED_24)
+        return ((const PortWorldPackedNormalVertex *)mesh.vertices)[index].color;
+    return ((const PortWorldVertex *)mesh.vertices)[index].color;
+}
+
+// task-6.60: upload UV scale and offset for world draws
+void SetUvTransform(RenderContext &c, const PortWorldMesh &mesh)
+{
+    if (worldUniforms.uvTransform < 0)
+        return;
+    if (PortWorldLayoutPacked(mesh.vertexLayout)) {
+        SetUniform(c, worldUniforms.uvTransform, c.uniformCache.uvTransform, c.uniformCache.uvTransformValid,
+                   mesh.uvScale[0], mesh.uvScale[1], mesh.uvOffset[0], mesh.uvOffset[1]);
+    } else {
+        SetUniform(c, worldUniforms.uvTransform, c.uniformCache.uvTransform, c.uniformCache.uvTransformValid,
+                   1.0f, 1.0f, 0.0f, 0.0f);
+    }
 }
 
 // task-8.65: retain main-thread debug inputs
@@ -5540,7 +5681,9 @@ void RecordDebugDraw(RenderContext &c, const PortWorldMesh &mesh, bool lit, bool
     if (c.debugDrawCount < DEBUG_DRAWS) {
         DebugDraw &draw = c.debugDraws[c.debugDrawCount++];
         draw.drawClass = mesh.drawClass;
-        draw.vertex = mesh.vertices[mesh.indices[0]].color;
+        // task-6.60: superseded
+        // draw.vertex = mesh.vertices[mesh.indices[0]].color;
+        draw.vertex = MeshVertexColor(mesh, mesh.indices[0]);
         draw.material = mesh.color;
         draw.ambient = lit ? c.debugLights.ambient.red : -1.0f;
         draw.surfaceAmbient = mesh.surfaceAmbient;
@@ -5573,6 +5716,9 @@ bool WriteDraw(RenderContext &c, const PortWorldMesh &mesh, const ResolvedDraw &
                mesh.surfaceAmbient, mesh.surfaceDiffuse, 0.0f, 0.0f);
     SetUniform(c, worldUniforms.shading, c.uniformCache.shading, c.uniformCache.shadingValid, c.dayNightBalance,
                c.view.fogScale, c.view.fogOffset, 0.0f);
+    // task-6.60: unpack packed 16-bit texture coordinates
+    if (!draw.grass)
+        SetUvTransform(c, mesh);
     ApplyPlainPass(c, draw.fogStage);
     if (draw.grass)
         SetFloatUniform(c, grassBendUniform, mesh.bend, mesh.bend, 0.0f, 0.0f);
@@ -5651,7 +5797,9 @@ void ReplayFarRecords(RenderContext &c, const PortFarRecords &records, u32 stopW
     while (PortFarRecordsRead(records, &cursor, &tag, &data, &bytes)) {
         if (tag == FAR_RECORD_OBJECT && bytes == sizeof(FarObjectRecord)) {
             const FarObjectRecord *object = (const FarObjectRecord *)data;
-            SetObjectMatrix(c, object->model, object->translation);
+            // task-6.60: superseded
+            // SetObjectMatrix(c, object->model, object->translation);
+            SetObjectMatrix(c, object->model, object->translation, object->posOffset, object->posScale);
         } else if (tag == FAR_RECORD_LIGHTS && bytes == sizeof(FarLightsRecord)) {
             const FarLightsRecord *lights = (const FarLightsRecord *)data;
             SetWorldLights(c, lights->present ? &lights->lights : NULL);
@@ -6102,6 +6250,9 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     SetUniform(mainContext, worldUniforms.shading, mainContext.uniformCache.shading,
                mainContext.uniformCache.shadingValid, mainContext.dayNightBalance, mainContext.view.fogScale,
                mainContext.view.fogOffset, 0.0f);
+    // task-6.60: unpack packed 16-bit texture coordinates
+    if (!grass)
+        SetUvTransform(mainContext, mesh);
     // task-6.70: the car terms timed apart
     if (timing)
         stage = PortCountersStage(PORT_STAGE_UNIFORMS, stage);
@@ -6137,7 +6288,9 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         if (mainContext.debugDrawCount < DEBUG_DRAWS) {
             DebugDraw &draw = mainContext.debugDraws[mainContext.debugDrawCount++];
             draw.drawClass = mesh.drawClass;
-            draw.vertex = mesh.vertices[mesh.indices[0]].color;
+            // task-6.60: superseded
+            // draw.vertex = mesh.vertices[mesh.indices[0]].color;
+            draw.vertex = MeshVertexColor(mesh, mesh.indices[0]);
             draw.material = mesh.color;
             draw.ambient = lit ? mainContext.debugLights.ambient.red : -1.0f;
             draw.surfaceAmbient = mesh.surfaceAmbient;
@@ -6170,20 +6323,39 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
             mainContext.frameStats.rejected++;
             return false;
         }
-    } else if (!mainContext.native.bufferValid || mainContext.native.vertexBuffer != mesh.vertices) {
-        C3D_BufInfo *buffers = C3D_GetBufInfo();
-        BufInfo_Init(buffers);
-        // task-6.112: superseded, all five fields
-        // BufInfo_Add(buffers, mesh.vertices, sizeof(PortWorldVertex), 5, 0x43210);
-        u32 layout[2];
-        WorldBufferLayout(sizeof(PortWorldVertex), &layout[0], &layout[1]);
-        BufInfo_Add(buffers, mesh.vertices, sizeof(PortWorldVertex), layout[1] >> 28, layout[0]);
-        mainContext.native.vertexBuffer = mesh.vertices;
-        mainContext.native.bufferValid = true;
-        // task-6.46: the GPU's buffers now citro3d's
-        mainContext.direct.bufferValid = false;
-        if (mainContext.main)
-            PortCountersChange(PORT_CHANGE_BUFFER);
+    } else {
+        // task-6.60: packed meshes swap citro3d attributes and stride
+        int drawLayout = PortWorldLayoutPacked(mesh.vertexLayout) ? mesh.vertexLayout : PORT_WORLD_LAYOUT_FLOAT_5;
+        if (mainContext.native.vertexLayout != drawLayout) {
+            if (PortWorldLayoutPacked(drawLayout)) {
+                *C3D_GetAttrInfo() = directComponentLayouts[drawLayout];
+                if (PortWorldLayoutFour(drawLayout))
+                    C3D_FixedAttribSet(1, 0.0f, 0.0f, 127.0f, 0.0f);
+            } else {
+                SetWorldAttributes();
+            }
+            mainContext.native.vertexLayout = drawLayout;
+            mainContext.native.bufferValid = false;
+        }
+        if (!mainContext.native.bufferValid || mainContext.native.vertexBuffer != mesh.vertices) {
+            C3D_BufInfo *buffers = C3D_GetBufInfo();
+            BufInfo_Init(buffers);
+            // task-6.112: superseded, all five fields
+            // BufInfo_Add(buffers, mesh.vertices, sizeof(PortWorldVertex), 5, 0x43210);
+            u32 layout[2];
+            u32 stride = sizeof(PortWorldVertex);
+            if (PortWorldLayoutPacked(drawLayout))
+                PortWorldLayoutBuffer(drawLayout, &layout[0], &layout[1], &stride, NULL);
+            else
+                WorldBufferLayout(sizeof(PortWorldVertex), &layout[0], &layout[1]);
+            BufInfo_Add(buffers, mesh.vertices, stride, layout[1] >> 28, layout[0]);
+            mainContext.native.vertexBuffer = mesh.vertices;
+            mainContext.native.bufferValid = true;
+            // task-6.46: the GPU's buffers now citro3d's
+            mainContext.direct.bufferValid = false;
+            if (mainContext.main)
+                PortCountersChange(PORT_CHANGE_BUFFER);
+        }
     }
     for (int eye = 0; !mainContext.direct.active && eye < mainContext.view.eyes; eye++) {
         if (mainContext.view.eyes > 1) {

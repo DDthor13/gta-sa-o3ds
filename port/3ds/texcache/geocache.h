@@ -18,16 +18,22 @@ const uint16_t CONTAINER_MINOR = 0;
 const uint16_t CONTAINER_PATCH = 0;
 // Converter: vertex layout, shader inputs, groups, code
 // - another version discards the whole file
-const uint16_t CONVERTER_MAJOR = 2;
+// task-6.60: superseded
+// const uint16_t CONVERTER_MAJOR = 2;
+const uint16_t CONVERTER_MAJOR = 3;
 const uint16_t CONVERTER_MINOR = 0;
 const uint16_t CONVERTER_PATCH = 0;
 
-const uint32_t ENTRY_HEADER_BYTES = 96;
+// task-6.60: superseded
+// const uint32_t ENTRY_HEADER_BYTES = 96;
+const uint32_t ENTRY_HEADER_BYTES = 144;
 const uint32_t GROUP_BYTES = 96;
 // Block start within an entry
 const uint32_t BLOCK_ALIGNMENT = 128;
-// Today's world.v.pica vertex
+// Unpacked world.v.pica vertex and packed map layouts
 const uint32_t VERTEX_STRIDE = 32;
+const uint32_t VERTEX_STRIDE_PACKED = 20;
+const uint32_t VERTEX_STRIDE_PACKED_NORMAL = 24;
 
 // Why a file, slot or entry was not used
 enum Reason {
@@ -110,6 +116,7 @@ enum EntryFlags {
     ENTRY_NORMALS = 1,
     ENTRY_NIGHT_COLOURS = 2,
     ENTRY_SECOND_UV = 4,
+    ENTRY_PACKED = 8,
 };
 
 // Per model: what RenderWare objects need
@@ -125,6 +132,11 @@ struct EntryInfo {
     float sphere[4];
     float boxMin[3];
     float boxMax[3];
+    // task-6.60: packed vertex offset and scale
+    float posOffset[3];
+    float posScale[3];
+    float uvOffset[2];
+    float uvScale[2];
 };
 
 // One material group: an index range and its material

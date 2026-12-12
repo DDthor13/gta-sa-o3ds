@@ -66,7 +66,7 @@ void MakeDirectory(Directory *directory)
 struct Model {
     GeoCache::EntryInfo info;
     GeoCache::Group groups[2];
-    uint8_t vertices[4 * GeoCache::VERTEX_STRIDE];
+    uint8_t vertices[4 * GeoCache::VERTEX_STRIDE_PACKED_NORMAL];
     uint16_t indices[9];
     uint8_t effects[20];
 };
@@ -74,16 +74,20 @@ struct Model {
 void MakeModel(Model *model, int seed)
 {
     memset(model, 0, sizeof(*model));
-    model->info.flags = GeoCache::ENTRY_NORMALS | GeoCache::ENTRY_NIGHT_COLOURS;
+    model->info.flags = GeoCache::ENTRY_NORMALS | GeoCache::ENTRY_NIGHT_COLOURS | GeoCache::ENTRY_PACKED;
     model->info.geometryFlags = 0x0000006b;
     model->info.pipeline = 0x53f2009a;
     model->info.vertexCount = 4;
-    model->info.vertexStride = GeoCache::VERTEX_STRIDE;
+    model->info.vertexStride = GeoCache::VERTEX_STRIDE_PACKED_NORMAL;
     model->info.indexCount = 9;
     model->info.sphere[0] = 1.5f;
     model->info.sphere[3] = 12.25f + seed;
     model->info.boxMin[2] = -3.0f;
     model->info.boxMax[0] = 8.0f;
+    model->info.posOffset[0] = 300.0f;
+    model->info.posScale[0] = 0.005f;
+    model->info.uvOffset[1] = -40.0f;
+    model->info.uvScale[1] = 0.002f;
     for (unsigned i = 0; i < sizeof(model->vertices); i++)
         model->vertices[i] = (uint8_t)(i * 7 + seed);
     const uint16_t indices[9] = {0, 1, 2, 2, 1, 3, 0, 2, 3};
@@ -226,10 +230,13 @@ void TestRoundTrip()
     CHECK_REASON(GeoCache::ParseEntry(entry.Data(), (uint32_t)entry.Size(), &view), GeoCache::REASON_OK);
     Model building;
     MakeModel(&building, 2);
-    CHECK(view.info.vertexCount == 4 && view.info.indexCount == 9 && view.info.vertexStride == 32);
+    CHECK(view.info.vertexCount == 4 && view.info.indexCount == 9 &&
+          view.info.vertexStride == GeoCache::VERTEX_STRIDE_PACKED_NORMAL);
     CHECK(view.info.flags == building.info.flags && view.info.pipeline == building.info.pipeline);
     CHECK(view.info.geometryFlags == building.info.geometryFlags);
     CHECK(view.info.sphere[3] == 14.25f && view.info.boxMin[2] == -3.0f && view.info.boxMax[0] == 8.0f);
+    CHECK(view.info.posOffset[0] == 300.0f && view.info.posScale[0] == 0.005f &&
+          view.info.uvOffset[1] == -40.0f && view.info.uvScale[1] == 0.002f);
     CHECK(view.groupCount == 2 && view.effectCount == 1 && view.effectBytes == sizeof(building.effects));
     CHECK(!memcmp(view.effects, building.effects, sizeof(building.effects)));
     // Block: vertices then indices, 128-aligned

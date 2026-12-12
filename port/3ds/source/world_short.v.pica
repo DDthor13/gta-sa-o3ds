@@ -14,6 +14,8 @@
 .fvec projection[4]
 .fvec modelview[4]
 .fvec materialColor
+; task-6.60: packed UV scale (xy) and offset (zw)
+.fvec uvTransform
 
 .constf shortConstants(0.0, 1.0, 0.0, 0.0)
 .alias szero shortConstants.xxxx
@@ -45,9 +47,15 @@
 	dp4 r2.z, projection[2], r1
 	dp4 r2.w, projection[3], r1
 
+	; task-6.60: unpack 16-bit texture coordinates
+	mov r6, uvTransform
+	mad r6.xy, intex.xy, r6.xy, r6.zw
+
 	mov outpos, r2
 	mov outclr, materialColor
-	mov outtc0, intex
+	; task-6.60: superseded
+	; mov outtc0, intex
+	mov outtc0, r6
 	mov outtc1, szero
 	mov outtc2, szero
 	end

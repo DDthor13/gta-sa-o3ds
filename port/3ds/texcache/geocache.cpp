@@ -508,6 +508,12 @@ int BuildEntry(const EntryInfo &info, const Group *groups, uint32_t groupCount, 
     for (int i = 0; i < 3; i++) {
         WriteFloat(data + 72 + i * 4, info.boxMin[i]);
         WriteFloat(data + 84 + i * 4, info.boxMax[i]);
+        WriteFloat(data + 96 + i * 4, info.posOffset[i]);
+        WriteFloat(data + 108 + i * 4, info.posScale[i]);
+    }
+    for (int i = 0; i < 2; i++) {
+        WriteFloat(data + 120 + i * 4, info.uvOffset[i]);
+        WriteFloat(data + 128 + i * 4, info.uvScale[i]);
     }
     for (uint32_t g = 0; g < groupCount; g++) {
         uint8_t *out = data + ENTRY_HEADER_BYTES + g * GROUP_BYTES;
@@ -551,6 +557,12 @@ int ParseEntry(const uint8_t *data, uint32_t bytes, EntryView *view)
     for (int i = 0; i < 3; i++) {
         info.boxMin[i] = ReadFloat(data + 72 + i * 4);
         info.boxMax[i] = ReadFloat(data + 84 + i * 4);
+        info.posOffset[i] = ReadFloat(data + 96 + i * 4);
+        info.posScale[i] = ReadFloat(data + 108 + i * 4);
+    }
+    for (int i = 0; i < 2; i++) {
+        info.uvOffset[i] = ReadFloat(data + 120 + i * 4);
+        info.uvScale[i] = ReadFloat(data + 128 + i * 4);
     }
     uint32_t groupCount = TexCache::Read32(data + 32);
     uint32_t effectBytes = TexCache::Read32(data + 40);

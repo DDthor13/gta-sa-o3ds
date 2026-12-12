@@ -45,12 +45,17 @@ struct MeshInstance {
 struct GeometryInstance {
     RwUInt8 *storage;
     size_t bytes;
-    PortWorldVertex *vertices;
+    // task-6.60: superseded
+    // PortWorldVertex *vertices;
+    void *vertices;
     RwUInt16 *indices;
     RwUInt32 numVertices;
     RwUInt16 serialNumber;
     RwUInt16 numMeshes;
     bool normals;
+    // task-6.60: vertex layout and per-model packing transform
+    int vertexLayout;
+    PortWorldPackTransform pack;
     // task-6.83: copies for one wheel-set draw
     // - entry-shaped heap block, not in the arena
     // - in the set itself: its number of copies
@@ -76,6 +81,8 @@ struct InstanceSource {
     const RpMeshHeader *meshHeader;
     // Skinned: no vertex storage, per-frame vertices
     bool skinned;
+    // task-6.60: keep 32-byte floats (vehicles, env maps, morphs)
+    bool keepFloat;
 };
 
 struct NodeData {
@@ -93,6 +100,9 @@ PortWorldVertex *im3dVertices;
 unsigned im3dLines;
 // task-6.3: superseded
 // unsigned skinnedSkipped;
+
+typedef char CheckPackedVertexSize[sizeof(PortWorldPackedVertex) == 20 ? 1 : -1];
+typedef char CheckPackedNormalVertexSize[sizeof(PortWorldPackedNormalVertex) == 24 ? 1 : -1];
 
 void FreeGeometryStorage(void *storage, size_t bytes)
 {
@@ -216,6 +226,63 @@ void FillVertices(PortWorldVertex *vertices, const InstanceSource &source, bool 
     }
 }
 
+// task-6.60: pack static map vertices into 20 or 24 bytes
+void FillPackedVertices(void *storage, const InstanceSource &source, const PortWorldPackTransform &pack,
+                        bool hasNormals)
+{
+    for (RwUInt32 i = 0; i < source.numVertices; i++) {
+        const RwV3d &pos = source.positions[i];
+        RwInt16 qx = PortWorldPackShort(pos.x, pack.posOffset[0], pack.posScale[0]);
+        RwInt16 qy = PortWorldPackShort(pos.y, pack.posOffset[1], pack.posScale[1]);
+        RwInt16 qz = PortWorldPackShort(pos.z, pack.posOffset[2], pack.posScale[2]);
+        RwInt16 qu = source.texCoords ? PortWorldPackShort(source.texCoords[i].u, pack.uvOffset[0], pack.uvScale[0])
+                                      : 0;
+        RwInt16 qv = source.texCoords ? PortWorldPackShort(source.texCoords[i].v, pack.uvOffset[1], pack.uvScale[1])
+                                      : 0;
+        RwRGBA color = source.colors ? source.colors[i] : OPAQUE_BLACK;
+        RwRGBA night = source.night ? source.night[i] : color;
+        if (source.texCoords1) {
+            RwUInt16 u = PackCoordinate(source.texCoords1[i].u);
+            RwUInt16 v = PackCoordinate(source.texCoords1[i].v);
+            night.red = (RwUInt8)u;
+            night.green = (RwUInt8)(u >> 8);
+            night.blue = (RwUInt8)v;
+            night.alpha = (RwUInt8)(v >> 8);
+        }
+        if (hasNormals) {
+            PortWorldPackedNormalVertex &v = ((PortWorldPackedNormalVertex *)storage)[i];
+            v.position[0] = qx;
+            v.position[1] = qy;
+            v.position[2] = qz;
+            v.position[3] = 0;
+            if (source.normals) {
+                v.normal[0] = PackNormal(source.normals[i].x);
+                v.normal[1] = PackNormal(source.normals[i].y);
+                v.normal[2] = PackNormal(source.normals[i].z);
+            } else {
+                v.normal[0] = source.packedNormals[i].x;
+                v.normal[1] = source.packedNormals[i].y;
+                v.normal[2] = source.packedNormals[i].z;
+            }
+            v.normal[3] = 0;
+            v.texCoord[0] = qu;
+            v.texCoord[1] = qv;
+            v.color = color;
+            v.night = night;
+        } else {
+            PortWorldPackedVertex &v = ((PortWorldPackedVertex *)storage)[i];
+            v.position[0] = qx;
+            v.position[1] = qy;
+            v.position[2] = qz;
+            v.position[3] = 0;
+            v.texCoord[0] = qu;
+            v.texCoord[1] = qv;
+            v.color = color;
+            v.night = night;
+        }
+    }
+}
+
 // Instance an owner into one linear block
 // - failures skip the owner and count it
 RwResEntry *Instance(void *owner, RwResEntry **ownerRef, const InstanceSource &source)
@@ -245,7 +312,20 @@ RwResEntry *Instance(void *owner, RwResEntry **ownerRef, const InstanceSource &s
     }
     GeometryInstance *instance = (GeometryInstance *)(entry + 1);
     memset(instance, 0, entryBytes);
-    size_t vertexBytes = source.skinned ? 0 : source.numVertices * sizeof(PortWorldVertex);
+    bool hasNormals = source.normals || source.packedNormals;
+    PortWorldPackTransform pack;
+    PortWorldPackIdentity(&pack);
+    int vertexLayout = PORT_WORLD_LAYOUT_FLOAT_5;
+    size_t vertexStride = sizeof(PortWorldVertex);
+    if (!source.skinned && !source.keepFloat && !source.positionsEnd &&
+        PortWorldPackBounds((const float *)source.positions, 3, (const float *)source.texCoords, 2, source.numVertices,
+                            &pack)) {
+        vertexLayout = hasNormals ? PORT_WORLD_LAYOUT_PACKED_24 : PORT_WORLD_LAYOUT_PACKED_20;
+        vertexStride = hasNormals ? sizeof(PortWorldPackedNormalVertex) : sizeof(PortWorldPackedVertex);
+    }
+    // task-6.60: superseded
+    // size_t vertexBytes = source.skinned ? 0 : source.numVertices * sizeof(PortWorldVertex);
+    size_t vertexBytes = source.skinned ? 0 : source.numVertices * vertexStride;
     size_t bytes = vertexBytes + totalIndices * sizeof(RwUInt16);
     RwUInt8 *storage = (RwUInt8 *)linearAlloc(bytes);
     if (!storage) {
@@ -259,17 +339,27 @@ RwResEntry *Instance(void *owner, RwResEntry **ownerRef, const InstanceSource &s
     instance->bytes = bytes;
     // task-6.3: superseded
     // instance->vertices = (PortWorldVertex *)storage;
-    instance->vertices = source.skinned ? NULL : (PortWorldVertex *)storage;
+    // task-6.60: superseded
+    // instance->vertices = source.skinned ? NULL : (PortWorldVertex *)storage;
+    instance->vertices = source.skinned ? NULL : (void *)storage;
     instance->indices = (RwUInt16 *)(storage + vertexBytes);
     instance->numVertices = source.numVertices;
     instance->serialNumber = header->serialNum;
     instance->numMeshes = header->numMeshes;
+    instance->vertexLayout = vertexLayout;
+    instance->pack = pack;
     // task-6.3: superseded
     // FillVertices(instance->vertices, source, &instance->normals);
-    if (instance->vertices)
-        FillVertices(instance->vertices, source, &instance->normals);
-    else
-        instance->normals = source.normals || source.packedNormals;
+    if (instance->vertices) {
+        if (pack.packed) {
+            instance->normals = hasNormals;
+            FillPackedVertices(instance->vertices, source, pack, hasNormals);
+        } else {
+            FillVertices((PortWorldVertex *)instance->vertices, source, &instance->normals);
+        }
+    } else {
+        instance->normals = hasNormals;
+    }
 
     MeshInstance *meshes = (MeshInstance *)(instance + 1);
     RwUInt32 next = 0;
@@ -456,6 +546,15 @@ bool RenderMesh(const GeometryInstance *instance, RwUInt16 i, RwUInt32 flags, Po
     mesh.numVertices = counted ? 0 : instance->numVertices;
     mesh.numIndices = source.numIndices;
     mesh.primitive = source.primitive;
+    if (!vertices) {
+        mesh.vertexLayout = instance->vertexLayout;
+        if (instance->pack.packed) {
+            mesh.uvScale[0] = instance->pack.uvScale[0];
+            mesh.uvScale[1] = instance->pack.uvScale[1];
+            mesh.uvOffset[0] = instance->pack.uvOffset[0];
+            mesh.uvOffset[1] = instance->pack.uvOffset[1];
+        }
+    }
     // task-6.112: instance storage; skinned copies per frame
     mesh.lastingIndices = true;
     mesh.lastingVertices = !vertices;
@@ -537,7 +636,8 @@ RwUInt32 ListIndices(GPU_Primitive_t primitive, const RwUInt16 *in, RwUInt32 cou
 // - per mesh: copy 0's triangles, then copy 1's
 RwResEntry *BuildWheelSet(const GeometryInstance *instance, int count)
 {
-    if (!instance->vertices || instance->numVertices * count > 65536)
+    if (!instance->vertices || instance->vertexLayout != PORT_WORLD_LAYOUT_FLOAT_5 ||
+        instance->numVertices * count > 65536)
         return NULL;
     const MeshInstance *meshes = (const MeshInstance *)(instance + 1);
     RwUInt32 totalIndices = 0;
@@ -560,15 +660,17 @@ RwResEntry *BuildWheelSet(const GeometryInstance *instance, int count)
     GeometryInstance *set = (GeometryInstance *)(entry + 1);
     set->storage = storage;
     set->bytes = bytes;
-    set->vertices = (PortWorldVertex *)storage;
+    set->vertices = (void *)storage;
     set->indices = (RwUInt16 *)(storage + vertexBytes);
     set->numVertices = instance->numVertices * count;
     set->serialNumber = instance->serialNumber;
     set->numMeshes = instance->numMeshes;
     set->normals = instance->normals;
+    set->vertexLayout = PORT_WORLD_LAYOUT_FLOAT_5;
+    PortWorldPackIdentity(&set->pack);
     set->wheelCount = count;
     for (int k = 0; k < count; k++) {
-        PortWorldVertex *copy = set->vertices + k * instance->numVertices;
+        PortWorldVertex *copy = (PortWorldVertex *)set->vertices + k * instance->numVertices;
         memcpy(copy, instance->vertices, instance->numVertices * sizeof(PortWorldVertex));
         for (RwUInt32 v = 0; v < instance->numVertices; v++)
             copy[v].normal[3] = (RwInt8)(7 * (k + 1));
@@ -796,6 +898,7 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
             source.texCoords1 = geometry->texCoords[1];
         source.meshHeader = geometry->mesh;
         source.skinned = skin != NULL;
+        source.keepFloat = node && node->callback != NULL;
         entry = Instance(owner, ownerRef, source);
         if (!entry)
             return TRUE;
@@ -837,10 +940,14 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
         stage = PortCountersStage(PORT_STAGE_LIGHTS, stage);
     // task-6.3: superseded
     // PortRenderSetObject(RwFrameGetLTM(RpAtomicGetFrame(atomic)));
+    const GeometryInstance *instance = (const GeometryInstance *)(entry + 1);
     if (skinned)
         PortRenderSetCameraRelative();
     else if (wheels)
         PortRenderSetWheelSet(wheelMatrices, wheelGroup.count);
+    else if (instance->pack.packed)
+        PortRenderSetObjectPacked(RwFrameGetLTM(RpAtomicGetFrame(atomic)), instance->pack.posOffset,
+                                  instance->pack.posScale);
     else
         PortRenderSetObject(RwFrameGetLTM(RpAtomicGetFrame(atomic)));
     if (timing)
@@ -916,15 +1023,18 @@ RwBool WorldSectorNode(const RxPipelineNodeParam *params)
     PortRenderSetLights(lit ? &lights : NULL);
     if (timing)
         stage = PortCountersStage(PORT_STAGE_LIGHTS, stage);
-    PortRenderSetObject(NULL);
+    const GeometryInstance *instance = (const GeometryInstance *)(entry + 1);
+    if (instance->pack.packed)
+        PortRenderSetObjectPacked(NULL, instance->pack.posOffset, instance->pack.posScale);
+    else
+        PortRenderSetObject(NULL);
     if (timing)
         PortCountersStage(PORT_STAGE_MATRIX, stage);
     PortRenderSetDayNight(-1.0f);
     // World flags share the geometry flag bits
     // task-6.3: superseded
     // RenderInstance((const GeometryInstance *)(entry + 1), flags, PORT_ATOMIC_RENDER_DEFAULT, lit);
-    RenderInstance((const GeometryInstance *)(entry + 1), flags, PORT_ATOMIC_RENDER_DEFAULT, lit, NULL,
-                   PORT_DRAW_SECTOR);
+    RenderInstance(instance, flags, PORT_ATOMIC_RENDER_DEFAULT, lit, NULL, PORT_DRAW_SECTOR);
     return TRUE;
 }
 

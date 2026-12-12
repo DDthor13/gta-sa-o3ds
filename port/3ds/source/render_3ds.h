@@ -7,6 +7,7 @@
 #include <rwcore.h>
 #include <rpworld.h>
 #include "local_lights_3ds.h"
+#include "world_layout_3ds.h"
 
 // Interface between the device and the pipelines
 // - render_3ds.cpp owns frames, state and the draw helper
@@ -24,6 +25,23 @@ struct PortWorldVertex {
     RwRGBA color;
     // Night colour, day when absent
     // - car pipeline: packed second UV (task-6.24)
+    RwRGBA night;
+};
+
+// task-6.60: packed map vertex without normals, 20 bytes
+struct PortWorldPackedVertex {
+    RwInt16 position[4];
+    RwInt16 texCoord[2];
+    RwRGBA color;
+    RwRGBA night;
+};
+
+// task-6.60: packed map vertex with normals, 24 bytes
+struct PortWorldPackedNormalVertex {
+    RwInt16 position[4];
+    RwInt8 normal[4];
+    RwInt16 texCoord[2];
+    RwRGBA color;
     RwRGBA night;
 };
 
@@ -56,12 +74,18 @@ enum PortDrawClass {
 struct PortWorldMesh {
     PortDrawClass drawClass;
     // Linear memory, flushed before the frame ends
-    const PortWorldVertex *vertices;
+    // task-6.60: superseded
+    // const PortWorldVertex *vertices;
+    const void *vertices;
     const RwUInt16 *indices;
     // Statistics only; 0 for a shared buffer
     RwUInt32 numVertices;
     RwUInt32 numIndices;
     GPU_Primitive_t primitive;
+    // task-6.60: PortWorldVertexLayout (0 = 32-byte float)
+    int vertexLayout;
+    float uvScale[2];
+    float uvOffset[2];
     // NULL draws white
     RwTexture *texture;
     // Im3D: the render state's raster instead
@@ -107,6 +131,8 @@ const RwV3d *PortRenderViewOrigin();
 
 // Per object: model matrix, NULL for world space
 void PortRenderSetObject(const RwMatrix *ltm);
+// task-6.60: model matrix with packed vertex offset and scale
+void PortRenderSetObjectPacked(const RwMatrix *ltm, const float posOffset[3], const float posScale[3]);
 // Vertices already relative to the view origin
 void PortRenderSetCameraRelative();
 void PortRenderSetLights(const PortWorldLights *lights);
