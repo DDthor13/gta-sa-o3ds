@@ -43,7 +43,17 @@ struct Port3dsMappedState
     unsigned actions;
 };
 
-void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output);
+// task-49: Select chord filter state
+struct Port3dsChordState
+{
+    bool selectHeld;
+    bool selectChordUsed;
+    unsigned suppressedPartners;
+};
+
+// task-49: superseded
+// void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output);
+void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output, Port3dsChordState *chord);
 // task-7.8: control name of a JOY button
 const char *Port3dsJoyButtonName(int joyButton);
 

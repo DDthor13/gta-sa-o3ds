@@ -28,9 +28,15 @@ const char *const joyButtonNames[16] = {
     "Select", "Select+L", "Select+R", "Start", "D-Pad Up", "D-Pad Right", "D-Pad Down", "D-Pad Left",
 };
 
+const unsigned SELECT_CHORD_PARTNERS = PORT3DS_BUTTON_L | PORT3DS_BUTTON_R | PORT3DS_BUTTON_DPAD_UP |
+                                       PORT3DS_BUTTON_DPAD_DOWN | PORT3DS_BUTTON_DPAD_RIGHT |
+                                       PORT3DS_BUTTON_DPAD_LEFT;
+
 }  // namespace
 
-void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output)
+// task-49: superseded
+// void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output)
+void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output, Port3dsChordState *chord)
 {
     memset(output, 0, sizeof(*output));
     output->leftX = ScaleStick(input.circleX);
@@ -51,7 +57,8 @@ void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output)
     SetButton(output, 5, (input.buttons & PORT3DS_BUTTON_ZR) != 0);
     SetButton(output, 6, (input.buttons & PORT3DS_BUTTON_L) != 0);
     SetButton(output, 7, (input.buttons & PORT3DS_BUTTON_R) != 0);
-    SetButton(output, 8, (input.buttons & PORT3DS_BUTTON_SELECT) != 0);
+    // task-49: superseded
+    // SetButton(output, 8, (input.buttons & PORT3DS_BUTTON_SELECT) != 0);
     SetButton(output, 11, (input.buttons & PORT3DS_BUTTON_START) != 0);
     SetButton(output, 12, (input.buttons & PORT3DS_BUTTON_DPAD_UP) != 0);
     SetButton(output, 13, (input.buttons & PORT3DS_BUTTON_DPAD_RIGHT) != 0);
@@ -61,39 +68,76 @@ void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output)
     if (input.buttons & PORT3DS_BUTTON_START)
         output->actions |= PORT3DS_ACTION_ESCAPE;
 
+    if (chord)
+        chord->suppressedPartners &= input.buttons;
+
     if (input.buttons & PORT3DS_BUTTON_SELECT) {
+        unsigned activePartners = input.buttons & SELECT_CHORD_PARTNERS;
+        if (chord) {
+            if (activePartners) {
+                chord->selectChordUsed = true;
+                chord->suppressedPartners |= activePartners;
+            }
+            chord->selectHeld = true;
+        } else if (!activePartners) {
+            SetButton(output, 8, true);
+        }
         if (input.buttons & PORT3DS_BUTTON_L) {
             output->buttons[6] = 0;
-            output->buttons[8] = 0;
+            // task-49: superseded
+            // output->buttons[8] = 0;
             SetButton(output, 9, true);
         }
         if (input.buttons & PORT3DS_BUTTON_R) {
             output->buttons[7] = 0;
-            output->buttons[8] = 0;
+            // task-49: superseded
+            // output->buttons[8] = 0;
             SetButton(output, 10, true);
         }
         if (input.buttons & PORT3DS_BUTTON_DPAD_UP) {
-            output->buttons[8] = 0;
+            // task-49: superseded
+            // output->buttons[8] = 0;
             output->buttons[12] = 0;
             output->actions |= PORT3DS_ACTION_WALK;
         }
         if (input.buttons & PORT3DS_BUTTON_DPAD_DOWN) {
-            output->buttons[8] = 0;
+            // task-49: superseded
+            // output->buttons[8] = 0;
             output->buttons[14] = 0;
             output->actions |= PORT3DS_ACTION_RADIO_TRACK_SKIP;
         }
         // task-8.10: next lower screen page
         if (input.buttons & PORT3DS_BUTTON_DPAD_RIGHT) {
-            output->buttons[8] = 0;
+            // task-49: superseded
+            // output->buttons[8] = 0;
             output->buttons[13] = 0;
             output->actions |= PORT3DS_ACTION_SCREEN_PAGE;
         }
         // task-8.10: lower screen pages to the log
         if (input.buttons & PORT3DS_BUTTON_DPAD_LEFT) {
-            output->buttons[8] = 0;
+            // task-49: superseded
+            // output->buttons[8] = 0;
             output->buttons[15] = 0;
             output->actions |= PORT3DS_ACTION_SCREEN_LOG;
         }
+    } else if (chord) {
+        // task-49: pulse Select on clean release
+        if (chord->selectHeld && !chord->selectChordUsed)
+            SetButton(output, 8, true);
+        chord->selectHeld = false;
+        chord->selectChordUsed = false;
+        if (chord->suppressedPartners & PORT3DS_BUTTON_L)
+            output->buttons[6] = 0;
+        if (chord->suppressedPartners & PORT3DS_BUTTON_R)
+            output->buttons[7] = 0;
+        if (chord->suppressedPartners & PORT3DS_BUTTON_DPAD_UP)
+            output->buttons[12] = 0;
+        if (chord->suppressedPartners & PORT3DS_BUTTON_DPAD_RIGHT)
+            output->buttons[13] = 0;
+        if (chord->suppressedPartners & PORT3DS_BUTTON_DPAD_DOWN)
+            output->buttons[14] = 0;
+        if (chord->suppressedPartners & PORT3DS_BUTTON_DPAD_LEFT)
+            output->buttons[15] = 0;
     }
 }
 

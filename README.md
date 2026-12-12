@@ -25,7 +25,7 @@ Port version `0.1.0` ([`port/3ds/VERSION`](port/3ds/VERSION)) is in **alpha** (M
 - **Frame rate tuning ongoing:** Light/moderate areas and driving at up to `30 m/s` reach `30 fps` without streaming stutter on New 3DS XL hardware, while heavy downtown/traffic scenes (Los Santos Market, Las Venturas Strip) currently run around `25–30 fps`. Multi-core far-pass offloading and `geometry.cache` world-model loading are still in development.
 - **Audio stuttering and stubs:** Real-console audio/radio underrun tuning under sustained gameplay is still active; EAX 4.0 hardware reverb is unavailable; custom User Tracks and FMV cutscenes (`Logo.mpg`, `GTAtitles.mpg`) are stubbed out.
 - **Graphical omissions:** World-atomic and building MatFX environment passes are omitted, player real-time shadows fall back to blob shadows, and offscreen mirror render targets are not drawn yet.
-- **Controls and HOME stability:** Controls are currently read-only in-menu (`Vehicle Mouse Look` unbound); `SELECT + L` / `SELECT + R` chord handling still triggers `SELECT` camera cycles on modifier edge transitions; pressing `HOME` after extended play sessions has triggered a HOME Menu breakpoint crash on hardware.
+- **Controls and HOME stability:** Controls are currently read-only in-menu (`Vehicle Mouse Look` unbound); pressing `HOME` after extended play sessions has triggered a HOME Menu breakpoint crash on hardware.
 
 ### What is achievable on New 3DS
 

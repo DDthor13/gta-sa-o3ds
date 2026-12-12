@@ -176,6 +176,8 @@ char *videoModes[] = {modeName};
 int nullWindow;
 const char *exitReason;
 Port3dsInputState nativeInput;
+// task-49: Select chord filter state
+Port3dsChordState inputChordState = {};
 unsigned previousActions;
 // task-8.10: lower screen chords held last time
 unsigned previousScreenActions;
@@ -464,6 +466,8 @@ void TestSkipUpdate()
         testControlLogged = true;
         // task-7.9: script time starts here
         testInputActive = testInputLoaded;
+        if (testInputActive)
+            memset(&inputChordState, 0, sizeof(inputChordState));
         // task-8.58: its lines leave through the log's worker
         PortDiagScriptLines(testInputActive);
         // task-6.31: tour distances from here
@@ -821,6 +825,7 @@ void TestInputApply(Port3dsInputState *input)
     if (testInputHold) {
         testInputLast = now;
         memset(input, 0, sizeof(*input));
+        memset(&inputChordState, 0, sizeof(inputChordState));
         return;
     }
     testInputClock += TIMER_PAUSED ? now - testInputLast : CTimer::GetTimeElapsedInMilliseconds();
@@ -2211,7 +2216,9 @@ int CapturePad(unsigned int padID)
     Port3dsInputState input = nativeInput;
     if (testInputActive)
         TestInputApply(&input);
-    Port3dsMapInput(input, &mapped);
+    // task-49: superseded
+    // Port3dsMapInput(input, &mapped);
+    Port3dsMapInput(input, &mapped, &inputChordState);
     SendNativeActions(mapped.actions);
     ScreenActions(mapped.actions);
 
@@ -2495,6 +2502,7 @@ int main(int argc, char **argv)
     InitialiseNativeControls();
 
     for (;;) {
+        memset(&inputChordState, 0, sizeof(inputChordState));
         pos.x = RsGlobal.screenWidth * 0.5f;
         pos.y = RsGlobal.screenHeight * 0.5f;
         RsMouseSetPos(&pos);
@@ -2507,6 +2515,7 @@ int main(int argc, char **argv)
             if (RsGlobal.quit)
                 break;
             if (!IsForeground()) {
+                memset(&inputChordState, 0, sizeof(inputChordState));
                 Sleep(100);
                 continue;
             }
