@@ -761,8 +761,7 @@ void CAutomobile::HydraulicControl()
     // sooner it sinks: a Savanna stayed up 2.4 s after the stick at 25 fps, 0.49 at 140 and 0.06 at 1000, and 0.76 s
     // after stopping at 25 fps, 0.14 at 140 and 0.02 at 1000. Here the counter moves only on a frame that starts a
     // new 40 ms (PC's 25 fps frame) of the game clock, so it counts 40 ms; at 25 fps nothing changes
-    bool bHydraulicsTick = CTimer::GetTimeInMilliseconds() / HYDRAULIC_COUNTER_INTERVAL_MS !=
-                           CTimer::GetPreviousTimeInMilliseconds() / HYDRAULIC_COUNTER_INTERVAL_MS;
+    bool bHydraulicsTick = CTimer::IsNewStep(HYDRAULIC_COUNTER_INTERVAL_MS);
     if (m_nSuspensionHydraulics < CRAWL_COUNTER && fPrevSpeed > MAX_RESTING_SPEED && GetGasPedal() != 0.0f)
     {
         if (m_nSuspensionHydraulics == 0)
@@ -1587,7 +1586,8 @@ void CAutomobile::ProcessCarOnFireAndExplode(bool8 forceExplode)
 
                     // A fix of PC's own frame-rate dependence (#4956): a burning heli's or plane's smoke, one particle
                     // every other frame in PC, every other 25 fps frame of the game clock here (fx.h)
-                    if (FxParticlesThisFrame(BURNING_SMOKE_PUFFS_PER_FRAME, this) > 0 && (FX_FRAME_COUNTER % 2) == 0)
+                    if (FxParticlesThisFrame(BURNING_SMOKE_PUFFS_PER_FRAME, RandomSeed) > 0 &&
+                        (FX_FRAME_COUNTER % 2) == 0)
                     {
                         CVector pos = GetPosition();
                         CVector vel;
@@ -1630,8 +1630,7 @@ void CAutomobile::ProcessCarOnFireAndExplode(bool8 forceExplode)
                     // plane or helicopter that isn't the player's throws out an explosion on 3 frames in 250, so the
                     // faster the frame rate, the more: 11 in 40 s at 25 fps, 92 at 140, 672 uncapped. Here the chance
                     // is drawn every 40 ms of the game clock, PC's frame at its 25 fps
-                    if (CTimer::GetTimeInMilliseconds() / BURNING_AIRCRAFT_EXPLOSION_FRAME_MS !=
-                            CTimer::GetPreviousTimeInMilliseconds() / BURNING_AIRCRAFT_EXPLOSION_FRAME_MS &&
+                    if (CTimer::IsNewStep(BURNING_AIRCRAFT_EXPLOSION_FRAME_MS) &&
                         CGeneral::GetRandomNumberInRange(0, 250) < 3)
                     {
                         CExplosion::AddExplosion(this, pEntityThatSetUsOnFire, EXP_TYPE_ROCKET, GetPosition(), 0, true,
@@ -2771,8 +2770,7 @@ void CAutomobile::ReduceHornCounter()
     // car's fast siren on 1 frame in 256, so the faster the frame rate, the shorter and the more often: 1.8 s every
     // 10 s or so at 25 fps, a flutter between the two sirens uncapped. Here it counts PC's 25 fps frames, 40 ms of
     // the game clock, as the fast siren's start (CCarAI::UpdateCarAI) and the honks' (PlayCarHorn) do
-    if (m_cHorn > 0 && CTimer::GetTimeInMilliseconds() / HORN_COUNT_INTERVAL_MS !=
-            CTimer::GetPreviousTimeInMilliseconds() / HORN_COUNT_INTERVAL_MS)
+    if (m_cHorn > 0 && CTimer::IsNewStep(HORN_COUNT_INTERVAL_MS))
     {
         m_cHorn--;
     }
@@ -3211,8 +3209,7 @@ void CAutomobile::ProcessControl()
              !(m_nPhysicalFlags.bIsInWater && (GetPosition() - TheCamera.GetPosition()).MagnitudeSqr() < 2500.0f)) ||
             bForceStatic)
         {
-            if (CTimer::GetTimeInMilliseconds() / STATIC_TEST_FRAME_MS !=
-                CTimer::GetPreviousTimeInMilliseconds() / STATIC_TEST_FRAME_MS)
+            if (CTimer::IsNewStep(STATIC_TEST_FRAME_MS))
                 m_nNoOfStaticFrames++;
             if (m_nNoOfStaticFrames > PHYSICAL_MAX_STATIC_FRAMES || bForceStatic)
             {
@@ -6886,8 +6883,7 @@ void CAutomobile::PlayCarHorn()
         // the count waits for a new 40 ms (#4956, fpsAud4): with the whole call gated, a call on a frame that starts
         // none did nothing, and carai.cpp's stuck test calls once, on the frame it fires, so one stuck car in six at
         // 30 fps (most from 60 fps) neither honked nor swore. A call with the count at 0 decides as PC's does
-        if (CTimer::GetTimeInMilliseconds() / HORN_COUNT_INTERVAL_MS !=
-            CTimer::GetPreviousTimeInMilliseconds() / HORN_COUNT_INTERVAL_MS)
+        if (CTimer::IsNewStep(HORN_COUNT_INTERVAL_MS))
             m_NoHornCount--;
         return;
     }
@@ -7268,13 +7264,13 @@ void CAutomobile::ProcessAutoBusDoors()
     // them again, and doors opened in the second before it shut at once. Those are now signed differences while the
     // doors run (m_nBusDoorStart set), and PC's own tests otherwise: the timer doubles as the gear change's countdown,
     // a small number, in other cars
-    if (m_nBusDoorStart != 0 ? (Int32)(m_nBusDoorTimer - CTimer::GetTimeInMilliseconds()) > 0
+    if (m_nBusDoorStart != 0 ? CTimer::IsAhead(m_nBusDoorTimer)
                              : m_nBusDoorTimer > CTimer::GetTimeInMilliseconds())
     {
         float fRatioOpen;
 
         if (m_nBusDoorTimer > 0 &&
-            (m_nBusDoorStart != 0 ? (Int32)(CTimer::GetTimeInMilliseconds() - (m_nBusDoorTimer - 500)) > 0
+            (m_nBusDoorStart != 0 ? CTimer::HasPassed(m_nBusDoorTimer - 500)
                                   : CTimer::GetTimeInMilliseconds() > m_nBusDoorTimer - 500))
         {
             if (!IsDoorMissing(FRONT_LEFT_DOOR) && !(m_nGettingInFlags & 1))
@@ -7330,7 +7326,7 @@ void CAutomobile::TankControl()
             // PC's own test for 0, a new vehicle's
             (TimeOfLastShotFired == 0
                  ? CTimer::GetTimeInMilliseconds() > TIGER_GUNFIRE_RATE
-                 : (Int32)(CTimer::GetTimeInMilliseconds() - TimeOfLastShotFired) > (Int32)TIGER_GUNFIRE_RATE))
+                 : CTimer::GetTimeSince(TimeOfLastShotFired) > (Int32)TIGER_GUNFIRE_RATE))
         {
             CWeapon tempWeapon(WEAPONTYPE_MINIGUN, 5000);  // the ammo, as FirePlaneGuns' guns
             CVector vecFirePos = TIGER_GUN_POS;

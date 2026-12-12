@@ -150,9 +150,12 @@ void CWeaponEffects::Render()
     for (Int32 C = 0; C < NUM_CROSSHAIRS; C++)
     {
         // PC: `clearTargetTimer < GetTimeInMilliseconds()`, so a target mark due to clear when the clock wrapped at
-        // 2^32 ms (49.7 days) stayed until the next shot (#4427, wrapA): the signed difference; 0 is "none"
-        if (gCrossHair[C].clearTargetTimer &&
-            (Int32)(CTimer::GetTimeInMilliseconds() - gCrossHair[C].clearTargetTimer) > 0)
+        // 2^32 ms (49.7 days) stayed until the next shot (#4427, wrapA): the signed difference; 0 is "none", and -1
+        // (MarkTarget's) "held", which PC's unsigned test never passed. The signed difference alone took -1 for a time
+        // just past, so every mark was cleared on the frame it was made: no lock-on marker, no heat-seeker or Hydra
+        // lock (m_bLockedOn is set here) from #5494 to #4427's tgtA
+        if (gCrossHair[C].clearTargetTimer && gCrossHair[C].clearTargetTimer != (uint32)-1 &&
+            CTimer::HasPassed(gCrossHair[C].clearTargetTimer))
         {
             gCrossHair[C].m_bRender = false;
             gCrossHair[C].clearTargetTimer = 0;

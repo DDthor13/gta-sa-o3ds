@@ -1,0 +1,3 @@
+# sa_data_files' base: PC 1.0's text data files, byte for byte, tagged pc-1.0 (tools/data-files.py --check holds it to
+# its originals.sha256). Each later commit of datafiles/sources is one fix.
+818599cac5a42314740bcb8031cdb997a4603349

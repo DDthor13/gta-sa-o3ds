@@ -8,8 +8,10 @@
 #undef GetCurrentDirectory
 #endif
 
-// ms_rootDirName's and ms_dirName's size, and LoadTextFile's read size. Real names unknown: Android has the literals
-#define FILEMGR_DIR_NAME_SIZE 128  // real name unknown
+// ms_rootDirName's and ms_dirName's size: Windows' MAX_PATH, the longest path its file functions take. (fix) PC's (and
+// Android's literal) was 128, which the user's folder (InitUserDirectories', up to 255 bytes: "My Documents" in a long
+// OneDrive folder, a long user name) and the game's folder with a folder name appended can pass
+#define FILEMGR_DIR_NAME_SIZE 260  // real name unknown
 #define FILEMGR_READ_CHUNK_SIZE 0x4000  // real name unknown
 
 class CFileMgr
@@ -18,7 +20,8 @@ public:
     static void Initialise();
     static void ChangeDir(const char *pDirName);
     static void SetDir(const char *pDirName);
-    static void SetDirMyDocuments();
+    // (fix) false when the user's folder couldn't be made the current one (PC's returned nothing): FileMgr.cpp
+    static bool SetDirMyDocuments();
     // Android's ids are u_native; here they're s_native, ints as the labels have them (the port's are pointer-wide: a
     // FILE *, #4421)
     static int32 LoadFile(const char *pFilename, uint8 *pBuffer, int32 bufferSize, const char *pReadString);

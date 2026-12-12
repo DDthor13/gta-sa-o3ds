@@ -164,8 +164,7 @@ void CBirds::Update()
     // BIRDS_CREATION_INTERVAL_MS (512 of PC's 25 fps frames, 20480 ms) of the game clock, as often as at 25 fps
     if (CGame::currArea == AREA_MAIN_MAP && NumberOfBirds < MAX_NUM_BIRDS &&
         CClock::ms_nGameClockHours < BIRDS_CREATION_END_HOUR && CClock::ms_nGameClockHours > BIRDS_CREATION_START_HOUR &&
-        CTimer::GetTimeInMilliseconds() / BIRDS_CREATION_INTERVAL_MS !=
-            CTimer::GetPreviousTimeInMilliseconds() / BIRDS_CREATION_INTERVAL_MS)
+        CTimer::IsNewStep(BIRDS_CREATION_INTERVAL_MS))
     {
         Int32 NumBirdsToBeCreated, Random, Random2;
         float Range, HeightOffset, Angle;

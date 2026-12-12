@@ -3683,7 +3683,7 @@ void CStreaming::StreamCopModels(int32 level)
         // past 2^32 ms (49.7 days) cops stayed on bikes or in cars for 49.7 days. The clock's signed difference counts
         // too; PC's own test still holds for a time far behind
         if (gTimeBeforeChangeVehicles < CTimer::GetTimeInMilliseconds() ||
-            (Int32)(CTimer::GetTimeInMilliseconds() - (UInt32)gTimeBeforeChangeVehicles) > 0)
+            CTimer::HasPassed((UInt32)gTimeBeforeChangeVehicles))
         {
             gGenerateCopsOnBikes = !gGenerateCopsOnBikes;
             gTimeBeforeChangeVehicles = CTimer::GetTimeInMilliseconds() + CGeneral::GetRandomNumberInRange(30000, 50000);

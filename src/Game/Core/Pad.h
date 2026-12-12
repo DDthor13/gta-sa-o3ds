@@ -264,6 +264,8 @@ public:
     bool GetTabJustDown() { return NewKeyState.kTAB && !OldKeyState.kTAB; }
     // Android's reads its touch library: PC's reads the keyboard state (CPad__isStandardKeyJustPressed, 0x4d59b0)
     bool GetKeyJustDown(char key) { return NewKeyState.kAscii[(uint8)key] && !OldKeyState.kAscii[(uint8)key]; }
+    // #5539: the start-up screens' skip, read after an UpdatePads (Pad.cpp)
+    static bool StartUpSkipJustDown();
     CPad();
     // inline here: its copy (53ed60) comes right after CMousePointerStateHelper's getters', ahead of SetMapPadOneToPadTwo's
     ~CPad() {}

@@ -171,9 +171,25 @@ void CWeapon::Shutdown()
     m_nTimer = 0;
 }
 
-// the flamethrower's, spray can's and extinguisher's shortest interval between shots (Fire and FireAreaEffect, #4956):
-// PC fires them once a frame, and at PC's 25 fps a frame is 40 ms
-#define AREA_WEAPON_SHOT_INTERVAL_MS 40
+// the flamethrower, the spray can and the extinguisher (FIRETYPE_AREA_EFFECT): a shot and a round at most every
+// AREA_WEAPON_SHOT_INTERVAL_MS (#4956)
+static bool IsAreaEffectWeapon(eWeaponType WeaponType)
+{
+    return WeaponType == WEAPONTYPE_FLAMETHROWER || WeaponType == WEAPONTYPE_SPRAYCAN ||
+           WeaponType == WEAPONTYPE_EXTINGUISHER;
+}
+
+// A fix of our own frame-rate fix (#4956, ext2; GTA_FIXES: the wiki's Fixes page). An area weapon's shot is due when
+// the clock is in another AREA_WEAPON_SHOT_INTERVAL_MS than the last shot's, which Fire keeps in m_nTimer for them.
+// #5000 made a shot only on a frame that starts a new 40 ms, but CTaskSimpleUseGun fires these weapons on its anim's
+// loop, not on every frame: at 25 or 30 fps that's every frame, at 300 fps about 60 frames a second, so few of the
+// frames that start a new 40 ms fired. A player's extinguisher made about 10 shots a second at 140 fps and 5 at 300,
+// not 25, and took 3 s and 9-11 s, not PC's 1.3-1.6, to put out a fire of strength 3 (Burning Desire's big ones).
+// Due since the last shot, the first firing frame in each new 40 ms makes it: 25 a second at every rate
+bool CWeapon::IsAreaEffectShotDue() const
+{
+    return CTimer::IsNewStepSince(CTimer::GetTimeInMilliseconds(), m_nTimer, AREA_WEAPON_SHOT_INTERVAL_MS);
+}
 
 // PC's differs from Android's where the asm shows it: no haptics, a test for a weapon that's reloading, bUseTimer set
 // again after the shotgun and FireM16_1stPerson, and bWeaponFired set by the detonator and not before the switch (the
@@ -392,13 +408,10 @@ bool CWeapon::Fire(CEntity *pEntity, CVector *pStartPosn, CVector *pBarrelPosn, 
             }
         }
 
-        // the flamethrower's, spray can's and extinguisher's round only with their shot, on a frame that starts a new
-        // AREA_WEAPON_SHOT_INTERVAL_MS of the game clock: 25 a second (FireAreaEffect)
+        // the flamethrower's, spray can's and extinguisher's round only with their shot, when one is due: 25 a second
+        // (IsAreaEffectShotDue, FireAreaEffect)
         if (!CCheat::IsCheatActive(CCheat::AMMO_CHEAT) &&
-            ((m_eWeaponType != WEAPONTYPE_FLAMETHROWER && m_eWeaponType != WEAPONTYPE_SPRAYCAN &&
-              m_eWeaponType != WEAPONTYPE_EXTINGUISHER) ||
-             CTimer::GetTimeInMilliseconds() / AREA_WEAPON_SHOT_INTERVAL_MS !=
-                 CTimer::GetPreviousTimeInMilliseconds() / AREA_WEAPON_SHOT_INTERVAL_MS))
+            (!IsAreaEffectWeapon(m_eWeaponType) || IsAreaEffectShotDue()))
         {
             if (m_nAmmoInClip > 0)
                 m_nAmmoInClip--;
@@ -431,7 +444,9 @@ bool CWeapon::Fire(CEntity *pEntity, CVector *pStartPosn, CVector *pBarrelPosn, 
             else
                 m_nTimer = CTimer::GetTimeInMilliseconds() + pWeaponInfo->GetWeaponFiringRate();
         }
-        else
+        // the flamethrower's, spray can's and extinguisher's only with their shot: it's the last shot's time, which
+        // the next is due after (IsAreaEffectShotDue)
+        else if (!IsAreaEffectWeapon(m_eWeaponType) || IsAreaEffectShotDue())
             m_nTimer = CTimer::GetTimeInMilliseconds();
     }
 
@@ -1651,11 +1666,10 @@ bool CWeapon::FireAreaEffect(CEntity *pEntity, CVector *pPosn, CEntity *pTargetE
     // can and the extinguisher fire every frame they're held (CWeapon::Fire sets no timer for them), each frame a
     // shot (its damage to peds, a tag's paint, a fire put out) and a round of ammo, so the faster the frame rate, the
     // more of all of it a second: the spray can went through 24 rounds a second at 25 fps, 120 at 140 fps and 500
-    // uncapped, emptying in a second or two. Here a shot (and in Fire, the round) is only made on a frame that starts
-    // a new AREA_WEAPON_SHOT_INTERVAL_MS (40 ms, PC's 25 fps frame) of the game clock, so every rate fires 25 a
-    // second, as 25 fps does; the effect still follows the aim every frame
-    bool bShotThisFrame = CTimer::GetTimeInMilliseconds() / AREA_WEAPON_SHOT_INTERVAL_MS !=
-                          CTimer::GetPreviousTimeInMilliseconds() / AREA_WEAPON_SHOT_INTERVAL_MS;
+    // uncapped, emptying in a second or two. Here a shot (and in Fire, the round) is only made when one is due
+    // (IsAreaEffectShotDue: the clock in another AREA_WEAPON_SHOT_INTERVAL_MS, 40 ms, PC's 25 fps frame, than the last
+    // shot's), so every rate fires 25 a second, as 25 fps does; the effect still follows the aim every frame
+    bool bShotThisFrame = IsAreaEffectShotDue();
     if (bShotThisFrame)
         CShotInfo::AddShot(pEntity, m_eWeaponType, vecShotOrigin, vecShotDestination);
 
@@ -2475,7 +2489,7 @@ void CWeapon::Update(CPed *pOwnerPed)
         // carries on): a weapon firing or reloading when it wrapped stayed so (no more shots) until the clock came back
         // round, and one whose end passed 2^32 was ready at once. The time left is now the signed difference, PC's
         // answer for any end within 24.8 days (m_nTimer is always set as the state starts)
-        if ((Int32)(CTimer::GetTimeInMilliseconds() - m_nTimer) > 0)
+        if (CTimer::HasPassed(m_nTimer))
         {
             if (pWeaponInfo->GetWeaponFireType() != FIRETYPE_MELEE && m_nAmmoTotal == 0)
                 m_eState = WEAPONSTATE_OUT_OF_AMMO;
@@ -2520,7 +2534,7 @@ void CWeapon::Update(CPed *pOwnerPed)
                 }
 
                 // PC: `GetTimeInMilliseconds() > m_nTimer` (FIRING's note, #4427)
-                if ((Int32)(CTimer::GetTimeInMilliseconds() - m_nTimer) > 0 &&
+                if (CTimer::HasPassed(m_nTimer) &&
                     pReloadAnim->GetCurrentTime() / pReloadAnim->GetTotalTime() < 0.9f)
                 {
                     m_nTimer = CTimer::GetTimeInMilliseconds();
@@ -2529,7 +2543,7 @@ void CWeapon::Update(CPed *pOwnerPed)
             else if (bForceUseAnim)
             {
                 // PC: `GetTimeInMilliseconds() > m_nTimer` (FIRING's note, #4427)
-                if ((Int32)(CTimer::GetTimeInMilliseconds() - m_nTimer) > 0)
+                if (CTimer::HasPassed(m_nTimer))
                     m_nTimer = CTimer::GetTimeInMilliseconds();
             }
             else
@@ -2554,7 +2568,7 @@ void CWeapon::Update(CPed *pOwnerPed)
         }
 
         // PC: `GetTimeInMilliseconds() > m_nTimer` (FIRING's note, #4427)
-        if ((Int32)(CTimer::GetTimeInMilliseconds() - m_nTimer) > 0)
+        if (CTimer::HasPassed(m_nTimer))
         {
             Reload(pOwnerPed);
             m_eState = WEAPONSTATE_READY;
@@ -2807,7 +2821,7 @@ void CVehicle::DoDriveByShootings()
                 // in the second before the clock wrapped at 2^32 ms (49.7 days) left no more drive-by shots until it
                 // came back round. Now the signed difference; 0, a weapon's start, keeps PC's own test
                 if (pWeapon->m_nTimer == 0 ? CTimer::GetTimeInMilliseconds() > 0
-                                           : (Int32)(CTimer::GetTimeInMilliseconds() - pWeapon->m_nTimer) > 0)
+                                           : CTimer::HasPassed(pWeapon->m_nTimer))
                 {
                     pWeapon->FireFromCar(this, bLookLeft, bLookRight);
                     pWeapon->m_nTimer = CTimer::GetTimeInMilliseconds() + DRIVEBY_FIRE_TIME;
@@ -2858,7 +2872,7 @@ void CVehicle::DoFixedMachineGuns()
         // own test, which is right past 2^31 too
         if (TimeOfLastShotFired == 0
                 ? CTimer::GetTimeInMilliseconds() > FIXED_MACHINE_GUN_RELOAD_TIME
-                : (Int32)(CTimer::GetTimeInMilliseconds() - TimeOfLastShotFired) > FIXED_MACHINE_GUN_RELOAD_TIME)
+                : CTimer::GetTimeSince(TimeOfLastShotFired) > FIXED_MACHINE_GUN_RELOAD_TIME)
         {
             AmmoInClip = FIXED_MACHINE_GUN_CLIP;
         }
@@ -2872,7 +2886,7 @@ void CVehicle::FireFixedMachineGuns()
     // PC: `GetTimeInMilliseconds() > TimeOfLastShotFired + FIXED_MACHINE_GUN_FIRE_TIME` (DoFixedMachineGuns' note)
     if (TimeOfLastShotFired == 0
             ? CTimer::GetTimeInMilliseconds() > FIXED_MACHINE_GUN_FIRE_TIME
-            : (Int32)(CTimer::GetTimeInMilliseconds() - TimeOfLastShotFired) > FIXED_MACHINE_GUN_FIRE_TIME)
+            : CTimer::GetTimeSince(TimeOfLastShotFired) > FIXED_MACHINE_GUN_FIRE_TIME)
     {
         float ForwardX, ForwardY, Length;
 

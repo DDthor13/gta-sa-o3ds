@@ -11,8 +11,8 @@
 #
 # - windows (x86 and x64): tools/windows.py on a Windows runner, MSVC and the Windows SDK of its Visual Studio
 #   (ide/vs2025's Normal units, with the renderer choice: D3D9, OpenGL and Vulkan), zipped with its PDB, symbols file,
-#   the DLLs it loads (D3DX9_43, OpenAL Soft, FFmpeg) and their licences. The Vulkan renderer's SPIR-V table is the
-#   spirv job's (glslc on Linux), as Visual Studio has no glslc (tools/vkspirv.py, GTASA_VULKAN_SPIRV_TABLE).
+#   the DLLs it loads (D3DX9_43, OpenAL Soft, FFmpeg, SDL2) and their licences. The Vulkan renderer's SPIR-V table is the
+#   committed one (port/windows/renderer/vk_spirv_table.cpp, which verify.yml's spirv job checks).
 # - linux: the port (SDL2, GL ES 2 and Vulkan, OpenAL, FFmpeg) for x86-64, i386 and aarch64, built from a clean Ubuntu
 #   24.04's packages as linux-port.yml's "Ubuntu's packages" builds are (aarch64 natively, on GitHub's arm64 runner),
 #   checked as they are (a start with no game files, the GL ES and Vulkan renderers' starts on llvmpipe/lavapipe),
@@ -21,7 +21,13 @@
 # - macos: macos-port.yml as a reusable workflow: the universal Metal .app (signed ad hoc), and its dSYM.
 # - scm: the game's scripts compiled from source (README, "The scripts"): scm/sources' pinned commit, its fixes on the
 #   PC 1.0 base, after checking that the base still compiles to the 1.0 files. Every archive above has the fixed
-#   main.scm and script.img in data/script, the only game files any of them has (the user's approval, #5055).
+#   main.scm and script.img in data/script. The same job stages the game's text data files with their fixes
+#   (README, "The data files"): datafiles/sources' pinned commit of sa_data_files, after checking that its base still
+#   is PC 1.0's files; every archive has them at their paths in the game's folder (data/, models/effects.fxp,
+#   stream.ini, audio/CONFIG), and the texts compiled from their sources by tools/gxt.py (text/american.gxt,
+#   french.gxt, german.gxt, italian.gxt, spanish.gxt). Those and the scripts are the only game files any of them has (the user's approval,
+#   #5055), with assets/: the game files this project draws itself, at their paths in the game's folder
+#   (models/padbtns.txd, the pads' button glyphs, #5634).
 #
 # Then one job gathers the assets, named gtasa-pc-<version>-<platform>-<arch>.{zip,tar.xz} (and -debug), writes
 # SHA256SUMS and the notes, and makes the release (gh release create).
@@ -92,31 +98,25 @@ jobs:
           cp .github/release/scripts.txt "$RUNNER_TEMP/scm/data/script/README.txt"
           ls -l "$RUNNER_TEMP/scm/data/script"
           { echo "scripts: sa_scm_sources $(cat build/scm/commit.txt)"; sha256sum build/scm/main.scm build/scm/script.img; } >> "$GITHUB_STEP_SUMMARY"
+      # into the same artifact, beside data/script: every archive gets both
+      - name: The data files
+        run: |
+          git submodule update --init datafiles/sources
+          python3 tools/data-files.py --check | tee "$RUNNER_TEMP/data.log"
+          grep -qx matches "$RUNNER_TEMP/data.log"
+          python3 tools/data-files.py --stage "$RUNNER_TEMP/scm" | tee -a "$GITHUB_STEP_SUMMARY"
+          # the pads' button glyphs (#5634): assets/ is laid out as the game's folder (models/padbtns.txd, drawn by
+          # tools/pad-glyphs.py), and goes into every archive beside the data files
+          cp -r assets/. "$RUNNER_TEMP/scm/"
+          ls "$RUNNER_TEMP/scm"
       - uses: actions/upload-artifact@v4
         with:
           name: scm
           path: ${{ runner.temp }}/scm
           retention-days: 7
 
-  # the Vulkan renderer's SPIR-V table for the Windows exes (glslc, which Visual Studio hasn't got): the same tree's
-  spirv:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: cachix/install-nix-action@v31
-      - name: The SPIR-V table
-        run: nix-shell nix/ci-shell.nix --run 'python3 tools/vkspirv.py --out "$RUNNER_TEMP/vk_spirv_table.cpp"'
-      - uses: actions/upload-artifact@v4
-        with:
-          name: vk-spirv-table
-          path: ${{ runner.temp }}/vk_spirv_table.cpp
-          retention-days: 7
-
   windows:
-    needs: [version, spirv, scm]
+    needs: [version, scm]
     name: windows (${{ matrix.arch }})
     strategy:
       fail-fast: false
@@ -137,17 +137,10 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: build/windows-libs/downloads
-          key: windows-libs-${{ hashFiles('tools/windows_libs.py') }}
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: vk-spirv-table
-          path: ${{ runner.temp }}/spirv
+          key: windows-libs-${{ hashFiles('ide/vs2025/windows-libs.targets') }}
 
       - name: The exe
         timeout-minutes: 90
-        env:
-          GTASA_VULKAN_SPIRV_TABLE: ${{ runner.temp }}\spirv\vk_spirv_table.cpp
         run: python tools/windows.py --arch ${{ matrix.arch }}
 
       - uses: actions/download-artifact@v4
@@ -168,6 +161,7 @@ jobs:
           cp "$libs/openal-soft/LICENSE-pffft" "$dir/licences/OpenAL-Soft-LICENSE-pffft.txt"
           cp "$libs/ffmpeg-${{ matrix.arch }}/LICENSE.txt" "$dir/licences/FFmpeg-LICENSE.txt"
           cp "$libs/d3dx/LICENSE.txt" "$dir/licences/D3DX9-LICENSE.txt"
+          cp "$libs/sdl2/LICENSE.txt" "$dir/licences/SDL2-LICENSE.txt"
           cp .github/release/windows-${{ matrix.arch }}.txt "$dir/README.txt"
           cp LICENSE "$dir/LICENSE.txt"
           (cd "$RUNNER_TEMP" && 7z a -tzip -mx=9 -bd -bso0 "$NAME.zip" "$NAME")
@@ -267,7 +261,7 @@ jobs:
           objcopy --strip-debug --add-gnu-debuglink=gta_sa.debug gta_sa
           mv gta_sa.debug "$RUNNER_TEMP/debug/$NAME/"
           cp "$GITHUB_WORKSPACE/.github/release/linux.txt" README.txt
-          cp -r "$GITHUB_WORKSPACE/scm-artifact/data" .
+          cp -r "$GITHUB_WORKSPACE/scm-artifact/." .  # data/ (the scripts, the data files), models/, audio/, stream.ini
           cp "$GITHUB_WORKSPACE/LICENSE" LICENSE.txt
           file gta_sa; ls -l . "$RUNNER_TEMP/debug/$NAME"
           readelf --string-dump=.gnu_debuglink gta_sa
@@ -346,21 +340,22 @@ jobs:
         run: |
           cp "$RUNNER_TEMP/macos/gtasa-pc-universal.zip" "dist/gtasa-pc-$VERSION-macos-universal.zip"
           cp "$RUNNER_TEMP/macos/gtasa-pc-universal-dsym.zip" "dist/gtasa-pc-$VERSION-macos-universal-debug.zip"
-          # the scripts beside the .app (macos-port.yml's zip is the .app alone)
-          (cd "$RUNNER_TEMP/scm" && zip -qr9 "$GITHUB_WORKSPACE/dist/gtasa-pc-$VERSION-macos-universal.zip" data)
+          # the scripts and the data files beside the .app (macos-port.yml's zip is the .app alone)
+          (cd "$RUNNER_TEMP/scm" && zip -qr9 "$GITHUB_WORKSPACE/dist/gtasa-pc-$VERSION-macos-universal.zip" .)
           expected="windows-x86.zip windows-x64.zip macos-universal.zip macos-universal-debug.zip"
           for arch in x86-64 i386 aarch64; do expected="$expected linux-$arch.tar.xz linux-$arch-debug.tar.xz"; done
           for asset in $expected; do
             [ -f "dist/gtasa-pc-$VERSION-$asset" ] || { echo "::error::no gtasa-pc-$VERSION-$asset"; exit 1; }
           done
-          # every player archive has the fixed scripts, the same files
+          # every player archive has the fixed scripts and the data files, the same files
           for asset in windows-x86.zip windows-x64.zip macos-universal.zip linux-x86-64.tar.xz linux-i386.tar.xz linux-aarch64.tar.xz; do
             case "$asset" in
               *.zip) list=$(unzip -Z1 "dist/gtasa-pc-$VERSION-$asset") ;;
               *) list=$(tar -tJf "dist/gtasa-pc-$VERSION-$asset") ;;
             esac
-            for f in main.scm script.img; do
-              grep -qE "(^|/)data/script/$f\$" <<< "$list" || { echo "::error::no data/script/$f in gtasa-pc-$VERSION-$asset"; exit 1; }
+            for f in data/script/main.scm data/script/script.img data/gta.dat data/handling.cfg data/maps/interior/gen_int5.ide \
+                models/effects.fxp models/padbtns.txd stream.ini audio/CONFIG/AudioEventHistory.txt; do
+              grep -qE "(^|/)$f\$" <<< "$list" || { echo "::error::no $f in gtasa-pc-$VERSION-$asset"; exit 1; }
             done
           done
           (cd dist && sha256sum gtasa-pc-* > SHA256SUMS)
@@ -369,7 +364,7 @@ jobs:
 
       - name: The notes
         run: |
-          git submodule update --init scm/sources  # the script fixes' list
+          git submodule update --init scm/sources datafiles/sources  # the script and data fixes' lists
           to="${{ github.sha }}"
           python3 tools/release-notes.py "$VERSION" --to "$to" \
             --repo "${{ github.repository }}" -o "$RUNNER_TEMP/notes.md"

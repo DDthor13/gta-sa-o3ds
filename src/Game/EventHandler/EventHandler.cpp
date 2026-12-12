@@ -898,18 +898,16 @@ void CEventHandler::ComputeDraggedOutCarResponse(CEvent *pEvent, CTask *pTaskAct
         }
         else
         {
-            // original bug: pDraggingPed is NULL on this branch, and both of its uses below read through it
             CTaskComplexSequence *pSeq = new CTaskComplexSequence();
             m_pTaskEventResponse = pSeq;
             if ((CGeneral::GetRandomNumber() & 1023) > 512)
             {
-                float fHeading =
-                    CGeneral::GetRadianAngleBetweenPoints(pDraggingPed->GetPosition().x, pDraggingPed->GetPosition().y,
-                                                          m_pPed->GetPosition().x, m_pPed->GetPosition().y);
-                fHeading = CGeneral::LimitRadianAngle(fHeading);
-                pSeq->AddTask(new CTaskSimpleAchieveHeading(fHeading,
-                                                            CTaskSimpleAchieveHeading::ms_fHeadingChangeRateFrac,
-                                                            CTaskSimpleAchieveHeading::ms_fHeadingTolerance));
+                // This branch is for an event with no dragging ped, yet PC turned the ped to face the dragger first and
+                // read its position through the null pointer. The ped shakes its fist where it stands now; the rest is
+                // PC's (CTaskComplexDragPedFromCar below takes a null target and ends at once). The stock game never
+                // gets here: CEventDraggedOutCar::AffectsPed refuses the event once its dragging ped is gone, so it is
+                // never handled. Code that computes the response for such an event directly
+                // (CEventHandler::ComputeEventResponseTask) crashed PC half the time.
                 pSeq->AddTask(new CTaskSimpleShakeFist());
             }
             else
@@ -2835,8 +2833,7 @@ void CEventHandler::ComputeVehiclePotentialCollisionResponse(CEvent *pEvent, CTa
                 // hit at 25 fps, 55% at 140. Here the chance is drawn once every 40 ms of the game clock, PC's frame
                 // at its 25 fps: on the other frames the ped doesn't react
                 if ((randNum > fNoAvoidChance ||
-                     CTimer::GetTimeInMilliseconds() / VEHICLE_COLLISION_RESPONSE_ROLL_MS ==
-                         CTimer::GetPreviousTimeInMilliseconds() / VEHICLE_COLLISION_RESPONSE_ROLL_MS) &&
+                     !CTimer::IsNewStep(VEHICLE_COLLISION_RESPONSE_ROLL_MS)) &&
                     pVehicle->m_cHorn <= 0)
                 {
                     m_pTaskEventResponse = NULL;
@@ -2860,8 +2857,7 @@ void CEventHandler::ComputeVehiclePotentialCollisionResponse(CEvent *pEvent, CTa
         // tap got a reaction from 21% of peds at 25 fps, 75% at 140 and all of them uncapped. Here the chance is drawn
         // once every 40 ms of the game clock, PC's frame at its 25 fps
         if (pVehicle->m_cHorn > 0 &&
-            CTimer::GetTimeInMilliseconds() / VEHICLE_COLLISION_RESPONSE_ROLL_MS !=
-                CTimer::GetPreviousTimeInMilliseconds() / VEHICLE_COLLISION_RESPONSE_ROLL_MS &&
+            CTimer::IsNewStep(VEHICLE_COLLISION_RESPONSE_ROLL_MS) &&
             (pExistingEvent == NULL || pExistingEvent->GetEventType() != CEventTypes::EVENT_POTENTIAL_GET_RUN_OVER))
         {
             int r = CGeneral::GetRandomNumberInRange(0, 1000);

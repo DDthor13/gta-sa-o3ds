@@ -506,8 +506,7 @@ void CWeather::Update()
         // came 9 times a minute at 25 fps and 107 at 300, each burst a few frames, with 31 thunders a minute. Here
         // they're drawn on a frame that starts a new 40 ms of the game clock (PC's 25 fps frame) and the length is
         // counted in those, so at 25 fps, where every frame starts one, nothing changes
-        if (CTimer::GetTimeInMilliseconds() / LIGHTNING_FRAME_MS !=
-            CTimer::GetPreviousTimeInMilliseconds() / LIGHTNING_FRAME_MS)
+        if (CTimer::IsNewStep(LIGHTNING_FRAME_MS))
         {
             if (LightningBurst)
             {
@@ -555,7 +554,7 @@ void CWeather::Update()
 
     // PC: `GetTimeInMilliseconds() > WhenToPlayLightningSound`, so thunder due when the clock wrapped at 2^32 ms
     // (49.7 days) didn't come until the next lightning (#4427, wrapA): the signed difference
-    if (WhenToPlayLightningSound != 0 && (Int32)(CTimer::GetTimeInMilliseconds() - WhenToPlayLightningSound) > 0)
+    if (WhenToPlayLightningSound != 0 && CTimer::HasPassed(WhenToPlayLightningSound))
     {
         m_WeatherAudioEntity.AddAudioEvent(AUDIO_EVENT_THUNDER);
 

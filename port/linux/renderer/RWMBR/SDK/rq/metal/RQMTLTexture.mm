@@ -93,8 +93,10 @@ std::map<unsigned, id<MTLSamplerState>> samplers;
 id<MTLLibrary> utilityLibrary;
 std::map<std::string, id<MTLRenderPipelineState>> clearPipelines;
 std::map<std::string, id<MTLDepthStencilState>> clearDepthStates;
-id<MTLRenderPipelineState> copyPipeline;
+id<MTLRenderPipelineState> copyPipelines[2];  // to an 8-bit target, and to Smooth Gradients' 16-bit one (#5614)
 id<MTLSamplerState> copySampler;
+// the live render targets, whose colour textures Smooth Gradients' change makes again (#5614, mtl::TargetsSetFormat)
+std::vector<MTLRQRenderTarget *> liveTargets;
 
 const char utilitySource[] =
     "#include <metal_stdlib>\n"
@@ -394,13 +396,14 @@ void ClearQuad(id<MTLRenderCommandEncoder> encoder, bool color, bool depth, bool
     key.push_back((char)color);
     key.push_back((char)hasDepth);
     key.push_back((char)samples);
+    key.push_back((char)(mtl::ColourFormat() == MTLPixelFormatRGBA16Unorm));  // Smooth Gradients' targets (#5614)
     __strong id<MTLRenderPipelineState> &pipeline = clearPipelines[key];
     if (!pipeline)
     {
         MTLRenderPipelineDescriptor *descriptor = [[MTLRenderPipelineDescriptor alloc] init];
         descriptor.vertexFunction = [library newFunctionWithName:@"clearVertex"];
         descriptor.fragmentFunction = [library newFunctionWithName:@"clearFragment"];
-        descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+        descriptor.colorAttachments[0].pixelFormat = ColourFormat();
         descriptor.colorAttachments[0].writeMask = color ? MTLColorWriteMaskAll : MTLColorWriteMaskNone;
         descriptor.rasterSampleCount = samples;
         if (hasDepth)
@@ -512,7 +515,7 @@ void MTLRQTexture::Select(unsigned int slot)
     renderQueue->ApplyQueued();
 }
 
-RQTexture *RQTexture::Create(RQTextureFormat f, unsigned int w, unsigned int h, bool mips)
+RQTexture *RQTexture::RQ_BACKEND_MEMBER(Create)(RQTextureFormat f, unsigned int w, unsigned int h, bool mips)
 {
     MTLRQTexture *ret = new MTLRQTexture(f, w, h, mips);
     renderQueue->QueueCommand(rqInitTexture);
@@ -524,7 +527,7 @@ RQTexture *RQTexture::Create(RQTextureFormat f, unsigned int w, unsigned int h, 
     return ret;
 }
 
-void RQTexture::Delete(RQTexture *toDelete)
+void RQTexture::RQ_BACKEND_MEMBER(Delete)(RQTexture *toDelete)
 {
     for (unsigned int i = 0; i < 4; i++)
     {
@@ -539,7 +542,7 @@ void RQTexture::Delete(RQTexture *toDelete)
     renderQueue->ApplyQueued();
 }
 
-void RQTexture::CopyFromBackBuffer(RQTexture *toTexture, const int rect[8])
+void RQTexture::RQ_BACKEND_MEMBER(CopyFromBackBuffer)(RQTexture *toTexture, const int rect[8])
 {
     renderQueue->QueueCommand(rqTextureFromBackBuffer);
     {
@@ -550,7 +553,7 @@ void RQTexture::CopyFromBackBuffer(RQTexture *toTexture, const int rect[8])
     renderQueue->ApplyQueued();
 }
 
-RQRenderTarget *RQRenderTarget::Create(unsigned int width, unsigned int height, RQTargetColorType colorType,
+RQRenderTarget *RQRenderTarget::RQ_BACKEND_MEMBER(Create)(unsigned int width, unsigned int height, RQTargetColorType colorType,
                                        RQTargetDepthType depthType)
 {
     MTLRQRenderTarget *ret = new MTLRQRenderTarget(width, height, colorType, depthType);
@@ -563,7 +566,7 @@ RQRenderTarget *RQRenderTarget::Create(unsigned int width, unsigned int height, 
     return ret;
 }
 
-RQRenderTarget *RQRenderTarget::Create(unsigned int width, unsigned int height, RQTargetColorType colorType,
+RQRenderTarget *RQRenderTarget::RQ_BACKEND_MEMBER(Create)(unsigned int width, unsigned int height, RQTargetColorType colorType,
                                        RQRenderTarget *sharedDepth)
 {
     MTLRQRenderTarget *ret = new MTLRQRenderTarget(width, height, colorType, (MTLRQRenderTarget *)sharedDepth);
@@ -576,7 +579,7 @@ RQRenderTarget *RQRenderTarget::Create(unsigned int width, unsigned int height, 
     return ret;
 }
 
-void RQRenderTarget::Select(RQRenderTarget *toSelect, bool force)
+void RQRenderTarget::RQ_BACKEND_MEMBER(Select)(RQRenderTarget *toSelect, bool force)
 {
     if (selected != toSelect || force)
     {
@@ -597,7 +600,7 @@ void RQRenderTarget::Select(RQRenderTarget *toSelect, bool force)
     }
 }
 
-void RQRenderTarget::Delete(RQRenderTarget *toDelete)
+void RQRenderTarget::RQ_BACKEND_MEMBER(Delete)(RQRenderTarget *toDelete)
 {
     if (selected == toDelete)
     {
@@ -730,28 +733,76 @@ void RQ_Command_rqTextureMip(char *&qData)
         free(owned);
 }
 
+// the target's colour texture in the targets' format (mtl::ColourFormat: RGBA16Unorm with Smooth Gradients' 16-bit
+// targets, unorm, which clamps as PC's 8-bit ones do; else RGBA8Unorm)
+static void MakeTargetColour(MTLRQRenderTarget *target)
+{
+    MTLRQTexture *texture = target->Texture();
+    MTLPixelFormat format = mtl::ColourFormat();
+    MTLTextureDescriptor *descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+                                                                                          width:texture->GetWidth()
+                                                                                         height:texture->GetHeight()
+                                                                                      mipmapped:NO];
+    descriptor.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    descriptor.storageMode = MTLStorageModePrivate;
+    texture->texture = [mtl::device newTextureWithDescriptor:descriptor];
+    texture->sampled = nil;
+    // GL_RGB's texture (RQES2Texture.cpp's 565 target) samples an alpha of 1: a swizzled view of it
+    if (target->GetColorType() == TCT_RGB_565)
+        texture->sampled = [texture->texture
+            newTextureViewWithPixelFormat:format
+                              textureType:MTLTextureType2D
+                                   levels:NSMakeRange(0, 1)
+                                   slices:NSMakeRange(0, 1)
+                                  swizzle:MTLTextureSwizzleChannelsMake(MTLTextureSwizzleRed, MTLTextureSwizzleGreen,
+                                                                        MTLTextureSwizzleBlue, MTLTextureSwizzleOne)];
+}
+
+// a target's colour cleared to transparent black (and its depth, with its own, to 1 and its stencil to 0)
+static void ClearTarget(MTLRQRenderTarget *target, bool depth)
+{
+    mtl::EndRendering();
+    mtl::EndBlit();
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = target->Texture()->texture;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
+    if (depth && target->depth)
+    {
+        pass.depthAttachment.texture = target->depth;
+        pass.depthAttachment.loadAction = MTLLoadActionClear;
+        pass.depthAttachment.storeAction = MTLStoreActionStore;
+        pass.depthAttachment.clearDepth = 1.0;
+        pass.stencilAttachment.texture = target->depth;
+        pass.stencilAttachment.loadAction = MTLLoadActionClear;
+        pass.stencilAttachment.storeAction = MTLStoreActionStore;
+    }
+    [[mtl::Cmd() renderCommandEncoderWithDescriptor:pass] endEncoding];
+}
+
+void mtl::TargetsSetFormat(MTLPixelFormat format)
+{
+    for (size_t i = 0; i < liveTargets.size(); i++)
+    {
+        MTLRQTexture *texture = liveTargets[i]->Texture();
+        if (texture->texture && texture->texture.pixelFormat == format)
+            continue;
+        if (liveTargets[i] == mtl::currentTarget)
+            mtl::EndRendering();
+        MakeTargetColour(liveTargets[i]);
+        ClearTarget(liveTargets[i], false);
+    }
+}
+
 void RQ_Command_rqTargetCreate(char *&qData)
 {
     MTLRQRenderTarget *target = RQ_PopFromQueue<MTLRQRenderTarget *>(qData);
     MTLRQTexture *texture = target->Texture();
     const unsigned int width = texture->GetWidth();
     const unsigned int height = texture->GetHeight();
-    MTLTextureDescriptor *descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                                                          width:width
-                                                                                         height:height
-                                                                                      mipmapped:NO];
-    descriptor.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-    descriptor.storageMode = MTLStorageModePrivate;
-    texture->texture = [mtl::device newTextureWithDescriptor:descriptor];
-    // GL_RGB's texture (RQES2Texture.cpp's 565 target) samples an alpha of 1: a swizzled view of it
-    if (target->GetColorType() == TCT_RGB_565)
-        texture->sampled = [texture->texture
-            newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                              textureType:MTLTextureType2D
-                                   levels:NSMakeRange(0, 1)
-                                   slices:NSMakeRange(0, 1)
-                                  swizzle:MTLTextureSwizzleChannelsMake(MTLTextureSwizzleRed, MTLTextureSwizzleGreen,
-                                                                        MTLTextureSwizzleBlue, MTLTextureSwizzleOne)];
+    MakeTargetColour(target);
+    liveTargets.push_back(target);
     if (!target->GetSharedDepth() && target->GetDepthType() != TDT_None)
     {
         MTLTextureDescriptor *depth = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:mtl::depthFormat
@@ -763,24 +814,7 @@ void RQ_Command_rqTargetCreate(char *&qData)
         target->depth = [mtl::device newTextureWithDescriptor:depth];
     }
     // cleared: colour to transparent black, depth to 1, stencil to 0
-    mtl::EndRendering();
-    mtl::EndBlit();
-    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-    pass.colorAttachments[0].texture = texture->texture;
-    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
-    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-    pass.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
-    if (target->depth)
-    {
-        pass.depthAttachment.texture = target->depth;
-        pass.depthAttachment.loadAction = MTLLoadActionClear;
-        pass.depthAttachment.storeAction = MTLStoreActionStore;
-        pass.depthAttachment.clearDepth = 1.0;
-        pass.stencilAttachment.texture = target->depth;
-        pass.stencilAttachment.loadAction = MTLLoadActionClear;
-        pass.stencilAttachment.storeAction = MTLStoreActionStore;
-    }
-    [[mtl::Cmd() renderCommandEncoderWithDescriptor:pass] endEncoding];
+    ClearTarget(target, true);
 }
 
 void RQ_Command_rqTargetSelect(char *&qData)
@@ -802,6 +836,12 @@ void RQ_Command_rqTargetSelect(char *&qData)
 void RQ_Command_rqTargetDelete(char *&qData)
 {
     MTLRQRenderTarget *target = RQ_PopFromQueue<MTLRQRenderTarget *>(qData);
+    for (size_t i = 0; i < liveTargets.size(); i++)
+        if (liveTargets[i] == target)
+        {
+            liveTargets.erase(liveTargets.begin() + i);
+            break;
+        }
     if (target == mtl::currentTarget)
     {
         mtl::EndRendering();
@@ -859,12 +899,15 @@ void RQ_Command_rqTextureFromBackBuffer(char *&qData)
     id<MTLLibrary> library = UtilityLibrary();
     if (!library)
         return;
+    // the copy's pipeline for the texture's format (Smooth Gradients' 16 bits, #5614, or PC's 8)
+    const bool wide = texture->texture.pixelFormat == MTLPixelFormatRGBA16Unorm;
+    __strong id<MTLRenderPipelineState> &copyPipeline = copyPipelines[wide];
     if (!copyPipeline)
     {
         MTLRenderPipelineDescriptor *descriptor = [[MTLRenderPipelineDescriptor alloc] init];
         descriptor.vertexFunction = [library newFunctionWithName:@"copyVertex"];
         descriptor.fragmentFunction = [library newFunctionWithName:@"copyFragment"];
-        descriptor.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
+        descriptor.colorAttachments[0].pixelFormat = texture->texture.pixelFormat;
         NSError *error = nil;
         copyPipeline = [mtl::device newRenderPipelineStateWithDescriptor:descriptor error:&error];
         if (!copyPipeline)

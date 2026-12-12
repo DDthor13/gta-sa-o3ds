@@ -54,7 +54,7 @@ void CPedType::LoadPedData()
         if (*pLine == '#' || *pLine == '\0')
             continue;
 
-        sscanf(pLine, "%s", aString);
+        sscanf(pLine, "%31s", aString);
 
         if (!strcmp(aString, "Hate"))
         {

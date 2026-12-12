@@ -1396,7 +1396,7 @@ void CCarAI::UpdateCarAI(CVehicle *pVehicle)
                     (pVehicle->RandomSeed & CARAI_STUCK_TIME_SEED_MASK) * CARAI_STUCK_TIME_SEED_STEP +
                     CARAI_STUCK_TIME_STOPFORCARS;
 
-            if ((Int32)(CTimer::GetTimeInMilliseconds() - pVehicle->AutoPilot.LastTimeNotStuck) > StuckDur)
+            if (CTimer::GetTimeSince(pVehicle->AutoPilot.LastTimeNotStuck) > StuckDur)
             {
                 // PC: now < last + CARAI_REVERSE_RETRY_TIME (#4427, wrapA): a reverse started before the game
                 // clock's wrap past 2^32 ms read as recent for 49.7 days. The time since is the clock's unsigned
@@ -1599,8 +1599,7 @@ void CCarAI::UpdateCarAI(CVehicle *pVehicle)
     {
         // the fast siren's chance is 1 in 256 of PC's 25 fps frames, 40 ms of the game clock (#4956,
         // CAutomobile::ReduceHornCounter)
-        if (CTimer::GetTimeInMilliseconds() / HORN_COUNT_INTERVAL_MS !=
-            CTimer::GetPreviousTimeInMilliseconds() / HORN_COUNT_INTERVAL_MS &&
+        if (CTimer::IsNewStep(HORN_COUNT_INTERVAL_MS) &&
             ((CGeneral::GetRandomNumber() ^ pVehicle->RandomSeed) & CARAI_SIREN_HORN_MASK) == CARAI_SIREN_HORN_VALUE)
             pVehicle->m_cHorn = CARAI_SIREN_HORN_TIME;
     }

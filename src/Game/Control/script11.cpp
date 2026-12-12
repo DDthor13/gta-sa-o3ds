@@ -710,9 +710,18 @@ Int8 CRunningScript::ProcessCommands2100To2199(Int32 CurrCommand)
         return 0;
     case COMMAND_SET_CHAR_VELOCITY:
         CollectParameters(4);
+        ZComponent = *(float *)&ScriptParams[3] / TIMER_STEPS_PER_SECOND;
+        // A fix of PC's own frame-rate dependence (#4956, the wiki's Fixes page). The scripts run before the world,
+        // so a ped's speed set here gets this frame's gravity (CPhysical::ApplyGravity) before it moves: a frame of
+        // sink on top of the asked speed, 0.8 m/s at 25 fps and nearly none at high frame rates. PLCHUTE sets CJ's
+        // speed every frame, so under the canopy he came down at 5.79 m/s at 25 fps, 5.33 at 60, 5.14 at 140 and 5.03
+        // uncapped (and fell 30.6 m/s against 30.0 in free fall). Here a frame shorter than 25 fps's adds the rest of
+        // 25 fps's frame of gravity, so a set speed comes out as at 25 fps at every rate; at 25 fps nothing changes
+        if (CTimer::GetTimeStep() < SCRIPT_CHAR_VELOCITY_GRAVITY_TIME_STEP)
+            ZComponent -= PHYSICAL_GRAVITY * (SCRIPT_CHAR_VELOCITY_GRAVITY_TIME_STEP - CTimer::GetTimeStep());
         CPools::GetPedPool().GetAt(ScriptParams[0])->SetMoveSpeed(*(float *)&ScriptParams[1] / TIMER_STEPS_PER_SECOND,
                                                                   *(float *)&ScriptParams[2] / TIMER_STEPS_PER_SECOND,
-                                                                  *(float *)&ScriptParams[3] / TIMER_STEPS_PER_SECOND);
+                                                                  ZComponent);
         return 0;
     case COMMAND_GET_CHAR_VELOCITY:
     {

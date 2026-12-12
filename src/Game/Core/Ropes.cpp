@@ -572,7 +572,7 @@ void CRope::Update()
         // difference; 0, "not kept alive", keeps PC's own test
         if (!bUpdatedThisFrame &&
             (TimeToBeKeptAliveTill == 0 ? CTimer::GetTimeInMilliseconds() > 0
-                                        : (Int32)(CTimer::GetTimeInMilliseconds() - TimeToBeKeptAliveTill) > 0))
+                                        : CTimer::HasPassed(TimeToBeKeptAliveTill)))
         {
             aSpeeds[0].z -= CTimer::GetTimeStep() * 0.0015f;
             aCoors[0] += aSpeeds[0] * CTimer::GetTimeStep();
@@ -760,8 +760,7 @@ void CRope::Update()
                 // counted in 40 ms of the game clock, PC's frame at its 25 fps
                 if (m_WinchDisabled)
                 {
-                    if (CTimer::GetTimeInMilliseconds() / ROPE_WINCH_DISABLED_FRAME_MS !=
-                        CTimer::GetPreviousTimeInMilliseconds() / ROPE_WINCH_DISABLED_FRAME_MS)
+                    if (CTimer::IsNewStep(ROPE_WINCH_DISABLED_FRAME_MS))
                         m_WinchDisabled--;
                 }
                 else

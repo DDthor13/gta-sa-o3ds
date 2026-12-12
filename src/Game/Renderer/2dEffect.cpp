@@ -111,9 +111,10 @@ void CScriptedEffectPair::Flush()
     m_iPartnerTask1 = -1;
     m_iPartnerUseMode1 = -1;
     m_iEffect2 = -1;
-    // original bug: m_iPartnerTask2 is never reset, as this resets m_iPartnerTask1 again. The store above is then dead, and
-    // only this one is left, between m_iEffect2 and m_iWaitingTask2.
-    m_iPartnerTask1 = -1;
+    // PC reset m_iPartnerTask1 a second time here and never m_iPartnerTask2. The stock game never reads it: nothing calls
+    // CScriptedEffectPairs::AddPair, so no effect has a pair. Code that adds pairs and flushes them for reuse kept a stale
+    // partner task in the second half.
+    m_iPartnerTask2 = -1;
     m_iWaitingTask2 = -1;
     m_iPartnerUseMode2 = -1;
     m_bUsePartnerImmediately = false;

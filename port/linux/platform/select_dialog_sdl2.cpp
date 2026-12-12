@@ -397,7 +397,7 @@ bool PortWindowSelectionDialog(PortSelectionDialog *dialog)
         if (!drawn && (automatic || shot)) {
             drawn = true;
             if (shot)
-                WriteShot(s, shot);
+                WriteShot(s, PortStartPath(shot).c_str());
             if (automatic) {
                 result = strcmp(automatic, "exit") != 0;
                 break;

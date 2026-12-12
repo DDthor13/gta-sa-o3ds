@@ -5,14 +5,19 @@ macOS: only Python's standard library.
 
 usage: windows_libs.py [--check]
 
-tools/windows.py runs it, and so does a Visual Studio build of ide/vs2025 (its projects read build/windows-libs/):
-run it once before opening the solution. --check only says whether build/windows-libs/ is complete.
+tools/windows.py runs it. The list of libraries (each one's URL, sha256 and files) is ide/vs2025/windows-libs.targets',
+which a Visual Studio or msbuild build of ide/vs2025 runs itself, with MSBuild's DownloadFile, VerifyFileHash and
+Unzip: both make the same build/windows-libs/, each one's stamps good for the other. --check only says whether
+build/windows-libs/ is complete.
 
 - D3DX9 (Microsoft.DXSDK.D3DX, nuget.org, signed by Microsoft): the June 2010 DirectX SDK's D3DX headers, d3dx9.lib
   and D3DX9_43.dll for x86 and x64. RenderWare's D3D9 driver assembles its vertex shaders with D3DXAssembleShader.
 - OpenAL Soft 1.25.2's Windows binaries (openal-soft.org, LGPL-2.1-or-later; the GitHub release's file): headers,
   import libraries and soft_oal.dll, which the game loads as OpenAL32.dll, for x86 and x64. The audio device is
   port/linux/audio/dsound_openal.cpp, DirectSound 8 and EAX 4.0 on OpenAL Soft and EFX.
+- SDL 2.32.10's development package for Visual C++ (libsdl.org's release on GitHub, zlib licence): headers,
+  SDL2.lib and SDL2.dll for x86 and x64. The pads are SDL's game controllers (port/linux/platform/pads_sdl2.cpp), as on
+  the Linux and macOS ports; the exe delay-loads SDL2.dll and reads PC's DirectInput pads without it.
 - FFmpeg (LGPL, shared): the user tracks' decoders (port/linux/audio/usertracks_ffmpeg.cpp). x64: FFmpeg 8.1.4 from
   BtbN's FFmpeg-Builds; x86: FFmpeg 6.0 from sudo-nautilus/FFmpeg-Builds-Win32 (BtbN's scripts for 32-bit Windows,
   which BtbN doesn't publish: the last build, of 2023-05-29). Only avformat, avcodec, avutil and swresample.
@@ -25,56 +30,37 @@ import shutil
 import sys
 import time
 import urllib.request
+import xml.etree.ElementTree as ElementTree
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "build", "windows-libs")
 DOWNLOADS = os.path.join(OUT, "downloads")
 
-# name: (url, sha256, {path in the archive (a folder ends with /): path under OUT/name})
-LIBRARIES = {
-    "d3dx": (
-        "https://api.nuget.org/v3-flatcontainer/microsoft.dxsdk.d3dx/9.29.952.8/microsoft.dxsdk.d3dx.9.29.952.8.nupkg",
-        "ead0906ae8a26c18a7525da7490127a2110f7c58f18293738283e30e97c6ea4b",
-        {"build/native/include/": "include/",
-         "build/native/release/lib/x86/d3dx9.lib": "lib/x86/d3dx9.lib",
-         "build/native/release/lib/x64/d3dx9.lib": "lib/x64/d3dx9.lib",
-         "build/native/release/bin/x86/D3DX9_43.dll": "bin/x86/D3DX9_43.dll",
-         "build/native/release/bin/x64/D3DX9_43.dll": "bin/x64/D3DX9_43.dll",
-         "LICENSE.txt": "LICENSE.txt", "NOTICE.md": "NOTICE.md"}),
-    "openal-soft": (
-        "https://openal-soft.org/openal-binaries/openal-soft-1.25.2-bin.zip",
-        "67a0c4b800bd860c93c04f38caf8cbe4875f9c84700ac430efc451f70e265434",
-        {"openal-soft-1.25.2-bin/include/AL/": "include/AL/",
-         "openal-soft-1.25.2-bin/libs/Win32/OpenAL32.lib": "lib/x86/OpenAL32.lib",
-         "openal-soft-1.25.2-bin/libs/Win64/OpenAL32.lib": "lib/x64/OpenAL32.lib",
-         "openal-soft-1.25.2-bin/bin/Win32/soft_oal.dll": "bin/x86/OpenAL32.dll",
-         "openal-soft-1.25.2-bin/bin/Win64/soft_oal.dll": "bin/x64/OpenAL32.dll",
-         "openal-soft-1.25.2-bin/COPYING": "COPYING", "openal-soft-1.25.2-bin/LICENSE-pffft": "LICENSE-pffft",
-         "openal-soft-1.25.2-bin/readme.txt": "readme.txt"}),
-    "ffmpeg-x64": (
-        "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-02-15-56/"
-        "ffmpeg-n8.1.4-win64-lgpl-shared-8.1.zip",
-        "0bb240b7edbdc115c647ae84164180412c0efa47fadffd2ba4ab70119f7d8bbd",
-        dict({f"ffmpeg-n8.1.4-win64-lgpl-shared-8.1/include/lib{name}/": f"include/lib{name}/"
-              for name in ("avformat", "avcodec", "avutil", "swresample")},
-             **{f"ffmpeg-n8.1.4-win64-lgpl-shared-8.1/lib/{name}.lib": f"lib/{name}.lib"
-                for name in ("avformat", "avcodec", "avutil", "swresample")},
-             **{f"ffmpeg-n8.1.4-win64-lgpl-shared-8.1/bin/{name}": f"bin/{name}"
-                for name in ("avformat-62.dll", "avcodec-62.dll", "avutil-60.dll", "swresample-6.dll")},
-             **{"ffmpeg-n8.1.4-win64-lgpl-shared-8.1/LICENSE.txt": "LICENSE.txt"})),
-    "ffmpeg-x86": (
-        "https://github.com/sudo-nautilus/FFmpeg-Builds-Win32/releases/download/latest/"
-        "ffmpeg-n6.0-latest-win32-lgpl-shared-6.0.zip",
-        "acb272b24862f938aebcca6c8e51b9739ea619e96cba5da89b831b1e64442552",
-        dict({f"ffmpeg-n6.0-latest-win32-lgpl-shared-6.0/include/lib{name}/": f"include/lib{name}/"
-              for name in ("avformat", "avcodec", "avutil", "swresample")},
-             **{f"ffmpeg-n6.0-latest-win32-lgpl-shared-6.0/lib/{name}.lib": f"lib/{name}.lib"
-                for name in ("avformat", "avcodec", "avutil", "swresample")},
-             **{f"ffmpeg-n6.0-latest-win32-lgpl-shared-6.0/bin/{name}": f"bin/{name}"
-                for name in ("avformat-60.dll", "avcodec-60.dll", "avutil-58.dll", "swresample-4.dll")},
-             **{"ffmpeg-n6.0-latest-win32-lgpl-shared-6.0/LICENSE.txt": "LICENSE.txt"})),
-}
+# the one list of the libraries: ide/vs2025/windows-libs.targets, which Visual Studio's build of ide/vs2025 runs itself
+TARGETS = os.path.join(ROOT, "ide", "vs2025", "windows-libs.targets")
+
+
+def libraries():
+    """{name: (url, sha256, {path in the archive (a folder ends with /): path under OUT/name})} from
+    windows-libs.targets' GtasaLibrary, GtasaLibraryFile and GtasaLibraryFolder items."""
+    namespace = "{http://schemas.microsoft.com/developer/msbuild/2003}"
+    found = {}
+    members = []
+    for group in ElementTree.parse(TARGETS).getroot().iter(namespace + "ItemGroup"):
+        for item in group:
+            kind = item.tag[len(namespace):]
+            if kind == "GtasaLibrary":
+                found[item.get("Include")] = (item.findtext(namespace + "Url").strip(),
+                                              item.findtext(namespace + "Sha256").strip().lower(), {})
+            elif kind in ("GtasaLibraryFile", "GtasaLibraryFolder"):
+                members.append((item.get("Library"), item.get("Include"), item.get("Destination")))
+    for name, source, dest in members:
+        found[name][2][source] = dest
+    return found
+
+
+LIBRARIES = libraries()
 TRIES = 5
 
 

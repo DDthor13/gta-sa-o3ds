@@ -12,6 +12,12 @@
 // at the count chosen (glRenderbufferStorageMultisample), on the same framebuffer name. Whatever reads the back buffer
 // (the camera's copies for the post effects, a read of its pixels, the swap and its screenshots) reads it resolved
 // into a single-sampled framebuffer first, as D3D9's StretchRect and GetRenderTargetData read a multisampled surface.
+//
+// Smooth Gradients (#5614, smooth_glsl.h, docs/linux-port.md#smooth-gradients): with the row on, the back buffer, its
+// resolve and the ramp's copy of it are RGBA16 (unorm), as the render targets' textures are (RQES2Texture.cpp), where
+// the context has 16-bit colour targets (GL ES 3.1's EXT_texture_norm16, desktop GL 3.3), and the swap always runs
+// the ramp's pass, with the ramp read at 16 bits and the output dithered. Without such targets, the pass alone (the
+// dither of the ramp's output). The row is taken at the swap, as a new video mode is.
 #include <GLES2/gl2.h>
 
 #include <stdio.h>
@@ -22,6 +28,7 @@
 #include "../OSWrapper/OS_BASE/OS/OSSystem.h"
 #include "fxaa_glsl.h"
 #include "renderer_glue.h"
+#include "smooth_glsl.h"
 
 // EGL's, which RQES2State asks for an extension's function: SDL's context gives it
 #if defined(_WIN32)
@@ -45,6 +52,12 @@ typedef void(GL_APIENTRY *GetInternalformativFunc)(GLenum, GLenum, GLenum, GLsiz
 RenderbufferStorageMultisampleFunc renderbufferStorageMultisample;
 int backSamples = 1;
 GLuint resolveFramebuffer, resolveColour;  // the multisampled back buffer resolved, for what reads it
+// Smooth Gradients (#5614): whether the context has 16-bit colour targets (and why not), the counts of samples their
+// back buffer can have, and what the swap does now: smooth (its pass with the dither), and 16-bit targets
+bool highPrecisionSupported;
+const char *highPrecisionMissing = "not known yet";
+unsigned highPrecisionSampleCounts = 1;
+bool smooth, highPrecision;
 
 #ifndef GL_READ_FRAMEBUFFER
 #define GL_READ_FRAMEBUFFER 0x8CA8
@@ -55,6 +68,9 @@ GLuint resolveFramebuffer, resolveColour;  // the multisampled back buffer resol
 #endif
 #ifndef GL_RGBA8_OES
 #define GL_RGBA8_OES 0x8058
+#endif
+#ifndef GL_RGBA16_EXT
+#define GL_RGBA16_EXT 0x805B  // EXT_texture_norm16's, desktop GL's GL_RGBA16
 #endif
 #ifndef GL_MAX_SAMPLES
 #define GL_MAX_SAMPLES 0x8D57
@@ -114,16 +130,54 @@ void FindSampleCounts()
     if (counts == 1)
         renderbufferStorageMultisample = NULL;
     PortRendererSetSampleCounts(counts);
+    // Smooth Gradients' back buffer's (#5614): the menu's counts stay the 8-bit one's, and a count the 16-bit one
+    // hasn't steps down to one it has (SizeBackBuffer)
+    highPrecisionSampleCounts = 1;
+    if (maxSamples > 1 && highPrecisionSupported)
+        highPrecisionSampleCounts = FormatSampleCounts(getInternalformativ, GL_RGBA16_EXT, maxSamples) &
+                                    FormatSampleCounts(getInternalformativ, GL_DEPTH24_STENCIL8_OES, maxSamples);
 }
+
+// Smooth Gradients (#5614): whether the context has RGBA16 unorm colour targets that are textures too, with the swizzle
+// that gives a "565" target's texture an alpha of 1 (RQES2Texture.cpp): GL ES 3.1 with EXT_texture_norm16, or desktop
+// GL 3.3 (the Windows exe's context). Else why not, for the trace and the diagnostics
+void FindHighPrecision(const char *version)
+{
+    int major = 0, minor = 0;
+    highPrecisionSupported = false;
+    if (!version)
+        highPrecisionMissing = "no GL version";
+    else if (strncmp(version, "OpenGL ES ", 10) == 0) {
+        sscanf(version + 10, "%d.%d", &major, &minor);
+        const char *extensions = (const char *)glGetString(GL_EXTENSIONS);
+        if (major < 3 || (major == 3 && minor < 1))
+            highPrecisionMissing = "GL ES 3.1 needed";
+        else if (!extensions || !strstr(extensions, "GL_EXT_texture_norm16"))
+            highPrecisionMissing = "no GL_EXT_texture_norm16";
+        else
+            highPrecisionSupported = true;
+    } else {
+        sscanf(version, "%d.%d", &major, &minor);
+        if (major < 3 || (major == 3 && minor < 3))
+            highPrecisionMissing = "GL 3.3 needed";
+        else
+            highPrecisionSupported = true;
+    }
+    if (highPrecisionSupported)
+        highPrecisionMissing = "";
+}
+
+// the back buffer's colour format: RGBA16 with Smooth Gradients' 16-bit targets, else PC's 8 bits
+GLenum BackColourFormat() { return highPrecision ? GL_RGBA16_EXT : GL_RGBA8_OES; }
 
 // the storage of the back buffer's renderbuffers at its size, samples of them (1: not multisampled)
 void BackBufferStorage(int samples)
 {
     glBindRenderbuffer(GL_RENDERBUFFER, backColour);
     if (samples > 1)
-        renderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA8_OES, backWidth, backHeight);
+        renderbufferStorageMultisample(GL_RENDERBUFFER, samples, BackColourFormat(), backWidth, backHeight);
     else
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8_OES, backWidth, backHeight);
+        glRenderbufferStorage(GL_RENDERBUFFER, BackColourFormat(), backWidth, backHeight);
     glBindRenderbuffer(GL_RENDERBUFFER, backDepth);
     if (samples > 1)
         renderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH24_STENCIL8_OES, backWidth, backHeight);
@@ -140,10 +194,20 @@ bool MakeResolveFramebuffer()
         glGenRenderbuffers(1, &resolveColour);
     }
     glBindRenderbuffer(GL_RENDERBUFFER, resolveColour);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8_OES, backWidth, backHeight);
+    glRenderbufferStorage(GL_RENDERBUFFER, BackColourFormat(), backWidth, backHeight);
     glBindFramebuffer(GL_FRAMEBUFFER, resolveFramebuffer);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, resolveColour);
     return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+}
+
+// the count of samples chosen (PC's Antialiasing), where the context has multisampled renderbuffers; with Smooth
+// Gradients' 16-bit back buffer (#5614), a count it hasn't steps down to one it has
+int WantedSamples()
+{
+    int samples = renderbufferStorageMultisample ? (int)PortRendererSamples() : 1;
+    while (highPrecision && samples > 1 && !(highPrecisionSampleCounts & (unsigned)samples))
+        samples >>= 1;
+    return samples;
 }
 
 // on the GL thread: the back buffer's storage at the wanted size, on the same framebuffer name (the render queue
@@ -153,7 +217,7 @@ void SizeBackBuffer()
     backWidth = OS_ScreenGetWidth();
     backHeight = OS_ScreenGetHeight();
     // the count chosen (PC's Antialiasing), where the context has multisampled renderbuffers
-    int samples = renderbufferStorageMultisample ? (int)PortRendererSamples() : 1;
+    int samples = WantedSamples();
     if (samples > 1 && !MakeResolveFramebuffer()) {
         fprintf(stderr, "renderer: the back buffer's resolve %dx%d is incomplete: no antialiasing\n", backWidth,
                 backHeight);
@@ -171,6 +235,18 @@ void SizeBackBuffer()
         BackBufferStorage(1);
         status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     }
+    if (status != GL_FRAMEBUFFER_COMPLETE && highPrecision) {
+        // Smooth Gradients' RGBA16 back buffer (#5614) the driver won't draw to after all: its dither alone from now on
+        fprintf(stderr, "renderer: the RGBA16 back buffer is incomplete (0x%x): smooth gradients without 16-bit "
+                        "targets\n", status);
+        highPrecisionSupported = false;
+        highPrecisionMissing = "the RGBA16 back buffer is incomplete";
+        PortRendererSetSmoothGradientsSupport(false, highPrecisionMissing);
+        highPrecision = false;
+        ES2TargetsSetHighPrecision(false);
+        BackBufferStorage(1);
+        status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    }
     if (status != GL_FRAMEBUFFER_COMPLETE) {
         fprintf(stderr, "renderer: back buffer %dx%d incomplete (0x%x), drawing to the window\n", backWidth,
                 backHeight, status);
@@ -179,8 +255,32 @@ void SizeBackBuffer()
         backFramebuffer = 0;
     }
     if (getenv("GTASA_PORT_TRACE"))
-        fprintf(stderr, "renderer: back buffer %dx%d, %d sample%s\n", backWidth, backHeight, backSamples,
-                backSamples > 1 ? "s" : "");
+        fprintf(stderr, "renderer: back buffer %dx%d, %d sample%s%s\n", backWidth, backHeight, backSamples,
+                backSamples > 1 ? "s" : "", highPrecision ? ", RGBA16 (smooth gradients)" : "");
+}
+
+// Smooth Gradients (#5614): the row's state as the swap takes it (at the first bind, then after each swap): the
+// swap's pass, and the 16-bit targets where the context has them. True if the targets' precision changed (the back
+// buffer is made again then)
+bool TakeSmoothGradients()
+{
+    bool wanted = PortRendererSmoothGradients() && blitFramebuffer;
+    bool wantedHigh = wanted && highPrecisionSupported;
+    bool changed = wantedHigh != highPrecision;
+    if (wanted != smooth && getenv("GTASA_PORT_TRACE")) {
+        if (!wanted)
+            fprintf(stderr, "renderer: smooth gradients off: 8-bit targets, no dither\n");
+        else if (wantedHigh)
+            fprintf(stderr, "renderer: smooth gradients on: 16-bit targets (RGBA16), the swap dithered\n");
+        else
+            fprintf(stderr, "renderer: smooth gradients on: dither only, no 16-bit targets (%s)\n",
+                    highPrecisionMissing);
+    }
+    smooth = wanted;
+    highPrecision = wantedHigh;
+    if (changed)
+        ES2TargetsSetHighPrecision(highPrecision);
+    return changed;
 }
 
 // on the GL thread: the framebuffer that has the back buffer's pixels to read, the back buffer itself or, when it's
@@ -227,11 +327,16 @@ void PortRendererBindBackBuffer()
         if (getenv("GTASA_PORT_TRACE"))
             fprintf(stderr, "renderer: %s, %s, %s\n", version ? version : "?", glGetString(GL_RENDERER),
                     blitFramebuffer ? "back buffer scaled to the window" : "no glBlitFramebuffer: unscaled");
+        FindHighPrecision(version);
+        if (!blitFramebuffer)
+            highPrecisionMissing = "no glBlitFramebuffer: no swap pass";
+        PortRendererSetSmoothGradientsSupport(highPrecisionSupported && blitFramebuffer, highPrecisionMissing);
         if (blitFramebuffer) {
             glGenFramebuffers(1, &backFramebuffer);
             glGenRenderbuffers(1, &backColour);
             glGenRenderbuffers(1, &backDepth);
             FindSampleCounts();
+            TakeSmoothGradients();
             SizeBackBuffer();
         }
     }
@@ -289,8 +394,15 @@ GLuint rampProgram, rampBuffer, rampTable, rampScene, rampFramebuffer;
 GLuint fxaaProgram;  // the ramp's with the port's FXAA first (fxaa_glsl.h), made when FXAA is first on
 GLint fxaaTexel;     // its uniform: a texel's size in the scene's coordinates
 int rampSceneWidth, rampSceneHeight;
+bool rampSceneHigh;               // the scene's copy is RGBA16 (Smooth Gradients' targets)
 unsigned rampTableVersion = ~0u;  // the ramp's version (PortRendererGetGammaRamp's) in the table
 bool rampOn, fxaaOn, fxaaFailed;
+// Smooth Gradients' pass (#5614, smooth_glsl.h): its programs, without and with FXAA (made when first wanted), and
+// the ramp's 16-bit table (PortRendererGetGammaRamp16's 256x2 RGBA8)
+GLuint smoothProgram, smoothFxaaProgram, smoothTable;
+GLint smoothFxaaTexel;
+bool smoothFailed, smoothFxaaFailed;
+unsigned smoothTableVersion = ~0u;
 
 const char rampVertexShader[] = "attribute vec2 a_position;\n"
                                 "varying vec2 v_uv;\n"
@@ -333,6 +445,39 @@ const char fxaaFragmentShader[] = "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
                                   "                        texture2D(u_table, vec2(c.g, 0.5)).g,\n"
                                   "                        texture2D(u_table, vec2(c.b, 0.5)).b, 1.0);\n"
                                   "}\n";
+
+// Smooth Gradients' (#5614): the ramp read at 16 bits, between its entries, and the output dithered (smooth_glsl.h)
+const char smoothFragmentShader[] = "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+                                    "precision highp float;\n"
+                                    "#else\n"
+                                    "precision mediump float;\n"
+                                    "#endif\n"
+                                    "uniform sampler2D u_scene;\n"
+                                    "uniform sampler2D u_table;\n"
+                                    "varying vec2 v_uv;\n"
+                                    "#define TABLE_TEX(uv) texture2D(u_table, uv)\n" PORT_SMOOTH_GLSL
+                                    "void main()\n"
+                                    "{\n"
+                                    "    gl_FragColor = vec4(PortSmoothOutput(texture2D(u_scene, v_uv).rgb, "
+                                    "gl_FragCoord.xy), 1.0);\n"
+                                    "}\n";
+// the same, with the scene through the port's FXAA
+const char smoothFxaaFragmentShader[] = "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+                                        "precision highp float;\n"
+                                        "#else\n"
+                                        "precision mediump float;\n"
+                                        "#endif\n"
+                                        "uniform sampler2D u_scene;\n"
+                                        "uniform sampler2D u_table;\n"
+                                        "uniform vec2 u_texel;\n"
+                                        "varying vec2 v_uv;\n"
+                                        "#define FXAA_TEX(uv) texture2D(u_scene, uv)\n" PORT_FXAA_GLSL
+                                        "#define TABLE_TEX(uv) texture2D(u_table, uv)\n" PORT_SMOOTH_GLSL
+                                        "void main()\n"
+                                        "{\n"
+                                        "    gl_FragColor = vec4(PortSmoothOutput(Fxaa(v_uv, u_texel), "
+                                        "gl_FragCoord.xy), 1.0);\n"
+                                        "}\n";
 
 GLuint CompileRampShader(GLenum type, const char *source)
 {
@@ -408,7 +553,7 @@ void UpdateRampTable()
     unsigned char table[256 * 3];
     bool identity;
     unsigned version = PortRendererGetGammaRamp(table, &identity);
-    rampOn = !identity;
+    rampOn = !identity || smooth;  // Smooth Gradients' dither is the pass's, ramp or not
     fxaaOn = PortRendererFxaa() && !fxaaFailed;
     if (fxaaOn && !fxaaProgram && MakeRampResources()) {
         fxaaProgram = MakeRampProgram(fxaaFragmentShader, "FXAA");
@@ -416,6 +561,33 @@ void UpdateRampTable()
         fxaaOn = fxaaProgram != 0;
         if (fxaaProgram)
             fxaaTexel = glGetUniformLocation(fxaaProgram, "u_texel");
+    }
+    if (smooth && MakeRampResources()) {
+        // Smooth Gradients' (#5614): its program for this pass, made the first time it's wanted, and its table; a
+        // program that doesn't build leaves the 8-bit pass
+        GLuint &program = fxaaOn ? smoothFxaaProgram : smoothProgram;
+        bool &failed = fxaaOn ? smoothFxaaFailed : smoothFailed;
+        if (!program && !failed) {
+            program = MakeRampProgram(fxaaOn ? smoothFxaaFragmentShader : smoothFragmentShader, "smooth gradients");
+            failed = !program;
+            if (program && fxaaOn)
+                smoothFxaaTexel = glGetUniformLocation(program, "u_texel");
+        }
+        unsigned version16 = 0;
+        unsigned char texels[256 * 2 * 4];
+        if (program && (version16 = PortRendererGetGammaRamp16(texels)) != smoothTableVersion) {
+            if (!smoothTable)
+                glGenTextures(1, &smoothTable);
+            smoothTableVersion = version16;
+            glBindTexture(GL_TEXTURE_2D, smoothTable);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 256, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, texels);  // 1024-byte rows
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        }
+        if (!program)
+            rampOn = !identity;
     }
     if ((!rampOn && !fxaaOn) || version == rampTableVersion)
         return;
@@ -456,10 +628,14 @@ bool BlitThroughRamp(GLuint source, int x, int y, int width, int height, GLenum 
 
     // the back buffer into a texture of its size
     glBindTexture(GL_TEXTURE_2D, rampScene);
-    if (rampSceneWidth != backWidth || rampSceneHeight != backHeight) {
+    if (rampSceneWidth != backWidth || rampSceneHeight != backHeight || rampSceneHigh != highPrecision) {
         rampSceneWidth = backWidth;
         rampSceneHeight = backHeight;
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, backWidth, backHeight, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+        rampSceneHigh = highPrecision;
+        if (highPrecision)  // Smooth Gradients' (#5614)
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16_EXT, backWidth, backHeight, 0, GL_RGBA, GL_UNSIGNED_SHORT, NULL);
+        else
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, backWidth, backHeight, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         glBindFramebuffer(GL_FRAMEBUFFER, rampFramebuffer);
@@ -504,11 +680,18 @@ bool BlitThroughRamp(GLuint source, int x, int y, int width, int height, GLenum 
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(x, y, width, height);
-    glUseProgram(fxaaOn ? fxaaProgram : rampProgram);
-    if (fxaaOn)
-        glUniform2f(fxaaTexel, 1.0f / backWidth, 1.0f / backHeight);
+    GLuint smoothPass = smooth ? (fxaaOn ? smoothFxaaProgram : smoothProgram) : 0;
+    if (smoothPass) {
+        glUseProgram(smoothPass);
+        if (fxaaOn)
+            glUniform2f(smoothFxaaTexel, 1.0f / backWidth, 1.0f / backHeight);
+    } else {
+        glUseProgram(fxaaOn ? fxaaProgram : rampProgram);
+        if (fxaaOn)
+            glUniform2f(fxaaTexel, 1.0f / backWidth, 1.0f / backHeight);
+    }
     glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, rampTable);
+    glBindTexture(GL_TEXTURE_2D, smoothPass ? smoothTable : rampTable);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, rampScene);
     glBindBuffer(GL_ARRAY_BUFFER, rampBuffer);
@@ -584,9 +767,10 @@ void OS_ScreenSwapBuffers()
             Screenshot(frame - 1, windowWidth, windowHeight, "window");
         }
         Swap();
-        // a new video mode's size or antialiasing's count, from the next frame on
-        if (backWidth != (int)OS_ScreenGetWidth() || backHeight != (int)OS_ScreenGetHeight() ||
-            (renderbufferStorageMultisample && backSamples != (int)PortRendererSamples()))
+        // a new video mode's size or antialiasing's count, or Smooth Gradients' targets (#5614), from the next frame on
+        bool precisionChanged = TakeSmoothGradients();
+        if (precisionChanged || backWidth != (int)OS_ScreenGetWidth() || backHeight != (int)OS_ScreenGetHeight() ||
+            (renderbufferStorageMultisample && backSamples != WantedSamples()))
             SizeBackBuffer();
         glBindFramebuffer(GL_FRAMEBUFFER, backFramebuffer);
         glViewport(0, 0, backWidth, backHeight);

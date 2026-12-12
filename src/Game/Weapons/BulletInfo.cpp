@@ -114,7 +114,7 @@ void CBulletInfo::Update()
 
         // an expired bullet still travels this one last step
         // PC: `GetTimeInMilliseconds() > m_fTimeExpires`, the clock as a float (AddBullet, #4427)
-        if ((Int32)(CTimer::GetTimeInMillisecondsAsFloat() - pBullet->m_fTimeExpires) > 0)
+        if (CTimer::GetTimeDifference(CTimer::GetTimeInMillisecondsAsFloat(), pBullet->m_fTimeExpires) > 0)
             pBullet->m_bBulletActive = false;
 
         vecStartCoord = pBullet->m_vecPosition;

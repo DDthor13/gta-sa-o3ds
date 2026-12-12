@@ -135,7 +135,7 @@ public:
                                  float DamagePercentage);
     static void TriggerExplosionSectorList(CPtrList &list, const CVector &vecPosition, float fEffectRadius,
                                            float fImpulseMagnitude, CEntity *pExplodingEntity, CEntity *pExplosionOwner,
-                                           bool BlowUpQuick, float DamagePercentage);
+                                           bool BlowUpQuick, float DamagePercentage, float &LocalStrength);
     static void RepositionCertainDynamicObjects();
     static void RepositionOneObject(CEntity *pEntity);
     static bool ProcessVerticalLineSector(CSector &sector, CRepeatSector &rsector, const CColLine &Line,

@@ -1332,7 +1332,7 @@ Int8 CRunningScript::ProcessCommands900To999(Int32 CurrCommand)
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMinX = CanvasLeft;
 #else
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMinX =
-            ((CentreX - Width) * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)));
+            (CentreX - Width) * HUD_STRETCH_X;
 #endif
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMinY =
             (CentreY - Height) * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT));
@@ -1340,7 +1340,7 @@ Int8 CRunningScript::ProcessCommands900To999(Int32 CurrCommand)
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMaxX = CanvasRight;
 #else
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMaxX =
-            ((CentreX + Width) * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)));
+            (CentreX + Width) * HUD_STRETCH_X;
 #endif
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMaxY =
             (CentreY + Height) * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT));
@@ -1366,7 +1366,7 @@ Int8 CRunningScript::ProcessCommands900To999(Int32 CurrCommand)
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMinX = CanvasLeft;
 #else
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMinX =
-            ((CentreX - Width) * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)));
+            (CentreX - Width) * HUD_STRETCH_X;
 #endif
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMinY =
             (CentreY - Height) * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT));
@@ -1374,7 +1374,7 @@ Int8 CRunningScript::ProcessCommands900To999(Int32 CurrCommand)
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMaxX = CanvasRight;
 #else
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMaxX =
-            ((CentreX + Width) * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)));
+            (CentreX + Width) * HUD_STRETCH_X;
 #endif
         CTheScripts::IntroRectangles[CTheScripts::NumberOfIntroRectanglesThisFrame].ScriptRectMaxY =
             (CentreY + Height) * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT));

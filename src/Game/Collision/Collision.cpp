@@ -1544,8 +1544,16 @@ bool CCollision::TestLineTriangle(const CColLine &line, const CollisionVector *a
         float c = normal.z;
         float d = fNormalOffset;
 
-        float t = (d - a * line.m_vecStart.x - b * line.m_vecStart.y - c * line.m_vecStart.z) /
-                  (a * vecDelta.x + b * vecDelta.y + c * vecDelta.z);
+        // A fix of PC's own (#4427, fixB), ProcessLineTriangle's (#5379) here in the line of sight test: a line lying in
+        // the triangle's plane passes the test above, and PC divided by its 0 here. The point came out NaN or infinite
+        // and passed the three edge tests below (a comparison with a NaN is false), so the line read as blocked even
+        // where it passed nowhere near the triangle. Peds' line of sight tests (their wander paths, targets and
+        // acquaintances) meet it along floors at exactly the floor's height. Such a line crosses the plane at no single
+        // point, so it's no hit, as ProcessLineTriangle has it
+        float fDenominator = a * vecDelta.x + b * vecDelta.y + c * vecDelta.z;
+        if (fDenominator == 0.0f)
+            return false;
+        float t = (d - a * line.m_vecStart.x - b * line.m_vecStart.y - c * line.m_vecStart.z) / fDenominator;
         CVector vecInter = line.m_vecStart + vecDelta * t;
 
         float fInterA, fInterB;

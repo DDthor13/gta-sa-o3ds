@@ -619,8 +619,7 @@ void BreakObject_c::Update(float timeStep)
     // and 0.9-1 s at 300, while their fall is on the time step, so above 60 fps they were gone before they had all
     // landed. Here they count once every 40 ms of the game clock, PC's frame at its 25 fps, so the debris lasts
     // 25 fps's time at every rate; at 25 fps nothing changes
-    bool bNewFrame = CTimer::GetTimeInMilliseconds() / BREAK_OBJECT_FRAME_MS !=
-                     CTimer::GetPreviousTimeInMilliseconds() / BREAK_OBJECT_FRAME_MS;
+    bool bNewFrame = CTimer::IsNewStep(BREAK_OBJECT_FRAME_MS);
 
     for (int32 j = 0; j < m_numGroups; j++)
     {

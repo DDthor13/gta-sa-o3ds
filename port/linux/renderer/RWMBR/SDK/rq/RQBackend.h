@@ -3,17 +3,20 @@
 // A backend is the code behind the render queue: its commands (RQ_Command_*, RQCommands.inl), the factories of its
 // buffers, textures, render targets and shaders, and its glue (the context on the window, the swap). Each is written
 // as if it were the only one, under the same names (rq/es2 and glue/rwmbr_gl.cpp for GL ES 2; rq/vulkan for Vulkan).
-// The build compiles each backend's units as a set of its own and renames every global symbol the set defines with
-// the backend's prefix (port/linux/tools/prefix-backend.py), so several can be linked into one executable. Each set
-// also compiles RQBackendTable.cpp, which fills an RQBackend with the set's own functions; the common code calls the
-// entries below through the dispatchers of RQBackend.cpp, which forward to the selected backend's.
+// The build compiles each backend's units as a set of its own, with RQ_BACKEND_PREFIX set to the backend's prefix and
+// RQBackendNames.h included first: the names every backend defines (the commands, the entries below, the glue's) are
+// the set's own in the source, <prefix><name>, so several sets link into one executable with no symbol renamed after
+// compiling. Each set also compiles RQBackendTable.cpp, which fills an RQBackend with the set's own functions; the
+// common code calls the entries below through the dispatchers of RQBackend.cpp, which forward to the selected
+// backend's.
 //
-// A build that links one backend only (RQ_SINGLE_BACKEND: the macOS port's Metal one, #4680) renames nothing: the set
+// A build that links one backend only (RQ_SINGLE_BACKEND: the macOS port's Metal one, #4680) sets no prefix: the set
 // keeps the common names, RQBackend.cpp leaves out its dispatchers, and the set's own functions are the ones called.
 //
-// A backend to add: its units in a set of their own (port/linux/CMakeLists.txt's GTASA_RQ_BACKENDS), defining every
-// entry below and every command but rqFree and rqCopy (RenderQueue.cpp's), and filling RQCaps and RQMaxBones (shared,
-// defined in RenderQueue.cpp) in its rqInit.
+// A backend to add: its units in a set of their own (port/linux/CMakeLists.txt's GTASA_RQ_BACKENDS, ide/vs2025's
+// rq_*.vcxproj), defining every entry below and every command but rqFree and rqCopy (RenderQueue.cpp's), and filling
+// RQCaps and RQMaxBones (shared, defined in RenderQueue.cpp) in its rqInit. Its static members among the entries are
+// defined as RQ_BACKEND_MEMBER(name) (RQTexture *RQTexture::RQ_BACKEND_MEMBER(Create)(...)).
 #pragma once
 
 #include "RenderQueue.h"
@@ -22,33 +25,35 @@
 #include "RQShader.h"
 #include "RQTexture.h"
 
-// RQBACKEND_ENTRY(field, return type, the function common code calls, parameters, arguments)
+// RQBACKEND_ENTRY(field, return type, the function common code calls, parameters, arguments). A static member is
+// RQ_BACKEND_MEMBER(name) (RQBackendNames.h): the set's own, prefixed, in a backend's RQBackendTable.cpp; the name
+// itself in RQBackend.cpp's dispatchers
 #define RQBACKEND_ENTRIES \
-    RQBACKEND_ENTRY(vertexBufferCreate, RQVertexBuffer *, RQVertexBuffer::Create, \
+    RQBACKEND_ENTRY(vertexBufferCreate, RQVertexBuffer *, RQVertexBuffer::RQ_BACKEND_MEMBER(Create), \
                     (const void *data, unsigned int size), (data, size)) \
-    RQBACKEND_ENTRY(vertexBufferSetSafe, void, RQVertexBuffer::SetSafe, (), ()) \
-    RQBACKEND_ENTRY(indexBufferCreate, RQIndexBuffer *, RQIndexBuffer::Create, \
+    RQBACKEND_ENTRY(vertexBufferSetSafe, void, RQVertexBuffer::RQ_BACKEND_MEMBER(SetSafe), (), ()) \
+    RQBACKEND_ENTRY(indexBufferCreate, RQIndexBuffer *, RQIndexBuffer::RQ_BACKEND_MEMBER(Create), \
                     (RQIndexBufferFormat format, const void *data, unsigned int size), (format, data, size)) \
-    RQBACKEND_ENTRY(indexBufferSetSafe, void, RQIndexBuffer::SetSafe, (), ()) \
-    RQBACKEND_ENTRY(vertexStateCreate, RQVertexState *, RQVertexState::Create, \
+    RQBACKEND_ENTRY(indexBufferSetSafe, void, RQIndexBuffer::RQ_BACKEND_MEMBER(SetSafe), (), ()) \
+    RQBACKEND_ENTRY(vertexStateCreate, RQVertexState *, RQVertexState::RQ_BACKEND_MEMBER(Create), \
                     (RQVertexBuffer * vBuffer, RQIndexBuffer * iBuffer, RQVertexBufferDescription * usingDesc), \
                     (vBuffer, iBuffer, usingDesc)) \
-    RQBACKEND_ENTRY(textureCreate, RQTexture *, RQTexture::Create, \
+    RQBACKEND_ENTRY(textureCreate, RQTexture *, RQTexture::RQ_BACKEND_MEMBER(Create), \
                     (RQTextureFormat f, unsigned int w, unsigned int h, bool mips), (f, w, h, mips)) \
-    RQBACKEND_ENTRY(textureDelete, void, RQTexture::Delete, (RQTexture * toDelete), (toDelete)) \
-    RQBACKEND_ENTRY(textureCopyFromBackBuffer, void, RQTexture::CopyFromBackBuffer, \
+    RQBACKEND_ENTRY(textureDelete, void, RQTexture::RQ_BACKEND_MEMBER(Delete), (RQTexture * toDelete), (toDelete)) \
+    RQBACKEND_ENTRY(textureCopyFromBackBuffer, void, RQTexture::RQ_BACKEND_MEMBER(CopyFromBackBuffer), \
                     (RQTexture * toTexture, const int rect[8]), (toTexture, rect)) \
-    RQBACKEND_ENTRY(renderTargetCreate, RQRenderTarget *, RQRenderTarget::Create, \
+    RQBACKEND_ENTRY(renderTargetCreate, RQRenderTarget *, RQRenderTarget::RQ_BACKEND_MEMBER(Create), \
                     (unsigned int width, unsigned int height, RQTargetColorType colorType, \
                      RQTargetDepthType depthType), \
                     (width, height, colorType, depthType)) \
-    RQBACKEND_ENTRY(renderTargetCreateShared, RQRenderTarget *, RQRenderTarget::Create, \
+    RQBACKEND_ENTRY(renderTargetCreateShared, RQRenderTarget *, RQRenderTarget::RQ_BACKEND_MEMBER(Create), \
                     (unsigned int width, unsigned int height, RQTargetColorType colorType, \
                      RQRenderTarget * sharedDepth), \
                     (width, height, colorType, sharedDepth)) \
-    RQBACKEND_ENTRY(renderTargetSelect, void, RQRenderTarget::Select, (RQRenderTarget * toSelect, bool force), \
+    RQBACKEND_ENTRY(renderTargetSelect, void, RQRenderTarget::RQ_BACKEND_MEMBER(Select), (RQRenderTarget * toSelect, bool force), \
                     (toSelect, force)) \
-    RQBACKEND_ENTRY(renderTargetDelete, void, RQRenderTarget::Delete, (RQRenderTarget * toDelete), (toDelete)) \
+    RQBACKEND_ENTRY(renderTargetDelete, void, RQRenderTarget::RQ_BACKEND_MEMBER(Delete), (RQRenderTarget * toDelete), (toDelete)) \
     RQBACKEND_ENTRY(createShader, RQShader *, RQCreateShader, \
                     (const char *pSource, const char *vSource, unsigned int flags), (pSource, vSource, flags)) \
     RQBACKEND_ENTRY(deleteShader, void, RQDeleteShader, (RQShader * toDelete), (toDelete)) \

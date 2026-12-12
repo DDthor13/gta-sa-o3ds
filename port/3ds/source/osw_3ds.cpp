@@ -9,9 +9,11 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "platform/platform.h"
+#include "../../linux/platform/pads.h"
 #include "build_id_3ds.h"
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
@@ -1986,6 +1988,17 @@ LONG ReadRegistryValue(const char *name, void *data, DWORD *type, DWORD size)
     return 0;
 }
 
+bool ReadRegistryNumber(const char *name, int32 *value)
+{
+    char data[16] = "";
+
+    *value = 0;
+    if (ReadRegistryValue(name, data, NULL, sizeof(data) - 1) != 0)
+        return false;
+    *value = atoi(data);
+    return true;
+}
+
 LONG WriteRegistryString(const char *name, const char *value)
 {
     PortSettingsSetString("GTA:San Andreas", name, value);
@@ -2500,24 +2513,26 @@ int main(int argc, char **argv)
 
             switch (gGameState) {
             case GS_START_UP:
-                // task-6.91: the logos only with pc-logos
-                // - decision-22; the title loads loadscs.txd
-                if (pcLogos) {
-                    PortStartupMark("logo 1 splashes");
-                    CLoadingScreen::LoadSplashes(true, false);
-                    PortStartupMark("logo 1 fades");
-                    CLoadingScreen::Init(true, true);
-                    CLoadingScreen::DoPCTitleFadeIn();
-                    CLoadingScreen::DoPCTitleFadeOut();
-                    CLoadingScreen::Shutdown(false);
-                    PortStartupMark("logo 2 splashes");
-                    CLoadingScreen::LoadSplashes(true, true);
-                    PortStartupMark("logo 2 fades");
-                    CLoadingScreen::Init(true, true);
-                    CLoadingScreen::DoPCTitleFadeIn();
-                    CLoadingScreen::DoPCTitleFadeOut();
-                    CLoadingScreen::Shutdown(false);
-                }
+                // task-47: superseded
+                // // task-6.91: the logos only with pc-logos
+                // // - decision-22; the title loads loadscs.txd
+                // if (pcLogos) {
+                //     PortStartupMark("logo 1 splashes");
+                //     CLoadingScreen::LoadSplashes(true, false);
+                //     PortStartupMark("logo 1 fades");
+                //     CLoadingScreen::Init(true, true);
+                //     CLoadingScreen::DoPCTitleFadeIn();
+                //     CLoadingScreen::DoPCTitleFadeOut();
+                //     CLoadingScreen::Shutdown(false);
+                //     PortStartupMark("logo 2 splashes");
+                //     CLoadingScreen::LoadSplashes(true, true);
+                //     PortStartupMark("logo 2 fades");
+                //     CLoadingScreen::Init(true, true);
+                //     CLoadingScreen::DoPCTitleFadeIn();
+                //     CLoadingScreen::DoPCTitleFadeOut();
+                //     CLoadingScreen::Shutdown(false);
+                // }
+                (void)pcLogos;
                 PortStartupMark("movie states");
                 gGameState = GS_INIT_LOGO_MPEG;
                 break;
@@ -2538,7 +2553,7 @@ int main(int argc, char **argv)
             case GS_INIT_ONCE:
                 PortDiagEvent("state", "GS_INIT_ONCE");
                 PortStartupMark("title splashes");
-                CLoadingScreen::Init(true, false);
+                CLoadingScreen::Init(true);
                 PortStartupMark("title fade in");
                 CLoadingScreen::DoPCTitleFadeIn();
                 PortStartupMark("essentials after RW");
@@ -2691,3 +2706,21 @@ int main(int argc, char **argv)
     }
     return 0;
 }
+
+void ProcessPadShake() {}
+
+bool PortPadsActive() { return false; }
+
+int PortPadFamily(int) { return PORT_PAD_FAMILY_NONE; }
+
+int PortPadButtonOf(int, int) { return PORT_PAD_BUTTON_NONE; }
+
+bool8 GetDiscordPresence() { return false; }
+
+void SetDiscordPresence(bool8) {}
+
+void DiscordPresenceMissionTitle(const char *) {}
+
+void DiscordPresenceProcess() {}
+
+void DiscordPresenceShutdown() {}

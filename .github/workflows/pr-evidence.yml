@@ -1,0 +1,51 @@
+# The `evidence` check (CONTRIBUTING.md, "Show what changed"): a pull request that changes code must show what changed,
+# with before/after images or a video embedded in its description, or say in one line that nothing a player can see
+# or feel changes ("No visible change: <why>"). It reads only the pull request's description and file list (no
+# checkout, no secrets), so it also runs on pull requests from forks, and again when the description is edited.
+name: evidence
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+permissions:
+  pull-requests: read
+
+concurrency:
+  group: evidence-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  evidence:
+    name: evidence
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Before/after images, a video, or "No visible change"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BODY: ${{ github.event.pull_request.body }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          files=$(gh api "repos/$REPO/pulls/$NUMBER/files?per_page=100" --paginate --jq '.[].filename')
+          # code: anything but docs, Markdown, the licence, the release archives' texts, issue/PR templates, .claude/
+          noncode='^docs/|\.md$|^LICENSE|^\.github/release/|^\.github/ISSUE_TEMPLATE/|^\.github/pull_request_template\.md$|^\.claude/'
+          if ! grep -qvE "$noncode" <<< "$files"; then
+            echo "no code changed: nothing to show" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # the template's own example sits in an HTML comment: comments don't count
+          BODY=$(perl -0pe 's/<!--.*?-->//gs' <<< "$BODY")
+          # an embedded image or video (Markdown, HTML, or a link to a picture/video file), or the one-line exemption
+          media='!\[[^]]*\]\([^)]+\)|<img[[:space:]]|<video[[:space:]]|https?://[^[:space:])]+\.(png|jpe?g|gif|webp|mp4|webm|mov)([?#][^[:space:])]*)?'
+          if grep -qiE "$media" <<< "$BODY"; then
+            echo "found before/after media in the description" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if grep -qiE '^[[:space:]>*_-]*no visible change[[:space:]*_]*:[[:space:]]*[^[:space:]].{5,}' <<< "$BODY"; then
+            echo "the description says there's no visible change, and why" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "::error::This pull request changes code but its description has no before/after images or video, and no 'No visible change: <why>' line. Add the comparison (CONTRIBUTING.md, \"Show what changed\": BEFORE / AFTER captions, hosted in the wiki repository's images/<issue>/ and embedded here), or, if nothing a player can see or feel changes, a line 'No visible change: <why>'. Editing the description re-runs this check."
+          exit 1

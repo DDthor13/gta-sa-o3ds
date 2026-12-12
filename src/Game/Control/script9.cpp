@@ -737,11 +737,13 @@ Int8 CRunningScript::ProcessCommands1600To1699(Int32 CurrCommand)
         const int iSequenceTaskID = CTheScripts::GetActualScriptThingIndex(ScriptParams[0], SCRIPT_THING_SEQUENCE_TASK);
         const int iRepeatMode = ScriptParams[1];
 
-        // original bug (unconfirmed): checks the script's sequence but sets the repeat mode of the one open for
-        // adding tasks (ms_iActiveSequence)
+        // A fix of PC's own (#4427, fixA): PC checked the script's sequence but set the repeat mode of the one open
+        // for adding tasks (ms_iActiveSequence). That's the same sequence while it's open, where every call in
+        // main.scm is, but after CLOSE_SEQUENCE_TASK (ms_iActiveSequence -1) it wrote ms_taskSequence[-1], before the
+        // array, and the script's sequence didn't repeat. The script's sequence is set now
         if ((iSequenceTaskID >= 0) && (iSequenceTaskID < CTaskSequences::MAX_NUM_SEQUENCE_TASKS))
         {
-            CTaskSequences::ms_taskSequence[CTaskSequences::ms_iActiveSequence].SetRepeatMode(iRepeatMode);
+            CTaskSequences::ms_taskSequence[iSequenceTaskID].SetRepeatMode(iRepeatMode);
         }
     }
         return 0;

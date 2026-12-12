@@ -659,6 +659,11 @@ Int8 CRunningScript::ProcessCommands1200To1299(Int32 CurrCommand)
         pPed->m_nPedFlags.bAllowMedicsToReviveMe = false;
         pPed->GetPedIntelligence()->AddTaskDefault(
             new CTaskSimpleStandStill(StandStillTime, true, false, StandStillBlendDelta), false);
+        // A fix of PC's own (#4427, msanA): PC cleared the space around TempCoors without setting it here, so around
+        // whatever an earlier command of this function's stack frame left there (or stack garbage): cars and objects
+        // were moved off some other spot, and the swat ped's own spot under the rope wasn't cleared. Android sets it
+        // to the ped's place first, as the other CREATE_ commands do
+        TempCoors = pPed->GetPosition();
         CTheScripts::ClearSpaceForMissionEntity(TempCoors, pPed);
         if (IsThisAMissionScript)
             pPed->m_nFlags.bIsStaticWaitingForCollision = true;
@@ -971,7 +976,7 @@ Int8 CRunningScript::ProcessCommands1300To1399(Int32 CurrCommand)
         // difference counts too (TimeOfLastShotFired can be ahead, FireFixedMachineGuns' reload); PC's own test still
         // holds for a vehicle's 0
         if (CTimer::GetTimeInMilliseconds() > pVehicle->TimeOfLastShotFired + 150 ||
-            (Int32)(CTimer::GetTimeInMilliseconds() - (pVehicle->TimeOfLastShotFired + 150)) > 0)
+            CTimer::HasPassed(pVehicle->TimeOfLastShotFired + 150))
         {
             CWeapon tempWeapon(WEAPONTYPE_MINIGUN, 5000);
             CVector vecFirePos = CAutomobile::vecHunterGunPos;

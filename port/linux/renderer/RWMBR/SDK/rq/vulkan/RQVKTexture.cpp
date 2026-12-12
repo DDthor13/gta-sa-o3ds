@@ -418,7 +418,7 @@ void VKTexture::Select(unsigned int slot)
     renderQueue->ApplyQueued();
 }
 
-RQTexture *RQTexture::Create(RQTextureFormat f, unsigned int w, unsigned int h, bool mips)
+RQTexture *RQTexture::RQ_BACKEND_MEMBER(Create)(RQTextureFormat f, unsigned int w, unsigned int h, bool mips)
 {
     VKTexture *ret = new VKTexture(f, w, h, mips);
     renderQueue->QueueCommand(rqInitTexture);
@@ -430,7 +430,7 @@ RQTexture *RQTexture::Create(RQTextureFormat f, unsigned int w, unsigned int h, 
     return ret;
 }
 
-void RQTexture::Delete(RQTexture *toDelete)
+void RQTexture::RQ_BACKEND_MEMBER(Delete)(RQTexture *toDelete)
 {
     for (unsigned int i = 0; i < 4; i++)
     {
@@ -445,7 +445,7 @@ void RQTexture::Delete(RQTexture *toDelete)
     renderQueue->ApplyQueued();
 }
 
-void RQTexture::CopyFromBackBuffer(RQTexture *toTexture, const int rect[8])
+void RQTexture::RQ_BACKEND_MEMBER(CopyFromBackBuffer)(RQTexture *toTexture, const int rect[8])
 {
     renderQueue->QueueCommand(rqTextureFromBackBuffer);
     {
@@ -456,7 +456,7 @@ void RQTexture::CopyFromBackBuffer(RQTexture *toTexture, const int rect[8])
     renderQueue->ApplyQueued();
 }
 
-RQRenderTarget *RQRenderTarget::Create(unsigned int width, unsigned int height, RQTargetColorType colorType,
+RQRenderTarget *RQRenderTarget::RQ_BACKEND_MEMBER(Create)(unsigned int width, unsigned int height, RQTargetColorType colorType,
                                        RQTargetDepthType depthType)
 {
     VKRenderTarget *ret = new VKRenderTarget(width, height, colorType, depthType);
@@ -469,7 +469,7 @@ RQRenderTarget *RQRenderTarget::Create(unsigned int width, unsigned int height, 
     return ret;
 }
 
-RQRenderTarget *RQRenderTarget::Create(unsigned int width, unsigned int height, RQTargetColorType colorType,
+RQRenderTarget *RQRenderTarget::RQ_BACKEND_MEMBER(Create)(unsigned int width, unsigned int height, RQTargetColorType colorType,
                                        RQRenderTarget *sharedDepth)
 {
     VKRenderTarget *ret = new VKRenderTarget(width, height, colorType, (VKRenderTarget *)sharedDepth);
@@ -482,7 +482,7 @@ RQRenderTarget *RQRenderTarget::Create(unsigned int width, unsigned int height, 
     return ret;
 }
 
-void RQRenderTarget::Select(RQRenderTarget *toSelect, bool force)
+void RQRenderTarget::RQ_BACKEND_MEMBER(Select)(RQRenderTarget *toSelect, bool force)
 {
     if (selected != toSelect || force)
     {
@@ -503,7 +503,7 @@ void RQRenderTarget::Select(RQRenderTarget *toSelect, bool force)
     }
 }
 
-void RQRenderTarget::Delete(RQRenderTarget *toDelete)
+void RQRenderTarget::RQ_BACKEND_MEMBER(Delete)(RQRenderTarget *toDelete)
 {
     if (selected == toDelete)
     {
@@ -617,31 +617,64 @@ void RQ_Command_rqTextureMip(char *&qData)
     vkCmdCopyBufferToImage(vk::Cmd(), slice.buffer, tex->image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
 }
 
+// the live render targets, whose colour images Smooth Gradients' change makes again (#5614, vk::TargetsSetFormat)
+static std::vector<VKRenderTarget *> liveTargets;
+
+// the target's colour image in the targets' format (vk::ColourFormat: R16G16B16A16_UNORM with Smooth Gradients' 16-bit
+// targets, unorm, which clamps as PC's 8-bit ones do; else R8G8B8A8_UNORM), cleared to transparent black
+static void MakeTargetColour(VKRenderTarget *target)
+{
+    VKTexture *texture = target->Texture();
+    // GL_RGB's texture (RQES2Texture.cpp's 565 target) samples an alpha of 1
+    VkComponentMapping swizzle = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
+                                  VK_COMPONENT_SWIZZLE_IDENTITY,
+                                  target->GetColorType() == TCT_RGB_565 ? VK_COMPONENT_SWIZZLE_ONE
+                                                                        : VK_COMPONENT_SWIZZLE_IDENTITY};
+    vk::CreateImage(texture->image, texture->GetWidth(), texture->GetHeight(), 1, vk::ColourFormat(),
+                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                    VK_IMAGE_ASPECT_COLOR_BIT, &swizzle);
+    vk::EndRendering();
+    vk::Transition(texture->image, VK_IMAGE_LAYOUT_GENERAL);
+    VkClearColorValue clear = {{0.0f, 0.0f, 0.0f, 0.0f}};
+    VkImageSubresourceRange range = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdClearColorImage(vk::Cmd(), texture->image.image, VK_IMAGE_LAYOUT_GENERAL, &clear, 1, &range);
+}
+
+void vk::TargetsSetFormat(VkFormat format)
+{
+    for (size_t i = 0; i < liveTargets.size(); i++)
+    {
+        VKTexture *texture = liveTargets[i]->Texture();
+        if (texture->image.format == format)
+            continue;
+        if (liveTargets[i] == vk::currentTarget)
+            vk::EndRendering();
+        vk::DestroyImage(texture->image);
+        MakeTargetColour(liveTargets[i]);
+    }
+    // the clears before the targets are drawn to or sampled
+    vk::Barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                    VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+}
+
 void RQ_Command_rqTargetCreate(char *&qData)
 {
     VKRenderTarget *target = RQ_PopFromQueue<VKRenderTarget *>(qData);
     VKTexture *texture = target->Texture();
     const unsigned int width = texture->GetWidth();
     const unsigned int height = texture->GetHeight();
-    // GL_RGB's texture (RQES2Texture.cpp's 565 target) samples an alpha of 1
-    VkComponentMapping swizzle = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
-                                  VK_COMPONENT_SWIZZLE_IDENTITY,
-                                  target->GetColorType() == TCT_RGB_565 ? VK_COMPONENT_SWIZZLE_ONE
-                                                                        : VK_COMPONENT_SWIZZLE_IDENTITY};
-    vk::CreateImage(texture->image, width, height, 1, VK_FORMAT_R8G8B8A8_UNORM,
-                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                    VK_IMAGE_ASPECT_COLOR_BIT, &swizzle);
+    MakeTargetColour(target);
+    liveTargets.push_back(target);
     if (!target->GetSharedDepth() && target->GetDepthType() != TDT_None)
         // cleared below by vkCmdClearDepthStencilImage, a transfer: VK_IMAGE_USAGE_TRANSFER_DST_BIT (#4719)
         vk::CreateImage(target->depth, width, height, 1, vk::depthFormat,
                         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                         VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
     vk::EndRendering();
-    vk::Transition(texture->image, VK_IMAGE_LAYOUT_GENERAL);
-    VkClearColorValue clear = {{0.0f, 0.0f, 0.0f, 0.0f}};
-    VkImageSubresourceRange range = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    vkCmdClearColorImage(vk::Cmd(), texture->image.image, VK_IMAGE_LAYOUT_GENERAL, &clear, 1, &range);
     if (target->depth.image)
     {
         vk::Transition(target->depth, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -678,6 +711,12 @@ void RQ_Command_rqTargetSelect(char *&qData)
 void RQ_Command_rqTargetDelete(char *&qData)
 {
     VKRenderTarget *target = RQ_PopFromQueue<VKRenderTarget *>(qData);
+    for (size_t i = 0; i < liveTargets.size(); i++)
+        if (liveTargets[i] == target)
+        {
+            liveTargets.erase(liveTargets.begin() + i);
+            break;
+        }
     if (target == vk::currentTarget)
     {
         vk::EndRendering();

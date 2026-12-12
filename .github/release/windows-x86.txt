@@ -1,12 +1,17 @@
 gtasa-pc for Windows, 32-bit (sa_modern's MSVC build)
 =====================================================
 
-No game files are included but the scripts (data/script, below). You need your own copy of Grand
-Theft Auto: San Andreas 1.0 for PC.
+No game files are included but the scripts and the text data files (below). You need your own copy
+of Grand Theft Auto: San Andreas 1.0 for PC.
 
 The game's scripts with fixes are in data/script (main.scm and script.img, compiled from source; the
 release notes list the fixes). Copying this folder into the game's replaces the game's own two: keep
 a copy of yours first (data/script/README.txt).
+
+The game's text data files with fixes are in data/, models/effects.fxp, stream.ini and audio/CONFIG
+(the .dat, .ide and .ipl files, handling.cfg and the rest, each the 1.0 file but for the fixes the
+release notes list): copying them replaces the game's own, so keep a copy of yours first
+(data/README-data-files.txt).
 
 Install: copy everything here (gta_sa.exe, gta_sa.pdb and the DLLs) into your game's folder. Keep a
 copy of your own gta_sa.exe first: this one replaces it. Windows 10 or later (32-bit or 64-bit).
@@ -18,16 +23,54 @@ The DLLs next to it are what it loads that Windows hasn't got:
   reverb on any sound card.
 - avformat, avcodec, avutil and swresample: FFmpeg 6.0 (an LGPL build from BtbN's scripts for 32-bit
   Windows, licences/), for the user tracks (.mp3, .wma, .ogg, .aac, .m4a).
+- SDL2.dll: SDL 2.32.10 (zlib licence, licences/), for the pads.
 
 The renderer is chosen in the device selection dialog at every start: Direct3D 9 (PC's), OpenGL or
 Vulkan (the Linux port's renderer). It has the fixes of PC's own bugs and the ports' changes. Saves move
 between this, the 64-bit exe and PC's. It's built by MSVC (Visual Studio's compiler, with the Windows
 SDK); it isn't the byte-matching exe.
 
-Languages: English and Spanish come with the US release (text/american.gxt and spanish.gxt). For
-French, German and Italian, copy french.gxt, german.gxt and italian.gxt from a European copy's text
-folder into your game's text folder: Options > Language then lists every language whose file is
-there, and the Windows user language picks its language at the first start when its file is there (else English).
+Pads: any pad SDL knows (Xbox, DualShock 4, DualSense, Switch Pro and the others in SDL's database)
+plays in the PlayStation 2 layout PC's controls are written for, with each trigger a button of its
+own, the right stick, Start opening the pause menu, plugging in or out while the game runs, up to
+two pads, and the pad shaking where the game shakes it (Options > Controller Setup > Vibration turns
+it off; kept in the registry as Vibration=0). A pad SDL doesn't know can be described in a
+gamecontrollerdb.txt (SDL's format, its platform:Windows lines) in the GTA San Andreas User Files
+folder. The keyboard and mouse are PC's. Without SDL2.dll the game reads pads as PC did (DirectInput).
+
+Display Setup > Advanced has a Vertical Sync row, on by default (the picture never tears). Off shows
+each frame as soon as it's drawn, for the least input latency, and may tear. It applies at once on
+every renderer and is kept in the registry (HKCU\Software\Rockstar North Ltd\GTA:San Andreas,
+AllowTearing=1 is off).
+
+Smooth Gradients (Display Setup > Advanced; on by default; off is PC's own picture): on, the frame is
+kept at 16 bits a colour until it's shown, and dithered by up to one level as it goes to the screen,
+which smooths the bands PC's colour filter leaves in the sky, fog, dark scenes and skin. It applies
+at once on every renderer and is kept in the registry (SmoothGradients=0 is off).
+
+Discord Rich Presence: with the Discord app running, your Discord profile shows the mission you're
+on (or free roam, the main menu or paused), where you are (e.g. "Ganton, Los Santos", in the game's
+language) and the time played. It's on by default; Display Setup > Advanced > Discord Presence turns
+it off at once, kept in the registry (DiscordPresence=0 is off). Without Discord it does nothing.
+
+Troubleshooting: a renderer that stops the game while it starts (a crash in its driver) is noticed at
+the next start: a message says so, and that start opens with Direct3D 9, so the device selection
+appears with Direct3D 9 chosen and the crash noted; OK starts the game. GTASA_RENDERER=d3d9, opengl
+or vulkan in the environment picks the renderer for one start in the place of the saved one. If
+Direct3D 9 is what stops, or the dialog never appears, forget the saved renderer from a command
+prompt (the game then starts with Direct3D 9):
+  reg delete "HKCU\Software\Rockstar North Ltd\GTA:San Andreas" /v Renderer /f
+  reg delete "HKCU\Software\Rockstar North Ltd\GTA:San Andreas" /v RendererStarting /f
+
+If the game crashes, it writes crash-<date>-<time>.txt and crash-<date>-<time>.dmp in its user folder
+(Documents\GTA San Andreas User Files), and the next start says so once, with a button that opens the
+folder: attach both to a "Crash report" issue at
+https://github.com/Almamu/sa_modern/issues/new/choose. Keep gta_sa.pdb next to gta_sa.exe so that the
+report names the game's functions.
+
+Languages: the archive's text folder has all five of PC's (american, french, german, italian and
+spanish .gxt, built from sa_data_files with their fixes and new texts; see data/README-data-files.txt):
+copy it over your game's, and Options > Language then lists every language whose file is there, and the Windows user language picks its language at the first start when its file is there (else English).
 The game asks for movies/GTAtitlesGER.mpg on a French or German Windows: it plays it when
 it's there (from a European copy), else the US GTAtitles.mpg.
 

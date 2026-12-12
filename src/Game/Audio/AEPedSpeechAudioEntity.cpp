@@ -209,7 +209,7 @@ Int16 CAEPedSpeechAudioEntity::AddSayEvent(tAudioEvent AudioEvent, Int16 GlobalS
         // next time overflowing past the wrap let a line repeat at once. The signed difference is PC's answer for
         // these gaps of seconds to minutes; 0 (a pain context's reset) is still "now"
         UInt32 NextPlayTime = GetNextPlayTime(GlobalSpeechContext);
-        if (NextPlayTime != 0 && (Int32)(CTimer::GetTimeInMilliseconds() - NextPlayTime) < 0)
+        if (NextPlayTime != 0 && !CTimer::HasReached(NextPlayTime))
             return -1;
 
         FreeSlot = PED_SPEECH_PLAYER_SLOT;
@@ -345,7 +345,7 @@ void CAEPedSpeechAudioEntity::Service()
         {
             // PC: `start <= now` (#4427, wrapA): a start past the clock's 2^32 wrap came out small and the line played
             // at once, without its delay; the signed difference is PC's answer for these delays of a few seconds
-            if ((Int32)(CTimer::GetTimeInMilliseconds() - s_PedSpeechSlots[i].GetStartPlaybackTime()) >= 0)
+            if (CTimer::HasReached(s_PedSpeechSlots[i].GetStartPlaybackTime()))
             {
                 if (s_PedSpeechSlots[i].GetAudioEntity())
                     s_PedSpeechSlots[i].GetAudioEntity()->PlayLoadedSound();
@@ -724,14 +724,8 @@ Int16 CAEPedSpeechAudioEntity::GetVoice(char *pString, Int16 AudioPedType)
             if (!strcmp(pString, gGenSpeechVoiceLookup[i]))
                 return i;
         }
-        // Fix from SilentPatch (MIT, by Silent): peds.ide and this table spell two voices differently, so the models
-        // had none and never spoke: BMYPIMP's VOICE_GEN_BMYPI is VOICE_GEN_BYMPI here (the model's name has BMY), and
-        // WMYSGRD's VOICE_GEN_WMYSGRAD is VOICE_GEN_WMYSGRD here (as its sound bank, SPC_GA_WMYSGRD). Either spelling
-        // finds the voice
-        if (!strcmp(pString, "VOICE_GEN_BMYPI"))
-            return VOICE_GEN_BYMPI;
-        if (!strcmp(pString, "VOICE_GEN_WMYSGRAD"))
-            return VOICE_GEN_WMYSGRD;
+        // peds.ide's misspelt voices (WMYSGRD's VOICE_GEN_WMYSGRAD, BMYPIMP's VOICE_GEN_BMYPI) are fixed in the file
+        // (sa_data_files, which every release ships, #5544); they were also looked up here (from SilentPatch) until then
         return -1;
     case PED_TYPE_EMG:
         for (int i = 0; i < VOICE_EMG_END; i++)
@@ -1755,7 +1749,7 @@ Int16 CAEPedSpeechAudioEntity::GetCurrentCJMood()
     // up to 49.7 days), and one overflowing past it ended at once. The time left is now the signed difference, PC's
     // answer for any override under 24.8 days, and an ended override is cleared (PC's 0), so an old end can't come
     // back however long ago it was
-    if (s_nCJMoodOverrideTime != 0 && (Int32)(s_nCJMoodOverrideTime - nCurrentTime) <= 0)
+    if (s_nCJMoodOverrideTime != 0 && CTimer::GetTimeDifference(s_nCJMoodOverrideTime, nCurrentTime) <= 0)
         s_nCJMoodOverrideTime = 0;
     if (s_nCJMoodOverrideTime != 0)
     {
@@ -2217,7 +2211,7 @@ Int16 CAEPedSpeechAudioEntity::CanWePlayGlobalSpeechContext(Int16 GlobalSpeechCo
 
     // PC: `now < next` (#4427, wrapA, as in AddSayEvent)
     UInt32 NextPlayTime = GetNextPlayTime(GlobalSpeechContext);
-    if (NextPlayTime != 0 && (Int32)(CTimer::GetTimeInMilliseconds() - NextPlayTime) < 0)
+    if (NextPlayTime != 0 && !CTimer::HasReached(NextPlayTime))
         return -1;
 
     return FreeSlot;

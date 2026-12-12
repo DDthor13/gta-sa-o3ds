@@ -9,6 +9,8 @@
 #include "../../../../OSWrapper/OS_BASE/OS/OSSystem.h"
 #include "../../../../glue/renderer_glue.h"
 
+extern "C" int PortSmoothGradients(void);  // Frontend_PC.cpp's: Display Setup > Advanced's Smooth Gradients row
+
 // defined in Code/Core/Main.cpp
 extern "C" int skipFrame;
 
@@ -186,6 +188,8 @@ RwBool _rwOpenGLRasterShowRaster(void *raster, void *dev, RwInt32 in)
         // PC: the swap waits for the refresh as the flip asks (#4654), or presents to a mailbox (GTA_FIXES'
         // PORT_RASTERFLIPMAILBOX, platform.h); Android's ignored the flags
         PortRendererSetSwapFlags(in);
+        // Display Setup > Advanced's Smooth Gradients (#5614): the backend takes it at this swap
+        PortRendererSetSmoothGradients(PortSmoothGradients() != 0);
         renderQueue->QueueCommand(rqSwapBuffers);
         renderQueue->ApplyQueued();
     }

@@ -66,7 +66,9 @@ CPedAttractor::CPedAttractor(C2dEffect *pEffect, CEntity *pEntity, const int iMo
         CPedAttractorManager::ComputeEffectQueueDir(pEffect, m, m_vQueueDir);
         CPedAttractorManager::ComputeEffectUseDir(pEffect, m, m_vUseDir);
 
-        sprintf(m_scriptName, m_pEffect->attr.q.m_scriptName);
+        // PC used the effect's script name (a model's 2dfx data) as sprintf's format: a '%' in a modded name read
+        // arguments that aren't there. A name without one is copied the same
+        strcpy(m_scriptName, m_pEffect->attr.q.m_scriptName);
     }
 }
 

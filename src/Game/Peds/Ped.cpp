@@ -1137,10 +1137,10 @@ bool CPed::CanUseTorsoWhenLooking()
 // A fix of PC's own (#4427, wrapA): PC tests `m_nLookTimer < now` here, in the overload below and (as `now >
 // m_nLookTimer`) in SetLookTimer, so once the game clock (saved with the game) wrapped to 0 after 2^32 ms (49.7 days) a
 // timer from before the wrap stayed ahead of it and the ped, the player too, didn't start a normal look for 49.7 days.
-// CTimer::HasPassed takes the clock's signed difference
+// CTimer::HasPassedOrUnset takes the clock's signed difference
 void CPed::SetLookFlag(float fLookHeading, bool isPersistant, bool bOverride)
 {
-    if (CTimer::HasPassed(m_nLookTimer) || bOverride)
+    if (CTimer::HasPassedOrUnset(m_nLookTimer) || bOverride)
     {
         m_nPedFlags.bIsLooking = true;
         m_nPedFlags.bIsRestoringLook = false;
@@ -1156,7 +1156,7 @@ void CPed::SetLookFlag(float fLookHeading, bool isPersistant, bool bOverride)
 
 void CPed::SetLookFlag(CEntity *pLookEntity, bool bIsPersistant, bool bOverride)
 {
-    if (CTimer::HasPassed(m_nLookTimer) || bOverride)  // PC: m_nLookTimer < now (#4427)
+    if (CTimer::HasPassedOrUnset(m_nLookTimer) || bOverride)  // PC: m_nLookTimer < now (#4427)
     {
         m_nPedFlags.bIsLooking = true;
         m_nPedFlags.bIsRestoringLook = false;
@@ -1916,12 +1916,10 @@ void CPed::ProcessControl()
         // 48 permanent shadows' slots past 60 fps (each new one then took the oldest pool's or footprint's). Here the
         // countdown steps once every 40 ms of the game clock and a pool comes once every 160 ms, PC's frame at its
         // 25 fps and four of them, so a wound bleeds 8 s with 6 pools a second at every rate; at 25 fps nothing changes
-        if (BleedingFrames && CTimer::GetTimeInMilliseconds() / PED_BLEED_FRAME_MS !=
-                                  CTimer::GetPreviousTimeInMilliseconds() / PED_BLEED_FRAME_MS)
+        if (BleedingFrames && CTimer::IsNewStep(PED_BLEED_FRAME_MS))
             BleedingFrames--;
 
-        if (CTimer::GetTimeInMilliseconds() / PED_BLEED_POOL_MS !=
-                CTimer::GetPreviousTimeInMilliseconds() / PED_BLEED_POOL_MS &&
+        if (CTimer::IsNewStep(PED_BLEED_POOL_MS) &&
             (GetPosition() - TheCamera.GetPosition()).MagnitudeSqr() < PED_BLEED_DRAW_DIST_SQR)
         {
             CVector vecTemp;
@@ -1951,8 +1949,7 @@ void CPed::ProcessControl()
     // A fix of PC's own frame-rate dependence (#4956, GTA_FIXES: the wiki's Fixes page): a drugged ped's chat comes
     // once in 16384 40 ms steps of the game clock (PC's 25 fps frame), not 16384 frames: every 11 minutes at every
     // frame rate, where PC's came every 55 s at 300 fps
-    if (CTimer::GetTimeInMilliseconds() / SPEECH_FRAME_MS !=
-            CTimer::GetPreviousTimeInMilliseconds() / SPEECH_FRAME_MS &&
+    if (CTimer::IsNewStep(SPEECH_FRAME_MS) &&
         ((CTimer::GetTimeInMilliseconds() / SPEECH_FRAME_MS + RandomSeed) % PED_DRUGGED_CHAT_PERIOD) == 0)
     {
         if (m_nPedFlags.bDruggedUp)
@@ -2254,8 +2251,16 @@ int32 CPed::ProcessEntityCollision(CEntity *pEntity, CColPoint *aColPoints)
                     GetPedIntelligence()->AddEvent(event, false);
                 }
             }
+            // A fix of PC's own frame-rate dependence (#4956: the wiki's Fixes page). A landing with the fall anim on
+            // costs 15 (5 health for CJ) here, once: the ped is standing from then on, so the next frame isn't a
+            // landing. But CTaskSimpleClimb clears his standing every frame, so when CJ grabs an edge out of a fall
+            // (dropping off a roof onto a wall or a lower roof, as round Grove Street's houses) every frame he touches
+            // the ground while the fall anim blends out (about a quarter of a second) was a landing, at a downward
+            // speed of only two frames of gravity (0.016 a time step). At 25 to 60 fps that never happened; at 144 fps
+            // it took up to 75 health, and from 300 fps 300 to 1,000, so CJ died climbing. A ped held by a climb isn't
+            // landing, so it doesn't count here; the landing after the climb (a vault's drop) still does
             else if (!GetWasStanding() && pAnim && vecLandSpeed.z < -0.016f * CTimer::GetTimeStep() &&
-                     m_pMyVehicle != pEntity)
+                     m_pMyVehicle != pEntity && GetPedIntelligence()->GetTaskClimb() == NULL)
             {
                 CEventDamage event(pEntity, CTimer::GetTimeInMilliseconds(), WEAPONTYPE_FALL, PED_SPHERE_CHEST, 2,
                                    false, false);
@@ -2588,8 +2593,7 @@ void CPed::PlayFootSteps()
     // 25 and 30 fps, 6 over 10 m at 60, 4 over 6 m at 140, 3 over 4 m at 300 and 1 uncapped. Here the extra one comes
     // off once every 40 ms of the game clock, PC's frame at its 25 fps, so the trail is 25 fps's at every rate
     if (m_nPedFlags.bDoBloodyFootprints && m_nTimeOfDeath > 0 && m_nTimeOfDeath < 300 &&
-        CTimer::GetTimeInMilliseconds() / PED_BLOODY_FOOTPRINT_FRAME_MS !=
-            CTimer::GetPreviousTimeInMilliseconds() / PED_BLOODY_FOOTPRINT_FRAME_MS)
+        CTimer::IsNewStep(PED_BLOODY_FOOTPRINT_FRAME_MS))
     {
         if (--m_nTimeOfDeath == 0)
             m_nPedFlags.bDoBloodyFootprints = false;
@@ -3989,7 +3993,8 @@ void CPed::PreRenderAfterTest()
 
                 // A fix of PC's own frame-rate dependence (#4956): a ped standing in water splashes at the head and
                 // upper arms once a frame in PC, as often as at 25 fps here
-                for (int32 splashes = FxParticlesThisFrame(PED_WATER_SPLASHES_PER_FRAME, this); splashes > 0; splashes--)
+                for (int32 splashes = FxParticlesThisFrame(PED_WATER_SPLASHES_PER_FRAME, RandomSeed); splashes > 0;
+                     splashes--)
                 for (int32 i = 0; i < numSpheres; i++)
                 {
                     CColSphere *sphere = &pColData->m_pSphereArray[i];
@@ -4023,7 +4028,7 @@ void CPed::PreRenderAfterTest()
 
     // A fix of PC's own frame-rate dependence (#4956): a wet player's drips, one a frame in PC, 25 a second here
     if (GetPlayerData() && GetPlayerData()->m_wetness > 0 && GetPlayerData()->m_waterCoverPerc < 30 &&
-        FxParticlesThisFrame(PED_WATER_SPLASHES_PER_FRAME, this) > 0)
+        FxParticlesThisFrame(PED_WATER_SPLASHES_PER_FRAME, RandomSeed) > 0)
     {
         FxPrtMult_c fxMultsDrip(1.0f, 1.0f, 1.0f, 0.2f, 0.15f, 0.0f, 0.1f);
 
@@ -4297,7 +4302,7 @@ void CPed::SetLook(CEntity *pLookEntity)
 
 void CPed::SetLookTimer(uint32 nTime)
 {
-    if (CTimer::HasPassed(m_nLookTimer))  // PC: now > m_nLookTimer (#4427, SetLookFlag's note)
+    if (CTimer::HasPassedOrUnset(m_nLookTimer))  // PC: now > m_nLookTimer (#4427, SetLookFlag's note)
         m_nLookTimer = CTimer::GetTimeInMilliseconds() + nTime;
 }
 

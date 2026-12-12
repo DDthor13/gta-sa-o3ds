@@ -1,0 +1,223 @@
+# The names both renderer sets of the Windows exes define (PC's D3D9 driver and RWMBR's, #4688): tools/windowsrender.py
+# writes port/windows/renderer's render_set_names.h and the dispatcher (render_sets_x86.asm, render_sets_x64.asm) from it.
+# `rename NAME`: a name made each set's own (d3d9_NAME, mbr_NAME): a C name, a C++ free function, a class (all its
+# members), a member (CClouds' RenderHorizon). `function X86 X64`: a function both define that the rest of the exe
+# calls, dispatched, its symbol in the x86 and the x64 objects. A rename with no function is data (each set's own).
+# The link checks the list: a name both define that isn't here is a duplicate, a function here that a set lacks is
+# unresolved.
+rename _rpD3D9LightPluginAttach
+rename _rpD3D9VertexShaderCacheOpen
+rename _rpD3D9VertexShaderCachePurge
+rename _rpGeometryNativeRead
+rename _rpGeometryNativeSize
+rename _rpGeometryNativeWrite
+rename _rpMatFXPipelineAtomicSetup
+rename _rpMatFXPipelinesCreate
+rename _rpMatFXPipelinesDestroy
+rename _rpMatFXPipelineWorldSectorSetup
+rename _rpMatFXSetupBumpMapTexture
+rename _rpMatFXSetupDualRenderState
+rename _rpSkinD3D9CreatePlainPipe
+rename _rpSkinDeinitialize
+rename _rpSkinGeometryNativeRead
+rename _rpSkinGeometryNativeSize
+rename _rpSkinGeometryNativeWrite
+rename _rpSkinInitialize
+rename _rpSkinPipelinesDestroy
+rename _rpWorldSectorNativeRead
+rename _rpWorldSectorNativeSize
+rename _rpWorldSectorNativeWrite
+rename _rwD3D9DeviceGetRestoreCallback
+rename _rwD3D9DeviceSetRestoreCallback
+rename _rwD3D9Im3DRenderClose
+rename _rwD3D9Im3DRenderOpen
+rename _rwD3D9LightsClose
+rename _rwD3D9LightsOpen
+rename _rwDeviceGetHandle
+rename _rwDeviceRegisterPlugin
+rename CCustomBuildingDNPipeline
+rename CCustomBuildingPipeline
+rename CCustomCarEnvMapPipeline
+rename CopyCustomEnvMapPipeMaterialDataDiskToMem
+rename CopyCustomEnvMapPipeMaterialDataMemToDisk
+rename D3DPoolsClear
+rename D3DPoolsInitialise
+rename D3DPoolsReleaseIndexBuffers
+rename D3DPoolsReleaseTextures
+rename D3DPoolsSetEnabled
+rename D3DPoolsShutdown
+rename dgGGlobals
+rename GetExtraColorPtr
+rename nvc
+rename nvcClump
+rename RenderHorizon
+rename RpAnisotGetMaxSupportedMaxAnisotropy
+rename RpAnisotPluginAttach
+rename RpAnisotTextureGetMaxAnisotropy
+rename RpAnisotTextureSetMaxAnisotropy
+rename RwD3D9ChangeMultiSamplingLevels
+rename RwD3D9ChangeVideoMode
+rename RwD3D9DeviceSupportsDXTTexture
+rename RwD3D9EngineGetMaxMultiSamplingLevels
+rename RwD3D9EngineSetMultiSamplingLevels
+rename RwD3D9EngineSetRefreshRate
+rename RwD3D9GetCurrentD3DDevice
+rename RwD3D9SetRenderState
+rename RwD3D9SetStencilClear
+rename RxNodeDefinitionGetD3D9AtomicAllInOne
+rename RxNodeDefinitionGetD3D9ImmInstance
+rename RxNodeDefinitionGetD3D9SubmitNoLight
+rename RxNodeDefinitionGetD3D9WorldSectorAllInOne
+rename UpdateAtomicPrelitColours
+rename UpdateDNWorkingIndex
+function ??0CCustomBuildingDNPipeline@@QAE@XZ ??0CCustomBuildingDNPipeline@@QEAA@XZ
+function ??0CCustomBuildingPipeline@@QAE@XZ ??0CCustomBuildingPipeline@@QEAA@XZ
+function ??0CCustomCarEnvMapPipeline@@QAE@XZ ??0CCustomCarEnvMapPipeline@@QEAA@XZ
+function ??1CCustomBuildingDNPipeline@@QAE@XZ ??1CCustomBuildingDNPipeline@@QEAA@XZ
+function ??1CCustomBuildingPipeline@@QAE@XZ ??1CCustomBuildingPipeline@@QEAA@XZ
+function ??1CCustomCarEnvMapPipeline@@QAE@XZ ??1CCustomCarEnvMapPipeline@@QEAA@XZ
+function __rpD3D9LightPluginAttach _rpD3D9LightPluginAttach
+function __rpD3D9VertexShaderCacheOpen _rpD3D9VertexShaderCacheOpen
+function __rpD3D9VertexShaderCachePurge _rpD3D9VertexShaderCachePurge
+function __rpGeometryNativeRead _rpGeometryNativeRead
+function __rpGeometryNativeSize _rpGeometryNativeSize
+function __rpGeometryNativeWrite _rpGeometryNativeWrite
+function __rpMatFXPipelineAtomicSetup _rpMatFXPipelineAtomicSetup
+function __rpMatFXPipelinesCreate _rpMatFXPipelinesCreate
+function __rpMatFXPipelinesDestroy _rpMatFXPipelinesDestroy
+function __rpMatFXPipelineWorldSectorSetup _rpMatFXPipelineWorldSectorSetup
+function __rpMatFXSetupBumpMapTexture _rpMatFXSetupBumpMapTexture
+function __rpMatFXSetupDualRenderState _rpMatFXSetupDualRenderState
+function __rpSkinD3D9CreatePlainPipe _rpSkinD3D9CreatePlainPipe
+function __rpSkinDeinitialize _rpSkinDeinitialize
+function __rpSkinGeometryNativeRead _rpSkinGeometryNativeRead
+function __rpSkinGeometryNativeSize _rpSkinGeometryNativeSize
+function __rpSkinGeometryNativeWrite _rpSkinGeometryNativeWrite
+function __rpSkinInitialize _rpSkinInitialize
+function __rpSkinPipelinesDestroy _rpSkinPipelinesDestroy
+function __rpWorldSectorNativeRead _rpWorldSectorNativeRead
+function __rpWorldSectorNativeSize _rpWorldSectorNativeSize
+function __rpWorldSectorNativeWrite _rpWorldSectorNativeWrite
+function __rwD3D9DeviceGetRestoreCallback _rwD3D9DeviceGetRestoreCallback
+function __rwD3D9DeviceSetRestoreCallback _rwD3D9DeviceSetRestoreCallback
+function __rwD3D9Im3DRenderClose _rwD3D9Im3DRenderClose
+function __rwD3D9Im3DRenderOpen _rwD3D9Im3DRenderOpen
+function __rwD3D9LightsClose _rwD3D9LightsClose
+function __rwD3D9LightsOpen _rwD3D9LightsOpen
+function __rwDeviceGetHandle _rwDeviceGetHandle
+function __rwDeviceRegisterPlugin _rwDeviceRegisterPlugin
+function ?AllocEnvMapPipeAtomicData@CCustomCarEnvMapPipeline@@SAPAUCustomEnvMapPipeAtomicData@@PAURpAtomic@@@Z ?AllocEnvMapPipeAtomicData@CCustomCarEnvMapPipeline@@SAPEAUCustomEnvMapPipeAtomicData@@PEAURpAtomic@@@Z
+function ?CopyCustomEnvMapPipeMaterialDataDiskToMem@@YAXPAUCustomEnvMapPipeMaterialDiskData@@PAUCustomEnvMapPipeMaterialData@@@Z ?CopyCustomEnvMapPipeMaterialDataDiskToMem@@YAXPEAUCustomEnvMapPipeMaterialDiskData@@PEAUCustomEnvMapPipeMaterialData@@@Z
+function ?CopyCustomEnvMapPipeMaterialDataMemToDisk@@YAXPAUCustomEnvMapPipeMaterialData@@PAUCustomEnvMapPipeMaterialDiskData@@@Z ?CopyCustomEnvMapPipeMaterialDataMemToDisk@@YAXPEAUCustomEnvMapPipeMaterialData@@PEAUCustomEnvMapPipeMaterialDiskData@@@Z
+function ?CreateCustomD3D9ObjPipe@CCustomCarEnvMapPipeline@@CAPAURxPipeline@@XZ ?CreateCustomD3D9ObjPipe@CCustomCarEnvMapPipeline@@CAPEAURxPipeline@@XZ
+function ?CreateCustomObjPipe@CCustomBuildingDNPipeline@@CAPAURxPipeline@@XZ ?CreateCustomObjPipe@CCustomBuildingDNPipeline@@CAPEAURxPipeline@@XZ
+function ?CreateCustomObjPipe@CCustomBuildingPipeline@@CAPAURxPipeline@@XZ ?CreateCustomObjPipe@CCustomBuildingPipeline@@CAPEAURxPipeline@@XZ
+function ?CreatePipe@CCustomBuildingDNPipeline@@SAHXZ ?CreatePipe@CCustomBuildingDNPipeline@@SAHXZ
+function ?CreatePipe@CCustomBuildingPipeline@@SAHXZ ?CreatePipe@CCustomBuildingPipeline@@SAHXZ
+function ?CreatePipe@CCustomCarEnvMapPipeline@@SAHXZ ?CreatePipe@CCustomCarEnvMapPipeline@@SAHXZ
+function ?CustomPipeAtomicSetup@CCustomBuildingDNPipeline@@SAPAURpAtomic@@PAU2@@Z ?CustomPipeAtomicSetup@CCustomBuildingDNPipeline@@SAPEAURpAtomic@@PEAU2@@Z
+function ?CustomPipeAtomicSetup@CCustomBuildingPipeline@@SAPAURpAtomic@@PAU2@@Z ?CustomPipeAtomicSetup@CCustomBuildingPipeline@@SAPEAURpAtomic@@PEAU2@@Z
+function ?CustomPipeAtomicSetup@CCustomCarEnvMapPipeline@@SAPAURpAtomic@@PAU2@@Z ?CustomPipeAtomicSetup@CCustomCarEnvMapPipeline@@SAPEAURpAtomic@@PEAU2@@Z
+function ?CustomPipeMaterialSetup@CCustomBuildingDNPipeline@@CAPAURpMaterial@@PAU2@PAX@Z ?CustomPipeMaterialSetup@CCustomBuildingDNPipeline@@CAPEAURpMaterial@@PEAU2@PEAX@Z
+function ?CustomPipeMaterialSetup@CCustomBuildingPipeline@@CAPAURpMaterial@@PAU2@PAX@Z ?CustomPipeMaterialSetup@CCustomBuildingPipeline@@CAPEAURpMaterial@@PEAU2@PEAX@Z
+function ?CustomPipeMaterialSetup@CCustomCarEnvMapPipeline@@CAPAURpMaterial@@PAU2@PAX@Z ?CustomPipeMaterialSetup@CCustomCarEnvMapPipeline@@CAPEAURpMaterial@@PEAU2@PEAX@Z
+function ?CustomPipeRenderCB@CCustomBuildingDNPipeline@@CAXPAURwResEntry@@PAXEI@Z ?CustomPipeRenderCB@CCustomBuildingDNPipeline@@CAXPEAURwResEntry@@PEAXEI@Z
+function ?CustomPipeRenderCB@CCustomBuildingPipeline@@CAXPAURwResEntry@@PAXEI@Z ?CustomPipeRenderCB@CCustomBuildingPipeline@@CAXPEAURwResEntry@@PEAXEI@Z
+function ?CustomPipeRenderCB@CCustomCarEnvMapPipeline@@CAXPAURwResEntry@@PAXEI@Z ?CustomPipeRenderCB@CCustomCarEnvMapPipeline@@CAXPEAURwResEntry@@PEAXEI@Z
+function ?D3DPoolsClear@@YAXXZ ?D3DPoolsClear@@YAXXZ
+function ?D3DPoolsInitialise@@YAXXZ ?D3DPoolsInitialise@@YAXXZ
+function ?D3DPoolsReleaseIndexBuffers@@YAXH@Z ?D3DPoolsReleaseIndexBuffers@@YAXH@Z
+function ?D3DPoolsReleaseTextures@@YAXH@Z ?D3DPoolsReleaseTextures@@YAXH@Z
+function ?D3DPoolsSetEnabled@@YAXH@Z ?D3DPoolsSetEnabled@@YAXH@Z
+function ?D3DPoolsShutdown@@YAXXZ ?D3DPoolsShutdown@@YAXXZ
+function ?DestroyPipe@CCustomBuildingDNPipeline@@SAXXZ ?DestroyPipe@CCustomBuildingDNPipeline@@SAXXZ
+function ?DestroyPipe@CCustomBuildingPipeline@@SAXXZ ?DestroyPipe@CCustomBuildingPipeline@@SAXXZ
+function ?DestroyPipe@CCustomCarEnvMapPipeline@@SAXXZ ?DestroyPipe@CCustomCarEnvMapPipeline@@SAXXZ
+function ?DuplicateCustomEnvMapPipeMaterialData@CCustomCarEnvMapPipeline@@SAPAUCustomEnvMapPipeMaterialData@@PAPAU2@@Z ?DuplicateCustomEnvMapPipeMaterialData@CCustomCarEnvMapPipeline@@SAPEAUCustomEnvMapPipeMaterialData@@PEAPEAU2@@Z
+function ?ExtraVertColourPluginAttach@CCustomBuildingDNPipeline@@SAHXZ ?ExtraVertColourPluginAttach@CCustomBuildingDNPipeline@@SAHXZ
+function ?GetExtraColorPtr@@YAPAURwRGBA@@PAURpGeometry@@@Z ?GetExtraColorPtr@@YAPEAURwRGBA@@PEAURpGeometry@@@Z
+function ?GetExtraVertColourPtr@CCustomBuildingDNPipeline@@SAPAEPAURpGeometry@@@Z ?GetExtraVertColourPtr@CCustomBuildingDNPipeline@@SAPEAEPEAURpGeometry@@@Z
+function ?GetFxEnvScaleX@CCustomBuildingDNPipeline@@SAMPAURpMaterial@@@Z ?GetFxEnvScaleX@CCustomBuildingDNPipeline@@SAMPEAURpMaterial@@@Z
+function ?GetFxEnvScaleX@CCustomBuildingPipeline@@SAMPAURpMaterial@@@Z ?GetFxEnvScaleX@CCustomBuildingPipeline@@SAMPEAURpMaterial@@@Z
+function ?GetFxEnvScaleX@CCustomCarEnvMapPipeline@@SAMPAURpMaterial@@@Z ?GetFxEnvScaleX@CCustomCarEnvMapPipeline@@SAMPEAURpMaterial@@@Z
+function ?GetFxEnvScaleY@CCustomBuildingDNPipeline@@SAMPAURpMaterial@@@Z ?GetFxEnvScaleY@CCustomBuildingDNPipeline@@SAMPEAURpMaterial@@@Z
+function ?GetFxEnvScaleY@CCustomBuildingPipeline@@SAMPAURpMaterial@@@Z ?GetFxEnvScaleY@CCustomBuildingPipeline@@SAMPEAURpMaterial@@@Z
+function ?GetFxEnvScaleY@CCustomCarEnvMapPipeline@@SAMPAURpMaterial@@@Z ?GetFxEnvScaleY@CCustomCarEnvMapPipeline@@SAMPEAURpMaterial@@@Z
+function ?GetFxEnvShininess@CCustomBuildingDNPipeline@@SAMPAURpMaterial@@@Z ?GetFxEnvShininess@CCustomBuildingDNPipeline@@SAMPEAURpMaterial@@@Z
+function ?GetFxEnvShininess@CCustomBuildingPipeline@@SAMPAURpMaterial@@@Z ?GetFxEnvShininess@CCustomBuildingPipeline@@SAMPEAURpMaterial@@@Z
+function ?GetFxEnvShininess@CCustomCarEnvMapPipeline@@SAMPAURpMaterial@@@Z ?GetFxEnvShininess@CCustomCarEnvMapPipeline@@SAMPEAURpMaterial@@@Z
+function ?GetFxEnvTexture@CCustomBuildingDNPipeline@@SAPAURwTexture@@PAURpMaterial@@@Z ?GetFxEnvTexture@CCustomBuildingDNPipeline@@SAPEAURwTexture@@PEAURpMaterial@@@Z
+function ?GetFxEnvTexture@CCustomBuildingPipeline@@SAPAURwTexture@@PAURpMaterial@@@Z ?GetFxEnvTexture@CCustomBuildingPipeline@@SAPEAURwTexture@@PEAURpMaterial@@@Z
+function ?GetFxEnvTexture@CCustomCarEnvMapPipeline@@SAPAURwTexture@@PAURpMaterial@@@Z ?GetFxEnvTexture@CCustomCarEnvMapPipeline@@SAPEAURwTexture@@PEAURpMaterial@@@Z
+function ?GetFxEnvTransSclX@CCustomBuildingDNPipeline@@SAMPAURpMaterial@@@Z ?GetFxEnvTransSclX@CCustomBuildingDNPipeline@@SAMPEAURpMaterial@@@Z
+function ?GetFxEnvTransSclX@CCustomBuildingPipeline@@SAMPAURpMaterial@@@Z ?GetFxEnvTransSclX@CCustomBuildingPipeline@@SAMPEAURpMaterial@@@Z
+function ?GetFxEnvTransSclX@CCustomCarEnvMapPipeline@@SAMPAURpMaterial@@@Z ?GetFxEnvTransSclX@CCustomCarEnvMapPipeline@@SAMPEAURpMaterial@@@Z
+function ?GetFxEnvTransSclY@CCustomBuildingDNPipeline@@SAMPAURpMaterial@@@Z ?GetFxEnvTransSclY@CCustomBuildingDNPipeline@@SAMPEAURpMaterial@@@Z
+function ?GetFxEnvTransSclY@CCustomBuildingPipeline@@SAMPAURpMaterial@@@Z ?GetFxEnvTransSclY@CCustomBuildingPipeline@@SAMPEAURpMaterial@@@Z
+function ?GetFxEnvTransSclY@CCustomCarEnvMapPipeline@@SAMPAURpMaterial@@@Z ?GetFxEnvTransSclY@CCustomCarEnvMapPipeline@@SAMPEAURpMaterial@@@Z
+function ?GetFxSpecSpecularity@CCustomCarEnvMapPipeline@@SAMPAURpMaterial@@@Z ?GetFxSpecSpecularity@CCustomCarEnvMapPipeline@@SAMPEAURpMaterial@@@Z
+function ?GetFxSpecTexture@CCustomCarEnvMapPipeline@@SAPAURwTexture@@PAURpMaterial@@@Z ?GetFxSpecTexture@CCustomCarEnvMapPipeline@@SAPEAURwTexture@@PEAURpMaterial@@@Z
+function ?nvc@@YAXPAURpAtomic@@H@Z ?nvc@@YAXPEAURpAtomic@@H@Z
+function ?nvcClump@@YAXPAURpClump@@H@Z ?nvcClump@@YAXPEAURpClump@@H@Z
+function ?pluginEnvAtmConstructorCB@CCustomCarEnvMapPipeline@@CAPAXPAXHH@Z ?pluginEnvAtmConstructorCB@CCustomCarEnvMapPipeline@@CAPEAXPEAXHH@Z
+function ?pluginEnvAtmCopyConstructorCB@CCustomCarEnvMapPipeline@@CAPAXPAXPBXHH@Z ?pluginEnvAtmCopyConstructorCB@CCustomCarEnvMapPipeline@@CAPEAXPEAXPEBXHH@Z
+function ?pluginEnvAtmDestructorCB@CCustomCarEnvMapPipeline@@CAPAXPAXHH@Z ?pluginEnvAtmDestructorCB@CCustomCarEnvMapPipeline@@CAPEAXPEAXHH@Z
+function ?pluginEnvMatConstructorCB@CCustomCarEnvMapPipeline@@CAPAXPAXHH@Z ?pluginEnvMatConstructorCB@CCustomCarEnvMapPipeline@@CAPEAXPEAXHH@Z
+function ?pluginEnvMatCopyConstructorCB@CCustomCarEnvMapPipeline@@CAPAXPAXPBXHH@Z ?pluginEnvMatCopyConstructorCB@CCustomCarEnvMapPipeline@@CAPEAXPEAXPEBXHH@Z
+function ?pluginEnvMatDestructorCB@CCustomCarEnvMapPipeline@@CAPAXPAXHH@Z ?pluginEnvMatDestructorCB@CCustomCarEnvMapPipeline@@CAPEAXPEAXHH@Z
+function ?pluginEnvMatStreamGetSizeCB@CCustomCarEnvMapPipeline@@CAHPBXHH@Z ?pluginEnvMatStreamGetSizeCB@CCustomCarEnvMapPipeline@@CAHPEBXHH@Z
+function ?pluginEnvMatStreamReadCB@CCustomCarEnvMapPipeline@@CAPAURwStream@@PAU2@HPAXHH@Z ?pluginEnvMatStreamReadCB@CCustomCarEnvMapPipeline@@CAPEAURwStream@@PEAU2@HPEAXHH@Z
+function ?pluginEnvMatStreamWriteCB@CCustomCarEnvMapPipeline@@CAPAURwStream@@PAU2@HPBXHH@Z ?pluginEnvMatStreamWriteCB@CCustomCarEnvMapPipeline@@CAPEAURwStream@@PEAU2@HPEBXHH@Z
+function ?pluginExtraVertColourConstructorCB@CCustomBuildingDNPipeline@@CAPAXPAXHH@Z ?pluginExtraVertColourConstructorCB@CCustomBuildingDNPipeline@@CAPEAXPEAXHH@Z
+function ?pluginExtraVertColourDestructorCB@CCustomBuildingDNPipeline@@CAPAXPAXHH@Z ?pluginExtraVertColourDestructorCB@CCustomBuildingDNPipeline@@CAPEAXPEAXHH@Z
+function ?pluginExtraVertColourStreamGetSizeCB@CCustomBuildingDNPipeline@@CAHPBXHH@Z ?pluginExtraVertColourStreamGetSizeCB@CCustomBuildingDNPipeline@@CAHPEBXHH@Z
+function ?pluginExtraVertColourStreamReadCB@CCustomBuildingDNPipeline@@CAPAURwStream@@PAU2@HPAXHH@Z ?pluginExtraVertColourStreamReadCB@CCustomBuildingDNPipeline@@CAPEAURwStream@@PEAU2@HPEAXHH@Z
+function ?pluginExtraVertColourStreamWriteCB@CCustomBuildingDNPipeline@@CAPAURwStream@@PAU2@HPBXHH@Z ?pluginExtraVertColourStreamWriteCB@CCustomBuildingDNPipeline@@CAPEAURwStream@@PEAU2@HPEBXHH@Z
+function ?pluginSpecMatConstructorCB@CCustomCarEnvMapPipeline@@CAPAXPAXHH@Z ?pluginSpecMatConstructorCB@CCustomCarEnvMapPipeline@@CAPEAXPEAXHH@Z
+function ?pluginSpecMatCopyConstructorCB@CCustomCarEnvMapPipeline@@CAPAXPAXPBXHH@Z ?pluginSpecMatCopyConstructorCB@CCustomCarEnvMapPipeline@@CAPEAXPEAXPEBXHH@Z
+function ?pluginSpecMatDestructorCB@CCustomCarEnvMapPipeline@@CAPAXPAXHH@Z ?pluginSpecMatDestructorCB@CCustomCarEnvMapPipeline@@CAPEAXPEAXHH@Z
+function ?pluginSpecMatStreamGetSizeCB@CCustomCarEnvMapPipeline@@CAHPBXHH@Z ?pluginSpecMatStreamGetSizeCB@CCustomCarEnvMapPipeline@@CAHPEBXHH@Z
+function ?pluginSpecMatStreamReadCB@CCustomCarEnvMapPipeline@@CAPAURwStream@@PAU2@HPAXHH@Z ?pluginSpecMatStreamReadCB@CCustomCarEnvMapPipeline@@CAPEAURwStream@@PEAU2@HPEAXHH@Z
+function ?pluginSpecMatStreamWriteCB@CCustomCarEnvMapPipeline@@CAPAURwStream@@PAU2@HPBXHH@Z ?pluginSpecMatStreamWriteCB@CCustomCarEnvMapPipeline@@CAPEAURwStream@@PEAU2@HPEBXHH@Z
+function ?RegisterPlugin@CCustomCarEnvMapPipeline@@SAHXZ ?RegisterPlugin@CCustomCarEnvMapPipeline@@SAHXZ
+function ?RenderHorizon@CClouds@@SAXXZ ?RenderHorizon@CClouds@@SAXXZ
+function _RpAnisotGetMaxSupportedMaxAnisotropy RpAnisotGetMaxSupportedMaxAnisotropy
+function _RpAnisotPluginAttach RpAnisotPluginAttach
+function _RpAnisotTextureGetMaxAnisotropy RpAnisotTextureGetMaxAnisotropy
+function _RpAnisotTextureSetMaxAnisotropy RpAnisotTextureSetMaxAnisotropy
+function _RwD3D9ChangeMultiSamplingLevels RwD3D9ChangeMultiSamplingLevels
+function _RwD3D9ChangeVideoMode RwD3D9ChangeVideoMode
+function _RwD3D9DeviceSupportsDXTTexture RwD3D9DeviceSupportsDXTTexture
+function _RwD3D9EngineGetMaxMultiSamplingLevels RwD3D9EngineGetMaxMultiSamplingLevels
+function _RwD3D9EngineSetMultiSamplingLevels RwD3D9EngineSetMultiSamplingLevels
+function _RwD3D9EngineSetRefreshRate RwD3D9EngineSetRefreshRate
+function _RwD3D9GetCurrentD3DDevice RwD3D9GetCurrentD3DDevice
+function _RwD3D9SetRenderState RwD3D9SetRenderState
+function _RwD3D9SetStencilClear RwD3D9SetStencilClear
+function _RxNodeDefinitionGetD3D9AtomicAllInOne RxNodeDefinitionGetD3D9AtomicAllInOne
+function _RxNodeDefinitionGetD3D9ImmInstance RxNodeDefinitionGetD3D9ImmInstance
+function _RxNodeDefinitionGetD3D9SubmitNoLight RxNodeDefinitionGetD3D9SubmitNoLight
+function _RxNodeDefinitionGetD3D9WorldSectorAllInOne RxNodeDefinitionGetD3D9WorldSectorAllInOne
+function ?SetCustomEnvMapPipeAtomicDataDefaults@CCustomCarEnvMapPipeline@@SAXPAUCustomEnvMapPipeAtomicData@@@Z ?SetCustomEnvMapPipeAtomicDataDefaults@CCustomCarEnvMapPipeline@@SAXPEAUCustomEnvMapPipeAtomicData@@@Z
+function ?SetCustomEnvMapPipeMaterialDataDefaults@CCustomCarEnvMapPipeline@@CAXPAUCustomEnvMapPipeMaterialData@@@Z ?SetCustomEnvMapPipeMaterialDataDefaults@CCustomCarEnvMapPipeline@@CAXPEAUCustomEnvMapPipeMaterialData@@@Z
+function ?SetFxEnvScale@CCustomBuildingDNPipeline@@SAXPAURpMaterial@@MM@Z ?SetFxEnvScale@CCustomBuildingDNPipeline@@SAXPEAURpMaterial@@MM@Z
+function ?SetFxEnvScale@CCustomBuildingPipeline@@SAXPAURpMaterial@@MM@Z ?SetFxEnvScale@CCustomBuildingPipeline@@SAXPEAURpMaterial@@MM@Z
+function ?SetFxEnvScale@CCustomCarEnvMapPipeline@@SAXPAURpMaterial@@MM@Z ?SetFxEnvScale@CCustomCarEnvMapPipeline@@SAXPEAURpMaterial@@MM@Z
+function ?SetFxEnvShininess@CCustomBuildingDNPipeline@@SAXPAURpMaterial@@M@Z ?SetFxEnvShininess@CCustomBuildingDNPipeline@@SAXPEAURpMaterial@@M@Z
+function ?SetFxEnvShininess@CCustomBuildingPipeline@@SAXPAURpMaterial@@M@Z ?SetFxEnvShininess@CCustomBuildingPipeline@@SAXPEAURpMaterial@@M@Z
+function ?SetFxEnvShininess@CCustomCarEnvMapPipeline@@SAXPAURpMaterial@@M@Z ?SetFxEnvShininess@CCustomCarEnvMapPipeline@@SAXPEAURpMaterial@@M@Z
+function ?SetFxEnvTexture@CCustomBuildingDNPipeline@@SAXPAURpMaterial@@PAURwTexture@@@Z ?SetFxEnvTexture@CCustomBuildingDNPipeline@@SAXPEAURpMaterial@@PEAURwTexture@@@Z
+function ?SetFxEnvTexture@CCustomBuildingPipeline@@SAXPAURpMaterial@@PAURwTexture@@@Z ?SetFxEnvTexture@CCustomBuildingPipeline@@SAXPEAURpMaterial@@PEAURwTexture@@@Z
+function ?SetFxEnvTexture@CCustomCarEnvMapPipeline@@SAXPAURpMaterial@@PAURwTexture@@@Z ?SetFxEnvTexture@CCustomCarEnvMapPipeline@@SAXPEAURpMaterial@@PEAURwTexture@@@Z
+function ?SetFxEnvTransScl@CCustomBuildingDNPipeline@@SAXPAURpMaterial@@MM@Z ?SetFxEnvTransScl@CCustomBuildingDNPipeline@@SAXPEAURpMaterial@@MM@Z
+function ?SetFxEnvTransScl@CCustomBuildingPipeline@@SAXPAURpMaterial@@MM@Z ?SetFxEnvTransScl@CCustomBuildingPipeline@@SAXPEAURpMaterial@@MM@Z
+function ?SetFxEnvTransScl@CCustomCarEnvMapPipeline@@SAXPAURpMaterial@@MM@Z ?SetFxEnvTransScl@CCustomCarEnvMapPipeline@@SAXPEAURpMaterial@@MM@Z
+function ?SetFxSpecSpecularity@CCustomCarEnvMapPipeline@@SAXPAURpMaterial@@M@Z ?SetFxSpecSpecularity@CCustomCarEnvMapPipeline@@SAXPEAURpMaterial@@M@Z
+function ?SetFxSpecTexture@CCustomCarEnvMapPipeline@@SAXPAURpMaterial@@PAURwTexture@@@Z ?SetFxSpecTexture@CCustomCarEnvMapPipeline@@SAXPEAURpMaterial@@PEAURwTexture@@@Z
+function ?UpdateAtomicPrelitColours@@YAXPAURpAtomic@@M@Z ?UpdateAtomicPrelitColours@@YAXPEAURpAtomic@@M@Z
+function ?UpdateDNWorkingIndex@@YAXI@Z ?UpdateDNWorkingIndex@@YAXI@Z
+function ?UsesThisPipeline@CCustomBuildingDNPipeline@@SAHPAURpAtomic@@@Z ?UsesThisPipeline@CCustomBuildingDNPipeline@@SAHPEAURpAtomic@@@Z
+# `shared X86 X64`: data of a renamed class that both sets use and the game sets, kept once, the D3D9 set's (RWMBR's
+# units leave it out under GTASA_RENDER_SET): the plain name and RWMBR's are that copy's (/alternatename)
+shared ?m_fDNBalanceParam@CCustomBuildingDNPipeline@@0MA ?m_fDNBalanceParam@CCustomBuildingDNPipeline@@0MA
+shared ?m_EnvMapLightingMult@CCustomCarEnvMapPipeline@@2MA ?m_EnvMapLightingMult@CCustomCarEnvMapPipeline@@2MA

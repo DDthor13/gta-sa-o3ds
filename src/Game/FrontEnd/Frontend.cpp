@@ -61,6 +61,8 @@ void EmptyFrontendFunction2() // real name unknown: an empty function nothing ca
 #include "../Vehicles/Vehicle.h"
 #include "../skeleton/skeleton.h"
 #include "../win/osw.h"
+#include "../win/win.h"  // PSGLOBAL: PadStartJustDown's pad 0 (dinput.h comes through Frontend.h)
+#include "../../../port/linux/platform/pads.h"  // PortPadsActive: the Windows exes' pads are SDL's (#4427, pad1)
 #include "../RwStuff/TexturePool.h"
 #include <stdio.h>
 #include <string.h>
@@ -592,7 +594,7 @@ void CMenuManager::DrawBackground()
         // frame while FLASH_EVERY_N_FRAME's bit is on, so it crossed in 8 s at 25 fps and 0.7 s at 300. Here it moves
         // once a frame that starts a new FLASH_FRAME_MS, one of PC's 25 fps frames, so at 25 fps nothing changes
         static UInt32 LastScanStep;
-        bool8 bScanStep = GETTIMEINMILLISECONDS() / FLASH_FRAME_MS != LastScanStep / FLASH_FRAME_MS;
+        bool8 bScanStep = CTimer::IsNewStepSince(GETTIMEINMILLISECONDS(), LastScanStep, FLASH_FRAME_MS);
         LastScanStep = GETTIMEINMILLISECONDS();
         if (FLASH_EVERY_N_FRAME(4) && bScanStep)
         {
@@ -722,6 +724,25 @@ bool CMenuManager::PortMenuOmitKeyHelp() const
 }
 #endif
 
+// A fix of PC's own (#5525): the Mouse Sensitivity slider reaches finer steps for a high-DPI mouse. The camera turns a
+// fixed angle for each count the mouse reports, 2.5 x FOV / 80 x m_fMouseAccelHorzntl radians (0.31 degrees at PC's
+// default 0.0025): measured on the port, every frame's turn was exactly its counts times that, so a smooth movement
+// showed on screen as steps of a count, about 15 pixels on a 4K screen (7.5 at 1080p). The only way to smaller steps
+// for the same hand movement is a mouse with more counts per inch (DPI) and a lower sensitivity, but PC's slider went
+// down in 15 equal steps of MAX_HORIZ_MOUSE_ACCEL / 15 to MIN_HORIZONTAL_ACCEL, an eighth of PC's default: it couldn't
+// halve or quarter it, so a mouse at twice or four times the DPI couldn't be given the same turn per inch, and nothing
+// below an eighth was there for one at more. Its 16 places are now 2^(1/3) apart (each a bar of the slider), up to
+// PC's highest (0.63 degrees a count), so three places down halve the speed and the lowest is MAX_HORIZ_MOUSE_ACCEL /
+// 32 (0.02 degrees a count). The default is now place 6 (MOUSE_ACCEL_DEFAULT, 0.078 degrees, 7 bars) and PC's own
+// default place 12 (13 bars; PC's slider showed it at 8). PC's highest and the turn at any speed are PC's; gta_sa.set
+// keeps the speed as PC's float, and a value from PC between two places stays as it is until the slider is moved
+//
+// the fix's own: the slider's place (0 to MOUSE_ACCEL_SLIDER_POSITIONS - 1) of a mouse speed, fractional between two
+static float MouseAccelSliderPosition(float Accel)
+{
+    return (MOUSE_ACCEL_SLIDER_POSITIONS - 1) +
+           MOUSE_ACCEL_STEPS_PER_DOUBLING * CMaths::Log10(Accel / MAX_HORIZ_MOUSE_ACCEL) / CMaths::Log10(2.0f);
+}
 // Android's, with PC's sizes and options: PC draws the stats, brief and radio screens from here, its save slots are
 // OptionLoop - 1 with no cloud slots, and it has the brightness slider, the resolution and the PC's controls
 void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
@@ -1039,12 +1060,6 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 else
                     pExtraString = TheText.Get("FEM_OFF");
                 break;
-            case MENUOPT_ONOFF_WIDESCREEN:
-                if (m_PrefsUseWideScreen)
-                    pExtraString = TheText.Get("FEM_ON");
-                else
-                    pExtraString = TheText.Get("FEM_OFF");
-                break;
             case MENUOPT_LANGUAGE:
                 switch (m_PrefsLanguage)
                 {
@@ -1134,6 +1149,40 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                     AsciiToGxtChar(limitText, PrintString);
                     pExtraString = PrintString;
                 }
+                else
+                    pExtraString = TheText.Get("FEM_OFF");
+                break;
+            }
+            case MENUOPT_ONOFF_DISCORD:
+            {
+                bool8 GetDiscordPresence();  // discord_presence.cpp's: Display Setup > Advanced's Discord Presence row
+                if (GetDiscordPresence())
+                    pExtraString = TheText.Get("FEM_ON");
+                else
+                    pExtraString = TheText.Get("FEM_OFF");
+                break;
+            }
+            case MENUOPT_ONOFF_VIBRATION:
+                // Controller Setup's Vibration row (#5638): PC's own switch
+                if (m_PrefsUseVibration)
+                    pExtraString = TheText.Get("FEM_ON");
+                else
+                    pExtraString = TheText.Get("FEM_OFF");
+                break;
+            case MENUOPT_ONOFF_SMOOTH_GRADIENTS:
+            {
+                bool8 GetSmoothGradients();  // Frontend_PC.cpp's: Display Setup > Advanced's Smooth Gradients row
+                if (GetSmoothGradients())
+                    pExtraString = TheText.Get("FEM_ON");
+                else
+                    pExtraString = TheText.Get("FEM_OFF");
+                break;
+            }
+            case MENUOPT_ONOFF_VSYNC:
+            {
+                bool8 GetVerticalSync();  // Frontend_PC.cpp's: Display Setup's Vertical Sync row
+                if (GetVerticalSync())
+                    pExtraString = TheText.Get("FEM_ON");
                 else
                     pExtraString = TheText.Get("FEM_OFF");
                 break;
@@ -1461,7 +1510,9 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 y_pos = SLIDER_Y;
                 xbound =
                     DisplaySlider(StretchX(SLIDER_X), StretchY(y_pos), StretchY(SLIDER_START_HEIGHT), StretchY(SLIDER_END_HEIGHT), StretchX(SLIDER_LENGTH),
-                                  CCamera::m_fMouseAccelHorzntl / MAX_HORIZ_MOUSE_ACCEL, StretchX(SLIDER_SEGMENT_WIDTH));
+                                  (MouseAccelSliderPosition(CCamera::m_fMouseAccelHorzntl) + 1.0f) /
+                                      MOUSE_ACCEL_SLIDER_POSITIONS,
+                                  StretchX(SLIDER_SEGMENT_WIDTH));
                 if (OptionLoop == CurrentOption && OptionHighlighted)
                 {
                     if (CheckHover(0, xbound - StretchX(SLIDER_SEGMENT_WIDTH), StretchY(y_pos), StretchY(y_pos + SLIDER_HOVER_HEIGHT)))
@@ -1544,7 +1595,7 @@ void CMenuManager::PrintStats()
     // more than STATS_SCROLL_TIME (40) ms after the last step: every other frame at 25 fps, every third at 60 and every
     // sixth at 140, so the stats scrolled 12.5 steps a second at 25 fps and 23 at 140. Here a step is taken once a frame
     // that starts a new STATS_SCROLL_FRAME_MS, two of PC's 25 fps frames, so at 25 fps nothing changes
-    if (CTimer::m_snTimeInMillisecondsPauseMode / STATS_SCROLL_FRAME_MS != LastScrollTime / STATS_SCROLL_FRAME_MS)
+    if (CTimer::IsNewStepSince(CTimer::m_snTimeInMillisecondsPauseMode, LastScrollTime, STATS_SCROLL_FRAME_MS))
     {
         if (m_field4 > 0.0f)
         {
@@ -2261,14 +2312,55 @@ void CMenuManager::ProcessUserInput(bool8 GoDownMenu, bool8 GoUpMenu, bool8 Ente
     }
 }
 
-// PC only: Android's is empty
+// The pad's Start button just pressed, for SwitchMenuOnAndOff (#5547): PC opens and closes the menu only on the
+// keyboard's Escape, so a player with only a pad couldn't pause (a PlayStation 2's Start pauses, and PC's menus take
+// the pad once open). Start is JOY12, as PC's UpdateJoyInConfigMenus_ButtonDown names it and as the Linux and macOS
+// ports give a game controller's Start; PC binds nothing to it. A player who binds an action to JOY12 in the controls
+// menu keeps it as that action only.
+// Not with PC's DirectInput pads (the Windows exes without SDL2.dll), where the numbers are the driver's and JOY12
+// is seldom Start. It's R3 on a DualShock 4, a DualSense and most PlayStation 2 USB adapters, whose Start is JOY10, and
+// an Xbox pad has 10 buttons, Start being JOY8. Those Starts carry PC's default bindings (horn and crouch on JOY10,
+// handbrake and lock-on on JOY8), so knowing the pad wouldn't free them: Windows stays PC's, Escape alone (#5547)
+// On the ports too, only an SDL game controller has that layout: any other joystick SDL knows (a wheel, a flight or
+// arcade stick) is given with SDL's own button numbers, where JOY12 is whatever its twelfth button is, so it stays
+// PC's there, Escape alone. The ports' DirectInput gives a game controller the gamepad type and any other a joystick's
+// (#4427, rev4: a flight stick's twelfth button opened and closed the pause menu after #5565)
+// Since #4427's pad1 the Windows exes read their pads through SDL2's game controllers too, as the ports do, when
+// SDL2.dll is there: a game controller's Start is JOY12 there as well, and the same rule holds. Without SDL2.dll their
+// pads are PC's DirectInput ones, where it doesn't, so Escape alone, as above
+static bool PadStartJustDown()
+{
+    if (!PortPadsActive())
+        return false;
+    const int start = JOYBUTTON_TWELVE - 1;
+    if (!(ControlsManager.m_NewJoyState.rgbButtons[start] & PAD_DI_BUTTON_DOWN) ||
+        (ControlsManager.m_OldJoyState.rgbButtons[start] & PAD_DI_BUTTON_DOWN))
+        return false;
+    // pad 0, whose state CapturePad(0) put in m_NewJoyState
+    DIDEVCAPS caps;
+    caps.dwSize = sizeof(caps);
+    if (!PSGLOBAL(m_field20) || ((LPDIRECTINPUTDEVICE8A)PSGLOBAL(m_field20))->GetCapabilities(&caps) != DI_OK ||
+        (caps.dwDevType & 0xff) != DI8DEVTYPE_GAMEPAD)
+        return false;
+    for (int action = 0; action < NUM_OF_CONTROLLER_ACTIONS; action++)
+    {
+        if (ControlsManager.GetControllerKeyAssociatedWithAction((e_ControllerAction)action, JOY_STICK) ==
+            JOYBUTTON_TWELVE)
+            return false;
+    }
+    return true;
+}
+
+// PC only: Android's is empty. PC's test is the keyboard's Escape alone; with SDL's pads (the ports, and the Windows
+// exes since #5638) the pad's Start works as it does (#5547)
 void CMenuManager::SwitchMenuOnAndOff()
 {
     static UInt16 SavedDisablePlayerControls;
 
     if (((!m_field5c || CurrentScreen == SCR_PAUSEMENU || CurrentScreen == SCR_SAVEGAMELIST ||
           CurrentScreen == SCR_SAVE_AND_CHEAT_SCR) &&
-         CPad::GetPad(CurrentPadInUse)->GetEscapeJustDown() && CReplay::Mode != REPLAY_MODE_PLAYBACK &&
+         (CPad::GetPad(CurrentPadInUse)->GetEscapeJustDown() || PadStartJustDown()) &&
+         CReplay::Mode != REPLAY_MODE_PLAYBACK &&
          (!TheCamera.m_WideScreenOn || bPauseWhenInWidescreen)) ||
         m_field32 || m_field33)
     {
@@ -2326,7 +2418,7 @@ void CMenuManager::SwitchMenuOnAndOff()
                         // PC: `m_snTimeInMilliseconds >= m_nTimer`, wrong across the clock's wrap at 2^32 ms
                         // (#4427, wrapA; CWeapon::Update's note): the signed difference, 0 a new weapon's
                         pPlayer->GetWeapon()->m_nTimer == 0 ||
-                        (Int32)(CTimer::m_snTimeInMilliseconds - pPlayer->GetWeapon()->m_nTimer) >= 0)
+                        CTimer::HasReached(pPlayer->GetWeapon()->m_nTimer))
                     {
                         TheCamera.SetFadeColour(0, 0, 0);
                         TheCamera.Fade(0.0f, CCamera::FADE_OUT);
@@ -2449,10 +2541,6 @@ void CMenuManager::ProcessMenuOptions(int8 LeftRight, bool8 *GoBackOneMenu, bool
         break;
     case MENUOPT_ONOFF_LEGEND:
         m_PrefsShowLegend = !m_PrefsShowLegend;
-        break;
-    case MENUOPT_ONOFF_WIDESCREEN:
-        m_PrefsUseWideScreen = !m_PrefsUseWideScreen;
-        SaveSettings();
         break;
     case MENUOPT_HUD_MODE:
         m_PrefsDisplayHud = !m_PrefsDisplayHud;
@@ -2641,10 +2729,16 @@ void CMenuManager::CheckSliderMovement(int8 LeftRight)
         SaveSettings();
         break;
     case MENUOPT_SLIDER_MS_SPD_HORIZONTAL:
-        CCamera::m_fMouseAccelHorzntl += LeftRight * MAX_HORIZ_MOUSE_ACCEL / MOUSE_ACCEL_NUM_STEPS;
-        CCamera::m_fMouseAccelHorzntl = MAX(MIN_HORIZONTAL_ACCEL, CCamera::m_fMouseAccelHorzntl);
-        CCamera::m_fMouseAccelHorzntl = MIN(CCamera::m_fMouseAccelHorzntl, MAX_HORIZ_MOUSE_ACCEL);
+    {
+        // the next place up or down from the speed, which a gta_sa.set from PC can have between two of them
+        float Position = MouseAccelSliderPosition(CCamera::m_fMouseAccelHorzntl);
+        float Place = LeftRight > 0 ? CMaths::Floor(Position + 0.01f) + 1.0f : CMaths::Ceil(Position - 0.01f) - 1.0f;
+        Place = MAX(0.0f, MIN(Place, MOUSE_ACCEL_SLIDER_POSITIONS - 1.0f));
+        CCamera::m_fMouseAccelHorzntl =
+            MAX_HORIZ_MOUSE_ACCEL *
+            CMaths::Pow(2.0f, (Place - (MOUSE_ACCEL_SLIDER_POSITIONS - 1)) / MOUSE_ACCEL_STEPS_PER_DOUBLING);
         SaveSettings();
+    }
         break;
     }
 }
@@ -3753,13 +3847,13 @@ void CMenuManager::DrawWindow(const CRect &Rectangle, char *Header, uint8 FadedA
         CFont::SetEdge(2);
         CFont::SetOrientation(FO_LEFT);
         CFont::SetFontStyle(FO_FONT_STYLE_BANK);
-        CFont::SetScaleLang((RsGlobal.screenWidth / DEFAULT_HUD_WIDTH),
+        CFont::SetScaleLang(HUD_MULT_X,
                             1.4f * (RsGlobal.screenHeight / DEFAULT_HUD_HEIGHT));
         if (Rectangle.bottom < Rectangle.top)
             pos = Rectangle.bottom;
         else
             pos = Rectangle.top;
-        CFont::PrintString(Rectangle.left + 10.0f * (RsGlobal.screenWidth / DEFAULT_HUD_WIDTH),
+        CFont::PrintString(Rectangle.left + 10.0f * HUD_MULT_X,
                            pos - 16.0f * (RsGlobal.screenHeight / DEFAULT_HUD_HEIGHT), TheText.Get(Header));
     }
 }
@@ -3784,11 +3878,11 @@ void CMenuManager::DrawWindowedText(float x, float y, float width, char *Header,
     CFont::SetEdge(2);
     CFont::SetOrientation(FO_LEFT);
     CFont::SetFontStyle(FO_FONT_STYLE_BANK);
-    CFont::SetScaleLang(1.1f * (RsGlobal.screenWidth / DEFAULT_HUD_WIDTH),
+    CFont::SetScaleLang(1.1f * HUD_MULT_X,
                         1.4f * (RsGlobal.screenHeight / DEFAULT_HUD_HEIGHT));
     CFont::SetWrapx(TextBox.right);
     if (Header && Header[0])
-        CFont::PrintString(TextBox.left + 20.0f * (RsGlobal.screenWidth / DEFAULT_HUD_WIDTH),
+        CFont::PrintString(TextBox.left + 20.0f * HUD_MULT_X,
                            TextBox.top - 16.0f * (RsGlobal.screenHeight / DEFAULT_HUD_HEIGHT), TheText.Get(Header));
 
     if (Body && Body[0])
@@ -3823,8 +3917,11 @@ void CMenuManager::MessageScreen(const char *pMsg, bool bClearScreen, bool bLoad
     CRGBA ScreenColor(255, 255, 255, 255);
     if (bClearScreen)
         CSprite2d::DrawRect(CRect(0.0f, 0.0f, RsGlobal.screenWidth, RsGlobal.screenHeight), CRGBA(0, 0, 0, 255));
+    // Widescreen (#5554): the message's window is drawn as a 4:3 screen in the middle, as the menus are
+    CSprite2d::BeginCentred43();
     SmallMessageScreen(pMsg);
     RenderFontBuffer();
+    CSprite2d::EndCentred43();
 }
 
 // SCALE_HUD_X: libGTASA has the conversion, divide and multiply of each `10.0f` margin in

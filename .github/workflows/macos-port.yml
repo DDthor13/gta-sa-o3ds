@@ -16,6 +16,12 @@ on:
   workflow_dispatch:
   # verify.yml's pull request check and release.yml's macOS build
   workflow_call:
+    inputs:
+      # the universal .app (lipo of the two builds): release.yml needs it; verify.yml's pull request check skips it,
+      # as the two architecture builds already show the code builds and a third macOS runner only adds queue time
+      universal:
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -53,9 +59,21 @@ jobs:
 
       # the approved libraries (#4658): SDL2, OpenAL Soft, FFmpeg, libvorbis/libogg; and the Metal renderer's shader
       # tools (#4680): shaderc (GLSL to SPIR-V) and SPIRV-Cross (SPIR-V to MSL)
+      # it normally takes 12-28 s; a hung brew once held a macOS runner for 47 minutes (#5535), so each try gets
+      # 5 minutes (perl alarm: macOS has no timeout command) and a second try before the step gives up
       - name: Homebrew's libraries
+        timeout-minutes: 12
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
         run: |
-          brew install sdl2 openal-soft ffmpeg libvorbis libogg pkgconf shaderc spirv-cross
+          for try in 1 2; do
+            if perl -e 'alarm shift; exec @ARGV' 300 brew install sdl2 openal-soft ffmpeg libvorbis libogg pkgconf shaderc spirv-cross; then
+              break
+            fi
+            echo "::warning::brew install try $try failed or took over 5 minutes"
+            [ "$try" = 2 ] && exit 1
+          done
           brew list --versions sdl2 sdl2-compat sdl3 openal-soft ffmpeg libvorbis libogg pkgconf shaderc spirv-cross || true
           sw_vers; uname -m; cmake --version | head -1; clang --version | head -1
 
@@ -135,6 +153,7 @@ jobs:
   universal:
     name: universal
     needs: build
+    if: ${{ inputs.universal != false }}
     runs-on: macos-15
     timeout-minutes: 20
     steps:

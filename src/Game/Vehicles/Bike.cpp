@@ -799,8 +799,7 @@ void CBike::SetRemoveAnimFlags(CPed *pPed)
 void CBike::ReduceHornCounter()
 {
     // PC's 25 fps frames, 40 ms of the game clock (#4956, CAutomobile::ReduceHornCounter)
-    if (m_cHorn > 0 && CTimer::GetTimeInMilliseconds() / HORN_COUNT_INTERVAL_MS !=
-            CTimer::GetPreviousTimeInMilliseconds() / HORN_COUNT_INTERVAL_MS)
+    if (m_cHorn > 0 && CTimer::IsNewStep(HORN_COUNT_INTERVAL_MS))
         m_cHorn--;
 }
 
@@ -1105,8 +1104,7 @@ void CBike::ProcessControl()
              GetDistanceTravelled() < fDistanceLimit * CTimer::GetTimeStep() / STATIC_TEST_FRAME_TIME_STEP) ||
             bForceStatic)
         {
-            if (CTimer::GetTimeInMilliseconds() / STATIC_TEST_FRAME_MS !=
-                CTimer::GetPreviousTimeInMilliseconds() / STATIC_TEST_FRAME_MS)
+            if (CTimer::IsNewStep(STATIC_TEST_FRAME_MS))
                 m_nNoOfStaticFrames++;
             if (m_nNoOfStaticFrames > PHYSICAL_MAX_STATIC_FRAMES || bForceStatic)
             {
@@ -1956,8 +1954,7 @@ void CBike::ProcessControl()
     // comes once in each 40 ms of the game clock, PC's 25 fps frame, so the forces between two stops are those of one
     // 25 fps frame and fStoppedSpeed (0.005, a speed a time step) keeps its meaning. At 25 fps it's every frame, as PC's
     else if (!bSkipPhysics && (GetGasPedal() == 0.0f || GetStatus() == STATUS_WRECKED) &&
-             CTimer::GetTimeInMilliseconds() / BIKE_STOP_INTERVAL_MS !=
-                 CTimer::GetPreviousTimeInMilliseconds() / BIKE_STOP_INTERVAL_MS &&
+             CTimer::IsNewStep(BIKE_STOP_INTERVAL_MS) &&
              CMaths::Abs(m_vecMoveSpeed.x) < fStoppedSpeed && CMaths::Abs(m_vecMoveSpeed.y) < fStoppedSpeed &&
              CMaths::Abs(m_vecMoveSpeed.z) < fStoppedSpeed &&
              !(GetDamageImpulseMagnitude() > 0.0f && GetDamageEntity() == FindPlayerPed()))
@@ -3172,8 +3169,7 @@ void CBike::PlayCarHorn()
     {
         // the wait between honks counts PC's 25 fps frames, 40 ms of the game clock (#4956,
         // CAutomobile::ReduceHornCounter); only the count waits for a new 40 ms (fpsAud4, CAutomobile::PlayCarHorn)
-        if (CTimer::GetTimeInMilliseconds() / HORN_COUNT_INTERVAL_MS !=
-            CTimer::GetPreviousTimeInMilliseconds() / HORN_COUNT_INTERVAL_MS)
+        if (CTimer::IsNewStep(HORN_COUNT_INTERVAL_MS))
             m_NoHornCount--;
         return;
     }

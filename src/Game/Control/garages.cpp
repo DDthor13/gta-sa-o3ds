@@ -590,7 +590,7 @@ void CGarage::Update(Int32 MyIndex)
                     // garage shut then stayed shut for 49.7 days, the player and car inside. The clock's signed
                     // difference counts too; PC's own test still holds for a time far behind
                     if (CTimer::GetTimeInMilliseconds() > TimeOfNextEvent ||
-                        (Int32)(CTimer::GetTimeInMilliseconds() - TimeOfNextEvent) > 0)
+                        CTimer::HasPassed(TimeOfNextEvent))
                     {
                         SetState(GSTATE_OPENING);
                         bChargeMoney = false;
@@ -821,7 +821,7 @@ void CGarage::Update(Int32 MyIndex)
         case GSTATE_CLOSED:
             // PC: only `now > TimeOfNextEvent`, shut for 49.7 days after the clock's wrap or a load's restart (#4427)
             if (CTimer::GetTimeInMilliseconds() > TimeOfNextEvent ||
-                (Int32)(CTimer::GetTimeInMilliseconds() - TimeOfNextEvent) > 0)
+                CTimer::HasPassed(TimeOfNextEvent))
             {
                 if (Type != GARAGE_BOMBSHOP3 || CStreaming::HasModelLoaded(MODEL_BOMB))
                 {
@@ -1121,7 +1121,7 @@ void CGarage::Update(Int32 MyIndex)
             {
                 // PC: only `now > TimeOfNextEvent`, shut for 49.7 days after the clock's wrap or a load's restart (#4427)
                 if (CTimer::GetTimeInMilliseconds() > TimeOfNextEvent ||
-                    (Int32)(CTimer::GetTimeInMilliseconds() - TimeOfNextEvent) > 0)
+                    CTimer::HasPassed(TimeOfNextEvent))
                 {
                     SetState(GSTATE_OPENING);
                 }
@@ -1864,28 +1864,18 @@ void CGarages::PrintMessages()
 {
     // PC: `now >= MessageStartTime && now < MessageEndTime`, which dropped a message on show at the clock's wrap past
     // 2^32 ms and never showed one whose end came out past it (#4427, wrapA): the clock's signed differences instead
-    if ((Int32)(CTimer::GetTimeInMilliseconds() - MessageStartTime) >= 0 &&
-        (Int32)(CTimer::GetTimeInMilliseconds() - MessageEndTime) < 0)
+    if (CTimer::HasReached(MessageStartTime) &&
+        !CTimer::HasReached(MessageEndTime))
     {
         // the original's DWARF declares pString here (Android's text nests TheText.Get in each call): cl evaluates
         // arguments right to left, and the original calls Get before the numbers are pushed
         char *pString;
 
-#ifdef PLATFORM_3DS
         CFont::SetScale(GARAGE_MESSAGE_SCALE_X * HUD_MULT_X,
                         GARAGE_MESSAGE_SCALE_Y * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT)));
-#else
-        CFont::SetScale(GARAGE_MESSAGE_SCALE_X * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)),
-                        GARAGE_MESSAGE_SCALE_Y * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT)));
-#endif
         CFont::SetProportional(true);
         CFont::SetBackground(false, false);
-#ifdef PLATFORM_3DS
         CFont::SetCentreSize(RsGlobal.screenWidth - GARAGE_MESSAGE_SIDE_MARGIN * HUD_MULT_X);
-#else
-        CFont::SetCentreSize(RsGlobal.screenWidth -
-                             GARAGE_MESSAGE_SIDE_MARGIN * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)));
-#endif
         CFont::SetOrientation(FO_CENTRE);
         CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
         CFont::SetColor(HudColour.GetRGBA(HUD_COLOUR_LIGHTBLUE));
@@ -1964,8 +1954,8 @@ void CGarage::BuildRotatedDoorMatrix(CEntity *pDoor, float RotationAmount)
 void CGarages::TriggerMessage(char *pMessageID, Int16 NumberInString, UInt16 Duration, Int16 NumberInString2)
 {
     // PC: `now >= MessageStartTime && now <= MessageEndTime`, as PrintMessages (#4427)
-    if (strcmp(pMessageID, MessageIDString) == 0 && (Int32)(CTimer::GetTimeInMilliseconds() - MessageStartTime) >= 0 &&
-        (Int32)(CTimer::GetTimeInMilliseconds() - MessageEndTime) <= 0)
+    if (strcmp(pMessageID, MessageIDString) == 0 && CTimer::HasReached(MessageStartTime) &&
+        !CTimer::HasPassed(MessageEndTime))
     {
         if (CTimer::GetTimeInMilliseconds() - MessageStartTime > GARAGE_MESSAGE_REPEAT_AGE)
         {

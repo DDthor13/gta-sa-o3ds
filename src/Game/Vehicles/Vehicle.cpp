@@ -2347,6 +2347,13 @@ bool CVehicle::CanPedStepOutCar(bool bIgnoreSpeedCheck) const
     return true;
 }
 
+// the turn and move speed a plane, a heli or an upturned car keeps a time step while a ped waits to jump out (#4956):
+// PC's 0.9 a 25 fps frame, its root
+#define JUMP_OUT_SPEED_KEEP_PER_TIME_STEP 0.9486833f
+// the time step whose gravity (times 10) the move speed is damped down to before it's slowed linearly (#4956): PC's
+// 25 fps frame in time steps; PC took the frame's own
+#define JUMP_OUT_DAMP_TIME_STEP 2.0f
+
 // PC's has no damping on the bike's or the ordinary car's way out (Android slows them down by 0.9 before saying no)
 bool CVehicle::CanPedJumpOutCar(CPed *pPed) const
 {
@@ -2374,12 +2381,19 @@ bool CVehicle::CanPedJumpOutCar(CPed *pPed) const
             {
                 if (!CanPedStepOutCar(false))
                 {
-                    ((CVehicle *)this)->m_vecTurnSpeed *= 0.9f;
+                    // A fix of PC's own frame-rate dependence (#4956, the wiki's Fixes page). Each ped waiting to get
+                    // out (the player holding the exit key, CTaskSimpleCarWaitToSlowDown) calls this once a frame, and
+                    // PC took 0.9 off the turn and move speed a call, down to a speed of 10 frames' gravity: a taxiing
+                    // Dodo at 10 m/s stopped in 1.69 m and 0.33 s at 25 fps, and 0.30 m and 0.01-0.09 s from 300 fps
+                    // on. The damping is now 0.9 per 25 fps frame of time step and the threshold 10 of 25 fps's frames
+                    // of gravity, so at 25 fps nothing changes
+                    const float fDamp = CMaths::Pow(JUMP_OUT_SPEED_KEEP_PER_TIME_STEP, CTimer::GetTimeStep());
+                    ((CVehicle *)this)->m_vecTurnSpeed *= fDamp;
                     float fTempVelMagSqr = m_vecMoveSpeed.MagnitudeSqr();
-                    if (0.01f * fTempVelMagSqr >
-                        PHYSICAL_GRAVITY * PHYSICAL_GRAVITY * CTimer::GetTimeStep() * CTimer::GetTimeStep())
+                    if (0.01f * fTempVelMagSqr > PHYSICAL_GRAVITY * PHYSICAL_GRAVITY * JUMP_OUT_DAMP_TIME_STEP *
+                                                     JUMP_OUT_DAMP_TIME_STEP)
                     {
-                        ((CVehicle *)this)->m_vecMoveSpeed *= 0.9f;
+                        ((CVehicle *)this)->m_vecMoveSpeed *= fDamp;
                         return false;
                     }
                     float fTempVelMag = CMaths::Sqrt(fTempVelMagSqr);
@@ -4070,7 +4084,8 @@ void CVehicle::DoBoatSplashes(float fForceMag)
 
             if (fForceMag > 0.15f)
                 // two particles a frame in PC, as many a second as there are frames
-                for (int32 splashes = FxParticlesThisFrame(BOAT_SPLASHES_PER_FRAME, this); splashes > 0; splashes--)
+                for (int32 splashes = FxParticlesThisFrame(BOAT_SPLASHES_PER_FRAME, RandomSeed); splashes > 0;
+                     splashes--)
             {
                 float mult = fForceMag * 0.75f;
 
@@ -4160,6 +4175,8 @@ void CVehicle::UpdateClumpAlpha()
     // (#4427, wrapA) None when the quotients' difference is negative, as CEntity's model fade does: on the frame the
     // clock wraps at 2^32 ms (49.7 days) it was about -107 million, a fading-out vehicle's alpha went up by about 860
     // million and never got back to 0, so the vehicle was never removed (and a fading-in one stayed invisible)
+    // Written out, not CTimer::GetStepsElapsed: across the clock's wrap (and when it goes back) this difference is
+    // negative and the frame takes no step, where GetStepsElapsed counts the wrap's steps (docs/timers.md)
     int32 FadeSteps = MAX(0, (int32)(CTimer::GetTimeInMilliseconds() / CLUMP_FADE_FRAME_MS -
                                      CTimer::GetPreviousTimeInMilliseconds() / CLUMP_FADE_FRAME_MS));
     if (m_nVehicleFlags.bFadeOut)
@@ -4513,7 +4530,7 @@ void CVehicle::AddWaterSplashParticles()
         int32 splashCount = 1 + int32(CWeather::Rain * 2.0f);
         // A fix of PC's own frame-rate dependence (#4956): the rain's splashes on a car, so many a triangle a frame in
         // PC, so many a 25 fps frame here, shared out by the game clock (the rain's own drops: #4799)
-        splashCount = FxParticlesThisFrame(splashCount, this);
+        splashCount = FxParticlesThisFrame(splashCount, RandomSeed);
         for (int32 j = 0; j < splashCount; j++)
         {
             float alpha = CGeneral::GetRandomNumberInRange(0.0f, 1.0f);
@@ -4626,7 +4643,7 @@ void CVehicle::AddExhaustParticles()
         // A fix of PC's own frame-rate dependence (#4956): PC tries a puff once a frame, so an idling PCJ-600 gave 40
         // particles a second at 25 fps, 165 at 120 and 480 at 300, and uncapped the 1,000 particles every effect shares
         // were all exhaust. Here it tries as often as PC does at 25 fps, once every 40 ms of the game clock
-        for (int32 puffs = FxParticlesThisFrame(EXHAUST_PUFFS_PER_FRAME, this); puffs > 0; puffs--)
+        for (int32 puffs = FxParticlesThisFrame(EXHAUST_PUFFS_PER_FRAME, RandomSeed); puffs > 0; puffs--)
         if ((GetGasPedal() + 1.1f) * CGeneral::GetRandomNumberInRange(1.0f, 3.0f) > fDoExhaustLimitCar)
         {
             float fSpeed = m_vecMoveSpeed.Magnitude();
@@ -4787,7 +4804,7 @@ uint32 CVehicle::AddSingleWheelParticles(tWheelState nWheelState, uint32 nWheelS
         if (AddWheelDirtAndWater(*pColPoint, bProduceWheelDrops, true, wheelInWater) && doRubberParticles)
             // A fix of PC's own frame-rate dependence (#4956): a spinning wheel's smoke, one particle a frame in PC
             // (a burnout's Infernus gave 50 a second at 25 fps, 240 at 120), as many a second as at 25 fps here
-            for (int32 puffs = FxParticlesThisFrame(TYRE_SMOKE_PUFFS_PER_FRAME, this); puffs > 0; puffs--)
+            for (int32 puffs = FxParticlesThisFrame(TYRE_SMOKE_PUFFS_PER_FRAME, RandomSeed); puffs > 0; puffs--)
         {
             FxPrtMult_c fxMults(0.9f, 0.9f, 1.0f, 0.5f, 1.0f, 1.0f, 0.5f);
             if (m_vecMoveSpeed.Magnitude() > 0.15f)
@@ -4857,7 +4874,7 @@ uint32 CVehicle::AddSingleWheelParticles(tWheelState nWheelState, uint32 nWheelS
             // A fix of PC's own frame-rate dependence (#4956): PC adds particlesPerMeter of this frame's travel, at
             // least one a frame, so a skid below 12-25 m/s gave as many a second as there were frames. Here it's
             // PC's count for a 25 fps frame's travel, shared out by the game clock (fx.cpp)
-            int32 numParticles = FxParticlesThisFrameAlong(particlesPerMeter, m_vecMoveSpeed, this);
+            int32 numParticles = FxParticlesThisFrameAlong(particlesPerMeter, m_vecMoveSpeed, RandomSeed);
             for (int32 i = 0; i < numParticles; i++)
             {
                 fxMults.m_blue = CGeneral::GetRandomNumberInRange(0.5f, 1.0f);
@@ -4906,7 +4923,7 @@ uint32 CVehicle::AddSingleWheelParticles(tWheelState nWheelState, uint32 nWheelS
             // A fix of PC's own frame-rate dependence (#4956): PC adds particlesPerMeter of this frame's travel, at
             // least one a frame, so a skid below 12-25 m/s gave as many a second as there were frames. Here it's
             // PC's count for a 25 fps frame's travel, shared out by the game clock (fx.cpp)
-            int32 numParticles = FxParticlesThisFrameAlong(particlesPerMeter, m_vecMoveSpeed, this);
+            int32 numParticles = FxParticlesThisFrameAlong(particlesPerMeter, m_vecMoveSpeed, RandomSeed);
             for (int32 i = 0; i < numParticles; i++)
             {
                 fxMults.m_blue = CGeneral::GetRandomNumberInRange(0.5f, 1.0f);
@@ -6397,7 +6414,7 @@ CEntity *CVehicle::GetPlaneWeaponFiringStatus(bool &bFireGun, eOrdnanceType &iFi
         // reload stores a time ahead of the clock); 0, a new vehicle's, keeps PC's own test
         if (pad->CarGunJustDown() == 1 &&
             (TimeOfLastShotFired == 0 ? CTimer::GetTimeInMilliseconds() > 2000
-                                      : (Int32)(CTimer::GetTimeInMilliseconds() - TimeOfLastShotFired) > 2000))
+                                      : CTimer::GetTimeSince(TimeOfLastShotFired) > 2000))
         {
             CVector vecFirePos = GetPosition();
             CVector vecOffset;
@@ -6568,8 +6585,7 @@ void CVehicle::FirePlaneGuns()
     if (GetPlaneNumGuns() != 0 &&
         (TimeOfLastShotFired == 0
              ? CTimer::GetTimeInMilliseconds() / PLANE_GUNS_FRAME_MS > GetPlaneGunsRateOfFire() / PLANE_GUNS_FRAME_MS
-             : (Int32)(CTimer::GetTimeInMilliseconds() -
-                       (TimeOfLastShotFired - TimeOfLastShotFired % PLANE_GUNS_FRAME_MS)) >=
+             : CTimer::GetTimeSince(TimeOfLastShotFired - TimeOfLastShotFired % PLANE_GUNS_FRAME_MS) >=
                    (Int32)(GetPlaneGunsRateOfFire() / PLANE_GUNS_FRAME_MS + 1) * PLANE_GUNS_FRAME_MS))
     {
         eWeaponType iWeaponType;
@@ -6884,8 +6900,7 @@ void CVehicle::ProcessSirenAndHorn(bool bHornAvailable)
         {
             // the horn history's slots are 40 ms each (CPad::Update, #4956): the tap is taken on the frame its slot
             // starts, once
-            if (CTimer::GetTimeInMilliseconds() / PAD_HORN_HISTORY_SLOT_MS !=
-                    CTimer::GetPreviousTimeInMilliseconds() / PAD_HORN_HISTORY_SLOT_MS &&
+            if (CTimer::IsNewStep(PAD_HORN_HISTORY_SLOT_MS) &&
                 Pads[0].field_111[(Pads[0].field_116 + PAD_HORN_HISTORY_SIZE - 1) % PAD_HORN_HISTORY_SIZE] &&
                 !Pads[0].field_111[(Pads[0].field_116 + 1) % PAD_HORN_HISTORY_SIZE])
             {

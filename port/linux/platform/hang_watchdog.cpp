@@ -10,6 +10,9 @@
 // What a thread waits on: the port's own waits say it (PortWaitNote: the render queue's flush and finish, its sleep,
 // the swap, the CD stream, Win32's semaphores and threads, a suspended thread), and a thread in a futex wait whose
 // address is a glibc mutex's has that mutex's owner named (glibc keeps the owner's thread id in the mutex).
+//
+// A crash (crash_report.cpp, #5619) asks this thread for the same report: the crashing thread's backtrace, taken in its
+// handler, and every other thread's, written to its crash-<date>-<time>.txt in place of the handler's short report.
 #include "platform.h"
 
 #include <stdio.h>
@@ -39,13 +42,16 @@ namespace {
 
 // ---- what each thread waits on (PortWaitNote) ----
 
+// Each word is written by its own thread and read by the watchdog's while that thread runs on, so both sides use
+// atomics (a 64-bit `since` read plainly could tear on i386). A report taken as a wait begins may pair the new wait's
+// what with the last one's object or time: it's a moment's picture
 struct WaitRecord
 {
     WaitRecord *next;
     int tid;
     const char *volatile what;  // NULL: not in one of the port's waits
     const void *volatile object;
-    volatile unsigned long long since;
+    volatile unsigned long long since __attribute__((aligned(8)));  // 8-aligned: an i386 atomic needs it to be lock-free
 };
 
 WaitRecord *volatile records;
@@ -64,6 +70,9 @@ void (*describeGame)(char *text, unsigned size);
 sem_t wake;
 volatile sig_atomic_t demanded;
 bool started;
+// a crash's report, asked for by the crashing thread's handler (PortHangWatchdogCrashReport)
+const PortCrash *volatile crashRequest;
+volatile int crashDone;
 
 // ---- the backtraces, each taken by its thread in the signal's handler ----
 
@@ -90,7 +99,7 @@ void CaptureHandler(int)
 void DemandHandler(int)
 {
     int saved = errno;
-    demanded = 1;
+    __atomic_store_n(&demanded, 1, __ATOMIC_RELEASE);
     sem_post(&wake);
     errno = saved;
 }
@@ -167,7 +176,8 @@ void LoadSymbolsLocked()
     std::sort(symbols.begin(), symbols.end(), SymbolBefore);
 }
 
-std::string Describe(void *frame)
+// exact: the address is the instruction's own (a crash's program counter), not a return address
+std::string Describe(void *frame, bool exact = false)
 {
     char text[256];
     unsigned long address = (unsigned long)frame;
@@ -177,7 +187,7 @@ std::string Describe(void *frame)
     bool inExe = found && (unsigned long)info.dli_fbase == exeBias + symbolsBase;
     if (inExe && !symbols.empty()) {
         // a return address: the call is the byte before it
-        unsigned long at = address - exeBias + symbolsBase - 1;
+        unsigned long at = address - exeBias + symbolsBase - (exact ? 0 : 1);
         Symbol key = {at, std::string()};
         std::vector<Symbol>::const_iterator it = std::upper_bound(symbols.begin(), symbols.end(), key, SymbolBefore);
         if (it != symbols.begin()) {
@@ -355,9 +365,37 @@ double SecondsSince(unsigned long long then)
     return now > then ? (now - then) / 1e9 : 0.0;
 }
 
-void Report(const char *why)
+// the home folder as ~: no user names in a report the player sends (#5619)
+std::string Private(std::string text)
+{
+    const char *home = getenv("HOME");
+    size_t length = home ? strlen(home) : 0;
+    if (length < 2)
+        return text;
+    for (size_t at = text.find(home); at != std::string::npos; at = text.find(home, at + 1))
+        if (at + length == text.size() || text[at + length] == '/' || text[at + length] == ' ' ||
+            text[at + length] == '\n' || text[at + length] == ')')
+            text.replace(at, length, "~");
+    return text;
+}
+
+const char *SignalName(int signal)
+{
+    switch (signal) {
+    case SIGSEGV: return "SIGSEGV";
+    case SIGBUS: return "SIGBUS";
+    case SIGILL: return "SIGILL";
+    case SIGFPE: return "SIGFPE";
+    case SIGABRT: return "SIGABRT";
+    default: return "signal";
+    }
+}
+
+// A hang's report (crash NULL), or a crash's: the crashing thread's backtrace is the one its handler took
+void Report(const char *why, const PortCrash *crash = NULL)
 {
     LoadSymbols();
+    const char *prefix = crash ? "crash" : "hang watchdog";
     char *text = NULL;
     size_t length = 0;
     FILE *out = open_memstream(&text, &length);
@@ -368,16 +406,37 @@ void Report(const char *why)
     localtime_r(&wall, &local);
     char stamp[32];
     strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &local);
-    fprintf(out, "hang watchdog: %s (%s)\n", why, stamp);
-    if (describeGame) {
-        char game[256];
+    fprintf(out, "%s: %s (%s)\n", prefix, why, stamp);
+    const char *diagnostics = PortDiagnosticsLine();
+    fprintf(out, "%s: build %s, %s\n", prefix, PortBuildId(),
+            diagnostics[0] ? diagnostics : "no diagnostics line yet (the renderer hadn't started)");
+    if (crash) {
+        fprintf(out, "crash: %s\n", crash->game[0] ? crash->game : "no game state");
+    } else if (describeGame) {
+        char game[512];
         game[0] = '\0';
         describeGame(game, sizeof(game));
         fprintf(out, "hang watchdog: %s; the main thread's last progress %.1f s ago\n", game,
-                SecondsSince(lastBeat));
+                SecondsSince(__atomic_load_n(&lastBeat, __ATOMIC_ACQUIRE)));
     }
-    fprintf(out, "hang watchdog: exe %s, symbols %s (%u)\n", exePath.c_str(),
+    fprintf(out, "%s: exe %s, symbols %s (%u)\n", prefix, exePath.c_str(),
             symbols.empty() ? "not found" : "from its symbols file", (unsigned)symbols.size());
+    if (crash) {
+        // the crashing thread first, with the backtrace its handler took
+        fprintf(out, "thread %d \"%s\"%s crashed:", crash->tid, ThreadName(crash->tid).c_str(),
+                crash->tid == mainTid ? " (main)" : "");
+        if (crash->pc)
+            fprintf(out, " %s", Describe(crash->pc, true).c_str());
+        fprintf(out, "\n");
+        for (int f = crash->first; f < crash->count; f++) {
+            void *frame = crash->frames[f];
+            fprintf(out, "  #%-2d %s\n", f - crash->first, Describe(frame, frame == crash->pc).c_str());
+        }
+        if (crash->callerHint)
+            fprintf(out, "  (the call's return address, from the stack's top word: a call to %p)\n  #1  %s\n",
+                    crash->pc, Describe(crash->callerHint).c_str());
+        fprintf(out, "the other threads:\n");
+    }
 
     std::vector<int> tids = Threads();
     int self = CurrentTid();
@@ -394,15 +453,17 @@ void Report(const char *why)
         std::string body;
         char line[512];
         WaitRecord *record = RecordOf(tid);
-        const char *what = record ? record->what : NULL;
+        const char *what = record ? __atomic_load_n(&record->what, __ATOMIC_ACQUIRE) : NULL;
         if (what) {
             snprintf(line, sizeof(line), "  waiting on %s", what);
             body += line;
-            if (record->object) {
-                snprintf(line, sizeof(line), " (%p)", record->object);
+            const void *object = __atomic_load_n(&record->object, __ATOMIC_RELAXED);
+            if (object) {
+                snprintf(line, sizeof(line), " (%p)", object);
                 body += line;
             }
-            snprintf(line, sizeof(line), " for %.1f s\n", SecondsSince(record->since));
+            snprintf(line, sizeof(line), " for %.1f s\n",
+                     SecondsSince(__atomic_load_n(&record->since, __ATOMIC_RELAXED)));
             body += line;
         }
         std::string call = ThreadSyscall(tid);
@@ -412,6 +473,10 @@ void Report(const char *why)
         if (tid == self) {
             body += "  (the watchdog)\n";
             bodies[i] = body;
+            continue;
+        }
+        if (crash && tid == crash->tid) {
+            bodies[i] = "  (the crashing thread, above)\n";
             continue;
         }
         __atomic_store_n(&capture.count, -1, __ATOMIC_RELEASE);
@@ -446,6 +511,8 @@ void Report(const char *why)
     double seconds = (PortNanoseconds() - reportStart) / 1e9;
     long ticksPerSecond = sysconf(_SC_CLK_TCK);
     for (size_t i = 0; i < tids.size(); i++) {
+        if (crash && tids[i] == crash->tid)
+            continue;
         char state;
         unsigned long long ticks;
         ThreadStat(tids[i], &state, &ticks);
@@ -458,25 +525,64 @@ void Report(const char *why)
             fprintf(out, ", %.0f%% CPU over the report's %.2f s", cpu, seconds);
         fprintf(out, "\n%s", bodies[i].c_str());
     }
-    fprintf(out, "hang watchdog: end of the report\n");
+    fprintf(out, "%s: end of the report\n", prefix);
     fclose(out);
-
-    if (write(2, text, length) < 0) {
-    }
-    char name[64];
-    strftime(name, sizeof(name), "/hang-%Y%m%d-%H%M%S.txt", &local);
-    std::string path = std::string(PortUserDirectory()) + name;
-    FILE *file = fopen(path.c_str(), "w");
-    if (file) {
-        fwrite(text, 1, length, file);
-        fclose(file);
-        fprintf(stderr, "hang watchdog: the report is in %s\n", path.c_str());
-    }
+    std::string report = Private(std::string(text, length));
     free(text);
+
+    if (write(2, report.data(), report.size()) < 0) {
+    }
+    std::string path;
+    if (crash) {
+        path = crash->path;
+    } else {
+        char name[64];
+        strftime(name, sizeof(name), "/hang-%Y%m%d-%H%M%S.txt", &local);
+        path = std::string(PortUserDirectory()) + name;
+    }
+    // a crash's replaces the handler's short report whole, or not at all
+    std::string written = crash ? path + ".part" : path;
+    FILE *file = fopen(written.c_str(), "w");
+    if (file) {
+        bool ok = fwrite(report.data(), 1, report.size(), file) == report.size();
+        ok = fclose(file) == 0 && ok;
+        if (crash && ok)
+            ok = rename(written.c_str(), path.c_str()) == 0;
+        if (!crash && ok)
+            fprintf(stderr, "hang watchdog: the report is in %s\n", path.c_str());
+    }
+}
+
+// exit()'s static destructors free what a report reads: the symbols above, the user folder's name (paths.cpp's
+// PortUserDirectory) and win32.cpp's paths, which the report's fopen goes through. The detached watchdog ran on through
+// them: a report asked for (SIGQUIT), a hang's or a crash's while the game exited read them freed, and could crash the
+// quit. Reports are made under this lock, and none once exit has begun (StopReports)
+pthread_mutex_t reportLock = PTHREAD_MUTEX_INITIALIZER;
+volatile int exiting;
+
+// a report, unless the game is exiting; false if none was made
+bool ReportUnlessExiting(const char *why, const PortCrash *crash = NULL)
+{
+    pthread_mutex_lock(&reportLock);
+    bool report = !__atomic_load_n(&exiting, __ATOMIC_ACQUIRE);
+    if (report)
+        Report(why, crash);
+    pthread_mutex_unlock(&reportLock);
+    return report;
+}
+
+// exit's first step (atexit, registered after every static is made, so before their destructors): a report under way
+// is finished, and none starts after
+void StopReports()
+{
+    pthread_mutex_lock(&reportLock);
+    __atomic_store_n(&exiting, 1, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&reportLock);
 }
 
 void *WatchdogMain(void *)
 {
+    PortCrashReportSetWatchdogThread(CurrentTid());
     const int MAX_AUTOMATIC = 3;  // reports a run makes on its own; SIGQUIT and SIGUSR1 always make one
     int automatic = 0;
     bool stalled = false;
@@ -487,9 +593,23 @@ void *WatchdogMain(void *)
         until.tv_sec += 1;
         while (sem_timedwait(&wake, &until) != 0 && errno == EINTR) {
         }
-        if (demanded) {
-            demanded = 0;
-            Report("asked for (SIGQUIT or SIGUSR1)");
+        const PortCrash *crash = __atomic_load_n(&crashRequest, __ATOMIC_ACQUIRE);
+        if (crash) {
+            char why[256];
+            snprintf(why, sizeof(why), "GTA: San Andreas (sa_modern) crashed: %s (signal %d%s%s)",
+                     SignalName(crash->signal), crash->signal, crash->what[0] ? ", " : "", crash->what);
+            if (crash->signal != SIGABRT)
+                snprintf(why + strlen(why), sizeof(why) - strlen(why), " at address 0x%lx",
+                         (unsigned long)crash->address);
+            if (ReportUnlessExiting(why, crash))
+                __atomic_store_n(&crashDone, 1, __ATOMIC_RELEASE);
+            // the game ends: no more reports
+            for (;;)
+                pause();
+        }
+        // taken and cleared in one step: a SIGQUIT between a read and a clear would be lost
+        if (__atomic_exchange_n(&demanded, 0, __ATOMIC_ACQ_REL)) {
+            ReportUnlessExiting("asked for (SIGQUIT or SIGUSR1)");
         }
         if (!hangNs || !__atomic_load_n(&lastBeat, __ATOMIC_ACQUIRE) || __atomic_load_n(&userWaits, __ATOMIC_ACQUIRE))
             continue;
@@ -503,7 +623,7 @@ void *WatchdogMain(void *)
                 automatic++;
                 char why[128];
                 snprintf(why, sizeof(why), "the main thread has made no progress for %.1f s", (now - beat) / 1e9);
-                Report(why);
+                ReportUnlessExiting(why);
             }
         } else if (stalled && beat != stallStart) {
             stalled = false;
@@ -540,6 +660,7 @@ void PortHangWatchdogStart(void (*describe)(char *text, unsigned size))
     sigaction(SIGQUIT, &action, NULL);
     sigaction(SIGUSR1, &action, NULL);
     PortHangBeat();
+    atexit(StopReports);
     // the watchdog's own thread takes neither signal: they're for the others, and wake it through the semaphore
     sigset_t blocked, previous;
     sigemptyset(&blocked);
@@ -553,6 +674,23 @@ void PortHangWatchdogStart(void (*describe)(char *text, unsigned size))
         pthread_detach(thread);
     }
     pthread_sigmask(SIG_SETMASK, &previous, NULL);
+}
+
+bool PortHangWatchdogCrashReport(const PortCrash *crash, unsigned timeoutMs)
+{
+    // in the crashing thread's signal handler: only atomics, sem_post and nanosleep
+    int watchdogTid = __atomic_load_n(&crash->watchdogTid, __ATOMIC_ACQUIRE);
+    if (!started || crash->tid == watchdogTid || watchdogTid <= 0 || __atomic_load_n(&exiting, __ATOMIC_ACQUIRE))
+        return false;
+    __atomic_store_n(&crashRequest, crash, __ATOMIC_RELEASE);
+    sem_post(&wake);
+    for (unsigned waited = 0; waited < timeoutMs; waited += 10) {
+        if (__atomic_load_n(&crashDone, __ATOMIC_ACQUIRE))
+            return true;
+        struct timespec wait = {0, 10000000};
+        nanosleep(&wait, NULL);
+    }
+    return false;
 }
 
 void PortDescribeAddress(const void *address, char *text, unsigned size)
@@ -591,8 +729,8 @@ void PortWaitNote(const char *what, const void *object)
         while (!__atomic_compare_exchange_n(&records, &head, record, true, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
     }
     if (what) {
-        record->object = object;
-        record->since = PortNanoseconds();
+        __atomic_store_n(&record->object, object, __ATOMIC_RELAXED);
+        __atomic_store_n(&record->since, PortNanoseconds(), __ATOMIC_RELAXED);
     }
     __atomic_store_n(&record->what, what, __ATOMIC_RELEASE);
 }
@@ -604,5 +742,6 @@ void PortHangBeat() {}
 void PortHangWaitForUser(bool) {}
 void PortDescribeAddress(const void *address, char *text, unsigned size) { snprintf(text, size, "%p", address); }
 void PortWaitNote(const char *, const void *) {}
+bool PortHangWatchdogCrashReport(const PortCrash *, unsigned) { return false; }
 
 #endif

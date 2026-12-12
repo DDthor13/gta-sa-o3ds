@@ -66,6 +66,14 @@ id<MTLRenderPipelineState> presentPipeline, presentFxaaPipeline;
 bool presentFxaaFailed;
 id<MTLTexture> gammaTexture;
 unsigned gammaSeen = ~0u;
+// Smooth Gradients (#5614): the swap's pass with the ramp read at 16 bits and the dither (without and with FXAA, made
+// when first wanted) and its table, and what the swap does now: smooth, and 16-bit targets (every Mac's GPU draws to,
+// blends into and filters RGBA16Unorm)
+id<MTLRenderPipelineState> presentSmoothPipeline, presentSmoothFxaaPipeline;
+bool presentSmoothFailed, presentSmoothFxaaFailed;
+id<MTLTexture> smoothTexture;
+unsigned smoothSeen = ~0u;
+bool smooth, highPrecision;
 id<MTLSamplerState> nearestSampler, linearSampler;
 int frameNumber;
 bool swapVsync;
@@ -169,19 +177,72 @@ void MakeBackBuffer()
     unsigned samples = PortRendererSamples();
     if (samples < 1)
         samples = 1;
-    if (backColor && backColor.width == width && backColor.height == height && backSamples == samples)
+    if (backColor && backColor.width == width && backColor.height == height && backSamples == samples &&
+        backColor.pixelFormat == ColourFormat())
         return;
     EndRendering();
     backSamples = samples;
-    backColor = MakeTarget(width, height, MTLPixelFormatRGBA8Unorm, 1, true);
+    backColor = MakeTarget(width, height, ColourFormat(), 1, true);
     backDepth = MakeTarget(width, height, depthFormat, samples, false);
-    backMultisampled = samples > 1 ? MakeTarget(width, height, MTLPixelFormatRGBA8Unorm, samples, false) : nil;
+    backMultisampled = samples > 1 ? MakeTarget(width, height, ColourFormat(), samples, false) : nil;
     ClearTexture(backColor, false);
     if (backMultisampled)
         ClearTexture(backMultisampled, false);
     ClearTexture(backDepth, true);
     if (trace)
-        fprintf(stderr, "renderer: back buffer %ux%u, %u sample%s\n", width, height, samples, samples > 1 ? "s" : "");
+        fprintf(stderr, "renderer: back buffer %ux%u, %u sample%s%s\n", width, height, samples, samples > 1 ? "s" : "",
+                highPrecision ? ", RGBA16Unorm (smooth gradients)" : "");
+}
+
+// Smooth Gradients (#5614): the row's state as the swap takes it (as the device opens, then at each present): its
+// pass, and the 16-bit targets, the render targets' textures made again when that changes (the back buffer by
+// MakeBackBuffer, after)
+void TakeSmoothGradients()
+{
+    bool wanted = PortRendererSmoothGradients();
+    if (wanted != smooth && trace)
+        fprintf(stderr, "renderer: smooth gradients %s\n",
+                wanted ? "on: 16-bit targets (RGBA16Unorm), the swap dithered" : "off: 8-bit targets, no dither");
+    smooth = wanted;
+    if (wanted != highPrecision)
+    {
+        highPrecision = wanted;
+        TargetsSetFormat(ColourFormat());
+    }
+}
+
+// Smooth Gradients' (#5614): the ramp's 16-bit table (PortRendererGetGammaRamp16's 256x2 RGBA8) into its texture when
+// it has changed, made the first time
+void UpdateSmoothTable()
+{
+    unsigned char texels[256 * 2 * 4];
+    unsigned version = PortRendererGetGammaRamp16(texels);
+    if (version == smoothSeen && smoothTexture)
+        return;
+    smoothSeen = version;
+    if (!smoothTexture)
+    {
+        MTLTextureDescriptor *descriptor =
+            [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                               width:256
+                                                              height:2
+                                                           mipmapped:NO];
+        descriptor.usage = MTLTextureUsageShaderRead;
+        descriptor.storageMode = MTLStorageModePrivate;
+        smoothTexture = [device newTextureWithDescriptor:descriptor];
+    }
+    MTLSlice slice = Allocate(sizeof(texels), 16);
+    memcpy(slice.mapped, texels, sizeof(texels));
+    [Blit() copyFromBuffer:slice.buffer
+               sourceOffset:slice.offset
+          sourceBytesPerRow:256 * 4
+        sourceBytesPerImage:sizeof(texels)
+                 sourceSize:MTLSizeMake(256, 2, 1)
+                  toTexture:smoothTexture
+           destinationSlice:0
+           destinationLevel:0
+          destinationOrigin:MTLOriginMake(0, 0, 0)];
+    EndBlit();
 }
 
 // the sample counts the back buffer can have, for the menu (render_null.cpp's RwD3D9EngineGetMaxMultiSamplingLevels)
@@ -225,14 +286,19 @@ void UpdateGammaTable()
 
 }  // namespace
 
-// an image's rectangle (RGBA8) read back into pixels, its first row first
+MTLPixelFormat ColourFormat() { return highPrecision ? MTLPixelFormatRGBA16Unorm : MTLPixelFormatRGBA8Unorm; }
+
+// an image's rectangle read back into pixels as RGBA8, its first row first (Smooth Gradients' 16-bit textures, #5614,
+// rounded to 8 bits)
 void ReadBack(id<MTLTexture> texture, int x, int y, unsigned width, unsigned height, void *pixels)
 {
     if (!width || !height || !texture)
         return;
     if (x < 0 || y < 0 || x + width > texture.width || y + height > texture.height)
         return;
-    id<MTLBuffer> buffer = [device newBufferWithLength:(NSUInteger)width * height * 4
+    const bool wide = texture.pixelFormat == MTLPixelFormatRGBA16Unorm;
+    const unsigned bytes = wide ? 8 : 4;
+    id<MTLBuffer> buffer = [device newBufferWithLength:(NSUInteger)width * height * bytes
                                                options:MTLResourceStorageModeShared];
     [Blit() copyFromTexture:texture
                      sourceSlice:0
@@ -241,11 +307,19 @@ void ReadBack(id<MTLTexture> texture, int x, int y, unsigned width, unsigned hei
                       sourceSize:MTLSizeMake(width, height, 1)
                         toBuffer:buffer
                destinationOffset:0
-          destinationBytesPerRow:width * 4
-        destinationBytesPerImage:(NSUInteger)width * height * 4];
+          destinationBytesPerRow:width * bytes
+        destinationBytesPerImage:(NSUInteger)width * height * bytes];
     EndBlit();
     SubmitAndWait();
-    memcpy(pixels, buffer.contents, (size_t)width * height * 4);
+    if (wide)
+    {
+        const uint16_t *from = (const uint16_t *)buffer.contents;
+        unsigned char *to = (unsigned char *)pixels;
+        for (size_t i = 0; i < (size_t)width * height * 4; i++)
+            to[i] = (unsigned char)((from[i] * 255u + 32767u) / 65535u);
+    }
+    else
+        memcpy(pixels, buffer.contents, (size_t)width * height * 4);
 }
 
 namespace {
@@ -288,6 +362,23 @@ void Present()
         }
         frameNumber++;
         UpdateGammaTable();
+        // Smooth Gradients' pass (#5614): its pipeline for this pass, made the first time it's wanted, and its table;
+        // a pipeline that can't be made leaves the 8-bit pass
+        id<MTLRenderPipelineState> smoothPass = nil;
+        if (smooth)
+        {
+            __strong id<MTLRenderPipelineState> &pipeline = fxaa ? presentSmoothFxaaPipeline : presentSmoothPipeline;
+            bool &failed = fxaa ? presentSmoothFxaaFailed : presentSmoothFailed;
+            if (!pipeline && !failed)
+            {
+                pipeline = MakePresentPipeline(fxaa ? vk::presentSmoothFxaaPixel : vk::presentSmoothPixel,
+                                               fxaa ? "present-smooth-fxaa.frag" : "present-smooth.frag");
+                failed = !pipeline;
+            }
+            smoothPass = pipeline;
+            if (smoothPass)
+                UpdateSmoothTable();
+        }
 
         // the flip's vsync; with PORT_RASTERFLIPMAILBOX too (GTA_FIXES' frame limit above the refresh, or none), as
         // CAMetalLayer has no mailbox present: displaySyncEnabled off would tear, so a limit above the refresh is
@@ -336,12 +427,12 @@ void Present()
             MTLViewport viewport = {(double)((extentWidth - width) / 2), (double)((extentHeight - height) / 2),
                                     (double)width, (double)height, 0.0, 1.0};
             [encoder setViewport:viewport];
-            [encoder setRenderPipelineState:fxaa ? presentFxaaPipeline : presentPipeline];
+            [encoder setRenderPipelineState:smoothPass ? smoothPass : fxaa ? presentFxaaPipeline : presentPipeline];
             // FXAA's taps are bilinear
             bool nearest = !fxaa && width == (long long)backColor.width && height == (long long)backColor.height;
             [encoder setFragmentTexture:backColor atIndex:0];
             [encoder setFragmentSamplerState:nearest ? nearestSampler : linearSampler atIndex:0];
-            [encoder setFragmentTexture:gammaTexture atIndex:1];
+            [encoder setFragmentTexture:smoothPass ? smoothTexture : gammaTexture atIndex:1];
             [encoder setFragmentSamplerState:nearestSampler atIndex:1];
             [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
             [encoder endEncoding];
@@ -403,10 +494,12 @@ void Present()
         objc_autoreleasePoolPop(framePool);
         framePool = objc_autoreleasePoolPush();
     }
-    // a new video mode's back buffer, or antialiasing's count, from the next frame on (rwmbr_gl.cpp's SizeBackBuffer
-    // after its swap)
+    // a new video mode's back buffer, or antialiasing's count, or Smooth Gradients' targets (#5614), from the next
+    // frame on (rwmbr_gl.cpp's SizeBackBuffer after its swap)
+    TakeSmoothGradients();
     if (backColor.width != OS_ScreenGetWidth() || backColor.height != OS_ScreenGetHeight() ||
-        backSamples != (PortRendererSamples() < 1 ? 1 : PortRendererSamples()))
+        backSamples != (PortRendererSamples() < 1 ? 1 : PortRendererSamples()) ||
+        backColor.pixelFormat != ColourFormat())
         MakeBackBuffer();
 }
 
@@ -595,6 +688,8 @@ bool Open()
     gamma.storageMode = MTLStorageModePrivate;
     gammaTexture = [device newTextureWithDescriptor:gamma];
     FindSampleCounts();
+    PortRendererSetSmoothGradientsSupport(true, "");
+    TakeSmoothGradients();
     MakeBackBuffer();
     TexturesInit();
     SubmitAndWait();

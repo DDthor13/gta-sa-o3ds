@@ -29,6 +29,7 @@
 #include "../SaveLoad/pcsave.h"
 // AllValidWinJoys (win.h) and gtaTranslateShiftKey
 #include "../win/osw.h"
+#include "../Renderer/PadGlyphs.h"
 
 // nothing in the original refers to b70178-b7017b, ahead of the header constants: a placeholder for what's there
 // real name unknown: nothing refers to it: a placeholder for what the original has there (was unk_b70178)
@@ -2308,7 +2309,15 @@ char *CControllerConfigManager::GetControllerSettingTextWithOrderNumber(e_Contro
             if (ControllerTypes == MOUSE)
                 return GetControllerSettingTextMouse(Action);
             if (ControllerTypes == JOY_STICK)
+            {
+                // Controller Setup's joypad bindings as the first pad's own buttons, when it's a game controller
+                // (#5634); PC's "JOYn" otherwise
+                static char GlyphToken[4];
+                if (CPadGlyphs::GetJoyButtonToken(ConfigurationForAction[Action][JOY_STICK].m_uiActionInitiator,
+                                                  GlyphToken))
+                    return GlyphToken;
                 return GetControllerSettingTextJoystick(Action);
+            }
         }
     }
     return NULL;
@@ -2574,6 +2583,15 @@ UInt32 CControllerConfigManager::GetNumOfSettingsForAction(e_ControllerAction Ac
 void CControllerConfigManager::GetGxtStringOfCommandKeys(UInt16 KeyIndex, char *pStringToFill, UInt16 MaximumLength)
 {
     char *pRetString = NULL;
+
+    // A pad used last (#5634): its own button's glyph, or the stick's for a move, whatever the control method. PC
+    // named the keyboard's keys (or "JOYn" with the joypad method), as it still does after a key or the mouse
+    char GlyphToken[4];
+    if (CPadGlyphs::GetPromptToken((e_ControllerAction)KeyIndex, GlyphToken))
+    {
+        CMessages::GxtStringCopy(pStringToFill, GlyphToken, MaximumLength);
+        return;
+    }
 
     if (FrontEndMenuManager.m_ControlMethod)
         pRetString = GetControllerSettingTextJoystick((e_ControllerAction)KeyIndex);

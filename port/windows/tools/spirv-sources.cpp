@@ -99,6 +99,8 @@ int main(int argc, char **argv)
     Write(0, vk::presentVertex, true);
     Write(0, vk::presentPixel, false);
     Write(0, vk::presentFxaaPixel, false);  // the port's FXAA (docs/linux-port.md#antialiasing)
+    Write(0, vk::presentSmoothPixel, false);  // Smooth Gradients' (#5614)
+    Write(0, vk::presentSmoothFxaaPixel, false);
     fclose(manifest);
     return 0;
 }

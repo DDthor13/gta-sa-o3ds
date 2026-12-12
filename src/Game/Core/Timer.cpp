@@ -43,6 +43,9 @@ static uint32 gSuspendDepth;
 static bool gTimerRunning;
 static uint64 oldTimerValue;
 static uint64 suspendTimerValue;
+// StartWindowAway's time, while the window is away (gWindowAway)
+static bool gWindowAway;
+static uint64 windowAwayTimerValue;
 TimerDefinition timerDef;
 // UpdateVariables' least time step, 0.01, in milliseconds (a step is 20 ms): 0.2 ms, 5,000 frames a second (#4956)
 static const double LEAST_TIME_STEP_MILLISECONDS = 0.01 * 20.0;
@@ -300,6 +303,36 @@ void CTimer::Resume()
     // gives PC's bytes
     uint64 time = timerDef.GetTime();
     oldTimerValue += time - suspendTimerValue;
+}
+
+// A fix of what a focus loss did to the game's clock (focA). The main loop plays no frames while the window is away
+// (PC's WinMain sleeps until ForegroundApp is back), and the audio pauses (PauseAllSounds), but the first frame back
+// measured its time from the last frame before: its non-clipped step held all the time away. A cutscene's clock and
+// its camera go by that step (CCutsceneMgr::Update_overlay, CCutsceneCamera), so the cutscene leapt on by the time
+// away while its track went on from where it had paused: back from 10 s away, the speech and music were 10 s behind
+// the picture until the end. PC skips the cutscene in that frame instead, by chance (isForegroundWindow is false until
+// a frame has played). Now the time away is left out, as CTimer::Suspend leaves a long load out: the game goes on from
+// the frame it stopped at, in step with the audio. A frame that ran while away (a load's) counts only up to then.
+void CTimer::StartWindowAway()
+{
+    if (gWindowAway || !timerDef.GetTime)
+        return;
+
+    gWindowAway = true;
+    windowAwayTimerValue = timerDef.GetTime();
+}
+
+void CTimer::EndWindowAway()
+{
+    if (!gWindowAway)
+        return;
+
+    gWindowAway = false;
+    uint64 time = timerDef.GetTime();
+    uint64 awaySince = oldTimerValue > windowAwayTimerValue ? oldTimerValue : windowAwayTimerValue;
+
+    if (time > awaySince)
+        oldTimerValue += time - awaySince;
 }
 
 uint32 CTimer::GetCyclesPerMillisecond()

@@ -1117,6 +1117,13 @@ _rwD3D9SetTextureAnisotropyOffset(RwInt32 anisotTextureOffset)
     D3D9AnisotTextureOffset = anisotTextureOffset;
 }
 
+void
+_rwD3D9RenderStateForgetTexture(RwUInt32 stage)
+{
+    _RwD3D9StateCache.stage[stage].curTexRaster = NULL;
+    IDirect3DDevice9_SetTexture(_RwD3DDevice, stage, NULL);
+}
+
 RwBool
 RwD3D9SetTexture(RwTexture *texture, RwUInt32 stage)
 {

@@ -13,7 +13,9 @@
 | `gtasa-pc-@VERSION@-macos-universal-debug.zip` | the .app's dSYM, for lldb and crash reports |
 | `SHA256SUMS` | the assets' SHA-256 |
 
-No game files are in any of them, apart from the scripts: each needs your own copy of *Grand Theft Auto: San Andreas*
+No game files are in any of them, apart from the scripts and the text data files: each needs your own copy of *Grand Theft Auto: San Andreas*
 1.0 for PC. Every build has the fixes of PC's own bugs. Every archive has `data/script/main.scm` and `script.img`, the game's
 scripts compiled from source with the script fixes above: copy them into your game's `data/script/` after keeping your
-own (`data/script/README.txt`).
+own (`data/script/README.txt`). Every archive also has the game's text data files with the data fixes above (`data/`'s
+`.dat`, `.ide` and `.ipl` files, `handling.cfg` and the rest, `models/effects.fxp`, `stream.ini`, `audio/CONFIG`), each
+at its path in the game's folder: copy them over your game's after keeping your own (`data/README-data-files.txt`).

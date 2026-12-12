@@ -25,7 +25,7 @@ import xml.etree.ElementTree as ElementTree
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FOLDER = os.path.join(ROOT, "ide", "vs2025")
 # the projects of the game and its libraries, in the order their units are listed
-NAMES = ["gtasa", "renderware", "zlib", "libpng", "libjpeg", "libogg", "libvorbis"]
+NAMES = ["gtasa", "renderware", "rwmbr", "rq_gles2", "rq_vulkan", "zlib", "libpng", "libjpeg", "libogg", "libvorbis"]
 NAMESPACE = "{http://schemas.microsoft.com/developer/msbuild/2003}"
 MATCHING = ("Matching", "Win32")
 # the item types that are compiled: cl's, ML's and RC's

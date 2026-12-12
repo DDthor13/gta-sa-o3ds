@@ -15,6 +15,7 @@
 
 #include "RQVKGLSL.h"
 #include "../../../../glue/fxaa_glsl.h"
+#include "../../../../glue/smooth_glsl.h"
 #include "../RQEnums.h"
 
 namespace vk {
@@ -326,6 +327,32 @@ extern const char presentFxaaPixel[] = "#version 450\n"
                                        "                 texture(table, vec2(c.g, 0.5)).g,\n"
                                        "                 texture(table, vec2(c.b, 0.5)).b, 1.0);\n"
                                        "}\n";
+
+// Smooth Gradients' (#5614, ../../../../glue/smooth_glsl.h): the ramp read at 16 bits from its 256x2 table, between its
+// entries, and the output dithered by up to a level; without and with the port's FXAA first
+extern const char presentSmoothPixel[] = "#version 450\n"
+                                         "layout(set = 0, binding = 1) uniform sampler2D scene;\n"
+                                         "layout(set = 0, binding = 2) uniform sampler2D table;\n"
+                                         "layout(location = 0) in vec2 uv;\n"
+                                         "layout(location = 0) out vec4 color;\n"
+                                         "#define TABLE_TEX(p) texture(table, p)\n" PORT_SMOOTH_GLSL
+                                         "void main()\n"
+                                         "{\n"
+                                         "    color = vec4(PortSmoothOutput(texture(scene, uv).rgb, gl_FragCoord.xy), "
+                                         "1.0);\n"
+                                         "}\n";
+extern const char presentSmoothFxaaPixel[] = "#version 450\n"
+                                             "layout(set = 0, binding = 1) uniform sampler2D scene;\n"
+                                             "layout(set = 0, binding = 2) uniform sampler2D table;\n"
+                                             "layout(location = 0) in vec2 uv;\n"
+                                             "layout(location = 0) out vec4 color;\n"
+                                             "#define FXAA_TEX(p) texture(scene, p)\n" PORT_FXAA_GLSL
+                                             "#define TABLE_TEX(p) texture(table, p)\n" PORT_SMOOTH_GLSL
+                                             "void main()\n"
+                                             "{\n"
+                                             "    color = vec4(PortSmoothOutput(Fxaa(uv, 1.0 / "
+                                             "vec2(textureSize(scene, 0))), gl_FragCoord.xy), 1.0);\n"
+                                             "}\n";
 
 uint64_t SPIRVKey(const std::string &source, bool vertex)
 {

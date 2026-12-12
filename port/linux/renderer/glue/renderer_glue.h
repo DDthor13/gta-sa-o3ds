@@ -36,6 +36,21 @@ void PortRendererFullPath(const char *name, char *path, unsigned size);
 // red, green and blue of each of 256 entries) with whether it's the identity; the version counts the changes
 bool PortRendererSwapVsync();
 bool PortRendererSwapMailbox();
+// Frame Pacing (#5588, docs/linux-port.md#frame-pacing): the backend says whether it can tell when a present is on
+// screen (Vulkan's VK_KHR_present_id and VK_KHR_present_wait; false again where its waits don't come back). With the
+// setting on, a swap that waits for the refresh without a mailbox is paced (PortRendererSwapPaced, set with the
+// flags): its backend waits, on the render queue's thread after the present, until that frame is on screen or it
+// gives up, then calls PortRendererPresentShown once, with whether it was seen and whether it was shown at its slot
+// for the frame limit (timed: Vulkan's VK_EXT_present_timing, the limit below the refresh). The main thread's
+// PortRendererWaitForPresent (osw's WaitForFrameLimit, before a frame's work) passes the setting and the frame limit
+// (0 none), which goes with the next paced swap (PortRendererSwapLimit), and waits for every paced swap it queued: 0
+// at once with nothing paced or when the last one wasn't seen, 1 when it was seen on screen, 2 when it was also timed
+// (the display keeps the limit, and the timer only bounds it)
+void PortRendererSetPresentWait(bool supported);
+bool PortRendererSwapPaced();
+int PortRendererSwapLimit();
+void PortRendererPresentShown(bool seen, bool timed);
+int PortRendererWaitForPresent(bool on, int limit);
 unsigned PortRendererGetGammaRamp(unsigned char *table, bool *identity);
 // on the GL thread: binds the back buffer's framebuffer (made on the first call)
 void PortRendererBindBackBuffer();
@@ -58,6 +73,20 @@ void PortRendererSetSamples(unsigned samples);
 unsigned PortRendererSamples();
 void PortRendererSetFxaa(bool on);
 bool PortRendererFxaa();
+
+// Smooth Gradients (#5614, smooth_glsl.h): Display Setup > Advanced's row, set on the main thread at each flip and
+// taken by the backend at its next swap (16-bit targets where the device has them, and the swap's dither); and the
+// gamma ramp's table at its 16 bits for that swap (a 256x2 RGBA8 texture's 2048 bytes: each entry's high byte in the
+// first row, its low byte in the second), with the ramp's version
+void PortRendererSetSmoothGradients(bool on);
+bool PortRendererSmoothGradients();
+unsigned PortRendererGetGammaRamp16(unsigned char *texels);
+// what the backend can do of it, set as its device opens: 16-bit targets, or not and why (the dither alone then), for
+// the trace and the diagnostics; and RQES2Texture.cpp's: the render targets' textures made again at 16 bits a channel
+// (RGBA16, "565" ones with an alpha of 1) or at PC's 8, on the GL thread at the swap (rwmbr_gl.cpp)
+void PortRendererSetSmoothGradientsSupport(bool highPrecision, const char *missing);
+const char *PortRendererSmoothGradientsSupport();
+void ES2TargetsSetHighPrecision(bool on);
 
 // render_null.cpp's D3D9 device: PC's gamma ramp (CGamma::setGamma's), 256 16-bit entries a channel as D3DGAMMARAMP
 // has them, applied from the next swap on as the back buffer goes to the window (docs/linux-port.md#gamma)

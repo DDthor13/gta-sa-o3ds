@@ -20,6 +20,7 @@
 
 #include <execinfo.h>
 #include <math.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,6 +47,10 @@
 #include "Core/FileMgr.h"
 #include "Core/Game.h"
 #include "Core/Timer.h"
+#include "Core/Clock.h"
+#include "Core/player.h"
+#include "Core/Stats.h"
+#include "Control/script.h"
 #include "Control/cheat.h"
 #include "Control/replay.h"
 #include "Audio/AudioEngine.h"
@@ -191,6 +196,18 @@ LONG ReadRegistryValue(const char *name, void *data, DWORD *type, DWORD size)
     return 0;
 }
 
+// osw.cpp's ReadRegistryNumber: settings.ini's values are all text
+bool ReadRegistryNumber(const char *name, int32 *value)
+{
+    char data[16] = "";
+
+    *value = 0;
+    if (ReadRegistryValue(name, data, NULL, sizeof(data) - 1) != 0)
+        return false;
+    *value = atoi(data);
+    return true;
+}
+
 LONG WriteRegistryString(const char *name, const char *value)
 {
     PortSettingsSetString("GTA:San Andreas", name, value);
@@ -231,19 +248,40 @@ static int32 FrameLimitInUse()
     return limit;
 }
 
+bool8 GetFramePacing();  // Frontend_PC.cpp's: settings.ini's FramePacing (#5588)
+
 // osw.cpp's WaitForFrameLimit (#4932, GTA_FIXES), on CLOCK_MONOTONIC: each frame starts 1000 / limit ms after the one
 // before, sleeping to the last millisecond or two and spinning through those; a frame late by more than a frame
-// starts the count again; uncapped, no wait
+// starts the count again; uncapped, no wait.
+// Frame Pacing (#5588, off by default): first, where the renderer can tell (Vulkan's present_wait), the frame before
+// this one must be on screen if it waited for the refresh (a limit at or below the refresh, PlayFlipFlags), so no
+// frames queue up ahead of the display: the game's time is then read as a frame is shown, one refresh before the next
+// one is. At a limit of the refresh the display is the clock, and the timer doesn't wait too: a display a little off
+// the limit (59.94 Hz at 60) would otherwise have the timer and the refresh drift past each other. Below it (30 at
+// 60 Hz), where the renderer schedules each present on the refresh (Vulkan's VK_EXT_present_timing: every 2nd
+// refresh at 30 on 60 Hz), the display keeps the limit (2), and the timer only bounds it, 2% short of the limit's
+// period: it never holds back a frame on a display that keeps its refresh, and still keeps the limit (to 2%) on one
+// that doesn't (a variable refresh, a compositor that draws when asked); otherwise the timer keeps it as before
 static void WaitForFrameLimit()
 {
     static unsigned long long next;
     int32 limit = FrameLimitInUse();
+    int shown = PortRenderWaitForPresent(GetFramePacing(), limit);
 
+    if (shown != 0) {
+        int refresh = PortWindowRefreshRate();
+        if (limit <= 0 || limit >= (refresh > 0 ? refresh : 60)) {
+            next = 0;
+            return;
+        }
+    }
     if (limit <= 0) {
         next = 0;
         return;
     }
     unsigned long long period = 1000000000ull / limit;
+    if (shown == 2)
+        period -= period / 50;
     unsigned long long now = PortNanoseconds();
     if (next == 0 || (long long)(now - next) > (long long)period)
         next = now;
@@ -258,35 +296,43 @@ static void WaitForFrameLimit()
     next += period;
 }
 
+bool8 GetVerticalSync();  // Frontend_PC.cpp's: Display Setup's Vertical Sync row (settings.ini's AllowTearing)
+
 // osw.cpp's PlayFlipFlags: the flip outside the loading screens, which never tears. PC's frame limiter had its vsync
 // from the flip (rwRASTERFLIPWAITVSYNC); #4932's limit is WaitForFrameLimit's and left the flip without it, which
 // tore (Vulkan's IMMEDIATE, GL's swap interval 0: the user's report, 2026-12-05). A limit at or below the display's
 // refresh rate presents at the refresh (Vulkan's FIFO, GL's swap interval 1 or adaptive, Metal's displaySyncEnabled);
 // one above it, or none, adds PORT_RASTERFLIPMAILBOX: Vulkan's MAILBOX where the driver has it, so the game keeps its
 // limit; every other present waits for the refresh, capping it there. The refresh is the window's display's (60 when
-// it isn't known). $GTASA_PORT_VSYNC: 0 is PC's flip without vsync (it tears; for a test), 1 always waits for the
-// refresh, anything else (auto) chooses as above
+// it isn't known). Display Setup's Vertical Sync row off (GetVerticalSync; settings.ini's AllowTearing=1, #5486) is
+// the flip without vsync at every limit and refresh, for the least latency: Vulkan's IMMEDIATE (else MAILBOX,
+// FIFO_RELAXED, FIFO), GL's swap interval 0, Metal's displaySyncEnabled off. It's read at every flip, so the row's
+// change shows at the next frame: the renderers follow the flags at each present (Vulkan makes its swapchain again).
+// $GTASA_PORT_VSYNC=1, a test's, always waits for the refresh (no mailbox), whatever the row says
 static RwUInt32 PlayFlipFlags()
 {
-    static int chosen = -1;  // 0, 1, 2 (auto)
+    static int forced = -1;  // 1: $GTASA_PORT_VSYNC=1
     static RwUInt32 traced = 0xffffffff;
-    if (chosen < 0) {
+    if (forced < 0) {
         const char *vsync = getenv("GTASA_PORT_VSYNC");
-        chosen = vsync && strcmp(vsync, "0") == 0 ? 0 : vsync && strcmp(vsync, "1") == 0 ? 1 : 2;
+        forced = vsync && strcmp(vsync, "1") == 0 ? 1 : 0;
     }
+    bool vsync = forced || GetVerticalSync();
     int32 limit = FrameLimitInUse();
     int refresh = PortWindowRefreshRate();
     if (refresh <= 0)
         refresh = 60;
     RwUInt32 flags = rwRASTERFLIPWAITVSYNC;
-    if (chosen == 0)
+    if (!vsync)
         flags = 0;
-    else if (chosen == 2 && (limit <= 0 || limit > refresh))
+    else if (!forced && (limit <= 0 || limit > refresh))
         flags |= PORT_RASTERFLIPMAILBOX;
     if (flags != traced && getenv("GTASA_PORT_TRACE")) {
-        const char *what = flags == 0 ? "no vsync ($GTASA_PORT_VSYNC=0)" : "vsync";
+        const char *what = "vsync";
         if (flags & PORT_RASTERFLIPMAILBOX)
             what = "vsync, mailbox";
+        else if (flags == 0)
+            what = "no vsync (Vertical Sync off)";
         fprintf(stderr, "port: the flip in play, frame limit %d, refresh %d Hz: %s\n", (int)limit, refresh, what);
     }
     traced = flags;
@@ -581,23 +627,26 @@ int SavedVideoMode(const PortVideoMode *modes, int numModes)
     return mode > 0 && mode < numModes ? mode : -1;
 }
 
-// a display's modes, labelled as Resolutions (osw.cpp) labels PC's, with the menu's resolution selected (else 800x600)
+// a display's modes, labelled as Resolutions (osw.cpp) labels them, with the menu's resolution selected, else (a
+// first start) the desktop's size (#5554), else 800x600
 void ListDialogModes(PortSelectionDialog *dialog)
 {
     PortVideoMode modes[PortSelectionDialog::MAX_ITEMS];
+    int desktopWidth = 0, desktopHeight = 0;
+    int desktop = -1, fallback = -1;
     dialog->numModes = PortWindowGetVideoModes(modes, PortSelectionDialog::MAX_ITEMS);
-    dialog->mode = 0;
+    PortWindowGetDesktopSize(&desktopWidth, &desktopHeight);
     for (int i = 0; i < dialog->numModes; i++) {
         float aspect = (float)modes[i].height / modes[i].width;
-        const char *kind = aspect == 0.75f || aspect == 0.8f                                 ? " (FULLSCREEN)"
-                           : aspect == 0.6f || aspect == 0.625f || aspect == 0.5625f ? " (WIDESCREEN)"
-                                                                                       : "";
         snprintf(dialog->modes[i].label, sizeof(dialog->modes[i].label), "%d x %d x %d%s", modes[i].width,
-                 modes[i].height, modes[i].depth, kind);
+                 modes[i].height, modes[i].depth, aspect >= 0.75f ? " (FULLSCREEN)" : " (WIDESCREEN)");
         dialog->modes[i].enabled = true;
-        if (modes[i].width == 800 && modes[i].height == 600 && dialog->mode == 0)
-            dialog->mode = i;
+        if (modes[i].width == desktopWidth && modes[i].height == desktopHeight && desktop < 0)
+            desktop = i;
+        if (modes[i].width == 800 && modes[i].height == 600 && fallback < 0)
+            fallback = i;
     }
+    dialog->mode = desktop >= 0 ? desktop : fallback >= 0 ? fallback : 0;
     const int saved = SavedVideoMode(modes, dialog->numModes);
     if (saved >= 0)
         dialog->mode = saved;
@@ -1396,9 +1445,9 @@ void DIReleaseMouse()
     }
 }
 
-// osw.cpp has it as diPadEnum's static; the port keeps it at file scope so that a hot-plug's enumeration
-// (ReenumeratePads) starts again from pad 0
-static RwInt32 nPadsEnumerated; // real name unknown: named from its use in diPadEnum (was unk_c92468)
+// osw.cpp had it as diPadEnum's static; it's global, so that a hot-plug's enumeration (win/PadDevices.cpp's
+// ReenumeratePads) starts again from pad 0
+RwInt32 nPadsEnumerated; // real name unknown: named from its use in diPadEnum (was unk_c92468)
 
 BOOL CALLBACK diPadEnum(LPCDIDEVICEINSTANCEA instance, LPVOID context)
 {
@@ -1505,72 +1554,7 @@ void diPadInit()
     }
 }
 
-// ---- hot-plug (#4641; the port's: PC finds its pads once, in WinMain) ----
-
-// What WinMain does after diPadInit, for the joypad's bindings: gta_sa.set's, as ControlsManager.LoadSettings reads
-// them. Only the JOY_STICK column is taken from the file (the keys and the mouse stay as they are now); a file with
-// no joypad binding at all (saved while no pad was plugged in) leaves InitDefaultControlConfigJoyPad's defaults.
-static void ReloadSavedPadBindings()
-{
-    static CControllerConfig now[NUM_OF_CONTROLLER_ACTIONS][MAX_WAYS_OF_CONTROL];
-    memcpy(now, ControlsManager.ConfigurationForAction, sizeof(now));
-
-    bool loaded = false;
-    CFileMgr::SetDirMyDocuments();
-    s_native file = CFileMgr::OpenFile("gta_sa.set", "rb");
-    if (file) {
-        loaded = ControlsManager.LoadSettings(file);
-        CFileMgr::CloseFile(file);
-    }
-    CFileMgr::SetDir("");
-
-    int saved = 0;
-    for (int action = 0; action < NUM_OF_CONTROLLER_ACTIONS; action++) {
-        if (ControlsManager.ConfigurationForAction[action][JOY_STICK].m_uiActionInitiator != NO_JOYBUTTONS)
-            saved++;
-    }
-    if (!loaded || !saved) {
-        memcpy(ControlsManager.ConfigurationForAction, now, sizeof(now));
-    } else {
-        for (int action = 0; action < NUM_OF_CONTROLLER_ACTIONS; action++) {
-            for (int type = KEYBOARD; type < MAX_WAYS_OF_CONTROL; type++) {
-                if (type != JOY_STICK)
-                    ControlsManager.ConfigurationForAction[action][type] = now[action][type];
-            }
-        }
-    }
-    fprintf(stderr, "pads: %s\n",
-            saved && loaded ? "the joypad bindings saved in gta_sa.set" : "the default joypad bindings");
-}
-
-// SDL saw a pad plugged in or unplugged: PC's pads are found again as WinMain finds them (diPadInit, which gives a
-// new pad 0 InitDefaultControlConfigJoyPad's defaults), then the saved bindings are put back over the defaults
-static void ReenumeratePads()
-{
-    if (!PSDINPUT)
-        return;
-    LPDIRECTINPUTDEVICE8A *slots[] = {(LPDIRECTINPUTDEVICE8A *)&PSGLOBAL(m_field20),
-                                      (LPDIRECTINPUTDEVICE8A *)&PSGLOBAL(m_field24)};
-    for (int i = 0; i < 2; i++) {
-        if (*slots[i]) {
-            (*slots[i])->Unacquire();
-            (*slots[i])->Release();
-            *slots[i] = NULL;
-        }
-    }
-    nPadsEnumerated = 0;
-    diPadInit();
-    ReloadSavedPadBindings();
-
-    // nothing held over from a pad that's gone: its buttons as released, its POV centred
-    memset(&ControlsManager.m_OldJoyState, 0, sizeof(ControlsManager.m_OldJoyState));
-    memset(&ControlsManager.m_NewJoyState, 0, sizeof(ControlsManager.m_NewJoyState));
-    for (int i = 0; i < 4; i++)
-        ControlsManager.m_OldJoyState.rgdwPOV[i] = ControlsManager.m_NewJoyState.rgdwPOV[i] = 0xffffffff;
-    CPad::GetPad(0)->Clear(false, true);
-    CPad::GetPad(1)->Clear(false, true);
-    fprintf(stderr, "pads: %d attached\n", (PSGLOBAL(m_field20) != NULL) + (PSGLOBAL(m_field24) != NULL));
-}
+// ---- hot-plug: ReenumeratePads (win/PadDevices.cpp, shared with the Windows exes) ----
 
 char *getDvdGamePath() { return NULL; }
 
@@ -1603,12 +1587,14 @@ static void HandleEvent(const PortEvent &event)
             fprintf(stderr, "SDL2: focus %s\n", event.down ? "gained" : "lost");  // #4681
         if (!event.down) {
             AudioEngine.PauseAllSounds();
+            CTimer::StartWindowAway();  // the game's clocks leave out the time away, as the audio does (focA)
             ForegroundApp = FALSE;
             // the mouse let go while the window is away; the main loop holds it again when play goes on (#5357)
             PortWindowHoldMouse(false);
             RsEventHandler(rsACTIVATE, (void *)FALSE);
         } else {
             AudioEngine.ResumeAllSounds();
+            CTimer::EndWindowAway();
             PortWindowShowCursor(false);
             RsEventHandler(rsACTIVATE, (void *)TRUE);
             CGame::InitAfterLostFocus();
@@ -1785,16 +1771,67 @@ static void DescribeGameForHang(char *text, unsigned size)
              FrontEndMenuManager.m_field5c ? ", in the menu" : "", CLoadingScreen::IsActive() ? ", loading" : "");
 }
 
-// A crash prints the game state and a backtrace to stderr (no Windows crash dialog to fall back on)
-static void CrashHandler(int signal)
+// the crash report's line on the game (crash_report.cpp, #5619): the hang's, where the player is and when, the
+// mission, and the settings that matter. It runs in the crash's signal handler, so it only reads
+static void DescribeGameForCrash(char *text, unsigned size)
 {
-    void *frames[64];
-    char text[64];
-    int length = snprintf(text, sizeof(text), "signal %d in game state %u\n", signal, (unsigned)gGameState);
-    if (write(2, text, length) < 0) {
+    char hang[256];
+    DescribeGameForHang(hang, sizeof(hang));
+    int length = snprintf(text, size, "%s", hang);
+    if (length < 0 || (unsigned)length >= size)
+        return;
+    if (gGameState == GS_PLAYING_GAME) {
+        CVector position = FindPlayerCoors();
+        bool onMission = CTheScripts::OnAMissionFlag &&
+                         *(Int32 *)&CTheScripts::ScriptSpace[CTheScripts::OnAMissionFlag] == 1;
+        char lastMission[sizeof(CStats::LastMissionPassedName) + 1];
+        memcpy(lastMission, CStats::LastMissionPassedName, sizeof(CStats::LastMissionPassedName));
+        lastMission[sizeof(lastMission) - 1] = '\0';
+        length += snprintf(text + length, size - length,
+                           "; the player at %.1f %.1f %.1f, %02u:%02u in the game, %s a mission (the last passed: "
+                           "%s)",
+                           position.x, position.y, position.z, (unsigned)CClock::GetGameClockHours(),
+                           (unsigned)CClock::GetGameClockMinutes(), onMission ? "on" : "not on",
+                           lastMission[0] ? lastMission : "none");
+        if (length < 0 || (unsigned)length >= size)
+            return;
     }
-    backtrace_symbols_fd(frames, backtrace(frames, 64), 2);
-    _exit(128 + signal);
+    snprintf(text + length, size - length, "; %dx%d, frame limiter %s", RsGlobal.screenWidth, RsGlobal.screenHeight,
+             FrontEndMenuManager.m_PrefsFrameLimiter ? "on" : "off");
+}
+
+// $GTASA_PORT_CRASH_TEST=main or worker (#5619): a null pointer written through once the game plays, on the main
+// thread or on a thread of its own, to check the crash report. Test only: a player has no reason to set it
+static int *volatile crashTestNull;
+
+static __attribute__((noinline)) void CrashTestOnMainThread()
+{
+    fprintf(stderr, "crash test: writing through a null pointer on the main thread\n");
+    *crashTestNull = 1;
+}
+
+static __attribute__((noinline)) void *CrashTestWorker(void *)
+{
+#if defined(__APPLE__)
+    pthread_setname_np("CrashTest");
+#else
+    pthread_setname_np(pthread_self(), "CrashTest");
+#endif
+    fprintf(stderr, "crash test: writing through a null pointer on a worker thread\n");
+    *crashTestNull = 1;
+    return NULL;
+}
+
+static void CrashTest(const char *which)
+{
+    if (strcmp(which, "main") == 0)
+        CrashTestOnMainThread();
+    else if (strcmp(which, "worker") == 0) {
+        pthread_t thread;
+        if (pthread_create(&thread, NULL, CrashTestWorker, NULL) == 0)
+            pthread_detach(thread);
+    } else
+        fprintf(stderr, "crash test: $GTASA_PORT_CRASH_TEST is main or worker, not \"%s\"\n", which);
 }
 
 #if !defined(__APPLE__)  // Mach-O has no __executable_start: macOS keeps libSystem's handler
@@ -1832,27 +1869,16 @@ int main(int argc, char **argv)
     if (!PortSelectDataDirectory(&argc, argv))
         return 1;
 
-    {
-        // on a stack of its own, as a crash may be the stack's
-        static char crashStack[65536];
-        stack_t alternate;
-        alternate.ss_sp = crashStack;
-        alternate.ss_size = sizeof(crashStack);
-        alternate.ss_flags = 0;
-        sigaltstack(&alternate, NULL);
-        struct sigaction action;
-        memset(&action, 0, sizeof(action));
-        action.sa_handler = CrashHandler;
-        action.sa_flags = SA_ONSTACK | SA_RESETHAND;
-        sigaction(SIGSEGV, &action, NULL);
-        sigaction(SIGBUS, &action, NULL);
-        sigaction(SIGFPE, &action, NULL);
-        sigaction(SIGABRT, &action, NULL);
-    }
+    // a crash writes crash-<date>-<time>.txt in the user folder, and to stderr (#5619); the hang watchdog's thread
+    // names its functions and adds the other threads
+    PortCrashReportInstall(DescribeGameForCrash);
     PortHangWatchdogStart(DescribeGameForHang);
+    const char *crashTest = getenv("GTASA_PORT_CRASH_TEST");
 
     if (!PortWindowInitialise())
         return 1;
+    // the last start's crash report, said once (#5619), before any window
+    PortCrashNotice();
 
     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR)
         return 1;
@@ -1946,19 +1972,14 @@ int main(int argc, char **argv)
 
             if (trace && gGameState != lastState)
                 fprintf(stderr, "game state %u\n", (unsigned)(lastState = gGameState));
+            if (crashTest && gGameState == GS_PLAYING_GAME) {
+                CrashTest(crashTest);
+                crashTest = NULL;
+            }
             switch (gGameState) {
             case GS_START_UP:
-                CLoadingScreen::LoadSplashes(true, false);
-                CLoadingScreen::Init(true, true);
-                CLoadingScreen::DoPCTitleFadeIn();
-                CLoadingScreen::DoPCTitleFadeOut();
-                CLoadingScreen::Shutdown(false);
-                CLoadingScreen::LoadSplashes(true, true);
-                CLoadingScreen::Init(true, true);
-                CLoadingScreen::DoPCTitleFadeIn();
-                CLoadingScreen::DoPCTitleFadeOut();
-                CLoadingScreen::Shutdown(false);
-                gGameState = GS_INIT_LOGO_MPEG;
+                // #5539: osw.cpp's start, with no EAX or Nvidia title: the movies, or with SkipIntro=1 the first load
+                gGameState = CLoadingScreen::SkipIntroSetting() ? GS_INIT_ONCE : GS_INIT_LOGO_MPEG;
                 break;
             case GS_INIT_LOGO_MPEG:
                 if (!dontCreateVideoPlayer)
@@ -1969,28 +1990,14 @@ int main(int argc, char **argv)
                 gGameState = GS_LOGO_MPEG;
                 break;
 
-            // osw.cpp's skip test, one copy per state as there. The port's addition: a movie whose graph couldn't
-            // be made (no file, no decoder, the null build's DirectShow) is skipped; osw.cpp waits for a key there
+            // osw.cpp's skip test (#5539: any key, mouse button or pad button). The port's addition: a movie whose
+            // graph couldn't be made (no file, no decoder, the null build's DirectShow) is skipped; osw.cpp waits for
+            // a key there
             case GS_LOGO_MPEG:
-                CPad::UpdatePads();
-
-                if (dontCreateVideoPlayer || !mediaControl || ControlsManager.GetJoyButtonJustDown() ||
-                    CPad::GetPad(0)->NewState.CheckForInput() || CPad::GetPad(0)->GetLeftMouseButtonJustDown() ||
-                    CPad::GetPad(0)->GetReturnJustDown() || CPad::GetPad(0)->GetKeyJustDown(' ') ||
-                    CPad::GetPad(0)->GetAltJustDown() || CPad::GetPad(0)->GetTabJustDown())
-                {
-                    gGameState++;
-                }
-
-                break;
-
             case GS_INTRO_MPEG:
                 CPad::UpdatePads();
 
-                if (dontCreateVideoPlayer || !mediaControl || ControlsManager.GetJoyButtonJustDown() ||
-                    CPad::GetPad(0)->NewState.CheckForInput() || CPad::GetPad(0)->GetLeftMouseButtonJustDown() ||
-                    CPad::GetPad(0)->GetReturnJustDown() || CPad::GetPad(0)->GetKeyJustDown(' ') ||
-                    CPad::GetPad(0)->GetAltJustDown() || CPad::GetPad(0)->GetTabJustDown())
+                if (dontCreateVideoPlayer || !mediaControl || CPad::StartUpSkipJustDown())
                 {
                     gGameState++;
                 }
@@ -2028,7 +2035,7 @@ int main(int argc, char **argv)
 
                 ReleaseVideoPlayer();
 
-                CLoadingScreen::Init(true, false);
+                CLoadingScreen::Init(true);
                 CLoadingScreen::DoPCTitleFadeIn();
                 if (!CGame::InitialiseEssentialsAfterRW())
                     RsGlobal.quit = TRUE;

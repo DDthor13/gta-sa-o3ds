@@ -80,6 +80,8 @@ bool VKShader::Build(const char *pCode, const char *vCode)
     unsigned offset = glsl.blockSize;
     vertexModule = Module(glsl.vertex, true, flags);
     pixelModule = Module(glsl.pixel, false, flags);
+    vertexKey = vk::SPIRVKey(glsl.vertex, true);
+    pixelKey = vk::SPIRVKey(glsl.pixel, false);
     if (!vertexModule || !pixelModule)
         return false;
     std::pair<VkShaderModule, VkShaderModule> pair(vertexModule, pixelModule);
@@ -281,6 +283,8 @@ void RQ_Command_rqBuildShader(char *&qData)
     }
     if (!shad->Build(p, v))
         fprintf(stderr, "renderer: Vulkan: shader of flags 0x%x not built: its draws are skipped\n", flags);
+    else
+        vk::WarmPipelines(shad);  // PC: the pipeline list's of this shader, made before its draws (RQVKState.cpp)
     free((void *)p);
     free((void *)v);
 }

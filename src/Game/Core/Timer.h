@@ -60,6 +60,9 @@ public:
     static void UpdateVariables(float timeElapsed);
     static void Suspend();
     static void Resume();
+    // the window's focus: the time it's away is left out of the clocks (Timer.cpp)
+    static void StartWindowAway();
+    static void EndWindowAway();
     static uint32 GetTimeInMilliseconds() { return m_snTimeInMilliseconds; }
     static uint32 GetTimeInMillisecondsNonClipped() { return m_snTimeInMillisecondsNonClipped; }
     static uint32 GetPreviousTimeInMilliseconds() { return m_snPreviousTimeInMilliseconds; }
@@ -144,14 +147,42 @@ public:
     // conversions to a signed int went negative (a float of 2^32 is 0 here)
     static uint32 FloatTimeToClock(float fTime) { return (uint32)(Int64)fTime; }
     static uint32 GetTimeInMillisecondsAsFloat() { return FloatTimeToClock((float)m_snTimeInMilliseconds); }
-    // Whether the game clock is past `time`, a time on it (#4427, wrapA): PC's `GetTimeInMilliseconds() > time`, but
-    // as the clock's signed difference from it, which stays right across the clock's wrap to 0 after 2^32 ms (49.7
-    // days; it is saved with the game), where a time from before the wrap stayed ahead of the clock for 49.7 days and
-    // one that overflowed was behind it at once. That's PC's answer for any time within 24.8 days of the clock; 0,
-    // which PC's members start at for "none", is always past, as it is in PC's test
-    static bool HasPassed(uint32 time) { return time == 0 || (int32)(m_snTimeInMilliseconds - time) > 0; }
-    // PC's `GetTimeInMilliseconds() >= time`, as HasPassed
-    static bool HasReached(uint32 time) { return time == 0 || (int32)(m_snTimeInMilliseconds - time) >= 0; }
+    // Times on the clocks (#4427, wrapA; docs/timers.md). Every clock here is a count of milliseconds in a uint32,
+    // which wraps to 0 after 2^32 ms (49.7 days; the game clock is saved with the game, so a game gets there). PC
+    // compares times as plain numbers (`now > time`), so a time from before the wrap stayed ahead of the clock for
+    // 49.7 days and a `now + delay` that overflowed was behind it at once. These compare a time with a clock by their
+    // signed difference instead: PC's answer while the two are less than 2^31 ms (24.8 days) apart, and right across
+    // the wrap. A time further from the clock than that reads the wrong way round, so these are for deadlines and
+    // recent events, not for times that can sit for weeks (a time since a start that's never ahead of the clock is
+    // the plain unsigned `now - start`, right for 49.7 days). Sentinels are the caller's: a member where 0 means
+    // "none" takes the OrUnset forms, and any other (MarkTarget's -1 "held") is tested at the call
+    // The milliseconds from `since` to `time` on any one clock, signed: negative while `time` is before `since`
+    static int32 GetTimeDifference(uint32 time, uint32 since) { return (int32)(time - since); }
+    // The game clock's milliseconds since `time`, signed: negative while `time` is still ahead
+    static int32 GetTimeSince(uint32 time) { return GetTimeDifference(m_snTimeInMilliseconds, time); }
+    // Whether the game clock is past `time`: PC's `GetTimeInMilliseconds() > time`
+    static bool HasPassed(uint32 time) { return GetTimeSince(time) > 0; }
+    // Whether the game clock is at or past `time`: PC's `GetTimeInMilliseconds() >= time`
+    static bool HasReached(uint32 time) { return GetTimeSince(time) >= 0; }
+    // Whether `time` is still ahead of the game clock: PC's `time > GetTimeInMilliseconds()`. Not quite
+    // !HasReached(time): the two differ only at exactly 2^31 ms apart
+    static bool IsAhead(uint32 time) { return GetTimeDifference(time, m_snTimeInMilliseconds) > 0; }
+    // HasPassed and HasReached for a member where 0, which PC's members start at, means "none": always past, as it
+    // is in PC's test (the signed difference alone has 0 ahead of the clock for half of its range)
+    static bool HasPassedOrUnset(uint32 time) { return time == 0 || HasPassed(time); }
+    static bool HasReachedOrUnset(uint32 time) { return time == 0 || HasReached(time); }
+    // Whether this frame starts a new `stepMs` of the game clock (#4956): the frame-rate fixes do what PC does once a
+    // frame once a step instead, with a step of 40 ms (PC's frame at its 25 fps) or a longer period. A step is a
+    // multiple of `stepMs` on the clock, so no remainder is lost however the frames fall; a frame that passes several
+    // steps counts once (GetStepsElapsed counts them). Across the wrap a step starts at 0, as on any frame that passes
+    // a multiple of `stepMs`
+    static bool IsNewStep(uint32 stepMs)
+    {
+        return m_snTimeInMilliseconds / stepMs != m_snPreviousTimeInMilliseconds / stepMs;
+    }
+    // IsNewStep for a time and a time kept of the last step taken, on any clock: whether `time` is in another
+    // `stepMs` than `last`
+    static bool IsNewStepSince(uint32 time, uint32 last, uint32 stepMs) { return time / stepMs != last / stepMs; }
     // How many `stepMs` steps of the game clock this frame passed (#4427, wrapA): `now / stepMs - previous / stepMs`,
     // which the frame-rate fixes (#4956) count PC's 25 fps frames by, but across the clock's wrap to 0 after 2^32 ms
     // (49.7 days; it is saved with the game) too, where that difference came out about -2^32 / stepMs on the one frame.

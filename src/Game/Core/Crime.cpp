@@ -51,7 +51,8 @@ void CCrime::ReportCrime(eCrimeType CrimeType, CEntity *pVictim, CPed *pCommited
     // sets (a leftover), so the bonus never came. A ped fleeing from cops is one whose current event is
     // EVENT_PED_TO_FLEE from a cop, as SilentPatch has it; the flag now marks a ped the bonus was given for, so it's
     // given once, and hitting that ped again still isn't a crime. The cop thanks the player (GOOD_CITIZEN, a cops'
-    // line never said before), and as the text has no GOODBOY, SilentPatch's English text stands in for it
+    // line never said before). 1.0's texts have no GOODBOY; the releases' texts, built from sa_data_files (README, "The
+    // data files"), add it in each language, and SilentPatch's English text stands in for it in a text without it
     if (CrimeType == CRIME_HIT_PED && pVictim->GetIsTypePed() && IsPedPointerValid((CPed *)pVictim) &&
         ((CPlayerPed *)pCommitedby)->GetWantedLevel() == 0)
     {

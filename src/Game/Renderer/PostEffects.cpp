@@ -889,19 +889,23 @@ void CPostEffects::Render()
         {
             CVisibilityPlugins::RenderWeaponPedsForPC();
             CVisibilityPlugins::ResetWeaponPedsForPC();
-            CFileMgr::SetDirMyDocuments();
-            uint32 file_count = 1;
-            sprintf(gString, "Gallery\\gallery%d.jpg", file_count);
-            // the file is opened in the `while` test, as libGTASA has it: fp's declaration line (DWARF 3106) has no
-            // code, and both of the loop's fopen calls sit on the test's row (3107:18, the test at :5)
-            FILE *fp;
-            while ((fp = fopen(gString, "r")))
+            // (fix) no photo written when the user's folder isn't there: PC wrote it into the current folder's Gallery,
+            // the game's (CFileMgr::SetDirMyDocuments)
+            if (CFileMgr::SetDirMyDocuments())
             {
-                file_count++;
+                uint32 file_count = 1;
                 sprintf(gString, "Gallery\\gallery%d.jpg", file_count);
-                fclose(fp);
+                // the file is opened in the `while` test, as libGTASA has it: fp's declaration line (DWARF 3106) has no
+                // code, and both of the loop's fopen calls sit on the test's row (3107:18, the test at :5)
+                FILE *fp;
+                while ((fp = fopen(gString, "r")))
+                {
+                    file_count++;
+                    sprintf(gString, "Gallery\\gallery%d.jpg", file_count);
+                    fclose(fp);
+                }
+                JPegCompressScreenToFile(TheCamera, gString);
             }
-            JPegCompressScreenToFile(TheCamera, gString);
             CFileMgr::SetDir("");
         }
         CTimer::Resume();
@@ -1903,7 +1907,8 @@ static bool GrainUpdateTexels(RwRaster *raster, Int32 &grainSeed)
     // task-8.16: no count kept between updates
     if (PortRepeatable())
         grainSeed = 0;
-    srand((unsigned int)(GrainClock() + CTimer::GetTimeInMilliseconds()));
+    // task-47: superseded global srand so grain leaves game RNG alone
+    // srand((unsigned int)(GrainClock() + CTimer::GetTimeInMilliseconds()));
     unsigned int seed = CTimer::GetCurrentTimeInMilleseconds();
     for (RwUInt32 y = 0; y < GRAIN_RASTER_SIZE; y++)
     {
@@ -1921,12 +1926,24 @@ static bool GrainUpdateTexels(RwRaster *raster, Int32 &grainSeed)
             row[columns[x]] = gray[(seed >> 16) & 0xff];
         }
     }
-    srand(seed);
+    // task-47: superseded
+    // srand(seed);
     PortRasterTexelsWritten(raster);
     return true;
 }
 #endif
 
+// The grain's own random numbers (#4427, detA): MSVC's rand() generator, the one PC's Grain used through srand and
+// rand, so the noise is PC's number for number. PC reseeded the game's own rand() here, from the clock (time(NULL) and
+// the real milliseconds), on every frame with grain: rain, night and infrared vision, a script's grain. Every random
+// number the game took after such a frame followed the wall clock, so two runs with the same inputs played
+// differently. The game's rand() is left alone now
+static UInt32 grainRandSeed;
+static Int32 GrainRand()
+{
+    grainRandSeed = grainRandSeed * 214013u + 2531011u;
+    return (Int32)((grainRandSeed >> 16) & 0x7fff);
+}
 // PC's grain, where Android's is empty: m_pGrainRaster, refilled with noise when update is set, tiled over the screen
 void CPostEffects::Grain(int32 strengthMask, bool update)
 {
@@ -1953,8 +1970,8 @@ void CPostEffects::Grain(int32 strengthMask, bool update)
 #endif
         // task-8.16: superseded, wall clock
         // srand((unsigned int)(time(NULL) + CTimer::GetTimeInMilliseconds()));
-        srand((unsigned int)(GrainClock() + CTimer::GetTimeInMilliseconds()));
-        srand(CTimer::GetCurrentTimeInMilleseconds());
+        grainRandSeed = (UInt32)(GrainClock() + CTimer::GetTimeInMilliseconds());  // PC's srand, at once replaced
+        grainRandSeed = CTimer::GetCurrentTimeInMilleseconds();
         for (Int32 i = 0; i < GRAIN_RASTER_SIZE * GRAIN_RASTER_SIZE * GRAIN_PIXEL_BYTES; i += GRAIN_PIXEL_BYTES)
         {
             if (++count >= 100)
@@ -1963,9 +1980,9 @@ void CPostEffects::Grain(int32 strengthMask, bool update)
                 grainSeed++;
                 // task-8.16: superseded, wall clock
                 // srand((unsigned int)(time(NULL) + grainSeed + CTimer::GetTimeInMilliseconds()));
-                srand((unsigned int)(GrainClock() + grainSeed + CTimer::GetTimeInMilliseconds()));
+                grainRandSeed = (UInt32)(GrainClock() + grainSeed + CTimer::GetTimeInMilliseconds());
             }
-            pPixels[i] = pPixels[i + 1] = pPixels[i + 2] = pPixels[i + 3] = rand();
+            pPixels[i] = pPixels[i + 1] = pPixels[i + 2] = pPixels[i + 3] = GrainRand();
         }
         RwRasterUnlock(m_pGrainRaster);
     }

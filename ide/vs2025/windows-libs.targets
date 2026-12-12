@@ -1,0 +1,182 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Windows builds' prebuilt libraries, fetched by MSBuild itself: gtasa.vcxproj and renderware.vcxproj import this,
+  so Visual Studio's Build (or msbuild on the solution) downloads each library from its publisher, checks it against
+  its sha256 and lays out build/windows-libs/ before the first unit is compiled. No Python, no manual step.
+
+  The libraries below are the one list: tools/windows_libs.py (tools/windows.py's) reads this file's GtasaLibrary,
+  GtasaLibraryFile and GtasaLibraryFolder items too, and both write the same layout and the same stamps, so a folder
+  either made is complete for the other.
+
+  - GtasaLibrary: a download (Url, Sha256), unpacked into build/windows-libs/<its name>/.
+  - GtasaLibraryFile: a file of the archive (the item's path) copied to <name>/<Destination>.
+  - GtasaLibraryFolder: a folder of the archive (ending with /) copied, with everything under it, into <name>/<Destination>.
+
+  A library is done when <name>/.sha256 holds its sha256: a changed hash here unpacks it again. The archives stay in
+  build/windows-libs/downloads/ (CI caches that folder), and one already there with the right hash isn't downloaded
+  again. GtasaSkipWindowsLibraries=true (a property) leaves it all out.
+-->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <GtasaWindowsLibs>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..', 'build', 'windows-libs'))</GtasaWindowsLibs>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- D3DX9 (Microsoft.DXSDK.D3DX, nuget.org, signed by Microsoft): the June 2010 DirectX SDK's D3DX headers,
+         d3dx9.lib and D3DX9_43.dll for x86 and x64. RenderWare's D3D9 driver assembles its vertex shaders with
+         D3DXAssembleShader. A .nupkg is a zip. -->
+    <GtasaLibrary Include="d3dx">
+      <Url>https://api.nuget.org/v3-flatcontainer/microsoft.dxsdk.d3dx/9.29.952.8/microsoft.dxsdk.d3dx.9.29.952.8.nupkg</Url>
+      <Sha256>ead0906ae8a26c18a7525da7490127a2110f7c58f18293738283e30e97c6ea4b</Sha256>
+    </GtasaLibrary>
+    <GtasaLibraryFolder Include="build/native/include/" Library="d3dx" Destination="include/" />
+    <GtasaLibraryFile Include="build/native/release/lib/x86/d3dx9.lib" Library="d3dx" Destination="lib/x86/d3dx9.lib" />
+    <GtasaLibraryFile Include="build/native/release/lib/x64/d3dx9.lib" Library="d3dx" Destination="lib/x64/d3dx9.lib" />
+    <GtasaLibraryFile Include="build/native/release/bin/x86/D3DX9_43.dll" Library="d3dx" Destination="bin/x86/D3DX9_43.dll" />
+    <GtasaLibraryFile Include="build/native/release/bin/x64/D3DX9_43.dll" Library="d3dx" Destination="bin/x64/D3DX9_43.dll" />
+    <GtasaLibraryFile Include="LICENSE.txt" Library="d3dx" Destination="LICENSE.txt" />
+    <GtasaLibraryFile Include="NOTICE.md" Library="d3dx" Destination="NOTICE.md" />
+
+    <!-- OpenAL Soft 1.25.2's Windows binaries (openal-soft.org, LGPL-2.1-or-later): headers, import libraries and
+         soft_oal.dll, which the game loads as OpenAL32.dll, for x86 and x64 (port/linux/audio/dsound_openal.cpp). -->
+    <GtasaLibrary Include="openal-soft">
+      <Url>https://openal-soft.org/openal-binaries/openal-soft-1.25.2-bin.zip</Url>
+      <Sha256>67a0c4b800bd860c93c04f38caf8cbe4875f9c84700ac430efc451f70e265434</Sha256>
+    </GtasaLibrary>
+    <GtasaLibraryFolder Include="openal-soft-1.25.2-bin/include/AL/" Library="openal-soft" Destination="include/AL/" />
+    <GtasaLibraryFile Include="openal-soft-1.25.2-bin/libs/Win32/OpenAL32.lib" Library="openal-soft" Destination="lib/x86/OpenAL32.lib" />
+    <GtasaLibraryFile Include="openal-soft-1.25.2-bin/libs/Win64/OpenAL32.lib" Library="openal-soft" Destination="lib/x64/OpenAL32.lib" />
+    <GtasaLibraryFile Include="openal-soft-1.25.2-bin/bin/Win32/soft_oal.dll" Library="openal-soft" Destination="bin/x86/OpenAL32.dll" />
+    <GtasaLibraryFile Include="openal-soft-1.25.2-bin/bin/Win64/soft_oal.dll" Library="openal-soft" Destination="bin/x64/OpenAL32.dll" />
+    <GtasaLibraryFile Include="openal-soft-1.25.2-bin/COPYING" Library="openal-soft" Destination="COPYING" />
+    <GtasaLibraryFile Include="openal-soft-1.25.2-bin/LICENSE-pffft" Library="openal-soft" Destination="LICENSE-pffft" />
+    <GtasaLibraryFile Include="openal-soft-1.25.2-bin/readme.txt" Library="openal-soft" Destination="readme.txt" />
+
+    <!-- SDL 2.32.10's development package for Visual C++ (libsdl.org's release, the GitHub release's file; zlib
+         licence): headers, import libraries and SDL2.dll for x86 and x64. The pads are SDL's game controllers
+         (port/linux/platform/pads_sdl2.cpp); SDL2.dll is delay-loaded, and without it PC's DirectInput pads are read. -->
+    <GtasaLibrary Include="sdl2">
+      <Url>https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-VC.zip</Url>
+      <Sha256>af347939395a58b365846aaea27391e69f9ec9d4dd650d6ac40802159b418a6e</Sha256>
+    </GtasaLibrary>
+    <GtasaLibraryFolder Include="SDL2-2.32.10/include/" Library="sdl2" Destination="include/" />
+    <GtasaLibraryFile Include="SDL2-2.32.10/lib/x86/SDL2.lib" Library="sdl2" Destination="lib/x86/SDL2.lib" />
+    <GtasaLibraryFile Include="SDL2-2.32.10/lib/x64/SDL2.lib" Library="sdl2" Destination="lib/x64/SDL2.lib" />
+    <GtasaLibraryFile Include="SDL2-2.32.10/lib/x86/SDL2.dll" Library="sdl2" Destination="bin/x86/SDL2.dll" />
+    <GtasaLibraryFile Include="SDL2-2.32.10/lib/x64/SDL2.dll" Library="sdl2" Destination="bin/x64/SDL2.dll" />
+    <GtasaLibraryFile Include="SDL2-2.32.10/LICENSE.txt" Library="sdl2" Destination="LICENSE.txt" />
+    <GtasaLibraryFile Include="SDL2-2.32.10/README-SDL.txt" Library="sdl2" Destination="README-SDL.txt" />
+
+    <!-- FFmpeg 8.1.4, x64 (BtbN's FFmpeg-Builds, LGPL, shared): the user tracks' decoders
+         (port/linux/audio/usertracks_ffmpeg.cpp). Only avformat, avcodec, avutil and swresample. -->
+    <GtasaLibrary Include="ffmpeg-x64">
+      <Url>https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-02-15-56/ffmpeg-n8.1.4-win64-lgpl-shared-8.1.zip</Url>
+      <Sha256>0bb240b7edbdc115c647ae84164180412c0efa47fadffd2ba4ab70119f7d8bbd</Sha256>
+    </GtasaLibrary>
+    <GtasaLibraryFolder Include="ffmpeg-n8.1.4-win64-lgpl-shared-8.1/include/libavformat/" Library="ffmpeg-x64" Destination="include/libavformat/" />
+    <GtasaLibraryFolder Include="ffmpeg-n8.1.4-win64-lgpl-shared-8.1/include/libavcodec/" Library="ffmpeg-x64" Destination="include/libavcodec/" />
+    <GtasaLibraryFolder Include="ffmpeg-n8.1.4-win64-lgpl-shared-8.1/include/libavutil/" Library="ffmpeg-x64" Destination="include/libavutil/" />
+    <GtasaLibraryFolder Include="ffmpeg-n8.1.4-win64-lgpl-shared-8.1/include/libswresample/" Library="ffmpeg-x64" Destination="include/libswresample/" />
+    <GtasaLibraryFile Include="ffmpeg-n8.1.4-win64-lgpl-shared-8.1/lib/avformat.lib" Library="ffmpeg-x64" Destination="lib/avformat.lib" />
+    <GtasaLibraryFile Include="ffmpeg-n8.1.4-win64-lgpl-shared-8.1/lib/avcodec.lib" Library="ffmpeg-x64" Destination="lib/avcodec.lib" />
+    <GtasaLibraryFile Include="ffmpeg-n8.1.4-win64-lgpl-shared-8.1/lib/avutil.lib" Library="ffmpeg-x64" Destination="lib/avutil.lib" />
+    <GtasaLibraryFile Include="ffmpeg-n8.1.4-win64-lgpl-shared-8.1/lib/swresample.lib" Library="ffmpeg-x64" Destination="lib/swresample.lib" />
+    <GtasaLibraryFile Include="ffmpeg-n8.1.4-win64-lgpl-shared-8.1/bin/avformat-62.dll" Library="ffmpeg-x64" Destination="bin/avformat-62.dll" />
+    <GtasaLibraryFile Include="ffmpeg-n8.1.4-win64-lgpl-shared-8.1/bin/avcodec-62.dll" Library="ffmpeg-x64" Destination="bin/avcodec-62.dll" />
+    <GtasaLibraryFile Include="ffmpeg-n8.1.4-win64-lgpl-shared-8.1/bin/avutil-60.dll" Library="ffmpeg-x64" Destination="bin/avutil-60.dll" />
+    <GtasaLibraryFile Include="ffmpeg-n8.1.4-win64-lgpl-shared-8.1/bin/swresample-6.dll" Library="ffmpeg-x64" Destination="bin/swresample-6.dll" />
+    <GtasaLibraryFile Include="ffmpeg-n8.1.4-win64-lgpl-shared-8.1/LICENSE.txt" Library="ffmpeg-x64" Destination="LICENSE.txt" />
+
+    <!-- FFmpeg 6.0, x86 (sudo-nautilus/FFmpeg-Builds-Win32: BtbN's scripts for 32-bit Windows, which BtbN doesn't
+         publish; the last build, of 2023-05-29; LGPL, shared). Its release tag is "latest": the sha256 catches a
+         change. -->
+    <GtasaLibrary Include="ffmpeg-x86">
+      <Url>https://github.com/sudo-nautilus/FFmpeg-Builds-Win32/releases/download/latest/ffmpeg-n6.0-latest-win32-lgpl-shared-6.0.zip</Url>
+      <Sha256>acb272b24862f938aebcca6c8e51b9739ea619e96cba5da89b831b1e64442552</Sha256>
+    </GtasaLibrary>
+    <GtasaLibraryFolder Include="ffmpeg-n6.0-latest-win32-lgpl-shared-6.0/include/libavformat/" Library="ffmpeg-x86" Destination="include/libavformat/" />
+    <GtasaLibraryFolder Include="ffmpeg-n6.0-latest-win32-lgpl-shared-6.0/include/libavcodec/" Library="ffmpeg-x86" Destination="include/libavcodec/" />
+    <GtasaLibraryFolder Include="ffmpeg-n6.0-latest-win32-lgpl-shared-6.0/include/libavutil/" Library="ffmpeg-x86" Destination="include/libavutil/" />
+    <GtasaLibraryFolder Include="ffmpeg-n6.0-latest-win32-lgpl-shared-6.0/include/libswresample/" Library="ffmpeg-x86" Destination="include/libswresample/" />
+    <GtasaLibraryFile Include="ffmpeg-n6.0-latest-win32-lgpl-shared-6.0/lib/avformat.lib" Library="ffmpeg-x86" Destination="lib/avformat.lib" />
+    <GtasaLibraryFile Include="ffmpeg-n6.0-latest-win32-lgpl-shared-6.0/lib/avcodec.lib" Library="ffmpeg-x86" Destination="lib/avcodec.lib" />
+    <GtasaLibraryFile Include="ffmpeg-n6.0-latest-win32-lgpl-shared-6.0/lib/avutil.lib" Library="ffmpeg-x86" Destination="lib/avutil.lib" />
+    <GtasaLibraryFile Include="ffmpeg-n6.0-latest-win32-lgpl-shared-6.0/lib/swresample.lib" Library="ffmpeg-x86" Destination="lib/swresample.lib" />
+    <GtasaLibraryFile Include="ffmpeg-n6.0-latest-win32-lgpl-shared-6.0/bin/avformat-60.dll" Library="ffmpeg-x86" Destination="bin/avformat-60.dll" />
+    <GtasaLibraryFile Include="ffmpeg-n6.0-latest-win32-lgpl-shared-6.0/bin/avcodec-60.dll" Library="ffmpeg-x86" Destination="bin/avcodec-60.dll" />
+    <GtasaLibraryFile Include="ffmpeg-n6.0-latest-win32-lgpl-shared-6.0/bin/avutil-58.dll" Library="ffmpeg-x86" Destination="bin/avutil-58.dll" />
+    <GtasaLibraryFile Include="ffmpeg-n6.0-latest-win32-lgpl-shared-6.0/bin/swresample-4.dll" Library="ffmpeg-x86" Destination="bin/swresample-4.dll" />
+    <GtasaLibraryFile Include="ffmpeg-n6.0-latest-win32-lgpl-shared-6.0/LICENSE.txt" Library="ffmpeg-x86" Destination="LICENSE.txt" />
+  </ItemGroup>
+
+  <!-- Before the units are compiled. ClCompile runs after the project references are built, so renderware.vcxproj
+       (which gtasa.vcxproj references) fetches everything first and gtasa.vcxproj finds it done: two projects never
+       write the folder at once. -->
+  <Target Name="GtasaWindowsLibraries" BeforeTargets="ClCompile" DependsOnTargets="_GtasaWindowsLibrary"
+          Condition="'$(GtasaSkipWindowsLibraries)' != 'true'" />
+
+  <!-- One library a batch -->
+  <Target Name="_GtasaWindowsLibrary" Outputs="%(GtasaLibrary.Identity)"
+          Condition="'$(GtasaSkipWindowsLibraries)' != 'true'">
+    <PropertyGroup>
+      <_GtasaLibrary>%(GtasaLibrary.Identity)</_GtasaLibrary>
+      <_GtasaUrl>%(GtasaLibrary.Url)</_GtasaUrl>
+      <_GtasaSha256>%(GtasaLibrary.Sha256)</_GtasaSha256>
+      <_GtasaFolder>$(GtasaWindowsLibs)$(_GtasaLibrary)\</_GtasaFolder>
+      <_GtasaStamp>$(_GtasaFolder).sha256</_GtasaStamp>
+      <_GtasaDownloads>$(GtasaWindowsLibs)downloads\</_GtasaDownloads>
+      <_GtasaArchiveName>$([System.IO.Path]::GetFileName('$(_GtasaUrl)'))</_GtasaArchiveName>
+      <_GtasaArchive>$(_GtasaDownloads)$(_GtasaArchiveName)</_GtasaArchive>
+      <_GtasaExtract>$(_GtasaDownloads)$(_GtasaLibrary).unpacked\</_GtasaExtract>
+      <_GtasaHave></_GtasaHave>
+      <_GtasaHave Condition="Exists('$(_GtasaStamp)')">$([System.IO.File]::ReadAllText('$(_GtasaStamp)').Trim())</_GtasaHave>
+      <_GtasaNeeded>false</_GtasaNeeded>
+      <_GtasaNeeded Condition="'$(_GtasaHave)' != '$(_GtasaSha256)'">true</_GtasaNeeded>
+      <_GtasaArchiveHash></_GtasaArchiveHash>
+    </PropertyGroup>
+
+    <!-- the archive: kept when it's there with the right hash (hex compared as MSBuild compares, case aside) -->
+    <GetFileHash Files="$(_GtasaArchive)" Algorithm="SHA256"
+                 Condition="'$(_GtasaNeeded)' == 'true' And Exists('$(_GtasaArchive)')">
+      <Output TaskParameter="Hash" PropertyName="_GtasaArchiveHash" />
+    </GetFileHash>
+    <PropertyGroup Condition="'$(_GtasaNeeded)' == 'true'">
+      <_GtasaDownload>false</_GtasaDownload>
+      <_GtasaDownload Condition="'$(_GtasaArchiveHash)' != '$(_GtasaSha256)'">true</_GtasaDownload>
+    </PropertyGroup>
+    <Message Importance="high" Text="windows-libs: $(_GtasaLibrary) ($(_GtasaUrl))" Condition="'$(_GtasaNeeded)' == 'true'" />
+    <Delete Files="$(_GtasaArchive).part" Condition="'$(_GtasaDownload)' == 'true'" />
+    <DownloadFile SourceUrl="$(_GtasaUrl)" DestinationFolder="$(_GtasaDownloads)" DestinationFileName="$(_GtasaArchiveName).part"
+                  Retries="5" RetryDelayMilliseconds="5000" SkipUnchangedFiles="false"
+                  Condition="'$(_GtasaDownload)' == 'true'" />
+    <VerifyFileHash File="$(_GtasaArchive).part" Hash="$(_GtasaSha256)" Algorithm="SHA256"
+                    Condition="'$(_GtasaDownload)' == 'true'" />
+    <Copy SourceFiles="$(_GtasaArchive).part" DestinationFiles="$(_GtasaArchive)" Condition="'$(_GtasaDownload)' == 'true'" />
+    <Delete Files="$(_GtasaArchive).part" Condition="'$(_GtasaDownload)' == 'true'" />
+
+    <!-- unpacked whole into a scratch folder, then what the builds read copied into place -->
+    <RemoveDir Directories="$(_GtasaFolder);$(_GtasaExtract)" Condition="'$(_GtasaNeeded)' == 'true'" />
+    <Unzip SourceFiles="$(_GtasaArchive)" DestinationFolder="$(_GtasaExtract)" Condition="'$(_GtasaNeeded)' == 'true'" />
+    <ItemGroup Condition="'$(_GtasaNeeded)' == 'true'">
+      <_GtasaFile Remove="@(_GtasaFile)" />
+      <_GtasaFolderFile Remove="@(_GtasaFolderFile)" />
+      <_GtasaFile Include="@(GtasaLibraryFile)" Condition="'%(GtasaLibraryFile.Library)' == '$(_GtasaLibrary)'" />
+      <_GtasaFolderEntry Remove="@(_GtasaFolderEntry)" />
+      <_GtasaFolderEntry Include="@(GtasaLibraryFolder)" Condition="'%(GtasaLibraryFolder.Library)' == '$(_GtasaLibrary)'" />
+      <_GtasaFolderFile Include="$(_GtasaExtract)%(_GtasaFolderEntry.Identity)**\*">
+        <Destination>%(_GtasaFolderEntry.Destination)</Destination>
+      </_GtasaFolderFile>
+    </ItemGroup>
+    <Error Text="$(_GtasaArchiveName) has no %(_GtasaFile.Identity)"
+           Condition="'$(_GtasaNeeded)' == 'true' And !Exists('$(_GtasaExtract)%(_GtasaFile.Identity)')" />
+    <Error Text="$(_GtasaArchiveName) has no %(_GtasaFolderEntry.Identity)"
+           Condition="'$(_GtasaNeeded)' == 'true' And !Exists('$(_GtasaExtract)%(_GtasaFolderEntry.Identity)')" />
+    <Copy SourceFiles="@(_GtasaFile->'$(_GtasaExtract)%(Identity)')"
+          DestinationFiles="@(_GtasaFile->'$(_GtasaFolder)%(Destination)')" Condition="'$(_GtasaNeeded)' == 'true'" />
+    <Copy SourceFiles="@(_GtasaFolderFile)"
+          DestinationFiles="@(_GtasaFolderFile->'$(_GtasaFolder)%(Destination)%(RecursiveDir)%(Filename)%(Extension)')"
+          Condition="'$(_GtasaNeeded)' == 'true'" />
+    <RemoveDir Directories="$(_GtasaExtract)" Condition="'$(_GtasaNeeded)' == 'true'" />
+    <WriteLinesToFile File="$(_GtasaStamp)" Lines="$(_GtasaSha256)" Overwrite="true" Condition="'$(_GtasaNeeded)' == 'true'" />
+  </Target>
+</Project>

@@ -310,7 +310,7 @@ void CMonsterTruck::ProcessSuspension()
             // area weapons fire), and the push is per time step (MONSTER_TRUCK_WHEEL_FORCE_PER_TIME_STEP of it a time
             // step), so at 25 fps nothing changes
             if (m_aWheelRatios[i] < 0.5f &&
-                CTimer::GetTimeInMilliseconds() / 40 != CTimer::GetPreviousTimeInMilliseconds() / 40)
+                CTimer::IsNewStep(40))
             {
                 float fDamage = (1.0f - m_aWheelRatios[i]) * m_fMass * MONSTER_TRUCK_WHEEL_DAMAGE_MULT;
                 ((CVehicle *)m_aGroundPhysicalPtrs[i])

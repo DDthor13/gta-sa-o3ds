@@ -43,7 +43,7 @@ public:
             // wrap comes out small and every timer started then is out of time at once. A ped's facial task then makes
             // a new pause sub task, done as it starts, over and over in the same frame: the game hangs. Here the time
             // left is taken as a signed difference, the same as PC's test whenever the end is within 24.8 days
-            return (int32)(CTimer::GetTimeInMilliseconds() - (uint32)(m_iStartTime + m_iDuration)) >= 0;
+            return CTimer::HasReached((uint32)(m_iStartTime + m_iDuration));
         }
         return false;
     }

@@ -1,5 +1,5 @@
-// Forced ahead of every unit of RWMBR's renderer (port/linux/renderer) in the Windows exes (tools/windowsrender.py,
-// #4688): what those units take from a POSIX C library or from gcc and clang (their atomics and attributes) that MSVC
+// Forced ahead of every unit of RWMBR's renderer (port/linux/renderer) in the Windows exes (ide/vs2025's rwmbr,
+// rq_gles2 and rq_vulkan projects' forced includes, #4688): what those units take from a POSIX C library or from gcc and clang (their atomics and attributes) that MSVC
 // has under other names or not at all. Nothing of the game's sees it.
 #pragma once
 

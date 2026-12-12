@@ -338,8 +338,7 @@ void CAEWeatherAudioEntity::UpdateParameters(CAESound *pSound, Int16 PlayTime)
         // slow swell turned into a warble). Here the chance is drawn on frames that start a new AE_WIND_FRAME_MS (40)
         // of the game clock, PC's 25 fps frame, and the steps are a time step's (half PC's a frame), so at 25 fps
         // nothing changes
-        if (CTimer::GetTimeInMilliseconds() / AE_WIND_FRAME_MS !=
-                CTimer::GetPreviousTimeInMilliseconds() / AE_WIND_FRAME_MS &&
+        if (CTimer::IsNewStep(AE_WIND_FRAME_MS) &&
             CAEAudioUtility::ResolveProbability(AE_SWITCH_PROBABILITY))
             sbWindOffset = !sbWindOffset;
 

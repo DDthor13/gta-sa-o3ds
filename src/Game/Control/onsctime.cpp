@@ -294,8 +294,12 @@ void COnscreenTimer::SetClockBeepCountdownSecs(UInt32 TimerIndex, UInt32 Secs)
 {
     UInt16 loop;
 
-    // 4 here, past the one entry: Android has 1
-    for (loop = 0; loop < 4; loop++)
+    // PC loops 4 times over the one entry (Android has 1). "Entries" 1-3 are the counters' bytes: entry 1's ClockIndex
+    // is counter 0's CounterIndex, so with counter 0 showing the timer's own variable the seconds were written over
+    // the end of counter 0's string and its Counter and flash flags (hiding it); entries 2 and 3 compare its colour
+    // and counter 1's string. Indexing past the array is undefined, so a compiler may also drop or change the loop
+    // (#4427, msnSan: UBSan's bounds check, in FINALEB). The loop now covers the timers there are
+    for (loop = 0; loop < NUM_ONSCREEN_TIMERS; loop++)
     {
         if (TimerEntry[loop].ClockIndex == TimerIndex)
             TimerEntry[loop].SecsToStartBeeping = Secs;

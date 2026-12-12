@@ -496,9 +496,11 @@ CTask *CTaskComplexMedicTreatInjuredPed::ControlSubTask(CPed *pPed)
     return pReturnTask;
 }
 
+// A fix of PC's own bug (#4427), in Android's form: pReturnTask had no initialiser, so the branch that drops its new task
+// returned whatever was in its slot (pMedicPed, on PC). Every caller has a go-to subtask, so that branch isn't reached
 CTask *CTaskComplexMedicTreatInjuredPed::CreateDealWithNextAccidentTask(CPed *pMedicPed, CAccident *exclude)
 {
-    CTask *pReturnTask;
+    CTask *pReturnTask = NULL;
     GetNearestAccidentExceptThisOne(pMedicPed->GetPosition(), exclude);
     if (m_pAccident && m_pAccident->m_pInjuredPed)
     {
@@ -514,7 +516,7 @@ CTask *CTaskComplexMedicTreatInjuredPed::CreateDealWithNextAccidentTask(CPed *pM
         }
         else
         {
-            // the task leaks, and as pReturnTask is never set here, what comes back is whatever is in its slot (pMedicPed)
+            // the task leaks, and NULL comes back (see above)
             CreateSubTask(CTaskTypes::TASK_COMPLEX_GO_TO_POINT_AND_STAND_STILL);
         }
     }

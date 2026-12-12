@@ -49,6 +49,10 @@ struct RwStream;
 // time step (SET_OBJECT_ROTATION_VELOCITY and ADD_VELOCITY_RELATIVE_TO_OBJECT_VELOCITY, script8.cpp, #5138;
 // SET_CAR_ROTATION_VELOCITY, script11.cpp, #5140). Their callers in main.scm set the speed once (#4956)
 #define SCRIPT_ONE_OFF_TIME_STEP 2.0f
+// the time step of gravity a speed SET_CHAR_VELOCITY sets always gets before the ped moves (script11.cpp, #4956): PC's
+// 25 fps frame in time steps. PC's frame applies its own time step of gravity after the script, so the shorter the
+// frame, the less sink a set speed got; PLCHUTE sets CJ's every frame, tuned at 25 fps
+#define SCRIPT_CHAR_VELOCITY_GRAVITY_TIME_STEP 2.0f
 #define MAX_STACK_DEPTH 8  // real name unknown: CRunningScript::PCStack, the GOSUBs' return addresses
 #define SCRIPT_TEXT_LABEL_LENGTH 8  // real name unknown: an ARGLIST_TEXT_LABEL's characters, and a script's name
 #define SCRIPT_TEXT_LABEL16_LENGTH 16  // real name unknown: an ARGLIST_TEXT_LABEL16's characters

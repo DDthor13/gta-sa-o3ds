@@ -88,7 +88,7 @@ void CFallingGlassPane::Update()
     // A fix of PC's own (#4427, wrapA): PC tests `GetTimeInMilliseconds() >= TimeOfActivation`, so a pane waiting to
     // fall when the clock wrapped at 2^32 ms (49.7 days, which a save carries on) hung in the air until it came back
     // round. Now the signed difference
-    if ((Int32)(CTimer::GetTimeInMilliseconds() - TimeOfActivation) >= 0)
+    if (CTimer::HasReached(TimeOfActivation))
     {
         if (bWindScreen)
         {

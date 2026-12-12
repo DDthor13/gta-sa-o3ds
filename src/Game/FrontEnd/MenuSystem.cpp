@@ -392,12 +392,7 @@ void CMenuSystem::DisplayStandardMenu(uint8 id, bool8 selected)
 
         FrontEndMenuManager.DrawWindow(
             CRect(MenuNumber[id]->x_pos, MenuNumber[id]->y_pos,
-#ifdef PLATFORM_3DS
                   MenuNumber[id]->x_pos + MENU_BORDER_EXTRA_WIDTH * HUD_MULT_X + total_col_size,
-#else
-                  MenuNumber[id]->x_pos +
-                      MENU_BORDER_EXTRA_WIDTH * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)) + total_col_size,
-#endif
                   MenuNumber[id]->y_pos +
                       ((MENU_ROW_HEIGHT * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT))) *
                        MenuNumber[id]->TotalItemsInThisMenu) +
@@ -406,13 +401,8 @@ void CMenuSystem::DisplayStandardMenu(uint8 id, bool8 selected)
     }
 
     CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
-#ifdef PLATFORM_3DS
     CFont::SetScale(MENU_TEXT_SCALE * HUD_MULT_X,
                     (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT)));
-#else
-    CFont::SetScale(MENU_TEXT_SCALE * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)),
-                    (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT)));
-#endif
     CFont::SetDropShadowPosition(2);
     CFont::SetDropColor(CRGBA(0, 0, 0, 255));
     CFont::SetOrientation(FO_CENTRE);
@@ -439,11 +429,7 @@ void CMenuSystem::DisplayStandardMenu(uint8 id, bool8 selected)
             {
             case FO_RIGHT:
                 CFont::PrintString(MenuNumber[id]->x_pos +
-#ifdef PLATFORM_3DS
                                        MENU_TEXT_X_OFFSET * HUD_MULT_X +
-#else
-                                       MENU_TEXT_X_OFFSET * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)) +
-#endif
                                        total_column_width + MenuNumber[id]->ColumnSize[Column],
                                    MenuNumber[id]->y_pos +
                                        MENU_HEADER_Y * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT)),
@@ -451,11 +437,7 @@ void CMenuSystem::DisplayStandardMenu(uint8 id, bool8 selected)
                 break;
             case FO_CENTRE:
                 CFont::PrintString(MenuNumber[id]->x_pos +
-#ifdef PLATFORM_3DS
                                        MENU_TEXT_X_OFFSET * HUD_MULT_X +
-#else
-                                       MENU_TEXT_X_OFFSET * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)) +
-#endif
                                        total_column_width + MenuNumber[id]->ColumnSize[Column] * 0.5f,
                                    MenuNumber[id]->y_pos +
                                        MENU_HEADER_Y * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT)),
@@ -463,11 +445,7 @@ void CMenuSystem::DisplayStandardMenu(uint8 id, bool8 selected)
                 break;
             default:
                 CFont::PrintString(MenuNumber[id]->x_pos +
-#ifdef PLATFORM_3DS
                                        MENU_TEXT_X_OFFSET * HUD_MULT_X +
-#else
-                                       MENU_TEXT_X_OFFSET * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)) +
-#endif
                                        total_column_width,
                                    MenuNumber[id]->y_pos +
                                        MENU_HEADER_Y * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT)),
@@ -530,25 +508,15 @@ void CMenuSystem::DisplayStandardMenu(uint8 id, bool8 selected)
                     CMessages::InsertPlayerControlKeysInString(TempString);
 
                     float adptsize = MENU_TEXT_SCALE;
-#ifdef PLATFORM_3DS
                     CFont::SetScale(MENU_TEXT_SCALE * HUD_MULT_X,
                                     RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT));
-#else
-                    CFont::SetScale(MENU_TEXT_SCALE * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)),
-                                    RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT));
-#endif
 
                     float width = CFont::GetStringWidth(TempString, true, false);
                     while (width > MenuNumber[id]->ColumnSize[Column])
                     {
                         adptsize -= MENU_TEXT_SCALE_STEP;
-#ifdef PLATFORM_3DS
                         CFont::SetScale(adptsize * HUD_MULT_X,
                                         RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT));
-#else
-                        CFont::SetScale(adptsize * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)),
-                                        RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT));
-#endif
                         width = CFont::GetStringWidth(TempString, true, false);
                     }
 
@@ -561,34 +529,19 @@ void CMenuSystem::DisplayStandardMenu(uint8 id, bool8 selected)
                     {
                     case FO_RIGHT:
                         CFont::PrintString(MenuNumber[id]->x_pos +
-#ifdef PLATFORM_3DS
                                                MENU_TEXT_X_OFFSET * HUD_MULT_X +
-#else
-                                               MENU_TEXT_X_OFFSET *
-                                                   (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)) +
-#endif
                                                total_column_width + MenuNumber[id]->ColumnSize[Column],
                                            MenuNumber[id]->y_pos + y, TempString);
                         break;
                     case FO_CENTRE:
                         CFont::PrintString(MenuNumber[id]->x_pos +
-#ifdef PLATFORM_3DS
                                                MENU_TEXT_X_OFFSET * HUD_MULT_X +
-#else
-                                               MENU_TEXT_X_OFFSET *
-                                                   (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)) +
-#endif
                                                total_column_width + MenuNumber[id]->ColumnSize[Column] * 0.5f,
                                            MenuNumber[id]->y_pos + y, TempString);
                         break;
                     default:
                         CFont::PrintString(MenuNumber[id]->x_pos +
-#ifdef PLATFORM_3DS
                                                MENU_TEXT_X_OFFSET * HUD_MULT_X +
-#else
-                                               MENU_TEXT_X_OFFSET *
-                                                   (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)) +
-#endif
                                                total_column_width,
                                            MenuNumber[id]->y_pos + y, TempString);
                         break;
@@ -643,7 +596,7 @@ void CMenuSystem::DisplayGridMenu(uint8 id, bool8 selected)
                                           MenuNumber[id]->ColumnSize[0] * Column,
 #else
             CSprite2d::DrawRect(CRect(MenuNumber[id]->x_pos +
-                                          GRID_SWATCH_INSET * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)) +
+                                          GRID_SWATCH_INSET * HUD_MULT_X +
                                           MenuNumber[id]->ColumnSize[0] * Column,
 #endif
                                       (MenuNumber[id]->y_pos +
@@ -654,7 +607,7 @@ void CMenuSystem::DisplayGridMenu(uint8 id, bool8 selected)
                                           GRID_SWATCH_INSET * HUD_MULT_X + MenuNumber[id]->ColumnSize[0] * Column,
 #else
                                       MenuNumber[id]->x_pos + MenuNumber[id]->ColumnSize[0] -
-                                          GRID_SWATCH_INSET * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)) +
+                                          GRID_SWATCH_INSET * HUD_MULT_X +
                                           MenuNumber[id]->ColumnSize[0] * Column,
 #endif
                                       MenuNumber[id]->y_pos + MenuNumber[id]->ColumnSize[0] -

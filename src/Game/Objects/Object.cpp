@@ -421,8 +421,7 @@ void CObject::ProcessControl()
         if (m_vecAverageMoveSpeed.MagnitudeSqr() < CMaths::Sqr(0.003f * STATIC_TEST_FRAME_TIME_STEP) &&
             m_vecAverageTurnSpeed.MagnitudeSqr() < CMaths::Sqr(0.003f * STATIC_TEST_FRAME_TIME_STEP))
         {
-            if (CTimer::GetTimeInMilliseconds() / STATIC_TEST_FRAME_MS !=
-                CTimer::GetPreviousTimeInMilliseconds() / STATIC_TEST_FRAME_MS)
+            if (CTimer::IsNewStep(STATIC_TEST_FRAME_MS))
                 m_nNoOfStaticFrames++;
             if (m_nNoOfStaticFrames > PHYSICAL_MAX_STATIC_FRAMES && !GetNeverGoStatic())
             {
@@ -607,7 +606,7 @@ void CObject::DoBurnEffect()
     int32 numParticles = m_burnMult * volume / 20.0f;
     // A fix of PC's own frame-rate dependence (#4956): a burning object's smoke, so many particles a frame in PC
     // (PreRender), so many a 25 fps frame here, shared out by the game clock (fx.h)
-    numParticles = FxParticlesThisFrame(numParticles, this);
+    numParticles = FxParticlesThisFrame(numParticles, RandomSeed);
 
     for (int32 i = 0; i < numParticles; i++)
     {
@@ -649,7 +648,7 @@ void CObject::PreRender()
     // the clock, so a plant burning when the clock wrapped at 2^32 ms (49.7 days, which a save carries on) smoked on
     // until it came back round, and one set alight in the 10 s before it didn't smoke. Now the signed difference; 0
     // is "not burning"
-    if (m_burnTimer != 0 && (Int32)(m_burnTimer - CTimer::GetTimeInMilliseconds()) > 0)
+    if (m_burnTimer != 0 && CTimer::IsAhead(m_burnTimer))
         DoBurnEffect();
 
     // ME (#3296): libGTASA's function-local static `scale` (980) belongs to mobile's shadow block for models 1265 and
@@ -669,6 +668,8 @@ void CObject::PreRender()
             // (#4427, wrapA) None when the quotients' difference is negative, as CEntity's model fade does: on the
             // frame the clock wraps at 2^32 ms (49.7 days) it was about -107 million, and the alpha went up by about
             // 1.7 billion instead of down, so the object never faded out
+            // Written out, not CTimer::GetStepsElapsed: across the clock's wrap (and when it goes back) this difference
+            // is negative and the frame takes no step, where GetStepsElapsed counts the wrap's steps (docs/timers.md)
             alpha -= OBJECT_FADE_OUT_STEP * MAX(0, (int32)(CTimer::GetTimeInMilliseconds() / CLUMP_FADE_FRAME_MS -
                                                            CTimer::GetPreviousTimeInMilliseconds() / CLUMP_FADE_FRAME_MS));
             if (alpha < 0)
@@ -1010,8 +1011,7 @@ void CObject::ProcessSamSiteBehaviour()
     {
         float Dist = (GetPosition() - pPotentialTarget->GetPosition()).Magnitude2D();
         if (Dist < SAMSITE_RANGE && ABS(DeltaRot) < SAMSITE_AIM_TOLERANCE &&
-            CTimer::GetTimeInMilliseconds() / SAMSITE_FIRE_INTERVAL !=
-                CTimer::GetPreviousTimeInMilliseconds() / SAMSITE_FIRE_INTERVAL)
+            CTimer::IsNewStep(SAMSITE_FIRE_INTERVAL))
         {
             CVector Speed = GetMatrix().GetForward() + GetMatrix().GetUp();
             CProjectileInfo::AddProjectile(this, WEAPONTYPE_ROCKET_HS, GetMatrix() * CVector(0.0f, 2.0f, 4.0f), 0.0f,

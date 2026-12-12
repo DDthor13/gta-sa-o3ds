@@ -54,6 +54,9 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <ConformanceMode>false</ConformanceMode>
       <SDLCheck>false</SDLCheck>
+      <!-- no /Zc:inline, as tools/windows.py: RenderWare's __inline functions that other units call (D3D9lights.c's
+           _rwD3D9LightDirectionalEnable) keep their external definitions -->
+      <RemoveUnreferencedCodeData>false</RemoveUnreferencedCodeData>
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Normal|x64'">
@@ -68,42 +71,111 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <ConformanceMode>false</ConformanceMode>
       <SDLCheck>false</SDLCheck>
+      <!-- no /Zc:inline, as tools/windows.py: RenderWare's __inline functions that other units call (D3D9lights.c's
+           _rwD3D9LightDirectionalEnable) keep their external definitions -->
+      <RemoveUnreferencedCodeData>false</RemoveUnreferencedCodeData>
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\..\src\RenderWare\driver\common\cpuext.c" />
     <ClCompile Include="..\..\src\RenderWare\driver\common\palquant.c" />
     <ClCompile Include="..\..\src\RenderWare\driver\common\ssematml.c" />
-    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\d3d92drend.c" />
-    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\d3d9convrt.c" />
-    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\d3d9device.c" />
-    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\d3d9dxttex.c" />
-    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\D3D9lights.c" />
-    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\D3D9pipe.c" />
-    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\d3d9rendst.c" />
+    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\d3d92drend.c">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\d3d9convrt.c">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\d3d9device.c">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\d3d9dxttex.c">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\D3D9lights.c">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\D3D9pipe.c">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\d3d9rendst.c">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
     <ClCompile Include="..\..\src\RenderWare\driver\d3d9\d3d9usage.c" />
-    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\d3d9vertexbuffer.c" />
-    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\d3d9vertexdeclaration.c" />
-    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\d3d9vertexshader.c" />
-    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\d3d9vertexshaderutils.c" />
-    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\nodeD3D9AtomicAllInOne.c" />
-    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\nodeD3D9SubmitNoLight.c" />
-    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\nodeD3D9WorldSectorAllInOne.c" />
-    <ClCompile Include="..\..\src\RenderWare\plugin\anisot\rpanisot.c" />
+    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\d3d9vertexbuffer.c">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\d3d9vertexdeclaration.c">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\d3d9vertexshader.c">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\d3d9vertexshaderutils.c">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\nodeD3D9AtomicAllInOne.c">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\nodeD3D9SubmitNoLight.c">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\..\src\RenderWare\driver\d3d9\nodeD3D9WorldSectorAllInOne.c">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\..\src\RenderWare\plugin\anisot\rpanisot.c">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
     <ClCompile Include="..\..\src\RenderWare\plugin\hanim\rphanim.c" />
     <ClCompile Include="..\..\src\RenderWare\plugin\hanim\stdkey.c">
       <ObjectFileName>$(IntDir)hanim_stdkey.obj</ObjectFileName>
     </ClCompile>
-    <ClCompile Include="..\..\src\RenderWare\plugin\matfx\d3d9\effectPipesD3D9.c" />
+    <ClCompile Include="..\..\src\RenderWare\plugin\matfx\d3d9\effectPipesD3D9.c">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
     <ClCompile Include="..\..\src\RenderWare\plugin\matfx\rpmatfx.c" />
     <ClCompile Include="..\..\src\RenderWare\plugin\skin2\bsplit.c" />
-    <ClCompile Include="..\..\src\RenderWare\plugin\skin2\d3d9\skind3d9.c" />
-    <ClCompile Include="..\..\src\RenderWare\plugin\skin2\d3d9\skind3d9generic.c" />
-    <ClCompile Include="..\..\src\RenderWare\plugin\skin2\d3d9\skind3d9instance.c" />
-    <ClCompile Include="..\..\src\RenderWare\plugin\skin2\d3d9\skind3d9pipesshared.c" />
+    <ClCompile Include="..\..\src\RenderWare\plugin\skin2\d3d9\skind3d9.c">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\..\src\RenderWare\plugin\skin2\d3d9\skind3d9generic.c">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\..\src\RenderWare\plugin\skin2\d3d9\skind3d9instance.c">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\..\src\RenderWare\plugin\skin2\d3d9\skind3d9pipesshared.c">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
     <ClCompile Include="..\..\src\RenderWare\plugin\skin2\d3d9\skind3d9plain.c" />
-    <ClCompile Include="..\..\src\RenderWare\plugin\skin2\d3d9\ssematbl.c" />
-    <ClCompile Include="..\..\src\RenderWare\plugin\skin2\d3d9\x86matbl.c" />
+    <ClCompile Include="..\..\src\RenderWare\plugin\skin2\d3d9\ssematbl.c">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\..\src\RenderWare\plugin\skin2\d3d9\x86matbl.c">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
     <ClCompile Include="..\..\src\RenderWare\plugin\skin2\rpskin.c" />
     <ClCompile Include="..\..\src\RenderWare\plugin\uvanim\linear.c" />
     <ClCompile Include="..\..\src\RenderWare\plugin\uvanim\param.c" />
@@ -169,7 +241,10 @@
     <ClCompile Include="..\..\src\RenderWare\world\baworld.c" />
     <ClCompile Include="..\..\src\RenderWare\world\baworobj.c" />
     <ClCompile Include="..\..\src\RenderWare\world\pipe\p2\bapipew.c" />
-    <ClCompile Include="..\..\src\RenderWare\world\pipe\p2\mbr\native.c" />
+    <ClCompile Include="..\..\src\RenderWare\world\pipe\p2\mbr\native.c">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
     <ClCompile Include="..\..\src\RenderWare\world\pipe\p2\mbr\wrldpipe.c" />
   </ItemGroup>
   <ItemGroup>
@@ -254,6 +329,8 @@
   <ItemGroup>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <!-- build/windows-libs/: downloaded, checked and unpacked by MSBuild before the first unit (no Python) -->
+  <Import Project="windows-libs.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
 </Project>

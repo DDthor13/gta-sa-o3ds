@@ -173,7 +173,7 @@ Bool8 CAETwinLoopSoundEntity::DoSoundsSwitchThisFrame()
     // A fix of PC's own (#4427, wrapA): PC tests `now > swap` on the pause-mode clock, which wraps to 0 after 2^32 ms
     // of the game running (49.7 days); a swap time from before the wrap stayed above it and the loops stopped
     // swapping. The signed difference is PC's answer for these swaps of seconds
-    if ((Int32)(CTimer::GetCurrentTimeInPauseMode() - m_SwapTime) > 0)
+    if (CTimer::GetTimeDifference(CTimer::GetCurrentTimeInPauseMode(), m_SwapTime) > 0)
         return true;
     return false;
 }
@@ -234,7 +234,8 @@ void CAETwinLoopSoundEntity::UpdateParameters(CAESound *pSound, Int16 PlayPositi
 
     if (pSound == m_pFirstSoundPtr)
     {
-        if ((Int32)(CTimer::GetCurrentTimeInPauseMode() - m_SwapTime) > 0)  // PC: now > swap (#4427, wrapA)
+        // PC: now > swap (#4427, wrapA)
+        if (CTimer::GetTimeDifference(CTimer::GetCurrentTimeInPauseMode(), m_SwapTime) > 0)
             SwapSounds();
     }
 }

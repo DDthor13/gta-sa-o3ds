@@ -1371,6 +1371,9 @@ void CWorld::TriggerExplosion(const CVector &vecPosition, float fEffectRadius, f
     int32 nBottom = SECTOR_FROM_COORD(vecPosition.y - fEffectRadius);
     int32 nRight = SECTOR_FROM_COORD(vecPosition.x + fEffectRadius);
     int32 nTop = SECTOR_FROM_COORD(vecPosition.y + fEffectRadius);
+    // the last strength worked out for an entity of this explosion, which KmbAtm3's damage reads (see
+    // TriggerExplosionSectorList)
+    float LocalStrength = 0.0f;
 
     for (int32 y = nBottom; y <= nTop; y++)
     {
@@ -1380,11 +1383,11 @@ void CWorld::TriggerExplosion(const CVector &vecPosition, float fEffectRadius, f
 
             TriggerExplosionSectorList(rsector.GetOverlapVehiclePtrList(), vecPosition, fEffectRadius,
                                        fImpulseMagnitude, pExplodingEntity, pExplosionOwner, BlowUpQuick,
-                                       DamagePercentage);
+                                       DamagePercentage, LocalStrength);
             TriggerExplosionSectorList(rsector.GetOverlapPedPtrList(), vecPosition, fEffectRadius, fImpulseMagnitude,
-                                       pExplodingEntity, pExplosionOwner, BlowUpQuick, DamagePercentage);
+                                       pExplodingEntity, pExplosionOwner, BlowUpQuick, DamagePercentage, LocalStrength);
             TriggerExplosionSectorList(rsector.GetOverlapObjectPtrList(), vecPosition, fEffectRadius, fImpulseMagnitude,
-                                       pExplodingEntity, pExplosionOwner, BlowUpQuick, DamagePercentage);
+                                       pExplodingEntity, pExplosionOwner, BlowUpQuick, DamagePercentage, LocalStrength);
         }
     }
 }
@@ -1395,10 +1398,8 @@ void CWorld::TriggerExplosion(const CVector &vecPosition, float fEffectRadius, f
 // vecPhysicalPosition stays: without it cl keeps vecDistance.x in memory instead of on the FPU stack
 void CWorld::TriggerExplosionSectorList(CPtrList &list, const CVector &vecPosition, float fEffectRadius,
                                         float fImpulseMagnitude, CEntity *pExplodingEntity, CEntity *pExplosionOwner,
-                                        bool BlowUpQuick, float DamagePercentage)
+                                        bool BlowUpQuick, float DamagePercentage, float &LocalStrength)
 {
-    float LocalStrength;
-
     CPtrNode *pNode = list.GetHeadPtr();
     while (pNode)
     {
@@ -1452,8 +1453,12 @@ void CWorld::TriggerExplosionSectorList(CPtrList &list, const CVector &vecPositi
 
                             if (pPhysical->GetModelIndex() == miKmbAtm3 && pExplosionOwner == FindPlayerPed())
                             {
-                                // original bug: LocalStrength isn't set for this entity yet, so this is whatever the
-                                // last entity left in it, or garbage for the first
+                                // PC's slip, kept: LocalStrength isn't set for this entity yet, so this is the one the
+                                // last entity of this explosion left in it (a car's is its push, scaled by the
+                                // impulse). PC's was a local in one stack slot that every sector list of an explosion
+                                // shares (fld [esp+0Ch] at 567945), and it read the stack's leftover for the first
+                                // entity. A fix of PC's own bug (#4427): that read is now 0 (TriggerExplosion's), not
+                                // undefined; the ATM's own strength here would change its damage from PC's
                                 ((CObject *)pPhysical)->m_fHealth -= 2.0f * LocalStrength;
                             }
 

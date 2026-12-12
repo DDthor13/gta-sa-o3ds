@@ -1,6 +1,6 @@
 # ThreadSanitizer suppressions for the Linux port's -DGTASA_PORT_TSAN=ON build (docs/linux-port.md#sanitizers), from
 # tsanA's runs (#4427): 68 missions x 300 s with cutscenes skipped and played, free roam with radio retunes, user
-# tracks and save/load. Each entry was looked at and is one of:
+# tracks and save/load; then tsanB's (below). Each entry was looked at and is one of:
 # (a) benign by design: a value polled across threads, where a stale read only delays;
 # (c) not a race: synchronised where ThreadSanitizer can't see it.
 # Races that can change behaviour are fixed, not listed here.
@@ -32,3 +32,33 @@ race:(anonymous namespace)::Buffer::GetStatus
 # (a) g_numSoundChannelsUsed: a count of channels in use that the fade thread and the channels change on their own
 # threads and nothing reads
 race:g_numSoundChannelsUsed
+
+# ---- tsanB's (#4427): the ports' threads since tsanA (Discord's IPC, the crash report and hang watchdog, Frame
+# Pacing's present waits on Vulkan, Smooth Gradients, the audio device watcher, the pads' hot-plug) ----
+
+# (c) PulseAudio's client threads, under OpenAL Soft's pulse backend: libpulse is built without ThreadSanitizer, so the
+# mainloop lock its threads and OpenAL Soft's calls share isn't seen
+called_from_lib:libpulse.so.0
+called_from_lib:libpulsecommon
+race:libpulse.so.0
+race:libpulsecommon
+
+# (c) mutexes ThreadSanitizer misreads in uninstrumented libraries: OpenAL Soft's own (unlocks of locks it didn't see
+# taken, as alcOpenDevice and its system events run), and D-Bus's recursive ones (a "double lock" and a lock-order
+# cycle, from OpenAL Soft's real-time priority request and SDL's start)
+mutex:libopenal.so.1
+mutex:libdbus-1.so.3
+deadlock:libdbus-1.so.3
+
+# (a) the smooth-fade thread's stop: CAEAudioHardware::Terminate clears m_bActive, which the thread polls each 1 ms
+# pass, then waits for it (WaitForExit); a stale read only runs one pass more
+race:CAESmoothFadeThread::Stop
+
+# (a) by design: the hang watchdog's and the crash report's line about the game (the clock, the player's place, the
+# camera) is read on the watchdog's or the crashing thread while the game's thread may run on: a moment's picture
+race:DescribeGameForHang
+race:DescribeGameForCrash
+
+# (a) GTASA_PORT_RATE's once-a-second render queue line: counts the main thread adds to and the queue's thread prints
+# and clears; a count can be one off in a trace line
+race:TraceRate

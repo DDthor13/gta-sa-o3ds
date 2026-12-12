@@ -1,13 +1,18 @@
 gtasa-pc for Linux (sa_modern's Linux port)
 ==========================================================================
 
-No game files are included but the scripts (data/script, below). You need your own copy of Grand
-Theft Auto: San Andreas 1.0 for PC: the folder of a Windows install (models/gta3.img, data/gta.dat,
-audio/, movies/ ...).
+No game files are included but the scripts and the text data files (below). You need your own copy
+of Grand Theft Auto: San Andreas 1.0 for PC: the folder of a Windows install (models/gta3.img,
+data/gta.dat, audio/, movies/ ...).
 
 The game's scripts with fixes are in data/script (main.scm and script.img, compiled from source; the
 release notes list the fixes): copy them into the game folder's data/script, after keeping a copy of
 your own two (data/script/README.txt).
+
+The game's text data files with fixes are in data/, models/effects.fxp, stream.ini and audio/CONFIG
+(the .dat, .ide and .ipl files, handling.cfg and the rest, each the 1.0 file but for the fixes the
+release notes list): copy them into the game folder at the same paths, after keeping a copy of your
+own (data/README-data-files.txt).
 
 Run:
 
@@ -18,10 +23,29 @@ User Tracks, the gallery and settings.ini go in ~/.local/share/gtasa-pc ($XDG_DA
 PC's saves load as they are. The renderer (OpenGL ES 2 or Vulkan) is chosen in the selection window
 at every start. It has the fixes of PC's own bugs.
 
-Languages: English and Spanish come with the US release (text/american.gxt and spanish.gxt). For
-French, German and Italian, copy french.gxt, german.gxt and italian.gxt from a European copy's text
-folder into your game's text folder: Options > Language then lists every language whose file is
-there, and the locale (LANG) picks its language at the first start when its file is there (else English).
+Display Setup > Advanced has a Vertical Sync row, on by default (the picture never tears). Off shows
+each frame as soon as it's drawn, for the least input latency, and may tear. It applies at once and
+is kept in settings.ini (AllowTearing=1 is off).
+
+Smooth Gradients (Display Setup > Advanced; on by default; off is PC's own picture): on, the frame is
+kept at 16 bits a colour until it's shown, and dithered by up to one level as it goes to the screen,
+which smooths the bands PC's colour filter leaves in the sky, fog, dark scenes and skin. It applies
+at once and is kept in settings.ini (SmoothGradients=0 is off).
+
+Pads: any pad SDL knows plays in the PlayStation 2 layout PC's controls are written for, plugged in
+or out while the game runs, and shakes where the game shakes it (Options > Controller Setup >
+Vibration turns it off; Vibration=0 in settings.ini). Some Xbox One and Series pads accept rumble
+under the kernel's xpad driver but don't shake: the xone driver (on NixOS hardware.xone.enable =
+true;) or Bluetooth usually fixes it, and fftest /dev/input/eventN checks a pad outside the game.
+
+Discord Rich Presence: with the Discord app running, your Discord profile shows the mission you're
+on (or free roam, the main menu or paused), where you are (e.g. "Ganton, Los Santos", in the game's
+language) and the time played. It's on by default; Display Setup > Advanced > Discord Presence turns
+it off at once, kept in settings.ini (DiscordPresence=0 is off). Without Discord it does nothing.
+
+Languages: the archive's text folder has all five of PC's (american, french, german, italian and
+spanish .gxt, built from sa_data_files with their fixes and new texts; see data/README-data-files.txt):
+copy it over your game's, and Options > Language then lists every language whose file is there, and the locale (LANG) picks its language at the first start when its file is there (else English).
 The game asks for movies/GTAtitlesGER.mpg on a French or German locale: it plays it when
 it's there (from a European copy), else the US GTAtitles.mpg.
 
@@ -40,6 +64,9 @@ The i386 build needs the 32-bit (:i386) packages and your GPU's 32-bit driver: a
 needs the same libraries with these sonames (`ldd gta_sa` lists what's missing); a different FFmpeg
 major version needs a build from source (README, "Linux port"). `./gta_sa --diagnose` prints a report
 of the system's OpenGL, EGL and Vulkan for an issue.
+
+If the game crashes, it writes crash-<date>-<time>.txt in ~/.local/share/gtasa-pc (the last lines it
+prints say where, and the next start says so once, with a button that opens the folder): attach it to a "Crash report" issue at https://github.com/Almamu/sa_modern/issues/new/choose.
 
 Debug information: gta_sa has its symbol table but no DWARF; the -debug tarball has gta_sa.debug.
 Unpack both tarballs into the same folder and gdb finds it through the binary's .gnu_debuglink:

@@ -5,6 +5,7 @@
 // part, the context, the back buffer and the swap, is in rwmbr_gl.cpp (GL ES 2) or rq/vulkan/RQVKDevice.cpp (Vulkan).
 #include <rwcore.h>
 
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,7 +26,11 @@
 #include "../OSWrapper/OS_BASE/OS/OSSystem.h"
 #include "../OSWrapper/OS_BASE/OS/OSThread.h"
 #include "../RWMBR/SDK/rq/RenderQueue.h"
+#include "../RWMBR/SDK/rq/RQBackend.h"
 #include "renderer_glue.h"
+
+// gl2toes2/ImplShader.cpp's (PC): the shader list's sets built before the game asks for them
+void emu_ShaderListPrebuild();
 
 // ---- what Android's other units define and the driver reads ----
 
@@ -374,9 +379,10 @@ bool PortRendererScreenshotName(int frame, char *name, unsigned size)
 
 namespace {
 
-// the folder the game started in: its data folder, which main changes to before RenderWare opens (the Windows exe's
-// working folder). Taken on the game's thread when RenderWare first opens (PortRendererOpen), before the render
-// queue's thread starts
+// the folder a test file's relative name is from. The ports': the folder the game was started in, before main changed
+// to the data folder (PortStartDirectory, #4427 roA: the data folder may be read-only, a package's). The Windows exe's:
+// its working folder, the game's. Taken on the game's thread when RenderWare first opens (PortRendererOpen), before
+// the render queue's thread starts
 char startFolder[4096];
 
 }  // namespace
@@ -396,6 +402,8 @@ void PortRendererWriteScreenshot(const char *name, int frame, const char *what, 
     char path[sizeof(startFolder) + 256];
     PortRendererFullPath(name, path, sizeof(path));
     FILE *file = fopen(path, "wb");
+    if (!file)
+        fprintf(stderr, "renderer: frame %d's %s not written to %s: %s\n", frame, what, path, strerror(errno));
     if (file) {
         fprintf(file, "P6\n%d %d\n255\n", width, height);
         for (int y = height - 1; y >= 0; y--)
@@ -414,15 +422,66 @@ namespace {
 bool swapVsync;
 bool swapMailbox;
 
+// Frame Pacing (#5588): whether the backend can tell when a present is on screen (Vulkan's VK_KHR_present_wait, set
+// on its thread, read on the main one), the setting as the main thread last gave it, whether this swap is a paced
+// one (set with swapVsync), and on the main thread the paced swaps queued that it hasn't waited for. The backend posts
+// presentShown once for each paced swap, after its wait, with whether the frame was seen on screen (written before the
+// post, so the wait that takes the post reads it). A stale read of presentWaitSupported paces one swap more or less.
+// The frame limit the main thread keeps (0 none) goes with each paced swap (swapLimit), for a backend that can
+// schedule the present on the display's refresh (Vulkan's VK_EXT_present_timing); presentTimed says it did
+volatile int presentWaitSupported;
+bool pacing;
+int frameLimit;
+bool swapPaced;
+int swapLimit;
+int pacedPending;
+OSSemaphore presentShown;
+volatile int presentSeen;
+volatile int presentTimed;
+
 }  // namespace
 
 void PortRendererSetSwapFlags(RwInt32 flags)
 {
     swapVsync = (flags & rwRASTERFLIPWAITVSYNC) != 0;
     swapMailbox = swapVsync && (flags & PORT_RASTERFLIPMAILBOX) != 0;
+    // paced: the present waits for the refresh in a queue (FIFO, FIFO_RELAXED), where frames can pile up ahead of the
+    // display; a mailbox or a flip without vsync shows the newest frame and never holds the game back
+    swapPaced = pacing && swapVsync && !swapMailbox && presentWaitSupported != 0;
+    swapLimit = swapPaced ? frameLimit : 0;
+    if (swapPaced)
+        pacedPending++;
 }
 bool PortRendererSwapVsync() { return swapVsync; }
 bool PortRendererSwapMailbox() { return swapMailbox; }
+
+void PortRendererSetPresentWait(bool supported)
+{
+    if (!presentShown)
+        presentShown = OS_SemaphoreCreate();
+    presentWaitSupported = supported ? 1 : 0;
+}
+bool PortRendererSwapPaced() { return swapPaced; }
+int PortRendererSwapLimit() { return swapLimit; }
+
+void PortRendererPresentShown(bool seen, bool timed)
+{
+    presentSeen = seen ? 1 : 0;
+    presentTimed = seen && timed ? 1 : 0;
+    OS_SemaphorePost(presentShown);
+}
+
+int PortRendererWaitForPresent(bool on, int limit)
+{
+    pacing = on;
+    frameLimit = limit > 0 ? limit : 0;
+    if (pacedPending == 0)
+        return 0;
+    // every paced swap queued: the last one's frame is then on screen (its backend's wait came back) or given up on
+    for (; pacedPending > 0; pacedPending--)
+        OS_SemaphoreWait(presentShown);
+    return presentSeen == 0 ? 0 : presentTimed != 0 ? 2 : 1;
+}
 
 // ---- PC's gamma ramp (docs/linux-port.md#gamma) ----
 //
@@ -447,6 +506,7 @@ void LockGamma() { pthread_mutex_lock(&gammaMutex); }
 void UnlockGamma() { pthread_mutex_unlock(&gammaMutex); }
 #endif
 unsigned char gammaTable[256 * 3];  // red, green and blue of each entry, 8 bits as they're scanned out
+unsigned short gammaTable16[256 * 3];  // the same at D3DGAMMARAMP's 16 bits, for Smooth Gradients (#5614)
 unsigned gammaVersion;
 bool gammaIdentity = true;
 
@@ -465,6 +525,11 @@ void PortRendererSetGammaRamp(const unsigned short *red, const unsigned short *g
     }
     LockGamma();
     memcpy(gammaTable, table, sizeof(table));
+    for (int i = 0; i < 256; i++) {
+        gammaTable16[i * 3 + 0] = red[i];
+        gammaTable16[i * 3 + 1] = green[i];
+        gammaTable16[i * 3 + 2] = blue[i];
+    }
     gammaIdentity = identity;
     gammaVersion++;
     UnlockGamma();
@@ -481,6 +546,60 @@ unsigned PortRendererGetGammaRamp(unsigned char *table, bool *identity)
     UnlockGamma();
     return version;
 }
+
+// the ramp at its 16 bits as Smooth Gradients' swap reads it (smooth_glsl.h): a 256x2 RGBA8 texture's texels, each
+// entry's high byte in the first row and its low byte in the second (alpha 255). The identity's is i * 257, as
+// D3D9's own identity ramp is
+unsigned PortRendererGetGammaRamp16(unsigned char *texels)
+{
+    unsigned short table[256 * 3];
+    LockGamma();
+    unsigned version = gammaVersion;
+    bool identity = gammaIdentity;
+    memcpy(table, gammaTable16, sizeof(table));
+    UnlockGamma();
+    for (int i = 0; i < 256; i++)
+        for (int c = 0; c < 4; c++) {
+            unsigned value = c == 3 ? 0xffff : identity ? i * 257u : table[i * 3 + c];
+            texels[i * 4 + c] = (unsigned char)(value >> 8);
+            texels[(256 + i) * 4 + c] = (unsigned char)(value & 0xff);
+        }
+    return version;
+}
+
+// ---- Smooth Gradients (#5614, docs/linux-port.md#smooth-gradients) ----
+//
+// Display Setup > Advanced's row (Frontend_PC.cpp's GetSmoothGradients), read on the main thread at each flip
+// (bawines2.cpp's _rwOpenGLRasterShowRaster) and taken by the backend at its next swap, as a new video mode is
+
+namespace {
+bool smoothGradients;
+}  // namespace
+
+void PortRendererSetSmoothGradients(bool on)
+{
+    if (__atomic_exchange_n(&smoothGradients, on, __ATOMIC_SEQ_CST) != on && getenv("GTASA_PORT_TRACE"))
+        fprintf(stderr, "renderer: smooth gradients %s\n", on ? "on" : "off");
+}
+
+bool PortRendererSmoothGradients() { return __atomic_load_n(&smoothGradients, __ATOMIC_SEQ_CST); }
+
+namespace {
+char smoothGradientsSupport[160];
+}  // namespace
+
+void PortRendererSetSmoothGradientsSupport(bool highPrecision, const char *missing)
+{
+    if (highPrecision)
+        snprintf(smoothGradientsSupport, sizeof(smoothGradientsSupport), "16-bit targets and dither");
+    else
+        snprintf(smoothGradientsSupport, sizeof(smoothGradientsSupport), "dither only (%s)", missing);
+    if (getenv("GTASA_PORT_TRACE"))
+        fprintf(stderr, "renderer: smooth gradients can have %s\n", smoothGradientsSupport);
+}
+
+// for the diagnostics: what the backend can do of it, empty until its device is open
+const char *PortRendererSmoothGradientsSupport() { return smoothGradientsSupport; }
 
 // ---- antialiasing (docs/linux-port.md#antialiasing) ----
 //
@@ -593,8 +712,8 @@ bool PortRendererOpen()
     if (!startFolder[0] && !GetCurrentDirectoryA(sizeof(startFolder), startFolder))
         startFolder[0] = '\0';
 #else
-    if (!startFolder[0] && !realpath(".", startFolder))
-        startFolder[0] = '\0';
+    if (!startFolder[0])
+        snprintf(startFolder, sizeof(startFolder), "%s", PortStartDirectory());
 #endif
     // opened again after a close: the queue already runs on this thread (PortRendererClose)
     if (renderQueue)
@@ -608,6 +727,12 @@ bool PortRendererOpen()
     renderQueue->QueueCommand(rqInit);
     renderQueue->ApplyQueued();
     renderQueue->Flush();
+    // PC (#4427, pipeA): the shaders of the sets the cache folder's list and the compiled-in one name, queued now, so
+    // the render queue's thread builds them (GL's programs, Vulkan's SPIR-V and pipelines) while the game starts,
+    // not at the first draw that needs each in play. The Metal backend compiles every set in the background itself
+    // (rq/metal/RQMTLShader.mm, #5171)
+    if (!RQBackendWantsMetalWindow())
+        emu_ShaderListPrebuild();
     return true;
 }
 

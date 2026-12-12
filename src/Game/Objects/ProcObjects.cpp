@@ -457,8 +457,8 @@ void ProcObjectMan_c::LoadDataFile()
         float zOffMin, zOffMax;
         int32 alignObj, useGrid;
 
-        sscanf(pLine, "%s %s %f %f %d %d %f %f %f %f %f %f %d %d", surfaceName, objName, &spacing, &minDist, &minRot,
-               &maxRot, &minScale, &maxScale, &minScaleZ, &maxScaleZ, &zOffMin, &zOffMax, &alignObj, &useGrid);
+        sscanf(pLine, "%63s %63s %f %f %d %d %f %f %f %f %f %f %d %d", surfaceName, objName, &spacing, &minDist,
+               &minRot, &maxRot, &minScale, &maxScale, &minScaleZ, &maxScaleZ, &zOffMin, &zOffMax, &alignObj, &useGrid);
 
         m_procSurfaceInfos[m_numProcSurfaceInfos].Init(surfaceName, objName, spacing, minDist, minRot, maxRot, minScale,
                                                        maxScale, minScaleZ, maxScaleZ, zOffMin, zOffMax, alignObj,

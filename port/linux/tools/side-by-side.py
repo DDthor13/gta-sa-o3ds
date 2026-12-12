@@ -245,8 +245,11 @@ def run_windows_once(exe, scene, out, work, save=False, load=None, renderer=None
     lavapipe = os.environ.get("GTASA_WINE_VK_DRIVER_FILES", LAVAPIPE_X64)
     if os.path.exists(lavapipe):
         env["VK_DRIVER_FILES"] = lavapipe
+    # the game's 800x600, which a first start would otherwise leave for the desktop's size (Xvfb's, #5554)
+    os.makedirs(user, exist_ok=True)
+    with open(os.path.join(user, "settings.ini"), "w") as f:
+        f.write(f"[GTA:San Andreas]\nVideoMode={WIDTH}x{HEIGHT}x32\n")
     if load:
-        os.makedirs(user)
         shutil.copyfile(load, os.path.join(user, SAVE_NAME % 1))
         env["GTASA_LOAD_SLOT"] = "0"
     elif SCENES[scene].get("menu"):
@@ -346,8 +349,11 @@ def run_linux(game_path, scene, out, save=False, load=None, renderer=None, gpu=F
     if renderer:
         env["GTASA_RENDERER"] = renderer
     env.pop("WAYLAND_DISPLAY", None)
+    # the game's 800x600, which a first start would otherwise leave for the desktop's size (Xvfb's, #5554)
+    os.makedirs(user, exist_ok=True)
+    with open(os.path.join(user, "settings.ini"), "w") as f:
+        f.write(f"[GTA:San Andreas]\nVideoMode={WIDTH}x{HEIGHT}x32\n")
     if load:
-        os.makedirs(user)
         shutil.copyfile(load, os.path.join(user, SAVE_NAME % 1))
         env["GTASA_LOAD_SLOT"] = "0"
     elif SCENES[scene].get("menu"):

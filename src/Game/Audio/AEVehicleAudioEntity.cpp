@@ -1514,6 +1514,14 @@ void CAEVehicleAudioEntity::Initialise(CEntity *pVehicle)
     m_HornVolume = AE_VOLUME_SILENT;
     m_SirenSoundPtr = NULL;
     m_FastSirenSoundPtr = NULL;
+    // A fix of PC's own (#4427, msanA): PC left the horn's and sirens' last-frame states as the vehicle pool slot held
+    // them: off in a slot never used, the previous vehicle's in a reused one. PlayHornOrSiren starts a sound only when
+    // its state turns on, so a police car made with its siren on in the slot of one whose siren was on when it went
+    // had a silent siren until it was switched off and on, and a horn or a bike's bell held in such a slot didn't
+    // sound. They start off, a new slot's state, as the sounds above start as none
+    m_bHornOn = FALSE;
+    m_bSirenOn = FALSE;
+    m_bFastSirenOn = FALSE;
 
     m_CurrentDummyEngineVolume = AE_VOLUME_SILENT;
     m_CurrentDummyEngineFrequency = -1.0f;
@@ -2111,7 +2119,7 @@ Bool8 CAEVehicleAudioEntity::IsAccInhibitedForTime()
     // PC: `end < now`, with 0 before any (#4427, wrapA). Across the game clock's 2^32 wrap (49.7 days of play) an end
     // from before it stayed above the clock (the engine sound's switch held for up to 49.7 days); the signed
     // difference is PC's answer for these 2 s ends, and 0 is still past
-    if (m_TimeBeforeAllowAccelerate == 0 || (Int32)(CTimer::GetTimeInMilliseconds() - m_TimeBeforeAllowAccelerate) > 0)
+    if (m_TimeBeforeAllowAccelerate == 0 || CTimer::HasPassed(m_TimeBeforeAllowAccelerate))
         return true;
     return false;
 }
@@ -2124,7 +2132,7 @@ void CAEVehicleAudioEntity::InhibitAccForTime(UInt32 Time)
 Bool8 CAEVehicleAudioEntity::IsCrzInhibitedForTime()
 {
     // PC: `end < now` (#4427, wrapA, as IsAccInhibitedForTime)
-    if (m_TimeBeforeAllowCruise == 0 || (Int32)(CTimer::GetTimeInMilliseconds() - m_TimeBeforeAllowCruise) > 0)
+    if (m_TimeBeforeAllowCruise == 0 || CTimer::HasPassed(m_TimeBeforeAllowCruise))
         return true;
     return false;
 }
@@ -4516,8 +4524,7 @@ void CAEVehicleAudioEntity::ProcessRainOnVehicle(cVehicleParams &VehicleParams)
     {
         fVolume = AE_RAIN_ON_CAR_OFFSET + fVolume;
 
-        if (CTimer::GetTimeInMilliseconds() / AE_RAIN_HIT_FRAME_MS !=
-            CTimer::GetPreviousTimeInMilliseconds() / AE_RAIN_HIT_FRAME_MS)
+        if (CTimer::IsNewStep(AE_RAIN_HIT_FRAME_MS))
             m_nRainHitCount++;
 
         if (m_nRainHitCount >= AE_VEHICLE_RAIN_MAX_COUNT)
@@ -4701,7 +4708,7 @@ void CAEVehicleAudioEntity::ProcessPlayerJet(cVehicleParams &vp)
         // PC: `now > swap`, with 0 before any (#4427, wrapA): across the game clock's 2^32 wrap (49.7 days of play) a
         // stalling engine's swap time from before it stayed above the clock and its sound stopped toggling; the
         // signed difference is PC's answer for these swaps of a few seconds, and 0 is still past
-        if (m_nSwapStalledTime == 0 || (Int32)(CTimer::GetTimeInMilliseconds() - m_nSwapStalledTime) > 0)
+        if (m_nSwapStalledTime == 0 || CTimer::HasPassed(m_nSwapStalledTime))
         {
             if (m_bSilentStalled)
             {
@@ -4881,7 +4888,7 @@ void CAEVehicleAudioEntity::ProcessPlayerProp(cVehicleParams &vp)
         // PC: `now > swap`, with 0 before any (#4427, wrapA): across the game clock's 2^32 wrap (49.7 days of play) a
         // stalling engine's swap time from before it stayed above the clock and its sound stopped toggling; the
         // signed difference is PC's answer for these swaps of a few seconds, and 0 is still past
-        if (m_nSwapStalledTime == 0 || (Int32)(CTimer::GetTimeInMilliseconds() - m_nSwapStalledTime) > 0)
+        if (m_nSwapStalledTime == 0 || CTimer::HasPassed(m_nSwapStalledTime))
         {
             if (m_bSilentStalled)
             {
@@ -5125,7 +5132,7 @@ void CAEVehicleAudioEntity::ProcessDummyProp(cVehicleParams &vp)
         // PC: `now > swap`, with 0 before any (#4427, wrapA): across the game clock's 2^32 wrap (49.7 days of play) a
         // stalling engine's swap time from before it stayed above the clock and its sound stopped toggling; the
         // signed difference is PC's answer for these swaps of a few seconds, and 0 is still past
-        if (m_nSwapStalledTime == 0 || (Int32)(CTimer::GetTimeInMilliseconds() - m_nSwapStalledTime) > 0)
+        if (m_nSwapStalledTime == 0 || CTimer::HasPassed(m_nSwapStalledTime))
         {
             if (m_bSilentStalled)
             {
@@ -7018,8 +7025,10 @@ void CAEVehicleAudioEntity::ProcessPlayerTrainBrakes(cVehicleParams &VehiclePara
         fLinearSpeed = -fLinearSpeed;
 
     float fRatio = CLAMP(ABS(fLinearSpeed), 0.0f, 1.0f);
-    // Unlike Android's, Brake doesn't start at 0: when the train isn't the player's, it's read uninitialised
-    float Brake;
+    // A fix of PC's own (#4427, fixC): PC's Brake had no start value, and only the STATUS_PLAYER branch below sets it.
+    // A train the player still drives in another status, as STATUS_PLAYER_DISABLED for every frame of his getting out
+    // (CTaskComplexLeaveCar), read it uninitialised for the brake squeal's volume. It starts at 0, as Android's does
+    float Brake = 0.0f;
     float Gas = 0.0f;
 
     if (pTrain->GetStatus() == STATUS_PLAYER)

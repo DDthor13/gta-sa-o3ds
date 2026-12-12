@@ -19,6 +19,10 @@ squash merges, each subject its pull request's title ending in "(#N)"), grouped:
 - **Script fixes**: the fixes in the shipped `data/script/main.scm` and `script.img` (README, "The scripts"): every
   commit of the `scm/sources` submodule (Almamu/sa_scm_sources) after `scm/base-commit`, each linked, when the
   submodule is checked out (CI: `git submodule update --init scm/sources`); all of them, as every release ships them.
+- **Data fixes**: the fixes in the shipped text data files (README, "The data files"): every commit of the
+  `datafiles/sources` submodule (Almamu/sa_data_files) after `datafiles/base-commit` (its tag `pc-1.0`), each linked,
+  when the submodule is checked out, but `datafiles/text-base-commit`'s (tags `pc-1.0-text` and `pc-1.0-text-eu`, the texts' sources, bases);
+  all of them, as every release ships them.
 
 The previous release is the newest tag `v*` reachable from --to's parent (so --to may be the new tag itself). With no
 earlier tag (the first release), the notes cover what came since the Linux port began, #4428 (2026-11-30): the ports'
@@ -57,6 +61,10 @@ DECOMPILATION_TITLE = re.compile(r"precompiled header|\.pch\b|\bcopies\b|count w
 SCM_SOURCES = os.path.join(ROOT, "scm", "sources")
 SCM_BASE = os.path.join(ROOT, "scm", "base-commit")
 SCM_FIX_PREFIX = re.compile(r"^Fix:\s*")
+# the text data files (submodule) and their base, for the data fixes
+DATA_SOURCES = os.path.join(ROOT, "datafiles", "sources")
+DATA_BASE = os.path.join(ROOT, "datafiles", "base-commit")
+DATA_TEXT_BASE = os.path.join(ROOT, "datafiles", "text-base-commit")  # the texts' sources: a base, not a fix
 # a GitHub release's body is at most 125,000 characters
 MAX_BODY = 120000
 
@@ -177,10 +185,31 @@ def script_fixes():
     return [tuple(line.split("\0")) for line in result.stdout.splitlines() if line]
 
 
-def scm_repository():
-    url = subprocess.run(["git", "config", "-f", os.path.join(ROOT, ".gitmodules"), "submodule.scm/sources.url"],
+def data_fixes():
+    """[(sha, subject)] of the datafiles/sources commits after datafiles/base-commit, oldest first; None if the
+    submodule isn't checked out."""
+    if not os.path.exists(os.path.join(DATA_SOURCES, ".git")) or not os.path.exists(DATA_BASE):
+        return None
+    base = next((line.strip() for line in open(DATA_BASE, encoding="utf-8")
+                 if line.strip() and not line.startswith("#")), None)
+    result = subprocess.run(["git", "-C", DATA_SOURCES, "log", "--reverse", "--format=%H%x00%s", f"{base}..HEAD"],
+                            capture_output=True, text=True)
+    if not base or result.returncode:
+        return None
+    text_bases = {line.split()[0] for line in open(DATA_TEXT_BASE, encoding="utf-8")
+                  if line.strip() and not line.startswith("#")} if os.path.exists(DATA_TEXT_BASE) else set()
+    return [tuple(line.split("\0")) for line in result.stdout.splitlines()
+            if line and line.split("\0")[0] not in text_bases]
+
+
+def submodule_repository(path):
+    url = subprocess.run(["git", "config", "-f", os.path.join(ROOT, ".gitmodules"), f"submodule.{path}.url"],
                          capture_output=True, text=True).stdout.strip()
     return re.sub(r"\.git$", "", url)
+
+
+def scm_repository():
+    return submodule_repository("scm/sources")
 
 
 def main():
@@ -237,7 +266,7 @@ def main():
     out = [f"# gtasa-pc {version}", "",
            f"{scope}: {len(entries)} pull requests and commits.", "",
            "Built from this release's commit by `.github/workflows/release.yml`, every build with the fixes of PC's own bugs. No "
-           "game files are included but the game's scripts, compiled from source with their fixes (`data/script`): install your own copy of *Grand Theft Auto: San Andreas* 1.0 for PC and point the "
+           "game files are included but the game's scripts, compiled from source with their fixes (`data/script`), and its text data files with their fixes (`data/`, `models/effects.fxp`, `stream.ini`): install your own copy of *Grand Theft Auto: San Andreas* 1.0 for PC and point the "
            "build at it (the README's [Releases](" + repo_url + "#releases) section says how, and how to use each "
            "build's debug files).", ""]
     sections = [("fixes", "Fixes"), ("port", "Port changes (Linux, macOS, Windows, renderers)"),
@@ -256,6 +285,17 @@ def main():
                         f"[sa_scm_sources]({url}) (README, [The scripts]({repo_url}#the-scripts-mainscm-and-scriptimg)):",
                         ""]
                 out += [f"- {SCM_FIX_PREFIX.sub('', subject)} ([{sha[:9]}]({url}/commit/{sha}))" for sha, subject in fixes]
+                out += [""]
+            fixes = data_fixes()
+            if fixes is None:
+                print("datafiles/sources isn't checked out: no data fixes listed", file=sys.stderr)
+            elif fixes:
+                url = submodule_repository("datafiles/sources")
+                out += [f"## Data fixes (`data/`) ({len(fixes)})", "",
+                        "The fixed text data files in every archive, from "
+                        f"[sa_data_files]({url}) (README, [The data files]({repo_url}#the-data-files)):", ""]
+                out += [f"- {PR_SUFFIX.sub('', SCM_FIX_PREFIX.sub('', subject))} ([{sha[:9]}]({url}/commit/{sha}))"
+                        for sha, subject in fixes]
                 out += [""]
     out += ["## Decompilation", ""]
     count = len(groups["decompilation"])

@@ -821,7 +821,7 @@ void CTrain::DoTrainGenerationAndRemoval()
     Int32 SearchFreq;
     static bool bPlayerNearStation;
 
-    if (CTimer::GetTimeInMilliseconds() / TRAIN_NEAR_STATION_CHECK_TIME != CTimer::GetPreviousTimeInMilliseconds() / TRAIN_NEAR_STATION_CHECK_TIME)
+    if (CTimer::IsNewStep(TRAIN_NEAR_STATION_CHECK_TIME))
     {
         bPlayerNearStation = false;
         // Accepted as readable (maintainer, 2026-11-24; was FAKEMATCH #3489).
@@ -850,7 +850,7 @@ void CTrain::DoTrainGenerationAndRemoval()
         CamFromTrackToCreateTrain = TRAIN_CREATE_RANGE;
     }
 
-    if (CTimer::GetTimeInMilliseconds() / SearchFreq == CTimer::GetPreviousTimeInMilliseconds() / SearchFreq)
+    if (!CTimer::IsNewStep(SearchFreq))
         return;
     else
     {
@@ -2087,8 +2087,7 @@ void CTrain::ProcessControl()
                 GetDistanceTravelled() < fDistanceLimit * CTimer::GetTimeStep() / STATIC_TEST_FRAME_TIME_STEP &&
                 !(GetDamageImpulseMagnitude() > 0.0f && GetDamageEntity() && GetDamageEntity()->GetIsTypePed()))
             {
-                if (CTimer::GetTimeInMilliseconds() / STATIC_TEST_FRAME_MS !=
-                    CTimer::GetPreviousTimeInMilliseconds() / STATIC_TEST_FRAME_MS)
+                if (CTimer::IsNewStep(STATIC_TEST_FRAME_MS))
                     m_nNoOfStaticFrames++;
                 if (m_nNoOfStaticFrames > 10)
                 {

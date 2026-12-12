@@ -378,7 +378,11 @@ void CdStreamInitThread()
     gChannelRequestQ.last = 0;
     gChannelRequestQ.size = gNumChannels + 1;
 
-    cdSemaphore = CreateSemaphoreA(NULL, 0, 5, "CdStream");
+    // Fix from SilentPatch (MIT, by Silent): the stream semaphore has no name. PC named it "CdStream", as GTA III and
+    // Vice City name theirs, and a named semaphore is one object for every process that creates it: with two of the
+    // games running, each one's stream thread took the other's posts, and a read that lost its post never started,
+    // so the game froze on a load
+    cdSemaphore = CreateSemaphoreA(NULL, 0, 5, NULL);
     if (cdSemaphore == NULL)
     {
         printf("%s: failed to create stream semaphore\n", "cdvd_stream");

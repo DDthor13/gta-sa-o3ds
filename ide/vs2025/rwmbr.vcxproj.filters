@@ -1,0 +1,268 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="port">
+      <UniqueIdentifier>{C913BBB0-35FB-505E-B5A3-C84A4058AD20}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux">
+      <UniqueIdentifier>{31ABD3EB-18FC-5242-A9A4-4F3F4E7A950A}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer">
+      <UniqueIdentifier>{45ECD20C-CA67-5235-8C15-536AA381FEFB}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR">
+      <UniqueIdentifier>{CB4DFCCE-4329-5E0B-BE74-E126E87371EF}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK">
+      <UniqueIdentifier>{F4C25C60-75F2-5086-9455-8388DCD871DF}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK\driver">
+      <UniqueIdentifier>{E5B8DCC9-E3E4-5D02-AC85-7407578DE24C}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK\driver\mbr">
+      <UniqueIdentifier>{E1FE8011-B2D4-5C37-BF4F-EF5F625B6B92}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK\gl2toes2">
+      <UniqueIdentifier>{DF3AFAF4-FFCF-5F95-987F-7E99F491E9B4}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK\plugin">
+      <UniqueIdentifier>{A19FAED3-382F-55F4-BA96-50B57DB5BBE6}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK\plugin\matfx">
+      <UniqueIdentifier>{D9C1CB89-015F-5224-BBBD-4BF5C2888DC2}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK\plugin\matfx\mbr">
+      <UniqueIdentifier>{9DF14481-4708-57C6-A859-A91A7A9D91E5}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK\plugin\skin2">
+      <UniqueIdentifier>{3B500775-6309-589C-A7D0-56174EE11512}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK\plugin\skin2\mbr">
+      <UniqueIdentifier>{CA40DE87-DA74-5742-8350-3B06748CFED0}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK\rq">
+      <UniqueIdentifier>{5B499593-12EE-5DE7-BB46-92D13AC1354B}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK\rq\es2">
+      <UniqueIdentifier>{E8127DD3-6530-5EDD-BC5C-BDD05C95C47D}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK\src">
+      <UniqueIdentifier>{2FEC0B69-C846-5CAC-8112-4E92AFEDDF59}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK\src\pipe">
+      <UniqueIdentifier>{7121865B-ADC9-5663-A8A0-0BBD2BF48B95}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK\src\pipe\p2">
+      <UniqueIdentifier>{B4B872FD-D944-5634-8AC7-565118EA08F8}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK\src\pipe\p2\mbr">
+      <UniqueIdentifier>{2078952A-2F08-578E-B6C9-8B729385E863}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK\world">
+      <UniqueIdentifier>{58790C47-451B-513A-A6B6-883536149AFD}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK\world\pipe">
+      <UniqueIdentifier>{20A01B2E-46DB-5FA3-AD79-1EC0B79514BC}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK\world\pipe\p2">
+      <UniqueIdentifier>{BF437EC2-C076-54B8-8028-8920A1F7DF59}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK\world\pipe\p2\mbr">
+      <UniqueIdentifier>{38B82EA0-4693-5C0E-BC3C-C031FABA082E}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\glue">
+      <UniqueIdentifier>{4DA90306-2F25-5139-8248-B1E35C2E9AB2}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\pipes">
+      <UniqueIdentifier>{D5433E4F-22FA-58E9-BFEE-EDBBE4762AE4}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\stubs">
+      <UniqueIdentifier>{DA5D81EB-89E4-568B-85DC-EA53C5DC69D1}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\windows">
+      <UniqueIdentifier>{F67FE2C6-4895-5954-A31D-22FBCEC58C25}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\windows\renderer">
+      <UniqueIdentifier>{0403E088-A749-5CFE-9CFC-6D99D5154193}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\DXTTextureSwizzler.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\driver\mbr</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\baconvgl.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\driver\mbr</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\baim2dgl.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\driver\mbr</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\baintogl.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\driver\mbr</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\bantexgl.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\driver\mbr</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\barstate.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\driver\mbr</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\basprigl.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\driver\mbr</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\bastdogl.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\driver\mbr</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\bautilgl.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\driver\mbr</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\bawines2.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\driver\mbr</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\d3d8tex.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\driver\mbr</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\drvequat.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\driver\mbr</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\texcreate.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\driver\mbr</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\xboxtex.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\driver\mbr</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\RQBackend.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\RQBuffer.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\RQDraw.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\RQMath.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\RQTexture.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\RenderQueue.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\es2\RQES2ShaderBuilder.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq\es2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\EmuBufferReading.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\gl2toes2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\EmuCustomShader.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\gl2toes2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\EmuDebug.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\gl2toes2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\EmuImmRendering.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\gl2toes2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\EmuLighting.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\gl2toes2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\EmuMatrices.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\gl2toes2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\EmuMisc.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\gl2toes2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\EmuRenderState.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\gl2toes2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\EmuRenderTarget.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\gl2toes2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\EmuTextureUsage.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\gl2toes2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\ImplArrays.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\gl2toes2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\ImplDebugging.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\gl2toes2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\ImplEnvMap.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\gl2toes2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\ImplInternal.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\gl2toes2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\ImplPCPipes.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\gl2toes2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\ImplShader.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\gl2toes2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\ImplSkinning.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\gl2toes2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\ImplState.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\gl2toes2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\world\pipe\p2\mbr\nodeOpenGLAtomicAllInOne.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\world\pipe\p2\mbr</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\world\pipe\p2\mbr\nodeOpenGLWorldSectorAllInOne.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\world\pipe\p2\mbr</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\world\pipe\p2\mbr\opengllights.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\world\pipe\p2\mbr</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\world\pipe\p2\mbr\openglpipe.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\world\pipe\p2\mbr</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\src\pipe\p2\mbr\nodeOpenGLSubmitNoLight.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\src\pipe\p2\mbr</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\plugin\skin2\mbr\skinmbr.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\plugin\skin2\mbr</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\plugin\skin2\mbr\x86matbl.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\plugin\skin2\mbr</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\plugin\matfx\mbr\effectPipesMBR.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\plugin\matfx\mbr</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\glue\rwmbr_custompipes.cpp">
+      <Filter>port\linux\renderer\glue</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\glue\rwmbr_os.cpp">
+      <Filter>port\linux\renderer\glue</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\glue\rwmbr_pipes.cpp">
+      <Filter>port\linux\renderer\glue</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\windows\renderer\d3d9device_win32.cpp">
+      <Filter>port\windows\renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\windows\renderer\window_win32.cpp">
+      <Filter>port\windows\renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\windows\renderer\gl_win32.cpp">
+      <Filter>port\windows\renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\windows\renderer\vk_win32.cpp">
+      <Filter>port\windows\renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\stubs\render_null.cpp">
+      <Filter>port\linux\stubs</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\pipes\CustomBuildingDNPipeline.cpp">
+      <Filter>port\linux\renderer\pipes</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\pipes\CustomBuildingPipeline.cpp">
+      <Filter>port\linux\renderer\pipes</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\pipes\CustomCarEnvMapPipeline.cpp">
+      <Filter>port\linux\renderer\pipes</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\ImplShaderCache.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\gl2toes2</Filter>
+    </ClCompile>
+  </ItemGroup>
+</Project>

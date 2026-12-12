@@ -25,6 +25,12 @@ const char *PortCacheDirectory();
 // The same folder as the game keeps it (InitUserDirectories): /proc/self/fd/<n> (macOS: a /tmp symlink) if its path is
 // too long for the game's buffers
 const char *PortGameUserDirectory();
+// The working directory the game was started in, before PortSelectDataDirectory changed to the data folder (#4427,
+// roA): the test variables' files with a relative name ($GTASA_PORT_SCREENSHOT, $GTASA_PORT_VULKAN_SHADER_LOG,
+// $GTASA_PORT_SELECT_SHOT) are its, as a command's are, not the data folder's, which may be read-only
+const char *PortStartDirectory();
+// A file named by the user, as a path from PortStartDirectory if it's relative
+std::string PortStartPath(const char *name);
 
 // ---- $GTASA_PORT_RATE's counters: what the main thread waited on, in nanoseconds since the start, for the rate
 // trace's long frames (osw_linux.cpp, #4681). Counted only while portRateTrace is set ----
@@ -55,6 +61,42 @@ void PortWaitNote(const char *what, const void *object = 0);
 // A code address as "<address> <function>+<offset>", named from the exe's symbols file or the library's (for a trace's
 // caller)
 void PortDescribeAddress(const void *address, char *text, unsigned size);
+
+// ---- the crash report (crash_report.cpp, #5619; docs/linux-port.md, "If the game crashes") ----
+
+// What the crashing thread's handler knows of the crash, for the watchdog's report of it
+struct PortCrash
+{
+    int signal, code;
+    const char *what;  // what si_code says ("" if nothing)
+    void *address;     // siginfo's: the faulting address
+    void *pc;          // the crash's program counter (NULL where unknown: macOS)
+    void *callerHint;  // a call through a null pointer: the stack's top word, its return address on x86
+    int tid, watchdogTid;
+    void *frames[64];  // backtrace()'s, the crash's from `first` on
+    int count, first;
+    char path[1100];  // the report's file
+    char diagnostics[1024];
+    char game[512];
+};
+// Called by main once the user folder is known: SIGSEGV, SIGBUS, SIGILL, SIGFPE and SIGABRT write
+// crash-<date>-<time>.txt in it, and to stderr, then end the game. `describe` writes the game's state for it (it runs
+// in the signal's handler: reads only)
+void PortCrashReportInstall(void (*describe)(char *text, unsigned size));
+// The build's git description (tag, commits since, commit), from the configure
+const char *PortBuildId();
+// hang_watchdog.cpp: the watchdog's thread writes its report of `crash` (every thread's backtrace, named) to
+// crash->path and stderr; true once it's written, false if there's no watchdog or it didn't answer in `timeoutMs`.
+// Called by the crashing thread's handler
+bool PortHangWatchdogCrashReport(const PortCrash *crash, unsigned timeoutMs);
+void PortCrashReportSetWatchdogThread(int tid);
+// crash_notice.cpp: at the start, before the selection window, a crash report newer than the last one the player was
+// told about (settings.ini's CrashReportShown) is said once, with where it is and where to send it, in a message box
+// with "Open folder" and "OK"; on stderr only, and not recorded, where no box is shown (headless and test runs)
+void PortCrashNotice();
+// the crash-*.txt reports in `folder` whose names are after `shown` (the newest one shown, "" for none): their count,
+// and the newest one's name
+int PortCrashReportsNewerThan(const char *folder, const char *shown, std::string *newest);
 
 // A test pad file's "screenshot <file>" (window_sdl2.cpp): the next swapped frame's back buffer as a PPM. The
 // renderer takes the request on its thread: true with the file's name if there is one (#4681)
@@ -114,6 +156,8 @@ bool PortWindowInitialise();
 void PortWindowShutdown();
 // The game's video modes, by width then height as a D3D9 adapter lists them: 640x480 to the desktop's size
 int PortWindowGetVideoModes(PortVideoMode *modes, int maxModes);
+// The desktop's size on the chosen display, the mode a first start takes (#5554); false when it isn't known
+bool PortWindowGetDesktopSize(int *width, int *height);
 // Shows the window in one of them, as the D3D9 device's mode change does (RwEngineSetVideoMode, RwD3D9ChangeVideoMode)
 void PortWindowSetVideoMode(const PortVideoMode &mode);
 // Opens the game's window (hidden until PortWindowShow); returns an opaque handle, PsGlobal's HWND
@@ -151,35 +195,9 @@ enum PortKeyboardLayout
 };
 PortKeyboardLayout PortWindowKeyboardLayout();
 
-// ---- pads (the window layer's: SDL2's game controllers and joysticks, or none headless) ----
-//
-// Each is shaped as a DirectInput 8 game controller (platform/dinput_port.cpp gives them to osw.cpp's pad code): the
-// axes in DIJOYSTATE2's order, the buttons numbered as DirectInput numbers them, one POV hat.
-enum { PORT_PAD_AXIS_X, PORT_PAD_AXIS_Y, PORT_PAD_AXIS_Z, PORT_PAD_AXIS_RX, PORT_PAD_AXIS_RY, PORT_PAD_AXIS_RZ,
-       PORT_PAD_AXIS_SLIDER0, PORT_PAD_AXIS_SLIDER1, PORT_PAD_AXES };
-enum { PORT_PAD_BUTTONS = 32 };
+// ---- pads: pads.h (pads_sdl2.cpp: SDL2's game controllers and joysticks; window_null.cpp: none headless) ----
+#include "pads.h"
 
-struct PortPadInfo
-{
-    char name[128];
-    unsigned short vendor, product;
-    unsigned axes;  // a bit for each PORT_PAD_AXIS_ it has
-    int buttons, povs;
-};
-
-struct PortPadState
-{
-    int axes[PORT_PAD_AXES];                  // -32768 to 32767
-    unsigned char buttons[PORT_PAD_BUTTONS];  // 0x80 held
-    unsigned pov;                             // hundredths of a degree clockwise from up, or 0xffffffff centred
-};
-
-// the pads attached now, which the next calls number from 0 (DirectInput's EnumDevices): game controllers only, as
-// DI8DEVCLASS_GAMECTRL gives them (not a keyboard's or mouse's HID control interface SDL lists as a joystick, #4644)
-int PortPadEnumerate();
-bool PortPadGetInfo(int pad, PortPadInfo *info);
-// false once it has been unplugged
-bool PortPadGetState(int pad, PortPadState *state);
 // what the camera's raster shows when the frame ends (RwCameraShowRaster): the GL context's swap
 void PortWindowSwap(bool vsync);
 // The flip's own flag in play under GTA_FIXES with a frame limit above the display's refresh rate, or none
@@ -217,6 +235,9 @@ int PortWindowVulkanRenderCheck();
 // cleared, presented frame and a cleared texture read back
 int PortWindowMetalRenderCheck();
 void PortWindowMessageBox(bool error, const char *title, const char *text);
+// a message box with `count` buttons, before any window is made (no parent): the one pressed (0 the first; Return
+// presses the last, as does Escape or closing the box), or -1 if no box was shown (the headless build, an error)
+int PortWindowAsk(const char *title, const char *text, const char *const *buttons, int count);
 // true for the headless build: no window, no display
 bool PortWindowIsHeadless();
 // the display the game's window opens on and its modes are listed for (the selection window's adapter, #4686): 0 to
@@ -242,6 +263,13 @@ const char *PortWindowLastError();
 const char *PortRenderSelected();
 const char *PortRenderDescription();
 const char *PortRenderFailure();
+// Frame Pacing (#5588): waits until the last paced frame is on screen (osw_linux.cpp's WaitForFrameLimit, with the
+// setting and the frame limit the next one keeps, 0 none); 1 if it was seen there, 2 if it was also shown at its slot
+// for the limit (the display keeps it), 0 at once without a renderer that can tell or with nothing paced
+int PortRenderWaitForPresent(bool pacing, int limit);
+// what it can do of Display Setup's Smooth Gradients (#5614): "16-bit targets and dither" or "dither only (why)", ""
+// until its device is open
+const char *PortRenderSmoothGradients();
 
 // ---- start-up diagnostics (diagnostics.cpp, #4745) ----
 //
@@ -253,6 +281,8 @@ const char *PortDiagnosticsSoftwareGL();
 // the line printed at every start once the renderer started or failed (no setting needed): the build's architecture,
 // SDL's version and video driver, the renderer and what it runs on or why it failed, the Vulkan loader's version
 void PortDiagnosticsPrintLine();
+// the last line printed, for the crash and hang reports (#5619); "" before the first
+const char *PortDiagnosticsLine();
 // `gta_sa --diagnose`: the full report (the build, the environment, the libraries, libglvnd's EGL vendors, EGL's
 // displays and GL ES contexts, SDL's video drivers and GL paths, the Vulkan loader, its driver files and devices) on
 // stdout; the exit status

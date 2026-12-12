@@ -168,7 +168,7 @@ void CExplosion::Update()
             // A fix of PC's own (#4427, wrapA): PC tests `GetTimeInMilliseconds() > m_ActivationTime`, so a delayed
             // explosion waiting when the clock wraps at 2^32 ms (49.7 days, which a save carries on) never went off,
             // and one whose delay passed 2^32 went off at once. The delay left is now the signed difference
-            if ((Int32)(CTimer::GetTimeInMilliseconds() - pExplosion->m_ActivationTime) > 0)
+            if (CTimer::HasPassed(pExplosion->m_ActivationTime))
             {
                 pExplosion->m_ActivationTime = 0;
                 if (pExplosion->m_fExplosionForce != 0.0f)
@@ -188,8 +188,7 @@ void CExplosion::Update()
         // A fix of PC's own frame-rate dependence (#4956, GTA_FIXES: the wiki's Fixes page). A vehicle's wreck starts a
         // fire beside it on 1 frame in 32, and a helicopter's explosion throws out a rocket's on 1 frame in 20, while
         // they last; here those chances are drawn every 40 ms of the game clock, PC's frame at its 25 fps
-        bool bExplosionFrame = CTimer::GetTimeInMilliseconds() / EXPLOSION_FRAME_MS !=
-                               CTimer::GetPreviousTimeInMilliseconds() / EXPLOSION_FRAME_MS;
+        bool bExplosionFrame = CTimer::IsNewStep(EXPLOSION_FRAME_MS);
         float fRad = pExplosion->m_fExplosionPropagationRate * CTimer::GetTimeStep();
         pExplosion->m_fExplosionRadius += fRad;
         CVector Temp = pExplosion->m_vecExplosionPosition;
@@ -197,7 +196,7 @@ void CExplosion::Update()
         // at 2^32 ms (49.7 days, which a save carries on) an explosion going on then ended at once. The end is now a
         // time on the clock, the float's own value, and the time left the signed difference from the clock rounded as
         // PC's float rounded it (to the float's step past 2^24 ms): PC's time left below 2^31 ms
-        int32 nTimeLeft = (int32)(pExplosion->m_TimeExpires - CTimer::GetTimeInMillisecondsAsFloat());
+        int32 nTimeLeft = CTimer::GetTimeDifference(pExplosion->m_TimeExpires, CTimer::GetTimeInMillisecondsAsFloat());
 
         switch (pExplosion->m_eExplosionType)
         {
@@ -282,7 +281,7 @@ void CExplosion::Update()
             // A fix of PC's own frame-rate dependence (#4956): PC starts a jet's burst of burning fuel on every frame of
             // the 200 ms, five along each jet at 25 fps and sixty at 300 (300 fuel particles for 70); here as often as
             // at 25 fps, once every 40 ms of the game clock (fx.h)
-            if (FxParticlesThisFrame(EXPLOSION_FUEL_BURSTS_PER_FRAME, pExplosion) > 0)
+            if (FxParticlesThisFrame(EXPLOSION_FUEL_BURSTS_PER_FRAME, (uint32)I) > 0)
             for (int32 i = 0; i < NUM_EXPLOSION_FUEL_JETS; i++)
             {
                 if (pExplosion->m_fuelOffsetDist[i] > 0.0f)

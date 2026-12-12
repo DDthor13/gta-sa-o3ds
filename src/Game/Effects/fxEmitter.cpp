@@ -341,8 +341,10 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
                                       prtPtr->m_fxSysPtr->m_bpPtr->m_length, false, &renderInfo);
 
         // A fix of PC's own frame-rate dependence (#4956): a particle with a smoke trail (an explosion's debris)
-        // leaves one smoke particle each frame it's drawn in PC, as often as at 25 fps here (fx.h)
-        if (renderInfo.smokeType > -1 && FxParticlesThisFrame(FX_TRAIL_SMOKE_PER_FRAME, prtPtr) > 0)
+        // leaves one smoke particle each frame it's drawn in PC, as often as at 25 fps here (fx.h); the particle's slot
+        // spreads the frames
+        if (renderInfo.smokeType > -1 &&
+            FxParticlesThisFrame(FX_TRAIL_SMOKE_PER_FRAME, (uint32)(prtPtr - g_fxMan.m_emitterParticles)) > 0)
         {
             float bright = CGeneral::GetRandomNumberInRange(-renderInfo.smokeBright, renderInfo.smokeBright) / 255.0f;
 
@@ -1127,9 +1129,19 @@ void FxEmitter_c::CreateParticles(float currTime, float deltaTime)
     {
         fadeRatio = 0.0f;
     }
-    else
+    else if (lodEnd > lodStart)
     {
         fadeRatio = 1.0f - (m_fxSysPtr->m_distToCam - lodStart) / (lodEnd - lodStart);
+    }
+    else
+    {
+        // A fix of PC's own (#4427, castA). PC took the arm above here too: when an emitter's LOD start and end are
+        // the same (effects.fxp's heat hazes, 10 and 10 m, fire_large's 15 and 15) and its system is exactly that far
+        // from the camera, that's 0 / 0, a NaN fade, and m_particleCount became NaN. A NaN count never emits again
+        // (no test or conversion below brings it back) until the emitter is reset, so a burning car's or a burning
+        // ped's heat haze stopped for the rest of the fire. At that distance the fade is full, as the arm above gives
+        // at lodStart
+        fadeRatio = 1.0f;
     }
 
     m_particleCount += rateMult * (fadeRatio * emissionInfo.count);

@@ -3256,7 +3256,7 @@ bool CTaskSimpleIKChain::ProcessPed(CPed *pPed)
         // that never ended or blended out (the head kept turned) until the clock wrapped round again, 49.7 days on,
         // and one whose end passed 2^31 ended at once. They're compared by their difference, taken unsigned (no
         // signed overflow), PC's answer for any time within 24.8 days of the clock
-        if (m_time != -1 && (int32)((uint32)currTime - (uint32)m_endTime) > 0)
+        if (m_time != -1 && CTimer::GetTimeDifference((uint32)currTime, (uint32)m_endTime) > 0)
         {
             g_ikChainMan.RemoveIKChain(m_pIKChain);
             m_pIKChain = NULL;
@@ -3268,18 +3268,20 @@ bool CTaskSimpleIKChain::ProcessPed(CPed *pPed)
             m_pIKChain->UpdateTarget(false);
             BlendOut(250);
         }
-        if (m_time != -1 && (int32)((uint32)currTime - ((uint32)m_endTime - (uint32)m_blendTime)) >= 0)
+        if (m_time != -1 && CTimer::GetTimeDifference((uint32)currTime, (uint32)m_endTime - (uint32)m_blendTime) >= 0)
         {
             m_targetBlend = 0.0f;
             m_targetTime = m_endTime;
         }
-        if ((int32)((uint32)currTime - (uint32)m_targetTime) > 0)  // PC: currTime > m_targetTime (#4427)
+        // PC: currTime > m_targetTime (#4427)
+        if (CTimer::GetTimeDifference((uint32)currTime, (uint32)m_targetTime) > 0)
         {
             m_blend = m_targetBlend;
         }
         else
         {
-            float d = (float)(timeStep) / (float)(int32)((uint32)m_targetTime - (uint32)currTime - (uint32)timeStep);
+            float d = (float)(timeStep) /
+                      (float)CTimer::GetTimeDifference((uint32)m_targetTime, (uint32)currTime + (uint32)timeStep);
             if (d > 1.0f)
                 d = 1.0f;
             m_blend += (m_targetBlend - m_blend) * d;
@@ -3956,7 +3958,12 @@ CTaskComplexUseSequence::~CTaskComplexUseSequence()
 bool CTaskComplexUseSequence::MakeAbortable(CPed *pPed, const int iPriority, const CEvent *pEvent)
 {
     const bool b = m_pSubTask->MakeAbortable(pPed, iPriority, pEvent);
-    if (b && pEvent && pEvent->GetEventType() == CEventTypes::EVENT_DAMAGE && ((CEventDamage *)pEvent)->HasKilledPed())
+    // PC tests no m_id here: a second killing damage event for the same ped (more shots at the body before the task
+    // goes) came back with m_id already -1 and called ms_taskSequence[-1].DeRegister(), which decremented the word
+    // just before the array (PC's .bss between ms_bIsOpened and ms_taskSequence, c178ec) and could Flush() a sequence
+    // made of whatever lay there. The destructor and CreateNextSubTask test the -1; so does this now (#4427, msnSan)
+    if (b && m_id != -1 && pEvent && pEvent->GetEventType() == CEventTypes::EVENT_DAMAGE &&
+        ((CEventDamage *)pEvent)->HasKilledPed())
     {
         CTaskSequences::ms_taskSequence[m_id].DeRegister();
         m_id = -1;

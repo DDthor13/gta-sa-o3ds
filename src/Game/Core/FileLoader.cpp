@@ -944,7 +944,7 @@ CEntity *CFileLoader::LoadObjectInstance(const char *pLine)
     char name[21];
     CFileObjectInstance objectInstance;
 
-    sscanf(pLine, "%d %s %d %f %f %f %f %f %f %f %d", &objectInstance.instanceIndex, name,
+    sscanf(pLine, "%d %20s %d %f %f %f %f %f %f %f %d", &objectInstance.instanceIndex, name,
            &objectInstance.areaCodeAndFlags, &objectInstance.posx, &objectInstance.posy, &objectInstance.posz,
            &objectInstance.quatx, &objectInstance.quaty, &objectInstance.quatz, &objectInstance.quatw,
            &objectInstance.lodIndex);

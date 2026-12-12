@@ -37,6 +37,8 @@ void TranslateGLSL(const char *pCode, const char *vCode, VKGLSL &out);
 extern const char presentVertex[];
 extern const char presentPixel[];
 extern const char presentFxaaPixel[];  // with the port's FXAA (docs/linux-port.md#antialiasing)
+extern const char presentSmoothPixel[];  // Smooth Gradients' (#5614, smooth_glsl.h)
+extern const char presentSmoothFxaaPixel[];  // the same with the port's FXAA
 
 // a source's SPIR-V's key: a hash of the source, its stage and how it's compiled (the cache on disk's file name, the
 // precompiled table's key)

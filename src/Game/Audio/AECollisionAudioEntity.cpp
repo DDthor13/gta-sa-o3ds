@@ -330,7 +330,7 @@ void CAECollisionAudioEntity::Service()
         // (a scrape looping on after the contact ended) and one past it came out small (cut at once). The signed
         // difference is PC's answer for these stops 100 ms ahead, and right across the wrap
         if (m_CollisionSoundList[CollisionIndex].SoundStatus == COLLISION_SOUND_LOOPING &&
-            (Int32)(CurrentTimeMs - m_CollisionSoundList[CollisionIndex].LoopStopTimeMs) >= 0)
+            CTimer::GetTimeDifference(CurrentTimeMs, m_CollisionSoundList[CollisionIndex].LoopStopTimeMs) >= 0)
         {
             if (m_CollisionSoundList[CollisionIndex].pSound)
                 m_CollisionSoundList[CollisionIndex].pSound->StopSoundAndForget();
@@ -379,7 +379,7 @@ void CAECollisionAudioEntity::UpdateParameters(CAESound *pSound, Int16 PlayTime)
         {
             // PC: `now >= start` (#4427, wrapA): across the clock's 2^32 wrap a delayed sound stayed silent (frequency
             // 0) or started at once; the signed difference is PC's answer for these delays under a second
-            if ((Int32)(CTimer::GetTimeInMilliseconds() - (UInt32)pSound->GetClientVariable()) >= 0)
+            if (CTimer::HasReached((UInt32)pSound->GetClientVariable()))
                 pSound->SetRelativeFrequency(0.56f);
         }
         break;
@@ -389,7 +389,7 @@ void CAECollisionAudioEntity::UpdateParameters(CAESound *pSound, Int16 PlayTime)
         if (PlayTime >= 0)
         {
             // PC: now >= start
-            if ((Int32)(CTimer::GetTimeInMilliseconds() - (UInt32)pSound->GetClientVariable()) >= 0)
+            if (CTimer::HasReached((UInt32)pSound->GetClientVariable()))
                 pSound->SetRelativeFrequency(1.26f);
         }
         break;
@@ -397,7 +397,7 @@ void CAECollisionAudioEntity::UpdateParameters(CAESound *pSound, Int16 PlayTime)
         if (PlayTime >= 0)
         {
             // PC: now >= start
-            if ((Int32)(CTimer::GetTimeInMilliseconds() - (UInt32)pSound->GetClientVariable()) >= 0)
+            if (CTimer::HasReached((UInt32)pSound->GetClientVariable()))
                 pSound->SetRelativeFrequency(0.94f);
         }
         break;

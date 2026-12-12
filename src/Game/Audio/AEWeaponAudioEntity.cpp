@@ -205,13 +205,13 @@ void CAEWeaponAudioEntity::UpdateParameters(CAESound *pSound, Int16 PlayTime)
             // at once instead of after 820 ms. A fix of PC's own (#4427, wrapA): PC then compares `stab + 820 < now` as
             // signed numbers, and a stab in the 820 ms before the clock passes 2^31 overflowed the sum to below it (the
             // pitch dropped at once). The time since the stab is now one 32-bit difference, PC's answer elsewhere
-            if ((Int32)((UInt32)CurrentTimeMs - (UInt32)ClFtol(pSound->GetClientVariable())) > 820)
+            if (CTimer::GetTimeDifference((UInt32)CurrentTimeMs, (UInt32)ClFtol(pSound->GetClientVariable())) > 820)
                 pSound->SetRelativeFrequency(0.84f);
             break;
         case AE_WEAPON_SOUND_CAT_STEALTH_KNIFE_OUT:
             // the ports (#4427, bitA): PC's low 32 bits, as above (2200 ms); the time since the stab as a 32-bit
             // difference (#4427, wrapA, as above)
-            if ((Int32)((UInt32)CurrentTimeMs - (UInt32)ClFtol(pSound->GetClientVariable())) > 2200)
+            if (CTimer::GetTimeDifference((UInt32)CurrentTimeMs, (UInt32)ClFtol(pSound->GetClientVariable())) > 2200)
                 pSound->SetRelativeFrequency(1.0f);
             break;
         default:

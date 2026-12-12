@@ -8,6 +8,8 @@
 
 // The number left bare in this file (#4452) is ms_fFOV's 45.0f to start with, as Android has it. Named since: the wide
 // screen aspect ratios (Draw.h)
+#include "../skeleton/skeleton.h"
+#include "sprite2d.h"
 
 int32 CDraw::Drawn;
 int32 CDraw::NotDrawn;
@@ -32,27 +34,39 @@ void CDraw::SetFOV(float fFOV)
     ms_fFOV = fFOV;
 }
 
+// Widescreen (#5554, always on: the user, 2026-12-10): 4:3, from which the vertical field of view is worked out,
+// cutscene borders or not; the screen's extra width is GetWideScreenScale's. PC gave 16:9 with Display Setup's
+// Widescreen row on (its Vert- world) and squashed the picture to 5:4 under the cutscene borders with it off. The row
+// is gone (Menus.cpp); m_PrefsUseWideScreen stays in gta_sa.set's layout, as PC's format has it, and is ignored
 float CDraw::CalculateAspectRatio()
 {
-    if (FrontEndMenuManager.m_PrefsUseWideScreen)
-    {
-        // both arms are the same, but the original still reads m_WideScreenOn on this path, which only identical arms
-        // give (CCamera::AvoidTheGeometry has identical arms on m_PrefsUseWideScreen, docs/symptoms 2026-11-09-0313)
-        if (TheCamera.m_WideScreenOn)
-            ms_fAspectRatio = WIDESCREEN_ASPECTRATIO;
-        else
-            ms_fAspectRatio = WIDESCREEN_ASPECTRATIO;
-    }
-    else
-    {
-        if (TheCamera.m_WideScreenOn)
-            ms_fAspectRatio = WIDESCREEN_BORDERS_ASPECTRATIO;
-        else
-            ms_fAspectRatio = DEFAULT_ASPECTRATIO;
-    }
-
+    ms_fAspectRatio = DEFAULT_ASPECTRATIO;
 #ifdef PLATFORM_3DS
     ms_fAspectRatio = PortViewAspect(ms_fAspectRatio, (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight);
 #endif
     return ms_fAspectRatio;
+}
+
+float CDraw::GetWideScreenScale()
+{
+#ifdef PLATFORM_3DS
+    // task-47: Vert- aspect and 3DS HUD layout stay active
+    return 1.0f;
+#else
+    if (RsGlobal.screenWidth <= 0 || RsGlobal.screenHeight <= 0)
+        return 1.0f;
+
+    return (float)RsGlobal.screenWidth / RsGlobal.screenHeight / DEFAULT_ASPECTRATIO;
+#endif
+}
+
+float HudWideScreenScale()
+{
+    // the 2D transform is on (CSprite2d::BeginCentred43): what's drawn is laid out stretched, as PC's, and the
+    // transform makes it 4:3, so nothing is narrowed twice
+    if (CSprite2d::ms_fScreenXScale != 1.0f)
+        return 1.0f;
+
+    const float scale = CDraw::GetWideScreenScale();
+    return scale > 1.0f ? scale : 1.0f;
 }

@@ -29,8 +29,9 @@ set(CMAKE_CXX_FLAGS_INIT "${GTASA_SYSROOT_FLAG}")
 set(CMAKE_EXE_LINKER_FLAGS_INIT "${GTASA_SYSROOT_FLAG} -fuse-ld=lld -Wl,--dynamic-linker=/lib/ld-linux-aarch64.so.1")
 set(CMAKE_SHARED_LINKER_FLAGS_INIT "${GTASA_SYSROOT_FLAG} -fuse-ld=lld")
 
-# nm and objcopy that read aarch64 objects (tools/prefix-backend.py's renames of the render queue backends' symbols):
-# LLVM's (the nix shell's), else a distribution's cross binutils; the build machine's own take only its own (#4719)
+# nm and objcopy that read aarch64 objects (the render queue backends' symbol renames needed them until those moved
+# into the source): LLVM's (the nix shell's), else a distribution's cross binutils; the build machine's own take only
+# its own (#4719)
 find_program(CMAKE_NM NAMES llvm-nm aarch64-linux-gnu-nm)
 find_program(CMAKE_OBJCOPY NAMES llvm-objcopy aarch64-linux-gnu-objcopy)
 

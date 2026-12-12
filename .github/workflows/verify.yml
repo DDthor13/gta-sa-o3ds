@@ -2,19 +2,33 @@
 # check branch protection requires. Every platform the releases have is built (as release.yml builds them, without the
 # packaging):
 #
-# - the scripts: scm/sources' base still compiles to the 1.0 main.scm and script.img (#5055);
-# - Windows x86 and x64: tools/windows.py on a Windows runner (MSVC and the Windows SDK), with the SPIR-V table from
-#   the spirv job;
+# - the scripts: scm/sources' base still compiles to the 1.0 main.scm and script.img (#5055), and datafiles/sources'
+#   base still is PC 1.0's text data files and its texts' base still compiles (tools/gxt.py) to PC 1.0's five .gxt
+#   files (tools/data-files.py --check); tools/test_gxt.py; the tools' groups, and that the scene hook
+#   (port/linux/tools/scene-hook.patch) still applies;
+# - Windows x86 and x64: tools/windows.py on a Windows runner (MSVC and the Windows SDK); the spirv job checks that the renderers' committed sources (port/windows/renderer: the dispatcher, the names, the
+#   SPIR-V table) are what tools/windowsrender.py and tools/vkspirv.py write;
 # - Linux: linux-port.yml (i386, x86-64 and aarch64 from the nix shell, i386 headless, i386 and x86-64 from Ubuntu's
 #   packages, each started with no game files and on llvmpipe/lavapipe);
-# - macOS: macos-port.yml (arm64 and x86_64, and the universal .app).
+# - macOS: macos-port.yml (arm64 and x86_64; the universal .app is left to release.yml).
 #
 # It needs no secrets, so a pull request from a fork runs the same as one from a branch here. What's checked out is the
 # pull request merged into main, as that's what would land. A pull request that only changes docs/ builds nothing,
 # and `gates` still reports, as a success, so that the required check is there for it too.
+#
+# Every push to main runs it too, as a check on what actually landed: two pull requests that each passed against an
+# older main can still break together (branch protection doesn't make a branch catch up with main first), and the
+# upstream syncs (merges of gtasa-windows-matching, pushed over SSH) have no pull request at all. A push always builds
+# everything, docs-only or not, so that a run skipped for a later push can't hide code that was never built. On main a
+# run in progress isn't cancelled by a newer push: the newest push waits (GitHub keeps one pending run per group, so a
+# burst of merges builds the commit being built and then only the latest), or merges landing every few minutes would
+# cancel every run before it finished. macOS is left out on main, as GitHub's macOS runners are the scarce ones
+# (release.yml still builds it).
 name: verify
 
 on:
+  push:
+    branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
@@ -24,7 +38,7 @@ permissions:
 
 concurrency:
   group: verify-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
@@ -52,8 +66,10 @@ jobs:
           else
             changed=everything
           fi
-          if [ -n "$changed" ] && ! grep -qv '^docs/' <<< "$changed"; then
-            echo "only docs/ changes: nothing to build" | tee -a "$GITHUB_STEP_SUMMARY"
+          # not code: docs/, Markdown anywhere, the licence, the release archives' text files, issue templates, .claude/
+          noncode='^docs/|\.md$|^LICENSE|^\.github/release/|^\.github/ISSUE_TEMPLATE/|^\.claude/'
+          if [ -n "$changed" ] && ! grep -qvE "$noncode" <<< "$changed"; then
+            echo "no code changed (docs, Markdown, licence, release texts): nothing to build" | tee -a "$GITHUB_STEP_SUMMARY"
             echo "build=false" >> "$GITHUB_OUTPUT"
           else
             echo "build=true" >> "$GITHUB_OUTPUT"
@@ -76,12 +92,38 @@ jobs:
           git submodule update --init scm/compiler scm/sources
           python3 tools/build-scm.py --check | tee "$RUNNER_TEMP/scm.log"
           grep -qx matches "$RUNNER_TEMP/scm.log"
+      - name: The data files' base is PC 1.0's, and the texts' base compiles to PC 1.0's .gxt files
+        run: |
+          git submodule update --init datafiles/sources
+          python3 tools/data-files.py --check | tee "$RUNNER_TEMP/data.log"
+          grep -qx matches "$RUNNER_TEMP/data.log"
+      - name: The GXT tool's tests
+        run: python3 -m unittest discover -s tools -p 'test_gxt.py' -v
       - name: The tools' groups and the prepared libraries
         run: |
           python3 tools/check-build-tools.py
           python3 tools/libsource.py --check
+      # the scene hook (port/linux/tools/scene-hook.patch), the test hook the measuring runs apply to a scratch tree
+      # (docs/linux-port.md#side-by-side-with-the-windows-build-4464), still applies: a change to its context lines
+      # refreshes it in the same pull request
+      - name: The scene hook applies
+        run: |
+          if ! git apply --check port/linux/tools/scene-hook.patch; then
+            echo "::error::port/linux/tools/scene-hook.patch no longer applies: in a scratch tree, git apply --reject it, add the rejected hunks by hand (same variables, same effect) and write it again with git diff (docs/linux-port.md, the scene hook)"
+            exit 1
+          fi
+          # applying isn't enough: $GTASA_SCENE_NOINTRO answers CLoadingScreen::SkipIntroSetting, so both start-ups
+          # must still ask it (#4427, hookD: a hook on a state no start-up went through applied and did nothing)
+          for f in src/Game/win/osw.cpp port/linux/platform/osw_linux.cpp; do
+            if ! grep -q 'CLoadingScreen::SkipIntroSetting()' "$f"; then
+              echo "::error::$f no longer asks CLoadingScreen::SkipIntroSetting() at start-up, where scene-hook.patch's \$GTASA_SCENE_NOINTRO answers: move that hook to what the start-up asks now (docs/linux-port.md, the scene hook)"
+              exit 1
+            fi
+          done
 
-  # the Vulkan renderer's SPIR-V table for the Windows exes (glslc, which Visual Studio hasn't got)
+  # the Windows exes' renderer sources that are committed rather than made at build time (port/windows/renderer):
+  # what tools/windowsrender.py writes, and the Vulkan renderer's SPIR-V table, tools/vkspirv.py's (glslc, which Visual
+  # Studio hasn't got), so the solution and tools/windows.py need neither
   spirv:
     needs: changes
     if: needs.changes.outputs.build == 'true'
@@ -92,16 +134,18 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@v31
+      - name: The dispatcher, the names, the GL and Vulkan loaders
+        run: python3 tools/windowsrender.py --check
       - name: The SPIR-V table
-        run: nix-shell nix/ci-shell.nix --run 'python3 tools/vkspirv.py --out "$RUNNER_TEMP/vk_spirv_table.cpp"'
-      - uses: actions/upload-artifact@v4
-        with:
-          name: vk-spirv-table
-          path: ${{ runner.temp }}/vk_spirv_table.cpp
-          retention-days: 3
+        run: |
+          nix-shell nix/ci-shell.nix --run 'python3 tools/vkspirv.py --out "$RUNNER_TEMP/vk_spirv_table.cpp"'
+          if ! cmp -s "$RUNNER_TEMP/vk_spirv_table.cpp" port/windows/renderer/vk_spirv_table.cpp; then
+            echo "::error::port/windows/renderer/vk_spirv_table.cpp isn't current: nix-shell nix/ci-shell.nix --run 'python3 tools/vkspirv.py --out port/windows/renderer/vk_spirv_table.cpp'"
+            exit 1
+          fi
 
   windows:
-    needs: [changes, spirv]
+    needs: changes
     if: needs.changes.outputs.build == 'true'
     name: windows (${{ matrix.arch }})
     strategy:
@@ -120,15 +164,9 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: build/windows-libs/downloads
-          key: windows-libs-${{ hashFiles('tools/windows_libs.py') }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: vk-spirv-table
-          path: ${{ runner.temp }}/spirv
+          key: windows-libs-${{ hashFiles('ide/vs2025/windows-libs.targets') }}
       - name: The exe
         timeout-minutes: 90
-        env:
-          GTASA_VULKAN_SPIRV_TABLE: ${{ runner.temp }}\spirv\vk_spirv_table.cpp
         run: python tools/windows.py --arch ${{ matrix.arch }}
       - name: The exe's imports
         run: |
@@ -137,6 +175,14 @@ jobs:
           dumpbin=$(ls -d "/c/Program Files/Microsoft Visual Studio"/*/*/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe | tail -1)
           "$dumpbin" -nologo -headers "$out/gta_sa.exe" | grep -E 'machine|image base' | head -3
           "$dumpbin" -nologo -dependents "$out/gta_sa.exe" | grep -i '\.dll' | sort -u
+      - name: The exe's manifest
+        run: |
+          # the embedded manifest (resource 1): the UAC part and the UTF-8 code page (src/Game/win/gta_sa.manifest)
+          mt=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin"/10.*/x64/mt.exe | tail -1)
+          "$mt" -nologo "-inputresource:build/windows-${{ matrix.arch }}/gta_sa.exe;#1" -out:manifest.xml
+          cat manifest.xml
+          grep -q '<activeCodePage[^>]*>UTF-8</activeCodePage>' manifest.xml
+          grep -q "requestedExecutionLevel" manifest.xml
 
   linux:
     needs: changes
@@ -145,8 +191,10 @@ jobs:
 
   macos:
     needs: changes
-    if: needs.changes.outputs.build == 'true'
+    if: needs.changes.outputs.build == 'true' && github.event_name != 'push'
     uses: ./.github/workflows/macos-port.yml
+    with:
+      universal: false
 
   gates:
     name: gates
@@ -164,9 +212,15 @@ jobs:
           needs = json.loads(os.environ["RESULTS"])
           build = os.environ["BUILD"] == "true"
           bad = [] if needs["changes"]["result"] == "success" else ["changes"]
+          # macOS doesn't block a pull request: GitHub often can't supply a macOS runner ("not acquired by Runner ...
+          # after multiple attempts"), which used to fail every PR's gates. Its result is shown; release.yml still
+          # requires macOS to build.
+          advisory = {"macos"}
           for job, need in needs.items():
               result = need["result"]
-              print(f"{job}: {result}")
+              print(f"{job}: {result}" + (" (advisory, not required)" if job in advisory else ""))
+              if job in advisory:
+                  continue
               if result in ("failure", "cancelled") or (build and result != "success"):
                   bad.append(job)
           if bad:

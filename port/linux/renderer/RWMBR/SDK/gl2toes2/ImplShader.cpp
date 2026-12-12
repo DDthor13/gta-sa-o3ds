@@ -1,5 +1,8 @@
 #include <stdlib.h>
 #include <string.h>
+
+#include <vector>
+
 #include "stubbedgl.h"
 #include "emuinternal.h"
 #include "emulight.h"
@@ -20,6 +23,7 @@ RQShader *RQCreateShader(const char *pSource, const char *vSource, unsigned int 
 void RQDeleteShader(RQShader *toDelete);  // es2/RQES2Shader.cpp
 void InitShaderCache();  // ImplShaderCache.cpp
 void RegisterShader(unsigned int flags);  // ImplShaderCache.cpp
+const unsigned int *GetPrebuildShaders(unsigned int *count);  // ImplShaderCache.cpp (PC)
 bool rwIsDepthWriteOn();  // driver/mbr/barstate.cpp
 int GetMobileEffectSetting();  // the game
 float GetAlphaModulate();  // EmuLighting.cpp
@@ -503,6 +507,34 @@ void emu_ShaderListCompile(GLuint *buffer, GLuint count)
     }
     else
         emu_InternalDisableBlend();
+}
+
+// PC: the shader list's sets (ImplShaderCache.cpp, #4427 pipeA) built as the renderer opens, as Android's
+// ProcessShaderCache built scache_small.txt's at the game's start (emu_ShaderListCompile), but without its draws: each
+// is only put in the closet, so its program (GL) or modules (Vulkan) are made on the render queue's thread before the
+// game asks for it, and AssignShader finds it there. Nothing is selected or drawn, and the state is left as it was
+void emu_ShaderListPrebuild()
+{
+    if (!ShaderClosetInitialized)
+        InitializeShaderCloset();
+
+    unsigned int count = 0;
+    const unsigned int *listed = GetPrebuildShaders(&count);
+    // a copy: each set's EmuShader registers itself in the list (already there: nothing added)
+    std::vector<unsigned int> list(listed, listed + count);
+    for (unsigned int i = 0; i < count; i++)
+    {
+        unsigned int flags = list[i];
+        unsigned int bucket = flags & 0xff;
+        EmuShader *shader = EmuShader::ShaderCloset[bucket];
+        while (shader && shader->programFlags != flags)
+            shader = shader->nextShader;
+        if (shader)
+            continue;
+        shader = new EmuShader(flags);
+        shader->nextShader = EmuShader::ShaderCloset[bucket];
+        EmuShader::ShaderCloset[bucket] = shader;
+    }
 }
 
 void emu_ShutdownShaders()

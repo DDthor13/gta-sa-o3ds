@@ -200,8 +200,9 @@ enum
 
 // the settings' ranges. The brightness (m_field3c) runs from 0 to BRIGHTNESS_MAX in steps of BRIGHTNESS_STEP, and the
 // gamma is it / BRIGHTNESS_GAMMA_SCALE; the volumes from 0 to VOLUME_MAX in steps of VOLUME_STEP; the draw distance
-// (m_PrefsLOD) from LOD_MIN to LOD_MAX in LOD_NUM_STEPS steps; the mouse's speed in MOUSE_ACCEL_NUM_STEPS steps of
-// MAX_HORIZ_MOUSE_ACCEL
+// (m_PrefsLOD) from LOD_MIN to LOD_MAX in LOD_NUM_STEPS steps; the mouse's speed (CCamera::m_fMouseAccelHorzntl) in
+// MOUSE_ACCEL_SLIDER_POSITIONS places up to MAX_HORIZ_MOUSE_ACCEL, MOUSE_ACCEL_STEPS_PER_DOUBLING of them to each
+// doubling (CMenuManager::CheckSliderMovement)
 #define BRIGHTNESS_MAX 384.0f  // real name unknown
 #define BRIGHTNESS_STEP 24.19f  // real name unknown
 #define BRIGHTNESS_GAMMA_SCALE 512.0f  // real name unknown
@@ -211,14 +212,19 @@ enum
 #define LOD_MAX 1.8f  // real name unknown
 #define LOD_NUM_STEPS 16.0f  // real name unknown
 #define LOD_RANGE 0.875f  // real name unknown: LOD_MAX - LOD_MIN, which the slider divides by
-#define MOUSE_ACCEL_NUM_STEPS 15.0f  // real name unknown
+#define MOUSE_ACCEL_SLIDER_POSITIONS 16  // the fix's own (#5525)
+#define MOUSE_ACCEL_STEPS_PER_DOUBLING 3.0f  // the fix's own (#5525)
 
 // the settings' defaults (SetDefaultPreferences): the brightness and its gamma (BRIGHTNESS_DEFAULT /
 // BRIGHTNESS_GAMMA_SCALE), the draw distance and the mouse's speed
 #define BRIGHTNESS_DEFAULT 256  // real name unknown
 #define GAMMA_DEFAULT 0.5f  // real name unknown
 #define LOD_DEFAULT 1.2f  // real name unknown
-#define MOUSE_ACCEL_DEFAULT 0.0025f  // real name unknown
+// MOUSE_ACCEL_DEFAULT: a fix of PC's own (#5525, the owner's ruling of 2026-12-08). PC's default was 0.0025, 0.31
+// degrees a count on foot (15 pixels on a 4K screen), which a smooth hand movement showed as steps; it's now a quarter
+// of that, 0.078 degrees a count, the slider's place 6 (CheckSliderMovement), where PC's is place 12. Only new settings
+// (no gta_sa.set, a damaged one, or the controls screen's Restore defaults) take it: a gta_sa.set's own speed is kept
+#define MOUSE_ACCEL_DEFAULT 0.000625f  // real name unknown (PC's 0.0025f)
 
 // the stats screen (PrintStats): its categories (CStats::ConstructStatLine's; with STATS_COUNT_LINES for its line it
 // returns the category's number of lines), and the scroll: StretchY(STATS_SCROLL_STEP) / the speed (m_field4: the
@@ -306,7 +312,7 @@ enum
 // clock, one of PC's 25 fps frames, so at 25 fps nothing changes, and a wheel's notch zooms in its frame whether a step
 // is due or not
 #define MAP_PRESS_FRAME_MS 40
-#define MAP_PRESS_DUE(last) (GETTIMEINMILLISECONDS() / MAP_PRESS_FRAME_MS != (last) / MAP_PRESS_FRAME_MS)
+#define MAP_PRESS_DUE(last) CTimer::IsNewStepSince(GETTIMEINMILLISECONDS(), (last), MAP_PRESS_FRAME_MS)
 #define MAP_DPAD_SCALE 0.6f  // real name unknown
 #define MAP_MOUSE_DRAG_STEP 14.0f  // real name unknown
 
@@ -418,7 +424,7 @@ public:
     // legend groups): MENUOPT_ONOFF_LEGEND toggles it, SetDefaultPreferences clears it after m_PrefsUseWideScreen, as
     // Android's do (was m_field4a)
     bool8 m_PrefsShowLegend;  // 0x4a: saved with the settings
-    bool8 m_PrefsUseWideScreen;  // 0x4b
+    bool8 m_PrefsUseWideScreen;  // 0x4b; PC's Widescreen row, kept in gta_sa.set and ignored (#5554: always on)
     bool8 m_PrefsFrameLimiter;  // 0x4c
     bool8 m_PrefsAutoRetune;  // 0x4d
     Int8 m_PrefsAudioOutputMode;  // 0x4e

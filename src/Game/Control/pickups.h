@@ -14,8 +14,8 @@ class CVehicle;
 #define NUMPICKUPS 620
 #define NUMPICKUPMESSAGES 16
 #define NUMCOLLECTEDPICKUPS 20
-// what DoPickUpEffects adds to the address it takes for a pickup's night corona's id. Real name unknown: Android has
-// the literal
+// what DoPickUpEffects adds to the pickup's address for its night corona's id. Real name unknown: Android has the
+// literal
 #define PICKUP_CORONA_ID_OFFSET 29  // real name unknown
 
 // Pickup types (CPickup::Type) and states (CPickup::State), the DWARF's names (Android has them inside CPickup)

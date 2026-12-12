@@ -45,6 +45,7 @@ void FindSplinePathPositionVector(CVector *pResult, float *pPath, float Timer, U
 
     float TimeBetClosestPoints = (pPath[ArrayMarker] - pPath[ArrayMarker - NO_OF_ELEMENTS_IN_VECTOR_PATH]) * 1000.0f;
     float TotalFinishTime = pPath[PointsInPath * NO_OF_ELEMENTS_IN_VECTOR_PATH - 9] * 1000.0f;
+    bool PastLastPoint = false;  // the step past a cut would have left the path (below)
 
     if (Timer < TotalFinishTime)
     {
@@ -58,8 +59,16 @@ void FindSplinePathPositionVector(CVector *pResult, float *pPath, float Timer, U
         if (TimeBetClosestPoints <= MAX_CUTJUMP_TIME && NotAtEnd == true)
         {
             ArrayMarker += NO_OF_ELEMENTS_IN_VECTOR_PATH;
-            if ((ArrayMarker - 1) / NO_OF_ELEMENTS_IN_VECTOR_PATH > PointsInPath)
+            // PC's test is `> PointsInPath`, which lets the step past a cut that ends the path put the marker one
+            // point past the last (index PointsInPath): the reads below then went past the end of the path's array
+            // (#4427, msnSan: AddressSanitizer in SWEET3's, RIOT1's and SYN2's cutscenes). There PC showed the last
+            // point (the step's fraction is 0, and the point before the marker is the last one); the marker now stays
+            // on the last point and its fraction is 1, the same point
+            if ((ArrayMarker - 1) / NO_OF_ELEMENTS_IN_VECTOR_PATH >= PointsInPath)
+            {
                 ArrayMarker = (PointsInPath - 1) * NO_OF_ELEMENTS_IN_VECTOR_PATH + 1;
+                PastLastPoint = true;
+            }
         }
     }
 
@@ -70,7 +79,7 @@ void FindSplinePathPositionVector(CVector *pResult, float *pPath, float Timer, U
     else if (TimerFraction < 0.0f)
         TimerFraction = 0.0f;
 
-    if (Timer > TotalFinishTime)
+    if (Timer > TotalFinishTime || PastLastPoint)
         TimerFraction = 1.0f;
 
     CVector VPrev;
@@ -128,6 +137,7 @@ void FindSplinePathPositionFloat(float *pResult, float *pPath, float Timer, UInt
 
     float TimeBetClosestPoints = (pPath[ArrayMarker] - pPath[ArrayMarker - NO_OF_ELEMENTS_IN_FLOAT_PATH]) * 1000.0f;
     float TotalFinishTime = pPath[PointsInPath * NO_OF_ELEMENTS_IN_FLOAT_PATH - 3] * 1000.0f;
+    bool PastLastPoint = false;  // the step past a cut would have left the path (below)
 
     if (Timer < TotalFinishTime)
     {
@@ -141,8 +151,15 @@ void FindSplinePathPositionFloat(float *pResult, float *pPath, float Timer, UInt
         if (TimeBetClosestPoints <= MAX_CUTJUMP_TIME && NotAtEnd == true)
         {
             ArrayMarker += NO_OF_ELEMENTS_IN_FLOAT_PATH;
-            if ((ArrayMarker - 1) / NO_OF_ELEMENTS_IN_FLOAT_PATH > PointsInPath)
+            // as FindSplinePathPositionVector's (#4427, msnSan): PC's `> PointsInPath` left the marker one point past
+            // the last, and the time and values below were read from past the end of the array, so the roll or the
+            // field of view of that frame was the last point's pulled toward whatever followed the array. The marker
+            // now stays on the last point, at its fraction 1: the last point's value, the step's own target
+            if ((ArrayMarker - 1) / NO_OF_ELEMENTS_IN_FLOAT_PATH >= PointsInPath)
+            {
                 ArrayMarker = PointsInPath * NO_OF_ELEMENTS_IN_FLOAT_PATH - 3;
+                PastLastPoint = true;
+            }
         }
     }
 
@@ -156,7 +173,7 @@ void FindSplinePathPositionFloat(float *pResult, float *pPath, float Timer, UInt
 
     int NoOfPoints;
 
-    if (Timer > TotalFinishTime)
+    if (Timer > TotalFinishTime || PastLastPoint)
         TimerFraction = 1.0f;
 
     float OneMinusT = 1.0f - TimerFraction;

@@ -753,8 +753,7 @@ CTask *CTaskComplexGoToPointAiming::ControlSubTask(CPed *pPed)
                     // a second at 25 fps, 1.3 at 140 and 1.7 at 300. Here the chance is drawn once every 40 ms of the
                     // game clock, PC's frame at its 25 fps
                     if (GetTaskType() == CTaskTypes::TASK_COMPLEX_GO_TO_POINT_SHOOTING &&
-                        CTimer::GetTimeInMilliseconds() / GOTO_SHOOTING_FIRE_CHANCE_STEP_MS !=
-                            CTimer::GetPreviousTimeInMilliseconds() / GOTO_SHOOTING_FIRE_CHANCE_STEP_MS &&
+                        CTimer::IsNewStep(GOTO_SHOOTING_FIRE_CHANCE_STEP_MS) &&
                         (CGeneral::GetRandomNumber() & GOTO_SHOOTING_FIRE_CHANCE_MASK) == 0)
                         ((CTaskSimpleUseGun *)pPed->GetPedIntelligence()->GetTaskSecondaryAttack())
                             ->ControlGun(pPed, m_pAimEntity, GCOMMAND_FIRE);
@@ -1389,6 +1388,11 @@ CTaskComplexFollowNodeRoute::CTaskComplexFollowNodeRoute(const int iMoveState, c
 {
     if (m_bUseBlending)
     {
+        // A fix of PC's own (#4427, msanA): PC set the two other blending flags here but not m_bWillSlowDown, which
+        // only CalcGoToTaskType sets (for a go-to-point subtask). So ControlSubTask read the task pool slot's old bit
+        // while the first subtask was another (leaving a car, a stand-still): set, the ped worked out a slow-down blend
+        // and could switch to a slowed go-to-point-fine before its route started. It starts unset, as its siblings
+        m_bWillSlowDown = false;
         m_bSlowingDown = false;
         m_bSpeedingUp = false;
         m_SpeedDecreaseDistance = 0.0f;
@@ -2870,8 +2874,8 @@ void CTaskComplexWanderStandard::ScanForStuff(CPed *pPed)
     // and prostitute's scan times the same way below, so once the game clock (saved with the game) wrapped to 0 after
     // 2^32 ms (49.7 days) a time from before the wrap stayed ahead of it: a wandering ped stopped scanning (for gang
     // mates, chat partners, criminals, cars to steal, punters) while it lived, and one that overflowed scanned at once.
-    // CTimer::HasReached takes the clock's signed difference
-    if (CTimer::HasReached((uint32)m_iMinNextScanTime) && m_timer.IsOutOfTime())
+    // CTimer::HasReachedOrUnset takes the clock's signed difference
+    if (CTimer::HasReachedOrUnset((uint32)m_iMinNextScanTime) && m_timer.IsOutOfTime())
     {
         m_timer.AddTime(ms_iScanPeriod);
         if (!LookForGangMembers(pPed) && !LookForChatPartners(pPed))
@@ -3105,12 +3109,12 @@ void CTaskComplexWanderCop::ScanForStuff(CPed *pPed)
     if (m_pSubTask->GetTaskType() != CTaskTypes::TASK_COMPLEX_POLICE_PURSUIT && m_timer.IsOutOfTime())
     {
         m_timer.AddTime(ms_iScanPeriod);
-        if (CTimer::HasReached((uint32)m_iMinNextCrimeScanTime))  // PC: now >= time (#4427)
+        if (CTimer::HasReachedOrUnset((uint32)m_iMinNextCrimeScanTime))  // PC: now >= time (#4427)
         {
             LookForCarAlarms(pPed);
             LookForStolenCopCars(pPed);
         }
-        if (CTimer::HasReached((uint32)m_iMinNextCriminalScanTime))  // PC: now >= time (#4427)
+        if (CTimer::HasReachedOrUnset((uint32)m_iMinNextCriminalScanTime))  // PC: now >= time (#4427)
             LookForCriminals(pPed);
     }
 }
@@ -3188,7 +3192,7 @@ void CTaskComplexWanderCriminal::ScanForStuff(CPed *pPed)
     if (m_timer.IsOutOfTime())
     {
         m_timer.AddTime(ms_iScanPeriod);
-        if (CTimer::HasReached((uint32)m_iMinNextStealCarScanTime))  // PC: now >= time (#4427)
+        if (CTimer::HasReachedOrUnset((uint32)m_iMinNextStealCarScanTime))  // PC: now >= time (#4427)
             LookForCarsToSteal(pPed);
     }
 }
@@ -3249,7 +3253,7 @@ CTask *CTaskComplexWanderProstitute::CreateFirstSubTask(CPed *pPed)
 void CTaskComplexWanderProstitute::ScanForStuff(CPed *pPed)
 {
     CTaskComplexWanderStandard::ScanForStuff(pPed);
-    if (CTimer::HasPassed(m_iTimeToNextScanForPunters))  // PC: now > time (#4427)
+    if (CTimer::HasPassedOrUnset(m_iTimeToNextScanForPunters))  // PC: now > time (#4427)
     {
         m_iTimeToNextScanForPunters = CTimer::GetTimeInMilliseconds() + ms_iPunterScanFreq;
         CPedIntelligence *pPedAI = pPed->GetPedIntelligence();
@@ -4155,7 +4159,7 @@ bool CTaskSimpleSlideToCoord::ProcessPed(CPed *pPed)
 
     // PC: (uint32)m_iTimer < now (#4427, wrapA): a timeout from before the game clock's wrap past 2^32 ms never ended
     // the slide. -1 (no timeout yet, while the anim runs) is never past, as in PC's test
-    if (m_iTimer != -1 && CTimer::HasPassed((uint32)m_iTimer))
+    if (m_iTimer != -1 && CTimer::HasPassedOrUnset((uint32)m_iTimer))
         return true;
 
     if (bFinishedAnim && f2 < ms_fPosAccuracy * ms_fPosAccuracy)

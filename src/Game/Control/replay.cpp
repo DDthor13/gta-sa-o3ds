@@ -612,13 +612,8 @@ void CReplay::Display()
     nReplayDisplayFrameCounter = (nReplayDisplayFrameCounter + 1) & 0xffff;
     if (nReplayDisplayFrameCounter & REPLAY_TEXT_FLASH_BIT)
     {
-#ifdef PLATFORM_3DS
         CFont::SetScale(REPLAY_TEXT_SCALE * HUD_MULT_X,
                         REPLAY_TEXT_SCALE * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT)));
-#else
-        CFont::SetScale(REPLAY_TEXT_SCALE * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)),
-                        REPLAY_TEXT_SCALE * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT)));
-#endif
         CFont::SetOrientation(FO_LEFT);
         CFont::SetBackground(false, false);
         CFont::SetCentreSize(RsGlobal.screenWidth - REPLAY_TEXT_MARGIN);
@@ -633,9 +628,18 @@ void CReplay::Display()
 
 void CReplay::SaveReplayToHD()
 {
-    CFileMgr::SetDirMyDocuments();
+    // (fix) nothing written when the user's folder isn't there: PC wrote replay.rep into the current folder, the game's
+    // (CFileMgr::SetDirMyDocuments)
+    if (!CFileMgr::SetDirMyDocuments())
+    {
+        CFileMgr::SetDir("");
+        return;
+    }
     s_native fid = CFileMgr::OpenFileForWriting("replay.rep");
-    if (fid >= 0)
+    // A fix of PC's own (#4427): PC tested `fid >= 0`, but a file that can't be opened is 0 (fopen's NULL), so a
+    // replay.rep that couldn't be written (a read-only file or user folder, a folder of that name) went on to write
+    // through no file and crashed the game. As CFileMgr's other callers test it
+    if (fid > 0)
     {
         // the original's literal is 9 to 12 bytes: its .rdata has 4 zeros after "GtaSA29" that nothing points at and no
         // other item of replay.obj accounts for (859c5c, before "replay.rep"), and both users push the one address
@@ -1007,6 +1011,15 @@ void CReplay::StreamAllNecessaryCarsAndPeds()
                     break;
                 case REPLAY_PACKET_NEW_PED:
                     CStreaming::RequestModel(((CPacketNewPed *)&pBuffer[Offset])->field_2, 0);
+                    break;
+                // (fix, #4427) PC requested only the three packets above, so a replay loaded from replay.rep showed its
+                // BMXs, helis, planes and trains only once playback had asked for their models and they had streamed
+                // in, a second or two late (PlayBackThisFrameInterpolation skips a packet whose model isn't loaded)
+                case REPLAY_PACKET_BMX:
+                case REPLAY_PACKET_HELI:
+                case REPLAY_PACKET_PLANE:
+                case REPLAY_PACKET_TRAIN:
+                    CStreaming::RequestModel(((CPacketVehicleUpdate *)&pBuffer[Offset])->field_1a, 0);
                     break;
                 }
                 Offset += FindSizeOfPacket(pBuffer[Offset]);
@@ -1812,6 +1825,42 @@ static bool bPlaybackClockStarted;
 static uint32 PlaybackClockTime;
 static uint32 PlaybackShownTime;
 
+// Whether the buffers hold a frame of the player that CreatePlayerPed can make him from (#4427, TriggerPlayback): in
+// the order a playback reads them, the first new ped packet is the player's, and an update of that ped comes after
+// it. Our name
+static bool HasPlayerFrame()
+{
+    int32 Recording;
+    for (Recording = 0; Recording < REPLAY_NUM_BUFFERS; Recording++)
+    {
+        if (aBufferStates[Recording] == REPLAY_BUFFER_RECORDING)
+            break;
+    }
+    int32 PlayerIndex = -1;
+    for (int32 i = 1; i <= REPLAY_NUM_BUFFERS; i++)
+    {
+        int32 Slot = (Recording + i) % REPLAY_NUM_BUFFERS;
+        if (!aBufferStates[Slot])
+            continue;
+        uint8 *pBuffer = CReplay::Buffers[Slot];
+        for (uint32 Offset = 0; pBuffer[Offset] != REPLAY_PACKET_END;
+             Offset += CReplay::FindSizeOfPacket(pBuffer[Offset]))
+        {
+            if (pBuffer[Offset] == REPLAY_PACKET_NEW_PED && PlayerIndex < 0)
+            {
+                CPacketNewPed *pPacket = (CPacketNewPed *)&pBuffer[Offset];
+                if (pPacket->field_4 != PEDTYPE_PLAYER1)
+                    return false;
+                PlayerIndex = pPacket->field_1;
+            }
+            else if (pBuffer[Offset] == REPLAY_PACKET_PED_UPDATE && PlayerIndex >= 0 &&
+                     ((CPacketPedUpdate *)&pBuffer[Offset])->m_nIndex == PlayerIndex)
+                return true;
+        }
+    }
+    return false;
+}
+
 // TriggerPlayback, FinishPlayback and InitialisePoolConversionTables are defined ahead of functions they call
 // (StoreStuffInMem, RestoreStuffFromMem and the two conversion tables), and StoreStuffInMem calls the held
 // StorePlayerInfoVariables, so all four wait, which is where the original writes them (45f050-4600f0).
@@ -1823,6 +1872,15 @@ static uint32 PlaybackShownTime;
 void CReplay::TriggerPlayback(uint8 CamMode, float CamX, float CamY, float CamZ, bool bDontLoadScene)
 {
     if (Mode != REPLAY_MODE_RECORD)
+        return;
+    // A fix of PC's own (#4427). PC started a playback whatever the buffers held, and CreatePlayerPed, finding no frame
+    // of the player, left CWorld::Players[0].pPed NULL: CCamera::Restore crashed on it a few lines on. replay.rep's
+    // buffers hold no such frame when they are each only an end packet (a file of zeros, or one F2 saved from emptied
+    // buffers), which PlayReplayFromHD's walk takes as whole, so F3 crashed the game every time; and the buffers in
+    // memory hold none for up to REPLAY_RECORD_INTERVAL ms after CReplay::Init empties them in play (the script's
+    // BUILD_PLAYER_MODEL), until Update records the next frame, which F1 or F2 can fall in above 38 fps. The playback
+    // doesn't start, and the replay records on, as when F1 is pressed with replays off
+    if (!HasPlayerFrame())
         return;
 
     EndSnapShot();
@@ -2010,7 +2068,10 @@ void CReplay::RestoreStuffFromMem()
     }
 
     memcpy(&TheCamera, pStoredCam, sizeof(CCamera));
-    delete pStoredCam;
+    // A fix of PC's own (#4427): PC freed the copy with a plain delete, but StoreStuffInMem allocates it as an array
+    // (new uint8[]), which only delete[] may free (undefined behaviour; AddressSanitizer stops on it at the end of
+    // every replay)
+    delete[] pStoredCam;
     pStoredCam = NULL;
     RestorePlayerInfoVariables();
 
@@ -2102,6 +2163,23 @@ bool CReplay::FastForwardToTime(uint32 Time)
     return true;
 }
 
+// Whether a buffer read from replay.rep is one the replay can walk: packet by packet, with FindSizeOfPacket's sizes,
+// to its end packet, within the buffer (#4427, PlayReplayFromHD)
+static bool IsReplayBufferWhole(uint8 *pBuffer)
+{
+    uint32 Offset = 0;
+    while (Offset < REPLAY_BUFFER_SIZE)
+    {
+        if (pBuffer[Offset] == REPLAY_PACKET_END)
+            return true;
+        uint32 Size = CReplay::FindSizeOfPacket(pBuffer[Offset]);
+        if (Size == 0)
+            return false;  // not a packet type
+        Offset += Size;
+    }
+    return false;
+}
+
 void PlayReplayFromHD()
 {
     CFileMgr::SetDirMyDocuments();
@@ -2116,14 +2194,40 @@ void PlayReplayFromHD()
             return;
         }
 
+        // A fix of PC's own (#4427). PC read buffers for as long as the file had bytes, with no limit, and took the
+        // last one read, whole or not, as the one being recorded. A replay.rep cut short after its header (a full
+        // disk, a crash while it was written) set the state before aBufferStates, and TriggerPlayback then looked for a
+        // buffer in use for ever: the game hung. A file of more than REPLAY_NUM_BUFFERS buffers was read on past Buffers'
+        // end, over the replay's other globals. A buffer cut short kept the bytes of the replay recorded before after
+        // its end, and a byte there that isn't a packet type (FindSizeOfPacket's 0) held every walk of the buffers on
+        // it for ever. Here at most REPLAY_NUM_BUFFERS buffers are read, each whole and walkable to its end packet; the
+        // replay plays those read before the first that isn't, and a file with none plays nothing. A replay.rep that
+        // PC's SaveReplayToHD wrote whole reads as before
         int32 i = 0;
-        while (CFileMgr::Read(fid, (char *)CReplay::Buffers[i], REPLAY_BUFFER_SIZE))
+        while (i < REPLAY_NUM_BUFFERS &&
+               CFileMgr::Read(fid, (char *)CReplay::Buffers[i], REPLAY_BUFFER_SIZE) == REPLAY_BUFFER_SIZE &&
+               IsReplayBufferWhole(CReplay::Buffers[i]))
             aBufferStates[i++] = REPLAY_BUFFER_FULL;
+        if (i == 0)
+        {
+            // nothing to play: the buffers the file was read into start the recording again
+            CFileMgr::CloseFile(fid);
+            CFileMgr::SetDir("");
+            CReplay::EmptyReplayBuffer();
+            return;
+        }
         aBufferStates[i - 1] = REPLAY_BUFFER_RECORDING;
         for (; i < REPLAY_NUM_BUFFERS; i++)
             aBufferStates[i] = REPLAY_BUFFER_UNUSED;
         CFileMgr::CloseFile(fid);
         CFileMgr::SetDir("");
+        // (fix, #4427) whole buffers with no frame of the player play nothing either (TriggerPlayback wouldn't start),
+        // and start the recording again as above
+        if (!HasPlayerFrame())
+        {
+            CReplay::EmptyReplayBuffer();
+            return;
+        }
         CReplay::TriggerPlayback(REPLAY_CAM_MODE_RECORDED, 0.0f, 0.0f, 0.0f, false);
         CReplay::bPlayingBackFromFile = true;
         CReplay::bAllowLookAroundCam = true;
@@ -2196,10 +2300,10 @@ void CReplay::Update()
             // skipped one, where PC plays one a frame. The playback's speed against the recording's is unchanged
             // (wrapA, #4427) as the clocks' signed difference: a plain compare held the playback on one frame, or
             // played them all at once, when a replay recorded across the game clock's wrap past 2^32 ms crossed it
-            if ((Int32)(PlaybackClockTime - (PlaybackShownTime + REPLAY_RECORD_INTERVAL / 2)) <= 0)
+            if (CTimer::GetTimeDifference(PlaybackClockTime, PlaybackShownTime + REPLAY_RECORD_INTERVAL / 2) <= 0)
                 ProcessLookAroundCam();  // no new recorded frame: the look-around camera as PlayBackThisFrame runs it
             while (Mode == REPLAY_MODE_PLAYBACK &&
-                   (Int32)(PlaybackClockTime - (PlaybackShownTime + REPLAY_RECORD_INTERVAL / 2)) > 0)
+                   CTimer::GetTimeDifference(PlaybackClockTime, PlaybackShownTime + REPLAY_RECORD_INTERVAL / 2) > 0)
             {
                 PlayBackThisFrame();
                 PlaybackShownTime = CTimer::GetTimeInMilliseconds();

@@ -663,10 +663,12 @@ Int8 CRunningScript::ProcessCommands2200To2299(Int32 CurrCommand)
 
 #ifdef PLATFORM_3DS
             NewX = HUD_CANVAS_X(NewX);
-#else
-            NewX = NewX * HUD_MULT_X;
-#endif
             column_size = column_size * HUD_MULT_X;
+#else
+            // PC's stretched screen: the HUD draws the menu inside the 4:3 transform (#5554, HUD_STRETCH_X)
+            NewX = NewX * HUD_STRETCH_X;
+            column_size = column_size * HUD_STRETCH_X;
+#endif
             NewY = NewY * HUD_MULT_Y;
 
             ScriptParams[0] = CMenuSystem::CreateNewMenu(MENU_TYPE_STANDARD, pTitle, NewX, NewY, column_size,
@@ -1542,8 +1544,9 @@ Int8 CRunningScript::ProcessCommands2300To2399(Int32 CurrCommand)
             PortHudCanvasSpan(&fPosXTop, &fPosXBottom, (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight,
                               PortHudFrontendActive());
 #else
-            fPosXTop = fPosXTop * HUD_MULT_X;
-            fPosXBottom = fPosXBottom * HUD_MULT_X;
+            // PC's stretched screen: the HUD draws the window inside the 4:3 transform (#5554, HUD_STRETCH_X)
+            fPosXTop = fPosXTop * HUD_STRETCH_X;
+            fPosXBottom = fPosXBottom * HUD_STRETCH_X;
 #endif
             fPosYTop = fPosYTop * HUD_MULT_Y;
             fPosYBottom = fPosYBottom * HUD_MULT_Y;
@@ -2004,11 +2007,14 @@ Int8 CRunningScript::ProcessCommands2400To2499(Int32 CurrCommand)
         int32 orientation = ScriptParams[6];
 #ifdef PLATFORM_3DS
         NewX = HUD_CANVAS_X(NewX);
-#else
-        NewX = NewX * HUD_MULT_X;
-#endif
         // Android scales it by the screen's height here
         column_size = column_size * HUD_MULT_X;
+#else
+        // PC's stretched screen: the HUD draws the menu inside the 4:3 transform (#5554, HUD_STRETCH_X)
+        NewX = NewX * HUD_STRETCH_X;
+        // Android scales it by the screen's height here
+        column_size = column_size * HUD_STRETCH_X;
+#endif
         NewY = NewY * HUD_MULT_Y;
         ScriptParams[0] = CMenuSystem::CreateNewMenu(MENU_TYPE_GRID, pTitle, NewX, NewY, column_size, num_columns,
                                                      bInput, bBorder, orientation);

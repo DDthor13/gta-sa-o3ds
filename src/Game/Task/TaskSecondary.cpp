@@ -1112,11 +1112,13 @@ CTask *CTaskComplexGoPickUpEntity::ControlSubTask(CPed *pPed)
                     else if (fInputDirn < fTargetHeading - PI)
                         fInputDirn += TWOPI;
 
-                    // PC takes the absolute value of the comparison, not of the difference: the asm turns the
-                    // compare into 0 or 1, loads it with fild, and tests its fabs against 0 (Android's has the
-                    // bracket after the difference)
+                    // A fix of PC's own (#4427, fixA): PC took the absolute value of the comparison, not of the
+                    // difference (`Abs(fInputDirn - fTargetHeading > PI / 4)`: the compare made 0 or 1, loaded with
+                    // fild and its fabs tested against 0), so the stick pushed more than 45 degrees away from the
+                    // object cancelled the walk to it only to the left; pushed to the right, the player was walked on
+                    // to it. Android's bracket, after the difference: either side cancels it
                     if (pPad->JumpJustDown() || pPad->SprintJustDown() ||
-                        (fInputMag > PICKUP_ABORT_STICK_MAG && CMaths::Abs(fInputDirn - fTargetHeading > PI / 4.0f)))
+                        (fInputMag > PICKUP_ABORT_STICK_MAG && CMaths::Abs(fInputDirn - fTargetHeading) > PI / 4.0f))
                     {
                         m_pSubTask->MakeAbortable(pPed, ABORT_PRIORITY_URGENT, NULL);
                         return NULL;

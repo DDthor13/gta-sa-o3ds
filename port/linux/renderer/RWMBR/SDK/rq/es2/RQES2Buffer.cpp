@@ -51,7 +51,7 @@ unsigned int ES2VertexBuffer::curCPUSize;
 void *ES2VertexBuffer::safeCPUBuffer;
 unsigned int ES2VertexBuffer::safeCPUSize;
 
-RQVertexBuffer *RQVertexBuffer::Create(const void *data, unsigned int size)
+RQVertexBuffer *RQVertexBuffer::RQ_BACKEND_MEMBER(Create)(const void *data, unsigned int size)
 {
     ES2VertexBuffer *ret = new ES2VertexBuffer();
     curBuffer = ret;
@@ -69,7 +69,7 @@ extern RQVertexBufferDescription activeDesc;
 
 // A client-side (CPU) buffer points into the render queue; SetSafe copies it to storage of its own (grown to 4/3 of
 // what's needed) so it stays valid for later draws
-void RQVertexBuffer::SetSafe()
+void RQVertexBuffer::RQ_BACKEND_MEMBER(SetSafe)()
 {
     if (ES2VertexBuffer::curCPUBuffer == NULL)
         return;
@@ -177,7 +177,7 @@ unsigned int ES2IndexBuffer::curCPUSize;
 void *ES2IndexBuffer::safeCPUBuffer;
 unsigned int ES2IndexBuffer::safeCPUSize;
 
-RQIndexBuffer *RQIndexBuffer::Create(RQIndexBufferFormat format, const void *data, unsigned int size)
+RQIndexBuffer *RQIndexBuffer::RQ_BACKEND_MEMBER(Create)(RQIndexBufferFormat format, const void *data, unsigned int size)
 {
     ES2IndexBuffer *ret = new ES2IndexBuffer(format);
     curBuffer = ret;
@@ -191,7 +191,7 @@ RQIndexBuffer *RQIndexBuffer::Create(RQIndexBufferFormat format, const void *dat
     return ret;
 }
 
-void RQIndexBuffer::SetSafe()
+void RQIndexBuffer::RQ_BACKEND_MEMBER(SetSafe)()
 {
     if (ES2IndexBuffer::curCPUBuffer == NULL)
         return;
@@ -263,7 +263,7 @@ public:
     ~ES2VertexState() {}
 };
 
-RQVertexState *RQVertexState::Create(RQVertexBuffer *vBuffer, RQIndexBuffer *iBuffer,
+RQVertexState *RQVertexState::RQ_BACKEND_MEMBER(Create)(RQVertexBuffer *vBuffer, RQIndexBuffer *iBuffer,
                                      RQVertexBufferDescription *usingDesc)
 {
     ES2VertexState *newState = new ES2VertexState();

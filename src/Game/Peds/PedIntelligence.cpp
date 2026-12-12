@@ -1154,15 +1154,22 @@ void CPedAcquaintanceScanner::FindClosestAcquaintance(CPed &ped, const int iAcqu
                             bHasEventResponseTask = true;
                         else
                         {
-                            // original bug: only four of the five entries are filled and five are passed, so
-                            // HasResponse also reads the uninitialised fifth one.
-                            int acquaintanceEvents[MAX_NUM_ACQUAINTANCE_TYPES];
+                            // A fix of PC's own (#4427, fixA): PC's array had room for MAX_NUM_ACQUAINTANCE_TYPES (5)
+                            // and passed all five, but only these four are filled (like isn't asked). When none of
+                            // the four had a response, HasResponse read the fifth from the stack as an event type and
+                            // indexed m_eventIndices with it. With the game's own decision files that never happens
+                            // (an empty choice, -1, counts as a response: CDecision::HasResponse), but it did for a
+                            // decision maker with no response to any of the four (a changed .ped file). The four
+                            // filled are passed now, PC's answer wherever the fifth wasn't read
+                            const int numAcquaintanceEvents = 4;
+                            int acquaintanceEvents[numAcquaintanceEvents];
                             acquaintanceEvents[0] = CEventTypes::EVENT_ACQUAINTANCE_PED_HATE;
                             acquaintanceEvents[1] = CEventTypes::EVENT_ACQUAINTANCE_PED_DISLIKE;
                             acquaintanceEvents[2] = CEventTypes::EVENT_ACQUAINTANCE_PED_RESPECT;
                             acquaintanceEvents[3] = CEventTypes::EVENT_ACQUAINTANCE_PED_IGNORE;
                             if ((CGameLogic::LaRiotsActiveHere() && CanJoinLARiot(ped, *pOtherPed)) ||
-                                CDecisionMakerTypes::GetDecisionMakerTypes()->HasResponse(ped, acquaintanceEvents, MAX_NUM_ACQUAINTANCE_TYPES))
+                                CDecisionMakerTypes::GetDecisionMakerTypes()->HasResponse(ped, acquaintanceEvents,
+                                                                                          numAcquaintanceEvents))
                                 bHasEventResponseTask = true;
                         }
 
@@ -1608,7 +1615,7 @@ void CDecision::SetDefault()
     int i;
     for (i = 0; i < MAX_NUM_CHOICES; i++)
     {
-        m_tasks[i] = (CTaskTypes::eTaskType)-1;
+        m_tasks[i] = -1;
 
         int j;
         for (j = 0; j < CEventSource::MAX_NUM_EVENT_SOURCES; j++)
@@ -1625,7 +1632,7 @@ void CDecision::Set(int *pTasks, float (*probs)[4], int (*bools)[2], float (*fac
     int i;
     for (i = 0; i < MAX_NUM_CHOICES; i++)
     {
-        m_tasks[i] = (CTaskTypes::eTaskType)pTasks[i];
+        m_tasks[i] = pTasks[i];
 
         int j;
         for (j = 0; j < CEventSource::MAX_NUM_EVENT_SOURCES; j++)
@@ -1683,7 +1690,7 @@ void CDecision::Add(const int iTaskType, float *pProbs, int *pBools)
 
     if (iEmptySlot != -1)
     {
-        m_tasks[iEmptySlot] = (CTaskTypes::eTaskType)iTaskType;
+        m_tasks[iEmptySlot] = iTaskType;
         int j;
         for (j = 0; j < CEventSource::MAX_NUM_EVENT_SOURCES; j++)
             // the ports (#4427, ubG): PC's bits, as Set
@@ -2089,7 +2096,13 @@ CPedIntelligence::CPedIntelligence(CPed *pPed)
       m_iHighestPriorityEventType(CEventTypes::EVENT_NONE),
       m_iHighestPriorityEventPriority(0),
       m_iStaticCounter(0),
-      m_iNumFramesWithoutCollision(0)
+      m_iNumFramesWithoutCollision(0),
+      // A fix of PC's own (#4427, msanA): PC left it as the pool slot held it. A ped's first collision while walking
+      // doesn't store its place (that needs more than ms_iNumCollisionFramesTolerance frames without one first), so
+      // ProcessStaticCounter then measured the ped against the place the slot's previous ped last stored (0,0,0 in a
+      // slot never used). Near that place, the ped's static counter started a step early instead of storing its own
+      // place first. It starts at 0,0,0, a new slot's value
+      m_vPedPositionAtFirstCollision(0.0f, 0.0f, 0.0f)
 {
     if (pPed->GetPedType() >= PEDTYPE_GANG1 && pPed->GetPedType() <= PEDTYPE_GANG10)
     {
@@ -2642,9 +2655,9 @@ void CEventScanner::ScanForEvents(CPed &ped)
 {
     // A fix of PC's own (#4427, wrapA): PC tests `now > (uint32)m_startTime`, the ped's creation plus up to 3 s, for
     // the ped's whole life. Once the game clock (saved with the game) wrapped to 0 after 2^32 ms (49.7 days), every ped
-    // made before the wrap, the player too, stopped scanning for events for 49.7 days. CTimer::HasPassed takes the
-    // clock's signed difference
-    if (CTimer::HasPassed((uint32)m_startTime))
+    // made before the wrap, the player too, stopped scanning for events for 49.7 days. CTimer::HasPassedOrUnset takes
+    // the clock's signed difference
+    if (CTimer::HasPassedOrUnset((uint32)m_startTime))
     {
         CPedIntelligence &pedIntelligence = *ped.GetPedIntelligence();
 
@@ -2693,7 +2706,9 @@ void CEventScanner::ScanForEvents(CPed &ped)
                 // to a burning ped whose task won't abort (a fall, a get-up), so the faster the frame rate the faster
                 // it burns: knocked down and set alight, a 1000-health ped lost 282 while down at 25 fps, 661 at 60 and
                 // was dead in 1.9 s at 140, 1.2 s at 300. Here the 5 is dealt once for every 40 ms of the game clock
-                // the frame passed, PC's frame at its 25 fps
+                // the frame passed, PC's frame at its 25 fps Written out, not CTimer::GetStepsElapsed: across the
+                // clock's wrap (and when it goes back) this difference is negative and the frame takes no step, where
+                // GetStepsElapsed counts the wrap's steps (docs/timers.md)
                 Int32 nSteps = (Int32)(CTimer::GetTimeInMilliseconds() / ON_FIRE_DAMAGE_FRAME_MS -
                                        CTimer::GetPreviousTimeInMilliseconds() / ON_FIRE_DAMAGE_FRAME_MS);
                 if (nSteps > 0)
@@ -2747,7 +2762,7 @@ void CEventScanner::ScanForEvents(CPed &ped)
         {
             // PC: now > m_sDeadPedWalkingTimer (#4427, wrapA), so a time set before the clock's wrap past 2^32 ms
             // kept every dead ped standing for 49.7 days
-            if (CTimer::HasPassed(m_sDeadPedWalkingTimer))
+            if (CTimer::HasPassedOrUnset(m_sDeadPedWalkingTimer))
             {
                 CEventDamage testEventDam(NULL, 0, WEAPONTYPE_UNIDENTIFIED, PED_SPHERE_CHEST, 0, false, false);
                 if (!ped.GetPedIntelligence()->HasEventOfType(&testEventDam))
@@ -4049,8 +4064,8 @@ void CInterestingEvents::Add(CInterestingEvents::EType eType, CEntity *pEntity)
     // A fix of PC's own (#4427, wrapA): PC tests `iTimeMs > m_NextTimeToAcceptEvents[eType]` and, below, `iTimeMs >
     // start + duration`, so once the game clock (saved with the game) wrapped to 0 after 2^32 ms (49.7 days) times from
     // before it stayed ahead: no new interesting event of a type seen before the wrap for 49.7 days, and the old events
-    // never ended. The next time goes by CTimer::HasPassed, the durations by the time since the start
-    bool bCanAddNewEventOfType = CTimer::HasPassed(m_NextTimeToAcceptEvents[eType]);
+    // never ended. The next time goes by CTimer::HasPassedOrUnset, the durations by the time since the start
+    bool bCanAddNewEventOfType = CTimer::HasPassedOrUnset(m_NextTimeToAcceptEvents[eType]);
 
     for (int e = 0; e < NUM_INTERESTING_EVENTS; e++)
     {

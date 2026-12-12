@@ -74,10 +74,12 @@ void MakeFolders(const std::string &path)
 }
 
 // A folder's path as the game may keep it: as it is when it's short enough, else /proc/self/fd/<n> of the folder
-// opened once (and kept open: the game may chdir to it any time)
+// opened once (and kept open: the game may chdir to it any time). A folder with a backslash in its path is given so
+// too, whatever its length (#4427, pathA): the game joins names with backslashes, and ResolvePath takes every one as
+// a separator, so "/home/me/a\\b" + "\\GTASAsf1.b" was looked for in /home/me/a/b
 std::string GamePath(const std::string &folder)
 {
-    if (folder.size() <= kGamePathLimit)
+    if (folder.size() <= kGamePathLimit && folder.find('\\') == std::string::npos)
         return folder;
     static std::map<std::string, std::string> aliases;
     std::map<std::string, std::string>::const_iterator found = aliases.find(folder);
@@ -205,6 +207,13 @@ const char *PortUserDirectory()
         while (folder.size() > 1 && folder[folder.size() - 1] == '/')
             folder.erase(folder.size() - 1);
         MakeFolders(folder);
+        // a user folder that couldn't be made or can't be written (#4427, roA): the game only fails its writes there
+        // (CFileMgr::SetDirMyDocuments), never putting them in the data folder, so it's said once here
+        if (access(folder.c_str(), W_OK | X_OK) != 0)
+            fprintf(stderr,
+                    "gta_sa: the user folder %s can't be used (%s): saves, settings and photos won't be kept.\n"
+                    "        Give another with GTASA_USER_DIR=<folder>.\n",
+                    folder.c_str(), strerror(errno));
     }
     return folder.c_str();
 }
@@ -247,8 +256,25 @@ const char *PortGameUserDirectory()
     return folder.c_str();
 }
 
+const char *PortStartDirectory()
+{
+    static std::string folder;
+    if (folder.empty())
+        folder = CurrentDirectory();
+    return folder.c_str();
+}
+
+std::string PortStartPath(const char *name)
+{
+    if (name[0] == '/')
+        return name;
+    return std::string(PortStartDirectory()) + "/" + name;
+}
+
 bool PortSelectDataDirectory(int *argc, char **argv)
 {
+    // the starting folder, before the data folder is changed to (PortStartDirectory)
+    PortStartDirectory();
     // the user folder first: a relative $GTASA_USER_DIR is the starting folder's
     PortUserDirectory();
 
@@ -275,7 +301,8 @@ bool PortSelectDataDirectory(int *argc, char **argv)
         source = "GTASA_DATA";
     }
     if (given && *given) {
-        if (chdir(ResolvePath(given).c_str()) != 0) {
+        // the folder as given first, a Linux path (a backslash in it is a name's), then as the game's paths are found
+        if (chdir(given) != 0 && chdir(ResolvePath(given).c_str()) != 0) {
             fprintf(stderr, "gta_sa: can't open the data folder %s (%s): %s\n", given, source, strerror(errno));
             return false;
         }

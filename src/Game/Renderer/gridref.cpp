@@ -33,7 +33,7 @@ void CGridRef::Init()
             continue;
         }
 
-        sscanf(pLine, "%c%d %s", &NewGridX, &NewGridY, name);
+        sscanf(pLine, "%c%d %31s", &NewGridX, &NewGridY, name);
 
         strcpy(GridRefList[NewGridX - 'A'].grid[NewGridY - 1].Name, strlwr(name));
     }

@@ -8,8 +8,14 @@
 //   pipelineCacheUUID changes with the driver); loaded at the start if its header is the device's, saved when new
 //   pipelines were made (at most every 300 frames, and at the end).
 //
+// - pipelines.txt: the pipelines the draws made (#4427, pipeA), a line each in words that don't change between starts
+//   or devices (RQVKState.cpp's PipelineEntry), which a start makes before play, with the compiled-in ones
+//   (RQVKPipelineDefaults.h). A line is appended when a draw makes a pipeline the list doesn't have, with a check of
+//   it; a line whose check or values are wrong is dropped, and the list holds at most kListMax.
+//
 // Files are written to a temporary name and renamed, so a crash never leaves half a file under the real one.
-// $GTASA_PORT_VULKAN_CACHE=0 turns both off.
+// $GTASA_PORT_VULKAN_CACHE=0 turns them off (the pipeline list's compiled-in entries too).
+#include <ctype.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,7 +33,10 @@
 #include <unistd.h>
 #endif
 
+#include <algorithm>
+
 #include "RQVK.h"
+#include "RQVKPipelineDefaults.h"
 #include "../../../../../platform/platform.h"
 
 namespace vk {
@@ -37,7 +46,50 @@ VkPipelineCache pipelineCache;
 namespace {
 
 bool enabled;
-std::string folder, spirvFolder, pipelinePath;
+std::string folder, spirvFolder, pipelinePath, listPath;
+// version 2: each line "<entry> <check>", the check a hash of the entry (version 1's lines had none)
+const char kListHeader[] = "gtasa-pc vulkan pipelines 2";
+// at most this many pipelines, the compiled-in ones included (a play-through made 194)
+const size_t kListMax = 4096;
+std::vector<std::string> pipelineList;  // the list's lines, sorted (CacheNotePipeline looks a line up)
+
+// FNV-1a over the header and the entry, so a line from another list or a changed character doesn't pass
+uint32_t ListCheck(const std::string &entry)
+{
+    uint32_t hash = 2166136261u;
+    for (const char *at = kListHeader; *at; at++)
+        hash = (hash ^ (unsigned char)*at) * 16777619u;
+    for (size_t i = 0; i < entry.size(); i++)
+        hash = (hash ^ (unsigned char)entry[i]) * 16777619u;
+    return hash;
+}
+
+// a file's line: its entry if the check is the entry's and the entry holds only what EntryText writes
+bool ListEntry(const char *line, std::string &entry)
+{
+    size_t length = strlen(line);
+    if (length < 10 || line[length - 9] != ' ')
+        return false;
+    for (size_t i = length - 8; i < length; i++)
+        if (!isxdigit((unsigned char)line[i]))
+            return false;
+    entry.assign(line, length - 9);
+    return (uint32_t)strtoul(line + length - 8, NULL, 16) == ListCheck(entry) && PipelineEntryValid(entry.c_str());
+}
+
+// the whole list, through a temporary file renamed over it
+void WriteList()
+{
+    std::string temporary = listPath + ".new";
+    FILE *file = fopen(temporary.c_str(), "w");
+    if (!file)
+        return;
+    fprintf(file, "%s\n", kListHeader);
+    for (size_t i = 0; i < pipelineList.size(); i++)
+        fprintf(file, "%s %08x\n", pipelineList[i].c_str(), (unsigned)ListCheck(pipelineList[i]));
+    if (fclose(file) != 0 || rename(temporary.c_str(), listPath.c_str()) != 0)
+        unlink(temporary.c_str());
+}
 size_t savedSize;
 bool pipelinesDirty;
 int lastSaveFrame;
@@ -125,11 +177,70 @@ void CacheInit()
     }
     savedSize = data.size();
     if (enabled)
-        fprintf(stderr, "renderer: Vulkan caches in %s (pipeline cache %lu bytes)\n", folder.c_str(),
-                (unsigned long)data.size());
+    {
+        for (unsigned i = 0; i < sizeof(kDefaultPipelines) / sizeof(kDefaultPipelines[0]); i++)
+            if (kDefaultPipelines[i][0])
+                pipelineList.push_back(kDefaultPipelines[i]);
+        listPath = folder + "/pipelines.txt";
+        FILE *file = fopen(listPath.c_str(), "r");
+        bool current = false;
+        unsigned long lines = 0, dropped = 0;
+        if (file)
+        {
+            char line[512];
+            std::string entry;
+            // a list of another format is written again from the start
+            current = fgets(line, sizeof(line), file) && strncmp(line, kListHeader, strlen(kListHeader)) == 0;
+            // a damaged or huge file costs no more than a missing one (fuzzA, #4427): a line that isn't one this unit
+            // wrote, or holds a value EntryText can't write, is dropped, and the lines past kListMax aren't read
+            while (current && fgets(line, sizeof(line), file))
+            {
+                size_t length = strlen(line);
+                while (length && (line[length - 1] == '\n' || line[length - 1] == '\r'))
+                    line[--length] = '\0';
+                if (!length)
+                    continue;
+                lines++;
+                // a line longer than the buffer comes in pieces, each dropped
+                if (pipelineList.size() < kListMax && ListEntry(line, entry))
+                    pipelineList.push_back(entry);
+                else
+                    dropped++;
+            }
+            fclose(file);
+        }
+        std::sort(pipelineList.begin(), pipelineList.end());
+        pipelineList.erase(std::unique(pipelineList.begin(), pipelineList.end()), pipelineList.end());
+        if (dropped)
+            fprintf(stderr, "renderer: %lu of pipelines.txt's %lu lines dropped (damaged, invalid or past %u)\n",
+                    dropped, lines, (unsigned)kListMax);
+        // written again without them, so the next start reads only good lines
+        if (!current || dropped)
+            WriteList();
+    }
+    if (enabled)
+        fprintf(stderr, "renderer: Vulkan caches in %s (pipeline cache %lu bytes, %lu pipelines listed)\n",
+                folder.c_str(), (unsigned long)data.size(), (unsigned long)pipelineList.size());
 }
 
 void CachePipelineMade() { pipelinesDirty = true; }
+
+const std::vector<std::string> &CachePipelineList() { return pipelineList; }
+
+void CacheNotePipeline(const std::string &entry)
+{
+    if (!enabled || pipelineList.size() >= kListMax)
+        return;
+    std::vector<std::string>::iterator at = std::lower_bound(pipelineList.begin(), pipelineList.end(), entry);
+    if (at != pipelineList.end() && *at == entry)
+        return;
+    pipelineList.insert(at, entry);
+    FILE *file = fopen(listPath.c_str(), "a");
+    if (!file)
+        return;
+    fprintf(file, "%s %08x\n", entry.c_str(), (unsigned)ListCheck(entry));
+    fclose(file);
+}
 
 void CacheSave(int frame, bool force)
 {

@@ -833,6 +833,8 @@ void CEntity::PreRender()
         // 25 fps, where every frame starts one, nothing changes. IncreaseAlpha's arithmetic, its steps at once. None
         // when the game clock went back (a replay's start sets it to the recording's first frame): a negative count
         // took the alpha below 0, whose uint8 conversion is undefined (UBSan, #4427)
+        // Written out, not CTimer::GetStepsElapsed: across the clock's wrap (and when it goes back) this difference is
+        // negative and the frame takes no step, where GetStepsElapsed counts the wrap's steps (docs/timers.md)
         int32 FadeSteps = MAX(0, (int32)(CTimer::GetTimeInMilliseconds() / MI_ALPHA_FADE_IN_FRAME_MS -
                                          CTimer::GetPreviousTimeInMilliseconds() / MI_ALPHA_FADE_IN_FRAME_MS));
         pBaseModel->SetAlpha(

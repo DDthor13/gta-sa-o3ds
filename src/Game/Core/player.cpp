@@ -759,7 +759,7 @@ void CPlayerCrossHair::Update(Int32 PlayerIndex, CPad *pPad)
         CVector TargetCoors;
         TargetCoors = TheCamera.m_cameraMatrix.GetForward() -
                       TheCamera.m_cameraMatrix.GetRight() * TargetX *
-                          CMaths::Tan(TheCamera.FindCamFOV() * (PI / 360.0f)) -
+                          CMaths::Tan(TheCamera.FindCamFOV() * (PI / 360.0f)) * CDraw::GetWideScreenScale() -
                       TheCamera.m_cameraMatrix.GetUp() *
                           (TargetY * CMaths::Tan(TheCamera.FindCamFOV() * (PI / 360.0f)) / CDraw::GetAspectRatio());
         TargetCoors *= 200.0f;
@@ -812,8 +812,9 @@ void CPlayerCrossHair::Render(Int32 PlayerIndex)
         {
             OldTargetX[PlayerIndex][C] = OldTargetX[PlayerIndex][C - 1];
             OldTargetY[PlayerIndex][C] = OldTargetY[PlayerIndex][C - 1];
-            // original bug: reads row 2, past the end of OldTime (into the next static), not PlayerIndex's
-            OldTime[PlayerIndex][C] = OldTime[2][C - 1];
+            // A fix of PC's own bug (#4427): PC read row 2, past the end of OldTime (into OldTargetY, the next static),
+            // not PlayerIndex's. Only OldTime[..][0] is read, so nothing shows the difference
+            OldTime[PlayerIndex][C] = OldTime[PlayerIndex][C - 1];
         }
         OldTargetX[PlayerIndex][0] = TargetX;
         OldTargetY[PlayerIndex][0] = TargetY;
@@ -1181,7 +1182,7 @@ void CPlayerInfo::Process(Int32 PlayerNumber)
     // 2.28 s to count up at 25 fps, 0.41 s at 140 and 0.19 s at 300. Here a step is taken once a frame that starts a
     // new DISPLAY_SCORE_STEP_MS of the game clock, one of PC's 25 fps frames, so at 25 fps nothing changes
     if (DisplayScore != Score &&
-        CTimer::GetTimeInMilliseconds() / DISPLAY_SCORE_STEP_MS != CTimer::GetPreviousTimeInMilliseconds() / DISPLAY_SCORE_STEP_MS)
+        CTimer::IsNewStep(DISPLAY_SCORE_STEP_MS))
     {
         Int32 Diff, AbsDiff, Change;
         Diff = Score - DisplayScore;
@@ -1472,8 +1473,7 @@ void CPlayerInfo::Process(Int32 PlayerNumber)
     // A fix of PC's own frame-rate dependence (#4956, GTA_FIXES: the wiki's Fixes page). The check is made every 32
     // frames, and four checks in a row set the car on fire, so a car left on its roof caught fire after 5.1 s at 25 fps,
     // 1.1 s at 140 and 0.09 s uncapped. Here it's made every 32 of PC's 25 fps frames, 1280 ms of the game clock
-    if (CTimer::GetTimeInMilliseconds() / PLAYER_UPSIDE_DOWN_CHECK_MS !=
-        CTimer::GetPreviousTimeInMilliseconds() / PLAYER_UPSIDE_DOWN_CHECK_MS)
+    if (CTimer::IsNewStep(PLAYER_UPSIDE_DOWN_CHECK_MS))
     {
         if (FindPlayerVehicle() && pPed->m_nPedFlags.bInVehicle &&
             FindPlayerVehicle()->GetMatrix().GetUp().z < 0.0f &&
@@ -1573,7 +1573,7 @@ void CPlayerInfo::Process(Int32 PlayerNumber)
         static bool bPlayerIsNearCarNodes = true;
         static CVector OldCoors;
 
-        if (CTimer::GetTimeInMilliseconds() / 20000 != CTimer::GetPreviousTimeInMilliseconds() / 20000)
+        if (CTimer::IsNewStep(20000))
         {
             if ((OldCoors - FindPlayerCoors()).Magnitude() < 10.0f)
                 bPlayerHasMoved = false;

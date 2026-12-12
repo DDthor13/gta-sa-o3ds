@@ -296,9 +296,15 @@ void CAEAudioHardware::GetChannelPlayTimes(Int16 ClientHandle, Int16 *pPlayTimes
     UInt32 numChannels = m_ClientChannelAllocationList[ClientHandle];
     UInt32 idx = 0;
 
+    // A fix of PC's own bug (#4427, the wiki's Fixes page). PC's loop stopped at `firstChannel + numChannels - 1`
+    // (Android's too), so the client's last channel was never written: the sound manager's m_ChannelPosition (a new
+    // Int16[] nothing clears) kept whatever the heap held for it. That channel is used only when all the others are
+    // busy, and a sound on it then got that value as its play time every frame: -1 dropped it from the sound manager
+    // after one frame while it went on playing, and anything else held it (and the channel) as playing until the
+    // priority pass pushed it out, a minute or more. Every channel of the client is written now
     if (pPlayTimes)
     {
-        for (UInt32 i = firstChannel; i < firstChannel + numChannels - 1; i++)
+        for (UInt32 i = firstChannel; i < firstChannel + numChannels; i++)
             pPlayTimes[idx++] = (UInt16)m_pPhysicalAudioChannels[i]->GetPlayTime();
     }
 }

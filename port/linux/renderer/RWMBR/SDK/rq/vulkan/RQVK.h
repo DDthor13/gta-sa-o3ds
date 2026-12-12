@@ -170,6 +170,12 @@ bool CacheLoadSPIRV(uint64_t key, std::vector<uint32_t> &code);
 void CacheStoreSPIRV(uint64_t key, const void *code, size_t size);
 // a shader flag set the precompiled table lacks, kept in vulkan/missing-shaders.txt
 void CacheNoteMissingShader(unsigned flags);
+// the pipelines' list (#4427, pipeA): vulkan/pipelines.txt's entries and the compiled-in ones (RQVKState.cpp's
+// format), and a pipeline made at a draw noted in it (a line appended, once)
+const std::vector<std::string> &CachePipelineList();
+void CacheNotePipeline(const std::string &entry);
+// RQVKState.cpp's: a pipeline list's line holds only values its EntryText writes (fuzzA, #4427)
+bool PipelineEntryValid(const char *line);
 
 // $GTASA_PORT_VULKAN_STATS: a line a frame on stderr (RQVKDevice.cpp's Present) with the frame's time on the render
 // queue's thread and these counters, for the measurements of #4716/#4717
@@ -211,11 +217,22 @@ uint32_t StencilWriteMask();
 void TargetChanged();
 // before a draw: the pipeline for the shader, the vertex layout and the topology, bound, and the dynamic state
 bool PrepareDraw(VKShader *shader, VkPrimitiveTopology topology, const uint32_t *strides, const VkFormat *formats);
+// the list's pipelines of a shader just built, made by the warm-up's thread (RQVKState.cpp, #4427 pipeA); its made
+// ones taken into the map (the render queue's thread's, at a draw's missing pipeline and each frame); the thread
+// stopped (rqShutdown)
+void WarmPipelines(VKShader *shader);
+void WarmDrain();
+void WarmStop();
 // the textures the draws sample (RQVKTexture.cpp): slot's, or a black one; made readable before the rendering begins
 void PrepareTextures(VKShader *shader);
 void TextureDescriptor(unsigned slot, VkDescriptorImageInfo &info);
 void TexturesInit();
 void TexturesShutdown();
+// Smooth Gradients (#5614): the colour format of the back buffer and the render targets, and so of every pipeline's
+// attachment: R16G16B16A16_UNORM while the row is on and the device has such targets, else PC's 8 bits; and the
+// render targets' images made again in it (RQVKTexture.cpp), at the swap that changes it
+VkFormat ColourFormat();
+void TargetsSetFormat(VkFormat format);
 
 }  // namespace vk
 
@@ -258,6 +275,7 @@ public:
     VkBuffer blockBuffer = VK_NULL_HANDLE;
     VkDeviceSize blockOffset = 0;
     unsigned blockFrame = ~0u;
+    unsigned long long vertexKey = 0, pixelKey = 0;  // the modules' SPIR-V keys (SPIRVKey): the pipeline list's
     unsigned attributeMask = 0;  // the VAT_ locations the vertex shader reads
     unsigned samplerMask = 0;  // the texture slots the pixel shader samples
     unsigned flags = 0;

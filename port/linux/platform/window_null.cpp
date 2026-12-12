@@ -30,6 +30,14 @@ int PortWindowGetVideoModes(PortVideoMode *modes, int maxModes)
     return count;
 }
 
+// no display: the 800x600 mode is the "desktop"
+bool PortWindowGetDesktopSize(int *width, int *height)
+{
+    *width = 800;
+    *height = 600;
+    return true;
+}
+
 void *PortWindowCreate(const char *, int, int, bool)
 {
     static int window;
@@ -71,6 +79,10 @@ void PortWindowHoldMouse(bool) {}
 int PortPadEnumerate() { return 0; }
 bool PortPadGetInfo(int, PortPadInfo *) { return false; }
 bool PortPadGetState(int, PortPadState *) { return false; }
+void PortPadRumble(int, unsigned short, unsigned short, unsigned) {}
+bool PortPadsActive() { return false; }
+int PortPadFamily(int) { return PORT_PAD_FAMILY_NONE; }
+int PortPadButtonOf(int, int) { return PORT_PAD_BUTTON_NONE; }
 
 void PortWindowSwap(bool)
 {
@@ -84,6 +96,12 @@ void PortWindowSwap(bool)
 void PortWindowMessageBox(bool error, const char *title, const char *text)
 {
     fprintf(stderr, "%s: %s: %s\n", error ? "error" : "warning", title ? title : "", text ? text : "");
+}
+
+int PortWindowAsk(const char *title, const char *text, const char *const *, int)
+{
+    fprintf(stderr, "%s: %s\n", title ? title : "", text ? text : "");
+    return -1;
 }
 
 bool PortWindowIsHeadless() { return true; }

@@ -154,7 +154,7 @@ id<MTLRenderPipelineState> MakePipeline(MTLRQShader *shader, const unsigned *str
     descriptor.vertexDescriptor = vertex;
     descriptor.rasterSampleCount = samples;
     MTLRenderPipelineColorAttachmentDescriptor *color = descriptor.colorAttachments[0];
-    color.pixelFormat = MTLPixelFormatRGBA8Unorm;
+    color.pixelFormat = mtl::ColourFormat();  // Smooth Gradients' 16 bits (#5614) or PC's 8
     color.blendingEnabled = state.blend;
     color.sourceRGBBlendFactor = state.src;
     color.destinationRGBBlendFactor = state.dst;
@@ -306,6 +306,7 @@ bool PrepareDraw(MTLRQShader *shader, id<MTLRenderCommandEncoder> encoder, const
     key.append((const char *)&shader->shaderId, sizeof(shader->shaderId));
     key.push_back((char)hasDepth);
     key.push_back((char)samples);
+    key.push_back((char)(mtl::ColourFormat() == MTLPixelFormatRGBA16Unorm));  // Smooth Gradients' targets (#5614)
     key.push_back((char)state.blend);
     if (state.blend)
     {

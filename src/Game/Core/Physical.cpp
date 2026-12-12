@@ -148,6 +148,12 @@ CPhysical::CPhysical()
     SetUsesCollision(true);
 
     m_fPrevDistFromCam = 100.0f;
+    // A fix of PC's own (#4427, msanA): PC left m_LastCollisionTime as the pool slot held it until the entity's first
+    // collision (AddCollisionRecord): 0 in a slot never used, the previous car's or ped's last collision in a reused
+    // one. A car made within 0.5 s of that collision took it for its own: CCarAI::UpdateCarAI didn't renew its
+    // LastTimeNotStuck, the start of its stuck time (CARAI_STUCK_TIME), and a car tipped over within 1 s was "just
+    // crashed" to CanPedJumpOutCar. It starts at 0, "no collision", a new slot's value
+    m_LastCollisionTime = 0;
 
     m_vecCOM = CVector(0.0f, 0.0f, 0.0f);
     m_nPhysicalFlags.bExtraHeavy = false;
@@ -3644,6 +3650,7 @@ static inline bool PortTestBuildingBoundXY(const CEntity *pEntity, float cx, flo
     return bHit;
 }
 
+#define POOL_BALL_TOUCH_REFERENCE_TIME_STEP 2.0f  // PC's 25 fps frame in time steps (#5647)
 bool CPhysical::ProcessCollisionSectorList(Int32 x, Int32 y)
 {
     CVector centre;
@@ -4085,6 +4092,35 @@ bool CPhysical::ProcessCollisionSectorList(Int32 x, Int32 y)
                     nNoOfCollisions = ProcessEntityCollision(pEntity, aColPoints);
 
                     CPhysical *pPhysical = (CPhysical *)pEntity;
+
+                    // A fix of PC's own frame-rate dependence (#5647, the wiki's Fixes page). Any touch with another
+                    // physical after this frame's move makes the move undone (ProcessCollision puts the matrix back),
+                    // and racked pool balls start out overlapping a little. A ball knocked out of the rack gets away
+                    // only once a frame's move takes it clear of that overlap: at PC's 25 fps a frame's move (8 mm at
+                    // 0.2 m/s) mostly does, and three balls of the break reach the cushions; at high frame rates a
+                    // frame's move is far smaller than the overlap, so no ball gets away and each stands still while
+                    // the table's friction takes its speed. Uncapped the break moved no ball out of the rack ("Foul!
+                    // No balls hit the rail"). Here, between two pool balls above PC's 25 fps, a touch the two are
+                    // leaving fast enough to be clear of it after a 25 fps frame's move doesn't count, so a ball gets
+                    // away from the rack when it would at 25 fps; closing touches count as on PC. At 25 fps and below
+                    // nothing changes
+                    if (nNoOfCollisions > 0 && m_nPhysicalFlags.bPoolBallPhysics &&
+                        pPhysical->m_nPhysicalFlags.bPoolBallPhysics &&
+                        CTimer::GetTimeStep() < POOL_BALL_TOUCH_REFERENCE_TIME_STEP)
+                    {
+                        Int32 nKept = 0;
+                        for (i = 0; i < nNoOfCollisions; i++)
+                        {
+                            CVector vecSpeedA = GetSpeed(aColPoints[i].GetPosition() - GetPosition());
+                            CVector vecSpeedB =
+                                pPhysical->GetSpeed(aColPoints[i].GetPosition() - pPhysical->GetPosition());
+                            float fLeavingSpeed = DotProduct(vecSpeedA - vecSpeedB, aColPoints[i].GetNormal());
+                            if (fLeavingSpeed * (POOL_BALL_TOUCH_REFERENCE_TIME_STEP - CTimer::GetTimeStep()) <
+                                aColPoints[i].GetDepth())
+                                aColPoints[nKept++] = aColPoints[i];
+                        }
+                        nNoOfCollisions = nKept;
+                    }
 
                     nNoOfSoftCollisions = 0;
 

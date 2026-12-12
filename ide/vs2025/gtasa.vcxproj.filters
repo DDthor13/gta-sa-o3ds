@@ -25,6 +25,9 @@
     <Filter Include="port\linux\audio">
       <UniqueIdentifier>{E5FFD27A-3DE8-5893-98E1-559D8BE2B24A}</UniqueIdentifier>
     </Filter>
+    <Filter Include="port\linux\platform">
+      <UniqueIdentifier>{A14213A8-F747-5DB2-AA97-E46C3E9F368F}</UniqueIdentifier>
+    </Filter>
     <Filter Include="src">
       <UniqueIdentifier>{134B454A-608E-566F-B307-20FB1934C620}</UniqueIdentifier>
     </Filter>
@@ -152,6 +155,15 @@
     </ClCompile>
     <ClCompile Include="..\..\port\linux\audio\usertracks_ffmpeg.cpp">
       <Filter>port\linux\audio</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\platform\discord_presence.cpp">
+      <Filter>port\linux\platform</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\platform\pads_sdl2.cpp">
+      <Filter>port\linux\platform</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\platform\dinput_pads.cpp">
+      <Filter>port\linux\platform</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\Game\Animation\AnimBlendAssocGroup.cpp">
       <Filter>src\Game\Animation</Filter>
@@ -960,6 +972,9 @@
     <ClCompile Include="..\..\src\Game\Renderer\font.cpp">
       <Filter>src\Game\Renderer</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\src\Game\Renderer\PadGlyphs.cpp">
+      <Filter>src\Game\Renderer</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\src\Game\Renderer\glass.cpp">
       <Filter>src\Game\Renderer</Filter>
     </ClCompile>
@@ -1263,7 +1278,13 @@
     <ClCompile Include="..\..\src\Game\win\event.cpp">
       <Filter>src\Game\win</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\src\Game\win\crashreport.cpp">
+      <Filter>src\Game\win</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\src\Game\win\osw.cpp">
+      <Filter>src\Game\win</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\Game\win\PadDevices.cpp">
       <Filter>src\Game\win</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\Game\win\protCheck.cpp">
@@ -2137,6 +2158,9 @@
     <ClInclude Include="..\..\src\Game\Renderer\font.h">
       <Filter>src\Game\Renderer</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\src\Game\Renderer\PadGlyphs.h">
+      <Filter>src\Game\Renderer</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\src\Game\Renderer\glass.h">
       <Filter>src\Game\Renderer</Filter>
     </ClInclude>
@@ -2445,6 +2469,9 @@
     </ClInclude>
     <ClInclude Include="..\..\src\Game\Weapons\WeaponInfo.h">
       <Filter>src\Game\Weapons</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\Game\win\crashreport.h">
+      <Filter>src\Game\win</Filter>
     </ClInclude>
     <ClInclude Include="..\..\src\Game\win\event.h">
       <Filter>src\Game\win</Filter>

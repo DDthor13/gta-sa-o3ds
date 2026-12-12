@@ -310,6 +310,8 @@ void CPlayerPed::ProcessControl()
     // drunkenness each frame, so a mission's drunk camera and blur wore off in 4 s at 25 fps (from 100) and in a
     // third of a second at 300 fps. Here it's 1 for every 40 ms of the game clock (PC's 25 fps frame) the frame
     // starts, so at 25 fps nothing changes
+    // Written out, not CTimer::GetStepsElapsed: across the clock's wrap (and when it goes back) this difference is
+    // negative and the frame takes no step, where GetStepsElapsed counts the wrap's steps (docs/timers.md)
     Int32 DrunkFadeSteps = CTimer::GetTimeInMilliseconds() / DRUNK_FADE_FRAME_MS -
                            CTimer::GetPreviousTimeInMilliseconds() / DRUNK_FADE_FRAME_MS;
     if (GetPlayerData()->m_bFadeDrunkenness && DrunkFadeSteps > 0)
@@ -562,8 +564,8 @@ void CPlayerPed::ProcessControl()
             // A fix of PC's own (#4427, wrapA): PC tests `now > m_nStandStillTimer` here (and the adrenaline's end and
             // the recruit lock's timer the same way below), so once the game clock (saved with the game) wrapped to 0
             // after 2^32 ms (49.7 days) a time from before the wrap stayed ahead of it for 49.7 days (and one that
-            // overflowed was behind it at once). CTimer::HasPassed takes the clock's signed difference
-            else if (CTimer::HasPassed((UInt32)GetPlayerData()->m_nStandStillTimer))
+            // overflowed was behind it at once). CTimer::HasPassedOrUnset takes the clock's signed difference
+            else if (CTimer::HasPassedOrUnset((UInt32)GetPlayerData()->m_nStandStillTimer))
                 GetPlayerData()->m_bStoppedMoving = true;
         }
         else
@@ -986,7 +988,7 @@ void CPlayerPed::SetRealMoveAnim()
 
     if (GetPlayerData()->m_bAdrenaline)
     {
-        if (CTimer::HasPassed(GetPlayerData()->m_AdrenalineEndTime) &&  // PC: now > end (#4427)
+        if (CTimer::HasPassedOrUnset(GetPlayerData()->m_AdrenalineEndTime) &&  // PC: now > end (#4427)
             !CCheat::IsCheatActive(CCheat::ADRENALINE_CHEAT))
         {
             GetPlayerData()->m_bAdrenaline = false;
@@ -2016,7 +2018,7 @@ void CPlayerPed::Compute3rdPersonMouseTarget(bool bUseCrosshair)
         }
     }
     // PC: timer < now (#4427)
-    else if (m_pMouseLockOnRecruitPed && CTimer::HasPassed((uint32)m_iMouseLockOnRecruitTimer))
+    else if (m_pMouseLockOnRecruitPed && CTimer::HasPassedOrUnset((uint32)m_iMouseLockOnRecruitTimer))
     {
         m_pMouseLockOnRecruitPed = NULL;
     }
@@ -2898,6 +2900,8 @@ void CPlayerPed::HandlePlayerBreath(bool bUnderwater, float fRate)
             // 60, 21 s at 140 and never at 300 fps or uncapped. Here PC's 25 fps damage, 6 a frame (times fRate,
             // cut as PC cuts it), is dealt once for every 40 ms of the game clock the frame passed, PC's frame at
             // its 25 fps: 20 s at every rate
+            // Written out, not CTimer::GetStepsElapsed: across the clock's wrap (and when it goes back) this difference
+            // is negative and the frame takes no step, where GetStepsElapsed counts the wrap's steps (docs/timers.md)
             Int32 nSteps = (Int32)(CTimer::GetTimeInMilliseconds() / PLAYER_DROWN_FRAME_MS -
                                    CTimer::GetPreviousTimeInMilliseconds() / PLAYER_DROWN_FRAME_MS);
             if (nSteps > 0)

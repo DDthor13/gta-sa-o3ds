@@ -283,7 +283,7 @@ void CPlane::ProcessControl()
         FxPrtMult_c fxMults(0.0f, 0.0f, 0.0f, 0.2f, 1.0f, 1.0f, 0.1f);
         // A fix of PC's own frame-rate dependence (#4956): a burning plane's smoke trail, two particles a frame in PC,
         // comes as often as at 25 fps (fx.h)
-        for (int32 puffs = FxParticlesThisFrame(PLANE_SMOKE_PUFFS_PER_FRAME, this); puffs > 0; puffs--)
+        for (int32 puffs = FxParticlesThisFrame(PLANE_SMOKE_PUFFS_PER_FRAME, RandomSeed); puffs > 0; puffs--)
         {
         g_fx.m_fxSysSmokeHuge->AddParticle(pFirePos, &vel, 0.0f, &fxMults, FX_NO_ZROT, FX_LIGHT_MULT_FULL,
                                            FX_LIGHT_MULT_LIMIT, false);
@@ -370,8 +370,7 @@ void CPlane::ProcessControlInputs(uint8 CtrlNum)
         if (CPad::GetPad(CtrlNum)->GetHandBrake())
         {
             fYawTimeStep = VORTEX_HANDBRAKE_YAW_TIME_STEP;
-            bYawStep = CTimer::GetTimeInMilliseconds() / VORTEX_HANDBRAKE_YAW_FRAME_MS !=
-                       CTimer::GetPreviousTimeInMilliseconds() / VORTEX_HANDBRAKE_YAW_FRAME_MS;
+            bYawStep = CTimer::IsNewStep(VORTEX_HANDBRAKE_YAW_FRAME_MS);
         }
         if (bYawStep)
         {
@@ -680,7 +679,8 @@ void CPlane::ProcessFlyingCarStuff()
 
             // A fix of PC's own frame-rate dependence (#4956): a damaged part's smoke, one particle a frame in PC (or
             // one frame in eight, slow), as often as at 25 fps
-            if (fDamageRatio > 0.0f && !m_nVehicleFlags.bIsDrowning && FxParticlesThisFrame(PLANE_SMOKE_PUFFS_PER_FRAME, this) > 0 &&
+            if (fDamageRatio > 0.0f && !m_nVehicleFlags.bIsDrowning &&
+                FxParticlesThisFrame(PLANE_SMOKE_PUFFS_PER_FRAME, RandomSeed) > 0 &&
                 (fDamageControlSpeed > 0.3f || (CGeneral::GetRandomNumber() & 7) == 0))
             {
                 CVector camToVeh = GetPosition() - TheCamera.GetPosition();
@@ -1583,7 +1583,7 @@ void CPlane::PreRender()
 
     // A fix of PC's own frame-rate dependence (#4956): the crop duster's spray and the stunt plane's smoke, one
     // particle a frame in PC, as often as at 25 fps
-    if (m_fxActive && FxParticlesThisFrame(PLANE_SMOKE_PUFFS_PER_FRAME, this) > 0)
+    if (m_fxActive && FxParticlesThisFrame(PLANE_SMOKE_PUFFS_PER_FRAME, RandomSeed) > 0)
     {
         if (GetModelIndex() == MODEL_CROPDUST)
         {

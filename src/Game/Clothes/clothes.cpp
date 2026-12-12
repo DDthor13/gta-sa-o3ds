@@ -15,6 +15,7 @@
 #include "../Peds/PlayerPed.h"
 #include "../Renderer/Streaming.h"
 #include "../RwStuff/TxdStore.h"
+#include "../RwStuff/handy.h"
 #include "../Task/Task.h"
 #include <stdlib.h>
 #include <string.h>
@@ -415,6 +416,21 @@ void CClothes::RebuildPlayer(CPlayerPed *pPlayer, bool bForReplay)
     if (pTask)
         pTask->MakeAbortable(pPlayer, CTask::ABORT_PRIORITY_IMMEDIATE, NULL);
 
+    // A fix of PC's own (#4427, camA): the new clump's bone matrices aren't computed until the player's PreRender,
+    // after this frame's camera, and SetModelIndex's UpdateRpHAnim (in Dress, below) computes them from keyframes no
+    // animation has written yet. So a script's rebuild (new clothes, a haircut, the fat and muscle stats) left them
+    // as the allocation's garbage for the rest of the frame, where CCamera::ImproveNearClip reads them for the near
+    // clip (MSan, #4427 msanA). Every other frame the camera reads the matrices of the frame before, so the old
+    // clump's last ones are kept for the new one: the same skeleton, in the same place
+    RpHAnimHierarchy *pOldHierarchy = GetAnimHierarchyFromSkinClump((RpClump *)pPlayer->GetRwObject());
+    int32 numLastMatrices = pOldHierarchy ? pOldHierarchy->numNodes : 0;
+    RwMatrix *pLastMatrices = NULL;
+    if (numLastMatrices > 0)
+    {
+        pLastMatrices = new RwMatrix[numLastMatrices];
+        memcpy(pLastMatrices, RpHAnimHierarchyGetMatrixArray(pOldHierarchy), numLastMatrices * sizeof(RwMatrix));
+    }
+
     pPlayer->DeleteRwObject();
     CWorld::Remove(pPlayer);
 
@@ -428,6 +444,14 @@ void CClothes::RebuildPlayer(CPlayerPed *pPlayer, bool bForReplay)
     pPlayer->Dress();
     RpAnimBlendClumpGiveAssociations((RpClump *)pPlayer->GetRwObject(), pAnims);
     gOldClothesState = *pPlayer->GetPlayerData()->m_pClothes;
+
+    if (pLastMatrices)
+    {
+        RpHAnimHierarchy *pNewHierarchy = GetAnimHierarchyFromSkinClump((RpClump *)pPlayer->GetRwObject());
+        if (pNewHierarchy && pNewHierarchy->numNodes == numLastMatrices)
+            memcpy(RpHAnimHierarchyGetMatrixArray(pNewHierarchy), pLastMatrices, numLastMatrices * sizeof(RwMatrix));
+        delete[] pLastMatrices;
+    }
 }
 
 void CClothes::RebuildPlayerIfNeeded(CPlayerPed *pPlayer)

@@ -154,6 +154,10 @@ enum
     FO_MAX_PS2_SYMBOLS,
 };
 
+// Not PC's (#5634): CFont::PS2Symbol from here on is a pad's button glyph (PadGlyphs.h), this plus the glyph, which a
+// glyph token (`~` + PAD_GLYPH_TOKEN_FIRST + the glyph + `~`) sets as PC's button tokens set the PS2 symbols
+#define FO_PAD_GLYPH_FIRST FO_MAX_PS2_SYMBOLS
+
 // PC's text is 8-bit: PrintString and AsciiToGxtChar take a char pointer (asm labels ...PrintStringEffPc and
 // AsciiToGxtCharPKcPc), and the strings handed to them are char arrays. The characters compare unsigned.
 class CFont
@@ -209,6 +213,9 @@ public:
     // libGTASA declares GetTokenColour(char *) here (font.h:294) with no body anywhere and PC has no copy: left out (a
     // count payment, wid)
     static const CFontDetails &GetDetails();
+    // the settings as a whole, put back (#4427, cost1: Render2dStuff prints the pickups' text after the HUD with the
+    // settings PC printed it with, before it)
+    static void SetDetails(const CFontDetails &NewDetails);
     static uint8 FindSubFontCharacter(uint8 Character, uint8 subfont_type);
     static uint8 character_code(UInt8 a);
     static void SetProportional(bool8 prop);

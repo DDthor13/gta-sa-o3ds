@@ -328,8 +328,8 @@ void CHeli::ProcessControl()
                     // the light lost the player, and one whose wait passed 2^32 opened fire at once. The times are
                     // now the clock's signed differences from them; 0, a new heli's, keeps PC's own tests
                     const UInt32 OpenFireTime = m_LastTimeSearchLightWasTooFarAwayToShoot + WaitBeforeOpeningFire;
-                    if ((Int32)(CTimer::GetTimeInMilliseconds() - OpenFireTime) > 0 &&
-                        (Int32)(CTimer::GetPreviousTimeInMilliseconds() - OpenFireTime) <= 0)
+                    if (CTimer::HasPassed(OpenFireTime) &&
+                        CTimer::GetTimeDifference(CTimer::GetPreviousTimeInMilliseconds(), OpenFireTime) <= 0)
                     {
                         if (!CWorld::GetIsLineOfSightClear(ShotOrigin, TargetPos, true, false, false, false, false,
                                                            false, false))
@@ -341,10 +341,10 @@ void CHeli::ProcessControl()
 
                     if (m_LastTimeSearchLightWasTooFarAwayToShoot == 0
                             ? CTimer::GetTimeInMilliseconds() > (UInt32)WaitBeforeOpeningFire
-                            : (Int32)(CTimer::GetTimeInMilliseconds() - OpenFireTime) > 0)
+                            : CTimer::HasPassed(OpenFireTime))
                     {
                         if (m_LastTimeGunFired == 0 ? CTimer::GetTimeInMilliseconds() > 0
-                                                    : (Int32)(CTimer::GetTimeInMilliseconds() - m_LastTimeGunFired) > 0)
+                                                    : CTimer::HasPassed(m_LastTimeGunFired))
                         {
                             CVector TargetCoors, ToExtendAWeeBit, Temp;
 
@@ -915,7 +915,7 @@ void CHeli::UpdateHelis()
         // difference; 0, the start's, keeps PC's own test
         (TestForNewRandomHelisTimer == 0
              ? CTimer::GetTimeInMilliseconds() > 0
-             : (Int32)(CTimer::GetTimeInMilliseconds() - TestForNewRandomHelisTimer) > 0))
+             : CTimer::HasPassed(TestForNewRandomHelisTimer)))
     {
         TestForNewRandomHelisTimer = CTimer::GetTimeInMilliseconds() + HELI_NEW_RANDOM_HELI_TIME;
 
@@ -1356,8 +1356,7 @@ bool CHeli::SendDownSwat()
     // four SWAT men down the ropes far faster at high frame rates: a man every 5.1 s on average at 25 fps, 0.9 s at 140
     // and 0.4 s at 300 (all four down in 1-4 s at 140 fps, 0.4 s uncapped). Here the chance is drawn once every 40 ms of
     // the game clock, PC's frame at its 25 fps
-    if (CTimer::GetTimeInMilliseconds() / HELI_SWAT_FRAME_MS ==
-        CTimer::GetPreviousTimeInMilliseconds() / HELI_SWAT_FRAME_MS)
+    if (!CTimer::IsNewStep(HELI_SWAT_FRAME_MS))
         return false;
 
     if (CGeneral::GetRandomNumber() & 127)

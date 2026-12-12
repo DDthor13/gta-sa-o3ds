@@ -526,7 +526,7 @@ void CPopCycle::UpdateDealerStrengths()
 {
     if (CGangWars::bGangWarsActive)
     {
-        if (CTimer::GetTimeInMilliseconds() / 60000 != CTimer::GetPreviousTimeInMilliseconds() / 60000)
+        if (CTimer::IsNewStep(60000))
         {
             for (Int32 Zone = 0; Zone < CTheZones::TotalNumberOfZoneInfos; Zone++)
             {

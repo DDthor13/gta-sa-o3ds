@@ -340,7 +340,7 @@ void CTaskComplexGangLeader::ScanForStuff(CPed *pPed)
     // lean on (5 in 100) or a gang ped to recruit (1 in 100) was rolled every frame until one found something, so the
     // higher the frame rate the sooner a gang leaned on a car or took a lone member in. Here the roll is made once
     // every 40 ms of the game clock, PC's frame at its 25 fps (and a follower's leave roll the same)
-    if (CTimer::GetTimeInMilliseconds() / GANG_ROLL_FRAME_MS == CTimer::GetPreviousTimeInMilliseconds() / GANG_ROLL_FRAME_MS)
+    if (!CTimer::IsNewStep(GANG_ROLL_FRAME_MS))
         return;
     int32 randNum = CGeneral::GetRandomNumberInRange(0, 100);
     if (randNum < GANG_SCAN_LEAN_ROLL)
@@ -894,8 +894,7 @@ CTask *CTaskComplexGangFollower::ControlSubTask(CPed *pPed)
             // far faster at high frame rates: a follower left after 106 s on average at 25 fps, 16 s at 140, 10 s at
             // 300 and 3.5 s uncapped (to be taken back in by the leader's scan, greeting and all). Here the chance is
             // drawn once every 40 ms of the game clock, PC's frame at its 25 fps
-            if (CTimer::GetTimeInMilliseconds() / GANG_ROLL_FRAME_MS !=
-                    CTimer::GetPreviousTimeInMilliseconds() / GANG_ROLL_FRAME_MS &&
+            if (CTimer::IsNewStep(GANG_ROLL_FRAME_MS) &&
                 CGeneral::GetRandomNumberInRange(0, GANG_FOLLOWER_LEAVE_ROLLS) == GANG_FOLLOWER_LEAVE_ROLL)
                 m_leaveGroup = true;
         }
@@ -1464,7 +1463,8 @@ void CTaskComplexTrackEntity::CalcTargetPos(CPed *pPed)
 
 // The target blend ratio grows with the distance to the target: a fraction that is 0 up to IDLE_DIST, 0.5 at RUN_DIST
 // and 1 from SPRINT_DIST on, square-rooted and scaled to the 0..3 move blend range (capped at running unless
-// m_useSprint). The move ratio rises towards it by at most BLEND_UP_AMOUNT a call, and drops to it at once.
+// m_useSprint). The move ratio rises towards it by at most BLEND_UP_AMOUNT_PER_TIME_STEP a time step (PC: BLEND_UP_AMOUNT
+// a call, once a frame), and drops to it at once.
 void CTaskComplexTrackEntity::CalcMoveRatio(CPed *pPed)
 {
     static const float IDLE_DIST = 0.2f;
@@ -1475,7 +1475,8 @@ void CTaskComplexTrackEntity::CalcMoveRatio(CPed *pPed)
     static const float SPRINT_DIST_SQ = SPRINT_DIST * SPRINT_DIST;
     static const float OO_SPRINT_TO_RUN_DIST = 1.0f / (SPRINT_DIST - RUN_DIST);
     static const float OO_RUN_TO_IDLE_DIST = 1.0f / (RUN_DIST - IDLE_DIST);
-    static const float BLEND_UP_AMOUNT = 0.2f;
+    // PC's 0.2 a frame, half of it a time step (#4956)
+    static const float BLEND_UP_AMOUNT_PER_TIME_STEP = 0.1f;
 
     if (m_distToTargetSq < IDLE_DIST_SQ)
         m_targetBlendRatio = 0.0f;
@@ -1495,9 +1496,15 @@ void CTaskComplexTrackEntity::CalcMoveRatio(CPed *pPed)
             m_targetBlendRatio = 2.0f;
     }
 
+    // A fix of PC's own frame-rate dependence (#4956, the wiki's Fixes page). PC raised the move ratio by at most 0.2 a
+    // call, and ControlSubTask calls this once a frame, so a tracking ped got up to a sprint faster the higher the frame
+    // rate: a gang member walking up to the player's car (CTaskGangHassleVehicle, this task's only user) from 12 m was
+    // 2 m from him at 2.21 s at 25 fps and 1.96 s uncapped. Now it's 0.2 per 25 fps frame of time step, so at 25 fps
+    // nothing changes
+    const float blendUp = BLEND_UP_AMOUNT_PER_TIME_STEP * CTimer::GetTimeStep();
     float diff = m_targetBlendRatio - m_moveBlendRatio;
-    if (diff > BLEND_UP_AMOUNT)
-        m_moveBlendRatio += BLEND_UP_AMOUNT;
+    if (diff > blendUp)
+        m_moveBlendRatio += blendUp;
     else
         m_moveBlendRatio = m_targetBlendRatio;
 }
@@ -3178,8 +3185,8 @@ CTask *CTaskComplexProstituteSolicit::ControlSubTask(CPed *pPed)
 
         // PC: now > m_iNextTimeToScanForPeds (#4427, wrapA): a scan time from before the game clock's wrap past
         // 2^32 ms (49.7 days; it is saved with the game) stopped the prostitute's look-out scans for 49.7 days.
-        // CTimer::HasPassed takes the clock's signed difference
-        if (CTimer::HasPassed((uint32)m_iNextTimeToScanForPeds))
+        // CTimer::HasPassedOrUnset takes the clock's signed difference
+        if (CTimer::HasPassedOrUnset((uint32)m_iNextTimeToScanForPeds))
         {
             m_bPedsNearby = false;
             m_bPedsReallyNear = false;

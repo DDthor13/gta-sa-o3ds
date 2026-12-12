@@ -322,8 +322,18 @@ private:
     uint8 m_bInCarLastTime;  // 0x14
 public:
     // inline on PC (Android's is `inline` in PedIntelligence.cpp): CPedIntelligence's constructor has it inlined
+    // A fix of PC's own (#4427, msanA). PC's constructor set only the anger and the in-car flag, so a ped's first
+    // Process compared its health and anger with "last" values left in its pool slot: 0 in a slot never used, the
+    // previous ped's values in a reused one. A ped given a health below 50 before its first frame (a script's
+    // SET_CHAR_HEALTH) got a health-low or really-low event in the slot of a ped that had 50 or more, and none in a
+    // new slot. They start at 0, a new slot's values: no event on a ped's first frame
     CMentalState()
         : m_iAngerAtPlayer(0),
+          m_iLastAngerAtPlayer(0),
+          m_iHealth(0),
+          m_iLastHealth(0),
+          m_iCarHealth(0),
+          m_iLastCarHealth(0),
           m_bInCarLastTime(false)
     {
         m_angerTimer.Set(CTimer::GetTimeInMilliseconds(), 0);
@@ -509,7 +519,13 @@ public:
         MAX_NUM_CHOICES = 6
     };
 private:
-    CTaskTypes::eTaskType m_tasks[MAX_NUM_CHOICES];  // 0x00
+    // the choices' task types (CTaskTypes::eTaskType), -1 for an empty choice. PC declares them as eTaskType; ints
+    // here, as the enum can't hold every value they take: SetDefault's and the decision files' -1 (MSVC's enums are
+    // ints, but clang and GCC give this enum, with no negative value, an unsigned type of range 0-2047), and the
+    // decision files' 7930784 (R_Tough.ped and R_Weak.ped, event 16's sixth choice, which no event source picks). A
+    // value outside an enum's range is undefined (UBSan's report on every start), and clang's -fstrict-enums made
+    // Add's empty-choice test always fail. Same size and values as PC's
+    int m_tasks[MAX_NUM_CHOICES];  // 0x00
     uint8 m_probs[MAX_NUM_CHOICES][4];  // 0x18: per event source (CEventSource's EVENT_SOURCE_*)
     bool m_bools[MAX_NUM_CHOICES][2];  // 0x30: whether the response applies on foot, in a vehicle
 public:

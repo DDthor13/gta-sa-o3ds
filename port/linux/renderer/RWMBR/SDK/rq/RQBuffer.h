@@ -1,6 +1,8 @@
 // Partial: declarations are added as decompiled units need them.
 #pragma once
 
+#include "RQBackendNames.h"
+
 #include <string.h>
 #include "RQEnums.h"
 
@@ -53,11 +55,11 @@ protected:
 
 public:
     void Update(const void *data, unsigned int size);
-    static RQVertexBuffer *Create(const void *data, unsigned int size);
+    static RQVertexBuffer *RQ_BACKEND_MEMBER(Create)(const void *data, unsigned int size);
     static void Set(RQVertexBuffer *buffer);
     static void Set(const void *data, unsigned int size, void (*QueueCPUData)());
     static void Delete(RQVertexBuffer *toDelete);
-    static void SetSafe();
+    static void RQ_BACKEND_MEMBER(SetSafe)();
 };
 
 class RQIndexBuffer
@@ -75,11 +77,11 @@ protected:
 
 public:
     void Update(const void *data, unsigned int size);
-    static RQIndexBuffer *Create(RQIndexBufferFormat format, const void *data, unsigned int size);
+    static RQIndexBuffer *RQ_BACKEND_MEMBER(Create)(RQIndexBufferFormat format, const void *data, unsigned int size);
     static void Set(RQIndexBuffer *buffer);
     static void Set(const void *data, unsigned int size);
     static void Delete(RQIndexBuffer *toDelete);
-    static void SetSafe();
+    static void RQ_BACKEND_MEMBER(SetSafe)();
 };
 
 class RQVertexState
@@ -91,7 +93,7 @@ protected:
     virtual ~RQVertexState() {}
 
 public:
-    static RQVertexState *Create(RQVertexBuffer *vBuffer, RQIndexBuffer *iBuffer, RQVertexBufferDescription *usingDesc);
+    static RQVertexState *RQ_BACKEND_MEMBER(Create)(RQVertexBuffer *vBuffer, RQIndexBuffer *iBuffer, RQVertexBufferDescription *usingDesc);
     static void Delete(RQVertexState *state);
     static void Apply(RQVertexState *state);
 };

@@ -27,7 +27,7 @@
 #endif
 
 // The numbers left bare in this file (#4452): ConvertingTexturesScreen's layout on the 640 x 448 screen (the bar, the
-// box and the text, scaled by HUD_MULT_X/Y), its CRGBA colours and font scale, and DoRWStuffStartOfFrame's full alpha,
+// box and the text, scaled by HUD_STRETCH_X/Y), its CRGBA colours and font scale, and DoRWStuffStartOfFrame's full alpha,
 // written as literals by Android's TxdLoad.cpp too; CreateTxdImageForVideoCard's sizes are explained at its FAKEMATCH
 
 typedef struct _rwStreamTexDictionary rwStreamTexDictionary;
@@ -318,6 +318,8 @@ void ConvertingTexturesScreen(uint32 num, uint32 total, const char *pMsg)
 
         CLoadingScreen::RenderSplash();
 
+        // Widescreen (#5554): the progress box is drawn on the splash, as a 4:3 screen in the middle
+        CSprite2d::BeginCentred43();
 #ifdef PLATFORM_3DS
         CSprite2d::DrawRect(CRect(HUD_CANVAS_X(200.0f),
                                   240.0f * HUD_MULT_Y,
@@ -325,9 +327,9 @@ void ConvertingTexturesScreen(uint32 num, uint32 total, const char *pMsg)
                                   248.0f * HUD_MULT_Y),
                             CRGBA(64, 64, 64, 255));
 #else
-        CSprite2d::DrawRect(CRect(200.0f * HUD_MULT_X,
+        CSprite2d::DrawRect(CRect(200.0f * HUD_STRETCH_X,
                                   240.0f * HUD_MULT_Y,
-                                  440.0f * HUD_MULT_X,
+                                  440.0f * HUD_STRETCH_X,
                                   248.0f * HUD_MULT_Y),
                             CRGBA(64, 64, 64, 255));
 #endif
@@ -340,32 +342,38 @@ void ConvertingTexturesScreen(uint32 num, uint32 total, const char *pMsg)
                                   HUD_CANVAS_X(200.0f + barSize * 240.0f),
                                   248.0f * HUD_MULT_Y),
                             CRGBA(255, 217, 106, 255));
-#else
-        CSprite2d::DrawRect(CRect(200.0f * HUD_MULT_X,
-                                  240.0f * HUD_MULT_Y,
-                                  (200.0f + barSize * 240.0f) * HUD_MULT_X,
-                                  248.0f * HUD_MULT_Y),
-                            CRGBA(255, 217, 106, 255));
-#endif
         CSprite2d::DrawRect(CRect(120.0f * HUD_MULT_X,
                                   150.0f * HUD_MULT_Y,
                                   RsGlobal.screenWidth - 120.0f * HUD_MULT_X,
                                   RsGlobal.screenHeight - 220.0f * HUD_MULT_Y),
                             CRGBA(50, 50, 50, 210));
+#else
+        CSprite2d::DrawRect(CRect(200.0f * HUD_STRETCH_X,
+                                  240.0f * HUD_MULT_Y,
+                                  (200.0f + barSize * 240.0f) * HUD_STRETCH_X,
+                                  248.0f * HUD_MULT_Y),
+                            CRGBA(255, 217, 106, 255));
+        CSprite2d::DrawRect(CRect(120.0f * HUD_STRETCH_X,
+                                  150.0f * HUD_MULT_Y,
+                                  RsGlobal.screenWidth - 120.0f * HUD_STRETCH_X,
+                                  RsGlobal.screenHeight - 220.0f * HUD_MULT_Y),
+                            CRGBA(50, 50, 50, 210));
+#endif
 
         CFont::SetBackground(false, false);
         CFont::SetProportional(true);
-        CFont::SetScale(0.45 * HUD_MULT_X,
+        CFont::SetScale(0.45 * HUD_STRETCH_X,
                         0.7 * HUD_MULT_Y);
-        CFont::SetWrapx(RsGlobal.screenWidth - 170.0f * HUD_MULT_X);
+        CFont::SetWrapx(RsGlobal.screenWidth - 170.0f * HUD_STRETCH_X);
         CFont::SetOrientation(FO_LEFT);
         CFont::SetColor(CRGBA(255, 217, 106, 255));
         CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
 
-        CFont::PrintString(170.0f * HUD_MULT_X,
+        CFont::PrintString(170.0f * HUD_STRETCH_X,
                            160.0f * HUD_MULT_Y, TheText.Get(pMsg));
 
         RenderFontBuffer();
+        CSprite2d::EndCentred43();
         DoRWStuffEndOfFrame();
     }
 }

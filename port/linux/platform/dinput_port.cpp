@@ -7,10 +7,7 @@
 // - the mouse: DIMOUSESTATE2's relative movement, wheel and buttons since the last read. The exclusive cooperative
 //   level (which PC asks for in play in a full-screen mode, CMenuManager's exit) hides the cursor and keeps it in the
 //   window: the window layer's relative mode while it's acquired; the non-exclusive one (the menus) leaves it free.
-// - a game controller: DIJOYSTATE2 with each axis scaled to the range DIPROP_RANGE set (0 to 65535 until then, as
-//   DirectInput's default), the buttons 0x80 when held, the POV hat in hundredths of a degree or 0xffffffff centred;
-//   DIPROP_VIDPID the vendor and product ids ControllerConfig.cpp tests for its special pad. An unplugged pad's Poll
-//   fails with DIERR_INPUTLOST and its Acquire with DIERR_GENERIC (not DIERR_INPUTLOST, which CapturePad retries).
+// - the pads: dinput_pads.cpp's devices, which the Windows exes share (pads.h).
 // Keyboard input doesn't come through here: PC reads it from the window's WM_KEYDOWN/WM_KEYUP (osw_linux.cpp).
 #include "platform.h"
 
@@ -36,12 +33,6 @@ const GUID PortDIPropDeadZone = {5, 0, 0, {0}};
 const GUID PortDIPropVidPid = {24, 0, 0, {0}};
 
 namespace {
-
-const HRESULT DIERR_GENERIC = E_FAIL;
-// the port's instance GUIDs for the pads: "PADS", then the pad's number in the last enumeration
-const DWORD PAD_GUID_SIGNATURE = 0x50414453;
-
-bool trace() { return getenv("GTASA_PORT_TRACE") != NULL; }
 
 class Device : public IDirectInputDevice8A
 {
@@ -145,145 +136,6 @@ private:
     bool exclusive;
 };
 
-// ---- a game controller ----
-
-class PadDevice : public Device
-{
-public:
-    PadDevice(int pad, const PortPadInfo &info) : pad(pad), info(info)
-    {
-        for (int i = 0; i < PORT_PAD_AXES; i++) {
-            rangeMin[i] = 0;
-            rangeMax[i] = 65535;
-        }
-    }
-
-    HRESULT STDMETHODCALLTYPE GetCapabilities(LPDIDEVCAPS caps)
-    {
-        int axes = 0;
-        for (int i = 0; i < PORT_PAD_AXES; i++)
-            if (info.axes & (1u << i))
-                axes++;
-        caps->dwFlags = 1;  // DIDC_ATTACHED
-        caps->dwDevType = DI8DEVTYPE_GAMEPAD;
-        caps->dwAxes = axes;
-        caps->dwButtons = info.buttons;
-        caps->dwPOVs = info.povs;
-        return DI_OK;
-    }
-    HRESULT STDMETHODCALLTYPE GetProperty(REFGUID property, LPDIPROPHEADER header)
-    {
-        if (&property == &DIPROP_VIDPID && header->dwSize >= sizeof(DIPROPDWORD)) {
-            ((DIPROPDWORD *)header)->dwData = (DWORD)info.vendor | (DWORD)info.product << 16;
-            return DI_OK;
-        }
-        if (&property == &DIPROP_RANGE && header->dwSize >= sizeof(DIPROPRANGE)) {
-            int axis = AxisOf(header);
-            if (axis < 0)
-                return DIERR_OBJECTNOTFOUND;
-            ((DIPROPRANGE *)header)->lMin = rangeMin[axis];
-            ((DIPROPRANGE *)header)->lMax = rangeMax[axis];
-            return DI_OK;
-        }
-        return DIERR_UNSUPPORTED;
-    }
-    HRESULT STDMETHODCALLTYPE SetProperty(REFGUID property, LPCDIPROPHEADER header)
-    {
-        if (&property != &DIPROP_RANGE || header->dwSize < sizeof(DIPROPRANGE))
-            return DIERR_UNSUPPORTED;
-        const DIPROPRANGE *range = (const DIPROPRANGE *)header;
-        if (range->lMin >= range->lMax)
-            return DIERR_INVALIDPARAM;
-        for (int i = 0; i < PORT_PAD_AXES; i++) {
-            if (header->dwHow == DIPH_DEVICE || i == AxisOf(header)) {
-                rangeMin[i] = range->lMin;
-                rangeMax[i] = range->lMax;
-            }
-        }
-        return DI_OK;
-    }
-    HRESULT STDMETHODCALLTYPE GetObjectInfo(LPDIDEVICEOBJECTINSTANCEA instance, DWORD object, DWORD how)
-    {
-        if (how != DIPH_BYOFFSET)
-            return DIERR_UNSUPPORTED;
-        bool found = false;
-        if (object < (DWORD)DIJOFS_POV(0))
-            found = object % 4 == 0 && (info.axes & (1u << (object / 4)));
-        else if (object < (DWORD)DIJOFS_BUTTON(0))
-            found = object % 4 == 0 && (int)(object - DIJOFS_POV(0)) / 4 < info.povs;
-        else
-            found = (int)(object - DIJOFS_BUTTON(0)) < info.buttons;
-        if (!found)
-            return DIERR_OBJECTNOTFOUND;
-        DWORD size = instance->dwSize;
-        memset(instance, 0, size);
-        instance->dwSize = size;
-        instance->dwOfs = object;
-        return DI_OK;
-    }
-    HRESULT STDMETHODCALLTYPE Acquire()
-    {
-        PortPadState state;
-        if (!PortPadGetState(pad, &state))
-            return DIERR_GENERIC;  // unplugged
-        if (acquired)
-            return DI_NOEFFECT;
-        acquired = true;
-        return DI_OK;
-    }
-    HRESULT STDMETHODCALLTYPE Poll()
-    {
-        if (!acquired)
-            return DIERR_NOTACQUIRED;
-        PortPadState state;
-        if (!PortPadGetState(pad, &state)) {
-            acquired = false;
-            return DIERR_INPUTLOST;
-        }
-        return DI_OK;
-    }
-    HRESULT STDMETHODCALLTYPE GetDeviceState(DWORD size, LPVOID data)
-    {
-        if (!acquired)
-            return DIERR_NOTACQUIRED;
-        PortPadState pad;
-        if (!PortPadGetState(this->pad, &pad)) {
-            acquired = false;
-            return DIERR_INPUTLOST;
-        }
-        DIJOYSTATE2 state;
-        memset(&state, 0, sizeof(state));
-        LONG *axes = &state.lX;  // lX to lRz, then the two sliders: DIJOYSTATE2's first eight LONGs
-        for (int i = 0; i < PORT_PAD_AXES; i++) {
-            if (info.axes & (1u << i)) {
-                long long span = (long long)rangeMax[i] - rangeMin[i];
-                axes[i] = (LONG)(rangeMin[i] + ((long long)pad.axes[i] + 32768) * span / 65535);
-            }
-        }
-        for (int i = 0; i < 4; i++)
-            state.rgdwPOV[i] = 0xffffffffu;
-        if (info.povs)
-            state.rgdwPOV[0] = pad.pov;
-        memcpy(state.rgbButtons, pad.buttons, PORT_PAD_BUTTONS);
-        memcpy(data, &state, size < sizeof(state) ? size : sizeof(state));
-        return DI_OK;
-    }
-
-private:
-    // the axis a by-offset header names, or -1
-    int AxisOf(LPCDIPROPHEADER header) const
-    {
-        if (header->dwHow != DIPH_BYOFFSET || header->dwObj % 4 || header->dwObj >= (DWORD)DIJOFS_POV(0))
-            return -1;
-        int axis = header->dwObj / 4;
-        return (info.axes & (1u << axis)) ? axis : -1;
-    }
-
-    int pad;
-    PortPadInfo info;
-    LONG rangeMin[PORT_PAD_AXES], rangeMax[PORT_PAD_AXES];
-};
-
 // ---- the DirectInput object ----
 
 class DirectInput : public IDirectInput8A
@@ -298,47 +150,22 @@ public:
     ULONG STDMETHODCALLTYPE AddRef() { return 1; }
     ULONG STDMETHODCALLTYPE Release() { return 0; }
 
-    HRESULT STDMETHODCALLTYPE CreateDevice(REFGUID instance, LPDIRECTINPUTDEVICE8A *device, IUnknown *)
+    HRESULT STDMETHODCALLTYPE CreateDevice(REFGUID instance, LPDIRECTINPUTDEVICE8A *device, IUnknown *outer)
     {
         *device = NULL;
         if (instance == GUID_SysMouse) {
             *device = new MouseDevice;
             return DI_OK;
         }
-        PortPadInfo info;
-        if (instance.Data1 == PAD_GUID_SIGNATURE && PortPadGetInfo(instance.Data2, &info)) {
-            *device = new PadDevice(instance.Data2, info);
-            return DI_OK;
-        }
-        return DIERR_DEVICENOTREG;
+        // the pads: dinput_pads.cpp's
+        return PortPadDirectInput()->CreateDevice(instance, device, outer);
     }
 
-    HRESULT STDMETHODCALLTYPE EnumDevices(DWORD devType, LPDIENUMDEVICESCALLBACKA callback, LPVOID context, DWORD)
+    HRESULT STDMETHODCALLTYPE EnumDevices(DWORD devType, LPDIENUMDEVICESCALLBACKA callback, LPVOID context,
+                                          DWORD flags)
     {
-        // the pads (the window layer's are all attached); the mouse and keyboard aren't asked for
-        if (devType != DI8DEVCLASS_GAMECTRL && devType != DI8DEVCLASS_ALL)
-            return DI_OK;
-        int count = PortPadEnumerate();
-        for (int i = 0; i < count; i++) {
-            PortPadInfo info;
-            if (!PortPadGetInfo(i, &info))
-                continue;
-            DIDEVICEINSTANCEA instance;
-            memset(&instance, 0, sizeof(instance));
-            instance.dwSize = sizeof(instance);
-            instance.guidInstance.Data1 = PAD_GUID_SIGNATURE;
-            instance.guidInstance.Data2 = (WORD)i;
-            instance.guidProduct.Data1 = (DWORD)info.vendor | (DWORD)info.product << 16;
-            instance.dwDevType = DI8DEVTYPE_GAMEPAD;
-            snprintf(instance.tszInstanceName, sizeof(instance.tszInstanceName), "%s", info.name);
-            snprintf(instance.tszProductName, sizeof(instance.tszProductName), "%s", info.name);
-            if (trace())
-                fprintf(stderr, "DirectInput: pad %d: %s, %d buttons, axes %#x, %d POV\n", i, info.name, info.buttons,
-                        info.axes, info.povs);
-            if (callback(&instance, context) == DIENUM_STOP)
-                break;
-        }
-        return DI_OK;
+        // the pads (dinput_pads.cpp's, all attached); the mouse and keyboard aren't asked for
+        return PortPadDirectInput()->EnumDevices(devType, callback, context, flags);
     }
 };
 

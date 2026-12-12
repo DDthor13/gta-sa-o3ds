@@ -75,6 +75,11 @@ void CAEStreamThread::Stop()
 {
     m_bActive = false;
 
+    // A fix of PC's own bug (#4427): PC deleted the track loader here, and CAEAudioHardware::Terminate waited for the
+    // thread only after. A game quit while a track was loading (Service's GetDataStream, on this thread) read the
+    // deleted loader and its freed tables. The thread ends at its loop's next turn, so it's waited for first
+    WaitForExit();
+
     // delete tests the pointer itself: an explicit test, as Android has, saves edi after the branch
     if (m_bInitialised)
         delete m_pTrackLoader;

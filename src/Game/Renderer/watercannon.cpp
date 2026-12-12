@@ -76,8 +76,7 @@ void CWaterCannon::Update_OncePerFrame(Int16 StreamNumber)
     // moved its drops on again and its jet broke. The time since (only ever the clock's time) is the unsigned
     // difference, the same below the wrap
     if (CTimer::GetTimeInMilliseconds() - LastTimeElementStored > WATERCANNON_POINT_INTERVAL &&
-        CTimer::GetTimeInMilliseconds() / WATERCANNON_DROP_INTERVAL_MS !=
-            CTimer::GetPreviousTimeInMilliseconds() / WATERCANNON_DROP_INTERVAL_MS)
+        CTimer::IsNewStep(WATERCANNON_DROP_INTERVAL_MS))
     {
         PointClosestToOrigin = (PointClosestToOrigin + 1) % NUM_WATERCANNON_POINTS;
         aPointsUsed[PointClosestToOrigin] = false;

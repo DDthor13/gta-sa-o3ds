@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <fnmatch.h>
+#include <map>
 #include <pthread.h>
 #include <set>
 #include <stdio.h>
@@ -25,6 +26,7 @@
 #undef fopen
 #undef chdir
 #undef mkdir
+#undef getcwd
 
 extern "C" const IID IID_IUnknown = {0x00000000, 0x0000, 0x0000, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
 extern "C" const IID IID_IStream = {0x0000000C, 0x0000, 0x0000, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
@@ -217,10 +219,70 @@ Handle *LiveHandle(HANDLE object, int kind)
 
 FileHandle *AsFile(HANDLE object) { return static_cast<FileHandle *>(LiveHandle(object, HANDLE_FILE)); }
 
+// ResolvePath's answers for paths that needed matching without case (#4427, hitchA): the path as the game gave it (a
+// relative one with the current folder) to the file found. Matching lists each folder on the way (MatchComponent), and
+// the game asks for some paths again and again: with the frame limit off or above 30, FrameLimitInUse's
+// IsBeatInfoPresent reads the playing stream's track header twice a frame (CAETrackLoader::ReadTrackHeader, PC's
+// AUDIO\STREAMS\<pack>: three listings each, 57 us a frame), and CFileMgr::SetDir goes into DATA, TEXT or the decision
+// makers' folder for each load. Only a path that was found is kept, and it's checked with access() before it's given
+// out, so a file that's gone is looked for again. The walk takes a component that's on disk as it's spelled before any
+// match (#5508: the user's own names), so a kept match is also dropped once a component the game spelled otherwise is
+// there as spelled (a `Saves` made beside `saves` while the game runs): an access() for each such component
+pthread_mutex_t resolvedLock = PTHREAD_MUTEX_INITIALIZER;
+std::map<std::string, std::string> resolvedPaths;
+const size_t kResolvedPathsLimit = 4096;
+
+std::string ResolvedKey(const std::string &text)
+{
+    if (text[0] == '/')
+        return text;
+    char folder[4096];
+    if (!getcwd(folder, sizeof(folder)))
+        folder[0] = '\0';
+    return std::string(folder) + "|" + text;
+}
+
+// a path's components, empty ones (a doubled or a leading slash) left out, as ResolvePath's walk does
+std::vector<std::string> PathComponents(const std::string &path)
+{
+    std::vector<std::string> parts;
+    size_t start = 0;
+    while (start <= path.size()) {
+        size_t end = path.find('/', start);
+        if (end == std::string::npos)
+            end = path.size();
+        if (end > start)
+            parts.push_back(path.substr(start, end - start));
+        start = end + 1;
+    }
+    return parts;
+}
+
+bool KeptStillHolds(const std::string &text, const std::string &kept)
+{
+    std::vector<std::string> asked = PathComponents(text), found = PathComponents(kept);
+    if (asked.size() != found.size())
+        return false;
+    std::string prefix = text[0] == '/' ? "/" : "";
+    for (size_t i = 0; i < asked.size(); i++) {
+        if (asked[i] != found[i] && access((prefix + asked[i]).c_str(), F_OK) == 0)
+            return false;
+        prefix += found[i] + "/";
+    }
+    return true;
+}
+
 }  // namespace
 
 // The game's path (DATA\\Paths\\..., any case) as the file on disk: backslashes to slashes, each component matched
 // without case. Also for the platform layer's fopen.
+//
+// A component that's on disk as it's spelled is taken as it is, before Win32's rules and the match without case (#4427,
+// pathA): those are for the game's own names, and the user's folders (the user folder, the data folder, the folders
+// in "User Tracks") have Linux names. A folder whose name ends in a space or a dot ("Games.") was cut to a name that
+// isn't there, and one beside another of the same letters in another case ("Saves" and "saves") was taken as
+// whichever came first in its parent's listing: a new file (a save, a gallery photo, sa-ufiles.dat) went to the wrong
+// folder or failed. The game's names are matched as before, as its spellings aren't on disk
 std::string ResolvePath(const char *path)
 {
     std::string text(path ? path : "");
@@ -231,6 +293,14 @@ std::string ResolvePath(const char *path)
             text[i] = '/';
     if (access(text.c_str(), F_OK) == 0)
         return text;
+    std::string key = ResolvedKey(text), kept;
+    pthread_mutex_lock(&resolvedLock);
+    std::map<std::string, std::string>::const_iterator found = resolvedPaths.find(key);
+    if (found != resolvedPaths.end())
+        kept = found->second;
+    pthread_mutex_unlock(&resolvedLock);
+    if (!kept.empty() && access(kept.c_str(), F_OK) == 0 && KeptStillHolds(text, kept))
+        return kept;
     std::string resolved = text[0] == '/' ? "/" : "";
     size_t start = text[0] == '/' ? 1 : 0;
     while (start <= text.size()) {
@@ -238,6 +308,15 @@ std::string ResolvePath(const char *path)
         if (end == std::string::npos)
             end = text.size();
         std::string part = text.substr(start, end - start);
+        if (!part.empty() && part != "." && part != "..") {
+            std::string exact = resolved.empty() || resolved[resolved.size() - 1] == '/' ? resolved + part
+                                                                                       : resolved + "/" + part;
+            if (access(exact.c_str(), F_OK) == 0) {
+                resolved = exact;
+                start = end + 1;
+                continue;
+            }
+        }
         // Win32 drops a component's trailing spaces and dots ("DATA\DEFAULT.IDE " from a .dat line's CR LF)
         if (part != "." && part != "..")
             while (!part.empty() && (part[part.size() - 1] == ' ' || part[part.size() - 1] == '.'))
@@ -248,6 +327,13 @@ std::string ResolvePath(const char *path)
             resolved += (resolved.empty() || resolved[resolved.size() - 1] == '/') ? matched : "/" + matched;
         }
         start = end + 1;
+    }
+    if (access(resolved.c_str(), F_OK) == 0) {
+        pthread_mutex_lock(&resolvedLock);
+        if (resolvedPaths.size() >= kResolvedPathsLimit)
+            resolvedPaths.clear();
+        resolvedPaths[key] = resolved;
+        pthread_mutex_unlock(&resolvedLock);
     }
     return resolved;
 }
@@ -650,12 +736,27 @@ DWORD WINAPI WaitForSingleObject(HANDLE object, DWORD milliseconds)
     if (handle->kind == HANDLE_THREAD) {
         ThreadHandle *thread = static_cast<ThreadHandle *>(handle);
         PortWaitNote("a thread's end (WaitForSingleObject)", thread);
+        // a wait with a time limit (CUserTracksStuff::Func4f2fb0's, for a stopped scan) ends after it, as Win32's does
+        struct timespec until;
+        if (milliseconds != INFINITE) {
+            clock_gettime(CLOCK_REALTIME, &until);
+            until.tv_sec += milliseconds / 1000;
+            until.tv_nsec += (long)(milliseconds % 1000) * 1000000L;
+            if (until.tv_nsec >= 1000000000L) {
+                until.tv_sec++;
+                until.tv_nsec -= 1000000000L;
+            }
+        }
         pthread_mutex_lock(&thread->lock);
         while (!thread->finished)
-            pthread_cond_wait(&thread->ended, &thread->lock);
+            if (milliseconds == INFINITE)
+                pthread_cond_wait(&thread->ended, &thread->lock);
+            else if (pthread_cond_timedwait(&thread->ended, &thread->lock, &until) == ETIMEDOUT)
+                break;
+        bool ended = thread->finished;
         pthread_mutex_unlock(&thread->lock);
         PortWaitNote(NULL);
-        return WAIT_OBJECT_0;
+        return ended ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
     }
     if (handle->kind == HANDLE_SEMAPHORE) {
         SemaphoreHandle *semaphore = static_cast<SemaphoreHandle *>(handle);

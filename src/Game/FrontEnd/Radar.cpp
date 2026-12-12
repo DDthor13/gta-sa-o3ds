@@ -155,6 +155,9 @@ uint8 CRadar::airstrip_location;
 CSprite2d CRadar::RadarBlipSprites[MAX_RADAR_SPRITE_BLIPS];
 
 // the radar's size and position are given for a 640 x 448 screen (SCALE_HUD_X and SCALE_HUD_Y)
+// MAP_SCREEN_X: a place on the menu's map screen, laid out on PC's stretched 640 wide screen as the menus are, which
+// drawMenu's transform draws as a 4:3 screen in the middle (#5554)
+#define MAP_SCREEN_X(x) ((x) * HUD_STRETCH_X)
 // Maths.h's DEGTORAD: libGTASA's rows 1169:38 and 1325:98 put the multiply and the divide in one column (was written
 // out, `x * PI / 180.0f`)
 
@@ -335,12 +338,14 @@ int32 CRadar::GetActualBlipArrayIndex(int32 Index)
     return -1;
 }
 
-// PC's prints the entry's name next to its icon, which Android's doesn't. Original bug: the sprites without a name (0 to
-// 2, 4 and 56) leave pText unset, and PrintString still gets it (the original reads the slot it shares with y_position).
-// The cases are in the order the original lays out their code, which is also the order of its strings.
+// PC's prints the entry's name next to its icon, which Android's doesn't. The cases are in the order the original lays
+// out their code, which is also the order of its strings.
 void CRadar::DrawLegend(Int32 x_position, Int32 y_position, Int32 legend_list_num)
 {
-    char *pText;
+    // A fix of PC's own bug (#4427): the sprites without a name (0 to 2, 4 and 56) left pText unset, and PC printed
+    // whatever its slot held (the one it shares with y_position). No stock script puts them in the legend; such an
+    // entry now has its icon and no name
+    char *pText = NULL;
     switch (legend_list_num)
     {
     case RADAR_SPRITE_MAP_HERE:
@@ -537,8 +542,9 @@ void CRadar::DrawLegend(Int32 x_position, Int32 y_position, Int32 legend_list_nu
         break;
     }
 
-    CFont::PrintString(x_position + HUD_MULT_X * RADAR_LEGEND_TEXT_OFFSET_X,
-                       y_position + HUD_MULT_Y * RADAR_LEGEND_TEXT_OFFSET_Y, pText);
+    if (pText)
+        CFont::PrintString(x_position + HUD_MULT_X * RADAR_LEGEND_TEXT_OFFSET_X,
+                           y_position + HUD_MULT_Y * RADAR_LEGEND_TEXT_OFFSET_Y, pText);
 
     if (legend_list_num >= 0)
     {
@@ -645,10 +651,10 @@ void CRadar::LimitToMap(float *pXPos, float *pYPos)
     else
         limit_amount = FrontEndMenuManager.NEW_MAP_SCALE;
 
-    if (*pXPos < (FrontEndMenuManager.MAP_OFFSET_X - limit_amount) * HUD_MULT_X)
-        *pXPos = (FrontEndMenuManager.MAP_OFFSET_X - limit_amount) * HUD_MULT_X;
-    if (*pXPos > (FrontEndMenuManager.MAP_OFFSET_X + limit_amount) * HUD_MULT_X)
-        *pXPos = (FrontEndMenuManager.MAP_OFFSET_X + limit_amount) * HUD_MULT_X;
+    if (*pXPos < MAP_SCREEN_X(FrontEndMenuManager.MAP_OFFSET_X - limit_amount))
+        *pXPos = MAP_SCREEN_X(FrontEndMenuManager.MAP_OFFSET_X - limit_amount);
+    if (*pXPos > MAP_SCREEN_X(FrontEndMenuManager.MAP_OFFSET_X + limit_amount))
+        *pXPos = MAP_SCREEN_X(FrontEndMenuManager.MAP_OFFSET_X + limit_amount);
     if (*pYPos < (FrontEndMenuManager.MAP_OFFSET_Y - limit_amount) * HUD_MULT_Y)
         *pYPos = (FrontEndMenuManager.MAP_OFFSET_Y - limit_amount) * HUD_MULT_Y;
     if (*pYPos > HUD_MULT_Y * (limit_amount + FrontEndMenuManager.MAP_OFFSET_Y))
@@ -1040,7 +1046,7 @@ void CRadar::ShowRadarTrace(float fXPos, float fYPos, UInt32 Size, UInt8 R, UInt
 {
     if (FrontEndMenuManager.DisplayingMap)
     {
-        fXPos = HUD_MULT_X * fXPos;
+        fXPos = MAP_SCREEN_X(fXPos);
         fYPos = HUD_MULT_Y * fYPos;
         LimitToMap(&fXPos, &fYPos);
     }
@@ -1056,7 +1062,7 @@ void CRadar::ShowRadarTraceWithHeight(float fXPos, float fYPos, UInt32 Size, UIn
 {
     if (FrontEndMenuManager.DisplayingMap)
     {
-        fXPos = HUD_MULT_X * fXPos;
+        fXPos = MAP_SCREEN_X(fXPos);
         fYPos = HUD_MULT_Y * fYPos;
         LimitToMap(&fXPos, &fYPos);
     }
@@ -1160,7 +1166,7 @@ void CRadar::DrawRotatingRadarSprite(CSprite2d *pSprite, float fXPos, float fYPo
 {
     if (FrontEndMenuManager.DisplayingMap)
     {
-        fXPos = HUD_MULT_X * fXPos;
+        fXPos = MAP_SCREEN_X(fXPos);
         fYPos = HUD_MULT_Y * fYPos;
         LimitToMap(&fXPos, &fYPos);
     }
@@ -1554,8 +1560,8 @@ void CRadar::DrawAreaOnRadar(const CRect &rect, const CRGBA &rgba, bool bFullMap
         TransformRadarPointToScreenSpace(sc[i], cliprd[i]);
         if (FrontEndMenuManager.DisplayingMap)
         {
-            sc[i].x *= HUD_MULT_X;
-            tc[i].x *= HUD_MULT_X;
+            sc[i].x = MAP_SCREEN_X(sc[i].x);
+            tc[i].x = MAP_SCREEN_X(tc[i].x);
             sc[i].y *= HUD_MULT_Y;
             tc[i].y *= HUD_MULT_Y;
         }
@@ -1751,7 +1757,7 @@ void CRadar::DrawRadarSprite(UInt16 SpriteID, float fXPos, float fYPos, UInt8 Al
 {
     if (FrontEndMenuManager.DisplayingMap)
     {
-        fXPos = HUD_MULT_X * fXPos;
+        fXPos = MAP_SCREEN_X(fXPos);
         fYPos = HUD_MULT_Y * fYPos;
         LimitToMap(&fXPos, &fYPos);
     }
@@ -2234,8 +2240,7 @@ void CRadar::DrawEntityBlip(int32 BlipIndex, bool8 bDrawSpriteBlip)
                 // 300 fps it moved in every frame and a run down the runway took 0.52 s at 25 fps, 0.09 s at 140 and
                 // 0.06 s at 300. Here it moves only in a frame that starts a new RUNWAY_LIGHT_FRAME_MS of the
                 // game clock, one of PC's 25 fps frames, and then as PC's, so at 25 fps nothing changes
-                if (CTimer::GetTimeInMilliseconds() / RUNWAY_LIGHT_FRAME_MS !=
-                        CTimer::GetPreviousTimeInMilliseconds() / RUNWAY_LIGHT_FRAME_MS &&
+                if (CTimer::IsNewStep(RUNWAY_LIGHT_FRAME_MS) &&
                     (radarPt.Magnitude() >= RADAR_BLIP_EDGE ||
                      GETTIMEINMILLISECONDS() - RunwayLightCounter > RUNWAY_LIGHT_TIME))
                 {
@@ -2610,7 +2615,7 @@ void CRadar::DrawBlips()
             // resolution. screenPt is on the 640 x 448 screen here, but LimitToMap clamps a point on this one (its
             // other callers scale theirs first), so at any other resolution the bounds were the wrong size for the
             // point and moved the cross away from the place picked; its lines were 2 pixels wide at every resolution
-            screenPt.x *= HUD_MULT_X;
+            screenPt.x = MAP_SCREEN_X(screenPt.x);
             screenPt.y *= HUD_MULT_Y;
             LimitToMap(&screenPt.x, &screenPt.y);
             CSprite2d::DrawRect(

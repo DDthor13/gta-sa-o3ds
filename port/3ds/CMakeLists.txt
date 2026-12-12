@@ -49,6 +49,7 @@ include(${ROOT}/port/linux/platform-units.cmake)
 list(REMOVE_ITEM GTASA_PLATFORM_UNITS ${GTASA_AUDIO_DEVICE_UNITS})
 
 file(GLOB_RECURSE GAME_SOURCES RELATIVE ${ROOT} CONFIGURE_DEPENDS ${ROOT}/src/Game/*.cpp ${ROOT}/src/Game/*.c)
+list(REMOVE_ITEM GAME_SOURCES src/Game/win/PadDevices.cpp)
 file(GLOB_RECURSE RW_SOURCES RELATIVE ${ROOT} CONFIGURE_DEPENDS ${ROOT}/src/RenderWare/*.c)
 foreach(list GAME_SOURCES RW_SOURCES)
   set(kept)

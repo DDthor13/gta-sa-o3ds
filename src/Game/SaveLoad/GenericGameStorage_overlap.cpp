@@ -625,8 +625,11 @@ bool CGenericGameStorage::OpenFileForReading(char *FileName, UInt32 SlotNumber)
 {
     if (FileName)
     {
-        strcpy(ms_LoadFileName, FileName);
-        sprintf(ms_LoadFileNameWithPath, "%s%i%s", DefaultPCSaveFileName, SlotNumber + 1, ".b");
+        // (fix) bounded: SAVE_FILE_NAME_LENGTH
+        strncpy(ms_LoadFileName, FileName, sizeof(ms_LoadFileName) - 1);
+        ms_LoadFileName[sizeof(ms_LoadFileName) - 1] = '\0';
+        snprintf(ms_LoadFileNameWithPath, sizeof(ms_LoadFileNameWithPath), "%s%i%s", DefaultPCSaveFileName,
+                 SlotNumber + 1, ".b");
     }
 
     ms_FileHandle = CFileMgr::OpenFile(ms_LoadFileName, "rb");
@@ -723,7 +726,7 @@ void CGenericGameStorage::MakeValidSaveName(int SlotNumber)
 
     BuildSaveName[0] = '\0';
 
-    sprintf(BuildSaveName, "%s%i", DefaultPCSaveFileName, SlotNumber + 1);
+    snprintf(BuildSaveName, sizeof(BuildSaveName), "%s%i", DefaultPCSaveFileName, SlotNumber + 1);  // (fix) bounded
 
     if (strlen(BuildSaveName) >= MAX_PATH - 3)
         BuildSaveName[MAX_PATH - 3] = '\0';

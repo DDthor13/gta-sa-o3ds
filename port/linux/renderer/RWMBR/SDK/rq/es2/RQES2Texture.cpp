@@ -274,7 +274,7 @@ void ES2BindActiveTextures()
     ES2Texture::BindActiveTextures();
 }
 
-RQTexture *RQTexture::Create(RQTextureFormat f, unsigned int w, unsigned int h, bool mips)
+RQTexture *RQTexture::RQ_BACKEND_MEMBER(Create)(RQTextureFormat f, unsigned int w, unsigned int h, bool mips)
 {
     ES2Texture *ret = new ES2Texture(f, w, h, mips);
     renderQueue->QueueCommand(rqInitTexture);
@@ -286,7 +286,7 @@ RQTexture *RQTexture::Create(RQTextureFormat f, unsigned int w, unsigned int h, 
     return ret;
 }
 
-void RQTexture::Delete(RQTexture *toDelete)
+void RQTexture::RQ_BACKEND_MEMBER(Delete)(RQTexture *toDelete)
 {
     for (unsigned int i = 0; i < 4; i++)
     {
@@ -529,7 +529,7 @@ static float curClearDepth = -1.0f;
 static int curClearStencil = -1;
 static ES2RenderTarget *currentTarget;
 
-RQRenderTarget *RQRenderTarget::Create(unsigned int width, unsigned int height, RQTargetColorType colorType,
+RQRenderTarget *RQRenderTarget::RQ_BACKEND_MEMBER(Create)(unsigned int width, unsigned int height, RQTargetColorType colorType,
                                        RQTargetDepthType depthType)
 {
     ES2RenderTarget *ret = new ES2RenderTarget(width, height, colorType, depthType);
@@ -542,7 +542,7 @@ RQRenderTarget *RQRenderTarget::Create(unsigned int width, unsigned int height, 
     return ret;
 }
 
-RQRenderTarget *RQRenderTarget::Create(unsigned int width, unsigned int height, RQTargetColorType colorType,
+RQRenderTarget *RQRenderTarget::RQ_BACKEND_MEMBER(Create)(unsigned int width, unsigned int height, RQTargetColorType colorType,
                                        RQRenderTarget *sharedDepth)
 {
     ES2RenderTarget *ret = new ES2RenderTarget(width, height, colorType, (ES2RenderTarget *)sharedDepth);
@@ -555,7 +555,7 @@ RQRenderTarget *RQRenderTarget::Create(unsigned int width, unsigned int height, 
     return ret;
 }
 
-void RQRenderTarget::Select(RQRenderTarget *toSelect, bool force)
+void RQRenderTarget::RQ_BACKEND_MEMBER(Select)(RQRenderTarget *toSelect, bool force)
 {
     if (selected != toSelect || force)
     {
@@ -588,7 +588,7 @@ void RQRenderTarget::Select(RQRenderTarget *toSelect, bool force)
     }
 }
 
-void RQRenderTarget::Delete(RQRenderTarget *toDelete)
+void RQRenderTarget::RQ_BACKEND_MEMBER(Delete)(RQRenderTarget *toDelete)
 {
     if (selected == toDelete)
     {
@@ -606,6 +606,55 @@ void RQRenderTarget::Delete(RQRenderTarget *toDelete)
         renderQueue->QueueData(&send, sizeof(send));
     }
     renderQueue->ApplyQueued();
+}
+
+// Smooth Gradients (#5614, ../../../../glue/smooth_glsl.h): the render targets' textures (the camera textures the post
+// effects draw through and copy the back buffer into) are RGBA16 unorm while it has 16-bit targets, as the back
+// buffer is (rwmbr_gl.cpp): unorm clamps at every write as PC's 8-bit targets do. A "565" target's texture had GL_RGB,
+// whose alpha samples as 1: the swizzle keeps that. The live targets, so the row's change makes their textures again
+#ifndef GL_RGBA16_EXT
+#define GL_RGBA16_EXT 0x805B
+#endif
+#ifndef GL_TEXTURE_SWIZZLE_A
+#define GL_TEXTURE_SWIZZLE_A 0x8E45
+#endif
+static bool targetsHighPrecision;
+static OSArray<ES2RenderTarget *> liveTargets;
+
+// the target's texture's storage (bound) at its size, 16 or 8 bits a channel
+static void TargetTextureStorage(ES2RenderTarget *target, unsigned int width, unsigned int height)
+{
+    if (targetsHighPrecision)
+    {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16_EXT, width, height, 0, GL_RGBA, GL_UNSIGNED_SHORT, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, target->GetColorType() == TCT_RGB_565 ? GL_ONE : GL_ALPHA);
+    }
+    else if (target->GetColorType() == TCT_RGB_565)
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+    else
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+}
+
+void ES2TargetsSetHighPrecision(bool on)
+{
+    if (on == targetsHighPrecision)
+        return;
+    targetsHighPrecision = on;
+    GLuint currentBuffer;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, (GLint *)&currentBuffer);
+    for (unsigned int i = 0; i < liveTargets.n(); i++)
+    {
+        ES2RenderTarget *target = liveTargets[i];
+        ES2Texture *texture = (ES2Texture *)target->GetTexture();
+        ES2Texture::BindTexture(texture->texID, 5, true);
+        if (!on)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ALPHA);
+        TargetTextureStorage(target, texture->GetWidth(), texture->GetHeight());
+        // cleared, as a new target is
+        glBindFramebuffer(GL_FRAMEBUFFER, target->frameBuffer);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, currentBuffer);
 }
 
 void RQ_Command_rqTargetCreate(char *&qData)
@@ -661,10 +710,8 @@ void RQ_Command_rqTargetCreate(char *&qData)
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    if (target->GetColorType() == TCT_RGB_565)
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
-    else
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    TargetTextureStorage(target, width, height);
+    liveTargets.Add(target);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture->texID, 0);
     GLenum result = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     glClear(GL_COLOR_BUFFER_BIT);
@@ -691,6 +738,12 @@ void RQ_Command_rqTargetSelect(char *&qData)
 void RQ_Command_rqTargetDelete(char *&qData)
 {
     ES2RenderTarget *target = RQ_PopFromQueue<ES2RenderTarget *>(qData);
+    for (unsigned int i = 0; i < liveTargets.n(); i++)
+        if (liveTargets[i] == target)
+        {
+            liveTargets.Remove(i);
+            break;
+        }
     if (target->GetTexture())
         delete target->GetTexture();
     glDeleteFramebuffers(1, &target->frameBuffer);
@@ -703,7 +756,7 @@ void RQ_Command_rqTargetDelete(char *&qData)
 // copies on the CPU (basprigl.cpp's OpenGLLockAndCopyRasters): the camera read back a row at a time, each row a
 // flush of the queue, then the texture uploaded again, which stalled the game on every frame (#4645). D3D9's copy is
 // the device's, on the GPU: this blits the back buffer into the texture through a framebuffer of the port's
-void RQTexture::CopyFromBackBuffer(RQTexture *toTexture, const int rect[8])
+void RQTexture::RQ_BACKEND_MEMBER(CopyFromBackBuffer)(RQTexture *toTexture, const int rect[8])
 {
     renderQueue->QueueCommand(rqTextureFromBackBuffer);
     {

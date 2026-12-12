@@ -61,8 +61,8 @@ let
     '';
   };
   arm64Shell = pkgs.mkShellNoCC {
-    # llvm: llvm-nm and llvm-objcopy, which read aarch64 objects, for the render queue backends' symbol prefixes
-    # (tools/prefix-backend.py, #4719)
+    # llvm: llvm-nm and llvm-objcopy, which read aarch64 objects (CMake's CMAKE_NM and CMAKE_OBJCOPY; the render queue
+    # backends' symbol prefixes needed them until they moved into the source, #4719)
     nativeBuildInputs = [ pkgs.cmake pkgs.gnumake pkgs.pkg-config pkgs.python3 pkgs.llvmPackages.clang-unwrapped pkgs.lld
                           pkgs.llvmPackages.llvm pkgs.qemu-user ];
     GTASA_AARCH64_SYSROOT = aarch64Sysroot;

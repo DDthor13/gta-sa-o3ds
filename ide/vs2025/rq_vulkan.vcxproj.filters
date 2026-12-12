@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="port">
+      <UniqueIdentifier>{C913BBB0-35FB-505E-B5A3-C84A4058AD20}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux">
+      <UniqueIdentifier>{31ABD3EB-18FC-5242-A9A4-4F3F4E7A950A}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer">
+      <UniqueIdentifier>{45ECD20C-CA67-5235-8C15-536AA381FEFB}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR">
+      <UniqueIdentifier>{CB4DFCCE-4329-5E0B-BE74-E126E87371EF}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK">
+      <UniqueIdentifier>{F4C25C60-75F2-5086-9455-8388DCD871DF}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK\rq">
+      <UniqueIdentifier>{5B499593-12EE-5DE7-BB46-92D13AC1354B}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK\rq\vulkan">
+      <UniqueIdentifier>{BEBDA1EE-561F-5C20-A4A7-85A694158EE8}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\windows">
+      <UniqueIdentifier>{F67FE2C6-4895-5954-A31D-22FBCEC58C25}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\windows\renderer">
+      <UniqueIdentifier>{0403E088-A749-5CFE-9CFC-6D99D5154193}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\vulkan\RQVKBuffer.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq\vulkan</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\vulkan\RQVKCache.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq\vulkan</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\vulkan\RQVKDevice.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq\vulkan</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\vulkan\RQVKGLSL.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq\vulkan</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\vulkan\RQVKMemory.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq\vulkan</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\vulkan\RQVKShader.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq\vulkan</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\vulkan\RQVKState.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq\vulkan</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\vulkan\RQVKTexture.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq\vulkan</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\RQBackendTable.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\windows\renderer\vk_spirv_table.cpp">
+      <Filter>port\windows\renderer</Filter>
+    </ClCompile>
+  </ItemGroup>
+</Project>

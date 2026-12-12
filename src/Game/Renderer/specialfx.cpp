@@ -549,13 +549,8 @@ void CSpecialFX::Render2DFXs()
     {
         Int32 ScanLine, BarPos;
 
-#ifdef PLATFORM_3DS
         CFont::SetScale(1.5f * HUD_MULT_X,
                         1.5f * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT)));
-#else
-        CFont::SetScale(1.5f * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)),
-                        1.5f * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT)));
-#endif
         CFont::SetBackground(false, false);
         CFont::SetProportional(true);
         CFont::SetOrientation(FO_LEFT);
@@ -567,6 +562,9 @@ void CSpecialFX::Render2DFXs()
         AsciiToGxtChar(gString, gGxtString);
         CFont::PrintString(RsGlobal.screenWidth * 8 / 10, RsGlobal.screenHeight * 8 / 10, gGxtString);
 
+        // Widescreen (#5554): Render2dStuff draws this inside the HUD's 4:3 transform; the scan lines and the bar
+        // cover the screen, so they're drawn without it (the frame counter's text stays in the 4:3 middle)
+        CSprite2d::EndCentred43();
         for (ScanLine = 0; ScanLine < RsGlobal.screenHeight; ScanLine += 4)
         {
             RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDONE);
@@ -587,25 +585,23 @@ void CSpecialFX::Render2DFXs()
         RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
         CSprite2d::Draw2DPolygon(0.0f, BarPos, RsGlobal.screenWidth, BarPos, 0.0f, BarPos + 70.0f, RsGlobal.screenWidth,
                                  BarPos + 70.0f, CRGBA(0, 100, 0, 60));
+        CSprite2d::BeginCentred43();
     }
 
     if (bLiftCam)
     {
         Int32 ScanLine, BarPos;
 
-#ifdef PLATFORM_3DS
         CFont::SetScale(1.5f * HUD_MULT_X,
                         1.5f * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT)));
-#else
-        CFont::SetScale(1.5f * (RsGlobal.screenWidth * (1.0f / DEFAULT_HUD_WIDTH)),
-                        1.5f * (RsGlobal.screenHeight * (1.0f / DEFAULT_HUD_HEIGHT)));
-#endif
         CFont::SetBackground(false, false);
         CFont::SetOrientation(FO_LEFT);
         CFont::SetProportional(true);
         CFont::SetColor(CRGBA(100, 100, 100, 200));
         CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
 
+        // as the video camera's: the overlay covers the screen, outside the HUD's 4:3 transform (#5554)
+        CSprite2d::EndCentred43();
         for (ScanLine = 0; ScanLine < RsGlobal.screenHeight; ScanLine += 4)
         {
             RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDONE);
@@ -634,6 +630,7 @@ void CSpecialFX::Render2DFXs()
 
             CSprite2d::DrawRect(CRect(X, Y, X + 20, Y + 2), CRGBA(255, 255, 255, 64));
         }
+        CSprite2d::BeginCentred43();
     }
 
     if (bSnapShotActive)
@@ -670,9 +667,12 @@ void CSpecialFX::Render2DFXs()
 
                 RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDONE);
                 RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDONE);
+                // the flash covers the screen, outside the HUD's 4:3 transform (#5554)
+                CSprite2d::EndCentred43();
                 CSprite2d::Draw2DPolygon(0.0f, 0.0f, RsGlobal.screenWidth, 0.0f, 0.0f, RsGlobal.screenHeight,
                                          RsGlobal.screenWidth, RsGlobal.screenHeight,
                                          CRGBA(Flash, Flash, Flash, Flash));
+                CSprite2d::BeginCentred43();
                 RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
                 RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
             }

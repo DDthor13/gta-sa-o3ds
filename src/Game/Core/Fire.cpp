@@ -838,8 +838,7 @@ void CFire::ProcessFire()
     // frame, so the faster the frame rate, the faster fire spreads and sets cars alight: a car 1.5 m from a fire caught
     // in 1.0 s at 25 fps, 0.2 s at 140 and 0.015 s uncapped. Here they're drawn once every 40 ms of the game clock, PC's
     // frame at its 25 fps
-    bool bFireFrame = CTimer::GetTimeInMilliseconds() / FIRE_FRAME_MS !=
-                      CTimer::GetPreviousTimeInMilliseconds() / FIRE_FRAME_MS;
+    bool bFireFrame = CTimer::IsNewStep(FIRE_FRAME_MS);
 
     if (m_pEntityOnFire == NULL || m_pEntityOnFire->GetType() != ENTITY_TYPE_VEHICLE)
     {
@@ -944,9 +943,12 @@ void CFire::ProcessFire()
                 m_vLocation = 0.7f * m_vLocation + 0.3f * gFireManager.m_Fires[RandomFire].m_vLocation;
                 m_Strength += 1.0f;
                 // PC: `m_nTimeToBurn > GetTimeInMilliseconds() + FIRE_LEVEL_BURN_TIME ? ...`, the later end as plain
-                // numbers, which near the clock's wrap at 2^32 kept the wrong one (#4427: the burn test below)
+                // numbers, which near the clock's wrap at 2^32 kept the wrong one (#4427: the burn test below). An end
+                // of 0 (a script fire's, below) is never the later one, as in PC
                 m_nTimeToBurn =
-                    (Int32)(m_nTimeToBurn - (CTimer::GetTimeInMilliseconds() + FIRE_LEVEL_BURN_TIME)) > 0
+                    m_nTimeToBurn != 0 &&
+                            CTimer::GetTimeDifference(m_nTimeToBurn,
+                                                      CTimer::GetTimeInMilliseconds() + FIRE_LEVEL_BURN_TIME) > 0
                         ? m_nTimeToBurn
                         : CTimer::GetTimeInMilliseconds() + FIRE_LEVEL_BURN_TIME;
                 CreateFxSysForStrength(&m_vLocation, NULL);
@@ -969,8 +971,11 @@ void CFire::ProcessFire()
     // A fix of PC's own (#4427, wrapA). PC tests `GetTimeInMilliseconds() < m_nTimeToBurn`, the end as a time on the
     // clock, which wraps to 0 after 2^32 ms (49.7 days, which a save carries on): every fire burning when it wrapped
     // burned on (until the camera left it) and a fire started in the minute or so before it lost its burn at once.
-    // The time left is now the signed difference, PC's answer for any end within 24.8 days
-    if (((Int32)(m_nTimeToBurn - CTimer::GetTimeInMilliseconds()) > 0 &&
+    // The time left is now the signed difference, PC's answer for any end within 24.8 days. An end of 0 is never ahead,
+    // as in PC (#4427, sentA): StartScriptFire leaves it 0, and once ClearAllScriptFireFlags makes a script fire an
+    // ordinary one (every mission's clean-up, Burning Desire's and the firefighter's) PC burns it down a level at once.
+    // The signed difference alone had 0 ahead of the clock from 2^31 ms on, so those fires burned on while seen
+    if ((m_nTimeToBurn != 0 && CTimer::IsAhead(m_nTimeToBurn) &&
          (TheCamera.GetPosition() - m_vLocation).Magnitude2D() < m_RemovalDist) ||
         m_bCreatedByScript)
     {
@@ -1011,8 +1016,7 @@ void CFireManager::Update()
 
     if (CGameLogic::LaRiotsActiveHere())
     {
-        if (CTimer::GetTimeInMilliseconds() / FIRE_RIOT_INTERVAL !=
-            CTimer::GetPreviousTimeInMilliseconds() / FIRE_RIOT_INTERVAL)
+        if (CTimer::IsNewStep(FIRE_RIOT_INTERVAL))
         {
             float Angle = CGeneral::GetRandomNumberInRange(0.0f, TWOPI);
             float distAway = CGeneral::GetRandomNumberInRange(FIRE_RIOT_MIN_DIST, FIRE_RIOT_MAX_DIST);

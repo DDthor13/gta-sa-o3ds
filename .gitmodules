@@ -4,3 +4,6 @@
 [submodule "scm/sources"]
 	path = scm/sources
 	url = https://github.com/Almamu/sa_scm_sources.git
+[submodule "datafiles/sources"]
+	path = datafiles/sources
+	url = https://github.com/Almamu/sa_data_files.git

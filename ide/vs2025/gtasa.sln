@@ -17,6 +17,12 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "libvorbis", "libvorbis.vcxp
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "libjpeg", "libjpeg.vcxproj", "{EA783AD6-D4F1-5636-8CF7-5270540A6600}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "rwmbr", "rwmbr.vcxproj", "{F400CA29-3CB9-5A46-9DB4-1A9BFE7AFBE6}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "rq_gles2", "rq_gles2.vcxproj", "{61DA4B01-758B-5AED-9926-416D48AAE7EB}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "rq_vulkan", "rq_vulkan.vcxproj", "{4130C481-A4AE-56E4-940A-17C8D454302E}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Normal|Win32 = Normal|Win32
@@ -51,6 +57,18 @@ Global
 		{EA783AD6-D4F1-5636-8CF7-5270540A6600}.Normal|Win32.Build.0 = Normal|Win32
 		{EA783AD6-D4F1-5636-8CF7-5270540A6600}.Normal|x64.ActiveCfg = Normal|x64
 		{EA783AD6-D4F1-5636-8CF7-5270540A6600}.Normal|x64.Build.0 = Normal|x64
+		{F400CA29-3CB9-5A46-9DB4-1A9BFE7AFBE6}.Normal|Win32.ActiveCfg = Normal|Win32
+		{F400CA29-3CB9-5A46-9DB4-1A9BFE7AFBE6}.Normal|Win32.Build.0 = Normal|Win32
+		{F400CA29-3CB9-5A46-9DB4-1A9BFE7AFBE6}.Normal|x64.ActiveCfg = Normal|x64
+		{F400CA29-3CB9-5A46-9DB4-1A9BFE7AFBE6}.Normal|x64.Build.0 = Normal|x64
+		{61DA4B01-758B-5AED-9926-416D48AAE7EB}.Normal|Win32.ActiveCfg = Normal|Win32
+		{61DA4B01-758B-5AED-9926-416D48AAE7EB}.Normal|Win32.Build.0 = Normal|Win32
+		{61DA4B01-758B-5AED-9926-416D48AAE7EB}.Normal|x64.ActiveCfg = Normal|x64
+		{61DA4B01-758B-5AED-9926-416D48AAE7EB}.Normal|x64.Build.0 = Normal|x64
+		{4130C481-A4AE-56E4-940A-17C8D454302E}.Normal|Win32.ActiveCfg = Normal|Win32
+		{4130C481-A4AE-56E4-940A-17C8D454302E}.Normal|Win32.Build.0 = Normal|Win32
+		{4130C481-A4AE-56E4-940A-17C8D454302E}.Normal|x64.ActiveCfg = Normal|x64
+		{4130C481-A4AE-56E4-940A-17C8D454302E}.Normal|x64.Build.0 = Normal|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

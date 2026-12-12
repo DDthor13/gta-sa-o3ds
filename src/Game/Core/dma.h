@@ -90,6 +90,7 @@ inline Int64 ClFtol(float f)
 #define DEFAULT_SCREEN_HEIGHT 480
 #define DEFAULT_HUD_WIDTH 640.0f
 #define DEFAULT_HUD_HEIGHT 448.0f
+#define HUD_STRETCH_X ((float)RsGlobal.screenWidth / DEFAULT_HUD_WIDTH)
 #ifdef PLATFORM_3DS
 #ifdef __cplusplus
 #include "view_aspect_3ds.h"
@@ -100,7 +101,15 @@ inline Int64 ClFtol(float f)
 #define HUD_CANVAS_LEFT (PortHudCanvasLeft((float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight, PortHudFrontendActive()))
 #define HUD_CANVAS_X(x) (HUD_CANVAS_LEFT + SCALE_HUD_X(x))
 #else
-#define HUD_MULT_X ((float)RsGlobal.screenWidth / DEFAULT_HUD_WIDTH)
+// Widescreen (#5554, always on): the front end, the HUD and the in-game 2D, and the loading screens are laid out on
+// PC's stretched 640 x 448 screen and drawn as a 4:3 screen in the middle of a wider one by CSprite2d's 2D transform
+// (BeginCentred43: drawMenu, Render2dStuff, Render2dStuffAfterFade, the loading screens). While it's on,
+// HudWideScreenScale is 1 and every macro here is PC's. Outside it, HUD_MULT_X is the height's scale times 448/480 (a
+// 4:3 screen as high as this one), so what's drawn on the 3D picture (the lock-on marker, the lens flares, the
+// pickups' text) keeps its shape. HUD_STRETCH_X is PC's stretch always: the scripts' commands, run outside the
+// transform, place their rectangles, windows and menus with it for the HUD to draw inside it
+float HudWideScreenScale();  // Draw.cpp: the screen's width over a 4:3 one's, at least 1; 1 inside the 2D transform
+#define HUD_MULT_X ((float)RsGlobal.screenWidth / DEFAULT_HUD_WIDTH / HudWideScreenScale())
 #endif
 #define HUD_MULT_Y ((float)RsGlobal.screenHeight / DEFAULT_HUD_HEIGHT)
 #define SCALE_HUD_X(x) ((x) * HUD_MULT_X)

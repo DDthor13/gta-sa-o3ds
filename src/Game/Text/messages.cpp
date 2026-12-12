@@ -121,8 +121,7 @@ void CMessages::Process()
             // for the briefs, so a message on screen when the clock wrapped at 2^32 ms (49.7 days, which a save
             // carries on) stayed until it came back round, holding up the ones queued behind it, and one shown just
             // before it went at once. The time left is now the signed difference, PC's answer below 2^31 ms
-            if ((Int32)(CTimer::GetTimeInMilliseconds() -
-                        (BIGMessages[BigMessageRow][0].WhenStarted + BIGMessages[BigMessageRow][0].Duration)) > 0)
+            if (CTimer::HasPassed(BIGMessages[BigMessageRow][0].WhenStarted + BIGMessages[BigMessageRow][0].Duration))
             {
                 BIGMessages[BigMessageRow][0].pMessage = NULL;
 
@@ -144,7 +143,7 @@ void CMessages::Process()
     if (BriefMessages[0].pMessage != NULL)
     {
         // PC: `GetTimeInMilliseconds() > WhenStarted + Duration` (the big messages' note above, #4427)
-        if ((Int32)(CTimer::GetTimeInMilliseconds() - (BriefMessages[0].WhenStarted + BriefMessages[0].Duration)) > 0)
+        if (CTimer::HasPassed(BriefMessages[0].WhenStarted + BriefMessages[0].Duration))
         {
             BriefMessages[0].pMessage = NULL;
 

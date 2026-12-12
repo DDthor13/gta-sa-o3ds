@@ -2259,7 +2259,12 @@ void CShadows::RenderExtraPlayerShadows()
             {
                 CVector Diff = CPointLights::aLights[Light].Coors - FindPlayerCoors();
                 const float Distance = Diff.Magnitude();
-                if (Distance < CPointLights::aLights[Light].Range)
+                // PC tests only the range: a light exactly at the player's car (HEIST2: the plane wrecked with the
+                // player in it) has a Distance of 0, so Diff below became NaN and the shadow was stored at
+                // NaN coordinates. RenderStoredShadows then converted those to sector numbers, which is undefined:
+                // x86 gives INT_MIN and draws nothing, arm64 gives 0 and walked sector (0, 0) with NaN polygons
+                // (#4427, msnSan: UBSan, HEIST2). Such a light casts no shadow of the car, as PC drew none
+                if (Distance > 0.0f && Distance < CPointLights::aLights[Light].Range)
                 {
                     Int16 Darkness;
                     if (Distance < CPointLights::aLights[Light].Range * 0.5f)

@@ -12,6 +12,8 @@ set(GTASA_AUDIO_DEVICE_UNITS
 set(GTASA_PLATFORM_UNITS
   # the window, messages, registry, DirectInput devices, video modes, movies (DirectShow): the PC platform layer
   src/Game/win/osw.cpp
+  # the Windows exes' crash report (#5619): the port's is platform/crash_report.cpp
+  src/Game/win/crashreport.cpp
   # overlapped Win32 reads on a CdStream thread: becomes a pthread reader
   src/Game/IOP/cdstream/eecdstream_osw.cpp
   # Winsock, never used by the single-player game

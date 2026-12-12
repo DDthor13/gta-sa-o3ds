@@ -217,7 +217,7 @@ void CInformFriendsEvent::Process()
     // A fix of PC's own (#4427, wrapA): PC tests `(uint32)m_informTime < now` here (and in CInformGroupEvent's),
     // so once the game clock (saved with the game) wrapped to 0 after 2^32 ms (49.7 days) an inform time from before
     // the wrap was never reached and the friends were never told. -1 (none) is never reached, as in PC's test
-    else if (m_informTime != -1 && CTimer::HasPassed((uint32)m_informTime))
+    else if (m_informTime != -1 && CTimer::HasPassedOrUnset((uint32)m_informTime))
     {
         m_pPedToInform->GetPedIntelligence()->AddEvent(*m_pEvent, false);
         Flush();
@@ -325,7 +325,7 @@ void CInformGroupEvent::Process()
 {
     if (!m_pPedWhoInformed)
         Flush();
-    else if (m_informTime != -1 && CTimer::HasPassed((uint32)m_informTime))  // PC: (uint32)time < now (#4427)
+    else if (m_informTime != -1 && CTimer::HasPassedOrUnset((uint32)m_informTime))  // PC: (uint32)time < now (#4427)
     {
         CPedGroup *pPedGroup = CPedGroups::GetPedsGroup(m_pPedWhoInformed);
         if (pPedGroup)
@@ -2103,11 +2103,11 @@ void CEventDamage::ComputeDamageAnim(CPed *pPed, bool bAtGenerateEventStage)
             m_nAnimId = (AnimationId)(ANIM_STD_HITBYGUN_FRONT + m_iPedHitDir);
             if (pPed->IsPlayer())
             {
-                // A fix of PC's own (#4427, wrapA): PC tests `now > m_nHitAnimDelayTimer` here and `now <=` below,
-                // so once the game clock (saved with the game) wrapped to 0 after 2^32 ms (49.7 days) a delay set
-                // before the wrap stopped the player's hit anims for 49.7 days. CTimer::HasPassed takes the clock's
+                // A fix of PC's own (#4427, wrapA): PC tests `now > m_nHitAnimDelayTimer` here and `now <=` below, so
+                // once the game clock (saved with the game) wrapped to 0 after 2^32 ms (49.7 days) a delay set before
+                // the wrap stopped the player's hit anims for 49.7 days. CTimer::HasPassedOrUnset takes the clock's
                 // signed difference
-                if (CTimer::HasPassed(pPed->GetPlayerData()->m_nHitAnimDelayTimer) &&
+                if (CTimer::HasPassedOrUnset(pPed->GetPlayerData()->m_nHitAnimDelayTimer) &&
                     pPed->GetPedState() != PED_DRIVING)
                 {
                     if (m_eWeaponUsed == WEAPONTYPE_M4)
@@ -2126,7 +2126,8 @@ void CEventDamage::ComputeDamageAnim(CPed *pPed, bool bAtGenerateEventStage)
             bool bSkipAnim = false;
             if (pPed->IsPlayer() && m_eWeaponUsed >= WEAPONTYPE_PISTOL)
             {
-                if (!CTimer::HasPassed(pPed->GetPlayerData()->m_nHitAnimDelayTimer) ||  // PC: now <= timer (#4427)
+                // PC: now <= timer (#4427)
+                if (!CTimer::HasPassedOrUnset(pPed->GetPlayerData()->m_nHitAnimDelayTimer) ||
                     pPed->GetPedState() == PED_DRIVING)
                     bSkipAnim = true;
                 else

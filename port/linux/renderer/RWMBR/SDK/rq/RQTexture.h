@@ -1,5 +1,7 @@
 #pragma once
 
+#include "RQBackendNames.h"
+
 #include <stddef.h>
 
 class RQRenderTarget;
@@ -97,11 +99,11 @@ public:
                                RQTextureFormat format);
     static void ConvertToRaw16(unsigned char *rawData, unsigned char *srcData, unsigned int w, unsigned int h,
                                RQTextureFormat format);
-    static RQTexture *Create(RQTextureFormat f, unsigned int w, unsigned int h, bool mips);
-    static void Delete(RQTexture *toDelete);
+    static RQTexture *RQ_BACKEND_MEMBER(Create)(RQTextureFormat f, unsigned int w, unsigned int h, bool mips);
+    static void RQ_BACKEND_MEMBER(Delete)(RQTexture *toDelete);
     // PC: the back buffer's rectangle into the texture's top mip, as glBlitFramebuffer's arguments (see
     // PortRendererBlitFromBackBuffer); only when PortRendererCanBlit()
-    static void CopyFromBackBuffer(RQTexture *toTexture, const int rect[8]);
+    static void RQ_BACKEND_MEMBER(CopyFromBackBuffer)(RQTexture *toTexture, const int rect[8]);
     virtual void UploadMip(unsigned int, const void *) = 0;  // vtable 5
     virtual void Select(unsigned int) = 0;  // vtable 6
 };

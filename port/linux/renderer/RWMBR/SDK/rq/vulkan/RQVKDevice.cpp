@@ -3,6 +3,7 @@
 // game's video mode, as rwmbr_gl.cpp's framebuffer), and the swap: the back buffer drawn to the window, the right way
 // up, scaled with its aspect kept, through PC's gamma ramp (rwmbr_os.cpp's table), as rwmbr_gl.cpp's swap does. Also
 // the render queue's device commands (rqInit, rqSwapBuffers, rqReadPixels ...), as rq/es2/RQES2Misc.cpp's.
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,11 +14,14 @@
 
 #if !defined(GTASA_VULKAN_SPIRV_TABLE)
 #include <shaderc/shaderc.h>
+
+#include <thread>
 #endif
 
 #include "RQVK.h"
 #include "../../../../../platform/platform.h"
 #include "../../../../OSWrapper/OS_BASE/OS/OSSystem.h"
+#include "../../../../OSWrapper/OS_BASE/OS/OSThread.h"
 #include "../../../../glue/renderer_glue.h"
 
 unsigned vkFrameSerial = 1;
@@ -74,6 +78,32 @@ std::vector<VkSemaphore> presentSemaphores;
 bool swapStale;
 bool swapVsync;
 bool swapMailbox;
+// Frame Pacing (#5588): the device was opened with VK_KHR_present_id and VK_KHR_present_wait; each present's id (one
+// count for every swapchain, so it only grows), and the paced presents in a row whose wait timed out
+bool presentWait;
+PFN_vkWaitForPresentKHR waitForPresent;
+uint64_t presentId;
+unsigned presentWaitTimeouts;
+// Frame Pacing below the refresh (#5588): the instance has VK_KHR_get_surface_capabilities2 (to ask the surface), the
+// device was opened with VK_EXT_present_timing and its relative times, which the window's surface takes too, and the
+// latest present stage the surface reports, which the target times are for. A paced swap with a frame limit of the
+// refresh over a whole number then asks for its frame to be shown that many refreshes after the one before, and the
+// render thread holds the main thread's next frame back until it can just make its slot: it starts that long before
+// the slot that the slowest of the last frames (timedWork: from a frame's start to its present) still makes it, with
+// half a refresh to spare. Vulkan headers older than the extension (Ubuntu 24.04's 1.3.275) build without it: such a
+// build paces as #5637 does
+bool surfaceCapabilities2;
+bool presentTiming;
+bool swapTimed;  // the swapchain was made for timed presents
+bool presentsSeen;  // a paced present's wait has come back on this window
+#if defined(VK_EXT_present_timing)
+VkPresentStageFlagsEXT presentTimingStage;
+PFN_vkGetSwapchainTimingPropertiesEXT getSwapchainTiming;
+#endif
+uint64_t presentTimingDomain;
+unsigned long long timedStart;  // when the main thread was let go to start the frame now presented; 0 unknown
+unsigned long long timedWork[16];
+unsigned timedWorkIndex;
 VkCommandPool commandPool;
 Frame frames[FRAMES];
 unsigned frameIndex;
@@ -94,6 +124,16 @@ VkPipeline presentFxaaPipeline;  // the swap's pass with the port's FXAA, made w
 bool presentFxaaFailed;
 VKImage gammaImage;
 unsigned gammaSeen = ~0u;
+// Smooth Gradients (#5614, ../../../../glue/smooth_glsl.h): the device has R16G16B16A16_UNORM targets (and the counts
+// of samples their back buffer can have), the swap's pass with the ramp read at 16 bits and the dither (without and
+// with FXAA, made when first wanted) and its table, and what the swap does now: smooth, and 16-bit targets
+bool highPrecisionSupported;
+VkSampleCountFlags highPrecisionSampleCounts = VK_SAMPLE_COUNT_1_BIT;
+VkPipeline presentSmoothPipeline, presentSmoothFxaaPipeline;
+bool presentSmoothFailed, presentSmoothFxaaFailed;
+VKImage smoothImage;
+unsigned smoothSeen = ~0u;
+bool smooth, highPrecision;
 VkSampler nearestSampler, linearSampler;
 #if !defined(GTASA_VULKAN_SPIRV_TABLE)
 shaderc_compiler_t compiler;
@@ -256,16 +296,51 @@ VkSampler MakeSampler(VkFilter filter)
     return sampler;
 }
 
+// the count of samples the back buffer takes: PC's Antialiasing's, or with Smooth Gradients' 16-bit back buffer
+// (#5614) the largest it has that isn't more
+VkSampleCountFlagBits WantedSamples()
+{
+    unsigned samples = PortRendererSamples();
+    while (highPrecision && samples > 1 && !(highPrecisionSampleCounts & samples))
+        samples >>= 1;
+    return (VkSampleCountFlagBits)samples;
+}
+
+// Smooth Gradients (#5614): the row's state as the swap takes it (as the device opens, then at each present): its
+// pass, and the 16-bit targets where the device has them, the render targets' images made again when that changes
+// (the back buffer by MakeBackBuffer, after)
+void TakeSmoothGradients()
+{
+    bool wanted = PortRendererSmoothGradients();
+    bool wantedHigh = wanted && highPrecisionSupported;
+    if (wanted != smooth && trace)
+    {
+        if (!wanted)
+            fprintf(stderr, "renderer: smooth gradients off: 8-bit targets, no dither\n");
+        else if (wantedHigh)
+            fprintf(stderr, "renderer: smooth gradients on: 16-bit targets (R16G16B16A16_UNORM), the swap dithered\n");
+        else
+            fprintf(stderr, "renderer: smooth gradients on: dither only, no 16-bit targets\n");
+    }
+    smooth = wanted;
+    if (wantedHigh != highPrecision)
+    {
+        highPrecision = wantedHigh;
+        TargetsSetFormat(ColourFormat());
+    }
+}
+
 // the back buffer at the game's video mode: colour (sampled by the swap's pass, copied from by the camera's raster
 // copy and read back) and depth with stencil (PC's D24S8), with the samples PC's Antialiasing chose (the colour drawn
 // in backMultisampled then, backColor its resolve)
 void MakeBackBuffer()
 {
     unsigned width = OS_ScreenGetWidth(), height = OS_ScreenGetHeight();
-    VkSampleCountFlagBits samples = (VkSampleCountFlagBits)PortRendererSamples();
+    VkSampleCountFlagBits samples = WantedSamples();
     if (backColor.image)
     {
-        if (backColor.width == width && backColor.height == height && backSamples == samples)
+        if (backColor.width == width && backColor.height == height && backSamples == samples &&
+            backColor.format == ColourFormat())
             return;
         EndRendering();
         DestroyImage(backColor);
@@ -275,14 +350,14 @@ void MakeBackBuffer()
     }
     backSamples = samples;
     backUnresolved = false;
-    CreateImage(backColor, width, height, 1, VK_FORMAT_R8G8B8A8_UNORM,
+    CreateImage(backColor, width, height, 1, ColourFormat(),
                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                     VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                 VK_IMAGE_ASPECT_COLOR_BIT);
     CreateImage(backDepth, width, height, 1, depthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
                 VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT, NULL, samples);
     if (samples > VK_SAMPLE_COUNT_1_BIT)
-        CreateImage(backMultisampled, width, height, 1, VK_FORMAT_R8G8B8A8_UNORM,
+        CreateImage(backMultisampled, width, height, 1, ColourFormat(),
                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                         VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                     VK_IMAGE_ASPECT_COLOR_BIT, NULL, samples);
@@ -304,12 +379,48 @@ void MakeBackBuffer()
             VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT |
                 VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
     if (trace)
-        fprintf(stderr, "renderer: back buffer %ux%u, %u sample%s\n", width, height, (unsigned)samples,
-                samples > VK_SAMPLE_COUNT_1_BIT ? "s" : "");
+        fprintf(stderr, "renderer: back buffer %ux%u, %u sample%s%s\n", width, height, (unsigned)samples,
+                samples > VK_SAMPLE_COUNT_1_BIT ? "s" : "", highPrecision ? ", R16G16B16A16 (smooth gradients)" : "");
 }
 
 // the sample counts the back buffer's colour and depth can both have, for the menu (render_null.cpp's
 // RwD3D9EngineGetMaxMultiSamplingLevels)
+// the counts a colour format and the depth's can both have as the back buffer (FindSampleCounts')
+VkSampleCountFlags ColourSampleCounts(VkFormat format)
+{
+    VkSampleCountFlags counts = properties.limits.framebufferColorSampleCounts &
+                                properties.limits.framebufferDepthSampleCounts &
+                                properties.limits.framebufferStencilSampleCounts;
+    VkImageFormatProperties formatProperties;
+    if (vkGetPhysicalDeviceImageFormatProperties(physicalDevice, format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
+                                                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                                     VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                                                 0, &formatProperties) == VK_SUCCESS)
+        counts &= formatProperties.sampleCounts;
+    if (vkGetPhysicalDeviceImageFormatProperties(physicalDevice, depthFormat, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
+                                                 VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0,
+                                                 &formatProperties) == VK_SUCCESS)
+        counts &= formatProperties.sampleCounts;
+    return counts;
+}
+
+// Smooth Gradients (#5614): whether the device draws to, blends into, samples (filtered), blits and copies
+// R16G16B16A16_UNORM images, as the back buffer and the render targets are with it; else its dither alone
+void FindHighPrecision()
+{
+    VkFormatProperties formatProperties;
+    vkGetPhysicalDeviceFormatProperties(physicalDevice, VK_FORMAT_R16G16B16A16_UNORM, &formatProperties);
+    const VkFormatFeatureFlags needed =
+        VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
+        VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
+        VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+    highPrecisionSupported = (formatProperties.optimalTilingFeatures & needed) == needed;
+    highPrecisionSampleCounts = highPrecisionSupported ? ColourSampleCounts(VK_FORMAT_R16G16B16A16_UNORM) | 1 : 1;
+    PortRendererSetSmoothGradientsSupport(highPrecisionSupported,
+                                          "the device has no R16G16B16A16_UNORM targets that blend and filter");
+}
+
 void FindSampleCounts()
 {
     VkSampleCountFlags counts = properties.limits.framebufferColorSampleCounts &
@@ -360,8 +471,9 @@ bool MakeSwapchain()
         count = caps.maxImageCount;
     // The flip's rwRASTERFLIPWAITVSYNC waits for the refresh: FIFO (FIFO_RELAXED when it's there, as GL's adaptive
     // interval), or MAILBOX where it's there with PORT_RASTERFLIPMAILBOX (GTA_FIXES' frame limit above the refresh, or
-    // none: no tearing, and no wait for the refresh). Without vsync (PC's flip with its limiter off, without
-    // GTA_FIXES), IMMEDIATE, else MAILBOX, else FIFO (Vulkan's one mode every driver has)
+    // none: no tearing, and no wait for the refresh). Without vsync (Display Setup's Vertical Sync row off, #5486:
+    // PC's flip with its limiter off), IMMEDIATE, else MAILBOX (the least latency without it),
+    // else FIFO_RELAXED (a late frame isn't held for the next refresh), else FIFO (Vulkan's one mode every driver has)
     uint32_t numModes = 0;
     vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &numModes, NULL);
     std::vector<VkPresentModeKHR> modes(numModes);
@@ -382,6 +494,8 @@ bool MakeSwapchain()
         mode = VK_PRESENT_MODE_IMMEDIATE_KHR;
     else if (!swapVsync && mailbox)
         mode = VK_PRESENT_MODE_MAILBOX_KHR;
+    else if (!swapVsync && relaxed)
+        mode = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
     if (trace)
     {
         static const char *const names[] = {"IMMEDIATE", "MAILBOX", "FIFO", "FIFO_RELAXED"};
@@ -405,6 +519,17 @@ bool MakeSwapchain()
     info.presentMode = mode;
     info.clipped = VK_TRUE;
     info.oldSwapchain = swapchain;
+    // Frame Pacing below the refresh (#5588): a swapchain that waits for the refresh in a queue can take target times
+    bool timed = presentTiming && (mode == VK_PRESENT_MODE_FIFO_KHR || mode == VK_PRESENT_MODE_FIFO_RELAXED_KHR);
+    // once the window's presents have been seen on screen: Mesa 26.2's X11 swapchain made for target times divides
+    // by its display's RandR refresh as it's made, which Xvfb gives as 0 (SIGFPE in
+    // x11_update_present_timing_xrandr_estimate), and there no present wait ever comes back
+    timed = timed && presentsSeen;
+    swapTimed = false;
+#if defined(VK_EXT_present_timing)
+    if (timed)
+        info.flags |= VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT;
+#endif
     if (windowExtension)
         info.pNext = PortWindowVulkanSwapchainNext();
     VkSwapchainKHR newSwapchain;
@@ -414,6 +539,31 @@ bool MakeSwapchain()
         vkDestroySwapchainKHR(device, swapchain, NULL);
     swapchain = newSwapchain;
     swapExtent = extent;
+    // a new swapchain's presents are waited for again, after waits that didn't come back on the last one
+    presentWaitTimeouts = 0;
+    if (presentWait)
+        PortRendererSetPresentWait(true);
+    // and its timed presents start their count again, in its first time domain (relative times are only durations,
+    // but each target names one)
+    swapTimed = timed;
+    timedStart = 0;
+    memset(timedWork, 0, sizeof(timedWork));
+    presentTimingDomain = 0;
+#if defined(VK_EXT_present_timing)
+    if (timed)
+    {
+        PFN_vkGetSwapchainTimeDomainPropertiesEXT getDomains = (PFN_vkGetSwapchainTimeDomainPropertiesEXT)
+            vkGetDeviceProcAddr(device, "vkGetSwapchainTimeDomainPropertiesEXT");
+        VkTimeDomainKHR domain;
+        VkSwapchainTimeDomainPropertiesEXT domains = {VK_STRUCTURE_TYPE_SWAPCHAIN_TIME_DOMAIN_PROPERTIES_EXT};
+        domains.timeDomainCount = 1;
+        domains.pTimeDomains = &domain;
+        domains.pTimeDomainIds = &presentTimingDomain;
+        uint64_t counter;
+        if (getDomains)
+            getDomains(device, swapchain, &domains, &counter);
+    }
+#endif
     DestroySwapchainViews();
     vkGetSwapchainImagesKHR(device, swapchain, &count, NULL);
     swapImages.resize(count);
@@ -539,13 +689,43 @@ void UpdateGammaTable()
     Transition(gammaImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
-// an image's rectangle (RGBA8) read back into pixels, its first row first
+// Smooth Gradients' (#5614): the ramp's 16-bit table (PortRendererGetGammaRamp16's 256x2 RGBA8) into its texture when
+// it has changed, made the first time
+void UpdateSmoothTable()
+{
+    unsigned char texels[256 * 2 * 4];
+    unsigned version = PortRendererGetGammaRamp16(texels);
+    if (version == smoothSeen && smoothImage.image)
+        return;
+    smoothSeen = version;
+    if (!smoothImage.image)
+        CreateImage(smoothImage, 256, 2, 1, VK_FORMAT_R8G8B8A8_UNORM,
+                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+    VKSlice slice = Allocate(sizeof(texels), 4);
+    memcpy(slice.mapped, texels, sizeof(texels));
+    EndRendering();
+    Transition(smoothImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkBufferImageCopy copy = {};
+    copy.bufferOffset = slice.offset;
+    copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    copy.imageSubresource.layerCount = 1;
+    copy.imageExtent.width = 256;
+    copy.imageExtent.height = 2;
+    copy.imageExtent.depth = 1;
+    vkCmdCopyBufferToImage(Cmd(), slice.buffer, smoothImage.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    Transition(smoothImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+}
+
+// an image's rectangle read back into pixels as RGBA8, its first row first (Smooth Gradients' 16-bit images, #5614,
+// rounded to 8 bits)
 void ReadBack(VKImage &image, int x, int y, unsigned width, unsigned height, void *pixels)
 {
     if (!width || !height)
         return;
     VKBuffer buffer;
-    if (!CreateBuffer(buffer, (VkDeviceSize)width * height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, MEMORY_READBACK))
+    const bool wide = image.format == VK_FORMAT_R16G16B16A16_UNORM;
+    const unsigned bytes = wide ? 8 : 4;
+    if (!CreateBuffer(buffer, (VkDeviceSize)width * height * bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, MEMORY_READBACK))
         return;
     EndRendering();
     VkImageLayout layout = image.layout;
@@ -570,7 +750,15 @@ void ReadBack(VKImage &image, int x, int y, unsigned width, unsigned height, voi
     if (layout != VK_IMAGE_LAYOUT_GENERAL)
         Transition(image, layout);
     SubmitAndWait();
-    memcpy(pixels, buffer.mapped, (size_t)width * height * 4);
+    if (wide)
+    {
+        const uint16_t *from = (const uint16_t *)buffer.mapped;
+        unsigned char *to = (unsigned char *)pixels;
+        for (size_t i = 0; i < (size_t)width * height * 4; i++)
+            to[i] = (unsigned char)((from[i] * 255u + 32767u) / 65535u);
+    }
+    else
+        memcpy(pixels, buffer.mapped, (size_t)width * height * 4);
     FreeBufferNow(buffer);
 }
 
@@ -649,9 +837,28 @@ void Present()
     }
     if (statsEnabled)
         PrintStats();
+    WarmDrain();  // the warm-up thread's pipelines into the map, for the cache's save (RQVKState.cpp)
     CacheSave(frameNumber, false);
     frameNumber++;
     UpdateGammaTable();
+    // Smooth Gradients' pass (#5614): its pipeline for this pass, made the first time it's wanted, and its table; a
+    // pipeline that can't be made leaves the 8-bit pass
+    VkPipeline smoothPass = VK_NULL_HANDLE;
+    if (smooth)
+    {
+        VkPipeline &pipeline = fxaa ? presentSmoothFxaaPipeline : presentSmoothPipeline;
+        bool &failed = fxaa ? presentSmoothFxaaFailed : presentSmoothFailed;
+        if (!pipeline && !failed)
+        {
+            failed = !MakePresentPipeline(fxaa ? presentSmoothFxaaPixel : presentSmoothPixel,
+                                          fxaa ? "present-smooth-fxaa.frag" : "present-smooth.frag", pipeline);
+            if (failed)
+                fprintf(stderr, "renderer: Vulkan: the smooth gradients pass can't be made: the 8-bit pass\n");
+        }
+        smoothPass = pipeline;
+        if (smoothPass)
+            UpdateSmoothTable();
+    }
 
     if (swapVsync != PortRendererSwapVsync() || swapMailbox != PortRendererSwapMailbox())
     {
@@ -721,7 +928,8 @@ void Present()
         VkRect2D scissor = {{0, 0}, swapExtent};
         vkCmdSetViewport(cmd, 0, 1, &viewport);
         vkCmdSetScissor(cmd, 0, 1, &scissor);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, fxaa ? presentFxaaPipeline : presentPipeline);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          smoothPass ? smoothPass : fxaa ? presentFxaaPipeline : presentPipeline);
         VkDescriptorImageInfo images[2] = {};
         // FXAA's taps are bilinear
         images[0].sampler = !fxaa && (unsigned)width == backColor.width && (unsigned)height == backColor.height
@@ -730,7 +938,7 @@ void Present()
         images[0].imageView = backColor.view;
         images[0].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
         images[1].sampler = nearestSampler;
-        images[1].imageView = gammaImage.view;
+        images[1].imageView = smoothPass ? smoothImage.view : gammaImage.view;
         images[1].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         VkWriteDescriptorSet writes[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET},
                                           {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
@@ -801,6 +1009,11 @@ void Present()
     Check(vkQueueSubmit(queue, 1, &submit, frame.fence), "vkQueueSubmit");
     frame.submitted = true;
     recording = false;
+    bool seen = false;  // a paced swap's frame was on screen (Frame Pacing, below)
+    unsigned long long seenAt = 0;
+    unsigned slots = 0;  // a timed present's refreshes per frame for the limit, and the refresh (Frame Pacing, below)
+    uint64_t refresh = 0;
+    uint64_t timedTarget = 0;  // a timed present's target (Frame Pacing, below); 0 untimed
     if (present)
     {
         VkPresentInfoKHR info = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -809,6 +1022,55 @@ void Present()
         info.swapchainCount = 1;
         info.pSwapchains = &swapchain;
         info.pImageIndices = &imageIndex;
+        uint64_t id = ++presentId;
+        VkPresentIdKHR ids = {VK_STRUCTURE_TYPE_PRESENT_ID_KHR};
+        ids.swapchainCount = 1;
+        ids.pPresentIds = &id;
+        if (presentWait)
+            info.pNext = &ids;
+        // Frame Pacing below the refresh (#5588, VK_EXT_present_timing): a paced swap whose frame limit is the
+        // refresh over a whole number (30 at 60 Hz, 60 at 120) is shown that many refreshes after the frame before
+        // (NEAREST: on the refresh nearest that time), so its frames land evenly on the display's own clock rather
+        // than the CPU timer's: every 2nd refresh at 30 on 60 Hz, and on 59.94 Hz too (at 29.97 fps). Within 2% is
+        // near enough (a display's refresh is a little off 60 Hz, or not quite known: Xwayland's is RandR's). The
+        // refresh is the swapchain's (vkGetSwapchainTimingPropertiesEXT). A limit that isn't a whole number of
+        // refreshes (25 or 45 at 60 Hz) can't be even on the display; it's paced as before, with the timer keeping
+        // the limit, as is a swap with no refresh known or a variable one the driver reports (VRR)
+        int limit = PortRendererSwapLimit();
+#if defined(VK_EXT_present_timing)
+        VkPresentTimingInfoEXT timing = {VK_STRUCTURE_TYPE_PRESENT_TIMING_INFO_EXT};
+        VkPresentTimingsInfoEXT timings = {VK_STRUCTURE_TYPE_PRESENT_TIMINGS_INFO_EXT};
+        if (PortRendererSwapPaced() && swapTimed && limit > 0)
+        {
+            VkSwapchainTimingPropertiesEXT properties = {VK_STRUCTURE_TYPE_SWAPCHAIN_TIMING_PROPERTIES_EXT};
+            uint64_t counter;
+            if (getSwapchainTiming(device, swapchain, &properties, &counter) == VK_SUCCESS &&
+                properties.refreshInterval != UINT64_MAX)
+                refresh = properties.refreshDuration;
+            double ratio = refresh ? 1e9 / limit / (double)refresh : 0;
+            slots = (unsigned)floor(ratio + 0.5);
+            if (slots < 2 || fabs(ratio - slots) >= 0.02 * ratio)
+                slots = 0;
+        }
+        if (slots > 0)
+        {
+            timing.flags = VK_PRESENT_TIMING_INFO_PRESENT_AT_RELATIVE_TIME_BIT_EXT |
+                           VK_PRESENT_TIMING_INFO_PRESENT_AT_NEAREST_REFRESH_CYCLE_BIT_EXT;
+            timing.targetTime = timedTarget = slots * refresh;
+            timing.timeDomainId = presentTimingDomain;
+            timing.targetTimeDomainPresentStage = presentTimingStage;
+            timings.swapchainCount = 1;
+            timings.pTimingInfos = &timing;
+            ids.pNext = &timings;
+            if (timedStart)
+            {
+                timedWork[timedWorkIndex++ % 16] = RQ_Nanoseconds() - timedStart;
+                timedStart = 0;
+            }
+        }
+        else
+            timedStart = 0;
+#endif
         PortWaitNote("the present (vkQueuePresentKHR)");
         VkResult presented = vkQueuePresentKHR(queue, &info);
         PortWaitNote(NULL);
@@ -816,7 +1078,67 @@ void Present()
             swapStale = true;
         else
             Check(presented, "vkQueuePresentKHR");
+        // Frame Pacing (#5588): a paced swap (FIFO or FIFO_RELAXED, the setting on) waits here until this frame is on
+        // screen, so the main thread's next frame (PortRendererWaitForPresent) starts as it's shown, with no frames
+        // queued ahead of the display: PC's own flip waited for the refresh (D3DPRESENT_INTERVAL_ONE) with D3D9's
+        // queue of frames ahead of it. A wait gives up after 100 ms; three in a row (a window system that never says)
+        // turn the pacing off until the next swapchain. A wait that fails (Mesa's software path on Xvfb answers
+        // VK_ERROR_DEVICE_LOST, with the device itself fine) turns it off for good: the device's real faults are
+        // still the submits' and presents' to report
+        if (PortRendererSwapPaced() && presentWait && (presented == VK_SUCCESS || presented == VK_SUBOPTIMAL_KHR))
+        {
+            PortWaitNote("the frame on screen (vkWaitForPresentKHR)");
+            VkResult waited = waitForPresent(device, swapchain, id, 100000000ull);
+            PortWaitNote(NULL);
+            seen = waited == VK_SUCCESS || waited == VK_SUBOPTIMAL_KHR;
+            seenAt = RQ_Nanoseconds();
+            if (waited == VK_SUBOPTIMAL_KHR || waited == VK_ERROR_OUT_OF_DATE_KHR)
+                swapStale = true;
+            // the first frame seen on screen with a frame limit: the swapchain is made again, for target times
+            if (seen && !presentsSeen)
+            {
+                presentsSeen = true;
+                if (presentTiming && limit > 0)
+                    swapStale = true;
+            }
+            if (seen)
+                presentWaitTimeouts = 0;
+            else if (waited == VK_TIMEOUT && ++presentWaitTimeouts == 3)
+            {
+                PortRendererSetPresentWait(false);
+                fprintf(stderr, "renderer: Vulkan: no present wait came back in 100 ms, three in a row: frame pacing off "
+                                "until the next swapchain\n");
+            }
+            else if (waited != VK_TIMEOUT && waited != VK_ERROR_OUT_OF_DATE_KHR)
+            {
+                presentWait = false;
+                PortRendererSetPresentWait(false);
+                fprintf(stderr, "renderer: Vulkan: vkWaitForPresentKHR failed (%s, %d): frame pacing off\n",
+                        ResultName(waited), (int)waited);
+            }
+        }
     }
+    // every paced swap answers the main thread's wait, presented or not (a minimised window, a swapchain made again).
+    // A timed one's frame on screen lets the next frame start as late as it can and still make its slot (Frame Pacing
+    // below the refresh, above): the slot's time, less half a refresh and the slowest of the last 16 frames' work
+    bool timedShown = seen && timedTarget != 0;
+    if (timedShown)
+    {
+        unsigned long long work = 0;
+        for (unsigned i = 0; i < 16; i++)
+            work = std::max(work, timedWork[i]);
+        long long start = (long long)(seenAt + slots * refresh - refresh / 2 - work);
+        long long wait = start - (long long)RQ_Nanoseconds();
+        if (wait >= 1000000)
+        {
+            PortWaitNote("the next frame's slot (Frame Pacing)");
+            OS_ThreadSleep((int)(wait / 1000));
+            PortWaitNote(NULL);
+        }
+        timedStart = RQ_Nanoseconds();
+    }
+    if (PortRendererSwapPaced())
+        PortRendererPresentShown(seen, timedShown);
     if (shotBuffer.buffer)
     {
         // the window's image (its first row the top one, BGRA or RGBA) as the screenshot writer's RGBA, bottom row first
@@ -840,10 +1162,11 @@ void Present()
         FreeBufferNow(shotBuffer);
     }
     frameIndex = (frameIndex + 1) % FRAMES;
-    // a new video mode's back buffer, or antialiasing's count, from the next frame on (rwmbr_gl.cpp's SizeBackBuffer
-    // after its swap)
+    // a new video mode's back buffer, or antialiasing's count, or Smooth Gradients' targets (#5614), from the next
+    // frame on (rwmbr_gl.cpp's SizeBackBuffer after its swap)
+    TakeSmoothGradients();
     if (backColor.width != OS_ScreenGetWidth() || backColor.height != OS_ScreenGetHeight() ||
-        backSamples != (VkSampleCountFlagBits)PortRendererSamples())
+        backSamples != WantedSamples() || backColor.format != ColourFormat())
         MakeBackBuffer();
 }
 
@@ -1297,9 +1620,43 @@ VkShaderModule CompileGLSL(const std::string &source, bool vertex, const char *n
     return module;
 }
 
+// shaderc's first compile in a process takes 70 ms more than the others: glslang builds its built-in symbol tables
+// then, and keeps them while a compiler lives (the last one released frees them). The render queue's thread paid it at
+// the first shader that wasn't in the SPIR-V cache: in play, on a start whose shaders had all come from the cache so
+// far, an 80 ms frame (#4427, hitchA). The backend's compiler is made as the device opens, and a thread of its own
+// compiles two small shaders with it (shaderc's compiles may run on several threads at once), which builds the tables
+// before the game needs a compile; one that comes sooner waits inside glslang for them, as it would have built them
+// itself. The thread is joined at the renderer's shutdown (never destroyed while it runs: an exit without the shutdown
+// leaves it be)
+std::thread *shaderWarmUp;
+
+void WarmShaderCompiler()
+{
+    if (!compiler)
+        compiler = shaderc_compiler_initialize();
+    if (!compiler)
+        return;
+    shaderWarmUp = new std::thread([] {
+        static const char *const sources[2] = {
+            "#version 450\nlayout(location = 0) in vec4 Position;\nvoid main() { gl_Position = Position; }\n",
+            "#version 450\nlayout(location = 0) out vec4 Color;\nlayout(binding = 1) uniform sampler2D Diffuse;\n"
+            "void main() { Color = texture(Diffuse, vec2(0.5)); }\n"};
+        for (int i = 0; i < 2; i++)
+        {
+            shaderc_compile_options_t options = shaderc_compile_options_initialize();
+            shaderc_compile_options_set_target_env(options, shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
+            shaderc_result_release(shaderc_compile_into_spv(compiler, sources[i], strlen(sources[i]),
+                                                            i ? shaderc_fragment_shader : shaderc_vertex_shader,
+                                                            "warm-up", "main", options));
+            shaderc_compile_options_release(options);
+        }
+    });
+}
+
 #endif
 
 VKImage *BackColor() { return &backColor; }
+VkFormat ColourFormat() { return highPrecision ? VK_FORMAT_R16G16B16A16_UNORM : VK_FORMAT_R8G8B8A8_UNORM; }
 VKImage *BackDepth() { return &backDepth; }
 VkSampleCountFlagBits BackSamples() { return backSamples; }
 
@@ -1424,12 +1781,29 @@ bool Open()
         return Fail("the window has no Vulkan surface extensions (the window system's Vulkan support is missing)");
     std::vector<const char *> extensions(numExtensions);
     PortWindowVulkanInstanceExtensions(&numExtensions, Data(extensions));
+    // Frame Pacing below the refresh (#5588): VK_KHR_get_surface_capabilities2, where the loader has it, to ask the
+    // window's surface whether it takes VK_EXT_present_timing's target times
+    {
+        uint32_t count = 0;
+        vkEnumerateInstanceExtensionProperties(NULL, &count, NULL);
+        std::vector<VkExtensionProperties> available(count);
+        if (count)
+            vkEnumerateInstanceExtensionProperties(NULL, &count, Data(available));
+        bool listed = false, offered = false;  // the window's list has it already; the loader has it
+        for (size_t i = 0; i < extensions.size(); i++)
+            listed |= strcmp(extensions[i], VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME) == 0;
+        for (uint32_t i = 0; i < count; i++)
+            offered |= strcmp(available[i].extensionName, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME) == 0;
+        if (offered && !listed)
+            extensions.push_back(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+        surfaceCapabilities2 = offered || listed;
+    }
     VkApplicationInfo application = {VK_STRUCTURE_TYPE_APPLICATION_INFO};
     application.pApplicationName = "gta_sa";
     application.apiVersion = VK_API_VERSION_1_3;
     VkInstanceCreateInfo instanceInfo = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     instanceInfo.pApplicationInfo = &application;
-    instanceInfo.enabledExtensionCount = numExtensions;
+    instanceInfo.enabledExtensionCount = (uint32_t)extensions.size();
     instanceInfo.ppEnabledExtensionNames = Data(extensions);
     VkResult result = vkCreateInstance(&instanceInfo, NULL, &instance);
     if (result != VK_SUCCESS)
@@ -1547,19 +1921,89 @@ bool Open()
     // the Windows exe's precompiled SPIR-V (tools/vkspirv.py, glslc --target-env=vulkan1.3) turns GLSL's discard into
     // OpDemoteToHelperInvocation, which needs this feature on; every Vulkan 1.3 device has it (#4719)
     features13.shaderDemoteToHelperInvocation = VK_TRUE;
-    const char *deviceExtensions[3] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME};
+    const char *deviceExtensions[8] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME};
+    unsigned numDeviceExtensions = 2;
     // the window's own, when the device has it (the Windows exe's VK_EXT_full_screen_exclusive, #4766)
     const char *windowExtensionName = PortWindowVulkanDeviceExtension();
     windowExtension = windowExtensionName && HasDeviceExtension(physicalDevice, windowExtensionName);
     if (windowExtension)
-        deviceExtensions[2] = windowExtensionName;
+        deviceExtensions[numDeviceExtensions++] = windowExtensionName;
     if (trace && windowExtensionName)
         fprintf(stderr, "renderer: Vulkan %s %s\n", windowExtensionName, windowExtension ? "enabled" : "not there");
+    // Frame Pacing (#5588): VK_KHR_present_id and VK_KHR_present_wait, when the device has both with their features
+    // (RADV, NVIDIA's and others; not lavapipe), for each present's wait until it's on screen. Without them the
+    // setting does nothing and presents are as before
+    VkPhysicalDevicePresentIdFeaturesKHR presentIdFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR};
+    VkPhysicalDevicePresentWaitFeaturesKHR presentWaitFeatures = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR};
+    presentWait = false;
+    if (HasDeviceExtension(physicalDevice, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
+        HasDeviceExtension(physicalDevice, VK_KHR_PRESENT_WAIT_EXTENSION_NAME))
+    {
+        presentWaitFeatures.pNext = &presentIdFeatures;
+        VkPhysicalDeviceFeatures2 supported = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        supported.pNext = &presentWaitFeatures;
+        vkGetPhysicalDeviceFeatures2(physicalDevice, &supported);
+        presentWait = presentIdFeatures.presentId && presentWaitFeatures.presentWait;
+    }
+    if (presentWait)
+    {
+        deviceExtensions[numDeviceExtensions++] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
+        deviceExtensions[numDeviceExtensions++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
+        presentIdFeatures.pNext = &features13;
+    }
+    if (trace)
+        fprintf(stderr, "renderer: Vulkan VK_KHR_present_wait (frame pacing) %s\n", presentWait ? "enabled" : "not there");
+    // Frame Pacing below the refresh (#5588): VK_EXT_present_timing (with the extensions it needs), with present_wait,
+    // where the device has it with relative target times and the window's surface takes them, for presents scheduled
+    // on the refresh. Its stage is the latest the surface reports (Xwayland's: the request taken off the queue)
+    presentTiming = false;
+#if defined(VK_EXT_present_timing)
+    VkPhysicalDevicePresentTimingFeaturesEXT presentTimingFeatures = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT};
+    if (presentWait && surfaceCapabilities2 &&
+        HasDeviceExtension(physicalDevice, VK_EXT_PRESENT_TIMING_EXTENSION_NAME) &&
+        HasDeviceExtension(physicalDevice, VK_KHR_PRESENT_ID_2_EXTENSION_NAME) &&
+        HasDeviceExtension(physicalDevice, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME))
+    {
+        VkPhysicalDeviceFeatures2 supported = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        supported.pNext = &presentTimingFeatures;
+        vkGetPhysicalDeviceFeatures2(physicalDevice, &supported);
+        VkPresentTimingSurfaceCapabilitiesEXT surfaceTiming = {
+            VK_STRUCTURE_TYPE_PRESENT_TIMING_SURFACE_CAPABILITIES_EXT};
+        VkSurfaceCapabilities2KHR capabilities = {VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR};
+        capabilities.pNext = &surfaceTiming;
+        VkPhysicalDeviceSurfaceInfo2KHR surfaceInfo = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SURFACE_INFO_2_KHR};
+        surfaceInfo.surface = surface;
+        if (vkGetPhysicalDeviceSurfaceCapabilities2KHR(physicalDevice, &surfaceInfo, &capabilities) != VK_SUCCESS)
+            surfaceTiming.presentTimingSupported = VK_FALSE;
+        presentTiming = presentTimingFeatures.presentTiming && presentTimingFeatures.presentAtRelativeTime &&
+                        surfaceTiming.presentTimingSupported && surfaceTiming.presentAtRelativeTimeSupported;
+        presentTimingStage = 0;
+        for (VkPresentStageFlagsEXT stage = VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_VISIBLE_BIT_EXT;
+             stage && !presentTimingStage; stage >>= 1)
+            presentTimingStage = surfaceTiming.presentStageQueries & stage;
+    }
+    if (presentTiming)
+    {
+        deviceExtensions[numDeviceExtensions++] = VK_EXT_PRESENT_TIMING_EXTENSION_NAME;
+        deviceExtensions[numDeviceExtensions++] = VK_KHR_PRESENT_ID_2_EXTENSION_NAME;
+        deviceExtensions[numDeviceExtensions++] = VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME;
+        presentTimingFeatures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT};
+        presentTimingFeatures.presentTiming = VK_TRUE;
+        presentTimingFeatures.presentAtRelativeTime = VK_TRUE;
+        presentTimingFeatures.pNext = &features13;
+        presentIdFeatures.pNext = &presentTimingFeatures;
+    }
+#endif
+    if (trace && presentWait)
+        fprintf(stderr, "renderer: Vulkan VK_EXT_present_timing (frame pacing below the refresh) %s\n",
+                presentTiming ? "enabled" : "not there");
     VkDeviceCreateInfo deviceInfo = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
-    deviceInfo.pNext = &features13;
+    deviceInfo.pNext = presentWait ? (void *)&presentWaitFeatures : (void *)&features13;
     deviceInfo.queueCreateInfoCount = 1;
     deviceInfo.pQueueCreateInfos = &queueInfo;
-    deviceInfo.enabledExtensionCount = windowExtension ? 3 : 2;
+    deviceInfo.enabledExtensionCount = numDeviceExtensions;
     deviceInfo.ppEnabledExtensionNames = deviceExtensions;
     deviceInfo.pEnabledFeatures = &enabled;
     result = vkCreateDevice(physicalDevice, &deviceInfo, NULL, &device);
@@ -1572,6 +2016,10 @@ bool Open()
     vkGetDeviceQueue(device, queueFamily, 0, &queue);
     MemoryInit();
     CacheInit();
+#if !defined(GTASA_VULKAN_SPIRV_TABLE)
+    if (!shaderWarmUp)
+        WarmShaderCompiler();
+#endif
     // vertices and indices written in place where the device's memory is the host's (an integrated GPU, lavapipe),
     // else copied into device-local buffers
     sharedBuffers = (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ||
@@ -1581,6 +2029,16 @@ bool Open()
     if (const char *staging = getenv("GTASA_PORT_VULKAN_STAGING"))
         sharedBuffers = atoi(staging) == 0;
     cmdPushDescriptorSet = (PFN_vkCmdPushDescriptorSetKHR)vkGetDeviceProcAddr(device, "vkCmdPushDescriptorSetKHR");
+    if (presentWait)
+        waitForPresent = (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(device, "vkWaitForPresentKHR");
+    presentWait = presentWait && waitForPresent;
+    PortRendererSetPresentWait(presentWait);
+#if defined(VK_EXT_present_timing)
+    if (presentTiming)
+        getSwapchainTiming =
+            (PFN_vkGetSwapchainTimingPropertiesEXT)vkGetDeviceProcAddr(device, "vkGetSwapchainTimingPropertiesEXT");
+    presentTiming = presentTiming && presentWait && getSwapchainTiming;
+#endif
     fprintf(stderr, "renderer: Vulkan %u.%u.%u, %s\n", VK_API_VERSION_MAJOR(properties.apiVersion),
             VK_API_VERSION_MINOR(properties.apiVersion), VK_API_VERSION_PATCH(properties.apiVersion),
             properties.deviceName);
@@ -1683,6 +2141,8 @@ bool Open()
     CreateImage(gammaImage, 256, 1, 1, VK_FORMAT_R8G8B8A8_UNORM,
                 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     FindSampleCounts();
+    FindHighPrecision();
+    TakeSmoothGradients();
     MakeBackBuffer();
     TexturesInit();
     SubmitAndWait();
@@ -1728,7 +2188,16 @@ void RQ_Command_rqInit(char *&qData)
 void RQ_Command_rqShutdown(char *&qData)
 {
     vkDeviceWaitIdle(vk::device);
+    vk::WarmStop();  // before the save: the thread's pipelines are in the cache too
     vk::CacheSave(0, true);
+#if !defined(GTASA_VULKAN_SPIRV_TABLE)
+    if (vk::shaderWarmUp)
+    {
+        vk::shaderWarmUp->join();
+        delete vk::shaderWarmUp;
+        vk::shaderWarmUp = NULL;
+    }
+#endif
 }
 
 const char *RQGetVendor() { return "Vulkan"; }

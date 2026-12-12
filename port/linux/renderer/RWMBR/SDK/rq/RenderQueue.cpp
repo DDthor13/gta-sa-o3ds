@@ -209,7 +209,7 @@ unsigned int GraphicsThread(void *data)
 {
     OS_ThreadMakeCurrent();
     OS_ThreadSetValue(renderQueue);
-    while (!KillGraphicsThread)
+    while (!__atomic_load_n(&KillGraphicsThread, __ATOMIC_SEQ_CST))
     {
         if (IsAndroidPaused)
         {
@@ -219,19 +219,19 @@ unsigned int GraphicsThread(void *data)
             OS_ThreadMakeCurrent();
         }
         bool processed = renderQueue->Process();
-        if (renderQueue->flushQueue)
+        if (__atomic_load_n(&renderQueue->flushQueue, __ATOMIC_SEQ_CST))
         {
             renderQueue->Process();
             RQIndexBuffer::SetSafe();
             RQVertexBuffer::SetSafe();
             renderQueue->Reset();
-            renderQueue->flushQueue = false;
+            __atomic_store_n(&renderQueue->flushQueue, false, __ATOMIC_SEQ_CST);
             OS_SemaphorePost(GraphicsFlushSemaphore);
         }
-        if (renderQueue->finishQueue)
+        if (__atomic_load_n(&renderQueue->finishQueue, __ATOMIC_SEQ_CST))
         {
             renderQueue->Process();
-            renderQueue->finishQueue = false;
+            __atomic_store_n(&renderQueue->finishQueue, false, __ATOMIC_SEQ_CST);
             OS_SemaphorePost(GraphicsFinishSemaphore);
         }
         if (!processed)

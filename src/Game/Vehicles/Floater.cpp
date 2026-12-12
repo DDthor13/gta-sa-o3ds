@@ -556,7 +556,7 @@ void cBuoyancy::AddSplashParticles(CPhysical *pPhysical, CVector pos1, CVector p
         // A fix of PC's own frame-rate dependence (#4956): PC adds these splashes (two a metre of the waterline, at
         // least one) every frame something moves through the water, so many a 25 fps frame here, shared out by the
         // game clock; and the wading wake below, one a frame in PC, as many a second as at 25 fps
-        numParticles = FxParticlesThisFrame(numParticles, pPhysical);
+        numParticles = FxParticlesThisFrame(numParticles, pPhysical->RandomSeed);
 
         CVector vel;
         const float constA = 120.0f;
@@ -608,7 +608,8 @@ void cBuoyancy::AddSplashParticles(CPhysical *pPhysical, CVector pos1, CVector p
                     pos.z += 0.5f;
                 }
 
-                for (int32 wakes = FxParticlesThisFrame(WADE_WAKES_PER_FRAME, pPhysical); wakes > 0; wakes--)
+                for (int32 wakes = FxParticlesThisFrame(WADE_WAKES_PER_FRAME, pPhysical->RandomSeed); wakes > 0;
+                     wakes--)
                 g_fx.m_fxSysWake->AddParticle(&pos, &velWake, 0.0f, &fxMultsWake, angle, FX_LIGHT_MULT_FULL,
                                               FX_LIGHT_MULT_LIMIT, false);
 

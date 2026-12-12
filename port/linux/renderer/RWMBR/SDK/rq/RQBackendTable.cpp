@@ -1,5 +1,5 @@
-// PC: compiled into each render queue backend's set (RQBackend.h, #4685), whose prefix it then takes: the set's own
-// functions into the table, which RQBackend.cpp asks for by the prefixed name (<prefix>RQBackendFill)
+// PC: compiled into each render queue backend's set (RQBackend.h, #4685), with its prefix (RQBackendNames.h): the
+// set's own functions into the table, which RQBackend.cpp asks for by the prefixed name (<prefix>RQBackendFill)
 #include "RQBackend.h"
 
 #ifndef RQ_BACKEND_DESCRIPTION

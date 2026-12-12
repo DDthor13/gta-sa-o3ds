@@ -112,11 +112,12 @@ extern Fx_c g_fx;
 // the frame-rate fixes' reference (Timer.h): a frame of FX_FRAME_MS of the game clock, FX_FRAME_TIME_STEP of time
 // step. FxParticlesThisFrame gives this frame's share of such a count, FxParticlesThisFrameAlong of PC's so many a
 // metre of a frame's travel, at least one a frame, and FxFrameCounter the frame counter at 25 fps, for the emitters'
-// tests of one frame in two or four (fx.cpp)
+// tests of one frame in two or four (fx.cpp). ownerKey spreads the emitters' frames: a number of the owner's that stays
+// the same while it lives (an entity's RandomSeed, an explosion's or a particle's slot), never its address
 #define FX_FRAME_MS 40
 #define FX_FRAME_TIME_STEP 2.0f
-int32 FxParticlesThisFrame(int32 countPerFrame, const void *pOwner);
+int32 FxParticlesThisFrame(int32 countPerFrame, uint32 ownerKey);
 uint32 FxFrameCounter();
-int32 FxParticlesThisFrameAlong(float particlesPerMeter, const CVector &moveSpeed, const void *pOwner);
+int32 FxParticlesThisFrameAlong(float particlesPerMeter, const CVector &moveSpeed, uint32 ownerKey);
 // the frame counter the emitters' tests of one frame in two, four or eight go by: PC's, or with the fixes FxFrameCounter
 #define FX_FRAME_COUNTER FxFrameCounter()

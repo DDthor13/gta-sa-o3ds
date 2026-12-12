@@ -1453,7 +1453,7 @@ void CStats::LoadStatUpdateConditions()
     {
         if (*pLine != '#' && *pLine != '\0')
         {
-            sscanf(pLine, "%d %s %s %f %s", &num, name, cond, &value, textid);
+            sscanf(pLine, "%d %79s %8s %f %7s", &num, name, cond, &value, textid);
 
             StatMessage[c].stat_num = num;
             StatMessage[c].processed = false;
@@ -1490,7 +1490,7 @@ void CStats::LoadActionReactionStats()
     {
         if (*pLine == '#' || *pLine == '\0')
             continue;
-        sscanf(pLine, "%d %s %f", &num, name, &value);
+        sscanf(pLine, "%d %79s %f", &num, name, &value);
         StatReactionValue[num] = value;
     }
     CFileMgr::CloseFile(fid);

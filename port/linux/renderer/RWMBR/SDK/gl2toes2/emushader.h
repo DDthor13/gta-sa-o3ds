@@ -38,5 +38,6 @@ public:
     friend void InitializeShaderCloset();
     friend GLuint *emu_ShaderListGetList(GLuint *outCount);
     friend void emu_ShaderListCompile(GLuint *buffer, GLuint count);
+    friend void emu_ShaderListPrebuild();
     friend void emu_ShutdownShaders();
 };

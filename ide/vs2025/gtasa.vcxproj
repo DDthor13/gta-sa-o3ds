@@ -30,6 +30,7 @@
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <ImportGroup Label="ExtensionSettings">
+    <Import Project="$(VCTargetsPath)\BuildCustomizations\masm.props" />
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Normal|Win32'">
@@ -53,7 +54,7 @@
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Normal|Win32'">
     <ClCompile>
       <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\..\..\src;$(MSBuildProjectDirectory)\..\..\src\RenderWare\include;$(MSBuildProjectDirectory)\..\..\thirdparty\libogg-1.3.6\include;$(MSBuildProjectDirectory)\..\..\thirdparty\libvorbis-1.3.7\include;$(MSBuildProjectDirectory)\..\..\thirdparty\prepared\jpeg-6b;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>WIN32;_WINDOWS;GTASA_PORT_AUDIO_OPENAL;GTASA_PORT_USERTRACKS_FFMPEG;_CRT_SECURE_NO_WARNINGS;_CRT_NONSTDC_NO_WARNINGS;_WINSOCK_DEPRECATED_NO_WARNINGS;GTASA_PORT_IJG_JPEGLIB;XMD_H;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;GTASA_PORT_AUDIO_OPENAL;GTASA_PORT_USERTRACKS_FFMPEG;_CRT_SECURE_NO_WARNINGS;_CRT_NONSTDC_NO_WARNINGS;_WINSOCK_DEPRECATED_NO_WARNINGS;GTASA_PORT_IJG_JPEGLIB;XMD_H;GTASA_RENDER_SETS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <Optimization>MaxSpeed</Optimization>
       <WarningLevel>Level1</WarningLevel>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
@@ -62,22 +63,28 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <ConformanceMode>false</ConformanceMode>
       <SDLCheck>false</SDLCheck>
+      <!-- no /Zc:inline, as tools/windows.py: RenderWare's __inline functions that other units call (D3D9lights.c's
+           _rwD3D9LightDirectionalEnable) keep their external definitions -->
+      <RemoveUnreferencedCodeData>false</RemoveUnreferencedCodeData>
       <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\src\Game\precompiled.h</ForcedIncludeFiles>
       <AdditionalOptions>/J %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>d3d9.lib;dinput8.lib;ddraw.lib;dxguid.lib;strmiids.lib;winmm.lib;ws2_32.lib;d3dx9.lib;OpenAL32.lib;avformat.lib;avcodec.lib;avutil.lib;swresample.lib;%(AdditionalDependencies)</AdditionalDependencies>
-      <AdditionalLibraryDirectories>$(MSBuildProjectDirectory)\..\..\build\windows-libs\d3dx\lib\x86;$(MSBuildProjectDirectory)\..\..\build\windows-libs\openal-soft\lib\x86;$(MSBuildProjectDirectory)\..\..\build\windows-libs\ffmpeg-x86\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <DelayLoadDLLs>d3d9.dll;dinput8.dll;ddraw.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
+      <AdditionalDependencies>d3d9.lib;dinput8.lib;ddraw.lib;dxguid.lib;strmiids.lib;winmm.lib;ws2_32.lib;d3dx9.lib;OpenAL32.lib;avformat.lib;avcodec.lib;avutil.lib;swresample.lib;SDL2.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(MSBuildProjectDirectory)\..\..\build\windows-libs\d3dx\lib\x86;$(MSBuildProjectDirectory)\..\..\build\windows-libs\openal-soft\lib\x86;$(MSBuildProjectDirectory)\..\..\build\windows-libs\ffmpeg-x86\lib;$(MSBuildProjectDirectory)\..\..\build\windows-libs\sdl2\lib\x86;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <DelayLoadDLLs>d3d9.dll;dinput8.dll;ddraw.dll;SDL2.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
       <ImageHasSafeExceptionHandlers>false</ImageHasSafeExceptionHandlers>
     </Link>
+    <Manifest>
+      <AdditionalManifestFiles>$(MSBuildProjectDirectory)\..\..\src\Game\win\gta_sa.manifest;%(AdditionalManifestFiles)</AdditionalManifestFiles>
+    </Manifest>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Normal|x64'">
     <ClCompile>
       <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\..\..\src;$(MSBuildProjectDirectory)\..\..\src\RenderWare\include;$(MSBuildProjectDirectory)\..\..\thirdparty\libogg-1.3.6\include;$(MSBuildProjectDirectory)\..\..\thirdparty\libvorbis-1.3.7\include;$(MSBuildProjectDirectory)\..\..\thirdparty\prepared\jpeg-6b;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>_WINDOWS;GTASA_PORT_AUDIO_OPENAL;GTASA_PORT_USERTRACKS_FFMPEG;_CRT_SECURE_NO_WARNINGS;_CRT_NONSTDC_NO_WARNINGS;_WINSOCK_DEPRECATED_NO_WARNINGS;GTASA_PORT_IJG_JPEGLIB;XMD_H;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>_WINDOWS;GTASA_PORT_AUDIO_OPENAL;GTASA_PORT_USERTRACKS_FFMPEG;_CRT_SECURE_NO_WARNINGS;_CRT_NONSTDC_NO_WARNINGS;_WINSOCK_DEPRECATED_NO_WARNINGS;GTASA_PORT_IJG_JPEGLIB;XMD_H;GTASA_RENDER_SETS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <Optimization>MaxSpeed</Optimization>
       <WarningLevel>Level1</WarningLevel>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
@@ -86,16 +93,22 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <ConformanceMode>false</ConformanceMode>
       <SDLCheck>false</SDLCheck>
+      <!-- no /Zc:inline, as tools/windows.py: RenderWare's __inline functions that other units call (D3D9lights.c's
+           _rwD3D9LightDirectionalEnable) keep their external definitions -->
+      <RemoveUnreferencedCodeData>false</RemoveUnreferencedCodeData>
       <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\src\Game\precompiled.h</ForcedIncludeFiles>
       <AdditionalOptions>/J %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>d3d9.lib;dinput8.lib;dxguid.lib;strmiids.lib;winmm.lib;ws2_32.lib;d3dx9.lib;OpenAL32.lib;avformat.lib;avcodec.lib;avutil.lib;swresample.lib;%(AdditionalDependencies)</AdditionalDependencies>
-      <AdditionalLibraryDirectories>$(MSBuildProjectDirectory)\..\..\build\windows-libs\d3dx\lib\x64;$(MSBuildProjectDirectory)\..\..\build\windows-libs\openal-soft\lib\x64;$(MSBuildProjectDirectory)\..\..\build\windows-libs\ffmpeg-x64\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <DelayLoadDLLs>d3d9.dll;dinput8.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
+      <AdditionalDependencies>d3d9.lib;dinput8.lib;dxguid.lib;strmiids.lib;winmm.lib;ws2_32.lib;d3dx9.lib;OpenAL32.lib;avformat.lib;avcodec.lib;avutil.lib;swresample.lib;SDL2.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(MSBuildProjectDirectory)\..\..\build\windows-libs\d3dx\lib\x64;$(MSBuildProjectDirectory)\..\..\build\windows-libs\openal-soft\lib\x64;$(MSBuildProjectDirectory)\..\..\build\windows-libs\ffmpeg-x64\lib;$(MSBuildProjectDirectory)\..\..\build\windows-libs\sdl2\lib\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <DelayLoadDLLs>d3d9.dll;dinput8.dll;SDL2.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
     </Link>
+    <Manifest>
+      <AdditionalManifestFiles>$(MSBuildProjectDirectory)\..\..\src\Game\win\gta_sa.manifest;%(AdditionalManifestFiles)</AdditionalManifestFiles>
+    </Manifest>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\..\port\linux\audio\dsound_openal.cpp">
@@ -105,6 +118,17 @@
     <ClCompile Include="..\..\port\linux\audio\usertracks_ffmpeg.cpp">
       <AdditionalIncludeDirectories Condition="'$(Platform)'=='Win32'">$(MSBuildProjectDirectory)\..\..\src\Game;$(MSBuildProjectDirectory)\..\..\build\windows-libs\ffmpeg-x86\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <AdditionalIncludeDirectories Condition="'$(Platform)'=='x64'">$(MSBuildProjectDirectory)\..\..\src\Game;$(MSBuildProjectDirectory)\..\..\build\windows-libs\ffmpeg-x64\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <!-- the pads on SDL2's game controllers, as the ports' (#4427, pad1) -->
+    <ClCompile Include="..\..\port\linux\platform\pads_sdl2.cpp">
+      <ForcedIncludeFiles Condition="'$(Configuration)'=='Normal'"></ForcedIncludeFiles>
+      <AdditionalIncludeDirectories Condition="'$(Configuration)'=='Normal'">$(MSBuildProjectDirectory)\..\..\build\windows-libs\sdl2\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\platform\dinput_pads.cpp">
+      <ForcedIncludeFiles Condition="'$(Configuration)'=='Normal'"></ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\platform\discord_presence.cpp">
+      <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\..\..\src\Game;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <ClCompile Include="..\..\src\Game\Animation\AnimBlendAssocGroup.cpp" />
     <ClCompile Include="..\..\src\Game\Animation\AnimBlendAssociation.cpp" />
@@ -387,10 +411,22 @@
     <ClCompile Include="..\..\src\Game\Peds\Population.cpp" />
     <ClCompile Include="..\..\src\Game\Pipes\CarFXRenderer.cpp" />
     <ClCompile Include="..\..\src\Game\Pipes\CustomBuildingRenderer.cpp" />
-    <ClCompile Include="..\..\src\Game\Pipes\MBR\CustomBuildingDNPipeline.cpp" />
-    <ClCompile Include="..\..\src\Game\Pipes\MBR\CustomBuildingPipeline.cpp" />
-    <ClCompile Include="..\..\src\Game\Pipes\MBR\CustomCarEnvMapPipeline.cpp" />
-    <ClCompile Include="..\..\src\Game\Pipes\MBR\CustomPipelinesCommon.cpp" />
+    <ClCompile Include="..\..\src\Game\Pipes\MBR\CustomBuildingDNPipeline.cpp">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\..\src\Game\Pipes\MBR\CustomBuildingPipeline.cpp">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\..\src\Game\Pipes\MBR\CustomCarEnvMapPipeline.cpp">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\..\src\Game\Pipes\MBR\CustomPipelinesCommon.cpp">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
     <ClCompile Include="..\..\src\Game\Pipes\PC_GrassRenderer.cpp" />
     <ClCompile Include="..\..\src\Game\Pipes\PC_PlantsMgr.cpp" />
     <ClCompile Include="..\..\src\Game\Pipes\PC_PlantsMgr_overlay.cpp" />
@@ -408,6 +444,7 @@
     <ClCompile Include="..\..\src\Game\Renderer\Draw.cpp" />
     <ClCompile Include="..\..\src\Game\Renderer\fluff.cpp" />
     <ClCompile Include="..\..\src\Game\Renderer\font.cpp" />
+    <ClCompile Include="..\..\src\Game\Renderer\PadGlyphs.cpp" />
     <ClCompile Include="..\..\src\Game\Renderer\glass.cpp" />
     <ClCompile Include="..\..\src\Game\Renderer\gridref.cpp" />
     <ClCompile Include="..\..\src\Game\Renderer\lightning.cpp" />
@@ -436,10 +473,12 @@
     <ClCompile Include="..\..\src\Game\Renderer\zonecull.cpp" />
     <ClCompile Include="..\..\src\Game\RwStuff\ClumpLoad.cpp" />
     <ClCompile Include="..\..\src\Game\RwStuff\d3d9raster.c">
-      <ForcedIncludeFiles Condition="'$(Configuration)'=='Normal'"></ForcedIncludeFiles>
+      <ForcedIncludeFiles Condition="'$(Configuration)'=='Normal'">$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <ClCompile Include="..\..\src\Game\RwStuff\d3d9texdic.c">
-      <ForcedIncludeFiles Condition="'$(Configuration)'=='Normal'"></ForcedIncludeFiles>
+      <ForcedIncludeFiles Condition="'$(Configuration)'=='Normal'">$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <ClCompile Include="..\..\src\Game\RwStuff\handy.cpp" />
     <ClCompile Include="..\..\src\Game\RwStuff\lights.cpp" />
@@ -447,7 +486,10 @@
     <ClCompile Include="..\..\src\Game\RwStuff\NodeNamePlugin.cpp" />
     <ClCompile Include="..\..\src\Game\RwStuff\PipelinePlugin.cpp" />
     <ClCompile Include="..\..\src\Game\RwStuff\RwCam.cpp" />
-    <ClCompile Include="..\..\src\Game\RwStuff\TexturePool.cpp" />
+    <ClCompile Include="..\..\src\Game\RwStuff\TexturePool.cpp">
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;%(ForcedIncludeFiles)</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_RENDER_SET_PREFIX=d3d9_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
     <ClCompile Include="..\..\src\Game\RwStuff\TxdLoad.cpp" />
     <ClCompile Include="..\..\src\Game\RwStuff\TxdStore.cpp" />
     <ClCompile Include="..\..\src\Game\RwStuff\VisibilityPlugins.cpp" />
@@ -519,7 +561,9 @@
     <ClCompile Include="..\..\src\Game\Weapons\WeaponInfo.cpp" />
     <ClCompile Include="..\..\src\Game\win\event.cpp">
     </ClCompile>
+    <ClCompile Include="..\..\src\Game\win\crashreport.cpp" />
     <ClCompile Include="..\..\src\Game\win\osw.cpp" />
+    <ClCompile Include="..\..\src\Game\win\PadDevices.cpp" />
     <ClCompile Include="..\..\src\Game\win\protCheck.cpp" />
   </ItemGroup>
   <ItemGroup>
@@ -813,6 +857,7 @@
     <ClInclude Include="..\..\src\Game\Renderer\Draw.h" />
     <ClInclude Include="..\..\src\Game\Renderer\fluff.h" />
     <ClInclude Include="..\..\src\Game\Renderer\font.h" />
+    <ClInclude Include="..\..\src\Game\Renderer\PadGlyphs.h" />
     <ClInclude Include="..\..\src\Game\Renderer\glass.h" />
     <ClInclude Include="..\..\src\Game\Renderer\gridref.h" />
     <ClInclude Include="..\..\src\Game\Renderer\HierarchyIds.h" />
@@ -916,9 +961,11 @@
     <ClInclude Include="..\..\src\Game\Weapons\Weapon.h" />
     <ClInclude Include="..\..\src\Game\Weapons\WeaponEffects.h" />
     <ClInclude Include="..\..\src\Game\Weapons\WeaponInfo.h" />
+    <ClInclude Include="..\..\src\Game\win\crashreport.h" />
     <ClInclude Include="..\..\src\Game\win\event.h" />
     <ClInclude Include="..\..\src\Game\win\GameState.h" />
     <ClInclude Include="..\..\src\Game\win\osw.h" />
+    <ClInclude Include="..\..\port\linux\platform\pads.h" />
     <ClInclude Include="..\..\src\Game\win\protCheck.h" />
     <ClInclude Include="..\..\src\Game\win\win.h" />
   </ItemGroup>
@@ -929,6 +976,7 @@
     <CopyFileToFolders Include="..\..\build\windows-libs\ffmpeg-x86\bin\avcodec-60.dll" />
     <CopyFileToFolders Include="..\..\build\windows-libs\ffmpeg-x86\bin\avutil-58.dll" />
     <CopyFileToFolders Include="..\..\build\windows-libs\ffmpeg-x86\bin\swresample-4.dll" />
+    <CopyFileToFolders Include="..\..\build\windows-libs\sdl2\bin\x86\SDL2.dll" />
   </ItemGroup>
   <ItemGroup Condition="'$(Configuration)|$(Platform)'=='Normal|x64'">
     <CopyFileToFolders Include="..\..\build\windows-libs\d3dx\bin\x64\D3DX9_43.dll" />
@@ -937,6 +985,21 @@
     <CopyFileToFolders Include="..\..\build\windows-libs\ffmpeg-x64\bin\avcodec-62.dll" />
     <CopyFileToFolders Include="..\..\build\windows-libs\ffmpeg-x64\bin\avutil-60.dll" />
     <CopyFileToFolders Include="..\..\build\windows-libs\ffmpeg-x64\bin\swresample-6.dll" />
+    <CopyFileToFolders Include="..\..\build\windows-libs\sdl2\bin\x64\SDL2.dll" />
+  </ItemGroup>
+  <!-- the renderers (#4688): PC's D3D9 set (its units above, d3d9_), RWMBR's (rwmbr, rq_gles2, rq_vulkan: mbr_), and the
+       dispatcher of the names both define (port/windows/renderer, written by tools/windowsrender.py) -->
+  <ItemGroup>
+    <ClCompile Include="..\..\port\windows\renderer\render_sets.cpp">
+      <ForcedIncludeFiles></ForcedIncludeFiles>
+    </ClCompile>
+    <MASM Include="..\..\port\windows\renderer\render_sets_x86.asm">
+      <ExcludedFromBuild Condition="'$(Platform)'=='x64'">true</ExcludedFromBuild>
+      <UseSafeExceptionHandlers Condition="'$(Platform)'=='Win32'">true</UseSafeExceptionHandlers>
+    </MASM>
+    <MASM Include="..\..\port\windows\renderer\render_sets_x64.asm">
+      <ExcludedFromBuild Condition="'$(Platform)'=='Win32'">true</ExcludedFromBuild>
+    </MASM>
   </ItemGroup>
   <ItemGroup Condition="'$(Configuration)'=='Normal'">
     <ProjectReference Include="renderware.vcxproj">
@@ -957,10 +1020,22 @@
     <ProjectReference Include="libjpeg.vcxproj">
       <Project>{EA783AD6-D4F1-5636-8CF7-5270540A6600}</Project>
     </ProjectReference>
+    <ProjectReference Include="rwmbr.vcxproj">
+      <Project>{F400CA29-3CB9-5A46-9DB4-1A9BFE7AFBE6}</Project>
+    </ProjectReference>
+    <ProjectReference Include="rq_gles2.vcxproj">
+      <Project>{61DA4B01-758B-5AED-9926-416D48AAE7EB}</Project>
+    </ProjectReference>
+    <ProjectReference Include="rq_vulkan.vcxproj">
+      <Project>{4130C481-A4AE-56E4-940A-17C8D454302E}</Project>
+    </ProjectReference>
   </ItemGroup>
   <ItemGroup>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <!-- build/windows-libs/: downloaded, checked and unpacked by MSBuild before the first unit (no Python) -->
+  <Import Project="windows-libs.targets" />
   <ImportGroup Label="ExtensionTargets">
+    <Import Project="$(VCTargetsPath)\BuildCustomizations\masm.targets" />
   </ImportGroup>
 </Project>

@@ -504,7 +504,7 @@ bool CPickup::Update(CPlayerPed *pPlayerPed, CVehicle *pPlayerVehicle, Int32 Pla
                     // and a pickup taken then didn't come back, for 49.7 days. The clock's signed difference counts
                     // too; PC's own test still holds for a mine armed long before
                     if (CTimer::GetTimeInMilliseconds() > RegenerationTime ||
-                        (Int32)(CTimer::GetTimeInMilliseconds() - RegenerationTime) > 0)
+                        CTimer::HasPassed(RegenerationTime))
                         bMineExplodes = true;
 
                     CVehiclePool &VehiclePool = CPools::GetVehiclePool();
@@ -950,7 +950,7 @@ bool CPickup::Update(CPlayerPed *pPlayerPed, CVehicle *pPlayerVehicle, Int32 Pla
                 // is always fresh, so the clock's signed difference alone; 0 (CPickups::PassTime's) still counts as
                 // passed (#4427)
                 if ((Type == PICKUP_ONCE_TIMEOUT || Type == PICKUP_ONCE_TIMEOUT_SLOW || Type == PICKUP_MONEY) &&
-                    (RegenerationTime == 0 || (Int32)(CTimer::GetTimeInMilliseconds() - RegenerationTime) > 0))
+                    (RegenerationTime == 0 || CTimer::HasPassed(RegenerationTime)))
                     Remove();
             }
         }
@@ -958,7 +958,7 @@ bool CPickup::Update(CPlayerPed *pPlayerPed, CVehicle *pPlayerVehicle, Int32 Pla
     // PC: `now > RegenerationTime`: a pickup taken in the 30 s-6 min before the clock's wrap came back at once, and one
     // taken before it not for 49.7 days, nor any taken before a load that started the clock again from 1. The time is
     // set when it's taken, so the clock's signed difference alone; 0 (CPickups::PassTime's) still counts (#4427)
-    else if (RegenerationTime == 0 || (Int32)(CTimer::GetTimeInMilliseconds() - RegenerationTime) > 0)
+    else if (RegenerationTime == 0 || CTimer::HasPassed(RegenerationTime))
     {
         // Accepted as readable (maintainer, 2026-11-24; was FAKEMATCH #3091).
         // the brackets round the first `.x` order the calls and the GetCoorsX() stores as the original
@@ -1116,8 +1116,10 @@ void CPickups::DoPickUpEffects(CEntity *pEntity)
             {
                 Int32 Colour = CGeneral::GetRandomNumberInRange(100, 150);
                 float Size = (CMaths::Sin((CTimer::GetTimeInMilliseconds() & 8191) * (6.28f / 8192.0f)) + 1.7f) * 3.7f;
-                // original bug: the corona's ID is the address of the local pPickUp, not of the pickup
-                CCoronas::RegisterCorona((u_native)&pPickUp + PICKUP_CORONA_ID_OFFSET, NULL, Colour, Colour * 0.7f,
+                // the pickup's own address makes the corona's ID. PC (and Android) took the address of the local
+                // pPickUp, the same for every pickup (CEntity::PreRender calls this for each from one stack depth),
+                // so all the camera pickups shared one corona: only one glowed, at the last one drawn
+                CCoronas::RegisterCorona((u_native)pPickUp + PICKUP_CORONA_ID_OFFSET, NULL, Colour, Colour * 0.7f,
                                          Colour * 0.7f, 255, pEntity->GetPosition(), Size, 100.0f,
                                          CCoronas::CORONATYPE_HEADLIGHT, CCoronas::FLARETYPE_NONE,
                                          CCoronas::CORREFL_NONE, CCoronas::LOSCHECK_OFF, CCoronas::TRAIL_OFF, 0.0f,
@@ -1134,7 +1136,11 @@ void CPickups::DoPickUpEffects(CEntity *pEntity)
     if (((CObject *)pEntity)->m_nObjectFlags.bDoPreRenderButDontRender)
         return;
 
-    // PC leaves Index unset for the bribe, info, kill frenzy, property and save game pickups, where Android sets it to 0
+    // PC left Index unset for the bribe, info, kill frenzy, property and save game pickups; it is 0 for them now, as on
+    // Android. The stock game never reads it for them: Index is read only for a pickup's floating message (a price, out
+    // of stock or a revenue), and no stock script gives these models a pickup type that shows one. A script mod that
+    // does (CREATE_PICKUP with an info model and the out-of-stock shop type, say) made PC read aWeaponDisplay at a garbage
+    // index for the message's colour.
     if (pEntity->GetModelIndex() == MI_PICKUP_ADRENALINE)
     {
         Index = WEAPONTYPE_LAST_WEAPONTYPE;  // the first slot past the weapons
@@ -1145,9 +1151,11 @@ void CPickups::DoPickUpEffects(CEntity *pEntity)
     }
     else if (pEntity->GetModelIndex() == MI_PICKUP_BRIBE)
     {
+        Index = 0;
     }
     else if (pEntity->GetModelIndex() == MI_PICKUP_INFO || pEntity->GetModelIndex() == MI_PICKUP_KILLFRENZY)
     {
+        Index = 0;
     }
     else if (pEntity->GetModelIndex() == MI_PICKUP_HEALTH || pEntity->GetModelIndex() == MI_PICKUP_BONUS)
     {
@@ -1155,6 +1163,7 @@ void CPickups::DoPickUpEffects(CEntity *pEntity)
     }
     else if (pEntity->GetModelIndex() == MI_PICKUP_PROPERTY)
     {
+        Index = 0;
     }
     else if (pEntity->GetModelIndex() == MI_PICKUP_PROPERTY_FORSALE)
     {
@@ -1166,6 +1175,7 @@ void CPickups::DoPickUpEffects(CEntity *pEntity)
     }
     else if (pEntity->GetModelIndex() == MI_PICKUP_SAVEGAME)
     {
+        Index = 0;
     }
     else if (pEntity->GetModelIndex() == MI_PICKUP_CLOTHES)
     {

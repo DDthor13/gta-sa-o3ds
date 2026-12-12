@@ -492,7 +492,7 @@ void CTaskSimplePlayerOnFoot::ProcessPlayerWeapon(CPlayerPed *pPlayerPed)
                 if (TheCamera.Cams[TheCamera.ActiveCam].Mode == CCam::MODE_CAMERA &&
                     // PC: now > m_nTimer (#4427, wrapA): a reload time from before the game clock's wrap past
                     // 2^32 ms kept the camera from taking a photo for 49.7 days
-                    CTimer::HasPassed(pPlayerPed->GetWeapon()->m_nTimer))
+                    CTimer::HasPassedOrUnset(pPlayerPed->GetWeapon()->m_nTimer))
                 {
                     CVector offset(0.0f, 0.0f, PLAYER_CAMERA_SHOT_HEIGHT);
                     offset = pPlayerPed->GetMatrix() * offset;
@@ -2382,7 +2382,7 @@ void CTaskSimpleSwim::ProcessEffects(CPed *pPed)
             // A fix of PC's own frame-rate dependence (#4956): the swimming wake, one a frame in PC (25 a second at
             // 25 fps, 120 at 120), comes as often as at 25 fps; so do the crawl's stroke splashes below, made on every
             // frame a hand or foot is near the surface, and the bubbles' chance a frame
-            int32 strokeFrames = FxParticlesThisFrame(SWIM_WAKES_PER_FRAME, pPed);
+            int32 strokeFrames = FxParticlesThisFrame(SWIM_WAKES_PER_FRAME, pPed->RandomSeed);
             for (int32 wakes = strokeFrames; wakes > 0; wakes--)
             g_fx.m_fxSysWake->AddParticle(&ripplePos, &vel, 0.0f, &fxMults, angle, FX_LIGHT_MULT_FULL,
                                           FX_LIGHT_MULT_LIMIT, false);
@@ -2462,7 +2462,7 @@ void CTaskSimpleSwim::ProcessEffects(CPed *pPed)
                     pPed->GetPlayerData()->m_fBreath / CStats::GetFatAndMuscleModifier(STAT_MODIFIER_BREATH_UNDERWATER);
                 chance = (100.0f - fBreathRatio * 100.0f) / SWIM_PLAYER_BUBBLE_CHANCE_DIV;
             }
-            for (int32 tries = FxParticlesThisFrame(SWIM_WAKES_PER_FRAME, pPed); tries > 0; tries--)
+            for (int32 tries = FxParticlesThisFrame(SWIM_WAKES_PER_FRAME, pPed->RandomSeed); tries > 0; tries--)
             if (CGeneral::GetRandomNumberInRange(0, 100) < chance)
             {
                 RpHAnimHierarchy *pHierarchy = GetAnimHierarchyFromSkinClump((RpClump *)pPed->m_pRwObject);

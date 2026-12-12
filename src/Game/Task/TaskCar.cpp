@@ -3257,8 +3257,7 @@ bool CTaskSimpleCarDrive::ProcessPed(CPed *pPed)
     // A fix of PC's own frame-rate dependence (#4956, GTA_FIXES: the wiki's Fixes page). PC counts the 16384 in
     // frames, so a passenger remarked every 11 minutes at 25 fps and every 55 s at 300 fps. Here they're 40 ms of the
     // game clock (PC's 25 fps frame), tested on a frame that starts one, so at 25 fps the rate is PC's
-    if (CTimer::GetTimeInMilliseconds() / SPEECH_FRAME_MS !=
-            CTimer::GetPreviousTimeInMilliseconds() / SPEECH_FRAME_MS &&
+    if (CTimer::IsNewStep(SPEECH_FRAME_MS) &&
         (CTimer::GetTimeInMilliseconds() / SPEECH_FRAME_MS + pPed->RandomSeed) % CAR_DRIVE_PASSENGER_REMARK_FRAMES == 0)
     {
         if (m_pTargetVehicle->pDriver && m_pTargetVehicle->pDriver != pPed && m_pTargetVehicle->pDriver->IsPlayer())

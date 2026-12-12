@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="port">
+      <UniqueIdentifier>{C913BBB0-35FB-505E-B5A3-C84A4058AD20}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux">
+      <UniqueIdentifier>{31ABD3EB-18FC-5242-A9A4-4F3F4E7A950A}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer">
+      <UniqueIdentifier>{45ECD20C-CA67-5235-8C15-536AA381FEFB}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR">
+      <UniqueIdentifier>{CB4DFCCE-4329-5E0B-BE74-E126E87371EF}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK">
+      <UniqueIdentifier>{F4C25C60-75F2-5086-9455-8388DCD871DF}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK\rq">
+      <UniqueIdentifier>{5B499593-12EE-5DE7-BB46-92D13AC1354B}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\RWMBR\SDK\rq\es2">
+      <UniqueIdentifier>{E8127DD3-6530-5EDD-BC5C-BDD05C95C47D}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="port\linux\renderer\glue">
+      <UniqueIdentifier>{4DA90306-2F25-5139-8248-B1E35C2E9AB2}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\es2\RQES2ATCConversion.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq\es2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\es2\RQES2Buffer.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq\es2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\es2\RQES2Debug.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq\es2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\es2\RQES2Misc.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq\es2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\es2\RQES2Shader.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq\es2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\es2\RQES2State.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq\es2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\es2\RQES2Texture.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq\es2</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\glue\rwmbr_gl.cpp">
+      <Filter>port\linux\renderer\glue</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\RQBackendTable.cpp">
+      <Filter>port\linux\renderer\RWMBR\SDK\rq</Filter>
+    </ClCompile>
+  </ItemGroup>
+</Project>

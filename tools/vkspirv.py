@@ -22,19 +22,18 @@ How: port/windows/tools/spirv-sources.cpp, built with the host's C++ compiler ($
 together with RQES2ShaderBuilder.cpp and RQVKGLSL.cpp, writes each set's sources; the host's glslc (shaderc's:
 $GTASA_GLSLC, else the PATH's; `nix-shell nix/linux-port-shell.nix` has it) compiles each source once, into a cache
 (build/vkspirv/spv/, by key and glslc's version); the table, a C++ file, is written to --out (default
-build/vkspirv/vk_spirv_table.cpp). The build fails if any listed set's source doesn't compile, so the table always
+port/windows/renderer/vk_spirv_table.cpp, which is committed: the Windows builds compile it, so neither the solution
+nor tools/windows.py needs glslc, and CI's spirv job checks it's what this writes). The build fails if any listed set's source doesn't compile, so the table always
 holds every set: that, and --check, are the completeness checks. A set the exe meets that isn't in it gets
 no shader (its draws are skipped), said in the renderer's log with its flags and kept in the cache folder's
 vulkan/missing-shaders.txt, a log --merge reads.
 
 --check: whether every set in the logs is in the table's sets (NEUTRAL's flags aside); exits 1 naming the missing ones.
 
-windowsrender.py calls table() for tools/windows.py; without glslc or a host compiler the exe is linked without Vulkan.
-
-On Windows (#4713) glslc is the Vulkan SDK's (the PATH's, or %VULKAN_SDK%\\Bin), and spirv-sources is built by MSVC's cl
-(msvc_generator, in tools/windows.py's Developer Command Prompt environment). A host without glslc can be given
-the table another host made (vkspirv.py --out FILE there) in $GTASA_VULKAN_SPIRV_TABLE: it's taken once every shader
-of this tree is in it (spirv-sources' keys), else refused as another revision's.
+Run it after a change to the shader builders (RQES2ShaderBuilder.cpp, RQVKGLSL.cpp) or vulkan-shaders.txt, in
+`nix-shell nix/ci-shell.nix` (CI's glslc, so the committed table is the one CI makes). On Windows (#4713) glslc is the
+Vulkan SDK's (the PATH's, or %VULKAN_SDK%\\Bin), and spirv-sources is built by MSVC's cl (msvc_generator, in a
+Developer Command Prompt's environment); another glslc's SPIR-V may differ in bytes from CI's.
 """
 import argparse
 import concurrent.futures
@@ -54,6 +53,7 @@ GENERATOR = os.path.join(ROOT, "port", "windows", "tools", "spirv-sources.cpp")
 GENERATOR_UNITS = [GENERATOR, os.path.join(RQ, "es2", "RQES2ShaderBuilder.cpp"),
                    os.path.join(RQ, "vulkan", "RQVKGLSL.cpp")]
 OUTPUT = os.path.join(ROOT, "build", "vkspirv")
+TABLE = os.path.join(ROOT, "port", "windows", "renderer", "vk_spirv_table.cpp")
 
 # rq/RQShader.h's SHADERFLAG_* that the port can set (reachable()'s, expand()'s)
 ALPHATEST = 0x1
@@ -354,7 +354,8 @@ def write_table(path, spirv):
     digest = hashlib.sha256()
     for key in keys:
         digest.update(bytes.fromhex(key) + spirv[key])
-    stamp = path + ".sha256"
+    # the stamp is kept in build/vkspirv/, by the table's path, not beside a committed table
+    stamp = os.path.join(OUTPUT, hashlib.sha256(os.path.abspath(path).encode()).hexdigest()[:16] + ".sha256")
     if os.path.isfile(path) and os.path.isfile(stamp):
         with open(stamp) as f:
             saved = f.read().split()
@@ -398,52 +399,16 @@ def shown(path):
         return path
 
 
-def given_table(path, out, sources, quiet):
-    """$GTASA_VULKAN_SPIRV_TABLE's table, made on another host by vkspirv.py (--out), for a host without glslc (#4713):
-    copied to out once it holds every key sources/manifest.tsv names (this tree's shaders), or taken unchecked when
-    there's no manifest (no host program). (out, summary) or (None, why not)."""
-    with open(path) as f:
-        text = f.read()
-    keys = set(TABLE_ENTRY.findall(text))
-    if not keys or "spirvPacked" not in text:
-        return None, f"$GTASA_VULKAN_SPIRV_TABLE ({path}) isn't a table vkspirv.py wrote"
-    checked = "not checked: no host program to make this tree's shaders"
-    if sources:
-        with open(os.path.join(sources, "manifest.tsv")) as f:
-            needed = {line.split()[2].lstrip("0") or "0" for line in f if line.strip()}
-        missing = needed - {key.lstrip("0") or "0" for key in keys}
-        if missing:
-            return None, (f"$GTASA_VULKAN_SPIRV_TABLE ({path}) hasn't {len(missing)} of this tree's {len(needed)} "
-                          "shaders: it was made from another revision; make it again (vkspirv.py --out) from this one")
-        checked = f"every one of this tree's {len(needed)} shaders in it"
-    if os.path.abspath(path) != os.path.abspath(out):
-        shutil.copyfile(path, out)
-        # write_table's stamp is of the modules it wrote, not of this copy
-        if os.path.isfile(out + ".sha256"):
-            os.remove(out + ".sha256")
-    summary = f"$GTASA_VULKAN_SPIRV_TABLE's {len(keys)} SPIR-V modules ({checked})"
-    if not quiet:
-        print(f"vkspirv.py: {summary} in {shown(out)}")
-    return out, summary
-
-
 def table(out=None, gl_include=None, quiet=False):
-    """Writes the table (out, else build/vkspirv/vk_spirv_table.cpp): (its path, a line saying what's in it), or
-    (None, why there's none) when the host has no glslc or C++ compiler. Without glslc, $GTASA_VULKAN_SPIRV_TABLE
-    names a table made elsewhere (given_table)."""
+    """Writes the table (out, else port/windows/renderer/vk_spirv_table.cpp): (its path, a line saying what's in it),
+    or (None, why there's none) when the host has no glslc or C++ compiler."""
     glslc = find_glslc()
-    precompiled = os.environ.get("GTASA_VULKAN_SPIRV_TABLE")
-    if not glslc and not precompiled:
-        return None, ("no glslc (shaderc's: $GTASA_GLSLC, the Vulkan SDK's, or nix-shell nix/linux-port-shell.nix), "
-                      "nor a table made elsewhere ($GTASA_VULKAN_SPIRV_TABLE)")
-    if precompiled and not os.path.isfile(precompiled):
-        return None, f"$GTASA_VULKAN_SPIRV_TABLE ({precompiled}) isn't a file"
+    if not glslc:
+        return None, "no glslc (shaderc's: $GTASA_GLSLC, the Vulkan SDK's, or nix-shell nix/ci-shell.nix)"
     os.makedirs(OUTPUT, exist_ok=True)
-    out = out or os.path.join(OUTPUT, "vk_spirv_table.cpp")
+    out = out or TABLE
     exe = generator(gl_include, OUTPUT)
     if not exe:
-        if not glslc:
-            return given_table(precompiled, out, None, quiet)
         return None, "no C++ compiler for the host that builds port/windows/tools/spirv-sources.cpp ($GTASA_HOST_CXX)"
     sources = os.path.join(OUTPUT, "src")
     shutil.rmtree(sources, ignore_errors=True)
@@ -453,8 +418,6 @@ def table(out=None, gl_include=None, quiet=False):
     with open(flags_file, "w") as f:
         f.write("".join(f"{flags:08x}\n" for flags in sets))
     run(host_command(exe) + [flags_file, sources], "spirv-sources")
-    if not glslc:
-        return given_table(precompiled, out, sources, quiet)
     spirv, failures = compile_sources(glslc, sources, os.path.join(OUTPUT, "spv"))
     if failures:
         by_key = {}
@@ -479,7 +442,7 @@ def table(out=None, gl_include=None, quiet=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--out", help="the table's C++ file (default build/vkspirv/vk_spirv_table.cpp)")
+    parser.add_argument("--out", help="the table's C++ file (default port/windows/renderer/vk_spirv_table.cpp)")
     parser.add_argument("--gl-include", default=os.path.join(ROOT, "thirdparty", "khronos"),
                         help="a folder with GLES2/gl2.h (RQES2.h's); default thirdparty/khronos, the Khronos registry's")
     parser.add_argument("--merge", nargs="+", metavar="LOG", help="add the logs' flag sets to the list")

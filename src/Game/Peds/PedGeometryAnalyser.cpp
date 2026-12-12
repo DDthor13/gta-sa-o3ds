@@ -1107,10 +1107,10 @@ int CPedGeometryAnalyser::ComputePedHitSide(const CPed &ped, const CVector &vHit
     ComputeEntityDirs(ped, vPedDirs);
 
     float fBestDot = -1.0f;
-    // Class RV (#3296, 2026-11-20): libGTASA's iDir is const_value 0 (Android's `int iDir = 0;`), but PC's code has no
-    // initialiser: when the first test fails it copies iDir's stack slot unassigned (mov ecx,[esp+44h] at 5f1ef5, the
-    // slot cl shares with fDot, stored at 5f1eda), and `= 0` gives other code under cl. PC's revision declares it bare.
-    int iDir;
+    // A fix of PC's own bug (#4427), in Android's form: PC's iDir had no initialiser, so a hit velocity with a NaN (every
+    // dot test fails) returned its stack slot unassigned (mov ecx,[esp+44h] at 5f1ef5, the slot cl shares with fDot:
+    // the last dot's bits). It's the front, 0, as on Android
+    int iDir = 0;
     int i;
     for (i = 0; i < 4; i++)
     {

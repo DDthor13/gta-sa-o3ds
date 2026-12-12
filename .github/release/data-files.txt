@@ -1,0 +1,19 @@
+The game's text data files and texts, with fixes (data/, models/effects.fxp, stream.ini, audio/CONFIG, text/)
+=============================================================================================================
+
+These are Grand Theft Auto: San Andreas 1.0's text data files (the .dat, .ide and .ipl files,
+handling.cfg, the zones, the decision makers, effects.fxp, stream.ini...), with fixes of the data's
+own bugs (the release notes list them, under "Data fixes"), and the game's texts in all five languages,
+text/american.gxt, french.gxt, german.gxt, italian.gxt and spanish.gxt, compiled from their sources with their fixes and new texts. Every other file is the
+1.0 file as it is, byte for byte.
+
+Install: copy the data, models, audio and text folders and stream.ini into your game's folder, over its
+own files, after keeping a copy of your own (each file is at the path the game has it). They work
+with this release's builds and with the original 1.0 gta_sa.exe. A file you have modded yourself is
+replaced: keep yours instead if you'd rather.
+
+Saves: the data fixes don't change the save format; saves load as before.
+
+Sources: https://github.com/Almamu/sa_data_files (the files, one commit per fix on top of the 1.0
+base, tag pc-1.0; the texts' sources from tags pc-1.0-text and pc-1.0-text-eu, the
+European ones from the European 1.0 release). The files are Rockstar's; this is an unofficial fan project.

@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- RWMBR's renderer set of the Windows exes (port/linux/renderer, port/windows/renderer): RenderWare's GL ES 2 driver from Android and its render queue, PC's custom pipelines on it, the Win32 layer. Its names that PC's D3D9 driver defines too are mbr_'s (render_set_names.h); the render queue's backends are rq_gles2.vcxproj and rq_vulkan.vcxproj -->
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Normal|Win32">
+      <Configuration>Normal</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Normal|x64">
+      <Configuration>Normal</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{F400CA29-3CB9-5A46-9DB4-1A9BFE7AFBE6}</ProjectGuid>
+    <RootNamespace>rwmbr</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Normal|Win32'" Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>$(DefaultPlatformToolset)</PlatformToolset>
+    <CharacterSet>NotSet</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Normal|x64'" Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>$(DefaultPlatformToolset)</PlatformToolset>
+    <CharacterSet>NotSet</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Normal|Win32'">
+    <OutDir>$(MSBuildProjectDirectory)\..\..\build\ide\vs2025\$(Platform)\</OutDir>
+    <IntDir>$(MSBuildProjectDirectory)\..\..\build\ide\vs2025\$(Platform)\rwmbr\</IntDir>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Normal|x64'">
+    <OutDir>$(MSBuildProjectDirectory)\..\..\build\ide\vs2025\$(Platform)\</OutDir>
+    <IntDir>$(MSBuildProjectDirectory)\..\..\build\ide\vs2025\$(Platform)\rwmbr\</IntDir>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Normal|Win32'">
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\..\..\port\linux\renderer;$(MSBuildProjectDirectory)\..\..\src\Game;$(MSBuildProjectDirectory)\..\..\src\RenderWare;$(MSBuildProjectDirectory)\..\..\src;$(MSBuildProjectDirectory)\..\..\src\RenderWare\include;$(MSBuildProjectDirectory)\..\..\thirdparty\libogg-1.3.6\include;$(MSBuildProjectDirectory)\..\..\thirdparty\libvorbis-1.3.7\include;$(MSBuildProjectDirectory)\..\..\thirdparty\prepared\jpeg-6b;$(MSBuildProjectDirectory)\..\..\thirdparty\khronos;$(MSBuildProjectDirectory)\..\..\thirdparty\vulkan-headers-1.4.357;$(MSBuildProjectDirectory)\..\..\build\windows-libs\d3dx\include;$(MSBuildProjectDirectory)\..\..\port\windows\renderer;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;GTASA_PORT_AUDIO_OPENAL;GTASA_PORT_USERTRACKS_FFMPEG;_CRT_SECURE_NO_WARNINGS;_CRT_NONSTDC_NO_WARNINGS;_WINSOCK_DEPRECATED_NO_WARNINGS;GTASA_PORT_IJG_JPEGLIB;XMD_H;KHRONOS_STATIC;GTASA_RENDER_SET;GTASA_WINDOWS_VULKAN;GTASA_RENDER_SET_PREFIX=mbr_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <Optimization>MaxSpeed</Optimization>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ConformanceMode>false</ConformanceMode>
+      <SDLCheck>false</SDLCheck>
+      <RemoveUnreferencedCodeData>false</RemoveUnreferencedCodeData>
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;$(MSBuildProjectDirectory)\..\..\port\windows\renderer\win32_compat.h</ForcedIncludeFiles>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Normal|x64'">
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(MSBuildProjectDirectory)\..\..\port\linux\renderer;$(MSBuildProjectDirectory)\..\..\src\Game;$(MSBuildProjectDirectory)\..\..\src\RenderWare;$(MSBuildProjectDirectory)\..\..\src;$(MSBuildProjectDirectory)\..\..\src\RenderWare\include;$(MSBuildProjectDirectory)\..\..\thirdparty\libogg-1.3.6\include;$(MSBuildProjectDirectory)\..\..\thirdparty\libvorbis-1.3.7\include;$(MSBuildProjectDirectory)\..\..\thirdparty\prepared\jpeg-6b;$(MSBuildProjectDirectory)\..\..\thirdparty\khronos;$(MSBuildProjectDirectory)\..\..\thirdparty\vulkan-headers-1.4.357;$(MSBuildProjectDirectory)\..\..\build\windows-libs\d3dx\include;$(MSBuildProjectDirectory)\..\..\port\windows\renderer;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>_WINDOWS;GTASA_PORT_AUDIO_OPENAL;GTASA_PORT_USERTRACKS_FFMPEG;_CRT_SECURE_NO_WARNINGS;_CRT_NONSTDC_NO_WARNINGS;_WINSOCK_DEPRECATED_NO_WARNINGS;GTASA_PORT_IJG_JPEGLIB;XMD_H;KHRONOS_STATIC;GTASA_RENDER_SET;GTASA_WINDOWS_VULKAN;GTASA_RENDER_SET_PREFIX=mbr_;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <Optimization>MaxSpeed</Optimization>
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+      <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ConformanceMode>false</ConformanceMode>
+      <SDLCheck>false</SDLCheck>
+      <RemoveUnreferencedCodeData>false</RemoveUnreferencedCodeData>
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;$(MSBuildProjectDirectory)\..\..\port\windows\renderer\win32_compat.h</ForcedIncludeFiles>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\DXTTextureSwizzler.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\baconvgl.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\baim2dgl.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\baintogl.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\bantexgl.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\barstate.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\basprigl.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\bastdogl.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\bautilgl.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\bawines2.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\d3d8tex.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\drvequat.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\texcreate.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\driver\mbr\xboxtex.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\RQBackend.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\RQBuffer.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\RQDraw.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\RQMath.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\RQTexture.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\RenderQueue.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\rq\es2\RQES2ShaderBuilder.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\EmuBufferReading.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\EmuCustomShader.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\EmuDebug.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\EmuImmRendering.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\EmuLighting.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\EmuMatrices.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\EmuMisc.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\EmuRenderState.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\EmuRenderTarget.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\EmuTextureUsage.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\ImplArrays.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\ImplDebugging.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\ImplEnvMap.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\ImplInternal.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\ImplPCPipes.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\ImplShader.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\ImplSkinning.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\ImplState.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\world\pipe\p2\mbr\nodeOpenGLAtomicAllInOne.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\world\pipe\p2\mbr\nodeOpenGLWorldSectorAllInOne.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\world\pipe\p2\mbr\opengllights.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\world\pipe\p2\mbr\openglpipe.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\src\pipe\p2\mbr\nodeOpenGLSubmitNoLight.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\plugin\skin2\mbr\skinmbr.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\plugin\skin2\mbr\x86matbl.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\plugin\matfx\mbr\effectPipesMBR.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\glue\rwmbr_custompipes.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\glue\rwmbr_os.cpp" />
+    <ClCompile Include="..\..\port\linux\renderer\glue\rwmbr_pipes.cpp" />
+    <ClCompile Include="..\..\port\windows\renderer\d3d9device_win32.cpp" />
+    <ClCompile Include="..\..\port\windows\renderer\window_win32.cpp" />
+    <ClCompile Include="..\..\port\windows\renderer\gl_win32.cpp" />
+    <ClCompile Include="..\..\port\windows\renderer\vk_win32.cpp" />
+    <ClCompile Include="..\..\port\linux\stubs\render_null.cpp">
+      <AdditionalOptions>/J %(AdditionalOptions)</AdditionalOptions>
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;$(MSBuildProjectDirectory)\..\..\port\windows\renderer\win32_compat.h;$(MSBuildProjectDirectory)\..\..\src\Game\precompiled.h</ForcedIncludeFiles>
+      <PreprocessorDefinitions>GTASA_PORT_GLES2;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\pipes\CustomBuildingDNPipeline.cpp">
+      <AdditionalOptions>/J %(AdditionalOptions)</AdditionalOptions>
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;$(MSBuildProjectDirectory)\..\..\port\windows\renderer\win32_compat.h;$(MSBuildProjectDirectory)\..\..\src\Game\precompiled.h</ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\pipes\CustomBuildingPipeline.cpp">
+      <AdditionalOptions>/J %(AdditionalOptions)</AdditionalOptions>
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;$(MSBuildProjectDirectory)\..\..\port\windows\renderer\win32_compat.h;$(MSBuildProjectDirectory)\..\..\src\Game\precompiled.h</ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\pipes\CustomCarEnvMapPipeline.cpp">
+      <AdditionalOptions>/J %(AdditionalOptions)</AdditionalOptions>
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;$(MSBuildProjectDirectory)\..\..\port\windows\renderer\win32_compat.h;$(MSBuildProjectDirectory)\..\..\src\Game\precompiled.h</ForcedIncludeFiles>
+    </ClCompile>
+    <ClCompile Include="..\..\port\linux\renderer\RWMBR\SDK\gl2toes2\ImplShaderCache.cpp">
+      <AdditionalOptions>/J %(AdditionalOptions)</AdditionalOptions>
+      <ForcedIncludeFiles>$(MSBuildProjectDirectory)\..\..\port\windows\renderer\render_set_names.h;$(MSBuildProjectDirectory)\..\..\port\windows\renderer\win32_compat.h;$(MSBuildProjectDirectory)\..\..\src\Game\precompiled.h</ForcedIncludeFiles>
+    </ClCompile>
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>

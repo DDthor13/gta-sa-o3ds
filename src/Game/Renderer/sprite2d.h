@@ -27,6 +27,17 @@ public:
     static float NearScreenZ;
     static int32 nextBufferVertex;
     static int32 nextBufferIndex;
+    // Widescreen's 2D (#5554): every 2D vertex's x is put through x * scale + offset (and CSprite::RenderOneXLUSprite's
+    // too), so the front end, the HUD and the loading screens, laid out on PC's stretched 640 x 448 screen, are drawn
+    // as a 4:3 screen in the middle. BeginCentred43 sets it (on a screen no wider than 4:3 it stays 1 and 0, PC's),
+    // EndCentred43 puts it back to 1 and 0, and UnmapScreenX takes a screen x back to the stretched screen, for what
+    // must still reach the screen's edges while it's on
+    static float ms_fScreenXScale;
+    static float ms_fScreenXOffset;
+    static float ScreenX(float x) { return x * ms_fScreenXScale + ms_fScreenXOffset; }
+    static float UnmapScreenX(float x) { return (x - ms_fScreenXOffset) / ms_fScreenXScale; }
+    static void BeginCentred43();
+    static void EndCentred43();
     CSprite2d();
     ~CSprite2d();
     static void SetRecipNearClip();

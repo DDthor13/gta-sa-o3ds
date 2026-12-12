@@ -1,5 +1,7 @@
 #pragma once
 
+#include "RQBackendNames.h"
+
 #include <stddef.h>
 
 #include "RQTexture.h"
@@ -46,12 +48,12 @@ public:
     RQTargetDepthType GetDepthType() const { return depthType; }
     RQRenderTarget *GetSharedDepth() const { return sharedDepth; }
     static RQRenderTarget *GetSelectedTarget() { return selected; }
-    static RQRenderTarget *Create(unsigned int width, unsigned int height, RQTargetColorType colorType,
+    static RQRenderTarget *RQ_BACKEND_MEMBER(Create)(unsigned int width, unsigned int height, RQTargetColorType colorType,
                                   RQTargetDepthType depthType);
-    static RQRenderTarget *Create(unsigned int width, unsigned int height, RQTargetColorType colorType,
+    static RQRenderTarget *RQ_BACKEND_MEMBER(Create)(unsigned int width, unsigned int height, RQTargetColorType colorType,
                                   RQRenderTarget *sharedDepth);
-    static void Select(RQRenderTarget *toSelect, bool force);
+    static void RQ_BACKEND_MEMBER(Select)(RQRenderTarget *toSelect, bool force);
     static void Viewport(int x, int y, unsigned int width, unsigned int height);
     static void Clear(unsigned int flags, float *color, float depth, int stencil);
-    static void Delete(RQRenderTarget *toDelete);
+    static void RQ_BACKEND_MEMBER(Delete)(RQRenderTarget *toDelete);
 };

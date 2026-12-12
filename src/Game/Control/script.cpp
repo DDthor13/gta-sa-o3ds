@@ -1322,6 +1322,44 @@ void CRunningScript::Init()
     ThisMustBeTheOnlyMissionRunning = false;
 }
 
+// Widescreen (#5554): whether this frame's opaque script sprites and rectangles drawn in this pass (bBeforeFade's) cover
+// the whole 640 x 448 screen between them, as a minigame's own full-screen picture does: the arcade games' tiled
+// backgrounds, video poker's, the betting screens' backdrop, the schools' TV set around their test's picture. A grid of
+// points across the screen each has to be inside one of them; what the sprites' textures leave see-through (the TV
+// set's screen) still counts, as it's the picture's own. Nothing in normal play's HUD covers it. Not a function of
+// PC's: real name unknown, named from its use in DrawScriptSpritesAndRectangles
+static Bool8 ScriptRectanglesCoverScreen(Bool8 bBeforeFade)
+{
+    // the grid's points: the middle of each of 16 x 12 cells
+    const int32 numColumns = 16;
+    const int32 numRows = 12;
+
+    for (int32 row = 0; row < numRows; row++)
+    {
+        const float y = (row + 0.5f) * RsGlobal.screenHeight / numRows;
+        for (int32 column = 0; column < numColumns; column++)
+        {
+            const float x = (column + 0.5f) * RsGlobal.screenWidth / numColumns;
+            Bool8 bCovered = false;
+            for (UInt16 loop = 0; loop < NUM_INTRO_RECTANGLES && !bCovered; loop++)
+            {
+                const intro_script_rectangle &rect = CTheScripts::IntroRectangles[loop];
+                if (rect.ScriptRectBeforeFade != bBeforeFade || rect.ScriptRectColour.alpha != 255 ||
+                    (rect.eWindowType != WINDOW_SOLID_COLOUR && rect.eWindowType != WINDOW_SPRITE_NO_ROTATION))
+                    continue;
+                // a sprite drawn mirrored has its min and max the other way round
+                bCovered = x >= CMaths::Min(rect.ScriptRectMinX, rect.ScriptRectMaxX) &&
+                           x <= CMaths::Max(rect.ScriptRectMinX, rect.ScriptRectMaxX) &&
+                           y >= CMaths::Min(rect.ScriptRectMinY, rect.ScriptRectMaxY) &&
+                           y <= CMaths::Max(rect.ScriptRectMinY, rect.ScriptRectMaxY);
+            }
+            if (!bCovered)
+                return false;
+        }
+    }
+    return true;
+}
+
 void CTheScripts::DrawScriptSpritesAndRectangles(Bool8 bBeforeFade)
 {
     UInt16 loop;
@@ -1353,10 +1391,20 @@ void CTheScripts::DrawScriptSpritesAndRectangles(Bool8 bBeforeFade)
                 break;
 
             case WINDOW_SOLID_COLOUR:
-                CSprite2d::DrawRect(CRect(IntroRectangles[loop].ScriptRectMinX, IntroRectangles[loop].ScriptRectMinY,
-                                          IntroRectangles[loop].ScriptRectMaxX, IntroRectangles[loop].ScriptRectMaxY),
-                                    IntroRectangles[loop].ScriptRectColour);
+            {
+                // Widescreen (#5554): the HUD draws these inside its 4:3 transform; a rectangle across the whole
+                // 640 x 448 screen (a script's cover) still covers the whole screen
+                CRect rect(IntroRectangles[loop].ScriptRectMinX, IntroRectangles[loop].ScriptRectMinY,
+                           IntroRectangles[loop].ScriptRectMaxX, IntroRectangles[loop].ScriptRectMaxY);
+                if (CMaths::Min(rect.left, rect.right) <= 0.0f &&
+                    CMaths::Max(rect.left, rect.right) >= RsGlobal.screenWidth)
+                {
+                    rect.left = CSprite2d::UnmapScreenX(rect.left);
+                    rect.right = CSprite2d::UnmapScreenX(rect.right);
+                }
+                CSprite2d::DrawRect(rect, IntroRectangles[loop].ScriptRectColour);
                 break;
+            }
 
             case WINDOW_SPRITE_NO_ROTATION:
                 ScriptSprites[IntroRectangles[loop].ScriptSpriteIndex].Draw(
@@ -1405,6 +1453,21 @@ void CTheScripts::DrawScriptSpritesAndRectangles(Bool8 bBeforeFade)
                 break;
             }
         }
+    }
+
+    // Widescreen (#5554): a minigame's full-screen picture is drawn in the 4:3 box in the middle, and the 3D world
+    // showed at the sides. While this pass's sprites and rectangles cover the box, the sides are black, as the front
+    // end's. They're drawn over what was drawn here, so what a picture draws past the 640 x 448 screen (the bee game's
+    // sky, Duality's scrolling tiles), which PC's screen cut off, is gone again too. A 4:3 screen has no sides
+    if (CSprite2d::ms_fScreenXScale < 1.0f && ScriptRectanglesCoverScreen(bBeforeFade))
+    {
+        const float extra = 5.0f;
+        // the sides in the box's x: -5 and the screen's width + 5 taken back through the transform
+        CSprite2d::DrawRect(CRect(CSprite2d::UnmapScreenX(-extra), -extra, 0.0f, RsGlobal.screenHeight + extra),
+                            CRGBA(0, 0, 0, 255));
+        CSprite2d::DrawRect(CRect(RsGlobal.screenWidth, -extra, CSprite2d::UnmapScreenX(RsGlobal.screenWidth + extra),
+                                  RsGlobal.screenHeight + extra),
+                            CRGBA(0, 0, 0, 255));
     }
 }
 
@@ -2024,6 +2087,10 @@ void CTheScripts::RemoveScriptTextureDictionary()
         {
             CTxdStore::RemoveTxd(txdIndex);
         }
+        // A fix of PC's own slip (#4427): PC left the refs that COMMAND_LOAD_TEXTURE_DICTIONARY adds (one a load), so
+        // they grew with every load. The streamer never loads or removes this slot, so they had no effect
+        while (CTxdStore::GetNumRefs(txdIndex) > 0)
+            CTxdStore::RemoveRefWithoutDelete(txdIndex);
     }
 }
 
@@ -3213,6 +3280,12 @@ Int8 CRunningScript::ProcessCommands100To199(Int32 CurrCommand)
         pString = TheText.Get(TextLabel);
         CollectParameters(2);
         CMessages::AddBigMessage(pString, ScriptParams[0], ScriptParams[1] - 1);
+        if (ScriptParams[1] - 1 == BIG_MESSAGE_TITLE)
+        {
+            // the mission's name, as main.scm prints it at a mission's start: Discord Rich Presence's (#5599)
+            void DiscordPresenceMissionTitle(const char *text);  // port/linux/platform/discord_presence.cpp's
+            DiscordPresenceMissionTitle(pString);
+        }
         return 0;
     case COMMAND_PRINT:
         ReadTextLabelFromScript(TextLabel, SCRIPT_TEXT_LABEL_LENGTH);
@@ -4047,7 +4120,7 @@ Bool8 CRunningScript::Process()
     // every script that was waiting has an ActivateTime far above the clock: all of main.scm stopped for 49.7 days.
     // The time left is now the clock's signed difference from it, PC's answer for any wait under 24.8 days; 0 (no
     // wait: a new script, a skipped cutscene, a death or arrest) still runs at once whatever the clock
-    if (ActivateTime == 0 || (Int32)(CTimer::GetTimeInMilliseconds() - ActivateTime) >= 0)
+    if (ActivateTime == 0 || CTimer::HasReached(ActivateTime))
     {
         while (!ProcessOneCommand())
             ;

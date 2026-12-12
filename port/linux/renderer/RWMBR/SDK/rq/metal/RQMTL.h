@@ -108,6 +108,11 @@ bool PrepareDraw(MTLRQShader *shader, id<MTLRenderCommandEncoder> encoder, const
 // the textures the draws sample (RQMTLTexture.mm): slot's, or a black one
 void BindTextures(MTLRQShader *shader, id<MTLRenderCommandEncoder> encoder);
 void TexturesInit();
+// Smooth Gradients (#5614, ../../../../glue/smooth_glsl.h): the colour format of the back buffer and the render
+// targets, and so of every pipeline's attachment: RGBA16Unorm while the row is on, else PC's 8 bits; and the render
+// targets' textures made again in it (RQMTLTexture.mm), at the swap that changes it
+MTLPixelFormat ColourFormat();
+void TargetsSetFormat(MTLPixelFormat format);
 // glClear's on the selected target, inside the rectangle (GL's numbers): a quad drawn with the clear pipeline
 void ClearQuad(id<MTLRenderCommandEncoder> encoder, bool color, bool depth, bool stencil, const float rgba[4],
                float depthValue, int stencilValue, int x, int y, int width, int height);

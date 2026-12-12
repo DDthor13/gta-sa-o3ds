@@ -52,10 +52,23 @@ static void CheckBadHandle(HANDLE handle)
     CHECK(GetLastError() == invalidHandle);
 }
 
+// The values the test's threads share are read and written atomically. Two ShortThreads run at once (CheckThreads'
+// `early` and `late`), and their count was a plain `+= 1`, one unlocked `incl` on i386, which lost one of the two when
+// both came at the same moment: the check that both ran failed now and then (#4427, flkA)
+static int Load(volatile int *value) { return __atomic_load_n(value, __ATOMIC_SEQ_CST); }
+
 static DWORD WINAPI ShortThread(LPVOID parameter)
 {
     Sleep(1);
-    *(volatile int *)parameter += 1;
+    __atomic_fetch_add((volatile int *)parameter, 1, __ATOMIC_SEQ_CST);
+    return 0;
+}
+
+// runs until *parameter is set
+static DWORD WINAPI WaitingThread(LPVOID parameter)
+{
+    while (!Load((volatile int *)parameter))
+        Sleep(1);
     return 0;
 }
 
@@ -84,12 +97,16 @@ static void CheckThreads()
         // never waited on or closed, as the scan's
         HANDLE thread = CreateThread(NULL, 0, ShortThread, (LPVOID)&ran, 0, NULL);
         CHECK(thread != NULL);
-        while (ran < i + 1)
+        while (Load(&ran) < i + 1)
             Sleep(1);
     }
-    Sleep(50);  // each has returned: let them end
+    // each has returned: let them end. A kept stack never goes, so waiting longer on a loaded runner hides no leak
     long grown = MappedKb() - before;
-    CHECK(ran == 64);
+    for (int i = 0; i < 1000 && grown >= 64 * 1024; i++) {
+        Sleep(10);
+        grown = MappedKb() - before;
+    }
+    CHECK(Load(&ran) == 64);
     // 64 kept stacks were 512 MB; glibc keeps a few ended threads' stacks for reuse
     CHECK(grown < 64 * 1024);
     if (grown >= 64 * 1024)
@@ -106,9 +123,20 @@ static void CheckThreads()
     CHECK(CloseHandle(late));
     SetLastError(0);
     CHECK(!CloseHandle(late) && GetLastError() == invalidHandle);
-    for (int i = 0; i < 100 && ran < 66; i++)
+    // up to 10 seconds: long for a loaded runner, and a thread that never ends still fails
+    for (int i = 0; i < 1000 && Load(&ran) < 66; i++)
         Sleep(10);
-    CHECK(ran == 66);
+    CHECK(Load(&ran) == 66);
+
+    // a wait with a time limit (#4427, lifeB: the game's end waiting for a stopped user track scan) ends after it
+    // while the thread runs, and at once when it has ended
+    volatile int go = 0;
+    HANDLE waiting = CreateThread(NULL, 0, WaitingThread, (LPVOID)&go, 0, NULL);
+    CHECK(WaitForSingleObject(waiting, 50) == WAIT_TIMEOUT);
+    __atomic_store_n(&go, 1, __ATOMIC_SEQ_CST);
+    CHECK(WaitForSingleObject(waiting, 5000) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(waiting, 0) == WAIT_OBJECT_0);
+    CHECK(CloseHandle(waiting));
 }
 
 int main()

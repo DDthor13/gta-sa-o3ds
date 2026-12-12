@@ -432,6 +432,10 @@ void CClouds::RenderSkyPolys()
     Forward.Normalise();
     CVector Right(Forward.y, -Forward.x, 0.0f);
     CVector Center = TheCamera.GetPosition();
+    // the polys reach 1.4 to each side of 1 ahead (tan 54.5 degrees), past a 4:3 view's sides; the widescreen
+    // setting's wider view (#5554) has them reach as much further
+    if (CDraw::GetWideScreenScale() > 1.0f)
+        Right *= CDraw::GetWideScreenScale();
 
     CRGBA InterpolatedGreyColour;
     float I = CMaths::Max(0.0f, CMaths::Min(1.0f, (TheCamera.GetPosition().z - 25.0f) / 80.0f));

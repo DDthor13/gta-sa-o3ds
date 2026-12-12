@@ -213,7 +213,7 @@ MTLPrimitiveType PrimitiveFromRQ(RQDrawMode mode)
 
 }  // namespace
 
-RQVertexBuffer *RQVertexBuffer::Create(const void *data, unsigned int size)
+RQVertexBuffer *RQVertexBuffer::RQ_BACKEND_MEMBER(Create)(const void *data, unsigned int size)
 {
     MTLRQVertexBuffer *ret = new MTLRQVertexBuffer();
     curBuffer = ret;
@@ -228,7 +228,7 @@ RQVertexBuffer *RQVertexBuffer::Create(const void *data, unsigned int size)
 }
 
 // RQES2Buffer.cpp's: the client-side vertices, which point into the render queue, copied to storage of their own
-void RQVertexBuffer::SetSafe()
+void RQVertexBuffer::RQ_BACKEND_MEMBER(SetSafe)()
 {
     if (MTLRQVertexBuffer::curCPUBuffer == NULL)
         return;
@@ -290,7 +290,7 @@ void RQ_Command_rqVertexBufferDelete(char *&qData)
     delete buff;
 }
 
-RQIndexBuffer *RQIndexBuffer::Create(RQIndexBufferFormat format, const void *data, unsigned int size)
+RQIndexBuffer *RQIndexBuffer::RQ_BACKEND_MEMBER(Create)(RQIndexBufferFormat format, const void *data, unsigned int size)
 {
     MTLRQIndexBuffer *ret = new MTLRQIndexBuffer(format);
     curBuffer = ret;
@@ -304,7 +304,7 @@ RQIndexBuffer *RQIndexBuffer::Create(RQIndexBufferFormat format, const void *dat
     return ret;
 }
 
-void RQIndexBuffer::SetSafe()
+void RQIndexBuffer::RQ_BACKEND_MEMBER(SetSafe)()
 {
     if (MTLRQIndexBuffer::curCPUBuffer == NULL)
         return;
@@ -358,7 +358,7 @@ void RQ_Command_rqIndexBufferDelete(char *&qData)
     delete buff;
 }
 
-RQVertexState *RQVertexState::Create(RQVertexBuffer *vBuffer, RQIndexBuffer *iBuffer,
+RQVertexState *RQVertexState::RQ_BACKEND_MEMBER(Create)(RQVertexBuffer *vBuffer, RQIndexBuffer *iBuffer,
                                      RQVertexBufferDescription *usingDesc)
 {
     MTLRQVertexState *newState = new MTLRQVertexState();

@@ -1,8 +1,29 @@
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#if defined(_WIN32)
+#include <direct.h>
+#include <process.h>
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
+#include <string>
+#include <vector>
+
 #include "RQES2.h"
 #include "../../src/texdb/batexdb.h"
 #include "../../../../OSWrapper/OS_BASE/OS/OSDebug.h"
+#include "../../../../../platform/platform.h"
+
+#if defined(_WIN32)
+// the Windows exes: the C runtime's names for them (rq/vulkan/RQVKCache.cpp's)
+#define mkdir(path, mode) _mkdir(path)
+#define getpid _getpid
+#define unlink _unlink
+#endif
 
 struct RQCompiledShader
 {
@@ -52,6 +73,155 @@ void OutputShaderCode(const char *source)
         source++;
     }
 }
+
+// PC: GL's linked programs kept on disk (#4427, pipeA), as the Vulkan backend keeps its SPIR-V and pipeline cache
+// (rq/vulkan/RQVKCache.cpp). A program's compile and link took 2-15 ms on a cold radeonsi, in the frame whose draw
+// first asked for it. With GL ES 3.0's program binaries (or GL_OES_get_program_binary), each linked program's binary
+// is written to the port's cache folder (PortCacheDirectory()'s gl/<driver>/<key>.bin, never the data folder) and a
+// later start loads it with glProgramBinary instead of compiling. The folder is named by a hash of the driver's
+// vendor, renderer and version strings and its binary formats, so another driver or another version of it starts a
+// new one; a program's key is a hash of its two sources and kProgramCacheVersion (the attributes' bindings), so a
+// change to the game's shaders gives new keys. A binary the driver refuses (glProgramBinary's link fails) is deleted
+// and the program compiled as before. $GTASA_PORT_GL_CACHE=0 turns it off.
+// GL ES 3.0's (gl3.h), which the ES 2 headers don't have
+#ifndef GL_PROGRAM_BINARY_RETRIEVABLE_HINT
+#define GL_PROGRAM_BINARY_RETRIEVABLE_HINT 0x8257
+#endif
+
+namespace {
+
+// a change to how a program is linked (ES2Shader::Build's glBindAttribLocation) that doesn't change its sources
+const char kProgramCacheVersion[] = "rq-es2-programs-1 Position TexCoord0 Normal GlobalColor BoneWeight BoneIndices "
+                                    "Color2 TexCoord1";
+
+typedef void(GL_APIENTRYP GetProgramBinaryFunction)(GLuint, GLsizei, GLsizei *, GLenum *, void *);
+typedef void(GL_APIENTRYP ProgramBinaryFunction)(GLuint, GLenum, const void *, GLint);
+typedef void(GL_APIENTRYP ProgramParameteriFunction)(GLuint, GLenum, GLint);
+
+bool binariesChecked, binariesOn;
+GetProgramBinaryFunction getProgramBinary;
+ProgramBinaryFunction programBinary;
+ProgramParameteriFunction programParameteri;
+std::string binaryFolder;
+
+unsigned long long Hash64(const void *data, size_t size, unsigned long long hash = 14695981039346656037ull)
+{
+    const unsigned char *bytes = (const unsigned char *)data;
+    for (size_t i = 0; i < size; i++)
+        hash = (hash ^ bytes[i]) * 1099511628211ull;
+    return hash;
+}
+
+unsigned long long HashText(const char *text, unsigned long long hash)
+{
+    // with its terminator, so two texts don't run into each other
+    return Hash64(text ? text : "", text ? strlen(text) + 1 : 1, hash);
+}
+
+// on the render queue's thread, at the first program: whether the context has program binaries, and the folder
+bool BinariesOn()
+{
+    if (binariesChecked)
+        return binariesOn;
+    binariesChecked = true;
+    const char *setting = getenv("GTASA_PORT_GL_CACHE");
+    if (setting && atoi(setting) == 0)
+        return false;
+    GLint formats = 0;
+    glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS_OES, &formats);
+    getProgramBinary = (GetProgramBinaryFunction)eglGetProcAddress("glGetProgramBinary");
+    programBinary = (ProgramBinaryFunction)eglGetProcAddress("glProgramBinary");
+    if (!getProgramBinary || !programBinary)
+    {
+        getProgramBinary = (GetProgramBinaryFunction)eglGetProcAddress("glGetProgramBinaryOES");
+        programBinary = (ProgramBinaryFunction)eglGetProcAddress("glProgramBinaryOES");
+    }
+    programParameteri = (ProgramParameteriFunction)eglGetProcAddress("glProgramParameteri");
+    if (formats <= 0 || !getProgramBinary || !programBinary)
+    {
+        fprintf(stderr, "renderer: GL: no program binaries (%d formats): programs are compiled at each start\n",
+                (int)formats);
+        return false;
+    }
+    std::vector<GLint> formatList(formats);
+    glGetIntegerv(GL_PROGRAM_BINARY_FORMATS_OES, &formatList[0]);
+    unsigned long long driver = HashText(kProgramCacheVersion, 14695981039346656037ull);
+    driver = HashText((const char *)glGetString(GL_VENDOR), driver);
+    driver = HashText((const char *)glGetString(GL_RENDERER), driver);
+    driver = HashText((const char *)glGetString(GL_VERSION), driver);
+    driver = Hash64(&formatList[0], formatList.size() * sizeof(GLint), driver);
+    char name[32];
+    snprintf(name, sizeof(name), "/%08x%08x", (unsigned)(driver >> 32), (unsigned)driver);
+    binaryFolder = std::string(PortCacheDirectory()) + "/gl";
+    mkdir(binaryFolder.c_str(), 0755);
+    binaryFolder += name;
+    mkdir(binaryFolder.c_str(), 0755);
+    binariesOn = true;
+    fprintf(stderr, "renderer: GL program binaries in %s\n", binaryFolder.c_str());
+    return true;
+}
+
+std::string BinaryPath(unsigned long long key)
+{
+    char name[32];
+    snprintf(name, sizeof(name), "/%08x%08x.bin", (unsigned)(key >> 32), (unsigned)key);
+    return binaryFolder + name;
+}
+
+// a file: its binary format, then the binary
+bool LoadProgramBinary(GLuint program, unsigned long long key)
+{
+    std::string path = BinaryPath(key);
+    FILE *file = fopen(path.c_str(), "rb");
+    if (!file)
+        return false;
+    fseek(file, 0, SEEK_END);
+    long size = ftell(file);
+    fseek(file, 0, SEEK_SET);
+    std::vector<unsigned char> data(size > 4 ? size : 0);
+    bool read = !data.empty() && fread(&data[0], 1, size, file) == (size_t)size;
+    fclose(file);
+    GLint linked = 0;
+    if (read)
+    {
+        GLenum format;
+        memcpy(&format, &data[0], sizeof(format));
+        programBinary(program, format, &data[4], (GLint)(size - 4));
+        glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    }
+    if (!linked)
+        unlink(path.c_str());
+    return linked != 0;
+}
+
+void StoreProgramBinary(GLuint program, unsigned long long key)
+{
+    GLint length = 0;
+    glGetProgramiv(program, GL_PROGRAM_BINARY_LENGTH_OES, &length);
+    if (length <= 0)
+        return;
+    std::vector<unsigned char> data(4 + length);
+    GLenum format = 0;
+    GLsizei written = 0;
+    getProgramBinary(program, length, &written, &format, &data[4]);
+    if (written <= 0)
+        return;
+    memcpy(&data[0], &format, sizeof(format));
+    // under a temporary name, then renamed: a crash never leaves half a file under the real one
+    std::string path = BinaryPath(key);
+    char temporary[64];
+    snprintf(temporary, sizeof(temporary), ".tmp-%d", (int)getpid());
+    std::string partial = path + temporary;
+    FILE *file = fopen(partial.c_str(), "wb");
+    if (!file)
+        return;
+    bool ok = fwrite(&data[0], 1, 4 + written, file) == (size_t)(4 + written);
+    ok = fclose(file) == 0 && ok;
+    if (!ok || rename(partial.c_str(), path.c_str()) != 0)
+        unlink(partial.c_str());
+}
+
+}  // namespace
 
 bool ES2Shader::CheckCompile(GLuint shader, GLuint shaderType, const char *source)
 {
@@ -146,6 +316,24 @@ bool ES2Shader::Build(const char *pCode, const char *vCode)
 {
     fullProgram = glCreateProgram();
 
+    // PC: the program's binary from the cache folder, if a start before kept it (above)
+    unsigned long long binaryKey = 0;
+    if (BinariesOn())
+    {
+        binaryKey = HashText(vCode, HashText(pCode, HashText(kProgramCacheVersion, 14695981039346656037ull)));
+        if (LoadProgramBinary(fullProgram, binaryKey))
+        {
+            pixelShader = 0;
+            vertexShader = 0;
+            ownsPixelShader = false;
+            ownsVertexShader = false;
+            InitializeAfterCompile();
+            return true;
+        }
+        if (programParameteri)
+            programParameteri(fullProgram, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+    }
+
     RQCompiledShader *existingShader = GetCompiledShaderWithCode(pCode, pixelShaders);
     if (existingShader)
     {
@@ -210,6 +398,9 @@ bool ES2Shader::Build(const char *pCode, const char *vCode)
             OutputShaderCode(pCode);
             OutputShaderCode(vCode);
         }
+        // PC: kept for the next start (above)
+        else if (binaryKey)
+            StoreProgramBinary(fullProgram, binaryKey);
     }
 
     InitializeAfterCompile();

@@ -70,8 +70,7 @@ void CAutoPilot::ModifySpeed(float NewSpeed)
     // put far off its curve, into other cars (both switched to physics, often stuck in each other), or raced through
     // a link a frame. That's "the traffic goes haywire" with the frame limiter off. Between the truncations the car's
     // share of its link is taken off the clock in whole milliseconds, and a time past the clock is the clock
-    if (CTimer::GetTimeInMilliseconds() / RAILS_LEAVE_TRUNCATE_MS !=
-        CTimer::GetPreviousTimeInMilliseconds() / RAILS_LEAVE_TRUNCATE_MS)
+    if (CTimer::IsNewStep(RAILS_LEAVE_TRUNCATE_MS))
         // the ports (#4427, ubG): a time past 2^31 (an Interp far out of 0-1 makes one: 3.8e9 and -8.1e9 were seen)
         // keeps PC's low 32 bits of __ftol2's 64-bit integer (dma.h's ClFtol), where x86's 32-bit conversion gives
         // 0x80000000 and arm64 saturates
@@ -79,7 +78,7 @@ void CAutoPilot::ModifySpeed(float NewSpeed)
     else
         TimeToLeaveLink =
             CTimer::GetTimeInMilliseconds() - (Int32)ClFtol(CMaths::Floor(Interp * TimeToGetToNextLink + 0.5f));
-    if ((Int32)(CTimer::GetTimeInMilliseconds() - TimeToLeaveLink) < 0)
+    if (!CTimer::HasReached(TimeToLeaveLink))
         TimeToLeaveLink = CTimer::GetTimeInMilliseconds();
 }
 

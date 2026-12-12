@@ -542,7 +542,7 @@ void CCutsceneMgr::LoadCutsceneData_preload()
                 char cName[CUTSCENE_TEXT_KEY_LENGTH];
                 UInt8 loop;
 
-                sscanf(cTempLine, "%d,%d,%s", &begin, &length, cName);
+                sscanf(cTempLine, "%d,%d,%7s", &begin, &length, cName);
 
                 loop = 0;
                 while (loop < strlen(cName))
@@ -583,7 +583,7 @@ void CCutsceneMgr::LoadCutsceneData_preload()
                 char cObjectName[CUTSCENE_ITEM_NAME_LENGTH];
                 float fXPos, fYPos, fZPos;
 
-                sscanf(cTempLine, "%f,%f,%f,%s", &fXPos, &fYPos, &fZPos, cObjectName);
+                sscanf(cTempLine, "%f,%f,%f,%31s", &fXPos, &fYPos, &fZPos, cObjectName);
 
                 ms_crToHideItems[ms_iNumHiddenEntities].m_fX = fXPos;
                 ms_crToHideItems[ms_iNumHiddenEntities].m_fY = fYPos;

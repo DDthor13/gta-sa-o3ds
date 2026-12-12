@@ -1593,13 +1593,13 @@ bool CTaskSimpleFightingControl::ProcessPed(CPed *pPed)
         pPed->GetPedIntelligence()->GetTaskSecondaryAttack()->MakeAbortable(pPed, ABORT_PRIORITY_URGENT, NULL);
         return false;
     }
-    // A fix of PC's own (#4427, wrapA): PC tests `m_nNextAttackTime <= now` here and the other times of this file
-    // the same way (`now > t`, `now < t`, `now > start + length`), so once the game clock (saved with the game) wrapped
-    // to 0 after 2^32 ms (49.7 days) a time from before the wrap stayed ahead of it (a fighter or shooter that never
+    // A fix of PC's own (#4427, wrapA): PC tests `m_nNextAttackTime <= now` here and the other times of this file the
+    // same way (`now > t`, `now < t`, `now > start + length`), so once the game clock (saved with the game) wrapped to
+    // 0 after 2^32 ms (49.7 days) a time from before the wrap stayed ahead of it (a fighter or shooter that never
     // attacked, strafed or ducked again, a drive-by's line of sight never checked again) and one that overflowed was
-    // behind it at once. Times go by CTimer::HasReached/HasPassed, the clock's signed difference; lengths from a start
-    // by the time since it, the clock's unsigned difference
-    else if (CTimer::HasReached(m_nNextAttackTime))
+    // behind it at once. Times go by CTimer::HasReachedOrUnset/HasPassedOrUnset, the clock's signed difference; lengths
+    // from a start by the time since it, the clock's unsigned difference
+    else if (CTimer::HasReachedOrUnset(m_nNextAttackTime))
     {
         m_nNextAttackTime = 0;
         nCommand = MCOMMAND_ATTACK_1;
@@ -1612,8 +1612,7 @@ bool CTaskSimpleFightingControl::ProcessPed(CPed *pPed)
     // at 300 and 98% uncapped. Here the chance is drawn once every 40 ms of the game clock, PC's frame at its 25 fps
     // (and CalcMoveCommand's shuffle and side step chances the same)
     else if (m_pTargetEntity->GetIsTypePed() && m_nBlockCounter == 0 &&
-             CTimer::GetTimeInMilliseconds() / FIGHT_CONTROL_ROLL_FRAME_MS !=
-                 CTimer::GetPreviousTimeInMilliseconds() / FIGHT_CONTROL_ROLL_FRAME_MS &&
+             CTimer::IsNewStep(FIGHT_CONTROL_ROLL_FRAME_MS) &&
              CGeneral::GetRandomNumberInRange(0.0f,
                                               100.0f) < fShootRate * FIGHT_CONTROL_BLOCK_CHANCE /
                                                   FIGHT_CONTROL_SHOOT_RATE_SCALE)
@@ -1677,8 +1676,7 @@ int16 CTaskSimpleFightingControl::CalcMoveCommand(CPed *pPed)
         // A fix of PC's own frame-rate dependence (#4956, GTA_FIXES: the wiki's Fixes page): the shuffle (1 in 16) and
         // side step (1 in 64 each way) chances below are drawn once every 40 ms of the game clock, PC's frame at its
         // 25 fps, not every frame (ProcessPed's block chance has the same fix)
-        bool bRollFrame = CTimer::GetTimeInMilliseconds() / FIGHT_CONTROL_ROLL_FRAME_MS !=
-                          CTimer::GetPreviousTimeInMilliseconds() / FIGHT_CONTROL_ROLL_FRAME_MS;
+        bool bRollFrame = CTimer::IsNewStep(FIGHT_CONTROL_ROLL_FRAME_MS);
         bool bNecessaryMoveFwd = bRollFrame && (CGeneral::GetRandomNumber() & FIGHT_CONTROL_SHUFFLE_ROLL_MASK) == 0;
         if (fRangeDiff - m_fAttackRange > FIGHT_CONTROL_RANGE_TOLERANCE)
             return MCOMMAND_MOVE_FWD;
@@ -2037,8 +2035,8 @@ bool CTaskSimpleUseGun::ProcessPed(CPed *pPed)
                     m_pAnim->GetCurrentTime() - m_pAnim->GetTimeStep() <= fLoopFire &&
                     (m_nLastCommand == GCOMMAND_FIRE || m_nLastCommand == GCOMMAND_FIREBURST) &&
                     (pPed->GetWeapon()->GetWeaponType() != WEAPONTYPE_MINIGUN ||
-                     CTimer::GetTimeInMilliseconds() / MINIGUN_SHOT_INTERVAL_MS !=
-                         pPed->GetWeapon()->m_nTimer / MINIGUN_SHOT_INTERVAL_MS))
+                     CTimer::IsNewStepSince(CTimer::GetTimeInMilliseconds(), pPed->GetWeapon()->m_nTimer,
+                                            MINIGUN_SHOT_INTERVAL_MS)))
                 {
                     m_nFireGunThisFrame |= 1;
                     m_bFiredGun = true;
@@ -3061,7 +3059,7 @@ bool CTaskSimpleGunControl::ProcessPed(CPed *pPed)
         case FTASK_FIRE_RANDOM_BURSTS:
             // PC: now >= m_nNextAttackTime (#4427, wrapA; the fight's note above). GUN_CONTROL_NO_ATTACK_TIME is
             // never reached, as in PC's test
-            if (m_nNextAttackTime != GUN_CONTROL_NO_ATTACK_TIME && CTimer::HasReached(m_nNextAttackTime))
+            if (m_nNextAttackTime != GUN_CONTROL_NO_ATTACK_TIME && CTimer::HasReachedOrUnset(m_nNextAttackTime))
             {
                 nCommand = GCOMMAND_FIREBURST;
                 m_nNextAttackTime = GUN_CONTROL_NO_ATTACK_TIME;
@@ -4656,7 +4654,7 @@ CTask *CTaskComplexKillPedOnFootStealth::ControlSubTask(CPed *pPed)
         }
     }
     if (m_iCantSeePedStartTime != -1 &&
-        (int32)(CTimer::GetTimeInMilliseconds() - m_iCantSeePedStartTime) > KILL_PED_STEALTH_LOST_TIME)
+        CTimer::GetTimeSince(m_iCantSeePedStartTime) > KILL_PED_STEALTH_LOST_TIME)
     {
         pPed->Say(CONTEXT_GLOBAL_STEALTH_NOTHING_THERE, 0, 1.0f, false, false, false);
         if (m_vecLastPositionSeen.z > -KILL_PED_STEALTH_NOT_SEEN_Z && m_pSubTask &&
@@ -5412,7 +5410,7 @@ CTask *CTaskComplexKillPedOnFootArmed::ControlSubTask(CPed *pPed)
                     (fRange2Target > pWeaponInfo->GetTargetRange() * 0.5f && !pPed->m_nPedFlags.bStayInSamePlace &&
                      CTimer::GetTimeInMilliseconds() - m_nLastAttackTime > KILL_PED_ARMED_CHASE_ATTACK_TIME) ||
                     (fRange2Target > KILL_PED_ARMED_MIN_RANGE && !pPed->m_nPedFlags.bStayInSamePlace &&
-                     CTimer::HasPassed(m_nShootTimer)))  // PC: now > last + time, now > m_nShootTimer (#4427)
+                     CTimer::HasPassedOrUnset(m_nShootTimer)))  // PC: now > last + time, now > m_nShootTimer (#4427)
                     ((CTaskSimpleGunControl *)m_pSubTask)->ChangeFiringTask(FTASK_END, NULL, NULL, NULL);
                 else if (!LineOfSightClearForAttack(pPed))
                     ((CTaskSimpleGunControl *)m_pSubTask)->ChangeFiringTask(FTASK_END, NULL, NULL, NULL);
@@ -5427,7 +5425,7 @@ CTask *CTaskComplexKillPedOnFootArmed::ControlSubTask(CPed *pPed)
                     else
                     {
                         // PC: now < m_nStrafeTimer (#4427, wrapA; the fight's note above)
-                        if (!CTimer::HasReached(m_nStrafeTimer) && !pPed->m_nPedFlags.bStayInSamePlace)
+                        if (!CTimer::HasReachedOrUnset(m_nStrafeTimer) && !pPed->m_nPedFlags.bStayInSamePlace)
                         {
                             switch (m_StrafeDirection)
                             {
@@ -6418,7 +6416,7 @@ void CTaskSimpleGangDriveBy::AimGun(CPed *pPed)
 
 bool CTaskSimpleGangDriveBy::LineOfSightClearForAttack(CPed *pPed, CVector &vecTarget)
 {
-    if (CTimer::HasPassed(m_nLOSCheckTime))  // PC: now > m_nLOSCheckTime (#4427, wrapA; the fight's note above)
+    if (CTimer::HasPassedOrUnset(m_nLOSCheckTime))  // PC: now > m_nLOSCheckTime (#4427, wrapA; the fight's note above)
     {
         m_nLOSBlocked = false;
         if (m_pTargetEntity)
