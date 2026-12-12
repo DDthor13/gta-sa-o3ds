@@ -904,7 +904,8 @@ sdmc_directory=/private/assets/
         log = io.StringIO()
         profile = Path("/profiles/main.slot2")
         homes = [{}, {501: str(profile), 502: "/profiles/other"}]
-        with mock.patch.object(emulator_run.subprocess, "run", run), \
+        with mock.patch.object(emulator_run, "is_linux", lambda: False), \
+                mock.patch.object(emulator_run.subprocess, "run", run), \
                 mock.patch.object(emulator_run, "azahar_processes", lambda: {500: "azahar"}), \
                 mock.patch.object(emulator_run, "azahar_homes", lambda: homes.pop(0)):
             pid = emulator_run.launch_azahar(Path("/Azahar.app"), profile, Path("/game.3dsx"), log, 45989, Path("/shim.dylib"))
@@ -916,11 +917,86 @@ sdmc_directory=/private/assets/
         self.assertIn("DYLD_INSERT_LIBRARIES=/shim.dylib", command)
         self.assertEqual(command[-2:], ["--args", "/game.3dsx"])
         # slot 0 needs no injection
-        with mock.patch.object(emulator_run.subprocess, "run", run), \
+        with mock.patch.object(emulator_run, "is_linux", lambda: False), \
+                mock.patch.object(emulator_run.subprocess, "run", run), \
                 mock.patch.object(emulator_run, "azahar_processes", lambda: {}), \
                 mock.patch.object(emulator_run, "azahar_homes", lambda: {7: "/profiles/main"}):
             emulator_run.launch_azahar(Path("/Azahar.app"), Path("/profiles/main"), Path("/game.3dsx"), log)
         self.assertFalse([item for item in commands[1] if item.startswith(("GTASA_RPC_PORT", "DYLD_"))])
+
+    def test_linux_launch_uses_xvfb_when_headless_and_sets_xdg_and_ld_preload(self):
+        launches = []
+
+        class FakeProc:
+            pid = 900
+            returncode = None
+
+            def poll(self):
+                return None
+
+        def fake_popen(command, env=None, **_):
+            launches.append((command, env))
+            return FakeProc()
+
+        log = io.StringIO()
+        profile = Path("/profiles/main.slot1")
+        homes = [{}, {901: str(profile)}]
+        with mock.patch.object(emulator_run, "is_linux", lambda: True), \
+                mock.patch.dict(emulator_run.os.environ, {}, clear=True), \
+                mock.patch.object(emulator_run.shutil, "which", lambda name: "/usr/bin/xvfb-run" if name == "xvfb-run" else None), \
+                mock.patch.object(emulator_run.subprocess, "Popen", fake_popen), \
+                mock.patch.object(emulator_run, "azahar_processes", lambda: {}), \
+                mock.patch.object(emulator_run, "azahar_homes", lambda: homes.pop(0)):
+            pid = emulator_run.launch_azahar(Path("/usr/bin/azahar"), profile, Path("/game.3dsx"), log, 45988, Path("/shim.so"))
+        emulator_run._LINUX_LAUNCHERS.pop(pid, None)
+        self.assertEqual(pid, 901)
+        command, env = launches[0]
+        self.assertEqual(command[:4], ["xvfb-run", "-a", "-s", "-screen 0 800x600x24"])
+        self.assertEqual(command[-2:], ["/usr/bin/azahar", "/game.3dsx"])
+        self.assertEqual(env["HOME"], str(profile))
+        self.assertEqual(env["XDG_CONFIG_HOME"], str(profile / ".config"))
+        self.assertEqual(env["XDG_DATA_HOME"], str(profile / ".local" / "share"))
+        self.assertEqual(env["LIBGL_ALWAYS_SOFTWARE"], "1")
+        self.assertEqual(env["SDL_AUDIODRIVER"], "dummy")
+        self.assertEqual(env["GTASA_RPC_PORT"], "45988")
+        self.assertEqual(env["LD_PRELOAD"], "/shim.so")
+
+    def test_linux_launch_uses_direct_command_when_display_is_set(self):
+        launches = []
+
+        class FakeProc:
+            pid = 910
+            returncode = None
+
+            def poll(self):
+                return None
+
+        def fake_popen(command, env=None, **_):
+            launches.append((command, env))
+            return FakeProc()
+
+        profile = Path("/profiles/main")
+        with mock.patch.object(emulator_run, "is_linux", lambda: True), \
+                mock.patch.dict(emulator_run.os.environ, {"DISPLAY": ":0"}, clear=True), \
+                mock.patch.object(emulator_run.subprocess, "Popen", fake_popen), \
+                mock.patch.object(emulator_run, "azahar_processes", lambda: {}), \
+                mock.patch.object(emulator_run, "azahar_homes", lambda: {911: str(profile)}):
+            pid = emulator_run.launch_azahar(Path("/usr/bin/azahar"), profile, Path("/game.3dsx"), io.StringIO())
+        emulator_run._LINUX_LAUNCHERS.pop(pid, None)
+        self.assertEqual(pid, 911)
+        command, env = launches[0]
+        self.assertEqual(command, ["/usr/bin/azahar", "/game.3dsx"])
+        self.assertNotIn("LD_PRELOAD", env)
+        self.assertNotIn("GTASA_RPC_PORT", env)
+
+    def test_linux_azahar_processes_matches_apprun_wrapped_by_exe(self):
+        ps_output = "100 bash\n200 AppRun.wrapped\n201 AppRun.wrapped\n202 azahar\n"
+        exes = {200: "azahar", 201: "other-app"}
+        with mock.patch.object(emulator_run, "is_linux", lambda: True), \
+                mock.patch.object(emulator_run.subprocess, "check_output", lambda *a, **kw: ps_output), \
+                mock.patch.object(emulator_run, "_linux_exe_name", lambda pid: exes.get(pid, "")):
+            found = emulator_run.azahar_processes()
+        self.assertEqual(found, {200: "AppRun.wrapped", 202: "azahar"})
 
     def test_close_quits_exactly_the_given_process(self):
         commands = []
@@ -930,7 +1006,8 @@ sdmc_directory=/private/assets/
             commands.append(command)
             return SimpleNamespace(stdout="true\n")
 
-        with mock.patch.object(emulator_run.subprocess, "run", run), \
+        with mock.patch.object(emulator_run, "is_linux", lambda: False), \
+                mock.patch.object(emulator_run.subprocess, "run", run), \
                 mock.patch.object(emulator_run, "azahar_processes", lambda: processes[0] if len(commands) == 0 else processes[1]), \
                 mock.patch.object(emulator_run.os, "kill") as kill:
             emulator_run.close_emulator(4242, io.StringIO())
@@ -940,13 +1017,35 @@ sdmc_directory=/private/assets/
         self.assertNotIn("tell application", commands[0][4])
         kill.assert_not_called()
 
-    @unittest.skipUnless(sys.platform == "darwin", "reads the macOS process arguments")
+    def test_linux_close_sends_sigterm_and_reaps_launcher(self):
+        killed = []
+        waited = []
+
+        class FakeLauncher:
+            pid = 4200
+
+            def wait(self, timeout=None):
+                waited.append(timeout)
+                return 0
+
+        emulator_run._LINUX_LAUNCHERS[4242] = FakeLauncher()
+        with mock.patch.object(emulator_run, "is_linux", lambda: True), \
+                mock.patch.object(emulator_run, "azahar_processes", lambda: {4242: "azahar"} if not killed else {}), \
+                mock.patch.object(emulator_run.os, "kill", lambda pid, sig: killed.append((pid, sig))):
+            emulator_run.close_emulator(4242, io.StringIO())
+        self.assertEqual(killed, [(4242, signal.SIGTERM)])
+        self.assertEqual(len(waited), 1)
+        self.assertNotIn(4242, emulator_run._LINUX_LAUNCHERS)
+
+    @unittest.skipUnless(sys.platform == "darwin" or sys.platform.startswith("linux"),
+                         "reads the macOS or Linux process environment")
     def test_process_environment_is_read_from_the_process(self):
         environment = emulator_run.process_environment(os.getpid())
         self.assertEqual(environment["HOME"], os.environ["HOME"])
         self.assertIsNone(emulator_run.process_environment(2 ** 22 + 12345))
 
-    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("cc"), "builds a macOS dylib")
+    @unittest.skipUnless((sys.platform == "darwin" or sys.platform.startswith("linux")) and shutil.which("cc"),
+                         "builds the shared RPC shim library")
     def test_shim_moves_the_rpc_port_and_is_built_once(self):
         self.lock_directory()
         library = emulator_run.build_rpc_shim()
@@ -974,7 +1073,8 @@ int main(void) {
 """, encoding="utf-8")
         subprocess.run(["cc", "-o", str(directory / "toy"), str(directory / "toy.c")], check=True)
         probe = socket_free_port()
-        environment = dict(os.environ, GTASA_RPC_PORT=str(probe), DYLD_INSERT_LIBRARIES=str(library))
+        preload_var = "LD_PRELOAD" if emulator_run.is_linux() else "DYLD_INSERT_LIBRARIES"
+        environment = dict(os.environ, GTASA_RPC_PORT=str(probe), **{preload_var: str(library)})
         result = subprocess.run([str(directory / "toy")], env=environment, stdout=subprocess.PIPE, text=True, timeout=20)
         self.assertEqual((result.returncode, result.stdout.strip()), (0, str(probe)))
 

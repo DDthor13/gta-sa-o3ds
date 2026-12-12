@@ -149,10 +149,38 @@ CONTROL_MARKER = "test switch: player control"
 NEW_GAME_MARKER = Path("3ds/gtasa/user/test-new-game")
 INPUT_SCRIPT = Path("3ds/gtasa/user/test-input")
 DRAW_DISTANCE_FILE = Path("3ds/gtasa/user/draw-distance")
-AZAHAR_DATA = Path("Library/Application Support/Azahar")
+
+
+def is_linux():
+    return sys.platform.startswith("linux")
+
+
+# task-45: superseded macOS-only data directory
+# AZAHAR_DATA = Path("Library/Application Support/Azahar")
+AZAHAR_DATA = Path(".local/share/azahar-emu") if is_linux() else Path("Library/Application Support/Azahar")
+AZAHAR_CONFIG = Path(".config/azahar-emu") if is_linux() else AZAHAR_DATA / "config"
+_LINUX_LAUNCHERS = {}
 FAULT_TYPE = re.compile(r"Exception Type:\s*([^\r\n]+)", re.IGNORECASE)
 FAULT_PC = re.compile(r"\bPC\s+0x([0-9a-fA-F]+)(?=\s|$)", re.MULTILINE)
 CPU_JIT = re.compile(r"Core_UseCpuJit:\s*(true|false)")
+
+
+def default_app():
+    if not is_linux():
+        return Path.home() / "Applications" / "Azahar.app"
+    discovered = shutil.which("azahar")
+    if discovered:
+        return Path(discovered)
+    for candidate in (Path.home() / ".local" / "bin" / "azahar", Path("/usr/local/bin/azahar"), Path("/usr/bin/azahar")):
+        if candidate.is_file():
+            return candidate
+    return Path.home() / ".local" / "bin" / "azahar"
+
+
+def is_valid_app(app):
+    if (app / "Contents" / "MacOS" / "azahar").is_file():
+        return True
+    return is_linux() and app.is_file()
 
 
 class RunnerError(Exception):
@@ -163,20 +191,46 @@ class RPCError(RunnerError):
     pass
 
 
+def _linux_exe_name(pid):
+    try:
+        return os.path.basename(os.readlink(f"/proc/{pid}/exe"))
+    except OSError:
+        return ""
+
+
 def azahar_processes():
     output = subprocess.check_output(["ps", "-axo", "pid=,comm="], text=True)
     processes = {}
+    linux = is_linux()
     for line in output.splitlines():
         fields = line.strip().split(None, 1)
         if len(fields) != 2:
             continue
+        pid = int(fields[0])
         command = fields[1].rstrip()
         if command == "azahar" or command.lower().endswith("/azahar.app/contents/macos/azahar"):
-            processes[int(fields[0])] = command
+            processes[pid] = command
+        elif linux and (os.path.basename(command) == "azahar"
+                        or (command == "AppRun.wrapped" and _linux_exe_name(pid) == "azahar")):
+            processes[pid] = command
     return processes
 
 
 def process_environment(pid):
+    if is_linux():
+        # task-45: read process environment from /proc on Linux
+        try:
+            data = Path(f"/proc/{pid}/environ").read_bytes()
+        except OSError:
+            return None
+        environment = {}
+        for field in data.split(b"\0"):
+            if not field:
+                continue
+            key, separator, value = field.decode("utf-8", errors="replace").partition("=")
+            if separator:
+                environment[key] = value
+        return environment
     # task-29.1: KERN_PROCARGS2 holds argc, the path, the arguments, then the environment
     libc = ctypes.CDLL(None, use_errno=True)
     mib = (ctypes.c_int * 3)(1, 49, pid)
@@ -218,6 +272,27 @@ def wait_for_exit(pid, timeout):
     return pid not in azahar_processes()
 
 
+def _reap_linux_launcher(pid):
+    launcher = _LINUX_LAUNCHERS.pop(pid, None)
+    if launcher is None:
+        return
+    try:
+        launcher.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(launcher.pid, signal.SIGTERM)
+        except OSError:
+            pass
+        try:
+            launcher.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(launcher.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            launcher.wait(timeout=2)
+
+
 def close_emulator(pid, log):
     processes = azahar_processes()
     if pid is None:
@@ -225,6 +300,26 @@ def close_emulator(pid, log):
             raise RunnerError("cannot identify the Azahar process to close")
         pid = next(iter(processes), None)
     if pid is None or pid not in processes:
+        _reap_linux_launcher(pid)
+        return
+    if is_linux():
+        # task-45: terminate Azahar directly on Linux
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            _reap_linux_launcher(pid)
+            return
+        if wait_for_exit(pid, 5):
+            _reap_linux_launcher(pid)
+            return
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            _reap_linux_launcher(pid)
+            return
+        if not wait_for_exit(pid, 5):
+            raise RunnerError(f"Azahar process {pid} did not close")
+        _reap_linux_launcher(pid)
         return
     try:
         # task-29.1: superseded, quit whichever instance AppleScript picks
@@ -293,7 +388,9 @@ def set_ini_values(path, values):
 
 
 def configure_profile(profile, mode):
-    config = profile / AZAHAR_DATA / "config" / "qt-config.ini"
+    # task-45: superseded macOS-only config path
+    # config = profile / AZAHAR_DATA / "config" / "qt-config.ini"
+    config = profile / AZAHAR_CONFIG / "qt-config.ini"
     set_ini_values(config, {
         ("Core", "use_cpu_jit"): "true" if mode == "jit" else "false",
         ("Core", "use_cpu_jit\\default"): "false",
@@ -551,6 +648,45 @@ def hold_run(pid, emulator_log, seconds, native=None, captures=None, log_capture
 
 
 def launch_azahar(app, profile, rom, log, rpc_port=RPC_ADDRESS[1], shim=None):
+    if is_linux():
+        # task-45: launch Azahar on Linux, using xvfb-run when headless
+        env = dict(os.environ)
+        env["HOME"] = str(profile)
+        env["XDG_CONFIG_HOME"] = str(profile / ".config")
+        env["XDG_DATA_HOME"] = str(profile / ".local" / "share")
+        env["XDG_CACHE_HOME"] = str(profile / ".cache")
+        if shim:
+            env["GTASA_RPC_PORT"] = str(rpc_port)
+            existing_preload = env.get("LD_PRELOAD", "")
+            env["LD_PRELOAD"] = f"{shim}:{existing_preload}" if existing_preload else str(shim)
+        if not env.get("DISPLAY"):
+            if not shutil.which("xvfb-run"):
+                raise RunnerError("DISPLAY is unset and xvfb-run was not found")
+            command = ["xvfb-run", "-a", "-s", "-screen 0 800x600x24", str(app), str(rom)]
+            env.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
+            env.setdefault("SDL_AUDIODRIVER", "dummy")
+        else:
+            command = [str(app), str(rom)]
+        log.write("Launch: " + " ".join(command) + "\n")
+        log.flush()
+        known = set(azahar_processes())
+        proc = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            started = [pid for pid, home in azahar_homes().items() if pid not in known and home == str(profile)]
+            if len(started) == 1:
+                _LINUX_LAUNCHERS[started[0]] = proc
+                return started[0]
+            if len(started) > 1:
+                raise RunnerError("more than one Azahar process started for this profile")
+            if proc.poll() is not None:
+                raise RunnerError(f"Azahar launcher exited with {proc.returncode}; see launcher.log")
+            time.sleep(0.1)
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except OSError:
+            pass
+        raise RunnerError("Azahar did not start within 20s; see launcher.log")
     # task-29.1: -n starts a new instance beside running ones; the process is found by its HOME
     # command = [
     #     "open", "-g", "-F", "-a", str(app),
@@ -594,16 +730,21 @@ def rpc_port_free(port):
 
 
 def build_rpc_shim():
-    # task-29.1: one dylib per source text, built beside the lock files
+    # task-29.1: one library per source text, built beside the lock files
     source = SHIM_SOURCE.read_bytes()
-    library = LOCK_PATH.parent / f"rpc-port-shim-{hashlib.sha256(source).hexdigest()[:8]}.dylib"
+    suffix = "so" if is_linux() else "dylib"
+    library = LOCK_PATH.parent / f"rpc-port-shim-{hashlib.sha256(source).hexdigest()[:8]}.{suffix}"
     if library.is_file():
         return library
     library.parent.mkdir(parents=True, exist_ok=True)
     temporary = library.with_name(f"{library.name}.{os.getpid()}.tmp")
+    if is_linux():
+        compile_cmd = ["cc", "-shared", "-fPIC", "-o", str(temporary), str(SHIM_SOURCE), "-ldl"]
+    else:
+        compile_cmd = ["cc", "-dynamiclib", "-o", str(temporary), str(SHIM_SOURCE)]
     try:
         result = subprocess.run(
-            ["cc", "-dynamiclib", "-o", str(temporary), str(SHIM_SOURCE)],
+            compile_cmd,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60,
         )
     except (OSError, subprocess.SubprocessError) as error:
@@ -1146,6 +1287,8 @@ def prepare_slot_profile(main, slot):
     # task-29.1: copies for emulator state, links for game data and the texture cache
     main_data = main / AZAHAR_DATA
     slot_data = slot / AZAHAR_DATA
+    main_config = main / AZAHAR_CONFIG
+    slot_config = slot / AZAHAR_CONFIG
     slot_data.mkdir(parents=True, exist_ok=True)
     for name in COPIED_DIRECTORIES:
         source, target = main_data / name, slot_data / name
@@ -1154,10 +1297,14 @@ def prepare_slot_profile(main, slot):
             if size > COPY_LIMIT:
                 raise RunnerError(f"{source} holds {size} bytes; refusing to copy more than {COPY_LIMIT} into {slot}")
             shutil.copytree(source, target, symlinks=True)
-    config = main_data / "config" / "qt-config.ini"
+    config = main_config / "qt-config.ini"
     if config.is_file():
         # the settings follow the main profile; its own paths become the slot's
-        text = config.read_text(encoding="utf-8").replace(str(main_data), str(slot_data))
+        text = config.read_text(encoding="utf-8").replace(str(main_data), str(slot_data)).replace(str(main_config), str(slot_config))
+        slot_config.mkdir(parents=True, exist_ok=True)
+        (slot_config / "qt-config.ini").write_text(text, encoding="utf-8")
+    if main_config != main_data / "config" and (main_data / "config" / "qt-config.ini").is_file():
+        text = (main_data / "config" / "qt-config.ini").read_text(encoding="utf-8").replace(str(main_data), str(slot_data))
         (slot_data / "config").mkdir(parents=True, exist_ok=True)
         (slot_data / "config" / "qt-config.ini").write_text(text, encoding="utf-8")
     sdmc = Path("sdmc")
@@ -1188,7 +1335,9 @@ def parse_args():
     parser.add_argument("--profile", type=Path, default=os.environ.get("AZAHAR_HOME") or None,
                         required=not os.environ.get("AZAHAR_HOME"))
     parser.add_argument("--elf", type=Path)
-    parser.add_argument("--app", type=Path, default=Path.home() / "Applications" / "Azahar.app")
+    # task-45: superseded macOS-only default path
+    # parser.add_argument("--app", type=Path, default=Path.home() / "Applications" / "Azahar.app")
+    parser.add_argument("--app", type=Path, default=default_app())
     parser.add_argument("--output", type=Path)
     parser.add_argument("--addr2line", type=Path, default=default_addr2line())
     parser.add_argument("--mode", choices=("jit", "interpreter"), default="jit")
@@ -1272,7 +1421,9 @@ def parse_args():
         parser.error(f"3DSX does not exist: {options.rom}")
     if not options.elf.is_file():
         parser.error(f"ELF does not exist: {options.elf}")
-    if not (options.app / "Contents" / "MacOS" / "azahar").is_file():
+    # task-45: superseded macOS-only bundle check
+    # if not (options.app / "Contents" / "MacOS" / "azahar").is_file():
+    if not is_valid_app(options.app):
         parser.error(f"Azahar application does not exist: {options.app}")
     if options.addr2line and not options.addr2line.is_file():
         parser.error(f"addr2line does not exist: {options.addr2line}")
