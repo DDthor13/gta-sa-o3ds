@@ -59,11 +59,23 @@ struct NativeHandle {
     }
 };
 
+// task-50: 32 KiB read buffer for Win32 stream handles
+const size_t FILE_READ_BUFFER_BYTES = 32 * 1024;
+
 struct FileHandle : NativeHandle {
     FILE *file;
     unsigned long long position;
-    explicit FileHandle(FILE *file) : NativeHandle(HANDLE_FILE), file(file), position(0) {}
-    ~FileHandle() { fclose(file); }
+    char *readBuffer;
+    bool readOnly;
+    FileHandle(FILE *file, char *readBuffer, bool readOnly)
+        : NativeHandle(HANDLE_FILE), file(file), position(0), readBuffer(readBuffer), readOnly(readOnly)
+    {
+    }
+    ~FileHandle()
+    {
+        fclose(file);
+        free(readBuffer);
+    }
 };
 
 struct ThreadHandle : NativeHandle {
@@ -158,6 +170,13 @@ FILE *OpenNative(const char *name, const char *mode)
 
 bool SeekFile(FileHandle *handle, unsigned long long position)
 {
+    // task-50: single SEEK_SET keeps stdio buffer valid
+    if (position <= 0x7fffffffull) {
+        if (fseek(handle->file, (long)position, SEEK_SET) != 0)
+            return false;
+        handle->position = position;
+        return true;
+    }
     if (fseek(handle->file, 0, SEEK_SET) != 0)
         return false;
     unsigned long long remaining = position;
@@ -330,7 +349,25 @@ HANDLE WINAPI CreateFileA(LPCSTR name, DWORD access, DWORD, LPSECURITY_ATTRIBUTE
     // task-6.91: superseded, resolved before the open
     // FILE *file = OpenNative(ResolvePath(name).c_str(), mode);
     FILE *file = OpenNative(name, mode);
-    return file ? new FileHandle(file) : INVALID_HANDLE_VALUE;
+    if (!file)
+        return INVALID_HANDLE_VALUE;
+    // task-50: buffer read-only handles to slash SD IPCs
+    char *readBuffer = NULL;
+    if (!write) {
+        readBuffer = static_cast<char *>(malloc(FILE_READ_BUFFER_BYTES));
+        if (readBuffer) {
+            if (setvbuf(file, readBuffer, _IOFBF, FILE_READ_BUFFER_BYTES) == 0) {
+#if defined(__3DS__) && defined(__SOPT)
+                file->_flags = (file->_flags & ~__SNPT) | __SOPT;
+                file->_blksize = FILE_READ_BUFFER_BYTES;
+#endif
+            } else {
+                free(readBuffer);
+                readBuffer = NULL;
+            }
+        }
+    }
+    return new FileHandle(file, readBuffer, !write);
 }
 
 BOOL WINAPI ReadFile(HANDLE object, LPVOID buffer, DWORD size, LPDWORD read, LPOVERLAPPED)
@@ -377,9 +414,22 @@ DWORD WINAPI SetFilePointer(HANDLE object, LONG distance, LONG *distanceHigh, DW
     if (!handle)
         return INVALID_FILE_SIZE;
     long long offset = distanceHigh ? (((long long)*distanceHigh << 32) | (DWORD)distance) : (long long)distance;
+    // task-50: tell query needs no seek
+    if (method == FILE_CURRENT && offset == 0) {
+        if (distanceHigh)
+            *distanceHigh = (LONG)(handle->position >> 32);
+        return (DWORD)handle->position;
+    }
     long long base = method == FILE_CURRENT ? (long long)handle->position : method == FILE_END ? (long long)NativeFileSize(handle->file) : 0;
     long long position = base + offset;
-    if (base < 0 || position < 0 || !SeekFile(handle, (unsigned long long)position)) {
+    if (base < 0 || position < 0) {
+        lastError = FromErrno(errno);
+        return INVALID_FILE_SIZE;
+    }
+    // task-50: superseded, sought even when already at position
+    // if (base < 0 || position < 0 || !SeekFile(handle, (unsigned long long)position)) {
+    if ((!handle->readOnly || (unsigned long long)position != handle->position || feof(handle->file)) &&
+        !SeekFile(handle, (unsigned long long)position)) {
         lastError = FromErrno(errno);
         return INVALID_FILE_SIZE;
     }

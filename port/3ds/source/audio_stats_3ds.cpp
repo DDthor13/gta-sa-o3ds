@@ -20,6 +20,7 @@ volatile uint32_t streamRefills;
 volatile uint32_t streamShortRefills;
 volatile uint32_t streamRefillMaxUs;
 volatile uint32_t streamStarved;
+volatile uint32_t streamOverruns;
 
 uint32_t ClampUs(unsigned long long us)
 {
@@ -49,6 +50,7 @@ extern "C" void PortAudioStatsInit(bool silentFallback)
     __atomic_store_n(&streamShortRefills, 0u, __ATOMIC_RELAXED);
     __atomic_store_n(&streamRefillMaxUs, 0u, __ATOMIC_RELAXED);
     __atomic_store_n(&streamStarved, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&streamOverruns, 0u, __ATOMIC_RELAXED);
     __atomic_store_n(&statsActive, 1, __ATOMIC_RELEASE);
 }
 
@@ -98,6 +100,12 @@ extern "C" void PortAudioStatsStreamStarved()
     __atomic_add_fetch(&streamStarved, 1u, __ATOMIC_RELAXED);
 }
 
+// task-50: ring cursor overtook refilled slot
+extern "C" void PortAudioStatsStreamOverrun()
+{
+    __atomic_add_fetch(&streamOverruns, 1u, __ATOMIC_RELAXED);
+}
+
 extern "C" void PortAudioStatsGet(PortAudioStatsSnapshot *out)
 {
     if (!out)
@@ -113,6 +121,7 @@ extern "C" void PortAudioStatsGet(PortAudioStatsSnapshot *out)
     out->streamShortRefills = __atomic_load_n(&streamShortRefills, __ATOMIC_RELAXED);
     out->streamRefillMaxUs = __atomic_load_n(&streamRefillMaxUs, __ATOMIC_RELAXED);
     out->streamStarved = __atomic_load_n(&streamStarved, __ATOMIC_RELAXED);
+    out->streamOverruns = __atomic_load_n(&streamOverruns, __ATOMIC_RELAXED);
 }
 
 extern "C" void PortAudioStatsFormat(char *buffer, size_t bufferSize)
@@ -121,11 +130,17 @@ extern "C" void PortAudioStatsFormat(char *buffer, size_t bufferSize)
         return;
     PortAudioStatsSnapshot s;
     PortAudioStatsGet(&s);
+    // task-50: superseded, no streamOverruns field
+    // snprintf(buffer, bufferSize,
+    //          "mode=%s ndspUnderruns=%u mixPasses=%u mixBlocks=%u mixMaxUs=%u streamRefills=%u streamShort=%u "
+    //          "streamRefillMaxUs=%u streamStarved=%u",
+    //          s.silentFallback ? "silent" : "ndsp", s.outputUnderruns, s.mixerPasses, s.mixerBlocks, s.mixerMaxUs,
+    //          s.streamRefills, s.streamShortRefills, s.streamRefillMaxUs, s.streamStarved);
     snprintf(buffer, bufferSize,
              "mode=%s ndspUnderruns=%u mixPasses=%u mixBlocks=%u mixMaxUs=%u streamRefills=%u streamShort=%u "
-             "streamRefillMaxUs=%u streamStarved=%u",
+             "streamRefillMaxUs=%u streamStarved=%u streamOverruns=%u",
              s.silentFallback ? "silent" : "ndsp", s.outputUnderruns, s.mixerPasses, s.mixerBlocks, s.mixerMaxUs,
-             s.streamRefills, s.streamShortRefills, s.streamRefillMaxUs, s.streamStarved);
+             s.streamRefills, s.streamShortRefills, s.streamRefillMaxUs, s.streamStarved, s.streamOverruns);
 }
 
 extern "C" void PortAudioStatsReport()

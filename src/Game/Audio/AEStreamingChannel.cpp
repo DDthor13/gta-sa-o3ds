@@ -76,6 +76,9 @@ CAEStreamingChannel::CAEStreamingChannel(IDirectSound *pDirectSound, UInt16 chan
       m_lStoppingFrameCount(0),
       m_lastWrittenSlot(0)
 {
+#ifdef PLATFORM_3DS
+    m_pSilenceBuffer = NULL;
+#endif
     InitializeCriticalSection(&PlayTimeLock);
 }
 
@@ -320,6 +323,11 @@ bool CAEStreamingChannel::Initialise()
 
 void CAEStreamingChannel::InitialiseSilence()
 {
+#ifdef PLATFORM_3DS
+    // task-50: 3DS mixer needs no dummy silence buffer
+    m_pSilenceBuffer = NULL;
+    return;
+#else
     DSBUFFERDESC desc;
     desc.guid3DAlgorithm = GUID_NULL;
     desc.lpwfxFormat = &m_WaveFormat;
@@ -337,6 +345,7 @@ void CAEStreamingChannel::InitialiseSilence()
         m_pSilenceBuffer->Unlock(pAudio, dwBytes, NULL, 0);
         m_pSilenceBuffer->Play(0, 0, DSBPLAY_LOOPING);
     }
+#endif
 }
 
 int CAEStreamingChannel::PrepareStream(CAEStreamingDecoder *stream, Int8 SoundFlags, bool bNeedStop)
@@ -645,6 +654,10 @@ void CAEStreamingChannel::Service()
     if (playSlot == m_lastSlot)
         return;
 
+#ifdef PLATFORM_3DS
+    bool didRefill = false;
+    unsigned long long refillStart = 0;
+#endif
     bool bStarved = false;
     if (m_trackStatus == STREAM_STATUS_STARVED)
     {
@@ -687,12 +700,14 @@ void CAEStreamingChannel::Service()
         else if (!m_bNeedToFinish)
         {
 #ifdef PLATFORM_3DS
-            unsigned long long refillStart = PortAudioStatsNow();
+            didRefill = true;
+            refillStart = PortAudioStatsNow();
 #endif
             read = FillBuffer(m_pReadBuffer, STREAM_SLOT_SIZE);
-#ifdef PLATFORM_3DS
-            PortAudioStatsStreamRefill(PortAudioStatsElapsedUs(refillStart), read, STREAM_SLOT_SIZE);
-#endif
+            // task-50: superseded, timed before ring copy
+            // #ifdef PLATFORM_3DS
+            // PortAudioStatsStreamRefill(PortAudioStatsElapsedUs(refillStart), read, STREAM_SLOT_SIZE);
+            // #endif
             EnterCriticalSection(&PlayTimeLock);
             if (m_pCurrentStream)
                 m_lStreamTime = m_pCurrentStream->GetStreamPlayTimeMs();
@@ -728,6 +743,26 @@ void CAEStreamingChannel::Service()
 
         m_pDirectSoundBuffer->Unlock(pAudio, dwBytes, NULL, 0);
     }
+
+#ifdef PLATFORM_3DS
+    if (didRefill)
+    {
+        unsigned long long refillUs = PortAudioStatsElapsedUs(refillStart);
+        PortAudioStatsStreamRefill(refillUs, read, STREAM_SLOT_SIZE);
+        DWORD afterPos = 0;
+        if ((m_dwBufferStatus & DSBSTATUS_PLAYING) && m_pDirectSoundBuffer->GetCurrentPosition(&afterPos, NULL) >= 0)
+        {
+            UInt8 afterSlot = (UInt8)(afterPos / STREAM_SLOT_SIZE);
+            unsigned long long slotUs = m_originalFrequency
+                                            ? (unsigned long long)STREAM_SLOT_SIZE * 1000000ULL /
+                                                  ((unsigned long long)m_originalFrequency * 4ULL)
+                                            : 0;
+            // task-50: cursor overtook slot before refill finished
+            if (afterSlot != playSlot || (slotUs > 0 && refillUs >= slotUs))
+                PortAudioStatsStreamOverrun();
+        }
+    }
+#endif
 
     m_lastSlot = playSlot;
 }

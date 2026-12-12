@@ -484,7 +484,7 @@ public:
     void Mix(float *output, unsigned int outputFrames)
     {
         LightLock_Lock(&lock);
-        if (!playing || !size) {
+        if (!playing || !size || !outputFrames) {
             LightLock_Unlock(&lock);
             return;
         }
@@ -494,6 +494,26 @@ public:
         const uint64_t step = ((uint64_t)playbackRate << 16) / OUTPUT_RATE;
         const float targetLeft = gain * panLeft;
         const float targetRight = gain * panRight;
+        // task-50: advance cursor without resampling silent buffers
+        if (mixLeft == 0.0f && mixRight == 0.0f && targetLeft == 0.0f && targetRight == 0.0f) {
+            uint64_t advance = step * outputFrames;
+            if (looping) {
+                if (position >= end)
+                    position = 0;
+                position = (position + advance) % end;
+            } else if (position >= end || end - position <= step * (outputFrames - 1)) {
+                playing = false;
+                position = 0;
+            } else {
+                position += advance;
+            }
+            for (DWORD band = 0; band < fxCount; band++) {
+                fx[band].z1[0] = fx[band].z1[1] = 0.0f;
+                fx[band].z2[0] = fx[band].z2[1] = 0.0f;
+            }
+            LightLock_Unlock(&lock);
+            return;
+        }
         const float leftStep = (targetLeft - mixLeft) / outputFrames;
         const float rightStep = (targetRight - mixRight) / outputFrames;
         float left = mixLeft;
@@ -832,7 +852,11 @@ public:
         PortMemoryWorkerStackPrepare(&mixerWatermark, GTASA_3DS_MIXER_STACK_SIZE);
         // task-8.9: superseded, default core only
         // mixerThread = threadCreate(MixerMain, this, GTASA_3DS_MIXER_STACK_SIZE, 0x2f, -2, false);
-        mixerThread = PortThreadCreate(PORT_THREAD_MIXER, MixerMain, this, GTASA_3DS_MIXER_STACK_SIZE, 0x2f, false,
+        // task-50: superseded, shared priority 0x2f with CD reader
+        // mixerThread = PortThreadCreate(PORT_THREAD_MIXER, MixerMain, this, GTASA_3DS_MIXER_STACK_SIZE, 0x2f, false,
+        //                                &mixerWatermark);
+        // task-50: highest Core 2 priority above stream and reader
+        mixerThread = PortThreadCreate(PORT_THREAD_MIXER, MixerMain, this, GTASA_3DS_MIXER_STACK_SIZE, 0x2d, false,
                                        &mixerWatermark);
         if (!mixerThread) {
             PortMemoryWorkerStackCancel(&mixerWatermark);

@@ -8,6 +8,8 @@
 #include <pthread.h>
 #include <sched.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <string>
 #include <time.h>
 #include <unistd.h>
@@ -440,12 +442,61 @@ void Suspended()
 // The placed path: core 2, else core 0
 void Placed()
 {
-    HANDLE thread = PortCreateThreadCore2(0, Quick, NULL, CREATE_SUSPENDED, NULL, 0x31, PORT_THREAD_STREAM);
+    HANDLE thread = PortCreateThreadCore2(0, Quick, NULL, CREATE_SUSPENDED, NULL, 0x2e, PORT_THREAD_STREAM);
     CHECK(thread != NULL);
     CHECK(ResumeThread(thread) == 1);
     CHECK(WaitForSingleObject(thread, INFINITE) == WAIT_OBJECT_0);
     CHECK(CloseHandle(thread));
     CheckAllFreed();
+}
+
+// task-50: buffered read-only handles and SetFilePointer
+void BufferedFileSeekAndTell()
+{
+    char path[] = "/tmp/gtasa_win32_file_XXXXXX";
+    int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    if (fd < 0)
+        return;
+
+    const size_t total = 80 * 1024;
+    std::vector<unsigned char> expected(total);
+    for (size_t i = 0; i < total; i++)
+        expected[i] = (unsigned char)((i * 37 + 11) & 0xff);
+    CHECK(write(fd, &expected[0], total) == (ssize_t)total);
+    close(fd);
+
+    HANDLE file = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    CHECK(file != INVALID_HANDLE_VALUE);
+    if (file != INVALID_HANDLE_VALUE) {
+        CHECK(GetFileSize(file, NULL) == total);
+        CHECK(SetFilePointer(file, 0, NULL, FILE_CURRENT) == 0);
+
+        unsigned char chunk[2048];
+        DWORD got = 0;
+        CHECK(ReadFile(file, chunk, sizeof(chunk), &got, NULL) && got == sizeof(chunk));
+        CHECK(memcmp(chunk, &expected[0], sizeof(chunk)) == 0);
+        CHECK(SetFilePointer(file, 0, NULL, FILE_CURRENT) == sizeof(chunk));
+
+        // Same-position seek and in-buffer backward/forward seeks
+        CHECK(SetFilePointer(file, sizeof(chunk), NULL, FILE_BEGIN) == sizeof(chunk));
+        CHECK(SetFilePointer(file, 1024, NULL, FILE_BEGIN) == 1024);
+        CHECK(ReadFile(file, chunk, 512, &got, NULL) && got == 512);
+        CHECK(memcmp(chunk, &expected[1024], 512) == 0);
+        CHECK(SetFilePointer(file, 0, NULL, FILE_CURRENT) == 1536);
+
+        // Seek past 32 KiB buffer window and via FILE_END
+        CHECK(SetFilePointer(file, 60000, NULL, FILE_BEGIN) == 60000);
+        CHECK(ReadFile(file, chunk, 1024, &got, NULL) && got == 1024);
+        CHECK(memcmp(chunk, &expected[60000], 1024) == 0);
+
+        CHECK(SetFilePointer(file, -256, NULL, FILE_END) == total - 256);
+        CHECK(ReadFile(file, chunk, 256, &got, NULL) && got == 256);
+        CHECK(memcmp(chunk, &expected[total - 256], 256) == 0);
+        CHECK(SetFilePointer(file, 0, NULL, FILE_CURRENT) == total);
+        CHECK(CloseHandle(file));
+    }
+    unlink(path);
 }
 
 }  // namespace
@@ -457,6 +508,7 @@ int main()
     Terminated();
     Suspended();
     Placed();
+    BufferedFileSeekAndTell();
     if (failures) {
         printf("%d failure(s)\n", failures);
         return 1;

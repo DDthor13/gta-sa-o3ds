@@ -18,6 +18,8 @@ struct PortAudioStatsSnapshot {
     uint32_t streamShortRefills;
     uint32_t streamRefillMaxUs;
     uint32_t streamStarved;
+    // task-50: playback cursor overtook refilled slot
+    uint32_t streamOverruns;
 };
 
 #ifdef __cplusplus
@@ -32,6 +34,7 @@ void PortAudioStatsOutputService(unsigned int readyBefore, unsigned int mixedBlo
                                  unsigned long long mixUs);
 void PortAudioStatsStreamRefill(unsigned long long refillUs, unsigned long bytesRead, unsigned long bytesWanted);
 void PortAudioStatsStreamStarved();
+void PortAudioStatsStreamOverrun();
 void PortAudioStatsGet(PortAudioStatsSnapshot *out);
 void PortAudioStatsFormat(char *buffer, size_t bufferSize);
 void PortAudioStatsReport();

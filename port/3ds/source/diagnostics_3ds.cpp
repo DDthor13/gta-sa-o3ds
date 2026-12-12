@@ -37,10 +37,14 @@ const size_t MEASURE_LIMIT = 2 * 1024 * 1024;
 // Room for the line that says the limit was reached
 const size_t MEASURE_RESERVE = 128;
 const size_t MEASURE_BUFFER_BYTES = 8192;
-const int LOG_FLAGS = O_WRONLY | O_CREAT | O_APPEND | O_SYNC;
+// task-50: superseded, O_SYNC stalled SDMMC every 10 s
+// const int LOG_FLAGS = O_WRONLY | O_CREAT | O_APPEND | O_SYNC;
+const int LOG_FLAGS = O_WRONLY | O_CREAT | O_APPEND;
 // task-6.42: rotation worker, below the main thread
 const size_t ROTATE_STACK_BYTES = 16 * 1024;
-const int ROTATE_PRIORITY = 0x31;
+// task-50: superseded, competed with stream and skinning
+// const int ROTATE_PRIORITY = 0x31;
+const int ROTATE_PRIORITY = 0x32;
 // task-6.29: periodic reports, one append per interval
 const unsigned long long REPORT_INTERVAL_MS = 10000;
 const size_t REPORT_BUFFER_BYTES = 8192;
@@ -70,7 +74,7 @@ char recentFailures[RECENT_FAILURE_COUNT][320];
 unsigned int recentFailureNext;
 unsigned int recentFailureSize;
 unsigned int failureDetailCount;
-// Log kept open; every append is synced
+// Log kept open; critical writes call fsync
 int logFile = -1;
 size_t logSize;
 char reportBuffer[REPORT_BUFFER_BYTES];
@@ -155,7 +159,7 @@ void EnsureUserDirectory()
 //     fclose(file);
 // }
 
-// O_SYNC: each write flushed (FS_WRITE_FLUSH)
+// Critical writes flush via fsync, not O_SYNC
 bool OpenLog()
 {
     if (logFile >= 0)
@@ -377,20 +381,24 @@ bool IsMeasurement(const char *text)
     return IsSnap(text);
 }
 
-// Pending bytes out in one synced append
-void FlushMeasurement()
+// Pending bytes out; sync on critical writes
+void FlushMeasurement(bool sync = false)
 {
-    if (measureFile < 0 || !measureUsed)
+    if (measureFile < 0)
         return;
-    size_t done = 0;
-    while (done < measureUsed) {
-        ssize_t written = write(measureFile, measureBuffer + done, measureUsed - done);
-        if (written <= 0)
-            break;
-        done += (size_t)written;
+    if (measureUsed) {
+        size_t done = 0;
+        while (done < measureUsed) {
+            ssize_t written = write(measureFile, measureBuffer + done, measureUsed - done);
+            if (written <= 0)
+                break;
+            done += (size_t)written;
+        }
+        measureSize += measureUsed;
+        measureUsed = 0;
     }
-    measureSize += measureUsed;
-    measureUsed = 0;
+    if (sync)
+        fsync(measureFile);
 }
 
 void HandOff();
@@ -436,21 +444,22 @@ void QueueMeasurement(const char *text, const char *line, size_t length)
     AddMeasurement(line, length);
 }
 
-// One synced append: pending reports, then the line
+// One append: pending reports, then the line
 // - task-6.42: wait: write now even while rotating
+// - task-50: sync: fsync on failure, exit or dump
 // task-8.38: an append job is waited for, a rotation is not
 // - lines stay synchronous and in order, as before
-void WriteLog(const char *line, size_t length, bool wait = false)
+void WriteLog(const char *line, size_t length, bool wait = false, bool sync = false)
 {
     unsigned long long start = PortCountersNow();
     // task-8.38: superseded, flushed before the job check
     // FlushMeasurement();
     // if (rotating && (rotationDone || wait))
     //     FinishRotation();
-    if (rotating && (rotationDone || wait || jobAppends))
+    if (rotating && (rotationDone || wait || sync || jobAppends))
         FinishRotation();
     // task-8.19: the measurement file goes out with each flush
-    FlushMeasurement();
+    FlushMeasurement(sync);
     // Rotating: the line joins the waiting reports
     if (rotating && reportUsed + length <= sizeof(reportBuffer)) {
         if (length)
@@ -473,6 +482,8 @@ void WriteLog(const char *line, size_t length, bool wait = false)
         }
         Append(reportBuffer, reportUsed);
         Append(line, length);
+        if (sync)
+            fsync(logFile);
     }
     // An unwritable log drops the reports
     reportUsed = 0;
@@ -546,13 +557,13 @@ void QueueEvent(const char *text)
 }
 
 // task-6.42: wait: lines that must reach the file
-void WriteEvent(const char *text, bool wait = false)
+void WriteEvent(const char *text, bool wait = false, bool sync = false)
 {
     char line[384];
     size_t length = FormatLine(line, sizeof(line), text);
     QueueMeasurement(text, line, length);
     if (length)
-        WriteLog(line, length, wait);
+        WriteLog(line, length, wait, sync);
 }
 
 // task-8.5: superseded by WriteLog's timing
@@ -618,6 +629,8 @@ void PortDiagEvent(const char *event, const char *detail)
     // task-6.42: the last lines wait for a rotation
     bool last = strcmp(event, "shutdown") == 0 || strcmp(event, "clean exit") == 0 ||
                 strcmp(event, "startup failed") == 0;
+    // task-50: sync exits, failures and explicit log dumps
+    bool sync = last || (strcmp(event, "screen") == 0 && detail && strcmp(detail, "pages written") == 0);
     if (strcmp(event, "state") == 0)
         PortDiagScreenState(detail);
     else if (strcmp(event, "startup") == 0 || strcmp(event, "shutdown") == 0)
@@ -631,10 +644,10 @@ void PortDiagEvent(const char *event, const char *detail)
     // task-8.58: superseded, every event synchronous
     // WriteEvent(text, last);
     // - a script's lines to the worker, the last ones not
-    if (scriptLines && !last)
+    if (scriptLines && !last && !sync)
         QueueEvent(text);
     else
-        WriteEvent(text, last);
+        WriteEvent(text, last || sync, sync);
     UnlockDiagnostics();
     errno = savedError;
 }
@@ -649,7 +662,7 @@ void PortDiagFailure(const char *operation, const char *path, int error)
     LockDiagnostics();
     // task-6.42: a failure may precede a crash
     if (!SuppressFailure(text))
-        WriteEvent(text, true);
+        WriteEvent(text, true, true);
     UnlockDiagnostics();
     errno = savedError;
 }
@@ -661,7 +674,7 @@ void PortDiagEventNow(const char *event, const char *detail)
     char text[360];
     snprintf(text, sizeof(text), "%s: %s", event, detail);
     LockDiagnostics();
-    WriteEvent(text, true);
+    WriteEvent(text, true, true);
     UnlockDiagnostics();
     errno = savedError;
 }

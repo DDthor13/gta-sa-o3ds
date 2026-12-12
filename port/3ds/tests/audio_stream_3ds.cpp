@@ -233,7 +233,8 @@ void TestBudgetsAndHeadroom()
     CAEStreamingChannel channel(&device, 0);
     CHECK(channel.Initialise());
     CHECK(device.streamBytes == STREAM_SLOT_SIZE * STREAM_NUM_SLOTS);
-    CHECK(device.silenceBytes == 0x8000);
+    // task-50: 3DS skips dummy silence buffer
+    CHECK(device.silenceBuffer == NULL && device.silenceBytes == 0);
 }
 
 void TestLooping()
@@ -444,6 +445,7 @@ unsigned long long PortAudioStatsNow() { return 0; }
 unsigned long long PortAudioStatsElapsedUs(unsigned long long) { return 0; }
 void PortAudioStatsStreamRefill(unsigned long long, unsigned long, unsigned long) {}
 void PortAudioStatsStreamStarved() {}
+void PortAudioStatsStreamOverrun() {}
 }
 
 int main()

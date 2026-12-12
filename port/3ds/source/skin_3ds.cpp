@@ -145,7 +145,7 @@ enum WorkerState { WORKER_UNTRIED, WORKER_RUNNING, WORKER_OFF };
 
 // Bone copies for one frame's jobs
 const int JOB_BONES = 1024;
-// Below the mixer and reader, above music decoding
+// Below mixer, stream and reader
 const int WORKER_PRIORITY = 0x30;
 // task-6.43: superseded, no screen row on the pages
 // const u64 JOB_SCREEN_TICKS = SYSCLOCK_ARM11;

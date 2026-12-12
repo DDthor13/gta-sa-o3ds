@@ -43,6 +43,7 @@ pthread_mutex_t ndspMutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_mutex_t eventMutex = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t eventCond = PTHREAD_COND_INITIALIZER;
 pthread_cond_t wakeCountCond = PTHREAD_COND_INITIALIZER;
+int lastMixerPriority;
 unsigned int ndspAdds;
 unsigned int silentMixTicks;
 unsigned int reportCount;
@@ -65,6 +66,7 @@ void ResetHostStubs(Result ndspResult)
     activeCallbackData = NULL;
     memset(queuedBufs, 0, sizeof(queuedBufs));
     queuedCount = 0;
+    lastMixerPriority = -1;
     ndspAdds = 0;
     silentMixTicks = 0;
     flushTickCost = 0;
@@ -92,6 +94,20 @@ void WaitForSilentMixes(unsigned int target)
     pthread_mutex_unlock(&ndspMutex);
 }
 
+void StepMixerBlocks(unsigned int count)
+{
+    for (unsigned int i = 0; i < count; i++) {
+        pthread_mutex_lock(&ndspMutex);
+        unsigned int before = ndspAdds;
+        queuedBufs[0]->status = NDSP_WBUF_DONE;
+        ndspAuxCallback cb = activeCallback;
+        void *cbData = activeCallbackData;
+        pthread_mutex_unlock(&ndspMutex);
+        cb(cbData);
+        WaitForNdspAdds(before + 1);
+    }
+}
+
 void *ThreadStart(void *raw)
 {
     Thread_tag *t = (Thread_tag *)raw;
@@ -103,15 +119,21 @@ class TimedDecoder : public CAEStreamingDecoder {
     int id;
     unsigned long remaining;
     u64 decodeTicks;
+    unsigned int mixBlocksDuringRefill;
+    unsigned int fillCalls;
 
 public:
-    TimedDecoder(int trackId, unsigned long bytes, u64 ticksPerCall)
-        : CAEStreamingDecoder(NULL), id(trackId), remaining(bytes), decodeTicks(ticksPerCall)
+    TimedDecoder(int trackId, unsigned long bytes, u64 ticksPerCall, unsigned int mixBlocks = 0)
+        : CAEStreamingDecoder(NULL), id(trackId), remaining(bytes), decodeTicks(ticksPerCall),
+          mixBlocksDuringRefill(mixBlocks), fillCalls(0)
     {
     }
     bool Initialise() { return true; }
     long FillBuffer(void *out, unsigned long wanted)
     {
+        fillCalls++;
+        if (fillCalls > 1 && mixBlocksDuringRefill > 0)
+            StepMixerBlocks(mixBlocksDuringRefill);
         __atomic_add_fetch(&fakeTick, decodeTicks, __ATOMIC_RELAXED);
         unsigned long take = wanted < remaining ? wanted : remaining;
         if (take > 0)
@@ -134,6 +156,8 @@ void TestNormalAndOutputStarved()
     LPDIRECTSOUND8 device = NULL;
     CHECK(DirectSoundCreate8(NULL, &device, NULL) == DS_OK);
     CHECK(device != NULL);
+    CHECK(GTASA_3DS_AUDIO_OUTPUT_BUFFERS == 6);
+    CHECK(lastMixerPriority == 0x2d);
 
     PortAudioStatsSnapshot snap;
     PortAudioStatsGet(&snap);
@@ -144,6 +168,7 @@ void TestNormalAndOutputStarved()
     CHECK(snap.mixerBlocks == GTASA_3DS_AUDIO_OUTPUT_BUFFERS);
     CHECK(snap.mixerMaxUs >= 350);
     CHECK(snap.streamStarved == 0);
+    CHECK(snap.streamOverruns == 0);
     CHECK(reportCount == 0);
 
     // One drained buffer is not starved
@@ -162,6 +187,7 @@ void TestNormalAndOutputStarved()
     CHECK(snap.outputUnderruns == 0);
     CHECK(snap.mixerBlocks >= GTASA_3DS_AUDIO_OUTPUT_BUFFERS + 1);
     CHECK(snap.streamStarved == 0);
+    CHECK(snap.streamOverruns == 0);
 
     // All drained buffers count one underrun
     pthread_mutex_lock(&ndspMutex);
@@ -177,6 +203,7 @@ void TestNormalAndOutputStarved()
     CHECK(snap.outputUnderruns == 1);
     CHECK(snap.mixerMaxUs >= 1900);
     CHECK(snap.streamStarved == 0);
+    CHECK(snap.streamOverruns == 0);
     CHECK(reportCount == 0);
 
     device->Release();
@@ -186,6 +213,7 @@ void TestNormalAndOutputStarved()
     CHECK(strstr(lastReportDetail, "mode=ndsp") != NULL);
     CHECK(strstr(lastReportDetail, "ndspUnderruns=1") != NULL);
     CHECK(strstr(lastReportDetail, "streamStarved=0") != NULL);
+    CHECK(strstr(lastReportDetail, "streamOverruns=0") != NULL);
 }
 
 void TestDecoderStarved()
@@ -209,20 +237,14 @@ void TestDecoderStarved()
         channel.Service();
         if (channel.GetPlayTime() == STREAM_STATUS_STARVED)
             break;
-        pthread_mutex_lock(&ndspMutex);
-        unsigned int before = ndspAdds;
-        queuedBufs[0]->status = NDSP_WBUF_DONE;
-        ndspAuxCallback cb = activeCallback;
-        void *cbData = activeCallbackData;
-        pthread_mutex_unlock(&ndspMutex);
-        cb(cbData);
-        WaitForNdspAdds(before + 1);
+        StepMixerBlocks(1);
     }
 
     PortAudioStatsSnapshot snap;
     PortAudioStatsGet(&snap);
     CHECK(snap.outputUnderruns == 0);
     CHECK(snap.streamStarved == 1);
+    CHECK(snap.streamOverruns == 0);
     CHECK(snap.streamRefills >= 1);
     CHECK(snap.streamShortRefills >= 1);
     CHECK(snap.streamRefillMaxUs >= 1100);
@@ -230,8 +252,126 @@ void TestDecoderStarved()
     PortAudioStatsReport();
     CHECK(strstr(lastReportDetail, "ndspUnderruns=0") != NULL);
     CHECK(strstr(lastReportDetail, "streamStarved=1") != NULL);
+    CHECK(strstr(lastReportDetail, "streamOverruns=0") != NULL);
 
     channel.Stop();
+    device->Release();
+}
+
+void TestStreamOverrun()
+{
+    ResetHostStubs(0);
+    LPDIRECTSOUND8 device = NULL;
+    CHECK(DirectSoundCreate8(NULL, &device, NULL) == DS_OK);
+
+    CAEStreamingChannel channel(device, 0);
+    CHECK(channel.Initialise());
+
+    // Mixer advances 40 blocks (> 512 ms) inside FillBuffer
+    TimedDecoder *overtake = new TimedDecoder(88, STREAM_SLOT_SIZE * 8, 5000ULL * TICKS_PER_US, 40);
+    CHECK(channel.PrepareStream(overtake, 0, false) == 0);
+    channel.Play(0, 0, 1.0f);
+    channel.Service();
+
+    // Advance into slot 1, then service triggers overrun
+    StepMixerBlocks(35);
+    channel.Service();
+
+    PortAudioStatsSnapshot snap;
+    PortAudioStatsGet(&snap);
+    CHECK(snap.streamRefills == 1);
+    CHECK(snap.streamOverruns == 1);
+
+    // Refill taking >= 1 full slot duration also counts overrun
+    TimedDecoder *stalled = new TimedDecoder(89, STREAM_SLOT_SIZE * 8, 600000ULL * TICKS_PER_US, 0);
+    CHECK(channel.PrepareStream(stalled, 0, true) == 0);
+    channel.Play(0, 0, 1.0f);
+    channel.Service();
+    StepMixerBlocks(35);
+    channel.Service();
+
+    PortAudioStatsGet(&snap);
+    CHECK(snap.streamRefills == 2);
+    CHECK(snap.streamOverruns == 2);
+    CHECK(snap.streamRefillMaxUs >= 590000);
+
+    PortAudioStatsReport();
+    CHECK(strstr(lastReportDetail, "streamOverruns=2") != NULL);
+
+    channel.Stop();
+    device->Release();
+}
+
+void TestSilentBufferFastPath()
+{
+    ResetHostStubs(0);
+    LPDIRECTSOUND8 device = NULL;
+    CHECK(DirectSoundCreate8(NULL, &device, NULL) == DS_OK);
+
+    WAVEFORMATEX format;
+    memset(&format, 0, sizeof(format));
+    format.wFormatTag = WAVE_FORMAT_PCM;
+    format.nChannels = 1;
+    format.nSamplesPerSec = 32728;
+    format.wBitsPerSample = 16;
+    format.nBlockAlign = 2;
+    format.nAvgBytesPerSec = 32728 * 2;
+
+    DSBUFFERDESC desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.dwSize = sizeof(desc);
+    desc.dwFlags = DSBCAPS_LOCSOFTWARE | DSBCAPS_CTRLVOLUME | DSBCAPS_CTRLFREQUENCY;
+    desc.dwBufferBytes = 1024 * 2;
+    desc.lpwfxFormat = &format;
+
+    IDirectSoundBuffer *loopBuf = NULL;
+    IDirectSoundBuffer *oneShotBuf = NULL;
+    CHECK(device->CreateSoundBuffer(&desc, &loopBuf, NULL) == DS_OK);
+    CHECK(device->CreateSoundBuffer(&desc, &oneShotBuf, NULL) == DS_OK);
+
+    void *audio = NULL;
+    DWORD bytes = 0;
+    CHECK(loopBuf->Lock(0, 0, &audio, &bytes, NULL, NULL, DSBLOCK_ENTIREBUFFER) == DS_OK);
+    memset(audio, 0x33, bytes);
+    loopBuf->Unlock(audio, bytes, NULL, 0);
+    CHECK(oneShotBuf->Lock(0, 0, &audio, &bytes, NULL, NULL, DSBLOCK_ENTIREBUFFER) == DS_OK);
+    memset(audio, 0x33, bytes);
+    oneShotBuf->Unlock(audio, bytes, NULL, 0);
+
+    loopBuf->SetVolume(DSBVOLUME_MIN);
+    oneShotBuf->SetVolume(DSBVOLUME_MIN);
+    loopBuf->Play(0, 0, DSBPLAY_LOOPING);
+    oneShotBuf->Play(0, 0, 0);
+
+    // 1 block = 512 frames: both at halfway
+    StepMixerBlocks(1);
+    DWORD pos = 0;
+    DWORD status = 0;
+    loopBuf->GetCurrentPosition(&pos, NULL);
+    CHECK(pos == 512 * 2);
+    oneShotBuf->GetCurrentPosition(&pos, NULL);
+    oneShotBuf->GetStatus(&status);
+    CHECK(pos == 512 * 2);
+    CHECK((status & DSBSTATUS_PLAYING) != 0);
+
+    // Silent fast-path writes zero output samples
+    const short *mixedOut = queuedBufs[0]->data_pcm16;
+    bool allZero = true;
+    for (unsigned int i = 0; i < GTASA_3DS_AUDIO_OUTPUT_FRAMES * 2; i++) {
+        if (mixedOut[i] != 0)
+            allZero = false;
+    }
+    CHECK(allZero);
+
+    // 2 more blocks: loop wraps to 512, one-shot stops
+    StepMixerBlocks(2);
+    loopBuf->GetCurrentPosition(&pos, NULL);
+    CHECK(pos == 512 * 2);
+    oneShotBuf->GetStatus(&status);
+    CHECK(status == 0);
+
+    loopBuf->Release();
+    oneShotBuf->Release();
     device->Release();
 }
 
@@ -253,6 +393,7 @@ void TestSilentFallback()
     CHECK(snap.mixerPasses >= 3);
     CHECK(snap.mixerBlocks >= 3);
     CHECK(snap.streamStarved == 0);
+    CHECK(snap.streamOverruns == 0);
 
     // Silent mode never counts NDSP underruns
     PortAudioStatsOutputService(GTASA_3DS_AUDIO_OUTPUT_BUFFERS, GTASA_3DS_AUDIO_OUTPUT_BUFFERS,
@@ -269,6 +410,7 @@ void TestSilentFallback()
     CHECK(reportCount == 1);
     CHECK(strstr(lastReportDetail, "mode=silent") != NULL);
     CHECK(strstr(lastReportDetail, "ndspUnderruns=0") != NULL);
+    CHECK(strstr(lastReportDetail, "streamOverruns=0") != NULL);
 }
 
 }  // namespace
@@ -369,8 +511,9 @@ void WINAPI LeaveCriticalSection(LPCRITICAL_SECTION) {}
 void WINAPI DeleteCriticalSection(LPCRITICAL_SECTION) {}
 }
 
-Thread PortThreadCreate(PortThread, ThreadFunc entry, void *arg, size_t, int, bool, PortWorkerStackWatermark *)
+Thread PortThreadCreate(PortThread, ThreadFunc entry, void *arg, size_t, int priority, bool, PortWorkerStackWatermark *)
 {
+    lastMixerPriority = priority;
     Thread_tag *t = (Thread_tag *)malloc(sizeof(Thread_tag));
     t->entry = entry;
     t->arg = arg;
@@ -426,6 +569,8 @@ int main()
 {
     TestNormalAndOutputStarved();
     TestDecoderStarved();
+    TestStreamOverrun();
+    TestSilentBufferFastPath();
     TestSilentFallback();
     if (failures) {
         printf("%d checks failed\n", failures);

@@ -356,6 +356,14 @@ void TestScriptLinesQueued()
     CHECK(last != std::string::npos && failure != std::string::npos && last < failure);
     CheckLinesFrom(first);
 
+    // Explicit screen log dump flushes queued lines at once
+    NumberedEvent();
+    PortDiagEvent("screen", "pages written");
+    CHECK(pendingEntry == NULL);
+    last = FindLastLine();
+    size_t pages = Find("screen: pages written");
+    CHECK(last != std::string::npos && pages != std::string::npos && last < pages);
+
     // The last lines stay synchronous and take the waiting ones
     NumberedEvent();
     NumberedEvent();
@@ -672,9 +680,11 @@ Thread threadGetCurrent()
     return inWorker ? (Thread)&pendingEntry : NULL;
 }
 
-Thread threadCreate(ThreadFunc entrypoint, void *arg, size_t, int, int, bool detached)
+Thread threadCreate(ThreadFunc entrypoint, void *arg, size_t, int prio, int, bool detached)
 {
     createCalls++;
+    // task-50: diagnostics worker stays below skinning
+    CHECK(prio == 0x32);
     // task-6.63: superseded, the worker was detached
     // CHECK(detached);
     CHECK(!detached);

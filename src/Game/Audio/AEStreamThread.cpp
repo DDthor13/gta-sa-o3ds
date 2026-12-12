@@ -48,7 +48,10 @@ bool CAEStreamThread::Initialise(CAEStreamingChannel *pStreamingChannel)
     const SIZE_T stackSize = GTASA_3DS_DECODER_STACK_SIZE;
     // task-8.9: superseded, no core 0 fallback
     // m_thread = PortCreateThreadOnCore(stackSize, MainLoop, this, CREATE_SUSPENDED, &field_4, 0x31, 2);
-    m_thread = PortCreateThreadCore2(stackSize, MainLoop, this, CREATE_SUSPENDED, &field_4, 0x31, PORT_THREAD_STREAM);
+    // task-50: superseded, below skinning on Core 2
+    // m_thread = PortCreateThreadCore2(stackSize, MainLoop, this, CREATE_SUSPENDED, &field_4, 0x31, PORT_THREAD_STREAM);
+    // task-50: Core 2 priority below mixer, above CD reader
+    m_thread = PortCreateThreadCore2(stackSize, MainLoop, this, CREATE_SUSPENDED, &field_4, 0x2e, PORT_THREAD_STREAM);
 #else
     const SIZE_T stackSize = 0;
     m_thread = CreateThread(NULL, stackSize, MainLoop, this, CREATE_SUSPENDED, &field_4);
@@ -123,16 +126,25 @@ DWORD WINAPI CAEStreamThread::MainLoop(void *pData)
 #ifdef PLATFORM_3DS
             // task-8.9: service time for the counters
             unsigned long long busyStart = PortThreadsNow();
-#endif
+            // task-50: superseded, next-track open stalled active refills
+            // _this->Service();
+            // _this->m_pStreamingChannel->Service();
+            // task-50: refill active slot before opening next track
+            _this->m_pStreamingChannel->Service();
+            _this->Service();
+            PortThreadsBusy(PORT_THREAD_STREAM, busyStart);
+            now = (UInt32)CAEAudioUtility::GetCurrentTimeInMilliseconds();
+            // task-50: 15 ms poll cuts slot detection latency
+            UInt32 elapsed = now - lastTime;
+            Sleep(elapsed < 15 ? 15 - elapsed : 1);
+#else
             _this->Service();
             _this->m_pStreamingChannel->Service();
-#ifdef PLATFORM_3DS
-            PortThreadsBusy(PORT_THREAD_STREAM, busyStart);
-#endif
             now = (UInt32)CAEAudioUtility::GetCurrentTimeInMilliseconds();
 
             if (now - lastTime < 5)
                 Sleep(5 - (now - lastTime));
+#endif
         }
         else if (wasForeground)
         {
@@ -146,7 +158,14 @@ DWORD WINAPI CAEStreamThread::MainLoop(void *pData)
         }
 
         wasForeground = Foreground;
+#ifdef PLATFORM_3DS
+        // task-50: superseded, 100 ms sleep delayed foreground refills
+        // Sleep(100);
+        if (!Foreground)
+            Sleep(100);
+#else
         Sleep(100);
+#endif
     }
 
     return 0;
