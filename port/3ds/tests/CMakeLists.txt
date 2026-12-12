@@ -147,6 +147,12 @@ target_include_directories(audio_stats_3ds_test PRIVATE stubs ../include ../sour
 target_link_libraries(audio_stats_3ds_test PRIVATE Threads::Threads)
 add_test(NAME audio_stats_3ds COMMAND audio_stats_3ds_test)
 
+# task-42: relative directory cache across chdir
+add_executable(paths_3ds_test paths_3ds.cpp ../source/paths_3ds.cpp)
+target_compile_features(paths_3ds_test PRIVATE cxx_std_98)
+target_include_directories(paths_3ds_test PRIVATE ../include ../source ../../linux)
+add_test(NAME paths_3ds COMMAND paths_3ds_test)
+
 add_executable(diagnostics_3ds_test diagnostics_3ds.cpp ../source/diagnostics_3ds.cpp)
 target_compile_features(diagnostics_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(diagnostics_3ds_test PRIVATE GTASA_3DS_LOG_SIZE_LIMIT=32768)

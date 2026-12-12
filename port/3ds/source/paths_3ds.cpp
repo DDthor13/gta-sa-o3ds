@@ -143,6 +143,42 @@ std::string NormalizePath(const char *path)
     return result;
 }
 
+// task-6.103: the folder chdir last entered, absolute
+// - a chdir there again is skipped
+// - empty: unknown, the next chdir runs
+std::string currentFolder;
+
+bool Absolute(const std::string &path)
+{
+    return !path.empty() && (path[0] == '/' || path.find(':') != std::string::npos);
+}
+
+// task-42: absolute working directory for relative cache keys
+std::string ActiveWorkingDirectory()
+{
+    if (!currentFolder.empty())
+        return currentFolder;
+    char buffer[MAX_CACHED_PATH_LENGTH];
+    if (getcwd(buffer, sizeof(buffer))) {
+        std::string normalized = NormalizePath(buffer);
+        if (Absolute(normalized)) {
+            currentFolder = normalized;
+            return currentFolder;
+        }
+    }
+    return std::string();
+}
+
+std::string CacheKey(const std::string &folder)
+{
+    if (Absolute(folder))
+        return folder;
+    std::string cwd = ActiveWorkingDirectory();
+    if (cwd.empty())
+        return folder;
+    return folder.empty() ? cwd : JoinPath(cwd, folder);
+}
+
 DirectoryCache *FindDirectoryCache(const std::string &folder)
 {
     for (size_t i = 0; i < directoryCacheSize; i++)
@@ -153,18 +189,21 @@ DirectoryCache *FindDirectoryCache(const std::string &folder)
 
 DirectoryCache *CacheDirectory(const std::string &folder)
 {
-    DirectoryCache *cached = FindDirectoryCache(folder);
+    // task-42: superseded, relative keys poisoned cache after chdir
+    // DirectoryCache *cached = FindDirectoryCache(folder);
+    std::string key = CacheKey(folder);
+    DirectoryCache *cached = FindDirectoryCache(key);
     if (cached)
         return cached;
     if (directoryCacheSaturated || directoryCacheSize == MAX_CACHED_DIRECTORIES ||
-        folder.size() > MAX_CACHED_PATH_LENGTH)
+        key.size() > MAX_CACHED_PATH_LENGTH)
         return NULL;
 
     const char *nativeFolder = folder.empty() ? "." : folder.c_str();
     DIR *dir = opendir(nativeFolder);
     if (!dir) {
         cached = &directoryCache[directoryCacheSize++];
-        cached->path = folder;
+        cached->path = key;
         return cached;
     }
 
@@ -182,7 +221,7 @@ DirectoryCache *CacheDirectory(const std::string &folder)
     closedir(dir);
 
     cached = &directoryCache[directoryCacheSize++];
-    cached->path = folder;
+    cached->path = key;
     cached->entries.swap(entries);
     directoryEntryCount += newEntries;
     return cached;
@@ -246,7 +285,9 @@ std::string ResolveComponents(const std::string &text)
         std::string part = text.substr(start, end - start);
         if (!part.empty() && end < text.size()) {
             // A folder: matched once per run
-            std::string folder = text.substr(0, end);
+            // task-42: superseded, relative key stale across chdir
+            // std::string folder = text.substr(0, end);
+            std::string folder = CacheKey(text.substr(0, end));
             DirectoryEntries::const_iterator known = matchedFolders.find(folder);
             if (known != matchedFolders.end())
                 resolved = known->second;
@@ -316,16 +357,6 @@ bool UserFileExists(const char *path)
     return access(path, F_OK) == 0;
 }
 
-// task-6.103: the folder chdir last entered, absolute
-// - a chdir there again is skipped
-// - empty: unknown, the next chdir runs
-std::string currentFolder;
-
-bool Absolute(const std::string &path)
-{
-    return !path.empty() && (path[0] == '/' || path.find(':') != std::string::npos);
-}
-
 // task-6.103: one check of a file found as given
 // - ResolvePath's check, then access's, was two
 bool FoundReadable(const char *path)
@@ -386,6 +417,7 @@ bool PortSelectDataDirectory(int *, char **)
         PortDiagFailure("data chdir", DATA_DIRECTORY, errno);
         return false;
     }
+    currentFolder = DATA_DIRECTORY;
     // task-6.103: superseded, the file checked twice
     // bool imageReady = access(ResolvePath("models\\gta3.img").c_str(), R_OK) == 0;
     bool imageReady = FoundReadable("models\\gta3.img");
@@ -424,10 +456,20 @@ extern "C" int gtasa_chdir(const char *path)
         return 0;
     currentFolder.clear();
     if (chdir(folder.c_str()) == 0) {
-        currentFolder = folder;
+        // task-42: superseded, stored relative paths as currentFolder
+        // currentFolder = folder;
+        if (Absolute(folder))
+            currentFolder = folder;
         return 0;
     }
-    return chdir(ResolvePath(path).c_str());
+    std::string resolved = ResolvePath(path);
+    currentFolder.clear();
+    if (chdir(resolved.c_str()) == 0) {
+        if (Absolute(resolved))
+            currentFolder = resolved;
+        return 0;
+    }
+    return -1;
 }
 
 extern "C" int gtasa_mkdir(const char *path, mode_t mode)
