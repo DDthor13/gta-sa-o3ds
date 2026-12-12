@@ -255,6 +255,7 @@ target_include_directories(gtasa_texcache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/te
 
 add_library(gtasa_platform OBJECT
   ${PLATFORM_GAME_SOURCES}
+  source/audio_stats_3ds.cpp
   source/gpu_release_3ds.cpp
   source/gamma_3ds.cpp
   source/stream_failure_3ds.cpp

@@ -4,6 +4,9 @@
 #include "AESmoothFadeThread.h"
 #include <string.h>
 #include <stdint.h>
+#ifdef PLATFORM_3DS
+#include "audio_stats_3ds.h"
+#endif
 
 // The numbers left bare in this file (#4452): the wave format's (48000 Hz, 16-bit stereo, 4 bytes a frame, 192000
 // bytes a second), the silence buffer's 0x8000 bytes, the 0x10001 that keeps both channels' samples off zero, the
@@ -491,7 +494,13 @@ unsigned long CAEStreamingChannel::FillBuffer(void *pBuf, unsigned long dwSize)
             }
         }
         else
+        {
+#ifdef PLATFORM_3DS
+            if (m_trackStatus != STREAM_STATUS_STARVED)
+                PortAudioStatsStreamStarved();
+#endif
             m_trackStatus = STREAM_STATUS_STARVED;
+        }
     }
 
     // PC stored m_lStreamTime here; its callers now store it with the slot it was written from (PlayTimeLock)
@@ -677,7 +686,13 @@ void CAEStreamingChannel::Service()
         }
         else if (!m_bNeedToFinish)
         {
+#ifdef PLATFORM_3DS
+            unsigned long long refillStart = PortAudioStatsNow();
+#endif
             read = FillBuffer(m_pReadBuffer, STREAM_SLOT_SIZE);
+#ifdef PLATFORM_3DS
+            PortAudioStatsStreamRefill(PortAudioStatsElapsedUs(refillStart), read, STREAM_SLOT_SIZE);
+#endif
             EnterCriticalSection(&PlayTimeLock);
             if (m_pCurrentStream)
                 m_lStreamTime = m_pCurrentStream->GetStreamPlayTimeMs();
@@ -686,6 +701,10 @@ void CAEStreamingChannel::Service()
         }
         else
         {
+#ifdef PLATFORM_3DS
+            if (m_trackStatus != STREAM_STATUS_STARVED)
+                PortAudioStatsStreamStarved();
+#endif
             m_trackStatus = STREAM_STATUS_STARVED;
             return;
         }

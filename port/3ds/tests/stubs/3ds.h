@@ -127,5 +127,39 @@ extern "C" Result FSUSER_OpenArchive(FS_Archive *archive, FS_ArchiveID id, FS_Pa
 extern "C" Result FSUSER_CloseArchive(FS_Archive archive);
 #define CUR_THREAD_HANDLE 0xFFFF8000
 extern "C" Result svcGetThreadPriority(s32 *out, Handle handle);
+// task-7.6: NDSP and linear buffer stubs for audio_3ds host test
+#define NDSP_SAMPLE_RATE 32728
+enum {
+    NDSP_WBUF_FREE = 0,
+    NDSP_WBUF_QUEUED = 1,
+    NDSP_WBUF_PLAYING = 2,
+    NDSP_WBUF_DONE = 3
+};
+enum ndspOutputMode { NDSP_OUTPUT_STEREO = 1 };
+enum ndspInterpType { NDSP_INTERP_LINEAR = 1 };
+enum { NDSP_FORMAT_STEREO_PCM16 = 1 };
+typedef struct tag_ndspWaveBuf {
+    union {
+        void *data_vaddr;
+        short *data_pcm16;
+    };
+    u32 nsamples;
+    u8 status;
+} ndspWaveBuf;
+typedef void (*ndspAuxCallback)(void *);
+extern "C" Result ndspInit();
+extern "C" void ndspExit();
+extern "C" void ndspSetOutputMode(ndspOutputMode mode);
+extern "C" void ndspSetCallback(ndspAuxCallback callback, void *data);
+extern "C" void ndspChnSetInterp(int id, ndspInterpType type);
+extern "C" void ndspChnSetRate(int id, float rate);
+extern "C" void ndspChnSetFormat(int id, u16 format);
+extern "C" void ndspChnSetMix(int id, float mix[12]);
+extern "C" void ndspChnWaveBufAdd(int id, ndspWaveBuf *buf);
+extern "C" void ndspChnWaveBufClear(int id);
+extern "C" Result DSP_FlushDataCache(const void *address, u32 size);
+extern "C" void *linearAlloc(size_t size);
+extern "C" void linearFree(void *mem);
+extern "C" int LightEvent_WaitTimeout(LightEvent *event, s64 timeout_ns);
 
 #endif

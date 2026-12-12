@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "audio_stats_3ds.h"
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "fx_fill_3ds.h"
@@ -2215,6 +2216,8 @@ void EndInterval(unsigned long long now)
     memset(&loggedLists, 0, sizeof(loggedLists));
     // task-6.34: streaming lines with the counters
     WriteStreamLog();
+    // task-7.6: bounded audio mixer and stream counters
+    PortAudioStatsReport();
 }
 
 }  // namespace

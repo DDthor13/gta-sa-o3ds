@@ -81,7 +81,8 @@ target_compile_definitions(diagnostics_screen_3ds_test PRIVATE GTASA_3DS_DIAGNOS
 target_include_directories(diagnostics_screen_3ds_test PRIVATE stubs ../include ../source ../../linux)
 add_test(NAME diagnostics_screen_3ds COMMAND diagnostics_screen_3ds_test)
 
-add_executable(counters_stage_3ds_test counters_stage_3ds.cpp ../source/counters_3ds.cpp ../source/fx_fill_3ds.cpp)
+add_executable(counters_stage_3ds_test
+  counters_stage_3ds.cpp ../source/counters_3ds.cpp ../source/fx_fill_3ds.cpp ../source/audio_stats_3ds.cpp)
 target_compile_features(counters_stage_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(counters_stage_3ds_test PRIVATE GTASA_3DS_COUNTERS=1 GTASA_3DS_UPDATE_STAGES=1
                            GTASA_3DS_RENDER_STAGES=1 GTASA_3DS_DIAGNOSTICS_SCREEN=1)
@@ -90,7 +91,9 @@ add_test(NAME counters_stage_3ds COMMAND counters_stage_3ds_test)
 
 # task-6.81: the same checks with the collision parts
 # task-6.88: with the world query split
-add_executable(counters_coll_3ds_test counters_stage_3ds.cpp ../source/counters_3ds.cpp ../source/coll_lines_3ds.cpp ../source/fx_fill_3ds.cpp)
+add_executable(counters_coll_3ds_test
+  counters_stage_3ds.cpp ../source/counters_3ds.cpp ../source/coll_lines_3ds.cpp ../source/fx_fill_3ds.cpp
+  ../source/audio_stats_3ds.cpp)
 target_compile_features(counters_coll_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(counters_coll_3ds_test PRIVATE GTASA_3DS_COUNTERS=1 GTASA_3DS_UPDATE_STAGES=1
                            GTASA_3DS_RENDER_STAGES=1 GTASA_3DS_DIAGNOSTICS_SCREEN=1 GTASA_3DS_COLL_PARTS=1)
@@ -115,15 +118,33 @@ add_test(NAME directory_3ds COMMAND directory_3ds_test)
 # task-7.5: streaming ring headroom, refills, cursor and starvation
 add_executable(audio_stream_3ds_test
   audio_stream_3ds.cpp
+  ../source/audio_stats_3ds.cpp
   ../../../src/Game/Audio/AEStreamingChannel.cpp
   ../../../src/Game/Audio/AEAudioChannel.cpp
   ../../../src/Game/Audio/AEStreamingDecoder.cpp)
 target_compile_features(audio_stream_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(audio_stream_3ds_test PRIVATE PLATFORM_3DS PLATFORM_LINUX NOASM __int64=long\ long)
 target_compile_options(audio_stream_3ds_test PRIVATE -Wno-ignored-attributes)
-target_include_directories(audio_stream_3ds_test PRIVATE ../include ../../linux/include ../../../src/Game
+target_include_directories(audio_stream_3ds_test PRIVATE ../include ../source ../../linux/include ../../../src/Game
                            ../../../src/RenderWare/include)
 add_test(NAME audio_stream_3ds COMMAND audio_stream_3ds_test)
+
+# task-7.6: NDSP output starvation, stream starvation and silent fallback
+find_package(Threads REQUIRED)
+add_executable(audio_stats_3ds_test
+  audio_stats_3ds.cpp
+  ../source/audio_3ds.cpp
+  ../source/audio_stats_3ds.cpp
+  ../../../src/Game/Audio/AEStreamingChannel.cpp
+  ../../../src/Game/Audio/AEAudioChannel.cpp
+  ../../../src/Game/Audio/AEStreamingDecoder.cpp)
+target_compile_features(audio_stats_3ds_test PRIVATE cxx_std_98)
+target_compile_definitions(audio_stats_3ds_test PRIVATE PLATFORM_3DS PLATFORM_LINUX NOASM __int64=long\ long)
+target_compile_options(audio_stats_3ds_test PRIVATE -Wno-ignored-attributes)
+target_include_directories(audio_stats_3ds_test PRIVATE stubs ../include ../source ../../linux/include ../../../src/Game
+                           ../../../src/RenderWare/include)
+target_link_libraries(audio_stats_3ds_test PRIVATE Threads::Threads)
+add_test(NAME audio_stats_3ds COMMAND audio_stats_3ds_test)
 
 add_executable(diagnostics_3ds_test diagnostics_3ds.cpp ../source/diagnostics_3ds.cpp)
 target_compile_features(diagnostics_3ds_test PRIVATE cxx_std_98)
