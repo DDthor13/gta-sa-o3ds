@@ -29,6 +29,7 @@
 #include "gamma_3ds.h"
 #include "gpu_release_3ds.h"
 #include "gpu_writer_3ds.h"
+#include "im2d_prim_3ds.h"
 #include "memory_3ds.h"
 #include "pipeline_3ds.h"
 #include "raster_texels_3ds.h"
@@ -3368,6 +3369,27 @@ RwInt32 ListedVertex(RwPrimitiveType type, RwInt32 i)
     return type == rwPRIMTYPETRILIST ? i : triangle + corner;
 }
 
+// task-6.15: one screen pixel in Im2D X units
+float Im2DPixelX()
+{
+    float span = im2dProjectionRight - im2dProjectionLeft;
+    return span > 0.0f ? span / (float)DISPLAY_WIDTH : 1.0f;
+}
+
+void WriteIm2DBufferVertex(Im2DBufferVertex &vertex, const RwIm2DVertex &input)
+{
+    vertex.position[0] = F24Value(input.x);
+    vertex.position[1] = F24Value(input.y);
+    vertex.position[2] = F24Value(input.z);
+    vertex.position[3] = 1.0f;
+    vertex.color[0] = im2dChannel[(input.emissiveColor >> 16) & 0xff];
+    vertex.color[1] = im2dChannel[(input.emissiveColor >> 8) & 0xff];
+    vertex.color[2] = im2dChannel[input.emissiveColor & 0xff];
+    vertex.color[3] = im2dChannel[(input.emissiveColor >> 24) & 0xff];
+    vertex.texCoord[0] = F24Value(input.u);
+    vertex.texCoord[1] = F24Value(input.v);
+}
+
 // task-6.69: Im2D vertices from the transient ring
 // - sending them one by one took 2.7 ms a frame
 // - every draw a triangle list: Azahar misdrew fans
@@ -3375,7 +3397,9 @@ RwInt32 ListedVertex(RwPrimitiveType type, RwInt32 i)
 bool DrawIm2DBuffer(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *vertices,
                     const RwImVertexIndex *indices, RwInt32 count)
 {
-    RwInt32 triangles = type == rwPRIMTYPETRILIST ? count / 3 : count - 2;
+    // task-6.15: superseded
+    // RwInt32 triangles = type == rwPRIMTYPETRILIST ? count / 3 : count - 2;
+    RwInt32 triangles = PortIm2DTriangleCount(type, count);
     // Nothing to draw, as on the GPU
     if (triangles <= 0)
         return true;
@@ -3388,20 +3412,21 @@ bool DrawIm2DBuffer(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *
             im2dChannel[i] = F24Value(i / 255.0f);
         im2dChannelReady = true;
     }
-    for (RwInt32 i = 0; i < listed; i++) {
-        RwInt32 source = ListedVertex(type, i);
-        const RwIm2DVertex &input = vertices[indices ? indices[source] : source];
-        Im2DBufferVertex &vertex = out[i];
-        vertex.position[0] = F24Value(input.x);
-        vertex.position[1] = F24Value(input.y);
-        vertex.position[2] = F24Value(input.z);
-        vertex.position[3] = 1.0f;
-        vertex.color[0] = im2dChannel[(input.emissiveColor >> 16) & 0xff];
-        vertex.color[1] = im2dChannel[(input.emissiveColor >> 8) & 0xff];
-        vertex.color[2] = im2dChannel[input.emissiveColor & 0xff];
-        vertex.color[3] = im2dChannel[(input.emissiveColor >> 24) & 0xff];
-        vertex.texCoord[0] = F24Value(input.u);
-        vertex.texCoord[1] = F24Value(input.v);
+    if (PortIm2DIsExpandedPrimitive(type)) {
+        float pixelX = Im2DPixelX();
+        RwInt32 primitives = PortIm2DPrimitiveCount(type, count);
+        for (RwInt32 p = 0; p < primitives; p++) {
+            RwIm2DVertex quad[6];
+            PortIm2DExpandPrimitive(type, vertices, indices, p, pixelX, 1.0f, quad);
+            for (int k = 0; k < 6; k++)
+                WriteIm2DBufferVertex(out[p * 6 + k], quad[k]);
+        }
+    } else {
+        for (RwInt32 i = 0; i < listed; i++) {
+            RwInt32 source = ListedVertex(type, i);
+            const RwIm2DVertex &input = vertices[indices ? indices[source] : source];
+            WriteIm2DBufferVertex(out[i], input);
+        }
     }
     C3D_BufInfo *buffers = C3D_GetBufInfo();
     BufInfo_Init(buffers);
@@ -3425,6 +3450,21 @@ void DrawIm2D(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *vertic
     // task-6.62: counted; the old path draws it
     if (im2dBuffer)
         im2dRingRefused++;
+    if (PortIm2DIsExpandedPrimitive(type)) {
+        RwInt32 primitives = PortIm2DPrimitiveCount(type, count);
+        if (primitives <= 0)
+            return;
+        float pixelX = Im2DPixelX();
+        C3D_ImmDrawBegin(GPU_TRIANGLES);
+        for (RwInt32 p = 0; p < primitives; p++) {
+            RwIm2DVertex quad[6];
+            PortIm2DExpandPrimitive(type, vertices, indices, p, pixelX, 1.0f, quad);
+            for (int k = 0; k < 6; k++)
+                SendVertex(&quad[k]);
+        }
+        C3D_ImmDrawEnd();
+        return;
+    }
     C3D_ImmDrawBegin(PrimitiveType(type));
     for (RwInt32 i = 0; i < count; i++)
         SendVertex(&vertices[indices ? indices[i] : i]);
@@ -3676,21 +3716,38 @@ bool MeterIm2D(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *verti
     if (!FxBlended(c.state, c.state.vertexAlpha))
         return true;
     PortFxClass cls = FxClass();
-    unsigned triangles = FxTriangles(type, count);
+    // task-6.15: superseded
+    // unsigned triangles = FxTriangles(type, count);
+    unsigned triangles = (unsigned)PortIm2DTriangleCount(type, (RwInt32)count);
     if (!PortFxClassDraw(cls, triangles))
         return false;
     if (!PortFxMeterOn() || !triangles)
         return true;
     float screens = 0.0f;
-    for (unsigned triangle = 0; triangle < triangles; triangle++) {
-        float clip[3][4];
-        for (unsigned corner = 0; corner < 3; corner++) {
-            RwUInt32 listed = triangle * 3 + corner;
-            RwUInt32 source = (RwUInt32)ListedVertex(type, (RwInt32)listed);
-            const RwIm2DVertex &vertex = vertices[indices ? indices[source] : source];
-            Im2DClip(vertex, clip[corner]);
+    if (PortIm2DIsExpandedPrimitive(type)) {
+        float pixelX = Im2DPixelX();
+        RwInt32 primitives = PortIm2DPrimitiveCount(type, (RwInt32)count);
+        for (RwInt32 p = 0; p < primitives; p++) {
+            RwIm2DVertex quad[6];
+            PortIm2DExpandPrimitive(type, vertices, indices, p, pixelX, 1.0f, quad);
+            for (int tri = 0; tri < 2; tri++) {
+                float clip[3][4];
+                for (int corner = 0; corner < 3; corner++)
+                    Im2DClip(quad[tri * 3 + corner], clip[corner]);
+                screens += PortFxTriangleScreens(clip[0], clip[1], clip[2]);
+            }
         }
-        screens += PortFxTriangleScreens(clip[0], clip[1], clip[2]);
+    } else {
+        for (unsigned triangle = 0; triangle < triangles; triangle++) {
+            float clip[3][4];
+            for (unsigned corner = 0; corner < 3; corner++) {
+                RwUInt32 listed = triangle * 3 + corner;
+                RwUInt32 source = (RwUInt32)ListedVertex(type, (RwInt32)listed);
+                const RwIm2DVertex &vertex = vertices[indices ? indices[source] : source];
+                Im2DClip(vertex, clip[corner]);
+            }
+            screens += PortFxTriangleScreens(clip[0], clip[1], clip[2]);
+        }
     }
     PortFxClassFill(cls, screens);
     if (measured)
@@ -3727,23 +3784,37 @@ RwBool SubmitIndexed(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex 
     if (c.main)
         FarBreak(FAR_BREAK_IM);
     CountType(im2dTypes, type);
-    if (!frameActive || numVertices <= 0 || numIndices <= 0 || numVertices > MAX_VERTICES || numIndices > MAX_INDICES)
+    if (!frameActive || !vertices || !indices || numVertices <= 0 || numIndices <= 0 || numVertices > MAX_VERTICES ||
+        numIndices > MAX_INDICES)
         return FALSE;
-    // task-6.130: indexed lines count without fill
-    if (type == rwPRIMTYPELINELIST || type == rwPRIMTYPEPOLYLINE) {
-        if (!MeterIm2D(c, type, vertices, indices, (RwUInt32)numIndices))
-            return TRUE;
-        return FALSE;
-    }
-    if (type != rwPRIMTYPETRILIST && type != rwPRIMTYPETRISTRIP && type != rwPRIMTYPETRIFAN)
+    // task-6.15: superseded
+    // // task-6.130: indexed lines count without fill
+    // if (type == rwPRIMTYPELINELIST || type == rwPRIMTYPEPOLYLINE) {
+    //     if (!MeterIm2D(c, type, vertices, indices, (RwUInt32)numIndices))
+    //         return TRUE;
+    //     return FALSE;
+    // }
+    // if (type != rwPRIMTYPETRILIST && type != rwPRIMTYPETRISTRIP && type != rwPRIMTYPETRIFAN)
+    //     return FALSE;
+    if (!PortIm2DSupportedPrimitive(type))
         return FALSE;
     for (RwInt32 i = 0; i < numIndices; i++)
         if (indices[i] >= numVertices)
             return FALSE;
+    // task-6.15: skip offscreen camera-texture targets
+    if (c.view.offscreen) {
+        c.frameStats.offscreen++;
+        return TRUE;
+    }
     // task-6.130: class switches skip the whole draw
     float filterScreens = 0.0f;
     if (!MeterIm2D(c, type, vertices, indices, (RwUInt32)numIndices, &filterScreens))
         return TRUE;
+    bool expanded = PortIm2DIsExpandedPrimitive(type);
+    RwInt32 submitted = expanded ? PortIm2DTriangleCount(type, numIndices) * 3 : numIndices;
+    if (expanded && submitted <= 0)
+        return TRUE;
+    GPU_Primitive_t gpuType = expanded ? GPU_TRIANGLES : PrimitiveType(type);
     // task-6.27: filter quads become one multiply
     // task-6.130: the merged second quad adds no fill
     bool filterPending = c.colourFilter.pending;
@@ -3755,7 +3826,7 @@ RwBool SubmitIndexed(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex 
     FlushColourFilter(c);
     // task-6.46: Im2D draws through citro3d
     ExitDirect(c);
-    if (!ReserveCommands(c, numIndices))
+    if (!ReserveCommands(c, submitted))
         return FALSE;
     if (SkipCameraTexture(c, c.state.texture))
         return TRUE;
@@ -3772,8 +3843,8 @@ RwBool SubmitIndexed(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex 
     // C3D_ImmDrawEnd();
     DrawIm2D(c, type, vertices, indices, numIndices);
     if (c.main)
-        PortCountersDraw(PrimitiveType(type), (unsigned)numIndices, (unsigned)numIndices, true);
-    NoteDraw(c, PrimitiveType(type), (u32)numIndices, c.state.texture);
+        PortCountersDraw(gpuType, (unsigned)submitted, (unsigned)submitted, true);
+    NoteDraw(c, gpuType, (u32)submitted, c.state.texture);
     return TRUE;
 }
 
@@ -3783,23 +3854,36 @@ RwBool SubmitPrimitive(RenderContext &c, RwPrimitiveType type, RwIm2DVertex *ver
     if (c.main)
         FarBreak(FAR_BREAK_IM);
     CountType(im2dTypes, type);
-    if (!frameActive || numVertices <= 0 || numVertices > MAX_VERTICES)
+    if (!frameActive || !vertices || numVertices <= 0 || numVertices > MAX_VERTICES)
         return FALSE;
-    if (type == rwPRIMTYPELINELIST || type == rwPRIMTYPEPOLYLINE) {
-        // task-6.130: plain lines count without fill
-        if (!MeterIm2D(c, type, vertices, NULL, (RwUInt32)numVertices))
-            return TRUE;
+    // task-6.15: superseded
+    // if (type == rwPRIMTYPELINELIST || type == rwPRIMTYPEPOLYLINE) {
+    //     // task-6.130: plain lines count without fill
+    //     if (!MeterIm2D(c, type, vertices, NULL, (RwUInt32)numVertices))
+    //         return TRUE;
+    //     return FALSE;
+    // }
+    // if (type != rwPRIMTYPETRILIST && type != rwPRIMTYPETRISTRIP && type != rwPRIMTYPETRIFAN)
+    //     return FALSE;
+    if (!PortIm2DSupportedPrimitive(type))
         return FALSE;
+    // task-6.15: skip offscreen camera-texture targets
+    if (c.view.offscreen) {
+        c.frameStats.offscreen++;
+        return TRUE;
     }
-    if (type != rwPRIMTYPETRILIST && type != rwPRIMTYPETRISTRIP && type != rwPRIMTYPETRIFAN)
-        return FALSE;
     // task-6.130: class switches skip the whole draw
     if (!MeterIm2D(c, type, vertices, NULL, (RwUInt32)numVertices))
         return TRUE;
+    bool expanded = PortIm2DIsExpandedPrimitive(type);
+    RwInt32 submitted = expanded ? PortIm2DTriangleCount(type, numVertices) * 3 : numVertices;
+    if (expanded && submitted <= 0)
+        return TRUE;
+    GPU_Primitive_t gpuType = expanded ? GPU_TRIANGLES : PrimitiveType(type);
     FlushColourFilter(c);
     // task-6.46: Im2D draws through citro3d
     ExitDirect(c);
-    if (!ReserveCommands(c, numVertices))
+    if (!ReserveCommands(c, submitted))
         return FALSE;
     if (SkipCameraTexture(c, c.state.texture))
         return TRUE;
@@ -3816,21 +3900,31 @@ RwBool SubmitPrimitive(RenderContext &c, RwPrimitiveType type, RwIm2DVertex *ver
     // C3D_ImmDrawEnd();
     DrawIm2D(c, type, vertices, NULL, numVertices);
     if (c.main)
-        PortCountersDraw(PrimitiveType(type), (unsigned)numVertices, (unsigned)numVertices, true);
-    NoteDraw(c, PrimitiveType(type), (u32)numVertices, c.state.texture);
+        PortCountersDraw(gpuType, (unsigned)submitted, (unsigned)submitted, true);
+    NoteDraw(c, gpuType, (u32)submitted, c.state.texture);
     return TRUE;
 }
 
 RwBool Im2DLine(RwIm2DVertex *vertices, RwInt32 numVertices, RwInt32 first, RwInt32 second)
 {
-    // task-6.69: lines are counted, not drawn
-    CountType(im2dTypes, rwPRIMTYPELINELIST);
-    // task-6.130: blended lines count without fill
-    MeterIm2D(mainContext, rwPRIMTYPELINELIST, vertices, NULL, 2);
-    (void)numVertices;
-    (void)first;
-    (void)second;
-    return TRUE;
+    // task-6.15: superseded
+    // // task-6.69: lines are counted, not drawn
+    // CountType(im2dTypes, rwPRIMTYPELINELIST);
+    // // task-6.130: blended lines count without fill
+    // MeterIm2D(mainContext, rwPRIMTYPELINELIST, vertices, NULL, 2);
+    // (void)numVertices;
+    // (void)first;
+    // (void)second;
+    // return TRUE;
+    if (!vertices || numVertices <= 0 || first < 0 || second < 0 || first >= numVertices || second >= numVertices)
+        return FALSE;
+    RwImVertexIndex indices[2];
+    indices[0] = (RwImVertexIndex)first;
+    indices[1] = (RwImVertexIndex)second;
+    RwBool result = FALSE;
+    PORT_RENDER(PORT_RENDER_IM2D,
+                result = SubmitIndexed(mainContext, rwPRIMTYPELINELIST, vertices, numVertices, indices, 2));
+    return result;
 }
 
 RwBool Im2DTriangle(RwIm2DVertex *vertices, RwInt32 numVertices, RwInt32 first, RwInt32 second, RwInt32 third)

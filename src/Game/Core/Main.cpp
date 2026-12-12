@@ -840,6 +840,10 @@ void Render2dStuff()
     CGarages::PrintMessages();
     PORT_RENDER_END(messages2);
     PORT_RENDER(PORT_RENDER_TEXT, RenderFontBuffer());
+#ifdef PLATFORM_3DS
+    extern void PortTestDrawIm2DLines();
+    PortTestDrawIm2DLines();
+#endif
 }
 
 void drawMenu()

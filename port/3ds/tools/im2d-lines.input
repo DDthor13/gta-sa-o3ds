@@ -1,0 +1,13 @@
+# Test input script: Im2D lines, polylines and points over gameplay.
+# Run repeatable with captures on labelled snaps. Off by default.
+0 name im2dlin
+1 -
+20 weather 1
+30 time 12:00
+40 traffic 0
+1000 snap off
+2000 im2dlines 1
+4000 snap on
+5000 im2dlines 0
+7000 snap cleared
+8000 quit

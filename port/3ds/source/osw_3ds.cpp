@@ -76,9 +76,11 @@
 #include "FrontEnd/Frontend.h"
 #include "FrontEnd/Menus.h"
 #include "FrontEnd/loadingscreen.h"
+#include "Renderer/Lines.h"
 #include "Renderer/PostEffects.h"
 #include "Renderer/Streaming.h"
 #include "Renderer/weather.h"
+#include "RwStuff/handy.h"
 #include "RwStuff/MemoryMgr.h"
 #include "RwStuff/setup.h"
 #include "SaveLoad/pcsave.h"
@@ -650,10 +652,14 @@ void TestInputLocalLightCreate(const Port3dsScriptStep &step)
     PortDiagEvent("test input", detail);
 }
 
+// task-6.15: scripted Im2D line and point overlay
+bool testIm2DLines;
+
 // task-7.9: script file beside the test switch
 void TestInputLoad()
 {
     TestInputLocalLightClear();
+    testIm2DLines = false;
     char text[8192];
     int length = PortReadTestInputScript(text, sizeof(text));
     if (length < 0)
@@ -1519,6 +1525,12 @@ void TestInputCommandUpdate()
             PortDiagEvent("test input", detail);
             break;
         }
+        case PORT3DS_SCRIPT_IM2D_LINES: {
+            testIm2DLines = step.args[0] != 0;
+            snprintf(detail, sizeof(detail), "im2dlines %d", testIm2DLines ? 1 : 0);
+            PortDiagEvent("test input", detail);
+            break;
+        }
         case PORT3DS_SCRIPT_PAUSE: {
             // task-6.123: use the game's menu requests
             bool open = step.args[0] != 0;
@@ -1536,6 +1548,7 @@ void TestInputCommandUpdate()
         case PORT3DS_SCRIPT_QUIT:
             // task-5.13: the loop ends as on Home
             TestInputLocalLightClear();
+            testIm2DLines = false;
             exitReason = "Script";
             PortDiagEvent("exit requested", exitReason);
             RsGlobal.quit = TRUE;
@@ -1614,6 +1627,79 @@ void TestInputCommandUpdate()
 int PortTestSnapFrames()
 {
     return testSnapFrames;
+}
+
+// task-6.15: scripted Im2D line, polyline and point draw
+void PortTestDrawIm2DLines()
+{
+    if (!testIm2DLines)
+        return;
+    // Real game Im2D line caller (Lines.cpp)
+    CLines::ImmediateLine2D(120, 48, 280, 128, 255, 64, 64, 255, 255, 255, 64, 255);
+    CLines::ImmediateLine2D(120, 88, 280, 88, 64, 255, 255, 255, 64, 255, 255, 255);
+    CLines::ImmediateLine2D(200, 48, 200, 128, 64, 255, 64, 255, 64, 255, 64, 255);
+
+    const float z = RwIm2DGetNearScreenZ();
+    RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
+    RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
+    RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
+    RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
+    RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
+    RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)NULL);
+
+    // Indexed polyline border (RealTimeShadow.cpp pattern)
+    RwIm2DVertex box[4];
+    memset(box, 0, sizeof(box));
+    static const float boxXY[4][2] = {{116.0f, 44.0f}, {284.0f, 44.0f}, {284.0f, 132.0f}, {116.0f, 132.0f}};
+    for (int i = 0; i < 4; i++) {
+        RwIm2DVertexSetScreenX(&box[i], boxXY[i][0]);
+        RwIm2DVertexSetScreenY(&box[i], boxXY[i][1]);
+        RwIm2DVertexSetScreenZ(&box[i], z);
+        RwIm2DVertexSetRecipCameraZ(&box[i], 1.0f);
+        RwIm2DVertexSetIntRGBA(&box[i], 255, 64, 255, 255);
+    }
+    RwImVertexIndex boxIndices[5] = {0, 1, 2, 3, 0};
+    RwIm2DRenderIndexedPrimitive_BUGFIX(rwPRIMTYPEPOLYLINE, box, 4, boxIndices, 5);
+
+    // Plain line list diagonal
+    RwIm2DVertex diag[2];
+    memset(diag, 0, sizeof(diag));
+    RwIm2DVertexSetScreenX(&diag[0], 120.0f);
+    RwIm2DVertexSetScreenY(&diag[0], 128.0f);
+    RwIm2DVertexSetScreenZ(&diag[0], z);
+    RwIm2DVertexSetRecipCameraZ(&diag[0], 1.0f);
+    RwIm2DVertexSetIntRGBA(&diag[0], 255, 255, 0, 255);
+    RwIm2DVertexSetScreenX(&diag[1], 280.0f);
+    RwIm2DVertexSetScreenY(&diag[1], 48.0f);
+    RwIm2DVertexSetScreenZ(&diag[1], z);
+    RwIm2DVertexSetRecipCameraZ(&diag[1], 1.0f);
+    RwIm2DVertexSetIntRGBA(&diag[1], 0, 192, 255, 255);
+    RwIm2DRenderPrimitive_BUGFIX(rwPRIMTYPELINELIST, diag, 2);
+
+    // Plain and indexed point lists
+    RwIm2DVertex points[16];
+    memset(points, 0, sizeof(points));
+    for (int i = 0; i < 16; i++) {
+        RwIm2DVertexSetScreenX(&points[i], 140.0f + (float)i * 8.0f);
+        RwIm2DVertexSetScreenY(&points[i], 140.0f);
+        RwIm2DVertexSetScreenZ(&points[i], z);
+        RwIm2DVertexSetRecipCameraZ(&points[i], 1.0f);
+        RwIm2DVertexSetIntRGBA(&points[i], 255, 255, 255, 255);
+    }
+    RwIm2DRenderPrimitive_BUGFIX(rwPRIMTYPEPOINTLIST, points, 16);
+
+    RwIm2DVertex idxPoints[8];
+    RwImVertexIndex pointIndices[8];
+    memset(idxPoints, 0, sizeof(idxPoints));
+    for (int i = 0; i < 8; i++) {
+        RwIm2DVertexSetScreenX(&idxPoints[i], 144.0f + (float)i * 16.0f);
+        RwIm2DVertexSetScreenY(&idxPoints[i], 146.0f);
+        RwIm2DVertexSetScreenZ(&idxPoints[i], z);
+        RwIm2DVertexSetRecipCameraZ(&idxPoints[i], 1.0f);
+        RwIm2DVertexSetIntRGBA(&idxPoints[i], 64, 255, 255, 255);
+        pointIndices[i] = (RwImVertexIndex)(7 - i);
+    }
+    RwIm2DRenderIndexedPrimitive_BUGFIX(rwPRIMTYPEPOINTLIST, idxPoints, 8, pointIndices, 8);
 }
 
 namespace {

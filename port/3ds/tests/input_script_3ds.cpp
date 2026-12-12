@@ -696,6 +696,16 @@ static void CheckLocalLights()
     CHECK(Port3dsParseInputScript("0 localclear 1\n", &script) == 1);
 }
 
+// task-6.15: scripted Im2D line overlay toggle
+static void CheckIm2DLines()
+{
+    CHECK(Port3dsParseInputScript("0 im2dlines 1\n10 IM2DLINES 0\n", &script) == 0);
+    CHECK(script.count == 2 && script.steps[0].command == PORT3DS_SCRIPT_IM2D_LINES && script.steps[0].args[0] == 1 &&
+          script.steps[1].command == PORT3DS_SCRIPT_IM2D_LINES && script.steps[1].args[0] == 0);
+    CHECK(Port3dsParseInputScript("0 im2dlines\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 im2dlines 2\n", &script) == 1);
+}
+
 int main()
 {
     CheckCommands();
@@ -720,6 +730,7 @@ int main()
     CheckFsProbe();
     CheckPause();
     CheckLocalLights();
+    CheckIm2DLines();
     CheckSteer();
     CheckPace();
     CheckParse();

@@ -70,7 +70,8 @@ const CommandName commandNames[] = {
     {"order", PORT3DS_SCRIPT_STREAM_ORDER}, {"greach", PORT3DS_SCRIPT_GRASS_REACH},
     {"aspect", PORT3DS_SCRIPT_VIEW_ASPECT}, {"layout", PORT3DS_SCRIPT_HUD_LAYOUT},
     {"pause", PORT3DS_SCRIPT_PAUSE}, {"localight", PORT3DS_SCRIPT_LOCAL_LIGHT},
-    {"localclear", PORT3DS_SCRIPT_LOCAL_CLEAR}, {"vpath", PORT3DS_SCRIPT_VERTEX_PATH}, {"traffic", PORT3DS_SCRIPT_TRAFFIC},
+    {"localclear", PORT3DS_SCRIPT_LOCAL_CLEAR}, {"im2dlines", PORT3DS_SCRIPT_IM2D_LINES},
+    {"vpath", PORT3DS_SCRIPT_VERTEX_PATH}, {"traffic", PORT3DS_SCRIPT_TRAFFIC},
     // task-6.125: superseded
     // {"fsprobe", PORT3DS_SCRIPT_FS_PROBE},
     {"density", PORT3DS_SCRIPT_DENSITY}, {"fsprobe", PORT3DS_SCRIPT_FS_PROBE},
@@ -278,6 +279,7 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
     case PORT3DS_SCRIPT_HUD_LAYOUT:
     case PORT3DS_SCRIPT_PAUSE:
     case PORT3DS_SCRIPT_TRAFFIC:
+    case PORT3DS_SCRIPT_IM2D_LINES:
         if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
             return false;
         break;

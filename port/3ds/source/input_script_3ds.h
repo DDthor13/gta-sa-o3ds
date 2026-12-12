@@ -103,6 +103,8 @@ enum Port3dsScriptCommand
     // task-6.19: scripted local-light fixture
     PORT3DS_SCRIPT_LOCAL_LIGHT,
     PORT3DS_SCRIPT_LOCAL_CLEAR,
+    // task-6.15: scripted Im2D line and point fixture
+    PORT3DS_SCRIPT_IM2D_LINES,
     // task-8.63: fsprobe [COUNT], default 24, at most 128
     PORT3DS_SCRIPT_FS_PROBE,
 };

@@ -234,6 +234,12 @@ set_property(TARGET local_lights_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(local_lights_3ds_test PRIVATE ../source ../../../src/RenderWare/include)
 add_test(NAME local_lights_3ds COMMAND local_lights_3ds_test)
 
+# task-6.15: Im2D line, polyline and point expansion
+add_executable(im2d_prim_3ds_test im2d_prim_3ds.cpp)
+set_property(TARGET im2d_prim_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(im2d_prim_3ds_test PRIVATE ../source ../../../src/RenderWare/include)
+add_test(NAME im2d_prim_3ds COMMAND im2d_prim_3ds_test)
+
 add_executable(gamma_3ds_test gamma_3ds.cpp)
 target_compile_features(gamma_3ds_test PRIVATE cxx_std_98)
 target_include_directories(gamma_3ds_test PRIVATE ../source)
