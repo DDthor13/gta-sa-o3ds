@@ -33,6 +33,7 @@
 #include "local_light_cleanup_3ds.h"
 #include "persistence_3ds.h"
 #include "render_3ds.h"
+#include "updater_3ds.h"
 #include "startup_3ds.h"
 #include "stream_counters_3ds.h"
 #include "repeatable_3ds.h"
@@ -73,6 +74,7 @@
 #include "Task/Task.h"
 #include "Task/TaskCarAccessories.h"
 #include "FrontEnd/Frontend.h"
+#include "FrontEnd/Menus.h"
 #include "FrontEnd/loadingscreen.h"
 #include "Renderer/PostEffects.h"
 #include "Renderer/Streaming.h"
@@ -330,7 +332,7 @@ void DescribeScales(bool startup = false)
     PortDiagScreenDrawDistance(text);
 }
 
-void DescribeSystem()
+bool DescribeSystem()
 {
     char text[48];
     // PortDiagScreenText(PORT_TEXT_BUILD, GTASA_3DS_BUILD_ID);
@@ -353,8 +355,9 @@ void DescribeSystem()
     PortDiagScreenText(PORT_TEXT_CORES, text);
     bool newModel = false;
     if (R_FAILED(APT_CheckNew3DS(&newModel)))
-        return;
+        return installed;
     PortDiagScreenText(PORT_TEXT_CPU, newModel ? "New 3DS, 804 MHz and L2 requested" : "Old 3DS, 268 MHz");
+    return installed;
 }
 
 void InitialiseNativeControls()
@@ -2125,7 +2128,7 @@ extern "C" BOOL WINAPI SetCursorPos(int, int)
     return TRUE;
 }
 
-int main(int, char **)
+int main(int argc, char **argv)
 {
     osSetSpeedupEnable(true);
     // task-6.91: first stage of the start-up table
@@ -2136,7 +2139,7 @@ int main(int, char **)
 
     PortDiagScreenInit();
     PortDiagEvent("startup", "native citro3d");
-    DescribeSystem();
+    bool installedCia = DescribeSystem();
     if (!PortHeapGrantReport()) {
         PortHeapGrantHalt();
         return 1;
@@ -2151,6 +2154,8 @@ int main(int, char **)
         PortDiagEvent("startup failed", "data directory");
         return 1;
     }
+    // task-43: capture version, package mode, and 3dsx path
+    PortUpdateInit(argc, argv, installedCia);
     // task-6.86: encoder benchmark, then the game
     if (PortTestEtc1BenchRequested()) {
         PortDiagEvent("test switch", "etc1 bench");
@@ -2381,12 +2386,21 @@ int main(int, char **)
                 CLoadingScreen::Shutdown(false);
                 PortMemorySnapshot("splash release");
                 PortStartupMark("menu");
+                // task-43: background check only in interactive menu
+                if (!testNewGame)
+                    PortUpdateStartBackgroundCheck();
                 break;
             case GS_FRONTEND:
                 RsEventHandler(rsFRONTENDIDLE, NULL);
                 if (!menuMemoryLogged) {
                     PortMemorySnapshot("menu");
                     menuMemoryLogged = true;
+                    // task-43: mock UI jump straight into update screen
+                    if (PortUpdateConsumeAutoOpen()) {
+                        aScreens[SCR_UPDATE].m_nParentScreen = SCR_MAINMENU;
+                        aScreens[SCR_UPDATE].m_nParentOption = 0;
+                        FrontEndMenuManager.SwitchToNewScreen(SCR_UPDATE);
+                    }
                 }
                 // task-6.1: superseded automatic frontend exit.
                 // FrontEndMenuManager.m_field5c = false;
@@ -2411,6 +2425,8 @@ int main(int, char **)
                 } else
                     break;
             case GS_INIT_PLAYING_GAME:
+                // task-43: free network services before gameplay starts
+                PortUpdateShutdown();
                 PortStartupMark("loading tune");
                 AudioEngine.StartLoadingTune();
                 InitialiseGame();
@@ -2481,6 +2497,8 @@ int main(int, char **)
         FrontEndMenuManager.m_WantsToRestartGame = false;
     }
 
+    // task-43: stop any updater worker before teardown
+    PortUpdateShutdown();
     // task-6.19: unlink fixture lights before world teardown
     TestInputLocalLightClear();
     if (gGameState == GS_PLAYING_GAME)
@@ -2492,5 +2510,9 @@ int main(int, char **)
     PortMemorySnapshot("shutdown");
     CMemoryMgr::Shutdown();
     PortDiagEvent(exitReason ? "clean exit" : "shutdown", exitReason ? exitReason : "game");
+    if (PortUpdateRestartPending()) {
+        const u64 titleId = 0x0004000000000000ULL | ((u64)GTASA_3DS_CIA_UNIQUE_ID << 8);
+        PortUpdateFinishRestart(titleId);
+    }
     return 0;
 }

@@ -3733,8 +3733,9 @@ class SwitchTableTests(unittest.TestCase):
     # task-8.17: the table against the sources
     # - paths_3ds.cpp holds every user/ file the game reads
     # task-6.12: the test texture cache
+    # task-43: optional user CA bundle
     OUTPUTS = {"Gallery", "User Tracks", "headless.log", "headless.prev.log", "measure.log", "colour.log", "colour.tmp",
-               "textures.cache", "textures.cache.tmp", "texcache.log"}
+               "textures.cache", "textures.cache.tmp", "texcache.log", "cacert.pem"}
     # Switches whose reader is on a branch not yet merged here
     NOT_YET_IN_SOURCES = {}
 
@@ -3792,7 +3793,7 @@ class SwitchTableTests(unittest.TestCase):
 
     def test_every_entry_has_a_known_kind_and_a_note(self):
         for name, (kind, note) in console_deploy.SWITCHES.items():
-            self.assertIn(kind, ("marker", "scale", "caps", "script"), name)
+            self.assertIn(kind, ("marker", "scale", "caps", "script", "text"), name)
             self.assertTrue(note, name)
 
     def test_the_shipped_scripts_pass_the_checks(self):
@@ -3844,6 +3845,14 @@ class SwitchKindTests(DeployCase):
             self.assertEqual(self.deploy("switch", "set", "memory-caps", *bad)[0], 2, bad)
         self.assertEqual(len(self.console.requests), before)
         self.assertEqual(self.deploy("switch", "clear", "memory-caps", "32")[0], 2)
+
+    def test_update_mock_text_switch(self):
+        code, out, _ = self.deploy("switch", "set", "test-update-mock", "available", "0.2.0", "open")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(bytes(self.console.files[f"{self.user}/test-update-mock"]), b"available 0.2.0 open\n")
+        self.assertIn("test-update-mock: present, 21 bytes: available 0.2.0 open", self.deploy("switch", "list")[1])
+        self.assertEqual(self.deploy("switch", "set", "test-update-mock")[0], 2)
+        self.assertIn("removed", self.deploy("switch", "clear", "test-update-mock")[1])
 
     def test_test_input_is_set_from_a_local_file_within_the_games_limits(self):
         script = self.root / "run.input"

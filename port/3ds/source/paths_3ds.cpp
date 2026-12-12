@@ -72,6 +72,8 @@ const char DRAW_COST_WHOLE_MARKER[] = "sdmc:/3ds/gtasa/user/draw-cost-whole";
 const char TEXCACHE_OFF_MARKER[] = "sdmc:/3ds/gtasa/user/texcache-off";
 // task-6.88: two callers' lines every second frame
 const char LINES_HALF_RATE_MARKER[] = "sdmc:/3ds/gtasa/user/lines-half-rate";
+// task-43: mock updater state for UI verification
+const char TEST_UPDATE_MOCK[] = "sdmc:/3ds/gtasa/user/test-update-mock";
 const size_t MAX_CACHED_DIRECTORIES = 64;
 const size_t MAX_CACHED_DIRECTORY_ENTRIES = 2048;
 const size_t MAX_CACHED_PATH_LENGTH = 1024;
@@ -452,6 +454,20 @@ int PortReadTestInputScript(char *text, unsigned size)
     if (!UserFileMayExist(TEST_INPUT_SCRIPT))
         return -1;
     FILE *file = fopen(TEST_INPUT_SCRIPT, "rb");
+    if (!file)
+        return -1;
+    size_t length = fread(text, 1, size - 1, file);
+    fclose(file);
+    text[length] = '\0';
+    return (int)length;
+}
+
+// task-43: mock updater state, -1 when absent
+int PortReadTestUpdateMock(char *text, unsigned size)
+{
+    if (!UserFileMayExist(TEST_UPDATE_MOCK))
+        return -1;
+    FILE *file = fopen(TEST_UPDATE_MOCK, "rb");
     if (!file)
         return -1;
     size_t length = fread(text, 1, size - 1, file);

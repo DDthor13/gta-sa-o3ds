@@ -255,6 +255,9 @@ target_include_directories(gtasa_texcache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/te
 
 add_library(gtasa_platform OBJECT
   ${PLATFORM_GAME_SOURCES}
+  source/updater_core_3ds.cpp
+  source/updater_3ds.cpp
+  source/updater_net_3ds.c
   source/gpu_release_3ds.cpp
   source/gamma_3ds.cpp
   source/stream_failure_3ds.cpp
@@ -292,6 +295,9 @@ add_dependencies(gtasa_platform gtasa_3ds_build_id)
 set_property(SOURCE ${PLATFORM_GAME_SOURCES} APPEND PROPERTY COMPILE_OPTIONS ${GAME_CXX_OPTIONS})
 # libctru's enum sizes for its struct layouts
 set_property(SOURCE source/ctru_abi_3ds.c APPEND PROPERTY COMPILE_OPTIONS -fshort-enums)
+# task-43: Mbed TLS portlib enum sizes and headers
+set_property(SOURCE source/updater_net_3ds.c APPEND PROPERTY COMPILE_OPTIONS -fshort-enums
+             -isystem $ENV{DEVKITPRO}/portlibs/3ds/include)
 if(GTASA_3DS_RENDER_DEBUG GREATER 0)
   set_property(SOURCE source/render_3ds.cpp APPEND PROPERTY COMPILE_DEFINITIONS
                GTASA_3DS_RENDER_DEBUG=${GTASA_3DS_RENDER_DEBUG})
@@ -336,8 +342,8 @@ if(GTASA_3DS_COUNTERS)
     -Wl,--wrap=FSFILE_Read -Wl,--wrap=FSFILE_Write -Wl,--wrap=FSUSER_OpenFile -Wl,--wrap=FSFILE_Close
     -Wl,--wrap=FSFILE_GetSize -Wl,--wrap=FSUSER_OpenDirectory -Wl,--wrap=FSDIR_Read -Wl,--wrap=FSDIR_Close)
 endif()
-target_link_directories(gtasa-3ds-link PRIVATE $ENV{DEVKITPRO}/libctru/lib)
-target_link_libraries(gtasa-3ds-link PRIVATE citro3d ctru m)
+target_link_directories(gtasa-3ds-link PRIVATE $ENV{DEVKITPRO}/libctru/lib $ENV{DEVKITPRO}/portlibs/3ds/lib)
+target_link_libraries(gtasa-3ds-link PRIVATE mbedtls mbedx509 mbedcrypto citro3d ctru m)
 # task-8.36: superseded, no icon in the 3dsx
 # add_custom_command(TARGET gtasa-3ds-link POST_BUILD
 #   COMMAND $ENV{DEVKITPRO}/tools/bin/3dsxtool $<TARGET_FILE:gtasa-3ds-link> ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.3dsx

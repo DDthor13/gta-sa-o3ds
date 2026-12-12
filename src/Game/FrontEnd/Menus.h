@@ -52,6 +52,10 @@ enum
     SCR_PAUSEMENU,
     SCR_MAIN,
     SCR_QUITTING_TO_OS,
+#ifdef PLATFORM_3DS
+    // task-43: GitHub Releases update screen
+    SCR_UPDATE,
+#endif
 };
 
 // a menu screen's entries, and the length of a screen's title and an entry's GXT key (JumpToGenericMessageScreen
@@ -155,6 +159,10 @@ enum
     MENUOPT_PLAY_MODE,
     MENUOPT_ONOFF_MP3_MEDIA_SCAN,
     MENUOPT_ONOFF_GALLERY,
+#ifdef PLATFORM_3DS
+    // task-43: open GitHub Releases update screen
+    MENUOPT_UPDATE_OPEN,
+#endif
 };
 
 // what a menu entry shows (sMenuEntry's m_nTextType): Android's up to the slots. PC has no SLOTAUTO and CP slots,
