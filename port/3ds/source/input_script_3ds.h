@@ -105,6 +105,9 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_LOCAL_CLEAR,
     // task-6.15: scripted Im2D line and point fixture
     PORT3DS_SCRIPT_IM2D_LINES,
+    // task-6.22: scripted post-effect modes and camera-copy switch
+    PORT3DS_SCRIPT_POST_FX,
+    PORT3DS_SCRIPT_CAMERA_COPY,
     // task-8.63: fsprobe [COUNT], default 24, at most 128
     PORT3DS_SCRIPT_FS_PROBE,
 };

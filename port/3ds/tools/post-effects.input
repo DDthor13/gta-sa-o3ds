@@ -1,0 +1,29 @@
+# Test input script: camera-raster copy and post effects over gameplay.
+# Run repeatable with captures on labelled snaps. Default post-effect state unchanged without script.
+0 name postfx
+1 -
+20 weather 1
+30 time 12:00
+40 traffic 0
+1000 postfx nocolor
+2500 snap nocolor
+3000 postfx off
+4500 snap color
+5000 camcopy 0
+6500 snap legacy
+7000 camcopy 1
+7500 postfx speed
+9000 snap speed
+9500 postfx heat
+11000 snap heat
+11500 postfx night
+13000 snap night
+13500 postfx infrared
+15000 snap infrared
+15500 postfx cctv
+17000 snap cctv
+17500 postfx underwater
+19000 snap water
+19500 postfx off
+21000 snap restored
+22000 quit

@@ -71,6 +71,7 @@ const CommandName commandNames[] = {
     {"aspect", PORT3DS_SCRIPT_VIEW_ASPECT}, {"layout", PORT3DS_SCRIPT_HUD_LAYOUT},
     {"pause", PORT3DS_SCRIPT_PAUSE}, {"localight", PORT3DS_SCRIPT_LOCAL_LIGHT},
     {"localclear", PORT3DS_SCRIPT_LOCAL_CLEAR}, {"im2dlines", PORT3DS_SCRIPT_IM2D_LINES},
+    {"postfx", PORT3DS_SCRIPT_POST_FX}, {"camcopy", PORT3DS_SCRIPT_CAMERA_COPY},
     {"vpath", PORT3DS_SCRIPT_VERTEX_PATH}, {"traffic", PORT3DS_SCRIPT_TRAFFIC},
     // task-6.125: superseded
     // {"fsprobe", PORT3DS_SCRIPT_FS_PROBE},
@@ -280,9 +281,23 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
     case PORT3DS_SCRIPT_PAUSE:
     case PORT3DS_SCRIPT_TRAFFIC:
     case PORT3DS_SCRIPT_IM2D_LINES:
+    case PORT3DS_SCRIPT_CAMERA_COPY:
         if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
             return false;
         break;
+    // task-6.22: post-effect test modes
+    case PORT3DS_SCRIPT_POST_FX: {
+        static const char *const postFxNames[] = {"off", "nocolor", "speed", "heat",
+                                                  "night", "infrared", "cctv", "underwater"};
+        if (count != 1)
+            return false;
+        value[0] = 0;
+        while (value[0] < 8 && strcasecmp(fields[0], postFxNames[value[0]]) != 0)
+            value[0]++;
+        if (value[0] == 8)
+            return false;
+        break;
+    }
     case PORT3DS_SCRIPT_FAR_LIST:
         if (count != 1 || !ParseNumber(fields[0], 0, 2, &value[0]))
             return false;

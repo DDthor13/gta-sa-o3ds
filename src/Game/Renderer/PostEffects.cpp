@@ -260,10 +260,18 @@ void CPostEffects::SetupBackBufferVertex()
     RwReal w = rect.w;
     RwReal h = rect.h;
     RwReal u, v, U, V;
+#ifdef PLATFORM_3DS
+    // task-6.22: PICA200 pixel centres are at +0.5
+    V = 1.0f;
+    v = 0.0f;
+    U = 1.0f;
+    u = 0.0f;
+#else
     V = (0.5f + h) / rect.h;
     v = 0.5f / rect.h;
     U = (w + 0.5f) / rect.w;
     u = 0.5f / rect.w;
+#endif
     RwReal zero = 0.0f;
 
     RwIm2DVertexSetScreenX(&pe_vertex[0], zero);
@@ -1829,6 +1837,10 @@ void CPostEffects::SetFilterMainColour(RwRaster *pRaster, RwRGBA colour)
 
 void CPostEffects::ColourFilter(RwRGBA col1, RwRGBA col2)
 {
+#ifdef PLATFORM_3DS
+    extern void PortPostEffectsNoteFilter(RwRGBA col1, RwRGBA col2);
+    PortPostEffectsNoteFilter(col1, col2);
+#endif
     RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void *)rwFILTERNEAREST);
     RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
     RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);

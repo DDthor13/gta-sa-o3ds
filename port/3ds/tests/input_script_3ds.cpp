@@ -706,6 +706,22 @@ static void CheckIm2DLines()
     CHECK(Port3dsParseInputScript("0 im2dlines 2\n", &script) == 1);
 }
 
+// task-6.22: scripted post-effect modes and camera-copy switch
+static void CheckPostFx()
+{
+    CHECK(Port3dsParseInputScript("0 postfx off\n10 postfx nocolor\n20 POSTFX SPEED\n30 postfx heat\n"
+                                  "40 postfx night\n50 postfx infrared\n60 postfx cctv\n70 postfx underwater\n"
+                                  "80 camcopy 0\n90 CAMCOPY 1\n", &script) == 0);
+    CHECK(script.count == 10 && script.steps[0].command == PORT3DS_SCRIPT_POST_FX && script.steps[0].args[0] == 0 &&
+          script.steps[1].args[0] == 1 && script.steps[2].args[0] == 2 && script.steps[3].args[0] == 3 &&
+          script.steps[4].args[0] == 4 && script.steps[5].args[0] == 5 && script.steps[6].args[0] == 6 &&
+          script.steps[7].args[0] == 7 && script.steps[8].command == PORT3DS_SCRIPT_CAMERA_COPY &&
+          script.steps[8].args[0] == 0 && script.steps[9].args[0] == 1);
+    CHECK(Port3dsParseInputScript("0 postfx\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 postfx unknown\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 camcopy 2\n", &script) == 1);
+}
+
 int main()
 {
     CheckCommands();
@@ -731,6 +747,7 @@ int main()
     CheckPause();
     CheckLocalLights();
     CheckIm2DLines();
+    CheckPostFx();
     CheckSteer();
     CheckPace();
     CheckParse();

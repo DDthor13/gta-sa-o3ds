@@ -168,5 +168,7 @@ void PortRenderGeometryGone(const void *storage, size_t bytes);
 
 // task-6.62: linear memory figures tagged for a snap
 void PortRenderLinearSnap(const char *label);
+// task-6.22: camera-raster GPU copy switch
+void PortRenderSetCameraCopy(bool enabled);
 
 #endif

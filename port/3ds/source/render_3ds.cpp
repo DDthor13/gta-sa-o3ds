@@ -17,6 +17,7 @@
 #include <map>
 
 #include "platform/platform.h"
+#include "camera_copy_3ds.h"
 #include "command_parts_3ds.h"
 #include "counters_3ds.h"
 #include "ctru_abi_3ds.h"
@@ -148,12 +149,18 @@ struct RasterData {
     size_t pixelBytes;
     bool allocated;
     bool alpha;
+    // task-6.22: VRAM-backed camera-raster copy state
+    bool vram;
+    bool cameraCopy;
+    bool cameraCleared;
+    PortCameraCopyLayout copyLayout;
 
     RasterData()
         : pixels(NULL), palette(NULL), levels(1), lockedLevel(0), gpuBytes(0), lockAccess(0), pixelBytes(0),
-          allocated(false), alpha(false)
+          allocated(false), alpha(false), vram(false), cameraCopy(false), cameraCleared(false)
     {
         memset(&texture, 0, sizeof(texture));
+        memset(&copyLayout, 0, sizeof(copyLayout));
     }
 };
 
@@ -207,6 +214,7 @@ struct NativeState {
     const void *vertexBuffer;
     RwUInt32 fogColor;
     bool fog;
+    bool opaqueTex;
     bool alphaTest;
     bool depthTest;
     bool stencil;
@@ -294,10 +302,15 @@ struct SceneStats {
     unsigned cameraTextureDraws;
     // Colour filter multiply quads drawn
     unsigned filterQuads;
+    // task-6.22: camera-raster copies and CPU time (us)
+    unsigned cameraCopies;
+    unsigned cameraCopyUs;
     unsigned locals;
     unsigned localsDropped;
     unsigned directionalsDropped;
 };
+// task-6.22: camera-raster GPU copy enabled by default
+bool cameraCopyEnabled = true;
 // task-6.126: the main context's last direct frame
 struct ComponentStats {
     unsigned fourDraws;
@@ -1934,6 +1947,24 @@ void ReleaseTextureStorage(void *storage, size_t bytes)
     FreeTextureStorage(storage, bytes);
 }
 
+// task-6.22: deferred VRAM texture release
+void FreeVramTextureStorage(void *storage, size_t bytes)
+{
+    vramFree(storage);
+    PortMemoryTextureFree(bytes, 1);
+}
+
+void ReleaseVramTextureStorage(void *storage, size_t bytes)
+{
+    if (graphicsOpen && PortGpuReleaseDefer(FreeVramTextureStorage, storage, bytes)) {
+        ReclaimBetweenFrames();
+        return;
+    }
+    if (graphicsOpen)
+        PortDiagFailure("gpu release queue", NULL, 0);
+    FreeVramTextureStorage(storage, bytes);
+}
+
 void ReleaseRaster(RasterData &data)
 {
     if (data.allocated) {
@@ -1941,8 +1972,14 @@ void ReleaseRaster(RasterData &data)
         // gpuTextureBytes -= data.gpuBytes;
         // C3D_TexDelete(&data.texture);
         // PortMemoryTextureFree(data.gpuBytes, false);
-        ReleaseTextureStorage(data.texture.data, data.gpuBytes);
+        if (data.vram)
+            ReleaseVramTextureStorage(data.texture.data, data.gpuBytes);
+        else
+            ReleaseTextureStorage(data.texture.data, data.gpuBytes);
         data.allocated = false;
+        data.vram = false;
+        data.cameraCopy = false;
+        data.cameraCleared = false;
         data.gpuBytes = 0;
     }
     ReleasePixels(data);
@@ -2981,6 +3018,8 @@ struct ResolvedTexture {
     u32 address;
     bool alpha;
     bool allocated;
+    // task-6.22: ignore render-target alpha on opaque copies
+    bool opaqueTex;
 };
 
 // task-8.65: superseded
@@ -3008,6 +3047,7 @@ void ResolveTexture(const DrawTexture &source, ResolvedTexture &resolved)
     resolved.previousParam = resolved.texture->param;
     resolved.alpha = data && data->alpha;
     resolved.allocated = data && data->allocated;
+    resolved.opaqueTex = data && data->cameraCopy && !data->alpha;
     if (resolved.texture != &whiteTexture) {
         bool linear = source.filter == rwFILTERLINEAR || source.filter == rwFILTERMIPLINEAR ||
                       source.filter == rwFILTERLINEARMIPNEAREST || source.filter == rwFILTERLINEARMIPLINEAR;
@@ -3015,7 +3055,10 @@ void ResolveTexture(const DrawTexture &source, ResolvedTexture &resolved)
         C3D_TexSetFilterMipmap(resolved.texture,
                                source.filter == rwFILTERMIPLINEAR || source.filter == rwFILTERLINEARMIPLINEAR
                                    ? GPU_LINEAR : GPU_NEAREST);
-        C3D_TexSetWrap(resolved.texture, WrapMode(source.addressU), WrapMode(source.addressV));
+        if (data && data->cameraCopy)
+            C3D_TexSetWrap(resolved.texture, WrapMode(source.addressV), WrapMode(source.addressU));
+        else
+            C3D_TexSetWrap(resolved.texture, WrapMode(source.addressU), WrapMode(source.addressV));
     }
     resolved.param = resolved.texture->param;
     resolved.address = osConvertVirtToPhys(resolved.texture->data);
@@ -3085,14 +3128,17 @@ bool FogStage(RenderContext &c)
     return c.state.fog && PortDrawPassOn(PORT_PASS_FOG);
 }
 
-void ApplyCombiner(RenderContext &c, bool fog, bool world)
+void ApplyCombiner(RenderContext &c, bool fog, bool world, bool opaqueTex = false)
 {
     RwUInt32 fogColor = fog ? c.state.fogColor : 0;
     // Debug modes differ per program: no cache
     // task-6.85: superseded, pass chain left for others
     // if (!RENDER_DEBUG && native.fixedValid && native.fog == fog && native.fogColor == fogColor)
     //     return;
-    if (!RENDER_DEBUG && c.native.fixedValid && c.native.fog == fog && c.native.fogColor == fogColor) {
+    // task-6.22: superseded
+    // if (!RENDER_DEBUG && c.native.fixedValid && c.native.fog == fog && c.native.fogColor == fogColor) {
+    if (!RENDER_DEBUG && c.native.fixedValid && c.native.fog == fog && c.native.fogColor == fogColor &&
+        c.native.opaqueTex == opaqueTex) {
         // World draws: ApplyPass keeps or restores
         if (c.passStages && !world)
             RestoreBaseStages(c);
@@ -3104,8 +3150,15 @@ void ApplyCombiner(RenderContext &c, bool fog, bool world)
     C3D_TexEnv stages[6];
     C3D_TexEnv *environment = &stages[0];
     C3D_TexEnvInit(environment);
-    C3D_TexEnvSrc(environment, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
-    C3D_TexEnvFunc(environment, C3D_Both, GPU_MODULATE);
+    if (opaqueTex) {
+        C3D_TexEnvSrc(environment, C3D_RGB, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+        C3D_TexEnvFunc(environment, C3D_RGB, GPU_MODULATE);
+        C3D_TexEnvSrc(environment, C3D_Alpha, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+        C3D_TexEnvFunc(environment, C3D_Alpha, GPU_REPLACE);
+    } else {
+        C3D_TexEnvSrc(environment, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+        C3D_TexEnvFunc(environment, C3D_Both, GPU_MODULATE);
+    }
     if (world && RENDER_DEBUG == 2) {
         C3D_TexEnvSrc(environment, C3D_RGB, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
         C3D_TexEnvFunc(environment, C3D_RGB, GPU_REPLACE);
@@ -3146,6 +3199,7 @@ void ApplyCombiner(RenderContext &c, bool fog, bool world)
     c.passStages = false;
     c.native.fog = fog;
     c.native.fogColor = fogColor;
+    c.native.opaqueTex = opaqueTex;
     c.native.fixedValid = true;
     if (c.main)
         PortCountersChange(PORT_CHANGE_COMBINER);
@@ -3190,7 +3244,9 @@ void ApplyResolvedRenderState(RenderContext &c, const ResolvedTexture &texture, 
                               GPU_CULLMODE cull, bool blendPass)
 {
     ApplyTexture(c, texture);
-    ApplyCombiner(c, fog, world);
+    // task-6.22: superseded
+    // ApplyCombiner(c, fog, world);
+    ApplyCombiner(c, fog, world, texture.opaqueTex);
     ApplyCull(c, cull);
 
     bool blend = c.state.vertexAlpha || texture.alpha;
@@ -3302,14 +3358,30 @@ bool ReserveCommands(RenderContext &c, RwInt32 vertices)
     return false;
 }
 
-void SendVertex(const RwIm2DVertex *input)
+// task-6.22: active rotated camera copy layout, or NULL
+const PortCameraCopyLayout *CameraCopyLayout(RwRaster *raster)
+{
+    RasterData *data = GetRasterData(raster);
+    return data && data->allocated && data->cameraCopy ? &data->copyLayout : NULL;
+}
+
+bool HasCameraCopy(RwRaster *raster)
+{
+    return CameraCopyLayout(raster) != NULL;
+}
+
+void SendVertex(const RwIm2DVertex *input, const PortCameraCopyLayout *uvRemap = NULL)
 {
     C3D_ImmSendAttrib(input->x, input->y, input->z, 1.0f);
     C3D_ImmSendAttrib(((input->emissiveColor >> 16) & 0xff) / 255.0f,
                       ((input->emissiveColor >> 8) & 0xff) / 255.0f,
                       (input->emissiveColor & 0xff) / 255.0f,
                       ((input->emissiveColor >> 24) & 0xff) / 255.0f);
-    C3D_ImmSendAttrib(input->u, input->v, 0.0f, 1.0f);
+    float u = input->u;
+    float v = input->v;
+    if (uvRemap)
+        PortCameraCopyRemapUV(*uvRemap, u, v, &u, &v);
+    C3D_ImmSendAttrib(u, v, 0.0f, 1.0f);
 }
 
 GPU_Primitive_t PrimitiveType(RwPrimitiveType type)
@@ -3376,7 +3448,8 @@ float Im2DPixelX()
     return span > 0.0f ? span / (float)DISPLAY_WIDTH : 1.0f;
 }
 
-void WriteIm2DBufferVertex(Im2DBufferVertex &vertex, const RwIm2DVertex &input)
+void WriteIm2DBufferVertex(Im2DBufferVertex &vertex, const RwIm2DVertex &input,
+                           const PortCameraCopyLayout *uvRemap = NULL)
 {
     vertex.position[0] = F24Value(input.x);
     vertex.position[1] = F24Value(input.y);
@@ -3386,8 +3459,12 @@ void WriteIm2DBufferVertex(Im2DBufferVertex &vertex, const RwIm2DVertex &input)
     vertex.color[1] = im2dChannel[(input.emissiveColor >> 8) & 0xff];
     vertex.color[2] = im2dChannel[input.emissiveColor & 0xff];
     vertex.color[3] = im2dChannel[(input.emissiveColor >> 24) & 0xff];
-    vertex.texCoord[0] = F24Value(input.u);
-    vertex.texCoord[1] = F24Value(input.v);
+    float u = input.u;
+    float v = input.v;
+    if (uvRemap)
+        PortCameraCopyRemapUV(*uvRemap, u, v, &u, &v);
+    vertex.texCoord[0] = F24Value(u);
+    vertex.texCoord[1] = F24Value(v);
 }
 
 // task-6.69: Im2D vertices from the transient ring
@@ -3412,6 +3489,7 @@ bool DrawIm2DBuffer(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *
             im2dChannel[i] = F24Value(i / 255.0f);
         im2dChannelReady = true;
     }
+    const PortCameraCopyLayout *uvRemap = CameraCopyLayout(c.state.texture);
     if (PortIm2DIsExpandedPrimitive(type)) {
         float pixelX = Im2DPixelX();
         RwInt32 primitives = PortIm2DPrimitiveCount(type, count);
@@ -3419,13 +3497,13 @@ bool DrawIm2DBuffer(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *
             RwIm2DVertex quad[6];
             PortIm2DExpandPrimitive(type, vertices, indices, p, pixelX, 1.0f, quad);
             for (int k = 0; k < 6; k++)
-                WriteIm2DBufferVertex(out[p * 6 + k], quad[k]);
+                WriteIm2DBufferVertex(out[p * 6 + k], quad[k], uvRemap);
         }
     } else {
         for (RwInt32 i = 0; i < listed; i++) {
             RwInt32 source = ListedVertex(type, i);
             const RwIm2DVertex &input = vertices[indices ? indices[source] : source];
-            WriteIm2DBufferVertex(out[i], input);
+            WriteIm2DBufferVertex(out[i], input, uvRemap);
         }
     }
     C3D_BufInfo *buffers = C3D_GetBufInfo();
@@ -3450,6 +3528,7 @@ void DrawIm2D(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *vertic
     // task-6.62: counted; the old path draws it
     if (im2dBuffer)
         im2dRingRefused++;
+    const PortCameraCopyLayout *uvRemap = CameraCopyLayout(c.state.texture);
     if (PortIm2DIsExpandedPrimitive(type)) {
         RwInt32 primitives = PortIm2DPrimitiveCount(type, count);
         if (primitives <= 0)
@@ -3460,14 +3539,14 @@ void DrawIm2D(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *vertic
             RwIm2DVertex quad[6];
             PortIm2DExpandPrimitive(type, vertices, indices, p, pixelX, 1.0f, quad);
             for (int k = 0; k < 6; k++)
-                SendVertex(&quad[k]);
+                SendVertex(&quad[k], uvRemap);
         }
         C3D_ImmDrawEnd();
         return;
     }
     C3D_ImmDrawBegin(PrimitiveType(type));
     for (RwInt32 i = 0; i < count; i++)
-        SendVertex(&vertices[indices ? indices[i] : i]);
+        SendVertex(&vertices[indices ? indices[i] : i], uvRemap);
     C3D_ImmDrawEnd();
 }
 
@@ -3481,9 +3560,8 @@ void CountType(unsigned long *types, RwPrimitiveType type)
     types[type >= rwPRIMTYPELINELIST && type <= rwPRIMTYPEPOINTLIST ? type : 0]++;
 }
 
-// A camera texture holds no image here
-// - no RasterRenderFast, no render-to-texture
-// - PC samples a frame copy (PostEffects.cpp)
+// A camera texture without a copy holds no image
+// - task-6.22: RasterRenderFast fills post-effect copies
 bool CameraTexture(RwRaster *raster)
 {
     while (raster && raster->parent && raster->parent != raster)
@@ -3491,10 +3569,13 @@ bool CameraTexture(RwRaster *raster)
     return raster && RwRasterGetType(raster) == rwRASTERTYPECAMERATEXTURE;
 }
 
-// Skip and count a camera-texture draw
+// Skip and count a camera-texture draw lacking a copy
 bool SkipCameraTexture(RenderContext &c, RwRaster *raster)
 {
-    if (!CameraTexture(raster))
+    // task-6.22: superseded
+    // if (!CameraTexture(raster))
+    //     return false;
+    if (!CameraTexture(raster) || HasCameraCopy(raster))
         return false;
     c.frameStats.cameraTextureDraws++;
     return true;
@@ -3521,9 +3602,12 @@ bool ColourFilterQuad(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex
 // Add one filter quad's term to k
 // - term: copy * colour * alpha
 // - the copy is opaque, sampled 1:1
+// - task-6.22: fallback when no camera copy exists
 bool DeferColourFilter(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32 numVertices,
                        const RwImVertexIndex *indices, RwInt32 numIndices)
 {
+    if (HasCameraCopy(c.state.texture))
+        return false;
     if (!ColourFilterQuad(c, type, vertices, numVertices, numIndices))
         return false;
     if (!c.colourFilter.pending) {
@@ -4419,6 +4503,8 @@ void ReportScene(RenderContext &c)
     c.sceneTotals.offscreen += c.frameStats.offscreen;
     c.sceneTotals.cameraTextureDraws += c.frameStats.cameraTextureDraws;
     c.sceneTotals.filterQuads += c.frameStats.filterQuads;
+    c.sceneTotals.cameraCopies += c.frameStats.cameraCopies;
+    c.sceneTotals.cameraCopyUs += c.frameStats.cameraCopyUs;
     c.sceneTotals.locals += c.frameStats.locals;
     c.sceneTotals.localsDropped += c.frameStats.localsDropped;
     c.sceneTotals.directionalsDropped += c.frameStats.directionalsDropped;
@@ -4443,11 +4529,11 @@ void ReportScene(RenderContext &c)
     unsigned long frameUs = (unsigned long)(ticks / (SYSCLOCK_ARM11 / 1000000) / (sceneFrames - 1));
     PortMemoryUsage usage;
     PortMemoryGetUsage(&usage);
-    char detail[320];
+    char detail[352];
     snprintf(detail, sizeof(detail),
              "scene draws=%u vertices=%u indices=%u white=%u rejected=%u offscreen=%u gx=%lu geometry=%lu/%lu "
              "transient=%lu frameUs=%lu degraded=%u texLinear=%u fog=%d/%d/%08lx camtex=%u filter=%u "
-             "four=%u/%u five=%u/%u locals=%u dropped=%u/%u",
+             "four=%u/%u five=%u/%u locals=%u dropped=%u/%u camcopy=%u/%u",
              c.sceneTotals.draws / sceneFrames, c.sceneTotals.vertices / sceneFrames, c.sceneTotals.indices / sceneFrames,
              c.sceneTotals.whiteDraws / sceneFrames, c.sceneTotals.rejected, c.sceneTotals.offscreen / sceneFrames,
              (unsigned long)(C3D_GetCmdBufUsage() * GX_COMMAND_BUFFER_BYTES), (unsigned long)geometryBytes,
@@ -4455,7 +4541,8 @@ void ReportScene(RenderContext &c)
              textureLinearFails, (int)c.view.fogStart, (int)c.view.farPlane, (unsigned long)c.state.fogColor,
              c.sceneTotals.cameraTextureDraws / sceneFrames, c.sceneTotals.filterQuads / sceneFrames,
              c.components.fourDraws, c.components.fourVertices, c.components.fiveDraws, c.components.fiveVertices,
-             c.sceneTotals.locals / sceneFrames, c.sceneTotals.localsDropped, c.sceneTotals.directionalsDropped);
+             c.sceneTotals.locals / sceneFrames, c.sceneTotals.localsDropped, c.sceneTotals.directionalsDropped,
+             c.sceneTotals.cameraCopies / sceneFrames, c.sceneTotals.cameraCopyUs / sceneFrames);
     // task-6.29: periodic, batched
     PortDiagReport("renderer", detail);
     // task-6.69: types received; strips, fans drawn as lists
@@ -4471,6 +4558,12 @@ void ReportScene(RenderContext &c)
 }
 
 }  // namespace
+
+// task-6.22: camera-raster GPU copy switch
+void PortRenderSetCameraCopy(bool enabled)
+{
+    cameraCopyEnabled = enabled;
+}
 
 // task-6.46: world draws direct unless draw-citro3d
 void PortRenderSetDirectDraws(bool enabled)
@@ -6342,7 +6435,7 @@ RwBool RasterLock(void *pixelsOut, void *rasterIn, RwInt32 access)
         lockedTextureBytes += bytes;
         PortMemoryRasterAlloc(bytes);
         // task-6.13: degraded rasters read as zeroes
-        if ((access & rwRASTERLOCKNOFETCH) || !data->allocated)
+        if ((access & rwRASTERLOCKNOFETCH) || !data->allocated || data->vram || data->cameraCopy)
             memset(data->pixels, 0, bytes);
         else
             ReadbackRGBA(data, level, data->pixels, width, height);
@@ -6366,7 +6459,7 @@ RwBool RasterUnlock(void *, void *rasterIn, RwInt32)
     RasterData *data = GetRasterData(raster);
     if (!data || !raster->cpPixels)
         return FALSE;
-    if (data->lockAccess & rwRASTERLOCKWRITE)
+    if ((data->lockAccess & rwRASTERLOCKWRITE) && !data->vram && !data->cameraCopy)
         UploadRGBA(mainContext, data, data->lockedLevel, data->pixels, raster->width, raster->height);
     raster->width = raster->originalWidth;
     raster->height = raster->originalHeight;
@@ -6396,6 +6489,111 @@ RwBool RasterLockPalette(void *paletteOut, void *rasterIn, RwInt32)
 RwBool RasterUnlockPalette(void *, void *rasterIn, RwInt32)
 {
     ((RwRaster *)rasterIn)->palette = NULL;
+    return TRUE;
+}
+
+// task-6.22: lazy VRAM (or linear fallback) backing for camera-raster copies
+bool EnsureCameraCopyStorage(RasterData *data, const PortCameraCopyLayout &layout)
+{
+    if (data->allocated && data->texture.width == (u16)layout.texWidth &&
+        data->texture.height == (u16)layout.texHeight && data->texture.fmt == GPU_RGBA8)
+        return true;
+    if (data->allocated)
+        ReleaseRaster(*data);
+    bool inVram = C3D_TexInitVRAM(&data->texture, (u16)layout.texWidth, (u16)layout.texHeight, GPU_RGBA8);
+    if (!inVram) {
+        if (layout.totalBytes > PortMemoryTexturePoolFree() ||
+            !C3D_TexInit(&data->texture, (u16)layout.texWidth, (u16)layout.texHeight, GPU_RGBA8))
+            return false;
+        memset(data->texture.data, 0, layout.totalBytes);
+        FlushForGpu(data->texture.data, layout.totalBytes);
+        gpuTextureBytes += layout.totalBytes;
+    }
+    C3D_TexSetWrap(&data->texture, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    C3D_TexSetFilter(&data->texture, GPU_NEAREST, GPU_NEAREST);
+    data->levels = 1;
+    data->gpuBytes = (RwUInt32)layout.totalBytes;
+    data->allocated = true;
+    data->alpha = false;
+    data->vram = inVram;
+    data->cameraCleared = !inVram;
+    PortMemoryTextureAlloc(layout.totalBytes, inVram ? 1 : 0);
+    static bool reported;
+    if (!reported) {
+        char detail[96];
+        snprintf(detail, sizeof(detail), "camera copy texture %dx%d RGBA8 %s", layout.texWidth, layout.texHeight,
+                 inVram ? "vram" : "linear");
+        PortDiagEvent("renderer", detail);
+        reported = true;
+    }
+    return true;
+}
+
+// task-6.22: GPU copy of topTarget into a camera-texture raster
+RwBool RasterRenderFast(void *srcIn, void *rectIn, RwInt32)
+{
+    RwRaster *src = (RwRaster *)srcIn;
+    RwRaster *dest = RwRasterGetCurrentContext();
+    if (!graphicsOpen || !frameActive || !topTarget || !src || !dest)
+        return FALSE;
+    while (src->parent && src->parent != src)
+        src = src->parent;
+    while (dest->parent && dest->parent != dest)
+        dest = dest->parent;
+    if (RwRasterGetType(src) != rwRASTERTYPECAMERA || RwRasterGetType(dest) != rwRASTERTYPECAMERATEXTURE)
+        return FALSE;
+    const RwRect *rect = (const RwRect *)rectIn;
+    if (rect && (rect->x != 0 || rect->y != 0))
+        return FALSE;
+    RasterData *data = GetRasterData(dest);
+    if (!data)
+        return FALSE;
+    if (!cameraCopyEnabled) {
+        data->cameraCopy = false;
+        return TRUE;
+    }
+    PortCameraCopyLayout layout;
+    if (!PortCameraCopyBuildLayout(DISPLAY_WIDTH, DISPLAY_HEIGHT, dest->width, dest->height, &layout))
+        return FALSE;
+    u64 startTick = svcGetSystemTick();
+    if (!EnsureCameraCopyStorage(data, layout))
+        return FALSE;
+    // Finish and order all queued draws before copying topTarget
+    FlushColourFilter(mainContext);
+    CollectFarList();
+    FarBreak(FAR_BREAK_PART);
+    ExitDirect(mainContext);
+    mainContext.direct.drawn = false;
+    PortSkinJobsJoinDrawn();
+    FlushForGpu(transientBuffer + parts.flushed, transientUsed - parts.flushed);
+    parts.flushed = transientUsed;
+    PortGpuFrameFlush();
+    gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
+    if (queue->numEntries + 3 > queue->maxEntries) {
+        gxCmdQueueRun(queue);
+        gxCmdQueueWait(queue, -1);
+        gxCmdQueueStop(queue);
+        gxCmdQueueClear(queue);
+    }
+    C3D_FrameSplit(GX_CMDLIST_FLUSH);
+    if (!data->cameraCleared) {
+        GX_MemoryFill((u32 *)data->texture.data, 0, (u32 *)((u8 *)data->texture.data + layout.totalBytes),
+                      GX_FILL_TRIGGER | GX_FILL_32BIT_DEPTH, NULL, 0, NULL, 0);
+        data->cameraCleared = true;
+    }
+    u32 inDim = GX_BUFFER_DIM(layout.inLineUnits, layout.inGapUnits);
+    u32 outDim = GX_BUFFER_DIM(layout.outLineUnits, layout.outGapUnits);
+    u32 *outAddr = (u32 *)((u8 *)data->texture.data + layout.outByteOffset);
+    GX_TextureCopy((u32 *)topTarget->frameBuf.colorBuf, inDim, outAddr, outDim, (u32)layout.copyBytes,
+                   GX_TRANSFER_RAW_COPY(1));
+    data->cameraCopy = true;
+    data->copyLayout = layout;
+    // Force texture cache clear and rebind target on next draw
+    mainContext.native.textureValid = false;
+    topBound = false;
+    u64 elapsed = svcGetSystemTick() - startTick;
+    mainContext.frameStats.cameraCopies++;
+    mainContext.frameStats.cameraCopyUs += (unsigned)(elapsed / (SYSCLOCK_ARM11 / 1000000));
     return TRUE;
 }
 
@@ -6946,6 +7144,7 @@ RwBool Standards(void *out, RwInt32 count)
         {rwSTANDARDRASTERUNLOCK, RasterUnlock},
         {rwSTANDARDRASTERLOCKPALETTE, RasterLockPalette},
         {rwSTANDARDRASTERUNLOCKPALETTE, RasterUnlockPalette},
+        {rwSTANDARDRASTERRENDERFAST, RasterRenderFast},
         {rwSTANDARDRASTERSHOWRASTER, RasterShow},
         {rwSTANDARDRGBTOPIXEL, RGBToPixel},
         {rwSTANDARDPIXELTORGB, PixelToRGB},

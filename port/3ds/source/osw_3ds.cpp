@@ -654,12 +654,70 @@ void TestInputLocalLightCreate(const Port3dsScriptStep &step)
 
 // task-6.15: scripted Im2D line and point overlay
 bool testIm2DLines;
+// task-6.22: scripted post-effect state and logged filter colours
+bool testPostFxActive;
+bool testLastFilterValid;
+RwRGBA testLastFilterCol1;
+RwRGBA testLastFilterCol2;
+
+void TestInputPostFxReset()
+{
+    CPostEffects::m_bDisableAllPostEffect = false;
+    CPostEffects::m_bSpeedFXTestMode = false;
+    CPostEffects::m_bHeatHazeFX = false;
+    CPostEffects::m_bNightVision = false;
+    CPostEffects::m_bInfraredVision = false;
+    CPostEffects::m_bCCTV = false;
+    CPostEffects::m_waterEnable = false;
+    PortRenderSetCameraCopy(true);
+    testPostFxActive = false;
+    testLastFilterValid = false;
+}
+
+void TestInputPostFxApply(int mode)
+{
+    CPostEffects::m_bDisableAllPostEffect = false;
+    CPostEffects::m_bSpeedFXTestMode = false;
+    CPostEffects::m_bHeatHazeFX = false;
+    CPostEffects::m_bNightVision = false;
+    CPostEffects::m_bInfraredVision = false;
+    CPostEffects::m_bCCTV = false;
+    CPostEffects::m_waterEnable = false;
+    testPostFxActive = true;
+    testLastFilterValid = false;
+    switch (mode) {
+    case 1:
+        CPostEffects::m_bDisableAllPostEffect = true;
+        break;
+    case 2:
+        CPostEffects::m_bSpeedFXTestMode = true;
+        break;
+    case 3:
+        CPostEffects::m_bHeatHazeFX = true;
+        break;
+    case 4:
+        CPostEffects::m_bNightVision = true;
+        break;
+    case 5:
+        CPostEffects::m_bInfraredVision = true;
+        break;
+    case 6:
+        CPostEffects::m_bCCTV = true;
+        break;
+    case 7:
+        CPostEffects::m_waterEnable = true;
+        break;
+    default:
+        break;
+    }
+}
 
 // task-7.9: script file beside the test switch
 void TestInputLoad()
 {
     TestInputLocalLightClear();
     testIm2DLines = false;
+    TestInputPostFxReset();
     char text[8192];
     int length = PortReadTestInputScript(text, sizeof(text));
     if (length < 0)
@@ -1192,6 +1250,15 @@ void TestInputSnapLine(const Port3dsScriptStep &step)
             snprintf(detail + used, sizeof(detail) - used, " want=%s/%s", clock, weather);
         }
         PortDiagEvent("test input: snap", detail);
+        if (testPostFxActive && testLastFilterValid) {
+            char fxDetail[128];
+            snprintf(fxDetail, sizeof(fxDetail), "label=%s col1=%u,%u,%u,%u col2=%u,%u,%u,%u", step.label,
+                     (unsigned)testLastFilterCol1.red, (unsigned)testLastFilterCol1.green,
+                     (unsigned)testLastFilterCol1.blue, (unsigned)testLastFilterCol1.alpha,
+                     (unsigned)testLastFilterCol2.red, (unsigned)testLastFilterCol2.green,
+                     (unsigned)testLastFilterCol2.blue, (unsigned)testLastFilterCol2.alpha);
+            PortDiagEvent("test input: postfx", fxDetail);
+        }
     }
 }
 
@@ -1531,6 +1598,19 @@ void TestInputCommandUpdate()
             PortDiagEvent("test input", detail);
             break;
         }
+        case PORT3DS_SCRIPT_POST_FX: {
+            TestInputPostFxApply(step.args[0]);
+            snprintf(detail, sizeof(detail), "postfx %d", step.args[0]);
+            PortDiagEvent("test input", detail);
+            break;
+        }
+        case PORT3DS_SCRIPT_CAMERA_COPY: {
+            PortRenderSetCameraCopy(step.args[0] != 0);
+            testPostFxActive = true;
+            snprintf(detail, sizeof(detail), "camcopy %d", step.args[0]);
+            PortDiagEvent("test input", detail);
+            break;
+        }
         case PORT3DS_SCRIPT_PAUSE: {
             // task-6.123: use the game's menu requests
             bool open = step.args[0] != 0;
@@ -1549,6 +1629,7 @@ void TestInputCommandUpdate()
             // task-5.13: the loop ends as on Home
             TestInputLocalLightClear();
             testIm2DLines = false;
+            TestInputPostFxReset();
             exitReason = "Script";
             PortDiagEvent("exit requested", exitReason);
             RsGlobal.quit = TRUE;
@@ -1627,6 +1708,14 @@ void TestInputCommandUpdate()
 int PortTestSnapFrames()
 {
     return testSnapFrames;
+}
+
+// task-6.22: record last applied colour filter parameters
+void PortPostEffectsNoteFilter(RwRGBA col1, RwRGBA col2)
+{
+    testLastFilterCol1 = col1;
+    testLastFilterCol2 = col2;
+    testLastFilterValid = true;
 }
 
 // task-6.15: scripted Im2D line, polyline and point draw
