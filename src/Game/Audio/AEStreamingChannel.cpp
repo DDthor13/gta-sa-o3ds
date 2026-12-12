@@ -136,7 +136,9 @@ long CAEStreamingChannel::UpdatePlayTime()
     char lastSlot = m_lastWrittenSlot;
     // STREAM_SLOT_SIZE as a float, over the frequency's 4 bytes a sample frame a millisecond
 #if defined(PLATFORM_3DS)
-    float readBufSizeMs = (float)(STREAM_SLOT_SIZE * STREAM_NUM_SLOTS) / ((float)m_frequency * 0.004f);
+    // task-7.5: superseded, used two slots instead of one
+    // float readBufSizeMs = (float)(STREAM_SLOT_SIZE * STREAM_NUM_SLOTS) / ((float)m_frequency * 0.004f);
+    float readBufSizeMs = (float)STREAM_SLOT_SIZE / ((float)m_frequency * 0.004f);
 #else
     float readBufSizeMs = 393216.0f / ((float)m_frequency * 0.004f);
 #endif

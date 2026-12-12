@@ -23,7 +23,10 @@
 #define GTASA_3DS_AUDIO_PCM_BUDGET (4 * 1024 * 1024)
 // task-6.95: buffer flag, creator writes every byte
 #define GTASA_3DS_DSBCAPS_UNCLEARED 0x80000000u
-#define GTASA_3DS_AUDIO_STREAM_SLOT_SIZE 0x6000
+// task-7.5: superseded, 128 ms per slot at 48 kHz
+// #define GTASA_3DS_AUDIO_STREAM_SLOT_SIZE 0x6000
+// task-7.5: 96 KiB per slot, 512 ms at 48 kHz stereo
+#define GTASA_3DS_AUDIO_STREAM_SLOT_SIZE 0x18000
 // task-6.28: pool cap; smaller grants get less
 #define GTASA_3DS_TEXTURE_BUDGET (32 * 1024 * 1024)
 // task-6.28: pool room kept for unstreamed textures

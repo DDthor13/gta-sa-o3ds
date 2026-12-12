@@ -824,8 +824,11 @@ public:
         }
         if (!silentOutput)
             ndspSetCallback(FrameCallback, this);
+        // task-7.5: superseded, two 24 KiB slots
+        // PortDiagEvent(silentOutput ? "audio: silent mixer fallback" : "audio: native DSP mixer",
+        //               "32728 Hz; 24 channels; 48 KiB stream");
         PortDiagEvent(silentOutput ? "audio: silent mixer fallback" : "audio: native DSP mixer",
-                      "32728 Hz; 24 channels; 48 KiB stream");
+                      "32728 Hz; 24 channels; 192 KiB stream");
         return true;
     }
 
