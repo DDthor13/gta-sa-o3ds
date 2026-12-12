@@ -1,6 +1,7 @@
 #include <3ds.h>
 #include <dsound.h>
 
+#include "audio_stats_3ds.h"
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
 #include "threads_3ds.h"
@@ -727,17 +728,29 @@ class Device : public IDirectSound8 {
 
     void ServiceOutput()
     {
+        unsigned long long start = PortAudioStatsNow();
         if (silentOutput) {
             MixOutput(NULL);
+            PortAudioStatsOutputService(1, 1, OUTPUT_BUFFERS, PortAudioStatsElapsedUs(start));
             return;
         }
+        // task-7.6: count drained buffers before refilling
+        unsigned int readyBefore = 0;
+        for (unsigned int i = 0; i < OUTPUT_BUFFERS; i++) {
+            if (waves[i].status == NDSP_WBUF_DONE || waves[i].status == NDSP_WBUF_FREE)
+                readyBefore++;
+        }
+        unsigned int mixedBlocks = 0;
         for (unsigned int i = 0; i < OUTPUT_BUFFERS; i++) {
             if (waves[i].status != NDSP_WBUF_DONE && waves[i].status != NDSP_WBUF_FREE)
                 continue;
+            mixedBlocks++;
             MixOutput(waves[i].data_pcm16);
             DSP_FlushDataCache(waves[i].data_vaddr, OUTPUT_FRAMES * 4);
             ndspChnWaveBufAdd(0, &waves[i]);
         }
+        if (mixedBlocks > 0)
+            PortAudioStatsOutputService(readyBefore, mixedBlocks, OUTPUT_BUFFERS, PortAudioStatsElapsedUs(start));
     }
 
 public:
@@ -770,6 +783,8 @@ public:
         }
         if (output)
             linearFree(output);
+        // task-7.6: flush final counters on device close
+        PortAudioStatsReport();
         deviceOpen = false;
     }
 
@@ -790,6 +805,8 @@ public:
                 silentOutput = true;
             }
         }
+        // task-7.6: start counters before priming output
+        PortAudioStatsInit(silentOutput);
 
         if (!silentOutput) {
             ndspSetOutputMode(NDSP_OUTPUT_STEREO);
@@ -807,6 +824,7 @@ public:
             }
             ServiceOutput();
         }
+        PortAudioStatsOutputPrimed();
         LightEvent_Init(&wake, RESET_ONESHOT);
         mixerStackReserved = PortMemoryWorkerStackAlloc(GTASA_3DS_MIXER_STACK_SIZE) != 0;
         if (!mixerStackReserved)
