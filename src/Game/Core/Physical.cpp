@@ -3508,7 +3508,155 @@ bool CPhysical::ApplySoftCollision(CPhysical *pPhysical, CColPoint &colPoint, fl
 // test's SetDamagedPieceRecord written in both arms, `nDone > 0` and `this == FindPlayerPed(-1)`. The two bounding
 // boxes are read through CModelInfo::GetBoundingBox(index): with Android's GetModelInfo(index)->GetBoundingBox(), the
 // reciprocal of nDone and the fAdhesiveLimit products are scheduled differently (two bytes long)
+#ifdef GTASA_3DS_COLL_CHECK
+static UInt16 gPortMissScanCode = 0;
+static CEntity *gPortMissEntities[64];
+static int32 gPortMissCount = 0;
+
+static inline void PortCheckRecordMiss(UInt16 nScanCode, CEntity *pEntity)
+{
+    if (gPortMissScanCode != nScanCode)
+    {
+        gPortMissScanCode = nScanCode;
+        gPortMissCount = 0;
+    }
+    if (gPortMissCount < 64)
+        gPortMissEntities[gPortMissCount++] = pEntity;
+}
+
+static inline bool PortCheckWasMissed(UInt16 nScanCode, CEntity *pEntity)
+{
+    if (gPortMissScanCode != nScanCode)
+        return false;
+    for (int32 k = 0; k < gPortMissCount; k++)
+    {
+        if (gPortMissEntities[k] == pEntity)
+            return true;
+    }
+    return false;
+}
+#endif
+
+#ifdef PLATFORM_3DS
+// task-6.89: inline building bound test using persistent cache
+static inline bool PortTestBuildingBound(const CEntity *pEntity, float cx, float cy, float cz, float radius)
+{
+    PORT_COLL_SCOPE(PORT_UPDATE_COLL_BOUND);
+    PortBuildingBound &slot = gPortBuildingBoundCache[PortBuildingBoundIndex(pEntity)];
+    if (slot.entity != pEntity || slot.modelIndex != pEntity->GetModelIndex())
+        pEntity->PortFillBuildingBound(slot);
+#ifdef GTASA_3DS_COLL_CHECK
+    else
+    {
+        CVector refCentre;
+        pEntity->GetBoundCentre(refCentre);
+        float refRadius = pEntity->GetBoundRadius();
+        if (refCentre.x != slot.cx || refCentre.y != slot.cy || refCentre.z != slot.cz || refRadius != slot.r)
+        {
+            float aValues[] = {slot.cx, slot.cy, slot.cz, slot.r, refCentre.x, refCentre.y, refCentre.z, refRadius, -7.0f};
+            PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+        }
+    }
+#endif
+    float sum = radius + slot.r;
+    float dx = slot.cx - cx;
+    float dy = slot.cy - cy;
+    float dz = slot.cz - cz;
+    bool bHit = (dx * dx + dy * dy + dz * dz) < (sum * sum);
+#ifdef GTASA_3DS_COLL_CHECK
+    CVector refCentre;
+    pEntity->GetBoundCentre(refCentre);
+    float refSum = radius + pEntity->GetBoundRadius();
+    refCentre.x -= cx;
+    refCentre.y -= cy;
+    refCentre.z -= cz;
+    bool refHit = refCentre.MagnitudeSqr() < refSum * refSum;
+    if (bHit != refHit)
+    {
+        float aValues[] = {cx, cy, cz, radius, slot.cx, slot.cy, slot.cz, slot.r, -4.0f};
+        PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+    }
+#endif
+    return bHit;
+}
+
+// task-6.89: inline building bound test reporting XY separation
+static inline bool PortTestBuildingBoundXY(const CEntity *pEntity, float cx, float cy, float cz, float radius,
+                                           bool &bApartXY)
+{
+    PORT_COLL_SCOPE(PORT_UPDATE_COLL_BOUND);
+    PortBuildingBound &slot = gPortBuildingBoundCache[PortBuildingBoundIndex(pEntity)];
+    if (slot.entity != pEntity || slot.modelIndex != pEntity->GetModelIndex())
+        pEntity->PortFillBuildingBound(slot);
+#ifdef GTASA_3DS_COLL_CHECK
+    else
+    {
+        CVector refCentre;
+        pEntity->GetBoundCentre(refCentre);
+        float refRadius = pEntity->GetBoundRadius();
+        if (refCentre.x != slot.cx || refCentre.y != slot.cy || refCentre.z != slot.cz || refRadius != slot.r)
+        {
+            float aValues[] = {slot.cx, slot.cy, slot.cz, slot.r, refCentre.x, refCentre.y, refCentre.z, refRadius, -7.0f};
+            PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+        }
+    }
+#endif
+    float sum = radius + slot.r;
+    float r2 = sum * sum;
+    float dx = slot.cx - cx;
+    float dy = slot.cy - cy;
+    float dxy = dx * dx + dy * dy;
+    if (dxy >= r2)
+    {
+        bApartXY = true;
+#ifdef GTASA_3DS_COLL_CHECK
+        CVector refCentre;
+        pEntity->GetBoundCentre(refCentre);
+        float refSum = radius + pEntity->GetBoundRadius();
+        refCentre.x -= cx;
+        refCentre.y -= cy;
+        refCentre.z -= cz;
+        if (refCentre.MagnitudeSqr() < refSum * refSum)
+        {
+            float aValues[] = {cx, cy, cz, radius, slot.cx, slot.cy, slot.cz, slot.r, -5.0f};
+            PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+        }
+#endif
+        return false;
+    }
+    bApartXY = false;
+    float dz = slot.cz - cz;
+    bool bHit = (dxy + dz * dz) < r2;
+#ifdef GTASA_3DS_COLL_CHECK
+    CVector refCentre;
+    pEntity->GetBoundCentre(refCentre);
+    float refSum = radius + pEntity->GetBoundRadius();
+    refCentre.x -= cx;
+    refCentre.y -= cy;
+    refCentre.z -= cz;
+    bool refHit = refCentre.MagnitudeSqr() < refSum * refSum;
+    if (bHit != refHit)
+    {
+        float aValues[] = {cx, cy, cz, radius, slot.cx, slot.cy, slot.cz, slot.r, -6.0f};
+        PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+    }
+#endif
+    return bHit;
+}
+
 bool CPhysical::ProcessCollisionSectorList(Int32 x, Int32 y)
+{
+    CVector centre;
+    float radius = GetBoundRadius();
+    GetBoundCentre(centre);
+    return PortProcessCollisionSectorList(x, y, centre, radius, false);
+}
+
+// task-6.89: sector walk reusing caller's bound sphere
+bool CPhysical::PortProcessCollisionSectorList(Int32 x, Int32 y, const CVector &centre, float radius, bool bMultiSector)
+#else
+bool CPhysical::ProcessCollisionSectorList(Int32 x, Int32 y)
+#endif
 {
     static CColPoint aColPoints[MAX_COLLISION_POINTS];
     int32 count = 4;
@@ -3522,17 +3670,70 @@ bool CPhysical::ProcessCollisionSectorList(Int32 x, Int32 y)
     bool bReturnTrueAtEnd = false;
     bool bForceSoftCollision = false;
 
+#ifndef PLATFORM_3DS
     CVector centre;
 
     float radius = GetBoundRadius();
 
     GetBoundCentre(centre);
+#else
+    const bool bFast = PORT_COLL_AB_ON();
+    UInt16 nScanCode = CWorld::GetCurrentScanCode();
+    const bool bIsPed = GetIsTypePed();
+    const float cx = centre.x;
+    const float cy = centre.y;
+    const float cz = centre.z;
+    CEntity *pNoColVeh = m_pNOCollisionVehicle;
+#ifdef GTASA_3DS_COLL_CHECK
+    if (bFast)
+    {
+        CVector refCentre;
+        GetBoundCentre(refCentre);
+        float refRadius = GetBoundRadius();
+        if (refCentre.x != centre.x || refCentre.y != centre.y || refCentre.z != centre.z || refRadius != radius)
+        {
+            float aValues[] = {centre.x, centre.y, centre.z, radius, refCentre.x, refCentre.y, refCentre.z, refRadius, -11.0f};
+            PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+        }
+    }
+#endif
+#endif
 
     CSector &sector = CWorld::GetSector(x, y);
     CRepeatSector &rsector = CWorld::GetRepeatSector(x, y);
 
+#ifdef PLATFORM_3DS
+    // task-6.89: skip building list when every building sets bSkipTest
+    if (bFast && !m_nPhysicalFlags.bSkipLineCol &&
+        (pNoColVeh == NULL || !pNoColVeh->GetIsTypeBuilding()) &&
+        ((m_nPhysicalFlags.bInfiniteMass &&
+          (!GetIsTypeVehicle() || ((CVehicle *)this)->GetVehicleType() == VEHICLE_TYPE_TRAIN)) ||
+         (m_pAttachToEntity && m_pAttachToEntity->GetIsPhysical() &&
+          ((CPhysical *)m_pAttachToEntity)->m_nPhysicalFlags.bInfiniteMass) ||
+         (m_nPhysicalFlags.bPoolBallPhysics && !m_nPhysicalFlags.bDoGravity)))
+    {
+#ifdef GTASA_3DS_COLL_CHECK
+        CPtrNode *pChk = sector.GetOverlapBuildingPtrList().GetHeadPtr();
+        while (pChk)
+        {
+            CEntity *pEnt = (CEntity *)pChk->GetPtr();
+            pChk = pChk->GetNextPtr();
+            if (!pEnt->GetIsTypeBuilding() || m_pNOCollisionVehicle == pEnt || m_nPhysicalFlags.bSkipLineCol)
+            {
+                float aValues[] = {(float)pEnt->GetType(), (float)m_nPhysicalFlags.bInfiniteMass, -12.0f};
+                PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+            }
+        }
+#endif
+        count = 3;
+    }
+#endif
+
     while (count--)
     {
+#ifdef PLATFORM_3DS
+        const bool bBuilding = (count == 3);
+#endif
         switch (count)
         {
         case 3:
@@ -3557,9 +3758,128 @@ bool CPhysical::ProcessCollisionSectorList(Int32 x, Int32 y)
             PORT_COLL_TALLY(PORT_COLL_TALLY_NODES);
             bIsTouching = true;
 
+#ifdef PLATFORM_3DS
+            bool bPass;
+            if (bFast)
+            {
+                if (bBuilding)
+                {
+                    if (!pEntity->GetUsesCollision())
+                        continue;
+                    if (!bMultiSector)
+                    {
+                        if (pEntity->GetScanCode() == nScanCode)
+                            continue;
+                        if (!PortTestBuildingBound(pEntity, cx, cy, cz, radius))
+                        {
+                            if (pNoColVeh == pEntity && m_pAttachToEntity != pEntity)
+                            {
+                                m_pNOCollisionVehicle = NULL;
+                                pNoColVeh = NULL;
+                            }
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        if (pEntity->GetScanCode() == nScanCode)
+                        {
+#ifdef GTASA_3DS_COLL_CHECK
+                            if (PortCheckWasMissed(nScanCode, pEntity) && pEntity->GetIsTouching(centre, radius))
+                            {
+                                float aValues[] = {cx, cy, cz, radius, 1.0f, (float)bIsPed, -9.0f};
+                                PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+                            }
+#endif
+                            continue;
+                        }
+                        bool bApartXY;
+                        if (!PortTestBuildingBoundXY(pEntity, cx, cy, cz, radius, bApartXY))
+                        {
+                            if (pNoColVeh == pEntity && m_pAttachToEntity != pEntity)
+                            {
+                                m_pNOCollisionVehicle = NULL;
+                                pNoColVeh = NULL;
+                            }
+                            if (!CWorld::bSecondShift && (!bIsPed || bApartXY))
+                            {
+                                pEntity->SetScanCode(nScanCode);
+#ifdef GTASA_3DS_COLL_CHECK
+                                PortCheckRecordMiss(nScanCode, pEntity);
+#endif
+                            }
+                            continue;
+                        }
+                    }
+                }
+                else
+                {
+                    if (pEntity == this || !pEntity->GetUsesCollision())
+                        continue;
+                    if (pEntity->GetScanCode() == nScanCode)
+                    {
+#ifdef GTASA_3DS_COLL_CHECK
+                        if (PortCheckWasMissed(nScanCode, pEntity) && pEntity->GetIsTouching(centre, radius))
+                        {
+                            float aValues[] = {cx, cy, cz, radius, 0.0f, (float)bIsPed, -9.0f};
+                            PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+                        }
+#endif
+                        continue;
+                    }
+                    if (!bMultiSector)
+                    {
+                        if (!pEntity->PortGetIsTouchingPhysical(centre, radius))
+                        {
+                            if (pNoColVeh == pEntity && m_pAttachToEntity != pEntity)
+                            {
+                                m_pNOCollisionVehicle = NULL;
+                                pNoColVeh = NULL;
+                            }
+                            if (((CPhysical *)pEntity)->m_pNOCollisionVehicle == this &&
+                                ((CPhysical *)pEntity)->m_pAttachToEntity != this)
+                                ((CPhysical *)pEntity)->m_pNOCollisionVehicle = NULL;
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        bool bApartXY;
+                        if (!pEntity->PortGetIsTouching(centre, radius, bApartXY))
+                        {
+                            if (pNoColVeh == pEntity && m_pAttachToEntity != pEntity)
+                            {
+                                m_pNOCollisionVehicle = NULL;
+                                pNoColVeh = NULL;
+                            }
+                            if (((CPhysical *)pEntity)->m_pNOCollisionVehicle == this &&
+                                ((CPhysical *)pEntity)->m_pAttachToEntity != this)
+                                ((CPhysical *)pEntity)->m_pNOCollisionVehicle = NULL;
+                            if (!CWorld::bSecondShift && (!bIsPed || bApartXY))
+                            {
+                                pEntity->SetScanCode(nScanCode);
+#ifdef GTASA_3DS_COLL_CHECK
+                                PortCheckRecordMiss(nScanCode, pEntity);
+#endif
+                            }
+                            continue;
+                        }
+                    }
+                }
+                bPass = true;
+            }
+            else
+            {
+                bPass = pEntity->GetUsesCollision() && pEntity != this &&
+                        pEntity->GetScanCode() != CWorld::GetCurrentScanCode() &&
+                        (bIsTouching = pEntity->GetIsTouching(centre, radius));
+            }
+            if (bPass)
+#else
             if (pEntity->GetUsesCollision() && pEntity != this &&
                 pEntity->GetScanCode() != CWorld::GetCurrentScanCode() &&
                 (bIsTouching = pEntity->GetIsTouching(centre, radius)))
+#endif
             {
                 bSkipTest = false;
                 bSwitchOffCol = false;
@@ -4079,6 +4399,13 @@ bool CPhysical::ProcessCollisionSectorList(Int32 x, Int32 y)
                             return true;
                     }
                 }
+#ifdef PLATFORM_3DS
+                if (bFast)
+                {
+                    pNoColVeh = m_pNOCollisionVehicle;
+                    nScanCode = CWorld::GetCurrentScanCode();
+                }
+#endif
             }
             else if (!bIsTouching)
             {
@@ -4111,9 +4438,20 @@ bool CPhysical::ProcessCollisionSectorList_SimpleCar(CRepeatSector *pSectorList)
 
     CVector centre;
 
-    float radius = GetBoundRadius();
-
+    float radius;
+#ifdef PLATFORM_3DS
+    const bool bFast = PORT_COLL_AB_ON();
+    uint16 nScanCode = CWorld::GetCurrentScanCode();
+    bool bHaveBound = false;
+    if (!bFast)
+    {
+        radius = GetBoundRadius();
+        GetBoundCentre(centre);
+    }
+#else
+    radius = GetBoundRadius();
     GetBoundCentre(centre);
+#endif
 
     while (count--)
     {
@@ -4133,14 +4471,38 @@ bool CPhysical::ProcessCollisionSectorList_SimpleCar(CRepeatSector *pSectorList)
             CEntity *pEntity = (CEntity *)pNode->GetPtr();
             pNode = pNode->GetNextPtr();
 
-            // a lamp post that's already been knocked over (leaning more than ~49 degrees) is skipped
-            bool bKnockedOverLampPost = false;
-            if (pEntity->GetIsTypeObject() && ((CObject *)pEntity)->m_nObjectFlags.bLampPostCollision &&
-                pEntity->GetMatrix().GetUp().z < 0.66f)
-                bKnockedOverLampPost = true;
+#ifdef PLATFORM_3DS
+            if (bFast)
+            {
+                if (pEntity->GetScanCode() == nScanCode || !pEntity->GetUsesCollision() || pEntity == this)
+                    continue;
+                if (count == 1 && pEntity->GetIsTypeObject() && ((CObject *)pEntity)->m_nObjectFlags.bLampPostCollision &&
+                    pEntity->GetMatrix().GetUp().z < 0.66f)
+                    continue;
+                if (!bHaveBound)
+                {
+                    PortFetchBoundSphere(centre, radius);
+                    bHaveBound = true;
+                }
+                if (!pEntity->PortGetIsTouchingPhysical(centre, radius))
+                {
+                    pEntity->SetScanCode(nScanCode);
+                    continue;
+                }
+            }
+            else
+#endif
+            {
+                // a lamp post that's already been knocked over (leaning more than ~49 degrees) is skipped
+                bool bKnockedOverLampPost = false;
+                if (pEntity->GetIsTypeObject() && ((CObject *)pEntity)->m_nObjectFlags.bLampPostCollision &&
+                    pEntity->GetMatrix().GetUp().z < 0.66f)
+                    bKnockedOverLampPost = true;
 
-            if (pEntity != this && !bKnockedOverLampPost && pEntity->GetScanCode() != CWorld::GetCurrentScanCode() &&
-                pEntity->GetUsesCollision() && pEntity->GetIsTouching(centre, radius))
+                if (!(pEntity != this && !bKnockedOverLampPost && pEntity->GetScanCode() != CWorld::GetCurrentScanCode() &&
+                      pEntity->GetUsesCollision() && pEntity->GetIsTouching(centre, radius)))
+                    continue;
+            }
             {
                 pEntity->SetScanCode(CWorld::GetCurrentScanCode());
 
@@ -4373,6 +4735,52 @@ bool CPhysical::CheckCollision()
 
     CWorld::AdvanceCurrentScanCode();
 
+#ifdef PLATFORM_3DS
+    if (PORT_COLL_AB_ON())
+    {
+        // task-6.89: one bound-sphere lookup for rect and walk
+        CVector centre;
+        float radius;
+        PortFetchBoundSphere(centre, radius);
+        int32 nLeft = SECTOR_FROM_COORD(centre.x - radius);
+        int32 nBottom = SECTOR_FROM_COORD(centre.y - radius);
+        int32 nRight = SECTOR_FROM_COORD(centre.x + radius);
+        int32 nTop = SECTOR_FROM_COORD(centre.y + radius);
+#ifdef GTASA_3DS_COLL_CHECK
+        CRect refRect = GetBoundRect();
+        CVector refCentre;
+        GetBoundCentre(refCentre);
+        float refRadius = GetBoundRadius();
+        if (nLeft != SECTOR_FROM_COORD(refRect.left) || nBottom != SECTOR_FROM_COORD(refRect.bottom) ||
+            nRight != SECTOR_FROM_COORD(refRect.right) || nTop != SECTOR_FROM_COORD(refRect.top) ||
+            refCentre.x != centre.x || refCentre.y != centre.y || refCentre.z != centre.z || refRadius != radius)
+        {
+            float aValues[] = {(float)nLeft, (float)nBottom, (float)nRight, (float)nTop,
+                               centre.x,     centre.y,       centre.z,      radius, -8.0f};
+            PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+        }
+#endif
+        if (nLeft == nRight && nBottom == nTop)
+            return PortProcessCollisionSectorList(nLeft, nBottom, centre, radius, false);
+        CVector vecOldPos = GetPosition();
+        for (int32 y = nBottom; y <= nTop; y++)
+        {
+            for (int32 x = nLeft; x <= nRight; x++)
+            {
+                const CVector &vecCurPos = GetPosition();
+                if (vecCurPos.x != vecOldPos.x || vecCurPos.y != vecOldPos.y || vecCurPos.z != vecOldPos.z)
+                {
+                    GetBoundCentre(centre);
+                    vecOldPos = vecCurPos;
+                }
+                if (PortProcessCollisionSectorList(x, y, centre, radius, true))
+                    return true;
+            }
+        }
+        return false;
+    }
+#endif
+
     CRect rect = GetBoundRect();
     int32 nLeft = SECTOR_FROM_COORD(rect.left);
     int32 nBottom = SECTOR_FROM_COORD(rect.bottom);
@@ -4470,18 +4878,52 @@ void CPhysical::ProcessShift()
         int32 nRight = SECTOR_FROM_COORD(rect.right);
         int32 nTop = SECTOR_FROM_COORD(rect.top);
 
-        for (int32 y = nBottom; y <= nTop; y++)
+#ifdef PLATFORM_3DS
+        if (PORT_COLL_AB_ON())
         {
-            for (int32 x = nLeft; x <= nRight; x++)
+            CVector centre;
+            float radius;
+            PortFetchBoundSphere(centre, radius);
+            bool bMultiSector = (nLeft != nRight) || (nBottom != nTop);
+            CVector vecOldPos = GetPosition();
+            for (int32 y = nBottom; y <= nTop; y++)
             {
-                if (ProcessCollisionSectorList(x, y))
+                for (int32 x = nLeft; x <= nRight; x++)
                 {
-                    if (!CWorld::bSecondShift)
+                    const CVector &vecCurPos = GetPosition();
+                    if (vecCurPos.x != vecOldPos.x || vecCurPos.y != vecOldPos.y || vecCurPos.z != vecOldPos.z)
                     {
-                        GetMatrix() = matOld;
-                        return;
+                        GetBoundCentre(centre);
+                        vecOldPos = vecCurPos;
                     }
-                    bReturnLater = true;
+                    if (PortProcessCollisionSectorList(x, y, centre, radius, bMultiSector))
+                    {
+                        if (!CWorld::bSecondShift)
+                        {
+                            GetMatrix() = matOld;
+                            return;
+                        }
+                        bReturnLater = true;
+                    }
+                }
+            }
+        }
+        else
+#endif
+        {
+            for (int32 y = nBottom; y <= nTop; y++)
+            {
+                for (int32 x = nLeft; x <= nRight; x++)
+                {
+                    if (ProcessCollisionSectorList(x, y))
+                    {
+                        if (!CWorld::bSecondShift)
+                        {
+                            GetMatrix() = matOld;
+                            return;
+                        }
+                        bReturnLater = true;
+                    }
                 }
             }
         }

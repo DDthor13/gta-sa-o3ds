@@ -109,6 +109,11 @@ static s_native EntityKey(CEntity *entity)
 #define ENTITY_KEY(entity) ((s_native)(entity))
 #endif
 
+#ifdef PLATFORM_3DS
+// task-6.89: persistent direct-mapped building bound-sphere cache
+PortBuildingBound gPortBuildingBoundCache[PORT_BUILDING_BOUND_CACHE_SIZE] __attribute__((aligned(32)));
+#endif
+
 CEntity::CEntity()
 {
     SetType(ENTITY_TYPE_NOTHING);
@@ -161,6 +166,12 @@ CEntity::CEntity()
 
 CEntity::~CEntity()
 {
+#ifdef PLATFORM_3DS
+    // task-6.89: drop destroyed entity from bound cache
+    unsigned idx = PortBuildingBoundIndex(this);
+    if (gPortBuildingBoundCache[idx].entity == this)
+        gPortBuildingBoundCache[idx].entity = NULL;
+#endif
     if (m_pLod)
         m_pLod->RemoveLodChild();
     DeleteRwObject();
@@ -615,6 +626,68 @@ void CEntity::PortDecisionEnd()
 {
     gSphereKept = false;
     gSphereEntity = NULL;
+}
+
+// task-6.89: fill one building bound cache slot on miss
+__attribute__((noinline)) void CEntity::PortFillBuildingBound(PortBuildingBound &slot) const
+{
+    const CBoundingBox &bbox = CModelInfo::GetBoundingBox(m_nModelIndex);
+    const CVector &offset = bbox.GetBoundOffset();
+    float radius = bbox.GetBoundRadius();
+    CVector centre;
+    if (offset.x == 0.0f && offset.y == 0.0f && offset.z == 0.0f)
+    {
+        centre = GetPosition();
+    }
+    else if (m_pMat)
+    {
+        const CMatrix &m = *m_pMat;
+        centre.x = m.xx * offset.x + m.xy * offset.y + m.xz * offset.z + m.tx;
+        centre.y = m.yx * offset.x + m.yy * offset.y + m.yz * offset.z + m.ty;
+        centre.z = m.zx * offset.x + m.zy * offset.y + m.zz * offset.z + m.tz;
+    }
+    else
+    {
+        TransformPoint(centre, m_transform, offset);
+    }
+    slot.entity = this;
+    slot.modelIndex = m_nModelIndex;
+    slot.cx = centre.x;
+    slot.cy = centre.y;
+    slot.cz = centre.z;
+    slot.r = radius;
+}
+
+// task-6.89: single bounding-box lookup for bound sphere
+void CEntity::PortFetchBoundSphere(CVector &centre, float &radius) const
+{
+    const CBoundingBox &bbox = CModelInfo::GetBoundingBox(m_nModelIndex);
+    const CVector &offset = bbox.GetBoundOffset();
+    radius = bbox.GetBoundRadius();
+    if (m_pMat)
+    {
+        const CMatrix &m = *m_pMat;
+        if (offset.x == 0.0f && offset.y == 0.0f && offset.z == 0.0f)
+        {
+            centre.x = m.tx;
+            centre.y = m.ty;
+            centre.z = m.tz;
+        }
+        else
+        {
+            centre.x = m.xx * offset.x + m.xy * offset.y + m.xz * offset.z + m.tx;
+            centre.y = m.yx * offset.x + m.yy * offset.y + m.yz * offset.z + m.ty;
+            centre.z = m.zx * offset.x + m.zy * offset.y + m.zz * offset.z + m.tz;
+        }
+    }
+    else if (offset.x == 0.0f && offset.y == 0.0f && offset.z == 0.0f)
+    {
+        centre = GetPosition();
+    }
+    else
+    {
+        TransformPoint(centre, m_transform, offset);
+    }
 }
 
 void CEntity::PortGetBoundSphere(CVector &centre, float &radius) const
@@ -1084,12 +1157,142 @@ bool CEntity::GetIsTouching(const CVector &centre, float radius) const
 {
     // task-6.81: sampled bound test of the walk
     PORT_COLL_SCOPE(PORT_UPDATE_COLL_BOUND);
+#ifdef PLATFORM_3DS
+    if (PORT_COLL_AB_ON())
+    {
+        float bx, by, bz, fRadiusB;
+        if (GetIsTypeBuilding())
+        {
+            PortBuildingBound &slot = gPortBuildingBoundCache[PortBuildingBoundIndex(this)];
+            if (slot.entity != this || slot.modelIndex != m_nModelIndex)
+                PortFillBuildingBound(slot);
+#ifdef GTASA_3DS_COLL_CHECK
+            else
+            {
+                CVector refC;
+                GetBoundCentre(refC);
+                float refR = GetBoundRadius();
+                if (refC.x != slot.cx || refC.y != slot.cy || refC.z != slot.cz || refR != slot.r)
+                {
+                    float aValues[] = {slot.cx, slot.cy, slot.cz, slot.r, refC.x, refC.y, refC.z, refR, -7.0f};
+                    PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+                }
+            }
+#endif
+            bx = slot.cx;
+            by = slot.cy;
+            bz = slot.cz;
+            fRadiusB = slot.r;
+        }
+        else
+        {
+            CVector vecCentreB;
+            PortFetchBoundSphere(vecCentreB, fRadiusB);
+            bx = vecCentreB.x;
+            by = vecCentreB.y;
+            bz = vecCentreB.z;
+        }
+        float sum = radius + fRadiusB;
+        float dx = bx - centre.x;
+        float dy = by - centre.y;
+        float dz = bz - centre.z;
+        bool bHit = (dx * dx + dy * dy + dz * dz) < (sum * sum);
+#ifdef GTASA_3DS_COLL_CHECK
+        CVector refCentre;
+        GetBoundCentre(refCentre);
+        float refSum = radius + GetBoundRadius();
+        refCentre -= centre;
+        bool refHit = refCentre.MagnitudeSqr() < refSum * refSum;
+        if (bHit != refHit)
+        {
+            float aValues[] = {centre.x, centre.y, centre.z, radius, bx, by, bz, fRadiusB, -4.0f};
+            PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+        }
+#endif
+        return bHit;
+    }
+#endif
     CVector vecCentreB;
     GetBoundCentre(vecCentreB);
     radius += GetBoundRadius();
     vecCentreB -= centre;
     return vecCentreB.MagnitudeSqr() < radius * radius;
 }
+
+#ifdef PLATFORM_3DS
+// task-6.89: single-lookup bound sphere test for non-building entities
+bool CEntity::PortGetIsTouchingPhysical(const CVector &centre, float radius) const
+{
+    PORT_COLL_SCOPE(PORT_UPDATE_COLL_BOUND);
+    CVector vecCentreB;
+    float fRadiusB;
+    PortFetchBoundSphere(vecCentreB, fRadiusB);
+    float sum = radius + fRadiusB;
+    float dx = vecCentreB.x - centre.x;
+    float dy = vecCentreB.y - centre.y;
+    float dz = vecCentreB.z - centre.z;
+    bool bHit = (dx * dx + dy * dy + dz * dz) < (sum * sum);
+#ifdef GTASA_3DS_COLL_CHECK
+    CVector refCentre;
+    GetBoundCentre(refCentre);
+    float refSum = radius + GetBoundRadius();
+    refCentre -= centre;
+    bool refHit = refCentre.MagnitudeSqr() < refSum * refSum;
+    if (bHit != refHit)
+    {
+        float aValues[] = {centre.x, centre.y, centre.z, radius, vecCentreB.x, vecCentreB.y, vecCentreB.z, fRadiusB, -4.0f};
+        PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+    }
+#endif
+    return bHit;
+}
+
+// task-6.89: bound sphere test reporting XY separation for multi-sector walks
+bool CEntity::PortGetIsTouching(const CVector &centre, float radius, bool &bApartXY) const
+{
+    PORT_COLL_SCOPE(PORT_UPDATE_COLL_BOUND);
+    CVector vecCentreB;
+    float fRadiusB;
+    PortFetchBoundSphere(vecCentreB, fRadiusB);
+    float sum = radius + fRadiusB;
+    float r2 = sum * sum;
+    float dx = vecCentreB.x - centre.x;
+    float dy = vecCentreB.y - centre.y;
+    float dxy = dx * dx + dy * dy;
+    if (dxy >= r2)
+    {
+        bApartXY = true;
+#ifdef GTASA_3DS_COLL_CHECK
+        CVector refCentre;
+        GetBoundCentre(refCentre);
+        float refSum = radius + GetBoundRadius();
+        refCentre -= centre;
+        if (refCentre.MagnitudeSqr() < refSum * refSum)
+        {
+            float aValues[] = {centre.x, centre.y, centre.z, radius, vecCentreB.x, vecCentreB.y, vecCentreB.z, fRadiusB, -5.0f};
+            PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+        }
+#endif
+        return false;
+    }
+    bApartXY = false;
+    float dz = vecCentreB.z - centre.z;
+    bool bHit = (dxy + dz * dz) < r2;
+#ifdef GTASA_3DS_COLL_CHECK
+    CVector refCentre;
+    GetBoundCentre(refCentre);
+    float refSum = radius + GetBoundRadius();
+    refCentre -= centre;
+    bool refHit = refCentre.MagnitudeSqr() < refSum * refSum;
+    if (bHit != refHit)
+    {
+        float aValues[] = {centre.x, centre.y, centre.z, radius, vecCentreB.x, vecCentreB.y, vecCentreB.z, fRadiusB, -6.0f};
+        PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+    }
+#endif
+    return bHit;
+}
+#endif
 
 bool CEntity::IsVisible()
 {

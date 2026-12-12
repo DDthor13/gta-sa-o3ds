@@ -2229,7 +2229,9 @@ bool CWorld::PortIsLineOfSightClear(CEntity *&pBlocker, const CVector &vecStart,
                                     bool bCheckDummies, bool bSeeThroughStuff, bool bIgnoreSomeObjectsForCamera)
 {
     PORT_COLL_QUERY();
-    if (pBlocker && PORT_COLL_AB_ON())
+    // task-6.89: superseded
+    // if (pBlocker && PORT_COLL_AB_ON())
+    if (pBlocker)
     {
         pPortLineOnly = pBlocker;
         bPortLineOnlyBlocks = false;

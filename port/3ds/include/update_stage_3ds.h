@@ -266,7 +266,7 @@ enum PortCollTally {
 // task-6.81: A/B builds run the old code on odd frames
 // - task-6.87: the grid test of the triangle cull
 // - task-6.88: the line tests' plane-side test, the last blocker
-// - the grid test always on
+// - task-6.89: walk, bound, model set-up and select; line cuts always on
 #ifdef GTASA_3DS_COLL_AB
 extern bool portCollAbOff;
 #define PORT_COLL_AB_ON() (!portCollAbOff)

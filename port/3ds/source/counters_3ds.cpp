@@ -287,6 +287,14 @@ struct Totals {
     unsigned abCalls[2];
     // task-6.88: world queries, with the collision parts
     unsigned long long abLines[2];
+#ifdef GTASA_3DS_COLL_PARTS
+    // task-6.89: walk, bound, select, model by half
+    unsigned abPartCalls[2][COLL_CALLERS];
+    unsigned abPartTimed[2][COLL_CALLERS];
+    unsigned long long abPartTicks[2][COLL_CALLERS][4];
+    unsigned abPartEntries[2][COLL_CALLERS][4];
+    unsigned abPartVisits[2][COLL_CALLERS][4];
+#endif
 #endif
     // task-6.56: render time and entries per stage
     unsigned long long renderStage[PORT_RENDER_STAGES];
@@ -743,6 +751,17 @@ void Add(Totals &into, const Totals &from)
         into.abUpdate[i] += from.abUpdate[i];
         into.abCalls[i] += from.abCalls[i];
         into.abLines[i] += from.abLines[i];
+#ifdef GTASA_3DS_COLL_PARTS
+        for (int c = 0; c < COLL_CALLERS; c++) {
+            into.abPartCalls[i][c] += from.abPartCalls[i][c];
+            into.abPartTimed[i][c] += from.abPartTimed[i][c];
+            for (int k = 0; k < 4; k++) {
+                into.abPartTicks[i][c][k] += from.abPartTicks[i][c][k];
+                into.abPartEntries[i][c][k] += from.abPartEntries[i][c][k];
+                into.abPartVisits[i][c][k] += from.abPartVisits[i][c][k];
+            }
+        }
+#endif
     }
 #endif
     for (int i = 0; i < PORT_UPDATE_COUNTS; i++)
@@ -1935,7 +1954,7 @@ void WriteAbLog(const Totals &t, const char *label)
         us[i][2] = (unsigned long)(TicksToUs(t.abUpdate[i]) / frames);
         calls[i] = (unsigned long)(t.abCalls[i] * 10 / frames);
     }
-    char detail[256];
+    char detail[360];
     int used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
     snprintf(detail + used, sizeof(detail) - used,
              "n=%u/%u coll=%lu/%lu vis=%lu/%lu update=%lu/%lu calls=%lu.%lu/%lu.%lu", t.abFrames[0], t.abFrames[1],
@@ -1943,10 +1962,38 @@ void WriteAbLog(const Totals &t, const char *label)
              calls[1] % 10);
 #ifdef GTASA_3DS_COLL_PARTS
     // task-6.88: and the world queries
+    // task-6.89: and walk, bound, select, model by half
+    unsigned long long partUs[2][4] = {{0}};
+    unsigned long long sw = CollSwitchTicks(t);
+    for (int h = 0; h < 2; h++) {
+        unsigned frames = t.abFrames[h] ? t.abFrames[h] : 1;
+        unsigned long long partTicks[4] = {0};
+        for (int c = 0; c < COLL_CALLERS; c++) {
+            unsigned cCalls = t.abPartCalls[h][c];
+            unsigned cTimed = t.abPartTimed[h][c];
+            unsigned long long raw[4];
+            for (int k = 0; k < 4; k++) {
+                unsigned long long costs = (unsigned long long)t.abPartEntries[h][c][k] * sw;
+                raw[k] = t.abPartTicks[h][c][k] > costs ? t.abPartTicks[h][c][k] - costs : 0;
+            }
+            unsigned long long boundTimed = raw[1];
+            unsigned long long boundAll = Scale(boundTimed, t.abPartVisits[h][c][1], t.abPartEntries[h][c][1]);
+            raw[1] = boundAll;
+            raw[0] = raw[0] > boundAll - boundTimed ? raw[0] - (boundAll - boundTimed) : 0;
+            for (int k = 0; k < 4; k++)
+                partTicks[k] += Scale(raw[k], cCalls, cTimed);
+        }
+        for (int k = 0; k < 4; k++)
+            partUs[h][k] = TicksToUs(partTicks[k]) / frames;
+    }
     used = (int)strlen(detail);
-    snprintf(detail + used, sizeof(detail) - used, " lines=%lu/%lu",
+    snprintf(detail + used, sizeof(detail) - used,
+             " lines=%lu/%lu walk=%lu/%lu bound=%lu/%lu select=%lu/%lu model=%lu/%lu",
              (unsigned long)(TicksToUs(t.abLines[0]) / (t.abFrames[0] ? t.abFrames[0] : 1)),
-             (unsigned long)(TicksToUs(t.abLines[1]) / (t.abFrames[1] ? t.abFrames[1] : 1)));
+             (unsigned long)(TicksToUs(t.abLines[1]) / (t.abFrames[1] ? t.abFrames[1] : 1)),
+             (unsigned long)partUs[0][0], (unsigned long)partUs[1][0], (unsigned long)partUs[0][1],
+             (unsigned long)partUs[1][1], (unsigned long)partUs[0][2], (unsigned long)partUs[1][2],
+             (unsigned long)partUs[0][3], (unsigned long)partUs[1][3]);
 #endif
     PortDiagReport(label ? "counters coll ab snap" : "counters coll ab", detail);
 }
@@ -3230,6 +3277,23 @@ void PortCountersFrameEnd()
     t.abCalls[ab] = t.updateCounts[PORT_UPDATE_COUNT_COLLISION_FIRST];
 #ifdef GTASA_3DS_COLL_PARTS
     t.abLines[ab] = PortCollLinesFrameTake();
+    // task-6.89: walk, bound, select, model by half
+    static const int AB_PARTS[4] = {
+        PORT_UPDATE_COLL_WALK - PORT_UPDATE_COLL_PARTS,
+        PORT_UPDATE_COLL_BOUND - PORT_UPDATE_COLL_PARTS,
+        PORT_UPDATE_COLL_SELECT - PORT_UPDATE_COLL_PARTS,
+        PORT_UPDATE_COLL_MODEL - PORT_UPDATE_COLL_PARTS,
+    };
+    for (int c = 0; c < COLL_CALLERS; c++) {
+        t.abPartCalls[ab][c] = t.collCalls[c];
+        t.abPartTimed[ab][c] = t.collTimed[c];
+        for (int k = 0; k < 4; k++) {
+            int p = AB_PARTS[k];
+            t.abPartTicks[ab][c][k] = t.collPartTicks[c][p];
+            t.abPartEntries[ab][c][k] = t.collPartEntries[c][p];
+            t.abPartVisits[ab][c][k] = t.collPartVisits[c][p];
+        }
+    }
 #endif
 #endif
     // task-6.35: pairs need the whole frame

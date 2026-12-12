@@ -61,6 +61,10 @@ enum
 #define AREA_CODE_ALL 13  // Android's (Entity.h): visible in every area
 #define LOD_CHILD_CANNOT_RENDER -128  // Android's (Entity.h): numLodChildrenRendered
 
+#ifdef PLATFORM_3DS
+struct PortBuildingBound;
+#endif
+
 // 0x38 bytes, the dummy pool's stride (CPools::ms_pDummyPool): the offsets are CEntity::CEntity's
 class CEntity : public CPlaceable
 {
@@ -210,6 +214,11 @@ public:
     void PortGetBoundSphere(CVector &centre, float &radius) const;
     static void PortDecisionBegin();
     static void PortDecisionEnd();
+    // task-6.89: bound sphere helpers for collision walks
+    void PortFetchBoundSphere(CVector &centre, float &radius) const;
+    void PortFillBuildingBound(PortBuildingBound &slot) const;
+    bool PortGetIsTouchingPhysical(const CVector &centre, float radius) const;
+    bool PortGetIsTouching(const CVector &centre, float radius, bool &bApartXY) const;
 #endif
     float GetBoundRadius() const;  // defined after the class, as the DWARF has it (:512)
     virtual CRect GetBoundRect() const;  // vtable 9
@@ -301,3 +310,23 @@ inline float CEntity::GetBoundRadius() const
 // plant manager reads too
 bool IsEntityPointerValid(CEntity *pEntity);
 extern float WindTabel[16];  // #4452: the wind's 16 steps, as Android has them
+
+#ifdef PLATFORM_3DS
+// task-6.89: persistent direct-mapped building bound-sphere cache
+static const unsigned PORT_BUILDING_BOUND_CACHE_SIZE = 512;
+struct PortBuildingBound
+{
+    const CEntity *entity;
+    uint32 modelIndex;
+    float cx;
+    float cy;
+    float cz;
+    float r;
+    uint32 pad[2];
+};
+extern PortBuildingBound gPortBuildingBoundCache[PORT_BUILDING_BOUND_CACHE_SIZE];
+static inline unsigned PortBuildingBoundIndex(const CEntity *pEntity)
+{
+    return (unsigned)((((unsigned long)pEntity >> 3) * 2654435761u) >> 23) & (PORT_BUILDING_BOUND_CACHE_SIZE - 1);
+}
+#endif

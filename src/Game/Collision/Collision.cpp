@@ -1779,7 +1779,9 @@ static inline bool LineMeetsPlane(const CColLine &line, const CColTrianglePlane 
 static inline bool LineSkipsTriangle(const CColLine &line, const CollisionVector *aVectors,
                                      const CColTriangle &triangle, const CColTrianglePlane &plane)
 {
-    if (!PORT_COLL_AB_ON() || LineMeetsPlane(line, plane))
+    // task-6.89: superseded
+    // if (!PORT_COLL_AB_ON() || LineMeetsPlane(line, plane))
+    if (LineMeetsPlane(line, plane))
         return false;
     PORT_COLL_TALLY(PORT_COLL_TALLY_LINE_SKIPS);
 #ifdef GTASA_3DS_COLL_CHECK
@@ -2370,6 +2372,46 @@ bool CCollision::IsStoredPolyStillValidVerticalLine(const CVector &vecStart, flo
 // give P 3359 (3 mod 4) but leave X on 3 mod 4 with T 3832, so the disk loops' [base + index] stay (4 bytes); two
 // of them open an early pool (X +32). So no backed bracket gives these conditions; both tags stay.
 
+#ifdef PLATFORM_3DS
+// task-6.89: inline Invert(invSrc) * mulSrc
+static inline void PortComposeInvMul(const CMatrix &invSrc, const CMatrix &mulSrc, CMatrix &out)
+{
+    float r00 = invSrc.xx, r01 = invSrc.yx, r02 = invSrc.zx;
+    float r10 = invSrc.xy, r11 = invSrc.yy, r12 = invSrc.zy;
+    float r20 = invSrc.xz, r21 = invSrc.yz, r22 = invSrc.zz;
+    float itx = -(r00 * invSrc.tx + r01 * invSrc.ty + r02 * invSrc.tz);
+    float ity = -(r10 * invSrc.tx + r11 * invSrc.ty + r12 * invSrc.tz);
+    float itz = -(r20 * invSrc.tx + r21 * invSrc.ty + r22 * invSrc.tz);
+    out.xx = r00 * mulSrc.xx + r01 * mulSrc.yx + r02 * mulSrc.zx;
+    out.yx = r10 * mulSrc.xx + r11 * mulSrc.yx + r12 * mulSrc.zx;
+    out.zx = r20 * mulSrc.xx + r21 * mulSrc.yx + r22 * mulSrc.zx;
+    out.xy = r00 * mulSrc.xy + r01 * mulSrc.yy + r02 * mulSrc.zy;
+    out.yy = r10 * mulSrc.xy + r11 * mulSrc.yy + r12 * mulSrc.zy;
+    out.zy = r20 * mulSrc.xy + r21 * mulSrc.yy + r22 * mulSrc.zy;
+    out.xz = r00 * mulSrc.xz + r01 * mulSrc.yz + r02 * mulSrc.zz;
+    out.yz = r10 * mulSrc.xz + r11 * mulSrc.yz + r12 * mulSrc.zz;
+    out.zz = r20 * mulSrc.xz + r21 * mulSrc.yz + r22 * mulSrc.zz;
+    out.tx = r00 * mulSrc.tx + r01 * mulSrc.ty + r02 * mulSrc.tz + itx;
+    out.ty = r10 * mulSrc.tx + r11 * mulSrc.ty + r12 * mulSrc.tz + ity;
+    out.tz = r20 * mulSrc.tx + r21 * mulSrc.ty + r22 * mulSrc.tz + itz;
+}
+
+// task-6.89: inline sphere-vs-box bound test
+static inline bool PortTestSphereBox(const CSphere &sphere, const CBox &box)
+{
+    if ((sphere.m_vecCentre.x + sphere.m_fRadius) < box.m_vecMin.x ||
+        (sphere.m_vecCentre.x - sphere.m_fRadius) > box.m_vecMax.x)
+        return false;
+    if ((sphere.m_fRadius + sphere.m_vecCentre.y) < box.m_vecMin.y ||
+        (sphere.m_vecCentre.y - sphere.m_fRadius) > box.m_vecMax.y)
+        return false;
+    if ((sphere.m_fRadius + sphere.m_vecCentre.z) < box.m_vecMin.z ||
+        (sphere.m_vecCentre.z - sphere.m_fRadius) > box.m_vecMax.z)
+        return false;
+    return true;
+}
+#endif
+
 int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, const CMatrix &matB, CColModel &colModelB,
                                    CColPoint *aColPoints, CColPoint *aLineColPoints, float *aLineRatios,
                                    bool bReturnAllCollisions)
@@ -2402,56 +2444,202 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
     if (pColDataA == NULL || pColDataB == NULL)
         return 0;
 
-    matAB = Invert(matB, matAB);
-    matAB *= matA;
-
     CColSphere sphereBoundA;
-    sphereBoundA.m_fRadius = colModelA.GetBoundSphere().m_fRadius;
-    sphereBoundA.m_vecCentre = matAB * colModelA.GetBoundSphere().m_vecCentre;
+#ifdef PLATFORM_3DS
+    bool bFast = PORT_COLL_AB_ON();
+    bool bHaveMatBA = false;
+    const CBox &boxB = colModelB.GetBoundBox();
+    if (bFast)
+    {
+        // task-6.89: bound pre-test before 3x3 matrix product
+        const CSphere &boundA = colModelA.GetBoundSphere();
+        float rPad = boundA.m_fRadius + 5e-3f;
+        bool bZeroBoundA = (boundA.m_vecCentre.x == 0.0f && boundA.m_vecCentre.y == 0.0f && boundA.m_vecCentre.z == 0.0f);
+        float wx, wy, wz;
+        if (bZeroBoundA)
+        {
+            wx = matA.tx - matB.tx;
+            wy = matA.ty - matB.ty;
+            wz = matA.tz - matB.tz;
+        }
+        else
+        {
+            wx = matA.xx * boundA.m_vecCentre.x + matA.xy * boundA.m_vecCentre.y + matA.xz * boundA.m_vecCentre.z +
+                 matA.tx - matB.tx;
+            wy = matA.yx * boundA.m_vecCentre.x + matA.yy * boundA.m_vecCentre.y + matA.yz * boundA.m_vecCentre.z +
+                 matA.ty - matB.ty;
+            wz = matA.zx * boundA.m_vecCentre.x + matA.zy * boundA.m_vecCentre.y + matA.zz * boundA.m_vecCentre.z +
+                 matA.tz - matB.tz;
+        }
+        float bx = matB.xx * wx + matB.yx * wy + matB.zx * wz;
+        bool bPreMiss = (bx + rPad < boxB.m_vecMin.x || bx - rPad > boxB.m_vecMax.x);
+        if (!bPreMiss)
+        {
+            float by = matB.xy * wx + matB.yy * wy + matB.zy * wz;
+            bPreMiss = (by + rPad < boxB.m_vecMin.y || by - rPad > boxB.m_vecMax.y);
+            if (!bPreMiss)
+            {
+                float bz = matB.xz * wx + matB.yz * wy + matB.zz * wz;
+                bPreMiss = (bz + rPad < boxB.m_vecMin.z || bz - rPad > boxB.m_vecMax.z);
+            }
+        }
+        if (bPreMiss)
+        {
+#ifdef GTASA_3DS_COLL_CHECK
+            CMatrix refAB;
+            Invert(matB, refAB);
+            refAB *= matA;
+            CColSphere refSphere;
+            refSphere.m_fRadius = boundA.m_fRadius;
+            refSphere.m_vecCentre = refAB * boundA.m_vecCentre;
+            if (TestSphereBox(refSphere, boxB))
+            {
+                float aValues[] = {refSphere.m_vecCentre.x, refSphere.m_vecCentre.y, refSphere.m_vecCentre.z,
+                                   refSphere.m_fRadius,     boxB.m_vecMin.x,         boxB.m_vecMax.x, -10.0f};
+                PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+            }
+#endif
+            return 0;
+        }
+        PortComposeInvMul(matB, matA, matAB);
+        sphereBoundA.m_fRadius = boundA.m_fRadius;
+        if (bZeroBoundA)
+        {
+            sphereBoundA.m_vecCentre.x = matAB.tx;
+            sphereBoundA.m_vecCentre.y = matAB.ty;
+            sphereBoundA.m_vecCentre.z = matAB.tz;
+        }
+        else
+        {
+            sphereBoundA.m_vecCentre.x =
+                matAB.xx * boundA.m_vecCentre.x + matAB.xy * boundA.m_vecCentre.y + matAB.xz * boundA.m_vecCentre.z + matAB.tx;
+            sphereBoundA.m_vecCentre.y =
+                matAB.yx * boundA.m_vecCentre.x + matAB.yy * boundA.m_vecCentre.y + matAB.yz * boundA.m_vecCentre.z + matAB.ty;
+            sphereBoundA.m_vecCentre.z =
+                matAB.zx * boundA.m_vecCentre.x + matAB.zy * boundA.m_vecCentre.y + matAB.zz * boundA.m_vecCentre.z + matAB.tz;
+        }
+        if (!PortTestSphereBox(sphereBoundA, boxB))
+            return 0;
+    }
+    else
+#endif
+    {
+        matAB = Invert(matB, matAB);
+        matAB *= matA;
 
-    if (!TestSphereBox(sphereBoundA, colModelB.GetBoundBox()))
-        return 0;
+        sphereBoundA.m_fRadius = colModelA.GetBoundSphere().m_fRadius;
+        sphereBoundA.m_vecCentre = matAB * colModelA.GetBoundSphere().m_vecCentre;
+
+        if (!TestSphereBox(sphereBoundA, colModelB.GetBoundBox()))
+            return 0;
+    }
     PORT_COLL_TALLY(PORT_COLL_TALLY_MODELS_NEAR);
     PORT_COLL_BEGIN(select, PORT_UPDATE_COLL_SELECT);
 
-    matBA = Invert(matA, matBA);
-    matBA *= matB;
-
-    PORT_COLL_TESTS(PORT_COLL_TEST_TRANSFORM, pColDataA->m_nNoOfSpheres + pColDataB->m_nNoOfSpheres);
-    for (i = 0; i < pColDataA->m_nNoOfSpheres; i++)
-    {
-        aSpheresA[i].m_fRadius = pColDataA->m_pSphereArray[i].m_fRadius;
-        aSpheresA[i].m_vecCentre = matAB * pColDataA->m_pSphereArray[i].m_vecCentre;
-        aSpheresA[i].m_data = pColDataA->m_pSphereArray[i].m_data;
-    }
-
     int32 nNoOfSphereIndicesA = 0;
-    for (i = 0; i < pColDataA->m_nNoOfSpheres; i++)
-    {
-        if (TestSphereBox(aSpheresA[i], colModelB.GetBoundBox()))
-        {
-            aSphereIndicesA[nNoOfSphereIndicesA] = i;
-            nNoOfSphereIndicesA++;
-        }
-    }
-
-    for (i = 0; i < pColDataB->m_nNoOfSpheres; i++)
-    {
-        aSpheresB[i].m_fRadius = pColDataB->m_pSphereArray[i].m_fRadius;
-        aSpheresB[i].m_vecCentre = matBA * pColDataB->m_pSphereArray[i].m_vecCentre;
-        aSpheresB[i].m_data = pColDataB->m_pSphereArray[i].m_data;
-    }
-
     int32 nNoOfSphereIndicesB = 0;
-    for (i = 0; i < pColDataB->m_nNoOfSpheres; i++)
+#ifdef PLATFORM_3DS
+    if (bFast)
     {
-        if (TestSphereBox(aSpheresB[i], colModelA.GetBoundBox()))
+        // task-6.89: fuse sphere transform with axis box cull
+        PORT_COLL_TESTS(PORT_COLL_TEST_TRANSFORM, pColDataA->m_nNoOfSpheres + pColDataB->m_nNoOfSpheres);
+        for (i = 0; i < pColDataA->m_nNoOfSpheres; i++)
         {
-            aSphereIndicesB[nNoOfSphereIndicesB] = i;
-            nNoOfSphereIndicesB++;
+            const CColSphere &src = pColDataA->m_pSphereArray[i];
+            float r = src.m_fRadius;
+            float sx = src.m_vecCentre.x, sy = src.m_vecCentre.y, sz = src.m_vecCentre.z;
+            float cx = matAB.xx * sx + matAB.xy * sy + matAB.xz * sz + matAB.tx;
+            if ((cx + r) < boxB.m_vecMin.x || (cx - r) > boxB.m_vecMax.x)
+                continue;
+            float cy = matAB.yx * sx + matAB.yy * sy + matAB.yz * sz + matAB.ty;
+            if ((r + cy) < boxB.m_vecMin.y || (cy - r) > boxB.m_vecMax.y)
+                continue;
+            float cz = matAB.zx * sx + matAB.zy * sy + matAB.zz * sz + matAB.tz;
+            if ((r + cz) < boxB.m_vecMin.z || (cz - r) > boxB.m_vecMax.z)
+                continue;
+            aSpheresA[i].m_fRadius = r;
+            aSpheresA[i].m_vecCentre.x = cx;
+            aSpheresA[i].m_vecCentre.y = cy;
+            aSpheresA[i].m_vecCentre.z = cz;
+            aSpheresA[i].m_data = src.m_data;
+            aSphereIndicesA[nNoOfSphereIndicesA++] = i;
+        }
+        // task-6.89: compute matBA only when B has spheres or disks
+        if (pColDataB->m_nNoOfSpheres > 0 || (pColDataB->m_useDisksNotLines && pColDataB->m_nNoOfDisks))
+        {
+            PortComposeInvMul(matA, matB, matBA);
+            bHaveMatBA = true;
+            const CBox &boxA = colModelA.GetBoundBox();
+            for (i = 0; i < pColDataB->m_nNoOfSpheres; i++)
+            {
+                const CColSphere &src = pColDataB->m_pSphereArray[i];
+                float r = src.m_fRadius;
+                float sx = src.m_vecCentre.x, sy = src.m_vecCentre.y, sz = src.m_vecCentre.z;
+                float cx = matBA.xx * sx + matBA.xy * sy + matBA.xz * sz + matBA.tx;
+                if ((cx + r) < boxA.m_vecMin.x || (cx - r) > boxA.m_vecMax.x)
+                    continue;
+                float cy = matBA.yx * sx + matBA.yy * sy + matBA.yz * sz + matBA.ty;
+                if ((r + cy) < boxA.m_vecMin.y || (cy - r) > boxA.m_vecMax.y)
+                    continue;
+                float cz = matBA.zx * sx + matBA.zy * sy + matBA.zz * sz + matBA.tz;
+                if ((r + cz) < boxA.m_vecMin.z || (cz - r) > boxA.m_vecMax.z)
+                    continue;
+                aSpheresB[i].m_fRadius = r;
+                aSpheresB[i].m_vecCentre.x = cx;
+                aSpheresB[i].m_vecCentre.y = cy;
+                aSpheresB[i].m_vecCentre.z = cz;
+                aSpheresB[i].m_data = src.m_data;
+                aSphereIndicesB[nNoOfSphereIndicesB++] = i;
+            }
+        }
+    }
+    else
+#endif
+    {
+        matBA = Invert(matA, matBA);
+        matBA *= matB;
+
+        PORT_COLL_TESTS(PORT_COLL_TEST_TRANSFORM, pColDataA->m_nNoOfSpheres + pColDataB->m_nNoOfSpheres);
+        for (i = 0; i < pColDataA->m_nNoOfSpheres; i++)
+        {
+            aSpheresA[i].m_fRadius = pColDataA->m_pSphereArray[i].m_fRadius;
+            aSpheresA[i].m_vecCentre = matAB * pColDataA->m_pSphereArray[i].m_vecCentre;
+            aSpheresA[i].m_data = pColDataA->m_pSphereArray[i].m_data;
+        }
+
+        for (i = 0; i < pColDataA->m_nNoOfSpheres; i++)
+        {
+            if (TestSphereBox(aSpheresA[i], colModelB.GetBoundBox()))
+            {
+                aSphereIndicesA[nNoOfSphereIndicesA] = i;
+                nNoOfSphereIndicesA++;
+            }
+        }
+
+        for (i = 0; i < pColDataB->m_nNoOfSpheres; i++)
+        {
+            aSpheresB[i].m_fRadius = pColDataB->m_pSphereArray[i].m_fRadius;
+            aSpheresB[i].m_vecCentre = matBA * pColDataB->m_pSphereArray[i].m_vecCentre;
+            aSpheresB[i].m_data = pColDataB->m_pSphereArray[i].m_data;
+        }
+
+        for (i = 0; i < pColDataB->m_nNoOfSpheres; i++)
+        {
+            if (TestSphereBox(aSpheresB[i], colModelA.GetBoundBox()))
+            {
+                aSphereIndicesB[nNoOfSphereIndicesB] = i;
+                nNoOfSphereIndicesB++;
+            }
         }
     }
 
+#ifdef PLATFORM_3DS
+    bool bNeedBPrims =
+        !bFast || nNoOfSphereIndicesA > 0 ||
+        (pColDataA->m_useDisksNotLines ? (pColDataA->m_nNoOfDisks != 0) : (pColDataA->m_nNoOfLines != 0));
+    if (bFast && !bNeedBPrims && nNoOfSphereIndicesB == 0)
+        return 0;
+#endif
     if (nNoOfSphereIndicesA == 0 && pColDataA->m_nNoOfLines == 0 && nNoOfSphereIndicesB == 0)
         return 0;
 
@@ -2482,77 +2670,97 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
     }
 
     int32 nNoOfBoxIndicesB = 0;
-    for (i = 0; i < pColDataB->m_nNoOfBoxes; i++)
-    {
-        if (TestSphereBox(sphereBoundA, pColDataB->m_pBoxArray[i]))
-        {
-            aBoxIndicesB[nNoOfBoxIndicesB] = i;
-            nNoOfBoxIndicesB++;
-
-            if (nNoOfBoxIndicesB >= MAX_COLMODEL_TEST_BOXES)
-                break;
-        }
-    }
-
-    CalculateTrianglePlanes(pColDataB);
-    CColTrianglePlane *pPlanesB = pColDataB->m_pTrianglePlaneArray;
-
+    CColTrianglePlane *pPlanesB = NULL;
     int32 nNoOfTriangleIndicesB = 0;
-    PORT_COLL_BEGIN_IF(cull, PORT_UPDATE_COLL_CULL, pColDataB->m_nNoOfTriangles);
-    if (pColDataB->m_nNoOfTriangles)
-    {
 #ifdef PLATFORM_3DS
-        // task-6.87: A's bound on B's vertex grid
-        SphereGridBounds gridA;
-        gridA.Set(sphereBoundA);
-        pPortGrid = &gridA;
+    if (bNeedBPrims)
 #endif
-        if (pColDataB->m_useColModelSections)
+    {
+        for (i = 0; i < pColDataB->m_nNoOfBoxes; i++)
         {
-            PORT_COLL_TESTS(PORT_COLL_TEST_SECTION, pColDataB->GetNoOfColModelSections());
-            for (i = 0; i < pColDataB->GetNoOfColModelSections(); i++)
+#ifdef PLATFORM_3DS
+            if (bFast ? PortTestSphereBox(sphereBoundA, pColDataB->m_pBoxArray[i])
+                      : TestSphereBox(sphereBoundA, pColDataB->m_pBoxArray[i]))
+#else
+            if (TestSphereBox(sphereBoundA, pColDataB->m_pBoxArray[i]))
+#endif
             {
-                const CColModelSection &section = pColDataB->GetColModelSection(i);
-                if (TestSphereBox(sphereBoundA, section.bb))
-                {
-                    PORT_COLL_TESTS(PORT_COLL_TEST_SELECT, section.endIndex - section.startIndex + 1);
-                    for (j = section.startIndex; j <= section.endIndex; j++)
-                    {
-                        if (TestSphereTriangle(sphereBoundA, pColDataB->m_pTriCompressedVectorArray,
-                                               pColDataB->m_pTriangleArray[j], pColDataB->m_pTrianglePlaneArray[j]))
-                        {
-                            aTriangleIndicesB[nNoOfTriangleIndicesB] = j;
-                            nNoOfTriangleIndicesB++;
+                aBoxIndicesB[nNoOfBoxIndicesB] = i;
+                nNoOfBoxIndicesB++;
 
-                            if (nNoOfTriangleIndicesB >= MAX_COLMODEL_TEST_TRIANGLES - 1)
-                                break;
+                if (nNoOfBoxIndicesB >= MAX_COLMODEL_TEST_BOXES)
+                    break;
+            }
+        }
+
+#ifdef PLATFORM_3DS
+        if (!bFast || pColDataB->m_nNoOfTriangles)
+#endif
+        {
+            CalculateTrianglePlanes(pColDataB);
+            pPlanesB = pColDataB->m_pTrianglePlaneArray;
+        }
+
+        PORT_COLL_BEGIN_IF(cull, PORT_UPDATE_COLL_CULL, pColDataB->m_nNoOfTriangles);
+        if (pColDataB->m_nNoOfTriangles)
+        {
+#ifdef PLATFORM_3DS
+            // task-6.87: A's bound on B's vertex grid
+            SphereGridBounds gridA;
+            gridA.Set(sphereBoundA);
+            pPortGrid = &gridA;
+#endif
+            if (pColDataB->m_useColModelSections)
+            {
+                PORT_COLL_TESTS(PORT_COLL_TEST_SECTION, pColDataB->GetNoOfColModelSections());
+                for (i = 0; i < pColDataB->GetNoOfColModelSections(); i++)
+                {
+                    const CColModelSection &section = pColDataB->GetColModelSection(i);
+#ifdef PLATFORM_3DS
+                    if (bFast ? PortTestSphereBox(sphereBoundA, section.bb) : TestSphereBox(sphereBoundA, section.bb))
+#else
+                    if (TestSphereBox(sphereBoundA, section.bb))
+#endif
+                    {
+                        PORT_COLL_TESTS(PORT_COLL_TEST_SELECT, section.endIndex - section.startIndex + 1);
+                        for (j = section.startIndex; j <= section.endIndex; j++)
+                        {
+                            if (TestSphereTriangle(sphereBoundA, pColDataB->m_pTriCompressedVectorArray,
+                                                   pColDataB->m_pTriangleArray[j], pColDataB->m_pTrianglePlaneArray[j]))
+                            {
+                                aTriangleIndicesB[nNoOfTriangleIndicesB] = j;
+                                nNoOfTriangleIndicesB++;
+
+                                if (nNoOfTriangleIndicesB >= MAX_COLMODEL_TEST_TRIANGLES - 1)
+                                    break;
+                            }
                         }
                     }
                 }
             }
-        }
-        else
-        {
-            PORT_COLL_TESTS(PORT_COLL_TEST_SELECT, pColDataB->m_nNoOfTriangles);
-            for (i = 0; i < pColDataB->m_nNoOfTriangles; i++)
+            else
             {
-                if (TestSphereTriangle(sphereBoundA, pColDataB->m_pTriCompressedVectorArray,
-                                       pColDataB->m_pTriangleArray[i], pColDataB->m_pTrianglePlaneArray[i]))
+                PORT_COLL_TESTS(PORT_COLL_TEST_SELECT, pColDataB->m_nNoOfTriangles);
+                for (i = 0; i < pColDataB->m_nNoOfTriangles; i++)
                 {
-                    aTriangleIndicesB[nNoOfTriangleIndicesB] = i;
-                    nNoOfTriangleIndicesB++;
+                    if (TestSphereTriangle(sphereBoundA, pColDataB->m_pTriCompressedVectorArray,
+                                           pColDataB->m_pTriangleArray[i], pColDataB->m_pTrianglePlaneArray[i]))
+                    {
+                        aTriangleIndicesB[nNoOfTriangleIndicesB] = i;
+                        nNoOfTriangleIndicesB++;
 
-                    if (nNoOfTriangleIndicesB >= MAX_COLMODEL_TEST_TRIANGLES - 1)
-                        break;
+                        if (nNoOfTriangleIndicesB >= MAX_COLMODEL_TEST_TRIANGLES - 1)
+                            break;
+                    }
                 }
             }
         }
-    }
 
 #ifdef PLATFORM_3DS
-    pPortGrid = NULL;
+        pPortGrid = NULL;
 #endif
-    PORT_COLL_END(cull);
+        PORT_COLL_END(cull);
+    }
     PORT_COLL_END(select);
     if (nNoOfSphereIndicesB == 0 && nNoOfBoxIndicesB == 0 && nNoOfTriangleIndicesB == 0)
         return 0;
@@ -2645,6 +2853,13 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
 
     if (pColDataA->m_useDisksNotLines)
     {
+#ifdef PLATFORM_3DS
+        if (bFast && !bHaveMatBA && pColDataA->m_nNoOfDisks)
+        {
+            PortComposeInvMul(matA, matB, matBA);
+            bHaveMatBA = true;
+        }
+#endif
         // task-6.81: disks are wheels, timed as lines
         PORT_COLL_BEGIN(disks, PORT_UPDATE_COLL_LINE);
         CVector vecTemp;
@@ -2896,7 +3111,12 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
 
         for (i = 0; i < pColDataA->m_nNoOfBoxes; i++)
         {
+#ifdef PLATFORM_3DS
+            if (bFast ? PortTestSphereBox(sphereBoundB, pColDataA->m_pBoxArray[i])
+                      : TestSphereBox(sphereBoundB, pColDataA->m_pBoxArray[i]))
+#else
             if (TestSphereBox(sphereBoundB, pColDataA->m_pBoxArray[i]))
+#endif
             {
                 aBoxIndicesA[nNoOfBoxIndicesA] = i;
                 nNoOfBoxIndicesA++;

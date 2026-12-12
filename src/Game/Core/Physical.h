@@ -232,6 +232,10 @@ public:
     bool ApplyFriction(float fAdhesiveLimit, CColPoint &colPoint);
     bool ApplyFriction(CPhysical *pPhysical, float fAdhesiveLimit, CColPoint &colPoint);
     bool ProcessCollisionSectorList(Int32 x, Int32 y);
+#ifdef PLATFORM_3DS
+    // task-6.89: sector walk reusing caller's bound sphere
+    bool PortProcessCollisionSectorList(Int32 x, Int32 y, const CVector &centre, float radius, bool bMultiSector);
+#endif
     bool ProcessShiftSectorList(Int32 x, Int32 y);
     bool ProcessCollisionSectorList_SimpleCar(CRepeatSector *pSectorList);
 };
