@@ -33,6 +33,11 @@ set_property(TARGET view_aspect_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(view_aspect_3ds_test PRIVATE ../include)
 add_test(NAME view_aspect_3ds COMMAND view_aspect_3ds_test)
 
+# task-6.5: production S3TC colour table rules
+add_executable(dxt_3ds_test dxt_3ds.cpp)
+set_property(TARGET dxt_3ds_test PROPERTY CXX_STANDARD 98)
+add_test(NAME dxt_3ds COMMAND dxt_3ds_test)
+
 add_executable(fx_fill_3ds_test fx_fill_3ds.cpp ../source/fx_fill_3ds.cpp)
 set_property(TARGET fx_fill_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(fx_fill_3ds_test PRIVATE ../include)

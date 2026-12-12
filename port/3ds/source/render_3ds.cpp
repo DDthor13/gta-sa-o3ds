@@ -23,6 +23,7 @@
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "draw_passes_3ds.h"
+#include "dxt_3ds.h"
 #include "far_records_3ds.h"
 #include "fx_fill_3ds.h"
 #include "gamma_3ds.h"
@@ -2067,27 +2068,29 @@ void Expand565(RwUInt16 pixel, RwUInt8 *rgba)
     rgba[3] = 255;
 }
 
-void DecodeColorBlock(const RwUInt8 *block, RwUInt8 rgba[16][4], bool alpha)
+void DecodeColorBlock(const RwUInt8 *block, RwUInt8 rgba[16][4], bool fourColor, bool punchThrough)
 {
     RwUInt8 colors[4][4];
     RwUInt16 first = Read16(block);
     RwUInt16 second = Read16(block + 2);
     Expand565(first, colors[0]);
     Expand565(second, colors[1]);
-    if (first > second || !alpha) {
-        for (int channel = 0; channel < 3; channel++) {
-            colors[2][channel] = (RwUInt8)((2 * colors[0][channel] + colors[1][channel] + 1) / 3);
-            colors[3][channel] = (RwUInt8)((colors[0][channel] + 2 * colors[1][channel] + 1) / 3);
-        }
-        colors[2][3] = colors[3][3] = 255;
-    } else {
-        for (int channel = 0; channel < 3; channel++) {
-            colors[2][channel] = (RwUInt8)((colors[0][channel] + colors[1][channel] + 1) / 2);
-            colors[3][channel] = 0;
-        }
-        colors[2][3] = 255;
-        colors[3][3] = 0;
-    }
+    // task-6.5: superseded, rounded opaque DXT1 selection
+    // if (first > second || !alpha) {
+    //     for (int channel = 0; channel < 3; channel++) {
+    //         colors[2][channel] = (RwUInt8)((2 * colors[0][channel] + colors[1][channel] + 1) / 3);
+    //         colors[3][channel] = (RwUInt8)((colors[0][channel] + 2 * colors[1][channel] + 1) / 3);
+    //     }
+    //     colors[2][3] = colors[3][3] = 255;
+    // } else {
+    //     for (int channel = 0; channel < 3; channel++) {
+    //         colors[2][channel] = (RwUInt8)((colors[0][channel] + colors[1][channel] + 1) / 2);
+    //         colors[3][channel] = 0;
+    //     }
+    //     colors[2][3] = 255;
+    //     colors[3][3] = 0;
+    // }
+    PortDxtInterpolate(first, second, fourColor, punchThrough, colors);
     RwUInt32 indices = Read32(block + 4);
     for (int pixel = 0; pixel < 16; pixel++) {
         int index = (indices >> (pixel * 2)) & 3;
@@ -2137,9 +2140,9 @@ void UploadDXT(RenderContext &c, RasterData *data, RwUInt32 level, const RwUInt8
             const RwUInt8 *block = source + (by * ((width + 3) / 4) + bx) * blockSize;
             RwUInt8 rgba[16][4];
             if (format == D3DFMT_DXT1) {
-                DecodeColorBlock(block, rgba, data->alpha);
+                DecodeColorBlock(block, rgba, false, data->alpha);
             } else {
-                DecodeColorBlock(block + 8, rgba, false);
+                DecodeColorBlock(block + 8, rgba, true, false);
                 DecodeAlphaBlock(block, format, rgba);
             }
             for (RwUInt32 py = 0; py < 4; py++) {
