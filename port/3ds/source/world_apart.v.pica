@@ -22,9 +22,15 @@
 .fvec modelview[4]
 ; Object to world rotation, for normals
 .fvec normalMatrix[3]
+; task-6.19: object-to-camera inverse transpose
+.fvec cameraNormalMatrix[3]
 ; World direction toward each light
 .fvec lightDirection[8]
 .fvec lightColor[8]
+; task-6.19: camera position/inverse radius, direction/cone, colour/cone
+.fvec localPosition[3]
+.fvec localDirection[3]
+.fvec localColor[3]
 ; Summed ambient lights
 .fvec ambient
 ; x surface ambient, y surface diffuse
@@ -46,11 +52,13 @@
 
 ; Directional light loop: count - 1, 0, 1
 .ivec lightLoop
+.ivec localLoop
 
 .bool lit
 .bool dayNight
 .bool fog
 .bool directionals
+.bool locals
 ; Colour debug: drop prelit, keep lighting
 .bool lightOnly
 ; task-6.24: texcoord2 from the env transform
@@ -133,6 +141,41 @@
 				max r8.x, wzero, r8.x
 				mov r9, lightColor[aL]
 				mad r5.xyz, r9.xyz, r8.xxx, r5.xyz
+			.end
+		.end
+		ifu locals
+			; Camera normal, inverse-transpose rows
+			mul r7, normalScale, innormal
+			dp3 r4.x, cameraNormalMatrix[0], r7
+			dp3 r4.y, cameraNormalMatrix[1], r7
+			dp3 r4.z, cameraNormalMatrix[2], r7
+			dp3 r8.x, r4.xyz, r4.xyz
+			max r8.x, envFloor, r8.x
+			rsq r8.x, r8.x
+			mul r4.xyz, r4.xyz, r8.xxx
+			for localLoop
+				; Vertex minus light, then PC's range and diffuse
+				mov r10, localPosition[aL]
+				add r7.xyz, r1.xyz, -r10.xyz
+				dp3 r8.x, r7.xyz, r7.xyz
+				max r8.x, envFloor, r8.x
+				rsq r8.x, r8.x
+				mov r11.x, r8.x
+				dp3 r9.x, r4.xyz, r7.xyz
+				max r9.x, wzero, -r9.x
+				mov r10, localPosition[aL]
+				add r8.x, r8.x, -r10.w
+				max r8.x, wzero, r8.x
+				mul r9.x, r9.x, r8.x
+				; Cone factor, with no upper clamp for hard spots
+				mul r7.xyz, r7.xyz, r11.xxx
+				mov r12, localDirection[aL]
+				dp3 r7.w, r7.xyz, r12.xyz
+				mov r13, localColor[aL]
+				mad r7.w, r7.w, r12.wwww, r13.wwww
+				max r7.w, wzero, r7.w
+				mul r9.x, r9.x, r7.w
+				mad r5.xyz, r13.xyz, r9.xxx, r5.xyz
 			.end
 		.end
 		; diffuse * sum + ambient * lights + prelit

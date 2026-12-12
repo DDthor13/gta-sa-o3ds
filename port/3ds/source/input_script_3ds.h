@@ -100,6 +100,9 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_DENSITY,
     // task-6.123: pause 0|1 leaves or opens the pause menu
     PORT3DS_SCRIPT_PAUSE,
+    // task-6.19: scripted local-light fixture
+    PORT3DS_SCRIPT_LOCAL_LIGHT,
+    PORT3DS_SCRIPT_LOCAL_CLEAR,
     // task-8.63: fsprobe [COUNT], default 24, at most 128
     PORT3DS_SCRIPT_FS_PROBE,
 };

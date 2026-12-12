@@ -1,0 +1,45 @@
+# Test input script: local lights through real RenderWare world ties.
+# Run repeatable with captures on labelled snaps. No default lights are created.
+0 name loclite
+1 -
+20 weather 1
+30 time 0:00
+40 traffic 0
+1000 snap off
+2000 localight point 0 0 4 24
+4000 snap point
+5000 localclear
+6000 localight spot 0 0 4 24
+8000 snap spot
+9000 localclear
+10000 localight soft 0 0 4 24
+12000 snap soft
+13000 localclear
+14000 snap cleared
+15000 localight point 0 0 4 24
+15500 localclear
+16000 localight point 0 0 4 24
+16500 localclear
+17000 localight point 0 0 4 24
+17500 localight point 2 0 4 24
+18000 localight point -2 0 4 24
+18500 localight point 0 2 4 24
+19000 localight point 0 -2 4 24
+21000 snap overflow
+22000 localclear
+23000 snap restored
+24000 weather 10
+24010 time 22:00
+24020 warp 2030 1340 0
+34000 farverify 1
+34010 farlist 0
+34020 localight point 0 0 60 300
+40000 snap far0
+46000 farverify 0
+46010 farlist 1
+52000 snap far1
+53000 farlist 2
+59000 snap far2
+60000 farlist 0
+60010 localclear
+61000 quit

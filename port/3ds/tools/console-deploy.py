@@ -2542,9 +2542,9 @@ def read_script(path):
         fields = [field for field in re.split(rb"[ \t\r]+", line.split(b"#", 1)[0]) if field]
         if not fields:
             continue
-        if not low <= len(fields) <= high or (len(fields) > 6 and fields[1].lower() not in (b"burn", b"damage")):
+        if not low <= len(fields) <= high or (len(fields) > 6 and fields[1].lower() not in (b"burn", b"damage", b"localight")):
             raise ConfigError(f"script line {number} has {len(fields)} fields; ordinary steps take 2 to 6, "
-                              "burn and damage take 7")
+                              "burn, damage and localight take 7")
         # task-8.63: superseded, every fsprobe refused
         # if fields[1].lower() == b"fsprobe":
         #     raise ConfigError(f"script line {number} has 'fsprobe': the step froze the console and stays off it "

@@ -305,7 +305,7 @@ RwResEntry *Instance(void *owner, RwResEntry **ownerRef, const InstanceSource &s
 
 // Global lights, RenderWare D3D9 rules
 // - ambient lights sum, directionals by frame
-// - local lights are not applied yet
+// - local lights use sector ties
 bool CollectLights(RwUInt32 flag, PortWorldLights *lights)
 {
     RpWorld *world = (RpWorld *)RWSRCGLOBAL(curWorld);
@@ -328,13 +328,97 @@ bool CollectLights(RwUInt32 flag, PortWorldLights *lights)
                     lights->direction[lights->directionals] = toward;
                     lights->color[lights->directionals] = light->color;
                     lights->directionals++;
-                }
+                } else
+                    lights->directionalsDropped++;
             } else {
                 lights->ambient.red += light->color.red;
                 lights->ambient.green += light->color.green;
                 lights->ambient.blue += light->color.blue;
             }
             lighting = true;
+        }
+        current = rwLLLinkGetNext(current);
+    }
+    return lighting;
+}
+
+// task-6.19: one eligible local in world space
+bool AppendLocalLight(RpLight *light, PortWorldLights *lights)
+{
+    float radius = RpLightGetRadius(light);
+    if (radius <= 0.0f)
+        return false;
+    int type = RpLightGetType(light);
+    if (type != rpLIGHTPOINT && type != rpLIGHTSPOT && type != rpLIGHTSPOTSOFT)
+        return false;
+    const RwMatrix *ltm = RwFrameGetLTM(RpLightGetFrame(light));
+    PortLocalLight local = {};
+    local.position[0] = ltm->pos.x;
+    local.position[1] = ltm->pos.y;
+    local.position[2] = ltm->pos.z;
+    local.position[3] = 1.0f / radius;
+    float angle = 0.0f;
+    if (type != rpLIGHTPOINT) {
+        local.direction[0] = ltm->at.x;
+        local.direction[1] = ltm->at.y;
+        local.direction[2] = ltm->at.z;
+        angle = RpLightGetConeAngle(light);
+    }
+    PortLocalCone(type == rpLIGHTSPOT, angle, &local.direction[3], &local.color[3]);
+    local.color[0] = light->color.red;
+    local.color[1] = light->color.green;
+    local.color[2] = light->color.blue;
+    int before = lights->locals;
+    PortAppendLocal(lights->local, lights->locals, lights->localsDropped, local);
+    return lights->locals != before;
+}
+
+bool CollectAtomicLocalLights(RpAtomic *atomic, PortWorldLights *lights)
+{
+    if (!(RpAtomicGetGeometry(atomic)->flags & rpGEOMETRYNORMALS))
+        return false;
+    bool lighting = false;
+    RWSRCGLOBAL(lightFrame)++;
+    RwLLLink *sector = rwLinkListGetFirstLLLink(&atomic->llWorldSectorsInAtomic);
+    RwLLLink *endSector = rwLinkListGetTerminator(&atomic->llWorldSectorsInAtomic);
+    while (sector != endSector) {
+        RpTie *tie = rwLLLinkGetData(sector, RpTie, lWorldSectorInAtomic);
+        RwLLLink *current = rwLinkListGetFirstLLLink(&tie->worldSector->lightsInWorldSector);
+        RwLLLink *end = rwLinkListGetTerminator(&tie->worldSector->lightsInWorldSector);
+        while (current != end) {
+            RpLightTie *lightTie = rwLLLinkGetData(current, RpLightTie, lightInWorldSector);
+            RpLight *light = lightTie->light;
+            if (light && rwObjectTestFlags(light, rpLIGHTLIGHTATOMICS) &&
+                light->lightFrame != RWSRCGLOBAL(lightFrame)) {
+                light->lightFrame = RWSRCGLOBAL(lightFrame);
+                const RwV3d *position = RwMatrixGetPos(RwFrameGetLTM(RpLightGetFrame(light)));
+                const RwSphere *sphere = RpAtomicGetWorldBoundingSphere(atomic);
+                RwV3d difference;
+                RwV3dSub(&difference, &sphere->center, position);
+                float distance = RpLightGetRadius(light) + sphere->radius;
+                if (RwV3dDotProduct(&difference, &difference) < distance * distance)
+                    lighting |= AppendLocalLight(light, lights);
+            }
+            current = rwLLLinkGetNext(current);
+        }
+        sector = rwLLLinkGetNext(sector);
+    }
+    return lighting;
+}
+
+bool CollectSectorLocalLights(RpWorldSector *sector, PortWorldLights *lights)
+{
+    bool lighting = false;
+    RWSRCGLOBAL(lightFrame)++;
+    RwLLLink *current = rwLinkListGetFirstLLLink(&sector->lightsInWorldSector);
+    RwLLLink *end = rwLinkListGetTerminator(&sector->lightsInWorldSector);
+    while (current != end) {
+        RpLightTie *lightTie = rwLLLinkGetData(current, RpLightTie, lightInWorldSector);
+        RpLight *light = lightTie->light;
+        if (light && rwObjectTestFlags(light, rpLIGHTLIGHTWORLD) &&
+            light->lightFrame != RWSRCGLOBAL(lightFrame)) {
+            light->lightFrame = RWSRCGLOBAL(lightFrame);
+            lighting |= AppendLocalLight(light, lights);
         }
         current = rwLLLinkGetNext(current);
     }
@@ -746,6 +830,8 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
     unsigned long long stage = timing ? PortCountersNow() : 0;
     PortWorldLights lights;
     bool lit = (geometry->flags & rpGEOMETRYLIGHT) && CollectLights(rpLIGHTLIGHTATOMICS, &lights);
+    if (geometry->flags & rpGEOMETRYLIGHT)
+        lit = CollectAtomicLocalLights(atomic, &lights) || lit;
     PortRenderSetLights(lit ? &lights : NULL);
     if (timing)
         stage = PortCountersStage(PORT_STAGE_LIGHTS, stage);
@@ -825,6 +911,8 @@ RwBool WorldSectorNode(const RxPipelineNodeParam *params)
     unsigned long long stage = timing ? PortCountersNow() : 0;
     PortWorldLights lights;
     bool lit = (flags & rpWORLDLIGHT) && CollectLights(rpLIGHTLIGHTWORLD, &lights);
+    if (flags & rpWORLDLIGHT)
+        lit = CollectSectorLocalLights(sector, &lights) || lit;
     PortRenderSetLights(lit ? &lights : NULL);
     if (timing)
         stage = PortCountersStage(PORT_STAGE_LIGHTS, stage);

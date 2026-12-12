@@ -177,6 +177,12 @@ target_compile_features(far_records_3ds_test PRIVATE cxx_std_98)
 target_include_directories(far_records_3ds_test PRIVATE ../source)
 add_test(NAME far_records_3ds COMMAND far_records_3ds_test)
 
+# task-6.19: local-light math, bounds and record payloads
+add_executable(local_lights_3ds_test local_lights_3ds.cpp)
+set_property(TARGET local_lights_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(local_lights_3ds_test PRIVATE ../source ../../../src/RenderWare/include)
+add_test(NAME local_lights_3ds COMMAND local_lights_3ds_test)
+
 add_executable(gamma_3ds_test gamma_3ds.cpp)
 target_compile_features(gamma_3ds_test PRIVATE cxx_std_98)
 target_include_directories(gamma_3ds_test PRIVATE ../source)

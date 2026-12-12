@@ -250,6 +250,7 @@ struct WorldUniforms {
     int projection;
     int modelview;
     int normalMatrix;
+    int cameraNormalMatrix;
     int lightDirection;
     int lightColor;
     int ambient;
@@ -257,10 +258,15 @@ struct WorldUniforms {
     int materialColor;
     int shading;
     int lightLoop;
+    int localPosition;
+    int localDirection;
+    int localColor;
+    int localLoop;
     int lit;
     int dayNight;
     int fog;
     int directionals;
+    int locals;
     int lightOnly;
     // task-6.24: car pipeline terms
     int envU;
@@ -287,6 +293,9 @@ struct SceneStats {
     unsigned cameraTextureDraws;
     // Colour filter multiply quads drawn
     unsigned filterQuads;
+    unsigned locals;
+    unsigned localsDropped;
+    unsigned directionalsDropped;
 };
 // task-6.126: the main context's last direct frame
 struct ComponentStats {
@@ -768,6 +777,8 @@ struct RenderContext {
     UniformCache uniformCache;
     bool lightsLit;
     bool lightsDirectional;
+    bool lightsLocal;
+    int localCount;
     float objectModel[3][3];
     float objectTranslation[3];
     bool objectValid;
@@ -2512,6 +2523,7 @@ void FindWorldUniforms()
     worldUniforms.projection = WorldUniform("projection");
     worldUniforms.modelview = WorldUniform("modelview");
     worldUniforms.normalMatrix = WorldUniform("normalMatrix");
+    worldUniforms.cameraNormalMatrix = WorldUniform("cameraNormalMatrix");
     // task-6.83: usable only right after the object rows
     wheelRowsUniform = WorldUniform("wheelRows");
     if (wheelRowsUniform != worldUniforms.normalMatrix + 3 || worldUniforms.normalMatrix != worldUniforms.modelview + 4)
@@ -2523,10 +2535,15 @@ void FindWorldUniforms()
     worldUniforms.materialColor = WorldUniform("materialColor");
     worldUniforms.shading = WorldUniform("shading");
     worldUniforms.lightLoop = WorldUniform("lightLoop");
+    worldUniforms.localPosition = WorldUniform("localPosition");
+    worldUniforms.localDirection = WorldUniform("localDirection");
+    worldUniforms.localColor = WorldUniform("localColor");
+    worldUniforms.localLoop = WorldUniform("localLoop");
     worldUniforms.lit = WorldUniform("lit");
     worldUniforms.dayNight = WorldUniform("dayNight");
     worldUniforms.fog = WorldUniform("fog");
     worldUniforms.directionals = WorldUniform("directionals");
+    worldUniforms.locals = WorldUniform("locals");
     worldUniforms.lightOnly = WorldUniform("lightOnly");
     worldUniforms.envU = WorldUniform("envU");
     worldUniforms.envV = WorldUniform("envV");
@@ -2548,8 +2565,12 @@ void MarkWorldUniforms()
     const int floats[][2] = {
         {worldUniforms.modelview, 4},
         {worldUniforms.normalMatrix, 3},
+        {worldUniforms.cameraNormalMatrix, 3},
         {worldUniforms.lightDirection, PORT_MAX_DIRECTIONALS},
         {worldUniforms.lightColor, PORT_MAX_DIRECTIONALS},
+        {worldUniforms.localPosition, PORT_MAX_LOCALS},
+        {worldUniforms.localDirection, PORT_MAX_LOCALS},
+        {worldUniforms.localColor, PORT_MAX_LOCALS},
         {worldUniforms.ambient, 1},
         {worldUniforms.surface, 1},
         {worldUniforms.materialColor, 1},
@@ -2567,6 +2588,8 @@ void MarkWorldUniforms()
             C3D_FVUnifWritePtr(GPU_VERTEX_SHADER, floats[i][0], floats[i][1]);
     if (worldUniforms.lightLoop >= 0x60)
         C3D_IVUnifWritePtr(GPU_VERTEX_SHADER, worldUniforms.lightLoop);
+    if (worldUniforms.localLoop >= 0x60)
+        C3D_IVUnifWritePtr(GPU_VERTEX_SHADER, worldUniforms.localLoop);
 }
 
 // task-6.100: this frame's world program
@@ -4114,7 +4137,9 @@ void SetObjectMatrix(RenderContext &c, const float model[3][3], const float tran
     if (c.objectValid && !memcmp(model, c.objectModel, sizeof(c.objectModel)) &&
         !memcmp(translation, c.objectTranslation, sizeof(c.objectTranslation)))
         return;
-    C3D_FVec rows[7];
+    C3D_FVec rows[10];
+    float cameraNormal[3][3];
+    PortCameraNormalMatrix(c.view.rotation, model, cameraNormal);
     for (int i = 0; i < 3; i++) {
         float m[4];
         for (int j = 0; j < 3; j++)
@@ -4130,6 +4155,7 @@ void SetObjectMatrix(RenderContext &c, const float model[3][3], const float tran
         rows[4 + i].y = model[1][i];
         rows[4 + i].z = model[2][i];
         rows[4 + i].w = 0.0f;
+        rows[7 + i] = FVec4_New(cameraNormal[i][0], cameraNormal[i][1], cameraNormal[i][2], 0.0f);
     }
     // As Mtx_Identity's last row
     rows[3].x = 0.0f;
@@ -4146,8 +4172,9 @@ void SetObjectMatrix(RenderContext &c, const float model[3][3], const float tran
         SetFloatUniforms(c, worldUniforms.modelview, rows, 4);
         SetFloatUniforms(c, worldUniforms.normalMatrix, rows + 4, 3);
     }
+    SetFloatUniforms(c, worldUniforms.cameraNormalMatrix, rows + 7, 3);
     if (c.main)
-        PortCountersUniforms(7);
+        PortCountersUniforms(10);
 }
 
 // task-6.33: set unless it holds these bits
@@ -4170,9 +4197,9 @@ void SetUniform(RenderContext &c, int id, C3D_FVec &cached, bool &valid, float x
 }
 
 // task-6.33: the world bools, one register
-void SetBoolUniforms(RenderContext &c, bool lit, bool directionals, bool dayNight, bool fog)
+void SetBoolUniforms(RenderContext &c, bool lit, bool directionals, bool dayNight, bool fog, bool locals)
 {
-    u16 bits = (lit ? 1 : 0) | (directionals ? 2 : 0) | (dayNight ? 4 : 0) | (fog ? 8 : 0);
+    u16 bits = (lit ? 1 : 0) | (directionals ? 2 : 0) | (dayNight ? 4 : 0) | (fog ? 8 : 0) | (locals ? 16 : 0);
     if (c.uniformCache.boolsValid && c.uniformCache.bools == bits)
         return;
     // task-6.46: superseded, citro3d only
@@ -4182,6 +4209,7 @@ void SetBoolUniforms(RenderContext &c, bool lit, bool directionals, bool dayNigh
     // C3D_BoolUnifSet(GPU_VERTEX_SHADER, worldUniforms.fog, fog);
     SetBoolUniform(c, worldUniforms.lit, lit);
     SetBoolUniform(c, worldUniforms.directionals, directionals);
+    SetBoolUniform(c, worldUniforms.locals, locals);
     SetBoolUniform(c, worldUniforms.dayNight, dayNight);
     SetBoolUniform(c, worldUniforms.fog, fog);
     c.uniformCache.bools = bits;
@@ -4193,11 +4221,14 @@ void SetBoolUniforms(RenderContext &c, bool lit, bool directionals, bool dayNigh
 // task-6.33: the uploaded light values, bitwise
 bool SameLights(const PortWorldLights &a, const PortWorldLights &b, int count)
 {
-    if (a.directionals != b.directionals || memcmp(&a.ambient, &b.ambient, 3 * sizeof(RwReal)))
+    if (a.directionals != b.directionals || a.locals != b.locals || memcmp(&a.ambient, &b.ambient, 3 * sizeof(RwReal)))
         return false;
     for (int i = 0; i < count; i++)
         if (memcmp(&a.direction[i], &b.direction[i], sizeof(RwV3d)) ||
             memcmp(&a.color[i], &b.color[i], 3 * sizeof(RwReal)))
+            return false;
+    for (int i = 0; i < a.locals; i++)
+        if (memcmp(&a.local[i], &b.local[i], sizeof(PortLocalLight)))
             return false;
     return true;
 }
@@ -4294,6 +4325,9 @@ void ReportScene(RenderContext &c)
     c.sceneTotals.offscreen += c.frameStats.offscreen;
     c.sceneTotals.cameraTextureDraws += c.frameStats.cameraTextureDraws;
     c.sceneTotals.filterQuads += c.frameStats.filterQuads;
+    c.sceneTotals.locals += c.frameStats.locals;
+    c.sceneTotals.localsDropped += c.frameStats.localsDropped;
+    c.sceneTotals.directionalsDropped += c.frameStats.directionalsDropped;
     if (!c.frameStats.draws && !c.frameStats.rejected)
         return;
     // Every frame: the capture shows the last
@@ -4315,18 +4349,19 @@ void ReportScene(RenderContext &c)
     unsigned long frameUs = (unsigned long)(ticks / (SYSCLOCK_ARM11 / 1000000) / (sceneFrames - 1));
     PortMemoryUsage usage;
     PortMemoryGetUsage(&usage);
-    char detail[256];
+    char detail[320];
     snprintf(detail, sizeof(detail),
              "scene draws=%u vertices=%u indices=%u white=%u rejected=%u offscreen=%u gx=%lu geometry=%lu/%lu "
              "transient=%lu frameUs=%lu degraded=%u texLinear=%u fog=%d/%d/%08lx camtex=%u filter=%u "
-             "four=%u/%u five=%u/%u",
+             "four=%u/%u five=%u/%u locals=%u dropped=%u/%u",
              c.sceneTotals.draws / sceneFrames, c.sceneTotals.vertices / sceneFrames, c.sceneTotals.indices / sceneFrames,
              c.sceneTotals.whiteDraws / sceneFrames, c.sceneTotals.rejected, c.sceneTotals.offscreen / sceneFrames,
              (unsigned long)(C3D_GetCmdBufUsage() * GX_COMMAND_BUFFER_BYTES), (unsigned long)geometryBytes,
              (unsigned long)geometryPeak, (unsigned long)transientPeak, frameUs, usage.degradedTextures,
              textureLinearFails, (int)c.view.fogStart, (int)c.view.farPlane, (unsigned long)c.state.fogColor,
              c.sceneTotals.cameraTextureDraws / sceneFrames, c.sceneTotals.filterQuads / sceneFrames,
-             c.components.fourDraws, c.components.fourVertices, c.components.fiveDraws, c.components.fiveVertices);
+             c.components.fourDraws, c.components.fourVertices, c.components.fiveDraws, c.components.fiveVertices,
+             c.sceneTotals.locals / sceneFrames, c.sceneTotals.localsDropped, c.sceneTotals.directionalsDropped);
     // task-6.29: periodic, batched
     PortDiagReport("renderer", detail);
     // task-6.69: types received; strips, fans drawn as lists
@@ -4727,6 +4762,10 @@ void PortRenderSetWheelSet(const RwMatrix *const *ltms, int count)
 
 bool PortRenderWheelSetsReady()
 {
+    // task-6.19: locals use per-wheel normal rows
+    RpWorld *world = (RpWorld *)RWSRCGLOBAL(curWorld);
+    if (world && rwLinkListGetFirstLLLink(&world->lightList) != rwLinkListGetTerminator(&world->lightList))
+        return false;
     // task-6.100: superseded, one world program
     // return wheelRowsUniform >= 0;
     // - the apart program reads no wheel rows
@@ -4786,10 +4825,21 @@ const RwV3d *PortRenderViewOrigin()
 // task-8.65: write one resolved light set
 void SetWorldLights(RenderContext &c, const PortWorldLights *lights)
 {
+    bool hadLocals = c.localCount > 0;
     c.lightsLit = lights != NULL;
     c.lightsDirectional = lights && lights->directionals > 0;
-    if (!lights)
+    c.lightsLocal = lights && lights->locals > 0;
+    c.localCount = lights ? lights->locals : 0;
+    // task-6.19: superseded, clear local state
+    // if (!lights)
+    //     return;
+    if (!lights) {
+        if (hadLocals) {
+            SetIntUniform(c, worldUniforms.localLoop, 0, 0, 1, 0);
+            c.uniformCache.lightsValid = false;
+        }
         return;
+    }
     int count = lights->directionals < PORT_MAX_DIRECTIONALS ? lights->directionals : PORT_MAX_DIRECTIONALS;
     if (c.uniformCache.lightsValid && SameLights(*lights, c.uniformCache.lights, count))
         return;
@@ -4807,23 +4857,66 @@ void SetWorldLights(RenderContext &c, const PortWorldLights *lights)
         SetFloatUniforms(c, worldUniforms.lightColor, colors, count);
         SetIntUniform(c, worldUniforms.lightLoop, count - 1, 0, 1, 0);
     }
+    if (lights->locals > 0) {
+        C3D_FVec positions[PORT_MAX_LOCALS];
+        C3D_FVec localDirections[PORT_MAX_LOCALS];
+        C3D_FVec localColors[PORT_MAX_LOCALS];
+        for (int i = 0; i < lights->locals; i++) {
+            positions[i] = FVec4_New(lights->local[i].position[0], lights->local[i].position[1],
+                                     lights->local[i].position[2], lights->local[i].position[3]);
+            localDirections[i] = FVec4_New(lights->local[i].direction[0], lights->local[i].direction[1],
+                                           lights->local[i].direction[2], lights->local[i].direction[3]);
+            localColors[i] = FVec4_New(lights->local[i].color[0], lights->local[i].color[1],
+                                       lights->local[i].color[2], lights->local[i].color[3]);
+        }
+        SetFloatUniforms(c, worldUniforms.localPosition, positions, lights->locals);
+        SetFloatUniforms(c, worldUniforms.localDirection, localDirections, lights->locals);
+        SetFloatUniforms(c, worldUniforms.localColor, localColors, lights->locals);
+        SetIntUniform(c, worldUniforms.localLoop, lights->locals - 1, 0, 1, 0);
+    } else if (hadLocals)
+        SetIntUniform(c, worldUniforms.localLoop, 0, 0, 1, 0);
     if (c.main)
-        PortCountersUniforms(1 + 2 * count + (count > 0));
+        PortCountersUniforms(1 + 2 * count + (count > 0) + 3 * lights->locals + (lights->locals > 0));
 }
 
 void PortRenderSetLights(const PortWorldLights *lights)
 {
+    PortWorldLights resolved;
+    if (lights) {
+        mainContext.frameStats.locals += lights->locals;
+        mainContext.frameStats.localsDropped += lights->localsDropped;
+        mainContext.frameStats.directionalsDropped += lights->directionalsDropped;
+        resolved = *lights;
+        float origin[3] = {mainContext.view.origin.x, mainContext.view.origin.y, mainContext.view.origin.z};
+        for (int i = 0; i < resolved.locals; i++) {
+            PortLocalLight &light = resolved.local[i];
+            PortCameraPoint(mainContext.view.rotation, origin, light.position, light.position);
+            PortCameraVector(mainContext.view.rotation, light.direction, light.direction);
+            float length = sqrtf(light.direction[0] * light.direction[0] + light.direction[1] * light.direction[1] +
+                                 light.direction[2] * light.direction[2]);
+            if (length > 0.0f)
+                for (int j = 0; j < 3; j++)
+                    light.direction[j] /= length;
+        }
+    }
+    // task-6.19: superseded unresolved inputs
+    // mainContext.debugLights = *lights;
     if (RENDER_DEBUG && lights)
-        mainContext.debugLights = *lights;
-    // task-8.65: record the light inputs
+        mainContext.debugLights = resolved;
+    // task-8.65: record resolved light inputs
     if (farVerify.recording) {
         FarLightsRecord record;
         record.present = lights != NULL;
+        // task-6.19: superseded world-space values
+        // if (lights)
+        //     record.lights = *lights;
         if (lights)
-            record.lights = *lights;
+            record.lights = resolved;
         FarAppend(FAR_RECORD_LIGHTS, record);
     }
-    SetWorldLights(mainContext, lights);
+    // task-6.19: superseded unresolved light pointer
+    // SetWorldLights(mainContext, lights);
+    SetWorldLights(mainContext, lights ? &resolved : NULL);
 }
 
 // task-8.65: write the day-night input
@@ -5157,6 +5250,7 @@ struct ResolvedDraw {
     bool blendPass;
     bool lit;
     bool directionals;
+    bool locals;
     bool grass;
     bool plain;
 };
@@ -5193,6 +5287,7 @@ void ResolveDraw(RenderContext &c, const PortWorldMesh &mesh, const DrawTexture 
     draw.textured = draw.texture.allocated;
     draw.lit = mesh.lit && c.lightsLit;
     draw.directionals = draw.lit && mesh.directionals && c.lightsDirectional;
+    draw.locals = draw.lit && mesh.directionals && c.lightsLocal;
     draw.grass = grass;
     draw.fogStage = c.state.fog && PortDrawPassOn(PORT_PASS_FOG);
     draw.blendPass = PortDrawPassOn(PORT_PASS_BLEND);
@@ -5215,7 +5310,10 @@ void ResolveDraw(RenderContext &c, const PortWorldMesh &mesh, const DrawTexture 
     draw.geometry.vertexAddress = osConvertVirtToPhys(mesh.vertices);
     draw.geometry.indexAddress = osConvertVirtToPhys(mesh.indices);
     // task-6.126: plain world, no directionals or rows
-    draw.geometry.four = vpath.four && draw.plain && !grass && !draw.directionals && !mesh.rows && DefaultVertexPath();
+    // task-6.19: superseded, locals need normals
+    // draw.geometry.four = vpath.four && draw.plain && !grass && !draw.directionals && !mesh.rows && DefaultVertexPath();
+    draw.geometry.four = vpath.four && draw.plain && !grass && !draw.directionals && !draw.locals && !mesh.rows &&
+                         DefaultVertexPath();
     WorldBufferLayout(sizeof(PortWorldVertex), &draw.geometry.permutation, &draw.geometry.config);
     if (draw.geometry.four)
         PortWorldComponentLayout(true, &draw.geometry.permutation, &draw.geometry.config);
@@ -5280,7 +5378,7 @@ void RecordDebugDraw(RenderContext &c, const PortWorldMesh &mesh, bool lit, bool
 bool WriteDraw(RenderContext &c, const PortWorldMesh &mesh, const ResolvedDraw &draw)
 {
     ApplyResolvedRenderState(c, draw.texture, true, draw.fogStage, draw.cull, draw.blendPass);
-    SetBoolUniforms(c, draw.lit, draw.directionals, c.dayNightBalance >= 0.0f, c.state.fog);
+    SetBoolUniforms(c, draw.lit, draw.directionals, c.dayNightBalance >= 0.0f, c.state.fog, draw.locals);
     SetUniform(c, worldUniforms.materialColor, c.uniformCache.material, c.uniformCache.materialValid,
                mesh.color.red / 255.0f, mesh.color.green / 255.0f, mesh.color.blue / 255.0f,
                mesh.color.alpha / 255.0f);
@@ -5802,7 +5900,8 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.surface, mesh.surfaceAmbient, mesh.surfaceDiffuse, 0.0f, 0.0f);
     // C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.shading, dayNightBalance, view.fogScale, view.fogOffset, 0.0f);
     SetBoolUniforms(mainContext, lit, lit && mesh.directionals && mainContext.lightsDirectional,
-                    mainContext.dayNightBalance >= 0.0f, mainContext.state.fog);
+                    mainContext.dayNightBalance >= 0.0f, mainContext.state.fog,
+                    lit && mesh.directionals && mainContext.lightsLocal);
     SetUniform(mainContext, worldUniforms.materialColor, mainContext.uniformCache.material,
                mainContext.uniformCache.materialValid, mesh.color.red / 255.0f, mesh.color.green / 255.0f,
                mesh.color.blue / 255.0f, mesh.color.alpha / 255.0f);

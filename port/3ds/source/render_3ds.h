@@ -6,6 +6,7 @@
 
 #include <rwcore.h>
 #include <rpworld.h>
+#include "local_lights_3ds.h"
 
 // Interface between the device and the pipelines
 // - render_3ds.cpp owns frames, state and the draw helper
@@ -34,6 +35,11 @@ struct PortWorldLights {
     RwV3d direction[PORT_MAX_DIRECTIONALS];
     RwRGBAReal color[PORT_MAX_DIRECTIONALS];
     int directionals;
+    // task-6.19: resolved camera-space local lights
+    PortLocalLight local[PORT_MAX_LOCALS];
+    int locals;
+    int directionalsDropped;
+    int localsDropped;
 };
 
 // Which pipeline issued a draw

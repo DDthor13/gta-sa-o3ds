@@ -677,6 +677,25 @@ static void CheckPause()
     CHECK(Port3dsParseInputScript("0 pause 1 0\n", &script) == 1);
 }
 
+// task-6.19: scripted local lights use real world ties
+static void CheckLocalLights()
+{
+    CHECK(Port3dsParseInputScript("0 localight point 0 1 -2\n10 LOCALIGHT SPOT -4000 4000 10\n"
+                                  "20 localight soft 1 2 3\n30 localclear\n", &script) == 0);
+    CHECK(script.count == 4 && script.steps[0].command == PORT3DS_SCRIPT_LOCAL_LIGHT &&
+          script.steps[0].args[0] == 0 && script.steps[0].args[3] == -2 &&
+          script.steps[1].args[0] == 1 && script.steps[1].args[1] == -4000 &&
+          script.steps[2].args[0] == 2 && script.steps[3].command == PORT3DS_SCRIPT_LOCAL_CLEAR &&
+          script.steps[0].args[4] == 24);
+    CHECK(Port3dsParseInputScript("0 localight point 0 0 0 200\n", &script) == 0 && script.steps[0].args[4] == 200);
+    CHECK(Port3dsParseInputScript("0 localight point 0 0 0 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 localight point 0 0 0 501\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 localight directional 0 0 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 localight point 0 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 localight point 0 0 4001\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 localclear 1\n", &script) == 1);
+}
+
 int main()
 {
     CheckCommands();
@@ -700,6 +719,7 @@ int main()
     CheckQuit();
     CheckFsProbe();
     CheckPause();
+    CheckLocalLights();
     CheckSteer();
     CheckPace();
     CheckParse();

@@ -30,6 +30,7 @@
 #include "heap_split_3ds.h"
 #include "input_3ds.h"
 #include "input_script_3ds.h"
+#include "local_light_cleanup_3ds.h"
 #include "persistence_3ds.h"
 #include "render_3ds.h"
 #include "startup_3ds.h"
@@ -506,9 +507,150 @@ void DrawCompareUpdate()
     PortRenderCompareFrame(position > 0 ? window * 100 + position : -1, directPath);
 }
 
+// task-6.19: scripted local lights, no default allocation
+struct TestLocalLight {
+    RpLight *light;
+    RwFrame *frame;
+};
+TestLocalLight testLocalLights[8];
+RpAtomic *testLocalAtomic;
+
+RpAtomic *TestInputFindLitAtomic(RpAtomic *atomic, void *data)
+{
+    RpGeometry *geometry = RpAtomicGetGeometry(atomic);
+    if (geometry && (geometry->flags & rpGEOMETRYLIGHT) && (geometry->flags & rpGEOMETRYNORMALS)) {
+        *(RpAtomic **)data = atomic;
+        return NULL;
+    }
+    return atomic;
+}
+
+int TestInputLocalLightClear()
+{
+    int cleared = 0;
+    for (int i = 0; i < 8; i++) {
+        RpLight *light = testLocalLights[i].light;
+        RwFrame *frame = testLocalLights[i].frame;
+        testLocalLights[i].light = NULL;
+        testLocalLights[i].frame = NULL;
+        if (light || frame) {
+            PortDestroyLocalLight(light, frame);
+            cleared++;
+        }
+    }
+    if (testLocalAtomic && Scene.world) {
+        RpWorldRemoveAtomic(Scene.world, testLocalAtomic);
+        testLocalAtomic = NULL;
+    }
+    PortRenderSetLights(NULL);
+    return cleared;
+}
+
+void TestInputLocalLightCreate(const Port3dsScriptStep &step)
+{
+    if (!Scene.world || !FindPlayerPed())
+        return;
+    int slot = 0;
+    while (slot < 8 && testLocalLights[slot].light)
+        slot++;
+    if (slot == 8) {
+        PortDiagEvent("test input", "localight refused: fixture full");
+        return;
+    }
+    if (!testLocalAtomic) {
+        RpClump *clump = (RpClump *)FindPlayerPed()->GetRwObject();
+        if (clump)
+            RpClumpForAllAtomics(clump, TestInputFindLitAtomic, &testLocalAtomic);
+        if (testLocalAtomic) {
+            RpWorldAddAtomic(Scene.world, testLocalAtomic);
+            RwFrameUpdateObjects(RpAtomicGetFrame(testLocalAtomic));
+        }
+    }
+    int types[3] = {rpLIGHTPOINT, rpLIGHTSPOT, rpLIGHTSPOTSOFT};
+    RpLight *light = RpLightCreate(types[step.args[0]]);
+    RwFrame *frame = RwFrameCreate();
+    if (!light || !frame) {
+        PortDestroyLocalLight(light, frame);
+        PortDiagEvent("test input", "localight refused: allocation");
+        return;
+    }
+    RpLightSetFrame(light, frame);
+    RwFrameSetIdentity(frame);
+    RpWorldAddLight(Scene.world, light);
+    CVector player = FindPlayerPed()->GetPosition();
+    RwV3d position = {player.x + step.args[1], player.y + step.args[2], player.z + step.args[3]};
+    RwFrameTranslate(frame, &position, rwCOMBINEREPLACE);
+    if (step.args[0] != 0) {
+        RwV3d at = {-step.args[1], -step.args[2], -step.args[3]};
+        if (RwV3dNormalize(&at, &at) == 0.0f) {
+            at.x = 0.0f;
+            at.y = 0.0f;
+            at.z = -1.0f;
+        }
+        RwV3d reference = {0.0f, 1.0f, 0.0f};
+        if (fabsf(at.y) > 0.99f) {
+            reference.x = 1.0f;
+            reference.y = 0.0f;
+        }
+        RwV3d right, up;
+        RwV3dCrossProduct(&right, &reference, &at);
+        RwV3dNormalize(&right, &right);
+        RwV3dCrossProduct(&up, &at, &right);
+        frame->modelling.right = right;
+        frame->modelling.up = up;
+        frame->modelling.at = at;
+    }
+    RpLightSetRadius(light, (float)step.args[4]);
+    RpLightSetConeAngle(light, 3.14159265358979f / 6.0f);
+    RwRGBAReal color = {1.0f, 1.0f, 1.0f, 1.0f};
+    if (step.args[0] == 0) {
+        color.red = 1.0f;
+        color.green = 0.55f;
+        color.blue = 0.2f;
+    } else if (step.args[0] == 1) {
+        color.red = 0.3f;
+        color.green = 1.0f;
+        color.blue = 0.3f;
+    } else {
+        color.red = 0.3f;
+        color.green = 0.5f;
+        color.blue = 1.0f;
+    }
+    RpLightSetColor(light, &color);
+    RpLightSetFlags(light, rpLIGHTLIGHTATOMICS | rpLIGHTLIGHTWORLD);
+    RwFrameUpdateObjects(frame);
+    _rwFrameSyncDirty();
+    testLocalLights[slot].light = light;
+    testLocalLights[slot].frame = frame;
+    int ties = 0;
+    RwLLLink *tie = rwLinkListGetFirstLLLink(&light->WorldSectorsInLight);
+    RwLLLink *end = rwLinkListGetTerminator(&light->WorldSectorsInLight);
+    while (tie != end) {
+        ties++;
+        tie = rwLLLinkGetNext(tie);
+    }
+    int atomicTies = 0;
+    if (testLocalAtomic) {
+        RwLLLink *atomicTie = rwLinkListGetFirstLLLink(&testLocalAtomic->llWorldSectorsInAtomic);
+        RwLLLink *atomicEnd = rwLinkListGetTerminator(&testLocalAtomic->llWorldSectorsInAtomic);
+        while (atomicTie != atomicEnd) {
+            atomicTies++;
+            atomicTie = rwLLLinkGetNext(atomicTie);
+        }
+    }
+    const RwSphere *sphere = testLocalAtomic ? RpAtomicGetWorldBoundingSphere(testLocalAtomic) : NULL;
+    char detail[192];
+    snprintf(detail, sizeof(detail), "localight type=%d slot=%d radius=%d ties=%d current=%d atomic=%d aties=%d world=%d sphere=%.1f,%.1f,%.1f/%.1f", step.args[0],
+             slot, step.args[4], ties, RWSRCGLOBAL(curWorld) == Scene.world, testLocalAtomic != NULL, atomicTies,
+             testLocalAtomic && RpAtomicGetWorld(testLocalAtomic) == Scene.world, sphere ? sphere->center.x : 0.0f,
+             sphere ? sphere->center.y : 0.0f, sphere ? sphere->center.z : 0.0f, sphere ? sphere->radius : 0.0f);
+    PortDiagEvent("test input", detail);
+}
+
 // task-7.9: script file beside the test switch
 void TestInputLoad()
 {
+    TestInputLocalLightClear();
     char text[8192];
     int length = PortReadTestInputScript(text, sizeof(text));
     if (length < 0)
@@ -1365,6 +1507,15 @@ void TestInputCommandUpdate()
         case PORT3DS_SCRIPT_FS_PROBE:
             PortFsProbe(step.args[0]);
             break;
+        case PORT3DS_SCRIPT_LOCAL_LIGHT:
+            TestInputLocalLightCreate(step);
+            break;
+        case PORT3DS_SCRIPT_LOCAL_CLEAR: {
+            int cleared = TestInputLocalLightClear();
+            snprintf(detail, sizeof(detail), "localclear=%d", cleared);
+            PortDiagEvent("test input", detail);
+            break;
+        }
         case PORT3DS_SCRIPT_PAUSE: {
             // task-6.123: use the game's menu requests
             bool open = step.args[0] != 0;
@@ -1381,6 +1532,7 @@ void TestInputCommandUpdate()
         }
         case PORT3DS_SCRIPT_QUIT:
             // task-5.13: the loop ends as on Home
+            TestInputLocalLightClear();
             exitReason = "Script";
             PortDiagEvent("exit requested", exitReason);
             RsGlobal.quit = TRUE;
@@ -2329,6 +2481,8 @@ int main(int, char **)
         FrontEndMenuManager.m_WantsToRestartGame = false;
     }
 
+    // task-6.19: unlink fixture lights before world teardown
+    TestInputLocalLightClear();
     if (gGameState == GS_PLAYING_GAME)
         CGame::Shutdown();
     if (gGameState > GS_INIT_ONCE)

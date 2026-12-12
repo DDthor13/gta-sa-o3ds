@@ -69,7 +69,8 @@ const CommandName commandNames[] = {
     {"vprog", PORT3DS_SCRIPT_WORLD_PROGRAM}, {"ptail", PORT3DS_SCRIPT_PART_TAIL},
     {"order", PORT3DS_SCRIPT_STREAM_ORDER}, {"greach", PORT3DS_SCRIPT_GRASS_REACH},
     {"aspect", PORT3DS_SCRIPT_VIEW_ASPECT}, {"layout", PORT3DS_SCRIPT_HUD_LAYOUT},
-    {"pause", PORT3DS_SCRIPT_PAUSE}, {"vpath", PORT3DS_SCRIPT_VERTEX_PATH}, {"traffic", PORT3DS_SCRIPT_TRAFFIC},
+    {"pause", PORT3DS_SCRIPT_PAUSE}, {"localight", PORT3DS_SCRIPT_LOCAL_LIGHT},
+    {"localclear", PORT3DS_SCRIPT_LOCAL_CLEAR}, {"vpath", PORT3DS_SCRIPT_VERTEX_PATH}, {"traffic", PORT3DS_SCRIPT_TRAFFIC},
     // task-6.125: superseded
     // {"fsprobe", PORT3DS_SCRIPT_FS_PROBE},
     {"density", PORT3DS_SCRIPT_DENSITY}, {"fsprobe", PORT3DS_SCRIPT_FS_PROBE},
@@ -289,6 +290,24 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             !ParseNumber(fields[1], 0, 200, &value[1]))
             return false;
         break;
+    case PORT3DS_SCRIPT_LOCAL_LIGHT:
+        if (count < 4 || count > 5)
+            return false;
+        if (strcasecmp(fields[0], "point") == 0)
+            value[0] = 0;
+        else if (strcasecmp(fields[0], "spot") == 0)
+            value[0] = 1;
+        else if (strcasecmp(fields[0], "soft") == 0)
+            value[0] = 2;
+        else
+            return false;
+        for (int i = 1; i < 4; i++)
+            if (!ParseNumber(fields[i], -MAP_MAX, MAP_MAX, &value[i]))
+                return false;
+        value[4] = 24;
+        if (count == 5 && !ParseNumber(fields[4], 1, 500, &value[4]))
+            return false;
+        break;
     case PORT3DS_SCRIPT_SWEEP:
         if (count < 3 || count > 4 || !ParseNumber(fields[0], -MAP_MAX, MAP_MAX, &value[0]) ||
             !ParseNumber(fields[1], -MAP_MAX, MAP_MAX, &value[1]) ||
@@ -297,6 +316,7 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             return false;
         break;
     case PORT3DS_SCRIPT_QUIT:
+    case PORT3DS_SCRIPT_LOCAL_CLEAR:
         if (count != 0)
             return false;
         break;
