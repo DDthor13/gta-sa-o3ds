@@ -343,6 +343,72 @@ void CShopping::LoadShop(const char *pShopName)
 
     FindSectionInSection(fid, "shops", pShopName);
 
+#ifdef PLATFORM_3DS
+    char *pToken;
+    char sectionName[32];
+    char itemNames[SHOPPING_MAX_ITEMS_IN_SHOP][64];
+    int32 numItems = 0;
+    bool hasType = false;
+    int32 key;
+    char *pLine;
+
+    sectionName[0] = '\0';
+    while ((pLine = CFileLoader::LoadLine(fid)) != NULL)
+    {
+        if (*pLine == '#' || *pLine == '\0')
+            continue;
+
+        if (pLine[0] == 'e' && pLine[1] == 'n' && pLine[2] == 'd')
+            break;
+
+        pToken = strtok(pLine, " \t");
+        if (!pToken)
+            continue;
+
+        if (!strcmp("type", pToken))
+        {
+            pToken = strtok(NULL, " \t");
+            if (pToken)
+            {
+                strncpy(sectionName, pToken, sizeof(sectionName) - 1);
+                sectionName[sizeof(sectionName) - 1] = '\0';
+                hasType = true;
+            }
+        }
+        else if (!strcmp("item", pToken))
+        {
+            pToken = strtok(NULL, " \t");
+            if (pToken && numItems < SHOPPING_MAX_ITEMS_IN_SHOP)
+            {
+                strncpy(itemNames[numItems], pToken, sizeof(itemNames[numItems]) - 1);
+                itemNames[numItems][sizeof(itemNames[numItems]) - 1] = '\0';
+                numItems++;
+            }
+        }
+    }
+
+    CFileMgr::CloseFile(fid);
+
+    // Close the shop file before loading prices to keep one handle open.
+    if (hasType)
+        LoadPrices(sectionName);
+
+    for (int32 i = 0; i < numItems; i++)
+    {
+        key = GetKey(itemNames[i], ms_priceSectionLoaded);
+
+        if (ms_priceSectionLoaded == CarModsPrices)
+        {
+            CVehicle *pVehicle = FindPlayerVehicle();
+
+            if (!IsValidModForVehicle(key, pVehicle))
+                continue;
+        }
+
+        ms_shopContents[ms_numItemsInShop] = key;
+        ms_numItemsInShop++;
+    }
+#else
     char *pToken;
     char sectionName[32];
     int32 key;
@@ -385,6 +451,7 @@ void CShopping::LoadShop(const char *pShopName)
     }
 
     CFileMgr::CloseFile(fid);
+#endif
 
     CTimer::Resume();
 }

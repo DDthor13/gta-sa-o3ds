@@ -12,9 +12,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <string>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include <vector>
+
+void PortCdStreamSuspend();
+void PortCdStreamResume();
+int PortCdStreamOpenCount();
+bool PortCdStreamIsOpen(int slot);
 
 // Model SD reader thread shutdown under libctru exit semantics:
 // - threadExit sets finished, then stores the exit code
@@ -49,6 +55,7 @@ volatile int lateStores;
 volatile int ownerCalls;
 // The owner signalled: the reader runs to its end
 volatile bool ownerSignalled;
+bool waitExitOnBroadcast = true;
 const Result WAIT_TIMED_OUT = 0x09401BFE;
 const Result INVALID_HANDLE = (Result)0xD8E007F7;
 
@@ -248,7 +255,7 @@ void CondVar_WakeUp(CondVar *cv, s32)
 
 void CondVar_Broadcast(CondVar *cv)
 {
-    if (!current)
+    if (!current && waitExitOnBroadcast)
         ownerSignalled = true;
     __sync_fetch_and_add(cv, 1);
 }
@@ -340,6 +347,237 @@ void ReadInFlight()
     CheckFreed();
 }
 
+const unsigned ARCHIVE_SECTORS = 4;
+
+std::string MakeTempDir(const char *tag)
+{
+    const char *base = getenv("TMPDIR");
+    std::string pattern = std::string(base && *base ? base : "/tmp") + "/cdstream_3ds_" + tag + "_XXXXXX";
+    std::vector<char> writable(pattern.begin(), pattern.end());
+    writable.push_back('\0');
+    char *created = mkdtemp(&writable[0]);
+    CHECK(created != NULL);
+    return created ? std::string(created) : std::string();
+}
+
+void WriteArchive(const std::string &path, int index, unsigned sectors)
+{
+    FILE *file = fopen(path.c_str(), "wb");
+    CHECK(file != NULL);
+    if (!file)
+        return;
+    unsigned total = sectors * CDSTREAM_SECTOR_SIZE;
+    for (unsigned i = 0; i < total; i++)
+        fputc((int)((index * 31 + i * 7) % 251), file);
+    fclose(file);
+}
+
+void CheckArchiveBytes(const std::vector<unsigned char> &buffer, int index, unsigned startSector)
+{
+    unsigned base = startSector * CDSTREAM_SECTOR_SIZE;
+    for (size_t i = 0; i < buffer.size(); i++) {
+        unsigned char expected = (unsigned char)((index * 31 + (base + (unsigned)i) * 7) % 251);
+        if (buffer[i] != expected) {
+            CHECK(buffer[i] == expected);
+            return;
+        }
+    }
+}
+
+std::string ArchiveName(int index)
+{
+    char name[32];
+    snprintf(name, sizeof(name), "archive_%02d.img", index);
+    return name;
+}
+
+// Keep at most five open handles across sixteen archives while pinning slot zero.
+void LruPoolAndPinning()
+{
+    const int ARCHIVE_COUNT = 16;
+    std::string dir = MakeTempDir("lru");
+    std::vector<std::string> paths(ARCHIVE_COUNT);
+    std::vector<int> handles(ARCHIVE_COUNT);
+
+    for (int i = 0; i < ARCHIVE_COUNT; i++) {
+        paths[i] = dir + "/" + ArchiveName(i);
+        WriteArchive(paths[i], i, ARCHIVE_SECTORS);
+    }
+
+    CdStreamInit(2);
+    for (int i = 0; i < ARCHIVE_COUNT; i++) {
+        handles[i] = CdStreamOpen(paths[i].c_str(), false);
+        CHECK(handles[i] == (i << CDSTREAM_IMAGE_SHIFT));
+        CHECK(PortCdStreamOpenCount() <= 5);
+        CHECK(PortCdStreamIsOpen(0));
+    }
+
+    CHECK(GetGTA3ImgSize() == (int32)(ARCHIVE_SECTORS * CDSTREAM_SECTOR_SIZE));
+    CHECK(PortCdStreamOpenCount() == 5);
+    int liveCount = 0;
+    for (int i = 0; i < ARCHIVE_COUNT; i++) {
+        if (PortCdStreamIsOpen(i))
+            liveCount++;
+    }
+    CHECK(liveCount == 5);
+    CHECK(PortCdStreamIsOpen(0));
+    for (int i = 1; i <= 11; i++)
+        CHECK(!PortCdStreamIsOpen(i));
+    for (int i = 12; i < ARCHIVE_COUNT; i++)
+        CHECK(PortCdStreamIsOpen(i));
+
+    const int reads[] = {1, 0, 5, 15, 2};
+    std::vector<unsigned char> buffer(ARCHIVE_SECTORS * CDSTREAM_SECTOR_SIZE);
+    for (unsigned r = 0; r < sizeof(reads) / sizeof(reads[0]); r++) {
+        int slot = reads[r];
+        memset(&buffer[0], 0xff, buffer.size());
+        CHECK(CdStreamRead(0, &buffer[0], (unsigned int)handles[slot], ARCHIVE_SECTORS) == 1);
+        CHECK(CdStreamSync(0) == 0);
+        CheckArchiveBytes(buffer, slot, 0);
+        CHECK(PortCdStreamOpenCount() == 5);
+        CHECK(PortCdStreamIsOpen(0));
+        CHECK(PortCdStreamIsOpen(slot));
+    }
+
+    CdStreamShutdown();
+    CHECK(PortCdStreamOpenCount() == 0);
+    CheckFreed();
+
+    for (int i = 0; i < ARCHIVE_COUNT; i++)
+        remove(paths[i].c_str());
+    rmdir(dir.c_str());
+}
+
+// Reopen evicted relative archives after the current working directory changes elsewhere.
+void ChdirAfterOpen()
+{
+    const int ARCHIVE_COUNT = 8;
+    std::string dir = MakeTempDir("chdir");
+    std::string otherDir = dir + "/other";
+    CHECK(mkdir(otherDir.c_str(), 0700) == 0);
+
+    std::vector<std::string> relNames(ARCHIVE_COUNT);
+    std::vector<int> handles(ARCHIVE_COUNT);
+    for (int i = 0; i < ARCHIVE_COUNT; i++) {
+        relNames[i] = ArchiveName(i);
+        WriteArchive(dir + "/" + relNames[i], i, ARCHIVE_SECTORS);
+    }
+
+    char savedCwd[512];
+    CHECK(getcwd(savedCwd, sizeof(savedCwd)) != NULL);
+    CHECK(chdir(dir.c_str()) == 0);
+
+    CdStreamInit(2);
+    for (int i = 0; i < ARCHIVE_COUNT; i++) {
+        handles[i] = CdStreamOpen(relNames[i].c_str(), false);
+        CHECK(handles[i] == (i << CDSTREAM_IMAGE_SHIFT));
+    }
+    CHECK(PortCdStreamOpenCount() == 5);
+    CHECK(PortCdStreamIsOpen(0));
+    CHECK(!PortCdStreamIsOpen(1));
+    CHECK(!PortCdStreamIsOpen(2));
+    CHECK(!PortCdStreamIsOpen(3));
+
+    CHECK(chdir(otherDir.c_str()) == 0);
+
+    std::vector<unsigned char> twoSectors(2 * CDSTREAM_SECTOR_SIZE);
+    std::vector<unsigned char> fourSectors(ARCHIVE_SECTORS * CDSTREAM_SECTOR_SIZE);
+
+    CHECK(CdStreamRead(0, &twoSectors[0], (unsigned int)handles[1] | 1u, 2) == 1);
+    CHECK(CdStreamSync(0) == 0);
+    CheckArchiveBytes(twoSectors, 1, 1);
+
+    CHECK(CdStreamRead(0, &fourSectors[0], (unsigned int)handles[2], ARCHIVE_SECTORS) == 1);
+    CHECK(CdStreamSync(0) == 0);
+    CheckArchiveBytes(fourSectors, 2, 0);
+
+    CHECK(CdStreamRead(0, &twoSectors[0], (unsigned int)handles[3] | 2u, 2) == 1);
+    CHECK(CdStreamSync(0) == 0);
+    CheckArchiveBytes(twoSectors, 3, 2);
+
+    CHECK(CdStreamRead(0, &fourSectors[0], (unsigned int)handles[0], ARCHIVE_SECTORS) == 1);
+    CHECK(CdStreamSync(0) == 0);
+    CheckArchiveBytes(fourSectors, 0, 0);
+
+    CHECK(GetGTA3ImgSize() == (int32)(ARCHIVE_SECTORS * CDSTREAM_SECTOR_SIZE));
+    CHECK(PortCdStreamOpenCount() == 5);
+    CHECK(PortCdStreamIsOpen(0));
+
+    CHECK(chdir(savedCwd) == 0);
+    CdStreamShutdown();
+    CheckFreed();
+
+    for (int i = 0; i < ARCHIVE_COUNT; i++)
+        remove((dir + "/" + relNames[i]).c_str());
+    rmdir(otherDir.c_str());
+    rmdir(dir.c_str());
+}
+
+// Verify suspend settles active reads, holds queued reads, and resume drains them.
+void SuspendAndResume()
+{
+    PortCdStreamSuspend();
+    PortCdStreamResume();
+
+    std::string dir = MakeTempDir("suspend");
+    std::string secondPath = dir + "/second.img";
+    WriteArchive(secondPath, 1, ARCHIVE_SECTORS);
+
+    CdStreamInit(4);
+    CHECK(CdStreamOpen(imagePath.c_str(), false) == 0);
+    int secondHandle = CdStreamOpen(secondPath.c_str(), false);
+    CHECK(secondHandle == (1 << CDSTREAM_IMAGE_SHIFT));
+
+    std::vector<unsigned char> buf0(SECTORS * CDSTREAM_SECTOR_SIZE, 0xaa);
+    std::vector<unsigned char> buf1(ARCHIVE_SECTORS * CDSTREAM_SECTOR_SIZE, 0xaa);
+    std::vector<unsigned char> buf2(SECTORS * CDSTREAM_SECTOR_SIZE, 0xaa);
+    std::vector<unsigned char> buf3(ARCHIVE_SECTORS * CDSTREAM_SECTOR_SIZE, 0xaa);
+
+    waitExitOnBroadcast = false;
+    CHECK(CdStreamRead(0, &buf0[0], 0, SECTORS) == 1);
+    CHECK(CdStreamRead(1, &buf1[0], (unsigned int)secondHandle, ARCHIVE_SECTORS) == 1);
+    PortCdStreamSuspend();
+
+    CHECK(CdStreamGetStatus(0) != CDSTREAM_STATUS_READING);
+    CHECK(CdStreamGetStatus(1) != CDSTREAM_STATUS_READING);
+
+    CHECK(CdStreamRead(2, &buf2[0], 0, SECTORS) == 1);
+    CHECK(CdStreamRead(3, &buf3[0], (unsigned int)secondHandle, ARCHIVE_SECTORS) == 1);
+    usleep(20000);
+    CHECK(CdStreamGetStatus(2) == CDSTREAM_STATUS_QUEUED);
+    CHECK(CdStreamGetStatus(3) == CDSTREAM_STATUS_QUEUED);
+    CHECK(buf2[0] == 0xaa);
+    CHECK(buf3[0] == 0xaa);
+
+    PortCdStreamSuspend();
+    CHECK(CdStreamGetStatus(2) == CDSTREAM_STATUS_QUEUED);
+    CHECK(CdStreamGetStatus(3) == CDSTREAM_STATUS_QUEUED);
+
+    PortCdStreamResume();
+    CHECK(CdStreamSync(0) == 0);
+    CHECK(CdStreamSync(1) == 0);
+    CHECK(CdStreamSync(2) == 0);
+    CHECK(CdStreamSync(3) == 0);
+
+    for (unsigned i = 0; i < buf0.size(); i += 997)
+        CHECK(buf0[i] == (unsigned char)(i * 7 % 251));
+    for (unsigned i = 0; i < buf2.size(); i += 997)
+        CHECK(buf2[i] == (unsigned char)(i * 7 % 251));
+    CheckArchiveBytes(buf1, 1, 0);
+    CheckArchiveBytes(buf3, 1, 0);
+
+    PortCdStreamSuspend();
+    waitExitOnBroadcast = true;
+    CdStreamShutdown();
+    CheckFreed();
+
+    PortCdStreamSuspend();
+    PortCdStreamResume();
+
+    remove(secondPath.c_str());
+    rmdir(dir.c_str());
+}
+
 }  // namespace
 
 int main()
@@ -347,6 +585,9 @@ int main()
     WriteImage();
     IdleStop();
     ReadInFlight();
+    LruPoolAndPinning();
+    ChdirAfterOpen();
+    SuspendAndResume();
     remove(imagePath.c_str());
     if (failures) {
         printf("%d failure(s)\n", failures);

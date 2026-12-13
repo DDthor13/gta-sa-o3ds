@@ -10,9 +10,12 @@
 #include "IOP/cdstream/CdStream.h"
 
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <string>
 #include <sys/stat.h>
+#include <unistd.h>
 
 char gCdImageNames[MAX_CDIMAGES][64];
 
@@ -22,22 +25,34 @@ struct Channel {
     unsigned int posn;
     unsigned int size;
     void *buffer;
-    FILE *file;
+    int image;
     bool loading;
     int error;
 };
 
 const int MAX_STREAM_CHANNELS = 5;
+const int MAX_OPEN_IMAGES = 5;
 // Above the 0x30 main thread
 const int READER_PRIORITY = 0x2f;
 
 FILE *imageFiles[MAX_CDIMAGES];
+char imagePaths[MAX_CDIMAGES][256];
+unsigned long long imageLru[MAX_CDIMAGES];
+unsigned long long lruCounter = 0;
+int openImageCount = 0;
+uint32_t gta3ImgSizeBytes = 0;
+int activeReaderImage = -1;
+LightLock filesLock;
+bool filesLockInitialized = false;
+
 int numChannels;
 Channel channels[MAX_STREAM_CHANNELS];
 int lastPosnRead;
 Thread reader;
 bool readerRunning;
 bool readerStopping;
+bool readerPaused = false;
+bool readerBusy = false;
 LightLock lock;
 CondVar queued;
 CondVar done;
@@ -47,46 +62,112 @@ PortWorkerStackWatermark readerWatermark;
 
 bool SeekImage(FILE *file, unsigned int sector);
 
-const char *ImageName(FILE *file)
+void EnsureFilesLock()
 {
-    for (int i = 0; i < MAX_CDIMAGES; i++)
-        if (imageFiles[i] == file)
-            return gCdImageNames[i];
-    return "<unknown>";
+    if (!filesLockInitialized) {
+        LightLock_Init(&filesLock);
+        filesLockInitialized = true;
+    }
+}
+
+// Evict the oldest unpinned inactive image slot to stay within the pool limit.
+bool EvictLruImage(int protectedSlot)
+{
+    int victim = -1;
+    unsigned long long oldestLru = 0;
+    for (int j = 1; j < MAX_CDIMAGES; j++) {
+        if (j == protectedSlot || j == activeReaderImage || !imageFiles[j])
+            continue;
+        if (victim == -1 || imageLru[j] < oldestLru) {
+            victim = j;
+            oldestLru = imageLru[j];
+        }
+    }
+    if (victim == -1)
+        return false;
+    fclose(imageFiles[victim]);
+    imageFiles[victim] = NULL;
+    openImageCount--;
+    return true;
+}
+
+// Resolve and return an open handle for the image slot, reopening if evicted.
+FILE *AcquireImageFile(int image)
+{
+    EnsureFilesLock();
+    LightLock_Lock(&filesLock);
+    if (image < 0 || image >= MAX_CDIMAGES || imagePaths[image][0] == '\0') {
+        LightLock_Unlock(&filesLock);
+        return NULL;
+    }
+    if (imageFiles[image]) {
+        imageLru[image] = ++lruCounter;
+        activeReaderImage = image;
+        FILE *file = imageFiles[image];
+        LightLock_Unlock(&filesLock);
+        return file;
+    }
+    while (openImageCount >= MAX_OPEN_IMAGES) {
+        if (!EvictLruImage(image))
+            break;
+    }
+    FILE *file = gtasa_fopen(imagePaths[image], "rb");
+    if (!file) {
+        LightLock_Unlock(&filesLock);
+        return NULL;
+    }
+    imageFiles[image] = file;
+    imageLru[image] = ++lruCounter;
+    openImageCount++;
+    activeReaderImage = image;
+    LightLock_Unlock(&filesLock);
+    return file;
+}
+
+void ReleaseImageFile()
+{
+    LightLock_Lock(&filesLock);
+    activeReaderImage = -1;
+    LightLock_Unlock(&filesLock);
 }
 
 void ReaderMain(void *)
 {
     LightLock_Lock(&lock);
     for (;;) {
-        while (queueFirst == queueLast && !readerStopping)
+        while ((readerPaused || queueFirst == queueLast) && !readerStopping)
             CondVar_Wait(&queued, &lock);
         if (readerStopping && queueFirst == queueLast)
             break;
         Channel &channel = channels[queue[queueFirst]];
         channel.loading = true;
-        FILE *file = channel.file;
+        int image = channel.image;
         void *buffer = channel.buffer;
         size_t bytes = (size_t)channel.size * CDSTREAM_SECTOR_SIZE;
         unsigned int position = channel.posn;
+        readerBusy = true;
         LightLock_Unlock(&lock);
 
         int error = 0;
         size_t total = 0;
         unsigned long long readStart = PortThreadsNow();
+        const char *name = (image >= 0 && image < MAX_CDIMAGES && gCdImageNames[image][0])
+                               ? gCdImageNames[image]
+                               : "<no image>";
+        FILE *file = AcquireImageFile(image);
         if (!file) {
             error = CDSTREAM_STATUS_READ_ERROR;
-            PortDiagFailure("cd read", "<no image>", 0);
+            PortDiagFailure("cd read", name, 0);
         } else if (!SeekImage(file, position)) {
             error = CDSTREAM_STATUS_READ_ERROR;
-            PortDiagFailure("cd seek", ImageName(file), errno);
+            PortDiagFailure("cd seek", name, errno);
         } else {
             while (total < bytes) {
                 size_t got = fread((char *)buffer + total, 1, bytes - total, file);
                 if (!got) {
                     if (ferror(file)) {
                         error = CDSTREAM_STATUS_READ_ERROR;
-                        PortDiagFailure("cd read", ImageName(file), errno);
+                        PortDiagFailure("cd read", name, errno);
                     }
                     break;
                 }
@@ -97,9 +178,10 @@ void ReaderMain(void *)
                 memset((char *)buffer + total, 0, bytes - total);
             else if (total != bytes && !error) {
                 error = CDSTREAM_STATUS_READ_ERROR;
-                PortDiagFailure("cd read past end", ImageName(file), 0);
+                PortDiagFailure("cd read past end", name, 0);
             }
         }
+        ReleaseImageFile();
         PortCountersStream(total, readStart);
         PortThreadsBusy(PORT_THREAD_READER, readStart);
 
@@ -107,6 +189,7 @@ void ReaderMain(void *)
         channel.error = error;
         channel.size = 0;
         channel.loading = false;
+        readerBusy = false;
         queueFirst = (queueFirst + 1) % (numChannels + 1);
         CondVar_Broadcast(&done);
     }
@@ -137,10 +220,7 @@ bool SeekImage(FILE *file, unsigned int sector)
 
 int32 GetGTA3ImgSize()
 {
-    struct stat info;
-    if (!imageFiles[0] || fstat(fileno(imageFiles[0]), &info) != 0)
-        return 0;
-    return (int32)(uint32)info.st_size;
+    return (int32)gta3ImgSizeBytes;
 }
 
 void CdStreamInit(int count)
@@ -149,13 +229,23 @@ void CdStreamInit(int count)
         return;
     for (int i = 0; i < MAX_CDIMAGES; i++) {
         imageFiles[i] = NULL;
+        imagePaths[i][0] = '\0';
+        imageLru[i] = 0;
         gCdImageNames[i][0] = '\0';
     }
+    openImageCount = 0;
+    lruCounter = 0;
+    gta3ImgSizeBytes = 0;
+    activeReaderImage = -1;
     numChannels = count < MAX_STREAM_CHANNELS ? count : MAX_STREAM_CHANNELS;
     memset(channels, 0, sizeof(channels));
     queueFirst = queueLast = 0;
     readerStopping = false;
+    readerPaused = false;
+    readerBusy = false;
     LightLock_Init(&lock);
+    LightLock_Init(&filesLock);
+    filesLockInitialized = true;
     CondVar_Init(&queued);
     CondVar_Init(&done);
     bool stackReserved = PortMemoryWorkerStackAlloc(GTASA_3DS_WORKER_STACK_SIZE) != 0;
@@ -193,20 +283,59 @@ void CdStreamShutdown()
 
 int CdStreamOpen(const char *filename, bool)
 {
-    int i;
-    for (i = 0; i < MAX_CDIMAGES; i++)
-        if (!imageFiles[i])
-            break;
-    if (i == MAX_CDIMAGES)
-        return 0;
-    FILE *file = gtasa_fopen(filename, "rb");
-    if (!file) {
-        PortDiagFailure("cd open", filename, errno);
+    if (!filename || !filename[0]) {
+        PortDiagFailure("cd open", filename ? filename : "", EINVAL);
         return 0;
     }
+    std::string resolved = ResolvePath(filename);
+    // Anchor relative paths to the current directory so later chdir calls stay valid.
+    if (!resolved.empty() && !strchr(resolved.c_str(), ':') && resolved[0] != '/') {
+        char cwd[512];
+        if (getcwd(cwd, sizeof(cwd)) != NULL && cwd[0] != '\0') {
+            size_t len = strlen(cwd);
+            if (cwd[len - 1] == '/')
+                resolved = std::string(cwd) + resolved;
+            else
+                resolved = std::string(cwd) + "/" + resolved;
+        }
+    }
+    if (resolved.empty() || resolved.size() >= sizeof(imagePaths[0])) {
+        PortDiagFailure("cd open", filename, resolved.empty() ? EINVAL : ENAMETOOLONG);
+        return 0;
+    }
+
+    EnsureFilesLock();
+    LightLock_Lock(&filesLock);
+    int i;
+    for (i = 0; i < MAX_CDIMAGES; i++)
+        if (imagePaths[i][0] == '\0')
+            break;
+    if (i == MAX_CDIMAGES) {
+        LightLock_Unlock(&filesLock);
+        return 0;
+    }
+    while (openImageCount >= MAX_OPEN_IMAGES) {
+        if (!EvictLruImage(-1))
+            break;
+    }
+    FILE *file = gtasa_fopen(resolved.c_str(), "rb");
+    if (!file) {
+        int err = errno;
+        LightLock_Unlock(&filesLock);
+        PortDiagFailure("cd open", filename, err);
+        return 0;
+    }
+    if (i == 0) {
+        struct stat info;
+        gta3ImgSizeBytes = fstat(fileno(file), &info) == 0 ? (uint32_t)info.st_size : 0;
+    }
     imageFiles[i] = file;
+    memcpy(imagePaths[i], resolved.c_str(), resolved.size() + 1);
+    imageLru[i] = ++lruCounter;
+    openImageCount++;
     strncpy(gCdImageNames[i], filename, sizeof(gCdImageNames[i]) - 1);
     gCdImageNames[i][sizeof(gCdImageNames[i]) - 1] = '\0';
+    LightLock_Unlock(&filesLock);
     return i << CDSTREAM_IMAGE_SHIFT;
 }
 
@@ -224,7 +353,7 @@ int CdStreamRead(int cid, void *buffer, unsigned int posn, unsigned int size)
         LightLock_Unlock(&lock);
         return 0;
     }
-    channel.file = imageFiles[image];
+    channel.image = image;
     channel.error = 0;
     channel.posn = posn & CDSTREAM_SECTOR_MASK;
     channel.size = size;
@@ -286,10 +415,61 @@ void CdStreamRemoveImages()
 {
     for (int i = 0; i < numChannels; i++)
         CdStreamSync(i);
+    EnsureFilesLock();
+    LightLock_Lock(&filesLock);
     for (int i = 0; i < MAX_CDIMAGES; i++) {
         if (imageFiles[i])
             fclose(imageFiles[i]);
         imageFiles[i] = NULL;
+        imagePaths[i][0] = '\0';
+        imageLru[i] = 0;
         gCdImageNames[i][0] = '\0';
     }
+    openImageCount = 0;
+    lruCounter = 0;
+    gta3ImgSizeBytes = 0;
+    activeReaderImage = -1;
+    LightLock_Unlock(&filesLock);
+}
+
+void PortCdStreamSuspend()
+{
+    if (!readerRunning)
+        return;
+    LightLock_Lock(&lock);
+    readerPaused = true;
+    CondVar_Broadcast(&queued);
+    while (readerBusy)
+        CondVar_Wait(&done, &lock);
+    LightLock_Unlock(&lock);
+}
+
+void PortCdStreamResume()
+{
+    if (!readerRunning)
+        return;
+    LightLock_Lock(&lock);
+    readerPaused = false;
+    CondVar_Broadcast(&queued);
+    LightLock_Unlock(&lock);
+}
+
+int PortCdStreamOpenCount()
+{
+    EnsureFilesLock();
+    LightLock_Lock(&filesLock);
+    int count = openImageCount;
+    LightLock_Unlock(&filesLock);
+    return count;
+}
+
+bool PortCdStreamIsOpen(int slot)
+{
+    if (slot < 0 || slot >= MAX_CDIMAGES)
+        return false;
+    EnsureFilesLock();
+    LightLock_Lock(&filesLock);
+    bool open = imageFiles[slot] != NULL;
+    LightLock_Unlock(&filesLock);
+    return open;
 }
