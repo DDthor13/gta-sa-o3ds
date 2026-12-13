@@ -37,6 +37,7 @@
 #include "render_3ds.h"
 #include "render_stage_3ds.h"
 #include "skin_jobs_3ds.h"
+#include "skin_palette_3ds.h"
 // task-55: stereoscopic 3D slider state and hysteresis
 #include "stereo_state_3ds.h"
 #include "stream_counters_3ds.h"
@@ -51,6 +52,7 @@ extern "C" {
 // task-6.16: superseded
 // #include "im2d_shbin.h"
 #include "shaders_shbin.h"
+#include "skin_shaders_shbin.h"
 RwDevice *_rwDeviceGetHandle(void);
 // citro3d internal: waits for submitted GPU work
 void C3Di_RenderQueueWaitDone(void);
@@ -120,6 +122,11 @@ const int DVLE_WORLD_APART = 3;
 const int DVLE_WORLD_SHORT = 4;
 // task-61: per-fragment ped lighting shader
 const int DVLE_PED = 5;
+// task-64: dedicated skin_shaders.shbin entries and limits
+const int DVLE_SKIN_WORLD = 0;
+const int DVLE_SKIN_PED = 1;
+const int PORT_SKIN_MAX_DIRECTIONALS = 5;
+const int VERTEX_LAYOUT_SKIN = -1;
 const RwUInt32 WHITE_TEXTURE_SIZE = 8;
 // task-6.28: superseded, the limit follows the heap split
 // const size_t MAX_GPU_TEXTURE_BYTES = GTASA_3DS_TEXTURE_BUDGET;
@@ -260,7 +267,15 @@ enum ShaderProgram {
     PROGRAM_GRASS,
     // task-61: per-fragment ped lighting shader
     PROGRAM_PED,
+    // task-64: dedicated 4-weight GPU skinning shaders
+    PROGRAM_SKIN_WORLD,
+    PROGRAM_SKIN_PED,
 };
+
+inline bool IsSkinProgram(ShaderProgram program)
+{
+    return program == PROGRAM_SKIN_WORLD || program == PROGRAM_SKIN_PED;
+}
 
 // One render view of the camera
 // - per eye: target, viewport, projection
@@ -326,6 +341,28 @@ struct WorldUniforms {
     int uvTransform;
     // task-55: stereoscopic off-axis shift
     int stereoParams;
+};
+
+// task-64: skin_shaders.shbin shared uniform locations
+struct SkinUniforms {
+    int projection;
+    int stereoParams;
+    int materialColor;
+    int shading;
+    int ambient;
+    int surface;
+    int lightDirection;
+    int lightColor;
+    int localPosition;
+    int localDirection;
+    int localColor;
+    int boneMatrices;
+    int lightLoop;
+    int localLoop;
+    int lit;
+    int directionals;
+    int locals;
+    int fog;
 };
 
 // Draw counters for one frame
@@ -406,6 +443,13 @@ C3D_LightLut pedLutFresnel;
 C3D_LightLutDA pedLutDistAttn[PED_MAX_LOCAL_LIGHTS];
 float pedLocalScale[PED_MAX_LOCAL_LIGHTS];
 bool pedLightReady;
+// task-64: dedicated GPU skinning shader binary and programs
+DVLB_s *skinDvlb;
+shaderProgram_s skinWorldProgram;
+shaderProgram_s skinPedProgram;
+bool skinWorldProgramReady;
+bool skinPedProgramReady;
+SkinUniforms skinUniforms;
 WorldUniforms worldUniforms;
 C3D_Tex fogRamp;
 // task-6.33: last world uniform values set
@@ -2708,19 +2752,21 @@ void UnbindPedLightEnv(RenderContext &c)
 }
 
 // Configure ped light environment in Z-negated PICA lighting space
-void UpdatePedLightEnv(const RenderContext &c, const PortWorldMesh &mesh, RwUInt32 &rimColorOut)
+// task-64: shared between PROGRAM_PED and PROGRAM_SKIN_PED
+void UpdatePedLightEnv(const RenderContext &c, RwRGBA color, RwReal surfaceAmbient, RwReal surfaceDiffuse,
+                       RwUInt32 &rimColorOut)
 {
     const PortWorldLights &lights = c.currentLights;
-    float matR = mesh.color.red / 255.0f;
-    float matG = mesh.color.green / 255.0f;
-    float matB = mesh.color.blue / 255.0f;
+    float matR = color.red / 255.0f;
+    float matG = color.green / 255.0f;
+    float matB = color.blue / 255.0f;
 
     C3D_Material mat;
     memset(&mat, 0, sizeof(mat));
     // citro3d C3D_Material arrays store BGR ([0]=B, [1]=G, [2]=R)
-    mat.emission[0] = Clamp01(lights.ambient.blue * mesh.surfaceAmbient * matB);
-    mat.emission[1] = Clamp01(lights.ambient.green * mesh.surfaceAmbient * matG);
-    mat.emission[2] = Clamp01(lights.ambient.red * mesh.surfaceAmbient * matR);
+    mat.emission[0] = Clamp01(lights.ambient.blue * surfaceAmbient * matB);
+    mat.emission[1] = Clamp01(lights.ambient.green * surfaceAmbient * matG);
+    mat.emission[2] = Clamp01(lights.ambient.red * surfaceAmbient * matR);
     mat.diffuse[0] = matB;
     mat.diffuse[1] = matG;
     mat.diffuse[2] = matR;
@@ -2750,9 +2796,9 @@ void UpdatePedLightEnv(const RenderContext &c, const PortWorldMesh &mesh, RwUInt
         C3D_FVec pos = FVec4_New(lx, ly, -lz, 0.0f);
         C3D_LightEnable(&pedLights[i], true);
         C3D_LightPosition(&pedLights[i], &pos);
-        float dr = Clamp01(lights.color[i].red * mesh.surfaceDiffuse);
-        float dg = Clamp01(lights.color[i].green * mesh.surfaceDiffuse);
-        float db = Clamp01(lights.color[i].blue * mesh.surfaceDiffuse);
+        float dr = Clamp01(lights.color[i].red * surfaceDiffuse);
+        float dg = Clamp01(lights.color[i].green * surfaceDiffuse);
+        float db = Clamp01(lights.color[i].blue * surfaceDiffuse);
         C3D_LightAmbient(&pedLights[i], 0.0f, 0.0f, 0.0f);
         C3D_LightDiffuse(&pedLights[i], dr, dg, db);
         C3D_LightSpecular0(&pedLights[i], dr, dg, db);
@@ -2780,9 +2826,9 @@ void UpdatePedLightEnv(const RenderContext &c, const PortWorldMesh &mesh, RwUInt
         } else {
             C3D_LightDistAttn(&pedLights[slot], NULL);
         }
-        float lr = Clamp01(loc.color[0] * mesh.surfaceDiffuse);
-        float lg = Clamp01(loc.color[1] * mesh.surfaceDiffuse);
-        float lb = Clamp01(loc.color[2] * mesh.surfaceDiffuse);
+        float lr = Clamp01(loc.color[0] * surfaceDiffuse);
+        float lg = Clamp01(loc.color[1] * surfaceDiffuse);
+        float lb = Clamp01(loc.color[2] * surfaceDiffuse);
         C3D_LightAmbient(&pedLights[slot], 0.0f, 0.0f, 0.0f);
         C3D_LightDiffuse(&pedLights[slot], lr, lg, lb);
         C3D_LightSpecular0(&pedLights[slot], lr * 0.5f, lg * 0.5f, lb * 0.5f);
@@ -2798,6 +2844,11 @@ void UpdatePedLightEnv(const RenderContext &c, const PortWorldMesh &mesh, RwUInt
     u32 gByte = (u32)(rimG * 255.0f + 0.5f);
     u32 bByte = (u32)(rimB * 255.0f + 0.5f);
     rimColorOut = 0xff000000u | rByte | (gByte << 8) | (bByte << 16);
+}
+
+void UpdatePedLightEnv(const RenderContext &c, const PortWorldMesh &mesh, RwUInt32 &rimColorOut)
+{
+    UpdatePedLightEnv(c, mesh.color, mesh.surfaceAmbient, mesh.surfaceDiffuse, rimColorOut);
 }
 
 void InvalidateNativeState(RenderContext &c)
@@ -2944,6 +2995,18 @@ void BuildWorldAttributes(C3D_AttrInfo *attributes, int layout, bool diagnostic)
 void SetWorldAttributes()
 {
     BuildWorldAttributes(C3D_GetAttrInfo(), PORT_WORLD_LAYOUT_FLOAT_5, true);
+}
+
+// task-64: 5-component 32-byte PortSkinGpuVertex attribute layout
+void SetSkinAttributes()
+{
+    C3D_AttrInfo *attributes = C3D_GetAttrInfo();
+    AttrInfo_Init(attributes);
+    AttrInfo_AddLoader(attributes, 0, GPU_FLOAT, 3);
+    AttrInfo_AddLoader(attributes, 1, GPU_UNSIGNED_BYTE, 4);
+    AttrInfo_AddLoader(attributes, 2, GPU_FLOAT, 2);
+    AttrInfo_AddLoader(attributes, 3, GPU_BYTE, 4);
+    AttrInfo_AddLoader(attributes, 4, GPU_UNSIGNED_BYTE, 4);
 }
 
 // task-8.65: immutable component words, prepared on main
@@ -3168,8 +3231,12 @@ void UseProgram(RenderContext &c, ShaderProgram program)
         FarBreak(FAR_BREAK_PROGRAM);
     // task-6.46: citro3d binds programs
     ExitDirect(c);
-    // task-61: detach ped fragment lighting when leaving PROGRAM_PED
-    if (c.activeProgram == PROGRAM_PED && program != PROGRAM_PED)
+    // task-64: superseded, single PROGRAM_PED check
+    // if (c.activeProgram == PROGRAM_PED && program != PROGRAM_PED)
+    //     UnbindPedLightEnv(c);
+    bool wasPed = c.activeProgram == PROGRAM_PED || c.activeProgram == PROGRAM_SKIN_PED;
+    bool isPed = program == PROGRAM_PED || program == PROGRAM_SKIN_PED;
+    if (wasPed && !isPed)
         UnbindPedLightEnv(c);
     if (program == PROGRAM_WORLD) {
         // task-6.100: superseded, one world program
@@ -3187,9 +3254,20 @@ void UseProgram(RenderContext &c, ShaderProgram program)
         C3D_BindProgram(&pedProgram);
         SetWorldAttributes();
         c.native.vertexLayout = PORT_WORLD_LAYOUT_FLOAT_5;
+    } else if (program == PROGRAM_SKIN_WORLD) {
+        // task-64: dedicated GPU skinning shader (lit and shadow)
+        C3D_BindProgram(&skinWorldProgram);
+        SetSkinAttributes();
+        c.native.vertexLayout = VERTEX_LAYOUT_SKIN;
+    } else if (program == PROGRAM_SKIN_PED) {
+        // task-64: dedicated GPU skinning shader (per-fragment ped lighting)
+        C3D_BindProgram(&skinPedProgram);
+        SetSkinAttributes();
+        c.native.vertexLayout = VERTEX_LAYOUT_SKIN;
     } else {
         C3D_BindProgram(&im2dProgram);
         SetIm2DAttributes();
+        c.native.vertexLayout = VERTEX_LAYOUT_SKIN;
     }
     c.activeProgram = program;
     c.native.fixedValid = false;
@@ -3353,6 +3431,64 @@ bool InitializeGraphics()
     InvalidateNativeState(mainContext);
     projectionUniform = shaderInstanceGetUniformLocation(im2dProgram.vertexShader, "projection");
     im2dStereoUniform = shaderInstanceGetUniformLocation(im2dProgram.vertexShader, "stereoParams");
+    // task-64: dedicated skin_shaders.shbin (optional, falls back to CPU skinning)
+    skinDvlb = DVLB_ParseFile((u32 *)skin_shaders_shbin, skin_shaders_shbin_size);
+    skinWorldProgramReady = skinDvlb && skinDvlb->numDVLE > DVLE_SKIN_WORLD &&
+                            shaderProgramInit(&skinWorldProgram) == 0 &&
+                            shaderProgramSetVsh(&skinWorldProgram, PortShaderEntry(skinDvlb, DVLE_SKIN_WORLD)) == 0;
+    skinPedProgramReady = skinDvlb && skinDvlb->numDVLE > DVLE_SKIN_PED &&
+                          shaderProgramInit(&skinPedProgram) == 0 &&
+                          shaderProgramSetVsh(&skinPedProgram, PortShaderEntry(skinDvlb, DVLE_SKIN_PED)) == 0;
+    if (skinWorldProgramReady) {
+        shaderInstance_s *vsh = skinWorldProgram.vertexShader;
+        skinUniforms.projection = shaderInstanceGetUniformLocation(vsh, "projection");
+        skinUniforms.stereoParams = shaderInstanceGetUniformLocation(vsh, "stereoParams");
+        skinUniforms.materialColor = shaderInstanceGetUniformLocation(vsh, "materialColor");
+        skinUniforms.shading = shaderInstanceGetUniformLocation(vsh, "shading");
+        skinUniforms.ambient = shaderInstanceGetUniformLocation(vsh, "ambient");
+        skinUniforms.surface = shaderInstanceGetUniformLocation(vsh, "surface");
+        skinUniforms.lightDirection = shaderInstanceGetUniformLocation(vsh, "lightDirection");
+        skinUniforms.lightColor = shaderInstanceGetUniformLocation(vsh, "lightColor");
+        skinUniforms.localPosition = shaderInstanceGetUniformLocation(vsh, "localPosition");
+        skinUniforms.localDirection = shaderInstanceGetUniformLocation(vsh, "localDirection");
+        skinUniforms.localColor = shaderInstanceGetUniformLocation(vsh, "localColor");
+        skinUniforms.boneMatrices = shaderInstanceGetUniformLocation(vsh, "boneMatrices");
+        skinUniforms.lightLoop = shaderInstanceGetUniformLocation(vsh, "lightLoop");
+        skinUniforms.localLoop = shaderInstanceGetUniformLocation(vsh, "localLoop");
+        skinUniforms.lit = shaderInstanceGetUniformLocation(vsh, "lit");
+        skinUniforms.directionals = shaderInstanceGetUniformLocation(vsh, "directionals");
+        skinUniforms.locals = shaderInstanceGetUniformLocation(vsh, "locals");
+        skinUniforms.fog = shaderInstanceGetUniformLocation(vsh, "fog");
+        bool ok = skinUniforms.projection == projectionUniform &&
+                  skinUniforms.stereoParams == worldUniforms.stereoParams && skinUniforms.materialColor >= 0 &&
+                  skinUniforms.shading >= 0 && skinUniforms.ambient >= 0 && skinUniforms.surface >= 0 &&
+                  skinUniforms.lightDirection >= 0 && skinUniforms.lightColor >= 0 &&
+                  skinUniforms.localPosition >= 0 && skinUniforms.localDirection >= 0 &&
+                  skinUniforms.localColor >= 0 && skinUniforms.boneMatrices >= 0 &&
+                  skinUniforms.boneMatrices + PORT_SKIN_MAX_PALETTE_BONES * 3 <= C3D_FVUNIF_COUNT &&
+                  skinUniforms.lightLoop >= 0x60 && skinUniforms.localLoop >= 0x60 && skinUniforms.lit >= 0x68 &&
+                  skinUniforms.directionals >= 0x68 && skinUniforms.locals >= 0x68 && skinUniforms.fog >= 0x68;
+        if (!ok) {
+            skinWorldProgramReady = false;
+            skinPedProgramReady = false;
+            PortDiagFailure("renderer init", "skin world shader uniform mismatch", 0);
+        }
+    } else {
+        PortDiagFailure("renderer init", "skin world shader", 0);
+    }
+    if (skinWorldProgramReady && skinPedProgramReady) {
+        shaderInstance_s *pvsh = skinPedProgram.vertexShader;
+        bool match = shaderInstanceGetUniformLocation(pvsh, "projection") == skinUniforms.projection &&
+                     shaderInstanceGetUniformLocation(pvsh, "stereoParams") == skinUniforms.stereoParams &&
+                     shaderInstanceGetUniformLocation(pvsh, "materialColor") == skinUniforms.materialColor &&
+                     shaderInstanceGetUniformLocation(pvsh, "shading") == skinUniforms.shading &&
+                     shaderInstanceGetUniformLocation(pvsh, "boneMatrices") == skinUniforms.boneMatrices &&
+                     shaderInstanceGetUniformLocation(pvsh, "fog") == skinUniforms.fog;
+        if (!match) {
+            skinPedProgramReady = false;
+            PortDiagFailure("renderer init", "skin ped shader uniform mismatch", 0);
+        }
+    }
     // task-55: keep stereoscopic shader shifts zeroed on bind
     if (worldUniforms.stereoParams >= 0)
         C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.stereoParams, 0.0f, 0.0f, 0.0f, 0.0f);
@@ -3384,6 +3520,12 @@ bool InitializeGraphics()
     currentFps = 0.0f;
     graphicsOpen = true;
     PortDiagEvent("renderer", "citro3d 400x240");
+    // task-64: report GPU skinning shader readiness and bone uniform slot
+    char skinDetail[96];
+    snprintf(skinDetail, sizeof(skinDetail), "world=%d ped=%d bones=c%d..c%d enabled=%d",
+             skinWorldProgramReady ? 1 : 0, skinPedProgramReady ? 1 : 0, skinUniforms.boneMatrices,
+             skinUniforms.boneMatrices + PORT_SKIN_MAX_PALETTE_BONES * 3 - 1, PortVfxGetGpuSkinning() ? 1 : 0);
+    PortDiagEvent("gpu skin", skinDetail);
     // task-55: report stereo groundwork target, VRAM, and slider
     PortStereoUpdate(stereoState, osGet3DSliderState());
     char stereoDetail[160];
@@ -3449,6 +3591,15 @@ void ShutdownGraphics()
     shaderProgramFree(&pedProgram);
     pedProgramReady = false;
     pedLightReady = false;
+    // task-64: release dedicated GPU skinning shader binary
+    shaderProgramFree(&skinWorldProgram);
+    shaderProgramFree(&skinPedProgram);
+    skinWorldProgramReady = false;
+    skinPedProgramReady = false;
+    if (skinDvlb) {
+        DVLB_Free(skinDvlb);
+        skinDvlb = NULL;
+    }
     worldVariantReady[WORLD_APART] = worldVariantReady[WORLD_SHORT] = false;
     gpuCost.world = gpuCost.worldWanted = WORLD_START;
     grassProgramReady = false;
@@ -4997,7 +5148,10 @@ void SetupView(RenderContext &c, RwCamera *camera)
     // if (activeProgram == PROGRAM_WORLD) {
     // task-61: superseded
     // if (c.activeProgram == PROGRAM_WORLD || c.activeProgram == PROGRAM_GRASS) {
-    if (c.activeProgram == PROGRAM_WORLD || c.activeProgram == PROGRAM_GRASS || c.activeProgram == PROGRAM_PED) {
+    // task-64: superseded, lacked skin shader programs
+    // if (c.activeProgram == PROGRAM_WORLD || c.activeProgram == PROGRAM_GRASS || c.activeProgram == PROGRAM_PED) {
+    if (c.activeProgram == PROGRAM_WORLD || c.activeProgram == PROGRAM_GRASS || c.activeProgram == PROGRAM_PED ||
+        IsSkinProgram(c.activeProgram)) {
         // task-6.46: superseded, citro3d only
         // C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &view.projection[0]);
         SetMatrixUniform(c, projectionUniform, &c.view.projection[0], 4);
@@ -7198,6 +7352,236 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
             PortCountersDraw(mainContext.submitted.primitive, mainContext.submitted.indices, 0, false);
     }
     NoteDraw(mainContext, mesh.primitive, mesh.numIndices, mesh.indices);
+    return true;
+}
+
+// task-64: 4-weight GPU vertex-shader skinning draw helpers
+bool PortRenderSkinReady()
+{
+    return graphicsOpen && skinWorldProgramReady;
+}
+
+void PortRenderGetViewRotation(float out[3][3])
+{
+    memcpy(out, mainContext.view.rotation, sizeof(mainContext.view.rotation));
+}
+
+void PortRenderSetSkinLights(const PortWorldLights *lights)
+{
+    mainContext.lightsLit = lights != NULL;
+    mainContext.lightsDirectional = lights && lights->directionals > 0;
+    mainContext.lightsLocal = lights && lights->locals > 0;
+    mainContext.localCount = lights ? lights->locals : 0;
+    mainContext.currentLightsValid = lights != NULL;
+    if (!lights)
+        return;
+    mainContext.frameStats.locals += lights->locals;
+    mainContext.frameStats.localsDropped += lights->localsDropped;
+    mainContext.frameStats.directionalsDropped += lights->directionalsDropped;
+    PortWorldLights &resolved = mainContext.currentLights;
+    resolved = *lights;
+    float origin[3] = {mainContext.view.origin.x, mainContext.view.origin.y, mainContext.view.origin.z};
+    for (int i = 0; i < resolved.locals; i++) {
+        PortLocalLight &light = resolved.local[i];
+        PortCameraPoint(mainContext.view.rotation, origin, light.position, light.position);
+        PortCameraVector(mainContext.view.rotation, light.direction, light.direction);
+        float length = sqrtf(light.direction[0] * light.direction[0] + light.direction[1] * light.direction[1] +
+                             light.direction[2] * light.direction[2]);
+        if (length > 0.0f)
+            for (int j = 0; j < 3; j++)
+                light.direction[j] /= length;
+    }
+}
+
+bool PortRenderDrawSkinMesh(const PortSkinMesh &mesh)
+{
+    FlushColourFilter(mainContext);
+    bool timing = mainContext.main && PortCountersTiming();
+    unsigned long long stage = timing ? PortCountersNow() : 0;
+    u32 commandStart = PortGpuWords(mainContext.writer);
+    if (!PortRenderWorldReady() || !skinWorldProgramReady || !mesh.vertices || !mesh.indices || !mesh.numIndices) {
+        PortRenderRejectMesh("skin draw outside frame");
+        return false;
+    }
+    if (!ReserveWorldCommands(mainContext)) {
+        mainContext.frameStats.rejected++;
+        return false;
+    }
+    RwRaster *sampled = mesh.texture ? RwTextureGetRaster(mesh.texture) : NULL;
+    if (SkipCameraTexture(mainContext, sampled))
+        return false;
+    if ((RENDER_DEBUG == 6 && mesh.drawClass != PORT_DRAW_IM3D) ||
+        (RENDER_DEBUG == 7 && mesh.drawClass != PORT_DRAW_BUILDING && mesh.drawClass != PORT_DRAW_BUILDING_DN) ||
+        (RENDER_DEBUG == 8 && mesh.drawClass != PORT_DRAW_ATOMIC))
+        return true;
+
+    bool pedFrag = !mainContext.view.offscreenTarget && PortVfxGetFragLighting() && skinPedProgramReady &&
+                   pedLightReady && mesh.lit && mainContext.lightsLit && mainContext.currentLightsValid &&
+                   !mainContext.renderPassSet && !RENDER_DEBUG;
+    UseProgram(mainContext, pedFrag ? PROGRAM_SKIN_PED : PROGRAM_SKIN_WORLD);
+    if (!pedFrag)
+        UnbindPedLightEnv(mainContext);
+    ExitDirect(mainContext);
+
+    DrawTexture texture;
+    texture.data = GetRasterData(sampled);
+    texture.filter = mesh.texture ? RwTextureGetFilterMode(mesh.texture) : rwFILTERLINEAR;
+    texture.addressU = mesh.texture ? RwTextureGetAddressingU(mesh.texture) : rwTEXTUREADDRESSWRAP;
+    texture.addressV = mesh.texture ? RwTextureGetAddressingV(mesh.texture) : rwTEXTUREADDRESSWRAP;
+    if (mesh.texture && !(texture.data && texture.data->allocated))
+        mainContext.frameStats.whiteDraws++;
+
+    mainContext.state.vertexAlpha = mesh.vertexAlpha;
+    if (timing)
+        stage = PortCountersStage(PORT_STAGE_LOOKUP, stage);
+    ApplyRenderState(mainContext, texture, true);
+    if (pedFrag) {
+        RwUInt32 rimColor = 0xff000000u;
+        UpdatePedLightEnv(mainContext, mesh.color, mesh.surfaceAmbient, mesh.surfaceDiffuse, rimColor);
+        C3D_LightEnvBind(&pedLightEnv);
+        mainContext.pedLightBound = true;
+        bool opaqueTex = texture.data && texture.data->cameraCopy && !texture.data->alpha;
+        ApplyPedCombiner(mainContext, FogStage(mainContext), opaqueTex, rimColor);
+    }
+    PortVisibilityCull(mainContext.native.cullMode != GPU_CULL_NONE);
+    if (timing)
+        stage = PortCountersStage(PORT_STAGE_STATE, stage);
+
+    // Upload shared skin uniforms (c5..c93)
+    unsigned uniformCount = 2;
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, skinUniforms.materialColor, mesh.color.red / 255.0f, mesh.color.green / 255.0f,
+                  mesh.color.blue / 255.0f, mesh.color.alpha / 255.0f);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, skinUniforms.shading, 0.0f, mainContext.view.fogScale, mainContext.view.fogOffset,
+                  0.0f);
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, skinUniforms.fog, mainContext.state.fog);
+    if (!pedFrag) {
+        bool lit = mesh.lit && mainContext.lightsLit && mainContext.currentLightsValid;
+        const PortWorldLights &lights = mainContext.currentLights;
+        int dirCount = lit ? (lights.directionals < PORT_SKIN_MAX_DIRECTIONALS ? lights.directionals
+                                                                               : PORT_SKIN_MAX_DIRECTIONALS)
+                           : 0;
+        int locCount = lit ? (lights.locals < PORT_MAX_LOCALS ? lights.locals : PORT_MAX_LOCALS) : 0;
+        C3D_BoolUnifSet(GPU_VERTEX_SHADER, skinUniforms.lit, lit);
+        C3D_BoolUnifSet(GPU_VERTEX_SHADER, skinUniforms.directionals, dirCount > 0);
+        C3D_BoolUnifSet(GPU_VERTEX_SHADER, skinUniforms.locals, locCount > 0);
+        uniformCount++;
+        if (lit) {
+            C3D_FVUnifSet(GPU_VERTEX_SHADER, skinUniforms.ambient, lights.ambient.red, lights.ambient.green,
+                          lights.ambient.blue, 0.0f);
+            C3D_FVUnifSet(GPU_VERTEX_SHADER, skinUniforms.surface, mesh.surfaceAmbient, mesh.surfaceDiffuse, 0.0f,
+                          0.0f);
+            uniformCount += 2;
+            if (dirCount > 0) {
+                C3D_FVec directions[PORT_SKIN_MAX_DIRECTIONALS];
+                C3D_FVec colors[PORT_SKIN_MAX_DIRECTIONALS];
+                for (int i = 0; i < dirCount; i++) {
+                    const RwV3d &d = lights.direction[i];
+                    float lx = mainContext.view.rotation[0][0] * d.x + mainContext.view.rotation[0][1] * d.y +
+                               mainContext.view.rotation[0][2] * d.z;
+                    float ly = mainContext.view.rotation[1][0] * d.x + mainContext.view.rotation[1][1] * d.y +
+                               mainContext.view.rotation[1][2] * d.z;
+                    float lz = mainContext.view.rotation[2][0] * d.x + mainContext.view.rotation[2][1] * d.y +
+                               mainContext.view.rotation[2][2] * d.z;
+                    float len = sqrtf(lx * lx + ly * ly + lz * lz);
+                    if (len > 1e-6f) {
+                        lx /= len;
+                        ly /= len;
+                        lz /= len;
+                    }
+                    directions[i] = FVec4_New(lx, ly, lz, 0.0f);
+                    colors[i] = FVec4_New(lights.color[i].red, lights.color[i].green, lights.color[i].blue, 0.0f);
+                }
+                memcpy(C3D_FVUnifWritePtr(GPU_VERTEX_SHADER, skinUniforms.lightDirection, dirCount), directions,
+                       (size_t)dirCount * sizeof(C3D_FVec));
+                memcpy(C3D_FVUnifWritePtr(GPU_VERTEX_SHADER, skinUniforms.lightColor, dirCount), colors,
+                       (size_t)dirCount * sizeof(C3D_FVec));
+                C3D_IVUnifSet(GPU_VERTEX_SHADER, skinUniforms.lightLoop, dirCount - 1, 0, 1, 0);
+                uniformCount += (unsigned)(2 * dirCount + 1);
+            }
+            if (locCount > 0) {
+                C3D_FVec positions[PORT_MAX_LOCALS];
+                C3D_FVec localDirections[PORT_MAX_LOCALS];
+                C3D_FVec localColors[PORT_MAX_LOCALS];
+                for (int i = 0; i < locCount; i++) {
+                    positions[i] = FVec4_New(lights.local[i].position[0], lights.local[i].position[1],
+                                             lights.local[i].position[2], lights.local[i].position[3]);
+                    localDirections[i] = FVec4_New(lights.local[i].direction[0], lights.local[i].direction[1],
+                                                   lights.local[i].direction[2], lights.local[i].direction[3]);
+                    localColors[i] = FVec4_New(lights.local[i].color[0], lights.local[i].color[1],
+                                               lights.local[i].color[2], lights.local[i].color[3]);
+                }
+                memcpy(C3D_FVUnifWritePtr(GPU_VERTEX_SHADER, skinUniforms.localPosition, locCount), positions,
+                       (size_t)locCount * sizeof(C3D_FVec));
+                memcpy(C3D_FVUnifWritePtr(GPU_VERTEX_SHADER, skinUniforms.localDirection, locCount), localDirections,
+                       (size_t)locCount * sizeof(C3D_FVec));
+                memcpy(C3D_FVUnifWritePtr(GPU_VERTEX_SHADER, skinUniforms.localColor, locCount), localColors,
+                       (size_t)locCount * sizeof(C3D_FVec));
+                C3D_IVUnifSet(GPU_VERTEX_SHADER, skinUniforms.localLoop, locCount - 1, 0, 1, 0);
+                uniformCount += (unsigned)(3 * locCount + 1);
+            }
+        }
+    }
+    if (mesh.boneRows && mesh.boneCount > 0) {
+        int clamped = mesh.boneCount < PORT_SKIN_MAX_PALETTE_BONES ? mesh.boneCount : PORT_SKIN_MAX_PALETTE_BONES;
+        int rows = clamped * 3;
+        memcpy(C3D_FVUnifWritePtr(GPU_VERTEX_SHADER, skinUniforms.boneMatrices, rows), mesh.boneRows,
+               (size_t)rows * sizeof(C3D_FVec));
+        uniformCount += (unsigned)rows;
+    }
+    if (mainContext.main)
+        PortCountersUniforms(uniformCount);
+    if (timing)
+        stage = PortCountersStage(PORT_STAGE_UNIFORMS, stage);
+    if (timing)
+        stage = PortCountersStage(PORT_STAGE_PASS, stage);
+
+    if (mainContext.native.vertexLayout != VERTEX_LAYOUT_SKIN) {
+        SetSkinAttributes();
+        mainContext.native.vertexLayout = VERTEX_LAYOUT_SKIN;
+        mainContext.native.bufferValid = false;
+    }
+    if (!mainContext.native.bufferValid || mainContext.native.vertexBuffer != mesh.vertices) {
+        C3D_BufInfo *buffers = C3D_GetBufInfo();
+        BufInfo_Init(buffers);
+        BufInfo_Add(buffers, mesh.vertices, sizeof(PortSkinGpuVertex), 5, 0x43210);
+        mainContext.native.vertexBuffer = mesh.vertices;
+        mainContext.native.bufferValid = true;
+        mainContext.direct.bufferValid = false;
+        if (mainContext.main)
+            PortCountersChange(PORT_CHANGE_BUFFER);
+    }
+
+    mainContext.submitted.primitive = GPU_TRIANGLES;
+    mainContext.submitted.indices = mesh.numIndices;
+    mainContext.submitted.repeats = 1;
+    for (int eye = 0; eye < mainContext.view.eyes; eye++) {
+        if (mainContext.view.eyes > 1) {
+            C3D_FrameDrawOn(mainContext.view.target[eye]);
+            mainContext.native.scissorSqueezed = false;
+            mainContext.native.scissorValid = true;
+            ApplyViewSide();
+            topBound = false;
+            C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &mainContext.view.projection[eye]);
+        }
+        C3D_DrawElements(GPU_TRIANGLES, (int)mesh.numIndices, C3D_UNSIGNED_SHORT, mesh.indices);
+    }
+
+    // Invalidate world uniform caches after writing skin uniforms into c5..c93
+    mainContext.objectValid = false;
+    InvalidateUniformCache(mainContext);
+    mainContext.passUniforms = true;
+
+    if (timing) {
+        PortCountersStage(PORT_STAGE_SUBMIT, stage);
+        PortCountersDrawCommands(*mainContext.writer.buffer + commandStart,
+                                 PortGpuWords(mainContext.writer) - commandStart);
+    }
+    mainContext.frameStats.draws++;
+    mainContext.frameStats.vertices += mesh.numVertices;
+    mainContext.frameStats.indices += mesh.numIndices;
+    if (mainContext.main)
+        PortCountersDraw(GPU_TRIANGLES, mesh.numIndices, mesh.numVertices, false);
+    NoteDraw(mainContext, GPU_TRIANGLES, mesh.numIndices, mesh.indices);
     return true;
 }
 

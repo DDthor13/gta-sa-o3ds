@@ -210,4 +210,26 @@ bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensit
 void PortRenderMarkOffscreenTarget(RwRaster *raster, bool withDepth);
 void PortRenderReleaseOffscreenTarget(RwRaster *raster);
 
+// task-64: 4-weight GPU vertex-shader skinning draw interface
+struct PortSkinMesh {
+    PortDrawClass drawClass;
+    const void *vertices;
+    const RwUInt16 *indices;
+    RwUInt32 numVertices;
+    RwUInt32 numIndices;
+    RwTexture *texture;
+    RwRGBA color;
+    RwReal surfaceAmbient;
+    RwReal surfaceDiffuse;
+    bool lit;
+    bool vertexAlpha;
+    // NULL reuses the currently uploaded bone palette
+    const C3D_FVec *boneRows;
+    int boneCount;
+};
+bool PortRenderSkinReady();
+void PortRenderGetViewRotation(float out[3][3]);
+void PortRenderSetSkinLights(const PortWorldLights *lights);
+bool PortRenderDrawSkinMesh(const PortSkinMesh &mesh);
+
 #endif

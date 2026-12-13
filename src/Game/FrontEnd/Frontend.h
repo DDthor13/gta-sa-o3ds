@@ -665,4 +665,7 @@ bool8 GetVfxMatFxEnv();
 void SetVfxMatFxEnv(bool8 on);
 bool8 GetVfxHqTextures();
 void SetVfxHqTextures(bool8 on);
+// task-64: persisted GPU skinning toggle
+bool8 GetVfxGpuSkinning();
+void SetVfxGpuSkinning(bool8 on);
 #endif

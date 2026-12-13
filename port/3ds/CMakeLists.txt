@@ -209,6 +209,24 @@ add_custom_command(
 add_library(gtasa_3ds_shaders OBJECT ${SHADER_ASM})
 set_target_properties(gtasa_3ds_shaders PROPERTIES LINKER_LANGUAGE C)
 
+# task-64: dedicated GPU skinning shader binary
+# - entry 0 vertex-lit and unlit/shadow skinning
+# - entry 1 per-fragment ped lighting skinning
+set(SKIN_SHADER_SOURCES
+  ${CMAKE_CURRENT_SOURCE_DIR}/source/skin_world.v.pica
+  ${CMAKE_CURRENT_SOURCE_DIR}/source/skin_ped.v.pica)
+set(SKIN_SHADER_SHBIN ${CMAKE_CURRENT_BINARY_DIR}/skin_shaders.shbin)
+set(SKIN_SHADER_ASM ${CMAKE_CURRENT_BINARY_DIR}/skin_shaders_shbin.s)
+set(SKIN_SHADER_HEADER ${CMAKE_CURRENT_BINARY_DIR}/skin_shaders_shbin.h)
+add_custom_command(
+  OUTPUT ${SKIN_SHADER_SHBIN} ${SKIN_SHADER_ASM} ${SKIN_SHADER_HEADER}
+  COMMAND $ENV{DEVKITPRO}/tools/bin/picasso -o ${SKIN_SHADER_SHBIN} ${SKIN_SHADER_SOURCES}
+  COMMAND /bin/sh -c "\"$ENV{DEVKITPRO}/tools/bin/bin2s\" -a 4 -H \"${SKIN_SHADER_HEADER}\" \"${SKIN_SHADER_SHBIN}\" > \"${SKIN_SHADER_ASM}\""
+  DEPENDS ${SKIN_SHADER_SOURCES}
+  VERBATIM)
+add_library(gtasa_3ds_skin_shaders OBJECT ${SKIN_SHADER_ASM})
+set_target_properties(gtasa_3ds_skin_shaders PROPERTIES LINKER_LANGUAGE C)
+
 add_library(gtasa_3ds_startup OBJECT source/main_stack.S)
 target_include_directories(gtasa_3ds_startup PRIVATE $ENV{DEVKITPRO}/libctru/include)
 set_target_properties(gtasa_3ds_startup PROPERTIES LINKER_LANGUAGE C)
@@ -291,7 +309,7 @@ target_link_libraries(gtasa_platform PRIVATE gtasa_3ds_flags)
 target_include_directories(gtasa_platform PRIVATE ${ROOT}/src/Game ${ROOT}/src/RenderWare ${LINUX_PORT}
                            ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/texcache
                            ${ROOT}/thirdparty/rg_etc1)
-add_dependencies(gtasa_platform gtasa_3ds_shaders)
+add_dependencies(gtasa_platform gtasa_3ds_shaders gtasa_3ds_skin_shaders)
 # task-8.10: commit shown on the lower screen
 add_custom_target(gtasa_3ds_build_id
   COMMAND ${CMAKE_COMMAND} -DROOT=${ROOT} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/build_id_3ds.h
@@ -336,6 +354,7 @@ add_executable(gtasa-3ds-link
   $<TARGET_OBJECTS:gtasa_platform>
   $<TARGET_OBJECTS:gtasa_texcache>
   $<TARGET_OBJECTS:gtasa_3ds_shaders>
+  $<TARGET_OBJECTS:gtasa_3ds_skin_shaders>
   $<TARGET_OBJECTS:gtasa_3ds_startup>)
 set_target_properties(gtasa-3ds-link PROPERTIES LINKER_LANGUAGE CXX SUFFIX ".elf")
 add_dependencies(gtasa-3ds-link gtasa_3ds_abi_check)

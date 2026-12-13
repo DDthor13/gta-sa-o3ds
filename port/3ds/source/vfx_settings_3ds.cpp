@@ -5,10 +5,14 @@
 
 namespace {
 
-bool vfxEnabled[PORT_VFX_COUNT];
+// task-64: superseded, all effects defaulted off
+// bool vfxEnabled[PORT_VFX_COUNT];
+bool vfxEnabled[PORT_VFX_COUNT] = {
+    false, false, false, false, false, false, true,
+};
 
 const char *const vfxNames[PORT_VFX_COUNT] = {
-    "bloom", "shadow", "fraglight", "stencil", "matfx", "hqtex",
+    "bloom", "shadow", "fraglight", "stencil", "matfx", "hqtex", "gpuskin",
 };
 
 }  // namespace
@@ -30,6 +34,9 @@ void PortVfxSetMatFxEnv(bool enabled) { vfxEnabled[PORT_VFX_MATFX_ENV] = enabled
 
 bool PortVfxGetHqTextures() { return vfxEnabled[PORT_VFX_HQ_TEXTURES]; }
 void PortVfxSetHqTextures(bool enabled) { vfxEnabled[PORT_VFX_HQ_TEXTURES] = enabled; }
+
+bool PortVfxGetGpuSkinning() { return vfxEnabled[PORT_VFX_GPU_SKINNING]; }
+void PortVfxSetGpuSkinning(bool enabled) { vfxEnabled[PORT_VFX_GPU_SKINNING] = enabled; }
 
 bool PortVfxGetById(int id)
 {

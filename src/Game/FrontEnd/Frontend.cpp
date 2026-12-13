@@ -1106,6 +1106,11 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 AsciiToGxtChar("HQ VEHICLE/FX TEX", gGxtString);
                 pMainString = gGxtString;
             }
+            else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_GSK") == 0)
+            {
+                AsciiToGxtChar("GPU SKINNING", gGxtString);
+                pMainString = gGxtString;
+            }
 #endif
             else
                 pMainString = TheText.Get(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName);
@@ -1305,6 +1310,9 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 break;
             case MENUOPT_ONOFF_HQ_TEXTURES:
                 pExtraString = TheText.Get(GetVfxHqTextures() ? "FEM_ON" : "FEM_OFF");
+                break;
+            case MENUOPT_ONOFF_GPU_SKIN:
+                pExtraString = TheText.Get(GetVfxGpuSkinning() ? "FEM_ON" : "FEM_OFF");
                 break;
 #endif
             case MENUOPT_ONOFF_MIPMAP:

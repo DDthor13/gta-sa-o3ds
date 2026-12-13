@@ -9,6 +9,8 @@ enum PortVfxEffect {
     PORT_VFX_STENCIL_SHADOWS,
     PORT_VFX_MATFX_ENV,
     PORT_VFX_HQ_TEXTURES,
+    // task-64: hardware 4-weight GPU vertex-shader skinning
+    PORT_VFX_GPU_SKINNING,
     PORT_VFX_COUNT,
 };
 
@@ -24,6 +26,8 @@ bool PortVfxGetMatFxEnv();
 void PortVfxSetMatFxEnv(bool enabled);
 bool PortVfxGetHqTextures();
 void PortVfxSetHqTextures(bool enabled);
+bool PortVfxGetGpuSkinning();
+void PortVfxSetGpuSkinning(bool enabled);
 
 bool PortVfxGetById(int id);
 void PortVfxSetById(int id, bool enabled);

@@ -11,6 +11,7 @@
 #include <rpskin.h>
 #include <rpmatfx.h>
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "counters_3ds.h"
@@ -22,6 +23,7 @@
 #include "render_3ds.h"
 #include "render_stage_3ds.h"
 #include "skin_3ds.h"
+#include "skin_palette_3ds.h"
 #include "vehicle_lod_3ds.h"
 #include "vfx_settings_3ds.h"
 #include "visibility_3ds.h"
@@ -39,6 +41,18 @@ struct MeshInstance {
     RwUInt32 numIndices;
     GPU_Primitive_t primitive;
     bool vertexAlpha;
+};
+
+// task-64: cached static GPU-skin linear buffers and palette batches
+struct GpuSkinInstance {
+    RwUInt8 *storage;
+    size_t bytes;
+    PortSkinGpuVertex *vertices;
+    RwUInt16 *indices;
+    RwUInt32 numVertices;
+    PortSkinBatch *batches;
+    RwUInt32 numBatches;
+    bool singlePalette;
 };
 
 // Instanced geometry, the resource entry payload
@@ -63,6 +77,9 @@ struct GeometryInstance {
     // - in the set itself: its number of copies
     RwResEntry *wheels;
     int wheelCount;
+    // task-64: static GPU-skin vertex/index block, built lazily once
+    GpuSkinInstance *gpuSkin;
+    bool gpuSkinTried;
 };
 
 // What an owner instances from
@@ -125,6 +142,19 @@ void DestroyInstance(RwResEntry *entry)
         DestroyInstance(instance->wheels);
         free(instance->wheels);
         instance->wheels = NULL;
+    }
+    // task-64: defer-free cached GPU-skin buffers
+    if (instance->gpuSkin) {
+        GpuSkinInstance *gs = instance->gpuSkin;
+        if (gs->storage) {
+            if (!PortGpuReleaseDefer(FreeGeometryStorage, gs->storage, gs->bytes)) {
+                PortDiagFailure("gpu release queue", NULL, 0);
+                FreeGeometryStorage(gs->storage, gs->bytes);
+            }
+        }
+        free(gs->batches);
+        free(gs);
+        instance->gpuSkin = NULL;
     }
     if (!instance->storage)
         return;
@@ -799,6 +829,15 @@ RwUInt32 PortPipeListIndices(GPU_Primitive_t primitive, const RwUInt16 *in, RwUI
     return ListIndices(primitive, in, count, 0, out);
 }
 
+// task-64: true once GPU skin build failed
+bool PortPipeGpuSkinFailed(const RpGeometry *geometry)
+{
+    if (!geometry || !geometry->repEntry)
+        return false;
+    const GeometryInstance *instance = (const GeometryInstance *)(geometry->repEntry + 1);
+    return instance->gpuSkinTried && !instance->gpuSkin;
+}
+
 // task-6.83: decide for one wheel atomic
 // - group of 2 to 6 with exact materials
 // - the group's first atomic draws them all
@@ -866,6 +905,152 @@ void PortVehicleWheelSetEnd()
 
 namespace {
 
+// task-64: lazily build static GPU-skin linear buffers and bone-palette batches
+GpuSkinInstance *BuildGpuSkinInstance(RpGeometry *geometry, RpSkin *skin)
+{
+    if (!geometry || !skin || geometry->numVertices <= 0 || !geometry->mesh || !geometry->mesh->numMeshes)
+        return NULL;
+    if (geometry->preLitLum || (geometry->flags & rpGEOMETRYPRELIT))
+        return NULL;
+    if (!geometry->morphTarget || !geometry->morphTarget[0].verts || !geometry->morphTarget[0].normals)
+        return NULL;
+    const RwMatrixWeights *weights = RpSkinGetVertexBoneWeights(skin);
+    const RwUInt32 *indices = RpSkinGetVertexBoneIndices(skin);
+    if (!weights || !indices)
+        return NULL;
+    const RpMeshHeader *header = geometry->mesh;
+    if (header->flags & rpMESHHEADERUNINDEXED)
+        return NULL;
+    int prim = PORT_SKIN_PRIM_TRIANGLES;
+    switch (header->flags & rpMESHHEADERPRIMMASK) {
+    case 0:
+        prim = PORT_SKIN_PRIM_TRIANGLES;
+        break;
+    case rpMESHHEADERTRISTRIP:
+        prim = PORT_SKIN_PRIM_TRISTRIP;
+        break;
+    case rpMESHHEADERTRIFAN:
+        prim = PORT_SKIN_PRIM_TRIFAN;
+        break;
+    default:
+        return NULL;
+    }
+    RwUInt16 numMeshes = header->numMeshes;
+    PortSkinMeshInput stackMeshes[32];
+    PortSkinMeshInput *meshInputs =
+        numMeshes <= 32 ? stackMeshes : (PortSkinMeshInput *)malloc((size_t)numMeshes * sizeof(PortSkinMeshInput));
+    if (!meshInputs)
+        return NULL;
+    const RpMesh *mesh = FirstMesh(header);
+    for (RwUInt16 i = 0; i < numMeshes; i++) {
+        meshInputs[i].indices = mesh[i].indices;
+        meshInputs[i].numIndices = mesh[i].numIndices;
+        meshInputs[i].primitive = prim;
+    }
+    PortSkinSource src;
+    memset(&src, 0, sizeof(src));
+    src.numVertices = (RwUInt32)geometry->numVertices;
+    src.numBones = RpSkinGetNumBones(skin);
+    src.positions = (const float *)geometry->morphTarget[0].verts;
+    src.normals = (const float *)geometry->morphTarget[0].normals;
+    src.texCoords = (geometry->numTexCoordSets > 0 && geometry->texCoords[0]) ? (const float *)geometry->texCoords[0]
+                                                                              : NULL;
+    src.weights = (const float *)weights;
+    src.indices = (const uint32_t *)indices;
+    src.meshes = meshInputs;
+    src.numMeshes = numMeshes;
+    src.prelit = false;
+
+    PortSkinPaletteOutput built;
+    bool ok = PortSkinPaletteBuild(src, &built);
+    if (meshInputs != stackMeshes)
+        free(meshInputs);
+    if (!ok)
+        return NULL;
+
+    size_t vertBytes = ((size_t)built.numVertices * sizeof(PortSkinGpuVertex) + 15u) & ~(size_t)15u;
+    size_t idxBytes = (size_t)built.numIndices * sizeof(RwUInt16);
+    size_t totalBytes = vertBytes + idxBytes;
+    RwUInt8 *storage = (RwUInt8 *)linearAlloc(totalBytes);
+    if (!storage) {
+        PortMemoryLinearShortfall(totalBytes);
+        PortSkinPaletteFree(&built);
+        return NULL;
+    }
+    GpuSkinInstance *gs = (GpuSkinInstance *)malloc(sizeof(GpuSkinInstance));
+    if (!gs) {
+        linearFree(storage);
+        PortSkinPaletteFree(&built);
+        return NULL;
+    }
+    memcpy(storage, built.vertices, (size_t)built.numVertices * sizeof(PortSkinGpuVertex));
+    memcpy(storage + vertBytes, built.indices, idxBytes);
+    gs->storage = storage;
+    gs->bytes = totalBytes;
+    gs->vertices = (PortSkinGpuVertex *)storage;
+    gs->indices = (RwUInt16 *)(storage + vertBytes);
+    gs->numVertices = built.numVertices;
+    gs->batches = built.batches;
+    gs->numBatches = built.numBatches;
+    gs->singlePalette = built.singlePalette;
+    built.batches = NULL;
+    PortSkinPaletteFree(&built);
+    PortGpuFlush(storage, totalBytes);
+    PortRenderGeometryAlloc(totalBytes);
+    return gs;
+}
+
+// task-64: submit static GPU-skin batches with per-batch camera-space bones
+void RenderGpuSkinInstance(const GeometryInstance *instance, const GpuSkinInstance *gs, RwUInt32 flags,
+                           PortAtomicRender render, bool lit, PortDrawClass drawClass)
+{
+    const MeshInstance *meshes = (const MeshInstance *)(instance + 1);
+    bool prelit = (flags & rpGEOMETRYPRELIT) != 0;
+    bool textured = (flags & (rpGEOMETRYTEXTURED | rpGEOMETRYTEXTURED2)) != 0;
+    bool counted = false;
+    bool paletteUploaded = false;
+    C3D_FVec boneRows[PORT_SKIN_MAX_PALETTE_BONES * 3];
+
+    for (RwUInt32 b = 0; b < gs->numBatches; b++) {
+        const PortSkinBatch &batch = gs->batches[b];
+        if (batch.meshIndex >= instance->numMeshes || !batch.numIndices)
+            continue;
+        const MeshInstance &source = meshes[batch.meshIndex];
+        RpMaterial *material = source.material;
+        if (!material)
+            continue;
+        PortSkinMesh mesh;
+        memset(&mesh, 0, sizeof(mesh));
+        mesh.drawClass = drawClass;
+        mesh.vertices = gs->vertices;
+        mesh.indices = gs->indices + batch.firstIndex;
+        mesh.numVertices = counted ? 0 : gs->numVertices;
+        mesh.numIndices = batch.numIndices;
+        bool white = *(const RwUInt32 *)&material->color == *(const RwUInt32 *)&WHITE;
+        mesh.color = (flags & rpGEOMETRYMODULATEMATERIALCOLOR) && !white ? material->color : WHITE;
+        mesh.surfaceAmbient = material->surfaceProps.ambient;
+        mesh.surfaceDiffuse = material->surfaceProps.diffuse;
+        mesh.lit = lit;
+        mesh.vertexAlpha = source.vertexAlpha || material->color.alpha != 255;
+        mesh.texture = textured ? material->texture : NULL;
+        if (render != PORT_ATOMIC_RENDER_DEFAULT && !lit)
+            mesh.color = WHITE;
+        if (!lit && !prelit) {
+            mesh.texture = NULL;
+            mesh.color = OPAQUE_BLACK;
+        }
+        if (!gs->singlePalette || !paletteUploaded) {
+            PortSkinGatherBatchBones(batch.boneMap, batch.boneCount, boneRows);
+            mesh.boneRows = boneRows;
+            mesh.boneCount = batch.boneCount;
+        }
+        if (PortRenderDrawSkinMesh(mesh)) {
+            counted = true;
+            paletteUploaded = true;
+        }
+    }
+}
+
 // task-6.33: the node body, timed by its wrapper
 RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
 {
@@ -929,20 +1114,40 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
         geometry->lockedSinceLastInst = 0;
     }
 
+    NodeData *data = (NodeData *)self->privateData;
+    PortAtomicRender render = data ? data->render : PORT_ATOMIC_RENDER_DEFAULT;
+    GeometryInstance *mutableInstance = (GeometryInstance *)(entry + 1);
+    const GpuSkinInstance *gpuSkin = NULL;
     // task-6.3: skinned vertices, camera-relative world space
     const PortWorldVertex *skinned = NULL;
     if (skin) {
-        // task-6.56: skinning as its own render stage
-        PORT_RENDER(PORT_RENDER_SKIN, skinned = PortSkinAtomic(atomic, geometry, skin));
-        if (!skinned)
-            return TRUE;
+        // task-64: native 4-weight GPU vertex-shader skinning with CPU fallback
+        if (PortVfxGetGpuSkinning() && PortRenderSkinReady() && !(data && data->callback) && numMorphTargets == 1) {
+            if (!mutableInstance->gpuSkinTried) {
+                mutableInstance->gpuSkinTried = true;
+                mutableInstance->gpuSkin = BuildGpuSkinInstance(geometry, skin);
+            }
+            if (mutableInstance->gpuSkin) {
+                float viewRot[3][3];
+                PortRenderGetViewRotation(viewRot);
+                bool bonesOk = false;
+                PORT_RENDER(PORT_RENDER_SKIN,
+                            bonesOk = PortSkinPrepareCameraBones(atomic, skin, viewRot, *PortRenderViewOrigin(), NULL));
+                if (bonesOk)
+                    gpuSkin = mutableInstance->gpuSkin;
+            }
+        }
+        if (!gpuSkin) {
+            // task-6.56: skinning as its own render stage
+            PORT_RENDER(PORT_RENDER_SKIN, skinned = PortSkinAtomic(atomic, geometry, skin));
+            if (!skinned)
+                return TRUE;
+        }
     }
-    NodeData *data = (NodeData *)self->privateData;
-    PortAtomicRender render = data ? data->render : PORT_ATOMIC_RENDER_DEFAULT;
     // task-6.83: a wheel set: its copies, every frame matrix
     RwResEntry *wheels = NULL;
     const RwMatrix *wheelMatrices[PORT_MAX_WHEEL_SET];
-    if (atomic == wheelLeader && !skinned && entry == geometry->repEntry) {
+    if (atomic == wheelLeader && !skinned && !gpuSkin && entry == geometry->repEntry) {
         wheels = ((const GeometryInstance *)(entry + 1))->wheels;
         for (int k = 0; wheels && k < wheelGroup.count; k++)
             wheelMatrices[k] = RwFrameGetLTM(RpAtomicGetFrame(wheelGroup.atomics[k]));
@@ -959,6 +1164,14 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
     bool lit = (geometry->flags & rpGEOMETRYLIGHT) && CollectLights(rpLIGHTLIGHTATOMICS, &lights);
     if (geometry->flags & rpGEOMETRYLIGHT)
         lit = CollectAtomicLocalLights(atomic, &lights) || lit;
+    // task-64: GPU-skinned atomics upload camera-space lights and bones directly
+    if (gpuSkin) {
+        PortRenderSetSkinLights(lit ? &lights : NULL);
+        if (timing)
+            PortCountersStage(PORT_STAGE_LIGHTS, stage);
+        RenderGpuSkinInstance(mutableInstance, gpuSkin, geometry->flags, render, lit, AtomicDrawClass(render));
+        return TRUE;
+    }
     PortRenderSetLights(lit ? &lights : NULL);
     if (timing)
         stage = PortCountersStage(PORT_STAGE_LIGHTS, stage);

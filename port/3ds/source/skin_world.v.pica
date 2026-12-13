@@ -1,0 +1,160 @@
+; task-64: 4-weight GPU vertex-shader skinning (lit and unlit/shadow)
+; - camera-space 3x4 bone matrices eliminate modelview and normalMatrix
+; - shares projection (c0..c3) and stereoParams (c4) with shaders.shbin
+;
+; Output rule for every shader in this port:
+; - write each output once, as a whole vector
+; - build partial results in temporaries first
+; Per-component output writes stalled the GPU on a console.
+
+; Uniform layout (94 float4s, c0..c93; constf in c94..c95)
+.fvec projection[4]
+.fvec stereoParams
+.fvec materialColor
+; y fog scale, z fog offset
+.fvec shading
+.fvec ambient
+; x surface ambient, y surface diffuse
+.fvec surface
+; Camera-space direction toward each directional light
+.fvec lightDirection[5]
+.fvec lightColor[5]
+; Camera-space local lights: pos/invRadius, dir/cone, color/cone
+.fvec localPosition[3]
+.fvec localDirection[3]
+.fvec localColor[3]
+; 22 bones x 3 rows (camera-space 3x4 affine matrices)
+.fvec boneMatrices[66]
+
+.ivec lightLoop
+.ivec localLoop
+
+.bool lit
+.bool directionals
+.bool locals
+.bool fog
+
+; x=0, y=1, z=1/255 weight scale, w=1e-6 floor
+.constf skinWorldConst(0.0, 1.0, 0.00392156862745098, 0.000001)
+.alias szero skinWorldConst.xxxx
+.alias sone skinWorldConst.yyyy
+.alias sbyteScale skinWorldConst.zzzz
+.alias sfloor skinWorldConst.wwww
+
+.out outpos position
+.out outclr color
+.out outtc0 texcoord0
+.out outtc1 texcoord1
+.out outtc2 texcoord2
+
+.alias inPos v0
+.alias inBoneIdx v1
+.alias inTexCoord v2
+.alias inNormal v3
+.alias inWeight v4
+
+.entry skinWorldMain
+.proc skinWorldMain
+	; 4-bone branchless matrix blend into r10..r12 (rows 0..2)
+	mul r9, sbyteScale, inWeight
+	mova a0.xy, inBoneIdx.xy
+	mul r10, boneMatrices[a0.x+0], r9.xxxx
+	mul r11, boneMatrices[a0.x+1], r9.xxxx
+	mul r12, boneMatrices[a0.x+2], r9.xxxx
+	mad r10, r9.yyyy, boneMatrices[a0.y+0], r10
+	mad r11, r9.yyyy, boneMatrices[a0.y+1], r11
+	mad r12, r9.yyyy, boneMatrices[a0.y+2], r12
+	mova a0.xy, inBoneIdx.zw
+	mad r10, r9.zzzz, boneMatrices[a0.x+0], r10
+	mad r11, r9.zzzz, boneMatrices[a0.x+1], r11
+	mad r12, r9.zzzz, boneMatrices[a0.x+2], r12
+	mad r10, r9.wwww, boneMatrices[a0.y+0], r10
+	mad r11, r9.wwww, boneMatrices[a0.y+1], r11
+	mad r12, r9.wwww, boneMatrices[a0.y+2], r12
+
+	; Position: r1 camera space (+Z forward), r2 clip space
+	mov r0.xyz, inPos
+	mov r0.w, sone
+	dp4 r1.x, r10, r0
+	dp4 r1.y, r11, r0
+	dp4 r1.z, r12, r0
+	mov r1.w, sone
+	dp4 r2.x, projection[0], r1
+	dp4 r2.y, projection[1], r1
+	dp4 r2.z, projection[2], r1
+	dp4 r2.w, projection[3], r1
+	; Stereoscopic shift on tilted horizontal axis
+	mad r2.y, r2.w, stereoParams.x, r2.y
+	add r2.y, stereoParams.y, r2.y
+
+	ifu lit
+		; Camera-space normal in r4, guarded against zero length
+		dp3 r4.x, r10, inNormal
+		dp3 r4.y, r11, inNormal
+		dp3 r4.z, r12, inNormal
+		dp3 r8.x, r4.xyz, r4.xyz
+		max r8.x, sfloor, r8.x
+		rsq r8.x, r8.x
+		mul r4.xyz, r4.xyz, r8.xxx
+
+		; Diffuse light accumulation in r5
+		mov r5, szero
+		ifu directionals
+			for lightLoop
+				dp3 r8.x, lightDirection[aL], r4
+				max r8.x, szero, r8.x
+				mov r9, lightColor[aL]
+				mad r5.xyz, r9.xyz, r8.xxx, r5.xyz
+			.end
+		.end
+		ifu locals
+			for localLoop
+				mov r10, localPosition[aL]
+				add r7.xyz, r1.xyz, -r10.xyz
+				dp3 r8.x, r7.xyz, r7.xyz
+				max r8.x, sfloor, r8.x
+				rsq r8.x, r8.x
+				mov r11.x, r8.x
+				dp3 r9.x, r4.xyz, r7.xyz
+				max r9.x, szero, -r9.x
+				add r8.x, r8.x, -r10.w
+				max r8.x, szero, r8.x
+				mul r9.x, r9.x, r8.x
+				mul r7.xyz, r7.xyz, r11.xxx
+				mov r12, localDirection[aL]
+				dp3 r7.w, r7.xyz, r12.xyz
+				mov r13, localColor[aL]
+				mad r7.w, r7.w, r12.wwww, r13.wwww
+				max r7.w, szero, r7.w
+				mul r9.x, r9.x, r7.w
+				mad r5.xyz, r13.xyz, r9.xxx, r5.xyz
+			.end
+		.end
+		; D3D9 lighting: clamp(material * (diffuse * sum + ambient * light))
+		mov r11, surface
+		mul r5.xyz, r11.yyy, r5.xyz
+		mov r12, ambient
+		mad r5.xyz, r12.xyz, r11.xxx, r5.xyz
+		mov r5.w, sone
+		mul r3, materialColor, r5
+		max r3, szero, r3
+		min r3, sone, r3
+	.else
+		; Unlit and B.2 shadow silhouette path
+		mov r3, materialColor
+	.end
+
+	; Linear fog amount in r10.x
+	mov r10, szero
+	ifu fog
+		mov r11, shading
+		mad r10.x, r1.z, r11.y, r11.z
+	.end
+
+	mov outpos, r2
+	mov outclr, r3
+	mov outtc0, inTexCoord
+	mov outtc1, r10
+	mov outtc2, szero
+	end
+.end

@@ -16,4 +16,10 @@
 // - NULL: not drawn this frame, counted
 const PortWorldVertex *PortSkinAtomic(RpAtomic *atomic, RpGeometry *geometry, RpSkin *skin);
 
+// task-64: GPU vertex-shader skinning eligibility and camera-space bone matrices
+bool PortSkinGpuEligible(RpAtomic *atomic, RpGeometry *geometry, RpSkin *skin);
+bool PortSkinPrepareCameraBones(RpAtomic *atomic, RpSkin *skin, const float viewRotation[3][3], const RwV3d &origin,
+                                int *outCount);
+void PortSkinGatherBatchBones(const RwUInt8 *boneMap, int boneCount, C3D_FVec *outRows);
+
 #endif

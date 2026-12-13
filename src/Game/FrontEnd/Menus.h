@@ -175,6 +175,8 @@ enum
     MENUOPT_ONOFF_STENCIL_SHADOW,
     MENUOPT_ONOFF_MATFX_ENV,
     MENUOPT_ONOFF_HQ_TEXTURES,
+    // task-64: hardware 4-weight GPU skinning toggle
+    MENUOPT_ONOFF_GPU_SKIN,
 #endif
     MENUOPT_ONOFF_VSYNC,  // Display Setup's Vertical Sync row (Frontend_PC.cpp's GetVerticalSync), not PC's
     MENUOPT_ONOFF_DISCORD,  // Display Setup > Advanced's Discord Presence row (discord_presence.cpp), not PC's

@@ -46,9 +46,13 @@ const char *const passNames[PORT_PASSES] = {"far", "alpha", "grass", "fx", "fog"
 // const char *const vertexPathNames[PORT_VPATHS] = {"attr", "pack", "vram", "index", "list", "cull", "clip", "tris"};
 const char *const vertexPathNames[PORT_VPATHS] = {"attr", "fields", "pack", "vram", "index", "list", "cull", "clip", "tris",
                                                   "four"};
-// task-61: runtime vfx toggle names
-const int VFX_SCRIPT_COUNT = 5;
-const char *const vfxScriptNames[VFX_SCRIPT_COUNT] = {"bloom", "shadow", "fraglight", "stencil", "matfx"};
+// task-64: superseded, fixed 5-entry table
+// const int VFX_SCRIPT_COUNT = 5;
+// const char *const vfxScriptNames[VFX_SCRIPT_COUNT] = {"bloom", "shadow", "fraglight", "stencil", "matfx"};
+// task-64: runtime vfx toggle names indexed by PortVfxEffect
+const char *const vfxScriptNames[PORT_VFX_COUNT] = {
+    "bloom", "shadow", "fraglight", "stencil", "matfx", NULL, "gpuskin",
+};
 
 struct CommandName
 {
@@ -396,9 +400,12 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         if (count != 2 || !ParseNumber(fields[1], 0, 1, &value[1]))
             return false;
         value[0] = 0;
-        while (value[0] < VFX_SCRIPT_COUNT && strcasecmp(fields[0], vfxScriptNames[value[0]]) != 0)
+        // task-64: superseded, dense 5-entry lookup
+        // while (value[0] < VFX_SCRIPT_COUNT && strcasecmp(fields[0], vfxScriptNames[value[0]]) != 0)
+        while (value[0] < PORT_VFX_COUNT &&
+               (!vfxScriptNames[value[0]] || strcasecmp(fields[0], vfxScriptNames[value[0]]) != 0))
             value[0]++;
-        if (value[0] == VFX_SCRIPT_COUNT)
+        if (value[0] == PORT_VFX_COUNT)
             return false;
         break;
     }
@@ -491,7 +498,7 @@ const char *Port3dsScriptVertexPathName(int part)
 
 const char *Port3dsScriptVfxName(int effect)
 {
-    return effect >= 0 && effect < VFX_SCRIPT_COUNT ? vfxScriptNames[effect] : NULL;
+    return effect >= 0 && effect < PORT_VFX_COUNT ? vfxScriptNames[effect] : NULL;
 }
 
 int Port3dsParseInputScript(const char *text, Port3dsInputScript *script)

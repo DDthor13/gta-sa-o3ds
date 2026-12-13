@@ -110,7 +110,7 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_CAMERA_COPY,
     // task-8.63: fsprobe [COUNT], default 24, at most 128
     PORT3DS_SCRIPT_FS_PROBE,
-    // task-61: vfx <bloom|shadow|fraglight|stencil|matfx> <0|1>
+    // task-64: vfx <bloom|shadow|fraglight|stencil|matfx|gpuskin> <0|1>
     PORT3DS_SCRIPT_VFX,
 };
 

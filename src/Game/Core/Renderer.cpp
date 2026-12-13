@@ -45,6 +45,7 @@
 // task-6.100: passes a script turns off
 #include "draw_passes_3ds.h"
 #include "skin_jobs_3ds.h"
+#include "vfx_settings_3ds.h"
 #include "visibility_3ds.h"
 // task-6.52: render-list parts
 #include "update_stage_3ds.h"
@@ -444,6 +445,14 @@ void CRenderer::RenderEverythingBarRoads()
     if (CGame::currArea == AREA_MAIN_MAP)
         RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void *)140);
 
+#ifdef PLATFORM_3DS
+    // task-64: batch opaque peds together to reduce shader DVLP switches
+    const int32 MAX_BATCHED_PEDS = 128;
+    CEntity *batchedPeds[MAX_BATCHED_PEDS];
+    int32 batchedPedCount = 0;
+    bool batchOpaquePeds = PortVfxGetGpuSkinning();
+#endif
+
     for (int32 i = 0; i < ms_nNoOfVisibleEntities; i++)
     {
         CEntity *pEntity = ms_aVisibleEntityPtrs[i];
@@ -489,12 +498,28 @@ void CRenderer::RenderEverythingBarRoads()
             }
         }
 
+#ifdef PLATFORM_3DS
+        if (batchOpaquePeds && pEntity->GetIsTypePed() && batchedPedCount < MAX_BATCHED_PEDS)
+        {
+            batchedPeds[batchedPedCount++] = pEntity;
+            continue;
+        }
+#endif
+
         RenderOneNonRoad(pEntity);
 #ifdef PLATFORM_3DS
         // task-6.99: between entities, a part may go
         PortRenderPartPoint();
 #endif
     }
+
+#ifdef PLATFORM_3DS
+    for (int32 i = 0; i < batchedPedCount; i++)
+    {
+        RenderOneNonRoad(batchedPeds[i]);
+        PortRenderPartPoint();
+    }
+#endif
 
 #ifdef PLATFORM_3DS
     // task-6.71: the far models' camera pairs

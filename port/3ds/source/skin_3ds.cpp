@@ -31,6 +31,7 @@ extern "C" {
 #include "skin_jobs_3ds.h"
 #include "skin_queue_3ds.h"
 #include "threads_3ds.h"
+#include "vfx_settings_3ds.h"
 
 bool PortTestSkinInlineRequested();
 bool PortTestSkinVerifyRequested();
@@ -776,6 +777,9 @@ RpAtomic *QueueAtomic(RpAtomic *atomic, void *)
     if (!skin || geometry->numVertices <= 0 || !geometry->mesh || !geometry->mesh->numMeshes ||
         (geometry->flags & rpGEOMETRYNATIVE))
         return atomic;
+    // task-64: GPU-skinned atomics bypass Core 2 CPU skinning
+    if (PortSkinGpuEligible(atomic, geometry, skin))
+        return atomic;
     const RwV3d &origin = *PortRenderViewOrigin();
     if (PortSkinQueueFull(&queue) || FindJob(atomic, origin))
         return atomic;
@@ -1093,6 +1097,97 @@ const PortWorldVertex *PortSkinAtomic(RpAtomic *atomic, RpGeometry *geometry, Rp
     if ((unsigned)geometry->numVertices > maxSkinVertices)
         maxSkinVertices = (unsigned)geometry->numVertices;
     return vertices;
+}
+
+// task-64: cached camera-space 3x4 bone rows for GPU skinning
+namespace {
+
+C3D_FVec cameraBones[MAX_BONES * 3];
+const RpHAnimHierarchy *cameraBonesHierarchy;
+const RwFrame *cameraBonesFrame;
+RwUInt32 cameraBonesRenderFrame;
+RwV3d cameraBonesOrigin;
+float cameraBonesRot[3][3];
+int cameraBonesCount;
+
+}  // namespace
+
+bool PortSkinGpuEligible(RpAtomic *atomic, RpGeometry *geometry, RpSkin *skin)
+{
+    if (!PortVfxGetGpuSkinning() || !PortRenderSkinReady() || !atomic || !geometry || !skin)
+        return false;
+    if (RpGeometryGetNumMorphTargets(geometry) != 1 || (geometry->flags & rpGEOMETRYNATIVE))
+        return false;
+    if (geometry->preLitLum || (geometry->flags & rpGEOMETRYPRELIT))
+        return false;
+    if (!geometry->morphTarget || !geometry->morphTarget[0].verts || !geometry->morphTarget[0].normals)
+        return false;
+    if (!skin->vertexMaps.matrixWeights || !skin->vertexMaps.matrixIndices)
+        return false;
+    if (!geometry->mesh || !geometry->mesh->numMeshes || (geometry->mesh->flags & rpMESHHEADERUNINDEXED))
+        return false;
+    RwUInt32 prim = geometry->mesh->flags & rpMESHHEADERPRIMMASK;
+    if (prim != 0 && prim != rpMESHHEADERTRISTRIP && prim != rpMESHHEADERTRIFAN)
+        return false;
+    if (PortPipeGpuSkinFailed(geometry))
+        return false;
+    SkinPlan plan;
+    PlanBones(plan, atomic, skin);
+    return plan.blend && plan.count > 0;
+}
+
+bool PortSkinPrepareCameraBones(RpAtomic *atomic, RpSkin *skin, const float viewRotation[3][3], const RwV3d &origin,
+                                int *outCount)
+{
+    u64 start = svcGetSystemTick();
+    SkinPlan plan;
+    PlanBones(plan, atomic, skin);
+    if (!plan.blend || plan.count <= 0)
+        return false;
+    const RwFrame *atomicFrame = RpAtomicGetFrame(atomic);
+    if (plan.hierarchy == cameraBonesHierarchy && atomicFrame == cameraBonesFrame &&
+        cameraBonesRenderFrame == RWSRCGLOBAL(renderFrame) && cameraBonesCount == plan.count &&
+        origin.x == cameraBonesOrigin.x && origin.y == cameraBonesOrigin.y && origin.z == cameraBonesOrigin.z &&
+        memcmp(viewRotation, cameraBonesRot, sizeof(cameraBonesRot)) == 0) {
+        if (outCount)
+            *outCount = cameraBonesCount;
+        return true;
+    }
+    PrepareBones(atomic, skin, plan.hierarchy, plan.count, origin);
+    for (int b = 0; b < plan.count; b++) {
+        const Affine &w = bones[b];
+        C3D_FVec *dst = &cameraBones[b * 3];
+        for (int r = 0; r < 3; r++) {
+            float rx = viewRotation[r][0];
+            float ry = viewRotation[r][1];
+            float rz = viewRotation[r][2];
+            dst[r].x = rx * w.m[0][0] + ry * w.m[1][0] + rz * w.m[2][0];
+            dst[r].y = rx * w.m[0][1] + ry * w.m[1][1] + rz * w.m[2][1];
+            dst[r].z = rx * w.m[0][2] + ry * w.m[1][2] + rz * w.m[2][2];
+            dst[r].w = rx * w.m[0][3] + ry * w.m[1][3] + rz * w.m[2][3];
+        }
+    }
+    cameraBonesHierarchy = plan.hierarchy;
+    cameraBonesFrame = atomicFrame;
+    cameraBonesRenderFrame = RWSRCGLOBAL(renderFrame);
+    cameraBonesOrigin = origin;
+    memcpy(cameraBonesRot, viewRotation, sizeof(cameraBonesRot));
+    cameraBonesCount = plan.count;
+    if (outCount)
+        *outCount = plan.count;
+    PortCountersAdd(PORT_COST_SKIN, start);
+    return true;
+}
+
+void PortSkinGatherBatchBones(const RwUInt8 *boneMap, int boneCount, C3D_FVec *outRows)
+{
+    for (int slot = 0; slot < boneCount; slot++) {
+        int bone = boneMap[slot];
+        const C3D_FVec *src = &cameraBones[(bone < cameraBonesCount ? bone : 0) * 3];
+        outRows[slot * 3 + 0] = src[0];
+        outRows[slot * 3 + 1] = src[1];
+        outRows[slot * 3 + 2] = src[2];
+    }
 }
 
 bool PortSkinJobsBegin()

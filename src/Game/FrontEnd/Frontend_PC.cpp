@@ -502,6 +502,7 @@ void CMenuManager::LoadSettings()
     GetVfxStencilShadows();
     GetVfxMatFxEnv();
     GetVfxHqTextures();
+    GetVfxGpuSkinning();
 #endif
 }
 
@@ -741,15 +742,19 @@ static int8 ChosenVfxFragLighting = -1;
 static int8 ChosenVfxStencilShadows = -1;
 static int8 ChosenVfxMatFxEnv = -1;
 static int8 ChosenVfxHqTextures = -1;
+// task-64: hardware GPU skinning toggle (default ON)
+static int8 ChosenVfxGpuSkinning = -1;
 
-static bool8 ReadVfxSetting(int8 *cached, const char *key, void (*sync)(bool))
+// task-64: superseded, fixed OFF default
+// static bool8 ReadVfxSetting(int8 *cached, const char *key, void (*sync)(bool))
+static bool8 ReadVfxSetting(int8 *cached, const char *key, void (*sync)(bool), bool8 defaultOn = false)
 {
     if (*cached < 0)
     {
         int32 value = 0;
-        *cached = 0;
-        if (ReadRegistryNumber(key, &value) && value != 0)
-            *cached = 1;
+        *cached = defaultOn ? 1 : 0;
+        if (ReadRegistryNumber(key, &value))
+            *cached = value != 0 ? 1 : 0;
         sync(*cached != 0);
     }
     return *cached != 0;
@@ -779,6 +784,9 @@ void SetVfxMatFxEnv(bool8 on) { WriteVfxSetting(&ChosenVfxMatFxEnv, "MatFxEnv", 
 
 bool8 GetVfxHqTextures() { return ReadVfxSetting(&ChosenVfxHqTextures, "HqTextures", PortVfxSetHqTextures); }
 void SetVfxHqTextures(bool8 on) { WriteVfxSetting(&ChosenVfxHqTextures, "HqTextures", on, PortVfxSetHqTextures); }
+
+bool8 GetVfxGpuSkinning() { return ReadVfxSetting(&ChosenVfxGpuSkinning, "GpuSkinning", PortVfxSetGpuSkinning, true); }
+void SetVfxGpuSkinning(bool8 on) { WriteVfxSetting(&ChosenVfxGpuSkinning, "GpuSkinning", on, PortVfxSetGpuSkinning); }
 #endif
 
 // Display Setup > Advanced's "Discord Presence" row (#5599; port/linux/platform/discord_presence.cpp, which keeps
@@ -933,6 +941,9 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
     case MENUOPT_ONOFF_HQ_TEXTURES:
         SetVfxHqTextures(!GetVfxHqTextures());
         break;
+    case MENUOPT_ONOFF_GPU_SKIN:
+        SetVfxGpuSkinning(!GetVfxGpuSkinning());
+        break;
 #endif
     case MENUOPT_ONOFF_SMOOTH_GRADIENTS:
         SetSmoothGradients(!GetSmoothGradients());  // kept in the registry (#5614), not gta_sa.set
@@ -1076,6 +1087,8 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
             SetVfxStencilShadows(false);
             SetVfxMatFxEnv(false);
             SetVfxHqTextures(false);
+            // task-64: GPU skinning defaults ON
+            SetVfxGpuSkinning(true);
 #endif
             break;
         case SCR_DISPLAY_ADVANCED:
@@ -1092,6 +1105,8 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
             SetVfxStencilShadows(false);
             SetVfxMatFxEnv(false);
             SetVfxHqTextures(false);
+            // task-64: GPU skinning defaults ON
+            SetVfxGpuSkinning(true);
 #endif
             break;
         case SCR_CONTROLLER_CONFIG_PC:
@@ -1912,6 +1927,9 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
                     break;
                 case MENUOPT_ONOFF_HQ_TEXTURES:
                     hint = "32-BIT VEHICLE AND FX TEXTURES (RESTART)";
+                    break;
+                case MENUOPT_ONOFF_GPU_SKIN:
+                    hint = "HARDWARE 4-BONE GPU SKINNING";
                     break;
                 }
                 if (hint)

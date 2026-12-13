@@ -288,6 +288,12 @@ target_compile_features(frame_tail_3ds_test PRIVATE cxx_std_98)
 target_include_directories(frame_tail_3ds_test PRIVATE ../include)
 add_test(NAME frame_tail_3ds COMMAND frame_tail_3ds_test)
 
+# task-64: 4-weight GPU skinning bone-palette splitter
+add_executable(skin_palette_3ds_test skin_palette_3ds.cpp)
+target_compile_features(skin_palette_3ds_test PRIVATE cxx_std_98)
+target_include_directories(skin_palette_3ds_test PRIVATE ../include)
+add_test(NAME skin_palette_3ds COMMAND skin_palette_3ds_test)
+
 add_executable(heap_split_3ds_test heap_split_3ds.cpp ../source/heap_split_3ds.cpp)
 target_compile_features(heap_split_3ds_test PRIVATE cxx_std_98)
 target_include_directories(heap_split_3ds_test PRIVATE ../include ../source)

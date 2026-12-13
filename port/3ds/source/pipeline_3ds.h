@@ -35,5 +35,7 @@ bool PortMatFXSetupPass(PortAtomicRender render, bool matfxAtomic, RpMaterial *m
 // task-6.112: a strip or fan as list indices, NULL counts
 // - degenerates dropped
 RwUInt32 PortPipeListIndices(GPU_Primitive_t primitive, const RwUInt16 *in, RwUInt32 count, RwUInt16 *out);
+// task-64: true if GPU skin build failed
+bool PortPipeGpuSkinFailed(const RpGeometry *geometry);
 
 #endif

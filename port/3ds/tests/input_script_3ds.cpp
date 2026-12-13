@@ -727,20 +727,27 @@ static void CheckPostFx()
 static void CheckVfx()
 {
     CHECK(Port3dsParseInputScript("0 vfx bloom 1\n10 VFX SHADOW 0\n20 vfx fraglight 1\n"
-                                  "30 vfx stencil 1\n40 VFX MatFx 0\n",
+                                  "30 vfx stencil 1\n40 VFX MatFx 0\n50 vfx gpuskin 0\n60 VFX GPUSKIN 1\n",
                                   &script) == 0);
-    CHECK(script.count == 5 && script.steps[0].command == PORT3DS_SCRIPT_VFX &&
+    CHECK(script.count == 7 && script.steps[0].command == PORT3DS_SCRIPT_VFX &&
           script.steps[0].args[0] == PORT_VFX_BLOOM && script.steps[0].args[1] == 1 &&
           script.steps[1].args[0] == PORT_VFX_REALTIME_SHADOW && script.steps[1].args[1] == 0 &&
           script.steps[2].args[0] == PORT_VFX_FRAG_LIGHTING && script.steps[2].args[1] == 1 &&
           script.steps[3].args[0] == PORT_VFX_STENCIL_SHADOWS && script.steps[3].args[1] == 1 &&
-          script.steps[4].args[0] == PORT_VFX_MATFX_ENV && script.steps[4].args[1] == 0);
-    for (int id = 0; id < 5; id++) {
+          script.steps[4].args[0] == PORT_VFX_MATFX_ENV && script.steps[4].args[1] == 0 &&
+          script.steps[5].args[0] == PORT_VFX_GPU_SKINNING && script.steps[5].args[1] == 0 &&
+          script.steps[6].args[0] == PORT_VFX_GPU_SKINNING && script.steps[6].args[1] == 1);
+    for (int id = 0; id < PORT_VFX_COUNT; id++) {
+        const char *name = Port3dsScriptVfxName(id);
+        if (!name)
+            continue;
         char line[40];
-        snprintf(line, sizeof(line), "0 vfx %s 1\n", Port3dsScriptVfxName(id));
+        snprintf(line, sizeof(line), "0 vfx %s 1\n", name);
         CHECK(Port3dsParseInputScript(line, &script) == 0 && script.steps[0].args[0] == id);
     }
-    CHECK(Port3dsScriptVfxName(-1) == NULL && Port3dsScriptVfxName(5) == NULL);
+    CHECK(Port3dsScriptVfxName(-1) == NULL && Port3dsScriptVfxName(PORT_VFX_HQ_TEXTURES) == NULL &&
+          Port3dsScriptVfxName(PORT_VFX_COUNT) == NULL);
+    CHECK(PortVfxGetGpuSkinning());
     CHECK(Port3dsParseInputScript("0 vfx\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 vfx bloom\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 vfx bloom 2\n", &script) == 1);
