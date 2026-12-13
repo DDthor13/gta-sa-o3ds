@@ -18,7 +18,7 @@ int Usage()
             "Converts the PC TXD sources under GAME_DIR (read only) into OUTPUT_DIR/%s.\n"
             "  --jobs N      worker threads (default: every host core)\n"
             "  --rebuild     convert every entry, ignoring an existing cache\n"
-            "  --encoder S   ETC1 setting: medium (default), low, fast-worst (the console's),\n"
+            "  --encoder S   ETC1 setting: medium (default and console), low, fast-worst,\n"
             "                fast-none, fast-all\n"
             "  --only PATH   convert only this source, e.g. models/gta3.img (repeatable)\n"
             "  --dump        decode one entry's source and native levels to PNG files\n"

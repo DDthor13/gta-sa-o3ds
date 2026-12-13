@@ -261,10 +261,9 @@ void Downsample(const uint8_t *source, unsigned width, unsigned height, bool alp
 void FlipRows(uint8_t *rgba, unsigned width, unsigned height);
 
 // task-6.12: ETC1 block encoder settings
-// - medium: rg_etc1 medium, the host converter's
+// - medium: rg_etc1 medium, host and console default (decision-36)
 // - low: rg_etc1 low
 // - fast: PackEtc1Fast and its refinement (task-6.86)
-// - fast-worst is the console generator's
 enum Encoder {
     ENCODER_MEDIUM = 0,
     ENCODER_LOW = 1,

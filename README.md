@@ -82,8 +82,8 @@ sdmc:/
 
 ### 3. Texture cache (`textures.cache`)
 
-- **Option A — Precompute on a PC (faster and higher quality):** Build `texcache-convert` from [`port/3ds/tools/texcache/`](port/3ds/tools/texcache/) and generate `textures.cache` (`3,654` dictionaries / `32,431` textures, `698.96 MiB`) using the default `medium` ETC1 encoder before copying to `sdmc:/3ds/gtasa/texcache/textures.cache` ([`port/3ds/texture-cache.md`](port/3ds/texture-cache.md)).
-- **Option B — Generate on console:** If `textures.cache` is missing on first launch, the console automatically builds it before starting the game across Core 2 and Core 0 using the faster encoder (`~21–35` minutes on hardware; keep the charger connected). Progress is saved safely per entry and resumes after interruption.
+- **Option A — Precompute on a PC (faster, identical quality):** Build `texcache-convert` from [`port/3ds/tools/texcache/`](port/3ds/tools/texcache/) and generate `textures.cache` (`3,654` dictionaries / `32,431` textures, `698.96 MiB`) using the default `medium` (`rg_etc1`) ETC1 encoder before copying to `sdmc:/3ds/gtasa/texcache/textures.cache` ([`port/3ds/texture-cache.md`](port/3ds/texture-cache.md)). Produces byte-identical native texture payloads and the exact same visual quality as on-console generation, just much faster.
+- **Option B — Generate on console (same quality, longer one-time run):** If `textures.cache` is missing on first launch, the console automatically builds it before starting the game across Core 2 and Core 0 using the same `medium` (`rg_etc1`) ETC1 encoder, producing byte-identical native texture payloads and identical quality to Option A (estimated `~8.4–14` hours on hardware; keep the charger connected). Progress is saved safely per entry and resumes automatically after interruption.
 
 ### Updating installed builds
 

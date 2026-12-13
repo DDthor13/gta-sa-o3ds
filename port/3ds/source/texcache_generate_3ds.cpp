@@ -44,8 +44,10 @@ const char TEST_CACHE_PATH[] = "sdmc:/3ds/gtasa/user/textures.cache";
 const char TEST_TEMPORARY_PATH[] = "sdmc:/3ds/gtasa/user/textures.cache.tmp";
 // Appended, never rotated: the rate after a session
 const char CARD_LOG[] = "sdmc:/3ds/gtasa/user/texcache.log";
-// The console's ETC1 setting (task-6.86)
-const int ENCODER = TexCache::ENCODER_FAST_WORST;
+// The console's ETC1 setting (decision-36)
+// task-66: superseded, console uses medium like PC
+// const int ENCODER = TexCache::ENCODER_FAST_WORST;
+const int ENCODER = TexCache::ENCODER_MEDIUM;
 // Core 2, core 0, and core 1 behind a switch
 const int WORKERS = 3;
 const int WORKER_CORES[WORKERS] = {2, 0, 1};

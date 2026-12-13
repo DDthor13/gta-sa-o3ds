@@ -1125,7 +1125,9 @@ int Verify(const std::string &gameDirectory, const std::string &cacheFile, unsig
 
 int Plan(const std::string &gameDirectory, const std::string &cacheDirectory, FILE *log)
 {
-    TexCache::CacheGenerator generator(TexCache::ENCODER_FAST_WORST, TexCache::GENERATOR_CONSOLE);
+    // task-66: superseded, console uses medium
+    // TexCache::CacheGenerator generator(TexCache::ENCODER_FAST_WORST, TexCache::GENERATOR_CONSOLE);
+    TexCache::CacheGenerator generator(TexCache::ENCODER_MEDIUM, TexCache::GENERATOR_CONSOLE);
     std::string game = RealPath(gameDirectory);
     if (game.empty() || !generator.Plan(game.c_str())) {
         fprintf(log, "texcache: %s: sources unreadable\n", gameDirectory.c_str());

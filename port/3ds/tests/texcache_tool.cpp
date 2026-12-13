@@ -553,7 +553,32 @@ void TestGenerator()
     CHECK(WriteFile(damagedPath, damaged));
     CHECK(TexCacheHost::Verify(game, damagedPath, 2, quiet) == 1);
 
-    // The console's setting, and one source only
+    // Console generator with medium matches host medium byte-for-byte (task-66)
+    std::string genMedium = work + "/gen-medium";
+    result = Generate(genMedium, 0xffffffffu, TexCache::ENCODER_MEDIUM);
+    CHECK(result.open == TexCache::OK && result.target == TexCache::TARGET_NEW && result.pending == 9);
+    CHECK(result.committed == 9 && result.finish == TexCache::OK);
+    Bytes mediumGen = ReadFile(Cache(genMedium));
+    CHECK(SameContent(mediumGen, medium));
+    CHECK(TexCache::ReadHeader(mediumGen.data(), mediumGen.size(), &header) == TexCache::OK);
+    CHECK(header.generator == TexCache::GENERATOR_CONSOLE && !(header.flags & TexCache::HEADER_CANONICAL));
+    CHECK(header.encoders == (1u << TexCache::ENCODER_MEDIUM));
+    {
+        std::vector<TexCache::PackSection> medSections;
+        std::vector<Entry2> medEntries;
+        CHECK(Logical(mediumGen, &medSections, &medEntries));
+        CHECK(medEntries.size() == 9);
+        unsigned medConverted = 0;
+        for (size_t i = 0; i < medEntries.size(); i++)
+            if (medEntries[i].slot.state == TexCache::SLOT_CONVERTED) {
+                CHECK(medEntries[i].slot.status == TexCache::ENCODER_MEDIUM);
+                medConverted++;
+            }
+        CHECK(medConverted == 7);
+    }
+    CHECK(TexCacheHost::Verify(game, Cache(genMedium), 2, quiet) == 0);
+
+    // Fast-worst setting, and one source only
     std::string hostFast = work + "/host-fast", genFast = work + "/gen-fast";
     CHECK(Run(hostFast, 2, false, &summary, std::vector<std::string>(1, "MODELS\\GTA3.IMG"),
               TexCache::ENCODER_FAST_WORST));
@@ -763,14 +788,14 @@ bool SamePlan(const TexCache::CacheGenerator &a, const TexCache::CacheGenerator 
 void TestPlanLister()
 {
     std::string cache = Cache(work + "/host-medium");
-    TexCache::CacheGenerator plain(TexCache::ENCODER_FAST_WORST, TexCache::GENERATOR_CONSOLE);
+    TexCache::CacheGenerator plain(TexCache::ENCODER_MEDIUM, TexCache::GENERATOR_CONSOLE);
     CHECK(plain.Plan(game.c_str()));
     CHECK(plain.Open(cache.c_str(), (cache + ".tmp").c_str(), true) == TexCache::OK);
     // gta3.img, EXTRA.IMG, fonts, LOADSCS, empty
     CHECK(plain.Target() == TexCache::TARGET_COMPLETE && plain.SourceCount() == 5);
     TexCache::ListDirectory listers[] = {HostList, FailingList};
     for (size_t i = 0; i < sizeof(listers) / sizeof(listers[0]); i++) {
-        TexCache::CacheGenerator listed(TexCache::ENCODER_FAST_WORST, TexCache::GENERATOR_CONSOLE);
+        TexCache::CacheGenerator listed(TexCache::ENCODER_MEDIUM, TexCache::GENERATOR_CONSOLE);
         listed.SetLister(listers[i]);
         CHECK(listed.Plan(game.c_str()));
         CHECK(SamePlan(plain, listed));
