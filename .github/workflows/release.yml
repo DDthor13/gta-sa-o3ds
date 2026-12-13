@@ -1,42 +1,14 @@
-# Desktop release dry-run workflow (inherited from upstream sa_modern): triggered manually via workflow_dispatch with a
-# version. Builds desktop player packages, uploads run artifacts, and creates a draft release (no tag is pushed; delete
-# the draft afterwards). New Nintendo 3DS v* tags do not trigger desktop releases.
-#
-# Every build has the fixes of PC's own bugs and the ports' changes (sa_modern has no switch for them), and ships its
-# debug information. No game files are in any of them but the scripts compiled from source (the scm job, below), nor
-# downloaded, and no SDK but the runners' own: the Windows exes' prebuilt libraries (D3DX, OpenAL Soft, FFmpeg) come
-# from their publishers by tools/windows_libs.py, each checked against its sha256, and the ports' from the system's or
-# Homebrew's packages.
-#
-# - windows (x86 and x64): tools/windows.py on a Windows runner, MSVC and the Windows SDK of its Visual Studio
-#   (ide/vs2025's Normal units, with the renderer choice: D3D9, OpenGL and Vulkan), zipped with its PDB, symbols file,
-#   the DLLs it loads (D3DX9_43, OpenAL Soft, FFmpeg, SDL2) and their licences. The Vulkan renderer's SPIR-V table is the
-#   committed one (port/windows/renderer/vk_spirv_table.cpp, which verify.yml's spirv job checks).
-# - linux: the port (SDL2, GL ES 2 and Vulkan, OpenAL, FFmpeg) for x86-64, i386 and aarch64, built from a clean Ubuntu
-#   24.04's packages as linux-port.yml's "Ubuntu's packages" builds are (aarch64 natively, on GitHub's arm64 runner),
-#   checked as they are (a start with no game files, the GL ES and Vulkan renderers' starts on llvmpipe/lavapipe),
-#   then split: the binary without its DWARF (its symbol table kept) and a .gnu_debuglink to gta_sa.debug, which is
-#   the -debug tarball's.
-# - macos: macos-port.yml as a reusable workflow: the universal Metal .app (signed ad hoc), and its dSYM.
-# - scm: the game's scripts compiled from source (README, "The scripts"): scm/sources' pinned commit, its fixes on the
-#   PC 1.0 base, after checking that the base still compiles to the 1.0 files. Every archive above has the fixed
-#   main.scm and script.img in data/script. The same job stages the game's text data files with their fixes
-#   (README, "The data files"): datafiles/sources' pinned commit of sa_data_files, after checking that its base still
-#   is PC 1.0's files; every archive has them at their paths in the game's folder (data/, models/effects.fxp,
-#   stream.ini, audio/CONFIG), and the texts compiled from their sources by tools/gxt.py (text/american.gxt,
-#   french.gxt, german.gxt, italian.gxt, spanish.gxt). Those and the scripts are the only game files any of them has (the user's approval,
-#   #5055), with assets/: the game files this project draws itself, at their paths in the game's folder
-#   (models/padbtns.txd, the pads' button glyphs, #5634).
-#
-# Then one job gathers the assets, named gtasa-pc-<version>-<platform>-<arch>.{zip,tar.xz} (and -debug), writes
-# SHA256SUMS and the notes, and makes the release (gh release create).
+# Build and publish optimized New Nintendo 3DS production packages on version tags.
 name: release
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       version:
-        description: 'the version to call the dry run (vX.Y.Z, or vX.Y.Z-something): a draft release, no tag'
+        description: 'Dry-run SemVer tag (vX.Y.Z or vX.Y.Z-suffix); creates a draft release without tagging'
         required: true
         default: v0.0.0-dryrun
 
@@ -49,337 +21,302 @@ concurrency:
 
 defaults:
   run:
-    shell: bash  # named, so that it runs with -o pipefail
-
-env:
-  NIX_BUILD_SHELL: bash  # else nix-shell fetches a whole nixpkgs channel for bashInteractive
+    shell: bash
 
 jobs:
-  version:
+  build:
+    name: build (New Nintendo 3DS)
     runs-on: ubuntu-24.04
+    container: devkitpro/devkitarm:latest
+    timeout-minutes: 45
     outputs:
       version: ${{ steps.version.outputs.version }}
       draft: ${{ steps.version.outputs.draft }}
     steps:
-      # a tag's push is the release; anything else (workflow_dispatch) a dry run, a draft
-      - id: version
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Validate release version
+        id: version
         env:
-          RELEASE: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
-          GIVEN: ${{ (github.event_name == 'push' && github.ref_type == 'tag') && github.ref_name || inputs.version || 'v0.0.0-dryrun' }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if ! [[ "$GIVEN" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::$GIVEN isn't a version vX.Y.Z (or vX.Y.Z-suffix)"
+          # Allow git build-id queries inside the mounted container workspace.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          if [ "$EVENT_NAME" = "push" ] && [ "$REF_TYPE" = "tag" ]; then
+            version="$REF_NAME"
+            draft=false
+          else
+            version="${INPUT_VERSION:-v0.0.0-dryrun}"
+            draft=true
+          fi
+          if ! [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid version '$version' (expected vX.Y.Z or vX.Y.Z-suffix)"
             exit 1
           fi
-          draft=true
-          [ "$RELEASE" = true ] && draft=false
-          echo "version=$GIVEN" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_NAME" = "push" ]; then
+            file_version=$(tr -d '[:space:]' < port/3ds/VERSION)
+            if [ "$version" != "v$file_version" ]; then
+              echo "::error::Tag '$version' does not match port/3ds/VERSION ('v$file_version')"
+              exit 1
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "draft=$draft" >> "$GITHUB_OUTPUT"
-          echo "release $GIVEN of ${{ github.sha }} (draft: $draft)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Building $version of $GITHUB_SHA (draft: $draft)" >> "$GITHUB_STEP_SUMMARY"
 
-  scm:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: The scripts
-        run: |
-          git submodule update --init scm/compiler scm/sources
-          python3 tools/build-scm.py --check | tee "$RUNNER_TEMP/scm.log"
-          grep -qx matches "$RUNNER_TEMP/scm.log"
-          python3 tools/build-scm.py
-          mkdir -p "$RUNNER_TEMP/scm/data/script"
-          cp build/scm/main.scm build/scm/script.img "$RUNNER_TEMP/scm/data/script/"
-          cp .github/release/scripts.txt "$RUNNER_TEMP/scm/data/script/README.txt"
-          ls -l "$RUNNER_TEMP/scm/data/script"
-          { echo "scripts: sa_scm_sources $(cat build/scm/commit.txt)"; sha256sum build/scm/main.scm build/scm/script.img; } >> "$GITHUB_STEP_SUMMARY"
-      # into the same artifact, beside data/script: every archive gets both
-      - name: The data files
-        run: |
-          git submodule update --init datafiles/sources
-          python3 tools/data-files.py --check | tee "$RUNNER_TEMP/data.log"
-          grep -qx matches "$RUNNER_TEMP/data.log"
-          python3 tools/data-files.py --stage "$RUNNER_TEMP/scm" | tee -a "$GITHUB_STEP_SUMMARY"
-          # the pads' button glyphs (#5634): assets/ is laid out as the game's folder (models/padbtns.txd, drawn by
-          # tools/pad-glyphs.py), and goes into every archive beside the data files
-          cp -r assets/. "$RUNNER_TEMP/scm/"
-          ls "$RUNNER_TEMP/scm"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: scm
-          path: ${{ runner.temp }}/scm
-          retention-days: 7
-
-  windows:
-    needs: [version, scm]
-    name: windows (${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [x86, x64]
-    runs-on: windows-2025
-    timeout-minutes: 120
-    env:
-      NAME: gtasa-pc-${{ needs.version.outputs.version }}-windows-${{ matrix.arch }}
-    steps:
-      # docs/journal has file names longer than Windows' 260 characters under the runner's folder
-      - run: git config --global core.longpaths true
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      # the prebuilt libraries' downloads (tools/windows_libs.py checks each against its sha256 either way)
-      - uses: actions/cache@v4
-        with:
-          path: build/windows-libs/downloads
-          key: windows-libs-${{ hashFiles('ide/vs2025/windows-libs.targets') }}
-
-      - name: The exe
-        timeout-minutes: 90
-        run: python tools/windows.py --arch ${{ matrix.arch }}
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: scm
-          path: ${{ runner.temp }}/${{ env.NAME }}
-
-      - name: The package
-        run: |
-          out=build/windows-${{ matrix.arch }}
-          libs=build/windows-libs
-          dumpbin=$(ls -d "/c/Program Files/Microsoft Visual Studio"/*/*/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe | tail -1)
-          "$dumpbin" -nologo -dependents "$out/gta_sa.exe" | grep -i '\.dll' | sort -u
-          dir="$RUNNER_TEMP/$NAME"
-          mkdir -p "$dir/licences"
-          cp "$out/gta_sa.exe" "$out/gta_sa.pdb" "$out/gta_sa.symbols.txt" "$out"/*.dll "$dir/"
-          cp "$libs/openal-soft/COPYING" "$dir/licences/OpenAL-Soft-COPYING.txt"
-          cp "$libs/openal-soft/LICENSE-pffft" "$dir/licences/OpenAL-Soft-LICENSE-pffft.txt"
-          cp "$libs/ffmpeg-${{ matrix.arch }}/LICENSE.txt" "$dir/licences/FFmpeg-LICENSE.txt"
-          cp "$libs/d3dx/LICENSE.txt" "$dir/licences/D3DX9-LICENSE.txt"
-          cp "$libs/sdl2/LICENSE.txt" "$dir/licences/SDL2-LICENSE.txt"
-          cp .github/release/windows-${{ matrix.arch }}.txt "$dir/README.txt"
-          cp LICENSE "$dir/LICENSE.txt"
-          (cd "$RUNNER_TEMP" && 7z a -tzip -mx=9 -bd -bso0 "$NAME.zip" "$NAME")
-          ls -l "$dir" "$RUNNER_TEMP/$NAME.zip"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-windows-${{ matrix.arch }}
-          path: ${{ runner.temp }}/${{ env.NAME }}.zip
-          retention-days: 7
-
-  linux:
-    needs: [version, scm]
-    name: linux (${{ matrix.arch }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86-64
-            apt-arch: amd64
-            runner: ubuntu-24.04
-            cmake-arch: x86_64
-          - arch: i386
-            apt-arch: i386
-            runner: ubuntu-24.04
-            cmake-arch: i386
-          # natively, on GitHub's arm64 runner (linux-port.yml cross-builds it from the nix shell)
-          - arch: aarch64
-            apt-arch: arm64
-            runner: ubuntu-24.04-arm
-            cmake-arch: aarch64
-    runs-on: ${{ matrix.runner }}
-    # a clean Ubuntu, as a player's (linux-port.yml's "Ubuntu's packages" builds)
-    container: ubuntu:24.04
-    timeout-minutes: 120
-    env:
-      NAME: gtasa-pc-${{ needs.version.outputs.version }}-linux-${{ matrix.arch }}
-      CC: clang
-      CXX: clang++
-      # Ubuntu's ICD files name no architecture: the loader finds each arch's libvulkan_lvp.so on its own
-      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      # docs/linux-port.md#dependencies' Debian / Ubuntu lines, as linux-port.yml installs them, and what the steps
-      # here use (curl, unzip, file, xz, Xvfb)
-      - name: Ubuntu's packages
+      - name: Install build dependencies
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
-          if [ "${{ matrix.apt-arch }}" = i386 ]; then
-            dpkg --add-architecture i386
-            a=:i386
-            compiler="gcc-multilib g++-multilib"
-            export PKG_CONFIG_LIBDIR=/usr/lib/i386-linux-gnu/pkgconfig:/usr/share/pkgconfig
-            echo "PKG_CONFIG_LIBDIR=$PKG_CONFIG_LIBDIR" >> "$GITHUB_ENV"
-          else
-            a=
-            compiler="g++"
-          fi
           apt-get update -q
-          apt-get install -y -q curl ca-certificates unzip file xz-utils xvfb binutils
-          apt-get install -y -q $compiler clang cmake pkg-config libsdl2-dev$a libgles-dev$a \
-            libegl-dev$a libgl1-mesa-dri$a libopenal-dev$a libvorbis-dev$a libogg-dev$a \
-            libavcodec-dev$a libavformat-dev$a libswscale-dev$a \
-            libvulkan-dev$a libshaderc-dev$a mesa-vulkan-drivers$a
-          clang --version | head -1; cmake --version | head -1
-          pkg-config --modversion sdl2 glesv2 egl openal vorbisfile libavformat libavcodec libswresample vulkan shaderc
+          apt-get install -y --no-install-recommends \
+            cmake ninja-build python3 curl ca-certificates unzip git
+          dkp-pacman -Syu --noconfirm
+          dkp-pacman -S --noconfirm --needed 3ds-dev 3ds-mbedtls
 
-      - name: Configure
+      - name: Install makerom and bannertool
         run: |
-          cmake -S port/linux -B build/linux -DCMAKE_BUILD_TYPE=RelWithDebInfo -DGTASA_PORT_ARCH=${{ matrix.cmake-arch }} \
-            -DGTASA_PORT_WINDOW=sdl2 -DGTASA_PORT_RENDERER=gles2 -DGTASA_PORT_VULKAN=on \
-            -DGTASA_PORT_AUDIO=openal -DGTASA_PORT_USERTRACKS=ffmpeg -DGTASA_PORT_MOVIES=ffmpeg
+          tmpdir=$(mktemp -d)
+          trap 'rm -rf "$tmpdir"' EXIT
 
-      - name: Build
-        timeout-minutes: 90
-        run: cmake --build build/linux -j "$(nproc)" 2>&1 | grep -vE '^\[ *[0-9]+%\] Building'
+          curl -fsSL -o "$tmpdir/makerom.zip" \
+            "https://github.com/jakcron/Project_CTR/releases/download/makerom-v0.19.0/makerom-v0.19.0-ubuntu_x86_64.zip"
+          echo "287b809dec064e0ad597e3d272c49ecb7eed41693d5ee6fef9d8a8aa24c2497e  $tmpdir/makerom.zip" | sha256sum -c -
+          unzip -oj "$tmpdir/makerom.zip" makerom -d "$DEVKITPRO/tools/bin"
 
-      # into the workspace: in a container job ${{ runner.temp }} is the host's path, not the container's $RUNNER_TEMP
-      - uses: actions/download-artifact@v4
-        with:
-          name: scm
-          path: scm-artifact
+          curl -fsSL -o "$tmpdir/bannertool.tar.gz" \
+            "https://github.com/carstene1ns/3ds-bannertool/releases/download/1.2.3/bannertool-1.2.3-linux.tar.gz"
+          echo "748519d200519db18e9fd00c332ac32f5411e41230258291e89953a76c1f7155  $tmpdir/bannertool.tar.gz" | sha256sum -c -
+          tar -xzf "$tmpdir/bannertool.tar.gz" -C "$DEVKITPRO/tools/bin" \
+            --strip-components=1 bannertool-1.2.3-linux/bannertool
 
-      # the binary as it ships: without its DWARF (the symbol table kept, for backtraces), which goes to
-      # gta_sa.debug, named by a .gnu_debuglink (with its CRC) that gdb follows to the file beside it
-      - name: The package
+          chmod +x "$DEVKITPRO/tools/bin/makerom" "$DEVKITPRO/tools/bin/bannertool"
+          # makerom prints usage with a non-zero exit code under pipefail.
+          makerom_help=$("$DEVKITPRO/tools/bin/makerom" -help 2>&1 || true)
+          grep -q "CTR MAKEROM" <<< "$makerom_help"
+          "$DEVKITPRO/tools/bin/bannertool" --help >/dev/null
+
+      - name: Configure production build
         run: |
-          dir="$RUNNER_TEMP/$NAME"
-          mkdir -p "$dir" "$RUNNER_TEMP/debug/$NAME"
-          cp build/linux/gta_sa "$dir/gta_sa"
-          [ -f build/linux/gta_sa.symbols.txt ] && cp build/linux/gta_sa.symbols.txt "$dir/"
-          cd "$dir"
-          objcopy --only-keep-debug --compress-debug-sections=zlib gta_sa gta_sa.debug
-          objcopy --strip-debug --add-gnu-debuglink=gta_sa.debug gta_sa
-          mv gta_sa.debug "$RUNNER_TEMP/debug/$NAME/"
-          cp "$GITHUB_WORKSPACE/.github/release/linux.txt" README.txt
-          cp -r "$GITHUB_WORKSPACE/scm-artifact/." .  # data/ (the scripts, the data files), models/, audio/, stream.ini
-          cp "$GITHUB_WORKSPACE/LICENSE" LICENSE.txt
-          file gta_sa; ls -l . "$RUNNER_TEMP/debug/$NAME"
-          readelf --string-dump=.gnu_debuglink gta_sa
-          echo "the libraries it needs:"; readelf -d gta_sa | grep NEEDED | tee "$RUNNER_TEMP/needed.txt"
+          cmake -S port/3ds -B build/3ds-release -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/port/3ds/arm11-toolchain.cmake" \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DGTASA_3DS_LTO=ON \
+            -DGTASA_3DS_DIAGNOSTICS_SCREEN=OFF \
+            -DGTASA_3DS_COUNTERS=OFF \
+            -DGTASA_3DS_TEST_GRANT_MIB=0 \
+            -DGTASA_3DS_RENDER_DEBUG=0
 
-      - name: A start with no game files
-        timeout-minutes: 10
-        run: bash port/linux/tools/start-check.sh "$RUNNER_TEMP/$NAME/gta_sa"
-
-      - name: The renderer's start on llvmpipe
-        timeout-minutes: 10
-        run: GTASA_RENDER_EXPECT=llvmpipe bash port/linux/tools/render-check.sh "$RUNNER_TEMP/$NAME/gta_sa"
-
-      # Ubuntu 24.04's SDL 2.30 has no Vulkan on its offscreen driver: the window goes to an X server of its own
-      - name: The Vulkan renderer's start on lavapipe
-        timeout-minutes: 10
+      - name: Build .3dsx and .cia packages
         run: |
-          Xvfb :99 -screen 0 1024x768x24 -nolisten tcp &
-          sleep 2
-          GTASA_START_ENV="GTASA_RENDERER=vulkan VK_DRIVER_FILES=$VK_DRIVER_FILES SDL_VIDEODRIVER=x11 DISPLAY=:99" \
-            GTASA_RENDER_EXPECT=llvmpipe bash port/linux/tools/render-check.sh "$RUNNER_TEMP/$NAME/gta_sa"
+          cmake --build build/3ds-release --target gtasa-3ds-link gtasa-3ds-cia -j "$(nproc)"
 
-      # gdb finds the debug file by the debuglink: the two tarballs unpacked into the same folder
-      # into the workspace: in a container job ${{ runner.temp }} is the host's path, not the container's $RUNNER_TEMP
-      - name: The tarballs
+      - name: Stage packages and SHA256SUMS
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           mkdir -p dist
-          tar -C "$RUNNER_TEMP" -cJf "dist/$NAME.tar.xz" "$NAME"
-          tar -C "$RUNNER_TEMP/debug" -cJf "dist/$NAME-debug.tar.xz" "$NAME"
-          ls -l dist
+          cp build/3ds-release/gtasa-3ds-link.cia "dist/gtasa-3ds-${VERSION}.cia"
+          cp build/3ds-release/gtasa-3ds-link.3dsx "dist/gtasa-3ds-${VERSION}.3dsx"
+          test -s "dist/gtasa-3ds-${VERSION}.cia"
+          test -s "dist/gtasa-3ds-${VERSION}.3dsx"
+          (
+            cd dist
+            sha256sum "gtasa-3ds-${VERSION}.cia" "gtasa-3ds-${VERSION}.3dsx" > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+          cat dist/SHA256SUMS
+          ls -lh dist
+
       - uses: actions/upload-artifact@v4
         with:
-          name: release-linux-${{ matrix.arch }}
-          path: dist/*.tar.xz
+          name: dist
+          path: dist
           if-no-files-found: error
           retention-days: 7
 
-  macos:
-    uses: ./.github/workflows/macos-port.yml
-
   release:
-    needs: [version, scm, windows, linux, macos]
+    needs: [build]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
     permissions:
       contents: write
     env:
-      VERSION: ${{ needs.version.outputs.version }}
-      DRAFT: ${{ needs.version.outputs.draft }}
+      VERSION: ${{ needs.build.outputs.version }}
+      DRAFT: ${{ needs.build.outputs.draft }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
+          fetch-tags: true
           persist-credentials: false
-          fetch-depth: 0  # the history since the previous tag, for the notes
 
       - uses: actions/download-artifact@v4
         with:
-          pattern: release-*
+          name: dist
           path: dist
-          merge-multiple: true
-      - uses: actions/download-artifact@v4
-        with:
-          name: gtasa-pc-universal
-          path: ${{ runner.temp }}/macos
-      - uses: actions/download-artifact@v4
-        with:
-          name: gtasa-pc-universal-dsym
-          path: ${{ runner.temp }}/macos
-      - uses: actions/download-artifact@v4
-        with:
-          name: scm
-          path: ${{ runner.temp }}/scm
 
-      - name: The assets
+      - name: Verify release assets
         run: |
-          cp "$RUNNER_TEMP/macos/gtasa-pc-universal.zip" "dist/gtasa-pc-$VERSION-macos-universal.zip"
-          cp "$RUNNER_TEMP/macos/gtasa-pc-universal-dsym.zip" "dist/gtasa-pc-$VERSION-macos-universal-debug.zip"
-          # the scripts and the data files beside the .app (macos-port.yml's zip is the .app alone)
-          (cd "$RUNNER_TEMP/scm" && zip -qr9 "$GITHUB_WORKSPACE/dist/gtasa-pc-$VERSION-macos-universal.zip" .)
-          expected="windows-x86.zip windows-x64.zip macos-universal.zip macos-universal-debug.zip"
-          for arch in x86-64 i386 aarch64; do expected="$expected linux-$arch.tar.xz linux-$arch-debug.tar.xz"; done
-          for asset in $expected; do
-            [ -f "dist/gtasa-pc-$VERSION-$asset" ] || { echo "::error::no gtasa-pc-$VERSION-$asset"; exit 1; }
-          done
-          # every player archive has the fixed scripts and the data files, the same files
-          for asset in windows-x86.zip windows-x64.zip macos-universal.zip linux-x86-64.tar.xz linux-i386.tar.xz linux-aarch64.tar.xz; do
-            case "$asset" in
-              *.zip) list=$(unzip -Z1 "dist/gtasa-pc-$VERSION-$asset") ;;
-              *) list=$(tar -tJf "dist/gtasa-pc-$VERSION-$asset") ;;
-            esac
-            for f in data/script/main.scm data/script/script.img data/gta.dat data/handling.cfg data/maps/interior/gen_int5.ide \
-                models/effects.fxp models/padbtns.txd stream.ini audio/CONFIG/AudioEventHistory.txt; do
-              grep -qE "(^|/)$f\$" <<< "$list" || { echo "::error::no $f in gtasa-pc-$VERSION-$asset"; exit 1; }
-            done
-          done
-          (cd dist && sha256sum gtasa-pc-* > SHA256SUMS)
-          cat dist/SHA256SUMS
-          { echo '| Asset | Bytes |'; echo '|---|---|'; (cd dist && stat -c '| %n | %s |' *); } >> "$GITHUB_STEP_SUMMARY"
+          test -f "dist/gtasa-3ds-${VERSION}.cia"
+          test -f "dist/gtasa-3ds-${VERSION}.3dsx"
+          test -f "dist/SHA256SUMS"
+          (
+            cd dist
+            sha256sum -c SHA256SUMS
+          )
+          {
+            echo '| Asset | Bytes |'
+            echo '| --- | --- |'
+            (cd dist && stat -c '| `%n` | %s |' "gtasa-3ds-${VERSION}.cia" "gtasa-3ds-${VERSION}.3dsx" SHA256SUMS)
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: The notes
+      - name: Generate release notes
+        env:
+          REPO: ${{ github.repository }}
         run: |
-          git submodule update --init scm/sources datafiles/sources  # the script and data fixes' lists
-          to="${{ github.sha }}"
-          python3 tools/release-notes.py "$VERSION" --to "$to" \
-            --repo "${{ github.repository }}" -o "$RUNNER_TEMP/notes.md"
-          cat .github/release/notes-assets.md >> "$RUNNER_TEMP/notes.md"
-          sed -i "s/@VERSION@/$VERSION/g" "$RUNNER_TEMP/notes.md"
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+
+          version = os.environ["VERSION"]
+          draft = os.environ["DRAFT"] == "true"
+          repo = os.environ["REPO"]
+          sha = os.environ["GITHUB_SHA"]
+          out_path = os.path.join(os.environ["RUNNER_TEMP"], "notes.md")
+
+          def git(*args):
+              return subprocess.run(
+                  ["git", *args], check=True, capture_output=True, text=True
+              ).stdout.strip()
+
+          prev = subprocess.run(
+              ["git", "describe", "--tags", "--abbrev=0", "--match", "v*", f"{sha}^"],
+              capture_output=True,
+              text=True,
+          ).stdout.strip()
+
+          cia_name = f"gtasa-3ds-{version}.cia"
+          dsx_name = f"gtasa-3ds-{version}.3dsx"
+
+          lines = []
+          if not prev:
+              lines.extend([
+                  "First New Nintendo 3DS port release (**alpha**).",
+                  "",
+                  "## Requirements",
+                  "",
+                  "- **Console:** New Nintendo 3DS, New Nintendo 3DS XL, or New Nintendo 2DS XL running custom firmware such as Luma3DS (Old 3DS and Old 2DS models are not supported; startup requires at least `69 MiB` of application memory, `804 MHz` CPU with L2 cache, and Core 2 access).",
+                  "- **Game files:** A downgraded **PC 1.0** copy of _Grand Theft Auto: San Andreas_ placed under `sdmc:/3ds/gtasa/` (`anim/`, `audio/`, `data/`, `models/`, `text/`, `stream.ini`, and optional `gta3.ini`; no game data is included in this release).",
+                  "- **DSP firmware:** `sdmc:/3ds/dspfirm.cdc` on the SD card for NDSP audio output (without it, the game runs muted).",
+                  "",
+                  "## Release Assets",
+                  "",
+                  "| File | Description |",
+                  "| --- | --- |",
+                  f"| `{cia_name}` | Recommended CIA package (Title ID `000400000F8A5A00`, product code `CTR-P-SA3D`; grants `124 MiB` `SystemModeExt`, `804 MHz` L2 cache, and Core 2 access). |",
+                  f"| `{dsx_name}` | Homebrew `.3dsx` executable (requires an environment granting at least `69 MiB` of application memory). |",
+                  "| `SHA256SUMS` | SHA-256 checksums for manual verification and the in-menu updater. |",
+                  "",
+                  "Built with `-O2` link-time optimization, diagnostics screen and performance counters disabled, and neutral title art.",
+                  "",
+                  "## Installation & First Run",
+                  "",
+                  "1. Copy the PC 1.0 `anim/`, `audio/`, `data/`, `models/`, `text/`, and `stream.ini` files into `sdmc:/3ds/gtasa/`.",
+                  f"2. Copy `{cia_name}` to `sdmc:/cias/` and install it with FBI (recommended), or copy `{dsx_name}` to `sdmc:/3ds/gtasa-3ds.3dsx`.",
+                  "3. **Texture cache:** On first launch without `sdmc:/3ds/gtasa/texcache/textures.cache`, the console generates the ETC1 texture cache automatically before entering the menu (`medium` `rg_etc1` quality, resumable across restarts). Alternatively, build `texcache-convert` from `port/3ds/tools/texcache/` on a PC to precompute `textures.cache` and copy it to `sdmc:/3ds/gtasa/texcache/textures.cache`.",
+              ])
+          else:
+              raw = git("log", "--first-parent", "--format=%h%x00%s", f"{prev}..{sha}")
+              groups = {
+                  "Features": [],
+                  "Performance": [],
+                  "Fixes": [],
+                  "Other": [],
+              }
+              cc_re = re.compile(r"^([a-z]+)(?:\(([^)]+)\))?(!)?:\s*(.+)$")
+              for entry in raw.splitlines():
+                  if not entry:
+                      continue
+                  short_sha, subject = entry.split("\0", 1)
+                  match = cc_re.match(subject)
+                  if match:
+                      kind, scope, _, summary = match.groups()
+                      if kind == "chore" and scope == "release":
+                          continue
+                      bullet = f"- {scope}: {summary} (`{short_sha}`)" if scope else f"- {summary} (`{short_sha}`)"
+                      if kind == "feat":
+                          groups["Features"].append(bullet)
+                      elif kind == "perf":
+                          groups["Performance"].append(bullet)
+                      elif kind == "fix":
+                          groups["Fixes"].append(bullet)
+                      else:
+                          groups["Other"].append(bullet)
+                  else:
+                      groups["Other"].append(f"- {subject} (`{short_sha}`)")
+
+              lines.extend([
+                  f"Changes since `{prev}`.",
+                  "",
+              ])
+              for heading in ("Features", "Performance", "Fixes", "Other"):
+                  if groups[heading]:
+                      lines.extend([f"## {heading}", ""] + groups[heading] + [""])
+
+              target_ref = sha[:9] if draft else version
+              lines.extend([
+                  "## Release Assets",
+                  "",
+                  "| File | Description |",
+                  "| --- | --- |",
+                  f"| `{cia_name}` | Recommended CIA package (Title ID `000400000F8A5A00`, product code `CTR-P-SA3D`). |",
+                  f"| `{dsx_name}` | Homebrew `.3dsx` executable (requires an environment granting at least `69 MiB` of application memory). |",
+                  "| `SHA256SUMS` | SHA-256 checksums for manual verification and the in-menu updater. |",
+                  "",
+                  f"Full diff: https://github.com/{repo}/compare/{prev}...{target_ref}",
+              ])
+
+          sums_path = os.path.join("dist", "SHA256SUMS")
+          with open(sums_path, "r", encoding="utf-8") as f:
+              sums_text = f.read().strip()
+          if sums_text:
+              lines.extend(["", "### SHA-256 Checksums", "", "```text", sums_text, "```"])
+
+          notes = "\n".join(lines) + "\n"
+          with open(out_path, "w", encoding="utf-8") as f:
+              f.write(notes)
+          PY
           cat "$RUNNER_TEMP/notes.md" >> "$GITHUB_STEP_SUMMARY"
 
-      # a tag push publishes the tag's release; a dry run makes a draft (no tag until it would be published)
-      - name: The release
+      - name: Publish GitHub Release
         run: |
           flags=()
-          if [ "$DRAFT" = true ]; then
+          if [ "$DRAFT" = "true" ]; then
             flags+=(--draft --target "${{ github.sha }}")
           else
             flags+=(--verify-tag)
           fi
-          case "$VERSION" in *-*) flags+=(--prerelease) ;; esac
-          gh release create "$VERSION" --repo "${{ github.repository }}" --title "gtasa-pc $VERSION" \
-            --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}" dist/*
-          gh release view "$VERSION" --repo "${{ github.repository }}" --json url,isDraft,assets \
-            -q '"\(.url) draft=\(.isDraft)\n" + ([.assets[] | "\(.name) \(.size)"] | join("\n"))'
+          case "$VERSION" in
+            *-*) flags+=(--prerelease) ;;
+          esac
+          gh release create "$VERSION" \
+            "dist/gtasa-3ds-${VERSION}.cia" \
+            "dist/gtasa-3ds-${VERSION}.3dsx" \
+            "dist/SHA256SUMS" \
+            --repo "${{ github.repository }}" \
+            --title "$VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            "${flags[@]}"
+          gh release view "$VERSION" \
+            --repo "${{ github.repository }}" \
+            --json url,isDraft,isPrerelease,assets \
+            -q '"\(.url) draft=\(.isDraft) prerelease=\(.isPrerelease)\n" + ([.assets[] | "\(.name) \(.size)"] | join("\n"))'
