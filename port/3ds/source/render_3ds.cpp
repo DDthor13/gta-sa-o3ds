@@ -2407,6 +2407,9 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
     C3D_TexSetWrap(&data->texture, GPU_REPEAT, GPU_REPEAT);
     C3D_TexSetFilter(&data->texture, GPU_LINEAR, GPU_LINEAR);
     C3D_TexSetFilterMipmap(&data->texture, GPU_LINEAR);
+    // task-51: keep oblique mipmaps crisp
+    if (maxLevel > 0)
+        C3D_TexSetLodBias(&data->texture, -0.5f);
     return true;
 }
 
@@ -3118,12 +3121,18 @@ void ResolveTexture(const DrawTexture &source, ResolvedTexture &resolved)
     resolved.allocated = data && data->allocated;
     resolved.opaqueTex = data && data->cameraCopy && !data->alpha;
     if (resolved.texture != &whiteTexture) {
+        // task-51: superseded
+        // bool linear = source.filter == rwFILTERLINEAR || source.filter == rwFILTERMIPLINEAR ||
+        //               source.filter == rwFILTERLINEARMIPNEAREST || source.filter == rwFILTERLINEARMIPLINEAR;
+        // C3D_TexSetFilter(resolved.texture, linear ? GPU_LINEAR : GPU_NEAREST, linear ? GPU_LINEAR : GPU_NEAREST);
+        // C3D_TexSetFilterMipmap(resolved.texture,
+        //                        source.filter == rwFILTERMIPLINEAR || source.filter == rwFILTERLINEARMIPLINEAR
+        //                            ? GPU_LINEAR : GPU_NEAREST);
         bool linear = source.filter == rwFILTERLINEAR || source.filter == rwFILTERMIPLINEAR ||
-                      source.filter == rwFILTERLINEARMIPNEAREST || source.filter == rwFILTERLINEARMIPLINEAR;
+                      source.filter == rwFILTERLINEARMIPLINEAR;
+        bool mipLinear = source.filter == rwFILTERLINEARMIPNEAREST || source.filter == rwFILTERLINEARMIPLINEAR;
         C3D_TexSetFilter(resolved.texture, linear ? GPU_LINEAR : GPU_NEAREST, linear ? GPU_LINEAR : GPU_NEAREST);
-        C3D_TexSetFilterMipmap(resolved.texture,
-                               source.filter == rwFILTERMIPLINEAR || source.filter == rwFILTERLINEARMIPLINEAR
-                                   ? GPU_LINEAR : GPU_NEAREST);
+        C3D_TexSetFilterMipmap(resolved.texture, mipLinear ? GPU_LINEAR : GPU_NEAREST);
         if (data && data->cameraCopy)
             C3D_TexSetWrap(resolved.texture, WrapMode(source.addressV), WrapMode(source.addressU));
         else
@@ -5424,9 +5433,14 @@ void ApplyPass(RenderContext &c, bool lit)
         C3D_Tex *texture = &data->texture;
         u32 param = texture->param;
         RwTextureFilterMode filter = RwTextureGetFilterMode(pass.envTexture);
-        bool linear = filter == rwFILTERLINEAR || filter == rwFILTERMIPLINEAR ||
-                      filter == rwFILTERLINEARMIPNEAREST || filter == rwFILTERLINEARMIPLINEAR;
+        // task-51: superseded
+        // bool linear = filter == rwFILTERLINEAR || filter == rwFILTERMIPLINEAR ||
+        //               filter == rwFILTERLINEARMIPNEAREST || filter == rwFILTERLINEARMIPLINEAR;
+        // C3D_TexSetFilter(texture, linear ? GPU_LINEAR : GPU_NEAREST, linear ? GPU_LINEAR : GPU_NEAREST);
+        bool linear = filter == rwFILTERLINEAR || filter == rwFILTERMIPLINEAR || filter == rwFILTERLINEARMIPLINEAR;
+        bool mipLinear = filter == rwFILTERLINEARMIPNEAREST || filter == rwFILTERLINEARMIPLINEAR;
         C3D_TexSetFilter(texture, linear ? GPU_LINEAR : GPU_NEAREST, linear ? GPU_LINEAR : GPU_NEAREST);
+        C3D_TexSetFilterMipmap(texture, mipLinear ? GPU_LINEAR : GPU_NEAREST);
         C3D_TexSetWrap(texture, WrapMode(RwTextureGetAddressingU(pass.envTexture)),
                        WrapMode(RwTextureGetAddressingV(pass.envTexture)));
         if (texture != c.passTexture || texture->param != param) {

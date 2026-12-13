@@ -384,4 +384,34 @@ bool IsExcludedSource(const char *normalizedPath)
     return false;
 }
 
+// task-51: radar00..143 tiles are 2D HUD maps
+bool IsRadarTextureName(const char *name)
+{
+    if (!name)
+        return false;
+    static const char prefix[5] = {'r', 'a', 'd', 'a', 'r'};
+    for (int i = 0; i < 5; i++)
+        if (Lower(name[i]) != prefix[i])
+            return false;
+    return true;
+}
+
+// task-51: loose 3D grass textures keep mips
+bool LooseUsesMipmaps(const char *normalizedPath)
+{
+    return normalizedPath && strncmp(normalizedPath, "models/grass/", 13) == 0;
+}
+
+// task-51: keep cached mips on 3D textures
+unsigned CachedMipLevels(unsigned levels, unsigned sourceLevels, const char *name, bool fromImg, bool fromMipLoose)
+{
+    if (levels <= 1)
+        return 1;
+    if (fromImg)
+        return IsRadarTextureName(name) ? 1 : levels;
+    if (fromMipLoose)
+        return levels;
+    return sourceLevels > 1 ? levels : 1;
+}
+
 }  // namespace TexCache

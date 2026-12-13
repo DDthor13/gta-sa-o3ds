@@ -867,6 +867,35 @@ void TestImg()
     CHECK(TexCache::ReadImgCount(&img[0], 7, &count) == TexCache::ERR_TRUNCATED);
 }
 
+void TestMipPolicy()
+{
+    CHECK(TexCache::IsRadarTextureName("radar00"));
+    CHECK(TexCache::IsRadarTextureName("RADAR143"));
+    CHECK(!TexCache::IsRadarTextureName("laradarmast"));
+    CHECK(!TexCache::IsRadarTextureName("wall01"));
+
+    CHECK(TexCache::LooseUsesMipmaps("models/grass/plant1.txd"));
+    CHECK(!TexCache::LooseUsesMipmaps("models/fonts.txd"));
+    CHECK(!TexCache::LooseUsesMipmaps("models/hud.txd"));
+    CHECK(!TexCache::LooseUsesMipmaps("models/fronten1.txd"));
+    CHECK(!TexCache::LooseUsesMipmaps("models/txd/loadscs.txd"));
+    CHECK(!TexCache::LooseUsesMipmaps("models/effectspc.txd"));
+
+    // IMG 3D textures keep cached mips; radar tiles stay single-level
+    CHECK(TexCache::CachedMipLevels(5, 1, "cj_brick", true, false) == 5);
+    CHECK(TexCache::CachedMipLevels(5, 1, "laradarmast", true, false) == 5);
+    CHECK(TexCache::CachedMipLevels(5, 1, "radar00", true, false) == 1);
+    CHECK(TexCache::CachedMipLevels(5, 1, "RADAR143", true, false) == 1);
+    CHECK(TexCache::CachedMipLevels(1, 1, "cj_brick", true, false) == 1);
+
+    // Loose grass keeps cached mips; loose UI stays single-level
+    CHECK(TexCache::CachedMipLevels(4, 1, "txgrass1_3", false, true) == 4);
+    CHECK(TexCache::CachedMipLevels(7, 1, "font2", false, false) == 1);
+    CHECK(TexCache::CachedMipLevels(4, 1, "radardisc", false, false) == 1);
+    CHECK(TexCache::CachedMipLevels(7, 1, "back2", false, false) == 1);
+    CHECK(TexCache::CachedMipLevels(4, 4, "authored", false, false) == 4);
+}
+
 }  // namespace
 
 int main()
@@ -886,6 +915,7 @@ int main()
     TestPack();
     TestLookup();
     TestImg();
+    TestMipPolicy();
     if (failures) {
         fprintf(stderr, "%d texcache check(s) failed\n", failures);
         return 1;

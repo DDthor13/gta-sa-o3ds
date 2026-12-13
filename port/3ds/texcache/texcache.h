@@ -331,6 +331,11 @@ void NormalizePath(const char *path, char *output, size_t bytes);
 // Sources the game locks for CPU reads
 bool IsExcludedSource(const char *normalizedPath);
 
+// task-51: mipmap policy for cached textures
+bool IsRadarTextureName(const char *name);
+bool LooseUsesMipmaps(const char *normalizedPath);
+unsigned CachedMipLevels(unsigned levels, unsigned sourceLevels, const char *name, bool fromImg, bool fromMipLoose);
+
 }  // namespace TexCache
 
 #endif

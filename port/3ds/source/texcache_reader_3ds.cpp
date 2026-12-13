@@ -71,6 +71,9 @@ unsigned long long cacheBytes;
 unsigned reports;
 u64 lastProgress;
 std::set<std::string> reportedLoose;
+// task-51: loose dictionary mipmap flag
+RwStream *looseStream;
+bool looseMipmaps;
 
 void Report(const char *event, const char *source, const char *entry, const char *reason)
 {
@@ -328,6 +331,8 @@ RwStream *OpenCachedTxd(const char *path)
         return NULL;
     }
     looseHits++;
+    looseStream = stream;
+    looseMipmaps = TexCache::LooseUsesMipmaps(relative);
     return stream;
 }
 
@@ -441,8 +446,12 @@ int PortTexCacheReadTexture(RwStream *stream, unsigned int length, const void *h
     if (status != TexCache::OK)
         return FailTexture(native.name, TexCache::StatusText(status));
 
-    // Mip levels only where the source had them
-    unsigned levels = native.sourceLevels > 1 ? native.levels : 1;
+    // task-51: superseded
+    // // Mip levels only where the source had them
+    // unsigned levels = native.sourceLevels > 1 ? native.levels : 1;
+    bool fromImg = stream->type == rwSTREAMMEMORY;
+    bool fromMipLoose = !fromImg && stream == looseStream && looseMipmaps;
+    unsigned levels = TexCache::CachedMipLevels(native.levels, native.sourceLevels, native.name, fromImg, fromMipLoose);
     uint32_t used = TexCache::ChainBytes(TexCache::Level0Bytes(native.gpuFormat, native.width, native.height), levels);
     uint32_t rest = length - TexCache::NATIVE_HEADER_BYTES - used;
     void *storage = NULL;
@@ -479,7 +488,12 @@ int PortTexCacheReadTexture(RwStream *stream, unsigned int length, const void *h
     }
     RwTextureSetName(result, native.name);
     RwTextureSetMaskName(result, native.mask);
-    RwTextureSetFilterMode(result, (RwTextureFilterMode)(native.filterAddressing & 0xff));
+    // task-51: superseded
+    // RwTextureSetFilterMode(result, (RwTextureFilterMode)(native.filterAddressing & 0xff));
+    RwTextureFilterMode filter = (RwTextureFilterMode)(native.filterAddressing & 0xff);
+    if (levels > 1 && (filter == rwFILTERNEAREST || filter == rwFILTERLINEAR))
+        filter = rwFILTERLINEARMIPLINEAR;
+    RwTextureSetFilterMode(result, filter);
     RwTextureSetAddressingU(result, (RwTextureAddressMode)((native.filterAddressing >> 8) & 0xf));
     RwTextureSetAddressingV(result, (RwTextureAddressMode)((native.filterAddressing >> 12) & 0xf));
     *texture = result;
