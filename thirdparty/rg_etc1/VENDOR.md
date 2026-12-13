@@ -1,6 +1,6 @@
 # rg_etc1 1.04 (vendored)
 
-The ETC1 block encoder and decoder of the New 3DS native texture cache (`port/3ds/texture-cache.md`): the host converter `port/3ds/tools/texcache` and the shared conversion code in `port/3ds/texcache`, which the console build reuses. Nothing of it is in the PC or Windows builds.
+`rg_etc1` provides the ETC1 block encoder and decoder used by the New 3DS ETC1 texture cache encoder, including the host converter `port/3ds/tools/texcache` and the shared conversion code in `port/3ds/texcache` reused by the console build. Nothing of it is in the PC or Windows builds.
 
 - **Upstream:** Rich Geldreich's rg_etc1 1.04 (15 May 2014), as its file headers give it.
 - **Taken from:** <https://github.com/Epic0522/REGTA-3DSPort-Complete> at commit `06fc914994f6632e5d0c33c2d65d5b379aa17e53`, `common/librw/src/3ds/tex/rg_etc1.cpp` (sha256 `3609277d9e25f484479ef1896a93c09b40853fc94d9fb9b13d97468978aa02c4`) and `rg_etc1.h` (sha256 `002dfda12ed83888062ba1e2d7db747e9b3680685cea386eb84e77dc998aef44`). Its encoder output is byte-identical to devkitPro tex3ds 2.3.0 for the reference images in `port/3ds/tests/texcache.cpp`.
