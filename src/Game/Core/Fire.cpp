@@ -32,6 +32,10 @@
 #include <float.h>
 #include <string.h>
 #include "ModelIds.h"
+#ifdef PLATFORM_3DS
+#include "ModelIndices.h"
+#include "fire_budget_3ds.h"
+#endif
 
 // The numbers left bare in this file (#4452) are tuning, written as literals by Android's Fire.cpp too: chances as
 // random masks (`& 31) == 0` is 1 in 32, `& 255) - 128` a signed jitter), the effect's offsets and FxPrtMult_c
@@ -39,6 +43,10 @@
 // four glow coronas take its address plus 0 to 3 as their ids. Fire.h names the shared ones (FIRE_*)
 
 CFireManager gFireManager;
+#ifdef PLATFORM_3DS
+static PortFireLightBudget s_fireLightBudget;
+static bool s_hasBurnableFireObjects = false;
+#endif
 
 CFire::CFire()
 {
@@ -894,6 +902,25 @@ void CFire::ProcessFire()
         }
     }
 
+#ifdef PLATFORM_3DS
+    // Draw the random check first so skipping empty object scans keeps RNG deterministic.
+    if ((CGeneral::GetRandomNumber() & 3) == 0 && s_hasBurnableFireObjects)
+    {
+        CObjectPool &ObjPool = CPools::GetObjectPool();
+        CObject *pObject;
+
+        int32 i = ObjPool.GetSize();
+        while (i--)
+        {
+            pObject = ObjPool.GetSlot(i);
+            if (pObject &&
+                PortFireObjectCanBurn((int)pObject->GetModelIndex(), (int)MI_GRASSPLANT, (int)MI_GRASSHOUSE) &&
+                (pObject->GetPosition() - m_vLocation).MagnitudeSqr() <
+                    (FIRE_OBJECT_DAMAGE_DIST * FIRE_OBJECT_DAMAGE_DIST))
+                pObject->ObjectFireDamage(CTimer::GetTimeStep() * FIRE_OBJECT_DAMAGE, m_pEntityStartedFire);
+        }
+    }
+#else
     if ((CGeneral::GetRandomNumber() & 3) == 0)
     {
         CObjectPool &ObjPool = CPools::GetObjectPool();
@@ -907,6 +934,7 @@ void CFire::ProcessFire()
                 pObject->ObjectFireDamage(CTimer::GetTimeStep() * FIRE_OBJECT_DAMAGE, m_pEntityStartedFire);
         }
     }
+#endif
 
     if (bFireFrame && m_nNumGenerationsAllowed > 0 && (CGeneral::GetRandomNumber() & 127) == 0)
     {
@@ -981,6 +1009,10 @@ void CFire::ProcessFire()
     {
         int16 Brightness = CGeneral::GetRandomNumber() & 127;
 
+#ifdef PLATFORM_3DS
+        if ((TheCamera.GetPosition() - m_vLocation).MagnitudeSqr() < PORT_3DS_FIRE_LIGHT_MAX_DIST_SQR &&
+            PortFireLightBudgetTake(&s_fireLightBudget, m_vLocation.x, m_vLocation.y, m_vLocation.z))
+#endif
         CPointLights::AddLight(CPointLights::PLTYPE_POINTLIGHT, m_vLocation, CVector(0.0f, 0.0f, 0.0f),
                                FIRE_LIGHT_RADIUS, Brightness / 512.0f, Brightness / 512.0f, 0.0f, CPointLights::FOGEFF_OFF,
                                false, NULL);
@@ -1007,6 +1039,35 @@ void CFireManager::Update()
 
     if (CReplay::Mode == REPLAY_MODE_PLAYBACK)
         return;
+
+#ifdef PLATFORM_3DS
+    PortFireLightBudgetReset(&s_fireLightBudget);
+    s_hasBurnableFireObjects = false;
+    bool hasActiveFire = false;
+    for (int32 fireIdx = 0; fireIdx < MAX_NUM_FIRES; fireIdx++)
+    {
+        if (m_Fires[fireIdx].m_bActive)
+        {
+            hasActiveFire = true;
+            break;
+        }
+    }
+    // Scan object pool once per frame only while active fires exist.
+    if (hasActiveFire)
+    {
+        CObjectPool &ObjPool = CPools::GetObjectPool();
+        int32 slot = ObjPool.GetSize();
+        while (slot--)
+        {
+            CObject *pObject = ObjPool.GetSlot(slot);
+            if (pObject && PortFireObjectCanBurn((int)pObject->GetModelIndex(), (int)MI_GRASSPLANT, (int)MI_GRASSHOUSE))
+            {
+                s_hasBurnableFireObjects = true;
+                break;
+            }
+        }
+    }
+#endif
 
     for (int32 i = 0; i < MAX_NUM_FIRES; i++)
     {

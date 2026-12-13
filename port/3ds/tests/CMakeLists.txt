@@ -367,3 +367,9 @@ add_executable(save_slot_cache_3ds_test save_slot_cache_3ds.cpp)
 set_property(TARGET save_slot_cache_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(save_slot_cache_3ds_test PRIVATE ../include)
 add_test(NAME save_slot_cache_3ds COMMAND save_slot_cache_3ds_test)
+
+# Test fire point light budget deduplication and burnable-object filter helpers
+add_executable(fire_budget_3ds_test fire_budget_3ds.cpp)
+set_property(TARGET fire_budget_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(fire_budget_3ds_test PRIVATE ../include)
+add_test(NAME fire_budget_3ds COMMAND fire_budget_3ds_test)
