@@ -164,6 +164,8 @@ enum
     MENUOPT_UPDATE_OPEN,
     // task-54: toggle on-screen FPS counter
     MENUOPT_ONOFF_FPS_COUNTER,
+    // task-55: toggle stereoscopic 3D groundwork setting
+    MENUOPT_ONOFF_STEREO_3D,
 #endif
     MENUOPT_ONOFF_VSYNC,  // Display Setup's Vertical Sync row (Frontend_PC.cpp's GetVerticalSync), not PC's
     MENUOPT_ONOFF_DISCORD,  // Display Setup > Advanced's Discord Presence row (discord_presence.cpp), not PC's

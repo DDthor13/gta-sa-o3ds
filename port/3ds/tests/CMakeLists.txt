@@ -251,6 +251,12 @@ target_compile_features(gamma_3ds_test PRIVATE cxx_std_98)
 target_include_directories(gamma_3ds_test PRIVATE ../source)
 add_test(NAME gamma_3ds COMMAND gamma_3ds_test)
 
+# task-55: stereoscopic 3D slider hysteresis and clamping
+add_executable(stereo_3ds_test stereo_3ds.cpp)
+target_compile_features(stereo_3ds_test PRIVATE cxx_std_98)
+target_include_directories(stereo_3ds_test PRIVATE ../source)
+add_test(NAME stereo_3ds COMMAND stereo_3ds_test)
+
 add_executable(stream_failure_3ds_test stream_failure_3ds.cpp)
 target_compile_features(stream_failure_3ds_test PRIVATE cxx_std_98)
 target_include_directories(stream_failure_3ds_test PRIVATE ../include)

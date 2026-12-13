@@ -490,6 +490,11 @@ void CMenuManager::LoadSettings()
     }
 
     CFileMgr::SetDir("");
+#ifdef PLATFORM_3DS
+    // task-55: sync persisted stereo toggle to renderer
+    extern bool8 GetStereo3D();
+    GetStereo3D();
+#endif
 }
 
 void CMenuManager::SetHelperText(int helper_type)
@@ -695,6 +700,31 @@ void SetFpsCounter(bool8 on)
     ChosenFpsCounter = on ? 1 : 0;
     WriteRegistryString("FpsCounter", on ? "1" : "0");
 }
+
+// task-55: stereoscopic 3D toggle persisted in settings.ini
+static int8 ChosenStereo3D = -1;
+
+bool8 GetStereo3D()
+{
+    if (ChosenStereo3D < 0)
+    {
+        int32 value = 0;
+        ChosenStereo3D = 0;
+        if (ReadRegistryNumber("Stereo3D", &value) && value != 0)
+            ChosenStereo3D = 1;
+        extern void PortRenderSetStereoEnabled(bool enabled);
+        PortRenderSetStereoEnabled(ChosenStereo3D != 0);
+    }
+    return ChosenStereo3D != 0;
+}
+
+void SetStereo3D(bool8 on)
+{
+    ChosenStereo3D = on ? 1 : 0;
+    WriteRegistryString("Stereo3D", on ? "1" : "0");
+    extern void PortRenderSetStereoEnabled(bool enabled);
+    PortRenderSetStereoEnabled(on != 0);
+}
 #endif
 
 // Display Setup > Advanced's "Discord Presence" row (#5599; port/linux/platform/discord_presence.cpp, which keeps
@@ -825,6 +855,10 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
     case MENUOPT_ONOFF_FPS_COUNTER:
         // task-54: toggle persisted FPS counter
         SetFpsCounter(!GetFpsCounter());
+        break;
+    case MENUOPT_ONOFF_STEREO_3D:
+        // task-55: toggle persisted stereoscopic 3D flag
+        SetStereo3D(!GetStereo3D());
         break;
 #endif
     case MENUOPT_ONOFF_SMOOTH_GRADIENTS:
@@ -961,6 +995,7 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
             SetSmoothGradients(true);
 #ifdef PLATFORM_3DS
             SetFpsCounter(false);
+            SetStereo3D(false);
 #endif
             break;
         case SCR_DISPLAY_ADVANCED:
@@ -969,6 +1004,7 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
             CSettings__SetCurrentVideoMode(m_PrefsResolution);
 #ifdef PLATFORM_3DS
             SetFpsCounter(false);
+            SetStereo3D(false);
 #endif
             break;
         case SCR_CONTROLLER_CONFIG_PC:

@@ -37,6 +37,8 @@
 #include "render_3ds.h"
 #include "render_stage_3ds.h"
 #include "skin_jobs_3ds.h"
+// task-55: stereoscopic 3D slider state and hysteresis
+#include "stereo_state_3ds.h"
 #include "stream_counters_3ds.h"
 #include "texcache_reader_3ds.h"
 #include "vertex_path_3ds.h"
@@ -77,6 +79,8 @@ const int MAX_VERTICES = 1536;
 const int MAX_INDICES = 4096;
 const int MAX_TEXTURE_SIZE = 1024;
 const RwUInt32 TOP_TARGET_BYTES = 240 * 400 * 8;
+// task-55: shared-depth RGBA8 right-eye colour buffer (375 KiB)
+const RwUInt32 TOP_TARGET_RIGHT_BYTES = 240 * 400 * 4;
 // Reference renderer size: 2 MiB
 const size_t GX_COMMAND_BUFFER_BYTES = C3D_DEFAULT_CMDBUF_SIZE * 8;
 // Three immediate attributes, four words each
@@ -295,6 +299,8 @@ struct WorldUniforms {
     int specular;
     // task-6.60: packed UV scale and offset
     int uvTransform;
+    // task-55: stereoscopic off-axis shift
+    int stereoParams;
 };
 
 // Draw counters for one frame
@@ -340,6 +346,11 @@ RasterSlot rasterSlots[1u << RASTER_SLOT_BITS];
 size_t gpuTextureBytes;
 size_t lockedTextureBytes;
 C3D_RenderTarget *topTarget;
+// task-55: shared-depth right-eye render target
+C3D_RenderTarget *topTargetRight;
+// task-55: live stereoscopic slider and menu toggle state
+PortStereoState stereoState;
+int im2dStereoUniform = -1;
 DVLB_s *im2dDvlb;
 shaderProgram_s im2dProgram;
 shaderProgram_s worldProgram;
@@ -2741,6 +2752,8 @@ void FindWorldUniforms()
     worldUniforms.cameraNormal = WorldUniform("cameraNormal");
     worldUniforms.specular = WorldUniform("specular");
     worldUniforms.uvTransform = WorldUniform("uvTransform");
+    // task-55: stereoscopic off-axis shift uniform
+    worldUniforms.stereoParams = WorldUniform("stereoParams");
 }
 
 // task-6.46: citro3d resends these on program binds
@@ -2768,6 +2781,7 @@ void MarkWorldUniforms()
         {worldUniforms.specularHalf, 1},
         {worldUniforms.specularColor, 1},
         {worldUniforms.uvTransform, 1},
+        {worldUniforms.stereoParams, 1},
         {grassBendUniform, 1},
     };
     for (unsigned i = 0; i < sizeof(floats) / sizeof(floats[0]); i++)
@@ -2919,6 +2933,10 @@ bool InitializeGraphics()
     }
     PortMemoryRenderTargetAlloc(TOP_TARGET_BYTES);
     C3D_RenderTargetSetOutput(topTarget, GFX_TOP, GFX_LEFT, DISPLAY_TRANSFER_FLAGS);
+    // task-55: pre-allocate shared-depth right-eye colour buffer (375 KiB)
+    topTargetRight = PortRenderTargetCreateSharedDepth(topTarget);
+    if (topTargetRight)
+        PortMemoryRenderTargetAlloc(TOP_TARGET_RIGHT_BYTES);
 
     // task-6.16: superseded
     // im2dDvlb = DVLB_ParseFile((u32 *)im2d_shbin, im2d_shbin_size);
@@ -2952,7 +2970,13 @@ bool InitializeGraphics()
         if (transientBuffer)
             linearFree(transientBuffer);
         transientBuffer = NULL;
+        if (topTargetRight) {
+            C3D_RenderTargetDelete(topTargetRight);
+            topTargetRight = NULL;
+            PortMemoryRenderTargetFree(TOP_TARGET_RIGHT_BYTES);
+        }
         C3D_RenderTargetDelete(topTarget);
+        topTarget = NULL;
         PortMemoryRenderTargetFree(TOP_TARGET_BYTES);
         DeleteWhiteTexture();
         C3D_Fini();
@@ -2983,10 +3007,19 @@ bool InitializeGraphics()
     MarkWorldUniforms();
     BindTexture(mainContext, 1, &fogRamp);
     mainContext.view.eyes = 1;
-    mainContext.view.target[0] = mainContext.view.target[1] = topTarget;
+    // task-55: superseded, both slots pointed to topTarget
+    // mainContext.view.target[0] = mainContext.view.target[1] = topTarget;
+    mainContext.view.target[0] = topTarget;
+    mainContext.view.target[1] = topTargetRight ? topTargetRight : topTarget;
     mainContext.native.texture = NULL;
     InvalidateNativeState(mainContext);
     projectionUniform = shaderInstanceGetUniformLocation(im2dProgram.vertexShader, "projection");
+    im2dStereoUniform = shaderInstanceGetUniformLocation(im2dProgram.vertexShader, "stereoParams");
+    // task-55: keep stereoscopic shader shifts zeroed on bind
+    if (worldUniforms.stereoParams >= 0)
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.stereoParams, 0.0f, 0.0f, 0.0f, 0.0f);
+    if (im2dStereoUniform >= 0 && im2dStereoUniform != worldUniforms.stereoParams)
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, im2dStereoUniform, 0.0f, 0.0f, 0.0f, 0.0f);
     // task-6.1: superseded
     // Mtx_OrthoTilt(&im2dProjection, 0.0f, 400.0f, 0.0f, 240.0f, 0.0f, 1.0f, true);
     // RenderWare screen space: y grows downward
@@ -3013,6 +3046,15 @@ bool InitializeGraphics()
     currentFps = 0.0f;
     graphicsOpen = true;
     PortDiagEvent("renderer", "citro3d 400x240");
+    // task-55: report stereo groundwork target, VRAM, and slider
+    PortStereoUpdate(stereoState, osGet3DSliderState());
+    char stereoDetail[160];
+    snprintf(stereoDetail, sizeof(stereoDetail),
+             "target=%s vramFree=%luKiB unif=%d/%d enabled=%d slider=%.3f active=%d",
+             topTargetRight ? "375KiB(shared-depth)" : "none",
+             (unsigned long)(vramSpaceFree() / 1024u), worldUniforms.stereoParams, im2dStereoUniform,
+             stereoState.enabled ? 1 : 0, (double)stereoState.slider, stereoState.active ? 1 : 0);
+    PortDiagEvent("stereo", stereoDetail);
     // task-6.97: which world program runs
     // - apart: no wheel rows, so no sets
     if (worldApartRequested && !worldApart)
@@ -3063,6 +3105,12 @@ void ShutdownGraphics()
     mainContext.projectionProgram = PROGRAM_NONE;
     // task-6.101: the found colour table returns
     PortGammaStop();
+    // task-55: delete shared-depth right target before primary
+    if (topTargetRight) {
+        C3D_RenderTargetDelete(topTargetRight);
+        PortMemoryRenderTargetFree(TOP_TARGET_RIGHT_BYTES);
+        topTargetRight = NULL;
+    }
     C3D_RenderTargetDelete(topTarget);
     PortMemoryRenderTargetFree(TOP_TARGET_BYTES);
     topTarget = NULL;
@@ -3555,9 +3603,28 @@ bool HasCameraCopy(RwRaster *raster)
     return CameraCopyLayout(raster) != NULL;
 }
 
+// task-55: clamp Im2D rhw to finite f24 range
+float SafeIm2DRhw(float value)
+{
+    union {
+        float f;
+        u32 u;
+    } bits;
+    bits.f = value;
+    u32 exponent = (bits.u >> 23) & 0xff;
+    if (exponent < 64)
+        return 0.0f;
+    if (exponent >= 191)
+        return 0.0f;
+    bits.u &= 0xffffff80u;
+    return bits.f;
+}
+
 void SendVertex(const RwIm2DVertex *input, const PortCameraCopyLayout *uvRemap = NULL)
 {
-    C3D_ImmSendAttrib(input->x, input->y, input->z, 1.0f);
+    // task-55: superseded, hardcoded 1.0f ignored rhw
+    // C3D_ImmSendAttrib(input->x, input->y, input->z, 1.0f);
+    C3D_ImmSendAttrib(input->x, input->y, input->z, SafeIm2DRhw(input->rhw));
     C3D_ImmSendAttrib(((input->emissiveColor >> 16) & 0xff) / 255.0f,
                       ((input->emissiveColor >> 8) & 0xff) / 255.0f,
                       (input->emissiveColor & 0xff) / 255.0f,
@@ -3639,7 +3706,9 @@ void WriteIm2DBufferVertex(Im2DBufferVertex &vertex, const RwIm2DVertex &input,
     vertex.position[0] = F24Value(input.x);
     vertex.position[1] = F24Value(input.y);
     vertex.position[2] = F24Value(input.z);
-    vertex.position[3] = 1.0f;
+    // task-55: superseded, hardcoded 1.0f ignored rhw
+    // vertex.position[3] = 1.0f;
+    vertex.position[3] = SafeIm2DRhw(input.rhw);
     vertex.color[0] = im2dChannel[(input.emissiveColor >> 16) & 0xff];
     vertex.color[1] = im2dChannel[(input.emissiveColor >> 8) & 0xff];
     vertex.color[2] = im2dChannel[input.emissiveColor & 0xff];
@@ -7116,6 +7185,15 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         PortGpuReleaseFrameBegin();
         frameSerial++;
         frameActive = true;
+        // task-55: poll 3D slider once per frame with hysteresis
+        bool wasStereoActive = stereoState.active;
+        PortStereoUpdate(stereoState, osGet3DSliderState());
+        if (stereoState.active != wasStereoActive) {
+            char stereoDetail[96];
+            snprintf(stereoDetail, sizeof(stereoDetail), "state: enabled=%d slider=%.3f active=%d",
+                     stereoState.enabled ? 1 : 0, (double)stereoState.slider, stereoState.active ? 1 : 0);
+            PortDiagEvent("stereo", stereoDetail);
+        }
         InvalidateNativeState(mainContext);
         BeginDirectFrame(mainContext);
         C3D_RenderTargetClear(topTarget, C3D_CLEAR_ALL, BEGIN_CLEAR_COLOUR, 0);
@@ -7739,6 +7817,29 @@ void PortTitleFramePacing(bool title)
 float PortRenderGetFps()
 {
     return currentFps;
+}
+
+// task-55: stereoscopic 3D groundwork toggle and slider queries
+void PortRenderSetStereoEnabled(bool enabled)
+{
+    bool changed = stereoState.enabled != enabled;
+    PortStereoSetEnabled(stereoState, enabled);
+    if (changed && graphicsOpen) {
+        char stereoDetail[96];
+        snprintf(stereoDetail, sizeof(stereoDetail), "toggle: enabled=%d slider=%.3f active=%d",
+                 stereoState.enabled ? 1 : 0, (double)stereoState.slider, stereoState.active ? 1 : 0);
+        PortDiagEvent("stereo", stereoDetail);
+    }
+}
+
+bool PortRenderStereoActive()
+{
+    return stereoState.active;
+}
+
+float PortRenderStereoSlider()
+{
+    return stereoState.slider;
 }
 
 extern "C" Result __wrap_GX_ProcessCommandList(u32 *buffer, u32 size, u8 flags)

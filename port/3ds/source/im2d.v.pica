@@ -4,6 +4,9 @@
 ; Per-component output writes stalled the GPU on a console.
 
 .fvec projection[4]
+; task-55: shared slot with world stereoParams (xy scale/bias)
+.fvec stereoParams
+.alias stereoIm2D stereoParams
 
 .constf constants(0.0, 1.0, 0.0, 0.0)
 .alias zero constants.xxxx
@@ -18,7 +21,10 @@
 .alias intex v2
 
 .proc main
-	mov r0, inpos
+	; task-55: superseded, kept v0.w in ortho projection
+	; mov r0, inpos
+	mov r0.xyz, inpos
+	mov r0.w, one
 	; task-6.10: superseded
 	; dp4 outpos.x, projection[0], r0
 	; dp4 outpos.y, projection[1], r0
@@ -28,6 +34,9 @@
 	dp4 r1.y, projection[1], r0
 	dp4 r1.z, projection[2], r0
 	dp4 r1.w, projection[3], r0
+	; task-55: stereoscopic disparity on tilted horizontal axis
+	mad r1.y, inpos.w, stereoIm2D.x, r1.y
+	add r1.y, stereoIm2D.y, r1.y
 	mov outpos, r1
 	mov outclr, inclr
 	mov outtc0, intex

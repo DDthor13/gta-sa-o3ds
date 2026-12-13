@@ -13,6 +13,8 @@ extern "C" {
 #endif
 
 DVLE_s *PortShaderEntry(DVLB_s *dvlb, unsigned index);
+// task-55: right-eye target sharing depth buffer under short-enum ABI
+C3D_RenderTarget *PortRenderTargetCreateSharedDepth(C3D_RenderTarget *primary);
 
 #ifdef __cplusplus
 }

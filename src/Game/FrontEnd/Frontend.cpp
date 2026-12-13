@@ -1047,6 +1047,12 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 AsciiToGxtChar("FPS COUNTER", gGxtString);
                 pMainString = gGxtString;
             }
+            else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_S3D") == 0)
+            {
+                // task-55: stereoscopic 3D toggle label
+                AsciiToGxtChar("STEREOSCOPIC 3D", gGxtString);
+                pMainString = gGxtString;
+            }
 #endif
             else
                 pMainString = TheText.Get(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName);
@@ -1213,6 +1219,16 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 // task-54: show FPS counter toggle state
                 bool8 GetFpsCounter();
                 if (GetFpsCounter())
+                    pExtraString = TheText.Get("FEM_ON");
+                else
+                    pExtraString = TheText.Get("FEM_OFF");
+                break;
+            }
+            case MENUOPT_ONOFF_STEREO_3D:
+            {
+                // task-55: show stereoscopic 3D toggle state
+                bool8 GetStereo3D();
+                if (GetStereo3D())
                     pExtraString = TheText.Get("FEM_ON");
                 else
                     pExtraString = TheText.Get("FEM_OFF");
