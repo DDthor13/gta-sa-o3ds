@@ -22,6 +22,7 @@
 
 // Open path directly without running an extra existence check first.
 FILE *PortOpenPath(const char *path, const char *mode);
+bool PortTestCore0Requested();
 
 namespace {
 
@@ -525,6 +526,19 @@ extern "C" HANDLE PortCreateThreadCore2(SIZE_T stack, LPTHREAD_START_ROUTINE sta
                                         LPDWORD id, int priority, int which)
 {
     return CreateThreadAt(stack, start, parameter, flags, id, priority, 2, which);
+}
+
+// Create worker thread on core 2 when available, falling back to core 0.
+extern "C" HANDLE PortCreateThreadCore2Fallback(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter,
+                                                DWORD flags, LPDWORD id, int core2Priority, int core0Priority)
+{
+    bool new3ds = false;
+    if (R_SUCCEEDED(APT_CheckNew3DS(&new3ds)) && new3ds && !PortTestCore0Requested()) {
+        HANDLE thread = CreateThreadAt(stack, start, parameter, flags, id, core2Priority, 2);
+        if (thread)
+            return thread;
+    }
+    return CreateThreadAt(stack, start, parameter, flags, id, core0Priority, 0);
 }
 
 DWORD WINAPI ResumeThread(HANDLE object)

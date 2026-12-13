@@ -41,6 +41,8 @@ struct Thread_tag {
 
 extern "C" HANDLE PortCreateThreadCore2(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter, DWORD flags,
                                         LPDWORD id, int priority, int which);
+extern "C" HANDLE PortCreateThreadCore2Fallback(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter,
+                                                DWORD flags, LPDWORD id, int core2Priority, int core0Priority);
 
 namespace {
 
@@ -51,6 +53,13 @@ std::vector<Thread_tag *> threads;
 volatile int selfFrees;
 volatile int runningFrees;
 __thread Thread_tag *current;
+bool fakeNew3ds;
+bool fakeCore0Only;
+bool refuseCore2;
+int lastCreateCore = -1;
+int lastCreatePriority = -1;
+size_t lastCreateStack;
+int createCalls;
 // Not negative: R_FAILED misses it
 const Result WAIT_TIMED_OUT = 0x09401BFE;
 const Result INVALID_HANDLE = (Result)0xD8E007F7;
@@ -92,8 +101,14 @@ Thread_tag *Lookup(Handle handle)
 
 extern "C" {
 
-Thread threadCreate(ThreadFunc entry, void *argument, size_t, int, int, bool detached)
+Thread threadCreate(ThreadFunc entry, void *argument, size_t stack, int prio, int core, bool detached)
 {
+    lastCreateCore = core;
+    lastCreatePriority = prio;
+    lastCreateStack = stack;
+    createCalls++;
+    if (refuseCore2 && core == 2)
+        return NULL;
     Thread_tag *thread = new Thread_tag();
     thread->entry = entry;
     thread->argument = argument;
@@ -279,7 +294,7 @@ void RecursiveLock_Unlock(RecursiveLock *lock)
 
 Result APT_CheckNew3DS(bool *out)
 {
-    *out = false;
+    *out = fakeNew3ds;
     return 0;
 }
 
@@ -301,7 +316,7 @@ size_t PortMemoryWorkerStackLeave(PortWorkerStackWatermark *)
 
 bool PortTestCore0Requested()
 {
-    return false;
+    return fakeCore0Only;
 }
 
 void PortDiagEvent(const char *, const char *) {}
@@ -450,6 +465,68 @@ void Placed()
     CheckAllFreed();
 }
 
+// Verify Core 2 placement on New 3DS and Core 0 fallback behavior.
+void PlacedFallback()
+{
+    int runs = quickRuns;
+
+    fakeNew3ds = true;
+    fakeCore0Only = false;
+    refuseCore2 = false;
+    createCalls = 0;
+    HANDLE core2Thread = PortCreateThreadCore2Fallback(16 * 1024, Quick, NULL, CREATE_SUSPENDED, NULL, 0x30, 0x31);
+    CHECK(core2Thread != NULL);
+    CHECK(createCalls == 1);
+    CHECK(lastCreateCore == 2);
+    CHECK(lastCreatePriority == 0x30);
+    CHECK(lastCreateStack == 16 * 1024);
+    CHECK(ResumeThread(core2Thread) == 1);
+    CHECK(WaitForSingleObject(core2Thread, INFINITE) == WAIT_OBJECT_0);
+    CHECK(CloseHandle(core2Thread));
+    CHECK(quickRuns == runs + 1);
+
+    // Force Core 0 fallback via core0-only switch.
+    fakeCore0Only = true;
+    createCalls = 0;
+    HANDLE core0Thread = PortCreateThreadCore2Fallback(16 * 1024, Quick, NULL, 0, NULL, 0x30, 0x31);
+    CHECK(core0Thread != NULL);
+    CHECK(createCalls == 1);
+    CHECK(lastCreateCore == 0);
+    CHECK(lastCreatePriority == 0x31);
+    CHECK(lastCreateStack == 16 * 1024);
+    CHECK(WaitForSingleObject(core0Thread, INFINITE) == WAIT_OBJECT_0);
+    CHECK(CloseHandle(core0Thread));
+    CHECK(quickRuns == runs + 2);
+
+    // Fall back to Core 0 when Core 2 thread creation refuses.
+    fakeCore0Only = false;
+    refuseCore2 = true;
+    createCalls = 0;
+    HANDLE retryThread = PortCreateThreadCore2Fallback(16 * 1024, Quick, NULL, 0, NULL, 0x30, 0x31);
+    CHECK(retryThread != NULL);
+    CHECK(createCalls == 2);
+    CHECK(lastCreateCore == 0);
+    CHECK(lastCreatePriority == 0x31);
+    CHECK(WaitForSingleObject(retryThread, INFINITE) == WAIT_OBJECT_0);
+    CHECK(CloseHandle(retryThread));
+    CHECK(quickRuns == runs + 3);
+
+    // Fall back to Core 0 on non-New 3DS hardware.
+    fakeNew3ds = false;
+    refuseCore2 = false;
+    createCalls = 0;
+    HANDLE oldThread = PortCreateThreadCore2Fallback(16 * 1024, Quick, NULL, 0, NULL, 0x30, 0x31);
+    CHECK(oldThread != NULL);
+    CHECK(createCalls == 1);
+    CHECK(lastCreateCore == 0);
+    CHECK(lastCreatePriority == 0x31);
+    CHECK(WaitForSingleObject(oldThread, INFINITE) == WAIT_OBJECT_0);
+    CHECK(CloseHandle(oldThread));
+    CHECK(quickRuns == runs + 4);
+
+    CheckAllFreed();
+}
+
 // Verify buffered read-only Win32 file handles and SetFilePointer seeking
 void BufferedFileSeekAndTell()
 {
@@ -508,6 +585,7 @@ int main()
     Terminated();
     Suspended();
     Placed();
+    PlacedFallback();
     BufferedFileSeekAndTell();
     if (failures) {
         printf("%d failure(s)\n", failures);

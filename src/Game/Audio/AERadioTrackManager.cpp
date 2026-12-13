@@ -335,6 +335,7 @@ void CAERadioTrackManager::Service(int TrackPlayTime)
             {
                 Service(AEAudioHardware.GetTrackPlayTime());
                 AEAudioHardware.Service();
+                Sleep(1);
             }
             StartRadio(m_ActiveSettings.StationID, m_ActiveSettings.BassSetting, m_ActiveSettings.BassFactor, true);
         }

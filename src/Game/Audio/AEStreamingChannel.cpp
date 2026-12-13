@@ -430,6 +430,86 @@ int CAEStreamingChannel::PrepareStream(CAEStreamingDecoder *stream, Int8 SoundFl
     return 0;
 }
 
+// Publish pre-decoded stream data and decoder ownership without decoding under lock.
+int CAEStreamingChannel::PublishPreparedStream(CAEStreamingDecoder *stream, CAEStreamingDecoder *nextStream,
+                                               const void *predecodedData, unsigned long predecodedBytes,
+                                               long streamPlayTimeMs, bool silenced, Int8 SoundFlags, bool bNeedStop)
+{
+    if (stream == NULL || m_pDirectSoundBuffer == NULL || predecodedData == NULL)
+        return -1;
+
+    if (bNeedStop)
+    {
+        if (m_trackStatus == STREAM_STATUS_PLAYING || m_trackStatus == STREAM_STATUS_STARVED ||
+            m_trackStatus == STREAM_STATUS_STARTING)
+        {
+            if (!AESmoothFadeThread.RequestFade(m_pDirectSoundBuffer, AE_VOLUME_SILENT, STREAM_FADE_TIME, true))
+                m_pDirectSoundBuffer->Stop();
+        }
+        m_trackStatus = STREAM_STATUS_STOPPED;
+    }
+
+    SetNextStream(nextStream);
+
+    if (m_pCurrentStream)
+    {
+        delete m_pCurrentStream;
+        m_pCurrentStream = NULL;
+    }
+    m_pCurrentStream = stream;
+
+    m_bLoopTrack = SoundFlags & STREAM_FLAG_LOOP;
+
+    void *pAudio;
+    DWORD dwBytes;
+    if (m_pDirectSoundBuffer->Lock(0, 0, &pAudio, &dwBytes, NULL, NULL, DSBLOCK_ENTIREBUFFER) >= 0)
+    {
+        unsigned long copyBytes = predecodedBytes < dwBytes ? predecodedBytes : dwBytes;
+        if (copyBytes > 0)
+            memcpy(pAudio, predecodedData, copyBytes);
+
+        EnterCriticalSection(&PlayTimeLock);
+        m_lStreamTime = streamPlayTimeMs;
+        m_lastWrittenSlot = 0;
+        LeaveCriticalSection(&PlayTimeLock);
+
+        if (copyBytes != dwBytes)
+        {
+            memset((char *)pAudio + copyBytes, 0, dwBytes - copyBytes);
+            m_bNeedToFinish = true;
+        }
+        else
+            m_bNeedToFinish = false;
+
+        for (unsigned int i = 0; i < dwBytes / 4; i++)
+            ((DWORD *)pAudio)[i] |= 0x10001;
+
+        m_pDirectSoundBuffer->Unlock(pAudio, dwBytes, NULL, 0);
+    }
+
+    m_lastSlot = 0;
+    EnterCriticalSection(&PlayTimeLock);
+    m_lastWrittenSlot = 0;
+    LeaveCriticalSection(&PlayTimeLock);
+
+    SetOriginalFrequency(m_pCurrentStream->GetSampleRate());
+
+    m_bSilenced = silenced;
+    m_bNeedSwitch = false;
+    m_bShouldStop = false;
+
+    m_pDirectSoundBuffer->SetCurrentPosition(0);
+
+    if (m_trackStatus != STREAM_STATUS_PLAYING && m_trackStatus != STREAM_STATUS_STARTING &&
+        m_trackStatus != STREAM_STATUS_PAUSED)
+    {
+        AE_STREAM_RELEASE();
+        m_trackStatus = STREAM_STATUS_READY;
+    }
+
+    return 0;
+}
+
 void CAEStreamingChannel::Play(Int16 StartOffsetMs, Int8 SoundFlags, float freqFac)
 {
     AE_STREAM_ACQUIRE();  // the READY the game's thread read (GetTrackPlayTime), before the stream it announces

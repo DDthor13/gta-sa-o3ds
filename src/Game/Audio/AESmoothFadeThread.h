@@ -49,6 +49,9 @@ class CAESmoothFadeThread
     UInt32 m_currentTime;
     bool m_bSmoothFadesDisabled;
     int m_nSmoothFades;
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    HANDLE m_wakeSemaphore;
+#endif
 
 public:
     CAESmoothFadeThread();
@@ -69,7 +72,7 @@ public:
 private:
     void InitialiseRequestSlots();
     static DWORD SmoothFadeProc(LPVOID param);
-    void Service();
+    bool Service();
 };
 
 extern CAESmoothFadeThread AESmoothFadeThread;

@@ -413,6 +413,243 @@ void TestSilentFallback()
     CHECK(strstr(lastReportDetail, "streamOverruns=0") != NULL);
 }
 
+void FillConstantMono16(IDirectSoundBuffer *buffer, short sample)
+{
+    void *audio = NULL;
+    DWORD bytes = 0;
+    CHECK(buffer->Lock(0, 0, &audio, &bytes, NULL, NULL, DSBLOCK_ENTIREBUFFER) == DS_OK);
+    short *pcm = (short *)audio;
+    for (DWORD i = 0; i < bytes / 2; i++)
+        pcm[i] = sample;
+    buffer->Unlock(audio, bytes, NULL, 0);
+}
+
+void ReadMixedStereoSample(short &left, short &right)
+{
+    pthread_mutex_lock(&ndspMutex);
+    left = queuedBufs[0]->data_pcm16[0];
+    right = queuedBufs[0]->data_pcm16[1];
+    pthread_mutex_unlock(&ndspMutex);
+}
+
+// Verify DS3D_DEFERRED waits for CommitDeferredSettings while DS3D_IMMEDIATE applies immediately.
+void TestDeferredAndImmediate3D()
+{
+    ResetHostStubs(0);
+    LPDIRECTSOUND8 device = NULL;
+    CHECK(DirectSoundCreate8(NULL, &device, NULL) == DS_OK);
+
+    DSBUFFERDESC primaryDesc;
+    memset(&primaryDesc, 0, sizeof(primaryDesc));
+    primaryDesc.dwSize = sizeof(primaryDesc);
+    primaryDesc.dwFlags = DSBCAPS_PRIMARYBUFFER | DSBCAPS_CTRL3D;
+    IDirectSoundBuffer *primary = NULL;
+    CHECK(device->CreateSoundBuffer(&primaryDesc, &primary, NULL) == DS_OK);
+    IDirectSound3DListener *listener = NULL;
+    CHECK(primary->QueryInterface(IID_IDirectSound3DListener, (void **)&listener) == DS_OK);
+
+    WAVEFORMATEX format;
+    memset(&format, 0, sizeof(format));
+    format.wFormatTag = WAVE_FORMAT_PCM;
+    format.nChannels = 1;
+    format.nSamplesPerSec = 32728;
+    format.wBitsPerSample = 16;
+    format.nBlockAlign = 2;
+    format.nAvgBytesPerSec = 32728 * 2;
+
+    DSBUFFERDESC desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.dwSize = sizeof(desc);
+    desc.dwFlags = DSBCAPS_LOCSOFTWARE | DSBCAPS_CTRL3D | DSBCAPS_CTRLVOLUME;
+    desc.dwBufferBytes = 1024 * 2;
+    desc.lpwfxFormat = &format;
+
+    IDirectSoundBuffer *buf = NULL;
+    CHECK(device->CreateSoundBuffer(&desc, &buf, NULL) == DS_OK);
+    FillConstantMono16(buf, 16384);
+    IDirectSound3DBuffer *buf3d = NULL;
+    CHECK(buf->QueryInterface(IID_IDirectSound3DBuffer, (void **)&buf3d) == DS_OK);
+
+    CHECK(buf3d->SetPosition(0.0f, 0.0f, 10.0f, DS3D_IMMEDIATE) == DS_OK);
+    CHECK(buf->Play(0, 0, DSBPLAY_LOOPING) == DS_OK);
+    StepMixerBlocks(2);
+
+    short left = 0, right = 0;
+    ReadMixedStereoSample(left, right);
+    CHECK(left > 500 && right > 500);
+    CHECK(abs(left - right) <= 1);
+
+    // Deferred buffer position change does not alter pan until CommitDeferredSettings.
+    CHECK(buf3d->SetPosition(10.0f, 0.0f, 0.0f, DS3D_DEFERRED) == DS_OK);
+    StepMixerBlocks(2);
+    ReadMixedStereoSample(left, right);
+    CHECK(left > 500 && abs(left - right) <= 1);
+
+    CHECK(listener->CommitDeferredSettings() == DS_OK);
+    StepMixerBlocks(2);
+    ReadMixedStereoSample(left, right);
+    CHECK(left == 0 && right > 500);
+
+    // Immediate buffer position change applies without CommitDeferredSettings.
+    CHECK(buf3d->SetPosition(-10.0f, 0.0f, 0.0f, DS3D_IMMEDIATE) == DS_OK);
+    StepMixerBlocks(2);
+    ReadMixedStereoSample(left, right);
+    CHECK(left > 500 && right == 0);
+
+    // Restore centered source ahead of listener, then verify deferred listener position, orientation, and rolloff.
+    CHECK(buf3d->SetPosition(0.0f, 0.0f, 10.0f, DS3D_IMMEDIATE) == DS_OK);
+    StepMixerBlocks(2);
+    ReadMixedStereoSample(left, right);
+    CHECK(left > 500 && abs(left - right) <= 1);
+
+    CHECK(listener->SetPosition(-10.0f, 0.0f, 10.0f, DS3D_DEFERRED) == DS_OK);
+    StepMixerBlocks(2);
+    ReadMixedStereoSample(left, right);
+    CHECK(left > 500 && abs(left - right) <= 1);
+
+    CHECK(listener->CommitDeferredSettings() == DS_OK);
+    StepMixerBlocks(2);
+    ReadMixedStereoSample(left, right);
+    CHECK(left == 0 && right > 500);
+
+    CHECK(listener->SetPosition(0.0f, 0.0f, 0.0f, DS3D_IMMEDIATE) == DS_OK);
+    StepMixerBlocks(2);
+    ReadMixedStereoSample(left, right);
+    CHECK(left > 500 && abs(left - right) <= 1);
+
+    CHECK(listener->SetOrientation(-1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, DS3D_DEFERRED) == DS_OK);
+    StepMixerBlocks(2);
+    ReadMixedStereoSample(left, right);
+    CHECK(left > 500 && abs(left - right) <= 1);
+
+    CHECK(listener->CommitDeferredSettings() == DS_OK);
+    StepMixerBlocks(2);
+    ReadMixedStereoSample(left, right);
+    CHECK(left == 0 && right > 500);
+
+    CHECK(listener->SetOrientation(1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, DS3D_IMMEDIATE) == DS_OK);
+    StepMixerBlocks(2);
+    ReadMixedStereoSample(left, right);
+    CHECK(left > 500 && right == 0);
+
+    CHECK(listener->SetOrientation(0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, DS3D_IMMEDIATE) == DS_OK);
+    CHECK(listener->SetRolloffFactor(0.0f, DS3D_DEFERRED) == DS_OK);
+    StepMixerBlocks(2);
+    ReadMixedStereoSample(left, right);
+    CHECK(left > 500 && left < 1500);
+
+    CHECK(listener->CommitDeferredSettings() == DS_OK);
+    StepMixerBlocks(2);
+    ReadMixedStereoSample(left, right);
+    CHECK(left > 5000 && abs(left - right) <= 1);
+
+    CHECK(listener->SetRolloffFactor(1.0f, DS3D_IMMEDIATE) == DS_OK);
+    StepMixerBlocks(2);
+    ReadMixedStereoSample(left, right);
+    CHECK(left > 500 && left < 1500);
+
+    buf3d->Release();
+    buf->Release();
+    listener->Release();
+    primary->Release();
+    device->Release();
+}
+
+struct MixerDriverContext {
+    volatile int stop;
+};
+
+void *MixerDriverMain(void *raw)
+{
+    MixerDriverContext *ctx = (MixerDriverContext *)raw;
+    while (!__atomic_load_n(&ctx->stop, __ATOMIC_ACQUIRE))
+        StepMixerBlocks(1);
+    return NULL;
+}
+
+// Verify concurrent Release and CommitDeferredSettings while MixOutput snapshots and mixes buffers.
+void TestConcurrentMixAndRelease()
+{
+    ResetHostStubs(0);
+    LPDIRECTSOUND8 device = NULL;
+    CHECK(DirectSoundCreate8(NULL, &device, NULL) == DS_OK);
+
+    DSBUFFERDESC primaryDesc;
+    memset(&primaryDesc, 0, sizeof(primaryDesc));
+    primaryDesc.dwSize = sizeof(primaryDesc);
+    primaryDesc.dwFlags = DSBCAPS_PRIMARYBUFFER | DSBCAPS_CTRL3D;
+    IDirectSoundBuffer *primary = NULL;
+    CHECK(device->CreateSoundBuffer(&primaryDesc, &primary, NULL) == DS_OK);
+    IDirectSound3DListener *listener = NULL;
+    CHECK(primary->QueryInterface(IID_IDirectSound3DListener, (void **)&listener) == DS_OK);
+
+    WAVEFORMATEX format;
+    memset(&format, 0, sizeof(format));
+    format.wFormatTag = WAVE_FORMAT_PCM;
+    format.nChannels = 1;
+    format.nSamplesPerSec = 32728;
+    format.wBitsPerSample = 16;
+    format.nBlockAlign = 2;
+    format.nAvgBytesPerSec = 32728 * 2;
+
+    DSBUFFERDESC desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.dwSize = sizeof(desc);
+    desc.dwFlags = DSBCAPS_LOCSOFTWARE | DSBCAPS_CTRL3D | DSBCAPS_CTRLVOLUME;
+    desc.dwBufferBytes = 1024 * 2;
+    desc.lpwfxFormat = &format;
+
+    IDirectSoundBuffer *persistent = NULL;
+    CHECK(device->CreateSoundBuffer(&desc, &persistent, NULL) == DS_OK);
+    FillConstantMono16(persistent, 4096);
+    CHECK(persistent->Play(0, 0, DSBPLAY_LOOPING) == DS_OK);
+
+    MixerDriverContext driverCtx;
+    driverCtx.stop = 0;
+    pthread_t driver;
+    CHECK(pthread_create(&driver, NULL, MixerDriverMain, &driverCtx) == 0);
+
+    for (int iter = 0; iter < 200; iter++) {
+        IDirectSoundBuffer *temp = NULL;
+        CHECK(device->CreateSoundBuffer(&desc, &temp, NULL) == DS_OK);
+        if (!temp)
+            continue;
+        FillConstantMono16(temp, 2048);
+        IDirectSound3DBuffer *temp3d = NULL;
+        CHECK(temp->QueryInterface(IID_IDirectSound3DBuffer, (void **)&temp3d) == DS_OK);
+        if (temp3d) {
+            temp3d->SetPosition((float)(iter % 11) - 5.0f, 0.0f, 4.0f,
+                                (iter & 1) ? DS3D_DEFERRED : DS3D_IMMEDIATE);
+            temp3d->Release();
+        }
+        temp->Play(0, 0, DSBPLAY_LOOPING);
+        if ((iter & 3) == 0) {
+            listener->SetPosition((float)(iter % 5), 0.0f, 0.0f, DS3D_DEFERRED);
+            listener->CommitDeferredSettings();
+        }
+        temp->Release();
+    }
+
+    __atomic_store_n(&driverCtx.stop, 1, __ATOMIC_RELEASE);
+    pthread_join(driver, NULL);
+
+    persistent->Release();
+    // Verify all MAX_BUFFERS slots remain available with zero leaked buffer references.
+    IDirectSoundBuffer *allSlots[GTASA_3DS_AUDIO_MAX_BUFFERS];
+    for (unsigned int i = 0; i < GTASA_3DS_AUDIO_MAX_BUFFERS; i++) {
+        allSlots[i] = NULL;
+        CHECK(device->CreateSoundBuffer(&desc, &allSlots[i], NULL) == DS_OK);
+    }
+    for (unsigned int i = 0; i < GTASA_3DS_AUDIO_MAX_BUFFERS; i++) {
+        if (allSlots[i])
+            allSlots[i]->Release();
+    }
+
+    listener->Release();
+    primary->Release();
+    device->Release();
+}
+
 }  // namespace
 
 // Libctru, port, and Win32 stubs
@@ -572,6 +809,8 @@ int main()
     TestStreamOverrun();
     TestSilentBufferFastPath();
     TestSilentFallback();
+    TestDeferredAndImmediate3D();
+    TestConcurrentMixAndRelease();
     if (failures) {
         printf("%d checks failed\n", failures);
         return 1;

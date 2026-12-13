@@ -4,6 +4,10 @@
 #include <dsound.h>
 
 #include "AEAudioChannel.h"
+#ifdef PLATFORM_3DS
+extern "C" HANDLE PortCreateThreadCore2Fallback(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter,
+                                                DWORD flags, LPDWORD id, int core2Priority, int core0Priority);
+#endif
 
 // The numbers left bare in this file (#4452), PC's own (Android's fades are OpenAL's): DirectSound's volumes in
 // hundredths of a dB (* 0.01f, * 100.0f), the 0.01 dB that counts as there, and the decibel conversions (10 to the dB
@@ -37,6 +41,24 @@
 // the object, as SetBufferVolume is called before Initialise
 static CRITICAL_SECTION FadeRequestsLock;
 
+static bool LoadFadeActive(const bool *active)
+{
+#if defined(__GNUC__)
+    return __atomic_load_n(active, __ATOMIC_ACQUIRE);
+#else
+    return *active;
+#endif
+}
+
+static void StoreFadeActive(bool *active, bool value)
+{
+#if defined(__GNUC__)
+    __atomic_store_n(active, value, __ATOMIC_RELEASE);
+#else
+    *active = value;
+#endif
+}
+
 CAESmoothFadeThread::CAESmoothFadeThread()
     : m_Thread(INVALID_HANDLE_VALUE),
       unk_4(0),
@@ -44,6 +66,9 @@ CAESmoothFadeThread::CAESmoothFadeThread()
       m_bActive(false),
       m_numRequests(0),
       m_lastRequest(0)
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+      , m_wakeSemaphore(NULL)
+#endif
 {
     m_currentTime = 0;
     m_nSmoothFades = 0;
@@ -52,6 +77,13 @@ CAESmoothFadeThread::CAESmoothFadeThread()
 
 CAESmoothFadeThread::~CAESmoothFadeThread()
 {
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    if (m_wakeSemaphore)
+    {
+        CloseHandle(m_wakeSemaphore);
+        m_wakeSemaphore = NULL;
+    }
+#endif
 }
 
 void CAESmoothFadeThread::InitialiseRequestSlots()
@@ -65,18 +97,35 @@ void CAESmoothFadeThread::InitialiseRequestSlots()
 
 void CAESmoothFadeThread::Start()
 {
-    m_bActive = true;
+    StoreFadeActive(&m_bActive, true);
     ResumeThread(m_Thread);
 }
 
 void CAESmoothFadeThread::Stop()
 {
-    m_bActive = false;
+    StoreFadeActive(&m_bActive, false);
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    if (m_wakeSemaphore)
+        ReleaseSemaphore(m_wakeSemaphore, 1, NULL);
+#endif
 }
 
 void CAESmoothFadeThread::WaitForExit()
 {
-    WaitForSingleObject(m_Thread, INFINITE);
+    if (m_Thread && m_Thread != INVALID_HANDLE_VALUE)
+    {
+        WaitForSingleObject(m_Thread, INFINITE);
+        CloseHandle(m_Thread);
+        m_Thread = INVALID_HANDLE_VALUE;
+    }
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    if (m_wakeSemaphore)
+    {
+        CloseHandle(m_wakeSemaphore);
+        m_wakeSemaphore = NULL;
+    }
+#endif
+    m_bInitialised = false;
 }
 
 void CAESmoothFadeThread::CancelFade(IDirectSoundBuffer *oalSource)
@@ -197,6 +246,10 @@ bool CAESmoothFadeThread::RequestFade(IDirectSoundBuffer *oalSource, float finis
     }
 
     LeaveCriticalSection(&FadeRequestsLock);
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    if (foundSlot && m_wakeSemaphore)
+        ReleaseSemaphore(m_wakeSemaphore, 1, NULL);
+#endif
     return foundSlot;
 }
 
@@ -226,10 +279,11 @@ void CAESmoothFadeThread::SetBufferVolume(IDirectSoundBuffer *oalSource, float v
     LeaveCriticalSection(&FadeRequestsLock);
 }
 
-void CAESmoothFadeThread::Service()
+bool CAESmoothFadeThread::Service()
 {
     float currentVol;
     LONG volume = 0;
+    bool hasActive = false;
 
     EnterCriticalSection(&FadeRequestsLock);
     m_currentTime = (UInt32)CAEAudioUtility::GetCurrentTimeInMilliseconds();
@@ -296,8 +350,12 @@ void CAESmoothFadeThread::Service()
 #endif
             m_fadeRequests[i].state = AE_FADE_STATE_IDLE;
         }
+
+        if (m_fadeRequests[i].state == AE_FADE_STATE_ACTIVE)
+            hasActive = true;
     }
     LeaveCriticalSection(&FadeRequestsLock);
+    return hasActive;
 }
 
 DWORD CAESmoothFadeThread::SmoothFadeProc(LPVOID param)
@@ -305,11 +363,30 @@ DWORD CAESmoothFadeThread::SmoothFadeProc(LPVOID param)
     // the thread's parameter is the object (the DWARF's name for it)
     CAESmoothFadeThread *_this = (CAESmoothFadeThread *)param;
 
-    while (_this->m_bActive)
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    while (LoadFadeActive(&_this->m_bActive))
+    {
+        if (_this->m_wakeSemaphore)
+        {
+            while (WaitForSingleObject(_this->m_wakeSemaphore, 0) == WAIT_OBJECT_0)
+            {
+            }
+        }
+        if (!LoadFadeActive(&_this->m_bActive))
+            break;
+        bool hasActive = _this->Service();
+        if (hasActive || !_this->m_wakeSemaphore)
+            Sleep(8);
+        else if (LoadFadeActive(&_this->m_bActive))
+            WaitForSingleObject(_this->m_wakeSemaphore, INFINITE);
+    }
+#else
+    while (LoadFadeActive(&_this->m_bActive))
     {
         _this->Service();
         Sleep(1);
     }
+#endif
 
     return 0;
 }
@@ -318,14 +395,42 @@ bool CAESmoothFadeThread::Initialise()
 {
     InitialiseRequestSlots();
 
-    m_Thread = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)SmoothFadeProc, this, CREATE_SUSPENDED, &unk_4);
-    if (m_Thread == INVALID_HANDLE_VALUE)
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    if (!m_wakeSemaphore)
     {
+        m_wakeSemaphore = CreateSemaphoreA(NULL, 0, 1, NULL);
+        if (!m_wakeSemaphore)
+        {
+            m_bInitialised = false;
+            return false;
+        }
+    }
+#endif
+
+#ifdef PLATFORM_3DS
+    // Run fades on Core 2 below audio workers, with Core 0 fallback below main.
+    m_Thread = PortCreateThreadCore2Fallback(16 * 1024, (LPTHREAD_START_ROUTINE)SmoothFadeProc, this, CREATE_SUSPENDED,
+                                             &unk_4, 0x30, 0x31);
+#else
+    m_Thread = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)SmoothFadeProc, this, CREATE_SUSPENDED, &unk_4);
+#endif
+    if (!m_Thread || m_Thread == INVALID_HANDLE_VALUE)
+    {
+        m_Thread = INVALID_HANDLE_VALUE;
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+        if (m_wakeSemaphore)
+        {
+            CloseHandle(m_wakeSemaphore);
+            m_wakeSemaphore = NULL;
+        }
+#endif
         m_bInitialised = false;
         return false;
     }
 
+#ifndef PLATFORM_3DS
     SetThreadPriority(m_Thread, THREAD_PRIORITY_NORMAL);
+#endif
     m_bSmoothFadesDisabled = false;
     m_bInitialised = true;
     return true;

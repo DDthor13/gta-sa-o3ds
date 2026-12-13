@@ -4,6 +4,8 @@
 #include "AETrackLoader.h"
 #include "AEStreamingDecoder.h"
 #include "AEVorbisDecoder.h"
+#include <stdlib.h>
+#include <string.h>
 #ifdef PLATFORM_3DS
 #include "memory_3ds.h"
 #include "threads_3ds.h"
@@ -18,12 +20,52 @@ extern "C" HANDLE PortCreateThreadCore2(SIZE_T stack, LPTHREAD_START_ROUTINE sta
 
 // The numbers left bare in this file (#4452): the thread's 5 ms service period and its 100 ms sleep a loop
 
-CAEStreamThread::CAEStreamThread()
+static bool LoadStreamActive(const bool *active)
 {
+#if defined(__GNUC__)
+    return __atomic_load_n(active, __ATOMIC_ACQUIRE);
+#else
+    return *active;
+#endif
+}
+
+static void StoreStreamActive(bool *active, bool value)
+{
+#if defined(__GNUC__)
+    __atomic_store_n(active, value, __ATOMIC_RELEASE);
+#else
+    *active = value;
+#endif
+}
+
+CAEStreamThread::CAEStreamThread()
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    : m_thread(NULL),
+      m_pStreamingChannel(NULL),
+      m_pTrackLoader(NULL),
+      m_bInitialised(false),
+      m_bActive(false),
+      m_bNeedService(false),
+      m_bInvalidTrack(false),
+      m_bShouldStop(false),
+      m_requestGen(0),
+      m_wakeSemaphore(NULL)
+#endif
+{
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    memset(&m_mutex, 0, sizeof(m_mutex));
+#endif
 }
 
 CAEStreamThread::~CAEStreamThread()
 {
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    if (m_wakeSemaphore)
+    {
+        CloseHandle(m_wakeSemaphore);
+        m_wakeSemaphore = NULL;
+    }
+#endif
     DeleteCriticalSection(&m_mutex);
 }
 
@@ -41,6 +83,17 @@ bool CAEStreamThread::Initialise(CAEStreamingChannel *pStreamingChannel)
     m_activeTrackID = pStreamingChannel->GetActiveTrackID();
     m_trackLengthMs = pStreamingChannel->GetLength();
 
+    InitializeCriticalSection(&m_mutex);
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    m_requestGen = 0;
+    m_wakeSemaphore = CreateSemaphoreA(NULL, 0, 1, NULL);
+#endif
+
+    m_pStreamingChannel = pStreamingChannel;
+
+    m_pTrackLoader = new CAETrackLoader;
+    m_pTrackLoader->Initialise();
+
 #ifdef PLATFORM_3DS
     const SIZE_T stackSize = GTASA_3DS_DECODER_STACK_SIZE;
     // Run stream decoding on Core 2 below the mixer and above CD reads.
@@ -50,26 +103,24 @@ bool CAEStreamThread::Initialise(CAEStreamingChannel *pStreamingChannel)
     m_thread = CreateThread(NULL, stackSize, MainLoop, this, CREATE_SUSPENDED, &field_4);
     SetThreadPriority(m_thread, THREAD_PRIORITY_NORMAL);
 #endif
-    InitializeCriticalSection(&m_mutex);
-
-    m_pStreamingChannel = pStreamingChannel;
-
-    m_pTrackLoader = new CAETrackLoader;
-    m_pTrackLoader->Initialise();
 
     return m_bInitialised;
 }
 
 void CAEStreamThread::Start()
 {
-    m_bActive = true;
+    StoreStreamActive(&m_bActive, true);
     ResumeThread(m_thread);
 }
 
 // unlike Android's, it doesn't close the thread
 void CAEStreamThread::Stop()
 {
-    m_bActive = false;
+    StoreStreamActive(&m_bActive, false);
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    if (m_wakeSemaphore)
+        ReleaseSemaphore(m_wakeSemaphore, 1, NULL);
+#endif
 
     // A fix of PC's own bug (#4427): PC deleted the track loader here, and CAEAudioHardware::Terminate waited for the
     // thread only after. A game quit while a track was loading (Service's GetDataStream, on this thread) read the
@@ -94,7 +145,19 @@ void CAEStreamThread::Resume()
 
 void CAEStreamThread::WaitForExit()
 {
-    WaitForSingleObject(m_thread, INFINITE);
+    if (m_thread && m_thread != INVALID_HANDLE_VALUE)
+    {
+        WaitForSingleObject(m_thread, INFINITE);
+        CloseHandle(m_thread);
+        m_thread = NULL;
+    }
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    if (m_wakeSemaphore)
+    {
+        CloseHandle(m_wakeSemaphore);
+        m_wakeSemaphore = NULL;
+    }
+#endif
 }
 
 // Android's Check is inlined here without its mutex, and the foreground flags it declares are used: the stream pauses
@@ -106,8 +169,19 @@ DWORD WINAPI CAEStreamThread::MainLoop(void *pData)
 
     bool wasForeground = true, Foreground, wasPlaying = false;
 
-    while (_this->m_bActive)
+    while (LoadStreamActive(&_this->m_bActive))
     {
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+        if (_this->m_wakeSemaphore)
+        {
+            while (WaitForSingleObject(_this->m_wakeSemaphore, 0) == WAIT_OBJECT_0)
+            {
+            }
+        }
+        if (!LoadStreamActive(&_this->m_bActive))
+            break;
+#endif
+        DWORD waitMs = 100;
         Foreground = IsForeground();
 
         if (Foreground)
@@ -125,14 +199,14 @@ DWORD WINAPI CAEStreamThread::MainLoop(void *pData)
             now = (UInt32)CAEAudioUtility::GetCurrentTimeInMilliseconds();
             // Poll every 15 ms instead of 100 ms to cut slot detection latency.
             UInt32 elapsed = now - lastTime;
-            Sleep(elapsed < 15 ? 15 - elapsed : 1);
+            waitMs = elapsed < 15 ? 15 - elapsed : 1;
 #else
             _this->Service();
             _this->m_pStreamingChannel->Service();
             now = (UInt32)CAEAudioUtility::GetCurrentTimeInMilliseconds();
 
             if (now - lastTime < 5)
-                Sleep(5 - (now - lastTime));
+                waitMs = 5 - (now - lastTime) + 100;
 #endif
         }
         else if (wasForeground)
@@ -147,11 +221,16 @@ DWORD WINAPI CAEStreamThread::MainLoop(void *pData)
         }
 
         wasForeground = Foreground;
-#ifdef PLATFORM_3DS
-        if (!Foreground)
-            Sleep(100);
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+        if (_this->m_wakeSemaphore)
+        {
+            if (LoadStreamActive(&_this->m_bActive))
+                WaitForSingleObject(_this->m_wakeSemaphore, waitMs);
+        }
+        else
+            Sleep(waitMs);
 #else
-        Sleep(100);
+        Sleep(waitMs);
 #endif
     }
 
@@ -175,9 +254,26 @@ void CAEStreamThread::PlayTrack(unsigned int TrackID, int NextTrackID, unsigned 
     m_bUserNextTrack = bUserNextTrack;
 
     m_bNeedService = true;
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    m_requestGen++;
+#endif
 
     LeaveCriticalSection(&m_mutex);
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    if (m_wakeSemaphore)
+        ReleaseSemaphore(m_wakeSemaphore, 1, NULL);
+#endif
 }
+
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+bool CAEStreamThread::IsRequestCancelled(unsigned int gen)
+{
+    EnterCriticalSection(&m_mutex);
+    bool cancelled = (gen != m_requestGen) || m_bShouldStop || !LoadStreamActive(&m_bActive);
+    LeaveCriticalSection(&m_mutex);
+    return cancelled;
+}
+#endif
 
 // unlike Android's, it decodes Ogg Vorbis or a user track, only holds the mutex while it services, and doesn't test
 // IsSmallStream
@@ -187,10 +283,234 @@ void CAEStreamThread::Service()
     int NextTrackID;
     char TrackFlags;
     bool bUserTrack, bUserNextTrack;
-    CAEStreamingDecoder *nextTrack = NULL, *track;
+    CAEStreamingDecoder *nextTrack = NULL, *track = NULL;
 
     m_pStreamingChannel->UpdatePlayTime();
 
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    // Phase 1: snapshot pending request under m_mutex without holding it across I/O.
+    EnterCriticalSection(&m_mutex);
+    if (m_bShouldStop)
+    {
+        m_bShouldStop = false;
+        m_pStreamingChannel->Stop();
+    }
+
+    if (!m_bNeedService)
+    {
+        if (!m_bInvalidTrack)
+        {
+            m_playingTrackID = m_pStreamingChannel->GetPlayingTrackID();
+            m_playTime = m_pStreamingChannel->GetPlayTime();
+            m_activeTrackID = m_pStreamingChannel->GetActiveTrackID();
+            m_trackLengthMs = m_pStreamingChannel->GetLength();
+        }
+        LeaveCriticalSection(&m_mutex);
+        return;
+    }
+
+    TrackID = m_trackID;
+    NextTrackID = m_nextTrackID;
+    bUserTrack = m_bUserTrack;
+    bUserNextTrack = m_bUserNextTrack;
+    TrackFlags = m_trackFlags;
+    StartOffsetMs = m_startOffsetMs;
+    unsigned int gen = m_requestGen;
+    int playingID = m_pStreamingChannel->GetPlayingTrackID();
+    bool concatenate = (NextTrackID != -1 && playingID >= 0 && (unsigned int)playingID == TrackID);
+
+    m_bNeedService = false;
+    LeaveCriticalSection(&m_mutex);
+
+    // Phase 2: open decoders and pre-decode initial ring buffer off m_mutex.
+    if (NextTrackID != -1)
+    {
+        if (bUserNextTrack)
+            nextTrack = userTracksStuff.CreateDecoder(NextTrackID);
+        else
+            nextTrack = new CAEVorbisDecoder(m_pTrackLoader->GetDataStream(NextTrackID), false);
+
+        if (nextTrack && !nextTrack->Initialise())
+        {
+            delete nextTrack;
+            nextTrack = NULL;
+        }
+    }
+
+    CAEStreamingDecoder *activeTrack = NULL;
+    CAEStreamingDecoder *queuedNext = NULL;
+    char *staging = NULL;
+    unsigned long predecodedBytes = 0;
+    long streamPlayTimeMs = 0;
+    bool silenced = false;
+    bool cancelled = IsRequestCancelled(gen);
+
+    if (!cancelled && !concatenate)
+    {
+        if (bUserTrack)
+            track = userTracksStuff.CreateDecoder(TrackID);
+        else
+            track = new CAEVorbisDecoder(m_pTrackLoader->GetDataStream(TrackID), false);
+
+        if (track && track->Initialise())
+        {
+            long lengthMs = track->GetStreamLengthMs();
+            track->SetCursor(lengthMs > 0 ? StartOffsetMs % (unsigned long)lengthMs : 0);
+            activeTrack = track;
+            queuedNext = nextTrack;
+            track = NULL;
+            nextTrack = NULL;
+        }
+        else
+        {
+            delete track;
+            track = NULL;
+            if (nextTrack)
+            {
+                activeTrack = nextTrack;
+                queuedNext = NULL;
+                nextTrack = NULL;
+            }
+        }
+
+        if (activeTrack)
+        {
+            cancelled = IsRequestCancelled(gen);
+            if (!cancelled)
+            {
+                const unsigned long stagingSize = STREAM_SLOT_SIZE * STREAM_NUM_SLOTS;
+                staging = (char *)malloc(stagingSize);
+                if (staging)
+                {
+                    long got = activeTrack->FillBuffer(staging, stagingSize);
+                    if (got > 0)
+                        predecodedBytes = (unsigned long)got;
+                    if (predecodedBytes < stagingSize)
+                    {
+                        if (TrackFlags & 0x1)
+                        {
+                            while (predecodedBytes < stagingSize)
+                            {
+                                activeTrack->SetCursor(1);
+                                long more =
+                                    activeTrack->FillBuffer(staging + predecodedBytes, stagingSize - predecodedBytes);
+                                if (more <= 0)
+                                    break;
+                                predecodedBytes += (unsigned long)more;
+                            }
+                        }
+                        else if (queuedNext)
+                        {
+                            if (activeTrack->GetSampleRate() == queuedNext->GetSampleRate())
+                            {
+                                delete activeTrack;
+                                activeTrack = queuedNext;
+                                queuedNext = NULL;
+                                long more =
+                                    activeTrack->FillBuffer(staging + predecodedBytes, stagingSize - predecodedBytes);
+                                if (more > 0)
+                                    predecodedBytes += (unsigned long)more;
+                            }
+                            else
+                            {
+                                memset(staging + predecodedBytes, 0, stagingSize - predecodedBytes);
+                                predecodedBytes = stagingSize;
+                                silenced = true;
+                            }
+                        }
+                    }
+                    streamPlayTimeMs = activeTrack->GetStreamPlayTimeMs();
+                }
+            }
+        }
+    }
+
+    // Phase 3: verify request generation and publish prepared stream under m_mutex.
+    EnterCriticalSection(&m_mutex);
+    if (cancelled || gen != m_requestGen || m_bShouldStop || !LoadStreamActive(&m_bActive))
+    {
+        if (m_bShouldStop)
+        {
+            m_bShouldStop = false;
+            m_pStreamingChannel->Stop();
+        }
+        if (!m_bInvalidTrack)
+        {
+            m_playingTrackID = m_pStreamingChannel->GetPlayingTrackID();
+            m_playTime = m_pStreamingChannel->GetPlayTime();
+            m_activeTrackID = m_pStreamingChannel->GetActiveTrackID();
+            m_trackLengthMs = m_pStreamingChannel->GetLength();
+        }
+        LeaveCriticalSection(&m_mutex);
+        delete nextTrack;
+        delete activeTrack;
+        delete queuedNext;
+        free(staging);
+        return;
+    }
+
+    if (concatenate)
+    {
+        if (nextTrack)
+        {
+            m_pStreamingChannel->SetNextStream(nextTrack);
+            nextTrack = NULL;
+        }
+        m_pStreamingChannel->SetReady();
+    }
+    else if (activeTrack)
+    {
+        if (staging)
+        {
+            if (m_pStreamingChannel->PublishPreparedStream(activeTrack, queuedNext, staging, predecodedBytes,
+                                                           streamPlayTimeMs, silenced, TrackFlags, true) < 0)
+            {
+                delete activeTrack;
+                delete queuedNext;
+                m_bInvalidTrack = true;
+            }
+            else
+                m_bInvalidTrack = false;
+        }
+        else
+        {
+            m_pStreamingChannel->SetNextStream(queuedNext);
+            m_pStreamingChannel->PrepareStream(activeTrack, TrackFlags, true);
+            m_bInvalidTrack = false;
+        }
+        activeTrack = NULL;
+        queuedNext = NULL;
+    }
+    else
+    {
+        m_pStreamingChannel->SetNextStream(NULL);
+        m_bInvalidTrack = true;
+    }
+
+    if (!m_bInvalidTrack)
+    {
+        m_playingTrackID = m_pStreamingChannel->GetPlayingTrackID();
+        m_playTime = m_pStreamingChannel->GetPlayTime();
+        m_activeTrackID = m_pStreamingChannel->GetActiveTrackID();
+        m_trackLengthMs = m_pStreamingChannel->GetLength();
+    }
+    else
+    {
+        if (NextTrackID == -1)
+        {
+            m_playingTrackID = TrackID;
+            m_activeTrackID = TrackID;
+        }
+        else
+        {
+            m_playingTrackID = NextTrackID;
+            m_activeTrackID = NextTrackID;
+        }
+    }
+
+    LeaveCriticalSection(&m_mutex);
+    free(staging);
+#else
     if (m_bShouldStop)
     {
         m_bShouldStop = false;
@@ -299,6 +619,7 @@ void CAEStreamThread::Service()
     }
 
     LeaveCriticalSection(&m_mutex);
+#endif
 }
 
 // unlike Android's, it doesn't test for the streaming channel
@@ -326,5 +647,15 @@ int CAEStreamThread::GetPlayingTrackID()
 
 void CAEStreamThread::StopTrack()
 {
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    EnterCriticalSection(&m_mutex);
     m_bShouldStop = true;
+    m_bNeedService = false;
+    m_requestGen++;
+    LeaveCriticalSection(&m_mutex);
+    if (m_wakeSemaphore)
+        ReleaseSemaphore(m_wakeSemaphore, 1, NULL);
+#else
+    m_bShouldStop = true;
+#endif
 }

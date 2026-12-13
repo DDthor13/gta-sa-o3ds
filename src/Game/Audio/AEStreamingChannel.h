@@ -90,6 +90,9 @@ public:
     void Pause();
     bool Initialise();
     int PrepareStream(CAEStreamingDecoder *stream, Int8 SoundFlags, bool bNeedStop);
+    int PublishPreparedStream(CAEStreamingDecoder *stream, CAEStreamingDecoder *nextStream, const void *predecodedData,
+                              unsigned long predecodedBytes, long streamPlayTimeMs, bool silenced, Int8 SoundFlags,
+                              bool bNeedStop);
     int SetNextStream(CAEStreamingDecoder *stream);
     void SetReady();
 

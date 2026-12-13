@@ -203,6 +203,7 @@ void CAECutsceneTrackManager::PreloadCutsceneTrack(Int16 TrackID, Bool8 bWaitFor
             if (m_nCutsceneStatus == CUTSCENE_WAITING_TO_PLAY && m_ActiveSettings.PlayTime == STREAM_STATUS_NO_TRACK &&
                 m_ActiveSettings.PlayingTrackID == TrackID)
                 break;
+            Sleep(1);
         }
     }
 }

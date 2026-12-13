@@ -30,6 +30,10 @@ class CAEStreamThread
     int m_activeTrackID;  // 0x30
     int m_playingTrackID;  // 0x34
     CRITICAL_SECTION m_mutex;  // 0x38
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    unsigned int m_requestGen;
+    HANDLE m_wakeSemaphore;
+#endif
 public:
     CAEStreamThread();
     ~CAEStreamThread();
@@ -49,5 +53,8 @@ public:
     bool IsUserTrack();
 private:
     void Service();
+#if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
+    bool IsRequestCancelled(unsigned int gen);
+#endif
     static DWORD WINAPI MainLoop(void *pData);
 };

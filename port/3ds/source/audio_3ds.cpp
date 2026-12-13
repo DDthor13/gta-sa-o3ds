@@ -51,7 +51,21 @@ struct ListenerState {
     float doppler;
 };
 
+struct PendingListenerState {
+    float position[3];
+    float front[3];
+    float top[3];
+    float rolloff;
+    float doppler;
+    bool positionDirty;
+    bool orientationDirty;
+    bool rolloffDirty;
+    bool dopplerDirty;
+};
+
 ListenerState listener = {{0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f}, 1.0f, 1.0f};
+PendingListenerState pendingListener = {{0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f},
+                                        1.0f, 1.0f, false, false, false, false};
 LightLock listenerLock;
 LightLock buffersLock;
 
@@ -145,6 +159,7 @@ class Buffer;
 
 HRESULT CreateListener(void **object);
 void RefreshBufferPans();
+unsigned int SnapshotBuffers(Buffer *snapshot[MAX_BUFFERS]);
 
 Buffer *firstBuffer;
 unsigned int bufferCount;
@@ -184,6 +199,8 @@ class Buffer : public IDirectSoundBuffer8 {
     bool playing;
     Buffer3D facet;
     float sourcePosition[3];
+    float pendingPosition[3];
+    bool positionDeferred;
     float panLeft, panRight;
     float mixLeft, mixRight;
     DWORD fxCount;
@@ -222,10 +239,11 @@ public:
     Buffer()
         : refs(1), primary(false), registered(false), caps(0), data(NULL), size(0), sampleRate(0), playbackRate(0),
           blockAlign(1), channels(1), bits(16), volume(DSBVOLUME_MAX), gain(1.0f), position(0), looping(false),
-          playing(false), panLeft(1.0f), panRight(1.0f), mixLeft(1.0f), mixRight(1.0f), fxCount(0), next(NULL),
-          previous(NULL)
+          playing(false), positionDeferred(false), panLeft(1.0f), panRight(1.0f), mixLeft(1.0f), mixRight(1.0f),
+          fxCount(0), next(NULL), previous(NULL)
     {
         sourcePosition[0] = sourcePosition[1] = sourcePosition[2] = 0.0f;
+        pendingPosition[0] = pendingPosition[1] = pendingPosition[2] = 0.0f;
         facet.owner = this;
         LightLock_Init(&lock);
     }
@@ -296,6 +314,16 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **object);
+    // Increment reference count only while positive to block use-after-free during destruction.
+    bool TryAddRef()
+    {
+        LONG current = __atomic_load_n(&refs, __ATOMIC_ACQUIRE);
+        while (current > 0) {
+            if (__atomic_compare_exchange_n(&refs, &current, current + 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+                return true;
+        }
+        return false;
+    }
     ULONG STDMETHODCALLTYPE AddRef() { return __atomic_add_fetch(&refs, 1, __ATOMIC_ACQ_REL); }
     ULONG STDMETHODCALLTYPE Release()
     {
@@ -461,20 +489,49 @@ public:
         return DS_OK;
     }
 
-    void SetPosition3D(float x, float y, float z)
+    void SetPosition3D(float x, float y, float z, DWORD apply)
     {
         LightLock_Lock(&lock);
+        if (apply == DS3D_DEFERRED) {
+            pendingPosition[0] = x;
+            pendingPosition[1] = y;
+            pendingPosition[2] = z;
+            positionDeferred = true;
+            LightLock_Unlock(&lock);
+            return;
+        }
         sourcePosition[0] = x;
         sourcePosition[1] = y;
         sourcePosition[2] = z;
+        positionDeferred = false;
         UpdatePan();
         LightLock_Unlock(&lock);
     }
 
     void RefreshPan()
     {
+        if (!(caps & DSBCAPS_CTRL3D))
+            return;
         LightLock_Lock(&lock);
         UpdatePan();
+        LightLock_Unlock(&lock);
+    }
+
+    void CommitDeferred(bool listenerPanChanged)
+    {
+        if (!(caps & DSBCAPS_CTRL3D))
+            return;
+        LightLock_Lock(&lock);
+        bool dirty = listenerPanChanged;
+        if (positionDeferred) {
+            sourcePosition[0] = pendingPosition[0];
+            sourcePosition[1] = pendingPosition[1];
+            sourcePosition[2] = pendingPosition[2];
+            positionDeferred = false;
+            dirty = true;
+        }
+        if (dirty)
+            UpdatePan();
         LightLock_Unlock(&lock);
     }
 
@@ -563,9 +620,9 @@ public:
 
 ULONG STDMETHODCALLTYPE Buffer3D::AddRef() { return owner->AddRef(); }
 ULONG STDMETHODCALLTYPE Buffer3D::Release() { return owner->Release(); }
-HRESULT STDMETHODCALLTYPE Buffer3D::SetPosition(D3DVALUE x, D3DVALUE y, D3DVALUE z, DWORD)
+HRESULT STDMETHODCALLTYPE Buffer3D::SetPosition(D3DVALUE x, D3DVALUE y, D3DVALUE z, DWORD apply)
 {
-    owner->SetPosition3D(x, y, z);
+    owner->SetPosition3D(x, y, z, apply);
     return DS_OK;
 }
 
@@ -640,46 +697,120 @@ public:
             delete this;
         return left;
     }
-    HRESULT STDMETHODCALLTYPE SetPosition(D3DVALUE x, D3DVALUE y, D3DVALUE z, DWORD)
+    HRESULT STDMETHODCALLTYPE SetPosition(D3DVALUE x, D3DVALUE y, D3DVALUE z, DWORD apply)
     {
         LightLock_Lock(&listenerLock);
+        if (apply == DS3D_DEFERRED) {
+            pendingListener.position[0] = x;
+            pendingListener.position[1] = y;
+            pendingListener.position[2] = z;
+            pendingListener.positionDirty = true;
+            LightLock_Unlock(&listenerLock);
+            return DS_OK;
+        }
         listener.position[0] = x;
         listener.position[1] = y;
         listener.position[2] = z;
+        pendingListener.positionDirty = false;
         LightLock_Unlock(&listenerLock);
         RefreshBufferPans();
         return DS_OK;
     }
     HRESULT STDMETHODCALLTYPE SetOrientation(D3DVALUE frontX, D3DVALUE frontY, D3DVALUE frontZ, D3DVALUE topX,
-                                             D3DVALUE topY, D3DVALUE topZ, DWORD)
+                                             D3DVALUE topY, D3DVALUE topZ, DWORD apply)
     {
         LightLock_Lock(&listenerLock);
+        if (apply == DS3D_DEFERRED) {
+            pendingListener.front[0] = frontX;
+            pendingListener.front[1] = frontY;
+            pendingListener.front[2] = frontZ;
+            pendingListener.top[0] = topX;
+            pendingListener.top[1] = topY;
+            pendingListener.top[2] = topZ;
+            pendingListener.orientationDirty = true;
+            LightLock_Unlock(&listenerLock);
+            return DS_OK;
+        }
         listener.front[0] = frontX;
         listener.front[1] = frontY;
         listener.front[2] = frontZ;
         listener.top[0] = topX;
         listener.top[1] = topY;
         listener.top[2] = topZ;
+        pendingListener.orientationDirty = false;
         LightLock_Unlock(&listenerLock);
         RefreshBufferPans();
         return DS_OK;
     }
-    HRESULT STDMETHODCALLTYPE SetRolloffFactor(D3DVALUE factor, DWORD)
+    HRESULT STDMETHODCALLTYPE SetRolloffFactor(D3DVALUE factor, DWORD apply)
     {
         LightLock_Lock(&listenerLock);
+        if (apply == DS3D_DEFERRED) {
+            pendingListener.rolloff = factor;
+            pendingListener.rolloffDirty = true;
+            LightLock_Unlock(&listenerLock);
+            return DS_OK;
+        }
         listener.rolloff = factor;
+        pendingListener.rolloffDirty = false;
         LightLock_Unlock(&listenerLock);
         RefreshBufferPans();
         return DS_OK;
     }
-    HRESULT STDMETHODCALLTYPE SetDopplerFactor(D3DVALUE factor, DWORD)
+    HRESULT STDMETHODCALLTYPE SetDopplerFactor(D3DVALUE factor, DWORD apply)
     {
         LightLock_Lock(&listenerLock);
+        if (apply == DS3D_DEFERRED) {
+            pendingListener.doppler = factor;
+            pendingListener.dopplerDirty = true;
+            LightLock_Unlock(&listenerLock);
+            return DS_OK;
+        }
         listener.doppler = factor;
+        pendingListener.dopplerDirty = false;
         LightLock_Unlock(&listenerLock);
         return DS_OK;
     }
-    HRESULT STDMETHODCALLTYPE CommitDeferredSettings() { return DS_OK; }
+    HRESULT STDMETHODCALLTYPE CommitDeferredSettings()
+    {
+        bool panChanged = false;
+        LightLock_Lock(&listenerLock);
+        if (pendingListener.positionDirty) {
+            listener.position[0] = pendingListener.position[0];
+            listener.position[1] = pendingListener.position[1];
+            listener.position[2] = pendingListener.position[2];
+            pendingListener.positionDirty = false;
+            panChanged = true;
+        }
+        if (pendingListener.orientationDirty) {
+            listener.front[0] = pendingListener.front[0];
+            listener.front[1] = pendingListener.front[1];
+            listener.front[2] = pendingListener.front[2];
+            listener.top[0] = pendingListener.top[0];
+            listener.top[1] = pendingListener.top[1];
+            listener.top[2] = pendingListener.top[2];
+            pendingListener.orientationDirty = false;
+            panChanged = true;
+        }
+        if (pendingListener.rolloffDirty) {
+            listener.rolloff = pendingListener.rolloff;
+            pendingListener.rolloffDirty = false;
+            panChanged = true;
+        }
+        if (pendingListener.dopplerDirty) {
+            listener.doppler = pendingListener.doppler;
+            pendingListener.dopplerDirty = false;
+        }
+        LightLock_Unlock(&listenerLock);
+
+        Buffer *snapshot[MAX_BUFFERS];
+        unsigned int count = SnapshotBuffers(snapshot);
+        for (unsigned int i = 0; i < count; i++) {
+            snapshot[i]->CommitDeferred(panChanged);
+            snapshot[i]->Release();
+        }
+        return DS_OK;
+    }
 };
 
 HRESULT CreateListener(void **object)
@@ -688,12 +819,26 @@ HRESULT CreateListener(void **object)
     return DS_OK;
 }
 
+unsigned int SnapshotBuffers(Buffer *snapshot[MAX_BUFFERS])
+{
+    unsigned int count = 0;
+    LightLock_Lock(&buffersLock);
+    for (Buffer *buffer = firstBuffer; buffer && count < MAX_BUFFERS; buffer = buffer->next) {
+        if (buffer->TryAddRef())
+            snapshot[count++] = buffer;
+    }
+    LightLock_Unlock(&buffersLock);
+    return count;
+}
+
 void RefreshBufferPans()
 {
-    LightLock_Lock(&buffersLock);
-    for (Buffer *buffer = firstBuffer; buffer; buffer = buffer->next)
-        buffer->RefreshPan();
-    LightLock_Unlock(&buffersLock);
+    Buffer *snapshot[MAX_BUFFERS];
+    unsigned int count = SnapshotBuffers(snapshot);
+    for (unsigned int i = 0; i < count; i++) {
+        snapshot[i]->RefreshPan();
+        snapshot[i]->Release();
+    }
 }
 
 class Device : public IDirectSound8 {
@@ -735,10 +880,13 @@ class Device : public IDirectSound8 {
     void MixOutput(short *destination)
     {
         memset(mixed, 0, sizeof(mixed));
-        LightLock_Lock(&buffersLock);
-        for (Buffer *buffer = firstBuffer; buffer; buffer = buffer->next)
-            buffer->Mix(mixed, OUTPUT_FRAMES);
-        LightLock_Unlock(&buffersLock);
+        // Mix and release buffers off buffersLock so main-thread allocations never stall.
+        Buffer *snapshot[MAX_BUFFERS];
+        unsigned int count = SnapshotBuffers(snapshot);
+        for (unsigned int i = 0; i < count; i++) {
+            snapshot[i]->Mix(mixed, OUTPUT_FRAMES);
+            snapshot[i]->Release();
+        }
         if (!destination)
             return;
         for (unsigned int frame = 0; frame < OUTPUT_FRAMES * 2; frame++) {
@@ -811,6 +959,16 @@ public:
         if (deviceOpen)
             return false;
         deviceOpen = true;
+        LightLock_Lock(&listenerLock);
+        listener.position[0] = listener.position[1] = listener.position[2] = 0.0f;
+        listener.front[0] = listener.front[1] = 0.0f;
+        listener.front[2] = 1.0f;
+        listener.top[0] = listener.top[2] = 0.0f;
+        listener.top[1] = 1.0f;
+        listener.rolloff = 1.0f;
+        listener.doppler = 1.0f;
+        memset(&pendingListener, 0, sizeof(pendingListener));
+        LightLock_Unlock(&listenerLock);
         Result result = ndspInit();
         if (R_FAILED(result)) {
             PortDiagFailure("audio ndspInit", "ndsp", result);
