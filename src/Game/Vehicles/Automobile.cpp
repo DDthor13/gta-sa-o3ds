@@ -76,6 +76,8 @@
 // task-6.81: collision parts
 // task-6.92: update parts
 #include "update_stage_3ds.h"
+// task-65: special-vehicle C-Stick axis filter
+#include "special_stick_3ds.h"
 #else
 #define PORT_COLL_SCOPE(stage)
 #define PORT_UPDATE_PART(stage, statement) statement
@@ -1066,6 +1068,25 @@ bool CAutomobile::UpdateMovingCollision(float fScriptControl)
         }
         else if (pPad)
         {
+#ifdef PLATFORM_3DS
+            // task-65: filter horizontal look out of moving part
+            Int16 gunUD = (Int16)Port3dsSpecialVehicleUpDown(pPad->GetCarGunLeftRight(), pPad->GetCarGunUpDown());
+            // task-65: superseded
+            // if (pPad->GetCarGunUpDown() < -10.0f)
+            if (gunUD < -10.0f)
+            {
+                m_nSuspensionHydraulics = CMaths::Min(
+                    (float)DEFAULT_COLLISION_EXTENDLIMIT,
+                    (float)(m_nSuspensionHydraulics -
+                            MovingPartStep((2 * gunUD) * DEFAULT_COLLISION_MOVERATE / PAD_STICK_RANGE)));
+            }
+            else if (m_nSuspensionHydraulics > 0)
+            {
+                m_nSuspensionHydraulics = CMaths::Max(
+                    0.0f, (float)(m_nSuspensionHydraulics -
+                                  MovingPartStep((gunUD + 100) * DEFAULT_COLLISION_MOVERATE / PAD_STICK_RANGE)));
+            }
+#else
             // the move's fraction carried (MovingPartStep)
             if (pPad->GetCarGunUpDown() < -10.0f)
             {
@@ -1080,6 +1101,7 @@ bool CAutomobile::UpdateMovingCollision(float fScriptControl)
                     0.0f, (float)(m_nSuspensionHydraulics -
                                   MovingPartStep((pPad->GetCarGunUpDown() + 100) * DEFAULT_COLLISION_MOVERATE / PAD_STICK_RANGE)));
             }
+#endif
         }
         return false;
     }
@@ -1099,7 +1121,15 @@ bool CAutomobile::UpdateMovingCollision(float fScriptControl)
     CVector vecTempVertex;
     CVector vecPivot;
 
+#ifdef PLATFORM_3DS
+    // task-65: filter horizontal look out of moving part
+    Int16 gunUD = pPad ? (Int16)Port3dsSpecialVehicleUpDown(pPad->GetCarGunLeftRight(), pPad->GetCarGunUpDown()) : 0;
+    // task-65: superseded
+    // if (fScriptControl >= 0.0f || (pPad && CMaths::Abs(pPad->GetCarGunUpDown()) > 10.0f))
+    if (fScriptControl >= 0.0f || (pPad && CMaths::Abs(gunUD) > 10.0f))
+#else
     if (fScriptControl >= 0.0f || (pPad && CMaths::Abs(pPad->GetCarGunUpDown()) > 10.0f))
+#endif
     {
         m_nOldSuspensionHydraulics = m_nSuspensionHydraulics;
         if (fScriptControl >= 0.0f)
@@ -1111,11 +1141,22 @@ bool CAutomobile::UpdateMovingCollision(float fScriptControl)
             float fMoveRate = DEFAULT_COLLISION_MOVERATE;
             float fHydraulics;  // unused: the DWARF has it with no location
             // PC's rates are negative, and it tests the other way round
+#ifdef PLATFORM_3DS
+            // task-65: superseded
+            // if (GetModelIndex() == MODEL_FORKLIFT)
+            //     fMoveRate = pPad->GetCarGunUpDown() < 0.0f ? FORKLIFT_COLLISION_MOVERATE : FORKLIFT_COLLISION_RETURNRATE;
+            // int16 nMove = MovingPartStep(pPad->GetCarGunUpDown() * fMoveRate / PAD_STICK_RANGE);
+            if (GetModelIndex() == MODEL_FORKLIFT)
+                fMoveRate = gunUD < 0.0f ? FORKLIFT_COLLISION_MOVERATE : FORKLIFT_COLLISION_RETURNRATE;
+
+            int16 nMove = MovingPartStep(gunUD * fMoveRate / PAD_STICK_RANGE);
+#else
             if (GetModelIndex() == MODEL_FORKLIFT)
                 fMoveRate = pPad->GetCarGunUpDown() < 0.0f ? FORKLIFT_COLLISION_MOVERATE : FORKLIFT_COLLISION_RETURNRATE;
 
             // the move's fraction carried (MovingPartStep; once, out of MAX, which reads its arguments twice)
             int16 nMove = MovingPartStep(pPad->GetCarGunUpDown() * fMoveRate / PAD_STICK_RANGE);
+#endif
             m_nSuspensionHydraulics = MAX(0, m_nSuspensionHydraulics + nMove);
             if (m_nSuspensionHydraulics > DEFAULT_COLLISION_EXTENDLIMIT)
                 m_nSuspensionHydraulics = DEFAULT_COLLISION_EXTENDLIMIT;
@@ -7702,6 +7743,29 @@ void CAutomobile::TowTruckControl()
     CPad *pPad;
     if (pDriver && pDriver->IsPlayer() && (pPad = ((CPlayerPed *)pDriver)->GetPadFromPlayer()) != NULL)
     {
+#ifdef PLATFORM_3DS
+        // task-65: filter horizontal look out of tow hoist
+        Int16 gunUD = (Int16)Port3dsSpecialVehicleUpDown(pPad->GetCarGunLeftRight(), pPad->GetCarGunUpDown());
+        // task-65: superseded
+        // if (CMaths::Abs(pPad->GetCarGunUpDown()) > 10.0f)
+        if (CMaths::Abs(gunUD) > 10.0f)
+        {
+            uint16 nMinHeight = 0;
+            if (m_pVehicleBeingTowed)
+                nMinHeight = TOWTRUCK_HOIST_UP_LIMIT;
+
+            if (gunUD > 0.0f)
+            {
+                int16 nMove = MovingPartStep(gunUD * TOWTRUCK_HOIST_SPEED_UP);
+                m_nSuspensionHydraulics = MAX(nMinHeight, m_nSuspensionHydraulics - nMove);
+            }
+            else if (m_nSuspensionHydraulics < TOWTRUCK_HOIST_DOWN_LIMIT)
+            {
+                int16 nMove = MovingPartStep(gunUD * TOWTRUCK_HOIST_SPEED_DOWN);
+                m_nSuspensionHydraulics = MIN(TOWTRUCK_HOIST_DOWN_LIMIT, m_nSuspensionHydraulics - nMove);
+            }
+        }
+#else
         if (CMaths::Abs(pPad->GetCarGunUpDown()) > 10.0f)
         {
             uint16 nMinHeight = 0;
@@ -7720,6 +7784,7 @@ void CAutomobile::TowTruckControl()
                 m_nSuspensionHydraulics = MIN(TOWTRUCK_HOIST_DOWN_LIMIT, m_nSuspensionHydraulics - nMove);
             }
         }
+#endif
 
         if (m_nSuspensionHydraulics == TOWTRUCK_HOIST_DOWN_LIMIT && m_pVehicleBeingTowed == NULL)
         {

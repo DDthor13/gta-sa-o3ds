@@ -96,6 +96,8 @@
 #ifdef PLATFORM_3DS
 // task-6.130: headlight beams within vehicle draws
 #include "fx_fill_3ds.h"
+// task-65: special-vehicle C-Stick axis filter
+#include "special_stick_3ds.h"
 #endif
 
 // The file's own .rdata (871d88-871e30): its constants in the order the original defines them, after the header
@@ -3006,8 +3008,21 @@ void CVehicle::FlyingControl(eFlightModel nType, float fYawControl, float fPitch
                 if (pPad)
                 {
                     fThrottleControl = (pPad->GetAccelerate() - pPad->GetBrake()) / 255.0f;
+#ifdef PLATFORM_3DS
+                    // task-65: filter horizontal look out of Hydra throttle
+                    // task-65: superseded
+                    // if (CMaths::Abs(pPad->GetCarGunUpDown()) > 1.0f)
+                    //     fThrottleControl = pPad->GetCarGunUpDown() / PAD_STICK_RANGE;
+                    float fCarGunUD = GetModelIndex() == MODEL_HYDRA
+                                          ? (float)Port3dsSpecialVehicleUpDown(pPad->GetCarGunLeftRight(),
+                                                                               pPad->GetCarGunUpDown())
+                                          : (float)pPad->GetCarGunUpDown();
+                    if (CMaths::Abs(fCarGunUD) > 1.0f)
+                        fThrottleControl = fCarGunUD / PAD_STICK_RANGE;
+#else
                     if (CMaths::Abs(pPad->GetCarGunUpDown()) > 1.0f)
                         fThrottleControl = pPad->GetCarGunUpDown() / PAD_STICK_RANGE;
+#endif
                 }
             }
 
@@ -3075,11 +3090,25 @@ void CVehicle::FlyingControl(eFlightModel nType, float fYawControl, float fPitch
                     fYawControl = pPad->GetLookRight();
                     if (pPad->GetLookLeft())
                         fYawControl = -1.0f;
+#ifdef PLATFORM_3DS
+                    // task-65: suppress Hydra hover yaw bleed during thrust
+                    // task-65: superseded
+                    // float fCarGun = pPad->GetCarGunLeftRight();
+                    // if (CMaths::Abs(fCarGun) > 1.0f)
+                    //     fYawControl = pPad->GetCarGunLeftRight() / PAD_STICK_RANGE;
+                    float fCarGun = GetModelIndex() == MODEL_HYDRA
+                                        ? (float)Port3dsSpecialVehicleYawX(pPad->GetCarGunLeftRight(),
+                                                                          pPad->GetCarGunUpDown())
+                                        : (float)pPad->GetCarGunLeftRight();
+                    if (CMaths::Abs(fCarGun) > 1.0f)
+                        fYawControl = fCarGun / PAD_STICK_RANGE;
+#else
                     // the DWARF's fCarGun (4045; libGTASA's rows 4045-4047 are Android's), but PC calls the getter
                     // again for the division where Android divides fCarGun
                     float fCarGun = pPad->GetCarGunLeftRight();
                     if (CMaths::Abs(fCarGun) > 1.0f)
                         fYawControl = pPad->GetCarGunLeftRight() / PAD_STICK_RANGE;
+#endif
                 }
             }
         }

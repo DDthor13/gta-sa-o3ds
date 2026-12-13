@@ -1,0 +1,56 @@
+#ifndef GTASA_3DS_SPECIAL_STICK_H
+#define GTASA_3DS_SPECIAL_STICK_H
+
+// task-65: filter C-Stick diagonal bleed on vertical-special vehicles
+inline void Port3dsFilterSpecialVehicleStick(int rightX, int rightY, int *outCameraX, int *outSpecialY, int *outYawX)
+{
+    int cameraX = 0;
+    int specialY = 0;
+    int yawX = 0;
+    int ax = rightX < 0 ? -rightX : rightX;
+    int ay = rightY < 0 ? -rightY : rightY;
+
+    if (ax != 0 || ay != 0)
+    {
+        // Deliberate horizontal look (> 1.5x vertical) wins
+        if (ax * 2 > ay * 3)
+        {
+            cameraX = rightX;
+            yawX = rightX;
+        }
+        else
+        {
+            specialY = rightY;
+        }
+    }
+
+    if (outCameraX)
+        *outCameraX = cameraX;
+    if (outSpecialY)
+        *outSpecialY = specialY;
+    if (outYawX)
+        *outYawX = yawX;
+}
+
+inline int Port3dsSpecialVehicleCameraX(int rightX, int rightY)
+{
+    int cameraX = 0;
+    Port3dsFilterSpecialVehicleStick(rightX, rightY, &cameraX, 0, 0);
+    return cameraX;
+}
+
+inline int Port3dsSpecialVehicleUpDown(int rightX, int rightY)
+{
+    int specialY = 0;
+    Port3dsFilterSpecialVehicleStick(rightX, rightY, 0, &specialY, 0);
+    return specialY;
+}
+
+inline int Port3dsSpecialVehicleYawX(int rightX, int rightY)
+{
+    int yawX = 0;
+    Port3dsFilterSpecialVehicleStick(rightX, rightY, 0, 0, &yawX);
+    return yawX;
+}
+
+#endif

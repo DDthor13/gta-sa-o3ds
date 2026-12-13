@@ -106,6 +106,10 @@
 // symbols) PC has nothing of from mblur.h, PostEffects.h, TaskPlayer.h, Boat.h and train.h pays down to +6 (TheText,
 // after mblur.h and PostEffects.h, -17); Camera's room goes from -1..+11 to -7..+5
 #include "MovieTool.h"
+#ifdef PLATFORM_3DS
+// task-65: special-vehicle C-Stick axis filter
+#include "special_stick_3ds.h"
+#endif
 
 // Android's Camera.cpp declares these two here (106-107), ahead of gHandShaker
 extern uint8 gCurCamColVars;
@@ -12510,7 +12514,14 @@ void CCam::Process_FollowCar_SA(const CVector &ThisCamsTarget, float TargetOrien
         ModelIndex == MODEL_CEMENT || ModelIndex == MODEL_ANDROM || ModelIndex == MODEL_HYDRA ||
         ModelIndex == MODEL_TOWTRUCK || ModelIndex == MODEL_FORKLIFT || ModelIndex == MODEL_TRACTOR ||
         ModelIndex == MODEL_FIRELA)
+    {
         StickAlphaOffset = 0.0f;
+#ifdef PLATFORM_3DS
+        // task-65: suppress horizontal camera bleed during vertical input
+        if (Port3dsSpecialVehicleCameraX(pPad->GetCarGunLeftRight(), pPad->GetCarGunUpDown()) == 0)
+            StickBetaOffset = 0.0f;
+#endif
+    }
     else if (ModelIndex == MODEL_RCTIGER ||
              pVehicle->GetBaseVehicleType() == VEHICLE_TYPE_CAR && (pVehicle->hFlagsLocal & HF_HYDRAULICS_INSTALLED))
     {

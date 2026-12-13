@@ -1,4 +1,5 @@
 #include "../source/input_3ds.h"
+#include "special_stick_3ds.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -248,6 +249,75 @@ static void CheckButtonNames()
     CHECK(Port3dsJoyButtonName(17) == NULL);
 }
 
+// task-65: special-vehicle C-Stick axis dominance filter
+static void CheckSpecialStickCase(int rightX, int rightY, int expectCamX, int expectSpecialY, int expectYawX)
+{
+    int camX = 999, specialY = 999, yawX = 999;
+    Port3dsFilterSpecialVehicleStick(rightX, rightY, &camX, &specialY, &yawX);
+    CHECK(camX == expectCamX);
+    CHECK(specialY == expectSpecialY);
+    CHECK(yawX == expectYawX);
+    CHECK(Port3dsSpecialVehicleCameraX(rightX, rightY) == expectCamX);
+    CHECK(Port3dsSpecialVehicleUpDown(rightX, rightY) == expectSpecialY);
+    CHECK(Port3dsSpecialVehicleYawX(rightX, rightY) == expectYawX);
+}
+
+static void CheckSpecialVehicleStick()
+{
+    // Neutral input yields all zeroes
+    CheckSpecialStickCase(0, 0, 0, 0, 0);
+    // Null output pointers are ignored safely
+    Port3dsFilterSpecialVehicleStick(120, 40, NULL, NULL, NULL);
+
+    // Pure vertical up/down: special wins, camera and yaw zeroed
+    CheckSpecialStickCase(0, 128, 0, 128, 0);
+    CheckSpecialStickCase(0, -128, 0, -128, 0);
+    CheckSpecialStickCase(0, 1, 0, 1, 0);
+    CheckSpecialStickCase(0, -1, 0, -1, 0);
+
+    // Sloppy nub diagonals (|X| <= 1.5 * |Y|): vertical special wins
+    const int diagPairs[][2] = {
+        {60, 100},
+        {90, 90},
+        {110, 80},
+        {150, 100},
+        {3, 2},
+    };
+    const int signs[] = {-1, 1};
+    for (int i = 0; i < 5; i++) {
+        for (int sx = 0; sx < 2; sx++) {
+            for (int sy = 0; sy < 2; sy++) {
+                int x = diagPairs[i][0] * signs[sx];
+                int y = diagPairs[i][1] * signs[sy];
+                CheckSpecialStickCase(x, y, 0, y, 0);
+            }
+        }
+    }
+
+    // Pure horizontal look: camera and yaw win, special zeroed
+    CheckSpecialStickCase(128, 0, 128, 0, 128);
+    CheckSpecialStickCase(-128, 0, -128, 0, -128);
+    CheckSpecialStickCase(1, 0, 1, 0, 1);
+    CheckSpecialStickCase(-1, 0, -1, 0, -1);
+
+    // Deliberate horizontal look (|X| > 1.5 * |Y|): horizontal wins
+    const int horizPairs[][2] = {
+        {120, 40},
+        {100, 60},
+        {151, 100},
+        {4, 2},
+    };
+    for (int i = 0; i < 4; i++) {
+        for (int sx = 0; sx < 2; sx++) {
+            for (int sy = 0; sy < 2; sy++) {
+                int x = horizPairs[i][0] * signs[sx];
+                int y = horizPairs[i][1] * signs[sy];
+                CheckSpecialStickCase(x, y, x, 0, x);
+            }
+        }
+    }
+}
+
 int main()
 {
     CheckNeutral();
@@ -256,5 +326,6 @@ int main()
     CheckSelectTap();
     CheckSelectChords();
     CheckButtonNames();
+    CheckSpecialVehicleStick();
     return failures ? 1 : 0;
 }
