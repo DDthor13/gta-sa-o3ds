@@ -379,3 +379,9 @@ add_executable(watercannon_batch_3ds_test watercannon_batch_3ds.cpp)
 set_property(TARGET watercannon_batch_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(watercannon_batch_3ds_test PRIVATE ../include)
 add_test(NAME watercannon_batch_3ds COMMAND watercannon_batch_3ds_test)
+
+# Test 3DS frame limiter sanitization, cycling, and VBlank interval mapping
+add_executable(frame_limit_3ds_test frame_limit_3ds.cpp)
+set_property(TARGET frame_limit_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(frame_limit_3ds_test PRIVATE ../include)
+add_test(NAME frame_limit_3ds COMMAND frame_limit_3ds_test)

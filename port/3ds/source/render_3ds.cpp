@@ -26,6 +26,7 @@
 #include "draw_passes_3ds.h"
 #include "dxt_3ds.h"
 #include "far_records_3ds.h"
+#include "frame_limit_3ds.h"
 #include "fx_fill_3ds.h"
 #include "gamma_3ds.h"
 #include "gpu_release_3ds.h"
@@ -123,11 +124,11 @@ const size_t MAX_LOCKED_TEXTURE_BYTES = GTASA_3DS_LOCKED_TEXTURE_BUDGET;
 const size_t MAX_TEXTURE_SOURCE_BYTES = GTASA_3DS_TEXTURE_CONVERSION_BUDGET;
 // Soft byte threshold held between frames before checking linear headroom
 const size_t MAX_DEFERRED_RELEASE_BYTES = 4 * 1024 * 1024;
-// Default frame cap in 60 Hz top-screen vertical blanks:
-// - two blanks per frame yield 30 FPS matching RsGlobal.maxFPS
-const u32 FRAME_VBLANKS = 2;
-// Active vertical-blank interval, lowered to one for 60 Hz title fades
-u32 frameVBlanks = FRAME_VBLANKS;
+// Selected gameplay frame cap in FPS and active 60 Hz title-fade override.
+int gameplayFrameLimit = 30;
+bool titleFramePacing = false;
+// Active vertical-blank interval driven by gameplay frame limit or title fades.
+u32 frameVBlanks = 2;
 // Blank waits for a latched present, at most
 const int MAX_PRESENT_WAITS = 3;
 const RwUInt32 D3DFMT_A8R8G8B8 = 21;
@@ -8066,10 +8067,18 @@ unsigned int PortStreamPaceUs()
     return (unsigned int)(paceEnteredTick / (SYSCLOCK_ARM11 / 1000000));
 }
 
-// Switch between 60 Hz title pacing and 30 Hz gameplay vertical-blank cadence
+// Switch between 60 Hz title pacing and the selected gameplay vertical-blank cadence.
 void PortTitleFramePacing(bool title)
 {
-    frameVBlanks = title ? 1 : FRAME_VBLANKS;
+    titleFramePacing = title;
+    frameVBlanks = (u32)Port3dsFrameLimitVBlanks(gameplayFrameLimit, titleFramePacing);
+}
+
+// Set the gameplay frame cap in FPS and refresh the active VBlank interval.
+void PortRenderSetFrameLimit(int limit)
+{
+    gameplayFrameLimit = Port3dsSanitizeFrameLimit(limit);
+    frameVBlanks = (u32)Port3dsFrameLimitVBlanks(gameplayFrameLimit, titleFramePacing);
 }
 
 float PortRenderGetFps()

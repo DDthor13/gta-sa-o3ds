@@ -39,6 +39,7 @@
 #include "../RwStuff/handy.h"
 #include "../RwStuff/setup.h"
 #ifdef PLATFORM_3DS
+#include "frame_limit_3ds.h"
 #include "updater_3ds.h"
 #endif
 // Was FAKEMATCH #2915; accepted as class ST under the naming rule and ruling 1, maintainer 2026-11-20 on #3296. It sits
@@ -3575,6 +3576,8 @@ void CMenuManager::SetDefaultPreferences(int8 ScreenToDefault)
         m_PrefsFrameLimiter = true;
         m_PrefsDisplayHud = true;
 #ifdef PLATFORM_3DS
+        RsGlobal.maxFPS = 30;
+        PortRenderSetFrameLimit(30);
         m_PrefsSavePhotosToGallery = false;
 #else
         m_PrefsSavePhotosToGallery = true;

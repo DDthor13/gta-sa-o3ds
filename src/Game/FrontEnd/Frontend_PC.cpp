@@ -45,9 +45,11 @@ const int32 SETTINGS_FILE_VERSION = 6;
 #include <windows.h>
 #ifdef PLATFORM_3DS
 #include <sys/stat.h>
+#include "frame_limit_3ds.h"
 #include "updater_3ds.h"
 #include "vfx_settings_3ds.h"
 bool PortStatPath(const char *path, struct stat *info);
+int32 GetFrameLimit();
 #endif
 
 static bool8 GetFxaaSetting();  // the port's FXAA setting, for the Antialiasing setting (below)
@@ -489,9 +491,13 @@ void CMenuManager::LoadSettings()
 
     CFileMgr::SetDir("");
 #ifdef PLATFORM_3DS
-    // Sync persisted stereoscopic 3D toggle to the renderer at startup.
+    // Sync persisted frame limiter and stereoscopic 3D toggle to the renderer at startup.
     extern bool8 GetStereo3D();
     GetStereo3D();
+    int32 frameLimit = GetFrameLimit();
+    m_PrefsFrameLimiter = frameLimit == 30;
+    RsGlobal.maxFPS = frameLimit;
+    PortRenderSetFrameLimit(frameLimit);
     // Sync persisted visual effects toggles before particle and vehicle TXDs load.
     GetVfxBloom();
     GetVfxRealTimeShadow();
@@ -515,6 +521,53 @@ void CMenuManager::ResetHelperText()
     DefaultsFadeCounter = HELPER_FADE_START;
 }
 
+#ifdef PLATFORM_3DS
+// Supported 3DS gameplay frame rate caps backed by 2 or 3 VBlank intervals.
+static const int32 FrameLimits[] = {30, 20};
+static int32 ChosenFrameLimit = -1;
+
+bool ReadRegistryNumber(const char *name, int32 *value);
+LONG WriteRegistryString(const char *name, const char *value);
+
+static void SetFrameLimit(int32 limit)
+{
+    ChosenFrameLimit = Port3dsSanitizeFrameLimit(limit);
+    FrontEndMenuManager.m_PrefsFrameLimiter = ChosenFrameLimit == FrameLimits[0];
+    RsGlobal.maxFPS = ChosenFrameLimit;
+    PortRenderSetFrameLimit(ChosenFrameLimit);
+    char value[16];
+    sprintf(value, "%d", (int)ChosenFrameLimit);
+    WriteRegistryString("FrameLimit", value);
+}
+
+int32 GetFrameLimit()
+{
+    if (ChosenFrameLimit < 0)
+    {
+        int32 value = FrameLimits[0];
+        if (!ReadRegistryNumber("FrameLimit", &value))
+            value = FrameLimits[0];
+        ChosenFrameLimit = Port3dsSanitizeFrameLimit(value);
+    }
+    return ChosenFrameLimit;
+}
+
+static void ChangeFrameLimit(int32 step)
+{
+    int32 limit = GetFrameLimit();
+    int32 next = step == 0 ? limit : Port3dsCycleFrameLimit(limit);
+    const int32 count = (int32)(sizeof(FrameLimits) / sizeof(FrameLimits[0]));
+    for (int32 i = 0; i < count; i++)
+    {
+        if (FrameLimits[i] == next)
+        {
+            SetFrameLimit(FrameLimits[i]);
+            return;
+        }
+    }
+    SetFrameLimit(FrameLimits[0]);
+}
+#else
 // The frame limit (#4932, GTA_FIXES; the user's choice, 2026-12-03): Display Setup's "Frame Limiter" cycles through
 // these, 0 uncapped. gta_sa.set keeps PC's on/off byte, m_PrefsFrameLimiter: on is 30 (PC's RsGlobal.maxFPS, what
 // PC's limiter gives), off any other; the other limits are kept beside the settings PC keeps in the registry
@@ -558,6 +611,7 @@ static void ChangeFrameLimit(int32 step)
     sprintf(value, "%d", (int)ChosenFrameLimit);
     WriteRegistryString("FrameLimit", value);
 }
+#endif
 
 // Display Setup's "Vertical Sync" row (the user's request, 2026-12-10; in PC's Widescreen row's place, #5554): on, the
 // flip in play waits for the refresh or presents through a mailbox, never tearing (#5322); off, it doesn't wait and
@@ -1067,6 +1121,7 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
             SetDiscordPresence(true);
             SetSmoothGradients(true);
 #ifdef PLATFORM_3DS
+            SetFrameLimit(30);
             SetFpsCounter(false);
             SetStereo3D(false);
             SetVfxBloom(false);
@@ -1083,6 +1138,7 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
             RwD3D9ChangeMultiSamplingLevels(m_PrefsAntiAliasing);
             CSettings__SetCurrentVideoMode(m_PrefsResolution);
 #ifdef PLATFORM_3DS
+            SetFrameLimit(30);
             SetFpsCounter(false);
             SetStereo3D(false);
             SetVfxBloom(false);
