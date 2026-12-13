@@ -3543,6 +3543,8 @@ static inline bool PortCheckWasMissed(UInt16 nScanCode, CEntity *pEntity)
 }
 #endif
 
+#define POOL_BALL_TOUCH_REFERENCE_TIME_STEP 2.0f  // PC's 25 fps frame in time steps (#5647)
+
 #ifdef PLATFORM_3DS
 // task-6.89: inline building bound test using persistent cache
 static inline bool PortTestBuildingBound(const CEntity *pEntity, float cx, float cy, float cz, float radius)
@@ -3650,7 +3652,6 @@ static inline bool PortTestBuildingBoundXY(const CEntity *pEntity, float cx, flo
     return bHit;
 }
 
-#define POOL_BALL_TOUCH_REFERENCE_TIME_STEP 2.0f  // PC's 25 fps frame in time steps (#5647)
 bool CPhysical::ProcessCollisionSectorList(Int32 x, Int32 y)
 {
     CVector centre;

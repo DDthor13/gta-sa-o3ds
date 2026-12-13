@@ -1,5 +1,5 @@
 diff --git a/port/linux/platform/cdstream_linux.cpp b/port/linux/platform/cdstream_linux.cpp
-index 0fdefc7..ce21090 100644
+index 0fdefc73..ce21090e 100644
 --- a/port/linux/platform/cdstream_linux.cpp
 +++ b/port/linux/platform/cdstream_linux.cpp
 @@ -14,6 +14,7 @@
@@ -23,7 +23,7 @@ index 0fdefc7..ce21090 100644
      return 1;
  }
 diff --git a/port/linux/stubs/audio_null.cpp b/port/linux/stubs/audio_null.cpp
-index 769e404..bf07eea 100644
+index 769e404f..bf07eea4 100644
 --- a/port/linux/stubs/audio_null.cpp
 +++ b/port/linux/stubs/audio_null.cpp
 @@ -10,6 +10,9 @@
@@ -49,7 +49,7 @@ index 769e404..bf07eea 100644
      clock_gettime(CLOCK_MONOTONIC, &now);
      return (long int)(now.tv_sec * 1000 + now.tv_nsec / 1000000);
 diff --git a/src/Game/Animation/CutsceneMgr.cpp b/src/Game/Animation/CutsceneMgr.cpp
-index 41c6f44..d912b45 100644
+index 41c6f444..d912b455 100644
 --- a/src/Game/Animation/CutsceneMgr.cpp
 +++ b/src/Game/Animation/CutsceneMgr.cpp
 @@ -1,4 +1,5 @@
@@ -70,10 +70,10 @@ index 41c6f44..d912b45 100644
          CPad::GetPad(0)->GetReturnJustDown() || CPad::GetPad(0)->GetKeyJustDown(' ') || !isForegroundWindow())
          return true;
 diff --git a/src/Game/Core/Game.cpp b/src/Game/Core/Game.cpp
-index 0678699..9ad22aa 100644
+index 3db80e22..74d7c28b 100644
 --- a/src/Game/Core/Game.cpp
 +++ b/src/Game/Core/Game.cpp
-@@ -539,6 +539,32 @@ void CGame::InitialiseWhenRestarting()
+@@ -567,6 +567,32 @@ void CGame::InitialiseWhenRestarting()
      D3DPoolsSetEnabled(1);
  }
  
@@ -106,9 +106,9 @@ index 0678699..9ad22aa 100644
  void CGame::Process()
  {
      uint32 millisecondTimer;
-@@ -550,6 +576,12 @@ void CGame::Process()
+@@ -580,6 +606,12 @@ void CGame::Process()
      millisecondTimer = CTimer::GetCurrentTimeInMilleseconds();
-     CStreaming::Update();
+     PORT_UPDATE(PORT_UPDATE_STREAM, CStreaming::Update());
      millisecondTimer = CTimer::GetCurrentTimeInMilleseconds() - millisecondTimer;
 +    // side-by-side scene hook: $GTASA_SCENE_REPEATABLE takes the streamer's and the population's wall-clock time as 0,
 +    // so PC's budgets below (peds added only after a streaming update under 4 ms, cars only after a population update
@@ -119,19 +119,19 @@ index 0678699..9ad22aa 100644
  
      CCutsceneMgr::Update();
  
-@@ -600,6 +632,8 @@ void CGame::Process()
+@@ -634,6 +666,8 @@ void CGame::Process()
              millisecondTimer = CTimer::GetCurrentTimeInMilleseconds();
-             CPopulation::Update(true);
+             PORT_UPDATE(PORT_UPDATE_POPULATION, CPopulation::Update(true));
              millisecondTimer = CTimer::GetCurrentTimeInMilleseconds() - millisecondTimer;
 +            if (repeatable)
 +                millisecondTimer = 0;
          }
          else
          {
-@@ -709,6 +743,494 @@ void CGame::Process()
+@@ -757,6 +791,494 @@ void CGame::Process()
      }
  
-     CWaterLevel::PreRenderWater();
+     PORT_UPDATE(PORT_UPDATE_WATER, CWaterLevel::PreRenderWater());
 +
 +    static int loadedAt = -1;  // the scene hook's load report: the game time it waits from, -2 once made
 +    do  // the load report of the scene hook
@@ -624,7 +624,7 @@ index 0678699..9ad22aa 100644
  
  void CGame::GenerateTempPedAtStartOfNetworkGame()
 diff --git a/src/Game/Core/LoadMonitor.cpp b/src/Game/Core/LoadMonitor.cpp
-index 1e1e1c1..226c556 100644
+index 1e1e1c1b..226c556e 100644
 --- a/src/Game/Core/LoadMonitor.cpp
 +++ b/src/Game/Core/LoadMonitor.cpp
 @@ -1,4 +1,5 @@
@@ -647,7 +647,7 @@ index 1e1e1c1..226c556 100644
          m_eProcLevel = m_eProcLevelToForce;
  }
 diff --git a/src/Game/FrontEnd/Frontend.cpp b/src/Game/FrontEnd/Frontend.cpp
-index 93365b7..1af9b68 100644
+index cc51aac9..13025241 100644
 --- a/src/Game/FrontEnd/Frontend.cpp
 +++ b/src/Game/FrontEnd/Frontend.cpp
 @@ -5,6 +5,9 @@
@@ -660,7 +660,7 @@ index 93365b7..1af9b68 100644
  // ahead of what brings in handlingMgr.h, as the original's .bss has Camera.h's MIN_HORIZONTAL_ACCEL first
  #include "../Core/Camera.h"
  #include "Menus.h"
-@@ -2076,6 +2079,48 @@ void CMenuManager::JumpToGenericMessageScreen(int8 NewScreen, const char *Headin
+@@ -2256,6 +2259,48 @@ void CMenuManager::JumpToGenericMessageScreen(int8 NewScreen, const char *Headin
  
  void CMenuManager::Process()
  {
@@ -710,13 +710,13 @@ index 93365b7..1af9b68 100644
      {
          ProcessStreaming(m_field5b);
 diff --git a/src/Game/FrontEnd/loadingscreen.cpp b/src/Game/FrontEnd/loadingscreen.cpp
-index ab0b8aa..640f9d7 100644
+index 16719831..83d84c3a 100644
 --- a/src/Game/FrontEnd/loadingscreen.cpp
 +++ b/src/Game/FrontEnd/loadingscreen.cpp
-@@ -191,6 +191,12 @@ void CLoadingScreen::LoadSplashes()
-         choices[i] = i;
- 
-     QueryPerformanceCounter(&seed);
+@@ -230,6 +230,12 @@ void CLoadingScreen::LoadSplashes()
+     if (PortRepeatable())
+         seed.LowPart = PortRepeatableSeed(0);
+ #endif
 +    // side-by-side scene hook: $GTASA_SCENE_REPEATABLE seeds with 0, not the clock. rand() is drawn from this seed
 +    // until a level loads, and CAERadioTrackManager::Initialise picks the radio's first station from it.
 +    // CMenuManager::Initialise keeps that station as m_PrefsRadioStation, InitialiseWhenRestarting tunes the loaded
@@ -726,7 +726,7 @@ index ab0b8aa..640f9d7 100644
      srand(seed.LowPart);
  
      for (i = 0, lastChoice = NUM_LOADSCS_SPLASHES - 1; i < NUM_LOADSCS_SPLASHES; lastChoice--, i++)
-@@ -451,6 +457,11 @@ bool CLoadingScreen::SkipIntroSetting()
+@@ -493,6 +499,11 @@ bool CLoadingScreen::SkipIntroSetting()
  {
      static int skip = -1;
  
@@ -739,10 +739,10 @@ index ab0b8aa..640f9d7 100644
      {
          int32 value;
 diff --git a/src/Game/Renderer/PostEffects.cpp b/src/Game/Renderer/PostEffects.cpp
-index b39a4ac..6804e5c 100644
+index eeb26fe7..57109bc7 100644
 --- a/src/Game/Renderer/PostEffects.cpp
 +++ b/src/Game/Renderer/PostEffects.cpp
-@@ -21,6 +21,7 @@
+@@ -25,6 +25,7 @@
  #include "../Effects/fx.h"
  #include "../Maths/Maths.h"
  #include <stdlib.h>
@@ -750,7 +750,7 @@ index b39a4ac..6804e5c 100644
  #include <time.h>
  #include <math.h>
  #include <stdio.h>
-@@ -587,6 +588,21 @@ void CPostEffects::ScriptCCTVSwitch(bool n)
+@@ -599,6 +600,21 @@ void CPostEffects::ScriptCCTVSwitch(bool n)
  
  void CPostEffects::Render()
  {
@@ -773,7 +773,7 @@ index b39a4ac..6804e5c 100644
          return;
  
 diff --git a/src/Game/Renderer/clouds.cpp b/src/Game/Renderer/clouds.cpp
-index 3a2e30e..5801fcc 100644
+index 3a2e30ef..5801fcc9 100644
 --- a/src/Game/Renderer/clouds.cpp
 +++ b/src/Game/Renderer/clouds.cpp
 @@ -1,6 +1,7 @@
@@ -794,10 +794,10 @@ index 3a2e30e..5801fcc 100644
          return;
  
 diff --git a/src/Game/win/osw.cpp b/src/Game/win/osw.cpp
-index 9da3216..f27546d 100644
+index 5d2ae871..0ae8ba48 100644
 --- a/src/Game/win/osw.cpp
 +++ b/src/Game/win/osw.cpp
-@@ -396,6 +396,15 @@ char *InitUserDirectories()
+@@ -400,6 +400,15 @@ char *InitUserDirectories()
      static char gUserFilesDir[MAX_PATH]; // real name unknown: named from its use here (was unk_c92368)
      static int32 gUserFolderState; // the fix's own: 0 not chosen yet, 1 one that can be written, 2 none can
  
@@ -813,7 +813,7 @@ index 9da3216..f27546d 100644
      if (gUserFolderState == 0)
      {
          // the candidates, in order; [0] is the documents', the one given when none can be written
-@@ -1331,7 +1340,11 @@ static RwInt32 RendererIndex(const char *name)
+@@ -1337,7 +1346,11 @@ static RwInt32 RendererIndex(const char *name)
  // which the dialog's OK saves as usual. Any other value is no choice
  static RwBool RendererFromEnvironment(char *name, DWORD size)
  {
@@ -826,7 +826,7 @@ index 9da3216..f27546d 100644
  
      if (length == 0 || length >= size || RendererIndex(name) < 0)
      {
-@@ -1724,6 +1737,8 @@ INT_PTR CALLBACK DialogFunc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lPara
+@@ -1730,6 +1743,8 @@ INT_PTR CALLBACK DialogFunc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lPara
      {
      case WM_INITDIALOG:
          DialogInitDialog(hDlg, message, wParam, lParam);
@@ -835,7 +835,7 @@ index 9da3216..f27546d 100644
          return FALSE;
  
      case WM_COMMAND:
-@@ -4293,6 +4308,16 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE prevInstance, LPSTR cmdLine, in
+@@ -4357,6 +4372,16 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE prevInstance, LPSTR cmdLine, in
                          RsEventHandler(rsFRONTENDIDLE, NULL);
                      }
  
