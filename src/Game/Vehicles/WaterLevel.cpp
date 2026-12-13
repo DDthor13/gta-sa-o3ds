@@ -27,6 +27,7 @@
 #include "Boat.h"
 #ifdef PLATFORM_3DS
 #include "fx_fill_3ds.h"
+#include "water_tuning_3ds.h"
 #include <math.h>
 #endif
 #include <rwcore.h>
@@ -42,7 +43,11 @@
 
 extern "C"
 {
+#ifdef PLATFORM_3DS
+    int32 DETAILEDWATERDIST = PORT_3DS_DETAILED_WATER_DIST;
+#else
     int32 DETAILEDWATERDIST = 48;
+#endif
 }
 
 CWaterVertex CWaterLevel::m_aVertices[NUM_WATER_VERTICES];
@@ -1343,6 +1348,10 @@ void CWaterLevel::RenderWater()
     RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, 0);
     RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
 
+#ifdef PLATFORM_3DS
+    // Skip outside-world seabed tiles when rendering inside an interior area.
+    if (Port3dsWaterDrawsExteriorOcean(CGame::currArea, AREA_MAIN_MAP))
+#endif
     for (Int32 Block = 0; Block < m_NumBlocksOutsideWorldToBeRendered; Block++)
     {
         Int32 BlockX = m_BlocksToBeRenderedOutsideWorldX[Block];
@@ -1453,11 +1462,16 @@ void CWaterLevel::RenderWater()
 
     WaterColorDebug = WaterColor;
 
+#ifdef PLATFORM_3DS
+    // Match two-pass water opacity with a single blended layer on 3DS.
+    AlphaMain = Port3dsWaterSingleLayerAlpha(CTimeCycle::GetWaterAlpha());
+#else
     AlphaSecond = CTimeCycle::GetWaterAlpha() * 0.5f;
     Int32 Alpha = (AlphaSecond << 8) / (256 - AlphaSecond);
     AlphaMain = 255;
     if (Alpha <= 255)
         AlphaMain = Alpha;
+#endif
 
     TempBufferIndicesStored = 0;
     TempBufferVerticesStored = 0;
@@ -1500,6 +1514,10 @@ void CWaterLevel::RenderWater()
         }
     }
 
+#ifdef PLATFORM_3DS
+    // Skip exterior ocean rectangles and wakes outside the main map area.
+    if (Port3dsWaterDrawsExteriorOcean(CGame::currArea, AREA_MAIN_MAP))
+#endif
     for (Int32 Block = 0; Block < m_NumBlocksOutsideWorldToBeRendered; Block++)
     {
         if (m_BlocksToBeRenderedOutsideWorldX[Block] < 0 || m_BlocksToBeRenderedOutsideWorldX[Block] >= NUM_WATER_BLOCKS_X ||
@@ -1516,6 +1534,9 @@ void CWaterLevel::RenderWater()
 
     RenderAndEmptyRenderBuffer();
 
+#ifdef PLATFORM_3DS
+    if (Port3dsWaterDrawsExteriorOcean(CGame::currArea, AREA_MAIN_MAP))
+#endif
     RenderBoatWakes();
 
     DefinedState();
@@ -1712,8 +1733,10 @@ void CWaterLevel::RenderHighDetailWaterTriangle(Int32 X1, Int32 Y1, CRenPar P1, 
 
     RenderHighDetailWaterTriangle_OneLayer(X1, Y1, P1, X2, Y2, P2, X3, Y3, P3, WATERLAYER_MAIN, PolysNeeded,
                                            VerticesNeeded, SizeInPolys);
+#ifndef PLATFORM_3DS
     RenderHighDetailWaterTriangle_OneLayer(X1, Y1, P1, X2, Y2, P2, X3, Y3, P3, WATERLAYER_SECOND, PolysNeeded,
                                            VerticesNeeded, SizeInPolys);
+#endif
 }
 void CWaterLevel::RenderHighDetailWaterTriangle_OneLayer(Int32 X1, Int32 Y1, CRenPar P1, Int32 X2, Int32 Y2, CRenPar P2,
                                                          Int32 X3, Int32 Y3, CRenPar P3, Int32 WaterLayer,
@@ -1887,7 +1910,9 @@ void CWaterLevel::RenderFlatWaterTriangle(Int32 X1, Int32 Y1, CRenPar P1, Int32 
     }
 
     RenderFlatWaterTriangle_OneLayer(X1, Y1, P1, X2, Y2, P2, X3, Y3, P3, WATERLAYER_MAIN);
+#ifndef PLATFORM_3DS
     RenderFlatWaterTriangle_OneLayer(X1, Y1, P1, X2, Y2, P2, X3, Y3, P3, WATERLAYER_SECOND);
+#endif
 }
 
 void CWaterLevel::RenderFlatWaterTriangle_OneLayer(Int32 X1, Int32 Y1, CRenPar P1, Int32 X2, Int32 Y2, CRenPar P2,
@@ -2009,8 +2034,10 @@ void CWaterLevel::RenderHighDetailWaterRectangle(Int32 MinX, Int32 MaxX, Int32 Y
         SetUpWaterFog(MinX, MinY, MaxX, MaxY);
         RenderHighDetailWaterRectangle_OneLayer(MinX, MaxX, Y1, Y2, P1, P2, P3, P4, WATERLAYER_MAIN, PolysNeeded,
                                                 VerticesNeeded, XSizeInPolys, YSizeInPolys);
+#ifndef PLATFORM_3DS
         RenderHighDetailWaterRectangle_OneLayer(MinX, MaxX, Y1, Y2, P1, P2, P3, P4, WATERLAYER_SECOND, PolysNeeded,
                                                 VerticesNeeded, XSizeInPolys, YSizeInPolys);
+#endif
     }
 }
 
@@ -2213,7 +2240,9 @@ void CWaterLevel::RenderFlatWaterRectangle(Int32 MinX, Int32 MaxX, Int32 Y1, Int
     }
 
     RenderFlatWaterRectangle_OneLayer(MinX, MaxX, Y1, Y2, P1, P2, P3, P4, WATERLAYER_MAIN);
+#ifndef PLATFORM_3DS
     RenderFlatWaterRectangle_OneLayer(MinX, MaxX, Y1, Y2, P1, P2, P3, P4, WATERLAYER_SECOND);
+#endif
 }
 
 void CWaterLevel::RenderFlatWaterRectangle_OneLayer(Int32 MinX, Int32 MaxX, Int32 Y1, Int32 Y2, CRenPar P1, CRenPar P2,
