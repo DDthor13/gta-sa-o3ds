@@ -289,6 +289,11 @@ void CPointLights::RenderFogEffect()
 
     for (int32 Light = 0; Light < NumLights; Light++)
     {
+#ifdef PLATFORM_3DS
+        // Stop evaluating remaining lights once the frame fog fill budget is exhausted.
+        if (fogFrameScreens >= PORT3DS_FOG_FRAME_MAX_SCREENS)
+            break;
+#endif
         if (aLights[Light].FogEffect == FOGEFF_ON || aLights[Light].FogEffect == FOGEFF_ALWAYS)
         {
             if (aLights[Light].FogEffect == FOGEFF_ON)
@@ -338,10 +343,18 @@ void CPointLights::RenderFogEffect()
                          LoopX <= (Int16)MaxX + POINTLIGHT_DIRECTIONAL_FOG_GRID;
                          LoopX += POINTLIGHT_DIRECTIONAL_FOG_GRID)
                     {
+#ifdef PLATFORM_3DS
+                        if (fogFrameScreens >= PORT3DS_FOG_FRAME_MAX_SCREENS)
+                            break;
+#endif
                         for (int32 LoopY = (Int16)MinY - (Int16)MinY % POINTLIGHT_DIRECTIONAL_FOG_GRID;
                              LoopY <= (Int16)MaxY + POINTLIGHT_DIRECTIONAL_FOG_GRID;
                              LoopY += POINTLIGHT_DIRECTIONAL_FOG_GRID)
                         {
+#ifdef PLATFORM_3DS
+                            if (fogFrameScreens >= PORT3DS_FOG_FRAME_MAX_SCREENS)
+                                break;
+#endif
                             Int16 RandomKey = ((LoopX >> 2) ^ (LoopY >> 2)) & 15;
                             if (RandomKey & 1)
                             {
@@ -437,9 +450,17 @@ void CPointLights::RenderFogEffect()
                         for (int32 LoopX = (Int16)MinX - (Int16)MinX % POINTLIGHT_FOG_GRID;
                              LoopX <= (Int16)MaxX + POINTLIGHT_FOG_GRID; LoopX += POINTLIGHT_FOG_GRID)
                         {
+#ifdef PLATFORM_3DS
+                            if (fogFrameScreens >= PORT3DS_FOG_FRAME_MAX_SCREENS)
+                                break;
+#endif
                             for (int32 LoopY = (Int16)MinY - (Int16)MinY % POINTLIGHT_FOG_GRID;
                                  LoopY <= (Int16)MaxY + POINTLIGHT_FOG_GRID; LoopY += POINTLIGHT_FOG_GRID)
                             {
+#ifdef PLATFORM_3DS
+                                if (fogFrameScreens >= PORT3DS_FOG_FRAME_MAX_SCREENS)
+                                    break;
+#endif
                                 Int16 RandomKey = ((LoopX / POINTLIGHT_FOG_GRID) ^ (LoopY / POINTLIGHT_FOG_GRID)) & 15;
                                 if (RandomKey & 1)
                                 {
