@@ -96,6 +96,9 @@
 #include "../Vehicles/WaterLevel.h"
 #include "../Weapons/ProjectileInfo.h"
 #include "../Core/ModelIds.h"
+#ifdef PLATFORM_3DS
+#include "plane_terrain_3ds.h"
+#endif
 // the original's file defines dplobby.h's 22 GUIDs at 858d08-858e68, after its plain .rdata (MAX_HORIZ_MOUSE_ACCEL to
 // PED_HORN_DISTANCE_SQR) and before its vtables, in its .rdata's run: the DirectX 9.0b SDK's dplobby.h read under
 // INITGUID gives exactly those, in that order. It reads dplay.h, whose 12 come out after them here, as the original's
@@ -7671,6 +7674,14 @@ float FindFlightHeight(CPlane *pPlane, float Orientation)
     return HighestHeight;
 }
 
+#ifdef PLATFORM_3DS
+// Forward heading height probe from pure search helper to game raycast.
+static float Port3dsPlaneQueryHeight(float orientation, void *ctx)
+{
+    return FindFlightHeight((CPlane *)ctx, orientation);
+}
+#endif
+
 // Unlike Android's: bWithinAngles in one expression, the take-off speed and bTakingOff set in each arm, the clamps of
 // the yaw and the turn with the constant first, the yaw and the turn negated before a `*=`, the roll multiplier a static
 // -1, and 20.0 a double
@@ -7681,6 +7692,34 @@ void CCarCtrl::FlyAIPlaneInCertainDirection(CPlane *pPlane)
     // once a second (each plane at its own moment, from its random seed): pick a heading that clears the terrain
     if (TimeThingNew < TimeThingOld)
     {
+#ifdef PLATFORM_3DS
+        float PlaneOrientation =
+            CGeneral::GetATanOfXY(pPlane->GetMatrix().GetForward().x, pPlane->GetMatrix().GetForward().y);
+        float DesiredOrientation = pPlane->m_FlightDirection;
+
+        switch (pPlane->AutoPilot.TempAction)
+        {
+        case CAutoPilot::TEMPACT_PLANE_FLY_STRAIGHT:
+            DesiredOrientation = PlaneOrientation;
+            break;
+        case CAutoPilot::TEMPACT_PLANE_SHARP_LEFT:
+            DesiredOrientation = PlaneOrientation - 2.0f;
+            break;
+        case CAutoPilot::TEMPACT_PLANE_SHARP_RIGHT:
+            DesiredOrientation = PlaneOrientation + 2.0f;
+            break;
+        }
+
+        float originZ = pPlane->GetPosition().z + TIMER_STEPS_PER_SECOND * pPlane->m_vecMoveSpeed.z;
+        float headingOffset = 0.0f;
+        float desiredHeight = 500.0f;
+        Port3dsSearchPlaneHeading(PlaneOrientation, DesiredOrientation, originZ, pPlane->m_MinHeightAboveTerrain,
+                                  pPlane->m_LowestFlightHeight, PLANE_TERRAIN_NUM_TRIES,
+                                  PORT_3DS_PLANE_TERRAIN_MAX_TRIES, Port3dsPlaneQueryHeight, pPlane, NULL,
+                                  &desiredHeight, NULL, &headingOffset);
+        pPlane->m_FlightDirectionAvoidingTerrain = pPlane->m_FlightDirection + headingOffset;
+        pPlane->m_DesiredHeight = desiredHeight;
+#else
         float PlaneOrientation, DesiredOrientation, FlightHeightFound;
 
         PlaneOrientation =
@@ -7753,6 +7792,7 @@ void CCarCtrl::FlyAIPlaneInCertainDirection(CPlane *pPlane)
                 }
             }
         }
+#endif
     }
 
     static float TAKEOFFSPEED_RCBARON = 7.0f;
