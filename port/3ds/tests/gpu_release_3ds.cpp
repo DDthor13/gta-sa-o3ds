@@ -144,12 +144,50 @@ void TestBurstGrowsQueue()
     CHECK(accountedBytes == 0);
 }
 
+void TestShouldReclaim()
+{
+    const size_t MIB = 1024 * 1024;
+    const size_t SPARE = 4 * MIB;
+    const size_t SOFT = 4 * MIB;
+    const size_t MAX_SIZE = (size_t)-1;
+
+    // Below or at soft threshold never forces a stall even with low headroom
+    CHECK(!PortGpuReleaseShouldReclaim(0, 0, SPARE, SOFT));
+    CHECK(!PortGpuReleaseShouldReclaim(SOFT - 1, 0, SPARE, SOFT));
+    CHECK(!PortGpuReleaseShouldReclaim(SOFT, 0, SPARE, SOFT));
+    CHECK(!PortGpuReleaseShouldReclaim(SOFT, SPARE, SPARE, SOFT));
+
+    // Between soft and double soft avoids stalling when ample linear headroom remains
+    CHECK(!PortGpuReleaseShouldReclaim(SOFT + 1, SPARE + SOFT + 1, SPARE, SOFT));
+    CHECK(!PortGpuReleaseShouldReclaim(SOFT * 2, SPARE + SOFT + 1, SPARE, SOFT));
+    CHECK(!PortGpuReleaseShouldReclaim(SOFT + 1, 20 * MIB, SPARE, SOFT));
+
+    // Between soft and double soft stalls once linear headroom hits threshold or underflows spare
+    CHECK(PortGpuReleaseShouldReclaim(SOFT + 1, SPARE + SOFT, SPARE, SOFT));
+    CHECK(PortGpuReleaseShouldReclaim(SOFT * 2, SPARE + SOFT, SPARE, SOFT));
+    CHECK(PortGpuReleaseShouldReclaim(SOFT + 1, SPARE, SPARE, SOFT));
+    CHECK(PortGpuReleaseShouldReclaim(SOFT + 1, SPARE - 1, SPARE, SOFT));
+    CHECK(PortGpuReleaseShouldReclaim(SOFT + 1, 0, SPARE, SOFT));
+
+    // Unsigned overflow safety when linearSpareBytes + softThresholdBytes would wrap size_t
+    CHECK(!PortGpuReleaseShouldReclaim(SOFT + 1, MAX_SIZE, MAX_SIZE - SOFT - 1, SOFT));
+    CHECK(PortGpuReleaseShouldReclaim(SOFT + 1, MAX_SIZE - 1, MAX_SIZE - SOFT, SOFT));
+
+    // Hard cap above double soft forces reclamation even with ample linear headroom
+    CHECK(PortGpuReleaseShouldReclaim(SOFT * 2 + 1, 32 * MIB, SPARE, SOFT));
+    CHECK(PortGpuReleaseShouldReclaim(SOFT * 2 + 1, MAX_SIZE, SPARE, SOFT));
+
+    // Huge soft threshold avoids wrapping softThresholdBytes * 2 into false hard cap
+    CHECK(!PortGpuReleaseShouldReclaim(MAX_SIZE - 1, MAX_SIZE, 0, MAX_SIZE - 2));
+}
+
 }  // namespace
 
 int main()
 {
     TestBoundTexturesDestroyedEveryFrame();
     TestBurstGrowsQueue();
+    TestShouldReclaim();
     if (failures)
         return 1;
     printf("gpu_release_3ds: ok\n");

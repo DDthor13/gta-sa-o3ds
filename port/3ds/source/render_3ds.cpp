@@ -121,8 +121,8 @@ const int VERTEX_LAYOUT_SKIN = -1;
 const RwUInt32 WHITE_TEXTURE_SIZE = 8;
 const size_t MAX_LOCKED_TEXTURE_BYTES = GTASA_3DS_LOCKED_TEXTURE_BUDGET;
 const size_t MAX_TEXTURE_SOURCE_BYTES = GTASA_3DS_TEXTURE_CONVERSION_BUDGET;
-// Deferred bytes held between frames before waiting
-const size_t MAX_DEFERRED_RELEASE_BYTES = 2 * 1024 * 1024;
+// Soft byte threshold held between frames before checking linear headroom
+const size_t MAX_DEFERRED_RELEASE_BYTES = 4 * 1024 * 1024;
 // Default frame cap in 60 Hz top-screen vertical blanks:
 // - two blanks per frame yield 30 FPS matching RsGlobal.maxFPS
 const u32 FRAME_VBLANKS = 2;
@@ -1887,7 +1887,9 @@ void ReclaimBetweenFrames()
 {
     PortGpuReleaseStats stats;
     PortGpuReleaseStatsGet(&stats);
-    if (frameActive || stats.pendingBytes <= MAX_DEFERRED_RELEASE_BYTES)
+    if (frameActive ||
+        !PortGpuReleaseShouldReclaim(stats.pendingBytes, linearSpaceFree(), GTASA_3DS_LINEAR_SPARE,
+                                     MAX_DEFERRED_RELEASE_BYTES))
         return;
     C3Di_RenderQueueWaitDone();
     PortGpuReleaseFrameBegin();

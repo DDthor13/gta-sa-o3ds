@@ -1408,15 +1408,9 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
                 RwStreamClose(pStream, &memInfo);
                 return false;
             }
-            if (ms_bLoadingBigModel)
-            {
-                rt = CTxdStore::StartLoadTxd(txd, pStream);
-                if (rt)
-                    ms_aInfoForModel[index].SetStatus(STRINFO_LOADING_LARGEFILE);
-            }
 #ifdef PLATFORM_3DS
             // Split texture dictionary loading across frames while holding a temporary eviction reference.
-            else if (gConvertDeadlineUs && gPartsIndex == -1)
+            if (gConvertDeadlineUs && gPartsIndex == -1)
             {
                 rt = CTxdStore::StartLoadTxdParts(txd, pStream);
                 if (rt)
@@ -1426,17 +1420,25 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
                     gPartsIndex = index;
                 }
             }
+            else if (ms_bLoadingBigModel)
+#else
+            if (ms_bLoadingBigModel)
 #endif
+            {
+                rt = CTxdStore::StartLoadTxd(txd, pStream);
+                if (rt)
+                    ms_aInfoForModel[index].SetStatus(STRINFO_LOADING_LARGEFILE);
+            }
             else
                 rt = CTxdStore::LoadTxd(txd, pStream);
 
             if (!rt)
             {
 #ifdef PLATFORM_3DS
-                if (ms_bLoadingBigModel)
-                    gConvertPath = CONVERT_PATH_LOAD_START;
-                else if (gConvertDeadlineUs && gPartsIndex == -1)
+                if (gConvertDeadlineUs && gPartsIndex == -1)
                     gConvertPath = CONVERT_PATH_LOAD_PARTS;
+                else if (ms_bLoadingBigModel)
+                    gConvertPath = CONVERT_PATH_LOAD_START;
                 else
                     gConvertPath = CONVERT_PATH_LOAD;
 #endif
@@ -1750,7 +1752,12 @@ bool CStreaming::ProcessLoadingChannel(int32 ch)
             }
         }
 
+#ifdef PLATFORM_3DS
+        // Keep big-model lock active while channel zero holds or converts the combined buffer.
+        if (ms_bLoadingBigModel && gPartsIndex == -1 && ms_channel[ch].status == STATUS_IDLE)
+#else
         if (ms_bLoadingBigModel && ms_channel[ch].status != STATUS_LOADING_LARGEFILE)
+#endif
         {
             ms_bLoadingBigModel = false;
             for (i = 0; i < NUM_STREAMING_CHANNEL_MODELS; i++)
@@ -2211,9 +2218,14 @@ void CStreaming::LoadRequestedModelsBounded(int32 &currentChannel)
     }
 
     int32 ch = currentChannel;
+    if (ms_bLoadingBigModel)
+    {
+        // Channel zero holds the combined two-channel buffer during a big-model load.
+        ch = 0;
+    }
     // Convert the older channel read first so parent dictionaries finish before dependent models.
-    if (PortStreamReadOrder() && ms_channel[ch].status == STATUS_LOADING &&
-        ms_channel[1 - ch].status == STATUS_LOADING && (int32)(gReadSerialOf[1 - ch] - gReadSerialOf[ch]) < 0)
+    else if (PortStreamReadOrder() && ms_channel[ch].status == STATUS_LOADING &&
+             ms_channel[1 - ch].status == STATUS_LOADING && (int32)(gReadSerialOf[1 - ch] - gReadSerialOf[ch]) < 0)
         ch = 1 - ch;
     gFirstConverted = ms_channel[ch].status != STATUS_IDLE ? ch : 1 - ch;
     int32 resume = -1;
@@ -2250,8 +2262,8 @@ void CStreaming::LoadRequestedModels()
     static int32 currentChannel;
 
 #ifdef PLATFORM_3DS
-    // Use time-budgeted streaming unless loading a big model or legacy mode is active.
-    if (!ms_bLoadingBigModel && !PortStreamLegacy())
+    // Use time-budgeted streaming on 3DS unless legacy mode is active.
+    if (!PortStreamLegacy())
     {
         LoadRequestedModelsBounded(currentChannel);
         return;

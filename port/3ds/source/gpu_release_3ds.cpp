@@ -62,3 +62,15 @@ void PortGpuReleaseStatsGet(PortGpuReleaseStats *out)
     if (out)
         *out = stats;
 }
+
+bool PortGpuReleaseShouldReclaim(size_t pendingBytes, size_t linearFreeBytes, size_t linearSpareBytes,
+                                 size_t softThresholdBytes)
+{
+    if (pendingBytes <= softThresholdBytes)
+        return false;
+    // Enforce a hard ceiling twice the soft threshold
+    if (softThresholdBytes <= ((size_t)-1) / 2 && pendingBytes > softThresholdBytes * 2)
+        return true;
+    // Wait between frames only when free linear headroom gets tight
+    return linearFreeBytes <= linearSpareBytes || linearFreeBytes - linearSpareBytes <= softThresholdBytes;
+}

@@ -22,5 +22,8 @@ bool PortGpuReleaseDefer(PortGpuReleaseFunction release, void *storage, size_t b
 // Call once no submitted frame can read the queue
 void PortGpuReleaseFrameBegin();
 void PortGpuReleaseStatsGet(PortGpuReleaseStats *stats);
+// True when deferred frees should flush synchronously between frames
+bool PortGpuReleaseShouldReclaim(size_t pendingBytes, size_t linearFreeBytes, size_t linearSpareBytes,
+                                 size_t softThresholdBytes);
 
 #endif
