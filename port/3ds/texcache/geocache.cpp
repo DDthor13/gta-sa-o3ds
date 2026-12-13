@@ -11,10 +11,6 @@ const char MAGIC[8] = {'S', 'A', '3', 'D', 'S', 'G', 'E', 'O'};
 const char ENTRY_MAGIC[4] = {'G', 'E', 'O', '1'};
 const uint32_t IMG_HEADER_BYTES = 8;
 const uint32_t IMG_ENTRY_BYTES = 32;
-// Bounds against corrupt tables
-const uint32_t MAX_SECTIONS = 256;
-const uint32_t MAX_GROUPS = 4096;
-const uint32_t MAX_VERTICES = 65536;
 // Slots written per chunk at creation
 const uint32_t SLOT_CHUNK = 64;
 
@@ -280,9 +276,7 @@ int Create(FILE *file, const Archive *archives, uint32_t count, uint16_t generat
     cache->appendSector = header.dataSector;
 
     uint8_t record[TexCache::HEADER_BYTES];
-    WriteFileHeader(header, record);
-    bool ok = WriteZeros(file, 0, (uint64_t)header.dataSector * TexCache::SECTOR_BYTES) &&
-              WriteAt(file, 0, record, sizeof(record));
+    bool ok = WriteZeros(file, 0, (uint64_t)header.dataSector * TexCache::SECTOR_BYTES);
     for (uint32_t i = 0; ok && i < count; i++) {
         TexCache::WriteSection(sections[i], record);
         ok = WriteAt(file, (uint64_t)TexCache::SECTOR_BYTES + (uint64_t)i * TexCache::SECTION_BYTES, record,
@@ -308,7 +302,9 @@ int Create(FILE *file, const Archive *archives, uint32_t count, uint16_t generat
             ok = WriteAt(file, SlotOffset(*cache, (int)i, first), chunk, n * TexCache::SLOT_BYTES);
         }
     }
-    ok = ok && fflush(file) == 0;
+    // Commit header last so any crash before table completion fails Open.
+    WriteFileHeader(header, record);
+    ok = ok && fflush(file) == 0 && WriteAt(file, 0, record, sizeof(record)) && fflush(file) == 0;
     if (!ok) {
         Release(cache);
         return REASON_IO;
@@ -359,6 +355,66 @@ int Open(FILE *file, Cache *cache)
     return REASON_OK;
 }
 
+bool MatchesArchives(const Cache &cache, const Archive *archives, uint32_t count)
+{
+    if (cache.sectionCount != count)
+        return false;
+    if (count > 0 && !archives)
+        return false;
+    for (uint32_t i = 0; i < count; i++) {
+        const TexCache::PackSection &sec = cache.sections[i];
+        char expected[64];
+        CopyName(expected, sizeof(expected), archives[i].path ? archives[i].path : "");
+        if (sec.kind != TexCache::SECTION_IMG || strncmp(sec.path, expected, sizeof(sec.path)) != 0)
+            return false;
+        uint32_t entries = 0;
+        if (TexCache::ReadImgCount(archives[i].directory, archives[i].directoryBytes, &entries) != TexCache::OK ||
+            TexCache::ImgDirectoryBytes(entries) > archives[i].directoryBytes)
+            entries = 0;
+        if (sec.sourceEntries != entries || sec.slotCount != entries ||
+            sec.sourceBytes != archives[i].directoryBytes ||
+            sec.sourceDirectoryHash != DirectoryHash(archives[i].directory, archives[i].directoryBytes))
+            return false;
+    }
+    return true;
+}
+
+int OpenOrCreate(const char *path, const Archive *archives, uint32_t count, uint16_t generator, Cache *cache,
+                 FILE **outFile, bool *rebuilt)
+{
+    if (outFile)
+        *outFile = NULL;
+    if (rebuilt)
+        *rebuilt = false;
+    Release(cache);
+    if (!path || !outFile || (count > 0 && !archives))
+        return REASON_MISSING;
+    FILE *file = fopen(path, "r+b");
+    if (file) {
+        int status = Open(file, cache);
+        if (status == REASON_OK && MatchesArchives(*cache, archives, count)) {
+            *outFile = file;
+            return REASON_OK;
+        }
+        Release(cache);
+        fclose(file);
+    }
+    file = fopen(path, "w+b");
+    if (!file)
+        return REASON_IO;
+    int status = Create(file, archives, count, generator, cache);
+    if (status != REASON_OK) {
+        Release(cache);
+        fclose(file);
+        remove(path);
+        return status;
+    }
+    *outFile = file;
+    if (rebuilt)
+        *rebuilt = true;
+    return REASON_OK;
+}
+
 int FindSection(const Cache &cache, const char *path)
 {
     for (uint32_t i = 0; i < cache.sectionCount; i++)
@@ -377,6 +433,35 @@ int ReadSlot(FILE *file, const Cache &cache, int section, uint32_t index, TexCac
     if (status != REASON_OK)
         return status;
     return TexCache::ReadSlot(data, slot) == TexCache::OK ? REASON_OK : REASON_SLOT_CHECKSUM;
+}
+
+int ReadSlots(FILE *file, const Cache &cache, int section, uint32_t first, uint32_t count, TexCache::PackSlot *slots,
+              int *statuses)
+{
+    if (!file || (!slots && count > 0) || (!statuses && count > 0))
+        return REASON_IO;
+    if (section < 0 || (uint32_t)section >= cache.sectionCount)
+        return REASON_NO_SECTION;
+    uint32_t slotCount = cache.sections[section].slotCount;
+    if (first > slotCount || count > slotCount - first)
+        return REASON_NO_SLOT;
+    uint8_t chunk[SLOT_CHUNK * TexCache::SLOT_BYTES];
+    uint32_t offset = 0;
+    while (offset < count) {
+        uint32_t n = count - offset < SLOT_CHUNK ? count - offset : SLOT_CHUNK;
+        int status = ReadAt(file, SlotOffset(cache, section, first + offset), chunk, n * TexCache::SLOT_BYTES);
+        if (status != REASON_OK)
+            return status;
+        for (uint32_t k = 0; k < n; k++) {
+            TexCache::PackSlot *out = &slots[offset + k];
+            memset(out, 0, sizeof(*out));
+            statuses[offset + k] =
+                TexCache::ReadSlot(chunk + k * TexCache::SLOT_BYTES, out) == TexCache::OK ? REASON_OK
+                                                                                           : REASON_SLOT_CHECKSUM;
+        }
+        offset += n;
+    }
+    return REASON_OK;
 }
 
 int CheckSlot(const TexCache::PackSlot &slot, const char *name, uint32_t sector, uint32_t sectors)
@@ -424,7 +509,7 @@ int AppendEntry(FILE *file, Cache *cache, int section, uint32_t index, const cha
         return REASON_ENTRY_FORMAT;
     uint64_t start = cache->appendSector;
     uint32_t used = (uint32_t)SectorsFor(bytes);
-    if (start + used > 0xffffffffu / TexCache::SECTOR_BYTES)
+    if (start + used > 0x7fffffffu / TexCache::SECTOR_BYTES)
         return REASON_RANGE;
     uint64_t offset = start * TexCache::SECTOR_BYTES;
     bool ok = WriteAt(file, offset, entry, bytes) &&
@@ -609,6 +694,261 @@ void ReadGroup(const EntryView &view, uint32_t index, Group *group)
     group->materialFlags = TexCache::Read32(in + 28);
     memcpy(group->texture, in + 32, 31);
     memcpy(group->mask, in + 64, 31);
+}
+
+bool WriteEffect(const EffectRecord &record, uint8_t *out)
+{
+    if (!out)
+        return false;
+    memset(out, 0, EFFECT_RECORD_BYTES);
+    for (int i = 0; i < 3; i++)
+        WriteFloat(out + i * 4, record.pos[i]);
+    out[12] = record.type;
+    switch (record.type) {
+    case EFFECT_LIGHT:
+        memcpy(out + 16, record.attr.light.color, 4);
+        WriteFloat(out + 20, record.attr.light.lodDistance);
+        WriteFloat(out + 24, record.attr.light.size);
+        WriteFloat(out + 28, record.attr.light.coronaSize);
+        WriteFloat(out + 32, record.attr.light.shadowSize);
+        TexCache::Write16(out + 36, record.attr.light.flags);
+        out[38] = record.attr.light.flashiness;
+        out[39] = record.attr.light.reflectionType;
+        out[40] = record.attr.light.lensFlareType;
+        out[41] = record.attr.light.shadowAlpha;
+        out[42] = record.attr.light.shadowDepth;
+        memcpy(out + 43, &record.attr.light.lightDirX, 1);
+        memcpy(out + 44, &record.attr.light.lightDirY, 1);
+        memcpy(out + 45, &record.attr.light.lightDirZ, 1);
+        CopyName((char *)out + 48, 32, record.attr.light.coronaTex);
+        CopyName((char *)out + 80, 32, record.attr.light.shadowTex);
+        return true;
+    case EFFECT_PARTICLE:
+        CopyName((char *)out + 16, 24, record.attr.particle.name);
+        return true;
+    case EFFECT_PEDQUEUE:
+        for (int i = 0; i < 3; i++) {
+            WriteFloat(out + 16 + i * 4, record.attr.pedQueue.queueDir[i]);
+            WriteFloat(out + 28 + i * 4, record.attr.pedQueue.useDir[i]);
+            WriteFloat(out + 40 + i * 4, record.attr.pedQueue.forwardDir[i]);
+        }
+        out[52] = record.attr.pedQueue.queueType;
+        out[53] = record.attr.pedQueue.interest;
+        out[54] = record.attr.pedQueue.lookAt;
+        out[55] = record.attr.pedQueue.flags;
+        memcpy(out + 56, record.attr.pedQueue.scriptName, 8);
+        return true;
+    case EFFECT_SUNGLARE:
+        return true;
+    case EFFECT_INTERIOR:
+        out[16] = record.attr.interior.interiorType;
+        memcpy(out + 17, &record.attr.interior.group, 1);
+        out[18] = record.attr.interior.width;
+        out[19] = record.attr.interior.depth;
+        out[20] = record.attr.interior.height;
+        memcpy(out + 21, &record.attr.interior.door, 1);
+        memcpy(out + 22, &record.attr.interior.lDoorStart, 1);
+        memcpy(out + 23, &record.attr.interior.lDoorEnd, 1);
+        memcpy(out + 24, &record.attr.interior.rDoorStart, 1);
+        memcpy(out + 25, &record.attr.interior.rDoorEnd, 1);
+        memcpy(out + 26, &record.attr.interior.tDoorStart, 1);
+        memcpy(out + 27, &record.attr.interior.tDoorEnd, 1);
+        memcpy(out + 28, &record.attr.interior.lWindowStart, 1);
+        memcpy(out + 29, &record.attr.interior.lWindowEnd, 1);
+        memcpy(out + 30, &record.attr.interior.rWindowStart, 1);
+        memcpy(out + 31, &record.attr.interior.rWindowEnd, 1);
+        memcpy(out + 32, &record.attr.interior.tWindowStart, 1);
+        memcpy(out + 33, &record.attr.interior.tWindowEnd, 1);
+        memcpy(out + 34, record.attr.interior.noGoLeft, 3);
+        memcpy(out + 37, record.attr.interior.noGoBottom, 3);
+        memcpy(out + 40, record.attr.interior.noGoWidth, 3);
+        memcpy(out + 43, record.attr.interior.noGoDepth, 3);
+        out[46] = record.attr.interior.seed;
+        out[47] = record.attr.interior.status;
+        WriteFloat(out + 48, record.attr.interior.rot);
+        return true;
+    case EFFECT_ENTRYEXIT:
+        WriteFloat(out + 16, record.attr.entryExit.prot);
+        WriteFloat(out + 20, record.attr.entryExit.wx);
+        WriteFloat(out + 24, record.attr.entryExit.wy);
+        WriteFloat(out + 28, record.attr.entryExit.spawnx);
+        WriteFloat(out + 32, record.attr.entryExit.spawny);
+        WriteFloat(out + 36, record.attr.entryExit.spawnz);
+        WriteFloat(out + 40, record.attr.entryExit.spawnrot);
+        {
+            uint16_t rawArea = 0;
+            memcpy(&rawArea, &record.attr.entryExit.areacode, 2);
+            TexCache::Write16(out + 44, rawArea);
+        }
+        out[46] = record.attr.entryExit.flags;
+        out[47] = record.attr.entryExit.extracol;
+        memcpy(out + 48, record.attr.entryExit.title, 8);
+        out[56] = record.attr.entryExit.openTime;
+        out[57] = record.attr.entryExit.shutTime;
+        out[58] = record.attr.entryExit.extraFlags;
+        return true;
+    case EFFECT_ROADSIGN:
+        WriteFloat(out + 16, record.attr.roadsign.width);
+        WriteFloat(out + 20, record.attr.roadsign.height);
+        WriteFloat(out + 24, record.attr.roadsign.rotX);
+        WriteFloat(out + 28, record.attr.roadsign.rotY);
+        WriteFloat(out + 32, record.attr.roadsign.rotZ);
+        TexCache::Write16(out + 36, record.attr.roadsign.flags);
+        out[38] = record.attr.roadsign.hasText ? 1 : 0;
+        if (record.attr.roadsign.hasText)
+            memcpy(out + 40, record.attr.roadsign.text, 64);
+        return true;
+    case EFFECT_TRIGGERPOINT: {
+        uint32_t rawIndex = 0;
+        memcpy(&rawIndex, &record.attr.triggerPoint.index, 4);
+        TexCache::Write32(out + 16, rawIndex);
+        return true;
+    }
+    case EFFECT_COVERPOINT:
+        WriteFloat(out + 16, record.attr.coverPoint.dirX);
+        WriteFloat(out + 20, record.attr.coverPoint.dirY);
+        memcpy(out + 24, &record.attr.coverPoint.usage, 1);
+        return true;
+    case EFFECT_ESCALATOR:
+        for (int i = 0; i < 3; i++) {
+            WriteFloat(out + 16 + i * 4, record.attr.escalator.coors1[i]);
+            WriteFloat(out + 28 + i * 4, record.attr.escalator.coors2[i]);
+            WriteFloat(out + 40 + i * 4, record.attr.escalator.coors3[i]);
+        }
+        out[52] = record.attr.escalator.goingUp ? 1 : 0;
+        return true;
+    default:
+        return false;
+    }
+}
+
+int ReadEffect(const EntryView &view, uint32_t index, EffectRecord *out)
+{
+    if (!out)
+        return REASON_ENTRY_FORMAT;
+    memset(out, 0, sizeof(*out));
+    if (index >= view.effectCount)
+        return REASON_RANGE;
+    if ((uint64_t)view.effectCount * EFFECT_RECORD_BYTES != view.effectBytes || !view.effects)
+        return REASON_ENTRY_FORMAT;
+    const uint8_t *in = view.effects + (size_t)index * EFFECT_RECORD_BYTES;
+    for (int i = 0; i < 3; i++)
+        out->pos[i] = ReadFloat(in + i * 4);
+    out->type = in[12];
+    switch (out->type) {
+    case EFFECT_LIGHT:
+        memcpy(out->attr.light.color, in + 16, 4);
+        out->attr.light.lodDistance = ReadFloat(in + 20);
+        out->attr.light.size = ReadFloat(in + 24);
+        out->attr.light.coronaSize = ReadFloat(in + 28);
+        out->attr.light.shadowSize = ReadFloat(in + 32);
+        out->attr.light.flags = TexCache::Read16(in + 36);
+        out->attr.light.flashiness = in[38];
+        out->attr.light.reflectionType = in[39];
+        out->attr.light.lensFlareType = in[40];
+        out->attr.light.shadowAlpha = in[41];
+        out->attr.light.shadowDepth = in[42];
+        memcpy(&out->attr.light.lightDirX, in + 43, 1);
+        memcpy(&out->attr.light.lightDirY, in + 44, 1);
+        memcpy(&out->attr.light.lightDirZ, in + 45, 1);
+        memcpy(out->attr.light.coronaTex, in + 48, 31);
+        memcpy(out->attr.light.shadowTex, in + 80, 31);
+        return REASON_OK;
+    case EFFECT_PARTICLE:
+        memcpy(out->attr.particle.name, in + 16, 23);
+        return REASON_OK;
+    case EFFECT_PEDQUEUE:
+        for (int i = 0; i < 3; i++) {
+            out->attr.pedQueue.queueDir[i] = ReadFloat(in + 16 + i * 4);
+            out->attr.pedQueue.useDir[i] = ReadFloat(in + 28 + i * 4);
+            out->attr.pedQueue.forwardDir[i] = ReadFloat(in + 40 + i * 4);
+        }
+        out->attr.pedQueue.queueType = in[52];
+        out->attr.pedQueue.interest = in[53];
+        out->attr.pedQueue.lookAt = in[54];
+        out->attr.pedQueue.flags = in[55];
+        memcpy(out->attr.pedQueue.scriptName, in + 56, 8);
+        return REASON_OK;
+    case EFFECT_SUNGLARE:
+        return REASON_OK;
+    case EFFECT_INTERIOR:
+        out->attr.interior.interiorType = in[16];
+        memcpy(&out->attr.interior.group, in + 17, 1);
+        out->attr.interior.width = in[18];
+        out->attr.interior.depth = in[19];
+        out->attr.interior.height = in[20];
+        memcpy(&out->attr.interior.door, in + 21, 1);
+        memcpy(&out->attr.interior.lDoorStart, in + 22, 1);
+        memcpy(&out->attr.interior.lDoorEnd, in + 23, 1);
+        memcpy(&out->attr.interior.rDoorStart, in + 24, 1);
+        memcpy(&out->attr.interior.rDoorEnd, in + 25, 1);
+        memcpy(&out->attr.interior.tDoorStart, in + 26, 1);
+        memcpy(&out->attr.interior.tDoorEnd, in + 27, 1);
+        memcpy(&out->attr.interior.lWindowStart, in + 28, 1);
+        memcpy(&out->attr.interior.lWindowEnd, in + 29, 1);
+        memcpy(&out->attr.interior.rWindowStart, in + 30, 1);
+        memcpy(&out->attr.interior.rWindowEnd, in + 31, 1);
+        memcpy(&out->attr.interior.tWindowStart, in + 32, 1);
+        memcpy(&out->attr.interior.tWindowEnd, in + 33, 1);
+        memcpy(out->attr.interior.noGoLeft, in + 34, 3);
+        memcpy(out->attr.interior.noGoBottom, in + 37, 3);
+        memcpy(out->attr.interior.noGoWidth, in + 40, 3);
+        memcpy(out->attr.interior.noGoDepth, in + 43, 3);
+        out->attr.interior.seed = in[46];
+        out->attr.interior.status = in[47];
+        out->attr.interior.rot = ReadFloat(in + 48);
+        return REASON_OK;
+    case EFFECT_ENTRYEXIT:
+        out->attr.entryExit.prot = ReadFloat(in + 16);
+        out->attr.entryExit.wx = ReadFloat(in + 20);
+        out->attr.entryExit.wy = ReadFloat(in + 24);
+        out->attr.entryExit.spawnx = ReadFloat(in + 28);
+        out->attr.entryExit.spawny = ReadFloat(in + 32);
+        out->attr.entryExit.spawnz = ReadFloat(in + 36);
+        out->attr.entryExit.spawnrot = ReadFloat(in + 40);
+        {
+            uint16_t rawArea = TexCache::Read16(in + 44);
+            memcpy(&out->attr.entryExit.areacode, &rawArea, 2);
+        }
+        out->attr.entryExit.flags = in[46];
+        out->attr.entryExit.extracol = in[47];
+        memcpy(out->attr.entryExit.title, in + 48, 8);
+        out->attr.entryExit.openTime = in[56];
+        out->attr.entryExit.shutTime = in[57];
+        out->attr.entryExit.extraFlags = in[58];
+        return REASON_OK;
+    case EFFECT_ROADSIGN:
+        out->attr.roadsign.width = ReadFloat(in + 16);
+        out->attr.roadsign.height = ReadFloat(in + 20);
+        out->attr.roadsign.rotX = ReadFloat(in + 24);
+        out->attr.roadsign.rotY = ReadFloat(in + 28);
+        out->attr.roadsign.rotZ = ReadFloat(in + 32);
+        out->attr.roadsign.flags = TexCache::Read16(in + 36);
+        out->attr.roadsign.hasText = in[38] ? 1 : 0;
+        if (out->attr.roadsign.hasText)
+            memcpy(out->attr.roadsign.text, in + 40, 64);
+        return REASON_OK;
+    case EFFECT_TRIGGERPOINT: {
+        uint32_t rawIndex = TexCache::Read32(in + 16);
+        memcpy(&out->attr.triggerPoint.index, &rawIndex, 4);
+        return REASON_OK;
+    }
+    case EFFECT_COVERPOINT:
+        out->attr.coverPoint.dirX = ReadFloat(in + 16);
+        out->attr.coverPoint.dirY = ReadFloat(in + 20);
+        memcpy(&out->attr.coverPoint.usage, in + 24, 1);
+        return REASON_OK;
+    case EFFECT_ESCALATOR:
+        for (int i = 0; i < 3; i++) {
+            out->attr.escalator.coors1[i] = ReadFloat(in + 16 + i * 4);
+            out->attr.escalator.coors2[i] = ReadFloat(in + 28 + i * 4);
+            out->attr.escalator.coors3[i] = ReadFloat(in + 40 + i * 4);
+        }
+        out->attr.escalator.goingUp = in[52] ? 1 : 0;
+        return REASON_OK;
+    default:
+        return REASON_ENTRY_FORMAT;
+    }
 }
 
 }  // namespace GeoCache

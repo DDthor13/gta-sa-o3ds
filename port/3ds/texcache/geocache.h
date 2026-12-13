@@ -25,6 +25,9 @@ const uint32_t ENTRY_HEADER_BYTES = 144;
 const uint32_t GROUP_BYTES = 96;
 // Block start within an entry
 const uint32_t BLOCK_ALIGNMENT = 128;
+const uint32_t MAX_SECTIONS = 256;
+const uint32_t MAX_GROUPS = 4096;
+const uint32_t MAX_VERTICES = 65536;
 // Unpacked world.v.pica vertex and packed map layouts
 const uint32_t VERTEX_STRIDE = 32;
 const uint32_t VERTEX_STRIDE_PACKED = 20;
@@ -85,6 +88,11 @@ void Release(Cache *cache);
 int Create(FILE *file, const Archive *archives, uint32_t count, uint16_t generator, Cache *cache);
 // Header and sections; a reason when unusable
 int Open(FILE *file, Cache *cache);
+// True when cache sections match all live IMG archives in order
+bool MatchesArchives(const Cache &cache, const Archive *archives, uint32_t count);
+// Open a matching cache file or rebuild a fresh one when invalid or stale
+int OpenOrCreate(const char *path, const Archive *archives, uint32_t count, uint16_t generator, Cache *cache,
+                 FILE **outFile, bool *rebuilt);
 
 // Section of an archive, or -1
 int FindSection(const Cache &cache, const char *path);
@@ -93,6 +101,9 @@ uint64_t DirectoryHash(const uint8_t *directory, uint32_t directoryBytes);
 
 // Slot of an archive entry, by directory index
 int ReadSlot(FILE *file, const Cache &cache, int section, uint32_t index, TexCache::PackSlot *slot);
+// Batch of consecutive slots in a section
+int ReadSlots(FILE *file, const Cache &cache, int section, uint32_t first, uint32_t count, TexCache::PackSlot *slots,
+              int *statuses);
 // Slot against the live entry: OK or the reason
 int CheckSlot(const TexCache::PackSlot &slot, const char *name, uint32_t sector, uint32_t sectors);
 // Entry bytes, checksum verified
@@ -166,6 +177,148 @@ int BuildEntry(const EntryInfo &info, const Group *groups, uint32_t groupCount, 
                TexCache::Buffer *entry);
 int ParseEntry(const uint8_t *data, uint32_t bytes, EntryView *view);
 void ReadGroup(const EntryView &view, uint32_t index, Group *group);
+
+// Pointer-free fixed-size record stored in an entry's effects block
+const uint32_t EFFECT_RECORD_BYTES = 128;
+
+enum EffectType {
+    EFFECT_LIGHT = 0,
+    EFFECT_PARTICLE = 1,
+    EFFECT_PEDQUEUE = 3,
+    EFFECT_SUNGLARE = 4,
+    EFFECT_INTERIOR = 5,
+    EFFECT_ENTRYEXIT = 6,
+    EFFECT_ROADSIGN = 7,
+    EFFECT_TRIGGERPOINT = 8,
+    EFFECT_COVERPOINT = 9,
+    EFFECT_ESCALATOR = 10,
+};
+
+struct EffectLight {
+    uint8_t color[4];
+    float lodDistance;
+    float size;
+    float coronaSize;
+    float shadowSize;
+    uint16_t flags;
+    uint8_t flashiness;
+    uint8_t reflectionType;
+    uint8_t lensFlareType;
+    uint8_t shadowAlpha;
+    uint8_t shadowDepth;
+    int8_t lightDirX;
+    int8_t lightDirY;
+    int8_t lightDirZ;
+    char coronaTex[32];
+    char shadowTex[32];
+};
+
+struct EffectParticle {
+    char name[24];
+};
+
+struct EffectPedQueue {
+    float queueDir[3];
+    float useDir[3];
+    float forwardDir[3];
+    uint8_t queueType;
+    uint8_t interest;
+    uint8_t lookAt;
+    uint8_t flags;
+    char scriptName[8];
+};
+
+struct EffectInterior {
+    uint8_t interiorType;
+    int8_t group;
+    uint8_t width;
+    uint8_t depth;
+    uint8_t height;
+    int8_t door;
+    int8_t lDoorStart;
+    int8_t lDoorEnd;
+    int8_t rDoorStart;
+    int8_t rDoorEnd;
+    int8_t tDoorStart;
+    int8_t tDoorEnd;
+    int8_t lWindowStart;
+    int8_t lWindowEnd;
+    int8_t rWindowStart;
+    int8_t rWindowEnd;
+    int8_t tWindowStart;
+    int8_t tWindowEnd;
+    int8_t noGoLeft[3];
+    int8_t noGoBottom[3];
+    int8_t noGoWidth[3];
+    int8_t noGoDepth[3];
+    uint8_t seed;
+    uint8_t status;
+    float rot;
+};
+
+struct EffectEntryExit {
+    float prot;
+    float wx;
+    float wy;
+    float spawnx;
+    float spawny;
+    float spawnz;
+    float spawnrot;
+    int16_t areacode;
+    uint8_t flags;
+    uint8_t extracol;
+    char title[8];
+    uint8_t openTime;
+    uint8_t shutTime;
+    uint8_t extraFlags;
+};
+
+struct EffectRoadsign {
+    float width;
+    float height;
+    float rotX;
+    float rotY;
+    float rotZ;
+    uint16_t flags;
+    uint8_t hasText;
+    char text[64];
+};
+
+struct EffectTriggerPoint {
+    int32_t index;
+};
+
+struct EffectCoverPoint {
+    float dirX;
+    float dirY;
+    int8_t usage;
+};
+
+struct EffectEscalator {
+    float coors1[3];
+    float coors2[3];
+    float coors3[3];
+    uint8_t goingUp;
+};
+
+struct EffectRecord {
+    float pos[3];
+    uint8_t type;
+    union {
+        EffectLight light;
+        EffectParticle particle;
+        EffectPedQueue pedQueue;
+        EffectInterior interior;
+        EffectEntryExit entryExit;
+        EffectRoadsign roadsign;
+        EffectTriggerPoint triggerPoint;
+        EffectCoverPoint coverPoint;
+        EffectEscalator escalator;
+    } attr;
+};
+
+bool WriteEffect(const EffectRecord &record, uint8_t *out);
+int ReadEffect(const EntryView &view, uint32_t index, EffectRecord *out);
 
 }  // namespace GeoCache
 

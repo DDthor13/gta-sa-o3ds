@@ -294,6 +294,7 @@ add_library(gtasa_platform OBJECT
   source/repeatable_3ds.cpp
   source/colcache_3ds.cpp
   source/playercache_3ds.cpp
+  source/geocache_3ds.cpp
   source/etc1_bench_3ds.cpp
   source/startup_3ds.cpp
   source/fs_objects_3ds.cpp

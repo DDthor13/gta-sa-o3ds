@@ -130,6 +130,7 @@ void EmptyStreamingFunction3() // real name unknown: an empty function nothing c
 #include "../IOP/cdstream/CdStream.h"
 #include "../RwStuff/ClumpLoad.h"
 #ifdef PLATFORM_3DS
+#include "geocache_3ds.h"
 #include "stream_counters_3ds.h"
 #include "repeatable_3ds.h"
 #include "texrefill_3ds.h"
@@ -345,6 +346,7 @@ int32 CStreaming::AddImageToList(const char *pImageName, bool bRegisterFiles)
 void CStreaming::Shutdown()
 {
 #ifdef PLATFORM_3DS
+    PortGeoCacheShutdown();
     PortTexCacheShutdown();
     if (ms_pStreamingBuffer[0])
         PortMemoryStreamingBufferFree(2 * ms_streamingBufferSize * CDSTREAM_SECTOR_SIZE);
@@ -1356,6 +1358,10 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
                 RwStream *pStream =
                     _rwStreamInitialize(&gStreamingStream, FALSE, rwSTREAMMEMORY, rwSTREAMREAD, &memInfo);
                 rt = CFileLoader::LoadAtomicFile(pStream, index);
+#ifdef PLATFORM_3DS
+                if (pUVDict)
+                    PortGeoCacheExcludeModel((int)index);
+#endif
                 if (pUVDict)
                     RtDictDestroy(pUVDict);
             }

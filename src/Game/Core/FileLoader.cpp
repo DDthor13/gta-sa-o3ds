@@ -30,6 +30,9 @@
 
 #include "../win/osw.h"
 #include "../RwStuff/NodeNamePlugin.h"
+#ifdef PLATFORM_3DS
+#include "geocache_3ds.h"
+#endif
 
 // The numbers left bare in this file (#4452) are Android's literals too: the "_dam" and "_L0" name suffixes' lengths,
 // the collision files' sizes (explained where they're used: the 28 bytes before a CColModelFile, the static_asserts'
@@ -190,6 +193,10 @@ bool CFileLoader::LoadAtomicFile(RwStream *pStream, uint32 index)
 
         if (pClump)
         {
+#ifdef PLATFORM_3DS
+            if (index < NUM_MODEL_INFOS && RpClumpGetNumAtomics(pClump) != 1)
+                PortGeoCacheExcludeModel((int)index);
+#endif
             gpRelatedModelInfoIndex = index;
             RpClumpForAllAtomics(pClump, SetRelatedModelInfoCB, pClump);
             RpClumpDestroy(pClump);

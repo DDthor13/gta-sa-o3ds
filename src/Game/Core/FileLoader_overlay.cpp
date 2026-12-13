@@ -79,8 +79,10 @@ typedef struct
 #include "Main.h"
 #ifdef PLATFORM_3DS
 #include "texcache_3ds.h"
+#include "geocache_3ds.h"
 #include "startup_3ds.h"
 #include "lookup_3ds.h"
+#include <stdlib.h>
 #endif
 
 void MatchAllModelStrings();
@@ -2356,6 +2358,7 @@ void CStreaming::LoadCdDirectory()
     }
 #ifdef PLATFORM_3DS
     PortTexCacheDirectoriesLoaded();
+    PortGeoCacheDirectoriesLoaded();
 #endif
 
     ms_lastImageRead = 0;
@@ -2385,10 +2388,35 @@ void CStreaming::LoadCdDirectory(const char *pDirName, int32 imgIndex)
 
         CFileMgr::Read(fid, tag, 4);  // the image's version tag, "VER2"
         CFileMgr::Read(fid, (char *)&numEntries, sizeof(numEntries));
+#ifdef PLATFORM_3DS
+        int32 geoTotalEntries = numEntries;
+        int32 geoDirEntryIndex = 0;
+        uint8 *geoDirBytes = NULL;
+        uint32 geoDirSize = 0;
+        if (memcmp(tag, "VER2", 4) == 0 && geoTotalEntries >= 0 && (uint32)geoTotalEntries <= (1u << 20))
+        {
+            geoDirSize = 8u + (uint32)geoTotalEntries * sizeof(info);
+            geoDirBytes = (uint8 *)malloc(geoDirSize);
+            if (geoDirBytes)
+            {
+                memcpy(geoDirBytes, tag, 4);
+                memcpy(geoDirBytes + 4, &numEntries, 4);
+            }
+        }
+#endif
 
         while (numEntries--)
         {
             CFileMgr::Read(fid, (char *)&info, sizeof(info));
+#ifdef PLATFORM_3DS
+            uint32 geoCurEntry = (uint32)geoDirEntryIndex++;
+            if (geoDirBytes && geoCurEntry < (uint32)geoTotalEntries)
+                memcpy(geoDirBytes + 8u + geoCurEntry * sizeof(info), &info, sizeof(info));
+            char geoRawName[sizeof(info.name)];
+            memcpy(geoRawName, info.name, sizeof(geoRawName));
+            geoRawName[sizeof(geoRawName) - 1] = '\0';
+            bool geoIsDff = false;
+#endif
 
             if (info.size > ms_streamingBufferSize)
                 ms_streamingBufferSize = info.size;
@@ -2409,6 +2437,9 @@ void CStreaming::LoadCdDirectory(const char *pDirName, int32 imgIndex)
 
             if (!strnicmp(pDot + 1, "DFF", 3))
             {
+#ifdef PLATFORM_3DS
+                geoIsDff = true;
+#endif
                 if (CModelInfo::GetModelInfo(info.name, &index) == NULL)
                 {
                     info.posn |= imgIndex << 24;  // the image's index in the position's top byte
@@ -2472,6 +2503,8 @@ void CStreaming::LoadCdDirectory(const char *pDirName, int32 imgIndex)
                 ms_aInfoForModel[index].SetCdPosnAndSize(info.posn, info.size);
                 ms_aInfoForModel[index].ClearFlags();
 #ifdef PLATFORM_3DS
+                if (geoIsDff && index >= 0 && index < RESOURCE_ID_TXD)
+                    PortGeoCacheRegisterModel(index, imgIndex, geoCurEntry, geoRawName, info.posn, info.size);
                 // Redirect pre-converted TXDs to stream from the texture cache archive:
                 // - Reset prevModel so contiguous CD read chains do not cross archives.
                 // - Grow ms_streamingBufferSize if the converted native entry exceeds existing entries.
@@ -2494,6 +2527,11 @@ void CStreaming::LoadCdDirectory(const char *pDirName, int32 imgIndex)
             else
                 prevModel = -1;
         }
+#ifdef PLATFORM_3DS
+        if (geoDirBytes && geoDirEntryIndex == geoTotalEntries)
+            PortGeoCacheRegisterArchive(pDirName, imgIndex, geoDirBytes, geoDirSize);
+        free(geoDirBytes);
+#endif
 
         CFileMgr::CloseFile(fid);
     }

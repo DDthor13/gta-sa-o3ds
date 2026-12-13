@@ -10,12 +10,15 @@
 #include <rpworld.h>
 #include <rpskin.h>
 #include <rpmatfx.h>
+#include <rpuvanim.h>
 
 #include <stdlib.h>
 #include <string.h>
 
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
+#include "geocache.h"
+#include "geocache_3ds.h"
 #include "gpu_release_3ds.h"
 #include "memory_3ds.h"
 #include "pipeline_3ds.h"
@@ -27,7 +30,15 @@
 #include "vehicle_lod_3ds.h"
 #include "vfx_settings_3ds.h"
 #include "visibility_3ds.h"
+#include "ModelInfo/AtomicModelInfo.h"
+#include "ModelInfo/BaseModelInfo.h"
+#include "ModelInfo/ModelInfo.h"
 #include "Pipes/MBR/CustomPipelinesCommon.h"
+#include "Renderer/2DEffect.h"
+#include "RwStuff/PipelinePlugin.h"
+#include "RwStuff/VisibilityPlugins.h"
+
+extern RwInt32 g_BreakablePlugin;
 
 namespace {
 
@@ -1022,6 +1033,340 @@ void RenderGpuSkinInstance(const GeometryInstance *instance, const GpuSkinInstan
     }
 }
 
+void CopyCacheText(char *dst, size_t dstBytes, const char *src)
+{
+    memset(dst, 0, dstBytes);
+    if (!src)
+        return;
+    for (size_t i = 0; i + 1 < dstBytes && src[i]; i++)
+        dst[i] = src[i];
+}
+
+bool FillCacheEffect(const C2dEffect *fx, GeoCache::EffectRecord *rec)
+{
+    if (!fx)
+        return false;
+    memset(rec, 0, sizeof(*rec));
+    rec->pos[0] = fx->m_posn.x;
+    rec->pos[1] = fx->m_posn.y;
+    rec->pos[2] = fx->m_posn.z;
+    rec->type = fx->m_type;
+    switch (fx->m_type) {
+    case ET_LIGHT:
+        rec->attr.light.color[0] = fx->attr.l.m_colour.red;
+        rec->attr.light.color[1] = fx->attr.l.m_colour.green;
+        rec->attr.light.color[2] = fx->attr.l.m_colour.blue;
+        rec->attr.light.color[3] = fx->attr.l.m_colour.alpha;
+        rec->attr.light.lodDistance = fx->attr.l.m_lodDistance;
+        rec->attr.light.size = fx->attr.l.m_size;
+        rec->attr.light.coronaSize = fx->attr.l.m_coronaSize;
+        rec->attr.light.shadowSize = fx->attr.l.m_shadowSize;
+        rec->attr.light.flags = fx->attr.l.m_flags;
+        rec->attr.light.flashiness = fx->attr.l.m_flashiness;
+        rec->attr.light.reflectionType = fx->attr.l.m_reflectionType;
+        rec->attr.light.lensFlareType = fx->attr.l.m_lensFlareType;
+        rec->attr.light.shadowAlpha = fx->attr.l.m_shadowAlpha;
+        rec->attr.light.shadowDepth = fx->attr.l.m_shadowDepth;
+        rec->attr.light.lightDirX = fx->attr.l.m_lightDirX;
+        rec->attr.light.lightDirY = fx->attr.l.m_lightDirY;
+        rec->attr.light.lightDirZ = fx->attr.l.m_lightDirZ;
+        if (fx->attr.l.m_pCoronaTex)
+            CopyCacheText(rec->attr.light.coronaTex, sizeof(rec->attr.light.coronaTex),
+                          RwTextureGetName(fx->attr.l.m_pCoronaTex));
+        if (fx->attr.l.m_pShadowTex)
+            CopyCacheText(rec->attr.light.shadowTex, sizeof(rec->attr.light.shadowTex),
+                          RwTextureGetName(fx->attr.l.m_pShadowTex));
+        return true;
+    case ET_PARTICLE:
+        CopyCacheText(rec->attr.particle.name, sizeof(rec->attr.particle.name), fx->attr.p.m_name);
+        return true;
+    case ET_PEDQUEUE:
+        rec->attr.pedQueue.queueDir[0] = fx->attr.q.m_queueDir.x;
+        rec->attr.pedQueue.queueDir[1] = fx->attr.q.m_queueDir.y;
+        rec->attr.pedQueue.queueDir[2] = fx->attr.q.m_queueDir.z;
+        rec->attr.pedQueue.useDir[0] = fx->attr.q.m_useDir.x;
+        rec->attr.pedQueue.useDir[1] = fx->attr.q.m_useDir.y;
+        rec->attr.pedQueue.useDir[2] = fx->attr.q.m_useDir.z;
+        rec->attr.pedQueue.forwardDir[0] = fx->attr.q.m_forwardDir.x;
+        rec->attr.pedQueue.forwardDir[1] = fx->attr.q.m_forwardDir.y;
+        rec->attr.pedQueue.forwardDir[2] = fx->attr.q.m_forwardDir.z;
+        rec->attr.pedQueue.queueType = fx->attr.q.m_type;
+        rec->attr.pedQueue.interest = fx->attr.q.m_interest;
+        rec->attr.pedQueue.lookAt = fx->attr.q.m_lookAt;
+        rec->attr.pedQueue.flags = fx->attr.q.m_flags;
+        memcpy(rec->attr.pedQueue.scriptName, fx->attr.q.m_scriptName, sizeof(rec->attr.pedQueue.scriptName));
+        return true;
+    case ET_SUNGLARE:
+        return true;
+    case ET_INTERIOR:
+        rec->attr.interior.interiorType = fx->attr.i.m_type;
+        rec->attr.interior.group = fx->attr.i.m_group;
+        rec->attr.interior.width = fx->attr.i.m_width;
+        rec->attr.interior.depth = fx->attr.i.m_depth;
+        rec->attr.interior.height = fx->attr.i.m_height;
+        rec->attr.interior.door = fx->attr.i.m_door;
+        rec->attr.interior.lDoorStart = fx->attr.i.m_lDoorStart;
+        rec->attr.interior.lDoorEnd = fx->attr.i.m_lDoorEnd;
+        rec->attr.interior.rDoorStart = fx->attr.i.m_rDoorStart;
+        rec->attr.interior.rDoorEnd = fx->attr.i.m_rDoorEnd;
+        rec->attr.interior.tDoorStart = fx->attr.i.m_tDoorStart;
+        rec->attr.interior.tDoorEnd = fx->attr.i.m_tDoorEnd;
+        rec->attr.interior.lWindowStart = fx->attr.i.m_lWindowStart;
+        rec->attr.interior.lWindowEnd = fx->attr.i.m_lWindowEnd;
+        rec->attr.interior.rWindowStart = fx->attr.i.m_rWindowStart;
+        rec->attr.interior.rWindowEnd = fx->attr.i.m_rWindowEnd;
+        rec->attr.interior.tWindowStart = fx->attr.i.m_tWindowStart;
+        rec->attr.interior.tWindowEnd = fx->attr.i.m_tWindowEnd;
+        memcpy(rec->attr.interior.noGoLeft, fx->attr.i.m_noGoLeft, 3);
+        memcpy(rec->attr.interior.noGoBottom, fx->attr.i.m_noGoBottom, 3);
+        memcpy(rec->attr.interior.noGoWidth, fx->attr.i.m_noGoWidth, 3);
+        memcpy(rec->attr.interior.noGoDepth, fx->attr.i.m_noGoDepth, 3);
+        rec->attr.interior.seed = fx->attr.i.m_seed;
+        rec->attr.interior.status = fx->attr.i.m_status;
+        rec->attr.interior.rot = fx->attr.i.m_rot;
+        return true;
+    case ET_ENTRYEXIT:
+        rec->attr.entryExit.prot = fx->attr.e.prot;
+        rec->attr.entryExit.wx = fx->attr.e.wx;
+        rec->attr.entryExit.wy = fx->attr.e.wy;
+        rec->attr.entryExit.spawnx = fx->attr.e.spawnx;
+        rec->attr.entryExit.spawny = fx->attr.e.spawny;
+        rec->attr.entryExit.spawnz = fx->attr.e.spawnz;
+        rec->attr.entryExit.spawnrot = fx->attr.e.spawnrot;
+        rec->attr.entryExit.areacode = fx->attr.e.areacode;
+        rec->attr.entryExit.flags = fx->attr.e.flags;
+        rec->attr.entryExit.extracol = fx->attr.e.extracol;
+        memcpy(rec->attr.entryExit.title, fx->attr.e.cTitle, sizeof(rec->attr.entryExit.title));
+        rec->attr.entryExit.openTime = fx->attr.e.openTime;
+        rec->attr.entryExit.shutTime = fx->attr.e.shutTime;
+        rec->attr.entryExit.extraFlags = fx->attr.e.extraFlags;
+        return true;
+    case ET_ROADSIGN:
+        rec->attr.roadsign.width = fx->attr.rs.width;
+        rec->attr.roadsign.height = fx->attr.rs.height;
+        rec->attr.roadsign.rotX = fx->attr.rs.rotX;
+        rec->attr.roadsign.rotY = fx->attr.rs.rotY;
+        rec->attr.roadsign.rotZ = fx->attr.rs.rotZ;
+        rec->attr.roadsign.flags = fx->attr.rs.flags;
+        if (fx->attr.rs.textTabPtr) {
+            rec->attr.roadsign.hasText = 1;
+            memcpy(rec->attr.roadsign.text, fx->attr.rs.textTabPtr, sizeof(rec->attr.roadsign.text));
+        }
+        return true;
+    case ET_TRIGGERPOINT:
+        rec->attr.triggerPoint.index = fx->attr.t.Index;
+        return true;
+    case ET_COVERPOINT:
+        rec->attr.coverPoint.dirX = fx->attr.c.DirOfCoverX;
+        rec->attr.coverPoint.dirY = fx->attr.c.DirOfCoverY;
+        rec->attr.coverPoint.usage = fx->attr.c.Usage;
+        return true;
+    case ET_ESCALATOR:
+        rec->attr.escalator.coors1[0] = fx->attr.es.Coors1X;
+        rec->attr.escalator.coors1[1] = fx->attr.es.Coors1Y;
+        rec->attr.escalator.coors1[2] = fx->attr.es.Coors1Z;
+        rec->attr.escalator.coors2[0] = fx->attr.es.Coors2X;
+        rec->attr.escalator.coors2[1] = fx->attr.es.Coors2Y;
+        rec->attr.escalator.coors2[2] = fx->attr.es.Coors2Z;
+        rec->attr.escalator.coors3[0] = fx->attr.es.Coors3X;
+        rec->attr.escalator.coors3[1] = fx->attr.es.Coors3Y;
+        rec->attr.escalator.coors3[2] = fx->attr.es.Coors3Z;
+        rec->attr.escalator.goingUp = fx->attr.es.bGoingUp ? 1 : 0;
+        return true;
+    default:
+        return false;
+    }
+}
+
+void CaptureAtomicGeoCache(const RxPipelineNode *self, RpAtomic *atomic, RpGeometry *geometry, const RpSkin *skin,
+                           RwInt32 numMorphTargets, const InstanceSource &source, const RwResEntry *entry)
+{
+    int32 modelIndex = CVisibilityPlugins::GetModelInfoIndex(atomic);
+    if (!PortGeoCacheShouldCapture(modelIndex))
+        return;
+
+    u64 startTicks = svcGetSystemTick();
+    CBaseModelInfo *mi = CModelInfo::GetModelInfo(modelIndex);
+    if (!mi || mi->GetRwModelType() != rpATOMIC) {
+        PortGeoCacheExcludeModel(modelIndex);
+        return;
+    }
+    CAtomicModelInfo *ami = mi->AsAtomicModelInfoPtr();
+    if (!ami || ami->GetIsUpgrade() || mi->AsDamageAtomicModelInfoPtr() != NULL) {
+        PortGeoCacheExcludeModel(modelIndex);
+        return;
+    }
+    if (source.skinned || skin != NULL || numMorphTargets != 1 || source.positionsEnd != NULL) {
+        PortGeoCacheExcludeModel(modelIndex);
+        return;
+    }
+    const RpMeshHeader *header = source.meshHeader;
+    const GeometryInstance *instance = (const GeometryInstance *)(entry + 1);
+    if ((geometry->flags & rpGEOMETRYNATIVE) || !header || (header->flags & rpMESHHEADERUNINDEXED) ||
+        !instance->vertices || !instance->indices || instance->numVertices == 0 ||
+        instance->numVertices > GeoCache::MAX_VERTICES || header->numMeshes == 0 ||
+        header->numMeshes > GeoCache::MAX_GROUPS || instance->numMeshes != header->numMeshes) {
+        PortGeoCacheExcludeModel(modelIndex);
+        return;
+    }
+    if (g_BreakablePlugin > 0 && *RWPLUGINOFFSET(void *, geometry, g_BreakablePlugin) != NULL) {
+        PortGeoCacheExcludeModel(modelIndex);
+        return;
+    }
+    const NodeData *node = (const NodeData *)self->privateData;
+    if ((node && node->callback != NULL) || RpMatFXAtomicQueryEffects(atomic) != 0) {
+        PortGeoCacheExcludeModel(modelIndex);
+        return;
+    }
+    const MeshInstance *meshes = (const MeshInstance *)(instance + 1);
+    uint32_t totalIndices = 0;
+    for (RwUInt16 g = 0; g < instance->numMeshes; g++) {
+        RpMaterial *mat = meshes[g].material;
+        if (!mat || RpMatFXMaterialGetEffects(mat) != rpMATFXEFFECTNULL ||
+            (CBMATFX_GET_PASS_CFG(mat) & CBMATFX_PASS_BITS) != 0 || RpMaterialUVAnimExists(mat)) {
+            PortGeoCacheExcludeModel(modelIndex);
+            return;
+        }
+        totalIndices += meshes[g].numIndices;
+    }
+    uint32_t effectCount = RpGeometryGetNum2dEffects(geometry);
+    if (effectCount > (1u << 16)) {
+        PortGeoCacheExcludeModel(modelIndex);
+        return;
+    }
+    for (uint32_t e = 0; e < effectCount; e++) {
+        GeoCache::EffectRecord check;
+        if (!FillCacheEffect(RpGeometryGet2dEffect(geometry, e), &check)) {
+            PortGeoCacheExcludeModel(modelIndex);
+            return;
+        }
+    }
+
+    uint32_t vertexStride = 0;
+    PortWorldLayoutBuffer(instance->vertexLayout, NULL, NULL, &vertexStride, NULL);
+    if (vertexStride < 12 || vertexStride > 64) {
+        PortGeoCacheExcludeModel(modelIndex);
+        return;
+    }
+
+    GeoCache::EntryInfo info;
+    memset(&info, 0, sizeof(info));
+    if (instance->normals)
+        info.flags |= GeoCache::ENTRY_NORMALS;
+    if (source.night)
+        info.flags |= GeoCache::ENTRY_NIGHT_COLOURS;
+    if (source.texCoords1)
+        info.flags |= GeoCache::ENTRY_SECOND_UV;
+    if (instance->pack.packed)
+        info.flags |= GeoCache::ENTRY_PACKED;
+    info.geometryFlags = geometry->flags;
+    info.pipeline = GetPipelineID(atomic);
+    info.vertexCount = instance->numVertices;
+    info.vertexStride = vertexStride;
+    info.indexCount = totalIndices;
+    const RwSphere &sphere = geometry->morphTarget[0].boundingSphere;
+    info.sphere[0] = sphere.center.x;
+    info.sphere[1] = sphere.center.y;
+    info.sphere[2] = sphere.center.z;
+    info.sphere[3] = sphere.radius;
+    if (source.positions && source.numVertices > 0) {
+        info.boxMin[0] = info.boxMax[0] = source.positions[0].x;
+        info.boxMin[1] = info.boxMax[1] = source.positions[0].y;
+        info.boxMin[2] = info.boxMax[2] = source.positions[0].z;
+        for (RwUInt32 v = 1; v < source.numVertices; v++) {
+            const RwV3d &p = source.positions[v];
+            if (p.x < info.boxMin[0])
+                info.boxMin[0] = p.x;
+            if (p.x > info.boxMax[0])
+                info.boxMax[0] = p.x;
+            if (p.y < info.boxMin[1])
+                info.boxMin[1] = p.y;
+            if (p.y > info.boxMax[1])
+                info.boxMax[1] = p.y;
+            if (p.z < info.boxMin[2])
+                info.boxMin[2] = p.z;
+            if (p.z > info.boxMax[2])
+                info.boxMax[2] = p.z;
+        }
+    }
+    for (int i = 0; i < 3; i++) {
+        info.posOffset[i] = instance->pack.posOffset[i];
+        info.posScale[i] = instance->pack.posScale[i];
+    }
+    for (int i = 0; i < 2; i++) {
+        info.uvOffset[i] = instance->pack.uvOffset[i];
+        info.uvScale[i] = instance->pack.uvScale[i];
+    }
+
+    uint32_t groupCount = instance->numMeshes;
+    GeoCache::Group stackGroups[32];
+    GeoCache::Group *heapGroups = NULL;
+    GeoCache::Group *groups = stackGroups;
+    if (groupCount > 32) {
+        heapGroups = (GeoCache::Group *)malloc((size_t)groupCount * sizeof(GeoCache::Group));
+        if (!heapGroups)
+            return;
+        groups = heapGroups;
+    }
+    for (uint32_t g = 0; g < groupCount; g++) {
+        GeoCache::Group &dst = groups[g];
+        RpMaterial *mat = meshes[g].material;
+        memset(&dst, 0, sizeof(dst));
+        dst.firstIndex = meshes[g].firstIndex;
+        dst.indexCount = meshes[g].numIndices;
+        dst.primitive = (uint8_t)meshes[g].primitive;
+        dst.vertexAlpha = meshes[g].vertexAlpha ? 1 : 0;
+        dst.color[0] = mat->color.red;
+        dst.color[1] = mat->color.green;
+        dst.color[2] = mat->color.blue;
+        dst.color[3] = mat->color.alpha;
+        dst.ambient = mat->surfaceProps.ambient;
+        dst.specular = mat->surfaceProps.specular;
+        dst.diffuse = mat->surfaceProps.diffuse;
+        if (mat->texture) {
+            dst.materialFlags = mat->texture->filterAddressing;
+            CopyCacheText(dst.texture, sizeof(dst.texture), mat->texture->name);
+            CopyCacheText(dst.mask, sizeof(dst.mask), mat->texture->mask);
+        }
+    }
+
+    uint32_t effectBytes = effectCount * GeoCache::EFFECT_RECORD_BYTES;
+    uint8_t stackEffects[8 * GeoCache::EFFECT_RECORD_BYTES];
+    uint8_t *heapEffects = NULL;
+    uint8_t *effectData = NULL;
+    if (effectBytes > 0) {
+        if (effectCount <= 8) {
+            effectData = stackEffects;
+        } else {
+            heapEffects = (uint8_t *)malloc(effectBytes);
+            if (!heapEffects) {
+                free(heapGroups);
+                return;
+            }
+            effectData = heapEffects;
+        }
+        for (uint32_t e = 0; e < effectCount; e++) {
+            GeoCache::EffectRecord rec;
+            FillCacheEffect(RpGeometryGet2dEffect(geometry, e), &rec);
+            GeoCache::WriteEffect(rec, effectData + (size_t)e * GeoCache::EFFECT_RECORD_BYTES);
+        }
+    }
+
+    TexCache::Buffer *buf = PortGeoCacheAllocBuffer();
+    if (buf && GeoCache::BuildEntry(info, groups, groupCount, effectData, effectBytes, effectCount, instance->vertices,
+                                    instance->indices, buf) == GeoCache::REASON_OK) {
+        PortGeoCacheEnqueue(modelIndex, buf);
+        buf = NULL;
+    }
+    PortGeoCacheFreeBuffer(buf);
+    free(heapEffects);
+    free(heapGroups);
+
+    u64 elapsedTicks = svcGetSystemTick() - startTicks;
+    uint32_t us = (uint32_t)((elapsedTicks * 1000000ull + SYSCLOCK_ARM11 / 2) / SYSCLOCK_ARM11);
+    PortGeoCacheRecordMainUs(us);
+}
+
 // Atomic node implementation, wrapped externally for render-stage timing.
 RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
 {
@@ -1072,6 +1417,7 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
         if (!entry)
             return TRUE;
         geometry->lockedSinceLastInst = 0;
+        CaptureAtomicGeoCache(self, atomic, geometry, skin, numMorphTargets, source, entry);
     }
 
     NodeData *data = (NodeData *)self->privateData;
