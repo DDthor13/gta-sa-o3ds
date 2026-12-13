@@ -23,9 +23,7 @@
 5150   -
 6000   A       # Controller Setup
 6150   -
-7000   DDOWN
-7150   -
-7500   A       # Redefine Controls
+7500   A       # View Controls
 7650   -
 8500   A       # Foot Controls
 8650   -

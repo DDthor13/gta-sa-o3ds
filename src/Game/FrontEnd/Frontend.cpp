@@ -134,8 +134,16 @@ CMenuManager::CMenuManager()
     m_field1ae8 = false;
     OS_Language = LANG_ENGLISH;
     m_PrefsLastUserTrackID = 0;
+#ifdef PLATFORM_3DS
+    // task-54: superseded, desktop defaults to mouse
+    // m_ControlMethod = 0;
+    // CCamera::m_bUseMouse3rdPerson = true;
+    m_ControlMethod = CONTROL_METHOD_JOYPAD;
+    CCamera::m_bUseMouse3rdPerson = false;
+#else
     m_ControlMethod = 0;
     CCamera::m_bUseMouse3rdPerson = true;
+#endif
     ListSelection = 0;
     m_MainMenu = true;
     MousePosX = WinMousePosX;
@@ -1027,6 +1035,18 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 if (OptionLoop != CurrentOption)
                     CFont::SetColor(CRGBA(214, 179, 98, 255));
             }
+            else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_VCT") == 0)
+            {
+                // task-54: read-only 3DS controls viewer label
+                AsciiToGxtChar("VIEW CONTROLS", gGxtString);
+                pMainString = gGxtString;
+            }
+            else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_FPS") == 0)
+            {
+                // task-54: opt-in FPS counter label
+                AsciiToGxtChar("FPS COUNTER", gGxtString);
+                pMainString = gGxtString;
+            }
 #endif
             else
                 pMainString = TheText.Get(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName);
@@ -1187,6 +1207,18 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                     pExtraString = TheText.Get("FEM_OFF");
                 break;
             }
+#ifdef PLATFORM_3DS
+            case MENUOPT_ONOFF_FPS_COUNTER:
+            {
+                // task-54: show FPS counter toggle state
+                bool8 GetFpsCounter();
+                if (GetFpsCounter())
+                    pExtraString = TheText.Get("FEM_ON");
+                else
+                    pExtraString = TheText.Get("FEM_OFF");
+                break;
+            }
+#endif
             case MENUOPT_ONOFF_MIPMAP:
                 if (m_PrefsMipMap)
                     pExtraString = TheText.Get("FEM_ON");
@@ -1325,7 +1357,9 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
 #else
                     CFont::SetScale(StretchX(0.35f), StretchY(0.95f));
 #endif
-                else if (CurrentScreen == SCR_AUDIO && OptionLoop == 5)
+                // task-54: superseded, hardcoded audio row index
+                // else if (CurrentScreen == SCR_AUDIO && OptionLoop == 5)
+                else if (aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nAction == MENUOPT_CHANNEL)
 #ifdef PLATFORM_3DS
                     CFont::SetScale(StretchX(0.56f), StretchY(largeText ? 1.6f : 1.0f));
 #else
@@ -3463,7 +3497,13 @@ void CMenuManager::SetDefaultPreferences(int8 ScreenToDefault)
         CRenderer::SetLodDistanceScale(m_PrefsLOD);
         m_PrefsFrameLimiter = true;
         m_PrefsDisplayHud = true;
+#ifdef PLATFORM_3DS
+        // task-54: superseded, gallery saving disabled on 3DS
+        // m_PrefsSavePhotosToGallery = true;
+        m_PrefsSavePhotosToGallery = false;
+#else
         m_PrefsSavePhotosToGallery = true;
+#endif
         m_PrefsMipMap = true;
         m_PrefsAntiAliasing = 1;
         m_PrefsAntiAliasingDisp = 1;
@@ -3476,11 +3516,23 @@ void CMenuManager::SetDefaultPreferences(int8 ScreenToDefault)
         m_PrefsShowSubtitles = false;
         break;
     case SCR_CONTROLLER_CONFIG_PC:
+#ifdef PLATFORM_3DS
+        // task-54: superseded, desktop defaults to mouse
+        // m_ControlMethod = 0;
+        m_ControlMethod = CONTROL_METHOD_JOYPAD;
+        MousePointerStateHelper.SetUpAndDownInverted(false);
+        CVehicle::m_bEnableMouseSteering = false;
+        CCamera::m_fMouseAccelHorzntl = MOUSE_ACCEL_DEFAULT;
+        // task-54: superseded, desktop uses mouse camera
+        // CCamera::m_bUseMouse3rdPerson = true;
+        CCamera::m_bUseMouse3rdPerson = false;
+#else
         m_ControlMethod = 0;
         MousePointerStateHelper.SetUpAndDownInverted(false);
         CVehicle::m_bEnableMouseSteering = false;
         CCamera::m_fMouseAccelHorzntl = MOUSE_ACCEL_DEFAULT;
         CCamera::m_bUseMouse3rdPerson = true;
+#endif
         CVehicle::m_bEnableMouseFlying = true;
         m_PrefsJoyLeftXInvert = false;
         m_PrefsJoyLeftYInvert = false;

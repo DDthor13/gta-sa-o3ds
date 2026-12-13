@@ -45,7 +45,9 @@ sMenuScreen aScreens[] = {
          {MENUOPT_SLIDER_SFXVOLUME, "FEA_SFX", TI_OPTION, SCR_AUDIO, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
          {MENUOPT_ONOFF_BASS, "FEA_BAS", TI_OPTION, SCR_AUDIO, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
          {MENUOPT_AUTO_RETUNE, "FEA_ART", TI_OPTION, SCR_AUDIO, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
+#ifndef PLATFORM_3DS
          {MENUOPT_JUMP, "FEA_TIT", TI_ENTER, SCR_AUDIO_MP3, 0, 320, 225, {MENU_ALIGN_CENTRE, 0}},
+#endif
          {MENUOPT_CHANNEL, "FEA_RSS", TI_OPTION, SCR_AUDIO, 0, 57, 260, {MENU_ALIGN_LEFT, 0}},
          {MENUOPT_JUMP, "FET_DEF", TI_ENTER, SCR_DEFAULT_AUDIO, 0, 320, 367, {MENU_ALIGN_CENTRE, 0}},
          {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_MAIN, 0, 0, 0, {MENU_ALIGN_CENTRE, 0}},
@@ -60,7 +62,9 @@ sMenuScreen aScreens[] = {
          {MENUOPT_RADAR_MODE, "FED_RDR", TI_OPTION, SCR_DISPLAY, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
          {MENUOPT_HUD_MODE, "FED_HUD", TI_OPTION, SCR_DISPLAY, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
          {MENUOPT_ONOFF_SUBTITLES, "FED_SUB", TI_OPTION, SCR_DISPLAY, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
+#ifndef PLATFORM_3DS
          {MENUOPT_ONOFF_GALLERY, "FED_GLS", TI_OPTION, SCR_DISPLAY, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
+#endif
          {MENUOPT_JUMP, "FED_ADV", TI_ENTER, SCR_DISPLAY_ADVANCED, 0, 320, 320, {MENU_ALIGN_CENTRE, 0}},
          {MENUOPT_JUMP, "FET_DEF", TI_ENTER, SCR_DEFAULT_DISPLAY, 0, 320, 365, {MENU_ALIGN_CENTRE, 0}},
          {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_OPTIONS, 0, 0, 0, {MENU_ALIGN_CENTRE, 0}},
@@ -238,7 +242,12 @@ sMenuScreen aScreens[] = {
     // 23
     {"FEH_DIS",
      SCR_DISPLAY,
+#ifdef PLATFORM_3DS
+     // task-54: superseded, desktop index 7
+     6,
+#else
      7,
+#endif
      {
          {MENU_SUBTITLE, "FED_RDP", TI_STRING, 0, 0, 0, 0, {0, 0}},
          {MENUOPT_JUMP, "FEM_NO", TI_ENTER, SCR_DISPLAY, 0, 320, 215, {MENU_ALIGN_CENTRE, 0}},
@@ -247,7 +256,12 @@ sMenuScreen aScreens[] = {
     // 24
     {"FEH_AUD",
      SCR_AUDIO,
+#ifdef PLATFORM_3DS
+     // task-54: superseded, desktop index 6
+     5,
+#else
      6,
+#endif
      {
          {MENU_SUBTITLE, "FED_RDP", TI_STRING, 0, 0, 0, 0, {0, 0}},
          {MENUOPT_JUMP, "FEM_NO", TI_ENTER, SCR_AUDIO, 0, 320, 215, {MENU_ALIGN_CENTRE, 0}},
@@ -256,7 +270,12 @@ sMenuScreen aScreens[] = {
     // 25
     {"FET_CTL",
      SCR_CONTROLLER_CONFIG_PC,
+#ifdef PLATFORM_3DS
+     // task-54: superseded, desktop index 3
+     2,
+#else
      3,
+#endif
      {
          {MENU_SUBTITLE, "FED_RDP", TI_STRING, 0, 0, 0, 0, {0, 0}},
          {MENUOPT_JUMP, "FEM_NO", TI_ENTER, SCR_CONTROLLER_CONFIG_PC, 0, 320, 215, {MENU_ALIGN_CENTRE, 0}},
@@ -276,20 +295,25 @@ sMenuScreen aScreens[] = {
     // 27
     {"FEH_DIS",
      SCR_DISPLAY,
+#ifdef PLATFORM_3DS
+     // task-54: superseded, desktop index 3
+     5,
+#else
      3,
+#endif
      {
          {MENUOPT_SLIDER_LOD, "FEM_LOD", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 57, 127, {MENU_ALIGN_LEFT, 0}},
-         {MENUOPT_ONOFF_FRAME, "FEM_FRM", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
 #ifndef PLATFORM_3DS
+         {MENUOPT_ONOFF_FRAME, "FEM_FRM", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
          // PC's Widescreen row (MENUOPT_ONOFF_WIDESCREEN, "FED_WIS") was here: widescreen is always on (#5554); its
          // place has the Vertical Sync row (FED_VSY, sa_data_files' text; the user's request, 2026-12-10)
          {MENUOPT_ONOFF_VSYNC, "FED_VSY", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
 #endif
          {MENUOPT_FX_QUALITY, "FED_FXQ", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
+#ifndef PLATFORM_3DS
          {MENUOPT_ONOFF_MIPMAP, "FED_MIP", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
          {MENUOPT_ANTIALIASING, "FED_AAS", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
          {MENUOPT_RESOLUTION, "FED_RES", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
-#ifndef PLATFORM_3DS
          // not PC's: Smooth Gradients (#5614; FED_SMG, sa_data_files' text; the user's choice, 2026-12-10), after
          // Resolution, the other row of what the picture is made of
          {MENUOPT_ONOFF_SMOOTH_GRADIENTS, "FED_SMG", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
@@ -300,7 +324,9 @@ sMenuScreen aScreens[] = {
          {MENUOPT_ONOFF_DISCORD, "FED_DRP", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
          {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_DISPLAY, 0, 320, 400, {MENU_ALIGN_CENTRE, 0}},
 #else
-         {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_DISPLAY, 0, 320, 360, {MENU_ALIGN_CENTRE, 0}},
+         // task-54: opt-in FPS counter toggle
+         {MENUOPT_ONOFF_FPS_COUNTER, "3DS_FPS", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
+         {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_DISPLAY, 0, 320, 260, {MENU_ALIGN_CENTRE, 0}},
 #endif
      }},
     // 28
@@ -384,10 +410,10 @@ sMenuScreen aScreens[] = {
      SCR_OPTIONS,
      0,
      {
+#ifndef PLATFORM_3DS
          {MENUOPT_CONTROLMETHOD, "FEC_CFG", TI_OPTION, SCR_CONTROLLER_CONFIG_PC, 0, 57, 150, {MENU_ALIGN_LEFT, 0}},
          {MENUOPT_JUMP, "FEC_RED", TI_ENTER, SCR_REDEFINE_CHOICE, 0, 320, 195, {MENU_ALIGN_CENTRE, 0}},
          {MENUOPT_JUMP_MOUSEJOYPAD, "FEC_CFG", TI_MOUSEJOYPAD, SCR_CONTROLLER_CONFIG_PC, 0, 0, 0, {MENU_ALIGN_CENTRE, 0}},
-#ifndef PLATFORM_3DS
          // not PC's row: the pad's vibration (#5638; the user's choice, 2026-12-11), PC's own m_PrefsUseVibration.
          // Its label is PC's own FEC_VIB ("Vibration" in all five languages), which PC's texts keep from the
          // PlayStation 2's controller menu and PC's menus never show. Between the mouse/joypad settings and Restore
@@ -395,14 +421,22 @@ sMenuScreen aScreens[] = {
          {MENUOPT_ONOFF_VIBRATION, "FEC_VIB", TI_OPTION, SCR_CONTROLLER_CONFIG_PC, 0, 57, 255, {MENU_ALIGN_LEFT, 0}},
          {MENUOPT_JUMP, "FET_DEF", TI_ENTER, SCR_DEFAULT_CONTROLS, 0, 320, 300, {MENU_ALIGN_CENTRE, 0}},
 #else
-         {MENUOPT_JUMP, "FET_DEF", TI_ENTER, SCR_DEFAULT_CONTROLS, 0, 320, 275, {MENU_ALIGN_CENTRE, 0}},
+         // task-54: joypad-only controller setup on 3DS
+         {MENUOPT_JUMP, "3DS_VCT", TI_ENTER, SCR_REDEFINE_CHOICE, 0, 320, 160, {MENU_ALIGN_CENTRE, 0}},
+         {MENUOPT_JUMP, "FEJ_TIT", TI_ENTER, SCR_CONTROLLER_JOYPADSETTINGS, 0, 0, 0, {MENU_ALIGN_CENTRE, 0}},
+         {MENUOPT_JUMP, "FET_DEF", TI_ENTER, SCR_DEFAULT_CONTROLS, 0, 320, 240, {MENU_ALIGN_CENTRE, 0}},
 #endif
          {MENUOPT_BACK, "FEDS_TB", TI_ENTER, 0, 0, 0, 0, {MENU_ALIGN_CENTRE, 0}},
      }},
     // 37
     {"FET_CTL",
      SCR_CONTROLLER_CONFIG_PC,
+#ifdef PLATFORM_3DS
+     // task-54: superseded, desktop index 1
+     0,
+#else
      1,
+#endif
      {
          {MENUOPT_JUMP_CONTROLS_FOOT, "FET_CFT", TI_ENTER, SCR_CONTROLLER_REDEFINE, 0, 320, 190, {MENU_ALIGN_CENTRE, 0}},
          {MENUOPT_JUMP_CONTROLS_CAR, "FET_CCR", TI_ENTER, SCR_CONTROLLER_REDEFINE, 0, 0, 0, {MENU_ALIGN_CENTRE, 0}},
@@ -426,7 +460,12 @@ sMenuScreen aScreens[] = {
     // 40
     {"FEJ_TIT",
      SCR_CONTROLLER_CONFIG_PC,
+#ifdef PLATFORM_3DS
+     // task-54: superseded, desktop index 2
+     1,
+#else
      2,
+#endif
      {
          {MENUOPT_ONOFF_JOY_LEFT_X_INVERSION, "FEJ_INX", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 40, 130, {MENU_ALIGN_LEFT, 0}},
          {MENUOPT_ONOFF_JOY_LEFT_Y_INVERSION, "FEJ_INY", TI_OPTION, SCR_CONTROLLER_JOYPADSETTINGS, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},

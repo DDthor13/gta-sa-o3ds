@@ -2036,6 +2036,40 @@ void CHud::DrawMissionTitle()
         BigMessageInUse[BIG_MESSAGE_TITLE] = 0.0f;
 }
 
+#ifdef PLATFORM_3DS
+// task-54: draw opt-in live FPS counter
+static void DrawFpsCounter()
+{
+    extern bool8 GetFpsCounter();
+    extern float PortRenderGetFps();
+    if (!GetFpsCounter() || FrontEndMenuManager.m_field5c)
+        return;
+
+    const CFontDetails saved = CFont::GetDetails();
+    char ascii[24];
+    char gxt[24];
+    sprintf(ascii, "%.1f FPS", PortRenderGetFps());
+    AsciiToGxtChar(ascii, gxt);
+
+    CFont::SetBackground(false, false);
+    CFont::SetJustify(false);
+    CFont::SetProportional(true);
+    CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
+    CFont::SetOrientation(FO_CENTRE);
+    CFont::SetCentreSize((float)RsGlobal.screenWidth);
+    CFont::SetWrapx((float)RsGlobal.screenWidth);
+    CFont::SetSlant(0.0f);
+    CFont::SetAlphaFade(255.0f);
+    CFont::SetEdge(0);
+    CFont::SetDropShadowPosition(1);
+    CFont::SetDropColor(CRGBA(0, 0, 0, 255));
+    CFont::SetColor(CRGBA(255, 255, 255, 230));
+    CFont::SetScale(0.32f, 0.56f);
+    CFont::PrintString(RsGlobal.screenWidth * 0.5f, 3.0f, gxt);
+    CFont::SetDetails(saved);
+}
+#endif
+
 void CHud::DrawAfterFade()
 {
     RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void *)rwFILTERNEAREST);
@@ -2061,6 +2095,10 @@ void CHud::DrawAfterFade()
     DrawMissionTitle();
 
     DrawOddJobMessage(false);
+#ifdef PLATFORM_3DS
+    // task-54: opt-in live FPS counter
+    DrawFpsCounter();
+#endif
 }
 
 void CHud::DrawWeaponIcon(CPed *pPed, Int32 x, Int32 y, float fAlpha)

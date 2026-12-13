@@ -441,6 +441,10 @@ void CMenuManager::LoadSettings()
                     bValuesSaved)
                 {
                     CCamera::m_bUseMouse3rdPerson = m_ControlMethod == CONTROL_METHOD_MOUSE_KEYBOARD;
+#ifdef PLATFORM_3DS
+                    // task-54: disable gallery photo saving on 3DS
+                    m_PrefsSavePhotosToGallery = false;
+#endif
                     CRenderer::SetLodDistanceScale(m_PrefsLOD);
                     g_fx.SetFxQuality((FxQuality_e)FxQuality);
                     gamma.setGamma(m_field3c / BRIGHTNESS_GAMMA_SCALE, true);
@@ -670,6 +674,29 @@ static void SetSmoothGradients(bool8 on)
     WriteRegistryString("SmoothGradients", on ? "1" : "0");
 }
 
+#ifdef PLATFORM_3DS
+// task-54: opt-in FPS counter persisted in settings.ini
+static int8 ChosenFpsCounter = -1;
+
+bool8 GetFpsCounter()
+{
+    if (ChosenFpsCounter < 0)
+    {
+        int32 value = 0;
+        ChosenFpsCounter = 0;
+        if (ReadRegistryNumber("FpsCounter", &value) && value != 0)
+            ChosenFpsCounter = 1;
+    }
+    return ChosenFpsCounter != 0;
+}
+
+void SetFpsCounter(bool8 on)
+{
+    ChosenFpsCounter = on ? 1 : 0;
+    WriteRegistryString("FpsCounter", on ? "1" : "0");
+}
+#endif
+
 // Display Setup > Advanced's "Discord Presence" row (#5599; port/linux/platform/discord_presence.cpp, which keeps
 // it in the registry, the ports' settings.ini, as DiscordPresence)
 bool8 GetDiscordPresence();
@@ -794,6 +821,12 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
     case MENUOPT_ONOFF_VSYNC:
         SetVerticalSync(!GetVerticalSync());  // kept in the registry, not gta_sa.set
         break;
+#ifdef PLATFORM_3DS
+    case MENUOPT_ONOFF_FPS_COUNTER:
+        // task-54: toggle persisted FPS counter
+        SetFpsCounter(!GetFpsCounter());
+        break;
+#endif
     case MENUOPT_ONOFF_SMOOTH_GRADIENTS:
         SetSmoothGradients(!GetSmoothGradients());  // kept in the registry (#5614), not gta_sa.set
         break;
@@ -926,11 +959,17 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
             SetVerticalSync(true);
             SetDiscordPresence(true);
             SetSmoothGradients(true);
+#ifdef PLATFORM_3DS
+            SetFpsCounter(false);
+#endif
             break;
         case SCR_DISPLAY_ADVANCED:
             SetFxaaSetting(false);  // the default, off, as the level's
             RwD3D9ChangeMultiSamplingLevels(m_PrefsAntiAliasing);
             CSettings__SetCurrentVideoMode(m_PrefsResolution);
+#ifdef PLATFORM_3DS
+            SetFpsCounter(false);
+#endif
             break;
         case SCR_CONTROLLER_CONFIG_PC:
             ControlsManager.ReinitControls();

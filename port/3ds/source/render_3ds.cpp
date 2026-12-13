@@ -228,6 +228,9 @@ struct NativeState {
     bool alphaValid;
     bool depthValid;
     bool stencilValid;
+    // task-54: squeezed frontend Im2D scissor state
+    bool scissorSqueezed;
+    bool scissorValid;
 };
 
 enum ShaderProgram {
@@ -410,6 +413,10 @@ bool frameActive;
 // task-6.71: this frame draws on topTarget
 bool topBound;
 unsigned presentedFrames;
+// task-54: rolling FPS over 250 ms window
+u64 fpsWindowStart;
+unsigned fpsWindowFrames;
+float currentFps;
 // task-6.32: blank count the next frame starts at
 u32 nextFrameVBlank;
 bool framePaced;
@@ -2514,6 +2521,8 @@ void InvalidateNativeState(RenderContext &c)
     c.native.stencilValid = false;
     c.native.cullValid = false;
     c.native.bufferValid = false;
+    // task-54: re-evaluate squeezed scissor after reset
+    c.native.scissorValid = false;
 }
 
 // task-8.65: forget all replayed GPU state
@@ -2801,13 +2810,35 @@ void UpdateIm2DProjection(RenderContext &c)
         PortCountersUniforms(4);
 }
 
+// task-54: scissor squeezed frontend Im2D to 4:3 band
+void ApplyScissor(RenderContext &c, bool squeezed)
+{
+    if (gpuCost.viewSide < 1000)
+        squeezed = false;
+    if (c.native.scissorValid && c.native.scissorSqueezed == squeezed)
+        return;
+    if (c.direct.active)
+        ExitDirect(c);
+    if (squeezed)
+        C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, 40, 240, 360);
+    else
+        C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+    c.native.scissorSqueezed = squeezed;
+    c.native.scissorValid = true;
+}
+
 // Programs share one DVLP: switching skips code upload
 // - the shared projection register is reloaded
 // - attribute layouts differ per program
 void UseProgram(RenderContext &c, ShaderProgram program)
 {
-    if (program == PROGRAM_IM2D)
+    if (program == PROGRAM_IM2D) {
         UpdateIm2DProjection(c);
+        // task-54: clip squeezed frontend Im2D to 4:3 columns
+        ApplyScissor(c, im2dProjectionLeft < 0.0f || im2dProjectionRight > DISPLAY_WIDTH);
+    } else {
+        ApplyScissor(c, false);
+    }
     if (program == c.activeProgram)
         return;
     // task-8.65: program changes break recording
@@ -2974,6 +3005,12 @@ bool InitializeGraphics()
 
     C3D_CullFace(GPU_CULL_NONE);
     C3D_SetViewport(0, 0, 240, 400);
+    // task-54: viewport reset disables hardware scissor
+    mainContext.native.scissorSqueezed = false;
+    mainContext.native.scissorValid = true;
+    fpsWindowStart = 0;
+    fpsWindowFrames = 0;
+    currentFps = 0.0f;
     graphicsOpen = true;
     PortDiagEvent("renderer", "citro3d 400x240");
     // task-6.97: which world program runs
@@ -3801,6 +3838,9 @@ void ApplyViewSide()
     int width = (int)(240 * gpuCost.viewSide / 1000);
     int height = (int)(400 * gpuCost.viewSide / 1000);
     C3D_SetViewport((240 - width) / 2, (400 - height) / 2, width, height);
+    // task-54: viewport reset disables hardware scissor
+    mainContext.native.scissorSqueezed = false;
+    mainContext.native.scissorValid = true;
 }
 
 // task-6.100: blended screens over the frame
@@ -6444,6 +6484,9 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     for (int eye = 0; !mainContext.direct.active && eye < mainContext.view.eyes; eye++) {
         if (mainContext.view.eyes > 1) {
             C3D_FrameDrawOn(mainContext.view.target[eye]);
+            // task-54: target bind resets hardware scissor
+            mainContext.native.scissorSqueezed = false;
+            mainContext.native.scissorValid = true;
             ApplyViewSide();
             topBound = false;
             C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &mainContext.view.projection[eye]);
@@ -7019,6 +7062,20 @@ RwBool RasterShow(void *, void *, RwInt32)
         //     PortDiagEvent("renderer", "frame presented");
         // }
         presentedFrames++;
+        // task-54: sample rolling FPS every 250 ms
+        u64 fpsNow = svcGetSystemTick();
+        if (!fpsWindowStart) {
+            fpsWindowStart = fpsNow;
+            fpsWindowFrames = 0;
+        } else {
+            fpsWindowFrames++;
+            u64 elapsed = fpsNow - fpsWindowStart;
+            if (elapsed >= SYSCLOCK_ARM11 / 4) {
+                currentFps = (float)((double)fpsWindowFrames * (double)SYSCLOCK_ARM11 / (double)elapsed);
+                fpsWindowStart = fpsNow;
+                fpsWindowFrames = 0;
+            }
+        }
         if (presentedFrames == 1)
             PortDiagEvent("renderer", "frame presented");
         ReportCommandBuffer(mainContext);
@@ -7074,6 +7131,9 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         memset(&mainContext.debugFilter, 0, sizeof(mainContext.debugFilter));
     }
     C3D_FrameDrawOn(topTarget);
+    // task-54: target bind resets hardware scissor
+    mainContext.native.scissorSqueezed = false;
+    mainContext.native.scissorValid = true;
     // task-6.100: after the target's full viewport
     ApplyViewSide();
     topBound = true;
@@ -7673,6 +7733,12 @@ unsigned int PortStreamPaceUs()
 void PortTitleFramePacing(bool title)
 {
     frameVBlanks = title ? 1 : FRAME_VBLANKS;
+}
+
+// task-54: latest rolling FPS for HUD overlay
+float PortRenderGetFps()
+{
+    return currentFps;
 }
 
 extern "C" Result __wrap_GX_ProcessCommandList(u32 *buffer, u32 size, u8 flags)

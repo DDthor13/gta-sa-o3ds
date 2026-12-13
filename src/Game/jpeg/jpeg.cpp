@@ -127,6 +127,9 @@ void JPegCompressScreen(RwCamera *pCamera, jpeg_destination_mgr &dest_mgr)
     jpeg_error_mgr jerr;
 
     RwImage *pImage = RsGrabScreen(pCamera);
+    // task-54: guard against NULL screen grab
+    if (!pImage)
+        return;
 
     cinfo.err = jpeg_std_error(&jerr);
 
