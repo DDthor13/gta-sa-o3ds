@@ -5077,6 +5077,16 @@ void PortRenderSetPartTail(bool enabled)
 
 namespace {
 
+// Keep extra GX queue entries free when front-buffer copy and bloom remain
+int PartsQueueReserve()
+{
+    int reserve = PARTS_QUEUE_RESERVE + (farVerify.listPending ? 1 : 0);
+    if (!PortVfxGetBloom() || bloomUsedThisFrame)
+        return reserve;
+    bool stereo = (stereoState.active && topTargetRight != NULL) || mainContext.view.eyes > 1;
+    return reserve + (stereo ? 7 : 6);
+}
+
 // Flush accumulated commands and transient data as an early GPU command list part:
 // - the first part starts citro3d's GX command queue running immediately
 void SendPart(RenderContext &c, gxCmdQueue_s *queue)
@@ -5125,7 +5135,7 @@ void PortRenderPartPoint()
         mainContext.frameStats.draws < parts.nextDraws || parts.count >= PARTS_MAX || mainContext.colourFilter.pending)
         return;
     gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
-    if (queue->numEntries + PARTS_QUEUE_RESERVE > queue->maxEntries)
+    if (queue->numEntries + PartsQueueReserve() > queue->maxEntries)
         return;
     // Skin jobs still on core 2: a later entity
     // - half a step late: main thread finishes them
@@ -5141,7 +5151,7 @@ void PortRenderPartTail(int point)
     if (!parts.frame || !parts.tailFrame || !frameActive || parts.count >= PARTS_MAX)
         return;
     gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
-    if (queue->numEntries + PARTS_QUEUE_RESERVE > queue->maxEntries)
+    if (queue->numEntries + PartsQueueReserve() > queue->maxEntries)
         return;
     if (point != PORT_PART_BEFORE_2D && (mainContext.colourFilter.pending || !PortSkinJobsDrawnDone()))
         return;
@@ -6075,7 +6085,7 @@ void PortRenderFarBegin()
     // Ensure two extra GX queue entries remain free for split and replayed list
     if (farVerify.listMode) {
         gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
-        if (queue->numEntries + PARTS_QUEUE_RESERVE + 2 > queue->maxEntries)
+        if (queue->numEntries + PartsQueueReserve() + 2 > queue->maxEntries)
             return;
     }
     farVerify.recording = true;
@@ -8161,7 +8171,16 @@ bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensit
         return false;
     bloomUsedThisFrame = true;
 
-    FlushAndSplitFrame(8);
+    int stereoEyes = ((stereoState.active && topTargetRight != NULL) || mainContext.view.eyes > 1) ? 2 : 1;
+    // Skip entry split when no GPU commands were queued since the last split
+    bool hasPending = mainContext.direct.active || mainContext.direct.drawn || farVerify.recording ||
+                      farVerify.listPending || mainContext.writer.open || PortGpuWords(mainContext.writer) > 0 ||
+                      mainContext.colourFilter.pending || mainContext.pedLightBound ||
+                      transientUsed != parts.flushed || (__C3D_Context.flags & BIT(1)) != 0;
+    if (hasPending)
+        FlushAndSplitFrame(7);
+    else
+        EnsureGxQueueRoom(6);
 
     // Full-screen tilted ortho matching topTarget and bloomTargets
     C3D_BindProgram(&im2dProgram);
@@ -8255,7 +8274,7 @@ bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensit
         DrawBloomQuad(1.0f, 1.0f + dv, 1.0f, dv, 0.0f, 1.0f + dv, 0.0f, dv, w, w, w, 1.0f);
     }
 
-    EnsureGxQueueRoom(6);
+    EnsureGxQueueRoom(5);
     C3D_FrameSplit(GX_CMDLIST_FLUSH);
 
     // Pass 3: vertical blur along U axis (64x128)
@@ -8271,7 +8290,7 @@ bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensit
         DrawBloomQuad(1.0f + du, 1.0f, 1.0f + du, 0.0f, du, 1.0f, du, 0.0f, w, w, w, 1.0f);
     }
 
-    EnsureGxQueueRoom(6);
+    EnsureGxQueueRoom(stereoEyes > 1 ? 5 : 4);
     C3D_FrameSplit(GX_CMDLIST_FLUSH);
 
     // Pass 4: additive composite onto topTargetRight (if stereo) and topTarget
