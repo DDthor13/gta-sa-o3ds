@@ -40,6 +40,29 @@
 #include <stdlib.h>
 #include "colcache_3ds.h"
 #include "playercache_3ds.h"
+#include "raster_texels_3ds.h"
+
+namespace
+{
+
+// task-52: keep player textures RGBA8 inside scope
+struct ScopedRgba8Textures
+{
+    ScopedRgba8Textures() { Port3dsPushRgba8Textures(true); }
+    ~ScopedRgba8Textures() { Port3dsPushRgba8Textures(false); }
+};
+
+// task-52: generate mipmaps and trilinear filter on player textures
+RwTexture *FinalizePlayerTextureCB(RwTexture *pTexture, void *)
+{
+    RwRaster *pRaster = RwTextureGetRaster(pTexture);
+    if (pRaster)
+        Port3dsGenerateMipmaps(pRaster);
+    RwTextureSetFilterMode(pTexture, rwFILTERLINEARMIPLINEAR);
+    return pTexture;
+}
+
+}  // namespace
 #endif
 
 typedef struct
@@ -126,6 +149,10 @@ RwTexture *CClothesBuilder::PutOnClothes(RwTexture *pDest, int32 txd, uint32 nex
 void CClothesBuilder::ConstructTextures(RwTexDictionary *pTargetTxd, uint32 *pTextureKeys, float normal, float fatness,
                                         float strength)
 {
+#ifdef PLATFORM_3DS
+    // task-52: decode and composite player textures in RGBA8
+    Port3dsPushRgba8Textures(true);
+#endif
     RwTexture *pTattoos = NULL;
     RwTexture *pTexture;
     RwTexDictionary *pTxd;
@@ -272,6 +299,10 @@ void CClothesBuilder::ConstructTextures(RwTexDictionary *pTargetTxd, uint32 *pTe
             RwTexDictionaryAddTexture(pTargetTxd, pTexture);
         }
     }
+#ifdef PLATFORM_3DS
+    Port3dsPushRgba8Textures(false);
+    RwTexDictionaryForAllTextures(pTargetTxd, FinalizePlayerTextureCB, NULL);
+#endif
 }
 
 void WriteRaster(RwRaster *pRaster, const char *pFilename)
@@ -872,6 +903,8 @@ RwTexture *PlayerCacheCaptureCB(RwTexture *pTexture, void *pData)
 // The textures ConstructTextures would build
 bool PlayerCacheRestoreTextures(RwTexDictionary *pTxd, const PortPlayerModel *pModel)
 {
+    // task-52: restore player textures in mipmapped RGBA8
+    ScopedRgba8Textures rgba8Scope;
     RwTexDictionaryForAllTextures(pTxd, RemoveTexturesCB, NULL);
     // captured newest first, so added oldest first
     for (int32 i = (int32)pModel->textureCount - 1; i >= 0; i--)
@@ -891,8 +924,10 @@ bool PlayerCacheRestoreTextures(RwTexDictionary *pTxd, const PortPlayerModel *pM
         PortPlayerTexelsUnpack((PortPlayerTexels)stored.texels, stored.packed, (size_t)stored.width * stored.height,
                                pPixels);
         RwRasterUnlock(pRaster);
+        Port3dsGenerateMipmaps(pRaster);
         RwTexture *pTexture = RwTextureCreate(pRaster);
         pTexture->filterAddressing = stored.filterAddressing;
+        RwTextureSetFilterMode(pTexture, rwFILTERLINEARMIPLINEAR);
         RwTextureSetName(pTexture, stored.name);
         RwTextureSetMaskName(pTexture, stored.mask);
         RwTexDictionaryAddTexture(pTxd, pTexture);

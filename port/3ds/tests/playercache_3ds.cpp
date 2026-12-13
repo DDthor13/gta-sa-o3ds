@@ -331,6 +331,7 @@ int main(int argc, char **argv)
 {
     workDir = argc > 1 ? argv[1] : "playercache-work";
     mkdir(workDir.c_str(), 0755);
+    CHECK(GTASA_3DS_PLAYERCACHE_FORMAT == 2);
     CheckTexels();
     CheckPath();
     CheckRoundTrip();

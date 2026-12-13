@@ -2071,13 +2071,21 @@ void WriteTexel(RasterData *data, RwUInt32 level, RwUInt32 x, RwUInt32 y, RwUInt
     // task-6.1: superseded
     // RwUInt32 offset = TiledOffset(x, y, data->texture.width);
     RwUInt32 offset = TexelOffset(data->texture, level, x, y);
-    if (data->texture.fmt == GPU_RGB565) {
-        RwUInt16 pixel = ((RwUInt16)(red >> 3) << 11) | ((RwUInt16)(green >> 2) << 5) | (blue >> 3);
-        ((RwUInt16 *)pixels)[offset] = pixel;
+    // task-52: superseded
+    // if (data->texture.fmt == GPU_RGB565) {
+    //     RwUInt16 pixel = ((RwUInt16)(red >> 3) << 11) | ((RwUInt16)(green >> 2) << 5) | (blue >> 3);
+    //     ((RwUInt16 *)pixels)[offset] = pixel;
+    // } else {
+    //     RwUInt16 pixel = ((RwUInt16)(red >> 4) << 12) | ((RwUInt16)(green >> 4) << 8) |
+    //                      ((RwUInt16)(blue >> 4) << 4) | (alpha >> 4);
+    //     ((RwUInt16 *)pixels)[offset] = pixel;
+    // }
+    if (data->texture.fmt == GPU_RGBA8) {
+        ((RwUInt32 *)pixels)[offset] = PortPackRgba8(red, green, blue, alpha);
+    } else if (data->texture.fmt == GPU_RGB565) {
+        ((RwUInt16 *)pixels)[offset] = PortPackRgb565Dither(red, green, blue, x, y);
     } else {
-        RwUInt16 pixel = ((RwUInt16)(red >> 4) << 12) | ((RwUInt16)(green >> 4) << 8) |
-                         ((RwUInt16)(blue >> 4) << 4) | (alpha >> 4);
-        ((RwUInt16 *)pixels)[offset] = pixel;
+        ((RwUInt16 *)pixels)[offset] = PortPackRgba4Dither(red, green, blue, alpha, x, y);
     }
 }
 
@@ -2107,6 +2115,50 @@ RwUInt32 TiledRowBase(RwUInt32 y, RwUInt32 levelWidth, RwUInt32 levelHeight)
     return (tiledY >> 3) * (levelWidth >> 3) * 64 + TiledYBits(tiledY);
 }
 
+// task-52: write one BGRA level without flushing GPU cache
+void UploadLevelNoFlush(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt32 width, RwUInt32 height)
+{
+    u32 size;
+    void *storage = C3D_Tex2DGetImagePtr(&data->texture, (int)level, &size);
+    RwUInt32 levelWidth = (RwUInt32)data->texture.width >> level;
+    RwUInt32 levelHeight = (RwUInt32)data->texture.height >> level;
+    if (data->texture.fmt == GPU_RGBA8) {
+        RwUInt32 *pixels = (RwUInt32 *)storage;
+        for (RwUInt32 y = 0; y < levelHeight; y++) {
+            RwUInt32 sy = y < height ? y : height - 1;
+            const RwUInt8 *row = source + sy * width * 4;
+            RwUInt32 rowBase = TiledRowBase(y, levelWidth, levelHeight);
+            for (RwUInt32 x = 0; x < levelWidth; x++) {
+                RwUInt32 sx = x < width ? x : width - 1;
+                const RwUInt8 *pixel = row + sx * 4;
+                RwUInt32 offset = rowBase + (x >> 3) * 64 + TiledXBits(x);
+                RwUInt8 alpha = data->alpha ? pixel[3] : 255;
+                pixels[offset] = PortPackRgba8(pixel[2], pixel[1], pixel[0], alpha);
+            }
+        }
+        return;
+    }
+    RwUInt16 *pixels = (RwUInt16 *)storage;
+    bool rgb565 = data->texture.fmt == GPU_RGB565;
+    for (RwUInt32 y = 0; y < levelHeight; y++) {
+        RwUInt32 sy = y < height ? y : height - 1;
+        const RwUInt8 *row = source + sy * width * 4;
+        RwUInt32 rowBase = TiledRowBase(y, levelWidth, levelHeight);
+        for (RwUInt32 x = 0; x < levelWidth; x++) {
+            RwUInt32 sx = x < width ? x : width - 1;
+            const RwUInt8 *pixel = row + sx * 4;
+            RwUInt32 offset = rowBase + (x >> 3) * 64 + TiledXBits(x);
+            RwUInt8 red = pixel[2], green = pixel[1], blue = pixel[0];
+            if (rgb565) {
+                pixels[offset] = PortPackRgb565Dither(red, green, blue, x, y);
+            } else {
+                RwUInt8 alpha = data->alpha ? pixel[3] : 255;
+                pixels[offset] = PortPackRgba4Dither(red, green, blue, alpha, x, y);
+            }
+        }
+    }
+}
+
 void UploadRGBA(RenderContext &c, RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt32 width,
                 RwUInt32 height)
 {
@@ -2123,30 +2175,32 @@ void UploadRGBA(RenderContext &c, RasterData *data, RwUInt32 level, const RwUInt
     //         WriteTexel(data, level, x, y, width, pixel[2], pixel[1], pixel[0], data->alpha ? pixel[3] : 255);
     //     }
     // }
-    // WriteTexel's texels, row by row
-    u32 size;
-    RwUInt16 *pixels = (RwUInt16 *)C3D_Tex2DGetImagePtr(&data->texture, (int)level, &size);
-    RwUInt32 levelWidth = (RwUInt32)data->texture.width >> level;
-    RwUInt32 levelHeight = (RwUInt32)data->texture.height >> level;
-    bool rgb565 = data->texture.fmt == GPU_RGB565;
-    for (RwUInt32 y = 0; y < levelHeight; y++) {
-        RwUInt32 sy = y < height ? y : height - 1;
-        const RwUInt8 *row = source + sy * width * 4;
-        RwUInt32 rowBase = TiledRowBase(y, levelWidth, levelHeight);
-        for (RwUInt32 x = 0; x < levelWidth; x++) {
-            RwUInt32 sx = x < width ? x : width - 1;
-            const RwUInt8 *pixel = row + sx * 4;
-            RwUInt32 offset = rowBase + (x >> 3) * 64 + TiledXBits(x);
-            RwUInt8 red = pixel[2], green = pixel[1], blue = pixel[0];
-            if (rgb565) {
-                pixels[offset] = ((RwUInt16)(red >> 3) << 11) | ((RwUInt16)(green >> 2) << 5) | (blue >> 3);
-            } else {
-                RwUInt8 alpha = data->alpha ? pixel[3] : 255;
-                pixels[offset] = ((RwUInt16)(red >> 4) << 12) | ((RwUInt16)(green >> 4) << 8) |
-                                 ((RwUInt16)(blue >> 4) << 4) | (alpha >> 4);
-            }
-        }
-    }
+    // task-52: superseded
+    // // WriteTexel's texels, row by row
+    // u32 size;
+    // RwUInt16 *pixels = (RwUInt16 *)C3D_Tex2DGetImagePtr(&data->texture, (int)level, &size);
+    // RwUInt32 levelWidth = (RwUInt32)data->texture.width >> level;
+    // RwUInt32 levelHeight = (RwUInt32)data->texture.height >> level;
+    // bool rgb565 = data->texture.fmt == GPU_RGB565;
+    // for (RwUInt32 y = 0; y < levelHeight; y++) {
+    //     RwUInt32 sy = y < height ? y : height - 1;
+    //     const RwUInt8 *row = source + sy * width * 4;
+    //     RwUInt32 rowBase = TiledRowBase(y, levelWidth, levelHeight);
+    //     for (RwUInt32 x = 0; x < levelWidth; x++) {
+    //         RwUInt32 sx = x < width ? x : width - 1;
+    //         const RwUInt8 *pixel = row + sx * 4;
+    //         RwUInt32 offset = rowBase + (x >> 3) * 64 + TiledXBits(x);
+    //         RwUInt8 red = pixel[2], green = pixel[1], blue = pixel[0];
+    //         if (rgb565) {
+    //             pixels[offset] = ((RwUInt16)(red >> 3) << 11) | ((RwUInt16)(green >> 2) << 5) | (blue >> 3);
+    //         } else {
+    //             RwUInt8 alpha = data->alpha ? pixel[3] : 255;
+    //             pixels[offset] = ((RwUInt16)(red >> 4) << 12) | ((RwUInt16)(green >> 4) << 8) |
+    //                              ((RwUInt16)(blue >> 4) << 4) | (alpha >> 4);
+    //         }
+    //     }
+    // }
+    UploadLevelNoFlush(data, level, source, width, height);
     PortCountersAdd(PORT_COST_TEXTURE, start);
     FlushForGpu(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
     TextureContentsChanged(c, data);
@@ -2274,10 +2328,21 @@ void FillGpuTexture(RasterData *data)
 void ReadbackRGBA(RasterData *data, RwUInt32 level, RwUInt8 *destination, RwUInt32 width, RwUInt32 height)
 {
     u32 size;
-    RwUInt16 *source = (RwUInt16 *)C3D_Tex2DGetImagePtr(&data->texture, (int)level, &size);
     // task-6.103: TexelOffset's sum, a row at a time
     RwUInt32 levelWidth = (RwUInt32)data->texture.width >> level;
     RwUInt32 levelHeight = (RwUInt32)data->texture.height >> level;
+    if (data->texture.fmt == GPU_RGBA8) {
+        RwUInt32 *source = (RwUInt32 *)C3D_Tex2DGetImagePtr(&data->texture, (int)level, &size);
+        for (RwUInt32 y = 0; y < height; y++) {
+            RwUInt32 rowBase = TiledRowBase(y, levelWidth, levelHeight);
+            for (RwUInt32 x = 0; x < width; x++) {
+                RwUInt32 pixel = source[rowBase + (x >> 3) * 64 + TiledXBits(x)];
+                PortUnpackRgba8Bgra(pixel, data->alpha, destination + (y * width + x) * 4);
+            }
+        }
+        return;
+    }
+    RwUInt16 *source = (RwUInt16 *)C3D_Tex2DGetImagePtr(&data->texture, (int)level, &size);
     for (RwUInt32 y = 0; y < height; y++) {
         RwUInt32 rowBase = TiledRowBase(y, levelWidth, levelHeight);
         for (RwUInt32 x = 0; x < width; x++) {
@@ -2319,6 +2384,8 @@ bool DegradeTexture(RasterData *data, int maxLevel, bool alpha, size_t bytes)
 
 // task-6.8: set while a cache raster is created
 int pendingEtcFormat = -1;
+// task-52: nested scope for RGBA8 texture creation
+int rgba8TextureDepth = 0;
 
 // task-6.28: room in the texture pool
 // - queued storage waits for submitted frames
@@ -2372,6 +2439,9 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
     if (pendingEtcFormat >= 0) {
         gpuFormat = (GPU_TEXCOLOR)pendingEtcFormat;
         level0 = gpuFormat == GPU_ETC1A4 ? width * height : width * height / 2;
+    } else if (rgba8TextureDepth > 0) {
+        gpuFormat = GPU_RGBA8;
+        level0 = width * height * 4;
     }
     size_t bytes = C3D_TexCalcTotalSize(level0, maxLevel);
     // task-6.28: superseded fixed cap
@@ -7471,6 +7541,117 @@ void Port3dsEtcRasterLoaded(RwRaster *raster)
     RasterData *data = GetRasterData(raster);
     if (!data || !data->allocated)
         return;
+    FlushForGpu(data->texture.data, data->gpuBytes);
+    TextureContentsChanged(mainContext, data);
+}
+
+// task-52: alpha-weighted 2x2 box filter for mipmaps
+static void DownsampleMipLevel(const RwUInt8 *source, RwUInt32 width, RwUInt32 height, bool alpha, RwUInt8 *destination)
+{
+    RwUInt32 outWidth = width >> 1;
+    RwUInt32 outHeight = height >> 1;
+    for (RwUInt32 y = 0; y < outHeight; y++) {
+        for (RwUInt32 x = 0; x < outWidth; x++) {
+            const RwUInt8 *p0 = source + ((2 * y) * width + 2 * x) * 4;
+            const RwUInt8 *p1 = p0 + 4;
+            const RwUInt8 *p2 = p0 + width * 4;
+            const RwUInt8 *p3 = p2 + 4;
+            RwUInt8 *out = destination + (y * outWidth + x) * 4;
+            RwUInt32 alphaSum = (RwUInt32)p0[3] + p1[3] + p2[3] + p3[3];
+            for (int c = 0; c < 3; c++) {
+                if (alpha && alphaSum) {
+                    RwUInt32 sum = (RwUInt32)p0[c] * p0[3] + (RwUInt32)p1[c] * p1[3] +
+                                   (RwUInt32)p2[c] * p2[3] + (RwUInt32)p3[c] * p3[3];
+                    out[c] = (RwUInt8)((sum + alphaSum / 2) / alphaSum);
+                } else {
+                    out[c] = (RwUInt8)(((RwUInt32)p0[c] + p1[c] + p2[c] + p3[c] + 2) / 4);
+                }
+            }
+            out[3] = (RwUInt8)((alphaSum + 2) / 4);
+        }
+    }
+}
+
+void Port3dsPushRgba8Textures(bool enable)
+{
+    if (enable)
+        rgba8TextureDepth++;
+    else if (rgba8TextureDepth > 0)
+        rgba8TextureDepth--;
+}
+
+void Port3dsGenerateMipmaps(RwRaster *raster)
+{
+    RasterData *data = raster ? GetRasterData(raster) : NULL;
+    if (!data || !data->allocated || data->vram || data->cameraCopy)
+        return;
+    GPU_TEXCOLOR fmt = (GPU_TEXCOLOR)data->texture.fmt;
+    if (fmt != GPU_RGBA8 && fmt != GPU_RGB565 && fmt != GPU_RGBA4)
+        return;
+    RwUInt32 width = data->texture.width;
+    RwUInt32 height = data->texture.height;
+    int maxLevel = C3D_TexCalcMaxLevel(width, height);
+    if (maxLevel <= 0)
+        return;
+    RwUInt8 *bufA = (RwUInt8 *)malloc((size_t)width * height * 4);
+    RwUInt8 *bufB = (RwUInt8 *)malloc((size_t)(width >> 1) * (height >> 1) * 4);
+    if (!bufA || !bufB) {
+        free(bufA);
+        free(bufB);
+        return;
+    }
+    ReadbackRGBA(data, 0, bufA, width, height);
+    bool reallocated = false;
+    if (data->levels != (RwUInt32)maxLevel + 1) {
+        size_t bpp = fmt == GPU_RGBA8 ? 4 : 2;
+        size_t newBytes = C3D_TexCalcTotalSize((size_t)width * height * bpp, maxLevel);
+        if (!TexturePoolFits(newBytes)) {
+            free(bufA);
+            free(bufB);
+            return;
+        }
+        C3D_Tex newTex;
+        C3D_TexInitParams params = {(u16)width, (u16)height, (u8)maxLevel, fmt, GPU_TEX_2D, false};
+        bool created = C3D_TexInitWithParams(&newTex, NULL, params);
+        if (!created && !frameActive && ReleaseDeferred())
+            created = C3D_TexInitWithParams(&newTex, NULL, params);
+        if (!created) {
+            free(bufA);
+            free(bufB);
+            return;
+        }
+        ForgetBoundRaster(mainContext, raster, data);
+        ReleaseTextureStorage(data->texture.data, data->gpuBytes);
+        data->texture = newTex;
+        data->levels = (RwUInt32)maxLevel + 1;
+        data->gpuBytes = newBytes;
+        if (newBytes > largestTexture)
+            largestTexture = newBytes;
+        gpuTextureBytes += newBytes;
+        PortMemoryTextureAlloc(newBytes, false);
+        C3D_TexSetWrap(&data->texture, GPU_REPEAT, GPU_REPEAT);
+        C3D_TexSetFilter(&data->texture, GPU_LINEAR, GPU_LINEAR);
+        C3D_TexSetFilterMipmap(&data->texture, GPU_LINEAR);
+        reallocated = true;
+    }
+    if (reallocated)
+        UploadLevelNoFlush(data, 0, bufA, width, height);
+    RwUInt8 *src = bufA;
+    RwUInt8 *dst = bufB;
+    RwUInt32 curW = width;
+    RwUInt32 curH = height;
+    for (int level = 1; level <= maxLevel; level++) {
+        DownsampleMipLevel(src, curW, curH, data->alpha, dst);
+        curW >>= 1;
+        curH >>= 1;
+        UploadLevelNoFlush(data, (RwUInt32)level, dst, curW, curH);
+        RwUInt8 *tmp = src;
+        src = dst;
+        dst = tmp;
+    }
+    free(bufA);
+    free(bufB);
+    C3D_TexSetLodBias(&data->texture, -0.5f);
     FlushForGpu(data->texture.data, data->gpuBytes);
     TextureContentsChanged(mainContext, data);
 }

@@ -21,4 +21,42 @@ inline void PortDxtInterpolate(unsigned short first, unsigned short second, bool
     }
 }
 
+// task-52: unbiased rounding and 2x2 Bayer dithering
+inline unsigned short PortPackRgb565Dither(unsigned char red, unsigned char green, unsigned char blue,
+                                           unsigned int x, unsigned int y)
+{
+    static const unsigned int bayer[2][2] = {{1, 5}, {7, 3}};
+    unsigned int t = bayer[y & 1][x & 1] * 255u;
+    unsigned int r5 = ((unsigned int)red * 248u + t) / 2040u;
+    unsigned int g6 = ((unsigned int)green * 504u + t) / 2040u;
+    unsigned int b5 = ((unsigned int)blue * 248u + t) / 2040u;
+    return (unsigned short)((r5 << 11) | (g6 << 5) | b5);
+}
+
+inline unsigned short PortPackRgba4Dither(unsigned char red, unsigned char green, unsigned char blue,
+                                          unsigned char alpha, unsigned int x, unsigned int y)
+{
+    static const unsigned int bayer[2][2] = {{1, 5}, {7, 3}};
+    unsigned int t = bayer[y & 1][x & 1] * 255u;
+    unsigned int r4 = ((unsigned int)red * 120u + t) / 2040u;
+    unsigned int g4 = ((unsigned int)green * 120u + t) / 2040u;
+    unsigned int b4 = ((unsigned int)blue * 120u + t) / 2040u;
+    unsigned int a4 = alpha == 0 ? 0u : (alpha == 255 ? 15u : ((unsigned int)alpha * 15u + 127u) / 255u);
+    return (unsigned short)((r4 << 12) | (g4 << 8) | (b4 << 4) | a4);
+}
+
+// task-52: PICA200 GPU_RGBA8 word packing (bytes A, B, G, R)
+inline unsigned int PortPackRgba8(unsigned char red, unsigned char green, unsigned char blue, unsigned char alpha)
+{
+    return ((unsigned int)red << 24) | ((unsigned int)green << 16) | ((unsigned int)blue << 8) | (unsigned int)alpha;
+}
+
+inline void PortUnpackRgba8Bgra(unsigned int pixel, bool alpha, unsigned char out[4])
+{
+    out[0] = (unsigned char)((pixel >> 8) & 0xffu);
+    out[1] = (unsigned char)((pixel >> 16) & 0xffu);
+    out[2] = (unsigned char)((pixel >> 24) & 0xffu);
+    out[3] = alpha ? (unsigned char)(pixel & 0xffu) : 255;
+}
+
 #endif

@@ -42,4 +42,8 @@ static inline RwUInt16 PortRasterGrayTexel(const PortRasterTexels &t, RwUInt8 v)
     return (RwUInt16)((nibble << 12) | (nibble << 8) | (nibble << 4) | (t.alpha ? nibble : 15));
 }
 
+// task-52: scoped RGBA8 allocation and CPU mipmaps
+void Port3dsPushRgba8Textures(bool enable);
+void Port3dsGenerateMipmaps(RwRaster *raster);
+
 #endif

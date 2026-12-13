@@ -13,7 +13,9 @@
 // Files kept; a write past it drops the oldest
 #define GTASA_3DS_PLAYERCACHE_FILES 8
 // Raised whenever the builder's output changes
-#define GTASA_3DS_PLAYERCACHE_FORMAT 1
+// task-52: superseded
+// #define GTASA_3DS_PLAYERCACHE_FORMAT 1
+#define GTASA_3DS_PLAYERCACHE_FORMAT 2
 #define GTASA_3DS_PLAYERCACHE_TEXTURES 16
 // Fat and muscle ratio steps the build keeps
 #define GTASA_3DS_PLAYERCACHE_RATIO_STEPS 64.0f
