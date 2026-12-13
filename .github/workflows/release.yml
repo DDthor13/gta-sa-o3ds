@@ -1,7 +1,6 @@
-# Tagged releases (README#releases): pushing a tag vX.Y.Z builds every player build from that commit and publishes them
-# as a GitHub Release of this repository, with generated notes (tools/release-notes.py). By hand (workflow_dispatch,
-# with a version) it's a dry run: the same builds, uploaded as the run's artifacts and as a draft release (no tag is
-# made; delete the draft afterwards).
+# Desktop release dry-run workflow (inherited from upstream sa_modern): triggered manually via workflow_dispatch with a
+# version. Builds desktop player packages, uploads run artifacts, and creates a draft release (no tag is pushed; delete
+# the draft afterwards). New Nintendo 3DS v* tags do not trigger desktop releases.
 #
 # Every build has the fixes of PC's own bugs and the ports' changes (sa_modern has no switch for them), and ships its
 # debug information. No game files are in any of them but the scripts compiled from source (the scm job, below), nor
@@ -34,8 +33,6 @@
 name: release
 
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
     inputs:
       version:

@@ -10,7 +10,7 @@ This repository builds the reusable game code (`src/`), RenderWare 3.6 (`src/Ren
 
 ## Status
 
-Port version `0.1.0` ([`port/3ds/VERSION`](port/3ds/VERSION)) is in **alpha**.
+Port version `1.0.0` ([`port/3ds/VERSION`](port/3ds/VERSION)) is in **alpha**. Releases on [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases) follow Semantic Versioning 2.0.0 starting at `v1.0.0` and ship optimized production `.cia` and `.3dsx` packages with `SHA256SUMS`.
 
 ### Working today
 
