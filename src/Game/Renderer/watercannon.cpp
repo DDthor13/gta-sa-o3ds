@@ -24,12 +24,23 @@
 #include "../Peds/copped.h"
 #include "../Vehicles/Automobile.h"
 #include "../Core/ModelIds.h"
+#ifdef PLATFORM_3DS
+#include "watercannon_batch_3ds.h"
+#endif
 
 CWaterCannon CWaterCannons::aCannons[NUM_WATERCANNONS];
 // Android's statics, in libGTASA's order (DWARF: WaterCannonIndexList 39, WaterCannonVertices 40; Android's text has them
 // reversed); the original's .bss has the vertices first (c80550) and the indices after them (c80700-c80723)
 static RwImVertexIndex WaterCannonIndexList[NUM_WATERCANNON_QUADS * 6];
+#ifndef PLATFORM_3DS
 static RwIm3DVertex WaterCannonVertices[NUM_WATERCANNON_QUADS * 4];
+#else
+// Batch all active water cannon segments into one Im3D draw call.
+static RwIm3DVertex s_waterCannonBatchVerts[PORT_3DS_WATERCANNON_MAX_SEGMENTS * PORT_3DS_WATERCANNON_VERTS_PER_SEG];
+static RwImVertexIndex s_waterCannonBatchIndices[PORT_3DS_WATERCANNON_MAX_SEGMENTS * PORT_3DS_WATERCANNON_INDICES_PER_SEG];
+static int s_waterCannonBatchVertCount = 0;
+static int s_waterCannonBatchIndexCount = 0;
+#endif
 
 // The float literals left bare in this file are tuning (forces, speeds, distances, times, scales) and arithmetic, most
 // used once with no meaning beyond it. Android's watercannon.cpp has 40 of their 40 values as literals too, and no name
@@ -128,6 +139,7 @@ void CWaterCannon::Render()
     bool bOffsetCalculated;
     CVector Offset[NUM_WATERCANNON_QUADS];
 
+#ifndef PLATFORM_3DS
     RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
     RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
     RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
@@ -138,6 +150,7 @@ void CWaterCannon::Render()
 
     RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void *)rwALPHATESTFUNCTIONGREATER);
     RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void *)0);
+#endif
 
     TextCo = (CGeneral::GetRandomNumber() & 255) / 256.0f;
 
@@ -187,6 +200,7 @@ void CWaterCannon::Render()
 
                 int32 alpha = 64.0f - 64.0f * (i / 32.0f);
 
+#ifndef PLATFORM_3DS
                 for (int32 vtx = 0; vtx < NUM_WATERCANNON_QUADS * 4; vtx++)
                 {
                     RwIm3DVertexSetRGBA(&WaterCannonVertices[vtx], 200, 200, 255, alpha);
@@ -207,11 +221,66 @@ void CWaterCannon::Render()
                         &WaterCannonVertices[offId * 4 + 3], aPoints[NextIndex].x + Wider * Offset[offId].x,
                         aPoints[NextIndex].y + Wider * Offset[offId].y, aPoints[NextIndex].z + Wider * Offset[offId].z);
                 }
+#else
+                const int maxVerts = PORT_3DS_WATERCANNON_MAX_SEGMENTS * PORT_3DS_WATERCANNON_VERTS_PER_SEG;
+                const int maxIndices = PORT_3DS_WATERCANNON_MAX_SEGMENTS * PORT_3DS_WATERCANNON_INDICES_PER_SEG;
+                const int baseVertex = s_waterCannonBatchVertCount;
+                if (baseVertex + PORT_3DS_WATERCANNON_VERTS_PER_SEG <= maxVerts &&
+                    Port3dsWaterCannonAppendIndices(s_waterCannonBatchIndices, &s_waterCannonBatchIndexCount,
+                                                    maxIndices, baseVertex, WaterCannonIndexList,
+                                                    PORT_3DS_WATERCANNON_INDICES_PER_SEG))
+                {
+                    RwIm3DVertex *segVerts = &s_waterCannonBatchVerts[baseVertex];
+                    for (int32 vtx = 0; vtx < NUM_WATERCANNON_QUADS * 4; vtx++)
+                    {
+                        RwIm3DVertexSetRGBA(&segVerts[vtx], 200, 200, 255, alpha);
+                    }
+
+                    for (int32 offId = 0; offId < NUM_WATERCANNON_QUADS; offId++)
+                    {
+                        RwIm3DVertexSetPos(&segVerts[offId * 4 + 0], aPoints[Index].x - Wider * Offset[offId].x,
+                                           aPoints[Index].y - Wider * Offset[offId].y,
+                                           aPoints[Index].z - Wider * Offset[offId].z);
+                        RwIm3DVertexSetPos(&segVerts[offId * 4 + 1], aPoints[Index].x + Wider * Offset[offId].x,
+                                           aPoints[Index].y + Wider * Offset[offId].y,
+                                           aPoints[Index].z + Wider * Offset[offId].z);
+                        RwIm3DVertexSetPos(
+                            &segVerts[offId * 4 + 2], aPoints[NextIndex].x - Wider * Offset[offId].x,
+                            aPoints[NextIndex].y - Wider * Offset[offId].y,
+                            aPoints[NextIndex].z - Wider * Offset[offId].z);
+                        RwIm3DVertexSetPos(
+                            &segVerts[offId * 4 + 3], aPoints[NextIndex].x + Wider * Offset[offId].x,
+                            aPoints[NextIndex].y + Wider * Offset[offId].y,
+                            aPoints[NextIndex].z + Wider * Offset[offId].z);
+                    }
+
+                    s_waterCannonBatchVertCount += PORT_3DS_WATERCANNON_VERTS_PER_SEG;
+                }
+#endif
 
                 CColPoint testColPoint;
                 CEntity *testEntity;
+#ifdef PLATFORM_3DS
+                // Always test the jet tip; alternate interior segments across frames.
+                bool isTipSegment = (i >= NUM_WATERCANNON_POINTS - 2);
+                if (!isTipSegment)
+                {
+                    Int16 afterNext = NextIndex - 1;
+                    if (afterNext < 0)
+                        afterNext += NUM_WATERCANNON_POINTS;
+                    if (!aPointsUsed[afterNext] ||
+                        (aPoints[afterNext] - aPoints[NextIndex]).MagnitudeSqr() >= WATERCANNON_MAX_SEGMENT_LENGTH_SQR)
+                    {
+                        isTipSegment = true;
+                    }
+                }
+                if (Port3dsWaterCannonShouldTestLos((unsigned int)CTimer::m_FrameCounter, (int)i, isTipSegment) &&
+                    CWorld::ProcessLineOfSight(aPoints[NextIndex], aPoints[Index], testColPoint, testEntity, true, true,
+                                               false, false, false, false, false, false))
+#else
                 if (CWorld::ProcessLineOfSight(aPoints[NextIndex], aPoints[Index], testColPoint, testEntity, true, true,
                                                false, false, false, false, false, false))
+#endif
                 {
                     FxPrtMult_c fxMults(1.0f, 1.0f, 1.0f, 0.15f, 0.75f, 1.0f, 0.2f);
 
@@ -237,11 +306,13 @@ void CWaterCannon::Render()
                     bFinished = true;
                 }
 
+#ifndef PLATFORM_3DS
                 if (RwIm3DTransform(WaterCannonVertices, NUM_WATERCANNON_QUADS * 4, NULL, rwIM3D_VERTEXRGBA))
                 {
                     RwIm3DRenderIndexedPrimitive(rwPRIMTYPETRILIST, WaterCannonIndexList, NUM_WATERCANNON_QUADS * 6);
                     RwIm3DEnd();
                 }
+#endif
             }
         }
 
@@ -253,9 +324,11 @@ void CWaterCannon::Render()
             NextIndex += NUM_WATERCANNON_POINTS;
     }
 
+#ifndef PLATFORM_3DS
     RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)TRUE);
     RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)FALSE);
     RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
+#endif
 }
 
 // libGTASA's DWARF: two TweakFloats of this file (no DW_AT_external), declared at 326-327, right before PushPeds (330)
@@ -397,6 +470,11 @@ void CWaterCannons::Update()
 
 void CWaterCannons::Render()
 {
+#ifdef PLATFORM_3DS
+    s_waterCannonBatchVertCount = 0;
+    s_waterCannonBatchIndexCount = 0;
+#endif
+
     Int16 i;
     for (i = 0; i < NUM_WATERCANNONS; i++)
     {
@@ -405,6 +483,33 @@ void CWaterCannons::Render()
             aCannons[i].Render();
         }
     }
+
+#ifdef PLATFORM_3DS
+    // Flush the batched water cannon segments once after all cannons emit.
+    if (s_waterCannonBatchVertCount > 0)
+    {
+        RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
+        RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
+        RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
+        RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
+        RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
+        RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)TRUE);
+        RwRenderStateSet(rwRENDERSTATETEXTURERASTER, NULL);
+
+        RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void *)rwALPHATESTFUNCTIONGREATER);
+        RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void *)0);
+
+        if (RwIm3DTransform(s_waterCannonBatchVerts, s_waterCannonBatchVertCount, NULL, rwIM3D_VERTEXRGBA))
+        {
+            RwIm3DRenderIndexedPrimitive(rwPRIMTYPETRILIST, s_waterCannonBatchIndices, s_waterCannonBatchIndexCount);
+            RwIm3DEnd();
+        }
+
+        RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)TRUE);
+        RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)FALSE);
+        RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
+    }
+#endif
 }
 
 // libGTASA's DWARF: twelve TweakFloats of this file, declared at 530-545 in groups of 3, 3, 2, 2, 2, right before
