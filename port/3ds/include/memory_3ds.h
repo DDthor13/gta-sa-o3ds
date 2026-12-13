@@ -57,6 +57,7 @@ struct PortMemoryUsage {
     unsigned int failedAllocations;
     unsigned int degradedTextures;
     size_t degradedBytes;
+    unsigned int substitutedNow;
 };
 
 #ifdef __cplusplus
@@ -102,6 +103,7 @@ size_t PortMemoryTakeLinearShortfall();
 void PortMemoryTextureAlloc(size_t bytes, int onVram);
 void PortMemoryTextureFree(size_t bytes, int onVram);
 void PortMemoryTextureDegraded(size_t bytes);
+void PortMemoryTextureSubstituted(int delta);
 void PortMemoryRasterAlloc(size_t bytes);
 void PortMemoryRasterFree(size_t bytes);
 void PortMemoryRenderTargetAlloc(size_t bytes);

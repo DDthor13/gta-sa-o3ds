@@ -23,9 +23,12 @@
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
+#include "stream_counters_3ds.h"
 #include "texcache_3ds.h"
 #include "texcache_generate_3ds.h"
 #include "texcache_reader_3ds.h"
+#include "texrefill_3ds.h"
+#include "IOP/cdstream/CdStream.h"
 #include "Renderer/Streaming.h"
 
 // Stat a resolved path directly without duplicate path resolution.
@@ -41,6 +44,8 @@ const char DATA_PREFIX[] = "sdmc:/3ds/gtasa/";
 const unsigned MAX_REPORTS = 64;
 const u64 PROGRESS_INTERVAL_MS = 10000;
 const uint32_t MAX_SECTIONS = 4096;
+const int REFILL_CHANNEL = 2;
+const unsigned TXD_STACK_MAX = 4;
 
 // ms_files keeps the image name
 typedef char CachePathFits[sizeof(CACHE_PATH_LONGEST) <= sizeof(((CStreamingFile *)0)->m_name) ? 1 : -1]
@@ -71,6 +76,70 @@ std::set<std::string> reportedLoose;
 // Loose dictionary stream handle and whether it retains mipmaps.
 RwStream *looseStream;
 bool looseMipmaps;
+
+struct TxdBufferFrame {
+    const void *buffer;
+    uint32_t cdPosn;
+};
+TxdBufferFrame txdStack[TXD_STACK_MAX];
+unsigned txdStackDepth;
+const void *activeTxdBuffer;
+uint32_t activeTxdCdPosn;
+
+PortTexRefillQueue refillQueue;
+PortTexRefillBatch refillBatch;
+PortTexRefillState batchState;
+uint8_t *stagingBuf;
+bool havePressure;
+uint64_t lastPressureUs;
+bool haveEvictStall;
+uint64_t lastEvictStallUs;
+bool episodeActive;
+unsigned episodeRefilled;
+unsigned long long episodeBytes;
+unsigned totalRefilled;
+unsigned long long totalRefilledBytes;
+
+uint64_t NowUs()
+{
+    u64 ticks = svcGetSystemTick();
+    return (ticks / SYSCLOCK_ARM11) * 1000000ULL + ((ticks % SYSCLOCK_ARM11) * 1000000ULL) / SYSCLOCK_ARM11;
+}
+
+PortTexRefillQueue &EnsureRefillQueue()
+{
+    if (!refillQueue.nextSeq)
+        refillQueue.Init();
+    return refillQueue;
+}
+
+void OnRefillSlotMoved(void *raster, int32_t slot, void *)
+{
+    PortRenderSetRasterRefillSlot((RwRaster *)raster, slot);
+}
+
+void CloseEpisode()
+{
+    if (!episodeActive)
+        return;
+    char detail[160];
+    snprintf(detail, sizeof(detail), "done refilled=%u bytes=%lu substitutedNow=%u dropped=%u unrefillable=%u",
+             episodeRefilled, (unsigned long)episodeBytes, (unsigned)PortRenderSubstitutedNow(),
+             (unsigned)refillQueue.droppedFull, (unsigned)refillQueue.unrefillable);
+    PortDiagEvent("texture refill", detail);
+    episodeActive = false;
+}
+
+void AbortBatch(bool notePressure)
+{
+    free(stagingBuf);
+    stagingBuf = NULL;
+    batchState = PORT_TEXREFILL_IDLE;
+    refillBatch.count = 0;
+    refillBatch.cursor = 0;
+    if (notePressure)
+        PortTexCacheNotePressure();
+}
 
 void Report(const char *event, const char *source, const char *entry, const char *reason)
 {
@@ -420,6 +489,215 @@ void PortTexCacheReport(const char *stage, bool periodic)
     char prefix[32];
     snprintf(prefix, sizeof(prefix), "%s ", stage);
     LogTotals(prefix, periodic);
+    if (!periodic && strcmp(stage, "shutdown") == 0 &&
+        (totalRefilled || refillQueue.count || refillQueue.droppedFull || refillQueue.unrefillable)) {
+        char detail[160];
+        snprintf(detail, sizeof(detail),
+                 "totals refilled=%u bytes=%lu queued=%u substitutedNow=%u dropped=%u unrefillable=%u",
+                 totalRefilled, (unsigned long)totalRefilledBytes, (unsigned)refillQueue.count,
+                 (unsigned)PortRenderSubstitutedNow(), (unsigned)refillQueue.droppedFull,
+                 (unsigned)refillQueue.unrefillable);
+        PortDiagEvent("texture refill", detail);
+    }
+}
+
+void PortTexCacheBeginTxdBuffer(const void *buffer, uint32_t cdPosn)
+{
+    if (txdStackDepth < TXD_STACK_MAX) {
+        txdStack[txdStackDepth].buffer = activeTxdBuffer;
+        txdStack[txdStackDepth].cdPosn = activeTxdCdPosn;
+        txdStackDepth++;
+    }
+    activeTxdBuffer = buffer;
+    activeTxdCdPosn = cdPosn;
+}
+
+void PortTexCacheEndTxdBuffer()
+{
+    if (txdStackDepth > 0) {
+        txdStackDepth--;
+        activeTxdBuffer = txdStack[txdStackDepth].buffer;
+        activeTxdCdPosn = txdStack[txdStackDepth].cdPosn;
+    } else {
+        activeTxdBuffer = NULL;
+        activeTxdCdPosn = 0;
+    }
+}
+
+void PortTexCacheNotePressure()
+{
+    havePressure = true;
+    lastPressureUs = NowUs();
+}
+
+void PortTexCacheNoteEvictStall()
+{
+    haveEvictStall = true;
+    lastEvictStallUs = NowUs();
+}
+
+void PortTexCacheNoteUnrefillable()
+{
+    EnsureRefillQueue().unrefillable++;
+}
+
+void PortTexCacheForgetSubstituted(RwRaster *raster, int32_t slot)
+{
+    if (!raster || slot < 0)
+        return;
+    PortTexRefillQueue &queue = EnsureRefillQueue();
+    uint32_t target = (uint32_t)slot;
+    if (target >= queue.count || queue.entries[target].raster != raster) {
+        int32_t found = queue.FindByRaster(raster);
+        if (found < 0)
+            return;
+        target = (uint32_t)found;
+    }
+    queue.RemoveSlot(target, OnRefillSlotMoved, NULL);
+}
+
+size_t PortTexCacheRefillPoolTarget()
+{
+    if (refillQueue.count == 0 || batchState != PORT_TEXREFILL_IDLE)
+        return 0;
+    if (PortRenderRefusingEtc())
+        return 0;
+    uint64_t nowUs = NowUs();
+    if (PortTexRefillPressureCooldownActive(havePressure, lastPressureUs, nowUs) ||
+        PortTexRefillPressureCooldownActive(haveEvictStall, lastEvictStallUs, nowUs))
+        return 0;
+    if (CdStreamGetStatus(REFILL_CHANNEL) != 0)
+        return 0;
+    PortMemoryUsage memUsage;
+    PortMemoryGetUsage(&memUsage);
+    size_t heapAvail = PortTexRefillHeapAvailable(memUsage.freeHeap);
+    size_t poolAvail = PortTexRefillPoolAvailable(PortMemoryTexturePoolFree(), GTASA_3DS_TEXTURE_POOL_RESERVE);
+    return PortTexRefillPoolTargetBytes(refillQueue, poolAvail, heapAvail);
+}
+
+void PortTexCacheRefillStep(uint32_t deadlineUs)
+{
+    // Return immediately in one branch when nothing is queued, reading, or active.
+    if (!episodeActive && refillQueue.count == 0 && batchState == PORT_TEXREFILL_IDLE)
+        return;
+
+    if (batchState == PORT_TEXREFILL_READING) {
+        int status = CdStreamGetStatus(REFILL_CHANNEL);
+        if (status == CDSTREAM_STATUS_READING || status == CDSTREAM_STATUS_QUEUED)
+            return;
+        if (status != 0) {
+            AbortBatch(true);
+            return;
+        }
+        batchState = PORT_TEXREFILL_APPLYING;
+        refillBatch.cursor = 0;
+    }
+
+    if (batchState == PORT_TEXREFILL_APPLYING) {
+        while (refillBatch.cursor < refillBatch.count && PortTexRefillTimeLeft(deadlineUs, PortStreamUs())) {
+            const PortTexRefillEntry &item = refillBatch.items[refillBatch.cursor];
+            uint32_t hintSlot = refillBatch.itemSlots[refillBatch.cursor];
+            int32_t queueSlot = refillQueue.FindSlot(item.raster, item.seq, hintSlot);
+            if (queueSlot < 0) {
+                refillBatch.cursor++;
+                continue;
+            }
+            uint64_t nowUs = NowUs();
+            if (!PortTexRefillCanApply(PortMemoryTexturePoolFree(), GTASA_3DS_TEXTURE_POOL_RESERVE, item.bytes,
+                                       PortRenderRefusingEtc(), havePressure, lastPressureUs, nowUs)) {
+                AbortBatch(true);
+                return;
+            }
+            size_t offset = 0;
+            if (!stagingBuf || !PortTexRefillItemOffset(refillBatch, item, &offset)) {
+                AbortBatch(true);
+                return;
+            }
+            bool alpha = (item.flags & PORT_TEXREFILL_FLAG_ALPHA) != 0;
+            bool etc1a4 = (item.flags & PORT_TEXREFILL_FLAG_ETC1A4) != 0;
+            if (!Port3dsRefillEtcRaster((RwRaster *)item.raster, item.width, item.height, item.levels, alpha, etc1a4,
+                                        stagingBuf + offset, item.bytes)) {
+                AbortBatch(true);
+                return;
+            }
+            refillQueue.RemoveSlot((uint32_t)queueSlot, OnRefillSlotMoved, NULL);
+            refillBatch.cursor++;
+            episodeRefilled++;
+            episodeBytes += item.bytes;
+            totalRefilled++;
+            totalRefilledBytes += item.bytes;
+        }
+        if (refillBatch.cursor < refillBatch.count)
+            return;
+        free(stagingBuf);
+        stagingBuf = NULL;
+        batchState = PORT_TEXREFILL_IDLE;
+        if (refillQueue.count == 0 && episodeActive)
+            CloseEpisode();
+        return;
+    }
+
+    if (refillQueue.count == 0) {
+        if (episodeActive)
+            CloseEpisode();
+        return;
+    }
+    if (!PortTexRefillTimeLeft(deadlineUs, PortStreamUs()))
+        return;
+    uint64_t nowUs = NowUs();
+    if (PortRenderRefusingEtc() || PortTexRefillPressureCooldownActive(havePressure, lastPressureUs, nowUs))
+        return;
+    if (CdStreamGetStatus(REFILL_CHANNEL) != 0)
+        return;
+    size_t poolAvail = PortTexRefillPoolAvailable(PortMemoryTexturePoolFree(), GTASA_3DS_TEXTURE_POOL_RESERVE);
+    if (poolAvail == 0)
+        return;
+    PortMemoryUsage memUsage;
+    PortMemoryGetUsage(&memUsage);
+    size_t heapAvail = PortTexRefillHeapAvailable(memUsage.freeHeap);
+    if (!PortTexRefillBuildBatch(refillQueue, poolAvail, heapAvail, &refillBatch))
+        return;
+    if (!PortTexRefillCanStartRead(0, memUsage.freeHeap, refillBatch.readBytes, false, havePressure, lastPressureUs,
+                                   nowUs))
+        return;
+    stagingBuf = (uint8_t *)malloc(refillBatch.readBytes);
+    if (!stagingBuf) {
+        PortTexCacheNotePressure();
+        return;
+    }
+    if (!episodeActive) {
+        episodeActive = true;
+        episodeRefilled = 0;
+        episodeBytes = 0;
+        char detail[96];
+        snprintf(detail, sizeof(detail), "start queued=%u substitutedNow=%u", (unsigned)refillQueue.count,
+                 (unsigned)PortRenderSubstitutedNow());
+        PortDiagEvent("texture refill", detail);
+    }
+    if (!CdStreamRead(REFILL_CHANNEL, stagingBuf, refillBatch.startCdPosn, refillBatch.sectorCount)) {
+        free(stagingBuf);
+        stagingBuf = NULL;
+        PortTexCacheNotePressure();
+        return;
+    }
+    batchState = PORT_TEXREFILL_READING;
+}
+
+void PortTexCacheShutdown()
+{
+    if (batchState == PORT_TEXREFILL_READING)
+        CdStreamSync(REFILL_CHANNEL);
+    free(stagingBuf);
+    stagingBuf = NULL;
+    batchState = PORT_TEXREFILL_IDLE;
+    refillBatch.count = 0;
+    refillBatch.cursor = 0;
+    for (uint32_t i = 0; i < refillQueue.count; i++)
+        PortRenderSetRasterRefillSlot((RwRaster *)refillQueue.entries[i].raster, -1);
+    refillQueue.count = 0;
+    episodeActive = false;
+    havePressure = false;
+    haveEvictStall = false;
 }
 
 RwStream *PortTexCacheOpenTxd(const char *path)
@@ -446,6 +724,10 @@ int PortTexCacheReadTexture(RwStream *stream, unsigned int length, const void *h
         return FailTexture(native.name, TexCache::StatusText(status));
 
     bool fromImg = stream->type == rwSTREAMMEMORY;
+    bool fromActiveImg = fromImg && activeTxdBuffer != NULL && activeTxdCdPosn != 0 &&
+                         stream->Type.memory.memBlock == (const RwUInt8 *)activeTxdBuffer;
+    uint32_t payloadOffset = fromActiveImg ? (uint32_t)stream->Type.memory.position : 0;
+    uint32_t streamSize = fromActiveImg ? (uint32_t)stream->Type.memory.nSize : 0;
     bool fromMipLoose = !fromImg && stream == looseStream && looseMipmaps;
     unsigned levels = TexCache::CachedMipLevels(native.levels, native.sourceLevels, native.name, fromImg, fromMipLoose);
     uint32_t used = TexCache::ChainBytes(TexCache::Level0Bytes(native.gpuFormat, native.width, native.height), levels);
@@ -481,6 +763,30 @@ int PortTexCacheReadTexture(RwStream *stream, unsigned int length, const void *h
     if (!result) {
         RwRasterDestroy(raster);
         return FailTexture(native.name, "texture creation failed");
+    }
+    if (!storage) {
+        uint32_t entryCdPosn = 0;
+        uint16_t entrySkip = 0;
+        if (fromActiveImg && payloadOffset <= streamSize && used <= streamSize - payloadOffset &&
+            PortTexRefillComputeLocation(activeTxdCdPosn, payloadOffset, used, &entryCdPosn, &entrySkip)) {
+            PortTexRefillEntry entry;
+            memset(&entry, 0, sizeof(entry));
+            entry.raster = raster;
+            entry.cdPosn = entryCdPosn;
+            entry.bytes = used;
+            entry.width = native.width;
+            entry.height = native.height;
+            entry.skip = entrySkip;
+            entry.levels = (uint8_t)levels;
+            entry.flags =
+                (uint8_t)(((native.flags & TexCache::NATIVE_DECLARED_ALPHA) ? PORT_TEXREFILL_FLAG_ALPHA : 0) |
+                          (native.gpuFormat == TexCache::GPU_FORMAT_ETC1A4 ? PORT_TEXREFILL_FLAG_ETC1A4 : 0));
+            int32_t slot = EnsureRefillQueue().Enqueue(entry);
+            if (slot >= 0)
+                PortRenderSetRasterRefillSlot(raster, slot);
+        } else {
+            EnsureRefillQueue().unrefillable++;
+        }
     }
     RwTextureSetName(result, native.name);
     RwTextureSetMaskName(result, native.mask);

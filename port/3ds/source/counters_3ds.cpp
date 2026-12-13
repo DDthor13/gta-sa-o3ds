@@ -1276,13 +1276,13 @@ void WriteLog(const Totals &t, const PortFrameTailHist *tail = NULL, const char 
     PortMemoryGetUsage(&usage);
     // Append session-wide pool removal, reload, missing-model, and slow-frame totals.
     snprintf(detail, sizeof(detail),
-             "texture=%lu/%lu queued=%lu streaming=%lu/%lu substituted=%u removed=%u/%lu reloaded=%u/%lu "
-             "reloadedTxd=%u/%lu missing=%lu slow66=%u",
+             "texture=%lu/%lu queued=%lu streaming=%lu/%lu substituted=%u substitutedNow=%u removed=%u/%lu "
+             "reloaded=%u/%lu reloadedTxd=%u/%lu missing=%lu slow66=%u",
              (unsigned long)(usage.textureUsed / 1024), (unsigned long)(usage.textureBudget / 1024),
              (unsigned long)(usage.textureQueued / 1024), (unsigned long)(usage.streamingResident / 1024),
-             (unsigned long)(usage.streamingBudget / 1024), usage.degradedTextures, removedCount,
-             (unsigned long)(removedBytes / 1024), reloadCount, (unsigned long)(reloadBytes / 1024), reloadTxdCount,
-             (unsigned long)(reloadTxdBytes / 1024), missingTotal, slowTotal);
+             (unsigned long)(usage.streamingBudget / 1024), usage.degradedTextures, usage.substitutedNow,
+             removedCount, (unsigned long)(removedBytes / 1024), reloadCount, (unsigned long)(reloadBytes / 1024),
+             reloadTxdCount, (unsigned long)(reloadTxdBytes / 1024), missingTotal, slowTotal);
     PortDiagReport("counters pools", detail);
     // Emit a tagged pools snap copy when recording a labelled snap.
     if (label) {

@@ -107,6 +107,10 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_FS_PROBE,
     // vfx <bloom|shadow|fraglight|stencil|matfx|gpuskin> <0|1>: toggle runtime visual effects.
     PORT3DS_SCRIPT_VFX,
+    // texrefuse SECONDS: refuse ETC texture allocations for SECONDS (0 clears).
+    PORT3DS_SCRIPT_TEX_REFUSE,
+    // texrefuse_warp SECONDS: arm ETC texture refusal for SECONDS on each warp (0 disables).
+    PORT3DS_SCRIPT_TEX_REFUSE_WARP,
 };
 
 struct Port3dsScriptStep

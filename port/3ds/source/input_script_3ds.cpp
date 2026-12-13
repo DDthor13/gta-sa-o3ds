@@ -36,6 +36,7 @@ const long WORLD_PROGRAM_MAX = 2;
 const long VERTEX_PATH_MAX = 200;
 // Maximum grass fade distance in metres.
 const long GRASS_REACH_MAX = 300;
+const long TEX_REFUSE_MAX_MS = 600000;
 
 // Draw pass names ordered identically to PortDrawPass.
 const char *const passNames[PORT_PASSES] = {"far", "alpha", "grass", "fx", "fog", "fogtex", "blend"};
@@ -75,7 +76,8 @@ const CommandName commandNames[] = {
     {"postfx", PORT3DS_SCRIPT_POST_FX}, {"camcopy", PORT3DS_SCRIPT_CAMERA_COPY},
     {"vpath", PORT3DS_SCRIPT_VERTEX_PATH}, {"traffic", PORT3DS_SCRIPT_TRAFFIC},
     {"density", PORT3DS_SCRIPT_DENSITY}, {"fsprobe", PORT3DS_SCRIPT_FS_PROBE},
-    {"vfx", PORT3DS_SCRIPT_VFX},
+    {"vfx", PORT3DS_SCRIPT_VFX}, {"texrefuse", PORT3DS_SCRIPT_TEX_REFUSE},
+    {"texrefuse_warp", PORT3DS_SCRIPT_TEX_REFUSE_WARP},
 };
 
 struct ButtonName
@@ -120,6 +122,41 @@ bool ParseNumber(const char *field, long low, long high, long *value)
     char *end;
     *value = strtol(field, &end, 10);
     return end != field && *end == '\0' && *value >= low && *value <= high;
+}
+
+bool ParseSecondsMs(const char *field, long maxMs, long *msOut)
+{
+    if (!field || field[0] < '0' || field[0] > '9')
+        return false;
+    long sec = 0;
+    const char *p = field;
+    while (*p >= '0' && *p <= '9') {
+        if (sec > maxMs / 1000)
+            return false;
+        sec = sec * 10 + (*p - '0');
+        p++;
+    }
+    long frac = 0;
+    if (*p == '.') {
+        p++;
+        if (*p < '0' || *p > '9')
+            return false;
+        long scale = 100;
+        while (*p >= '0' && *p <= '9') {
+            if (scale <= 0)
+                return false;
+            frac += (*p - '0') * scale;
+            scale /= 10;
+            p++;
+        }
+    }
+    if (*p != '\0' || sec > maxMs / 1000)
+        return false;
+    long total = sec * 1000 + frac;
+    if (total < 0 || total > maxMs)
+        return false;
+    *msOut = total;
+    return true;
 }
 
 // Parse "@X,Y" steering target coordinates in metres.
@@ -386,6 +423,11 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
                (!vfxScriptNames[value[0]] || strcasecmp(fields[0], vfxScriptNames[value[0]]) != 0))
             value[0]++;
         if (value[0] == PORT_VFX_COUNT)
+            return false;
+        break;
+    case PORT3DS_SCRIPT_TEX_REFUSE:
+    case PORT3DS_SCRIPT_TEX_REFUSE_WARP:
+        if (count != 1 || !ParseSecondsMs(fields[0], TEX_REFUSE_MAX_MS, &value[0]))
             return false;
         break;
     }

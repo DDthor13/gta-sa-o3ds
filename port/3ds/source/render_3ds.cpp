@@ -163,13 +163,16 @@ struct RasterData {
     // Lazily allocated VRAM offscreen render target for shadow cameras
     C3D_RenderTarget *offscreenTarget;
     RwUInt32 offscreenBytes;
+    RwInt32 refillSlot;
     bool offscreenEligible;
     bool offscreenDepth;
+    bool substituted;
 
     RasterData()
         : pixels(NULL), palette(NULL), levels(1), lockedLevel(0), gpuBytes(0), lockAccess(0), pixelBytes(0),
           allocated(false), alpha(false), vram(false), cameraCopy(false), cameraCleared(false),
-          offscreenTarget(NULL), offscreenBytes(0), offscreenEligible(false), offscreenDepth(false)
+          offscreenTarget(NULL), offscreenBytes(0), refillSlot(-1), offscreenEligible(false), offscreenDepth(false),
+          substituted(false)
     {
         memset(&texture, 0, sizeof(texture));
         memset(&copyLayout, 0, sizeof(copyLayout));
@@ -516,6 +519,9 @@ u32 blankAnchorCount;
 bool blankAnchored;
 unsigned releaseWaits;
 unsigned textureLinearFails;
+uint32_t substitutedNow;
+u64 refuseEtcUntilTick;
+uint32_t refuseEtcWarpMs;
 size_t largestMesh;
 size_t largestTexture;
 size_t frameMeshBytes;
@@ -1841,6 +1847,22 @@ RasterSlot &RasterSlotOf(const RwRaster *raster)
     return rasterSlots[((u32)(uintptr_t)raster * 2654435761u) >> (32 - RASTER_SLOT_BITS)];
 }
 
+RasterData *FindRasterData(RwRaster *raster)
+{
+    if (!raster)
+        return NULL;
+    RasterSlot &slot = RasterSlotOf(raster);
+    if (slot.raster == raster)
+        return slot.data;
+    std::map<RwRaster *, RasterData>::iterator found = rasterData.find(raster);
+    if (found != rasterData.end()) {
+        slot.raster = raster;
+        slot.data = &found->second;
+        return slot.data;
+    }
+    return NULL;
+}
+
 RasterData *GetRasterData(RwRaster *raster)
 {
     if (!raster)
@@ -2291,7 +2313,13 @@ bool DegradeTexture(RasterData *data, int maxLevel, bool alpha, size_t bytes)
     data->alpha = alpha;
     data->levels = (RwUInt32)maxLevel + 1;
     data->gpuBytes = 0;
+    if (!data->substituted) {
+        data->substituted = true;
+        substitutedNow++;
+        PortMemoryTextureSubstituted(1);
+    }
     PortMemoryTextureDegraded(bytes);
+    PortTexCacheNotePressure();
     return true;
 }
 
@@ -2353,7 +2381,7 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
         level0 = width * height * 4;
     }
     size_t bytes = C3D_TexCalcTotalSize(level0, maxLevel);
-    if (!TexturePoolFits(bytes)) {
+    if ((pendingEtcFormat >= 0 && PortRenderRefusingEtc()) || !TexturePoolFits(bytes)) {
         if (degrade)
             return DegradeTexture(data, maxLevel, alpha, bytes);
         PortDiagFailure("texture gpu cap", NULL, 0);
@@ -2368,6 +2396,7 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
         // Pool budget allowed allocation, but linear heap fragmentation prevented C3D_TexInitWithParams
         if (!textureLinearFails++)
             PortDiagFailure("texture linear memory", NULL, 0);
+        PortTexCacheNotePressure();
         return degrade && DegradeTexture(data, maxLevel, alpha, bytes);
     }
     data->allocated = true;
@@ -3198,9 +3227,14 @@ void ShutdownGraphics()
     mainContext.view.offscreenWidth = 0;
     mainContext.view.offscreenHeight = 0;
     ReleaseBloomTargets();
+    PortTexCacheShutdown();
     for (std::map<RwRaster *, RasterData>::iterator item = rasterData.begin(); item != rasterData.end(); ++item)
         ReleaseRaster(item->second);
     rasterData.clear();
+    if (substitutedNow) {
+        PortMemoryTextureSubstituted(-(int)substitutedNow);
+        substitutedNow = 0;
+    }
     DrainPendingRenderTargetDeletes();
     // Clear direct-mapped raster slot pointers after erasing rasterData map nodes
     memset(rasterSlots, 0, sizeof(rasterSlots));
@@ -6816,7 +6850,17 @@ RwBool RasterDestroy(void *, void *rasterIn, RwInt32)
     mainContext.passRaster = NULL;
     mainContext.passRasterData = NULL;
     if (found != rasterData.end()) {
-        ReleaseRaster(found->second);
+        RasterData &data = found->second;
+        if (data.refillSlot >= 0) {
+            PortTexCacheForgetSubstituted(raster, data.refillSlot);
+            data.refillSlot = -1;
+        }
+        if (data.substituted) {
+            data.substituted = false;
+            substitutedNow--;
+            PortMemoryTextureSubstituted(-1);
+        }
+        ReleaseRaster(data);
         rasterData.erase(found);
     }
     // Clear direct-mapped hash slot before erasing the rasterData map node
@@ -7622,6 +7666,8 @@ RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
         return FALSE;
     RasterData *data = GetRasterData(raster);
     NoteDictionaryTexture(header, data);
+    if (data && !data->allocated)
+        PortTexCacheNoteUnrefillable();
     RwUInt32 levels = header.numMipLevels ? header.numMipLevels : 1;
     RwUInt32 width = header.width;
     RwUInt32 height = header.height;
@@ -7942,6 +7988,114 @@ void Port3dsEtcRasterLoaded(RwRaster *raster)
         return;
     FlushForGpu(data->texture.data, data->gpuBytes);
     TextureContentsChanged(mainContext, data);
+}
+
+void PortRenderSetRasterRefillSlot(RwRaster *raster, int32_t slot)
+{
+    RasterData *data = FindRasterData(raster);
+    if (data)
+        data->refillSlot = slot;
+}
+
+uint32_t PortRenderSubstitutedNow()
+{
+    return substitutedNow;
+}
+
+void PortRenderRefuseEtcForMs(uint32_t durationMs)
+{
+    if (!durationMs) {
+        refuseEtcUntilTick = 0;
+        return;
+    }
+    refuseEtcUntilTick = svcGetSystemTick() + ((u64)durationMs * SYSCLOCK_ARM11) / 1000ULL;
+}
+
+void PortRenderSetRefuseEtcAfterWarpMs(uint32_t durationMs)
+{
+    refuseEtcWarpMs = durationMs;
+}
+
+void PortRenderNotifyWarp()
+{
+    if (refuseEtcWarpMs)
+        PortRenderRefuseEtcForMs(refuseEtcWarpMs);
+}
+
+bool PortRenderRefusingEtc()
+{
+    return refuseEtcUntilTick != 0 && svcGetSystemTick() < refuseEtcUntilTick;
+}
+
+bool Port3dsRefillEtcRaster(RwRaster *raster, int width, int height, int levels, bool alpha, bool etc1a4,
+                            const void *payload, size_t payloadBytes)
+{
+    if (!graphicsOpen || frameActive || !raster || !payload || !payloadBytes)
+        return false;
+    RasterData *data = FindRasterData(raster);
+    if (!data || data->allocated || !data->substituted || data->vram || data->cameraCopy ||
+        data->offscreenTarget || raster->cpPixels)
+        return false;
+    if (raster->width != width || raster->height != height || levels <= 0 || data->levels != (RwUInt32)levels)
+        return false;
+    RwUInt32 texWidth = PowerOfTwo((RwUInt32)width);
+    RwUInt32 texHeight = PowerOfTwo((RwUInt32)height);
+    if (width <= 0 || height <= 0 || texWidth > MAX_TEXTURE_SIZE || texHeight > MAX_TEXTURE_SIZE ||
+        (texWidth != (RwUInt32)width && width > 8) || (texHeight != (RwUInt32)height && height > 8))
+        return false;
+    int maxLevel = C3D_TexCalcMaxLevel(texWidth, texHeight);
+    if (maxLevel < 0)
+        maxLevel = 0;
+    if (levels - 1 < maxLevel)
+        maxLevel = levels - 1;
+    if (maxLevel + 1 != levels)
+        return false;
+    GPU_TEXCOLOR gpuFormat = etc1a4 ? GPU_ETC1A4 : GPU_ETC1;
+    size_t level0 = gpuFormat == GPU_ETC1A4 ? (size_t)texWidth * texHeight : ((size_t)texWidth * texHeight) / 2;
+    if (C3D_TexCalcTotalSize(level0, maxLevel) != payloadBytes)
+        return false;
+    if (PortMemoryTexturePoolFree() < GTASA_3DS_TEXTURE_POOL_RESERVE + payloadBytes)
+        return false;
+    if (!TexturePoolFits(payloadBytes + GTASA_3DS_TEXTURE_POOL_RESERVE))
+        return false;
+    C3D_Tex tex;
+    memset(&tex, 0, sizeof(tex));
+    C3D_TexInitParams params = {(u16)texWidth, (u16)texHeight, (u8)maxLevel, gpuFormat, GPU_TEX_2D, false};
+    bool created = C3D_TexInitWithParams(&tex, NULL, params);
+    // Retry between frames after draining deferred frees to relieve linear fragmentation.
+    if (!created && ReleaseDeferred())
+        created = C3D_TexInitWithParams(&tex, NULL, params);
+    if (!created) {
+        PortMemoryLinearShortfall(payloadBytes);
+        PortTexCacheNotePressure();
+        return false;
+    }
+    if (!tex.data || C3D_TexCalcTotalSize(tex.size, tex.maxLevel) < payloadBytes) {
+        C3D_TexDelete(&tex);
+        return false;
+    }
+    memcpy(tex.data, payload, payloadBytes);
+    data->texture = tex;
+    data->allocated = true;
+    data->substituted = false;
+    data->refillSlot = -1;
+    data->gpuBytes = payloadBytes;
+    data->levels = (RwUInt32)levels;
+    data->alpha = alpha;
+    if (payloadBytes > largestTexture)
+        largestTexture = payloadBytes;
+    gpuTextureBytes += payloadBytes;
+    PortMemoryTextureAlloc(payloadBytes, false);
+    substitutedNow--;
+    PortMemoryTextureSubstituted(-1);
+    C3D_TexSetWrap(&data->texture, GPU_REPEAT, GPU_REPEAT);
+    C3D_TexSetFilter(&data->texture, GPU_LINEAR, GPU_LINEAR);
+    C3D_TexSetFilterMipmap(&data->texture, GPU_LINEAR);
+    if (maxLevel > 0)
+        C3D_TexSetLodBias(&data->texture, -0.5f);
+    FlushForGpu(data->texture.data, payloadBytes);
+    TextureContentsChanged(mainContext, data);
+    return true;
 }
 
 static void DownsampleMipLevel(const RwUInt8 *source, RwUInt32 width, RwUInt32 height, bool alpha, RwUInt8 *destination)

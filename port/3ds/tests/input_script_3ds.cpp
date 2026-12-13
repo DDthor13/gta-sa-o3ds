@@ -757,6 +757,36 @@ static void CheckVfx()
     CHECK(Port3dsParseInputScript("0 vfx bloom 1 0\n", &script) == 1);
 }
 
+// Verify immediate and post-warp ETC refusal script command parsing
+static void CheckTexRefuse()
+{
+    CHECK(Port3dsParseInputScript("0 texrefuse 4\n10 TEXREFUSE 0.5\n20 texrefuse 0\n"
+                                  "30 texrefuse_warp 4\n40 TEXREFUSE_WARP 1.25\n50 texrefuse_warp 0\n",
+                                  &script) == 0);
+    CHECK(script.count == 6);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_TEX_REFUSE && script.steps[0].args[0] == 4000);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_TEX_REFUSE && script.steps[1].args[0] == 500);
+    CHECK(script.steps[2].command == PORT3DS_SCRIPT_TEX_REFUSE && script.steps[2].args[0] == 0);
+    CHECK(script.steps[3].command == PORT3DS_SCRIPT_TEX_REFUSE_WARP && script.steps[3].args[0] == 4000);
+    CHECK(script.steps[4].command == PORT3DS_SCRIPT_TEX_REFUSE_WARP && script.steps[4].args[0] == 1250);
+    CHECK(script.steps[5].command == PORT3DS_SCRIPT_TEX_REFUSE_WARP && script.steps[5].args[0] == 0);
+    CHECK(Port3dsParseInputScript("0 texrefuse 600\n10 texrefuse_warp 600.000\n", &script) == 0 &&
+          script.steps[0].args[0] == 600000 && script.steps[1].args[0] == 600000);
+    CHECK(Port3dsParseInputScript("0 texrefuse\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 texrefuse -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 texrefuse 601\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 texrefuse 600.001\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 texrefuse 1.2345\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 texrefuse 4.\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 texrefuse .5\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 texrefuse 4s\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 texrefuse 4 1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 texrefuse_warp\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 texrefuse_warp -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 texrefuse_warp 601\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 texrefuse_warp abc\n", &script) == 1);
+}
+
 int main()
 {
     CheckCommands();
@@ -784,6 +814,7 @@ int main()
     CheckIm2DLines();
     CheckPostFx();
     CheckVfx();
+    CheckTexRefuse();
     CheckSteer();
     CheckPace();
     CheckParse();

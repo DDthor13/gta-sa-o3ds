@@ -385,3 +385,9 @@ add_executable(frame_limit_3ds_test frame_limit_3ds.cpp)
 set_property(TARGET frame_limit_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(frame_limit_3ds_test PRIVATE ../include)
 add_test(NAME frame_limit_3ds COMMAND frame_limit_3ds_test)
+
+# Test bounded in-place texture refill queue, batch coalescing, and gating
+add_executable(texrefill_3ds_test texrefill_3ds.cpp)
+set_property(TARGET texrefill_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(texrefill_3ds_test PRIVATE ../include)
+add_test(NAME texrefill_3ds COMMAND texrefill_3ds_test)

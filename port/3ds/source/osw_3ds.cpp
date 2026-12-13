@@ -44,6 +44,7 @@
 #include "repeatable_3ds.h"
 #include "texcache_3ds.h"
 #include "texcache_generate_3ds.h"
+#include "texcache_reader_3ds.h"
 #include "vfx_settings_3ds.h"
 #include "Audio/AudioEngine.h"
 #include "Audio/AEStreamingChannel.h"
@@ -688,6 +689,8 @@ void TestInputLoad()
     TestInputLocalLightClear();
     testIm2DLines = false;
     TestInputPostFxReset();
+    PortRenderRefuseEtcForMs(0);
+    PortRenderSetRefuseEtcAfterWarpMs(0);
     char text[8192];
     int length = PortReadTestInputScript(text, sizeof(text));
     if (length < 0)
@@ -857,6 +860,7 @@ void TestInputWarp(CPlayerPed *ped, const Port3dsScriptStep &step)
     CWanted::SetMaximumWantedLevel(WANTED_CLEAN);
     float x = (float)step.args[0], y = (float)step.args[1];
     u64 start = TestInputNow();
+    PortRenderNotifyWarp();
     CTimer::Stop();
     CStreaming::LoadSceneCollision(CVector(x, y, 0.0f));
     bool ground = false;
@@ -1541,11 +1545,27 @@ void TestInputCommandUpdate()
             PortDiagEvent("test input", detail);
             break;
         }
+        case PORT3DS_SCRIPT_TEX_REFUSE: {
+            uint32_t durationMs = (uint32_t)step.args[0];
+            PortRenderRefuseEtcForMs(durationMs);
+            snprintf(detail, sizeof(detail), "texrefuse %ums", (unsigned int)durationMs);
+            PortDiagEvent("test input", detail);
+            break;
+        }
+        case PORT3DS_SCRIPT_TEX_REFUSE_WARP: {
+            uint32_t durationMs = (uint32_t)step.args[0];
+            PortRenderSetRefuseEtcAfterWarpMs(durationMs);
+            snprintf(detail, sizeof(detail), "texrefuse_warp %ums", (unsigned int)durationMs);
+            PortDiagEvent("test input", detail);
+            break;
+        }
         case PORT3DS_SCRIPT_QUIT:
             // Request shutdown through RsGlobal.quit just like a Home button exit.
             TestInputLocalLightClear();
             testIm2DLines = false;
             TestInputPostFxReset();
+            PortRenderRefuseEtcForMs(0);
+            PortRenderSetRefuseEtcAfterWarpMs(0);
             exitReason = "Script";
             PortDiagEvent("exit requested", exitReason);
             RsGlobal.quit = TRUE;

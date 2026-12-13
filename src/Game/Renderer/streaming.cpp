@@ -132,6 +132,7 @@ void EmptyStreamingFunction3() // real name unknown: an empty function nothing c
 #ifdef PLATFORM_3DS
 #include "stream_counters_3ds.h"
 #include "repeatable_3ds.h"
+#include "texrefill_3ds.h"
 #endif
 
 // The numbers left bare in this file (#4452) are Android's literals too: model ids in the tables below, one-off timings
@@ -344,6 +345,7 @@ int32 CStreaming::AddImageToList(const char *pImageName, bool bRegisterFiles)
 void CStreaming::Shutdown()
 {
 #ifdef PLATFORM_3DS
+    PortTexCacheShutdown();
     if (ms_pStreamingBuffer[0])
         PortMemoryStreamingBufferFree(2 * ms_streamingBufferSize * CDSTREAM_SECTOR_SIZE);
 #endif
@@ -682,7 +684,10 @@ void CStreaming::Update()
     // Evict resident assets before loading if linear allocation reported a shortfall.
     size_t shortfall = PortMemoryTakeLinearShortfall();
     if (shortfall)
+    {
+        PortTexCacheNotePressure();
         MakeLinearSpaceFor((int32)shortfall);
+    }
 #endif
     LoadRequestedModels();
 #ifdef PLATFORM_3DS
@@ -1285,6 +1290,19 @@ bool CStreaming::HasVehicleUpgradeLoaded(int32 modelId)
 // 2026-11-17: the TXD arm is written like the model arm, the parent test's failure as the else of the success path.
 // The early return ahead of the flags test is gone; with this shape the second arm's IsFlagSet/AddToList also
 // takes Android's pHasLoaded. pHasLoaded at the RequestModel and GetCdSize() sites still spills it to a stack slot
+#ifdef PLATFORM_3DS
+struct PortTxdBufferScope {
+    PortTxdBufferScope(const void *buffer, uint32 cdPosn)
+    {
+        PortTexCacheBeginTxdBuffer(buffer, cdPosn);
+    }
+    ~PortTxdBufferScope()
+    {
+        PortTexCacheEndTxdBuffer();
+    }
+};
+#endif
+
 bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
 {
     CBaseModelInfo *pModelInfo;
@@ -1392,6 +1410,9 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
     }
     else if (index >= RESOURCE_ID_TXD && index < RESOURCE_ID_COL)
     {
+#ifdef PLATFORM_3DS
+        PortTxdBufferScope txdScope(pBuffer, ms_aInfoForModel[index].GetCdPosn());
+#endif
         int32 txd = index - RESOURCE_ID_TXD;
         int32 parent = CTxdStore::GetParentTxdSlot(txd);
 
@@ -1599,6 +1620,9 @@ bool CStreaming::FinishLoadingLargeFile(char *pBuffer, int32 index)
     }
     else if (index < RESOURCE_ID_COL)
     {
+#ifdef PLATFORM_3DS
+        PortTxdBufferScope txdScope(pBuffer, ms_aInfoForModel[index].GetCdPosn());
+#endif
         CTxdStore::AddRef(index - RESOURCE_ID_TXD);
         rt = CTxdStore::FinishLoadTxd(index - RESOURCE_ID_TXD, pStream);
         CTxdStore::RemoveRefWithoutDelete(index - RESOURCE_ID_TXD);
@@ -2161,6 +2185,7 @@ bool CStreaming::ContinueTxdParts(int32 ch, int32 slot)
     memInfo.start = (RwUInt8 *)pBuffer;
     memInfo.length = bytes;
     PortStreamConvertBegin();
+    PortTxdBufferScope txdScope(pBuffer, ms_aInfoForModel[index].GetCdPosn());
     RwStream *pStream = _rwStreamInitialize(&gStreamingStream, FALSE, rwSTREAMMEMORY, rwSTREAMREAD, &memInfo);
     int32 done = CTxdStore::ContinueLoadTxdParts(txd, pStream, gConvertDeadlineUs);
     RwStreamClose(pStream, &memInfo);
@@ -2234,6 +2259,30 @@ void CStreaming::LoadRequestedModelsBounded(int32 &currentChannel)
     if (resume == -1 && ms_channel[ch].status == STATUS_IDLE && ms_channel[1 - ch].status == STATUS_LOADING &&
         ConvertTimeLeft() && ProcessLoadingChannel(1 - ch) && ms_channel[1 - ch].status == STATUS_LOADING)
         resume = 1 - ch;
+    if (ConvertTimeLeft())
+    {
+        size_t refillPoolBytes = PortTexCacheRefillPoolTarget();
+        if (refillPoolBytes)
+        {
+            size_t beforePool = PortMemoryTexturePoolFree();
+            int evicts = 0;
+            PortStreamEvictBegin();
+            while (PortMemoryTexturePoolFree() < refillPoolBytes + GTASA_3DS_TEXTURE_POOL_RESERVE &&
+                   evicts < 16 && ConvertTimeLeft())
+            {
+                if (!RemoveLeastUsedModel(STRFLAG_LOADSCENE))
+                {
+                    PortTexCacheNoteEvictStall();
+                    break;
+                }
+                evicts++;
+            }
+            if (evicts == 16 && PortMemoryTexturePoolFree() <= beforePool)
+                PortTexCacheNoteEvictStall();
+            PortStreamEvictEnd();
+        }
+    }
+    PortTexCacheRefillStep(gConvertDeadlineUs);
     gConvertDeadlineUs = 0;
     gFirstConverted = -1;
     gConvertEndUs = PortStreamUs();

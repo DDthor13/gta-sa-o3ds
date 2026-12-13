@@ -71,6 +71,7 @@ volatile uint32_t textureVramCurrent;
 volatile uint32_t textureVramHighWater;
 volatile uint32_t textureDegradedCount;
 volatile uint32_t textureDegradedBytes;
+volatile uint32_t textureSubstitutedNow;
 volatile uint32_t textureQueuedCurrent;
 uint32_t textureBudget = GTASA_3DS_TEXTURE_BUDGET;
 uint32_t streamingBudget = GTASA_3DS_STREAMING_MEMORY_BUDGET;
@@ -525,6 +526,7 @@ void PortMemoryGetUsage(PortMemoryUsage *usage)
     usage->failedAllocations = heapFailed;
     usage->degradedTextures = textureDegradedCount;
     usage->degradedBytes = textureDegradedBytes;
+    usage->substitutedNow = textureSubstitutedNow;
 }
 
 unsigned int PortMemoryCapStreamingBuffer(unsigned int sectors)
@@ -683,6 +685,14 @@ void PortMemoryTextureDegraded(size_t bytes)
 {
     __sync_add_and_fetch(&textureDegradedCount, 1);
     __sync_add_and_fetch(&textureDegradedBytes, (uint32_t)bytes);
+}
+
+void PortMemoryTextureSubstituted(int delta)
+{
+    if (delta > 0)
+        __sync_add_and_fetch(&textureSubstitutedNow, (uint32_t)delta);
+    else if (delta < 0)
+        __sync_sub_and_fetch(&textureSubstitutedNow, (uint32_t)(-delta));
 }
 
 void PortMemoryRasterAlloc(size_t bytes)
