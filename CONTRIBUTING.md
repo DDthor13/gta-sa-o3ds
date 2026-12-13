@@ -7,9 +7,9 @@ This repository is a downstream fork of [Almamu/sa_modern](https://github.com/Al
 ## Rules
 
 - **Sources.** Code and data may only be copied from the Android decompilation and its migrated IDA database. SilentPatch for GTA San Andreas (MIT, by Silent) may be used for fixes of PC's own bugs: translate the fix into plain source (no hooking, no byte patching), verify the cause in `src/`, and credit it with a `// Fix from SilentPatch (MIT, by Silent): <what>` comment at the fix and `"from SilentPatch"` in the pull request. Do not consult other GTA decompilations or reimplementations.
-- **PC's behaviour and visuals.** Ports keep PC's code and look: Android's renderer and audio are taken where the platform needs them, never its visual changes ([docs/linux-port.md](docs/linux-port.md) lists them). Prefer PC's own code over a thin platform layer, and keep New Nintendo 3DS platform code under `port/3ds/`.
+- **PC's behaviour and visuals.** Ports keep PC's code and look: Android's renderer and audio are taken where the platform needs them, never its visual changes. Prefer PC's own code over a thin platform layer, and keep New Nintendo 3DS platform code under `port/3ds/`.
 - **Fixes are plain code.** There is no `GTA_FIXES` or `GTA_PORT` switch: a fix replaces PC's code, with a comment stating what PC did and why it changed. Platform-specific code goes behind its platform define (`PLATFORM_3DS`, `PLATFORM_LINUX`, `_WIN64`, `__APPLE__`), not a project-wide switch.
-- **Times go through `CTimer`'s helpers.** A comparison of a time with a clock (`HasPassed`, `HasReached`, `IsAhead`, `GetTimeSince`) or a step of the clock (`IsNewStep`, `GetStepsElapsed`) uses the helpers in `Timer.h`, which remain valid across the clock's 32-bit wrap, with any sentinel tested at the call site ([docs/timers.md](docs/timers.md)).
+- **Times go through `CTimer`'s helpers.** A comparison of a time with a clock (`HasPassed`, `HasReached`, `IsAhead`, `GetTimeSince`) or a step of the clock (`IsNewStep`, `GetStepsElapsed`) uses the helpers in `Timer.h`, which remain valid across the clock's 32-bit wrap, with any sentinel tested at the call site.
 - **Every platform builds.** Changes must keep the New Nintendo 3DS build (`port/3ds/`) and the upstream desktop builds (Windows x86 and x64, Linux, and macOS) building; the upstream `gates` check (`verify.yml`) builds all desktop targets.
 - **Names stay honest.** Use the original name wherever Android's source, `libGTASA`'s DWARF, or the RenderWare SDK provides one. Where none is known, give it a name matching the surrounding conventions with a comment such as `// real name unknown: named from its use in CFoo::Bar (was unk_8a1234)`.
 - **Saves stay PC's.** Ports read and write PC's 32-bit save format so saves move freely between builds and PC.
@@ -26,12 +26,12 @@ Every change a player can see or feel (rendering, HUD and menus, camera, physics
 
 ## Building and testing
 
-See [Building from source](README.md#building-from-source) in `README.md` for full build commands. In brief:
+See [Building from source](README.md#building-from-source) and [Desktop builds](README.md#desktop-builds-windows-linux-macos) in `README.md` for prerequisites, CMake options, and full build commands. In brief:
 
 - **New Nintendo 3DS:** `cmake -S port/3ds -B build/3ds -DCMAKE_TOOLCHAIN_FILE="$PWD/port/3ds/arm11-toolchain.cmake" -DCMAKE_BUILD_TYPE=RelWithDebInfo` followed by `cmake --build build/3ds --target gtasa-3ds-link -j2` (and `gtasa-3ds-cia` for `.cia`). Run host and tool tests via `cmake -S port/3ds/tests -B build/3ds-host-tests -DCMAKE_BUILD_TYPE=Debug`, `ctest --test-dir build/3ds-host-tests --output-on-failure`, and `python3 -m unittest discover -s port/3ds/tests -p 'test_*.py'`.
-- **Windows (x86 and x64):** Visual Studio 2019 or later with C++ and a Windows 10/11 SDK, plus Python 3 (`python tools/windows.py --arch x86` or `x64`, or `python tools/windows_libs.py` followed by `ide/vs2025/gtasa.sln`).
-- **Linux (i386, x86-64, aarch64):** `nix-shell nix/linux-port-shell.nix --run 'cmake -S port/linux -B build/linux && cmake --build build/linux'`, or CMake with distribution packages ([docs/linux-port.md](docs/linux-port.md#dependencies)).
-- **macOS (arm64, x86-64):** CMake with Homebrew packages ([docs/macos-port.md](docs/macos-port.md#building)).
+- **Windows (x86 and x64):** Visual Studio 2019 or later with C++ and a Windows 10/11 SDK, plus Python 3 (`python tools/windows.py --arch x86` or `x64`, or `ide/vs2025/gtasa.sln`).
+- **Linux (i386, x86-64, aarch64):** `nix-shell nix/linux-port-shell.nix --run 'cmake -S port/linux -B build/linux && cmake --build build/linux'`, or CMake with Clang and distribution packages ([Linux builds](README.md#desktop-builds-windows-linux-macos)).
+- **macOS (arm64, x86-64):** CMake with Homebrew packages ([macOS builds](README.md#desktop-builds-windows-linux-macos)).
 
 ## Adding, moving or removing a file
 
@@ -42,7 +42,7 @@ See [Building from source](README.md#building-from-source) in `README.md` for fu
 
 Work on a branch from `main` (or a fork), with one pull request per change. State how the change was verified, including which builds were compiled and what host tests, emulator runs, or hardware checks were performed.
 
-For upstream pull requests to `Almamu/sa_modern`, also add an entry to [docs/journal/](docs/journal/README.md) and update the upstream wiki's [Fixes](https://github.com/Almamu/sa_modern/wiki/Fixes) or [Port fixes](https://github.com/Almamu/sa_modern/wiki/Port-fixes) pages with before/after media when fixing a PC or port bug. Run `tools/check-build-tools.py` after changing shared build scripts under `tools/` ([tools/README.md](tools/README.md)).
+For upstream pull requests to `Almamu/sa_modern`, update the upstream wiki's [Fixes](https://github.com/Almamu/sa_modern/wiki/Fixes) or [Port fixes](https://github.com/Almamu/sa_modern/wiki/Port-fixes) pages with before/after media when fixing a PC or port bug. Run `python3 tools/check-build-tools.py` after changing shared build scripts under `tools/`.
 
 ## Upstream merges
 

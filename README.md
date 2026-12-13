@@ -142,16 +142,70 @@ ctest --test-dir build/3ds-host-tests --output-on-failure
 python3 -m unittest discover -s port/3ds/tests -p 'test_*.py'
 ```
 
-## Upstream desktop ports and tools
+## Desktop builds (Windows, Linux, macOS)
 
-Upstream builds from [Almamu/sa_modern](https://github.com/Almamu/sa_modern) (`upstream` branch) remain supported in the same source tree:
+Upstream desktop builds remain supported in the same source tree alongside `port/3ds/`.
 
-| Target | Build | Output | Documentation |
-| --- | --- | --- | --- |
-| Windows x86 / x64 | `python tools/windows.py --arch x86` (or `x64`), or `ide/vs2025/gtasa.sln` | `build/windows-<arch>/gta_sa.exe` | [`ide/README.md`](ide/README.md) |
-| Linux i386 / x86-64 / aarch64 | `nix-shell nix/linux-port-shell.nix --run 'cmake -S port/linux -B build/linux && cmake --build build/linux'` | `build/linux/gta_sa` | [`docs/linux-port.md`](docs/linux-port.md) |
-| macOS arm64 / x86-64 | `cmake -S port/linux -B build/macos -DCMAKE_BUILD_TYPE=RelWithDebInfo && cmake --build build/macos -j8` | `build/macos/gtasa-pc.app` | [`docs/macos-port.md`](docs/macos-port.md#building) |
-| Recompiled scripts & data | `python3 tools/build-scm.py`, `python3 tools/data-files.py`, `python3 tools/gxt.py` | `main.scm`, `script.img`, fixed data and `.gxt` | [`tools/README.md`](tools/README.md) |
+### Linux (`i386`, `x86-64`, `aarch64`)
+
+- **Compiler requirement:** **Clang** is required (`CC=clang CXX=clang++`); GCC rejects four units in `src/` that rely on delayed template instantiation.
+- **Nix shell (reproducible toolchain and dependencies):**
+  - `i386` (default): `nix-shell nix/linux-port-shell.nix --run 'cmake -S port/linux -B build/linux && cmake --build build/linux'`
+  - `x86-64`: `nix-shell nix/linux-port-shell.nix --arg x64 true --run 'cmake -S port/linux -B build/linux64 -DGTASA_PORT_ARCH=x86_64 && cmake --build build/linux64'`
+  - `aarch64` (cross-compiled): `nix-shell nix/linux-port-shell.nix --arg arm64 true --run 'cmake -S port/linux -B build/linux-arm64 -DCMAKE_TOOLCHAIN_FILE=$PWD/port/linux/cmake/aarch64-linux-gnu.cmake && cmake --build build/linux-arm64'`
+- **Distribution packages:**
+  - **Debian / Ubuntu (`i386`):** run `sudo dpkg --add-architecture i386 && sudo apt update`, install `gcc-multilib g++-multilib clang cmake pkg-config libsdl2-dev:i386 libgles-dev:i386 libegl-dev:i386 libgl1-mesa-dri:i386 libopenal-dev:i386 libvorbis-dev:i386 libogg-dev:i386 libavcodec-dev:i386 libavformat-dev:i386 libswscale-dev:i386` (plus optional `libvulkan-dev:i386 libshaderc-dev:i386 mesa-vulkan-drivers:i386` for Vulkan), and export `CC=clang CXX=clang++ PKG_CONFIG_LIBDIR=/usr/lib/i386-linux-gnu/pkgconfig:/usr/share/pkgconfig` before configuring CMake. For `x86-64`, install the non-`:i386` packages with `g++` instead of multilib and omit `PKG_CONFIG_LIBDIR`.
+  - **Fedora (`i686`):** install `glibc-devel.i686 libstdc++-devel.i686 clang cmake SDL2-devel.i686 mesa-libGLES-devel.i686 mesa-libEGL-devel.i686 openal-soft-devel.i686 libvorbis-devel.i686 libogg-devel.i686` (plus optional FFmpeg and Vulkan `.i686` packages).
+  - **Arch (`[multilib]` enabled):** install `lib32-glibc lib32-gcc-libs clang cmake lib32-sdl2-compat lib32-mesa lib32-libglvnd lib32-openal lib32-libvorbis lib32-libogg lib32-ffmpeg` (plus optional `lib32-vulkan-icd-loader vulkan-headers shaderc` for Vulkan).
+- **CMake build and options:** Run `cmake -S port/linux -B build/linux && cmake --build build/linux` to produce `build/linux/gta_sa` and `gta_sa.symbols.txt`. Cross-compile for `aarch64` with `-DCMAKE_TOOLCHAIN_FILE="$PWD/port/linux/cmake/aarch64-linux-gnu.cmake"` (and `-DGTASA_AARCH64_SYSROOT=<sysroot>` outside the Nix shell if not using the system cross sysroot). Key options:
+  - `-DGTASA_PORT_ARCH=i386|x86_64|aarch64`
+  - `-DGTASA_PORT_WINDOW=auto|sdl2|headless`
+  - `-DGTASA_PORT_RENDERER=auto|gles2|null`
+  - `-DGTASA_PORT_VULKAN=auto|on|off`
+  - `-DGTASA_PORT_AUDIO=auto|openal|null`
+  - `-DGTASA_PORT_USERTRACKS=auto|ffmpeg|null`
+  - `-DGTASA_PORT_MOVIES=auto|ffmpeg|null`
+- **Runtime flags and configuration:**
+  - `--data <dir>` (or `--data=<dir>`) and `GTASA_DATA`: locate the PC 1.0 game data directory (otherwise the current working directory is used).
+  - `--diagnose`: print SDL, OpenGL ES, EGL, and Vulkan driver diagnostics and exit without game files.
+  - `GTASA_USER_DIR=<dir>`: override the user directory (defaults to `$XDG_DATA_HOME/gtasa-pc` or `~/.local/share/gtasa-pc`) holding saves, `gta_sa.set`, `settings.ini`, `User Tracks/`, and crash or hang reports.
+  - `GTASA_RENDERER=gles2|vulkan`: preselect OpenGL ES 2 or Vulkan in the startup dialog.
+  - `GTASA_PORT_WINDOWED=1`: force windowed mode at the active resolution for that run (desktop builds default to fullscreen).
+  - `SkipIntro=1` under `[GTA:San Andreas]` in `settings.ini`: skip intro movies and startup titles straight into loading.
+  - `gamecontrollerdb.txt` in the user directory: add or override SDL2 controller mappings (omit any `platform:` field).
+
+### macOS (`arm64`, `x86-64`, universal `.app`)
+
+- **Prerequisites:** Xcode Command Line Tools and Homebrew packages:
+
+```sh
+brew install cmake pkgconf sdl2 openal-soft ffmpeg libvorbis libogg shaderc spirv-cross
+```
+
+- **Build `.app`:**
+
+```sh
+cmake -S port/linux -B build/macos -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build/macos -j8
+```
+
+This produces `build/macos/gtasa-pc.app` with Homebrew dynamic libraries copied into `Contents/Frameworks` and signed ad hoc. Pass `-DCMAKE_OSX_ARCHITECTURES=arm64` or `x86_64` to target a specific slice, or `-DGTASA_MACOS_BUNDLE_LIBS=OFF` to sign without bundling libraries.
+
+- **Universal `.app`:** Build the `arm64` and `x86_64` bundles separately and join them with `python3 port/macos/tools/make-universal.py arm64/gtasa-pc.app x86_64/gtasa-pc.app gtasa-pc.app`.
+- **Metal runtime behavior:** Uses Metal (`rq/metal`) with runtime GLSL-to-SPIR-V-to-MSL compilation and background shader precompilation, launching directly without a renderer selector dialog. Launching from Finder opens an AppKit folder picker (`NSOpenPanel`) on first run to locate and remember the PC 1.0 data folder (`--data` and `GTASA_DATA` also work from Terminal). User data (`saves`, `gta_sa.set`, `settings.ini`, `gamecontrollerdb.txt`) is stored in `~/Library/Application Support/gtasa-pc` (or `$GTASA_USER_DIR`). Set `Windowed=1` under `[GTA:San Andreas]` in `settings.ini` or `GTASA_PORT_WINDOWED=1` for windowed mode.
+
+### Windows (`x86`, `x64`)
+
+- **Prerequisites:** Visual Studio 2019–2026 (Community or later) with the **Desktop development with C++** workload and a Windows 10 or 11 SDK, Python 3.8+ (for `tools/windows.py`), and an internet connection on the first build to download and SHA-256-verify prebuilt D3DX9, OpenAL Soft, SDL2, and FFmpeg archives into `build/windows-libs/`.
+- **Command-line build:** Run `python tools/windows.py --arch x86` or `python tools/windows.py --arch x64` to produce `build/windows-<arch>/gta_sa.exe`, PDB/symbols files, and runtime DLLs.
+- **Visual Studio build:** Open `ide/vs2025/gtasa.sln`, choose the `Normal` configuration for `Win32` or `x64`, and build (`build/ide/vs2025/<platform>/`).
+- **Running:** Copy `gta_sa.exe` and its DLLs (`D3DX9_43.dll`, `OpenAL32.dll`, `SDL2.dll`, and the FFmpeg DLLs) into the PC 1.0 game directory, then choose Direct3D 9, OpenGL, or Vulkan in the startup dialog.
+
+### Scripts and data tools
+
+- `python3 tools/build-scm.py` — build the script compiler submodule and compile `scm/sources` into `build/scm/main.scm` and `build/scm/script.img` (`--base`, `--check`).
+- `python3 tools/data-files.py` — verify PC 1.0 data/text baselines (`--check`), list applied data fixes (`--fixes`), or stage fixed data files and `.gxt` tables (`--stage <dir>`).
+- `python3 tools/gxt.py` — decompile, compile, build, and hash `.gxt` localization tables (`decompile`, `compile`, `build`, `hash`).
 
 ## Contributing
 
@@ -161,6 +215,22 @@ Pull requests target `main` (New Nintendo 3DS port). Decompilation matching fixe
 
 The project source code (`src/`, `port/`, `tools/`, build configuration, and documentation) is free software under the [GNU General Public License, version 3](LICENSE) or later.
 
-Third-party libraries under `thirdparty/` retain their upstream licences ([`docs/third-party.md`](docs/third-party.md)).
+Third-party libraries and headers in `thirdparty/` and Windows build-time dependencies remain under their upstream licences:
+
+| Component | Source / Origin | Licence |
+| --- | --- | --- |
+| `zlib-1.1.3` | `thirdparty/zlib-1.1.3` | zlib License |
+| `libpng-1.0.12` | `thirdparty/libpng-1.0.12` | libpng License |
+| `jpeg-6b` | `thirdparty/jpeg-6b` | IJG License |
+| `libogg-1.3.6` | `thirdparty/libogg-1.3.6` | BSD-3-Clause |
+| `libvorbis-1.3.7` | `thirdparty/libvorbis-1.3.7` | BSD-3-Clause |
+| `rg_etc1` `1.04` | `thirdparty/rg_etc1` | zlib License |
+| Khronos GLES2 / EGL headers | `thirdparty/khronos` | MIT (`gl2.h`, `gl2ext.h`, `khrplatform.h`), Apache-2.0 (`gl2platform.h`, `egl.h`, `eglplatform.h`) |
+| Vulkan Headers `1.4.357` | `thirdparty/vulkan-headers-1.4.357` | Apache-2.0 OR MIT |
+| SilentPatch fixes | `thirdparty/silentpatch/LICENSE` (plain-source PC bug fixes) | MIT License |
+| D3DX9 `9.29.952.8` (Windows prebuilt) | `Microsoft.DXSDK.D3DX` (`build/windows-libs/d3dx`) | Microsoft DirectX Redistributable License |
+| OpenAL Soft `1.25.2` (Windows prebuilt) | `openal-soft.org` (`build/windows-libs/openal-soft`) | LGPL-2.1-or-later |
+| SDL2 `2.32.10` (Windows prebuilt) | `libsdl.org` (`build/windows-libs/sdl2`) | zlib License |
+| FFmpeg (`8.1.4` x64, `6.0` x86 Windows prebuilt) | `FFmpeg-Builds` (`build/windows-libs/ffmpeg-*`) | LGPL-3.0-or-later |
 
 _Grand Theft Auto: San Andreas_ and its game executables, scripts, audio, textures, and assets belong to Rockstar Games and Take-Two Interactive. No game files are included in this repository; a copy of the PC 1.0 game is required to run any build. This is an unofficial community project and is not affiliated with, endorsed by, or supported by Rockstar Games, Take-Two Interactive, or Nintendo.
