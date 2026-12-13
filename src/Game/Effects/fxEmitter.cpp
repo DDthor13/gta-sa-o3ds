@@ -859,6 +859,20 @@ void FxEmitterBP_c::RenderHeatHaze(RwCamera *camPtr, uint32 txdHashKey, float br
         RwV3dScale(&left, &prtRight, renderInfo.size.x * renderInfo.spriteRect.z);
         RwV3dScale(&right, &prtRight, renderInfo.size.x * renderInfo.spriteRect.w);
 
+#ifdef PLATFORM_3DS
+        float halfWidth = renderInfo.size.x * (renderInfo.spriteRect.z - renderInfo.spriteRect.w) * 0.5f;
+        float halfHeight = renderInfo.size.y * (renderInfo.spriteRect.x - renderInfo.spriteRect.y) * 0.5f;
+        CVector toParticle = CVector(prtPos) - TheCamera.GetPosition();
+        float depth = DotProduct(toParticle, TheCamera.GetForward());
+        const RwV2d *viewWindow = RwCameraGetViewWindow(camPtr);
+        float screens = PortFxQuadScreens(halfWidth, halfHeight, depth, viewWindow->x, viewWindow->y);
+        if (!PortFxFillTake(screens))
+        {
+            prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
+            continue;
+        }
+#endif
+
         RenderAddTri(prtPos.x + top.x + left.x, prtPos.y + top.y + left.y, prtPos.z + top.z + left.z,
                      prtPos.x + bottom.x + right.x, prtPos.y + bottom.y + right.y, prtPos.z + bottom.z + right.z,
                      prtPos.x + top.x + right.x, prtPos.y + top.y + right.y, prtPos.z + top.z + right.z, 0.0f, 0.0f,

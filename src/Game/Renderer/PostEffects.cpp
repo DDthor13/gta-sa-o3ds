@@ -160,6 +160,9 @@ RwUInt128 *CPostEffects::m_pDmaPkt = NULL;
 int32 CPostEffects::m_defScreenXPosn;
 int32 CPostEffects::m_defScreenYPosn;
 RwRaster *CPostEffects::pRasterFrontBuffer = NULL;
+#ifdef PLATFORM_3DS
+static bool s_frontBufferCopiedThisFrame;
+#endif
 
 // the filters' screen quad: two triangles. Real names unknown: Android has the literals
 #define PE_QUAD_NUM_VERTICES 4  // real name unknown
@@ -606,6 +609,7 @@ void CPostEffects::Render()
 
     RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSCLAMP);
 #ifdef PLATFORM_3DS
+    s_frontBufferCopiedThisFrame = false;
     // Copy the front buffer only when an enabled post effect samples it.
     bool bloomActive = m_bRadiosity || (PortVfxGetBloom() && !m_bNightVision && !m_bInfraredVision);
     bool needFrontBuffer = (m_bDarknessFilter && !m_bNightVision && !m_bInfraredVision) ||
@@ -646,6 +650,7 @@ void CPostEffects::Render()
         RwRasterRenderFast(RwCameraGetRaster(Scene.camera), 0, 0);
         RwRasterPopContext();
         RsCameraBeginUpdate(Scene.camera);
+        s_frontBufferCopiedThisFrame = true;
     }
 #else
     RwCameraEndUpdate(Scene.camera);
@@ -985,8 +990,19 @@ void CPostEffects::NightVision(RwRGBA colour)
         RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDONE);
 
         Int32 fxLoop = m_fNightVisionSwitchOnFXCount;
+#ifdef PLATFORM_3DS
+        Int32 total = fxLoop * 8;
+        for (Int32 pass = 0; pass < 2 && total > 0; pass++)
+        {
+            RwUInt8 intensity = (RwUInt8)(total > 255 ? 255 : total);
+            DrawQuad(0.0f, 0.0f, ms_imf.sizeDrawBufferX, ms_imf.sizeDrawBufferY, intensity, intensity, intensity, 255,
+                     pDrawBuffer);
+            total -= intensity;
+        }
+#else
         for (Int32 i = 0; i < fxLoop; i++)
             DrawQuad(0.0f, 0.0f, ms_imf.sizeDrawBufferX, ms_imf.sizeDrawBufferY, 8, 8, 8, 255, pDrawBuffer);
+#endif
 
         ImmediateModeRenderStatesReStore();
     }
@@ -1174,8 +1190,10 @@ void CPostEffects::HeatHazeFX(float fIntensity, bool bAlphaMaskMode)
         // (maintainer, 2026-11-20, #3296; was FAKEMATCH #3489).
         // libGTASA's DWARF declares colDummy as a CRGBA (4252); an RwRGBA: its bytes are set in
         // place, where CRGBA's constructor is a call on PC (with `CRGBA colDummy(...)` cl differs, 460 bytes)
+#ifndef PLATFORM_3DS
         RwRGBA colDummy = {0, 0, 0, 0};
         RwCameraClear(Scene.camera, &colDummy, rwCAMERACLEARZ);
+#endif
         ImmediateModeRenderStatesStore();
         ImmediateModeRenderStatesSet();
         RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
@@ -1206,11 +1224,23 @@ void CPostEffects::HeatHazeFX(float fIntensity, bool bAlphaMaskMode)
     HeatHazeFXInit();
 
     RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSCLAMP);
+#ifdef PLATFORM_3DS
+    if (!s_frontBufferCopiedThisFrame)
+    {
+        RwCameraEndUpdate(Scene.camera);
+        RwRasterPushContext(pRasterFrontBuffer);
+        RwRasterRenderFast(RwCameraGetRaster(Scene.camera), 0, 0);
+        RwRasterPopContext();
+        RsCameraBeginUpdate(Scene.camera);
+        s_frontBufferCopiedThisFrame = true;
+    }
+#else
     RwCameraEndUpdate(Scene.camera);
     RwRasterPushContext(pRasterFrontBuffer);
     RwRasterRenderFast(RwCameraGetRaster(Scene.camera), 0, 0);
     RwRasterPopContext();
     RsCameraBeginUpdate(Scene.camera);
+#endif
 
     TempBufferVerticesStored = 0;
     TempBufferIndicesStored = 0;
@@ -1642,11 +1672,24 @@ void CPostEffects::CCTV()
     Int32 lineY;
 
     RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSCLAMP);
+#ifdef PLATFORM_3DS
+    bool hasTint = (m_CCTVcol.red | m_CCTVcol.green | m_CCTVcol.blue) != 0;
+    if (hasTint && !s_frontBufferCopiedThisFrame)
+    {
+        RwCameraEndUpdate(Scene.camera);
+        RwRasterPushContext(pRasterFrontBuffer);
+        RwRasterRenderFast(RwCameraGetRaster(Scene.camera), 0, 0);
+        RwRasterPopContext();
+        RsCameraBeginUpdate(Scene.camera);
+        s_frontBufferCopiedThisFrame = true;
+    }
+#else
     RwCameraEndUpdate(Scene.camera);
     RwRasterPushContext(pRasterFrontBuffer);
     RwRasterRenderFast(RwCameraGetRaster(Scene.camera), 0, 0);
     RwRasterPopContext();
     RsCameraBeginUpdate(Scene.camera);
+#endif
 
     lineY = 0;
     Int32 lineHeight = SCALE_HUD_Y(2.0f);
@@ -1656,7 +1699,11 @@ void CPostEffects::CCTV()
     RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
     RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
     RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
+#ifdef PLATFORM_3DS
+    RwRenderStateSet(rwRENDERSTATETEXTURERASTER, hasTint ? pRasterFrontBuffer : NULL);
+#else
     RwRenderStateSet(rwRENDERSTATETEXTURERASTER, pRasterFrontBuffer);
+#endif
     RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
     RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
     RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
@@ -1664,12 +1711,84 @@ void CPostEffects::CCTV()
     Int32 intensity;
     ImmediateModeRenderStatesStore();
     ImmediateModeRenderStatesSet();
+#ifdef PLATFORM_3DS
+    RwRenderStateSet(rwRENDERSTATETEXTURERASTER, hasTint ? pRasterFrontBuffer : NULL);
+    TempBufferVerticesStored = 0;
+    TempBufferIndicesStored = 0;
+    RwReal screenW = (RwReal)RsGlobal.screenWidth;
+    RwReal quadH = (RwReal)lineHeight;
+    for (Int32 i = 0; i < numLines; i++)
+    {
+        if (TempBufferVerticesStored + 4 > TEMPBUFFER2DVERTSIZE ||
+            TempBufferIndicesStored + 6 > TEMPBUFFERINDEXSIZE)
+        {
+            RwIm2DRenderIndexedPrimitive_BUGFIX(rwPRIMTYPETRILIST, TempVertexBuffer.m_2d, TempBufferVerticesStored,
+                                                TempBufferRenderIndexList, TempBufferIndicesStored);
+            TempBufferVerticesStored = 0;
+            TempBufferIndicesStored = 0;
+        }
+
+        RwReal y = (RwReal)lineY;
+        RwIm2DVertex *v = &TempVertexBuffer.m_2d[TempBufferVerticesStored];
+
+        RwIm2DVertexSetScreenX(&v[0], 0.0f);
+        RwIm2DVertexSetScreenY(&v[0], y);
+        RwIm2DVertexSetScreenZ(&v[0], ms_imf.screenZ);
+        RwIm2DVertexSetRecipCameraZ(&v[0], ms_imf.recipCameraZ);
+        RwIm2DVertexSetU(&v[0], 0.0f, ms_imf.recipCameraZ);
+        RwIm2DVertexSetV(&v[0], 0.0f, ms_imf.recipCameraZ);
+        RwIm2DVertexSetIntRGBA(&v[0], m_CCTVcol.red, m_CCTVcol.green, m_CCTVcol.blue, 255);
+
+        RwIm2DVertexSetScreenX(&v[1], screenW);
+        RwIm2DVertexSetScreenY(&v[1], y);
+        RwIm2DVertexSetScreenZ(&v[1], ms_imf.screenZ);
+        RwIm2DVertexSetRecipCameraZ(&v[1], ms_imf.recipCameraZ);
+        RwIm2DVertexSetU(&v[1], 1.0f, ms_imf.recipCameraZ);
+        RwIm2DVertexSetV(&v[1], 0.0f, ms_imf.recipCameraZ);
+        RwIm2DVertexSetIntRGBA(&v[1], m_CCTVcol.red, m_CCTVcol.green, m_CCTVcol.blue, 255);
+
+        RwIm2DVertexSetScreenX(&v[2], 0.0f);
+        RwIm2DVertexSetScreenY(&v[2], y + quadH);
+        RwIm2DVertexSetScreenZ(&v[2], ms_imf.screenZ);
+        RwIm2DVertexSetRecipCameraZ(&v[2], ms_imf.recipCameraZ);
+        RwIm2DVertexSetU(&v[2], 0.0f, ms_imf.recipCameraZ);
+        RwIm2DVertexSetV(&v[2], 1.0f, ms_imf.recipCameraZ);
+        RwIm2DVertexSetIntRGBA(&v[2], m_CCTVcol.red, m_CCTVcol.green, m_CCTVcol.blue, 255);
+
+        RwIm2DVertexSetScreenX(&v[3], screenW);
+        RwIm2DVertexSetScreenY(&v[3], y + quadH);
+        RwIm2DVertexSetScreenZ(&v[3], ms_imf.screenZ);
+        RwIm2DVertexSetRecipCameraZ(&v[3], ms_imf.recipCameraZ);
+        RwIm2DVertexSetU(&v[3], 1.0f, ms_imf.recipCameraZ);
+        RwIm2DVertexSetV(&v[3], 1.0f, ms_imf.recipCameraZ);
+        RwIm2DVertexSetIntRGBA(&v[3], m_CCTVcol.red, m_CCTVcol.green, m_CCTVcol.blue, 255);
+
+        TempBufferRenderIndexList[TempBufferIndicesStored + 0] = TempBufferVerticesStored + 0;
+        TempBufferRenderIndexList[TempBufferIndicesStored + 1] = TempBufferVerticesStored + 2;
+        TempBufferRenderIndexList[TempBufferIndicesStored + 2] = TempBufferVerticesStored + 1;
+        TempBufferRenderIndexList[TempBufferIndicesStored + 3] = TempBufferVerticesStored + 1;
+        TempBufferRenderIndexList[TempBufferIndicesStored + 4] = TempBufferVerticesStored + 2;
+        TempBufferRenderIndexList[TempBufferIndicesStored + 5] = TempBufferVerticesStored + 3;
+        TempBufferVerticesStored += 4;
+        TempBufferIndicesStored += 6;
+        lineY += lineHeight * 2;
+    }
+    if (TempBufferVerticesStored > 0)
+    {
+        RwIm2DRenderIndexedPrimitive_BUGFIX(rwPRIMTYPETRILIST, TempVertexBuffer.m_2d, TempBufferVerticesStored,
+                                            TempBufferRenderIndexList, TempBufferIndicesStored);
+        TempBufferVerticesStored = 0;
+        TempBufferIndicesStored = 0;
+    }
+    RwRenderStateSet(rwRENDERSTATETEXTURERASTER, NULL);
+#else
     for (Int32 i = 0; i < numLines; i++)
     {
         DrawQuad(0.0f, lineY, RsGlobal.screenWidth, lineHeight, m_CCTVcol.red, m_CCTVcol.green, m_CCTVcol.blue, 255,
                  pRasterFrontBuffer);
         lineY += lineHeight * 2;
     }
+#endif
     ImmediateModeRenderStatesReStore();
 }
 
@@ -1703,15 +1822,26 @@ void CPostEffects::Fog()
             gfFogRadius = 0.0f;
     }
 
+#ifdef PLATFORM_3DS
+    Int32 alpha = 27;
+    Int32 r = CTimeCycle::GetFogRed(), g = CTimeCycle::GetFogGreen(), b = CTimeCycle::GetFogBlue();
+    Int32 fxLoop = 4;
+    float angleStep = 360.0f / fxLoop;
+#else
     Int32 alpha = 11;
     Int32 r = CTimeCycle::GetFogRed(), g = CTimeCycle::GetFogGreen(), b = CTimeCycle::GetFogBlue();
     Int32 fxLoop = 10;
+#endif
 
     for (Int32 i = 0; i < fxLoop; i++)
     {
         float radX = cx * 0.5f + gfFogRadius;
         float radY = cy * 0.5f + gfFogRadius;
+#ifdef PLATFORM_3DS
+        float n = DEGTORAD(i * angleStep + gfFogAngle);
+#else
         float n = DEGTORAD(i * 36.0f + gfFogAngle);
+#endif
         float x = cx + radX * CMaths::Cos(n);
         float y = cy + radY * CMaths::Sin(n);
         DrawQuad(x - sx * 0.5f, y - sy * 0.5f, sx, sy, r, g, b, alpha, pRaster);
@@ -1721,7 +1851,11 @@ void CPostEffects::Fog()
     {
         float radX = cx * 0.7f + gfFogRadius;
         float radY = cy * 0.7f + gfFogRadius;
+#ifdef PLATFORM_3DS
+        float n = DEGTORAD(-(i * angleStep + gfFogAngle));
+#else
         float n = DEGTORAD(-(i * 36.0f + gfFogAngle));
+#endif
         float x = cx + radX * CMaths::Cos(n);
         float y = cy + radY * CMaths::Sin(n);
         DrawQuad(x - sx * 0.5f, y - sy * 0.5f, sx, sy, r, g, b, alpha, pRaster);
@@ -1764,6 +1898,21 @@ void CPostEffects::SpeedFX(float speed)
     if (fxLoop <= 0)
         return;
 
+#ifdef PLATFORM_3DS
+    Int32 speedAlpha = m_SpeedFXAlpha;
+    float shiftScale = 1.0f;
+    if (fxLoop > 2)
+    {
+        float ratio = (float)fxLoop / 2.0f;
+        float a = speedAlpha / 255.0f;
+        speedAlpha = (Int32)((1.0f - powf(1.0f - a, ratio)) * 255.0f + 0.5f);
+        if (speedAlpha > 255)
+            speedAlpha = 255;
+        shiftScale = ratio;
+        fxLoop = 2;
+    }
+#endif
+
     ImmediateModeRenderStatesStore();
     ImmediateModeRenderStatesSet();
 
@@ -1786,6 +1935,10 @@ void CPostEffects::SpeedFX(float speed)
     float fShiftTweak = 400.0f;
     float fShiftU = shift * ms_imf.fFrontBufferU2 / fShiftTweak;
     float fShiftV = shift * ms_imf.fFrontBufferV2 / fShiftTweak;
+#ifdef PLATFORM_3DS
+    fShiftU *= shiftScale;
+    fShiftV *= shiftScale;
+#endif
     float fv1uShift = fShiftU;
     float fv1vShift = fShiftV;
     float fv2uShift = -fShiftU;
@@ -1829,8 +1982,13 @@ void CPostEffects::SpeedFX(float speed)
                        ms_imf.fFrontBufferU2 + fv2uShift - fU2Rand, ms_imf.fFrontBufferV1 + fv2vShift + fV1Rand,
                        ms_imf.fFrontBufferU2 + fv3uShift - fU2Rand, ms_imf.fFrontBufferV2 + fv3vShift - fV2Rand,
                        ms_imf.fFrontBufferU1 + fv4uShift + fU1Rand, ms_imf.fFrontBufferV2 + fv4vShift - fU2Rand);
+#ifdef PLATFORM_3DS
+        DrawQuad(0.0f, 0.0f, RsGlobal.screenWidth, RsGlobal.screenHeight, 255, 255, 255, speedAlpha,
+                 pRasterFrontBuffer);
+#else
         DrawQuad(0.0f, 0.0f, RsGlobal.screenWidth, RsGlobal.screenHeight, 255, 255, 255, m_SpeedFXAlpha,
                  pRasterFrontBuffer);
+#endif
         fv1uShift += fShiftU;
         fv1vShift += fShiftV;
         fv2uShift -= fShiftU;

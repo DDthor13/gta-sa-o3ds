@@ -12,7 +12,8 @@ PortFxFillTotals fxTotals[2];
 float fxFrameDrawn;
 // Skip individual particles covering more than 25 percent of screen.
 int fxCap = 25;
-int fxBudget;
+// Cap total per-frame effect fill to four screenfuls by default.
+int fxBudget = 40;
 
 // Immediate-mode draw class accounting windows, stack, and toggle mask.
 PortFxClassTotals fxClassTotals[2];
@@ -312,10 +313,10 @@ void PortFxFillBeginFrame()
     fxFrameDrawn = 0.0f;
 }
 
-bool PortFxFillTake(float screens)
+bool PortFxFillTake(float screens, bool applyCap)
 {
     int sizeClass = screens < 1.0f / 16.0f ? 0 : screens < 1.0f / 4.0f ? 1 : screens < 1.0f / 2.0f ? 2 : 3;
-    bool drawn = !(fxCap && screens > fxCap / 100.0f) && !(fxBudget && fxFrameDrawn >= fxBudget / 10.0f);
+    bool drawn = !(applyCap && fxCap && screens > fxCap / 100.0f) && !(fxBudget && fxFrameDrawn >= fxBudget / 10.0f);
     for (PortFxFillTotals &totals : fxTotals) {
         totals.particles++;
         totals.screens += screens;

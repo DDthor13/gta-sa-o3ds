@@ -10,10 +10,17 @@
 extern RwTexture *gpMoonMask;
 
 // Names ours, not the original's (unconfirmed)
+#ifdef PLATFORM_3DS
+#define NUM_VOLUMETRIC_CLOUDS 32
+#define NUM_VOLUMETRIC_CLOUD_VERTICES 12
+#define NUM_VOLUMETRIC_CLOUD_QUADS 2
+#define NUM_MOVING_FOG 36
+#else
 #define NUM_VOLUMETRIC_CLOUDS 180
 #define NUM_VOLUMETRIC_CLOUD_VERTICES 18  // three crossed quads, two triangles (six vertices) each
 #define NUM_VOLUMETRIC_CLOUD_QUADS 3  // real name unknown: those three quads, each with its normal and alpha
 #define NUM_MOVING_FOG 350  // 50 on Android: MovingFogInit clears 350 bytes of bUsed here
+#endif
 #define NUM_MOVING_FOG_VERTICES 6  // a quad, two triangles
 
 // CClouds::Render's sky: the low clouds round the horizon, the star positions (NUM_STARS stars cycle through them),

@@ -143,6 +143,27 @@ static void CheckClasses()
     ResetClasses();
 }
 
+// Verify default 4.0 screenful budget and optional per-particle cap bypass
+static void CheckDefaultBudget()
+{
+    PortFxFillBeginFrame();
+    CHECK(!PortFxFillTake(0.3f));
+    CHECK(PortFxFillTake(0.25f));
+
+    PortFxFillBeginFrame();
+    CHECK(PortFxFillTake(1.0f, false));
+    CHECK(PortFxFillTake(1.0f, false));
+    CHECK(PortFxFillTake(1.0f, false));
+    CHECK(PortFxFillTake(1.0f, false));
+    CHECK(!PortFxFillTake(0.1f, false));
+    CHECK(!PortFxFillTake(0.1f));
+
+    PortFxFillBeginFrame();
+    CHECK(PortFxFillTake(0.25f));
+    CHECK(PortFxFillTake(3.75f, false));
+    CHECK(!PortFxFillTake(0.01f, false));
+}
+
 static void ResetFill()
 {
     PortFxFillSetCap(0);
@@ -244,6 +265,7 @@ int main()
     CheckScreenQuads();
     CheckTriangles();
     CheckClasses();
+    CheckDefaultBudget();
     CheckWindowTotals();
     CheckCap();
     CheckWindows();

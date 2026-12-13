@@ -25,6 +25,10 @@
 #include "../RwStuff/setup.h"
 #include "../skeleton/skeleton.h"
 #include "Boat.h"
+#ifdef PLATFORM_3DS
+#include "fx_fill_3ds.h"
+#include <math.h>
+#endif
 #include <rwcore.h>
 #include <stdio.h>
 #include <string.h>
@@ -3156,8 +3160,26 @@ void CWaterLevel::RenderWaterFog()
     RwUInt32 transformFlags = rwIM3D_VERTEXXYZ;
     Int32 maxVertices = 2046;
 
+#ifdef PLATFORM_3DS
+    Int32 alpha = m_WaterFogCol.alpha;
+    volumeDensity = (1.0f - fWaterFogInsideFader) * volumeDensity;
+    const Int32 maxLayers = 4;
+    if (volumeDensity > maxLayers)
+    {
+        float ratio = (float)volumeDensity / (float)maxLayers;
+        fNextLayerHeightStep *= ratio;
+        float a = alpha / 255.0f;
+        float comp = 1.0f - powf(1.0f - a, ratio);
+        alpha = (Int32)(comp * 255.0f + 0.5f);
+        if (alpha > 255)
+            alpha = 255;
+        volumeDensity = maxLayers;
+    }
+    const CMatrix &viewMat = TheCamera.GetViewMatrix();
+#else
     const Int32 alpha = m_WaterFogCol.alpha;
     volumeDensity = (1.0f - fWaterFogInsideFader) * volumeDensity;
+#endif
 
     for (Int32 i = 0; i < numWaterFogVolumes; i++)
     {
@@ -3166,6 +3188,16 @@ void CWaterLevel::RenderWaterFog()
         Int32 maxX = ms_WaterFog.maxX[i];
         Int32 maxY = ms_WaterFog.maxY[i];
         float z = ms_WaterFog.z[i];
+
+#ifdef PLATFORM_3DS
+        float halfX = (maxX - minX) * 0.5f;
+        float halfY = (maxY - minY) * 0.5f;
+        float halfZ = volumeDensity * fNextLayerHeightStep * 0.5f;
+        CVector fogCenter((minX + maxX) * 0.5f, (minY + maxY) * 0.5f, z + halfZ);
+        float fogRadius = sqrtf(halfX * halfX + halfY * halfY + halfZ * halfZ);
+        if (!TheCamera.IsSphereVisible(fogCenter, fogRadius))
+            continue;
+#endif
 
         RwReal fx[6];
         RwReal fy[6];
@@ -3190,6 +3222,28 @@ void CWaterLevel::RenderWaterFog()
 
         for (int32 d = 0; d < volumeDensity; d++)
         {
+#ifdef PLATFORM_3DS
+            const float cornerX[4] = {fx[0], fx[1], fx[2], fx[5]};
+            const float cornerY[4] = {fy[0], fy[1], fy[2], fy[5]};
+            float clip[4][4];
+            for (Int32 k = 0; k < 4; k++)
+            {
+                CVector camPt = viewMat * CVector(cornerX[k], cornerY[k], z);
+                clip[k][0] = 2.0f * camPt.x - camPt.z;
+                clip[k][1] = 2.0f * camPt.y - camPt.z;
+                clip[k][2] = 0.0f;
+                clip[k][3] = camPt.z;
+            }
+            float layerScreens =
+                PortFxTriangleScreens(clip[0], clip[1], clip[2]) + PortFxTriangleScreens(clip[0], clip[2], clip[3]);
+            if (layerScreens <= 0.0f)
+            {
+                z += fNextLayerHeightStep;
+                continue;
+            }
+            if (!PortFxFillTake(layerScreens, false))
+                break;
+#endif
             for (int32 i = 0; i < 6; i++)
             {
                 RwIm3DVertexSetPos(&TempVertexBuffer.m_3d[n], fx[i], fy[i], z);

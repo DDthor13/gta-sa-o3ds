@@ -136,7 +136,9 @@ void FxManager_c::Update(RwCamera *camPtr, float deltaTime)
 void FxManager_c::Render(RwCamera *camPtr, bool8 doHeatHaze)
 {
 #ifdef PLATFORM_3DS
-    PortFxFillBeginFrame();
+    // Skip frame counter reset during the mid-frame heat-haze mask pass.
+    if (!doHeatHaze)
+        PortFxFillBeginFrame();
 #endif
     float brightness = 1.0f;
 

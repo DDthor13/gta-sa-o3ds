@@ -22,6 +22,9 @@
 #include "../RwStuff/lights.h"
 #include "../RwStuff/setup.h"
 #include "../Vehicles/Vehicle.h"
+#ifdef PLATFORM_3DS
+#include "fx_fill_3ds.h"
+#endif
 
 // Direct3D 9's d3d9.h (the Windows SDK's) for the moon's alpha-only colour writes (D3DRS_COLORWRITEENABLE)
 #include <d3d9.h>
@@ -808,6 +811,7 @@ void CClouds::VolumetricCloudsInit()
     ms_vc.modelV[n] = 1.0f;
     n++;
 
+#if NUM_VOLUMETRIC_CLOUD_QUADS > 2
     // quad facing x
     ms_vc.quadNormal[2].x = 1.0f;
     ms_vc.quadNormal[2].y = 0.0f;
@@ -854,6 +858,7 @@ void CClouds::VolumetricCloudsInit()
     ms_vc.modelU[n] = 0.0f;
     ms_vc.modelV[n] = 1.0f;
     n++;
+#endif
 
     for (Int32 i = 0; i < NUM_VOLUMETRIC_CLOUDS; i++)
     {
@@ -1097,6 +1102,10 @@ void CClouds::VolumetricCloudsRender()
     const int32 b = rgb;
 
     Int32 n = 0;
+#ifdef PLATFORM_3DS
+    CVector camForward = TheCamera.GetForward();
+    const RwV2d *viewWindow = RwCameraGetViewWindow(Scene.camera);
+#endif
 
     // as many whole clouds as the temp vertex buffer holds (2034 vertices), drawn each time it's full
     Int32 maxImmediateModeVerticesAvailable =
@@ -1169,6 +1178,20 @@ void CClouds::VolumetricCloudsRender()
 
             CVector cloudPos(x, y, z);
 
+#ifdef PLATFORM_3DS
+            float boundRadius = 0.5f * CMaths::Sqrt(sx * sx + sy * sy + sz * sz);
+            if (!TheCamera.IsSphereVisible(cloudPos, boundRadius))
+                continue;
+            float depth = DotProduct(cloudPos - posCamera, camForward);
+            if (depth <= 1.0f)
+                continue;
+            if (depth < 30.0f)
+                alphaCloud = (Int32)(alphaCloud * ((depth - 1.0f) / 29.0f));
+            if (alphaCloud <= 0)
+                continue;
+            float screens = 0.0f;
+#endif
+
             Int32 colorIndex = 0;
             Int32 colorIndexCount = 0;
 
@@ -1182,15 +1205,34 @@ void CClouds::VolumetricCloudsRender()
                 CVector norm = ms_vc.quadNormal[a];
                 float dot = DotProduct(vect, norm);
 
+#ifdef PLATFORM_3DS
+                float absDot = CMaths::Abs(dot);
+                alpha[a] = absDot * alphaCloud;
+                if (alpha[a] > 0)
+                {
+                    float quadHalfH = (a == 0 ? sz : sy) * 0.5f;
+                    screens += PortFxQuadScreens(sx * 0.5f, quadHalfH, depth, viewWindow->x, viewWindow->y) * absDot;
+                }
+#else
                 alpha[a] = CMaths::Abs(dot) * alphaCloud;
+#endif
             }
+
+#ifdef PLATFORM_3DS
+            if (screens <= 0.0f || !PortFxFillTake(screens, false))
+                continue;
+#endif
 
             // Accepted as the original's: RV, PC's own code excludes mobile's form
             // (maintainer, 2026-11-20, #3296; was FAKEMATCH #3489).
             // libGTASA's DWARF declares color as a CRGBA[3] (2096, as Android's
             // CRGBA color[3] = {CRGBA(r, g, b, alpha[0]), ...}); with that form cl calls PC's out-of-line CRGBA::CRGBA and
             // differs (1013 bytes, and MovingFogRender with it), where the asm stores the bytes
+#if NUM_VOLUMETRIC_CLOUD_QUADS > 2
             RwRGBA color[NUM_VOLUMETRIC_CLOUD_QUADS] = {{r, g, b, alpha[0]}, {r, g, b, alpha[1]}, {r, g, b, alpha[2]}};
+#else
+            RwRGBA color[NUM_VOLUMETRIC_CLOUD_QUADS] = {{r, g, b, alpha[0]}, {r, g, b, alpha[1]}};
+#endif
 
             for (Int32 i = 0; i < NUM_VOLUMETRIC_CLOUD_VERTICES; i++)
             {
@@ -1382,6 +1424,10 @@ void CClouds::MovingFogRender()
 
     CVector camUp = TheCamera.GetUp();
     CVector camRight = TheCamera.GetRight();
+#ifdef PLATFORM_3DS
+    CVector camForward = TheCamera.GetForward();
+    const RwV2d *viewWindow = RwCameraGetViewWindow(Scene.camera);
+#endif
 
     CPostEffects::ImmediateModeRenderStatesStore();
     CPostEffects::ImmediateModeRenderStatesSet();
@@ -1433,6 +1479,23 @@ void CClouds::MovingFogRender()
             width = s * 0.5f;
             height = s * 0.5f;
 
+#ifdef PLATFORM_3DS
+            if (!TheCamera.IsSphereVisible(ms_mf.pos[c], s * 0.75f))
+                continue;
+            float depth = DotProduct(ms_mf.pos[c] - posCamera, camForward);
+            if (depth <= 1.0f)
+                continue;
+            float nearFade = depth < 6.0f ? (depth - 1.0f) / 5.0f : 1.0f;
+            const Int32 a = (Int32)(ms_mf.fAlpha[c] * MovingFog_GetFXIntensity() * fgMovingFogAlphaFader * nearFade);
+            if (a <= 0)
+                continue;
+            float screens = PortFxQuadScreens(width, height, depth, viewWindow->x, viewWindow->y);
+            if (!PortFxFillTake(screens))
+                continue;
+#else
+            const Int32 a = ms_mf.fAlpha[c] * MovingFog_GetFXIntensity() * fgMovingFogAlphaFader;
+#endif
+
             up.x = camUp.x * height;
             up.y = camUp.y * height;
             up.z = camUp.z * height;
@@ -1440,8 +1503,6 @@ void CClouds::MovingFogRender()
             right.x = camRight.x * width;
             right.y = camRight.y * width;
             right.z = camRight.z * width;
-
-            const Int32 a = ms_mf.fAlpha[c] * MovingFog_GetFXIntensity() * fgMovingFogAlphaFader;
 
             for (Int32 i = 0; i < NUM_MOVING_FOG_VERTICES; i++)
             {
