@@ -603,11 +603,54 @@ void CPostEffects::Render()
         return;
 
     RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSCLAMP);
+#ifdef PLATFORM_3DS
+    // task-53: copy front buffer only when an active effect reads it
+    bool needFrontBuffer = (m_bDarknessFilter && !m_bNightVision && !m_bInfraredVision) ||
+                           (m_bRadiosity && !m_bDarknessFilter) ||
+                           m_waterEnable || CWeather::UnderWaterness >= GetWaterFXStartUnderWaterness();
+    if (!needFrontBuffer && (m_bNightVision || m_bInfraredVision) &&
+        !CCutsceneMgr::IsCutsceneRunning() && !CCutsceneMgr::IsCutsceneProcessing())
+        needFrontBuffer = true;
+    if (!needFrontBuffer && m_bSpeedFX && m_bSpeedFXUserFlag && m_bSpeedFXUserFlagCurrentFrame)
+    {
+        if (m_bSpeedFXTestMode || m_fSpeedFXManualSpeedCurrentFrame >= FX_SPEED_VARS[0].fSpeedThreshHold)
+            needFrontBuffer = true;
+        else if (m_fSpeedFXManualSpeedCurrentFrame == 0.0f && !CCutsceneMgr::IsCutsceneRunning())
+        {
+            CVehicle *pVehicle = FindPlayerVehicle();
+            if (pVehicle)
+            {
+                Int32 vehicleType = pVehicle->GetVehicleType();
+                if (vehicleType != VEHICLE_TYPE_PLANE && vehicleType != VEHICLE_TYPE_HELI &&
+                    vehicleType != VEHICLE_TYPE_BOAT && vehicleType != VEHICLE_TYPE_TRAIN)
+                {
+                    if (FindPlayerSpeed().Magnitude() >= FX_SPEED_VARS[0].fSpeedThreshHold)
+                        needFrontBuffer = true;
+                    else if (vehicleType == VEHICLE_TYPE_CAR)
+                    {
+                        CAutomobile *pCar = (CAutomobile *)pVehicle;
+                        if ((pVehicle->hFlagsLocal & HF_NOS_INSTALLED) && pCar->m_fTyreTemp < 0.0f)
+                            needFrontBuffer = true;
+                    }
+                }
+            }
+        }
+    }
+    if (needFrontBuffer)
+    {
+        RwCameraEndUpdate(Scene.camera);
+        RwRasterPushContext(pRasterFrontBuffer);
+        RwRasterRenderFast(RwCameraGetRaster(Scene.camera), 0, 0);
+        RwRasterPopContext();
+        RsCameraBeginUpdate(Scene.camera);
+    }
+#else
     RwCameraEndUpdate(Scene.camera);
     RwRasterPushContext(pRasterFrontBuffer);
     RwRasterRenderFast(RwCameraGetRaster(Scene.camera), 0, 0);
     RwRasterPopContext();
     RsCameraBeginUpdate(Scene.camera);
+#endif
 
     static float extraMultiplierLocal = SCREEN_EXTRA_MULT_BASE_CAP;
     static Int32 currentStrength;
@@ -1844,7 +1887,59 @@ void CPostEffects::ColourFilter(RwRGBA col1, RwRGBA col2)
 #ifdef PLATFORM_3DS
     extern void PortPostEffectsNoteFilter(RwRGBA col1, RwRGBA col2);
     PortPostEffectsNoteFilter(col1, col2);
-#endif
+
+    // task-53: untextured PS2-style ColourFilter without front-buffer copy
+    RwInt32 r1 = ((RwInt32)col1.red * col1.alpha) / 255;
+    RwInt32 g1 = ((RwInt32)col1.green * col1.alpha) / 255;
+    RwInt32 b1 = ((RwInt32)col1.blue * col1.alpha) / 255;
+    RwInt32 r2 = ((RwInt32)col2.red * col2.alpha) / 255;
+    RwInt32 g2 = ((RwInt32)col2.green * col2.alpha) / 255;
+    RwInt32 b2 = ((RwInt32)col2.blue * col2.alpha) / 255;
+
+    RwInt32 sumR = r1 + r2;
+    RwInt32 sumG = g1 + g2;
+    RwInt32 sumB = b1 + b2;
+    RwUInt8 liftR = (RwUInt8)(sumR / 2 > 255 ? 255 : sumR / 2);
+    RwUInt8 liftG = (RwUInt8)(sumG / 2 > 255 ? 255 : sumG / 2);
+    RwUInt8 liftB = (RwUInt8)(sumB / 2 > 255 ? 255 : sumB / 2);
+    RwUInt8 tintR = (RwUInt8)(sumR > 255 ? 255 : sumR);
+    RwUInt8 tintG = (RwUInt8)(sumG > 255 ? 255 : sumG);
+    RwUInt8 tintB = (RwUInt8)(sumB > 255 ? 255 : sumB);
+    RwUInt8 tintA = (RwUInt8)(((RwInt32)col1.alpha + col2.alpha) / 32);
+
+    RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
+    RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
+    RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
+    RwRenderStateSet(rwRENDERSTATETEXTURERASTER, NULL);
+    RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
+
+    if (liftR || liftG || liftB)
+    {
+        RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDDESTCOLOR);
+        RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDONE);
+        RwIm2DVertexSetIntRGBA(&pe_vertex[0], liftR, liftG, liftB, 255);
+        RwIm2DVertexSetIntRGBA(&pe_vertex[1], liftR, liftG, liftB, 255);
+        RwIm2DVertexSetIntRGBA(&pe_vertex[2], liftR, liftG, liftB, 255);
+        RwIm2DVertexSetIntRGBA(&pe_vertex[3], liftR, liftG, liftB, 255);
+        RwIm2DRenderIndexedPrimitive(rwPRIMTYPETRILIST, pe_vertex, PE_QUAD_NUM_VERTICES, pe_index, PE_QUAD_NUM_INDICES);
+    }
+
+    if (tintA)
+    {
+        RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
+        RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
+        RwIm2DVertexSetIntRGBA(&pe_vertex[0], tintR, tintG, tintB, tintA);
+        RwIm2DVertexSetIntRGBA(&pe_vertex[1], tintR, tintG, tintB, tintA);
+        RwIm2DVertexSetIntRGBA(&pe_vertex[2], tintR, tintG, tintB, tintA);
+        RwIm2DVertexSetIntRGBA(&pe_vertex[3], tintR, tintG, tintB, tintA);
+        RwIm2DRenderIndexedPrimitive(rwPRIMTYPETRILIST, pe_vertex, PE_QUAD_NUM_VERTICES, pe_index, PE_QUAD_NUM_INDICES);
+    }
+
+    RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
+    RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)TRUE);
+    RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
+    RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
+#else
     RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void *)rwFILTERNEAREST);
     RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
     RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
@@ -1872,6 +1967,7 @@ void CPostEffects::ColourFilter(RwRGBA col1, RwRGBA col2)
     RwRenderStateSet(rwRENDERSTATETEXTURERASTER, NULL);
     RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
     RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
+#endif
 }
 
 // task-8.16: wall clock, fixed in repeatable runs

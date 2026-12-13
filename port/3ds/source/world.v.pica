@@ -148,6 +148,8 @@
 			dp3 r6.y, normalMatrix[a0.x+1], r7
 			dp3 r6.z, normalMatrix[a0.x+2], r7
 			dp3 r8.x, r6.xyz, r6.xyz
+			; task-53: guard zero-length directional normal
+			max r8.x, envFloor, r8.x
 			rsq r8.x, r8.x
 			mul r6.xyz, r6.xyz, r8.xxx
 			for lightLoop
