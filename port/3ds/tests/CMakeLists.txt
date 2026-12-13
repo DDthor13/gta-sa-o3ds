@@ -361,3 +361,9 @@ add_executable(water_tuning_3ds_test water_tuning_3ds.cpp)
 set_property(TARGET water_tuning_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(water_tuning_3ds_test PRIVATE ../include)
 add_test(NAME water_tuning_3ds COMMAND water_tuning_3ds_test)
+
+# Test save-slot metadata cache helpers for front-end menu loading
+add_executable(save_slot_cache_3ds_test save_slot_cache_3ds.cpp)
+set_property(TARGET save_slot_cache_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(save_slot_cache_3ds_test PRIVATE ../include)
+add_test(NAME save_slot_cache_3ds COMMAND save_slot_cache_3ds_test)

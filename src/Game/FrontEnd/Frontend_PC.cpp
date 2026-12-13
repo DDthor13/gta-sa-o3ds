@@ -44,8 +44,10 @@ const int32 SETTINGS_FILE_VERSION = 6;
 #include <time.h>
 #include <windows.h>
 #ifdef PLATFORM_3DS
+#include <sys/stat.h>
 #include "updater_3ds.h"
 #include "vfx_settings_3ds.h"
+bool PortStatPath(const char *path, struct stat *info);
 #endif
 
 static bool8 GetFxaaSetting();  // the port's FXAA setting, for the Antialiasing setting (below)
@@ -1268,6 +1270,64 @@ void CMenuManager::ProcessMissionPackNewGame()
 
     uint8 CurrentMissionPackNum = 0;
 
+#ifdef PLATFORM_3DS
+    // Avoid scanning 25 mission pack paths when no MPACK folder exists.
+    if (CFileMgr::SetDirMyDocuments())
+    {
+        struct stat mpackStat;
+        if (PortStatPath("MPACK", &mpackStat) && S_ISDIR(mpackStat.st_mode))
+        {
+            for (uint8 d = 0; d < NUM_MISSION_PACKS; d++)
+            {
+                sprintf(gString, "MPACK//MPACK%d//MPACK.DAT", d);
+                fid = CFileMgr::OpenFile(gString, "rb");
+
+                if (fid > 0)
+                {
+                    packFound = true;
+
+                    int32 ends = CFileMgr::GetTotalSize(fid);
+                    bool8 doing_id = true;
+                    char tempname;
+                    uint8 count = 0;
+
+                    // A fix of PC's own bug (#4427): PC's counter was a uint8, so a file over 255 bytes never ended the loop
+                    // (the game hung on "New Game" with such a pack). The pack names and ids are read as before
+                    for (int32 c = 0; c < ends; c++)
+                    {
+                        CFileMgr::Read(fid, &tempname, 1);
+
+                        if (tempname == '#')
+                        {
+                            if (count > 0)
+                            {
+                                mpname[count] = '\0';
+
+                                if (doing_id)
+                                    MissionPack[CurrentMissionPackNum].id = atoi(mpname);
+                                else
+                                {
+                                    strcpy(MissionPack[CurrentMissionPackNum].name, mpname);
+                                    CurrentMissionPackNum++;
+                                }
+
+                                doing_id = !doing_id;
+                                count = 0;
+                            }
+                        }
+                        else if (tempname != '\n' && tempname != '\r')
+                        {
+                            mpname[count] = tempname;
+                            count++;
+                        }
+                    }
+
+                    CFileMgr::CloseFile(fid);
+                }
+            }
+        }
+    }
+#else
     for (uint8 d = 0; d < NUM_MISSION_PACKS; d++)
     {
         CFileMgr::SetDirMyDocuments();
@@ -1318,6 +1378,7 @@ void CMenuManager::ProcessMissionPackNewGame()
             CFileMgr::CloseFile(fid);
         }
     }
+#endif
 
     // A fix of PC's own bug (#4758, GTA_FIXES: docs/decompiling.md): the scan leaves the working directory in the
     // user's documents (57d520 calls SetDirMyDocuments and never SetDir), so until something sets it back the game's

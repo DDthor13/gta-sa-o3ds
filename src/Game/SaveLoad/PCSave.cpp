@@ -12,11 +12,23 @@
 
 // InitUserDirectories, not in Android: PC calls it where Android calls CFileMgr::SetDirMyDocuments
 #include "../win/osw.h"
+#ifdef PLATFORM_3DS
+#include "save_slot_cache_3ds.h"
+#include <sys/stat.h>
+bool PortStatPath(const char *path, struct stat *info);
+#endif
 
 C_PcSave PcSaveHelper;
 // in .bss here, where Android initialises it to "GTASAsf"
 char DefaultPCSaveFileName[MAX_PATH];
 char TopLineEmptyFile[27] = "THIS FILE IS NOT VALID YET";
+#ifdef PLATFORM_3DS
+// Cache slot metadata across menu visits to avoid redundant SD card checksum reads.
+static PortSaveSlotCache s_slotCache;
+static_assert(NUM_SAVE_SLOTS == PORT_SAVE_SLOT_MAX_SLOTS, "save slot cache slot count mismatch");
+static_assert(SAVE_FILE_NAME_LENGTH == PORT_SAVE_SLOT_MAX_NAME_LEN, "save slot cache name size mismatch");
+static_assert(SAVE_SLOT_DATE_LENGTH == PORT_SAVE_SLOT_MAX_DATE_LEN, "save slot cache date size mismatch");
+#endif
 
 // The numbers left bare in this file (#4452) are Android's literals too: TopLineEmptyFile's size (its text and NUL),
 // DeleteSlot's unused 300000 (the DWARF's constant) and the months 1 to 12 of the save's date, each with its MONTHn key
@@ -30,6 +42,9 @@ void C_PcSave::SetSaveDirectory(const char *pDirName)
 
 Int8 C_PcSave::SaveSlot(int8 SlotNum)
 {
+#ifdef PLATFORM_3DS
+    PortSaveSlotCacheInvalidate(&s_slotCache, SlotNum);
+#endif
     CGenericGameStorage::MakeValidSaveName(SlotNum);
     PcSaveHelper.ErrorCode = NO_ERR_SUCCESS;
     InitUserDirectories();
@@ -48,6 +63,9 @@ void C_PcSave::GenerateGameFilename(int SlotIndex, char *pString)
 
 bool C_PcSave::DeleteSlot(int8 SlotNumber)
 {
+#ifdef PLATFORM_3DS
+    PortSaveSlotCacheInvalidate(&s_slotCache, SlotNumber);
+#endif
     PcSaveHelper.ErrorCode = NO_ERR_SUCCESS;
 
     char FileToUse[MAX_PATH];
@@ -95,6 +113,32 @@ void C_PcSave::PopulateSlotInfo()
     for (SlotIndex = 0; SlotIndex < NUM_SAVE_SLOTS; SlotIndex++)
     {
         GenerateGameFilename(SlotIndex, FileToOpen);
+
+#ifdef PLATFORM_3DS
+        struct stat slotStat;
+        bool slotExists = PortStatPath(FileToOpen, &slotStat) && S_ISREG(slotStat.st_mode);
+        if (!slotExists)
+        {
+            *CGenericGameStorage::GetSlotPC(SlotIndex) = SLOT_FREE;
+            CGenericGameStorage::GetSlotFileNamePC(SlotIndex)[0] = 0;
+            CGenericGameStorage::ms_SlotSaveDate[SlotIndex][0] = 0;
+            PortSaveSlotCacheInvalidate(&s_slotCache, SlotIndex);
+            continue;
+        }
+        unsigned long long slotSize = (unsigned long long)slotStat.st_size;
+        long long slotMtime = (long long)slotStat.st_mtime;
+        if (PortSaveSlotCacheMatches(&s_slotCache, SlotIndex, true, slotSize, slotMtime))
+        {
+            int cachedState = SLOT_FREE;
+            if (PortSaveSlotCacheLoad(&s_slotCache, SlotIndex, &cachedState,
+                                      CGenericGameStorage::GetSlotFileNamePC(SlotIndex), SAVE_FILE_NAME_LENGTH,
+                                      CGenericGameStorage::ms_SlotSaveDate[SlotIndex], SAVE_SLOT_DATE_LENGTH))
+            {
+                *CGenericGameStorage::GetSlotPC(SlotIndex) = cachedState;
+                continue;
+            }
+        }
+#endif
 
         FileHandle = CFileMgr::OpenFile(FileToOpen, "rb");
 
@@ -176,5 +220,19 @@ void C_PcSave::PopulateSlotInfo()
                 AsciiToGxtChar(SaveDateTime, CGenericGameStorage::ms_SlotSaveDate[SlotIndex]);
             }
         }
+
+#ifdef PLATFORM_3DS
+        if (FileHandle)
+        {
+            PortSaveSlotCacheStore(&s_slotCache, SlotIndex, true, slotSize, slotMtime,
+                                   CGenericGameStorage::GetSlot(SlotIndex),
+                                   CGenericGameStorage::GetSlotFileNamePC(SlotIndex),
+                                   CGenericGameStorage::ms_SlotSaveDate[SlotIndex]);
+        }
+        else
+        {
+            PortSaveSlotCacheInvalidate(&s_slotCache, SlotIndex);
+        }
+#endif
     }
 }
