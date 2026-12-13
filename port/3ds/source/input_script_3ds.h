@@ -110,6 +110,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_CAMERA_COPY,
     // task-8.63: fsprobe [COUNT], default 24, at most 128
     PORT3DS_SCRIPT_FS_PROBE,
+    // task-61: vfx <bloom|shadow|fraglight|stencil|matfx> <0|1>
+    PORT3DS_SCRIPT_VFX,
 };
 
 struct Port3dsScriptStep
@@ -140,6 +142,8 @@ int Port3dsParseInputScript(const char *text, Port3dsInputScript *script);
 const char *Port3dsScriptPassName(int pass);
 // task-6.112: a vpath step's part name, NULL past the last
 const char *Port3dsScriptVertexPathName(int part);
+// task-61: a vfx step's effect name, NULL past the last
+const char *Port3dsScriptVfxName(int effect);
 // Step in force, at most one past current.
 // -1 before the first step.
 // task-7.11: superseded, without arrival

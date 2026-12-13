@@ -42,6 +42,7 @@
 #include "stream_counters_3ds.h"
 #include "texcache_reader_3ds.h"
 #include "vertex_path_3ds.h"
+#include "vfx_settings_3ds.h"
 #include "view_aspect_3ds.h"
 #include "world_layout_3ds.h"
 #include "visibility_3ds.h"
@@ -113,6 +114,8 @@ const int DVLE_GRASS = 2;
 const int DVLE_WORLD_APART = 3;
 // task-6.100: the shortest world program
 const int DVLE_WORLD_SHORT = 4;
+// task-61: per-fragment ped lighting shader
+const int DVLE_PED = 5;
 const RwUInt32 WHITE_TEXTURE_SIZE = 8;
 // task-6.28: superseded, the limit follows the heap split
 // const size_t MAX_GPU_TEXTURE_BYTES = GTASA_3DS_TEXTURE_BUDGET;
@@ -245,6 +248,8 @@ enum ShaderProgram {
     PROGRAM_WORLD,
     // task-6.78: world inputs and outputs, bent
     PROGRAM_GRASS,
+    // task-61: per-fragment ped lighting shader
+    PROGRAM_PED,
 };
 
 // One render view of the camera
@@ -375,6 +380,18 @@ bool worldApartRequested;
 shaderProgram_s worldApartProgram;
 shaderProgram_s worldShortProgram;
 bool worldVariantReady[3];
+// task-61: per-fragment ped lighting program and PICA200 light environment
+shaderProgram_s pedProgram;
+bool pedProgramReady;
+const int PED_MAX_LIGHTS = 4;
+const int PED_MAX_LOCAL_LIGHTS = 2;
+C3D_LightEnv pedLightEnv;
+C3D_Light pedLights[PED_MAX_LIGHTS];
+C3D_LightLut pedLutSpec;
+C3D_LightLut pedLutFresnel;
+C3D_LightLutDA pedLutDistAttn[PED_MAX_LOCAL_LIGHTS];
+float pedLocalScale[PED_MAX_LOCAL_LIGHTS];
+bool pedLightReady;
 WorldUniforms worldUniforms;
 C3D_Tex fogRamp;
 // task-6.33: last world uniform values set
@@ -867,6 +884,11 @@ struct RenderContext {
     PathFigures pathFigures;
     DrawSubmitted submitted;
     ComponentStats components;
+    // task-61: resolved lights for ped fragment lighting and MatFX diffuse env
+    PortWorldLights currentLights;
+    bool currentLightsValid;
+    bool pedLightBound;
+    bool passDiffuseEnv;
 };
 RenderContext mainContext = {
     {&gpuCmdBuf, &gpuCmdBufOffset, &gpuCmdBufSize, GX_RESERVED_WORDS, NULL, NULL, false},
@@ -1203,13 +1225,23 @@ void SetDepthTest(RenderContext &c, bool enable, GPU_TESTFUNC function, GPU_WRIT
 void SetStencil(RenderContext &c, bool enable, GPU_TESTFUNC function, int reference, int mask, int writeMask,
                 GPU_STENCILOP fail, GPU_STENCILOP zFail, GPU_STENCILOP pass)
 {
+    // task-61: mask stencil bytes to prevent bitfield clobbering
+    int refByte = reference & 0xff;
+    int maskByte = mask & 0xff;
+    int writeByte = writeMask & 0xff;
     if (!c.direct.active) {
-        C3D_StencilTest(enable, function, reference, mask, writeMask);
+        // task-61: superseded
+        // C3D_StencilTest(enable, function, reference, mask, writeMask);
+        C3D_StencilTest(enable, function, refByte, maskByte, writeByte);
         C3D_StencilOp(fail, zFail, pass);
     } else if (DirectRoom(c, 4)) {
+        // task-61: superseded
+        // Emit(c, GPUREG_STENCIL_TEST, 0xF,
+        //      (enable ? 1 : 0) | ((function & 7) << 4) | ((u32)writeMask << 8) | ((u32)reference << 16) |
+        //          ((u32)mask << 24));
         Emit(c, GPUREG_STENCIL_TEST, 0xF,
-             (enable ? 1 : 0) | ((function & 7) << 4) | ((u32)writeMask << 8) | ((u32)reference << 16) |
-                 ((u32)mask << 24));
+             (enable ? 1 : 0) | ((function & 7) << 4) | ((u32)writeByte << 8) | ((u32)refByte << 16) |
+                 ((u32)maskByte << 24));
         Emit(c, GPUREG_STENCIL_OP, 0xF, fail | (zFail << 4) | (pass << 8));
         c.direct.effects |= EFFECT_STENCIL;
     }
@@ -1291,8 +1323,11 @@ void ExitDirect(RenderContext &c)
     if (c.direct.effects & EFFECT_DEPTH)
         C3D_DepthTest(c.native.depthTest, c.native.depthFunction, c.native.writeMask);
     if (c.direct.effects & EFFECT_STENCIL) {
-        C3D_StencilTest(c.native.stencil, c.native.stencilFunction, c.native.stencilReference, c.native.stencilMask,
-                        c.native.stencilWriteMask);
+        // task-61: superseded
+        // C3D_StencilTest(c.native.stencil, c.native.stencilFunction, c.native.stencilReference, c.native.stencilMask,
+        //                 c.native.stencilWriteMask);
+        C3D_StencilTest(c.native.stencil, c.native.stencilFunction, c.native.stencilReference & 0xff,
+                        c.native.stencilMask & 0xff, c.native.stencilWriteMask & 0xff);
         C3D_StencilOp(c.native.stencilFail, c.native.stencilZFail, c.native.stencilPass);
     }
     // Not on the GPU yet: citro3d sends it
@@ -2527,8 +2562,153 @@ void InvalidateUniformCache(RenderContext &c)
     c.uniformCache.uvTransformValid = false;
 }
 
+// task-61: PICA200 per-fragment ped lighting helpers
+float Clamp01(float value)
+{
+    return value < 0.0f ? 0.0f : (value > 1.0f ? 1.0f : value);
+}
+
+float PedFresnelLut(float nv, float strength)
+{
+    float oneMinus = 1.0f - nv;
+    if (oneMinus < 0.0f)
+        oneMinus = 0.0f;
+    return oneMinus * oneMinus * oneMinus * strength;
+}
+
+float PedLinearDistAttn(float dist, float, float)
+{
+    float attn = 1.0f - dist;
+    return attn > 0.0f ? attn : 0.0f;
+}
+
+void InitPedLightEnv()
+{
+    C3D_LightEnvInit(&pedLightEnv);
+    C3D_LightEnvClampHighlights(&pedLightEnv, true);
+    LightLut_Phong(&pedLutSpec, 24.0f);
+    C3D_LightEnvLut(&pedLightEnv, GPU_LUT_D0, GPU_LUTINPUT_NH, false, &pedLutSpec);
+    LightLut_FromFunc(&pedLutFresnel, PedFresnelLut, 0.35f, false);
+    C3D_LightEnvLut(&pedLightEnv, GPU_LUT_FR, GPU_LUTINPUT_NV, false, &pedLutFresnel);
+    C3D_LightEnvFresnel(&pedLightEnv, GPU_SEC_ALPHA_FRESNEL);
+    for (int i = 0; i < PED_MAX_LOCAL_LIGHTS; i++) {
+        LightLutDA_Create(&pedLutDistAttn[i], PedLinearDistAttn, 0.0f, 1.0f, 0.0f, 0.0f);
+        pedLocalScale[i] = -1.0f;
+    }
+    for (int i = 0; i < PED_MAX_LIGHTS; i++) {
+        C3D_LightInit(&pedLights[i], &pedLightEnv);
+        C3D_LightEnable(&pedLights[i], false);
+    }
+    pedLightReady = true;
+}
+
+void UnbindPedLightEnv(RenderContext &c)
+{
+    if (!c.pedLightBound)
+        return;
+    C3D_LightEnvBind(NULL);
+    c.pedLightBound = false;
+    c.native.fixedValid = false;
+    c.passStages = false;
+}
+
+// Configure ped light environment in Z-negated PICA lighting space
+void UpdatePedLightEnv(const RenderContext &c, const PortWorldMesh &mesh, RwUInt32 &rimColorOut)
+{
+    const PortWorldLights &lights = c.currentLights;
+    float matR = mesh.color.red / 255.0f;
+    float matG = mesh.color.green / 255.0f;
+    float matB = mesh.color.blue / 255.0f;
+
+    C3D_Material mat;
+    memset(&mat, 0, sizeof(mat));
+    // citro3d C3D_Material arrays store BGR ([0]=B, [1]=G, [2]=R)
+    mat.emission[0] = Clamp01(lights.ambient.blue * mesh.surfaceAmbient * matB);
+    mat.emission[1] = Clamp01(lights.ambient.green * mesh.surfaceAmbient * matG);
+    mat.emission[2] = Clamp01(lights.ambient.red * mesh.surfaceAmbient * matR);
+    mat.diffuse[0] = matB;
+    mat.diffuse[1] = matG;
+    mat.diffuse[2] = matR;
+    mat.specular0[0] = 0.16f * matB;
+    mat.specular0[1] = 0.16f * matG;
+    mat.specular0[2] = 0.16f * matR;
+    C3D_LightEnvMaterial(&pedLightEnv, &mat);
+    C3D_LightEnvAmbient(&pedLightEnv, 0.0f, 0.0f, 0.0f);
+
+    const int maxDirs = PED_MAX_LIGHTS - PED_MAX_LOCAL_LIGHTS;
+    int dirCount = lights.directionals < maxDirs ? lights.directionals : maxDirs;
+    for (int i = 0; i < maxDirs; i++) {
+        if (i >= dirCount) {
+            C3D_LightEnable(&pedLights[i], false);
+            continue;
+        }
+        const RwV3d &d = lights.direction[i];
+        float lx = c.view.rotation[0][0] * d.x + c.view.rotation[0][1] * d.y + c.view.rotation[0][2] * d.z;
+        float ly = c.view.rotation[1][0] * d.x + c.view.rotation[1][1] * d.y + c.view.rotation[1][2] * d.z;
+        float lz = c.view.rotation[2][0] * d.x + c.view.rotation[2][1] * d.y + c.view.rotation[2][2] * d.z;
+        float len = sqrtf(lx * lx + ly * ly + lz * lz);
+        if (len > 1e-6f) {
+            lx /= len;
+            ly /= len;
+            lz /= len;
+        }
+        C3D_FVec pos = FVec4_New(lx, ly, -lz, 0.0f);
+        C3D_LightEnable(&pedLights[i], true);
+        C3D_LightPosition(&pedLights[i], &pos);
+        float dr = Clamp01(lights.color[i].red * mesh.surfaceDiffuse);
+        float dg = Clamp01(lights.color[i].green * mesh.surfaceDiffuse);
+        float db = Clamp01(lights.color[i].blue * mesh.surfaceDiffuse);
+        C3D_LightAmbient(&pedLights[i], 0.0f, 0.0f, 0.0f);
+        C3D_LightDiffuse(&pedLights[i], dr, dg, db);
+        C3D_LightSpecular0(&pedLights[i], dr, dg, db);
+    }
+
+    int localCount = lights.locals < PED_MAX_LOCAL_LIGHTS ? lights.locals : PED_MAX_LOCAL_LIGHTS;
+    for (int i = 0; i < PED_MAX_LOCAL_LIGHTS; i++) {
+        int slot = maxDirs + i;
+        if (i >= localCount) {
+            C3D_LightEnable(&pedLights[slot], false);
+            continue;
+        }
+        const PortLocalLight &loc = lights.local[i];
+        C3D_FVec pos = FVec4_New(loc.position[0], loc.position[1], -loc.position[2], 1.0f);
+        C3D_LightEnable(&pedLights[slot], true);
+        C3D_LightPosition(&pedLights[slot], &pos);
+        float scale = loc.position[3] > 0.0f ? loc.position[3] : 0.0f;
+        if (scale > 0.0f) {
+            if (scale != pedLocalScale[i] || pedLights[slot].lut_DA != &pedLutDistAttn[i].lut) {
+                pedLutDistAttn[i].bias = 0.0f;
+                pedLutDistAttn[i].scale = scale;
+                pedLocalScale[i] = scale;
+                C3D_LightDistAttn(&pedLights[slot], &pedLutDistAttn[i]);
+            }
+        } else {
+            C3D_LightDistAttn(&pedLights[slot], NULL);
+        }
+        float lr = Clamp01(loc.color[0] * mesh.surfaceDiffuse);
+        float lg = Clamp01(loc.color[1] * mesh.surfaceDiffuse);
+        float lb = Clamp01(loc.color[2] * mesh.surfaceDiffuse);
+        C3D_LightAmbient(&pedLights[slot], 0.0f, 0.0f, 0.0f);
+        C3D_LightDiffuse(&pedLights[slot], lr, lg, lb);
+        C3D_LightSpecular0(&pedLights[slot], lr * 0.5f, lg * 0.5f, lb * 0.5f);
+    }
+
+    float sunR = dirCount > 0 ? lights.color[0].red : 0.0f;
+    float sunG = dirCount > 0 ? lights.color[0].green : 0.0f;
+    float sunB = dirCount > 0 ? lights.color[0].blue : 0.0f;
+    float rimR = Clamp01((lights.ambient.red * 0.65f + sunR * 0.35f) * matR);
+    float rimG = Clamp01((lights.ambient.green * 0.65f + sunG * 0.35f) * matG);
+    float rimB = Clamp01((lights.ambient.blue * 0.65f + sunB * 0.35f) * matB);
+    u32 rByte = (u32)(rimR * 255.0f + 0.5f);
+    u32 gByte = (u32)(rimG * 255.0f + 0.5f);
+    u32 bByte = (u32)(rimB * 255.0f + 0.5f);
+    rimColorOut = 0xff000000u | rByte | (gByte << 8) | (bByte << 16);
+}
+
 void InvalidateNativeState(RenderContext &c)
 {
+    if (c.main)
+        UnbindPedLightEnv(c);
     InvalidateUniformCache(c);
     c.native.textureValid = false;
     c.native.fixedValid = false;
@@ -2866,6 +3046,9 @@ void UseProgram(RenderContext &c, ShaderProgram program)
         FarBreak(FAR_BREAK_PROGRAM);
     // task-6.46: citro3d binds programs
     ExitDirect(c);
+    // task-61: detach ped fragment lighting when leaving PROGRAM_PED
+    if (c.activeProgram == PROGRAM_PED && program != PROGRAM_PED)
+        UnbindPedLightEnv(c);
     if (program == PROGRAM_WORLD) {
         // task-6.100: superseded, one world program
         // C3D_BindProgram(&worldProgram);
@@ -2875,6 +3058,11 @@ void UseProgram(RenderContext &c, ShaderProgram program)
     } else if (program == PROGRAM_GRASS) {
         // task-6.78: same DVLP, attributes and outputs
         C3D_BindProgram(&grassProgram);
+        SetWorldAttributes();
+        c.native.vertexLayout = PORT_WORLD_LAYOUT_FLOAT_5;
+    } else if (program == PROGRAM_PED) {
+        // task-61: per-fragment ped shader, shared world attributes
+        C3D_BindProgram(&pedProgram);
         SetWorldAttributes();
         c.native.vertexLayout = PORT_WORLD_LAYOUT_FLOAT_5;
     } else {
@@ -3005,10 +3193,32 @@ bool InitializeGraphics()
     worldVariantReady[WORLD_SHORT] =
         im2dDvlb->numDVLE > DVLE_WORLD_SHORT && shaderProgramInit(&worldShortProgram) == 0 &&
         shaderProgramSetVsh(&worldShortProgram, PortShaderEntry(im2dDvlb, DVLE_WORLD_SHORT)) == 0;
+    // task-61: optional per-fragment ped lighting shader and light environment
+    pedProgramReady = im2dDvlb->numDVLE > DVLE_PED && shaderProgramInit(&pedProgram) == 0 &&
+                      shaderProgramSetVsh(&pedProgram, PortShaderEntry(im2dDvlb, DVLE_PED)) == 0;
+    if (!pedProgramReady)
+        PortDiagFailure("renderer init", "ped shader", 0);
+    InitPedLightEnv();
     C3D_BindProgram(&im2dProgram);
     mainContext.activeProgram = PROGRAM_IM2D;
     mainContext.projectionProgram = PROGRAM_IM2D;
     FindWorldUniforms();
+    if (pedProgramReady) {
+        bool match =
+            shaderInstanceGetUniformLocation(pedProgram.vertexShader, "projection") == worldUniforms.projection &&
+            shaderInstanceGetUniformLocation(pedProgram.vertexShader, "modelview") == worldUniforms.modelview &&
+            shaderInstanceGetUniformLocation(pedProgram.vertexShader, "cameraNormalMatrix") ==
+                worldUniforms.cameraNormalMatrix &&
+            shaderInstanceGetUniformLocation(pedProgram.vertexShader, "materialColor") == worldUniforms.materialColor &&
+            shaderInstanceGetUniformLocation(pedProgram.vertexShader, "shading") == worldUniforms.shading &&
+            shaderInstanceGetUniformLocation(pedProgram.vertexShader, "uvTransform") == worldUniforms.uvTransform &&
+            shaderInstanceGetUniformLocation(pedProgram.vertexShader, "stereoParams") == worldUniforms.stereoParams &&
+            shaderInstanceGetUniformLocation(pedProgram.vertexShader, "fog") == worldUniforms.fog;
+        if (!match) {
+            pedProgramReady = false;
+            PortDiagFailure("renderer init", "ped shader uniform mismatch", 0);
+        }
+    }
     // task-6.46: sent by the first citro3d update
     MarkWorldUniforms();
     BindTexture(mainContext, 1, &fogRamp);
@@ -3103,6 +3313,11 @@ void ShutdownGraphics()
     // task-6.100: freeing an unloaded one is harmless
     shaderProgramFree(&worldApartProgram);
     shaderProgramFree(&worldShortProgram);
+    // task-61: release per-fragment ped shader and light env
+    UnbindPedLightEnv(mainContext);
+    shaderProgramFree(&pedProgram);
+    pedProgramReady = false;
+    pedLightReady = false;
     worldVariantReady[WORLD_APART] = worldVariantReady[WORLD_SHORT] = false;
     gpuCost.world = gpuCost.worldWanted = WORLD_START;
     grassProgramReady = false;
@@ -3150,6 +3365,15 @@ GPU_TESTFUNC TestFunction(RwAlphaTestFunction function)
         GPU_ALWAYS, GPU_NEVER, GPU_LESS, GPU_EQUAL, GPU_LEQUAL, GPU_GREATER, GPU_NOTEQUAL, GPU_GEQUAL, GPU_ALWAYS,
     };
     return function >= rwALPHATESTFUNCTIONNEVER && function <= rwALPHATESTFUNCTIONALWAYS ? functions[function] : GPU_ALWAYS;
+}
+
+// task-61: map RenderWare D3D stencil compare order to PICA GPU_TESTFUNC
+GPU_TESTFUNC StencilFunction(RwStencilFunction function)
+{
+    static const GPU_TESTFUNC functions[] = {
+        GPU_ALWAYS, GPU_NEVER, GPU_LESS, GPU_EQUAL, GPU_LEQUAL, GPU_GREATER, GPU_NOTEQUAL, GPU_GEQUAL, GPU_ALWAYS,
+    };
+    return function >= rwSTENCILFUNCTIONNEVER && function <= rwSTENCILFUNCTIONALWAYS ? functions[function] : GPU_ALWAYS;
 }
 
 GPU_STENCILOP StencilOperation(RwStencilOperation operation)
@@ -3444,6 +3668,58 @@ void ApplyCombiner(RenderContext &c, bool fog, bool world, bool opaqueTex = fals
         PortCountersChange(PORT_CHANGE_COMBINER);
 }
 
+// task-61: TEV chain for PICA200 per-fragment ped lighting + Fresnel rim
+void ApplyPedCombiner(RenderContext &c, bool fog, bool opaqueTex, RwUInt32 rimColor)
+{
+    RwUInt32 fogColor = fog ? c.state.fogColor : 0;
+    C3D_TexEnv stages[6];
+    // Stage 0: fragment diffuse+ambient plus prelit; alpha from material/texture
+    C3D_TexEnv *env = &stages[0];
+    C3D_TexEnvInit(env);
+    C3D_TexEnvSrc(env, C3D_RGB, GPU_FRAGMENT_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+    C3D_TexEnvFunc(env, C3D_RGB, GPU_ADD);
+    if (opaqueTex) {
+        C3D_TexEnvSrc(env, C3D_Alpha, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+        C3D_TexEnvFunc(env, C3D_Alpha, GPU_REPLACE);
+    } else {
+        C3D_TexEnvSrc(env, C3D_Alpha, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+        C3D_TexEnvFunc(env, C3D_Alpha, GPU_MODULATE);
+    }
+    // Stage 1: modulate diffuse texture
+    env = &stages[1];
+    C3D_TexEnvInit(env);
+    C3D_TexEnvSrc(env, C3D_RGB, GPU_TEXTURE0, GPU_PREVIOUS, GPU_PREVIOUS);
+    C3D_TexEnvFunc(env, C3D_RGB, GPU_MODULATE);
+    // Stage 2: add per-fragment specular highlight
+    env = &stages[2];
+    C3D_TexEnvInit(env);
+    C3D_TexEnvSrc(env, C3D_RGB, GPU_PREVIOUS, GPU_FRAGMENT_SECONDARY_COLOR, GPU_PREVIOUS);
+    C3D_TexEnvFunc(env, C3D_RGB, GPU_ADD);
+    // Stage 3: add Schlick Fresnel rim tinted by scene light
+    env = &stages[3];
+    C3D_TexEnvInit(env);
+    C3D_TexEnvSrc(env, C3D_RGB, GPU_CONSTANT, GPU_FRAGMENT_SECONDARY_COLOR, GPU_PREVIOUS);
+    C3D_TexEnvOpRgb(env, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA, GPU_TEVOP_RGB_SRC_COLOR);
+    C3D_TexEnvFunc(env, C3D_RGB, GPU_MULTIPLY_ADD);
+    C3D_TexEnvColor(env, rimColor);
+    // Stage 4: linear fog
+    env = &stages[4];
+    C3D_TexEnvInit(env);
+    if (fog) {
+        C3D_TexEnvSrc(env, C3D_RGB, GPU_CONSTANT, GPU_PREVIOUS, GPU_TEXTURE1);
+        C3D_TexEnvOpRgb(env, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA);
+        C3D_TexEnvFunc(env, C3D_RGB, GPU_INTERPOLATE);
+        C3D_TexEnvColor(env, CombinerColor(fogColor));
+    }
+    C3D_TexEnvInit(&stages[5]);
+    for (int unit = 0; unit < 6; unit++)
+        SetStage(c, unit, stages[unit]);
+    c.passStages = false;
+    c.native.fixedValid = false;
+    if (c.main)
+        PortCountersChange(PORT_CHANGE_COMBINER);
+}
+
 // D3D9 culls clockwise as back faces
 // - the tilted projection keeps the winding
 GPU_CULLMODE CullMode(RwCullMode mode)
@@ -3544,24 +3820,30 @@ void ApplyResolvedRenderState(RenderContext &c, const ResolvedTexture &texture, 
             PortCountersChange(PORT_CHANGE_DEPTH);
     }
 
-    GPU_TESTFUNC stencilFunction = (GPU_TESTFUNC)(c.state.stencilFunction - rwSTENCILFUNCTIONNEVER);
+    // task-61: superseded
+    // GPU_TESTFUNC stencilFunction = (GPU_TESTFUNC)(c.state.stencilFunction - rwSTENCILFUNCTIONNEVER);
+    GPU_TESTFUNC stencilFunction = StencilFunction(c.state.stencilFunction);
     GPU_STENCILOP stencilFail = StencilOperation(c.state.stencilFail);
     GPU_STENCILOP stencilZFail = StencilOperation(c.state.stencilZFail);
     GPU_STENCILOP stencilPass = StencilOperation(c.state.stencilPass);
-    int stencilMask = (int)c.state.stencilMask;
-    int stencilWriteMask = (int)c.state.stencilWriteMask;
+    // task-61: superseded
+    // int stencilMask = (int)c.state.stencilMask;
+    // int stencilWriteMask = (int)c.state.stencilWriteMask;
+    int stencilReference = c.state.stencilReference & 0xff;
+    int stencilMask = (int)(c.state.stencilMask & 0xff);
+    int stencilWriteMask = (int)(c.state.stencilWriteMask & 0xff);
     if (!c.native.stencilValid || c.state.stencil != c.native.stencil || stencilFunction != c.native.stencilFunction ||
-        c.state.stencilReference != c.native.stencilReference || stencilMask != c.native.stencilMask ||
+        stencilReference != c.native.stencilReference || stencilMask != c.native.stencilMask ||
         stencilWriteMask != c.native.stencilWriteMask || stencilFail != c.native.stencilFail ||
         stencilZFail != c.native.stencilZFail || stencilPass != c.native.stencilPass) {
         // task-6.46: superseded, citro3d only
         // C3D_StencilTest(state.stencil, stencilFunction, state.stencilReference, stencilMask, stencilWriteMask);
         // C3D_StencilOp(stencilFail, stencilZFail, stencilPass);
-        SetStencil(c, c.state.stencil, stencilFunction, c.state.stencilReference, stencilMask, stencilWriteMask,
-                   stencilFail, stencilZFail, stencilPass);
+        SetStencil(c, c.state.stencil, stencilFunction, stencilReference, stencilMask, stencilWriteMask, stencilFail,
+                   stencilZFail, stencilPass);
         c.native.stencil = c.state.stencil;
         c.native.stencilFunction = stencilFunction;
-        c.native.stencilReference = c.state.stencilReference;
+        c.native.stencilReference = stencilReference;
         c.native.stencilMask = stencilMask;
         c.native.stencilWriteMask = stencilWriteMask;
         c.native.stencilFail = stencilFail;
@@ -4552,7 +4834,9 @@ void SetupView(RenderContext &c, RwCamera *camera)
     c.objectValid = false;
     // task-6.78: superseded, world only
     // if (activeProgram == PROGRAM_WORLD) {
-    if (c.activeProgram == PROGRAM_WORLD || c.activeProgram == PROGRAM_GRASS) {
+    // task-61: superseded
+    // if (c.activeProgram == PROGRAM_WORLD || c.activeProgram == PROGRAM_GRASS) {
+    if (c.activeProgram == PROGRAM_WORLD || c.activeProgram == PROGRAM_GRASS || c.activeProgram == PROGRAM_PED) {
         // task-6.46: superseded, citro3d only
         // C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &view.projection[0]);
         SetMatrixUniform(c, projectionUniform, &c.view.projection[0], 4);
@@ -5442,6 +5726,10 @@ void SetWorldLights(RenderContext &c, const PortWorldLights *lights)
     c.lightsDirectional = lights && lights->directionals > 0;
     c.lightsLocal = lights && lights->locals > 0;
     c.localCount = lights ? lights->locals : 0;
+    // task-61: retain resolved lights for ped fragment lighting
+    c.currentLightsValid = lights != NULL;
+    if (lights)
+        c.currentLights = *lights;
     // task-6.19: superseded, clear local state
     // if (!lights)
     //     return;
@@ -5589,8 +5877,11 @@ void SetPassStages(RenderContext &c, const PortRenderPass &pass)
     u32 coefficientGrey = CombinerGrey(pass.coefficient);
     bool hasBlend = pass.blend > 0.0f;
     bool hasCoefficient = pass.coefficient > 0.0f;
+    // task-61: superseded
+    // if (c.passStages && c.passFog == c.native.fog && c.passFogColor == c.native.fogColor &&
+    //     c.passHasBlend == hasBlend && c.passHasCoefficient == hasCoefficient) {
     if (c.passStages && c.passFog == c.native.fog && c.passFogColor == c.native.fogColor &&
-        c.passHasBlend == hasBlend && c.passHasCoefficient == hasCoefficient) {
+        c.passHasBlend == hasBlend && c.passHasCoefficient == hasCoefficient && c.passDiffuseEnv == pass.diffuseEnv) {
         int constant = 1;
         if (hasBlend)
             c.passChain[constant++].color = blendGrey;
@@ -5630,7 +5921,14 @@ void SetPassStages(RenderContext &c, const PortRenderPass &pass)
         C3D_TexEnvFunc(environment, C3D_RGB, GPU_MULTIPLY_ADD);
         C3D_TexEnvColor(environment, CombinerGrey(pass.coefficient));
     }
-    if (c.native.fog) {
+    // task-61: CustomBuildingDNPipeline adds env map scaled by vertex diffuse
+    if (pass.diffuseEnv && stage < 4) {
+        environment = &stages[stage++];
+        C3D_TexEnvInit(environment);
+        C3D_TexEnvSrc(environment, C3D_RGB, GPU_TEXTURE2, GPU_PRIMARY_COLOR, GPU_PREVIOUS);
+        C3D_TexEnvFunc(environment, C3D_RGB, GPU_MULTIPLY_ADD);
+    }
+    if (c.native.fog && stage < 4) {
         // As ApplyCombiner's fog stage
         // task-6.46: superseded
         // environment = C3D_GetTexEnv(stage++);
@@ -5652,6 +5950,7 @@ void SetPassStages(RenderContext &c, const PortRenderPass &pass)
     c.passStages = true;
     c.passBlend = pass.blend;
     c.passCoefficient = pass.coefficient;
+    c.passDiffuseEnv = pass.diffuseEnv;
     c.passFog = c.native.fog;
     c.passFogColor = c.native.fogColor;
     // task-6.85: the chain and its key
@@ -5734,7 +6033,9 @@ void ApplyPass(RenderContext &c, bool lit)
     if (pass.envTexture && !envMap)
         LogPass(c, PASS_LOG_MISSING, pass.envTexture, data);
     // Zero shininess adds nothing
-    envMap = envMap && (pass.coefficient > 0.0f || pass.blend > 0.0f);
+    // task-61: superseded
+    // envMap = envMap && (pass.coefficient > 0.0f || pass.blend > 0.0f);
+    envMap = envMap && (pass.coefficient > 0.0f || pass.blend > 0.0f || pass.diffuseEnv);
     bool specular = pass.specular && lit;
     if (envMap) {
         LogPass(c, pass.envNormal ? PASS_LOG_NORMAL : PASS_LOG_UV, pass.envTexture, data);
@@ -5773,8 +6074,11 @@ void ApplyPass(RenderContext &c, bool lit)
         SetUniform(c, worldUniforms.envW, c.uniformCache.envW, c.uniformCache.envWValid, pass.envW[0], pass.envW[1],
                    pass.envW[2], pass.envW[3]);
         // ApplyCombiner rebuilds on a fog change
+        // task-61: superseded
+        // if (!c.passStages || c.passBlend != pass.blend || c.passCoefficient != pass.coefficient ||
+        //     c.passFog != c.native.fog || c.passFogColor != c.native.fogColor)
         if (!c.passStages || c.passBlend != pass.blend || c.passCoefficient != pass.coefficient ||
-            c.passFog != c.native.fog || c.passFogColor != c.native.fogColor)
+            c.passDiffuseEnv != pass.diffuseEnv || c.passFog != c.native.fog || c.passFogColor != c.native.fogColor)
             SetPassStages(c, pass);
     } else {
         RestoreStages(c);
@@ -6459,10 +6763,23 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         return true;
     // task-6.78: superseded, world program only
     // UseProgram(PROGRAM_WORLD);
+    // task-61: superseded
+    // bool grass = mesh.grassBend && grassProgramReady;
+    // UseProgram(mainContext, grass ? PROGRAM_GRASS : PROGRAM_WORLD);
+    // // task-6.46: one eye writes commands directly
+    // if (mainContext.direct.frame && mainContext.view.eyes == 1)
+    //     EnterDirect(mainContext);
+    // else
+    //     ExitDirect(mainContext);
     bool grass = mesh.grassBend && grassProgramReady;
-    UseProgram(mainContext, grass ? PROGRAM_GRASS : PROGRAM_WORLD);
+    bool pedFrag = !grass && PortVfxGetFragLighting() && pedProgramReady && pedLightReady && mesh.skinned &&
+                   mesh.lit && mesh.directionals && mainContext.lightsLit && mainContext.currentLightsValid &&
+                   !mainContext.renderPassSet && !RENDER_DEBUG;
+    UseProgram(mainContext, grass ? PROGRAM_GRASS : (pedFrag ? PROGRAM_PED : PROGRAM_WORLD));
+    if (!pedFrag)
+        UnbindPedLightEnv(mainContext);
     // task-6.46: one eye writes commands directly
-    if (mainContext.direct.frame && mainContext.view.eyes == 1)
+    if (!pedFrag && mainContext.direct.frame && mainContext.view.eyes == 1)
         EnterDirect(mainContext);
     else
         ExitDirect(mainContext);
@@ -6546,6 +6863,15 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     if (timing)
         stage = PortCountersStage(PORT_STAGE_LOOKUP, stage);
     ApplyRenderState(mainContext, texture, true);
+    // task-61: override TEV and bind PICA200 light env for skinned peds
+    if (pedFrag) {
+        RwUInt32 rimColor = 0xff000000u;
+        UpdatePedLightEnv(mainContext, mesh, rimColor);
+        C3D_LightEnvBind(&pedLightEnv);
+        mainContext.pedLightBound = true;
+        bool opaqueTex = texture.data && texture.data->cameraCopy && !texture.data->alpha;
+        ApplyPedCombiner(mainContext, FogStage(mainContext), opaqueTex, rimColor);
+    }
     // task-6.35: back faces culled or not
     PortVisibilityCull(mainContext.native.cullMode != GPU_CULL_NONE);
     if (timing)
@@ -6579,7 +6905,8 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     if (timing)
         stage = PortCountersStage(PORT_STAGE_UNIFORMS, stage);
     // task-6.24: car env map and specular
-    ApplyPass(mainContext, lit && mesh.directionals);
+    if (!pedFrag)
+        ApplyPass(mainContext, lit && mesh.directionals);
     // task-6.78: wind bend, both draw paths
     if (grass)
         SetFloatUniform(mainContext, grassBendUniform, mesh.bend, mesh.bend, 0.0f, 0.0f);
@@ -6798,6 +7125,8 @@ RwBool RasterCreate(void *, void *rasterIn, RwInt32 flags)
     if (raster->cType == rwRASTERTYPECAMERA || raster->cType == rwRASTERTYPEZBUFFER) {
         raster->width = DISPLAY_WIDTH;
         raster->height = DISPLAY_HEIGHT;
+        // task-61: report 32-bit camera/zbuffer depth for stencil shadow checks
+        raster->depth = 32;
         raster->stride = 0;
         return TRUE;
     }
@@ -7200,6 +7529,8 @@ RwBool RasterShow(void *, void *, RwInt32)
         DrawFillScreens(mainContext);
         // task-6.46: citro3d ends the frame
         ExitDirect(mainContext);
+        // task-61: detach ped lighting before frame end
+        UnbindPedLightEnv(mainContext);
         // Im3D data, before any draw executes
         // task-6.99: superseded, parts flushed their share
         // FlushForGpu(transientBuffer, transientUsed);
@@ -7374,6 +7705,8 @@ RwBool CameraClear(void *cameraOut, void *colorIn, RwInt32 mode)
     FarBreak(FAR_BREAK_PART);
     // task-6.46: a clear splits citro3d's frame
     ExitDirect(mainContext);
+    // task-61: detach ped lighting before frame split
+    UnbindPedLightEnv(mainContext);
     mainContext.direct.drawn = false;
     // task-6.71: next begin binds again
     topBound = false;

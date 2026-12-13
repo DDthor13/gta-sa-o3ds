@@ -25,8 +25,13 @@ const RwRGBA *PortPipeNightColours(const RpGeometry *geometry);
 RwReal PortPipeDayNightBalance();
 // Debug builds: clock, weather and time-cycle values
 void PortPipeDescribeFrame(char *out, size_t size);
+struct PortRenderPass;
+
 // task-6.24: logs MatFX passes drawn base-only
 void PortMatFXSkipped(RpAtomic *atomic);
+// task-61: world and building MatFX env map queries
+bool PortMatFXHasEnvMap(const RpGeometry *geometry);
+bool PortMatFXSetupPass(PortAtomicRender render, bool matfxAtomic, RpMaterial *material, PortRenderPass *out);
 // task-6.112: a strip or fan as list indices, NULL counts
 // - degenerates dropped
 RwUInt32 PortPipeListIndices(GPU_Primitive_t primitive, const RwUInt16 *in, RwUInt32 count, RwUInt16 *out);

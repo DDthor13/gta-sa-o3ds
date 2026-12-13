@@ -45,6 +45,7 @@ const int32 SETTINGS_FILE_VERSION = 6;
 #include <windows.h>
 #ifdef PLATFORM_3DS
 #include "updater_3ds.h"
+#include "vfx_settings_3ds.h"
 #endif
 
 static bool8 GetFxaaSetting();  // the port's FXAA setting, for the Antialiasing setting (below)
@@ -494,6 +495,13 @@ void CMenuManager::LoadSettings()
     // task-55: sync persisted stereo toggle to renderer
     extern bool8 GetStereo3D();
     GetStereo3D();
+    // task-61: sync visual effects toggles before TXDs load
+    GetVfxBloom();
+    GetVfxRealTimeShadow();
+    GetVfxFragLighting();
+    GetVfxStencilShadows();
+    GetVfxMatFxEnv();
+    GetVfxHqTextures();
 #endif
 }
 
@@ -725,6 +733,52 @@ void SetStereo3D(bool8 on)
     extern void PortRenderSetStereoEnabled(bool enabled);
     PortRenderSetStereoEnabled(on != 0);
 }
+
+// task-61: visual effects toggles persisted in settings.ini
+static int8 ChosenVfxBloom = -1;
+static int8 ChosenVfxRealTimeShadow = -1;
+static int8 ChosenVfxFragLighting = -1;
+static int8 ChosenVfxStencilShadows = -1;
+static int8 ChosenVfxMatFxEnv = -1;
+static int8 ChosenVfxHqTextures = -1;
+
+static bool8 ReadVfxSetting(int8 *cached, const char *key, void (*sync)(bool))
+{
+    if (*cached < 0)
+    {
+        int32 value = 0;
+        *cached = 0;
+        if (ReadRegistryNumber(key, &value) && value != 0)
+            *cached = 1;
+        sync(*cached != 0);
+    }
+    return *cached != 0;
+}
+
+static void WriteVfxSetting(int8 *cached, const char *key, bool8 on, void (*sync)(bool))
+{
+    *cached = on ? 1 : 0;
+    WriteRegistryString(key, on ? "1" : "0");
+    sync(on != 0);
+}
+
+bool8 GetVfxBloom() { return ReadVfxSetting(&ChosenVfxBloom, "Bloom", PortVfxSetBloom); }
+void SetVfxBloom(bool8 on) { WriteVfxSetting(&ChosenVfxBloom, "Bloom", on, PortVfxSetBloom); }
+
+bool8 GetVfxRealTimeShadow() { return ReadVfxSetting(&ChosenVfxRealTimeShadow, "RealTimeShadow", PortVfxSetRealTimeShadow); }
+void SetVfxRealTimeShadow(bool8 on) { WriteVfxSetting(&ChosenVfxRealTimeShadow, "RealTimeShadow", on, PortVfxSetRealTimeShadow); }
+
+bool8 GetVfxFragLighting() { return ReadVfxSetting(&ChosenVfxFragLighting, "FragLighting", PortVfxSetFragLighting); }
+void SetVfxFragLighting(bool8 on) { WriteVfxSetting(&ChosenVfxFragLighting, "FragLighting", on, PortVfxSetFragLighting); }
+
+bool8 GetVfxStencilShadows() { return ReadVfxSetting(&ChosenVfxStencilShadows, "StencilShadows", PortVfxSetStencilShadows); }
+void SetVfxStencilShadows(bool8 on) { WriteVfxSetting(&ChosenVfxStencilShadows, "StencilShadows", on, PortVfxSetStencilShadows); }
+
+bool8 GetVfxMatFxEnv() { return ReadVfxSetting(&ChosenVfxMatFxEnv, "MatFxEnv", PortVfxSetMatFxEnv); }
+void SetVfxMatFxEnv(bool8 on) { WriteVfxSetting(&ChosenVfxMatFxEnv, "MatFxEnv", on, PortVfxSetMatFxEnv); }
+
+bool8 GetVfxHqTextures() { return ReadVfxSetting(&ChosenVfxHqTextures, "HqTextures", PortVfxSetHqTextures); }
+void SetVfxHqTextures(bool8 on) { WriteVfxSetting(&ChosenVfxHqTextures, "HqTextures", on, PortVfxSetHqTextures); }
 #endif
 
 // Display Setup > Advanced's "Discord Presence" row (#5599; port/linux/platform/discord_presence.cpp, which keeps
@@ -859,6 +913,25 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
     case MENUOPT_ONOFF_STEREO_3D:
         // task-55: toggle persisted stereoscopic 3D flag
         SetStereo3D(!GetStereo3D());
+        break;
+    // task-61: toggle persisted 3DS visual effects flags
+    case MENUOPT_ONOFF_BLOOM:
+        SetVfxBloom(!GetVfxBloom());
+        break;
+    case MENUOPT_ONOFF_RT_SHADOW:
+        SetVfxRealTimeShadow(!GetVfxRealTimeShadow());
+        break;
+    case MENUOPT_ONOFF_FRAG_LIGHT:
+        SetVfxFragLighting(!GetVfxFragLighting());
+        break;
+    case MENUOPT_ONOFF_STENCIL_SHADOW:
+        SetVfxStencilShadows(!GetVfxStencilShadows());
+        break;
+    case MENUOPT_ONOFF_MATFX_ENV:
+        SetVfxMatFxEnv(!GetVfxMatFxEnv());
+        break;
+    case MENUOPT_ONOFF_HQ_TEXTURES:
+        SetVfxHqTextures(!GetVfxHqTextures());
         break;
 #endif
     case MENUOPT_ONOFF_SMOOTH_GRADIENTS:
@@ -996,6 +1069,13 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
 #ifdef PLATFORM_3DS
             SetFpsCounter(false);
             SetStereo3D(false);
+            // task-61: reset 3DS visual effects toggles to default OFF
+            SetVfxBloom(false);
+            SetVfxRealTimeShadow(false);
+            SetVfxFragLighting(false);
+            SetVfxStencilShadows(false);
+            SetVfxMatFxEnv(false);
+            SetVfxHqTextures(false);
 #endif
             break;
         case SCR_DISPLAY_ADVANCED:
@@ -1005,6 +1085,13 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
 #ifdef PLATFORM_3DS
             SetFpsCounter(false);
             SetStereo3D(false);
+            // task-61: reset 3DS visual effects toggles to default OFF
+            SetVfxBloom(false);
+            SetVfxRealTimeShadow(false);
+            SetVfxFragLighting(false);
+            SetVfxStencilShadows(false);
+            SetVfxMatFxEnv(false);
+            SetVfxHqTextures(false);
 #endif
             break;
         case SCR_CONTROLLER_CONFIG_PC:
@@ -1802,6 +1889,40 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
             break;
         default:
 #ifdef PLATFORM_3DS
+            if (CurrentScreen == SCR_3DS_EFFECTS)
+            {
+                // task-61: concise per-option hints for 3DS visual effects
+                const char *hint = NULL;
+                switch (aScreens[CurrentScreen].m_aEntries[CurrentOption].m_nAction)
+                {
+                case MENUOPT_ONOFF_BLOOM:
+                    hint = "BLOOM AND RADIOSITY GLOW";
+                    break;
+                case MENUOPT_ONOFF_RT_SHADOW:
+                    hint = "REAL-TIME PLAYER SHADOW";
+                    break;
+                case MENUOPT_ONOFF_FRAG_LIGHT:
+                    hint = "PER-PIXEL PED LIGHTING AND RIM";
+                    break;
+                case MENUOPT_ONOFF_STENCIL_SHADOW:
+                    hint = "STENCIL SHADOW VOLUMES";
+                    break;
+                case MENUOPT_ONOFF_MATFX_ENV:
+                    hint = "WORLD AND BUILDING REFLECTIONS";
+                    break;
+                case MENUOPT_ONOFF_HQ_TEXTURES:
+                    hint = "32-BIT VEHICLE AND FX TEXTURES (RESTART)";
+                    break;
+                }
+                if (hint)
+                {
+                    CFont::SetScale(StretchX(0.4f), StretchY(0.7f));
+                    AsciiToGxtChar(hint, gGxtString);
+                    CFont::PrintStringFromBottom(StretchX(HELPER_TEXT_X),
+                                                 RsGlobal.screenHeight - StretchY(22.0f), gGxtString);
+                }
+                break;
+            }
             if (PortMenuOmitKeyHelp())
                 break;
 #endif
@@ -3091,7 +3212,11 @@ void CMenuManager::UserInput()
     if (LeftRight)
     {
         if (CurrentScreen == SCR_AUDIO || CurrentScreen == SCR_AUDIO_MP3 || CurrentScreen == SCR_DISPLAY ||
-            CurrentScreen == SCR_DISPLAY_ADVANCED || CurrentScreen == SCR_CONTROLLER_CONFIG_PC ||
+            CurrentScreen == SCR_DISPLAY_ADVANCED ||
+#ifdef PLATFORM_3DS
+            CurrentScreen == SCR_3DS_EFFECTS ||
+#endif
+            CurrentScreen == SCR_CONTROLLER_CONFIG_PC ||
             CurrentScreen == SCR_CONTROLLER_MOUSESETTINGS)
         {
             switch (aScreens[CurrentScreen].m_aEntries[CurrentOption].m_nAction)

@@ -651,3 +651,18 @@ extern CMenuManager FrontEndMenuManager;
 void InitialiseLanguages(int32 SystemLanguage);
 // Frontend.cpp's
 extern bool gbModelViewer;
+#ifdef PLATFORM_3DS
+// task-61: persisted 3DS visual effects toggles (Frontend_PC.cpp)
+bool8 GetVfxBloom();
+void SetVfxBloom(bool8 on);
+bool8 GetVfxRealTimeShadow();
+void SetVfxRealTimeShadow(bool8 on);
+bool8 GetVfxFragLighting();
+void SetVfxFragLighting(bool8 on);
+bool8 GetVfxStencilShadows();
+void SetVfxStencilShadows(bool8 on);
+bool8 GetVfxMatFxEnv();
+void SetVfxMatFxEnv(bool8 on);
+bool8 GetVfxHqTextures();
+void SetVfxHqTextures(bool8 on);
+#endif

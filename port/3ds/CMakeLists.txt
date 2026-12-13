@@ -189,12 +189,14 @@ target_compile_definitions(gtasa_vorbis PRIVATE HAVE_ALLOCA_H)
 # One shader binary: entry 0 Im2D, entry 1 world, entry 2 kept grass
 # task-6.97: entry 3 the world before wheel sets
 # task-6.100: entry 4 the shortest world program
+# task-61: entry 5 per-fragment ped lighting shader
 set(SHADER_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/source/im2d.v.pica
   ${CMAKE_CURRENT_SOURCE_DIR}/source/world.v.pica
   ${CMAKE_CURRENT_SOURCE_DIR}/source/grass.v.pica
   ${CMAKE_CURRENT_SOURCE_DIR}/source/world_apart.v.pica
-  ${CMAKE_CURRENT_SOURCE_DIR}/source/world_short.v.pica)
+  ${CMAKE_CURRENT_SOURCE_DIR}/source/world_short.v.pica
+  ${CMAKE_CURRENT_SOURCE_DIR}/source/ped.v.pica)
 set(SHADER_SHBIN ${CMAKE_CURRENT_BINARY_DIR}/shaders.shbin)
 set(SHADER_ASM ${CMAKE_CURRENT_BINARY_DIR}/shaders_shbin.s)
 set(SHADER_HEADER ${CMAKE_CURRENT_BINARY_DIR}/shaders_shbin.h)
@@ -272,6 +274,7 @@ add_library(gtasa_platform OBJECT
   source/vehicle_lod_3ds.cpp
   source/grass_reach_3ds.cpp
   source/view_aspect_3ds.cpp
+  source/vfx_settings_3ds.cpp
   source/fx_fill_3ds.cpp
   source/repeatable_3ds.cpp
   source/colcache_3ds.cpp

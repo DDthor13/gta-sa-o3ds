@@ -7,10 +7,13 @@
 #include "Core/TimeCycle.h"
 #include "Pipes/MBR/CustomBuildingDNPipeline.h"
 #include "Pipes/MBR/CustomBuildingPipeline.h"
+#include "Pipes/MBR/CustomCarEnvMapPipeline.h"
+#include "Pipes/MBR/CustomPipelinesCommon.h"
 #include "Renderer/Coronas.h"
 #include "Renderer/weather.h"
 #include "RwStuff/MemoryMgr.h"
 #include "RwStuff/PipelinePlugin.h"
+#include <rpmatfx.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -36,8 +39,110 @@ void CCustomBuildingPipeline::DestroyPipe()
     }
 }
 
+// task-61: building MatFX env map material setup and accessors
+static void SetupBuildingFxEnvTexture(RpMaterial *pMaterial, RwTexture *fxTexture)
+{
+    CustomEnvMapPipeMaterialData *pData =
+        CCustomCarEnvMapPipeline::DuplicateCustomEnvMapPipeMaterialData(ENVMAPPIPEDATAPTRPTR(pMaterial));
+    if (!pData)
+        return;
+    pData->pEnvTexture = fxTexture ? fxTexture : RpMatFXMaterialGetEnvMapTexture(pMaterial);
+    RwTexture *pTexture = pData->pEnvTexture;
+    if (pTexture) {
+        RwTextureSetAddressing(pTexture, rwTEXTUREADDRESSWRAP);
+        RwTextureSetFilterMode(pTexture, rwFILTERLINEAR);
+    }
+}
+
+void CCustomBuildingPipeline::SetFxEnvTexture(RpMaterial *pMaterial, RwTexture *fxTexture)
+{
+    SetupBuildingFxEnvTexture(pMaterial, fxTexture);
+}
+
+RwTexture *CCustomBuildingPipeline::GetFxEnvTexture(RpMaterial *pMaterial)
+{
+    CustomEnvMapPipeMaterialData *pData = ENVMAPPIPEDATAPTR(pMaterial);
+    return pData ? pData->pEnvTexture : NULL;
+}
+
+void CCustomBuildingPipeline::SetFxEnvScale(RpMaterial *pMaterial, float envScaleX, float envScaleY)
+{
+    CustomEnvMapPipeMaterialData *pData =
+        CCustomCarEnvMapPipeline::DuplicateCustomEnvMapPipeMaterialData(ENVMAPPIPEDATAPTRPTR(pMaterial));
+    if (!pData)
+        return;
+    pData->SetfEnvScaleX(envScaleX);
+    pData->SetfEnvScaleY(envScaleY);
+}
+
+float CCustomBuildingPipeline::GetFxEnvScaleX(RpMaterial *pMaterial)
+{
+    CustomEnvMapPipeMaterialData *pData = ENVMAPPIPEDATAPTR(pMaterial);
+    return pData ? pData->GetfEnvScaleX() : 0.0f;
+}
+
+float CCustomBuildingPipeline::GetFxEnvScaleY(RpMaterial *pMaterial)
+{
+    CustomEnvMapPipeMaterialData *pData = ENVMAPPIPEDATAPTR(pMaterial);
+    return pData ? pData->GetfEnvScaleY() : 0.0f;
+}
+
+void CCustomBuildingPipeline::SetFxEnvTransScl(RpMaterial *pMaterial, float envTransX, float envTransY)
+{
+    CustomEnvMapPipeMaterialData *pData =
+        CCustomCarEnvMapPipeline::DuplicateCustomEnvMapPipeMaterialData(ENVMAPPIPEDATAPTRPTR(pMaterial));
+    if (!pData)
+        return;
+    pData->SetfEnvTransSclX(envTransX);
+    pData->SetfEnvTransSclY(envTransY);
+}
+
+float CCustomBuildingPipeline::GetFxEnvTransSclX(RpMaterial *pMaterial)
+{
+    CustomEnvMapPipeMaterialData *pData = ENVMAPPIPEDATAPTR(pMaterial);
+    return pData ? pData->GetfEnvTransSclX() : 0.0f;
+}
+
+float CCustomBuildingPipeline::GetFxEnvTransSclY(RpMaterial *pMaterial)
+{
+    CustomEnvMapPipeMaterialData *pData = ENVMAPPIPEDATAPTR(pMaterial);
+    return pData ? pData->GetfEnvTransSclY() : 0.0f;
+}
+
+void CCustomBuildingPipeline::SetFxEnvShininess(RpMaterial *pMaterial, float envShininess)
+{
+    CustomEnvMapPipeMaterialData *pData =
+        CCustomCarEnvMapPipeline::DuplicateCustomEnvMapPipeMaterialData(ENVMAPPIPEDATAPTRPTR(pMaterial));
+    if (pData)
+        pData->SetfShininess(envShininess);
+}
+
+float CCustomBuildingPipeline::GetFxEnvShininess(RpMaterial *pMaterial)
+{
+    CustomEnvMapPipeMaterialData *pData = ENVMAPPIPEDATAPTR(pMaterial);
+    return pData ? pData->GetfShininess() : 0.0f;
+}
+
+RpMaterial *CCustomBuildingPipeline::CustomPipeMaterialSetup(RpMaterial *pMaterial, void *)
+{
+    CBMATFX_SET_PASS_CFG(pMaterial, 0);
+    if (RpMatFXMaterialGetEffects(pMaterial) == rpMATFXEFFECTENVMAP)
+        SetFxEnvTexture(pMaterial, NULL);
+    uint32 passMask = 0;
+    if (GetFxEnvShininess(pMaterial) != 0.0f && GetFxEnvTexture(pMaterial))
+        passMask |= CBMATFX_ENVMAP_PASS_BIT;
+    uint32 matPassMask = CBMATFX_GET_PASS_CFG(pMaterial);
+    matPassMask = (matPassMask & ~CBMATFX_PASS_BITS) | passMask;
+    CBMATFX_SET_PASS_CFG(pMaterial, matPassMask);
+    return pMaterial;
+}
+
 RpAtomic *CCustomBuildingPipeline::CustomPipeAtomicSetup(RpAtomic *pAtomic)
 {
+    // task-61: populate building env map pass configuration
+    RpGeometry *pGeometry = RpAtomicGetGeometry(pAtomic);
+    if (pGeometry)
+        RpGeometryForAllMaterials(pGeometry, CustomPipeMaterialSetup, NULL);
     pAtomic->pipeline = ObjPipeline;
     SetPipelineID(pAtomic, CUSTOM_BUILDING_PIPE_ID);
     return pAtomic;
@@ -64,8 +169,95 @@ void CCustomBuildingDNPipeline::DestroyPipe()
     }
 }
 
+void CCustomBuildingDNPipeline::SetFxEnvTexture(RpMaterial *pMaterial, RwTexture *fxTexture)
+{
+    SetupBuildingFxEnvTexture(pMaterial, fxTexture);
+}
+
+RwTexture *CCustomBuildingDNPipeline::GetFxEnvTexture(RpMaterial *pMaterial)
+{
+    CustomEnvMapPipeMaterialData *pData = ENVMAPPIPEDATAPTR(pMaterial);
+    return pData ? pData->pEnvTexture : NULL;
+}
+
+void CCustomBuildingDNPipeline::SetFxEnvScale(RpMaterial *pMaterial, float envScaleX, float envScaleY)
+{
+    CustomEnvMapPipeMaterialData *pData =
+        CCustomCarEnvMapPipeline::DuplicateCustomEnvMapPipeMaterialData(ENVMAPPIPEDATAPTRPTR(pMaterial));
+    if (!pData)
+        return;
+    pData->SetfEnvScaleX(envScaleX);
+    pData->SetfEnvScaleY(envScaleY);
+}
+
+float CCustomBuildingDNPipeline::GetFxEnvScaleX(RpMaterial *pMaterial)
+{
+    CustomEnvMapPipeMaterialData *pData = ENVMAPPIPEDATAPTR(pMaterial);
+    return pData ? pData->GetfEnvScaleX() : 0.0f;
+}
+
+float CCustomBuildingDNPipeline::GetFxEnvScaleY(RpMaterial *pMaterial)
+{
+    CustomEnvMapPipeMaterialData *pData = ENVMAPPIPEDATAPTR(pMaterial);
+    return pData ? pData->GetfEnvScaleY() : 0.0f;
+}
+
+void CCustomBuildingDNPipeline::SetFxEnvTransScl(RpMaterial *pMaterial, float envTransX, float envTransY)
+{
+    CustomEnvMapPipeMaterialData *pData =
+        CCustomCarEnvMapPipeline::DuplicateCustomEnvMapPipeMaterialData(ENVMAPPIPEDATAPTRPTR(pMaterial));
+    if (!pData)
+        return;
+    pData->SetfEnvTransSclX(envTransX);
+    pData->SetfEnvTransSclY(envTransY);
+}
+
+float CCustomBuildingDNPipeline::GetFxEnvTransSclX(RpMaterial *pMaterial)
+{
+    CustomEnvMapPipeMaterialData *pData = ENVMAPPIPEDATAPTR(pMaterial);
+    return pData ? pData->GetfEnvTransSclX() : 0.0f;
+}
+
+float CCustomBuildingDNPipeline::GetFxEnvTransSclY(RpMaterial *pMaterial)
+{
+    CustomEnvMapPipeMaterialData *pData = ENVMAPPIPEDATAPTR(pMaterial);
+    return pData ? pData->GetfEnvTransSclY() : 0.0f;
+}
+
+void CCustomBuildingDNPipeline::SetFxEnvShininess(RpMaterial *pMaterial, float envShininess)
+{
+    CustomEnvMapPipeMaterialData *pData =
+        CCustomCarEnvMapPipeline::DuplicateCustomEnvMapPipeMaterialData(ENVMAPPIPEDATAPTRPTR(pMaterial));
+    if (pData)
+        pData->SetfShininess(envShininess);
+}
+
+float CCustomBuildingDNPipeline::GetFxEnvShininess(RpMaterial *pMaterial)
+{
+    CustomEnvMapPipeMaterialData *pData = ENVMAPPIPEDATAPTR(pMaterial);
+    return pData ? pData->GetfShininess() : 0.0f;
+}
+
+RpMaterial *CCustomBuildingDNPipeline::CustomPipeMaterialSetup(RpMaterial *pMaterial, void *)
+{
+    CBMATFX_SET_PASS_CFG(pMaterial, 0);
+    if (RpMatFXMaterialGetEffects(pMaterial) == rpMATFXEFFECTENVMAP)
+        SetFxEnvTexture(pMaterial, NULL);
+    uint32 passMask = 0;
+    if (GetFxEnvShininess(pMaterial) != 0.0f && GetFxEnvTexture(pMaterial))
+        passMask |= CBMATFX_ENVMAP_PASS_BIT;
+    uint32 matPassMask = CBMATFX_GET_PASS_CFG(pMaterial);
+    matPassMask = (matPassMask & ~CBMATFX_PASS_BITS) | passMask;
+    CBMATFX_SET_PASS_CFG(pMaterial, matPassMask);
+    return pMaterial;
+}
+
 RpAtomic *CCustomBuildingDNPipeline::CustomPipeAtomicSetup(RpAtomic *pAtomic)
 {
+    // task-61: populate building DN env map pass configuration
+    RpGeometry *pGeometry = RpAtomicGetGeometry(pAtomic);
+    if (pGeometry)
+        RpGeometryForAllMaterials(pGeometry, CustomPipeMaterialSetup, NULL);
     pAtomic->pipeline = ObjPipeline;
     SetPipelineID(pAtomic, CUSTOM_BUILDING_DN_PIPE_ID);
     return pAtomic;

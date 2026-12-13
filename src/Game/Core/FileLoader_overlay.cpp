@@ -43,6 +43,10 @@
 #include "../Peds/PedType.h"
 #include "../Peds/PopCycle.h"
 #include "../Pipes/CarFXRenderer.h"
+#ifdef PLATFORM_3DS
+#include "raster_texels_3ds.h"
+#include "vfx_settings_3ds.h"
+#endif
 #include "../Peds/population.h"
 #include "../Renderer/2DEffect.h"
 #include "../Renderer/occlusion.h"
@@ -2923,7 +2927,17 @@ void CVehicleModelInfo::SetupCommonData()
     int32 txdSlot = CTxdStore::FindTxdSlot("vehicle");
     if (txdSlot == -1)
         txdSlot = CTxdStore::AddTxdSlot("vehicle");
+#ifdef PLATFORM_3DS
+    // task-61: optional RGBA8 upgrade for vehicle textures
+    bool hqTextures = PortVfxGetHqTextures();
+    if (hqTextures)
+        Port3dsPushRgba8Textures(true);
+#endif
     CTxdStore::LoadTxd(txdSlot, "MODELS\\GENERIC\\VEHICLE.TXD");
+#ifdef PLATFORM_3DS
+    if (hqTextures)
+        Port3dsPushRgba8Textures(false);
+#endif
     CTxdStore::AddRef(txdSlot);
 
     if (txdSlot != -1)

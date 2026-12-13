@@ -485,6 +485,9 @@ void CMenuManager::DrawBackground()
         break;
     case SCR_DISPLAY:
     case SCR_DISPLAY_ADVANCED:
+#ifdef PLATFORM_3DS
+    case SCR_3DS_EFFECTS:
+#endif
         backgroundToDraw = SPRITEI_MENU_BACKGROUND7;
         break;
     default:
@@ -705,6 +708,7 @@ bool CMenuManager::PortMenuLargeText() const
     case SCR_AUDIO_MP3:
     case SCR_DISPLAY:
     case SCR_DISPLAY_ADVANCED:
+    case SCR_3DS_EFFECTS:
     case SCR_DEFAULT_DISPLAY:
     case SCR_DEFAULT_AUDIO:
     case SCR_DEFAULT_CONTROLS:
@@ -725,6 +729,7 @@ bool CMenuManager::PortMenuOmitKeyHelp() const
     case SCR_AUDIO_MP3:
     case SCR_DISPLAY:
     case SCR_DISPLAY_ADVANCED:
+    case SCR_3DS_EFFECTS:
         return true;
     default:
         return false;
@@ -808,7 +813,19 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
             CFont::SetEdge(1);
             CFont::SetColor(HudColour.GetRGBA(HUD_COLOUR_LIGHTBLUE));
             CFont::SetDropColor(HudColour.GetRGBA(HUD_COLOUR_BLACK));
+#ifdef PLATFORM_3DS
+            if (strcmp(aScreens[CurrentScreen].m_szTitle, "3DS_VFX") == 0)
+            {
+                // task-61: 3DS title without touching PC GXT files
+                AsciiToGxtChar("Visual Effects", gGxtString);
+                CFont::PrintString(StretchX(MENU_TITLE_X), StretchY(MENU_TITLE_Y), gGxtString);
+            }
+            else
+                CFont::PrintString(StretchX(MENU_TITLE_X), StretchY(MENU_TITLE_Y),
+                                   TheText.Get(aScreens[CurrentScreen].m_szTitle));
+#else
             CFont::PrintString(StretchX(MENU_TITLE_X), StretchY(MENU_TITLE_Y), TheText.Get(aScreens[CurrentScreen].m_szTitle));
+#endif
         }
     }
 
@@ -1053,6 +1070,42 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 AsciiToGxtChar("STEREOSCOPIC 3D", gGxtString);
                 pMainString = gGxtString;
             }
+            else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_VFX") == 0)
+            {
+                // task-61: visual effects submenu label
+                AsciiToGxtChar("VISUAL EFFECTS", gGxtString);
+                pMainString = gGxtString;
+            }
+            else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_BLM") == 0)
+            {
+                AsciiToGxtChar("BLOOM / RADIOSITY", gGxtString);
+                pMainString = gGxtString;
+            }
+            else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_RTS") == 0)
+            {
+                AsciiToGxtChar("PLAYER SHADOW", gGxtString);
+                pMainString = gGxtString;
+            }
+            else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_FGL") == 0)
+            {
+                AsciiToGxtChar("PED FRAG LIGHTING", gGxtString);
+                pMainString = gGxtString;
+            }
+            else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_STS") == 0)
+            {
+                AsciiToGxtChar("STENCIL SHADOWS", gGxtString);
+                pMainString = gGxtString;
+            }
+            else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_MFX") == 0)
+            {
+                AsciiToGxtChar("WORLD REFLECTIONS", gGxtString);
+                pMainString = gGxtString;
+            }
+            else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_HQT") == 0)
+            {
+                AsciiToGxtChar("HQ VEHICLE/FX TEX", gGxtString);
+                pMainString = gGxtString;
+            }
 #endif
             else
                 pMainString = TheText.Get(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName);
@@ -1234,6 +1287,25 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                     pExtraString = TheText.Get("FEM_OFF");
                 break;
             }
+            // task-61: show 3DS visual effects toggle states
+            case MENUOPT_ONOFF_BLOOM:
+                pExtraString = TheText.Get(GetVfxBloom() ? "FEM_ON" : "FEM_OFF");
+                break;
+            case MENUOPT_ONOFF_RT_SHADOW:
+                pExtraString = TheText.Get(GetVfxRealTimeShadow() ? "FEM_ON" : "FEM_OFF");
+                break;
+            case MENUOPT_ONOFF_FRAG_LIGHT:
+                pExtraString = TheText.Get(GetVfxFragLighting() ? "FEM_ON" : "FEM_OFF");
+                break;
+            case MENUOPT_ONOFF_STENCIL_SHADOW:
+                pExtraString = TheText.Get(GetVfxStencilShadows() ? "FEM_ON" : "FEM_OFF");
+                break;
+            case MENUOPT_ONOFF_MATFX_ENV:
+                pExtraString = TheText.Get(GetVfxMatFxEnv() ? "FEM_ON" : "FEM_OFF");
+                break;
+            case MENUOPT_ONOFF_HQ_TEXTURES:
+                pExtraString = TheText.Get(GetVfxHqTextures() ? "FEM_ON" : "FEM_OFF");
+                break;
 #endif
             case MENUOPT_ONOFF_MIPMAP:
                 if (m_PrefsMipMap)
@@ -1595,6 +1667,9 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
     case SCR_DISPLAY:
     case SCR_AUDIO_MP3:
     case SCR_DISPLAY_ADVANCED:
+#ifdef PLATFORM_3DS
+    case SCR_3DS_EFFECTS:
+#endif
     case SCR_CONTROLLER_CONFIG_PC:
     case SCR_CONTROLLER_MOUSESETTINGS:
     case SCR_CONTROLLER_JOYPADSETTINGS:

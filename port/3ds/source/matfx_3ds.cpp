@@ -1,26 +1,42 @@
-// MatFX passes of world atomics (task-6.24)
-// - env map and dual passes are not drawn
-// - their base pass draws on the native node
-// - the first material of each is logged
+// MatFX passes of world atomics (task-6.24, task-61)
+// - env map passes draw when MatFxEnv toggle is enabled
+// - dual passes stay base-only and are logged once
 #include <rwcore.h>
 #include <rpworld.h>
 #include <rpmatfx.h>
 
 #include <stdio.h>
+#include <string.h>
 
+#include "Pipes/MBR/CustomCarEnvMapPipeline.h"
+#include "Pipes/MBR/CustomPipelinesCommon.h"
 #include "diagnostics_3ds.h"
 #include "pipeline_3ds.h"
+#include "render_3ds.h"
 
 namespace {
 
 bool envLogged;
 bool dualLogged;
+bool buildingEnvActiveLogged;
+bool worldEnvActiveLogged;
 
 void Log(const char *pass, RpMaterial *material)
 {
     RwTexture *texture = RpMaterialGetTexture(material);
     char detail[96];
     snprintf(detail, sizeof(detail), "matfx %s pass skipped: %s", pass, texture ? RwTextureGetName(texture) : "-");
+    PortDiagEvent("renderer", detail);
+}
+
+void LogActive(bool &logged, const char *kind, RwTexture *envTexture)
+{
+    if (logged)
+        return;
+    logged = true;
+    char detail[96];
+    snprintf(detail, sizeof(detail), "matfx %s env map active: %s", kind,
+             envTexture ? RwTextureGetName(envTexture) : "-");
     PortDiagEvent("renderer", detail);
 }
 
@@ -47,6 +63,21 @@ RpMaterial *NoteMaterial(RpMaterial *material, void *)
     return material;
 }
 
+RpMaterial *CheckMaterialEnvMap(RpMaterial *material, void *data)
+{
+    bool *found = (bool *)data;
+    if (*found)
+        return material;
+    if (CBMATFX_GET_PASS_CFG(material) & CBMATFX_ENVMAP_PASS_BIT) {
+        *found = true;
+        return material;
+    }
+    RpMatFXMaterialFlags fx = RpMatFXMaterialGetEffects(material);
+    if ((fx == rpMATFXEFFECTENVMAP || fx == rpMATFXEFFECTBUMPENVMAP) && RpMatFXMaterialGetEnvMapTexture(material))
+        *found = true;
+    return material;
+}
+
 }  // namespace
 
 void PortMatFXSkipped(RpAtomic *atomic)
@@ -58,4 +89,87 @@ void PortMatFXSkipped(RpAtomic *atomic)
     RpGeometry *geometry = RpAtomicGetGeometry(atomic);
     if (geometry)
         RpGeometryForAllMaterials(geometry, NoteMaterial, NULL);
+}
+
+bool PortMatFXHasEnvMap(const RpGeometry *geometry)
+{
+    if (!geometry)
+        return false;
+    bool found = false;
+    RpGeometryForAllMaterials((RpGeometry *)geometry, CheckMaterialEnvMap, &found);
+    return found;
+}
+
+bool PortMatFXSetupPass(PortAtomicRender render, bool matfxAtomic, RpMaterial *material, PortRenderPass *out)
+{
+    if (!material || !out)
+        return false;
+    memset(out, 0, sizeof(*out));
+    if (render == PORT_ATOMIC_RENDER_BUILDING || render == PORT_ATOMIC_RENDER_BUILDING_DN) {
+        if (!(CBMATFX_GET_PASS_CFG(material) & CBMATFX_ENVMAP_PASS_BIT))
+            return false;
+        CustomEnvMapPipeMaterialData *data = ENVMAPPIPEDATAPTR(material);
+        if (!data || !data->pEnvTexture || !RwTextureGetRaster(data->pEnvTexture))
+            return false;
+        out->envTexture = data->pEnvTexture;
+        out->envNormal = true;
+        out->envU[0] = 1.0f;
+        out->envV[1] = 1.0f;
+        out->envW[3] = 1.0f;
+        if (render == PORT_ATOMIC_RENDER_BUILDING_DN) {
+            out->diffuseEnv = true;
+            LogActive(buildingEnvActiveLogged, "building-dn", data->pEnvTexture);
+            return true;
+        }
+        int32 shininess = (int32)(data->GetfShininess() * ENVMAP_SHININESS_SCALE);
+        if (shininess > 255)
+            shininess = 255;
+        if (shininess <= 0)
+            return false;
+        out->coefficient = (RwUInt8)shininess / 255.0f;
+        LogActive(buildingEnvActiveLogged, "building", data->pEnvTexture);
+        return true;
+    }
+    if (!matfxAtomic)
+        return false;
+    RpMatFXMaterialFlags fx = RpMatFXMaterialGetEffects(material);
+    if (fx != rpMATFXEFFECTENVMAP && fx != rpMATFXEFFECTBUMPENVMAP)
+        return false;
+    RwTexture *envTexture = RpMatFXMaterialGetEnvMapTexture(material);
+    RwReal coef = RpMatFXMaterialGetEnvMapCoefficient(material);
+    if (!envTexture || !RwTextureGetRaster(envTexture) || coef <= 0.0f)
+        return false;
+    static const RwMatrix texMat = {{0.5f, 0.0f, 0.0f}, 0, {0.0f, -0.5f, 0.0f}, 0,
+                                    {0.0f, 0.0f, 1.0f}, 0, {0.5f, 0.5f, 0.0f},  0};
+    RwMatrix result;
+    const RwMatrix *transform = &texMat;
+    RwFrame *envFrame = RpMatFXMaterialGetEnvMapFrame(material);
+    RwCamera *camera = RwCameraGetCurrentCamera();
+    if (envFrame && camera) {
+        const RwMatrix *camMtx = RwFrameGetLTM(RwCameraGetFrame(camera));
+        const RwMatrix *envMtx = RwFrameGetLTM(envFrame);
+        RwMatrix invMtx;
+        RwMatrix tmpMtx;
+        RwMatrixInvert(&invMtx, envMtx);
+        RwMatrixMultiply(&tmpMtx, &invMtx, camMtx);
+        RwV3dNegate(&tmpMtx.right, &tmpMtx.right);
+        tmpMtx.flags = 0;
+        tmpMtx.pos.x = tmpMtx.pos.y = tmpMtx.pos.z = 0.0f;
+        RwMatrixMultiply(&result, &tmpMtx, &texMat);
+        transform = &result;
+    }
+    out->envTexture = envTexture;
+    out->envNormal = true;
+    out->envU[0] = transform->right.x;
+    out->envU[1] = transform->up.x;
+    out->envU[2] = transform->at.x;
+    out->envU[3] = transform->pos.x;
+    out->envV[0] = transform->right.y;
+    out->envV[1] = transform->up.y;
+    out->envV[2] = transform->at.y;
+    out->envV[3] = transform->pos.y;
+    out->envW[3] = 1.0f;
+    out->coefficient = coef > 1.0f ? 1.0f : coef;
+    LogActive(worldEnvActiveLogged, "world", envTexture);
+    return true;
 }

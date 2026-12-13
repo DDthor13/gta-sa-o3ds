@@ -108,6 +108,8 @@ struct PortWorldMesh {
     // - vpath steps copy only such data
     bool lastingIndices;
     bool lastingVertices;
+    // task-61: skinned ped mesh eligible for fragment lighting
+    bool skinned;
 };
 
 // A frame is open on a screen camera
@@ -156,6 +158,8 @@ struct PortRenderPass {
     float coefficient;
     // Map blended in by this
     float blend;
+    // task-61: scale added env map by vertex diffuse color
+    bool diffuseEnv;
     bool specular;
     // World direction toward the light
     RwV3d specularToLight;

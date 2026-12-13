@@ -1,0 +1,32 @@
+#ifndef GTASA_3DS_VFX_SETTINGS_H
+#define GTASA_3DS_VFX_SETTINGS_H
+
+// task-61: runtime toggles for 3DS visual effects
+enum PortVfxEffect {
+    PORT_VFX_BLOOM,
+    PORT_VFX_REALTIME_SHADOW,
+    PORT_VFX_FRAG_LIGHTING,
+    PORT_VFX_STENCIL_SHADOWS,
+    PORT_VFX_MATFX_ENV,
+    PORT_VFX_HQ_TEXTURES,
+    PORT_VFX_COUNT,
+};
+
+bool PortVfxGetBloom();
+void PortVfxSetBloom(bool enabled);
+bool PortVfxGetRealTimeShadow();
+void PortVfxSetRealTimeShadow(bool enabled);
+bool PortVfxGetFragLighting();
+void PortVfxSetFragLighting(bool enabled);
+bool PortVfxGetStencilShadows();
+void PortVfxSetStencilShadows(bool enabled);
+bool PortVfxGetMatFxEnv();
+void PortVfxSetMatFxEnv(bool enabled);
+bool PortVfxGetHqTextures();
+void PortVfxSetHqTextures(bool enabled);
+
+bool PortVfxGetById(int id);
+void PortVfxSetById(int id, bool enabled);
+const char *PortVfxName(int id);
+
+#endif

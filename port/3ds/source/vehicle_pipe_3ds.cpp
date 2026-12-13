@@ -42,7 +42,7 @@ void Update()
 // - the last call wins, as on PC
 // - diffuseWeight: the car pipeline passes 0
 void PortPipeSetEnvMap(RwTexture *texture, RwBool fromTexCoords1, const RwReal *u, const RwReal *v, const RwReal *w,
-                       RwReal coefficient, RwReal, RwReal blend)
+                       RwReal coefficient, RwReal diffuseWeight, RwReal blend)
 {
     pass.envTexture = texture && RwTextureGetRaster(texture) ? texture : NULL;
     pass.envNormal = !fromTexCoords1;
@@ -51,12 +51,15 @@ void PortPipeSetEnvMap(RwTexture *texture, RwBool fromTexCoords1, const RwReal *
     memcpy(pass.envW, w, sizeof(pass.envW));
     pass.coefficient = coefficient;
     pass.blend = blend;
+    // task-61: support diffuse-scaled env map passes
+    pass.diffuseEnv = diffuseWeight > 0.0f;
     Update();
 }
 
 void PortPipeResetEnvMap()
 {
     pass.envTexture = NULL;
+    pass.diffuseEnv = false;
     Update();
 }
 

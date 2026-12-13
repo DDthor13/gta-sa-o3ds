@@ -16,6 +16,9 @@
 #endif
 #include <rwcore.h>
 #include <rpworld.h>
+#ifdef PLATFORM_3DS
+#include "vfx_settings_3ds.h"
+#endif
 
 #include "Sprite.h"
 #include "color.h"
@@ -179,12 +182,18 @@ void nullsub_449()
 // real name unknown: named from what it does (PC only): medium effects quality or better and a 32-bit raster (was sub_70f9b0)
 inline bool AreStencilShadowsEnabled()
 {
+#ifdef PLATFORM_3DS
+    // task-61: gate stencil shadows on 3DS visual effects toggle
+    return PortVfxGetStencilShadows() &&
+           RwRasterGetDepth(RwCameraGetRaster(Scene.camera)) >= STENCIL_SHADOW_MIN_RASTER_DEPTH;
+#else
     bool bEnabled = false;
 
     if (g_fx.GetFxQuality() >= FX_QUALITY_MEDIUM &&
         RwRasterGetDepth(RwCameraGetRaster(Scene.camera)) >= STENCIL_SHADOW_MIN_RASTER_DEPTH)
         bEnabled = true;
     return bEnabled;
+#endif
 }
 #if defined(__GNUC__) || defined(__clang__)
 // the other units' calls (Shadows.cpp, specialfx.cpp) take cl's out-of-line copy of the inline (70f9b0); clang and gcc

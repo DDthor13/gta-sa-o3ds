@@ -55,6 +55,8 @@ enum
 #ifdef PLATFORM_3DS
     // task-43: GitHub Releases update screen
     SCR_UPDATE,
+    // task-61: 3DS visual effects submenu
+    SCR_3DS_EFFECTS,
 #endif
 };
 
@@ -166,6 +168,13 @@ enum
     MENUOPT_ONOFF_FPS_COUNTER,
     // task-55: toggle stereoscopic 3D groundwork setting
     MENUOPT_ONOFF_STEREO_3D,
+    // task-61: 3DS visual effects toggles
+    MENUOPT_ONOFF_BLOOM,
+    MENUOPT_ONOFF_RT_SHADOW,
+    MENUOPT_ONOFF_FRAG_LIGHT,
+    MENUOPT_ONOFF_STENCIL_SHADOW,
+    MENUOPT_ONOFF_MATFX_ENV,
+    MENUOPT_ONOFF_HQ_TEXTURES,
 #endif
     MENUOPT_ONOFF_VSYNC,  // Display Setup's Vertical Sync row (Frontend_PC.cpp's GetVerticalSync), not PC's
     MENUOPT_ONOFF_DISCORD,  // Display Setup > Advanced's Discord Presence row (discord_presence.cpp), not PC's

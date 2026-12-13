@@ -3,6 +3,7 @@
 #include "draw_passes_3ds.h"
 #include "fx_fill_3ds.h"
 #include "vertex_path_3ds.h"
+#include "vfx_settings_3ds.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -45,6 +46,9 @@ const char *const passNames[PORT_PASSES] = {"far", "alpha", "grass", "fx", "fog"
 // const char *const vertexPathNames[PORT_VPATHS] = {"attr", "pack", "vram", "index", "list", "cull", "clip", "tris"};
 const char *const vertexPathNames[PORT_VPATHS] = {"attr", "fields", "pack", "vram", "index", "list", "cull", "clip", "tris",
                                                   "four"};
+// task-61: runtime vfx toggle names
+const int VFX_SCRIPT_COUNT = 5;
+const char *const vfxScriptNames[VFX_SCRIPT_COUNT] = {"bloom", "shadow", "fraglight", "stencil", "matfx"};
 
 struct CommandName
 {
@@ -76,6 +80,7 @@ const CommandName commandNames[] = {
     // task-6.125: superseded
     // {"fsprobe", PORT3DS_SCRIPT_FS_PROBE},
     {"density", PORT3DS_SCRIPT_DENSITY}, {"fsprobe", PORT3DS_SCRIPT_FS_PROBE},
+    {"vfx", PORT3DS_SCRIPT_VFX},
 };
 
 struct ButtonName
@@ -386,6 +391,16 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             (value[0] >= value[1] && (value[0] != 0 || value[1] != 0)))
             return false;
         break;
+    // task-61: runtime visual effects toggles
+    case PORT3DS_SCRIPT_VFX:
+        if (count != 2 || !ParseNumber(fields[1], 0, 1, &value[1]))
+            return false;
+        value[0] = 0;
+        while (value[0] < VFX_SCRIPT_COUNT && strcasecmp(fields[0], vfxScriptNames[value[0]]) != 0)
+            value[0]++;
+        if (value[0] == VFX_SCRIPT_COUNT)
+            return false;
+        break;
     }
     step->command = command;
     for (int i = 0; i < 5; i++)
@@ -472,6 +487,11 @@ const char *Port3dsScriptPassName(int pass)
 const char *Port3dsScriptVertexPathName(int part)
 {
     return part >= 0 && part < PORT_VPATHS ? vertexPathNames[part] : NULL;
+}
+
+const char *Port3dsScriptVfxName(int effect)
+{
+    return effect >= 0 && effect < VFX_SCRIPT_COUNT ? vfxScriptNames[effect] : NULL;
 }
 
 int Port3dsParseInputScript(const char *text, Port3dsInputScript *script)

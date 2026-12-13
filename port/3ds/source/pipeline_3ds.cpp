@@ -9,6 +9,7 @@
 #include <rwcore.h>
 #include <rpworld.h>
 #include <rpskin.h>
+#include <rpmatfx.h>
 
 #include <string.h>
 
@@ -22,6 +23,7 @@
 #include "render_stage_3ds.h"
 #include "skin_3ds.h"
 #include "vehicle_lod_3ds.h"
+#include "vfx_settings_3ds.h"
 #include "visibility_3ds.h"
 #include "Pipes/MBR/CustomPipelinesCommon.h"
 
@@ -528,7 +530,8 @@ int drawingWheels;
 // - vertices: per-frame skinned copy, or NULL
 // - counted: the shared buffer's vertices were counted
 bool RenderMesh(const GeometryInstance *instance, RwUInt16 i, RwUInt32 flags, PortAtomicRender render, bool lit,
-                const PortWorldVertex *vertices, bool counted, PortDrawClass drawClass)
+                const PortWorldVertex *vertices, bool counted, PortDrawClass drawClass, bool matfxAtomic = false,
+                bool allowMatfx = false)
 {
     const MeshInstance &source = ((const MeshInstance *)(instance + 1))[i];
     RpMaterial *material = source.material;
@@ -559,6 +562,8 @@ bool RenderMesh(const GeometryInstance *instance, RwUInt16 i, RwUInt32 flags, Po
     // task-6.112: instance storage; skinned copies per frame
     mesh.lastingIndices = true;
     mesh.lastingVertices = !vertices;
+    // task-61: mark skinned ped meshes for fragment lighting
+    mesh.skinned = vertices != NULL;
     bool white = *(const RwUInt32 *)&material->color == *(const RwUInt32 *)&WHITE;
     mesh.color = (flags & rpGEOMETRYMODULATEMATERIALCOLOR) && !white ? material->color : WHITE;
     mesh.surfaceAmbient = material->surfaceProps.ambient;
@@ -588,15 +593,28 @@ bool RenderMesh(const GeometryInstance *instance, RwUInt16 i, RwUInt32 flags, Po
         mesh.texture = NULL;
         mesh.color = WHITE;
     }
+    // task-61: gated MatFX env map pass on world and buildings
+    if (allowMatfx && PortVfxGetMatFxEnv() && !vertices && instance->normals) {
+        PortRenderPass matfxPass;
+        if (PortMatFXSetupPass(render, matfxAtomic, material, &matfxPass)) {
+            PortRenderSetPass(&matfxPass);
+            bool drawn = PortRenderDrawMesh(mesh);
+            PortRenderSetPass(NULL);
+            return drawn;
+        }
+    }
     return PortRenderDrawMesh(mesh);
 }
 
 void RenderInstance(const GeometryInstance *instance, RwUInt32 flags, PortAtomicRender render, bool lit,
-                    const PortWorldVertex *vertices, PortDrawClass drawClass)
+                    const PortWorldVertex *vertices, PortDrawClass drawClass, bool matfxAtomic = false)
 {
     bool counted = false;
+    bool allowMatfx =
+        matfxAtomic || render == PORT_ATOMIC_RENDER_BUILDING || render == PORT_ATOMIC_RENDER_BUILDING_DN;
     for (RwUInt16 i = 0; i < instance->numMeshes; i++)
-        counted = RenderMesh(instance, i, flags, render, lit, vertices, counted, drawClass) || counted;
+        counted = RenderMesh(instance, i, flags, render, lit, vertices, counted, drawClass, matfxAtomic, allowMatfx) ||
+                  counted;
 }
 
 // task-6.83: list indices of one mesh, NULL counts
@@ -899,7 +917,10 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
             source.texCoords1 = geometry->texCoords[1];
         source.meshHeader = geometry->mesh;
         source.skinned = skin != NULL;
-        source.keepFloat = node && node->callback != NULL;
+        // task-61: superseded
+        // source.keepFloat = node && node->callback != NULL;
+        // Keep env-mapped meshes unpacked for exact normals
+        source.keepFloat = (node && node->callback != NULL) || PortMatFXHasEnvMap(geometry);
         entry = Instance(owner, ownerRef, source);
         if (!entry)
             return TRUE;
@@ -973,10 +994,16 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
         // task-6.24: drop the car pipeline terms
         PortRenderEndPasses();
     } else {
-        // task-6.24: MatFX passes are not drawn
-        PortMatFXSkipped(atomic);
+        // task-61: superseded
+        // // task-6.24: MatFX passes are not drawn
+        // PortMatFXSkipped(atomic);
+        // RenderInstance((const GeometryInstance *)(entry + 1), geometry->flags, render, lit, skinned,
+        //                AtomicDrawClass(render));
+        bool matfxAtomic = RpMatFXAtomicQueryEffects(atomic) != 0;
+        if (!PortVfxGetMatFxEnv())
+            PortMatFXSkipped(atomic);
         RenderInstance((const GeometryInstance *)(entry + 1), geometry->flags, render, lit, skinned,
-                       AtomicDrawClass(render));
+                       AtomicDrawClass(render), matfxAtomic);
     }
     PortRenderSetDayNight(-1.0f);
     drawingWheels = 0;

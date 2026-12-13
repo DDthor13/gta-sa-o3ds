@@ -10,7 +10,8 @@ add_executable(input_3ds_test input_3ds.cpp ../source/input_3ds.cpp)
 set_property(TARGET input_3ds_test PROPERTY CXX_STANDARD 98)
 add_test(NAME input_3ds COMMAND input_3ds_test)
 
-add_executable(input_script_3ds_test input_script_3ds.cpp ../source/input_script_3ds.cpp ../source/fx_fill_3ds.cpp)
+add_executable(input_script_3ds_test input_script_3ds.cpp ../source/input_script_3ds.cpp ../source/fx_fill_3ds.cpp
+  ../source/vfx_settings_3ds.cpp)
 set_property(TARGET input_script_3ds_test PROPERTY CXX_STANDARD 98)
 # task-6.100: the draw step's pass names
 target_include_directories(input_script_3ds_test PRIVATE ../include)

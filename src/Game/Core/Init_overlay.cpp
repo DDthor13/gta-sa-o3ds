@@ -43,6 +43,10 @@
 #include "../Vehicles/handlingMgr.h"
 #include "inifile.h"
 #include "ModelIndices.h"
+#ifdef PLATFORM_3DS
+#include "raster_texels_3ds.h"
+#include "vfx_settings_3ds.h"
+#endif
 #include "Pad.h"
 #include "Placeable.h"
 #include "Pools.h"
@@ -355,7 +359,17 @@ bool CGame::Init1(const char *pDatFile)
 
     int32 txdSlot;
     txdSlot = CTxdStore::AddTxdSlot("particle");
+#ifdef PLATFORM_3DS
+    // task-61: optional RGBA8 upgrade for particle textures
+    bool hqTextures = PortVfxGetHqTextures();
+    if (hqTextures)
+        Port3dsPushRgba8Textures(true);
+#endif
     CTxdStore::LoadTxd(txdSlot, "MODELS\\PARTICLE.TXD");
+#ifdef PLATFORM_3DS
+    if (hqTextures)
+        Port3dsPushRgba8Textures(false);
+#endif
     CTxdStore::AddRef(txdSlot);
 
     CTxdStore::SetCurrentTxd(gameTxdSlot);

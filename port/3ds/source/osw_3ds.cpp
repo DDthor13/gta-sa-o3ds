@@ -43,6 +43,7 @@
 #include "repeatable_3ds.h"
 #include "texcache_3ds.h"
 #include "texcache_generate_3ds.h"
+#include "vfx_settings_3ds.h"
 #include "Audio/AudioEngine.h"
 #include "Audio/AEStreamingChannel.h"
 #include "Animation/AnimBlendAssociation.h"
@@ -1621,6 +1622,15 @@ void TestInputCommandUpdate()
             PortRenderSetCameraCopy(step.args[0] != 0);
             testPostFxActive = true;
             snprintf(detail, sizeof(detail), "camcopy %d", step.args[0]);
+            PortDiagEvent("test input", detail);
+            break;
+        }
+        case PORT3DS_SCRIPT_VFX: {
+            // task-61: toggle runtime visual effects for benchmarks
+            bool on = step.args[1] != 0;
+            PortVfxSetById(step.args[0], on);
+            const char *name = Port3dsScriptVfxName(step.args[0]);
+            snprintf(detail, sizeof(detail), "vfx %s %d", name ? name : "?", on ? 1 : 0);
             PortDiagEvent("test input", detail);
             break;
         }
