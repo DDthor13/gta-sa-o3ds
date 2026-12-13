@@ -29,6 +29,7 @@
 #include "../Text/text.h"
 #include "../Control/replay.h"
 #ifdef PLATFORM_3DS
+#include "cutscene_pause_3ds.h"
 #include "update_stage_3ds.h"
 void PortThrownPedsUpdate();
 #else
@@ -578,8 +579,16 @@ void CGame::Process()
 
     CCutsceneMgr::Update();
 
+#ifdef PLATFORM_3DS
+    Port3dsCutsceneSkipSync(Port3dsCutsceneSkipState(), FrontEndMenuManager.m_field5c != 0, TIMER_PAUSED,
+                            CPad::GetPad(0)->NewState.ButtonCross != 0);
+    if (Port3dsCanProcessMenuInCutscene(CCutsceneMgr::IsCutsceneProcessing(), CCutsceneMgr::IsCutsceneLoaded(),
+                                        FrontEndMenuManager.m_field5c != 0, CTimer::m_CodePause))
+        FrontEndMenuManager.Process();
+#else
     if (!CCutsceneMgr::IsCutsceneProcessing() && !CTimer::m_CodePause)
         FrontEndMenuManager.Process();
+#endif
 
     PORT_UPDATE_PART_BEGIN(zones, PORT_UPDATE_ZONES);
     CTheZones::Update();

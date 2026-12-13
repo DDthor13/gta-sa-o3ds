@@ -391,3 +391,9 @@ add_executable(texrefill_3ds_test texrefill_3ds.cpp)
 set_property(TARGET texrefill_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(texrefill_3ds_test PRIVATE ../include)
 add_test(NAME texrefill_3ds COMMAND texrefill_3ds_test)
+
+# Test cutscene pause gating, skip latch across unpause, and focus-loss non-skip
+add_executable(cutscene_pause_3ds_test cutscene_pause_3ds.cpp)
+set_property(TARGET cutscene_pause_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(cutscene_pause_3ds_test PRIVATE ../include)
+add_test(NAME cutscene_pause_3ds COMMAND cutscene_pause_3ds_test)

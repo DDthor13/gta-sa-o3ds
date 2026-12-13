@@ -55,6 +55,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef PLATFORM_3DS
+#include "../FrontEnd/Frontend.h"
 #include "startup_3ds.h"
 #endif
 
@@ -1273,6 +1274,12 @@ void CCutsceneMgr::Update_overlay()
 
     if (ms_cutsceneLoadStatus != CUTS_LOADED)
         return;
+
+#ifdef PLATFORM_3DS
+    // Freeze cutscene timers, captions, effects, and skip checks while paused.
+    if (FrontEndMenuManager.m_field5c || TIMER_PAUSED)
+        return;
+#endif
 
     switch (ms_cutscenePlayStatus)
     {

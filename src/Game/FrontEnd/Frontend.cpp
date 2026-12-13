@@ -39,6 +39,8 @@
 #include "../RwStuff/handy.h"
 #include "../RwStuff/setup.h"
 #ifdef PLATFORM_3DS
+#include "../Animation/CutsceneMgr.h"
+#include "cutscene_pause_3ds.h"
 #include "frame_limit_3ds.h"
 #include "updater_3ds.h"
 #endif
@@ -2473,7 +2475,12 @@ void CMenuManager::SwitchMenuOnAndOff()
           CurrentScreen == SCR_SAVE_AND_CHEAT_SCR) &&
          (CPad::GetPad(CurrentPadInUse)->GetEscapeJustDown() || PadStartJustDown()) &&
          CReplay::Mode != REPLAY_MODE_PLAYBACK &&
+#ifdef PLATFORM_3DS
+         (m_field5c || Port3dsCanOpenMenuInWidescreen(TheCamera.m_WideScreenOn != 0, bPauseWhenInWidescreen != 0,
+                                                      CCutsceneMgr::IsCutsceneLoaded()))) ||
+#else
          (!TheCamera.m_WideScreenOn || bPauseWhenInWidescreen)) ||
+#endif
         m_field32 || m_field33)
     {
         if (!AudioEngine.IsRadioRetuneInProgress())
@@ -2507,6 +2514,9 @@ void CMenuManager::SwitchMenuOnAndOff()
                 CPad::GetPad(CurrentPadInUse)->Clear(false, true);
                 CPad::GetPad(CurrentPadInUse)->ClearKeyBoardHistory();
                 CPad::GetPad(CurrentPadInUse)->ClearMouseHistory();
+#ifdef PLATFORM_3DS
+                Port3dsCutsceneSkipArmOnMenuClose(Port3dsCutsceneSkipState());
+#endif
                 m_field4 = STATS_SCROLL_SPEED_NORMAL;
                 SaveSettings();
                 pControlEdit = NULL;

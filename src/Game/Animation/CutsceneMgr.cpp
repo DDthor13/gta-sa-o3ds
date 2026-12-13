@@ -15,6 +15,11 @@
 #include "../Core/ModelIds.h"
 // the original's file works out Camera.h and handlingMgr.h's constants at startup (84c020-84c0c0, #383)
 #include "../Vehicles/handlingMgr.h"
+#ifdef PLATFORM_3DS
+#include "../Core/Timer.h"
+#include "../FrontEnd/Frontend.h"
+#include "cutscene_pause_3ds.h"
+#endif
 
 static bool bEverythingRemoved;
 int32 CCutsceneMgr::ms_numAppendObjectNames;
@@ -169,6 +174,8 @@ void CCutsceneMgr::Update()
         Update_overlay();
 }
 
+#ifndef PLATFORM_3DS
+
 bool CCutsceneMgr::IsCutsceneSkipButtonBeingPressed()
 {
     if (CPad::GetPad(0)->ButtonCrossJustDown() || CPad::GetPad(0)->GetLeftMouseButtonJustDown() ||
@@ -177,6 +184,18 @@ bool CCutsceneMgr::IsCutsceneSkipButtonBeingPressed()
 
     return false;
 }
+#else
+bool CCutsceneMgr::IsCutsceneSkipButtonBeingPressed()
+{
+    CPad *pad = CPad::GetPad(0);
+    bool crossDown = pad->NewState.ButtonCross != 0;
+    bool crossJustDown = pad->ButtonCrossJustDown();
+    bool otherSkipInput =
+        pad->GetLeftMouseButtonJustDown() || pad->GetReturnJustDown() || pad->GetKeyJustDown(' ');
+    return Port3dsCutsceneSkipAllowed(Port3dsCutsceneSkipState(), FrontEndMenuManager.m_field5c != 0, TIMER_PAUSED,
+                                      crossDown, crossJustDown, otherSkipInput, isForegroundWindow());
+}
+#endif
 
 void CCutsceneMgr::AppendToNextCutscene(const char *pModelName, const char *pAnimName)
 {
