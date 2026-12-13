@@ -47,9 +47,11 @@ struct ListenerState {
     float front[3];
     float top[3];
     float rolloff;
+    // task-60: stored for bookkeeping; GTA SA handles Doppler in software
+    float doppler;
 };
 
-ListenerState listener = {{0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f}, 1.0f};
+ListenerState listener = {{0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f}, 1.0f, 1.0f};
 LightLock listenerLock;
 LightLock buffersLock;
 
@@ -675,7 +677,15 @@ public:
         RefreshBufferPans();
         return DS_OK;
     }
-    HRESULT STDMETHODCALLTYPE SetDopplerFactor(D3DVALUE, DWORD) { return DS_OK; }
+    // task-60: superseded
+    // HRESULT STDMETHODCALLTYPE SetDopplerFactor(D3DVALUE, DWORD) { return DS_OK; }
+    HRESULT STDMETHODCALLTYPE SetDopplerFactor(D3DVALUE factor, DWORD)
+    {
+        LightLock_Lock(&listenerLock);
+        listener.doppler = factor;
+        LightLock_Unlock(&listenerLock);
+        return DS_OK;
+    }
     HRESULT STDMETHODCALLTYPE CommitDeferredSettings() { return DS_OK; }
 };
 

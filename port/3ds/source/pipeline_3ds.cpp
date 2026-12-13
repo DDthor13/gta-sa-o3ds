@@ -97,7 +97,8 @@ rwIm3DPool *im3dPool;
 unsigned im3dGeneration;
 unsigned im3dCopiedGeneration;
 PortWorldVertex *im3dVertices;
-unsigned im3dLines;
+// task-60: superseded
+// unsigned im3dLines;
 // task-6.3: superseded
 // unsigned skinnedSkipped;
 
@@ -1118,6 +1119,122 @@ bool CopyIm3DVertices(const rwIm3DPool *pool, RwUInt32 numVertices)
     return true;
 }
 
+void ReadIm3DEndpoint(const rwIm3DPool *pool, RwUInt32 index, const RwMatrix *ltm, const RwV3d &origin, bool uv,
+                      PortIm3DEndpoint *out)
+{
+    const RxObjSpace3DVertex &in = *(const RxObjSpace3DVertex *)((const RwUInt8 *)pool->elements + index * pool->stride);
+    float x = in.objVertex.x;
+    float y = in.objVertex.y;
+    float z = in.objVertex.z;
+    if (ltm) {
+        out->pos[0] = ltm->right.x * x + ltm->up.x * y + ltm->at.x * z + ltm->pos.x - origin.x;
+        out->pos[1] = ltm->right.y * x + ltm->up.y * y + ltm->at.y * z + ltm->pos.y - origin.y;
+        out->pos[2] = ltm->right.z * x + ltm->up.z * y + ltm->at.z * z + ltm->pos.z - origin.z;
+    } else {
+        out->pos[0] = x - origin.x;
+        out->pos[1] = y - origin.y;
+        out->pos[2] = z - origin.z;
+    }
+    out->u = uv ? in.u : 0.0f;
+    out->v = uv ? in.v : 0.0f;
+    // D3D colour: 0xAARRGGBB
+    out->color.red = (RwUInt8)(in.color >> 16);
+    out->color.green = (RwUInt8)(in.color >> 8);
+    out->color.blue = (RwUInt8)in.color;
+    out->color.alpha = (RwUInt8)(in.color >> 24);
+}
+
+// task-60: expand Im3D lines, polylines, and points into thin quads
+RwBool SubmitExpandedIm3D(const rwIm3DPool *pool, RwUInt32 numVertices)
+{
+    const _rwIm3DPoolStash &stash = pool->stash;
+    RwUInt32 numIndices = stash.numIndices;
+    RwUInt32 prims = PortIm3DCappedPrimitiveCount(stash.primType, numIndices);
+    if (!prims)
+        return TRUE;
+    if (!PortRenderIm3DMeter(stash.primType, pool->elements, pool->stride, stash.indices, numIndices, stash.ltm,
+                             !(stash.flags & rwIM3D_ALLOPAQUE)))
+        return TRUE;
+    PortWorldVertex *verts = (PortWorldVertex *)PortRenderTransientAlloc((size_t)prims * 4 * sizeof(PortWorldVertex));
+    RwUInt16 *indices = (RwUInt16 *)PortRenderTransientAlloc((size_t)prims * 6 * sizeof(RwUInt16));
+    if (!verts || !indices) {
+        PortRenderRejectMesh("im3d transient buffer");
+        return TRUE;
+    }
+    PortIm3DViewBasis view;
+    PortRenderGetViewBasis(&view);
+    RwV3d origin = *PortRenderViewOrigin();
+    bool uv = (stash.flags & rwIM3D_VERTEXUV) != 0;
+    RwUInt32 emitted = 0;
+    for (RwUInt32 p = 0; p < prims; p++) {
+        RwUInt32 s0 = 0, s1 = 0;
+        if (!PortIm3DPrimitiveIndices(stash.primType, stash.indices, p, &s0, &s1))
+            continue;
+        if (s0 >= numVertices || s1 >= numVertices) {
+            PortRenderRejectMesh("im3d index range");
+            return TRUE;
+        }
+        PortIm3DEndpoint quad[4];
+        bool ok = false;
+        if (stash.primType == rwPRIMTYPEPOINTLIST) {
+            PortIm3DEndpoint pt;
+            ReadIm3DEndpoint(pool, s0, stash.ltm, origin, uv, &pt);
+            ok = PortIm3DExpandPoint(pt, view, quad);
+        } else {
+            PortIm3DEndpoint a, b;
+            ReadIm3DEndpoint(pool, s0, stash.ltm, origin, uv, &a);
+            ReadIm3DEndpoint(pool, s1, stash.ltm, origin, uv, &b);
+            ok = PortIm3DExpandSegment(a, b, view, quad);
+        }
+        if (!ok)
+            continue;
+        RwUInt16 base = (RwUInt16)(emitted * 4);
+        for (int c = 0; c < 4; c++) {
+            PortWorldVertex &dst = verts[base + c];
+            dst.position[0] = quad[c].pos[0];
+            dst.position[1] = quad[c].pos[1];
+            dst.position[2] = quad[c].pos[2];
+            dst.texCoord[0] = quad[c].u;
+            dst.texCoord[1] = quad[c].v;
+            dst.color = quad[c].color;
+            dst.night = quad[c].color;
+            dst.normal[0] = dst.normal[1] = dst.normal[2] = dst.normal[3] = 0;
+        }
+        RwUInt32 idxBase = emitted * 6;
+        indices[idxBase + 0] = base;
+        indices[idxBase + 1] = (RwUInt16)(base + 1);
+        indices[idxBase + 2] = (RwUInt16)(base + 2);
+        indices[idxBase + 3] = base;
+        indices[idxBase + 4] = (RwUInt16)(base + 2);
+        indices[idxBase + 5] = (RwUInt16)(base + 3);
+        emitted++;
+    }
+    if (!emitted)
+        return TRUE;
+    PortRenderSetCameraRelative();
+    PortRenderSetLights(NULL);
+    PortRenderSetDayNight(-1.0f);
+    RwCullMode savedCull = rwCULLMODECULLBACK;
+    RwRenderStateGet(rwRENDERSTATECULLMODE, &savedCull);
+    RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
+    PortWorldMesh mesh;
+    memset(&mesh, 0, sizeof(mesh));
+    mesh.drawClass = PORT_DRAW_IM3D;
+    mesh.vertices = verts;
+    mesh.indices = indices;
+    mesh.numVertices = emitted * 4;
+    mesh.numIndices = emitted * 6;
+    mesh.primitive = GPU_TRIANGLES;
+    mesh.stateTexture = true;
+    mesh.color = WHITE;
+    mesh.surfaceAmbient = 1.0f;
+    mesh.surfaceDiffuse = 1.0f;
+    mesh.vertexAlpha = !(stash.flags & rwIM3D_ALLOPAQUE);
+    PortRenderDrawMesh(mesh);
+    RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)savedCull);
+    return TRUE;
+}
+
 // task-6.33: the node body, timed by its wrapper
 RwBool SubmitNoLight()
 {
@@ -1130,12 +1247,15 @@ RwBool SubmitNoLight()
         return TRUE;
     GPU_Primitive_t primitive;
     if (!Im3DPrimitive(stash.primType, &primitive)) {
-        // task-6.130: lines count, without screen fill
-        if (!PortRenderIm3DMeter(stash.primType, pool->elements, pool->stride, stash.indices, stash.numIndices, stash.ltm,
-                                 !(stash.flags & rwIM3D_ALLOPAQUE)))
-            return TRUE;
-        if (!im3dLines++)
-            PortDiagEvent("renderer", "im3d lines and points skipped");
+        // task-60: superseded
+        // // task-6.130: lines count, without screen fill
+        // if (!PortRenderIm3DMeter(stash.primType, pool->elements, pool->stride, stash.indices, stash.numIndices, stash.ltm,
+        //                          !(stash.flags & rwIM3D_ALLOPAQUE)))
+        //     return TRUE;
+        // if (!im3dLines++)
+        //     PortDiagEvent("renderer", "im3d lines and points skipped");
+        if (PortIm3DIsExpandedPrimitive(stash.primType))
+            return SubmitExpandedIm3D(pool, numVertices);
         return TRUE;
     }
     if (!CopyIm3DVertices(pool, numVertices)) {

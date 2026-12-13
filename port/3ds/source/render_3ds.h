@@ -6,6 +6,7 @@
 
 #include <rwcore.h>
 #include <rpworld.h>
+#include "im3d_lines_3ds.h"
 #include "local_lights_3ds.h"
 #include "world_layout_3ds.h"
 
@@ -196,5 +197,9 @@ void PortRenderGeometryGone(const void *storage, size_t bytes);
 void PortRenderLinearSnap(const char *label);
 // task-6.22: camera-raster GPU copy switch
 void PortRenderSetCameraCopy(bool enabled);
+// task-60: color channel write mask, Im3D view basis, screen grab
+void PortRenderSetColorWriteMask(RwUInt32 mask);
+void PortRenderGetViewBasis(PortIm3DViewBasis *out);
+bool PortRenderGrabTopScreen(RwUInt8 *rgbxOut, int width, int height);
 
 #endif

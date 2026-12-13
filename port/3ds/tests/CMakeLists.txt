@@ -253,6 +253,12 @@ set_property(TARGET im2d_prim_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(im2d_prim_3ds_test PRIVATE ../source ../../../src/RenderWare/include)
 add_test(NAME im2d_prim_3ds COMMAND im2d_prim_3ds_test)
 
+# task-60: Im3D line, polyline and point view-space quad expansion
+add_executable(im3d_lines_3ds_test im3d_lines_3ds.cpp)
+set_property(TARGET im3d_lines_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(im3d_lines_3ds_test PRIVATE ../include ../../../src/RenderWare/include)
+add_test(NAME im3d_lines_3ds COMMAND im3d_lines_3ds_test)
+
 # task-6.22: camera-raster copy layout and rotated UV remap
 add_executable(camera_copy_3ds_test camera_copy_3ds.cpp)
 set_property(TARGET camera_copy_3ds_test PROPERTY CXX_STANDARD 98)

@@ -2029,7 +2029,22 @@ RwUInt32 psTimer()
 
 RwImage *psGrabScreen(RwCamera *)
 {
-    return NULL;
+    // task-60: superseded
+    // return NULL;
+    const int width = 400;
+    const int height = 240;
+    RwImage *image = RwImageCreate(width, height, 32);
+    if (!image)
+        return NULL;
+    if (!RwImageAllocatePixels(image)) {
+        RwImageDestroy(image);
+        return NULL;
+    }
+    if (!PortRenderGrabTopScreen(image->cpPixels, width, height)) {
+        RwImageDestroy(image);
+        return NULL;
+    }
+    return image;
 }
 
 void psMouseSetVisibility(RwBool) {}
@@ -2061,9 +2076,43 @@ RwBool psInitialize()
     RsGlobal.ps = &PsGlobal;
     CFileMgr::Initialise();
     C_PcSave::SetSaveDirectory(InitUserDirectories());
-    FrontEndMenuManager.OS_Language = LANG_ENGLISH;
-    FrontEndMenuManager.m_PrefsKeyboardLanguage = LANGUAGE_ENGLISH;
-    InitialiseLanguages(LANGUAGE_ENGLISH);
+    // task-60: superseded
+    // FrontEndMenuManager.OS_Language = LANG_ENGLISH;
+    // FrontEndMenuManager.m_PrefsKeyboardLanguage = LANGUAGE_ENGLISH;
+    // InitialiseLanguages(LANGUAGE_ENGLISH);
+    int32 osLanguage = LANG_ENGLISH;
+    int32 gameLanguage = LANGUAGE_ENGLISH;
+    if (!PortRepeatable() && R_SUCCEEDED(cfguInit())) {
+        u8 sysLang = CFG_LANGUAGE_EN;
+        if (R_SUCCEEDED(CFGU_GetSystemLanguage(&sysLang))) {
+            switch (sysLang) {
+            case CFG_LANGUAGE_FR:
+                osLanguage = LANG_FRENCH;
+                gameLanguage = LANGUAGE_FRENCH;
+                break;
+            case CFG_LANGUAGE_DE:
+                osLanguage = LANG_GERMAN;
+                gameLanguage = LANGUAGE_GERMAN;
+                break;
+            case CFG_LANGUAGE_IT:
+                osLanguage = LANG_ITALIAN;
+                gameLanguage = LANGUAGE_ITALIAN;
+                break;
+            case CFG_LANGUAGE_ES:
+                osLanguage = LANG_SPANISH;
+                gameLanguage = LANGUAGE_SPANISH;
+                break;
+            default:
+                osLanguage = LANG_ENGLISH;
+                gameLanguage = LANGUAGE_ENGLISH;
+                break;
+            }
+        }
+        cfguExit();
+    }
+    FrontEndMenuManager.OS_Language = osLanguage;
+    FrontEndMenuManager.m_PrefsKeyboardLanguage = gameLanguage;
+    InitialiseLanguages(gameLanguage);
     TheText.Unload(false);
     TheText.Load(false);
     gGameState = GS_START_UP;

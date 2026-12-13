@@ -802,6 +802,14 @@ void RwD3D9SetRenderState(RwUInt32 state, RwUInt32 value)
     if (state == colorWriteEnable)
         RwOpenGLSetColorWriteMask(value);
 }
+#elif defined(PLATFORM_3DS)
+void PortRenderSetColorWriteMask(RwUInt32 mask);  // render_3ds.cpp
+void RwD3D9SetRenderState(RwUInt32 state, RwUInt32 value)
+{
+    static const RwUInt32 colorWriteEnable = 168;  // D3DRS_COLORWRITEENABLE
+    if (state == colorWriteEnable)
+        PortRenderSetColorWriteMask(value);
+}
 #else
 void RwD3D9SetRenderState(RwUInt32, RwUInt32) {}
 #endif

@@ -678,15 +678,16 @@ static float PortEntityPixels(CEntity *pEntity)
     return dist > radius && pVw->y > 0.0f ? 240.0f * radius / (dist * pVw->y) : 240.0f;
 }
 
-// Map models below the threshold count as off screen
-// - a detail model's far model then stands in
-static bool PortEntityTooSmall(CEntity *pEntity)
-{
-    if (PortEntityPixels(pEntity) >= GTASA_3DS_SMALL_PIXELS)
-        return false;
-    PortVisibilitySmallCut();
-    return true;
-}
+// task-60: superseded, zero-payoff size cut removed
+// // Map models below the threshold count as off screen
+// // - a detail model's far model then stands in
+// static bool PortEntityTooSmall(CEntity *pEntity)
+// {
+//     if (PortEntityPixels(pEntity) >= GTASA_3DS_SMALL_PIXELS)
+//         return false;
+//     PortVisibilitySmallCut();
+//     return true;
+// }
 
 // task-6.35: class and projected diameter
 // - far: the model's listed distance over 300 m
@@ -1086,8 +1087,10 @@ CRenderer::VisibilityState CRenderer::SetupMapEntityVisibility(CEntity *pEntity,
         if (!pEntity->m_nFlags.bIsVisible)
             return ENTITY_INVISIBLE;
 #ifdef PLATFORM_3DS
-        // task-6.35: tiny models as off screen
-        if (pEntity->GetIsOnScreen() && !PortEntityTooSmall(pEntity) && !pEntity->IsEntityOccluded())
+        // task-60: superseded
+        // // task-6.35: tiny models as off screen
+        // if (pEntity->GetIsOnScreen() && !PortEntityTooSmall(pEntity) && !pEntity->IsEntityOccluded())
+        if (pEntity->GetIsOnScreen() && !pEntity->IsEntityOccluded())
 #else
         if (pEntity->GetIsOnScreen() && !pEntity->IsEntityOccluded())
 #endif
@@ -1131,8 +1134,10 @@ CRenderer::VisibilityState CRenderer::SetupMapEntityVisibility(CEntity *pEntity,
         if (!pEntity->m_nFlags.bIsVisible)
             return ENTITY_INVISIBLE;
 #ifdef PLATFORM_3DS
-        // task-6.35: tiny models as off screen
-        else if (pEntity->GetIsOnScreen() && !PortEntityTooSmall(pEntity) && !pEntity->IsEntityOccluded())
+        // task-60: superseded
+        // // task-6.35: tiny models as off screen
+        // else if (pEntity->GetIsOnScreen() && !PortEntityTooSmall(pEntity) && !pEntity->IsEntityOccluded())
+        else if (pEntity->GetIsOnScreen() && !pEntity->IsEntityOccluded())
 #else
         else if (pEntity->GetIsOnScreen() && !pEntity->IsEntityOccluded())
 #endif

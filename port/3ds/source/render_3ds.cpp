@@ -189,6 +189,8 @@ struct RenderState {
     RwUInt32 stencilMask;
     RwUInt32 stencilWriteMask;
     float fogDensity;
+    // task-60: D3DRS_COLORWRITEENABLE channel mask (GPU_WRITE_*)
+    RwUInt8 colorWriteMask;
     bool vertexAlpha;
     bool depthTest;
     bool depthWrite;
@@ -254,6 +256,10 @@ struct RenderView {
     // World to view rotation, x flipped as D3D9
     float rotation[3][3];
     RwV3d origin;
+    // task-60: view window and near plane for Im3D lines
+    float viewWindowX;
+    float viewWindowY;
+    float nearPlane;
     float fogScale;
     float fogOffset;
     float fogStart;
@@ -3521,7 +3527,10 @@ void ApplyResolvedRenderState(RenderContext &c, const ResolvedTexture &texture, 
     // GPU_TESTFUNC depthFunction = state.depthTest ? GPU_LEQUAL : GPU_ALWAYS;
     // Depth is reversed: near 1, far 0
     GPU_TESTFUNC depthFunction = c.state.depthTest ? GPU_GEQUAL : GPU_ALWAYS;
-    GPU_WRITEMASK writeMask = c.state.depthWrite ? GPU_WRITE_ALL : GPU_WRITE_COLOR;
+    // task-60: superseded
+    // GPU_WRITEMASK writeMask = c.state.depthWrite ? GPU_WRITE_ALL : GPU_WRITE_COLOR;
+    GPU_WRITEMASK writeMask =
+        (GPU_WRITEMASK)((c.state.colorWriteMask & GPU_WRITE_COLOR) | (c.state.depthWrite ? GPU_WRITE_DEPTH : 0));
     if (!c.native.depthValid || c.state.depthTest != c.native.depthTest || depthFunction != c.native.depthFunction ||
         writeMask != c.native.writeMask) {
         // task-6.46: superseded, citro3d only
@@ -3923,6 +3932,7 @@ void DrawFillScreens(RenderContext &c)
     ExitDirect(c);
     RenderState saved = c.state;
     c.state.texture = NULL;
+    c.state.colorWriteMask = GPU_WRITE_COLOR;
     c.state.vertexAlpha = true;
     c.state.fog = false;
     c.state.depthTest = false;
@@ -3971,6 +3981,7 @@ void FlushColourFilter(RenderContext &c)
         factor[channel] = 1.0f + c.colourFilter.k[channel];
     RenderState saved = c.state;
     c.state.texture = NULL;
+    c.state.colorWriteMask = GPU_WRITE_COLOR;
     c.state.vertexAlpha = false;
     c.state.fog = false;
     c.state.depthTest = false;
@@ -4486,6 +4497,32 @@ void SetupView(RenderContext &c, RwCamera *camera)
     projection.r[3].y = d3dW[1];
     projection.r[3].z = d3dW[2];
     projection.r[3].w = d3dW[3];
+    // task-60: camera zShift reversed-depth bias for LOD pass
+    {
+        float zOutInf = RwIm2DGetNearScreenZ();
+        float zOutSup = RwIm2DGetFarScreenZ();
+        float zInInf = camera->projectionType == rwPARALLEL ? nearPlane : (nearPlane != 0.0f ? 1.0f / nearPlane : 0.0f);
+        float zInSup = camera->projectionType == rwPARALLEL ? farPlane : (farPlane != 0.0f ? 1.0f / farPlane : 0.0f);
+        float zDelta = (zOutSup - zOutInf) * 0.0001f;
+        zOutSup -= zDelta;
+        zOutInf += zDelta;
+        float zInWid = zInSup - zInInf;
+        if (fabsf(zInWid) > 1e-12f) {
+            float zScale = (zOutSup - zOutInf) / zInWid;
+            float baselineZShift = 0.5f * ((zOutSup + zOutInf) - (zScale * (zInSup + zInInf)));
+            float delta = camera->zShift - baselineZShift;
+            if (fabsf(delta) > 1e-4f) {
+                // Reversed depth (near 1, far 0): negative delta pushes farther
+                float bias = delta / 16777216.0f;
+                if (bias < -1e-3f)
+                    bias = -1e-3f;
+                else if (bias > 1e-3f)
+                    bias = 1e-3f;
+                projection.r[2].z -= bias * d3dW[2];
+                projection.r[2].w -= bias * d3dW[3];
+            }
+        }
+    }
     // task-6.112: the clip step, every vertex at (2,2,2,1)
     // - beyond x, y and the far plane
     // - the same draws, no triangle rasterised
@@ -4498,6 +4535,9 @@ void SetupView(RenderContext &c, RwCamera *camera)
         }
     }
     c.view.projection[1] = projection;
+    c.view.viewWindowX = camera->viewWindow.x;
+    c.view.viewWindowY = camera->viewWindow.y;
+    c.view.nearPlane = nearPlane;
 
     // RW linear fog: fogPlane to farPlane
     float fogRange = farPlane - camera->fogPlane;
@@ -4972,6 +5012,43 @@ void PortRenderCountIm3DType(RwPrimitiveType type)
     CountType(im3dTypes, type);
 }
 
+namespace {
+
+void Im3DClipCameraRelative(const float rel[3], float clip[4])
+{
+    float view[3];
+    for (int i = 0; i < 3; i++)
+        view[i] = mainContext.view.rotation[i][0] * rel[0] + mainContext.view.rotation[i][1] * rel[1] +
+                  mainContext.view.rotation[i][2] * rel[2];
+    const C3D_Mtx &projection = mainContext.view.projection[0];
+    for (int i = 0; i < 4; i++)
+        clip[i] = projection.r[i].x * view[0] + projection.r[i].y * view[1] + projection.r[i].z * view[2] +
+                  projection.r[i].w;
+}
+
+void Im3DMeterEndpoint(const void *vertices, RwInt32 stride, RwUInt32 index, const RwMatrix *ltm, PortIm3DEndpoint *out)
+{
+    const RxObjSpace3DVertex &vertex = *(const RxObjSpace3DVertex *)((const RwUInt8 *)vertices + index * stride);
+    const RwV3d &origin = mainContext.view.origin;
+    float x = vertex.objVertex.x;
+    float y = vertex.objVertex.y;
+    float z = vertex.objVertex.z;
+    if (ltm) {
+        out->pos[0] = ltm->right.x * x + ltm->up.x * y + ltm->at.x * z + ltm->pos.x - origin.x;
+        out->pos[1] = ltm->right.y * x + ltm->up.y * y + ltm->at.y * z + ltm->pos.y - origin.y;
+        out->pos[2] = ltm->right.z * x + ltm->up.z * y + ltm->at.z * z + ltm->pos.z - origin.z;
+    } else {
+        out->pos[0] = x - origin.x;
+        out->pos[1] = y - origin.y;
+        out->pos[2] = z - origin.z;
+    }
+    out->u = 0.0f;
+    out->v = 0.0f;
+    memset(&out->color, 0, sizeof(out->color));
+}
+
+}  // namespace
+
 // task-6.130: count or drop one blended Im3D draw
 bool PortRenderIm3DMeter(RwPrimitiveType type, const void *vertices, RwInt32 stride, const RwImVertexIndex *indices,
                          RwUInt32 count, const RwMatrix *ltm, bool vertexAlpha)
@@ -4979,22 +5056,56 @@ bool PortRenderIm3DMeter(RwPrimitiveType type, const void *vertices, RwInt32 str
     if (!FxBlended(mainContext.state, vertexAlpha))
         return true;
     PortFxClass cls = FxClass();
-    unsigned triangles = FxTriangles(type, count);
+    // task-60: superseded
+    // unsigned triangles = FxTriangles(type, count);
+    bool expanded = PortIm3DIsExpandedPrimitive(type);
+    unsigned triangles = expanded ? (unsigned)PortIm3DExpandedTriangleCount(type, count) : FxTriangles(type, count);
     if (!PortFxClassDraw(cls, triangles))
         return false;
     if (!PortFxMeterOn() || !triangles)
         return true;
     float screens = 0.0f;
-    for (unsigned triangle = 0; triangle < triangles; triangle++) {
-        float clip[3][4];
-        for (unsigned corner = 0; corner < 3; corner++) {
-            RwUInt32 listed = triangle * 3 + corner;
-            RwUInt32 source = (RwUInt32)ListedVertex(type, (RwInt32)listed);
-            RwUInt32 index = indices ? indices[source] : source;
-            const RxObjSpace3DVertex &vertex = *(const RxObjSpace3DVertex *)((const RwUInt8 *)vertices + index * stride);
-            Im3DClip(vertex, ltm, clip[corner]);
+    if (expanded) {
+        PortIm3DViewBasis view;
+        PortRenderGetViewBasis(&view);
+        RwUInt32 prims = PortIm3DCappedPrimitiveCount(type, count);
+        for (RwUInt32 p = 0; p < prims; p++) {
+            RwUInt32 s0 = 0, s1 = 0;
+            if (!PortIm3DPrimitiveIndices(type, indices, p, &s0, &s1))
+                continue;
+            PortIm3DEndpoint quad[4];
+            bool ok = false;
+            if (type == rwPRIMTYPEPOINTLIST) {
+                PortIm3DEndpoint pt;
+                Im3DMeterEndpoint(vertices, stride, s0, ltm, &pt);
+                ok = PortIm3DExpandPoint(pt, view, quad);
+            } else {
+                PortIm3DEndpoint a, b;
+                Im3DMeterEndpoint(vertices, stride, s0, ltm, &a);
+                Im3DMeterEndpoint(vertices, stride, s1, ltm, &b);
+                ok = PortIm3DExpandSegment(a, b, view, quad);
+            }
+            if (!ok)
+                continue;
+            float clip[4][4];
+            for (int c = 0; c < 4; c++)
+                Im3DClipCameraRelative(quad[c].pos, clip[c]);
+            screens += PortFxTriangleScreens(clip[0], clip[1], clip[2]);
+            screens += PortFxTriangleScreens(clip[0], clip[2], clip[3]);
         }
-        screens += PortFxTriangleScreens(clip[0], clip[1], clip[2]);
+    } else {
+        for (unsigned triangle = 0; triangle < triangles; triangle++) {
+            float clip[3][4];
+            for (unsigned corner = 0; corner < 3; corner++) {
+                RwUInt32 listed = triangle * 3 + corner;
+                RwUInt32 source = (RwUInt32)ListedVertex(type, (RwInt32)listed);
+                RwUInt32 index = indices ? indices[source] : source;
+                const RxObjSpace3DVertex &vertex =
+                    *(const RxObjSpace3DVertex *)((const RwUInt8 *)vertices + index * stride);
+                Im3DClip(vertex, ltm, clip[corner]);
+            }
+            screens += PortFxTriangleScreens(clip[0], clip[1], clip[2]);
+        }
     }
     PortFxClassFill(cls, screens);
     return true;
@@ -5303,6 +5414,24 @@ void PortRenderSetCameraRelative()
 const RwV3d *PortRenderViewOrigin()
 {
     return &mainContext.view.origin;
+}
+
+// task-60: view basis for Im3D line and point quad expansion
+void PortRenderGetViewBasis(PortIm3DViewBasis *out)
+{
+    if (!out)
+        return;
+    memcpy(out->rotation, mainContext.view.rotation, sizeof(out->rotation));
+    out->viewWindowX = mainContext.view.viewWindowX;
+    out->viewWindowY = mainContext.view.viewWindowY;
+    out->nearPlane = mainContext.view.nearPlane;
+}
+
+// task-60: D3DRS_COLORWRITEENABLE colour channel mask (moon phases)
+void PortRenderSetColorWriteMask(RwUInt32 mask)
+{
+    FlushColourFilter(mainContext);
+    mainContext.state.colorWriteMask = (RwUInt8)(mask & GPU_WRITE_COLOR);
 }
 
 // task-8.65: write one resolved light set
@@ -7156,6 +7285,10 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
 {
     if (!graphicsOpen)
         return FALSE;
+    // task-60: skip offscreen camera-texture passes (e.g. CMirrors)
+    RwCamera *cam = (RwCamera *)cameraIn;
+    if (cam && RwCameraGetRaster(cam) && RwRasterGetType(RwCameraGetRaster(cam)) == rwRASTERTYPECAMERATEXTURE)
+        return FALSE;
     // task-8.65: collect before a new camera
     CollectFarList();
     // task-6.71: re-begin on the bound target
@@ -7222,36 +7355,65 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
     return TRUE;
 }
 
-RwBool CameraClear(void *, void *colorIn, RwInt32 mode)
+RwBool CameraClear(void *cameraOut, void *colorIn, RwInt32 mode)
 {
-    if (RENDER_DEBUG) {
+    if (RENDER_DEBUG && colorIn) {
         debugClearColor = *(RwRGBA *)colorIn;
         debugClearMode = mode;
     }
+    // task-60: offscreen camera-texture clear never clears topTarget
+    RwCamera *cam = (RwCamera *)cameraOut;
+    if (cam && RwCameraGetRaster(cam) && RwRasterGetType(RwCameraGetRaster(cam)) == rwRASTERTYPECAMERATEXTURE)
+        return TRUE;
     if (!frameActive)
         return FALSE;
     FlushColourFilter(mainContext);
+    bool hasPending = parts.count > 0 || mainContext.frameStats.draws > 0 || mainContext.direct.drawn ||
+                      farVerify.recording || mainContext.writer.open || PortGpuWords(mainContext.writer) > 0;
+    CollectFarList();
+    FarBreak(FAR_BREAK_PART);
     // task-6.46: a clear splits citro3d's frame
     ExitDirect(mainContext);
+    mainContext.direct.drawn = false;
     // task-6.71: next begin binds again
     topBound = false;
     RwRGBA *color = (RwRGBA *)colorIn;
-    RwUInt32 clearColor = ((RwUInt32)color->red << 24) | ((RwUInt32)color->green << 16) |
-                          ((RwUInt32)color->blue << 8) | color->alpha;
+    RwUInt32 clearColor = color ? (((RwUInt32)color->red << 24) | ((RwUInt32)color->green << 16) |
+                                   ((RwUInt32)color->blue << 8) | color->alpha)
+                                : 0;
     C3D_ClearBits bits = C3D_CLEAR_ALL;
     if (!(mode & rwCAMERACLEARIMAGE))
         bits = C3D_CLEAR_DEPTH;
-    // task-6.99: after a part a fill runs late
-    // - a frame's fills run before its one list
-    // - depth or begin colour then: no change
-    if (parts.count) {
-        if ((bits & C3D_CLEAR_COLOR) && clearColor != BEGIN_CLEAR_COLOUR && !parts.clashLogged) {
-            parts.clashLogged = true;
-            PortDiagEvent("command parts", "colour clear after a part skipped");
+    else if (!(mode & (rwCAMERACLEARZ | rwCAMERACLEARSTENCIL)))
+        bits = C3D_CLEAR_COLOR;
+    // task-60: superseded, mid-frame clears now split before clearing
+    // // task-6.99: after a part a fill runs late
+    // // - a frame's fills run before its one list
+    // // - depth or begin colour then: no change
+    // if (parts.count) {
+    //     if ((bits & C3D_CLEAR_COLOR) && clearColor != BEGIN_CLEAR_COLOUR && !parts.clashLogged) {
+    //         parts.clashLogged = true;
+    //         PortDiagEvent("command parts", "colour clear after a part skipped");
+    //     }
+    //     return TRUE;
+    // }
+    if (hasPending) {
+        PortSkinJobsJoinDrawn();
+        FlushForGpu(transientBuffer + parts.flushed, transientUsed - parts.flushed);
+        parts.flushed = transientUsed;
+        PortGpuFrameFlush();
+        gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
+        if (queue->numEntries + 4 > queue->maxEntries) {
+            gxCmdQueueRun(queue);
+            gxCmdQueueWait(queue, -1);
+            gxCmdQueueStop(queue);
+            gxCmdQueueClear(queue);
         }
-        return TRUE;
+        C3D_FrameSplit(GX_CMDLIST_FLUSH);
     }
     C3D_RenderTargetClear(topTarget, bits, clearColor, 0);
+    if (stereoState.active && topTargetRight && (bits & C3D_CLEAR_COLOR))
+        C3D_RenderTargetClear(topTargetRight, C3D_CLEAR_COLOR, clearColor, 0);
     return TRUE;
 }
 
@@ -7516,6 +7678,7 @@ void InitialRenderState()
     mainContext.state.stencilFail = mainContext.state.stencilZFail = mainContext.state.stencilPass =
         rwSTENCILOPERATIONKEEP;
     mainContext.state.stencilMask = mainContext.state.stencilWriteMask = 0xffffffff;
+    mainContext.state.colorWriteMask = GPU_WRITE_COLOR;
     mainContext.state.depthTest = true;
     mainContext.state.depthWrite = true;
 }
@@ -7630,6 +7793,74 @@ void PortRenderLinearSnap(const char *label)
     if (used < sizeof(detail))
         FormatLinear(detail + used, sizeof(detail) - used);
     PortDiagReport("renderer linear snap", detail);
+}
+
+// task-60: un-rotate 240x400 BGR8 top screen to 400x240 RGBX8
+static void UnrotateBgr8ToRgbx(const u8 *srcBgr, RwUInt8 *rgbxOut)
+{
+    for (int y = 0; y < DISPLAY_HEIGHT; y++) {
+        int srcRow = DISPLAY_HEIGHT - 1 - y;
+        RwUInt8 *dst = rgbxOut + (size_t)y * DISPLAY_WIDTH * 4;
+        for (int x = 0; x < DISPLAY_WIDTH; x++) {
+            const u8 *p = srcBgr + ((size_t)x * DISPLAY_HEIGHT + srcRow) * 3;
+            dst[0] = p[2];
+            dst[1] = p[1];
+            dst[2] = p[0];
+            dst[3] = 255;
+            dst += 4;
+        }
+    }
+}
+
+// task-60: capture top screen into 400x240 RGBX8 for psGrabScreen
+bool PortRenderGrabTopScreen(RwUInt8 *rgbxOut, int width, int height)
+{
+    if (!rgbxOut || !graphicsOpen || width != DISPLAY_WIDTH || height != DISPLAY_HEIGHT)
+        return false;
+    const size_t bgrBytes = (size_t)DISPLAY_WIDTH * DISPLAY_HEIGHT * 3;
+    if (frameActive && topTarget) {
+        u8 *linear = (u8 *)linearAlloc(bgrBytes);
+        if (linear) {
+            GSPGPU_FlushDataCache(linear, bgrBytes);
+            FlushColourFilter(mainContext);
+            CollectFarList();
+            FarBreak(FAR_BREAK_PART);
+            ExitDirect(mainContext);
+            mainContext.direct.drawn = false;
+            PortSkinJobsJoinDrawn();
+            FlushForGpu(transientBuffer + parts.flushed, transientUsed - parts.flushed);
+            parts.flushed = transientUsed;
+            PortGpuFrameFlush();
+            gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
+            if (queue->numEntries + 3 > queue->maxEntries) {
+                gxCmdQueueRun(queue);
+                gxCmdQueueWait(queue, -1);
+                gxCmdQueueStop(queue);
+                gxCmdQueueClear(queue);
+            }
+            C3D_FrameSplit(GX_CMDLIST_FLUSH);
+            u32 dim = GX_BUFFER_DIM(DISPLAY_HEIGHT, DISPLAY_WIDTH);
+            GX_DisplayTransfer((u32 *)topTarget->frameBuf.colorBuf, dim, (u32 *)linear, dim, DISPLAY_TRANSFER_FLAGS);
+            gxCmdQueueRun(queue);
+            gxCmdQueueWait(queue, -1);
+            gxCmdQueueStop(queue);
+            gxCmdQueueClear(queue);
+            GSPGPU_InvalidateDataCache(linear, bgrBytes);
+            UnrotateBgr8ToRgbx(linear, rgbxOut);
+            linearFree(linear);
+            topBound = false;
+            return true;
+        }
+    }
+    if (!frameActive)
+        C3Di_RenderQueueWaitDone();
+    u16 fbW = 0, fbH = 0;
+    u8 *fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &fbW, &fbH);
+    if (!fb || fbW != DISPLAY_HEIGHT || fbH != DISPLAY_WIDTH || gfxGetScreenFormat(GFX_TOP) != GSP_BGR8_OES)
+        return false;
+    GSPGPU_InvalidateDataCache(fb, bgrBytes);
+    UnrotateBgr8ToRgbx(fb, rgbxOut);
+    return true;
 }
 
 extern "C" RwDevice *_rwDeviceGetHandle(void)
