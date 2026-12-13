@@ -347,6 +347,37 @@ void ReadInFlight()
     CheckFreed();
 }
 
+// Verify reading at zero, mid-file, and high sector offsets in arbitrary order.
+void SeekOffsets()
+{
+    CdStreamInit(2);
+    CHECK(CdStreamOpen(imagePath.c_str(), false) == 0);
+
+    std::vector<unsigned char> buf(4 * CDSTREAM_SECTOR_SIZE);
+    const unsigned offsets[] = {0u, SECTORS - 4u, SECTORS / 2u - 1u, 0u, SECTORS - 1u};
+    const unsigned counts[] = {1u, 4u, 3u, 2u, 1u};
+
+    for (unsigned r = 0; r < sizeof(offsets) / sizeof(offsets[0]); r++) {
+        unsigned start = offsets[r];
+        unsigned count = counts[r];
+        size_t bytes = (size_t)count * CDSTREAM_SECTOR_SIZE;
+        memset(&buf[0], 0xaa, bytes);
+        CHECK(CdStreamRead(0, &buf[0], start, count) == 1);
+        CHECK(CdStreamSync(0) == 0);
+        unsigned base = start * CDSTREAM_SECTOR_SIZE;
+        for (size_t i = 0; i < bytes; i++) {
+            unsigned char expected = (unsigned char)((base + (unsigned)i) * 7 % 251);
+            if (buf[i] != expected) {
+                CHECK(buf[i] == expected);
+                break;
+            }
+        }
+    }
+
+    CdStreamShutdown();
+    CheckFreed();
+}
+
 const unsigned ARCHIVE_SECTORS = 4;
 
 std::string MakeTempDir(const char *tag)
@@ -585,6 +616,7 @@ int main()
     WriteImage();
     IdleStop();
     ReadInFlight();
+    SeekOffsets();
     LruPoolAndPinning();
     ChdirAfterOpen();
     SuspendAndResume();

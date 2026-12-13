@@ -204,9 +204,12 @@ bool ValidChannel(int cid)
 
 bool SeekImage(FILE *file, unsigned int sector)
 {
+    unsigned long long offset = (unsigned long long)sector * CDSTREAM_SECTOR_SIZE;
+    if (offset <= 0x40000000ull)
+        return fseek(file, (long)offset, SEEK_SET) == 0;
     if (fseek(file, 0, SEEK_SET) != 0)
         return false;
-    unsigned long long remaining = (unsigned long long)sector * CDSTREAM_SECTOR_SIZE;
+    unsigned long long remaining = offset;
     while (remaining) {
         long step = remaining > 0x40000000ull ? 0x40000000 : (long)remaining;
         if (fseek(file, step, SEEK_CUR) != 0)

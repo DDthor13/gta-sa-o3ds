@@ -141,6 +141,21 @@ bool8 CData::Load(const UInt32 Bytes, s_native FileId, UInt32 *pNumCharsRead, bo
 
     pBuffer = new char[Bytes];
 
+#ifdef PLATFORM_3DS
+    if (!LoadFromMemoryCard)
+    {
+        if (Bytes > 0)
+        {
+            SizeRead = CFileMgr::Read(FileId, pBuffer, (Int32)Bytes);
+            if (SizeRead > 0)
+                *pNumCharsRead += (UInt32)SizeRead;
+            if (SizeRead != (Int32)Bytes)
+                return false;
+        }
+        return true;
+    }
+#endif
+
     for (C = 0; C < Bytes; C++)
     {
         if (!LoadFromMemoryCard)
@@ -183,6 +198,15 @@ void CMissionTextOffsets::Load(const UInt32 Bytes, s_native FileId, UInt32 *pNum
     for (loop = 0; loop < NumOfEntries; loop++)
     {
         MissionTextOffset *pEntry = &OffsetEntries[loop];
+#ifdef PLATFORM_3DS
+        SizeRead = CFileMgr::Read(FileId, pEntry->KeyStem, MISSION_TEXT_NAME_LENGTH);
+        if (SizeRead > 0)
+            *pNumCharsRead += (UInt32)SizeRead;
+        SizeRead = CFileMgr::Read(FileId, (char *)&check_value, 4);
+        if (SizeRead > 0)
+            *pNumCharsRead += (UInt32)SizeRead;
+        pEntry->Offset = check_value;
+#else
         char *pDest = pEntry->KeyStem;
         for (loop2 = 0; loop2 < MISSION_TEXT_NAME_LENGTH; loop2++)
         {
@@ -201,6 +225,7 @@ void CMissionTextOffsets::Load(const UInt32 Bytes, s_native FileId, UInt32 *pNum
         }
 
         pEntry->Offset = check_value;
+#endif
     }
 
     NumberOfEntries = NumOfEntries;
@@ -322,6 +347,16 @@ bool8 CText::ReadChunkHeader(ChunkHeader *pHead, s_native FileId, UInt32 *pNumCh
     UInt16 loop;
     Int32 SizeRead;
 
+#ifdef PLATFORM_3DS
+    if (!LoadFromMemoryCard)
+    {
+        SizeRead = CFileMgr::Read(FileId, (char *)pHead, sizeof(ChunkHeader));
+        if (SizeRead > 0)
+            *pNumCharsRead += (UInt32)SizeRead;
+        return SizeRead == (Int32)sizeof(ChunkHeader);
+    }
+#endif
+
     for (loop = 0; loop < sizeof(ChunkHeader); loop++)
     {
         if (!LoadFromMemoryCard)
@@ -415,11 +450,16 @@ void CText::Load(bool8 bKeepMissionText)
             }
             else
             {
+#ifdef PLATFORM_3DS
+                CFileMgr::Seek(FileId, (Int32)Head.Size, SEEK_CUR);
+                NumOfCharactersRead += Head.Size;
+#else
                 for (IgnoreLoop = 0; IgnoreLoop < Head.Size; IgnoreLoop++)
                 {
                     CFileMgr::Read(FileId, &CharacterFromFile, 1);
                     NumOfCharactersRead++;
                 }
+#endif
             }
         }
     }
@@ -555,6 +595,14 @@ void CText::LoadMissionPackText()
             }
             else
             {
+#ifdef PLATFORM_3DS
+                if (CFileMgr::Seek(FileId, (Int32)Head.Size, SEEK_CUR))
+                {
+                    bMissionTextIsLoaded = false;
+                    return;
+                }
+                NumOfCharactersRead += Head.Size;
+#else
                 for (IgnoreLoop = 0; IgnoreLoop < Head.Size; IgnoreLoop++)
                 {
                     if (CFileMgr::Read(FileId, &CharacterFromFile, 1) != 1)
@@ -564,6 +612,7 @@ void CText::LoadMissionPackText()
                     }
                     NumOfCharactersRead++;
                 }
+#endif
             }
         }
     }
@@ -664,11 +713,16 @@ void CText::LoadMissionText(char *pMissionTextStem)
 
         NumOfCharactersRead = 0;
 
+#ifdef PLATFORM_3DS
+        CFileMgr::Read(FileId, CheckName, MISSION_TEXT_NAME_LENGTH);
+        NumOfCharactersRead += MISSION_TEXT_NAME_LENGTH;
+#else
         for (IgnoreLoop = 0; IgnoreLoop < MISSION_TEXT_NAME_LENGTH; IgnoreLoop++)
         {
             CFileMgr::Read(FileId, &CheckName[IgnoreLoop], 1);
             NumOfCharactersRead++;
         }
+#endif
 
         strncmp(CheckName, pMissionTextStem, MISSION_TEXT_NAME_LENGTH);
 
@@ -690,11 +744,16 @@ void CText::LoadMissionText(char *pMissionTextStem)
                 }
                 else
                 {
+#ifdef PLATFORM_3DS
+                    CFileMgr::Seek(FileId, (Int32)Head.Size, SEEK_CUR);
+                    NumOfCharactersRead += Head.Size;
+#else
                     for (IgnoreLoop = 0; IgnoreLoop < Head.Size; IgnoreLoop++)
                     {
                         CFileMgr::Read(FileId, &CharacterFromFile, 1);
                         NumOfCharactersRead++;
                     }
+#endif
                 }
             }
         }

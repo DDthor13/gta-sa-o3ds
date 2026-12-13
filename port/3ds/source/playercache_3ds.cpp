@@ -100,22 +100,32 @@ void Evict(const char *dir, const char *keep, unsigned limit)
     if (!listing)
         return;
     char names[MAX_LISTED][32];
-    long times[MAX_LISTED];
     unsigned count = 0;
     struct dirent *entry;
     while ((entry = readdir(listing)) != NULL && count < MAX_LISTED) {
-        if (!EndsWith(entry->d_name, ".cache") || strlen(entry->d_name) >= sizeof(names[0]))
+        size_t nameLen = strlen(entry->d_name);
+        if (!EndsWith(entry->d_name, ".cache") || nameLen >= sizeof(names[0]))
             continue;
-        char path[160];
-        snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name);
-        struct stat info;
-        if (stat(path, &info) != 0)
-            continue;
-        snprintf(names[count], sizeof(names[count]), "%s", entry->d_name);
-        times[count] = (long)info.st_mtime;
+        memcpy(names[count], entry->d_name, nameLen + 1);
         count++;
     }
     closedir(listing);
+    if (count <= limit)
+        return;
+    long times[MAX_LISTED];
+    unsigned valid = 0;
+    for (unsigned i = 0; i < count; i++) {
+        char path[160];
+        snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
+        struct stat info;
+        if (stat(path, &info) != 0)
+            continue;
+        if (valid != i)
+            memmove(names[valid], names[i], sizeof(names[0]));
+        times[valid] = (long)info.st_mtime;
+        valid++;
+    }
+    count = valid;
     while (count > limit) {
         int oldest = -1;
         for (unsigned i = 0; i < count; i++) {

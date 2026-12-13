@@ -318,6 +318,54 @@ static void CheckEviction()
     PortPlayerCacheFree(loaded);
 }
 
+static void CheckNonEvictingSave()
+{
+    std::string dir = Dir("nonevict");
+    Clear(dir);
+    Sample sample;
+    MakeSample(sample);
+    time_t base = time(NULL) - 1000;
+    const unsigned limit = 4;
+
+    for (uint32_t i = 0; i < limit; i++) {
+        SampleKey key = MakeKey(100 + i);
+        CHECK(PortPlayerCacheSave(workDir.c_str(), dir.c_str(), &key, sizeof(key), &sample.model, limit, NULL));
+        struct utimbuf times = {base + (time_t)i, base + (time_t)i};
+        utime(CachePath(dir, key).c_str(), &times);
+        CHECK(CountCaches(dir) == (int)(i + 1));
+    }
+    for (uint32_t i = 0; i < limit; i++) {
+        SampleKey key = MakeKey(100 + i);
+        PortPlayerModel *loaded = PortPlayerCacheLoad(dir.c_str(), &key, sizeof(key));
+        CHECK(loaded != NULL);
+        PortPlayerCacheFree(loaded);
+    }
+
+    // Re-saving an existing key stays within the limit and preserves all entries
+    SampleKey existing = MakeKey(101);
+    CHECK(PortPlayerCacheSave(workDir.c_str(), dir.c_str(), &existing, sizeof(existing), &sample.model, limit, NULL));
+    struct utimbuf existingTimes = {base + 1, base + 1};
+    utime(CachePath(dir, existing).c_str(), &existingTimes);
+    CHECK(CountCaches(dir) == (int)limit);
+    for (uint32_t i = 0; i < limit; i++) {
+        SampleKey key = MakeKey(100 + i);
+        PortPlayerModel *loaded = PortPlayerCacheLoad(dir.c_str(), &key, sizeof(key));
+        CHECK(loaded != NULL);
+        PortPlayerCacheFree(loaded);
+    }
+
+    // Adding an extra entry beyond the limit evicts only the oldest mtime entry
+    SampleKey overflow = MakeKey(100 + limit);
+    CHECK(PortPlayerCacheSave(workDir.c_str(), dir.c_str(), &overflow, sizeof(overflow), &sample.model, limit, NULL));
+    CHECK(CountCaches(dir) == (int)limit);
+    for (uint32_t i = 0; i <= limit; i++) {
+        SampleKey key = MakeKey(100 + i);
+        PortPlayerModel *loaded = PortPlayerCacheLoad(dir.c_str(), &key, sizeof(key));
+        CHECK((loaded != NULL) == (i >= 1));
+        PortPlayerCacheFree(loaded);
+    }
+}
+
 static void CheckSourceBytes()
 {
     std::string path = Dir("source.img");
@@ -337,6 +385,7 @@ int main(int argc, char **argv)
     CheckRoundTrip();
     CheckRejected();
     CheckEviction();
+    CheckNonEvictingSave();
     CheckSourceBytes();
     if (failures)
         fprintf(stderr, "%d failure(s)\n", failures);
