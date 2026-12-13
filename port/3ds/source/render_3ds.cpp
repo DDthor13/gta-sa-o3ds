@@ -40,6 +40,7 @@
 #include "skin_palette_3ds.h"
 #include "stereo_state_3ds.h"
 #include "stream_counters_3ds.h"
+#include "suspend_3ds.h"
 #include "texcache_reader_3ds.h"
 #include "vertex_path_3ds.h"
 #include "vfx_settings_3ds.h"
@@ -2957,17 +2958,22 @@ bool InitializeGraphics()
     if (!gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL))
         gfxInitDefault();
     gfxSet3D(false);
+    // Register gamma APT hook before C3D_Init so GX stops first on suspend.
+    PortGammaRegisterHook();
     if (!C3D_Init(GX_COMMAND_BUFFER_BYTES)) {
+        PortGammaStop();
         gfxExit();
         return false;
     }
     if (!CreateWhiteTexture()) {
+        PortGammaStop();
         C3D_Fini();
         gfxExit();
         return false;
     }
     topTarget = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
     if (!topTarget) {
+        PortGammaStop();
         DeleteWhiteTexture();
         C3D_Fini();
         gfxExit();
@@ -3010,6 +3016,7 @@ bool InitializeGraphics()
         C3D_RenderTargetDelete(topTarget);
         topTarget = NULL;
         PortMemoryRenderTargetFree(TOP_TARGET_BYTES);
+        PortGammaStop();
         DeleteWhiteTexture();
         C3D_Fini();
         gfxExit();
@@ -3165,6 +3172,8 @@ bool InitializeGraphics()
     PortDiagEvent("world program", worldApart ? "apart, rows per draw" : "sets, rows per vertex");
     PortDiagScreenText(PORT_TEXT_WORLD, worldApart ? "apart shader" : "sets shader");
     PortGammaStart();
+    // Register central suspend coordinator after C3D_Init so LIFO order quiesces workers first.
+    PortSuspendInit();
     StartFarVerify();
     return true;
 }
@@ -3224,6 +3233,7 @@ void ShutdownGraphics()
     mainContext.projectionProgram = PROGRAM_NONE;
     // Restore hardware display gamma ramp before releasing render targets
     PortGammaStop();
+    PortSuspendShutdown();
     // Delete shared-depth right-eye render target before freeing primary topTarget
     if (topTargetRight) {
         C3D_RenderTargetDelete(topTargetRight);

@@ -7,7 +7,9 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef PLATFORM_3DS
+#include <3ds.h>
 #include "memory_3ds.h"
+#include "suspend_3ds.h"
 #include "threads_3ds.h"
 extern "C" HANDLE PortCreateThreadCore2(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter, DWORD flags,
                                         LPDWORD id, int priority, int which);
@@ -19,6 +21,16 @@ extern "C" HANDLE PortCreateThreadCore2(SIZE_T stack, LPTHREAD_START_ROUTINE sta
 #include "../win/osw.h"
 
 // The numbers left bare in this file (#4452): the thread's 5 ms service period and its 100 ms sleep a loop
+
+#ifdef PLATFORM_3DS
+static LightEvent s_streamPausedEvent;
+static LightEvent s_streamResumeEvent;
+static bool s_streamEventsReady = false;
+static volatile bool s_streamPauseRequested = false;
+static volatile bool s_streamPaused = false;
+static volatile bool s_streamRunning = false;
+static HANDLE s_streamWakeSemaphore = NULL;
+#endif
 
 static bool LoadStreamActive(const bool *active)
 {
@@ -59,6 +71,9 @@ CAEStreamThread::CAEStreamThread()
 
 CAEStreamThread::~CAEStreamThread()
 {
+#ifdef PLATFORM_3DS
+    s_streamWakeSemaphore = NULL;
+#endif
 #if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
     if (m_wakeSemaphore)
     {
@@ -88,6 +103,18 @@ bool CAEStreamThread::Initialise(CAEStreamingChannel *pStreamingChannel)
     m_requestGen = 0;
     m_wakeSemaphore = CreateSemaphoreA(NULL, 0, 1, NULL);
 #endif
+#ifdef PLATFORM_3DS
+    if (!s_streamEventsReady)
+    {
+        LightEvent_Init(&s_streamPausedEvent, RESET_ONESHOT);
+        LightEvent_Init(&s_streamResumeEvent, RESET_ONESHOT);
+        s_streamEventsReady = true;
+    }
+    __atomic_store_n(&s_streamPauseRequested, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_streamPaused, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_streamRunning, false, __ATOMIC_RELEASE);
+    s_streamWakeSemaphore = m_wakeSemaphore;
+#endif
 
     m_pStreamingChannel = pStreamingChannel;
 
@@ -110,6 +137,9 @@ bool CAEStreamThread::Initialise(CAEStreamingChannel *pStreamingChannel)
 void CAEStreamThread::Start()
 {
     StoreStreamActive(&m_bActive, true);
+#ifdef PLATFORM_3DS
+    __atomic_store_n(&s_streamRunning, true, __ATOMIC_RELEASE);
+#endif
     ResumeThread(m_thread);
 }
 
@@ -117,6 +147,11 @@ void CAEStreamThread::Start()
 void CAEStreamThread::Stop()
 {
     StoreStreamActive(&m_bActive, false);
+#ifdef PLATFORM_3DS
+    __atomic_store_n(&s_streamPauseRequested, false, __ATOMIC_RELEASE);
+    if (s_streamEventsReady)
+        LightEvent_Signal(&s_streamResumeEvent);
+#endif
 #if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
     if (m_wakeSemaphore)
         ReleaseSemaphore(m_wakeSemaphore, 1, NULL);
@@ -151,6 +186,10 @@ void CAEStreamThread::WaitForExit()
         CloseHandle(m_thread);
         m_thread = NULL;
     }
+#ifdef PLATFORM_3DS
+    __atomic_store_n(&s_streamRunning, false, __ATOMIC_RELEASE);
+    s_streamWakeSemaphore = NULL;
+#endif
 #if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
     if (m_wakeSemaphore)
     {
@@ -171,6 +210,26 @@ DWORD WINAPI CAEStreamThread::MainLoop(void *pData)
 
     while (LoadStreamActive(&_this->m_bActive))
     {
+#ifdef PLATFORM_3DS
+        if (__atomic_load_n(&s_streamPauseRequested, __ATOMIC_ACQUIRE))
+        {
+            __atomic_store_n(&s_streamPaused, true, __ATOMIC_RELEASE);
+            LightEvent_Signal(&s_streamPausedEvent);
+            while (__atomic_load_n(&s_streamPauseRequested, __ATOMIC_ACQUIRE) &&
+                   LoadStreamActive(&_this->m_bActive))
+            {
+                LightEvent_Wait(&s_streamResumeEvent);
+            }
+            __atomic_store_n(&s_streamPaused, false, __ATOMIC_RELEASE);
+            __atomic_thread_fence(__ATOMIC_SEQ_CST);
+            if (!LoadStreamActive(&_this->m_bActive) || PortSuspendExiting())
+                break;
+            if (__atomic_load_n(&s_streamPauseRequested, __ATOMIC_ACQUIRE))
+                continue;
+        }
+        if (PortSuspendExiting())
+            break;
+#endif
 #if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
         if (_this->m_wakeSemaphore)
         {
@@ -224,8 +283,13 @@ DWORD WINAPI CAEStreamThread::MainLoop(void *pData)
 #if defined(PLATFORM_3DS) || defined(PLATFORM_LINUX)
         if (_this->m_wakeSemaphore)
         {
+#ifdef PLATFORM_3DS
+            if (LoadStreamActive(&_this->m_bActive) && !__atomic_load_n(&s_streamPauseRequested, __ATOMIC_ACQUIRE))
+                WaitForSingleObject(_this->m_wakeSemaphore, waitMs);
+#else
             if (LoadStreamActive(&_this->m_bActive))
                 WaitForSingleObject(_this->m_wakeSemaphore, waitMs);
+#endif
         }
         else
             Sleep(waitMs);
@@ -234,6 +298,11 @@ DWORD WINAPI CAEStreamThread::MainLoop(void *pData)
 #endif
     }
 
+#ifdef PLATFORM_3DS
+    __atomic_store_n(&s_streamRunning, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_streamPaused, true, __ATOMIC_RELEASE);
+    LightEvent_Signal(&s_streamPausedEvent);
+#endif
     return 0;
 }
 
@@ -659,3 +728,27 @@ void CAEStreamThread::StopTrack()
     m_bShouldStop = true;
 #endif
 }
+
+#ifdef PLATFORM_3DS
+void PortStreamThreadSuspend()
+{
+    if (!s_streamEventsReady || !__atomic_load_n(&s_streamRunning, __ATOMIC_ACQUIRE))
+        return;
+    __atomic_store_n(&s_streamPauseRequested, true, __ATOMIC_SEQ_CST);
+    while (!__atomic_load_n(&s_streamPaused, __ATOMIC_ACQUIRE) &&
+           __atomic_load_n(&s_streamRunning, __ATOMIC_ACQUIRE))
+    {
+        if (s_streamWakeSemaphore)
+            ReleaseSemaphore(s_streamWakeSemaphore, 1, NULL);
+        LightEvent_WaitTimeout(&s_streamPausedEvent, 100000000LL);
+    }
+}
+
+void PortStreamThreadResume()
+{
+    if (!s_streamEventsReady)
+        return;
+    __atomic_store_n(&s_streamPauseRequested, false, __ATOMIC_RELEASE);
+    LightEvent_Signal(&s_streamResumeEvent);
+}
+#endif

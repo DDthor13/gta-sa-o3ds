@@ -348,3 +348,10 @@ add_executable(plane_terrain_3ds_test plane_terrain_3ds.cpp)
 set_property(TARGET plane_terrain_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(plane_terrain_3ds_test PRIVATE ../include)
 add_test(NAME plane_terrain_3ds COMMAND plane_terrain_3ds_test)
+
+# Test HOME Menu suspend quiesce hooks, idempotency, resume ordering, and exit safety
+add_executable(suspend_3ds_test suspend_3ds.cpp ../source/suspend_3ds.cpp)
+set_property(TARGET suspend_3ds_test PROPERTY CXX_STANDARD 98)
+target_compile_definitions(suspend_3ds_test PRIVATE GTASA_3DS_SUSPEND_TEST=1)
+target_include_directories(suspend_3ds_test PRIVATE ../include ../source)
+add_test(NAME suspend_3ds COMMAND suspend_3ds_test)

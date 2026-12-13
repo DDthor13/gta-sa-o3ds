@@ -4,6 +4,7 @@
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
+#include "suspend_3ds.h"
 #include "threads_3ds.h"
 
 #include <errno.h>
@@ -633,4 +634,18 @@ void PortDiagPoll()
         HandOff();
     UnlockDiagnostics();
     errno = savedError;
+}
+
+void PortDiagSuspend()
+{
+    int savedError = errno;
+    LockDiagnostics();
+    if (rotating)
+        FinishRotation();
+    UnlockDiagnostics();
+    errno = savedError;
+}
+
+void PortDiagResume()
+{
 }

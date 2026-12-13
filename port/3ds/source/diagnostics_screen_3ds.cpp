@@ -6,6 +6,7 @@
 
 #include "platform/platform.h"
 #include "diagnostics_3ds.h"
+#include "suspend_3ds.h"
 
 #include <errno.h>
 #include <stdarg.h>
@@ -208,6 +209,8 @@ bool testNameDone;
 // Libctru flushes only on newline, so explicitly flush and swap the bottom buffer.
 void PresentBottom()
 {
+    if (PortSuspendActive())
+        return;
     u16 width = 0, height = 0;
     u8 *frame = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &width, &height);
     // Framebuffer pointer is null after screens are released.

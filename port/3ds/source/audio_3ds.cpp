@@ -4,6 +4,7 @@
 #include "audio_stats_3ds.h"
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
+#include "suspend_3ds.h"
 #include "threads_3ds.h"
 
 #include <math.h>
@@ -841,14 +842,21 @@ void RefreshBufferPans()
     }
 }
 
+class Device;
+Device *activeDevice;
+
 class Device : public IDirectSound8 {
     volatile LONG refs;
     ndspWaveBuf waves[OUTPUT_BUFFERS];
     short *output;
     Thread mixerThread;
     LightEvent wake;
+    LightEvent pausedEvent;
+    LightEvent resumeEvent;
     PortWorkerStackWatermark mixerWatermark;
     volatile bool quit;
+    volatile bool pauseRequested;
+    volatile bool paused;
     bool ndspStarted;
     bool silentOutput;
     bool mixerStackReserved;
@@ -869,9 +877,25 @@ class Device : public IDirectSound8 {
     void RunMixer()
     {
         while (!__atomic_load_n(&quit, __ATOMIC_ACQUIRE)) {
-            unsigned long long start = PortThreadsNow();
-            ServiceOutput();
-            PortThreadsBusy(PORT_THREAD_MIXER, start);
+            if (__atomic_load_n(&pauseRequested, __ATOMIC_ACQUIRE)) {
+                __atomic_store_n(&paused, true, __ATOMIC_RELEASE);
+                LightEvent_Signal(&pausedEvent);
+                while (__atomic_load_n(&pauseRequested, __ATOMIC_ACQUIRE) &&
+                       !__atomic_load_n(&quit, __ATOMIC_ACQUIRE)) {
+                    LightEvent_WaitTimeout(&resumeEvent, 1000000000LL);
+                }
+                __atomic_store_n(&paused, false, __ATOMIC_RELEASE);
+                __atomic_thread_fence(__ATOMIC_SEQ_CST);
+                if (__atomic_load_n(&quit, __ATOMIC_ACQUIRE))
+                    break;
+                if (__atomic_load_n(&pauseRequested, __ATOMIC_ACQUIRE))
+                    continue;
+            }
+            if (!PortSuspendExiting()) {
+                unsigned long long start = PortThreadsNow();
+                ServiceOutput();
+                PortThreadsBusy(PORT_THREAD_MIXER, start);
+            }
             LightEvent_WaitTimeout(&wake, silentOutput ? 15000000 : 20000000);
         }
         PortMemoryWorkerStackLeave(&mixerWatermark);
@@ -924,18 +948,25 @@ class Device : public IDirectSound8 {
     }
 
 public:
-    Device() : refs(1), output(NULL), mixerThread(NULL), quit(false), ndspStarted(false), silentOutput(false),
-               mixerStackReserved(false)
+    Device() : refs(1), output(NULL), mixerThread(NULL), quit(false), pauseRequested(false), paused(false),
+               ndspStarted(false), silentOutput(false), mixerStackReserved(false)
     {
         memset(waves, 0, sizeof(waves));
+        LightEvent_Init(&wake, RESET_ONESHOT);
+        LightEvent_Init(&pausedEvent, RESET_ONESHOT);
+        LightEvent_Init(&resumeEvent, RESET_ONESHOT);
     }
 
     ~Device()
     {
+        if (activeDevice == this)
+            activeDevice = NULL;
         if (mixerThread) {
             // Capture kernel handle while mixer runs because threadGetHandle fails after exit.
             Handle mixerHandle = threadGetHandle(mixerThread);
             __atomic_store_n(&quit, true, __ATOMIC_RELEASE);
+            __atomic_store_n(&pauseRequested, false, __ATOMIC_RELEASE);
+            LightEvent_Signal(&resumeEvent);
             LightEvent_Signal(&wake);
             PortThreadFreeEnded(mixerThread, mixerHandle);
         }
@@ -952,6 +983,26 @@ public:
             linearFree(output);
         PortAudioStatsReport();
         deviceOpen = false;
+    }
+
+    void SuspendMixer()
+    {
+        if (!mixerThread || __atomic_load_n(&quit, __ATOMIC_ACQUIRE))
+            return;
+        __atomic_store_n(&pauseRequested, true, __ATOMIC_SEQ_CST);
+        while (!__atomic_load_n(&paused, __ATOMIC_ACQUIRE) && !__atomic_load_n(&quit, __ATOMIC_ACQUIRE)) {
+            LightEvent_Signal(&wake);
+            LightEvent_WaitTimeout(&pausedEvent, 100000000LL);
+        }
+    }
+
+    void ResumeMixer()
+    {
+        if (!mixerThread)
+            return;
+        __atomic_store_n(&pauseRequested, false, __ATOMIC_RELEASE);
+        LightEvent_Signal(&resumeEvent);
+        LightEvent_Signal(&wake);
     }
 
     bool Open()
@@ -1001,6 +1052,10 @@ public:
         }
         PortAudioStatsOutputPrimed();
         LightEvent_Init(&wake, RESET_ONESHOT);
+        LightEvent_Init(&pausedEvent, RESET_ONESHOT);
+        LightEvent_Init(&resumeEvent, RESET_ONESHOT);
+        pauseRequested = false;
+        paused = false;
         mixerStackReserved = PortMemoryWorkerStackAlloc(GTASA_3DS_MIXER_STACK_SIZE) != 0;
         if (!mixerStackReserved)
             return false;
@@ -1014,6 +1069,7 @@ public:
             mixerStackReserved = false;
             return false;
         }
+        activeDevice = this;
         if (!silentOutput)
             ndspSetCallback(FrameCallback, this);
         PortDiagEvent(silentOutput ? "audio: silent mixer fallback" : "audio: native DSP mixer",
@@ -1083,6 +1139,18 @@ HRESULT CreateDevice(LPDIRECTSOUND8 *out)
 }
 
 }  // namespace
+
+void PortAudioSuspend()
+{
+    if (activeDevice)
+        activeDevice->SuspendMixer();
+}
+
+void PortAudioResume()
+{
+    if (activeDevice)
+        activeDevice->ResumeMixer();
+}
 
 extern "C" HRESULT WINAPI EAXDirectSoundCreate8(GUID *, LPDIRECTSOUND8 *out, IUnknown *)
 {

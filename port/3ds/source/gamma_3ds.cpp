@@ -19,9 +19,11 @@ const int ENTRIES = 256;
 u32 foundTable[ENTRIES];
 u32 ownTable[ENTRIES];
 bool started;
+bool hookRegistered;
 bool haveFound;
 bool wanted;
 bool loaded;
+bool reloadPending;
 float wantedExponent;
 aptHookCookie hookCookie;
 
@@ -70,7 +72,7 @@ int CountHeld(const u32 *table)
     return same;
 }
 
-void Load()
+void Load(bool verifyHeld)
 {
     if (!started || !haveFound || !wanted)
         return;
@@ -79,6 +81,10 @@ void Load()
         ownTable[i] = foundTable[PortGammaEntry(i, wantedExponent)];
     Result result = WriteTable(ownTable);
     loaded = R_SUCCEEDED(result);
+    if (loaded)
+        reloadPending = false;
+    if (!verifyHeld)
+        return;
     char detail[96];
     snprintf(detail, sizeof(detail), "exponent=%.3f result=%08lx held=%d/%d", wantedExponent, (unsigned long)result,
              loaded ? CountHeld(ownTable) : 0, ENTRIES);
@@ -99,12 +105,20 @@ void Hook(APT_HookType type, void *)
     switch (type) {
     case APTHOOK_ONSUSPEND:
     case APTHOOK_ONSLEEP:
-    case APTHOOK_ONEXIT:
-        Restore();
+        if (loaded) {
+            Restore();
+            reloadPending = true;
+        }
         break;
     case APTHOOK_ONRESTORE:
     case APTHOOK_ONWAKEUP:
-        Load();
+        // Avoid GSP IPC inside the hook until aptMainLoop completes restore.
+        if (started && haveFound && wanted && !loaded)
+            reloadPending = true;
+        break;
+    case APTHOOK_ONEXIT:
+        reloadPending = false;
+        Restore();
         break;
     default:
         break;
@@ -113,11 +127,21 @@ void Hook(APT_HookType type, void *)
 
 }  // namespace
 
+void PortGammaRegisterHook()
+{
+    if (hookRegistered)
+        return;
+    aptHook(&hookCookie, Hook, NULL);
+    hookRegistered = true;
+}
+
 void PortGammaStart()
 {
+    PortGammaRegisterHook();
     if (started)
         return;
     started = true;
+    reloadPending = false;
     Result result = ReadTable(foundTable);
     haveFound = R_SUCCEEDED(result);
     if (!haveFound) {
@@ -125,18 +149,29 @@ void PortGammaStart()
         snprintf(detail, sizeof(detail), "table read result=%08lx", (unsigned long)result);
         PortDiagReport("gamma", detail);
     }
-    aptHook(&hookCookie, Hook, NULL);
-    Load();
+    Load(true);
 }
 
 void PortGammaStop()
 {
-    if (!started)
+    if (started) {
+        Restore();
+        started = false;
+        haveFound = false;
+    }
+    reloadPending = false;
+    if (hookRegistered) {
+        aptUnhook(&hookCookie);
+        hookRegistered = false;
+    }
+}
+
+void PortGammaOnResumeFrame()
+{
+    if (!reloadPending)
         return;
-    Restore();
-    aptUnhook(&hookCookie);
-    started = false;
-    haveFound = false;
+    reloadPending = false;
+    Load(false);
 }
 
 void PortGammaSet(float gamma, bool apply)
@@ -147,5 +182,5 @@ void PortGammaSet(float gamma, bool apply)
         return;
     wanted = true;
     wantedExponent = exponent;
-    Load();
+    Load(true);
 }

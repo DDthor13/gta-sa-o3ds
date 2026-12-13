@@ -280,6 +280,7 @@ add_library(gtasa_platform OBJECT
   source/updater_net_3ds.c
   source/gpu_release_3ds.cpp
   source/gamma_3ds.cpp
+  source/suspend_3ds.cpp
   source/stream_failure_3ds.cpp
   source/counters_3ds.cpp
   source/coll_lines_3ds.cpp

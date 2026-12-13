@@ -30,6 +30,7 @@ extern "C" {
 #include "skin_3ds.h"
 #include "skin_jobs_3ds.h"
 #include "skin_queue_3ds.h"
+#include "suspend_3ds.h"
 #include "threads_3ds.h"
 #include "vfx_settings_3ds.h"
 
@@ -158,6 +159,10 @@ SkinJob jobs[PORT_SKIN_QUEUE_JOBS];
 Affine jobBones[JOB_BONES];
 int jobBonesUsed;
 int workerState;
+LightEvent workerPausedEvent;
+LightEvent workerResumeEvent;
+volatile bool workerPauseRequested;
+volatile bool workerPaused;
 PortWorkerStackWatermark workerWatermark;
 bool batchOpen;
 // When true, wait for each skinning job at draw time.
@@ -675,21 +680,30 @@ void Worker(void *)
             continue;
         }
         int index = PortSkinQueueTake(&queue);
-        if (index < 0) {
-            PortSkinQueueSleep(&queue);
+        if (index >= 0) {
+            const SkinJob &job = jobs[index];
+            u64 start = svcGetSystemTick();
+            SkinVertices(job.out, job.source, job.bones, job.blend);
+            u64 skinned = svcGetSystemTick();
+            GSPGPU_FlushDataCache(job.out, job.bytes);
+            u64 flushed = svcGetSystemTick();
+            __sync_fetch_and_add(&workerTicksPending, (unsigned)(flushed - start));
+            __sync_fetch_and_add(&workerFlushPending, (unsigned)(flushed - skinned));
+            __sync_fetch_and_add(&workerVerticesPending, (unsigned)job.source.count);
+            PortSkinQueueDone(&queue, index);
+            PortThreadsBusy(PORT_THREAD_SKIN, start);
             continue;
         }
-        const SkinJob &job = jobs[index];
-        u64 start = svcGetSystemTick();
-        SkinVertices(job.out, job.source, job.bones, job.blend);
-        u64 skinned = svcGetSystemTick();
-        GSPGPU_FlushDataCache(job.out, job.bytes);
-        u64 flushed = svcGetSystemTick();
-        __sync_fetch_and_add(&workerTicksPending, (unsigned)(flushed - start));
-        __sync_fetch_and_add(&workerFlushPending, (unsigned)(flushed - skinned));
-        __sync_fetch_and_add(&workerVerticesPending, (unsigned)job.source.count);
-        PortSkinQueueDone(&queue, index);
-        PortThreadsBusy(PORT_THREAD_SKIN, start);
+        if (__atomic_load_n(&workerPauseRequested, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&workerPaused, true, __ATOMIC_RELEASE);
+            LightEvent_Signal(&workerPausedEvent);
+            while (__atomic_load_n(&workerPauseRequested, __ATOMIC_ACQUIRE))
+                LightEvent_Wait(&workerResumeEvent);
+            __atomic_store_n(&workerPaused, false, __ATOMIC_RELEASE);
+            __atomic_thread_fence(__ATOMIC_SEQ_CST);
+            continue;
+        }
+        PortSkinQueueSleep(&queue);
     }
 }
 
@@ -707,6 +721,10 @@ bool StartWorker()
     if (!off) {
         PortSkinQueueInit(&queue);
         LightEvent_Init(&farJobDone, RESET_ONESHOT);
+        LightEvent_Init(&workerPausedEvent, RESET_ONESHOT);
+        LightEvent_Init(&workerResumeEvent, RESET_ONESHOT);
+        workerPauseRequested = false;
+        workerPaused = false;
         farJobState = FAR_JOB_FREE;
         PortMemoryWorkerStackPrepare(&workerWatermark, GTASA_3DS_SKIN_STACK_SIZE);
         if (!PortThreadCreateCore2Only(PORT_THREAD_SKIN, Worker, NULL, GTASA_3DS_SKIN_STACK_SIZE, WORKER_PRIORITY,
@@ -1278,3 +1296,22 @@ RwBool _rpSkinPipelinesDestroy(void)
 }
 
 }  // extern "C"
+
+void PortSkinSuspend()
+{
+    if (workerState != WORKER_RUNNING)
+        return;
+    __atomic_store_n(&workerPauseRequested, true, __ATOMIC_SEQ_CST);
+    while (!__atomic_load_n(&workerPaused, __ATOMIC_ACQUIRE)) {
+        LightEvent_Signal(&queue.work);
+        LightEvent_WaitTimeout(&workerPausedEvent, 100000000LL);
+    }
+}
+
+void PortSkinResume()
+{
+    if (workerState != WORKER_RUNNING)
+        return;
+    __atomic_store_n(&workerPauseRequested, false, __ATOMIC_RELEASE);
+    LightEvent_Signal(&workerResumeEvent);
+}

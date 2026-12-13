@@ -40,6 +40,7 @@
 #include "updater_3ds.h"
 #include "startup_3ds.h"
 #include "stream_counters_3ds.h"
+#include "suspend_3ds.h"
 #include "repeatable_3ds.h"
 #include "texcache_3ds.h"
 #include "texcache_generate_3ds.h"
@@ -2104,11 +2105,13 @@ bool isForegroundWindow()
 void MessageLoop()
 {
     if (!aptMainLoop()) {
+        PortSuspendOnExit();
         exitReason = "Home";
         PortDiagEvent("exit requested", exitReason);
         RsGlobal.quit = TRUE;
         return;
     }
+    PortSuspendOnResumeFrame();
     hidScanInput();
     ScanNativeInput();
     // Route touch taps on the lower screen to diagnostic page switching.
