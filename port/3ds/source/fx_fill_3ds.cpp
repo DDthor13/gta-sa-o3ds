@@ -244,8 +244,17 @@ void PortFxClassWindow(PortFxClassTotals *totals, bool snap)
 
 float PortFxQuadScreens(float halfWidth, float halfHeight, float depth, float viewWindowX, float viewWindowY)
 {
-    if (depth <= 0.05f || viewWindowX <= 0.0f || viewWindowY <= 0.0f)
+    // task-59: superseded, near-plane straddling quads bypassed fxCap
+    // if (depth <= 0.05f || viewWindowX <= 0.0f || viewWindowY <= 0.0f)
+    //     return 0.0f;
+    if (halfWidth <= 0.0f || halfHeight <= 0.0f || viewWindowX <= 0.0f || viewWindowY <= 0.0f)
         return 0.0f;
+    if (depth <= 0.05f) {
+        float radius = halfWidth > halfHeight ? halfWidth : halfHeight;
+        if (depth + radius <= 0.05f)
+            return 0.0f;
+        depth = 0.05f;
+    }
 
     float horizontal = halfWidth / (viewWindowX * depth);
     float vertical = halfHeight / (viewWindowY * depth);
@@ -254,6 +263,40 @@ float PortFxQuadScreens(float halfWidth, float halfHeight, float depth, float vi
     if (vertical > 1.0f)
         vertical = 1.0f;
     return horizontal * vertical;
+}
+
+// task-59: clipped screen fraction of a rotated 2D billboard
+float PortFxScreenQuadScreens(float screenX, float screenY, float halfWidth, float halfHeight, float screenWidth,
+                              float screenHeight)
+{
+    if (halfWidth <= 0.0f || halfHeight <= 0.0f || screenWidth <= 0.0f || screenHeight <= 0.0f)
+        return 0.0f;
+
+    const float boundX = halfWidth * 1.41421356f;
+    const float boundY = halfHeight * 1.41421356f;
+    float minX = screenX - boundX;
+    float maxX = screenX + boundX;
+    float minY = screenY - boundY;
+    float maxY = screenY + boundY;
+    if (maxX <= 0.0f || minX >= screenWidth || maxY <= 0.0f || minY >= screenHeight)
+        return 0.0f;
+
+    if (minX < 0.0f)
+        minX = 0.0f;
+    if (maxX > screenWidth)
+        maxX = screenWidth;
+    if (minY < 0.0f)
+        minY = 0.0f;
+    if (maxY > screenHeight)
+        maxY = screenHeight;
+
+    float clippedArea = (maxX - minX) * (maxY - minY);
+    float quadArea = 4.0f * halfWidth * halfHeight;
+    float area = clippedArea < quadArea ? clippedArea : quadArea;
+    float screens = area / (screenWidth * screenHeight);
+    if (!(screens > 0.0f))
+        return 0.0f;
+    return screens < 1.0f ? screens : 1.0f;
 }
 
 void PortFxFillSetCap(int percent)

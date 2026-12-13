@@ -23,10 +23,34 @@ static bool Near(float value, float expected)
 
 static void CheckQuads()
 {
+    // Normal in-front quads
     CHECK(Near(PortFxQuadScreens(1.0f, 1.0f, 10.0f, 0.5f, 0.3f), 0.0667f));
     CHECK(PortFxQuadScreens(1.0f, 1.0f, 1.0f, 0.5f, 0.3f) == 1.0f);
-    CHECK(PortFxQuadScreens(1.0f, 1.0f, 0.0f, 0.5f, 0.3f) == 0.0f);
+    // task-59: straddling near plane projects at near distance instead of 0
+    CHECK(PortFxQuadScreens(1.0f, 1.0f, 0.0f, 0.5f, 0.3f) == 1.0f);
+    CHECK(PortFxQuadScreens(6.0f, 6.0f, -2.0f, 0.5f, 0.3f) == 1.0f);
+    CHECK(Near(PortFxQuadScreens(0.02f, 0.02f, 0.04f, 0.5f, 0.3f), 0.8f));
+    // Fully behind camera near plane
+    CHECK(PortFxQuadScreens(1.0f, 1.0f, -1.0f, 0.5f, 0.3f) == 0.0f);
+    CHECK(PortFxQuadScreens(6.0f, 6.0f, -6.5f, 0.5f, 0.3f) == 0.0f);
+    // Invalid sizes or view window
+    CHECK(PortFxQuadScreens(0.0f, 1.0f, 10.0f, 0.5f, 0.3f) == 0.0f);
+    CHECK(PortFxQuadScreens(1.0f, -1.0f, 10.0f, 0.5f, 0.3f) == 0.0f);
     CHECK(PortFxQuadScreens(1.0f, 1.0f, 10.0f, 0.0f, 0.3f) == 0.0f);
+    CHECK(PortFxQuadScreens(1.0f, 1.0f, 10.0f, 0.5f, -0.3f) == 0.0f);
+}
+
+// task-59: clipped screen fraction for rotated fog billboards
+static void CheckScreenQuads()
+{
+    CHECK(Near(PortFxScreenQuadScreens(200.0f, 120.0f, 100.0f, 60.0f, 400.0f, 240.0f), 0.25f));
+    CHECK(PortFxScreenQuadScreens(200.0f, 120.0f, 300.0f, 200.0f, 400.0f, 240.0f) == 1.0f);
+    CHECK(PortFxScreenQuadScreens(-200.0f, 120.0f, 50.0f, 50.0f, 400.0f, 240.0f) == 0.0f);
+    CHECK(PortFxScreenQuadScreens(500.0f, 120.0f, 50.0f, 50.0f, 400.0f, 240.0f) == 0.0f);
+    float edge = PortFxScreenQuadScreens(0.0f, 120.0f, 50.0f, 50.0f, 400.0f, 240.0f);
+    CHECK(edge > 0.0f && edge < 0.11f);
+    CHECK(PortFxScreenQuadScreens(200.0f, 120.0f, 0.0f, 50.0f, 400.0f, 240.0f) == 0.0f);
+    CHECK(PortFxScreenQuadScreens(200.0f, 120.0f, 50.0f, 50.0f, 0.0f, 240.0f) == 0.0f);
 }
 
 // task-6.130: near and screen clipping
@@ -217,6 +241,7 @@ static void CheckBudget()
 int main()
 {
     CheckQuads();
+    CheckScreenQuads();
     CheckTriangles();
     CheckClasses();
     CheckWindowTotals();

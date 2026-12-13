@@ -80,6 +80,9 @@ private:
 
 // Particle screen-fill totals
 float PortFxQuadScreens(float halfWidth, float halfHeight, float depth, float viewWindowX, float viewWindowY);
+// task-59: clipped screen fraction of a rotated 2D billboard
+float PortFxScreenQuadScreens(float screenX, float screenY, float halfWidth, float halfHeight, float screenWidth,
+                              float screenHeight);
 void PortFxFillSetCap(int percent);
 void PortFxFillSetBudget(int tenths);
 void PortFxFillBeginFrame();

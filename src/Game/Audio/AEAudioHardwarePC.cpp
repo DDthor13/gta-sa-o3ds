@@ -39,6 +39,24 @@ static float RescaleLogInput[AE_NUM_PHYSICAL_CHANNELS], RescaleLogOutput[AE_NUM_
 static bool RescalePowKnown[AE_NUM_PHYSICAL_CHANNELS], RescaleLogKnown[AE_NUM_PHYSICAL_CHANNELS];
 #endif
 
+// task-59: cached track header for beat queries
+// - cleared on track change, loader change, or Terminate
+struct BeatHeaderCache
+{
+    CAETrackLoader *loader;
+    int trackId;
+    tTrackHeader *header;
+};
+static BeatHeaderCache sBeatHeaderCache = {NULL, -1, NULL};
+
+static void ClearBeatHeaderCache()
+{
+    delete sBeatHeaderCache.header;
+    sBeatHeaderCache.header = NULL;
+    sBeatHeaderCache.loader = NULL;
+    sBeatHeaderCache.trackId = -1;
+}
+
 // The numbers left bare in this file (#4452), with no name in Android's or the SDKs' headers: the wave formats'
 // (16-bit samples, 44100 and 48000 Hz, a 1024-byte probe buffer), the decibel conversions (10 to the dB / 20),
 // the volume compression's scale (16383.0f full scale, 6.4f and 0.8f its headroom, 1.2f dB a frame for the loudest
@@ -190,6 +208,8 @@ void CAEAudioHardware::Terminate()
         delete m_pBankLoader;
         m_pBankLoader = NULL;
     }
+    // task-59: release cached beat header on shutdown
+    ClearBeatHeaderCache();
     if (m_pTrackLoader)
     {
         delete m_pTrackLoader;
@@ -646,14 +666,50 @@ int CAEAudioHardware::GetPlayingTrackID()
 
 void CAEAudioHardware::GetBeatInfo(tBeatInfo *pComplexBeatInfo)
 {
-    if (GetActiveTrackID() == -1)
+    // task-59: superseded, re-read track header on every call
+    // if (GetActiveTrackID() == -1)
+    // {
+    //     gBeatInfo.bBeatInfoPresent = false;
+    //     memset(gBeatInfo.BeatWindow, 0, sizeof(gBeatInfo.BeatWindow));
+    //     return;
+    // }
+    //
+    // tTrackHeader *header = m_pTrackLoader->ReadTrackHeader(GetActiveTrackID());
+    int activeTrackId = GetActiveTrackID();
+    if (activeTrackId == -1)
     {
+        ClearBeatHeaderCache();
         gBeatInfo.bBeatInfoPresent = false;
         memset(gBeatInfo.BeatWindow, 0, sizeof(gBeatInfo.BeatWindow));
         return;
     }
 
-    tTrackHeader *header = m_pTrackLoader->ReadTrackHeader(GetActiveTrackID());
+    if (activeTrackId != sBeatHeaderCache.trackId || sBeatHeaderCache.loader != m_pTrackLoader ||
+        !sBeatHeaderCache.header)
+    {
+        ClearBeatHeaderCache();
+        if (!m_pTrackLoader)
+        {
+            gBeatInfo.bBeatInfoPresent = false;
+            memset(gBeatInfo.BeatWindow, 0, sizeof(gBeatInfo.BeatWindow));
+            if (pComplexBeatInfo)
+                *pComplexBeatInfo = gBeatInfo;
+            return;
+        }
+        sBeatHeaderCache.header = m_pTrackLoader->ReadTrackHeader(activeTrackId);
+        if (!sBeatHeaderCache.header)
+        {
+            gBeatInfo.bBeatInfoPresent = false;
+            memset(gBeatInfo.BeatWindow, 0, sizeof(gBeatInfo.BeatWindow));
+            if (pComplexBeatInfo)
+                *pComplexBeatInfo = gBeatInfo;
+            return;
+        }
+        sBeatHeaderCache.loader = m_pTrackLoader;
+        sBeatHeaderCache.trackId = activeTrackId;
+    }
+
+    tTrackHeader *header = sBeatHeaderCache.header;
 
     tBeatInfoBeat *pTrackBeatInfo = header->BeatInfoList;
 
@@ -741,7 +797,8 @@ void CAEAudioHardware::GetBeatInfo(tBeatInfo *pComplexBeatInfo)
     }
 
     *pComplexBeatInfo = gBeatInfo;
-    delete header;
+    // task-59: superseded, cached header freed on change or Terminate
+    // delete header;
 }
 
 void CAEAudioHardware::SetBassSetting(Int8 bassSetting, float fScalingFactor)
@@ -849,6 +906,8 @@ Bool8 CAEAudioHardware::Initialise()
 {
     int ScanResult;
 
+    // task-59: ensure fresh beat cache across re-initialisation
+    ClearBeatHeaderCache();
     m_pBankLoader = new CAEMP3BankLoader;
     m_pTrackLoader = new CAETrackLoader;
 

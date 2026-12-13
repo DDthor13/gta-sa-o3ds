@@ -14,6 +14,13 @@
 #include "weather.h"
 
 #include "../RwStuff/lights.h"
+#ifdef PLATFORM_3DS
+#include "../skeleton/skeleton.h"
+#include "fx_fill_3ds.h"
+// task-59: per-billboard and per-frame additive fog fill caps
+static const float PORT3DS_FOG_BILLBOARD_MAX_SCREENS = 0.35f;
+static const float PORT3DS_FOG_FRAME_MAX_SCREENS = 2.5f;
+#endif
 
 CRegisteredPointLight CPointLights::aLights[NUM_POINTLIGHTS];
 CVector CPointLights::aCachedMapReads[NUM_CACHED_MAP_READS];
@@ -276,6 +283,9 @@ void CPointLights::RenderFogEffect()
     RwRenderStateSet(rwRENDERSTATETEXTURERASTER, RwTextureGetRaster(gpCloudTex[0]));
 
     CSprite::InitSpriteBuffer();
+#ifdef PLATFORM_3DS
+    float fogFrameScreens = 0.0f;
+#endif
 
     for (int32 Light = 0; Light < NumLights; Light++)
     {
@@ -375,6 +385,27 @@ void CPointLights::RenderFogEffect()
                                                                              &ScreenCoors, &ScaleX, &ScaleY, true,
                                                                              true))
                                                 {
+#ifdef PLATFORM_3DS
+                                                    // task-59: cap directional fog billboard screen fill
+                                                    float fogSizeX = FogSizes[RandomKey] * ScaleX;
+                                                    float fogSizeY = FogSizes[RandomKey] * ScaleY;
+                                                    float fogScreens = PortFxScreenQuadScreens(
+                                                        ScreenCoors.x, ScreenCoors.y, fogSizeX, fogSizeY,
+                                                        (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight);
+                                                    if (fogScreens > 0.0f &&
+                                                        fogScreens <= PORT3DS_FOG_BILLBOARD_MAX_SCREENS &&
+                                                        fogFrameScreens + fogScreens <= PORT3DS_FOG_FRAME_MAX_SCREENS)
+                                                    {
+                                                        fogFrameScreens += fogScreens;
+                                                        const float RecipZ = 1.0f / ScreenCoors.z;
+                                                        CSprite::RenderBufferedOneXLUSprite_Rotate_Aspect(
+                                                            ScreenCoors.x, ScreenCoors.y, ScreenCoors.z, fogSizeX,
+                                                            fogSizeY, I * aLights[Light].Red, I * aLights[Light].Green,
+                                                            I * aLights[Light].Blue, I, RecipZ,
+                                                            (CTimer::GetTimeInMilliseconds() & 8191) * (6.28 / 8192.0),
+                                                            255);
+                                                    }
+#else
                                                     const float RecipZ = 1.0f / ScreenCoors.z;
                                                     CSprite::RenderBufferedOneXLUSprite_Rotate_Aspect(
                                                         ScreenCoors.x, ScreenCoors.y, ScreenCoors.z,
@@ -383,6 +414,7 @@ void CPointLights::RenderFogEffect()
                                                         I * aLights[Light].Blue, I, RecipZ,
                                                         (CTimer::GetTimeInMilliseconds() & 8191) * (6.28 / 8192.0),
                                                         255);
+#endif
                                                 }
                                             }
                                         }
@@ -437,6 +469,28 @@ void CPointLights::RenderFogEffect()
                                             if (CSprite::CalcScreenCoors(CVector(LoopX, LoopY, ZVal + 1.6f),
                                                                          &ScreenCoors, &ScaleX, &ScaleY, true, true))
                                             {
+#ifdef PLATFORM_3DS
+                                                // task-59: cap point-light fog billboard screen fill
+                                                float fogSizeX = FogSizes[RandomKey] * ScaleX;
+                                                float fogSizeY = FogSizes[RandomKey] * ScaleY * 0.7f;
+                                                float fogScreens = PortFxScreenQuadScreens(
+                                                    ScreenCoors.x, ScreenCoors.y, fogSizeX, fogSizeY,
+                                                    (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight);
+                                                if (fogScreens > 0.0f &&
+                                                    fogScreens <= PORT3DS_FOG_BILLBOARD_MAX_SCREENS &&
+                                                    fogFrameScreens + fogScreens <= PORT3DS_FOG_FRAME_MAX_SCREENS)
+                                                {
+                                                    fogFrameScreens += fogScreens;
+                                                    const float RecipZ = 1.0f / ScreenCoors.z;
+                                                    CSprite::RenderBufferedOneXLUSprite_Rotate_Aspect(
+                                                        ScreenCoors.x, ScreenCoors.y, ScreenCoors.z, fogSizeX, fogSizeY,
+                                                        I * aLights[Light].Red, I * aLights[Light].Green,
+                                                        I * aLights[Light].Blue, I, RecipZ,
+                                                        ((CTimer::GetTimeInMilliseconds() + RandomKey * 2300) & 32767) *
+                                                            (6.28 / 32768.0),
+                                                        255);
+                                                }
+#else
                                                 const float RecipZ = 1.0f / ScreenCoors.z;
                                                 CSprite::RenderBufferedOneXLUSprite_Rotate_Aspect(
                                                     ScreenCoors.x, ScreenCoors.y, ScreenCoors.z,
@@ -447,6 +501,7 @@ void CPointLights::RenderFogEffect()
                                                     ((CTimer::GetTimeInMilliseconds() + RandomKey * 2300) & 32767) *
                                                         (6.28 / 32768.0),
                                                     255);
+#endif
                                             }
                                         }
                                     }

@@ -146,6 +146,19 @@ target_include_directories(audio_stats_3ds_test PRIVATE stubs ../include ../sour
 target_link_libraries(audio_stats_3ds_test PRIVATE Threads::Threads)
 add_test(NAME audio_stats_3ds COMMAND audio_stats_3ds_test)
 
+# task-59: beat track header cache hits, invalidation and Terminate cleanup
+add_executable(beat_cache_3ds_test
+  beat_cache_3ds.cpp
+  ../../../src/Game/Audio/AEAudioHardwarePC.cpp)
+target_compile_features(beat_cache_3ds_test PRIVATE cxx_std_14)
+target_compile_definitions(beat_cache_3ds_test PRIVATE PLATFORM_LINUX NOASM GTASA_PORT_NO_EAX)
+target_compile_options(beat_cache_3ds_test PRIVATE -Wno-ignored-attributes -funsigned-char
+  "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/../../linux/include/gtasa_linux_compat.h"
+  "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/../../../src/Game/precompiled.h")
+target_include_directories(beat_cache_3ds_test PRIVATE ../../linux/include ../../../src/Game ../../../src
+                           ../../../src/RenderWare/include)
+add_test(NAME beat_cache_3ds COMMAND beat_cache_3ds_test)
+
 # task-42: relative directory cache across chdir
 add_executable(paths_3ds_test paths_3ds.cpp ../source/paths_3ds.cpp)
 target_compile_features(paths_3ds_test PRIVATE cxx_std_98)
