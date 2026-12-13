@@ -32,6 +32,7 @@
 #include "../Core/Pad.h"
 #include "../skeleton/skeleton.h"
 #ifdef PLATFORM_3DS
+#include "corona_batch_3ds.h"
 #include "lines_rate_3ds.h"
 #endif
 
@@ -311,7 +312,9 @@ void CCoronas::Render()
     RwRaster *frameBuffer;
     Int32 ScreenWidth, ScreenHeight;
     Int32 HalfScreenWidth, HalfScreenHeight;
+#ifndef PLATFORM_3DS
     bool bCurrentZTest;
+#endif
 
     frameBuffer = RwCameraGetRaster(Scene.camera);
     ScreenWidth = RwRasterGetWidth(frameBuffer);
@@ -324,7 +327,13 @@ void CCoronas::Render()
     RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDONE);
     RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDONE);
     RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
+#ifdef PLATFORM_3DS
+    CSprite::InitSpriteBuffer();
+    PortCoronaBatchState batchState;
+    PortCoronaBatchInit(batchState);
+#else
     bCurrentZTest = true;
+#endif
 
     for (Index = 0; Index < MAX_NUM_CORONAS; Index++)
     {
@@ -377,6 +386,7 @@ void CCoronas::Render()
 
                         Intensity16 = Intensity * aCoronas[Index].FadedIntensity;
 
+#ifndef PLATFORM_3DS
                         switch (aCoronas[Index].LOSCheck)
                         {
                         case LOSCHECK_OFF:
@@ -394,6 +404,7 @@ void CCoronas::Render()
                             }
                             break;
                         }
+#endif
 
                         if (aCoronas[Index].pTex)
                         {
@@ -402,8 +413,10 @@ void CCoronas::Render()
                             if (aCoronas[Index].Identifier == SPECIALCORONA_SUNCORE)
                                 ShinyDudeScreen.z = RwCameraGetFarClipPlane(Scene.camera) * 0.95f;
 
+#ifndef PLATFORM_3DS
                             RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
                             RwRenderStateSet(rwRENDERSTATETEXTURERASTER, RwTextureGetRaster(aCoronas[Index].pTex));
+#endif
 
                             CVector Coordinates = coronaCoords;
                             CVector PullBack = Coordinates - TheCamera.GetPosition();
@@ -418,11 +431,35 @@ void CCoronas::Render()
                                 // SizeY isn't in the DWARF. Passed straight, as Android has it, cl
                                 // multiplies ScaleY by FogEffect first
                                 float SizeY = aCoronas[Index].Size * ScaleY * FogEffect;
+#ifdef PLATFORM_3DS
+                                unsigned char r = (unsigned char)(aCoronas[Index].Red / FogEffect);
+                                unsigned char g = (unsigned char)(aCoronas[Index].Green / FogEffect);
+                                unsigned char b = (unsigned char)(aCoronas[Index].Blue / FogEffect);
+                                short intensity16 = Intensity16;
+                                if (PortCoronaApplyNearFade(ShinyDudeScreen.z, r, g, b, intensity16))
+                                {
+                                    RwRaster *coronaRaster = RwTextureGetRaster(aCoronas[Index].pTex);
+                                    PortCoronaBatchActions actions =
+                                        PortCoronaBatchTransition(batchState, coronaRaster, true);
+                                    if (actions.flush)
+                                        CSprite::FlushSpriteBuffer();
+                                    if (actions.setZTest)
+                                        RwRenderStateSet(rwRENDERSTATEZTESTENABLE,
+                                                         actions.zTestValue ? (void *)TRUE : (void *)FALSE);
+                                    if (actions.setRaster)
+                                        RwRenderStateSet(rwRENDERSTATETEXTURERASTER, coronaRaster);
+                                    CSprite::RenderBufferedOneXLUSprite_Rotate_Dimension(
+                                        ShinyDudeScreen.x, ShinyDudeScreen.y, ShinyDudeScreen.z,
+                                        aCoronas[Index].Size * ScaleX, SizeY, r, g, b, intensity16, RecipZ * 20.0f,
+                                        0.0f, 255);
+                                }
+#else
                                 CSprite::RenderOneXLUSprite_Rotate_Aspect(
                                     ShinyDudeScreen.x, ShinyDudeScreen.y, ShinyDudeScreen.z,
                                     aCoronas[Index].Size * ScaleX, SizeY,
                                     aCoronas[Index].Red / FogEffect, aCoronas[Index].Green / FogEffect,
                                     aCoronas[Index].Blue / FogEffect, Intensity16, RecipZ * 20.0f, 0.0f, 255);
+#endif
                             }
                         }
 
@@ -438,8 +475,61 @@ void CCoronas::Render()
                             case FLARETYPE_HEADLIGHTS:
                                 pFlareDef = HeadLightsFlareDef;
                                 break;
+#ifdef PLATFORM_3DS
+                            default:
+                                pFlareDef = NULL;
+                                break;
+#endif
                             }
 
+#ifdef PLATFORM_3DS
+                            float Mult = aCoronas[Index].FadedIntensity * CGeneral::GetRandomNumberInRange(0.7f, 1.0f) /
+                                         65536.0f;
+                            CColPoint colPoint;
+                            CEntity *pHitEntity;
+                            // All entries in a flare sequence share the same corona-to-camera ray.
+                            bool bFlareClear = !CWorld::ProcessLineOfSight(
+                                coronaCoords, TheCamera.GetPosition(), colPoint, pHitEntity, false, true, true, false,
+                                false, false, false, true);
+                            bool bDrawSpectrum =
+                                (aCoronas[Index].FlareType == FLARETYPE_HEADLIGHTS &&
+                                 CWeather::HeadLightsSpectrum != 0.0f && CGame::currArea == AREA_MAIN_MAP);
+
+                            // Defer batch transition until at least one 2D sprite is guaranteed to buffer.
+                            if (pFlareDef && (bFlareClear || bDrawSpectrum) && pFlareDef->Sprite)
+                            {
+                                RwRaster *flareRaster = RwTextureGetRaster(gpCoronaTexture[CORONATYPE_SHINYSTAR]);
+                                PortCoronaBatchActions actions =
+                                    PortCoronaBatchTransition(batchState, flareRaster, false);
+                                if (actions.flush)
+                                    CSprite::FlushSpriteBuffer();
+                                if (actions.setZTest)
+                                    RwRenderStateSet(rwRENDERSTATEZTESTENABLE,
+                                                     actions.zTestValue ? (void *)TRUE : (void *)FALSE);
+                                if (actions.setRaster)
+                                    RwRenderStateSet(rwRENDERSTATETEXTURERASTER, flareRaster);
+                            }
+
+                            if (bFlareClear && pFlareDef)
+                            {
+                                while (pFlareDef->Sprite)
+                                {
+                                    RwRGBA TempCol;
+                                    TempCol.red = aCoronas[Index].Red * pFlareDef->RedMult * Mult;
+                                    TempCol.green = aCoronas[Index].Green * pFlareDef->GreenMult * Mult;
+                                    TempCol.blue = aCoronas[Index].Blue * pFlareDef->BlueMult * Mult;
+                                    TempCol.alpha = 255;
+
+                                    CSprite::RenderBufferedOneXLUSprite2D(
+                                        pFlareDef->Position * (ShinyDudeScreen.x - HalfScreenWidth) + HalfScreenWidth,
+                                        pFlareDef->Position * (ShinyDudeScreen.y - HalfScreenHeight) + HalfScreenHeight,
+                                        SCALE_HUD_X(pFlareDef->Size * 4.0f), SCALE_HUD_Y(pFlareDef->Size * 4.0f),
+                                        TempCol, 255, 255);
+
+                                    pFlareDef++;
+                                }
+                            }
+#else
                             RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
                             float Mult = aCoronas[Index].FadedIntensity * CGeneral::GetRandomNumberInRange(0.7f, 1.0f) /
                                          65536.0f;
@@ -475,6 +565,7 @@ void CCoronas::Render()
                             }
 
                             RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
+#endif
 
                             if (aCoronas[Index].FlareType == FLARETYPE_HEADLIGHTS &&
                                 CWeather::HeadLightsSpectrum != 0.0f && CGame::currArea == AREA_MAIN_MAP)

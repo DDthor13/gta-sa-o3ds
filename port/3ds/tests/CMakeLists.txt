@@ -336,3 +336,9 @@ target_compile_features(playercache_3ds_test PRIVATE cxx_std_98)
 target_include_directories(playercache_3ds_test PRIVATE ../include)
 target_link_libraries(playercache_3ds_test PRIVATE gtasa_texcache)
 add_test(NAME playercache_3ds COMMAND playercache_3ds_test ${CMAKE_CURRENT_BINARY_DIR}/playercache-work)
+
+# Test corona batch state transitions and near-camera depth fade
+add_executable(corona_batch_3ds_test corona_batch_3ds.cpp)
+set_property(TARGET corona_batch_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(corona_batch_3ds_test PRIVATE ../include)
+add_test(NAME corona_batch_3ds COMMAND corona_batch_3ds_test)
