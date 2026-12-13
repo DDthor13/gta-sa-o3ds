@@ -7,6 +7,7 @@
 #include "ctru_abi_3ds.h"
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
+#include "early_screen_3ds.h"
 #include "heap_split_3ds.h"
 
 // task-5.11: port sources use 32-bit enums
@@ -40,50 +41,12 @@ unsigned long Kib(u32 bytes)
     return (unsigned long)(bytes / 1024);
 }
 
-const int BOTTOM_WIDTH = 320;
-const int BOTTOM_HEIGHT = 240;
-const int HALT_BYTES_PER_PIXEL = 3;
-
-void DrawText(u8 *frame, int row, const char *text)
-{
-    // Frame is column-major, origin bottom-left, BGR8.
-    for (int column = 0; text[column]; ++column) {
-        const u8 *glyph = default_font_bin + 8 * (u8)text[column];
-        for (int y = 0; y < 8; ++y) {
-            for (int x = 0; x < 8; ++x) {
-                if (!(glyph[y] & (0x80 >> x)))
-                    continue;
-                int px = column * 8 + x;
-                int py = row * 8 + y;
-                u8 *pixel = frame + (px * BOTTOM_HEIGHT + (BOTTOM_HEIGHT - 1 - py)) * HALT_BYTES_PER_PIXEL;
-                pixel[0] = pixel[1] = pixel[2] = 0xFF;
-            }
-        }
-    }
-}
-
-void WaitForButton()
-{
-    // Release the launch button, then wait for a press.
-    do {
-        hidScanInput();
-        gspWaitForVBlank();
-    } while (aptMainLoop() && hidKeysHeld());
-#ifdef GTASA_3DS_TEST_GRANT_BYTES
-    // Test builds act as if a button was pressed.
-    u64 start = osGetTime();
-#endif
-    while (aptMainLoop()) {
-        hidScanInput();
-        if (hidKeysDown())
-            break;
-#ifdef GTASA_3DS_TEST_GRANT_BYTES
-        if (osGetTime() - start > 8000)
-            break;
-#endif
-        gspWaitForVBlank();
-    }
-}
+// task-56: superseded, moved to early_screen_3ds.cpp on GFX_TOP
+// const int BOTTOM_WIDTH = 320;
+// const int BOTTOM_HEIGHT = 240;
+// const int HALT_BYTES_PER_PIXEL = 3;
+// void DrawText(u8 *frame, int row, const char *text) { ... }
+// void WaitForButton() { ... }
 
 }  // namespace
 
@@ -195,46 +158,34 @@ bool PortHeapGrantReport()
 
 void PortHeapGrantHalt()
 {
-    // Own drawing keeps the console out of every build.
+    // task-56: SA-styled error card on top screen
     char granted[48], required[48];
-    snprintf(granted, sizeof(granted), "granted:  %lu KiB", Kib(grant.granted));
-    snprintf(required, sizeof(required), "required: %lu KiB", Kib(grant.split.required));
+    snprintf(granted, sizeof(granted), "Granted:  %lu KiB", Kib(grant.granted));
+    snprintf(required, sizeof(required), "Required: %lu KiB", Kib(grant.split.required));
     const char *lines[] = {"Not enough memory to start.",
                            "",
                            granted,
                            required,
                            "",
                            "Launch the installed title.",
-                           "The .3dsx start has too little",
-                           "memory.",
-                           "",
-                           "Press any button to exit."};
-
-    // The diagnostics console may have set another format.
-    // task-5.15: superseded, BGR8 shown under the console's picture
-    // gfxInitDefault();
-    // task-5.15: the new format shows with the drawn picture
-    // - drawn into the back buffers, then presented
-    if (!gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL))
-        gfxInitDefault();
-    gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
-    gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
-    gfxSetDoubleBuffering(GFX_BOTTOM, true);
-    u16 width = 0, height = 0;
-    u8 *top = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &width, &height);
-    memset(top, 0, (u32)width * height * HALT_BYTES_PER_PIXEL);
-    GSPGPU_FlushDataCache(top, (u32)width * height * HALT_BYTES_PER_PIXEL);
-    gfxScreenSwapBuffers(GFX_TOP, false);
-
-    u8 *bottom = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &width, &height);
-    memset(bottom, 0, (u32)BOTTOM_WIDTH * BOTTOM_HEIGHT * HALT_BYTES_PER_PIXEL);
-    for (unsigned int row = 0; row < sizeof(lines) / sizeof(lines[0]); ++row)
-        DrawText(bottom, (int)row, lines[row]);
-    GSPGPU_FlushDataCache(bottom, (u32)BOTTOM_WIDTH * BOTTOM_HEIGHT * HALT_BYTES_PER_PIXEL);
-    gfxScreenSwapBuffers(GFX_BOTTOM, false);
-
+                           "The .3dsx start has too little memory."};
+#ifdef GTASA_3DS_TEST_GRANT_BYTES
+    const uint64_t timeoutMs = 8000;
+#else
+    const uint64_t timeoutMs = 0;
+#endif
     PortDiagEvent("memory grant halt", "waiting for a button");
-    WaitForButton();
+    PortEarlyErrorScreen("Not Enough Memory", lines, (int)(sizeof(lines) / sizeof(lines[0])),
+                         "Press any button to exit.", timeoutMs);
     PortDiagEvent("memory grant halt", "button pressed");
     gfxExit();
+    // task-56: superseded, plain bottom-screen BGR8 text
+    // if (!gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL))
+    //     gfxInitDefault();
+    // gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
+    // gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
+    // gfxSetDoubleBuffering(GFX_BOTTOM, true);
+    // ...
+    // WaitForButton();
+    // gfxExit();
 }

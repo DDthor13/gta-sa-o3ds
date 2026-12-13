@@ -50,6 +50,7 @@ const uint32_t MAX_SECTIONS = 4096;
 typedef char CachePathFits[sizeof(CACHE_PATH_LONGEST) <= sizeof(((CStreamingFile *)0)->m_name) ? 1 : -1]
     __attribute__((unused));
 
+bool tablesSuspended;
 bool tablesTried;
 bool imageTried;
 int32_t cacheImage = -1;
@@ -250,6 +251,9 @@ bool LooseFallback(const char *relative, const char *reason)
 // - a missing cache is reported once
 bool LoadTables()
 {
+    // task-56: stay unloaded without latching while conversion runs
+    if (tablesSuspended)
+        return false;
     if (tablesTried)
         return sections != NULL;
     tablesTried = true;
@@ -344,6 +348,11 @@ int FailTexture(const char *name, const char *reason)
 }
 
 }  // namespace
+
+void PortTexCacheSetSuspended(bool suspended)
+{
+    tablesSuspended = suspended;
+}
 
 void PortTexCacheOpen()
 {

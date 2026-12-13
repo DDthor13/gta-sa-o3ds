@@ -13,6 +13,8 @@
 #include "../Buildings/Building.h"
 #include "../Core/Dummy.h"
 #include "colcache_3ds.h"
+// task-56: collision cache saving progress hook
+#include "progress_screen_3ds.h"
 #endif
 
 // Android's definitions in Android's order. The original's .bss (bc4090-bc40bc) is the plain ones reversed,
@@ -182,6 +184,7 @@ void CColAccel::writeCache()
         return;
     }
 
+    PortLoadProgressFlush("Saving collision cache...", true);
     uint32 started = PortColCacheMilliseconds();
     ms_totals.numColItems = m_iNumColItems;
     ms_totals.numSections = m_iNumSections;
@@ -222,6 +225,12 @@ void CColAccel::rebuildFrom(const char *pWhere)
 bool CColAccel::isColCacheLoading()
 {
     return ms_colCached;
+}
+
+// task-56: true while building collision.cache
+bool CColAccel::isCacheSaving()
+{
+    return m_iCacheState == STATE_SAVING;
 }
 
 void CColAccel::checkCollision()

@@ -20,8 +20,10 @@
 #include <unistd.h>
 
 #include "diagnostics_3ds.h"
-#include "diagnostics_screen_3ds.h"
+// task-56: superseded, top-screen progress UI has zero diagnostics_screen dependency
+// #include "diagnostics_screen_3ds.h"
 #include "memory_3ds.h"
+#include "progress_screen_3ds.h"
 #include "texcache_generate_3ds.h"
 #include "threads_3ds.h"
 
@@ -29,12 +31,6 @@ bool PortTestTexCacheRequested();
 bool PortTestTexCacheCore1Requested();
 bool PortTestCore0Requested();
 bool PortTestTexCacheOffRequested();
-
-
-extern "C" {
-// 8x8 font, one byte per row
-extern const u8 default_font_bin[];
-}
 
 namespace {
 
@@ -61,7 +57,9 @@ const size_t STACK_BYTES = 32 * 1024;
 const s32 IO_PRIORITY = 0x2f;
 // Application share of core 1 for its worker
 const u32 CORE1_LIMIT = 80;
-const u64 DRAW_MS = 500;
+// task-56: superseded 500 ms BGR8 redraw
+// const u64 DRAW_MS = 500;
+const u64 DRAW_MS = 300;
 // A message about a file left as is
 const u64 FOREIGN_MESSAGE_MS = 10000;
 const u64 LOG_MS = 60000;
@@ -72,13 +70,6 @@ const s64 STOP_WAIT_NS = 5000 * 1000 * 1000LL;
 const uint64_t OUTPUT_PER_SOURCE_NUM = 5;
 const uint64_t OUTPUT_PER_SOURCE_DEN = 4;
 const uint64_t SPACE_MARGIN = 16 * 1024 * 1024;
-const int TOP_WIDTH = 400;
-const int BOTTOM_WIDTH = 320;
-const int FRAME_HEIGHT = 240;
-const int BYTES_PER_PIXEL = 3;
-const int ROW_PIXELS = 16;
-// task-6.102: the top screen's bar
-const int BAR_ROW = 5;
 
 enum WorkState {
     WORK_FREE,
@@ -288,81 +279,14 @@ void WorkerMain(void *argument)
     self.finished = true;
 }
 
-// task-5.15: BGR8 from the next present on
-// - libctru opened once: a second init shows BGR8
-//   under the lower screen's RGB565 picture
-// - frames go to the back buffers, then present
-void ScreensToBgr8()
-{
-    if (!gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL))
-        gfxInitDefault();
-    gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
-    gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
-    gfxSetDoubleBuffering(GFX_BOTTOM, true);
-}
-
-// The back buffer, cleared; NULL if not BGR8
-u8 *BeginFrame(gfxScreen_t screen, int width)
-{
-    u16 frameWidth = 0, frameHeight = 0;
-    u8 *frame = gfxGetFramebuffer(screen, GFX_LEFT, &frameWidth, &frameHeight);
-    if (!frame || frameWidth != FRAME_HEIGHT || frameHeight != width || gfxGetScreenFormat(screen) != GSP_BGR8_OES)
-        return NULL;
-    memset(frame, 0, (size_t)width * FRAME_HEIGHT * BYTES_PER_PIXEL);
-    return frame;
-}
-
-void EndFrame(gfxScreen_t screen, int width, u8 *frame)
-{
-    GSPGPU_FlushDataCache(frame, (size_t)width * FRAME_HEIGHT * BYTES_PER_PIXEL);
-    gfxScreenSwapBuffers(screen, false);
-}
-
-// Column-major, origin bottom-left, BGR8
-void Plot(u8 *frame, int px, int py, u8 value)
-{
-    u8 *pixel = frame + (px * FRAME_HEIGHT + (FRAME_HEIGHT - 1 - py)) * BYTES_PER_PIXEL;
-    pixel[0] = pixel[1] = pixel[2] = value;
-}
-
-// Text in an 8x16 cell grid, white on black
-void DrawText(u8 *frame, int width, int row, const char *text)
-{
-    int columns = width / 8;
-    for (int column = 0; text[column] && column < columns; column++) {
-        const u8 *glyph = default_font_bin + 8 * (u8)text[column];
-        for (int y = 0; y < ROW_PIXELS; y++) {
-            u8 bits = glyph[y / 2];
-            for (int x = 0; x < 8; x++)
-                if (bits & (0x80 >> x))
-                    Plot(frame, column * 8 + x, row * ROW_PIXELS + y, 0xff);
-        }
-    }
-}
-
-// Outline, filled to the fraction
-void DrawBar(u8 *frame, int row, int left, int right, double fraction)
-{
-    int top = row * ROW_PIXELS + 2, bottom = row * ROW_PIXELS + 13;
-    int filled = left + 2 + (int)((right - left - 4) * (fraction < 0 ? 0 : fraction > 1 ? 1 : fraction));
-    for (int x = left; x <= right; x++)
-        for (int y = top; y <= bottom; y++) {
-            bool edge = x == left || x == right || y == top || y == bottom;
-            bool inside = x >= left + 2 && x < filled && y >= top + 2 && y <= bottom - 2;
-            if (edge || inside)
-                Plot(frame, x, y, 0xff);
-        }
-}
-
-void Present(gfxScreen_t screen, int width, const char *const *lines, int count)
-{
-    u8 *frame = BeginFrame(screen, width);
-    if (!frame)
-        return;
-    for (int row = 0; row < count; row++)
-        DrawText(frame, width, row, lines[row]);
-    EndFrame(screen, width, frame);
-}
+// task-56: superseded raw BGR8 framebuffer drawing and GFX_BOTTOM status
+// void ScreensToBgr8() { ... }
+// u8 *BeginFrame(gfxScreen_t screen, int width) { ... }
+// void EndFrame(gfxScreen_t screen, int width, u8 *frame) { ... }
+// void Plot(u8 *frame, int px, int py, u8 value) { ... }
+// void DrawText(u8 *frame, int width, int row, const char *text) { ... }
+// void DrawBar(u8 *frame, int row, int left, int right, double fraction) { ... }
+// void Present(gfxScreen_t screen, int width, const char *const *lines, int count) { ... }
 
 void FormatDuration(char *text, size_t size, u64 seconds)
 {
@@ -441,86 +365,43 @@ Stages ComputeStages(const Progress &now, double seconds)
     return stages;
 }
 
-void Draw(const Progress &now, const Totals &totals, const Rates &rates, const char *cores, size_t peakHeap,
-          bool counting)
+void Draw(const Progress &now, const Totals &totals, const Rates &rates, bool counting)
 {
-    char textures[64], dictionaries[64], elapsed[64], left[64], percent[16], duration[24];
-    snprintf(textures, sizeof(textures), "  Textures       %u / %u", now.textures, totals.textures);
-    snprintf(dictionaries, sizeof(dictionaries), "  Dictionaries   %u / %u", now.dictionaries, totals.dictionaries);
+    char textures[48], dictionaries[48], elapsed[48], left[48], duration[24];
+    if (counting)
+        snprintf(textures, sizeof(textures), "%u found...", totals.textures);
+    else
+        snprintf(textures, sizeof(textures), "%u / %u", now.textures, totals.textures);
+    snprintf(dictionaries, sizeof(dictionaries), "%u / %u", now.dictionaries, totals.dictionaries);
     FormatDuration(duration, sizeof(duration), (u64)rates.seconds);
-    snprintf(elapsed, sizeof(elapsed), "  Elapsed        %s", duration);
+    snprintf(elapsed, sizeof(elapsed), "%s", duration);
     if (counting) {
-        snprintf(left, sizeof(left), "  Remaining      counting textures");
+        snprintf(left, sizeof(left), "Counting textures");
     } else if (rates.remainingSeconds < 0) {
-        snprintf(left, sizeof(left), "  Remaining      estimating");
+        snprintf(left, sizeof(left), "Estimating...");
     } else {
         FormatDuration(duration, sizeof(duration), (u64)rates.remainingSeconds);
-        snprintf(left, sizeof(left), "  Remaining      about %s", duration);
-    }
-    snprintf(percent, sizeof(percent), "%3u%%", (unsigned)(rates.fraction * 100 + 0.5) > 100
-                                                     ? 100
-                                                     : (unsigned)(rates.fraction * 100 + 0.5));
-    // task-6.102: superseded wording
-    // "  First start: the PC textures are converted once.",
-    // "  Closing the game or switching it off is safe:",
-    // "  the next start continues where this one stopped.",
-    // 15 rows of 50 columns
-    const char *top[] = {
-        "",
-        "  Preparing textures for the 3DS",
-        "  First start: the PC textures are converted",
-        "  for 3DS. This activity is done only once.",
-        "",
-        "",
-        "",
-        textures,
-        dictionaries,
-        elapsed,
-        left,
-        "",
-        "  Keep the console on the charger.",
-        "  If the game is closed or console is turned off,",
-        "  the activity will be resumed on the next launch.",
-    };
-    u8 *frame = BeginFrame(GFX_TOP, TOP_WIDTH);
-    if (frame) {
-        for (int row = 0; row < (int)(sizeof(top) / sizeof(top[0])); row++)
-            DrawText(frame, TOP_WIDTH, row, top[row]);
-        // task-6.102: the bar, one row lower
-        DrawBar(frame, BAR_ROW, 16, 340, rates.fraction);
-        // Percentage right of the bar
-        char line[64];
-        snprintf(line, sizeof(line), "%44s%s", "", percent);
-        DrawText(frame, TOP_WIDTH, BAR_ROW, line);
-        EndFrame(GFX_TOP, TOP_WIDTH, frame);
+        snprintf(left, sizeof(left), "About %s", duration);
     }
 
-    Stages stages = ComputeStages(now, rates.seconds);
-    // task-6.102: Rate and Stages only
-    const int BOTTOM_ROWS = 8;
-    char b[BOTTOM_ROWS][48];
-    snprintf(b[0], sizeof(b[0]), "Rate");
-    snprintf(b[1], sizeof(b[1]), " %.1f tex/s  %.2f Mpx/s", rates.texturesPerSecond, rates.megapixelsPerSecond);
-    snprintf(b[2], sizeof(b[2]), " card in %.2f MB/s, out %.2f MB/s", rates.readPerSecond / 1e6,
-             rates.writtenPerSecond / 1e6);
-    snprintf(b[3], sizeof(b[3]), " %.1f Mpx, %.1f MB in, %.1f MB out", now.pixels / 1e6, now.sourceBytes / 1e6,
-             now.cacheBytes / 1e6);
-    snprintf(b[4], sizeof(b[4]), "Stages");
-    snprintf(b[5], sizeof(b[5]), " read %.1f s, write %.1f s", stages.readMs / 1000.0, stages.writeMs / 1000.0);
-    snprintf(b[6], sizeof(b[6]), " I/O busy %u%%, encoder busy %u%%", stages.ioBusy, stages.encoderBusy);
-    snprintf(b[7], sizeof(b[7]), " workers waiting %u%%, limit %s", stages.workersWaiting, stages.limit);
-    // task-6.102: superseded, the Setup block
-    // - the log's rate line keeps these values
-    // snprintf(b[8], sizeof(b[8]), "Setup");
-    // snprintf(b[9], sizeof(b[9]), " ETC1 %s, workers on cores %s", TexCache::EncoderName(ENCODER), cores);
-    // snprintf(b[10], sizeof(b[10]), " heap %u KiB above the start", (unsigned)(peakHeap / 1024));
-    // snprintf(b[11], sizeof(b[11]), " %s", left + 2);
-    (void)cores;
-    (void)peakHeap;
-    const char *bottom[BOTTOM_ROWS];
-    for (int i = 0; i < BOTTOM_ROWS; i++)
-        bottom[i] = b[i];
-    Present(GFX_BOTTOM, BOTTOM_WIDTH, bottom, BOTTOM_ROWS);
+    const PortProgressRow rows[] = {
+        {"TEXTURES:", textures},
+        {"DICTIONARIES:", dictionaries},
+        {"ELAPSED:", elapsed},
+        {"REMAINING:", left},
+    };
+
+    // task-6.102 wording preserved on the native SA card
+    PortProgressState state;
+    memset(&state, 0, sizeof(state));
+    state.title = "Preparing Textures";
+    state.subtitle = "First start: the PC textures are converted for 3DS. This activity is done only once.";
+    state.fraction = counting ? -1.0f : (float)rates.fraction;
+    state.rows = rows;
+    state.rowCount = (int)(sizeof(rows) / sizeof(rows[0]));
+    state.footer = "Keep the console on the charger. If the game is closed or console is turned off, "
+                   "the activity will be resumed on the next launch.";
+    PortProgressScreenRender(state);
 }
 
 // Rates, for the screen's figures and measure.log
@@ -723,72 +604,41 @@ uint64_t NeededBytes(const TexCache::CacheGenerator &plan)
     return bytes;
 }
 
-// Top-screen message until a button or the timeout
-// - timeoutMs 0: no timeout
-// - false: exit requested
-bool ShowMessage(const char *const *top, int count, u64 timeoutMs)
-{
-    for (int i = 0; i < 2; i++)
-        Present(GFX_TOP, TOP_WIDTH, top, count);
-    const char *none[] = {""};
-    for (int i = 0; i < 2; i++)
-        Present(GFX_BOTTOM, BOTTOM_WIDTH, none, 1);
-    u64 start = osGetTime();
-    bool released = false;
-    while (aptMainLoop()) {
-        hidScanInput();
-        // Release the launch button, then wait for a press
-        if (released && hidKeysDown())
-            return true;
-        released = released || !hidKeysHeld();
-        if (timeoutMs && osGetTime() - start >= timeoutMs)
-            return true;
-        gspWaitForVBlank();
-    }
-    return false;
-}
+// task-56: superseded raw BGR8 notice screens
+// bool ShowMessage(const char *const *top, int count, u64 timeoutMs) { ... }
 
-// Plain message, then any button; false: exit requested
+// Modal notice on top screen; false: exit requested
 bool ShowNoSpace(uint64_t needed, uint64_t available)
 {
     char line1[64], line2[64];
-    snprintf(line1, sizeof(line1), "  Needed: about %llu MB", (unsigned long long)(needed / 1000000));
-    snprintf(line2, sizeof(line2), "  Free:   %llu MB", (unsigned long long)(available / 1000000));
-    const char *top[] = {"",
-                         "  Not enough free space on the SD card",
-                         "  to prepare the textures.",
-                         "",
-                         line1,
-                         line2,
-                         "",
-                         "  Free up space, then start the game again.",
-                         "",
-                         "  Press any button to play now with slower",
-                         "  texture loading."};
-    return ShowMessage(top, sizeof(top) / sizeof(top[0]), 0);
+    snprintf(line1, sizeof(line1), "Needed: about %llu MB", (unsigned long long)(needed / 1000000));
+    snprintf(line2, sizeof(line2), "Free: %llu MB", (unsigned long long)(available / 1000000));
+    const char *lines[] = {"Not enough free space on the SD card to prepare the textures.",
+                           "",
+                           line1,
+                           line2,
+                           "",
+                           "Free up space, then start the game again."};
+    return PortProgressScreenShowNotice("Not Enough Free Space", lines, (int)(sizeof(lines) / sizeof(lines[0])),
+                                        "Press any button to play with slower texture loading", 0);
 }
 
 // A file of another maker the game cannot use
 bool ShowForeign(const char *path, const char *reason)
 {
-    char line1[64], line2[64];
+    char line1[96], line2[96];
     const char *shown = strncmp(path, "sdmc:", 5) == 0 ? path + 5 : path;
-    snprintf(line1, sizeof(line1), "  %s", shown);
-    snprintf(line2, sizeof(line2), "  (%s)", reason);
-    const char *top[] = {"",
-                         "  A texture cache file on the SD card was",
-                         "  not made on this console and cannot be",
-                         "  used, so it is left as it is:",
-                         "",
-                         line1,
-                         line2,
-                         "",
-                         "  Unpack or copy it again, or delete it so",
-                         "  that the console prepares its own.",
-                         "",
-                         "  Starting with slower texture loading in",
-                         "  10 s; press any button to start now."};
-    return ShowMessage(top, sizeof(top) / sizeof(top[0]), FOREIGN_MESSAGE_MS);
+    snprintf(line1, sizeof(line1), "%s", shown);
+    snprintf(line2, sizeof(line2), "(%s)", reason);
+    const char *lines[] = {"A texture cache file on the SD card was not made on this console "
+                           "and cannot be used, so it is left as it is:",
+                           "",
+                           line1,
+                           line2,
+                           "",
+                           "Unpack or copy it again, or delete it so that the console prepares its own."};
+    return PortProgressScreenShowNotice("Texture Cache Notice", lines, (int)(sizeof(lines) / sizeof(lines[0])),
+                                        "Press any button to start now", FOREIGN_MESSAGE_MS);
 }
 
 }  // namespace
@@ -798,13 +648,13 @@ const char *PortTexCachePath()
     return TestMode() ? TEST_CACHE_PATH : CACHE_PATH;
 }
 
-bool PortTexCacheGenerate()
+PortTexCachePlanResult PortTexCachePlan()
 {
     u64 planStart = osGetTime();
     // task-6.84: as with no cache, nothing generated
     if (PortTestTexCacheOffRequested()) {
         PortDiagEvent("texcache generate", "texcache-off switch; not run");
-        return true;
+        return PORT_TEXCACHE_DONE;
     }
     bool test = TestMode();
     if (test)
@@ -838,7 +688,7 @@ bool PortTexCacheGenerate()
         Report("texcache generate", "sources unreadable; the game decodes textures");
         delete generator;
         generator = NULL;
-        return true;
+        return PORT_TEXCACHE_DONE;
     }
     int status = plan.Open(test ? TEST_CACHE_PATH : CACHE_PATH, test ? TEST_TEMPORARY_PATH : TEMPORARY_PATH);
     u64 planMs = openStart - planStart, openMs = osGetTime() - openStart;
@@ -848,7 +698,7 @@ bool PortTexCacheGenerate()
         Report("texcache generate", detail);
         delete generator;
         generator = NULL;
-        return true;
+        return PORT_TEXCACHE_DONE;
     }
     static const char *const targets[] = {"complete", "fill in place", "new file", "left as is"};
     snprintf(detail, sizeof(detail),
@@ -858,28 +708,16 @@ bool PortTexCacheGenerate()
              (unsigned long long)planMs, (unsigned long long)openMs);
     // Another maker's file: never written or removed
     if (plan.Target() == TexCache::TARGET_FOREIGN) {
-        bool usable = plan.CacheUsable();
-        bool play = true;
-        if (usable) {
+        if (plan.CacheUsable()) {
             // The reader uses its current entries
             PortDiagEvent("texcache plan", detail);
-        } else {
-            Report("texcache plan", detail);
-            // task-5.15: superseded, BGR8 under the console's picture
-            // gfxInitDefault();
-            // gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
-            // gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
-            ScreensToBgr8();
-            play = ShowForeign(plan.ForeignPath(), plan.TargetReason());
+            plan.Finish();
+            delete generator;
+            generator = NULL;
+            return PORT_TEXCACHE_DONE;
         }
-        plan.Finish();
-        delete generator;
-        generator = NULL;
-        if (!usable)
-            PortDiagScreenReset();
-        if (!play)
-            PortDiagEvent("exit requested", "Home");
-        return play;
+        Report("texcache plan", detail);
+        return PORT_TEXCACHE_NEEDS_UI;
     }
     // A complete cache: one headless line, nothing written
     if (!plan.PendingCount()) {
@@ -891,18 +729,34 @@ bool PortTexCacheGenerate()
             Report("texcache generate", "removed textures.cache.tmp; the complete cache wins");
         delete generator;
         generator = NULL;
-        return true;
+        return PORT_TEXCACHE_DONE;
     }
     Report("texcache plan", detail);
+    return PORT_TEXCACHE_NEEDS_UI;
+}
+
+bool PortTexCacheRun()
+{
+    if (!generator)
+        return true;
+    TexCache::CacheGenerator &plan = *generator;
+    char detail[360];
+
+    // Unusable foreign cache: show modal notice and leave file untouched
+    if (plan.Target() == TexCache::TARGET_FOREIGN) {
+        PortProgressScreenBegin(true);
+        bool play = ShowForeign(plan.ForeignPath(), plan.TargetReason());
+        PortProgressScreenEnd();
+        plan.Finish();
+        delete generator;
+        generator = NULL;
+        if (!play)
+            PortDiagEvent("exit requested", "Home");
+        return play;
+    }
+
     // task-6.94: encoder tables, now that entries are pending
     TexCache::Initialise();
-
-    // The diagnostics console set RGB565; it skips BGR8
-    // task-5.15: superseded, BGR8 under the console's picture
-    // gfxInitDefault();
-    // gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
-    // gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
-    ScreensToBgr8();
 
     // Before any append: room for the output
     uint64_t needed = NeededBytes(plan), available = 0;
@@ -915,15 +769,18 @@ bool PortTexCacheGenerate()
              (unsigned long long)available);
     Report("texcache generate", detail);
     if (available < needed) {
+        PortProgressScreenBegin(true);
         bool play = ShowNoSpace(needed, available);
+        PortProgressScreenEnd();
         plan.Finish();
         delete generator;
         generator = NULL;
-        PortDiagScreenReset();
         if (!play)
             PortDiagEvent("exit requested", "Home");
         return play;
     }
+
+    PortProgressScreenBegin(true);
 
     LightLock_Init(&lock);
     CondVar_Init(&changed);
@@ -944,14 +801,16 @@ bool PortTexCacheGenerate()
     Rates rates;
     memset(&rates, 0, sizeof(rates));
     rates.remainingSeconds = -1;
-    u64 drawnMs = 0;
+    // Draw initial counting frame immediately
+    Draw(progress, totals, rates, true);
+    u64 drawnMs = osGetTime();
     bool exitRequested = false;
     for (uint32_t i = 0; i < plan.ItemCount() && !exitRequested; i++) {
         if (plan.Item(i).action != TexCache::GENERATE_KEEP)
             totals.textures += plan.CountTextures(i);
         if (osGetTime() - drawnMs >= DRAW_MS) {
             exitRequested = !aptMainLoop();
-            Draw(progress, totals, rates, cores, peakHeap, true);
+            Draw(progress, totals, rates, true);
             drawnMs = osGetTime();
         }
     }
@@ -985,6 +844,11 @@ bool PortTexCacheGenerate()
     u64 loggedMs = startMs;
     unsigned minute = 0;
     Progress now = progress;
+    if (started && !exitRequested) {
+        rates = ComputeRates(now, totals, startMs);
+        Draw(now, totals, rates, false);
+        drawnMs = osGetTime();
+    }
     while (started && !ThreadsFinished()) {
         if (!aptMainLoop()) {
             exitRequested = true;
@@ -998,7 +862,7 @@ bool PortTexCacheGenerate()
         if (heap > baseHeap && heap - baseHeap > peakHeap)
             peakHeap = heap - baseHeap;
         if (osGetTime() - drawnMs >= DRAW_MS) {
-            Draw(now, totals, rates, cores, peakHeap, false);
+            Draw(now, totals, rates, false);
             drawnMs = osGetTime();
         }
         if (osGetTime() - loggedMs >= LOG_MS) {
@@ -1032,6 +896,11 @@ bool PortTexCacheGenerate()
     now = progress;
     LightLock_Unlock(&lock);
     rates = ComputeRates(now, totals, startMs);
+    if (!exitRequested && started && !failure) {
+        rates.fraction = 1.0;
+        Draw(now, totals, rates, false);
+    }
+    int status = TexCache::OK;
     if (!exitRequested)
         status = plan.Finish();
     const char *state = exitRequested           ? "stopped, exit requested"
@@ -1048,17 +917,17 @@ bool PortTexCacheGenerate()
         snprintf(detail, sizeof(detail), "stopped: %s; the rest decodes", TexCache::StatusText(failure));
         Report("texcache generate", detail);
     }
+    PortProgressScreenEnd();
     if (exitRequested) {
         PortDiagEvent("exit requested", "Home");
         return false;
     }
     delete generator;
     generator = NULL;
-    // Both top buffers black until the renderer's
-    const char *none[] = {""};
-    Present(GFX_TOP, TOP_WIDTH, none, 1);
-    Present(GFX_TOP, TOP_WIDTH, none, 1);
-    // The startup screen again, kept by the renderer
-    PortDiagScreenReset();
+    // task-56: superseded raw BGR8 blanking and bottom-console reset
+    // const char *none[] = {""};
+    // Present(GFX_TOP, TOP_WIDTH, none, 1);
+    // Present(GFX_TOP, TOP_WIDTH, none, 1);
+    // PortDiagScreenReset();
     return true;
 }

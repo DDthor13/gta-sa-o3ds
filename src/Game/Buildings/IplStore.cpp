@@ -47,6 +47,10 @@
 #include "../FrontEnd/Frontend.h"
 
 #include <string.h>
+#ifdef PLATFORM_3DS
+// task-56: first-run IPL indexing progress steps
+#include "progress_screen_3ds.h"
+#endif
 
 // The float literals left bare in this file are tuning (forces, speeds, distances, times, scales) and arithmetic, most
 // used once with no meaning beyond it. Android's IplStore.cpp has 16 of their 16 values as literals too, and no name is
@@ -635,6 +639,22 @@ int32 CIplStore::SetupRelatedIpls(const char *pFilename, int32 index, CEntity **
         }
 
         CStreaming::LoadAllRequestedModels(false);
+#ifdef PLATFORM_3DS
+        // task-56: report IPL indexing progress during first-run cache build
+        int32 total = 0;
+        int32 done = 0;
+        for (int32 j = 1; j < ms_pPool->GetSize(); j++)
+        {
+            IplDef *pDef = ms_pPool->GetSlot(j);
+            if (pDef)
+            {
+                total++;
+                if (!pDef->bb.IsInvalid())
+                    done++;
+            }
+        }
+        PortLoadProgressStep("Indexing map IPLs", done, total, CColAccel::isCacheSaving());
+#endif
     }
 
     int32 num = (int32)(ppEntityArrayToUpdate - ppLoadedBuildingsArray);
@@ -900,6 +920,20 @@ void CIplStore::RemoveAllIpls()
 
 void CIplStore::LoadAllRemainingIpls()
 {
+#ifdef PLATFORM_3DS
+    // task-56: animate remaining IPL scan when building collision cache
+    int32 remTotal = 0;
+    int32 remDone = 0;
+    if (!CColAccel::isCacheLoading())
+    {
+        for (int32 j = 1; j < MAX_IPLDEFS; j++)
+        {
+            IplDef *pDef = ms_pPool->GetSlot(j);
+            if (pDef && pDef->bb.IsInvalid())
+                remTotal++;
+        }
+    }
+#endif
     for (int32 i = 1; i < MAX_IPLDEFS; i++)
     {
         IplDef *pIplDef = ms_pPool->GetSlot(i);
@@ -921,6 +955,10 @@ void CIplStore::LoadAllRemainingIpls()
                 CStreaming::RequestIpl(i, STRFLAG_FORCE_LOAD | STRFLAG_PRIORITY_LOAD);
                 CStreaming::LoadAllRequestedModels(true);
                 CStreaming::RemoveIpl(i);
+#ifdef PLATFORM_3DS
+                remDone++;
+                PortLoadProgressStep("Indexing remaining IPLs", remDone, remTotal, CColAccel::isCacheSaving());
+#endif
             }
         }
     }

@@ -36,6 +36,9 @@
 #include "draw_passes_3ds.h"
 // task-6.106: command list parts between passes
 #include "command_parts_3ds.h"
+// task-56: top-screen loading progress UI
+#include "progress_screen_3ds.h"
+#include "../Collision/ColAccel.h"
 #else
 #define PORT_UPDATE(stage, statement) statement
 // task-6.92: update parts
@@ -555,6 +558,12 @@ void LoadingScreen(const char *pMsg, const char *pMsg2, const char *pSplashName)
 #ifdef PLATFORM_3DS
     // task-6.91: the message names the next stage
     PortStartupMark(pMsg ? (pMsg2 ? pMsg2 : pMsg) : NULL);
+    // task-56: drive top-screen GTA SA loading progress UI
+    if (PortProgressScreenActive())
+    {
+        PortLoadProgressLoadingScreen(pMsg, pMsg2, CColAccel::isCacheSaving());
+        return;
+    }
 #endif
     if (pMsg)
         CLoadingScreen::SetLoadingBarMsg(pMsg, pMsg2);

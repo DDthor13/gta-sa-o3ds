@@ -126,6 +126,8 @@ public:
     // - each check hashes the data read so far
     // - a failed check rebuilds from that point
     static bool isColCacheLoading();
+    // task-56: true while building collision.cache on first launch
+    static bool isCacheSaving();
     static void checkCollision();
     static void beginSection();
     static void addRelatedLodChildren(CEntity **ppListIn, int32 iListSize, int32 extra);

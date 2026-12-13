@@ -12,5 +12,7 @@ bool PortTexCacheRemap(const char *imagePath, const char *stem, unsigned int pos
                        unsigned int *nativePosn, unsigned int *nativeSize);
 void PortTexCacheDirectoriesLoaded();
 RwStream *PortTexCacheOpenTxd(const char *path);
+// task-56: suspend cache opens while conversion runs after RW init
+void PortTexCacheSetSuspended(bool suspended);
 
 #endif

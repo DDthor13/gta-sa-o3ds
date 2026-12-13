@@ -27,6 +27,7 @@
 #include "vehicle_lod_3ds.h"
 #include "lines_rate_3ds.h"
 #include "diagnostics_screen_3ds.h"
+#include "early_screen_3ds.h"
 #include "grass_3ds.h"
 #include "memory_3ds.h"
 #include "heap_split_3ds.h"
@@ -34,11 +35,13 @@
 #include "input_script_3ds.h"
 #include "local_light_cleanup_3ds.h"
 #include "persistence_3ds.h"
+#include "progress_screen_3ds.h"
 #include "render_3ds.h"
 #include "updater_3ds.h"
 #include "startup_3ds.h"
 #include "stream_counters_3ds.h"
 #include "repeatable_3ds.h"
+#include "texcache_3ds.h"
 #include "texcache_generate_3ds.h"
 #include "Audio/AudioEngine.h"
 #include "Audio/AEStreamingChannel.h"
@@ -103,6 +106,9 @@ RwBool dontCreateVideoPlayer = TRUE;
 
 bool PortHudFrontendActive()
 {
+    // task-56: progress screen fills full 400x240 widescreen
+    if (PortProgressScreenActive())
+        return false;
     // task-6.118: superseded
     // return FrontEndMenuManager.m_field5c != false;
     return FrontEndMenuManager.m_field5c != false || CLoadingScreen::IsActive();
@@ -2339,16 +2345,38 @@ int main(int argc, char **argv)
         PortHeapGrantHalt();
         return 1;
     }
-    // task-6.12: the cache is complete before the pools
-    if (!PortTexCacheGenerate()) {
-        PortDiagEvent("clean exit", "Home");
-        return 0;
-    }
+    // task-56: superseded single-phase pre-RW texture conversion
+    // if (!PortTexCacheGenerate()) {
+    //     PortDiagEvent("clean exit", "Home");
+    //     return 0;
+    // }
+    // PortMemoryInit();
+    // if (!PortSelectDataDirectory(NULL, NULL)) {
+    //     PortDiagEvent("startup failed", "data directory");
+    //     return 1;
+    // }
     PortMemoryInit();
     if (!PortSelectDataDirectory(NULL, NULL)) {
         PortDiagEvent("startup failed", "data directory");
+        const char *missingLines[] = {
+            "Game files were not found on the SD card.",
+            "",
+            "Expected folder:",
+            "  /3ds/gtasa",
+            "",
+            "Copy the PC game data (data/gta.dat and",
+            "models/gta3.img) there and relaunch.",
+        };
+        PortEarlyErrorScreen("Missing Game Files", missingLines,
+                             (int)(sizeof(missingLines) / sizeof(missingLines[0])),
+                             "Press any button to exit.", 0);
+        gfxExit();
         return 1;
     }
+    // task-56: plan texture cache before RW; run conversion UI after rsCAMERASIZE
+    PortTexCachePlanResult texCachePlan = PortTexCachePlan();
+    if (texCachePlan == PORT_TEXCACHE_NEEDS_UI)
+        PortTexCacheSetSuspended(true);
     // task-43: capture version, package mode, and 3dsx path
     PortUpdateInit(argc, argv, installedCia);
     // task-6.86: encoder benchmark, then the game
@@ -2491,6 +2519,18 @@ int main(int argc, char **argv)
     PortMemorySnapshot("renderer");
     RwRect rect = {0, 0, RsGlobal.screenWidth, RsGlobal.screenHeight};
     RsEventHandler(rsCAMERASIZE, &rect);
+    // task-56: run texture conversion or notice in native GTA SA UI
+    if (texCachePlan == PORT_TEXCACHE_NEEDS_UI) {
+        bool texCacheOk = PortTexCacheRun();
+        PortTexCacheSetSuspended(false);
+        if (!texCacheOk) {
+            RsEventHandler(rsRWTERMINATE, NULL);
+            RsEventHandler(rsTERMINATE, NULL);
+            CMemoryMgr::Shutdown();
+            PortDiagEvent("clean exit", "Home");
+            return 0;
+        }
+    }
     CFileMgr::SetDirMyDocuments();
     s_native file = CFileMgr::OpenFile("gta_sa.set", "rb");
     if (file) {
@@ -2628,7 +2668,10 @@ int main(int argc, char **argv)
                 PortUpdateShutdown();
                 PortStartupMark("loading tune");
                 AudioEngine.StartLoadingTune();
+                // task-56: top-screen GTA SA loading and collision cache progress
+                PortLoadProgressBegin();
                 InitialiseGame();
+                PortLoadProgressEnd();
                 gGameState = GS_PLAYING_GAME;
                 PortDiagEvent("state", "GS_PLAYING_GAME");
                 PortMemorySnapshot("playing");

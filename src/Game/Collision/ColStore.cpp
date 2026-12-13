@@ -26,6 +26,8 @@
 #ifdef PLATFORM_3DS
 // task-6.81: collision store time
 #include "update_stage_3ds.h"
+// task-56: collision build progress steps
+#include "progress_screen_3ds.h"
 #else
 #define PORT_COLL_ALWAYS(stage)
 #endif
@@ -452,6 +454,16 @@ void CColStore::LoadAllBoundingBoxes()
 // requested with no flags, where Android asks for a priority request
 void CColStore::LoadAllCollision()
 {
+#ifdef PLATFORM_3DS
+    // task-56: animate collision scan progress on first launch
+    int32 total = 0;
+    for (int32 i = 1; i < NUM_COL_SLOTS; i++)
+    {
+        if (IsValidSlot(i))
+            total++;
+    }
+    int32 done = 0;
+#endif
     for (int32 i = 1; i < NUM_COL_SLOTS; i++)
     {
         if (IsValidSlot(i))
@@ -459,6 +471,10 @@ void CColStore::LoadAllCollision()
             CStreaming::RequestCollisionModels(i, 0);
             CStreaming::LoadAllRequestedModels(false);
             CStreaming::RemoveCollisionModels(i);
+#ifdef PLATFORM_3DS
+            done++;
+            PortLoadProgressStep("Scanning collision bounds", done, total, CColAccel::isCacheSaving());
+#endif
         }
     }
 }
