@@ -141,8 +141,7 @@ CBaseModelInfo *CModelInfo::GetModelInfo(const char *pName, int32 *pIndex)
     CBaseModelInfo *pModel;
 
 #ifdef PLATFORM_3DS
-    // task-6.103: the level load's lookups by key
-    // - the scans' model and search position
+    // Accelerate level-load name lookups while matching linear scan cursor semantics.
     if (PortLookupWanted(PORT_LOOKUP_MODELS) && PortLookupStart(PORT_LOOKUP_MODELS, NUM_MODEL_INFOS))
     {
         for (int32 i = 0; i < NUM_MODEL_INFOS; i++)

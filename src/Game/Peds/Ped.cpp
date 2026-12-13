@@ -94,7 +94,6 @@
 #include "../Core/ModelIds.h"
 #include "../Control/replay.h"
 #ifdef PLATFORM_3DS
-// task-6.81: collision parts
 #include "update_stage_3ds.h"
 #else
 #define PORT_COLL_SCOPE(stage)
@@ -169,7 +168,6 @@ const float BIKE_RIDING_SKILL_LIMIT = 1000.0f;
 
 #include "../Core/Main.h"
 #ifdef PLATFORM_3DS
-// task-6.92: update parts
 #include "update_stage_3ds.h"
 #else
 #define PORT_UPDATE_PART(stage, statement) statement
@@ -3611,9 +3609,8 @@ void CPed::PreRenderAfterTest()
 {
     PORT_UPDATE_PART_SCOPE(PORT_UPDATE_PRE_PED);
 #ifdef PLATFORM_3DS
-    // task-8.66: a code pause keeps the last lean
-    // - these turn bones in place per drawn frame
-    // - only the paused update resets them
+    // Skip procedural lean updates during code pauses because bone transforms are not reset:
+    // - These helpers rotate bones incrementally per drawn frame, compounding during pause.
     if (!CTimer::m_CodePause)
     {
 #endif

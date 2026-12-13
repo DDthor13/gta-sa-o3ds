@@ -323,8 +323,6 @@ void EncodeBlock(const uint8_t *rgba, unsigned width, unsigned x0, unsigned y0, 
     } else {
         rg_etc1::etc1_pack_params params;
         params.clear();
-        // task-6.12: superseded, medium only
-        // params.m_quality = rg_etc1::cMediumQuality;
         params.m_quality = encoder == ENCODER_LOW ? rg_etc1::cLowQuality : rg_etc1::cMediumQuality;
         params.m_dithering = false;
         rg_etc1::pack_etc1_block(packed, pixels, params);
@@ -708,7 +706,7 @@ int ReadNativeHeader(const uint8_t *data, size_t bytes, NativeHeader *header)
     return OK;
 }
 
-// task-6.12: decode, mips and header, before encoding
+// Decode source levels, generate mipmaps, and populate native header before encoding.
 int PrepareTexture(const SourceTexture &texture, PreparedTexture *prepared)
 {
     memset(prepared, 0, sizeof(*prepared));

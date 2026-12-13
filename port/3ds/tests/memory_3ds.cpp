@@ -26,7 +26,7 @@ unsigned char *portMainStackBottom;
 unsigned char *portMainStackTop;
 }
 
-// task-41: Mach-O prefixes C symbols with an underscore
+// Mach-O targets prefix C linkage symbols with a leading underscore
 #ifdef __APPLE__
 asm(".globl ___tls_start\n"
     ".globl ___tls_end\n"
@@ -54,7 +54,7 @@ int failures;
 char lastEvent[512];
 char heapEvent[512];
 char decoderEvent[512];
-// task-6.67: track real allocator bases and nested frees
+// Track live allocator base pointers and detect invalid or nested frees
 void *liveBases[64];
 size_t liveBaseCount;
 int badFreeCount;
@@ -99,7 +99,7 @@ void TestMainWatermark()
     stack[sizeof(stack) - 4096] = 0;
     PortMemorySnapshot("main-partial");
     CHECK(strstr(lastEvent, "mainUsed=4096 mainHW=4096 mainSize=16384") != NULL);
-    // task-6.30: periodic reports reuse the last scan
+    // Periodic reports reuse last stack watermark scan until re-checked
     stack[sizeof(stack) - 8192] = 0;
     PortMemoryReport("main-periodic");
     CHECK(strstr(lastEvent, "mainUsed=4096 mainHW=4096 mainSize=16384") != NULL);
@@ -221,7 +221,7 @@ void TestAllocator()
 
 }  // namespace
 
-// task-6.67: simulate newlib free -> _free_r and base checks
+// Simulate newlib free routing through _free_r and validate live base pointers
 extern "C" void *hostMalloc(size_t size)
 {
     void *memory = malloc(size);
@@ -285,7 +285,7 @@ extern "C" struct mallinfo mallinfo()
 extern "C" u32 osGetMemRegionFree(MemRegion) { return 96 * 1024 * 1024; }
 extern "C" u32 envGetHeapSize() { return 56 * 1024 * 1024; }
 extern "C" u32 envGetLinearHeapSize() { return 60 * 1024 * 1024; }
-// task-6.62: set by the linear room test
+// Configurable fake linear free space for linear room tests
 u32 fakeLinearFree = 60 * 1024 * 1024;
 extern "C" u32 linearSpaceFree() { return fakeLinearFree; }
 extern "C" u32 vramSpaceFree() { return 4 * 1024 * 1024; }
@@ -306,7 +306,7 @@ void PortDiagReport(const char *event, const char *detail)
     PortDiagEvent(event, detail);
 }
 
-// task-6.28: pool room counts queued releases
+// Verify texture pool headroom includes queued GPU releases
 void TestTexturePool()
 {
     CHECK(PortMemoryTextureBudget() == GTASA_3DS_TEXTURE_BUDGET);
@@ -335,7 +335,7 @@ void TestTexturePool()
 
 void KeepStorage(void *, size_t) {}
 
-// task-6.62: the pool yields to linear memory
+// Verify texture pool caps available room to spare linear memory
 void TestLinearRoom()
 {
     PortMemorySetBudgets(1000, 500);
@@ -357,7 +357,7 @@ void TestLinearRoom()
     PortMemorySetBudgets(GTASA_3DS_TEXTURE_BUDGET, GTASA_3DS_STREAMING_MEMORY_BUDGET);
 }
 
-// task-6.67: setvbuf/fclose and tzset allocator crossings
+// Verify newlib stdio and tzset allocations free cleanly via _free_r
 void TestNewlibFreeR()
 {
     // Buffered setvbuf(NULL) takes wrapped malloc; fclose calls _free_r

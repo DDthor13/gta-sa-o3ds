@@ -1,4 +1,4 @@
-// task-7.5: streaming ring headroom, refills, cursor and starvation
+// Host unit tests for audio streaming ring headroom, refills, and starvation
 #include "Audio/AEAudioHardware.h"
 #include "Audio/AEAudioUtility.h"
 #include "Audio/AESmoothFadeThread.h"
@@ -233,7 +233,7 @@ void TestBudgetsAndHeadroom()
     CAEStreamingChannel channel(&device, 0);
     CHECK(channel.Initialise());
     CHECK(device.streamBytes == STREAM_SLOT_SIZE * STREAM_NUM_SLOTS);
-    // task-50: 3DS skips dummy silence buffer
+    // Verify 3DS skips allocating the unused DirectSound dummy silence buffer
     CHECK(device.silenceBuffer == NULL && device.silenceBytes == 0);
 }
 

@@ -63,7 +63,7 @@ float CTimer::ms_fTimeStepOfElapsed;
 float CTimer::ms_fTimeStepNonClippedOfElapsed;
 
 #ifdef PLATFORM_3DS
-// task-8.16: repeatable runs read a frame clock
+// Advance a fixed-step frame clock during repeatable runs instead of wall time.
 static uint64 gRepeatableTime;
 static bool RepeatableClock()
 {
@@ -167,7 +167,6 @@ void CTimer::Update()
     m_snPreviousTimeInMillisecondsNonClipped = m_snTimeInMillisecondsNonClipped;
 
 #ifdef PLATFORM_3DS
-    // task-8.16: one fixed step a frame
     if (RepeatableClock())
         gRepeatableTime += RepeatableStepTicks();
 #endif
@@ -195,7 +194,7 @@ void CTimer::Update()
 
     oldTimerValue = time;
 #ifdef PLATFORM_3DS
-    // task-8.16: a repeatable freeze holds this clock
+    // Freeze pause-mode millisecond progression during repeatable code pauses for deterministic timing.
     if (!(RepeatableClock() && m_CodePause))
 #endif
     {

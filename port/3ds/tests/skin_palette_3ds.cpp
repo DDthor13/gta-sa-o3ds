@@ -1,4 +1,4 @@
-// task-64: host unit tests for 4-weight GPU skinning bone-palette splitter
+// Host unit tests for 4-weight GPU skinning bone-palette splitter
 #include "skin_palette_3ds.h"
 
 #include <math.h>

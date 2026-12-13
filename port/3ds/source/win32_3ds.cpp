@@ -20,7 +20,7 @@
 #undef mkdir
 #undef getcwd
 
-// task-6.91: opens without an existence check
+// Open path directly without running an extra existence check first.
 FILE *PortOpenPath(const char *path, const char *mode);
 
 namespace {
@@ -59,7 +59,7 @@ struct NativeHandle {
     }
 };
 
-// task-50: 32 KiB read buffer for Win32 stream handles
+// Use a 32 KiB read buffer on read-only Win32 file handles.
 const size_t FILE_READ_BUFFER_BYTES = 32 * 1024;
 
 struct FileHandle : NativeHandle {
@@ -157,8 +157,6 @@ FileHandle *AsFile(HANDLE object)
 
 FILE *OpenNative(const char *name, const char *mode)
 {
-    // task-6.91: superseded, callers passed resolved paths
-    // FILE *file = fopen(name, mode);
     FILE *file = PortOpenPath(name, mode);
     if (!file) {
         int error = errno;
@@ -170,7 +168,7 @@ FILE *OpenNative(const char *name, const char *mode)
 
 bool SeekFile(FileHandle *handle, unsigned long long position)
 {
-    // task-50: single SEEK_SET keeps stdio buffer valid
+    // Use a single SEEK_SET call so the stdio read buffer remains valid.
     if (position <= 0x7fffffffull) {
         if (fseek(handle->file, (long)position, SEEK_SET) != 0)
             return false;
@@ -245,7 +243,7 @@ void ExitTerminatedThread()
     LightLock_Unlock(&thread->lock);
     currentThread = NULL;
     ReleaseThread(thread);
-    // task-6.63: freed by others once ended
+    // Register thread for deferred cleanup once the kernel finishes tearing it down.
     PortThreadRetire(threadGetCurrent());
     threadExit(exitCode);
 }
@@ -255,7 +253,7 @@ void ThreadMain(void *parameter)
     ThreadHandle *thread = static_cast<ThreadHandle *>(parameter);
     currentThread = thread;
     thread->stackMeasured = thread->stackWatermark.bottom != NULL;
-    // task-6.63: also the start gate, see CreateThreadAt
+    // Wait on the creator's lock so the thread handle is stored first.
     WaitWhileSuspended();
     LightLock_Lock(&thread->lock);
     bool terminate = thread->terminateRequested;
@@ -270,7 +268,7 @@ void ThreadMain(void *parameter)
     LightLock_Unlock(&thread->lock);
     currentThread = NULL;
     ReleaseThread(thread);
-    // task-6.63: freed by others once ended
+    // Register thread for deferred cleanup after returning from the entry function.
     PortThreadRetire(threadGetCurrent());
 }
 
@@ -346,12 +344,10 @@ HANDLE WINAPI CreateFileA(LPCSTR name, DWORD access, DWORD, LPSECURITY_ATTRIBUTE
     bool write = (access & GENERIC_WRITE) != 0;
     bool read = (access & GENERIC_READ) != 0 || !write;
     const char *mode = disposition == CREATE_ALWAYS ? (read ? "w+b" : "wb") : (write ? "r+b" : "rb");
-    // task-6.91: superseded, resolved before the open
-    // FILE *file = OpenNative(ResolvePath(name).c_str(), mode);
     FILE *file = OpenNative(name, mode);
     if (!file)
         return INVALID_HANDLE_VALUE;
-    // task-50: buffer read-only handles to slash SD IPCs
+    // Buffer read-only Win32 file handles to reduce SD card IPC calls.
     char *readBuffer = NULL;
     if (!write) {
         readBuffer = static_cast<char *>(malloc(FILE_READ_BUFFER_BYTES));
@@ -414,7 +410,7 @@ DWORD WINAPI SetFilePointer(HANDLE object, LONG distance, LONG *distanceHigh, DW
     if (!handle)
         return INVALID_FILE_SIZE;
     long long offset = distanceHigh ? (((long long)*distanceHigh << 32) | (DWORD)distance) : (long long)distance;
-    // task-50: tell query needs no seek
+    // Return cached file position directly for zero-offset relative pointer queries.
     if (method == FILE_CURRENT && offset == 0) {
         if (distanceHigh)
             *distanceHigh = (LONG)(handle->position >> 32);
@@ -426,8 +422,6 @@ DWORD WINAPI SetFilePointer(HANDLE object, LONG distance, LONG *distanceHigh, DW
         lastError = FromErrno(errno);
         return INVALID_FILE_SIZE;
     }
-    // task-50: superseded, sought even when already at position
-    // if (base < 0 || position < 0 || !SeekFile(handle, (unsigned long long)position)) {
     if ((!handle->readOnly || (unsigned long long)position != handle->position || feof(handle->file)) &&
         !SeekFile(handle, (unsigned long long)position)) {
         lastError = FromErrno(errno);
@@ -467,11 +461,6 @@ BOOL WINAPI MoveFileExA(LPCSTR from, LPCSTR to, DWORD flags)
         lastError = FromErrno(EEXIST);
         return FALSE;
     }
-    // task-7.3: superseded direct FAT rename.
-    // if (rename(source.c_str(), target.c_str()) != 0) {
-    //     lastError = FromErrno(errno);
-    //     return FALSE;
-    // }
     if (!PortPersistReplace(source.c_str(), target.c_str(), (flags & MOVEFILE_WRITE_THROUGH) != 0)) {
         lastError = FromErrno(errno);
         return FALSE;
@@ -487,7 +476,6 @@ static HANDLE CreateThreadAt(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID 
         lastError = 87;
         return NULL;
     }
-    // task-6.63: free workers that have ended
     PortThreadReap(NULL);
     ThreadHandle *thread = new ThreadHandle;
     thread->start = start;
@@ -500,16 +488,8 @@ static HANDLE CreateThreadAt(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID 
         return NULL;
     }
     PortMemoryWorkerStackPrepare(&thread->stackWatermark, thread->stackSize);
-    // task-6.63: held until the handle is stored
-    // - a higher-priority worker may run first
-    // - it waits in WaitWhileSuspended, before retiring
+    // Hold lock until started is set so higher-priority workers block before retiring.
     LightLock_Lock(&thread->lock);
-    // task-8.9: superseded, no core 0 fallback
-    // thread->thread = threadCreate(ThreadMain, thread, thread->stackSize, priority, core, true);
-    // task-6.63: superseded, a detached exit frees its running stack
-    // thread->thread = which >= 0 ? PortThreadCreate((PortThread)which, ThreadMain, thread, thread->stackSize, priority,
-    //                                                true, &thread->stackWatermark)
-    //                             : threadCreate(ThreadMain, thread, thread->stackSize, priority, core, true);
     thread->thread = which >= 0 ? PortThreadCreate((PortThread)which, ThreadMain, thread, thread->stackSize, priority,
                                                    false, &thread->stackWatermark)
                                 : threadCreate(ThreadMain, thread, thread->stackSize, priority, core, false);
@@ -521,8 +501,6 @@ static HANDLE CreateThreadAt(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID 
         lastError = 31;
         return NULL;
     }
-    // task-6.63: superseded, locked only after the create
-    // LightLock_Lock(&thread->lock);
     thread->started = true;
     LightLock_Unlock(&thread->lock);
     if (id)
@@ -533,8 +511,6 @@ static HANDLE CreateThreadAt(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID 
 HANDLE WINAPI CreateThread(LPSECURITY_ATTRIBUTES, SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter,
                            DWORD flags, LPDWORD id)
 {
-    // task-31: superseded main-thread priority for workers.
-    // return CreateThreadAt(stack, start, parameter, flags, id, 0x30, -2);
     return CreateThreadAt(stack, start, parameter, flags, id, WORKER_PRIORITY, -2);
 }
 
@@ -544,7 +520,7 @@ extern "C" HANDLE PortCreateThreadOnCore(SIZE_T stack, LPTHREAD_START_ROUTINE st
     return CreateThreadAt(stack, start, parameter, flags, id, priority, core);
 }
 
-// task-8.9: core 2, falling back to core 0
+// Create worker thread targeting core 2 with core 0 fallback.
 extern "C" HANDLE PortCreateThreadCore2(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter, DWORD flags,
                                         LPDWORD id, int priority, int which)
 {
@@ -595,8 +571,6 @@ BOOL WINAPI SetThreadPriority(HANDLE object, int priority)
     ThreadHandle *thread = static_cast<ThreadHandle *>(LiveHandle(object, HANDLE_THREAD));
     if (!thread || !thread->thread)
         return FALSE;
-    // task-31: superseded mapping of normal to the main priority.
-    // int native = priority > THREAD_PRIORITY_NORMAL ? 0x30 - priority : priority < THREAD_PRIORITY_NORMAL ? 0x31 : 0x30;
     int native = priority > THREAD_PRIORITY_NORMAL   ? WORKER_PRIORITY - priority
                  : priority < THREAD_PRIORITY_NORMAL ? MAIN_PRIORITY + 1
                                                      : WORKER_PRIORITY;
@@ -702,7 +676,6 @@ BOOL WINAPI CloseHandle(HANDLE object)
             *link = handle->next;
         LightLock_Unlock(&liveLock);
         ReleaseThread(static_cast<ThreadHandle *>(handle));
-        // task-6.63: free workers that have ended
         PortThreadReap(NULL);
         return TRUE;
     }

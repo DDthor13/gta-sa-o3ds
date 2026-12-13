@@ -1,7 +1,6 @@
-// Layout probe, built twice and compared (task-5.11)
-// - once with -fshort-enums, once with -fno-short-enums
-// - bit-fields cannot be checked with offsetof
-// - equal bytes mean equal bit-field placement
+// ABI layout probe compiled under both -fshort-enums and -fno-short-enums and compared bytewise:
+// - bit-fields cannot be verified using compile-time offsetof checks
+// - identical emitted section bytes confirm matching bit-field placement
 #include <3ds.h>
 #include <citro3d.h>
 

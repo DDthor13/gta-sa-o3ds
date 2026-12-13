@@ -3,10 +3,9 @@
 
 #include <stdint.h>
 
-// task-6.103: name lookups of the level load by key
-// - the scans' results: a key's slots nearest a position
-// - a window opens it; the next lookup fills it
-// - main thread; filled from the table it stands for
+// Sorted name-hash lookup index built during level loading on the main thread:
+// - caches slot positions nearest a search origin for each key
+// - opened for a loading window and populated on the next lookup
 enum PortLookupTable {
     // CModelInfo's table, while no model is added or renamed
     PORT_LOOKUP_MODELS,

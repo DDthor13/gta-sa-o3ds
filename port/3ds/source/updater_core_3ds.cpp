@@ -1,4 +1,3 @@
-// task-43: portable SemVer, GitHub release JSON, HTTP, and SHA-256
 #include "updater_core_3ds.h"
 
 #include <ctype.h>

@@ -135,9 +135,6 @@ CMenuManager::CMenuManager()
     OS_Language = LANG_ENGLISH;
     m_PrefsLastUserTrackID = 0;
 #ifdef PLATFORM_3DS
-    // task-54: superseded, desktop defaults to mouse
-    // m_ControlMethod = 0;
-    // CCamera::m_bUseMouse3rdPerson = true;
     m_ControlMethod = CONTROL_METHOD_JOYPAD;
     CCamera::m_bUseMouse3rdPerson = false;
 #else
@@ -816,7 +813,7 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
 #ifdef PLATFORM_3DS
             if (strcmp(aScreens[CurrentScreen].m_szTitle, "3DS_VFX") == 0)
             {
-                // task-61: 3DS title without touching PC GXT files
+                // Supply 3DS submenu title directly without modifying original PC GXT text archives.
                 AsciiToGxtChar("Visual Effects", gGxtString);
                 CFont::PrintString(StretchX(MENU_TITLE_X), StretchY(MENU_TITLE_Y), gGxtString);
             }
@@ -835,8 +832,6 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
         CFont::SetWrapx(RsGlobal.screenWidth - StretchX(40.0f));
         CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
 #ifdef PLATFORM_3DS
-        // task-7.20: superseded, small instructions
-        // CFont::SetScaleLang(StretchX(0.7f * 0.7f), StretchY(1.2f));
         CFont::SetScaleLang(StretchX(0.7f * 0.7f), StretchY(largeText ? 1.6f : 1.2f));
 #else
         CFont::SetScaleLang(StretchX(0.7f * 0.7f), StretchY(1.2f));
@@ -921,8 +916,6 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
             CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
             CFont::SetEdge(1);
 #ifdef PLATFORM_3DS
-            // task-7.20: superseded, small save names
-            // CFont::SetScale(StretchX(0.7f * 0.6f), StretchY(0.95f));
             CFont::SetScale(StretchX(0.7f * 0.6f), StretchY(largeText ? 1.6f : 0.95f));
 #else
             CFont::SetScale(StretchX(0.7f * 0.6f), StretchY(0.95f));
@@ -933,8 +926,6 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
         {
             CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
 #ifdef PLATFORM_3DS
-            // task-7.20: superseded, small menu entries
-            // CFont::SetScale(StretchX(0.7f), StretchY(1.0f));
             CFont::SetScale(StretchX(0.7f), StretchY(largeText ? 1.6f : 1.0f));
 #else
             CFont::SetScale(StretchX(0.7f), StretchY(1.0f));
@@ -1039,7 +1030,7 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
 #ifdef PLATFORM_3DS
             else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_UPD") == 0)
             {
-                // task-43: 3DS label without touching PC GXT files
+                // Supply 3DS menu entry labels directly without modifying original PC GXT files.
                 AsciiToGxtChar("CHECK FOR UPDATES", gGxtString);
                 pMainString = gGxtString;
                 if (!m_MainMenu)
@@ -1054,25 +1045,21 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
             }
             else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_VCT") == 0)
             {
-                // task-54: read-only 3DS controls viewer label
                 AsciiToGxtChar("VIEW CONTROLS", gGxtString);
                 pMainString = gGxtString;
             }
             else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_FPS") == 0)
             {
-                // task-54: opt-in FPS counter label
                 AsciiToGxtChar("FPS COUNTER", gGxtString);
                 pMainString = gGxtString;
             }
             else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_S3D") == 0)
             {
-                // task-55: stereoscopic 3D toggle label
                 AsciiToGxtChar("STEREOSCOPIC 3D", gGxtString);
                 pMainString = gGxtString;
             }
             else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_VFX") == 0)
             {
-                // task-61: visual effects submenu label
                 AsciiToGxtChar("VISUAL EFFECTS", gGxtString);
                 pMainString = gGxtString;
             }
@@ -1274,7 +1261,6 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
 #ifdef PLATFORM_3DS
             case MENUOPT_ONOFF_FPS_COUNTER:
             {
-                // task-54: show FPS counter toggle state
                 bool8 GetFpsCounter();
                 if (GetFpsCounter())
                     pExtraString = TheText.Get("FEM_ON");
@@ -1284,7 +1270,6 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
             }
             case MENUOPT_ONOFF_STEREO_3D:
             {
-                // task-55: show stereoscopic 3D toggle state
                 bool8 GetStereo3D();
                 if (GetStereo3D())
                     pExtraString = TheText.Get("FEM_ON");
@@ -1292,7 +1277,6 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                     pExtraString = TheText.Get("FEM_OFF");
                 break;
             }
-            // task-61: show 3DS visual effects toggle states
             case MENUOPT_ONOFF_BLOOM:
                 pExtraString = TheText.Get(GetVfxBloom() ? "FEM_ON" : "FEM_OFF");
                 break;
@@ -1453,8 +1437,6 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
 #else
                     CFont::SetScale(StretchX(0.35f), StretchY(0.95f));
 #endif
-                // task-54: superseded, hardcoded audio row index
-                // else if (CurrentScreen == SCR_AUDIO && OptionLoop == 5)
                 else if (aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nAction == MENUOPT_CHANNEL)
 #ifdef PLATFORM_3DS
                     CFont::SetScale(StretchX(0.56f), StretchY(largeText ? 1.6f : 1.0f));
@@ -1717,8 +1699,6 @@ void CMenuManager::PrintStats()
     Int32 NumLines = CStats::ConstructStatLine(STATS_COUNT_LINES, StatCategory);
     CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
 #ifdef PLATFORM_3DS
-    // task-7.20: superseded, small Stats lines
-    // CFont::SetScale(StretchX(0.3f), StretchY(0.75f));
     CFont::SetScale(StretchX(0.3f), StretchY(1.6f));
 #else
     CFont::SetScale(StretchX(0.3f), StretchY(0.75f));
@@ -1792,8 +1772,6 @@ void CMenuManager::PrintStats()
     CFont::SetColor(CRGBA(225, 225, 225, 255));
     CFont::SetFontStyle(FO_FONT_STYLE_HEADING);
 #ifdef PLATFORM_3DS
-    // task-7.20: superseded, small Stats rating
-    // CFont::SetScale(StretchX(0.6f), StretchY(0.8f));
     CFont::SetScale(StretchX(0.6f), StretchY(1.6f));
 #else
     CFont::SetScale(StretchX(0.6f), StretchY(0.8f));
@@ -3597,8 +3575,6 @@ void CMenuManager::SetDefaultPreferences(int8 ScreenToDefault)
         m_PrefsFrameLimiter = true;
         m_PrefsDisplayHud = true;
 #ifdef PLATFORM_3DS
-        // task-54: superseded, gallery saving disabled on 3DS
-        // m_PrefsSavePhotosToGallery = true;
         m_PrefsSavePhotosToGallery = false;
 #else
         m_PrefsSavePhotosToGallery = true;
@@ -3616,14 +3592,10 @@ void CMenuManager::SetDefaultPreferences(int8 ScreenToDefault)
         break;
     case SCR_CONTROLLER_CONFIG_PC:
 #ifdef PLATFORM_3DS
-        // task-54: superseded, desktop defaults to mouse
-        // m_ControlMethod = 0;
         m_ControlMethod = CONTROL_METHOD_JOYPAD;
         MousePointerStateHelper.SetUpAndDownInverted(false);
         CVehicle::m_bEnableMouseSteering = false;
         CCamera::m_fMouseAccelHorzntl = MOUSE_ACCEL_DEFAULT;
-        // task-54: superseded, desktop uses mouse camera
-        // CCamera::m_bUseMouse3rdPerson = true;
         CCamera::m_bUseMouse3rdPerson = false;
 #else
         m_ControlMethod = 0;
@@ -3731,7 +3703,6 @@ uint8 CMenuManager::GetNumberOfMenuOptions()
 }
 
 #ifdef PLATFORM_3DS
-// task-43: native GTA SA GitHub Releases update screen
 namespace {
 
 enum UpdateUiAction {

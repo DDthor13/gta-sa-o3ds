@@ -84,7 +84,7 @@ bool Recover(const char *target, const char *temporary, bool removeTemporary)
     return true;
 }
 
-// task-6.103: names compared as the card does
+// Compare filenames case-insensitively to match the SD card FAT filesystem.
 struct NameLess {
     bool operator()(const std::string &left, const std::string &right) const
     {
@@ -147,14 +147,6 @@ bool PortPersistRecover(const char *target)
 void PortPersistRecoverUserFiles()
 {
     std::string folder = PortGameUserDirectory();
-    // task-6.103: superseded, 30 card checks a start
-    // PortPersistRecover((folder + "/gta_sa.set").c_str());
-    // PortPersistRecover((folder + "/settings.ini").c_str());
-    // for (int slot = 1; slot <= 8; slot++) {
-    //     char name[32];
-    //     snprintf(name, sizeof(name), "/GTASAsf%d.b", slot);
-    //     PortPersistRecover((folder + name).c_str());
-    // }
     // One listing; only a .bak or .tmp needs work
     // - unlisted folder: every file checked
     std::string files[10] = {"gta_sa.set", "settings.ini"};

@@ -34,7 +34,7 @@ char lastReport[320];
 char screenText[160];
 u64 hostTick;
 struct Thread_tag *const FAKE_THREAD = (struct Thread_tag *)0x1000;
-// task-6.63: threads the kernel has or has not ended
+// Capacity of simulated ending threads for reaping and join tests
 const int ENDING_THREADS = 20;
 // Not negative: R_FAILED misses it
 const Result WAIT_TIMED_OUT = 0x09401BFE;
@@ -58,7 +58,7 @@ void Reset()
 
 }  // namespace
 
-// task-6.63: an ending thread, libctru's and the kernel's view
+// Model libctru and kernel thread state transitions during exit:
 // - finished: set by threadExit before the exit
 // - ended: the kernel handle is signaled
 // - stored: the creator wrote the handle after the svc
@@ -86,7 +86,7 @@ void ResetEnding()
 }  // namespace
 
 // libctru: ~0 once finished is set
-// - task-6.63: 0 until the creator stores it
+// - returns 0 until the creator thread stores the handle
 extern "C" Handle threadGetHandle(Thread thread)
 {
     if (thread->finished)
@@ -95,7 +95,7 @@ extern "C" Handle threadGetHandle(Thread thread)
 }
 
 // Signaled only once the kernel ended the thread
-// - task-6.66: an endless wait outlasts the thread's exit
+// - an infinite wait outlasts the worker thread exit
 extern "C" Result svcWaitSynchronization(Handle handle, s64 nanoseconds)
 {
     lastTimeout = nanoseconds;
@@ -277,7 +277,7 @@ void Failed()
     refuseAll = false;
 }
 
-// task-6.43: core 2 or nothing
+// Verify core-2-only thread creation fails cleanly when core 2 unavailable
 void Core2Only()
 {
     Reset();
@@ -326,7 +326,7 @@ void Busy()
     start = PortThreadsNow();
     hostTick += SYSCLOCK_ARM11 / 500;
     PortThreadsBusy(PORT_THREAD_READER, start);
-    // task-6.43: skin worker, one 4 ms job
+    // Record one 4 ms busy interval for the skinning worker
     start = PortThreadsNow();
     hostTick += SYSCLOCK_ARM11 / 250;
     PortThreadsBusy(PORT_THREAD_SKIN, start);
@@ -352,7 +352,7 @@ void Busy()
                              "wakes=0.0/s") == 0);
 }
 
-// task-6.63: retired threads are freed once ended
+// Retired threads are freed only after kernel marks them ended
 // The thread's exit, as threadExit runs it
 void End(Thread thread)
 {
@@ -430,7 +430,7 @@ void Reaping()
     CHECK(lockDepth == 0);
 }
 
-// task-6.66: an owner frees what it stopped
+// Verify owner frees worker resources only after thread fully ends
 void FreeAfterEnd()
 {
     ResetEnding();
@@ -469,7 +469,7 @@ void Marker()
     PortThreadCreate(PORT_THREAD_READER, Entry, NULL, 0x10000, 0x2f, false, &watermark);
     CHECK(createCores[1] == 0);
     CHECK(markerReads == 1);
-    // task-6.43: the marker keeps skinning off core 2
+    // Verify core0-only marker prevents core-2-only skinning worker creation
     CHECK(PortThreadCreateCore2Only(PORT_THREAD_SKIN, Entry, NULL, 0x4000, 0x30, false, &watermark) == NULL);
     CHECK(createCalls == 2);
     CHECK(strcmp(lastEvent, "thread: skin not started, core0-only test switch") == 0);

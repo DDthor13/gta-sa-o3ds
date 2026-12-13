@@ -21,7 +21,7 @@ inline void PortDxtInterpolate(unsigned short first, unsigned short second, bool
     }
 }
 
-// task-52: unbiased rounding and 2x2 Bayer dithering
+// Pack RGB565 and RGBA4 texels with 2x2 Bayer dithering.
 inline unsigned short PortPackRgb565Dither(unsigned char red, unsigned char green, unsigned char blue,
                                            unsigned int x, unsigned int y)
 {
@@ -45,7 +45,7 @@ inline unsigned short PortPackRgba4Dither(unsigned char red, unsigned char green
     return (unsigned short)((r4 << 12) | (g4 << 8) | (b4 << 4) | a4);
 }
 
-// task-52: PICA200 GPU_RGBA8 word packing (bytes A, B, G, R)
+// Pack texels into PICA200 GPU_RGBA8 byte order (A, B, G, R).
 inline unsigned int PortPackRgba8(unsigned char red, unsigned char green, unsigned char blue, unsigned char alpha)
 {
     return ((unsigned int)red << 24) | ((unsigned int)green << 16) | ((unsigned int)blue << 8) | (unsigned int)alpha;

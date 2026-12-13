@@ -43,7 +43,7 @@ struct MeshInstance {
     bool vertexAlpha;
 };
 
-// task-64: cached static GPU-skin linear buffers and palette batches
+// Cached static GPU-skinning linear vertex/index buffers and bone-palette batches.
 struct GpuSkinInstance {
     RwUInt8 *storage;
     size_t bytes;
@@ -61,23 +61,21 @@ struct GpuSkinInstance {
 struct GeometryInstance {
     RwUInt8 *storage;
     size_t bytes;
-    // task-6.60: superseded
-    // PortWorldVertex *vertices;
     void *vertices;
     RwUInt16 *indices;
     RwUInt32 numVertices;
     RwUInt16 serialNumber;
     RwUInt16 numMeshes;
     bool normals;
-    // task-6.60: vertex layout and per-model packing transform
+    // Vertex layout format and per-model 16-bit quantization transform.
     int vertexLayout;
     PortWorldPackTransform pack;
-    // task-6.83: copies for one wheel-set draw
+    // Batched wheel-set copies for drawing multiple wheels together:
     // - entry-shaped heap block, not in the arena
     // - in the set itself: its number of copies
     RwResEntry *wheels;
     int wheelCount;
-    // task-64: static GPU-skin vertex/index block, built lazily once
+    // Lazily built static GPU-skinning buffers and batch metadata.
     GpuSkinInstance *gpuSkin;
     bool gpuSkinTried;
 };
@@ -95,20 +93,20 @@ struct InstanceSource {
     const RwRGBA *colors;
     const RwRGBA *night;
     const RwTexCoords *texCoords;
-    // task-6.24: second set, into the night bytes
+    // Second texture coordinate set packed into the night colour bytes.
     const RwTexCoords *texCoords1;
     const RpMeshHeader *meshHeader;
     // Skinned: no vertex storage, per-frame vertices
     bool skinned;
-    // task-6.60: keep 32-byte floats (vehicles, env maps, morphs)
+    // Keep 32-byte float vertices for vehicles, env maps, and morphs.
     bool keepFloat;
 };
 
 struct NodeData {
     PortAtomicRender render;
-    // task-6.3: a custom pipeline's render callback
+    // Custom pipeline render callback invoked per atomic.
     PortPipeRenderCallBack callback;
-    // task-6.24: instance the second UV set
+    // Pack second texture coordinate set during geometry instancing.
     bool texCoords1;
 };
 
@@ -116,17 +114,13 @@ rwIm3DPool *im3dPool;
 unsigned im3dGeneration;
 unsigned im3dCopiedGeneration;
 PortWorldVertex *im3dVertices;
-// task-60: superseded
-// unsigned im3dLines;
-// task-6.3: superseded
-// unsigned skinnedSkipped;
 
 typedef char CheckPackedVertexSize[sizeof(PortWorldPackedVertex) == 20 ? 1 : -1];
 typedef char CheckPackedNormalVertexSize[sizeof(PortWorldPackedNormalVertex) == 24 ? 1 : -1];
 
 void FreeGeometryStorage(void *storage, size_t bytes)
 {
-    // task-6.112: before the address is reused
+    // Drop cached vertex-path copies before linear memory address is reused.
     PortRenderGeometryGone(storage, bytes);
     linearFree(storage);
     PortRenderGeometryFree(bytes);
@@ -137,13 +131,13 @@ void FreeGeometryStorage(void *storage, size_t bytes)
 void DestroyInstance(RwResEntry *entry)
 {
     GeometryInstance *instance = (GeometryInstance *)(entry + 1);
-    // task-6.83: its wheel set goes with it
+    // Release any batched wheel-set copies attached to this instance.
     if (instance->wheels) {
         DestroyInstance(instance->wheels);
         free(instance->wheels);
         instance->wheels = NULL;
     }
-    // task-64: defer-free cached GPU-skin buffers
+    // Defer release of cached GPU-skinning buffers until GPU finishes reading.
     if (instance->gpuSkin) {
         GpuSkinInstance *gs = instance->gpuSkin;
         if (gs->storage) {
@@ -193,7 +187,7 @@ bool MeshPrimitive(RwUInt32 flags, GPU_Primitive_t *primitive)
     }
 }
 
-// task-6.24: second UV in the night bytes
+// Pack second UV coordinate into night colour bytes:
 // - per coordinate u16 = (uv + 32) * 1024
 // - world.v.pica unpacks it for env map 2
 RwUInt16 PackCoordinate(float value)
@@ -259,7 +253,7 @@ void FillVertices(PortWorldVertex *vertices, const InstanceSource &source, bool 
     }
 }
 
-// task-6.60: pack static map vertices into 20 or 24 bytes
+// Quantize static map vertices into 20-byte or 24-byte packed layouts.
 void FillPackedVertices(void *storage, const InstanceSource &source, const PortWorldPackTransform &pack,
                         bool hasNormals)
 {
@@ -320,7 +314,7 @@ void FillPackedVertices(void *storage, const InstanceSource &source, const PortW
 // - failures skip the owner and count it
 RwResEntry *Instance(void *owner, RwResEntry **ownerRef, const InstanceSource &source)
 {
-    // task-6.34: instancing time for the counters
+    // Measure geometry instancing duration for performance counters.
     unsigned long long start = PortCountersNow();
     const RpMeshHeader *header = source.meshHeader;
     GPU_Primitive_t primitive;
@@ -356,24 +350,18 @@ RwResEntry *Instance(void *owner, RwResEntry **ownerRef, const InstanceSource &s
         vertexLayout = hasNormals ? PORT_WORLD_LAYOUT_PACKED_24 : PORT_WORLD_LAYOUT_PACKED_20;
         vertexStride = hasNormals ? sizeof(PortWorldPackedNormalVertex) : sizeof(PortWorldPackedVertex);
     }
-    // task-6.60: superseded
-    // size_t vertexBytes = source.skinned ? 0 : source.numVertices * sizeof(PortWorldVertex);
     size_t vertexBytes = source.skinned ? 0 : source.numVertices * vertexStride;
     size_t bytes = vertexBytes + totalIndices * sizeof(RwUInt16);
     RwUInt8 *storage = (RwUInt8 *)linearAlloc(bytes);
     if (!storage) {
         RwResourcesFreeResEntry(entry);
-        // task-6.62: the pool yields before the next frame
+        // Trigger linear pool reclamation when allocation fails.
         PortMemoryLinearShortfall(bytes);
         PortRenderRejectMesh("geometry linear memory");
         return NULL;
     }
     instance->storage = storage;
     instance->bytes = bytes;
-    // task-6.3: superseded
-    // instance->vertices = (PortWorldVertex *)storage;
-    // task-6.60: superseded
-    // instance->vertices = source.skinned ? NULL : (PortWorldVertex *)storage;
     instance->vertices = source.skinned ? NULL : (void *)storage;
     instance->indices = (RwUInt16 *)(storage + vertexBytes);
     instance->numVertices = source.numVertices;
@@ -381,8 +369,6 @@ RwResEntry *Instance(void *owner, RwResEntry **ownerRef, const InstanceSource &s
     instance->numMeshes = header->numMeshes;
     instance->vertexLayout = vertexLayout;
     instance->pack = pack;
-    // task-6.3: superseded
-    // FillVertices(instance->vertices, source, &instance->normals);
     if (instance->vertices) {
         if (pack.packed) {
             instance->normals = hasNormals;
@@ -406,10 +392,6 @@ RwResEntry *Instance(void *owner, RwResEntry **ownerRef, const InstanceSource &s
         for (RwUInt32 j = 0; j < mesh[i].numIndices; j++) {
             RwUInt16 index = mesh[i].indices[j];
             instance->indices[next + j] = index;
-            // task-6.3: superseded
-            // if (index < source.numVertices &&
-            //     (instance->vertices[index].color.alpha != 255 || instance->vertices[index].night.alpha != 255))
-            //     out.vertexAlpha = true;
             // Source colours: skinned instances keep no vertices
             if (index < source.numVertices && ((source.colors && source.colors[index].alpha != 255) ||
                                                (source.night && source.night[index].alpha != 255)))
@@ -418,8 +400,6 @@ RwResEntry *Instance(void *owner, RwResEntry **ownerRef, const InstanceSource &s
         next += mesh[i].numIndices;
     }
     // Before any draw reads the block
-    // task-8.5: superseded untimed flush
-    // GSPGPU_FlushDataCache(storage, bytes);
     PortGpuFlush(storage, bytes);
     PortRenderGeometryAlloc(bytes);
     PortCountersInstance(start, source.numVertices);
@@ -465,7 +445,7 @@ bool CollectLights(RwUInt32 flag, PortWorldLights *lights)
     return lighting;
 }
 
-// task-6.19: one eligible local in world space
+// Append one eligible point or spot light in world space.
 bool AppendLocalLight(RpLight *light, PortWorldLights *lights)
 {
     float radius = RpLightGetRadius(light);
@@ -548,7 +528,7 @@ bool CollectSectorLocalLights(RpWorldSector *sector, PortWorldLights *lights)
     return lighting;
 }
 
-// task-6.83: wheels drawn from a set, else 0
+// Active wheel-set copy count during batched wheel drawing, else 0:
 // - the first copies of each mesh: fewer wheels
 int drawingWheels;
 
@@ -572,8 +552,6 @@ bool RenderMesh(const GeometryInstance *instance, RwUInt16 i, RwUInt32 flags, Po
     PortWorldMesh mesh;
     memset(&mesh, 0, sizeof(mesh));
     mesh.drawClass = drawClass;
-    // task-6.3: superseded
-    // mesh.vertices = instance->vertices;
     mesh.vertices = vertices ? vertices : instance->vertices;
     mesh.indices = instance->indices + source.firstIndex;
     // Count a shared buffer once
@@ -589,10 +567,10 @@ bool RenderMesh(const GeometryInstance *instance, RwUInt16 i, RwUInt32 flags, Po
             mesh.uvOffset[1] = instance->pack.uvOffset[1];
         }
     }
-    // task-6.112: instance storage; skinned copies per frame
+    // Instance indices outlive the frame; CPU-skinned vertices do not.
     mesh.lastingIndices = true;
     mesh.lastingVertices = !vertices;
-    // task-61: mark skinned ped meshes for fragment lighting
+    // Mark CPU-skinned pedestrian meshes as eligible for per-fragment lighting.
     mesh.skinned = vertices != NULL;
     bool white = *(const RwUInt32 *)&material->color == *(const RwUInt32 *)&WHITE;
     mesh.color = (flags & rpGEOMETRYMODULATEMATERIALCOLOR) && !white ? material->color : WHITE;
@@ -600,20 +578,15 @@ bool RenderMesh(const GeometryInstance *instance, RwUInt16 i, RwUInt32 flags, Po
     mesh.surfaceDiffuse = material->surfaceProps.diffuse;
     mesh.lit = lit;
     mesh.directionals = instance->normals;
-    // task-6.126: wheel copies carry matrix rows
+    // Wheel-set copies carry per-vertex uniform row indices.
     mesh.rows = instance->wheelCount != 0;
     mesh.vertexAlpha = source.vertexAlpha || material->color.alpha != 255;
-    // task-6.83: fewer wheels: the first copies
+    // Limit drawn indices and vertices when fewer wheels are visible:
     // - counted vertices: those copies' only
     if (drawingWheels > 0 && drawingWheels < instance->wheelCount) {
         mesh.numIndices = source.numIndices / instance->wheelCount * drawingWheels;
         mesh.numVertices = mesh.numVertices / instance->wheelCount * drawingWheels;
     }
-    // task-6.20: superseded
-    // if (render == PORT_ATOMIC_RENDER_DEFAULT)
-    //     mesh.texture = textured ? material->texture : NULL;
-    // else
-    //     mesh.texture = material->texture;
     // Both paths test the flags (D3D9RenderPreLit)
     mesh.texture = textured ? material->texture : NULL;
     // Unlit buildings skip the material colour
@@ -621,11 +594,9 @@ bool RenderMesh(const GeometryInstance *instance, RwUInt16 i, RwUInt32 flags, Po
         mesh.color = WHITE;
     if (!lit && !prelit) {
         mesh.texture = NULL;
-        // task-62: superseded, keep cached prelit weapons black in shadow pass
-        // mesh.color = WHITE;
         mesh.color = OPAQUE_BLACK;
     }
-    // task-61: gated MatFX env map pass on world and buildings
+    // Draw gated MatFX environment-map pass on world and building atomics.
     if (allowMatfx && PortVfxGetMatFxEnv() && !vertices && instance->normals) {
         PortRenderPass matfxPass;
         if (PortMatFXSetupPass(render, matfxAtomic, material, &matfxPass)) {
@@ -649,7 +620,7 @@ void RenderInstance(const GeometryInstance *instance, RwUInt32 flags, PortAtomic
                   counted;
 }
 
-// task-6.83: list indices of one mesh, NULL counts
+// Expand strip or fan into triangle list indices; NULL counts:
 // - strips: odd triangles swapped, as the GPU orders them
 // - fans from the first index; degenerates dropped
 RwUInt32 ListIndices(GPU_Primitive_t primitive, const RwUInt16 *in, RwUInt32 count, RwUInt16 offset, RwUInt16 *out)
@@ -682,7 +653,7 @@ RwUInt32 ListIndices(GPU_Primitive_t primitive, const RwUInt16 *in, RwUInt32 cou
     return used;
 }
 
-// task-6.83: count copies of an instance, one block
+// Duplicate an atomic instance into one contiguous wheel-set vertex/index block:
 // - copy k: normal w = 7(k+1), its first shader row
 // - per mesh: copy 0's triangles, then copy 1's
 RwResEntry *BuildWheelSet(const GeometryInstance *instance, int count)
@@ -742,7 +713,7 @@ RwResEntry *BuildWheelSet(const GeometryInstance *instance, int count)
     return entry;
 }
 
-// task-6.83: this frame's wheel group of a clump
+// Track one clump's matching wheel atomics within the current frame:
 // - atomics with the same geometry and callback, drawn
 // - exact: its materials allow one draw each
 // - ready: the leader draws the set
@@ -769,7 +740,7 @@ RpAtomic *GatherWheel(RpAtomic *atomic, void *data)
     return atomic;
 }
 
-// task-6.83: materials one set draws exactly
+// Return true if all materials support batched wheel-set rendering:
 // - opaque: blending order would change across wheels
 // - no env map 2: its scroll is per atomic
 bool WheelSetExact(const GeometryInstance *instance, RwUInt32 flags)
@@ -796,7 +767,7 @@ PortDrawClass AtomicDrawClass(PortAtomicRender render)
                                                       : PORT_DRAW_ATOMIC;
 }
 
-// task-6.3: the atomic a render callback draws
+// Active atomic entry state shared with custom render callbacks:
 // - custompipes.h queries and draws through it
 struct CallbackDraw {
     RwResEntry *entry;
@@ -823,13 +794,13 @@ RwResEntry *ValidEntry(RwResEntry *entry, const RpMeshHeader *header, bool stale
 
 }  // namespace
 
-// task-6.112: ListIndices without an offset
+// Copy geometry indices into an output buffer starting with zero offset.
 RwUInt32 PortPipeListIndices(GPU_Primitive_t primitive, const RwUInt16 *in, RwUInt32 count, RwUInt16 *out)
 {
     return ListIndices(primitive, in, count, 0, out);
 }
 
-// task-64: true once GPU skin build failed
+// Return true when building the static GPU skin instance previously failed.
 bool PortPipeGpuSkinFailed(const RpGeometry *geometry)
 {
     if (!geometry || !geometry->repEntry)
@@ -838,10 +809,10 @@ bool PortPipeGpuSkinFailed(const RpGeometry *geometry)
     return instance->gpuSkinTried && !instance->gpuSkin;
 }
 
-// task-6.83: decide for one wheel atomic
-// - group of 2 to 6 with exact materials
-// - the group's first atomic draws them all
-// - false: drawn with its group, skip it
+// Group matching vehicle wheels so the leader atomic draws them together:
+// - matches two to six atomics with identical materials
+// - first atomic draws the set and returns true
+// - later atomics are skipped and return false
 bool PortVehicleWheelSetBegin(RpAtomic *atomic)
 {
     wheelLeader = NULL;
@@ -895,7 +866,7 @@ bool PortVehicleWheelSetBegin(RpAtomic *atomic)
     return true;
 }
 
-// task-6.83: the leader not drawn: others alone
+// Clear the active wheel group and invalidate cache if leader never drew.
 void PortVehicleWheelSetEnd()
 {
     if (wheelLeader)
@@ -905,7 +876,7 @@ void PortVehicleWheelSetEnd()
 
 namespace {
 
-// task-64: lazily build static GPU-skin linear buffers and bone-palette batches
+// Lazily build static GPU-skin linear buffers and bone-palette batches for a geometry.
 GpuSkinInstance *BuildGpuSkinInstance(RpGeometry *geometry, RpSkin *skin)
 {
     if (!geometry || !skin || geometry->numVertices <= 0 || !geometry->mesh || !geometry->mesh->numMeshes)
@@ -1000,7 +971,7 @@ GpuSkinInstance *BuildGpuSkinInstance(RpGeometry *geometry, RpSkin *skin)
     return gs;
 }
 
-// task-64: submit static GPU-skin batches with per-batch camera-space bones
+// Submit static GPU-skin batches with per-batch camera-space bones.
 void RenderGpuSkinInstance(const GeometryInstance *instance, const GpuSkinInstance *gs, RwUInt32 flags,
                            PortAtomicRender render, bool lit, PortDrawClass drawClass)
 {
@@ -1051,7 +1022,7 @@ void RenderGpuSkinInstance(const GeometryInstance *instance, const GpuSkinInstan
     }
 }
 
-// task-6.33: the node body, timed by its wrapper
+// Atomic node implementation, wrapped externally for render-stage timing.
 RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
 {
     RpAtomic *atomic = (RpAtomic *)RxPipelineNodeParamGetData(params);
@@ -1064,21 +1035,12 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
         PortRenderRejectMesh("native geometry");
         return TRUE;
     }
-    // task-6.3: superseded
-    // // Skinned meshes wait for TASK-6.3
-    // if (RpSkinGeometryGetSkin(geometry)) {
-    //     if (!skinnedSkipped++)
-    //         PortDiagEvent("renderer", "skinned atomics skipped");
-    //     return TRUE;
-    // }
     RpSkin *skin = RpSkinGeometryGetSkin(geometry);
     RwInt32 numMorphTargets = RpGeometryGetNumMorphTargets(geometry);
     const RpInterpolator &interpolator = atomic->interpolator;
     bool morphing = numMorphTargets != 1 && interpolator.startMorphTarget != interpolator.endMorphTarget;
     RwResEntry **ownerRef = numMorphTargets == 1 ? &geometry->repEntry : &atomic->repEntry;
     void *owner = numMorphTargets == 1 ? (void *)geometry : (void *)atomic;
-    // task-6.3: superseded
-    // RwResEntry *entry = ValidEntry(*ownerRef, geometry->mesh, geometry->lockedSinceLastInst != 0 || morphing);
     // A skin set or removed after instancing
     bool layout = *ownerRef && (((const GeometryInstance *)(*ownerRef + 1))->vertices == NULL) != (skin != NULL);
     bool stale = geometry->lockedSinceLastInst != 0 || morphing || layout;
@@ -1104,8 +1066,6 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
             source.texCoords1 = geometry->texCoords[1];
         source.meshHeader = geometry->mesh;
         source.skinned = skin != NULL;
-        // task-61: superseded
-        // source.keepFloat = node && node->callback != NULL;
         // Keep env-mapped meshes unpacked for exact normals
         source.keepFloat = (node && node->callback != NULL) || PortMatFXHasEnvMap(geometry);
         entry = Instance(owner, ownerRef, source);
@@ -1118,10 +1078,10 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
     PortAtomicRender render = data ? data->render : PORT_ATOMIC_RENDER_DEFAULT;
     GeometryInstance *mutableInstance = (GeometryInstance *)(entry + 1);
     const GpuSkinInstance *gpuSkin = NULL;
-    // task-6.3: skinned vertices, camera-relative world space
+    // Skinned vertices are produced in camera-relative world space.
     const PortWorldVertex *skinned = NULL;
     if (skin) {
-        // task-64: native 4-weight GPU vertex-shader skinning with CPU fallback
+        // Use native four-weight GPU vertex-shader skinning with CPU fallback.
         if (PortVfxGetGpuSkinning() && PortRenderSkinReady() && !(data && data->callback) && numMorphTargets == 1) {
             if (!mutableInstance->gpuSkinTried) {
                 mutableInstance->gpuSkinTried = true;
@@ -1138,13 +1098,13 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
             }
         }
         if (!gpuSkin) {
-            // task-6.56: skinning as its own render stage
+            // Measure CPU skinning under its dedicated render stage.
             PORT_RENDER(PORT_RENDER_SKIN, skinned = PortSkinAtomic(atomic, geometry, skin));
             if (!skinned)
                 return TRUE;
         }
     }
-    // task-6.83: a wheel set: its copies, every frame matrix
+    // Collect all wheel-set transforms to instance the whole group together.
     RwResEntry *wheels = NULL;
     const RwMatrix *wheelMatrices[PORT_MAX_WHEEL_SET];
     if (atomic == wheelLeader && !skinned && !gpuSkin && entry == geometry->repEntry) {
@@ -1154,9 +1114,7 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
         wheelGroup.ready = wheels != NULL;
         wheelLeader = NULL;
     }
-    // task-6.35: model triangles, beside strip primitives
-    // task-6.83: superseded, one atomic's
-    // PortVisibilityModelTriangles(geometry->numTriangles);
+    // Count source model triangles alongside strip primitive statistics.
     PortVisibilityModelTriangles(geometry->numTriangles * (wheels ? wheelGroup.count : 1));
     bool timing = PortCountersTiming();
     unsigned long long stage = timing ? PortCountersNow() : 0;
@@ -1164,7 +1122,7 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
     bool lit = (geometry->flags & rpGEOMETRYLIGHT) && CollectLights(rpLIGHTLIGHTATOMICS, &lights);
     if (geometry->flags & rpGEOMETRYLIGHT)
         lit = CollectAtomicLocalLights(atomic, &lights) || lit;
-    // task-64: GPU-skinned atomics upload camera-space lights and bones directly
+    // GPU-skinned atomics upload camera-space lights and bone palettes directly.
     if (gpuSkin) {
         PortRenderSetSkinLights(lit ? &lights : NULL);
         if (timing)
@@ -1175,8 +1133,6 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
     PortRenderSetLights(lit ? &lights : NULL);
     if (timing)
         stage = PortCountersStage(PORT_STAGE_LIGHTS, stage);
-    // task-6.3: superseded
-    // PortRenderSetObject(RwFrameGetLTM(RpAtomicGetFrame(atomic)));
     const GeometryInstance *instance = (const GeometryInstance *)(entry + 1);
     if (skinned)
         PortRenderSetCameraRelative();
@@ -1189,7 +1145,7 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
         PortRenderSetObject(RwFrameGetLTM(RpAtomicGetFrame(atomic)));
     if (timing)
         PortCountersStage(PORT_STAGE_MATRIX, stage);
-    // task-6.83: the set's copies stand in
+    // Substitute the instanced wheel-set geometry entry and draw count.
     if (wheels) {
         entry = wheels;
         drawingWheels = wheelGroup.count;
@@ -1199,21 +1155,14 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
         balance = PortPipeDayNightBalance();
     }
     PortRenderSetDayNight(balance);
-    // task-6.3: superseded
-    // RenderInstance((const GeometryInstance *)(entry + 1), geometry->flags, render, lit);
     if (data && data->callback) {
         CallbackDraw draw = {entry, render, lit, skinned, false};
         callbackDraw = draw;
         data->callback(entry, atomic, rpATOMIC, geometry->flags);
         callbackDraw.entry = NULL;
-        // task-6.24: drop the car pipeline terms
+        // Clear per-pass car pipeline state after callback rendering finishes.
         PortRenderEndPasses();
     } else {
-        // task-61: superseded
-        // // task-6.24: MatFX passes are not drawn
-        // PortMatFXSkipped(atomic);
-        // RenderInstance((const GeometryInstance *)(entry + 1), geometry->flags, render, lit, skinned,
-        //                AtomicDrawClass(render));
         bool matfxAtomic = RpMatFXAtomicQueryEffects(atomic) != 0;
         if (!PortVfxGetMatFxEnv())
             PortMatFXSkipped(atomic);
@@ -1233,7 +1182,7 @@ RwBool AtomicAllInOneNode(RxPipelineNode *self, const RxPipelineNodeParam *param
     return result;
 }
 
-// task-6.33: the node body, timed by its wrapper
+// World-sector node implementation, wrapped externally for render-stage timing.
 RwBool WorldSectorNode(const RxPipelineNodeParam *params)
 {
     RpWorldSector *sector = (RpWorldSector *)RxPipelineNodeParamGetData(params);
@@ -1275,8 +1224,6 @@ RwBool WorldSectorNode(const RxPipelineNodeParam *params)
         PortCountersStage(PORT_STAGE_MATRIX, stage);
     PortRenderSetDayNight(-1.0f);
     // World flags share the geometry flag bits
-    // task-6.3: superseded
-    // RenderInstance((const GeometryInstance *)(entry + 1), flags, PORT_ATOMIC_RENDER_DEFAULT, lit);
     RenderInstance(instance, flags, PORT_ATOMIC_RENDER_DEFAULT, lit, NULL, PORT_DRAW_SECTOR);
     return TRUE;
 }
@@ -1309,7 +1256,7 @@ RwBool ImmInstanceNode(RxPipelineNode *, const RxPipelineNodeParam *params)
 
 bool Im3DPrimitive(RwPrimitiveType type, GPU_Primitive_t *primitive)
 {
-    // task-6.69: types the game sends
+    // Record Im3D primitive types submitted by the game.
     PortRenderCountIm3DType(type);
     switch (type) {
     case rwPRIMTYPETRILIST:
@@ -1386,7 +1333,7 @@ void ReadIm3DEndpoint(const rwIm3DPool *pool, RwUInt32 index, const RwMatrix *lt
     out->color.alpha = (RwUInt8)(in.color >> 24);
 }
 
-// task-60: expand Im3D lines, polylines, and points into thin quads
+// Expand Im3D lines, polylines, and points into thin screen-facing quads.
 RwBool SubmitExpandedIm3D(const rwIm3DPool *pool, RwUInt32 numVertices)
 {
     const _rwIm3DPoolStash &stash = pool->stash;
@@ -1477,7 +1424,7 @@ RwBool SubmitExpandedIm3D(const rwIm3DPool *pool, RwUInt32 numVertices)
     return TRUE;
 }
 
-// task-6.33: the node body, timed by its wrapper
+// Immediate-mode submission node implementation, wrapped externally for render-stage timing.
 RwBool SubmitNoLight()
 {
     const rwIm3DPool *pool = im3dPool;
@@ -1489,13 +1436,6 @@ RwBool SubmitNoLight()
         return TRUE;
     GPU_Primitive_t primitive;
     if (!Im3DPrimitive(stash.primType, &primitive)) {
-        // task-60: superseded
-        // // task-6.130: lines count, without screen fill
-        // if (!PortRenderIm3DMeter(stash.primType, pool->elements, pool->stride, stash.indices, stash.numIndices, stash.ltm,
-        //                          !(stash.flags & rwIM3D_ALLOPAQUE)))
-        //     return TRUE;
-        // if (!im3dLines++)
-        //     PortDiagEvent("renderer", "im3d lines and points skipped");
         if (PortIm3DIsExpandedPrimitive(stash.primType))
             return SubmitExpandedIm3D(pool, numVertices);
         return TRUE;
@@ -1521,7 +1461,7 @@ RwBool SubmitNoLight()
         }
         indices[i] = (RwUInt16)index;
     }
-    // task-6.130: class switches skip the whole draw
+    // Skip the entire draw when render-class toggles disable Im3D passes.
     if (!PortRenderIm3DMeter(stash.primType, pool->elements, pool->stride, stash.indices, numIndices, stash.ltm,
                              !(stash.flags & rwIM3D_ALLOPAQUE)))
         return TRUE;
@@ -1577,9 +1517,9 @@ RxPipeline *PortPipeCreateAtomicPipe(RwUInt32 pluginId, PortAtomicRender render)
     return NULL;
 }
 
-// task-6.3: custompipes.h on the native node
-// - the PC car pipeline's render callback
-// - second UVs in the night bytes (task-6.24)
+// Create a custom atomic pipeline on the native node:
+// - installs the custom render callback for car pipelines
+// - optionally forwards secondary UVs into the night-color attribute
 RxPipeline *PortPipeCreateAtomicPipe(RwUInt32 pluginId, PortPipeRenderCallBack renderCB, RwBool texCoords1)
 {
     RxPipeline *pipe = PortPipeCreateAtomicPipe(pluginId, PORT_ATOMIC_RENDER_DEFAULT);

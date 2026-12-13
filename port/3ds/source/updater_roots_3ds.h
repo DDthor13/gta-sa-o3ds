@@ -1,7 +1,7 @@
 #ifndef GTASA_3DS_UPDATER_ROOTS_H
 #define GTASA_3DS_UPDATER_ROOTS_H
 
-/* task-43: pinned root CAs for GitHub and release CDN */
+/* Pinned root CA certificates for GitHub API and release CDN endpoints. */
 static const char GTASA_3DS_UPDATER_ROOT_CAS[] =
     "-----BEGIN CERTIFICATE-----\n"
     "MIIF3jCCA8agAwIBAgIQAf1tMPyjylGoG7xkDjUDLTANBgkqhkiG9w0BAQwFADCB\n"

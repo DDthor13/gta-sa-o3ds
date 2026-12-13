@@ -1,4 +1,4 @@
-// Geometry cache container checks (task-6.57)
+// Host unit tests verifying geometry cache container writes, reads, and rejections
 // - entries written, reopened and read back
 // - every rejection: its reason, and no entry
 

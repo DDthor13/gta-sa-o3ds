@@ -10,7 +10,7 @@
 #include "early_screen_3ds.h"
 #include "heap_split_3ds.h"
 
-// task-5.11: port sources use 32-bit enums
+// Compile-time check ensuring port sources are built with 32-bit enums.
 PORT_ABI_CHECK(port_enum_view, __ARM_SIZEOF_MINIMAL_ENUM == 4);
 
 extern "C" {
@@ -40,13 +40,6 @@ unsigned long Kib(u32 bytes)
 {
     return (unsigned long)(bytes / 1024);
 }
-
-// task-56: superseded, moved to early_screen_3ds.cpp on GFX_TOP
-// const int BOTTOM_WIDTH = 320;
-// const int BOTTOM_HEIGHT = 240;
-// const int HALT_BYTES_PER_PIXEL = 3;
-// void DrawText(u8 *frame, int row, const char *text) { ... }
-// void WaitForButton() { ... }
 
 }  // namespace
 
@@ -96,8 +89,7 @@ int PortReadMemoryCapsFile(char *text, unsigned size);
 
 namespace {
 
-// task-6.49: test switch, "TEXTURE STREAMING" in MiB
-// - each 1 to 64; otherwise the built-in caps
+// Parse custom texture and streaming caps (1 to 64 MiB each) from the test file.
 void ApplyMemoryCaps()
 {
     char text[32];
@@ -120,11 +112,8 @@ void ApplyMemoryCaps()
 bool PortHeapGrantReport()
 {
     ApplyMemoryCaps();
-    // task-6.28: pools follow the split
     if (grant.split.mode == PORT_HEAP_FULL || grant.split.mode == PORT_HEAP_REDUCED)
         PortMemorySetBudgets(grant.split.texture, grant.split.streaming);
-    // task-6.28: superseded, room for the pools
-    // char detail[240];
     char detail[320];
     snprintf(detail, sizeof(detail),
              "limit=%lu KiB used=%lu KiB granted=%lu KiB memtype=%lu region=%lu KiB mode=%s required=%lu KiB "
@@ -144,21 +133,8 @@ bool PortHeapGrantReport()
     return grant.split.mode == PORT_HEAP_FULL || grant.split.mode == PORT_HEAP_REDUCED;
 }
 
-// task-5.9: superseded, needed the diagnostics console.
-// void PortHeapGrantHalt()
-// {
-// #ifdef GTASA_3DS_DIAGNOSTICS_SCREEN
-//     consoleClear();
-//     iprintf("Not enough memory to start.\n\n");
-//     ...
-//     WaitForButton();
-//     gfxExit();
-// #endif
-// }
-
 void PortHeapGrantHalt()
 {
-    // task-56: SA-styled error card on top screen
     char granted[48], required[48];
     snprintf(granted, sizeof(granted), "Granted:  %lu KiB", Kib(grant.granted));
     snprintf(required, sizeof(required), "Required: %lu KiB", Kib(grant.split.required));
@@ -179,13 +155,4 @@ void PortHeapGrantHalt()
                          "Press any button to exit.", timeoutMs);
     PortDiagEvent("memory grant halt", "button pressed");
     gfxExit();
-    // task-56: superseded, plain bottom-screen BGR8 text
-    // if (!gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL))
-    //     gfxInitDefault();
-    // gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
-    // gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
-    // gfxSetDoubleBuffering(GFX_BOTTOM, true);
-    // ...
-    // WaitForButton();
-    // gfxExit();
 }

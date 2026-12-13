@@ -1,7 +1,7 @@
 #ifndef GTASA_3DS_SPECIAL_STICK_H
 #define GTASA_3DS_SPECIAL_STICK_H
 
-// task-65: filter C-Stick diagonal bleed on vertical-special vehicles
+// Separate horizontal look from vertical special controls to prevent diagonal stick bleed.
 inline void Port3dsFilterSpecialVehicleStick(int rightX, int rightY, int *outCameraX, int *outSpecialY, int *outYawX)
 {
     int cameraX = 0;

@@ -1,4 +1,4 @@
-// Stereoscopic 3D slider state and hysteresis (task-55)
+// Stereoscopic 3D slider state tracking with hysteresis thresholds.
 #ifndef GTASA_3DS_STEREO_STATE_H
 #define GTASA_3DS_STEREO_STATE_H
 

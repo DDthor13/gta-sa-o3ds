@@ -104,7 +104,7 @@ static void CheckDescription()
     CHECK(small[4] == '\0' && small[5] == 'x');
 }
 
-// task-6.100: script scales, limited to the range
+// Verify script scale overrides clamp within valid draw distance range
 static void CheckScriptScales()
 {
     char text[32];
@@ -116,7 +116,7 @@ static void CheckScriptScales()
     CHECK(Near(PortDrawDistanceScale(), GTASA_3DS_DRAW_DISTANCE_MIN));
     PortDrawDistanceSet(2.0f);
     CHECK(Near(PortDrawDistanceScale(), GTASA_3DS_DRAW_DISTANCE_MAX));
-    // task-6.116: the default is decision-24's
+    // Verify model detail scale defaults to 0.65 and clamps cleanly
     CHECK(PortModelDetailScale() == GTASA_3DS_MODEL_DETAIL_DEFAULT);
     CHECK(Near(PortModelDetailScale(), 0.65f));
     PortModelDetailSet(0.4f);

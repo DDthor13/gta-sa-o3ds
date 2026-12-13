@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// task-6.22: rotated PICA200 framebuffer-to-texture copy geometry
+// Describe rotated PICA200 framebuffer-to-texture copy layout and strides.
 struct PortCameraCopyLayout {
     int srcWidth;
     int srcHeight;

@@ -21,10 +21,10 @@ const size_t LOG_SIZE_LIMIT = GTASA_3DS_LOG_SIZE_LIMIT;
 #else
 const size_t LOG_SIZE_LIMIT = 32 * 1024;
 #endif
-// task-8.19: the measurement file of a scripted run
+// Unrotated measurement log path written only during scripted runs
 const char MEASURE_PATH[] = "sdmc:/3ds/gtasa/user/measure.log";
 const size_t MEASURE_LIMIT = 2 * 1024 * 1024;
-// task-8.21: families a build writes
+// Measurement log family header written by this test binary
 const char FAMILIES[] = "counters=1 visibility=1 visrest=1 bands=1 update=1 render=1 visparts=0";
 
 int failures;
@@ -34,7 +34,7 @@ ThreadFunc pendingEntry;
 void *pendingArgument;
 int createCalls;
 bool refuseThreads;
-// task-6.63: workers started, listed by themselves, freed
+// Counters for worker threads started, retired, and reaped during tests
 int startedThreads;
 int retiredThreads;
 int freedThreads;
@@ -42,8 +42,7 @@ bool inWorker;
 Thread retiredThread;
 int sleeps;
 int lineNumber;
-// task-6.63: locks held now, and at the create
-// - the worker lists itself past a create-time lock
+// Locks held currently and at thread creation; worker retires past lock
 std::vector<LightLock *> heldLocks;
 std::vector<LightLock *> heldAtCreate;
 bool passedGate;
@@ -182,13 +181,13 @@ void TestNoThread()
     refuseThreads = false;
 }
 
-// task-8.38: where a line is in the log, or npos
+// Return byte offset of needle in log, or npos if absent
 size_t Find(const char *needle)
 {
     return ReadFile(LOG_PATH).find(needle);
 }
 
-// task-8.38: the numbered lines from first on, once, in order
+// Verify numbered lines from first onward appear once in order
 void CheckLinesFrom(int first)
 {
     std::string text = ReadFile(PREVIOUS_LOG_PATH) + ReadFile(LOG_PATH);
@@ -205,7 +204,7 @@ void CheckLinesFrom(int first)
     }
 }
 
-// task-8.38: where the last numbered line is in the log
+// Return byte offset of the last generated numbered event line
 size_t FindLastLine()
 {
     char key[32];
@@ -213,7 +212,7 @@ size_t FindLastLine()
     return Find(key);
 }
 
-// task-8.38: the periodic append runs on a worker
+// Verify periodic report appends run asynchronously on a worker thread
 void TestPeriodicAppendOffThread()
 {
     NumberedEvent();
@@ -246,7 +245,7 @@ void TestPeriodicAppendOffThread()
     CheckLinesFrom(first);
 }
 
-// task-8.38: lines that arrive while an append is pending
+// Verify lines arriving during pending append preserve synchronous order:
 // - a failure waits for it and follows its reports
 // - an ordinary event waits too: lines stay synchronous
 void TestLinesWhileAppendPending()
@@ -277,7 +276,7 @@ void TestLinesWhileAppendPending()
     CheckLinesFrom(first);
 }
 
-// task-8.38: no worker: the append happens on the caller
+// Verify periodic report appends synchronously when worker thread creation fails
 void TestPeriodicNoThread()
 {
     NumberedEvent();
@@ -292,7 +291,7 @@ void TestPeriodicNoThread()
     refuseThreads = false;
 }
 
-// task-8.58: a running script's lines go to the worker
+// Verify scripted run lines batch onto worker thread on poll:
 // - a frame's lines wait for its poll, then leave together
 // - a failure while some wait: they go first, then it
 void TestScriptLinesQueued()
@@ -384,8 +383,8 @@ size_t Count(const std::string &text, const char *needle)
     return count;
 }
 
-// task-8.19: a snap as the counters write it
-// - task-8.21: nine lines, about 2.4 KiB with the stamps
+// Sample snap report covering all active measurement families
+// - nine lines totaling about 2.4 KiB with timestamps
 // - the last kind is no family the whitelist knows
 const char *const SNAP_KINDS[] = {"counters snap",
                                   "visibility snap",
@@ -594,7 +593,7 @@ void TestMeasurementCap()
     CHECK(Count(ReadFile(MEASURE_PATH), "\n") == 5);
 }
 
-// task-8.19: short lines end the file just under the limit
+// Verify short lines fill measurement log just up to size cap
 void TestMeasurementCapEdge()
 {
     PortDiagMeasureBegin(FAMILIES);
@@ -626,7 +625,7 @@ void TestMeasurementOpenFailure()
     rmdir(MEASURE_PATH);
 }
 
-// task-63: counters lines over 512 bytes must not truncate
+// Verify long counters lines over 512 bytes are never truncated
 void TestLongReportNotTruncated()
 {
     PortDiagMeasureBegin(FAMILIES);
@@ -689,7 +688,7 @@ void svcSleepThread(int64_t)
     RunWorker();
 }
 
-// task-6.63: the worker's thread while it runs
+// Return non-null fake handle only while inside worker callback
 Thread threadGetCurrent()
 {
     return inWorker ? (Thread)&pendingEntry : NULL;
@@ -698,15 +697,13 @@ Thread threadGetCurrent()
 Thread threadCreate(ThreadFunc entrypoint, void *arg, size_t, int prio, int, bool detached)
 {
     createCalls++;
-    // task-50: diagnostics worker stays below skinning
+    // Diagnostics worker priority stays lower than skinning worker
     CHECK(prio == 0x32);
-    // task-6.63: superseded, the worker was detached
-    // CHECK(detached);
     CHECK(!detached);
     if (refuseThreads)
         return NULL;
     startedThreads++;
-    // task-6.63: its handle is stored once this returns
+    // Snapshot held locks at create; handle becomes valid upon return
     heldAtCreate = heldLocks;
     passedGate = false;
     pendingEntry = entrypoint;
@@ -726,7 +723,7 @@ int PortThreadCore(PortThread)
     return -1;
 }
 
-// task-6.63: only the worker lists itself
+// Verify only the running worker retires itself after gate lock
 bool PortThreadRetire(Thread thread)
 {
     CHECK(inWorker);
@@ -761,19 +758,15 @@ int main()
     TestExitWaits();
     TestFailureWaits();
     TestNoThread();
-    // task-8.38: the periodic append
     TestPeriodicAppendOffThread();
     TestLinesWhileAppendPending();
     TestPeriodicNoThread();
-    // task-8.58: a running script's lines
     TestScriptLinesQueued();
-    // task-8.19: the measurement file
     TestMeasurementNeedsAScript();
     TestMeasurementSurvivesRotation();
     TestMeasurementCap();
     TestMeasurementCapEdge();
     TestMeasurementOpenFailure();
-    // task-63: long counters snap report
     TestLongReportNotTruncated();
 
     remove(MEASURE_PATH);

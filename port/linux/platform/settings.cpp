@@ -87,8 +87,6 @@ void Save()
 #ifdef PLATFORM_3DS
     bool whole = ferror(file) == 0;
     whole = fclose(file) == 0 && whole;
-    // task-7.3: superseded unflushed native rename.
-    // rename(temporary.c_str(), path.c_str());
     if (!whole || !MoveFileExA(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
         unlink(temporary.c_str());
 #else

@@ -118,12 +118,9 @@ static const int ControllerActionsAvailableInCar[NUM_REDEFINE_CAR_ACTIONS] = {CO
                                                         CONT_TURRETDOWN};
 
 #ifdef PLATFORM_3DS
-// task-7.18: the controls list at 400 by 240
-// - 14 rows of 24 units, scrolled to the cursor
-// - text 1.7 high: capitals 8.6 and 9.6 pixels
-// - capitals span texel rows 11-29 and 9-29 of 40
-// - one height, so both columns share the baseline
-// - a row too wide is narrowed, not cut
+// Layout constants for the 400x240 scrollable controls list on 3DS:
+// - Displays 14 rows of 24 units using uniform height so columns share baselines.
+// - Scales wide labels down horizontally instead of clipping at column boundaries.
 #define PORT_REDEFINE_ROWS 14
 #define PORT_REDEFINE_LIST_Y 52
 #define PORT_REDEFINE_LINE 24
@@ -245,8 +242,7 @@ void CMenuManager::DisplayNoCDScreen()
 void CMenuManager::SaveSettings()
 {
 #ifdef PLATFORM_3DS
-    // task-7.3: superseded direct settings truncation.
-    // s_native fid = CFileMgr::SetDirMyDocuments() ? CFileMgr::OpenFile("gta_sa.set", "w+b") : 0;
+    // Write settings to a temporary file before atomic replacement for crash safety.
     s_native fid = CFileMgr::SetDirMyDocuments() ? CFileMgr::OpenFile("gta_sa.set.tmp", "w+b") : 0;
 #else
     // (fix) nothing written when the user's folder isn't there: PC wrote gta_sa.set into the current folder, the game's
@@ -443,7 +439,6 @@ void CMenuManager::LoadSettings()
                 {
                     CCamera::m_bUseMouse3rdPerson = m_ControlMethod == CONTROL_METHOD_MOUSE_KEYBOARD;
 #ifdef PLATFORM_3DS
-                    // task-54: disable gallery photo saving on 3DS
                     m_PrefsSavePhotosToGallery = false;
 #endif
                     CRenderer::SetLodDistanceScale(m_PrefsLOD);
@@ -492,10 +487,10 @@ void CMenuManager::LoadSettings()
 
     CFileMgr::SetDir("");
 #ifdef PLATFORM_3DS
-    // task-55: sync persisted stereo toggle to renderer
+    // Sync persisted stereoscopic 3D toggle to the renderer at startup.
     extern bool8 GetStereo3D();
     GetStereo3D();
-    // task-61: sync visual effects toggles before TXDs load
+    // Sync persisted visual effects toggles before particle and vehicle TXDs load.
     GetVfxBloom();
     GetVfxRealTimeShadow();
     GetVfxFragLighting();
@@ -689,7 +684,6 @@ static void SetSmoothGradients(bool8 on)
 }
 
 #ifdef PLATFORM_3DS
-// task-54: opt-in FPS counter persisted in settings.ini
 static int8 ChosenFpsCounter = -1;
 
 bool8 GetFpsCounter()
@@ -710,7 +704,6 @@ void SetFpsCounter(bool8 on)
     WriteRegistryString("FpsCounter", on ? "1" : "0");
 }
 
-// task-55: stereoscopic 3D toggle persisted in settings.ini
 static int8 ChosenStereo3D = -1;
 
 bool8 GetStereo3D()
@@ -735,18 +728,15 @@ void SetStereo3D(bool8 on)
     PortRenderSetStereoEnabled(on != 0);
 }
 
-// task-61: visual effects toggles persisted in settings.ini
 static int8 ChosenVfxBloom = -1;
 static int8 ChosenVfxRealTimeShadow = -1;
 static int8 ChosenVfxFragLighting = -1;
 static int8 ChosenVfxStencilShadows = -1;
 static int8 ChosenVfxMatFxEnv = -1;
 static int8 ChosenVfxHqTextures = -1;
-// task-64: hardware GPU skinning toggle (default ON)
+// Hardware GPU skinning toggle, enabled by default when no settings entry exists.
 static int8 ChosenVfxGpuSkinning = -1;
 
-// task-64: superseded, fixed OFF default
-// static bool8 ReadVfxSetting(int8 *cached, const char *key, void (*sync)(bool))
 static bool8 ReadVfxSetting(int8 *cached, const char *key, void (*sync)(bool), bool8 defaultOn = false)
 {
     if (*cached < 0)
@@ -915,14 +905,11 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
         break;
 #ifdef PLATFORM_3DS
     case MENUOPT_ONOFF_FPS_COUNTER:
-        // task-54: toggle persisted FPS counter
         SetFpsCounter(!GetFpsCounter());
         break;
     case MENUOPT_ONOFF_STEREO_3D:
-        // task-55: toggle persisted stereoscopic 3D flag
         SetStereo3D(!GetStereo3D());
         break;
-    // task-61: toggle persisted 3DS visual effects flags
     case MENUOPT_ONOFF_BLOOM:
         SetVfxBloom(!GetVfxBloom());
         break;
@@ -1080,14 +1067,12 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
 #ifdef PLATFORM_3DS
             SetFpsCounter(false);
             SetStereo3D(false);
-            // task-61: reset 3DS visual effects toggles to default OFF
             SetVfxBloom(false);
             SetVfxRealTimeShadow(false);
             SetVfxFragLighting(false);
             SetVfxStencilShadows(false);
             SetVfxMatFxEnv(false);
             SetVfxHqTextures(false);
-            // task-64: GPU skinning defaults ON
             SetVfxGpuSkinning(true);
 #endif
             break;
@@ -1098,14 +1083,12 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
 #ifdef PLATFORM_3DS
             SetFpsCounter(false);
             SetStereo3D(false);
-            // task-61: reset 3DS visual effects toggles to default OFF
             SetVfxBloom(false);
             SetVfxRealTimeShadow(false);
             SetVfxFragLighting(false);
             SetVfxStencilShadows(false);
             SetVfxMatFxEnv(false);
             SetVfxHqTextures(false);
-            // task-64: GPU skinning defaults ON
             SetVfxGpuSkinning(true);
 #endif
             break;
@@ -1149,7 +1132,7 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
     case MENUOPT_UPDATE_OPEN:
         if (m_MainMenu)
         {
-            // task-43: return to caller (main menu or options)
+            // Save calling screen and option so the update screen returns to its origin.
             aScreens[SCR_UPDATE].m_nParentScreen = CurrentScreen;
             aScreens[SCR_UPDATE].m_nParentOption = CurrentOption;
             SwitchToNewScreen(SCR_UPDATE);
@@ -1838,7 +1821,6 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
     CFont::SetOrientation(FO_RIGHT);
     CFont::SetEdge(0);
 #ifdef PLATFORM_3DS
-    // task-7.20: no PC key help
     if (passedHelper && PortMenuOmitKeyHelp())
         return;
 #endif
@@ -1906,7 +1888,6 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
 #ifdef PLATFORM_3DS
             if (CurrentScreen == SCR_3DS_EFFECTS)
             {
-                // task-61: concise per-option hints for 3DS visual effects
                 const char *hint = NULL;
                 switch (aScreens[CurrentScreen].m_aEntries[CurrentOption].m_nAction)
                 {
@@ -2077,7 +2058,6 @@ void CMenuManager::DrawControllerBound(uint16 StartingYPos, bool bOppositeScreen
         break;
     }
 #ifdef PLATFORM_3DS
-    // task-7.18: taller rows, see PORT_REDEFINE_ROWS
     NewLineSize = PORT_REDEFINE_LINE;
 #endif
 
@@ -2115,7 +2095,7 @@ void CMenuManager::DrawControllerBound(uint16 StartingYPos, bool bOppositeScreen
     {
         x_pos = StretchX(REDEFINE_BINDINGS_X);
 #ifdef PLATFORM_3DS
-        // task-7.18: rows out of view drawn off screen
+        // Push scrolled-out binding rows offscreen rather than skipping loop logic that updates flags.
         x_pos = StretchX(PORT_REDEFINE_BINDINGS_X);
         if (OptionProcessing < FirstRow || OptionProcessing >= FirstRow + PORT_REDEFINE_ROWS)
             CurrentYPos = -RsGlobal.screenHeight;
@@ -2394,7 +2374,6 @@ void CMenuManager::DrawControllerBound(uint16 StartingYPos, bool bOppositeScreen
             Int16 TopBox = StartingYPos + ListSelection * NewLineSize + 1;
 
 #ifdef PLATFORM_3DS
-            // task-7.18: the row's own height and column
             TopBox = StartingYPos + (ListSelection - FirstRow) * NewLineSize + PORT_REDEFINE_BAR_TOP;
             CSprite2d::DrawRect(CRect(StretchX(PORT_REDEFINE_BINDINGS_X - 10.0f), StretchY(TopBox),
                                       StretchX(PORT_REDEFINE_SCROLL_X - 4.0f), StretchY(TopBox + NewLineSize)),
@@ -2406,7 +2385,7 @@ void CMenuManager::DrawControllerBound(uint16 StartingYPos, bool bOppositeScreen
 #endif
             CFont::SetColor(CRGBA(255, 255, 255, 255));
 #ifdef PLATFORM_3DS
-            // task-7.18: dark text, white is lost on the bar
+            // Use black text because white bindings are unreadable over the light highlight bar.
             CFont::SetColor(CRGBA(0, 0, 0, 255));
 #endif
         }
@@ -2432,7 +2411,6 @@ void CMenuManager::DrawControllerBound(uint16 StartingYPos, bool bOppositeScreen
             if (ControllerActionText)
             {
 #ifdef PLATFORM_3DS
-                // task-7.18: fit the room left in the row
                 PortRedefineFit(ControllerActionText, StretchX(PORT_REDEFINE_BINDING_SCALE_X),
                                 StretchY(PORT_REDEFINE_SCALE_Y),
                                 StretchX(PORT_REDEFINE_BINDINGS_X + PORT_REDEFINE_BINDING_WIDTH) - x_pos);
@@ -2441,7 +2419,6 @@ void CMenuManager::DrawControllerBound(uint16 StartingYPos, bool bOppositeScreen
                     CFont::PrintString(x_pos, CurrentYPos, ControllerActionText);
 
 #ifdef PLATFORM_3DS
-                // task-7.18: next binding after this one's text
                 x_pos += CFont::GetStringWidth(ControllerActionText, true, false) + StretchX(10.0f);
 #else
                 x_pos += StretchX(REDEFINE_COLUMN_WIDTH);
@@ -2463,7 +2440,7 @@ void CMenuManager::DrawControllerBound(uint16 StartingYPos, bool bOppositeScreen
             else if (NumOfOptionsFoundWithOrder == 0)
             {
 #ifdef PLATFORM_3DS
-                // task-7.17: read-only list, leaving never blocked
+                // Leave menu exit unblocked because controls are read-only on 3DS.
 #else
                 MenuIsAbleToQuit = false;
 #endif
@@ -2519,7 +2496,7 @@ void CMenuManager::DrawControllerBound(uint16 StartingYPos, bool bOppositeScreen
             else
             {
 #ifndef PLATFORM_3DS
-                // task-7.17: the 3DS list offers no change
+                // Omit the clear-binding prompt because 3DS controls cannot be rebound.
                 DisplayHelperText((char *)"FET_CIG");
 #endif
                 CanBeDefined = false;
@@ -2562,9 +2539,7 @@ void CMenuManager::RedefineScreenUserInput(bool8 *EnterMenuOption, bool8 *GoBack
     }
 
 #ifdef PLATFORM_3DS
-    // task-7.17: the list is read-only here
-    // - bindings come from the port's tables
-    // - no edit or clear mode to enter
+    // Disable control rebinding and clearing because 3DS bindings come from fixed port tables.
     JustExitedRedefine = false;
 #else
     if ((CPad::GetPad(0)->GetReturnJustDown() && m_field30 < 0) || CPad::GetPad(0)->ButtonCrossJustDown())
@@ -2661,7 +2636,7 @@ void CMenuManager::RedefineScreenUserInput(bool8 *EnterMenuOption, bool8 *GoBack
     }
 
 #ifdef PLATFORM_3DS
-    // task-7.10: B goes back too
+    // Map the 3DS B button to cancel and step back one menu screen.
     if (CPad::GetPad(0)->ButtonCircleJustDown())
     {
         DisplayTheMouse = false;
@@ -2791,7 +2766,6 @@ void CMenuManager::DrawControllerSetupScreen()
         break;
     }
 #ifdef PLATFORM_3DS
-    // task-7.18: taller rows, see PORT_REDEFINE_ROWS
     NewLineSize = PORT_REDEFINE_LINE;
 #endif
 
@@ -2856,7 +2830,6 @@ void CMenuManager::DrawControllerSetupScreen()
         CFont::SetWrapx(RsGlobal.screenWidth + StretchX(100.0f));
 
 #ifdef PLATFORM_3DS
-        // task-7.18: rows in view, narrowed to the column
         {
             char *Label = RedefiningControls == REDEFINE_FOOT ? ControllerList[ControllerActionsAvailableOnFoot[i]]
                                                               : ControllerList[ControllerActionsAvailableInCar[i]];
@@ -2884,7 +2857,6 @@ void CMenuManager::DrawControllerSetupScreen()
     }
 
 #ifdef PLATFORM_3DS
-    // task-7.18: scroll bar when rows are hidden
     if (max_action > PORT_REDEFINE_ROWS)
     {
         float Top = PORT_REDEFINE_LIST_Y + PORT_REDEFINE_BAR_TOP, Height = PORT_REDEFINE_ROWS * NewLineSize;
@@ -3137,9 +3109,7 @@ void CMenuManager::UserInput()
         }
 
 #ifdef PLATFORM_3DS
-        // task-7.10: B goes back too
-        // - leaves the pause menu as Resume does
-        // - not on the map, where B sets the waypoint
+        // Let B close menus or resume pause, except on map where it marks waypoints.
         if (CPad::GetPad(0)->ButtonCircleJustDown())
         {
             if (CurrentScreen == SCR_PAUSEMENU)

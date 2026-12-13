@@ -49,7 +49,6 @@
 
 #include "../Weapons/Weapon.h"
 #ifdef PLATFORM_3DS
-// task-6.130: searchlight cones within effect draws
 #include "fx_fill_3ds.h"
 #endif
 
@@ -1020,7 +1019,6 @@ void CHeli::SearchLightCone(Int32 UniqueID, CVector position, CVector targetPos,
                             float normalX, float normalY, float normalZ)
 {
 #ifdef PLATFORM_3DS
-    // task-6.130: class this cone apart
     PortFxClassScope portFxClass(PORT_FX_BEAM);
 #endif
     CVector cornerVertices[4];

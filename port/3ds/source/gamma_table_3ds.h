@@ -3,7 +3,7 @@
 
 #include <math.h>
 
-// task-6.101: the PC ramp, CGamma::setGamma
+// Compute the PC gamma exponent matching CGamma::setGamma.
 // - gamma: the brightness setting over 512
 static inline float PortGammaExponent(float gamma) { return 1.0f - gamma * 0.7f + 0.2f; }
 

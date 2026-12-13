@@ -1,7 +1,7 @@
 #ifndef GTASA_3DS_SKIN_JOBS_H
 #define GTASA_3DS_SKIN_JOBS_H
 
-// task-6.43: skinning jobs on core 2 (decision-16)
+// Asynchronous CPU skinning jobs scheduled on core 2:
 // - queued once the frame's bones are final
 // - each joined before its atomic's draw
 // - inline without core 2, or by test switch
@@ -15,11 +15,11 @@ void PortSkinJobsAddClump(RpClump *clump);
 void PortSkinJobsQueued();
 // Before the frame's command list goes out
 void PortSkinJobsEnd();
-// task-6.99: before a part of it goes out
+// Query or join already-drawn skinning jobs before partial submission.
 bool PortSkinJobsDrawnDone();
 void PortSkinJobsJoinDrawn();
 
-// task-8.65: one prioritized far-replay job
+// Run one prioritized far-replay job on the core 2 worker.
 typedef void (*PortSkinFarJobEntry)(void *argument);
 bool PortSkinJobsFarStart(PortSkinFarJobEntry entry, void *argument);
 void PortSkinJobsFarJoin(unsigned long long *waited);

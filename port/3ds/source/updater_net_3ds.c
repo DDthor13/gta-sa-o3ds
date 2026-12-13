@@ -1,4 +1,4 @@
-/* task-43: Mbed TLS 2.28.8 over soc:U plus ac:u and am:u */
+/* HTTPS client and CIA installer using Mbed TLS over 3DS system services. */
 #include "updater_net_3ds.h"
 #include "updater_roots_3ds.h"
 

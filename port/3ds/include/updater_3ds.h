@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-// task-43: GitHub Releases auto-updater controller
+// State machine and background worker interface for checking and installing releases.
 enum PortUpdateState {
     PORT_UPDATE_IDLE,
     PORT_UPDATE_CHECKING,

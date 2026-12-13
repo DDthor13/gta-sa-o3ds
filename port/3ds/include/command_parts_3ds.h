@@ -1,17 +1,15 @@
 #ifndef GTASA_3DS_COMMAND_PARTS_H
 #define GTASA_3DS_COMMAND_PARTS_H
 
-// task-6.99: the command list in parts
-// - in source/render_3ds.cpp
-// - entity loops call it between entities
-// - sends the list so far once enough draws wait
+// Flushes pending GPU command-list parts when enough draws have accumulated.
+// - called between entities in render_3ds.cpp entity loops
 void PortRenderPartPoint();
 
-// task-8.65: record and verify the far pass
+// Marks the far-pass boundaries to record and verify its command state.
 void PortRenderFarBegin();
 void PortRenderFarEnd();
 
-// task-6.106: points between the passes after them
+// Pass boundaries where accumulated GPU commands can flush early.
 // - after the alpha lists, after grass, before 2D
 enum PortPartTail
 {

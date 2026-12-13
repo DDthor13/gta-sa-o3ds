@@ -26,7 +26,7 @@ static void CheckQuads()
     // Normal in-front quads
     CHECK(Near(PortFxQuadScreens(1.0f, 1.0f, 10.0f, 0.5f, 0.3f), 0.0667f));
     CHECK(PortFxQuadScreens(1.0f, 1.0f, 1.0f, 0.5f, 0.3f) == 1.0f);
-    // task-59: straddling near plane projects at near distance instead of 0
+    // Particles straddling near plane project at near distance rather than zero
     CHECK(PortFxQuadScreens(1.0f, 1.0f, 0.0f, 0.5f, 0.3f) == 1.0f);
     CHECK(PortFxQuadScreens(6.0f, 6.0f, -2.0f, 0.5f, 0.3f) == 1.0f);
     CHECK(Near(PortFxQuadScreens(0.02f, 0.02f, 0.04f, 0.5f, 0.3f), 0.8f));
@@ -40,7 +40,7 @@ static void CheckQuads()
     CHECK(PortFxQuadScreens(1.0f, 1.0f, 10.0f, 0.5f, -0.3f) == 0.0f);
 }
 
-// task-59: clipped screen fraction for rotated fog billboards
+// Verify clipped screen fraction calculation for rotated screen-space fog billboards
 static void CheckScreenQuads()
 {
     CHECK(Near(PortFxScreenQuadScreens(200.0f, 120.0f, 100.0f, 60.0f, 400.0f, 240.0f), 0.25f));
@@ -53,7 +53,7 @@ static void CheckScreenQuads()
     CHECK(PortFxScreenQuadScreens(200.0f, 120.0f, 50.0f, 50.0f, 0.0f, 240.0f) == 0.0f);
 }
 
-// task-6.130: near and screen clipping
+// Verify near-plane and screen-bounds clipping for projected triangle fill
 static void CheckTriangles()
 {
     const float a[4] = {-1.0f, -1.0f, 0.0f, 1.0f};
@@ -97,7 +97,7 @@ static void ResetClasses()
     PortFxClassWindow(NULL, true);
 }
 
-// task-6.130: stage lookup, overrides and switches
+// Verify render-stage class lookup, scoped overrides, and class toggle switches
 static void CheckClasses()
 {
     ResetClasses();
@@ -198,7 +198,7 @@ static void CheckCap()
     CHECK(Near(totals.drawnScreens, 0.26f));
 }
 
-// task-6.119: two windows, read apart
+// Verify independent fill-measurement windows accumulate and reset separately
 static void CheckWindows()
 {
     ResetFill();

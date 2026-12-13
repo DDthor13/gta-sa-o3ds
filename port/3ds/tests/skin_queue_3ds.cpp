@@ -128,7 +128,7 @@ void Deterministic()
     CHECK(PortSkinQueueTake(&q) == -1);
     CHECK(PortSkinQueueEnd(&q, &waited) == 0);
 
-    // task-6.55: cancel only what nobody took
+    // Verify cancellation succeeds only for reserved or unpublished unclaimed jobs
     for (int i = 0; i < 3; i++) {
         CHECK(PortSkinQueueReserve(&q) == i);
         PortSkinQueuePublish(&q, i);
@@ -152,7 +152,7 @@ void Deterministic()
 // Worker thread against the main thread's joins
 // - every joined job ran exactly once
 // - End leaves nothing running or queued
-// - task-6.55: or drawn jobs completed at submission
+// - or drawn jobs completed at submission
 void Threaded(bool atSubmission)
 {
     PortSkinQueueInit(&queue);
@@ -287,8 +287,6 @@ extern "C" void LightEvent_Wait(LightEvent *event)
 int main()
 {
     Deterministic();
-    // task-6.55: superseded, per-draw joins only
-    // Threaded();
     Threaded(false);
     Threaded(true);
     if (failures) {

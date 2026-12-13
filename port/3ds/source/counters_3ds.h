@@ -14,12 +14,12 @@ enum PortCost {
     PORT_COST_FLUSH,
     PORT_COST_BLANKET,
     PORT_COST_DIAGNOSTICS,
-    // task-6.53: grass batch index building and draws
+    // Grass batch index building and draw submission time.
     PORT_COST_GRASS,
     PORT_COSTS
 };
 
-// task-6.33: world draw stages, timed on sampled nodes
+// World draw stages timed on sampled pipeline nodes.
 // - node: one whole pipeline node call
 // - lights, matrix: per node
 // - lookup to submit: per draw
@@ -30,13 +30,13 @@ enum PortDrawStage {
     PORT_STAGE_LOOKUP,
     PORT_STAGE_STATE,
     PORT_STAGE_UNIFORMS,
-    // task-6.70: car env map and specular terms
+    // Vehicle environment map and specular pass setup.
     PORT_STAGE_PASS,
     PORT_STAGE_SUBMIT,
     PORT_STAGES
 };
 
-// task-6.33: native state changes sent to citro3d
+// Native graphics state changes forwarded to citro3d.
 enum PortStateChange {
     PORT_CHANGE_TEXTURE,
     PORT_CHANGE_COMBINER,
@@ -47,7 +47,7 @@ enum PortStateChange {
     PORT_CHANGE_STENCIL,
     PORT_CHANGE_BUFFER,
     PORT_CHANGE_PROGRAM,
-    // task-6.46: citro3d state flushed, direct path entered
+    // Citro3d state flush when entering the direct draw path.
     PORT_CHANGE_HANDOVER,
     PORT_CHANGES
 };
@@ -74,57 +74,49 @@ void PortCountersFrameBegin(unsigned long long start, unsigned long long synced,
 // - latchWait: blank wait inside, counted as vsync
 void PortCountersFramePresent(unsigned long long ending, unsigned long long ended, size_t commandBytes,
                               unsigned long long latchWait);
-// task-6.99: command list parts this frame
-// - lead: first part to the frame end, ticks
+// Records command list parts flushed this frame and the first part's lead ticks.
 void PortCountersParts(unsigned parts, unsigned long long lead);
-// task-6.106: of them, those sent at tail points
-// - points: bit i for PortPartTail i
+// Records bitmask bits indicating which pass boundaries flushed a command list part.
 void PortCountersPartTail(unsigned points);
 void PortCountersDraw(int primitive, unsigned indices, unsigned vertices, bool im2d);
-// task-6.33: node entry; true times this node
-// - one node in 16; Timing() holds until NodeEnd
+// Samples one pipeline node in sixteen; returns true while Timing() is active.
 bool PortCountersNodeBegin();
 void PortCountersNodeEnd(unsigned long long start);
 bool PortCountersTiming();
-// task-6.70: every other node timed whole, by class
-// - draw-cost-whole; a tick read pair a node
+// Enables whole-node timing by entity class for unsampled pipeline nodes.
 void PortCountersSetWholeNodes(bool enabled);
 // Adds now - start to stage; returns now
 unsigned long long PortCountersStage(PortDrawStage stage, unsigned long long start);
 void PortCountersChange(PortStateChange change);
 // Uniform registers written: float, int, bool
 void PortCountersUniforms(unsigned registers);
-// task-6.46: GX words of one timed world draw
-// - counts commands and registers they write
+// Walks a timed draw's GX command words to count commands and register writes.
 void PortCountersDrawCommands(const uint32_t *commands, unsigned words);
-// task-6.46: world draws by the direct path
+// Increments the count of world draws submitted through the direct path.
 void PortCountersDirectDraw();
 void PortCountersSkin(unsigned vertices);
-// task-6.53: one CPlantMgr::Render's grass
-// - plants batched and drawn alone, batch draws
-// - ticks of timed transforms, scaled to all of them
+// Records a grass render pass with batched, solo, draw, and scaled transform costs.
 void PortCountersGrass(unsigned batched, unsigned alone, unsigned draws, unsigned long long ticks, unsigned timed,
                        unsigned transforms);
-// task-6.78: kept plants drawn, built, near cut; pool pages
+// Records kept and newly built grass plants, near cuts, and pool page usage.
 void PortCountersGrassKept(unsigned kept, unsigned built, unsigned nearCut, unsigned pages,
                            unsigned long long buildTicks);
 // Any thread: one stream read finished
 void PortCountersStream(size_t bytes, unsigned long long start);
 // Any thread: one log line written
 void PortCountersLog(unsigned long long start);
-// task-8.66: airborne pedestrian update and snap age
+// Updates airborne pedestrian tracking and logs snaps at configured frame intervals.
 void PortThrownPedsUpdate();
 int PortTestSnapFrames();
-// task-8.66: one new airborne pedestrian episode
+// Records one airborne pedestrian episode started during the current frame.
 void PortCountersThrown();
-// task-6.31: player position, per frame
+// Updates the player world position each frame to track distance traveled.
 void PortCountersPlace(float x, float y, float z);
 // Distances count from the last place
 void PortCountersOrigin();
-// task-7.13: log counters since the last snap
-// - label "-" only restarts the snap
+// Logs accumulated counters since the last snap; "-" resets without logging.
 void PortCountersSnap(const char *label);
-// task-8.21: line families this build writes, as KEY=0|1 pairs
+// Returns KEY=0|1 pairs describing the diagnostic line families enabled in this build.
 const char *PortCountersFamilies();
 #else
 static inline unsigned long long PortCountersNow()
@@ -172,14 +164,13 @@ static inline const char *PortCountersFamilies()
 }
 #endif
 
-// task-6.34: first-draw geometry instancing
 #ifdef GTASA_3DS_COUNTERS
 void PortCountersInstance(unsigned long long start, unsigned vertices);
 #else
 static inline void PortCountersInstance(unsigned long long, unsigned) {}
 #endif
 
-// task-6.50: one paced frame start, late ticks or 0
+// Records a paced frame start and any late ticks past the slot deadline.
 #ifdef GTASA_3DS_COUNTERS
 void PortCountersSlot(bool late, unsigned long long lateTicks);
 #else

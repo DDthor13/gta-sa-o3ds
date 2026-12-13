@@ -42,7 +42,6 @@ public:
     static void SetParentTxdSlot(int32 index, int32 parent) { ms_pTxdPool->GetSlot(index)->parentId = parent; }
     static int32 GetParentTxdSlot(int32 index) { return ms_pTxdPool->GetSlot(index)->parentId; }
 #ifdef PLATFORM_3DS
-    // task-8.47: the name's key, for logs
     static uint32 GetTxdHashKey(int32 index) { return ms_pTxdPool->GetSlot(index)->m_hashKey; }
 #endif
     static int32 FindTxdSlot(const char *pName);
@@ -53,7 +52,7 @@ public:
     static bool StartLoadTxd(int32 index, RwStream *pStream);
     static bool FinishLoadTxd(int32 index, RwStream *pStream);
 #ifdef PLATFORM_3DS
-    // task-6.34: read over frames; 1 done, 0 more, -1 failed
+    // Load dictionary across frames; ContinueLoadTxdParts returns 1 done, 0 pending, -1 failed.
     static bool StartLoadTxdParts(int32 index, RwStream *pStream);
     static int32 ContinueLoadTxdParts(int32 index, RwStream *pStream, uint32 deadlineUs);
 #endif

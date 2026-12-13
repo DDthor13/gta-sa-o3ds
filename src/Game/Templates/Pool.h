@@ -42,7 +42,7 @@ public:
     static int32 GetStorageSize() { return sizeof(S); }
     int32 GetSize() { return m_nSize; }
 #ifdef PLATFORM_3DS
-    // task-6.47: where New's search resumes
+    // Expose free-slot cursor so collision cache replays preserve pool allocation order.
     int32 GetSearchIndex() { return m_nFreeIndex; }
     void SetSearchIndex(int32 index) { m_nFreeIndex = index; }
 #endif

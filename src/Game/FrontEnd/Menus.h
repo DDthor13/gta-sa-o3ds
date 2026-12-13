@@ -53,9 +53,7 @@ enum
     SCR_MAIN,
     SCR_QUITTING_TO_OS,
 #ifdef PLATFORM_3DS
-    // task-43: GitHub Releases update screen
     SCR_UPDATE,
-    // task-61: 3DS visual effects submenu
     SCR_3DS_EFFECTS,
 #endif
 };
@@ -162,20 +160,15 @@ enum
     MENUOPT_ONOFF_MP3_MEDIA_SCAN,
     MENUOPT_ONOFF_GALLERY,
 #ifdef PLATFORM_3DS
-    // task-43: open GitHub Releases update screen
     MENUOPT_UPDATE_OPEN,
-    // task-54: toggle on-screen FPS counter
     MENUOPT_ONOFF_FPS_COUNTER,
-    // task-55: toggle stereoscopic 3D groundwork setting
     MENUOPT_ONOFF_STEREO_3D,
-    // task-61: 3DS visual effects toggles
     MENUOPT_ONOFF_BLOOM,
     MENUOPT_ONOFF_RT_SHADOW,
     MENUOPT_ONOFF_FRAG_LIGHT,
     MENUOPT_ONOFF_STENCIL_SHADOW,
     MENUOPT_ONOFF_MATFX_ENV,
     MENUOPT_ONOFF_HQ_TEXTURES,
-    // task-64: hardware 4-weight GPU skinning toggle
     MENUOPT_ONOFF_GPU_SKIN,
 #endif
     MENUOPT_ONOFF_VSYNC,  // Display Setup's Vertical Sync row (Frontend_PC.cpp's GetVerticalSync), not PC's

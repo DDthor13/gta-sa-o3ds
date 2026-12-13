@@ -1,4 +1,4 @@
-// Pre-RenderWare top-screen error card (task-56)
+// Pre-RenderWare top-screen error card renderer for fatal boot failures:
 // - fallback only for low-memory grant halt and missing data directory
 // - draws an SA-styled dark framed card on GFX_TOP (400x240 BGR8)
 

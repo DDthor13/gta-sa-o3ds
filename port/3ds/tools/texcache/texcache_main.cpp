@@ -58,7 +58,7 @@ int main(int argc, char **argv)
         } else if (!strcmp(argv[i], "--rebuild")) {
             options.rebuild = true;
         } else if (!strcmp(argv[i], "--encoder") && i + 1 < argc) {
-            // task-6.12: the console's setting, for comparison
+            // Match the console encoder setting when comparing generated caches
             options.encoder = -1;
             for (int e = 0; e < TexCache::ENCODER_COUNT; e++)
                 if (!strcmp(argv[i + 1], TexCache::EncoderName(e)))

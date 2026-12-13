@@ -62,13 +62,12 @@ void gtasa_srand(unsigned int seed)
     msvcRandSeed = seed;
 }
 
-/* task-6.47: the seed, to count calls from */
 unsigned int gtasa_rand_seed(void)
 {
     return msvcRandSeed;
 }
 
-/* task-6.47: calls between two seeds, or limit + 1 */
+/* Count generator steps from one seed to another, returning limit + 1 when unreached. */
 unsigned int gtasa_rand_calls(unsigned int from, unsigned int to, unsigned int limit)
 {
     unsigned int calls = 0;

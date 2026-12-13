@@ -55,7 +55,6 @@
 #include <stdlib.h>
 #include <string.h>
 #ifdef PLATFORM_3DS
-// task-6.91: large card reads for the animations
 #include "startup_3ds.h"
 #endif
 
@@ -757,7 +756,7 @@ void CCutsceneMgr::LoadCutsceneData_postload()
     pStream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, "ANIM\\CUTS.IMG");
 
 #ifdef PLATFORM_3DS
-    // task-6.91: small reads served from 32 KiB
+    // Buffer small cutscene animation reads in 32 KiB chunks to reduce SD overhead.
     void *file = pStream ? pStream->Type.file.fpFile : NULL;
     PortReadBuffered(file);
 #endif

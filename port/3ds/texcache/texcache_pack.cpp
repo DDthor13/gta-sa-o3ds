@@ -384,7 +384,7 @@ bool IsExcludedSource(const char *normalizedPath)
     return false;
 }
 
-// task-51: radar00..143 tiles are 2D HUD maps
+// Radar map tiles (radar00..143) are 2D HUD textures without mipmaps.
 bool IsRadarTextureName(const char *name)
 {
     if (!name)
@@ -396,13 +396,13 @@ bool IsRadarTextureName(const char *name)
     return true;
 }
 
-// task-51: loose 3D grass textures keep mips
+// Loose textures under models/grass/ are 3D and retain mipmaps.
 bool LooseUsesMipmaps(const char *normalizedPath)
 {
     return normalizedPath && strncmp(normalizedPath, "models/grass/", 13) == 0;
 }
 
-// task-51: keep cached mips on 3D textures
+// Retain cached mipmap levels for 3D textures while clamping 2D.
 unsigned CachedMipLevels(unsigned levels, unsigned sourceLevels, const char *name, bool fromImg, bool fromMipLoose)
 {
     if (levels <= 1)

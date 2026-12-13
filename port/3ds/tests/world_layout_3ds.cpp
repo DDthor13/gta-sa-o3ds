@@ -37,7 +37,7 @@ static void TestPackedLayouts()
     CHECK(PortWorldLayoutPacked(PORT_WORLD_LAYOUT_PACKED_24) && !PortWorldLayoutFour(PORT_WORLD_LAYOUT_PACKED_24));
 }
 
-// task-6.60: far-origin positions (>256 m) and large UVs (>+-32) keep precision
+// Verify packed vertex bounds preserve precision at far origins and large UVs
 static void TestPackPrecision()
 {
     const float positions[4 * 3] = {
@@ -112,7 +112,7 @@ int main()
     CHECK(permutation == 0x43210u);
     CHECK(config == ((32u << 16) | (5u << 28)));
 
-    // task-6.126: f32tof24(127) is 0x45fc00
+    // Pack constant normal (0, 0, 127) where f32tof24(127) equals 0x45fc00
     const uint32_t normal[4] = {0, 0, 0x45fc00u, 0};
     uint32_t packed[3];
     PortWorldPackFixed(normal, packed);

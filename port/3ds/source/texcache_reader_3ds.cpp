@@ -1,4 +1,4 @@
-// Native texture cache reader (task-6.8)
+// Stream pre-converted native ETC1 textures from the texture cache:
 // - IMG dictionaries stream from the cache image
 // - loose dictionaries open the cache file
 // - textures load into ETC rasters unchanged
@@ -28,21 +28,17 @@
 #include "texcache_reader_3ds.h"
 #include "Renderer/Streaming.h"
 
-// task-6.103: paths_3ds.cpp's
+// Stat a resolved path directly without duplicate path resolution.
 bool PortStatPath(const char *path, struct stat *info);
 
-// task-6.84: the texcache-off switch file
+// Return true if the texcache-off runtime switch is active.
 bool PortTestTexCacheOffRequested();
 
 namespace {
 
-// task-6.12: superseded, the path follows the test switch
-// const char CACHE_PATH[] = "sdmc:/3ds/gtasa/texcache/textures.cache";
 const char CACHE_PATH_LONGEST[] = "sdmc:/3ds/gtasa/texcache/textures.cache";
 const char DATA_PREFIX[] = "sdmc:/3ds/gtasa/";
 const unsigned MAX_REPORTS = 64;
-// task-6.29: superseded 5 s progress
-// const u64 PROGRESS_INTERVAL_MS = 5000;
 const u64 PROGRESS_INTERVAL_MS = 10000;
 const uint32_t MAX_SECTIONS = 4096;
 
@@ -72,7 +68,7 @@ unsigned long long cacheBytes;
 unsigned reports;
 u64 lastProgress;
 std::set<std::string> reportedLoose;
-// task-51: loose dictionary mipmap flag
+// Loose dictionary stream handle and whether it retains mipmaps.
 RwStream *looseStream;
 bool looseMipmaps;
 
@@ -96,7 +92,7 @@ void LogTotals(const char *stage, bool periodic)
              "decoded=%u failed=%u",
              stage, imgHits, imgFallbacks, looseHits, looseFallbacks, cacheTextures,
              (unsigned long)(cacheBytes / 1024), cacheDegraded, decodedTextures, failedTextures);
-    // task-6.29: periodic totals are batched
+    // Batch periodic totals instead of flushing individual diagnostic events.
     if (periodic)
         PortDiagReport("texcache", detail);
     else
@@ -109,9 +105,6 @@ void Progress(bool force)
     if (!force && lastProgress && now - lastProgress < PROGRESS_INTERVAL_MS)
         return;
     lastProgress = now;
-    // task-6.29: superseded immediate progress
-    // LogTotals("");
-    // PortMemorySnapshot("texcache");
     LogTotals("", true);
     PortMemoryReport("texcache");
 }
@@ -251,13 +244,13 @@ bool LooseFallback(const char *relative, const char *reason)
 // - a missing cache is reported once
 bool LoadTables()
 {
-    // task-56: stay unloaded without latching while conversion runs
+    // Leave cache tables unloaded without latching while conversion is running.
     if (tablesSuspended)
         return false;
     if (tablesTried)
         return sections != NULL;
     tablesTried = true;
-    // task-6.84: switch file: as with no cache
+    // Fall back to runtime decoding when texcache-off switch is present.
     if (PortTestTexCacheOffRequested()) {
         PortDiagEvent("texcache unavailable", "texcache-off switch; textures decode");
         return false;
@@ -312,9 +305,6 @@ RwStream *OpenCachedTxd(const char *path)
         return NULL;
     }
     struct stat info;
-    // task-6.103: superseded, the file checked twice
-    // if (stat(ResolvePath(full.c_str()).c_str(), &info) != 0 ||
-    //     (uint64_t)info.st_size != sections[index].sourceBytes) {
     if (!PortStatPath(full.c_str(), &info) || (uint64_t)info.st_size != sections[index].sourceBytes) {
         LooseFallback(relative, "stale entry");
         return NULL;
@@ -455,9 +445,6 @@ int PortTexCacheReadTexture(RwStream *stream, unsigned int length, const void *h
     if (status != TexCache::OK)
         return FailTexture(native.name, TexCache::StatusText(status));
 
-    // task-51: superseded
-    // // Mip levels only where the source had them
-    // unsigned levels = native.sourceLevels > 1 ? native.levels : 1;
     bool fromImg = stream->type == rwSTREAMMEMORY;
     bool fromMipLoose = !fromImg && stream == looseStream && looseMipmaps;
     unsigned levels = TexCache::CachedMipLevels(native.levels, native.sourceLevels, native.name, fromImg, fromMipLoose);
@@ -497,8 +484,6 @@ int PortTexCacheReadTexture(RwStream *stream, unsigned int length, const void *h
     }
     RwTextureSetName(result, native.name);
     RwTextureSetMaskName(result, native.mask);
-    // task-51: superseded
-    // RwTextureSetFilterMode(result, (RwTextureFilterMode)(native.filterAddressing & 0xff));
     RwTextureFilterMode filter = (RwTextureFilterMode)(native.filterAddressing & 0xff);
     if (levels > 1 && (filter == rwFILTERNEAREST || filter == rwFILTERLINEAR))
         filter = rwFILTERLINEARMIPLINEAR;

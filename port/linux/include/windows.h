@@ -241,7 +241,7 @@ char *_strdate(char *buffer);
 #ifdef __cplusplus
 }
 #if defined(__LP64__)
-/* task-41: C++ overloads belong outside extern "C" for GCC */
+/* C++ overloads must remain outside the extern "C" block for GCC. */
 /* the game's own counters that Windows' LONG was spelled long for (AEDataStream's m_cRefs): 64-bit on LP64 */
 static inline long InterlockedIncrement(long volatile *value) { return __sync_add_and_fetch(value, 1); }
 static inline long InterlockedDecrement(long volatile *value) { return __sync_sub_and_fetch(value, 1); }

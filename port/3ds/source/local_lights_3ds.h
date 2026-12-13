@@ -4,7 +4,7 @@
 #include <math.h>
 #include <string.h>
 
-// task-6.19: three locals use nine float vectors
+// Three local lights occupy nine uniform float4 vectors on GPU.
 const int PORT_MAX_LOCALS = 3;
 
 struct PortLocalLight {

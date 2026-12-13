@@ -6,7 +6,7 @@
 
 #include "rwplcore.h"
 
-// task-60: 4 verts and 6 indices fit 16-bit index buffer
+// Four vertices and six indices per primitive fit 16-bit indices.
 const RwUInt32 PORT_IM3D_MAX_EXPANDED_PRIMS = 10922;
 const float PORT_IM3D_SCREEN_HALF_W = 200.0f;
 const float PORT_IM3D_SCREEN_HALF_H = 120.0f;

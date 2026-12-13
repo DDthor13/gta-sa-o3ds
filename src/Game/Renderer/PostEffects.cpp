@@ -263,7 +263,7 @@ void CPostEffects::SetupBackBufferVertex()
     RwReal h = rect.h;
     RwReal u, v, U, V;
 #ifdef PLATFORM_3DS
-    // task-6.22: PICA200 pixel centres are at +0.5
+    // Omit the 0.5-texel D3D9 UV offset because PICA200 centers pixels at +0.5.
     V = 1.0f;
     v = 0.0f;
     U = 1.0f;
@@ -606,11 +606,7 @@ void CPostEffects::Render()
 
     RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSCLAMP);
 #ifdef PLATFORM_3DS
-    // task-53: copy front buffer only when an active effect reads it
-    // task-62: superseded, bloom VFX also reads front buffer
-    // bool needFrontBuffer = (m_bDarknessFilter && !m_bNightVision && !m_bInfraredVision) ||
-    //                        (m_bRadiosity && !m_bDarknessFilter) ||
-    //                        m_waterEnable || CWeather::UnderWaterness >= GetWaterFXStartUnderWaterness();
+    // Copy the front buffer only when an enabled post effect samples it.
     bool bloomActive = m_bRadiosity || (PortVfxGetBloom() && !m_bNightVision && !m_bInfraredVision);
     bool needFrontBuffer = (m_bDarknessFilter && !m_bNightVision && !m_bInfraredVision) ||
                            (bloomActive && !m_bDarknessFilter) ||
@@ -819,8 +815,6 @@ void CPostEffects::Render()
     }
 
 #ifdef PLATFORM_3DS
-    // task-62: superseded, also run when Bloom VFX is ON
-    // if (m_bRadiosity && !m_bDarknessFilter)
     if ((m_bRadiosity || (PortVfxGetBloom() && !m_bNightVision && !m_bInfraredVision)) && !m_bDarknessFilter)
 #else
     if (m_bRadiosity && !m_bDarknessFilter)
@@ -1421,7 +1415,7 @@ void CPostEffects::HeatHazeFX(float fIntensity, bool bAlphaMaskMode)
 void CPostEffects::Radiosity(Int32 intensityLimit, Int32 filterPasses, Int32 renderPasses, Int32 intensity)
 {
 #ifdef PLATFORM_3DS
-    // task-62: 128x64 PICA200 bright-pass, separable blur, additive bloom
+    // Replace multi-pass PC radiosity with a 128x64 PICA200 separable-blur bloom pass.
     (void)filterPasses;
     (void)renderPasses;
     PortRenderBloomPass(pRasterFrontBuffer, intensityLimit, intensity);
@@ -1908,7 +1902,7 @@ void CPostEffects::ColourFilter(RwRGBA col1, RwRGBA col2)
     extern void PortPostEffectsNoteFilter(RwRGBA col1, RwRGBA col2);
     PortPostEffectsNoteFilter(col1, col2);
 
-    // task-53: untextured PS2-style ColourFilter without front-buffer copy
+    // Emulate PS2-style ColourFilter with untextured quads to avoid copying the front buffer.
     RwInt32 r1 = ((RwInt32)col1.red * col1.alpha) / 255;
     RwInt32 g1 = ((RwInt32)col1.green * col1.alpha) / 255;
     RwInt32 b1 = ((RwInt32)col1.blue * col1.alpha) / 255;
@@ -1990,7 +1984,6 @@ void CPostEffects::ColourFilter(RwRGBA col1, RwRGBA col2)
 #endif
 }
 
-// task-8.16: wall clock, fixed in repeatable runs
 static time_t GrainClock()
 {
 #ifdef PLATFORM_3DS
@@ -2001,12 +1994,8 @@ static time_t GrainClock()
 }
 
 #ifdef PLATFORM_3DS
-// task-8.54: Grain's noise straight into the stored texels
-// - same seeds and numbers, same texels as unlocking
-// - no lock, CPU copy or conversion pass
-// - rand inline: crt.c's gtasa_rand generator
-// - the thread's seed ends where rand would leave it
-// - false: the texture needs the lock
+// Write film-grain noise directly into stored texels without RwRasterLock readback or conversion:
+// - Mirrors gtasa_rand arithmetic using identical seeds and returns false if locking is required.
 static bool GrainUpdateTexels(RwRaster *raster, Int32 &grainSeed)
 {
     PortRasterTexels texels;
@@ -2020,11 +2009,8 @@ static bool GrainUpdateTexels(RwRaster *raster, Int32 &grainSeed)
     for (RwUInt32 x = 0; x < GRAIN_RASTER_SIZE; x++)
         columns[x] = (RwUInt16)PortRasterTexelColumn(x);
     RwUInt32 count = 0;
-    // task-8.16: no count kept between updates
     if (PortRepeatable())
         grainSeed = 0;
-    // task-47: superseded global srand so grain leaves game RNG alone
-    // srand((unsigned int)(GrainClock() + CTimer::GetTimeInMilliseconds()));
     unsigned int seed = CTimer::GetCurrentTimeInMilleseconds();
     for (RwUInt32 y = 0; y < GRAIN_RASTER_SIZE; y++)
     {
@@ -2042,8 +2028,6 @@ static bool GrainUpdateTexels(RwRaster *raster, Int32 &grainSeed)
             row[columns[x]] = gray[(seed >> 16) & 0xff];
         }
     }
-    // task-47: superseded
-    // srand(seed);
     PortRasterTexelsWritten(raster);
     return true;
 }
@@ -2066,26 +2050,22 @@ void CPostEffects::Grain(int32 strengthMask, bool update)
     static Int32 grainSeed;  // not Android's name: its Grain is empty
 
 #ifdef PLATFORM_3DS
-    // task-8.54: in place when the texture allows
     if (update && GrainUpdateTexels(m_pGrainRaster, grainSeed))
         update = false;
 #endif
     if (update)
     {
 #ifdef PLATFORM_3DS
-        // task-8.54: every byte is rewritten: no readback
+        // Skip texture readback on lock because every texel byte is overwritten below.
         RwUInt8 *pPixels = RwRasterLock(m_pGrainRaster, 0, rwRASTERLOCKWRITE | rwRASTERLOCKNOFETCH);
 #else
         RwUInt8 *pPixels = RwRasterLock(m_pGrainRaster, 0, rwRASTERLOCKWRITE);
 #endif
         RwUInt32 count = 0;
 #ifdef PLATFORM_3DS
-        // task-8.16: no count kept between updates
         if (PortRepeatable())
             grainSeed = 0;
 #endif
-        // task-8.16: superseded, wall clock
-        // srand((unsigned int)(time(NULL) + CTimer::GetTimeInMilliseconds()));
         grainRandSeed = (UInt32)(GrainClock() + CTimer::GetTimeInMilliseconds());  // PC's srand, at once replaced
         grainRandSeed = CTimer::GetCurrentTimeInMilleseconds();
         for (Int32 i = 0; i < GRAIN_RASTER_SIZE * GRAIN_RASTER_SIZE * GRAIN_PIXEL_BYTES; i += GRAIN_PIXEL_BYTES)
@@ -2094,8 +2074,6 @@ void CPostEffects::Grain(int32 strengthMask, bool update)
             {
                 count = 0;
                 grainSeed++;
-                // task-8.16: superseded, wall clock
-                // srand((unsigned int)(time(NULL) + grainSeed + CTimer::GetTimeInMilliseconds()));
                 grainRandSeed = (UInt32)(GrainClock() + grainSeed + CTimer::GetTimeInMilliseconds());
             }
             pPixels[i] = pPixels[i + 1] = pPixels[i + 2] = pPixels[i + 3] = GrainRand();

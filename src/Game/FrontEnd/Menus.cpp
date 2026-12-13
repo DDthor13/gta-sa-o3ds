@@ -243,7 +243,7 @@ sMenuScreen aScreens[] = {
     {"FEH_DIS",
      SCR_DISPLAY,
 #ifdef PLATFORM_3DS
-     // task-54: superseded, desktop index 7
+     // Shifted parent option index after omitting desktop-only menu rows.
      6,
 #else
      7,
@@ -257,7 +257,7 @@ sMenuScreen aScreens[] = {
     {"FEH_AUD",
      SCR_AUDIO,
 #ifdef PLATFORM_3DS
-     // task-54: superseded, desktop index 6
+     // Shifted parent option index after omitting desktop-only menu rows.
      5,
 #else
      6,
@@ -271,7 +271,7 @@ sMenuScreen aScreens[] = {
     {"FET_CTL",
      SCR_CONTROLLER_CONFIG_PC,
 #ifdef PLATFORM_3DS
-     // task-54: superseded, desktop index 3
+     // Shifted parent option index after omitting desktop-only menu rows.
      2,
 #else
      3,
@@ -296,7 +296,7 @@ sMenuScreen aScreens[] = {
     {"FEH_DIS",
      SCR_DISPLAY,
 #ifdef PLATFORM_3DS
-     // task-54: superseded, desktop index 3
+     // Matches the Advanced row index in the 3DS display menu.
      5,
 #else
      3,
@@ -324,16 +324,9 @@ sMenuScreen aScreens[] = {
          {MENUOPT_ONOFF_DISCORD, "FED_DRP", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
          {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_DISPLAY, 0, 320, 400, {MENU_ALIGN_CENTRE, 0}},
 #else
-         // task-55: stereoscopic 3D toggle
          {MENUOPT_ONOFF_STEREO_3D, "3DS_S3D", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
-         // task-54: opt-in FPS counter toggle
          {MENUOPT_ONOFF_FPS_COUNTER, "3DS_FPS", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
-         // task-61: visual effects submenu entry
          {MENUOPT_JUMP, "3DS_VFX", TI_ENTER, SCR_3DS_EFFECTS, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
-         // task-55: superseded, Back at y=260 for three rows
-         // {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_DISPLAY, 0, 320, 260, {MENU_ALIGN_CENTRE, 0}},
-         // task-61: superseded, Back at y=280 for four rows
-         // {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_DISPLAY, 0, 320, 280, {MENU_ALIGN_CENTRE, 0}},
          {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_DISPLAY, 0, 320, 310, {MENU_ALIGN_CENTRE, 0}},
 #endif
      }},
@@ -429,7 +422,7 @@ sMenuScreen aScreens[] = {
          {MENUOPT_ONOFF_VIBRATION, "FEC_VIB", TI_OPTION, SCR_CONTROLLER_CONFIG_PC, 0, 57, 255, {MENU_ALIGN_LEFT, 0}},
          {MENUOPT_JUMP, "FET_DEF", TI_ENTER, SCR_DEFAULT_CONTROLS, 0, 320, 300, {MENU_ALIGN_CENTRE, 0}},
 #else
-         // task-54: joypad-only controller setup on 3DS
+         // Expose only joypad options because 3DS lacks mouse and keyboard.
          {MENUOPT_JUMP, "3DS_VCT", TI_ENTER, SCR_REDEFINE_CHOICE, 0, 320, 160, {MENU_ALIGN_CENTRE, 0}},
          {MENUOPT_JUMP, "FEJ_TIT", TI_ENTER, SCR_CONTROLLER_JOYPADSETTINGS, 0, 0, 0, {MENU_ALIGN_CENTRE, 0}},
          {MENUOPT_JUMP, "FET_DEF", TI_ENTER, SCR_DEFAULT_CONTROLS, 0, 320, 240, {MENU_ALIGN_CENTRE, 0}},
@@ -440,7 +433,7 @@ sMenuScreen aScreens[] = {
     {"FET_CTL",
      SCR_CONTROLLER_CONFIG_PC,
 #ifdef PLATFORM_3DS
-     // task-54: superseded, desktop index 1
+     // Shifted parent option index after omitting desktop-only menu rows.
      0,
 #else
      1,
@@ -469,7 +462,7 @@ sMenuScreen aScreens[] = {
     {"FEJ_TIT",
      SCR_CONTROLLER_CONFIG_PC,
 #ifdef PLATFORM_3DS
-     // task-54: superseded, desktop index 2
+     // Shifted parent option index after omitting desktop-only menu rows.
      1,
 #else
      2,
@@ -511,14 +504,14 @@ sMenuScreen aScreens[] = {
          {MENUOPT_NONE, "", TI_ENTER, 0, 0, 0, 0, {0, 0}},
      }},
 #ifdef PLATFORM_3DS
-    // 44: task-43 GitHub Releases update screen
+    // 44
     {"3DS_UPT",
      SCR_OPTIONS,
      4,
      {
          {MENUOPT_NONE, "", TI_ENTER, 0, 0, 0, 0, {0, 0}},
      }},
-    // 45: task-61 3DS visual effects settings screen
+    // 45
     {"3DS_VFX",
      SCR_DISPLAY_ADVANCED,
      4,
@@ -529,10 +522,7 @@ sMenuScreen aScreens[] = {
          {MENUOPT_ONOFF_STENCIL_SHADOW, "3DS_STS", TI_OPTION, SCR_3DS_EFFECTS, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
          {MENUOPT_ONOFF_MATFX_ENV, "3DS_MFX", TI_OPTION, SCR_3DS_EFFECTS, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
          {MENUOPT_ONOFF_HQ_TEXTURES, "3DS_HQT", TI_OPTION, SCR_3DS_EFFECTS, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
-         // task-64: hardware 4-weight GPU skinning toggle
          {MENUOPT_ONOFF_GPU_SKIN, "3DS_GSK", TI_OPTION, SCR_3DS_EFFECTS, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
-         // task-64: superseded, Back at y=355 for six rows
-         // {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_DISPLAY_ADVANCED, 0, 320, 355, {MENU_ALIGN_CENTRE, 0}},
          {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_DISPLAY_ADVANCED, 0, 320, 360, {MENU_ALIGN_CENTRE, 0}},
      }},
 #endif

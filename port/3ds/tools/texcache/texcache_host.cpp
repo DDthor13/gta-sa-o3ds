@@ -519,8 +519,7 @@ void LoadOldPack(const std::string &path, OldPack *old, FILE *log)
     old->valid = true;
 }
 
-// Reuse only verified, matching entries
-// task-6.12: converted ones of the same encoder
+// Reuse only verified entries matching the requested encoder setting
 void CheckReuse(const OldPack &old, const Source &source, Item *item, int encoder)
 {
     if (!old.valid)
@@ -652,9 +651,6 @@ void PrintSummary(const Summary &summary, const TexCache::ConvertStats &stats, F
     fprintf(log, "cache: %llu bytes (%.2f MiB); largest entry %s, %u sectors\n",
             (unsigned long long)summary.cacheBytes, MiB(summary.cacheBytes), summary.largestEntry.c_str(),
             summary.largestEntrySectors);
-    // task-6.12: superseded, without the encoder
-    // fprintf(log, "wall time: %.2f s; threads: %u%s\n", summary.seconds, summary.threads,
-    //         summary.upToDate ? "; cache was up to date" : "");
     fprintf(log, "wall time: %.2f s; threads: %u; encoder: %s%s\n", summary.seconds, summary.threads,
             TexCache::EncoderName(summary.encoder), summary.upToDate ? "; cache was up to date" : "");
 }
@@ -1125,8 +1121,6 @@ int Verify(const std::string &gameDirectory, const std::string &cacheFile, unsig
 
 int Plan(const std::string &gameDirectory, const std::string &cacheDirectory, FILE *log)
 {
-    // task-66: superseded, console uses medium
-    // TexCache::CacheGenerator generator(TexCache::ENCODER_FAST_WORST, TexCache::GENERATOR_CONSOLE);
     TexCache::CacheGenerator generator(TexCache::ENCODER_MEDIUM, TexCache::GENERATOR_CONSOLE);
     std::string game = RealPath(gameDirectory);
     if (game.empty() || !generator.Plan(game.c_str())) {
@@ -1139,8 +1133,6 @@ int Plan(const std::string &gameDirectory, const std::string &cacheDirectory, FI
         fprintf(log, "texcache: %s: %s\n", cache.c_str(), TexCache::StatusText(status));
         return 1;
     }
-    // task-6.12: superseded, three targets
-    // static const char *const targets[] = {"complete", "fill in place", "new file"};
     static const char *const targets[] = {"complete", "fill in place", "new file", "left as is"};
     unsigned copies = 0;
     for (uint32_t i = 0; i < generator.ItemCount(); i++)

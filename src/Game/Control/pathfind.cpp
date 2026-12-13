@@ -18,7 +18,6 @@
 #include <string.h>
 #include "../Core/Arch64Serialize.h"
 #ifdef PLATFORM_3DS
-// task-6.92: update parts
 #include "update_stage_3ds.h"
 #else
 #define PORT_UPDATE_PART_SCOPE(stage)

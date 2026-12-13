@@ -1,7 +1,7 @@
 // Built with -fshort-enums, as libctru is
 #include "ctru_abi_3ds.h"
 
-// task-5.11: fails if the -fshort-enums property is lost
+// Compile-time check failing if the required -fshort-enums ABI flag is lost.
 PORT_ABI_CHECK(lib_enum_view, __ARM_SIZEOF_MINIMAL_ENUM == 1);
 
 DVLE_s *PortShaderEntry(DVLB_s *dvlb, unsigned index)
@@ -11,7 +11,7 @@ DVLE_s *PortShaderEntry(DVLB_s *dvlb, unsigned index)
     return &dvlb->DVLE[index];
 }
 
-// task-55: RGBA8 right-eye target sharing primary depth buffer
+// Create an RGBA8 right-eye render target sharing the primary target's depth buffer.
 C3D_RenderTarget *PortRenderTargetCreateSharedDepth(C3D_RenderTarget *primary)
 {
     if (!primary || !primary->frameBuf.depthBuf)
@@ -26,7 +26,7 @@ C3D_RenderTarget *PortRenderTargetCreateSharedDepth(C3D_RenderTarget *primary)
     return target;
 }
 
-// task-62: offscreen render target backed by a VRAM texture
+// Create an offscreen render target backed by a VRAM texture with optional depth.
 C3D_RenderTarget *PortRenderTargetCreateFromTex(C3D_Tex *tex, int depth16)
 {
     if (!tex || !tex->data)

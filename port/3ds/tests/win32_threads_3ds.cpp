@@ -15,7 +15,7 @@
 #include <unistd.h>
 #include <vector>
 
-// task-6.63: the Win32 thread emulation on a libctru model
+// Model Win32 thread emulation behavior on libctru thread primitives:
 // - libctru's exit frees a detached thread's block, stack included
 // - the thread runs on it until the kernel exit
 // - the kernel handle signals only after that exit
@@ -317,7 +317,7 @@ std::string ResolvePath(const char *path)
     return path;
 }
 
-// task-6.91: the port's open, as given here
+// Provide host fopen wrapper matching port path resolution interface
 FILE *PortOpenPath(const char *path, const char *mode)
 {
     return fopen(path, mode);
@@ -450,7 +450,7 @@ void Placed()
     CheckAllFreed();
 }
 
-// task-50: buffered read-only handles and SetFilePointer
+// Verify buffered read-only Win32 file handles and SetFilePointer seeking
 void BufferedFileSeekAndTell()
 {
     char path[] = "/tmp/gtasa_win32_file_XXXXXX";

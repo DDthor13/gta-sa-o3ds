@@ -11,7 +11,7 @@
 
 namespace {
 
-// task-6.91: stdio's default reads 1 KiB a call
+// Override stdio's default 1 KiB read buffer to reduce card IPC calls.
 const size_t READ_BUFFER_BYTES = 32 * 1024;
 // Buttons that skip the fades; not the touch screen
 const u32 SPLASH_SKIP_KEYS = KEY_A | KEY_B | KEY_X | KEY_Y | KEY_L | KEY_R | KEY_ZL | KEY_ZR | KEY_START |
@@ -26,7 +26,7 @@ bool splashSkip;
 struct ReadBuffer {
     void *file;
     char *buffer;
-    // task-6.103: the card offset; the end once a read fell short
+    // Current card offset and cached file end discovered after a short read.
     long position;
     long end;
     bool endKnown;
@@ -34,7 +34,7 @@ struct ReadBuffer {
 
 ReadBuffer readBuffers[READ_BUFFERS];
 
-// task-6.103: newlib's own calls, the same for every fopen
+// Saved newlib stdio callbacks shared across all fopen streams.
 _READ_WRITE_RETURN_TYPE (*stdioRead)(struct _reent *, void *, char *, _READ_WRITE_BUFSIZE_TYPE);
 _fpos_t (*stdioSeek)(struct _reent *, void *, _fpos_t, int);
 
@@ -46,10 +46,8 @@ ReadBuffer *FindReadBuffer(void *file)
     return NULL;
 }
 
-// task-6.103: no card read past a known end
-// - a short card read ends the file: the refill after it
-//   read nothing, one card call per file
-// - seeks move the offset; reads past the end give 0
+// Avoid redundant card reads past EOF once a short read reveals the file end:
+// - seeks update the tracked position and reads at or past EOF return 0
 _READ_WRITE_RETURN_TYPE BufferedRead(struct _reent *reent, void *cookie, char *data, _READ_WRITE_BUFSIZE_TYPE size)
 {
     ReadBuffer *slot = FindReadBuffer(cookie);
@@ -108,8 +106,7 @@ void PortReadBuffered(void *file)
         stream->_flags = (stream->_flags & ~__SNPT) | __SOPT;
         stream->_blksize = READ_BUFFER_BYTES;
         slot.file = file;
-        // task-6.103: reads and seeks through the end check
-        // - only a plain fopen's; nothing buffered yet
+        // Wrap standard fopen read/seek hooks on unbuffered streams to track EOF.
         slot.position = ftell(stream);
         slot.endKnown = false;
         if (slot.position >= 0 && stream->_cookie == stream && stream->_read && stream->_seek &&
@@ -149,9 +146,7 @@ bool PortSplashSkip()
 
 #ifdef GTASA_3DS_COUNTERS
 
-// task-6.91: card calls timed through the linker
-// - counters builds link with --wrap for these
-// - libctru's sdmc device makes every card call here
+// Linker-wrapped libctru SDMC filesystem calls timed in counters builds.
 extern "C" {
 Result __real_FSFILE_Read(Handle handle, u32 *bytesRead, u64 offset, void *buffer, u32 size);
 Result __real_FSFILE_Write(Handle handle, u32 *bytesWritten, u64 offset, const void *buffer, u32 size, u32 flags);
@@ -372,7 +367,7 @@ extern "C" Result __wrap_FSFILE_Write(Handle handle, u32 *bytesWritten, u64 offs
 
 extern "C" Result __wrap_FSFILE_Close(Handle handle)
 {
-    // task-8.60: out of the table before the close
+    // Remove handle from active table before closing because kernel may reuse handles.
     PortFsClosing(PORT_FS_FILE, handle);
     TIMED_CALL(CALL_CLOSE, __real_FSFILE_Close(handle));
 }
@@ -384,13 +379,10 @@ extern "C" Result __wrap_FSFILE_GetSize(Handle handle, u64 *size)
 
 extern "C" Result __wrap_FSUSER_OpenDirectory(Handle *out, FS_Archive archive, FS_Path path)
 {
-    // task-8.60: superseded, timed only
-    // TIMED_CALL(CALL_DIR, __real_FSUSER_OpenDirectory(out, archive, path));
     unsigned long long start = svcGetSystemTick();
     Result result = __real_FSUSER_OpenDirectory(out, archive, path);
     if (started && !closed)
         Count(CALL_DIR, 0, start);
-    // task-8.60: held, or the refusal reported
     if (R_SUCCEEDED(result))
         PortFsOpened(PORT_FS_DIRECTORY, *out, path);
     else
@@ -405,7 +397,7 @@ extern "C" Result __wrap_FSDIR_Read(Handle handle, u32 *entriesRead, u32 entryCo
 
 extern "C" Result __wrap_FSDIR_Close(Handle handle)
 {
-    // task-8.60: out of the table before the close
+    // Remove directory handle before closing so a reused handle never collides.
     PortFsClosing(PORT_FS_DIRECTORY, handle);
     TIMED_CALL(CALL_DIR, __real_FSDIR_Close(handle));
 }
@@ -417,7 +409,6 @@ extern "C" Result __wrap_FSUSER_OpenFile(Handle *out, FS_Archive archive, FS_Pat
     Result result = __real_FSUSER_OpenFile(out, archive, path, openFlags, attributes);
     if (started && !closed)
         Count(CALL_OPEN, 0, start, R_FAILED(result));
-    // task-8.60: held, or the refusal reported
     if (R_SUCCEEDED(result))
         PortFsOpened(PORT_FS_FILE, *out, path);
     else
@@ -514,7 +505,6 @@ void PortStartupReport()
         snprintf(detail, sizeof(detail), "%d stages merged into the last row", stagesMerged);
         PortDiagReport("startup total", detail);
     }
-    // task-8.60: objects held at player control
     PortFsReport("control");
 }
 

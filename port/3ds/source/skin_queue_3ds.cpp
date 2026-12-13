@@ -1,4 +1,4 @@
-// Skinning job queue (task-6.43)
+// Lock-free skinning job queue synchronizing producer and worker threads:
 // - state changes are atomic, with full barriers
 // - one-shot events: a stale signal only rechecks
 #include "skin_queue_3ds.h"

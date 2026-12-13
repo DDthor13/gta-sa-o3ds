@@ -7,7 +7,6 @@
 #include "../Core/Entity.h"
 #include "../Core/Timer.h"
 #ifdef PLATFORM_3DS
-// task-6.95: sound manager parts
 #include "update_stage_3ds.h"
 #else
 #define PORT_UPDATE_PART(stage, statement) statement
@@ -769,7 +768,6 @@ void CAESoundManager::Service()
         {
             m_VirtuallyPlayingSoundList[i].CalculateVolume();
 #ifdef PLATFORM_3DS
-            // task-6.95: sounds in use, and above silence
             PORT_UPDATE_PART_COUNT(PORT_UPDATE_COUNT_SOUNDS_IN_USE);
             if (m_VirtuallyPlayingSoundList[i].GetListenerVolume() > AE_VOLUME_SILENT)
                 PORT_UPDATE_PART_COUNT(PORT_UPDATE_COUNT_SOUNDS_AUDIBLE);

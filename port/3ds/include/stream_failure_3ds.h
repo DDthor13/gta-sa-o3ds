@@ -3,7 +3,7 @@
 
 #include <string.h>
 
-// task-6.17: failed conversions, logged sparsely
+// Sparse failure tracker that logs repeated conversion errors at power-of-two counts.
 #define PORT_STREAM_FAILURE_SLOTS 16
 
 struct PortStreamFailures {

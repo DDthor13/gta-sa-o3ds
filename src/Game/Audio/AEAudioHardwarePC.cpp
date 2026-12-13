@@ -24,7 +24,6 @@
 
 #include "AESmoothFadeThread.h"
 #ifdef PLATFORM_3DS
-// task-6.95: sound manager parts
 #include "update_stage_3ds.h"
 #else
 #define PORT_UPDATE_PART(stage, statement) statement
@@ -32,15 +31,13 @@
 #define PORT_UPDATE_PART_END(name)
 #endif
 #ifdef PLATFORM_3DS
-// task-6.95: last pow and log10 per channel
-// - recomputed only when their input changes
+// Cache per-channel pow and log10 volume conversions across unchanged frames.
 static float RescalePowInput[AE_NUM_PHYSICAL_CHANNELS], RescalePowOutput[AE_NUM_PHYSICAL_CHANNELS];
 static float RescaleLogInput[AE_NUM_PHYSICAL_CHANNELS], RescaleLogOutput[AE_NUM_PHYSICAL_CHANNELS];
 static bool RescalePowKnown[AE_NUM_PHYSICAL_CHANNELS], RescaleLogKnown[AE_NUM_PHYSICAL_CHANNELS];
 #endif
 
-// task-59: cached track header for beat queries
-// - cleared on track change, loader change, or Terminate
+// Cache active track header across beat queries; clear on track changes or shutdown.
 struct BeatHeaderCache
 {
     CAETrackLoader *loader;
@@ -208,7 +205,6 @@ void CAEAudioHardware::Terminate()
         delete m_pBankLoader;
         m_pBankLoader = NULL;
     }
-    // task-59: release cached beat header on shutdown
     ClearBeatHeaderCache();
     if (m_pTrackLoader)
     {
@@ -458,7 +454,6 @@ void CAEAudioHardware::RescaleChannelVolumes()
         }
 
 #ifdef PLATFORM_3DS
-        // task-6.95: pow only for a changed volume
         if (!RescalePowKnown[Channel] || m_fRequestedChannelVolumeList[Channel] != RescalePowInput[Channel])
         {
             RescalePowInput[Channel] = m_fRequestedChannelVolumeList[Channel];
@@ -530,7 +525,6 @@ void CAEAudioHardware::RescaleChannelVolumes()
         else
         {
 #ifdef PLATFORM_3DS
-            // task-6.95: log10 only for a changed volume
             if (m_pPhysicalAudioChannels[Channel])
             {
                 if (!RescaleLogKnown[Channel] || m_fLinearChannelVolumeList[Channel] != RescaleLogInput[Channel])
@@ -666,15 +660,6 @@ int CAEAudioHardware::GetPlayingTrackID()
 
 void CAEAudioHardware::GetBeatInfo(tBeatInfo *pComplexBeatInfo)
 {
-    // task-59: superseded, re-read track header on every call
-    // if (GetActiveTrackID() == -1)
-    // {
-    //     gBeatInfo.bBeatInfoPresent = false;
-    //     memset(gBeatInfo.BeatWindow, 0, sizeof(gBeatInfo.BeatWindow));
-    //     return;
-    // }
-    //
-    // tTrackHeader *header = m_pTrackLoader->ReadTrackHeader(GetActiveTrackID());
     int activeTrackId = GetActiveTrackID();
     if (activeTrackId == -1)
     {
@@ -797,8 +782,6 @@ void CAEAudioHardware::GetBeatInfo(tBeatInfo *pComplexBeatInfo)
     }
 
     *pComplexBeatInfo = gBeatInfo;
-    // task-59: superseded, cached header freed on change or Terminate
-    // delete header;
 }
 
 void CAEAudioHardware::SetBassSetting(Int8 bassSetting, float fScalingFactor)
@@ -906,7 +889,6 @@ Bool8 CAEAudioHardware::Initialise()
 {
     int ScanResult;
 
-    // task-59: ensure fresh beat cache across re-initialisation
     ClearBeatHeaderCache();
     m_pBankLoader = new CAEMP3BankLoader;
     m_pTrackLoader = new CAETrackLoader;

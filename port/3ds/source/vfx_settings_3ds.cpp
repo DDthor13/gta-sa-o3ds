@@ -1,12 +1,10 @@
-// Runtime 3DS visual effects flags (task-61)
+// Runtime visual effects toggle state and lookup names.
 #include "vfx_settings_3ds.h"
 
 #include <stddef.h>
 
 namespace {
 
-// task-64: superseded, all effects defaulted off
-// bool vfxEnabled[PORT_VFX_COUNT];
 bool vfxEnabled[PORT_VFX_COUNT] = {
     false, false, false, false, false, false, true,
 };

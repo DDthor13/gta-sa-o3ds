@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-// task-8.60: held file system objects, refusals, probe
+// Host tests for tracking held file system objects, refusals, and probe
 namespace {
 
 int failures;

@@ -1,4 +1,4 @@
-# task-8.10: commit of the build as a C header
+# Embed current git commit hash into a generated C header
 # - "+" marks changes not yet committed
 # - the header is rewritten only when the text changes
 # - inputs: ROOT, the checkout; OUT, the header
@@ -12,7 +12,7 @@ else()
     set(commit "${commit}+")
   endif()
 endif()
-# task-43: embed SemVer 2.0.0 version for update checks
+# Embed SemVer 2.0.0 version string for release update checks
 set(version_file "${ROOT}/port/3ds/VERSION")
 if(DEFINED GTASA_3DS_VERSION AND NOT "${GTASA_3DS_VERSION}" STREQUAL "")
   set(version "${GTASA_3DS_VERSION}")

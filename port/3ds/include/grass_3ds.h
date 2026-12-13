@@ -4,7 +4,7 @@
 #include <rwcore.h>
 #include <rpworld.h>
 
-// task-6.53: grass plants drawn in batches
+// Batch grass plant meshes into fewer draws within CPlantMgr::Render:
 // - CPlantMgr::Render brackets the plants with Begin and Flush
 // - each plant atomic is transformed on the CPU, camera-relative
 // - plant colour and alpha go into the vertex colour
@@ -15,11 +15,11 @@ enum PortGrassMode {
     PORT_GRASS_GROUPS,
     // One draw per plant, as PC
     PORT_GRASS_PER_PLANT,
-    // task-6.78: plant vertices kept across frames
+    // Retain transformed grass plant vertices in buffers across frames.
     PORT_GRASS_KEPT,
 };
 
-// task-6.78: one location triangle's plant set
+// Track one location triangle's instanced grass plant set:
 // - slot: triangle index times sets, plus the set
 // - atomic: the set's model, material already set
 // - bendLimit: largest bend factor the set can draw
@@ -50,7 +50,7 @@ bool PortGrassAdd(RpAtomic *atomic);
 // Draws the queued plants
 void PortGrassFlush();
 
-// task-6.78: kept mode, from DrawTriPlants
+// Manage retained grass geometry lifecycle from DrawTriPlants:
 // - view: camera, near cut distance, wind bending
 // - Plant: base point, scales, bend factor
 // - Forget: the triangle's sets were released
@@ -60,11 +60,9 @@ void PortGrassKeptPlant(const RwV3d *position, float scaleXY, float scaleZ, floa
 void PortGrassKeptEnd();
 void PortGrassForget(int firstSlot, int count);
 
-// task-6.115: grass reach from a test script step
-// - fade start and end in metres
-// - both zero: the game's own reach
-// task-6.120: default reach, the PC's Medium
-// - decision-25
+// Override grass fade start and end distances in metres:
+// - both zero: use the game's built-in reach
+// - defaults match PC Medium preset (30 m to 50 m)
 #define GTASA_3DS_GRASS_FADE_START_DEFAULT 30.0f
 #define GTASA_3DS_GRASS_FADE_END_DEFAULT 50.0f
 void PortGrassSetReach(float fadeStart, float fadeEnd);

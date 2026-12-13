@@ -341,7 +341,7 @@ sdmc_directory=/private/assets/
         self.assertEqual([call.args[0].name for call in calls], ["log-01", "log-02", "jit"])
         self.assertEqual({call.args[1] for call in calls}, {(emulator_run.RPC_ADDRESS[0], port)})
 
-    # task-8.28: the hold ends at a log line, after that line's capture
+    # Verify hold ends after capturing the matching log line
     def test_hold_ends_at_the_matching_log_line(self):
         def marker(game):
             game.write("[0] test switch: player control")
@@ -432,7 +432,7 @@ sdmc_directory=/private/assets/
         profile = Path(self.temporary.name) / "profile"
         sdmc = profile / emulator_run.AZAHAR_DATA / "sdmc" / emulator_run.NATIVE_LOG.parent
         sdmc.mkdir(parents=True)
-        # task-8.19: files left by an earlier run
+        # Create stale log files left by an earlier run
         for name, text in (stale or {}).items():
             (sdmc / name).write_text(text, encoding="utf-8")
         (sdmc / "headless.prev.log").write_text("[0] stale line from an earlier run\n", encoding="utf-8")
@@ -503,7 +503,7 @@ sdmc_directory=/private/assets/
         self.assertGreater(len(saved), game.current.stat().st_size + game.previous.stat().st_size)
 
     def test_measurement_file_is_saved_beside_the_native_log(self):
-        # task-8.19: never rotated, so copied whole
+        # Measurement log never rotates, so copy the entire file
         body = "".join(f"[{number}] counters snap: label=snap{number:03d}\n" for number in range(48))
 
         def scripted(game):
@@ -579,7 +579,7 @@ sdmc_directory=/private/assets/
             emulator_run.parse_args()
 
     def test_repeatable_option_places_the_marker_once(self):
-        # task-8.16: --repeatable is --sd-file repeatable=
+        # Verify --repeatable expands to the matching --sd-file marker entry
         elf = Path(self.temporary.name) / "game.elf"
         rom = Path(self.temporary.name) / "game.3dsx"
         for path in (elf, rom):
@@ -596,7 +596,7 @@ sdmc_directory=/private/assets/
             self.assertEqual(emulator_run.parse_args().sd_files, [("repeatable", None)])
         with mock.patch.object(sys, "argv", base + ["--repeatable", "--sd-file", "repeatable="]):
             self.assertEqual(emulator_run.parse_args().sd_files, [("repeatable", None)])
-        # task-6.91: --pc-logos the same way
+        # Verify --pc-logos places the matching empty marker file
         with mock.patch.object(sys, "argv", base + ["--pc-logos"]):
             self.assertEqual(emulator_run.parse_args().sd_files, [("pc-logos", None)])
         with mock.patch.object(sys, "argv", base + ["--pc-logos", "--sd-file", "pc-logos="]):
@@ -623,7 +623,7 @@ sdmc_directory=/private/assets/
                 mock.patch("sys.stderr"), self.assertRaises(SystemExit):
             emulator_run.parse_args()
 
-    # task-29.1: slots, slot profiles, per-run SD files and recovery
+    # Slot allocation, per-slot profiles, per-run SD files, and recovery
 
     def lock_directory(self):
         directory = Path(self.temporary.name) / "locks"
@@ -1199,7 +1199,7 @@ int main(void) {
                 emulator_run.parse_args()
 
 
-    # task-29.3: waiting runs are served in arrival order
+    # Queued runs acquire free slots in ticket arrival order
 
     def queue_directory(self):
         lock = self.lock_directory()

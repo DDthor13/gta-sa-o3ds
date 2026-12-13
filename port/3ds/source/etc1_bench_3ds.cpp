@@ -1,4 +1,4 @@
-// ETC1 encoder benchmark on the 3DS (task-6.86)
+// ETC1 encoder benchmark running on the console before game startup:
 // - started by user/etc1-bench, before the game
 // - sample: level-0 blocks of every 32nd dictionary
 //   in gta3.img, 768 each, at most 65,536

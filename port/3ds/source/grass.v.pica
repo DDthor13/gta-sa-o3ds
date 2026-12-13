@@ -3,7 +3,7 @@
 ; - build partial results in temporaries first
 ; Per-component output writes stalled the GPU on a console.
 ;
-; task-6.78: kept grass batches
+; Instanced grass batches with per-vertex wind bend:
 ; - world.v.pica's unlit, no day/night path
 ; - plus the wind bend, before the model-view
 ; - bend: normal w byte times bend.xy
@@ -18,7 +18,7 @@
 .fvec shading
 ; xy: world offset per weight unit, zw zero
 .fvec bend
-; task-55: stereoscopic off-axis shift (x scale, y bias)
+; Stereoscopic off-axis projection shift with scale x and bias y.
 .fvec stereoParams
 
 .bool fog
@@ -53,7 +53,7 @@
 	dp4 r2.y, projection[1], r1
 	dp4 r2.z, projection[2], r1
 	dp4 r2.w, projection[3], r1
-	; task-55: stereoscopic shift on tilted horizontal axis
+	; Apply stereoscopic off-axis shift on the tilted horizontal axis.
 	mad r2.y, r2.w, stereoParams.x, r2.y
 	add r2.y, stereoParams.y, r2.y
 

@@ -1,7 +1,7 @@
 #ifndef GTASA_3DS_VISIBILITY_H
 #define GTASA_3DS_VISIBILITY_H
 
-// task-6.35: entity visibility and draw class counters
+// Entity visibility tracking and per-class draw counters:
 // - game renderer hooks call these
 // - counted only in counters builds, per frame
 // - world draws and triangles split by class
@@ -22,13 +22,13 @@ struct PortEntityScope {
     const void *entity;
     int entityClass;
     int record;
-    // task-6.40: vehicle distance band, 0 none
+    // Vehicle distance band index, or 0 outside vehicles.
     int band;
-    // task-6.79: vehicle table entry + 1, 0 none
+    // One-based vehicle table entry index, or 0 outside vehicles.
     int vehicle;
 };
 
-// task-6.79: where a vehicle's draws come from
+// Source component category for vehicle draw call attribution:
 // - set by the vehicle render callbacks
 enum PortVehiclePart {
     // Drawn without a part set
@@ -44,7 +44,7 @@ enum PortVehiclePart {
     PORT_VEHICLE_PARTS
 };
 
-// task-6.40: vehicle bands' upper edges, metres
+// Vehicle distance band count in metres for visibility accounting:
 // - 20 component culling, 99 the low-detail switch
 // - 53 that switch at 240 of 448 rows
 // - 212 vehicles not drawn beyond, big ones excepted
@@ -57,7 +57,7 @@ class CEntity;
 // Game renderer: class and projected size, then Enter
 PortEntityScope PortEnterEntity(CEntity *entity);
 
-// task-6.71: timed spans, entity parts builds
+// Timed visibility and rendering spans for entity profiling builds.
 enum PortVisibilitySpan {
     // PortEnterEntity, one call in 8
     PORT_SPAN_ENTER,
@@ -85,17 +85,15 @@ void PortVisibilityLeave(PortEntityScope outer);
 void PortVisibilityCull(bool culled);
 // One atomic's model triangles, to the current class
 void PortVisibilityModelTriangles(int triangles);
-// task-6.40: current vehicle's camera distance, metres
-// task-6.79: superseded, with model and name
-// void PortVisibilityVehicleDistance(float metres);
+// Record the current vehicle's camera distance, model id, and name.
 void PortVisibilityVehicleDistance(float metres, int model, const char *name);
-// task-6.79: part drawing now; returns the outer one
+// Set the active vehicle part and return the previous one.
 int PortVisibilityVehiclePart(int part);
-// task-6.71: entity already entered, nested call
+// Return true if this entity is already on the scope stack.
 bool PortVisibilityEntered(const void *entity);
-// task-6.72: one frame's render-list checksums
+// Record one frame's map and rest render-list checksums.
 void PortVisibilityRenderList(unsigned long mapSum, unsigned long restSum);
-// task-6.70: a vehicle's setup time, inside its stage
+// Measure vehicle setup duration within its render stage:
 // - Begin returns 0 when not a vehicle or not counted
 unsigned long long PortVisibilityVehicleSetupBegin(bool vehicle);
 void PortVisibilityVehicleSetupEnd(unsigned long long start);
@@ -138,7 +136,7 @@ static inline void PortVisibilityVehicleSetupEnd(unsigned long long) {}
 #endif
 
 #ifdef GTASA_3DS_ENTITY_PARTS
-// task-6.71: start tick, 0 when not timed
+// Start a timed visibility span; return 0 when disabled.
 unsigned long long PortVisibilitySpanBegin(int span);
 void PortVisibilitySpanEnd(int span, unsigned long long start);
 #else
@@ -149,7 +147,7 @@ static inline unsigned long long PortVisibilitySpanBegin(int)
 static inline void PortVisibilitySpanEnd(int, unsigned long long) {}
 #endif
 
-// task-6.79: one part for a block
+// RAII scope guard setting and restoring the active vehicle part.
 struct PortVehiclePartScope {
     int outer;
     explicit PortVehiclePartScope(int part) : outer(PortVisibilityVehiclePart(part)) {}

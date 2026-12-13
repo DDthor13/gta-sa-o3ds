@@ -28,7 +28,7 @@ add_executable(texcache-convert texcache_main.cpp)
 set_property(TARGET texcache-convert PROPERTY CXX_STANDARD 17)
 target_link_libraries(texcache-convert PRIVATE gtasa_texcache_host)
 
-# task-6.86: ETC1 encoders compared on PC textures
+# Benchmark comparing ETC1 encoders on PC textures
 add_executable(etc1-bench etc1_bench.cpp)
 set_property(TARGET etc1-bench PROPERTY CXX_STANDARD 17)
 target_include_directories(etc1-bench PRIVATE ${ROOT}/thirdparty/rg_etc1)

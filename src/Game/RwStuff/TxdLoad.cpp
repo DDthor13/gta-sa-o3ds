@@ -218,7 +218,6 @@ RwTexDictionary *RwTexDictionaryGtaStreamRead2(RwStream *pStream, RwTexDictionar
 }
 
 #ifdef PLATFORM_3DS
-// task-6.34: Read1 without textures
 RwTexDictionary *RwTexDictionaryGtaStreamReadBegin(RwStream *pStream)
 {
     RwUInt32 size, version;
@@ -237,16 +236,13 @@ RwTexDictionary *RwTexDictionaryGtaStreamReadBegin(RwStream *pStream)
     return texDict;
 }
 
-// task-6.34: Read2 that stops at a deadline
-// - failure destroys the dictionary, as Read2
+// Decode textures until the deadline expires; destroy the dictionary on read failure.
 RwTexDictionary *RwTexDictionaryGtaStreamReadSome(RwStream *pStream, RwTexDictionary *texDict, RwUInt32 deadlineUs,
                                                   RwInt32 *remaining)
 {
     RwStreamSkip(pStream, streamPosition - pStream->Type.memory.position);
     bool first = true;
-    // task-8.16: repeatable runs read one texture a call
-    // - superseded, deadline alone
-    // while (numberTextures > 0 && (first || !deadlineUs || (RwInt32)(deadlineUs - PortStreamUs()) > 0))
+    // Read only one texture per call during repeatable runs instead of checking the deadline.
     while (numberTextures > 0 &&
            (first || !deadlineUs || (!PortRepeatable() && (RwInt32)(deadlineUs - PortStreamUs()) > 0)))
     {

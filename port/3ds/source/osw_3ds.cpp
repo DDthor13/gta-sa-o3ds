@@ -107,20 +107,15 @@ RwBool dontCreateVideoPlayer = TRUE;
 
 bool PortHudFrontendActive()
 {
-    // task-56: progress screen fills full 400x240 widescreen
+    // Progress screen fills the full 400x240 widescreen display.
     if (PortProgressScreenActive())
         return false;
-    // task-6.118: superseded
-    // return FrontEndMenuManager.m_field5c != false;
     return FrontEndMenuManager.m_field5c != false || CLoadingScreen::IsActive();
 }
 
 extern "C" {
 D3DGAMMARAMP savedGamma;
 uint32_t __stacksize__ __attribute__((used, section(".data.__stacksize__"))) = GTASA_3DS_MAIN_STACK_SIZE;
-// task-5.9: superseded static split, see heap_grant_3ds.cpp.
-// uint32_t __ctru_heap_size = 0;
-// uint32_t __ctru_linear_heap_size = GTASA_3DS_LINEAR_HEAP_SIZE;
 }
 
 void PortMakeUserDirectories();
@@ -131,34 +126,25 @@ bool PortTestGrassPerPlantRequested();
 bool PortTestGrassGroupedRequested();
 bool PortTestGrassKeptRequested();
 bool PortTestStreamLegacyRequested();
-// task-6.70: untimed nodes timed whole
 bool PortTestDrawCostWholeRequested();
 bool PortTestRepeatableRequested();
-// task-6.91: the PC's two vendor logos
 bool PortPcLogosRequested();
 int PortReadDrawDistanceFile(char *text, unsigned size);
 int PortReadVehicleLodFile(char *text, unsigned size);
 bool PortTestVehicleFarWheelsRequested();
 bool PortTestVehicleWheelsApartRequested();
-// task-6.88: coronas and city noise at half rate
 bool PortTestLinesHalfRateRequested();
-// task-6.86: ETC1 encoder benchmark
 bool PortTestEtc1BenchRequested();
 void PortEtc1Bench();
 bool PortTestDrawCitro3dRequested();
 bool PortTestDrawCompareRequested();
 void PortRenderSetDirectDraws(bool enabled);
-// task-6.97: world program before wheel sets
 void PortRenderSetWorldApart(bool apart);
-// task-6.69: Im2D path switches
 bool PortTestIm2DImmediateRequested();
 bool PortTestIm2DCompareRequested();
 void PortRenderSetIm2DBuffer(bool enabled);
 void PortRenderCompareIm2D(bool im2d);
 void PortRenderCompareFrame(int label, bool directPath);
-// task-6.99: the command list in parts
-// task-6.105: superseded, parts asked by a marker
-// bool PortTestCommandPartsRequested();
 bool PortTestCommandWholeRequested();
 bool PortTestPartsCompareRequested();
 void PortRenderSetCommandParts(bool enabled);
@@ -166,9 +152,7 @@ void PortRenderSetCommandChecksum(bool enabled);
 void PortRenderSetFarVerify(bool enabled);
 void PortRenderSetFarList(int mode);
 void PortRenderCompareParts(bool enabled);
-// task-6.106: parts at the points after the entities
 void PortRenderSetPartTail(bool enabled);
-// task-6.100: GPU cost session switches
 void PortRenderSetViewSide(unsigned thousandths);
 void PortRenderSetFillScreens(int screens);
 bool PortRenderSetWorldVariant(int variant);
@@ -183,67 +167,60 @@ char *videoModes[] = {modeName};
 int nullWindow;
 const char *exitReason;
 Port3dsInputState nativeInput;
-// task-49: Select chord filter state
+// Filter state suppressing standalone Select while a chord is active.
 Port3dsChordState inputChordState = {};
 unsigned previousActions;
-// task-8.10: lower screen chords held last time
+// Lower-screen chord action bits held on the previous frame.
 unsigned previousScreenActions;
 // Control held this long counts as lasting
 const int CONTROL_FRAMES = 60;
-// task-6.21: test runs skip cutscenes with A
 bool testSkip;
 bool testSkipPress;
 bool testCutsceneLogged;
 bool testControlLogged;
 int testControlFrames;
-// task-6.91: control frames for the start-up table
 int startupControlFrames;
 CRunningScript *testScript;
 Int32 testScriptEnd;
-// task-7.9: scripted input from player control
 Port3dsInputScript testInput;
 bool testInputLoaded;
 bool testInputActive;
 uint32 testInputLast;
 uint32 testInputClock;
 int testInputStep;
-// task-8.67: name shown by the bottom screen
+// Script display name shown on the bottom diagnostics screen.
 char testInputName[PORT3DS_SCRIPT_NAME_MAX];
-// task-7.12: stall check and its last logged side-step
 Port3dsSteerState testSteer;
 unsigned testAsideLogged;
-// task-7.16: the sweep in progress
-// - its step, start, ground height and distance
+// Active scripted sweep state, start position, ground height, and travelled distance.
 int testSweepStep = -1;
 float testSweepStartX, testSweepStartY, testSweepZ, testSweepTravelled;
 int testSweepMisses;
 // Ground height at the last sweep's point
 float testSweepGround;
 bool testSweepArrived;
-// task-7.15: clock and weather the script holds
-// - set by a time or weather step, until the next one
+// Clock and weather values held across frames by scripted commands.
 bool testClockHeld;
 int testClockHours;
 int testClockMinutes;
 bool testWeatherHeld;
 int testWeatherType;
-// task-6.112: traffic off: densities held at 0
+// True when traffic densities are forced to zero.
 bool testTrafficOff;
-// task-6.125: density percentages held against scripts
+// True when custom population density percentages are held against scripts.
 bool testDensityHeld;
 int testDensityPeds;
 int testDensityCars;
 // Cleared box half size around the player
 const float TRAFFIC_CLEAR_RANGE = 400.0f;
-// task-6.46: draw-compare windows after control
-// - settle, then frozen windows at intervals
-// - window: one settling frame, then CCDDCCDD
+// Draw-compare frozen test windows scheduled after player control begins:
+// - waits COMPARE_SETTLE frames, then runs frozen windows every COMPARE_INTERVAL frames
 bool testDrawCompare;
 int testCompareFrame;
 const int COMPARE_SETTLE = 150;
 const int COMPARE_INTERVAL = 600;
 const int COMPARE_FRAMES = 9;
-// task-7.13: command step to run, warp in progress
+// Pending scripted command index and warp streaming wait state.
 int testInputCommand = -1;
 bool testInputHold;
 u64 testInputHoldStart;
@@ -251,24 +228,22 @@ u64 testInputQuietSince;
 // Requests idle this long count as loaded
 const u64 WARP_QUIET_MS = 1000;
 const u64 WARP_TIMEOUT_MS = 30000;
-// task-6.119: burning aircraft and pending spawn
+// Active burning-aircraft fixture state and spawn parameters.
 const Port3dsScriptStep *testBurn;
 CPlane *testBurnPlane;
 float testBurnZ, testBurnHeading, testBurnSpeed;
-// task-6.128: damaged car and pending spawn
+// Active damaged-car fixture state and spawn parameters.
 const Port3dsScriptStep *testDamage;
 CAutomobile *testDamageCar;
 float testDamageHeading, testDamageSpeed, testDamageHealth;
-// task-8.16: snap waiting for streaming, frozen frames left
+// Pending snap waiting for streaming to settle and remaining freeze frames.
 const Port3dsScriptStep *testSnap;
 int testSnapFreeze;
 const int SNAP_FREEZE_FRAMES = 150;
-// task-8.31: snap whose line waits for frozen frames
-// - the snap frame keeps its random state
-// - the first frozen frame can still differ
+// Deferred snap log line emitted after frozen frames settle to avoid first-frame variance.
 const Port3dsScriptStep *testSnapLine;
 const int SNAP_LINE_FRAMES = 2;
-// task-8.66: frames after the last snap
+// Frame counter elapsed since the last snap freeze ended.
 int testSnapFrames = -1;
 
 struct NativeButton
@@ -319,7 +294,7 @@ void SendNativeActions(unsigned actions)
     previousActions = actions;
 }
 
-// task-8.10: lower screen chords act on press
+// Handle lower-screen diagnostic actions on initial chord press.
 void ScreenActions(unsigned actions)
 {
     unsigned pressed = actions & ~previousScreenActions;
@@ -330,9 +305,7 @@ void ScreenActions(unsigned actions)
     previousScreenActions = actions;
 }
 
-// task-8.10: build, cores and clock for the pages
-// task-6.40: both scales on the screen
-// - the draw distance event only at start-up
+// Report draw distance and vehicle LOD scales; startup triggers the draw distance event once.
 void DescribeScales(bool startup = false)
 {
     char drawDistance[48], vehicleLod[48], text[96];
@@ -348,11 +321,6 @@ void DescribeScales(bool startup = false)
 bool DescribeSystem()
 {
     char text[48];
-    // PortDiagScreenText(PORT_TEXT_BUILD, GTASA_3DS_BUILD_ID);
-    // PortDiagEvent("build", GTASA_3DS_BUILD_ID);
-    // task-8.10: superseded, a direct 3dsx load has no list
-    // // Loader service list: started as a 3dsx
-    // snprintf(text, sizeof(text), "%s %s", GTASA_3DS_BUILD_ID, envIsHomebrew() ? "3dsx" : "cia");
     // Our CIA's title id; anything else ran the 3dsx
     u64 program = 0;
     const u64 titleId = 0x0004000000000000ULL | ((u64)GTASA_3DS_CIA_UNIQUE_ID << 8);
@@ -377,9 +345,8 @@ void InitialiseNativeControls()
 {
     // ReinitControls has no native DirectInput device.
     AllValidWinJoys.JoyStickNum[0].bJoyAttachedToPort = false;
-    // task-7.19: saved bindings never outlast the port's mapping
-    // - blank, then keyboard defaults: the chords send keys
-    // - the joypad defaults below then set every button
+    // Reset to joypad defaults so saved bindings never override the port's native mapping:
+    // - chords send keyboard events while joypad bindings cover all physical buttons
     FrontEndMenuManager.m_ControlMethod = CONTROL_METHOD_JOYPAD;
     ControlsManager.ReinitControls();
     AllValidWinJoys.JoyStickNum[0].bZAxisPresent = true;
@@ -392,9 +359,8 @@ void InitialiseNativeControls()
     CCamera::m_bUseMouse3rdPerson = false;
 }
 
-// task-7.8: controls that are not JOY buttons
-// - stick actions name the direction giving their pad state
-// - chords send keyboard events, see input_3ds.cpp
+// Display names for controls not bound as JOY buttons:
+// - stick actions map to pad directions and chords map to keyboard events
 struct NativeControlName
 {
     e_ControllerAction action;
@@ -431,9 +397,7 @@ CRunningScript *ScriptedCutsceneScript()
     return NULL;
 }
 
-// task-6.21: press A while a skip is possible
-// - cutscenes, scripted cutscenes, widescreen scripted scenes
-// - logs each skip and the first lasting player control
+// Pulse A during skippable cutscenes and log the transition to sustained player control.
 void TestSkipUpdate()
 {
     bool cutscene = CCutsceneMgr::IsCutsceneRunning();
@@ -465,19 +429,16 @@ void TestSkipUpdate()
                    CWorld::Players[0].PlayerState == CPlayerInfo::PLAYERSTATE_PLAYING && FindPlayerPed();
     testControlFrames = control ? testControlFrames + 1 : 0;
     if (testControlFrames == CONTROL_FRAMES && !testControlLogged) {
-        // task-6.91: table first, so the marker outlives rotation
-        // - the table's burst could rotate the log
+        // Emit startup table before control marker because the burst can trigger log rotation.
         if (PortStartupOpen())
             PortStartupReport();
         PortDiagEvent("test switch", "player control");
         testControlLogged = true;
-        // task-7.9: script time starts here
         testInputActive = testInputLoaded;
         if (testInputActive)
             memset(&inputChordState, 0, sizeof(inputChordState));
-        // task-8.58: its lines leave through the log's worker
+        // Flush scripted step log lines asynchronously via the diagnostic log worker.
         PortDiagScriptLines(testInputActive);
-        // task-6.31: tour distances from here
         PortCountersOrigin();
         testInputLast = CTimer::GetCurrentTimeInPauseMode();
         testInputClock = 0;
@@ -485,9 +446,7 @@ void TestSkipUpdate()
     }
 }
 
-// task-6.91: the start-up table ends at player control
-// - test runs: when the skip test logs control
-// - otherwise: the same test without the skips
+// Emit the startup timing table once sustained player control is reached.
 void StartupControlUpdate()
 {
     if (!PortStartupOpen())
@@ -505,8 +464,7 @@ void StartupControlUpdate()
         PortStartupReport();
 }
 
-// task-6.46: freezes the game, picks each frame's path
-// - only this test sets or clears the code pause
+// Pause simulation during draw-compare windows and select each frame's render path.
 void DrawCompareUpdate()
 {
     int position = testCompareFrame++ - COMPARE_SETTLE;
@@ -517,7 +475,7 @@ void DrawCompareUpdate()
         CTimer::m_CodePause = frozen;
     if (!frozen)
         return;
-    // task-6.99: repeatable: one random state per frame
+    // Repeatable runs reseed the RNG identically on every frozen comparison frame.
     if (PortRepeatable())
         CGeneral::SetRandomSeed(PortRepeatableSeed(1));
     int window = (testCompareFrame - 1 - COMPARE_SETTLE) / COMPARE_INTERVAL;
@@ -525,7 +483,7 @@ void DrawCompareUpdate()
     PortRenderCompareFrame(position > 0 ? window * 100 + position : -1, directPath);
 }
 
-// task-6.19: scripted local lights, no default allocation
+// Scripted local-light fixture slots tracked separately from default scene allocations.
 struct TestLocalLight {
     RpLight *light;
     RwFrame *frame;
@@ -665,9 +623,8 @@ void TestInputLocalLightCreate(const Port3dsScriptStep &step)
     PortDiagEvent("test input", detail);
 }
 
-// task-6.15: scripted Im2D line and point overlay
 bool testIm2DLines;
-// task-6.22: scripted post-effect state and logged filter colours
+// Scripted post-effect test state and last captured screen filter colours.
 bool testPostFxActive;
 bool testLastFilterValid;
 RwRGBA testLastFilterCol1;
@@ -725,7 +682,6 @@ void TestInputPostFxApply(int mode)
     }
 }
 
-// task-7.9: script file beside the test switch
 void TestInputLoad()
 {
     TestInputLocalLightClear();
@@ -735,9 +691,7 @@ void TestInputLoad()
     int length = PortReadTestInputScript(text, sizeof(text));
     if (length < 0)
         return;
-    // task-8.19: a scripted run keeps its measurements apart
-    // task-8.21: superseded, no header
-    // PortDiagMeasureBegin();
+    // Isolate scripted run measurements into their own diagnostic counter session.
     PortDiagMeasureBegin(PortCountersFamilies());
     int line = length >= (int)sizeof(text) - 1 ? -1 : Port3dsParseInputScript(text, &testInput);
     char detail[32];
@@ -754,10 +708,7 @@ void TestInputLoad()
     testInputLoaded = true;
 }
 
-// task-7.12: metres to traffic in the lane
-// - vehicles and peds ahead of the body
-// - within half a lane either side
-// - the player and the ridden vehicle skipped
+// Measure distance to the nearest ped or vehicle ahead within half a lane width.
 float TestInputAhead(CPhysical *body)
 {
     const float RANGE = 25.0f;
@@ -803,14 +754,6 @@ void TestInputLog(int step, unsigned elapsed)
     float pitch = asinf(forward.z < -1.0f ? -1.0f : forward.z > 1.0f ? 1.0f : forward.z) * 180.0f / PI;
     const CControllerState &pad = CPad::GetPad(0)->NewState;
     char detail[240];
-    // task-7.17: superseded, without the menu screen
-    // snprintf(detail, sizeof(detail),
-    //          "%d t=%u f=%u pos=%.1f,%.1f,%.1f head=%.0f cam=%.0f,%.0f veh=%d speed=%.2f ls=%d,%d rs=%d,%d "
-    //          "x=%d sq=%d tr=%d ci=%d menu=%d,%d",
-    //          step, elapsed, (unsigned)CTimer::m_FrameCounter, position.x, position.y, position.z, heading, camera,
-    //          pitch, vehicle ? (int)vehicle->GetModelIndex() : -1, speed, pad.LeftStickX, pad.LeftStickY,
-    //          pad.RightStickX, pad.RightStickY, pad.ButtonCross, pad.ButtonSquare, pad.ButtonTriangle,
-    //          pad.ButtonCircle, FrontEndMenuManager.m_field5c ? 1 : 0, FrontEndMenuManager.CurrentOption);
     // screen: menu screen, then foot 0 or vehicle 1
     snprintf(detail, sizeof(detail),
              "%d t=%u f=%u pos=%.1f,%.1f,%.1f head=%.0f cam=%.0f,%.0f veh=%d speed=%.2f ls=%d,%d rs=%d,%d "
@@ -828,7 +771,7 @@ void TestInputApply(Port3dsInputState *input)
 {
     // Physics time in play, real time paused
     uint32 now = CTimer::GetCurrentTimeInPauseMode();
-    // task-7.13: script time waits for a warp
+    // Hold the script clock while a pending warp loads.
     if (testInputHold) {
         testInputLast = now;
         memset(input, 0, sizeof(*input));
@@ -838,14 +781,9 @@ void TestInputApply(Port3dsInputState *input)
     testInputClock += TIMER_PAUSED ? now - testInputLast : CTimer::GetTimeElapsedInMilliseconds();
     testInputLast = now;
     unsigned elapsed = testInputClock;
-    // task-7.11: superseded, time alone
-    // int step = Port3dsInputScriptStep(testInput, testInputStep, elapsed);
     CVehicle *vehicle = FindPlayerVehicle();
     CPhysical *body = vehicle ? (CPhysical *)vehicle : (CPhysical *)FindPlayerPed();
     CVector position = body ? body->GetPosition() : CVector(0.0f, 0.0f, 0.0f);
-    // task-7.16: superseded, steering arrival alone
-    // bool arrived = body && testInputStep >= 0 &&
-    //                Port3dsInputScriptArrived(testInput.steps[testInputStep], position.x, position.y);
     bool arrived = body && testInputStep >= 0 &&
                    (Port3dsInputScriptArrived(testInput.steps[testInputStep], position.x, position.y) ||
                     testSweepArrived);
@@ -854,10 +792,10 @@ void TestInputApply(Port3dsInputState *input)
         testInputStep = step;
         testSweepArrived = false;
         TestInputLog(step, elapsed);
-        // task-8.67: the last step turns the name green
+        // Mark the overlay test name green on the final step.
         if (testInputName[0])
             PortDiagScreenTestName(testInputName, step == testInput.count - 1);
-        // task-7.13: commands run between frames
+        // Queue script commands so they run between simulation frames.
         if (testInput.steps[step].command != PORT3DS_SCRIPT_INPUT)
             testInputCommand = step;
     }
@@ -865,18 +803,11 @@ void TestInputApply(Port3dsInputState *input)
         memset(input, 0, sizeof(*input));
     else
         *input = testInput.steps[step].input;
-    // task-7.11: steering steps follow the player
-    // task-7.12: superseded, without pace or side-steps
-    // if (step >= 0 && testInput.steps[step].steer && body) {
-    //     CVector forward = TheCamera.GetForward();
-    //     Port3dsInputScriptSteer(testInput.steps[step], position.x, position.y, body->GetHeading() * 180.0f / PI,
-    //                             atan2f(-forward.x, forward.y) * 180.0f / PI, vehicle != NULL, input);
-    // }
     bool steering = step >= 0 && testInput.steps[step].steer && body;
     float aside = Port3dsInputScriptAside(&testSteer, steering, position.x, position.y, elapsed);
     if (!steering)
         return;
-    // task-7.12: one line per side-step
+    // Log each side-step maneuver once when its timer changes.
     if (aside != 0.0f && testSteer.asideUntil != testAsideLogged) {
         testAsideLogged = testSteer.asideUntil;
         char detail[96];
@@ -894,7 +825,7 @@ void TestInputApply(Port3dsInputState *input)
                                input);
 }
 
-// task-7.13: player heading in degrees, camera behind
+// Set the player heading in degrees and snap the camera behind.
 void TestInputLook(CPlayerPed *ped, float degrees)
 {
     float heading = DEGTORAD(degrees);
@@ -905,15 +836,15 @@ void TestInputLook(CPlayerPed *ped, float degrees)
     TheCamera.SetCameraDirectlyBehindForFollowPed_CamOnAString();
 }
 
-// task-8.16: game clock in repeatable runs
+// Return the game clock in repeatable runs or wall clock otherwise.
 u64 TestInputNow()
 {
     return PortRepeatable() ? (u64)CTimer::GetCurrentTimeInPauseMode() : osGetTime();
 }
 
-// task-7.13: place the player as mission scripts do
-// - collision first, so the ground can be found
-// - then the scene, with the game clock stopped
+// Place the player as mission scripts do after loading collision.
+// - Load collision first so ground height can be resolved.
+// - Then load the scene while the game clock is paused.
 void TestInputWarp(CPlayerPed *ped, const Port3dsScriptStep &step)
 {
     char detail[128];
@@ -924,8 +855,6 @@ void TestInputWarp(CPlayerPed *ped, const Port3dsScriptStep &step)
     // The locked cities would raise four stars
     CWanted::SetMaximumWantedLevel(WANTED_CLEAN);
     float x = (float)step.args[0], y = (float)step.args[1];
-    // task-8.16: superseded, wall clock
-    // u64 start = osGetTime();
     u64 start = TestInputNow();
     CTimer::Stop();
     CStreaming::LoadSceneCollision(CVector(x, y, 0.0f));
@@ -940,8 +869,6 @@ void TestInputWarp(CPlayerPed *ped, const Port3dsScriptStep &step)
     CStreaming::LoadScene(CVector(x, y, z));
     CTimer::Update();
     testInputHold = true;
-    // task-8.16: superseded, wall clock
-    // testInputHoldStart = osGetTime();
     testInputHoldStart = TestInputNow();
     testInputQuietSince = 0;
     snprintf(detail, sizeof(detail), "%.0f,%.0f,%.1f ground=%d scene=%llums requests=%d", x, y, z, ground ? 1 : 0,
@@ -949,10 +876,10 @@ void TestInputWarp(CPlayerPed *ped, const Port3dsScriptStep &step)
     PortDiagEvent("test input: warp", detail);
 }
 
-// task-6.119: load the scene before spawning
+// Load the target scene before spawning or moving the burning aircraft.
 void TestInputBurnStart(const Port3dsScriptStep &step)
 {
-    // task-6.128: refuse during car damage
+    // Refuse spawning a burning aircraft while the car damage test is active.
     if (testDamage || CPools::GetVehiclePool().IsValidPtr(testDamageCar)) {
         PortDiagEvent("test input: burn failed", "damage car active");
         return;
@@ -969,7 +896,7 @@ void TestInputBurnStart(const Port3dsScriptStep &step)
     testInputQuietSince = 0;
 }
 
-// task-6.119: create the aircraft and its driver
+// Create or reposition the burning aircraft and seat the player inside.
 void TestInputBurnCreate(CPlayerPed *ped)
 {
     const Port3dsScriptStep &step = *testBurn;
@@ -978,7 +905,7 @@ void TestInputBurnCreate(CPlayerPed *ped)
         PortDiagEvent("test input: burn failed", "no player");
         return;
     }
-    // task-6.119: a later burn step moves the aircraft
+    // Reuse the existing test aircraft when a later burn step runs.
     CPlane *plane = CPools::GetVehiclePool().IsValidPtr(testBurnPlane) ? testBurnPlane : NULL;
     if (plane) {
         plane->Teleport(CVector((float)step.args[0], (float)step.args[1], (float)step.args[2]), false);
@@ -991,8 +918,6 @@ void TestInputBurnCreate(CPlayerPed *ped)
             return;
         }
 
-        // task-6.119: superseded, declared above
-        // CPlane *plane = new CPlane(MODEL_DODO, MISSION_VEHICLE);
         plane = new CPlane(MODEL_DODO, MISSION_VEHICLE);
         plane->SetPosition(CVector((float)step.args[0], (float)step.args[1], (float)step.args[2]));
         plane->SetHeading(DEGTORAD(step.args[3]));
@@ -1019,7 +944,7 @@ void TestInputBurnCreate(CPlayerPed *ped)
     PortDiagEvent("test input: burn", detail);
 }
 
-// task-6.119: hold straight level flight and burning
+// Keep the test aircraft in level flight and burning each frame.
 void TestInputBurnMove()
 {
     if (!CPools::GetVehiclePool().IsValidPtr(testBurnPlane)) {
@@ -1036,7 +961,7 @@ void TestInputBurnMove()
     testBurnPlane->m_nHealth = VEHICLE_HEALTH_ON_FIRE - 1.0f;
 }
 
-// task-6.128: create or move the car
+// Create or reposition the test car and apply target health.
 void TestInputDamageCreate(CPlayerPed *ped)
 {
     const Port3dsScriptStep &step = *testDamage;
@@ -1096,7 +1021,7 @@ void TestInputDamageCreate(CPlayerPed *ped)
     PortDiagEvent("test input: damage", detail);
 }
 
-// task-6.128: load only before car creation
+// Load collision and scene only when creating a fresh test car.
 void TestInputDamageStart(const Port3dsScriptStep &step)
 {
     if (testBurn || CPools::GetVehiclePool().IsValidPtr(testBurnPlane)) {
@@ -1112,7 +1037,7 @@ void TestInputDamageStart(const Port3dsScriptStep &step)
     CVector position((float)step.args[0], (float)step.args[1], 0.0f);
     CTimer::Stop();
     CStreaming::LoadSceneCollision(position);
-    // task-6.128: stand there, collision stays loaded
+    // Teleport the player onto resolved ground so collision stays loaded.
     bool ground = false;
     float z = CWorld::FindGroundZFor3DCoord(position.x, position.y, 1000.0f, &ground, NULL);
     CPlayerPed *ped = FindPlayerPed();
@@ -1127,7 +1052,7 @@ void TestInputDamageStart(const Port3dsScriptStep &step)
     testInputQuietSince = 0;
 }
 
-// task-6.128: hold damage, heading and speed
+// Maintain the test car heading, speed, and health on each frame.
 void TestInputDamageMove()
 {
     if (!CPools::GetVehiclePool().IsValidPtr(testDamageCar)) {
@@ -1149,7 +1074,7 @@ void TestInputSnapReport(const Port3dsScriptStep &step);
 void TestInputSnapLine(const Port3dsScriptStep &step);
 void TestInputSnapCounters(const Port3dsScriptStep &step);
 
-// task-7.16: start a sweep where the player stands
+// Start a linear position sweep from the player location or previous endpoint.
 void TestInputSweepStart(CPlayerPed *ped, int index)
 {
     char detail[128];
@@ -1180,10 +1105,10 @@ void TestInputSweepStart(CPlayerPed *ped, int index)
     PortDiagEvent("test input: sweep", detail);
 }
 
-// task-7.16: one frame of a sweep
-// - placed on the ground below the last height
-// - velocity set, so streaming sees the motion
-// - facing along the line, camera behind
+// Advance one frame of a linear position sweep.
+// - Place the player on ground resolved below the last height.
+// - Apply velocity so streaming responds to player motion.
+// - Face the sweep direction and keep the camera behind.
 void TestInputSweepMove(CPlayerPed *ped)
 {
     const float CLIMB = 3.0f;
@@ -1238,14 +1163,14 @@ void TestInputSweepMove(CPlayerPed *ped)
     }
 }
 
-// task-8.16: snap line and counters, as a step logs them
+// Emit both the snap diagnostic line and performance counters for a step.
 void TestInputSnapReport(const Port3dsScriptStep &step)
 {
     TestInputSnapLine(step);
     TestInputSnapCounters(step);
 }
 
-// task-8.31: the snap line, the capture's cue
+// Log the snap diagnostic line that marks a capture point.
 void TestInputSnapLine(const Port3dsScriptStep &step)
 {
     char detail[160];
@@ -1276,17 +1201,16 @@ void TestInputSnapLine(const Port3dsScriptStep &step)
     }
 }
 
-// task-8.31: counters and linear memory of the snap
+// Record frame counters and linear heap memory for a labeled snap.
 void TestInputSnapCounters(const Port3dsScriptStep &step)
 {
     PortCountersSnap(step.label);
-    // task-6.62: linear memory at the snap
+    // Snapshot linear heap usage only when the snap carries a label.
     if (strcmp(step.label, "-") != 0)
         PortRenderLinearSnap(step.label);
 }
 
-// task-6.100: a GPU cost session step, logged
-// - "gpu cost: draw far off", "dist 500", ...
+// Apply and log a GPU cost tuning step during script playback.
 void TestInputGpuCost(const Port3dsScriptStep &step)
 {
     char detail[48];
@@ -1312,9 +1236,8 @@ void TestInputGpuCost(const Port3dsScriptStep &step)
         PortRenderSetFillScreens(value);
         snprintf(detail, sizeof(detail), "fill %d", value);
         break;
-    // task-6.112: one part of the vertex path
     case PORT3DS_SCRIPT_VERTEX_PATH:
-        // task-6.124: fields have their own refusal
+        // Report vertex-fields refusal explicitly when packed vertices are already enabled.
         if (value == PORT_VPATH_FIELDS) {
             if (!PortRenderSetVertexPath(value, step.args[1])) {
                 PortDiagEvent("test input", "vpath fields refused: pack on");
@@ -1334,7 +1257,7 @@ void TestInputGpuCost(const Port3dsScriptStep &step)
     PortDiagEvent("gpu cost", detail);
 }
 
-// task-6.112: used slots of the ped and vehicle pools
+// Count occupied slots across the pedestrian and vehicle pools.
 void TestInputTrafficCount(int *peds, int *vehicles)
 {
     *peds = 0;
@@ -1347,9 +1270,9 @@ void TestInputTrafficCount(int *peds, int *vehicles)
         *vehicles += vehiclePool.GetSlot(i) != NULL;
 }
 
-// task-6.112: traffic 0: no new cars or peds
-// - those near the player removed, mission ones stay
-// - traffic 1: the game's densities back
+// Toggle ambient traffic spawning and nearby world population.
+// - Off: zero spawn multipliers and clear ambient cars and peds nearby.
+// - On: restore default spawn multipliers for cars and peds.
 void TestInputTraffic(CPlayerPed *ped, bool on)
 {
     testTrafficOff = !on;
@@ -1374,7 +1297,7 @@ void TestInputTraffic(CPlayerPed *ped, bool on)
     PortDiagEvent("gpu cost", detail);
 }
 
-// task-6.125: density changes future population only
+// Scale future pedestrian and vehicle spawn densities without clearing existing entities.
 void TestInputDensity(int peds, int cars)
 {
     testDensityPeds = peds;
@@ -1387,26 +1310,25 @@ void TestInputDensity(int peds, int cars)
     PortDiagEvent("test input", detail);
 }
 
-// task-7.13: run a command step, release a loaded warp
+// Run pending script commands and release holds once streaming finishes.
 void TestInputCommandUpdate()
 {
     char detail[160];
     CPlayerPed *ped = FindPlayerPed();
-    // task-8.53: the pad counts as touched every frame
-    // - the idle camera starts after 90 s untouched
+    // Keep the pad active each frame so the idle camera never starts.
     CPad::GetPad(0)->LastTimeTouched = CTimer::GetTimeInMilliseconds();
-    // task-7.15: the game's own changes do not stay
+    // Reassert script-pinned clock and weather so game ticks cannot drift them.
     if (testClockHeld &&
         (CClock::GetGameClockHours() != testClockHours || CClock::GetGameClockMinutes() != testClockMinutes))
         CClock::SetGameClock(testClockHours, testClockMinutes, 0);
     if (testWeatherHeld)
         CWeather::ForceWeatherNow(testWeatherType);
-    // task-6.125: scripts reset these multipliers too
+    // Reassert custom density multipliers because game scripts periodically reset them.
     if (testDensityHeld) {
         CPopulation::PedDensityMultiplier = testDensityPeds / 100.0f;
         CCarCtrl::CarDensityMultiplier = testDensityCars / 100.0f;
     }
-    // task-6.112: scripts reset the densities
+    // Keep spawn densities at zero while traffic is disabled.
     if (testTrafficOff) {
         CPopulation::PedDensityMultiplier = 0.0f;
         CCarCtrl::CarDensityMultiplier = 0.0f;
@@ -1416,7 +1338,6 @@ void TestInputCommandUpdate()
         testInputCommand = -1;
         PortDiagEvent("test input: burn failed", "no player");
     }
-    // task-6.128: damage also needs a player
     if (testInputCommand >= 0 && !ped &&
         testInput.steps[testInputCommand].command == PORT3DS_SCRIPT_DAMAGE) {
         testInputCommand = -1;
@@ -1445,7 +1366,6 @@ void TestInputCommandUpdate()
             snprintf(detail, sizeof(detail), "fxbudget %d", step.args[0]);
             PortDiagEvent("test input", detail);
             break;
-        // task-6.130: class meter and effect switches
         case PORT3DS_SCRIPT_FX_METER:
             PortFxMeterSet(step.args[0] != 0);
             snprintf(detail, sizeof(detail), "fxmeter %d", step.args[0]);
@@ -1460,7 +1380,7 @@ void TestInputCommandUpdate()
             TestInputLook(ped, (float)step.args[0]);
             break;
         case PORT3DS_SCRIPT_SNAP:
-            // task-8.16: a labelled snap waits for streaming, then freezes
+            // Wait for streaming to settle on labeled snaps before freezing repeatable runs.
             if (PortRepeatable() && strcmp(step.label, "-") != 0) {
                 testSnap = &step;
                 testInputHold = true;
@@ -1468,42 +1388,15 @@ void TestInputCommandUpdate()
                 testInputQuietSince = 0;
                 break;
             }
-            // task-8.16: superseded, shared report
-            // if (strcmp(step.label, "-") != 0) {
-            //     // task-7.15: superseded, no stated values
-            //     // snprintf(detail, sizeof(detail), "%s clock=%02d:%02d weather=%d/%d far=%.0f", step.label,
-            //     //          CClock::GetGameClockHours(), CClock::GetGameClockMinutes(), CWeather::OldWeatherType,
-            //     //          CWeather::NewWeatherType, CTimeCycle::GetFarClip());
-            //     size_t used = (size_t)snprintf(detail, sizeof(detail), "%s clock=%02d:%02d weather=%d/%d far=%.0f",
-            //                                    step.label, CClock::GetGameClockHours(), CClock::GetGameClockMinutes(),
-            //                                    CWeather::OldWeatherType, CWeather::NewWeatherType,
-            //                                    CTimeCycle::GetFarClip());
-            //     // want: clock/weather the script holds, - for none
-            //     if (used < sizeof(detail)) {
-            //         char clock[8] = "-";
-            //         char weather[8] = "-";
-            //         if (testClockHeld)
-            //             snprintf(clock, sizeof(clock), "%02d:%02d", testClockHours, testClockMinutes);
-            //         if (testWeatherHeld)
-            //             snprintf(weather, sizeof(weather), "%d", testWeatherType);
-            //         snprintf(detail + used, sizeof(detail) - used, " want=%s/%s", clock, weather);
-            //     }
-            //     PortDiagEvent("test input: snap", detail);
-            // }
-            // PortCountersSnap(step.label);
-            // // task-6.62: linear memory at the snap
-            // if (strcmp(step.label, "-") != 0)
-            //     PortRenderLinearSnap(step.label);
             TestInputSnapReport(step);
             break;
         case PORT3DS_SCRIPT_NAME:
-            // task-8.67: the step names its script
             snprintf(testInputName, sizeof(testInputName), "%s", step.label);
             PortDiagScreenTestName(testInputName, testInputStep == testInput.count - 1);
             break;
         case PORT3DS_SCRIPT_TIME:
             CClock::SetGameClock(step.args[0], step.args[1], 0);
-            // task-7.15: held from here
+            // Hold the requested clock time across future simulation frames.
             testClockHeld = true;
             testClockHours = step.args[0];
             testClockMinutes = step.args[1];
@@ -1626,7 +1519,6 @@ void TestInputCommandUpdate()
             break;
         }
         case PORT3DS_SCRIPT_VFX: {
-            // task-61: toggle runtime visual effects for benchmarks
             bool on = step.args[1] != 0;
             PortVfxSetById(step.args[0], on);
             const char *name = Port3dsScriptVfxName(step.args[0]);
@@ -1635,7 +1527,7 @@ void TestInputCommandUpdate()
             break;
         }
         case PORT3DS_SCRIPT_PAUSE: {
-            // task-6.123: use the game's menu requests
+            // Drive pause menu open or close through the game's menu request flags.
             bool open = step.args[0] != 0;
             if (open != FrontEndMenuManager.m_field5c) {
                 if (open)
@@ -1649,7 +1541,7 @@ void TestInputCommandUpdate()
             break;
         }
         case PORT3DS_SCRIPT_QUIT:
-            // task-5.13: the loop ends as on Home
+            // Request shutdown through RsGlobal.quit just like a Home button exit.
             TestInputLocalLightClear();
             testIm2DLines = false;
             TestInputPostFxReset();
@@ -1659,7 +1551,6 @@ void TestInputCommandUpdate()
             break;
         }
     }
-    // task-7.16: one sweep move per frame
     if (testSweepStep >= 0 && !testInputHold && ped)
         TestInputSweepMove(ped);
     if (testBurnPlane)
@@ -1668,14 +1559,12 @@ void TestInputCommandUpdate()
         TestInputDamageMove();
     if (!testInputHold)
         return;
-    // task-8.16: superseded, wall clock
-    // u64 now = osGetTime();
     u64 now = TestInputNow();
-    // task-8.16: frozen snap, the game resumes after the frames
+    // Hold the simulation frozen for a fixed number of snap frames.
     if (testSnapFreeze) {
-        // task-8.16: same random state every frozen frame
+        // Keep the random generator deterministic across every frozen snap frame.
         CGeneral::SetRandomSeed(PortRepeatableSeed(1));
-        // task-8.31: the line once frozen frames show
+        // Emit the snap log line once the frozen frames become visible.
         if (testSnapLine && SNAP_FREEZE_FRAMES - testSnapFreeze == SNAP_LINE_FRAMES) {
             TestInputSnapLine(*testSnapLine);
             testSnapLine = NULL;
@@ -1683,12 +1572,12 @@ void TestInputCommandUpdate()
         if (--testSnapFreeze == 0) {
             CTimer::m_CodePause = false;
             testInputHold = false;
-            // task-8.66: resume at snap age zero
+            // Reset the post-snap frame counter as simulation resumes.
             testSnapFrames = 0;
         }
         return;
     }
-    // task-8.66: age each frame outside freezes
+    // Advance the post-snap frame age while the simulation runs.
     if (testSnapFrames >= 0)
         testSnapFrames++;
     int requests = CStreaming::GetNumberModelsRequested();
@@ -1699,11 +1588,9 @@ void TestInputCommandUpdate()
     bool loaded = testInputQuietSince && now - testInputQuietSince >= WARP_QUIET_MS;
     if (!loaded && now - testInputHoldStart < WARP_TIMEOUT_MS)
         return;
-    // task-8.16: snap logs when quiet, then freezes the game
+    // Capture counters when streaming settles, then freeze and log the line later.
     if (testSnap) {
-        // task-8.31: superseded, line on the snap frame
-        // TestInputSnapReport(*testSnap);
-        // task-8.31: counters from the freeze, line later
+        // Record counters at freeze entry and emit the snap line after settling.
         TestInputSnapCounters(*testSnap);
         testSnapLine = testSnap;
         testSnap = NULL;
@@ -1727,13 +1614,13 @@ void TestInputCommandUpdate()
 
 }  // namespace
 
-// task-8.66: expose frames since the freeze
+// Return the frame count elapsed since the last frozen snap ended.
 int PortTestSnapFrames()
 {
     return testSnapFrames;
 }
 
-// task-6.22: record last applied colour filter parameters
+// Record the last applied color filter parameters for snap diagnostics.
 void PortPostEffectsNoteFilter(RwRGBA col1, RwRGBA col2)
 {
     testLastFilterCol1 = col1;
@@ -1741,7 +1628,7 @@ void PortPostEffectsNoteFilter(RwRGBA col1, RwRGBA col2)
     testLastFilterValid = true;
 }
 
-// task-6.15: scripted Im2D line, polyline and point draw
+// Draw the scripted Im2D line, polyline, and point test pattern.
 void PortTestDrawIm2DLines()
 {
     if (!testIm2DLines)
@@ -1816,13 +1703,13 @@ void PortTestDrawIm2DLines()
 
 namespace {
 
-// task-8.66: episode state and detail limit
+// Track per-slot airborne ped episode state and diagnostic line budget.
 bool thrownAbove[NUM_PEDS];
 uint8 thrownGrounded[NUM_PEDS];
 uint8 thrownReferences[NUM_PEDS];
 unsigned thrownLines;
 
-// task-8.66: describe a new airborne episode
+// Log details for a newly detected airborne ped episode near player.
 void LogThrownPed(CPed *ped, float distance, float height)
 {
     const CVector &position = ped->GetPosition();
@@ -1893,7 +1780,7 @@ void LogThrownPed(CPed *ped, float distance, float height)
 
 }  // namespace
 
-// task-8.66: count airborne episodes near player
+// Count airborne ped episodes occurring within range of the player.
 void PortThrownPedsUpdate()
 {
     CPlayerPed *player = FindPlayerPed();
@@ -1915,15 +1802,13 @@ void PortThrownPedsUpdate()
         bool above = false;
         float height = 0.0f;
         if (player && !ped->m_nPedFlags.bInVehicle && distanceSqr <= 1600.0f && !ped->GetIsStanding()) {
-            // task-8.66: query ground only when unstanding
+            // Query ground height only when a nearby ped is not standing.
             bool foundGround = false;
             const CVector &position = ped->GetPosition();
             float ground = CWorld::FindGroundZFor3DCoord(position.x, position.y, position.z, &foundGround, NULL);
             height = position.z - ground;
             above = foundGround && height > 1.6f;
         }
-        // task-8.66: superseded
-        // bool above = !ped->m_nPedFlags.bInVehicle && (speedSqr > 0.0256f || ped->m_vecMoveSpeed.z > 0.08f);
         if (above) {
             thrownGrounded[slot] = 0;
             if (!thrownAbove[slot]) {
@@ -1943,7 +1828,7 @@ void PortThrownPedsUpdate()
     }
 }
 
-// task-7.8: name of the New 3DS control
+// Return the New 3DS control label for a controller action.
 const char *PortControlName(e_ControllerAction action, Int32 joyButton)
 {
     if (joyButton != NO_JOYBUTTONS)
@@ -1957,8 +1842,6 @@ const char *PortControlName(e_ControllerAction action, Int32 joyButton)
 CGamma::CGamma() {}
 CGamma::~CGamma() {}
 void CGamma::init() { m_field0 = 0; }
-// task-6.101: superseded, the setting had no effect
-// void CGamma::setGamma(float, bool) {}
 void CGamma::setGamma(float fGamma, bool bApply) { PortGammaSet(fGamma, bApply); }
 
 CJoySticks::CJoySticks()
@@ -1978,9 +1861,6 @@ void CJoySticks::ClearJoyInfo(int index)
 char *InitUserDirectories()
 {
     snprintf(userPath, sizeof(userPath), "%s", PortGameUserDirectory());
-    // task-6.91: superseded, on every call
-    // PortMakeUserDirectories();
-    // PortPersistRecoverUserFiles();
     // Once a run; the game calls this often
     // - a later save recovers its own file first
     static bool prepared;
@@ -1997,9 +1877,6 @@ char *getDvdGamePath()
     return dataPath;
 }
 
-// task-7.3: superseded non-persistent registry stubs.
-// LONG ReadRegistryValue(const char *, void *, DWORD *, DWORD) { return -1; }
-// LONG WriteRegistryString(const char *, const char *) { return -1; }
 LONG ReadRegistryValue(const char *name, void *data, DWORD *type, DWORD size)
 {
     if (!PortSettingsGetString("GTA:San Andreas", name, (char *)data, size))
@@ -2039,8 +1916,6 @@ RwUInt32 psTimer()
 
 RwImage *psGrabScreen(RwCamera *)
 {
-    // task-60: superseded
-    // return NULL;
     const int width = 400;
     const int height = 240;
     RwImage *image = RwImageCreate(width, height, 32);
@@ -2086,10 +1961,6 @@ RwBool psInitialize()
     RsGlobal.ps = &PsGlobal;
     CFileMgr::Initialise();
     C_PcSave::SetSaveDirectory(InitUserDirectories());
-    // task-60: superseded
-    // FrontEndMenuManager.OS_Language = LANG_ENGLISH;
-    // FrontEndMenuManager.m_PrefsKeyboardLanguage = LANGUAGE_ENGLISH;
-    // InitialiseLanguages(LANGUAGE_ENGLISH);
     int32 osLanguage = LANG_ENGLISH;
     int32 gameLanguage = LANGUAGE_ENGLISH;
     if (!PortRepeatable() && R_SUCCEEDED(cfguInit())) {
@@ -2240,18 +2111,12 @@ void MessageLoop()
     }
     hidScanInput();
     ScanNativeInput();
-    // task-8.10: touch picks a lower screen page
+    // Route touch taps on the lower screen to diagnostic page switching.
     if (hidKeysDown() & KEY_TOUCH) {
         touchPosition touch;
         hidTouchRead(&touch);
         PortDiagScreenTouch(touch.px, touch.py);
     }
-    // task-7.1: superseded Start exit.
-    // if (hidKeysDown() & KEY_START) {
-    //     exitReason = "Start";
-    //     PortDiagEvent("exit requested", exitReason);
-    //     RsGlobal.quit = TRUE;
-    // }
 }
 
 long DInput_InitMouseDevice(bool)
@@ -2276,13 +2141,9 @@ int CapturePad(unsigned int padID)
         InitialiseNativeControls();
 
     Port3dsMappedState mapped;
-    // task-7.9: superseded
-    // Port3dsMapInput(nativeInput, &mapped);
     Port3dsInputState input = nativeInput;
     if (testInputActive)
         TestInputApply(&input);
-    // task-49: superseded
-    // Port3dsMapInput(input, &mapped);
     Port3dsMapInput(input, &mapped, &inputChordState);
     SendNativeActions(mapped.actions);
     ScreenActions(mapped.actions);
@@ -2296,7 +2157,7 @@ int CapturePad(unsigned int padID)
     for (int i = 0; i < 4; i++)
         state.rgdwPOV[i] = 0xffffffffu;
     memcpy(state.rgbButtons, mapped.buttons, sizeof(mapped.buttons));
-    // task-6.21: A is Cross, the skip control
+    // Press Cross (button index 1) to skip active cutscenes during scripted startup.
     if (testSkipPress)
         state.rgbButtons[1] = 0x80;
 
@@ -2391,7 +2252,6 @@ extern "C" BOOL WINAPI SetCursorPos(int, int)
 int main(int argc, char **argv)
 {
     osSetSpeedupEnable(true);
-    // task-6.91: first stage of the start-up table
     PortStartupMark("system and data directory");
     bool firstRun = true;
     bool menuMemoryLogged = false;
@@ -2404,16 +2264,6 @@ int main(int argc, char **argv)
         PortHeapGrantHalt();
         return 1;
     }
-    // task-56: superseded single-phase pre-RW texture conversion
-    // if (!PortTexCacheGenerate()) {
-    //     PortDiagEvent("clean exit", "Home");
-    //     return 0;
-    // }
-    // PortMemoryInit();
-    // if (!PortSelectDataDirectory(NULL, NULL)) {
-    //     PortDiagEvent("startup failed", "data directory");
-    //     return 1;
-    // }
     PortMemoryInit();
     if (!PortSelectDataDirectory(NULL, NULL)) {
         PortDiagEvent("startup failed", "data directory");
@@ -2432,13 +2282,12 @@ int main(int argc, char **argv)
         gfxExit();
         return 1;
     }
-    // task-56: plan texture cache before RW; run conversion UI after rsCAMERASIZE
+    // Plan the texture cache before RenderWare starts and defer UI until rsCAMERASIZE.
     PortTexCachePlanResult texCachePlan = PortTexCachePlan();
     if (texCachePlan == PORT_TEXCACHE_NEEDS_UI)
         PortTexCacheSetSuspended(true);
-    // task-43: capture version, package mode, and 3dsx path
+    // Record the installed version, package mode, and executable path for updates.
     PortUpdateInit(argc, argv, installedCia);
-    // task-6.86: encoder benchmark, then the game
     if (PortTestEtc1BenchRequested()) {
         PortDiagEvent("test switch", "etc1 bench");
         PortEtc1Bench();
@@ -2449,12 +2298,12 @@ int main(int argc, char **argv)
     testSkip = testNewGame;
     if (testNewGame)
         TestInputLoad();
-    // task-8.6: frame end without whole-heap flush
+    // Configure frame-end cache flushing to skip whole-heap flushes when requested.
     bool flushExplicit = PortTestFlushExplicitRequested();
     if (flushExplicit)
         PortDiagEvent("test switch", "flush explicit");
     PortGpuSetExplicitFlush(flushExplicit);
-    // task-6.53: grass per plant, or one draw per texture
+    // Select the active grass submission mode from diagnostic test markers.
     PortGrassMode grassMode = PORT_GRASS_RUNS;
     if (PortTestGrassPerPlantRequested()) {
         grassMode = PORT_GRASS_PER_PLANT;
@@ -2463,12 +2312,11 @@ int main(int argc, char **argv)
         grassMode = PORT_GRASS_GROUPS;
         PortDiagEvent("test switch", "grass grouped");
     } else if (PortTestGrassKeptRequested()) {
-        // task-6.78: kept vertices, grass shader bend
+        // Use kept vertex buffers with vertex-shader bending for grass.
         grassMode = PORT_GRASS_KEPT;
         PortDiagEvent("test switch", "grass kept");
     }
     PortGrassSetMode(grassMode);
-    // task-6.46: world draw path switches
     bool drawCitro3d = PortTestDrawCitro3dRequested();
     if (drawCitro3d)
         PortDiagEvent("test switch", "draw citro3d");
@@ -2476,7 +2324,6 @@ int main(int argc, char **argv)
     testDrawCompare = PortTestDrawCompareRequested();
     if (testDrawCompare)
         PortDiagEvent("test switch", "draw compare");
-    // task-6.69: Im2D path switches
     bool im2dImmediate = PortTestIm2DImmediateRequested();
     if (im2dImmediate)
         PortDiagEvent("test switch", "im2d immediate");
@@ -2486,13 +2333,7 @@ int main(int argc, char **argv)
         PortDiagEvent("test switch", "im2d compare");
     PortRenderCompareIm2D(im2dCompare);
     testDrawCompare = testDrawCompare || im2dCompare;
-    // task-6.99: command list parts, or compares of both
-    // task-6.105: superseded, parts asked by a marker
-    // bool commandParts = PortTestCommandPartsRequested();
-    // if (commandParts)
-    //     PortDiagEvent("test switch", "command parts");
-    // PortRenderSetCommandParts(commandParts);
-    // - parts by default; the marker sends it whole
+    // Submit GPU command lists in parts by default unless command-whole is requested.
     bool commandWhole = PortTestCommandWholeRequested();
     if (commandWhole)
         PortDiagEvent("test switch", "command whole");
@@ -2502,55 +2343,49 @@ int main(int argc, char **argv)
         PortDiagEvent("test switch", "parts compare");
     PortRenderCompareParts(partsCompare);
     testDrawCompare = testDrawCompare || partsCompare;
-    // task-6.34: streaming as before the bound
+    // Use legacy streaming behavior without the bounded active request queue.
     bool streamLegacy = PortTestStreamLegacyRequested();
     if (streamLegacy)
         PortDiagEvent("test switch", "stream legacy");
     PortStreamSetLegacy(streamLegacy);
-    // task-6.70: draw cost lines from whole nodes
+    // Measure draw-cost lines across whole geometry nodes instead of sub-parts.
     bool drawCostWhole = PortTestDrawCostWholeRequested();
     if (drawCostWhole)
         PortDiagEvent("test switch", "draw cost whole");
     PortCountersSetWholeNodes(drawCostWhole);
-    // task-8.16: fixed seeds, frame step and streaming
+    // Enable fixed seeds, frame-stepping, and deterministic streaming for repeatable test runs.
     bool repeatable = PortTestRepeatableRequested();
     if (repeatable)
         PortDiagEvent("test switch", "repeatable");
     PortRepeatableSet(repeatable);
-    // task-6.91: vendor logos only with the marker
-    // - decision-22
+    // Enable vendor logo splashes only when the pc-logos marker is present.
     bool pcLogos = PortPcLogosRequested();
     if (pcLogos)
         PortDiagEvent("test switch", "pc logos");
-    // task-8.33: set by a new game's load
+    // Flag set when a repeatable run begins a new game load.
     bool repeatableStart = false;
-    // task-8.7: optional draw distance scale
+    // Load the optional draw-distance scale override file when present on disk.
     char drawDistanceFile[32];
     bool drawDistanceFound = PortReadDrawDistanceFile(drawDistanceFile, sizeof(drawDistanceFile)) >= 0;
     PortDrawDistanceLoad(drawDistanceFound ? drawDistanceFile : NULL);
-    // task-6.40: superseded, both scales together
-    // char drawDistanceText[48];
-    // PortDrawDistanceDescribe(drawDistanceText, sizeof(drawDistanceText));
-    // PortDiagEvent("draw distance", drawDistanceText);
-    // PortDiagScreenDrawDistance(drawDistanceText);
-    // task-6.40: optional vehicle low-detail scale
+    // Load the optional low-detail vehicle LOD scale override when present.
     char vehicleLodFile[32];
     bool vehicleLodFound = PortReadVehicleLodFile(vehicleLodFile, sizeof(vehicleLodFile)) >= 0;
     PortVehicleLodLoad(vehicleLodFound ? vehicleLodFile : NULL);
     DescribeScales(true);
-    // task-6.79: wheels of low-detail vehicles, as on PC
+    // Render wheels on low-detail vehicles like PC when the marker is set.
     bool farWheels = PortTestVehicleFarWheelsRequested();
     if (farWheels)
         PortDiagEvent("test switch", "vehicle far wheels");
     PortVehicleLodSetFarWheels(farWheels);
-    // task-6.83: wheels apart, as before
+    // Submit vehicle wheels separately without wheel-set batching when requested.
     bool wheelsApart = PortTestVehicleWheelsApartRequested();
     if (wheelsApart)
         PortDiagEvent("test switch", "vehicle wheels apart");
     PortVehicleLodSetWheelSets(!wheelsApart);
-    // task-6.97: and the world program before them
+    // Select the matching world shader variant before wheel-set rendering begins.
     PortRenderSetWorldApart(wheelsApart);
-    // task-6.88: two callers' lines every second frame
+    // Throttle two line-rendering callers to update on every second frame.
     bool linesHalfRate = PortTestLinesHalfRateRequested();
     if (linesHalfRate)
         PortDiagEvent("test switch", "lines half rate");
@@ -2573,12 +2408,10 @@ int main(int argc, char **argv)
     }
 
     PortStartupMark("settings and controls");
-    // task-5.15: superseded, the renderer keeps the lower screen
-    // PortDiagScreenReset();
     PortMemorySnapshot("renderer");
     RwRect rect = {0, 0, RsGlobal.screenWidth, RsGlobal.screenHeight};
     RsEventHandler(rsCAMERASIZE, &rect);
-    // task-56: run texture conversion or notice in native GTA SA UI
+    // Run texture cache conversion or notice inside the native GTA SA UI.
     if (texCachePlan == PORT_TEXCACHE_NEEDS_UI) {
         bool texCacheOk = PortTexCacheRun();
         PortTexCacheSetSuspended(false);
@@ -2621,25 +2454,6 @@ int main(int argc, char **argv)
 
             switch (gGameState) {
             case GS_START_UP:
-                // task-47: superseded
-                // // task-6.91: the logos only with pc-logos
-                // // - decision-22; the title loads loadscs.txd
-                // if (pcLogos) {
-                //     PortStartupMark("logo 1 splashes");
-                //     CLoadingScreen::LoadSplashes(true, false);
-                //     PortStartupMark("logo 1 fades");
-                //     CLoadingScreen::Init(true, true);
-                //     CLoadingScreen::DoPCTitleFadeIn();
-                //     CLoadingScreen::DoPCTitleFadeOut();
-                //     CLoadingScreen::Shutdown(false);
-                //     PortStartupMark("logo 2 splashes");
-                //     CLoadingScreen::LoadSplashes(true, true);
-                //     PortStartupMark("logo 2 fades");
-                //     CLoadingScreen::Init(true, true);
-                //     CLoadingScreen::DoPCTitleFadeIn();
-                //     CLoadingScreen::DoPCTitleFadeOut();
-                //     CLoadingScreen::Shutdown(false);
-                // }
                 (void)pcLogos;
                 PortStartupMark("movie states");
                 gGameState = GS_INIT_LOGO_MPEG;
@@ -2684,7 +2498,7 @@ int main(int argc, char **argv)
                 CLoadingScreen::Shutdown(false);
                 PortMemorySnapshot("splash release");
                 PortStartupMark("menu");
-                // task-43: background check only in interactive menu
+                // Start the background update check only when entering the interactive menu.
                 if (!testNewGame)
                     PortUpdateStartBackgroundCheck();
                 break;
@@ -2693,21 +2507,17 @@ int main(int argc, char **argv)
                 if (!menuMemoryLogged) {
                     PortMemorySnapshot("menu");
                     menuMemoryLogged = true;
-                    // task-43: mock UI jump straight into update screen
+                    // Open the update screen directly when mock updater testing is active.
                     if (PortUpdateConsumeAutoOpen()) {
                         aScreens[SCR_UPDATE].m_nParentScreen = SCR_MAINMENU;
                         aScreens[SCR_UPDATE].m_nParentOption = 0;
                         FrontEndMenuManager.SwitchToNewScreen(SCR_UPDATE);
                     }
                 }
-                // task-6.1: superseded automatic frontend exit.
-                // FrontEndMenuManager.m_field5c = false;
-                // CTimer::EndUserPause();
-                // gamma.setGamma(FrontEndMenuManager.m_field3c / BRIGHTNESS_GAMMA_SCALE, true);
                 if (testNewGame && FrontEndMenuManager.m_field5c) {
-                    // task-6.9: marker file leaves the menu
+                    // Exit the menu immediately when the new-game test marker is set.
                     FrontEndMenuManager.m_field5c = false;
-                    // task-6.13: as SwitchMenuOnAndOff releases them
+                    // Release menu textures explicitly as SwitchMenuOnAndOff does on normal exit.
                     FrontEndMenuManager.UnloadTextures();
                     CTimer::EndUserPause();
                     gamma.setGamma(FrontEndMenuManager.m_field3c / BRIGHTNESS_GAMMA_SCALE, true);
@@ -2723,11 +2533,11 @@ int main(int argc, char **argv)
                 } else
                     break;
             case GS_INIT_PLAYING_GAME:
-                // task-43: free network services before gameplay starts
+                // Release updater network services before starting gameplay allocations.
                 PortUpdateShutdown();
                 PortStartupMark("loading tune");
                 AudioEngine.StartLoadingTune();
-                // task-56: top-screen GTA SA loading and collision cache progress
+                // Show top-screen loading and collision cache progress while initializing.
                 PortLoadProgressBegin();
                 InitialiseGame();
                 PortLoadProgressEnd();
@@ -2741,10 +2551,10 @@ int main(int argc, char **argv)
                 repeatableStart = PortRepeatable();
                 break;
             case GS_PLAYING_GAME:
-                // task-8.33: repeatable play starts from fixed state
-                // - first frame of the game: generator seeded
-                // - snap counters restart, the load's presents left out
-                // - the population forms later, before player control
+                // Initialize repeatable gameplay from fixed state on the first active frame.
+                // - Seed the random generator deterministically before world updates begin.
+                // - Reset snap counters so loading presents are excluded from measurements.
+                // - Defer population spawning until just before player control begins.
                 if (repeatableStart) {
                     repeatableStart = false;
                     CGeneral::SetRandomSeed(PortRepeatableSeed(2));
@@ -2753,24 +2563,24 @@ int main(int argc, char **argv)
                 if (testSkip)
                     TestSkipUpdate();
                 StartupControlUpdate();
-                // task-7.13: scripted warps and snaps
+                // Run scripted warp and snap commands before the idle step.
                 if (testInputActive)
                     TestInputCommandUpdate();
-                // task-6.46: frozen frames after control
+                // Advance draw-comparison captures once player control has started.
                 if (testDrawCompare && testControlLogged)
                     DrawCompareUpdate();
                 RsEventHandler(rsIDLE, (void *)TRUE);
-                // task-8.58: the frame's script lines to the worker
+                // Flush this frame's diagnostic script output to the background worker.
                 if (testInputActive)
                     PortDiagPoll();
-                // task-6.31: player position for the counters
+                // Record the player world coordinates for frame performance counters.
                 if (FindPlayerPed()) {
                     CVector place = FindPlayerCoors();
                     PortCountersPlace(place.x, place.y, place.z);
                 }
                 break;
             }
-            // task-8.5: screen redraw counts as diagnostics
+            // Attribute lower-screen diagnostic redraw time to the diagnostics counter.
             unsigned long long diagnostics = PortCountersNow();
             PortDiagScreenFrame(frameStartNs);
             PortCountersAdd(PORT_COST_DIAGNOSTICS, diagnostics);
@@ -2798,9 +2608,9 @@ int main(int argc, char **argv)
         FrontEndMenuManager.m_WantsToRestartGame = false;
     }
 
-    // task-43: stop any updater worker before teardown
+    // Stop any running updater worker before tearing down game systems.
     PortUpdateShutdown();
-    // task-6.19: unlink fixture lights before world teardown
+    // Remove test fixture lights from the scene before world teardown.
     TestInputLocalLightClear();
     if (gGameState == GS_PLAYING_GAME)
         CGame::Shutdown();

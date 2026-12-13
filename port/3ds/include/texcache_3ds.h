@@ -3,7 +3,7 @@
 
 struct RwStream;
 
-// task-6.8: converted textures from the native cache
+// Stream converted native ETC1 textures from the texture cache:
 // - open registers the cache as a streaming image
 // - remap points an IMG dictionary at the cache
 // - loose dictionaries open through the cache
@@ -12,7 +12,7 @@ bool PortTexCacheRemap(const char *imagePath, const char *stem, unsigned int pos
                        unsigned int *nativePosn, unsigned int *nativeSize);
 void PortTexCacheDirectoriesLoaded();
 RwStream *PortTexCacheOpenTxd(const char *path);
-// task-56: suspend cache opens while conversion runs after RW init
+// Suspend cache opens while conversion runs after RenderWare initialization.
 void PortTexCacheSetSuspended(bool suspended);
 
 #endif

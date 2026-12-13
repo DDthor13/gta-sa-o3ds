@@ -58,7 +58,7 @@ struct PPTriPlant
     float wind_bend_scale;
     float wind_bend_var;
 #ifdef PLATFORM_3DS
-    // task-6.78: location triangle index times sets, plus the set
+    // Encodes location triangle index multiplied by plant sets plus active set.
     int16 kept_slot;
 #endif
 };
@@ -70,7 +70,7 @@ public:
     CPlantLocTri **m_LocTriArray;
     uint16 m_nNumTris;
 #ifdef PLATFORM_3DS
-    // task-6.51: non-null entries of m_LocTriArray
+    // Count of non-null location triangle entries stored in m_LocTriArray.
     uint16 m_nNumLocTris;
 #endif
 private:

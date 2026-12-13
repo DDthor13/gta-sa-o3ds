@@ -2,14 +2,14 @@
 #include "../Maths/Maths.h"
 
 #ifdef PLATFORM_3DS
-// task-6.81: the pad byte keeps the size
+// Verify m_nPortFits fits inside existing alignment padding without growing CColTrianglePlane.
 typedef char PortTrianglePlaneSize[sizeof(CColTrianglePlane) == 10 ? 1 : -1];
 
-// task-6.81: conditions of the far-triangle pre-test
-// - normal within 5e-4 of both edges from vec1
-// - normal length near 1, offset error under 0.0085
-// - no needle: cross area at least span squared over 100
-// - CCollision::TestSphereTriangle states the bound
+// Verify triangle plane tolerances assumed by the far-triangle bounding pre-test:
+// - Stored normal lies within 5e-4 of perpendicular to both triangle edges.
+// - Normal length stays near unity with plane offset error under 0.0085 metres.
+// - Cross-product area reaches span squared over 100 to reject needle triangles.
+// - Match the reach tolerances used in CCollision::TestSphereTriangle.
 static bool PlaneFitsTriangle(const CVector &vec1, const CVector &vec2, const CVector &vec3, const CVector &normal,
                               float fOffset)
 {

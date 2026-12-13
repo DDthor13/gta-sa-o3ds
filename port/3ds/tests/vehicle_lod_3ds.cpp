@@ -1,4 +1,4 @@
-// task-6.40: vehicle low-detail scale file and script setting
+// Host unit tests for vehicle low-detail scale file and script setting
 #include "vehicle_lod_3ds.h"
 
 #include <stdio.h>

@@ -4,17 +4,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// task-6.48: assembled player models, one file per outfit
-// - written by a fresh build, read by later ones
-// - the key holds every input, compared in full
-// - container and CRC as the collision cache's
+// Per-outfit cache of assembled player models reusing the collision cache container and CRC-32:
+// - written after a fresh build and reused when the full key matches
 #define GTASA_3DS_PLAYERCACHE_PARENT "sdmc:/3ds/gtasa/cache"
 #define GTASA_3DS_PLAYERCACHE_DIR "sdmc:/3ds/gtasa/cache/player"
 // Files kept; a write past it drops the oldest
 #define GTASA_3DS_PLAYERCACHE_FILES 8
 // Raised whenever the builder's output changes
-// task-52: superseded
-// #define GTASA_3DS_PLAYERCACHE_FORMAT 1
 #define GTASA_3DS_PLAYERCACHE_FORMAT 2
 #define GTASA_3DS_PLAYERCACHE_TEXTURES 16
 // Fat and muscle ratio steps the build keeps

@@ -1,11 +1,8 @@
 #include <3ds.h>
 
-// task-6.66: replaces libctru's weak process end
-// - libctru unmaps both heaps, then exits the process
-// - workers still run, with stacks on those heaps
-// - a worker waking in between faults
-// - svcExitProcess ends them and frees the heaps
-// - the kernel also closes the handles
+// Override libctru's weak process exit so running workers do not fault on unmapped stacks:
+// - libctru normally unmaps both heaps before exiting the process
+// - svcExitProcess terminates workers while their heap stacks remain mapped and closes handles
 extern "C" {
 extern u32 __ctru_heap;
 extern u32 __ctru_heap_size;

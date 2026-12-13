@@ -68,7 +68,7 @@ int main()
     CHECK(PortGpuWords(first) == 10);
     CHECK(PortGpuWords(second) == 7 && secondOffset == 7);
 
-    // task-8.64: one writer cannot move another
+    // Verify advancing one GPU command writer leaves other writers unchanged
     uint32_t firstBefore[32];
     memcpy(firstBefore, firstStorage, sizeof(firstBefore));
     PortGpuEmit(second, 0x456, 0x3, 0x10203040u);

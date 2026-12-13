@@ -95,8 +95,6 @@ inline Int64 ClFtol(float f)
 #ifdef __cplusplus
 #include "view_aspect_3ds.h"
 #endif
-// task-6.118: superseded
-// #define HUD_MULT_X ((float)RsGlobal.screenWidth / DEFAULT_HUD_WIDTH)
 #define HUD_MULT_X (PortHudMultX((float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight, PortHudFrontendActive()))
 #define HUD_CANVAS_LEFT (PortHudCanvasLeft((float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight, PortHudFrontendActive()))
 #define HUD_CANVAS_X(x) (HUD_CANVAS_LEFT + SCALE_HUD_X(x))

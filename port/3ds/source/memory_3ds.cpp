@@ -49,13 +49,12 @@ struct AllocationHeader {
 volatile uint32_t heapCurrent;
 volatile uint32_t heapHighWater;
 volatile uint32_t heapRejected;
-// task-6.13: allocator refusals
 volatile uint32_t heapFailed;
 volatile uint32_t decoderCurrent;
 volatile uint32_t decoderHighWater;
 volatile uint32_t decoderRejected;
 __thread unsigned int decoderDepth;
-// task-6.67: bypass wrap inside real allocator calls
+// Guard depth preventing wrapped free hooks from recursing on real allocator calls.
 __thread unsigned int realAllocatorDepth;
 volatile uintptr_t wrappedMin = ~(uintptr_t)0;
 volatile uintptr_t wrappedMax;
@@ -72,7 +71,6 @@ volatile uint32_t textureVramCurrent;
 volatile uint32_t textureVramHighWater;
 volatile uint32_t textureDegradedCount;
 volatile uint32_t textureDegradedBytes;
-// task-6.28: budgets from the heap split
 volatile uint32_t textureQueuedCurrent;
 uint32_t textureBudget = GTASA_3DS_TEXTURE_BUDGET;
 uint32_t streamingBudget = GTASA_3DS_STREAMING_MEMORY_BUDGET;
@@ -85,7 +83,7 @@ volatile uint32_t workerHighWater;
 volatile uint32_t workerUsedHighWater;
 volatile uint32_t workerLastUsed;
 volatile uint32_t mainStackHighWater;
-// task-6.30: last full scan, reused by periodic reports
+// Cached result of the last main-stack watermark scan for periodic reports.
 uint32_t mainStackLastUsed;
 
 void RaiseHighWater(volatile uint32_t *highWater, uint32_t value)
@@ -162,7 +160,7 @@ AllocationHeader *HeaderFrom(void *memory)
     return (AllocationHeader *)((unsigned char *)memory - sizeof(AllocationHeader));
 }
 
-// task-6.67: track live wrapped address bounds
+// Track address bounds of wrapped allocations to speed up header validation.
 void TrackWrappedAddress(void *memory)
 {
     uintptr_t addr = (uintptr_t)memory;
@@ -179,7 +177,7 @@ void TrackWrappedAddress(void *memory)
     } while (!__sync_bool_compare_and_swap(&wrappedMax, previous, addr));
 }
 
-// task-6.67: validate header before stripping wrapper
+// Verify allocation header integrity before stripping wrapper and freeing base pointer.
 bool IsWrappedHeader(void *memory)
 {
     uintptr_t addr = (uintptr_t)memory;
@@ -227,8 +225,6 @@ void *Allocate(size_t size, size_t alignment, AllocationKind kind)
     }
 
     size_t total = size + sizeof(AllocationHeader) + padding;
-    // task-6.67: superseded, unguarded call hit wrapped _free_r
-    // void *base = alignment ? __real_memalign(alignment, total) : __real_malloc(total);
     realAllocatorDepth++;
     void *base = alignment ? __real_memalign(alignment, total) : __real_malloc(total);
     realAllocatorDepth--;
@@ -326,15 +322,6 @@ extern "C" void __wrap_free(void *memory)
 {
     if (!memory)
         return;
-    // task-6.67: superseded, checked magic without bounds or depth guard
-    // AllocationHeader *header = HeaderFrom(memory);
-    // if (header->magic != ALLOCATION_MAGIC) {
-    //     __real_free(memory);
-    //     return;
-    // }
-    // ReleaseAllocation(header);
-    // header->magic = 0;
-    // __real_free(header->base);
     if (!IsWrappedHeader(memory)) {
         realAllocatorDepth++;
         __real_free(memory);
@@ -350,7 +337,7 @@ extern "C" void __wrap_free(void *memory)
     realAllocatorDepth--;
 }
 
-// task-6.67: intercept newlib _free_r on wrapped allocations
+// Intercept newlib _free_r to release wrapped headers unless inside real allocator.
 extern "C" void __wrap__free_r(struct _reent *reent, void *memory)
 {
     if (!memory)
@@ -379,10 +366,6 @@ extern "C" void *__wrap_realloc(void *memory, size_t size)
         return NULL;
     }
 
-    // task-6.67: superseded, checked magic without bounds or depth guard
-    // AllocationHeader *header = HeaderFrom(memory);
-    // if (header->magic != ALLOCATION_MAGIC)
-    //     return __real_realloc(memory, size);
     if (!IsWrappedHeader(memory)) {
         realAllocatorDepth++;
         void *result = __real_realloc(memory, size);
@@ -412,8 +395,6 @@ extern "C" void *__wrap_realloc(void *memory, size_t size)
         return NULL;
     }
 
-    // task-6.67: superseded, unguarded call hit wrapped _free_r
-    // AllocationHeader *replacement = (AllocationHeader *)__real_realloc(header->base, charge);
     realAllocatorDepth++;
     AllocationHeader *replacement = (AllocationHeader *)__real_realloc(header->base, charge);
     realAllocatorDepth--;
@@ -452,7 +433,7 @@ void PortMemoryInit()
 
 namespace {
 
-// task-6.29: periodic snapshots are batched
+// Periodic memory snapshots use batched report lines instead of immediate flush.
 void Emit(const char *event, const char *detail, bool periodic)
 {
     if (periodic)
@@ -468,9 +449,7 @@ void Snapshot(const char *stage, bool periodic)
     size_t staticBytes = (size_t)(__end__ - __start__);
     size_t mainStackSize = portMainStackBottom && portMainStackTop > portMainStackBottom
                                ? (size_t)(portMainStackTop - portMainStackBottom) : 0;
-    // task-6.30: superseded scan in every snapshot
-    // size_t mainStackUsed = MeasureMainStack();
-    // task-6.30: the scan costs 23 to 30 ms
+    // Periodic reports reuse cached stack usage because a full scan costs 23 to 30 ms.
     size_t mainStackUsed = periodic ? mainStackLastUsed : MeasureMainStack();
 
     snprintf(detail, sizeof(detail), "%s static=%lu/%u appFree=%lu heapSize=%lu linearSize=%lu heap=%lu heapHW=%lu/%u arena=%lu inUse=%lu free=%lu failed=%lu",
@@ -481,7 +460,6 @@ void Snapshot(const char *stage, bool periodic)
              (unsigned long)info.uordblks, (unsigned long)info.fordblks, (unsigned long)heapFailed);
     Emit("memory heap", detail, periodic);
 
-    // task-6.28: limits from the heap split
     snprintf(detail, sizeof(detail), "%s resident=%lu residentHW=%lu/%lu buffers=%lu buffersHW=%lu/%u rejected=%lu",
              stage, (unsigned long)streamingResidentCurrent, (unsigned long)streamingResidentHighWater,
              (unsigned long)streamingBudget, (unsigned long)streamingBufferCurrent,
@@ -531,8 +509,6 @@ void PortMemoryStackCheck()
 void PortMemoryGetUsage(PortMemoryUsage *usage)
 {
     struct mallinfo info = mallinfo();
-    // task-6.13: superseded arena-only free space.
-    // usage->freeHeap = info.fordblks;
     // Unclaimed heap plus free arena chunks
     size_t claimed = info.arena + (portMainStackTop > portMainStackBottom && portMainStackBottom
                                        ? (size_t)(portMainStackTop - portMainStackBottom) : 0);
@@ -661,15 +637,13 @@ size_t PortMemoryTexturePoolFree()
 {
     // Queued storage is freed before reuse
     uint32_t used = textureLinearCurrent - textureQueuedCurrent;
-    // task-6.62: superseded, the budget alone
-    // return used < textureBudget ? textureBudget - used : 0;
     size_t room = used < textureBudget ? textureBudget - used : 0;
-    // task-6.62: the pool yields to geometry
+    // Clamp texture pool headroom by available linear memory reserved for geometry.
     size_t linear = PortMemoryLinearRoom();
     return linear < room ? linear : room;
 }
 
-// task-6.62: main thread only
+// Tracked on the main thread only without synchronization.
 size_t linearShortfall;
 
 void PortMemoryLinearShortfall(size_t bytes)

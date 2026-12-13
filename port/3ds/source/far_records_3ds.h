@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 
-// task-8.65: tagged plain-data record storage
+// Fixed-capacity buffer storing aligned tagged plain-data records.
 struct PortFarRecords {
     uint8_t *storage;
     size_t capacity;
@@ -17,7 +17,7 @@ inline void PortFarRecordsReset(PortFarRecords &records)
     records.used = 0;
 }
 
-// task-8.65: aligned record byte count
+// Return pointer-aligned byte size for a record payload.
 inline size_t PortFarRecordSize(uint32_t bytes)
 {
     const size_t alignment = sizeof(void *);
@@ -25,7 +25,7 @@ inline size_t PortFarRecordSize(uint32_t bytes)
     return (size + alignment - 1) & ~(alignment - 1);
 }
 
-// task-8.65: append unless the buffer fills
+// Append a tagged record unless remaining capacity is insufficient.
 inline bool PortFarRecordsAppend(PortFarRecords &records, uint32_t tag, const void *data, uint32_t bytes)
 {
     if (!records.storage || records.used > records.capacity || bytes > records.capacity - records.used)
@@ -44,7 +44,7 @@ inline bool PortFarRecordsAppend(PortFarRecords &records, uint32_t tag, const vo
     return true;
 }
 
-// task-8.65: read records in append order
+// Read the next tagged record sequentially and advance cursor.
 inline bool PortFarRecordsRead(const PortFarRecords &records, size_t *cursor, uint32_t *tag, const void **data,
                                uint32_t *bytes)
 {

@@ -60,7 +60,7 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
         parts = urllib.parse.urlsplit(self.path)
         path = urllib.parse.unquote(parts.path)
         query = {key: values[0] for key, values in urllib.parse.parse_qs(parts.query).items()}
-        # task-8.30: while the game runs the server does not answer
+        # Drop connections while the server simulates game execution.
         if state.cut(path):
             self.close_connection = True
             self.connection.shutdown(socket.SHUT_RDWR)
@@ -105,12 +105,6 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
         fs = state.files
         if name == "info":
             state.advance_install()
-            # task-8.30: superseded, a fixed uptime
-            # return self.reply(200, {"name": "fake", "version": "1.0", "model": "Host", "firmware": "test", "uptime": 5,
-            #                         "wifi": 3, "ip": "address-not-shown", "battery": None, "charging": False,
-            #                         "sd": {"free": state.free, "total": 2 * state.free},
-            #                         "installs": {"ok": state.installs_ok, "failed": state.installs_failed,
-            #                                      "queued": 0}})
             body = {"name": "fake", "version": "1.0", "model": "Host", "firmware": "test", "uptime": state.read_uptime(),
                     "wifi": 3, "ip": "address-not-shown", "battery": None, "charging": False,
                     "sd": {"free": state.free, "total": 2 * state.free},
@@ -318,9 +312,9 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
         span = self.headers.get("Content-Range")
         part = console_deploy.part_name(path)
         start, total = 0, length
-        # task-8.27: set for a range that is not the last
+        # Tracks non-final range end byte when Content-Range is partial.
         range_end = None
-        # task-8.22: seconds per 64 KiB
+        # Artificial per-64 KiB socket delay in seconds.
         delay = state.speeds.pop(0) if state.speeds else 0
         if state.drop_after is None and state.drops:
             state.drop_after = state.drops.pop(0)
@@ -359,7 +353,7 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
     def leave_part(state, part, total, path=None):
         # What a broken request leaves
         if state.link_faults:
-            # task-8.27: the console stays away for a while
+            # Queue simulated GET link faults after connection break.
             state.injected.setdefault("GET", []).extend(state.link_faults)
             state.link_faults = []
         lines = [dict(line) for line in state.log_on_break]
@@ -412,7 +406,7 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
             if not self.held(state, path, {"seconds": spec["seconds"], "never": spec.get("never")}, "upload", length):
                 return
         if range_end is not None:
-            # task-8.27: the part stays at rest
+            # Hold partial upload on console without finalizing range.
             state.puts.append((path, start, length))
             reported = state.wrong_received.pop(0) if state.wrong_received else range_end
             if state.lose_after_range:
@@ -429,7 +423,7 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
         self.reply(204 if existed else 201)
 
     def copy_file(self, state, path):
-        # task-8.27: WebDAV COPY of one file; modes in `copy_modes`
+        # Simulate WebDAV COPY using fault modes in `copy_modes`.
         destination = urllib.parse.unquote(urllib.parse.urlsplit(self.headers.get("Destination", "")).path)
         if path not in state.files:
             return self.fault(404, "not_found", "not found")
@@ -493,20 +487,20 @@ class FakeConsole:
         self.free = 100 * 2**30
         self.drop_after = None
         self.discard_refused_bodies = True
-        # task-8.22: slow and lossy modes
+        # Controls for simulated slow or dropped transfers.
         self.speeds = []
         self.writers = {}
         self.discard_on_short = False
         # Part left at full size
         self.untrimmed = False
-        # task-8.23: the log, and what a break adds
+        # Simulated server log lines emitted during runs and breaks.
         self.log_lines = []
         self.log_on_break = []
-        # task-8.25: replies held back, rows shown meanwhile
+        # Controls for deferred replies and active transfer rows.
         self.hash_hold = []
         self.reply_hold = []
         self.hashing = {}
-        # task-8.27: copies, losses and reports of a ranged upload
+        # Controls for checkpoint copies, losses, and range reports.
         self.drops = []
         self.copy_modes = []
         self.copies = []
@@ -519,7 +513,7 @@ class FakeConsole:
         # Copies ending after some listings
         self.late = {}
         self.link_faults = []
-        # task-8.24: uploads the console ends late
+        # Controls for delayed server termination of stalled uploads.
         self.now = 0.0
         # Lines written at the break, not at the end
         self.log_at_break = []
@@ -528,7 +522,7 @@ class FakeConsole:
         self.holding = {}
         self.close_continuation = 0
         self.refuse_midway = None
-        # task-8.13: installs, titles and launches
+        # Controls for title listing, CIA installation, and launches.
         self.titles = []
         self.hidden = {}
         self.titles_fault = None
@@ -545,7 +539,7 @@ class FakeConsole:
         self.title_lag = 0
         self.closing = False
         self.launched = []
-        # task-8.30: the game runs while the server is away
+        # Controls for simulating server restarts during game execution.
         self.uptime = 5
         self.uptime_step = 0
         self.away = 0
@@ -790,7 +784,7 @@ class DeployCase(unittest.TestCase):
         patcher = mock.patch.object(console_deploy, "pause", self.sleeps.append)
         patcher.start()
         self.addCleanup(patcher.stop)
-        # task-8.35: a run names no game file unless a test lists some
+        # Default to an empty game-file list unless tests populate one.
         self.game_files = self.root / "game-files.list"
         self.game_files.write_text("# no files\n")
         listed = mock.patch.object(console_deploy, "GAME_FILES", self.game_files)
@@ -1166,7 +1160,7 @@ class SyncTests(DeployCase):
 
 
 class ExcludeTests(DeployCase):
-    # task-8.18: names the game never opens stay on the laptop
+    # Backup suffixes that the game never reads stay local.
     BACKUPS = {"models/gta3.img.jpb": 4000, "audio/streams/BEATS.jpb": 900, "data/script/main.scm.jpb": 30,
                "data/readme.txt~": 5, "data/maps/la.ide.orig": 7, "text/american.gxt.OLD": 11,
                "anim/anim.img.Bak": 13}
@@ -1328,13 +1322,6 @@ class ExcludeTests(DeployCase):
                         found.add((path.relative_to(ROOT).as_posix(), literal if len(literal) < 8 else literal[-4:]))
         self.assertEqual(found - allowed, set(), "the game opens a name the default patterns leave out")
 
-    def test_the_document_names_the_default_patterns_and_both_options(self):
-        text = (ROOT / "port/3ds/console-deploy.md").read_text(encoding="utf-8")
-        for pattern in console_deploy.DEFAULT_EXCLUDES:
-            self.assertTrue(f"`{pattern}`" in text, f"console-deploy.md does not name {pattern}")
-        for option in ("--exclude", "--no-default-excludes"):
-            self.assertTrue(option in text, option)
-
 
 class ResumeTests(DeployCase):
     def setUp(self):
@@ -1417,7 +1404,6 @@ def wifi_loss(path):
 
 
 class BreakTests(DeployCase):
-    # task-8.22: slow, lost, early, own rows
     PATH = "/3ds/gtasa/data/big.bin"
 
     def setUp(self):
@@ -1912,7 +1898,6 @@ class ServerLogTests(DeployCase):
 
 
 class WaitTests(unittest.TestCase):
-    # task-8.24: when the summary line is read
     PATH = "/3ds/gtasa/data/big.bin"
 
     class Console:
@@ -1962,7 +1947,6 @@ class WaitTests(unittest.TestCase):
 
 
 class ListedTests(DeployCase):
-    # task-8.24: whether the console still lists the upload
     PATH = "/3ds/gtasa/data/big.bin"
 
     def console_of(self):
@@ -1988,7 +1972,6 @@ class ListedTests(DeployCase):
 
 
 class WatchTests(DeployCase):
-    # task-8.25: bounded and watched reply waits
     PATH = "/3ds/gtasa/data/big.bin"
 
     def setUp(self):
@@ -2153,7 +2136,6 @@ class WatchTests(DeployCase):
 
 
 class SendFileTests(DeployCase):
-    # task-8.26: one named file below the game folder
     def local_file(self, size=5000, name="payload.bin"):
         path = self.root / name
         path.write_bytes(os.urandom(size))
@@ -2268,7 +2250,6 @@ class SendFileTests(DeployCase):
 
 
 class SendFileBreakTests(DeployCase):
-    # task-8.26: a slow partial file restarts, as in a sync
     def test_a_slow_connection_is_closed_and_the_file_goes_on(self):
         for name in ("RATE_MIN_LEFT", "LOG_MIN_BYTES"):
             patcher = mock.patch.object(console_deploy, name, 500_000)
@@ -2328,7 +2309,6 @@ elif args[0] == "l":
 
 
 class PackCacheTests(DeployCase):
-    # task-8.26: the texture cache packed as a 7z
     def setUp(self):
         super().setUp()
         self.tools = self.root / "tools"
@@ -2528,7 +2508,6 @@ class PackCacheTests(DeployCase):
 
 
 class RangeMathTests(unittest.TestCase):
-    # task-8.27: where a range ends
     def test_a_range_is_the_step_unless_a_third_of_what_is_held_is_more(self):
         step = 320
         self.assertEqual(console_deploy.range_end(0, 1100, step), 320)
@@ -2591,7 +2570,6 @@ class RangeMathTests(unittest.TestCase):
 
 
 class RangeCase(DeployCase):
-    # task-8.27: a large file for ranges
     PATH = "/3ds/gtasa/data/big.bin"
     PART = "/3ds/gtasa/data/.big.bin.part"
     COPY_A = "/3ds/gtasa/data/.big.bin.ckA.part"
@@ -2630,7 +2608,6 @@ class RangeCase(DeployCase):
 
 
 class RangeTests(RangeCase):
-    # task-8.27: a large file in ranges, copied on the console
     def test_a_large_file_goes_up_in_ranges_and_is_copied_after_each_but_the_last(self):
         code, out, err = self.sync()
         self.assertEqual((code, err), (0, ""), out)
@@ -3043,7 +3020,6 @@ class RangeTests(RangeCase):
 
 
 class LongRangeTests(RangeCase):
-    # task-8.27: each name is used twice
     BYTES = 12_000_000
 
     def test_a_loss_goes_back_to_the_newest_of_two_copies(self):
@@ -3068,7 +3044,6 @@ class LongRangeTests(RangeCase):
 
 
 class TwoRangeTests(RangeCase):
-    # task-8.27: one copy only
     BYTES = 4_000_000
 
     def test_a_file_of_two_ranges_has_one_copy_and_the_run_removes_only_that_one(self):
@@ -3081,7 +3056,6 @@ class TwoRangeTests(RangeCase):
 
 
 class SlowRangeTests(RangeCase):
-    # task-8.27: ranges above the socket buffers
     RANGE = 16_000_000
     BYTES = 48_000_000
 
@@ -3161,7 +3135,6 @@ class SlowRangeTests(RangeCase):
 
 
 class PatientTests(unittest.TestCase):
-    # task-8.27: waiting for a console that comes back
     def setUp(self):
         self.sleeps = []
         patcher = mock.patch.object(console_deploy, "pause", self.sleeps.append)
@@ -3211,7 +3184,6 @@ class PatientTests(unittest.TestCase):
 
 
 class CheckpointTests(RangeCase):
-    # task-8.27: the copies of one file, called directly
     def setUp(self):
         super().setUp()
         self.copies = self.copies_of(self.client())
@@ -3290,7 +3262,6 @@ class CheckpointTests(RangeCase):
 
 
 class CopyResumeTests(RangeCase):
-    # task-8.27: copies an earlier run left
     def setUp(self):
         super().setUp()
         self.console.dirs |= {"/3ds/gtasa", "/3ds/gtasa/data"}
@@ -3387,14 +3358,10 @@ class CopyResumeTests(RangeCase):
 
 
 class CopyPlanTests(RangeCase):
-    # task-8.27: copies in the plan
     def test_the_plan_says_how_a_large_file_goes_and_what_the_copies_cost(self):
         code, out, _ = self.sync("--dry-run")
         self.assertEqual(code, 0, out)
         self.assertIn("send    /3ds/gtasa/data/big.bin  6,000,000 bytes  (in 3 ranges, copied on the console)", out)
-        # task-8.14: superseded, the copy rate was 3.8
-        # self.assertIn("console-side copies: 1 files in ranges of 2 MB, 6,000,000 bytes copied in all, about 2 s at "
-        #               "3.8 MB/s on top", out)
         self.assertIn("console-side copies: 1 files in ranges of 2 MB, 6,000,000 bytes copied in all, about 2 s at "
                       "3.5 MB/s on top", out)
         self.assertIn("estimate: 5 s at 1.2 MB/s for the transfer alone", out)
@@ -3504,7 +3471,6 @@ class CopyPlanTests(RangeCase):
 
 
 class WatcherTests(DeployCase):
-    # task-8.25: the watch's counting, per look
     PATH = "/3ds/gtasa/data/big.bin"
     ROW = {"kind": "hash", "job": "hash", "phase": "running", "name": PATH, "done": 5, "total": 10, "device": None}
 
@@ -3709,7 +3675,7 @@ class SwitchTests(DeployCase):
         for bad in ("-1", "1e3", "abc", "0.5 0.6", ""):
             self.assertEqual(self.deploy("switch", "set", "draw-distance", bad)[0], 2, bad)
         self.assertEqual(self.deploy("switch", "set", "draw-distance")[0], 2)
-        # task-8.17: values come as a list
+        # Reject extra positional values on single-value and marker switches.
         self.assertEqual(self.deploy("switch", "set", "draw-distance", "0.7", "0.8")[0], 2)
         self.assertEqual(self.deploy("switch", "set", "test-new-game", "1")[0], 2)
 
@@ -3730,10 +3696,7 @@ class SwitchTests(DeployCase):
 
 
 class SwitchTableTests(unittest.TestCase):
-    # task-8.17: the table against the sources
-    # - paths_3ds.cpp holds every user/ file the game reads
-    # task-6.12: the test texture cache
-    # task-43: optional user CA bundle
+    # Check switch table against source readers, test texture cache, and CA bundle.
     OUTPUTS = {"Gallery", "User Tracks", "headless.log", "headless.prev.log", "measure.log", "colour.log", "colour.tmp",
                "textures.cache", "textures.cache.tmp", "texcache.log", "cacert.pem"}
     # Switches whose reader is on a branch not yet merged here
@@ -3764,20 +3727,14 @@ class SwitchTableTests(unittest.TestCase):
         text = (ROOT / "port/3ds/source/paths_3ds.cpp").read_text(encoding="utf-8")
         constants = dict((constant, name) for constant, name in
                          re.findall(r'const char (\w+)\[\] = "sdmc:/3ds/gtasa/user/([A-Za-z0-9._-]+)";', text))
-        # task-6.103: markers tested through the folder listing
+        # Include marker files tested through user folder listing.
         calls = re.findall(r"\b(access|fopen|UserFileExists)\((\w+)[,)]", text)
         reads = {constants[constant]: call for call, constant in calls if constant in constants}
         self.assertGreaterEqual(len(reads), 8)
         for name, call in reads.items():
             self.assertEqual(console_deploy.SWITCHES[name][0] == "marker", call != "fopen", name)
 
-    def test_the_document_names_every_switch(self):
-        text = (ROOT / "port/3ds/console-deploy.md").read_text(encoding="utf-8")
-        for name in console_deploy.SWITCHES:
-            self.assertTrue(f"`{name}`" in text, f"console-deploy.md does not name {name}")
-
     def test_the_measurement_file_is_one_name_in_the_game_the_runner_and_the_document(self):
-        # task-8.19: one file name everywhere
         game = (ROOT / "port/3ds/source/diagnostics_3ds.cpp").read_text(encoding="utf-8")
         self.assertEqual(re.findall(r'MEASURE_PATH\[\] = "sdmc:/3ds/gtasa/user/([^"]+)"', game), ["measure.log"])
         runner = (ROOT / "port/3ds/tools/emulator-run.py").read_text(encoding="utf-8")
@@ -3785,11 +3742,6 @@ class SwitchTableTests(unittest.TestCase):
         self.assertTrue(any(fnmatch.fnmatchcase("measure.log", pattern) for pattern in console_deploy.log_patterns(
             argparse.Namespace(include=[]))))
         self.assertIn("measure.log", self.OUTPUTS)
-        text = (ROOT / "port/3ds/console-deploy.md").read_text(encoding="utf-8")
-        self.assertTrue("`measure.log`" in text, "console-deploy.md does not name measure.log")
-        self.assertTrue("2 MiB" in text, "console-deploy.md does not state the file's limit")
-        self.assertFalse("256 KiB" in text.split("`measure.log` is a separate file")[1].split("###")[0])
-        self.assertFalse("The log has a size limit that a long script exceeds" in text)
 
     def test_every_entry_has_a_known_kind_and_a_note(self):
         for name, (kind, note) in console_deploy.SWITCHES.items():
@@ -3800,7 +3752,7 @@ class SwitchTableTests(unittest.TestCase):
         shipped = sorted((ROOT / "port/3ds/tools").glob("*.input"))
         self.assertTrue(shipped)
         for path in shipped:
-            # task-8.63: the probe is emulator-only
+            # Skip emulator-only probe script from console script validation.
             if path.name == "fs-probe.input":
                 continue
             data, steps = console_deploy.read_script(path)
@@ -4131,7 +4083,7 @@ class FetchLogsTests(DeployCase):
         self.assertEqual(self.console.count("DELETE") + self.console.count("PUT"), 0)
 
     def test_the_measurement_file_comes_back_with_the_logs(self):
-        # task-8.19: the whole file, far past the log's own size
+        # Write a measure file exceeding the regular log cap.
         snaps = "".join(f"[{number}] counters snap: label=snap{number:03d} " + "x" * 400 + "\n" for number in range(200))
         self.console.files["/3ds/gtasa/user/measure.log"] = bytearray(snaps.encode())
         out_dir = self.root / "logs"
@@ -4683,7 +4635,6 @@ class ProxyTests(DeployCase):
 
 
 class SessionPureTests(unittest.TestCase):
-    # task-8.30: the judgements of a session, without a console
     def state(self, **logs):
         return {name: {"size": len(data), "digest": sha(data)} for name, data in logs.items()}
 
@@ -4846,7 +4797,6 @@ class SessionCase(InstallCase):
 
 class SessionTests(SessionCase):
     def placed_script(self, *arguments):
-        # task-8.67: bytes and count prepared for the card
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             options = console_deploy.parse_args(["session", "--out", str(self.out), "--script", str(self.script),
@@ -4855,7 +4805,7 @@ class SessionTests(SessionCase):
         return dict(files)[console_deploy.SCRIPT_SWITCH], steps, out.getvalue()
 
     def test_a_session_script_without_quit_gets_one_two_seconds_later(self):
-        # task-8.67: only the card's copy changes
+        # Append quit only to the prepared copy, leaving source unchanged.
         original = b"0 name run\n1500 A"
         self.script.write_bytes(original)
         data, steps, out = self.placed_script()
@@ -4865,7 +4815,6 @@ class SessionTests(SessionCase):
         self.assertEqual(self.script.read_bytes(), original)
 
     def test_a_session_script_that_already_quits_is_unchanged(self):
-        # task-8.67: an existing quit needs no addition
         original = b"0 -\n500 QUIT  # done"
         self.script.write_bytes(original)
         data, steps, out = self.placed_script()
@@ -4873,7 +4822,6 @@ class SessionTests(SessionCase):
         self.assertEqual(self.script.read_bytes(), original)
 
     def test_keep_open_places_the_session_script_unchanged(self):
-        # task-8.67: keep-open suppresses the addition
         original = b"0 -\n1500 A"
         self.script.write_bytes(original)
         data, steps, out = self.placed_script("--keep-open")
@@ -5440,7 +5388,6 @@ class SessionBuildTests(SessionCase):
 
 
 class GameFilesTests(DeployCase):
-    # task-8.35: the files the game opens must be on the card
     NAMES = ("stream.ini", "data/gta.dat", "data/maps/LA/la.ide", "anim/anim.img", "models/gta3.img",
              "text/american.gxt")
 
@@ -5654,7 +5601,6 @@ class GameFilesTests(DeployCase):
 
 
 class SessionGameFilesTests(SessionCase):
-    # task-8.35: the card is checked before the title starts
     NAMES = ("stream.ini", "data/gta.dat")
 
     def card(self, *names):

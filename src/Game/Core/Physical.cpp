@@ -44,7 +44,6 @@
 #include "General.h"
 #include "ModelIds.h"
 #ifdef PLATFORM_3DS
-// task-6.81: collision callers and parts
 #include "update_stage_3ds.h"
 
 #ifdef GTASA_3DS_COLL_PARTS
@@ -3546,7 +3545,6 @@ static inline bool PortCheckWasMissed(UInt16 nScanCode, CEntity *pEntity)
 #define POOL_BALL_TOUCH_REFERENCE_TIME_STEP 2.0f  // PC's 25 fps frame in time steps (#5647)
 
 #ifdef PLATFORM_3DS
-// task-6.89: inline building bound test using persistent cache
 static inline bool PortTestBuildingBound(const CEntity *pEntity, float cx, float cy, float cz, float radius)
 {
     PORT_COLL_SCOPE(PORT_UPDATE_COLL_BOUND);
@@ -3588,7 +3586,6 @@ static inline bool PortTestBuildingBound(const CEntity *pEntity, float cx, float
     return bHit;
 }
 
-// task-6.89: inline building bound test reporting XY separation
 static inline bool PortTestBuildingBoundXY(const CEntity *pEntity, float cx, float cy, float cz, float radius,
                                            bool &bApartXY)
 {
@@ -3660,7 +3657,6 @@ bool CPhysical::ProcessCollisionSectorList(Int32 x, Int32 y)
     return PortProcessCollisionSectorList(x, y, centre, radius, false);
 }
 
-// task-6.89: sector walk reusing caller's bound sphere
 bool CPhysical::PortProcessCollisionSectorList(Int32 x, Int32 y, const CVector &centre, float radius, bool bMultiSector)
 #else
 bool CPhysical::ProcessCollisionSectorList(Int32 x, Int32 y)
@@ -3711,7 +3707,7 @@ bool CPhysical::ProcessCollisionSectorList(Int32 x, Int32 y)
     CRepeatSector &rsector = CWorld::GetRepeatSector(x, y);
 
 #ifdef PLATFORM_3DS
-    // task-6.89: skip building list when every building sets bSkipTest
+    // Skip the building list when entity flags cause every building test to skip.
     if (bFast && !m_nPhysicalFlags.bSkipLineCol &&
         (pNoColVeh == NULL || !pNoColVeh->GetIsTypeBuilding()) &&
         ((m_nPhysicalFlags.bInfiniteMass &&
@@ -4775,7 +4771,7 @@ bool CPhysical::CheckCollision()
 #ifdef PLATFORM_3DS
     if (PORT_COLL_AB_ON())
     {
-        // task-6.89: one bound-sphere lookup for rect and walk
+        // Reuse one bound-sphere lookup for both sector bounds and per-sector walks.
         CVector centre;
         float radius;
         PortFetchBoundSphere(centre, radius);

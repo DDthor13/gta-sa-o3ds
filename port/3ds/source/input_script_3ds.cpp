@@ -16,40 +16,33 @@ const long STICK_MAX = 156;
 const long TIME_MAX = 0x7fffffffL;
 const int MIN_FIELDS = 2;
 const int MAX_FIELDS = 7;
-// task-7.11: map points and steering
+// Map coordinates and steering conversion constants.
 const long MAP_MAX = 4000;
 const float FULL_STEER_DEGREES = 45.0f;
 const float DEGREES = 57.29578f;
-// task-7.13: command limits
 const long HEADING_MAX = 360;
 const long HEIGHT_MAX = 1000;
 const long WEATHER_MAX = 22;
-// task-6.40: vehicle low-detail scale, thousandths
+// Vehicle low-detail switch scale bounds in thousandths.
 const long VEHICLE_LOD_MIN = 300;
 const long VEHICLE_LOD_MAX = 1000;
-// task-7.16: sweep speed, metres a second
+// Maximum sweep movement speed in metres per second.
 const long SWEEP_SPEED_MAX = 60;
-// task-6.100: scale steps, thousandths; fill screens
+// Scale bounds in thousandths and blended fill screen limit.
 const long SCALE_MIN = 300;
 const long SCALE_MAX = 1000;
 const long FILL_MAX = 16;
 const long WORLD_PROGRAM_MAX = 2;
-// task-6.112: the largest vpath value, tris 200
 const long VERTEX_PATH_MAX = 200;
-// task-6.115: grass fade metres
+// Maximum grass fade distance in metres.
 const long GRASS_REACH_MAX = 300;
 
-// task-6.100: draw step names, in PortDrawPass order
+// Draw pass names ordered identically to PortDrawPass.
 const char *const passNames[PORT_PASSES] = {"far", "alpha", "grass", "fx", "fog", "fogtex", "blend"};
-// task-6.112: vpath step names, in PortVertexPath order
-// task-6.124: superseded
-// const char *const vertexPathNames[PORT_VPATHS] = {"attr", "pack", "vram", "index", "list", "cull", "clip", "tris"};
+// Vertex path stage names ordered identically to PortVertexPath.
 const char *const vertexPathNames[PORT_VPATHS] = {"attr", "fields", "pack", "vram", "index", "list", "cull", "clip", "tris",
                                                   "four"};
-// task-64: superseded, fixed 5-entry table
-// const int VFX_SCRIPT_COUNT = 5;
-// const char *const vfxScriptNames[VFX_SCRIPT_COUNT] = {"bloom", "shadow", "fraglight", "stencil", "matfx"};
-// task-64: runtime vfx toggle names indexed by PortVfxEffect
+// Runtime visual effect toggle names indexed by PortVfxEffect.
 const char *const vfxScriptNames[PORT_VFX_COUNT] = {
     "bloom", "shadow", "fraglight", "stencil", "matfx", NULL, "gpuskin",
 };
@@ -81,8 +74,6 @@ const CommandName commandNames[] = {
     {"localclear", PORT3DS_SCRIPT_LOCAL_CLEAR}, {"im2dlines", PORT3DS_SCRIPT_IM2D_LINES},
     {"postfx", PORT3DS_SCRIPT_POST_FX}, {"camcopy", PORT3DS_SCRIPT_CAMERA_COPY},
     {"vpath", PORT3DS_SCRIPT_VERTEX_PATH}, {"traffic", PORT3DS_SCRIPT_TRAFFIC},
-    // task-6.125: superseded
-    // {"fsprobe", PORT3DS_SCRIPT_FS_PROBE},
     {"density", PORT3DS_SCRIPT_DENSITY}, {"fsprobe", PORT3DS_SCRIPT_FS_PROBE},
     {"vfx", PORT3DS_SCRIPT_VFX},
 };
@@ -131,7 +122,7 @@ bool ParseNumber(const char *field, long low, long high, long *value)
     return end != field && *end == '\0' && *value >= low && *value <= high;
 }
 
-// task-7.11: "@X,Y", a map point in metres
+// Parse "@X,Y" steering target coordinates in metres.
 bool ParsePoint(char *field, Port3dsScriptStep *step)
 {
     char *comma = strchr(field, ',');
@@ -147,7 +138,7 @@ bool ParsePoint(char *field, Port3dsScriptStep *step)
     return true;
 }
 
-// task-7.13: label of letters, digits, "_.-"
+// Parse a snap label consisting of letters, digits, or "_.-".
 bool ParseLabel(const char *field, char *label)
 {
     size_t length = strlen(field);
@@ -163,7 +154,7 @@ bool ParseLabel(const char *field, char *label)
     return true;
 }
 
-// task-8.67: lower-case name, one through seven characters
+// Parse a lower-case script display name of one to seven characters.
 bool ParseName(const char *field, char *name)
 {
     size_t length = strlen(field);
@@ -178,7 +169,7 @@ bool ParseName(const char *field, char *name)
     return true;
 }
 
-// task-6.112: a vpath value in its part's set
+// Validate a vertex path stage parameter against its allowed set.
 bool VertexPathValue(int part, long value)
 {
     switch (part) {
@@ -197,7 +188,6 @@ bool VertexPathValue(int part, long value)
     }
 }
 
-// task-7.13: fields after a command name
 bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step)
 {
     long value[5] = {0, 0, 0, 0, 0};
@@ -218,7 +208,6 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             !ParseNumber(fields[4], 1, SWEEP_SPEED_MAX, &value[4]))
             return false;
         break;
-    // task-6.128: speed and health bounds
     case PORT3DS_SCRIPT_DAMAGE:
         if (count != 5 || !ParseNumber(fields[0], -MAP_MAX, MAP_MAX, &value[0]) ||
             !ParseNumber(fields[1], -MAP_MAX, MAP_MAX, &value[1]) ||
@@ -234,7 +223,7 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         if (count != 1 || !ParseNumber(fields[0], 0, 1000, &value[0]))
             return false;
         break;
-    // task-6.130: protected classes stay on
+    // Protected effect classes cannot be disabled by script commands.
     case PORT3DS_SCRIPT_FX_METER:
         if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
             return false;
@@ -294,7 +283,6 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
             return false;
         break;
-    // task-6.22: post-effect test modes
     case PORT3DS_SCRIPT_POST_FX: {
         static const char *const postFxNames[] = {"off", "nocolor", "speed", "heat",
                                                   "night", "infrared", "cctv", "underwater"};
@@ -346,11 +334,6 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         if (count != 0)
             return false;
         break;
-    // task-8.63: superseded, no count
-    // case PORT3DS_SCRIPT_FS_PROBE:
-    //     if (count != 0)
-    //         return false;
-    //     break;
     case PORT3DS_SCRIPT_FS_PROBE:
         value[0] = 24;
         if (count > 1 || (count == 1 && !ParseNumber(fields[0], 1, 128, &value[0])))
@@ -395,13 +378,10 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             (value[0] >= value[1] && (value[0] != 0 || value[1] != 0)))
             return false;
         break;
-    // task-61: runtime visual effects toggles
     case PORT3DS_SCRIPT_VFX:
         if (count != 2 || !ParseNumber(fields[1], 0, 1, &value[1]))
             return false;
         value[0] = 0;
-        // task-64: superseded, dense 5-entry lookup
-        // while (value[0] < VFX_SCRIPT_COUNT && strcasecmp(fields[0], vfxScriptNames[value[0]]) != 0)
         while (value[0] < PORT_VFX_COUNT &&
                (!vfxScriptNames[value[0]] || strcasecmp(fields[0], vfxScriptNames[value[0]]) != 0))
             value[0]++;
@@ -450,7 +430,7 @@ int ParseLine(char *line, Port3dsScriptStep *step)
         return -1;
 
     long values[MAX_FIELDS] = {0, 0, 0, 0, 0, 0};
-    // task-7.13: a command name replaces the buttons
+    // Command lines place the command name in field 1 instead of button names.
     memset(step, 0, sizeof(*step));
     if (!ParseNumber(fields[0], 0, TIME_MAX, &values[0]))
         return -1;
@@ -458,13 +438,11 @@ int ParseLine(char *line, Port3dsScriptStep *step)
     for (unsigned i = 0; i < sizeof(commandNames) / sizeof(commandNames[0]); i++)
         if (strcasecmp(fields[1], commandNames[i].name) == 0)
             return ParseCommand(commandNames[i].command, fields + 2, count - 2, step) ? count : -1;
-    // task-7.13: superseded, time parsed above
-    // if (!ParseNumber(fields[0], 0, TIME_MAX, &values[0]) || !ParseButtons(fields[1], &step->input.buttons))
     if (count > 6 || !ParseButtons(fields[1], &step->input.buttons))
         return -1;
     step->steer = false;
     step->targetX = step->targetY = 0;
-    // task-7.11: a point may replace circle X
+    // A "@X,Y" steering point may appear in field 2 instead of circle X.
     if (count > 2 && fields[2][0] == '@' && !ParsePoint(fields[2], step))
         return -1;
     for (int i = step->steer ? 3 : 2; i < count; i++)
@@ -530,9 +508,6 @@ int Port3dsParseInputScript(const char *text, Port3dsInputScript *script)
     return 0;
 }
 
-// task-7.11: superseded, without a side-step
-// void Port3dsInputScriptSteer(const Port3dsScriptStep &step, float x, float y, float heading, float camera,
-//                              bool vehicle, Port3dsInputState *input)
 void Port3dsInputScriptSteer(const Port3dsScriptStep &step, float x, float y, float heading, float camera,
                              bool vehicle, Port3dsInputState *input, float aside)
 {
@@ -542,8 +517,6 @@ void Port3dsInputScriptSteer(const Port3dsScriptStep &step, float x, float y, fl
     if (dx == 0.0f && dy == 0.0f)
         return;
     // Bearing: 0 north, positive to the left
-    // task-7.12: superseded, without a side-step
-    // float bearing = atan2f(-dx, dy) * DEGREES;
     float bearing = atan2f(-dx, dy) * DEGREES + aside;
     if (vehicle) {
         float error = Wrap(bearing - heading);
@@ -632,8 +605,6 @@ bool Port3dsInputScriptArrived(const Port3dsScriptStep &step, float x, float y)
 int Port3dsInputScriptStep(const Port3dsInputScript &script, int current, unsigned elapsed, bool arrived)
 {
     // Every step lasts at least one frame
-    // task-7.11: superseded, time alone
-    // if (current + 1 < script.count && script.steps[current + 1].time <= elapsed)
     if (current + 1 < script.count && (script.steps[current + 1].time <= elapsed || (current >= 0 && arrived)))
         return current + 1;
     return current;

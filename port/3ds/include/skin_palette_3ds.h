@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-// task-64: portable 4-weight GPU skinning vertex layout and bone-palette splitter
+// Portable four-weight GPU skinning vertex layout and bone-palette splitter:
 // - pure C++98 with zero 3DS or RenderWare dependencies
 // - 22 bones/batch fits c28..c93 with zero CJ splits
 

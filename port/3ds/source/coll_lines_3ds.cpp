@@ -1,4 +1,4 @@
-// World line queries by function and caller (task-6.88)
+// Profile world collision line queries by function and caller address:
 // - one slot per query function and return address
 // - outermost queries of the main thread only
 // - every call timed, the model tests from the tallies
@@ -13,7 +13,7 @@
 #include "lines_rate_3ds.h"
 #include "update_stage_3ds.h"
 
-// task-6.88: the half-rate marker, read at start-up
+// Run collision line queries at half rate when enabled.
 static bool linesHalfRate;
 
 void PortLinesHalfRateSet(bool on)
@@ -55,7 +55,7 @@ struct Window {
 };
 
 // Short names of the query functions
-// task-6.88: clear1st, the last blocker tested first
+// Map query function names to short labels; clear1st tests last blocker first.
 const char *const QUERY_NAMES[][2] = {{"GetIsLineOfSightClear", "clear"},
                                       {"PortIsLineOfSightClear", "clear1st"},
                                       {"ProcessLineOfSight", "process"},
@@ -70,7 +70,7 @@ const char *const QUERY_NAMES[][2] = {{"GetIsLineOfSightClear", "clear"},
 
 Slot slots[SLOTS];
 int slotCount;
-// task-6.88: this frame's query ticks, for A/B halves
+// Accumulated collision query ticks for the current frame.
 unsigned long long frameTicks;
 Window logged;
 Window snapped;
@@ -192,7 +192,7 @@ void PortCollLinesWrite(unsigned frames, const char *label)
     int used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
     used += snprintf(detail + used, sizeof(detail) - used, "n=%u calls=", frames);
     used += Tenths(detail + used, sizeof(detail) - used, total.calls, frames);
-    // task-6.88: triangles skipped, lines the last blocker answered
+    // Log triangles skipped and lines answered by the cached last blocker.
     used += snprintf(detail + used, sizeof(detail) - used, " tests=%lu passes=%lu tris=%lu skips=%lu blockers=",
                      PerFrame(total.tests, frames), PerFrame(total.passes, frames), PerFrame(total.triangles, frames),
                      PerFrame(total.skips, frames));

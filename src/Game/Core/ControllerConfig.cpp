@@ -37,7 +37,6 @@ int32 nUnusedB70178;
 CControllerConfigManager ControlsManager;
 
 #ifdef PLATFORM_3DS
-// task-7.8: New 3DS control name, in osw_3ds.cpp
 const char *PortControlName(e_ControllerAction Action, Int32 JoyButton);
 #endif
 
@@ -2297,7 +2296,7 @@ char *CControllerConfigManager::GetControllerSettingTextWithOrderNumber(e_Contro
     int ControllerTypes;  // at function scope, as libGTASA's DWARF declares it (ControllerConfig.cpp:3897)
 
 #ifdef PLATFORM_3DS
-    // task-7.8: one New 3DS control per action
+    // Show only a single joystick binding per action on New 3DS.
     return OrderSet == FIRST ? GetControllerSettingTextJoystick(Action) : NULL;
 #endif
     for (ControllerTypes = KEYBOARD; ControllerTypes < MAX_WAYS_OF_CONTROL; ControllerTypes++)
@@ -2550,7 +2549,7 @@ char *CControllerConfigManager::GetControllerSettingTextJoystick(e_ControllerAct
     static char NewStringWithNumber[CONTROLLER_NUMBER_TEXT_SIZE];
 
 #ifdef PLATFORM_3DS
-    // task-7.8: New 3DS name, not JOY~1~
+    // Display New 3DS button names instead of generic numbered joystick tokens.
     const char *Name = PortControlName(Action, ConfigurationForAction[Action][JOY_STICK].m_uiActionInitiator);
     if (Name == NULL)
         return NULL;

@@ -1,4 +1,4 @@
-// task-7.6: audio output and stream stats
+// Host unit tests for NDSP audio output and stream statistics
 #include <3ds.h>
 #include <dsound.h>
 

@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-// task-56: GTA SA top-screen progress and modal notice UI
+// Top-screen progress bar and modal notice UI state structures.
 struct PortProgressRow {
     const char *label;
     const char *value;

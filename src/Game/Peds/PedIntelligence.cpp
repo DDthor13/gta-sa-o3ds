@@ -64,7 +64,6 @@
 #include "../RwStuff/handy.h"
 #include <rphanim.h>
 #ifdef PLATFORM_3DS
-// task-6.92: update parts
 #include "update_stage_3ds.h"
 #else
 #define PORT_UPDATE_PART_BEGIN(name, stage)

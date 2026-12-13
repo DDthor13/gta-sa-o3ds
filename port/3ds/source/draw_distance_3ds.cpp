@@ -6,9 +6,7 @@ namespace {
 
 float drawDistanceScale = 1.0f;
 PortDrawDistanceSource drawDistanceSource = PORT_DRAW_DISTANCE_DEFAULT;
-// task-6.100: LOD switch distance factor
-// task-6.116: superseded, the PC's distance
-// float modelDetailScale = 1.0f;
+// Runtime multiplier applied to world model LOD switch distances.
 float modelDetailScale = GTASA_3DS_MODEL_DETAIL_DEFAULT;
 
 float Limited(float scale)
@@ -95,8 +93,6 @@ float PortDrawDistanceScale()
 
 void PortDrawDistanceDescribe(char *text, unsigned size)
 {
-    // task-6.100: superseded, no script source
-    // static const char *const names[] = {"default", "file", "clamped", "malformed"};
     static const char *const names[] = {"default", "file", "clamped", "malformed", "script"};
     unsigned thousandths = (unsigned)(drawDistanceScale * 1000.0f + 0.5f);
     snprintf(text, size, "%u.%03u %s", thousandths / 1000, thousandths % 1000, names[drawDistanceSource]);

@@ -1,6 +1,6 @@
-// Collision and IPL bounds cache file (task-6.47)
-// - container only: CColAccel fills the payload
-// - a running hash covers the data the load reads
+// Binary container for collision bounds cache populated by CColAccel:
+// - stores raw payload chunks with layout and CRC-32 validation
+// - running hash tracks source data read during initial load
 
 #include "colcache_3ds.h"
 

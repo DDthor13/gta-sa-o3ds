@@ -30,7 +30,6 @@
 #include "../ModelInfo/ModelInfo.h"
 #include "../ModelInfo/BaseModelInfo.h"
 #ifdef PLATFORM_3DS
-// task-6.81: collision parts
 #include "update_stage_3ds.h"
 #else
 #define PORT_COLL_QUERY()
@@ -564,7 +563,6 @@ bool CCollision::PointInTriangle(const CVector &testPoint, const CVector *triPts
 // (free3, 2026-11-13) Vector.h's bracket round operator/='s reciprocal was kept for this draft, but it is 782 bytes
 // either way now; it's gone, as ProcessSphereTriangle matches without it.
 #ifdef PLATFORM_3DS
-// task-6.81: lowest and highest of three
 static inline void SpanOf(float a, float b, float c, float &low, float &high)
 {
     low = a < b ? a : b;
@@ -575,11 +573,8 @@ static inline void SpanOf(float a, float b, float c, float &low, float &high)
         high = c;
 }
 
-// task-6.81: true only where the full test fails
-// - an axis gap past reach rules out a touch
-// - reach covers plane compression and rounding errors
-// - the plane's own conditions are checked at Set
-//   (CColTrianglePlane::m_nPortFits, ColTriangle.cpp)
+// Conservative axis-aligned pre-test returning true only when the full triangle test cannot hit:
+// - Reach margin covers compressed vertex quantization and plane rounding errors checked via m_nPortFits.
 static bool SphereTriangleApart(const CColSphere &sphere, const CColTrianglePlane &plane, const CVector &vec1,
                                 const CVector &vec2, const CVector &vec3)
 {
@@ -602,10 +597,8 @@ static bool SphereTriangleApart(const CColSphere &sphere, const CColTrianglePlan
     return false;
 }
 
-// task-6.87: the pre-test's axis gaps on compressed vertices
-// - set once per cull loop, tested per triangle in integers
-// - units of 1/12800 m, 100 times the vertex grid
-// - bounds rounded outward: never rejects inside the reach
+// Precomputed sphere bounds in 1/12800 m integer units for fast compressed-vertex culling:
+// - Rounded outward once per loop so triangles within reach are never falsely rejected.
 struct SphereGridBounds
 {
     int32 aLow[3];
@@ -668,8 +661,7 @@ static inline bool SphereGridApart(const SphereGridBounds &grid, const Collision
     return true;
 }
 
-// task-6.87: the cull loop's bounds, else NULL
-// - main thread only, as all collision
+// Active single-threaded integer grid bounds during sector triangle culling, or null outside.
 static const SphereGridBounds *pPortGrid;
 #endif
 
@@ -685,10 +677,8 @@ bool CCollision::TestSphereTriangle(const CColSphere &sphere, const CollisionVec
         return false;
 
 #ifdef PLATFORM_3DS
-    // task-6.87: the cull's far triangles stay compressed
+    // Cull far triangles in compressed integer coordinates before decompressing triangle vertices.
     PORT_COLL_TALLY(PORT_COLL_TALLY_NEAR_PLANE);
-    // task-6.88: superseded, the A/B switch is the line test's
-    // const SphereGridBounds *pGrid = PORT_COLL_AB_ON() ? pPortGrid : NULL;
     const SphereGridBounds *pGrid = pPortGrid;
 #ifdef GTASA_3DS_COLL_CHECK
     bool bApart = pGrid && SphereGridApart(*pGrid, aVectors[triangle.m_nIndex1], aVectors[triangle.m_nIndex2],
@@ -704,16 +694,11 @@ bool CCollision::TestSphereTriangle(const CColSphere &sphere, const CollisionVec
     DecompressTranslationVector(vec2, aVectors[triangle.m_nIndex2]);
     DecompressTranslationVector(vec3, aVectors[triangle.m_nIndex3]);
 #ifdef PLATFORM_3DS
-    // task-6.81: far triangles skip the full test
-    // task-6.87: superseded, the cull tests the grid
-    // PORT_COLL_TALLY(PORT_COLL_TALLY_NEAR_PLANE);
+    // Fall back to float bounding rejection when no integer grid bounds exist.
 #ifdef GTASA_3DS_COLL_CHECK
-    // bool bApart = SphereTriangleApart(sphere, plane, vec1, vec2, vec3);
     if (!pGrid)
         bApart = SphereTriangleApart(sphere, plane, vec1, vec2, vec3);
 #else
-    // if (SphereTriangleApart(sphere, plane, vec1, vec2, vec3))
-    //     return false;
     if (!pGrid && SphereTriangleApart(sphere, plane, vec1, vec2, vec3))
         return false;
 #endif
@@ -847,7 +832,6 @@ bool CCollision::TestSphereTriangle(const CColSphere &sphere, const CollisionVec
         fFinalDistance = (vec1 - vec2).Magnitude();
     }
 #ifdef GTASA_3DS_COLL_CHECK
-    // task-6.81: a touch the pre-test ruled out
     if (bApart && fFinalDistance < sphere.m_fRadius)
     {
         float aValues[] = {sphere.m_vecCentre.x, sphere.m_vecCentre.y, sphere.m_vecCentre.z, sphere.m_fRadius,
@@ -1768,9 +1752,7 @@ bool CCollision::ProcessLineTriangle(const CColLine &line, const CollisionVector
 }
 
 #ifdef PLATFORM_3DS
-// task-6.88: the line-triangle tests' first test, inline
-// - their own operations, so the same result
-// - false there returns false with no write
+// Inline the plane-crossing check using identical arithmetic so rejected triangles preserve outputs.
 static inline bool LineMeetsPlane(const CColLine &line, const CColTrianglePlane &plane)
 {
     CVector normal;
@@ -1787,8 +1769,6 @@ static inline bool LineMeetsPlane(const CColLine &line, const CColTrianglePlane 
 static inline bool LineSkipsTriangle(const CColLine &line, const CollisionVector *aVectors,
                                      const CColTriangle &triangle, const CColTrianglePlane &plane)
 {
-    // task-6.89: superseded
-    // if (!PORT_COLL_AB_ON() || LineMeetsPlane(line, plane))
     if (LineMeetsPlane(line, plane))
         return false;
     PORT_COLL_TALLY(PORT_COLL_TALLY_LINE_SKIPS);
@@ -1830,7 +1810,6 @@ bool CCollision::TestLineOfSight(const CColLine &line, const CMatrix &mat, CColM
 
     if (!TestLineBox(lineTransform, colModel.GetBoundBox()))
         return false;
-    // task-6.88: past the bound box
     PORT_COLL_TALLY(PORT_COLL_TALLY_LINE_PASSES);
     PORT_COLL_TALLY_ADD(PORT_COLL_TALLY_LINE_TRIANGLES, pColData->m_nNoOfTriangles);
     PORT_COLL_BEGIN(prims, PORT_UPDATE_COLL_LINE_PRIMS);
@@ -1865,7 +1844,6 @@ bool CCollision::TestLineOfSight(const CColLine &line, const CMatrix &mat, CColM
             continue;
 
 #ifdef PLATFORM_3DS
-        // task-6.88: the plane-side test inline
         if (LineSkipsTriangle(lineTransform, pColData->m_pTriCompressedVectorArray, pColData->m_pTriangleArray[i],
                               pColData->m_pTrianglePlaneArray[i]))
             continue;
@@ -1894,7 +1872,6 @@ bool CCollision::ProcessLineOfSight(const CColLine &line, const CMatrix &mat, CC
 
     if (!TestLineBox(lineTransform, colModel.GetBoundBox()))
         return false;
-    // task-6.88: past the bound box
     PORT_COLL_TALLY(PORT_COLL_TALLY_LINE_PASSES);
     PORT_COLL_TALLY_ADD(PORT_COLL_TALLY_LINE_TRIANGLES, pColData->m_nNoOfTriangles);
     PORT_COLL_BEGIN(prims, PORT_UPDATE_COLL_LINE_PRIMS);
@@ -1931,7 +1908,6 @@ bool CCollision::ProcessLineOfSight(const CColLine &line, const CMatrix &mat, CC
             continue;
 
 #ifdef PLATFORM_3DS
-        // task-6.88: the plane-side test inline
         if (LineSkipsTriangle(lineTransform, pColData->m_pTriCompressedVectorArray, pColData->m_pTriangleArray[i],
                               pColData->m_pTrianglePlaneArray[i]))
             continue;
@@ -2137,7 +2113,6 @@ bool CCollision::ProcessVerticalLine(const CColLine &Line, const CMatrix &mat, C
 
     if (!TestLineBox(TempLine, colModel.GetBoundBox()))
         return false;
-    // task-6.88: past the bound box
     PORT_COLL_TALLY(PORT_COLL_TALLY_LINE_PASSES);
     PORT_COLL_TALLY_ADD(PORT_COLL_TALLY_LINE_TRIANGLES, pColData->m_nNoOfTriangles);
     PORT_COLL_BEGIN(prims, PORT_UPDATE_COLL_LINE_PRIMS);
@@ -2169,7 +2144,6 @@ bool CCollision::ProcessVerticalLine(const CColLine &Line, const CMatrix &mat, C
             continue;
 
 #ifdef PLATFORM_3DS
-        // task-6.88: the plane-side test inline
         if (LineSkipsTriangle(TempLine, pColData->m_pTriCompressedVectorArray, pColData->m_pTriangleArray[i],
                               pColData->m_pTrianglePlaneArray[i]))
             continue;
@@ -2381,7 +2355,7 @@ bool CCollision::IsStoredPolyStillValidVerticalLine(const CVector &vecStart, flo
 // of them open an early pool (X +32). So no backed bracket gives these conditions; both tags stay.
 
 #ifdef PLATFORM_3DS
-// task-6.89: inline Invert(invSrc) * mulSrc
+// Compute Invert(invSrc) * mulSrc directly in registers without temporary matrix storage.
 static inline void PortComposeInvMul(const CMatrix &invSrc, const CMatrix &mulSrc, CMatrix &out)
 {
     float r00 = invSrc.xx, r01 = invSrc.yx, r02 = invSrc.zx;
@@ -2404,7 +2378,6 @@ static inline void PortComposeInvMul(const CMatrix &invSrc, const CMatrix &mulSr
     out.tz = r20 * mulSrc.tx + r21 * mulSrc.ty + r22 * mulSrc.tz + itz;
 }
 
-// task-6.89: inline sphere-vs-box bound test
 static inline bool PortTestSphereBox(const CSphere &sphere, const CBox &box)
 {
     if ((sphere.m_vecCentre.x + sphere.m_fRadius) < box.m_vecMin.x ||
@@ -2439,7 +2412,6 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
     static CMatrix matBA;
 
     CColSphere *pSphere;
-    // task-6.81: set-up and bound test, less the parts
     PORT_COLL_SCOPE(PORT_UPDATE_COLL_MODEL);
     PORT_COLL_TALLY(PORT_COLL_TALLY_MODELS);
 
@@ -2459,7 +2431,7 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
     const CBox &boxB = colModelB.GetBoundBox();
     if (bFast)
     {
-        // task-6.89: bound pre-test before 3x3 matrix product
+        // Reject disjoint models using bound radii before computing the 3x3 relative transform.
         const CSphere &boundA = colModelA.GetBoundSphere();
         float rPad = boundA.m_fRadius + 5e-3f;
         bool bZeroBoundA = (boundA.m_vecCentre.x == 0.0f && boundA.m_vecCentre.y == 0.0f && boundA.m_vecCentre.z == 0.0f);
@@ -2549,7 +2521,7 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
 #ifdef PLATFORM_3DS
     if (bFast)
     {
-        // task-6.89: fuse sphere transform with axis box cull
+        // Transform model A spheres into model B space and cull axes incrementally.
         PORT_COLL_TESTS(PORT_COLL_TEST_TRANSFORM, pColDataA->m_nNoOfSpheres + pColDataB->m_nNoOfSpheres);
         for (i = 0; i < pColDataA->m_nNoOfSpheres; i++)
         {
@@ -2572,7 +2544,7 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
             aSpheresA[i].m_data = src.m_data;
             aSphereIndicesA[nNoOfSphereIndicesA++] = i;
         }
-        // task-6.89: compute matBA only when B has spheres or disks
+        // Defer inverting matAB into matBA unless model B actually tests spheres or disks.
         if (pColDataB->m_nNoOfSpheres > 0 || (pColDataB->m_useDisksNotLines && pColDataB->m_nNoOfDisks))
         {
             PortComposeInvMul(matA, matB, matBA);
@@ -2713,7 +2685,6 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
         if (pColDataB->m_nNoOfTriangles)
         {
 #ifdef PLATFORM_3DS
-            // task-6.87: A's bound on B's vertex grid
             SphereGridBounds gridA;
             gridA.Set(sphereBoundA);
             pPortGrid = &gridA;
@@ -2868,7 +2839,7 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
             bHaveMatBA = true;
         }
 #endif
-        // task-6.81: disks are wheels, timed as lines
+        // Bucket wheel-disk collision checks under the line collision stage for profiling.
         PORT_COLL_BEGIN(disks, PORT_UPDATE_COLL_LINE);
         CVector vecTemp;
         CVector vecTempColPt, vecTempColNorm;
@@ -3094,7 +3065,6 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
             PORT_COLL_TESTS(PORT_COLL_TEST_SELECT, pColDataA->m_nNoOfTriangles);
             PORT_COLL_BEGIN(cullA, PORT_UPDATE_COLL_CULL);
 #ifdef PLATFORM_3DS
-            // task-6.87: B's bound on A's vertex grid
             SphereGridBounds gridB;
             gridB.Set(sphereBoundB);
             pPortGrid = &gridB;
@@ -3634,7 +3604,6 @@ void ResetMadeInvisibleObjects()
 
 bool CCollision::CameraConeCastVsWorldCollision(CColSphere *pA, CColSphere *pB, float *pDist, float minDist)
 {
-    // task-6.81: the camera's world query
     PORT_COLL_QUERY();
     CColCacheEntry colCache[NUM_COL_CACHE_ENTRIES];
     CColCacheEntry colCache2[NUM_COL_CACHE_ENTRIES];

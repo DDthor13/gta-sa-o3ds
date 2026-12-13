@@ -79,9 +79,7 @@ typedef struct
 #include "Main.h"
 #ifdef PLATFORM_3DS
 #include "texcache_3ds.h"
-// task-6.91: start-up split by stage
 #include "startup_3ds.h"
-// task-6.103: lookups of the level load by key
 #include "lookup_3ds.h"
 #endif
 
@@ -124,7 +122,7 @@ RwTexDictionary *CFileLoader::LoadTexDictionary(const char *pFilename)
 {
     RwTexDictionary *pTxd = NULL;
 #ifdef PLATFORM_3DS
-    // task-6.8: converted dictionaries open the cache
+    // Read pre-converted texture dictionaries from the 3DS texture cache when available.
     RwStream *pStream = PortTexCacheOpenTxd(pFilename);
 #else
     RwStream *pStream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, pFilename);
@@ -1173,7 +1171,7 @@ static void AddBuildingInstancesToWorld(uint32 extra)
     }
 
 #ifdef PLATFORM_3DS
-    // task-6.47: LOD counts as the related IPLs give
+    // Record LOD child counts added by related IPLs for collision cache replay.
     CColAccel::addRelatedLodChildren(gpLoadedBuildings, gNumLoadedBuildings, (int32)extra);
 #endif
 
@@ -2239,7 +2237,7 @@ void CFileLoader::LoadScene(const char *pFilename)
         }
 
 #ifdef PLATFORM_3DS
-        // task-6.47: check the cache for this file
+        // Bracket each IPL section so the collision cache verifies and records state.
         CColAccel::beginSection();
 #endif
         int32 num = CIplStore::SetupRelatedIpls(pFilename, iplIndex, &gpLoadedBuildings[gNumLoadedBuildings]);
@@ -2340,7 +2338,7 @@ void CStreaming::LoadCdDirectory()
 
     ms_imageSize = GetGTA3ImgSize();
 #ifdef PLATFORM_3DS
-    // task-6.8: the texture cache is one more image
+    // Open the pre-converted texture cache alongside the standard game IMG archives.
     PortTexCacheOpen();
 #endif
 
@@ -2474,9 +2472,9 @@ void CStreaming::LoadCdDirectory(const char *pDirName, int32 imgIndex)
                 ms_aInfoForModel[index].SetCdPosnAndSize(info.posn, info.size);
                 ms_aInfoForModel[index].ClearFlags();
 #ifdef PLATFORM_3DS
-                // task-6.8: converted dictionaries stream from the cache
-                // - outside the contiguous read chain
-                // - the buffer holds the largest native entry
+                // Redirect pre-converted TXDs to stream from the texture cache archive:
+                // - Reset prevModel so contiguous CD read chains do not cross archives.
+                // - Grow ms_streamingBufferSize if the converted native entry exceeds existing entries.
                 int32 cacheImage;
                 if (!strnicmp(pDot + 1, "TXD", 3) &&
                     PortTexCacheRemap(pDirName, info.name, info.posn, info.size, &cacheImage, &posn, &size))
@@ -2928,7 +2926,6 @@ void CVehicleModelInfo::SetupCommonData()
     if (txdSlot == -1)
         txdSlot = CTxdStore::AddTxdSlot("vehicle");
 #ifdef PLATFORM_3DS
-    // task-61: optional RGBA8 upgrade for vehicle textures
     bool hqTextures = PortVfxGetHqTextures();
     if (hqTextures)
         Port3dsPushRgba8Textures(true);
@@ -2974,7 +2971,7 @@ void CFileLoader::LoadLevel(const char *pDatFilename)
     }
 
 #ifdef PLATFORM_3DS
-    // task-6.103: dictionary lookups by key until the end
+    // Enable hash-indexed TXD slot lookups for the duration of level loading.
     PortLookupOpen(PORT_LOOKUP_TXDS);
 #endif
     fd = CFileMgr::OpenFile(pDatFilename, "r");
@@ -3028,8 +3025,7 @@ void CFileLoader::LoadLevel(const char *pDatFilename)
         else if (!strncmp("IPL", pLine, 3))
         {
 #ifdef PLATFORM_3DS
-            // task-6.103: model lookups by key until streaming's set
-            // - no model is added or renamed in between
+            // Enable hash-indexed model lookups while model definitions remain immutable during IPL loading.
             if (!startedLoadingIPLs)
                 PortLookupOpen(PORT_LOOKUP_MODELS);
 #endif
@@ -3082,9 +3078,7 @@ void CFileLoader::LoadLevel(const char *pDatFilename)
     if (startedLoadingIPLs)
     {
 #ifdef PLATFORM_3DS
-        // task-6.91: the level's tail, its own stage
         PortStartupMark("remaining IPLs");
-        // task-6.47: check and replay around the remaining IPLs
         CColAccel::beginRemainingIpls();
         CIplStore::LoadAllRemainingIpls();
         CColAccel::endRemainingIpls();

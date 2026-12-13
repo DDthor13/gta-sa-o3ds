@@ -7,18 +7,14 @@
 
 namespace {
 
-// task-6.119: superseded, one window
-// PortFxFillTotals fxTotals;
 // Windows: 0 periodic report, 1 snap
 PortFxFillTotals fxTotals[2];
 float fxFrameDrawn;
-// task-6.128: superseded, cut off
-// int fxCap;
-// decision-29: skip above a quarter
+// Skip individual particles covering more than 25 percent of screen.
 int fxCap = 25;
 int fxBudget;
 
-// task-6.130: class switches, overrides and two windows
+// Immediate-mode draw class accounting windows, stack, and toggle mask.
 PortFxClassTotals fxClassTotals[2];
 PortFxClass fxClassStack[4];
 int fxClassDepth;
@@ -81,7 +77,7 @@ int ClipScreen(const FxScreenVertex *input, int count, int axis, float edge, boo
     return written;
 }
 
-// task-6.130: render-stage classes, in enum order
+// Map each render stage enum value to its effect class.
 const PortFxClass fxStageClasses[PORT_RENDER_STAGES] = {
     PORT_FX_UNCLASSED, // other
     PORT_FX_CLOUD,     // sky
@@ -121,7 +117,7 @@ const PortFxClass fxStageClasses[PORT_RENDER_STAGES] = {
 const char *const PORT_FX_CLASS_NAMES[PORT_FX_CLASSES] = {"particle", "light", "cloud", "weather", "water", "ground",
                                                            "beam", "post", "other", "hud", "world", "unclassed"};
 
-// task-6.130: clipped triangle area as screen fractions
+// Compute clipped triangle coverage as a fraction of the screen.
 float PortFxTriangleScreens(const float a[4], const float b[4], const float c[4])
 {
     FxClipVertex triangle[3];
@@ -244,9 +240,6 @@ void PortFxClassWindow(PortFxClassTotals *totals, bool snap)
 
 float PortFxQuadScreens(float halfWidth, float halfHeight, float depth, float viewWindowX, float viewWindowY)
 {
-    // task-59: superseded, near-plane straddling quads bypassed fxCap
-    // if (depth <= 0.05f || viewWindowX <= 0.0f || viewWindowY <= 0.0f)
-    //     return 0.0f;
     if (halfWidth <= 0.0f || halfHeight <= 0.0f || viewWindowX <= 0.0f || viewWindowY <= 0.0f)
         return 0.0f;
     if (depth <= 0.05f) {
@@ -265,7 +258,7 @@ float PortFxQuadScreens(float halfWidth, float halfHeight, float depth, float vi
     return horizontal * vertical;
 }
 
-// task-59: clipped screen fraction of a rotated 2D billboard
+// Compute clipped screen fraction of a rotated 2D billboard quad.
 float PortFxScreenQuadScreens(float screenX, float screenY, float halfWidth, float halfHeight, float screenWidth,
                               float screenHeight)
 {
@@ -311,36 +304,14 @@ void PortFxFillSetBudget(int tenths)
 
 void PortFxFillBeginFrame()
 {
-    // task-6.119: superseded
-    // fxTotals.frames++;
     for (PortFxFillTotals &totals : fxTotals)
         totals.frames++;
-    // task-6.130: class windows share the frame count
+    // Advance frame counters across both effect-class reporting windows.
     for (PortFxClassTotals &totals : fxClassTotals)
         totals.frames++;
     fxFrameDrawn = 0.0f;
 }
 
-// task-6.119: superseded, one window
-// bool PortFxFillTake(float screens)
-// {
-//     fxTotals.particles++;
-//     fxTotals.screens += screens;
-//     if (screens > fxTotals.largest)
-//         fxTotals.largest = screens;
-//     int sizeClass = screens < 1.0f / 16.0f ? 0 : screens < 1.0f / 4.0f ? 1 : screens < 1.0f / 2.0f ? 2 : 3;
-//     fxTotals.sizeParticles[sizeClass]++;
-//     fxTotals.sizeScreens[sizeClass] += screens;
-//
-//     if (fxCap && screens > fxCap / 100.0f)
-//         return false;
-//     if (fxBudget && fxFrameDrawn >= fxBudget / 10.0f)
-//         return false;
-//     fxTotals.drawnParticles++;
-//     fxTotals.drawnScreens += screens;
-//     fxFrameDrawn += screens;
-//     return true;
-// }
 bool PortFxFillTake(float screens)
 {
     int sizeClass = screens < 1.0f / 16.0f ? 0 : screens < 1.0f / 4.0f ? 1 : screens < 1.0f / 2.0f ? 2 : 3;
@@ -362,21 +333,6 @@ bool PortFxFillTake(float screens)
     return drawn;
 }
 
-// task-6.119: superseded
-// void PortFxFillAdd(float screens)
-// {
-//     fxParticles++;
-//     fxScreens += screens;
-//     if (screens > fxLargest)
-//         fxLargest = screens;
-// }
-
-// task-6.119: superseded, one window
-// void PortFxFillWindow(PortFxFillTotals *totals)
-// {
-//     *totals = fxTotals;
-//     memset(&fxTotals, 0, sizeof(fxTotals));
-// }
 void PortFxFillWindow(PortFxFillTotals *totals, bool snap)
 {
     PortFxFillTotals &window = fxTotals[snap ? 1 : 0];
@@ -384,17 +340,3 @@ void PortFxFillWindow(PortFxFillTotals *totals, bool snap)
         *totals = window;
     memset(&window, 0, sizeof(window));
 }
-
-// task-6.119: superseded
-// void PortFxFillFrame(unsigned *particles, float *screens, float *largest)
-// {
-//     if (particles)
-//         *particles = fxParticles;
-//     if (screens)
-//         *screens = fxScreens;
-//     if (largest)
-//         *largest = fxLargest;
-//     fxParticles = 0;
-//     fxScreens = 0.0f;
-//     fxLargest = 0.0f;
-// }

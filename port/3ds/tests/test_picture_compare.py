@@ -241,7 +241,7 @@ class RunTests(unittest.TestCase):
         command = picture_compare.runner_command(options, "A", options.a, ["grass-kept="], Path("/o/a"), "x.0")
         self.assertIn("--repeatable", command)
         self.assertEqual(command[command.index("--hold") + 1], "500.0")
-        # task-8.31: the snap line follows the counters
+        # Snap line follows the counters line in runner wait pattern
         self.assertEqual(command[command.index("--hold-until") + 1], r"test input: snap: x\.0 ")
         self.assertEqual(command[command.index("--elf") + 1], "/b/one/gtasa-3ds-link.elf")
         self.assertEqual(command[command.index("--sd-file") + 1], "grass-kept=")

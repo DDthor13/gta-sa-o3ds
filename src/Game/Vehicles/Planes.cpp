@@ -45,7 +45,6 @@
 #include "../Renderer/specialfx.h"
 #include "../Core/ModelIds.h"
 #ifdef PLATFORM_3DS
-// task-65: special-vehicle C-Stick axis filter
 #include "special_stick_3ds.h"
 #endif
 
@@ -451,18 +450,14 @@ void CPlane::ProcessControlInputs(uint8 CtrlNum)
     }
 
 #ifdef PLATFORM_3DS
-    // task-65: filter horizontal look out of Hydra thrusters
+    // Filter horizontal C-Stick bleed when reading vertical Hydra thruster input.
     if (GetModelIndex() == MODEL_HYDRA)
     {
-        // task-65: superseded
-        // if (CMaths::Abs(CPad::GetPad(CtrlNum)->GetCarGunUpDown()) > 10.0f)
         Int16 gunUD = (Int16)Port3dsSpecialVehicleUpDown(CPad::GetPad(CtrlNum)->GetCarGunLeftRight(),
                                                           CPad::GetPad(CtrlNum)->GetCarGunUpDown());
         if (CMaths::Abs(gunUD) > 10.0f)
         {
             m_nOldSuspensionHydraulics = m_nSuspensionHydraulics;
-            // task-65: superseded
-            // int16 nMove = MovingPartStep(CPad::GetPad(CtrlNum)->GetCarGunUpDown() * HARRIER_NOZZLE_ROTATERATE / PAD_STICK_RANGE);
             int16 nMove = MovingPartStep(gunUD * HARRIER_NOZZLE_ROTATERATE / PAD_STICK_RANGE);
             m_nSuspensionHydraulics = MAX(0, m_nSuspensionHydraulics + nMove);
 

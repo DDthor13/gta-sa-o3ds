@@ -3,7 +3,7 @@
 
 #include <rpworld.h>
 
-// task-6.19: unlink sector ties before destroying either object
+// Unlink light from world sectors before destroying light or frame.
 inline void PortDestroyLocalLight(RpLight *light, RwFrame *frame)
 {
     if (!light) {

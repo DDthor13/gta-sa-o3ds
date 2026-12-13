@@ -61,8 +61,6 @@ bool CSprite::CalcScreenCoors(const RwV3d &In, RwV3d *pResult, float *pScaleX, f
     // PC writes both scales unconditionally, and has no aspect correction
     *pScaleX = recipZ * RsGlobal.screenWidth;
 #ifdef PLATFORM_3DS
-    // task-6.117: superseded
-    // *pScaleY = recipZ * RsGlobal.screenHeight;
     *pScaleY = recipZ * PortViewSpriteHeight((float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight);
 #else
     *pScaleY = recipZ * RsGlobal.screenHeight;

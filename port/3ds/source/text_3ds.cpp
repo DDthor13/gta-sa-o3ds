@@ -8,7 +8,7 @@
 
 #undef fopen
 
-// task-6.91: opens without an existence check
+// Open a path directly without a prior stat check.
 FILE *PortOpenPath(const char *path, const char *mode);
 
 namespace {
@@ -57,7 +57,7 @@ int TextClose(void *cookie)
 {
     TextReader *reader = static_cast<TextReader *>(cookie);
     int result = fclose(reader->file);
-    // task-6.91: the buffer outlives the close
+    // Release the read buffer after closing the underlying file handle.
     PortReadBufferedEnd(reader->file);
     delete reader;
     return result;
@@ -67,8 +67,6 @@ int TextClose(void *cookie)
 
 extern "C" FILE *gtasa_fopen(const char *name, const char *mode)
 {
-    // task-6.91: superseded, existence check before the open
-    // FILE *file = fopen(ResolvePath(name).c_str(), mode);
     FILE *file = PortOpenPath(name, mode);
     if (!file) {
         int error = errno;
@@ -77,7 +75,7 @@ extern "C" FILE *gtasa_fopen(const char *name, const char *mode)
     }
     if (strchr(mode, 'b') || strchr(mode, 'w') || strchr(mode, 'a') || strchr(mode, '+'))
         return file;
-    // task-6.91: 32 KiB card reads, not 1 KiB
+    // Attach a 32 KiB read buffer for SD card streaming.
     PortReadBuffered(file);
     TextReader *reader = new TextReader;
     reader->file = file;

@@ -1,8 +1,7 @@
-// Console texture cache generation (task-6.12)
+// Console texture cache generation driver with background I/O and workers:
 // - before the game: plan, keep finished entries, fill the rest
 // - one I/O thread reads and commits; workers only encode
 // - the main thread draws progress and watches for exit
-// - specification: port/3ds/texture-cache.md, Console generation
 
 #include "texcache_generate.h"
 
@@ -20,8 +19,6 @@
 #include <unistd.h>
 
 #include "diagnostics_3ds.h"
-// task-56: superseded, top-screen progress UI has zero diagnostics_screen dependency
-// #include "diagnostics_screen_3ds.h"
 #include "memory_3ds.h"
 #include "progress_screen_3ds.h"
 #include "texcache_generate_3ds.h"
@@ -44,9 +41,7 @@ const char TEST_CACHE_PATH[] = "sdmc:/3ds/gtasa/user/textures.cache";
 const char TEST_TEMPORARY_PATH[] = "sdmc:/3ds/gtasa/user/textures.cache.tmp";
 // Appended, never rotated: the rate after a session
 const char CARD_LOG[] = "sdmc:/3ds/gtasa/user/texcache.log";
-// The console's ETC1 setting (decision-36)
-// task-66: superseded, console uses medium like PC
-// const int ENCODER = TexCache::ENCODER_FAST_WORST;
+// ETC1 encoder preset used during console cache generation.
 const int ENCODER = TexCache::ENCODER_MEDIUM;
 // Core 2, core 0, and core 1 behind a switch
 const int WORKERS = 3;
@@ -59,8 +54,6 @@ const size_t STACK_BYTES = 32 * 1024;
 const s32 IO_PRIORITY = 0x2f;
 // Application share of core 1 for its worker
 const u32 CORE1_LIMIT = 80;
-// task-56: superseded 500 ms BGR8 redraw
-// const u64 DRAW_MS = 500;
 const u64 DRAW_MS = 300;
 // A message about a file left as is
 const u64 FOREIGN_MESSAGE_MS = 10000;
@@ -281,15 +274,6 @@ void WorkerMain(void *argument)
     self.finished = true;
 }
 
-// task-56: superseded raw BGR8 framebuffer drawing and GFX_BOTTOM status
-// void ScreensToBgr8() { ... }
-// u8 *BeginFrame(gfxScreen_t screen, int width) { ... }
-// void EndFrame(gfxScreen_t screen, int width, u8 *frame) { ... }
-// void Plot(u8 *frame, int px, int py, u8 value) { ... }
-// void DrawText(u8 *frame, int width, int row, const char *text) { ... }
-// void DrawBar(u8 *frame, int row, int left, int right, double fraction) { ... }
-// void Present(gfxScreen_t screen, int width, const char *const *lines, int count) { ... }
-
 void FormatDuration(char *text, size_t size, u64 seconds)
 {
     if (seconds >= 3600)
@@ -393,7 +377,7 @@ void Draw(const Progress &now, const Totals &totals, const Rates &rates, bool co
         {"REMAINING:", left},
     };
 
-    // task-6.102 wording preserved on the native SA card
+    // Populate top-screen progress card with texture conversion status.
     PortProgressState state;
     memset(&state, 0, sizeof(state));
     state.title = "Preparing Textures";
@@ -527,13 +511,13 @@ bool ThreadsFinished()
     return true;
 }
 
-// task-6.94: the SD card, opened once for the plan
+// SD archive handle kept open during initial cache planning.
 FS_Archive listArchive;
 bool listArchiveOpen;
 // One directory read: up to this many entries
 const u32 LIST_BATCH = 32;
 
-// task-6.94: SD card listing with sizes
+// List SD directory entries with sizes to avoid per-file stat:
 // - readdir drops the size; stat opens the file
 // - false: unlisted, the plan uses readdir
 bool ListWithSizes(const char *path, TexCache::ListAdd add, void *context)
@@ -606,9 +590,6 @@ uint64_t NeededBytes(const TexCache::CacheGenerator &plan)
     return bytes;
 }
 
-// task-56: superseded raw BGR8 notice screens
-// bool ShowMessage(const char *const *top, int count, u64 timeoutMs) { ... }
-
 // Modal notice on top screen; false: exit requested
 bool ShowNoSpace(uint64_t needed, uint64_t available)
 {
@@ -653,7 +634,7 @@ const char *PortTexCachePath()
 PortTexCachePlanResult PortTexCachePlan()
 {
     u64 planStart = osGetTime();
-    // task-6.84: as with no cache, nothing generated
+    // Skip cache planning and generation when texcache-off switch is set.
     if (PortTestTexCacheOffRequested()) {
         PortDiagEvent("texcache generate", "texcache-off switch; not run");
         return PORT_TEXCACHE_DONE;
@@ -662,8 +643,6 @@ PortTexCachePlanResult PortTexCachePlan()
     if (test)
         PortDiagEvent("test switch", "texcache test, user/textures.cache");
     else {
-        // task-6.94: superseded, a failing mkdir took 50 ms
-        // mkdir(CACHE_DIRECTORY, 0777);
         // An open costs less than a failed mkdir
         DIR *existing = opendir(CACHE_DIRECTORY);
         if (existing)
@@ -671,8 +650,6 @@ PortTexCachePlanResult PortTexCachePlan()
         else
             mkdir(CACHE_DIRECTORY, 0777);
     }
-    // task-6.94: superseded, tables only when generating
-    // TexCache::Initialise();
     // Kept on exit: workers may still hold it
     generator = new TexCache::CacheGenerator(ENCODER, TexCache::GENERATOR_CONSOLE);
     TexCache::CacheGenerator &plan = *generator;
@@ -757,7 +734,7 @@ bool PortTexCacheRun()
         return play;
     }
 
-    // task-6.94: encoder tables, now that entries are pending
+    // Initialize ETC1 encoder lookup tables once pending entries exist.
     TexCache::Initialise();
 
     // Before any append: room for the output
@@ -926,10 +903,5 @@ bool PortTexCacheRun()
     }
     delete generator;
     generator = NULL;
-    // task-56: superseded raw BGR8 blanking and bottom-console reset
-    // const char *none[] = {""};
-    // Present(GFX_TOP, TOP_WIDTH, none, 1);
-    // Present(GFX_TOP, TOP_WIDTH, none, 1);
-    // PortDiagScreenReset();
     return true;
 }

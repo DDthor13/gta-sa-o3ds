@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-// One pass per block (task-6.86):
+// Encode each 4x4 pixel block in a single pass:
 // - both flips: sub-block averages as base colours
 // - optional grey rounding of the base colours
 // - differential when the 5-bit deltas fit; else the better

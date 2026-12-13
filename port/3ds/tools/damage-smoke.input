@@ -1,4 +1,4 @@
-# Car damage stages (TASK-6.128): an Admiral on the Las Venturas Strip's
+# Car damage stages: an Admiral on the Las Venturas Strip's
 # straight southbound road, in the normal follow camera. Standing and driving
 # passes visit health 1000, 640, 520, 400, 280 and 240. Each health has two
 # windows, with no particle cut and then a 25 percent screen-size cut.

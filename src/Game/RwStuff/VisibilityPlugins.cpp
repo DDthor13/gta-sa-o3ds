@@ -28,7 +28,6 @@
 #endif
 
 #ifdef PLATFORM_3DS
-// task-6.79: a callback's draws to one part
 #define PORT_VEHICLE_PART(part) PortVehiclePartScope portPart(part)
 #else
 #define PORT_VEHICLE_PART(part)
@@ -405,8 +404,7 @@ RpAtomic *CVisibilityPlugins::RenderWheelAtomicCB(RpAtomic *pAtomic)
 {
     PORT_VEHICLE_PART(PORT_VEHICLE_WHEEL);
 #ifdef PLATFORM_3DS
-    // task-6.79: low-detail vehicles skip their wheels
-    // - planes and trains: the big vehicle distance
+    // Skip rendering vehicle wheels beyond the vehicle LOD0 threshold for each vehicle class.
     if (!PortVehicleLodFarWheels())
     {
         CVehicleModelInfo *pModelInfo = (CVehicleModelInfo *)GetClumpModelInfo(RpAtomicGetClump(pAtomic));
@@ -416,7 +414,7 @@ RpAtomic *CVisibilityPlugins::RenderWheelAtomicCB(RpAtomic *pAtomic)
         if (gVehicleDistanceFromCamera >= (big ? ms_bigVehicleLod0Dist : ms_vehicleLod0Dist))
             return pAtomic;
     }
-    // task-6.83: the first wheel draws them all
+    // Render all four vehicle wheels together on the first callback and skip the rest.
     if (!PortVehicleWheelSetBegin(pAtomic))
         return pAtomic;
     AtomicDefaultRenderCallBack(pAtomic);
@@ -974,7 +972,7 @@ void CVisibilityPlugins::SetRenderWareCamera(RwCamera *pCamera)
     ms_vehicleLod1Dist = 2.0f * SQR(TheCamera.GenerationDistMultiplier * 150.0f);
     ms_bigVehicleLod0Dist = 2.0f * SQR(TheCamera.GenerationDistMultiplier * 150.0f);
 #ifdef PLATFORM_3DS
-    // task-6.40: low-detail switch at the PS2's pixel size
+    // Scale vehicle LOD thresholds to match PS2 screen-space pixel sizes on 3DS.
     float lodScale = PortVehicleLodScale();
     ms_vehicleLod0Dist *= lodScale * lodScale;
     ms_bigVehicleLod0Dist *= lodScale * lodScale;
@@ -1197,7 +1195,6 @@ void CVisibilityPlugins::RenderEntity(void *pObj, float dist)
     if (pEntity->m_nFlags.bDistanceFade)
     {
 #ifdef PLATFORM_3DS
-        // task-6.35: draws count to this entity
         PortEntityScope outerEntity = PortEnterEntity(pEntity);
 #endif
         RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void *)0);

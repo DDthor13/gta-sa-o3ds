@@ -47,7 +47,7 @@ struct ListenerState {
     float front[3];
     float top[3];
     float rolloff;
-    // task-60: stored for bookkeeping; GTA SA handles Doppler in software
+    // Stored for bookkeeping only because the game computes Doppler in software.
     float doppler;
 };
 
@@ -268,8 +268,6 @@ public:
         size = desc->dwBufferBytes / blockAlign * blockAlign;
         if (!size || size > MAX_BUFFER_BYTES)
             return DSERR_INVALIDPARAM;
-        // task-6.95: superseded, zeroed though the creator fills it
-        // data = (unsigned char *)calloc(1, size);
         data = (unsigned char *)(caps & GTASA_3DS_DSBCAPS_UNCLEARED ? malloc(size) : calloc(1, size));
         if (!data)
             return DSERR_GENERIC;
@@ -395,9 +393,6 @@ public:
         if (value > DSBVOLUME_MAX)
             value = DSBVOLUME_MAX;
         LightLock_Lock(&lock);
-        // task-6.95: superseded, powf for an unchanged volume
-        // volume = value;
-        // gain = GainFromVolume(value);
         if (value != volume) {
             volume = value;
             gain = GainFromVolume(value);
@@ -496,7 +491,7 @@ public:
         const uint64_t step = ((uint64_t)playbackRate << 16) / OUTPUT_RATE;
         const float targetLeft = gain * panLeft;
         const float targetRight = gain * panRight;
-        // task-50: advance cursor without resampling silent buffers
+        // Advance playback cursor directly without resampling when left and right gains are zero.
         if (mixLeft == 0.0f && mixRight == 0.0f && targetLeft == 0.0f && targetRight == 0.0f) {
             uint64_t advance = step * outputFrames;
             if (looping) {
@@ -677,8 +672,6 @@ public:
         RefreshBufferPans();
         return DS_OK;
     }
-    // task-60: superseded
-    // HRESULT STDMETHODCALLTYPE SetDopplerFactor(D3DVALUE, DWORD) { return DS_OK; }
     HRESULT STDMETHODCALLTYPE SetDopplerFactor(D3DVALUE factor, DWORD)
     {
         LightLock_Lock(&listenerLock);
@@ -731,7 +724,6 @@ class Device : public IDirectSound8 {
     void RunMixer()
     {
         while (!__atomic_load_n(&quit, __ATOMIC_ACQUIRE)) {
-            // task-8.9: service time for the counters
             unsigned long long start = PortThreadsNow();
             ServiceOutput();
             PortThreadsBusy(PORT_THREAD_MIXER, start);
@@ -764,7 +756,7 @@ class Device : public IDirectSound8 {
             PortAudioStatsOutputService(1, 1, OUTPUT_BUFFERS, PortAudioStatsElapsedUs(start));
             return;
         }
-        // task-7.6: count drained buffers before refilling
+        // Count drained NDSP wave buffers before refilling to measure audio headroom.
         unsigned int readyBefore = 0;
         for (unsigned int i = 0; i < OUTPUT_BUFFERS; i++) {
             if (waves[i].status == NDSP_WBUF_DONE || waves[i].status == NDSP_WBUF_FREE)
@@ -793,13 +785,10 @@ public:
     ~Device()
     {
         if (mixerThread) {
-            // task-6.66: taken while the mixer still runs
+            // Capture kernel handle while mixer runs because threadGetHandle fails after exit.
             Handle mixerHandle = threadGetHandle(mixerThread);
             __atomic_store_n(&quit, true, __ATOMIC_RELEASE);
             LightEvent_Signal(&wake);
-            // task-6.66: superseded, freed before the kernel exit
-            // threadJoin(mixerThread, UINT64_MAX);
-            // threadFree(mixerThread);
             PortThreadFreeEnded(mixerThread, mixerHandle);
         }
         if (mixerStackReserved) {
@@ -813,7 +802,6 @@ public:
         }
         if (output)
             linearFree(output);
-        // task-7.6: flush final counters on device close
         PortAudioStatsReport();
         deviceOpen = false;
     }
@@ -835,7 +823,6 @@ public:
                 silentOutput = true;
             }
         }
-        // task-7.6: start counters before priming output
         PortAudioStatsInit(silentOutput);
 
         if (!silentOutput) {
@@ -860,12 +847,7 @@ public:
         if (!mixerStackReserved)
             return false;
         PortMemoryWorkerStackPrepare(&mixerWatermark, GTASA_3DS_MIXER_STACK_SIZE);
-        // task-8.9: superseded, default core only
-        // mixerThread = threadCreate(MixerMain, this, GTASA_3DS_MIXER_STACK_SIZE, 0x2f, -2, false);
-        // task-50: superseded, shared priority 0x2f with CD reader
-        // mixerThread = PortThreadCreate(PORT_THREAD_MIXER, MixerMain, this, GTASA_3DS_MIXER_STACK_SIZE, 0x2f, false,
-        //                                &mixerWatermark);
-        // task-50: highest Core 2 priority above stream and reader
+        // Run mixer at highest Core 2 worker priority above stream and reader threads.
         mixerThread = PortThreadCreate(PORT_THREAD_MIXER, MixerMain, this, GTASA_3DS_MIXER_STACK_SIZE, 0x2d, false,
                                        &mixerWatermark);
         if (!mixerThread) {
@@ -876,9 +858,6 @@ public:
         }
         if (!silentOutput)
             ndspSetCallback(FrameCallback, this);
-        // task-7.5: superseded, two 24 KiB slots
-        // PortDiagEvent(silentOutput ? "audio: silent mixer fallback" : "audio: native DSP mixer",
-        //               "32728 Hz; 24 channels; 48 KiB stream");
         PortDiagEvent(silentOutput ? "audio: silent mixer fallback" : "audio: native DSP mixer",
                       "32728 Hz; 24 channels; 192 KiB stream");
         return true;

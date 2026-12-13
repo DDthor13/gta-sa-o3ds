@@ -402,7 +402,7 @@ void TestConverter()
     CHECK(stat((png + "/ONE-alpha-source-L0.png").c_str(), &info) == 0);
 }
 
-// task-6.12: the console generator, driven as the console does
+// Console cache generator results driven with the same steps as hardware
 struct Generated {
     int open = -1;
     int target = -1;
@@ -553,7 +553,7 @@ void TestGenerator()
     CHECK(WriteFile(damagedPath, damaged));
     CHECK(TexCacheHost::Verify(game, damagedPath, 2, quiet) == 1);
 
-    // Console generator with medium matches host medium byte-for-byte (task-66)
+    // Console generator with medium encoder matches host medium cache byte-for-byte
     std::string genMedium = work + "/gen-medium";
     result = Generate(genMedium, 0xffffffffu, TexCache::ENCODER_MEDIUM);
     CHECK(result.open == TexCache::OK && result.target == TexCache::TARGET_NEW && result.pending == 9);
@@ -645,7 +645,7 @@ void TestGenerator()
     result = Generate(foreignTemporary);
     CHECK(result.target == TexCache::TARGET_COMPLETE && ReadFile(Cache(foreignTemporary) + ".tmp") == medium);
 
-    // task-6.12: superseded, a host cache filled in place
+    // Verify host-generated caches stay untouched while console caches fill in place
     // A host medium cache stays, and stays as is when stale
     std::string mixed = work + "/gen-mixed", own = work + "/gen-own";
     mkdir(mixed.c_str(), 0755);
@@ -686,8 +686,6 @@ void TestGenerator()
     CHECK(WriteFile(game + "/models/added.txd", Txd({Texture("added", 16, 16, 11, false)})));
     std::string grown = work + "/gen-grown";
     mkdir(grown.c_str(), 0755);
-    // task-6.12: superseded, grown from the host's file
-    // CHECK(WriteFile(Cache(grown), medium));
     CHECK(WriteFile(Cache(grown), generated));
     result = Generate(grown);
     CHECK(result.target == TexCache::TARGET_NEW && result.pending == 10 && result.finish == TexCache::OK);
@@ -708,8 +706,6 @@ void TestGenerator()
     // Another conversion version: a new file, no copies
     std::string version = work + "/gen-version";
     mkdir(version.c_str(), 0755);
-    // task-6.12: superseded, the host's file replaced
-    // Bytes bumped = medium;
     Bytes bumped = generated;
     CHECK(TexCache::ReadHeader(bumped.data(), bumped.size(), &header) == TexCache::OK);
     header.conversionMinor++;
@@ -733,7 +729,7 @@ void TestGenerator()
     CHECK(before == after);
 }
 
-// task-6.94: listed sizes, as the console lists
+// Count directory listings and report sizes matching console listing callbacks
 int listings = 0;
 
 bool HostList(const char *path, TexCache::ListAdd add, void *context)

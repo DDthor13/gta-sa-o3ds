@@ -1,7 +1,7 @@
 #ifndef GTASA_GAMMA_3DS_H
 #define GTASA_GAMMA_3DS_H
 
-// task-6.101: brightness through the top screen's colour table
+// Adjust display brightness using the top screen hardware colour table:
 // - the display controller applies it, no frame cost
 // - not in screenshots, not in the emulator
 

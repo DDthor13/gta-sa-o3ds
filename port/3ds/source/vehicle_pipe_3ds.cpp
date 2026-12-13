@@ -1,8 +1,7 @@
-// The car pipeline's renderer terms (task-6.3)
+// Vehicle pipeline environment-map and specular state for the native node:
 // - PC's pipeline: port/linux/renderer/pipes
 // - its meshes draw through the native node
 // - base colour: the callback's paint colour swap
-// task-6.24: env maps and specular, one draw
 // - env map: texture unit 2, one TEV stage
 // - specular: added to the vertex colour
 #include <rwcore.h>
@@ -11,10 +10,7 @@
 #include "render_3ds.h"
 #include "renderer/glue/custompipes.h"
 namespace {
-// task-6.24: superseded
-// unsigned envMapsSkipped;
-// unsigned speculars;
-// task-6.96: the renderer reads it at each draw
+// Active vehicle render pass state read at each draw.
 PortRenderPass pass;
 
 void Update()
@@ -22,21 +18,6 @@ void Update()
     PortRenderSetPass(pass.envTexture || pass.specular ? &pass : NULL);
 }
 }  // namespace
-// task-6.24: superseded
-// // Needs a third texture coordinate and TEV stage
-// void PortPipeSetEnvMap(RwTexture *, RwBool, const RwReal *, const RwReal *, const RwReal *, RwReal, RwReal, RwReal)
-// {
-//     if (!envMapsSkipped++)
-//         PortDiagEvent("renderer", "vehicle env map passes skipped");
-// }
-// void PortPipeResetEnvMap() {}
-// // Needs a specular light term in the shader
-// void PortPipeSetSpecular(const RwV3d *, const RwRGBAReal *, RwReal, RwReal, RwReal, RwReal)
-// {
-//     if (!speculars++)
-//         PortDiagEvent("renderer", "vehicle specular passes skipped");
-// }
-// void PortPipeResetSpecular() {}
 
 // D3D9 texture stage 1 of the next mesh
 // - the last call wins, as on PC
@@ -51,7 +32,7 @@ void PortPipeSetEnvMap(RwTexture *texture, RwBool fromTexCoords1, const RwReal *
     memcpy(pass.envW, w, sizeof(pass.envW));
     pass.coefficient = coefficient;
     pass.blend = blend;
-    // task-61: support diffuse-scaled env map passes
+    // Scale environment map intensity by vertex diffuse when diffuseWeight is positive.
     pass.diffuseEnv = diffuseWeight > 0.0f;
     Update();
 }

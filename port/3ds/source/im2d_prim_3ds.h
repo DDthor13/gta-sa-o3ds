@@ -6,7 +6,7 @@
 
 #include "rwplcore.h"
 
-// task-6.15: Im2D primitives handled by the native path
+// Return true if the native Im2D path supports this primitive.
 inline bool PortIm2DSupportedPrimitive(RwPrimitiveType type)
 {
     return type == rwPRIMTYPETRILIST || type == rwPRIMTYPETRISTRIP || type == rwPRIMTYPETRIFAN ||

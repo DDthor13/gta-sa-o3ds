@@ -509,7 +509,6 @@ private:
     Int8 PreviousScreen;  // 0x15e
 public:
 #ifdef PLATFORM_3DS
-    // task-7.17: the screen, for the test log
     Int8 PortCurrentScreen() const { return CurrentScreen; }
 #endif
     int8 m_field15f;  // 0x15f: the save slot chosen (Android's gMobileMenu.SelectedSlot)
@@ -582,7 +581,6 @@ public:
 #ifdef PLATFORM_3DS
     bool PortMenuLargeText() const;
     bool PortMenuOmitKeyHelp() const;
-    // task-43: native GTA SA update screen
     void DrawUpdateScreen();
     void ProcessUpdateScreenInput(bool8 GoDownMenu, bool8 GoUpMenu, bool8 EnterMenuOption, bool8 GoBackOneMenu);
     void SyncMainMenuUpdateEntry();
@@ -652,7 +650,6 @@ void InitialiseLanguages(int32 SystemLanguage);
 // Frontend.cpp's
 extern bool gbModelViewer;
 #ifdef PLATFORM_3DS
-// task-61: persisted 3DS visual effects toggles (Frontend_PC.cpp)
 bool8 GetVfxBloom();
 void SetVfxBloom(bool8 on);
 bool8 GetVfxRealTimeShadow();
@@ -665,7 +662,6 @@ bool8 GetVfxMatFxEnv();
 void SetVfxMatFxEnv(bool8 on);
 bool8 GetVfxHqTextures();
 void SetVfxHqTextures(bool8 on);
-// task-64: persisted GPU skinning toggle
 bool8 GetVfxGpuSkinning();
 void SetVfxGpuSkinning(bool8 on);
 #endif

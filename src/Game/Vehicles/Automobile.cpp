@@ -73,10 +73,7 @@
 #include "../Core/ModelIds.h"
 #include "../Control/replay.h"
 #ifdef PLATFORM_3DS
-// task-6.81: collision parts
-// task-6.92: update parts
 #include "update_stage_3ds.h"
-// task-65: special-vehicle C-Stick axis filter
 #include "special_stick_3ds.h"
 #else
 #define PORT_COLL_SCOPE(stage)
@@ -1069,10 +1066,8 @@ bool CAutomobile::UpdateMovingCollision(float fScriptControl)
         else if (pPad)
         {
 #ifdef PLATFORM_3DS
-            // task-65: filter horizontal look out of moving part
+            // Filter horizontal C-Stick bleed when reading vertical moving-part input.
             Int16 gunUD = (Int16)Port3dsSpecialVehicleUpDown(pPad->GetCarGunLeftRight(), pPad->GetCarGunUpDown());
-            // task-65: superseded
-            // if (pPad->GetCarGunUpDown() < -10.0f)
             if (gunUD < -10.0f)
             {
                 m_nSuspensionHydraulics = CMaths::Min(
@@ -1122,10 +1117,8 @@ bool CAutomobile::UpdateMovingCollision(float fScriptControl)
     CVector vecPivot;
 
 #ifdef PLATFORM_3DS
-    // task-65: filter horizontal look out of moving part
+    // Filter horizontal C-Stick bleed when reading vertical moving-part input.
     Int16 gunUD = pPad ? (Int16)Port3dsSpecialVehicleUpDown(pPad->GetCarGunLeftRight(), pPad->GetCarGunUpDown()) : 0;
-    // task-65: superseded
-    // if (fScriptControl >= 0.0f || (pPad && CMaths::Abs(pPad->GetCarGunUpDown()) > 10.0f))
     if (fScriptControl >= 0.0f || (pPad && CMaths::Abs(gunUD) > 10.0f))
 #else
     if (fScriptControl >= 0.0f || (pPad && CMaths::Abs(pPad->GetCarGunUpDown()) > 10.0f))
@@ -1142,10 +1135,6 @@ bool CAutomobile::UpdateMovingCollision(float fScriptControl)
             float fHydraulics;  // unused: the DWARF has it with no location
             // PC's rates are negative, and it tests the other way round
 #ifdef PLATFORM_3DS
-            // task-65: superseded
-            // if (GetModelIndex() == MODEL_FORKLIFT)
-            //     fMoveRate = pPad->GetCarGunUpDown() < 0.0f ? FORKLIFT_COLLISION_MOVERATE : FORKLIFT_COLLISION_RETURNRATE;
-            // int16 nMove = MovingPartStep(pPad->GetCarGunUpDown() * fMoveRate / PAD_STICK_RANGE);
             if (GetModelIndex() == MODEL_FORKLIFT)
                 fMoveRate = gunUD < 0.0f ? FORKLIFT_COLLISION_MOVERATE : FORKLIFT_COLLISION_RETURNRATE;
 
@@ -7744,10 +7733,8 @@ void CAutomobile::TowTruckControl()
     if (pDriver && pDriver->IsPlayer() && (pPad = ((CPlayerPed *)pDriver)->GetPadFromPlayer()) != NULL)
     {
 #ifdef PLATFORM_3DS
-        // task-65: filter horizontal look out of tow hoist
+        // Filter horizontal C-Stick bleed when reading vertical tow-hoist input.
         Int16 gunUD = (Int16)Port3dsSpecialVehicleUpDown(pPad->GetCarGunLeftRight(), pPad->GetCarGunUpDown());
-        // task-65: superseded
-        // if (CMaths::Abs(pPad->GetCarGunUpDown()) > 10.0f)
         if (CMaths::Abs(gunUD) > 10.0f)
         {
             uint16 nMinHeight = 0;

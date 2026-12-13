@@ -7,9 +7,6 @@
 #ifdef PLATFORM_3DS
 #include "memory_3ds.h"
 #include "threads_3ds.h"
-// task-8.9: superseded, no core 0 fallback
-// extern "C" HANDLE PortCreateThreadOnCore(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter, DWORD flags,
-//                                          LPDWORD id, int priority, int core);
 extern "C" HANDLE PortCreateThreadCore2(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID parameter, DWORD flags,
                                         LPDWORD id, int priority, int which);
 #endif
@@ -46,11 +43,7 @@ bool CAEStreamThread::Initialise(CAEStreamingChannel *pStreamingChannel)
 
 #ifdef PLATFORM_3DS
     const SIZE_T stackSize = GTASA_3DS_DECODER_STACK_SIZE;
-    // task-8.9: superseded, no core 0 fallback
-    // m_thread = PortCreateThreadOnCore(stackSize, MainLoop, this, CREATE_SUSPENDED, &field_4, 0x31, 2);
-    // task-50: superseded, below skinning on Core 2
-    // m_thread = PortCreateThreadCore2(stackSize, MainLoop, this, CREATE_SUSPENDED, &field_4, 0x31, PORT_THREAD_STREAM);
-    // task-50: Core 2 priority below mixer, above CD reader
+    // Run stream decoding on Core 2 below the mixer and above CD reads.
     m_thread = PortCreateThreadCore2(stackSize, MainLoop, this, CREATE_SUSPENDED, &field_4, 0x2e, PORT_THREAD_STREAM);
 #else
     const SIZE_T stackSize = 0;
@@ -124,17 +117,13 @@ DWORD WINAPI CAEStreamThread::MainLoop(void *pData)
 
             lastTime = (UInt32)CAEAudioUtility::GetCurrentTimeInMilliseconds();
 #ifdef PLATFORM_3DS
-            // task-8.9: service time for the counters
             unsigned long long busyStart = PortThreadsNow();
-            // task-50: superseded, next-track open stalled active refills
-            // _this->Service();
-            // _this->m_pStreamingChannel->Service();
-            // task-50: refill active slot before opening next track
+            // Refill the active audio slot before opening the next track to prevent stalls.
             _this->m_pStreamingChannel->Service();
             _this->Service();
             PortThreadsBusy(PORT_THREAD_STREAM, busyStart);
             now = (UInt32)CAEAudioUtility::GetCurrentTimeInMilliseconds();
-            // task-50: 15 ms poll cuts slot detection latency
+            // Poll every 15 ms instead of 100 ms to cut slot detection latency.
             UInt32 elapsed = now - lastTime;
             Sleep(elapsed < 15 ? 15 - elapsed : 1);
 #else
@@ -159,8 +148,6 @@ DWORD WINAPI CAEStreamThread::MainLoop(void *pData)
 
         wasForeground = Foreground;
 #ifdef PLATFORM_3DS
-        // task-50: superseded, 100 ms sleep delayed foreground refills
-        // Sleep(100);
         if (!Foreground)
             Sleep(100);
 #else

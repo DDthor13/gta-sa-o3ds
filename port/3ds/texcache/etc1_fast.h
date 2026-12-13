@@ -1,7 +1,7 @@
 #ifndef GTASA_3DS_ETC1_FAST_H
 #define GTASA_3DS_ETC1_FAST_H
 
-// Fast ETC1 block encoder (task-6.86).
+// Fast ETC1 block encoder for 4x4 RGBA pixel blocks:
 // - Call shape of rg_etc1::pack_etc1_block.
 // - In: 16 RGBA pixels, row by row.
 // - Out: 8 bytes, in rg_etc1's ETC1 byte order.

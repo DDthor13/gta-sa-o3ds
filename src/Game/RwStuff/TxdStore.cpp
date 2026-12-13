@@ -67,7 +67,6 @@ bool CTxdStore::PluginAttach()
 void CTxdStore::Shutdown()
 {
 #ifdef PLATFORM_3DS
-    // task-6.103: the slots go with the pool
     PortLookupDrop(PORT_LOOKUP_TXDS);
 #endif
     delete ms_pTxdPool;
@@ -93,7 +92,6 @@ int32 CTxdStore::AddTxdSlot(const char *pName)
     pTxdDef->m_hashKey = CKeyGen::GetUppercaseKey(pName);
 
 #ifdef PLATFORM_3DS
-    // task-6.103: the new slot known to lookups
     int32 index = ms_pTxdPool->GetJustIndex(pTxdDef);
     PortLookupAdd(PORT_LOOKUP_TXDS, pTxdDef->m_hashKey, index);
     return index;
@@ -111,7 +109,7 @@ void CTxdStore::RemoveTxdSlot(int32 index)
 
     ms_pTxdPool->Delete(ms_pTxdPool->GetSlot(index));
 #ifdef PLATFORM_3DS
-    // task-6.103: filled again at the next lookup
+    // Invalidate the lookup index on slot removal so the next lookup rebuilds it.
     PortLookupDrop(PORT_LOOKUP_TXDS);
 #endif
 }
@@ -122,8 +120,7 @@ int32 CTxdStore::FindTxdSlot(const char *pName)
     uint32 key = CKeyGen::GetUppercaseKey(pName);
 
 #ifdef PLATFORM_3DS
-    // task-6.103: the level load's lookups by key
-    // - the scans' slot and search position
+    // Accelerate level-load TXD lookups while matching linear scan slot-cursor behavior.
     if (PortLookupWanted(PORT_LOOKUP_TXDS) && PortLookupStart(PORT_LOOKUP_TXDS, TXDSTORE_SIZE))
     {
         for (int32 i = 0; i < ms_pTxdPool->GetSize(); i++)
@@ -195,7 +192,7 @@ bool CTxdStore::LoadTxd(int32 index, const char *pFilename)
     do
     {
 #ifdef PLATFORM_3DS
-        // task-6.8: converted dictionaries open the cache
+        // Open pre-converted texture dictionaries from the 3DS cache instead of raw TXDs.
         pStream = PortTexCacheOpenTxd(path);
 #else
         pStream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, path);
@@ -354,8 +351,7 @@ void CTxdStore::RemoveRef(int32 index)
 
     if (pTxdDef->refCount <= 0)
 #ifdef PLATFORM_3DS
-        // task-6.25: requested models still need it
-        // - RemoveLeastUsedModel frees it once unused
+        // Defer removing zero-ref TXDs while queued model requests still depend on them.
         if (!CStreaming::IsTxdUsedByRequestedModels(index))
 #endif
         CStreaming::RemoveModel(index + RESOURCE_ID_TXD);

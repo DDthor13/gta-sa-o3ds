@@ -1,13 +1,9 @@
 #ifndef GTASA_3DS_REPEATABLE_H
 #define GTASA_3DS_REPEATABLE_H
 
-// task-8.16: repeatable test runs
-// - the user/repeatable marker, read once at startup
-// - game clock steps a fixed time a frame
-// - random seeds do not follow the clock
-// - streaming waits for reads, converts one unit a frame
-// - scripted snaps wait for streaming, then freeze the game
-// - entity seeds and phases do not follow the heap layout
+// Deterministic execution mode enabled by the user/repeatable marker file at startup:
+// - advances the game clock by a fixed step per frame
+// - derives random seeds, entity phases, and streaming pacing without clock or heap variance
 
 // Game frames a second in a repeatable run
 #define PORT_REPEATABLE_FPS 30
@@ -17,11 +13,9 @@ void PortRepeatableSet(bool enabled);
 bool PortRepeatable();
 // Fixed seed for one source; the salt tells sources apart
 unsigned int PortRepeatableSeed(unsigned int salt);
-// task-6.93: stand-in for an entity address in a seed or a phase
-// - the address moves with the heap layout, the model and place do not
+// Deterministic substitute for an entity address using position and model instead of heap address.
 unsigned int PortRepeatableKey(float x, float y, float z, unsigned int model);
-// task-6.93: stand-in for a game object's address, the order the objects were first seen
-// - main thread only; past the table's size a key follows the address
+// Deterministic key assigned by first-seen order on the main thread until table capacity fills.
 unsigned int PortRepeatableAddressKey(const void *address);
 
 #endif

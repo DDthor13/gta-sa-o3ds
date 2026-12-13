@@ -10,7 +10,7 @@ struct PortGpuWriter {
     uint32_t *offset;  // next word
     uint32_t *size;    // capacity in words
     uint32_t reserve;  // words kept free
-    // task-8.64: cached position and open state
+    // Cached write pointer, buffer limit, and open transaction state.
     uint32_t *next;
     uint32_t *limit;
     bool open;
@@ -21,7 +21,7 @@ inline uint32_t PortGpuCommandHeader(uint32_t incremental, uint32_t mask, uint32
     return (incremental << 31) | ((mask & 0xF) << 16) | (reg & 0x3FF);
 }
 
-// task-8.64: cache the list position
+// Cache the current command-list cursor before emitting a batch.
 inline void PortGpuOpen(PortGpuWriter &w)
 {
     w.next = *w.buffer + *w.offset;
@@ -29,14 +29,14 @@ inline void PortGpuOpen(PortGpuWriter &w)
     w.open = true;
 }
 
-// task-8.64: publish the cached position
+// Commit the cached cursor back to the command-list offset.
 inline void PortGpuCommit(PortGpuWriter &w)
 {
     *w.offset = w.next - *w.buffer;
     w.open = false;
 }
 
-// task-8.64: words written so far
+// Return total words written to the command list so far.
 inline uint32_t PortGpuWords(const PortGpuWriter &w)
 {
     return w.open ? w.next - *w.buffer : *w.offset;

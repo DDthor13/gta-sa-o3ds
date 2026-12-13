@@ -3,28 +3,28 @@ project(gtasa-3ds-reusable C CXX ASM)
 
 option(GTASA_3DS_DIAGNOSTICS_SCREEN "Show bottom-screen diagnostics in test builds" ON)
 option(GTASA_3DS_COUNTERS "Report frame cost counters in test builds" ON)
-# task-8.8: needs the counters
+# Requires GTASA_3DS_COUNTERS to be enabled.
 option(GTASA_3DS_UPDATE_STAGES "Time the game update per subsystem in test builds" ON)
-# task-6.52: needs the update stages
+# Requires GTASA_3DS_UPDATE_STAGES to be enabled.
 option(GTASA_3DS_VIS_PARTS "Time render-list decisions in test builds" OFF)
-# task-6.81: needs the update stages
+# Requires GTASA_3DS_UPDATE_STAGES to be enabled.
 option(GTASA_3DS_COLL_PARTS "Time collision callers and parts in test builds" OFF)
-# task-6.81: needs the collision parts
+# Requires GTASA_3DS_COLL_PARTS to be enabled.
 option(GTASA_3DS_COLL_CHECK "Run the full sphere test the triangle pre-test skips" OFF)
-# task-6.81: needs the update stages
+# Requires GTASA_3DS_UPDATE_STAGES to be enabled.
 option(GTASA_3DS_COLL_AB "Run the old collision code on odd frames and compare" OFF)
-# task-6.92: needs the update stages
+# Requires GTASA_3DS_UPDATE_STAGES to be enabled.
 option(GTASA_3DS_UPDATE_PARTS "Time the update stages in finer parts in test builds" OFF)
-# task-6.56: needs the counters
+# Requires GTASA_3DS_COUNTERS to be enabled.
 option(GTASA_3DS_RENDER_STAGES "Time the render part of the frame per stage in test builds" ON)
-# task-6.71: needs the render stages
+# Requires GTASA_3DS_RENDER_STAGES to be enabled.
 option(GTASA_3DS_ENTITY_PARTS "Time map model entities in parts in test builds" OFF)
 set(GTASA_3DS_TEST_GRANT_MIB 0 CACHE STRING "Test builds: pretend the memory grant is this many MiB; 0 is off")
 set(GTASA_3DS_RENDER_DEBUG 0 CACHE STRING "Test builds: world colour debug mode (render_3ds.cpp); 0 is off")
 
-# task-8.15: code generation candidates, both off by default
-# - the level goes after the build type's own, so it wins
-# - LTO covers every unit built in this tree, not the libctru and citro3d archives
+# Optional code generation overrides, both disabled by default:
+# - optimization flag is appended after the build type flags so it takes precedence
+# - LTO applies across all project units, excluding external libctru and citro3d archives
 set(GTASA_3DS_OPT_LEVEL "" CACHE STRING "Test builds: optimisation level such as O3 for every unit; empty keeps the build type's")
 option(GTASA_3DS_LTO "Test builds: link-time optimisation of every unit built here" OFF)
 set(GTASA_3DS_LTO_JOBS 8 CACHE STRING "Link-time optimisation partitions built at once")
@@ -186,10 +186,8 @@ target_link_libraries(gtasa_vorbis PRIVATE gtasa_3ds_flags)
 target_include_directories(gtasa_vorbis PRIVATE ${VORBIS_DIR}/lib)
 target_compile_definitions(gtasa_vorbis PRIVATE HAVE_ALLOCA_H)
 
-# One shader binary: entry 0 Im2D, entry 1 world, entry 2 kept grass
-# task-6.97: entry 3 the world before wheel sets
-# task-6.100: entry 4 the shortest world program
-# task-61: entry 5 per-fragment ped lighting shader
+# Unified shader binary entries:
+# - 0: Im2D, 1: world, 2: kept grass, 3: world_apart, 4: world_short, 5: per-fragment ped lighting
 set(SHADER_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/source/im2d.v.pica
   ${CMAKE_CURRENT_SOURCE_DIR}/source/world.v.pica
@@ -209,9 +207,8 @@ add_custom_command(
 add_library(gtasa_3ds_shaders OBJECT ${SHADER_ASM})
 set_target_properties(gtasa_3ds_shaders PROPERTIES LINKER_LANGUAGE C)
 
-# task-64: dedicated GPU skinning shader binary
-# - entry 0 vertex-lit and unlit/shadow skinning
-# - entry 1 per-fragment ped lighting skinning
+# Dedicated GPU skinning shader binary:
+# - entry 0: vertex-lit and unlit/shadow skinning; entry 1: per-fragment ped lighting
 set(SKIN_SHADER_SOURCES
   ${CMAKE_CURRENT_SOURCE_DIR}/source/skin_world.v.pica
   ${CMAKE_CURRENT_SOURCE_DIR}/source/skin_ped.v.pica)
@@ -263,8 +260,7 @@ set(PLATFORM_GAME_SOURCES
   ${LINUX_PORT}/platform/aliases.cpp
   ${LINUX_PORT}/platform/settings.cpp
   ${LINUX_PORT}/stubs/usertracks_null.cpp)
-# Shared with the host converter (task-6.8)
-# - plain C++98, without the game compatibility headers
+# Shared with the host converter, built as plain C++98 without game compatibility headers.
 add_library(gtasa_texcache OBJECT
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/texcache_convert.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/texcache_pack.cpp
@@ -310,7 +306,6 @@ target_include_directories(gtasa_platform PRIVATE ${ROOT}/src/Game ${ROOT}/src/R
                            ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/texcache
                            ${ROOT}/thirdparty/rg_etc1)
 add_dependencies(gtasa_platform gtasa_3ds_shaders gtasa_3ds_skin_shaders)
-# task-8.10: commit shown on the lower screen
 add_custom_target(gtasa_3ds_build_id
   COMMAND ${CMAKE_COMMAND} -DROOT=${ROOT} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/build_id_3ds.h
           -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/build-id.cmake
@@ -320,7 +315,7 @@ add_dependencies(gtasa_platform gtasa_3ds_build_id)
 set_property(SOURCE ${PLATFORM_GAME_SOURCES} APPEND PROPERTY COMPILE_OPTIONS ${GAME_CXX_OPTIONS})
 # libctru's enum sizes for its struct layouts
 set_property(SOURCE source/ctru_abi_3ds.c APPEND PROPERTY COMPILE_OPTIONS -fshort-enums)
-# task-43: Mbed TLS portlib enum sizes and headers
+# Match Mbed TLS portlib short-enum ABI and include portlib headers.
 set_property(SOURCE source/updater_net_3ds.c APPEND PROPERTY COMPILE_OPTIONS -fshort-enums
              -isystem $ENV{DEVKITPRO}/portlibs/3ds/include)
 if(GTASA_3DS_RENDER_DEBUG GREATER 0)
@@ -328,9 +323,8 @@ if(GTASA_3DS_RENDER_DEBUG GREATER 0)
                GTASA_3DS_RENDER_DEBUG=${GTASA_3DS_RENDER_DEBUG})
 endif()
 
-# task-5.11: bit-fields next to enums must lay out alike under both enum sizes
-# - the probe is built with each setting and the bytes are compared
-# - runs on every build, so a libctru update is rechecked
+# Verify libctru bit-fields lay out identically under both short and 32-bit enum views:
+# - compiles the probe both ways and compares emitted bytes on every build
 separate_arguments(GTASA_ABI_ARM_OPTIONS UNIX_COMMAND "${GTASA_ARM11_OPTIONS}")
 set(GTASA_ABI_PROBE ${CMAKE_CURRENT_SOURCE_DIR}/source/ctru_abi_probe_3ds.c)
 set(GTASA_ABI_COMPILE ${CMAKE_C_COMPILER} ${GTASA_ABI_ARM_OPTIONS} -std=gnu99 -fsigned-char -D__3DS__
@@ -358,13 +352,12 @@ add_executable(gtasa-3ds-link
   $<TARGET_OBJECTS:gtasa_3ds_startup>)
 set_target_properties(gtasa-3ds-link PROPERTIES LINKER_LANGUAGE CXX SUFFIX ".elf")
 add_dependencies(gtasa-3ds-link gtasa_3ds_abi_check)
-# task-5.11: enum crossings are audited, see platform-inventory.md
-# task-6.67: catch newlib frees of wrapped blocks
+# Wrap allocator functions and newlib _free_r to track wrapped heap allocations safely.
 target_link_options(gtasa-3ds-link PRIVATE -Wl,--no-undefined -Wl,--no-enum-size-warning -Wl,-Map,gtasa-3ds-link.map
   -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free -Wl,--wrap=memalign
   -Wl,--wrap=_free_r
   -Wl,--wrap=GX_ProcessCommandList)
-# task-6.91: card calls timed for the start-up table
+# Wrap libctru SDMC filesystem calls to measure card I/O during startup.
 if(GTASA_3DS_COUNTERS)
   target_link_options(gtasa-3ds-link PRIVATE
     -Wl,--wrap=FSFILE_Read -Wl,--wrap=FSFILE_Write -Wl,--wrap=FSUSER_OpenFile -Wl,--wrap=FSFILE_Close
@@ -372,13 +365,7 @@ if(GTASA_3DS_COUNTERS)
 endif()
 target_link_directories(gtasa-3ds-link PRIVATE $ENV{DEVKITPRO}/libctru/lib $ENV{DEVKITPRO}/portlibs/3ds/lib)
 target_link_libraries(gtasa-3ds-link PRIVATE mbedtls mbedx509 mbedcrypto citro3d ctru m)
-# task-8.36: superseded, no icon in the 3dsx
-# add_custom_command(TARGET gtasa-3ds-link POST_BUILD
-#   COMMAND $ENV{DEVKITPRO}/tools/bin/3dsxtool $<TARGET_FILE:gtasa-3ds-link> ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.3dsx
-#   VERBATIM)
-# task-8.36: the title's icon, decision-23
-# - packaging/icon.png unless a folder is given
-# - the folder holds the builder's own icon.png
+# Title icon defaults to packaging/icon.png unless overridden by GTASA_TITLE_ART_DIR.
 set(GTASA_TITLE_ART_DIR "" CACHE PATH "Folder with the builder's own icon.png, banner.png and banner.wav")
 set(GTASA_CIA_ICON ${CMAKE_CURRENT_SOURCE_DIR}/packaging/icon.png)
 if(GTASA_TITLE_ART_DIR AND EXISTS ${GTASA_TITLE_ART_DIR}/icon.png)
@@ -405,15 +392,9 @@ else()
     VERBATIM)
 endif()
 
-# task-5.6: superseded, no icon and old ids
-# add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.cia
-#   COMMAND ${GTASA_MAKEROM_EXECUTABLE} -f cia ... "-DAPP_TITLE=GTA San Andreas" -DAPP_PRODUCT_CODE=CTR-P-GTSA -DAPP_UNIQUE_ID=0x2F63
 set(GTASA_CIA_RSF ${CMAKE_CURRENT_SOURCE_DIR}/packaging/container.rsf)
-# task-8.36: the title's banner, decision-23
-# - packaging/banner.bnr unless a folder is given
-# - the folder holds the builder's own banner.png
-# - banner.wav there is optional
-# - a folder's banner needs bannertool
+# Title banner defaults to packaging/banner.bnr unless banner.png is supplied in GTASA_TITLE_ART_DIR:
+# - requires bannertool and optionally uses banner.wav from the same directory
 set(GTASA_CIA_BANNER ${CMAKE_CURRENT_SOURCE_DIR}/packaging/banner.bnr)
 find_program(GTASA_BANNERTOOL_EXECUTABLE NAMES bannertool HINTS $ENV{DEVKITPRO}/tools/bin)
 if(GTASA_TITLE_ART_DIR AND EXISTS ${GTASA_TITLE_ART_DIR}/banner.png)
@@ -433,17 +414,13 @@ if(GTASA_TITLE_ART_DIR AND EXISTS ${GTASA_TITLE_ART_DIR}/banner.png)
     message(WARNING "bannertool not found: banner.png of GTASA_TITLE_ART_DIR is not used")
   endif()
 endif()
-# task-8.36: superseded, the icon is set above
-# set(GTASA_CIA_ICON ${CMAKE_CURRENT_SOURCE_DIR}/packaging/icon.png)
 # Title ids avoid the reference ports (0x2F60-0x2F62, 0xF5A35, 0xF5A37).
 set(GTASA_CIA_UNIQUE_ID 0xF8A5A)
-# task-8.10: the build text names the installed title
 set_property(SOURCE source/osw_3ds.cpp APPEND PROPERTY COMPILE_DEFINITIONS
              GTASA_3DS_CIA_UNIQUE_ID=${GTASA_CIA_UNIQUE_ID})
 set(GTASA_CIA_PRODUCT_CODE CTR-P-SA3D)
 find_program(GTASA_MAKEROM_EXECUTABLE NAMES makerom HINTS $ENV{DEVKITPRO}/tools/bin)
 if(GTASA_MAKEROM_EXECUTABLE AND GTASA_SMDHTOOL_EXECUTABLE)
-  # task-8.36: the SMDH is built above
   add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.cia
     COMMAND ${GTASA_MAKEROM_EXECUTABLE} -f cia
       -o ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.cia

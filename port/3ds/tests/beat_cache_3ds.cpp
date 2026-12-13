@@ -1,4 +1,4 @@
-// task-59: beat header cache hits, track changes, and Terminate cleanup
+// Host unit tests for beat header cache hits, invalidation, and cleanup
 #include "Audio/AEAudioChannel.h"
 #include "Audio/AEAudioEnvironment.h"
 #include "Audio/AEAudioHardware.h"

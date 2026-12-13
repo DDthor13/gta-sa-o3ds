@@ -33,7 +33,6 @@
 #include "../VU/CustomGrassPipe/PlantSurfPropMgr.h"
 #include <stdio.h>
 #ifdef PLATFORM_3DS
-// task-6.53: plants drawn in batches
 #include "grass_3ds.h"
 #endif
 
@@ -364,8 +363,7 @@ static float _CalcDistanceSqrToEntity(CEntity *pEntity, const CVector &pos)
 }
 
 #ifdef PLATFORM_3DS
-// task-6.51: no triangle of it is within the loc-tri range
-// - the bound sphere is the cache's own; one metre of slack for rounding
+// Return true when the entity bounding sphere lies completely outside plant placement range.
 static bool8 _EntityBeyondLocTriRange(CEntity *pEntity, const CVector &camPos)
 {
     CColModel *pColModel = &pEntity->GetColModel();
@@ -552,7 +550,7 @@ bool8 CPlantMgr::_ProcessEntryCollisionDataSections(CPlantColEntEntry *pEntry, c
         return false;
 
 #ifdef PLATFORM_3DS
-    // task-6.51: nothing held, nothing to release
+    // Skip scanning collision triangles for removal when the entity holds no active plants.
     if (pEntry->m_nNumLocTris)
         _ProcessEntryCollisionDataSections_RemoveLocTris(pEntry, camPos, iTriProcessSkipMask, 0, numEntryColTris - 1);
 
@@ -950,7 +948,7 @@ CPlantLocTri *CPlantLocTri::Add(const RwV3d &v1, const RwV3d &v2, const RwV3d &v
 void CPlantLocTri::Release()
 {
 #ifdef PLATFORM_3DS
-    // task-6.78: kept plant vertices freed
+    // Release retained grass vertex buffer slots owned by this location triangle.
     PortGrassForget((int32)(this - CPlantMgr::m_LocTrisTab) * NUM_PLANTS_PER_LOCTRI, NUM_PLANTS_PER_LOCTRI);
 #endif
     for (int32 n = 0; n < PLANTSURFPROP_NUM_PLANTS; n++)

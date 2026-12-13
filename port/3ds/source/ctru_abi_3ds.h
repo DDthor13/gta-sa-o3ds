@@ -13,19 +13,17 @@ extern "C" {
 #endif
 
 DVLE_s *PortShaderEntry(DVLB_s *dvlb, unsigned index);
-// task-55: right-eye target sharing depth buffer under short-enum ABI
+// Create right-eye render target sharing depth buffer across the short-enum ABI boundary.
 C3D_RenderTarget *PortRenderTargetCreateSharedDepth(C3D_RenderTarget *primary);
-// task-62: offscreen render target backed by a VRAM texture
+// Create offscreen render target backed by a VRAM texture across the short-enum ABI.
 C3D_RenderTarget *PortRenderTargetCreateFromTex(C3D_Tex *tex, int depth16);
 
 #ifdef __cplusplus
 }
 #endif
 
-// task-5.11: layout checks, evaluated in both enum views
-// - ctru_abi_3ds.c builds with libctru's setting
-// - port sources build with 32-bit enums
-// - bit-field placement is compared by ctru_abi_probe_3ds.c
+// Struct layout checks evaluated under both short-enum (libctru) and 32-bit-enum (port) compilation views:
+// - bit-field placement parity is verified separately by compiling and comparing ctru_abi_probe_3ds.c
 #ifdef __cplusplus
 #define PORT_ABI_CHECK(name, cond) typedef char port_abi_check_##name[(cond) ? 1 : -1]
 #else

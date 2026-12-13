@@ -39,15 +39,6 @@ PortHeapSplit PortHeapSplitForGrant(unsigned int granted)
         split.heap = GTASA_3DS_SCREEN_HEAP;
         split.linear = GTASA_3DS_SCREEN_LINEAR;
     }
-    // task-6.28: the game runs only full or reduced
-    // task-6.49: superseded inline pool sizing
-    // split.texture = 0;
-    // split.streaming = 0;
-    // if (split.mode == PORT_HEAP_FULL || split.mode == PORT_HEAP_REDUCED) {
-    //     split.texture = Pool(split.linear, GTASA_3DS_LINEAR_RESERVE, GTASA_3DS_TEXTURE_BUDGET);
-    //     split.streaming = Pool(split.heap, GTASA_3DS_MAIN_STACK_SIZE + GTASA_3DS_HEAP_RESERVE,
-    //                            GTASA_3DS_STREAMING_MEMORY_BUDGET);
-    // }
     PortHeapSplitSetCaps(&split, GTASA_3DS_TEXTURE_BUDGET, GTASA_3DS_STREAMING_MEMORY_BUDGET);
     return split;
 }

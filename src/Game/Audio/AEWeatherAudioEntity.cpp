@@ -30,7 +30,6 @@
 #define AE_WEATHER_SOUND_WIND_RIGHT 5
 #include "../Core/Timer.h"
 #ifdef PLATFORM_3DS
-// task-6.88: the half-rate marker
 #include "lines_rate_3ds.h"
 #endif
 #define AE_WIND_FRAME_MS 40                        // PC's frame at its 25 fps (#4956): the wind gusts' draw
@@ -259,9 +258,9 @@ float CAEWeatherAudioEntity::m_sfRainVolume = AE_VOLUME_SILENT;
 Int16 CAEWeatherAudioEntity::m_snLastRainDropSoundID = SND_GENRL_RAIN_DROP01;
 
 #ifdef PLATFORM_3DS
-// task-6.88: half rate: each side's city-noise line kept this frame
-// - left tested on even frames, right on odd
-// - kept only when tested the frame before
+// Stagger left and right city-noise line checks across alternating frames when half-rate:
+// - Test left on even frames and right on odd frames.
+// - Reuse the prior frame's entity only if that side ran last frame.
 static bool PortNoiseLineKept(int32 nSide)
 {
     static UInt32 anTested[2];
@@ -392,8 +391,7 @@ void CAEWeatherAudioEntity::UpdateParameters(CAESound *pSound, Int16 PlayTime)
             if (*pSound->GetpPosition() == vLeft65)
             {
 #ifdef PLATFORM_3DS
-                // task-6.88: half rate: the left line on even frames
-                // - kept: the last entity, so no new boost
+                // Reuse the previous left-side blocker on skipped frames so no boost triggers.
                 if (PortNoiseLineKept(0))
                     pEntity = pLastEntityLeft;
                 else
@@ -458,7 +456,7 @@ void CAEWeatherAudioEntity::UpdateParameters(CAESound *pSound, Int16 PlayTime)
                 CVector vRightStartOffset = vLeftStartOffset * -1.0f;
                 CVector vRightEndOffset = vLeftEndOffset * -1.0f;
 #ifdef PLATFORM_3DS
-                // task-6.88: half rate: the right line on odd frames
+                // Reuse the previous right-side blocker on skipped frames so no boost triggers.
                 if (PortNoiseLineKept(1))
                     pEntity = pLastEntityRight;
                 else

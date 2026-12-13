@@ -3,7 +3,7 @@
 
 #include "draw_distance_3ds.h"
 
-// task-6.40: vehicle low-detail switch distance scale
+// Scale vehicle low-detail switch distances relative to screen height:
 // - read once at start-up from user/vehicle-lod
 // - default: 240 rows of the 448 tuned for
 // - 1.0 keeps the desktop and PS2 distances
@@ -20,13 +20,13 @@ void PortVehicleLodSet(float scale);
 // Log and screen text, for example "0.536 default"
 void PortVehicleLodDescribe(char *text, unsigned size);
 
-// task-6.79: wheels of low-detail vehicles
+// Control whether low-detail distant vehicles draw separate wheel atomics:
 // - default: not drawn, 12 to 16 draws each
 // - user/vehicle-far-wheels draws them, as on PC
 void PortVehicleLodSetFarWheels(bool draw);
 bool PortVehicleLodFarWheels();
 
-// task-6.83: a vehicle's wheels in one draw
+// Batch a vehicle's wheel atomics into a single draw:
 // - default: on; user/vehicle-wheels-apart turns off
 // - Begin false: drawn with its group, skip
 // - in source/pipeline_3ds.cpp

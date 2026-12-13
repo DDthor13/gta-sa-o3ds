@@ -114,11 +114,9 @@ int PortThreadCore(PortThread which)
 
 namespace {
 
-// task-6.63: ended threads awaiting a free
-// - the handle is taken while the thread runs
-// - threadGetHandle answers ~0 once finished is set
-// - svcCreateThread's wrapper stores it in the creator
-// - a higher-priority thread can run before that store
+// Retired threads awaiting kernel exit before threadFree can run:
+// - kernel handle is captured while running because threadGetHandle returns ~0 once finished
+// - higher-priority workers may run before the creator stores the handle
 struct RetiredThread {
     Thread thread;
     Handle handle;

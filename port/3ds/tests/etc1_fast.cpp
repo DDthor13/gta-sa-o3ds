@@ -1,4 +1,4 @@
-// Fast ETC1 encoder checks (task-6.86)
+// Host unit tests verifying fast ETC1 encoder output and checksums
 // - output decoded with rg_etc1's unpacker
 // - modes, flips, solid colours, gradients
 // - a fixed checksum: the same bytes in every build

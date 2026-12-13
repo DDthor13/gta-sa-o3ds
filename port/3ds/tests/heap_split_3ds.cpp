@@ -20,9 +20,9 @@ void TestFullGrant()
     CHECK(split.heap == 121311232 - 60 * MIB);
     CHECK(split.heap == 58396672);
     CHECK(split.heap + split.linear == split.granted);
-    // task-6.28: both pools at their caps
+    // Default caps hold both texture and streaming pools at maximum
     CHECK(split.texture == 32 * MIB && split.streaming == 20 * MIB);
-    // task-6.49: larger caps fit the full grant
+    // Raised caps fit when total memory grant accommodates them
     PortHeapSplitSetCaps(&split, 40 * MIB, 24 * MIB);
     CHECK(split.texture == 40 * MIB && split.streaming == 24 * MIB);
     // Room left after the reserves cuts a cap
@@ -50,14 +50,13 @@ void TestReducedGrant()
     CHECK(split.heap == GTASA_3DS_HEAP_MIN);
     CHECK(split.linear == (granted & ~0xFFFu) - GTASA_3DS_HEAP_MIN);
     CHECK(split.linear >= GTASA_3DS_LINEAR_MIN && split.linear < 60 * MIB);
-    // task-6.28: linear less the reserve; heap keeps the counter
+    // Reduced linear grant reserves fixed overhead and gives remainder to texture pool
     CHECK(split.texture == split.linear - GTASA_3DS_LINEAR_RESERVE);
-    // task-6.62: 1 MiB less linear, heap 50 MiB
+    // Reduced mode leaves 50 MiB heap and 27.9 MiB texture budget
     CHECK(split.heap == 50 * MIB);
     CHECK(split.texture == 27979776);
     CHECK(split.streaming == 20 * MIB);
-    // task-6.49: a reduced heap keeps 20 MiB
-    // task-6.62: the margin lets a larger cap reach 21
+    // Margin above minimum heap lets raised streaming cap reach 21 MiB
     PortHeapSplitSetCaps(&split, 40 * MIB, 24 * MIB);
     CHECK(split.texture == 27979776 && split.streaming == 21 * MIB);
 
@@ -67,7 +66,7 @@ void TestReducedGrant()
     CHECK(split.linear == 60 * MIB - 0x1000);
     CHECK(split.texture == 32 * MIB && split.streaming == 20 * MIB);
 
-    // task-6.28: smallest grant with the full pool
+    // Smallest grant keeping texture pool at full 32 MiB cap
     split = PortHeapSplitForGrant(GTASA_3DS_HEAP_MIN + GTASA_3DS_LINEAR_RESERVE + 32 * MIB);
     CHECK(split.mode == PORT_HEAP_REDUCED);
     CHECK(split.texture == 32 * MIB);
@@ -77,10 +76,10 @@ void TestReducedGrant()
     // Exactly the required minimum.
     split = PortHeapSplitForGrant(GTASA_3DS_HEAP_MIN + GTASA_3DS_LINEAR_MIN);
     CHECK(split.mode == PORT_HEAP_REDUCED);
-    // task-6.62: heap 50 MiB, required 69 MiB
+    // Minimum reduced split requires 50 MiB heap and 19 MiB linear
     CHECK(split.heap == 50 * MIB && split.linear == 19 * MIB);
     CHECK(split.required == 69 * MIB);
-    // task-6.28: smallest pools the game runs with
+    // Minimum split still preserves 11 MiB texture and 20 MiB streaming pools
     CHECK(split.texture == 11 * MIB && split.streaming == 20 * MIB);
 }
 
@@ -91,9 +90,9 @@ void TestInsufficientGrant()
     CHECK(split.mode == PORT_HEAP_INSUFFICIENT);
     CHECK(split.heap == GTASA_3DS_SCREEN_HEAP && split.linear == GTASA_3DS_SCREEN_LINEAR);
     CHECK(split.required == 69 * MIB);
-    // task-6.62: the former 68 MiB minimum
+    // Grants below 69 MiB total are rejected as insufficient
     CHECK(PortHeapSplitForGrant(68 * MIB).mode == PORT_HEAP_INSUFFICIENT);
-    // task-6.28: no game, no pools
+    // Insufficient grants allocate zero bytes to texture and streaming pools
     CHECK(split.texture == 0 && split.streaming == 0);
 
     // Stale 64 MiB limit seen on a console: 43,480 KiB heap plus 8,192 KiB linear.
@@ -129,7 +128,7 @@ void TestInvariants()
             CHECK(split.heap + split.linear == split.granted);
             CHECK(split.heap >= GTASA_3DS_HEAP_MIN);
             CHECK(split.linear >= GTASA_3DS_LINEAR_MIN && split.linear <= 60 * MIB);
-            // task-6.28: pools fit beside their reserves
+            // Texture and streaming pools fit alongside their required fixed reserves
             CHECK(split.texture + GTASA_3DS_LINEAR_RESERVE <= split.linear);
             CHECK(split.texture >= GTASA_3DS_LINEAR_MIN - GTASA_3DS_LINEAR_RESERVE);
             CHECK(split.texture <= GTASA_3DS_TEXTURE_BUDGET);
@@ -149,9 +148,6 @@ void TestMinimumDerivation()
     // Measured linear use at GS_PLAYING_GAME: textures, framebuffers, command buffer.
     const unsigned int measured = 16766976 + 1612800 + 262144;
     CHECK(measured == 18641920);
-    // task-6.28: superseded, the texture cap is now a pool
-    // CHECK(GTASA_3DS_LINEAR_MIN >= GTASA_3DS_TEXTURE_BUDGET + 1612800 + 262144 +
-    //                                   GTASA_3DS_AUDIO_OUTPUT_FRAMES * GTASA_3DS_AUDIO_OUTPUT_BUFFERS * 4 + 256 * 1024);
     CHECK(GTASA_3DS_LINEAR_MIN >= measured);
     // Non-texture linear use at 20 MiB streaming:
     // 60 MiB less 40,909,184 free and 15,768,512 textures
@@ -164,8 +160,6 @@ void TestMinimumDerivation()
     // Reduced heap still holds the whole counter
     CHECK(GTASA_3DS_HEAP_MIN - GTASA_3DS_MAIN_STACK_SIZE - GTASA_3DS_HEAP_RESERVE >=
           GTASA_3DS_STREAMING_MEMORY_BUDGET);
-    // task-6.62: superseded, no margin
-    // CHECK(GTASA_3DS_HEAP_MIN == GTASA_3DS_HEAP_BUDGET + GTASA_3DS_MAIN_STACK_SIZE);
     CHECK(GTASA_3DS_HEAP_MIN == GTASA_3DS_HEAP_BUDGET + GTASA_3DS_MAIN_STACK_SIZE + MIB);
     CHECK(1612800 <= GTASA_3DS_SCREEN_LINEAR);
 }

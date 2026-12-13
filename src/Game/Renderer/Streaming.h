@@ -54,8 +54,6 @@ enum
 // links
 #define EXTRA_OBJECTS_DIR_SIZE 550  // real name unknown
 #ifdef PLATFORM_3DS
-// task-6.28: superseded, the limit follows the heap split
-// #define STREAMING_DEFAULT_MEMORY GTASA_3DS_STREAMING_MEMORY_BUDGET
 #define STREAMING_DEFAULT_MEMORY PortMemoryStreamingBudget()
 #else
 #define STREAMING_DEFAULT_MEMORY (50 * 1024 * 1024)  // real name unknown
@@ -313,14 +311,14 @@ public:
     static bool ConvertBufferToObject(char *pBuffer, int32 index, int32 ch);
     static bool FinishLoadingLargeFile(char *pBuffer, int32 index);
 #ifdef PLATFORM_3DS
-    // task-6.34: conversion bounded per frame, nearer first
+    // Frame-budgeted streaming conversion and distance-prioritized request helpers.
     static void LoadRequestedModelsBounded(int32 &currentChannel);
     static bool ContinueTxdParts(int32 ch, int32 slot);
     static void RequestModelWithHint(int32 index, int32 flags, int32 hint);
     static void RequestModelInView(int32 index, float metres);
-    // task-8.49: model channel reading it, or -1
+    // Return the streaming channel currently reading this resource, or -1 if none.
     static int32 ChannelOf(int32 index);
-    // task-8.56: a channel's read not yet converted
+    // Return true while the streaming channel holds an unconverted read.
     static bool ChannelLoading(int32 ch);
 #endif
     static void RetryLoadFile(int32 ch);

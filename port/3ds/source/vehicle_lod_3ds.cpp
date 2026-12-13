@@ -12,9 +12,9 @@ float vehicleLodScale = DEFAULT_SCALE;
 PortDrawDistanceSource vehicleLodSource = PORT_DRAW_DISTANCE_DEFAULT;
 // Set by a test script step
 bool vehicleLodScripted;
-// task-6.79: low-detail vehicles draw their wheels
+// Draw wheels on low-detail vehicles when enabled.
 bool vehicleFarWheels;
-// task-6.83: wheels drawn as sets
+// Combine a vehicle's wheel atomics into batched wheel sets.
 bool vehicleWheelSets = true;
 
 float Clamp(float scale, bool *clamped)

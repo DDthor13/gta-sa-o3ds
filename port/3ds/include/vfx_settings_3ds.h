@@ -1,7 +1,7 @@
 #ifndef GTASA_3DS_VFX_SETTINGS_H
 #define GTASA_3DS_VFX_SETTINGS_H
 
-// task-61: runtime toggles for 3DS visual effects
+// Runtime toggles for optional 3DS visual effects.
 enum PortVfxEffect {
     PORT_VFX_BLOOM,
     PORT_VFX_REALTIME_SHADOW,
@@ -9,7 +9,7 @@ enum PortVfxEffect {
     PORT_VFX_STENCIL_SHADOWS,
     PORT_VFX_MATFX_ENV,
     PORT_VFX_HQ_TEXTURES,
-    // task-64: hardware 4-weight GPU vertex-shader skinning
+    // Enable hardware four-weight GPU vertex-shader skinning for meshes.
     PORT_VFX_GPU_SKINNING,
     PORT_VFX_COUNT,
 };

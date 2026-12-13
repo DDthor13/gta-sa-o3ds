@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* task-43: -fshort-enums C boundary for Mbed TLS and 3DS services */
+/* C boundary compiled with short enums for Mbed TLS and libctru headers. */
 #ifdef __cplusplus
 extern "C" {
 #endif

@@ -1,4 +1,4 @@
-// task-42: relative directory cache across chdir
+// Host unit tests for relative directory cache across chdir calls
 #include "platform/platform.h"
 #include "diagnostics_3ds.h"
 

@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// task-43: portable SemVer, GitHub JSON, HTTP, and SHA-256 helpers
+// Portable version comparison, release JSON parsing, HTTP chunking, and SHA-256 helpers.
 struct PortUpdateVersion {
     uint32_t major;
     uint32_t minor;

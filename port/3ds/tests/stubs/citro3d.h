@@ -1,7 +1,7 @@
 #ifndef GTASA_3DS_HOST_STUB_CITRO3D_H
 #define GTASA_3DS_HOST_STUB_CITRO3D_H
 
-// task-8.10: as c3d/base.h
+// Match C3D_DEFAULT_CMDBUF_SIZE constant from libctru c3d/base.h
 #define C3D_DEFAULT_CMDBUF_SIZE 0x40000
 
 #endif

@@ -14,7 +14,6 @@
 #include "../Weapons/Weapon.h"
 #include <rphanim.h>
 #ifdef PLATFORM_3DS
-// task-6.104: skinned roots in the sync counts
 #include <rpskin.h>
 #endif
 #include "../Animation/AnimManagerData.h"
@@ -23,11 +22,8 @@
 #include "../Weapons/WeaponInfo.h"
 #include <stdlib.h>
 #ifdef PLATFORM_3DS
-// task-6.104: real-time shadow parts
 #include "update_stage_3ds.h"
-// task-6.130: real-time shadows are ground effects
 #include "fx_fill_3ds.h"
-// task-62: player real-time shadow toggle and lazy offscreen RTs
 #include "vfx_settings_3ds.h"
 void PortRenderMarkOffscreenTarget(RwRaster *raster, bool withDepth);
 void PortRenderReleaseOffscreenTarget(RwRaster *raster);
@@ -291,7 +287,7 @@ RwCamera *CShadowCamera::Update(RpClump *pClump, CPed *pPed)
     if (RwCameraBeginUpdate(m_pShadowCamera))
     {
 #ifdef PLATFORM_3DS
-        // task-62: isolate shadow silhouette draw from prior frame HUD state
+        // Reset render state so HUD draws from the previous frame do not corrupt shadows.
         RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
         RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)TRUE);
         RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
@@ -340,7 +336,7 @@ RwCamera *CShadowCamera::Update(RpAtomic *pAtomic)
     if (RwCameraBeginUpdate(m_pShadowCamera))
     {
 #ifdef PLATFORM_3DS
-        // task-62: isolate shadow silhouette draw from prior frame HUD state
+        // Reset render state so HUD draws from the previous frame do not corrupt shadows.
         RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
         RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)TRUE);
         RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
@@ -443,7 +439,7 @@ RwRaster *CShadowCamera::MakeGradientRaster()
         return NULL;
 
 #ifdef PLATFORM_3DS
-    // task-62: build gradient ramp in linear RAM (0 VRAM)
+    // Build the shadow gradient ramp directly in linear RAM to avoid consuming VRAM.
     (void)v0;
     (void)v1;
     (void)RecipCamZ;
@@ -604,8 +600,7 @@ RwTexture *CShadowCamera::GetRwRenderTexture()
 
 // Android's name; 0.0f there, D3D9's half texel here. cl reads it from .rdata (872670) rather than folding it
 #ifdef PLATFORM_3DS
-// task-62: superseded, PICA200 centers texels at half-pixel
-// const float TEXELOFFSET = 0.5f;
+// Use zero UV offset because PICA200 centers texels at half-pixels.
 const float TEXELOFFSET = 0.0f;
 #else
 const float TEXELOFFSET = 0.5f;
@@ -924,7 +919,6 @@ CShadowCamera *CRealTimeShadow::GetShadowCamera()
 }
 
 #if defined(PLATFORM_3DS) && defined(GTASA_3DS_UPDATE_PARTS)
-// task-6.104: objects tied to one frame
 static unsigned CountFrameObjects(RwFrame *frame)
 {
     unsigned objects = 0;
@@ -934,8 +928,7 @@ static unsigned CountFrameObjects(RwFrame *frame)
     return objects;
 }
 
-// task-6.104: a dirty root's descendants, as basync.c walks them
-// - frames, LTMs rebuilt, objects synced
+// Count dirty frames, LTM rebuilds, and synced objects matching basync traversal.
 static void CountSyncFrames(RwFrame *frame, RwInt32 flags, bool ltm, unsigned *counts)
 {
     for (; frame; frame = frame->next)
@@ -949,7 +942,6 @@ static void CountSyncFrames(RwFrame *frame, RwInt32 flags, bool ltm, unsigned *c
     }
 }
 
-// task-6.104: a frame's first atomic, depth first
 static RpAtomic *FrameAtomic(RwFrame *frame, bool siblings)
 {
     for (; frame; frame = siblings ? frame->next : NULL)
@@ -979,7 +971,6 @@ static int RootKind(RwFrame *root)
     return RpAtomicGetClump(atomic) ? 1 : 2;
 }
 
-// task-6.104: what the next frame sync will visit
 static void CountDirtyFrames()
 {
     unsigned counts[4] = {0, 0, 0, 0};
@@ -1031,8 +1022,7 @@ RwTexture *CRealTimeShadow::Update()
     m_ShadowCamera.SetCenter(&m_ClumpWorldBoundingSphere.center);
 
 #if defined(PLATFORM_3DS) && defined(GTASA_3DS_UPDATE_PARTS)
-    // task-6.104: the begin's frame sync, timed apart
-    // - the begin then finds no dirty frame
+    // Flush dirty frames before RwCameraBeginUpdate so shadow-pass frame sync timing stays separate.
     CountDirtyFrames();
     PORT_UPDATE_PART(PORT_UPDATE_SHADOW_SYNC, _rwFrameSyncDirty());
     bool begunBefore = PortUpdateFrameBegun();
@@ -1041,16 +1031,11 @@ RwTexture *CRealTimeShadow::Update()
     {
     case rpCLUMP:
         // Fix from SilentPatch (MIT, by Silent): a ped's weapon and jetpack are drawn into its shadow too
-        // task-6.104: superseded, without the shadow parts
-        // m_ShadowCamera.Update((RpClump *)m_pPhysical->GetRwObject(),
-        //                       m_pPhysical->GetIsTypePed() ? (CPed *)m_pPhysical : NULL);
         PORT_UPDATE_PART(PORT_UPDATE_SHADOW_DRAW,
                          m_ShadowCamera.Update((RpClump *)m_pPhysical->GetRwObject(),
                                                m_pPhysical->GetIsTypePed() ? (CPed *)m_pPhysical : NULL));
         break;
     case rpATOMIC:
-        // task-6.104: superseded, without the shadow parts
-        // m_ShadowCamera.Update((RpAtomic *)m_pPhysical->GetRwObject());
         PORT_UPDATE_PART(PORT_UPDATE_SHADOW_DRAW, m_ShadowCamera.Update((RpAtomic *)m_pPhysical->GetRwObject()));
         break;
     }
@@ -1060,15 +1045,6 @@ RwTexture *CRealTimeShadow::Update()
 #endif
     RwRaster *shadowRaster = m_ShadowCamera.GetRwRenderRaster();
 
-    // task-6.104: superseded, without the shadow parts
-    // if (m_bAAResample)
-    //     shadowRaster = m_ResampleCamera.RasterResample(shadowRaster);
-    //
-    // if (m_nNumBlurPass > 0)
-    //     shadowRaster = g_realTimeShadowMan.m_IPCameraMB.RasterBlur(shadowRaster, m_nNumBlurPass);
-    //
-    // if (m_bGradientDistDisappear)
-    //     g_realTimeShadowMan.m_IPCameraGradient.RasterGradient(shadowRaster);
     if (m_bAAResample)
         PORT_UPDATE_PART(PORT_UPDATE_SHADOW_RESAMPLE, shadowRaster = m_ResampleCamera.RasterResample(shadowRaster));
 
@@ -1177,7 +1153,7 @@ void CRealTimeShadowManager::Init()
         return;
 
 #ifdef PLATFORM_3DS
-    // task-62: CJ slot 0, 1 blur pass, lazy RTs
+    // Allocate only slot 0 with one blur pass and lazy offscreen targets for CJ.
     m_pRealTimeShadows[0] = new CRealTimeShadow;
     m_pRealTimeShadows[0]->Create(true, 1, true);
     PortRenderMarkOffscreenTarget(m_pRealTimeShadows[0]->m_ShadowCamera.GetRwRenderRaster(), true);
@@ -1222,12 +1198,10 @@ void CRealTimeShadowManager::Exit()
 void CRealTimeShadowManager::Update()
 {
 #ifdef PLATFORM_3DS
-    // task-6.130: class shadow-camera draws
     PortFxClassScope portFxClass(PORT_FX_GROUND);
 #endif
 #if defined(PLATFORM_3DS) && defined(GTASA_3DS_UPDATE_PARTS)
-    // task-6.109: the frame sync, timed apart
-    // - no shadow camera runs it since task-6.107
+    // Flush and profile pending dirty frame syncs before shadow updates begin.
     CountDirtyFrames();
     PORT_UPDATE_PART(PORT_UPDATE_SHADOW_SYNC, _rwFrameSyncDirty());
 #endif
@@ -1238,7 +1212,6 @@ void CRealTimeShadowManager::Update()
     }
 
 #ifdef PLATFORM_3DS
-    // task-62: drop shadow and free VRAM when OFF
     if (!PortVfxGetRealTimeShadow())
     {
         if (m_initialised)
@@ -1326,9 +1299,7 @@ void CRealTimeShadowManager::ReInit()
 void CRealTimeShadowManager::DoShadowThisFrame(CPhysical *pPhysical)
 {
 #ifdef PLATFORM_3DS
-    // task-62: superseded, gated real-time shadow for CJ only
-    // // task-6.107: no real-time shadow on this port
-    // return;
+    // Restrict real-time shadows to the focused player when the VFX toggle is enabled.
     if (!PortVfxGetRealTimeShadow() || !pPhysical->GetIsTypePed() ||
         pPhysical != (CPhysical *)CWorld::Players[CWorld::PlayerInFocus].pPed)
         return;

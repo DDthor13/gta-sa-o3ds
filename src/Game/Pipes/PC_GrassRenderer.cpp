@@ -7,7 +7,6 @@
 #include "../Core/Camera.h"
 #include "../Vehicles/handlingMgr.h"
 #ifdef PLATFORM_3DS
-// task-6.53: plants drawn in batches
 #include "grass_3ds.h"
 #endif
 
@@ -122,8 +121,7 @@ RwBool CGrassRenderer::DrawTriPlants(PPTriPlant *triPlants, RwInt32 numTriPlants
     // the two steps keep the three induction pointers apart, as the original's; Android's `for` merges them
     TriIdx = 0;
 #ifdef PLATFORM_3DS
-    // task-6.78: view for the kept sets
-    // task-6.93: superseded, the drawn plant count for the random state: int32 keptPlants = 0;
+    // Supply current camera origin, close distance, and wind bend for retained grass.
     {
         RwV3d camera = {m_vecCameraPos.x, m_vecCameraPos.y, m_vecCameraPos.z};
         PortGrassKeptView(&camera, m_closeDist - 2.0f, m_windBending);
@@ -151,8 +149,7 @@ RwBool CGrassRenderer::DrawTriPlants(PPTriPlant *triPlants, RwInt32 numTriPlants
         }
 
 #ifdef PLATFORM_3DS
-        // task-6.115: a test script step's reach
-        // task-6.120: else decision-25's; greach 0 0 the game's
+        // Apply custom or script-overridden grass draw reach and fade distances.
         float fadeLength = GRASS_FAR_FADE_DIST;
         PortGrassReach(&farDist, &fadeLength);
         const float farFadeLimit = farDist + fadeLength;
@@ -203,9 +200,8 @@ RwBool CGrassRenderer::DrawTriPlants(PPTriPlant *triPlants, RwInt32 numTriPlants
 
         const int32 count = pCurrTriPlant->num_plants;
 #ifdef PLATFORM_3DS
-        // task-6.78: kept vertices drawn, else built once
-        // - a build draws the loop's random numbers
-        // - kept plants near the camera are cut at the draw
+        // Draw cached grass triangle vertices when available, or build and retain them once:
+        // - Building replays the exact RNG sequence; nearby plants are clipped at draw time.
         PortGrassTri tri;
         tri.slot = pCurrTriPlant->kept_slot;
         tri.atomic = pAtomic;
@@ -216,7 +212,6 @@ RwBool CGrassRenderer::DrawTriPlants(PPTriPlant *triPlants, RwInt32 numTriPlants
         tri.center.z = pCurrTriPlant->center.z;
         tri.bendLimit = CMaths::Abs(pCurrTriPlant->wind_bend_scale) * (1.0f + CMaths::Abs(pCurrTriPlant->wind_bend_var));
         const PortGrassKept kept = PortGrassKeptBegin(tri);
-        // task-6.93: superseded keptPlants = kept == PORT_GRASS_KEPT_DRAWN ? count : 0;
         if (kept == PORT_GRASS_KEPT_BUILD)
         {
             for (int32 i = 0; i < count; i++)
@@ -282,7 +277,6 @@ RwBool CGrassRenderer::DrawTriPlants(PPTriPlant *triPlants, RwInt32 numTriPlants
             RwMatrixUpdate(pRwMatrix);
 
 #ifdef PLATFORM_3DS
-            // task-6.53: queued for a batch, else alone
             if (!PortGrassAdd(pAtomic))
                 RpAtomicRender(pAtomic);
 #else
@@ -291,15 +285,6 @@ RwBool CGrassRenderer::DrawTriPlants(PPTriPlant *triPlants, RwInt32 numTriPlants
         }
         TriIdx++;
     }
-#ifdef PLATFORM_3DS
-    // task-6.93: superseded, Flush restores the seed
-    // - the state after the call is the same with or without these draws
-    // if (keptPlants)
-    // {
-    //     for (int32 i = 0; i < keptPlants * 5; i++)
-    //         CGeneral::GetRandomNumberInRange(0.0f, 1.0f);
-    // }
-#endif
 
     return TRUE;
 }

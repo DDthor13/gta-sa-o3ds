@@ -27,15 +27,15 @@ RwReal PortPipeDayNightBalance();
 void PortPipeDescribeFrame(char *out, size_t size);
 struct PortRenderPass;
 
-// task-6.24: logs MatFX passes drawn base-only
+// Log once when an atomic MatFX pass is drawn base-only.
 void PortMatFXSkipped(RpAtomic *atomic);
-// task-61: world and building MatFX env map queries
+// Query and configure MatFX environment-map passes for world atomics.
 bool PortMatFXHasEnvMap(const RpGeometry *geometry);
 bool PortMatFXSetupPass(PortAtomicRender render, bool matfxAtomic, RpMaterial *material, PortRenderPass *out);
-// task-6.112: a strip or fan as list indices, NULL counts
+// Convert triangle strip or fan into list indices; NULL counts:
 // - degenerates dropped
 RwUInt32 PortPipeListIndices(GPU_Primitive_t primitive, const RwUInt16 *in, RwUInt32 count, RwUInt16 *out);
-// task-64: true if GPU skin build failed
+// Return true if static GPU skin buffer construction previously failed.
 bool PortPipeGpuSkinFailed(const RpGeometry *geometry);
 
 #endif

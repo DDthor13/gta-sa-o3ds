@@ -3,7 +3,7 @@
 
 #include <3ds.h>
 
-// task-6.43: fixed queue of skinning jobs
+// Fixed-size lock-free queue coordinating main and worker skinning jobs:
 // - the main thread reserves, publishes, joins, ends
 // - one worker takes queued jobs in slot order
 // - a queued job the main thread reaches runs inline
@@ -41,8 +41,6 @@ int PortSkinQueueTake(PortSkinQueue *queue);
 void PortSkinQueueSleep(PortSkinQueue *queue);
 // Worker: output written and flushed
 void PortSkinQueueDone(PortSkinQueue *queue, int job);
-// task-6.55: superseded, draw only
-// // Main, before the job's draw
 // Main, before the job's draw or submission
 // - true: claimed; run inline, then Finish
 // - false: done; waits while the worker runs it
@@ -50,7 +48,7 @@ void PortSkinQueueDone(PortSkinQueue *queue, int job);
 bool PortSkinQueueJoin(PortSkinQueue *queue, int job, unsigned long long *waited);
 // Main: an inline job's output is written
 void PortSkinQueueFinish(PortSkinQueue *queue, int job);
-// task-6.55: main, a queued job never runs
+// Cancel a still-queued job on the main thread before execution:
 // - true: cancelled; false: taken already
 bool PortSkinQueueCancel(PortSkinQueue *queue, int job);
 // Main: cancels queued jobs, waits for running ones

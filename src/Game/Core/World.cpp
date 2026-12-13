@@ -64,9 +64,8 @@
 #include "../Weapons/Weapon.h"
 #include "../Control/replay.h"
 #ifdef PLATFORM_3DS
-// task-8.8: update time per subsystem
 #include "update_stage_3ds.h"
-// task-6.109: a ped clump's hierarchy
+// Needed for RpClump hierarchy helpers used by PortSyncPedRoots.
 #include "../RwStuff/handy.h"
 
 // Stage of an entity's control code
@@ -83,7 +82,7 @@ static int ControlStage(CEntity *pEntity)
     }
 }
 
-// task-6.88: a line walk that tests this entity only
+// Isolate line-of-sight traversal to test one cached blocker entity.
 static CEntity *pPortLineOnly;
 static bool bPortLineOnlyBlocks;
 // The entity a line-of-sight walk tested last
@@ -94,7 +93,6 @@ static CEntity *pPortLineTested;
 #define PORT_UPDATE_END(name)
 #define PORT_UPDATE_COUNT(count)
 #define PORT_COLL_QUERY()
-// task-6.92: update parts
 #define PORT_UPDATE_PART_SCOPE(stage)
 #endif
 
@@ -383,7 +381,7 @@ bool CWorld::GetIsLineOfSightClear(const CVector &vecStart, const CVector &vecEn
 {
     PORT_COLL_QUERY();
 #ifdef PLATFORM_3DS
-    // task-6.88: a one-entity walk keeps the scan codes
+    // Preserve world scan codes during single-blocker pre-checks so fallback walks stay consistent.
     if (!pPortLineOnly)
 #endif
     AdvanceCurrentScanCode();
@@ -2102,11 +2100,9 @@ void CWorld::ProcessPedsAfterPreRender()
 }
 
 #ifdef PLATFORM_3DS
-// task-6.109: the frame sync takes a ped's root alone
-// - HAnim writes no ped bone frame: nodes unattached
-// - bone LTMs keep their last rebuild, read by nothing
-// - drawing reads the root and the matrix array
-// - basync.c's root step; objects still synced
+// Sync only ped root frames while keeping attached object syncs intact:
+// - HAnim updates bone matrices in place without writing unattached bone frame hierarchies.
+// - Rendering reads only the ped root LTM and bone matrix array directly.
 void CWorld::PortSyncPedRoots()
 {
     const RwInt32 dirty = rwFRAMEPRIVATEHIERARCHYSYNCLTM | rwFRAMEPRIVATEHIERARCHYSYNCOBJ;
@@ -2224,18 +2220,14 @@ bool CWorld::GetIsLineOfSightSectorClear(CSector &sector, CRepeatSector &rsector
 }
 
 #ifdef PLATFORM_3DS
-// task-6.88: GetIsLineOfSightClear's answer, the last blocker first
-// - blocked when the walk reaches that entity and it blocks
-// - the walk's other entities cannot clear a blocked line
-// - else the full walk, which notes the new blocker
-// - pBlocker is only compared until a list holds it
+// Test the cached blocker entity first before falling back to full sector traversal:
+// - Other entities cannot unblock an occluded line once the cached blocker hits.
+// - Compare pBlocker only by address until traversal finds it alive in a sector.
 bool CWorld::PortIsLineOfSightClear(CEntity *&pBlocker, const CVector &vecStart, const CVector &vecEnd,
                                     bool bCheckBuildings, bool bCheckVehicles, bool bCheckPeds, bool bCheckObjects,
                                     bool bCheckDummies, bool bSeeThroughStuff, bool bIgnoreSomeObjectsForCamera)
 {
     PORT_COLL_QUERY();
-    // task-6.89: superseded
-    // if (pBlocker && PORT_COLL_AB_ON())
     if (pBlocker)
     {
         pPortLineOnly = pBlocker;
@@ -2277,8 +2269,7 @@ bool CWorld::GetIsLineOfSightSectorListClear(CPtrList &list, const CColLine &lin
         pNode = pNode->GetNextPtr();
 
 #ifdef PLATFORM_3DS
-        // task-6.88: a one-entity walk stops at it
-        // - the tests below, without the scan code
+        // Test only pPortLineOnly without modifying scan codes during cached blocker pre-checks.
         if (pPortLineOnly)
         {
             if (pEntity7 != pPortLineOnly)
@@ -2299,7 +2290,7 @@ bool CWorld::GetIsLineOfSightSectorListClear(CPtrList &list, const CColLine &lin
                 if (!(bIgnoreSomeObjectsForCamera && CameraToIgnoreThisObject(pEntity7)))
                 {
 #ifdef PLATFORM_3DS
-                    // task-6.88: the blocker, when the test returns
+                    // Record last tested entity so failed clear checks update the caller's blocker hint.
                     pPortLineTested = pEntity7;
 #endif
                     if (CCollision::TestLineOfSight(line, pEntity7->GetMatrix(), pEntity7->GetColModel(),

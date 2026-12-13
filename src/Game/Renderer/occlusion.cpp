@@ -13,7 +13,6 @@
 #ifdef PLATFORM_3DS
 #include <string.h>
 #include "visibility_3ds.h"
-// task-6.52: occlusion test time in decisions
 #include "update_stage_3ds.h"
 #else
 #define PORT_VIS_SCOPE(stage)
@@ -123,9 +122,8 @@ bool DoesInfiniteLineTouchScreen(float BaseX, float BaseY, float DeltaX, float D
 RwIm2DVertex vertexbufferT[2];
 
 #ifdef PLATFORM_3DS
-// task-6.75: what ProcessBeforeRendering reads besides the lists
-// - camera and view matrices, view window, far clip, field of view
-// - screen size and current area; compared bit for bit
+// Snapshot view parameters read by ProcessBeforeRendering for bit-exact reuse checks:
+// - Includes matrices, view window, far clip, FOV, screen dimensions, and current area.
 struct PortOcclusionView
 {
     RwMatrix Camera;
@@ -163,7 +161,7 @@ static bool PortOcclusionSameView()
 void COcclusion::Init()
 {
 #ifdef PLATFORM_3DS
-    // task-6.75: lists rebuilt, nothing to reuse
+    // Invalidate the cached occlusion view because occluder lists are reset.
     gOcclusionViewKept = false;
 #endif
     NumOccludersOnMap = 0;
@@ -179,7 +177,7 @@ void COcclusion::AddOne(float X, float Y, float Z, float ArgWidth, float ArgLeng
                         float YRot, float XRot, UInt32 Flags, bool bInterior)
 {
 #ifdef PLATFORM_3DS
-    // task-6.75: a new occluder, nothing to reuse
+    // Invalidate the cached occlusion view when a new occluder is added.
     gOcclusionViewKept = false;
 #endif
     Int32 Length, Width, Height;
@@ -615,8 +613,6 @@ bool CEntity::IsEntityOccluded()
 
     CVector Coors;
 #ifdef PLATFORM_3DS
-    // task-6.73: superseded, centre before the occluder test
-    // GetBoundCentre(Coors);
     if (!COcclusion::NumActiveOccluders)
         return false;
     // Kept within one visibility decision
@@ -637,13 +633,11 @@ bool CEntity::IsEntityOccluded()
         {
             if (OnScreenCoors.z - GetBoundRadius() > COcclusion::aActiveOccluders[ActiveOcc].DistToCam)
             {
-                // task-6.74: one occluder's tests, corners apart
                 PORT_VIS_SCOPE(PORT_UPDATE_VIS_OCC_AREA);
                 if (COcclusion::aActiveOccluders[ActiveOcc].IsPointWithinOcclusionArea(OnScreenCoors.x, OnScreenCoors.y,
                                                                                        Size) &&
                     COcclusion::aActiveOccluders[ActiveOcc].IsPointBehindOccluder(Coors, GetBoundRadius()))
 #ifdef PLATFORM_3DS
-                    // task-6.35: counted, still true
                     return PortVisibilityOccluded();
 #else
                     return true;
@@ -652,7 +646,6 @@ bool CEntity::IsEntityOccluded()
                 if (COcclusion::aActiveOccluders[ActiveOcc].IsPointWithinOcclusionArea(OnScreenCoors.x, OnScreenCoors.y,
                                                                                        0.0f))
                 {
-                    // task-6.74: the corner path, timed apart
                     PORT_VIS_SCOPE(PORT_UPDATE_VIS_OCC_CORNERS);
                     bool bVisible = false;
                     COccVector OnScreenCoors;
@@ -723,7 +716,6 @@ bool CEntity::IsEntityOccluded()
 
                             if (!bVisible)
 #ifdef PLATFORM_3DS
-                                // task-6.35: counted, still true
                                 return PortVisibilityOccluded();
 #else
                                 return true;
@@ -778,8 +770,7 @@ void COcclusion::ProcessBeforeRendering()
     Int32 ActiveOccluder, HideBehindOccluder, C;
     Int16 ListWalkThrough, PreviousListWalkThrough;
 #ifdef PLATFORM_3DS
-    // task-6.75: last frame's set, if nothing it reads changed
-    // - the far-away walk still runs; a move into the list recomputes
+    // Reuse last frame's active occluders when view inputs match and far list stays unchanged.
     Int32 PreviousActive = NumActiveOccluders;
     bool bSameView = PortOcclusionSameView();
     bool bMovedNear = false;

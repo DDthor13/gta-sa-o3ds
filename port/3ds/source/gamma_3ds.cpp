@@ -8,7 +8,7 @@
 
 namespace {
 
-// task-6.101: GSP register offsets, top screen
+// Hardware GSP gamma table register offsets for the top screen:
 // - index selects one of 256 entries
 // - element holds its red, green and blue
 const u32 TABLE_INDEX = 0x400480;

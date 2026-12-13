@@ -7,7 +7,7 @@
 
 #include "diagnostics_3ds.h"
 
-// task-8.10: pages drawn into the framebuffer
+// Verify diagnostic pages rendered into the bottom framebuffer:
 // - a test font encodes each character in its glyph
 // - the checks decode the pixels back into text
 namespace {
@@ -18,10 +18,10 @@ bool gfxReady;
 u64 hostNow;
 PrintConsole console;
 u8 testFont[256 * 8];
-// task-5.15: room for a BGR8 frame
+// Allocate enough space for a BGR8 bottom screen frame
 u16 bottomFrame[240 * 320 * 3 / 2];
 GSPGPU_FramebufferFormat bottomFormat = GSP_RGB565_OES;
-// task-5.15: double buffering, and a black picture at consoleInit
+// Track double buffering and black screen state at consoleInit
 bool doubleBuffered;
 bool blankAtInit;
 int flushCount;
@@ -201,7 +201,7 @@ const char *MeterRow(const char *name, const char *amount, const char *percent)
 }
 
 // Header row: left text, marker at the end
-// task-8.10: two update group cells
+// Format two side-by-side update stage cells for game page
 const char *GameRow(const char *left, const char *leftMs, const char *leftShare, const char *right,
                     const char *rightMs, const char *rightShare)
 {
@@ -290,7 +290,7 @@ extern "C" PrintConsole *consoleInit(gfxScreen_t, PrintConsole *)
 {
     CHECK(gfxReady);
     initCount++;
-    // task-5.15: shown before the clear, in RGB565
+    // Verify screen switched cleanly to RGB565 from non-black BGR8
     blankAtInit = true;
     if (bottomFormat != GSP_RGB565_OES)
         for (size_t i = 0; i < 240 * 320 * 3; i++)
@@ -356,7 +356,7 @@ void CheckStartup()
     CHECK(ColorOf(3, "n/a") == DIM);
     CHECK(RowIs(4, "cd     n/a"));
     CHECK(RowIs(5, "ogg    n/a"));
-    // task-6.43: the skinning worker's row
+    // Verify skinning worker thread row initializes as unavailable
     CHECK(RowIs(6, "sk     n/a"));
     CHECK(RowIs(7, "main   n/a"));
     CHECK(RowIs(8, "gpu    n/a"));
@@ -393,7 +393,7 @@ void CheckHeader()
     CHECK(ColorOf(0, "250") == WHITE && ColorOf(0, "16.5") == WHITE);
     CHECK(background[0][4] == HEAD_BAD_BACK && background[0][14] == HEAD_BACK);
     CHECK(ColorOf(0, "21.5") == RGB565(255, 220, 0));
-    // task-8.67: the name sits before the status
+    // Verify active test name displays before header status
     PortDiagScreenTestName("vfields", false);
     CHECK(RowIs(0, HeaderRow("FPS 16.5  10s 21.5  MAX 250 ms vfields", "OK")));
     CHECK(ColorOf(0, "vfields") == RGB565(255, 220, 0));
@@ -405,7 +405,7 @@ void CheckHeader()
     RunFrames(15000, 34);
     CHECK(RowIs(0, HeaderRow("FPS 29.4  10s 29.4  MAX 34 ms", "OK")));
     CHECK(ColorOf(0, "29.4") == HEAD_GOOD);
-    // task-8.67: seven characters fit the ordinary header
+    // Verify seven-character test name fits in ordinary header
     PortDiagScreenTestName("menupgs", false);
     CHECK(RowIs(0, HeaderRow("FPS 29.4  10s 29.4  MAX 34 ms menupgs", "OK")));
     CHECK(ColorOf(0, "menupgs") == RGB565(255, 220, 0));
@@ -420,7 +420,7 @@ void CheckLoad()
     PortDiagScreenFigure(PORT_FIGURE_MAIN, 48000, 52300);
     PortDiagScreenFigure(PORT_FIGURE_MAIN, 41200, 52300);
     PortDiagScreenFigure(PORT_FIGURE_GPU, 9100, 52300);
-    // task-8.9 rows: thread cores, busy percent
+    // Provide sample thread core assignments and busy percentages
     PortDiagScreenThreads("cores: mix 2 cd 0 ogg - sk 2\nbusy %: mix 41.2 cd 0.4 ogg 9.9 sk 31.9");
     PortDiagScreenFigure(PORT_FIGURE_HEAP, 36 * MIB + 8 * MIB / 10 + 1, 48 * MIB);
     PortDiagScreenFigure(PORT_FIGURE_LINEAR, 43 * MIB + 6 * MIB / 10 + 1, 60 * MIB);
@@ -432,7 +432,7 @@ void CheckLoad()
     CHECK(RowIs(3, MeterRow("mix c2", "412/1000 ms/s", "41%")));
     CHECK(RowIs(4, MeterRow("cd c0", "4/1000 ms/s", "0%")));
     CHECK(RowIs(5, MeterRow("ogg", "99/1000 ms/s", "9%")));
-    // task-6.43: rows below shift for the worker
+    // Skinning worker occupies row 6, shifting lower rows down
     CHECK(RowIs(6, MeterRow("sk c2", "319/1000 ms/s", "31%")));
     CHECK(RowIs(7, MeterRow("main", "41.2/52.3 ms", "78%")));
     CHECK(ColorOf(7, "78%") == WARN);
@@ -450,8 +450,6 @@ void CheckLoad()
     // Over capacity: full bar, percent over 100
     CHECK(RowIs(13, MeterRow("model", "20.5/20.0 MiB", "102%")));
     CHECK(barFill[13] == 88);
-    // task-6.43: superseded, gx buffer on the frame page
-    // CHECK(RowIs(13, MeterRow("gx buf", "160/2048 KiB", "7%")));
 }
 
 // Frame page: parts against the 30 fps budget
@@ -498,8 +496,6 @@ void CheckFrame()
     CHECK(barFill[6] == 1);
     CHECK(RowIs(7, MeterRow("vsync", "9.0/33.3 ms", "27%")));
     CHECK(RowIs(8, MeterRow("other", "4.0/33.3 ms", "12%")));
-    // task-6.43: superseded, the gx share follows
-    // CHECK(RowIs(9, "draws  320 world + 28 2D per frame"));
     CHECK(RowIs(9, "draws  320 world + 28 2D, gx 7%"));
     CHECK(ColorOf(9, "7%") == WHITE);
     CHECK(RowIs(10, "tris   41.2k per frame, 2 skinned"));
@@ -519,7 +515,7 @@ void CheckFrame()
     CHECK(ColorOf(3, "125%") == WARN);
 }
 
-// task-8.10: update split, two columns of groups
+// Verify game page renders two columns of update stage groups
 void CheckGame()
 {
     PortDiagScreenNextPage();
@@ -676,7 +672,7 @@ void CheckEvents()
     CHECK(RowIs(1, HeaderRow("build n/a        PLAYING_GAME", "0:27")));
     // Warnings show in the marker for 60 s
     CHECK(RowIs(0, HeaderRow("FPS 29.4  10s 29.4  MAX 34 ms", " !2 ")));
-    // task-8.67: a wider status clips the name
+    // Verify wider header status clips long test name cleanly
     PortDiagScreenTestName("vfields", false);
     CHECK(RowIs(0, HeaderRow("FPS 29.4  10s 29.4  MAX 34 ms vfield", " !2 ")));
     CHECK(ColorOf(0, "vfield") == RGB565(255, 220, 0));
@@ -691,10 +687,6 @@ void CheckSetup()
     CHECK(RowIs(4, "memory n/a"));
     CHECK(RowIs(5, "heap   n/a"));
     CHECK(ColorOf(5, "heap") == DIM);
-    // task-6.43: superseded, "c2" fits four threads
-    // CHECK(RowIs(6, "thread mix on 2, cd on 0, ogg off"));
-    // A started thread off core 2 warns
-    // CHECK(ColorOf(6, "mix on 2") == WARN);
     CHECK(RowIs(6, "thread mix c2, cd c0, ogg off, sk c2"));
     CHECK(ColorOf(6, "mix c2") == WARN);
     CHECK(RowIs(7, "cores  n/a"));
@@ -730,9 +722,6 @@ void CheckSetup()
     // Every started thread on core 2
     PortDiagScreenThreads("cores: mix 2 cd 2 ogg -\nbusy %: mix 41.2 cd 0.4 ogg 9.9");
     Touch(32, 14);
-    // task-6.43: superseded, "c2" fits four threads
-    // CHECK(RowIs(6, "thread mix on 2, cd on 2, ogg off"));
-    // CHECK(ColorOf(6, "mix on 2") == GOOD);
     CHECK(RowIs(6, "thread mix c2, cd c2, ogg off"));
     CHECK(ColorOf(6, "mix c2") == GOOD);
     // Battery read every 10 s
@@ -768,9 +757,6 @@ void CheckRedraw()
     // A changed figure redraws its row only
     PortDiagScreenFigure(PORT_FIGURE_GPU, 12000, 52300);
     Advance(1100);
-    // task-6.43: superseded, gpu one row lower
-    // CHECK(!Poisoned(7));
-    // CHECK(Poisoned(6) && Poisoned(8) && Poisoned(14));
     CHECK(!Poisoned(8));
     CHECK(Poisoned(7) && Poisoned(9) && Poisoned(14));
     CHECK(flushCount == presentCount);
@@ -779,8 +765,6 @@ void CheckRedraw()
     CHECK(initCount == 2);
     for (int row = 0; row < 15; row++)
         CHECK(!Poisoned(row));
-    // task-6.43: superseded, gpu one row lower
-    // CHECK(RowIs(7, MeterRow("gpu", "12.0/52.3 ms", "22%")));
     CHECK(RowIs(8, MeterRow("gpu", "12.0/52.3 ms", "22%")));
     // Not RGB565: nothing drawn
     bottomFormat = GSP_BGR8_OES;
@@ -789,7 +773,7 @@ void CheckRedraw()
     CHECK(Poisoned(14));
     bottomFormat = GSP_RGB565_OES;
     PortDiagScreenReset();
-    // task-5.15: from BGR8, black before the switch
+    // Verify reset clears dirty BGR8 double-buffered framebuffer to black
     bottomFormat = GSP_BGR8_OES;
     doubleBuffered = true;
     memset(bottomFrame, 0x5a, sizeof(bottomFrame));
@@ -823,8 +807,6 @@ void CheckLog()
     CHECK(Reported("screen: GAME: units  12 peds, 8 cars, 140 objects"));
     CHECK(Reported("screen: STREAM: SD     1.20 MiB/s, 38 reads/s"));
     CHECK(Reported("screen: EVENTS:    0:20 frame 250 ms: game 98, draw 40"));
-    // task-6.43: superseded, "c2" fits four threads
-    // CHECK(Reported("screen: SETUP: thread mix on 2, cd on 2, ogg off"));
     CHECK(Reported("screen: SETUP: thread mix c2, cd c2, ogg off"));
     CHECK(Reported("screen: SETUP: memory full, 98304 of 126976 KiB"));
     CHECK(Contains("0s ago pages written to the log"));

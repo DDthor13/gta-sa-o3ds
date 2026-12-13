@@ -250,7 +250,7 @@ public:
     static Int16 GetLightShadowStrength() { return m_CurrentColours.m_nLightShadowStrength; }
     static Int16 GetPoleShadowStrength() { return m_CurrentColours.m_nPoleShadowStrength; }
 #ifdef PLATFORM_3DS
-    // task-8.7: far clip and fog start follow the run-time draw distance scale
+    // Scale far clip and fog start by the runtime draw distance.
     static float GetFarClip() { return m_CurrentColours.m_fFarClip * PortDrawDistanceScale(); }
     static float GetFogStart() { return m_CurrentColours.m_fFogStart * PortDrawDistanceScale(); }
 #else

@@ -1,7 +1,7 @@
 #ifndef GTASA_3DS_DRAW_PASSES_H
 #define GTASA_3DS_DRAW_PASSES_H
 
-// task-6.100: parts of the frame a script turns off
+// Individual frame draw passes toggleable at runtime:
 // - for the GPU cost session; all on at start
 // - the draw step names them, in this order
 enum PortDrawPass {

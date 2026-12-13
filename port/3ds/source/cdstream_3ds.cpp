@@ -73,8 +73,6 @@ void ReaderMain(void *)
 
         int error = 0;
         size_t total = 0;
-        // task-8.9: superseded, counted as main-thread overhead
-        // unsigned long long readStart = PortCountersNow();
         unsigned long long readStart = PortThreadsNow();
         if (!file) {
             error = CDSTREAM_STATUS_READ_ERROR;
@@ -94,11 +92,6 @@ void ReaderMain(void *)
                 }
                 total += got;
             }
-            // task-31: superseded error for reads crossing the end.
-            // if (total != bytes && !error) {
-            //     error = CDSTREAM_STATUS_READ_ERROR;
-            //     PortDiagFailure("cd short read", ImageName(file), 0);
-            // }
             // PC succeeds when a read crosses the end
             if (total != bytes && !error && total)
                 memset((char *)buffer + total, 0, bytes - total);
@@ -168,12 +161,6 @@ void CdStreamInit(int count)
     bool stackReserved = PortMemoryWorkerStackAlloc(GTASA_3DS_WORKER_STACK_SIZE) != 0;
     if (stackReserved)
         PortMemoryWorkerStackPrepare(&readerWatermark, GTASA_3DS_WORKER_STACK_SIZE);
-    // task-31: superseded below-main reader priority.
-    // reader = stackReserved ? threadCreate(ReaderMain, NULL, GTASA_3DS_WORKER_STACK_SIZE, 0x31, -2, false) : NULL;
-    // task-8.9: superseded, default core only
-    // reader = stackReserved
-    //              ? threadCreate(ReaderMain, NULL, GTASA_3DS_WORKER_STACK_SIZE, READER_PRIORITY, -2, false)
-    //              : NULL;
     reader = stackReserved ? PortThreadCreate(PORT_THREAD_READER, ReaderMain, NULL, GTASA_3DS_WORKER_STACK_SIZE,
                                               READER_PRIORITY, false, &readerWatermark)
                            : NULL;
@@ -189,15 +176,12 @@ void CdStreamInit(int count)
 void CdStreamShutdown()
 {
     if (readerRunning) {
-        // task-6.66: taken while the reader still runs
+        // Capture kernel handle while running because threadGetHandle fails after exit.
         Handle readerHandle = threadGetHandle(reader);
         LightLock_Lock(&lock);
         readerStopping = true;
         CondVar_Broadcast(&queued);
         LightLock_Unlock(&lock);
-        // task-6.66: superseded, freed before the kernel exit
-        // threadJoin(reader, U64_MAX);
-        // threadFree(reader);
         PortThreadFreeEnded(reader, readerHandle);
         PortMemoryWorkerStackFree(GTASA_3DS_WORKER_STACK_SIZE);
         readerRunning = false;
@@ -215,8 +199,6 @@ int CdStreamOpen(const char *filename, bool)
             break;
     if (i == MAX_CDIMAGES)
         return 0;
-    // task-6.91: superseded, resolved twice before the open
-    // FILE *file = gtasa_fopen(ResolvePath(filename).c_str(), "rb");
     FILE *file = gtasa_fopen(filename, "rb");
     if (!file) {
         PortDiagFailure("cd open", filename, errno);
@@ -250,7 +232,7 @@ int CdStreamRead(int cid, void *buffer, unsigned int posn, unsigned int size)
     queue[queueLast] = cid;
     queueLast = (queueLast + 1) % (numChannels + 1);
     CondVar_Signal(&queued);
-    // task-8.16: repeatable runs complete the read here
+    // Repeatable runs block until the read finishes to avoid timing variance.
     if (PortRepeatable())
         while (channel.size || channel.loading)
             CondVar_Wait(&done, &lock);
@@ -288,7 +270,7 @@ int CdStreamSync(int cid)
         return CDSTREAM_STATUS_READ_ERROR;
     LightLock_Lock(&lock);
     Channel &channel = channels[cid];
-    // task-6.91: main thread time waiting for reads
+    // Record main-thread time spent waiting for the background stream reader.
     unsigned long long waitStart = channel.size ? PortStartupNow() : 0;
     while (channel.size)
         CondVar_Wait(&done, &lock);

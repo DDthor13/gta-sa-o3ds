@@ -1448,9 +1448,7 @@ void CPickups::RenderPickUpText()
             CFont::SetProportional(true);
             CFont::SetBackground(false, false);
 #ifdef PLATFORM_3DS
-            // task-6.122: superseded, integer division gave zero
-            // CFont::SetScale(MIN((float)(RsGlobal.screenWidth / 640), pPickUpMsg->ScaleX / 30.0f),
-            //                 MIN((float)(RsGlobal.screenWidth / 640), pPickUpMsg->ScaleY / 30.0f));
+            // Use floating-point division because 3DS screen width is under 640 pixels.
             CFont::SetScale(MIN(RsGlobal.screenWidth / 640.0f, pPickUpMsg->ScaleX / 30.0f),
                             MIN(RsGlobal.screenWidth / 640.0f, pPickUpMsg->ScaleY / 30.0f));
 #else

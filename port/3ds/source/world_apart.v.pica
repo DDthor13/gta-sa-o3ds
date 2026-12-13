@@ -1,4 +1,4 @@
-; task-6.97: the world program before task-6.83
+; Single-object world vertex shader without per-vertex wheel matrix selection:
 ; - one object per draw, no row pick
 ; - chosen at start by vehicle-wheels-apart
 ; - same uniform names: same registers as world
@@ -13,7 +13,7 @@
 ; - colour: RenderWare D3D9 lighting, or prelit colours
 ; - day/night: blends the day and night colours
 ; - fog: texcoord1.x is the linear fog amount
-; - texcoord2: car env map coordinates (task-6.24)
+; - texcoord2: vehicle environment map texture coordinates
 
 ; Assembled with im2d.v.pica into one shader binary
 ; - procedure names are global across the files
@@ -22,12 +22,12 @@
 .fvec modelview[4]
 ; Object to world rotation, for normals
 .fvec normalMatrix[3]
-; task-6.19: object-to-camera inverse transpose
+; Object-to-camera inverse-transpose rows for normal transformation.
 .fvec cameraNormalMatrix[3]
 ; World direction toward each light
 .fvec lightDirection[8]
 .fvec lightColor[8]
-; task-6.19: camera position/inverse radius, direction/cone, colour/cone
+; Camera-space local light position/inverse radius, direction/cone, and colour/cone.
 .fvec localPosition[3]
 .fvec localDirection[3]
 .fvec localColor[3]
@@ -39,7 +39,7 @@
 .fvec materialColor
 ; x day/night balance, y fog scale, z fog offset
 .fvec shading
-; task-6.24: env map texture transform rows
+; Environment-map texture coordinate transform matrix rows.
 .fvec envU
 .fvec envV
 .fvec envW
@@ -49,9 +49,9 @@
 .fvec specularHalf
 ; rgb light times material specular, w power
 .fvec specularColor
-; task-6.60: packed UV scale (xy) and offset (zw)
+; Packed 16-bit UV scale (xy) and offset (zw) transform.
 .fvec uvTransform
-; task-55: stereoscopic off-axis shift (x scale, y bias)
+; Stereoscopic off-axis projection shift with scale x and bias y.
 .fvec stereoParams
 
 ; Directional light loop: count - 1, 0, 1
@@ -65,7 +65,7 @@
 .bool locals
 ; Colour debug: drop prelit, keep lighting
 .bool lightOnly
-; task-6.24: texcoord2 from the env transform
+; Enable environment-map coordinate generation into texcoord2.
 .bool envMap
 ; Env input: camera normal, else second UV
 .bool envNormal
@@ -78,17 +78,13 @@
 .alias wone apartConstants.yyyy
 .alias byteScale apartConstants.zzzz
 .alias normalScale apartConstants.wwww
-; task-6.24: second UV unpack, normal floor
+; Unpack second UV from night bytes and apply normal floor:
 ; - u16 = night bytes x + 256 y
 ; - uv = u16 / 1024 - 32
 .constf apartEnvConstants(0.0009765625, 0.25, -32.0, 0.000001)
 .alias envLow apartEnvConstants.xyxy
 .alias envBias apartEnvConstants.zzzz
 .alias envFloor apartEnvConstants.wwww
-; task-55: superseded, frees c93 so grass bend never overlaps constf
-; .constf apartEnvLimits(256.0, -256.0, 0.0, 0.0)
-; .alias envMax apartEnvLimits.xxxx
-; .alias envMin apartEnvLimits.yyyy
 
 .out outpos position
 .out outclr color
@@ -115,7 +111,7 @@
 	dp4 r2.y, projection[1], r1
 	dp4 r2.z, projection[2], r1
 	dp4 r2.w, projection[3], r1
-	; task-55: stereoscopic shift on tilted horizontal axis
+	; Apply stereoscopic off-axis shift on the tilted horizontal axis.
 	mad r2.y, r2.w, stereoParams.x, r2.y
 	add r2.y, stereoParams.y, r2.y
 
@@ -141,7 +137,7 @@
 			dp3 r6.y, normalMatrix[1], r7
 			dp3 r6.z, normalMatrix[2], r7
 			dp3 r8.x, r6.xyz, r6.xyz
-			; task-53: guard zero-length directional normal
+			; Clamp squared normal length above floor before inverse square root.
 			max r8.x, envFloor, r8.x
 			rsq r8.x, r8.x
 			mul r6.xyz, r6.xyz, r8.xxx
@@ -194,10 +190,6 @@
 		mad r5.xyz, r12.xyz, r11.xxx, r5.xyz
 		add r5.xyz, r5.xyz, r3.xyz
 		mov r5.w, wone
-		; task-6.20: superseded
-		; max r5, wzero, r5
-		; min r5, wone, r5
-		; mul r3, materialColor, r5
 		; D3D9 clamps after the material colour
 		mul r3, materialColor, r5
 		max r3, wzero, r3
@@ -213,7 +205,7 @@
 		mad r10.x, r1.z, r11.y, r11.z
 	.end
 
-	; task-6.24: camera-space normal in r4
+	; Compute normalized camera-space normal in r4 for environment or specular.
 	ifu cameraNormal
 		mul r7, normalScale, innormal
 		dp3 r4.x, modelview[0], r7
@@ -245,9 +237,6 @@
 		; Projected: divide by w, clamped
 		rcp r14.x, r14.x
 		mul r13.xy, r13.xy, r14.xx
-		; task-55: superseded, used apartEnvLimits constf
-		; min r13.xy, envMax, r13.xy
-		; max r13.xy, envMin, r13.xy
 		mov r14.z, envBias
 		add r14.z, r14.z, r14.z
 		add r14.z, r14.z, r14.z
@@ -272,14 +261,12 @@
 		min r3.xyz, wone, r3.xyz
 	.end
 
-	; task-6.60: unpack 16-bit texture coordinates
+	; Unpack 16-bit quantized texture coordinates using uniform scale and offset.
 	mov r6, uvTransform
 	mad r6.xy, intex.xy, r6.xy, r6.zw
 
 	mov outpos, r2
 	mov outclr, r3
-	; task-6.60: superseded
-	; mov outtc0, intex
 	mov outtc0, r6
 	mov outtc1, r10
 	mov outtc2, r13

@@ -2,7 +2,6 @@
 #define GTASA_3DS_TEXCACHE_H
 
 // Native texture cache: layout and shared conversion.
-// - Specification: port/3ds/texture-cache.md.
 // - Portable C++98; the host tool and console share it.
 
 #include <stddef.h>
@@ -11,11 +10,8 @@
 namespace TexCache {
 
 const uint32_t SECTOR_BYTES = 2048;
-// task-6.8: 2.0.0 stores rows bottom first
-// task-6.12: 2.1.0 records each entry's encoder
+// Format 2.0.0 stores rows bottom-first and 2.1.0 records per-entry encoders.
 const uint16_t FORMAT_MAJOR = 2;
-// task-6.12: superseded, before the encoder field
-// const uint16_t FORMAT_MINOR = 0;
 const uint16_t FORMAT_MINOR = 1;
 const uint16_t FORMAT_PATCH = 0;
 const uint16_t CONVERSION_MAJOR = 2;
@@ -97,7 +93,7 @@ struct PackHeader {
     uint32_t slotTableSector;
     uint32_t dataSector;
     uint32_t flags;
-    // task-6.12: bit n, entries of setting n may exist
+    // Bitmask of encoder settings present in cached entries:
     // - 0 in format 2.0.x: medium entries only
     uint32_t encoders;
 };
@@ -123,7 +119,7 @@ struct PackSlot {
     uint32_t nativeCrc;
     uint16_t textureCount;
     uint8_t state;
-    // Unsupported: Status; converted: Encoder (task-6.12)
+    // Holds Status when unsupported or Encoder index when converted.
     uint8_t status;
 };
 
@@ -200,7 +196,7 @@ struct ConvertStats {
     unsigned upscaled;
     unsigned sourceFormats[PIXEL_COUNT];
     uint64_t payloadBytes;
-    // task-6.12: texels encoded, every level
+    // Total texels encoded across all mipmap levels.
     uint64_t pixels;
 };
 
@@ -260,10 +256,10 @@ void Downsample(const uint8_t *source, unsigned width, unsigned height, bool alp
 // Native levels store the bottom row first
 void FlipRows(uint8_t *rgba, unsigned width, unsigned height);
 
-// task-6.12: ETC1 block encoder settings
-// - medium: rg_etc1 medium, host and console default (decision-36)
-// - low: rg_etc1 low
-// - fast: PackEtc1Fast and its refinement (task-6.86)
+// ETC1 block encoder presets shared by host and console:
+// - medium: rg_etc1 medium quality (default)
+// - low: rg_etc1 low quality
+// - fast: PackEtc1Fast with configurable refinement threshold
 enum Encoder {
     ENCODER_MEDIUM = 0,
     ENCODER_LOW = 1,
@@ -280,7 +276,7 @@ void EncodeEtc(const uint8_t *rgba, unsigned width, unsigned height, bool alpha,
                int encoder = ENCODER_MEDIUM);
 void DecodeEtc(const uint8_t *data, unsigned width, unsigned height, bool alpha, uint8_t *rgba);
 
-// task-6.12: a texture's levels, ready to encode
+// Decoded texture mipmap chain prepared for ETC1 block encoding:
 // - chain: malloc'd RGBA, rows bottom first
 // - header: as stored, payload size included
 struct PreparedTexture {
@@ -330,7 +326,7 @@ void NormalizePath(const char *path, char *output, size_t bytes);
 // Sources the game locks for CPU reads
 bool IsExcludedSource(const char *normalizedPath);
 
-// task-51: mipmap policy for cached textures
+// Determine mipmap retention policy for cached IMG and loose textures.
 bool IsRadarTextureName(const char *name);
 bool LooseUsesMipmaps(const char *normalizedPath);
 unsigned CachedMipLevels(unsigned levels, unsigned sourceLevels, const char *name, bool fromImg, bool fromMipLoose);

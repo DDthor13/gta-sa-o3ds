@@ -124,7 +124,7 @@ static void CheckTiming()
     CHECK(Port3dsInputScriptStep(script, -1, 0) == 0);
 }
 
-// task-7.11: map-point steering steps
+// Verify map-point steering script syntax and angle calculation
 static void CheckSteer()
 {
     CHECK(Port3dsParseInputScript("0 A @2400,-1154\n100 A @-10,20 30\n200 - 40 0\n", &script) == 0);
@@ -185,7 +185,7 @@ static void CheckSteer()
     CHECK(!Port3dsInputScriptArrived(step, 10.0f, 10.0f));
 }
 
-// task-7.12: side-steps and pace
+// Verify stall-recovery side-stepping and traffic pace throttling
 static void CheckPace()
 {
     Port3dsScriptStep step;
@@ -251,7 +251,7 @@ static void CheckPace()
     CHECK(input.buttons == PORT3DS_BUTTON_A);
 }
 
-// task-7.13: warp, look, snap, time and weather steps
+// Verify warp, look, snap, time, and weather script commands
 static void CheckCommands()
 {
     const char *text = "0 weather 1\n"
@@ -294,7 +294,7 @@ static void CheckCommands()
     CHECK(Port3dsParseInputScript("0 weather 23\n", &script) == 1);
 }
 
-// task-8.67: script names for the overlay
+// Verify script name directive parsing and character limits
 static void CheckName()
 {
     CHECK(Port3dsParseInputScript("0 name tour-1\n", &script) == 0);
@@ -307,7 +307,7 @@ static void CheckName()
     CHECK(Port3dsParseInputScript("0 name\n", &script) == 1);
 }
 
-// task-6.119: burning aircraft in level flight
+// Verify burning aircraft script command bounds and arguments
 static void CheckBurn()
 {
     CHECK(Port3dsParseInputScript("0 burn 2800 -2950 150 90 40\n10 BURN -4000 4000 -1000 -360 1\n", &script) == 0);
@@ -326,7 +326,7 @@ static void CheckBurn()
     CHECK(Port3dsParseInputScript("0 burn 1 2 3 4 61\n", &script) == 1);
 }
 
-// task-6.128: damaged car parser cases
+// Verify damaged car script command bounds and arguments
 static void CheckDamage()
 {
     CHECK(Port3dsParseInputScript("0 damage 2050 1340 180 15 640\n10 DAMAGE -4000 4000 -360 0 1\n"
@@ -348,7 +348,7 @@ static void CheckDamage()
     CHECK(Port3dsParseInputScript("0 damage 1 2 3 4 1001\n", &script) == 1);
 }
 
-// task-6.119: particle fill cut steps
+// Verify particle screen-fill cap and budget command parsing
 static void CheckFxCuts()
 {
     CHECK(Port3dsParseInputScript("0 fxcap 0\n10 FXCAP 100\n20 fxbudget 0\n30 FXBUDGET 1000\n", &script) == 0);
@@ -367,7 +367,7 @@ static void CheckFxCuts()
     CHECK(Port3dsParseInputScript("0 fxbudget 1 2\n", &script) == 1);
 }
 
-// task-6.130: class meter and protected switches
+// Verify particle class meter and protected class toggles
 static void CheckFxClasses()
 {
     CHECK(Port3dsParseInputScript("0 fxmeter 0\n10 FXMETER 1\n20 fxclass particle 0\n30 FXCLASS LIGHT 1\n",
@@ -390,7 +390,7 @@ static void CheckFxClasses()
     CHECK(Port3dsParseInputScript("0 fxclass hud 1\n", &script) == 1);
 }
 
-// task-6.40: vehicle low-detail scale in thousandths
+// Verify vehicle low-detail scale parsing in thousandths
 static void CheckVehicleLod()
 {
     CHECK(Port3dsParseInputScript("0 vlod 536\n10 vlod 1000\n20 VLOD 300\n", &script) == 0);
@@ -403,7 +403,7 @@ static void CheckVehicleLod()
     CHECK(Port3dsParseInputScript("0 vlod 0.5\n", &script) == 1);
 }
 
-// task-6.79: low-detail vehicles' wheels, 0 or 1
+// Verify low-detail vehicle wheel toggle command parsing
 static void CheckVehicleWheels()
 {
     CHECK(Port3dsParseInputScript("0 vwheels 0\n10 VWHEELS 1\n", &script) == 0);
@@ -415,7 +415,7 @@ static void CheckVehicleWheels()
     CHECK(Port3dsParseInputScript("0 vwheels\n", &script) == 1);
 }
 
-// task-7.16: sweep steps and their geometry
+// Verify sweep command parsing and target interpolation geometry
 static void CheckSweep()
 {
     CHECK(Port3dsParseInputScript("0 sweep 2271 -1149 15\n10 SWEEP -4000 4000 60\n", &script) == 0);
@@ -451,7 +451,7 @@ static void CheckSweep()
     CHECK(Port3dsInputScriptSweep(step, -30.0f, 40.0f, 0.0f, &x, &y, &heading));
 }
 
-// task-6.83: wheels apart or as sets, 0 or 1
+// Verify vehicle wheel set rendering toggle command parsing
 static void CheckWheelSets()
 {
     CHECK(Port3dsParseInputScript("0 wsets 0\n10 WSETS 1\n", &script) == 0);
@@ -462,7 +462,7 @@ static void CheckWheelSets()
     CHECK(Port3dsParseInputScript("0 wsets\n", &script) == 1);
 }
 
-// task-6.99: command list whole or in parts
+// Verify command list whole and split part toggles
 static void CheckCommandParts()
 {
     CHECK(Port3dsParseInputScript("0 parts 1\n10 PARTS 0\n", &script) == 0);
@@ -471,7 +471,7 @@ static void CheckCommandParts()
     CHECK(script.steps[1].command == PORT3DS_SCRIPT_COMMAND_PARTS && script.steps[1].args[0] == 0);
     CHECK(Port3dsParseInputScript("0 parts 2\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 parts\n", &script) == 1);
-    // task-6.106: the tail points on and off
+    // Verify particle tail point toggle command parsing
     CHECK(Port3dsParseInputScript("0 ptail 0\n10 PTAIL 1\n", &script) == 0);
     CHECK(script.steps[0].command == PORT3DS_SCRIPT_PART_TAIL && script.steps[0].args[0] == 0);
     CHECK(script.steps[1].command == PORT3DS_SCRIPT_PART_TAIL && script.steps[1].args[0] == 1);
@@ -479,7 +479,7 @@ static void CheckCommandParts()
     CHECK(Port3dsParseInputScript("0 ptail\n", &script) == 1);
 }
 
-// task-8.64: command-word checksum on and off
+// Verify GPU command-word checksum verification toggle parsing
 static void CheckCommandChecksum()
 {
     CHECK(Port3dsParseInputScript("0 cmdsum 1\n10 CMDSUM 0\n", &script) == 0);
@@ -488,14 +488,14 @@ static void CheckCommandChecksum()
     CHECK(script.steps[1].command == PORT3DS_SCRIPT_COMMAND_CHECKSUM && script.steps[1].args[0] == 0);
     CHECK(Port3dsParseInputScript("0 cmdsum 2\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 cmdsum\n", &script) == 1);
-    // task-8.65: far-pass replay comparison
+    // Verify far-pass replay comparison toggle command parsing
     CHECK(Port3dsParseInputScript("0 farverify 1\n10 FARVERIFY 0\n", &script) == 0);
     CHECK(script.count == 2);
     CHECK(script.steps[0].command == PORT3DS_SCRIPT_FAR_VERIFY && script.steps[0].args[0] == 1);
     CHECK(script.steps[1].command == PORT3DS_SCRIPT_FAR_VERIFY && script.steps[1].args[0] == 0);
     CHECK(Port3dsParseInputScript("0 farverify 2\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 farverify\n", &script) == 1);
-    // task-8.65: far-pass recorded drawing modes
+    // Verify far-pass recorded drawing mode command parsing
     CHECK(Port3dsParseInputScript("0 farlist 1\n10 FARLIST 2\n20 farlist 0\n", &script) == 0);
     CHECK(script.count == 3);
     CHECK(script.steps[0].command == PORT3DS_SCRIPT_FAR_LIST && script.steps[0].args[0] == 1);
@@ -505,7 +505,7 @@ static void CheckCommandChecksum()
     CHECK(Port3dsParseInputScript("0 farlist\n", &script) == 1);
 }
 
-// task-8.56: channels alternate or earlier read first
+// Verify streaming channel order toggle command parsing
 static void CheckStreamOrder()
 {
     CHECK(Port3dsParseInputScript("0 order 0\n10 ORDER 1\n", &script) == 0);
@@ -516,7 +516,7 @@ static void CheckStreamOrder()
     CHECK(Port3dsParseInputScript("0 order\n", &script) == 1);
 }
 
-// task-6.115: grass fade metres, or the game's
+// Verify grass fade distance override command parsing
 static void CheckGrassReach()
 {
     CHECK(Port3dsParseInputScript("0 greach 30 50\n10 GREACH 0 0\n", &script) == 0);
@@ -532,7 +532,7 @@ static void CheckGrassReach()
     CHECK(Port3dsParseInputScript("0 greach 30\n", &script) == 1);
 }
 
-// task-6.117: the game's aspect or the screen's
+// Verify aspect ratio selection toggle command parsing
 static void CheckViewAspect()
 {
     CHECK(Port3dsParseInputScript("0 aspect 0\n10 ASPECT 1\n", &script) == 0);
@@ -543,7 +543,7 @@ static void CheckViewAspect()
     CHECK(Port3dsParseInputScript("0 aspect\n", &script) == 1);
 }
 
-// task-6.118: stretched or PC-proportioned HUD
+// Verify HUD layout scaling toggle command parsing
 static void CheckHudLayout()
 {
     CHECK(Port3dsParseInputScript("0 layout 0\n10 LAYOUT 1\n", &script) == 0);
@@ -554,7 +554,7 @@ static void CheckHudLayout()
     CHECK(Port3dsParseInputScript("0 layout\n", &script) == 1);
 }
 
-// task-6.100: the GPU cost session's steps
+// Verify GPU cost session draw pass and limit commands
 static void CheckGpuCost()
 {
     CHECK(Port3dsParseInputScript("0 draw far 0\n10 DRAW Blend 1\n20 draw fogtex 0\n", &script) == 0);
@@ -588,7 +588,7 @@ static void CheckGpuCost()
     CHECK(Port3dsParseInputScript("0 vprog\n", &script) == 1);
 }
 
-// task-6.112: the per-triangle session's steps
+// Verify per-triangle vertex path tuning command parsing
 static void CheckVertexPath()
 {
     CHECK(Port3dsParseInputScript("0 vpath attr 2\n10 VPATH Index 8\n20 vpath tris 200\n30 vpath cull 2\n"
@@ -610,7 +610,7 @@ static void CheckVertexPath()
     CHECK(Port3dsScriptVertexPathName(PORT_VPATHS) == NULL && Port3dsScriptVertexPathName(-1) == NULL);
     CHECK(Port3dsParseInputScript("0 vpath attr 0\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 vpath attr 6\n", &script) == 1);
-    // task-6.124: field masks, including the default
+    // Verify vertex path field bitmask command bounds and default
     CHECK(Port3dsParseInputScript("0 vpath fields 23\n10 VPATH Fields 0\n", &script) == 0);
     CHECK(script.count == 2 && script.steps[0].command == PORT3DS_SCRIPT_VERTEX_PATH &&
           script.steps[0].args[0] == PORT_VPATH_FIELDS && script.steps[0].args[1] == 23 &&
@@ -630,7 +630,7 @@ static void CheckVertexPath()
     CHECK(script.steps[1].command == PORT3DS_SCRIPT_TRAFFIC && script.steps[1].args[0] == 1);
     CHECK(Port3dsParseInputScript("0 traffic 2\n", &script) == 1);
     CHECK(Port3dsParseInputScript("0 traffic\n", &script) == 1);
-    // task-6.125: independent ped and car percentages
+    // Verify independent pedestrian and vehicle density percentage parsing
     CHECK(Port3dsParseInputScript("0 density 50 25\n10 DENSITY 200 0\n", &script) == 0);
     CHECK(script.count == 2 && script.steps[0].command == PORT3DS_SCRIPT_DENSITY &&
           script.steps[0].args[0] == 50 && script.steps[0].args[1] == 25 &&
@@ -642,7 +642,7 @@ static void CheckVertexPath()
     CHECK(Port3dsParseInputScript("0 density 100 100 100\n", &script) == 1);
 }
 
-// task-5.13: quit takes no argument
+// Verify quit script command accepts zero trailing arguments
 static void CheckQuit()
 {
     CHECK(Port3dsParseInputScript("0 quit\n", &script) == 0);
@@ -651,7 +651,7 @@ static void CheckQuit()
     CHECK(Port3dsParseInputScript("0 quit 1\n", &script) == 1);
 }
 
-// task-8.63: bare defaults to 24; console requires COUNT
+// Verify fsprobe count defaults to 24 and enforces bounds
 static void CheckFsProbe()
 {
     CHECK(Port3dsParseInputScript("0 fsprobe\n10 FSPROBE 1\n20 fsprobe 128\n", &script) == 0);
@@ -665,7 +665,7 @@ static void CheckFsProbe()
     CHECK(Port3dsParseInputScript("0 fsprobe 1 2\n", &script) == 1);
 }
 
-// task-6.123: pause opens and leaves the menu
+// Verify pause menu open and close command parsing
 static void CheckPause()
 {
     CHECK(Port3dsParseInputScript("0 pause 1\n10 PAUSE 0\n", &script) == 0);
@@ -678,7 +678,7 @@ static void CheckPause()
     CHECK(Port3dsParseInputScript("0 pause 1 0\n", &script) == 1);
 }
 
-// task-6.19: scripted local lights use real world ties
+// Verify scripted local light creation and clear commands
 static void CheckLocalLights()
 {
     CHECK(Port3dsParseInputScript("0 localight point 0 1 -2\n10 LOCALIGHT SPOT -4000 4000 10\n"
@@ -697,7 +697,7 @@ static void CheckLocalLights()
     CHECK(Port3dsParseInputScript("0 localclear 1\n", &script) == 1);
 }
 
-// task-6.15: scripted Im2D line overlay toggle
+// Verify scripted Im2D line overlay toggle command parsing
 static void CheckIm2DLines()
 {
     CHECK(Port3dsParseInputScript("0 im2dlines 1\n10 IM2DLINES 0\n", &script) == 0);
@@ -707,7 +707,7 @@ static void CheckIm2DLines()
     CHECK(Port3dsParseInputScript("0 im2dlines 2\n", &script) == 1);
 }
 
-// task-6.22: scripted post-effect modes and camera-copy switch
+// Verify scripted post-effect mode and camera-copy switch parsing
 static void CheckPostFx()
 {
     CHECK(Port3dsParseInputScript("0 postfx off\n10 postfx nocolor\n20 POSTFX SPEED\n30 postfx heat\n"
@@ -723,7 +723,7 @@ static void CheckPostFx()
     CHECK(Port3dsParseInputScript("0 camcopy 2\n", &script) == 1);
 }
 
-// task-61: runtime visual effects script toggle
+// Verify runtime visual effects toggle script command parsing
 static void CheckVfx()
 {
     CHECK(Port3dsParseInputScript("0 vfx bloom 1\n10 VFX SHADOW 0\n20 vfx fraglight 1\n"

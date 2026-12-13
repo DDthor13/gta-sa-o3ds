@@ -14,7 +14,6 @@
 
 #include "../Collision/Collision.h"
 #ifdef PLATFORM_3DS
-// task-6.81: collision parts
 #include "update_stage_3ds.h"
 #else
 #define PORT_COLL_SCOPE(stage)

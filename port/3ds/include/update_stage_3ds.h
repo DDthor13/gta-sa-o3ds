@@ -1,10 +1,9 @@
 #ifndef GTASA_3DS_UPDATE_STAGE_H
 #define GTASA_3DS_UPDATE_STAGE_H
 
-// task-8.8: game update time per subsystem
-// - exclusive time: a nested stage takes its time from the one around it
-// - main thread only, between the frame start and the first camera begin
-// - time outside every stage is PORT_UPDATE_OTHER
+// Exclusive per-subsystem game update timing measured on the main thread.
+// - nested stages subtract their elapsed time from the enclosing stage
+// - measured from frame start to first camera begin; unattributed time is PORT_UPDATE_OTHER
 enum PortUpdateStage {
     PORT_UPDATE_OTHER,
     // CStreaming::Update, path streaming
@@ -46,7 +45,7 @@ enum PortUpdateStage {
     PORT_UPDATE_VISIBLE,
     // CRenderer::PreRender and the ped pass after it
     PORT_UPDATE_PRERENDER,
-    // task-6.52: render-list parts, taken from the vis stage
+    // Render-list visibility sub-stages carved out from the visible update stage.
     // Tunnel zone, ground heights, mirrors
     PORT_UPDATE_VIS_PREP,
     // COcclusion::ProcessBeforeRendering
@@ -67,13 +66,13 @@ enum PortUpdateStage {
     PORT_UPDATE_VIS_LOD,
     // Empty part per timed decision: one switch pair's cost
     PORT_UPDATE_VIS_EMPTY,
-    // task-6.74: inside the occlusion test, sampled
+    // Sampled sub-stages inside the occluder visibility test.
     // Area and behind tests of one occluder
     PORT_UPDATE_VIS_OCC_AREA,
     // Bounding-box corner path of one occluder
     PORT_UPDATE_VIS_OCC_CORNERS,
-    // task-6.92: update parts, with GTASA_3DS_UPDATE_PARTS
-    // - nested: each takes its time from the stage around it
+    // Detailed update sub-stages enabled when GTASA_3DS_UPDATE_PARTS is defined.
+    // - nested stages subtract their elapsed time from the enclosing stage
     // Ped intelligence Process; its scanners and ProcessFirst
     PORT_UPDATE_PED_AI,
     PORT_UPDATE_PED_SCAN,
@@ -106,7 +105,7 @@ enum PortUpdateStage {
     PORT_UPDATE_PICKUPS,
     // Break, interior, procedural object, water creature managers
     PORT_UPDATE_OBJECT_MANAGERS,
-    // task-6.95: inside AESoundManager.Service
+    // Detailed sound manager sub-stages inside AESoundManager::Service.
     // Hardware play times, sound lengths, loop starts
     PORT_UPDATE_SOUND_HW_READ,
     // UpdateParameters, then CalculateVolume, over sounds in use
@@ -134,7 +133,7 @@ enum PortUpdateStage {
     // Hardware: deferred 3D settings; volume rescaling
     PORT_UPDATE_SOUND_HW_COMMIT,
     PORT_UPDATE_SOUND_HW_RESCALE,
-    // task-6.104: inside the real-time shadow update
+    // Real-time shadow sub-stages inside the shadow update pass.
     // RenderWare's frame sync, else the camera's first begin
     PORT_UPDATE_SHADOW_SYNC,
     // The player drawn into the shadow raster
@@ -144,8 +143,7 @@ enum PortUpdateStage {
     PORT_UPDATE_SHADOW_BLUR,
     PORT_UPDATE_SHADOW_GRADIENT,
 #ifdef GTASA_3DS_COLL_PARTS
-    // task-6.81: collision callers, their own code
-    // - one call in PORT_COLL_SAMPLE_EVERY is timed
+    // Collision caller stages, timed for one outermost call in PORT_COLL_SAMPLE_EVERY.
     // ProcessCollision by entity type
     PORT_UPDATE_COLL_PED,
     PORT_UPDATE_COLL_VEHICLE,
@@ -158,7 +156,7 @@ enum PortUpdateStage {
     PORT_UPDATE_COLL_QUERY_CAMERA,
     PORT_UPDATE_COLL_QUERY_AUDIO,
     PORT_UPDATE_COLL_QUERY_OTHER,
-    // task-6.81: parts inside timed calls
+    // Collision breakdown stages measured inside timed collision calls.
     // CheckCollision sector loops, less the parts below
     PORT_UPDATE_COLL_WALK,
     // CEntity::GetIsTouching; one visit in 8 from the walk
@@ -183,7 +181,7 @@ enum PortUpdateStage {
     PORT_UPDATE_COLL_RELINK,
     // A query's line or sphere test of one model
     PORT_UPDATE_COLL_LINE_TEST,
-    // task-6.88: its primitives, past the bound box
+    // Primitive tests inside a line or sphere query past the bounding box.
     PORT_UPDATE_COLL_LINE_PRIMS,
     // Collision store calls, timed at every call
     PORT_UPDATE_COLL_STORE,
@@ -194,13 +192,10 @@ enum PortUpdateStage {
 };
 
 #ifdef GTASA_3DS_COLL_PARTS
-// task-6.88: not built with the update parts
-// - their log reads stage time less collision calls
-// - and would list the collision stages as parts
+// GTASA_3DS_COLL_PARTS excludes GTASA_3DS_UPDATE_PARTS so collision ticks are not double-counted.
 #ifdef GTASA_3DS_UPDATE_PARTS
 #error "GTASA_3DS_COLL_PARTS and GTASA_3DS_UPDATE_PARTS are built apart"
 #endif
-// task-6.81: first caller, first part
 #define PORT_UPDATE_COLL_FIRST PORT_UPDATE_COLL_PED
 #define PORT_UPDATE_COLL_PARTS PORT_UPDATE_COLL_WALK
 
@@ -233,12 +228,11 @@ enum PortCollTally {
     // Of those: proved apart, apart but guard failed
     PORT_COLL_TALLY_APART,
     PORT_COLL_TALLY_APART_GUARD,
-    // task-6.87: culled triangles proved apart on the grid
+    // Culled triangles proved apart by the collision grid test.
     PORT_COLL_TALLY_GRID_APART,
     // Check builds: proved apart, full test touched
     PORT_COLL_TALLY_MISMATCH,
-    // task-6.88: model line tests, past the bound box
-    // - and triangles of the models past it
+    // Model line tests passing the bounding box and their triangle counts.
     PORT_COLL_TALLY_LINE_TESTS,
     PORT_COLL_TALLY_LINE_PASSES,
     PORT_COLL_TALLY_LINE_TRIANGLES,
@@ -250,23 +244,17 @@ enum PortCollTally {
 };
 #endif
 
-// task-6.52: first render-list part
+// Stage boundary markers dividing visibility, update, sound, and shadow sub-stages.
+// - stages from PORT_UPDATE_EXTRA_FIRST upward share parent group bits past bit 63
 #define PORT_UPDATE_VIS_FIRST PORT_UPDATE_VIS_PREP
-// task-6.92: first update part; render-list parts end here
 #define PORT_UPDATE_PART_FIRST PORT_UPDATE_PED_AI
-// task-6.95: first sound manager part; first without a group bit
 #define PORT_UPDATE_SOUND_FIRST PORT_UPDATE_SOUND_HW_READ
 #define PORT_UPDATE_EXTRA_FIRST PORT_UPDATE_SOUND_POSITION
-// task-6.95: first stage after the sound parts
 #define PORT_UPDATE_SOUND_END (PORT_UPDATE_SOUND_HW_RESCALE + 1)
-// task-6.104: shadow parts; the parts past the bits end there
 #define PORT_UPDATE_SHADOW_FIRST PORT_UPDATE_SHADOW_SYNC
 #define PORT_UPDATE_EXTRA_END (PORT_UPDATE_SHADOW_GRADIENT + 1)
 
-// task-6.81: A/B builds run the old code on odd frames
-// - task-6.87: the grid test of the triangle cull
-// - task-6.88: the line tests' plane-side test, the last blocker
-// - task-6.89: walk, bound, model set-up and select; line cuts always on
+// A/B builds alternate between new collision optimizations and baseline code on odd frames.
 #ifdef GTASA_3DS_COLL_AB
 extern bool portCollAbOff;
 #define PORT_COLL_AB_ON() (!portCollAbOff)
@@ -287,7 +275,7 @@ enum PortUpdateTally {
     PORT_UPDATE_COUNT_SHIFT,
     // Objects with control code
     PORT_UPDATE_COUNT_OBJECT_LOGIC,
-    // task-6.52: sectors, list nodes, decisions, per scan
+    // Sector, list-node, and visibility-decision counts per scan pass.
     PORT_UPDATE_COUNT_VIS_SECTORS,
     PORT_UPDATE_COUNT_VIS_LOD_SECTORS,
     PORT_UPDATE_COUNT_VIS_NODES,
@@ -296,15 +284,14 @@ enum PortUpdateTally {
     PORT_UPDATE_COUNT_VIS_LOD_DECISIONS,
     // LOD render list entries
     PORT_UPDATE_COUNT_VIS_LOD_LIST,
-    // task-6.75: frames with the occluders' inputs unchanged
-    // - and of those, frames that reused the active set
+    // Frames where occluder inputs matched and the active set was reused.
     PORT_UPDATE_COUNT_VIS_VIEW_SAME,
     PORT_UPDATE_COUNT_VIS_VIEW_REUSED,
-    // task-6.92: scripts run, script commands, particle systems
+    // Scripts executed, script commands run, and active particle systems.
     PORT_UPDATE_COUNT_SCRIPTS,
     PORT_UPDATE_COUNT_SCRIPT_COMMANDS,
     PORT_UPDATE_COUNT_FX_SYSTEMS,
-    // task-6.95: sounds in use, above silence, on a channel
+    // Sounds currently in use, above silence, and bound to channels.
     PORT_UPDATE_COUNT_SOUNDS_IN_USE,
     PORT_UPDATE_COUNT_SOUNDS_AUDIBLE,
     PORT_UPDATE_COUNT_SOUNDS_PHYSICAL,
@@ -312,8 +299,7 @@ enum PortUpdateTally {
     PORT_UPDATE_COUNT_SOUND_CHANNELS,
     PORT_UPDATE_COUNT_SOUND_PLAYS,
     PORT_UPDATE_COUNT_SOUND_STOPS,
-    // task-6.104: the frame sync's dirty roots, frames visited,
-    // - LTMs rebuilt, objects synced
+    // Dirty hierarchy roots, visited frames, rebuilt LTMs, and synced objects.
     PORT_UPDATE_COUNT_SYNC_ROOTS,
     PORT_UPDATE_COUNT_SYNC_FRAMES,
     PORT_UPDATE_COUNT_SYNC_LTMS,
@@ -324,7 +310,7 @@ enum PortUpdateTally {
     // - skinned clump, other clump, lone atomic, none
     PORT_UPDATE_COUNT_SYNC_KIND_FIRST,
     PORT_UPDATE_COUNT_SYNC_KIND_END = PORT_UPDATE_COUNT_SYNC_KIND_FIRST + 12,
-    // task-6.109: ped roots synced without their bones
+    // Pedestrian roots synced without traversing their bone hierarchy.
     PORT_UPDATE_COUNT_SYNC_PEDS,
     PORT_UPDATE_COUNTS
 };
@@ -359,10 +345,8 @@ private:
 #define PORT_UPDATE_COUNT(count) PortUpdateCount(count)
 
 #ifdef GTASA_3DS_UPDATE_PARTS
-// task-6.92: adds amount to a count
 void PortUpdateAdd(int count, unsigned amount);
 
-// task-6.92: update parts, as the stage forms
 #define PORT_UPDATE_PART(stage, statement)                                                                              \
     do {                                                                                                               \
         PortUpdateScope portPartScope(stage);                                                                           \
@@ -374,7 +358,7 @@ void PortUpdateAdd(int count, unsigned amount);
 #define PORT_UPDATE_PART_END(name) PORT_UPDATE_END(name)
 #define PORT_UPDATE_PART_COUNT(count) PortUpdateCount(count)
 #define PORT_UPDATE_PART_ADD(count, amount) PortUpdateAdd(count, amount)
-// task-6.104: the frame begun before; ticks past one begun inside
+// Tracks whether the shadow draw triggered the frame begin.
 bool PortUpdateFrameBegun();
 void PortUpdateShadowDrawn(bool begunBefore);
 #else
@@ -387,9 +371,7 @@ void PortUpdateShadowDrawn(bool begunBefore);
 #endif
 
 #ifdef GTASA_3DS_VIS_PARTS
-// task-6.52: one visibility decision; tally names the scan
-// - parts count every visit inside a decision
-// - one decision in 32 is timed; always parts every visit
+// Visibility decision instrumentation; one decision in 32 is timed unless forced.
 void PortVisDecision(int tally);
 void PortVisDecisionEnd();
 int PortVisPartEnter(int stage, bool always);
@@ -430,10 +412,8 @@ private:
 #endif
 
 #ifdef GTASA_3DS_COLL_PARTS
-// task-6.81: collision calls and their parts
-// - a call is outermost; nested calls belong to it
-// - one call in PORT_COLL_SAMPLE_EVERY, chosen at random, is timed
-// - parts are timed only inside a timed call
+// Collision call instrumentation; one outermost call in PORT_COLL_SAMPLE_EVERY is timed.
+// - nested calls inherit the enclosing outermost caller and timing state
 extern bool portCollTimed;
 extern unsigned portCollTally[PORT_COLL_TALLIES];
 // caller -1: a world query, its stage from the caller's
@@ -446,9 +426,7 @@ void PortCollAlwaysLeave(int previous, unsigned long long start);
 void PortCollTests(int test, int count);
 // Check builds: logs a pre-test that disagreed
 void PortCollMismatch(const float *values, int count);
-// task-6.88: world queries by function and caller
-// - outermost queries of the main thread, all timed
-// - written beside the parts; snaps restart it
+// Outermost main-thread world queries tracked by function and caller, restarted on snaps.
 int PortCollLinesEnter(const char *query, const void *caller);
 void PortCollLinesLeave(int state);
 void PortCollLinesWrite(unsigned frames, const char *label);
@@ -510,8 +488,6 @@ private:
 
 // Rest of the enclosing block
 #define PORT_COLL_CALL(caller) PortCollCallScope portCollCall(caller)
-// task-6.88: superseded, without the caller split
-// #define PORT_COLL_QUERY() PortCollCallScope portCollCall(-1)
 #define PORT_COLL_QUERY()                                                                                              \
     PortCollLinesScope portCollLines(__FUNCTION__, __builtin_return_address(0));                                       \
     PortCollCallScope portCollCall(-1)

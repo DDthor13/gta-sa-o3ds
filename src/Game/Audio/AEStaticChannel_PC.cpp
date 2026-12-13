@@ -3,7 +3,6 @@
 #include "../Core/Timer.h"
 #include <string.h>
 #ifdef PLATFORM_3DS
-// task-6.95: the uncleared buffer flag
 #include "memory_3ds.h"
 #endif
 
@@ -121,8 +120,8 @@ Bool8 CAEStaticChannel::SetAudioData(void *buffer, UInt32 numBytes, UInt16 Sound
     m_WaveFormat.nBlockAlign = 2;
     m_WaveFormat.wFormatTag = WAVE_FORMAT_PCM;
 #ifdef PLATFORM_3DS
-    // task-6.95: whole frames: every byte is written below
-    // - the sample, or the head, loop copies and gap
+    // Skip zero-initializing whole-frame buffers because every byte is overwritten below:
+    // - Non-looped buffers fill the entire allocation; looped buffers fill head, loops, and gap.
     if (!(desc.dwBufferBytes % m_WaveFormat.nBlockAlign))
         desc.dwFlags |= GTASA_3DS_DSBCAPS_UNCLEARED;
 #endif
@@ -156,8 +155,7 @@ Bool8 CAEStaticChannel::SetAudioData(void *buffer, UInt32 numBytes, UInt16 Sound
         m_preLoopSlots = m_dwLoopStart / m_dwLoopLength + 1;
         m_plOffset = m_dwTotalBufferBytes - m_preLoopSlots * m_dwLoopLength;
 #ifdef PLATFORM_3DS
-        // task-6.95: zero the gap Service fills later
-        // - from the last loop copy to the head
+        // Zero the pre-loop gap before the head that Service populates later.
         memset((void *)((u_native)pAudioPtr + m_plOffset), 0, offset - m_plOffset);
 #endif
 

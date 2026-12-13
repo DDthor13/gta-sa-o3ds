@@ -1,6 +1,6 @@
 // The building pipelines on the native node
 // - day and night colours blend in the shader
-// - env-map passes are TASK-6.3
+// - env-map passes attach via PortMatFXSetupPass
 // - plugin code from port/linux/renderer/pipes
 #include "Core/Clock.h"
 #include "Core/Game.h"
@@ -39,7 +39,7 @@ void CCustomBuildingPipeline::DestroyPipe()
     }
 }
 
-// task-61: building MatFX env map material setup and accessors
+// Configure building MatFX environment-map texture and material parameters.
 static void SetupBuildingFxEnvTexture(RpMaterial *pMaterial, RwTexture *fxTexture)
 {
     CustomEnvMapPipeMaterialData *pData =
@@ -139,7 +139,7 @@ RpMaterial *CCustomBuildingPipeline::CustomPipeMaterialSetup(RpMaterial *pMateri
 
 RpAtomic *CCustomBuildingPipeline::CustomPipeAtomicSetup(RpAtomic *pAtomic)
 {
-    // task-61: populate building env map pass configuration
+    // Populate material environment-map pass flags before attaching building pipeline.
     RpGeometry *pGeometry = RpAtomicGetGeometry(pAtomic);
     if (pGeometry)
         RpGeometryForAllMaterials(pGeometry, CustomPipeMaterialSetup, NULL);
@@ -254,7 +254,7 @@ RpMaterial *CCustomBuildingDNPipeline::CustomPipeMaterialSetup(RpMaterial *pMate
 
 RpAtomic *CCustomBuildingDNPipeline::CustomPipeAtomicSetup(RpAtomic *pAtomic)
 {
-    // task-61: populate building DN env map pass configuration
+    // Populate material environment-map pass flags before attaching day-night pipeline.
     RpGeometry *pGeometry = RpAtomicGetGeometry(pAtomic);
     if (pGeometry)
         RpGeometryForAllMaterials(pGeometry, CustomPipeMaterialSetup, NULL);

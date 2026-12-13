@@ -17,7 +17,7 @@
 #ifdef PLATFORM_3DS
 #include "../skeleton/skeleton.h"
 #include "fx_fill_3ds.h"
-// task-59: per-billboard and per-frame additive fog fill caps
+// Limit per-billboard and per-frame additive fog screen fill to bound PICA200 overdraw.
 static const float PORT3DS_FOG_BILLBOARD_MAX_SCREENS = 0.35f;
 static const float PORT3DS_FOG_FRAME_MAX_SCREENS = 2.5f;
 #endif
@@ -386,7 +386,6 @@ void CPointLights::RenderFogEffect()
                                                                              true))
                                                 {
 #ifdef PLATFORM_3DS
-                                                    // task-59: cap directional fog billboard screen fill
                                                     float fogSizeX = FogSizes[RandomKey] * ScaleX;
                                                     float fogSizeY = FogSizes[RandomKey] * ScaleY;
                                                     float fogScreens = PortFxScreenQuadScreens(
@@ -470,7 +469,6 @@ void CPointLights::RenderFogEffect()
                                                                          &ScreenCoors, &ScaleX, &ScaleY, true, true))
                                             {
 #ifdef PLATFORM_3DS
-                                                // task-59: cap point-light fog billboard screen fill
                                                 float fogSizeX = FogSizes[RandomKey] * ScaleX;
                                                 float fogSizeY = FogSizes[RandomKey] * ScaleY * 0.7f;
                                                 float fogScreens = PortFxScreenQuadScreens(

@@ -45,14 +45,12 @@
 namespace
 {
 
-// task-52: keep player textures RGBA8 inside scope
 struct ScopedRgba8Textures
 {
     ScopedRgba8Textures() { Port3dsPushRgba8Textures(true); }
     ~ScopedRgba8Textures() { Port3dsPushRgba8Textures(false); }
 };
 
-// task-52: generate mipmaps and trilinear filter on player textures
 RwTexture *FinalizePlayerTextureCB(RwTexture *pTexture, void *)
 {
     RwRaster *pRaster = RwTextureGetRaster(pTexture);
@@ -150,7 +148,7 @@ void CClothesBuilder::ConstructTextures(RwTexDictionary *pTargetTxd, uint32 *pTe
                                         float strength)
 {
 #ifdef PLATFORM_3DS
-    // task-52: decode and composite player textures in RGBA8
+    // Force RGBA8 decoding so composite player textures avoid compressed-format artifacts.
     Port3dsPushRgba8Textures(true);
 #endif
     RwTexture *pTattoos = NULL;
@@ -406,7 +404,7 @@ static void WorkOutRatios(CPedClothesDesc &clothesDesc, float &normal, float &fa
         strength = 1.0f;
 
 #ifdef PLATFORM_3DS
-    // task-6.48: whole steps, so builds repeat cached
+    // Quantize body ratios to discrete steps so repeated outfit builds hit cache.
     fatness = floorf(fatness * GTASA_3DS_PLAYERCACHE_RATIO_STEPS + 0.5f) / GTASA_3DS_PLAYERCACHE_RATIO_STEPS;
     strength = floorf(strength * GTASA_3DS_PLAYERCACHE_RATIO_STEPS + 0.5f) / GTASA_3DS_PLAYERCACHE_RATIO_STEPS;
 #endif
@@ -624,9 +622,8 @@ void CClothesBuilder::PreprocessClothesDesc(CPedClothesDesc &clothesDesc, bool b
 }
 
 #ifdef PLATFORM_3DS
-// task-6.48: assembled models, cached per outfit
-// - a hit skips player.img, the merge and the strips
-// - entry: merged arrays, mesh strips, built textures
+// Cache assembled player geometry, skin weights, and textures keyed by outfit state:
+// - Cache hits skip reading player.img, geometry merging, and triangle strip generation.
 namespace
 {
 
@@ -903,7 +900,6 @@ RwTexture *PlayerCacheCaptureCB(RwTexture *pTexture, void *pData)
 // The textures ConstructTextures would build
 bool PlayerCacheRestoreTextures(RwTexDictionary *pTxd, const PortPlayerModel *pModel)
 {
-    // task-52: restore player textures in mipmapped RGBA8
     ScopedRgba8Textures rgba8Scope;
     RwTexDictionaryForAllTextures(pTxd, RemoveTexturesCB, NULL);
     // captured newest first, so added oldest first
@@ -1073,7 +1069,7 @@ RpClump *CClothesBuilder::CreateSkinnedClump(RpClump *pBones, RwTexDictionary *p
 #ifndef PLATFORM_3DS
     LoadCdDirectory();
 #else
-    // task-6.48: read on a miss only, below
+    // Defer reading player.img directory until outfit cache lookup misses below.
     uint32 cacheStart = PortPlayerCacheMicroseconds();
 #endif
 
@@ -1134,7 +1130,6 @@ RpClump *CClothesBuilder::CreateSkinnedClump(RpClump *pBones, RwTexDictionary *p
     WorkOutRatios(clothesDescCopy, normal, fatness, strength);
 
 #ifdef PLATFORM_3DS
-    // task-6.48: an outfit built before
     PlayerCacheKey cacheKey;
     bool bCacheable =
         PlayerCacheMakeKey(cacheKey, pBones, clothesDescCopy, normal, fatness, strength, bCutsceneVersion);
@@ -1185,7 +1180,6 @@ RpClump *CClothesBuilder::CreateSkinnedClump(RpClump *pBones, RwTexDictionary *p
     ConstructGeometryAndSkinArrays(pBoneHier, &pGeometry, &pWeights, &pIndices, CLOTHES_MAX_MODELS, geomArray,
                                    materialArray);
 #ifdef PLATFORM_3DS
-    // task-6.48: kept for the next build
     if (bCacheable)
         PlayerCacheSave(cacheKey, pGeometry, pWeights, pIndices, geomArray, materialArray,
                         bBuildTextures ? pTxd : NULL, cacheStart);

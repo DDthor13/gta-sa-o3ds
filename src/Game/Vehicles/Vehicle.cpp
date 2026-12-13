@@ -94,9 +94,7 @@
 #include "../Animation/AnimBlendNode.h"
 #include "../Animation/AnimBlendSequence.h"
 #ifdef PLATFORM_3DS
-// task-6.130: headlight beams within vehicle draws
 #include "fx_fill_3ds.h"
-// task-65: special-vehicle C-Stick axis filter
 #include "special_stick_3ds.h"
 #endif
 
@@ -3009,10 +3007,7 @@ void CVehicle::FlyingControl(eFlightModel nType, float fYawControl, float fPitch
                 {
                     fThrottleControl = (pPad->GetAccelerate() - pPad->GetBrake()) / 255.0f;
 #ifdef PLATFORM_3DS
-                    // task-65: filter horizontal look out of Hydra throttle
-                    // task-65: superseded
-                    // if (CMaths::Abs(pPad->GetCarGunUpDown()) > 1.0f)
-                    //     fThrottleControl = pPad->GetCarGunUpDown() / PAD_STICK_RANGE;
+                    // Filter horizontal C-Stick bleed when reading vertical Hydra throttle input.
                     float fCarGunUD = GetModelIndex() == MODEL_HYDRA
                                           ? (float)Port3dsSpecialVehicleUpDown(pPad->GetCarGunLeftRight(),
                                                                                pPad->GetCarGunUpDown())
@@ -3091,11 +3086,7 @@ void CVehicle::FlyingControl(eFlightModel nType, float fYawControl, float fPitch
                     if (pPad->GetLookLeft())
                         fYawControl = -1.0f;
 #ifdef PLATFORM_3DS
-                    // task-65: suppress Hydra hover yaw bleed during thrust
-                    // task-65: superseded
-                    // float fCarGun = pPad->GetCarGunLeftRight();
-                    // if (CMaths::Abs(fCarGun) > 1.0f)
-                    //     fYawControl = pPad->GetCarGunLeftRight() / PAD_STICK_RANGE;
+                    // Suppress unintended Hydra hover yaw when pushing vertical C-Stick thrust input.
                     float fCarGun = GetModelIndex() == MODEL_HYDRA
                                         ? (float)Port3dsSpecialVehicleYawX(pPad->GetCarGunLeftRight(),
                                                                           pPad->GetCarGunUpDown())
@@ -7073,7 +7064,6 @@ bool8 CVehicle::DoHeadLightEffect(int32 lightId, CMatrix &matVehicle, bool8 isRi
 void CVehicle::DoHeadLightBeam(int32 lightId, CMatrix &matVehicle, bool8 isRight)
 {
 #ifdef PLATFORM_3DS
-    // task-6.130: class this beam apart
     PortFxClassScope portFxClass(PORT_FX_BEAM);
 #endif
     CVector lightPosLcl = ((CVehicleModelInfo *)CModelInfo::GetModelInfo(GetModelIndex()))

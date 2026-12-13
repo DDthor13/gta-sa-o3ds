@@ -53,7 +53,7 @@ struct CColDefAccelItem
 #define MAX_COL_DEFS 256
 
 #ifdef PLATFORM_3DS
-// task-6.47: one IPL file's checks and end state
+// Verification hashes and end-of-section state for one cached IPL section.
 struct CColAccelSection
 {
     uint32 hash;  // data hash before its related IPLs
@@ -63,14 +63,14 @@ struct CColAccelSection
     uint32 randCalls;  // rand calls its related IPLs make
 };
 
-// task-6.47: a LOD's children in the related IPLs
+// Cached LOD child count appended from related IPL instances.
 struct CColAccelLodCount
 {
     int32 index;  // in the file's instances
     int32 count;
 };
 
-// task-6.47: the file's counts, checks and end state
+// Summary counts, verification hashes, and final pool state stored in collision cache.
 struct CColAccelTotals
 {
     uint32 colHash;  // data hash before the collision bounds
@@ -122,11 +122,10 @@ public:
     static void addColDef(ColDef colDef);
     static void getColDef(ColDef &colDef);
 #ifdef PLATFORM_3DS
-    // task-6.47: the port's checks and replay
-    // - each check hashes the data read so far
-    // - a failed check rebuilds from that point
+    // Verify and replay cached collision data across startup phases:
+    // - Each checkpoint hashes data loaded so far; mismatches trigger partial cache rebuilds.
     static bool isColCacheLoading();
-    // task-56: true while building collision.cache on first launch
+    // Return true while the initial launch is generating the collision cache file.
     static bool isCacheSaving();
     static void checkCollision();
     static void beginSection();

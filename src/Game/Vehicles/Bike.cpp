@@ -58,8 +58,6 @@
 #include <stdio.h>
 #include "../Core/ModelIds.h"
 #ifdef PLATFORM_3DS
-// task-6.81: collision parts
-// task-6.92: update parts
 #include "update_stage_3ds.h"
 #else
 #define PORT_COLL_SCOPE(stage)

@@ -3,11 +3,7 @@
 
 #include "memory_3ds.h"
 
-// Heap minimum: logical budget plus main stack.
-// task-6.62: superseded, no margin above the budget
-// #define GTASA_3DS_HEAP_MIN (GTASA_3DS_HEAP_BUDGET + GTASA_3DS_MAIN_STACK_SIZE)
-// task-6.62: 1 MiB more keeps 5 MiB free
-// - reduced grant, laps: 4,993 KiB free at 49 MiB
+// Heap minimum adds a 1 MiB margin above the logical budget and main stack.
 #define GTASA_3DS_HEAP_MARGIN (1024 * 1024)
 #define GTASA_3DS_HEAP_MIN (GTASA_3DS_HEAP_BUDGET + GTASA_3DS_MAIN_STACK_SIZE + GTASA_3DS_HEAP_MARGIN)
 
@@ -17,12 +13,12 @@
 // - citro3d command buffer 262,144 bytes
 // - audio output 8,192 bytes
 // - headroom 256 KiB, 18.1 MiB total, rounded up
-// - task-6.28: now an 11 MiB pool plus the reserve
+// - includes an 11 MiB texture pool plus the linear reserve
 #define GTASA_3DS_LINEAR_MIN (19 * 1024 * 1024)
 
-// task-6.28: pools sized from the split
-// - linear reserve: everything but textures, 6.2 MB measured
-// - heap reserve: everything but streaming, 27-28 MB measured
+// Reserves subtracted from linear and heap sizes before sizing dynamic pools:
+// - linear reserve covers non-texture allocations (6.2 MB measured)
+// - heap reserve covers non-streaming allocations (27 to 28 MB measured)
 #define GTASA_3DS_LINEAR_RESERVE (8 * 1024 * 1024)
 #define GTASA_3DS_HEAP_RESERVE (28 * 1024 * 1024)
 
@@ -43,15 +39,13 @@ struct PortHeapSplit {
     unsigned int heap;
     unsigned int linear;
     PortHeapMode mode;
-    // task-6.28: texture pool and streaming counter
     unsigned int texture;
     unsigned int streaming;
 };
 
 // granted: memory left after the image is committed.
 PortHeapSplit PortHeapSplitForGrant(unsigned int granted);
-// task-6.49: both pools again under other caps
-// - same reserves; a cap above the room is cut
+// Recompute texture and streaming pool budgets under custom caps after subtracting fixed reserves.
 void PortHeapSplitSetCaps(PortHeapSplit *split, unsigned int textureCap, unsigned int streamingCap);
 const char *PortHeapModeName(PortHeapMode mode);
 

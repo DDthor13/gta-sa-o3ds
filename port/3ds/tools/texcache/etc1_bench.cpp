@@ -1,4 +1,4 @@
-// ETC1 encoder benchmark (task-6.86)
+// Benchmark comparing ETC1 encoders on sampled texture dictionaries
 // - level 0 of each texture in sampled dictionaries
 // - fast encoder against rg_etc1 low and medium, one thread
 // - speed, PSNR per channel, worst block; optional PNG crops

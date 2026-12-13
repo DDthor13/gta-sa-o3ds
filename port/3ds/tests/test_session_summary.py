@@ -64,7 +64,7 @@ CONVERSION_FAILURES = """[1] stream convert failed: index=10 kind=0 txd=90 txdLo
 [5] stream convert failed: index=20 kind=4 txd=-1 txdLoaded=0 count=1 total=6
 [6] stream convert failed: index=30 kind=2 txd=-1 txdLoaded=0 count=1 total=7
 """
-# task-8.47: the path and the trace fields
+# Sample conversion failure lines including resource path and trace fields
 CONVERSION_PATHS = """[1] stream convert failed: index=10 kind=0 txd=90 txdLoaded=0 why=txd ch=0 kib=12 txdAtRequest=none \
 txdAtRead=ch1 txdNow=ch1 count=1 total=1
 [2] stream convert failed: index=11 kind=0 txd=90 txdLoaded=0 why=txd ch=0 kib=20 txdAtRequest=none \

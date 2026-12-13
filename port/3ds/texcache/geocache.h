@@ -1,8 +1,7 @@
 #ifndef GTASA_3DS_GEOCACHE_H
 #define GTASA_3DS_GEOCACHE_H
 
-// Geometry cache of converted map models (task-6.57)
-// - decision-18; specification in platform-inventory.md
+// Binary cache of converted static world map geometries:
 // - texture cache sections, slots, checksums reused
 // - portable C++98 over stdio, host and console
 
@@ -18,14 +17,10 @@ const uint16_t CONTAINER_MINOR = 0;
 const uint16_t CONTAINER_PATCH = 0;
 // Converter: vertex layout, shader inputs, groups, code
 // - another version discards the whole file
-// task-6.60: superseded
-// const uint16_t CONVERTER_MAJOR = 2;
 const uint16_t CONVERTER_MAJOR = 3;
 const uint16_t CONVERTER_MINOR = 0;
 const uint16_t CONVERTER_PATCH = 0;
 
-// task-6.60: superseded
-// const uint32_t ENTRY_HEADER_BYTES = 96;
 const uint32_t ENTRY_HEADER_BYTES = 144;
 const uint32_t GROUP_BYTES = 96;
 // Block start within an entry
@@ -132,7 +127,7 @@ struct EntryInfo {
     float sphere[4];
     float boxMin[3];
     float boxMax[3];
-    // task-6.60: packed vertex offset and scale
+    // Per-model quantization offset and scale for 16-bit packed vertices.
     float posOffset[3];
     float posScale[3];
     float uvOffset[2];

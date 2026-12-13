@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 
-// task-63: piecewise-linear frame-time tail histogram
+// Piecewise-linear histogram recording frame-time tails across three resolution bands.
 // - [0..79]: 0..40,000 us in 500 us steps
 // - [80..111]: 40,000..104,000 us in 2,000 us steps
 // - [112..126]: 104,000..344,000 us in 16,000 us steps

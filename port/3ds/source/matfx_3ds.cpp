@@ -1,4 +1,4 @@
-// MatFX passes of world atomics (task-6.24, task-61)
+// MatFX environment-map pass setup for world and building atomics:
 // - env map passes draw when MatFxEnv toggle is enabled
 // - dual passes stay base-only and are logged once
 #include <rwcore.h>

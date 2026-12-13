@@ -26,53 +26,52 @@ const char TEST_INPUT_SCRIPT[] = "sdmc:/3ds/gtasa/user/test-input";
 const char FLUSH_EXPLICIT_MARKER[] = "sdmc:/3ds/gtasa/user/flush-explicit";
 const char DRAW_CITRO3D_MARKER[] = "sdmc:/3ds/gtasa/user/draw-citro3d";
 const char DRAW_COMPARE_MARKER[] = "sdmc:/3ds/gtasa/user/draw-compare";
-// task-6.69: Im2D through immediate mode; compares of both
+// Marker files enabling immediate-mode Im2D drawing and path comparison frames.
 const char IM2D_IMMEDIATE_MARKER[] = "sdmc:/3ds/gtasa/user/im2d-immediate";
 const char IM2D_COMPARE_MARKER[] = "sdmc:/3ds/gtasa/user/im2d-compare";
-// task-6.99: command list in parts; compares of both
-// task-6.105: parts by default; this sends it whole
+// Submit GPU command list as a single block instead of split parts.
 const char COMMAND_WHOLE_MARKER[] = "sdmc:/3ds/gtasa/user/command-whole";
 const char PARTS_COMPARE_MARKER[] = "sdmc:/3ds/gtasa/user/parts-compare";
-// task-8.9: port threads stay on core 0
+// Pin all port worker threads to core 0 instead of core 2.
 const char CORE0_ONLY_MARKER[] = "sdmc:/3ds/gtasa/user/core0-only";
-// task-6.43: skinning inline, or jobs checked
+// Run skinning inline on the main thread or verify async job results.
 const char SKIN_INLINE_MARKER[] = "sdmc:/3ds/gtasa/user/skin-inline";
 const char SKIN_VERIFY_MARKER[] = "sdmc:/3ds/gtasa/user/skin-verify";
-// task-6.55: skin jobs joined at each draw
+// Join pending skinning jobs immediately before each draw call.
 const char SKIN_JOIN_DRAW_MARKER[] = "sdmc:/3ds/gtasa/user/skin-join-draw";
-// task-6.53: grass one draw per plant, or per texture
+// Draw grass blades individually per plant or grouped per texture.
 const char GRASS_PER_PLANT_MARKER[] = "sdmc:/3ds/gtasa/user/grass-per-plant";
 const char GRASS_GROUPED_MARKER[] = "sdmc:/3ds/gtasa/user/grass-grouped";
-// task-6.78: grass vertices kept across frames
+// Keep converted grass vertex buffers cached across frames.
 const char GRASS_KEPT_MARKER[] = "sdmc:/3ds/gtasa/user/grass-kept";
 const char DRAW_DISTANCE_FILE[] = "sdmc:/3ds/gtasa/user/draw-distance";
-// task-6.40: vehicle low-detail switch scale
+// Override the vehicle low-detail LOD switch distance scale.
 const char VEHICLE_LOD_FILE[] = "sdmc:/3ds/gtasa/user/vehicle-lod";
-// task-6.79: low-detail vehicles draw their wheels
+// Draw wheels on low-detail vehicles instead of omitting them.
 const char VEHICLE_FAR_WHEELS_MARKER[] = "sdmc:/3ds/gtasa/user/vehicle-far-wheels";
-// task-6.83: each wheel its own draws
+// Emit individual draw calls for each vehicle wheel rather than batching.
 const char VEHICLE_WHEELS_APART_MARKER[] = "sdmc:/3ds/gtasa/user/vehicle-wheels-apart";
-// task-6.49: texture and streaming caps, MiB
+// Override texture and streaming memory caps in MiB.
 const char MEMORY_CAPS_FILE[] = "sdmc:/3ds/gtasa/user/memory-caps";
-// task-6.86: ETC1 encoder benchmark before the game
+// Run the ETC1 texture encoder benchmark before launching the game.
 const char ETC1_BENCH_MARKER[] = "sdmc:/3ds/gtasa/user/etc1-bench";
-// task-8.16: fixed seeds and frame step
+// Enable deterministic seeds, frame stepping, and synchronous streaming.
 const char REPEATABLE_MARKER[] = "sdmc:/3ds/gtasa/user/repeatable";
-// task-6.91: the PC's vendor logos before the title
+// Show PC vendor logo fades before the title screen.
 const char PC_LOGOS_MARKER[] = "sdmc:/3ds/gtasa/user/pc-logos";
-// task-6.34: CD-order, unbounded streaming for comparison
+// Use unbounded CD-order streaming instead of memory-capped streaming.
 const char STREAM_LEGACY_MARKER[] = "sdmc:/3ds/gtasa/user/stream-legacy";
-// task-6.12: texture cache in user/, generated there
+// Store and generate the texture cache inside the user directory.
 const char TEXCACHE_TEST_MARKER[] = "sdmc:/3ds/gtasa/user/texcache-test";
-// task-6.12: a third generation worker on core 1
+// Spawn a third texture-cache generation worker on core 1.
 const char TEXCACHE_CORE1_MARKER[] = "sdmc:/3ds/gtasa/user/texcache-core1";
-// task-6.70: every node timed for the draw cost
+// Time every scene-graph node for draw-cost profiling.
 const char DRAW_COST_WHOLE_MARKER[] = "sdmc:/3ds/gtasa/user/draw-cost-whole";
-// task-6.84: start as if no texture cache
+// Bypass the prebuilt texture cache and decode every texture at runtime.
 const char TEXCACHE_OFF_MARKER[] = "sdmc:/3ds/gtasa/user/texcache-off";
-// task-6.88: two callers' lines every second frame
+// Update corona and city-noise 2D lines at half frame rate.
 const char LINES_HALF_RATE_MARKER[] = "sdmc:/3ds/gtasa/user/lines-half-rate";
-// task-43: mock updater state for UI verification
+// Provide mock updater states for testing the in-game update menu.
 const char TEST_UPDATE_MOCK[] = "sdmc:/3ds/gtasa/user/test-update-mock";
 const size_t MAX_CACHED_DIRECTORIES = 64;
 const size_t MAX_CACHED_DIRECTORY_ENTRIES = 2048;
@@ -96,8 +95,7 @@ DirectoryCache directoryCache[MAX_CACHED_DIRECTORIES];
 size_t directoryCacheSize;
 size_t directoryEntryCount;
 bool directoryCacheSaturated;
-// task-6.91: folders a walk matched, by path
-// - missing files skip the per-folder existence checks
+// Folders matched by case walk so missing files skip repeated directory checks.
 DirectoryEntries matchedFolders;
 
 std::string JoinPath(const std::string &folder, const std::string &name)
@@ -145,9 +143,7 @@ std::string NormalizePath(const char *path)
     return result;
 }
 
-// task-6.103: the folder chdir last entered, absolute
-// - a chdir there again is skipped
-// - empty: unknown, the next chdir runs
+// Last absolute folder entered via chdir; empty forces the next chdir to run.
 std::string currentFolder;
 
 bool Absolute(const std::string &path)
@@ -155,7 +151,7 @@ bool Absolute(const std::string &path)
     return !path.empty() && (path[0] == '/' || path.find(':') != std::string::npos);
 }
 
-// task-42: absolute working directory for relative cache keys
+// Resolve current working directory to an absolute key for relative cache lookups.
 std::string ActiveWorkingDirectory()
 {
     if (!currentFolder.empty())
@@ -191,8 +187,6 @@ DirectoryCache *FindDirectoryCache(const std::string &folder)
 
 DirectoryCache *CacheDirectory(const std::string &folder)
 {
-    // task-42: superseded, relative keys poisoned cache after chdir
-    // DirectoryCache *cached = FindDirectoryCache(folder);
     std::string key = CacheKey(folder);
     DirectoryCache *cached = FindDirectoryCache(key);
     if (cached)
@@ -232,25 +226,9 @@ DirectoryCache *CacheDirectory(const std::string &folder)
 std::string MatchComponent(const std::string &folder, const std::string &name, bool checkDirect = true)
 {
     std::string direct = JoinPath(folder, name);
-    // task-6.91: superseded, checked when known missing
-    // if (access(direct.c_str(), F_OK) == 0 || name == "..")
     if (name == ".." || (checkDirect && access(direct.c_str(), F_OK) == 0))
         return name;
 
-    // task-6.2: superseded
-    // const char *nativeFolder = folder.empty() ? "." : folder.c_str();
-    // DIR *dir = opendir(nativeFolder);
-    // if (!dir)
-    //     return name;
-    // std::string found = name;
-    // while (struct dirent *entry = readdir(dir)) {
-    //     if (strcasecmp(entry->d_name, name.c_str()) == 0) {
-    //         found = entry->d_name;
-    //         break;
-    //     }
-    // }
-    // closedir(dir);
-    // return found;
     DirectoryCache *cached = CacheDirectory(folder);
     if (!cached)
         return name;
@@ -286,9 +264,7 @@ std::string ResolveComponents(const std::string &text)
             end = text.size();
         std::string part = text.substr(start, end - start);
         if (!part.empty() && end < text.size()) {
-            // A folder: matched once per run
-            // task-42: superseded, relative key stale across chdir
-            // std::string folder = text.substr(0, end);
+            // Match each directory prefix once per run using an absolute cache key.
             std::string folder = CacheKey(text.substr(0, end));
             DirectoryEntries::const_iterator known = matchedFolders.find(folder);
             if (known != matchedFolders.end())
@@ -314,10 +290,7 @@ bool ReadOnlyMode(const char *mode)
     return mode && mode[0] == 'r' && !strchr(mode, '+');
 }
 
-// task-6.103: user/ listed once for the test switches
-// - a missing switch costs no failed card open
-// - names without case, as the card's file system
-// - the game writes none of these files
+// Case-insensitive cache of user directory entries populated once to avoid failed card opens.
 DirectoryEntries userFiles;
 // 0 not tried, 1 listed, -1 not listed
 int userListing;
@@ -349,7 +322,7 @@ bool UserFileMayExist(const char *path)
     return userListing != 1 || userFiles.find(name) != userFiles.end();
 }
 
-// Superseded per switch: access(path, F_OK) == 0
+// Check marker existence against the cached user directory listing before falling back to access.
 bool UserFileExists(const char *path)
 {
     if (!UserFileMayExist(path))
@@ -359,8 +332,7 @@ bool UserFileExists(const char *path)
     return access(path, F_OK) == 0;
 }
 
-// task-6.103: one check of a file found as given
-// - ResolvePath's check, then access's, was two
+// Check file readability directly first, then resolve case components once on failure.
 bool FoundReadable(const char *path)
 {
     std::string text = NormalizePath(path);
@@ -381,9 +353,7 @@ std::string ResolvePath(const char *path)
     return ResolveComponents(text);
 }
 
-// task-6.91: open as given, match case on failure
-// - an existing file costs one card open, not two
-// - a missing one skips the existence check and reopen
+// Open read-only paths directly first, falling back to case-matched resolution only on failure.
 FILE *PortOpenPath(const char *path, const char *mode)
 {
     if (!ReadOnlyMode(mode))
@@ -413,27 +383,23 @@ const char *PortUserDirectory()
 
 bool PortSelectDataDirectory(int *, char **)
 {
-    // task-6.103: the game's next chdir runs
+    // Clear cached working folder so the next chdir refreshes it.
     currentFolder.clear();
     if (chdir(DATA_DIRECTORY) != 0) {
         PortDiagFailure("data chdir", DATA_DIRECTORY, errno);
         return false;
     }
     currentFolder = DATA_DIRECTORY;
-    // task-6.103: superseded, the file checked twice
-    // bool imageReady = access(ResolvePath("models\\gta3.img").c_str(), R_OK) == 0;
     bool imageReady = FoundReadable("models\\gta3.img");
     if (!imageReady)
         PortDiagFailure("data access", "models\\gta3.img", errno);
-    // bool dataReady = access(ResolvePath("data\\gta.dat").c_str(), R_OK) == 0;
     bool dataReady = FoundReadable("data\\gta.dat");
     if (!dataReady)
         PortDiagFailure("data access", "data\\gta.dat", errno);
     return imageReady && dataReady;
 }
 
-// task-6.103: stat(ResolvePath(path)) with one card check
-// - ResolvePath checks the path as given, then stat
+// Stat path directly first, falling back to component case resolution once on failure.
 bool PortStatPath(const char *path, struct stat *info)
 {
     std::string text = NormalizePath(path);
@@ -446,20 +412,11 @@ bool PortStatPath(const char *path, struct stat *info)
 
 extern "C" int gtasa_chdir(const char *path)
 {
-    // task-6.91: superseded, existence check first
-    // return chdir(ResolvePath(path).c_str());
-    // As given first; the case walk on failure
-    // task-6.103: superseded, every chdir on the card
-    // if (chdir(NormalizePath(path).c_str()) == 0)
-    //     return 0;
-    // return chdir(ResolvePath(path).c_str());
     std::string folder = NormalizePath(path);
     if (Absolute(folder) && folder == currentFolder)
         return 0;
     currentFolder.clear();
     if (chdir(folder.c_str()) == 0) {
-        // task-42: superseded, stored relative paths as currentFolder
-        // currentFolder = folder;
         if (Absolute(folder))
             currentFolder = folder;
         return 0;
@@ -489,10 +446,9 @@ bool PortTestNewGameRequested()
     return UserFileExists(NEW_GAME_MARKER);
 }
 
-// task-7.9: bytes read, -1 when absent
+// Read scripted input file into buffer, returning bytes read or -1 when absent.
 int PortReadTestInputScript(char *text, unsigned size)
 {
-    // task-6.103: no failed open when not listed
     if (!UserFileMayExist(TEST_INPUT_SCRIPT))
         return -1;
     FILE *file = fopen(TEST_INPUT_SCRIPT, "rb");
@@ -504,7 +460,7 @@ int PortReadTestInputScript(char *text, unsigned size)
     return (int)length;
 }
 
-// task-43: mock updater state, -1 when absent
+// Read mock updater configuration into buffer, returning bytes read or -1 when absent.
 int PortReadTestUpdateMock(char *text, unsigned size)
 {
     if (!UserFileMayExist(TEST_UPDATE_MOCK))
@@ -523,37 +479,31 @@ bool PortTestFlushExplicitRequested()
     return UserFileExists(FLUSH_EXPLICIT_MARKER);
 }
 
-// task-6.46: world draws through citro3d
 bool PortTestDrawCitro3dRequested()
 {
     return UserFileExists(DRAW_CITRO3D_MARKER);
 }
 
-// task-6.46: frozen frames, both draw paths
 bool PortTestDrawCompareRequested()
 {
     return UserFileExists(DRAW_COMPARE_MARKER);
 }
 
-// task-6.69: Im2D as before the buffers
 bool PortTestIm2DImmediateRequested()
 {
     return UserFileExists(IM2D_IMMEDIATE_MARKER);
 }
 
-// task-6.69: frozen frames, both Im2D paths
 bool PortTestIm2DCompareRequested()
 {
     return UserFileExists(IM2D_COMPARE_MARKER);
 }
 
-// task-6.105: the command list whole, as before parts
 bool PortTestCommandWholeRequested()
 {
     return access(COMMAND_WHOLE_MARKER, F_OK) == 0;
 }
 
-// task-6.99: frozen frames, whole and in parts
 bool PortTestPartsCompareRequested()
 {
     return access(PARTS_COMPARE_MARKER, F_OK) == 0;
@@ -579,7 +529,6 @@ bool PortTestDrawCostWholeRequested()
     return UserFileExists(DRAW_COST_WHOLE_MARKER);
 }
 
-// task-6.84: every texture through the decoder
 bool PortTestTexCacheOffRequested()
 {
     return UserFileExists(TEXCACHE_OFF_MARKER);
@@ -635,28 +584,24 @@ bool PortTestGrassKeptRequested()
     return UserFileExists(GRASS_KEPT_MARKER);
 }
 
-// task-6.88: coronas and city noise at half rate
 bool PortTestLinesHalfRateRequested()
 {
     return UserFileExists(LINES_HALF_RATE_MARKER);
 }
 
-// task-8.16: fixed seeds and frame step
 bool PortTestRepeatableRequested()
 {
     return UserFileExists(REPEATABLE_MARKER);
 }
 
-// task-6.91: the PC's vendor logos before the title
 bool PortPcLogosRequested()
 {
     return UserFileExists(PC_LOGOS_MARKER);
 }
 
-// task-8.7: bytes read, -1 when absent
+// Read custom draw distance file into buffer, returning bytes read or -1 when absent.
 int PortReadDrawDistanceFile(char *text, unsigned size)
 {
-    // task-6.103: no failed open when not listed
     if (!UserFileMayExist(DRAW_DISTANCE_FILE))
         return -1;
     FILE *file = fopen(DRAW_DISTANCE_FILE, "rb");
@@ -668,10 +613,9 @@ int PortReadDrawDistanceFile(char *text, unsigned size)
     return (int)length;
 }
 
-// task-6.40: bytes read, -1 when absent
+// Read custom vehicle LOD scale file into buffer, returning bytes read or -1 when absent.
 int PortReadVehicleLodFile(char *text, unsigned size)
 {
-    // task-6.103: no failed open when not listed
     if (!UserFileMayExist(VEHICLE_LOD_FILE))
         return -1;
     FILE *file = fopen(VEHICLE_LOD_FILE, "rb");
@@ -683,10 +627,9 @@ int PortReadVehicleLodFile(char *text, unsigned size)
     return (int)length;
 }
 
-// task-6.49: bytes read, -1 when absent
+// Read custom memory caps file into buffer, returning bytes read or -1 when absent.
 int PortReadMemoryCapsFile(char *text, unsigned size)
 {
-    // task-6.103: no failed open when not listed
     if (!UserFileMayExist(MEMORY_CAPS_FILE))
         return -1;
     FILE *file = fopen(MEMORY_CAPS_FILE, "rb");

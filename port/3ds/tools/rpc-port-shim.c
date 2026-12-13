@@ -60,7 +60,7 @@ __attribute__((used)) static struct {
     {(const void *)shim_bind, (const void *)bind},
 };
 #else
-// task-45: Linux LD_PRELOAD interposition via RTLD_NEXT
+// Interpose bind on Linux using LD_PRELOAD and RTLD_NEXT
 typedef int (*real_bind_fn)(int, const struct sockaddr *, socklen_t);
 
 int bind(int fd, const struct sockaddr *address, socklen_t length)

@@ -3,7 +3,7 @@
 #include "Game.h"
 #include <rwcore.h>
 #ifdef PLATFORM_3DS
-// task-6.81: memcpy for the heading cache
+// Needed for memcpy in the bit-exact heading cache.
 #include <string.h>
 #endif
 
@@ -132,10 +132,10 @@ void PrintNumMatrices(char *pChar)
 }
 
 #ifdef PLATFORM_3DS
-// task-6.81: sine and cosine by exact heading bits
-// - a hit returns what sinf and cosf returned
-// - buildings keep their headings from frame to frame
-// - main thread only: no locking
+// Cache sinf and cosf results keyed by exact IEEE-754 heading bits:
+// - Cache hits return identical bit patterns to calling sinf and cosf.
+// - Static buildings preserve headings across frames, yielding high cache hit rates.
+// - Accessed only from the main thread without synchronization.
 #define HEADING_CACHE_SIZE 512  // a power of two
 
 struct HeadingSinCos

@@ -43,7 +43,7 @@ def sha(path):
 class HostServer:
     # The server starts with its PIN on.
     def __init__(self, env=None, card=None, pin=None):
-        # task-8.30: a fixed PIN and a card kept for the next start
+        # Support fixed PIN and preserved SD card directory across restarts
         self.directory = None if card else tempfile.TemporaryDirectory(prefix="console-deploy-card-")
         self.card = Path(card or self.directory.name)
         if pin:
@@ -77,14 +77,14 @@ class Relay:
     def __init__(self, target_port, cut_after=None, on_cut=None, drop_copy_replies=0):
         self.target_port = target_port
         self.cut_after = cut_after
-        # task-8.27: after a cut; COPY replies to drop
+        # Callback on connection cut and number of COPY replies dropped
         self.on_cut = on_cut
         self.drop_copy_replies = drop_copy_replies
         self.dropped_copies = 0
         self.sent = 0
         self.cuts = 0
         self.lock = threading.Lock()
-        # task-8.30: the server is away
+        # Simulate server unavailability by dropping incoming connections when true
         self.down = False
         self.listener = socket.socket()
         self.listener.bind(("127.0.0.1", 0))
@@ -158,7 +158,7 @@ class HostServerTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory(prefix="console-deploy-local-")
         self.addCleanup(self.temporary.cleanup)
         self.local = Path(self.temporary.name)
-        # task-8.35: a run names no game file unless a test lists some
+        # Empty game-files list so runs skip required-file checks unless overridden
         self.game_files = self.local / "game-files.list"
         self.game_files.write_text("# no files\n")
 
@@ -334,7 +334,7 @@ class HostServerTests(unittest.TestCase):
         self.assertEqual(code, 2)
 
     def test_required_game_files_are_sent_checked_and_named_when_missing(self):
-        # task-8.35: the root-level file of the list goes with the folders, a gap is named
+        # Root-level required files sync alongside folders and missing ones report
         game, _ = self.make_game(big=MIB)
         (game / "stream.ini").write_bytes(b"stream\n" * 20)
         (game / "gta_sa.exe").write_bytes(os.urandom(500))
@@ -571,7 +571,7 @@ class HostServerTests(unittest.TestCase):
         self.assertLess(second, remaining + 2 * MIB)
 
     def test_send_file_resumes_a_cut_upload_in_the_next_run(self):
-        # task-8.26: one file, the sync's sender
+        # Verify single-file send uses the same resume mechanism as sync
         data = self.local / "pack.bin"
         data.write_bytes(os.urandom(24 * MIB))
         relay = Relay(self.server.port, cut_after=9 * MIB)
@@ -627,7 +627,7 @@ class HostServerTests(unittest.TestCase):
         return self.deploy("--range-size", "4", "send-file", str(data), "/3ds/gtasa/extra/pack.bin", *extra, url=url)
 
     def test_a_lost_partial_file_is_copied_back_and_the_ranges_end_the_file(self):
-        # task-8.27: the card loses the part
+        # Verify recovery when console loses the active partial upload file
         data = self.pack()
         part = self.server.gtasa("extra", ".pack.bin.part")
         relay = Relay(self.server.port, cut_after=6_000_000, on_cut=lambda: part.unlink(missing_ok=True))
@@ -734,7 +734,7 @@ class HostServerTests(unittest.TestCase):
 
 @unittest.skipUnless(SERVER.is_file(), "no host build of the console file server; set CONSOLE_DEPLOY_TEST_SERVER")
 class HostSessionTests(unittest.TestCase):
-    # task-8.30: the server leaves for the game and comes back; a relay in front of it keeps the address
+    # Relay preserves server address while server restarts between game runs
     PIN = "654321"
     OLD = b"[1000] startup: mode=old\n[1001] build: aaaaaaaaa cia\n[1200] exit requested: Home\n"
     NEW = (b"[5000] startup: mode=cia\n[5001] build: 5ccd6f5e4 cia\n[6000] test switch: player control\n"
@@ -855,7 +855,7 @@ class HostSessionTests(unittest.TestCase):
         self.assertEqual((dated / "headless.log").read_bytes(), self.OLD + self.NEW)
 
     def test_a_session_with_a_required_game_file_missing_is_refused_before_the_title_starts(self):
-        # task-8.35: nothing is placed and the title is not started
+        # Missing required files abort session before modifying card or launching
         self.game_files.write_text("required stream.ini\n")
         script = self.write("run.input", b"0 -\n")
         before = self.card_files()

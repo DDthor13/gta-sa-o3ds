@@ -5,9 +5,9 @@
 #include <stdint.h>
 #include <stdio.h>
 
-// task-6.47: collision and IPL bounds cache file
-// - the first load writes it, later loads read it
-// - header: magic, version, layout, payload size, CRC-32
+// Cache file storing precomputed collision and IPL bounds across launches:
+// - written on first load and read back on later launches
+// - header validates magic, version, struct layout hash, payload size, and CRC-32
 #define GTASA_3DS_COLCACHE_DIR "sdmc:/3ds/gtasa/cache"
 #define GTASA_3DS_COLCACHE_PATH "sdmc:/3ds/gtasa/cache/collision.cache"
 

@@ -1,7 +1,7 @@
-// task-8.8: the update split sums to the update time
+// Host unit tests verifying update stage splits sum to update time
 #include "counters_3ds.h"
 #include "update_stage_3ds.h"
-// task-6.56: and the render split to the render time
+// Verify render stage splits sum to total frame render time
 #include "render_stage_3ds.h"
 #include "visibility_3ds.h"
 
@@ -20,26 +20,21 @@ int failures;
 // System tick, set by the test
 u64 tick;
 char updateReport[512];
-// task-8.10: superseded, the screen takes figures
-// char screenRows[160];
 long long figureValue[PORT_FIGURES];
 long long figureCapacity[PORT_FIGURES];
 char countsReport[512];
-// task-8.66: labelled throw totals
+// Buffer capturing snapped airborne episode counts report
 char countsSnapReport[512];
 int updateReports;
 char renderReport[512];
 int renderReports;
-// task-6.81: collision lines
+// Buffers capturing collision summary and breakdown reports
 char collReport[512];
 char collPartsReport[512];
-// task-6.113: the counters line and the GSP's log
-// task-63: superseded, room for frame tail fields
-// char countersReport[512];
-// char snapReport[512];
+// Buffers for counters summary and snap lines with GSP metrics
 char countersReport[640];
 char snapReport[640];
-// task-6.130: per-class report
+// Buffer capturing per-class particle fill report line
 char fxClassReport[640];
 char eventReport[128];
 GSPGPU_PerfLog perfLog;
@@ -81,7 +76,7 @@ void Frame(u64 base, bool begin)
     for (int i = 0; i < 3; i++)
         PortUpdateCount(PORT_UPDATE_COUNT_ANIM);
     PortUpdateCount(PORT_UPDATE_COUNT_ANIM_ACTIVE);
-    // task-8.66: one airborne episode per update
+    // Record one airborne episode per frame update
     PortCountersThrown();
     tick = base + 7 * MS;
     if (begin) {
@@ -94,7 +89,7 @@ void Frame(u64 base, bool begin)
 }
 
 #ifdef GTASA_3DS_COLL_PARTS
-// task-6.81: one frame of collision calls, 7 ms of update
+// Simulate one frame of collision queries over 7 ms update:
 // - ctlPed: 640 queries of 500 ticks, 300 in a line test
 // - each query holds a nested query, not counted
 // - coll: 64 ProcessCollision calls of 1000 ticks, one CheckCollision each
@@ -149,7 +144,7 @@ long Field(const char *report, const char *name)
 }
 #endif
 
-// task-6.56: a frame rendering from 1 to 20 ms
+// Simulate one frame rendering from 1 to 20 ms:
 // - sky 2, lists 1, detail 2
 // - characters 3, skin 2 nested in them
 // - alpha 2, an alpha-list vehicle 2, its driver 1
@@ -212,7 +207,7 @@ void RenderFrame(u64 base)
     PortCountersFrameEnd();
 }
 
-// task-6.113: frames whose GSP totals advance
+// Advance simulated GSP performance counters over multiple frames:
 // - fill0, fill1, list, transfer us each frame
 void GpuFrames(u64 base, int frames, u32 fill0, u32 fill1, u32 list, u32 xfer)
 {
@@ -242,7 +237,7 @@ u64 svcGetSystemTick() { return tick; }
 // Main thread: no libctru thread object
 Thread threadGetCurrent() { return NULL; }
 Result GSPGPU_FlushDataCache(const void *, u32) { return 0; }
-// task-6.113: the GSP's log as the test sets it
+// Stub GSP performance log mode and counter queries for tests
 Result GSPGPU_SetPerfLogMode(bool enabled)
 {
     perfLogModeCalls++;
@@ -271,7 +266,7 @@ void PortDiagReport(const char *event, const char *detail)
         updateReports++;
     } else if (strcmp(event, "counters update counts") == 0)
         snprintf(countsReport, sizeof(countsReport), "%s", detail);
-    // task-8.66: keep the labelled counts too
+    // Capture snapped update counts report line for assertions
     else if (strcmp(event, "counters update counts snap") == 0)
         snprintf(countsSnapReport, sizeof(countsSnapReport), "%s", detail);
     else if (strcmp(event, "counters coll") == 0)
@@ -282,7 +277,7 @@ void PortDiagReport(const char *event, const char *detail)
         snprintf(countersReport, sizeof(countersReport), "%s", detail);
     else if (strcmp(event, "counters snap") == 0)
         snprintf(snapReport, sizeof(snapReport), "%s", detail);
-    // task-6.130: keep the class report
+    // Capture per-class particle fill report line for assertions
     else if (strcmp(event, "counters fx class") == 0)
         snprintf(fxClassReport, sizeof(fxClassReport), "%s", detail);
     else if (strcmp(event, "counters render") == 0) {
@@ -298,9 +293,7 @@ void PortMemoryGetUsage(PortMemoryUsage *usage)
 
 void PortDiagScreenCounters(const char *) {}
 void PortThreadsInterval(unsigned long long, bool) {}
-// task-6.34: stream counters' dependencies
-// task-6.113: superseded, the GPU parts log one
-// void PortDiagEvent(const char *, const char *) {}
+// Capture GPU parts diagnostic events for counters tests
 void PortDiagEvent(const char *event, const char *detail)
 {
     if (strncmp(detail, "gpu parts", 9) == 0)
@@ -315,18 +308,13 @@ unsigned long long PortDiagScreenRefreshTicks()
     return 0;
 }
 
-// task-8.10: superseded by figures
-// void PortDiagScreenUpdateSplit(const char *text)
-// {
-//     snprintf(screenRows, sizeof(screenRows), "%s", text);
-// }
 void PortDiagScreenFigure(PortScreenFigure figure, long long value, long long capacity)
 {
     figureValue[figure] = value;
     figureCapacity[figure] = capacity;
 }
 void PortDiagScreenText(PortScreenText, const char *) {}
-// task-6.91: the start-up table's waits
+// Stub startup wait and frame hooks used by counters module
 void PortStartupWaited(int, unsigned long long) {}
 void PortStartupFrame(unsigned long long) {}
 
@@ -345,10 +333,6 @@ int main()
     CHECK(Has(" stream=4000 script=1000 "));
     CHECK(Has(" ctlPed=0 "));
     CHECK(Has(" audio=0 "));
-    // task-8.10: superseded, groups are figures
-    // // The screen rows hold groups of stages, six to a row, the rest last
-    // CHECK(strcmp(screenRows, "st4.0 sc1.0 pc0.0 pd0.0 vh0.0 an0.0\nwd0.0 cl0.0 cm0.0 fx0.0 pl0.0 sh0.0\n"
-    //                          "au0.0 vs0.0 pr0.0 ot2.0") == 0);
     // Group figures: us per frame against the update
     CHECK(figureValue[PORT_FIGURE_UPDATE_STREAM] == 4000 && figureCapacity[PORT_FIGURE_UPDATE_STREAM] == 7000);
     CHECK(figureValue[PORT_FIGURE_UPDATE_SCRIPT] == 1000);
@@ -358,12 +342,12 @@ int main()
     // Entries and counts per frame
     CHECK(strstr(countsReport, "n=10 ctlPed=1 ctlVeh=0 ") == countsReport);
     CHECK(strstr(countsReport, " anim=3/1 ") != NULL);
-    // task-8.66: episodes are raw window totals
+    // Verify episode counts report raw totals across the window
     CHECK(strstr(countsReport, " thrown=10") != NULL);
-    // task-6.113: on at the first begin, read as each second closes
+    // Verify GSP perf log enables on begin and polls per second
     CHECK(perfLogModeCalls == 1 && perfLogReads == 11);
     CHECK(CountersHas(" gpuparts=-"));
-    // task-6.130: every class reports two decimals
+    // Verify each FX class formats four metrics with two decimals
     CHECK(strstr(fxClassReport, "meter=0 particle=0.00/0.00/0.00/0.00 light=") == fxClassReport);
     CHECK(strstr(fxClassReport, " unclassed=0.00/0.00/0.00/0.00") != NULL);
 
@@ -378,7 +362,7 @@ int main()
     // named stages plus other make the update
     CHECK(Has(" sum=5000 other=996000 "));
 
-    // task-6.56: render stages and other make the render
+    // Verify render stage durations and unattributed time sum to render total
     CHECK(PortRenderStageEnter(PORT_RENDER_SKY) == -1);
     base += 10 * FRAME_MS * MS;
     renderReports = 0;
@@ -391,7 +375,7 @@ int main()
     CHECK(strstr(renderReport, " ents=1/0/1/3 skins=1") != NULL);
 
 #ifdef GTASA_3DS_COLL_PARTS
-    // task-6.81: collision calls fold back into their stages
+    // Verify collision query durations fold back into parent update stages
     base += 10 * FRAME_MS * MS;
     updateReports = 0;
     for (int i = 0; i < 10; i++)
@@ -416,7 +400,7 @@ int main()
     CHECK(Field(collPartsReport, " store=") == streamUs);
 #endif
 
-    // task-6.113: the GSP's operation times per frame
+    // Verify GSP GPU operation deltas report per frame across counter wraps:
     // - the first frame jumps across the wrap: not counted
     // - eight frames advance; the last has no list
     base += 10 * FRAME_MS * MS;
@@ -440,10 +424,10 @@ int main()
     PortCountersSnap("g");
     CHECK(strstr(snapReport, "label=g n=10 ") == snapReport);
     CHECK(strstr(snapReport, " gpuparts=200/150/3000/700") != NULL);
-    // task-63: per-window and per-snap tail percentiles and VBlank misses
+    // Verify per-window and per-snap tail percentiles and VBlank overrun counts
     CHECK(CountersHas(" pct=1001000/1001000/1001000 o33=10/10"));
     CHECK(strstr(snapReport, " pct=1001000/1001000/1001000 o33=10/10") != NULL);
-    // task-8.66: snap episode counts restart raw
+    // Verify snapped update counts reset raw totals per snap interval
     CHECK(strstr(countsSnapReport, "label=g ") == countsSnapReport);
     CHECK(strstr(countsSnapReport, " thrown=10") != NULL);
     // An emulator without the call: stale words cleared

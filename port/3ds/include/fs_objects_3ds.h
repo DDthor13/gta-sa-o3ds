@@ -3,10 +3,8 @@
 
 #include <3ds.h>
 
-// task-8.60: file system objects the process holds
-// - files and directories, every thread, from the first open
-// - counters builds, through the card call wraps
-// - a table of handles with each path's last part
+// Tracks open filesystem handles across all threads via FS wrapper hooks in counters builds:
+// - records active file and directory handles along with each path's final component
 enum PortFsKind { PORT_FS_FILE, PORT_FS_DIRECTORY, PORT_FS_KINDS };
 
 #ifdef GTASA_3DS_COUNTERS
@@ -21,7 +19,7 @@ void PortFsClosing(int kind, Handle handle);
 void PortFsRefused(int kind, Result result, const FS_Path &path);
 // Counts and held names; at player control
 void PortFsReport(const char *when);
-// task-8.63: fsprobe [COUNT], default 24, at most 128
+// Opens up to limit file handles (default 24, max 128) to test FS limits.
 void PortFsProbe(int limit = 24);
 #else
 static inline void PortFsReport(const char *) {}

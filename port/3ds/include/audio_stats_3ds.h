@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// task-7.6: bounded audio mixer and stream counters
+// Bounded audio mixer and stream counter snapshot for periodic diagnostics.
 // - distinguishes NDSP output underruns from stream starvation
 // - reported periodically through PortDiagReport, never per frame
 struct PortAudioStatsSnapshot {
@@ -18,7 +18,7 @@ struct PortAudioStatsSnapshot {
     uint32_t streamShortRefills;
     uint32_t streamRefillMaxUs;
     uint32_t streamStarved;
-    // task-50: playback cursor overtook refilled slot
+    // Count of times the playback cursor overtook the refilled ring slot.
     uint32_t streamOverruns;
 };
 

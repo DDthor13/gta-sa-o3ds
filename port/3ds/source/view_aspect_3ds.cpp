@@ -1,4 +1,3 @@
-// View aspect (task-6.117)
 #include "view_aspect_3ds.h"
 
 namespace {

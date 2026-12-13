@@ -1,10 +1,8 @@
 #ifndef GTASA_3DS_STARTUP_H
 #define GTASA_3DS_STARTUP_H
 
-// task-6.91: start-up split by stage, counters builds
-// - a mark ends the running stage and names the next
-// - per stage: card reads and opens, waits, the rest
-// - one table at player control, then marks are ignored
+// Stage-by-stage startup profiler active in counters builds until player control begins:
+// - each mark closes the active stage and records card I/O and wait timings
 enum PortStartupWait {
     // Frame pacing and GPU waits, one per frame
     PORT_STARTUP_WAIT_PRESENT,
@@ -15,7 +13,6 @@ enum PortStartupWait {
     PORT_STARTUP_WAITS
 };
 
-// task-6.91: in every build
 // A stdio file read in 32 KiB card reads
 // - before its first read; four files at a time
 // - main thread; others read as before
@@ -27,8 +24,7 @@ void PortReadBufferedEnd(void *file);
 // Logo and title fades end once a button is pressed
 // - true from the press on, for every later fade
 bool PortSplashSkip();
-// task-6.108: title frames at 60 Hz, others at 30
-// - the PC's title length, same frame counts
+// Switch frame pacing between 60 Hz for title screens and 30 Hz elsewhere.
 void PortTitleFramePacing(bool title);
 
 #ifdef GTASA_3DS_COUNTERS

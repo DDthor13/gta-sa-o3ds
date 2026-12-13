@@ -205,7 +205,6 @@ static bool bLoadVehiclesWhenLoadingScene = true;
 // AddModelsToRequestList's and InstanceLoadedModels' reach round the camera, on the main map and in an interior. Real
 // names unknown: Android has the literals
 #ifdef PLATFORM_3DS
-// task-8.7: the detail ring follows the run-time draw distance scale
 #include "draw_distance_3ds.h"
 #define STREAMING_RADIUS (80.0f * PortDrawDistanceScale())  // real name unknown
 #else
@@ -402,9 +401,7 @@ void CStreaming::UpdateMemoryUsed()
 }
 
 #ifdef PLATFORM_3DS
-// task-6.34: request age per resource
-// - first: start of the current wanting spell
-// - a gap over REQUEST_GAP_MS starts a new spell
+// Track per-resource request age; gaps exceeding REQUEST_GAP_MS start a fresh window.
 static uint32 gRequestFirstMs[NUM_RESOURCE_IDS];
 static uint32 gRequestLastMs[NUM_RESOURCE_IDS];
 static const uint32 REQUEST_GAP_MS = 500;
@@ -450,7 +447,6 @@ static int StreamKind(int32 index)
     return PORT_STREAM_OTHER;
 }
 
-// task-8.47: why a conversion returned false
 enum ConvertPath
 {
     CONVERT_PATH_NONE,
@@ -469,9 +465,7 @@ static const char *const gConvertPathName[] = {"none",   "txd",  "txdparts",  "a
                                                "load",   "loadstart", "loadparts", "loadfinish", "removed"};
 static int32 gConvertPath = CONVERT_PATH_NONE;
 
-// task-8.49: a model's dictionary, when requested and read
-// - low four bits at request, high four at read
-// - DictionaryState codes
+// Pack dictionary states at request time (low nibble) and read time (high nibble).
 static uint8 gDictionaryStateOf[RESOURCE_ID_TXD];
 enum DictionaryState
 {
@@ -485,7 +479,6 @@ static const char *const gDictionaryStateName[] = {"none", "loaded", "requested"
 // The converting model's states, kept at its conversion's start
 // - a failed conversion requests it again, which rewrites them
 static uint8 gConvertStates;
-// task-8.56: issue order of each channel's read
 static uint32 gReadSerial;
 static uint32 gReadSerialOf[NUM_STREAMING_CHANNELS];
 // Channel converted first this frame, -1 outside
@@ -503,25 +496,9 @@ static uint8 DictionaryStateOf(int32 txdIndex, int32 ch)
     return holder == 0 ? DICTIONARY_CHANNEL0 : DICTIONARY_CHANNEL1;
 }
 
-// task-6.17: report one failed conversion
-// task-8.47: superseded, without the path
-// static void ReportConvertFailed(int32 index)
-// {
-//     int32 dictionary = -1;
-//     bool loaded = false;
-//     if (index < RESOURCE_ID_TXD)
-//     {
-//         dictionary = CModelInfo::GetModelInfo(index)->GetTexDictionary();
-//         loaded = CTxdStore::GetTxd(dictionary) != NULL;
-//     }
-//     PortStreamConvertFailed(index, StreamKind(index), dictionary, loaded);
-// }
-// task-8.47: with the path; ch: the channel it came in
-// - a model: its channel, KiB, dictionary states
-// - a dictionary: parent slot, pool KiB free, name key
-// task-8.56: a model: channel read and convert orders
-// - readOrder: reads in issue order, the other if loading
-// - convertOrder: this frame's order, sync outside it
+// Log diagnostic details for a failed resource conversion on streaming channel ch:
+// - Models record channel read order, conversion order, and dictionary states across stages.
+// - Dictionaries record parent slot, available texture pool KiB, and name hash key.
 static void ReportConvertFailed(int32 index, int32 ch)
 {
     int32 dictionary = -1;
@@ -534,10 +511,6 @@ static void ReportConvertFailed(int32 index, int32 ch)
         dictionary = CModelInfo::GetModelInfo(index)->GetTexDictionary();
         loaded = CTxdStore::GetTxd(dictionary) != NULL;
         uint8 states = gConvertStates;
-        // task-8.56: superseded, without the channel orders
-        // snprintf(more, sizeof(more), "ch=%d kib=%u txdAtRequest=%s txdAtRead=%s txdNow=%s", (int)ch, (unsigned)kib,
-        //          gDictionaryStateName[states & 15], gDictionaryStateName[states >> 4],
-        //          gDictionaryStateName[DictionaryStateOf(dictionary + RESOURCE_ID_TXD, ch)]);
         int32 other = 1 - ch;
         char reads[16];
         if (CStreaming::ChannelLoading(other))
@@ -567,9 +540,7 @@ static void ReportConvertFailed(int32 index, int32 ch)
     gConvertPath = CONVERT_PATH_NONE;
 }
 
-// task-6.34: load-order hint per resource
-// - lowest of the requests since it was listed
-// - callers set gRequestHint around RequestModel
+// Store lowest priority hint per resource while callers wrap RequestModel with gRequestHint.
 static uint16 gRequestHintOf[NUM_RESOURCE_IDS];
 static int32 gRequestHint = PORT_STREAM_HINT_GAMEPLAY;
 // Ring centre for ring request distances
@@ -619,25 +590,15 @@ void CStreaming::RequestModelInView(int32 index, float metres)
     RequestModelWithHint(index, 0, MetresHint(metres));
 }
 
-// task-6.34: conversion budget of one frame
-// - the first resource of a frame always converts
-// - the legacy switch keeps the unbounded CD order
-// task-6.50: superseded 60 ms frame target
-// - target frame time minus the rest of the last frame
-// static const uint32 STREAM_FRAME_TARGET_US = 60000;
-// task-6.50: time left to the frame's pacing slot
-// - less the last frame's work after conversion
-// - less a margin; late or no slot: the floor
+// Per-frame conversion budget, always converting at least one resource per frame:
+// - Budget uses remaining time until the frame slot minus post-conversion work and safety margin.
 static const uint32 STREAM_BUDGET_MARGIN_US = 2000;
 static const uint32 STREAM_BUDGET_MIN_US = 3000;
 static const uint32 STREAM_BUDGET_MAX_US = 20000;
 // Zero outside the per-frame path
 static uint32 gConvertDeadlineUs;
 static uint32 gConvertCount;
-// task-6.50: superseded with the frame target
-// static uint32 gLastFrameUs;
-// static uint32 gLastConvertUs;
-// task-6.50: conversion end, work from there to pacing
+// Timestamps tracking post-conversion frame duration up to the pacing check.
 static uint32 gConvertEndUs;
 static uint32 gRestUs;
 // Dictionary read in parts: resource, channel, slot
@@ -647,7 +608,7 @@ static int32 gPartsSlot;
 
 static bool ConvertTimeLeft()
 {
-    // task-8.16: repeatable runs convert one unit a frame
+    // Restrict repeatable test runs to converting one resource unit per frame.
     if (PortRepeatable())
         return false;
     return (int32)(gConvertDeadlineUs - PortStreamUs()) > 0;
@@ -673,7 +634,6 @@ static void ReportQueue(CStreamingInfo *start, CStreamingInfo *end, int32 reques
     PortStreamQueue((unsigned int)requested, oldest);
 }
 
-// task-6.62: defined with the pool eviction
 static void MakeLinearSpaceFor(int32 bytes);
 #endif
 
@@ -719,7 +679,7 @@ void CStreaming::Update()
     }
 
 #ifdef PLATFORM_3DS
-    // task-6.62: room for what a frame refused
+    // Evict resident assets before loading if linear allocation reported a shortfall.
     size_t shortfall = PortMemoryTakeLinearShortfall();
     if (shortfall)
         MakeLinearSpaceFor((int32)shortfall);
@@ -809,7 +769,7 @@ void CStreaming::RetryLoadFile(int32 ch)
         case STATUS_IDLE:
             CdStreamRead(ch, ms_pStreamingBuffer[ch], ms_channel[ch].loadStart, ms_channel[ch].loadSize);
 #ifdef PLATFORM_3DS
-            gReadSerialOf[ch] = ++gReadSerial;  // task-8.56
+            gReadSerialOf[ch] = ++gReadSerial;
 #endif
             ms_channel[ch].status = STATUS_LOADING;
             ms_channel[ch].loadTime = -600;
@@ -869,14 +829,13 @@ void CStreaming::AddModelsToRequestList(const CVector &posn, uint32 reqFlag)
     MinY = posn.y - radius;
     MaxY = posn.y + radius;
 #ifdef PLATFORM_3DS
-    // task-6.34: ring request distances from here
     gRingCentreX = posn.x;
     gRingCentreY = posn.y;
 #endif
 
     int32 visAreaSector = radius / 50.0f;
 #ifdef PLATFORM_3DS
-    // task-8.7: a radius below one sector would otherwise load whole neighbours
+    // Clamp sector scan radius to at least one to avoid loading full neighbors.
     if (visAreaSector < 1)
         visAreaSector = 1;
 #endif
@@ -1099,13 +1058,11 @@ bool CStreaming::IsObjectInCdImage(int32 index)
 void CStreaming::RequestModel(int32 index, int32 flags)
 {
 #ifdef PLATFORM_3DS
-    // task-6.34: age of requests not yet loaded
     if (ms_aInfoForModel[index].GetStatus() != STRINFO_LOADED)
     {
         NoteRequest(index);
         NoteHint(index);
     }
-    // task-8.49: its dictionary as the model is listed
     if (index < RESOURCE_ID_TXD && ms_aInfoForModel[index].GetStatus() == STRINFO_NOTLOADED)
         gDictionaryStateOf[index] =
             DictionaryStateOf(CModelInfo::GetModelInfo(index)->GetTexDictionary() + RESOURCE_ID_TXD, -1);
@@ -1173,17 +1130,14 @@ void CStreaming::RequestModel(int32 index, int32 flags)
 }
 
 #ifdef PLATFORM_3DS
-// task-6.28: dictionaries charge the texture pool instead
-// - the counter keeps models and other heap resources
+// Exclude texture dictionaries from ms_memoryUsed because they charge the dedicated texture pool.
 static bool ChargesStreamingCounter(int32 index)
 {
     return index < RESOURCE_ID_TXD || index >= RESOURCE_ID_COL;
 }
 
-// task-6.28: texture pool room before a dictionary loads
-// - least recently used first, as MakeSpaceFor
-// - queued releases count as free
-// - nothing removable: creation substitutes white
+// Evict LRU assets to reserve texture-pool space before loading a dictionary:
+// - Queued releases count as free; unresolvable exhaustion falls back to white textures.
 static void MakeTexturePoolSpaceFor(int32 bytes)
 {
     while (PortMemoryTexturePoolFree() < (size_t)bytes + GTASA_3DS_TEXTURE_POOL_RESERVE)
@@ -1193,9 +1147,7 @@ static void MakeTexturePoolSpaceFor(int32 bytes)
     }
 }
 
-// task-6.62: linear room before a model loads
-// - its image size bounds its geometry
-// - the pool yields, as for a dictionary
+// Evict LRU assets when linear RAM falls below the model's streaming image size.
 static void MakeLinearSpaceFor(int32 bytes)
 {
     while (PortMemoryLinearRoom() < (size_t)bytes)
@@ -1253,7 +1205,6 @@ void CStreaming::RemoveModel(int32 index)
         ms_memoryUsed -= ms_aInfoForModel[index].GetCdSize() * CDSTREAM_SECTOR_SIZE;
 #ifdef PLATFORM_3DS
         PortMemoryStreamingResident(ms_memoryUsed);
-        // task-6.49: removals, for reloads afterwards
         PortStreamRemoved(index, ms_aInfoForModel[index].GetCdSize() * CDSTREAM_SECTOR_SIZE);
 #endif
     }
@@ -1348,7 +1299,7 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
 
     RwStream *pStream = _rwStreamInitialize(&gStreamingStream, FALSE, rwSTREAMMEMORY, rwSTREAMREAD, &memInfo);
 #ifdef PLATFORM_3DS
-    // task-8.49: before a failure requests it again
+    // Snapshot dictionary states before a failed conversion re-requests the model.
     if (index < RESOURCE_ID_TXD)
         gConvertStates = gDictionaryStateOf[index];
 #endif
@@ -1360,7 +1311,7 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
 
         if (CTxdStore::GetTxd(pModelInfo->GetTexDictionary()) &&
 #ifdef PLATFORM_3DS
-            // task-6.34: not on a dictionary still in parts
+            // Hold model conversion until its multi-frame texture dictionary finishes loading.
             (pModelInfo->GetTexDictionary() + RESOURCE_ID_TXD != gPartsIndex ||
              ms_aInfoForModel[gPartsIndex].GetStatus() != STRINFO_LOADING_LARGEFILE) &&
 #endif
@@ -1410,7 +1361,7 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
             if (!rt)
             {
 #ifdef PLATFORM_3DS
-                gConvertPath = CONVERT_PATH_LOAD;  // task-8.47
+                gConvertPath = CONVERT_PATH_LOAD;
 #endif
                 RemoveModel(index);
                 // Accepted as the original's: class U, maintainer 2026-11-20 on #3296 (was FAKEMATCH #2832).
@@ -1423,7 +1374,6 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
         else
         {
 #ifdef PLATFORM_3DS
-            // task-8.47: the first condition that failed
             if (!CTxdStore::GetTxd(pModelInfo->GetTexDictionary()))
                 gConvertPath = CONVERT_PATH_TXD;
             else if (pModelInfo->GetTexDictionary() + RESOURCE_ID_TXD == gPartsIndex &&
@@ -1452,7 +1402,7 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
                 !IsTxdUsedByRequestedModels(txd))
             {
 #ifdef PLATFORM_3DS
-                gConvertPath = CONVERT_PATH_UNUSED;  // task-8.47
+                gConvertPath = CONVERT_PATH_UNUSED;
 #endif
                 RemoveModel(index);
                 RwStreamClose(pStream, &memInfo);
@@ -1465,8 +1415,7 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
                     ms_aInfoForModel[index].SetStatus(STRINFO_LOADING_LARGEFILE);
             }
 #ifdef PLATFORM_3DS
-            // task-6.34: per-frame path reads textures over frames
-            // - the reference keeps it from eviction meanwhile
+            // Split texture dictionary loading across frames while holding a temporary eviction reference.
             else if (gConvertDeadlineUs && gPartsIndex == -1)
             {
                 rt = CTxdStore::StartLoadTxdParts(txd, pStream);
@@ -1484,7 +1433,6 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
             if (!rt)
             {
 #ifdef PLATFORM_3DS
-                // task-8.47: which loader failed
                 if (ms_bLoadingBigModel)
                     gConvertPath = CONVERT_PATH_LOAD_START;
                 else if (gConvertDeadlineUs && gPartsIndex == -1)
@@ -1501,7 +1449,7 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
         else
         {
 #ifdef PLATFORM_3DS
-            gConvertPath = CONVERT_PATH_PARENT;  // task-8.47
+            gConvertPath = CONVERT_PATH_PARENT;
 #endif
             RemoveModel(index);
             RequestModel(index, ms_aInfoForModel[index].GetFlags());
@@ -1514,7 +1462,7 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
         if (!CColStore::LoadCol(index - RESOURCE_ID_COL, (uint8 *)pBuffer, size * CDSTREAM_SECTOR_SIZE))
         {
 #ifdef PLATFORM_3DS
-            gConvertPath = CONVERT_PATH_LOAD;  // task-8.47
+            gConvertPath = CONVERT_PATH_LOAD;
 #endif
             RemoveModel(index);
             // Accepted as the original's: class U, maintainer 2026-11-20 on #3296 (was FAKEMATCH #2832).
@@ -1529,7 +1477,7 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
         if (!CIplStore::LoadIpl(index - RESOURCE_ID_IPL, (uint8 *)pBuffer, size * CDSTREAM_SECTOR_SIZE))
         {
 #ifdef PLATFORM_3DS
-            gConvertPath = CONVERT_PATH_LOAD;  // task-8.47
+            gConvertPath = CONVERT_PATH_LOAD;
 #endif
             RemoveModel(index);
             // Accepted as the original's: class U, maintainer 2026-11-20 on #3296 (was FAKEMATCH #2832).
@@ -1549,7 +1497,7 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
             !AreAnimsUsedByRequestedModels(index - RESOURCE_ID_IFP))
         {
 #ifdef PLATFORM_3DS
-            gConvertPath = CONVERT_PATH_UNUSED;  // task-8.47
+            gConvertPath = CONVERT_PATH_UNUSED;
 #endif
             RemoveModel(index);
             RwStreamClose(pStream, &memInfo);
@@ -1616,7 +1564,7 @@ bool CStreaming::FinishLoadingLargeFile(char *pBuffer, int32 index)
     CBaseModelInfo *pModelInfo;
 
 #ifdef PLATFORM_3DS
-    // task-8.49: before a failure requests it again
+    // Snapshot dictionary states before a failed large-file conversion re-requests the model.
     if (index < RESOURCE_ID_TXD)
         gConvertStates = gDictionaryStateOf[index];
 #endif
@@ -1625,7 +1573,7 @@ bool CStreaming::FinishLoadingLargeFile(char *pBuffer, int32 index)
         if (index < RESOURCE_ID_TXD)
             CModelInfo::GetModelInfo(index)->RemoveRef();
 #ifdef PLATFORM_3DS
-        gConvertPath = CONVERT_PATH_REMOVED;  // task-8.47
+        gConvertPath = CONVERT_PATH_REMOVED;
 #endif
         return false;
     }
@@ -1668,7 +1616,7 @@ bool CStreaming::FinishLoadingLargeFile(char *pBuffer, int32 index)
     if (!rt)
     {
 #ifdef PLATFORM_3DS
-        gConvertPath = CONVERT_PATH_LOAD_FINISH;  // task-8.47
+        gConvertPath = CONVERT_PATH_LOAD_FINISH;
 #endif
         RemoveModel(index);
         RequestModel(index, ms_aInfoForModel[index].GetFlags());
@@ -1696,7 +1644,6 @@ bool CStreaming::ProcessLoadingChannel(int32 ch)
             PortStreamConvertBegin();
 #endif
 #ifdef PLATFORM_3DS
-            // task-6.17: a failed conversion is logged
             if (!FinishLoadingLargeFile(&ms_pStreamingBuffer[ch][ms_channel[ch].bufferOffset[0] * CDSTREAM_SECTOR_SIZE], index))
                 ReportConvertFailed(index, ch);
 #else
@@ -1717,7 +1664,7 @@ bool CStreaming::ProcessLoadingChannel(int32 ch)
                 if (index == -1)
                     continue;
 #ifdef PLATFORM_3DS
-                // task-6.34: the rest waits for a later frame
+                // Pause channel conversion once the frame time budget expires until next frame.
                 if (ConvertBudgetSpent())
                 {
                     ms_channel[ch].status = STATUS_LOADING;
@@ -1765,7 +1712,6 @@ bool CStreaming::ProcessLoadingChannel(int32 ch)
 #endif
 
 #ifdef PLATFORM_3DS
-                // task-6.17: a failed conversion is logged
                 if (!ConvertBufferToObject(&ms_pStreamingBuffer[ch][ms_channel[ch].bufferOffset[i] * CDSTREAM_SECTOR_SIZE], index, ch))
                     ReportConvertFailed(index, ch);
 #else
@@ -1773,7 +1719,6 @@ bool CStreaming::ProcessLoadingChannel(int32 ch)
 #endif
 #ifdef PLATFORM_3DS
                 gConvertCount++;
-                // task-6.34: large files finish in a later frame
                 if (ms_aInfoForModel[index].GetStatus() != STRINFO_LOADING_LARGEFILE)
                     PortStreamConvertEnd(index, StreamKind(index), size * CDSTREAM_SECTOR_SIZE, TakeRequestAge(index),
                                          gRequestHintOf[index]);
@@ -1901,7 +1846,7 @@ int32 CStreaming::GetNextFileOnCd(int32 cdPosn, bool bUsePriority)
         }
 
 #ifdef PLATFORM_3DS
-        // task-6.34: lowest hint first, CD order within
+        // Select lowest-hint requests first, breaking ties by contiguous CD image order.
         int32 key = HintKey(index);
         if (key < minKey)
             minKey = key;
@@ -1937,7 +1882,6 @@ int32 CStreaming::GetNextFileOnCd(int32 cdPosn, bool bUsePriority)
     if (nextOnCdIndex == -1)
         nextOnCdIndex = firstOnCdIndex;
 #ifdef PLATFORM_3DS
-    // task-6.34: was a better hint waiting
     if (gPerFrameRead && nextOnCdIndex != -1)
         PortStreamPick(HintKey(nextOnCdIndex) << 3, minKey << 3);
 #endif
@@ -2126,7 +2070,6 @@ void CStreaming::RequestModelStream(int32 ch)
 
         aIndex[numIndex++] = index;
 #ifdef PLATFORM_3DS
-        // task-8.49: its dictionary as the model is read
         if (index < RESOURCE_ID_TXD)
             gDictionaryStateOf[index] = (uint8)((gDictionaryStateOf[index] & 15) |
                 (DictionaryStateOf(CModelInfo::GetModelInfo(index)->GetTexDictionary() + RESOURCE_ID_TXD, ch) << 4));
@@ -2163,7 +2106,7 @@ void CStreaming::RequestModelStream(int32 ch)
 
     CdStreamRead(ch, ms_pStreamingBuffer[ch], startPosn, totalSize);
 #ifdef PLATFORM_3DS
-    gReadSerialOf[ch] = ++gReadSerial;  // task-8.56
+    gReadSerialOf[ch] = ++gReadSerial;
 #endif
 
     ms_channel[ch].status = STATUS_LOADING;
@@ -2191,9 +2134,7 @@ bool CStreaming::ChannelLoading(int32 ch)
     return ms_channel[ch].status == STATUS_LOADING;
 }
 
-// task-6.34: more textures of the dictionary in parts
-// - false while textures remain
-// - true once finished, failed or removed
+// Resume incremental TXD loading; return false while textures remain, true when finished or failed.
 bool CStreaming::ContinueTxdParts(int32 ch, int32 slot)
 {
     int32 index = gPartsIndex;
@@ -2225,9 +2166,6 @@ bool CStreaming::ContinueTxdParts(int32 ch, int32 slot)
 
     gPartsIndex = -1;
     CTxdStore::RemoveRefWithoutDelete(txd);
-    // task-6.17: superseded, result ignored
-    // if (done > 0)
-    //     FinishLoadingLargeFile(pBuffer, index);
     if (done > 0)
     {
         if (!FinishLoadingLargeFile(pBuffer, index))
@@ -2237,7 +2175,6 @@ bool CStreaming::ContinueTxdParts(int32 ch, int32 slot)
     {
         RemoveModel(index);
         RequestModel(index, ms_aInfoForModel[index].GetFlags());
-        // task-8.47: a failed part is logged too
         gConvertPath = CONVERT_PATH_LOAD_PARTS;
         ReportConvertFailed(index, ch);
     }
@@ -2246,20 +2183,12 @@ bool CStreaming::ContinueTxdParts(int32 ch, int32 slot)
     return true;
 }
 
-// task-6.34: LoadRequestedModels under a time budget
-// - a part-converted channel resumes first
-// - spare time takes the other channel too
-// - reads are issued as before
+// Process streaming conversions within a per-frame time budget while keeping normal CD reads:
+// - Resume any partially converted channel first, then use remaining time for the second.
 void CStreaming::LoadRequestedModelsBounded(int32 &currentChannel)
 {
     uint32 start = PortStreamUs();
-    // task-6.50: superseded 60 ms frame target
-    // uint32 frameUs = start - gLastFrameUs;
-    // uint32 otherUs = frameUs > gLastConvertUs ? frameUs - gLastConvertUs : 0;
-    // uint32 budgetUs = otherUs < STREAM_FRAME_TARGET_US ? STREAM_FRAME_TARGET_US - otherUs : 0;
-    // gLastFrameUs = start;
-    // task-6.50: time left before this frame's slot
-    // - a pacing entry since the last call gives the rest
+    // Compute conversion budget from time remaining until the pacing deadline minus trailing work.
     if ((int32)(PortStreamPaceUs() - gConvertEndUs) > 0)
         gRestUs = PortStreamPaceUs() - gConvertEndUs;
     uint32 deadlineUs = PortStreamSlotDeadlineUs();
@@ -2282,10 +2211,7 @@ void CStreaming::LoadRequestedModelsBounded(int32 &currentChannel)
     }
 
     int32 ch = currentChannel;
-    // task-8.56: the earlier read converts first
-    // - reads finish in issue order
-    // - a model's dictionary is in an earlier read
-    // - the order step 0 alternates, as the PC
+    // Convert the older channel read first so parent dictionaries finish before dependent models.
     if (PortStreamReadOrder() && ms_channel[ch].status == STATUS_LOADING &&
         ms_channel[1 - ch].status == STATUS_LOADING && (int32)(gReadSerialOf[1 - ch] - gReadSerialOf[ch]) < 0)
         ch = 1 - ch;
@@ -2298,8 +2224,6 @@ void CStreaming::LoadRequestedModelsBounded(int32 &currentChannel)
         resume = 1 - ch;
     gConvertDeadlineUs = 0;
     gFirstConverted = -1;
-    // task-6.50: superseded with the frame target
-    // gLastConvertUs = PortStreamUs() - start;
     gConvertEndUs = PortStreamUs();
 
     gHintOrder = true;
@@ -2326,7 +2250,7 @@ void CStreaming::LoadRequestedModels()
     static int32 currentChannel;
 
 #ifdef PLATFORM_3DS
-    // task-6.34: bounded unless a big model or the switch
+    // Use time-budgeted streaming unless loading a big model or legacy mode is active.
     if (!ms_bLoadingBigModel && !PortStreamLegacy())
     {
         LoadRequestedModelsBounded(currentChannel);
@@ -2370,7 +2294,6 @@ void CStreaming::LoadAllRequestedModels(bool bPriorityRequestsOnly)
 
     bInsideLoadAll = true;
 #ifdef PLATFORM_3DS
-    // task-6.34: synchronous loads stall the frame
     uint32 syncStart = PortStreamMs();
     int32 syncRequests = ms_numModelsRequested;
 #endif
@@ -2489,7 +2412,6 @@ void CStreaming::LoadScene(const CVector &posn)
     eLevelName level = CTheZones::GetLevelFromPosition(&posn);
     CVector playerCoors(0.0f, 0.0f, 0.0f);
 #ifdef PLATFORM_3DS
-    // task-6.34: scene load time and caller
     uint32 sceneStart = PortStreamMs();
 #endif
 
@@ -2541,7 +2463,6 @@ void CStreaming::LoadScene(const CVector &posn)
         CPopulation::ManageAllPopulation();
 #ifdef PLATFORM_3DS
     PortStreamLoadScene(PortStreamMs() - sceneStart, __builtin_return_address(0));
-    // task-6.30: stack scan inside the long load
     PortMemoryStackCheck();
 #endif
 }
@@ -3087,7 +3008,7 @@ void CStreaming::DeleteRwObjectsBehindCamera(int32 memory)
         }
 
 #ifndef PLATFORM_3DS
-        // task-6.28: dictionaries no longer lower the counter
+        // Skip TXD eviction here because dictionaries do not charge ms_memoryUsed on 3DS.
         if (RemoveLeastUsedTxds(memory))
             return;
 #endif

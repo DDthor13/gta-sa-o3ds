@@ -34,9 +34,7 @@ protected:
 public:
     static void SetLodDistanceScale(float scale) { ms_lodDistScale = scale; }
 #ifdef PLATFORM_3DS
-    // task-8.7: run-time draw distance scale
-    // task-6.100: superseded, no model detail scale
-    // static float GetLodDistanceScale() { return ms_lodDistScale * PortDrawDistanceScale(); }
+    // Multiply base LOD distance by the runtime draw-distance and model-detail scales.
     static float GetLodDistanceScale() { return ms_lodDistScale * PortDrawDistanceScale() * PortModelDetailScale(); }
 #else
     static float GetLodDistanceScale() { return ms_lodDistScale; }
@@ -68,9 +66,7 @@ public:
     static void ConstructRenderList();
     static void PreRender();
 #ifdef PLATFORM_3DS
-    // task-6.43: skinning jobs for this frame's draws
     static void PortQueueSkinJobs();
-    // task-6.72: render-list checksums to the counters
     static void PortSumRenderList();
 #endif
     static void RenderRoads();

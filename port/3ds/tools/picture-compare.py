@@ -42,7 +42,7 @@ waits when other runs hold the slots; the report states each side's wait for a
 slot and the time of the run apart from it.
 
 Pictures compare between runs of one emulator build and settings. A repeatable
-run of one build repeats its pictures (platform-inventory.md, Repeatable runs),
+run of one build repeats its pictures,
 so a difference between two builds is the change between them.
 """
 
@@ -343,7 +343,7 @@ def script_last_snap(script):
         words = line.split("#", 1)[0].split()
         if len(words) >= 3 and words[1] == "snap" and words[2] != "-":
             last = words[2]
-        # task-8.31: a sweep's label snaps too
+        # Sweep steps also mark a snap at their final label
         elif len(words) >= 6 and words[1] == "sweep" and words[5] != "-":
             last = words[5]
     if last is None:
@@ -360,11 +360,6 @@ def build_files(build):
 
 def runner_command(options, side, build, sd_files, output, last_snap):
     elf, image = build_files(build)
-    # command = [sys.executable, str(options.runner), "--repeatable", "--until-control", "--hold", str(options.hold),
-    #            "--timeout", str(options.timeout), "--wait-lock", str(options.wait_lock), "--output", str(output),
-    #            "--input-script", str(options.script), "--capture-on", r"test input: snap: \S+ ", "--hold-until",
-    #            "visibility snap: label=" + re.escape(last_snap) + " ", "--elf", str(elf)]
-    # task-8.31: the snap line now follows the counters
     command = [sys.executable, str(options.runner), "--repeatable", "--until-control", "--hold", str(options.hold),
                "--timeout", str(options.timeout), "--wait-lock", str(options.wait_lock), "--output", str(output),
                "--input-script", str(options.script), "--capture-on", r"test input: snap: \S+ ", "--hold-until",

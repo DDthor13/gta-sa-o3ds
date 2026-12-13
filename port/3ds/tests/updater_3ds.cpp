@@ -1,4 +1,4 @@
-// task-43: GitHub Releases updater core and 3dsx replace checks
+// Host unit tests for GitHub Releases updater and atomic 3dsx replace
 #include "persistence_3ds.h"
 #include "updater_core_3ds.h"
 

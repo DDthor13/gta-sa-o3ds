@@ -23,25 +23,17 @@
 #include "../skeleton/skeleton.h"
 #include "../Control/replay.h"
 #ifdef PLATFORM_3DS
-// task-8.8: update time per subsystem
 #include "update_stage_3ds.h"
-// task-6.56: render time per stage
 #include "render_stage_3ds.h"
-// task-6.130: effect classes within a stage
 #include "fx_fill_3ds.h"
 #include "repeatable_3ds.h"
-// task-6.91: start-up split by stage
 #include "startup_3ds.h"
-// task-6.100: passes a script turns off
 #include "draw_passes_3ds.h"
-// task-6.106: command list parts between passes
 #include "command_parts_3ds.h"
-// task-56: top-screen loading progress UI
 #include "progress_screen_3ds.h"
 #include "../Collision/ColAccel.h"
 #else
 #define PORT_UPDATE(stage, statement) statement
-// task-6.92: update parts
 #define PORT_UPDATE_PART(stage, statement) statement
 #define PORT_RENDER(stage, statement) statement
 #define PORT_FX_CLASS(cls, statement) statement
@@ -373,7 +365,7 @@ void Terminate3D(void *param)
 RwCamera *NewTileRendererCB(RwCamera *camera, RwInt32 x, RwInt32 y, void *data)
 {
 #ifdef PLATFORM_3DS
-    // task-6.130: unbracketed tile draws are sky
+    // Classify unbracketed sky-tile immediate draws as clouds when rendering the horizon.
     PortFxClassScope portFxClass(PORT_FX_CLOUD);
 #endif
     RwCamera *SaveCamera = Scene.camera;
@@ -556,9 +548,7 @@ char *GetLevelSplashScreen(int32 level)
 void LoadingScreen(const char *pMsg, const char *pMsg2, const char *pSplashName)
 {
 #ifdef PLATFORM_3DS
-    // task-6.91: the message names the next stage
     PortStartupMark(pMsg ? (pMsg2 ? pMsg2 : pMsg) : NULL);
-    // task-56: drive top-screen GTA SA loading progress UI
     if (PortProgressScreenActive())
     {
         PortLoadProgressLoadingScreen(pMsg, pMsg2, CColAccel::isCacheSaving());
@@ -626,7 +616,6 @@ void RenderScene()
     PORT_RENDER(PORT_RENDER_EFFECTS, g_breakMan.Render(false));
 
 #ifdef PLATFORM_3DS
-    // task-6.100: the alpha pass, unless turned off
     if (PortDrawPassOn(PORT_PASS_ALPHA))
 #endif
     PORT_RENDER(PORT_RENDER_ALPHA, CRenderer::RenderFadingInUnderwaterEntities());
@@ -644,7 +633,6 @@ void RenderScene()
     PORT_RENDER(PORT_RENDER_ALPHA, CRenderer::RenderFadingInEntities());
 
 #ifdef PLATFORM_3DS
-    // task-6.106: after the alpha lists, a part may go
     PortRenderPartTail(PORT_PART_AFTER_ALPHA);
 #endif
 
@@ -682,13 +670,11 @@ void RenderScene()
     PORT_RENDER(PORT_RENDER_EFFECTS, g_breakMan.Render(true));
 
 #ifdef PLATFORM_3DS
-    // task-6.100: grass, unless turned off
     if (PortDrawPassOn(PORT_PASS_GRASS))
 #endif
     PORT_RENDER(PORT_RENDER_GRASS, CPlantMgr::Render());
 
 #ifdef PLATFORM_3DS
-    // task-6.106: after grass, a part may go
     PortRenderPartTail(PORT_PART_AFTER_GRASS);
 #endif
 
@@ -947,7 +933,6 @@ void InitialiseGame()
 void DoFade()
 {
 #ifdef PLATFORM_3DS
-    // task-6.130: fades are post effects
     PortFxClassScope portFxClass(PORT_FX_POST);
 #endif
     if (TIMER_PAUSED)
@@ -1066,8 +1051,6 @@ void Idle(void *param)
 
     CGame::Process();
 
-    // task-8.16: repeatable runs leave the audio engine idle
-    // PORT_UPDATE(PORT_UPDATE_AUDIO, AudioEngine.Service());
 #ifdef PLATFORM_3DS
     if (!PortRepeatable())
 #endif
@@ -1087,19 +1070,17 @@ void Idle(void *param)
 
         PORT_UPDATE(PORT_UPDATE_VISIBLE, CRenderer::ConstructRenderList());
 #ifdef PLATFORM_3DS
-        // task-6.72: checksums outside the vis stage
+        // Checksum the completed render list outside the visibility timer scope.
         CRenderer::PortSumRenderList();
 #endif
 
         PORT_UPDATE(PORT_UPDATE_PRERENDER, CRenderer::PreRender());
         PORT_UPDATE(PORT_UPDATE_PRERENDER, CWorld::ProcessPedsAfterPreRender());
 #ifdef PLATFORM_3DS
-        // task-6.109: after the last bone write
+        // Sync ped root frames after PreRender finishes all pedestrian bone updates.
         PORT_UPDATE_PART(PORT_UPDATE_SHADOW_SYNC, CWorld::PortSyncPedRoots());
 #endif
 
-        // task-6.92: superseded, without the shadow parts
-        // PORT_UPDATE(PORT_UPDATE_SHADOWS, g_realTimeShadowMan.Update());
         PORT_UPDATE(PORT_UPDATE_SHADOWS, PORT_UPDATE_PART(PORT_UPDATE_SHADOW_REAL, g_realTimeShadowMan.Update()));
 
         CMirrors::BeforeMainRender();
@@ -1129,7 +1110,7 @@ void Idle(void *param)
         PORT_FX_CLASS(PORT_FX_POST, CMirrors::RenderMirrorBuffer());
 
 #ifdef PLATFORM_3DS
-        // task-6.43: characters skinned on core 2
+        // Dispatch Core 2 skinning jobs before RenderScene draws animated character meshes.
         CRenderer::PortQueueSkinJobs();
 #endif
 
@@ -1139,7 +1120,6 @@ void Idle(void *param)
         CVisibilityPlugins::ResetWeaponPedsForPC();
 
 #ifdef PLATFORM_3DS
-        // task-6.100: effects, unless turned off
         if (PortDrawPassOn(PORT_PASS_EFFECTS))
 #endif
         RenderEffects();
@@ -1150,7 +1130,6 @@ void Idle(void *param)
         PORT_RENDER(PORT_RENDER_POST, TheCamera.RenderMotionBlur());
 
 #ifdef PLATFORM_3DS
-        // task-6.106: before the 2D, a part may go
         PortRenderPartTail(PORT_PART_BEFORE_2D);
 #endif
 
@@ -1203,8 +1182,6 @@ RsEventStatus AppEventHandler(RsEvent event, void *param)
     {
         float ViewWindow = CMaths::Tan(CDraw::GetFOV() * (PI / 360.0f));
 #ifdef PLATFORM_3DS
-        // task-6.117: superseded
-        // CameraSize(Scene.camera, (RwRect *)param, ViewWindow, DEFAULT_ASPECTRATIO);
         CameraSize(Scene.camera, (RwRect *)param, ViewWindow, CDraw::CalculateAspectRatio());
 #else
         CameraSize(Scene.camera, (RwRect *)param, ViewWindow, DEFAULT_ASPECTRATIO);

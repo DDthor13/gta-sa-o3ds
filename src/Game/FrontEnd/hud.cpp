@@ -43,7 +43,6 @@ int IsInRange10To15(int n) // real name unknown: named from what it does; nothin
 #include "hud_colour.h"
 #include "../Renderer/font.h"
 #ifdef PLATFORM_3DS
-// task-6.56: render time per stage
 #include "render_stage_3ds.h"
 #else
 #define PORT_RENDER(stage, statement) statement
@@ -2037,7 +2036,6 @@ void CHud::DrawMissionTitle()
 }
 
 #ifdef PLATFORM_3DS
-// task-54: draw opt-in live FPS counter
 static void DrawFpsCounter()
 {
     extern bool8 GetFpsCounter();
@@ -2096,7 +2094,6 @@ void CHud::DrawAfterFade()
 
     DrawOddJobMessage(false);
 #ifdef PLATFORM_3DS
-    // task-54: opt-in live FPS counter
     DrawFpsCounter();
 #endif
 }

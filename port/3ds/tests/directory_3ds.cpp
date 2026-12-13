@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-// task-8.60: an image directory from a file that did not open
+// Verify image directory loading fails cleanly when file never opens
 namespace {
 
 int failures;

@@ -104,7 +104,7 @@ import zlib
 ENV_URL = "CONSOLE_DEPLOY_URL"
 ENV_PROXY = "CONSOLE_DEPLOY_PROXY"
 ENV_PIN = "CONSOLE_DEPLOY_PIN"
-# task-8.35: another list of the game's files
+# Environment variable overriding the required game-file list path.
 ENV_GAME_FILES = "CONSOLE_DEPLOY_GAME_FILES"
 GAME_ROOT = "/3ds/gtasa"
 GAME_FOLDERS = ("anim", "audio", "data", "models", "text")
@@ -112,7 +112,7 @@ GAME_FOLDERS = ("anim", "audio", "data", "models", "text")
 SYNC_ORDER = ("text", "data", "anim", "models", "audio")
 CACHE_REMOTE = GAME_ROOT + "/texcache/textures.cache"
 CACHE_FOLDER = GAME_ROOT + "/texcache"
-# task-8.26: the cache packed, any single file
+# Archive settings for packing and transferring the texture cache.
 CACHE_NAME = "textures.cache"
 PACK_REMOTE = CACHE_FOLDER + "/textures.7z"
 PACK_NAME = "textures.7z"
@@ -126,8 +126,6 @@ SEVENZIP_NAMES = ("7zz", "7z", "7za", "7zr")
 ARCHIVE_SUFFIXES = (".7z", ".zip", ".rar")
 USER_ROOT = GAME_ROOT + "/user"
 DUMP_FOLDER = "/luma/dumps/arm11"
-# task-8.17: superseded, three switches
-# SWITCHES = {"flush-explicit": False, "draw-distance": True, "test-new-game": False}
 # Every file the game reads under user/, in listing order.
 # - source of truth: the user/ constants in port/3ds/source/paths_3ds.cpp
 # - kinds: marker (empty file), scale, caps, script
@@ -166,7 +164,7 @@ SWITCHES = {
 }
 DRAW_DISTANCE_RANGE = (0.3, 1.0)
 CAPS_RANGE = (1, 64)
-# task-8.17: the game's limits for test-input
+# Input script limits enforced by the game.
 SCRIPT_SWITCH = "test-input"
 SCRIPT_MARKER = "test-new-game"
 SCRIPT_MAX_BYTES = 8190
@@ -176,7 +174,7 @@ SCRIPT_MAX_STEPS = 256
 SCRIPT_MAX_LABEL = 15
 SCRIPT_FIELDS = (2, 7)
 SCRIPT_LIST_BYTES = 16 * 1024
-# task-8.18: names the game never opens
+# Backup file patterns excluded from synchronization by default.
 DEFAULT_EXCLUDES = ("*.jpb", "*.bak", "*.orig", "*.old", "*~")
 BUILD_SUFFIXES = (".3dsx", ".cia")
 JUNK_NAMES = (".DS_Store",)
@@ -185,8 +183,6 @@ FAT_FILE_MAX = 0xFFFFFFFF
 NAME_MAX_BYTES = 255
 RESERVED_CHARACTERS = '/\\:*?"<>|'
 WALK_DEPTH = 32
-# task-8.14: superseded, 1.15 to 1.84 MB/s was the server's own figure
-# DEFAULT_RATE = 1.5
 # Median of 52 fast connections: 1.17 MB/s
 DEFAULT_RATE = 1.2
 # Console hash measured at 9.5 MB/s or more
@@ -202,31 +198,28 @@ PUT_REPLY_SECONDS = 180.0
 PUT_FLOOR_RATE = 500_000
 UPLOAD_STALL_SECONDS = 180.0
 EARLY_ANSWER_SECONDS = 2.0
-# task-8.25: a wait for a reply is watched
+# Poll transfer status while awaiting long server replies.
 WATCH_SECONDS = 15.0
 WATCH_GONE = 2
-# task-8.22: slow connections reconnect
+# Reconnect stalled uploads that drop below rate floor.
 # Slow ones 0.07 to 0.12, fast ones 0.53 to 1.61
 RATE_FLOOR = 0.3
 RATE_WINDOW = 20.0
 RATE_MIN_LEFT = 16 * 2**20
 MAX_RECONNECTS = 6
 RECONNECT_PAUSE = 1.0
-# task-8.23: restarts and the log that judges
+# Restart uploads when the server log implicates card stalls.
 MAX_RESTARTS = 3
 RESTART_BYTES = 32 * 2**20
 LOG_NOW = 2**62
 LOG_MIN_BYTES = 16 * 2**20
-# task-8.24: superseded, ten polls of two seconds
-# LOG_POLLS = 10
-# LOG_POLL_PAUSE = 2.0
 # Held row 120 s plus margin
 LOG_WAIT = 130.0
 LOG_POLL_PAUSE = 3.0
 CARD_LULL_SHARE = 0.5
 SERVER_LOG_NAME = "console-server.log"
 LOST_PART_BYTES = 2**20
-# task-8.27: ranges with console-side copies
+# Split large uploads into checkpointed ranges on the console.
 # Checked at 1.17 MB/s upload, 3.5 MB/s copy
 RANGE_MB = 320.0
 # The step, or a third of what is held
@@ -236,8 +229,6 @@ COPY_REPLY_SECONDS = 300.0
 COPY_FLOOR_RATE = 250_000
 COPY_ROOM = 64 * 2**20
 COPY_TRIES = 5
-# task-8.14: superseded, only the first copy (280 MB) ran at 3.8
-# COPY_RATE = 3.8
 # Five copies, 3,360 MB in 965 s: 3.5 MB/s
 COPY_RATE = 3.5
 # A lost link is waited for this long
@@ -249,7 +240,7 @@ RETRYABLE_CODES = {"request_timeout", "upload_in_progress", "upload_running", "u
                    "transfers_running", "resume_mismatch"}
 NOT_RETRIED = (503, 507)
 USER_AGENT = "console-deploy"
-# task-8.13: the home-menu build and its CIA
+# Installed title metadata and CIA container constants.
 CIA_PATH = "/cias/gtasa-3ds.cia"
 UNIQUE_ID = 0xF8A5A
 TITLE_ID = 0x0004000000000000 | UNIQUE_ID << 8
@@ -317,9 +308,9 @@ class Step:
     size: int = 0
     local: object = None
     held: int = 0
-    # task-8.18: why an entry is left out or extra
+    # Reason why a file is skipped or marked extra.
     note: str = ""
-    # task-8.27: bytes of the longest copy on the console
+    # Size in bytes of the largest checkpoint copy stored.
     copied: int = 0
 
 
@@ -495,10 +486,6 @@ def excluded_by(remote, patterns):
     return None
 
 
-# task-8.18: superseded, no exclusion
-# def collect_local(game_dir, cache, folders):
-# task-8.35: superseded, no root-level files
-# def collect_local(game_dir, cache, folders, excludes=(), left_out=None, extra=()):
 def collect_local(game_dir, cache, folders, excludes=(), left_out=None, extra=(), root_names=()):
     files = []
     if game_dir is not None and root_names:
@@ -520,8 +507,6 @@ def collect_local(game_dir, cache, folders, excludes=(), left_out=None, extra=()
         if missing:
             raise ConfigError(f"the game directory lacks: {', '.join(missing)}")
         for name in [name for name in SYNC_ORDER if name in folders]:
-            # task-8.18: superseded, every file is kept
-            # files.extend(scan_folder(game_dir / name, f"{GAME_ROOT}/{name}"))
             for item in scan_folder(game_dir / name, f"{GAME_ROOT}/{name}"):
                 pattern = excluded_by(item.remote, excludes)
                 if pattern is None:
@@ -532,7 +517,7 @@ def collect_local(game_dir, cache, folders, excludes=(), left_out=None, extra=()
         if not cache.is_file():
             raise ConfigError(f"the texture cache {cache} is not a file")
         files.append(LocalFile(CACHE_REMOTE, cache, cache.stat().st_size))
-    # task-8.26: never excluded, like the cache
+    # Append packed archives unconditionally alongside the texture cache.
     files.extend(extra)
     if not files:
         raise ConfigError("nothing to send: no files under the chosen folders")
@@ -568,8 +553,6 @@ def part_name(remote):
     return posixpath.join(posixpath.dirname(remote), "." + posixpath.basename(remote) + ".part")
 
 
-# task-8.27: ranges and copies
-
 def range_end(start, size, step):
     # End of the range that begins at `start`
     end = min(size, start + max(step, start // RANGE_GROWTH))
@@ -589,13 +572,6 @@ def range_ends(size, step):
     return ends
 
 
-# task-8.27: superseded, the loop never exceeded the last sum
-# def copy_peak(size, step):
-#     held = [0, 0] + range_ends(size, step)[:-1]
-#     peak = size + held[-1] + held[-2]
-#     for index in range(2, len(held)):
-#         peak = max(peak, 2 * held[index] + held[index - 1])
-#     return peak
 def copy_peak(size, step):
     # Peak bytes: the file and two copies
     held = [0, 0] + range_ends(size, step)[:-1]
@@ -695,8 +671,6 @@ def install_case(row, brings):
     kind = "update" if have < brings else "downgrade"
     return kind, f"version {version_text(have)} is installed, the package has {version_text(brings)}"
 
-
-# task-8.26: single files and the packed cache
 
 def game_path_problem(remote):
     # Why `remote` is no path for a single file, or None
@@ -848,8 +822,6 @@ def managed_roots(folders, with_cache):
     return roots + ([CACHE_FOLDER] if with_cache else [])
 
 
-# task-8.18: superseded, no left-out files
-# def build_plan(files, remote, roots, verify):
 def build_plan(files, remote, roots, verify, left_out=()):
     steps = []
     wanted_dirs = {parent for item in files for parent in ancestors(item.remote)}
@@ -871,18 +843,18 @@ def build_plan(files, remote, roots, verify, left_out=()):
             action = "replace"
         else:
             action = "skip" if verify == "size" else "check"
-        # task-8.27: the longest copy is shown
+        # Record the largest checkpoint copy present on the console.
         sending.append(Step(action, item.remote, item.size, item.path, remote.get(part_name(item.remote)) or 0,
                             copied=max((remote.get(part_name(name)) or 0 for name in copy_names(item.remote)),
                                        default=0)))
-    # task-8.23: smallest first, so a loss costs little
+    # Upload smallest files first to minimize loss on dropped transfers.
     steps += sorted(sending, key=lambda step: (step.size, step.remote))
-    # task-8.18: left-out files and their interrupted uploads
+    # Track excluded files and their interrupted uploads and checkpoints.
     left = [Step("leave", item.remote, item.size, item.path, note=f"matches {pattern}") for item, pattern in left_out]
     reasons = {step.remote: f"left out: {step.note}" for step in left}
     reasons.update({part_name(step.remote): f"partial upload of {posixpath.basename(step.remote)}, left out: "
                     f"{step.note}" for step in left})
-    # task-8.27: copies of a sent file stay
+    # Preserve checkpoint copies belonging to files queued for transfer.
     resumed = {part_name(name) for step in sending if step.action in ("send", "replace")
                for name in copy_names(step.remote)}
     reasons.update({part_name(name): f"checkpoint copy of {posixpath.basename(step.remote)}, left out: {step.note}"
@@ -893,8 +865,6 @@ def build_plan(files, remote, roots, verify, left_out=()):
             continue
         if any(path.startswith(extra.remote + "/") for extra in extras):
             continue
-        # task-8.18: superseded, no reason
-        # extras.append(Step("extra", path, remote[path] or 0))
         extras.append(Step("extra", path, remote[path] or 0, note=reasons.get(path) or copy_note(path)))
     return steps + sorted(left, key=lambda step: step.remote) + extras
 
@@ -906,16 +876,12 @@ def totals(steps):
     def size(*actions):
         return sum(step.size for step in steps if step.action in actions)
 
-    # task-8.18: superseded, no left-out count
-    # names = ("mkdir", "send", "replace", "check", "skip", "extra", "delete", "fetch")
     names = ("mkdir", "send", "replace", "check", "skip", "extra", "delete", "fetch", "leave")
     figure = {name: count(name) for name in names}
     figure.update(send_bytes=size("send", "replace", "fetch"), check_bytes=size("check"), leave_bytes=size("leave"))
     return figure
 
 
-# task-8.27: superseded, no ranges
-# def print_plan(title, steps, rate, offline=False, delete_extra=False):
 def print_plan(title, steps, rate, offline=False, delete_extra=False, range_bytes=0):
     say(f"plan: {title}")
     if offline:
@@ -933,8 +899,6 @@ def print_plan(title, steps, rate, offline=False, delete_extra=False, range_byte
         elif step.action == "leave":
             detail = f"  {step.size:,} bytes  ({step.note})"
         elif step.action == "extra":
-            # task-8.18: superseded, no reason
-            # detail = "  (deleted with --yes)" if delete_extra else "  (kept)"
             detail = f"  ({'deleted with --yes' if delete_extra else 'kept'}{'; ' + step.note if step.note else ''})"
         say(f"  {step.action:<8}{step.remote}{detail}")
     figure = totals(steps)
@@ -1072,18 +1036,18 @@ class Console:
         self.timeout = options.timeout
         self.retries = options.retries
         self.wait_limit = options.wait_idle
-        # task-8.22: floor in bytes per second
+        # Minimum transfer rate floor in bytes per second.
         self.rate_floor = number_of(options, "rate_floor", RATE_FLOOR) * 1e6
         self.rate_window = number_of(options, "rate_window", RATE_WINDOW)
         self.max_reconnects = number_of(options, "max_reconnects", MAX_RECONNECTS)
         self.max_restarts = number_of(options, "max_restarts", MAX_RESTARTS)
-        # task-8.23: bytes per second, 0 for no bound
+        # Maximum upload rate in bytes per second, zero means unbounded.
         self.max_rate = number_of(options, "max_rate", 0) * 1e6
         if self.max_rate and self.rate_floor > self.max_rate / 2:
             self.rate_floor = self.max_rate / 2
         self.algo = options.algo
         self.verify = options.verify
-        # task-8.27: bytes of a range, 0 for none
+        # Checkpoint range size in bytes, zero disables ranged uploads.
         self.range_bytes = range_bytes_of(options)
         self.copy_error = ""
 
@@ -1115,17 +1079,6 @@ class Console:
         headers = {key.lower(): value for key, value in response.getheaders()}
         return Reply(response.status, headers, response.read())
 
-    # task-8.25: superseded, one silent wait for the reply
-    # def exchange(self, method, path, query=None, headers=None, body=None, reply_timeout=None):
-    #     connection = self.connection(self.timeout)
-    #     try:
-    #         with network(f"no complete answer to {method}"):
-    #             connection.request(method, self.target(path, query), body=body, headers=self.head(headers))
-    #             if reply_timeout:
-    #                 connection.sock.settimeout(reply_timeout)
-    #             return self.reply_of(connection.getresponse())
-    #     finally:
-    #         connection.close()
     def exchange(self, method, path, query=None, headers=None, body=None, reply_timeout=None, watch=None):
         connection = self.connection(self.timeout)
         try:
@@ -1231,8 +1184,6 @@ class Console:
     def transfers(self):
         return self.call("GET", "/:api/transfers").json()
 
-    # task-8.22: superseded, every row counted
-    # def wait_idle(self, limit=None):
     def wait_idle(self, limit=None, skip=()):
         # skip: paths whose own rows are ignored
         limit = self.wait_limit if limit is None else limit
@@ -1274,8 +1225,6 @@ class Console:
             return self.watcher(lambda row: row.get("name") == path and (row.get("job") or row.get("kind")) == "hash",
                                 f"a hash of {path}", hashing)
 
-        # task-8.25: superseded, a silent wait
-        # reply = self.call("GET", "/:api/hash", {"path": path, "algo": algo}, reply_timeout=timeout, settle=True)
         reply = self.call("GET", "/:api/hash", {"path": path, "algo": algo}, reply_timeout=timeout, settle=True,
                           watching=watching)
         return reply.json()[algo]
@@ -1403,11 +1352,6 @@ class Console:
     def put_bytes(self, path, data):
         self.call("PUT", path, body=data, reply_timeout=PUT_REPLY_SECONDS)
 
-    # task-8.27: superseded, always to the end of the file
-    # def upload(self, remote, local, size, start, replace, progress=None, floor=True):
-    #     headers = {"Content-Type": "application/octet-stream", "Content-Length": str(size - start)}
-    #     if size:
-    #         headers["Content-Range"] = f"bytes {start}-{size - 1}/{size}"
     def upload(self, remote, local, size, start, replace, progress=None, floor=True, end=None):
         # An `end` below `size` sends one range of the file
         end = size if end is None else end
@@ -1428,8 +1372,6 @@ class Console:
                 throttle = Throttle(self.max_rate) if self.max_rate else None
                 self.send_body(connection, local, start, end - start, progress, pace, throttle)
                 with network(f"no complete answer to PUT {remote}"):
-                    # task-8.25: superseded, a silent wait
-                    # connection.sock.settimeout(PUT_REPLY_SECONDS + (size - start) / PUT_FLOOR_RATE)
                     self.await_reply(connection, PUT_REPLY_SECONDS + (end - start) / PUT_FLOOR_RATE,
                                      self.watcher(lambda row: own_upload(row, (remote,)), f"the upload of {remote}"))
                     connection.sock.settimeout(self.timeout)
@@ -1454,9 +1396,6 @@ class Console:
         except (OSError, http.client.HTTPException, AttributeError):
             return None
 
-    # task-8.22: superseded, no pace and no early answer
-    # @staticmethod
-    # def send_body(connection, local, start, length, progress):
     @staticmethod
     def send_body(connection, local, start, length, progress, pace=None, throttle=None):
         # A bound sends in steps of about 50 ms
@@ -1468,7 +1407,7 @@ class Console:
                 data = handle.read(min(step, left))
                 if not data:
                     raise DeployError(f"{local} is shorter than it was when the plan was made")
-                # task-8.22: read an early answer
+                # Poll socket for an early server reply before sending stops.
                 if select.select([connection.sock], [], [], 0)[0]:
                     with network("the console closed the connection while the body was being sent"):
                         raise Answered(Console.reply_of(connection.getresponse()))
@@ -1521,8 +1460,6 @@ class Progress:
             rate = self.sent / max(now - self.began, 1e-6) / 1e6
             say(f"    {self.label}: {done * 100 // max(self.size, 1)}% ({done:,} of {self.size:,} bytes), {rate:.2f} MB/s")
 
-
-# task-8.27: console-side copies of a partial upload
 
 class Checkpoints:
     # Copies of one file's partial file, in two alternating names
@@ -1638,12 +1575,12 @@ class Sender:
         self.sent_bytes = 0
         self.sent_files = 0
         self.skipped = 0
-        # task-8.22: a resumed part was lost
+        # Disable resuming after a slow partial file was lost.
         self.resume_off = False
         self.parts_lost = 0
         self.reconnects = 0
         self.restarts = 0
-        # task-8.27: copies kept until the size check
+        # Track ranged uploads and checkpoint copies until verification succeeds.
         self.ranged = set()
         self.pending = []
 
@@ -1693,91 +1630,6 @@ class Sender:
             held = 0
         return held
 
-    # task-8.22: superseded, no floor and no loss report
-    # def put(self, remote, local, size, replace, held):
-    #     console = self.console
-    #     start = self.leftover_offset(remote, local, size) if held else 0
-    #     if start:
-    #         say(f"    resuming at {start:,} of {size:,} bytes")
-    #     failures, delay = 0, BACKOFF_FIRST
-    #     while True:
-    #         console.wait_idle()
-    #         progress = Progress(posixpath.basename(remote), size, start)
-    #         try:
-    #             console.upload(remote, local, size, start, replace, progress)
-    #             self.sent_bytes += size - start
-    #             return True
-    #         except Refused as error:
-    #             if error.code == "destination_exists" and not replace:
-    #                 say("    the file is on the console already: comparing it")
-    #                 return False
-    #             if not error.retryable:
-    #                 raise
-    #             failure = error
-    #         except Dropped as error:
-    #             failure = error
-    #         failures += 1
-    #         if failures > console.retries:
-    #             raise failure
-    #         say(f"    {failure}; trying again in {delay:g} s")
-    #         pause(delay)
-    #         delay = min(delay * 2, BACKOFF_MAX)
-    #         start = console.part_received(remote, size)
-    #         say(f"    the console holds {start:,} of {size:,} bytes")
-    # task-8.23: superseded, reconnects only and no log
-    # def put(self, remote, local, size, replace, held):
-    #     console = self.console
-    #     start = self.leftover_offset(remote, local, size) if held else 0
-    #     if start:
-    #         say(f"    resuming at {start:,} of {size:,} bytes")
-    #     failures, delay, reconnects = 0, BACKOFF_FIRST, 0
-    #     while True:
-    #         console.wait_idle(skip=(remote,))
-    #         progress = Progress(posixpath.basename(remote), size, start)
-    #         began = start
-    #         try:
-    #             console.upload(remote, local, size, start, replace, progress, reconnects < console.max_reconnects)
-    #             self.sent_bytes += size - start
-    #             return True
-    #         except Refused as error:
-    #             if error.code == "destination_exists" and not replace:
-    #                 say("    the file is on the console already: comparing it")
-    #                 return False
-    #             if not error.retryable:
-    #                 raise
-    #             failure = error
-    #         except TooSlow as error:
-    #             # Deliberate close; read the part, continue
-    #             reconnects += 1
-    #             self.reconnects += 1
-    #             say(f"    {error}; reconnecting ({reconnects} of {console.max_reconnects})")
-    #             if reconnects >= console.max_reconnects:
-    #                 say("    the limit of reconnects for this file is reached: the next connection stays as it is")
-    #             pause(RECONNECT_PAUSE)
-    #             start = self.resync(remote, size, began, progress)
-    #             continue
-    #         except Dropped as error:
-    #             failure = error
-    #         failures += 1
-    #         if failures > console.retries:
-    #             raise failure
-    #         say(f"    {failure}; trying again in {delay:g} s")
-    #         pause(delay)
-    #         delay = min(delay * 2, BACKOFF_MAX)
-    #         start = self.resync(remote, size, began, progress)
-    # task-8.24: superseded, ten polls of two seconds
-    # def account(self, remote, mark, polls=1):
-    #     # Names the log's cause; polls await STAT
-    #     if mark is None:
-    #         return Account("unknown", "")
-    #     found = Account("unknown", "")
-    #     for attempt in range(polls):
-    #         found = explain_log(self.console.log_since(mark), remote)
-    #         if found.verdict != "unknown" or attempt == polls - 1:
-    #             break
-    #         pause(LOG_POLL_PAUSE)
-    #     say(f"    console log: {found.text or 'no entry names a cause (a STAT line needs a verbose log)'}")
-    #     return found
     def account(self, remote, mark, wait=0.0):
         # Names the log's cause; waits for the end
         if mark is None:
@@ -1857,70 +1709,10 @@ class Sender:
             self.discard_copies(remote)
         self.pending = []
 
-    # task-8.27: superseded, one request to the end of the file
-    # def put(self, remote, local, size, replace, held):
-    #     console = self.console
-    #     start = self.leftover_offset(remote, local, size) if held else 0
-    #     if start:
-    #         say(f"    resuming at {start:,} of {size:,} bytes")
-    #     failures, delay, reconnects, restarts, calm = 0, BACKOFF_FIRST, 0, 0, False
-    #     while True:
-    #         console.wait_idle(skip=(remote,))
-    #         progress = Progress(posixpath.basename(remote), size, start)
-    #         began = start
-    #         mark = console.log_mark() if size - start >= LOG_MIN_BYTES else None
-    #         try:
-    #             console.upload(remote, local, size, start, replace, progress, not calm)
-    #             self.sent_bytes += size - start
-    #             return True
-    #         except Refused as error:
-    #             if error.code == "destination_exists" and not replace:
-    #                 say("    the file is on the console already: comparing it")
-    #                 return False
-    #             if not error.retryable:
-    #                 raise
-    #             failure = error
-    #         except TooSlow as error:
-    #             # Deliberate close; the log tells which side is slow
-    #             said = self.account(remote, mark, LOG_WAIT)
-    #             sent = began + progress.sent
-    #             slow_part = said.verdict == "card" or (said.verdict == "unknown" and sent < RESTART_BYTES)
-    #             if slow_part and restarts < console.max_restarts:
-    #                 restarts += 1
-    #                 self.restarts += 1
-    #                 say(f"    {error}; discarding the slow partial file and sending the file again "
-    #                     f"(restart {restarts} of {console.max_restarts})")
-    #                 console.discard_part(remote)
-    #                 start = 0
-    #             else:
-    #                 # Calm ends the watching before the bound runs out
-    #                 reconnects += 1
-    #                 self.reconnects += 1
-    #                 say(f"    {error}; reconnecting ({reconnects} of {console.max_reconnects})")
-    #                 pause(RECONNECT_PAUSE)
-    #                 start = self.resync(remote, size, began, progress)
-    #             # Calm ends the watching
-    #             calm = (restarts >= console.max_restarts and reconnects >= console.max_reconnects) or (
-    #                 reconnects >= console.max_reconnects and not slow_part)
-    #             if calm:
-    #                 say("    no further restart or reconnect applies to this file: the next connection stays as it is")
-    #             continue
-    #         except Dropped as error:
-    #             failure = error
-    #         failures += 1
-    #         if failures > console.retries:
-    #             self.account(remote, mark)
-    #             raise failure
-    #         say(f"    {failure}; trying again in {delay:g} s")
-    #         pause(delay)
-    #         delay = min(delay * 2, BACKOFF_MAX)
-    #         start = self.resync(remote, size, began, progress)
-    #         if isinstance(failure, Dropped):
-    #             self.account(remote, mark)
     def put(self, remote, local, size, replace, held):
         console = self.console
         start = self.leftover_offset(remote, local, size) if held else 0
-        # task-8.27: a large file goes in ranges with copies
+        # Create checkpoint copies when uploading large files in ranges.
         copies = self.checkpoints(remote, local, size, start)
         if copies:
             self.ranged.add(remote)
@@ -2033,7 +1825,6 @@ class Sender:
             self.put(step.remote, step.local, step.size, True, 0)
         if self.verify == "hash":
             self.confirm(step)
-        # task-8.27: whole and checked, so its copies go
         self.verified(step)
         self.sent_files += 1
         seconds = max(clock() - began, 1e-6)
@@ -2077,8 +1868,6 @@ def remove_extras(console, extras, requested, confirmed, roots):
         return 0
     say("entries on the console that are not in the local set:")
     for step in extras:
-        # task-8.18: superseded, no reason
-        # say(f"  extra    {step.remote}")
         say(f"  extra    {step.remote}" + (f"  ({step.note})" if step.note else ""))
     if not requested:
         say("kept: nothing on the console is deleted without --delete-extra and --yes")
@@ -2090,7 +1879,7 @@ def remove_extras(console, extras, requested, confirmed, roots):
         if not under(step.remote, roots):
             raise DeployError(f"refusing to delete {step.remote}: outside the managed folders")
         say(f"  delete   {step.remote}")
-        # task-8.27: a copy goes directly, not through the undo space
+        # Discard checkpoint copies directly instead of deleting regular paths.
         target = copy_target(step.remote)
         if target:
             console.discard_part(target)
@@ -2105,11 +1894,8 @@ def run_steps(console, options, steps, roots=(), delete_extra=False, confirmed=F
     files = [step for step in steps if step.action in ("send", "replace", "check", "skip")]
     left = [step for step in steps if step.action == "leave"]
     began = clock()
-    # task-8.22: superseded, own upload rows blocked the wait
-    # console.wait_idle()
     console.wait_idle(skip={step.remote for step in files})
     check_free_space(console, steps)
-    # task-8.18: say what stays on the laptop
     if left:
         say("left out by name, not sent:")
         for step in left:
@@ -2123,7 +1909,6 @@ def run_steps(console, options, steps, roots=(), delete_extra=False, confirmed=F
         sender.deliver(step)
     if options.verify == "size":
         check_sizes(console, steps)
-    # task-8.27: sizes agree, so the copies go
     sender.finish_copies()
     deleted = remove_extras(console, extras, delete_extra, confirmed, roots)
     seconds = max(clock() - began, 1e-6)
@@ -2174,7 +1959,7 @@ def ensure_folder(console, path):
             console.make_folder(parent)
 
 
-# task-8.35: the files the game opens, from an emulator run
+# Required and optional game files collected from an emulator run.
 GAME_FILES = Path(__file__).with_name("game-files.list")
 MISSING_NAMES = 40
 
@@ -2249,8 +2034,6 @@ def command_status(options, environ):
     title = title_of(options)
     if options.dry_run:
         say("plan: status")
-        # task-8.13: superseded, no title list
-        # say("  GET /:api/info and GET /:api/transfers; nothing is sent")
         say("  GET /:api/info, /:api/transfers and /:api/titles; nothing is sent")
         say(f"  GET /:api/tree for {GAME_ROOT} to name the required game files missing on the card; nothing is sent")
         return 0
@@ -2276,7 +2059,6 @@ def command_status(options, environ):
     else:
         say("transfers: idle")
     say(title_line(console, title))
-    # task-8.35: the files the game opens must be on the card
     game, missing, why = card_missing(console, environ)
     if why is not None:
         say(f"game files: the card could not be listed ({why})")
@@ -2334,27 +2116,6 @@ def exclude_patterns(options):
     return patterns
 
 
-# task-8.26: superseded, no packed cache
-# def command_sync_data(options, environ):
-#     if options.game_dir is None and options.cache is None:
-#         raise ConfigError("give --game-dir, --cache or both")
-#     folders = (options.folder or list(GAME_FOLDERS)) if options.game_dir else []
-#     # task-8.18: superseded, no exclusion
-#     # files = collect_local(options.game_dir, options.cache, folders)
-#     excludes = exclude_patterns(options)
-#     left_out = []
-#     files = collect_local(options.game_dir, options.cache, folders, excludes, left_out)
-#     roots = managed_roots(folders, options.cache is not None)
-#     offline = options.dry_run and not options.compare
-#     console = None if offline else connect(options, environ)
-#     # steps = build_plan(files, {} if offline else read_game_tree(console), roots, options.verify)
-#     steps = build_plan(files, {} if offline else read_game_tree(console), roots, options.verify, left_out)
-#     if options.dry_run:
-#         print_plan("sync-data", steps, options.rate, offline, options.delete_extra)
-#         return 0
-#     run_steps(console, options, steps, roots, options.delete_extra, options.yes)
-#     return 0
-
 def prepare_pack(options):
     # The packed cache as a local file for the plan
     cache = options.pack_cache
@@ -2385,12 +2146,10 @@ def command_sync_data(options, environ):
     if options.cache is not None and options.pack_cache is not None:
         raise ConfigError("--cache and --pack-cache are two ways to send the texture cache: give one")
     folders = (options.folder or list(GAME_FOLDERS)) if options.game_dir else []
-    # task-8.18: superseded, no exclusion
-    # files = collect_local(options.game_dir, options.cache, folders)
     excludes = exclude_patterns(options)
     left_out = []
     packed = [prepare_pack(options)] if options.pack_cache is not None else []
-    # task-8.35: the root-level files of the list go with the whole game directory
+    # Include root-level game files when syncing the whole game directory.
     game = load_game_files(environ)
     whole = options.game_dir is not None and not options.folder
     files = collect_local(options.game_dir, options.cache, folders, excludes, left_out, packed,
@@ -2399,8 +2158,6 @@ def command_sync_data(options, environ):
     roots = managed_roots(folders, options.cache is not None)
     offline = options.dry_run and not options.compare
     console = None if offline else connect(options, environ)
-    # task-8.35: superseded, the tree was read inline
-    # steps = build_plan(files, {} if offline else read_game_tree(console), roots, options.verify)
     remote = {} if offline else read_game_tree(console)
     steps = build_plan(files, remote, roots, options.verify, left_out)
     if options.dry_run:
@@ -2457,65 +2214,6 @@ def command_send_file(options, environ):
     return 0
 
 
-# task-8.17: superseded, three switches and no script
-# def switch_value(name, value):
-#     if not SWITCHES[name]:
-#         if value is not None:
-#             raise ConfigError(f"{name} is a plain marker file and takes no value")
-#         return b""
-#     if value is None or not re.fullmatch(r"[0-9]+(\.[0-9]+)?", value):
-#         raise ConfigError(f"{name} needs one unsigned decimal number")
-#     low, high = DRAW_DISTANCE_RANGE
-#     if not low <= float(value) <= high:
-#         say(f"note: the game limits {name} to {low:g} through {high:g}")
-#     return (value + "\n").encode()
-#
-#
-# def command_switch(options, environ):
-#     refuse_compare(options, "switch")
-#     action, name = options.action, options.name
-#     if action == "list":
-#         if name or options.value:
-#             raise ConfigError("switch list takes no name")
-#     elif name is None:
-#         raise ConfigError(f"switch {action} needs a name: {', '.join(SWITCHES)}")
-#     elif action == "clear" and options.value is not None:
-#         raise ConfigError("switch clear takes no value")
-#     data = switch_value(name, options.value) if action == "set" else b""
-#     remote = f"{USER_ROOT}/{name}"
-#     if options.dry_run:
-#         if action == "list":
-#             say("plan: switch list\n  GET the user folder listing; nothing is sent")
-#         else:
-#             step = Step("send" if action == "set" else "delete", remote, len(data))
-#             print_plan(f"switch {action} {name}", [step], options.rate, True)
-#         return 0
-#     console = connect(options, environ)
-#     console.wait_idle()
-#     if action == "list":
-#         listing = console.tree(USER_ROOT, 1) or {}
-#         for switch in SWITCHES:
-#             size = listing.get(f"{USER_ROOT}/{switch}")
-#             shown = "absent" if size is None else f"present, {size} bytes"
-#             if size and SWITCHES[switch]:
-#                 shown += f": {console.fetch(f'{USER_ROOT}/{switch}').decode('utf-8', 'replace').strip()}"
-#             say(f"{switch}: {shown}")
-#         return 0
-#     if action == "clear":
-#         if console.tree(remote, 0) is None:
-#             say(f"{name}: already absent")
-#         else:
-#             console.delete(remote)
-#             say(f"{name}: removed")
-#         return 0
-#     ensure_folder(console, USER_ROOT)
-#     console.put_bytes(remote, data)
-#     if options.verify == "hash" and console.hash(remote, len(data), options.algo) != bytes_digest(data, options.algo):
-#         raise DeployError(f"{name} differs on the console after it was placed")
-#     say(f"{name}: placed ({len(data)} bytes)")
-#     return 0
-
-
 def count_steps(data):
     # lines the game reads as steps
     steps = 0
@@ -2546,10 +2244,6 @@ def read_script(path):
         if not low <= len(fields) <= high or (len(fields) > 6 and fields[1].lower() not in (b"burn", b"damage", b"localight")):
             raise ConfigError(f"script line {number} has {len(fields)} fields; ordinary steps take 2 to 6, "
                               "burn, damage and localight take 7")
-        # task-8.63: superseded, every fsprobe refused
-        # if fields[1].lower() == b"fsprobe":
-        #     raise ConfigError(f"script line {number} has 'fsprobe': the step froze the console and stays off it "
-        #                       "until it logs each open")
         if fields[1].lower() == b"fsprobe":
             if len(fields) == 2:
                 raise ConfigError(f"script line {number} has bare 'fsprobe': old binaries run its unsafe 128-open "
@@ -2602,7 +2296,7 @@ def switch_data(name, values):
             raise ConfigError(f"{name} takes each number from {low} to {high}; the game ignores the file otherwise")
         return (" ".join(str(int(value)) for value in values) + "\n").encode()
     if kind == "text":
-        # task-43: short ASCII line for updater mock switch
+        # Short ASCII line for the mock updater test switch.
         text = " ".join(values).strip()
         if not text:
             raise ConfigError(f"{name} needs one or more value tokens")
@@ -2927,7 +2621,7 @@ def post_launch(console, title, media):
             console.wait_idle()
 
 
-# task-8.30: the request is shared with session
+# Shared with the session runner to classify unanswered launch requests.
 class LaunchUnanswered(DeployError):
     pass
 
@@ -2974,7 +2668,7 @@ def wanted_log(relative, patterns):
     return any(fnmatch.fnmatchcase(relative, pattern) or fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
 
 
-# task-8.30: the listing and the download are shared with session
+# Shared with the session runner when user logs are missing.
 class NoLogs(DeployError):
     pass
 
@@ -3100,8 +2794,6 @@ def command_server_log(options, environ):
     return 0
 
 
-# task-8.30: one console test session
-
 SESSION_LOGS = ("headless.log", "headless.prev.log", "measure.log", "colour.log")
 SESSION_SUBDIR = "session"
 # One probe of the file server
@@ -3159,7 +2851,7 @@ class Judgement:
 
 
 def session_script(data, keep_open):
-    # task-8.67: append quit two seconds after the last step
+    # Append a quit step two seconds after the last step.
     if keep_open:
         return data, None
     last = 0
@@ -3472,7 +3164,7 @@ def check_build(console, options, plan):
 
 
 def check_game_files(console, options, environ):
-    # task-8.35: a file the game opens and the card lacks is named before the title starts
+    # Report required game files missing from the card before launch.
     game, missing, why = card_missing(console, environ)
     if why is not None:
         say(f"game files: the card could not be listed ({why})")
@@ -3799,22 +3491,6 @@ def guarded(state, state_path, action):
     return code
 
 
-# task-8.13: superseded, no install or launch
-# COMMANDS = {"status": command_status, "push-build": command_push_build, "sync-data": command_sync_data,
-#             "switch": command_switch, "fetch-logs": command_fetch_logs}
-# task-8.17: superseded, no script command
-# COMMANDS = {"status": command_status, "push-build": command_push_build, "sync-data": command_sync_data,
-#             "switch": command_switch, "fetch-logs": command_fetch_logs, "install": command_install,
-#             "launch": command_launch}
-# task-8.23: superseded, no server-log command
-# COMMANDS = {"status": command_status, "push-build": command_push_build, "sync-data": command_sync_data,
-#             "switch": command_switch, "script": command_script, "fetch-logs": command_fetch_logs,
-#             "install": command_install, "launch": command_launch}
-# task-8.30: superseded, no session command
-# COMMANDS = {"status": command_status, "push-build": command_push_build, "sync-data": command_sync_data,
-#             "send-file": command_send_file,
-#             "switch": command_switch, "script": command_script, "fetch-logs": command_fetch_logs,
-#             "server-log": command_server_log, "install": command_install, "launch": command_launch}
 COMMANDS = {"status": command_status, "push-build": command_push_build, "sync-data": command_sync_data,
             "send-file": command_send_file,
             "switch": command_switch, "script": command_script, "fetch-logs": command_fetch_logs,
@@ -3847,9 +3523,6 @@ def add_global_options(parser, defaults):
                         help="socket timeout of one request (default 60)")
     parser.add_argument("--retries", type=int, default=default(4), metavar="N",
                         help="retries of one request after a drop or a busy answer (default 4)")
-    # task-8.22: superseded, 120 s is shorter than a stopped upload's row lives
-    # parser.add_argument("--wait-idle", type=float, default=default(120.0), metavar="SECONDS",
-    #                     help="how long to wait for the console's transfers to end (default 120)")
     parser.add_argument("--wait-idle", type=float, default=default(WAIT_IDLE), metavar="SECONDS",
                         help=f"how long to wait for the console's transfers to end (default {WAIT_IDLE:g}: the console "
                              "ends a stalled upload after 60 s and lists its part for 120 s more)")
@@ -3883,7 +3556,6 @@ def add_session_options(session):
     session.add_argument("--script", type=Path, metavar="FILE",
                          help=f"the scripted input for this session: places {SCRIPT_SWITCH} and {SCRIPT_MARKER}; "
                               "appends quit 2000 ms after the last step when missing")
-    # task-8.67: keep the session's script unchanged
     session.add_argument("--keep-open", action="store_true",
                          help="place --script unchanged, without appending a quit step")
     session.add_argument("--launch", action="store_true",
@@ -3932,8 +3604,6 @@ def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     add_global_options(parser, True)
     commands = parser.add_subparsers(dest="command", required=True)
-    # task-8.13: superseded, no title option
-    # commands.add_parser("status", parents=[common], help="is the server answering and idle")
     status = commands.add_parser("status", parents=[common], help="is the server answering and idle")
     status.add_argument("--title", metavar="ID", help="title id to look up, 16 hex digits (default: this port's)")
     build = commands.add_parser("push-build", parents=[common], help="upload a .3dsx or .cia")
@@ -3966,11 +3636,6 @@ def parse_args(argv):
     sending = commands.add_parser("send-file", parents=[common], help="send one file to a path below /3ds/gtasa")
     sending.add_argument("local", type=Path, help="the local file")
     sending.add_argument("remote", metavar="SDPATH", help=f"the absolute SD path, below {GAME_ROOT}/")
-    # task-8.17: superseded, three switches
-    # switch = commands.add_parser("switch", parents=[common], help="place or remove a switch file under user/")
-    # switch.add_argument("action", choices=("set", "clear", "list"))
-    # switch.add_argument("name", nargs="?", choices=tuple(SWITCHES))
-    # switch.add_argument("value", nargs="?", help="the number for draw-distance")
     switch = commands.add_parser("switch", parents=[common], help="place or remove a switch file under user/",
                                  description="Place, remove or list the files the game reads under user/ at start-up.",
                                  epilog=switch_help(), formatter_class=argparse.RawDescriptionHelpFormatter)

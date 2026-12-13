@@ -82,7 +82,6 @@ inline void UpdateClumpDNColours(RpClump *pClump, RwBool bForce)
 #include <rpuvanim.h>
 #include <rpmatfx.h>
 #ifdef PLATFORM_3DS
-// task-8.8: update time per subsystem
 #include "update_stage_3ds.h"
 #else
 #define PORT_UPDATE_COUNT(count)
@@ -92,9 +91,7 @@ inline void UpdateClumpDNColours(RpClump *pClump, RwBool bForce)
 #endif
 
 #ifdef PLATFORM_3DS
-// task-6.93: seed and phase source of an entity
-// - the address, which moves with the heap layout
-// - a repeatable run uses the model and position
+// Derive deterministic entity RNG keys from position and model during repeatable runs.
 static s_native EntityKey(CEntity *entity)
 {
     if (PortRepeatable())
@@ -110,7 +107,6 @@ static s_native EntityKey(CEntity *entity)
 #endif
 
 #ifdef PLATFORM_3DS
-// task-6.89: persistent direct-mapped building bound-sphere cache
 PortBuildingBound gPortBuildingBoundCache[PORT_BUILDING_BOUND_CACHE_SIZE] __attribute__((aligned(32)));
 #endif
 
@@ -167,7 +163,7 @@ CEntity::CEntity()
 CEntity::~CEntity()
 {
 #ifdef PLATFORM_3DS
-    // task-6.89: drop destroyed entity from bound cache
+    // Invalidate any cached building bounding sphere referencing this destroyed entity.
     unsigned idx = PortBuildingBoundIndex(this);
     if (gPortBuildingBoundCache[idx].entity == this)
         gPortBuildingBoundCache[idx].entity = NULL;
@@ -295,7 +291,6 @@ void CEntity::CreateEffects()
                 uint32 day = CClock::GetGameClockDays();
                 if (ee.openTime > ee.shutTime && CClock::GetGameClockHours() < ee.shutTime)
                     day--;
-                // task-6.93: superseded CGeneral::SetRandomSeed(day + (s_native)this);
                 CGeneral::SetRandomSeed(day + ENTITY_KEY(this));
             }
 
@@ -608,9 +603,7 @@ void CEntity::GetBoundCentre(CVector &centre) const
 }
 
 #ifdef PLATFORM_3DS
-// task-6.73: the last entity's sphere in a decision
-// - no entity moves inside ConstructRenderList
-// - outside a decision it is computed every call
+// Cache the current entity's bounding sphere while entities stay stationary inside ConstructRenderList.
 static bool gSphereKept;
 static const CEntity *gSphereEntity;
 static CVector gSphereCentre;
@@ -628,7 +621,6 @@ void CEntity::PortDecisionEnd()
     gSphereEntity = NULL;
 }
 
-// task-6.89: fill one building bound cache slot on miss
 __attribute__((noinline)) void CEntity::PortFillBuildingBound(PortBuildingBound &slot) const
 {
     const CBoundingBox &bbox = CModelInfo::GetBoundingBox(m_nModelIndex);
@@ -658,7 +650,6 @@ __attribute__((noinline)) void CEntity::PortFillBuildingBound(PortBuildingBound 
     slot.r = radius;
 }
 
-// task-6.89: single bounding-box lookup for bound sphere
 void CEntity::PortFetchBoundSphere(CVector &centre, float &radius) const
 {
     const CBoundingBox &bbox = CModelInfo::GetBoundingBox(m_nModelIndex);
@@ -1115,13 +1106,11 @@ void CEntity::Render()
         RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void *)0);
     }
 #ifdef PLATFORM_3DS
-    // task-6.35: draws count to this entity
     PortEntityScope outerEntity = PortEnterEntity(this);
 #endif
 
     m_nFlags.bImBeingRendered = true;
 #ifdef PLATFORM_3DS
-    // task-6.71: render call of a timed entity
     unsigned long long renderSpan = PortVisibilitySpanBegin(PORT_SPAN_RENDER);
 #endif
     if (RwObjectGetType(m_pRwObject) == rpATOMIC)
@@ -1157,7 +1146,6 @@ bool CEntity::GetIsTouching(CEntity *pEntity) const
 
 bool CEntity::GetIsTouching(const CVector &centre, float radius) const
 {
-    // task-6.81: sampled bound test of the walk
     PORT_COLL_SCOPE(PORT_UPDATE_COLL_BOUND);
 #ifdef PLATFORM_3DS
     if (PORT_COLL_AB_ON())
@@ -1222,7 +1210,6 @@ bool CEntity::GetIsTouching(const CVector &centre, float radius) const
 }
 
 #ifdef PLATFORM_3DS
-// task-6.89: single-lookup bound sphere test for non-building entities
 bool CEntity::PortGetIsTouchingPhysical(const CVector &centre, float radius) const
 {
     PORT_COLL_SCOPE(PORT_UPDATE_COLL_BOUND);
@@ -1249,7 +1236,7 @@ bool CEntity::PortGetIsTouchingPhysical(const CVector &centre, float radius) con
     return bHit;
 }
 
-// task-6.89: bound sphere test reporting XY separation for multi-sector walks
+// Test sphere intersection and report horizontal separation for early multi-sector walk skips.
 bool CEntity::PortGetIsTouching(const CVector &centre, float radius, bool &bApartXY) const
 {
     PORT_COLL_SCOPE(PORT_UPDATE_COLL_BOUND);
@@ -1308,12 +1295,8 @@ bool CEntity::GetIsOnScreen()
     PORT_VIS_SCOPE(PORT_UPDATE_VIS_SCREEN);
     CVector centre;
 #ifdef PLATFORM_3DS
-    // task-6.73: superseded, computed on every call
-    // GetBoundCentre(centre);
-    // bool onScreen = TheCamera.IsSphereVisible(centre, GetBoundRadius());
     float radius;
     PortGetBoundSphere(centre, radius);
-    // task-6.35: counted inside visibility decisions
     bool onScreen = TheCamera.IsSphereVisible(centre, radius);
     PortVisibilityOnScreen(onScreen);
     return onScreen;
@@ -1558,15 +1541,9 @@ void CEntity::ModifyMatrixForTreeInWind()
         if (CWeather::Wind < 0.5f)
         {
             if (CWeather::Wind < 0.2f)
-                // task-6.93: superseded, the address in the phase
-                // pRwMatrix->at.x =
-                //     CMaths::Sin(((CTimer::GetTimeInMilliseconds() + (s_native)this) & 4095) * (6.28f / 4096.0f)) * 0.005f;
                 pRwMatrix->at.x =
                     CMaths::Sin(((CTimer::GetTimeInMilliseconds() + ENTITY_KEY(this)) & 4095) * (6.28f / 4096.0f)) * 0.005f;
             else
-                // task-6.93: superseded, the address in the phase
-                // pRwMatrix->at.x =
-                //     CMaths::Sin(((CTimer::GetTimeInMilliseconds() + (s_native)this) & 4095) * (6.28f / 4096.0f)) * 0.008f;
                 pRwMatrix->at.x =
                     CMaths::Sin(((CTimer::GetTimeInMilliseconds() + ENTITY_KEY(this)) & 4095) * (6.28f / 4096.0f)) * 0.008f;
         }

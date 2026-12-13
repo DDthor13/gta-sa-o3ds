@@ -1,4 +1,4 @@
-; task-64: 4-weight GPU vertex-shader skinning (lit and unlit/shadow)
+; Four-weight GPU vertex-shader skinning for lit and unlit passes:
 ; - camera-space 3x4 bone matrices eliminate modelview and normalMatrix
 ; - shares projection (c0..c3) and stereoParams (c4) with shaders.shbin
 ;

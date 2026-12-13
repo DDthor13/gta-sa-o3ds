@@ -1,13 +1,12 @@
 #ifndef GTASA_3DS_DRAW_DISTANCE_H
 #define GTASA_3DS_DRAW_DISTANCE_H
 
-// task-8.7: optional run-time draw distance scale
+// Optional runtime draw distance scale loaded at startup:
 // - 1.0 is the desktop behavior
 // - read once at start-up from user/draw-distance
 #define GTASA_3DS_DRAW_DISTANCE_MIN 0.3f
 #define GTASA_3DS_DRAW_DISTANCE_MAX 1.0f
-// task-6.116: default LOD distance factor
-// - decision-24
+// Default LOD switch distance factor tuned for handheld resolution.
 #define GTASA_3DS_MODEL_DETAIL_DEFAULT 0.65f
 
 enum PortDrawDistanceSource {
@@ -19,7 +18,7 @@ enum PortDrawDistanceSource {
     PORT_DRAW_DISTANCE_CLAMPED,
     // file not one decimal number, scale 1.0
     PORT_DRAW_DISTANCE_MALFORMED,
-    // task-6.100: set by a script step
+    // Set dynamically by a runtime test script.
     PORT_DRAW_DISTANCE_SCRIPT
 };
 
@@ -28,9 +27,9 @@ PortDrawDistanceSource PortDrawDistanceLoad(const char *text);
 float PortDrawDistanceScale();
 // Log and screen text, for example "0.700 file"
 void PortDrawDistanceDescribe(char *text, unsigned size);
-// task-6.40: the same number format, for other scale files
+// Parse decimal scale value using the same format rules.
 bool PortParseDecimal(const char *text, double *value);
-// task-6.100: run-time scales for the GPU cost session
+// Adjust draw distance and model detail scales at runtime:
 // - draw distance from a script, limited to the range
 // - model detail: LOD switch distances alone
 void PortDrawDistanceSet(float scale);

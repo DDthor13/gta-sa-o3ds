@@ -900,8 +900,6 @@ void PortWindowSetVideoMode(const PortVideoMode &mode)
 {
     if (!window)
         return;
-    // task-22: superseded
-    // bool fullScreen = mode.fullScreen && !getenv("GTASA_PORT_WINDOWED");
     bool fullScreen = mode.fullScreen && !PortWindowedMode();
     if (!fullScreen) {
         if (windowFullScreen)

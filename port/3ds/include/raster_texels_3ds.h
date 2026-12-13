@@ -3,7 +3,7 @@
 
 #include <rwcore.h>
 
-// task-8.54: a texture's texels written in place
+// Direct in-place texel access for 16-bit allocated textures:
 // - level 0 of an allocated 16-bit texture, unpadded
 // - no lock: no CPU copy, readback or conversion pass
 // - the caller writes every texel, then calls Written
@@ -42,7 +42,7 @@ static inline RwUInt16 PortRasterGrayTexel(const PortRasterTexels &t, RwUInt8 v)
     return (RwUInt16)((nibble << 12) | (nibble << 8) | (nibble << 4) | (t.alpha ? nibble : 15));
 }
 
-// task-52: scoped RGBA8 allocation and CPU mipmaps
+// Manage scoped RGBA8 texture allocation and CPU mipmap generation.
 void Port3dsPushRgba8Textures(bool enable);
 void Port3dsGenerateMipmaps(RwRaster *raster);
 

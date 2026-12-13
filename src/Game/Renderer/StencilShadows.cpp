@@ -183,7 +183,7 @@ void nullsub_449()
 inline bool AreStencilShadowsEnabled()
 {
 #ifdef PLATFORM_3DS
-    // task-61: gate stencil shadows on 3DS visual effects toggle
+    // Check the 3DS visual effects toggle instead of desktop FX quality.
     return PortVfxGetStencilShadows() &&
            RwRasterGetDepth(RwCameraGetRaster(Scene.camera)) >= STENCIL_SHADOW_MIN_RASTER_DEPTH;
 #else

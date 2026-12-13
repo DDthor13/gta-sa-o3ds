@@ -1,14 +1,14 @@
 #ifndef GTASA_3DS_VERTEX_PATH_H
 #define GTASA_3DS_VERTEX_PATH_H
 
-// task-6.112: parts of the world vertex path a script changes
+// Configurable world vertex path stages for runtime profiling:
 // - for the per-triangle session; values at start in brackets
 // - the vpath step names them, in this order
-// task-6.126: position, normal, texture coordinate, colours
+// Attributes follow position, normal, texture coordinate, and colour order.
 enum PortVertexPath {
     // World attributes fetched in memory order, 1 to 5 [5]
     PORT_VPATH_ATTRIBUTES,
-    // task-6.124: memory-order field mask, 0 follows attributes [0]
+    // Bitmask of memory-order fields; 0 follows attribute count [0].
     PORT_VPATH_FIELDS,
     // Vertices copied at the fetched size, 0|1 [0]
     PORT_VPATH_PACK,
@@ -24,7 +24,7 @@ enum PortVertexPath {
     PORT_VPATH_CLIP,
     // Percent of each draw's indices, 50|100|200 [100]
     PORT_VPATH_TRIS,
-    // task-6.126: fixed normal where unused, 0|1 [1]
+    // Use fixed constant normal when geometry has none, 0|1 [1].
     PORT_VPATH_FOUR,
     PORT_VPATHS
 };

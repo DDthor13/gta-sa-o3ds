@@ -24,7 +24,7 @@ enum Port3dsAction
     PORT3DS_ACTION_ESCAPE = 1u << 0,
     PORT3DS_ACTION_WALK = 1u << 1,
     PORT3DS_ACTION_RADIO_TRACK_SKIP = 1u << 2,
-    // task-8.10: lower screen chords, not game keys
+    // Lower-screen diagnostic actions triggered by Select chords rather than game inputs.
     PORT3DS_ACTION_SCREEN_PAGE = 1u << 3,
     PORT3DS_ACTION_SCREEN_LOG = 1u << 4,
 };
@@ -43,7 +43,7 @@ struct Port3dsMappedState
     unsigned actions;
 };
 
-// task-49: Select chord filter state
+// Tracks Select chord state to suppress standalone Select while a chord is active.
 struct Port3dsChordState
 {
     bool selectHeld;
@@ -51,10 +51,7 @@ struct Port3dsChordState
     unsigned suppressedPartners;
 };
 
-// task-49: superseded
-// void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output);
 void Port3dsMapInput(const Port3dsInputState &input, Port3dsMappedState *output, Port3dsChordState *chord);
-// task-7.8: control name of a JOY button
 const char *Port3dsJoyButtonName(int joyButton);
 
 #endif

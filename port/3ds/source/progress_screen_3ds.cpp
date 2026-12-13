@@ -1,4 +1,4 @@
-// Top-screen GTA SA progress and modal notice UI (task-56)
+// Top-screen progress bar and modal notice UI renderer:
 // - renders on GFX_TOP (400x240) via RenderWare, CSprite2d and CFont
 // - streams at most one 512x512 splash from loadscs.txd
 // - zero dependency on diagnostics_screen_3ds and never touches GFX_BOTTOM

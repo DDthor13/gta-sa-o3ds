@@ -356,10 +356,9 @@ class Window:
         self.skin = entry.number("skin")
         self.draws = entry.number("draws", 0)
         self.tris = entry.number("tris")
-        # task-6.100: vertices per frame
         self.verts = entry.number("verts")
         self.slow = entry.number("slow") or 0
-        # task-63: frame-time tail percentiles and 30 Hz overrun counts
+        # Frame-time tail percentiles and 30 Hz overrun counts from counters windows
         self.p50 = entry.number("pct", 0)
         self.p90 = entry.number("pct", 1)
         self.p99 = entry.number("pct", 2)
@@ -686,7 +685,7 @@ def long_frame_section(session, windows):
             worst = max(group, key=lambda w: w.frame_max)
             section.add(label, f"{ms_text(worst.frame_max)} (window {worst.ordinal}, at {worst.at:,.0f} s)",
                         worst.frame_max)
-    # task-63: full-session and steady-state tail percentiles and VBlank misses
+    # Aggregate full-session and steady-state tail percentiles and VBlank misses
     for suffix, group in (("", windows), (" after window 1", [w for w in windows if w.ordinal > 1])):
         for key in ("p50", "p90", "p99"):
             have = [w for w in group if getattr(w, key) is not None and w.n]
@@ -855,11 +854,11 @@ def conversion_section(session):
     add_resources("dictionary not loaded", [entry for entry in models if entry.number("txdLoaded") == 0])
     counts = [entry.number("count") for entry in events]
     section.add("most failures of one resource", number_text(max(counts)), max(counts))
-    # task-8.47: logged events by path, kind and why
+    # Group logged missing-resource events by resource kind and failure cause
     paths = Counter((entry.kv.get("kind", "?"), entry.kv["why"]) for entry in events if "why" in entry.kv)
     for (kind, why), count in sorted(paths.items(), key=lambda item: (-item[1], item[0])):
         section.add(f"  kind {kind} {why}", number_text(count), float(count))
-    # task-8.49: model data read again, logged events
+    # Sum re-read model data sizes across all logged failure events
     reread = [entry.number("kib") for entry in models if entry.number("kib") is not None]
     if reread:
         section.add("model KiB read again", kib_text(sum(reread)), float(sum(reread)))

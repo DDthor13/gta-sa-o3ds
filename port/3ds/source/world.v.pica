@@ -8,8 +8,8 @@
 ; - colour: RenderWare D3D9 lighting, or prelit colours
 ; - day/night: blends the day and night colours
 ; - fog: texcoord1.x is the linear fog amount
-; - texcoord2: car env map coordinates (task-6.24)
-; task-6.83: object rows chosen per vertex
+; - texcoord2: vehicle environment map texture coordinates
+; Select per-vertex object transform rows via normal w byte:
 ; - normal w byte: first row, 0 for one object
 ; - wheel set copies: 7, 14 .. 42, into wheelRows
 
@@ -20,15 +20,15 @@
 .fvec modelview[4]
 ; Object to world rotation, for normals
 .fvec normalMatrix[3]
-; task-6.83: wheels 1-6 of a set, 7 rows each
+; Matrix rows for batched wheels 1 through 6, seven rows each:
 ; - declared here: follows normalMatrix in registers
 .fvec wheelRows[42]
-; task-6.19: object-to-camera inverse transpose
+; Object-to-camera inverse-transpose rows for normal transformation.
 .fvec cameraNormalMatrix[3]
 ; World direction toward each light
 .fvec lightDirection[8]
 .fvec lightColor[8]
-; task-6.19: camera position/inverse radius, direction/cone, colour/cone
+; Camera-space local light position/inverse radius, direction/cone, and colour/cone.
 .fvec localPosition[3]
 .fvec localDirection[3]
 .fvec localColor[3]
@@ -40,7 +40,7 @@
 .fvec materialColor
 ; x day/night balance, y fog scale, z fog offset
 .fvec shading
-; task-6.24: env map texture transform rows
+; Environment-map texture coordinate transform matrix rows.
 .fvec envU
 .fvec envV
 .fvec envW
@@ -50,9 +50,9 @@
 .fvec specularHalf
 ; rgb light times material specular, w power
 .fvec specularColor
-; task-6.60: packed UV scale (xy) and offset (zw)
+; Packed 16-bit UV scale (xy) and offset (zw) transform.
 .fvec uvTransform
-; task-55: stereoscopic off-axis shift (x scale, y bias)
+; Stereoscopic off-axis projection shift with scale x and bias y.
 .fvec stereoParams
 
 ; Directional light loop: count - 1, 0, 1
@@ -66,7 +66,7 @@
 .bool locals
 ; Colour debug: drop prelit, keep lighting
 .bool lightOnly
-; task-6.24: texcoord2 from the env transform
+; Enable environment-map coordinate generation into texcoord2.
 .bool envMap
 ; Env input: camera normal, else second UV
 .bool envNormal
@@ -79,17 +79,13 @@
 .alias wone worldConstants.yyyy
 .alias byteScale worldConstants.zzzz
 .alias normalScale worldConstants.wwww
-; task-6.24: second UV unpack, normal floor
+; Unpack second UV from night bytes and apply normal floor:
 ; - u16 = night bytes x + 256 y
 ; - uv = u16 / 1024 - 32
 .constf envConstants(0.0009765625, 0.25, -32.0, 0.000001)
 .alias envLow envConstants.xyxy
 .alias envBias envConstants.zzzz
 .alias envFloor envConstants.wwww
-; task-55: superseded, frees c93 so grass bend never overlaps constf
-; .constf envLimits(256.0, -256.0, 0.0, 0.0)
-; .alias envMax envLimits.xxxx
-; .alias envMin envLimits.yyyy
 
 .out outpos position
 .out outclr color
@@ -105,16 +101,11 @@
 
 .entry worldMain
 .proc worldMain
-	; task-6.83: rows of this vertex's object
+	; Load base uniform index for this vertex's object transform.
 	mova a0.x, innormal.w
 	; Position: r1 view space, r2 clip space
 	mov r0.xyz, inpos
 	mov r0.w, wone
-	; task-6.83: superseded, one object per draw
-	; dp4 r1.x, modelview[0], r0
-	; dp4 r1.y, modelview[1], r0
-	; dp4 r1.z, modelview[2], r0
-	; dp4 r1.w, modelview[3], r0
 	dp4 r1.x, modelview[a0.x+0], r0
 	dp4 r1.y, modelview[a0.x+1], r0
 	dp4 r1.z, modelview[a0.x+2], r0
@@ -123,7 +114,7 @@
 	dp4 r2.y, projection[1], r1
 	dp4 r2.z, projection[2], r1
 	dp4 r2.w, projection[3], r1
-	; task-55: stereoscopic shift on tilted horizontal axis
+	; Apply stereoscopic off-axis shift on the tilted horizontal axis.
 	mad r2.y, r2.w, stereoParams.x, r2.y
 	add r2.y, stereoParams.y, r2.y
 
@@ -145,15 +136,11 @@
 		ifu directionals
 			; World normal, normalized, in r6
 			mul r7, normalScale, innormal
-			; task-6.83: superseded, one object per draw
-			; dp3 r6.x, normalMatrix[0], r7
-			; dp3 r6.y, normalMatrix[1], r7
-			; dp3 r6.z, normalMatrix[2], r7
 			dp3 r6.x, normalMatrix[a0.x+0], r7
 			dp3 r6.y, normalMatrix[a0.x+1], r7
 			dp3 r6.z, normalMatrix[a0.x+2], r7
 			dp3 r8.x, r6.xyz, r6.xyz
-			; task-53: guard zero-length directional normal
+			; Clamp squared normal length above floor before inverse square root.
 			max r8.x, envFloor, r8.x
 			rsq r8.x, r8.x
 			mul r6.xyz, r6.xyz, r8.xxx
@@ -206,10 +193,6 @@
 		mad r5.xyz, r12.xyz, r11.xxx, r5.xyz
 		add r5.xyz, r5.xyz, r3.xyz
 		mov r5.w, wone
-		; task-6.20: superseded
-		; max r5, wzero, r5
-		; min r5, wone, r5
-		; mul r3, materialColor, r5
 		; D3D9 clamps after the material colour
 		mul r3, materialColor, r5
 		max r3, wzero, r3
@@ -225,13 +208,9 @@
 		mad r10.x, r1.z, r11.y, r11.z
 	.end
 
-	; task-6.24: camera-space normal in r4
+	; Compute normalized camera-space normal in r4 for environment or specular.
 	ifu cameraNormal
 		mul r7, normalScale, innormal
-		; task-6.83: superseded, one object per draw
-		; dp3 r4.x, modelview[0], r7
-		; dp3 r4.y, modelview[1], r7
-		; dp3 r4.z, modelview[2], r7
 		dp3 r4.x, modelview[a0.x+0], r7
 		dp3 r4.y, modelview[a0.x+1], r7
 		dp3 r4.z, modelview[a0.x+2], r7
@@ -261,9 +240,6 @@
 		; Projected: divide by w, clamped
 		rcp r14.x, r14.x
 		mul r13.xy, r13.xy, r14.xx
-		; task-55: superseded, used envLimits constf
-		; min r13.xy, envMax, r13.xy
-		; max r13.xy, envMin, r13.xy
 		mov r14.z, envBias
 		add r14.z, r14.z, r14.z
 		add r14.z, r14.z, r14.z
@@ -288,14 +264,12 @@
 		min r3.xyz, wone, r3.xyz
 	.end
 
-	; task-6.60: unpack 16-bit texture coordinates
+	; Unpack 16-bit quantized texture coordinates using uniform scale and offset.
 	mov r6, uvTransform
 	mad r6.xy, intex.xy, r6.xy, r6.zw
 
 	mov outpos, r2
 	mov outclr, r3
-	; task-6.60: superseded
-	; mov outtc0, intex
 	mov outtc0, r6
 	mov outtc1, r10
 	mov outtc2, r13

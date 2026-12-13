@@ -1,4 +1,4 @@
-// task-63: frame-time tail histogram bucket and percentile tests
+// Host unit tests for frame-time tail histogram buckets and percentiles
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

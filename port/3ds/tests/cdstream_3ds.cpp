@@ -16,7 +16,7 @@
 #include <unistd.h>
 #include <vector>
 
-// task-6.66: the SD reader's shutdown on a libctru model
+// Model SD reader thread shutdown under libctru exit semantics:
 // - threadExit sets finished, then stores the exit code
 // - the kernel handle signals only after svcExitThread
 // - threadJoin returns at once when finished is set

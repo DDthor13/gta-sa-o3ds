@@ -1,4 +1,3 @@
-// task-43: GitHub Releases auto-updater worker and state machine
 #include "updater_3ds.h"
 
 #include <3ds.h>
@@ -21,7 +20,6 @@
 #undef fopen
 #undef mkdir
 
-// task-43: test switch read from paths_3ds.cpp
 int PortReadTestUpdateMock(char *text, unsigned size);
 
 namespace {

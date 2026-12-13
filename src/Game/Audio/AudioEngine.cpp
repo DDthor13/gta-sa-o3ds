@@ -40,7 +40,6 @@
 // IsForeground, for Shutdown
 #include "../win/osw.h"
 #ifdef PLATFORM_3DS
-// task-6.92: update parts
 #include "update_stage_3ds.h"
 #else
 #define PORT_UPDATE_PART(stage, statement) statement

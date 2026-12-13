@@ -40,14 +40,11 @@
 #include "ModelIds.h"
 #include "../Control/replay.h"
 #ifdef PLATFORM_3DS
-// task-6.99: the command list in parts
 #include "command_parts_3ds.h"
-// task-6.100: passes a script turns off
 #include "draw_passes_3ds.h"
 #include "skin_jobs_3ds.h"
 #include "vfx_settings_3ds.h"
 #include "visibility_3ds.h"
-// task-6.52: render-list parts
 #include "update_stage_3ds.h"
 #else
 #define PORT_UPDATE(stage, statement) statement
@@ -77,8 +74,7 @@ struct EntityInfo
 #define LOD_FADE_LENGTH 20.0f
 #ifdef PLATFORM_3DS
 #include "stream_counters_3ds.h"
-// task-6.34: extra stream reach along the travel
-// - seconds of player travel, capped in metres
+// Extend forward streaming distance along player travel velocity, capped in metres.
 #define STREAM_LEAD_SECONDS 1.5f
 #define STREAM_LEAD_MAX 60.0f
 static float gStreamLead;
@@ -199,7 +195,6 @@ void CRenderer::ConstructRenderList()
 
     PORT_UPDATE(PORT_UPDATE_VIS_OCCLUDERS, COcclusion::ProcessBeforeRendering());
 #ifdef PLATFORM_3DS
-    // task-6.35: occluders this frame
     PortVisibilityOccluders(COcclusion::NumActiveOccluders);
 #endif
 
@@ -261,7 +256,6 @@ void CRenderer::PreRender()
 }
 
 #ifdef PLATFORM_3DS
-// task-6.43: one entity's skinned clump, if drawn
 static void PortQueueSkinnedEntity(CEntity *pEntity)
 {
     RwObject *pObject = pEntity->GetRwObject();
@@ -274,7 +268,6 @@ static void PortQueueSkinnedEntity(CEntity *pEntity)
     PortSkinJobsAddClump((RpClump *)pObject);
 }
 
-// task-6.43: a vehicle's occupants drawn through it
 static void PortQueueSkinnedOccupants(CVehicle *pVehicle)
 {
     if (pVehicle->pDriver && pVehicle->pDriver->DoesRenderAndPreRenderThroughVehicle())
@@ -286,10 +279,8 @@ static void PortQueueSkinnedOccupants(CVehicle *pVehicle)
     }
 }
 
-// task-6.43: after PreRender and ProcessPedsAfterPreRender
-// - bones are final; RenderScene only reads them
-// - visible entities first, in RenderEverythingBarRoads order
-// - then vehicle occupants and the alpha lists
+// Queue Core 2 skinning jobs after PreRender finalizes bones before RenderScene reads them:
+// - Traverse visible entities, vehicle occupants, and alpha lists in render order.
 void CRenderer::PortQueueSkinJobs()
 {
     if (!PortSkinJobsBegin())
@@ -326,15 +317,13 @@ void CRenderer::PortQueueSkinJobs()
     PortSkinJobsQueued();
 }
 
-// task-6.72: order-sensitive word mix
 static uint32 PortListMix(uint32 sum, uint32 word)
 {
     sum = (sum ^ word) * 0x9E3779B1u;
     return sum ^ (sum >> 15);
 }
 
-// task-6.72: model and position, never addresses
-// - sums[0] buildings and dummies, sums[1] the rest
+// Checksum model index and position without pointer addresses; split static vs dynamic sums.
 static void PortListEntity(uint32 *sums, uint32 *counts, CEntity *pEntity)
 {
     int32 k = pEntity->GetIsTypeBuilding() || pEntity->GetIsTypeDummy() ? 0 : 1;
@@ -349,7 +338,6 @@ static void PortListEntity(uint32 *sums, uint32 *counts, CEntity *pEntity)
     counts[k]++;
 }
 
-// task-6.72: list number and length close each list
 static void PortListEnd(uint32 *sums, uint32 *counts, uint32 list)
 {
     for (int32 k = 0; k < 2; k++)
@@ -359,9 +347,7 @@ static void PortListEnd(uint32 *sums, uint32 *counts, uint32 list)
     }
 }
 
-// task-6.72: after ConstructRenderList, in counters builds
-// - visible, LOD, invisible, alpha, underwater alpha
-// - in list order; alpha entries that are entities
+// Checksum visible, LOD, invisible, and alpha entity lists in deterministic order.
 void CRenderer::PortSumRenderList()
 {
     if (!PortVisibilityCounting())
@@ -409,7 +395,6 @@ void CRenderer::RenderRoads()
             ((CAtomicModelInfo *)CModelInfo::GetModelInfo(pEntity->GetModelIndex()))->GetWetRoadReflection())
             RenderOneRoad(pEntity);
 #ifdef PLATFORM_3DS
-        // task-6.99: between entities, a part may go
         PortRenderPartPoint();
 #endif
     }
@@ -446,7 +431,7 @@ void CRenderer::RenderEverythingBarRoads()
         RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void *)140);
 
 #ifdef PLATFORM_3DS
-    // task-64: batch opaque peds together to reduce shader DVLP switches
+    // Defer opaque pedestrians until after static geometry to minimize GPU shader program switches.
     const int32 MAX_BATCHED_PEDS = 128;
     CEntity *batchedPeds[MAX_BATCHED_PEDS];
     int32 batchedPedCount = 0;
@@ -508,7 +493,6 @@ void CRenderer::RenderEverythingBarRoads()
 
         RenderOneNonRoad(pEntity);
 #ifdef PLATFORM_3DS
-        // task-6.99: between entities, a part may go
         PortRenderPartPoint();
 #endif
     }
@@ -522,7 +506,6 @@ void CRenderer::RenderEverythingBarRoads()
 #endif
 
 #ifdef PLATFORM_3DS
-    // task-6.71: the far models' camera pairs
     unsigned long long cameraSpan = PortVisibilitySpanBegin(PORT_SPAN_CAMERA);
 #endif
     float oldZShift = Scene.camera->zShift;
@@ -530,14 +513,11 @@ void CRenderer::RenderEverythingBarRoads()
     Scene.camera->zShift += gfLodZShift;
     RwCameraBeginUpdate(Scene.camera);
 #ifdef PLATFORM_3DS
-    // task-8.65: record the shifted-camera pass
     PortRenderFarBegin();
     PortVisibilitySpanEnd(PORT_SPAN_CAMERA, cameraSpan);
 #endif
 
 #ifdef PLATFORM_3DS
-    // task-6.100: superseded, the far pass always drawn
-    // for (int32 i = 0; i < ms_nNoOfVisibleLods; i++)
     int32 visibleLods = PortDrawPassOn(PORT_PASS_FAR) ? ms_nNoOfVisibleLods : 0;
     for (int32 i = 0; i < visibleLods; i++)
 #else
@@ -546,13 +526,11 @@ void CRenderer::RenderEverythingBarRoads()
     {
         RenderOneNonRoad(ms_aVisibleLodPtrs[i]);
 #ifdef PLATFORM_3DS
-        // task-6.99: between entities, a part may go
         PortRenderPartPoint();
 #endif
     }
 
 #ifdef PLATFORM_3DS
-    // task-8.65: verify the recorded pass
     PortRenderFarEnd();
     cameraSpan = PortVisibilitySpanBegin(PORT_SPAN_CAMERA);
 #endif
@@ -613,9 +591,7 @@ void CRenderer::RenderOneNonRoad(CEntity *pEntity)
     if (pEntity->GetIsTypePed() && ((CPed *)pEntity)->GetPedState() == PED_DRIVING)
         return;
 #ifdef PLATFORM_3DS
-    // task-6.35: draws count to this entity
     PortEntityScope outerEntity = PortEnterEntity(pEntity);
-    // task-6.70: a vehicle's lighting and materials, timed
     unsigned long long vehicleSetup = PortVisibilityVehicleSetupBegin(pEntity->GetIsTypeVehicle());
 #endif
 
@@ -630,7 +606,6 @@ void CRenderer::RenderOneNonRoad(CEntity *pEntity)
         CVisibilityPlugins::InitAlphaAtomicList();
         CVehicle *pVehicle = (CVehicle *)pEntity;
 #ifdef PLATFORM_3DS
-        // task-6.79: occupants' draws as the crew
         {
             PortVehiclePartScope crew(PORT_VEHICLE_CREW);
             pVehicle->RenderDriverAndPassengers();
@@ -688,14 +663,10 @@ void CRenderer::RenderOneNonRoad(CEntity *pEntity)
 }
 
 #ifdef PLATFORM_3DS
-// task-6.35: bounding sphere diameter on screen, pixels
-// - 240 rows span twice the view window height
+// Estimate projected bounding-sphere diameter across the 240-pixel-tall 3DS viewport.
 static float PortEntityPixels(CEntity *pEntity)
 {
     CVector centre;
-    // task-6.73: superseded, computed on every call
-    // pEntity->GetBoundCentre(centre);
-    // float radius = pEntity->GetBoundRadius();
     float radius;
     pEntity->PortGetBoundSphere(centre, radius);
     float dist = (centre - TheCamera.GetPosition()).Magnitude();
@@ -703,27 +674,12 @@ static float PortEntityPixels(CEntity *pEntity)
     return dist > radius && pVw->y > 0.0f ? 240.0f * radius / (dist * pVw->y) : 240.0f;
 }
 
-// task-60: superseded, zero-payoff size cut removed
-// // Map models below the threshold count as off screen
-// // - a detail model's far model then stands in
-// static bool PortEntityTooSmall(CEntity *pEntity)
-// {
-//     if (PortEntityPixels(pEntity) >= GTASA_3DS_SMALL_PIXELS)
-//         return false;
-//     PortVisibilitySmallCut();
-//     return true;
-// }
-
-// task-6.35: class and projected diameter
-// - far: the model's listed distance over 300 m
 PortEntityScope PortEnterEntity(CEntity *pEntity)
 {
     if (!PortVisibilityCounting())
         return PortVisibilityEnter(NULL, NULL, PORT_ENTITY_REST, 0.0f);
-    // task-6.71: this call's cost, sampled
     unsigned long long span = PortVisibilitySpanBegin(PORT_SPAN_ENTER);
-    // task-6.71: nested call, scope unchanged
-    // - CEntity::Render inside RenderOneNonRoad
+    // Preserve the outer entity scope when CEntity::Render enters recursively.
     if (PortVisibilityEntered(pEntity)) {
         PortEntityScope same = PortVisibilityEnter(pEntity, NULL, PORT_ENTITY_REST, 0.0f);
         PortVisibilitySpanEnd(PORT_SPAN_ENTER, span);
@@ -736,12 +692,7 @@ PortEntityScope PortEnterEntity(CEntity *pEntity)
         entityClass = PORT_ENTITY_VEHICLE;
     else if (CModelInfo::GetModelInfo(pEntity->GetModelIndex())->GetLodDistanceUnscaled() > 300.0f)
         entityClass = PORT_ENTITY_FAR;
-    // task-6.40: superseded, vehicles add their band
-    // return PortVisibilityEnter(pEntity, pEntity->GetLod(), entityClass, PortEntityPixels(pEntity));
     PortEntityScope outer = PortVisibilityEnter(pEntity, pEntity->GetLod(), entityClass, PortEntityPixels(pEntity));
-    // task-6.79: superseded, with model and name
-    // if (entityClass == PORT_ENTITY_VEHICLE)
-    //     PortVisibilityVehicleDistance((pEntity->GetPosition() - TheCamera.GetPosition()).Magnitude());
     if (entityClass == PORT_ENTITY_VEHICLE) {
         CVehicleModelInfo *pVehicleInfo = (CVehicleModelInfo *)CModelInfo::GetModelInfo(pEntity->GetModelIndex());
         PortVisibilityVehicleDistance((pEntity->GetPosition() - TheCamera.GetPosition()).Magnitude(),
@@ -1112,9 +1063,6 @@ CRenderer::VisibilityState CRenderer::SetupMapEntityVisibility(CEntity *pEntity,
         if (!pEntity->m_nFlags.bIsVisible)
             return ENTITY_INVISIBLE;
 #ifdef PLATFORM_3DS
-        // task-60: superseded
-        // // task-6.35: tiny models as off screen
-        // if (pEntity->GetIsOnScreen() && !PortEntityTooSmall(pEntity) && !pEntity->IsEntityOccluded())
         if (pEntity->GetIsOnScreen() && !pEntity->IsEntityOccluded())
 #else
         if (pEntity->GetIsOnScreen() && !pEntity->IsEntityOccluded())
@@ -1159,9 +1107,6 @@ CRenderer::VisibilityState CRenderer::SetupMapEntityVisibility(CEntity *pEntity,
         if (!pEntity->m_nFlags.bIsVisible)
             return ENTITY_INVISIBLE;
 #ifdef PLATFORM_3DS
-        // task-60: superseded
-        // // task-6.35: tiny models as off screen
-        // else if (pEntity->GetIsOnScreen() && !PortEntityTooSmall(pEntity) && !pEntity->IsEntityOccluded())
         else if (pEntity->GetIsOnScreen() && !pEntity->IsEntityOccluded())
 #else
         else if (pEntity->GetIsOnScreen() && !pEntity->IsEntityOccluded())
@@ -1473,9 +1418,7 @@ void CRenderer::ScanSectorList(Int32 BlockX, Int32 BlockY)
                 pEntity->m_nFlags.bOffscreen = false;
 
 #ifdef PLATFORM_3DS
-                // task-6.73: bound sphere kept until the end
                 CEntity::PortDecisionBegin();
-                // task-6.35: count this decision's tests
                 PortVisibilityTest(true);
                 PORT_VIS_DECISION(PORT_UPDATE_COUNT_VIS_DECISIONS);
                 PORT_VIS_PART(PORT_UPDATE_VIS_DECIDE, visState = SetupEntityVisibility(pEntity, distance));
@@ -1498,14 +1441,13 @@ void CRenderer::ScanSectorList(Int32 BlockX, Int32 BlockY)
                             if (bPriorityEntity)
                                 m_loadingPriority = true;
 #ifdef PLATFORM_3DS
-                            // task-6.34: in view and reach, model missing
                             if (gNeededNow && !pEntity->IsEntityOccluded())
                                 PortStreamMissingInView();
 #endif
                         }
                         if (bPriorityEntity || !m_loadingPriority || CStreaming::GetNumberModelsRequested() < 1)
 #ifdef PLATFORM_3DS
-                            // task-6.34: nearer in-view entities load first
+                            // Prioritize streaming requests by camera distance for visible unloaded models.
                             PORT_VIS_PART(PORT_UPDATE_VIS_REQUEST,
                                           CStreaming::RequestModelInView(pEntity->GetModelIndex(), distance));
 #else
@@ -1589,9 +1531,7 @@ void CRenderer::ScanBigBuildingList(Int32 BlockX, Int32 BlockY)
             pEntity->SetScanCode(CWorld::GetCurrentScanCode());
 
 #ifdef PLATFORM_3DS
-            // task-6.73: bound sphere kept until the end
             CEntity::PortDecisionBegin();
-            // task-6.35: count this decision's tests
             PortVisibilityTest(true);
             PORT_VIS_DECISION(PORT_UPDATE_COUNT_VIS_LOD_DECISIONS);
             PORT_VIS_PART(PORT_UPDATE_VIS_DECIDE, visState = SetupBigBuildingVisibility(pEntity, distance));

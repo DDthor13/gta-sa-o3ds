@@ -12,7 +12,7 @@ static int failures;
         }                                                                                                              \
     } while (0)
 
-// task-6.120: before any step, decision-25's reach
+// Verify default grass reach values before any script step
 static void CheckDefault()
 {
     float start = -1.0f;

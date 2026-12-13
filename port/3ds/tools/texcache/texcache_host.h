@@ -17,7 +17,7 @@ struct Options {
     std::vector<std::string> only;
     unsigned jobs = 0;
     bool rebuild = false;
-    // task-6.12: ETC1 setting, TexCache::Encoder
+    // ETC1 encoder selection matching TexCache::Encoder values
     int encoder = 0;
     FILE *log = stdout;
 };
@@ -57,12 +57,12 @@ int Dump(const std::string &gameDirectory, const std::string &cacheDirectory, co
 
 bool WritePng(const std::string &path, const uint8_t *rgba, unsigned width, unsigned height);
 
-// task-6.12: the console generator's decision, read only
+// Inspect the console generator plan in read-only mode without modifying cache
 int Plan(const std::string &gameDirectory, const std::string &cacheDirectory, FILE *log);
 
-// task-6.12: each committed entry against a fresh conversion
-// - at the encoder setting its slot records
-// - 0 when every committed entry is identical
+// Verify every committed cache entry against a fresh conversion
+// - uses the encoder setting recorded in each slot
+// - returns 0 when every committed entry matches identically
 int Verify(const std::string &gameDirectory, const std::string &cacheFile, unsigned jobs, FILE *log);
 
 }  // namespace TexCacheHost

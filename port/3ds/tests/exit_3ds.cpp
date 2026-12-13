@@ -6,7 +6,7 @@
 #include <string.h>
 #include <unistd.h>
 
-// task-6.66: the process end with a worker still running
+// Model process exit with a worker thread still touching stack:
 // - the worker wakes each 1 ms and touches its stack
 // - its stack lies in the application heap
 // - svcExitProcess ends it 20 ms later, not at once

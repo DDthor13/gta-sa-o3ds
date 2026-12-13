@@ -1,10 +1,10 @@
-// Grass plants in batches (task-6.53)
+// Batched grass plant rendering for CPlantMgr::Render:
 // - a plant is one unlit prelit atomic, a few dozen vertices
 // - vertices transformed on the CPU, camera-relative
 // - plant colour times prelit colour as the vertex colour
 // - vertices and strip indices in the per-frame transient ring
 // - every draw goes through PortRenderDrawMesh
-// task-6.78: kept mode
+// Retained-geometry mode caches triangle plant sets in a linear pool:
 // - a location triangle's plants built once, in a pool
 // - the grass program adds the wind bend
 // - fade and day/night colour rewritten when they change
@@ -32,12 +32,12 @@ const int MAX_PLANTS = 2048;
 const int MAX_GROUPS = 16;
 // Ring room left for later Im3D draws
 const size_t IM3D_RESERVE_BYTES = 768 * 1024;
-// task-8.51: batched runs: later Im3D and 2D only
+// Reserve ring space for later Im3D and 2D draws:
 // - the queued batches' indices are counted apart
 const size_t LATER_RESERVE_BYTES = 256 * 1024;
 // One plant in this many is timed
 const unsigned TIMING_SAMPLE = 8;
-// task-6.78: kept plant pool
+// Persistent linear pool holding retained grass plant vertices:
 // - pages of 8 plants: set sizes are multiples of 8
 // - 1 MiB: 128 pages, 1024 plants, 32768 vertices
 const RwUInt32 KEPT_PLANT_VERTICES = 32;
@@ -81,7 +81,7 @@ struct Group {
     RwUInt32 numIndices;
 };
 
-// task-6.78: one plant set's kept vertices
+// Metadata for one retained location-triangle grass plant set.
 struct KeptBlock {
     bool used;
     // -1: released while the GPU may read it
@@ -111,7 +111,6 @@ struct KeptDraw {
 };
 
 PortGrassMode mode = PORT_GRASS_RUNS;
-// task-6.120: the reach moved to grass_reach_3ds.cpp
 // Between Begin and Flush in a drawable frame
 bool active;
 // Vertices of the queued plants, one block
@@ -129,7 +128,7 @@ unsigned draws;
 unsigned transforms;
 unsigned timedTransforms;
 unsigned long long transformTicks;
-// task-6.78: kept mode state
+// Persistent pool and queue state for retained grass draws.
 PortWorldVertex *pool;
 RwV3d poolOrigin;
 bool originSet;
@@ -257,7 +256,7 @@ int FindGroup(RwTexture *texture)
     return groupCount++;
 }
 
-// task-8.51: ring bytes of the queued indices
+// Compute transient ring bytes needed for all queued grass indices:
 // - with this plant's strip in its group
 // - each group's allocation in 16-byte steps
 size_t QueuedIndexBytes(RwTexture *texture, RwUInt32 numIndices)
@@ -366,18 +365,12 @@ bool Add(RpAtomic *atomic)
     bool textured = (geometry->flags & (rpGEOMETRYTEXTURED | rpGEOMETRYTEXTURED2)) != 0;
     RwTexture *texture = textured ? material->texture : NULL;
     // Runs: a new texture draws the queue
-    // task-6.78: superseded, runs mode only
-    // if (groupCount && (mode == PORT_GRASS_RUNS ? groups[0].texture != texture : FindGroup(texture) < 0))
     if (groupCount && (mode != PORT_GRASS_GROUPS ? groups[0].texture != texture : FindGroup(texture) < 0))
         DrawQueued();
     RwUInt32 numVertices = (RwUInt32)geometry->numVertices;
     if (plantCount == MAX_PLANTS || spanVertices + numVertices > MAX_SPAN_VERTICES)
         DrawQueued();
     size_t bytes = numVertices * sizeof(PortWorldVertex);
-    // task-6.78: superseded, Im3D reserve only
-    // PortWorldVertex *vertices = (PortWorldVertex *)PortRenderTransientAlloc(bytes, IM3D_RESERVE_BYTES);
-    // task-8.51: superseded, indices inside the reserve
-    // size_t keep = mode == PORT_GRASS_KEPT ? IM3D_RESERVE_BYTES + KEPT_INDEX_RESERVE_BYTES : IM3D_RESERVE_BYTES;
     size_t keep = mode == PORT_GRASS_KEPT ? IM3D_RESERVE_BYTES + KEPT_INDEX_RESERVE_BYTES
                                           : LATER_RESERVE_BYTES + QueuedIndexBytes(texture, mesh->numIndices);
     PortWorldVertex *vertices = (PortWorldVertex *)PortRenderTransientAlloc(bytes, keep);
@@ -415,7 +408,7 @@ bool Add(RpAtomic *atomic)
 }
 
 
-// task-6.78: kept plant sets
+// Retained grass plant pool management and draw submission.
 
 // One plant's vertices in the pool
 PortWorldVertex *KeptVertices(int page, int plant)
@@ -615,7 +608,7 @@ void DrawKept()
         mesh.surfaceAmbient = 1.0f;
         mesh.surfaceDiffuse = 1.0f;
         mesh.vertexAlpha = keptAlpha;
-        // task-6.126: normal w carries bend weight
+        // Vertex normal w carries per-vertex wind bend weight.
         mesh.rows = true;
         mesh.grassBend = true;
         mesh.bend = wind * (KEPT_WEIGHT_RANGE / 127.0f);
@@ -814,7 +807,7 @@ void KeptEnd()
 void PortGrassSetMode(PortGrassMode grassMode)
 {
     mode = grassMode;
-    // task-6.78: grass vertices leave the ring
+    // Retained grass moves vertices out of the transient ring:
     // - pool refused: batched runs, 3.5 MiB ring
     if (mode == PORT_GRASS_KEPT && !KeptPoolAlloc())
         mode = PORT_GRASS_RUNS;
@@ -832,7 +825,7 @@ void PortGrassBegin()
     if (mode != PORT_GRASS_KEPT || !active)
         return;
     frame = PortRenderFrameSerial();
-    // task-6.78: far from the origin: start again
+    // Reset the retained pool origin once camera moves far away.
     if (!originSet)
         return;
     const RwV3d &view = *PortRenderViewOrigin();
@@ -850,7 +843,7 @@ void PortGrassBegin()
 
 bool PortGrassAdd(RpAtomic *atomic)
 {
-    // task-6.78: queued kept sets first
+    // Flush any queued retained grass before drawing batched plants.
     DrawKept();
     bool queued = active && Add(atomic);
     if (queued)
@@ -864,7 +857,7 @@ void PortGrassFlush()
 {
     if (groupCount)
         DrawQueued();
-    // task-6.78: queued kept sets
+    // Flush remaining queued retained grass sets at end of frame.
     DrawKept();
     active = false;
     PortCountersGrass(batched, alone, draws, transformTicks, timedTransforms, transforms);

@@ -37,7 +37,6 @@
 #include <math.h>
 #include <stdio.h>
 #ifdef PLATFORM_3DS
-// task-6.130: finer special-effect classes
 #include "fx_fill_3ds.h"
 #endif
 
@@ -542,7 +541,6 @@ void CSpecialFX::Render()
 void CSpecialFX::Render2DFXs()
 {
 #ifdef PLATFORM_3DS
-    // task-6.130: camera overlays are post effects
     PortFxClassScope portFxClass(PORT_FX_POST);
 #endif
     if (bVideoCam)
@@ -1144,7 +1142,6 @@ void CBrightLights::Init()
 void CBrightLights::Render()
 {
 #ifdef PLATFORM_3DS
-    // task-6.130: bright lights are light effects
     PortFxClassScope portFxClass(PORT_FX_LIGHT);
 #endif
     UInt8 CurrentType;
@@ -1333,7 +1330,6 @@ void CShinyTexts::Init()
 void CShinyTexts::Render()
 {
 #ifdef PLATFORM_3DS
-    // task-6.130: shiny texts are light effects
     PortFxClassScope portFxClass(PORT_FX_LIGHT);
 #endif
     UInt8 Red, Green, Blue;  // at function level, as libGTASA's DWARF (2247)

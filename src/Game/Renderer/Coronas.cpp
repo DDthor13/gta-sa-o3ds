@@ -32,7 +32,6 @@
 #include "../Core/Pad.h"
 #include "../skeleton/skeleton.h"
 #ifdef PLATFORM_3DS
-// task-6.88: the half-rate marker
 #include "lines_rate_3ds.h"
 #endif
 
@@ -173,8 +172,8 @@ float GetDayNightBalance()
 }
 
 #ifdef PLATFORM_3DS
-// task-6.88: each corona slot's last line-of-sight blocker
-// - a hint only: compared, never read, until found
+// Cache the last blocking entity pointer per corona slot as an opaque hint.
+// Never dereference cached blocker pointers until sector traversal confirms the entity exists.
 static CEntity *apPortCoronaBlocker[MAX_NUM_CORONAS];
 // Its last answer and frame, for the half-rate marker
 static bool abPortCoronaBlocked[MAX_NUM_CORONAS];
@@ -226,7 +225,6 @@ void CRegisteredCorona::Update()
                                                floor((CTimer::GetPreviousTimeInMilliseconds() & TIMER_PHASE_MASK) *
                                                      (double)FadeSpeed / CORONA_FADE_MS_PER_TIME_STEP)));
 #ifdef PLATFORM_3DS
-    // task-6.88: the same test, this corona's last blocker first
     if (LOSCheck &&
         ((CCoronas::SunBlockedByClouds && Identifier == SPECIALCORONA_SUNCORONA) || PortCoronaLineBlocked(*this)))
 #else

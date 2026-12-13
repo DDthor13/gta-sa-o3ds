@@ -1,9 +1,7 @@
 #ifndef GTASA_3DS_STREAM_COUNTERS_H
 #define GTASA_3DS_STREAM_COUNTERS_H
 
-// task-6.34: streaming costs for the frame counters
-// - game code reports, counters_3ds.cpp sums
-// - kinds of one converted resource
+// Resource kind identifiers reported to counters_3ds.cpp for streaming cost tracking.
 #define PORT_STREAM_MAP 0
 #define PORT_STREAM_CLUMP 1
 #define PORT_STREAM_PED 2
@@ -25,15 +23,14 @@
 unsigned int PortStreamMs();
 // Monotonic microseconds, every build; wraps
 unsigned int PortStreamUs();
-// task-6.50: scheduled start of the next frame
-// - 0 before the pacing has a blank time
+// Returns the scheduled frame start in microseconds, or 0 before pacing starts.
 unsigned int PortStreamSlotDeadlineUs();
 // Last entry to the frame pacing
 unsigned int PortStreamPaceUs();
 // Test switch: CD order, unbounded conversion
 void PortStreamSetLegacy(bool legacy);
 bool PortStreamLegacy();
-// task-8.56: earlier read converts first, else alternate
+// Sets whether earlier completed streaming reads convert before later ones.
 void PortStreamSetReadOrder(bool readOrder);
 bool PortStreamReadOrder();
 
@@ -55,14 +52,11 @@ void PortStreamLoadScene(unsigned int ms, const void *caller);
 void PortStreamMissingInView();
 // One per-frame read pick: its hint, best waiting
 void PortStreamPick(int hint, int bestHint);
-// task-6.50: this frame's conversion budget, us
+// Records this frame's streaming conversion budget in microseconds and floor status.
 void PortStreamBudget(unsigned int budgetUs, bool floor);
-// task-6.49: one loaded resource removed, its bytes
+// Records removal of a loaded streaming resource and its byte size.
 void PortStreamRemoved(int index, unsigned int bytes);
-// task-6.17: one conversion failed and was requested again
-// task-8.47: superseded, without the path
-// void PortStreamConvertFailed(int index, int kind, int dictionary, bool dictionaryLoaded);
-// task-8.47: also why, and more key=value pairs
+// Reports a failed streaming conversion that was re-requested, with reason and details.
 void PortStreamConvertFailed(int index, int kind, int dictionary, bool dictionaryLoaded, const char *why,
                              const char *more);
 #else

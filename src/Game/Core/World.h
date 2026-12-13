@@ -252,11 +252,11 @@ public:
                                       bool bCheckVehicles, bool bCheckPeds, bool bCheckObjects, bool bCheckDummies,
                                       bool bSeeThroughStuff, bool bIgnoreSomeObjectsForCamera);
 #ifdef PLATFORM_3DS
-    // task-6.88: the same answer, the last blocker tested first
+    // Check cached blocker entity first to accelerate repeated line-of-sight queries.
     static bool PortIsLineOfSightClear(CEntity *&pBlocker, const CVector &vecStart, const CVector &vecEnd,
                                        bool bCheckBuildings, bool bCheckVehicles, bool bCheckPeds, bool bCheckObjects,
                                        bool bCheckDummies, bool bSeeThroughStuff, bool bIgnoreSomeObjectsForCamera);
-    // task-6.109: ped roots synced without their bones
+    // Sync dirty ped root frames without traversing unattached bone hierarchies.
     static void PortSyncPedRoots();
 #endif
     static void SetAllCarsCanBeDamaged(bool DmgeFlag);

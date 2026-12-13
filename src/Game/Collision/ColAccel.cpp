@@ -13,7 +13,6 @@
 #include "../Buildings/Building.h"
 #include "../Core/Dummy.h"
 #include "colcache_3ds.h"
-// task-56: collision cache saving progress hook
 #include "progress_screen_3ds.h"
 #endif
 
@@ -45,9 +44,9 @@ int32 CColAccel::ms_numLodCounts;
 int32 CColAccel::ms_lodCountSize;
 uint32 CColAccel::ms_randStart;
 
-// task-6.47: LOD count records before the first growth
+// Initial capacity for cached LOD child-count records before array growth.
 #define LOD_COUNT_START 4096
-// task-6.47: far above one IPL file's calls
+// Upper bound on RNG calls checked per IPL section to avoid runaway scans.
 #define MAX_RAND_CALLS (1u << 22)
 
 uint32 CColAccel::layoutKey()
@@ -227,7 +226,6 @@ bool CColAccel::isColCacheLoading()
     return ms_colCached;
 }
 
-// task-56: true while building collision.cache
 bool CColAccel::isCacheSaving()
 {
     return m_iCacheState == STATE_SAVING;
@@ -380,8 +378,7 @@ void CColAccel::endRemainingIpls()
     }
 }
 
-// task-6.47: the rand calls since ms_randStart
-// - the seed itself stays the load's own
+// Count rand calls since ms_randStart without mutating the active RNG seed.
 uint32 CColAccel::countRandCalls(bool *pFailed)
 {
     uint32 calls = gtasa_rand_calls(ms_randStart, gtasa_rand_seed(), MAX_RAND_CALLS);
@@ -390,7 +387,7 @@ uint32 CColAccel::countRandCalls(bool *pFailed)
     return calls;
 }
 
-// task-6.47: the calls the skipped loads make
+// Advance RNG to match the calls skipped IPL loads would have made.
 void CColAccel::skipRandCalls(uint32 calls)
 {
     for (uint32 made = gtasa_rand_calls(ms_randStart, gtasa_rand_seed(), calls); made < calls; made++)
@@ -399,7 +396,6 @@ void CColAccel::skipRandCalls(uint32 calls)
 #endif
 
 #ifdef PLATFORM_3DS
-// task-6.47: the first load writes, later loads read
 void CColAccel::startCache()
 {
     m_iCachingColSize = CPools::GetColModelPool().GetSize();
@@ -455,7 +451,6 @@ bool CColAccel::isCacheLoading()
 }
 
 #ifdef PLATFORM_3DS
-// task-6.47: the port's file, written once during the load
 void CColAccel::endCache()
 {
     char detail[96];
@@ -540,7 +535,7 @@ void CColAccel::endCache()
 void CColAccel::addCacheCol(int32 iModelIndex, const CColModel &r_colModel)
 {
 #ifdef PLATFORM_3DS
-    // task-6.47: a pool's worth at most
+    // Abort cache save if collision entries exceed the allocated pool capacity.
     if (m_iCacheState == STATE_SAVING && m_iNumColItems == m_iCachingColSize)
     {
         ms_saveFailed = true;
@@ -567,7 +562,7 @@ void CColAccel::cacheLoadCol()
         for (int32 i = 0; i < m_iNumColItems; i++)
         {
 #ifdef PLATFORM_3DS
-            // task-6.47: models the game has
+            // Skip cached collision records whose model indices are absent in current definitions.
             if ((uint32)mp_caccColItems[i].m_iModelIndex >= NUM_MODEL_INFOS ||
                 CModelInfo::GetModelInfo(mp_caccColItems[i].m_iModelIndex) == NULL)
                 continue;
@@ -590,7 +585,7 @@ void CColAccel::cacheLoadCol()
 void CColAccel::addColDef(ColDef colDef)
 {
 #ifdef PLATFORM_3DS
-    // task-6.47: within the array
+    // Abort cache save if bounding records exceed the fixed MAX_COL_DEFS array.
     if (m_iNumColBounds == MAX_COL_DEFS)
     {
         ms_saveFailed = true;
@@ -609,7 +604,7 @@ void CColAccel::addColDef(ColDef colDef)
 void CColAccel::getColDef(ColDef &colDef)
 {
 #ifdef PLATFORM_3DS
-    // task-6.47: within the file's records
+    // Guard against reading past the bounding records stored in the cache file.
     if (m_iNumColBounds >= ms_totals.numColBounds)
         return;
 #endif
@@ -627,7 +622,7 @@ void CColAccel::getColDef(ColDef &colDef)
 void CColAccel::setIplDef(int32 index, IplDef rect)
 {
 #ifdef PLATFORM_3DS
-    // task-6.47: none outside the load
+    // Ignore out-of-range or uninitialized IPL indices outside an active cache load.
     if (m_iplDefs == NULL || (uint32)index >= MAX_IPLDEFS)
         return;
 #endif
@@ -646,7 +641,7 @@ void CColAccel::cacheIPLSection(CEntity **ppListIn, int32 iListSize)
         for (; m_iNumIPLItems < m_iSectionSize[m_iNumSections]; m_iNumIPLItems++)
         {
 #ifdef PLATFORM_3DS
-            // task-6.47: records that fit this file
+            // Skip cached IPL actions whose model or entity indices are out of bounds.
             CIplAccelItem &item = mp_caccIPLItems[m_iNumIPLItems];
             if ((uint32)item.m_iModelIndex >= NUM_MODEL_INFOS || (uint32)item.m_iLodModelIndex >= NUM_MODEL_INFOS ||
                 CModelInfo::GetModelInfo(item.m_iModelIndex) == NULL ||
@@ -682,7 +677,7 @@ void CColAccel::cacheIPLSection(CEntity **ppListIn, int32 iListSize)
     else if (m_iCacheState == STATE_SAVING)
     {
 #ifdef PLATFORM_3DS
-        // task-6.47: beginSection stops at the last section
+        // Stop recording sections once m_iNumSections reaches the fixed MAX_IPL_SECTIONS limit.
         if (m_iNumSections >= MAX_IPL_SECTIONS)
             return;
 #endif
@@ -735,7 +730,7 @@ void CColAccel::addIPLEntity(CEntity **ppListIn, int32 iListSize, int32 iEntityI
             add.m_iActions |= IPLACTION_SHARE_LOD_COL;
     }
 #ifdef PLATFORM_3DS
-    // task-6.47: the load marks the model a LOD first
+    // Check pending IPLACTION_IS_LOD because the normal path sets the flag beforehand.
     else if (pModelInfo->GetIsLod() || (add.m_iActions & IPLACTION_IS_LOD))
 #else
     else if (pModelInfo->GetIsLod())
@@ -745,7 +740,7 @@ void CColAccel::addIPLEntity(CEntity **ppListIn, int32 iListSize, int32 iEntityI
     }
 
 #ifdef PLATFORM_3DS
-    // task-6.47: room for the record
+    // Abort cache save if expanding the IPL action array fails.
     if (add.m_iActions && m_iNumIPLItems == m_iCachingIPLSize && !growIPLItems(m_iCachingIPLSize * 2))
     {
         ms_saveFailed = true;

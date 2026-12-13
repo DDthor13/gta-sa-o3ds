@@ -1,4 +1,3 @@
-// task-7.6: bounded audio output and stream counters
 #include <3ds.h>
 
 #include "audio_stats_3ds.h"
@@ -100,7 +99,7 @@ extern "C" void PortAudioStatsStreamStarved()
     __atomic_add_fetch(&streamStarved, 1u, __ATOMIC_RELAXED);
 }
 
-// task-50: ring cursor overtook refilled slot
+// Records an audio stream overrun when the playback cursor overtakes the refilled slot.
 extern "C" void PortAudioStatsStreamOverrun()
 {
     __atomic_add_fetch(&streamOverruns, 1u, __ATOMIC_RELAXED);
@@ -130,12 +129,6 @@ extern "C" void PortAudioStatsFormat(char *buffer, size_t bufferSize)
         return;
     PortAudioStatsSnapshot s;
     PortAudioStatsGet(&s);
-    // task-50: superseded, no streamOverruns field
-    // snprintf(buffer, bufferSize,
-    //          "mode=%s ndspUnderruns=%u mixPasses=%u mixBlocks=%u mixMaxUs=%u streamRefills=%u streamShort=%u "
-    //          "streamRefillMaxUs=%u streamStarved=%u",
-    //          s.silentFallback ? "silent" : "ndsp", s.outputUnderruns, s.mixerPasses, s.mixerBlocks, s.mixerMaxUs,
-    //          s.streamRefills, s.streamShortRefills, s.streamRefillMaxUs, s.streamStarved);
     snprintf(buffer, bufferSize,
              "mode=%s ndspUnderruns=%u mixPasses=%u mixBlocks=%u mixMaxUs=%u streamRefills=%u streamShort=%u "
              "streamRefillMaxUs=%u streamStarved=%u streamOverruns=%u",

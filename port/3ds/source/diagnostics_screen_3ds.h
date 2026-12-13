@@ -1,23 +1,17 @@
 #ifndef GTASA_3DS_DIAGNOSTICS_SCREEN_H
 #define GTASA_3DS_DIAGNOSTICS_SCREEN_H
 
-// task-8.10: figures the lower screen pages show
-// - reported about once a second, any thread
-// - value and capacity in the unit named here
-// - a figure never reported shows "n/a"
+// Figures displayed on the lower diagnostics screen pages, updated once per second.
+// - reported from any thread in the unit documented per figure
+// - figures never reported display as "n/a"
 enum PortScreenFigure
 {
     // Frames in the interval; capacity: its length, us
     PORT_FIGURE_FRAMES,
     // Longest frame of the interval, us
     PORT_FIGURE_FRAME_MAX,
-    // task-8.10: superseded, per core
-    // PORT_FIGURE_CORE0,
-    // PORT_FIGURE_CORE1,
-    // PORT_FIGURE_CORE2,
     // Port thread busy per second, us; capacity 1,000,000
-    // - mixer, reader, stream, from PortDiagScreenThreads
-    // - task-6.43: and the skinning worker
+    // - mixer, reader, stream, and skinning worker from PortDiagScreenThreads
     PORT_FIGURE_THREAD0,
     PORT_FIGURE_THREAD1,
     PORT_FIGURE_THREAD2,
@@ -58,19 +52,15 @@ enum PortScreenFigure
     PORT_FIGURE_SD_KIB,
     PORT_FIGURE_SD_READS,
     PORT_FIGURE_SD_BUSY,
-    // task-8.10: superseded, per interval
-    // // Model conversions per frame
     // Model conversions; capacity: interval length, us
     PORT_FIGURE_CONVERSIONS,
     // Conversion time per frame, us
     PORT_FIGURE_CONVERT_TIME,
     // Frames late by their conversion; capacity: frames
     PORT_FIGURE_CONVERT_LATE,
-    // Requests waiting; capacity: queue size, or 0
-    // - task-8.10: the most in the interval
+    // Maximum waiting requests in the interval; capacity: queue size, or 0
     PORT_FIGURE_QUEUE,
-    // Age of the oldest waiting request, ms
-    // - task-8.10: the most in the interval
+    // Maximum age of the oldest waiting request in milliseconds
     PORT_FIGURE_OLDEST,
     // Longest synchronous load of the interval, us
     PORT_FIGURE_STALL,
@@ -82,8 +72,7 @@ enum PortScreenFigure
     PORT_FIGURE_LOG,
     // Diagnostics time per frame, us; capacity: mean frame
     PORT_FIGURE_SCREEN,
-    // task-8.10: update time per frame by group, us
-    // - capacity: update time per frame
+    // Per-frame update time by subsystem group in microseconds, relative to total update time.
     PORT_FIGURE_UPDATE_STREAM,
     PORT_FIGURE_UPDATE_SCRIPT,
     PORT_FIGURE_UPDATE_POPULATION,
@@ -111,8 +100,7 @@ enum PortScreenFigure
     PORT_FIGURES
 };
 
-// task-8.10: one-row texts the pages show
-// - "n/a" until set
+// Single-row text fields displayed on the diagnostics pages, defaulting to "n/a".
 enum PortScreenText
 {
     PORT_TEXT_BUILD,
@@ -121,9 +109,7 @@ enum PortScreenText
     PORT_TEXT_THREADS,
     PORT_TEXT_CPU,
     PORT_TEXT_DRAW_STAGES,
-    // task-8.10: superseded, update groups are figures
-    // PORT_TEXT_UPDATE_PARTS,
-    // task-6.97: world program, "sets shader" or "apart shader"
+    // World shader program label, either "sets shader" or "apart shader".
     PORT_TEXT_WORLD,
     PORT_TEXTS
 };
@@ -135,31 +121,22 @@ void PortDiagScreenState(const char *state);
 void PortDiagScreenFailure(const char *operation, const char *path, int error);
 void PortDiagScreenFrame(unsigned long long frameStartNs);
 void PortDiagScreenGrant(const char *text);
-// task-8.7: active draw distance scale, for example "0.700 file"
+// Active draw distance scale string, for example "0.700 file".
 void PortDiagScreenDrawDistance(const char *text);
-// task-8.9: thread cores and busy times
-// - task-8.10: fills the load page thread rows
+// Updates load-page thread rows with active thread cores and busy times.
 void PortDiagScreenThreads(const char *text);
-// task-8.10: superseded, the pages take figures
-// // Counter lines, shown on the next redraw
-// void PortDiagScreenCounters(const char *text);
-// task-8.10: superseded, update groups are figures
-// // task-8.8: update time per stage, up to three rows, shown last
-// void PortDiagScreenUpdateSplit(const char *text);
 // Ticks the last refresh took, drawing and present
 unsigned long long PortDiagScreenRefreshTicks();
-// task-8.10: pages, figures, navigation, log
 void PortDiagScreenFigure(PortScreenFigure figure, long long value, long long capacity);
 void PortDiagScreenText(PortScreenText slot, const char *text);
-// task-8.67: script name, green when finished
+// Sets the active test script name, rendered green once finished.
 void PortDiagScreenTestName(const char *name, bool done);
 // Bottom-screen pixel touched
 void PortDiagScreenTouch(int x, int y);
 void PortDiagScreenNextPage();
 // Every page to the log, as "screen" reports
 void PortDiagScreenLogPages();
-// task-6.86: an event line, events page shown
-// - drawn at once, for work before the game
+// Adds an event line, switches to events, and redraws immediately for pre-game work.
 void PortDiagScreenNote(const char *text);
 #else
 static inline void PortDiagScreenInit() {}
@@ -170,9 +147,6 @@ static inline void PortDiagScreenFrame(unsigned long long) {}
 static inline void PortDiagScreenGrant(const char *) {}
 static inline void PortDiagScreenDrawDistance(const char *) {}
 static inline void PortDiagScreenThreads(const char *) {}
-// task-8.10: superseded
-// static inline void PortDiagScreenCounters(const char *) {}
-// static inline void PortDiagScreenUpdateSplit(const char *) {}
 static inline unsigned long long PortDiagScreenRefreshTicks()
 {
     return 0;

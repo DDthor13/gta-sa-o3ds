@@ -142,8 +142,6 @@ long CAEStreamingChannel::UpdatePlayTime()
     char lastSlot = m_lastWrittenSlot;
     // STREAM_SLOT_SIZE as a float, over the frequency's 4 bytes a sample frame a millisecond
 #if defined(PLATFORM_3DS)
-    // task-7.5: superseded, used two slots instead of one
-    // float readBufSizeMs = (float)(STREAM_SLOT_SIZE * STREAM_NUM_SLOTS) / ((float)m_frequency * 0.004f);
     float readBufSizeMs = (float)STREAM_SLOT_SIZE / ((float)m_frequency * 0.004f);
 #else
     float readBufSizeMs = 393216.0f / ((float)m_frequency * 0.004f);
@@ -324,7 +322,7 @@ bool CAEStreamingChannel::Initialise()
 void CAEStreamingChannel::InitialiseSilence()
 {
 #ifdef PLATFORM_3DS
-    // task-50: 3DS mixer needs no dummy silence buffer
+    // Skip creating the DirectSound dummy silence buffer not needed by the 3DS mixer.
     m_pSilenceBuffer = NULL;
     return;
 #else
@@ -704,10 +702,6 @@ void CAEStreamingChannel::Service()
             refillStart = PortAudioStatsNow();
 #endif
             read = FillBuffer(m_pReadBuffer, STREAM_SLOT_SIZE);
-            // task-50: superseded, timed before ring copy
-            // #ifdef PLATFORM_3DS
-            // PortAudioStatsStreamRefill(PortAudioStatsElapsedUs(refillStart), read, STREAM_SLOT_SIZE);
-            // #endif
             EnterCriticalSection(&PlayTimeLock);
             if (m_pCurrentStream)
                 m_lStreamTime = m_pCurrentStream->GetStreamPlayTimeMs();
@@ -757,7 +751,7 @@ void CAEStreamingChannel::Service()
                                             ? (unsigned long long)STREAM_SLOT_SIZE * 1000000ULL /
                                                   ((unsigned long long)m_originalFrequency * 4ULL)
                                             : 0;
-            // task-50: cursor overtook slot before refill finished
+            // Record a stream overrun if playback advanced out of playSlot during buffer refill.
             if (afterSlot != playSlot || (slotUs > 0 && refillUs >= slotUs))
                 PortAudioStatsStreamOverrun();
         }

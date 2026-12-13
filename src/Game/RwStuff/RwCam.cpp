@@ -50,7 +50,7 @@ void CameraSize(RwCamera *camera, RwRect *rect, RwReal viewWindow, RwReal aspect
         }
 
 #ifdef PLATFORM_3DS
-        // task-6.117: Vert- aspect keeps PC horizontal FOV
+        // Keep PC horizontal FOV via Vert- scaling for 3DS screen proportions.
         vw.x = viewWindow;
         vw.y = viewWindow / aspectRatio;
 #else

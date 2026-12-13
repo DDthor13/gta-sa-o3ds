@@ -29,13 +29,10 @@
 #include "../Text/text.h"
 #include "../Control/replay.h"
 #ifdef PLATFORM_3DS
-// task-8.8: update time per subsystem
 #include "update_stage_3ds.h"
-// task-8.66: airborne pedestrian update hook
 void PortThrownPedsUpdate();
 #else
 #define PORT_UPDATE(stage, statement) statement
-// task-6.92: update parts
 #define PORT_UPDATE_PART(stage, statement) statement
 #define PORT_UPDATE_PART_SCOPE(stage)
 #define PORT_UPDATE_PART_BEGIN(name, stage)
@@ -139,7 +136,6 @@ void PortThrownPedsUpdate();
 #include "../win/osw.h"
 #include "MovieTool.h"
 #ifdef PLATFORM_3DS
-// task-6.91: start-up split by stage
 #include "startup_3ds.h"
 #endif
 
@@ -232,7 +228,7 @@ void CGame::InitAfterLostFocus()
 bool CGame::Initialise(const char *pDatFile)
 {
 #ifdef PLATFORM_3DS
-    // task-6.91: stages the loading screen does not name
+    // Record startup timing for init stages not reported through LoadingScreen.
     PortStartupMark("Init1");
 #endif
     Init1(pDatFile);
@@ -570,7 +566,6 @@ void CGame::InitialiseWhenRestarting()
 void CGame::Process()
 {
     uint32 millisecondTimer;
-    // task-6.92: time outside the stages below
     PORT_UPDATE_PART_SCOPE(PORT_UPDATE_GAME_MISC);
 
     CPad::UpdatePads();
@@ -709,8 +704,6 @@ void CGame::Process()
         CCoronas::DoSunAndMoon();
         PORT_UPDATE(PORT_UPDATE_EFFECTS, CCoronas::Update());
 
-        // task-6.92: superseded, without the shadow parts
-        // PORT_UPDATE(PORT_UPDATE_SHADOWS, CShadows::UpdatePermanentShadows());
         PORT_UPDATE(PORT_UPDATE_SHADOWS,
                     PORT_UPDATE_PART(PORT_UPDATE_SHADOW_PERMANENT, CShadows::UpdatePermanentShadows()));
 
@@ -724,8 +717,6 @@ void CGame::Process()
             GAME_STENCIL_SHADOW_DIR_Z);
         SetStencilShadowLightDirection(vecShadowDir);
 
-        // task-6.92: superseded, without the shadow parts
-        // PORT_UPDATE(PORT_UPDATE_SHADOWS, CStencilShadows__Process(TheCamera.GetPosition()));
         PORT_UPDATE(PORT_UPDATE_SHADOWS,
                     PORT_UPDATE_PART(PORT_UPDATE_SHADOW_STENCIL, CStencilShadows__Process(TheCamera.GetPosition())));
 
@@ -751,7 +742,6 @@ void CGame::Process()
         g_waterCreatureMan.Update(CTimer::GetTimeStepInSeconds());
         PORT_UPDATE_PART_END(managers);
 #ifdef PLATFORM_3DS
-        // task-8.66: count episodes after world updates
         PortThrownPedsUpdate();
 #endif
     }

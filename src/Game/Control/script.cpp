@@ -94,9 +94,7 @@ void EmptyScriptFunction2() // real name unknown: an empty function nothing call
 #include <string.h>
 #include "../Core/ModelIds.h"
 #ifdef PLATFORM_3DS
-// task-6.91: slow commands before player control
 #include "startup_3ds.h"
-// task-8.60: the port's failure report
 void PortDiagFailure(const char *operation, const char *path, int error);
 #endif
 
@@ -3409,16 +3407,12 @@ void CTheScripts::Init()
     {
         CFileMgr::SetDir("data\\script");
         s_native id = CFileMgr::OpenFile("main.scm", "rb");
-        // task-8.60: superseded, read whether or not it opened
-        // CFileMgr::Read(id, (char *)ScriptSpace, SIZE_MAIN_SCRIPT);
-        // CFileMgr::CloseFile(id);
         if (id > 0)
         {
             CFileMgr::Read(id, (char *)ScriptSpace, SIZE_MAIN_SCRIPT);
             CFileMgr::CloseFile(id);
         }
 #ifdef PLATFORM_3DS
-        // task-8.60: reported, not read
         else
             PortDiagFailure("main script read without open", "data\\script\\main.scm", 0);
 #endif
@@ -4071,7 +4065,7 @@ Int8 CRunningScript::ProcessOneCommand()
     }
     fn = processCommandFuncs[CurrentCommand / NUM_COMMANDS_PER_PROCESS_FUNCTION];
 #ifdef PLATFORM_3DS
-    // task-6.91: timed only while the table is open
+    // Profile slow script opcodes only while the startup timing window remains open.
     if (PortStartupOpen())
     {
         char name[sizeof(ScriptName)];

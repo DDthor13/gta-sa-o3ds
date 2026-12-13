@@ -14,7 +14,6 @@
 #include <stdio.h>
 #include <string.h>
 #ifdef PLATFORM_3DS
-// task-6.91: large card reads for the files
 #include "startup_3ds.h"
 #endif
 
@@ -939,7 +938,7 @@ void CAnimManager::LoadAnimFile(const char *pShortName)
     pStream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, pFilename);
 
 #ifdef PLATFORM_3DS
-    // task-6.91: small reads served from 32 KiB
+    // Buffer small animation file reads in 32 KiB chunks to reduce SD overhead.
     void *file = pStream ? pStream->Type.file.fpFile : NULL;
     PortReadBuffered(file);
 #endif

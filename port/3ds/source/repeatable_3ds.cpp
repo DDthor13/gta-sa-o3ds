@@ -6,7 +6,7 @@ namespace {
 
 bool repeatable;
 
-// task-6.93: addresses seen by the game, in the order first met
+// Open-addressed table mapping pointer addresses to deterministic first-seen indices.
 const unsigned int ADDRESS_SLOTS = 4096;
 const void *seenAddress[ADDRESS_SLOTS];
 unsigned int seenNumber[ADDRESS_SLOTS];

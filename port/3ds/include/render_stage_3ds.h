@@ -1,10 +1,9 @@
 #ifndef GTASA_3DS_RENDER_STAGE_H
 #define GTASA_3DS_RENDER_STAGE_H
 
-// task-6.56: render time per stage, as the update split
-// - exclusive: a nested stage takes its time from the outer
-// - main thread only, from the frame begin to the present
-// - time outside every stage is PORT_RENDER_OTHER
+// Exclusive render time per stage on the main thread.
+// - nested stages subtract their elapsed time from the enclosing stage
+// - measured from frame begin to present; unattributed time is PORT_RENDER_OTHER
 enum PortRenderStage {
     PORT_RENDER_OTHER,
     // Sky polygons, clouds, horizon, moving fog, volumetric clouds
@@ -46,7 +45,7 @@ enum PortRenderStage {
     PORT_RENDER_TEXT,
     // DoRWStuffEndOfFrame up to the present
     PORT_RENDER_END,
-    // task-6.69: 2D stages, on their own log line
+    // 2D stages reported on their own diagnostic log line.
     // Im2D submission in the port, inside any stage
     PORT_RENDER_IM2D,
     // CHud::Draw parts
@@ -74,7 +73,7 @@ enum PortRenderStage {
 // - -1 outside the render part of a frame
 int PortRenderStageEnter(int stage);
 void PortRenderStageLeave(int previous);
-// task-6.130: current stage, Im2D shows its caller
+// Returns the active render stage, resolving Im2D back to its caller.
 int PortRenderStageCurrent();
 
 class PortRenderStageScope {

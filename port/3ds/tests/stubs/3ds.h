@@ -16,7 +16,7 @@ typedef void (*ThreadFunc)(void *);
 enum MemRegion { MEMREGION_APPLICATION = 1 };
 enum { GPU_TRIANGLES = 0 };
 
-// task-8.10: the font is read for glyphs
+// Console font layout read directly for glyph rendering
 struct ConsoleFont { u8 *gfx; u16 asciiOffset; u16 numChars; };
 struct PrintConsole { ConsoleFont font; };
 #define R_SUCCEEDED(result) ((Result)(result) >= 0)
@@ -42,7 +42,7 @@ extern "C" GSPGPU_FramebufferFormat gfxGetScreenFormat(gfxScreen_t screen);
 extern "C" void gfxSetDoubleBuffering(gfxScreen_t screen, bool enable);
 extern "C" u32 gspGetBytesPerPixel(GSPGPU_FramebufferFormat format);
 extern "C" Result GSPGPU_FlushDataCache(const void *address, u32 size);
-// task-6.113: the GSP's performance log
+// GSP GPU performance log events and query API
 enum GSPGPU_Event {
     GSPGPU_EVENT_PSC0 = 0,
     GSPGPU_EVENT_PSC1,
@@ -65,7 +65,7 @@ extern "C" int iprintf(const char *format, ...);
 extern "C" Thread threadGetCurrent();
 extern "C" Thread threadCreate(ThreadFunc entrypoint, void *arg, size_t stack_size, int prio, int core_id,
                                bool detached);
-// task-6.63: thread ends, locks and waits
+// Thread exit, handles, synchronization primitives, and time reference stubs
 typedef int64_t s64;
 typedef int32_t s32;
 typedef u32 Handle;
@@ -91,7 +91,7 @@ extern "C" PrintConsole *consoleGetDefault();
 extern "C" Result ptmuInit();
 extern "C" Result PTMU_GetBatteryLevel(u8 *out);
 extern "C" Result PTMU_GetBatteryChargeState(u8 *out);
-// task-6.43: one-shot events for the skin queue
+// One-shot LightEvent synchronization primitives for worker queues
 enum ResetType { RESET_ONESHOT = 0, RESET_STICKY = 1, RESET_PULSE = 2 };
 struct LightEvent {
     volatile int signaled;
@@ -100,7 +100,7 @@ struct LightEvent {
 extern "C" void LightEvent_Init(LightEvent *event, ResetType reset_type);
 extern "C" void LightEvent_Signal(LightEvent *event);
 extern "C" void LightEvent_Wait(LightEvent *event);
-// task-6.66: joins, the process end, heap teardown
+// Thread join, process exit, and memory control stubs
 #define U64_MAX UINT64_MAX
 extern "C" Result threadJoin(Thread thread, u64 timeout_ns);
 static inline void CondVar_Signal(CondVar *cv)
@@ -111,7 +111,7 @@ enum MemOp { MEMOP_FREE = 1 };
 enum MemPerm { MEMPERM_NONE = 0 };
 extern "C" Result svcControlMemory(u32 *addr_out, u32 addr0, u32 addr1, u32 size, MemOp op, MemPerm perm);
 extern "C" void svcExitProcess() __attribute__((noreturn));
-// task-8.60: file system objects and result fields
+// Result bitfield macros and SDMC filesystem archive stubs
 #define R_LEVEL(res) (((res) >> 27) & 0x1F)
 #define R_SUMMARY(res) (((res) >> 21) & 0x3F)
 #define R_MODULE(res) (((res) >> 10) & 0xFF)
@@ -127,7 +127,7 @@ extern "C" Result FSUSER_OpenArchive(FS_Archive *archive, FS_ArchiveID id, FS_Pa
 extern "C" Result FSUSER_CloseArchive(FS_Archive archive);
 #define CUR_THREAD_HANDLE 0xFFFF8000
 extern "C" Result svcGetThreadPriority(s32 *out, Handle handle);
-// task-7.6: NDSP and linear buffer stubs for audio_3ds host test
+// NDSP audio output and linear buffer stubs for host tests
 #define NDSP_SAMPLE_RATE 32728
 enum {
     NDSP_WBUF_FREE = 0,

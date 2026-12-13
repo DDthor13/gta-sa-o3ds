@@ -1,6 +1,5 @@
-// Assembled player model cache files (task-6.48)
-// - container only: CClothesBuilder fills and reads the model
-// - payload: key, counts, texture records, geometry, texels
+// Binary cache container for assembled player models built by CClothesBuilder:
+// - payload stores the full outfit key, texture records, geometry, and packed texels
 
 #include "playercache_3ds.h"
 

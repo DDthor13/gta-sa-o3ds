@@ -1,4 +1,4 @@
-; task-64: 4-weight GPU vertex-shader skinning for per-fragment ped lighting
+; Four-weight GPU vertex-shader skinning for per-fragment pedestrian lighting:
 ; - assembled with skin_world.v.pica into skin_shaders.shbin
 ; - shares projection, stereoParams, materialColor, shading, boneMatrices
 ; - outputs view vector and normal quaternion for C3D_LightEnv

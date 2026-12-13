@@ -210,11 +210,11 @@ public:
     CVector GetBoundCentre() const;
     void GetBoundCentre(CVector &centre) const;
 #ifdef PLATFORM_3DS
-    // task-6.73: bound sphere, kept within one decision
+    // Cache the entity bounding sphere across multiple checks within one visibility decision.
     void PortGetBoundSphere(CVector &centre, float &radius) const;
     static void PortDecisionBegin();
     static void PortDecisionEnd();
-    // task-6.89: bound sphere helpers for collision walks
+    // Fast-path bounding sphere helpers avoiding repeated lookups during collision walks.
     void PortFetchBoundSphere(CVector &centre, float &radius) const;
     void PortFillBuildingBound(PortBuildingBound &slot) const;
     bool PortGetIsTouchingPhysical(const CVector &centre, float radius) const;
@@ -312,7 +312,7 @@ bool IsEntityPointerValid(CEntity *pEntity);
 extern float WindTabel[16];  // #4452: the wind's 16 steps, as Android has them
 
 #ifdef PLATFORM_3DS
-// task-6.89: persistent direct-mapped building bound-sphere cache
+// Direct-mapped world-space bounding-sphere cache for static building collision checks.
 static const unsigned PORT_BUILDING_BOUND_CACHE_SIZE = 512;
 struct PortBuildingBound
 {

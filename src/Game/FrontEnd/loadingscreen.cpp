@@ -1,7 +1,6 @@
 #include "loadingscreen.h"
 #ifdef PLATFORM_3DS
 #include "repeatable_3ds.h"
-// task-6.91: splash fades end on a button
 #include "startup_3ds.h"
 #endif
 #include "hud_colour.h"
@@ -120,10 +119,8 @@ void CLoadingScreen::NewChunkLoaded()
 }
 
 #ifdef PLATFORM_3DS
-// task-7.18: the title shown without its small print
-// - the notice is part of the 1024 by 1024 art
-// - its lines span 870 texels, 3.5 pixels per letter here
-// - texel rows 760 on hold only the notice
+// Mask unreadable small-print legal text at the bottom of the title screen:
+// - Texel rows 760 to 1024 contain only notice text too small for 3DS.
 #define PORT_TITLE_ART_END (760.0f / 1024.0f)
 static bool PortTitleLoaded;
 
@@ -226,7 +223,6 @@ void CLoadingScreen::LoadSplashes()
 
     QueryPerformanceCounter(&seed);
 #ifdef PLATFORM_3DS
-    // task-8.16: fixed seed in repeatable runs
     if (PortRepeatable())
         seed.LowPart = PortRepeatableSeed(0);
 #endif
@@ -531,13 +527,12 @@ void CLoadingScreen::DoPCTitleFadeIn()
     m_currDisplayedSplash = 0;
     m_bFading = true;
 #ifdef PLATFORM_3DS
-    PortTitleFramePacing(true);  // task-6.108
+    PortTitleFramePacing(true);
 #endif
 
     for (i = 0; i < LOADING_FADE_FRAMES && !TitleSkipped(); i++)
     {
 #ifdef PLATFORM_3DS
-        // task-6.91: a button ends the fade
         if (PortSplashSkip())
             break;
 #endif
@@ -548,7 +543,7 @@ void CLoadingScreen::DoPCTitleFadeIn()
     m_FadeAlpha = 255;
     DisplayPCScreen();
 #ifdef PLATFORM_3DS
-    PortTitleFramePacing(false);  // task-6.108
+    PortTitleFramePacing(false);
 #endif
 
     m_bFading = false;
@@ -562,13 +557,12 @@ void CLoadingScreen::DoPCTitleFadeOut()
     m_currDisplayedSplash = 0;
     m_bFading = true;
 #ifdef PLATFORM_3DS
-    PortTitleFramePacing(true);  // task-6.108
+    PortTitleFramePacing(true);
 #endif
 
     for (i = 0; i < LOADING_TITLE_HOLD_FRAMES && !TitleSkipped(); i++)
     {
 #ifdef PLATFORM_3DS
-        // task-6.91: a button ends the hold
         if (PortSplashSkip())
             break;
 #endif
@@ -579,7 +573,6 @@ void CLoadingScreen::DoPCTitleFadeOut()
     for (i = LOADING_FADE_FRAMES; i > 0 && !TitleSkipped(); i--)
     {
 #ifdef PLATFORM_3DS
-        // task-6.91: and the fade
         if (PortSplashSkip())
             break;
 #endif
@@ -587,7 +580,7 @@ void CLoadingScreen::DoPCTitleFadeOut()
         DisplayPCScreen();
     }
 #ifdef PLATFORM_3DS
-    PortTitleFramePacing(false);  // task-6.108
+    PortTitleFramePacing(false);
 #endif
 
     m_bFadeInNextSplashFromBlack = true;

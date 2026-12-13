@@ -95,7 +95,7 @@ public:
     static RpAtomic *RenderPlayerCB(RpAtomic *pAtomic);
     static RpAtomic *RenderPedCB(RpAtomic *pAtomic);
 #ifdef PLATFORM_3DS
-    // task-6.43: RenderPedCB's distance test
+    // Match RenderPedCB distance culling so off-range peds skip skinning jobs.
     static bool PortPedInDrawRange(RpClump *pClump)
     {
         return GetDistanceSquaredFromCamera(RpClumpGetFrame(pClump)) < ms_pedLodDist;

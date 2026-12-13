@@ -744,13 +744,5 @@ class StatedTests(MeasureTests):
         self.has("grove.0(weather)", out)
 
 
-class DocumentTests(MeasureTests):
-    def test_the_measurement_session_names_the_tool_after_fetch_logs(self):
-        text = (ROOT / "port/3ds/console-deploy.md").read_text(encoding="utf-8")
-        session = text[text.index("## Measurement session"):]
-        self.has("measure-compare.py", session)
-        self.assertLess(session.index("fetch-logs"), session.index("measure-compare.py"))
-
-
 if __name__ == "__main__":
     unittest.main()

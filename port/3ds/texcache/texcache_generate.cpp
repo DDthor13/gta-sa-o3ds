@@ -1,5 +1,4 @@
-// Console cache generation (task-6.12)
-// - specification: port/3ds/texture-cache.md, Console generation
+// Resumable console texture cache generation over read-only sources.
 
 #include "texcache_generate.h"
 
@@ -72,7 +71,7 @@ bool FileBytes(FILE *file, uint64_t *bytes)
 // - same format major and conversion version
 uint8_t *ReadCache(const char *path, PackHeader *header, uint64_t *fileBytes, const char **reason)
 {
-    // task-6.12: a header that fails reads as no maker
+    // Unreadable or invalid cache headers leave generator as zero.
     memset(header, 0, sizeof(*header));
     FILE *file = fopen(path, "rb");
     if (!file) {
@@ -117,7 +116,7 @@ bool RemoveIfMadeBy(const char *path, uint16_t maker)
 }
 
 // Growable list of malloc'd strings
-// - task-6.94: bytes, a listed size per name
+// - stores optional pre-listed byte sizes per entry
 struct Names {
     char **items;
     uint64_t *bytes;
@@ -158,7 +157,7 @@ void FreeNames(Names *names)
     names->count = names->capacity = 0;
 }
 
-// task-6.94: a lister's entries, as readdir gives them
+// Collect directory entries and pre-listed file sizes from lister.
 struct Listing {
     Names *children;
     Names *kinds;
@@ -230,7 +229,7 @@ bool ResolveCase(const char *root, const char *relative, char *output, size_t by
 }
 
 // Dictionaries under a directory, relative paths
-// - task-6.94: listed sizes kept, opened false if unlistable
+// - preserves pre-listed sizes and sets opened false when unlistable
 bool WalkTxd(const char *root, const char *relative, Names *files, int depth, ListDirectory lister, bool *opened)
 {
     char path[512];
@@ -293,7 +292,7 @@ struct NormalizedOrder {
     }
 };
 
-// task-6.94: indices, so listed sizes follow their names
+// Sort index array so pre-listed file sizes follow their names.
 struct NamesOrder {
     const Names *names;
     bool operator()(size_t left, size_t right) const
@@ -396,7 +395,7 @@ bool CacheGenerator::Plan(const char *gameDirectory)
     Names candidates = {NULL, NULL, 0, 0};
     bool ok = AddName(&candidates, "models/gta3.img") && AddName(&candidates, "models/gta_int.img");
     char dat[256], full[512];
-    // task-6.94: the name as written opens on FAT
+    // Try exact path on FAT before case-insensitive fallback:
     // - else the stored spelling, as before
     snprintf(full, sizeof(full), "%s/%s", gameDirectory, "data/gta.dat");
     FILE *opened = ok ? fopen(full, "rb") : NULL;
@@ -426,7 +425,7 @@ bool CacheGenerator::Plan(const char *gameDirectory)
             NormalizePath(candidates.items[j], other, sizeof(other));
             seen = strcmp(other, normalized) == 0;
         }
-        // task-6.94: left-out sources cost no card call
+        // Skip unselected sources before opening files on the SD card.
         if (seen || !Selected(normalized))
             continue;
         // As written first, as for gta.dat
@@ -443,16 +442,13 @@ bool CacheGenerator::Plan(const char *gameDirectory)
 
     Names loose = {NULL, NULL, 0, 0};
     char models[256];
-    // task-6.94: as written first, then the stored spelling
+    // Try exact directory name first, then case-insensitive resolution.
     bool listed = false;
     if (ok)
         ok = WalkTxd(gameDirectory, "models", &loose, 0, lister_, &listed);
     if (ok && !listed && ResolveCase(gameDirectory, "models", models, sizeof(models)))
         ok = WalkTxd(gameDirectory, models, &loose, 0, lister_, &listed);
-    // task-6.94: superseded, sizes now follow names
-    // if (ok)
-    //     std::sort(loose.items, loose.items + loose.count, NormalizedOrder());
-    // task-6.94: sorted by index, sizes kept with names
+    // Sort by index so pre-listed sizes stay paired with names.
     size_t *order = (size_t *)malloc((loose.count ? loose.count : 1) * sizeof(size_t));
     ok = ok && order;
     for (size_t i = 0; ok && i < loose.count; i++)
@@ -553,7 +549,7 @@ bool CacheGenerator::AddLoose(const char *normalizedPath, const char *fullPath, 
         return true;
     if (strlen(normalizedPath) >= sizeof(((GenerateSource *)0)->path))
         return false;
-    // task-6.94: a listed size needs no stat
+    // Use pre-listed file size when available to avoid stat:
     // - a stat opens and closes the file
     if (bytes == UNLISTED_BYTES) {
         struct stat info;
@@ -770,7 +766,7 @@ int CacheGenerator::Open(const char *cachePath, const char *temporaryPath, bool 
     uint8_t *tables = ReadCache(cachePath, &header, &bytes, &reason);
     bool cacheUsable = tables != NULL;
     cacheUsable_ = cacheUsable;
-    // task-6.12: only this maker's files are written
+    // Only modify or replace cache files created by this generator.
     bool cachePresent = cacheUsable || strcmp(reason, "missing") != 0;
     bool cacheOwn = header.generator == generator_;
     bool rewrite = false;
@@ -888,7 +884,7 @@ unsigned CacheGenerator::CountTextures(uint32_t index)
 
 bool CacheGenerator::Next(uint32_t *index)
 {
-    // task-6.12: nothing to write elsewhere
+    // Only iterate entries when modifying in place or writing new.
     if (target_ != TARGET_IN_PLACE && target_ != TARGET_NEW)
         return false;
     while (cursor_ < itemCount_ && (items_[cursor_].action == GENERATE_KEEP || items_[cursor_].done))
@@ -1067,7 +1063,7 @@ int CacheGenerator::Commit(GenerateWork *work)
 int CacheGenerator::Finish()
 {
     int status = OK;
-    // task-6.12: a complete cache wins over our temporary file
+    // Remove our temporary file when an already complete cache exists.
     if (removeTemporary_ && temporaryPath_) {
         removeTemporary_ = false;
         removedTemporary_ = RemoveIfMadeBy(temporaryPath_, generator_);
@@ -1104,8 +1100,6 @@ int CacheGenerator::Finish()
     }
     // A finished new file replaces the cache
     if (target_ == TARGET_NEW && finished && status == OK && temporaryPath_) {
-        // task-6.12: superseded, removed any file at the cache path
-        // remove(cachePath_);
         // Only a file of this maker, checked at Open
         if (replaceCache_)
             remove(cachePath_);

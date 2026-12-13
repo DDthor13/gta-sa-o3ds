@@ -7,10 +7,10 @@ RwTexDictionary *RwTexDictionaryGtaStreamRead(RwStream *pStream);
 RwTexDictionary *RwTexDictionaryGtaStreamRead1(RwStream *pStream);
 RwTexDictionary *RwTexDictionaryGtaStreamRead2(RwStream *pStream, RwTexDictionary *texDict);
 #ifdef PLATFORM_3DS
-// task-6.34: a dictionary read over several frames
-// - Begin reads the header, no texture
-// - Some reads at least one texture, until the deadline
-// - deadlineUs 0 reads every remaining texture
+// Split dictionary loading across frames using a microsecond deadline:
+// - Begin reads only the dictionary header without decoding textures.
+// - Some decodes at least one texture until the microsecond deadline expires.
+// - Passing a zero deadline decodes every remaining texture immediately.
 RwTexDictionary *RwTexDictionaryGtaStreamReadBegin(RwStream *pStream);
 RwTexDictionary *RwTexDictionaryGtaStreamReadSome(RwStream *pStream, RwTexDictionary *texDict, RwUInt32 deadlineUs,
                                                   RwInt32 *remaining);

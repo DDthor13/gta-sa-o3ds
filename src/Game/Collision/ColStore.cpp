@@ -24,9 +24,7 @@
 
 #include <string.h>
 #ifdef PLATFORM_3DS
-// task-6.81: collision store time
 #include "update_stage_3ds.h"
-// task-56: collision build progress steps
 #include "progress_screen_3ds.h"
 #else
 #define PORT_COLL_ALWAYS(stage)
@@ -442,7 +440,6 @@ void CColStore::RemoveAllCollision()
 void CColStore::LoadAllBoundingBoxes()
 {
 #ifdef PLATFORM_3DS
-    // task-6.47: the cache holds this data
     CColAccel::checkCollision();
 #endif
     if (CColAccel::isCacheLoading())
@@ -455,7 +452,6 @@ void CColStore::LoadAllBoundingBoxes()
 void CColStore::LoadAllCollision()
 {
 #ifdef PLATFORM_3DS
-    // task-56: animate collision scan progress on first launch
     int32 total = 0;
     for (int32 i = 1; i < NUM_COL_SLOTS; i++)
     {
@@ -488,7 +484,7 @@ void CColStore::BoundingBoxesPostProcess()
             ColDef *pColDef = ms_pColPool->GetSlot(i);
 
 #ifdef PLATFORM_3DS
-            // task-6.47: from the cache whenever the bounds were
+            // Read bounds from cache whenever collision bounds matched, even if IPLs rebuild.
             if (CColAccel::isColCacheLoading())
 #else
             if (CColAccel::isCacheLoading())

@@ -1,14 +1,10 @@
-// Grass reach (task-6.115)
-// - task-6.120: apart from grass_3ds.cpp, host tested
-// - default: decision-25's 30 to 50 m
+// Grass draw fade range configuration tested independently on host:
+// - defaults to 30 m start and 50 m end
 #include "grass_3ds.h"
 
 namespace {
 
-// task-6.115: script reach, zero end when unset
-// task-6.120: superseded, the game's reach by default
-// float reachStart;
-// float reachEnd;
+// Active grass fade start and end distances; zero disables override.
 float reachStart = GTASA_3DS_GRASS_FADE_START_DEFAULT;
 float reachEnd = GTASA_3DS_GRASS_FADE_END_DEFAULT;
 

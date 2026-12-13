@@ -11,7 +11,7 @@
         }                                                                                                              \
     } while (0)
 
-// task-8.65: exercise append, order and capacity
+// Verify far-pass record append, iteration order, and capacity enforcement
 int main()
 {
     uint8_t storage[64];

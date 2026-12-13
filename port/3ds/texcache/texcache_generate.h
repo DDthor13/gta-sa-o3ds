@@ -1,7 +1,7 @@
 #ifndef GTASA_3DS_TEXCACHE_GENERATE_H
 #define GTASA_3DS_TEXCACHE_GENERATE_H
 
-// Console cache generation (task-6.12)
+// Resumable console texture cache generator over read-only game archives:
 // - plans entries, keeps finished ones, fills the rest
 // - each entry is appended, flushed, then its slot written
 // - an interruption leaves a valid, resumable file
@@ -20,7 +20,7 @@ const int STATUS_RETRY = -1;
 // Sources Only can keep
 const unsigned MAX_ONLY = 16;
 
-// task-6.94: a directory listing with file sizes
+// Optional directory listing callback supplying file sizes directly:
 // - add(context, name, directory, bytes) per entry
 // - false: not listed; the plan falls back to readdir
 typedef bool (*ListAdd)(void *context, const char *name, bool directory, uint64_t bytes);
@@ -41,7 +41,7 @@ enum GenerateTarget {
     TARGET_IN_PLACE = 1,
     // textures.cache.tmp, renamed when finished
     TARGET_NEW = 2,
-    // task-6.12: another maker's file, incomplete; untouched
+    // Incomplete cache owned by another generator; leave untouched.
     TARGET_FOREIGN = 3,
 };
 
@@ -85,7 +85,7 @@ public:
     // Before Plan: keep only the named sources
     // - like the host converter's --only; false when full
     bool Only(const char *path);
-    // task-6.94: before Plan; loose sizes come from it
+    // Supply optional directory lister before Plan to avoid stat calls:
     // - without one: readdir, then a stat per file
     void SetLister(ListDirectory lister) { lister_ = lister; }
     // The host converter's sources under a game directory

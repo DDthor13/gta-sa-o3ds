@@ -25,11 +25,11 @@ struct PortWorldVertex {
     // Prelit or day colour
     RwRGBA color;
     // Night colour, day when absent
-    // - car pipeline: packed second UV (task-6.24)
+    // - car pipeline: packed second texture coordinate set
     RwRGBA night;
 };
 
-// task-6.60: packed map vertex without normals, 20 bytes
+// Packed 20-byte static map vertex format without vertex normals.
 struct PortWorldPackedVertex {
     RwInt16 position[4];
     RwInt16 texCoord[2];
@@ -37,7 +37,7 @@ struct PortWorldPackedVertex {
     RwRGBA night;
 };
 
-// task-6.60: packed map vertex with normals, 24 bytes
+// Packed 24-byte static map vertex format with vertex normals.
 struct PortWorldPackedNormalVertex {
     RwInt16 position[4];
     RwInt8 normal[4];
@@ -54,7 +54,7 @@ struct PortWorldLights {
     RwV3d direction[PORT_MAX_DIRECTIONALS];
     RwRGBAReal color[PORT_MAX_DIRECTIONALS];
     int directionals;
-    // task-6.19: resolved camera-space local lights
+    // Resolved camera-space local point and spot light uniforms.
     PortLocalLight local[PORT_MAX_LOCALS];
     int locals;
     int directionalsDropped;
@@ -75,15 +75,13 @@ enum PortDrawClass {
 struct PortWorldMesh {
     PortDrawClass drawClass;
     // Linear memory, flushed before the frame ends
-    // task-6.60: superseded
-    // const PortWorldVertex *vertices;
     const void *vertices;
     const RwUInt16 *indices;
     // Statistics only; 0 for a shared buffer
     RwUInt32 numVertices;
     RwUInt32 numIndices;
     GPU_Primitive_t primitive;
-    // task-6.60: PortWorldVertexLayout (0 = 32-byte float)
+    // Vertex buffer layout enum value (0 selects 32-byte float).
     int vertexLayout;
     float uvScale[2];
     float uvOffset[2];
@@ -97,31 +95,31 @@ struct PortWorldMesh {
     RwReal surfaceDiffuse;
     bool lit;
     bool directionals;
-    // task-6.126: nonzero normal w selects matrix rows
+    // When true, nonzero normal w selects per-vertex matrix rows.
     bool rows;
     bool vertexAlpha;
-    // task-6.78: grass program, normal w as bend weight
+    // Select grass vertex shader interpreting normal w as bend weight.
     // - bend: world x and y offset per weight unit
     bool grassBend;
     RwReal bend;
-    // task-6.112: kept until PortRenderGeometryGone
+    // Buffers remain allocated until PortRenderGeometryGone is called:
     // - vpath steps copy only such data
     bool lastingIndices;
     bool lastingVertices;
-    // task-61: skinned ped mesh eligible for fragment lighting
+    // Mark skinned pedestrian mesh as eligible for per-fragment lighting.
     bool skinned;
 };
 
 // A frame is open on a screen camera
 bool PortRenderWorldReady();
-// task-6.78: kept grass support
+// Configure transient ring capacity and query retained grass shader state:
 // - ring size, before the renderer opens
 // - grass program loaded
 // - frames begun; a frame's buffers free at the next
 void PortRenderSetTransientBytes(size_t bytes);
 bool PortRenderGrassProgramReady();
 RwUInt32 PortRenderFrameSerial();
-// task-6.83: a vehicle's wheels in one draw
+// Batch up to six wheels of a vehicle into one draw:
 // - at most this many wheels, 7 rows each
 // - the shader's wheel rows follow the object's
 // - each wheel's frame matrix, copy order
@@ -134,7 +132,7 @@ const RwV3d *PortRenderViewOrigin();
 
 // Per object: model matrix, NULL for world space
 void PortRenderSetObject(const RwMatrix *ltm);
-// task-6.60: model matrix with packed vertex offset and scale
+// Upload model matrix folded with packed vertex offset and scale.
 void PortRenderSetObjectPacked(const RwMatrix *ltm, const float posOffset[3], const float posScale[3]);
 // Vertices already relative to the view origin
 void PortRenderSetCameraRelative();
@@ -142,7 +140,7 @@ void PortRenderSetLights(const PortWorldLights *lights);
 // Day/night balance: 0 day, 1 night, negative off
 void PortRenderSetDayNight(RwReal balance);
 
-// task-6.24: car pipeline terms of the next draws
+// Vehicle environment-map and specular state for upcoming draws:
 // - env map: unit 2 at texcoord2, stage 1
 // - specular: added to the vertex colour
 struct PortRenderPass {
@@ -158,7 +156,7 @@ struct PortRenderPass {
     float coefficient;
     // Map blended in by this
     float blend;
-    // task-61: scale added env map by vertex diffuse color
+    // Scale additive environment map contribution by vertex diffuse color.
     bool diffuseEnv;
     bool specular;
     // World direction toward the light
@@ -168,11 +166,9 @@ struct PortRenderPass {
     float specularPower;
 };
 // NULL ends the terms
-// task-6.96: read at each draw, not copied
+// Pointer is read at each draw without copying:
 // - the caller keeps it until the terms end
 void PortRenderSetPass(const PortRenderPass *pass);
-// task-6.96: superseded, unit 2 no longer reset
-// // After an atomic: unit 2 white, chain rebuilt
 // After an atomic: the terms end
 // - unit 2 keeps its map until it is destroyed
 void PortRenderEndPasses();
@@ -183,34 +179,34 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh);
 void PortRenderRejectMesh(const char *reason);
 
 // Per-frame linear memory, reset each frame
-// task-6.53: keep: bytes left free after it
+// Allocate transient frame memory while keeping specified trailing bytes free.
 void *PortRenderTransientAlloc(size_t bytes, size_t keep = 0);
-// task-6.69: Im3D primitive types, for the renderer report
+// Record Im3D primitive type counts for the renderer report.
 void PortRenderCountIm3DType(RwPrimitiveType type);
-// task-6.130: false when the class switch drops it
+// Account Im3D draw cost; return false if class toggle drops it.
 bool PortRenderIm3DMeter(RwPrimitiveType type, const void *vertices, RwInt32 stride, const RwImVertexIndex *indices,
                          RwUInt32 count, const RwMatrix *ltm, bool vertexAlpha);
 
 // Geometry storage accounting, in bytes
 void PortRenderGeometryAlloc(size_t bytes);
 void PortRenderGeometryFree(size_t bytes);
-// task-6.112: storage freed; vpath copies of it dropped
+// Notify renderer that geometry storage was freed to drop cached copies.
 void PortRenderGeometryGone(const void *storage, size_t bytes);
 
-// task-6.62: linear memory figures tagged for a snap
+// Record tagged linear memory usage snapshot for diagnostics.
 void PortRenderLinearSnap(const char *label);
-// task-6.22: camera-raster GPU copy switch
+// Enable or disable GPU framebuffer-to-texture camera copy path.
 void PortRenderSetCameraCopy(bool enabled);
-// task-60: color channel write mask, Im3D view basis, screen grab
+// Control color write mask, query view basis, and grab screen.
 void PortRenderSetColorWriteMask(RwUInt32 mask);
 void PortRenderGetViewBasis(PortIm3DViewBasis *out);
 bool PortRenderGrabTopScreen(RwUInt8 *rgbxOut, int width, int height);
-// task-62: hardware bloom pass and lazy offscreen shadow RTs
+// Run hardware bloom pass and manage offscreen shadow render targets.
 bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensity);
 void PortRenderMarkOffscreenTarget(RwRaster *raster, bool withDepth);
 void PortRenderReleaseOffscreenTarget(RwRaster *raster);
 
-// task-64: 4-weight GPU vertex-shader skinning draw interface
+// Four-weight GPU vertex-shader skinning mesh draw descriptor:
 struct PortSkinMesh {
     PortDrawClass drawClass;
     const void *vertices;

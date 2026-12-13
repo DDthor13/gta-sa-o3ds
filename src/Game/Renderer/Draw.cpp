@@ -50,7 +50,7 @@ float CDraw::CalculateAspectRatio()
 float CDraw::GetWideScreenScale()
 {
 #ifdef PLATFORM_3DS
-    // task-47: Vert- aspect and 3DS HUD layout stay active
+    // Return unity so Vert- projection and 3DS HUD layout avoid Hor+ narrowing.
     return 1.0f;
 #else
     if (RsGlobal.screenWidth <= 0 || RsGlobal.screenHeight <= 0)

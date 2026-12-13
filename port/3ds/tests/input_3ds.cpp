@@ -149,7 +149,7 @@ static void CheckSelectChords()
         {PORT3DS_BUTTON_R, 7, 10, 0},
         {PORT3DS_BUTTON_DPAD_UP, 12, -1, PORT3DS_ACTION_WALK},
         {PORT3DS_BUTTON_DPAD_DOWN, 14, -1, PORT3DS_ACTION_RADIO_TRACK_SKIP},
-        // task-8.10: lower screen chords reach no game control
+        // Lower-screen Select chords map only to port actions, never buttons
         {PORT3DS_BUTTON_DPAD_RIGHT, 13, -1, PORT3DS_ACTION_SCREEN_PAGE},
         {PORT3DS_BUTTON_DPAD_LEFT, 15, -1, PORT3DS_ACTION_SCREEN_LOG},
     };
@@ -249,7 +249,7 @@ static void CheckButtonNames()
     CHECK(Port3dsJoyButtonName(17) == NULL);
 }
 
-// task-65: special-vehicle C-Stick axis dominance filter
+// Check special-vehicle C-Stick axis dominance filter cases
 static void CheckSpecialStickCase(int rightX, int rightY, int expectCamX, int expectSpecialY, int expectYawX)
 {
     int camX = 999, specialY = 999, yawX = 999;

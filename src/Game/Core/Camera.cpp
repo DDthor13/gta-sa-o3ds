@@ -107,7 +107,6 @@
 // after mblur.h and PostEffects.h, -17); Camera's room goes from -1..+11 to -7..+5
 #include "MovieTool.h"
 #ifdef PLATFORM_3DS
-// task-65: special-vehicle C-Stick axis filter
 #include "special_stick_3ds.h"
 #endif
 
@@ -12517,7 +12516,7 @@ void CCam::Process_FollowCar_SA(const CVector &ThisCamsTarget, float TargetOrien
     {
         StickAlphaOffset = 0.0f;
 #ifdef PLATFORM_3DS
-        // task-65: suppress horizontal camera bleed during vertical input
+        // Zero horizontal look offset when vertical moving-part input causes C-Stick bleed.
         if (Port3dsSpecialVehicleCameraX(pPad->GetCarGunLeftRight(), pPad->GetCarGunUpDown()) == 0)
             StickBetaOffset = 0.0f;
 #endif

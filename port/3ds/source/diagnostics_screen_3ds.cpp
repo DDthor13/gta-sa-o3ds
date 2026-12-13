@@ -15,12 +15,7 @@
 namespace {
 
 const unsigned long long UPDATE_PERIOD_MS = 1000;
-// task-8.10: superseded 8x8 console text
-// // Bottom console: 320x240 pixels, 8x8 font
-// const int SCREEN_COLUMNS = 40;
-// const int SCREEN_ROWS = 30;
-// task-8.10: console font, rows doubled to 8x16
-// - framebuffer is 240 high, column-major
+// Bottom console framebuffer is 240 pixels high, column-major, with 8x16 font cells.
 const int BOTTOM_WIDTH = 320;
 const int BOTTOM_HEIGHT = 240;
 const int CELL_WIDTH = 8;
@@ -92,7 +87,6 @@ enum Page
 {
     PAGE_LOAD,
     PAGE_FRAME,
-    // task-8.10: update split by group
     PAGE_GAME,
     PAGE_STREAM,
     PAGE_EVENTS,
@@ -109,10 +103,6 @@ struct Tab
 };
 
 // The last tab writes the log
-// task-8.10: superseded, five pages
-// const Tab tabs[PAGES + 1] = {
-//     {"LOAD", 0, 6}, {"FRAME", 6, 13}, {"STREAM", 13, 21}, {"EVENTS", 21, 29}, {"SETUP", 29, 36}, {"LOG", 36, 40},
-// };
 const Tab tabs[PAGES + 1] = {
     {"LOAD", 0, 5},     {"FRAME", 5, 11},  {"GAME", 11, 16}, {"STREAM", 16, 23},
     {"EVENTS", 23, 30}, {"SETUP", 30, 36}, {"LOG", 36, 40},
@@ -166,50 +156,26 @@ struct Second
 LightLock screenLock;
 bool screenReady;
 char currentState[48] = "startup";
-// task-8.10: superseded, failures are events
-// char lastFailure[160];
 char grantText[128];
-// task-8.7: draw distance scale text
 char drawDistanceText[48];
-// task-8.9: thread cores and busy rows
 char threadsText[96];
-// task-8.10: load rows, label and core
-// task-6.43: superseded, three threads
-// const int THREAD_ROWS = 3;
-// char threadNames[THREAD_ROWS][8] = {"mix", "cd", "ogg"};
+// Load-page thread row labels, updated with assigned core suffixes.
 const int THREAD_ROWS = 4;
 char threadNames[THREAD_ROWS][8] = {"mix", "cd", "ogg", "sk"};
 // Started threads, and those off core 2
 int threadsStarted;
 int threadsOffCore2;
-// task-8.10: update group names, figure order
+// Update group names ordered to match the PORT_FIGURE_UPDATE_* enum.
 const int UPDATE_GROUPS = PORT_FIGURE_UPDATE_OTHER - PORT_FIGURE_UPDATE_STREAM + 1;
 const char *const updateNames[UPDATE_GROUPS] = {"stream", "script", "pop",    "peds",   "veh",   "anim", "world", "coll",
                                                 "camera", "fx",     "plants", "shadow", "audio", "vis",  "pre",   "other"};
-// task-8.5: frame cost counters
-// task-8.10: superseded, the pages take figures
-// char countersText[480];
-// task-8.10: superseded, update groups are figures
-// // task-8.8: update time per stage, three rows
-// char updateSplitText[160];
-// task-6.29: superseded block print time
-// unsigned long long countersTicks;
 unsigned long long refreshTicks;
-// task-8.10: superseded text rows
-// // Rows built this refresh, and rows on screen
-// char rows[SCREEN_ROWS][SCREEN_COLUMNS + 1];
-// char shown[SCREEN_ROWS][SCREEN_COLUMNS + 1];
-// int rowCount;
 // Rows built this refresh, and rows on screen
 Row rows[ROWS];
 Row shown[ROWS];
 // False after consoleInit clears the screen
 bool shownValid;
 unsigned long long lastUpdate;
-// task-8.10: superseded by the frame rate
-// unsigned long long lastFrameNs;
-// // Stops when the main loop stops
-// unsigned long frameCount;
 const u8 *font;
 int page;
 unsigned long long startMs;
@@ -221,7 +187,7 @@ int eventNext;
 int faults;
 // File and startup failures
 int failures;
-// task-8.10: failures other than a missing file
+// Failure count excluding missing-file ENOENT errors.
 int faultFailures;
 unsigned long long lastWarnMs;
 // Newest fault or warning, kept past the ring
@@ -235,26 +201,24 @@ int secondNext;
 bool batteryReady;
 unsigned long long batteryMs;
 char batteryText[COLUMNS + 1];
-// task-8.67: running script name and completion
+// Active test script label and completion state for the header.
 char testName[8];
 bool testNameDone;
 
-// task-5.10: libctru flushes only on newline.
-// Flush the bottom framebuffer, then present it.
+// Libctru flushes only on newline, so explicitly flush and swap the bottom buffer.
 void PresentBottom()
 {
     u16 width = 0, height = 0;
     u8 *frame = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &width, &height);
-    // task-5.13: no buffer once screens are released
+    // Framebuffer pointer is null after screens are released.
     if (!frame)
         return;
     GSPGPU_FlushDataCache(frame, (u32)width * height * gspGetBytesPerPixel(gfxGetScreenFormat(GFX_BOTTOM)));
     gfxScreenSwapBuffers(GFX_BOTTOM, false);
 }
 
-// task-5.15: zeros the shown lower buffer
-// - black in every format, so a format change agrees
-// - single buffering selects the shown buffer
+// Zeros the shown bottom buffer and disables double buffering before a format switch.
+// - zero bytes render black in every pixel format
 void BlankShownBottom()
 {
     gfxSetDoubleBuffering(GFX_BOTTOM, false);
@@ -267,34 +231,6 @@ void BlankShownBottom()
     GSPGPU_FlushDataCache(frame, bytes);
 }
 
-// task-8.10: superseded text rows
-// // Split at newlines, wrap at the screen width
-// void AddRows(const char *text)
-// {
-//     while (*text && rowCount < SCREEN_ROWS) {
-//         int length = 0;
-//         while (text[length] && text[length] != '\n' && length < SCREEN_COLUMNS)
-//             length++;
-//         memcpy(rows[rowCount], text, length);
-//         rows[rowCount][length] = '\0';
-//         rowCount++;
-//         text += length;
-//         if (*text == '\n')
-//             text++;
-//     }
-// }
-//
-// void AddLine(const char *format, ...)
-// {
-//     char text[96];
-//     va_list args;
-//     va_start(args, format);
-//     vsnprintf(text, sizeof(text), format, args);
-//     va_end(args);
-//     AddRows(text);
-// }
-
-// task-8.10: row building
 void Clear(Row &row, Color color)
 {
     memset(&row, 0, sizeof(row));
@@ -398,8 +334,7 @@ Color Level(long long percent)
     return percent < 75 ? GOOD : percent < 90 ? WARN : BAD;
 }
 
-// task-8.10: frame against the 30 a second cap
-// - on budget is the goal, not a load
+// Evaluates frame time against the 30 Hz budget cap rather than CPU load.
 Color FrameLevel(long long percent)
 {
     return percent <= 105 ? GOOD : percent <= 150 ? WARN : BAD;
@@ -577,7 +512,7 @@ void LongFrame(char *buffer, size_t size)
         snprintf(buffer + used, size - used, ", %s %ld", names[second], (long)(figures[parts[second]].value / 1000));
 }
 
-// task-8.10: header, three rows
+// Builds the three-row header with frame rates, state, and recent events.
 // - frame rate over 1 s and 10 s, longest frame
 // - build, state, time since start
 // - newest event and its age
@@ -621,7 +556,7 @@ void BuildHeader(unsigned long long now)
         snprintf(status, sizeof(status), " !%d ", faults);
         statusColumns = (int)strlen(status);
     }
-    // task-8.67: name clipped before the status box
+    // Clips the active script name so it never overlaps the right status badge.
     if (testName[0] && ns1) {
         int room = COLUMNS - statusColumns - column - 1;
         if (room > 0)
@@ -660,19 +595,9 @@ void BuildHeader(unsigned long long now)
 
 void BuildLoad(Row *page)
 {
-    // task-8.9: port threads, busy of one core
+    // Worker thread busy rates normalized against one full CPU core.
     for (int i = 0; i < THREAD_ROWS; i++)
         Meter(page[i], threadNames[i], (PortScreenFigure)(PORT_FIGURE_THREAD0 + i), UNIT_MS_PER_S, 0);
-    // task-6.43: superseded, rows below the skin worker's
-    // Meter(page[3], "main", PORT_FIGURE_MAIN, UNIT_MS, 0);
-    // Meter(page[4], "gpu", PORT_FIGURE_GPU, UNIT_MS, 0);
-    // Meter(page[5], "heap", PORT_FIGURE_HEAP, UNIT_MIB, 0);
-    // Meter(page[6], "linear", PORT_FIGURE_LINEAR, UNIT_MIB, 0);
-    // Meter(page[7], "vram", PORT_FIGURE_VRAM, UNIT_MIB, 0);
-    // Meter(page[8], "tex", PORT_FIGURE_TEXTURE_POOL, UNIT_MIB, 0);
-    // Meter(page[9], "model", PORT_FIGURE_MODEL_POOL, UNIT_MIB, 0);
-    // Meter(page[10], "gx buf", PORT_FIGURE_COMMANDS, UNIT_KIB, 0);
-    // - the gx buffer moved to the frame page
     Meter(page[4], "main", PORT_FIGURE_MAIN, UNIT_MS, 0);
     Meter(page[5], "gpu", PORT_FIGURE_GPU, UNIT_MS, 0);
     Meter(page[6], "heap", PORT_FIGURE_HEAP, UNIT_MIB, 0);
@@ -682,7 +607,7 @@ void BuildLoad(Row *page)
     Meter(page[10], "model", PORT_FIGURE_MODEL_POOL, UNIT_MIB, 0);
 }
 
-// task-8.10: two largest update groups
+// Formats the two highest-cost update groups onto the frame summary row.
 void UpdateLeaders(Row &row)
 {
     int first = -1, second = -1;
@@ -710,7 +635,6 @@ void UpdateLeaders(Row &row)
 void BuildFrame(Row *page)
 {
     char a[16], b[16], c[16];
-    // Meter(page[0], "frame", PORT_FIGURE_FRAME, UNIT_MS, BUDGET_US);
     Name(page[0], "frame");
     if (!Missing(page[0], figures[PORT_FIGURE_FRAME]))
         MeterValues(page[0], figures[PORT_FIGURE_FRAME].value, Peak(figures[PORT_FIGURE_FRAME]), BUDGET_US, UNIT_MS,
@@ -721,10 +645,6 @@ void BuildFrame(Row *page)
     Meter(page[4], "vsync", PORT_FIGURE_VSYNC, UNIT_MS, BUDGET_US);
     Meter(page[5], "other", PORT_FIGURE_OTHER, UNIT_MS, BUDGET_US);
     Name(page[6], "draws");
-    // task-6.43: superseded, gx buffer on the load page
-    // if (!Missing(page[6], figures[PORT_FIGURE_DRAWS]))
-    //     Put(page[6], VALUE_COLUMN, NORMAL, "%s world + %s 2D per frame", Count(a, figures[PORT_FIGURE_DRAWS].value),
-    //         Count(b, figures[PORT_FIGURE_DRAWS_2D].value));
     if (!Missing(page[6], figures[PORT_FIGURE_DRAWS])) {
         int column = Put(page[6], VALUE_COLUMN, NORMAL, "%s world + %s 2D", Count(a, figures[PORT_FIGURE_DRAWS].value),
                          Count(b, figures[PORT_FIGURE_DRAWS_2D].value));
@@ -747,12 +667,10 @@ void BuildFrame(Row *page)
         Write(page[8], VALUE_COLUMN, ms <= 50 ? GOOD : ms <= 100 ? WARN : BAD, text);
     }
     TextRow(page[9], "stages", texts[PORT_TEXT_DRAW_STAGES]);
-    // task-8.10: superseded, the three largest groups
-    // TextRow(page[10], "update", texts[PORT_TEXT_UPDATE_PARTS]);
     UpdateLeaders(page[10]);
 }
 
-// task-8.10: one group: name, ms, share of update
+// Formats one update group cell with name, milliseconds, and share of update time.
 void UpdateCell(Row &row, int column, int group)
 {
     const Figure &figure = figures[PORT_FIGURE_UPDATE_STREAM + group];
@@ -770,7 +688,7 @@ void UpdateCell(Row &row, int column, int group)
         PutRight(row, column + 19, color, "%ld%%", (long)(figure.value * 100 / figure.capacity));
 }
 
-// task-8.10: update split, two columns of eight
+// Builds the game update breakdown across two eight-row columns plus totals.
 void BuildGame(Row *page)
 {
     char a[16], b[16], c[16];
@@ -811,9 +729,6 @@ void BuildStream(Row *page)
         Put(page[2], VALUE_COLUMN, NORMAL, "%s ms per read", reads.value ? Ms(a, busy.value / reads.value) : "0.0");
     const Figure &conversions = figures[PORT_FIGURE_CONVERSIONS];
     Name(page[3], "conv");
-    // task-8.10: superseded, time, rate and late frames
-    // if (!Missing(page[3], conversions))
-    //     Put(page[3], VALUE_COLUMN, NORMAL, "%s per frame", Count(a, conversions.value));
     if (!Missing(page[3], conversions)) {
         const Figure &late = figures[PORT_FIGURE_CONVERT_LATE];
         Put(page[3], VALUE_COLUMN, late.value ? WARN : NORMAL, "%s ms/frame, %ld/s, %ld late",
@@ -870,36 +785,6 @@ void BuildEvents(Row *page, unsigned long long now)
     }
 }
 
-// task-8.10: superseded, launch facts first
-// void BuildSetup(Row *page)
-// {
-//     TextRow(page[0], "build", texts[PORT_TEXT_BUILD]);
-//     TextRow(page[1], "scale", drawDistanceText);
-//     TextRow(page[2], "flush", texts[PORT_TEXT_FLUSH]);
-//     TextRow(page[3], "cores", texts[PORT_TEXT_CORES]);
-//     TextRow(page[4], "thread", texts[PORT_TEXT_THREADS]);
-//     TextRow(page[5], "cpu", texts[PORT_TEXT_CPU]);
-//     TextRow(page[6], "batt", batteryText);
-//     // Grant lines as written, up to three
-//     const char *line = grantText;
-//     for (int i = 7; i < 10; i++) {
-//         Clear(page[i], NORMAL);
-//         if (!*line) {
-//             if (i == 7)
-//                 Write(page[i], 0, DIM, "grant n/a");
-//             continue;
-//         }
-//         int length = 0;
-//         while (line[length] && line[length] != '\n')
-//             length++;
-//         Put(page[i], 0, NORMAL, "%.*s", length, line);
-//         line += length;
-//         if (*line == '\n')
-//             line++;
-//     }
-//     TextRow(page[10], "keys", "Sel+Right page, Sel+Left log");
-// }
-
 // Grant line n (0-2) into buffer, "" if absent
 const char *GrantLine(char *buffer, size_t size, int n)
 {
@@ -915,14 +800,11 @@ const char *GrantLine(char *buffer, size_t size, int n)
     return buffer;
 }
 
-// task-8.10: launch facts first, coloured
-// - build and form, grant mode, thread cores
+// Builds the setup page showing color-coded launch configuration and memory grant details.
 void BuildSetup(Row *page)
 {
     char line[COLUMNS + 1];
-    // task-6.97: superseded, build alone
-    // TextRow(page[0], "build", texts[PORT_TEXT_BUILD]);
-    // - the world program follows the build
+    // Append the world shader label after the build tag when both are set.
     if (texts[PORT_TEXT_BUILD][0] && texts[PORT_TEXT_WORLD][0]) {
         snprintf(line, sizeof(line), "%s, %s", texts[PORT_TEXT_BUILD], texts[PORT_TEXT_WORLD]);
         TextRow(page[0], "build", line);
@@ -993,7 +875,7 @@ void BuildTabs()
     }
 }
 
-// task-8.10: battery level 0-5, every 10 s
+// Polls battery level (0-5) and charging state at ten-second intervals.
 void UpdateBattery(unsigned long long now)
 {
     if (!batteryReady || (batteryMs && now - batteryMs < BATTERY_PERIOD_MS))
@@ -1037,7 +919,7 @@ void SetFigure(PortScreenFigure id, long long value, long long capacity)
     }
 }
 
-// task-8.9 rows, as threads_3ds.cpp writes them
+// Parses thread core assignments and busy percentages emitted by threads_3ds.cpp.
 // - "cores: mix 2 cd 2 ogg 2"
 // - then "busy %: mix 3.1 cd 0.4 ogg 9.9"
 void ParseThreads(const char *text)
@@ -1061,10 +943,6 @@ void ParseThreads(const char *text)
         // "-": not started yet
         char *end = texts[PORT_TEXT_THREADS] + length;
         size_t room = sizeof(texts[PORT_TEXT_THREADS]) - length;
-        // task-6.43: superseded, four threads need "c2"
-        // if (length < COLUMNS)
-        //     length += core[0] == '-' ? snprintf(end, room, "%s%s off", i ? ", " : "", label)
-        //                              : snprintf(end, room, "%s%s on %s", i ? ", " : "", label, core);
         if (length < COLUMNS)
             length += core[0] == '-' ? snprintf(end, room, "%s%s off", i ? ", " : "", label)
                                      : snprintf(end, room, "%s%s c%s", i ? ", " : "", label, core);
@@ -1096,7 +974,7 @@ void TakeSecond()
     memset(&current, 0, sizeof(current));
 }
 
-// task-8.10: one row's cells, then its bar
+// Draws one row's colored character cells followed by its optional meter bar.
 void DrawRow(u16 *frame, int row)
 {
     const Row &cells = rows[row];
@@ -1124,99 +1002,7 @@ void DrawRow(u16 *frame, int row)
     }
 }
 
-// task-6.29: superseded clear-and-print refresh
-// - libctru flushes both framebuffers per newline
-// void Render(bool force)
-// {
-//     if (!screenReady)
-//         return;
-//     unsigned long long now = osGetTime();
-//     if (!force && now - lastUpdate < UPDATE_PERIOD_MS)
-//         return;
-//     lastUpdate = now;
-//
-//     PortMemoryUsage usage;
-//     PortMemoryGetUsage(&usage);
-//     consoleClear();
-//     iprintf("state: %s\n", currentState);
-//     iprintf("frame: %llu.%03llu ms #%lu\n", lastFrameNs / 1000000, (lastFrameNs % 1000000) / 1000, frameCount);
-//     iprintf("heap free: %lu KiB, %u failed\n", (unsigned long)(usage.freeHeap / 1024), usage.failedAllocations);
-//     iprintf("linear free: %lu KiB\n", (unsigned long)(usage.freeLinear / 1024));
-//     iprintf("VRAM free: %lu KiB\n", (unsigned long)(usage.freeVram / 1024));
-//     iprintf("stream: %lu + %lu KiB\n", (unsigned long)(usage.streamingResident / 1024),
-//             (unsigned long)(usage.streamingBuffers / 1024));
-//     iprintf("degraded: %u tex, %lu KiB\n", usage.degradedTextures, (unsigned long)(usage.degradedBytes / 1024));
-//     if (countersText[0]) {
-//         unsigned long long start = svcGetSystemTick();
-//         iprintf("%s", countersText);
-//         countersTicks = svcGetSystemTick() - start;
-//     }
-//     if (grantText[0])
-//         iprintf("%s\n", grantText);
-//     if (lastFailure[0])
-//         iprintf("last failure:\n%s\n", lastFailure);
-//     PresentBottom();
-// }
-
-// task-8.10: superseded console text refresh
-// // Rewrites changed rows only, without newlines
-// // - cursor escapes avoid the per-newline flushes
-// // - one bottom flush and present per refresh
-// void Render(bool force)
-// {
-//     if (!screenReady)
-//         return;
-//     unsigned long long now = osGetTime();
-//     if (!force && now - lastUpdate < UPDATE_PERIOD_MS)
-//         return;
-//     lastUpdate = now;
-//     unsigned long long start = svcGetSystemTick();
-//
-//     PortMemoryUsage usage;
-//     PortMemoryGetUsage(&usage);
-//     rowCount = 0;
-//     AddLine("state: %s", currentState);
-//     AddLine("frame: %llu.%03llu ms #%lu", lastFrameNs / 1000000, (lastFrameNs % 1000000) / 1000, frameCount);
-//     AddLine("heap free: %lu KiB, %u failed", (unsigned long)(usage.freeHeap / 1024), usage.failedAllocations);
-//     AddLine("linear free: %lu KiB", (unsigned long)(usage.freeLinear / 1024));
-//     AddLine("VRAM free: %lu KiB", (unsigned long)(usage.freeVram / 1024));
-//     // task-6.28: superseded single streaming figure
-//     // AddLine("stream: %lu + %lu KiB", (unsigned long)(usage.streamingResident / 1024),
-//     //         (unsigned long)(usage.streamingBuffers / 1024));
-//     // AddLine("degraded: %u tex, %lu KiB", usage.degradedTextures, (unsigned long)(usage.degradedBytes / 1024));
-//     // Both pools as used/limit, then substitutions
-//     AddLine("tex pool: %lu/%lu KiB, %lu queued", (unsigned long)(usage.textureUsed / 1024),
-//             (unsigned long)(usage.textureBudget / 1024), (unsigned long)(usage.textureQueued / 1024));
-//     AddLine("stream: %lu/%lu KiB + %lu buf", (unsigned long)(usage.streamingResident / 1024),
-//             (unsigned long)(usage.streamingBudget / 1024), (unsigned long)(usage.streamingBuffers / 1024));
-//     AddLine("substituted: %u tex, %lu KiB", usage.degradedTextures, (unsigned long)(usage.degradedBytes / 1024));
-//     if (drawDistanceText[0])
-//         AddLine("draw scale: %s", drawDistanceText);
-//     AddRows(threadsText);
-//     AddRows(countersText);
-//     AddRows(grantText);
-//     if (lastFailure[0]) {
-//         AddRows("last failure:");
-//         AddRows(lastFailure);
-//     }
-//     // task-8.8: last, so a full screen drops these first
-//     AddRows(updateSplitText);
-//     for (int row = rowCount; row < SCREEN_ROWS; row++)
-//         rows[row][0] = '\0';
-//     for (int row = 0; row < SCREEN_ROWS; row++) {
-//         if (shownValid && strcmp(rows[row], shown[row]) == 0)
-//             continue;
-//         iprintf("\x1b[%d;1H%-40s", row + 1, rows[row]);
-//         memcpy(shown[row], rows[row], sizeof(shown[row]));
-//     }
-//     shownValid = true;
-//     PresentBottom();
-//     refreshTicks = svcGetSystemTick() - start;
-// }
-
-// task-8.10: pages drawn into the framebuffer
-// - rows compared whole, changed rows drawn
-// - one flush and present, only after a change
+// Renders changed screen rows to the bottom framebuffer and swaps buffers if modified.
 void Render(bool force)
 {
     if (!screenReady || !font)
@@ -1235,10 +1021,7 @@ void Render(bool force)
     BuildTabs();
     u16 width = 0, height = 0;
     u16 *frame = (u16 *)gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &width, &height);
-    // BGR8 while the generator or the halt draws
-    // task-5.13: superseded, no test of the buffer
-    // if (width != BOTTOM_HEIGHT || height != BOTTOM_WIDTH || gfxGetScreenFormat(GFX_BOTTOM) != GSP_RGB565_OES)
-    // task-5.13: no buffer once screens are released
+    // Skip rendering when screens are released or bottom format is BGR8.
     if (!frame || width != BOTTOM_HEIGHT || height != BOTTOM_WIDTH ||
         gfxGetScreenFormat(GFX_BOTTOM) != GSP_RGB565_OES)
         return;
@@ -1281,10 +1064,9 @@ char logLines[LOG_LINES][COLUMNS + 16];
 void PortDiagScreenInit()
 {
     LockScreen();
-    // task-5.7: console needs gfx allocators
+    // Initialize gfx allocators before consoleInit configures the bottom screen.
     gfxInitDefault();
     consoleInit(GFX_BOTTOM, NULL);
-    // task-8.10: glyphs, time zero, battery service
     font = consoleGetDefault()->font.gfx;
     startMs = osGetTime();
     batteryReady = R_SUCCEEDED(ptmuInit());
@@ -1296,8 +1078,7 @@ void PortDiagScreenInit()
 void PortDiagScreenReset()
 {
     LockScreen();
-    // task-5.15: consoleInit shows the buffer before clearing
-    // - so a BGR8 picture goes black first
+    // Blank the shown buffer first because consoleInit displays it before clearing.
     if (gfxGetScreenFormat(GFX_BOTTOM) != GSP_RGB565_OES)
         BlankShownBottom();
     consoleInit(GFX_BOTTOM, NULL);
@@ -1310,7 +1091,6 @@ void PortDiagScreenState(const char *state)
 {
     LockScreen();
     snprintf(currentState, sizeof(currentState), "%s", state ? state : "unknown");
-    // task-8.10: states are events too
     AddEvent(NORMAL, "state %.28s", strncmp(currentState, "GS_", 3) == 0 ? currentState + 3 : currentState);
     Render(false);
     LightLock_Unlock(&screenLock);
@@ -1319,10 +1099,6 @@ void PortDiagScreenState(const char *state)
 void PortDiagScreenFailure(const char *operation, const char *path, int error)
 {
     LockScreen();
-    // task-8.10: superseded, failures are events
-    // bool firstFailure = lastFailure[0] == '\0';
-    // snprintf(lastFailure, sizeof(lastFailure), "%s errno=%d %.96s", operation, error, path ? path : "<null>");
-    // Render(firstFailure);
     // A missing file warns; other errors are faults
     // - drawn at once: first failure, first fault
     bool missing = error == ENOENT;
@@ -1360,13 +1136,6 @@ void PortDiagScreenDrawDistance(const char *text)
     LightLock_Unlock(&screenLock);
 }
 
-// task-8.9: superseded, threads feed the load page
-// void PortDiagScreenThreads(const char *text)
-// {
-//     LockScreen();
-//     snprintf(threadsText, sizeof(threadsText), "%s", text ? text : "");
-//     LightLock_Unlock(&screenLock);
-// }
 void PortDiagScreenThreads(const char *text)
 {
     LockScreen();
@@ -1374,22 +1143,6 @@ void PortDiagScreenThreads(const char *text)
     ParseThreads(threadsText);
     LightLock_Unlock(&screenLock);
 }
-
-// task-8.10: superseded, the pages take figures
-// void PortDiagScreenCounters(const char *text)
-// {
-//     LockScreen();
-//     snprintf(countersText, sizeof(countersText), "%s", text ? text : "");
-//     LightLock_Unlock(&screenLock);
-// }
-
-// task-8.10: superseded, update groups are figures
-// void PortDiagScreenUpdateSplit(const char *text)
-// {
-//     LockScreen();
-//     snprintf(updateSplitText, sizeof(updateSplitText), "%s", text ? text : "");
-//     LightLock_Unlock(&screenLock);
-// }
 
 unsigned long long PortDiagScreenRefreshTicks()
 {
@@ -1402,9 +1155,6 @@ unsigned long long PortDiagScreenRefreshTicks()
 void PortDiagScreenFrame(unsigned long long frameStartNs)
 {
     LockScreen();
-    // task-8.10: superseded, frames feed the header
-    // lastFrameNs = frameStartNs ? PortNanoseconds() - frameStartNs : 0;
-    // frameCount++;
     (void)frameStartNs;
     unsigned long long now = PortNanoseconds();
     if (lastFrameNs) {
@@ -1437,11 +1187,10 @@ void PortDiagScreenText(PortScreenText slot, const char *text)
     LightLock_Unlock(&screenLock);
 }
 
-// task-8.67: set the running script's name
 void PortDiagScreenTestName(const char *name, bool done)
 {
     LockScreen();
-    // task-8.67: redraw only on a change
+    // Redraw immediately only when the test label or completion status changes.
     if (testNameDone != done || strcmp(testName, name ? name : "") != 0) {
         snprintf(testName, sizeof(testName), "%s", name ? name : "");
         testNameDone = done;
@@ -1477,8 +1226,7 @@ void PortDiagScreenTouch(int x, int y)
     LightLock_Unlock(&screenLock);
 }
 
-// task-8.10: rows built under the lock
-// - written after it, as diagnostics may draw
+// Formats all page rows under the screen lock before emitting log reports unlocked.
 void PortDiagScreenLogPages()
 {
     LockScreen();

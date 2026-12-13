@@ -5,34 +5,32 @@
 
 enum
 {
-    // task-7.13: superseded, room for place visits
-    // PORT3DS_SCRIPT_MAX_STEPS = 128,
     PORT3DS_SCRIPT_MAX_STEPS = 256,
     PORT3DS_SCRIPT_MAX_LINE = 128,
-    // task-7.13: snap label, terminator included
+    // Maximum snap label length including terminating NUL byte.
     PORT3DS_SCRIPT_LABEL = 16,
-    // task-8.67: script name, terminator included
+    // Maximum script display name length including terminating NUL byte.
     PORT3DS_SCRIPT_NAME_MAX = 8,
-    // task-7.11: metres that count as arrived
+    // Distance threshold in metres considered arrived at a steering target.
     PORT3DS_SCRIPT_ARRIVED = 6,
 };
 
-// task-7.13: steps that act on the game
+// Scripted commands that modify game state or runtime settings.
 enum Port3dsScriptCommand
 {
     PORT3DS_SCRIPT_INPUT,
     // warp X Y [H [Z]]: place the player, load the scene
     // - ground searched down from Z, else from 1000
     PORT3DS_SCRIPT_WARP,
-    // task-6.119: burn X Y Z H SPEED: burning level flight
+    // burn X Y Z H SPEED: spawn and hold burning level flight.
     PORT3DS_SCRIPT_BURN,
-    // task-6.128: damage X Y H SPEED HEALTH: car damage
+    // damage X Y H SPEED HEALTH: spawn car with fixed damage.
     PORT3DS_SCRIPT_DAMAGE,
     // fxcap PERCENT: skip particles above this fraction
     PORT3DS_SCRIPT_FX_CAP,
     // fxbudget TENTHS: limit each frame's drawn fill
     PORT3DS_SCRIPT_FX_BUDGET,
-    // task-6.130: fxmeter 0|1: triangle fill metering
+    // fxmeter 0|1: toggle particle fill triangle metering.
     PORT3DS_SCRIPT_FX_METER,
     // fxclass NAME 0|1: one effect class
     PORT3DS_SCRIPT_FX_CLASS,
@@ -40,34 +38,32 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_LOOK,
     // snap LABEL: counters since the last snap
     PORT3DS_SCRIPT_SNAP,
-    // task-8.67: name TEXT: overlay's script name
+    // name TEXT: set bottom-screen overlay script name.
     PORT3DS_SCRIPT_NAME,
     // time HH:MM: set the game clock and hold it
     PORT3DS_SCRIPT_TIME,
     // weather N: force a weather type and hold it
     PORT3DS_SCRIPT_WEATHER,
-    // task-6.40: vlod N: vehicle low-detail scale, thousandths
+    // vlod N: set vehicle low-detail switch scale in thousandths.
     PORT3DS_SCRIPT_VEHICLE_LOD,
-    // task-6.79: vwheels 0|1: low-detail vehicles' wheels
+    // vwheels 0|1: toggle wheels on low-detail vehicles.
     PORT3DS_SCRIPT_VEHICLE_WHEELS,
-    // task-7.16: sweep X Y SPEED [LABEL]: placed along a line
-    // - from where the player stands, SPEED m/s
-    // - ends on reaching the point
-    // - LABEL snaps there, as a snap step would
+    // sweep X Y SPEED [LABEL]: move player along a straight line at constant speed:
+    // - starts from current player position and ends upon reaching target
+    // - optional LABEL logs snap counters at the destination
     PORT3DS_SCRIPT_SWEEP,
-    // task-6.83: wsets 0|1: wheels apart or as sets
+    // wsets 0|1: draw vehicle wheels as combined sets or separately.
     PORT3DS_SCRIPT_WHEEL_SETS,
-    // task-6.99: parts 0|1: command list whole or in parts
+    // parts 0|1: submit GPU command list in parts or whole.
     PORT3DS_SCRIPT_COMMAND_PARTS,
-    // task-8.64: cmdsum 0|1: command-word checksum
+    // cmdsum 0|1: toggle GPU command-word checksum verification.
     PORT3DS_SCRIPT_COMMAND_CHECKSUM,
-    // task-8.65: farverify 0|1: replay comparison
+    // farverify 0|1: toggle far-list replay comparison verification.
     PORT3DS_SCRIPT_FAR_VERIFY,
-    // task-8.65: farlist 0|1|2: recorded drawing
+    // farlist 0|1|2: select recorded far-list drawing mode.
     PORT3DS_SCRIPT_FAR_LIST,
-    // task-6.100: steps of the GPU cost session
-    // draw PASS 0|1: far, alpha, grass, fx, fog, fogtex, blend
-    // - args: the PortDrawPass, then on
+    // GPU cost session switches:
+    // - draw PASS 0|1: far, alpha, grass, fx, fog, fogtex, blend
     PORT3DS_SCRIPT_DRAW_PASS,
     // dist N: draw distance scale, thousandths
     PORT3DS_SCRIPT_DRAW_DISTANCE,
@@ -79,38 +75,37 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_FILL,
     // vprog N: world program, 0 start, 1 apart, 2 short
     PORT3DS_SCRIPT_WORLD_PROGRAM,
-    // task-8.56: order 0|1: channels alternate, or earlier read first
+    // order 0|1: alternate stream channels or prioritize earlier reads.
     PORT3DS_SCRIPT_STREAM_ORDER,
-    // task-6.115: greach START END: grass fade metres, 0 0 the game's
+    // greach START END: set grass fade range in metres (0 0 restores default).
     PORT3DS_SCRIPT_GRASS_REACH,
-    // task-6.117: aspect 0|1: game's 4:3 or screen's
+    // aspect 0|1: select 4:3 game aspect or screen aspect.
     PORT3DS_SCRIPT_VIEW_ASPECT,
-    // task-6.118: layout 0|1: stretched or 4:3 HUD
+    // layout 0|1: select stretched or 4:3 HUD layout.
     PORT3DS_SCRIPT_HUD_LAYOUT,
-    // task-5.13: quit: leave by the game's exit path
+    // quit: exit cleanly through the game's shutdown path.
     PORT3DS_SCRIPT_QUIT,
-    // task-6.106: ptail 0|1: parts at the tail points
+    // ptail 0|1: toggle command-list parts at tail points.
     PORT3DS_SCRIPT_PART_TAIL,
-    // task-6.112: vpath PART N: one part of the vertex path
-    // - args: the PortVertexPath, then its value
+    // vpath PART N: configure one stage of the vertex submission path.
     PORT3DS_SCRIPT_VERTEX_PATH,
     // traffic 0|1: no ambient cars or peds, area cleared
     PORT3DS_SCRIPT_TRAFFIC,
-    // task-6.125: density PEDS CARS: population percentages
+    // density PEDS CARS: set ambient population density percentages.
     PORT3DS_SCRIPT_DENSITY,
-    // task-6.123: pause 0|1 leaves or opens the pause menu
+    // pause 0|1: close or open the pause menu.
     PORT3DS_SCRIPT_PAUSE,
-    // task-6.19: scripted local-light fixture
+    // Scripted local-light test fixture commands.
     PORT3DS_SCRIPT_LOCAL_LIGHT,
     PORT3DS_SCRIPT_LOCAL_CLEAR,
-    // task-6.15: scripted Im2D line and point fixture
+    // Scripted Im2D line and point overlay toggle.
     PORT3DS_SCRIPT_IM2D_LINES,
-    // task-6.22: scripted post-effect modes and camera-copy switch
+    // Scripted post-effect modes and camera-copy switch.
     PORT3DS_SCRIPT_POST_FX,
     PORT3DS_SCRIPT_CAMERA_COPY,
-    // task-8.63: fsprobe [COUNT], default 24, at most 128
+    // fsprobe [COUNT]: probe open handle limits (default 24, max 128).
     PORT3DS_SCRIPT_FS_PROBE,
-    // task-64: vfx <bloom|shadow|fraglight|stencil|matfx|gpuskin> <0|1>
+    // vfx <bloom|shadow|fraglight|stencil|matfx|gpuskin> <0|1>: toggle runtime visual effects.
     PORT3DS_SCRIPT_VFX,
 };
 
@@ -118,14 +113,14 @@ struct Port3dsScriptStep
 {
     unsigned time;
     Port3dsInputState input;
-    // task-7.11: steer toward this map point
+    // Target coordinates in metres when steering is enabled.
     bool steer;
     int targetX, targetY;
-    // task-7.13: command, its numbers and label
+    // Command identifier, numeric arguments, and optional label string.
     int command;
     // warp: X, Y, H, Z, Z given
     // burn: X, Y, Z, H, SPEED
-    // task-6.128: damage: X, Y, H, SPEED, HEALTH
+    // damage: X, Y, H, SPEED, HEALTH
     int args[5];
     char label[PORT3DS_SCRIPT_LABEL];
 };
@@ -138,39 +133,25 @@ struct Port3dsInputScript
 
 // Returns 0, or the first bad line number.
 int Port3dsParseInputScript(const char *text, Port3dsInputScript *script);
-// task-6.100: a draw step's pass name, NULL past the last
+// Return draw step pass name, or NULL if out of range.
 const char *Port3dsScriptPassName(int pass);
-// task-6.112: a vpath step's part name, NULL past the last
+// Return vertex path part name, or NULL if out of range.
 const char *Port3dsScriptVertexPathName(int part);
-// task-61: a vfx step's effect name, NULL past the last
+// Return visual effect toggle name, or NULL if out of range.
 const char *Port3dsScriptVfxName(int effect);
-// Step in force, at most one past current.
-// -1 before the first step.
-// task-7.11: superseded, without arrival
-// int Port3dsInputScriptStep(const Port3dsInputScript &script, int current, unsigned elapsed);
-// Arrived at the point also ends a step
+// Advance script step on time expiry or target arrival, returning at most current + 1.
 int Port3dsInputScriptStep(const Port3dsInputScript &script, int current, unsigned elapsed, bool arrived = false);
-// task-7.11: within PORT3DS_SCRIPT_ARRIVED of the point
+// Return true when position is within PORT3DS_SCRIPT_ARRIVED metres of the steering target.
 bool Port3dsInputScriptArrived(const Port3dsScriptStep &step, float x, float y);
-// task-7.11: circle pad toward a steering step's point
-// - angles in degrees, 0 north, positive to the left
-// - vehicle: X follows the heading error
-// - on foot: X and Y point at the target
-// task-7.11: superseded, without a side-step
-// void Port3dsInputScriptSteer(const Port3dsScriptStep &step, float x, float y, float heading, float camera,
-//                              bool vehicle, Port3dsInputState *input);
-// task-7.12: aside turns the bearing, degrees left
+// Compute circle-pad steering inputs toward target; aside adds a left-positive bearing offset in degrees.
 void Port3dsInputScriptSteer(const Port3dsScriptStep &step, float x, float y, float heading, float camera,
                              bool vehicle, Port3dsInputState *input, float aside = 0.0f);
 
-// task-7.16: a sweep's point after a distance
-// - from the start toward the step's point
-// - heading in degrees, 0 north, positive left
-// - true once the point is reached
+// Interpolate sweep position and heading along the line toward target, returning true on arrival.
 bool Port3dsInputScriptSweep(const Port3dsScriptStep &step, float startX, float startY, float travelled, float *x,
                              float *y, float *heading);
 
-// task-7.12: progress check for steering steps
+// Progress tracker detecting stalled movement during steering steps.
 struct Port3dsSteerState
 {
     float x, y;
@@ -179,7 +160,7 @@ struct Port3dsSteerState
     int side;
 };
 
-// task-7.12: tuning, metres, milliseconds, metres a second
+// Stall detection thresholds in milliseconds, metres, and degrees.
 enum
 {
     PORT3DS_SCRIPT_STALL_MS = 1500,
@@ -194,17 +175,9 @@ const float PORT3DS_SCRIPT_COAST_GAP = 20.0f;
 const float PORT3DS_SCRIPT_BRAKE_GAP = 10.0f;
 const float PORT3DS_SCRIPT_BRAKE_SPEED = 3.0f;
 
-// task-7.12: side-step angle while stalled
-// - restarts the check outside steering steps
-// - moved under STALL_METRES in STALL_MS: aside
-// - sides alternate, left first
-// - returns degrees left, 0 when not aside
+// Return alternating side-step angle in degrees when stalled during steering, or 0 otherwise.
 float Port3dsInputScriptAside(Port3dsSteerState *state, bool steering, float x, float y, unsigned elapsed);
-// task-7.12: pedal and brake in a vehicle
-// - no pedal above SPEED_MAX or near traffic
-// - brake when traffic is close
-// - ahead: metres to the vehicle in the lane
-// - stalled: Y alone, leaving the vehicle
+// Adjust throttle and brake inputs for vehicles based on speed, ahead traffic, and stall state.
 void Port3dsInputScriptPace(bool vehicle, float speed, float ahead, bool stalled, Port3dsInputState *input);
 
 #endif

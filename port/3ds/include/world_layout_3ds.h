@@ -3,14 +3,14 @@
 
 #include <stdint.h>
 
-// task-6.126: world buffer words, without 3DS types
+// Compute PICA vertex buffer permutation and config without 3DS headers.
 inline void PortWorldComponentLayout(bool four, uint32_t *permutation, uint32_t *config)
 {
     *permutation = four ? 0x4320u : 0x43210u;
     *config = (32u << 16) | ((four ? 4u : 5u) << 28);
 }
 
-// task-6.60: world vertex layouts, keeping slot order v0,v3,v2,v1,v4
+// World vertex buffer layouts preserving attribute slot order v0,v3,v2,v1,v4.
 enum PortWorldVertexLayout {
     PORT_WORLD_LAYOUT_FLOAT_5 = 0,
     PORT_WORLD_LAYOUT_FLOAT_4 = 1,
@@ -64,7 +64,7 @@ inline void PortWorldLayoutBuffer(int layout, uint32_t *permutation, uint32_t *c
         *fetchedBytes = bytes;
 }
 
-// task-6.60: per-model scale and offset for 16-bit packed vertices
+// Per-model quantization offset and scale for 16-bit packed vertices.
 struct PortWorldPackTransform {
     float posOffset[3];
     float posScale[3];
@@ -184,7 +184,7 @@ inline void PortWorldComposeModel(const float model[3][3], const float translati
             outModel[j][k] = model[j][k] * posScale[j];
 }
 
-// task-6.126: pack four float24 values as citro3d
+// Pack four 24-bit PICA float values into three 32-bit words.
 inline void PortWorldPackFixed(const uint32_t values[4], uint32_t packed[3])
 {
     for (int word = 0; word < 3; word++) {

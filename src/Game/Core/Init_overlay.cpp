@@ -274,8 +274,6 @@ bool CGame::InitialiseRenderWare()
     RwCameraSetNearClipPlane(Scene.camera, 0.9f);
 
 #ifdef PLATFORM_3DS
-    // task-6.117: superseded
-    // CameraSize(Scene.camera, NULL, DEFAULT_VIEWWINDOW, DEFAULT_ASPECTRATIO);
     CameraSize(Scene.camera, NULL, DEFAULT_VIEWWINDOW,
                PortViewAspect(DEFAULT_ASPECTRATIO, (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight));
 #else
@@ -360,7 +358,6 @@ bool CGame::Init1(const char *pDatFile)
     int32 txdSlot;
     txdSlot = CTxdStore::AddTxdSlot("particle");
 #ifdef PLATFORM_3DS
-    // task-61: optional RGBA8 upgrade for particle textures
     bool hqTextures = PortVfxGetHqTextures();
     if (hqTextures)
         Port3dsPushRgba8Textures(true);
