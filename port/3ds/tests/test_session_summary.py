@@ -90,16 +90,22 @@ other process: not this title
 
 
 def window(n, frame, fps, slow=0, heap=10000, linear=20000, maximum=None, update=10000, at=0, pos="1,2,3", label="",
-           gpu_wait=3, gpu=330):
+           gpu_wait=3, gpu=330, pct=None, o33=None):
     """A counters line with the figures a test sets, in the order the game writes them."""
     prefix = f"label={label} " if label else ""
     tag = "counters snap" if label else "counters"
     gpu_wait_field = f" gpuWait={gpu_wait}" if gpu_wait is not None else ""
     gpu_field = f" gpu={gpu}" if gpu is not None else ""
+    tail_fields = ""
+    if pct is not None:
+        tail_fields += f" pct={pct[0]}/{pct[1]}/{pct[2]}"
+    if o33 is not None:
+        tail_fields += f" o33={o33[0]}/{o33[1]}"
     return (f"[{at}] {tag}: {prefix}n={n} frame={frame}/{maximum or frame} fps={fps} update={update} render=5000 end=300 "
             f"vsync=7000{gpu_wait_field} rest=100 skin=400 tex=10 screen=120 flush=80x1 blanket=62{gpu_field} "
             f"draws=700/30 prims=80000 tris=40000 verts=56000 gx=1/2 skinned=1/2 stream=1/2KiB/3us "
-            f"log=1/2us/3us refresh=100 self=100 slow={slow} pos={pos} dist=1 path=2 heapMin={heap} linMin={linear}")
+            f"log=1/2us/3us refresh=100 self=100 slow={slow} pos={pos} dist=1 path=2 heapMin={heap} linMin={linear}"
+            f"{tail_fields}")
 
 
 def logs(root, name, **files):
@@ -977,6 +983,83 @@ class SyntheticTests(unittest.TestCase):
         _, page, _ = run_main("--windows", "4", directory)
         self.assertIn("... 1 window not shown", page)
 
+    def test_frame_tail_percentiles_and_overruns_on_periodic_and_snap_windows(self):
+        lines = [
+            "[0] startup: x",
+            window(100, 40000, 25.0, at=10000, maximum=120000, pct=(34000, 50000, 120000), o33=(50, 20)),
+            window(300, 33300, 30.0, at=20000, maximum=38000, pct=(33500, 34000, 36000), o33=(30, 3)),
+            window(150, 33400, 29.9, at=25000, maximum=42000, label="grove.0", pct=(33500, 34500, 42000), o33=(15, 6)),
+            "[26000] stream frames: frames=400 p50=34000 p95=40000 p99=70000 ranges=360/20/10/5/3/2 slow=10",
+        ]
+        directory = logs(self.root, "tail", native_log="\n".join(lines) + "\n")
+        session, sections = sections_of(directory)
+        windows = session_summary.windows_of(session, "counters")
+        snaps = session_summary.windows_of(session, "counters snap")
+
+        self.assertEqual((windows[0].p50, windows[0].p90, windows[0].p99), (34000, 50000, 120000))
+        self.assertEqual((windows[0].over33, windows[0].miss30), (50, 20))
+        self.assertAlmostEqual(windows[0].over33_pct, 50.0)
+        self.assertAlmostEqual(windows[0].miss30_pct, 20.0)
+        self.assertEqual((snaps[0].p50, snaps[0].p90, snaps[0].p99), (33500, 34500, 42000))
+        self.assertAlmostEqual(snaps[0].over33_pct, 10.0)
+        self.assertAlmostEqual(snaps[0].miss30_pct, 4.0)
+
+        long_rows = sections["Long frames"]
+        # Full-session frame-weighted means across both windows
+        self.assertEqual(long_rows["tail p50 ms"].text, "33.6 mean, 34.0 worst")
+        self.assertEqual(long_rows["tail p90 ms"].text, "38.0 mean, 50.0 worst")
+        self.assertEqual(long_rows["tail p99 ms"].text, "57.0 mean, 120.0 worst")
+        self.assertEqual(long_rows["frames >33.3 ms"].text, "20.00 % (80 of 400)")
+        self.assertEqual(long_rows["frames >34.0 ms (miss30)"].text, "5.75 % (23 of 400)")
+        # Steady-state (after window 1): window 2 only
+        self.assertEqual(long_rows["tail p50 ms after window 1"].text, "33.5 mean, 33.5 worst")
+        self.assertEqual(long_rows["tail p90 ms after window 1"].text, "34.0 mean, 34.0 worst")
+        self.assertEqual(long_rows["tail p99 ms after window 1"].text, "36.0 mean, 36.0 worst")
+        self.assertEqual(long_rows["frames >33.3 ms after window 1"].text, "10.00 % (30 of 300)")
+        self.assertEqual(long_rows["frames >34.0 ms (miss30) after window 1"].text, "1.00 % (3 of 300)")
+        # Existing stream frames rows stay intact
+        self.assertEqual(long_rows["p50 ms, worst window"].text, "34.0")
+        self.assertEqual(long_rows["p99 ms, worst window"].text, "70.0")
+        self.assertEqual(long_rows["frames <=34 ms"].text, "90.00 % (360)")
+
+        code, page, error = run_main(directory)
+        self.assertEqual((code, error), (0, ""))
+        page_lines = page.splitlines()
+        header = next(line for line in page_lines if line.split()[:2] == ["#", "at"])
+        self.assertIn("slow p50 p90 p99 >33% heapMin", " ".join(header.split()))
+        row1 = page_lines[page_lines.index(header) + 1].split()
+        row2 = page_lines[page_lines.index(header) + 2].split()
+        self.assertEqual(row1[-7:-3], ["34.0", "50.0", "120.0", "50.0"])
+        self.assertEqual(row2[-7:-3], ["33.5", "34.0", "36.0", "10.0"])
+        snap_start = page_lines.index("  snap windows")
+        snap_row = page_lines[snap_start + 2].split()
+        self.assertEqual(snap_row[0], "grove.0")
+        self.assertEqual(snap_row[-7:-3], ["33.5", "34.5", "42.0", "10.0"])
+
+    def test_windows_without_tail_fields_stay_backward_compatible(self):
+        lines = [
+            "[0] startup: x",
+            window(100, 33200, 30.0, at=10000),
+            window(0, 0, 0.0, at=20000, pct=(0, 0, 0), o33=(0, 0)),
+        ]
+        directory = logs(self.root, "old-tail", native_log="\n".join(lines) + "\n")
+        session, sections = sections_of(directory)
+        windows = session_summary.windows_of(session, "counters")
+        self.assertIsNone(windows[0].p50)
+        self.assertIsNone(windows[0].over33_pct)
+        self.assertIsNone(windows[0].miss30_pct)
+        # n=0 does not divide by zero
+        self.assertIsNone(windows[1].over33_pct)
+        self.assertIsNone(windows[1].miss30_pct)
+        self.assertNotIn("tail p50 ms", sections["Long frames"])
+        self.assertNotIn("frames >33.3 ms", sections["Long frames"])
+        code, page, _ = run_main(directory)
+        self.assertEqual(code, 0)
+        page_lines = page.splitlines()
+        header = next(line for line in page_lines if line.split()[:2] == ["#", "at"])
+        row1 = page_lines[page_lines.index(header) + 1].split()
+        self.assertEqual(row1[-7:-3], ["-", "-", "-", "-"])
+
 
 class EdgeTests(unittest.TestCase):
     """Boundaries and missing keys, on lines written as the sources format them."""
@@ -1384,6 +1467,45 @@ class PairTests(unittest.TestCase):
         logs(self.temp.name, "run-a/interpreter", native_log=TOUR)
         page = self.page(self.temp.name + "/run-a", run)
         self.assertIn("A: jit chosen of 2 folders with logs: interpreter, jit", page)
+
+    def test_frame_tail_columns_and_aggregates_are_compared_in_pair_view(self):
+        a = logs(self.temp.name, "tail-a", native_log="\n".join([
+            window(100, 40000, 25.0, at=1000, pct=(34000, 40000, 80000), o33=(40, 20)),
+            window(200, 34000, 29.4, at=2000, pct=(34000, 36000, 40000), o33=(20, 10)),
+        ]) + "\n")
+        b = logs(self.temp.name, "tail-b", native_log="\n".join([
+            window(100, 34000, 29.4, at=1000, pct=(34000, 36000, 40000), o33=(20, 10)),
+            window(200, 33300, 30.0, at=2000, pct=(33500, 34000, 36000), o33=(10, 2)),
+        ]) + "\n")
+        page = self.page(a, b)
+        lines = self.table(page, "Frame windows").splitlines()
+        header = next(line for line in lines if line.split()[:3] == ["#", "A", "frame"])
+        self.assertEqual(header.split()[-16:],
+                         ["A", "p50", "B", "p50", "A", "p90", "B", "p90", "A", "p99", "B", "p99", "A", ">33%", "B", ">33%"])
+        row1 = lines[lines.index(header) + 1].split()
+        row2 = lines[lines.index(header) + 2].split()
+        self.assertEqual(row1[-8:], ["34.0", "34.0", "40.0", "36.0", "80.0", "40.0", "40.0", "20.0"])
+        self.assertEqual(row2[-8:], ["34.0", "33.5", "36.0", "34.0", "40.0", "36.0", "10.0", "5.0"])
+        self.assertEqual(self.cells(page, "Long frames", "tail p99 ms after window 1"),
+                         ["tail p99 ms after window 1", "40.0 mean, 40.0 worst", "36.0 mean, 36.0 worst", "x0.90"])
+        self.assertEqual(self.cells(page, "Long frames", "frames >33.3 ms after window 1"),
+                         ["frames >33.3 ms after window 1", "10.00 % (20 of 200)", "5.00 % (10 of 200)", "x0.50"])
+        self.assertEqual(self.cells(page, "Long frames", "frames >34.0 ms (miss30) after window 1"),
+                         ["frames >34.0 ms (miss30) after window 1", "5.00 % (10 of 200)", "1.00 % (2 of 200)", "x0.20"])
+
+    def test_mixed_old_and_new_pair_shows_dashes_and_absent_for_missing_tail(self):
+        old = logs(self.temp.name, "mix-old", native_log=window(100, 33300, 30.0, at=1000) + "\n")
+        new = logs(self.temp.name, "mix-new",
+                   native_log=window(100, 33300, 30.0, at=1000, pct=(33500, 34000, 35000), o33=(5, 1)) + "\n")
+        page = self.page(old, new)
+        lines = self.table(page, "Frame windows").splitlines()
+        header = next(line for line in lines if line.split()[:3] == ["#", "A", "frame"])
+        row1 = lines[lines.index(header) + 1].split()
+        self.assertEqual(row1[-8:], ["-", "33.5", "-", "34.0", "-", "35.0", "-", "5.0"])
+        self.assertEqual(self.cells(page, "Long frames", "tail p99 ms"),
+                         ["tail p99 ms", "absent", "35.0 mean, 35.0 worst"])
+        self.assertEqual(self.cells(page, "Long frames", "frames >34.0 ms (miss30)"),
+                         ["frames >34.0 ms (miss30)", "absent", "1.00 % (1 of 100)"])
 
 
 class PageTests(unittest.TestCase):

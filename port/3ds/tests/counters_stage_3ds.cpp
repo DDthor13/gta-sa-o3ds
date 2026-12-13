@@ -34,8 +34,11 @@ int renderReports;
 char collReport[512];
 char collPartsReport[512];
 // task-6.113: the counters line and the GSP's log
-char countersReport[512];
-char snapReport[512];
+// task-63: superseded, room for frame tail fields
+// char countersReport[512];
+// char snapReport[512];
+char countersReport[640];
+char snapReport[640];
 // task-6.130: per-class report
 char fxClassReport[640];
 char eventReport[128];
@@ -437,6 +440,9 @@ int main()
     PortCountersSnap("g");
     CHECK(strstr(snapReport, "label=g n=10 ") == snapReport);
     CHECK(strstr(snapReport, " gpuparts=200/150/3000/700") != NULL);
+    // task-63: per-window and per-snap tail percentiles and VBlank misses
+    CHECK(CountersHas(" pct=1001000/1001000/1001000 o33=10/10"));
+    CHECK(strstr(snapReport, " pct=1001000/1001000/1001000 o33=10/10") != NULL);
     // task-8.66: snap episode counts restart raw
     CHECK(strstr(countsSnapReport, "label=g ") == countsSnapReport);
     CHECK(strstr(countsSnapReport, " thrown=10") != NULL);

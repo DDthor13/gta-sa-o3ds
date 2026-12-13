@@ -10,6 +10,7 @@
 #include "audio_stats_3ds.h"
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
+#include "frame_tail_3ds.h"
 #include "fx_fill_3ds.h"
 #include "memory_3ds.h"
 #include "render_stage_3ds.h"
@@ -398,6 +399,9 @@ struct ListFold {
 };
 ListFold loggedLists;
 ListFold snappedLists;
+// task-63: per-window and per-snap frame-time tail histograms
+PortFrameTailHist loggedTail;
+PortFrameTailHist snappedTail;
 unsigned long long intervalStart;
 unsigned intervals;
 // Logging cost, charged to the next frame
@@ -1306,7 +1310,9 @@ void WriteVehicleBands(const Totals &t, const char *label = NULL)
 
 // One log line; times in microseconds per frame
 // task-7.13: a label makes it a snap line
-void WriteLog(const Totals &t, const char *label = NULL)
+// task-63: superseded, without frame tail histogram
+// void WriteLog(const Totals &t, const char *label = NULL)
+void WriteLog(const Totals &t, const PortFrameTailHist *tail = NULL, const char *label = NULL)
 {
     // task-8.6: superseded, room for the blanket figure
     // char detail[300];
@@ -1316,7 +1322,9 @@ void WriteLog(const Totals &t, const char *label = NULL)
     // char detail[360];
     // task-7.13: superseded, room for the label
     // char detail[480];
-    char detail[512];
+    // task-63: superseded, room for frame tail fields
+    // char detail[512];
+    char detail[640];
     unsigned long rate = PresentRate10(t);
     size_t start = label ? (size_t)snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
     snprintf(detail + start, sizeof(detail) - start,
@@ -1365,6 +1373,17 @@ void WriteLog(const Totals &t, const char *label = NULL)
                  (unsigned long)(t.gpuPartUs[GPU_XFER] / t.gpuPartFrames));
     else
         snprintf(detail + used, sizeof(detail) - used, " gpuparts=-");
+    // task-63: frame-time percentiles and 30 Hz overrun counts
+    if (tail) {
+        used = strlen(detail);
+        unsigned long long maxFrameUs = TicksToUs(t.maxFrame);
+        uint32_t maxUs = maxFrameUs > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)maxFrameUs;
+        snprintf(detail + used, sizeof(detail) - used, " pct=%lu/%lu/%lu o33=%lu/%lu",
+                 (unsigned long)PortFrameTailPercentileUs(tail, 50, maxUs),
+                 (unsigned long)PortFrameTailPercentileUs(tail, 90, maxUs),
+                 (unsigned long)PortFrameTailPercentileUs(tail, 99, maxUs), (unsigned long)tail->over33,
+                 (unsigned long)tail->miss30);
+    }
     tour.heapMin = 0;
     tour.linearMin = 0;
     // task-6.29: periodic, batched
@@ -2193,7 +2212,9 @@ void Snap(const char *label)
     Add(snapped, stream);
     if (strcmp(label, "-") != 0) {
         SampleMemory();
-        WriteLog(snapped, label);
+        // task-63: superseded, without tail histogram
+        // WriteLog(snapped, label);
+        WriteLog(snapped, &snappedTail, label);
 #ifdef GTASA_3DS_UPDATE_STAGES
         // task-6.52: stage lines for the snap too
         // task-8.21: superseded, unlabelled
@@ -2212,6 +2233,7 @@ void Snap(const char *label)
     }
     memset(&snapped, 0, sizeof(snapped));
     memset(&snappedLists, 0, sizeof(snappedLists));
+    PortFrameTailReset(&snappedTail);
 #ifdef GTASA_3DS_COLL_PARTS
     PortCollLinesSnap();
 #endif
@@ -2252,7 +2274,9 @@ void EndInterval(unsigned long long now)
     intervalStart = now;
     if (++intervals % LOG_INTERVALS)
         return;
-    WriteLog(logged);
+    // task-63: superseded, without tail histogram
+    // WriteLog(logged);
+    WriteLog(logged, &loggedTail);
 #ifdef GTASA_3DS_UPDATE_STAGES
     WriteUpdateLog(logged);
 #endif
@@ -2261,6 +2285,7 @@ void EndInterval(unsigned long long now)
 #endif
     memset(&logged, 0, sizeof(logged));
     memset(&loggedLists, 0, sizeof(loggedLists));
+    PortFrameTailReset(&loggedTail);
     // task-6.34: streaming lines with the counters
     WriteStreamLog();
     // task-7.6: bounded audio mixer and stream counters
@@ -3306,6 +3331,13 @@ void PortCountersFrameEnd()
     StreamFrameEnd(t);
     // task-6.91: card and waits of slow start-up frames
     PortStartupFrame(t.frame);
+    // task-63: record frame time into window and snap histograms
+    {
+        unsigned long long frameUs = TicksToUs(t.frame);
+        uint32_t us = frameUs > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)frameUs;
+        PortFrameTailRecord(&loggedTail, us);
+        PortFrameTailRecord(&snappedTail, us);
+    }
     Add(screen, t);
     Add(logged, t);
     Add(snapped, t);

@@ -359,6 +359,14 @@ class Window:
         # task-6.100: vertices per frame
         self.verts = entry.number("verts")
         self.slow = entry.number("slow") or 0
+        # task-63: frame-time tail percentiles and 30 Hz overrun counts
+        self.p50 = entry.number("pct", 0)
+        self.p90 = entry.number("pct", 1)
+        self.p99 = entry.number("pct", 2)
+        self.over33 = entry.number("o33", 0)
+        self.miss30 = entry.number("o33", 1)
+        self.over33_pct = (100.0 * self.over33 / self.n) if (self.over33 is not None and self.n) else None
+        self.miss30_pct = (100.0 * self.miss30 / self.n) if (self.miss30 is not None and self.n) else None
         self.heap_min = entry.number("heapMin")
         self.linear_min = entry.number("linMin")
         self.pos = entry.kv.get("pos", "")
@@ -678,6 +686,22 @@ def long_frame_section(session, windows):
             worst = max(group, key=lambda w: w.frame_max)
             section.add(label, f"{ms_text(worst.frame_max)} (window {worst.ordinal}, at {worst.at:,.0f} s)",
                         worst.frame_max)
+    # task-63: full-session and steady-state tail percentiles and VBlank misses
+    for suffix, group in (("", windows), (" after window 1", [w for w in windows if w.ordinal > 1])):
+        for key in ("p50", "p90", "p99"):
+            have = [w for w in group if getattr(w, key) is not None and w.n]
+            mean = window_mean(have, key)
+            if mean is not None:
+                worst = max(getattr(w, key) for w in have)
+                section.add(f"tail {key} ms{suffix}", f"{ms_text(mean)} mean, {ms_text(worst)} worst", mean)
+        for label, key in ((">33.3 ms", "over33"), (">34.0 ms (miss30)", "miss30")):
+            have = [w for w in group if getattr(w, key) is not None and w.n]
+            total_n = sum(w.n for w in have)
+            if total_n:
+                count = sum(getattr(w, key) for w in have)
+                share = 100.0 * count / total_n
+                section.add(f"frames {label}{suffix}", f"{share:,.2f} % ({number_text(count)} of {number_text(total_n)})",
+                            share)
     pools = session.of("counters pools")
     totals = [entry.number("slow66") for entry in pools if entry.number("slow66") is not None]
     if totals:
@@ -949,7 +973,9 @@ WINDOW_COLUMNS = (("#", lambda w: str(w.ordinal)), ("at s", lambda w: f"{w.at:,.
                   ("vsync", lambda w: ms_text(w.vsync)), ("gpuWait", lambda w: ms_text(w.gpu_wait)),
                   ("gpu", lambda w: ms_text(w.gpu)), ("draws", lambda w: number_text(w.draws)),
                   ("tris", lambda w: number_text(w.tris)), ("verts", lambda w: number_text(w.verts)),
-                  ("slow", lambda w: number_text(w.slow)),
+                  ("slow", lambda w: number_text(w.slow)), ("p50", lambda w: ms_text(w.p50)),
+                  ("p90", lambda w: ms_text(w.p90)), ("p99", lambda w: ms_text(w.p99)),
+                  (">33%", lambda w: number_text(w.over33_pct, 1)),
                   ("heapMin", lambda w: number_text(w.heap_min)), ("linMin", lambda w: number_text(w.linear_min)),
                   ("pos", lambda w: w.pos))
 
@@ -1027,8 +1053,13 @@ def pair_window_table(a, b, limit):
     if limit > 0 and count > limit:
         head = (limit + 1) // 2
         ordinals = ordinals[:head] + [None] + ordinals[count - (limit - head):]
-    rows = [["#", "A frame", "B frame", "B/A", "A fps", "B fps", "A max", "B max", "A slow", "B slow",
-             "A gpuWait", "B gpuWait", "A gpu", "B gpu"]]
+    has_tail = any(w.p50 is not None or w.p90 is not None or w.p99 is not None or w.over33_pct is not None
+                   for w in list(a) + list(b))
+    header = ["#", "A frame", "B frame", "B/A", "A fps", "B fps", "A max", "B max", "A slow", "B slow",
+              "A gpuWait", "B gpuWait", "A gpu", "B gpu"]
+    if has_tail:
+        header += ["A p50", "B p50", "A p90", "B p90", "A p99", "B p99", "A >33%", "B >33%"]
+    rows = [header]
     gap = None
     for index in ordinals:
         if index is None:
@@ -1037,13 +1068,19 @@ def pair_window_table(a, b, limit):
             continue
         wa = a[index] if index < len(a) else None
         wb = b[index] if index < len(b) else None
-        rows.append([str(index + 1), ms_text(wa.frame) if wa else "-", ms_text(wb.frame) if wb else "-",
-                     ratio_text(ratio(wa.frame if wa else None, wb.frame if wb else None)),
-                     number_text(wa.fps, 1) if wa else "-", number_text(wb.fps, 1) if wb else "-",
-                     ms_text(wa.frame_max) if wa else "-", ms_text(wb.frame_max) if wb else "-",
-                     number_text(wa.slow) if wa else "-", number_text(wb.slow) if wb else "-",
-                     ms_text(wa.gpu_wait) if wa else "-", ms_text(wb.gpu_wait) if wb else "-",
-                     ms_text(wa.gpu) if wa else "-", ms_text(wb.gpu) if wb else "-"])
+        row = [str(index + 1), ms_text(wa.frame) if wa else "-", ms_text(wb.frame) if wb else "-",
+               ratio_text(ratio(wa.frame if wa else None, wb.frame if wb else None)),
+               number_text(wa.fps, 1) if wa else "-", number_text(wb.fps, 1) if wb else "-",
+               ms_text(wa.frame_max) if wa else "-", ms_text(wb.frame_max) if wb else "-",
+               number_text(wa.slow) if wa else "-", number_text(wb.slow) if wb else "-",
+               ms_text(wa.gpu_wait) if wa else "-", ms_text(wb.gpu_wait) if wb else "-",
+               ms_text(wa.gpu) if wa else "-", ms_text(wb.gpu) if wb else "-"]
+        if has_tail:
+            row += [ms_text(wa.p50) if wa else "-", ms_text(wb.p50) if wb else "-",
+                    ms_text(wa.p90) if wa else "-", ms_text(wb.p90) if wb else "-",
+                    ms_text(wa.p99) if wa else "-", ms_text(wb.p99) if wb else "-",
+                    number_text(wa.over33_pct, 1) if wa else "-", number_text(wb.over33_pct, 1) if wb else "-"]
+        rows.append(row)
     body = [row for row in rows if row is not None]
     lines = grid(body, right=range(1, len(body[0])))
     if gap is not None:

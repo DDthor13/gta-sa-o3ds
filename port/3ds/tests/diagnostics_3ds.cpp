@@ -626,6 +626,21 @@ void TestMeasurementOpenFailure()
     rmdir(MEASURE_PATH);
 }
 
+// task-63: counters lines over 512 bytes must not truncate
+void TestLongReportNotTruncated()
+{
+    PortDiagMeasureBegin(FAMILIES);
+    char detail[600];
+    memset(detail, 'x', 540);
+    snprintf(detail + 540, sizeof(detail) - 540, " pct=33500/34000/42000 o33=12/3");
+    PortDiagReport("counters snap", detail);
+    now += 10000;
+    PortDiagEvent("clean exit", "long");
+    const char suffix[] = " pct=33500/34000/42000 o33=12/3\n";
+    CHECK(ReadFile(LOG_PATH).find(suffix) != std::string::npos);
+    CHECK(ReadFile(MEASURE_PATH).find(suffix) != std::string::npos);
+}
+
 }  // namespace
 
 extern "C" {
@@ -758,6 +773,8 @@ int main()
     TestMeasurementCap();
     TestMeasurementCapEdge();
     TestMeasurementOpenFailure();
+    // task-63: long counters snap report
+    TestLongReportNotTruncated();
 
     remove(MEASURE_PATH);
     remove(LOG_PATH);

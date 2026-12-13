@@ -689,10 +689,14 @@ void PortDiagReport(const char *event, const char *detail)
     int savedError = errno;
     // task-6.31: superseded, the counters line grew
     // char text[360];
-    char text[512];
+    // task-63: superseded, room for frame tail fields
+    // char text[512];
+    char text[640];
     snprintf(text, sizeof(text), "%s: %s", event, detail ? detail : "");
     // char line[384];
-    char line[544];
+    // task-63: superseded, room for frame tail fields
+    // char line[544];
+    char line[672];
     size_t length = FormatLine(line, sizeof(line), text);
 
     LockDiagnostics();
