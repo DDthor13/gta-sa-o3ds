@@ -21,6 +21,9 @@
 #include <string.h>
 // the original's file works out Camera.h and handlingMgr.h's constants at startup (84fe70-84ff10, #383)
 #include "../Vehicles/handlingMgr.h"
+#ifdef PLATFORM_3DS
+#include "playercache_3ds.h"
+#endif
 
 // The numbers left bare in this file (#4452): the rule file's keywords' lengths ("rule" 4, "end" 3) and the tattoos'
 // numbers 1 to 8
@@ -456,9 +459,22 @@ void CClothes::RebuildPlayer(CPlayerPed *pPlayer, bool bForReplay)
 
 void CClothes::RebuildPlayerIfNeeded(CPlayerPed *pPlayer)
 {
+#ifdef PLATFORM_3DS
+    CPedClothesDesc *pClothes = pPlayer->GetPlayerData()->m_pClothes;
+    float fat = CStats::GetStatValue(STAT_FAT);
+    float muscle = CStats::GetStatValue(STAT_MUSCLE);
+    if (PortPlayerCacheRatiosEqual(pClothes->GetFatStat(), pClothes->GetStrengthStat(), fat, muscle))
+    {
+        if (pClothes->GetFatStat() != fat || pClothes->GetStrengthStat() != muscle)
+            PortPlayerCacheReport("skip unchanged ratios");
+        return;
+    }
+    RebuildPlayer(pPlayer, false);
+#else
     if (pPlayer->GetPlayerData()->m_pClothes->GetFatStat() != CStats::GetStatValue(STAT_FAT) ||
         pPlayer->GetPlayerData()->m_pClothes->GetStrengthStat() != CStats::GetStatValue(STAT_MUSCLE))
         RebuildPlayer(pPlayer, false);
+#endif
 }
 
 void SetFatStat(float fat)

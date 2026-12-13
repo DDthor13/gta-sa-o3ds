@@ -383,6 +383,10 @@ bool CClothesBuilder::AreClothesKeysInImage(CPedClothesDesc &clothesDesc)
 // a file static, so cl gives it its own calling convention: the arguments arrive in eax, ebx, esi and edi
 static void WorkOutRatios(CPedClothesDesc &clothesDesc, float &normal, float &fatness, float &strength)
 {
+#ifdef PLATFORM_3DS
+    PortPlayerCacheQuantizeRatios(clothesDesc.GetFatStat(), CStats::GetStatValue(BODY_MUSCLE), &normal, &fatness,
+                                  &strength);
+#else
     float fatStat = clothesDesc.GetFatStat();
     float muscleStat = CStats::GetStatValue(BODY_MUSCLE);
 
@@ -403,12 +407,6 @@ static void WorkOutRatios(CPedClothesDesc &clothesDesc, float &normal, float &fa
     if (strength > 1.0f)
         strength = 1.0f;
 
-#ifdef PLATFORM_3DS
-    // Quantize body ratios to discrete steps so repeated outfit builds hit cache.
-    fatness = floorf(fatness * GTASA_3DS_PLAYERCACHE_RATIO_STEPS + 0.5f) / GTASA_3DS_PLAYERCACHE_RATIO_STEPS;
-    strength = floorf(strength * GTASA_3DS_PLAYERCACHE_RATIO_STEPS + 0.5f) / GTASA_3DS_PLAYERCACHE_RATIO_STEPS;
-#endif
-
     normal = 1.0f - (fatness + strength);
     if (fatness + strength > 1.0f)
     {
@@ -417,6 +415,7 @@ static void WorkOutRatios(CPedClothesDesc &clothesDesc, float &normal, float &fa
         strength /= total;
         normal = 0.0f;
     }
+#endif
 }
 
 // libGTASA DWARF: ClothesBuilder.cpp:292 (was AtomicInstanceCB, the label's name)
@@ -1026,7 +1025,6 @@ RpClump *PlayerCacheCreateClump(RpClump *pBones, RwTexDictionary *pTxd, const Pl
 void PlayerCacheSave(const PlayerCacheKey &key, RpGeometry *pGeometry, RwMatrixWeights *pWeights, uint32 *pIndices,
                      RpGeometry **geomArray, RpMaterial **materialArray, RwTexDictionary *pBuiltTxd, uint32 start)
 {
-    uint32 built = PortPlayerCacheMicroseconds() - start;
     bool ready = true;
     // a part without its texture is not stored
     for (int32 i = 0; i < CLOTHES_MAX_MODELS; i++)
@@ -1041,17 +1039,15 @@ void PlayerCacheSave(const PlayerCacheKey &key, RpGeometry *pGeometry, RwMatrixW
         RwTexDictionaryForAllTextures(pBuiltTxd, PlayerCacheCaptureCB, &capture);
         ready = !capture.failed && model.textureCount;
     }
-    uint32 writeStart = PortPlayerCacheMicroseconds();
-    uint32_t fileBytes = 0;
-    bool saved = ready && PortPlayerCacheSave(GTASA_3DS_PLAYERCACHE_PARENT, GTASA_3DS_PLAYERCACHE_DIR, &key, sizeof(key),
-                                              &model, GTASA_3DS_PLAYERCACHE_FILES, &fileBytes);
+    uint32_t builtMs = (PortPlayerCacheMicroseconds() - start) / 1000u;
+    bool queued = ready && PortPlayerCacheSaveAsync(GTASA_3DS_PLAYERCACHE_PARENT, GTASA_3DS_PLAYERCACHE_DIR, &key,
+                                                    sizeof(key), &model, GTASA_3DS_PLAYERCACHE_FILES, builtMs);
     free(model.geometry);
     for (uint32 i = 0; i < GTASA_3DS_PLAYERCACHE_TEXTURES; i++)
         free(model.textures[i].packed);
     char detail[128];
-    snprintf(detail, sizeof(detail), "miss cut=%u build=%uus write=%uus file=%u%s", (unsigned)key.cutscene,
-             (unsigned)built, (unsigned)(PortPlayerCacheMicroseconds() - writeStart), (unsigned)fileBytes,
-             saved ? "" : " not written");
+    snprintf(detail, sizeof(detail), "miss cut=%u build=%ums queued=%u", (unsigned)key.cutscene, (unsigned)builtMs,
+             queued ? 1u : 0u);
     PortPlayerCacheReport(detail);
 }
 

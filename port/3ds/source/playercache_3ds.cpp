@@ -16,6 +16,8 @@
 
 #include "diagnostics_3ds.h"
 #include "platform/platform.h"
+#include "suspend_3ds.h"
+#include "threads_3ds.h"
 #endif
 
 // libc's own calls for absolute paths
@@ -41,6 +43,16 @@ struct StoredTexture {
     char mask[32];
     int32_t width, height, depth, format;
     uint32_t filterAddressing, texels, packedBytes;
+};
+
+struct PendingSave {
+    char *parent;
+    char *dir;
+    uint8_t *key;
+    size_t keyBytes;
+    PortPlayerModel model;
+    unsigned limit;
+    uint32_t buildMs;
 };
 
 uint32_t Layout()
@@ -80,6 +92,85 @@ bool ValidTexture(const StoredTexture &stored)
     return stored.packedBytes == PortPlayerTexelsBytes((PortPlayerTexels)stored.texels, count);
 }
 
+bool CanSaveModel(const char *parent, const char *dir, const void *key, size_t keyBytes, const PortPlayerModel *model)
+{
+    if (!parent || !dir || (!key && keyBytes) || !model)
+        return false;
+    if (keyBytes > MAX_KEY_BYTES || !model->geometryBytes || model->geometryBytes > MAX_GEOMETRY_BYTES ||
+        !model->geometry || model->textureCount > GTASA_3DS_PLAYERCACHE_TEXTURES)
+        return false;
+    for (uint32_t i = 0; i < model->textureCount; i++) {
+        const PortPlayerTexture &texture = model->textures[i];
+        StoredTexture out;
+        memset(&out, 0, sizeof(out));
+        memcpy(out.name, texture.name, sizeof(out.name));
+        memcpy(out.mask, texture.mask, sizeof(out.mask));
+        out.width = texture.width;
+        out.height = texture.height;
+        out.depth = texture.depth;
+        out.format = texture.format;
+        out.filterAddressing = texture.filterAddressing;
+        out.texels = texture.texels;
+        out.packedBytes = texture.packedBytes;
+        if (!ValidTexture(out) || !texture.packed)
+            return false;
+    }
+    return true;
+}
+
+PendingSave *AllocPendingSave(const char *parent, const char *dir, const void *key, size_t keyBytes,
+                              PortPlayerModel *model, unsigned limit, uint32_t buildMs)
+{
+    PendingSave *job = (PendingSave *)calloc(1, sizeof(PendingSave));
+    if (!job)
+        return NULL;
+    size_t parentLen = strlen(parent) + 1;
+    size_t dirLen = strlen(dir) + 1;
+    job->parent = (char *)malloc(parentLen);
+    job->dir = (char *)malloc(dirLen);
+    job->key = keyBytes ? (uint8_t *)malloc(keyBytes) : NULL;
+    if (!job->parent || !job->dir || (keyBytes && !job->key)) {
+        free(job->parent);
+        free(job->dir);
+        free(job->key);
+        free(job);
+        return NULL;
+    }
+    memcpy(job->parent, parent, parentLen);
+    memcpy(job->dir, dir, dirLen);
+    if (keyBytes)
+        memcpy(job->key, key, keyBytes);
+    job->keyBytes = keyBytes;
+    job->limit = limit;
+    job->buildMs = buildMs;
+
+    // Transfer buffer ownership and clear caller pointers so the caller frees nothing.
+    job->model = *model;
+    model->geometry = NULL;
+    model->geometryBytes = 0;
+    model->textureCount = 0;
+    for (uint32_t i = 0; i < GTASA_3DS_PLAYERCACHE_TEXTURES; i++) {
+        if (i >= job->model.textureCount)
+            job->model.textures[i].packed = NULL;
+        model->textures[i].packed = NULL;
+        model->textures[i].packedBytes = 0;
+    }
+    return job;
+}
+
+void FreePendingSave(PendingSave *job)
+{
+    if (!job)
+        return;
+    free(job->model.geometry);
+    for (uint32_t i = 0; i < job->model.textureCount; i++)
+        free(job->model.textures[i].packed);
+    free(job->key);
+    free(job->dir);
+    free(job->parent);
+    free(job);
+}
+
 void Add(PortColCacheChunk *chunks, unsigned *count, const void *data, size_t bytes)
 {
     chunks[*count].data = data;
@@ -115,7 +206,7 @@ void Evict(const char *dir, const char *keep, unsigned limit)
     long times[MAX_LISTED];
     unsigned valid = 0;
     for (unsigned i = 0; i < count; i++) {
-        char path[160];
+        char path[256];
         snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
         struct stat info;
         if (stat(path, &info) != 0)
@@ -136,7 +227,7 @@ void Evict(const char *dir, const char *keep, unsigned limit)
         }
         if (oldest < 0)
             return;
-        char path[160];
+        char path[256];
         snprintf(path, sizeof(path), "%s/%s", dir, names[oldest]);
         remove(path);
         count--;
@@ -144,6 +235,90 @@ void Evict(const char *dir, const char *keep, unsigned limit)
         times[oldest] = times[count];
     }
 }
+
+#ifdef __3DS__
+const size_t SAVE_STACK_BYTES = 32 * 1024;
+// Run below audio, streaming, main, skinning, and log rotation priorities.
+const int SAVE_PRIORITY = 0x34;
+
+bool saveInit;
+bool hookRegistered;
+aptHookCookie saveHookCookie;
+LightLock saveGate;
+LightEvent saveDoneEvent;
+Thread saveThread;
+u32 saveThreadHandle;
+volatile bool saveRetired;
+volatile bool saveDone;
+volatile bool suppressWorkerReport;
+
+void EnsureSaveState()
+{
+    if (saveInit)
+        return;
+    LightLock_Init(&saveGate);
+    LightEvent_Init(&saveDoneEvent, RESET_ONESHOT);
+    __atomic_store_n(&saveDone, true, __ATOMIC_RELEASE);
+    saveInit = true;
+}
+
+// Flush any pending SD write before HOME Menu suspend, sleep, or exit.
+void SaveAptHook(APT_HookType type, void *)
+{
+    switch (type) {
+    case APTHOOK_ONSUSPEND:
+    case APTHOOK_ONSLEEP:
+        __atomic_store_n(&suppressWorkerReport, true, __ATOMIC_RELEASE);
+        PortPlayerCacheFlush();
+        __atomic_store_n(&suppressWorkerReport, false, __ATOMIC_RELEASE);
+        break;
+    case APTHOOK_ONEXIT:
+        __atomic_store_n(&suppressWorkerReport, true, __ATOMIC_RELEASE);
+        PortPlayerCacheFlush();
+        break;
+    default:
+        break;
+    }
+}
+
+bool RunSaveJob(PendingSave *job, bool async)
+{
+    uint32_t buildMs = job->buildMs;
+    uint32_t writeStart = PortPlayerCacheMicroseconds();
+    uint32_t fileBytes = 0;
+    bool saved = PortPlayerCacheSave(job->parent, job->dir, job->key, job->keyBytes, &job->model, job->limit,
+                                     &fileBytes);
+    uint32_t writeMs = (PortPlayerCacheMicroseconds() - writeStart) / 1000u;
+    FreePendingSave(job);
+    if (!async || (!__atomic_load_n(&suppressWorkerReport, __ATOMIC_ACQUIRE) && !PortSuspendActive() &&
+                   !PortSuspendExiting())) {
+        char detail[128];
+        if (saved)
+            snprintf(detail, sizeof(detail), "miss build=%ums write=%ums async=%u bytes=%u", (unsigned)buildMs,
+                     (unsigned)writeMs, async ? 1u : 0u, (unsigned)fileBytes);
+        else
+            snprintf(detail, sizeof(detail), "miss build=%ums write=fail async=%u", (unsigned)buildMs,
+                     async ? 1u : 0u);
+        PortPlayerCacheReport(detail);
+    }
+    return saved;
+}
+
+void SaveMain(void *arg)
+{
+    PendingSave *job = (PendingSave *)arg;
+    RunSaveJob(job, true);
+    // Wait until the creator stores saveThread and saveThreadHandle before retiring.
+    LightLock_Lock(&saveGate);
+    LightLock_Unlock(&saveGate);
+    bool retired = PortThreadRetire(threadGetCurrent());
+    __atomic_store_n(&saveRetired, retired, __ATOMIC_RELEASE);
+    __atomic_store_n(&saveDone, true, __ATOMIC_RELEASE);
+    LightEvent_Signal(&saveDoneEvent);
+}
+#else
+PendingSave *pendingJob;
+#endif
 
 }  // namespace
 
@@ -226,9 +401,10 @@ void PortPlayerCachePath(char *path, size_t size, const char *dir, const void *k
 
 PortPlayerModel *PortPlayerCacheLoad(const char *dir, const void *key, size_t keyBytes)
 {
-    if (keyBytes > MAX_KEY_BYTES)
+    PortPlayerCacheFlush();
+    if (!dir || (!key && keyBytes) || keyBytes > MAX_KEY_BYTES)
         return NULL;
-    char path[160];
+    char path[256];
     PortPlayerCachePath(path, sizeof(path), dir, key, keyBytes);
     PortColCacheReader reader;
     if (PortColCacheOpen(&reader, path, Layout()) != PORT_COLCACHE_OK)
@@ -294,7 +470,8 @@ void PortPlayerCacheFree(PortPlayerModel *model)
 bool PortPlayerCacheSave(const char *parent, const char *dir, const void *key, size_t keyBytes,
                          const PortPlayerModel *model, unsigned limit, uint32_t *fileBytes)
 {
-    if (keyBytes > MAX_KEY_BYTES || !model->geometryBytes || model->geometryBytes > MAX_GEOMETRY_BYTES ||
+    if (!parent || !dir || (!key && keyBytes) || !model || keyBytes > MAX_KEY_BYTES || !model->geometryBytes ||
+        model->geometryBytes > MAX_GEOMETRY_BYTES || !model->geometry ||
         model->textureCount > GTASA_3DS_PLAYERCACHE_TEXTURES)
         return false;
     uint32_t storedKeyBytes = (uint32_t)keyBytes;
@@ -326,13 +503,86 @@ bool PortPlayerCacheSave(const char *parent, const char *dir, const void *key, s
     for (uint32_t i = 0; i < model->textureCount; i++)
         Add(chunks, &count, model->textures[i].packed, model->textures[i].packedBytes);
 
-    char path[160];
+    char path[256];
     PortPlayerCachePath(path, sizeof(path), dir, key, keyBytes);
     mkdir(parent, 0755);
     if (PortColCacheWrite(dir, path, Layout(), chunks, count, fileBytes) != PORT_COLCACHE_OK)
         return false;
     Evict(dir, strrchr(path, '/') + 1, limit);
     return true;
+}
+
+bool PortPlayerCacheSaveAsync(const char *parent, const char *dir, const void *key, size_t keyBytes,
+                              PortPlayerModel *model, unsigned limit, uint32_t buildMs)
+{
+    if (!CanSaveModel(parent, dir, key, keyBytes, model))
+        return false;
+    PendingSave *job = AllocPendingSave(parent, dir, key, keyBytes, model, limit, buildMs);
+    if (!job)
+        return false;
+    // Finish any earlier write before queuing another entry in the same directory.
+    PortPlayerCacheFlush();
+#ifdef __3DS__
+    EnsureSaveState();
+    if (!hookRegistered) {
+        aptHook(&saveHookCookie, SaveAptHook, NULL);
+        hookRegistered = true;
+    }
+    LightEvent_Init(&saveDoneEvent, RESET_ONESHOT);
+    __atomic_store_n(&saveRetired, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&saveDone, false, __ATOMIC_RELEASE);
+    int core = PortThreadCore(PORT_THREAD_READER) == 2 ? 2 : -2;
+    LightLock_Lock(&saveGate);
+    saveThread = threadCreate(SaveMain, job, SAVE_STACK_BYTES, SAVE_PRIORITY, core, false);
+    if (!saveThread && core != -2)
+        saveThread = threadCreate(SaveMain, job, SAVE_STACK_BYTES, SAVE_PRIORITY, -2, false);
+    saveThreadHandle = saveThread ? (u32)threadGetHandle(saveThread) : 0;
+    LightLock_Unlock(&saveGate);
+    if (saveThread)
+        return true;
+    __atomic_store_n(&saveDone, true, __ATOMIC_RELEASE);
+    return RunSaveJob(job, false);
+#else
+    pendingJob = job;
+    return true;
+#endif
+}
+
+void PortPlayerCacheFlush()
+{
+#ifdef __3DS__
+    EnsureSaveState();
+    Thread thread = saveThread;
+    if (!thread)
+        return;
+    while (!__atomic_load_n(&saveDone, __ATOMIC_ACQUIRE))
+        LightEvent_Wait(&saveDoneEvent);
+    __sync_synchronize();
+    if (__atomic_load_n(&saveRetired, __ATOMIC_ACQUIRE))
+        PortThreadReap(thread);
+    else
+        PortThreadFreeEnded(thread, saveThreadHandle);
+    saveThread = NULL;
+    saveThreadHandle = 0;
+#else
+    PendingSave *job = pendingJob;
+    if (!job)
+        return;
+    pendingJob = NULL;
+    PortPlayerCacheSave(job->parent, job->dir, job->key, job->keyBytes, &job->model, job->limit, NULL);
+    FreePendingSave(job);
+#endif
+}
+
+bool PortPlayerCacheHasPendingSave()
+{
+#ifdef __3DS__
+    if (!saveInit)
+        return false;
+    return saveThread != NULL && !__atomic_load_n(&saveDone, __ATOMIC_ACQUIRE);
+#else
+    return pendingJob != NULL;
+#endif
 }
 
 uint32_t PortPlayerCacheSourceBytes(const char *path)

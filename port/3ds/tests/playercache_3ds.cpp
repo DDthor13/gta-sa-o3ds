@@ -3,6 +3,7 @@
 #include "colcache_3ds.h"
 
 #include <dirent.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -375,6 +376,178 @@ static void CheckSourceBytes()
     CHECK(PortPlayerCacheSourceBytes(path.c_str()) == 0);
 }
 
+static bool Near(float a, float b)
+{
+    return fabsf(a - b) < 1e-6f;
+}
+
+static void CheckRatioQuantization()
+{
+    float n = 0.0f, f = 0.0f, s = 0.0f;
+
+    // Fat values at or below baseline clamp to zero fatness.
+    PortPlayerCacheQuantizeRatios(-50.0f, -10.0f, &n, &f, &s);
+    CHECK(n == 1.0f && f == 0.0f && s == 0.0f);
+    PortPlayerCacheQuantizeRatios(200.0f, 0.0f, &n, &f, &s);
+    CHECK(n == 1.0f && f == 0.0f && s == 0.0f);
+    CHECK(PortPlayerCacheRatiosEqual(-50.0f, -10.0f, 200.0f, 0.0f));
+    CHECK(PortPlayerCacheRatiosEqual(0.0f, 0.0f, 200.0f, 0.0f));
+    PortPlayerCacheQuantizeRatios(200.0f, 0.0f, NULL, NULL, NULL);
+
+    // Fat change within a 1/64 step stays equal; crossing 0.5/64 triggers a change.
+    PortPlayerCacheQuantizeRatios(205.0f, 0.0f, &n, &f, &s);
+    CHECK(n == 1.0f && f == 0.0f && s == 0.0f);
+    CHECK(PortPlayerCacheRatiosEqual(200.0f, 0.0f, 205.0f, 0.0f));
+
+    PortPlayerCacheQuantizeRatios(207.0f, 0.0f, &n, &f, &s);
+    CHECK(Near(f, 1.0f / 64.0f) && Near(s, 0.0f) && Near(n, 63.0f / 64.0f));
+    CHECK(!PortPlayerCacheRatiosEqual(200.0f, 0.0f, 207.0f, 0.0f));
+    CHECK(PortPlayerCacheRatiosEqual(207.0f, 0.0f, 210.0f, 0.0f));
+
+    // Muscle change within a 1/64 step stays equal; crossing 0.5/64 triggers a change.
+    CHECK(PortPlayerCacheRatiosEqual(200.0f, 0.0f, 200.0f, 7.0f));
+    PortPlayerCacheQuantizeRatios(200.0f, 8.0f, &n, &f, &s);
+    CHECK(Near(f, 0.0f) && Near(s, 1.0f / 64.0f) && Near(n, 63.0f / 64.0f));
+    CHECK(!PortPlayerCacheRatiosEqual(200.0f, 0.0f, 200.0f, 8.0f));
+    CHECK(PortPlayerCacheRatiosEqual(200.0f, 8.0f, 200.0f, 20.0f));
+
+    // Combined fat and muscle ratios past 1.0 normalize with zero normal weight.
+    PortPlayerCacheQuantizeRatios(800.0f, 800.0f, &n, &f, &s);
+    CHECK(n == 0.0f && Near(f, 48.0f / 99.0f) && Near(s, 51.0f / 99.0f) && Near(f + s, 1.0f));
+    CHECK(PortPlayerCacheRatiosEqual(800.0f, 800.0f, 801.0f, 801.0f));
+    CHECK(!PortPlayerCacheRatiosEqual(800.0f, 800.0f, 850.0f, 800.0f));
+
+    PortPlayerCacheQuantizeRatios(1500.0f, 1500.0f, &n, &f, &s);
+    CHECK(n == 0.0f && Near(f, 0.5f) && Near(s, 0.5f));
+    CHECK(PortPlayerCacheRatiosEqual(1000.0f, 1000.0f, 1500.0f, 1500.0f));
+}
+
+static void AllocOwnedModel(const Sample &sample, PortPlayerModel &owned)
+{
+    memset(&owned, 0, sizeof(owned));
+    owned.geometryBytes = sample.model.geometryBytes;
+    owned.geometry = (uint8_t *)malloc(owned.geometryBytes);
+    memcpy(owned.geometry, sample.model.geometry, owned.geometryBytes);
+    owned.textureCount = sample.model.textureCount;
+    for (uint32_t t = 0; t < owned.textureCount; t++) {
+        owned.textures[t] = sample.model.textures[t];
+        owned.textures[t].packed = (uint8_t *)malloc(owned.textures[t].packedBytes);
+        memcpy(owned.textures[t].packed, sample.model.textures[t].packed, owned.textures[t].packedBytes);
+    }
+}
+
+static void CheckMatchesSample(const PortPlayerModel *loaded, const Sample &sample)
+{
+    CHECK(loaded != NULL);
+    if (!loaded)
+        return;
+    CHECK(loaded->geometryBytes == sample.model.geometryBytes);
+    CHECK(memcmp(loaded->geometry, sample.model.geometry, loaded->geometryBytes) == 0);
+    CHECK(loaded->textureCount == sample.model.textureCount);
+    for (uint32_t t = 0; t < sample.model.textureCount; t++) {
+        const PortPlayerTexture &want = sample.model.textures[t];
+        const PortPlayerTexture &got = loaded->textures[t];
+        CHECK(strcmp(got.name, want.name) == 0);
+        CHECK(got.width == want.width && got.height == want.height && got.depth == want.depth);
+        CHECK(got.format == want.format && got.filterAddressing == want.filterAddressing);
+        CHECK(got.texels == want.texels && got.packedBytes == want.packedBytes);
+        CHECK(memcmp(got.packed, want.packed, want.packedBytes) == 0);
+    }
+}
+
+static void CheckAsyncSave()
+{
+    std::string dir = Dir("async");
+    Clear(dir);
+    Sample sample;
+    MakeSample(sample);
+
+    CHECK(!PortPlayerCacheHasPendingSave());
+    PortPlayerCacheFlush();
+    CHECK(!PortPlayerCacheHasPendingSave());
+
+    // SaveAsync defers disk write, transfers ownership, and zeroes caller pointers.
+    PortPlayerModel owned;
+    AllocOwnedModel(sample, owned);
+    SampleKey key1 = MakeKey(201);
+    CHECK(PortPlayerCacheSaveAsync(workDir.c_str(), dir.c_str(), &key1, sizeof(key1), &owned, 8, 42));
+    CHECK(PortPlayerCacheHasPendingSave());
+    CHECK(owned.geometry == NULL && owned.geometryBytes == 0 && owned.textureCount == 0);
+    for (int t = 0; t < GTASA_3DS_PLAYERCACHE_TEXTURES; t++)
+        CHECK(owned.textures[t].packed == NULL && owned.textures[t].packedBytes == 0);
+    CHECK(ReadAll(CachePath(dir, key1)).empty());
+    CHECK(CountCaches(dir) == 0);
+
+    // Load automatically flushes pending writes so the same outfit hits immediately.
+    PortPlayerModel *loaded = PortPlayerCacheLoad(dir.c_str(), &key1, sizeof(key1));
+    CHECK(!PortPlayerCacheHasPendingSave());
+    CHECK(CountCaches(dir) == 1);
+    CheckMatchesSample(loaded, sample);
+    PortPlayerCacheFree(loaded);
+
+    // Explicit Flush materializes the queued entry on disk.
+    AllocOwnedModel(sample, owned);
+    SampleKey key2 = MakeKey(202);
+    CHECK(PortPlayerCacheSaveAsync(workDir.c_str(), dir.c_str(), &key2, sizeof(key2), &owned, 8, 17));
+    CHECK(PortPlayerCacheHasPendingSave());
+    CHECK(ReadAll(CachePath(dir, key2)).empty());
+    PortPlayerCacheFlush();
+    CHECK(!PortPlayerCacheHasPendingSave());
+    CHECK(!ReadAll(CachePath(dir, key2)).empty());
+    loaded = PortPlayerCacheLoad(dir.c_str(), &key2, sizeof(key2));
+    CheckMatchesSample(loaded, sample);
+    PortPlayerCacheFree(loaded);
+
+    // Back-to-back async saves flush prior entries cleanly before queueing the next.
+    std::string dir2 = Dir("async-back-to-back");
+    Clear(dir2);
+    SampleKey kA = MakeKey(210), kB = MakeKey(211), kC = MakeKey(212);
+    AllocOwnedModel(sample, owned);
+    CHECK(PortPlayerCacheSaveAsync(workDir.c_str(), dir2.c_str(), &kA, sizeof(kA), &owned, 2, 10));
+    CHECK(PortPlayerCacheHasPendingSave());
+    CHECK(ReadAll(CachePath(dir2, kA)).empty());
+
+    AllocOwnedModel(sample, owned);
+    CHECK(PortPlayerCacheSaveAsync(workDir.c_str(), dir2.c_str(), &kB, sizeof(kB), &owned, 2, 20));
+    CHECK(PortPlayerCacheHasPendingSave());
+    CHECK(!ReadAll(CachePath(dir2, kA)).empty());
+    CHECK(ReadAll(CachePath(dir2, kB)).empty());
+
+    AllocOwnedModel(sample, owned);
+    CHECK(PortPlayerCacheSaveAsync(workDir.c_str(), dir2.c_str(), &kC, sizeof(kC), &owned, 2, 30));
+    CHECK(PortPlayerCacheHasPendingSave());
+    CHECK(!ReadAll(CachePath(dir2, kB)).empty());
+    CHECK(ReadAll(CachePath(dir2, kC)).empty());
+
+    PortPlayerCacheFlush();
+    CHECK(!PortPlayerCacheHasPendingSave());
+    CHECK(CountCaches(dir2) == 2);
+    loaded = PortPlayerCacheLoad(dir2.c_str(), &kC, sizeof(kC));
+    CheckMatchesSample(loaded, sample);
+    PortPlayerCacheFree(loaded);
+
+    // Rejected async saves keep caller buffers intact and preserve any queued job.
+    SampleKey kKeep = MakeKey(213), kBad = MakeKey(214);
+    AllocOwnedModel(sample, owned);
+    CHECK(PortPlayerCacheSaveAsync(workDir.c_str(), dir2.c_str(), &kKeep, sizeof(kKeep), &owned, 2, 40));
+    CHECK(PortPlayerCacheHasPendingSave());
+
+    PortPlayerModel bad;
+    AllocOwnedModel(sample, bad);
+    bad.geometryBytes = 0;
+    CHECK(!PortPlayerCacheSaveAsync(workDir.c_str(), dir2.c_str(), &kBad, sizeof(kBad), &bad, 2, 0));
+    CHECK(bad.geometry != NULL);
+    free(bad.geometry);
+    for (uint32_t t = 0; t < bad.textureCount; t++)
+        free(bad.textures[t].packed);
+    CHECK(PortPlayerCacheHasPendingSave());
+
+    loaded = PortPlayerCacheLoad(dir2.c_str(), &kKeep, sizeof(kKeep));
+    CHECK(!PortPlayerCacheHasPendingSave());
+    CheckMatchesSample(loaded, sample);
+    PortPlayerCacheFree(loaded);
+}
+
 int main(int argc, char **argv)
 {
     workDir = argc > 1 ? argv[1] : "playercache-work";
@@ -387,6 +560,8 @@ int main(int argc, char **argv)
     CheckEviction();
     CheckNonEvictingSave();
     CheckSourceBytes();
+    CheckRatioQuantization();
+    CheckAsyncSave();
     if (failures)
         fprintf(stderr, "%d failure(s)\n", failures);
     return failures ? 1 : 0;

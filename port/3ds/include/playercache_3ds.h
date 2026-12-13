@@ -1,6 +1,7 @@
 #ifndef GTASA_3DS_PLAYERCACHE_H
 #define GTASA_3DS_PLAYERCACHE_H
 
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -49,6 +50,52 @@ struct PortPlayerModel {
     PortPlayerTexture textures[GTASA_3DS_PLAYERCACHE_TEXTURES];
 };
 
+// Quantize fat and muscle stats onto discrete blend steps before normalizing their sum.
+inline void PortPlayerCacheQuantizeRatios(float fatStat, float muscleStat, float *normal, float *fatness,
+                                          float *strength)
+{
+    float fat = fatStat - 200.0f;
+    if (fat < 0.0f)
+        fat = 0.0f;
+    if (muscleStat < 0.0f)
+        muscleStat = 0.0f;
+
+    float f = fat / 800.0f;
+    float s = muscleStat / 1000.0f;
+    if (f > 1.0f)
+        f = 1.0f;
+    if (s > 1.0f)
+        s = 1.0f;
+
+    f = floorf(f * GTASA_3DS_PLAYERCACHE_RATIO_STEPS + 0.5f) / GTASA_3DS_PLAYERCACHE_RATIO_STEPS;
+    s = floorf(s * GTASA_3DS_PLAYERCACHE_RATIO_STEPS + 0.5f) / GTASA_3DS_PLAYERCACHE_RATIO_STEPS;
+
+    float total = f + s;
+    float n = 1.0f - total;
+    if (total > 1.0f) {
+        f /= total;
+        s /= total;
+        n = 0.0f;
+    }
+
+    if (normal)
+        *normal = n;
+    if (fatness)
+        *fatness = f;
+    if (strength)
+        *strength = s;
+}
+
+// Compare two fat and muscle stat pairs after quantizing to cache steps.
+inline bool PortPlayerCacheRatiosEqual(float oldFatStat, float oldMuscleStat, float newFatStat, float newMuscleStat)
+{
+    float oldNormal, oldFatness, oldStrength;
+    float newNormal, newFatness, newStrength;
+    PortPlayerCacheQuantizeRatios(oldFatStat, oldMuscleStat, &oldNormal, &oldFatness, &oldStrength);
+    PortPlayerCacheQuantizeRatios(newFatStat, newMuscleStat, &newNormal, &newFatness, &newStrength);
+    return oldNormal == newNormal && oldFatness == newFatness && oldStrength == newStrength;
+}
+
 // Texel form that stores RGBA8 pixels without loss
 PortPlayerTexels PortPlayerTexelsChoose(const uint8_t *pixels, size_t count);
 size_t PortPlayerTexelsBytes(PortPlayerTexels texels, size_t count);
@@ -67,6 +114,13 @@ void PortPlayerCacheFree(PortPlayerModel *model);
 // Writes the entry, then keeps at most limit files
 bool PortPlayerCacheSave(const char *parent, const char *dir, const void *key, size_t keyBytes,
                          const PortPlayerModel *model, unsigned limit, uint32_t *fileBytes);
+// Takes ownership of model buffers and writes asynchronously when supported.
+bool PortPlayerCacheSaveAsync(const char *parent, const char *dir, const void *key, size_t keyBytes,
+                              PortPlayerModel *model, unsigned limit, uint32_t buildMs);
+// Wait for and finish any pending asynchronous player cache write.
+void PortPlayerCacheFlush();
+// Return true while an asynchronous player cache write remains incomplete.
+bool PortPlayerCacheHasPendingSave();
 
 // File size, 0 when absent; game paths resolve
 uint32_t PortPlayerCacheSourceBytes(const char *path);
