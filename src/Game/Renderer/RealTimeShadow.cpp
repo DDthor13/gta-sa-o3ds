@@ -27,6 +27,10 @@
 #include "update_stage_3ds.h"
 // task-6.130: real-time shadows are ground effects
 #include "fx_fill_3ds.h"
+// task-62: player real-time shadow toggle and lazy offscreen RTs
+#include "vfx_settings_3ds.h"
+void PortRenderMarkOffscreenTarget(RwRaster *raster, bool withDepth);
+void PortRenderReleaseOffscreenTarget(RwRaster *raster);
 #else
 #define PORT_UPDATE_PART(stage, statement) statement
 #endif
@@ -286,6 +290,18 @@ RwCamera *CShadowCamera::Update(RpClump *pClump, CPed *pPed)
 
     if (RwCameraBeginUpdate(m_pShadowCamera))
     {
+#ifdef PLATFORM_3DS
+        // task-62: isolate shadow silhouette draw from prior frame HUD state
+        RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
+        RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)TRUE);
+        RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
+        RwRenderStateSet(rwRENDERSTATESTENCILENABLE, (void *)FALSE);
+        RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)FALSE);
+        RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void *)rwALPHATESTFUNCTIONALWAYS);
+        RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
+        RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDONE);
+        RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDZERO);
+#endif
         RpGeometry *pGeometry = RpAtomicGetGeometry(GetFirstAtomic(pClump));
 
         RwUInt32 flags, oldFlags;
@@ -323,6 +339,18 @@ RwCamera *CShadowCamera::Update(RpAtomic *pAtomic)
 
     if (RwCameraBeginUpdate(m_pShadowCamera))
     {
+#ifdef PLATFORM_3DS
+        // task-62: isolate shadow silhouette draw from prior frame HUD state
+        RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
+        RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)TRUE);
+        RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
+        RwRenderStateSet(rwRENDERSTATESTENCILENABLE, (void *)FALSE);
+        RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)FALSE);
+        RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void *)rwALPHATESTFUNCTIONALWAYS);
+        RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
+        RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDONE);
+        RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDZERO);
+#endif
         RpGeometry *pGeometry = RpAtomicGetGeometry(pAtomic);
 
         RwUInt32 flags, oldFlags;
@@ -414,6 +442,45 @@ RwRaster *CShadowCamera::MakeGradientRaster()
     if (Height < 1)
         return NULL;
 
+#ifdef PLATFORM_3DS
+    // task-62: build gradient ramp in linear RAM (0 VRAM)
+    (void)v0;
+    (void)v1;
+    (void)RecipCamZ;
+    (void)VertZ;
+    RwRaster *pLinear = RwRasterCreate(Width, Height, 32, rwRASTERTYPETEXTURE | rwRASTERFORMAT8888);
+    if (!pLinear)
+        return pRaster;
+    RwUInt8 *pPixels = RwRasterLock(pLinear, 0, rwRASTERLOCKWRITE | rwRASTERLOCKNOFETCH);
+    if (!pPixels)
+    {
+        RwRasterDestroy(pLinear);
+        return pRaster;
+    }
+    const float startColor = 128.0f;
+    const float endColor = 64.0f;
+    const float stepColor = (endColor - startColor) / Height;
+    float currColor = startColor;
+    for (int y = 0; y < Height; y++)
+    {
+        const RwUInt8 col = (RwUInt8)currColor;
+        RwUInt8 *row = pPixels + y * RwRasterGetStride(pLinear);
+        for (int x = 0; x < Width; x++)
+        {
+            row[x * 4 + 0] = col;
+            row[x * 4 + 1] = col;
+            row[x * 4 + 2] = col;
+            row[x * 4 + 3] = col;
+        }
+        currColor += stepColor;
+    }
+    RwRasterUnlock(pLinear);
+    RwCameraSetRaster(m_pShadowCamera, pLinear);
+    if (m_pShadowTexture)
+        RwTextureSetRaster(m_pShadowTexture, pLinear);
+    RwRasterDestroy(pRaster);
+    return pLinear;
+#else
     if (RwCameraBeginUpdate(m_pShadowCamera))
     {
         RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)NULL);
@@ -460,6 +527,7 @@ RwRaster *CShadowCamera::MakeGradientRaster()
     }
 
     return pRaster;
+#endif
 }
 
 void CShadowCamera::ApplyAlphaMapToRaster()
@@ -535,7 +603,13 @@ RwTexture *CShadowCamera::GetRwRenderTexture()
 }
 
 // Android's name; 0.0f there, D3D9's half texel here. cl reads it from .rdata (872670) rather than folding it
+#ifdef PLATFORM_3DS
+// task-62: superseded, PICA200 centers texels at half-pixel
+// const float TEXELOFFSET = 0.5f;
+const float TEXELOFFSET = 0.0f;
+#else
 const float TEXELOFFSET = 0.5f;
+#endif
 
 RwRaster *CShadowCamera::RasterResample(RwRaster *pSourceRaster)
 {
@@ -1102,6 +1176,19 @@ void CRealTimeShadowManager::Init()
     if (m_initialised)
         return;
 
+#ifdef PLATFORM_3DS
+    // task-62: CJ slot 0, 1 blur pass, lazy RTs
+    m_pRealTimeShadows[0] = new CRealTimeShadow;
+    m_pRealTimeShadows[0]->Create(true, 1, true);
+    PortRenderMarkOffscreenTarget(m_pRealTimeShadows[0]->m_ShadowCamera.GetRwRenderRaster(), true);
+    PortRenderMarkOffscreenTarget(m_pRealTimeShadows[0]->m_ResampleCamera.GetRwRenderRaster(), false);
+
+    m_IPCameraMB.Create(REALTIME_SHADOW_RESAMPLE_RES);
+    PortRenderMarkOffscreenTarget(m_IPCameraMB.GetRwRenderRaster(), false);
+    m_IPCameraGradient.Create(REALTIME_SHADOW_RESAMPLE_RES);
+
+    m_IPCameraGradient.MakeGradientRaster();
+#else
     for (int32 i = 0; i < MAX_NUM_REALTIME_SHADOWS; i++)
     {
         m_pRealTimeShadows[i] = new CRealTimeShadow;
@@ -1112,6 +1199,7 @@ void CRealTimeShadowManager::Init()
     m_IPCameraGradient.Create(REALTIME_SHADOW_RESAMPLE_RES);
 
     m_IPCameraGradient.MakeGradientRaster();
+#endif
     m_initialised = true;
 }
 
@@ -1149,9 +1237,32 @@ void CRealTimeShadowManager::Update()
         m_needReinit = false;
     }
 
-    for (int32 i = 0; i < MAX_NUM_REALTIME_SHADOWS; i++)
+#ifdef PLATFORM_3DS
+    // task-62: drop shadow and free VRAM when OFF
+    if (!PortVfxGetRealTimeShadow())
     {
-        if (m_pRealTimeShadows[i]->m_pPhysical)
+        if (m_initialised)
+        {
+            if (m_pRealTimeShadows[0])
+            {
+                if (m_pRealTimeShadows[0]->m_pPhysical)
+                    ReturnRealTimeShadow(m_pRealTimeShadows[0]);
+                m_pRealTimeShadows[0]->m_usedThisFrame = false;
+                PortRenderReleaseOffscreenTarget(m_pRealTimeShadows[0]->m_ShadowCamera.GetRwRenderRaster());
+                PortRenderReleaseOffscreenTarget(m_pRealTimeShadows[0]->m_ResampleCamera.GetRwRenderRaster());
+            }
+            PortRenderReleaseOffscreenTarget(m_IPCameraMB.GetRwRenderRaster());
+        }
+        return;
+    }
+    const int32 numShadows = 1;
+#else
+    const int32 numShadows = MAX_NUM_REALTIME_SHADOWS;
+#endif
+
+    for (int32 i = 0; i < numShadows; i++)
+    {
+        if (m_pRealTimeShadows[i] && m_pRealTimeShadows[i]->m_pPhysical)
         {
             if (m_pRealTimeShadows[i]->m_usedThisFrame)
                 m_pRealTimeShadows[i]->m_fadeVal =
@@ -1182,9 +1293,10 @@ void CRealTimeShadowManager::Update()
         }
     }
 
-    for (int32 i = 0; i < MAX_NUM_REALTIME_SHADOWS; i++)
+    for (int32 i = 0; i < numShadows; i++)
     {
-        m_pRealTimeShadows[i]->m_usedThisFrame = false;
+        if (m_pRealTimeShadows[i])
+            m_pRealTimeShadows[i]->m_usedThisFrame = false;
     }
 }
 
@@ -1192,11 +1304,20 @@ void CRealTimeShadowManager::ReInit()
 {
     for (int32 i = 0; i < MAX_NUM_REALTIME_SHADOWS; i++)
     {
+        if (!m_pRealTimeShadows[i])
+            continue;
         m_pRealTimeShadows[i]->m_ShadowCamera.ReInitRasters();
         m_pRealTimeShadows[i]->m_ResampleCamera.ReInitRasters();
+#ifdef PLATFORM_3DS
+        PortRenderMarkOffscreenTarget(m_pRealTimeShadows[i]->m_ShadowCamera.GetRwRenderRaster(), true);
+        PortRenderMarkOffscreenTarget(m_pRealTimeShadows[i]->m_ResampleCamera.GetRwRenderRaster(), false);
+#endif
     }
 
     m_IPCameraMB.ReInitRasters();
+#ifdef PLATFORM_3DS
+    PortRenderMarkOffscreenTarget(m_IPCameraMB.GetRwRenderRaster(), false);
+#endif
     m_IPCameraGradient.ReInitRasters();
 
     m_IPCameraGradient.MakeGradientRaster();
@@ -1205,11 +1326,12 @@ void CRealTimeShadowManager::ReInit()
 void CRealTimeShadowManager::DoShadowThisFrame(CPhysical *pPhysical)
 {
 #ifdef PLATFORM_3DS
-    // task-6.107: no real-time shadow on this port
-    // - camera textures have no storage: never reaches the screen
-    // - no shadow kept: callers store the blob shadow
-    // - Update then renders and casts nothing
-    return;
+    // task-62: superseded, gated real-time shadow for CJ only
+    // // task-6.107: no real-time shadow on this port
+    // return;
+    if (!PortVfxGetRealTimeShadow() || !pPhysical->GetIsTypePed() ||
+        pPhysical != (CPhysical *)CWorld::Players[CWorld::PlayerInFocus].pPed)
+        return;
 #endif
     bool8 isPlayer = false;
     if (pPhysical->GetIsTypePed())
@@ -1250,7 +1372,7 @@ CRealTimeShadow *CRealTimeShadowManager::GetRealTimeShadow(CPhysical *pPhysical)
         {
             for (int i = 1; i < MAX_NUM_REALTIME_SHADOWS; i++)
             {
-                if (m_pRealTimeShadows[i]->m_pPhysical == NULL)
+                if (m_pRealTimeShadows[i] && m_pRealTimeShadows[i]->m_pPhysical == NULL)
                     pRealTimeShadow = m_pRealTimeShadows[i];
             }
         }

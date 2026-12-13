@@ -205,5 +205,9 @@ void PortRenderSetCameraCopy(bool enabled);
 void PortRenderSetColorWriteMask(RwUInt32 mask);
 void PortRenderGetViewBasis(PortIm3DViewBasis *out);
 bool PortRenderGrabTopScreen(RwUInt8 *rgbxOut, int width, int height);
+// task-62: hardware bloom pass and lazy offscreen shadow RTs
+bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensity);
+void PortRenderMarkOffscreenTarget(RwRaster *raster, bool withDepth);
+void PortRenderReleaseOffscreenTarget(RwRaster *raster);
 
 #endif

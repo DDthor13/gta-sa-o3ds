@@ -25,3 +25,13 @@ C3D_RenderTarget *PortRenderTargetCreateSharedDepth(C3D_RenderTarget *primary)
     target->ownsDepth = false;
     return target;
 }
+
+// task-62: offscreen render target backed by a VRAM texture
+C3D_RenderTarget *PortRenderTargetCreateFromTex(C3D_Tex *tex, int depth16)
+{
+    if (!tex || !tex->data)
+        return NULL;
+    if (depth16)
+        return C3D_RenderTargetCreateFromTex(tex, GPU_TEXFACE_2D, 0, GPU_RB_DEPTH16);
+    return C3D_RenderTargetCreateFromTex(tex, GPU_TEXFACE_2D, 0, -1);
+}

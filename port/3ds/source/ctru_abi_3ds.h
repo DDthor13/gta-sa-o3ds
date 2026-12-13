@@ -15,6 +15,8 @@ extern "C" {
 DVLE_s *PortShaderEntry(DVLB_s *dvlb, unsigned index);
 // task-55: right-eye target sharing depth buffer under short-enum ABI
 C3D_RenderTarget *PortRenderTargetCreateSharedDepth(C3D_RenderTarget *primary);
+// task-62: offscreen render target backed by a VRAM texture
+C3D_RenderTarget *PortRenderTargetCreateFromTex(C3D_Tex *tex, int depth16);
 
 #ifdef __cplusplus
 }

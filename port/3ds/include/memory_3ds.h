@@ -40,7 +40,9 @@
 #define GTASA_3DS_TEXTURE_CONVERSION_BUDGET (4 * 1024 * 1024)
 // task-55: superseded, mono render target only
 // #define GTASA_3DS_RENDER_TARGET_BUDGET (1024 * 1024)
-#define GTASA_3DS_RENDER_TARGET_BUDGET (2 * 1024 * 1024)
+// task-62: superseded, stereo targets without offscreen bloom/shadow RTs
+// #define GTASA_3DS_RENDER_TARGET_BUDGET (2 * 1024 * 1024)
+#define GTASA_3DS_RENDER_TARGET_BUDGET (3 * 1024 * 1024)
 
 struct PortWorkerStackWatermark {
     unsigned char *bottom;

@@ -591,7 +591,9 @@ bool RenderMesh(const GeometryInstance *instance, RwUInt16 i, RwUInt32 flags, Po
         mesh.color = WHITE;
     if (!lit && !prelit) {
         mesh.texture = NULL;
-        mesh.color = WHITE;
+        // task-62: superseded, keep cached prelit weapons black in shadow pass
+        // mesh.color = WHITE;
+        mesh.color = OPAQUE_BLACK;
     }
     // task-61: gated MatFX env map pass on world and buildings
     if (allowMatfx && PortVfxGetMatFxEnv() && !vertices && instance->normals) {

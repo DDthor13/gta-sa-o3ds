@@ -2,6 +2,8 @@
 #ifdef PLATFORM_3DS
 #include "raster_texels_3ds.h"
 #include "repeatable_3ds.h"
+#include "vfx_settings_3ds.h"
+bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensity);
 #endif
 #include "../RwStuff/handy.h"
 #include "../RwStuff/lights.h"
@@ -605,8 +607,13 @@ void CPostEffects::Render()
     RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSCLAMP);
 #ifdef PLATFORM_3DS
     // task-53: copy front buffer only when an active effect reads it
+    // task-62: superseded, bloom VFX also reads front buffer
+    // bool needFrontBuffer = (m_bDarknessFilter && !m_bNightVision && !m_bInfraredVision) ||
+    //                        (m_bRadiosity && !m_bDarknessFilter) ||
+    //                        m_waterEnable || CWeather::UnderWaterness >= GetWaterFXStartUnderWaterness();
+    bool bloomActive = m_bRadiosity || (PortVfxGetBloom() && !m_bNightVision && !m_bInfraredVision);
     bool needFrontBuffer = (m_bDarknessFilter && !m_bNightVision && !m_bInfraredVision) ||
-                           (m_bRadiosity && !m_bDarknessFilter) ||
+                           (bloomActive && !m_bDarknessFilter) ||
                            m_waterEnable || CWeather::UnderWaterness >= GetWaterFXStartUnderWaterness();
     if (!needFrontBuffer && (m_bNightVision || m_bInfraredVision) &&
         !CCutsceneMgr::IsCutsceneRunning() && !CCutsceneMgr::IsCutsceneProcessing())
@@ -811,7 +818,13 @@ void CPostEffects::Render()
         Grain(m_InfraredVisionGrainStrength, true);
     }
 
+#ifdef PLATFORM_3DS
+    // task-62: superseded, also run when Bloom VFX is ON
+    // if (m_bRadiosity && !m_bDarknessFilter)
+    if ((m_bRadiosity || (PortVfxGetBloom() && !m_bNightVision && !m_bInfraredVision)) && !m_bDarknessFilter)
+#else
     if (m_bRadiosity && !m_bDarknessFilter)
+#endif
     {
         if (!m_bRadiosityBypassTimeCycleIntensityLimit)
             Radiosity(CTimeCycle::GetHighLightMinIntensity(), m_RadiosityFilterPasses, m_RadiosityRenderPasses,
@@ -1407,6 +1420,13 @@ void CPostEffects::HeatHazeFX(float fIntensity, bool bAlphaMaskMode)
 // the passes' quads are written out vertex by vertex, white and opaque
 void CPostEffects::Radiosity(Int32 intensityLimit, Int32 filterPasses, Int32 renderPasses, Int32 intensity)
 {
+#ifdef PLATFORM_3DS
+    // task-62: 128x64 PICA200 bright-pass, separable blur, additive bloom
+    (void)filterPasses;
+    (void)renderPasses;
+    PortRenderBloomPass(pRasterFrontBuffer, intensityLimit, intensity);
+    return;
+#endif
     Int32 i = 0;
     float u, v;
     Int32 downsampleSizeX = m_RadiosityPixelsX;

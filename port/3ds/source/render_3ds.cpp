@@ -82,6 +82,10 @@ const int MAX_TEXTURE_SIZE = 1024;
 const RwUInt32 TOP_TARGET_BYTES = 240 * 400 * 8;
 // task-55: shared-depth RGBA8 right-eye colour buffer (375 KiB)
 const RwUInt32 TOP_TARGET_RIGHT_BYTES = 240 * 400 * 4;
+// task-62: 64x128 ping-pong RGBA8 bloom targets (32 KiB each)
+const int BLOOM_WIDTH = 64;
+const int BLOOM_HEIGHT = 128;
+const RwUInt32 BLOOM_TARGET_BYTES = BLOOM_WIDTH * BLOOM_HEIGHT * 4;
 // Reference renderer size: 2 MiB
 const size_t GX_COMMAND_BUFFER_BYTES = C3D_DEFAULT_CMDBUF_SIZE * 8;
 // Three immediate attributes, four words each
@@ -161,10 +165,16 @@ struct RasterData {
     bool cameraCopy;
     bool cameraCleared;
     PortCameraCopyLayout copyLayout;
+    // task-62: lazy offscreen VRAM render target for shadow cameras
+    C3D_RenderTarget *offscreenTarget;
+    RwUInt32 offscreenBytes;
+    bool offscreenEligible;
+    bool offscreenDepth;
 
     RasterData()
         : pixels(NULL), palette(NULL), levels(1), lockedLevel(0), gpuBytes(0), lockAccess(0), pixelBytes(0),
-          allocated(false), alpha(false), vram(false), cameraCopy(false), cameraCleared(false)
+          allocated(false), alpha(false), vram(false), cameraCopy(false), cameraCleared(false),
+          offscreenTarget(NULL), offscreenBytes(0), offscreenEligible(false), offscreenDepth(false)
     {
         memset(&texture, 0, sizeof(texture));
         memset(&copyLayout, 0, sizeof(copyLayout));
@@ -272,6 +282,10 @@ struct RenderView {
     int eyes;
     bool valid;
     bool offscreen;
+    // task-62: active backed offscreen shadow render target
+    C3D_RenderTarget *offscreenTarget;
+    int offscreenWidth;
+    int offscreenHeight;
 };
 
 // World shader uniform registers
@@ -441,6 +455,22 @@ size_t transientPeak;
 C3D_Mtx im2dProjection;
 float im2dProjectionLeft = 0.0f;
 float im2dProjectionRight = DISPLAY_WIDTH;
+// task-62: offscreen ortho tracking and lazy bloom targets
+bool im2dProjectionOffscreen;
+int im2dProjectionOffscreenW;
+int im2dProjectionOffscreenH;
+C3D_RenderTarget *bloomTargets[2];
+C3D_Tex bloomTex[2];
+bool bloomUsedThisFrame;
+bool topNeedsBeginClear;
+struct PendingRenderTargetDelete {
+    C3D_RenderTarget *target;
+    void *colorVram;
+    size_t rtBytes;
+};
+const int MAX_PENDING_RT_DELETES = 32;
+PendingRenderTargetDelete pendingRtDeletes[MAX_PENDING_RT_DELETES];
+int pendingRtDeleteCount;
 C3D_Tex whiteTexture;
 bool graphicsOpen;
 bool frameActive;
@@ -2070,9 +2100,74 @@ void ReleaseVramTextureStorage(void *storage, size_t bytes)
     FreeVramTextureStorage(storage, bytes);
 }
 
+// task-62: delete offscreen render targets only when !frameActive
+void FreeRenderTargetNow(C3D_RenderTarget *target, void *colorVram, size_t rtBytes)
+{
+    if (target)
+        C3D_RenderTargetDelete(target);
+    if (colorVram)
+        vramFree(colorVram);
+    if (rtBytes)
+        PortMemoryRenderTargetFree(rtBytes);
+}
+
+void QueueRenderTargetDelete(C3D_RenderTarget *target, void *colorVram, size_t rtBytes)
+{
+    if (!target && !colorVram)
+        return;
+    if (!frameActive && graphicsOpen) {
+        FreeRenderTargetNow(target, colorVram, rtBytes);
+        return;
+    }
+    if (pendingRtDeleteCount < MAX_PENDING_RT_DELETES) {
+        PendingRenderTargetDelete &entry = pendingRtDeletes[pendingRtDeleteCount++];
+        entry.target = target;
+        entry.colorVram = colorVram;
+        entry.rtBytes = rtBytes;
+        return;
+    }
+    PortDiagFailure("rt release queue", NULL, 0);
+}
+
+void DrainPendingRenderTargetDeletes()
+{
+    if (frameActive)
+        return;
+    for (int i = 0; i < pendingRtDeleteCount; i++)
+        FreeRenderTargetNow(pendingRtDeletes[i].target, pendingRtDeletes[i].colorVram, pendingRtDeletes[i].rtBytes);
+    pendingRtDeleteCount = 0;
+}
+
+void ReleaseBloomTargets()
+{
+    for (int i = 0; i < 2; i++) {
+        if (mainContext.native.texture == &bloomTex[i]) {
+            mainContext.native.texture = &whiteTexture;
+            mainContext.native.textureValid = false;
+        }
+        if (bloomTargets[i] || bloomTex[i].data) {
+            QueueRenderTargetDelete(bloomTargets[i], bloomTex[i].data, BLOOM_TARGET_BYTES);
+            bloomTargets[i] = NULL;
+            memset(&bloomTex[i], 0, sizeof(bloomTex[i]));
+        }
+    }
+    bloomUsedThisFrame = false;
+}
+
 void ReleaseRaster(RasterData &data)
 {
-    if (data.allocated) {
+    // task-62: release lazy offscreen shadow render target safely
+    if (data.offscreenTarget) {
+        QueueRenderTargetDelete(data.offscreenTarget, data.allocated ? data.texture.data : NULL, data.offscreenBytes);
+        data.offscreenTarget = NULL;
+        data.offscreenBytes = 0;
+        data.allocated = false;
+        data.vram = false;
+        data.cameraCopy = false;
+        data.cameraCleared = false;
+        data.gpuBytes = 0;
+        memset(&data.texture, 0, sizeof(data.texture));
+    } else if (data.allocated) {
         // task-6.14: superseded
         // gpuTextureBytes -= data.gpuBytes;
         // C3D_TexDelete(&data.texture);
@@ -2991,19 +3086,46 @@ shaderProgram_s *WorldVariantProgram()
 
 void UpdateIm2DProjection(RenderContext &c)
 {
+    if (c.view.offscreenTarget) {
+        bool same = im2dProjectionOffscreen && im2dProjectionOffscreenW == c.view.offscreenWidth &&
+                    im2dProjectionOffscreenH == c.view.offscreenHeight;
+        if (!same) {
+            Mtx_Ortho(&im2dProjection, 0.0f, (float)c.view.offscreenWidth, 0.0f, (float)c.view.offscreenHeight, 0.0f,
+                      1.0f, true);
+            im2dProjectionOffscreen = true;
+            im2dProjectionOffscreenW = c.view.offscreenWidth;
+            im2dProjectionOffscreenH = c.view.offscreenHeight;
+        }
+        if (c.activeProgram != PROGRAM_IM2D) {
+            if (!same)
+                c.projectionProgram = PROGRAM_NONE;
+            return;
+        }
+        if (same && c.projectionProgram == PROGRAM_IM2D)
+            return;
+        SetMatrixUniform(c, projectionUniform, &im2dProjection, 4);
+        c.projectionProgram = PROGRAM_IM2D;
+        if (c.main)
+            PortCountersUniforms(4);
+        return;
+    }
     float left;
     float right;
     PortHudSqueezeRange(DISPLAY_WIDTH, DISPLAY_HEIGHT, PortHudFrontendActive(), &left, &right);
-    if (left == im2dProjectionLeft && right == im2dProjectionRight)
-        return;
-
-    Mtx_OrthoTilt(&im2dProjection, left, right, 240.0f, 0.0f, 0.0f, 1.0f, true);
-    im2dProjectionLeft = left;
-    im2dProjectionRight = right;
+    bool same = !im2dProjectionOffscreen && left == im2dProjectionLeft && right == im2dProjectionRight;
+    if (!same) {
+        Mtx_OrthoTilt(&im2dProjection, left, right, 240.0f, 0.0f, 0.0f, 1.0f, true);
+        im2dProjectionOffscreen = false;
+        im2dProjectionLeft = left;
+        im2dProjectionRight = right;
+    }
     if (c.activeProgram != PROGRAM_IM2D) {
-        c.projectionProgram = PROGRAM_NONE;
+        if (!same)
+            c.projectionProgram = PROGRAM_NONE;
         return;
     }
+    if (same && c.projectionProgram == PROGRAM_IM2D)
+        return;
     SetMatrixUniform(c, projectionUniform, &im2dProjection, 4);
     c.projectionProgram = PROGRAM_IM2D;
     if (c.main)
@@ -3035,7 +3157,7 @@ void UseProgram(RenderContext &c, ShaderProgram program)
     if (program == PROGRAM_IM2D) {
         UpdateIm2DProjection(c);
         // task-54: clip squeezed frontend Im2D to 4:3 columns
-        ApplyScissor(c, im2dProjectionLeft < 0.0f || im2dProjectionRight > DISPLAY_WIDTH);
+        ApplyScissor(c, !c.view.offscreenTarget && (im2dProjectionLeft < 0.0f || im2dProjectionRight > DISPLAY_WIDTH));
     } else {
         ApplyScissor(c, false);
     }
@@ -3295,9 +3417,18 @@ void ShutdownGraphics()
     // task-6.29: superseded one-argument form
     // PortTexCacheReport("shutdown");
     PortTexCacheReport("shutdown", false);
+    if (frameActive) {
+        C3D_FrameEnd(0);
+        frameActive = false;
+    }
+    mainContext.view.offscreenTarget = NULL;
+    mainContext.view.offscreenWidth = 0;
+    mainContext.view.offscreenHeight = 0;
+    ReleaseBloomTargets();
     for (std::map<RwRaster *, RasterData>::iterator item = rasterData.begin(); item != rasterData.end(); ++item)
         ReleaseRaster(item->second);
     rasterData.clear();
+    DrainPendingRenderTargetDeletes();
     // task-6.110: no slot outlives its node
     memset(rasterSlots, 0, sizeof(rasterSlots));
     // task-6.112: the copy arena's figures, then freed
@@ -3347,6 +3478,8 @@ void ShutdownGraphics()
     graphicsOpen = false;
     frameActive = false;
     topBound = false;
+    topNeedsBeginClear = false;
+    im2dProjectionOffscreen = false;
 }
 
 GPU_BLENDFACTOR BlendFactor(RwBlendFunction blend)
@@ -3894,6 +4027,13 @@ bool HasCameraCopy(RwRaster *raster)
     return CameraCopyLayout(raster) != NULL;
 }
 
+// task-62: backed offscreen render-target raster (shadow cameras)
+bool HasOffscreenTarget(RwRaster *raster)
+{
+    RasterData *data = GetRasterData(raster);
+    return data && data->allocated && data->offscreenTarget != NULL;
+}
+
 // task-55: clamp Im2D rhw to finite f24 range
 float SafeIm2DRhw(float value)
 {
@@ -3987,6 +4127,8 @@ RwInt32 ListedVertex(RwPrimitiveType type, RwInt32 i)
 // task-6.15: one screen pixel in Im2D X units
 float Im2DPixelX()
 {
+    if (im2dProjectionOffscreen)
+        return 1.0f;
     float span = im2dProjectionRight - im2dProjectionLeft;
     return span > 0.0f ? span / (float)DISPLAY_WIDTH : 1.0f;
 }
@@ -4120,7 +4262,10 @@ bool SkipCameraTexture(RenderContext &c, RwRaster *raster)
     // task-6.22: superseded
     // if (!CameraTexture(raster))
     //     return false;
-    if (!CameraTexture(raster) || HasCameraCopy(raster))
+    // task-62: superseded, backed offscreen shadow RTs are sampled too
+    // if (!CameraTexture(raster) || HasCameraCopy(raster))
+    //     return false;
+    if (!CameraTexture(raster) || HasCameraCopy(raster) || HasOffscreenTarget(raster))
         return false;
     c.frameStats.cameraTextureDraws++;
     return true;
@@ -4151,7 +4296,7 @@ bool ColourFilterQuad(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex
 bool DeferColourFilter(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *vertices, RwInt32 numVertices,
                        const RwImVertexIndex *indices, RwInt32 numIndices)
 {
-    if (HasCameraCopy(c.state.texture))
+    if (HasCameraCopy(c.state.texture) || HasOffscreenTarget(c.state.texture))
         return false;
     if (!ColourFilterQuad(c, type, vertices, numVertices, numIndices))
         return false;
@@ -4347,6 +4492,8 @@ void Im2DClip(const RwIm2DVertex &vertex, float clip[4])
 bool MeterIm2D(RenderContext &c, RwPrimitiveType type, const RwIm2DVertex *vertices, const RwImVertexIndex *indices,
                RwUInt32 count, float *measured = NULL)
 {
+    if (c.view.offscreenTarget)
+        return true;
     if (!FxBlended(c.state, c.state.vertexAlpha))
         return true;
     PortFxClass cls = FxClass();
@@ -4763,14 +4910,26 @@ void SetupView(RenderContext &c, RwCamera *camera)
     }
     d3dZ[3] = -d3dZ[2] * nearPlane;
     C3D_Mtx &projection = c.view.projection[0];
-    projection.r[0].x = d3dY[0];
-    projection.r[0].y = d3dY[1];
-    projection.r[0].z = d3dY[2];
-    projection.r[0].w = d3dY[3];
-    projection.r[1].x = -d3dX[0];
-    projection.r[1].y = -d3dX[1];
-    projection.r[1].z = -d3dX[2];
-    projection.r[1].w = -d3dX[3];
+    if (c.view.offscreenTarget) {
+        // task-62: untitled offscreen RT matches direct texture (u, v) 1:1
+        projection.r[0].x = d3dX[0];
+        projection.r[0].y = d3dX[1];
+        projection.r[0].z = d3dX[2];
+        projection.r[0].w = d3dX[3];
+        projection.r[1].x = -d3dY[0];
+        projection.r[1].y = -d3dY[1];
+        projection.r[1].z = -d3dY[2];
+        projection.r[1].w = -d3dY[3];
+    } else {
+        projection.r[0].x = d3dY[0];
+        projection.r[0].y = d3dY[1];
+        projection.r[0].z = d3dY[2];
+        projection.r[0].w = d3dY[3];
+        projection.r[1].x = -d3dX[0];
+        projection.r[1].y = -d3dX[1];
+        projection.r[1].z = -d3dX[2];
+        projection.r[1].w = -d3dX[3];
+    }
     projection.r[2].x = d3dZ[0] - d3dW[0];
     projection.r[2].y = d3dZ[1] - d3dW[1];
     projection.r[2].z = d3dZ[2] - d3dW[2];
@@ -4829,7 +4988,9 @@ void SetupView(RenderContext &c, RwCamera *camera)
     c.view.farPlane = farPlane;
     // Render-target cameras are TASK-6.4
     RwRaster *raster = RwCameraGetRaster(camera);
-    c.view.offscreen = raster && RwRasterGetType(raster) == rwRASTERTYPECAMERATEXTURE;
+    // task-62: superseded, backed offscreen targets draw normally
+    // c.view.offscreen = raster && RwRasterGetType(raster) == rwRASTERTYPECAMERATEXTURE;
+    c.view.offscreen = !c.view.offscreenTarget && raster && RwRasterGetType(raster) == rwRASTERTYPECAMERATEXTURE;
     c.view.valid = !c.view.offscreen;
     c.objectValid = false;
     // task-6.78: superseded, world only
@@ -5498,8 +5659,8 @@ void PortRenderPartPoint()
     // task-8.65: recorded ranges never split
     if (farVerify.recording)
         return;
-    if (!parts.frame || !frameActive || mainContext.frameStats.draws < parts.nextDraws || parts.count >= PARTS_MAX ||
-        mainContext.colourFilter.pending)
+    if (!parts.frame || !frameActive || mainContext.view.offscreenTarget ||
+        mainContext.frameStats.draws < parts.nextDraws || parts.count >= PARTS_MAX || mainContext.colourFilter.pending)
         return;
     gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
     if (queue->numEntries + PARTS_QUEUE_RESERVE > queue->maxEntries)
@@ -6772,14 +6933,14 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     // else
     //     ExitDirect(mainContext);
     bool grass = mesh.grassBend && grassProgramReady;
-    bool pedFrag = !grass && PortVfxGetFragLighting() && pedProgramReady && pedLightReady && mesh.skinned &&
-                   mesh.lit && mesh.directionals && mainContext.lightsLit && mainContext.currentLightsValid &&
-                   !mainContext.renderPassSet && !RENDER_DEBUG;
+    bool pedFrag = !grass && !mainContext.view.offscreenTarget && PortVfxGetFragLighting() && pedProgramReady &&
+                   pedLightReady && mesh.skinned && mesh.lit && mesh.directionals && mainContext.lightsLit &&
+                   mainContext.currentLightsValid && !mainContext.renderPassSet && !RENDER_DEBUG;
     UseProgram(mainContext, grass ? PROGRAM_GRASS : (pedFrag ? PROGRAM_PED : PROGRAM_WORLD));
     if (!pedFrag)
         UnbindPedLightEnv(mainContext);
     // task-6.46: one eye writes commands directly
-    if (!pedFrag && mainContext.direct.frame && mainContext.view.eyes == 1)
+    if (!pedFrag && !mainContext.view.offscreenTarget && mainContext.direct.frame && mainContext.view.eyes == 1)
         EnterDirect(mainContext);
     else
         ExitDirect(mainContext);
@@ -7585,6 +7746,10 @@ RwBool RasterShow(void *, void *, RwInt32)
         PortCountersFramePresent(ending, PortCountersNow(), commandBytes, latched - latch);
         frameActive = false;
         topBound = false;
+        topNeedsBeginClear = false;
+        mainContext.view.offscreenTarget = NULL;
+        mainContext.view.offscreenWidth = 0;
+        mainContext.view.offscreenHeight = 0;
         // task-6.1: superseded
         // if (presentedFrames < 1) {
         //     presentedFrames++;
@@ -7612,65 +7777,174 @@ RwBool RasterShow(void *, void *, RwInt32)
     return TRUE;
 }
 
+// task-62: drain GX queue before split or fill
+void EnsureGxQueueRoom(int margin)
+{
+    gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
+    if (queue->numEntries + margin > queue->maxEntries) {
+        gxCmdQueueRun(queue);
+        gxCmdQueueWait(queue, -1);
+        gxCmdQueueStop(queue);
+        gxCmdQueueClear(queue);
+    }
+}
+
+// task-62: flush pending draws and split command list cleanly
+void FlushAndSplitFrame(int queueMargin)
+{
+    FlushColourFilter(mainContext);
+    CollectFarList();
+    FarBreak(FAR_BREAK_PART);
+    ExitDirect(mainContext);
+    UnbindPedLightEnv(mainContext);
+    mainContext.direct.drawn = false;
+    PortSkinJobsJoinDrawn();
+    FlushForGpu(transientBuffer + parts.flushed, transientUsed - parts.flushed);
+    parts.flushed = transientUsed;
+    PortGpuFrameFlush();
+    EnsureGxQueueRoom(queueMargin);
+    C3D_FrameSplit(GX_CMDLIST_FLUSH);
+}
+
+// task-62: lazily allocate VRAM offscreen RT for shadow cameras
+bool EnsureOffscreenTarget(RasterData *data, int width, int height)
+{
+    if (!data || !data->offscreenEligible)
+        return false;
+    if (data->offscreenTarget)
+        return true;
+    if (width < 8 || height < 8 || width != height || width > 256 || (width & (width - 1)) != 0)
+        return false;
+    if (!C3D_TexInitVRAM(&data->texture, (u16)width, (u16)height, GPU_RGBA8))
+        return false;
+    C3D_TexSetFilter(&data->texture, GPU_LINEAR, GPU_LINEAR);
+    C3D_TexSetWrap(&data->texture, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    C3D_RenderTarget *target = PortRenderTargetCreateFromTex(&data->texture, data->offscreenDepth ? 1 : 0);
+    if (!target) {
+        C3D_TexDelete(&data->texture);
+        memset(&data->texture, 0, sizeof(data->texture));
+        return false;
+    }
+    RwUInt32 colorBytes = (RwUInt32)width * (RwUInt32)height * 4u;
+    RwUInt32 depthBytes = data->offscreenDepth ? (RwUInt32)width * (RwUInt32)height * 2u : 0u;
+    data->offscreenTarget = target;
+    data->offscreenBytes = colorBytes + depthBytes;
+    data->levels = 1;
+    data->gpuBytes = colorBytes;
+    data->allocated = true;
+    data->alpha = false;
+    data->vram = true;
+    data->cameraCopy = false;
+    data->cameraCleared = false;
+    PortMemoryRenderTargetAlloc(data->offscreenBytes);
+    return true;
+}
+
+// task-62: begin citro3d frame once for offscreen or topTarget
+bool EnsureFrameBegun(bool forTopTarget)
+{
+    if (frameActive)
+        return true;
+    unsigned long long start = PortCountersNow();
+    PaceFrame();
+    unsigned long long synced = PortCountersNow();
+    // Free retired offscreen and bloom targets before C3D_FrameBegin
+    if (!PortVfxGetBloom() && !bloomUsedThisFrame && (bloomTargets[0] || bloomTargets[1]))
+        ReleaseBloomTargets();
+    DrainPendingRenderTargetDeletes();
+    if (!C3D_FrameBegin(0))
+        return false;
+    PortCountersFrameBegin(start, synced, PortCountersNow(), C3D_GetDrawingTime());
+    PortGpuReleaseFrameBegin();
+    frameSerial++;
+    frameActive = true;
+    bloomUsedThisFrame = false;
+    mainContext.view.offscreenTarget = NULL;
+    mainContext.view.offscreenWidth = 0;
+    mainContext.view.offscreenHeight = 0;
+    // task-55: poll 3D slider once per frame with hysteresis
+    bool wasStereoActive = stereoState.active;
+    PortStereoUpdate(stereoState, osGet3DSliderState());
+    if (stereoState.active != wasStereoActive) {
+        char stereoDetail[96];
+        snprintf(stereoDetail, sizeof(stereoDetail), "state: enabled=%d slider=%.3f active=%d",
+                 stereoState.enabled ? 1 : 0, (double)stereoState.slider, stereoState.active ? 1 : 0);
+        PortDiagEvent("stereo", stereoDetail);
+    }
+    InvalidateNativeState(mainContext);
+    BeginDirectFrame(mainContext);
+    if (forTopTarget) {
+        C3D_RenderTargetClear(topTarget, C3D_CLEAR_ALL, BEGIN_CLEAR_COLOUR, 0);
+        topNeedsBeginClear = false;
+    } else {
+        topNeedsBeginClear = true;
+    }
+    UpdateIm2DProjection(mainContext);
+    transientUsed = 0;
+    frameMeshBytes = 0;
+    memset(&mainContext.frameStats, 0, sizeof(mainContext.frameStats));
+    memset(&mainContext.components, 0, sizeof(mainContext.components));
+    mainContext.debugDrawCount = 0;
+    mainContext.colourFilter.pending = false;
+    memset(&mainContext.debugFilter, 0, sizeof(mainContext.debugFilter));
+    return true;
+}
+
 RwBool CameraBegin(void *, void *cameraIn, RwInt32)
 {
     if (!graphicsOpen)
         return FALSE;
-    // task-60: skip offscreen camera-texture passes (e.g. CMirrors)
+    // task-62: handle backed offscreen shadow RTs, still skip CMirrors
     RwCamera *cam = (RwCamera *)cameraIn;
-    if (cam && RwCameraGetRaster(cam) && RwRasterGetType(RwCameraGetRaster(cam)) == rwRASTERTYPECAMERATEXTURE)
-        return FALSE;
+    RwRaster *camRaster = cam ? RwCameraGetRaster(cam) : NULL;
+    if (camRaster && RwRasterGetType(camRaster) == rwRASTERTYPECAMERATEXTURE) {
+        RasterData *data = GetRasterData(camRaster);
+        if (!data || !data->offscreenEligible)
+            return FALSE;
+        if (!EnsureOffscreenTarget(data, camRaster->width, camRaster->height))
+            return FALSE;
+        if (!EnsureFrameBegun(false))
+            return FALSE;
+        CollectFarList();
+        ExitDirect(mainContext);
+        UnbindPedLightEnv(mainContext);
+        if (worldUniforms.stereoParams >= 0)
+            C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.stereoParams, 0.0f, 0.0f, 0.0f, 0.0f);
+        if (im2dStereoUniform >= 0 && im2dStereoUniform != worldUniforms.stereoParams)
+            C3D_FVUnifSet(GPU_VERTEX_SHADER, im2dStereoUniform, 0.0f, 0.0f, 0.0f, 0.0f);
+        C3D_FrameDrawOn(data->offscreenTarget);
+        mainContext.native.scissorSqueezed = false;
+        mainContext.native.scissorValid = true;
+        topBound = false;
+        mainContext.view.offscreenTarget = data->offscreenTarget;
+        mainContext.view.offscreenWidth = camRaster->width;
+        mainContext.view.offscreenHeight = camRaster->height;
+        mainContext.view.eyes = 1;
+        SetupView(mainContext, cam);
+        UpdateIm2DProjection(mainContext);
+        return TRUE;
+    }
     // task-8.65: collect before a new camera
     CollectFarList();
     // task-6.71: re-begin on the bound target
     // - no handover, no framebuffer flush
     // - the far models' camera pairs
-    if (frameActive && topBound && mainContext.direct.active) {
+    if (frameActive && topBound && !mainContext.view.offscreenTarget && mainContext.direct.active) {
         if (cameraIn)
             SetupView(mainContext, (RwCamera *)cameraIn);
         return TRUE;
     }
     // task-6.46: citro3d switches targets
     ExitDirect(mainContext);
-    if (!frameActive) {
-        // task-8.5: superseded combined wait
-        // if (!C3D_FrameBegin(C3D_FRAME_SYNCDRAW))
-        //     return FALSE;
-        // SYNCDRAW's two waits, timed apart
-        unsigned long long start = PortCountersNow();
-        // task-6.32: superseded blank wait every frame
-        // C3D_FrameSync();
-        PaceFrame();
-        unsigned long long synced = PortCountersNow();
-        if (!C3D_FrameBegin(0))
-            return FALSE;
-        PortCountersFrameBegin(start, synced, PortCountersNow(), C3D_GetDrawingTime());
-        // Previous frame done; free what it read
-        PortGpuReleaseFrameBegin();
-        frameSerial++;
-        frameActive = true;
-        // task-55: poll 3D slider once per frame with hysteresis
-        bool wasStereoActive = stereoState.active;
-        PortStereoUpdate(stereoState, osGet3DSliderState());
-        if (stereoState.active != wasStereoActive) {
-            char stereoDetail[96];
-            snprintf(stereoDetail, sizeof(stereoDetail), "state: enabled=%d slider=%.3f active=%d",
-                     stereoState.enabled ? 1 : 0, (double)stereoState.slider, stereoState.active ? 1 : 0);
-            PortDiagEvent("stereo", stereoDetail);
-        }
-        InvalidateNativeState(mainContext);
-        BeginDirectFrame(mainContext);
+    if (!EnsureFrameBegun(true))
+        return FALSE;
+    mainContext.view.offscreenTarget = NULL;
+    mainContext.view.offscreenWidth = 0;
+    mainContext.view.offscreenHeight = 0;
+    if (topNeedsBeginClear) {
+        EnsureGxQueueRoom(4);
         C3D_RenderTargetClear(topTarget, C3D_CLEAR_ALL, BEGIN_CLEAR_COLOUR, 0);
-        UpdateIm2DProjection(mainContext);
-        // The GPU finished reading the ring
-        transientUsed = 0;
-        frameMeshBytes = 0;
-        memset(&mainContext.frameStats, 0, sizeof(mainContext.frameStats));
-        // task-6.126: direct component counts restart
-        memset(&mainContext.components, 0, sizeof(mainContext.components));
-        mainContext.debugDrawCount = 0;
-        mainContext.colourFilter.pending = false;
-        memset(&mainContext.debugFilter, 0, sizeof(mainContext.debugFilter));
+        topNeedsBeginClear = false;
     }
     C3D_FrameDrawOn(topTarget);
     // task-54: target bind resets hardware scissor
@@ -7679,10 +7953,29 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
     // task-6.100: after the target's full viewport
     ApplyViewSide();
     topBound = true;
+    UpdateIm2DProjection(mainContext);
     // task-6.16: superseded
     // C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &im2dProjection);
     if (cameraIn)
         SetupView(mainContext, (RwCamera *)cameraIn);
+    return TRUE;
+}
+
+// task-62: flush offscreen RT so subsequent passes sample fresh texels
+RwBool CameraEnd(void *, void *, RwInt32)
+{
+    if (!frameActive || !mainContext.view.offscreenTarget)
+        return TRUE;
+    FlushAndSplitFrame(4);
+    mainContext.view.offscreenTarget = NULL;
+    mainContext.view.offscreenWidth = 0;
+    mainContext.view.offscreenHeight = 0;
+    mainContext.view.valid = false;
+    topBound = false;
+    InvalidateNativeState(mainContext);
+    mainContext.projectionProgram = PROGRAM_NONE;
+    BindTexture(mainContext, 0, &whiteTexture);
+    mainContext.native.texture = &whiteTexture;
     return TRUE;
 }
 
@@ -7692,12 +7985,42 @@ RwBool CameraClear(void *cameraOut, void *colorIn, RwInt32 mode)
         debugClearColor = *(RwRGBA *)colorIn;
         debugClearMode = mode;
     }
-    // task-60: offscreen camera-texture clear never clears topTarget
+    // task-62: clear backed offscreen shadow RTs, skip unbacked CMirrors
     RwCamera *cam = (RwCamera *)cameraOut;
-    if (cam && RwCameraGetRaster(cam) && RwRasterGetType(RwCameraGetRaster(cam)) == rwRASTERTYPECAMERATEXTURE)
+    RwRaster *camRaster = cam ? RwCameraGetRaster(cam) : NULL;
+    if (camRaster && RwRasterGetType(camRaster) == rwRASTERTYPECAMERATEXTURE) {
+        RasterData *data = GetRasterData(camRaster);
+        if (!data || !data->offscreenEligible)
+            return TRUE;
+        if (!EnsureOffscreenTarget(data, camRaster->width, camRaster->height) || !EnsureFrameBegun(false))
+            return FALSE;
+        RwRGBA *color = (RwRGBA *)colorIn;
+        RwUInt32 clearColor = color ? (((RwUInt32)color->red << 24) | ((RwUInt32)color->green << 16) |
+                                       ((RwUInt32)color->blue << 8) | color->alpha)
+                                    : 0;
+        C3D_ClearBits bits = C3D_CLEAR_ALL;
+        if (!(mode & rwCAMERACLEARIMAGE))
+            bits = C3D_CLEAR_DEPTH;
+        else if (!(mode & (rwCAMERACLEARZ | rwCAMERACLEARSTENCIL)))
+            bits = C3D_CLEAR_COLOR;
+        if (!data->offscreenDepth) {
+            if (!(bits & C3D_CLEAR_COLOR))
+                return TRUE;
+            bits = C3D_CLEAR_COLOR;
+        }
+        bool hasPending = mainContext.direct.drawn || farVerify.recording || mainContext.writer.open ||
+                          PortGpuWords(mainContext.writer) > 0;
+        if (hasPending)
+            FlushAndSplitFrame(4);
+        else
+            EnsureGxQueueRoom(4);
+        C3D_RenderTargetClear(data->offscreenTarget, bits, clearColor, 0);
+        topBound = false;
         return TRUE;
+    }
     if (!frameActive)
         return FALSE;
+    topNeedsBeginClear = false;
     FlushColourFilter(mainContext);
     bool hasPending = parts.count > 0 || mainContext.frameStats.draws > 0 || mainContext.direct.drawn ||
                       farVerify.recording || mainContext.writer.open || PortGpuWords(mainContext.writer) > 0;
@@ -7735,14 +8058,10 @@ RwBool CameraClear(void *cameraOut, void *colorIn, RwInt32 mode)
         FlushForGpu(transientBuffer + parts.flushed, transientUsed - parts.flushed);
         parts.flushed = transientUsed;
         PortGpuFrameFlush();
-        gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
-        if (queue->numEntries + 4 > queue->maxEntries) {
-            gxCmdQueueRun(queue);
-            gxCmdQueueWait(queue, -1);
-            gxCmdQueueStop(queue);
-            gxCmdQueueClear(queue);
-        }
+        EnsureGxQueueRoom(4);
         C3D_FrameSplit(GX_CMDLIST_FLUSH);
+    } else {
+        EnsureGxQueueRoom(4);
     }
     C3D_RenderTargetClear(topTarget, bits, clearColor, 0);
     if (stereoState.active && topTargetRight && (bits & C3D_CLEAR_COLOR))
@@ -8026,7 +8345,9 @@ RwBool Standards(void *out, RwInt32 count)
         RwStandardFunc function;
     } table[] = {
         {rwSTANDARDCAMERABEGINUPDATE, CameraBegin},
-        {rwSTANDARDCAMERAENDUPDATE, NullTrue},
+        // task-62: superseded, offscreen RTs need end-of-pass flush
+        // {rwSTANDARDCAMERAENDUPDATE, NullTrue},
+        {rwSTANDARDCAMERAENDUPDATE, CameraEnd},
         {rwSTANDARDCAMERACLEAR, CameraClear},
         {rwSTANDARDRASTERCREATE, RasterCreate},
         {rwSTANDARDRASTERDESTROY, RasterDestroy},
@@ -8404,6 +8725,257 @@ bool PortRenderStereoActive()
 float PortRenderStereoSlider()
 {
     return stereoState.slider;
+}
+
+namespace {
+
+// task-62: lazily allocate 2x 64x128 RGBA8 bloom RTs (64KiB)
+bool EnsureBloomTargets()
+{
+    if (bloomTargets[0] && bloomTargets[1])
+        return true;
+    for (int i = 0; i < 2; i++) {
+        if (!C3D_TexInitVRAM(&bloomTex[i], BLOOM_WIDTH, BLOOM_HEIGHT, GPU_RGBA8)) {
+            ReleaseBloomTargets();
+            return false;
+        }
+        C3D_TexSetFilter(&bloomTex[i], GPU_LINEAR, GPU_LINEAR);
+        C3D_TexSetWrap(&bloomTex[i], GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+        bloomTargets[i] = PortRenderTargetCreateFromTex(&bloomTex[i], 0);
+        if (!bloomTargets[i]) {
+            C3D_TexDelete(&bloomTex[i]);
+            memset(&bloomTex[i], 0, sizeof(bloomTex[i]));
+            ReleaseBloomTargets();
+            return false;
+        }
+        PortMemoryRenderTargetAlloc(BLOOM_TARGET_BYTES);
+    }
+    static bool reported;
+    if (!reported) {
+        PortDiagEvent("renderer", "bloom targets 2x 64x128 RGBA8 vram (64KiB)");
+        reported = true;
+    }
+    return true;
+}
+
+void DrawBloomQuad(float u00, float v00, float u10, float v10, float u01, float v01, float u11, float v11, float r,
+                   float g, float b, float a)
+{
+    struct BloomVert {
+        float x, y, u, v;
+    };
+    const BloomVert verts[6] = {
+        {0.0f, 0.0f, u00, v00},
+        {(float)DISPLAY_WIDTH, 0.0f, u10, v10},
+        {0.0f, (float)DISPLAY_HEIGHT, u01, v01},
+        {(float)DISPLAY_WIDTH, 0.0f, u10, v10},
+        {(float)DISPLAY_WIDTH, (float)DISPLAY_HEIGHT, u11, v11},
+        {0.0f, (float)DISPLAY_HEIGHT, u01, v01},
+    };
+    C3D_ImmDrawBegin(GPU_TRIANGLES);
+    for (int i = 0; i < 6; i++) {
+        C3D_ImmSendAttrib(verts[i].x, verts[i].y, 0.5f, 0.0f);
+        C3D_ImmSendAttrib(r, g, b, a);
+        C3D_ImmSendAttrib(verts[i].u, verts[i].v, 0.0f, 1.0f);
+    }
+    C3D_ImmDrawEnd();
+}
+
+}  // namespace
+
+// task-62: 4-pass hardware bright-pass, separable H/V blur, additive bloom
+bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensity)
+{
+    if (!graphicsOpen || !frameActive || !topTarget || !frontBuffer || intensity <= 0)
+        return false;
+    while (frontBuffer->parent && frontBuffer->parent != frontBuffer)
+        frontBuffer = frontBuffer->parent;
+    RasterData *srcData = GetRasterData(frontBuffer);
+    if (!srcData || !srcData->allocated || !srcData->cameraCopy)
+        return false;
+    if (!EnsureBloomTargets())
+        return false;
+    if (!ReserveCommands(mainContext, 64))
+        return false;
+    bloomUsedThisFrame = true;
+
+    FlushAndSplitFrame(8);
+
+    // Full-screen tilted ortho matching topTarget and bloomTargets
+    C3D_BindProgram(&im2dProgram);
+    SetIm2DAttributes();
+    C3D_Mtx bloomProj;
+    Mtx_OrthoTilt(&bloomProj, 0.0f, (float)DISPLAY_WIDTH, (float)DISPLAY_HEIGHT, 0.0f, 0.0f, 1.0f, true);
+    C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &bloomProj);
+    if (im2dStereoUniform >= 0)
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, im2dStereoUniform, 0.0f, 0.0f, 0.0f, 0.0f);
+
+    C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+    C3D_AlphaTest(false, GPU_ALWAYS, 0);
+    C3D_StencilTest(false, GPU_ALWAYS, 0, 0, 0);
+    C3D_CullFace(GPU_CULL_NONE);
+
+    // Threshold and gain for warm daylight/night bloom without washout
+    int minThresh = intensity >= 200 ? 45 : 135;
+    int maxThresh = intensity >= 200 ? 205 : 175;
+    int thresh = intensityLimit < minThresh ? minThresh : (intensityLimit > maxThresh ? maxThresh : intensityLimit);
+    int headroom = 255 - thresh;
+    if (headroom < 64)
+        headroom = 64;
+    float gain = 255.0f / (float)headroom;
+    if (gain > 4.0f)
+        gain = 4.0f;
+    u32 gainByte = (u32)(gain * (255.0f / 4.0f) + 0.5f);
+    if (gainByte > 255u)
+        gainByte = 255u;
+    u32 threshColor = 0xff000000u | ((u32)thresh << 16) | ((u32)thresh << 8) | (u32)thresh;
+    u32 gainColor = 0xff000000u | (gainByte << 16) | (gainByte << 8) | gainByte;
+
+    // Pass 1: bright-pass downscale frontBuffer -> bloomTargets[0] (64x128)
+    C3D_FrameDrawOn(bloomTargets[0]);
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+    C3D_TexSetFilter(&srcData->texture, GPU_LINEAR, GPU_LINEAR);
+    C3D_TexSetWrap(&srcData->texture, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    C3D_TexBind(0, &srcData->texture);
+
+    C3D_TexEnv *env = C3D_GetTexEnv(0);
+    C3D_TexEnvInit(env);
+    C3D_TexEnvSrc(env, C3D_RGB, GPU_TEXTURE0, GPU_CONSTANT, GPU_CONSTANT);
+    C3D_TexEnvFunc(env, C3D_RGB, GPU_SUBTRACT);
+    C3D_TexEnvSrc(env, C3D_Alpha, GPU_CONSTANT, GPU_CONSTANT, GPU_CONSTANT);
+    C3D_TexEnvFunc(env, C3D_Alpha, GPU_REPLACE);
+    C3D_TexEnvColor(env, threshColor);
+
+    env = C3D_GetTexEnv(1);
+    C3D_TexEnvInit(env);
+    C3D_TexEnvSrc(env, C3D_RGB, GPU_PREVIOUS, GPU_CONSTANT, GPU_CONSTANT);
+    C3D_TexEnvFunc(env, C3D_RGB, GPU_MODULATE);
+    C3D_TexEnvScale(env, C3D_RGB, GPU_TEVSCALE_4);
+    C3D_TexEnvColor(env, gainColor);
+    for (int u = 2; u < 6; u++)
+        C3D_TexEnvInit(C3D_GetTexEnv(u));
+
+    const float uMin = 0.5f / (float)DISPLAY_WIDTH;
+    const float uMax = 1.0f - uMin;
+    const float vMin = 0.5f / (float)DISPLAY_HEIGHT;
+    const float vMax = 1.0f - vMin;
+    float u00, v00, u10, v10, u01, v01, u11, v11;
+    PortCameraCopyRemapUV(srcData->copyLayout, uMin, vMin, &u00, &v00);
+    PortCameraCopyRemapUV(srcData->copyLayout, uMax, vMin, &u10, &v10);
+    PortCameraCopyRemapUV(srcData->copyLayout, uMin, vMax, &u01, &v01);
+    PortCameraCopyRemapUV(srcData->copyLayout, uMax, vMax, &u11, &v11);
+    DrawBloomQuad(u00, v00, u10, v10, u01, v01, u11, v11, 1.0f, 1.0f, 1.0f, 1.0f);
+
+    EnsureGxQueueRoom(6);
+    C3D_FrameSplit(GX_CMDLIST_FLUSH);
+
+    // Simple TEX0 * PRIMARY_COLOR combiner for blur and composite
+    env = C3D_GetTexEnv(0);
+    C3D_TexEnvInit(env);
+    C3D_TexEnvSrc(env, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+    C3D_TexEnvFunc(env, C3D_Both, GPU_MODULATE);
+    for (int u = 1; u < 6; u++)
+        C3D_TexEnvInit(C3D_GetTexEnv(u));
+
+    static const float offsets[5] = {0.0f, 1.3846154f, -1.3846154f, 3.2307692f, -3.2307692f};
+    static const float weights[5] = {0.2270270f, 0.3162162f, 0.3162162f, 0.0702703f, 0.0702703f};
+
+    // Pass 2: horizontal blur along V axis (64x128)
+    C3D_FrameDrawOn(bloomTargets[1]);
+    C3D_TexBind(0, &bloomTex[0]);
+    for (int tap = 0; tap < 5; tap++) {
+        if (tap == 0)
+            C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+        else if (tap == 1)
+            C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ONE, GPU_ONE, GPU_ONE);
+        float dv = offsets[tap] / (float)BLOOM_HEIGHT;
+        float w = weights[tap];
+        DrawBloomQuad(1.0f, 1.0f + dv, 1.0f, dv, 0.0f, 1.0f + dv, 0.0f, dv, w, w, w, 1.0f);
+    }
+
+    EnsureGxQueueRoom(6);
+    C3D_FrameSplit(GX_CMDLIST_FLUSH);
+
+    // Pass 3: vertical blur along U axis (64x128)
+    C3D_FrameDrawOn(bloomTargets[0]);
+    C3D_TexBind(0, &bloomTex[1]);
+    for (int tap = 0; tap < 5; tap++) {
+        if (tap == 0)
+            C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+        else if (tap == 1)
+            C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ONE, GPU_ONE, GPU_ONE);
+        float du = offsets[tap] / (float)BLOOM_WIDTH;
+        float w = weights[tap];
+        DrawBloomQuad(1.0f + du, 1.0f, 1.0f + du, 0.0f, du, 1.0f, du, 0.0f, w, w, w, 1.0f);
+    }
+
+    EnsureGxQueueRoom(6);
+    C3D_FrameSplit(GX_CMDLIST_FLUSH);
+
+    // Pass 4: additive composite onto topTargetRight (if stereo) and topTarget
+    float scale = (float)intensity * (4.0f / 255.0f);
+    if (scale > 0.85f)
+        scale = 0.85f;
+    C3D_TexBind(0, &bloomTex[0]);
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ONE, GPU_ZERO, GPU_ONE);
+    if (stereoState.active && topTargetRight) {
+        C3D_FrameDrawOn(topTargetRight);
+        ApplyViewSide();
+        DrawBloomQuad(1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, scale, scale, scale, 1.0f);
+    }
+    C3D_FrameDrawOn(topTarget);
+    ApplyViewSide();
+    DrawBloomQuad(1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, scale, scale, scale, 1.0f);
+
+    // Leave topTarget bound and force clean state reload for HUD/post-fx
+    C3D_TexBind(0, &whiteTexture);
+    mainContext.native.texture = &whiteTexture;
+    InvalidateNativeState(mainContext);
+    im2dProjectionOffscreen = false;
+    im2dProjectionLeft = -1.0f;
+    im2dProjectionRight = -1.0f;
+    mainContext.projectionProgram = PROGRAM_NONE;
+    mainContext.activeProgram = PROGRAM_NONE;
+    mainContext.native.scissorSqueezed = false;
+    mainContext.native.scissorValid = true;
+    topBound = true;
+    return true;
+}
+
+// task-62: mark camera-texture raster as eligible for lazy offscreen RT
+void PortRenderMarkOffscreenTarget(RwRaster *raster, bool withDepth)
+{
+    if (!raster)
+        return;
+    while (raster->parent && raster->parent != raster)
+        raster = raster->parent;
+    RasterData *data = GetRasterData(raster);
+    if (!data)
+        return;
+    data->offscreenEligible = true;
+    data->offscreenDepth = withDepth;
+}
+
+// task-62: free lazy offscreen RT VRAM while keeping eligibility intact
+void PortRenderReleaseOffscreenTarget(RwRaster *raster)
+{
+    if (!raster)
+        return;
+    while (raster->parent && raster->parent != raster)
+        raster = raster->parent;
+    RasterData *data = GetRasterData(raster);
+    if (!data || !data->offscreenTarget)
+        return;
+    ForgetBoundRaster(mainContext, raster, data);
+    QueueRenderTargetDelete(data->offscreenTarget, data->allocated ? data->texture.data : NULL, data->offscreenBytes);
+    data->offscreenTarget = NULL;
+    data->offscreenBytes = 0;
+    data->allocated = false;
+    data->vram = false;
+    data->cameraCopy = false;
+    data->cameraCleared = false;
+    data->gpuBytes = 0;
+    memset(&data->texture, 0, sizeof(data->texture));
 }
 
 extern "C" Result __wrap_GX_ProcessCommandList(u32 *buffer, u32 size, u8 flags)
