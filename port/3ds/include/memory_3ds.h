@@ -7,7 +7,8 @@
 #define GTASA_3DS_MAIN_STACK_SIZE (1024 * 1024)
 #define GTASA_3DS_HEAP_BUDGET (48 * 1024 * 1024)
 #define GTASA_3DS_LINEAR_HEAP_SIZE (60 * 1024 * 1024)
-#define GTASA_3DS_STREAMING_MEMORY_BUDGET (20 * 1024 * 1024)
+// Maximum streaming pool budget; smaller memory grants scale this down.
+#define GTASA_3DS_STREAMING_MEMORY_BUDGET (24 * 1024 * 1024)
 #define GTASA_3DS_STREAMING_BUFFER_SECTORS 1536
 #define GTASA_3DS_DECODER_BUDGET (4 * 1024 * 1024)
 #define GTASA_3DS_DECODER_STACK_SIZE (128 * 1024)
@@ -27,7 +28,7 @@
 // Each 96 KiB stream slot holds 512 ms of 48 kHz stereo audio.
 #define GTASA_3DS_AUDIO_STREAM_SLOT_SIZE 0x18000
 // Maximum texture pool budget; smaller memory grants scale this down.
-#define GTASA_3DS_TEXTURE_BUDGET (32 * 1024 * 1024)
+#define GTASA_3DS_TEXTURE_BUDGET (40 * 1024 * 1024)
 // Texture pool headroom reserved for non-streamed textures.
 #define GTASA_3DS_TEXTURE_POOL_RESERVE (1024 * 1024)
 // Minimum free linear memory kept available outside the texture pool.

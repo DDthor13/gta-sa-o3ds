@@ -53,6 +53,8 @@ const unsigned char SENTINEL = 0x5a;
 int failures;
 char lastEvent[512];
 char heapEvent[512];
+char streamingEvent[512];
+char rendererEvent[512];
 char decoderEvent[512];
 // Track live allocator base pointers and detect invalid or nested frees
 void *liveBases[64];
@@ -154,6 +156,9 @@ void TestReservationBudgets()
     const size_t referenceHeapSize = (124 - 8 - 60) * 1024 * 1024;
     CHECK(referenceHeapSize == 56 * 1024 * 1024);
     CHECK(GTASA_3DS_LINEAR_HEAP_SIZE == 60 * 1024 * 1024);
+    CHECK(GTASA_3DS_TEXTURE_BUDGET == 40 * 1024 * 1024);
+    CHECK(GTASA_3DS_STREAMING_MEMORY_BUDGET == 24 * 1024 * 1024);
+    CHECK(GTASA_3DS_LINEAR_SPARE == 4 * 1024 * 1024);
     CHECK(GTASA_3DS_HEAP_BUDGET + GTASA_3DS_MAIN_STACK_SIZE <= referenceHeapSize);
     CHECK(GTASA_3DS_STREAMING_MEMORY_BUDGET + GTASA_3DS_DECODER_BUDGET +
               GTASA_3DS_AUDIO_PCM_BUDGET + GTASA_3DS_LOCKED_TEXTURE_BUDGET +
@@ -162,9 +167,12 @@ void TestReservationBudgets()
     CHECK(GTASA_3DS_TEXTURE_BUDGET +
               GTASA_3DS_AUDIO_OUTPUT_FRAMES * GTASA_3DS_AUDIO_OUTPUT_BUFFERS * 4 + 256 * 1024 <=
           GTASA_3DS_LINEAR_HEAP_SIZE);
+    CHECK(GTASA_3DS_TEXTURE_BUDGET + GTASA_3DS_LINEAR_SPARE <= GTASA_3DS_LINEAR_HEAP_SIZE);
     PortMemorySnapshot("reservations");
     CHECK(strstr(heapEvent, "heapSize=58720256 linearSize=62914560") != NULL);
     CHECK(strstr(heapEvent, "/50331648") != NULL);
+    CHECK(strstr(streamingEvent, "residentHW=0/25165824") != NULL);
+    CHECK(strstr(rendererEvent, "textureHW=0/41943040") != NULL);
 }
 
 void TestAllocator()
@@ -295,6 +303,10 @@ void PortDiagEvent(const char *event, const char *detail)
     snprintf(lastEvent, sizeof(lastEvent), "%s: %s", event, detail);
     if (strcmp(event, "memory heap") == 0)
         snprintf(heapEvent, sizeof(heapEvent), "%s: %s", event, detail);
+    if (strcmp(event, "memory streaming") == 0)
+        snprintf(streamingEvent, sizeof(streamingEvent), "%s: %s", event, detail);
+    if (strcmp(event, "memory renderer") == 0)
+        snprintf(rendererEvent, sizeof(rendererEvent), "%s: %s", event, detail);
     if (strcmp(event, "memory decoder") == 0)
         snprintf(decoderEvent, sizeof(decoderEvent), "%s: %s", event, detail);
 }
@@ -311,6 +323,12 @@ void TestTexturePool()
 {
     CHECK(PortMemoryTextureBudget() == GTASA_3DS_TEXTURE_BUDGET);
     CHECK(PortMemoryStreamingBudget() == GTASA_3DS_STREAMING_MEMORY_BUDGET);
+    CHECK(PortMemoryTextureBudget() == 40 * 1024 * 1024);
+    CHECK(PortMemoryStreamingBudget() == 24 * 1024 * 1024);
+    CHECK(PortMemoryTexturePoolFree() == 40 * 1024 * 1024);
+    PortMemorySetBudgets(27979776, 21 * 1024 * 1024);
+    CHECK(PortMemoryTextureBudget() == 27979776 && PortMemoryStreamingBudget() == 21 * 1024 * 1024);
+    CHECK(PortMemoryTexturePoolFree() == 27979776);
     PortMemorySetBudgets(1000, 500);
     CHECK(PortMemoryTextureBudget() == 1000 && PortMemoryStreamingBudget() == 500);
     PortMemoryTextureAlloc(800, 0);
