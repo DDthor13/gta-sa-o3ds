@@ -42,6 +42,7 @@
 #include "stream_counters_3ds.h"
 #include "suspend_3ds.h"
 #include "repeatable_3ds.h"
+#include "sweep_ground_3ds.h"
 #include "texcache_3ds.h"
 #include "texcache_generate_3ds.h"
 #include "texcache_reader_3ds.h"
@@ -52,6 +53,9 @@
 #include "Animation/AnimManager.h"
 #include "Animation/CutsceneMgr.h"
 #include "Animation/RpAnimBlend.h"
+#include "Collision/ColPoint.h"
+#include "Collision/ColTriangle.h"
+#include "Collision/Collision.h"
 #include "Control/carctrl.h"
 #include "Control/cheat.h"
 #include "Control/replay.h"
@@ -202,6 +206,9 @@ int testSweepMisses;
 // Ground height at the last sweep's point
 float testSweepGround;
 bool testSweepArrived;
+// Pinned sweep arrival pose held while streaming settles for a snap.
+bool testSweepSnapHold;
+float testSweepSnapX, testSweepSnapY, testSweepSnapHeading;
 // Clock and weather values held across frames by scripted commands.
 bool testClockHeld;
 int testClockHours;
@@ -1107,9 +1114,85 @@ void TestInputSweepStart(CPlayerPed *ped, int index)
     }
     testSweepTravelled = 0.0f;
     testSweepMisses = 0;
+    testSweepSnapHold = false;
     snprintf(detail, sizeof(detail), "from %.1f,%.1f,%.1f to %d,%d speed=%d", testSweepStartX, testSweepStartY,
              testSweepZ, step.args[0], step.args[1], step.args[2]);
     PortDiagEvent("test input: sweep", detail);
+}
+
+// Collect vertical hits across buildings while skipping hits starting inside volumes.
+static int TestInputSweepCollectHits(float x, float y, float topZ, float bottomZ, float *hits, int maxHits)
+{
+    int count = 0;
+    CWorld::AdvanceCurrentScanCode();
+    int32 sectorX = SECTOR_FROM_COORD(x);
+    int32 sectorY = SECTOR_FROM_COORD(y);
+    const CColLine worldLine(CVector(x, y, topZ), CVector(x, y, bottomZ));
+    CPtrNode *pNode = CWorld::GetSector(sectorX, sectorY).GetOverlapBuildingPtrList().GetHeadPtr();
+    while (pNode && count < maxHits) {
+        CEntity *pEntity = (CEntity *)pNode->GetPtr();
+        pNode = pNode->GetNextPtr();
+        if (!pEntity || pEntity->GetScanCode() == CWorld::GetCurrentScanCode() || !pEntity->GetUsesCollision() ||
+            pEntity == CWorld::pIgnoreEntity)
+            continue;
+        pEntity->SetScanCode(CWorld::GetCurrentScanCode());
+        CColModel &colModel = pEntity->GetColModel();
+        CCollisionData *pColData = colModel.GetCollisionData();
+        if (!pColData)
+            continue;
+        CMatrix localMat;
+        const CMatrix *pMat;
+        if (pEntity->HasFullTransform()) {
+            pMat = &((const CEntity *)pEntity)->GetMatrix();
+        } else {
+            pEntity->m_transform.UpdateMatrix(&localMat);
+            pMat = &localMat;
+        }
+        const CMatrix &mat = *pMat;
+        CColLine tempLine;
+        float dx = worldLine.m_vecStart.x - mat.tx;
+        float dy = worldLine.m_vecStart.y - mat.ty;
+        float dz = worldLine.m_vecStart.z - mat.tz;
+        tempLine.m_vecStart.x = dx * mat.xx + dy * mat.yx + dz * mat.zx;
+        tempLine.m_vecStart.y = dx * mat.xy + dy * mat.yy + dz * mat.zy;
+        tempLine.m_vecStart.z = dx * mat.xz + dy * mat.yz + dz * mat.zz;
+        dx = worldLine.m_vecEnd.x - mat.tx;
+        dy = worldLine.m_vecEnd.y - mat.ty;
+        dz = worldLine.m_vecEnd.z - mat.tz;
+        tempLine.m_vecEnd.x = dx * mat.xx + dy * mat.yx + dz * mat.zx;
+        tempLine.m_vecEnd.y = dx * mat.xy + dy * mat.yy + dz * mat.zy;
+        tempLine.m_vecEnd.z = dx * mat.xz + dy * mat.yz + dz * mat.zz;
+        if (!CCollision::TestLineBox(tempLine, colModel.GetBoundBox()))
+            continue;
+
+        CColPoint colPoint;
+        // Skip interior sphere or box hits that would otherwise hide ground below.
+        for (int32 i = 0; i < pColData->m_nNoOfSpheres && count < maxHits; i++) {
+            float ratio = 1.0f;
+            if (CCollision::ProcessLineSphere(tempLine, pColData->m_pSphereArray[i], colPoint, ratio) &&
+                ratio > 1e-4f) {
+                hits[count++] = (mat * colPoint.GetPosition()).z;
+            }
+        }
+        for (int32 i = 0; i < pColData->m_nNoOfBoxes && count < maxHits; i++) {
+            float ratio = 1.0f;
+            if (CCollision::ProcessLineBox(tempLine, pColData->m_pBoxArray[i], colPoint, ratio) && ratio > 1e-4f) {
+                hits[count++] = (mat * colPoint.GetPosition()).z;
+            }
+        }
+        if (pColData->m_nNoOfTriangles > 0) {
+            CCollision::CalculateTrianglePlanes(pColData);
+            for (int32 i = 0; i < pColData->m_nNoOfTriangles && count < maxHits; i++) {
+                float ratio = 1.0f;
+                if (CCollision::ProcessLineTriangle(tempLine, pColData->m_pTriCompressedVectorArray,
+                                                    pColData->m_pTriangleArray[i], pColData->m_pTrianglePlaneArray[i],
+                                                    colPoint, ratio, NULL)) {
+                    hits[count++] = (mat * colPoint.GetPosition()).z;
+                }
+            }
+        }
+    }
+    return count;
 }
 
 // Advance one frame of a linear position sweep.
@@ -1119,6 +1202,7 @@ void TestInputSweepStart(CPlayerPed *ped, int index)
 void TestInputSweepMove(CPlayerPed *ped)
 {
     const float CLIMB = 3.0f;
+    const int MAX_HITS = 64;
     char detail[128];
     // A deadline ended the step
     if (testSweepStep != testInputStep || FindPlayerVehicle()) {
@@ -1128,12 +1212,14 @@ void TestInputSweepMove(CPlayerPed *ped)
     const Port3dsScriptStep &step = testInput.steps[testSweepStep];
     // The speed as the streaming last saw it
     float seen = FindPlayerSpeed().Magnitude() * 50.0f;
-    testSweepTravelled += step.args[2] * CTimer::GetTimeStepInSeconds();
+    float stepDist = step.args[2] * CTimer::GetTimeStepInSeconds();
+    testSweepTravelled += stepDist;
     float x, y, heading;
     bool done = Port3dsInputScriptSweep(step, testSweepStartX, testSweepStartY, testSweepTravelled, &x, &y, &heading);
-    bool ground = false;
-    float z = CWorld::FindGroundZFor3DCoord(x, y, testSweepZ + CLIMB, &ground, NULL);
-    if (ground)
+    float hits[MAX_HITS];
+    int hitCount = TestInputSweepCollectHits(x, y, testSweepZ + CLIMB, WORLD_LINE_TEST_BOTTOM_Z, hits, MAX_HITS);
+    float z = 0.0f;
+    if (Port3dsSweepSelectGroundZ(hits, hitCount, testSweepZ, stepDist, CLIMB, &z))
         testSweepZ = z;
     else
         testSweepMisses++;
@@ -1162,6 +1248,10 @@ void TestInputSweepMove(CPlayerPed *ped)
     // A label snaps here, as a snap step does
     if (waits) {
         testSnap = &step;
+        testSweepSnapHold = true;
+        testSweepSnapX = x;
+        testSweepSnapY = y;
+        testSweepSnapHeading = heading;
         testInputHold = true;
         testInputHoldStart = TestInputNow();
         testInputQuietSince = 0;
@@ -1589,8 +1679,18 @@ void TestInputCommandUpdate()
         TestInputBurnMove();
     if (testDamageCar)
         TestInputDamageMove();
-    if (!testInputHold)
+    if (!testInputHold) {
+        testSweepSnapHold = false;
         return;
+    }
+    // Keep the arrived sweep pose against surrounding collision while streaming settles.
+    if (testSweepSnapHold && testSnap && ped) {
+        ped->Teleport(CVector(testSweepSnapX, testSweepSnapY,
+                              testSweepGround + ped->GetDistanceFromCentreOfMassToBaseOfModel()),
+                      false);
+        ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+        TestInputLook(ped, testSweepSnapHeading);
+    }
     u64 now = TestInputNow();
     // Hold the simulation frozen for a fixed number of snap frames.
     if (testSnapFreeze) {
@@ -1626,6 +1726,7 @@ void TestInputCommandUpdate()
         TestInputSnapCounters(*testSnap);
         testSnapLine = testSnap;
         testSnap = NULL;
+        testSweepSnapHold = false;
         CTimer::m_CodePause = true;
         testSnapFreeze = SNAP_FREEZE_FRAMES;
         return;

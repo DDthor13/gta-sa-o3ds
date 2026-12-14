@@ -1,6 +1,7 @@
 #include "../source/input_script_3ds.h"
 #include "draw_passes_3ds.h"
 #include "fx_fill_3ds.h"
+#include "sweep_ground_3ds.h"
 #include "vertex_path_3ds.h"
 #include "vfx_settings_3ds.h"
 
@@ -816,6 +817,49 @@ void CheckStereo()
     CHECK(Port3dsParseInputScript("0 stereo abc\n", &script) == 1);
 }
 
+// Verify sweep ground height selection against bridge decks, ramps, and overhead hits
+static void CheckSweepGround()
+{
+    CHECK(fabsf(Port3dsSweepStepClimb(1.0f, 3.0f) - 1.10f) < 0.0001f);
+    CHECK(fabsf(Port3dsSweepStepClimb(0.0f, 3.0f) - 0.35f) < 0.0001f);
+    CHECK(fabsf(Port3dsSweepStepClimb(5.0f, 3.0f) - 3.0f) < 0.0001f);
+    CHECK(Port3dsSweepStepClimb(1.0f, 0.0f) == 0.0f);
+
+    float out = -999.0f;
+    // Multi-layer deck with overhead cable/beam selects road top, not cable or underside
+    const float bridgeHits[] = {62.2f, 60.05f, 59.35f};
+    CHECK(Port3dsSweepSelectGroundZ(bridgeHits, 3, 60.0f, 1.0f, 3.0f, &out));
+    CHECK(fabsf(out - 60.05f) < 0.0001f);
+
+    const float unsortedHits[] = {59.35f, 64.0f, 62.2f, 60.05f};
+    CHECK(Port3dsSweepSelectGroundZ(unsortedHits, 4, 60.0f, 1.0f, 3.0f, &out));
+    CHECK(fabsf(out - 60.05f) < 0.0001f);
+
+    // Uphill ramp within the horizontal step climb budget climbs smoothly
+    const float rampHits[] = {60.85f, 59.5f};
+    CHECK(Port3dsSweepSelectGroundZ(rampHits, 2, 60.0f, 1.0f, 3.0f, &out));
+    CHECK(fabsf(out - 60.85f) < 0.0001f);
+
+    // Vertical ledge with no roadway below falls back to lowest hit within maxClimb
+    const float ledgeHits[] = {62.8f, 61.7f};
+    CHECK(Port3dsSweepSelectGroundZ(ledgeHits, 2, 60.0f, 1.0f, 3.0f, &out));
+    CHECK(fabsf(out - 61.7f) < 0.0001f);
+
+    // Downhill drop ignores overhead hit and takes highest road below climb limit
+    const float dropHits[] = {62.0f, 57.5f, 56.8f};
+    CHECK(Port3dsSweepSelectGroundZ(dropHits, 3, 60.0f, 1.0f, 3.0f, &out));
+    CHECK(fabsf(out - 57.5f) < 0.0001f);
+
+    // Hits only above maxClimb or empty candidates return false without overwriting out
+    out = -123.0f;
+    const float tooHigh[] = {63.1f};
+    CHECK(!Port3dsSweepSelectGroundZ(tooHigh, 1, 60.0f, 1.0f, 3.0f, &out));
+    CHECK(out == -123.0f);
+    CHECK(!Port3dsSweepSelectGroundZ(bridgeHits, 0, 60.0f, 1.0f, 3.0f, &out));
+    CHECK(!Port3dsSweepSelectGroundZ(NULL, 3, 60.0f, 1.0f, 3.0f, &out));
+    CHECK(!Port3dsSweepSelectGroundZ(bridgeHits, 3, 60.0f, 1.0f, 3.0f, NULL));
+}
+
 int main()
 {
     CheckCommands();
@@ -825,6 +869,7 @@ int main()
     CheckFxCuts();
     CheckFxClasses();
     CheckSweep();
+    CheckSweepGround();
     CheckVehicleLod();
     CheckVehicleWheels();
     CheckWheelSets();
