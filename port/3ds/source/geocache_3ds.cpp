@@ -18,7 +18,9 @@
 #include <3ds.h>
 
 #include "diagnostics_3ds.h"
+#include "memory_3ds.h"
 #include "render_3ds.h"
+#include "stream_counters_3ds.h"
 #include "threads_3ds.h"
 #endif
 
@@ -35,6 +37,11 @@ const uint32_t SCAN_CHUNK = 64;
 const size_t WORKER_STACK_BYTES = 32 * 1024;
 const int WORKER_PRIORITY = 0x34;
 const uint64_t PROGRESS_INTERVAL_MS = 5000;
+#ifdef __3DS__
+const uint32_t MAX_REMAP_SECTORS = GTASA_3DS_STREAMING_BUFFER_SECTORS / 2;
+#else
+const uint32_t MAX_REMAP_SECTORS = 768;
+#endif
 
 const char DATA_DIR[] = "sdmc:/3ds/gtasa";
 const char CACHE_DIR[] = "sdmc:/3ds/gtasa/cache";
@@ -60,10 +67,17 @@ struct RegisteredArchive {
 struct ModelEntry {
     uint8_t imgIndex;
     uint8_t state;
+    bool remapped;
     uint32_t dirEntryIndex;
     char name[24];
-    uint32_t sector;
-    uint32_t sectors;
+    uint32_t origSector;
+    uint32_t origSectors;
+    uint32_t nativeSector;
+    uint32_t nativeSectors;
+    uint32_t nativeBytes;
+    uint32_t nativeCrc;
+    uint32_t cachedChargeBytes;
+    uint64_t requestUs;
 };
 
 struct QueueItem {
@@ -84,6 +98,8 @@ bool cacheInit;
 bool initialized;
 bool cacheReady;
 bool cacheRebuilt;
+uint32_t startupAppendSector;
+int geoCacheImageIndex = -1;
 
 QueueItem queue[QUEUE_CAPACITY];
 uint32_t queueHead;
@@ -101,7 +117,20 @@ uint32_t alreadyCachedCount;
 uint32_t excludedCount;
 uint32_t droppedCount;
 uint32_t failedCount;
+uint32_t fallbackCount;
 uint64_t writtenBytes;
+
+uint32_t loadedCachedCount;
+uint64_t loadCachedUsTotal;
+uint64_t loadedCachedHeapBytes;
+uint64_t loadedCachedBlockBytes;
+uint64_t reqConvCachedUsTotal;
+uint32_t reqConvCachedCount;
+
+uint32_t loadedUncachedCount;
+uint64_t loadUncachedUsTotal;
+uint64_t reqConvUncachedUsTotal;
+uint32_t reqConvUncachedCount;
 
 uint64_t mainUsTotal;
 uint32_t mainUsMaxFrame;
@@ -113,6 +142,7 @@ uint64_t lastProgressMs;
 
 #ifdef __3DS__
 LightLock queueLock;
+LightLock cacheFileLock;
 CondVar queueSignal;
 CondVar idleSignal;
 bool syncReady;
@@ -125,6 +155,7 @@ void EnsureSync()
     if (syncReady)
         return;
     LightLock_Init(&queueLock);
+    LightLock_Init(&cacheFileLock);
     CondVar_Init(&queueSignal);
     CondVar_Init(&idleSignal);
     syncReady = true;
@@ -140,9 +171,11 @@ void AptHook(APT_HookType type, void *)
         CondVar_Broadcast(&queueSignal);
         while (workerBusy)
             CondVar_Wait(&idleSignal, &queueLock);
+        LightLock_Unlock(&queueLock);
+        LightLock_Lock(&cacheFileLock);
         if (cacheFile)
             fflush(cacheFile);
-        LightLock_Unlock(&queueLock);
+        LightLock_Unlock(&cacheFileLock);
         break;
     case APTHOOK_ONRESTORE:
     case APTHOOK_ONWAKEUP:
@@ -159,9 +192,11 @@ void AptHook(APT_HookType type, void *)
         CondVar_Broadcast(&queueSignal);
         while (workerBusy)
             CondVar_Wait(&idleSignal, &queueLock);
+        LightLock_Unlock(&queueLock);
+        LightLock_Lock(&cacheFileLock);
         if (cacheFile)
             fflush(cacheFile);
-        LightLock_Unlock(&queueLock);
+        LightLock_Unlock(&cacheFileLock);
         break;
     default:
         break;
@@ -196,8 +231,11 @@ void WorkerMain(void *)
         LightLock_Unlock(&queueLock);
 
         uint32_t entryBytes = (uint32_t)item.buffer->Size();
+        // Acquire file lock outside queueLock so reader threads never stall queue submission.
+        LightLock_Lock(&cacheFileLock);
         int status = GeoCache::AppendEntry(cacheFile, &geoCache, item.section, item.dirEntryIndex, item.name,
                                            item.sector, item.sectors, item.buffer->Data(), entryBytes);
+        LightLock_Unlock(&cacheFileLock);
         PortGeoCacheFreeBuffer(item.buffer);
 
         LightLock_Lock(&queueLock);
@@ -244,12 +282,25 @@ void ResetQueueAndStats()
     suspendRequested = false;
     stopRequested = false;
     writeFailed = false;
+    startupAppendSector = 0;
+    geoCacheImageIndex = -1;
     writtenCount = 0;
     alreadyCachedCount = 0;
     excludedCount = 0;
     droppedCount = 0;
     failedCount = 0;
+    fallbackCount = 0;
     writtenBytes = 0;
+    loadedCachedCount = 0;
+    loadCachedUsTotal = 0;
+    loadedCachedHeapBytes = 0;
+    loadedCachedBlockBytes = 0;
+    reqConvCachedUsTotal = 0;
+    reqConvCachedCount = 0;
+    loadedUncachedCount = 0;
+    loadUncachedUsTotal = 0;
+    reqConvUncachedUsTotal = 0;
+    reqConvUncachedCount = 0;
     mainUsTotal = 0;
     mainUsMaxFrame = 0;
     framesWithWork = 0;
@@ -262,7 +313,31 @@ void ResetQueueAndStats()
 bool SlotRangeValid(const TexCache::PackSlot &slot)
 {
     return slot.nativeSector >= geoCache.header.dataSector &&
-           (uint64_t)slot.nativeSector + slot.nativeSectors <= geoCache.appendSector;
+           (uint64_t)slot.nativeSector + slot.nativeSectors <= startupAppendSector;
+}
+
+bool SlotRemappable(const TexCache::PackSlot &slot)
+{
+    return slot.nativeSectors > 0 && slot.nativeSectors <= MAX_REMAP_SECTORS &&
+           slot.nativeBytes >= GeoCache::ENTRY_HEADER_BYTES &&
+           slot.nativeBytes <= (uint64_t)slot.nativeSectors * TexCache::SECTOR_BYTES;
+}
+
+void RecordScannedSlot(int m, const TexCache::PackSlot &slot)
+{
+    if (!SlotRangeValid(slot))
+        return;
+    if (!SlotRemappable(slot)) {
+        models[m].state = MODEL_EXCLUDED;
+        excludedCount++;
+        return;
+    }
+    models[m].state = MODEL_CACHED;
+    models[m].nativeSector = slot.nativeSector;
+    models[m].nativeSectors = slot.nativeSectors;
+    models[m].nativeBytes = slot.nativeBytes;
+    models[m].nativeCrc = slot.nativeCrc;
+    alreadyCachedCount++;
 }
 
 void ScanCachedSlots()
@@ -303,12 +378,9 @@ void ScanCachedSlots()
                     int m = slotToModel[globalSlot];
                     if (m < 0 || statuses[k] != GeoCache::REASON_OK)
                         continue;
-                    if (GeoCache::CheckSlot(packSlots[k], models[m].name, models[m].sector, models[m].sectors) ==
-                            GeoCache::REASON_OK &&
-                        SlotRangeValid(packSlots[k])) {
-                        models[m].state = MODEL_CACHED;
-                        alreadyCachedCount++;
-                    }
+                    if (GeoCache::CheckSlot(packSlots[k], models[m].name, models[m].origSector,
+                                            models[m].origSectors) == GeoCache::REASON_OK)
+                        RecordScannedSlot(m, packSlots[k]);
                 }
             }
         }
@@ -324,15 +396,18 @@ void ScanCachedSlots()
             continue;
         TexCache::PackSlot slot;
         if (GeoCache::ReadSlot(cacheFile, geoCache, sec, models[m].dirEntryIndex, &slot) == GeoCache::REASON_OK &&
-            GeoCache::CheckSlot(slot, models[m].name, models[m].sector, models[m].sectors) == GeoCache::REASON_OK &&
-            SlotRangeValid(slot)) {
-            models[m].state = MODEL_CACHED;
-            alreadyCachedCount++;
-        }
+            GeoCache::CheckSlot(slot, models[m].name, models[m].origSector, models[m].origSectors) ==
+                GeoCache::REASON_OK)
+            RecordScannedSlot(m, slot);
     }
 }
 
 }  // namespace
+
+const char *PortGeoCachePath()
+{
+    return CACHE_PATH;
+}
 
 void PortGeoCacheRegisterArchive(const char *path, int imgIndex, const void *directory, uint32_t directoryBytes)
 {
@@ -364,12 +439,19 @@ void PortGeoCacheRegisterModel(int modelIndex, int imgIndex, uint32_t dirEntryIn
         return;
     entry.imgIndex = (uint8_t)imgIndex;
     entry.state = MODEL_ELIGIBLE;
+    entry.remapped = false;
     entry.dirEntryIndex = dirEntryIndex;
     memset(entry.name, 0, sizeof(entry.name));
     for (size_t i = 0; i + 1 < sizeof(entry.name) && name[i]; i++)
         entry.name[i] = name[i];
-    entry.sector = sector;
-    entry.sectors = sectors;
+    entry.origSector = sector;
+    entry.origSectors = sectors;
+    entry.nativeSector = 0;
+    entry.nativeSectors = 0;
+    entry.nativeBytes = 0;
+    entry.nativeCrc = 0;
+    entry.cachedChargeBytes = 0;
+    entry.requestUs = 0;
 }
 
 void PortGeoCacheDirectoriesLoaded()
@@ -419,6 +501,8 @@ void PortGeoCacheDirectoriesLoaded()
         return;
     }
 
+    // Freeze remapped reads to payloads present before background appends begin.
+    startupAppendSector = cacheRebuilt ? geoCache.header.dataSector : geoCache.appendSector;
     if (!cacheRebuilt)
         ScanCachedSlots();
 
@@ -447,6 +531,7 @@ void PortGeoCacheDirectoriesLoaded()
              alreadyCachedCount);
     PortDiagEvent("geometry cache", detail);
 #endif
+    PortCdStreamRegisterDelegate(CACHE_PATH, PortGeoCacheReadSectors);
     cacheReady = true;
 }
 
@@ -495,6 +580,12 @@ void PortGeoCacheEnqueue(int modelIndex, TexCache::Buffer *buffer)
         PortGeoCacheFreeBuffer(buffer);
         return;
     }
+    uint32_t entrySectors = (uint32_t)((buffer->Size() + TexCache::SECTOR_BYTES - 1) / TexCache::SECTOR_BYTES);
+    if (entrySectors > MAX_REMAP_SECTORS) {
+        PortGeoCacheExcludeModel(modelIndex);
+        PortGeoCacheFreeBuffer(buffer);
+        return;
+    }
     const ModelEntry &entry = models[modelIndex];
     int section = archives[entry.imgIndex].section;
     if (section < 0 || (uint32_t)section >= geoCache.sectionCount) {
@@ -516,8 +607,8 @@ void PortGeoCacheEnqueue(int modelIndex, TexCache::Buffer *buffer)
     item.section = section;
     item.dirEntryIndex = entry.dirEntryIndex;
     memcpy(item.name, entry.name, sizeof(item.name));
-    item.sector = entry.sector;
-    item.sectors = entry.sectors;
+    item.sector = entry.origSector;
+    item.sectors = entry.origSectors;
     item.buffer = buffer;
     queueTail = (queueTail + 1) % QUEUE_CAPACITY;
     queueCount++;
@@ -527,8 +618,8 @@ void PortGeoCacheEnqueue(int modelIndex, TexCache::Buffer *buffer)
     LightLock_Unlock(&queueLock);
 #else
     uint32_t entryBytes = (uint32_t)buffer->Size();
-    int status = GeoCache::AppendEntry(cacheFile, &geoCache, section, entry.dirEntryIndex, entry.name, entry.sector,
-                                       entry.sectors, buffer->Data(), entryBytes);
+    int status = GeoCache::AppendEntry(cacheFile, &geoCache, section, entry.dirEntryIndex, entry.name,
+                                       entry.origSector, entry.origSectors, buffer->Data(), entryBytes);
     PortGeoCacheFreeBuffer(buffer);
     if (status == GeoCache::REASON_OK) {
         models[modelIndex].state = MODEL_CACHED;
@@ -540,6 +631,167 @@ void PortGeoCacheEnqueue(int modelIndex, TexCache::Buffer *buffer)
         writeFailed = true;
     }
 #endif
+}
+
+uint32_t PortGeoCacheCachedCount()
+{
+    return cacheReady ? alreadyCachedCount : 0u;
+}
+
+void PortGeoCacheSetImageIndex(int imageIndex)
+{
+    geoCacheImageIndex = imageIndex;
+}
+
+int PortGeoCacheImageIndex()
+{
+    return geoCacheImageIndex;
+}
+
+bool PortGeoCacheGetRemap(int modelIndex, uint32_t *outSector, uint32_t *outSectors)
+{
+    if (!cacheReady || modelIndex < 0 || modelIndex >= MAX_MODELS)
+        return false;
+    const ModelEntry &entry = models[modelIndex];
+    if (entry.state != MODEL_CACHED || entry.nativeSectors == 0 || entry.nativeSectors > MAX_REMAP_SECTORS)
+        return false;
+    if (outSector)
+        *outSector = entry.nativeSector;
+    if (outSectors)
+        *outSectors = entry.nativeSectors;
+    return true;
+}
+
+void PortGeoCacheMarkRemapped(int modelIndex)
+{
+    if (modelIndex < 0 || modelIndex >= MAX_MODELS)
+        return;
+    models[modelIndex].remapped = true;
+}
+
+bool PortGeoCacheIsRemapped(int modelIndex)
+{
+    if (!cacheReady || modelIndex < 0 || modelIndex >= MAX_MODELS)
+        return false;
+    const ModelEntry &entry = models[modelIndex];
+    return entry.state == MODEL_CACHED && entry.remapped;
+}
+
+bool PortGeoCacheGetEntryMeta(int modelIndex, uint32_t *outBytes, uint32_t *outCrc)
+{
+    if (!PortGeoCacheIsRemapped(modelIndex))
+        return false;
+    const ModelEntry &entry = models[modelIndex];
+    if (outBytes)
+        *outBytes = entry.nativeBytes;
+    if (outCrc)
+        *outCrc = entry.nativeCrc;
+    return true;
+}
+
+bool PortGeoCacheReadSectors(uint32_t sector, void *buffer, uint32_t bytes)
+{
+    if (!buffer || bytes == 0 || (bytes % TexCache::SECTOR_BYTES) != 0)
+        return false;
+    uint32_t sectors = bytes / TexCache::SECTOR_BYTES;
+    if (!cacheReady || (uint64_t)sector < geoCache.header.dataSector ||
+        (uint64_t)sector + sectors > startupAppendSector)
+        return false;
+    uint64_t byteOffset = (uint64_t)sector * TexCache::SECTOR_BYTES;
+    if (byteOffset > 0x7fffffffULL)
+        return false;
+#ifdef __3DS__
+    if (syncReady)
+        LightLock_Lock(&cacheFileLock);
+#endif
+    bool ok = false;
+    if (cacheFile && cacheReady) {
+        clearerr(cacheFile);
+        if (fseek(cacheFile, (long)byteOffset, SEEK_SET) == 0) {
+            uint32_t total = 0;
+            while (total < bytes) {
+                size_t got = fread((char *)buffer + total, 1, bytes - total, cacheFile);
+                if (!got)
+                    break;
+                total += (uint32_t)got;
+            }
+            if (total == bytes)
+                ok = true;
+            else
+                clearerr(cacheFile);
+        } else {
+            clearerr(cacheFile);
+        }
+    }
+#ifdef __3DS__
+    if (syncReady)
+        LightLock_Unlock(&cacheFileLock);
+#endif
+    return ok;
+}
+
+void PortGeoCacheSetLoadedCharge(int modelIndex, uint32_t chargeBytes)
+{
+    if (modelIndex < 0 || modelIndex >= MAX_MODELS)
+        return;
+    models[modelIndex].cachedChargeBytes = chargeBytes;
+}
+
+uint32_t PortGeoCacheTakeLoadedCharge(int modelIndex)
+{
+    if (modelIndex < 0 || modelIndex >= MAX_MODELS)
+        return 0;
+    uint32_t charge = models[modelIndex].cachedChargeBytes;
+    models[modelIndex].cachedChargeBytes = 0;
+    return charge;
+}
+
+bool PortGeoCacheFallback(int modelIndex, int *outImgIndex, uint32_t *outSector, uint32_t *outSectors)
+{
+    if (modelIndex < 0 || modelIndex >= MAX_MODELS)
+        return false;
+    ModelEntry &entry = models[modelIndex];
+    if (!entry.remapped)
+        return false;
+    if (outImgIndex)
+        *outImgIndex = entry.imgIndex;
+    if (outSector)
+        *outSector = entry.origSector;
+    if (outSectors)
+        *outSectors = entry.origSectors;
+    entry.remapped = false;
+    entry.state = MODEL_EXCLUDED;
+    entry.cachedChargeBytes = 0;
+    entry.requestUs = 0;
+    fallbackCount++;
+    excludedCount++;
+#ifdef __3DS__
+    char detail[96];
+    snprintf(detail, sizeof(detail), "fallback model=%d name=%s", modelIndex, entry.name);
+    PortDiagEvent("geometry cache", detail);
+#endif
+    return entry.origSectors > 0;
+}
+
+void PortGeoCacheNoteRequest(int modelIndex)
+{
+    if (modelIndex < 0 || modelIndex >= MAX_MODELS)
+        return;
+    if (models[modelIndex].requestUs != 0)
+        return;
+#ifdef __3DS__
+    uint64_t now = PortStreamUs();
+    models[modelIndex].requestUs = now ? now : 1;
+#else
+    models[modelIndex].requestUs = 1;
+#endif
+}
+
+void PortGeoCacheNoteRemoved(int modelIndex)
+{
+    if (modelIndex < 0 || modelIndex >= MAX_MODELS)
+        return;
+    models[modelIndex].requestUs = 0;
 }
 
 #ifdef __3DS__
@@ -562,16 +814,86 @@ void ReportStats(bool periodic)
     uint32_t meanFrame = frames ? (uint32_t)(mainUsTotal / frames) : 0u;
     char detail[256];
     snprintf(detail, sizeof(detail),
-             "written=%u alreadyCached=%u excluded=%u dropped=%u failed=%u bytes=%llu "
+             "written=%u alreadyCached=%u excluded=%u dropped=%u failed=%u fallbacks=%u bytes=%llu "
              "mainUsTotal=%llu mainUsMaxFrame=%u mainUsMeanFrame=%u framesWithWork=%u",
-             written, alreadyCachedCount, excludedCount, droppedCount, failed, (unsigned long long)bytes,
-             (unsigned long long)mainUsTotal, maxFrame, meanFrame, frames);
+             written, alreadyCachedCount, excludedCount, droppedCount, failed, fallbackCount,
+             (unsigned long long)bytes, (unsigned long long)mainUsTotal, maxFrame, meanFrame, frames);
     if (periodic)
         PortDiagReport("geometry cache", detail);
     else
         PortDiagEvent("geometry cache", detail);
+    if (!periodic || loadedCachedCount > 0 || loadedUncachedCount > 0 || fallbackCount > 0) {
+        char loadDetail[256];
+        snprintf(loadDetail, sizeof(loadDetail),
+                 "cached=%u loadUs=%llu heapB=%llu blockB=%llu reqConvUs=%llu reqConvN=%u "
+                 "uncached=%u uLoadUs=%llu uReqConvUs=%llu uReqConvN=%u",
+                 loadedCachedCount, (unsigned long long)loadCachedUsTotal,
+                 (unsigned long long)loadedCachedHeapBytes, (unsigned long long)loadedCachedBlockBytes,
+                 (unsigned long long)reqConvCachedUsTotal, reqConvCachedCount, loadedUncachedCount,
+                 (unsigned long long)loadUncachedUsTotal, (unsigned long long)reqConvUncachedUsTotal,
+                 reqConvUncachedCount);
+        if (periodic)
+            PortDiagReport("geometry cache load", loadDetail);
+        else
+            PortDiagEvent("geometry cache load", loadDetail);
+    }
 }
 #endif
+
+void MaybeReportStats()
+{
+#ifdef __3DS__
+    if (!initialized)
+        return;
+    uint64_t now = osGetTime();
+    if (!lastProgressMs || now - lastProgressMs >= PROGRESS_INTERVAL_MS) {
+        lastProgressMs = now;
+        ReportStats(true);
+    }
+#endif
+}
+
+void PortGeoCacheRecordUncachedAtomicLoad(int modelIndex, uint32_t loadUs)
+{
+    if (modelIndex < 0 || modelIndex >= MAX_MODELS)
+        return;
+    loadedUncachedCount++;
+    loadUncachedUsTotal += loadUs;
+    ModelEntry &entry = models[modelIndex];
+    if (entry.requestUs > 0) {
+#ifdef __3DS__
+        uint64_t now = PortStreamUs();
+        if (now >= entry.requestUs) {
+            reqConvUncachedUsTotal += now - entry.requestUs;
+            reqConvUncachedCount++;
+        }
+#endif
+        entry.requestUs = 0;
+    }
+    MaybeReportStats();
+}
+
+void PortGeoCacheRecordCachedAtomicLoad(int modelIndex, uint32_t loadUs, uint32_t heapBytes, uint32_t blockBytes)
+{
+    if (modelIndex < 0 || modelIndex >= MAX_MODELS)
+        return;
+    loadedCachedCount++;
+    loadCachedUsTotal += loadUs;
+    loadedCachedHeapBytes += heapBytes;
+    loadedCachedBlockBytes += blockBytes;
+    ModelEntry &entry = models[modelIndex];
+    if (entry.requestUs > 0) {
+#ifdef __3DS__
+        uint64_t now = PortStreamUs();
+        if (now >= entry.requestUs) {
+            reqConvCachedUsTotal += now - entry.requestUs;
+            reqConvCachedCount++;
+        }
+#endif
+        entry.requestUs = 0;
+    }
+    MaybeReportStats();
+}
 
 void PortGeoCacheRecordMainUs(uint32_t us)
 {
@@ -593,13 +915,7 @@ void PortGeoCacheRecordMainUs(uint32_t us)
         activeFrameSerial = frame;
         activeFrameUs = us;
     }
-#ifdef __3DS__
-    uint64_t now = osGetTime();
-    if (!lastProgressMs || now - lastProgressMs >= PROGRESS_INTERVAL_MS) {
-        lastProgressMs = now;
-        ReportStats(true);
-    }
-#endif
+    MaybeReportStats();
 }
 
 void PortGeoCacheShutdown()
@@ -643,11 +959,20 @@ void PortGeoCacheShutdown()
     queueCount = 0;
     queueBytes = 0;
 
+#ifdef __3DS__
+    if (syncReady)
+        LightLock_Lock(&cacheFileLock);
+#endif
+    cacheReady = false;
     if (cacheFile) {
         fflush(cacheFile);
         fclose(cacheFile);
         cacheFile = NULL;
     }
+#ifdef __3DS__
+    if (syncReady)
+        LightLock_Unlock(&cacheFileLock);
+#endif
     if (cacheInit)
         GeoCache::Release(&geoCache);
 
@@ -658,7 +983,67 @@ void PortGeoCacheShutdown()
     memset(archives, 0, sizeof(archives));
     memset(models, 0, sizeof(models));
     initialized = false;
-    cacheReady = false;
     cacheRebuilt = false;
     ResetQueueAndStats();
+}
+
+namespace {
+
+const int MAX_ALPHA_OVERRIDE_DEPTH = 4;
+
+struct AlphaOverride {
+    const void *geometry;
+    uint32_t geometryFlags;
+    const uint8_t *materialAlphas;
+    int32_t materialCount;
+};
+
+AlphaOverride alphaOverrides[MAX_ALPHA_OVERRIDE_DEPTH];
+int alphaOverrideDepth;
+
+}  // namespace
+
+void PortGeoCachePushAlphaOverride(const void *geometry, uint32_t geometryFlags, const uint8_t *materialAlphas,
+                                   int32_t materialCount)
+{
+    if (!geometry || alphaOverrideDepth >= MAX_ALPHA_OVERRIDE_DEPTH) {
+        if (alphaOverrideDepth < MAX_ALPHA_OVERRIDE_DEPTH)
+            memset(&alphaOverrides[alphaOverrideDepth++], 0, sizeof(AlphaOverride));
+        return;
+    }
+    AlphaOverride &slot = alphaOverrides[alphaOverrideDepth++];
+    slot.geometry = geometry;
+    slot.geometryFlags = geometryFlags;
+    slot.materialAlphas = materialAlphas;
+    slot.materialCount = materialCount > 0 ? materialCount : 0;
+}
+
+void PortGeoCachePopAlphaOverride()
+{
+    if (alphaOverrideDepth > 0)
+        alphaOverrideDepth--;
+}
+
+bool PortGeoCacheHasAlphaOverride(const void *geometry)
+{
+    if (!geometry || alphaOverrideDepth <= 0)
+        return false;
+    return alphaOverrides[alphaOverrideDepth - 1].geometry == geometry;
+}
+
+uint32_t PortGeoCacheEffectiveGeometryFlags(const void *geometry, uint32_t currentFlags)
+{
+    if (PortGeoCacheHasAlphaOverride(geometry))
+        return alphaOverrides[alphaOverrideDepth - 1].geometryFlags;
+    return currentFlags;
+}
+
+uint8_t PortGeoCacheEffectiveMaterialAlpha(const void *geometry, int32_t materialIndex, uint8_t currentAlpha)
+{
+    if (!PortGeoCacheHasAlphaOverride(geometry))
+        return currentAlpha;
+    const AlphaOverride &slot = alphaOverrides[alphaOverrideDepth - 1];
+    if (!slot.materialAlphas || materialIndex < 0 || materialIndex >= slot.materialCount)
+        return currentAlpha;
+    return slot.materialAlphas[materialIndex];
 }

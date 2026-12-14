@@ -33,10 +33,14 @@
 #include "ModelInfo/AtomicModelInfo.h"
 #include "ModelInfo/BaseModelInfo.h"
 #include "ModelInfo/ModelInfo.h"
+#include "Pipes/MBR/CustomBuildingDNPipeline.h"
 #include "Pipes/MBR/CustomPipelinesCommon.h"
 #include "Renderer/2DEffect.h"
+#include "RwStuff/MemoryMgr.h"
 #include "RwStuff/PipelinePlugin.h"
+#include "RwStuff/TxdStore.h"
 #include "RwStuff/VisibilityPlugins.h"
+#include "texcache.h"
 
 extern RwInt32 g_BreakablePlugin;
 
@@ -1178,6 +1182,23 @@ bool FillCacheEffect(const C2dEffect *fx, GeoCache::EffectRecord *rec)
     }
 }
 
+bool EncodeCachedPrimitive(GPU_Primitive_t primitive, uint8_t *outPrimitive)
+{
+    switch (primitive) {
+    case GPU_TRIANGLES:
+        *outPrimitive = GeoCache::PRIMITIVE_TRIANGLES;
+        return true;
+    case GPU_TRIANGLE_STRIP:
+        *outPrimitive = GeoCache::PRIMITIVE_TRIANGLE_STRIP;
+        return true;
+    case GPU_TRIANGLE_FAN:
+        *outPrimitive = GeoCache::PRIMITIVE_TRIANGLE_FAN;
+        return true;
+    default:
+        return false;
+    }
+}
+
 void CaptureAtomicGeoCache(const RxPipelineNode *self, RpAtomic *atomic, RpGeometry *geometry, const RpSkin *skin,
                            RwInt32 numMorphTargets, const InstanceSource &source, const RwResEntry *entry)
 {
@@ -1222,8 +1243,10 @@ void CaptureAtomicGeoCache(const RxPipelineNode *self, RpAtomic *atomic, RpGeome
     uint32_t totalIndices = 0;
     for (RwUInt16 g = 0; g < instance->numMeshes; g++) {
         RpMaterial *mat = meshes[g].material;
+        uint8_t encodedPrim = 0;
         if (!mat || RpMatFXMaterialGetEffects(mat) != rpMATFXEFFECTNULL ||
-            (CBMATFX_GET_PASS_CFG(mat) & CBMATFX_PASS_BITS) != 0 || RpMaterialUVAnimExists(mat)) {
+            (CBMATFX_GET_PASS_CFG(mat) & CBMATFX_PASS_BITS) != 0 || RpMaterialUVAnimExists(mat) ||
+            !EncodeCachedPrimitive(meshes[g].primitive, &encodedPrim)) {
             PortGeoCacheExcludeModel(modelIndex);
             return;
         }
@@ -1259,7 +1282,7 @@ void CaptureAtomicGeoCache(const RxPipelineNode *self, RpAtomic *atomic, RpGeome
         info.flags |= GeoCache::ENTRY_SECOND_UV;
     if (instance->pack.packed)
         info.flags |= GeoCache::ENTRY_PACKED;
-    info.geometryFlags = geometry->flags;
+    info.geometryFlags = PortGeoCacheEffectiveGeometryFlags(geometry, geometry->flags);
     info.pipeline = GetPipelineID(atomic);
     info.vertexCount = instance->numVertices;
     info.vertexStride = vertexStride;
@@ -1308,18 +1331,32 @@ void CaptureAtomicGeoCache(const RxPipelineNode *self, RpAtomic *atomic, RpGeome
             return;
         groups = heapGroups;
     }
+    const bool hasAlphaOverride = PortGeoCacheHasAlphaOverride(geometry);
     for (uint32_t g = 0; g < groupCount; g++) {
         GeoCache::Group &dst = groups[g];
         RpMaterial *mat = meshes[g].material;
         memset(&dst, 0, sizeof(dst));
         dst.firstIndex = meshes[g].firstIndex;
         dst.indexCount = meshes[g].numIndices;
-        dst.primitive = (uint8_t)meshes[g].primitive;
+        if (!EncodeCachedPrimitive(meshes[g].primitive, &dst.primitive)) {
+            PortGeoCacheExcludeModel(modelIndex);
+            free(heapGroups);
+            return;
+        }
         dst.vertexAlpha = meshes[g].vertexAlpha ? 1 : 0;
         dst.color[0] = mat->color.red;
         dst.color[1] = mat->color.green;
         dst.color[2] = mat->color.blue;
-        dst.color[3] = mat->color.alpha;
+        uint8_t alpha = mat->color.alpha;
+        if (hasAlphaOverride) {
+            for (RwInt32 m = 0; m < geometry->matList.numMaterials; m++) {
+                if (geometry->matList.materials[m] == mat) {
+                    alpha = PortGeoCacheEffectiveMaterialAlpha(geometry, m, alpha);
+                    break;
+                }
+            }
+        }
+        dst.color[3] = alpha;
         dst.ambient = mat->surfaceProps.ambient;
         dst.specular = mat->surfaceProps.specular;
         dst.diffuse = mat->surfaceProps.diffuse;
@@ -1391,6 +1428,8 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
     bool stale = geometry->lockedSinceLastInst != 0 || morphing || layout;
     RwResEntry *entry = ValidEntry(*ownerRef, geometry->mesh, stale);
     if (!entry) {
+        if (!geometry->morphTarget || !geometry->morphTarget[interpolator.startMorphTarget].verts)
+            return TRUE;
         const RpMorphTarget &start = geometry->morphTarget[interpolator.startMorphTarget];
         const RpMorphTarget &finish = geometry->morphTarget[interpolator.endMorphTarget];
         InstanceSource source;
@@ -1997,3 +2036,520 @@ RxNodeDefinition *RxNodeDefinitionGetD3D9SubmitNoLight(void)
 }
 
 }  // extern "C"
+
+namespace {
+
+bool MapCachedPrimitive(uint8_t primitive, GPU_Primitive_t *outPrimitive, RwUInt32 *outMeshFlag)
+{
+    switch (primitive) {
+    case GeoCache::PRIMITIVE_TRIANGLES:
+        *outPrimitive = GPU_TRIANGLES;
+        *outMeshFlag = 0;
+        return true;
+    case GeoCache::PRIMITIVE_TRIANGLE_STRIP:
+        *outPrimitive = GPU_TRIANGLE_STRIP;
+        *outMeshFlag = rpMESHHEADERTRISTRIP;
+        return true;
+    case GeoCache::PRIMITIVE_TRIANGLE_FAN:
+        *outPrimitive = GPU_TRIANGLE_FAN;
+        *outMeshFlag = rpMESHHEADERTRIFAN;
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool ValidCachedEffectType(uint8_t type)
+{
+    switch (type) {
+    case ET_LIGHT:
+    case ET_PARTICLE:
+    case ET_PEDQUEUE:
+    case ET_SUNGLARE:
+    case ET_INTERIOR:
+    case ET_ENTRYEXIT:
+    case ET_ROADSIGN:
+    case ET_TRIGGERPOINT:
+    case ET_COVERPOINT:
+    case ET_ESCALATOR:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool BuildCachedEffects(RpGeometry *pGeom, const GeoCache::EntryView &view, uint32_t *outBytes)
+{
+    uint32_t count = view.effectCount;
+    if (count == 0) {
+        *outBytes = 0;
+        return true;
+    }
+    if (g2dEffectPluginOffset <= 0)
+        return false;
+
+    uint32_t allocBytes = (uint32_t)(sizeof(uint32) + count * sizeof(C2dEffect));
+    void *pBuffer = CMemoryMgr::Malloc(allocBytes, 0);
+    if (!pBuffer)
+        return false;
+    memset(pBuffer, 0, allocBytes);
+    C2dEffect *effects = (C2dEffect *)((uint8 *)pBuffer + sizeof(uint32));
+
+    bool pushedTxd = false;
+    int32 particleSlot = CTxdStore::FindTxdSlot("particle");
+    uint32_t extraTextBytes = 0;
+    uint32_t builtCount = 0;
+
+    for (uint32_t e = 0; e < count; e++) {
+        GeoCache::EffectRecord rec;
+        if (GeoCache::ReadEffect(view, e, &rec) != GeoCache::REASON_OK || !ValidCachedEffectType(rec.type))
+            goto fail;
+        C2dEffect &fx = effects[e];
+        fx.m_posn.x = rec.pos[0];
+        fx.m_posn.y = rec.pos[1];
+        fx.m_posn.z = rec.pos[2];
+        fx.m_type = rec.type;
+        switch (rec.type) {
+        case ET_LIGHT:
+            fx.attr.l.m_colour.red = rec.attr.light.color[0];
+            fx.attr.l.m_colour.green = rec.attr.light.color[1];
+            fx.attr.l.m_colour.blue = rec.attr.light.color[2];
+            fx.attr.l.m_colour.alpha = rec.attr.light.color[3];
+            fx.attr.l.m_lodDistance = rec.attr.light.lodDistance;
+            fx.attr.l.m_size = rec.attr.light.size;
+            fx.attr.l.m_coronaSize = rec.attr.light.coronaSize;
+            fx.attr.l.m_shadowSize = rec.attr.light.shadowSize;
+            fx.attr.l.m_flags = rec.attr.light.flags;
+            fx.attr.l.m_flashiness = rec.attr.light.flashiness;
+            fx.attr.l.m_reflectionType = rec.attr.light.reflectionType;
+            fx.attr.l.m_lensFlareType = rec.attr.light.lensFlareType;
+            fx.attr.l.m_shadowAlpha = rec.attr.light.shadowAlpha;
+            fx.attr.l.m_shadowDepth = rec.attr.light.shadowDepth;
+            fx.attr.l.m_lightDirX = rec.attr.light.lightDirX;
+            fx.attr.l.m_lightDirY = rec.attr.light.lightDirY;
+            fx.attr.l.m_lightDirZ = rec.attr.light.lightDirZ;
+            if ((rec.attr.light.coronaTex[0] || rec.attr.light.shadowTex[0]) && particleSlot >= 0) {
+                if (!pushedTxd) {
+                    CTxdStore::PushCurrentTxd();
+                    CTxdStore::SetCurrentTxd(particleSlot);
+                    pushedTxd = true;
+                }
+                if (rec.attr.light.coronaTex[0])
+                    fx.attr.l.m_pCoronaTex = RwTextureRead(rec.attr.light.coronaTex, NULL);
+                if (rec.attr.light.shadowTex[0])
+                    fx.attr.l.m_pShadowTex = RwTextureRead(rec.attr.light.shadowTex, NULL);
+            }
+            break;
+        case ET_PARTICLE:
+            CopyCacheText(fx.attr.p.m_name, sizeof(fx.attr.p.m_name), rec.attr.particle.name);
+            break;
+        case ET_PEDQUEUE:
+            fx.attr.q.m_queueDir.x = rec.attr.pedQueue.queueDir[0];
+            fx.attr.q.m_queueDir.y = rec.attr.pedQueue.queueDir[1];
+            fx.attr.q.m_queueDir.z = rec.attr.pedQueue.queueDir[2];
+            fx.attr.q.m_useDir.x = rec.attr.pedQueue.useDir[0];
+            fx.attr.q.m_useDir.y = rec.attr.pedQueue.useDir[1];
+            fx.attr.q.m_useDir.z = rec.attr.pedQueue.useDir[2];
+            fx.attr.q.m_forwardDir.x = rec.attr.pedQueue.forwardDir[0];
+            fx.attr.q.m_forwardDir.y = rec.attr.pedQueue.forwardDir[1];
+            fx.attr.q.m_forwardDir.z = rec.attr.pedQueue.forwardDir[2];
+            fx.attr.q.m_type = rec.attr.pedQueue.queueType;
+            fx.attr.q.m_interest = rec.attr.pedQueue.interest;
+            fx.attr.q.m_lookAt = rec.attr.pedQueue.lookAt;
+            fx.attr.q.m_flags = rec.attr.pedQueue.flags;
+            memcpy(fx.attr.q.m_scriptName, rec.attr.pedQueue.scriptName, sizeof(fx.attr.q.m_scriptName));
+            break;
+        case ET_SUNGLARE:
+            break;
+        case ET_INTERIOR:
+            fx.attr.i.m_type = rec.attr.interior.interiorType;
+            fx.attr.i.m_group = rec.attr.interior.group;
+            fx.attr.i.m_width = rec.attr.interior.width;
+            fx.attr.i.m_depth = rec.attr.interior.depth;
+            fx.attr.i.m_height = rec.attr.interior.height;
+            fx.attr.i.m_door = rec.attr.interior.door;
+            fx.attr.i.m_lDoorStart = rec.attr.interior.lDoorStart;
+            fx.attr.i.m_lDoorEnd = rec.attr.interior.lDoorEnd;
+            fx.attr.i.m_rDoorStart = rec.attr.interior.rDoorStart;
+            fx.attr.i.m_rDoorEnd = rec.attr.interior.rDoorEnd;
+            fx.attr.i.m_tDoorStart = rec.attr.interior.tDoorStart;
+            fx.attr.i.m_tDoorEnd = rec.attr.interior.tDoorEnd;
+            fx.attr.i.m_lWindowStart = rec.attr.interior.lWindowStart;
+            fx.attr.i.m_lWindowEnd = rec.attr.interior.lWindowEnd;
+            fx.attr.i.m_rWindowStart = rec.attr.interior.rWindowStart;
+            fx.attr.i.m_rWindowEnd = rec.attr.interior.rWindowEnd;
+            fx.attr.i.m_tWindowStart = rec.attr.interior.tWindowStart;
+            fx.attr.i.m_tWindowEnd = rec.attr.interior.tWindowEnd;
+            memcpy(fx.attr.i.m_noGoLeft, rec.attr.interior.noGoLeft, 3);
+            memcpy(fx.attr.i.m_noGoBottom, rec.attr.interior.noGoBottom, 3);
+            memcpy(fx.attr.i.m_noGoWidth, rec.attr.interior.noGoWidth, 3);
+            memcpy(fx.attr.i.m_noGoDepth, rec.attr.interior.noGoDepth, 3);
+            fx.attr.i.m_seed = rec.attr.interior.seed;
+            fx.attr.i.m_status = rec.attr.interior.status;
+            fx.attr.i.m_rot = rec.attr.interior.rot;
+            break;
+        case ET_ENTRYEXIT:
+            fx.attr.e.prot = rec.attr.entryExit.prot;
+            fx.attr.e.wx = rec.attr.entryExit.wx;
+            fx.attr.e.wy = rec.attr.entryExit.wy;
+            fx.attr.e.spawnx = rec.attr.entryExit.spawnx;
+            fx.attr.e.spawny = rec.attr.entryExit.spawny;
+            fx.attr.e.spawnz = rec.attr.entryExit.spawnz;
+            fx.attr.e.spawnrot = rec.attr.entryExit.spawnrot;
+            fx.attr.e.areacode = rec.attr.entryExit.areacode;
+            fx.attr.e.flags = rec.attr.entryExit.flags;
+            fx.attr.e.extracol = rec.attr.entryExit.extracol;
+            memcpy(fx.attr.e.cTitle, rec.attr.entryExit.title, sizeof(fx.attr.e.cTitle));
+            fx.attr.e.openTime = rec.attr.entryExit.openTime;
+            fx.attr.e.shutTime = rec.attr.entryExit.shutTime;
+            fx.attr.e.extraFlags = rec.attr.entryExit.extraFlags;
+            break;
+        case ET_ROADSIGN:
+            fx.attr.rs.width = rec.attr.roadsign.width;
+            fx.attr.rs.height = rec.attr.roadsign.height;
+            fx.attr.rs.rotX = rec.attr.roadsign.rotX;
+            fx.attr.rs.rotY = rec.attr.roadsign.rotY;
+            fx.attr.rs.rotZ = rec.attr.roadsign.rotZ;
+            fx.attr.rs.flags = rec.attr.roadsign.flags;
+            if (rec.attr.roadsign.hasText) {
+                char *text = (char *)CMemoryMgr::Malloc(sizeof(rec.attr.roadsign.text), 0);
+                if (!text)
+                    goto fail;
+                memcpy(text, rec.attr.roadsign.text, sizeof(rec.attr.roadsign.text));
+                fx.attr.rs.textTabPtr = text;
+                extraTextBytes += (uint32_t)sizeof(rec.attr.roadsign.text);
+            }
+            break;
+        case ET_TRIGGERPOINT:
+            fx.attr.t.Index = rec.attr.triggerPoint.index;
+            break;
+        case ET_COVERPOINT:
+            fx.attr.c.DirOfCoverX = rec.attr.coverPoint.dirX;
+            fx.attr.c.DirOfCoverY = rec.attr.coverPoint.dirY;
+            fx.attr.c.Usage = rec.attr.coverPoint.usage;
+            break;
+        case ET_ESCALATOR:
+            fx.attr.es.Coors1X = rec.attr.escalator.coors1[0];
+            fx.attr.es.Coors1Y = rec.attr.escalator.coors1[1];
+            fx.attr.es.Coors1Z = rec.attr.escalator.coors1[2];
+            fx.attr.es.Coors2X = rec.attr.escalator.coors2[0];
+            fx.attr.es.Coors2Y = rec.attr.escalator.coors2[1];
+            fx.attr.es.Coors2Z = rec.attr.escalator.coors2[2];
+            fx.attr.es.Coors3X = rec.attr.escalator.coors3[0];
+            fx.attr.es.Coors3Y = rec.attr.escalator.coors3[1];
+            fx.attr.es.Coors3Z = rec.attr.escalator.coors3[2];
+            fx.attr.es.bGoingUp = rec.attr.escalator.goingUp != 0;
+            break;
+        }
+        builtCount = e + 1;
+    }
+
+    if (pushedTxd)
+        CTxdStore::PopCurrentTxd();
+    *(uint32 *)pBuffer = count;
+    *RWPLUGINOFFSET(void *, pGeom, g2dEffectPluginOffset) = pBuffer;
+    *outBytes = allocBytes + extraTextBytes;
+    return true;
+
+fail:
+    if (pushedTxd)
+        CTxdStore::PopCurrentTxd();
+    for (uint32_t j = 0; j < builtCount; j++)
+        effects[j].Shutdown();
+    CMemoryMgr::Free(pBuffer);
+    return false;
+}
+
+}  // namespace
+
+bool PortGeoCacheBuildAtomic(int modelIndex, const uint8_t *buffer, uint32_t bufferBytes, uint32_t *outHeapBytes,
+                             uint32_t *outBlockBytes)
+{
+    uint32_t nativeBytes = 0;
+    uint32_t nativeCrc = 0;
+    if (!buffer || bufferBytes < GeoCache::ENTRY_HEADER_BYTES ||
+        !PortGeoCacheGetEntryMeta(modelIndex, &nativeBytes, &nativeCrc))
+        return false;
+    if (nativeBytes < GeoCache::ENTRY_HEADER_BYTES || nativeBytes > bufferBytes)
+        return false;
+
+    CBaseModelInfo *pModelInfo = CModelInfo::GetModelInfo(modelIndex);
+    if (!pModelInfo || pModelInfo->GetRwModelType() != rpATOMIC)
+        return false;
+    CAtomicModelInfo *pAtomicModelInfo = pModelInfo->AsAtomicModelInfoPtr();
+    if (!pAtomicModelInfo || pAtomicModelInfo->GetIsUpgrade() || pModelInfo->AsDamageAtomicModelInfoPtr() != NULL)
+        return false;
+
+    if (TexCache::Crc32(0, buffer, nativeBytes) != nativeCrc)
+        return false;
+
+    GeoCache::EntryView view;
+    if (GeoCache::ParseEntry(buffer, nativeBytes, &view) != GeoCache::REASON_OK)
+        return false;
+    const GeoCache::EntryInfo &info = view.info;
+    if (info.vertexCount == 0 || info.vertexCount > GeoCache::MAX_VERTICES || info.indexCount == 0 ||
+        view.groupCount == 0 || view.groupCount > GeoCache::MAX_GROUPS)
+        return false;
+
+    int vertexLayout = 0;
+    if (info.flags & GeoCache::ENTRY_PACKED) {
+        if (info.vertexStride == 24)
+            vertexLayout = PORT_WORLD_LAYOUT_PACKED_24;
+        else if (info.vertexStride == 20)
+            vertexLayout = PORT_WORLD_LAYOUT_PACKED_20;
+        else
+            return false;
+    } else {
+        if (info.vertexStride == 32)
+            vertexLayout = PORT_WORLD_LAYOUT_FLOAT_5;
+        else
+            return false;
+    }
+    uint32_t expectedStride = 0;
+    PortWorldLayoutBuffer(vertexLayout, NULL, NULL, &expectedStride, NULL);
+    if (expectedStride != info.vertexStride)
+        return false;
+
+    uint64_t expectedVertBytes = (uint64_t)info.vertexCount * info.vertexStride;
+    uint64_t expectedBlockBytes = expectedVertBytes + (uint64_t)info.indexCount * sizeof(RwUInt16);
+    if (expectedBlockBytes != view.blockBytes)
+        return false;
+
+    GeoCache::Group stackGroups[32];
+    GeoCache::Group *heapGroups = NULL;
+    GeoCache::Group *groups = stackGroups;
+    if (view.groupCount > 32) {
+        heapGroups = (GeoCache::Group *)malloc((size_t)view.groupCount * sizeof(GeoCache::Group));
+        if (!heapGroups)
+            return false;
+        groups = heapGroups;
+    }
+
+    RwInt32 totalTriangles = 0;
+    RwUInt32 headerMeshFlags = 0;
+    for (uint32_t g = 0; g < view.groupCount; g++) {
+        GeoCache::ReadGroup(view, g, &groups[g]);
+        const GeoCache::Group &grp = groups[g];
+        if (grp.indexCount == 0 || (uint64_t)grp.firstIndex + grp.indexCount > info.indexCount) {
+            free(heapGroups);
+            return false;
+        }
+        GPU_Primitive_t gpuPrim = GPU_TRIANGLES;
+        RwUInt32 meshFlag = 0;
+        if (!MapCachedPrimitive(grp.primitive, &gpuPrim, &meshFlag)) {
+            free(heapGroups);
+            return false;
+        }
+        if (g == 0)
+            headerMeshFlags = meshFlag;
+        else if (meshFlag != headerMeshFlags) {
+            free(heapGroups);
+            return false;
+        }
+        if (gpuPrim == GPU_TRIANGLES)
+            totalTriangles += (RwInt32)(grp.indexCount / 3);
+        else if (grp.indexCount >= 3)
+            totalTriangles += (RwInt32)(grp.indexCount - 2);
+    }
+
+    if (view.effectCount > 0 && g2dEffectPluginOffset <= 0) {
+        free(heapGroups);
+        return false;
+    }
+    for (uint32_t e = 0; e < view.effectCount; e++) {
+        GeoCache::EffectRecord rec;
+        if (GeoCache::ReadEffect(view, e, &rec) != GeoCache::REASON_OK || !ValidCachedEffectType(rec.type)) {
+            free(heapGroups);
+            return false;
+        }
+    }
+
+    RwUInt8 *storage = (RwUInt8 *)linearAlloc(view.blockBytes);
+    if (!storage && PortRenderReleaseDeferred())
+        storage = (RwUInt8 *)linearAlloc(view.blockBytes);
+    if (!storage) {
+        free(heapGroups);
+        return false;
+    }
+    memcpy(storage, view.block, view.blockBytes);
+    PortGpuFlush(storage, view.blockBytes);
+
+    RwUInt32 geomFlags = (RwUInt32)info.geometryFlags & ~(RwUInt32)rpGEOMETRYNATIVE;
+    RpGeometry *pGeom = RpGeometryCreate(0, 0, geomFlags);
+    if (!pGeom) {
+        linearFree(storage);
+        free(heapGroups);
+        return false;
+    }
+    pGeom->numVertices = (RwInt32)info.vertexCount;
+    pGeom->numTriangles = totalTriangles;
+    pGeom->morphTarget[0].boundingSphere.center.x = info.sphere[0];
+    pGeom->morphTarget[0].boundingSphere.center.y = info.sphere[1];
+    pGeom->morphTarget[0].boundingSphere.center.z = info.sphere[2];
+    pGeom->morphTarget[0].boundingSphere.radius = info.sphere[3];
+
+    uint32_t dnBytes = 0;
+    if ((info.flags & GeoCache::ENTRY_NIGHT_COLOURS) != 0 &&
+        CCustomBuildingDNPipeline::ms_extraVertColourPluginOffset > 0) {
+        RwRGBA *sentinel = (RwRGBA *)CMemoryMgr::Malloc(sizeof(RwRGBA), 0);
+        if (!sentinel) {
+            RpGeometryDestroy(pGeom);
+            linearFree(storage);
+            free(heapGroups);
+            return false;
+        }
+        memset(sentinel, 0, sizeof(RwRGBA));
+        CDNGeomExtension *dnExt =
+            (CDNGeomExtension *)((uint8 *)pGeom + CCustomBuildingDNPipeline::ms_extraVertColourPluginOffset);
+        dnExt->m_pNightColTable = sentinel;
+        pGeom->preLitLum = sentinel;
+        dnBytes = sizeof(RwRGBA);
+    }
+
+    for (uint32_t g = 0; g < view.groupCount; g++) {
+        const GeoCache::Group &grp = groups[g];
+        RpMaterial *mat = RpMaterialCreate();
+        if (!mat) {
+            RpGeometryDestroy(pGeom);
+            linearFree(storage);
+            free(heapGroups);
+            return false;
+        }
+        mat->color.red = grp.color[0];
+        mat->color.green = grp.color[1];
+        mat->color.blue = grp.color[2];
+        mat->color.alpha = grp.color[3];
+        mat->surfaceProps.ambient = grp.ambient;
+        mat->surfaceProps.specular = grp.specular;
+        mat->surfaceProps.diffuse = grp.diffuse;
+        if (grp.texture[0])
+            mat->texture = RwTextureRead(grp.texture, grp.mask[0] ? grp.mask : NULL);
+        RwInt32 matIdx = _rpMaterialListAppendMaterial(&pGeom->matList, mat);
+        RpMaterialDestroy(mat);
+        if (matIdx < 0) {
+            RpGeometryDestroy(pGeom);
+            linearFree(storage);
+            free(heapGroups);
+            return false;
+        }
+    }
+
+    RwUInt32 meshHeaderBytes = (RwUInt32)(sizeof(RpMeshHeader) + view.groupCount * sizeof(RpMesh));
+    RpMeshHeader *meshHeader = _rpMeshHeaderCreate(meshHeaderBytes);
+    if (!meshHeader) {
+        RpGeometryDestroy(pGeom);
+        linearFree(storage);
+        free(heapGroups);
+        return false;
+    }
+    RwUInt16 serial = (RwUInt16)_rpMeshGetNextSerialNumber();
+    if (serial == 0)
+        serial = (RwUInt16)_rpMeshGetNextSerialNumber();
+    if (serial == 0)
+        serial = 1;
+    meshHeader->flags = headerMeshFlags;
+    meshHeader->numMeshes = (RwUInt16)view.groupCount;
+    meshHeader->serialNum = serial;
+    meshHeader->totalIndicesInMesh = info.indexCount;
+    meshHeader->firstMeshOffset = 0;
+    RpMesh *rpMeshes = (RpMesh *)(meshHeader + 1);
+    for (uint32_t g = 0; g < view.groupCount; g++) {
+        rpMeshes[g].material = pGeom->matList.materials[g];
+        rpMeshes[g].numIndices = (RwInt32)groups[g].indexCount;
+        rpMeshes[g].indices = NULL;
+    }
+    pGeom->mesh = meshHeader;
+
+    uint32_t effectHeapBytes = 0;
+    if (!BuildCachedEffects(pGeom, view, &effectHeapBytes)) {
+        RpGeometryDestroy(pGeom);
+        linearFree(storage);
+        free(heapGroups);
+        return false;
+    }
+
+    RwInt32 instanceBytes = (RwInt32)(sizeof(GeometryInstance) + view.groupCount * sizeof(MeshInstance));
+    size_t entryAllocBytes = sizeof(RwResEntry) + (size_t)instanceBytes;
+    RwResEntry *entry = (RwResEntry *)RwMalloc(entryAllocBytes, rwID_GEOMETRYMODULE | rwMEMHINTDUR_EVENT);
+    RpAtomic *pAtomic = entry ? RpAtomicCreate() : NULL;
+    RwFrame *pFrame = pAtomic ? RwFrameCreate() : NULL;
+    if (!entry || !pAtomic || !pFrame) {
+        if (pFrame)
+            RwFrameDestroy(pFrame);
+        if (pAtomic)
+            RpAtomicDestroy(pAtomic);
+        if (entry)
+            RwFree(entry);
+        RpGeometryDestroy(pGeom);
+        linearFree(storage);
+        free(heapGroups);
+        return false;
+    }
+
+    memset(entry, 0, entryAllocBytes);
+    entry->link.next = NULL;
+    entry->link.prev = NULL;
+    entry->size = instanceBytes;
+    entry->owner = pGeom;
+    entry->ownerRef = &pGeom->repEntry;
+    entry->destroyNotify = DestroyInstance;
+
+    GeometryInstance *inst = (GeometryInstance *)(entry + 1);
+    inst->storage = storage;
+    inst->bytes = view.blockBytes;
+    inst->vertices = storage;
+    inst->indices = (RwUInt16 *)(storage + expectedVertBytes);
+    inst->numVertices = info.vertexCount;
+    inst->serialNumber = serial;
+    inst->numMeshes = (RwUInt16)view.groupCount;
+    inst->normals = (info.flags & GeoCache::ENTRY_NORMALS) != 0;
+    inst->vertexLayout = vertexLayout;
+    if (info.flags & GeoCache::ENTRY_PACKED) {
+        inst->pack.packed = true;
+        for (int i = 0; i < 3; i++) {
+            inst->pack.posOffset[i] = info.posOffset[i];
+            inst->pack.posScale[i] = info.posScale[i];
+        }
+        for (int i = 0; i < 2; i++) {
+            inst->pack.uvOffset[i] = info.uvOffset[i];
+            inst->pack.uvScale[i] = info.uvScale[i];
+        }
+    } else {
+        PortWorldPackIdentity(&inst->pack);
+    }
+
+    MeshInstance *meshes = (MeshInstance *)(inst + 1);
+    for (uint32_t g = 0; g < view.groupCount; g++) {
+        GPU_Primitive_t groupPrim = GPU_TRIANGLES;
+        RwUInt32 unusedFlag = 0;
+        MapCachedPrimitive(groups[g].primitive, &groupPrim, &unusedFlag);
+        meshes[g].material = pGeom->matList.materials[g];
+        meshes[g].firstIndex = groups[g].firstIndex;
+        meshes[g].numIndices = groups[g].indexCount;
+        meshes[g].primitive = groupPrim;
+        meshes[g].vertexAlpha = groups[g].vertexAlpha != 0;
+    }
+    free(heapGroups);
+
+    // Transfer linear block ownership to repEntry so destruction releases GPU storage.
+    pGeom->repEntry = entry;
+    pGeom->lockedSinceLastInst = 0;
+    PortRenderGeometryAlloc(view.blockBytes);
+
+    SetPipelineID(pAtomic, info.pipeline);
+    RpAtomicSetGeometry(pAtomic, pGeom, 0);
+    RpGeometryDestroy(pGeom);
+    RpAtomicSetFrame(pAtomic, pFrame);
+    CVisibilityPlugins::SetAtomicRenderCallback(pAtomic, NULL);
+    pAtomicModelInfo->SetAtomic(pAtomic);
+    CVisibilityPlugins::SetModelInfoIndex(pAtomic, modelIndex);
+
+    uint32_t heapBytes = (uint32_t)(sizeof(RpAtomic) + sizeof(RpGeometry) + sizeof(RpMorphTarget) + sizeof(RwFrame) +
+                                    meshHeaderBytes + view.groupCount * (sizeof(RpMaterial *) + sizeof(RpMaterial)) +
+                                    entryAllocBytes + dnBytes + effectHeapBytes);
+    if (outHeapBytes)
+        *outHeapBytes = heapBytes;
+    if (outBlockBytes)
+        *outBlockBytes = view.blockBytes;
+    return true;
+}

@@ -111,6 +111,9 @@ public:
     int16 GetNextModelOnCd() { return m_nextModelOnCd; }
     void SetNextModelOnCd(int16 next) { m_nextModelOnCd = next; }
     void SetCdImage(int32 image) { m_image = image; }
+#ifdef PLATFORM_3DS
+    int32 GetCdImage() const { return m_image; }
+#endif
     static void SetArrayBase(CStreamingInfo *pBase) { ms_pArrayBase = pBase; }
 };
 

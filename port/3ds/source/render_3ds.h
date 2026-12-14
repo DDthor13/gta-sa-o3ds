@@ -227,5 +227,6 @@ bool PortRenderSkinReady();
 void PortRenderGetViewRotation(float out[3][3]);
 void PortRenderSetSkinLights(const PortWorldLights *lights);
 bool PortRenderDrawSkinMesh(const PortSkinMesh &mesh);
+bool PortRenderReleaseDeferred();
 
 #endif

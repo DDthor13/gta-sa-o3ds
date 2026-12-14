@@ -17,7 +17,7 @@ const uint16_t CONTAINER_MINOR = 0;
 const uint16_t CONTAINER_PATCH = 0;
 // Converter: vertex layout, shader inputs, groups, code
 // - another version discards the whole file
-const uint16_t CONVERTER_MAJOR = 3;
+const uint16_t CONVERTER_MAJOR = 5;
 const uint16_t CONVERTER_MINOR = 0;
 const uint16_t CONVERTER_PATCH = 0;
 
@@ -145,11 +145,17 @@ struct EntryInfo {
     float uvScale[2];
 };
 
+enum Primitive {
+    PRIMITIVE_TRIANGLES = 0,
+    PRIMITIVE_TRIANGLE_STRIP = 1,
+    PRIMITIVE_TRIANGLE_FAN = 2,
+};
+
 // One material group: an index range and its material
 struct Group {
     uint32_t firstIndex;
     uint32_t indexCount;
-    // GPU_Primitive_t value
+    // GeoCache::Primitive value
     uint8_t primitive;
     uint8_t vertexAlpha;
     uint8_t color[4];

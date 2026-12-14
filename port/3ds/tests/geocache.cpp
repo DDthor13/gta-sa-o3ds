@@ -3,9 +3,12 @@
 // - every rejection: its reason, and no entry
 
 #include "geocache.h"
+#include "../include/geocache_3ds.h"
+#include "texcache.h"
 
 #include <stdio.h>
 #include <string.h>
+#include <vector>
 
 namespace {
 
@@ -802,6 +805,82 @@ void TestEffectRecords()
     CHECK_REASON(GeoCache::ReadEffect(view, 0, &extra), GeoCache::REASON_ENTRY_FORMAT);
 }
 
+void TestPayloadCorruptionAndValidation()
+{
+    Model model;
+    MakeModel(&model, 9);
+    TexCache::Buffer entry;
+    CHECK_REASON(GeoCache::BuildEntry(model.info, model.groups, 2, NULL, 0, 0, model.vertices, model.indices, &entry),
+                 GeoCache::REASON_OK);
+    uint32_t size = (uint32_t)entry.Size();
+    uint32_t expectedCrc = TexCache::Crc32(0, entry.Data(), size);
+
+    // Flipping a single payload byte must fail CRC verification before parsing.
+    std::vector<uint8_t> tampered(entry.Data(), entry.Data() + size);
+    tampered[size - 1] ^= 0x01u;
+    CHECK(TexCache::Crc32(0, &tampered[0], size) != expectedCrc);
+
+    // Corrupting the GEO1 magic tag must fail ParseEntry cleanly.
+    memcpy(&tampered[0], entry.Data(), size);
+    tampered[0] = 'X';
+    GeoCache::EntryView view;
+    CHECK(GeoCache::ParseEntry(&tampered[0], size, &view) != GeoCache::REASON_OK);
+
+    // Truncated entry buffers must fail without reading past buffer bounds.
+    CHECK(GeoCache::ParseEntry(entry.Data(), size - 1, &view) != GeoCache::REASON_OK);
+    CHECK(GeoCache::ParseEntry(entry.Data(), GeoCache::ENTRY_HEADER_BYTES - 1, &view) != GeoCache::REASON_OK);
+
+    // Corrupt effect record blob smaller than effectCount * EFFECT_RECORD_BYTES must fail.
+    uint8_t shortEffect[8] = {0};
+    TexCache::Buffer badEffects;
+    CHECK_REASON(GeoCache::BuildEntry(model.info, model.groups, 2, shortEffect, sizeof(shortEffect), 1, model.vertices,
+                                      model.indices, &badEffects),
+                 GeoCache::REASON_OK);
+    CHECK_REASON(GeoCache::ParseEntry(badEffects.Data(), (uint32_t)badEffects.Size(), &view), GeoCache::REASON_OK);
+    GeoCache::EffectRecord rec;
+    CHECK_REASON(GeoCache::ReadEffect(view, 0, &rec), GeoCache::REASON_ENTRY_FORMAT);
+
+    // Triangle fan encodes cleanly while unknown primitive bytes are rejected on build and parse.
+    model.groups[0].primitive = GeoCache::PRIMITIVE_TRIANGLE_FAN;
+    CHECK_REASON(GeoCache::BuildEntry(model.info, model.groups, 2, NULL, 0, 0, model.vertices, model.indices, &entry),
+                 GeoCache::REASON_OK);
+    CHECK_REASON(GeoCache::ParseEntry(entry.Data(), (uint32_t)entry.Size(), &view), GeoCache::REASON_OK);
+    memcpy(&tampered[0], entry.Data(), (uint32_t)entry.Size());
+    tampered[GeoCache::ENTRY_HEADER_BYTES + 8] = GeoCache::PRIMITIVE_TRIANGLE_FAN + 1;
+    CHECK_REASON(GeoCache::ParseEntry(&tampered[0], (uint32_t)entry.Size(), &view), GeoCache::REASON_ENTRY_FORMAT);
+    model.groups[0].primitive = GeoCache::PRIMITIVE_TRIANGLE_FAN + 1;
+    CHECK_REASON(GeoCache::BuildEntry(model.info, model.groups, 2, NULL, 0, 0, model.vertices, model.indices, &entry),
+                 GeoCache::REASON_ENTRY_FORMAT);
+}
+
+struct MockStreamingInfo {
+    int32_t image;
+    int16_t next;
+    int32_t GetCdImage() const { return image; }
+    int16_t GetNextModelOnCd() const { return next; }
+    void SetNextModelOnCd(int16_t n) { next = n; }
+};
+
+void TestUnlinkCrossArchiveChains()
+{
+    MockStreamingInfo infos[6] = {
+        {0, 1},   // 0 -> 1 crosses 0 -> 6 (must unlink)
+        {6, 2},   // 1 -> 2 crosses 6 -> 0 (must unlink)
+        {0, 3},   // 2 -> 3 stays in archive 0 (keep)
+        {0, -1},  // terminal
+        {6, 5},   // 4 -> 5 stays in archive 6 (keep)
+        {6, 99},  // out of range successor stays untouched safely
+    };
+
+    PortGeoCacheUnlinkCrossArchiveChains(infos, 6);
+    CHECK(infos[0].GetNextModelOnCd() == -1);
+    CHECK(infos[1].GetNextModelOnCd() == -1);
+    CHECK(infos[2].GetNextModelOnCd() == 3);
+    CHECK(infos[3].GetNextModelOnCd() == -1);
+    CHECK(infos[4].GetNextModelOnCd() == 5);
+    CHECK(infos[5].GetNextModelOnCd() == 99);
+}
+
 }  // namespace
 
 int main()
@@ -816,6 +895,8 @@ int main()
     TestInterruptedCreateAndOpenOrCreate();
     TestInterruptedAppendByteByByte();
     TestEffectRecords();
+    TestPayloadCorruptionAndValidation();
+    TestUnlinkCrossArchiveChains();
     remove(CACHE_PATH);
     if (failures) {
         fprintf(stderr, "%d geocache check(s) failed\n", failures);

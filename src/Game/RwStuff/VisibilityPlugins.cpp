@@ -23,6 +23,7 @@
 #include "../Vehicles/handlingMgr.h"
 #include "../Core/Renderer.h"
 #ifdef PLATFORM_3DS
+#include "geocache_3ds.h"
 #include "visibility_3ds.h"
 #include "vehicle_lod_3ds.h"
 #endif
@@ -462,7 +463,13 @@ void CVisibilityPlugins::RenderAtomicWithAlpha(RpAtomic *pAtomic, int32 alpha)
             pColor->alpha = alpha;
     }
 
+#ifdef PLATFORM_3DS
+    PortGeoCachePushAlphaOverride(pGeometry, oldFlags, materialAlphas, i);
+#endif
     AtomicDefaultRenderCallBack(pAtomic);
+#ifdef PLATFORM_3DS
+    PortGeoCachePopAlphaOverride();
+#endif
 
     while (i--)
         ((RwRGBA *)RpMaterialGetColor(RpGeometryGetMaterial(pGeometry, i)))->alpha = materialAlphas[i];

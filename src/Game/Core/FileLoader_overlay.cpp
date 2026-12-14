@@ -44,6 +44,8 @@
 #include "../Peds/PopCycle.h"
 #include "../Pipes/CarFXRenderer.h"
 #ifdef PLATFORM_3DS
+#include "geocache_3ds.h"
+#include "memory_3ds.h"
 #include "raster_texels_3ds.h"
 #include "vfx_settings_3ds.h"
 #endif
@@ -2359,6 +2361,44 @@ void CStreaming::LoadCdDirectory()
 #ifdef PLATFORM_3DS
     PortTexCacheDirectoriesLoaded();
     PortGeoCacheDirectoriesLoaded();
+    if (PortGeoCacheCachedCount() > 0 && strlen(PortGeoCachePath()) < sizeof(ms_files[0].m_name))
+    {
+        int32 geoCacheImage = AddImageToList(PortGeoCachePath(), false);
+        if (geoCacheImage > 0 && ms_files[geoCacheImage].m_lsn > 0)
+        {
+            PortGeoCacheSetImageIndex(geoCacheImage);
+            uint32 remapped = 0;
+            uint32 maxRemapSectors = GTASA_3DS_STREAMING_BUFFER_SECTORS / 2;
+            for (int32 m = 0; m < RESOURCE_ID_TXD; m++)
+            {
+                CBaseModelInfo *pModelInfo = CModelInfo::GetModelInfo(m);
+                if (!pModelInfo || pModelInfo->GetRwModelType() != rpATOMIC)
+                    continue;
+                CAtomicModelInfo *pAtomicModelInfo = pModelInfo->AsAtomicModelInfoPtr();
+                if (!pAtomicModelInfo || pAtomicModelInfo->GetIsUpgrade() ||
+                    pModelInfo->AsDamageAtomicModelInfoPtr() != NULL)
+                    continue;
+                uint32_t nativeSector = 0, nativeSectors = 0;
+                if (!PortGeoCacheGetRemap(m, &nativeSector, &nativeSectors))
+                    continue;
+                if (nativeSectors == 0 || nativeSectors > maxRemapSectors)
+                    continue;
+                ms_aInfoForModel[m].SetCdImage(geoCacheImage);
+                ms_aInfoForModel[m].SetCdPosnAndSize(nativeSector, nativeSectors);
+                ms_aInfoForModel[m].SetNextModelOnCd(-1);
+                PortGeoCacheMarkRemapped(m);
+                if (nativeSectors * 2 > ms_streamingBufferSize)
+                    ms_streamingBufferSize = nativeSectors * 2;
+                remapped++;
+            }
+            if (remapped > 0)
+                PortGeoCacheUnlinkCrossArchiveChains(ms_aInfoForModel, NUM_RESOURCE_IDS);
+        }
+        else if (geoCacheImage > 0)
+        {
+            ms_files[geoCacheImage].m_name[0] = '\0';
+        }
+    }
 #endif
 
     ms_lastImageRead = 0;

@@ -562,9 +562,11 @@ int BuildEntry(const EntryInfo &info, const Group *groups, uint32_t groupCount, 
     entry->Clear();
     if (info.vertexCount > MAX_VERTICES || groupCount > MAX_GROUPS || info.vertexStride < 12 || info.vertexStride > 64)
         return REASON_ENTRY_FORMAT;
-    for (uint32_t i = 0; i < groupCount; i++)
-        if ((uint64_t)groups[i].firstIndex + groups[i].indexCount > info.indexCount)
+    for (uint32_t i = 0; i < groupCount; i++) {
+        if ((uint64_t)groups[i].firstIndex + groups[i].indexCount > info.indexCount ||
+            groups[i].primitive > PRIMITIVE_TRIANGLE_FAN)
             return REASON_ENTRY_FORMAT;
+    }
     uint32_t effectOffset = ENTRY_HEADER_BYTES + groupCount * GROUP_BYTES;
     uint32_t blockOffset = Align(effectOffset + effectBytes, BLOCK_ALIGNMENT);
     uint32_t vertexBytes = info.vertexCount * info.vertexStride;
@@ -664,7 +666,8 @@ int ParseEntry(const uint8_t *data, uint32_t bytes, EntryView *view)
         return REASON_ENTRY_FORMAT;
     for (uint32_t g = 0; g < groupCount; g++) {
         const uint8_t *group = data + ENTRY_HEADER_BYTES + g * GROUP_BYTES;
-        if ((uint64_t)TexCache::Read32(group) + TexCache::Read32(group + 4) > info.indexCount)
+        if ((uint64_t)TexCache::Read32(group) + TexCache::Read32(group + 4) > info.indexCount ||
+            group[8] > PRIMITIVE_TRIANGLE_FAN)
             return REASON_ENTRY_FORMAT;
     }
     view->groupCount = groupCount;

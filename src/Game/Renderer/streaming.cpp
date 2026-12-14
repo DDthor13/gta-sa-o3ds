@@ -346,6 +346,8 @@ int32 CStreaming::AddImageToList(const char *pImageName, bool bRegisterFiles)
 void CStreaming::Shutdown()
 {
 #ifdef PLATFORM_3DS
+    CdStreamSync(0);
+    CdStreamSync(1);
     PortGeoCacheShutdown();
     PortTexCacheShutdown();
     if (ms_pStreamingBuffer[0])
@@ -416,6 +418,8 @@ static void NoteRequest(int32 index)
     if (gRequestFirstMs[index] == 0 || now - gRequestLastMs[index] > REQUEST_GAP_MS)
         gRequestFirstMs[index] = now;
     gRequestLastMs[index] = now;
+    if (index < RESOURCE_ID_TXD)
+        PortGeoCacheNoteRequest(index);
 }
 
 // Milliseconds since first requested; clears it
@@ -1207,12 +1211,15 @@ void CStreaming::RemoveModel(int32 index)
             CTheScripts::StreamedScripts.RemoveStreamedScriptFromMemory(index - RESOURCE_ID_SCM);
 
 #ifdef PLATFORM_3DS
-        if (ChargesStreamingCounter(index))
-#endif
-        ms_memoryUsed -= ms_aInfoForModel[index].GetCdSize() * CDSTREAM_SECTOR_SIZE;
-#ifdef PLATFORM_3DS
+        uint32_t cachedCharge = PortGeoCacheTakeLoadedCharge(index);
+        uint32_t removedBytes =
+            cachedCharge ? cachedCharge : (ms_aInfoForModel[index].GetCdSize() * CDSTREAM_SECTOR_SIZE);
+        if (cachedCharge > 0 || ChargesStreamingCounter(index))
+            ms_memoryUsed -= removedBytes;
         PortMemoryStreamingResident(ms_memoryUsed);
-        PortStreamRemoved(index, ms_aInfoForModel[index].GetCdSize() * CDSTREAM_SECTOR_SIZE);
+        PortStreamRemoved(index, removedBytes);
+#else
+        ms_memoryUsed -= ms_aInfoForModel[index].GetCdSize() * CDSTREAM_SECTOR_SIZE;
 #endif
     }
 
@@ -1256,6 +1263,10 @@ void CStreaming::RemoveModel(int32 index)
             CTheScripts::StreamedScripts.RemoveStreamedScriptFromMemory(index - RESOURCE_ID_SCM);
     }
 
+#ifdef PLATFORM_3DS
+    if (index < RESOURCE_ID_TXD)
+        PortGeoCacheNoteRemoved(index);
+#endif
     ms_aInfoForModel[index].SetStatus(STRINFO_NOTLOADED);
 }
 
@@ -1312,6 +1323,9 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
     RwMemory memInfo;
     int32 size;
     bool fail = false, rt;  // fail is unused (libGTASA's DWARF: const 0)
+#ifdef PLATFORM_3DS
+    uint32_t cachedCharge = 0;
+#endif
 
     size = pHasLoaded->GetCdSize();
     memInfo.start = (RwUInt8 *)pBuffer;
@@ -1345,25 +1359,74 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
 
             if (pModelInfo->GetRwModelType() == rpATOMIC)
             {
-                RtDict *pUVDict = NULL;
-                RwChunkHeaderInfo chunkHeader;
-
-                RwStreamReadChunkHeaderInfo(pStream, &chunkHeader);
-                if (chunkHeader.type == rwID_UVANIMDICT)
-                {
-                    pUVDict = RtDictSchemaStreamReadDict(&_rpUVAnimDictSchema, pStream);
-                    RtDictSchemaSetCurrentDict(&_rpUVAnimDictSchema, pUVDict);
-                }
-                RwStreamClose(pStream, &memInfo);
-                RwStream *pStream =
-                    _rwStreamInitialize(&gStreamingStream, FALSE, rwSTREAMMEMORY, rwSTREAMREAD, &memInfo);
-                rt = CFileLoader::LoadAtomicFile(pStream, index);
 #ifdef PLATFORM_3DS
-                if (pUVDict)
-                    PortGeoCacheExcludeModel((int)index);
+                if (PortGeoCacheIsRemapped(index))
+                {
+                    uint64_t loadStartUs = PortStreamUs();
+                    uint32_t heapBytes = 0;
+                    uint32_t blockBytes = 0;
+                    bool ok = PortGeoCacheBuildAtomic(index, (const uint8_t *)pBuffer,
+                                                      (uint32_t)(size * CDSTREAM_SECTOR_SIZE), &heapBytes,
+                                                      &blockBytes);
+                    if (ok)
+                    {
+                        uint32_t loadUs = (uint32_t)(PortStreamUs() - loadStartUs);
+                        cachedCharge = heapBytes + blockBytes;
+                        if (cachedCharge == 0)
+                            cachedCharge = 1;
+                        PortGeoCacheSetLoadedCharge(index, cachedCharge);
+                        PortGeoCacheRecordCachedAtomicLoad(index, loadUs, heapBytes, blockBytes);
+                        rt = true;
+                    }
+                    else
+                    {
+                        int origImg = 0;
+                        uint32_t origSector = 0;
+                        uint32_t origSectors = 0;
+                        if (PortGeoCacheFallback(index, &origImg, &origSector, &origSectors))
+                        {
+                            ms_aInfoForModel[index].SetCdImage(origImg);
+                            ms_aInfoForModel[index].SetCdPosnAndSize(origSector, origSectors);
+                            ms_aInfoForModel[index].SetNextModelOnCd(-1);
+                        }
+                        CTxdStore::RemoveRefWithoutDelete(pModelInfo->GetTexDictionary());
+                        if (animBlockIndex != -1)
+                            CAnimManager::RemoveAnimBlockRefWithoutDelete(animBlockIndex);
+                        gConvertPath = CONVERT_PATH_LOAD;
+                        RemoveModel(index);
+                        RequestModel(index, ms_aInfoForModel[index].GetFlags());
+                        RwStreamClose(pStream, &memInfo);
+                        return false;
+                    }
+                }
+                else
+                {
+                    uint64_t loadStartUs = PortStreamUs();
 #endif
-                if (pUVDict)
-                    RtDictDestroy(pUVDict);
+                    RtDict *pUVDict = NULL;
+                    RwChunkHeaderInfo chunkHeader;
+
+                    RwStreamReadChunkHeaderInfo(pStream, &chunkHeader);
+                    if (chunkHeader.type == rwID_UVANIMDICT)
+                    {
+                        pUVDict = RtDictSchemaStreamReadDict(&_rpUVAnimDictSchema, pStream);
+                        RtDictSchemaSetCurrentDict(&_rpUVAnimDictSchema, pUVDict);
+                    }
+                    RwStreamClose(pStream, &memInfo);
+                    RwStream *pStream =
+                        _rwStreamInitialize(&gStreamingStream, FALSE, rwSTREAMMEMORY, rwSTREAMREAD, &memInfo);
+                    rt = CFileLoader::LoadAtomicFile(pStream, index);
+#ifdef PLATFORM_3DS
+                    if (pUVDict)
+                        PortGeoCacheExcludeModel((int)index);
+#endif
+                    if (pUVDict)
+                        RtDictDestroy(pUVDict);
+#ifdef PLATFORM_3DS
+                    if (rt)
+                        PortGeoCacheRecordUncachedAtomicLoad(index, (uint32_t)(PortStreamUs() - loadStartUs));
+                }
+#endif
             }
             else
             {
@@ -1575,11 +1638,13 @@ bool CStreaming::ConvertBufferToObject(char *pBuffer, int32 index, int32 ch)
         // Accepted as the original's: class U, maintainer 2026-11-20 on #3296 (was FAKEMATCH #2832).
         // ms_aInfoForModel[index] for Android's pHasLoaded, which then takes a stack slot
 #ifdef PLATFORM_3DS
-        if (ChargesStreamingCounter(index))
-#endif
-        ms_memoryUsed += ms_aInfoForModel[index].GetCdSize() * CDSTREAM_SECTOR_SIZE;
-#ifdef PLATFORM_3DS
+        if (cachedCharge > 0)
+            ms_memoryUsed += cachedCharge;
+        else if (ChargesStreamingCounter(index))
+            ms_memoryUsed += ms_aInfoForModel[index].GetCdSize() * CDSTREAM_SECTOR_SIZE;
         PortMemoryStreamingResident(ms_memoryUsed);
+#else
+        ms_memoryUsed += ms_aInfoForModel[index].GetCdSize() * CDSTREAM_SECTOR_SIZE;
 #endif
     }
 

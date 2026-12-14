@@ -8521,6 +8521,13 @@ void PortRenderReleaseOffscreenTarget(RwRaster *raster)
     memset(&data->texture, 0, sizeof(data->texture));
 }
 
+bool PortRenderReleaseDeferred()
+{
+    if (frameActive)
+        return false;
+    return ReleaseDeferred();
+}
+
 extern "C" Result __wrap_GX_ProcessCommandList(u32 *buffer, u32 size, u8 flags)
 {
     if (commandChecksum.enabled) {

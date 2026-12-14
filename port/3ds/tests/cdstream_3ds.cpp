@@ -2,6 +2,7 @@
 
 #include "platform/platform.h"
 #include "diagnostics_3ds.h"
+#include "geocache_3ds.h"
 #include "memory_3ds.h"
 #include "threads_3ds.h"
 #include "IOP/cdstream/CdStream.h"
@@ -609,6 +610,83 @@ void SuspendAndResume()
     rmdir(dir.c_str());
 }
 
+unsigned delegateReadCalls = 0;
+bool delegateFailReads = false;
+
+bool TestGeoDelegateRead(uint32_t sector, void *buffer, uint32_t bytes)
+{
+    delegateReadCalls++;
+    if (delegateFailReads)
+        return false;
+    uint8_t *dst = (uint8_t *)buffer;
+    for (uint32_t i = 0; i < bytes; i++)
+        dst[i] = (uint8_t)(((sector * 13u) + i) % 251u);
+    return true;
+}
+
+void DelegatedImageZeroLru()
+{
+    std::string dir = MakeTempDir("delegate");
+    std::vector<std::string> paths(5);
+    for (int i = 0; i < 5; i++) {
+        paths[i] = dir + "/" + ArchiveName(i);
+        WriteArchive(paths[i], i, ARCHIVE_SECTORS);
+    }
+
+    delegateReadCalls = 0;
+    delegateFailReads = false;
+    const char *delegatePath = "virtual-geometry.cache";
+    PortCdStreamRegisterDelegate(delegatePath, TestGeoDelegateRead);
+
+    CdStreamInit(2);
+    for (int i = 0; i < 5; i++)
+        CHECK(CdStreamOpen(paths[i].c_str(), false) == (i << CDSTREAM_IMAGE_SHIFT));
+    CHECK(PortCdStreamOpenCount() == 5);
+
+    // Opening a delegated archive must consume zero LRU slots and zero FS handles.
+    int delegateHandle = CdStreamOpen(delegatePath, false);
+    CHECK(delegateHandle == (5 << CDSTREAM_IMAGE_SHIFT));
+    CHECK(PortCdStreamOpenCount() == 5);
+    CHECK(!PortCdStreamIsOpen(5));
+
+    for (int i = 0; i < 5; i++)
+        CHECK(PortCdStreamIsOpen(i));
+
+    const unsigned readSectors = 3;
+    std::vector<unsigned char> buf(readSectors * CDSTREAM_SECTOR_SIZE, 0xaa);
+    CHECK(CdStreamRead(0, &buf[0], (unsigned int)delegateHandle + 10u, readSectors) == 1);
+    CHECK(CdStreamSync(0) == 0);
+    CHECK(delegateReadCalls == 1);
+    for (size_t i = 0; i < buf.size(); i++) {
+        unsigned char expected = (unsigned char)(((10u * 13u) + (unsigned)i) % 251u);
+        if (buf[i] != expected) {
+            CHECK(buf[i] == expected);
+            break;
+        }
+    }
+
+    PortCdStreamSuspend();
+    CHECK(CdStreamRead(1, &buf[0], (unsigned int)delegateHandle + 4u, 1) == 1);
+    usleep(20000);
+    CHECK(CdStreamGetStatus(1) == CDSTREAM_STATUS_QUEUED);
+    PortCdStreamResume();
+    CHECK(CdStreamSync(1) == 0);
+    CHECK(delegateReadCalls == 2);
+
+    delegateFailReads = true;
+    CHECK(CdStreamRead(0, &buf[0], (unsigned int)delegateHandle + 1u, 1) == 1);
+    CHECK(CdStreamSync(0) == CDSTREAM_STATUS_READ_ERROR);
+    CHECK(delegateReadCalls == 3);
+
+    PortCdStreamClearDelegates();
+    CdStreamShutdown();
+    CheckFreed();
+
+    for (int i = 0; i < 5; i++)
+        remove(paths[i].c_str());
+    rmdir(dir.c_str());
+}
+
 }  // namespace
 
 int main()
@@ -620,6 +698,7 @@ int main()
     LruPoolAndPinning();
     ChdirAfterOpen();
     SuspendAndResume();
+    DelegatedImageZeroLru();
     remove(imagePath.c_str());
     if (failures) {
         printf("%d failure(s)\n", failures);
