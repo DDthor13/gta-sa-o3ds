@@ -59,11 +59,15 @@ static void CheckOverrunReanchor()
     CHECK(Port3dsReanchorTargetVBlank(0x00000001u, 0xFFFFFFFEu, true) == 0x00000001u);
     CHECK(Port3dsReanchorTargetVBlank(0xFFFFFFFEu, 0x00000001u, true) == 0x00000001u);
 
-    CHECK(!Port3dsStereoFrameOverran(33.4f, 2));
-    CHECK(Port3dsStereoFrameOverran(33.5f, 2));
+    CHECK(!Port3dsStereoFrameOverran(35.0f, 2));
+    CHECK(Port3dsStereoFrameOverran(35.1f, 2));
     CHECK(Port3dsStereoFrameOverran(25.0f, 3));
-    CHECK(Port3dsStereoFrameHasHeadroom(28.4f));
-    CHECK(!Port3dsStereoFrameHasHeadroom(28.5f));
+    CHECK(Port3dsStereoFrameHasHeadroom(32.9f));
+    CHECK(!Port3dsStereoFrameHasHeadroom(33.0f));
+    // Pipelined completion uses max(activeCpu + gpuWait, frameEnd + gpuDraw).
+    CHECK(Port3dsStereoCompletedFrameMs(25.5f, 0.0f, 13.4f, 19.0f) < PORT_3DS_STEREO_HEADROOM_MS);
+    CHECK(!Port3dsStereoFrameHasHeadroom(Port3dsStereoCompletedFrameMs(31.0f, 0.0f, 15.0f, 27.0f)));
+    CHECK(!Port3dsStereoFrameHasHeadroom(Port3dsStereoCompletedFrameMs(28.0f, 6.0f, 13.0f, 16.0f)));
 }
 
 static void CheckStereoPacingHysteresis()
@@ -79,10 +83,13 @@ static void CheckStereoPacingHysteresis()
     CHECK(state.downshiftStreak == 1);
     CHECK(Port3dsStereoPacingStep(state, 2u, true, true, false) == 2u);
     CHECK(state.downshiftStreak == 2);
+    CHECK(Port3dsStereoPacingStep(state, 2u, true, true, false) == 2u);
+    CHECK(state.downshiftStreak == 3);
     CHECK(Port3dsStereoPacingStep(state, 2u, true, false, true) == 2u);
     CHECK(state.downshiftStreak == 0);
 
-    // Three consecutive overruns lock cleanly down to 3 VBlanks (20 FPS).
+    // Four consecutive overruns lock cleanly down to 3 VBlanks (20 FPS).
+    CHECK(Port3dsStereoPacingStep(state, 2u, true, true, false) == 2u);
     CHECK(Port3dsStereoPacingStep(state, 2u, true, true, false) == 2u);
     CHECK(Port3dsStereoPacingStep(state, 2u, true, true, false) == 2u);
     CHECK(Port3dsStereoPacingStep(state, 2u, true, true, false) == 3u);
@@ -90,22 +97,23 @@ static void CheckStereoPacingHysteresis()
     CHECK(state.downshiftStreak == 0);
     CHECK(state.upshiftStreak == 0);
 
-    // Non-consecutive headroom resets the 10-frame upshift streak.
-    for (int i = 0; i < 9; i++) {
+    // Non-consecutive headroom resets the 8-frame upshift streak.
+    for (int i = 0; i < 7; i++) {
         CHECK(Port3dsStereoPacingStep(state, 2u, true, false, true) == 3u);
         CHECK(state.upshiftStreak == i + 1);
     }
     CHECK(Port3dsStereoPacingStep(state, 2u, true, false, false) == 3u);
     CHECK(state.upshiftStreak == 0);
 
-    // Ten consecutive comfortable frames upshift smoothly back to 2 VBlanks (30 FPS).
-    for (int i = 0; i < 9; i++)
+    // Eight consecutive comfortable frames upshift smoothly back to 2 VBlanks (30 FPS).
+    for (int i = 0; i < 7; i++)
         CHECK(Port3dsStereoPacingStep(state, 2u, true, false, true) == 3u);
     CHECK(Port3dsStereoPacingStep(state, 2u, true, false, true) == 2u);
     CHECK(state.effectiveVBlanks == 2u);
     CHECK(state.upshiftStreak == 0);
 
     // Turning stereo off immediately resets streaks and restores base VBlanks.
+    CHECK(Port3dsStereoPacingStep(state, 2u, true, true, false) == 2u);
     CHECK(Port3dsStereoPacingStep(state, 2u, true, true, false) == 2u);
     CHECK(Port3dsStereoPacingStep(state, 2u, true, true, false) == 2u);
     CHECK(Port3dsStereoPacingStep(state, 2u, true, true, false) == 3u);

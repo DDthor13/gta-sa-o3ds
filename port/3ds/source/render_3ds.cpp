@@ -622,8 +622,8 @@ u32 paceExitVBlank;
 u64 prevPaceExitTick;
 u64 firstGpuSubmitTick;
 float prevFrameActiveCpuMs;
-float prevFrameGpuLeadMs;
-bool hasPrevFrameGpuLead;
+float prevFrameEndMs;
+bool hasPrevFrameEndMs;
 float lastCompletedFrameMs;
 bool hasCompletedFrameTiming;
 unsigned releaseWaits;
@@ -3937,8 +3937,8 @@ bool InitializeGraphics()
     prevPaceExitTick = 0;
     firstGpuSubmitTick = 0;
     prevFrameActiveCpuMs = 0.0f;
-    prevFrameGpuLeadMs = 0.0f;
-    hasPrevFrameGpuLead = false;
+    prevFrameEndMs = 0.0f;
+    hasPrevFrameEndMs = false;
     lastCompletedFrameMs = 0.0f;
     hasCompletedFrameTiming = false;
     Port3dsStereoPacingReset(stereoPacingState, frameVBlanks);
@@ -4012,7 +4012,7 @@ void ShutdownGraphics()
     }
     frameStereoActive = false;
     framePaced = false;
-    hasPrevFrameGpuLead = false;
+    hasPrevFrameEndMs = false;
     hasCompletedFrameTiming = false;
     Port3dsStereoPacingReset(stereoPacingState, frameVBlanks);
     mainContext.view.offscreenTarget = NULL;
@@ -8430,11 +8430,12 @@ RwBool RasterShow(void *, void *, RwInt32)
             PortDiagEvent("gpu writer", "still open at frame end");
             openLogged = true;
         }
+        u64 frameEndTick = svcGetSystemTick();
         if (!firstGpuSubmitTick)
-            firstGpuSubmitTick = svcGetSystemTick();
-        u64 gpuLeadTicks = firstGpuSubmitTick > prevPaceExitTick ? firstGpuSubmitTick - prevPaceExitTick : 0;
-        prevFrameGpuLeadMs = (float)((double)gpuLeadTicks * 1000.0 / (double)SYSCLOCK_ARM11);
-        hasPrevFrameGpuLead = true;
+            firstGpuSubmitTick = frameEndTick;
+        u64 frameEndTicks = frameEndTick > prevPaceExitTick ? frameEndTick - prevPaceExitTick : 0;
+        prevFrameEndMs = (float)((double)frameEndTicks * 1000.0 / (double)SYSCLOCK_ARM11);
+        hasPrevFrameEndMs = true;
         C3D_FrameEnd(GX_CMDLIST_FLUSH);
         if (commandChecksum.enabled) {
             char listParts[96] = {0};
@@ -8568,11 +8569,15 @@ bool EnsureFrameBegun(bool forTopTarget)
     ApplyBottomModeBeforeFrame();
     if (!topTarget)
         return false;
+    u64 frameBeginStart = svcGetSystemTick();
     if (!C3D_FrameBegin(0))
         return false;
-    if (hasPrevFrameGpuLead) {
-        float gpuEndMs = prevFrameGpuLeadMs + C3D_GetDrawingTime();
-        lastCompletedFrameMs = prevFrameActiveCpuMs > gpuEndMs ? prevFrameActiveCpuMs : gpuEndMs;
+    u64 frameBeginDone = svcGetSystemTick();
+    if (hasPrevFrameEndMs) {
+        u64 gpuWaitTicks = frameBeginDone > frameBeginStart ? frameBeginDone - frameBeginStart : 0;
+        float gpuWaitMs = (float)((double)gpuWaitTicks * 1000.0 / (double)SYSCLOCK_ARM11);
+        lastCompletedFrameMs =
+            Port3dsStereoCompletedFrameMs(prevFrameActiveCpuMs, gpuWaitMs, prevFrameEndMs, C3D_GetDrawingTime());
         hasCompletedFrameTiming = true;
     }
     prevPaceExitTick = paceExitTick;

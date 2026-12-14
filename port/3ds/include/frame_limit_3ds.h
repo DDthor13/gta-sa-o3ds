@@ -3,10 +3,10 @@
 
 #include <stdint.h>
 
-static const float PORT_3DS_STEREO_OVERRUN_MS = 33.4f;
-static const float PORT_3DS_STEREO_HEADROOM_MS = 28.5f;
-static const int PORT_3DS_STEREO_DOWNSHIFT_STREAK = 3;
-static const int PORT_3DS_STEREO_UPSHIFT_STREAK = 10;
+static const float PORT_3DS_STEREO_OVERRUN_MS = 35.0f;
+static const float PORT_3DS_STEREO_HEADROOM_MS = 33.0f;
+static const int PORT_3DS_STEREO_DOWNSHIFT_STREAK = 4;
+static const int PORT_3DS_STEREO_UPSHIFT_STREAK = 8;
 
 // Clamp persisted or external frame caps to the supported 3DS VBlank divisors.
 inline int Port3dsSanitizeFrameLimit(int limit)
@@ -97,9 +97,17 @@ inline bool Port3dsStereoFrameOverran(float lastFrameMs, int32_t vblanksElapsed)
 }
 
 // Return true when active frame completion holds safe margin below 30 FPS.
-inline bool Port3dsStereoFrameHasHeadroom(float lastGpuPlusCpuMs)
+inline bool Port3dsStereoFrameHasHeadroom(float lastCompletedMs)
 {
-    return lastGpuPlusCpuMs < PORT_3DS_STEREO_HEADROOM_MS;
+    return lastCompletedMs < PORT_3DS_STEREO_HEADROOM_MS;
+}
+
+// Compute pipelined frame completion time from CPU work, GPU wait, and post-submit GPU tail.
+inline float Port3dsStereoCompletedFrameMs(float activeCpuMs, float gpuWaitMs, float frameEndMs, float gpuDrawMs)
+{
+    float cpuTotalMs = activeCpuMs + gpuWaitMs;
+    float gpuEndMs = frameEndMs + gpuDrawMs;
+    return cpuTotalMs > gpuEndMs ? cpuTotalMs : gpuEndMs;
 }
 
 // Update the renderer gameplay frame cap and active VBlank pacing interval.
