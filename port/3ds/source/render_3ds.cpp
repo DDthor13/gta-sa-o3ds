@@ -1072,10 +1072,15 @@ struct FarVerifyStats {
     unsigned long long words;
     unsigned long long replayTicks;
 };
+const size_t FAR_RECORD_CAPACITY = 384 * 1024;
+const u32 FAR_BUFFER_WORDS = 96 * 1024;
+const u32 FAR_WORDS_PER_DRAW_RESERVE = 128;
+
 struct FarListStats {
     unsigned frames;
     unsigned listed;
     unsigned breaks;
+    unsigned breaksByReason[FAR_BREAK_REASONS];
     unsigned long long draws;
     unsigned long long words;
     unsigned long long replayTicks;
@@ -1118,6 +1123,7 @@ struct FarVerifyState {
 };
 FarVerifyState farVerify;
 
+void DeferFarList();
 void FlushFarList();
 void CollectFarList();
 void RestoreFarBreakState(bool hadObject);
@@ -1132,7 +1138,12 @@ void FarBreak(FarBreakReason reason)
     farVerify.stats.breaks[reason]++;
     if (farVerify.listMode) {
         farVerify.listStats.breaks++;
-        FlushFarList();
+        farVerify.listStats.breaksByReason[reason]++;
+        if (farVerify.listMode == PORT_FAR_LIST_WORKER &&
+            (reason == FAR_BREAK_PLAIN || reason == FAR_BREAK_FULL))
+            DeferFarList();
+        else
+            FlushFarList();
         if (reason != FAR_BREAK_DIRECT && reason != FAR_BREAK_PART && reason != FAR_BREAK_IM)
             RestoreFarBreakState(hadObject);
     }
@@ -1179,9 +1190,9 @@ void PrepareDirectComponents();
 void StartFarVerify()
 {
     PrepareDirectComponents();
-    farVerify.records.storage = (uint8_t *)malloc(192 * 1024);
-    farVerify.records.capacity = 192 * 1024;
-    farVerify.farBuffer = (u32 *)linearAlloc(64 * 1024 * sizeof(u32));
+    farVerify.records.storage = (uint8_t *)malloc(FAR_RECORD_CAPACITY);
+    farVerify.records.capacity = FAR_RECORD_CAPACITY;
+    farVerify.farBuffer = (u32 *)linearAlloc(FAR_BUFFER_WORDS * sizeof(u32));
     if (!farVerify.records.storage || !farVerify.farBuffer)
         PortDiagFailure("far verify buffers", NULL, 0);
     EnsureFarCore2Checked();
@@ -6806,7 +6817,7 @@ void ResetFarContext()
     farVerify.context = farVerify.start;
     farVerify.writerBuffer = farVerify.farBuffer;
     farVerify.writerOffset = 0;
-    farVerify.writerSize = 64 * 1024;
+    farVerify.writerSize = FAR_BUFFER_WORDS;
     farVerify.context.writer.buffer = &farVerify.writerBuffer;
     farVerify.context.writer.offset = &farVerify.writerOffset;
     farVerify.context.writer.size = &farVerify.writerSize;
@@ -6956,9 +6967,14 @@ void ReportFarList()
     unsigned long long words = stats.listed ? stats.words / stats.listed : 0;
     unsigned long long replay = stats.frames ? stats.replayTicks * 1000000ULL / SYSCLOCK_ARM11 / stats.frames : 0;
     unsigned long long wait = stats.frames ? stats.waitTicks * 1000000ULL / SYSCLOCK_ARM11 / stats.frames : 0;
-    char detail[192];
-    snprintf(detail, sizeof(detail), "frames=%u listed=%u draws=%lu words=%lu breaks=%u replay=%luus wait=%luus",
+    char detail[256];
+    snprintf(detail, sizeof(detail),
+             "frames=%u listed=%u draws=%lu words=%lu breaks=%u (plain=%u program=%u direct=%u im=%u part=%u full=%u) "
+             "replay=%luus wait=%luus",
              stats.frames, stats.listed, (unsigned long)draws, (unsigned long)words, stats.breaks,
+             stats.breaksByReason[FAR_BREAK_PLAIN], stats.breaksByReason[FAR_BREAK_PROGRAM],
+             stats.breaksByReason[FAR_BREAK_DIRECT], stats.breaksByReason[FAR_BREAK_IM],
+             stats.breaksByReason[FAR_BREAK_PART], stats.breaksByReason[FAR_BREAK_FULL],
              (unsigned long)replay, (unsigned long)wait);
     PortDiagEvent("far list", detail);
     memset(&stats, 0, sizeof(stats));
@@ -7218,14 +7234,14 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         else if (!resolved.plain)
             FarBreak(FAR_BREAK_PLAIN);
         else if (farVerify.listMode &&
-                 farVerify.wordReserve + GX_WORDS_PER_WORLD_DRAW > 64 * 1024 - GX_RESERVED_WORDS)
+                 farVerify.wordReserve + FAR_WORDS_PER_DRAW_RESERVE > FAR_BUFFER_WORDS - GX_RESERVED_WORDS)
             FarBreak(FAR_BREAK_FULL);
         else {
             FarDrawRecord record = {mesh, mainContext.state, resolved};
             FarAppend(FAR_RECORD_DRAW, record);
             listed = farVerify.listMode && farVerify.recording;
             if (listed)
-                farVerify.wordReserve += GX_WORDS_PER_WORLD_DRAW;
+                farVerify.wordReserve += FAR_WORDS_PER_DRAW_RESERVE;
         }
     }
     // Reset commandStart if FarBreak split the command buffer during recording
