@@ -41,6 +41,7 @@ const float HEADER_PAD_X = 14.0f;
 
 const float TELE_LEFT = 12.0f;
 const float TELE_TOP = 136.0f;
+const float COMPACT_TOP = 186.0f;
 const float TELE_RIGHT = 388.0f;
 const float TELE_BOTTOM = 232.0f;
 const float TELE_INNER_LEFT = 22.0f;
@@ -184,7 +185,7 @@ void EllipsizeToWidth(char *text, size_t cap, float maxWidth)
     text[0] = '\0';
 }
 
-void DrawSplashBackdrop(bool modalMode)
+void DrawSplashBackdrop(bool modalMode, bool compactMode)
 {
     RwRenderStateSet(rwRENDERSTATESHADEMODE, (void *)rwSHADEMODEGOURAUD);
     if (splashSprite.mpTexture) {
@@ -198,11 +199,12 @@ void DrawSplashBackdrop(bool modalMode)
                                    CRGBA(6, 8, 12, 156), CRGBA(6, 8, 12, 156),
                                    CRGBA(6, 8, 12, 118), CRGBA(6, 8, 12, 118));
         } else {
-            // Keep top 0..124 bright over splash art and deepen only under bottom card.
-            CSprite2d::DrawRectXLU(CRect(0.0f, 0.0f, SCREEN_W, 124.0f),
-                                   CRGBA(6, 8, 12, 42), CRGBA(6, 8, 12, 42),
-                                   CRGBA(6, 8, 12, 24), CRGBA(6, 8, 12, 24));
-            CSprite2d::DrawRectXLU(CRect(0.0f, 124.0f, SCREEN_W, SCREEN_H),
+            // Keep upper splash art bright and darken only behind the active bottom card.
+            const float splitY = compactMode ? 176.0f : 124.0f;
+            CSprite2d::DrawRectXLU(CRect(0.0f, 0.0f, SCREEN_W, splitY),
+                                   CRGBA(6, 8, 12, 36), CRGBA(6, 8, 12, 36),
+                                   CRGBA(6, 8, 12, 20), CRGBA(6, 8, 12, 20));
+            CSprite2d::DrawRectXLU(CRect(0.0f, splitY, SCREEN_W, SCREEN_H),
                                    CRGBA(6, 8, 12, 24), CRGBA(6, 8, 12, 24),
                                    CRGBA(6, 8, 12, 148), CRGBA(6, 8, 12, 148));
         }
@@ -339,7 +341,7 @@ void DrawNoticeFrame(const char *title, const char *const *lines, int lineCount,
     if (!BeginFrame())
         return;
 
-    DrawSplashBackdrop(true);
+    DrawSplashBackdrop(true, false);
 
     CRGBA lightBlue = HudColour.GetRGBA(HUD_COLOUR_LIGHTBLUE);
     CSprite2d::DrawRect(CRect(NOTICE_LEFT - 2.0f, NOTICE_TOP - 2.0f, NOTICE_RIGHT + 2.0f, NOTICE_BOTTOM + 2.0f),
@@ -446,37 +448,51 @@ void RenderGameLoad(const char *stage, int done, int total, float fraction, bool
     if (stage && stage[0])
         FormatFontString(stage, loadLastStage, sizeof(loadLastStage));
 
-    char elapsed[32];
-    FormatElapsed(elapsed, sizeof(elapsed), now - loadStartMs);
-
-    char progressBuf[48];
-    if (total > 0)
-        snprintf(progressBuf, sizeof(progressBuf), "%d / %d", done, total);
-    else
-        snprintf(progressBuf, sizeof(progressBuf), "Step %d / %d", loadChunksDone, LOAD_TOTAL_CHUNKS);
-
-    PortProgressRow rows[3];
-    int rowCount = 0;
-    rows[rowCount].label = "PROGRESS:";
-    rows[rowCount].value = progressBuf;
-    rowCount++;
-    rows[rowCount].label = "ELAPSED:";
-    rows[rowCount].value = elapsed;
-    rowCount++;
-    rows[rowCount].label = "STAGE:";
-    rows[rowCount].value = loadLastStage[0] ? loadLastStage : (buildingColCache ? "Indexing world" : "Initializing");
-    rowCount++;
-
     PortProgressState state;
     memset(&state, 0, sizeof(state));
-    state.title = buildingColCache ? "Building Collision Cache" : "Loading San Andreas";
-    state.subtitle = buildingColCache
-                         ? "First launch: indexing world collision data once."
-                         : "Preparing Los Santos, San Fierro and Las Venturas...";
     state.fraction = loadMaxFraction;
-    state.rows = rows;
-    state.rowCount = rowCount;
-    state.footer = buildingColCache ? "This one-time cache speeds up every future game launch." : NULL;
+
+    if (buildingColCache) {
+        char elapsed[32];
+        FormatElapsed(elapsed, sizeof(elapsed), now - loadStartMs);
+
+        char progressBuf[48];
+        if (total > 0)
+            snprintf(progressBuf, sizeof(progressBuf), "%d / %d", done, total);
+        else
+            snprintf(progressBuf, sizeof(progressBuf), "Step %d / %d", loadChunksDone, LOAD_TOTAL_CHUNKS);
+
+        PortProgressRow rows[3];
+        rows[0].label = "PROGRESS:";
+        rows[0].value = progressBuf;
+        rows[1].label = "ELAPSED:";
+        rows[1].value = elapsed;
+        rows[2].label = "STAGE:";
+        rows[2].value = loadLastStage[0] ? loadLastStage : "Indexing world";
+
+        state.title = "First-Run Setup";
+        state.subtitle = "First launch only: indexing world collision data.";
+        state.rows = rows;
+        state.rowCount = 3;
+        state.footer = "One-time cache saved to SD for faster future launches.";
+        PortProgressScreenRender(state);
+        return;
+    }
+
+    char loadSubtitle[96];
+    const char *detail = loadLastStage;
+    if (strncmp(detail, "Loading ", 8) == 0)
+        detail += 8;
+    if (detail[0])
+        snprintf(loadSubtitle, sizeof(loadSubtitle), "Loading game: %s", detail);
+    else
+        snprintf(loadSubtitle, sizeof(loadSubtitle), "Loading game world into memory...");
+
+    state.title = "Loading San Andreas";
+    state.subtitle = loadSubtitle;
+    state.rows = NULL;
+    state.rowCount = 0;
+    state.footer = NULL;
     PortProgressScreenRender(state);
 }
 
@@ -513,15 +529,22 @@ void PortProgressScreenRender(const PortProgressState &state)
     if (!BeginFrame())
         return;
 
-    DrawSplashBackdrop(false);
+    const bool compactMode = (!state.rows || state.rowCount <= 0) &&
+                             (!state.footer || !state.footer[0]) &&
+                             (!state.prompt || !state.prompt[0]);
+    const float cardTop = compactMode ? COMPACT_TOP : TELE_TOP;
+    const float subY = compactMode ? 191.0f : 141.0f;
+    const float barY = compactMode ? 211.0f : 157.0f;
+
+    DrawSplashBackdrop(false, compactMode);
     DrawProgressHeader(state.title, state.fraction);
 
     CRGBA lightBlue = HudColour.GetRGBA(HUD_COLOUR_LIGHTBLUE);
-    // Bottom telemetry card: 1 px dark framing, crisp light-blue top rule, dark body.
-    CSprite2d::DrawRect(CRect(TELE_LEFT - 1.0f, TELE_TOP - 1.0f, TELE_RIGHT + 1.0f, TELE_BOTTOM + 1.0f),
+    // Bottom loading card: compact strip for normal loads, full card for setup telemetry.
+    CSprite2d::DrawRect(CRect(TELE_LEFT - 1.0f, cardTop - 1.0f, TELE_RIGHT + 1.0f, TELE_BOTTOM + 1.0f),
                         CRGBA(0, 0, 0, 210));
-    CSprite2d::DrawRect(CRect(TELE_LEFT, TELE_TOP, TELE_RIGHT, TELE_BOTTOM), CRGBA(10, 12, 16, 226));
-    CSprite2d::DrawRect(CRect(TELE_LEFT, TELE_TOP, TELE_RIGHT, TELE_TOP + 1.0f),
+    CSprite2d::DrawRect(CRect(TELE_LEFT, cardTop, TELE_RIGHT, TELE_BOTTOM), CRGBA(10, 12, 16, 226));
+    CSprite2d::DrawRect(CRect(TELE_LEFT, cardTop, TELE_RIGHT, cardTop + 1.0f),
                         CRGBA(lightBlue.red, lightBlue.green, lightBlue.blue, 215));
 
     if (state.subtitle && state.subtitle[0]) {
@@ -536,11 +559,11 @@ void PortProgressScreenRender(const PortProgressState &state)
             CFont::SetScale(ssx, ssy);
             EllipsizeToWidth(subGxt, sizeof(subGxt), TELE_CONTENT_W);
             CFont::SetColor(CRGBA(236, 239, 244, 255));
-            CFont::PrintString(TELE_INNER_LEFT, 141.0f, subGxt);
+            CFont::PrintString(TELE_INNER_LEFT, subY, subGxt);
         }
     }
 
-    DrawProgressBarFull(157.0f, state.fraction);
+    DrawProgressBarFull(barY, state.fraction);
 
     if (state.rows && state.rowCount > 0) {
         float msx = 0.0f, msy = 0.0f;
