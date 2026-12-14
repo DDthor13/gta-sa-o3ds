@@ -1074,7 +1074,9 @@ struct FarVerifyStats {
 };
 const size_t FAR_RECORD_CAPACITY = 384 * 1024;
 const u32 FAR_BUFFER_WORDS = 96 * 1024;
-const u32 FAR_WORDS_PER_DRAW_RESERVE = 128;
+const u32 FAR_WORDS_PER_OBJECT_RESERVE = 64;
+const u32 FAR_WORDS_PER_LIGHTS_RESERVE = 160;
+const u32 FAR_WORDS_PER_DRAW_RESERVE = 208;
 
 struct FarListStats {
     unsigned frames;
@@ -1149,14 +1151,31 @@ void FarBreak(FarBreakReason reason)
     }
 }
 
+u32 FarRecordWordReserve(FarRecordTag tag)
+{
+    if (tag == FAR_RECORD_OBJECT)
+        return FAR_WORDS_PER_OBJECT_RESERVE;
+    if (tag == FAR_RECORD_LIGHTS)
+        return FAR_WORDS_PER_LIGHTS_RESERVE;
+    if (tag == FAR_RECORD_DRAW)
+        return FAR_WORDS_PER_DRAW_RESERVE;
+    return 0;
+}
+
 template <typename T> void FarAppend(FarRecordTag tag, const T &data)
 {
     if (!farVerify.recording)
         return;
+    u32 reserve = farVerify.listMode ? FarRecordWordReserve(tag) : 0;
+    if (reserve && farVerify.wordReserve + reserve > FAR_BUFFER_WORDS - GX_RESERVED_WORDS) {
+        FarBreak(FAR_BREAK_FULL);
+        return;
+    }
     if (!PortFarRecordsAppend(farVerify.records, tag, &data, sizeof(data))) {
         FarBreak(FAR_BREAK_FULL);
         return;
     }
+    farVerify.wordReserve += reserve;
     farVerify.recordCount++;
     farVerify.drawCount += tag == FAR_RECORD_DRAW;
 }
@@ -1220,7 +1239,7 @@ void StopFarVerify()
 // Room for words, keeping the frame-end reserve
 bool DirectRoom(RenderContext &c, u32 words)
 {
-    if (PortGpuRoom(c.writer, words))
+    if (!c.direct.lost && PortGpuRoom(c.writer, words))
         return true;
     c.direct.lost = true;
     return false;
@@ -6854,6 +6873,8 @@ void ReplayFarRecords(RenderContext &c, const PortFarRecords &records, u32 stopW
             c.state = record->state;
             WriteDraw(c, record->mesh, record->draw);
         }
+        if (c.direct.lost)
+            return;
         if (PortGpuWords(c.writer) > stopWord) {
             *stopRecord = index;
             return;
@@ -6862,18 +6883,22 @@ void ReplayFarRecords(RenderContext &c, const PortFarRecords &records, u32 stopW
     }
 }
 
-// Pad and finalize the far command list like GPUCMD_Split before GX submission
+// Pad and finalize the far command list, flushing CPU D-cache on the writing core
 void CloseFarList()
 {
     Emit(farVerify.context, GPUREG_FINALIZE, 0xF, 0x12345678);
     if (PortGpuWords(farVerify.context.writer) & 3)
         Emit(farVerify.context, GPUREG_FINALIZE, 0xF, 0x12345678);
     PortGpuCommit(farVerify.context.writer);
+    u32 words = PortGpuWords(farVerify.context.writer);
+    if (words > 0)
+        GSPGPU_FlushDataCache(farVerify.farBuffer, words * sizeof(u32));
 }
 
 void QueueFarList()
 {
     u32 words = PortGpuWords(farVerify.context.writer);
+    EnsureGxQueueRoom(1);
     GX_ProcessCommandList(farVerify.farBuffer, words * sizeof(u32), GX_CMDLIST_FLUSH);
     parts.count++;
     farVerify.listStats.words += farVerify.broken ? 0 : words;
@@ -7233,15 +7258,10 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
             FarBreak(FAR_BREAK_IM);
         else if (!resolved.plain)
             FarBreak(FAR_BREAK_PLAIN);
-        else if (farVerify.listMode &&
-                 farVerify.wordReserve + FAR_WORDS_PER_DRAW_RESERVE > FAR_BUFFER_WORDS - GX_RESERVED_WORDS)
-            FarBreak(FAR_BREAK_FULL);
         else {
             FarDrawRecord record = {mesh, mainContext.state, resolved};
             FarAppend(FAR_RECORD_DRAW, record);
             listed = farVerify.listMode && farVerify.recording;
-            if (listed)
-                farVerify.wordReserve += FAR_WORDS_PER_DRAW_RESERVE;
         }
     }
     // Reset commandStart if FarBreak split the command buffer during recording
@@ -7811,6 +7831,8 @@ void ForgetBoundRaster(RenderContext &c, RwRaster *raster, RasterData *data)
 
 RwBool RasterDestroy(void *, void *rasterIn, RwInt32)
 {
+    if (farVerify.listPending)
+        CollectFarList();
     RwRaster *raster = (RwRaster *)rasterIn;
     std::map<RwRaster *, RasterData>::iterator found = rasterData.find(raster);
     ForgetBoundRaster(mainContext, raster, found != rasterData.end() ? &found->second : NULL);

@@ -673,10 +673,12 @@ void Worker(void *)
     for (;;) {
         // Prioritize pending far-replay job ahead of skinning queue.
         if (__sync_bool_compare_and_swap(&farJobState, FAR_JOB_QUEUED, FAR_JOB_RUNNING)) {
+            u64 start = svcGetSystemTick();
             farJobEntry(farJobArgument);
             __sync_synchronize();
             farJobState = FAR_JOB_DONE;
             LightEvent_Signal(&farJobDone);
+            PortThreadsBusy(PORT_THREAD_SKIN, start);
             continue;
         }
         int index = PortSkinQueueTake(&queue);
