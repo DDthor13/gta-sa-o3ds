@@ -381,12 +381,11 @@ void Draw(const Progress &now, const Totals &totals, const Rates &rates, bool co
     PortProgressState state;
     memset(&state, 0, sizeof(state));
     state.title = "Preparing Textures";
-    state.subtitle = "First start: the PC textures are converted for 3DS. This activity is done only once.";
+    state.subtitle = "Converting PC textures for 3DS (first launch only).";
     state.fraction = counting ? -1.0f : (float)rates.fraction;
     state.rows = rows;
     state.rowCount = (int)(sizeof(rows) / sizeof(rows[0]));
-    state.footer = "Keep the console on the charger. If the game is closed or console is turned off, "
-                   "the activity will be resumed on the next launch.";
+    state.footer = "Keep console charged; progress resumes on next launch if closed.";
     PortProgressScreenRender(state);
 }
 
@@ -613,13 +612,13 @@ bool ShowForeign(const char *path, const char *reason)
     const char *shown = strncmp(path, "sdmc:", 5) == 0 ? path + 5 : path;
     snprintf(line1, sizeof(line1), "%s", shown);
     snprintf(line2, sizeof(line2), "(%s)", reason);
-    const char *lines[] = {"A texture cache file on the SD card was not made on this console "
-                           "and cannot be used, so it is left as it is:",
+    const char *lines[] = {"This texture cache was not made on this console "
+                           "and was left untouched:",
                            "",
                            line1,
                            line2,
                            "",
-                           "Unpack or copy it again, or delete it so that the console prepares its own."};
+                           "Copy it again, or delete it so this console creates its own."};
     return PortProgressScreenShowNotice("Texture Cache Notice", lines, (int)(sizeof(lines) / sizeof(lines[0])),
                                         "Press any button to start now", FOREIGN_MESSAGE_MS);
 }

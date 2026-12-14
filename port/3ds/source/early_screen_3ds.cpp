@@ -36,21 +36,57 @@ void FillRect(u8 *frame, int x0, int y0, int x1, int y1, u8 r, u8 g, u8 b)
             PlotRgb(frame, x, y, r, g, b);
 }
 
-void DrawGlyphs(u8 *frame, int x0, int y0, int scaleY, const char *text, u8 r, u8 g, u8 b)
+void DrawGlyphs(u8 *frame, int x0, int y0, int scaleX, int scaleY, int maxRight, const char *text, u8 r, u8 g, u8 b)
 {
-    if (!text)
+    if (!text || scaleX <= 0 || scaleY <= 0)
         return;
-    for (int col = 0; text[col] && x0 + col * 8 + 8 <= TOP_W - 28; col++) {
+    const int stepX = 8 * scaleX;
+    for (int col = 0; text[col] && x0 + col * stepX + stepX <= maxRight; col++) {
         const u8 *glyph = default_font_bin + 8 * (u8)text[col];
         for (int gy = 0; gy < 8; gy++) {
             u8 bits = glyph[gy];
             for (int gx = 0; gx < 8; gx++) {
                 if (!(bits & (0x80 >> gx)))
                     continue;
-                for (int sy = 0; sy < scaleY; sy++)
-                    PlotRgb(frame, x0 + col * 8 + gx, y0 + gy * scaleY + sy, r, g, b);
+                for (int sx = 0; sx < scaleX; sx++) {
+                    for (int sy = 0; sy < scaleY; sy++)
+                        PlotRgb(frame, x0 + col * stepX + gx * scaleX + sx, y0 + gy * scaleY + sy, r, g, b);
+                }
             }
         }
+    }
+}
+
+void DrawWrappedLines(u8 *frame, int x0, int *ioY, int yMax, int maxRight, const char *text, u8 r, u8 g, u8 b)
+{
+    if (!text)
+        return;
+    const int maxChars = (maxRight - x0) / 8;
+    if (maxChars <= 0)
+        return;
+
+    const char *p = text;
+    while (*p && *ioY + 8 <= yMax) {
+        int len = (int)strlen(p);
+        int take = len <= maxChars ? len : maxChars;
+        if (len > maxChars) {
+            int lastSpace = -1;
+            for (int i = 0; i <= maxChars; i++) {
+                if (p[i] == ' ')
+                    lastSpace = i;
+            }
+            if (lastSpace > 0)
+                take = lastSpace;
+        }
+        char line[64];
+        int copyLen = take < (int)sizeof(line) - 1 ? take : (int)sizeof(line) - 1;
+        memcpy(line, p, (size_t)copyLen);
+        line[copyLen] = '\0';
+        DrawGlyphs(frame, x0, *ioY, 1, 1, maxRight, line, r, g, b);
+        *ioY += 12;
+        p += take;
+        while (*p == ' ')
+            p++;
     }
 }
 
@@ -65,34 +101,46 @@ void DrawCard(u8 *frame, const char *title, const char *const *lines, int lineCo
             PlotRgb(frame, x, y, r, g, b);
     }
 
+    const int cardLeft = 20;
+    const int cardTop = 18;
+    const int cardRight = 380;
+    const int cardBottom = 222;
+    const int innerLeft = 36;
+    const int innerRight = 364;
+    const int headerBottom = 54;
+
     // Outer black border + SA light-blue trim + dark interior
-    FillRect(frame, 22, 16, 378, 224, 0, 0, 0);
-    FillRect(frame, 24, 18, 376, 222, 172, 203, 241);
-    FillRect(frame, 25, 19, 375, 221, 12, 14, 18);
+    FillRect(frame, cardLeft - 2, cardTop - 2, cardRight + 2, cardBottom + 2, 0, 0, 0);
+    FillRect(frame, cardLeft, cardTop, cardRight, cardBottom, 172, 203, 241);
+    FillRect(frame, cardLeft + 1, cardTop + 1, cardRight - 1, cardBottom - 1, 12, 14, 18);
     // Header accent strip + divider
-    FillRect(frame, 25, 19, 375, 50, 20, 27, 38);
-    FillRect(frame, 36, 50, 364, 51, 172, 203, 241);
+    FillRect(frame, cardLeft + 1, cardTop + 1, cardRight - 1, headerBottom, 20, 27, 38);
+    FillRect(frame, innerLeft, headerBottom, innerRight, headerBottom + 1, 172, 203, 241);
 
-    if (title && title[0])
-        DrawGlyphs(frame, 38, 27, 2, title, 172, 203, 241);
+    if (title && title[0]) {
+        const int contentW = innerRight - innerLeft;
+        const int titleChars = (int)strlen(title);
+        const int scale = titleChars * 16 <= contentW ? 2 : 1;
+        const int titleY = scale == 2 ? 29 : 33;
+        DrawGlyphs(frame, innerLeft, titleY, scale, scale, innerRight, title, 172, 203, 241);
+    }
 
-    int y = 62;
-    for (int i = 0; i < lineCount && y < 188; i++) {
+    int y = 66;
+    for (int i = 0; i < lineCount && y + 8 <= 188; i++) {
         if (!lines[i] || !lines[i][0]) {
             y += 8;
             continue;
         }
-        DrawGlyphs(frame, 38, y, 1, lines[i], 232, 236, 242);
-        y += 12;
+        DrawWrappedLines(frame, innerLeft, &y, 188, innerRight, lines[i], 232, 236, 242);
     }
 
     if (prompt && prompt[0]) {
-        FillRect(frame, 36, 194, 364, 195, 110, 134, 164);
+        FillRect(frame, innerLeft, 192, innerRight, 193, 110, 134, 164);
         int textW = (int)strlen(prompt) * 8;
         int px = (TOP_W - textW) / 2;
-        if (px < 36)
-            px = 36;
-        DrawGlyphs(frame, px, 202, 1, prompt, 172, 203, 241);
+        if (px < innerLeft)
+            px = innerLeft;
+        DrawGlyphs(frame, px, 201, 1, 1, innerRight, prompt, 172, 203, 241);
     }
 }
 
