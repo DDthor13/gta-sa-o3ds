@@ -78,12 +78,36 @@ typedef enum
 #define HUD_NO_CLIP_SIZE 1000  // real name unknown
 #define HUD_FLAMETHROWER_AMMO_SCALE 10  // real name unknown
 // the ammo count's and the trip skip text's font scale
+#ifdef PLATFORM_3DS
+#define HUD_SMALL_TEXT_SCALE_X 0.46f
+#define HUD_SMALL_TEXT_SCALE_Y 0.82f
+#else
 #define HUD_SMALL_TEXT_SCALE_X 0.3f  // real name unknown
 #define HUD_SMALL_TEXT_SCALE_Y 0.7f  // real name unknown
+#endif
 // the weapon icon's left, as a part of the screen's width, to the left of HUD_PLAYERINFO_RIGHT_MARGIN
 #define HUD_WEAPON_ICON_SCREEN_PART 0.17343046f  // real name unknown
 
 // DrawVitalStats' window: its left (in pixels, unscaled), top (from the bottom), width and height, then the lines in it
+#ifdef PLATFORM_3DS
+#define HUD_STATS_X 16.0f
+#define HUD_STATS_Y 166.0f
+#define HUD_STATS_WIDTH 216.0f
+#define HUD_STATS_HEIGHT 156.0f
+#define HUD_STATS_WINDOW_ALPHA 190
+#define HUD_STATS_LINE_HEIGHT 18.5f
+#define HUD_STATS_TEXT_X 10.0f
+#define HUD_STATS_TEXT_SCALE_X 0.50f
+#define HUD_STATS_TEXT_SCALE_Y 0.92f
+#define HUD_STATS_BAR_X 134.0f
+#define HUD_STATS_BAR_Y_OFFSET 4.5f
+#define HUD_STATS_BAR_WIDTH 72.0f
+#define HUD_STATS_BAR_HEIGHT 10.0f
+// the day's name, right-aligned at the bottom
+#define HUD_STATS_DAY_GAP 4.0f
+#define HUD_STATS_DAY_X 206.0f
+#define HUD_STATS_DAY_SCALE 0.92f
+#else
 #define HUD_STATS_X 40.0f  // real name unknown
 #define HUD_STATS_Y 140.0f  // real name unknown
 #define HUD_STATS_WIDTH 170.0f  // real name unknown
@@ -101,6 +125,7 @@ typedef enum
 #define HUD_STATS_DAY_GAP 3.0f  // real name unknown
 #define HUD_STATS_DAY_X 160.0f  // real name unknown
 #define HUD_STATS_DAY_SCALE 0.7f  // real name unknown
+#endif
 
 // the trip skip icon, above the radar, and its size
 #define HUD_TRIP_SKIP_X 54.0f  // real name unknown
@@ -173,8 +198,13 @@ typedef enum
 #define HUD_SUBTITLE_LEFT 140.0f  // real name unknown
 #define HUD_SUBTITLE_RIGHT_MARGIN 20.0f  // real name unknown
 #define HUD_SUBTITLE_PADDING 8.0f  // real name unknown
+#ifdef PLATFORM_3DS
+#define HUD_SUBTITLE_VITAL_STATS_SCALE 0.88f
+#define HUD_SUBTITLE_VITAL_STATS_SHIFT 48.0f
+#else
 #define HUD_SUBTITLE_VITAL_STATS_SCALE 0.8f  // real name unknown
 #define HUD_SUBTITLE_VITAL_STATS_SHIFT 40.0f  // real name unknown
+#endif
 
 // The big messages. The mission complete message and the mission title start this far off the left edge and slide
 // right at this speed (pixels per ms) until this far from the right edge, then stay this many frames; the complete

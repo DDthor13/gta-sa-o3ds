@@ -415,3 +415,9 @@ add_executable(grass_3ds_test grass_3ds.cpp)
 set_property(TARGET grass_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(grass_3ds_test PRIVATE stubs ../include ../source ../../../src/RenderWare/include)
 add_test(NAME grass_3ds COMMAND grass_3ds_test)
+
+# Test aspect-preserving UI typography scales and non-overlapping layout math
+add_executable(ui_typography_3ds_test ui_typography_3ds.cpp)
+set_property(TARGET ui_typography_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(ui_typography_3ds_test PRIVATE ../include)
+add_test(NAME ui_typography_3ds COMMAND ui_typography_3ds_test)

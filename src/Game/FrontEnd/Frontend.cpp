@@ -42,6 +42,7 @@
 #include "../Animation/CutsceneMgr.h"
 #include "cutscene_pause_3ds.h"
 #include "frame_limit_3ds.h"
+#include "ui_typography_3ds.h"
 #include "updater_3ds.h"
 #endif
 // Was FAKEMATCH #2915; accepted as class ST under the naming rule and ruling 1, maintainer 2026-11-20 on #3296. It sits
@@ -658,6 +659,7 @@ void CMenuManager::DrawBackground()
             }
         }
     }
+#ifndef PLATFORM_3DS
     else if (DisplayTheMouse)
     {
         CFont::RenderFontBuffer();
@@ -687,53 +689,31 @@ void CMenuManager::DrawBackground()
                 CRGBA(255, 255, 255, 255));
         }
     }
+#endif
 }
 
 #ifdef PLATFORM_3DS
-bool CMenuManager::PortMenuLargeText() const
+static void PortSetMenuTierScale(PortUiFrontendTier tier, bool useLangScale)
 {
-    switch (CurrentScreen) {
-    case SCR_GAME:
-    case SCR_LOADGAME:
-    case SCR_DELETEGAME:
-    case SCR_STATS:
-    case SCR_OPTIONS:
-    case SCR_QUIT:
-    case SCR_LANGUAGE:
-    case SCR_PAUSEMENU:
-    case SCR_REDEFINE_CHOICE:
-    case SCR_CONTROLLER_CONFIG_PC:
-    case SCR_CONTROLLER_JOYPADSETTINGS:
-    case SCR_AUDIO:
-    case SCR_AUDIO_MP3:
-    case SCR_DISPLAY:
-    case SCR_DISPLAY_ADVANCED:
-    case SCR_3DS_EFFECTS:
-    case SCR_DEFAULT_DISPLAY:
-    case SCR_DEFAULT_AUDIO:
-    case SCR_DEFAULT_CONTROLS:
-        return true;
-    default:
-        return false;
-    }
+    float sx = 0.0f;
+    float sy = 0.0f;
+    PortUiFrontendFontScale(tier, (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight, &sx, &sy);
+    if (useLangScale)
+        CFont::SetScaleLang(sx, sy);
+    else
+        CFont::SetScale(sx, sy);
 }
 
-bool CMenuManager::PortMenuOmitKeyHelp() const
+static void PortPrintFitInBox(float x, float y, char *text, PortUiFrontendTier tier, float maxWidth)
 {
-    switch (CurrentScreen) {
-    case SCR_MAP:
-    case SCR_STATS:
-    case SCR_CONTROLLER_CONFIG_PC:
-    case SCR_CONTROLLER_JOYPADSETTINGS:
-    case SCR_AUDIO:
-    case SCR_AUDIO_MP3:
-    case SCR_DISPLAY:
-    case SCR_DISPLAY_ADVANCED:
-    case SCR_3DS_EFFECTS:
-        return true;
-    default:
-        return false;
-    }
+    float sx = 0.0f;
+    float sy = 0.0f;
+    PortUiFrontendFontScale(tier, (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight, &sx, &sy);
+    CFont::SetScale(sx, sy);
+    float width = text ? CFont::GetStringWidth(text, true, false) : 0.0f;
+    PortUiFitScaleUniform(maxWidth, width, &sx, &sy);
+    CFont::SetScale(sx, sy);
+    CFont::PrintString(x, y, text);
 }
 #endif
 
@@ -766,9 +746,6 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
     char PrintString[64];
     bool OptionHighlighted;
     UInt32 PIXELSPERLINE = 29;
-#ifdef PLATFORM_3DS
-    const bool largeText = PortMenuLargeText();
-#endif
 
     Y = 0.0f;
     OptionHighlighted = true;
@@ -809,7 +786,11 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
         {
             CFont::SetOrientation(FO_LEFT);
             CFont::SetFontStyle(FO_FONT_STYLE_BANK);
+#ifdef PLATFORM_3DS
+            PortSetMenuTierScale(PORT_UI_TIER_TITLE, false);
+#else
             CFont::SetScale(StretchX(MENU_TITLE_SCALE_X), StretchY(MENU_TITLE_SCALE_Y));
+#endif
             CFont::SetEdge(1);
             CFont::SetColor(HudColour.GetRGBA(HUD_COLOUR_LIGHTBLUE));
             CFont::SetDropColor(HudColour.GetRGBA(HUD_COLOUR_BLACK));
@@ -835,7 +816,7 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
         CFont::SetWrapx(RsGlobal.screenWidth - StretchX(40.0f));
         CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
 #ifdef PLATFORM_3DS
-        CFont::SetScaleLang(StretchX(0.7f * 0.7f), StretchY(largeText ? 1.6f : 1.2f));
+        PortSetMenuTierScale(PORT_UI_TIER_SUBTITLE_BODY, true);
 #else
         CFont::SetScaleLang(StretchX(0.7f * 0.7f), StretchY(1.2f));
 #endif
@@ -913,29 +894,43 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
         pMainString = NULL;
         pExtraString = NULL;
 
-        if (aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nTextType >= TI_SLOT1 &&
-            aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nTextType <= TI_SLOT8)
-        {
-            CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
-            CFont::SetEdge(1);
 #ifdef PLATFORM_3DS
-            CFont::SetScale(StretchX(0.7f * 0.6f), StretchY(largeText ? 1.6f : 0.95f));
-#else
-            CFont::SetScale(StretchX(0.7f * 0.6f), StretchY(0.95f));
-#endif
+        if ((aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nTextType >= TI_SLOT1 &&
+             aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nTextType <= TI_SLOT8) ||
+            aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nTextType == TI_MPACK ||
+            (CurrentScreen == SCR_STATS && aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nAction == MENUOPT_SCROLL_STATS))
+        {
+            const bool isSlot = aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nTextType >= TI_SLOT1 &&
+                                aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nTextType <= TI_SLOT8;
+            CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
+            CFont::SetEdge(isSlot ? 1 : 2);
+            PortSetMenuTierScale(PORT_UI_TIER_MENU_COMPACT, false);
             CFont::SetDropColor(CRGBA(0, 0, 0, 255));
         }
         else
         {
             CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
-#ifdef PLATFORM_3DS
-            CFont::SetScale(StretchX(0.7f), StretchY(largeText ? 1.6f : 1.0f));
-#else
-            CFont::SetScale(StretchX(0.7f), StretchY(1.0f));
-#endif
+            PortSetMenuTierScale(PORT_UI_TIER_MENU_PRIMARY, false);
             CFont::SetEdge(2);
             CFont::SetDropColor(CRGBA(0, 0, 0, 255));
         }
+#else
+        if (aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nTextType >= TI_SLOT1 &&
+            aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nTextType <= TI_SLOT8)
+        {
+            CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
+            CFont::SetEdge(1);
+            CFont::SetScale(StretchX(0.7f * 0.6f), StretchY(0.95f));
+            CFont::SetDropColor(CRGBA(0, 0, 0, 255));
+        }
+        else
+        {
+            CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
+            CFont::SetScale(StretchX(0.7f), StretchY(1.0f));
+            CFont::SetEdge(2);
+            CFont::SetDropColor(CRGBA(0, 0, 0, 255));
+        }
+#endif
 
         if (OptionLoop == CurrentOption && InOptionsMenu)
             CFont::SetColor(CRGBA(172, 203, 241, 255));
@@ -1424,6 +1419,64 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 break;
             }
 
+#ifdef PLATFORM_3DS
+            float mainPrintedWidth = 0.0f;
+            if (pMainString)
+            {
+                if (pExtraString && aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nTextType >= TI_SLOT1 &&
+                    aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nTextType <= TI_SLOT8)
+                {
+                    CFont::SetScale(StretchX(0.62f), StretchY(1.05f));
+                    float extraWidth = CFont::GetStringWidth(pExtraString, true, false);
+                    float sx = 0.0f;
+                    float sy = 0.0f;
+                    PortUiFrontendFontScale(PORT_UI_TIER_MENU_COMPACT, (float)RsGlobal.screenWidth,
+                                            (float)RsGlobal.screenHeight, &sx, &sy);
+                    CFont::SetScale(sx, sy);
+                    float availNameWidth =
+                        RsGlobal.screenWidth - StretchX(MENU_SLOT_X + MENU_VALUE_RIGHT_MARGIN + 16.0f) - extraWidth;
+                    float nameWidth = CFont::GetStringWidth(pMainString, true, false);
+                    PortUiFitScaleUniform(availNameWidth, nameWidth, &sx, &sy);
+                    CFont::SetScale(sx, sy);
+                }
+                mainPrintedWidth = CFont::GetStringWidth(pMainString, true, false);
+                CFont::PrintString(StretchX(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nX),
+                                   StretchY(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nY), pMainString);
+            }
+
+            if (pExtraString)
+            {
+                CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
+                CFont::SetEdge(1);
+                CFont::SetOrientation(FO_RIGHT);
+                if (aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nTextType >= TI_SLOT1 &&
+                    aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nTextType <= TI_SLOT8)
+                    CFont::SetScale(StretchX(0.62f), StretchY(1.05f));
+                else
+                {
+                    PortUiFrontendTier tier =
+                        aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nAction == MENUOPT_CHANNEL
+                            ? PORT_UI_TIER_MENU_COMPACT
+                            : PORT_UI_TIER_MENU_PRIMARY;
+                    float sx = 0.0f;
+                    float sy = 0.0f;
+                    PortUiFrontendFontScale(tier, (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight, &sx, &sy);
+                    CFont::SetScale(sx, sy);
+                    if (pMainString &&
+                        aScreens[CurrentScreen].m_aEntries[OptionLoop].m_Unknown10[0] == MENU_ALIGN_LEFT)
+                    {
+                        float availExtraWidth =
+                            RsGlobal.screenWidth - StretchX(MENU_VALUE_RIGHT_MARGIN + 16.0f) -
+                            (StretchX(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nX) + mainPrintedWidth);
+                        float extraWidth = CFont::GetStringWidth(pExtraString, true, false);
+                        PortUiFitScaleUniform(availExtraWidth, extraWidth, &sx, &sy);
+                        CFont::SetScale(sx, sy);
+                    }
+                }
+                CFont::PrintString(RsGlobal.screenWidth - StretchX(MENU_VALUE_RIGHT_MARGIN),
+                                   StretchY(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nY), pExtraString);
+            }
+#else
             if (pMainString)
                 CFont::PrintString(StretchX(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nX),
                                    StretchY(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nY), pMainString);
@@ -1435,26 +1488,15 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 CFont::SetOrientation(FO_RIGHT);
                 if (aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nTextType >= TI_SLOT1 &&
                     aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nTextType <= TI_SLOT8)
-#ifdef PLATFORM_3DS
-                    CFont::SetScale(StretchX(0.35f), StretchY(largeText ? 1.6f : 0.95f));
-#else
                     CFont::SetScale(StretchX(0.35f), StretchY(0.95f));
-#endif
                 else if (aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nAction == MENUOPT_CHANNEL)
-#ifdef PLATFORM_3DS
-                    CFont::SetScale(StretchX(0.56f), StretchY(largeText ? 1.6f : 1.0f));
-#else
                     CFont::SetScale(StretchX(0.56f), StretchY(1.0f));
-#endif
                 else
-#ifdef PLATFORM_3DS
-                    CFont::SetScale(StretchX(0.7f), StretchY(largeText ? 1.6f : 1.0f));
-#else
                     CFont::SetScale(StretchX(0.7f), StretchY(1.0f));
-#endif
                 CFont::PrintString(RsGlobal.screenWidth - StretchX(MENU_VALUE_RIGHT_MARGIN),
                                    StretchY(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nY), pExtraString);
             }
+#endif
 
             if (pMainString && OptionLoop == CurrentOption)
             {
@@ -1486,6 +1528,18 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                     }
                     if (InOptionsMenu && CurrentScreen != SCR_LOAD_WARNING && CurrentScreen != SCR_DELETE_WARNING &&
                         CurrentScreen != SCR_SAVE_WARNING_SCR)
+#ifdef PLATFORM_3DS
+                        FrontEndSprites[SPRITEI_MENU_ARROW].Draw(
+                            CRect(ArrowPosition,
+                                  (RsGlobal.screenHeight / DEFAULT_HUD_HEIGHT) *
+                                          aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nY -
+                                      StretchY(5.0f),
+                                  StretchX(32.0f) + ArrowPosition,
+                                  (RsGlobal.screenHeight / DEFAULT_HUD_HEIGHT) *
+                                          aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nY +
+                                      StretchY(47.0f)),
+                            CRGBA(255, 255, 255, 255));
+#else
                         FrontEndSprites[SPRITEI_MENU_ARROW].Draw(
                             CRect(ArrowPosition,
                                   (RsGlobal.screenHeight / DEFAULT_HUD_HEIGHT) *
@@ -1496,6 +1550,7 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                                       aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nY +
                                       StretchX(47.0f)),
                             CRGBA(255, 255, 255, 255));
+#endif
                 }
             }
 
@@ -1545,6 +1600,7 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 y_pos = SLIDER_Y;
                 xbound = DisplaySlider(StretchX(SLIDER_X), StretchY(y_pos), StretchY(SLIDER_START_HEIGHT), StretchY(SLIDER_END_HEIGHT),
                                        StretchX(SLIDER_LENGTH), m_field3c / BRIGHTNESS_MAX, StretchX(SLIDER_SEGMENT_WIDTH));
+#ifndef PLATFORM_3DS
                 if (OptionLoop == CurrentOption && OptionHighlighted)
                 {
                     if (CheckHover(0, xbound - StretchX(SLIDER_SEGMENT_WIDTH), StretchY(y_pos), StretchY(y_pos + SLIDER_HOVER_HEIGHT)))
@@ -1560,11 +1616,17 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                     else
                         MouseInBounds = NO_SELECTION;
                 }
+#endif
                 break;
             case MENUOPT_SLIDER_MUSICVOLUME:
+#ifdef PLATFORM_3DS
+                y_pos = aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nY - 4;
+#else
                 y_pos = SLIDER_MUSIC_Y;
+#endif
                 xbound = DisplaySlider(StretchX(SLIDER_X), StretchY(y_pos), StretchY(SLIDER_START_HEIGHT), StretchY(SLIDER_END_HEIGHT),
                                        StretchX(SLIDER_LENGTH), m_PrefsMusicVolume / (float)VOLUME_MAX, StretchX(SLIDER_SEGMENT_WIDTH));
+#ifndef PLATFORM_3DS
                 if (OptionLoop == CurrentOption && OptionHighlighted)
                 {
                     if (CheckHover(0, xbound - StretchX(SLIDER_SEGMENT_WIDTH), StretchY(y_pos), StretchY(y_pos + SLIDER_HOVER_HEIGHT)))
@@ -1580,11 +1642,17 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                     else
                         MouseInBounds = NO_SELECTION;
                 }
+#endif
                 break;
             case MENUOPT_SLIDER_SFXVOLUME:
+#ifdef PLATFORM_3DS
+                y_pos = aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nY - 4;
+#else
                 y_pos = SLIDER_Y;
+#endif
                 xbound = DisplaySlider(StretchX(SLIDER_X), StretchY(y_pos), StretchY(SLIDER_START_HEIGHT), StretchY(SLIDER_END_HEIGHT),
                                        StretchX(SLIDER_LENGTH), m_PrefsSfxVolume / (float)VOLUME_MAX, StretchX(SLIDER_SEGMENT_WIDTH));
+#ifndef PLATFORM_3DS
                 if (OptionLoop == CurrentOption && OptionHighlighted)
                 {
                     if (CheckHover(0, xbound - StretchX(SLIDER_SEGMENT_WIDTH), StretchY(y_pos), StretchY(y_pos + SLIDER_HOVER_HEIGHT)))
@@ -1600,11 +1668,13 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                     else
                         MouseInBounds = NO_SELECTION;
                 }
+#endif
                 break;
             case MENUOPT_SLIDER_LOD:
                 y_pos = SLIDER_Y;
                 xbound = DisplaySlider(StretchX(SLIDER_X), StretchY(y_pos), StretchY(SLIDER_START_HEIGHT), StretchY(SLIDER_END_HEIGHT),
                                        StretchX(SLIDER_LENGTH), (m_PrefsLOD - LOD_MIN) / LOD_RANGE, StretchX(SLIDER_SEGMENT_WIDTH));
+#ifndef PLATFORM_3DS
                 if (OptionLoop == CurrentOption && OptionHighlighted)
                 {
                     if (CheckHover(0, xbound - StretchX(SLIDER_SEGMENT_WIDTH), StretchY(y_pos), StretchY(y_pos + SLIDER_HOVER_HEIGHT)))
@@ -1620,6 +1690,7 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                     else
                         MouseInBounds = NO_SELECTION;
                 }
+#endif
                 break;
             case MENUOPT_SLIDER_MS_SPD_HORIZONTAL:
                 y_pos = SLIDER_Y;
@@ -1628,6 +1699,7 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                                   (MouseAccelSliderPosition(CCamera::m_fMouseAccelHorzntl) + 1.0f) /
                                       MOUSE_ACCEL_SLIDER_POSITIONS,
                                   StretchX(SLIDER_SEGMENT_WIDTH));
+#ifndef PLATFORM_3DS
                 if (OptionLoop == CurrentOption && OptionHighlighted)
                 {
                     if (CheckHover(0, xbound - StretchX(SLIDER_SEGMENT_WIDTH), StretchY(y_pos), StretchY(y_pos + SLIDER_HOVER_HEIGHT)))
@@ -1642,6 +1714,7 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                     else
                         MouseInBounds = NO_SELECTION;
                 }
+#endif
                 break;
             }
 
@@ -1673,6 +1746,23 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
 
 void CMenuManager::PrintRadioStationList()
 {
+#ifdef PLATFORM_3DS
+    for (uint8 c = RS_CLASSIC_HIP_HOP; c < RS_OFF; c++)
+    {
+        if (m_PrefsRadioStation != c)
+        {
+            float centerX = 67.0f + (c - RS_CLASSIC_HIP_HOP) * 46.0f;
+            FrontEndSprites[c].Draw(StretchX(centerX - 17.0f), StretchY(258.0f), StretchX(34.0f), StretchY(32.0f),
+                                    CRGBA(255, 255, 255, 30));
+        }
+    }
+    if (m_PrefsRadioStation > 0 && m_PrefsRadioStation < RS_OFF)
+    {
+        float centerX = 67.0f + (m_PrefsRadioStation - RS_CLASSIC_HIP_HOP) * 46.0f;
+        FrontEndSprites[m_PrefsRadioStation].Draw(StretchX(centerX - 26.0f), StretchY(250.0f), StretchX(52.0f),
+                                                  StretchY(48.0f), CRGBA(255, 255, 255, 255));
+    }
+#else
     for (uint8 c = RS_CLASSIC_HIP_HOP; c < RS_OFF; c++)
     {
         if (m_PrefsRadioStation != c)
@@ -1682,6 +1772,7 @@ void CMenuManager::PrintRadioStationList()
     if (m_PrefsRadioStation > 0 && m_PrefsRadioStation < RS_OFF)
         FrontEndSprites[m_PrefsRadioStation].Draw(StretchX(47 * m_PrefsRadioStation - 15), StretchY(290.0f),
                                                   StretchX(60.0f), StretchY(60.0f), CRGBA(255, 255, 255, 255));
+#endif
 }
 
 // PC only: Android's is empty. The current category's stats scroll up the screen (m_field0 picks the way, m_field4
@@ -1702,7 +1793,7 @@ void CMenuManager::PrintStats()
     Int32 NumLines = CStats::ConstructStatLine(STATS_COUNT_LINES, StatCategory);
     CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
 #ifdef PLATFORM_3DS
-    CFont::SetScale(StretchX(0.3f), StretchY(1.6f));
+    PortSetMenuTierScale(PORT_UI_TIER_MENU_COMPACT, false);
 #else
     CFont::SetScale(StretchX(0.3f), StretchY(0.75f));
 #endif
@@ -1729,15 +1820,21 @@ void CMenuManager::PrintStats()
         // the lines wrap round, with a gap of seven lines
         while (y < StretchY(STATS_TOP))
             y += StretchY((NumLines + STATS_GAP_LINES) * STATS_LINE_SPACING);
+#ifdef PLATFORM_3DS
+        while (y > StretchY(STATS_BOTTOM + 20.0f))
+#else
         while (y > RsGlobal.screenHeight - StretchY(STATS_TOP))
+#endif
             y -= StretchY((NumLines + STATS_GAP_LINES) * STATS_LINE_SPACING);
 
         float fAlpha = 0.0f;
         if (y > StretchY(STATS_TOP) && y < StretchY(STATS_BOTTOM))
         {
             CStats::ConstructStatLine(i, StatCategory);
+#ifndef PLATFORM_3DS
             if (gGxtString[0] == '\0')
                 y -= StretchY(37.0f);
+#endif
 
             if (y < StretchY(STATS_FADE_OUT_END) && y > StretchY(STATS_FADE_OUT_START))
                 fAlpha = (StretchY(STATS_FADE_OUT_END) - y) * STATS_FADE_RATE;
@@ -1752,6 +1849,24 @@ void CMenuManager::PrintStats()
             CFont::SetEdge(1);
             CFont::SetOrientation(FO_CENTRE);
             CFont::SetColor(CRGBA(225, 225, 225, (uint8)fAlpha));
+#ifdef PLATFORM_3DS
+            PortPrintFitInBox(StretchX(STATS_X), y, gGxtString, PORT_UI_TIER_MENU_COMPACT, StretchX(340.0f));
+            if (!CStats::m_ThisStatIsABarChart)
+            {
+                CFont::SetColor(CRGBA(172, 203, 241, (uint8)fAlpha));
+                PortPrintFitInBox(StretchX(STATS_X), StretchY(24.0f) + y, gGxtString2, PORT_UI_TIER_MENU_COMPACT,
+                                  StretchX(340.0f));
+            }
+            else
+            {
+                float Value = CStats::GetStatValue(CStats::m_ThisStatIsABarChart) / 1000.0f;
+                float Percentage = MIN(Value * 100.0f, 1000.0f);
+                CSprite2d::DrawBarChart(StretchX(400.0f), StretchY(24.0f) + y,
+                                        (RsGlobal.screenWidth / DEFAULT_HUD_WIDTH) * 100.0f,
+                                        (RsGlobal.screenHeight / DEFAULT_HUD_HEIGHT) * 10.0f, Percentage, 0, false,
+                                        true, CRGBA(172, 203, 241, (uint8)fAlpha), CRGBA(0, 0, 0, 0));
+            }
+#else
             CFont::PrintString(StretchX(STATS_X), y, gGxtString);
             if (!CStats::m_ThisStatIsABarChart)
             {
@@ -1767,6 +1882,7 @@ void CMenuManager::PrintStats()
                                         (RsGlobal.screenHeight / DEFAULT_HUD_HEIGHT) * 10.0f, Percentage, 0, false,
                                         true, CRGBA(172, 203, 241, (uint8)fAlpha), CRGBA(0, 0, 0, 0));
             }
+#endif
         }
     }
 
@@ -1775,7 +1891,7 @@ void CMenuManager::PrintStats()
     CFont::SetColor(CRGBA(225, 225, 225, 255));
     CFont::SetFontStyle(FO_FONT_STYLE_HEADING);
 #ifdef PLATFORM_3DS
-    CFont::SetScale(StretchX(0.6f), StretchY(1.6f));
+    PortSetMenuTierScale(PORT_UI_TIER_HEADING, false);
 #else
     CFont::SetScale(StretchX(0.6f), StretchY(0.8f));
 #endif
@@ -1784,8 +1900,13 @@ void CMenuManager::PrintStats()
     sprintf(gString, "%d", CStats::FindCriminalRatingNumber());
     AsciiToGxtChar(gString, RatingNumber);
     GxtCharStrcpy(gGxtString, (char *)CStats::FindCriminalRatingString());
+#ifdef PLATFORM_3DS
+    PortPrintFitInBox(StretchX(STATS_X), StretchY(38.0f), gGxtString, PORT_UI_TIER_HEADING, StretchX(360.0f));
+    PortPrintFitInBox(StretchX(STATS_X), StretchY(66.0f), RatingNumber, PORT_UI_TIER_HEADING, StretchX(360.0f));
+#else
     CFont::PrintString(StretchX(STATS_X), StretchY(40.0f), gGxtString);
     CFont::PrintString(StretchX(STATS_X), StretchY(57.0f), RatingNumber);
+#endif
 }
 
 // (x57d, 2026-11-16) MATCHES, with invented parts tagged FAKEMATCH (#2970). The requirement below was met from the
@@ -2141,11 +2262,19 @@ void CMenuManager::PrintMap()
                 // PC wraps it at x 640 in pixels, the 640-wide screen's edge but not this one's
                 CFont::SetWrapx(RsGlobal.screenWidth);
                 CFont::SetDropColor(CRGBA(0, 0, 0, 255));
+#ifdef PLATFORM_3DS
+                PortSetMenuTierScale(PORT_UI_TIER_HEADING, false);
+                CFont::SetColor(CRGBA(225, 225, 225, 255));
+                CFont::SetEdge(2);
+                CFont::SetOrientation(FO_RIGHT);
+                CFont::PrintString(max_e - StretchX(30.0f), max_s - StretchY(36.0f), AreaName);
+#else
                 CFont::SetScale(StretchX(0.8f), StretchY(0.8f));
                 CFont::SetColor(CRGBA(225, 225, 225, 255));
                 CFont::SetEdge(2);
                 CFont::SetOrientation(FO_RIGHT);
                 CFont::PrintString(max_e - StretchX(30.0f), max_s - StretchY(30.0f), AreaName);
+#endif
             }
 
             if (m_PrefsShowLegend)
@@ -2165,7 +2294,11 @@ void CMenuManager::PrintMap()
                 CFont::SetDropColor(CRGBA(0, 0, 0, 255));
                 CFont::SetOrientation(FO_LEFT);
                 CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
+#ifdef PLATFORM_3DS
+                CFont::SetScale(StretchX(0.50f), StretchY(0.90f));
+#else
                 CFont::SetScale(StretchX(0.3f), StretchY(0.55f));
+#endif
                 CFont::SetColor(CRGBA(172, 203, 241, 255));
 
                 Int32 y_position = StretchY(127.0f);
@@ -2217,8 +2350,12 @@ void CMenuManager::PrintBrief()
     CFont::SetDropColor(CRGBA(0, 0, 0, 255));
     CFont::SetOrientation(FO_LEFT);
     CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
+#ifdef PLATFORM_3DS
+    CFont::SetScaleLang(StretchX(0.72f), StretchY(1.25f));
+#else
     // 0.7f squared (0x3efae147), one ulp under 0.49f
     CFont::SetScaleLang(StretchX(0.7f * 0.7f), StretchY(0.7f));
+#endif
     CFont::SetWrapx(StretchX(560.0f));
     CFont::SetDropShadowPosition(1);
     CFont::SetJustify(false);
@@ -2235,8 +2372,20 @@ void CMenuManager::PrintBrief()
                 CMessages::PreviousBriefs[i].NumberToInsert6, gGxtString);
             CMessages::InsertStringInString(gGxtString, CMessages::PreviousBriefs[i].pShortMessage);
             CMessages::InsertPlayerControlKeysInString(gGxtString);
+#ifdef PLATFORM_3DS
+            Int16 lines = CFont::GetNumberLines(StretchX(70.0f), StretchY(y), gGxtString);
+            if (lines < 1)
+                lines = 1;
+            float lineUnits = CFont::GetHeight() / (RsGlobal.screenHeight / DEFAULT_HUD_HEIGHT);
+            float blockUnits = lines * lineUnits;
+            if (y + blockUnits > 388.0f && i < BriefDisplay)
+                break;
+            CFont::PrintString(StretchX(70.0f), StretchY(y), gGxtString);
+            y += MAX(blockUnits + 14.0f, 52.0f);
+#else
             CFont::PrintString(StretchX(70.0f), StretchY(y), gGxtString);
             y += 70.0f;
+#endif
         }
     }
     CFont::SetJustify(false);
@@ -3152,6 +3301,7 @@ void CMenuManager::AdditionalOptionInput(bool8 *pGoUpMenu, bool8 *pGoDownMenu)
                 // the mouse: held down on the map it moves the map, else the cursor follows it
                 uint8 ScrollSpeed = MAP_SCROLL_SPEED_KEYS;
                 bool8 bMoveMap = false;
+#ifndef PLATFORM_3DS
                 if (DisplayTheMouse)
                 {
                     ScrollSpeed = MAP_SCROLL_SPEED_MOUSE;
@@ -3214,6 +3364,7 @@ void CMenuManager::AdditionalOptionInput(bool8 *pGoUpMenu, bool8 *pGoDownMenu)
                     }
                 }
                 else
+#endif
                     bMoveMap = true;
 
                 // the map moves until it reaches its edge, then the cursor does
@@ -3447,6 +3598,7 @@ void CMenuManager::AdditionalOptionInput(bool8 *pGoUpMenu, bool8 *pGoDownMenu)
             }
         }
         break;
+#ifndef PLATFORM_3DS
     case SCR_STATS:
         if ((CPad::GetPad(CurrentPadInUse)->NewKeyState.kAscii['S'] &&
              !CPad::GetPad(CurrentPadInUse)->OldKeyState.kAscii['S']) ||
@@ -3454,6 +3606,7 @@ void CMenuManager::AdditionalOptionInput(bool8 *pGoUpMenu, bool8 *pGoDownMenu)
              !CPad::GetPad(CurrentPadInUse)->OldKeyState.kAscii['s']))
             SaveStatsToFile();
         break;
+#endif
     }
 }
 
@@ -3802,20 +3955,21 @@ void CMenuManager::DrawUpdateScreen()
     CFont::SetProportional(true);
     CFont::SetWrapx(RsGlobal.screenWidth - StretchX(24.0f));
     CFont::SetRightJustifyWrap(StretchX(24.0f));
-    CFont::SetCentreSize(RsGlobal.screenWidth);
+    CFont::SetCentreSize(StretchX(520.0f));
 
-    // Authentic GTA SA title styling
+    // Title styling matching standard frontend menus.
     CFont::SetOrientation(FO_LEFT);
     CFont::SetFontStyle(FO_FONT_STYLE_BANK);
-    CFont::SetScale(StretchX(MENU_TITLE_SCALE_X), StretchY(MENU_TITLE_SCALE_Y));
+    PortSetMenuTierScale(PORT_UI_TIER_TITLE, false);
     CFont::SetEdge(1);
     CFont::SetColor(HudColour.GetRGBA(HUD_COLOUR_LIGHTBLUE));
     CFont::SetDropColor(HudColour.GetRGBA(HUD_COLOUR_BLACK));
     PrintAsciiLine(StretchX(MENU_TITLE_X), StretchY(MENU_TITLE_Y), "Updates");
 
-    // Version and status lines in GTA SA subtitle font
+    // Centered version and transfer status block in subtitle body tier.
+    CFont::SetOrientation(FO_CENTRE);
     CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
-    CFont::SetScaleLang(StretchX(0.54f), StretchY(1.35f));
+    PortSetMenuTierScale(PORT_UI_TIER_SUBTITLE_BODY, true);
     CFont::SetEdge(2);
     CFont::SetDropColor(CRGBA(0, 0, 0, 255));
     CFont::SetColor(CRGBA(172, 203, 241, 255));
@@ -3823,7 +3977,7 @@ void CMenuManager::DrawUpdateScreen()
     char line[160];
     snprintf(line, sizeof(line), "CURRENT: V%s (%s)", status.currentVersion[0] ? status.currentVersion : "0.0.0",
              status.isCia ? "CIA" : "3DSX");
-    PrintAsciiLine(StretchX(56.0f), StretchY(120.0f), line);
+    PrintAsciiLine(StretchX(320.0f), StretchY(112.0f), line);
 
     if (status.latestVersion[0])
         snprintf(line, sizeof(line), "LATEST: V%s", status.latestVersion);
@@ -3831,7 +3985,7 @@ void CMenuManager::DrawUpdateScreen()
         snprintf(line, sizeof(line), "LATEST: CHECKING GITHUB...");
     else
         snprintf(line, sizeof(line), "LATEST: --");
-    PrintAsciiLine(StretchX(56.0f), StretchY(152.0f), line);
+    PrintAsciiLine(StretchX(320.0f), StretchY(142.0f), line);
 
     if (status.state == PORT_UPDATE_ERROR)
         CFont::SetColor(CRGBA(225, 110, 110, 255));
@@ -3839,14 +3993,22 @@ void CMenuManager::DrawUpdateScreen()
         CFont::SetColor(CRGBA(115, 205, 120, 255));
     else
         CFont::SetColor(CRGBA(225, 225, 225, 255));
-    if (status.detail[0])
-        PrintAsciiLine(StretchX(56.0f), StretchY(184.0f), status.detail);
-    else
-        PrintAsciiLine(StretchX(56.0f), StretchY(184.0f), "GITHUB.COM/HARITOS90/GTA-SA-3DS");
 
-    // Segmented GTA SA slider bar for active transfer progress
+    const char *detail = status.detail[0] ? status.detail : "GITHUB.COM/HARITOS90/GTA-SA-3DS";
+    char detailGxt[160];
+    AsciiToGxtChar(detail, detailGxt);
+    Int16 detailLines = CFont::GetNumberLines(StretchX(320.0f), StretchY(172.0f), detailGxt);
+    if (detailLines < 1)
+        detailLines = 1;
+    CFont::PrintString(StretchX(320.0f), StretchY(172.0f), detailGxt);
+
+    float lineUnits = CFont::GetHeight() / (RsGlobal.screenHeight / DEFAULT_HUD_HEIGHT);
+    float detailBottom = 172.0f + detailLines * lineUnits;
+
+    // Centered segmented progress slider with separate numeric readout below.
     bool showBar = (status.state == PORT_UPDATE_DOWNLOADING || status.state == PORT_UPDATE_VERIFYING ||
                     status.state == PORT_UPDATE_INSTALLING);
+    float barY = detailBottom + 14.0f;
     if (showBar)
     {
         float fraction = 0.0f;
@@ -3858,29 +4020,30 @@ void CMenuManager::DrawUpdateScreen()
             fraction = 0.0f;
         if (fraction > 1.0f)
             fraction = 1.0f;
-        int segWidth = (int)StretchX(9.0f);
+        int segWidth = (int)StretchX(10.0f);
         if (segWidth < 4)
             segWidth = 4;
-        DisplaySlider(StretchX(56.0f), StretchY(232.0f), StretchY(8.0f), StretchY(22.0f),
-                      StretchX(240.0f), fraction, segWidth);
+        DisplaySlider(StretchX(180.0f), StretchY(barY), StretchY(8.0f), StretchY(22.0f), StretchX(280.0f), fraction,
+                      segWidth);
 
         unsigned pct = (unsigned)(fraction * 100.0f + 0.5f);
         if (status.bytesTotal > 0)
-            snprintf(line, sizeof(line), "%u%% (%u/%u KB)", pct,
-                     (unsigned)(status.bytesDone / 1024u), (unsigned)(status.bytesTotal / 1024u));
+            snprintf(line, sizeof(line), "%u%% (%u/%u KB)", pct, (unsigned)(status.bytesDone / 1024u),
+                     (unsigned)(status.bytesTotal / 1024u));
         else
             snprintf(line, sizeof(line), "%u%%", pct);
         CFont::SetColor(CRGBA(172, 203, 241, 255));
-        PrintAsciiLine(StretchX(320.0f), StretchY(236.0f), line);
+        PrintAsciiLine(StretchX(320.0f), StretchY(barY + 28.0f), line);
     }
 
-    // Selectable GTA SA SpaceAge menu options with cursor sprite
+    // Selectable menu actions using unified primary tier.
+    CFont::SetCentreSize(RsGlobal.screenWidth);
     CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
-    CFont::SetScale(StretchX(0.7f), StretchY(1.6f));
+    PortSetMenuTierScale(PORT_UI_TIER_MENU_PRIMARY, false);
     CFont::SetEdge(2);
     CFont::SetDropColor(CRGBA(0, 0, 0, 255));
     CFont::SetOrientation(FO_CENTRE);
-    float baseY = showBar ? 290.0f : 254.0f;
+    float baseY = showBar ? (barY + 66.0f) : MAX(detailBottom + 24.0f, 250.0f);
     for (int i = 0; i < actionCount; i++)
     {
         float itemY = baseY + i * 38.0f;
@@ -3892,18 +4055,19 @@ void CMenuManager::DrawUpdateScreen()
         {
             float arrowX = StretchX(320.0f) - StretchX(MENU_ARROW_GAP) - CFont::GetStringWidth(optGxt, true, false) / 2.0f;
             FrontEndSprites[SPRITEI_MENU_ARROW].Draw(
-                CRect(arrowX, StretchY(itemY) - StretchX(5.0f), StretchX(32.0f) + arrowX,
-                      StretchY(itemY) + StretchX(47.0f)),
+                CRect(arrowX, StretchY(itemY) - StretchY(5.0f), StretchX(32.0f) + arrowX,
+                      StretchY(itemY) + StretchY(47.0f)),
                 CRGBA(255, 255, 255, 255));
         }
     }
 
-    // Bottom helper prompt right-aligned like standard menus
+    // Bottom helper prompt in hint footer tier.
     CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
     CFont::SetOrientation(FO_RIGHT);
     CFont::SetRightJustifyWrap(StretchX(24.0f));
-    CFont::SetScaleLang(StretchX(0.48f), StretchY(1.2f));
+    PortSetMenuTierScale(PORT_UI_TIER_HINT_FOOTER, true);
     CFont::SetEdge(1);
+    CFont::SetDropColor(CRGBA(0, 0, 0, 255));
     CFont::SetColor(CRGBA(172, 203, 241, 255));
     char helpGxt[96];
     AsciiToGxtChar("A: SELECT   B: BACK", helpGxt);

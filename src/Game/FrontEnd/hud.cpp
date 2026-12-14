@@ -1616,7 +1616,13 @@ void CHud::DrawSubtitles()
             }
             else if (bDrawingVitalStats)
             {
+#ifdef PLATFORM_3DS
+                // Scale both axes uniformly so subtitles stay proportional beside Vital Stats.
+                CFont::SetScaleLang(SCALE_HUD_X(HUD_SUBTITLE_SCALE_X) * HUD_SUBTITLE_VITAL_STATS_SCALE,
+                                    SCALE_HUD_Y(HUD_SUBTITLE_SCALE_Y) * HUD_SUBTITLE_VITAL_STATS_SCALE);
+#else
                 CFont::SetScaleLang(SCALE_HUD_X(HUD_SUBTITLE_SCALE_X) * HUD_SUBTITLE_VITAL_STATS_SCALE, SCALE_HUD_Y(HUD_SUBTITLE_SCALE_Y));
+#endif
                 CFont::SetCentreSize(boxWidth * HUD_SUBTITLE_VITAL_STATS_SCALE);
                 CFont::PrintString(boxWidth * 0.5f + boxLeft + SCALE_HUD_X(HUD_SUBTITLE_VITAL_STATS_SHIFT),
                                    HUD_BOTTOM_Y(HUD_SUBTITLE_Y) - SCALE_HUD_Y(2.0f), m_Message);
@@ -2058,11 +2064,11 @@ static void DrawFpsCounter()
     CFont::SetWrapx((float)RsGlobal.screenWidth);
     CFont::SetSlant(0.0f);
     CFont::SetAlphaFade(255.0f);
-    CFont::SetEdge(0);
-    CFont::SetDropShadowPosition(1);
+    CFont::SetEdge(1);
+    CFont::SetDropShadowPosition(0);
     CFont::SetDropColor(CRGBA(0, 0, 0, 255));
     CFont::SetColor(CRGBA(255, 255, 255, 230));
-    CFont::SetScale(0.32f, 0.56f);
+    CFont::SetScale(0.40f, 0.68f);
     CFont::PrintString(RsGlobal.screenWidth * 0.5f, 3.0f, gxt);
     CFont::SetDetails(saved);
 }

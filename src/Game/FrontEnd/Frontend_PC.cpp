@@ -46,6 +46,7 @@ const int32 SETTINGS_FILE_VERSION = 6;
 #ifdef PLATFORM_3DS
 #include <sys/stat.h>
 #include "frame_limit_3ds.h"
+#include "ui_typography_3ds.h"
 #include "updater_3ds.h"
 #include "vfx_settings_3ds.h"
 bool PortStatPath(const char *path, struct stat *info);
@@ -124,16 +125,16 @@ static const int ControllerActionsAvailableInCar[NUM_REDEFINE_CAR_ACTIONS] = {CO
 #ifdef PLATFORM_3DS
 // Layout constants for the 400x240 scrollable controls list on 3DS:
 // - Displays 14 rows of 24 units using uniform height so columns share baselines.
-// - Scales wide labels down horizontally instead of clipping at column boundaries.
+// - Scales wide labels down uniformly instead of clipping or crushing horizontally.
 #define PORT_REDEFINE_ROWS 14
 #define PORT_REDEFINE_LIST_Y 52
 #define PORT_REDEFINE_LINE 24
-#define PORT_REDEFINE_BAR_TOP 5
-#define PORT_REDEFINE_SCALE_Y 1.7f
-#define PORT_REDEFINE_LABEL_SCALE_X 0.9f
+#define PORT_REDEFINE_BAR_TOP 1
+#define PORT_REDEFINE_SCALE_Y 1.35f
+#define PORT_REDEFINE_LABEL_SCALE_X 0.78f
 #define PORT_REDEFINE_LABEL_WIDTH 300.0f
 #define PORT_REDEFINE_BINDINGS_X 360.0f
-#define PORT_REDEFINE_BINDING_SCALE_X 0.8f
+#define PORT_REDEFINE_BINDING_SCALE_X 0.74f
 #define PORT_REDEFINE_BINDING_WIDTH 240.0f
 #define PORT_REDEFINE_SCROLL_X 610.0f
 static int PortRedefineFirstRow;
@@ -152,13 +153,13 @@ static int PortRedefineFirst(int selection, int rows)
     return PortRedefineFirstRow;
 }
 
-// Narrow the scale so the text fits
+// Shrink both X and Y uniformly so text fits within width.
 static void PortRedefineFit(char *text, float scaleX, float scaleY, float width)
 {
     CFont::SetScale(scaleX, scaleY);
     float used = text ? CFont::GetStringWidth(text, true, false) : 0.0f;
-    if (used > width)
-        CFont::SetScale(scaleX * width / used, scaleY);
+    PortUiFitScaleUniform(width, used, &scaleX, &scaleY);
+    CFont::SetScale(scaleX, scaleY);
 }
 #endif
 
@@ -1929,6 +1930,19 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
     static UInt32 LastFlash = 0;
     int fade_value = 255;
 
+#ifdef PLATFORM_3DS
+    float hintSx = 0.0f;
+    float hintSy = 0.0f;
+    PortUiFrontendFontScale(PORT_UI_TIER_HINT_FOOTER, (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight,
+                            &hintSx, &hintSy);
+    CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
+    CFont::SetScaleLang(hintSx, hintSy);
+    CFont::SetOrientation(FO_RIGHT);
+    CFont::SetRightJustifyWrap(StretchX(24.0f));
+    CFont::SetWrapx(RsGlobal.screenWidth - StretchX(20.0f));
+    CFont::SetEdge(1);
+    CFont::SetDropColor(CRGBA(0, 0, 0, 255));
+#else
     if (CurrentScreen != SCR_MAP)
         CFont::SetScale(StretchX(0.4f), StretchY(0.6f));
     else
@@ -1937,16 +1951,35 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
     CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
     CFont::SetOrientation(FO_RIGHT);
     CFont::SetEdge(0);
-#ifdef PLATFORM_3DS
-    if (passedHelper && PortMenuOmitKeyHelp())
-        return;
 #endif
 
     if (passedHelper)
     {
+#ifdef PLATFORM_3DS
+        const char *hintAscii = NULL;
+        if (strcmp(passedHelper, "FEH_MPB") == 0)
+            hintAscii = "D-PAD: SELECT   A: TOGGLE   B: BACK";
+        else if (strcmp(passedHelper, "FEH_MPH") == 0)
+            hintAscii = "C-PAD: PAN   ZL/ZR: ZOOM   B: WAYPOINT   A: BACK";
+        else if (strcmp(passedHelper, "FEH_SSA") == 0 || strcmp(passedHelper, "FET_RIG") == 0 ||
+                 strcmp(passedHelper, "FET_CIG") == 0 || strcmp(passedHelper, "FET_EIG") == 0)
+            return;
+
+        if (hintAscii)
+        {
+            AsciiToGxtChar(hintAscii, gGxtString);
+            pHelperString = gGxtString;
+        }
+        else
+            pHelperString = TheText.Get(passedHelper);
+        CFont::SetColor(CRGBA(172, 203, 241, 255));
+        CFont::PrintStringFromBottom(StretchX(HELPER_TEXT_X), RsGlobal.screenHeight - StretchY(HELPER_TEXT_BOTTOM),
+                                     pHelperString);
+#else
         pHelperString = TheText.Get(passedHelper);
         CFont::SetColor(CRGBA(255, 255, 255, 255));
         CFont::PrintStringFromBottom(StretchX(HELPER_TEXT_X), RsGlobal.screenHeight - StretchY(HELPER_TEXT_BOTTOM), pHelperString);
+#endif
     }
     else
     {
@@ -1974,6 +2007,9 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
         }
 
         CFont::SetColor(CRGBA(255, 255, 255, fade_value));
+#ifdef PLATFORM_3DS
+        CFont::SetDropColor(CRGBA(0, 0, 0, fade_value));
+#endif
 
         switch (CurrentHelperMessage)
         {
@@ -2003,45 +2039,87 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
             break;
         default:
 #ifdef PLATFORM_3DS
+        {
+            const char *hint = NULL;
+            const uint8 action = aScreens[CurrentScreen].m_aEntries[CurrentOption].m_nAction;
             if (CurrentScreen == SCR_3DS_EFFECTS)
             {
-                const char *hint = NULL;
-                switch (aScreens[CurrentScreen].m_aEntries[CurrentOption].m_nAction)
+                switch (action)
                 {
                 case MENUOPT_ONOFF_BLOOM:
-                    hint = "BLOOM AND RADIOSITY GLOW";
+                    hint = "BLOOM & RADIOSITY  |  A/D-PAD: TOGGLE  B: BACK";
                     break;
                 case MENUOPT_ONOFF_RT_SHADOW:
-                    hint = "REAL-TIME PLAYER SHADOW";
+                    hint = "PLAYER SHADOW  |  A/D-PAD: TOGGLE  B: BACK";
                     break;
                 case MENUOPT_ONOFF_FRAG_LIGHT:
-                    hint = "PER-PIXEL PED LIGHTING AND RIM";
+                    hint = "PED FRAG LIGHTING  |  A/D-PAD: TOGGLE  B: BACK";
                     break;
                 case MENUOPT_ONOFF_STENCIL_SHADOW:
-                    hint = "STENCIL SHADOW VOLUMES";
+                    hint = "STENCIL SHADOWS  |  A/D-PAD: TOGGLE  B: BACK";
                     break;
                 case MENUOPT_ONOFF_MATFX_ENV:
-                    hint = "WORLD AND BUILDING REFLECTIONS";
+                    hint = "WORLD REFLECTIONS  |  A/D-PAD: TOGGLE  B: BACK";
                     break;
                 case MENUOPT_ONOFF_HQ_TEXTURES:
-                    hint = "32-BIT VEHICLE AND FX TEXTURES (RESTART)";
+                    hint = "32-BIT FX TEX (RESTART)  |  A/D-PAD: TOGGLE  B: BACK";
                     break;
                 case MENUOPT_ONOFF_GPU_SKIN:
-                    hint = "HARDWARE 4-BONE GPU SKINNING";
+                    hint = "4-BONE GPU SKINNING  |  A/D-PAD: TOGGLE  B: BACK";
+                    break;
+                case MENUOPT_BACK:
+                    hint = "A: SELECT   B: BACK";
                     break;
                 }
-                if (hint)
-                {
-                    CFont::SetScale(StretchX(0.4f), StretchY(0.7f));
-                    AsciiToGxtChar(hint, gGxtString);
-                    CFont::PrintStringFromBottom(StretchX(HELPER_TEXT_X),
-                                                 RsGlobal.screenHeight - StretchY(22.0f), gGxtString);
-                }
-                break;
             }
-            if (PortMenuOmitKeyHelp())
-                break;
-#endif
+            else if (CurrentScreen == SCR_STATS)
+            {
+                hint = (action == MENUOPT_SCROLL_STATS) ? "UP/DOWN: CATEGORY   LEFT/RIGHT: SCROLL   B: BACK"
+                                                        : "A: SELECT   B: BACK";
+            }
+            else if (CurrentScreen == SCR_AUDIO)
+            {
+                if (action == MENUOPT_CHANNEL)
+                    hint = "LEFT/RIGHT: STATION   B: BACK";
+                else if (action == MENUOPT_SLIDER_MUSICVOLUME || action == MENUOPT_SLIDER_SFXVOLUME)
+                    hint = "LEFT/RIGHT: ADJUST   B: BACK";
+                else if (action == MENUOPT_JUMP || action == MENUOPT_BACK)
+                    hint = "A: SELECT   B: BACK";
+                else
+                    hint = "A/LEFT/RIGHT: TOGGLE   B: BACK";
+            }
+            else
+            {
+                switch (action)
+                {
+                case MENUOPT_SLIDER_BRIGHTNESS:
+                case MENUOPT_SLIDER_LOD:
+                case MENUOPT_SLIDER_MS_SPD_HORIZONTAL:
+                case MENUOPT_CHANNEL:
+                    hint = "LEFT/RIGHT: ADJUST   B: BACK";
+                    break;
+                case MENUOPT_JUMP:
+                case MENUOPT_JUMP_MOUSEJOYPAD:
+                case MENUOPT_JUMP_CONTROLS_FOOT:
+                case MENUOPT_JUMP_CONTROLS_CAR:
+                case MENUOPT_BACK:
+                    hint = "A: SELECT   B: BACK";
+                    break;
+                default:
+                    hint = "A/LEFT/RIGHT: TOGGLE   B: BACK";
+                    break;
+                }
+            }
+            if (hint)
+            {
+                CFont::SetColor(CRGBA(172, 203, 241, 255));
+                AsciiToGxtChar(hint, gGxtString);
+                CFont::PrintStringFromBottom(StretchX(HELPER_TEXT_X),
+                                             RsGlobal.screenHeight - StretchY(HELPER_TEXT_BOTTOM), gGxtString);
+            }
+            break;
+        }
+#else
             switch (aScreens[CurrentScreen].m_aEntries[CurrentOption].m_nAction)
             {
             case MENUOPT_SCAN:
@@ -2078,6 +2156,7 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
                 break;
             }
             break;
+#endif
         }
     }
 }
@@ -2603,10 +2682,12 @@ void CMenuManager::DrawControllerBound(uint16 StartingYPos, bool bOppositeScreen
                         CFont::PrintString(x_pos, CurrentYPos, NoOptionSetText);
                 }
 
+#ifndef PLATFORM_3DS
                 if (!m_DeleteAllBoundControls)
                     DisplayHelperText((char *)"FET_RIG");
                 else
                     DisplayHelperText((char *)"FET_CIG");
+#endif
 
                 CanBeDefined = true;
             }
@@ -2620,8 +2701,10 @@ void CMenuManager::DrawControllerBound(uint16 StartingYPos, bool bOppositeScreen
                 m_DeleteAllBoundControls = false;
             }
         }
+#ifndef PLATFORM_3DS
         else if (OptionProcessing == ListSelection)
             DisplayHelperText((char *)"FET_EIG");
+#endif
 
         OptionProcessing++;
 
@@ -2913,6 +2996,7 @@ void CMenuManager::DrawControllerSetupScreen()
 
     for (uint8 i = 0; i < max_action; i++)
     {
+#ifndef PLATFORM_3DS
         if (!m_EditingControlOptions && MousePosX > StretchX(20.0f) && MousePosX < StretchX(600.0f) &&
             MousePosY > StretchY(ypos * NewLineSize + REDEFINE_LIST_Y) &&
             MousePosY < StretchY(ypos * NewLineSize + NewLineSize + REDEFINE_LIST_Y))
@@ -2935,12 +3019,17 @@ void CMenuManager::DrawControllerSetupScreen()
             else
                 MouseInBounds = NO_SELECTION;
         }
+#endif
 
+#ifdef PLATFORM_3DS
+        CFont::SetColor(i == ListSelection ? CRGBA(172, 203, 241, 255) : CRGBA(74, 90, 107, 255));
+#else
         // the same colour either way, as in the original
         if (ypos != ListSelection)
             CFont::SetColor(CRGBA(74, 90, 107, 255));
         else
             CFont::SetColor(CRGBA(74, 90, 107, 255));
+#endif
 
         CFont::SetScale(StretchX(0.4f), StretchY(0.6f));
         CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
@@ -2987,9 +3076,35 @@ void CMenuManager::DrawControllerSetupScreen()
                             CRGBA(172, 203, 241, 255));
     }
     DrawControllerBound(PORT_REDEFINE_LIST_Y, false);
+
+    float compactSx = 0.0f;
+    float compactSy = 0.0f;
+    PortUiFrontendFontScale(PORT_UI_TIER_MENU_COMPACT, (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight,
+                            &compactSx, &compactSy);
+    CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
+    CFont::SetScale(compactSx, compactSy);
+    CFont::SetOrientation(FO_LEFT);
+    CFont::SetEdge(1);
+    CFont::SetDropColor(CRGBA(0, 0, 0, 255));
+    CFont::SetColor(CRGBA(172, 203, 241, 255));
+    CFont::PrintString(StretchX(33.0f), RsGlobal.screenHeight - StretchY(38.0f), TheText.Get("FEDS_TB"));
+
+    float hintSx = 0.0f;
+    float hintSy = 0.0f;
+    PortUiFrontendFontScale(PORT_UI_TIER_HINT_FOOTER, (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight,
+                            &hintSx, &hintSy);
+    CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
+    CFont::SetScaleLang(hintSx, hintSy);
+    CFont::SetOrientation(FO_RIGHT);
+    CFont::SetRightJustifyWrap(StretchX(24.0f));
+    CFont::SetEdge(1);
+    CFont::SetDropColor(CRGBA(0, 0, 0, 255));
+    CFont::SetColor(CRGBA(172, 203, 241, 255));
+    AsciiToGxtChar("UP/DOWN: SCROLL   B: BACK", gGxtString);
+    CFont::PrintStringFromBottom(StretchX(HELPER_TEXT_X), RsGlobal.screenHeight - StretchY(HELPER_TEXT_BOTTOM),
+                                 gGxtString);
 #else
     DrawControllerBound(REDEFINE_LIST_Y, false);
-#endif
 
     if (!m_EditingControlOptions)
     {
@@ -3012,6 +3127,7 @@ void CMenuManager::DrawControllerSetupScreen()
     CFont::SetEdge(0);
     CFont::SetColor(CRGBA(74, 90, 107, 255));
     CFont::PrintString(StretchX(33.0f), RsGlobal.screenHeight - StretchY(38.0f), TheText.Get("FEDS_TB"));
+#endif
 }
 
 void CMenuManager::UserInput()
@@ -3024,6 +3140,9 @@ void CMenuManager::UserInput()
 
     GoDownMenu = GoUpMenu = EnterMenuOption = GoBackOneMenu = false;
 
+#ifdef PLATFORM_3DS
+    DisplayTheMouse = false;
+#else
     if (!DisplayTheMouse && oldMousePosX && oldMousePosY)
     {
         if (oldMousePosX != MousePosX || oldMousePosY != MousePosY)
@@ -3114,6 +3233,7 @@ void CMenuManager::UserInput()
         MousePosY = 0;
     if (MousePosY > RsGlobal.screenHeight)
         MousePosY = RsGlobal.screenHeight;
+#endif
 
     LeftRight = 0;
 
@@ -3157,6 +3277,7 @@ void CMenuManager::UserInput()
             }
         }
 
+#ifndef PLATFORM_3DS
         if (CPad::GetPad(0)->GetLeftMouseButtonJustUp())
         {
             switch (MouseInBounds)
@@ -3193,6 +3314,7 @@ void CMenuManager::UserInput()
                 break;
             }
         }
+#endif
 
         if (CPad::GetPad(0)->GetLeftMouseButtonJustDown() || CPad::GetPad(0)->GetLeftArrowJustDown() ||
             CPad::GetPad(0)->GetRightArrowJustDown() || CPad::GetPad(0)->DPadLeftJustDown() ||
@@ -3291,6 +3413,7 @@ void CMenuManager::UserInput()
         }
     }
 
+#ifndef PLATFORM_3DS
     if (CPad::GetPad(0)->GetMouseWheelForwardJustDown())
     {
         if (CurrentScreen != SCR_MAP)
@@ -3301,6 +3424,7 @@ void CMenuManager::UserInput()
         if (CurrentScreen != SCR_MAP)
             LeftRight = -1;
     }
+#endif
 
     if (CheckFrontEndRightInput())
     {

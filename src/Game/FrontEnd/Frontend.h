@@ -156,7 +156,11 @@ enum
 #define MENU_OPTION_START_X 320  // real name unknown: the screen's centre
 #define MENU_OPTION_START_Y 130  // real name unknown
 #define MENU_OPTION_SPACING 30  // real name unknown
+#ifdef PLATFORM_3DS
+#define MENU_MPACK_OPTION_SPACING 24
+#else
 #define MENU_MPACK_OPTION_SPACING 20  // real name unknown
+#endif
 #define MENU_SLOT_X 80  // real name unknown
 #define MENU_ARROW_GAP 40.0f  // real name unknown
 #define MENU_VALUE_RIGHT_MARGIN 40.0f  // real name unknown
@@ -242,6 +246,18 @@ enum
 // the stats' lines, centred on STATS_X STATS_LINE_SPACING apart, wrap round between STATS_TOP and the screen's bottom
 // with STATS_GAP_LINES lines' gap; they are drawn above STATS_BOTTOM, fading in from STATS_FADE_IN_START to
 // STATS_FADE_IN_END and out from STATS_FADE_OUT_START to STATS_FADE_OUT_END, STATS_FADE_RATE alpha a unit
+#ifdef PLATFORM_3DS
+#define STATS_X 450.0f
+#define STATS_LINE_SPACING 58.0f
+#define STATS_TOP 98.0f
+#define STATS_BOTTOM 370.0f
+#define STATS_GAP_LINES 7
+#define STATS_FADE_IN_START 104.0f
+#define STATS_FADE_IN_END 128.0f
+#define STATS_FADE_OUT_START 325.0f
+#define STATS_FADE_OUT_END 355.0f
+#define STATS_FADE_RATE 8.0f
+#else
 #define STATS_X 450.0f  // real name unknown
 #define STATS_LINE_SPACING 54.0f  // real name unknown
 #define STATS_TOP 50.0f  // real name unknown
@@ -252,6 +268,7 @@ enum
 #define STATS_FADE_OUT_START 300.0f  // real name unknown
 #define STATS_FADE_OUT_END 330.0f  // real name unknown
 #define STATS_FADE_RATE 8.0f  // real name unknown
+#endif
 
 // the brief screen: BriefDisplay is the newest of the NUM_BRIEFS_SHOWN briefs shown, from NUM_BRIEFS_SHOWN - 1 to
 // BRIEF_DISPLAY_MAX (CMessages::PreviousBriefs's last)
@@ -579,8 +596,6 @@ public:
     void DrawWindowedText(float x, float y, float width, char *Header, char *Body, uint8 align);
     void DrawStandardMenus(bool8 DrawingCurrentScreen);
 #ifdef PLATFORM_3DS
-    bool PortMenuLargeText() const;
-    bool PortMenuOmitKeyHelp() const;
     void DrawUpdateScreen();
     void ProcessUpdateScreenInput(bool8 GoDownMenu, bool8 GoUpMenu, bool8 EnterMenuOption, bool8 GoBackOneMenu);
     void SyncMainMenuUpdateEntry();
