@@ -951,6 +951,87 @@ static void CheckBottomScreenAndTopHud()
     CHECK(Port3dsParseInputScript("0 vfx tophud 3\n", &script) == 1);
 }
 
+// Verify tank command parsing, bounds, and fixed 1000 HP assignment
+static void CheckTank()
+{
+    CHECK(Port3dsParseInputScript("0 tank 2050 1340 180 15\n"
+                                  "10 TANK -4000 4000 -360 0\n"
+                                  "20 tank 4000 -4000 360 40\n",
+                                  &script) == 0);
+    CHECK(script.count == 3);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_TANK && script.steps[0].args[0] == 2050 &&
+          script.steps[0].args[1] == 1340 && script.steps[0].args[2] == 180 && script.steps[0].args[3] == 15 &&
+          script.steps[0].args[4] == 1000);
+    CHECK(script.steps[1].args[0] == -4000 && script.steps[1].args[1] == 4000 && script.steps[1].args[2] == -360 &&
+          script.steps[1].args[3] == 0 && script.steps[1].args[4] == 1000);
+    CHECK(script.steps[2].args[0] == 4000 && script.steps[2].args[1] == -4000 && script.steps[2].args[2] == 360 &&
+          script.steps[2].args[3] == 40 && script.steps[2].args[4] == 1000);
+    CHECK(Port3dsParseInputScript("0 tank\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 tank 1 2 3\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 tank 1 2 3 4 1000\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 tank 4001 2 3 4\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 tank -4001 2 3 4\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 tank 1 4001 3 4\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 tank 1 -4001 3 4\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 tank 1 2 361 4\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 tank 1 2 -361 4\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 tank 1 2 3 -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 tank 1 2 3 41\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 tank 1 2 3 fast\n", &script) == 1);
+}
+
+// Verify wanted level script command parsing and range bounds
+static void CheckWanted()
+{
+    CHECK(Port3dsParseInputScript("0 wanted 0\n10 WANTED 4\n20 wanted 6\n", &script) == 0);
+    CHECK(script.count == 3);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_WANTED && script.steps[0].args[0] == 0);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_WANTED && script.steps[1].args[0] == 4);
+    CHECK(script.steps[2].command == PORT3DS_SCRIPT_WANTED && script.steps[2].args[0] == 6);
+    CHECK(Port3dsParseInputScript("0 wanted\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 wanted -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 wanted 7\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 wanted 4 1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 wanted max\n", &script) == 1);
+}
+
+// Verify police helicopter spawn count script command parsing
+static void CheckHelis()
+{
+    CHECK(Port3dsParseInputScript("0 helis 1\n10 HELIS 2\n20 helis 4\n", &script) == 0);
+    CHECK(script.count == 3);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_HELIS && script.steps[0].args[0] == 1);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_HELIS && script.steps[1].args[0] == 2);
+    CHECK(script.steps[2].command == PORT3DS_SCRIPT_HELIS && script.steps[2].args[0] == 4);
+    CHECK(Port3dsParseInputScript("0 helis\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 helis 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 helis -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 helis 5\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 helis 2 1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 helis two\n", &script) == 1);
+}
+
+// Verify explicit frame cap script command accepts only 20, 30, or 60
+static void CheckFpsLimit()
+{
+    CHECK(Port3dsParseInputScript("0 fpslimit 20\n10 FPSLIMIT 30\n20 fpslimit 60\n", &script) == 0);
+    CHECK(script.count == 3);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_FPS_LIMIT && script.steps[0].args[0] == 20);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_FPS_LIMIT && script.steps[1].args[0] == 30);
+    CHECK(script.steps[2].command == PORT3DS_SCRIPT_FPS_LIMIT && script.steps[2].args[0] == 60);
+    CHECK(Port3dsParseInputScript("0 fpslimit\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fpslimit 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fpslimit 15\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fpslimit 25\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fpslimit 45\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fpslimit 59\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fpslimit 61\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fpslimit 120\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fpslimit -30\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fpslimit 30 1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 fpslimit max\n", &script) == 1);
+}
+
 int main()
 {
     CheckCommands();
@@ -983,6 +1064,10 @@ int main()
     CheckTexRefuse();
     CheckStereo();
     CheckBottomScreenAndTopHud();
+    CheckTank();
+    CheckWanted();
+    CheckHelis();
+    CheckFpsLimit();
     CheckSteer();
     CheckPace();
     CheckParse();

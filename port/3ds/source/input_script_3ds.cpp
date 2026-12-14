@@ -57,7 +57,8 @@ struct CommandName
 
 const CommandName commandNames[] = {
     {"warp", PORT3DS_SCRIPT_WARP}, {"burn", PORT3DS_SCRIPT_BURN}, {"damage", PORT3DS_SCRIPT_DAMAGE},
-    {"fxcap", PORT3DS_SCRIPT_FX_CAP},
+    {"tank", PORT3DS_SCRIPT_TANK}, {"wanted", PORT3DS_SCRIPT_WANTED}, {"helis", PORT3DS_SCRIPT_HELIS},
+    {"fpslimit", PORT3DS_SCRIPT_FPS_LIMIT}, {"fxcap", PORT3DS_SCRIPT_FX_CAP},
     {"fxbudget", PORT3DS_SCRIPT_FX_BUDGET}, {"fxmeter", PORT3DS_SCRIPT_FX_METER},
     {"fxclass", PORT3DS_SCRIPT_FX_CLASS}, {"look", PORT3DS_SCRIPT_LOOK},
     {"snap", PORT3DS_SCRIPT_SNAP}, {"name", PORT3DS_SCRIPT_NAME},
@@ -290,10 +291,31 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             return false;
         break;
     case PORT3DS_SCRIPT_DAMAGE:
-        if (count != 5 || !ParseNumber(fields[0], -MAP_MAX, MAP_MAX, &value[0]) ||
+    case PORT3DS_SCRIPT_TANK:
+        if (count != (command == PORT3DS_SCRIPT_DAMAGE ? 5 : 4) ||
+            !ParseNumber(fields[0], -MAP_MAX, MAP_MAX, &value[0]) ||
             !ParseNumber(fields[1], -MAP_MAX, MAP_MAX, &value[1]) ||
             !ParseNumber(fields[2], -HEADING_MAX, HEADING_MAX, &value[2]) ||
-            !ParseNumber(fields[3], 0, 40, &value[3]) || !ParseNumber(fields[4], 1, 1000, &value[4]))
+            !ParseNumber(fields[3], 0, 40, &value[3]))
+            return false;
+        if (command == PORT3DS_SCRIPT_DAMAGE) {
+            if (!ParseNumber(fields[4], 1, 1000, &value[4]))
+                return false;
+        } else {
+            value[4] = 1000;
+        }
+        break;
+    case PORT3DS_SCRIPT_WANTED:
+        if (count != 1 || !ParseNumber(fields[0], 0, 6, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_HELIS:
+        if (count != 1 || !ParseNumber(fields[0], 1, 4, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_FPS_LIMIT:
+        if (count != 1 || !ParseNumber(fields[0], 20, 60, &value[0]) ||
+            (value[0] != 20 && value[0] != 30 && value[0] != 60))
             return false;
         break;
     case PORT3DS_SCRIPT_FX_CAP:

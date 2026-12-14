@@ -26,6 +26,14 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_BURN,
     // damage X Y H SPEED HEALTH: spawn car with fixed damage.
     PORT3DS_SCRIPT_DAMAGE,
+    // tank X Y H SPEED: spawn Rhino tank with fixed forward speed.
+    PORT3DS_SCRIPT_TANK,
+    // wanted LEVEL: set and hold minimum wanted level (0..6).
+    PORT3DS_SCRIPT_WANTED,
+    // helis COUNT: spawn pursuing police helicopters (1..4).
+    PORT3DS_SCRIPT_HELIS,
+    // fpslimit FPS: override gameplay frame cap (20, 30, or 60).
+    PORT3DS_SCRIPT_FPS_LIMIT,
     // fxcap PERCENT: skip particles above this fraction
     PORT3DS_SCRIPT_FX_CAP,
     // fxbudget TENTHS: limit each frame's drawn fill
@@ -133,6 +141,10 @@ struct Port3dsScriptStep
     // warp: X, Y, H, Z, Z given
     // burn: X, Y, Z, H, SPEED
     // damage: X, Y, H, SPEED, HEALTH
+    // tank: X, Y, H, SPEED, HEALTH (1000)
+    // wanted: LEVEL
+    // helis: COUNT
+    // fpslimit: FPS
     int args[5];
     char label[PORT3DS_SCRIPT_LABEL];
 };

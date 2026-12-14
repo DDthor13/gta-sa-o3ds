@@ -9054,24 +9054,29 @@ unsigned int PortStreamPaceUs()
     return (unsigned int)(paceEnteredTick / (SYSCLOCK_ARM11 / 1000000));
 }
 
-// Switch between 60 Hz title pacing and the selected gameplay vertical-blank cadence.
-void PortTitleFramePacing(bool title)
+// Apply vertical-blank pacing for 60 Hz fades, scripted 60 FPS, or 20/30 FPS limits.
+static void ApplyFrameLimitPacing()
 {
-    titleFramePacing = title;
-    u32 nextVBlanks = (u32)Port3dsFrameLimitVBlanks(gameplayFrameLimit, titleFramePacing);
+    u32 nextVBlanks = (gameplayFrameLimit == 60 || titleFramePacing)
+                          ? 1u
+                          : (u32)Port3dsFrameLimitVBlanks(gameplayFrameLimit, titleFramePacing);
     if (nextVBlanks != frameVBlanks)
         Port3dsStereoPacingReset(stereoPacingState, nextVBlanks);
     frameVBlanks = nextVBlanks;
 }
 
+// Switch between 60 Hz title pacing and the selected gameplay vertical-blank cadence.
+void PortTitleFramePacing(bool title)
+{
+    titleFramePacing = title;
+    ApplyFrameLimitPacing();
+}
+
 // Set the gameplay frame cap in FPS and refresh the active VBlank interval.
 void PortRenderSetFrameLimit(int limit)
 {
-    gameplayFrameLimit = Port3dsSanitizeFrameLimit(limit);
-    u32 nextVBlanks = (u32)Port3dsFrameLimitVBlanks(gameplayFrameLimit, titleFramePacing);
-    if (nextVBlanks != frameVBlanks)
-        Port3dsStereoPacingReset(stereoPacingState, nextVBlanks);
-    frameVBlanks = nextVBlanks;
+    gameplayFrameLimit = limit == 60 ? 60 : Port3dsSanitizeFrameLimit(limit);
+    ApplyFrameLimitPacing();
 }
 
 float PortRenderGetFps()

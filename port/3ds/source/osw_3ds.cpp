@@ -20,6 +20,7 @@
 #include "diagnostics_3ds.h"
 #include "draw_distance_3ds.h"
 #include "draw_passes_3ds.h"
+#include "frame_limit_3ds.h"
 #include "fs_objects_3ds.h"
 #include "fx_fill_3ds.h"
 #include "vertex_path_3ds.h"
@@ -246,10 +247,16 @@ const u64 WARP_TIMEOUT_MS = 30000;
 const Port3dsScriptStep *testBurn;
 CPlane *testBurnPlane;
 float testBurnZ, testBurnHeading, testBurnSpeed;
-// Active damaged-car fixture state and spawn parameters.
+// Active damaged-car or tank fixture state and spawn parameters.
 const Port3dsScriptStep *testDamage;
 CAutomobile *testDamageCar;
+int testDamageModel = MODEL_ADMIRAL;
 float testDamageHeading, testDamageSpeed, testDamageHealth;
+// Scripted minimum wanted level (-1 leaves wanted behavior untouched).
+int testWantedLevel = -1;
+// Active police helicopters spawned by the scripted helis command.
+enum { TEST_MAX_HELIS = 4 };
+CHeli *testHelis[TEST_MAX_HELIS];
 // Pending snap waiting for streaming to settle and remaining freeze frames.
 const Port3dsScriptStep *testSnap;
 int testSnapFreeze;
@@ -706,6 +713,9 @@ void TestInputLoad()
     PortRenderSetStereoOverride(false, false, 0.0f);
     testBottomScreenOverride = -1;
     testTopHudOverride = -1;
+    testDamageModel = MODEL_ADMIRAL;
+    testWantedLevel = -1;
+    memset(testHelis, 0, sizeof(testHelis));
     char text[8192];
     int length = PortReadTestInputScript(text, sizeof(text));
     if (length < 0)
@@ -872,7 +882,8 @@ void TestInputWarp(CPlayerPed *ped, const Port3dsScriptStep &step)
         return;
     }
     // The locked cities would raise four stars
-    CWanted::SetMaximumWantedLevel(WANTED_CLEAN);
+    if (testWantedLevel <= 0)
+        CWanted::SetMaximumWantedLevel(WANTED_CLEAN);
     float x = (float)step.args[0], y = (float)step.args[1];
     u64 start = TestInputNow();
     PortRenderNotifyWarp();
@@ -904,7 +915,8 @@ void TestInputBurnStart(const Port3dsScriptStep &step)
         PortDiagEvent("test input: burn failed", "damage car active");
         return;
     }
-    CWanted::SetMaximumWantedLevel(WANTED_CLEAN);
+    if (testWantedLevel <= 0)
+        CWanted::SetMaximumWantedLevel(WANTED_CLEAN);
     CVector position((float)step.args[0], (float)step.args[1], (float)step.args[2]);
     CTimer::Stop();
     CStreaming::LoadSceneCollision(position);
@@ -981,49 +993,110 @@ void TestInputBurnMove()
     testBurnPlane->m_nHealth = VEHICLE_HEALTH_ON_FIRE - 1.0f;
 }
 
-// Create or reposition the test car and apply target health.
+void TestInputClearPedVehicleFlags(CPlayerPed *ped)
+{
+    if (!ped)
+        return;
+    ped->m_nPhysicalFlags.bNotDamagedByBullets = false;
+    ped->m_nPhysicalFlags.bNotDamagedByFlames = false;
+    ped->m_nPhysicalFlags.bIgnoresExplosions = false;
+}
+
+// Keep the tank and its player driver immune to gunfire, fire, and explosions.
+void TestInputSetRhinoInvulnerable(CAutomobile *car, CPlayerPed *ped)
+{
+    if (car) {
+        car->m_nPhysicalFlags.bNotDamagedByBullets = true;
+        car->m_nPhysicalFlags.bNotDamagedByFlames = true;
+        car->m_nPhysicalFlags.bIgnoresExplosions = true;
+        car->SetCarDoorLocks(CARLOCK_LOCKED_PLAYER_INSIDE);
+    }
+    if (ped) {
+        ped->m_nPhysicalFlags.bNotDamagedByBullets = true;
+        ped->m_nPhysicalFlags.bNotDamagedByFlames = true;
+        ped->m_nPhysicalFlags.bIgnoresExplosions = true;
+        ped->m_nHealth = ped->m_nMaxHealth;
+    }
+}
+
+void TestInputEjectPed(CPlayerPed *ped)
+{
+    if (!ped || !ped->m_nPedFlags.bInVehicle || !ped->m_pMyVehicle)
+        return;
+    ped->GetPedIntelligence()->FlushImmediately(false);
+    CTaskSimpleCarSetPedOut taskOut(ped->m_pMyVehicle, 0, true);
+    taskOut.SetIsWarpingPedOutOfCar();
+    taskOut.ProcessPed(ped);
+}
+
+// Create or reposition the test car or tank and apply target health.
 void TestInputDamageCreate(CPlayerPed *ped)
 {
     const Port3dsScriptStep &step = *testDamage;
     testDamage = NULL;
+    const char *name = testDamageModel == MODEL_RHINO ? "tank" : "damage";
+    char tag[32];
     if (!ped) {
-        PortDiagEvent("test input: damage failed", "no player");
+        snprintf(tag, sizeof(tag), "test input: %s failed", name);
+        PortDiagEvent(tag, "no player");
         return;
     }
     float x = (float)step.args[0], y = (float)step.args[1];
+    CAutomobile *car = CPools::GetVehiclePool().IsValidPtr(testDamageCar) &&
+                               testDamageCar->GetModelIndex() == testDamageModel
+                           ? testDamageCar
+                           : NULL;
     bool ground = false;
     float z = CWorld::FindGroundZFor3DCoord(x, y, 1000.0f, &ground, NULL);
+    // Load local collision synchronously when teleporting across the map without a scene reload.
+    if (!ground && car) {
+        CStreaming::LoadSceneCollision(CVector(x, y, 0.0f));
+        z = CWorld::FindGroundZFor3DCoord(x, y, 1000.0f, &ground, NULL);
+    }
     if (!ground) {
         testDamageCar = NULL;
-        PortDiagEvent("test input: damage failed", "ground not found");
+        snprintf(tag, sizeof(tag), "test input: %s failed", name);
+        PortDiagEvent(tag, "ground not found");
         return;
     }
 
-    CAutomobile *car = CPools::GetVehiclePool().IsValidPtr(testDamageCar) ? testDamageCar : NULL;
     z += car ? car->GetDistanceFromCentreOfMassToBaseOfModel() : 0.0f;
     if (car) {
         car->Teleport(CVector(x, y, z), false);
         car->SetHeading(DEGTORAD(step.args[2]));
+        if (!ped->m_nPedFlags.bInVehicle || ped->m_pMyVehicle != car) {
+            TestInputEjectPed(ped);
+            ped->GetPedIntelligence()->FlushImmediately(false);
+            CTaskSimpleCarSetPedInAsDriver task(car, NULL);
+            task.SetIsWarpingPedIntoCar();
+            task.ProcessPed(ped);
+        }
     } else {
-        CStreaming::RequestModel(MODEL_ADMIRAL, STRFLAG_DONTDELETE);
+        CStreaming::RequestModel(testDamageModel, STRFLAG_DONTDELETE);
         CStreaming::LoadAllRequestedModels(false);
-        if (!CStreaming::HasModelLoaded(MODEL_ADMIRAL)) {
-            PortDiagEvent("test input: damage failed", "model not loaded");
+        if (!CStreaming::HasModelLoaded(testDamageModel)) {
+            snprintf(tag, sizeof(tag), "test input: %s failed", name);
+            PortDiagEvent(tag, "model not loaded");
             return;
         }
 
-        car = new CAutomobile(MODEL_ADMIRAL, MISSION_VEHICLE, true);
+        car = new CAutomobile(testDamageModel, MISSION_VEHICLE, true);
         z += car->GetDistanceFromCentreOfMassToBaseOfModel();
         car->SetPosition(CVector(x, y, z));
         car->SetHeading(DEGTORAD(step.args[2]));
         CWorld::Add(car);
 
+        TestInputEjectPed(ped);
         ped->GetPedIntelligence()->FlushImmediately(false);
         CTaskSimpleCarSetPedInAsDriver task(car, NULL);
         task.SetIsWarpingPedIntoCar();
         task.ProcessPed(ped);
     }
     car->m_nHealth = (float)step.args[4];
+    if (testDamageModel == MODEL_RHINO)
+        TestInputSetRhinoInvulnerable(car, ped);
+    else
+        TestInputClearPedVehicleFlags(ped);
     CVector move = car->GetMatrix().GetForward() * (step.args[3] / 50.0f);
     move.z = car->m_vecMoveSpeed.z;
     car->SetMoveSpeed(move);
@@ -1036,31 +1109,53 @@ void TestInputDamageCreate(CPlayerPed *ped)
     testDamageSpeed = step.args[3] / 50.0f;
     testDamageHealth = (float)step.args[4];
     char detail[96];
-    snprintf(detail, sizeof(detail), "%d %d %d %d %d", step.args[0], step.args[1], step.args[2], step.args[3],
-             step.args[4]);
-    PortDiagEvent("test input: damage", detail);
+    snprintf(tag, sizeof(tag), "test input: %s", name);
+    if (testDamageModel == MODEL_RHINO)
+        snprintf(detail, sizeof(detail), "%d %d %d %d", step.args[0], step.args[1], step.args[2], step.args[3]);
+    else
+        snprintf(detail, sizeof(detail), "%d %d %d %d %d", step.args[0], step.args[1], step.args[2], step.args[3],
+                 step.args[4]);
+    PortDiagEvent(tag, detail);
 }
 
-// Load collision and scene only when creating a fresh test car.
+// Load collision and scene only when creating a fresh test vehicle.
 void TestInputDamageStart(const Port3dsScriptStep &step)
 {
+    int desiredModel = step.command == PORT3DS_SCRIPT_TANK ? MODEL_RHINO : MODEL_ADMIRAL;
+    const char *name = desiredModel == MODEL_RHINO ? "tank" : "damage";
     if (testBurn || CPools::GetVehiclePool().IsValidPtr(testBurnPlane)) {
-        PortDiagEvent("test input: damage failed", "burn aircraft active");
+        char tag[32];
+        snprintf(tag, sizeof(tag), "test input: %s failed", name);
+        PortDiagEvent(tag, "burn aircraft active");
         return;
     }
-    CWanted::SetMaximumWantedLevel(WANTED_CLEAN);
+    if (testWantedLevel <= 0)
+        CWanted::SetMaximumWantedLevel(WANTED_CLEAN);
+    testDamageModel = desiredModel;
     testDamage = &step;
     if (CPools::GetVehiclePool().IsValidPtr(testDamageCar)) {
-        TestInputDamageCreate(FindPlayerPed());
-        return;
+        if (testDamageCar->GetModelIndex() == desiredModel) {
+            TestInputDamageCreate(FindPlayerPed());
+            return;
+        }
+        // Remove an active test vehicle of a different model before loading the new one.
+        CPlayerPed *ped = FindPlayerPed();
+        if (ped && ped->m_nPedFlags.bInVehicle && ped->m_pMyVehicle == testDamageCar)
+            TestInputEjectPed(ped);
+        CWorld::Remove(testDamageCar);
+        delete testDamageCar;
+        testDamageCar = NULL;
     }
+    CPlayerPed *ped = FindPlayerPed();
+    TestInputEjectPed(ped);
+    if (desiredModel != MODEL_RHINO)
+        TestInputClearPedVehicleFlags(ped);
     CVector position((float)step.args[0], (float)step.args[1], 0.0f);
     CTimer::Stop();
     CStreaming::LoadSceneCollision(position);
     // Teleport the player onto resolved ground so collision stays loaded.
     bool ground = false;
     float z = CWorld::FindGroundZFor3DCoord(position.x, position.y, 1000.0f, &ground, NULL);
-    CPlayerPed *ped = FindPlayerPed();
     if (ground && ped) {
         position.z = z;
         ped->Teleport(CVector(position.x, position.y, z + ped->GetDistanceFromCentreOfMassToBaseOfModel()), false);
@@ -1072,12 +1167,12 @@ void TestInputDamageStart(const Port3dsScriptStep &step)
     testInputQuietSince = 0;
 }
 
-// Maintain the test car heading, speed, and health on each frame.
+// Maintain the test vehicle heading, speed, health, and tank protections on each frame.
 void TestInputDamageMove()
 {
     if (!CPools::GetVehiclePool().IsValidPtr(testDamageCar)) {
         testDamageCar = NULL;
-        PortDiagEvent("test input: damage ended");
+        PortDiagEvent(testDamageModel == MODEL_RHINO ? "test input: tank ended" : "test input: damage ended");
         return;
     }
     testDamageCar->SetOrientation(0.0f, 0.0f, testDamageHeading);
@@ -1088,6 +1183,140 @@ void TestInputDamageMove()
     testDamageCar->m_nHealth = testDamageHealth;
     if (testDamageHealth < VEHICLE_HEALTH_ON_FIRE)
         testDamageCar->m_BlowUpTimer = 3000.0f;
+    if (testDamageModel == MODEL_RHINO) {
+        CPlayerPed *ped = FindPlayerPed();
+        CPlayerPed *inTank = (ped && ped->m_nPedFlags.bInVehicle && ped->m_pMyVehicle == testDamageCar) ? ped : NULL;
+        TestInputSetRhinoInvulnerable(testDamageCar, inTank);
+    }
+}
+
+void TestInputClearWantedBackoff(CWanted *wanted)
+{
+    if (wanted) {
+        wanted->m_PoliceBackOff = 0;
+        wanted->m_PoliceBackOffGarage = 0;
+        wanted->m_EverybodyBackOff = 0;
+    }
+    if (CCheat::IsCheatActive(CCheat::NOTWANTED_CHEAT))
+        CCheat::NotWantedCheat();
+}
+
+// Keep required random police heli slots filled by scripted helis to prevent extra spawns.
+void TestInputSyncHelis()
+{
+    CPlayerPed *ped = FindPlayerPed();
+    if (!ped || !ped->GetPlayerWanted())
+        return;
+    int req = ped->GetPlayerWanted()->NumOfHelisRequired();
+    if (req <= 0)
+        return;
+    if (req > NUM_RANDOM_HELIS)
+        req = NUM_RANDOM_HELIS;
+    for (int slot = 0; slot < req; slot++) {
+        if (CHeli::pHelis[slot])
+            continue;
+        for (int i = 0; i < TEST_MAX_HELIS; i++) {
+            CHeli *heli = testHelis[i];
+            if (!heli || heli->m_nPhysicalFlags.bRenderScorched || heli->m_nVehicleFlags.bIsDrowning ||
+                heli->AutoPilot.Mission == CAutoPilot::MISSION_HELI_FLY_AWAY_FROM_PLAYER)
+                continue;
+            bool slotted = false;
+            for (int k = 0; k < NUM_RANDOM_HELIS; k++) {
+                if (CHeli::pHelis[k] == heli) {
+                    slotted = true;
+                    break;
+                }
+            }
+            if (slotted)
+                continue;
+            CHeli::pHelis[slot] = heli;
+            REGREF(CHeli::pHelis[slot], (CEntity **)&CHeli::pHelis[slot]);
+            break;
+        }
+    }
+}
+
+void TestInputWanted(CPlayerPed *ped, int level)
+{
+    char detail[48];
+    if (level > 0) {
+        testWantedLevel = level;
+        CWanted::SetMaximumWantedLevel(WANTED_LEVEL6);
+        CHeli::SwitchPoliceHelis(true);
+        TestInputClearWantedBackoff(ped->GetPlayerWanted());
+        ped->CheatWantedLevel(level);
+        TestInputSyncHelis();
+    } else {
+        testWantedLevel = 0;
+        ped->CheatWantedLevel(0);
+    }
+    snprintf(detail, sizeof(detail), "level=%d active=%d", level, (int)ped->GetWantedLevel());
+    PortDiagEvent("test input: wanted", detail);
+}
+
+void ClearHeliSlots(CHeli **slots, int count)
+{
+    for (int i = 0; i < count; i++) {
+        CHeli *heli = slots[i];
+        slots[i] = NULL;
+        if (heli && CPools::GetVehiclePool().IsValidPtr(heli)) {
+            heli->CleanUpOldReference((CEntity **)&slots[i]);
+            CWorld::Remove(heli);
+            delete heli;
+        }
+    }
+}
+
+void TestInputClearHelis()
+{
+    ClearHeliSlots(CHeli::pHelis, NUM_RANDOM_HELIS);
+    ClearHeliSlots(testHelis, TEST_MAX_HELIS);
+}
+
+void TestInputHelis(CPlayerPed *ped, int count)
+{
+    TestInputClearHelis();
+    CHeli::SwitchPoliceHelis(true);
+    CStreaming::RequestModel(MODEL_POLMAV, STRFLAG_DONTDELETE);
+    CStreaming::LoadAllRequestedModels(false);
+    if (!CStreaming::HasModelLoaded(MODEL_POLMAV)) {
+        PortDiagEvent("test input: helis failed", "model not loaded");
+        return;
+    }
+
+    int spawned = 0;
+    const float HELI_RING_DIST = 150.0f;
+    const CVector origin = ped->GetPosition();
+    for (int i = 0; i < count && i < TEST_MAX_HELIS; i++) {
+        if (CPools::GetVehiclePool().GetNoOfFreeSpaces() <= 0)
+            break;
+        CHeli *heli = CHeli::GenerateHeli(ped, false);
+        if (!heli)
+            break;
+        if (count > 1) {
+            float angle = (float)i * (TWOPI / (float)count) + 0.4f;
+            float dx = HELI_RING_DIST * cosf(angle);
+            float dy = HELI_RING_DIST * sinf(angle);
+            if (origin.x + dx < -3000.0f || origin.x + dx > 3000.0f ||
+                origin.y + dy < -3000.0f || origin.y + dy > 3000.0f) {
+                angle += PI;
+                dx = -dx;
+                dy = -dy;
+            }
+            CVector coors(origin.x + dx, origin.y + dy, origin.z + HELI_GENERATE_HEIGHT + (float)i * 6.0f);
+            coors.z = CMaths::Max(coors.z, CWorld::FindGroundZForCoord(coors.x, coors.y) + HELI_GENERATE_GROUND_CLEARANCE);
+            heli->Teleport(coors, false);
+            heli->SetMatrixForOrientation(angle + PI);
+            heli->UpdateRwMatrix();
+        }
+        testHelis[spawned] = heli;
+        REGREF(heli, (CEntity **)&testHelis[spawned]);
+        spawned++;
+    }
+    TestInputSyncHelis();
+    char detail[48];
+    snprintf(detail, sizeof(detail), "requested=%d spawned=%d", count, spawned);
+    PortDiagEvent("test input: helis", detail);
 }
 
 void TestInputSnapReport(const Port3dsScriptStep &step);
@@ -1436,15 +1665,46 @@ void TestInputCommandUpdate()
         CPopulation::PedDensityMultiplier = 0.0f;
         CCarCtrl::CarDensityMultiplier = 0.0f;
     }
-    if (testInputCommand >= 0 && !ped &&
-        testInput.steps[testInputCommand].command == PORT3DS_SCRIPT_BURN) {
-        testInputCommand = -1;
-        PortDiagEvent("test input: burn failed", "no player");
+    // Maintain scripted wanted stars and keep random heli slots occupied by scripted helis.
+    if (testWantedLevel > 0 && ped) {
+        CWanted::SetMaximumWantedLevel(WANTED_LEVEL6);
+        CWanted *wanted = ped->GetPlayerWanted();
+        TestInputClearWantedBackoff(wanted);
+        if (wanted && wanted->GetWantedLevel() < testWantedLevel)
+            ped->SetWantedLevelNoDrop(testWantedLevel);
+        TestInputSyncHelis();
     }
-    if (testInputCommand >= 0 && !ped &&
-        testInput.steps[testInputCommand].command == PORT3DS_SCRIPT_DAMAGE) {
+    if (testInputCommand >= 0 && testInput.steps[testInputCommand].command == PORT3DS_SCRIPT_FPS_LIMIT) {
+        int fps = testInput.steps[testInputCommand].args[0];
         testInputCommand = -1;
-        PortDiagEvent("test input: damage failed", "no player");
+        PortRenderSetFrameLimit(fps);
+        RsGlobal.maxFPS = fps;
+        snprintf(detail, sizeof(detail), "%d", fps);
+        PortDiagEvent("test input: fpslimit", detail);
+    }
+    if (testInputCommand >= 0 && !ped) {
+        const char *failedTag = NULL;
+        switch (testInput.steps[testInputCommand].command) {
+        case PORT3DS_SCRIPT_BURN:
+            failedTag = "test input: burn failed";
+            break;
+        case PORT3DS_SCRIPT_DAMAGE:
+            failedTag = "test input: damage failed";
+            break;
+        case PORT3DS_SCRIPT_TANK:
+            failedTag = "test input: tank failed";
+            break;
+        case PORT3DS_SCRIPT_WANTED:
+            failedTag = "test input: wanted failed";
+            break;
+        case PORT3DS_SCRIPT_HELIS:
+            failedTag = "test input: helis failed";
+            break;
+        }
+        if (failedTag) {
+            testInputCommand = -1;
+            PortDiagEvent(failedTag, "no player");
+        }
     }
     if (testInputCommand >= 0 && ped) {
         const Port3dsScriptStep &step = testInput.steps[testInputCommand];
@@ -1457,7 +1717,14 @@ void TestInputCommandUpdate()
             TestInputBurnStart(step);
             break;
         case PORT3DS_SCRIPT_DAMAGE:
+        case PORT3DS_SCRIPT_TANK:
             TestInputDamageStart(step);
+            break;
+        case PORT3DS_SCRIPT_WANTED:
+            TestInputWanted(ped, step.args[0]);
+            break;
+        case PORT3DS_SCRIPT_HELIS:
+            TestInputHelis(ped, step.args[0]);
             break;
         case PORT3DS_SCRIPT_FX_CAP:
             PortFxFillSetCap(step.args[0]);
@@ -1695,6 +1962,13 @@ void TestInputCommandUpdate()
             PortRenderSetStereoOverride(false, false, 0.0f);
             testBottomScreenOverride = -1;
             testTopHudOverride = -1;
+            testDamageModel = MODEL_ADMIRAL;
+            testWantedLevel = -1;
+            for (int i = 0; i < TEST_MAX_HELIS; i++) {
+                if (testHelis[i] && CPools::GetVehiclePool().IsValidPtr(testHelis[i]))
+                    testHelis[i]->CleanUpOldReference((CEntity **)&testHelis[i]);
+                testHelis[i] = NULL;
+            }
             exitReason = "Script";
             PortDiagEvent("exit requested", exitReason);
             RsGlobal.quit = TRUE;
