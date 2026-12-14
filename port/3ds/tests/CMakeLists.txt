@@ -427,3 +427,9 @@ add_executable(font_snap_3ds_test font_snap_3ds.cpp ../source/view_aspect_3ds.cp
 set_property(TARGET font_snap_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(font_snap_3ds_test PRIVATE ../include)
 add_test(NAME font_snap_3ds COMMAND font_snap_3ds_test)
+
+# Verify bottom screen map and touch HUD layouts, coordinates, and pointer state
+add_executable(bottom_ui_3ds_test bottom_ui_3ds.cpp ../source/bottom_ui_state_3ds.cpp)
+set_property(TARGET bottom_ui_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(bottom_ui_3ds_test PRIVATE ../include)
+add_test(NAME bottom_ui_3ds COMMAND bottom_ui_3ds_test)

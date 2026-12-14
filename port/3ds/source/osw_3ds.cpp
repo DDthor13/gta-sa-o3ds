@@ -15,6 +15,7 @@
 #include "platform/platform.h"
 #include "../../linux/platform/pads.h"
 #include "build_id_3ds.h"
+#include "bottom_ui_3ds.h"
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "draw_distance_3ds.h"
@@ -2246,11 +2247,57 @@ void MessageLoop()
     PortSuspendOnResumeFrame();
     hidScanInput();
     ScanNativeInput();
-    // Route touch taps on the lower screen to diagnostic page switching.
-    if (hidKeysDown() & KEY_TOUCH) {
-        touchPosition touch;
-        hidTouchRead(&touch);
-        PortDiagScreenTouch(touch.px, touch.py);
+
+    bool uiReady = false;
+    bool inGameplay = false;
+    if (gGameState == GS_PLAYING_GAME) {
+        uiReady = true;
+        inGameplay = FindPlayerPed() != NULL && !FrontEndMenuManager.m_field5c &&
+                     TheCamera.GetScreenFadeStatus() != DARK_SCREEN && !CCutsceneMgr::IsCutsceneProcessing() &&
+                     !TheCamera.m_WideScreenOn;
+    }
+#ifndef GTASA_3DS_DIAGNOSTICS_SCREEN
+    else if (gGameState == GS_FRONTEND) {
+        uiReady = true;
+    }
+#endif
+    PortBottomUiSyncState(uiReady, inGameplay, GetBottomScreenMode(), GetTopHudMode());
+
+    static touchPosition lastTouch = {0, 0};
+    static bool touchActive = false;
+    static bool diagTouchPass = false;
+    const u32 touchKeysDown = hidKeysDown();
+    const u32 touchKeysHeld = hidKeysHeld();
+    const u32 touchKeysUp = hidKeysUp();
+
+    if (touchKeysDown & KEY_TOUCH) {
+        hidTouchRead(&lastTouch);
+        touchActive = true;
+        if (PortBottomUiIsDiagActive()) {
+            if (gGameState == GS_PLAYING_GAME &&
+                PortBottomRectContains(PortBottomDiagExitRect(), lastTouch.px, lastTouch.py)) {
+                diagTouchPass = false;
+                PortBottomUiTouchDown(lastTouch.px, lastTouch.py);
+            } else {
+                diagTouchPass = true;
+                PortDiagScreenTouch(lastTouch.px, lastTouch.py);
+            }
+        } else {
+            diagTouchPass = false;
+            PortBottomUiTouchDown(lastTouch.px, lastTouch.py);
+        }
+    } else if ((touchKeysHeld & KEY_TOUCH) && touchActive) {
+        hidTouchRead(&lastTouch);
+        if (!diagTouchPass)
+            PortBottomUiTouchMove(lastTouch.px, lastTouch.py);
+    }
+
+    if ((touchKeysUp & KEY_TOUCH) && touchActive) {
+        // Use the last held coordinate because libctru zeros touchPosition on release.
+        touchActive = false;
+        if (!diagTouchPass)
+            PortBottomUiTouchUp(lastTouch.px, lastTouch.py);
+        diagTouchPass = false;
     }
 }
 
@@ -2572,6 +2619,7 @@ int main(int argc, char **argv)
     }
     CFileMgr::SetDir("");
     InitialiseNativeControls();
+    PortBottomUiInit();
 
     for (;;) {
         memset(&inputChordState, 0, sizeof(inputChordState));
@@ -2588,6 +2636,7 @@ int main(int argc, char **argv)
                 break;
             if (!IsForeground()) {
                 memset(&inputChordState, 0, sizeof(inputChordState));
+                PortBottomUiTouchCancel();
                 Sleep(100);
                 continue;
             }
@@ -2728,6 +2777,8 @@ int main(int argc, char **argv)
         }
 
         FrontEndMenuManager.UnloadTextures();
+        PortBottomUiResetForMenu();
+        PortBottomUiSyncState(false, false, GetBottomScreenMode(), GetTopHudMode());
         if (!FrontEndMenuManager.m_WantsToRestartGame)
             break;
         CCheat::ResetCheats();

@@ -23,6 +23,7 @@
 #include "../skeleton/skeleton.h"
 #include "../Control/replay.h"
 #ifdef PLATFORM_3DS
+#include "bottom_ui_3ds.h"
 #include "update_stage_3ds.h"
 #include "render_stage_3ds.h"
 #include "fx_fill_3ds.h"
@@ -1035,6 +1036,9 @@ void FrontendIdle()
     DoFade();
     Render2dStuffAfterFade();
     PORT_FX_CLASS(PORT_FX_HUD, RenderFontBuffer());
+#ifdef PLATFORM_3DS
+    PortBottomUiRender();
+#endif
     DoRWStuffEndOfFrame();
 }
 
@@ -1182,6 +1186,9 @@ void Idle(void *param)
     Render2dStuffAfterFade();
     CCredits::Render();
     PORT_RENDER_END(hud);
+#ifdef PLATFORM_3DS
+    PortBottomUiRender();
+#endif
 
     PORT_RENDER(PORT_RENDER_END, DoRWStuffEndOfFrame());
 }

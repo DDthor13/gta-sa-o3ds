@@ -245,4 +245,13 @@ unsigned PortRenderStereoReplayUs();
 unsigned PortRenderStereoSliceCount();
 unsigned PortRenderStereoOverflowCount();
 
+// Control bottom-screen render target ownership and isolated 320x240 drawing pass
+void PortRenderSetBottomMode(bool gpuOutput, bool diagConsole);
+bool PortRenderBottomActive();
+bool PortRenderBottomReady();
+bool PortRenderBeginBottom();
+void PortRenderEndBottom();
+void PortRenderSetBottomScissor(int x0, int y0, int x1, int y1);
+void PortRenderClearBottomScissor();
+
 #endif

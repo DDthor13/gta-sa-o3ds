@@ -1,0 +1,27 @@
+#ifndef GTASA_3DS_BOTTOM_UI_H
+#define GTASA_3DS_BOTTOM_UI_H
+
+#include "bottom_ui_state_3ds.h"
+
+void PortBottomUiInit();
+void PortBottomUiSyncState(bool gameplayStarted, bool inGameplayScene, int screenMode, int topHudMode);
+void PortBottomUiSetScreenMode(int mode);
+void PortBottomUiSetTopHudMode(int mode);
+int PortBottomUiGetScreenMode();
+int PortBottomUiGetTopHudMode();
+bool PortBottomUiIsDiagActive();
+void PortBottomUiResetForMenu();
+
+bool PortBottomUiMapHudActive();
+bool PortHudTopDeclutterActive();
+bool PortBottomUiGetMapStreamWindow(float *outOriginX, float *outOriginY, float *outRange, bool *outRotated,
+                                    float *outAspectRatio);
+
+void PortBottomUiTouchDown(int x, int y);
+void PortBottomUiTouchMove(int x, int y);
+void PortBottomUiTouchUp(int x, int y);
+void PortBottomUiTouchCancel();
+
+void PortBottomUiRender();
+
+#endif

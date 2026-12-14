@@ -1096,6 +1096,16 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 AsciiToGxtChar("GPU SKINNING", gGxtString);
                 pMainString = gGxtString;
             }
+            else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_BOT") == 0)
+            {
+                AsciiToGxtChar("BOTTOM SCREEN", gGxtString);
+                pMainString = gGxtString;
+            }
+            else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_THU") == 0)
+            {
+                AsciiToGxtChar("TOP HUD", gGxtString);
+                pMainString = gGxtString;
+            }
 #endif
             else
                 pMainString = TheText.Get(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName);
@@ -1295,6 +1305,20 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 break;
             case MENUOPT_ONOFF_GPU_SKIN:
                 pExtraString = TheText.Get(GetVfxGpuSkinning() ? "FEM_ON" : "FEM_OFF");
+                break;
+            case MENUOPT_3DS_BOTTOM_SCREEN:
+            {
+                static const char *const modeLabels[3] = {"MAP + HUD", "MAP ONLY", "OFF"};
+                int32 mode = GetBottomScreenMode();
+                if (mode < 0 || mode > 2)
+                    mode = 0;
+                AsciiToGxtChar(modeLabels[mode], PrintString);
+                pExtraString = PrintString;
+                break;
+            }
+            case MENUOPT_3DS_TOP_HUD:
+                AsciiToGxtChar(GetTopHudMode() ? "ALWAYS" : "AUTO", PrintString);
+                pExtraString = PrintString;
                 break;
 #endif
             case MENUOPT_ONOFF_MIPMAP:

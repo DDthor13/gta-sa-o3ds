@@ -451,6 +451,9 @@ public:
     bool UserTrackSkipButtonJustPressed() { return NewState.m_bRadioTrackSkip && !OldState.m_bRadioTrackSkip; }
     bool CycleWeaponLeftJustDown();
     bool CycleWeaponRightJustDown();
+#ifdef PLATFORM_3DS
+    static void PortQueueTouchWeaponCycle(int step);
+#endif
     Bool8 GetTarget();
     bool TargetJustDown();
     Bool8 GetDuck();

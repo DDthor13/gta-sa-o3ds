@@ -373,4 +373,9 @@ public:
     static bool Save();
     static bool Load();
     static Int32 GetBlipDifferenceToPlayer(const CVector);
+#ifdef PLATFORM_3DS
+    static void PortRenderBottomMap(const CRect &rect, CVector2D origin, float range, bool rotateWithCamera,
+                                    float blipHalfSize);
+    static void PortUpdateRadarTileStreaming();
+#endif
 };

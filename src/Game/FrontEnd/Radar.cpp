@@ -43,6 +43,11 @@
 #include <rwcore.h>
 #include <stdio.h>
 #include "../Core/ModelIds.h"
+#ifdef PLATFORM_3DS
+#include <math.h>
+#include <string.h>
+#include "bottom_ui_3ds.h"
+#endif
 
 // The numbers left bare in this file (#4452) are Android's literals too: CRGBA colours and full alphas (255), the
 // shapes the comments at their functions explain (DrawRadarMask's corners, ShowRadarTraceWithHeight's arrows,
@@ -57,6 +62,87 @@
 UInt16 CRadar::MapLegendCounter;
 // Slots in the txd store, where Android's has textures
 int32 gRadarTextures[RADAR_NUM_TILES * RADAR_NUM_TILES];
+
+#ifdef PLATFORM_3DS
+extern void PortRenderSetBottomScissor(int x0, int y0, int x1, int y1);
+extern void PortRenderClearBottomScissor();
+
+struct PortRadarViewportOverride {
+    bool active;
+    CRect rect;
+    float centerX;
+    float centerY;
+    float scalePx;
+    float maxRx;
+    float maxRy;
+    float blipHalfSize;
+};
+
+static PortRadarViewportOverride s_bottomViewport = {false, CRect(0.0f, 0.0f, 0.0f, 0.0f), 0.0f, 0.0f, 1.0f,
+                                                   1.0f,  1.0f, 6.0f};
+
+static void ComputeBottomTileWindow(float originX, float originY, float range, bool rotated, float aspectRatio,
+                                    int32 *outMinTx, int32 *outMaxTx, int32 *outMinTy, int32 *outMaxTy)
+{
+    float clampedRange = PortBottomClampRange(range);
+    float extentX = clampedRange;
+    float extentY = clampedRange;
+    if (rotated)
+    {
+        float diag = clampedRange * 1.4142135f;
+        extentX = diag;
+        extentY = diag;
+    }
+    else if (aspectRatio > 1.0f)
+    {
+        extentY = clampedRange / aspectRatio;
+    }
+    else if (aspectRatio > 0.0f && aspectRatio < 1.0f)
+    {
+        extentX = clampedRange * aspectRatio;
+    }
+
+    int32 minTx = CMaths::Floor((originX - extentX + WORLD_HALF_SIZE) / RADAR_TILE_SIZE);
+    int32 maxTx = CMaths::Floor((originX + extentX + WORLD_HALF_SIZE) / RADAR_TILE_SIZE);
+    int32 minTy = CMaths::Floor((WORLD_HALF_SIZE - (originY + extentY)) / RADAR_TILE_SIZE);
+    int32 maxTy = CMaths::Floor((WORLD_HALF_SIZE - (originY - extentY)) / RADAR_TILE_SIZE);
+
+    // Cap residency window to 5x5 tiles so texture and streaming pools stay bounded.
+    if (maxTx - minTx + 1 > 5)
+    {
+        int32 cTx = CMaths::Floor((originX + WORLD_HALF_SIZE) / RADAR_TILE_SIZE);
+        minTx = cTx - 2;
+        maxTx = cTx + 2;
+    }
+    if (maxTy - minTy + 1 > 5)
+    {
+        int32 cTy = CMaths::Floor((WORLD_HALF_SIZE - originY) / RADAR_TILE_SIZE);
+        minTy = cTy - 2;
+        maxTy = cTy + 2;
+    }
+
+    *outMinTx = minTx;
+    *outMaxTx = maxTx;
+    *outMinTy = minTy;
+    *outMaxTy = maxTy;
+}
+
+static void MarkClampedTileRect(bool want[RADAR_NUM_TILES][RADAR_NUM_TILES], int32 minTx, int32 maxTx, int32 minTy,
+                                int32 maxTy)
+{
+    if (minTx < 0)
+        minTx = 0;
+    if (maxTx >= RADAR_NUM_TILES)
+        maxTx = RADAR_NUM_TILES - 1;
+    if (minTy < 0)
+        minTy = 0;
+    if (maxTy >= RADAR_NUM_TILES)
+        maxTy = RADAR_NUM_TILES - 1;
+    for (int32 ty = minTy; ty <= maxTy; ty++)
+        for (int32 tx = minTx; tx <= maxTx; tx++)
+            want[ty][tx] = true;
+}
+#endif
 
 struct sAirStripStruct
 {
@@ -628,6 +714,17 @@ void CRadar::DrawLegend(Int32 x_position, Int32 y_position, Int32 legend_list_nu
 
 float CRadar::LimitRadarPoint(CVector2D &radarPt)
 {
+#ifdef PLATFORM_3DS
+    if (s_bottomViewport.active)
+    {
+        float rxScale = fabsf(radarPt.x) / s_bottomViewport.maxRx;
+        float ryScale = fabsf(radarPt.y) / s_bottomViewport.maxRy;
+        float edgeFactor = rxScale > ryScale ? rxScale : ryScale;
+        if (edgeFactor > 1.0f)
+            radarPt /= edgeFactor;
+        return edgeFactor;
+    }
+#endif
     if (FrontEndMenuManager.DisplayingMap)
         return radarPt.Magnitude();
     else
@@ -672,6 +769,14 @@ UInt8 CRadar::CalculateBlipAlpha(float AlphaMultiplier)
 
 void CRadar::TransformRadarPointToScreenSpace(CVector2D &screenPt, const CVector2D &radarPt)
 {
+#ifdef PLATFORM_3DS
+    if (s_bottomViewport.active)
+    {
+        screenPt.x = s_bottomViewport.centerX + s_bottomViewport.scalePx * radarPt.x;
+        screenPt.y = s_bottomViewport.centerY - s_bottomViewport.scalePx * radarPt.y;
+        return;
+    }
+#endif
     if (FrontEndMenuManager.DisplayingMap)
     {
         screenPt.x = FrontEndMenuManager.NEW_MAP_SCALE * radarPt.x + FrontEndMenuManager.MAP_OFFSET_X;
@@ -1069,6 +1174,36 @@ void CRadar::ShowRadarTraceWithHeight(float fXPos, float fYPos, UInt32 Size, UIn
 
     RwRenderStateSet(rwRENDERSTATETEXTURERASTER, NULL);
 
+#ifdef PLATFORM_3DS
+    if (s_bottomViewport.active)
+    {
+        float s = (float)Size * (s_bottomViewport.blipHalfSize / 7.0f);
+        if (s < 2.0f)
+            s = 2.0f;
+        switch (h)
+        {
+        case BLIP_HEIGHER_THAN_PLAYER:
+            CSprite2d::Draw2DPolygon(fXPos + (s + 2.0f), fYPos + (s + 1.5f), fXPos - (s + 2.0f), fYPos + (s + 1.5f),
+                                     fXPos, fYPos - (s + 2.0f), fXPos, fYPos - (s + 2.0f), CRGBA(0, 0, 0, A));
+            CSprite2d::Draw2DPolygon(fXPos + (s + 0.5f), fYPos + (s + 0.5f), fXPos - (s + 0.5f), fYPos + (s + 0.5f),
+                                     fXPos, fYPos - (s + 0.5f), fXPos, fYPos - (s + 0.5f), CRGBA(R, G, B, A));
+            break;
+        case BLIP_LOWER_THAN_PLAYER:
+            CSprite2d::Draw2DPolygon(fXPos, fYPos + (s + 2.0f), fXPos, fYPos + (s + 2.0f), fXPos + (s + 2.0f),
+                                     fYPos - (s + 1.5f), fXPos - (s + 2.0f), fYPos - (s + 1.5f), CRGBA(0, 0, 0, A));
+            CSprite2d::Draw2DPolygon(fXPos, fYPos + (s + 0.5f), fXPos, fYPos + (s + 0.5f), fXPos + (s + 0.5f),
+                                     fYPos - (s + 0.5f), fXPos - (s + 0.5f), fYPos - (s + 0.5f), CRGBA(R, G, B, A));
+            break;
+        case BLIP_LEVEL_TO_PLAYER:
+            CSprite2d::DrawRect(CRect(fXPos - (s + 1.0f), fYPos - (s + 1.0f), fXPos + (s + 1.0f), fYPos + (s + 1.0f)),
+                                CRGBA(0, 0, 0, A));
+            CSprite2d::DrawRect(CRect(fXPos - s, fYPos - s, fXPos + s, fYPos + s), CRGBA(R, G, B, A));
+            break;
+        }
+        return;
+    }
+#endif
+
     switch (h)
     {
     case BLIP_HEIGHER_THAN_PLAYER:
@@ -1308,6 +1443,35 @@ void CRadar::RemoveRadarSections()
 
 void CRadar::StreamRadarSections(int32 x, int32 y)
 {
+#ifdef PLATFORM_3DS
+    bool want[RADAR_NUM_TILES][RADAR_NUM_TILES];
+    memset(want, 0, sizeof(want));
+    MarkClampedTileRect(want, x - 1, x + 1, y - 1, y + 1);
+
+    float bx = 0.0f;
+    float by = 0.0f;
+    float bRange = 180.0f;
+    bool bRot = true;
+    float bAspect = 1.0f;
+    if (CGame::currArea == AREA_MAIN_MAP && (!FindPlayerPed() || FindPlayerPed()->GetAreaCode() == AREA_MAIN_MAP) &&
+        PortBottomUiGetMapStreamWindow(&bx, &by, &bRange, &bRot, &bAspect))
+    {
+        int32 bMinTx = 0, bMaxTx = 0, bMinTy = 0, bMaxTy = 0;
+        ComputeBottomTileWindow(bx, by, bRange, bRot, bAspect, &bMinTx, &bMaxTx, &bMinTy, &bMaxTy);
+        MarkClampedTileRect(want, bMinTx, bMaxTx, bMinTy, bMaxTy);
+    }
+
+    for (int32 j = 0; j < RADAR_NUM_TILES; j++)
+    {
+        for (int32 i = 0; i < RADAR_NUM_TILES; i++)
+        {
+            if (want[j][i])
+                RequestMapSection(i, j);
+            else
+                RemoveMapSection(i, j);
+        }
+    }
+#else
     for (int32 i = 0; i < RADAR_NUM_TILES; i++)
     {
         for (int32 j = 0; j < RADAR_NUM_TILES; j++)
@@ -1318,6 +1482,7 @@ void CRadar::StreamRadarSections(int32 x, int32 y)
                 RequestMapSection(i, j);
         }
     }
+#endif
 }
 
 bool IsPointInsideRadar(const CVector2D &pt)
@@ -1755,6 +1920,18 @@ void CRadar::SetRadarMarkerState(int32 ActualIndex, Bool8 NewState)
 
 void CRadar::DrawRadarSprite(UInt16 SpriteID, float fXPos, float fYPos, UInt8 Alpha)
 {
+#ifdef PLATFORM_3DS
+    if (s_bottomViewport.active)
+    {
+        if (DisplayThisBlip(SpriteID, BLIP_DISPLAY_BY_LEGEND))
+        {
+            float size = s_bottomViewport.blipHalfSize;
+            RadarBlipSprites[SpriteID].Draw(CRect(fXPos - size, fYPos - size, fXPos + size, fYPos + size),
+                                            CRGBA(255, 255, 255, Alpha));
+        }
+        return;
+    }
+#endif
     if (FrontEndMenuManager.DisplayingMap)
     {
         fXPos = MAP_SCREEN_X(fXPos);
@@ -1935,7 +2112,11 @@ void CRadar::DrawRadarMap()
     int32 tileY = CMaths::Ceil((RADAR_NUM_TILES - 1) - posn.y / RADAR_TILE_SIZE);
 
     SetupRadarRect(tileX, tileY);
+#ifdef PLATFORM_3DS
+    PortUpdateRadarTileStreaming();
+#else
     StreamRadarSections(tileX, tileY);
+#endif
 
     RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
     RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
@@ -2333,16 +2514,32 @@ void CRadar::DrawEntityBlip(int32 BlipIndex, bool8 bDrawSpriteBlip)
                     }
                     else if (TheCamera.Cams[TheCamera.ActiveCam].Mode == CCam::MODE_TOPDOWN)
                     {
+#ifdef PLATFORM_3DS
+                        UInt32 sizeX = s_bottomViewport.active ? (UInt32)s_bottomViewport.blipHalfSize
+                                                               : (UInt32)SCALE_HUD_X(RADAR_BLIP_HALF_SIZE);
+                        UInt32 sizeY = s_bottomViewport.active ? (UInt32)s_bottomViewport.blipHalfSize
+                                                               : (UInt32)SCALE_HUD_Y(RADAR_BLIP_HALF_SIZE);
+#else
+                        UInt32 sizeX = SCALE_HUD_X(RADAR_BLIP_HALF_SIZE);
+                        UInt32 sizeY = SCALE_HUD_Y(RADAR_BLIP_HALF_SIZE);
+#endif
                         DrawRotatingRadarSprite(&RadarBlipSprites[RADAR_SPRITE_CENTRE], screenPt.x, screenPt.y,
-                                                entity_dir + PI, SCALE_HUD_X(RADAR_BLIP_HALF_SIZE),
-                                                SCALE_HUD_Y(RADAR_BLIP_HALF_SIZE),
+                                                entity_dir + PI, sizeX, sizeY,
                                                 CRGBA(nEntColour >> 24, nEntColour >> 16, nEntColour >> 8, 255));
                     }
                     else
                     {
+#ifdef PLATFORM_3DS
+                        UInt32 sizeX = s_bottomViewport.active ? (UInt32)s_bottomViewport.blipHalfSize
+                                                               : (UInt32)SCALE_HUD_X(RADAR_BLIP_HALF_SIZE);
+                        UInt32 sizeY = s_bottomViewport.active ? (UInt32)s_bottomViewport.blipHalfSize
+                                                               : (UInt32)SCALE_HUD_Y(RADAR_BLIP_HALF_SIZE);
+#else
+                        UInt32 sizeX = SCALE_HUD_X(RADAR_BLIP_HALF_SIZE);
+                        UInt32 sizeY = SCALE_HUD_Y(RADAR_BLIP_HALF_SIZE);
+#endif
                         DrawRotatingRadarSprite(&RadarBlipSprites[RADAR_SPRITE_CENTRE], screenPt.x, screenPt.y,
-                                                entity_dir - (gTransformHeading + PI),
-                                                SCALE_HUD_X(RADAR_BLIP_HALF_SIZE), SCALE_HUD_Y(RADAR_BLIP_HALF_SIZE),
+                                                entity_dir - (gTransformHeading + PI), sizeX, sizeY,
                                                 CRGBA(nEntColour >> 24, nEntColour >> 16, nEntColour >> 8, 255));
                     }
                 }
@@ -2362,11 +2559,19 @@ void CRadar::DrawEntityBlip(int32 BlipIndex, bool8 bDrawSpriteBlip)
                         {
                             // the light's radius on the radar's scale, a little smaller (0.6), as two circles of 15
                             // segments: a dark one and a light one a pixel inside it
+#ifdef PLATFORM_3DS
+                            float spanPx = s_bottomViewport.active ? (s_bottomViewport.scalePx * 2.0f)
+                                                                   : SCALE_HUD_X(RADAR_WIDTH);
+                            float outlineInset = s_bottomViewport.active ? 1.0f : HUD_MULT_X;
+                            float new_rad = spanPx / m_radarRange * pSearchLight->Radius * 0.6f;
+#else
+                            float outlineInset = HUD_MULT_X;
                             float new_rad = SCALE_HUD_X(RADAR_WIDTH) / m_radarRange * pSearchLight->Radius * 0.6f;
+#endif
                             CSprite2d::DrawCircleAtNearClip(CVector2D(screenPt.x, screenPt.y), new_rad,
                                                             CRGBA(0, 0, 0, 150), 15);
                             CSprite2d::DrawCircleAtNearClip(CVector2D(screenPt.x, screenPt.y),
-                                                            new_rad - HUD_MULT_X,
+                                                            new_rad - outlineInset,
                                                             CRGBA(220, 220, 220, 200), 15);
                         }
                     }
@@ -2374,9 +2579,19 @@ void CRadar::DrawEntityBlip(int32 BlipIndex, bool8 bDrawSpriteBlip)
                     {
                         if (!FrontEndMenuManager.DisplayingMap && radarPt.Magnitude() < RADAR_BLIP_EDGE &&
                             Distance < RUNWAY_LIGHTS_RANGE)
+                        {
+#ifdef PLATFORM_3DS
+                            UInt32 lightW = s_bottomViewport.active ? (UInt32)s_bottomViewport.blipHalfSize
+                                                                    : (UInt32)SCALE_HUD_X(RADAR_BLIP_HALF_SIZE);
+                            UInt32 lightH = s_bottomViewport.active ? (UInt32)s_bottomViewport.blipHalfSize
+                                                                    : (UInt32)SCALE_HUD_Y(RADAR_BLIP_HALF_SIZE);
+#else
+                            UInt32 lightW = SCALE_HUD_X(RADAR_BLIP_HALF_SIZE);
+                            UInt32 lightH = SCALE_HUD_Y(RADAR_BLIP_HALF_SIZE);
+#endif
                             DrawRotatingRadarSprite(&RadarBlipSprites[RADAR_SPRITE_RUNWAY_LIGHT], screenPt.x,
-                                                    screenPt.y, 0.0f, SCALE_HUD_X(RADAR_BLIP_HALF_SIZE),
-                                                    SCALE_HUD_Y(RADAR_BLIP_HALF_SIZE), CRGBA(255, 255, 255, 255));
+                                                    screenPt.y, 0.0f, lightW, lightH, CRGBA(255, 255, 255, 255));
+                        }
 
                         WorldPosition = ms_RadarTrace[BlipIndex].position;
                         TransformRealWorldPointToRadarSpace(radarPt, CVector2D(WorldPosition));
@@ -2402,12 +2617,19 @@ void CRadar::DrawEntityBlip(int32 BlipIndex, bool8 bDrawSpriteBlip)
                         }
                         else if (!dont_display)
                         {
+#ifdef PLATFORM_3DS
+                            UInt32 runwayW = s_bottomViewport.active ? (UInt32)(s_bottomViewport.blipHalfSize * 1.5f)
+                                                                     : (UInt32)SCALE_HUD_X(RADAR_RUNWAY_HALF_SIZE);
+                            UInt32 runwayH = s_bottomViewport.active ? (UInt32)(s_bottomViewport.blipHalfSize * 1.5f)
+                                                                     : (UInt32)SCALE_HUD_Y(RADAR_RUNWAY_HALF_SIZE);
+#else
+                            UInt32 runwayW = SCALE_HUD_X(RADAR_RUNWAY_HALF_SIZE);
+                            UInt32 runwayH = SCALE_HUD_Y(RADAR_RUNWAY_HALF_SIZE);
+#endif
                             DrawRotatingRadarSprite(&RadarBlipSprites[RADAR_SPRITE_RUNWAY], screenPt.x, screenPt.y,
                                                     -gTransformHeading -
                                                         DEGTORAD(airstrip_table[airstrip_location].direction - 90.0f),
-                                                    SCALE_HUD_X(RADAR_RUNWAY_HALF_SIZE),
-                                                    SCALE_HUD_Y(RADAR_RUNWAY_HALF_SIZE),
-                                                    CRGBA(255, 255, 255, 255));
+                                                    runwayW, runwayH, CRGBA(255, 255, 255, 255));
                         }
                     }
                     else
@@ -2702,9 +2924,15 @@ void CRadar::DrawBlips()
         {
             if (FindPlayerPed(Player))
             {
+#ifdef PLATFORM_3DS
+                if (s_bottomViewport.active || !FindPlayerVehicle(Player) ||
+                    FindPlayerVehicle(Player)->GetVehicleType() != VEHICLE_TYPE_PLANE ||
+                    FindPlayerVehicle(Player)->GetModelIndex() == MODEL_VORTEX)
+#else
                 if (!FindPlayerVehicle(Player) ||
                     FindPlayerVehicle(Player)->GetVehicleType() != VEHICLE_TYPE_PLANE ||
                     FindPlayerVehicle(Player)->GetModelIndex() == MODEL_VORTEX)
+#endif
                 {
                     // Fix from SilentPatch (MIT, by Silent): PC drew every player's arrow at player 0's position (0
                     // here, not Player), so in two player mode both arrows sat on the first player
@@ -2722,17 +2950,177 @@ void CRadar::DrawBlips()
                     else
                         PlayerBlipColour = CRGBA(255, 255, 255, 255);
 
+#ifdef PLATFORM_3DS
+                    UInt32 playerSize = s_bottomViewport.active ? (UInt32)s_bottomViewport.blipHalfSize
+                                                                : (UInt32)SCALE_HUD_X(RADAR_BLIP_HALF_SIZE);
+#else
+                    UInt32 playerSize = SCALE_HUD_X(RADAR_BLIP_HALF_SIZE);
+#endif
                     if (TheCamera.Cams[TheCamera.ActiveCam].Mode == CCam::MODE_TOPDOWN)
                         DrawRotatingRadarSprite(&RadarBlipSprites[RADAR_SPRITE_CENTRE], screenPt.x, screenPt.y,
-                                                PlayerHeading + PI, SCALE_HUD_X(RADAR_BLIP_HALF_SIZE),
-                                                SCALE_HUD_X(RADAR_BLIP_HALF_SIZE), PlayerBlipColour);
+                                                PlayerHeading + PI, playerSize, playerSize, PlayerBlipColour);
                     else
                         DrawRotatingRadarSprite(&RadarBlipSprites[RADAR_SPRITE_CENTRE], screenPt.x, screenPt.y,
-                                                PlayerHeading - (gTransformHeading + PI),
-                                                SCALE_HUD_X(RADAR_BLIP_HALF_SIZE), SCALE_HUD_X(RADAR_BLIP_HALF_SIZE),
+                                                PlayerHeading - (gTransformHeading + PI), playerSize, playerSize,
                                                 PlayerBlipColour);
                 }
             }
         }
     }
 }
+
+#ifdef PLATFORM_3DS
+void CRadar::PortUpdateRadarTileStreaming()
+{
+    if (CStreaming::IsStreamingDisabled())
+        return;
+    if (FrontEndMenuManager.m_field5c || FrontEndMenuManager.DisplayingMap)
+        return;
+    if (CGame::currArea != AREA_MAIN_MAP || (FindPlayerPed() && FindPlayerPed()->GetAreaCode() != AREA_MAIN_MAP))
+        return;
+
+    bool want[RADAR_NUM_TILES][RADAR_NUM_TILES];
+    memset(want, 0, sizeof(want));
+
+    bool topActive = (FrontEndMenuManager.m_field24 == RADAR_MODE_MAP_AND_BLIPS) && !PortHudTopDeclutterActive() &&
+                     !CHud::bScriptDontDisplayRadar && !TheCamera.m_WideScreenOn &&
+                     !CCutsceneMgr::IsCutsceneProcessing() && FindPlayerPed() != NULL;
+    if (topActive)
+    {
+        CVector origin3d = FindPlayerCentreOfWorldForMap(0);
+        int32 tileX = CMaths::Floor((origin3d.x + RADAR_MAP_HALF_WIDTH) / RADAR_TILE_SIZE);
+        int32 tileY = CMaths::Ceil((RADAR_NUM_TILES - 1) - (origin3d.y + RADAR_MAP_HALF_WIDTH) / RADAR_TILE_SIZE);
+        MarkClampedTileRect(want, tileX - 1, tileX + 1, tileY - 1, tileY + 1);
+    }
+
+    float bx = 0.0f;
+    float by = 0.0f;
+    float bRange = 180.0f;
+    bool bRot = true;
+    float bAspect = 1.0f;
+    if (PortBottomUiGetMapStreamWindow(&bx, &by, &bRange, &bRot, &bAspect))
+    {
+        int32 bMinTx = 0, bMaxTx = 0, bMinTy = 0, bMaxTy = 0;
+        ComputeBottomTileWindow(bx, by, bRange, bRot, bAspect, &bMinTx, &bMaxTx, &bMinTy, &bMaxTy);
+        MarkClampedTileRect(want, bMinTx, bMaxTx, bMinTy, bMaxTy);
+    }
+
+    for (int32 j = 0; j < RADAR_NUM_TILES; j++)
+    {
+        for (int32 i = 0; i < RADAR_NUM_TILES; i++)
+        {
+            if (want[j][i])
+                RequestMapSection(i, j);
+            else
+                RemoveMapSection(i, j);
+        }
+    }
+}
+
+void CRadar::PortRenderBottomMap(const CRect &rect, CVector2D origin, float range, bool rotateWithCamera,
+                                 float blipHalfSize)
+{
+    if (!FindPlayerPed())
+        return;
+
+    const CVector2D savedOrigin = vec2DRadarOrigin;
+    const float savedRange = m_radarRange;
+    const CRect savedRadarRect = m_radarRect;
+    const float savedSin = gTransformSin;
+    const float savedCos = gTransformCos;
+    const float savedHeading = gTransformHeading;
+    const bool8 savedDisplayingMap = FrontEndMenuManager.DisplayingMap;
+
+    const float clampedRange = PortBottomClampRange(range);
+    const float w = rect.right - rect.left;
+    const float h = rect.top - rect.bottom;
+    const float maxDim = w > h ? w : h;
+    const float scalePx = maxDim > 0.0f ? 0.5f * maxDim : 1.0f;
+    const float marginPx = blipHalfSize + 2.0f;
+    float maxRx = (0.5f * w - marginPx) / scalePx;
+    float maxRy = (0.5f * h - marginPx) / scalePx;
+    if (maxRx < 0.1f)
+        maxRx = 0.1f;
+    if (maxRy < 0.1f)
+        maxRy = 0.1f;
+
+    s_bottomViewport.active = true;
+    s_bottomViewport.rect = rect;
+    s_bottomViewport.centerX = 0.5f * (rect.left + rect.right);
+    s_bottomViewport.centerY = 0.5f * (rect.bottom + rect.top);
+    s_bottomViewport.scalePx = scalePx;
+    s_bottomViewport.maxRx = maxRx;
+    s_bottomViewport.maxRy = maxRy;
+    s_bottomViewport.blipHalfSize = blipHalfSize;
+
+    vec2DRadarOrigin = origin;
+    m_radarRange = clampedRange;
+    FrontEndMenuManager.DisplayingMap = false;
+
+    if (rotateWithCamera)
+    {
+        CalculateCachedSinCos();
+    }
+    else
+    {
+        gTransformSin = 0.0f;
+        gTransformCos = 1.0f;
+        gTransformHeading = 0.0f;
+    }
+
+    const float extent = rotateWithCamera ? clampedRange * 1.4142135f : clampedRange;
+    m_radarRect = CRect(origin.x - extent, origin.y - extent, origin.x + extent, origin.y + extent);
+
+    CSprite2d::RenderVertexBuffer();
+    PortRenderSetBottomScissor((int)rect.left, (int)rect.bottom, (int)rect.right, (int)rect.top);
+
+    bool exterior = (CGame::currArea == AREA_MAIN_MAP && FindPlayerPed()->GetAreaCode() == AREA_MAIN_MAP);
+    CSprite2d::DrawRect(rect, exterior ? CRGBA(26, 48, 72, 255) : CRGBA(14, 18, 26, 255));
+
+    if (exterior)
+    {
+        RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
+        RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
+        RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
+        RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void *)rwFILTERLINEAR);
+        RwRenderStateSet(rwRENDERSTATESHADEMODE, (void *)rwSHADEMODEFLAT);
+        RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
+        RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
+        RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)FALSE);
+        RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSCLAMP);
+        RwRenderStateSet(rwRENDERSTATETEXTUREPERSPECTIVE, (void *)FALSE);
+
+        float aspectRatio = h > 0.0f ? w / h : 1.0f;
+        int32 minTx = 0, maxTx = 0, minTy = 0, maxTy = 0;
+        ComputeBottomTileWindow(origin.x, origin.y, clampedRange, rotateWithCamera, aspectRatio, &minTx, &maxTx,
+                                &minTy, &maxTy);
+        for (int32 ty = minTy; ty <= maxTy; ty++)
+            for (int32 tx = minTx; tx <= maxTx; tx++)
+                DrawRadarSection(tx, ty);
+
+        DrawRadarGangOverlay(false);
+    }
+
+    DrawBlips();
+    CSprite2d::RenderVertexBuffer();
+    PortRenderClearBottomScissor();
+
+    s_bottomViewport.active = false;
+    vec2DRadarOrigin = savedOrigin;
+    m_radarRange = savedRange;
+    m_radarRect = savedRadarRect;
+    gTransformSin = savedSin;
+    gTransformCos = savedCos;
+    gTransformHeading = savedHeading;
+    FrontEndMenuManager.DisplayingMap = savedDisplayingMap;
+
+    // Restore standard 2D alpha blend state for subsequent UI draws.
+    RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
+    RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
+    RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
+    RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
+    RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
+    RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
+    RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)NULL);
+}
+#endif

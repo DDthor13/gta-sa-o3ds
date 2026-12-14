@@ -575,6 +575,9 @@ void CGame::Process()
     g_LoadMonitor.BeginFrame();
 
     millisecondTimer = CTimer::GetCurrentTimeInMilleseconds();
+#ifdef PLATFORM_3DS
+    CRadar::PortUpdateRadarTileStreaming();
+#endif
     PORT_UPDATE(PORT_UPDATE_STREAM, CStreaming::Update());
     millisecondTimer = CTimer::GetCurrentTimeInMilleseconds() - millisecondTimer;
 

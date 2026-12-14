@@ -117,6 +117,8 @@ enum PortScreenText
 #ifdef GTASA_3DS_DIAGNOSTICS_SCREEN
 void PortDiagScreenInit();
 void PortDiagScreenReset();
+void PortDiagScreenSetPaused(bool paused);
+bool PortDiagScreenIsPaused();
 void PortDiagScreenState(const char *state);
 void PortDiagScreenFailure(const char *operation, const char *path, int error);
 void PortDiagScreenFrame(unsigned long long frameStartNs);
@@ -141,6 +143,11 @@ void PortDiagScreenNote(const char *text);
 #else
 static inline void PortDiagScreenInit() {}
 static inline void PortDiagScreenReset() {}
+static inline void PortDiagScreenSetPaused(bool) {}
+static inline bool PortDiagScreenIsPaused()
+{
+    return false;
+}
 static inline void PortDiagScreenState(const char *) {}
 static inline void PortDiagScreenFailure(const char *, const char *, int) {}
 static inline void PortDiagScreenFrame(unsigned long long) {}

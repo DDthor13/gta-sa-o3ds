@@ -156,6 +156,7 @@ struct Second
 
 LightLock screenLock;
 bool screenReady;
+bool screenPaused;
 char currentState[48] = "startup";
 char grantText[128];
 char drawDistanceText[48];
@@ -1016,6 +1017,8 @@ void Render(bool force)
     if (now - lastUpdate >= UPDATE_PERIOD_MS)
         TakeSecond();
     lastUpdate = now;
+    if (screenPaused)
+        return;
     unsigned long long start = svcGetSystemTick();
 
     UpdateBattery(now);
@@ -1081,6 +1084,7 @@ void PortDiagScreenInit()
 void PortDiagScreenReset()
 {
     LockScreen();
+    screenPaused = false;
     // Blank the shown buffer first because consoleInit displays it before clearing.
     if (gfxGetScreenFormat(GFX_BOTTOM) != GSP_RGB565_OES)
         BlankShownBottom();
@@ -1088,6 +1092,21 @@ void PortDiagScreenReset()
     shownValid = false;
     Render(true);
     LightLock_Unlock(&screenLock);
+}
+
+void PortDiagScreenSetPaused(bool paused)
+{
+    LockScreen();
+    screenPaused = paused;
+    LightLock_Unlock(&screenLock);
+}
+
+bool PortDiagScreenIsPaused()
+{
+    LockScreen();
+    bool paused = screenPaused;
+    LightLock_Unlock(&screenLock);
+    return paused;
 }
 
 void PortDiagScreenState(const char *state)

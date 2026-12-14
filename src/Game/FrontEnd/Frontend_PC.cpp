@@ -45,6 +45,7 @@ const int32 SETTINGS_FILE_VERSION = 6;
 #include <windows.h>
 #ifdef PLATFORM_3DS
 #include <sys/stat.h>
+#include "bottom_ui_3ds.h"
 #include "frame_limit_3ds.h"
 #include "ui_typography_3ds.h"
 #include "updater_3ds.h"
@@ -507,6 +508,8 @@ void CMenuManager::LoadSettings()
     GetVfxMatFxEnv();
     GetVfxHqTextures();
     GetVfxGpuSkinning();
+    GetBottomScreenMode();
+    GetTopHudMode();
 #endif
 }
 
@@ -848,6 +851,53 @@ void SetVfxHqTextures(bool8 on) { WriteVfxSetting(&ChosenVfxHqTextures, "HqTextu
 
 bool8 GetVfxGpuSkinning() { return ReadVfxSetting(&ChosenVfxGpuSkinning, "GpuSkinning", PortVfxSetGpuSkinning, true); }
 void SetVfxGpuSkinning(bool8 on) { WriteVfxSetting(&ChosenVfxGpuSkinning, "GpuSkinning", on, PortVfxSetGpuSkinning); }
+
+static int8 ChosenBottomScreenMode = -1;
+static int8 ChosenTopHudMode = -1;
+
+int32 GetBottomScreenMode()
+{
+    if (ChosenBottomScreenMode < 0)
+    {
+        int32 value = 0;
+        ChosenBottomScreenMode = 0;
+        if (ReadRegistryNumber("BottomScreen", &value) && value >= 0 && value <= 2)
+            ChosenBottomScreenMode = (int8)value;
+        PortBottomUiSetScreenMode(ChosenBottomScreenMode);
+    }
+    return ChosenBottomScreenMode;
+}
+
+void SetBottomScreenMode(int32 mode)
+{
+    int32 cleanMode = (mode >= 0 && mode <= 2) ? mode : 0;
+    ChosenBottomScreenMode = (int8)cleanMode;
+    char value[16];
+    sprintf(value, "%d", (int)cleanMode);
+    WriteRegistryString("BottomScreen", value);
+    PortBottomUiSetScreenMode(cleanMode);
+}
+
+int32 GetTopHudMode()
+{
+    if (ChosenTopHudMode < 0)
+    {
+        int32 value = 0;
+        ChosenTopHudMode = 0;
+        if (ReadRegistryNumber("TopHud", &value) && value != 0)
+            ChosenTopHudMode = 1;
+        PortBottomUiSetTopHudMode(ChosenTopHudMode);
+    }
+    return ChosenTopHudMode;
+}
+
+void SetTopHudMode(int32 mode)
+{
+    int32 cleanMode = mode != 0 ? 1 : 0;
+    ChosenTopHudMode = (int8)cleanMode;
+    WriteRegistryString("TopHud", cleanMode ? "1" : "0");
+    PortBottomUiSetTopHudMode(cleanMode);
+}
 #endif
 
 // Display Setup > Advanced's "Discord Presence" row (#5599; port/linux/platform/discord_presence.cpp, which keeps
@@ -1002,6 +1052,12 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
     case MENUOPT_ONOFF_GPU_SKIN:
         SetVfxGpuSkinning(!GetVfxGpuSkinning());
         break;
+    case MENUOPT_3DS_BOTTOM_SCREEN:
+        SetBottomScreenMode((GetBottomScreenMode() + (LeftRight < 0 ? 2 : 1)) % 3);
+        break;
+    case MENUOPT_3DS_TOP_HUD:
+        SetTopHudMode(GetTopHudMode() ? 0 : 1);
+        break;
 #endif
     case MENUOPT_ONOFF_SMOOTH_GRADIENTS:
         SetSmoothGradients(!GetSmoothGradients());  // kept in the registry (#5614), not gta_sa.set
@@ -1137,6 +1193,8 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
             SetSmoothGradients(true);
 #ifdef PLATFORM_3DS
             ResetDisplayVfxDefaults();
+            SetBottomScreenMode(0);
+            SetTopHudMode(0);
 #endif
             break;
         case SCR_DISPLAY_ADVANCED:
@@ -1145,6 +1203,8 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
             CSettings__SetCurrentVideoMode(m_PrefsResolution);
 #ifdef PLATFORM_3DS
             ResetDisplayVfxDefaults();
+            SetBottomScreenMode(0);
+            SetTopHudMode(0);
 #endif
             break;
         case SCR_CONTROLLER_CONFIG_PC:
@@ -2065,6 +2125,12 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
                     break;
                 case MENUOPT_BACK:
                     hint = "A: SELECT   B: BACK";
+                    break;
+                case MENUOPT_3DS_BOTTOM_SCREEN:
+                    hint = "LOWER SCREEN INTERACTIVE MAP AND TOUCH HUD";
+                    break;
+                case MENUOPT_3DS_TOP_HUD:
+                    hint = "AUTO HIDES REDUNDANT TOP RADAR AND STATS";
                     break;
                 }
             }

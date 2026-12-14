@@ -817,6 +817,23 @@ void CheckLog()
     CHECK(lockDepth == 0);
 }
 
+void CheckPauseResume()
+{
+    CHECK(!PortDiagScreenIsPaused());
+    PortDiagScreenSetPaused(true);
+    CHECK(PortDiagScreenIsPaused());
+    Poison();
+    int beforePresent = presentCount;
+    Advance(1100);
+    // Paused diagnostics skips framebuffer draws while tracking frame intervals.
+    CHECK(presentCount == beforePresent);
+    CHECK(Poisoned(0) && Poisoned(14));
+    PortDiagScreenReset();
+    CHECK(!PortDiagScreenIsPaused());
+    CHECK(presentCount == beforePresent + 1);
+    CHECK(!Poisoned(0) && !Poisoned(14));
+}
+
 }  // namespace
 
 int main()
@@ -832,6 +849,7 @@ int main()
     CheckSetup();
     CheckRedraw();
     CheckLog();
+    CheckPauseResume();
     CHECK(topCalls == 0 && hasStereoCalls == 0 && presentWithoutFlush == 0);
     if (failures) {
         printf("%d checks failed\n", failures);

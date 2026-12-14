@@ -43,6 +43,7 @@ int IsInRange10To15(int n) // real name unknown: named from what it does; nothin
 #include "hud_colour.h"
 #include "../Renderer/font.h"
 #ifdef PLATFORM_3DS
+#include "bottom_ui_3ds.h"
 #include "render_stage_3ds.h"
 #else
 #define PORT_RENDER(stage, statement) statement
@@ -1778,7 +1779,11 @@ void CHud::Draw()
     {
         PORT_RENDER(PORT_RENDER_HUD_CROSS, DrawCrossHairs());
 
+#ifdef PLATFORM_3DS
+        if (FrontEndMenuManager.m_PrefsDisplayHud && CTheScripts::bDisplayHud && !PortHudTopDeclutterActive())
+#else
         if (FrontEndMenuManager.m_PrefsDisplayHud && CTheScripts::bDisplayHud)
+#endif
         {
             PORT_RENDER(PORT_RENDER_HUD_INFO, DrawPlayerInfo());
             PORT_RENDER(PORT_RENDER_HUD_WANTED, DrawWanted());
@@ -1800,7 +1805,10 @@ void CHud::Draw()
         else
         {
             bDrawingVitalStats = false;
-            PORT_RENDER(PORT_RENDER_RADAR, DrawRadar());
+#ifdef PLATFORM_3DS
+            if (!PortHudTopDeclutterActive())
+#endif
+                PORT_RENDER(PORT_RENDER_RADAR, DrawRadar());
         }
 
         static bool DisplayedHelperTextForTripSkip = false;

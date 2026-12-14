@@ -50,6 +50,7 @@
 #include "view_aspect_3ds.h"
 #include "world_layout_3ds.h"
 #include "visibility_3ds.h"
+#include "skeleton/skeleton.h"
 
 extern "C" {
 #include "shaders_shbin.h"
@@ -85,6 +86,8 @@ const int MAX_TEXTURE_SIZE = 1024;
 const RwUInt32 TOP_TARGET_BYTES = 240 * 400 * 8;
 // Right-eye target allocates RGBA8 colour only because it shares left-eye depth
 const RwUInt32 TOP_TARGET_RIGHT_BYTES = 240 * 400 * 4;
+// Bottom LCD RGB565 render target without depth buffer (150 KiB VRAM)
+const RwUInt32 BOTTOM_TARGET_BYTES = 240 * 320 * 2;
 // Two ping-pong RGBA8 bloom targets sized in rotated PICA framebuffer coordinates
 const int BLOOM_WIDTH = 64;
 const int BLOOM_HEIGHT = 128;
@@ -144,6 +147,10 @@ const RwUInt32 D3DFMT_DXT5 = 0x35545844;
 const RwUInt32 DISPLAY_TRANSFER_FLAGS =
     GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
     GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |
+    GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO);
+const RwUInt32 DISPLAY_TRANSFER_FLAGS_BOTTOM =
+    GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+    GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGB565) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565) |
     GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO);
 
 struct RasterData {
@@ -218,6 +225,7 @@ enum ScissorMode {
     SCISSOR_OFF,
     SCISSOR_SQUEEZED,
     SCISSOR_OFFSCREEN_BORDER,
+    SCISSOR_BOTTOM,
 };
 
 struct NativeState {
@@ -415,6 +423,23 @@ C3D_RenderTarget *topTargetRight;
 C3D_RenderTarget *postActiveTarget;
 int postActiveEye = -1;
 bool postStereoWas2dRecording;
+C3D_RenderTarget *bottomTarget;
+bool bottomDesired;
+bool bottomDiagDesired;
+bool bottomOutputActive;
+bool bottomDiagActive;
+bool bottomPassActive;
+bool bottomWasBoundThisFrame;
+bool bottomScissorActive;
+u32 bottomScissorLeft;
+u32 bottomScissorTop;
+u32 bottomScissorRight;
+u32 bottomScissorBottom;
+RenderState savedBottomRenderState;
+int savedBottomScreenWidth;
+int savedBottomScreenHeight;
+bool savedBottomStereo3dActive;
+bool savedBottomStereo2dActive;
 PortStereoState stereoState;
 bool stereoHostEnabled;
 bool stereoOutputActive;
@@ -2917,6 +2942,27 @@ shaderProgram_s *WorldVariantProgram()
 
 void UpdateIm2DProjection(RenderContext &c)
 {
+    if (bottomPassActive) {
+        bool same = !im2dProjectionOffscreen && im2dProjectionLeft == 0.0f && im2dProjectionRight == 320.0f;
+        if (!same) {
+            Mtx_OrthoTilt(&im2dProjection, 0.0f, 320.0f, 240.0f, 0.0f, 0.0f, 1.0f, true);
+            im2dProjectionOffscreen = false;
+            im2dProjectionLeft = 0.0f;
+            im2dProjectionRight = 320.0f;
+        }
+        if (c.activeProgram != PROGRAM_IM2D) {
+            if (!same)
+                c.projectionProgram = PROGRAM_NONE;
+            return;
+        }
+        if (same && c.projectionProgram == PROGRAM_IM2D)
+            return;
+        SetMatrixUniform(c, projectionUniform, &im2dProjection, 4);
+        c.projectionProgram = PROGRAM_IM2D;
+        if (c.main)
+            PortCountersUniforms(4);
+        return;
+    }
     if (c.view.offscreenTarget) {
         bool same = im2dProjectionOffscreen && im2dProjectionOffscreenW == c.view.offscreenWidth &&
                     im2dProjectionOffscreenH == c.view.offscreenHeight;
@@ -2974,6 +3020,23 @@ void RecordHardwareScissorReset(RenderContext &c)
 // Clip squeezed frontend Im2D or preserve a 1-pixel transparent shadow-map border.
 void ApplyScissor(RenderContext &c, bool squeezed)
 {
+    if (bottomPassActive) {
+        int mode = bottomScissorActive ? SCISSOR_BOTTOM : SCISSOR_OFF;
+        if (c.native.scissorValid && c.native.scissorMode == mode)
+            return;
+        if (c.direct.active)
+            ExitDirect(c);
+        if (bottomScissorActive)
+            C3D_SetScissor(GPU_SCISSOR_NORMAL, bottomScissorLeft, bottomScissorTop, bottomScissorRight,
+                           bottomScissorBottom);
+        else
+            C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+        c.native.scissorMode = mode;
+        c.native.scissorWidth = 0;
+        c.native.scissorHeight = 0;
+        c.native.scissorValid = true;
+        return;
+    }
     int mode = SCISSOR_OFF;
     int width = 0;
     int height = 0;
@@ -3006,7 +3069,8 @@ void UpdateIm2DDepthParams(RenderContext &c)
     if (im2dDepthParamsUniform < 0)
         return;
     C3D_FVec value;
-    if (!c.view.offscreenTarget && c.view.valid && c.view.nearPlane > 0.0f && c.view.farPlane > c.view.nearPlane) {
+    if (!bottomPassActive && !c.view.offscreenTarget && c.view.valid && c.view.nearPlane > 0.0f &&
+        c.view.farPlane > c.view.nearPlane) {
         float invNear = 1.0f / c.view.nearPlane;
         float invFar = 1.0f / c.view.farPlane;
         value.x = invNear;
@@ -3035,7 +3099,8 @@ void UseProgram(RenderContext &c, ShaderProgram program)
 {
     if (program == PROGRAM_IM2D) {
         UpdateIm2DProjection(c);
-        ApplyScissor(c, !c.view.offscreenTarget && (im2dProjectionLeft < 0.0f || im2dProjectionRight > DISPLAY_WIDTH));
+        ApplyScissor(c, !bottomPassActive && !c.view.offscreenTarget &&
+                            (im2dProjectionLeft < 0.0f || im2dProjectionRight > DISPLAY_WIDTH));
     } else {
         ApplyScissor(c, false);
     }
@@ -3135,6 +3200,22 @@ bool InitializeGraphics()
     topTargetRight = PortRenderTargetCreateSharedDepth(topTarget);
     if (topTargetRight)
         PortMemoryRenderTargetAlloc(TOP_TARGET_RIGHT_BYTES);
+    bottomTarget = C3D_RenderTargetCreate(240, 320, GPU_RB_RGB565, -1);
+    if (bottomTarget)
+        PortMemoryRenderTargetAlloc(BOTTOM_TARGET_BYTES);
+    else
+        PortDiagFailure("renderer init", "bottom render target", 0);
+    bottomOutputActive = false;
+    bottomPassActive = false;
+    bottomWasBoundThisFrame = false;
+    bottomScissorActive = false;
+#ifdef GTASA_3DS_DIAGNOSTICS_SCREEN
+    bottomDiagDesired = true;
+    bottomDiagActive = true;
+#else
+    bottomDiagDesired = false;
+    bottomDiagActive = false;
+#endif
 
     im2dDvlb = DVLB_ParseFile((u32 *)shaders_shbin, shaders_shbin_size);
     transientBuffer = (RwUInt8 *)linearAlloc(transientBytes);
@@ -3158,6 +3239,11 @@ bool InitializeGraphics()
         if (transientBuffer)
             linearFree(transientBuffer);
         transientBuffer = NULL;
+        if (bottomTarget) {
+            C3D_RenderTargetDelete(bottomTarget);
+            bottomTarget = NULL;
+            PortMemoryRenderTargetFree(BOTTOM_TARGET_BYTES);
+        }
         if (topTargetRight) {
             C3D_RenderTargetDelete(topTargetRight);
             topTargetRight = NULL;
@@ -3439,6 +3525,22 @@ void ShutdownGraphics()
     // Restore hardware display gamma ramp before releasing render targets
     PortGammaStop();
     PortSuspendShutdown();
+    // Detach and free bottom render target before closing citro3d
+    if (bottomOutputActive) {
+        C3D_RenderTargetSetOutput(NULL, GFX_BOTTOM, GFX_LEFT, 0);
+        bottomOutputActive = false;
+    }
+    bottomDesired = false;
+    bottomDiagDesired = false;
+    bottomDiagActive = false;
+    bottomPassActive = false;
+    bottomWasBoundThisFrame = false;
+    bottomScissorActive = false;
+    if (bottomTarget) {
+        C3D_RenderTargetDelete(bottomTarget);
+        PortMemoryRenderTargetFree(BOTTOM_TARGET_BYTES);
+        bottomTarget = NULL;
+    }
     // Detach and disable stereoscopic output before freeing render targets
     if (stereoOutputActive) {
         C3D_RenderTargetSetOutput(NULL, GFX_TOP, GFX_RIGHT, 0);
@@ -3990,7 +4092,7 @@ RwInt32 ListedVertex(RwPrimitiveType type, RwInt32 i)
 // Compute one physical screen pixel width in current Im2D projection X units
 float Im2DPixelX()
 {
-    if (im2dProjectionOffscreen)
+    if (bottomPassActive || im2dProjectionOffscreen)
         return 1.0f;
     float span = im2dProjectionRight - im2dProjectionLeft;
     return span > 0.0f ? span / (float)DISPLAY_WIDTH : 1.0f;
@@ -7360,6 +7462,10 @@ void WaitPresentLatched()
 {
     for (int i = 0; i < MAX_PRESENT_WAITS && gspIsPresentPending(GFX_TOP); i++)
         gspWaitForVBlank0();
+    if (bottomOutputActive) {
+        for (int i = 0; i < MAX_PRESENT_WAITS && gspIsPresentPending(GFX_BOTTOM); i++)
+            gspWaitForVBlank1();
+    }
 }
 
 void EnsureGxQueueRoom(int margin)
@@ -7404,6 +7510,66 @@ void ApplyStereoModeBeforeFrame()
             gfxSet3D(false);
         }
         stereoOutputActive = wantStereo;
+    }
+}
+
+void ClearBottomCpuBackbuffers()
+{
+    gfxSetScreenFormat(GFX_BOTTOM, GSP_RGB565_OES);
+    gfxSetDoubleBuffering(GFX_BOTTOM, true);
+    for (int w = 0; w < MAX_PRESENT_WAITS && gspIsPresentPending(GFX_BOTTOM); w++)
+        gspWaitForVBlank1();
+    for (int i = 0; i < 2; i++) {
+        u16 width = 0;
+        u16 height = 0;
+        u8 *frame = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &width, &height);
+        if (frame && width > 0 && height > 0) {
+            u32 bytes = (u32)width * (u32)height * gspGetBytesPerPixel(gfxGetScreenFormat(GFX_BOTTOM));
+            memset(frame, 0, bytes);
+            GSPGPU_FlushDataCache(frame, bytes);
+        }
+        gfxScreenSwapBuffers(GFX_BOTTOM, false);
+        if (i == 0)
+            gspWaitForVBlank1();
+    }
+    for (int w = 0; w < MAX_PRESENT_WAITS && gspIsPresentPending(GFX_BOTTOM); w++)
+        gspWaitForVBlank1();
+}
+
+void ApplyBottomModeBeforeFrame()
+{
+    bool wantBottom = bottomDesired && bottomTarget != NULL;
+    bool wantDiag = !wantBottom && bottomDiagDesired;
+    if (wantBottom == bottomOutputActive && wantDiag == bottomDiagActive)
+        return;
+
+    if (gxCmdQueueWait(&__C3D_Context.gxQueue, -1)) {
+        gxCmdQueueStop(&__C3D_Context.gxQueue);
+        gxCmdQueueClear(&__C3D_Context.gxQueue);
+    }
+
+    if (wantBottom) {
+        PortDiagScreenSetPaused(true);
+        ClearBottomCpuBackbuffers();
+        C3D_RenderTargetSetOutput(bottomTarget, GFX_BOTTOM, GFX_LEFT, DISPLAY_TRANSFER_FLAGS_BOTTOM);
+        bottomOutputActive = true;
+        bottomDiagActive = false;
+        return;
+    }
+
+    if (bottomOutputActive) {
+        C3D_RenderTargetSetOutput(NULL, GFX_BOTTOM, GFX_LEFT, 0);
+        bottomOutputActive = false;
+    }
+    if (wantDiag) {
+        ClearBottomCpuBackbuffers();
+        PortDiagScreenSetPaused(false);
+        PortDiagScreenReset();
+        bottomDiagActive = true;
+    } else {
+        PortDiagScreenSetPaused(true);
+        ClearBottomCpuBackbuffers();
+        bottomDiagActive = false;
     }
 }
 
@@ -7526,7 +7692,8 @@ RwBool RasterShow(void *, void *, RwInt32)
         PortCountersPartTail(parts.tailSent);
         // Stop an empty GX queue before C3D_FrameEnd so final additions wait for swap order:
         // - running queues append normally; drained queues must stop so adds do not race ahead
-        bool hadSlices = parts.count || (stereoOutputActive && (stereo3dSlices.count > 0 || stereo2dSlices.count > 0));
+        bool hadSlices = parts.count || bottomWasBoundThisFrame ||
+                         (stereoOutputActive && (stereo3dSlices.count > 0 || stereo2dSlices.count > 0));
         if (hadSlices && gxCmdQueueWait(&__C3D_Context.gxQueue, 0))
             gxCmdQueueStop(&__C3D_Context.gxQueue);
         // GSP flushes the command list itself
@@ -7558,6 +7725,9 @@ RwBool RasterShow(void *, void *, RwInt32)
         frameActive = false;
         topBound = false;
         topNeedsBeginClear = false;
+        bottomWasBoundThisFrame = false;
+        bottomPassActive = false;
+        bottomScissorActive = false;
         stereoPhase = STEREO_PHASE_NONE;
         stereo3dReplayedThisFrame = false;
         stereoReplaying = false;
@@ -7655,8 +7825,9 @@ bool EnsureFrameBegun(bool forTopTarget)
     if (!PortVfxGetBloom() && !bloomUsedThisFrame && (bloomTargets[0] || bloomTargets[1]))
         ReleaseBloomTargets();
     DrainPendingRenderTargetDeletes();
-    // Switch hardware 3D mode and right-eye target attachment strictly between frames
+    // Switch hardware 3D mode and bottom-screen target ownership strictly between frames
     ApplyStereoModeBeforeFrame();
+    ApplyBottomModeBeforeFrame();
     if (!C3D_FrameBegin(0))
         return false;
     PortCountersFrameBegin(start, synced, PortCountersNow(), C3D_GetDrawingTime());
@@ -7664,6 +7835,7 @@ bool EnsureFrameBegun(bool forTopTarget)
     frameSerial++;
     frameActive = true;
     bloomUsedThisFrame = false;
+    bottomWasBoundThisFrame = false;
     PortStereoRecorderReset(stereo3dSlices);
     PortStereoRecorderReset(stereo2dSlices);
     stereoPhase = STEREO_PHASE_NONE;
@@ -9099,6 +9271,167 @@ bool PortRenderReleaseDeferred()
     if (frameActive)
         return false;
     return ReleaseDeferred();
+}
+
+void PortRenderSetBottomMode(bool gpuOutput, bool diagConsole)
+{
+    bottomDesired = gpuOutput;
+#ifdef GTASA_3DS_DIAGNOSTICS_SCREEN
+    bottomDiagDesired = !gpuOutput && diagConsole;
+#else
+    (void)diagConsole;
+    bottomDiagDesired = false;
+#endif
+}
+
+bool PortRenderBottomActive()
+{
+    return bottomOutputActive;
+}
+
+bool PortRenderBottomReady()
+{
+    return graphicsOpen && frameActive && bottomTarget && bottomOutputActive;
+}
+
+bool PortRenderBeginBottom()
+{
+    if (!PortRenderBottomReady() || bottomPassActive)
+        return false;
+
+    // Flush queued top-screen 2D draws into their active stereo recorder first
+    FlushAndSplitFrame(4);
+
+    savedBottomScreenWidth = RsGlobal.screenWidth;
+    savedBottomScreenHeight = RsGlobal.screenHeight;
+    savedBottomStereo3dActive = stereo3dSlices.active;
+    savedBottomStereo2dActive = stereo2dSlices.active;
+    savedBottomRenderState = mainContext.state;
+
+    // Pause stereo recording so lower-screen draws never replay onto top right eye
+    stereo3dSlices.active = false;
+    stereo2dSlices.active = false;
+
+    bottomPassActive = true;
+    bottomWasBoundThisFrame = true;
+    bottomScissorActive = false;
+
+    C3D_FrameDrawOn(bottomTarget);
+    C3D_RenderTargetClear(bottomTarget, C3D_CLEAR_COLOR, 0x0c0e12ff, 0);
+    C3D_SetViewport(0, 0, 240, 320);
+    C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+    topBound = false;
+
+    if (worldUniforms.stereoParams >= 0) {
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.stereoParams, 0.0f, 0.0f, 0.0f, 0.0f);
+        C3D_UpdateUniforms(GPU_VERTEX_SHADER);
+    }
+
+    RsGlobal.screenWidth = 320;
+    RsGlobal.screenHeight = 240;
+
+    InvalidateNativeState(mainContext);
+    im2dProjectionOffscreen = false;
+    im2dProjectionLeft = -1.0f;
+    im2dProjectionRight = -1.0f;
+    mainContext.projectionProgram = PROGRAM_NONE;
+    mainContext.activeProgram = PROGRAM_NONE;
+    RecordHardwareScissorReset(mainContext);
+    mainContext.colourFilter.pending = false;
+
+    mainContext.state.depthTest = false;
+    mainContext.state.depthWrite = false;
+    mainContext.state.cullMode = rwCULLMODECULLNONE;
+    mainContext.state.vertexAlpha = true;
+    mainContext.state.sourceBlend = rwBLENDSRCALPHA;
+    mainContext.state.destBlend = rwBLENDINVSRCALPHA;
+    mainContext.state.texture = NULL;
+    mainContext.state.addressU = rwTEXTUREADDRESSCLAMP;
+    mainContext.state.addressV = rwTEXTUREADDRESSCLAMP;
+    mainContext.state.filter = rwFILTERLINEAR;
+    mainContext.state.fog = false;
+    mainContext.state.stencil = false;
+    mainContext.state.alphaFunction = rwALPHATESTFUNCTIONGREATER;
+    mainContext.state.alphaReference = 0;
+    mainContext.state.colorWriteMask = GPU_WRITE_COLOR;
+
+    BindTexture(mainContext, 0, &whiteTexture);
+    UpdateIm2DProjection(mainContext);
+    UpdateIm2DDepthParams(mainContext);
+    return true;
+}
+
+void PortRenderEndBottom()
+{
+    if (!bottomPassActive)
+        return;
+
+    FlushAndSplitFrame(4);
+
+    RsGlobal.screenWidth = savedBottomScreenWidth;
+    RsGlobal.screenHeight = savedBottomScreenHeight;
+
+    bottomPassActive = false;
+    bottomScissorActive = false;
+
+    im2dProjectionOffscreen = false;
+    im2dProjectionLeft = -1.0f;
+    im2dProjectionRight = -1.0f;
+    mainContext.projectionProgram = PROGRAM_NONE;
+    mainContext.activeProgram = PROGRAM_NONE;
+    mainContext.state = savedBottomRenderState;
+    InvalidateNativeState(mainContext);
+
+    if (topTarget && !mainContext.view.offscreenTarget) {
+        C3D_FrameDrawOn(topTarget);
+        RecordHardwareScissorReset(mainContext);
+        ApplyViewSide();
+        BindTexture(mainContext, 0, &whiteTexture);
+        mainContext.native.texture = &whiteTexture;
+    }
+    topBound = false;
+
+    stereo3dSlices.active = savedBottomStereo3dActive;
+    stereo2dSlices.active = savedBottomStereo2dActive;
+}
+
+void PortRenderSetBottomScissor(int x0, int y0, int x1, int y1)
+{
+    if (!bottomPassActive)
+        return;
+
+    if (x0 < 0)
+        x0 = 0;
+    if (y0 < 0)
+        y0 = 0;
+    if (x1 > 320)
+        x1 = 320;
+    if (y1 > 240)
+        y1 = 240;
+    if (x1 <= x0 || y1 <= y0) {
+        bottomScissorLeft = 0;
+        bottomScissorTop = 0;
+        bottomScissorRight = 0;
+        bottomScissorBottom = 0;
+    } else {
+        // Convert bottom LCD coordinates to rotated PICA framebuffer scissor bounds
+        bottomScissorLeft = (u32)(240 - y1);
+        bottomScissorTop = (u32)x0;
+        bottomScissorRight = (u32)(240 - y0);
+        bottomScissorBottom = (u32)x1;
+    }
+    bottomScissorActive = true;
+    mainContext.native.scissorValid = false;
+    ApplyScissor(mainContext, true);
+}
+
+void PortRenderClearBottomScissor()
+{
+    if (!bottomPassActive)
+        return;
+    bottomScissorActive = false;
+    mainContext.native.scissorValid = false;
+    ApplyScissor(mainContext, false);
 }
 
 extern "C" Result __wrap_GX_ProcessCommandList(u32 *buffer, u32 size, u8 flags)

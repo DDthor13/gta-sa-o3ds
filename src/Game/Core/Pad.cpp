@@ -1196,6 +1196,19 @@ bool CPad::LastStationJustUp()
     return DPadDownJustUp();
 }
 
+#ifdef PLATFORM_3DS
+static int s_touchWeaponPending = 0;
+static int s_touchWeaponPulse = 0;
+
+void CPad::PortQueueTouchWeaponCycle(int step)
+{
+    if (step < 0)
+        s_touchWeaponPending = -1;
+    else if (step > 0)
+        s_touchWeaponPending = 1;
+}
+#endif
+
 bool CPad::CycleWeaponLeftJustDown()
 {
     if (DisablePlayerControls)
@@ -1203,6 +1216,10 @@ bool CPad::CycleWeaponLeftJustDown()
     if (bDisablePlayerCycleWeapon)
         return false;
 
+#ifdef PLATFORM_3DS
+    if (this == &Pads[0] && s_touchWeaponPulse < 0)
+        return true;
+#endif
     return LeftShoulder2JustDown();
 }
 
@@ -1213,6 +1230,10 @@ bool CPad::CycleWeaponRightJustDown()
     if (bDisablePlayerCycleWeapon)
         return false;
 
+#ifdef PLATFORM_3DS
+    if (this == &Pads[0] && s_touchWeaponPulse > 0)
+        return true;
+#endif
     return NewState.RightShoulder2 && !OldState.RightShoulder2;
 }
 
@@ -1990,6 +2011,13 @@ void CPad::Clear(bool bOkToClearTheDisableFlag, bool bReinit)
     NewMouseControllerState.Clear();
     OldMouseControllerState.Clear();
     PCTempMouseControllerState.Clear();
+#ifdef PLATFORM_3DS
+    if (this == &Pads[0])
+    {
+        s_touchWeaponPending = 0;
+        s_touchWeaponPulse = 0;
+    }
+#endif
 
     if (bReinit)
         Phase = PAD_PHASE_START;
@@ -2036,6 +2064,13 @@ void CPad::ClearMouseHistory()
 
 void CPad::Update(Int16 PadNum)
 {
+#ifdef PLATFORM_3DS
+    if (PadNum == 0)
+    {
+        s_touchWeaponPulse = s_touchWeaponPending;
+        s_touchWeaponPending = 0;
+    }
+#endif
     OldState = NewState;
     NewState = ReconcileTwoControllersInput(PCTempKeyState, PCTempJoyState);
     NewState = ReconcileTwoControllersInput(PCTempMouseState, NewState);
