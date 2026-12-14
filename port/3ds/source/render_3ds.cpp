@@ -2133,15 +2133,18 @@ void WaitGxQueueIdle();
 void EnsureGxQueueRoom(int margin);
 void FlushAndSplitFrame(int queueMargin);
 
+// Run and wait until every queued GX command and completion callback finishes
 void DrainGxQueueNow()
 {
     gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
-    if (queue->numEntries > 0) {
-        gxCmdQueueRun(queue);
+    while (queue->lastEntry < queue->numEntries) {
         gxCmdQueueWait(queue, -1);
-        gxCmdQueueStop(queue);
-        gxCmdQueueClear(queue);
+        if (queue->lastEntry < queue->numEntries)
+            gxCmdQueueRun(queue);
     }
+    gxCmdQueueWait(queue, -1);
+    gxCmdQueueStop(queue);
+    gxCmdQueueClear(queue);
 }
 
 void LinkVramGameTextureTail(RasterData *data)
@@ -2337,7 +2340,7 @@ bool PromoteVramGameTexture(RasterData *data)
     }
     GSPGPU_FlushDataCache(oldLinear, bytes);
     EnsureGxQueueRoom(2);
-    C3D_SyncTextureCopy((u32 *)oldLinear, 0, (u32 *)vramDst, 0, (u32)bytes, 8);
+    GX_TextureCopy((u32 *)oldLinear, 0, (u32 *)vramDst, 0, (u32)bytes, GX_TRANSFER_RAW_COPY(1));
     data->texture.data = vramDst;
     data->vram = true;
     data->vramGameTex = true;
@@ -3577,11 +3580,7 @@ bool DetectWideOutputSupport()
 
 void WaitGxQueueIdle()
 {
-    gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
-    if (gxCmdQueueWait(queue, -1)) {
-        gxCmdQueueStop(queue);
-        gxCmdQueueClear(queue);
-    }
+    DrainGxQueueNow();
 }
 
 void ReleaseTopTargets()
@@ -6026,9 +6025,9 @@ void SendPart(RenderContext &c, gxCmdQueue_s *queue)
         PortGpuOpen(c.writer);
     if (!parts.count) {
         firstGpuSubmitTick = svcGetSystemTick();
-        gxCmdQueueRun(queue);
         parts.firstTick = start;
     }
+    gxCmdQueueRun(queue);
     parts.count++;
     parts.nextDraws = c.frameStats.draws + PARTS_STEP_DRAWS;
 }
@@ -8174,12 +8173,8 @@ void WaitPresentLatched()
 void EnsureGxQueueRoom(int margin)
 {
     gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
-    if (queue->numEntries + margin > queue->maxEntries) {
-        gxCmdQueueRun(queue);
-        gxCmdQueueWait(queue, -1);
-        gxCmdQueueStop(queue);
-        gxCmdQueueClear(queue);
-    }
+    if (queue->numEntries + margin > queue->maxEntries)
+        DrainGxQueueNow();
 }
 
 namespace {
