@@ -26,6 +26,7 @@
 #include "vertex_path_3ds.h"
 #include "view_aspect_3ds.h"
 #include "gamma_3ds.h"
+#include "vehicle_batch_3ds.h"
 #include "vehicle_lod_3ds.h"
 #include "lines_rate_3ds.h"
 #include "diagnostics_screen_3ds.h"
@@ -1957,6 +1958,13 @@ void TestInputCommandUpdate()
             bool enabled = step.args[0] != 0;
             PortRenderSetVramTexEnabled(enabled);
             snprintf(detail, sizeof(detail), "vramtex %d", enabled ? 1 : 0);
+            PortDiagEvent("test input", detail);
+            break;
+        }
+        case PORT3DS_SCRIPT_VEH_BATCH: {
+            bool enabled = step.args[0] != 0;
+            PortVehiclePanelBatchSetEnabled(enabled);
+            snprintf(detail, sizeof(detail), "vehbatch %d", enabled ? 1 : 0);
             PortDiagEvent("test input", detail);
             break;
         }

@@ -81,7 +81,7 @@ const CommandName commandNames[] = {
     {"vfx", PORT3DS_SCRIPT_VFX}, {"top2d", PORT3DS_SCRIPT_TOP_2D}, {"texrefuse", PORT3DS_SCRIPT_TEX_REFUSE},
     {"texrefuse_warp", PORT3DS_SCRIPT_TEX_REFUSE_WARP}, {"stereo", PORT3DS_SCRIPT_STEREO},
     {"bottom", PORT3DS_SCRIPT_BOTTOM_SCREEN}, {"tophud", PORT3DS_SCRIPT_TOP_HUD},
-    {"vramtex", PORT3DS_SCRIPT_VRAM_TEX},
+    {"vramtex", PORT3DS_SCRIPT_VRAM_TEX}, {"vehbatch", PORT3DS_SCRIPT_VEH_BATCH},
 };
 
 struct ButtonName
@@ -385,6 +385,7 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
     case PORT3DS_SCRIPT_IM2D_LINES:
     case PORT3DS_SCRIPT_CAMERA_COPY:
     case PORT3DS_SCRIPT_VRAM_TEX:
+    case PORT3DS_SCRIPT_VEH_BATCH:
         if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
             return false;
         break;

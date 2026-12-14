@@ -97,6 +97,7 @@
 #include "fx_fill_3ds.h"
 #include "special_stick_3ds.h"
 #include "update_stage_3ds.h"
+#include "vehicle_batch_3ds.h"
 #else
 #define PORT_UPDATE_COUNT(count)
 #endif
@@ -762,6 +763,9 @@ static RpAtomic *SetVehiclePlateAtomicCB(RpAtomic *pAtomic, void *pData)
 
 void CVehicle::SetupRender()
 {
+#ifdef PLATFORM_3DS
+    PortVehiclePanelBatchEnd();
+#endif
     CVehicleModelInfo *pModelInfo = (CVehicleModelInfo *)CModelInfo::GetModelInfo(m_nModelIndex);
 
     RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
@@ -805,6 +809,9 @@ void CVehicle::SetupRender()
 
 void CVehicle::ResetAfterRender()
 {
+#ifdef PLATFORM_3DS
+    PortVehiclePanelBatchEnd();
+#endif
     RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLBACK);
 
     CVehicleModelInfo::ResetEditableMaterials((RpClump *)GetRwObject());
@@ -826,6 +833,9 @@ void CVehicle::Render()
     CVehicleModelInfo *pModelInfo = (CVehicleModelInfo *)CModelInfo::GetModelInfo(m_nModelIndex);
 
     CCarFXRenderer::RemapDirt(pModelInfo, GetBodyDirtLevelUInt8() & 0xf);
+#ifdef PLATFORM_3DS
+    PortVehiclePanelBatchActivatePrepared((RpClump *)GetRwObject());
+#endif
     CEntity::Render();
 }
 

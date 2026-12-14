@@ -445,3 +445,9 @@ add_executable(vram_tex_cache_3ds_test vram_tex_cache_3ds.cpp)
 set_property(TARGET vram_tex_cache_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(vram_tex_cache_3ds_test PRIVATE ../include)
 add_test(NAME vram_tex_cache_3ds COMMAND vram_tex_cache_3ds_test)
+
+# Verify intact vehicle panel batching eligibility, material grouping, and transforms
+add_executable(vehicle_batch_3ds_test vehicle_batch_3ds.cpp)
+set_property(TARGET vehicle_batch_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(vehicle_batch_3ds_test PRIVATE ../include)
+add_test(NAME vehicle_batch_3ds COMMAND vehicle_batch_3ds_test)

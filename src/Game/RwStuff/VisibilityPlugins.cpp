@@ -25,6 +25,7 @@
 #ifdef PLATFORM_3DS
 #include "geocache_3ds.h"
 #include "visibility_3ds.h"
+#include "vehicle_batch_3ds.h"
 #include "vehicle_lod_3ds.h"
 #endif
 
@@ -96,6 +97,10 @@ CLinkList<CPed *> CVisibilityPlugins::ms_weaponPedsForPC;
 
 float gVehicleDistanceFromCamera;
 static float gAngleWithHorizontal;
+#ifdef PLATFORM_3DS
+static float gPortVehicleLod0Dist;
+static float gPortCullCompsDist;
+#endif
 
 // The float literals left bare in this file are tuning (forces, speeds, distances, times, scales) and arithmetic, most
 // used once with no meaning beyond it. Android's VisibilityPlugins.cpp has 33 of their 33 values as literals too, and
@@ -393,6 +398,10 @@ void CVisibilityPlugins::SetupVehicleVariables(RpClump *pClump)
     RwV3dSub(&result, ms_pCameraPosn, RwMatrixGetPos(RwFrameGetMatrix(pCarFrame)));
 
     gAngleWithHorizontal = CMaths::ATan2(result.z, CMaths::Sqrt(result.x * result.x + result.y * result.y));
+#ifdef PLATFORM_3DS
+    gPortVehicleLod0Dist = ms_vehicleLod0Dist;
+    gPortCullCompsDist = ms_cullCompsDist;
+#endif
 }
 
 RpMaterial *SetAlphaCB(RpMaterial *pMaterial, void *pData)
@@ -607,6 +616,10 @@ RpAtomic *CVisibilityPlugins::RenderVehicleHiDetailCB(RpAtomic *pAtomic)
     if (gVehicleDistanceFromCamera < ms_vehicleLod0Dist)
     {
         RenderVehicleCB_ControlRenderMultiPassLOD(pAtomic, gVehicleDistanceFromCamera);
+#ifdef PLATFORM_3DS
+        if (PortVehiclePanelBatchSkipAtomic(pAtomic))
+            return pAtomic;
+#endif
 
         RwFrame *pCarFrame = RpClumpGetFrame(RpAtomicGetClump(pAtomic));
         int32 atomicId = GetAtomicId(pAtomic);
@@ -633,6 +646,10 @@ RpAtomic *CVisibilityPlugins::RenderVehicleHiDetailAlphaCB(RpAtomic *pAtomic)
     if (gVehicleDistanceFromCamera < ms_vehicleLod0Dist)
     {
         RenderVehicleCB_ControlRenderMultiPassLOD(pAtomic, gVehicleDistanceFromCamera);
+#ifdef PLATFORM_3DS
+        if (PortVehiclePanelBatchSkipAtomic(pAtomic))
+            return pAtomic;
+#endif
 
         RpClump *pClump = RpAtomicGetClump(pAtomic);
         RwFrame *pCarFrame = RpClumpGetFrame(pClump);
@@ -983,6 +1000,8 @@ void CVisibilityPlugins::SetRenderWareCamera(RwCamera *pCamera)
     float lodScale = PortVehicleLodScale();
     ms_vehicleLod0Dist *= lodScale * lodScale;
     ms_bigVehicleLod0Dist *= lodScale * lodScale;
+    gPortVehicleLod0Dist = ms_vehicleLod0Dist;
+    gPortCullCompsDist = ms_cullCompsDist;
 #endif
 
     ms_pedLodDist = 2.0f * SQR(TheCamera.LODDistMultiplier * 60.0f);
@@ -1075,6 +1094,26 @@ int32 CVisibilityPlugins::GetClumpAlpha(RpClump *pClump)
 {
     return CLUMPPLG(pClump, m_alpha);
 }
+
+#ifdef PLATFORM_3DS
+bool PortVehicleBatchViewQuery(RpClump *clump, int *outAlpha, float *outDistSq, float *outLod0Dist,
+                               float *outCullCompsDist, float *outAngleHoriz)
+{
+    if (!clump)
+        return false;
+    if (outAlpha)
+        *outAlpha = CVisibilityPlugins::GetClumpAlpha(clump);
+    if (outDistSq)
+        *outDistSq = gVehicleDistanceFromCamera;
+    if (outLod0Dist)
+        *outLod0Dist = gPortVehicleLod0Dist;
+    if (outCullCompsDist)
+        *outCullCompsDist = gPortCullCompsDist;
+    if (outAngleHoriz)
+        *outAngleHoriz = gAngleWithHorizontal;
+    return true;
+}
+#endif
 
 void CVisibilityPlugins::InitAlphaAtomicList()
 {

@@ -129,6 +129,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_TOP_HUD,
     // vramtex 0|1: toggle hot texture promotion into VRAM.
     PORT3DS_SCRIPT_VRAM_TEX,
+    // vehbatch 0|1: toggle intact vehicle panel batching with chassis.
+    PORT3DS_SCRIPT_VEH_BATCH,
 };
 
 struct Port3dsScriptStep

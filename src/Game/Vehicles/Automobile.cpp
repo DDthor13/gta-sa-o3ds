@@ -75,6 +75,7 @@
 #ifdef PLATFORM_3DS
 #include "update_stage_3ds.h"
 #include "special_stick_3ds.h"
+#include "vehicle_batch_3ds.h"
 #else
 #define PORT_COLL_SCOPE(stage)
 #define PORT_UPDATE_PART(stage, statement) statement
@@ -5707,6 +5708,66 @@ void CAutomobile::PreRender()
     }
 }
 
+#ifdef PLATFORM_3DS
+typedef char CheckPanelBatchVehType[PORT_VEH_TYPE_CAR == VEHICLE_TYPE_CAR ? 1 : -1];
+typedef char CheckPanelBatchRhino[PORT_VEH_MODEL_RHINO == MODEL_RHINO ? 1 : -1];
+typedef char CheckPanelBatchCombine[PORT_VEH_MODEL_COMBINE == MODEL_COMBINE ? 1 : -1];
+typedef char CheckPanelBatchDoorIntact[PORT_VEH_DT_DOOR_INTACT == DT_DOOR_INTACT ? 1 : -1];
+typedef char CheckPanelBatchPanelIntact[PORT_VEH_DT_PANEL_INTACT == DT_PANEL_INTACT ? 1 : -1];
+typedef char CheckPanelBatchMaxDoors[PORT_VEH_BATCH_MAX_DOORS == MAX_DOORS ? 1 : -1];
+typedef char CheckPanelBatchMaxPanels[PORT_VEH_BATCH_MAX_PANELS == MAX_PANELS ? 1 : -1];
+
+static bool PortVehicleEvaluatePanelBatch(CAutomobile *pCar)
+{
+    if (!PortVehiclePanelBatchEnabled() || !pCar)
+        return false;
+
+    PortVehicleBatchEligibilityInput in;
+    memset(&in, 0, sizeof(in));
+    in.vehicleType = (int)pCar->GetVehicleType();
+    in.modelIndex = (int)pCar->GetModelIndex();
+    in.onlyRenderWheels = false;
+    in.fadeOut = pCar->m_nVehicleFlags.bFadeOut != 0;
+    in.hasDontRenderAlpha = pCar->m_windowsOpenFlags != 0;
+    in.chassisDoorSwinging = pCar->ChassisDoor.m_nDoorState != 0;
+
+    for (int32 i = 0; i < NUM_VEHICLE_UPGRADES; i++)
+    {
+        if (pCar->m_upgrades[i] != -1)
+        {
+            in.hasAttachedUpgrade = true;
+            break;
+        }
+    }
+
+    for (int32 i = 0; i < NUM_BOUNCING_PANELS; i++)
+    {
+        if (pCar->BouncingPanels[i].GetCompIndex() > -1)
+        {
+            in.hasBouncingPanel = true;
+            break;
+        }
+    }
+
+    for (int32 d = 0; d < MAX_DOORS; d++)
+    {
+        in.doorStatus[d] = (int)pCar->Damage.GetDoorStatus((eDoors)d);
+        in.doorClosed[d] = PortVehicleBatchIsDoorClosed(
+            pCar->Door[d].IsClosed(), pCar->Door[d].RetDoorAngle(), pCar->Door[d].RetAngleWhenClosed());
+    }
+
+    for (int32 p = 0; p < MAX_PANELS; p++)
+        in.panelStatus[p] = (int)pCar->Damage.GetPanelStatus(p);
+
+    RpClump *pClump = (RpClump *)pCar->GetRwObject();
+    if (!PortVehicleBatchViewQuery(pClump, &in.clumpAlpha, &in.distSqFromCamera, &in.vehicleLod0Dist,
+                                   &in.cullCompsDist, &in.angleWithHorizontal))
+        return false;
+
+    return PortVehicleBatchIsEligible(in);
+}
+#endif
+
 void CAutomobile::Render()
 {
     CVehicleModelInfo *pModelInfo;  // unused: the DWARF has it with no location
@@ -5719,6 +5780,9 @@ void CAutomobile::Render()
 
     if (CCheat::IsCheatActive(CCheat::ONLYRENDERWHEELS_CHEAT))
     {
+#ifdef PLATFORM_3DS
+        PortVehiclePanelBatchPrepare(NULL, false);
+#endif
         RpAtomicRender((RpAtomic *)GetFirstObject(m_aCarNodes[CAR_WHEEL_RR]));
         RpAtomicRender((RpAtomic *)GetFirstObject(m_aCarNodes[CAR_WHEEL_LR]));
 
@@ -5732,6 +5796,9 @@ void CAutomobile::Render()
     }
     else
     {
+#ifdef PLATFORM_3DS
+        PortVehiclePanelBatchPrepare((RpClump *)GetRwObject(), PortVehicleEvaluatePanelBatch(this));
+#endif
         CVehicle::Render();
     }
 
