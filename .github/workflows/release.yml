@@ -217,15 +217,36 @@ jobs:
           dsx_name = f"gtasa-3ds-{version}.3dsx"
 
           lines = []
+          override_path = ".github/release-notes.md"
+          if os.path.isfile(override_path):
+              with open(override_path, "r", encoding="utf-8") as f:
+                  override_text = f.read().strip()
+          else:
+              override_text = ""
+
           if not prev:
+              if override_text:
+                  lines.extend([override_text, ""])
+              else:
+                  lines.extend([
+                      f"First pre-public alpha New Nintendo 3DS port release (`{version}`).",
+                      "",
+                      "## Highlights Compared to Upstream `sa_modern`",
+                      "",
+                      "- **New Nintendo 3DS platform & renderer:** Native `devkitARM` / `citro3d` PICA200 `400×240` renderer, `32728 Hz` Core 2 NDSP stereo mixer with Vorbis streaming, PC-compatible saves with atomic FAT-safe recovery, and native on-console texture, collision, and geometry cache generation with game-styled progress UI.",
+                      "- **Menus, controls & display options:** 3DS-specific menu pruning, `30` / `20` FPS frame limiter (`2`/`3`-VBlank pacing on the `59.83 Hz` LCD), hardware GSP gamma brightness ramp, optional `VISUAL EFFECTS` toggles (bloom/radiosity, player shadow, ped fragment lighting, stencil shadows, world reflections, high-quality vehicle/effects textures, and GPU skinning), in-menu GitHub Releases auto-updater, New 3DS C-Stick/`ZL`/`ZR` + `SELECT`-chord controls (camera, hydraulics, landing gear, and Hydra thrusters), cutscene `START` pause (keeping `A` to skip), and pause-menu map edge clamping.",
+                      "- **Performance & stability optimizations:** Native PICA200 GPU vertex skinning, compact 20 B map vertices and 4-component unlit world vertices, off-thread `geometry.cache` map-model caching (skipping DFF parsing and CPU vertex conversion on streaming), Core 2 offloading for audio/CD/skinning/fades/diagnostics, GPU fillrate and post-effect budgets (nightclub beat-header cache and fog cap, single-layer 3DS water, corona batching, fire and water-cannon caps, Bloom `gxQueue` headroom), 5-slot SDMC handle pool, bounded in-place refill for substituted textures, async player-outfit cache writes with quantized rebuild skip, and `aptHook` HOME/sleep worker quiescing.",
+                      "",
+                  ])
+
               lines.extend([
-                  "First New Nintendo 3DS port release (**alpha**).",
-                  "",
-                  "## Requirements",
+                  "## Requirements & Installation",
                   "",
                   "- **Console:** New Nintendo 3DS, New Nintendo 3DS XL, or New Nintendo 2DS XL running custom firmware such as Luma3DS (Old 3DS and Old 2DS models are not supported; startup requires at least `69 MiB` of application memory, `804 MHz` CPU with L2 cache, and Core 2 access).",
-                  "- **Game files:** A downgraded **PC 1.0** copy of _Grand Theft Auto: San Andreas_ placed under `sdmc:/3ds/gtasa/` (`anim/`, `audio/`, `data/`, `models/`, `text/`, `stream.ini`, and optional `gta3.ini`; no game data is included in this release).",
-                  "- **DSP firmware:** `sdmc:/3ds/dspfirm.cdc` on the SD card for NDSP audio output (without it, the game runs muted).",
+                  "- **SD space & PC 1.0 game files:** At least `6 GiB` free on a FAT32 SD card (`4.64 GiB` for clean PC 1.0 assets plus `~699 MiB` for `textures.cache` and runtime caches). Copy `anim/`, `audio/`, `data/`, `models/`, `text/`, `stream.ini`, and optional `gta3.ini` from a downgraded **PC 1.0** copy of _Grand Theft Auto: San Andreas_ into `sdmc:/3ds/gtasa/` (no game data is included in this release).",
+                  "- **DSP firmware (required for audio):** Dump `sdmc:/3ds/dspfirm.cdc` once on the console via Luma3DS Rosalina (`L + Down + Select` → `Miscellaneous options` → `Dump DSP firmware`, or using the `DSP1` homebrew app). Without `dspfirm.cdc`, NDSP skips audio output and the game runs muted.",
+                  f"- **Package install:** Copy `{cia_name}` to `sdmc:/cias/` and install it with FBI (recommended; grants `124 MiB` `SystemModeExt` memory, `804 MHz` L2 cache, and Core 2 access), or copy `{dsx_name}` to `sdmc:/3ds/gtasa-3ds.3dsx` (requires an environment granting at least `69 MiB` of application memory). Verify downloads against `SHA256SUMS`.",
+                  "- **Texture cache:** On first launch without `sdmc:/3ds/gtasa/texcache/textures.cache`, the console generates the ETC1 texture cache automatically before entering the menu (`medium` `rg_etc1` quality, resumable across restarts). Alternatively, build `texcache-convert` from `port/3ds/tools/texcache/` on a PC to precompute `textures.cache` and copy it to `sdmc:/3ds/gtasa/texcache/textures.cache`.",
                   "",
                   "## Release Assets",
                   "",
@@ -236,53 +257,55 @@ jobs:
                   "| `SHA256SUMS` | SHA-256 checksums for manual verification and the in-menu updater. |",
                   "",
                   "Built with `-O2` link-time optimization, diagnostics screen and performance counters disabled, and neutral title art.",
-                  "",
-                  "## Installation & First Run",
-                  "",
-                  "1. Copy the PC 1.0 `anim/`, `audio/`, `data/`, `models/`, `text/`, and `stream.ini` files into `sdmc:/3ds/gtasa/`.",
-                  f"2. Copy `{cia_name}` to `sdmc:/cias/` and install it with FBI (recommended), or copy `{dsx_name}` to `sdmc:/3ds/gtasa-3ds.3dsx`.",
-                  "3. **Texture cache:** On first launch without `sdmc:/3ds/gtasa/texcache/textures.cache`, the console generates the ETC1 texture cache automatically before entering the menu (`medium` `rg_etc1` quality, resumable across restarts). Alternatively, build `texcache-convert` from `port/3ds/tools/texcache/` on a PC to precompute `textures.cache` and copy it to `sdmc:/3ds/gtasa/texcache/textures.cache`.",
               ])
           else:
-              raw = git("log", "--first-parent", "--format=%h%x00%s", f"{prev}..{sha}")
-              groups = {
-                  "Features": [],
-                  "Performance": [],
-                  "Fixes": [],
-                  "Other": [],
-              }
-              cc_re = re.compile(r"^([a-z]+)(?:\(([^)]+)\))?(!)?:\s*(.+)$")
-              for entry in raw.splitlines():
-                  if not entry:
-                      continue
-                  short_sha, subject = entry.split("\0", 1)
-                  match = cc_re.match(subject)
-                  if match:
-                      kind, scope, _, summary = match.groups()
-                      if kind == "chore" and scope == "release":
+              if override_text:
+                  lines.extend([override_text, ""])
+              else:
+                  raw = git("log", "--first-parent", "--format=%h%x00%s", f"{prev}..{sha}")
+                  groups = {
+                      "Features": [],
+                      "Performance": [],
+                      "Fixes": [],
+                      "Other": [],
+                  }
+                  cc_re = re.compile(r"^([a-z]+)(?:\(([^)]+)\))?(!)?:\s*(.+)$")
+                  for entry in raw.splitlines():
+                      if not entry:
                           continue
-                      bullet = f"- {scope}: {summary} (`{short_sha}`)" if scope else f"- {summary} (`{short_sha}`)"
-                      if kind == "feat":
-                          groups["Features"].append(bullet)
-                      elif kind == "perf":
-                          groups["Performance"].append(bullet)
-                      elif kind == "fix":
-                          groups["Fixes"].append(bullet)
+                      short_sha, subject = entry.split("\0", 1)
+                      match = cc_re.match(subject)
+                      if match:
+                          kind, scope, _, summary = match.groups()
+                          if kind == "chore" and scope == "release":
+                              continue
+                          bullet = f"- {scope}: {summary} (`{short_sha}`)" if scope else f"- {summary} (`{short_sha}`)"
+                          if kind == "feat":
+                              groups["Features"].append(bullet)
+                          elif kind == "perf":
+                              groups["Performance"].append(bullet)
+                          elif kind == "fix":
+                              groups["Fixes"].append(bullet)
+                          else:
+                              groups["Other"].append(bullet)
                       else:
-                          groups["Other"].append(bullet)
-                  else:
-                      groups["Other"].append(f"- {subject} (`{short_sha}`)")
+                          groups["Other"].append(f"- {subject} (`{short_sha}`)")
 
-              lines.extend([
-                  f"Changes since `{prev}`.",
-                  "",
-              ])
-              for heading in ("Features", "Performance", "Fixes", "Other"):
-                  if groups[heading]:
-                      lines.extend([f"## {heading}", ""] + groups[heading] + [""])
+                  lines.extend([
+                      f"Changes since `{prev}`.",
+                      "",
+                  ])
+                  for heading in ("Features", "Performance", "Fixes", "Other"):
+                      if groups[heading]:
+                          lines.extend([f"## {heading}", ""] + groups[heading] + [""])
 
               target_ref = sha[:9] if draft else version
               lines.extend([
+                  "## Requirements & Install Reminder",
+                  "",
+                  f"- Requires a New Nintendo 3DS / 2DS XL with Luma3DS, `6 GiB` free SD space, PC 1.0 files in `sdmc:/3ds/gtasa/`, and `sdmc:/3ds/dspfirm.cdc` dumped once via Luma3DS Rosalina (`L + Down + Select` → `Miscellaneous options` → `Dump DSP firmware`, or `DSP1`) for audio.",
+                  f"- Install `{cia_name}` with FBI (`sdmc:/cias/`) or copy `{dsx_name}` to `sdmc:/3ds/gtasa-3ds.3dsx` (or update in-game via `Options > CHECK FOR UPDATES`). Verify with `SHA256SUMS`.",
+                  "",
                   "## Release Assets",
                   "",
                   "| File | Description |",

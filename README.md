@@ -10,7 +10,7 @@ This repository builds the reusable game code (`src/`), RenderWare 3.6 (`src/Ren
 
 ## Status
 
-Port version `1.0.0` ([`port/3ds/VERSION`](port/3ds/VERSION)) is in **alpha**. Releases on [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases) follow Semantic Versioning 2.0.0 starting at `v1.0.0` and ship optimized production `.cia` and `.3dsx` packages with `SHA256SUMS`.
+Port version `0.1.0` ([`port/3ds/VERSION`](port/3ds/VERSION)) is in **pre-public alpha**. Releases on [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases) follow Semantic Versioning 2.0.0 starting at `v0.1.0` (incrementing `PATCH` for fixes and `MINOR` for features and optimizations; `1.0.0` is reserved for the first public release, with `MAJOR` increments afterward for breaking changes, stereoscopic 3D completion, or multiplayer) and ship optimized production `.cia` and `.3dsx` packages with `SHA256SUMS`.
 
 ### Working today
 
@@ -31,7 +31,7 @@ Port version `1.0.0` ([`port/3ds/VERSION`](port/3ds/VERSION)) is in **alpha**. R
 ## Requirements
 
 1. **Console:** New Nintendo 3DS, New Nintendo 3DS XL, or New Nintendo 2DS XL running custom firmware (such as Luma3DS).
-2. **DSP firmware:** `sdmc:/3ds/dspfirm.cdc` on the SD card (required for NDSP audio output; without it, the game runs muted).
+2. **DSP firmware:** `sdmc:/3ds/dspfirm.cdc` on the SD card, dumped once on the console via Luma3DS Rosalina (`L + Down + Select` → `Miscellaneous options` → `Dump DSP firmware`, or using the `DSP1` homebrew app). Required for NDSP audio output; without it, the game runs muted.
 3. **SD space:** At least `6 GiB` free on a FAT32 SD card (`4.64 GiB` across the 407 clean PC 1.0 asset files, plus `698.96 MiB` for `textures.cache`, saves, and runtime caches).
 4. **PC 1.0 game data:** A downgraded **PC 1.0** copy of _Grand Theft Auto: San Andreas_ (`1.01`, Rockstar Games Launcher, and un-downgraded Steam installs are not supported directly). Expected file hashes:
 
@@ -51,7 +51,7 @@ Copy `anim/`, `audio/`, `data/`, `models/`, `text/`, and `stream.ini` (plus `gta
 ```text
 sdmc:/
 ├── 3ds/
-│   ├── dspfirm.cdc                    # Required on hardware for audio output
+│   ├── dspfirm.cdc                    # Dumped once via Rosalina or DSP1; required for hardware audio
 │   ├── gtasa-3ds.3dsx                 # Optional .3dsx executable (requires >= 69 MiB memory grant)
 │   └── gtasa/
 │       ├── anim/                      # Copied from PC 1.0 install
@@ -73,7 +73,11 @@ sdmc:/
 - **`.cia` (recommended):** Copy the `.cia` release (`Title ID 000400000F8A5A00`, product code `CTR-P-SA3D`) to `sdmc:/cias/` and install it with FBI. Installing as a title grants full `124 MiB` `SystemModeExt` memory, `804 MHz` clock with L2 cache, and Core 2 access.
 - **`.3dsx`:** Place at `sdmc:/3ds/gtasa-3ds.3dsx` (or `sdmc:/3ds/<folder>/<name>.3dsx`) and launch only under an environment providing at least `69 MiB` of application memory. Standard `64 MiB` Homebrew Launcher takeovers halt at startup with `"Not enough memory to start. ... Launch the installed title. The .3dsx start has too little memory."`
 
-### 3. Texture cache (`textures.cache`)
+### 3. Dump DSP firmware (`dspfirm.cdc`)
+
+On the console, open the Luma3DS Rosalina menu (`L + Down + Select`), choose **Miscellaneous options** → **Dump DSP firmware**, and wait for the confirmation prompt (alternatively, run the `DSP1` homebrew app once). This extracts the console's own DSP firmware to `sdmc:/3ds/dspfirm.cdc` once for all homebrew; without this file, NDSP initialization skips audio output and the game runs muted.
+
+### 4. Texture cache (`textures.cache`)
 
 - **Option A — Precompute on a PC (faster, identical `medium` ETC1 quality):** Build `texcache-convert` from [`port/3ds/tools/texcache/`](port/3ds/tools/texcache/) and generate `textures.cache` (`3,654` dictionaries / `32,431` textures, `698.96 MiB`) using the default `medium` (`rg_etc1`) ETC1 encoder, then copy `textures.cache` to `sdmc:/3ds/gtasa/texcache/textures.cache`. Produces byte-identical native texture payloads and the exact same visual quality as on-console generation, significantly faster.
 - **Option B — Generate on console (same `medium` ETC1 quality, longer one-time run):** If `textures.cache` is missing on first launch, the console automatically builds it across Core 2 and Core 0 before starting the game using the same `medium` (`rg_etc1`) ETC1 encoder, producing byte-identical native texture payloads and identical quality to Option A (approximately `8.4–14` hours on hardware; keep the charger connected). Progress is saved safely per entry and resumes automatically after interruption.
