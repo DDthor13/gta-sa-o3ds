@@ -4,6 +4,7 @@
 #include "sweep_ground_3ds.h"
 #include "vertex_path_3ds.h"
 #include "vfx_settings_3ds.h"
+#include "wide_aa_3ds.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -765,6 +766,43 @@ static void CheckVfx()
     CHECK(Port3dsParseInputScript("0 vfx bloom 1 0\n", &script) == 1);
 }
 
+// Verify top-screen 2D mode script command parsing (`vfx wide` and `top2d`).
+static void CheckTop2D()
+{
+    CHECK(PortVfxGetTop2DMode() == PORT_TOP_2D_NORMAL);
+    PortVfxSetTop2DMode(PORT_TOP_2D_SSAA_2X);
+    CHECK(PortVfxGetTop2DMode() == PORT_TOP_2D_SSAA_2X);
+    PortVfxSetTop2DMode(PORT_TOP_2D_WIDE_800);
+    CHECK(PortVfxGetTop2DMode() == PORT_TOP_2D_WIDE_800);
+    PortVfxSetTop2DMode(5);
+    CHECK(PortVfxGetTop2DMode() == PORT_TOP_2D_NORMAL);
+
+    CHECK(Port3dsParseInputScript("0 vfx wide 0\n"
+                                  "10 VFX WIDE 1\n"
+                                  "20 vfx wide 2\n"
+                                  "30 top2d 0\n"
+                                  "40 TOP2D 1\n"
+                                  "50 top2d 2\n",
+                                  &script) == 0);
+    CHECK(script.count == 6);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_TOP_2D && script.steps[0].args[0] == PORT_TOP_2D_NORMAL);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_TOP_2D && script.steps[1].args[0] == PORT_TOP_2D_SSAA_2X);
+    CHECK(script.steps[2].command == PORT3DS_SCRIPT_TOP_2D && script.steps[2].args[0] == PORT_TOP_2D_WIDE_800);
+    CHECK(script.steps[3].command == PORT3DS_SCRIPT_TOP_2D && script.steps[3].args[0] == PORT_TOP_2D_NORMAL);
+    CHECK(script.steps[4].command == PORT3DS_SCRIPT_TOP_2D && script.steps[4].args[0] == PORT_TOP_2D_SSAA_2X);
+    CHECK(script.steps[5].command == PORT3DS_SCRIPT_TOP_2D && script.steps[5].args[0] == PORT_TOP_2D_WIDE_800);
+
+    CHECK(Port3dsParseInputScript("0 vfx wide\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vfx wide -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vfx wide 3\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vfx wide 1 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 top2d\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 top2d -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 top2d 3\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 top2d abc\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 top2d 1 0\n", &script) == 1);
+}
+
 // Verify immediate and post-warp ETC refusal script command parsing
 static void CheckTexRefuse()
 {
@@ -895,6 +933,7 @@ int main()
     CheckIm2DLines();
     CheckPostFx();
     CheckVfx();
+    CheckTop2D();
     CheckTexRefuse();
     CheckStereo();
     CheckSteer();

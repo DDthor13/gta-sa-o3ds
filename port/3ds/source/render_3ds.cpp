@@ -48,6 +48,7 @@
 #include "vertex_path_3ds.h"
 #include "vfx_settings_3ds.h"
 #include "view_aspect_3ds.h"
+#include "wide_aa_3ds.h"
 #include "world_layout_3ds.h"
 #include "visibility_3ds.h"
 #include "skeleton/skeleton.h"
@@ -420,6 +421,12 @@ size_t lockedTextureBytes;
 C3D_RenderTarget *topTarget;
 // Right-eye render target sharing depth and stencil with topTarget
 C3D_RenderTarget *topTargetRight;
+int activeTop2DMode = PORT_TOP_2D_NORMAL;
+int suppressedTop2DMode = -1;
+int topTargetWidth = DISPLAY_HEIGHT;
+int topTargetHeight = DISPLAY_WIDTH;
+RwUInt32 topTargetBytes = TOP_TARGET_BYTES;
+bool wideOutputSupported = true;
 C3D_RenderTarget *postActiveTarget;
 int postActiveEye = -1;
 bool postStereoWas2dRecording;
@@ -1771,7 +1778,7 @@ bool DrawDirect(RenderContext &c, const PortWorldMesh &mesh)
 void LogCompareHash(RenderContext &c)
 {
     const int STRIPS = 8;
-    const unsigned STRIP_PIXELS = 240 * 400 / STRIPS;
+    const unsigned STRIP_PIXELS = (unsigned)(topTargetWidth * topTargetHeight) / STRIPS;
     const u32 *pixels = (const u32 *)topTarget->frameBuf.colorBuf;
     u32 hash = 2166136261u;
     char strips[STRIPS * 9 + 1];
@@ -3054,9 +3061,11 @@ void ApplyScissor(RenderContext &c, bool squeezed)
         ExitDirect(c);
     if (mode == SCISSOR_OFFSCREEN_BORDER)
         C3D_SetScissor(GPU_SCISSOR_NORMAL, 1, 1, (u32)(width - 1), (u32)(height - 1));
-    else if (mode == SCISSOR_SQUEEZED)
-        C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, 40, 240, 360);
-    else
+    else if (mode == SCISSOR_SQUEEZED) {
+        u32 sLeft = 0, sTop = 0, sRight = 0, sBottom = 0;
+        PortTop2DScissorSqueezedBounds(activeTop2DMode, &sLeft, &sTop, &sRight, &sBottom);
+        C3D_SetScissor(GPU_SCISSOR_NORMAL, sLeft, sTop, sRight, sBottom);
+    } else
         C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
     c.native.scissorMode = mode;
     c.native.scissorWidth = width;
@@ -3165,6 +3174,113 @@ void UseProgram(RenderContext &c, ShaderProgram program)
         UpdateIm2DDepthParams(c);
 }
 
+bool DetectWideOutputSupport()
+{
+    bool supported = true;
+    if (R_SUCCEEDED(cfguInit())) {
+        u8 model = 0;
+        if (R_SUCCEEDED(CFGU_GetSystemModel(&model)) && model == CFG_MODEL_2DS)
+            supported = false;
+        cfguExit();
+    }
+    return supported;
+}
+
+void WaitGxQueueIdle()
+{
+    gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
+    if (gxCmdQueueWait(queue, -1)) {
+        gxCmdQueueStop(queue);
+        gxCmdQueueClear(queue);
+    }
+}
+
+void ReleaseTopTargets()
+{
+    if (topTarget)
+        C3D_RenderTargetSetOutput(NULL, GFX_TOP, GFX_LEFT, 0);
+    if (stereoOutputActive) {
+        C3D_RenderTargetSetOutput(NULL, GFX_TOP, GFX_RIGHT, 0);
+        gfxSet3D(false);
+        stereoOutputActive = false;
+    }
+    // Delete shared-depth right-eye render target before freeing primary topTarget
+    if (topTargetRight) {
+        C3D_RenderTargetDelete(topTargetRight);
+        PortMemoryRenderTargetFree(TOP_TARGET_RIGHT_BYTES);
+        topTargetRight = NULL;
+    }
+    if (topTarget) {
+        C3D_RenderTargetDelete(topTarget);
+        PortMemoryRenderTargetFree(topTargetBytes);
+        topTarget = NULL;
+        topTargetBytes = 0;
+    }
+}
+
+bool AllocateTopTargetsForMode(int targetMode)
+{
+    int mode = PortTop2DSanitizeMode(targetMode);
+    bool wantWide = PortTop2DUsesWideOutput(mode);
+    gfxSet3D(false);
+    gfxSetWide(wantWide);
+    if (wantWide && !gfxIsWide()) {
+        wideOutputSupported = false;
+        mode = PORT_TOP_2D_NORMAL;
+        wantWide = false;
+        gfxSetWide(false);
+        PortDiagEvent("top2d", "wide unsupported, fallback 400x240");
+    }
+
+    int nextW = PortTop2DTargetWidth(mode);
+    int nextH = PortTop2DTargetHeight(mode);
+    C3D_RenderTarget *nextTarget = C3D_RenderTargetCreate(nextW, nextH, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+    if (!nextTarget && mode != PORT_TOP_2D_NORMAL) {
+        PortDiagFailure("top2d target", NULL, (int)PortTop2DTargetBytes(mode));
+        suppressedTop2DMode = PortVfxGetTop2DMode();
+        if (wantWide)
+            gfxSetWide(false);
+        mode = PORT_TOP_2D_NORMAL;
+        nextW = PortTop2DTargetWidth(mode);
+        nextH = PortTop2DTargetHeight(mode);
+        nextTarget = C3D_RenderTargetCreate(nextW, nextH, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+    }
+    if (!nextTarget)
+        return false;
+
+    topTarget = nextTarget;
+    activeTop2DMode = mode;
+    topTargetWidth = nextW;
+    topTargetHeight = nextH;
+    topTargetBytes = PortTop2DTargetBytes(mode);
+    PortMemoryRenderTargetAlloc(topTargetBytes);
+
+    if (mode == PORT_TOP_2D_NORMAL) {
+        // Pre-allocate right-eye colour buffer sharing depth and stencil with topTarget
+        topTargetRight = PortRenderTargetCreateSharedDepth(topTarget);
+        if (topTargetRight)
+            PortMemoryRenderTargetAlloc(TOP_TARGET_RIGHT_BYTES);
+    }
+    C3D_RenderTargetSetOutput(topTarget, GFX_TOP, GFX_LEFT, PortTop2DTransferFlags(mode));
+    return true;
+}
+
+void UpdateStereoDesiredState()
+{
+    bool effectiveEnabled = stereoOverrideActive ? stereoOverrideEnabled : stereoHostEnabled;
+    float rawSlider = stereoOverrideActive ? stereoOverrideSlider : osGet3DSliderState();
+    if (stereoState.enabled != effectiveEnabled)
+        PortStereoSetEnabled(stereoState, effectiveEnabled);
+    bool wasStereoActive = stereoState.active;
+    PortStereoUpdate(stereoState, rawSlider);
+    if (stereoState.active != wasStereoActive) {
+        char stereoDetail[96];
+        snprintf(stereoDetail, sizeof(stereoDetail), "state: enabled=%d slider=%.3f active=%d",
+                 stereoState.enabled ? 1 : 0, (double)stereoState.slider, stereoState.active ? 1 : 0);
+        PortDiagEvent("stereo", stereoDetail);
+    }
+}
+
 bool InitializeGraphics()
 {
     if (graphicsOpen)
@@ -3186,20 +3302,21 @@ bool InitializeGraphics()
         gfxExit();
         return false;
     }
-    topTarget = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
-    if (!topTarget) {
+    wideOutputSupported = DetectWideOutputSupport();
+    suppressedTop2DMode = -1;
+    stereoOverrideActive = false;
+    stereoOverrideEnabled = false;
+    stereoOverrideSlider = 0.0f;
+    UpdateStereoDesiredState();
+    int initialTop2D = PortTop2DResolveEffectiveMode(PortVfxGetTop2DMode(), stereoState.active, wideOutputSupported);
+    if (!AllocateTopTargetsForMode(initialTop2D)) {
+        gfxSetWide(false);
         PortGammaStop();
         DeleteWhiteTexture();
         C3D_Fini();
         gfxExit();
         return false;
     }
-    PortMemoryRenderTargetAlloc(TOP_TARGET_BYTES);
-    C3D_RenderTargetSetOutput(topTarget, GFX_TOP, GFX_LEFT, DISPLAY_TRANSFER_FLAGS);
-    // Pre-allocate right-eye colour buffer sharing depth and stencil with topTarget
-    topTargetRight = PortRenderTargetCreateSharedDepth(topTarget);
-    if (topTargetRight)
-        PortMemoryRenderTargetAlloc(TOP_TARGET_RIGHT_BYTES);
     bottomTarget = C3D_RenderTargetCreate(240, 320, GPU_RB_RGB565, -1);
     if (bottomTarget)
         PortMemoryRenderTargetAlloc(BOTTOM_TARGET_BYTES);
@@ -3244,14 +3361,8 @@ bool InitializeGraphics()
             bottomTarget = NULL;
             PortMemoryRenderTargetFree(BOTTOM_TARGET_BYTES);
         }
-        if (topTargetRight) {
-            C3D_RenderTargetDelete(topTargetRight);
-            topTargetRight = NULL;
-            PortMemoryRenderTargetFree(TOP_TARGET_RIGHT_BYTES);
-        }
-        C3D_RenderTargetDelete(topTarget);
-        topTarget = NULL;
-        PortMemoryRenderTargetFree(TOP_TARGET_BYTES);
+        ReleaseTopTargets();
+        gfxSetWide(false);
         PortGammaStop();
         DeleteWhiteTexture();
         C3D_Fini();
@@ -3409,16 +3520,13 @@ bool InitializeGraphics()
     SetIm2DAttributes();
 
     C3D_CullFace(GPU_CULL_NONE);
-    C3D_SetViewport(0, 0, 240, 400);
+    C3D_SetViewport(0, 0, topTargetWidth, topTargetHeight);
     // Record that C3D_SetViewport cleared the hardware scissor register
     RecordHardwareScissorReset(mainContext);
     fpsWindowStart = 0;
     fpsWindowFrames = 0;
     currentFps = 0.0f;
     stereoOutputActive = false;
-    stereoOverrideActive = false;
-    stereoOverrideEnabled = false;
-    stereoOverrideSlider = 0.0f;
     stereoPhase = STEREO_PHASE_NONE;
     stereo3dReplayedThisFrame = false;
     stereoReplaying = false;
@@ -3434,12 +3542,18 @@ bool InitializeGraphics()
     PortStereoRecorderReset(stereo2dSlices);
     graphicsOpen = true;
     PortDiagEvent("renderer", "citro3d 400x240");
+    char top2dDetail[128];
+    snprintf(top2dDetail, sizeof(top2dDetail), "mode=%s target=%dx%d wide=%d wideSupported=%d vramFree=%luKiB",
+             PortTop2DModeName(activeTop2DMode), topTargetWidth, topTargetHeight,
+             PortTop2DUsesWideOutput(activeTop2DMode) ? 1 : 0, wideOutputSupported ? 1 : 0,
+             (unsigned long)(vramSpaceFree() / 1024u));
+    PortDiagEvent("top2d", top2dDetail);
     char skinDetail[96];
     snprintf(skinDetail, sizeof(skinDetail), "world=%d ped=%d bones=c%d..c%d enabled=%d",
              skinWorldProgramReady ? 1 : 0, skinPedProgramReady ? 1 : 0, skinUniforms.boneMatrices,
              skinUniforms.boneMatrices + PORT_SKIN_MAX_PALETTE_BONES * 3 - 1, PortVfxGetGpuSkinning() ? 1 : 0);
     PortDiagEvent("gpu skin", skinDetail);
-    PortStereoUpdate(stereoState, osGet3DSliderState());
+    UpdateStereoDesiredState();
     char stereoDetail[160];
     snprintf(stereoDetail, sizeof(stereoDetail),
              "target=%s vramFree=%luKiB unif=%d enabled=%d slider=%.3f active=%d",
@@ -3541,12 +3655,13 @@ void ShutdownGraphics()
         PortMemoryRenderTargetFree(BOTTOM_TARGET_BYTES);
         bottomTarget = NULL;
     }
-    // Detach and disable stereoscopic output before freeing render targets
-    if (stereoOutputActive) {
-        C3D_RenderTargetSetOutput(NULL, GFX_TOP, GFX_RIGHT, 0);
-        gfxSet3D(false);
-        stereoOutputActive = false;
-    }
+    // Detach top output, restore normal display mode, and free top render targets.
+    ReleaseTopTargets();
+    gfxSetWide(false);
+    activeTop2DMode = PORT_TOP_2D_NORMAL;
+    suppressedTop2DMode = -1;
+    topTargetWidth = DISPLAY_HEIGHT;
+    topTargetHeight = DISPLAY_WIDTH;
     stereoPhase = STEREO_PHASE_NONE;
     stereo3dReplayedThisFrame = false;
     stereoReplaying = false;
@@ -3560,15 +3675,6 @@ void ShutdownGraphics()
     im2dDepthParamsUniform = -1;
     PortStereoRecorderReset(stereo3dSlices);
     PortStereoRecorderReset(stereo2dSlices);
-    // Delete shared-depth right-eye render target before freeing primary topTarget
-    if (topTargetRight) {
-        C3D_RenderTargetDelete(topTargetRight);
-        PortMemoryRenderTargetFree(TOP_TARGET_RIGHT_BYTES);
-        topTargetRight = NULL;
-    }
-    C3D_RenderTargetDelete(topTarget);
-    PortMemoryRenderTargetFree(TOP_TARGET_BYTES);
-    topTarget = NULL;
     DeleteFogRamp();
     DeleteWhiteTexture();
     StopFarVerify();
@@ -4284,9 +4390,9 @@ void ApplyViewSide()
 {
     if (gpuCost.viewSide >= 1000)
         return;
-    int width = (int)(240 * gpuCost.viewSide / 1000);
-    int height = (int)(400 * gpuCost.viewSide / 1000);
-    C3D_SetViewport((240 - width) / 2, (400 - height) / 2, width, height);
+    int width = (int)(topTargetWidth * gpuCost.viewSide / 1000);
+    int height = (int)(topTargetHeight * gpuCost.viewSide / 1000);
+    C3D_SetViewport((topTargetWidth - width) / 2, (topTargetHeight - height) / 2, width, height);
     // Record that C3D_SetViewport cleared the hardware scissor register
     RecordHardwareScissorReset(mainContext);
 }
@@ -7344,8 +7450,11 @@ RwBool RasterRenderFast(void *srcIn, void *rectIn, RwInt32)
         data->cameraCopy = false;
         return TRUE;
     }
+    int srcWidth = topTargetHeight;
+    int srcHeight = topTargetWidth;
     PortCameraCopyLayout layout;
-    if (!PortCameraCopyBuildLayout(DISPLAY_WIDTH, DISPLAY_HEIGHT, dest->width, dest->height, &layout))
+    if (!PortCameraCopyBuildScaledLayout(srcWidth, srcHeight, DISPLAY_WIDTH, DISPLAY_HEIGHT, dest->width, dest->height,
+                                         &layout))
         return FALSE;
     u64 startTick = svcGetSystemTick();
     if (!EnsureCameraCopyStorage(data, layout))
@@ -7481,27 +7590,54 @@ void EnsureGxQueueRoom(int margin)
 
 namespace {
 
+void ApplyTop2DModeBeforeFrame()
+{
+    int requested = PortVfxGetTop2DMode();
+    if (requested != suppressedTop2DMode)
+        suppressedTop2DMode = -1;
+    int effectiveRequest = (requested == suppressedTop2DMode) ? PORT_TOP_2D_NORMAL : requested;
+    int desired = PortTop2DResolveEffectiveMode(effectiveRequest, stereoState.active, wideOutputSupported);
+    if (desired == activeTop2DMode && topTarget != NULL)
+        return;
+
+    // Wait for pending frame queue work and GSP present latches before resizing top targets.
+    C3Di_RenderQueueWaitDone();
+    WaitGxQueueIdle();
+    WaitPresentLatched();
+    ReleaseTopTargets();
+    if (!AllocateTopTargetsForMode(desired)) {
+        PortDiagFailure("top2d target", NULL, (int)PortTop2DTargetBytes(desired));
+        return;
+    }
+
+    mainContext.view.target[0] = topTarget;
+    mainContext.view.target[1] = topTargetRight ? topTargetRight : topTarget;
+    postActiveTarget = topTarget;
+    topBound = false;
+    InvalidateNativeState(mainContext);
+    mainContext.activeProgram = PROGRAM_NONE;
+    mainContext.projectionProgram = PROGRAM_NONE;
+    im2dProjectionOffscreen = false;
+    im2dProjectionLeft = -1.0f;
+    im2dProjectionRight = -1.0f;
+    C3D_SetViewport(0, 0, topTargetWidth, topTargetHeight);
+    RecordHardwareScissorReset(mainContext);
+
+    char detail[128];
+    snprintf(detail, sizeof(detail), "mode=%s target=%dx%d wide=%d right=%d vramFree=%luKiB",
+             PortTop2DModeName(activeTop2DMode), topTargetWidth, topTargetHeight,
+             PortTop2DUsesWideOutput(activeTop2DMode) ? 1 : 0, topTargetRight ? 1 : 0,
+             (unsigned long)(vramSpaceFree() / 1024u));
+    PortDiagEvent("top2d", detail);
+}
+
 void ApplyStereoModeBeforeFrame()
 {
-    bool effectiveEnabled = stereoOverrideActive ? stereoOverrideEnabled : stereoHostEnabled;
-    float rawSlider = stereoOverrideActive ? stereoOverrideSlider : osGet3DSliderState();
-    if (stereoState.enabled != effectiveEnabled)
-        PortStereoSetEnabled(stereoState, effectiveEnabled);
-    bool wasStereoActive = stereoState.active;
-    PortStereoUpdate(stereoState, rawSlider);
-    if (stereoState.active != wasStereoActive) {
-        char stereoDetail[96];
-        snprintf(stereoDetail, sizeof(stereoDetail), "state: enabled=%d slider=%.3f active=%d",
-                 stereoState.enabled ? 1 : 0, (double)stereoState.slider, stereoState.active ? 1 : 0);
-        PortDiagEvent("stereo", stereoDetail);
-    }
+    UpdateStereoDesiredState();
+    ApplyTop2DModeBeforeFrame();
     bool wantStereo = stereoState.active && topTargetRight != NULL;
     if (wantStereo != stereoOutputActive) {
-        // Wait for pending frame queue work before toggling hardware 3D and right-eye output
-        if (gxCmdQueueWait(&__C3D_Context.gxQueue, -1)) {
-            gxCmdQueueStop(&__C3D_Context.gxQueue);
-            gxCmdQueueClear(&__C3D_Context.gxQueue);
-        }
+        WaitGxQueueIdle();
         if (wantStereo) {
             gfxSet3D(true);
             C3D_RenderTargetSetOutput(topTargetRight, GFX_TOP, GFX_RIGHT, DISPLAY_TRANSFER_FLAGS);
@@ -7825,9 +7961,11 @@ bool EnsureFrameBegun(bool forTopTarget)
     if (!PortVfxGetBloom() && !bloomUsedThisFrame && (bloomTargets[0] || bloomTargets[1]))
         ReleaseBloomTargets();
     DrainPendingRenderTargetDeletes();
-    // Switch hardware 3D mode and bottom-screen target ownership strictly between frames
+    // Switch hardware 3D mode, top 2D output mode, and bottom-screen target ownership between frames
     ApplyStereoModeBeforeFrame();
     ApplyBottomModeBeforeFrame();
+    if (!topTarget)
+        return false;
     if (!C3D_FrameBegin(0))
         return false;
     PortCountersFrameBegin(start, synced, PortCountersNow(), C3D_GetDrawingTime());
@@ -8493,16 +8631,25 @@ void PortRenderLinearSnap(const char *label)
     PortDiagReport("renderer linear snap", detail);
 }
 
-static void UnrotateBgr8ToRgbx(const u8 *srcBgr, RwUInt8 *rgbxOut)
+static void UnrotateBgr8ToRgbx(const u8 *srcBgr, int srcFbW, int srcFbH, RwUInt8 *rgbxOut)
 {
+    bool wide = (srcFbH == DISPLAY_WIDTH * 2);
     for (int y = 0; y < DISPLAY_HEIGHT; y++) {
-        int srcRow = DISPLAY_HEIGHT - 1 - y;
+        int srcRow = srcFbW - 1 - y;
         RwUInt8 *dst = rgbxOut + (size_t)y * DISPLAY_WIDTH * 4;
         for (int x = 0; x < DISPLAY_WIDTH; x++) {
-            const u8 *p = srcBgr + ((size_t)x * DISPLAY_HEIGHT + srcRow) * 3;
-            dst[0] = p[2];
-            dst[1] = p[1];
-            dst[2] = p[0];
+            if (wide) {
+                const u8 *p0 = srcBgr + ((size_t)(x * 2) * (size_t)srcFbW + (size_t)srcRow) * 3;
+                const u8 *p1 = srcBgr + ((size_t)(x * 2 + 1) * (size_t)srcFbW + (size_t)srcRow) * 3;
+                dst[0] = (RwUInt8)(((unsigned)p0[2] + p1[2] + 1u) >> 1);
+                dst[1] = (RwUInt8)(((unsigned)p0[1] + p1[1] + 1u) >> 1);
+                dst[2] = (RwUInt8)(((unsigned)p0[0] + p1[0] + 1u) >> 1);
+            } else {
+                const u8 *p = srcBgr + ((size_t)x * (size_t)srcFbW + (size_t)srcRow) * 3;
+                dst[0] = p[2];
+                dst[1] = p[1];
+                dst[2] = p[0];
+            }
             dst[3] = 255;
             dst += 4;
         }
@@ -8514,11 +8661,13 @@ bool PortRenderGrabTopScreen(RwUInt8 *rgbxOut, int width, int height)
 {
     if (!rgbxOut || !graphicsOpen || width != DISPLAY_WIDTH || height != DISPLAY_HEIGHT)
         return false;
-    const size_t bgrBytes = (size_t)DISPLAY_WIDTH * DISPLAY_HEIGHT * 3;
     if (frameActive && topTarget) {
-        u8 *linear = (u8 *)linearAlloc(bgrBytes);
+        int outW = DISPLAY_HEIGHT;
+        int outH = PortTop2DUsesWideOutput(activeTop2DMode) ? DISPLAY_WIDTH * 2 : DISPLAY_WIDTH;
+        const size_t transferBytes = (size_t)outW * (size_t)outH * 3;
+        u8 *linear = (u8 *)linearAlloc(transferBytes);
         if (linear) {
-            GSPGPU_FlushDataCache(linear, bgrBytes);
+            GSPGPU_FlushDataCache(linear, transferBytes);
             FlushColourFilter(mainContext);
             CollectFarList();
             FarBreak(FAR_BREAK_PART);
@@ -8536,14 +8685,16 @@ bool PortRenderGrabTopScreen(RwUInt8 *rgbxOut, int width, int height)
                 gxCmdQueueClear(queue);
             }
             C3D_FrameSplit(GX_CMDLIST_FLUSH);
-            u32 dim = GX_BUFFER_DIM(DISPLAY_HEIGHT, DISPLAY_WIDTH);
-            GX_DisplayTransfer((u32 *)topTarget->frameBuf.colorBuf, dim, (u32 *)linear, dim, DISPLAY_TRANSFER_FLAGS);
+            u32 inDim = GX_BUFFER_DIM(topTargetWidth, topTargetHeight);
+            u32 outDim = GX_BUFFER_DIM(outW, outH);
+            GX_DisplayTransfer((u32 *)topTarget->frameBuf.colorBuf, inDim, (u32 *)linear, outDim,
+                               PortTop2DTransferFlags(activeTop2DMode));
             gxCmdQueueRun(queue);
             gxCmdQueueWait(queue, -1);
             gxCmdQueueStop(queue);
             gxCmdQueueClear(queue);
-            GSPGPU_InvalidateDataCache(linear, bgrBytes);
-            UnrotateBgr8ToRgbx(linear, rgbxOut);
+            GSPGPU_InvalidateDataCache(linear, transferBytes);
+            UnrotateBgr8ToRgbx(linear, outW, outH, rgbxOut);
             linearFree(linear);
             topBound = false;
             return true;
@@ -8553,10 +8704,11 @@ bool PortRenderGrabTopScreen(RwUInt8 *rgbxOut, int width, int height)
         C3Di_RenderQueueWaitDone();
     u16 fbW = 0, fbH = 0;
     u8 *fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &fbW, &fbH);
-    if (!fb || fbW != DISPLAY_HEIGHT || fbH != DISPLAY_WIDTH || gfxGetScreenFormat(GFX_TOP) != GSP_BGR8_OES)
+    if (!fb || fbW != DISPLAY_HEIGHT || (fbH != DISPLAY_WIDTH && fbH != DISPLAY_WIDTH * 2) ||
+        gfxGetScreenFormat(GFX_TOP) != GSP_BGR8_OES)
         return false;
-    GSPGPU_InvalidateDataCache(fb, bgrBytes);
-    UnrotateBgr8ToRgbx(fb, rgbxOut);
+    GSPGPU_InvalidateDataCache(fb, (size_t)fbW * fbH * 3);
+    UnrotateBgr8ToRgbx(fb, fbW, fbH, rgbxOut);
     return true;
 }
 
@@ -9140,10 +9292,12 @@ bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensit
     for (int u = 2; u < 6; u++)
         C3D_TexEnvInit(C3D_GetTexEnv(u));
 
-    const float uMin = 0.5f / (float)DISPLAY_WIDTH;
-    const float uMax = 1.0f - uMin;
-    const float vMin = 0.5f / (float)DISPLAY_HEIGHT;
-    const float vMax = 1.0f - vMin;
+    const float rwW = (float)srcData->copyLayout.rwWidth;
+    const float rwH = (float)srcData->copyLayout.rwHeight;
+    const float uMin = 0.5f / rwW;
+    const float uMax = ((float)srcData->copyLayout.logicalWidth - 0.5f) / rwW;
+    const float vMin = 0.5f / rwH;
+    const float vMax = ((float)srcData->copyLayout.logicalHeight - 0.5f) / rwH;
     float u00, v00, u10, v10, u01, v01, u11, v11;
     PortCameraCopyRemapUV(srcData->copyLayout, uMin, vMin, &u00, &v00);
     PortCameraCopyRemapUV(srcData->copyLayout, uMax, vMin, &u10, &v10);

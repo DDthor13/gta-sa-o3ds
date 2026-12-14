@@ -1624,6 +1624,12 @@ void TestInputCommandUpdate()
             PortDiagEvent("test input", detail);
             break;
         }
+        case PORT3DS_SCRIPT_TOP_2D: {
+            PortVfxSetTop2DMode(step.args[0]);
+            snprintf(detail, sizeof(detail), "top2d %d", PortVfxGetTop2DMode());
+            PortDiagEvent("test input", detail);
+            break;
+        }
         case PORT3DS_SCRIPT_PAUSE: {
             // Drive pause menu open or close through the game's menu request flags.
             bool open = step.args[0] != 0;

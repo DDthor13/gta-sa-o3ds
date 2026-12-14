@@ -4,6 +4,7 @@
 #include "fx_fill_3ds.h"
 #include "vertex_path_3ds.h"
 #include "vfx_settings_3ds.h"
+#include "wide_aa_3ds.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -76,7 +77,7 @@ const CommandName commandNames[] = {
     {"postfx", PORT3DS_SCRIPT_POST_FX}, {"camcopy", PORT3DS_SCRIPT_CAMERA_COPY},
     {"vpath", PORT3DS_SCRIPT_VERTEX_PATH}, {"traffic", PORT3DS_SCRIPT_TRAFFIC},
     {"density", PORT3DS_SCRIPT_DENSITY}, {"fsprobe", PORT3DS_SCRIPT_FS_PROBE},
-    {"vfx", PORT3DS_SCRIPT_VFX}, {"texrefuse", PORT3DS_SCRIPT_TEX_REFUSE},
+    {"vfx", PORT3DS_SCRIPT_VFX}, {"top2d", PORT3DS_SCRIPT_TOP_2D}, {"texrefuse", PORT3DS_SCRIPT_TEX_REFUSE},
     {"texrefuse_warp", PORT3DS_SCRIPT_TEX_REFUSE_WARP}, {"stereo", PORT3DS_SCRIPT_STEREO},
 };
 
@@ -416,13 +417,25 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             return false;
         break;
     case PORT3DS_SCRIPT_VFX:
-        if (count != 2 || !ParseNumber(fields[1], 0, 1, &value[1]))
+        if (count != 2)
+            return false;
+        if (strcasecmp(fields[0], "wide") == 0) {
+            if (!ParseNumber(fields[1], PORT_TOP_2D_NORMAL, PORT_TOP_2D_COUNT - 1, &value[0]))
+                return false;
+            command = PORT3DS_SCRIPT_TOP_2D;
+            break;
+        }
+        if (!ParseNumber(fields[1], 0, 1, &value[1]))
             return false;
         value[0] = 0;
         while (value[0] < PORT_VFX_COUNT &&
                (!vfxScriptNames[value[0]] || strcasecmp(fields[0], vfxScriptNames[value[0]]) != 0))
             value[0]++;
         if (value[0] == PORT_VFX_COUNT)
+            return false;
+        break;
+    case PORT3DS_SCRIPT_TOP_2D:
+        if (count != 1 || !ParseNumber(fields[0], PORT_TOP_2D_NORMAL, PORT_TOP_2D_COUNT - 1, &value[0]))
             return false;
         break;
     case PORT3DS_SCRIPT_TEX_REFUSE:

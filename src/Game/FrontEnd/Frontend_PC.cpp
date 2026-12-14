@@ -510,6 +510,7 @@ void CMenuManager::LoadSettings()
     GetVfxGpuSkinning();
     GetBottomScreenMode();
     GetTopHudMode();
+    GetTop2DMode();
 #endif
 }
 
@@ -829,6 +830,7 @@ static void ResetDisplayVfxDefaults()
     SetVfxMatFxEnv(true);
     SetVfxHqTextures(false);
     SetVfxGpuSkinning(true);
+    SetTop2DMode(0);
 }
 
 bool8 GetVfxBloom() { return ReadVfxSetting(&ChosenVfxBloom, "Bloom", PortVfxSetBloom, true); }
@@ -854,6 +856,7 @@ void SetVfxGpuSkinning(bool8 on) { WriteVfxSetting(&ChosenVfxGpuSkinning, "GpuSk
 
 static int8 ChosenBottomScreenMode = -1;
 static int8 ChosenTopHudMode = -1;
+static int8 ChosenTop2DMode = -1;
 
 int32 GetBottomScreenMode()
 {
@@ -897,6 +900,29 @@ void SetTopHudMode(int32 mode)
     ChosenTopHudMode = (int8)cleanMode;
     WriteRegistryString("TopHud", cleanMode ? "1" : "0");
     PortBottomUiSetTopHudMode(cleanMode);
+}
+
+int32 GetTop2DMode()
+{
+    if (ChosenTop2DMode < 0)
+    {
+        int32 value = 0;
+        ChosenTop2DMode = 0;
+        if (ReadRegistryNumber("Top2DMode", &value) && value >= 0 && value <= 2)
+            ChosenTop2DMode = (int8)value;
+        PortVfxSetTop2DMode(ChosenTop2DMode);
+    }
+    return ChosenTop2DMode;
+}
+
+void SetTop2DMode(int32 mode)
+{
+    int32 cleanMode = (mode >= 0 && mode <= 2) ? mode : 0;
+    ChosenTop2DMode = (int8)cleanMode;
+    char value[16];
+    sprintf(value, "%d", (int)cleanMode);
+    WriteRegistryString("Top2DMode", value);
+    PortVfxSetTop2DMode(cleanMode);
 }
 #endif
 
@@ -1057,6 +1083,9 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
         break;
     case MENUOPT_3DS_TOP_HUD:
         SetTopHudMode(GetTopHudMode() ? 0 : 1);
+        break;
+    case MENUOPT_3DS_TOP_2D:
+        SetTop2DMode((GetTop2DMode() + (LeftRight < 0 ? 2 : 1)) % 3);
         break;
 #endif
     case MENUOPT_ONOFF_SMOOTH_GRADIENTS:
@@ -2131,6 +2160,9 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
                     break;
                 case MENUOPT_3DS_TOP_HUD:
                     hint = "AUTO HIDES REDUNDANT TOP RADAR AND STATS";
+                    break;
+                case MENUOPT_3DS_TOP_2D:
+                    hint = "2D SUPER-RES (OFF IN 3D)  |  A/D-PAD: CYCLE  B: BACK";
                     break;
                 }
             }

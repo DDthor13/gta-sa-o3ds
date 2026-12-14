@@ -1106,6 +1106,11 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 AsciiToGxtChar("TOP HUD", gGxtString);
                 pMainString = gGxtString;
             }
+            else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_T2D") == 0)
+            {
+                AsciiToGxtChar("2D OUTPUT", gGxtString);
+                pMainString = gGxtString;
+            }
 #endif
             else
                 pMainString = TheText.Get(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName);
@@ -1320,6 +1325,16 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 AsciiToGxtChar(GetTopHudMode() ? "ALWAYS" : "AUTO", PrintString);
                 pExtraString = PrintString;
                 break;
+            case MENUOPT_3DS_TOP_2D:
+            {
+                static const char *const top2dLabels[3] = {"400X240", "2X AA", "800X240"};
+                int32 mode = GetTop2DMode();
+                if (mode < 0 || mode > 2)
+                    mode = 0;
+                AsciiToGxtChar(top2dLabels[mode], PrintString);
+                pExtraString = PrintString;
+                break;
+            }
 #endif
             case MENUOPT_ONOFF_MIPMAP:
                 if (m_PrefsMipMap)

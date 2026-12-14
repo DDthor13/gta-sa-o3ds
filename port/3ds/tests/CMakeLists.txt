@@ -433,3 +433,9 @@ add_executable(bottom_ui_3ds_test bottom_ui_3ds.cpp ../source/bottom_ui_state_3d
 set_property(TARGET bottom_ui_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(bottom_ui_3ds_test PRIVATE ../include)
 add_test(NAME bottom_ui_3ds COMMAND bottom_ui_3ds_test)
+
+# Verify top-screen 2D super-resolution mode resolution, target sizing, transfer flags, and scissor bounds
+add_executable(wide_aa_3ds_test wide_aa_3ds.cpp ../source/vfx_settings_3ds.cpp)
+set_property(TARGET wide_aa_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(wide_aa_3ds_test PRIVATE ../include)
+add_test(NAME wide_aa_3ds COMMAND wide_aa_3ds_test)

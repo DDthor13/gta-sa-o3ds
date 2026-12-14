@@ -683,4 +683,6 @@ int32 GetBottomScreenMode();
 void SetBottomScreenMode(int32 mode);
 int32 GetTopHudMode();
 void SetTopHudMode(int32 mode);
+int32 GetTop2DMode();
+void SetTop2DMode(int32 mode);
 #endif

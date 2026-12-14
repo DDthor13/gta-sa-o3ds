@@ -29,6 +29,10 @@ void PortVfxSetHqTextures(bool enabled);
 bool PortVfxGetGpuSkinning();
 void PortVfxSetGpuSkinning(bool enabled);
 
+// Top-screen 2D output super-resolution mode (0 = 400x240, 1 = 2x AA, 2 = 800x240 wide).
+int PortVfxGetTop2DMode();
+void PortVfxSetTop2DMode(int mode);
+
 bool PortVfxGetById(int id);
 void PortVfxSetById(int id, bool enabled);
 const char *PortVfxName(int id);

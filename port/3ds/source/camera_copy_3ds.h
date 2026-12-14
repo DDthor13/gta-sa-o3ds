@@ -8,6 +8,8 @@
 struct PortCameraCopyLayout {
     int srcWidth;
     int srcHeight;
+    int logicalWidth;
+    int logicalHeight;
     int rwWidth;
     int rwHeight;
     int texWidth;
@@ -31,11 +33,12 @@ inline int PortCameraCopyNextPow2(int value)
     return size;
 }
 
-// Rotated target (srcHeight x srcWidth) into power-of-two RGBA8 texture
-inline bool PortCameraCopyBuildLayout(int srcWidth, int srcHeight, int rwWidth, int rwHeight,
-                                      PortCameraCopyLayout *out)
+// Rotated target (srcHeight x srcWidth) into power-of-two RGBA8 texture with logical UV scale.
+inline bool PortCameraCopyBuildScaledLayout(int srcWidth, int srcHeight, int logicalWidth, int logicalHeight,
+                                            int rwWidth, int rwHeight, PortCameraCopyLayout *out)
 {
-    if (!out || srcWidth <= 0 || srcHeight <= 0 || rwWidth <= 0 || rwHeight <= 0)
+    if (!out || srcWidth <= 0 || srcHeight <= 0 || logicalWidth <= 0 || logicalHeight <= 0 || rwWidth <= 0 ||
+        rwHeight <= 0)
         return false;
     if ((srcWidth & 7) != 0 || (srcHeight & 7) != 0)
         return false;
@@ -63,6 +66,8 @@ inline bool PortCameraCopyBuildLayout(int srcWidth, int srcHeight, int rwWidth, 
         return false;
     out->srcWidth = srcWidth;
     out->srcHeight = srcHeight;
+    out->logicalWidth = logicalWidth;
+    out->logicalHeight = logicalHeight;
     out->rwWidth = rwWidth;
     out->rwHeight = rwHeight;
     out->texWidth = texWidth;
@@ -79,11 +84,22 @@ inline bool PortCameraCopyBuildLayout(int srcWidth, int srcHeight, int rwWidth, 
     return true;
 }
 
+// Rotated target (srcHeight x srcWidth) into power-of-two RGBA8 texture
+inline bool PortCameraCopyBuildLayout(int srcWidth, int srcHeight, int rwWidth, int rwHeight,
+                                      PortCameraCopyLayout *out)
+{
+    return PortCameraCopyBuildScaledLayout(srcWidth, srcHeight, srcWidth, srcHeight, rwWidth, rwHeight, out);
+}
+
 // Map RW (u, v) on rwWidth x rwHeight to rotated PICA texWidth x texHeight
 inline void PortCameraCopyRemapUV(const PortCameraCopyLayout &layout, float u, float v, float *outU, float *outV)
 {
     float xGame = u * (float)layout.rwWidth;
     float yGame = v * (float)layout.rwHeight;
+    if (layout.logicalWidth > 0 && layout.logicalWidth != layout.srcWidth)
+        xGame *= (float)layout.srcWidth / (float)layout.logicalWidth;
+    if (layout.logicalHeight > 0 && layout.logicalHeight != layout.srcHeight)
+        yGame *= (float)layout.srcHeight / (float)layout.logicalHeight;
     *outU = ((float)layout.srcHeight - yGame) / (float)layout.texWidth;
     *outV = ((float)layout.texHeight - xGame) / (float)layout.texHeight;
 }

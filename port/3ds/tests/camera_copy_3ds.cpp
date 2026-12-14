@@ -88,6 +88,58 @@ void CheckLayoutAndRejections()
     CHECK(!PortCameraCopyBuildLayout(400, 239, 512, 256, &layout));
     CHECK(!PortCameraCopyBuildLayout(1032, 240, 512, 256, &layout));
     CHECK(!PortCameraCopyBuildLayout(400, 240, 512, 256, NULL));
+    CHECK(!PortCameraCopyBuildScaledLayout(800, 240, 0, 240, 512, 256, &layout));
+    CHECK(!PortCameraCopyBuildScaledLayout(800, 240, 400, 0, 512, 256, &layout));
+}
+
+void CheckScaledTargetRoundTrip(int srcWidth, int srcHeight, int expectTexW, int expectTexH)
+{
+    PortCameraCopyLayout layout;
+    CHECK(PortCameraCopyBuildScaledLayout(srcWidth, srcHeight, 400, 240, 512, 256, &layout));
+    CHECK(layout.texWidth == expectTexW && layout.texHeight == expectTexH);
+    CHECK(layout.copyBytes == (size_t)srcWidth * (size_t)srcHeight * 4u);
+    CHECK(layout.totalBytes == (size_t)expectTexW * (size_t)expectTexH * 4u);
+
+    std::vector<uint32_t> topTarget((size_t)srcHeight * (size_t)srcWidth, 0u);
+    std::vector<uint32_t> texture((size_t)expectTexW * (size_t)expectTexH, 0xdeadbeefu);
+
+    for (int y = 0; y < srcHeight; y++) {
+        for (int x = 0; x < srcWidth; x++) {
+            uint32_t fbX = (uint32_t)(srcHeight - 1 - y);
+            uint32_t fbY = (uint32_t)x;
+            uint32_t tag = 0xff000000u | ((uint32_t)x << 12) | (uint32_t)y;
+            topTarget[TiledOffset(fbX, fbY, (uint32_t)srcHeight)] = tag;
+        }
+    }
+
+    SimulateGXTextureCopy((const uint8_t *)&topTarget[0], layout.inLineUnits, layout.inGapUnits,
+                          (uint8_t *)&texture[0] + layout.outByteOffset, layout.outLineUnits, layout.outGapUnits,
+                          layout.copyBytes);
+
+    int mismatches = 0;
+    int scaleX = srcWidth / 400;
+    int scaleY = srcHeight / 240;
+    for (int y = 0; y < 240; y++) {
+        for (int x = 0; x < 400; x++) {
+            int sx = x * scaleX;
+            int sy = y * scaleY;
+            float rwU = ((float)x + 0.25f) / 512.0f;
+            float rwV = ((float)y + 0.25f) / 256.0f;
+            float texU = 0.0f, texV = 0.0f;
+            PortCameraCopyRemapUV(layout, rwU, rwV, &texU, &texV);
+            int memX = (int)floorf(texU * (float)layout.texWidth);
+            int memY = (int)floorf((1.0f - texV) * (float)layout.texHeight);
+            if (memX < 0 || memX >= layout.texWidth || memY < 0 || memY >= layout.texHeight) {
+                mismatches++;
+                continue;
+            }
+            uint32_t got = texture[TiledOffset((uint32_t)memX, (uint32_t)memY, (uint32_t)layout.texWidth)];
+            uint32_t expected = 0xff000000u | ((uint32_t)sx << 12) | (uint32_t)sy;
+            if (got != expected)
+                mismatches++;
+        }
+    }
+    CHECK(mismatches == 0);
 }
 
 void CheckCornerUVs()
@@ -167,6 +219,8 @@ int main()
     CheckLayoutAndRejections();
     CheckCornerUVs();
     CheckFullScreenRoundTrip();
+    CheckScaledTargetRoundTrip(400, 480, 512, 512);
+    CheckScaledTargetRoundTrip(800, 240, 256, 1024);
     if (failures)
         fprintf(stderr, "%d failure(s)\n", failures);
     return failures ? 1 : 0;

@@ -1,6 +1,8 @@
 // Runtime visual effects toggle state and lookup names.
 #include "vfx_settings_3ds.h"
 
+#include "wide_aa_3ds.h"
+
 #include <stddef.h>
 
 namespace {
@@ -12,6 +14,8 @@ bool vfxEnabled[PORT_VFX_COUNT] = {
 const char *const vfxNames[PORT_VFX_COUNT] = {
     "bloom", "shadow", "fraglight", "stencil", "matfx", "hqtex", "gpuskin",
 };
+
+int top2dMode = PORT_TOP_2D_NORMAL;
 
 }  // namespace
 
@@ -35,6 +39,9 @@ void PortVfxSetHqTextures(bool enabled) { vfxEnabled[PORT_VFX_HQ_TEXTURES] = ena
 
 bool PortVfxGetGpuSkinning() { return vfxEnabled[PORT_VFX_GPU_SKINNING]; }
 void PortVfxSetGpuSkinning(bool enabled) { vfxEnabled[PORT_VFX_GPU_SKINNING] = enabled; }
+
+int PortVfxGetTop2DMode() { return top2dMode; }
+void PortVfxSetTop2DMode(int mode) { top2dMode = PortTop2DSanitizeMode(mode); }
 
 bool PortVfxGetById(int id)
 {
