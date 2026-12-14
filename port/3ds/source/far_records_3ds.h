@@ -48,7 +48,7 @@ inline bool PortFarRecordsAppend(PortFarRecords &records, uint32_t tag, const vo
 inline bool PortFarRecordsRead(const PortFarRecords &records, size_t *cursor, uint32_t *tag, const void **data,
                                uint32_t *bytes)
 {
-    if (*cursor == records.used)
+    if (!records.storage || *cursor == records.used)
         return false;
     if (*cursor > records.used || records.used - *cursor < 2 * sizeof(uint32_t))
         return false;
@@ -60,6 +60,74 @@ inline bool PortFarRecordsRead(const PortFarRecords &records, size_t *cursor, ui
         return false;
     *data = in + 2 * sizeof(uint32_t);
     *cursor += size;
+    return true;
+}
+
+// Far-pass command submission modes selectable at startup or via test scripts.
+enum PortFarListMode {
+    PORT_FAR_LIST_INLINE = 0,
+    PORT_FAR_LIST_MAIN = 1,
+    PORT_FAR_LIST_WORKER = 2,
+};
+
+// Inputs governing whether a far-pass frame may record an isolated command list.
+struct PortFarBeginState {
+    bool verifyEnabled;
+    unsigned listMode;
+    bool core2Available;
+    bool stereoActive;
+    bool directFrame;
+    bool comparePending;
+    bool farPassEnabled;
+    bool defaultVertexPath;
+    bool offscreenTarget;
+    bool viewValid;
+    int viewEyes;
+    bool topBound;
+    bool bottomPassActive;
+    bool buffersReady;
+    bool queueReady;
+};
+
+// Clamp any external mode value to a supported far-list mode.
+inline unsigned PortFarSanitizeListMode(int mode)
+{
+    if (mode == PORT_FAR_LIST_MAIN || mode == PORT_FAR_LIST_WORKER)
+        return (unsigned)mode;
+    return PORT_FAR_LIST_INLINE;
+}
+
+// Select worker offload by default only on New 3DS when Core 2 is active.
+inline unsigned PortFarDefaultListMode(bool new3ds, bool core0Only, bool skinInline)
+{
+    return (new3ds && !core0Only && !skinInline) ? (unsigned)PORT_FAR_LIST_WORKER : (unsigned)PORT_FAR_LIST_INLINE;
+}
+
+// Resolve effective list mode, disabling worker offload when Core 2 is unavailable.
+inline unsigned PortFarEffectiveListMode(unsigned listMode, bool core2Available)
+{
+    unsigned clean = PortFarSanitizeListMode((int)listMode);
+    if (clean == PORT_FAR_LIST_WORKER && !core2Available)
+        return PORT_FAR_LIST_INLINE;
+    return clean;
+}
+
+// Decide whether the current mono world pass may record isolated far-pass commands.
+inline bool PortFarShouldRecord(const PortFarBeginState &state)
+{
+    if (state.stereoActive)
+        return false;
+    unsigned effectiveList = PortFarEffectiveListMode(state.listMode, state.core2Available);
+    if (!state.verifyEnabled && effectiveList == PORT_FAR_LIST_INLINE)
+        return false;
+    if (!state.directFrame || state.comparePending || !state.farPassEnabled || !state.defaultVertexPath)
+        return false;
+    if (state.offscreenTarget || !state.viewValid || state.viewEyes != 1 || !state.topBound || state.bottomPassActive)
+        return false;
+    if (!state.buffersReady)
+        return false;
+    if (effectiveList != PORT_FAR_LIST_INLINE && !state.queueReady)
+        return false;
     return true;
 }
 

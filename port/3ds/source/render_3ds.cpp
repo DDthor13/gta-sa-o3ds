@@ -78,6 +78,9 @@ struct Citro3dContextHead {
 extern "C" Citro3dContextHead __C3D_Context;
 static_assert(offsetof(Citro3dContextHead, flags) == 0x20, "citro3d 1.7.1 context layout");
 
+bool PortTestCore0Requested();
+bool PortTestSkinInlineRequested();
+
 namespace {
 
 const int DISPLAY_WIDTH = 400;
@@ -1084,6 +1087,9 @@ struct FarVerifyState {
     bool broken;
     bool listActive;
     bool listPending;
+    bool core2Checked;
+    bool core2Available;
+    bool listModeExplicit;
     unsigned long long jobReplayTicks;
     unsigned listMode;
     unsigned wordReserve;
@@ -1114,17 +1120,21 @@ FarVerifyState farVerify;
 
 void FlushFarList();
 void CollectFarList();
+void RestoreFarBreakState(bool hadObject);
 
 void FarBreak(FarBreakReason reason)
 {
     if (!farVerify.recording)
         return;
+    bool hadObject = mainContext.objectValid;
     farVerify.recording = false;
     farVerify.broken = true;
     farVerify.stats.breaks[reason]++;
     if (farVerify.listMode) {
         farVerify.listStats.breaks++;
         FlushFarList();
+        if (reason != FAR_BREAK_DIRECT && reason != FAR_BREAK_PART && reason != FAR_BREAK_IM)
+            RestoreFarBreakState(hadObject);
     }
 }
 
@@ -1153,6 +1163,18 @@ void FarAppendObject(const float model[3][3], const float translation[3], const 
     FarAppend(FAR_RECORD_OBJECT, record);
 }
 
+void EnsureFarCore2Checked()
+{
+    if (farVerify.core2Checked)
+        return;
+    bool new3ds = false;
+    bool isNew3ds = R_SUCCEEDED(APT_CheckNew3DS(&new3ds)) && new3ds;
+    bool core0Only = PortTestCore0Requested();
+    bool skinInline = PortTestSkinInlineRequested();
+    farVerify.core2Available = isNew3ds && !core0Only && !skinInline;
+    farVerify.core2Checked = true;
+}
+
 void PrepareDirectComponents();
 void StartFarVerify()
 {
@@ -1162,15 +1184,26 @@ void StartFarVerify()
     farVerify.farBuffer = (u32 *)linearAlloc(64 * 1024 * sizeof(u32));
     if (!farVerify.records.storage || !farVerify.farBuffer)
         PortDiagFailure("far verify buffers", NULL, 0);
+    EnsureFarCore2Checked();
+    if (!farVerify.listModeExplicit)
+        farVerify.listMode = PortFarDefaultListMode(farVerify.core2Available, false, false);
+    else
+        farVerify.listMode = PortFarEffectiveListMode(farVerify.listMode, farVerify.core2Available);
 }
 
 void StopFarVerify()
 {
     CollectFarList();
+    farVerify.recording = false;
+    farVerify.listActive = false;
     free(farVerify.records.storage);
     farVerify.records.storage = NULL;
-    linearFree(farVerify.farBuffer);
-    farVerify.farBuffer = NULL;
+    farVerify.records.capacity = 0;
+    farVerify.records.used = 0;
+    if (farVerify.farBuffer) {
+        linearFree(farVerify.farBuffer);
+        farVerify.farBuffer = NULL;
+    }
 }
 
 // Room for words, keeping the frame-end reserve
@@ -1375,8 +1408,8 @@ void EnterDirect(RenderContext &c)
         PortDiagEvent("gpu writer", "already open entering direct mode");
         openLogged = true;
     }
-    // Sync citro3d to FLOAT_5 before C3Di_UpdateContext flushes attribute state to GPU
-    if (c.native.vertexLayout != PORT_WORLD_LAYOUT_FLOAT_5) {
+    // Sync citro3d to FLOAT_5 when layout or component validity requires refresh
+    if (c.native.vertexLayout != PORT_WORLD_LAYOUT_FLOAT_5 || !c.direct.componentsValid) {
         SetWorldAttributes();
         c.native.vertexLayout = PORT_WORLD_LAYOUT_FLOAT_5;
     }
@@ -1400,7 +1433,7 @@ void ExitDirect(RenderContext &c)
     if (!c.direct.active)
         return;
     // Restore FLOAT_5 vertex attributes so GPU hardware matches citro3d's expected state
-    if (c.direct.layout != PORT_WORLD_LAYOUT_FLOAT_5 && DirectRoom(c, 14))
+    if ((!c.direct.componentsValid || c.direct.layout != PORT_WORLD_LAYOUT_FLOAT_5) && DirectRoom(c, 14))
         WriteDirectComponents(c, PORT_WORLD_LAYOUT_FLOAT_5);
     // Publish direct commands to citro3d's offset before citro3d emits further commands
     PortGpuCommit(c.writer);
@@ -2174,6 +2207,9 @@ bool DemoteVramGameTexture(RasterData *data, bool gpuAlreadyIdle, bool immediate
 {
     if (!data || !data->allocated || !data->vram || !data->vramGameTex)
         return false;
+    // Drain any in-flight Core 2 far-list job before relocating a VRAM texture pointer.
+    if (farVerify.listPending)
+        CollectFarList();
     size_t bytes = data->gpuBytes;
     void *oldVram = data->texture.data;
     if (!oldVram || bytes < 16u || (bytes & 15u) != 0u || ((uintptr_t)oldVram & 15u) != 0u)
@@ -3028,6 +3064,8 @@ void InvalidateFarState(RenderContext &c)
     c.direct.units = 0xff;
     c.objectValid = false;
     c.passUniforms = true;
+    if (c.localCount == 0)
+        c.localCount = 1;
     C3D_BoolUnifsDirty[GPU_VERTEX_SHADER] = true;
 }
 
@@ -4039,8 +4077,8 @@ void ShutdownGraphics()
     PortStereoRecorderReset(stereo2dSlices);
     DeleteFogRamp();
     DeleteWhiteTexture();
-    StopFarVerify();
     C3D_Fini();
+    StopFarVerify();
     linearFree(transientBuffer);
     transientBuffer = NULL;
     // C3D_Fini waited for the GPU
@@ -5411,6 +5449,26 @@ void SetObjectMatrix(RenderContext &c, const float model[3][3], const float tran
         PortCountersUniforms(10);
 }
 
+// Record far object matrices without emitting redundant main-buffer uniform writes during listed capture
+void SubmitFarOrMainObject(const float model[3][3], const float translation[3], const float posOffset[3],
+                           const float posScale[3])
+{
+    if (farVerify.listActive && farVerify.recording) {
+        FarAppendObject(model, translation, posOffset, posScale);
+        if (farVerify.recording) {
+            memcpy(mainContext.objectModel, model, sizeof(mainContext.objectModel));
+            memcpy(mainContext.objectTranslation, translation, sizeof(mainContext.objectTranslation));
+            memcpy(mainContext.objectPosOffset, posOffset, sizeof(mainContext.objectPosOffset));
+            memcpy(mainContext.objectPosScale, posScale, sizeof(mainContext.objectPosScale));
+            mainContext.objectValid = true;
+            return;
+        }
+    } else {
+        FarAppendObject(model, translation, posOffset, posScale);
+    }
+    SetObjectMatrix(mainContext, model, translation, posOffset, posScale);
+}
+
 void SetUniform(RenderContext &c, int id, C3D_FVec &cached, bool &valid, float x, float y, float z, float w)
 {
     C3D_FVec value;
@@ -6008,8 +6066,7 @@ void PortRenderSetObjectPacked(const RwMatrix *ltm, const float posOffset[3], co
         translation[1] += ltm->pos.y;
         translation[2] += ltm->pos.z;
     }
-    FarAppendObject(model, translation, posOffset, posScale);
-    SetObjectMatrix(mainContext, model, translation, posOffset, posScale);
+    SubmitFarOrMainObject(model, translation, posOffset, posScale);
 }
 
 void PortRenderSetObject(const RwMatrix *ltm)
@@ -6125,8 +6182,7 @@ void PortRenderSetCameraRelative()
     static const float translation[3] = {0.0f, 0.0f, 0.0f};
     static const float offset[3] = {0.0f, 0.0f, 0.0f};
     static const float scale[3] = {1.0f, 1.0f, 1.0f};
-    FarAppendObject(model, translation, offset, scale);
-    SetObjectMatrix(mainContext, model, translation, offset, scale);
+    SubmitFarOrMainObject(model, translation, offset, scale);
 }
 
 const RwV3d *PortRenderViewOrigin()
@@ -6207,6 +6263,37 @@ void SetWorldLights(RenderContext &c, const PortWorldLights *lights)
         PortCountersUniforms(1 + 2 * count + (count > 0) + 3 * lights->locals + (lights->locals > 0));
 }
 
+namespace {
+
+// Re-emit staged object and light uniforms on main context after a mid-pass break
+void RestoreFarBreakState(bool hadObject)
+{
+    if (!mainContext.direct.active || !mainContext.writer.open)
+        return;
+    if (hadObject) {
+        float model[3][3];
+        float translation[3];
+        float posOffset[3];
+        float posScale[3];
+        memcpy(model, mainContext.objectModel, sizeof(model));
+        memcpy(translation, mainContext.objectTranslation, sizeof(translation));
+        memcpy(posOffset, mainContext.objectPosOffset, sizeof(posOffset));
+        memcpy(posScale, mainContext.objectPosScale, sizeof(posScale));
+        mainContext.objectValid = false;
+        SetObjectMatrix(mainContext, model, translation, posOffset, posScale);
+    }
+    PortWorldLights lightsCopy;
+    const PortWorldLights *lightsPtr = NULL;
+    if (mainContext.currentLightsValid) {
+        lightsCopy = mainContext.currentLights;
+        lightsPtr = &lightsCopy;
+    }
+    mainContext.uniformCache.lightsValid = false;
+    SetWorldLights(mainContext, lightsPtr);
+}
+
+}  // namespace
+
 void PortRenderSetLights(const PortWorldLights *lights)
 {
     PortWorldLights resolved;
@@ -6235,6 +6322,16 @@ void PortRenderSetLights(const PortWorldLights *lights)
         if (lights)
             record.lights = resolved;
         FarAppend(FAR_RECORD_LIGHTS, record);
+        if (farVerify.listActive && farVerify.recording) {
+            mainContext.lightsLit = lights != NULL;
+            mainContext.lightsDirectional = lights && lights->directionals > 0;
+            mainContext.lightsLocal = lights && lights->locals > 0;
+            mainContext.localCount = lights ? lights->locals : 0;
+            mainContext.currentLightsValid = lights != NULL;
+            if (lights)
+                mainContext.currentLights = resolved;
+            return;
+        }
     }
     SetWorldLights(mainContext, lights ? &resolved : NULL);
 }
@@ -6820,12 +6917,19 @@ void DeferFarList()
         return;
     farVerify.listActive = false;
     farVerify.recording = false;
+    if (farVerify.drawCount == 0) {
+        if (farVerify.records.used > 0)
+            InvalidateFarState(mainContext);
+        return;
+    }
     SendPart(mainContext, &__C3D_Context.gxQueue);
     if (PortSkinJobsFarStart(ReplayFarJob, NULL)) {
         farVerify.listPending = true;
         InvalidateFarState(mainContext);
         return;
     }
+    farVerify.core2Available = false;
+    farVerify.listMode = PORT_FAR_LIST_INLINE;
     ReplayFarListOnMain();
 }
 
@@ -6836,6 +6940,11 @@ void FlushFarList()
         return;
     farVerify.listActive = false;
     farVerify.recording = false;
+    if (farVerify.drawCount == 0) {
+        if (farVerify.records.used > 0)
+            InvalidateFarState(mainContext);
+        return;
+    }
     SendPart(mainContext, &__C3D_Context.gxQueue);
     ReplayFarListOnMain();
 }
@@ -6899,7 +7008,9 @@ void PortRenderSetFarVerify(bool enabled)
 void PortRenderSetFarList(int mode)
 {
     CollectFarList();
-    farVerify.listMode = (unsigned)mode;
+    EnsureFarCore2Checked();
+    farVerify.listModeExplicit = true;
+    farVerify.listMode = PortFarEffectiveListMode((unsigned)mode, farVerify.core2Available);
     farVerify.recording = false;
     farVerify.listActive = false;
     memset(&farVerify.listStats, 0, sizeof(farVerify.listStats));
@@ -6907,28 +7018,54 @@ void PortRenderSetFarList(int mode)
 
 void PortRenderFarBegin()
 {
+    CollectFarList();
     farVerify.recording = false;
     farVerify.broken = false;
     farVerify.listActive = false;
+    bool stereoActive = frameStereoActive || stereoState.active || stereoOutputActive || stereoReplaying ||
+                        stereo3dSlices.active || stereo2dSlices.active || mainContext.view.eyes > 1;
+    if (stereoActive)
+        return;
     if (farVerify.enabled) {
         farVerify.frame = farVerify.totalFrames++;
         farVerify.stats.frames++;
     }
     if (farVerify.listMode)
         farVerify.listStats.frames++;
-    if (!farVerify.enabled && !farVerify.listMode)
-        return;
-    if (!mainContext.direct.frame || !mainContext.direct.active || compare.pending || !PortDrawPassOn(PORT_PASS_FAR) ||
-        !DefaultVertexPath() || !farVerify.records.storage || !farVerify.farBuffer)
-        return;
+    PortFarBeginState beginState = {
+        farVerify.enabled,
+        farVerify.listMode,
+        farVerify.core2Available,
+        stereoActive,
+        mainContext.direct.frame,
+        compare.pending,
+        PortDrawPassOn(PORT_PASS_FAR),
+        DefaultVertexPath(),
+        mainContext.view.offscreenTarget != NULL,
+        mainContext.view.valid,
+        mainContext.view.eyes,
+        topBound,
+        bottomPassActive,
+        farVerify.records.storage != NULL && farVerify.farBuffer != NULL,
+        true,
+    };
     // Ensure two extra GX queue entries remain free for split and replayed list
     if (farVerify.listMode) {
         gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
-        if (queue->numEntries + PartsQueueReserve() + 2 > queue->maxEntries)
-            return;
+        beginState.queueReady = queue->numEntries + PartsQueueReserve() + 2 <= queue->maxEntries;
     }
+    if (!PortFarShouldRecord(beginState))
+        return;
+    // Restore world direct mode after batched GPU-skinned peds before snapshotting context state
+    FlushColourFilter(mainContext);
+    UseProgram(mainContext, PROGRAM_WORLD);
+    UnbindPedLightEnv(mainContext);
+    EnterDirect(mainContext);
+    if (!mainContext.direct.active)
+        return;
     farVerify.recording = true;
-    farVerify.listActive = farVerify.listMode != 0;
+    farVerify.listActive =
+        PortFarEffectiveListMode(farVerify.listMode, farVerify.core2Available) != PORT_FAR_LIST_INLINE;
     farVerify.recordCount = 0;
     farVerify.drawCount = 0;
     farVerify.wordReserve = 0;
@@ -6945,7 +7082,7 @@ void PortRenderFarEnd()
 {
     if (farVerify.listMode) {
         // Mode 2 offloads intact far-pass command generation to a background worker job
-        if (farVerify.listMode == 2)
+        if (farVerify.listMode == PORT_FAR_LIST_WORKER)
             DeferFarList();
         else
             FlushFarList();
@@ -7020,6 +7157,8 @@ void PortRenderEndPasses()
 // - one indexed buffered draw per eye
 bool PortRenderDrawMesh(const PortWorldMesh &mesh)
 {
+    // Capture parts.count before FlushColourFilter and UseProgram in case a break splits
+    unsigned partsBefore = parts.count;
     FlushColourFilter(mainContext);
     bool timing = mainContext.main && PortCountersTiming();
     unsigned long long stage = timing ? PortCountersNow() : 0;
@@ -7069,8 +7208,10 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     ResolvedDraw resolved;
     ResolveDraw(mainContext, mesh, texture, grass, resolved);
     bool listed = false;
-    // Capture parts.count before FarBreak in case breaking flushes and starts a new list
-    unsigned partsBefore = parts.count;
+    if (parts.count != partsBefore) {
+        commandStart = PortGpuWords(mainContext.writer);
+        partsBefore = parts.count;
+    }
     if (farVerify.recording) {
         if (mesh.drawClass == PORT_DRAW_IM3D)
             FarBreak(FAR_BREAK_IM);
@@ -8487,7 +8628,6 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         UpdateIm2DProjection(mainContext);
         return TRUE;
     }
-    CollectFarList();
     // Reuse bound topTarget without re-emitting framebuffer target commands mid-scene
     if (frameActive && topBound && !mainContext.view.offscreenTarget) {
         UpdateIm2DProjection(mainContext);
@@ -8495,6 +8635,7 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
             SetupView(mainContext, (RwCamera *)cameraIn);
         return TRUE;
     }
+    CollectFarList();
     // Return control to citro3d before switching active render target
     ExitDirect(mainContext);
     if (!EnsureFrameBegun(true))
@@ -8594,8 +8735,8 @@ RwBool CameraClear(void *cameraOut, void *colorIn, RwInt32 mode)
                 return TRUE;
             bits = C3D_CLEAR_COLOR;
         }
-        bool hasPending = mainContext.direct.drawn || farVerify.recording || mainContext.writer.open ||
-                          PortGpuWords(mainContext.writer) > 0;
+        bool hasPending = mainContext.direct.drawn || farVerify.recording || farVerify.listPending ||
+                          mainContext.writer.open || PortGpuWords(mainContext.writer) > 0;
         if (hasPending)
             FlushAndSplitFrame(4);
         else
@@ -8609,7 +8750,8 @@ RwBool CameraClear(void *cameraOut, void *colorIn, RwInt32 mode)
     topNeedsBeginClear = false;
     FlushColourFilter(mainContext);
     bool hasPending = parts.count > 0 || mainContext.frameStats.draws > 0 || mainContext.direct.drawn ||
-                      farVerify.recording || mainContext.writer.open || PortGpuWords(mainContext.writer) > 0;
+                      farVerify.recording || farVerify.listPending || mainContext.writer.open ||
+                      PortGpuWords(mainContext.writer) > 0;
     CollectFarList();
     FarBreak(FAR_BREAK_PART);
     ExitDirect(mainContext);

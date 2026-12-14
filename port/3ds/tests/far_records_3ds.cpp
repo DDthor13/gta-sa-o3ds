@@ -11,8 +11,29 @@
         }                                                                                                              \
     } while (0)
 
-// Verify far-pass record append, iteration order, and capacity enforcement
-int main()
+// Verify far-pass record buffer operations and mode eligibility rules
+static PortFarBeginState MakeEligibleState()
+{
+    PortFarBeginState state;
+    state.verifyEnabled = false;
+    state.listMode = PORT_FAR_LIST_WORKER;
+    state.core2Available = true;
+    state.stereoActive = false;
+    state.directFrame = true;
+    state.comparePending = false;
+    state.farPassEnabled = true;
+    state.defaultVertexPath = true;
+    state.offscreenTarget = false;
+    state.viewValid = true;
+    state.viewEyes = 1;
+    state.topBound = true;
+    state.bottomPassActive = false;
+    state.buffersReady = true;
+    state.queueReady = true;
+    return state;
+}
+
+static void CheckRecordsBuffer()
 {
     uint8_t storage[64];
     PortFarRecords records = {storage, sizeof(storage), 0};
@@ -44,8 +65,116 @@ int main()
     CHECK(memcmp(data, payload, sizeof(payload)) == 0);
     CHECK(!PortFarRecordsRead(full, &cursor, &tag, &data, &bytes));
 
+    PortFarRecords nullStorage = {NULL, 64, 16};
+    cursor = 0;
+    CHECK(!PortFarRecordsRead(nullStorage, &cursor, &tag, &data, &bytes));
+
     PortFarRecordsReset(records);
     CHECK(records.used == 0);
+}
+
+static void CheckListModePolicies()
+{
+    CHECK(PortFarSanitizeListMode(0) == PORT_FAR_LIST_INLINE);
+    CHECK(PortFarSanitizeListMode(1) == PORT_FAR_LIST_MAIN);
+    CHECK(PortFarSanitizeListMode(2) == PORT_FAR_LIST_WORKER);
+    CHECK(PortFarSanitizeListMode(-1) == PORT_FAR_LIST_INLINE);
+    CHECK(PortFarSanitizeListMode(3) == PORT_FAR_LIST_INLINE);
+
+    // Worker offload is enabled by default only on New 3DS without core0-only or skin-inline
+    CHECK(PortFarDefaultListMode(true, false, false) == PORT_FAR_LIST_WORKER);
+    CHECK(PortFarDefaultListMode(false, false, false) == PORT_FAR_LIST_INLINE);
+    CHECK(PortFarDefaultListMode(true, true, false) == PORT_FAR_LIST_INLINE);
+    CHECK(PortFarDefaultListMode(true, false, true) == PORT_FAR_LIST_INLINE);
+
+    // Core 2 unavailability forces mode 2 back to inline while leaving mode 1 intact
+    CHECK(PortFarEffectiveListMode(PORT_FAR_LIST_WORKER, true) == PORT_FAR_LIST_WORKER);
+    CHECK(PortFarEffectiveListMode(PORT_FAR_LIST_WORKER, false) == PORT_FAR_LIST_INLINE);
+    CHECK(PortFarEffectiveListMode(PORT_FAR_LIST_MAIN, false) == PORT_FAR_LIST_MAIN);
+    CHECK(PortFarEffectiveListMode(PORT_FAR_LIST_INLINE, true) == PORT_FAR_LIST_INLINE);
+}
+
+static void CheckRecordingEligibility()
+{
+    PortFarBeginState state = MakeEligibleState();
+    CHECK(PortFarShouldRecord(state));
+
+    // Stereo 3D must always fall back to inline main-context draws for right-eye slice capture
+    PortFarBeginState stereo = state;
+    stereo.stereoActive = true;
+    CHECK(!PortFarShouldRecord(stereo));
+    stereo.verifyEnabled = true;
+    CHECK(!PortFarShouldRecord(stereo));
+
+    // Core 2 worker mode falls back cleanly to inline drawing when Core 2 is unavailable
+    PortFarBeginState noCore2 = state;
+    noCore2.core2Available = false;
+    CHECK(!PortFarShouldRecord(noCore2));
+    noCore2.listMode = PORT_FAR_LIST_MAIN;
+    CHECK(PortFarShouldRecord(noCore2));
+    noCore2.listMode = PORT_FAR_LIST_WORKER;
+    noCore2.verifyEnabled = true;
+    CHECK(PortFarShouldRecord(noCore2));
+
+    // Inline mode without verification does not record
+    PortFarBeginState inlineOnly = state;
+    inlineOnly.listMode = PORT_FAR_LIST_INLINE;
+    CHECK(!PortFarShouldRecord(inlineOnly));
+    inlineOnly.verifyEnabled = true;
+    inlineOnly.queueReady = false;
+    CHECK(PortFarShouldRecord(inlineOnly));
+
+    // Offscreen targets, bottom-screen passes, unready queues, and non-default paths skip recording
+    PortFarBeginState bad = state;
+    bad.directFrame = false;
+    CHECK(!PortFarShouldRecord(bad));
+
+    bad = state;
+    bad.comparePending = true;
+    CHECK(!PortFarShouldRecord(bad));
+
+    bad = state;
+    bad.farPassEnabled = false;
+    CHECK(!PortFarShouldRecord(bad));
+
+    bad = state;
+    bad.defaultVertexPath = false;
+    CHECK(!PortFarShouldRecord(bad));
+
+    bad = state;
+    bad.offscreenTarget = true;
+    CHECK(!PortFarShouldRecord(bad));
+
+    bad = state;
+    bad.viewValid = false;
+    CHECK(!PortFarShouldRecord(bad));
+
+    bad = state;
+    bad.viewEyes = 2;
+    CHECK(!PortFarShouldRecord(bad));
+
+    bad = state;
+    bad.topBound = false;
+    CHECK(!PortFarShouldRecord(bad));
+
+    bad = state;
+    bad.bottomPassActive = true;
+    CHECK(!PortFarShouldRecord(bad));
+
+    bad = state;
+    bad.buffersReady = false;
+    CHECK(!PortFarShouldRecord(bad));
+
+    bad = state;
+    bad.queueReady = false;
+    CHECK(!PortFarShouldRecord(bad));
+}
+
+int main()
+{
+    CheckRecordsBuffer();
+    CheckListModePolicies();
+    CheckRecordingEligibility();
     printf("far_records_3ds: ok\n");
     return 0;
 }
