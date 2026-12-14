@@ -334,6 +334,8 @@ struct WorldUniforms {
     int uvTransform;
     // Off-axis horizontal shift parameters for stereoscopic 3D projection
     int stereoParams;
+    // Stereoscopic optical infinity flag forcing skybox vertices onto maximum disparity
+    int stereoInfinity;
 };
 
 // Uniform register locations shared across programs in skin_shaders.shbin
@@ -401,6 +403,9 @@ size_t lockedTextureBytes;
 C3D_RenderTarget *topTarget;
 // Right-eye render target sharing depth and stencil with topTarget
 C3D_RenderTarget *topTargetRight;
+C3D_RenderTarget *postActiveTarget;
+int postActiveEye = -1;
+bool postStereoWas2dRecording;
 PortStereoState stereoState;
 bool stereoHostEnabled;
 bool stereoOutputActive;
@@ -417,10 +422,13 @@ PortStereoRecorder stereo3dSlices;
 PortStereoRecorder stereo2dSlices;
 bool stereo3dReplayedThisFrame;
 bool stereoReplaying;
+float stereoConvergenceZ = PORT_STEREO_CONVERGENCE_Z;
 float stereoLeftX;
 float stereoLeftY;
 float stereoRightX;
 float stereoRightY;
+unsigned long stereoOverflowCount;
+unsigned stereoFrameOverflows;
 RwUInt32 frameClearColor;
 unsigned long long stereoReplayTicks;
 unsigned stereoLastReplayUs;
@@ -432,6 +440,7 @@ shaderProgram_s worldProgram;
 shaderProgram_s grassProgram;
 bool grassProgramReady;
 int grassBendUniform = -1;
+int im2dDepthParamsUniform = -1;
 // Constant register base for wheel-set matrices following normalMatrix:
 // - omitted from MarkWorldUniforms because each set draw writes it fresh
 // - no other shader program shares these constant register slots
@@ -478,6 +487,7 @@ struct UniformCache {
     C3D_FVec specularHalf;
     C3D_FVec specularColor;
     C3D_FVec uvTransform;
+    C3D_FVec im2dDepthParams;
     u16 passBools;
     bool materialValid;
     bool surfaceValid;
@@ -492,6 +502,7 @@ struct UniformCache {
     bool specularColorValid;
     bool passBoolsValid;
     bool uvTransformValid;
+    bool im2dDepthValid;
 };
 unsigned sceneFrames;
 u64 sceneStartTick;
@@ -944,6 +955,7 @@ struct RenderContext {
     bool currentLightsValid;
     bool pedLightBound;
     bool passDiffuseEnv;
+    bool infinityDepth;
 };
 RenderContext mainContext = {
     {&gpuCmdBuf, &gpuCmdBufOffset, &gpuCmdBufSize, GX_RESERVED_WORDS, NULL, NULL, false},
@@ -2464,6 +2476,7 @@ void InvalidateUniformCache(RenderContext &c)
     c.uniformCache.specularColorValid = false;
     c.uniformCache.passBoolsValid = false;
     c.uniformCache.uvTransformValid = false;
+    c.uniformCache.im2dDepthValid = false;
 }
 
 // Helper LUT and light-environment functions for PICA200 per-fragment ped lighting
@@ -2835,6 +2848,7 @@ void FindWorldUniforms()
     worldUniforms.specular = WorldUniform("specular");
     worldUniforms.uvTransform = WorldUniform("uvTransform");
     worldUniforms.stereoParams = WorldUniform("stereoParams");
+    worldUniforms.stereoInfinity = WorldUniform("stereoInfinity");
 }
 
 // Touch uniform write pointers so citro3d marks them dirty for program rebinds:
@@ -2862,6 +2876,7 @@ void MarkWorldUniforms()
         {worldUniforms.specularColor, 1},
         {worldUniforms.uvTransform, 1},
         {worldUniforms.stereoParams, 1},
+        {im2dDepthParamsUniform, 1},
         {grassBendUniform, 1},
     };
     for (unsigned i = 0; i < sizeof(floats) / sizeof(floats[0]); i++)
@@ -2947,6 +2962,33 @@ void ApplyScissor(RenderContext &c, bool squeezed)
     c.native.scissorValid = true;
 }
 
+void UpdateIm2DDepthParams(RenderContext &c)
+{
+    if (im2dDepthParamsUniform < 0)
+        return;
+    C3D_FVec value;
+    if (!c.view.offscreenTarget && c.view.valid && c.view.nearPlane > 0.0f && c.view.farPlane > c.view.nearPlane) {
+        float invNear = 1.0f / c.view.nearPlane;
+        float invFar = 1.0f / c.view.farPlane;
+        value.x = invNear;
+        value.y = -(invNear - invFar);
+        value.z = 0.005f;
+        value.w = invFar;
+    } else {
+        value.x = 0.0f;
+        value.y = 0.0f;
+        value.z = 2.0f;
+        value.w = 0.0f;
+    }
+    if (c.uniformCache.im2dDepthValid && !memcmp(&value, &c.uniformCache.im2dDepthParams, sizeof(value)))
+        return;
+    SetFloatUniforms(c, im2dDepthParamsUniform, &value, 1);
+    c.uniformCache.im2dDepthParams = value;
+    c.uniformCache.im2dDepthValid = true;
+    if (c.main)
+        PortCountersUniforms(1);
+}
+
 // Programs share one DVLP: switching skips code upload
 // - the shared projection register is reloaded
 // - attribute layouts differ per program
@@ -2958,8 +3000,11 @@ void UseProgram(RenderContext &c, ShaderProgram program)
     } else {
         ApplyScissor(c, false);
     }
-    if (program == c.activeProgram)
+    if (program == c.activeProgram) {
+        if (program == PROGRAM_IM2D)
+            UpdateIm2DDepthParams(c);
         return;
+    }
     if (c.main)
         FarBreak(FAR_BREAK_PROGRAM);
     // Return GPU control to citro3d before switching shader programs
@@ -3012,6 +3057,8 @@ void UseProgram(RenderContext &c, ShaderProgram program)
         if (c.main)
             PortCountersUniforms(4);
     }
+    if (program == PROGRAM_IM2D)
+        UpdateIm2DDepthParams(c);
 }
 
 bool InitializeGraphics()
@@ -3110,6 +3157,36 @@ bool InitializeGraphics()
     mainContext.activeProgram = PROGRAM_IM2D;
     mainContext.projectionProgram = PROGRAM_IM2D;
     FindWorldUniforms();
+    im2dDepthParamsUniform = shaderInstanceGetUniformLocation(im2dProgram.vertexShader, "im2dDepthParams");
+    if (shaderInstanceGetUniformLocation(im2dProgram.vertexShader, "stereoParams") != worldUniforms.stereoParams ||
+        im2dDepthParamsUniform < 0)
+        PortDiagFailure("renderer init", "im2d shader uniform mismatch", 0);
+    if (worldVariantReady[WORLD_APART]) {
+        shaderInstance_s *avsh = worldApartProgram.vertexShader;
+        bool match = shaderInstanceGetUniformLocation(avsh, "projection") == worldUniforms.projection &&
+                     shaderInstanceGetUniformLocation(avsh, "modelview") == worldUniforms.modelview &&
+                     shaderInstanceGetUniformLocation(avsh, "materialColor") == worldUniforms.materialColor &&
+                     shaderInstanceGetUniformLocation(avsh, "uvTransform") == worldUniforms.uvTransform &&
+                     shaderInstanceGetUniformLocation(avsh, "stereoParams") == worldUniforms.stereoParams &&
+                     shaderInstanceGetUniformLocation(avsh, "stereoInfinity") == worldUniforms.stereoInfinity;
+        if (!match) {
+            worldVariantReady[WORLD_APART] = false;
+            PortDiagFailure("renderer init", "world apart uniform mismatch", 0);
+        }
+    }
+    if (worldVariantReady[WORLD_SHORT]) {
+        shaderInstance_s *svsh = worldShortProgram.vertexShader;
+        bool match = shaderInstanceGetUniformLocation(svsh, "projection") == worldUniforms.projection &&
+                     shaderInstanceGetUniformLocation(svsh, "modelview") == worldUniforms.modelview &&
+                     shaderInstanceGetUniformLocation(svsh, "materialColor") == worldUniforms.materialColor &&
+                     shaderInstanceGetUniformLocation(svsh, "uvTransform") == worldUniforms.uvTransform &&
+                     shaderInstanceGetUniformLocation(svsh, "stereoParams") == worldUniforms.stereoParams &&
+                     shaderInstanceGetUniformLocation(svsh, "stereoInfinity") == worldUniforms.stereoInfinity;
+        if (!match) {
+            worldVariantReady[WORLD_SHORT] = false;
+            PortDiagFailure("renderer init", "world short uniform mismatch", 0);
+        }
+    }
     if (pedProgramReady) {
         bool match =
             shaderInstanceGetUniformLocation(pedProgram.vertexShader, "projection") == worldUniforms.projection &&
@@ -3193,9 +3270,11 @@ bool InitializeGraphics()
             PortDiagFailure("renderer init", "skin ped shader uniform mismatch", 0);
         }
     }
-    // Zero stereoscopic shift uniform at startup so mono paths stay aligned
+    // Zero stereoscopic shift uniform and gate 2D depth recovery at startup
     if (worldUniforms.stereoParams >= 0)
         C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.stereoParams, 0.0f, 0.0f, 0.0f, 0.0f);
+    if (im2dDepthParamsUniform >= 0)
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, im2dDepthParamsUniform, 0.0f, 0.0f, 2.0f, 0.0f);
     // RenderWare screen space: y grows downward
     Mtx_OrthoTilt(&im2dProjection, 0.0f, 400.0f, 240.0f, 0.0f, 0.0f, 1.0f, true);
     im2dProjectionLeft = 0.0f;
@@ -3221,6 +3300,12 @@ bool InitializeGraphics()
     stereoReplaying = false;
     stereoLastReplayUs = 0;
     stereoLastSliceCount = 0;
+    stereoOverflowCount = 0;
+    stereoFrameOverflows = 0;
+    stereoConvergenceZ = PORT_STEREO_CONVERGENCE_Z;
+    postActiveTarget = topTarget;
+    postActiveEye = -1;
+    postStereoWas2dRecording = false;
     PortStereoRecorderReset(stereo3dSlices);
     PortStereoRecorderReset(stereo2dSlices);
     graphicsOpen = true;
@@ -3328,6 +3413,11 @@ void ShutdownGraphics()
     stereoOverrideActive = false;
     stereoOverrideEnabled = false;
     stereoOverrideSlider = 0.0f;
+    postActiveTarget = NULL;
+    postActiveEye = -1;
+    postStereoWas2dRecording = false;
+    mainContext.infinityDepth = false;
+    im2dDepthParamsUniform = -1;
     PortStereoRecorderReset(stereo3dSlices);
     PortStereoRecorderReset(stereo2dSlices);
     // Delete shared-depth right-eye render target before freeing primary topTarget
@@ -4642,6 +4732,9 @@ void SetupView(RenderContext &c, RwCamera *camera)
     } else if (c.projectionProgram == PROGRAM_WORLD) {
         c.projectionProgram = PROGRAM_NONE;
     }
+    c.uniformCache.im2dDepthValid = false;
+    if (c.activeProgram == PROGRAM_IM2D)
+        UpdateIm2DDepthParams(c);
 }
 
 // Compose modelview and normal matrices on the CPU using float32 camera-relative translation:
@@ -4717,9 +4810,11 @@ void SetUniform(RenderContext &c, int id, C3D_FVec &cached, bool &valid, float x
 }
 
 // Pack and cache world shader boolean flags as a bitmask before updating registers
-void SetBoolUniforms(RenderContext &c, bool lit, bool directionals, bool dayNight, bool fog, bool locals)
+void SetBoolUniforms(RenderContext &c, bool lit, bool directionals, bool dayNight, bool fog, bool locals,
+                     bool infinityDepth)
 {
-    u16 bits = (lit ? 1 : 0) | (directionals ? 2 : 0) | (dayNight ? 4 : 0) | (fog ? 8 : 0) | (locals ? 16 : 0);
+    u16 bits = (lit ? 1 : 0) | (directionals ? 2 : 0) | (dayNight ? 4 : 0) | (fog ? 8 : 0) | (locals ? 16 : 0) |
+               (infinityDepth ? 32 : 0);
     if (c.uniformCache.boolsValid && c.uniformCache.bools == bits)
         return;
     SetBoolUniform(c, worldUniforms.lit, lit);
@@ -4727,6 +4822,8 @@ void SetBoolUniforms(RenderContext &c, bool lit, bool directionals, bool dayNigh
     SetBoolUniform(c, worldUniforms.locals, locals);
     SetBoolUniform(c, worldUniforms.dayNight, dayNight);
     SetBoolUniform(c, worldUniforms.fog, fog);
+    if (worldUniforms.stereoInfinity >= 0x68)
+        SetBoolUniform(c, worldUniforms.stereoInfinity, infinityDepth);
     c.uniformCache.bools = bits;
     c.uniformCache.boolsValid = true;
     if (c.main)
@@ -5331,7 +5428,10 @@ void PortRenderSetWheelSet(const RwMatrix *const *ltms, int count)
         slot[3].z = 0.0f;
         slot[3].w = 1.0f;
     }
-    SetFloatUniforms(mainContext, wheelRowsUniform, rows, count * 7);
+    SetFloatUniforms(mainContext, worldUniforms.modelview, rows, 7);
+    if (count > 1)
+        SetFloatUniforms(mainContext, wheelRowsUniform, rows + 7, (count - 1) * 7);
+    mainContext.objectValid = false;
     if (mainContext.main)
         PortCountersUniforms(count * 7);
 }
@@ -5907,7 +6007,8 @@ void RecordDebugDraw(RenderContext &c, const PortWorldMesh &mesh, bool lit, bool
 bool WriteDraw(RenderContext &c, const PortWorldMesh &mesh, const ResolvedDraw &draw)
 {
     ApplyResolvedRenderState(c, draw.texture, true, draw.fogStage, draw.cull, draw.blendPass);
-    SetBoolUniforms(c, draw.lit, draw.directionals, c.dayNightBalance >= 0.0f, c.state.fog, draw.locals);
+    SetBoolUniforms(c, draw.lit, draw.directionals, c.dayNightBalance >= 0.0f, c.state.fog, draw.locals,
+                    mesh.infinityDepth);
     SetUniform(c, worldUniforms.materialColor, c.uniformCache.material, c.uniformCache.materialValid,
                mesh.color.red / 255.0f, mesh.color.green / 255.0f, mesh.color.blue / 255.0f,
                mesh.color.alpha / 255.0f);
@@ -6402,7 +6503,7 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     bool lit = mesh.lit && mainContext.lightsLit;
     SetBoolUniforms(mainContext, lit, lit && mesh.directionals && mainContext.lightsDirectional,
                     mainContext.dayNightBalance >= 0.0f, mainContext.state.fog,
-                    lit && mesh.directionals && mainContext.lightsLocal);
+                    lit && mesh.directionals && mainContext.lightsLocal, mesh.infinityDepth);
     SetUniform(mainContext, worldUniforms.materialColor, mainContext.uniformCache.material,
                mainContext.uniformCache.materialValid, mesh.color.red / 255.0f, mesh.color.green / 255.0f,
                mesh.color.blue / 255.0f, mesh.color.alpha / 255.0f);
@@ -7062,12 +7163,18 @@ bool EnsureCameraCopyStorage(RasterData *data, const PortCameraCopyLayout &layou
     return true;
 }
 
-// Copy topTarget colour buffer into a camera-texture raster via GX_TextureCopy
+C3D_RenderTarget *ActiveTopTarget()
+{
+    return postActiveTarget ? postActiveTarget : topTarget;
+}
+
+// Copy active top target colour buffer into a camera-texture raster via GX_TextureCopy
 RwBool RasterRenderFast(void *srcIn, void *rectIn, RwInt32)
 {
     RwRaster *src = (RwRaster *)srcIn;
     RwRaster *dest = RwRasterGetCurrentContext();
-    if (!graphicsOpen || !frameActive || !topTarget || !src || !dest)
+    C3D_RenderTarget *copyTarget = ActiveTopTarget();
+    if (!graphicsOpen || !frameActive || !copyTarget || !src || !dest)
         return FALSE;
     while (src->parent && src->parent != src)
         src = src->parent;
@@ -7117,7 +7224,7 @@ RwBool RasterRenderFast(void *srcIn, void *rectIn, RwInt32)
     u32 inDim = GX_BUFFER_DIM(layout.inLineUnits, layout.inGapUnits);
     u32 outDim = GX_BUFFER_DIM(layout.outLineUnits, layout.outGapUnits);
     u32 *outAddr = (u32 *)((u8 *)data->texture.data + layout.outByteOffset);
-    GX_TextureCopy((u32 *)topTarget->frameBuf.colorBuf, inDim, outAddr, outDim, (u32)layout.copyBytes,
+    GX_TextureCopy((u32 *)copyTarget->frameBuf.colorBuf, inDim, outAddr, outDim, (u32)layout.copyBytes,
                    GX_TRANSFER_RAW_COPY(1));
     data->cameraCopy = true;
     data->copyLayout = layout;
@@ -7256,8 +7363,11 @@ void BindStereoTargetPrefix(C3D_RenderTarget *target, float stereoX, float stere
     mainContext.native.scissorSqueezed = false;
     mainContext.native.scissorValid = true;
     ApplyViewSide();
-    if (worldUniforms.stereoParams >= 0)
-        C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.stereoParams, stereoX, stereoY, 0.0f, 0.0f);
+    if (worldUniforms.stereoParams >= 0) {
+        float packed[4];
+        PortStereoPackUniform(stereoX, stereoY, packed);
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.stereoParams, packed[0], packed[1], packed[2], packed[3]);
+    }
     C3D_TexBind(1, &fogRamp);
     // Flush target framebuffer, viewport, scissor, and stereo uniform before recording or replaying
     C3Di_UpdateContext();
@@ -7356,7 +7466,8 @@ RwBool RasterShow(void *, void *, RwInt32)
         }
         stereoLastReplayUs = stereoOutputActive ? (unsigned)(stereoReplayTicks * 1000000ULL / SYSCLOCK_ARM11) : 0u;
         stereoLastSliceCount = stereoOutputActive ? (stereo3dSlices.count + stereo2dSlices.count) : 0u;
-        PortCountersStereo(stereoOutputActive, stereoReplayTicks, stereo3dSlices.count, stereo2dSlices.count);
+        PortCountersStereo(stereoOutputActive, stereoReplayTicks, stereo3dSlices.count, stereo2dSlices.count,
+                           stereoFrameOverflows);
         size_t commandBytes = (size_t)(C3D_GetCmdBufUsage() * GX_COMMAND_BUFFER_BYTES);
         unsigned long long ending = PortCountersNow();
         unsigned long long latch = PortCountersNow();
@@ -7401,6 +7512,11 @@ RwBool RasterShow(void *, void *, RwInt32)
         stereoPhase = STEREO_PHASE_NONE;
         stereo3dReplayedThisFrame = false;
         stereoReplaying = false;
+        stereoFrameOverflows = 0;
+        postActiveEye = -1;
+        postActiveTarget = topTarget;
+        postStereoWas2dRecording = false;
+        mainContext.infinityDepth = false;
         PortStereoRecorderReset(stereo3dSlices);
         PortStereoRecorderReset(stereo2dSlices);
         mainContext.view.offscreenTarget = NULL;
@@ -7505,10 +7621,15 @@ bool EnsureFrameBegun(bool forTopTarget)
     stereo3dReplayedThisFrame = false;
     stereoReplaying = false;
     stereoReplayTicks = 0;
+    stereoFrameOverflows = 0;
+    postActiveEye = -1;
+    postActiveTarget = topTarget;
+    postStereoWas2dRecording = false;
+    mainContext.infinityDepth = false;
     frameClearColor = BEGIN_CLEAR_COLOUR;
-    PortStereoEyeParams(stereoState.slider, -1, PORT_STEREO_MAX_NDC_SHIFT, PORT_STEREO_CONVERGENCE_Z, &stereoLeftX,
+    PortStereoEyeParams(stereoState.slider, -1, PORT_STEREO_MAX_NDC_SHIFT, stereoConvergenceZ, &stereoLeftX,
                         &stereoLeftY);
-    PortStereoEyeParams(stereoState.slider, 1, PORT_STEREO_MAX_NDC_SHIFT, PORT_STEREO_CONVERGENCE_Z, &stereoRightX,
+    PortStereoEyeParams(stereoState.slider, 1, PORT_STEREO_MAX_NDC_SHIFT, stereoConvergenceZ, &stereoRightX,
                         &stereoRightY);
     mainContext.view.offscreenTarget = NULL;
     mainContext.view.offscreenWidth = 0;
@@ -7594,22 +7715,33 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         topNeedsBeginClear = false;
     }
     if (stereoOutputActive) {
-        bool in2d = stereoPhase == STEREO_PHASE_2D;
-        BindStereoTargetPrefix(topTarget, in2d ? 0.0f : stereoLeftX, in2d ? 0.0f : stereoLeftY, true);
+        C3D_RenderTarget *target = ActiveTopTarget();
+        float sx = 0.0f;
+        float sy = 0.0f;
+        if (postActiveEye == 0 || stereoPhase != STEREO_PHASE_2D) {
+            sx = stereoLeftX;
+            sy = stereoLeftY;
+        } else if (postActiveEye == 1) {
+            sx = stereoRightX;
+            sy = stereoRightY;
+        }
+        BindStereoTargetPrefix(target, sx, sy, true);
         InvalidateStereoDrawState();
         topBound = true;
         UpdateIm2DProjection(mainContext);
         if (cameraIn)
             SetupView(mainContext, (RwCamera *)cameraIn);
-        if (stereoPhase == STEREO_PHASE_NONE)
-            stereoPhase = STEREO_PHASE_3D;
-        if (stereoPhase == STEREO_PHASE_3D)
-            stereo3dSlices.active = true;
-        else
-            stereo2dSlices.active = true;
+        if (postActiveEye < 0) {
+            if (stereoPhase == STEREO_PHASE_NONE)
+                stereoPhase = STEREO_PHASE_3D;
+            if (stereoPhase == STEREO_PHASE_3D)
+                stereo3dSlices.active = true;
+            else
+                stereo2dSlices.active = true;
+        }
         return TRUE;
     }
-    C3D_FrameDrawOn(topTarget);
+    C3D_FrameDrawOn(ActiveTopTarget());
     // Record that C3D_FrameDrawOn cleared the hardware scissor register
     mainContext.native.scissorSqueezed = false;
     mainContext.native.scissorValid = true;
@@ -8550,6 +8682,76 @@ unsigned PortRenderStereoSliceCount()
     return stereoLastSliceCount;
 }
 
+unsigned PortRenderStereoOverflowCount()
+{
+    return (unsigned)stereoOverflowCount;
+}
+
+void PortRenderSetStereoContext(bool inInterior, bool closeAim)
+{
+    stereoConvergenceZ = PortStereoConvergenceForContext(inInterior, closeAim);
+}
+
+void PortRenderSetInfinityDepth(bool enabled)
+{
+    mainContext.infinityDepth = enabled;
+}
+
+bool PortRenderInfinityDepth()
+{
+    return mainContext.infinityDepth;
+}
+
+bool PortRenderPostBeginEye(int eye)
+{
+    if (!frameActive || !stereoOutputActive || !topTargetRight || (eye != 0 && eye != 1))
+        return false;
+    if (eye == 0)
+        postStereoWas2dRecording = stereo2dSlices.active;
+    stereo2dSlices.active = false;
+    FlushColourFilter(mainContext);
+    CollectFarList();
+    ExitDirect(mainContext);
+    UnbindPedLightEnv(mainContext);
+    if (mainContext.direct.drawn || farVerify.recording || mainContext.writer.open ||
+        PortGpuWords(mainContext.writer) > 0 || transientUsed != parts.flushed ||
+        (__C3D_Context.flags & BIT(1)) != 0)
+        FlushAndSplitFrame(4);
+    C3D_RenderTarget *target = eye == 0 ? topTarget : topTargetRight;
+    float sx = eye == 0 ? stereoLeftX : stereoRightX;
+    float sy = eye == 0 ? stereoLeftY : stereoRightY;
+    postActiveEye = eye;
+    postActiveTarget = target;
+    BindStereoTargetPrefix(target, sx, sy, true);
+    InvalidateStereoDrawState();
+    topBound = true;
+    return true;
+}
+
+void PortRenderPostEnd()
+{
+    if (postActiveEye < 0)
+        return;
+    FlushColourFilter(mainContext);
+    CollectFarList();
+    ExitDirect(mainContext);
+    UnbindPedLightEnv(mainContext);
+    if (mainContext.direct.drawn || farVerify.recording || mainContext.writer.open ||
+        PortGpuWords(mainContext.writer) > 0 || transientUsed != parts.flushed ||
+        (__C3D_Context.flags & BIT(1)) != 0)
+        FlushAndSplitFrame(4);
+    postActiveEye = -1;
+    postActiveTarget = topTarget;
+    if (frameActive && stereoOutputActive && topTarget) {
+        BindStereoTargetPrefix(topTarget, 0.0f, 0.0f, true);
+        InvalidateStereoDrawState();
+        topBound = true;
+    }
+    stereo2dSlices.active =
+        frameActive && stereoOutputActive && stereoPhase == STEREO_PHASE_2D && postStereoWas2dRecording;
+    postStereoWas2dRecording = false;
+}
+
 void PortRenderEnd3D()
 {
     if (!frameActive || !stereoOutputActive || stereoPhase != STEREO_PHASE_3D || stereo3dReplayedThisFrame)
@@ -8638,7 +8840,8 @@ void DrawBloomQuad(float u00, float v00, float u10, float v10, float u01, float 
 // Run 4-pass hardware bright-pass, separable blur, and additive bloom composite onto top targets
 bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensity)
 {
-    if (!graphicsOpen || !frameActive || !topTarget || !frontBuffer || intensity <= 0)
+    C3D_RenderTarget *dstTarget = ActiveTopTarget();
+    if (!graphicsOpen || !frameActive || !dstTarget || !frontBuffer || intensity <= 0)
         return false;
     while (frontBuffer->parent && frontBuffer->parent != frontBuffer)
         frontBuffer = frontBuffer->parent;
@@ -8651,7 +8854,7 @@ bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensit
         return false;
     bloomUsedThisFrame = true;
 
-    int stereoEyes = ((stereoState.active && topTargetRight != NULL) || mainContext.view.eyes > 1) ? 2 : 1;
+    bool dualComposite = postActiveEye < 0 && stereoOutputActive && topTargetRight != NULL;
     // Skip entry split when no GPU commands were queued since the last split
     bool hasPending = mainContext.direct.active || mainContext.direct.drawn || farVerify.recording ||
                       farVerify.listPending || mainContext.writer.open || PortGpuWords(mainContext.writer) > 0 ||
@@ -8664,12 +8867,14 @@ bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensit
     bool was2dRecording = stereo2dSlices.active;
     stereo2dSlices.active = false;
 
-    // Full-screen tilted ortho matching topTarget and bloomTargets
+    // Full-screen tilted ortho matching top targets and bloomTargets with stereo depth disabled
     C3D_BindProgram(&im2dProgram);
     SetIm2DAttributes();
     C3D_Mtx bloomProj;
     Mtx_OrthoTilt(&bloomProj, 0.0f, (float)DISPLAY_WIDTH, (float)DISPLAY_HEIGHT, 0.0f, 0.0f, 1.0f, true);
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &bloomProj);
+    if (im2dDepthParamsUniform >= 0)
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, im2dDepthParamsUniform, 0.0f, 0.0f, 2.0f, 0.0f);
 
     C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
     C3D_AlphaTest(false, GPU_ALWAYS, 0);
@@ -8770,21 +8975,21 @@ bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensit
         DrawBloomQuad(1.0f + du, 1.0f, 1.0f + du, 0.0f, du, 1.0f, du, 0.0f, w, w, w, 1.0f);
     }
 
-    EnsureGxQueueRoom(stereoEyes > 1 ? 5 : 4);
+    EnsureGxQueueRoom(dualComposite ? 5 : 4);
     C3D_FrameSplit(GX_CMDLIST_FLUSH);
 
-    // Pass 4: additive composite onto topTargetRight (if stereo) and topTarget
+    // Pass 4: additive composite onto active target (or both eyes outside sequential post mode)
     float scale = (float)intensity * (4.0f / 255.0f);
     if (scale > 0.85f)
         scale = 0.85f;
     C3D_TexBind(0, &bloomTex[0]);
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ONE, GPU_ZERO, GPU_ONE);
-    if (stereoOutputActive && topTargetRight) {
+    if (dualComposite) {
         C3D_FrameDrawOn(topTargetRight);
         ApplyViewSide();
         DrawBloomQuad(1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, scale, scale, scale, 1.0f);
     }
-    C3D_FrameDrawOn(topTarget);
+    C3D_FrameDrawOn(dstTarget);
     ApplyViewSide();
     DrawBloomQuad(1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, scale, scale, scale, 1.0f);
 
@@ -8854,10 +9059,13 @@ extern "C" Result __wrap_GX_ProcessCommandList(u32 *buffer, u32 size, u8 flags)
 {
     if (stereoOutputActive && !stereoReplaying && buffer && size >= sizeof(u32)) {
         u32 words = size / sizeof(u32);
-        if (stereo3dSlices.active)
-            PortStereoRecorderAdd(stereo3dSlices, buffer, words);
-        else if (stereo2dSlices.active)
-            PortStereoRecorderAdd(stereo2dSlices, buffer, words);
+        if (stereo3dSlices.active && !PortStereoRecorderAdd(stereo3dSlices, buffer, words)) {
+            stereoOverflowCount++;
+            stereoFrameOverflows++;
+        } else if (stereo2dSlices.active && !PortStereoRecorderAdd(stereo2dSlices, buffer, words)) {
+            stereoOverflowCount++;
+            stereoFrameOverflows++;
+        }
     }
     if (commandChecksum.enabled && !stereoReplaying) {
         u32 words = size / sizeof(u32);

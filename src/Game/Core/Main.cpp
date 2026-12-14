@@ -999,6 +999,9 @@ void DoFade()
 
 void FrontendIdle()
 {
+#ifdef PLATFORM_3DS
+    PortRenderSetStereoContext(false, false);
+#endif
     CDraw::CalculateAspectRatio();
     CTimer::Update();
     CSprite2d::SetRecipNearClip();
@@ -1055,6 +1058,19 @@ void Idle(void *param)
     CGame::Process();
 
 #ifdef PLATFORM_3DS
+    {
+        bool inInterior = CGame::currArea != AREA_MAIN_MAP;
+        Int16 camMode = TheCamera.Cams[TheCamera.ActiveCam].Mode;
+        bool closeAim = camMode == CCam::MODE_AIMING || camMode == CCam::MODE_AIMWEAPON ||
+                        camMode == CCam::MODE_AIMWEAPON_FROMCAR || camMode == CCam::MODE_AIMWEAPON_ATTACHED ||
+                        camMode == CCam::MODE_1STPERSON || camMode == CCam::MODE_1STPERSON_RUNABOUT ||
+                        camMode == CCam::MODE_M16_1STPERSON || camMode == CCam::MODE_M16_1STPERSON_RUNABOUT ||
+                        camMode == CCam::MODE_SNIPER || camMode == CCam::MODE_SNIPER_RUNABOUT ||
+                        camMode == CCam::MODE_ROCKETLAUNCHER || camMode == CCam::MODE_ROCKETLAUNCHER_RUNABOUT ||
+                        camMode == CCam::MODE_ROCKETLAUNCHER_HS || camMode == CCam::MODE_ROCKETLAUNCHER_RUNABOUT_HS ||
+                        camMode == CCam::MODE_HELICANNON_1STPERSON || camMode == CCam::MODE_CAMERA;
+        PortRenderSetStereoContext(inInterior, closeAim);
+    }
     if (!PortRepeatable())
 #endif
         PORT_UPDATE(PORT_UPDATE_AUDIO, AudioEngine.Service());

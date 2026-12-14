@@ -178,11 +178,12 @@ struct Totals {
     unsigned long long partLead;
     // Command list parts flushed at each pass tail boundary.
     unsigned partTail[3];
-    // Stereoscopic right-eye replay frames, CPU ticks, and 3D/2D slice totals.
+    // Stereoscopic right-eye replay frames, CPU ticks, 3D/2D slice totals, and overflows.
     unsigned stereoFrames;
     unsigned long long stereoReplayTicks;
     unsigned long long stereoSlices3d;
     unsigned long long stereoSlices2d;
+    unsigned long long stereoOverflows;
     unsigned skinned;
     unsigned long long skinVertices;
     unsigned streamReads;
@@ -621,6 +622,7 @@ void Add(Totals &into, const Totals &from)
     into.stereoReplayTicks += from.stereoReplayTicks;
     into.stereoSlices3d += from.stereoSlices3d;
     into.stereoSlices2d += from.stereoSlices2d;
+    into.stereoOverflows += from.stereoOverflows;
     into.skinned += from.skinned;
     into.skinVertices += from.skinVertices;
     into.streamReads += from.streamReads;
@@ -1278,9 +1280,10 @@ void WriteLog(const Totals &t, const PortFrameTailHist *tail = NULL, const char 
         unsigned long long s2d = (t.stereoSlices2d * 100ULL) / t.stereoFrames;
         char stereoDetail[160];
         snprintf(stereoDetail, sizeof(stereoDetail),
-                 "replayUs=%lu slice3d=%lu.%02lu slice2d=%lu.%02lu frames=%u",
+                 "replayUs=%lu slice3d=%lu.%02lu slice2d=%lu.%02lu overflow=%llu frames=%u",
                  (unsigned long)(TicksToUs(t.stereoReplayTicks) / t.stereoFrames), (unsigned long)(s3d / 100),
-                 (unsigned long)(s3d % 100), (unsigned long)(s2d / 100), (unsigned long)(s2d % 100), t.stereoFrames);
+                 (unsigned long)(s3d % 100), (unsigned long)(s2d / 100), (unsigned long)(s2d % 100),
+                 t.stereoOverflows, t.stereoFrames);
         PortDiagReport(label ? "stereo snap" : "stereo", stereoDetail);
     }
     WriteDrawCost(t);
@@ -2215,7 +2218,8 @@ void PortCountersPartTail(unsigned points)
         sample.totals.partTail[i] += (points >> i) & 1;
 }
 
-void PortCountersStereo(bool active, unsigned long long ticks, unsigned slices3d, unsigned slices2d)
+void PortCountersStereo(bool active, unsigned long long ticks, unsigned slices3d, unsigned slices2d,
+                        unsigned overflows)
 {
     if (!active)
         return;
@@ -2223,6 +2227,7 @@ void PortCountersStereo(bool active, unsigned long long ticks, unsigned slices3d
     sample.totals.stereoReplayTicks += ticks;
     sample.totals.stereoSlices3d += slices3d;
     sample.totals.stereoSlices2d += slices2d;
+    sample.totals.stereoOverflows += overflows;
 }
 
 void PortCountersDraw(int primitive, unsigned indices, unsigned vertices, bool im2d)

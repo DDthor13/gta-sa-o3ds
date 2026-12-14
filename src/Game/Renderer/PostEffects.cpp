@@ -1,5 +1,6 @@
 #include "PostEffects.h"
 #ifdef PLATFORM_3DS
+#include "command_parts_3ds.h"
 #include "raster_texels_3ds.h"
 #include "repeatable_3ds.h"
 #include "vfx_settings_3ds.h"
@@ -608,12 +609,15 @@ void CPostEffects::Render()
         return;
 
     RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSCLAMP);
+    static float extraMultiplierLocal = SCREEN_EXTRA_MULT_BASE_CAP;
+    static Int32 currentStrength;
+    static float gfWaterGreen;
+
 #ifdef PLATFORM_3DS
-    s_frontBufferCopiedThisFrame = false;
-    // Copy the front buffer only when an enabled post effect samples it.
-    bool bloomActive = m_bRadiosity || (PortVfxGetBloom() && !m_bNightVision && !m_bInfraredVision);
-    bool needFrontBuffer = (m_bDarknessFilter && !m_bNightVision && !m_bInfraredVision) ||
-                           (bloomActive && !m_bDarknessFilter) ||
+    // Copy and process post-effects sequentially per eye only when sampling the front buffer or 3D haze.
+    bool bloomActive = (m_bRadiosity || (PortVfxGetBloom() && !m_bNightVision && !m_bInfraredVision)) &&
+                       !m_bDarknessFilter;
+    bool needFrontBuffer = (m_bDarknessFilter && !m_bNightVision && !m_bInfraredVision) || bloomActive ||
                            m_waterEnable || CWeather::UnderWaterness >= GetWaterFXStartUnderWaterness();
     if (!needFrontBuffer && (m_bNightVision || m_bInfraredVision) &&
         !CCutsceneMgr::IsCutsceneRunning() && !CCutsceneMgr::IsCutsceneProcessing())
@@ -643,25 +647,108 @@ void CPostEffects::Render()
             }
         }
     }
-    if (needFrontBuffer)
+    bool heatHazeActive = m_bHeatHazeFX || CWeather::HeatHaze > 0.0f || g_fxMan.m_foundHeatHazeInfo ||
+                          CWeather::UnderWaterness >= GetWaterFXStartUnderWaterness();
+    bool cctvTinted = m_bCCTV && (m_CCTVcol.red | m_CCTVcol.green | m_CCTVcol.blue) != 0;
+    bool perEyePost = PortRenderStereoActive() && (needFrontBuffer || heatHazeActive || cctvTinted);
+    int eyeCount = perEyePost ? 2 : 1;
+
+    unsigned int savedRandSeed = 0;
+    float savedExtraMultiplierLocal = extraMultiplierLocal;
+    Int32 savedCurrentStrength = currentStrength;
+    float savedWaterGreen = gfWaterGreen;
+    float savedNightVisionCount = m_fNightVisionSwitchOnFXCount;
+    float savedSpeedManual = m_fSpeedFXManualSpeedCurrentFrame;
+    bool savedSpeedUserFlag = m_bSpeedFXUserFlagCurrentFrame;
+    float savedFogAngle = gfFogAngle;
+    float savedFogRadius = gfFogRadius;
+    Int32 savedHeatHazeTypeLast = m_HeatHazeFXTypeLast;
+    Int32 savedHeatHazeIntensity = m_HeatHazeFXIntensity;
+    Int32 savedHeatHazeRandomShift = m_HeatHazeFXRandomShift;
+    Int32 savedHeatHazeSpeedMin = m_HeatHazeFXSpeedMin;
+    Int32 savedHeatHazeSpeedMax = m_HeatHazeFXSpeedMax;
+    Int32 savedHeatHazeScanX = m_HeatHazeFXScanSizeX;
+    Int32 savedHeatHazeScanY = m_HeatHazeFXScanSizeY;
+    Int32 savedHeatHazeRenderX = m_HeatHazeFXRenderSizeX;
+    Int32 savedHeatHazeRenderY = m_HeatHazeFXRenderSizeY;
+    bool savedHeatHazeMaskTest = m_bHeatHazeMaskModeTest;
+    bool8 savedFoundHeatHazeInfo = g_fxMan.m_foundHeatHazeInfo;
+    Int32 savedHpX[NUM_HEAT_HAZE_PARTICLES];
+    Int32 savedHpY[NUM_HEAT_HAZE_PARTICLES];
+    Int32 savedHpS[NUM_HEAT_HAZE_PARTICLES];
+    float savedHpYFraction[NUM_HEAT_HAZE_PARTICLES];
+    if (perEyePost)
     {
-        RwCameraEndUpdate(Scene.camera);
-        RwRasterPushContext(pRasterFrontBuffer);
-        RwRasterRenderFast(RwCameraGetRaster(Scene.camera), 0, 0);
-        RwRasterPopContext();
-        RsCameraBeginUpdate(Scene.camera);
-        s_frontBufferCopiedThisFrame = true;
+        savedRandSeed = gtasa_rand_seed();
+        memcpy(savedHpX, hpX, sizeof(hpX));
+        memcpy(savedHpY, hpY, sizeof(hpY));
+        memcpy(savedHpS, hpS, sizeof(hpS));
+        memcpy(savedHpYFraction, hpYFraction, sizeof(hpYFraction));
     }
+
+    for (int eye = 0; eye < eyeCount; eye++)
+    {
+        if (perEyePost)
+        {
+            if (eye == 1)
+            {
+                CGeneral::SetRandomSeed(savedRandSeed);
+                extraMultiplierLocal = savedExtraMultiplierLocal;
+                currentStrength = savedCurrentStrength;
+                gfWaterGreen = savedWaterGreen;
+                m_fNightVisionSwitchOnFXCount = savedNightVisionCount;
+                m_fSpeedFXManualSpeedCurrentFrame = savedSpeedManual;
+                m_bSpeedFXUserFlagCurrentFrame = savedSpeedUserFlag;
+                gfFogAngle = savedFogAngle;
+                gfFogRadius = savedFogRadius;
+                m_HeatHazeFXTypeLast = savedHeatHazeTypeLast;
+                m_HeatHazeFXIntensity = savedHeatHazeIntensity;
+                m_HeatHazeFXRandomShift = savedHeatHazeRandomShift;
+                m_HeatHazeFXSpeedMin = savedHeatHazeSpeedMin;
+                m_HeatHazeFXSpeedMax = savedHeatHazeSpeedMax;
+                m_HeatHazeFXScanSizeX = savedHeatHazeScanX;
+                m_HeatHazeFXScanSizeY = savedHeatHazeScanY;
+                m_HeatHazeFXRenderSizeX = savedHeatHazeRenderX;
+                m_HeatHazeFXRenderSizeY = savedHeatHazeRenderY;
+                m_bHeatHazeMaskModeTest = savedHeatHazeMaskTest;
+                g_fxMan.m_foundHeatHazeInfo = savedFoundHeatHazeInfo;
+                memcpy(hpX, savedHpX, sizeof(hpX));
+                memcpy(hpY, savedHpY, sizeof(hpY));
+                memcpy(hpS, savedHpS, sizeof(hpS));
+                memcpy(hpYFraction, savedHpYFraction, sizeof(hpYFraction));
+            }
+            if (!PortRenderPostBeginEye(eye))
+            {
+                if (eye == 0)
+                {
+                    perEyePost = false;
+                    eyeCount = 1;
+                }
+                else
+                    break;
+            }
+        }
+        bool grainUpdate = (eye == 0);
+        s_frontBufferCopiedThisFrame = false;
+        RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSCLAMP);
+        if (needFrontBuffer)
+        {
+            RwCameraEndUpdate(Scene.camera);
+            RwRasterPushContext(pRasterFrontBuffer);
+            RwRasterRenderFast(RwCameraGetRaster(Scene.camera), 0, 0);
+            RwRasterPopContext();
+            RsCameraBeginUpdate(Scene.camera);
+            s_frontBufferCopiedThisFrame = true;
+        }
 #else
     RwCameraEndUpdate(Scene.camera);
     RwRasterPushContext(pRasterFrontBuffer);
     RwRasterRenderFast(RwCameraGetRaster(Scene.camera), 0, 0);
     RwRasterPopContext();
     RsCameraBeginUpdate(Scene.camera);
+    bool grainUpdate = true;
 #endif
 
-    static float extraMultiplierLocal = SCREEN_EXTRA_MULT_BASE_CAP;
-    static Int32 currentStrength;
     float extraMultiplier = 1.0f;
     float multiplier;
 
@@ -807,7 +894,7 @@ void CPostEffects::Render()
         if (!m_bInCutscene)
         {
             NightVision(m_NightVisionMainCol);
-            Grain(m_NightVisionGrainStrength, true);
+            Grain(m_NightVisionGrainStrength, grainUpdate);
         }
     }
     else
@@ -816,7 +903,7 @@ void CPostEffects::Render()
     if (m_bInfraredVision && !m_bInCutscene)
     {
         InfraredVision(m_InfraredVisionCol, m_InfraredVisionMainCol);
-        Grain(m_InfraredVisionGrainStrength, true);
+        Grain(m_InfraredVisionGrainStrength, grainUpdate);
     }
 
 #ifdef PLATFORM_3DS
@@ -842,11 +929,11 @@ void CPostEffects::Render()
         currentStrength = currentStrength < 0 ? 0 : currentStrength;
         if (!CCullZones::CamNoRain() && !CCullZones::PlayerNoRain() && CWeather::UnderWaterness <= 0.0f &&
             CGame::currArea == AREA_MAIN_MAP && TheCamera.GetPosition().z <= WEATHER_NO_RAIN_HEIGHT)
-            Grain(currentStrength / 4, true);
+            Grain(currentStrength / 4, grainUpdate);
     }
 
     if (m_bGrainEnable)
-        Grain(m_grainStrength, true);
+        Grain(m_grainStrength, grainUpdate);
 
     if (m_bHeatHazeFX || CWeather::HeatHaze > 0.0f || g_fxMan.m_foundHeatHazeInfo ||
         CWeather::UnderWaterness >= GetWaterFXStartUnderWaterness())
@@ -861,7 +948,6 @@ void CPostEffects::Render()
             HeatHazeFX(1.0f, true);
     }
 
-    static float gfWaterGreen;
     float fWaterGreenMax = 24.0f;
 
     if (m_waterEnable || CWeather::UnderWaterness >= GetWaterFXStartUnderWaterness())
@@ -919,6 +1005,12 @@ void CPostEffects::Render()
 
     if (m_bCCTV)
         CCTV();
+
+#ifdef PLATFORM_3DS
+    }
+    if (perEyePost)
+        PortRenderPostEnd();
+#endif
 
     static bool8 m_SavePhotoInGallery;
     static bool8 done_wait_one_frame;

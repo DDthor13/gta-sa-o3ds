@@ -442,6 +442,10 @@ void CCoronas::Render()
 
                             if (CSprite::CalcScreenCoors(Coordinates, &ShinyDudeScreen, &ScaleX, &ScaleY, true, true))
                             {
+#ifdef PLATFORM_3DS
+                                if (aCoronas[Index].Identifier == SPECIALCORONA_SUNCORE)
+                                    ShinyDudeScreen.z = RwCameraGetFarClipPlane(Scene.camera) * 0.99f;
+#endif
                                 // Accepted as readable (maintainer, 2026-11-24; was FAKEMATCH #2397).
                                 // SizeY isn't in the DWARF. Passed straight, as Android has it, cl
                                 // multiplies ScaleY by FogEffect first
@@ -735,11 +739,15 @@ void CCoronas::RenderReflections()
 
                                     CSprite::RenderBufferedOneXLUSprite(
                                         ShinyDudeScreenR.x, ShinyDudeScreenR.y,
+#ifdef PLATFORM_3DS
+                                        MAX(ShinyDudeScreenR.z, CDraw::GetNearClipZ() + 1.0f),
+#else
                                         // Fix from SilentPatch (MIT, by Silent): the reflection is drawn at the depth
                                         // of a point 1 unit away. PC passed D3D9's near screen z, 0, as the sprite's
                                         // distance, and RenderBufferedOneXLUSprite divides by it: its screen z came
                                         // out infinite and the wet roads' reflections of lights weren't drawn
                                         1.0f,
+#endif
                                         aCoronas[Index].Size * ScaleRX * 0.75f, aCoronas[Index].Size * 2.0f * ScaleRY,
                                         (aCoronas[Index].Red * ReflBrightness) >> 8,
                                         (aCoronas[Index].Green * ReflBrightness) >> 8,

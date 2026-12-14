@@ -24,4 +24,19 @@ void PortRenderPartTail(int point);
 // Finishes left-eye 3D submission and replays right-eye 3D before 2D post-effects
 void PortRenderEnd3D();
 
+// Configures optical-infinity stereo projection depth for upcoming skybox geometry draws
+void PortRenderSetInfinityDepth(bool enabled);
+
+// Sets active stereo convergence context from interior state and camera aiming mode
+void PortRenderSetStereoContext(bool inInterior, bool closeAim);
+
+// Returns true when stereoscopic dual-eye rendering is enabled for this session
+bool PortRenderStereoActive();
+
+// Prepares sequential per-eye front-buffer post-effect rendering onto eye 0 or 1
+bool PortRenderPostBeginEye(int eye);
+
+// Restores mono 2D render target state after per-eye post-effect passes complete
+void PortRenderPostEnd();
+
 #endif

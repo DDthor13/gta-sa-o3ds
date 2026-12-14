@@ -12,6 +12,44 @@
         }                                                                                                              \
     } while (0)
 
+static bool ApproxEqual(float a, float b, float eps)
+{
+    return fabsf(a - b) <= eps;
+}
+
+// Simulate PICA200 branchless clip-space shift and pop-out clamp from the 3D vertex shaders.
+static float SimShader3DNdcShift(float w, const float stereoParams[4], bool stereoInfinity)
+{
+    float sx = stereoParams[0];
+    float sy = stereoInfinity ? 0.0f : stereoParams[1];
+    float sz = stereoParams[2];
+    float sw = stereoParams[3];
+    float rawClipDelta = w * sx + sy;
+    float signedDelta = rawClipDelta * sw;
+    float minSignedDelta = w * sz;
+    float clampedSignedDelta = signedDelta > minSignedDelta ? signedDelta : minSignedDelta;
+    float clipDelta = clampedSignedDelta * sw;
+    return clipDelta / w;
+}
+
+// Simulate PICA200 depth recovery and stereo gate in the Im2D vertex shader.
+static float SimShaderIm2DNdcShift(float zBufferVal, float nearPlane, float farPlane, float zGate,
+                                   const float stereoParams[4])
+{
+    if (zGate >= zBufferVal)
+        return 0.0f;
+    float invNear = 1.0f / nearPlane;
+    float invFar = 1.0f / farPlane;
+    float scale = -(invNear - invFar);
+    float invZ = zBufferVal * scale + invNear;
+    if (invFar > invZ)
+        invZ = invFar;
+    float rawNdcDelta = invZ * stereoParams[1] + stereoParams[0];
+    float signedDelta = rawNdcDelta * stereoParams[3];
+    float clampedSignedDelta = signedDelta > stereoParams[2] ? signedDelta : stereoParams[2];
+    return clampedSignedDelta * stereoParams[3];
+}
+
 int main()
 {
     PortStereoState state = {false, 0.0f, false};
@@ -103,7 +141,82 @@ int main()
     float nearR = rx + ry / nearZ;
     CHECK(nearL < 0.0f && nearR > 0.0f);
 
-    // Slice recorder tracks active entries, ignores empty/inactive appends, and flags overflow
+    // Verify interior and close-aim camera context convergence plane selection
+    CHECK(ApproxEqual(PortStereoConvergenceForContext(false, false), 5.0f, 1e-6f));
+    CHECK(ApproxEqual(PortStereoConvergenceForContext(true, false), 3.2f, 1e-6f));
+    CHECK(ApproxEqual(PortStereoConvergenceForContext(false, true), 3.2f, 1e-6f));
+    CHECK(ApproxEqual(PortStereoConvergenceForContext(true, true), 3.2f, 1e-6f));
+
+    // Uniform packing and branchless pop-out clamp across Left/Right/Mono and optical infinity
+    float packL[4], packR[4], packM[4];
+    PortStereoPackUniform(lx, ly, packL);
+    PortStereoPackUniform(rx, ry, packR);
+    PortStereoPackUniform(0.0f, 0.0f, packM);
+    CHECK(ApproxEqual(packL[0], PORT_STEREO_MAX_NDC_SHIFT, 1e-6f));
+    CHECK(ApproxEqual(packL[1], -PORT_STEREO_MAX_NDC_SHIFT * 5.0f, 1e-6f));
+    CHECK(ApproxEqual(packL[2], -PORT_STEREO_MAX_POP_RATIO * PORT_STEREO_MAX_NDC_SHIFT, 1e-6f));
+    CHECK(packL[3] == 1.0f);
+    CHECK(ApproxEqual(packR[0], -PORT_STEREO_MAX_NDC_SHIFT, 1e-6f));
+    CHECK(ApproxEqual(packR[1], PORT_STEREO_MAX_NDC_SHIFT * 5.0f, 1e-6f));
+    CHECK(ApproxEqual(packR[2], -PORT_STEREO_MAX_POP_RATIO * PORT_STEREO_MAX_NDC_SHIFT, 1e-6f));
+    CHECK(packR[3] == -1.0f);
+    CHECK(packM[0] == 0.0f && packM[1] == 0.0f && packM[2] == 0.0f && packM[3] == 0.0f);
+
+    const float expectedCap = PORT_STEREO_MAX_POP_RATIO * PORT_STEREO_MAX_NDC_SHIFT;
+    // Close foreground w = 1.0m: clamped symmetrically to +-expectedCap instead of +-0.14
+    CHECK(ApproxEqual(SimShader3DNdcShift(1.0f, packL, false), -expectedCap, 1e-6f));
+    CHECK(ApproxEqual(SimShader3DNdcShift(1.0f, packR, false), expectedCap, 1e-6f));
+    CHECK(SimShader3DNdcShift(1.0f, packM, false) == 0.0f);
+
+    // Interior/close-aim convergence 3.2m also zeros shift at 3.2m and clamps w = 1.0m
+    float closeLx = 0.0f, closeLy = 0.0f, closeRx = 0.0f, closeRy = 0.0f;
+    float closeConvZ = PortStereoConvergenceForContext(true, false);
+    PortStereoEyeParams(1.0f, -1, PORT_STEREO_MAX_NDC_SHIFT, closeConvZ, &closeLx, &closeLy);
+    PortStereoEyeParams(1.0f, 1, PORT_STEREO_MAX_NDC_SHIFT, closeConvZ, &closeRx, &closeRy);
+    float packCloseL[4], packCloseR[4];
+    PortStereoPackUniform(closeLx, closeLy, packCloseL);
+    PortStereoPackUniform(closeRx, closeRy, packCloseR);
+    CHECK(ApproxEqual(SimShader3DNdcShift(1.0f, packCloseL, false), -expectedCap, 1e-6f));
+    CHECK(ApproxEqual(SimShader3DNdcShift(1.0f, packCloseR, false), expectedCap, 1e-6f));
+    CHECK(ApproxEqual(SimShader3DNdcShift(closeConvZ, packCloseL, false), 0.0f, 1e-6f));
+    CHECK(ApproxEqual(SimShader3DNdcShift(closeConvZ, packCloseR, false), 0.0f, 1e-6f));
+
+    // Verify zero stereo shift at exact 5.0m outdoor convergence plane distance
+    CHECK(ApproxEqual(SimShader3DNdcShift(5.0f, packL, false), 0.0f, 1e-6f));
+    CHECK(ApproxEqual(SimShader3DNdcShift(5.0f, packR, false), 0.0f, 1e-6f));
+    CHECK(SimShader3DNdcShift(5.0f, packM, false) == 0.0f);
+
+    // Verify unclamped symmetric positive parallax on far geometry at 100.0m distance
+    const float expectedFar = PORT_STEREO_MAX_NDC_SHIFT * (1.0f - 5.0f / 100.0f);
+    CHECK(ApproxEqual(SimShader3DNdcShift(100.0f, packL, false), expectedFar, 1e-6f));
+    CHECK(ApproxEqual(SimShader3DNdcShift(100.0f, packR, false), -expectedFar, 1e-6f));
+    CHECK(SimShader3DNdcShift(100.0f, packM, false) == 0.0f);
+
+    // Skybox infinity flag at 30m geometry receives full infinity disparity
+    CHECK(ApproxEqual(SimShader3DNdcShift(30.0f, packL, true), PORT_STEREO_MAX_NDC_SHIFT, 1e-6f));
+    CHECK(ApproxEqual(SimShader3DNdcShift(30.0f, packR, true), -PORT_STEREO_MAX_NDC_SHIFT, 1e-6f));
+    CHECK(SimShader3DNdcShift(30.0f, packM, true) == 0.0f);
+
+    // Im2D screen-depth recovery and zGate protection for HUD, flares, and offscreen bloom
+    const float nearClip = 0.9f;
+    const float farClip = 1500.0f;
+    const float zGate = 0.005f;
+    CHECK(SimShaderIm2DNdcShift(0.0f, nearClip, farClip, zGate, packL) == 0.0f);
+    CHECK(SimShaderIm2DNdcShift(0.005f, nearClip, farClip, zGate, packL) == 0.0f);
+    CHECK(SimShaderIm2DNdcShift(0.5f, nearClip, farClip, 2.0f, packL) == 0.0f);
+    float depths[4] = {1.0f, 5.0f, 100.0f, 1485.0f};
+    for (int i = 0; i < 4; i++) {
+        float d = depths[i];
+        float zBuf = (d - nearClip) * farClip / ((farClip - nearClip) * d);
+        CHECK(ApproxEqual(SimShaderIm2DNdcShift(zBuf, nearClip, farClip, zGate, packL),
+                          SimShader3DNdcShift(d, packL, false), 1e-5f));
+        CHECK(ApproxEqual(SimShaderIm2DNdcShift(zBuf, nearClip, farClip, zGate, packR),
+                          SimShader3DNdcShift(d, packR, false), 1e-5f));
+        CHECK(SimShaderIm2DNdcShift(zBuf, nearClip, farClip, zGate, packM) == 0.0f);
+    }
+
+    // Slice recorder capacity bumped to 128, tracks active entries, and flags overflow
+    CHECK(PortStereoRecorder::MAX_SLICES == 128);
     PortStereoRecorder rec;
     uint32_t dummyBuf[4] = {0, 0, 0, 0};
     PortStereoRecorderReset(rec);

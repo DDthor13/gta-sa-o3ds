@@ -669,7 +669,7 @@ RwUInt32 ListIndices(GPU_Primitive_t primitive, const RwUInt16 *in, RwUInt32 cou
 }
 
 // Duplicate an atomic instance into one contiguous wheel-set vertex/index block:
-// - copy k: normal w = 7(k+1), its first shader row
+// - copy k: normal w = 7k, using modelview at 0 then wheelRows
 // - per mesh: copy 0's triangles, then copy 1's
 RwResEntry *BuildWheelSet(const GeometryInstance *instance, int count)
 {
@@ -710,7 +710,7 @@ RwResEntry *BuildWheelSet(const GeometryInstance *instance, int count)
         PortWorldVertex *copy = (PortWorldVertex *)set->vertices + k * instance->numVertices;
         memcpy(copy, instance->vertices, instance->numVertices * sizeof(PortWorldVertex));
         for (RwUInt32 v = 0; v < instance->numVertices; v++)
-            copy[v].normal[3] = (RwInt8)(7 * (k + 1));
+            copy[v].normal[3] = (RwInt8)(7 * k);
     }
     MeshInstance *out = (MeshInstance *)(set + 1);
     RwUInt32 next = 0;
@@ -1804,6 +1804,7 @@ RwBool SubmitExpandedIm3D(const rwIm3DPool *pool, RwUInt32 numVertices)
     mesh.surfaceAmbient = 1.0f;
     mesh.surfaceDiffuse = 1.0f;
     mesh.vertexAlpha = !(stash.flags & rwIM3D_ALLOPAQUE);
+    mesh.infinityDepth = PortRenderInfinityDepth();
     PortRenderDrawMesh(mesh);
     RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)savedCull);
     return TRUE;
@@ -1869,6 +1870,7 @@ RwBool SubmitNoLight()
     mesh.surfaceAmbient = 1.0f;
     mesh.surfaceDiffuse = 1.0f;
     mesh.vertexAlpha = !(stash.flags & rwIM3D_ALLOPAQUE);
+    mesh.infinityDepth = PortRenderInfinityDepth();
     PortRenderDrawMesh(mesh);
     return TRUE;
 }

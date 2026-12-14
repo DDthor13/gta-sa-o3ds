@@ -23,6 +23,7 @@
 #include "../RwStuff/setup.h"
 #include "../Vehicles/Vehicle.h"
 #ifdef PLATFORM_3DS
+#include "command_parts_3ds.h"
 #include "fx_fill_3ds.h"
 #endif
 
@@ -260,11 +261,19 @@ void CClouds::Render()
                 {
                     const float RecipZ = 1.0f / ScreenCoors.z;
                     ThisStarsBrightNess = StarsBrightNess * (1.0f - (CGeneral::GetRandomNumber() & 31) * 0.015f);
+#ifdef PLATFORM_3DS
+                    CSprite::RenderBufferedOneXLUSprite(ScreenCoors.x, ScreenCoors.y, CDraw::GetFarClipZ(),
+                                                        StarSizes[Stars % NUM_STAR_POSITIONS] * 0.8f * ScaleX,
+                                                        StarSizes[Stars % NUM_STAR_POSITIONS] * 0.8f * ScaleY,
+                                                        ThisStarsBrightNess, ThisStarsBrightNess, ThisStarsBrightNess,
+                                                        255, RecipZ, 255);
+#else
                     CSprite::RenderBufferedOneXLUSprite(ScreenCoors.x, ScreenCoors.y, ScreenCoors.z,
                                                         StarSizes[Stars % NUM_STAR_POSITIONS] * 0.8f * ScaleX,
                                                         StarSizes[Stars % NUM_STAR_POSITIONS] * 0.8f * ScaleY,
                                                         ThisStarsBrightNess, ThisStarsBrightNess, ThisStarsBrightNess,
                                                         255, RecipZ, 255);
+#endif
                 }
             }
 
@@ -281,9 +290,15 @@ void CClouds::Render()
             if (CSprite::CalcScreenCoors(Coors, &ScreenCoors, &ScaleX, &ScaleY, false, true))
             {
                 const float RecipZ = 1.0f / ScreenCoors.z;
+#ifdef PLATFORM_3DS
+                CSprite::RenderOneXLUSprite(ScreenCoors.x, ScreenCoors.y, CDraw::GetFarClipZ(), ScaleX * 5.0f,
+                                            ScaleY * 5.0f, ThisStarsBrightNess, ThisStarsBrightNess,
+                                            ThisStarsBrightNess, 255, RecipZ, 255, 0, 0);
+#else
                 CSprite::RenderOneXLUSprite(ScreenCoors.x, ScreenCoors.y, ScreenCoors.z, ScaleX * 5.0f, ScaleY * 5.0f,
                                             ThisStarsBrightNess, ThisStarsBrightNess, ThisStarsBrightNess, 255, RecipZ,
                                             255, 0, 0);
+#endif
             }
 
             CSprite::FlushSpriteBuffer();
@@ -329,10 +344,17 @@ void CClouds::Render()
             if (CSprite::CalcScreenCoors(Coors, &ScreenCoors, &ScaleX, &ScaleY, false, true))
             {
                 const float RecipZ = 1.0f / ScreenCoors.z;
+#ifdef PLATFORM_3DS
+                CSprite::RenderBufferedOneXLUSprite(ScreenCoors.x, ScreenCoors.y, CDraw::GetFarClipZ(), ScaleX * 2.0f,
+                                                    ScaleY * 50.0f, BowRed[Bit] * CWeather::Rainbow,
+                                                    BowGreen[Bit] * CWeather::Rainbow, BowBlue[Bit] * CWeather::Rainbow,
+                                                    255, RecipZ, 255);
+#else
                 CSprite::RenderBufferedOneXLUSprite(ScreenCoors.x, ScreenCoors.y, ScreenCoors.z, ScaleX * 2.0f,
                                                     ScaleY * 50.0f, BowRed[Bit] * CWeather::Rainbow,
                                                     BowGreen[Bit] * CWeather::Rainbow, BowBlue[Bit] * CWeather::Rainbow,
                                                     255, RecipZ, 255);
+#endif
             }
         }
         CSprite::FlushSpriteBuffer();
@@ -495,7 +517,13 @@ void CClouds::RenderSkyPolys()
                     InterpolatedGreyColour.green, InterpolatedGreyColour.blue, InterpolatedGreyColour.red,
                     InterpolatedGreyColour.green, InterpolatedGreyColour.blue);
 
+#ifdef PLATFORM_3DS
+    PortRenderSetInfinityDepth(true);
+#endif
     CBrightLights::RenderOutGeometryBuffer();
+#ifdef PLATFORM_3DS
+    PortRenderSetInfinityDepth(false);
+#endif
 }
 
 // Android's, but this build's clouds are the time cycle's colour unscaled, the alpha unscaled, 28 of them and not 16,

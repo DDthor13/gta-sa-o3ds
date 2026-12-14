@@ -108,6 +108,8 @@ struct PortWorldMesh {
     bool lastingVertices;
     // Mark skinned pedestrian mesh as eligible for per-fragment lighting.
     bool skinned;
+    // Place geometry at optical infinity in stereoscopic 3D regardless of world distance.
+    bool infinityDepth;
 };
 
 // A frame is open on a screen camera
@@ -234,7 +236,13 @@ void PortRenderSetStereoEnabled(bool enabled);
 bool PortRenderStereoActive();
 float PortRenderStereoSlider();
 void PortRenderSetStereoOverride(bool active, bool enabled, float slider);
+void PortRenderSetStereoContext(bool inInterior, bool closeAim);
+void PortRenderSetInfinityDepth(bool enabled);
+bool PortRenderInfinityDepth();
+bool PortRenderPostBeginEye(int eye);
+void PortRenderPostEnd();
 unsigned PortRenderStereoReplayUs();
 unsigned PortRenderStereoSliceCount();
+unsigned PortRenderStereoOverflowCount();
 
 #endif
