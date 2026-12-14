@@ -129,7 +129,7 @@ bool PortTestNewGameRequested();
 int PortReadTestInputScript(char *text, unsigned size);
 bool PortTestFlushExplicitRequested();
 bool PortTestGrassPerPlantRequested();
-bool PortTestGrassGroupedRequested();
+bool PortTestGrassRunsRequested();
 bool PortTestGrassKeptRequested();
 bool PortTestStreamLegacyRequested();
 bool PortTestDrawCostWholeRequested();
@@ -2439,18 +2439,23 @@ int main(int argc, char **argv)
         PortDiagEvent("test switch", "flush explicit");
     PortGpuSetExplicitFlush(flushExplicit);
     // Select the active grass submission mode from diagnostic test markers.
-    PortGrassMode grassMode = PORT_GRASS_RUNS;
+    PortGrassMode grassMode = PORT_GRASS_GROUPS;
+    const char *grassModeLabel = "grouped (default)";
     if (PortTestGrassPerPlantRequested()) {
         grassMode = PORT_GRASS_PER_PLANT;
+        grassModeLabel = "per plant (override)";
         PortDiagEvent("test switch", "grass per plant");
-    } else if (PortTestGrassGroupedRequested()) {
-        grassMode = PORT_GRASS_GROUPS;
-        PortDiagEvent("test switch", "grass grouped");
+    } else if (PortTestGrassRunsRequested()) {
+        grassMode = PORT_GRASS_RUNS;
+        grassModeLabel = "runs (override)";
+        PortDiagEvent("test switch", "grass runs");
     } else if (PortTestGrassKeptRequested()) {
         // Use kept vertex buffers with vertex-shader bending for grass.
         grassMode = PORT_GRASS_KEPT;
+        grassModeLabel = "kept (override)";
         PortDiagEvent("test switch", "grass kept");
     }
+    PortDiagEvent("grass mode", grassModeLabel);
     PortGrassSetMode(grassMode);
     bool drawCitro3d = PortTestDrawCitro3dRequested();
     if (drawCitro3d)

@@ -39,9 +39,9 @@ const char SKIN_INLINE_MARKER[] = "sdmc:/3ds/gtasa/user/skin-inline";
 const char SKIN_VERIFY_MARKER[] = "sdmc:/3ds/gtasa/user/skin-verify";
 // Join pending skinning jobs immediately before each draw call.
 const char SKIN_JOIN_DRAW_MARKER[] = "sdmc:/3ds/gtasa/user/skin-join-draw";
-// Draw grass blades individually per plant or grouped per texture.
+// Draw grass blades individually per plant or flush runs on texture changes.
 const char GRASS_PER_PLANT_MARKER[] = "sdmc:/3ds/gtasa/user/grass-per-plant";
-const char GRASS_GROUPED_MARKER[] = "sdmc:/3ds/gtasa/user/grass-grouped";
+const char GRASS_RUNS_MARKER[] = "sdmc:/3ds/gtasa/user/grass-runs";
 // Keep converted grass vertex buffers cached across frames.
 const char GRASS_KEPT_MARKER[] = "sdmc:/3ds/gtasa/user/grass-kept";
 const char DRAW_DISTANCE_FILE[] = "sdmc:/3ds/gtasa/user/draw-distance";
@@ -559,9 +559,9 @@ bool PortTestGrassPerPlantRequested()
     return UserFileExists(GRASS_PER_PLANT_MARKER);
 }
 
-bool PortTestGrassGroupedRequested()
+bool PortTestGrassRunsRequested()
 {
-    return UserFileExists(GRASS_GROUPED_MARKER);
+    return UserFileExists(GRASS_RUNS_MARKER);
 }
 
 bool PortTestEtc1BenchRequested()

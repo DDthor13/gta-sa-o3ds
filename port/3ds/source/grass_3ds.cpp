@@ -110,7 +110,7 @@ struct KeptDraw {
     bool nearCut;
 };
 
-PortGrassMode mode = PORT_GRASS_RUNS;
+PortGrassMode mode = PORT_GRASS_GROUPS;
 // Between Begin and Flush in a drawable frame
 bool active;
 // Vertices of the queued plants, one block
@@ -808,9 +808,9 @@ void PortGrassSetMode(PortGrassMode grassMode)
 {
     mode = grassMode;
     // Retained grass moves vertices out of the transient ring:
-    // - pool refused: batched runs, 3.5 MiB ring
+    // - pool refused: grouped batches, 3.5 MiB ring
     if (mode == PORT_GRASS_KEPT && !KeptPoolAlloc())
-        mode = PORT_GRASS_RUNS;
+        mode = PORT_GRASS_GROUPS;
     if (mode == PORT_GRASS_KEPT)
         PortRenderSetTransientBytes(KEPT_TRANSIENT_BYTES);
 }
