@@ -170,13 +170,21 @@ enum
 
 // the sliders (DisplaySlider, from DrawStandardMenus): their place and size, the width of each of their segments, and
 // the height over which the mouse picks one; the music volume's slider is higher up its screen than the others
+#ifdef PLATFORM_3DS
+#define SLIDER_X 472.0f
+#define SLIDER_LENGTH 128.0f
+#define SLIDER_START_HEIGHT 6.0f
+#define SLIDER_END_HEIGHT 26.0f
+#define SLIDER_SEGMENT_WIDTH 4.0f
+#else
 #define SLIDER_X 500.0f  // real name unknown
-#define SLIDER_Y 125  // real name unknown
-#define SLIDER_MUSIC_Y 95  // real name unknown
 #define SLIDER_LENGTH 100.0f  // real name unknown
 #define SLIDER_START_HEIGHT 4.0f  // real name unknown
 #define SLIDER_END_HEIGHT 20.0f  // real name unknown
 #define SLIDER_SEGMENT_WIDTH 3.0f  // real name unknown
+#endif
+#define SLIDER_Y 125  // real name unknown
+#define SLIDER_MUSIC_Y 95  // real name unknown
 #define SLIDER_HOVER_HEIGHT 25  // real name unknown
 
 // the warning screens' times, in ms: the one for unbound controls stays UNBOUND_WARNING_TIME, or until escape after
@@ -588,7 +596,7 @@ public:
     void PrintMap();
     void PrintBrief();
     Int32 DisplaySlider(float ScreenX, float ScreenY, float StartHeight, float EndHeight, float Length, float Value,
-                        int seg_size);
+                        float seg_size);
     void JumpToGenericMessageScreen(int8 NewScreen, const char *HeadingText, const char *ErrorText);
     void SwitchMenuOnAndOff();
     void ProcessMenuOptions(int8 LeftRight, bool8 *GoBackOneMenu, bool8 EnterMenuOption);

@@ -1460,6 +1460,11 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
 
 #ifdef PLATFORM_3DS
             float mainPrintedWidth = 0.0f;
+            const uint8 entryAction = aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nAction;
+            const bool isSliderEntry =
+                entryAction == MENUOPT_SLIDER_BRIGHTNESS || entryAction == MENUOPT_SLIDER_MUSICVOLUME ||
+                entryAction == MENUOPT_SLIDER_SFXVOLUME || entryAction == MENUOPT_SLIDER_LOD ||
+                entryAction == MENUOPT_SLIDER_MS_SPD_HORIZONTAL;
             if (pMainString)
             {
                 if (pExtraString && aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nTextType >= TI_SLOT1 &&
@@ -1477,6 +1482,22 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                     float nameWidth = CFont::GetStringWidth(pMainString, true, false);
                     PortUiFitScaleUniform(availNameWidth, nameWidth, &sx, &sy);
                     CFont::SetScale(sx, sy);
+                }
+                else if (!pExtraString && isSliderEntry)
+                {
+                    float sx = 0.0f;
+                    float sy = 0.0f;
+                    PortUiFrontendFontScale(PORT_UI_TIER_MENU_PRIMARY, (float)RsGlobal.screenWidth,
+                                            (float)RsGlobal.screenHeight, &sx, &sy);
+                    CFont::SetScale(sx, sy);
+                    float availMainWidth =
+                        StretchX(SLIDER_X - (float)aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nX - 16.0f);
+                    if (availMainWidth > 0.0f)
+                    {
+                        float mainWidth = CFont::GetStringWidth(pMainString, true, false);
+                        PortUiFitScaleUniform(availMainWidth, mainWidth, &sx, &sy);
+                        CFont::SetScale(sx, sy);
+                    }
                 }
                 mainPrintedWidth = CFont::GetStringWidth(pMainString, true, false);
                 CFont::PrintString(StretchX(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nX),
@@ -1507,9 +1528,12 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                         float availExtraWidth =
                             RsGlobal.screenWidth - StretchX(MENU_VALUE_RIGHT_MARGIN + 16.0f) -
                             (StretchX(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nX) + mainPrintedWidth);
-                        float extraWidth = CFont::GetStringWidth(pExtraString, true, false);
-                        PortUiFitScaleUniform(availExtraWidth, extraWidth, &sx, &sy);
-                        CFont::SetScale(sx, sy);
+                        if (availExtraWidth > 0.0f)
+                        {
+                            float extraWidth = CFont::GetStringWidth(pExtraString, true, false);
+                            PortUiFitScaleUniform(availExtraWidth, extraWidth, &sx, &sy);
+                            CFont::SetScale(sx, sy);
+                        }
                     }
                 }
                 CFont::PrintString(RsGlobal.screenWidth - StretchX(MENU_VALUE_RIGHT_MARGIN),
@@ -1632,11 +1656,15 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
 
             // the sliders take 0 to 1: the brightness runs to 384, volumes to 64, the draw distance from 0.925 to 1.8
             Int32 xbound = 0;
-            int8 y_pos = 0;
+            int32 y_pos = 0;
             switch (aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nAction)
             {
             case MENUOPT_SLIDER_BRIGHTNESS:
+#ifdef PLATFORM_3DS
+                y_pos = aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nY - 1;
+#else
                 y_pos = SLIDER_Y;
+#endif
                 xbound = DisplaySlider(StretchX(SLIDER_X), StretchY(y_pos), StretchY(SLIDER_START_HEIGHT), StretchY(SLIDER_END_HEIGHT),
                                        StretchX(SLIDER_LENGTH), m_field3c / BRIGHTNESS_MAX, StretchX(SLIDER_SEGMENT_WIDTH));
 #ifndef PLATFORM_3DS
@@ -1659,7 +1687,7 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 break;
             case MENUOPT_SLIDER_MUSICVOLUME:
 #ifdef PLATFORM_3DS
-                y_pos = aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nY - 4;
+                y_pos = aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nY - 1;
 #else
                 y_pos = SLIDER_MUSIC_Y;
 #endif
@@ -1685,7 +1713,7 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 break;
             case MENUOPT_SLIDER_SFXVOLUME:
 #ifdef PLATFORM_3DS
-                y_pos = aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nY - 4;
+                y_pos = aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nY - 1;
 #else
                 y_pos = SLIDER_Y;
 #endif
@@ -1710,7 +1738,11 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
 #endif
                 break;
             case MENUOPT_SLIDER_LOD:
+#ifdef PLATFORM_3DS
+                y_pos = aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nY - 1;
+#else
                 y_pos = SLIDER_Y;
+#endif
                 xbound = DisplaySlider(StretchX(SLIDER_X), StretchY(y_pos), StretchY(SLIDER_START_HEIGHT), StretchY(SLIDER_END_HEIGHT),
                                        StretchX(SLIDER_LENGTH), (m_PrefsLOD - LOD_MIN) / LOD_RANGE, StretchX(SLIDER_SEGMENT_WIDTH));
 #ifndef PLATFORM_3DS
@@ -2456,10 +2488,10 @@ void CMenuManager::PrintBrief()
 }
 
 Int32 CMenuManager::DisplaySlider(float ScreenX, float ScreenY, float StartHeight, float EndHeight, float Length,
-                                  float Value, int seg_size)
+                                  float Value, float seg_size)
 {
     int32 SEGMENTS_IN_SLIDER = 16;
-    int32 SLIDER_BAR_WIDTH = seg_size;
+    float SLIDER_BAR_WIDTH = seg_size;
 
     Int32 Segment;
     float BarX;

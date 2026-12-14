@@ -133,15 +133,29 @@ static void CheckNonOverlappingPitches()
     CHECK(66.0f + headingCap < 98.0f);
     CHECK(compactLine < 58.0f - 24.0f);
 
-    // SCR_AUDIO rows (92, 120, 148, 176), FEA_RSS (216), radio list (250..298), FET_DEF (338), FEDS_TB (374).
+    // SCR_AUDIO rows (90, 120, 150, 180), FEA_RSS (216), radio list (250..298), FET_DEF (338), FEDS_TB (374).
     PortUiFrontendVirtualScale(PORT_UI_TIER_MENU_PRIMARY, &vx, &vy);
     const float primaryCap = vy * 16.0f;
+    const float primaryLine = PortUiVirtualLineAdvance(vy);
     CHECK(primaryCap < 28.0f);
-    CHECK(176.0f + 28.0f <= 216.0f);
-    CHECK(216.0f + 28.0f <= 250.0f);
-    CHECK(298.0f + 28.0f <= 338.0f);
-    CHECK(338.0f + 28.0f <= 374.0f);
-    CHECK(374.0f + 28.0f < 438.0f);
+    CHECK(primaryLine < 30.0f);
+    CHECK(180.0f + 30.0f <= 216.0f);
+    CHECK(216.0f + 30.0f <= 250.0f);
+    CHECK(298.0f + 30.0f <= 338.0f);
+    CHECK(338.0f + 30.0f <= 374.0f);
+    CHECK(374.0f + 30.0f < 417.2f);
+    CHECK(374.0f + 30.0f < 438.0f);
+
+    // SCR_3DS_EFFECTS rows (80..332 step 28) and Back (372) above the 417.2 hint line.
+    const float vfxLastRowY = 80.0f + 9.0f * 28.0f;
+    CHECK(primaryLine < 28.0f);
+    CHECK(vfxLastRowY + 31.0f < 372.0f);
+    CHECK(372.0f + 31.0f < 417.2f);
+
+    // SCR_MAP and SCR_BRIEF Back at 390 keeps arrow (385..437) inside 448 and text clear of hints.
+    CHECK(390.0f - 5.0f >= 0.0f);
+    CHECK(390.0f + 47.0f < 448.0f);
+    CHECK(390.0f + primaryCap < 417.2f);
 
     // Progress screen 2-column grid (16px pitch for 12px text) and notice step (15px for 13.5px body).
     CHECK(12.0f < 16.0f);
@@ -161,12 +175,77 @@ static void CheckFitScaleUniform()
     CHECK(Near(sx / sy, origRatio));
 }
 
+static void CheckSliderPixelCoverageForTargetWidth(float targetWidth)
+{
+    // Match Frontend.h 3DS slider geometry and squeezed 4:3 im2dProjection (-50..450 across targetWidth).
+    const int segments = 16;
+    const float sliderX = 472.0f;
+    const float sliderLength = 128.0f;
+    const float sliderSegmentWidth = 4.0f;
+    const float sliderStartHeight = 6.0f;
+    const float sliderEndHeight = 26.0f;
+
+    const float stretchScaleX = PORT_UI_DIRECT_WIDTH / PORT_UI_VIRTUAL_WIDTH;
+    const float screenX = sliderX * stretchScaleX;
+    const float length = sliderLength * stretchScaleX;
+    const float barWidth = sliderSegmentWidth * stretchScaleX;
+
+    const float projLeft = -50.0f;
+    const float projSpan = 500.0f;
+    const float scissorLeft = targetWidth * 0.1f;
+    const float scissorRight = targetWidth * 0.9f;
+
+    float prevRightPhys = -1.0f;
+    const int pixelCount = (int)targetWidth;
+    for (int s = 0; s < segments; s++) {
+        const float barLeftStretch = screenX + (float)s * length / (float)segments;
+        const float barRightStretch = barLeftStretch + barWidth;
+        const float leftPhys = ((barLeftStretch - projLeft) / projSpan) * targetWidth;
+        const float rightPhys = ((barRightStretch - projLeft) / projSpan) * targetWidth;
+
+        CHECK(leftPhys >= scissorLeft && rightPhys <= scissorRight);
+        if (s > 0)
+            CHECK(leftPhys > prevRightPhys);
+
+        int coveredCenters = 0;
+        for (int px = 0; px < pixelCount; px++) {
+            const float center = (float)px + 0.5f;
+            if (center >= leftPhys && center < rightPhys)
+                coveredCenters++;
+        }
+        CHECK(coveredCenters >= 2);
+        prevRightPhys = rightPhys;
+    }
+
+    // Verify tallest segment matches MENU_PRIMARY cap height and stays inside row baseline with y_pos = m_nY - 1.
+    const float tallestBarHeight = (15.0f * sliderEndHeight + 1.0f * sliderStartHeight) / (float)segments;
+    float vx = 0.0f;
+    float vy = 0.0f;
+    PortUiFrontendVirtualScale(PORT_UI_TIER_MENU_PRIMARY, &vx, &vy);
+    const float labelCap = vy * 16.0f;
+    CHECK(Near(tallestBarHeight, 24.75f));
+    CHECK(tallestBarHeight <= labelCap);
+    const float sampleRowY = 90.0f;
+    const float yPos = sampleRowY - 1.0f;
+    const float sliderTop = yPos + sliderEndHeight - tallestBarHeight;
+    const float sliderBottom = yPos + sliderEndHeight;
+    CHECK(sliderTop >= sampleRowY && sliderTop < sampleRowY + 1.0f);
+    CHECK(sliderBottom >= labelCap + sampleRowY && sliderBottom < sampleRowY + 30.0f);
+}
+
+static void CheckSliderPixelCoverage()
+{
+    CheckSliderPixelCoverageForTargetWidth(400.0f);
+    CheckSliderPixelCoverageForTargetWidth(800.0f);
+}
+
 int main()
 {
     CheckDirectFontScale();
     CheckFrontendTiers();
     CheckNonOverlappingPitches();
     CheckFitScaleUniform();
+    CheckSliderPixelCoverage();
     if (failures)
         return 1;
     printf("ui typography ok\n");

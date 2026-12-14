@@ -2045,7 +2045,7 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
         if (strcmp(passedHelper, "FEH_MPB") == 0)
             hintAscii = "D-PAD: SELECT   A: TOGGLE   B: BACK";
         else if (strcmp(passedHelper, "FEH_MPH") == 0)
-            hintAscii = "C-PAD: PAN   ZL/ZR: ZOOM   B: WAYPOINT   A: BACK";
+            hintAscii = "C-PAD: PAN  ZL/ZR: ZOOM  B: WP  A: BACK";
         else if (strcmp(passedHelper, "FEH_SSA") == 0 || strcmp(passedHelper, "FET_RIG") == 0 ||
                  strcmp(passedHelper, "FET_CIG") == 0 || strcmp(passedHelper, "FET_EIG") == 0)
             return;
@@ -2132,25 +2132,25 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
                 switch (action)
                 {
                 case MENUOPT_ONOFF_BLOOM:
-                    hint = "BLOOM & RADIOSITY  |  A/D-PAD: TOGGLE  B: BACK";
+                    hint = "BLOOM & RADIOSITY | A: TOGGLE  B: BACK";
                     break;
                 case MENUOPT_ONOFF_RT_SHADOW:
-                    hint = "PLAYER SHADOW  |  A/D-PAD: TOGGLE  B: BACK";
+                    hint = "PLAYER SHADOW | A: TOGGLE  B: BACK";
                     break;
                 case MENUOPT_ONOFF_FRAG_LIGHT:
-                    hint = "PED FRAG LIGHTING  |  A/D-PAD: TOGGLE  B: BACK";
+                    hint = "PED FRAG LIGHTING | A: TOGGLE  B: BACK";
                     break;
                 case MENUOPT_ONOFF_STENCIL_SHADOW:
-                    hint = "STENCIL SHADOWS (HEAVY - 20 FPS)  |  A/D-PAD: TOGGLE  B: BACK";
+                    hint = "STENCIL SHADOWS (20 FPS) | A: TOGGLE  B: BACK";
                     break;
                 case MENUOPT_ONOFF_MATFX_ENV:
-                    hint = "WORLD REFLECTIONS  |  A/D-PAD: TOGGLE  B: BACK";
+                    hint = "WORLD REFLECTIONS | A: TOGGLE  B: BACK";
                     break;
                 case MENUOPT_ONOFF_HQ_TEXTURES:
-                    hint = "32-BIT FX TEX (RESTART)  |  A/D-PAD: TOGGLE  B: BACK";
+                    hint = "32-BIT FX TEX (RESTART) | A: TOGGLE  B: BACK";
                     break;
                 case MENUOPT_ONOFF_GPU_SKIN:
-                    hint = "4-BONE GPU SKINNING  |  A/D-PAD: TOGGLE  B: BACK";
+                    hint = "4-BONE GPU SKINNING | A: TOGGLE  B: BACK";
                     break;
                 case MENUOPT_BACK:
                     hint = "A: SELECT   B: BACK";
@@ -2162,7 +2162,7 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
                     hint = "AUTO HIDES REDUNDANT TOP RADAR AND STATS";
                     break;
                 case MENUOPT_3DS_TOP_2D:
-                    hint = "2D SUPER-RES (OFF IN 3D)  |  A/D-PAD: CYCLE  B: BACK";
+                    hint = "2D SUPER-RES (NO 3D) | A: CYCLE  B: BACK";
                     break;
                 }
             }
