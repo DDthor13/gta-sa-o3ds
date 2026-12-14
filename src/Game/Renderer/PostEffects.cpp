@@ -1260,10 +1260,20 @@ void CPostEffects::HeatHazeFXInit()
 
     m_HeatHazeFXTypeLast = m_HeatHazeFXType;
 
+    Int32 boundW = RwRasterGetWidth(pRasterFrontBuffer);
+    Int32 boundH = RwRasterGetHeight(pRasterFrontBuffer);
+#ifdef PLATFORM_3DS
+    if (RsGlobal.screenWidth > 0 && RsGlobal.screenWidth < boundW)
+        boundW = RsGlobal.screenWidth;
+    if (RsGlobal.screenHeight > 0 && RsGlobal.screenHeight < boundH)
+        boundH = RsGlobal.screenHeight;
+#endif
+    Int32 spawnMaxX = boundW > m_HeatHazeFXScanSizeX ? boundW - m_HeatHazeFXScanSizeX : 1;
+    Int32 spawnMaxY = boundH > m_HeatHazeFXScanSizeY ? boundH - m_HeatHazeFXScanSizeY : 1;
     for (Int32 i = 0; i < NUM_HEAT_HAZE_PARTICLES; i++)
     {
-        hpX[i] = CGeneral::GetRandomNumberInRange(0, RwRasterGetWidth(pRasterFrontBuffer) - m_HeatHazeFXScanSizeX);
-        hpY[i] = CGeneral::GetRandomNumberInRange(0, RwRasterGetHeight(pRasterFrontBuffer) - m_HeatHazeFXScanSizeY);
+        hpX[i] = CGeneral::GetRandomNumberInRange(0, spawnMaxX);
+        hpY[i] = CGeneral::GetRandomNumberInRange(0, spawnMaxY);
         hpS[i] = CGeneral::GetRandomNumberInRange(m_HeatHazeFXSpeedMin, m_HeatHazeFXSpeedMax);
     }
 }
@@ -1316,22 +1326,13 @@ void CPostEffects::HeatHazeFX(float fIntensity, bool bAlphaMaskMode)
     HeatHazeFXInit();
 
     RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSCLAMP);
-#ifdef PLATFORM_3DS
-    if (!s_frontBufferCopiedThisFrame)
-    {
-        RwCameraEndUpdate(Scene.camera);
-        RwRasterPushContext(pRasterFrontBuffer);
-        RwRasterRenderFast(RwCameraGetRaster(Scene.camera), 0, 0);
-        RwRasterPopContext();
-        RsCameraBeginUpdate(Scene.camera);
-        s_frontBufferCopiedThisFrame = true;
-    }
-#else
     RwCameraEndUpdate(Scene.camera);
     RwRasterPushContext(pRasterFrontBuffer);
     RwRasterRenderFast(RwCameraGetRaster(Scene.camera), 0, 0);
     RwRasterPopContext();
     RsCameraBeginUpdate(Scene.camera);
+#ifdef PLATFORM_3DS
+    s_frontBufferCopiedThisFrame = true;
 #endif
 
     TempBufferVerticesStored = 0;
@@ -1367,6 +1368,19 @@ void CPostEffects::HeatHazeFX(float fIntensity, bool bAlphaMaskMode)
         Int32 renderCenterShiftX = (renderSizeX - scanSizeX) / 2;
         Int32 renderCenterShiftY = (renderSizeY - scanSizeY) / 2;
 
+        Int32 boundW = RwRasterGetWidth(pRasterFrontBuffer);
+        Int32 boundH = RwRasterGetHeight(pRasterFrontBuffer);
+#ifdef PLATFORM_3DS
+        if (RsGlobal.screenWidth > 0 && RsGlobal.screenWidth < boundW)
+            boundW = RsGlobal.screenWidth;
+        if (RsGlobal.screenHeight > 0 && RsGlobal.screenHeight < boundH)
+            boundH = RsGlobal.screenHeight;
+#endif
+        Int32 maxRenderX = boundW > renderSizeX ? boundW - renderSizeX : 0;
+        Int32 maxRenderY = boundH > renderSizeY ? boundH - renderSizeY : 0;
+        Int32 maxScanX = boundW > scanSizeX ? boundW - scanSizeX : 0;
+        Int32 maxScanY = boundH > scanSizeY ? boundH - scanSizeY : 0;
+
         for (Int32 i = 0; i < numHeatParticles; i++)
         {
             Int32 scanX = hpX[i];
@@ -1385,9 +1399,9 @@ void CPostEffects::HeatHazeFX(float fIntensity, bool bAlphaMaskMode)
                 renderX = 0;
                 scanX += renderCenterShiftX;
             }
-            if (renderX > RwRasterGetWidth(pRasterFrontBuffer) - renderSizeX)
+            if (renderX > maxRenderX)
             {
-                renderX = RwRasterGetWidth(pRasterFrontBuffer) - renderSizeX;
+                renderX = maxRenderX;
                 scanX -= renderCenterShiftX;
             }
             if (renderY < 0)
@@ -1395,11 +1409,21 @@ void CPostEffects::HeatHazeFX(float fIntensity, bool bAlphaMaskMode)
                 renderY = 0;
                 scanY += renderCenterShiftY;
             }
-            if (renderY > RwRasterGetHeight(pRasterFrontBuffer) - renderSizeY)
+            if (renderY > maxRenderY)
             {
-                renderY = RwRasterGetHeight(pRasterFrontBuffer) - renderSizeY;
+                renderY = maxRenderY;
                 scanY -= renderCenterShiftY;
             }
+#ifdef PLATFORM_3DS
+            if (scanX < 0)
+                scanX = 0;
+            if (scanX > maxScanX)
+                scanX = maxScanX;
+            if (scanY < 0)
+                scanY = 0;
+            if (scanY > maxScanY)
+                scanY = maxScanY;
+#endif
 
             u = (float)scanX / RwRasterGetWidth(pRasterFrontBuffer);
             v = (float)scanY / RwRasterGetHeight(pRasterFrontBuffer);
@@ -1465,8 +1489,8 @@ void CPostEffects::HeatHazeFX(float fIntensity, bool bAlphaMaskMode)
             hpY[i] -= wholeRise;
             if (hpY[i] < 0)
             {
-                hpX[i] = CGeneral::GetRandomNumberInRange(0, RwRasterGetWidth(pRasterFrontBuffer) - scanSizeX);
-                hpY[i] = RwRasterGetHeight(pRasterFrontBuffer) - scanSizeY;
+                hpX[i] = CGeneral::GetRandomNumberInRange(0, maxScanX > 0 ? maxScanX : 1);
+                hpY[i] = maxScanY;
                 hpS[i] = CGeneral::GetRandomNumberInRange(m_HeatHazeFXSpeedMin, m_HeatHazeFXSpeedMax);
             }
         }
@@ -1766,7 +1790,7 @@ void CPostEffects::CCTV()
     RwRenderStateSet(rwRENDERSTATETEXTUREADDRESS, (void *)rwTEXTUREADDRESSCLAMP);
 #ifdef PLATFORM_3DS
     bool hasTint = (m_CCTVcol.red | m_CCTVcol.green | m_CCTVcol.blue) != 0;
-    if (hasTint && !s_frontBufferCopiedThisFrame)
+    if (hasTint)
     {
         RwCameraEndUpdate(Scene.camera);
         RwRasterPushContext(pRasterFrontBuffer);
