@@ -905,6 +905,52 @@ static void CheckSweepGround()
     CHECK(!Port3dsSweepSelectGroundZ(bridgeHits, 3, 60.0f, 1.0f, 3.0f, NULL));
 }
 
+static void CheckBottomScreenAndTopHud()
+{
+    CHECK(Port3dsParseInputScript("0 bottom 0\n"
+                                  "10 BOTTOM 1\n"
+                                  "20 bottom 2\n"
+                                  "30 bottom 3\n"
+                                  "40 bottom full\n"
+                                  "50 bottom split\n"
+                                  "60 bottom panorama\n"
+                                  "70 BOTTOM OFF\n"
+                                  "80 vfx bottom 1\n"
+                                  "90 VFX BOTTOM panorama\n"
+                                  "100 tophud 0\n"
+                                  "110 tophud 1\n"
+                                  "120 tophud 2\n"
+                                  "130 TOPHUD AUTO\n"
+                                  "140 tophud full\n"
+                                  "150 tophud minimal\n"
+                                  "160 vfx tophud minimal\n",
+                                  &script) == 0);
+    CHECK(script.count == 17);
+    for (int i = 0; i < 4; i++) {
+        CHECK(script.steps[i].command == PORT3DS_SCRIPT_BOTTOM_SCREEN && script.steps[i].args[0] == i);
+        CHECK(script.steps[i + 4].command == PORT3DS_SCRIPT_BOTTOM_SCREEN && script.steps[i + 4].args[0] == i);
+    }
+    CHECK(script.steps[8].command == PORT3DS_SCRIPT_BOTTOM_SCREEN && script.steps[8].args[0] == 1);
+    CHECK(script.steps[9].command == PORT3DS_SCRIPT_BOTTOM_SCREEN && script.steps[9].args[0] == 2);
+    for (int i = 0; i < 3; i++) {
+        CHECK(script.steps[10 + i].command == PORT3DS_SCRIPT_TOP_HUD && script.steps[10 + i].args[0] == i);
+        CHECK(script.steps[13 + i].command == PORT3DS_SCRIPT_TOP_HUD && script.steps[13 + i].args[0] == i);
+    }
+    CHECK(script.steps[16].command == PORT3DS_SCRIPT_TOP_HUD && script.steps[16].args[0] == 2);
+
+    CHECK(Port3dsParseInputScript("0 bottom\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 bottom 4\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 bottom -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 bottom bogus\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 bottom 0 1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vfx bottom\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vfx bottom 4\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 tophud\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 tophud 3\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 tophud bogus\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vfx tophud 3\n", &script) == 1);
+}
+
 int main()
 {
     CheckCommands();
@@ -936,6 +982,7 @@ int main()
     CheckTop2D();
     CheckTexRefuse();
     CheckStereo();
+    CheckBottomScreenAndTopHud();
     CheckSteer();
     CheckPace();
     CheckParse();

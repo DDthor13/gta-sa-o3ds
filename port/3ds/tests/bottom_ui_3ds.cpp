@@ -21,89 +21,217 @@ bool RectsOverlap(const PortBottomRect &a, const PortBottomRect &b)
     return a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
 }
 
+bool RectContainsRect(const PortBottomRect &outer, const PortBottomRect &inner)
+{
+    return inner.x0 >= outer.x0 && inner.x1 <= outer.x1 && inner.y0 >= outer.y0 && inner.y1 <= outer.y1;
+}
+
 bool Near(float a, float b, float eps)
 {
     return fabsf(a - b) <= eps;
 }
 
-void CheckLayoutValidity(PortBottomUiView view, bool diagCompiled)
+void CheckLayoutValidity(PortBottomUiView view, bool diagCompiled, bool waypointActive, bool radioTunable)
 {
     PortBottomLayout layout;
-    PortBottomGetLayout(view, diagCompiled, &layout);
+    PortBottomGetLayout(view, diagCompiled, waypointActive, radioTunable, &layout);
     CHECK(layout.view == view);
 
     bool sawDiag = false;
+    bool sawClear = false;
+    bool sawRadio = false;
     for (int i = 0; i < layout.buttonCount; i++) {
-        const PortBottomRect &r = layout.buttons[i].rect;
+        const PortBottomButton &btn = layout.buttons[i];
+        const PortBottomRect &r = btn.rect;
         CHECK(r.x0 >= 0 && r.x1 <= PORT_BOTTOM_SCREEN_WIDTH && r.x0 < r.x1);
         CHECK(r.y0 >= 0 && r.y1 <= PORT_BOTTOM_SCREEN_HEIGHT && r.y0 < r.y1);
-        if (layout.buttons[i].id == PORT_BOTTOM_HIT_DIAG)
+        CHECK(r.x1 - r.x0 >= 28);
+        CHECK(r.y1 - r.y0 >= 28);
+
+        if (btn.id == PORT_BOTTOM_HIT_DIAG)
             sawDiag = true;
-        if (layout.hasMap)
+        if (btn.id == PORT_BOTTOM_HIT_CLEAR_WP)
+            sawClear = true;
+        if (btn.id == PORT_BOTTOM_HIT_RADIO_CARD)
+            sawRadio = true;
+
+        if (layout.hasMap && !btn.overlayOnMap)
             CHECK(!RectsOverlap(r, layout.mapViewport));
+
         for (int j = i + 1; j < layout.buttonCount; j++)
             CHECK(!RectsOverlap(r, layout.buttons[j].rect));
     }
-    if (!diagCompiled)
-        CHECK(!sawDiag);
+
+    CHECK(sawDiag == diagCompiled);
     if (layout.hasMap) {
         CHECK(layout.mapViewport.x0 >= 0 && layout.mapViewport.x1 <= PORT_BOTTOM_SCREEN_WIDTH);
         CHECK(layout.mapViewport.y0 >= 0 && layout.mapViewport.y1 <= PORT_BOTTOM_SCREEN_HEIGHT);
-        CHECK(!RectsOverlap(layout.mapViewport, layout.mapHeader));
+        if (layout.hasHeader)
+            CHECK(!RectsOverlap(layout.mapViewport, layout.headerRect));
+        if (layout.hasFooter)
+            CHECK(!RectsOverlap(layout.mapViewport, layout.footerRect));
     }
-    if (view == PORT_BOTTOM_VIEW_SPLIT) {
-        CHECK(!RectsOverlap(layout.leftCard, layout.rightCard));
-        CHECK(!RectsOverlap(layout.weaponCard, layout.barsBlock));
-        CHECK(!RectsOverlap(layout.barsBlock, layout.clockCashBlock));
-        CHECK(!RectsOverlap(layout.clockCashBlock, layout.wantedBlock));
-        CHECK(!RectsOverlap(layout.wantedBlock, layout.radioCard));
+
+    if (view == PORT_BOTTOM_VIEW_FULL_MAP) {
+        CHECK(layout.mapViewport.x0 == 0 && layout.mapViewport.y0 == 0 && layout.mapViewport.x1 == 320 &&
+              layout.mapViewport.y1 == 240);
+        CHECK(sawClear == waypointActive);
+        PortBottomHitId hitClearArea =
+            PortBottomHitTest(view, diagCompiled, waypointActive, radioTunable, 170, 220);
+        CHECK(hitClearArea == (waypointActive ? PORT_BOTTOM_HIT_CLEAR_WP : PORT_BOTTOM_HIT_MAP_VIEWPORT));
+    }
+
+    if (view == PORT_BOTTOM_VIEW_EXPANDED_MAP) {
+        CHECK(layout.mapViewport.x0 == 0 && layout.mapViewport.y0 == 0 && layout.mapViewport.x1 == 320 &&
+              layout.mapViewport.y1 == 208);
+        CHECK(sawClear);
+        PortBottomHitId hitClearArea =
+            PortBottomHitTest(view, diagCompiled, waypointActive, radioTunable, 184, 224);
+        CHECK(hitClearArea == (waypointActive ? PORT_BOTTOM_HIT_CLEAR_WP : PORT_BOTTOM_HIT_NONE));
+    }
+
+    if (PortBottomViewHasHud(view)) {
+        CHECK(sawRadio == radioTunable);
+        PortBottomHitId hitRadio = PortBottomHitTest(view, diagCompiled, waypointActive, radioTunable, 250, 224);
+        CHECK(hitRadio == (radioTunable ? PORT_BOTTOM_HIT_RADIO_CARD : PORT_BOTTOM_HIT_NONE));
+
+        PortBottomRect weaponIconHit;
+        CHECK(PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_WEAPON_ICON, &weaponIconHit));
+        CHECK(RectContainsRect(weaponIconHit, layout.weaponIconRect));
+        CHECK(layout.weaponIconRect.x1 - layout.weaponIconRect.x0 == 44);
+        CHECK(layout.weaponIconRect.y1 - layout.weaponIconRect.y0 == 44);
+
+        CHECK(!RectsOverlap(layout.mapViewport, layout.healthBar));
+        CHECK(!RectsOverlap(layout.mapViewport, layout.armourBar));
+        CHECK(!RectsOverlap(layout.mapViewport, layout.oxygenBar));
+        CHECK(!RectsOverlap(layout.mapViewport, layout.clockRect));
+        CHECK(!RectsOverlap(layout.mapViewport, layout.cashRect));
+        CHECK(!RectsOverlap(layout.healthBar, layout.armourBar));
+        CHECK(!RectsOverlap(layout.armourBar, layout.oxygenBar));
+        CHECK(!RectsOverlap(layout.healthBar, layout.clockRect));
+        CHECK(!RectsOverlap(layout.clockRect, layout.cashRect));
+        CHECK(!RectsOverlap(weaponIconHit, layout.healthBar));
+        CHECK(!RectsOverlap(layout.radioRect, layout.mapViewport));
+        for (int s = 0; s < PORT_BOTTOM_WANTED_STARS; s++) {
+            CHECK(layout.starCenterX[s] > 0 && layout.starCenterX[s] < PORT_BOTTOM_SCREEN_WIDTH);
+            if (s > 0)
+                CHECK(layout.starCenterX[s] > layout.starCenterX[s - 1]);
+        }
     }
 }
 
 void CheckLayouts()
 {
-    CheckLayoutValidity(PORT_BOTTOM_VIEW_SPLIT, true);
-    CheckLayoutValidity(PORT_BOTTOM_VIEW_SPLIT, false);
-    CheckLayoutValidity(PORT_BOTTOM_VIEW_FULL_MAP, true);
-    CheckLayoutValidity(PORT_BOTTOM_VIEW_FULL_MAP, false);
-    CheckLayoutValidity(PORT_BOTTOM_VIEW_PAUSE_OR_CUTSCENE, true);
-    CheckLayoutValidity(PORT_BOTTOM_VIEW_PAUSE_OR_CUTSCENE, false);
+    const PortBottomUiView views[] = {
+        PORT_BOTTOM_VIEW_FULL_MAP,
+        PORT_BOTTOM_VIEW_GROVE_SPLIT,
+        PORT_BOTTOM_VIEW_PANORAMA,
+        PORT_BOTTOM_VIEW_EXPANDED_MAP,
+        PORT_BOTTOM_VIEW_PAUSE_OR_CUTSCENE,
+    };
+    for (int v = 0; v < (int)(sizeof(views) / sizeof(views[0])); v++) {
+        for (int d = 0; d < 2; d++) {
+            for (int wp = 0; wp < 2; wp++) {
+                for (int rad = 0; rad < 2; rad++)
+                    CheckLayoutValidity(views[v], d != 0, wp != 0, rad != 0);
+            }
+        }
+    }
 }
 
-void CheckModesAndOwnership()
+void CheckModesAndTopHudCoupling()
 {
+    CHECK(PortBottomClampScreenMode(-1) == PORT_BOTTOM_MODE_FULL_MAP);
+    CHECK(PortBottomClampScreenMode(4) == PORT_BOTTOM_MODE_FULL_MAP);
+    CHECK(PortBottomClampTopHudMode(-1) == PORT_TOP_HUD_AUTO);
+    CHECK(PortBottomClampTopHudMode(3) == PORT_TOP_HUD_AUTO);
+
     PortBottomUiState devState;
     PortBottomStateInit(devState, true);
+    CHECK(devState.screenMode == PORT_BOTTOM_MODE_FULL_MAP);
+    CHECK(devState.topHudMode == PORT_TOP_HUD_AUTO);
     CHECK(PortBottomWantsDiagConsole(devState));
     CHECK(!PortBottomWantsGpuOutput(devState));
     CHECK(PortBottomResolveView(devState) == PORT_BOTTOM_VIEW_NONE);
+    CHECK(!PortBottomShouldHideTopRadar(devState));
+    CHECK(!PortBottomShouldHideTopStats(devState));
 
     devState.gameplayStarted = true;
     devState.inGameplayScene = true;
     CHECK(!PortBottomWantsDiagConsole(devState));
     CHECK(PortBottomWantsGpuOutput(devState));
-    CHECK(PortBottomResolveView(devState) == PORT_BOTTOM_VIEW_SPLIT);
-    CHECK(PortBottomIsMapHudSplitActive(devState));
-
-    devState.inGameplayScene = false;
-    CHECK(PortBottomResolveView(devState) == PORT_BOTTOM_VIEW_PAUSE_OR_CUTSCENE);
-    CHECK(!PortBottomIsMapHudSplitActive(devState));
-
-    devState.inGameplayScene = true;
-    PortBottomStateSetScreenMode(devState, PORT_BOTTOM_MODE_MAP_ONLY);
     CHECK(PortBottomResolveView(devState) == PORT_BOTTOM_VIEW_FULL_MAP);
     CHECK(!PortBottomIsMapHudSplitActive(devState));
+    CHECK(PortBottomShouldHideTopRadar(devState));
+    CHECK(!PortBottomShouldHideTopStats(devState));
 
+    // Pause/cutscene never hides top radar or top stats regardless of topHudMode.
+    devState.inGameplayScene = false;
+    for (int th = 0; th <= 2; th++) {
+        PortBottomStateSetTopHudMode(devState, th);
+        CHECK(PortBottomResolveView(devState) == PORT_BOTTOM_VIEW_PAUSE_OR_CUTSCENE);
+        CHECK(!PortBottomShouldHideTopRadar(devState));
+        CHECK(!PortBottomShouldHideTopStats(devState));
+    }
+
+    devState.inGameplayScene = true;
+    PortBottomStateSetTopHudMode(devState, PORT_TOP_HUD_AUTO);
+
+    // Mode 1: Grove Split hides both in split view, keeps top stats in expanded full-map view.
+    PortBottomStateSetScreenMode(devState, PORT_BOTTOM_MODE_GROVE_SPLIT);
+    CHECK(PortBottomResolveView(devState) == PORT_BOTTOM_VIEW_GROVE_SPLIT);
+    CHECK(PortBottomIsMapHudSplitActive(devState));
+    CHECK(PortBottomShouldHideTopRadar(devState));
+    CHECK(PortBottomShouldHideTopStats(devState));
+
+    CHECK(PortBottomApplyStateAction(devState, PORT_BOTTOM_ACT_TOGGLE_FULL));
+    CHECK(PortBottomResolveView(devState) == PORT_BOTTOM_VIEW_EXPANDED_MAP);
+    CHECK(PortBottomShouldHideTopRadar(devState));
+    CHECK(!PortBottomShouldHideTopStats(devState));
+
+    // Mode 2: Panorama behaves identically with AUTO and resets expanded view on mode change.
+    PortBottomStateSetScreenMode(devState, PORT_BOTTOM_MODE_PANORAMA);
+    CHECK(PortBottomResolveView(devState) == PORT_BOTTOM_VIEW_PANORAMA);
+    CHECK(PortBottomIsMapHudSplitActive(devState));
+    CHECK(PortBottomShouldHideTopRadar(devState));
+    CHECK(PortBottomShouldHideTopStats(devState));
+
+    CHECK(PortBottomApplyStateAction(devState, PORT_BOTTOM_ACT_TOGGLE_FULL));
+    CHECK(PortBottomResolveView(devState) == PORT_BOTTOM_VIEW_EXPANDED_MAP);
+    CHECK(PortBottomShouldHideTopRadar(devState));
+    CHECK(!PortBottomShouldHideTopStats(devState));
+
+    // TOP HUD == FULL never hides top radar or top stats across active modes.
+    PortBottomStateSetTopHudMode(devState, PORT_TOP_HUD_FULL);
+    CHECK(!PortBottomShouldHideTopRadar(devState));
+    CHECK(!PortBottomShouldHideTopStats(devState));
+    PortBottomStateSetScreenMode(devState, PORT_BOTTOM_MODE_GROVE_SPLIT);
+    CHECK(!PortBottomShouldHideTopRadar(devState));
+    CHECK(!PortBottomShouldHideTopStats(devState));
+
+    // TOP HUD == MINIMAL hides both top radar and top stats whenever bottom map is active.
+    PortBottomStateSetTopHudMode(devState, PORT_TOP_HUD_MINIMAL);
+    CHECK(PortBottomShouldHideTopRadar(devState));
+    CHECK(PortBottomShouldHideTopStats(devState));
+    PortBottomStateSetScreenMode(devState, PORT_BOTTOM_MODE_FULL_MAP);
+    CHECK(PortBottomShouldHideTopRadar(devState));
+    CHECK(PortBottomShouldHideTopStats(devState));
+
+    // BottomScreen == OFF never hides top radar or top stats even in MINIMAL mode.
     PortBottomStateSetScreenMode(devState, PORT_BOTTOM_MODE_OFF);
     CHECK(!PortBottomWantsGpuOutput(devState));
     CHECK(!PortBottomWantsDiagConsole(devState));
     CHECK(PortBottomResolveView(devState) == PORT_BOTTOM_VIEW_NONE);
+    CHECK(!PortBottomShouldHideTopRadar(devState));
+    CHECK(!PortBottomShouldHideTopStats(devState));
 
-    PortBottomStateSetScreenMode(devState, PORT_BOTTOM_MODE_MAP_HUD);
-    CHECK(PortBottomResolveView(devState) == PORT_BOTTOM_VIEW_SPLIT);
+    // Active diagnostics console restores top elements.
+    PortBottomStateSetScreenMode(devState, PORT_BOTTOM_MODE_GROVE_SPLIT);
     CHECK(PortBottomApplyStateAction(devState, PORT_BOTTOM_ACT_OPEN_DIAG));
     CHECK(PortBottomWantsDiagConsole(devState));
     CHECK(!PortBottomWantsGpuOutput(devState));
+    CHECK(!PortBottomShouldHideTopRadar(devState));
+    CHECK(!PortBottomShouldHideTopStats(devState));
 
     PortBottomUiState prodState;
     PortBottomStateInit(prodState, false);
@@ -131,47 +259,60 @@ void CheckZoomAndCoordinates()
         z = PortBottomStepZoom(z, 1);
     CHECK(Near(z, 900.0f, 0.001f));
 
-    PortBottomLayout layout;
-    PortBottomGetLayout(PORT_BOTTOM_VIEW_SPLIT, true, &layout);
-    const PortBottomRect &vp = layout.mapViewport;
+    const PortBottomUiView mapViews[] = {
+        PORT_BOTTOM_VIEW_FULL_MAP,
+        PORT_BOTTOM_VIEW_GROVE_SPLIT,
+        PORT_BOTTOM_VIEW_PANORAMA,
+        PORT_BOTTOM_VIEW_EXPANDED_MAP,
+    };
+    for (int v = 0; v < (int)(sizeof(mapViews) / sizeof(mapViews[0])); v++) {
+        PortBottomLayout layout;
+        PortBottomGetLayout(mapViews[v], true, true, true, &layout);
+        const PortBottomRect &vp = layout.mapViewport;
 
-    const float originX = 1250.0f;
-    const float originY = -840.0f;
-    const float range = 260.0f;
-    const float heading = 0.65f;
-    const float s = sinf(heading);
-    const float c = cosf(heading);
-    const float wx = 1320.0f;
-    const float wy = -790.0f;
-    float sx = 0.0f;
-    float sy = 0.0f;
-    float rwx = 0.0f;
-    float rwy = 0.0f;
-    PortBottomWorldToScreen(vp, originX, originY, range, s, c, wx, wy, &sx, &sy);
-    PortBottomScreenToWorld(vp, originX, originY, range, s, c, sx, sy, &rwx, &rwy);
-    CHECK(Near(rwx, wx, 0.1f));
-    CHECK(Near(rwy, wy, 0.1f));
+        const float originX = 1250.0f;
+        const float originY = -840.0f;
+        const float range = 260.0f;
+        const float heading = 0.65f;
+        const float s = sinf(heading);
+        const float c = cosf(heading);
+        const float wx = 1320.0f;
+        const float wy = -790.0f;
+        float sx = 0.0f;
+        float sy = 0.0f;
+        float rwx = 0.0f;
+        float rwy = 0.0f;
+        PortBottomWorldToScreen(vp, originX, originY, range, s, c, wx, wy, &sx, &sy);
+        PortBottomScreenToWorld(vp, originX, originY, range, s, c, sx, sy, &rwx, &rwy);
+        CHECK(Near(rwx, wx, 0.1f));
+        CHECK(Near(rwy, wy, 0.1f));
 
-    // North-up check: moving east increases screen X, moving north decreases screen Y.
-    float sxOrigin = 0.0f, syOrigin = 0.0f;
-    float sxNorthEast = 0.0f, syNorthEast = 0.0f;
-    PortBottomWorldToScreen(vp, 0.0f, 0.0f, 200.0f, 0.0f, 1.0f, 0.0f, 0.0f, &sxOrigin, &syOrigin);
-    PortBottomWorldToScreen(vp, 0.0f, 0.0f, 200.0f, 0.0f, 1.0f, 100.0f, 100.0f, &sxNorthEast, &syNorthEast);
-    CHECK(sxNorthEast > sxOrigin);
-    CHECK(syNorthEast < syOrigin);
+        // Verify 1:1 isotropic world aspect scaling for every viewport aspect ratio.
+        float sxOrigin = 0.0f, syOrigin = 0.0f;
+        float sxStep = 0.0f, syStep = 0.0f;
+        PortBottomWorldToScreen(vp, 0.0f, 0.0f, 200.0f, 0.0f, 1.0f, 0.0f, 0.0f, &sxOrigin, &syOrigin);
+        PortBottomWorldToScreen(vp, 0.0f, 0.0f, 200.0f, 0.0f, 1.0f, 100.0f, 100.0f, &sxStep, &syStep);
+        CHECK(sxStep > sxOrigin);
+        CHECK(syStep < syOrigin);
+        CHECK(Near(fabsf(sxStep - sxOrigin), fabsf(syStep - syOrigin), 0.001f));
+    }
 }
 
 void CheckTouchInteraction()
 {
+    CHECK(PORT_BOTTOM_WAYPOINT_HIT_RADIUS_SQ >= 256);
+
     PortBottomUiState state;
     PortBottomStateInit(state, true);
     state.gameplayStarted = true;
     state.inGameplayScene = true;
+    PortBottomStateSetScreenMode(state, PORT_BOTTOM_MODE_GROVE_SPLIT);
+    state.radioTunable = true;
     state.mapOriginX = 500.0f;
     state.mapOriginY = -500.0f;
 
     PortBottomLayout layout;
-    PortBottomGetLayout(PORT_BOTTOM_VIEW_SPLIT, true, &layout);
+    PortBottomGetLayout(PORT_BOTTOM_VIEW_GROVE_SPLIT, true, false, true, &layout);
     int vpMidX = (layout.mapViewport.x0 + layout.mapViewport.x1) / 2;
     int vpMidY = (layout.mapViewport.y0 + layout.mapViewport.y1) / 2;
 
@@ -198,6 +339,29 @@ void CheckTouchInteraction()
     PortBottomTouchMove(state, vpMidX, vpMidY, 0.5f, 0.866f);
     CHECK(PortBottomTouchUp(state, vpMidX, vpMidY) == PORT_BOTTOM_ACT_NONE);
 
+    // Tapping MAP expands to temporary full-map view while preserving zoom, pan, and follow flags.
+    PortBottomRect mapBtn;
+    CHECK(PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_FULL_TOGGLE, &mapBtn));
+    PortBottomTouchDown(state, (mapBtn.x0 + mapBtn.x1) / 2, (mapBtn.y0 + mapBtn.y1) / 2, 0.0f, 1.0f);
+    PortBottomAction toFull =
+        PortBottomTouchUp(state, (mapBtn.x0 + mapBtn.x1) / 2, (mapBtn.y0 + mapBtn.y1) / 2);
+    CHECK(toFull == PORT_BOTTOM_ACT_TOGGLE_FULL);
+    CHECK(PortBottomApplyStateAction(state, toFull));
+    CHECK(PortBottomResolveView(state) == PORT_BOTTOM_VIEW_EXPANDED_MAP);
+    CHECK(!state.followPlayer);
+
+    // Tapping SPLIT returns to Grove Split preserving zoom, pan, and follow state.
+    PortBottomLayout expandedLayout;
+    PortBottomGetLayout(PORT_BOTTOM_VIEW_EXPANDED_MAP, true, true, true, &expandedLayout);
+    PortBottomRect splitBtn;
+    CHECK(PortBottomFindButtonRect(expandedLayout, PORT_BOTTOM_HIT_FULL_TOGGLE, &splitBtn));
+    PortBottomTouchDown(state, (splitBtn.x0 + splitBtn.x1) / 2, (splitBtn.y0 + splitBtn.y1) / 2, 0.0f, 1.0f);
+    PortBottomAction backSplit =
+        PortBottomTouchUp(state, (splitBtn.x0 + splitBtn.x1) / 2, (splitBtn.y0 + splitBtn.y1) / 2);
+    CHECK(backSplit == PORT_BOTTOM_ACT_TOGGLE_FULL);
+    CHECK(PortBottomApplyStateAction(state, backSplit));
+    CHECK(PortBottomResolveView(state) == PORT_BOTTOM_VIEW_GROVE_SPLIT);
+
     // Recenter button restores followPlayer and camera rotation.
     PortBottomRect ctrRect;
     CHECK(PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_CENTER, &ctrRect));
@@ -217,6 +381,11 @@ void CheckTouchInteraction()
     PortBottomTouchMove(state, 10, 10, 0.0f, 1.0f);
     CHECK(PortBottomTouchUp(state, 10, 10) == PORT_BOTTOM_ACT_NONE);
 
+    // Mode 0 FULL MAP never toggles into expanded override.
+    PortBottomStateSetScreenMode(state, PORT_BOTTOM_MODE_FULL_MAP);
+    CHECK(!PortBottomApplyStateAction(state, PORT_BOTTOM_ACT_TOGGLE_FULL));
+    CHECK(PortBottomResolveView(state) == PORT_BOTTOM_VIEW_FULL_MAP);
+
     // Dragging beyond world bounds clamps cleanly along all edges.
     state.mapOriginX = 2990.0f;
     state.mapOriginY = -2990.0f;
@@ -229,20 +398,24 @@ void CheckTouchInteraction()
     CHECK(Near(state.mapOriginX, -PORT_BOTTOM_WORLD_HALF_SIZE, 0.001f));
     CHECK(Near(state.mapOriginY, PORT_BOTTOM_WORLD_HALF_SIZE, 0.001f));
 
-    // Diag open and top-right exit strip roundtrip.
+    // Diag open and top-right exit button roundtrip.
+    PortBottomLayout fullLayout;
+    PortBottomGetLayout(PORT_BOTTOM_VIEW_FULL_MAP, true, false, false, &fullLayout);
     PortBottomRect diagRect;
-    CHECK(PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_DIAG, &diagRect));
+    CHECK(PortBottomFindButtonRect(fullLayout, PORT_BOTTOM_HIT_DIAG, &diagRect));
     PortBottomTouchDown(state, (diagRect.x0 + diagRect.x1) / 2, (diagRect.y0 + diagRect.y1) / 2, 0.0f, 1.0f);
-    PortBottomAction openDiag = PortBottomTouchUp(state, (diagRect.x0 + diagRect.x1) / 2, (diagRect.y0 + diagRect.y1) / 2);
+    PortBottomAction openDiag =
+        PortBottomTouchUp(state, (diagRect.x0 + diagRect.x1) / 2, (diagRect.y0 + diagRect.y1) / 2);
     CHECK(openDiag == PORT_BOTTOM_ACT_OPEN_DIAG);
     CHECK(PortBottomApplyStateAction(state, openDiag));
     CHECK(state.diagActive);
     CHECK(PortBottomWantsDiagConsole(state));
 
-    PortBottomRect exitStrip = PortBottomDiagExitRect();
-    CHECK(exitStrip.x0 == 256 && exitStrip.y1 == 24);
-    PortBottomTouchDown(state, exitStrip.x0 + 8, exitStrip.y0 + 8, 0.0f, 1.0f);
-    CHECK(PortBottomTouchUp(state, exitStrip.x0 + 8, exitStrip.y0 + 8) == PORT_BOTTOM_ACT_EXIT_DIAG);
+    PortBottomRect exitRect = PortBottomDiagExitRect();
+    CHECK(exitRect.x0 == 256 && exitRect.y0 == 0 && exitRect.x1 == 320 && exitRect.y1 == 32);
+    CHECK(exitRect.x1 - exitRect.x0 >= 28 && exitRect.y1 - exitRect.y0 >= 28);
+    PortBottomTouchDown(state, exitRect.x0 + 8, exitRect.y0 + 8, 0.0f, 1.0f);
+    CHECK(PortBottomTouchUp(state, exitRect.x0 + 8, exitRect.y0 + 8) == PORT_BOTTOM_ACT_EXIT_DIAG);
     CHECK(!state.diagActive);
     CHECK(PortBottomWantsGpuOutput(state));
 }
@@ -254,7 +427,8 @@ void CheckStereoThrottle()
 
     PortBottomStereoFingerprint fp;
     memset(&fp, 0, sizeof(fp));
-    fp.view = PORT_BOTTOM_VIEW_SPLIT;
+    fp.screenMode = PORT_BOTTOM_MODE_GROVE_SPLIT;
+    fp.view = PORT_BOTTOM_VIEW_GROVE_SPLIT;
     fp.bottomOutputActive = true;
     fp.hasPlayerPed = true;
     fp.mapRangeMeters = 180;
@@ -270,18 +444,39 @@ void CheckStereoThrottle()
     CHECK(PortBottomStereoShouldRender(throttle, true, fp));
     CHECK(!PortBottomStereoShouldRender(throttle, true, fp));
 
-    // State changes (ammo, health, origin 4m, heading 3 deg, touch) trigger two redraws immediately.
+    // State changes (ammo, armour, oxygen, waypoint, screenMode) trigger two redraws immediately.
     fp.ammoTotal = 30;
     CHECK(PortBottomStereoShouldRender(throttle, true, fp));
     CHECK(PortBottomStereoShouldRender(throttle, true, fp));
     CHECK(!PortBottomStereoShouldRender(throttle, true, fp));
 
-    fp.heading3Deg += 1;
+    fp.armour = 50;
     CHECK(PortBottomStereoShouldRender(throttle, true, fp));
     CHECK(PortBottomStereoShouldRender(throttle, true, fp));
     CHECK(!PortBottomStereoShouldRender(throttle, true, fp));
 
-    // Full-map view is also throttled and re-latches on view switches.
+    fp.breathScaled = 0x1064;
+    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(!PortBottomStereoShouldRender(throttle, true, fp));
+
+    fp.waypointActive = true;
+    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(!PortBottomStereoShouldRender(throttle, true, fp));
+
+    fp.screenMode = PORT_BOTTOM_MODE_PANORAMA;
+    fp.view = PORT_BOTTOM_VIEW_PANORAMA;
+    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(!PortBottomStereoShouldRender(throttle, true, fp));
+
+    fp.view = PORT_BOTTOM_VIEW_EXPANDED_MAP;
+    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(!PortBottomStereoShouldRender(throttle, true, fp));
+
+    fp.screenMode = PORT_BOTTOM_MODE_FULL_MAP;
     fp.view = PORT_BOTTOM_VIEW_FULL_MAP;
     CHECK(PortBottomStereoShouldRender(throttle, true, fp));
     CHECK(PortBottomStereoShouldRender(throttle, true, fp));
@@ -309,7 +504,7 @@ void CheckStereoThrottle()
 int main()
 {
     CheckLayouts();
-    CheckModesAndOwnership();
+    CheckModesAndTopHudCoupling();
     CheckZoomAndCoordinates();
     CheckTouchInteraction();
     CheckStereoThrottle();

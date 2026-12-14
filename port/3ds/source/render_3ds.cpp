@@ -9538,8 +9538,8 @@ bool PortRenderBeginBottom()
     bottomScissorActive = false;
 
     C3D_FrameDrawOn(bottomTarget);
-    // Pack RGB565 clear colour because citro3d forwards it raw to GX_MemoryFill.
-    const u32 bottomClear565 = ((0x0cu >> 3) << 11) | ((0x0eu >> 2) << 5) | (0x12u >> 3);
+    // Pack RGB565 clear colour (#10100E -> 0x1081) because citro3d forwards it raw to GX_MemoryFill.
+    const u32 bottomClear565 = ((0x10u >> 3) << 11) | ((0x10u >> 2) << 5) | (0x0eu >> 3);
     C3D_RenderTargetClear(bottomTarget, C3D_CLEAR_COLOR, (bottomClear565 << 16) | bottomClear565, 0);
     C3D_SetViewport(0, 0, 240, 320);
     C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);

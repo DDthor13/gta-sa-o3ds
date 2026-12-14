@@ -1780,7 +1780,7 @@ void CHud::Draw()
         PORT_RENDER(PORT_RENDER_HUD_CROSS, DrawCrossHairs());
 
 #ifdef PLATFORM_3DS
-        if (FrontEndMenuManager.m_PrefsDisplayHud && CTheScripts::bDisplayHud && !PortHudTopDeclutterActive())
+        if (FrontEndMenuManager.m_PrefsDisplayHud && CTheScripts::bDisplayHud && !PortHudShouldHideTopStats())
 #else
         if (FrontEndMenuManager.m_PrefsDisplayHud && CTheScripts::bDisplayHud)
 #endif
@@ -1806,7 +1806,7 @@ void CHud::Draw()
         {
             bDrawingVitalStats = false;
 #ifdef PLATFORM_3DS
-            if (!PortHudTopDeclutterActive())
+            if (!PortHudShouldHideTopRadar())
 #endif
                 PORT_RENDER(PORT_RENDER_RADAR, DrawRadar());
         }

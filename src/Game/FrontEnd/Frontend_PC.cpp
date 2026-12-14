@@ -831,6 +831,8 @@ static void ResetDisplayVfxDefaults()
     SetVfxHqTextures(false);
     SetVfxGpuSkinning(true);
     SetTop2DMode(0);
+    SetBottomScreenMode(0);
+    SetTopHudMode(0);
 }
 
 bool8 GetVfxBloom() { return ReadVfxSetting(&ChosenVfxBloom, "Bloom", PortVfxSetBloom, true); }
@@ -864,7 +866,7 @@ int32 GetBottomScreenMode()
     {
         int32 value = 0;
         ChosenBottomScreenMode = 0;
-        if (ReadRegistryNumber("BottomScreen", &value) && value >= 0 && value <= 2)
+        if (ReadRegistryNumber("BottomScreen", &value) && value >= 0 && value <= 3)
             ChosenBottomScreenMode = (int8)value;
         PortBottomUiSetScreenMode(ChosenBottomScreenMode);
     }
@@ -873,7 +875,7 @@ int32 GetBottomScreenMode()
 
 void SetBottomScreenMode(int32 mode)
 {
-    int32 cleanMode = (mode >= 0 && mode <= 2) ? mode : 0;
+    int32 cleanMode = (mode >= 0 && mode <= 3) ? mode : 0;
     ChosenBottomScreenMode = (int8)cleanMode;
     char value[16];
     sprintf(value, "%d", (int)cleanMode);
@@ -887,8 +889,8 @@ int32 GetTopHudMode()
     {
         int32 value = 0;
         ChosenTopHudMode = 0;
-        if (ReadRegistryNumber("TopHud", &value) && value != 0)
-            ChosenTopHudMode = 1;
+        if (ReadRegistryNumber("TopHud", &value) && value >= 0 && value <= 2)
+            ChosenTopHudMode = (int8)value;
         PortBottomUiSetTopHudMode(ChosenTopHudMode);
     }
     return ChosenTopHudMode;
@@ -896,9 +898,11 @@ int32 GetTopHudMode()
 
 void SetTopHudMode(int32 mode)
 {
-    int32 cleanMode = mode != 0 ? 1 : 0;
+    int32 cleanMode = (mode >= 0 && mode <= 2) ? mode : 0;
     ChosenTopHudMode = (int8)cleanMode;
-    WriteRegistryString("TopHud", cleanMode ? "1" : "0");
+    char value[16];
+    sprintf(value, "%d", (int)cleanMode);
+    WriteRegistryString("TopHud", value);
     PortBottomUiSetTopHudMode(cleanMode);
 }
 
@@ -1079,10 +1083,10 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
         SetVfxGpuSkinning(!GetVfxGpuSkinning());
         break;
     case MENUOPT_3DS_BOTTOM_SCREEN:
-        SetBottomScreenMode((GetBottomScreenMode() + (LeftRight < 0 ? 2 : 1)) % 3);
+        SetBottomScreenMode((GetBottomScreenMode() + (LeftRight < 0 ? 3 : 1)) % 4);
         break;
     case MENUOPT_3DS_TOP_HUD:
-        SetTopHudMode(GetTopHudMode() ? 0 : 1);
+        SetTopHudMode((GetTopHudMode() + (LeftRight < 0 ? 2 : 1)) % 3);
         break;
     case MENUOPT_3DS_TOP_2D:
         SetTop2DMode((GetTop2DMode() + (LeftRight < 0 ? 2 : 1)) % 3);
@@ -2156,10 +2160,10 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
                     hint = "A: SELECT   B: BACK";
                     break;
                 case MENUOPT_3DS_BOTTOM_SCREEN:
-                    hint = "LOWER SCREEN INTERACTIVE MAP AND TOUCH HUD";
+                    hint = "LOWER SCREEN LAYOUT | A: CYCLE  B: BACK";
                     break;
                 case MENUOPT_3DS_TOP_HUD:
-                    hint = "AUTO HIDES REDUNDANT TOP RADAR AND STATS";
+                    hint = "TOP HUD VISIBILITY (AUTO / FULL / MINIMAL)";
                     break;
                 case MENUOPT_3DS_TOP_2D:
                     hint = "2D SUPER-RES (NO 3D) | A: CYCLE  B: BACK";

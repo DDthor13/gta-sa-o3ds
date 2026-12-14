@@ -115,6 +115,10 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_TEX_REFUSE_WARP,
     // stereo 0|1 [SLIDER]: override stereoscopic 3D enable and optional 0..100 slider.
     PORT3DS_SCRIPT_STEREO,
+    // bottom <0|1|2|3|full|split|panorama|off> / vfx bottom <...>: select bottom-screen layout.
+    PORT3DS_SCRIPT_BOTTOM_SCREEN,
+    // tophud <0|1|2|auto|full|minimal> / vfx tophud <...>: select top HUD declutter mode.
+    PORT3DS_SCRIPT_TOP_HUD,
 };
 
 struct Port3dsScriptStep

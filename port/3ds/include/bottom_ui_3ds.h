@@ -12,8 +12,8 @@ int PortBottomUiGetTopHudMode();
 bool PortBottomUiIsDiagActive();
 void PortBottomUiResetForMenu();
 
-bool PortBottomUiMapHudActive();
-bool PortHudTopDeclutterActive();
+bool PortHudShouldHideTopRadar();
+bool PortHudShouldHideTopStats();
 bool PortBottomUiGetMapStreamWindow(float *outOriginX, float *outOriginY, float *outRange, bool *outRotated,
                                     float *outAspectRatio);
 

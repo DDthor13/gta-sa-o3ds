@@ -224,6 +224,9 @@ int testDensityPeds;
 int testDensityCars;
 // Cleared box half size around the player
 const float TRAFFIC_CLEAR_RANGE = 400.0f;
+// Scripted bottom-screen and top-HUD mode overrides (-1 uses persisted menu settings).
+int testBottomScreenOverride = -1;
+int testTopHudOverride = -1;
 // Draw-compare frozen test windows scheduled after player control begins:
 // - waits COMPARE_SETTLE frames, then runs frozen windows every COMPARE_INTERVAL frames
 bool testDrawCompare;
@@ -701,6 +704,8 @@ void TestInputLoad()
     PortRenderRefuseEtcForMs(0);
     PortRenderSetRefuseEtcAfterWarpMs(0);
     PortRenderSetStereoOverride(false, false, 0.0f);
+    testBottomScreenOverride = -1;
+    testTopHudOverride = -1;
     char text[8192];
     int length = PortReadTestInputScript(text, sizeof(text));
     if (length < 0)
@@ -1666,6 +1671,20 @@ void TestInputCommandUpdate()
             PortDiagEvent("test input", detail);
             break;
         }
+        case PORT3DS_SCRIPT_BOTTOM_SCREEN: {
+            testBottomScreenOverride = step.args[0];
+            PortBottomUiSetScreenMode(testBottomScreenOverride);
+            snprintf(detail, sizeof(detail), "bottom %d", PortBottomUiGetScreenMode());
+            PortDiagEvent("test input", detail);
+            break;
+        }
+        case PORT3DS_SCRIPT_TOP_HUD: {
+            testTopHudOverride = step.args[0];
+            PortBottomUiSetTopHudMode(testTopHudOverride);
+            snprintf(detail, sizeof(detail), "tophud %d", PortBottomUiGetTopHudMode());
+            PortDiagEvent("test input", detail);
+            break;
+        }
         case PORT3DS_SCRIPT_QUIT:
             // Request shutdown through RsGlobal.quit just like a Home button exit.
             TestInputLocalLightClear();
@@ -1674,6 +1693,8 @@ void TestInputCommandUpdate()
             PortRenderRefuseEtcForMs(0);
             PortRenderSetRefuseEtcAfterWarpMs(0);
             PortRenderSetStereoOverride(false, false, 0.0f);
+            testBottomScreenOverride = -1;
+            testTopHudOverride = -1;
             exitReason = "Script";
             PortDiagEvent("exit requested", exitReason);
             RsGlobal.quit = TRUE;
@@ -2267,7 +2288,9 @@ void MessageLoop()
         uiReady = true;
     }
 #endif
-    PortBottomUiSyncState(uiReady, inGameplay, GetBottomScreenMode(), GetTopHudMode());
+    const int activeBottomMode = testBottomScreenOverride >= 0 ? testBottomScreenOverride : GetBottomScreenMode();
+    const int activeTopHudMode = testTopHudOverride >= 0 ? testTopHudOverride : GetTopHudMode();
+    PortBottomUiSyncState(uiReady, inGameplay, activeBottomMode, activeTopHudMode);
 
     static touchPosition lastTouch = {0, 0};
     static bool touchActive = false;
@@ -2784,7 +2807,9 @@ int main(int argc, char **argv)
 
         FrontEndMenuManager.UnloadTextures();
         PortBottomUiResetForMenu();
-        PortBottomUiSyncState(false, false, GetBottomScreenMode(), GetTopHudMode());
+        PortBottomUiSyncState(false, false,
+                              testBottomScreenOverride >= 0 ? testBottomScreenOverride : GetBottomScreenMode(),
+                              testTopHudOverride >= 0 ? testTopHudOverride : GetTopHudMode());
         if (!FrontEndMenuManager.m_WantsToRestartGame)
             break;
         CCheat::ResetCheats();

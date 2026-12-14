@@ -2982,7 +2982,7 @@ void CRadar::PortUpdateRadarTileStreaming()
     bool want[RADAR_NUM_TILES][RADAR_NUM_TILES];
     memset(want, 0, sizeof(want));
 
-    bool topActive = (FrontEndMenuManager.m_field24 == RADAR_MODE_MAP_AND_BLIPS) && !PortHudTopDeclutterActive() &&
+    bool topActive = (FrontEndMenuManager.m_field24 == RADAR_MODE_MAP_AND_BLIPS) && !PortHudShouldHideTopRadar() &&
                      !CHud::bScriptDontDisplayRadar && !TheCamera.m_WideScreenOn &&
                      !CCutsceneMgr::IsCutsceneProcessing() && FindPlayerPed() != NULL;
     if (topActive)
@@ -3075,7 +3075,7 @@ void CRadar::PortRenderBottomMap(const CRect &rect, CVector2D origin, float rang
     PortRenderSetBottomScissor((int)rect.left, (int)rect.bottom, (int)rect.right, (int)rect.top);
 
     bool exterior = (CGame::currArea == AREA_MAIN_MAP && FindPlayerPed()->GetAreaCode() == AREA_MAIN_MAP);
-    CSprite2d::DrawRect(rect, exterior ? CRGBA(26, 48, 72, 255) : CRGBA(14, 18, 26, 255));
+    CSprite2d::DrawRect(rect, exterior ? CRGBA(26, 48, 72, 255) : CRGBA(16, 16, 14, 255));
 
     if (exterior)
     {

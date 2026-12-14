@@ -79,6 +79,7 @@ const CommandName commandNames[] = {
     {"density", PORT3DS_SCRIPT_DENSITY}, {"fsprobe", PORT3DS_SCRIPT_FS_PROBE},
     {"vfx", PORT3DS_SCRIPT_VFX}, {"top2d", PORT3DS_SCRIPT_TOP_2D}, {"texrefuse", PORT3DS_SCRIPT_TEX_REFUSE},
     {"texrefuse_warp", PORT3DS_SCRIPT_TEX_REFUSE_WARP}, {"stereo", PORT3DS_SCRIPT_STEREO},
+    {"bottom", PORT3DS_SCRIPT_BOTTOM_SCREEN}, {"tophud", PORT3DS_SCRIPT_TOP_HUD},
 };
 
 struct ButtonName
@@ -123,6 +124,48 @@ bool ParseNumber(const char *field, long low, long high, long *value)
     char *end;
     *value = strtol(field, &end, 10);
     return end != field && *end == '\0' && *value >= low && *value <= high;
+}
+
+bool ParseBottomScreenArg(const char *field, long *value)
+{
+    if (ParseNumber(field, 0, 3, value))
+        return true;
+    if (strcasecmp(field, "full") == 0) {
+        *value = 0;
+        return true;
+    }
+    if (strcasecmp(field, "split") == 0) {
+        *value = 1;
+        return true;
+    }
+    if (strcasecmp(field, "panorama") == 0) {
+        *value = 2;
+        return true;
+    }
+    if (strcasecmp(field, "off") == 0) {
+        *value = 3;
+        return true;
+    }
+    return false;
+}
+
+bool ParseTopHudArg(const char *field, long *value)
+{
+    if (ParseNumber(field, 0, 2, value))
+        return true;
+    if (strcasecmp(field, "auto") == 0) {
+        *value = 0;
+        return true;
+    }
+    if (strcasecmp(field, "full") == 0) {
+        *value = 1;
+        return true;
+    }
+    if (strcasecmp(field, "minimal") == 0) {
+        *value = 2;
+        return true;
+    }
+    return false;
 }
 
 bool ParseSecondsMs(const char *field, long maxMs, long *msOut)
@@ -425,6 +468,18 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             command = PORT3DS_SCRIPT_TOP_2D;
             break;
         }
+        if (strcasecmp(fields[0], "bottom") == 0) {
+            if (!ParseBottomScreenArg(fields[1], &value[0]))
+                return false;
+            command = PORT3DS_SCRIPT_BOTTOM_SCREEN;
+            break;
+        }
+        if (strcasecmp(fields[0], "tophud") == 0) {
+            if (!ParseTopHudArg(fields[1], &value[0]))
+                return false;
+            command = PORT3DS_SCRIPT_TOP_HUD;
+            break;
+        }
         if (!ParseNumber(fields[1], 0, 1, &value[1]))
             return false;
         value[0] = 0;
@@ -436,6 +491,14 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         break;
     case PORT3DS_SCRIPT_TOP_2D:
         if (count != 1 || !ParseNumber(fields[0], PORT_TOP_2D_NORMAL, PORT_TOP_2D_COUNT - 1, &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_BOTTOM_SCREEN:
+        if (count != 1 || !ParseBottomScreenArg(fields[0], &value[0]))
+            return false;
+        break;
+    case PORT3DS_SCRIPT_TOP_HUD:
+        if (count != 1 || !ParseTopHudArg(fields[0], &value[0]))
             return false;
         break;
     case PORT3DS_SCRIPT_TEX_REFUSE:

@@ -1313,18 +1313,24 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 break;
             case MENUOPT_3DS_BOTTOM_SCREEN:
             {
-                static const char *const modeLabels[3] = {"MAP + HUD", "MAP ONLY", "OFF"};
+                static const char *const modeLabels[4] = {"FULL MAP", "GROVE SPLIT", "PANORAMA", "OFF"};
                 int32 mode = GetBottomScreenMode();
-                if (mode < 0 || mode > 2)
+                if (mode < 0 || mode > 3)
                     mode = 0;
                 AsciiToGxtChar(modeLabels[mode], PrintString);
                 pExtraString = PrintString;
                 break;
             }
             case MENUOPT_3DS_TOP_HUD:
-                AsciiToGxtChar(GetTopHudMode() ? "ALWAYS" : "AUTO", PrintString);
+            {
+                static const char *const topHudLabels[3] = {"AUTO", "FULL", "MINIMAL"};
+                int32 mode = GetTopHudMode();
+                if (mode < 0 || mode > 2)
+                    mode = 0;
+                AsciiToGxtChar(topHudLabels[mode], PrintString);
                 pExtraString = PrintString;
                 break;
+            }
             case MENUOPT_3DS_TOP_2D:
             {
                 static const char *const top2dLabels[3] = {"400X240", "2X AA", "800X240"};
