@@ -3,6 +3,7 @@
 #include "update_stage_3ds.h"
 // Verify render stage splits sum to total frame render time
 #include "render_stage_3ds.h"
+#include "stream_counters_3ds.h"
 #include "visibility_3ds.h"
 
 #include <3ds.h>
@@ -78,11 +79,59 @@ void Frame(u64 base, bool begin)
     PortUpdateCount(PORT_UPDATE_COUNT_ANIM_ACTIVE);
     // Record one airborne episode per frame update
     PortCountersThrown();
+    PORT_UPDATE_ADD(PORT_UPDATE_COUNT_SCRIPTS, 2);
+    PORT_UPDATE_ADD(PORT_UPDATE_COUNT_SCRIPT_COMMANDS, 15);
+    PORT_UPDATE_ADD(PORT_UPDATE_COUNT_PRE_PEDS, 4);
+    PORT_UPDATE_ADD(PORT_UPDATE_COUNT_PRE_VEHICLES, 3);
+    PORT_UPDATE_ADD(PORT_UPDATE_COUNT_PRE_OTHER, 12);
+    PORT_UPDATE_ADD(PORT_UPDATE_COUNT_FX_SYSTEMS, 7);
+    PORT_UPDATE_ADD(PORT_UPDATE_COUNT_FIRES, 1);
+    PORT_UPDATE_ADD(PORT_UPDATE_COUNT_SKIDS, 3);
+    PORT_UPDATE_ADD(PORT_UPDATE_COUNT_CORONAS, 5);
+    PORT_UPDATE_ADD(PORT_UPDATE_COUNT_VIS_SECTORS, 8);
+    PORT_UPDATE_ADD(PORT_UPDATE_COUNT_VIS_LOD_SECTORS, 2);
+    PORT_UPDATE_ADD(PORT_UPDATE_COUNT_VIS_NODES, 40);
+    PORT_UPDATE_ADD(PORT_UPDATE_COUNT_VIS_LOD_NODES, 10);
+    PORT_UPDATE_ADD(PORT_UPDATE_COUNT_VIS_ADDED, 25);
+    // Exercise camera query gating without advancing collision PRNG before CollFrame
+    int cam = PortUpdateEnter(PORT_UPDATE_CAMERA);
+    {
+        PortCamQueryScope outer;
+        {
+            PortCamQueryScope nested;
+        }
+    }
+    {
+        PortCamQueryScope second;
+    }
+    PortUpdateLeave(cam);
+    {
+        PortCamQueryScope outside;
+    }
+    PORT_UPDATE_ADD(PORT_UPDATE_COUNT_WORLD_ENTITIES, 9);
+    PORT_UPDATE_COUNT(PORT_UPDATE_COUNT_PED_CREATED);
+    PORT_UPDATE_COUNT(PORT_UPDATE_COUNT_PED_CREATED);
+    PORT_UPDATE_COUNT(PORT_UPDATE_COUNT_PED_REMOVED);
+    PORT_UPDATE_COUNT(PORT_UPDATE_COUNT_VEH_CREATED);
+    PORT_UPDATE_COUNT(PORT_UPDATE_COUNT_VEH_REMOVED);
+    PORT_UPDATE_COUNT(PORT_UPDATE_COUNT_VEH_REMOVED);
+    PORT_UPDATE_COUNT(PORT_UPDATE_COUNT_VEH_REMOVED);
+    PortStreamRemoved(1, 256);
+    PortStreamConvertBegin();
+    PortStreamConvertEnd(2, PORT_STREAM_MAP, 0, 5, 10);
+    PortStreamConvertBegin();
+    PortStreamConvertEnd(3, PORT_STREAM_MAP, 512, 5, 10);
+    PortStreamConvertBegin();
+    PortStreamConvertEnd(4, PORT_STREAM_TXD, 1024, 5, 10);
     tick = base + 7 * MS;
     if (begin) {
         PortCountersFrameBegin(tick, tick, tick, 0.0f);
-        // After the camera begin, stages are ignored
+        // After the camera begin, stages and counts are ignored
         CHECK(PortUpdateEnter(PORT_UPDATE_AUDIO) == -1);
+        PORT_UPDATE_ADD(PORT_UPDATE_COUNT_WORLD_ENTITIES, 99);
+        PortStreamRemoved(5, 128);
+        PortStreamConvertBegin();
+        PortStreamConvertEnd(6, PORT_STREAM_MAP, 256, 5, 10);
     }
     tick = base + FRAME_MS * MS;
     PortCountersFrameEnd();
@@ -320,9 +369,10 @@ void PortStartupFrame(unsigned long long) {}
 
 int main()
 {
-    // Outside a frame nothing is timed
+    // Outside a frame nothing is timed or counted
     CHECK(PortUpdateEnter(PORT_UPDATE_POPULATION) == -1);
     PortUpdateLeave(-1);
+    PORT_UPDATE_ADD(PORT_UPDATE_COUNT_FIRES, 10);
 
     // Ten frames with a camera begin close the first log interval
     u64 base = 1000 * MS;
@@ -344,6 +394,8 @@ int main()
     CHECK(strstr(countsReport, " anim=3/1 ") != NULL);
     // Verify episode counts report raw totals across the window
     CHECK(strstr(countsReport, " thrown=10") != NULL);
+    CHECK(strstr(countsReport, " script=2/15 pre=4/3/12 fx=7 fxMisc=1.00/3.00/5.00 "
+                               "vis=10/50/25 cam=2 world=9 pop=2.00/1.00/1.00/3.00 stream=1.00/2.00") != NULL);
     // Verify GSP perf log enables on begin and polls per second
     CHECK(perfLogModeCalls == 1 && perfLogReads == 11);
     CHECK(CountersHas(" gpuparts=-"));
@@ -430,6 +482,8 @@ int main()
     // Verify snapped update counts reset raw totals per snap interval
     CHECK(strstr(countsSnapReport, "label=g ") == countsSnapReport);
     CHECK(strstr(countsSnapReport, " thrown=10") != NULL);
+    CHECK(strstr(countsSnapReport, " script=2/15 pre=4/3/12 fx=7 fxMisc=1.00/3.00/5.00 "
+                                   "vis=10/50/25 cam=2 world=9 pop=2.00/1.00/1.00/3.00 stream=1.00/2.00") != NULL);
     // An emulator without the call: stale words cleared
     base += 10 * FRAME_MS * MS;
     countersReport[0] = 0;
@@ -446,6 +500,43 @@ int main()
     CHECK(perfLogReads == reads + 1 && perfLogModeCalls == 1);
     CHECK(strcmp(eventReport, "counters: gpu parts: perf log failed 0xd8e007f7") == 0);
     CHECK(CountersHas(" gpuparts=-"));
+
+    // Verify fractional hundredth counts and PORT_COLL_QUERY gating across a 10-frame window
+    base += 10 * FRAME_MS * MS;
+    countsReport[0] = 0;
+    for (int i = 0; i < 10; i++) {
+        u64 frameBase = base + (u64)i * FRAME_MS * MS;
+        tick = frameBase;
+        PortCountersFrameStart();
+        tick = frameBase + 1 * MS;
+        int cam = PortUpdateEnter(PORT_UPDATE_CAMERA);
+        {
+            PORT_COLL_QUERY();
+            {
+                PORT_COLL_QUERY();
+            }
+        }
+        PortUpdateLeave(cam);
+        {
+            PORT_COLL_QUERY();
+        }
+        if (i < 3)
+            PORT_UPDATE_ADD(PORT_UPDATE_COUNT_FIRES, 1);
+        if (i < 4)
+            PORT_UPDATE_COUNT(PORT_UPDATE_COUNT_PED_CREATED);
+        if (i == 0)
+            PortStreamRemoved(20, 64);
+        if (i < 2) {
+            PortStreamConvertBegin();
+            PortStreamConvertEnd(10 + i, PORT_STREAM_MAP, 512, 5, 10);
+        }
+        tick = frameBase + FRAME_MS * MS;
+        PortCountersFrameEnd();
+    }
+    CHECK(strstr(countsReport, " fxMisc=0.30/0.00/0.00 ") != NULL);
+    CHECK(strstr(countsReport, " cam=1 ") != NULL);
+    CHECK(strstr(countsReport, " pop=0.40/0.00/0.00/0.00 ") != NULL);
+    CHECK(strstr(countsReport, " stream=0.10/0.20") != NULL);
 
     if (failures) {
         printf("%d checks failed\n", failures);

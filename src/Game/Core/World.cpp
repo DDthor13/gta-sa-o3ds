@@ -92,6 +92,7 @@ static CEntity *pPortLineTested;
 #define PORT_UPDATE_BEGIN(name, stage)
 #define PORT_UPDATE_END(name)
 #define PORT_UPDATE_COUNT(count)
+#define PORT_UPDATE_ADD(count, amount) do {} while (0)
 #define PORT_COLL_QUERY()
 #define PORT_UPDATE_PART_SCOPE(stage)
 #endif
@@ -1725,6 +1726,9 @@ void CWorld::ProcessForAnimViewer()
 
 void CWorld::Process()
 {
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+    unsigned worldEntities = 0;
+#endif
     CPtrNode *pNode = ms_listMovingEntityPtrs.GetHeadPtr();
     CEntity *pEntity;
     CObject *pObj;
@@ -1738,6 +1742,9 @@ void CWorld::Process()
 
         if (pEntity->GetType() == ENTITY_TYPE_PED)
         {
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+            worldEntities++;
+#endif
             CPed *pPed = (CPed *)pEntity;
             GetEventGlobalGroup()->AddEventsToPed(pPed);
         }
@@ -1772,6 +1779,9 @@ void CWorld::Process()
             pObject = CCutsceneMgr::GetCutsceneObject(i);
             if (pObject && pObject->m_listEntryInfo.GetHeadPtr())
             {
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+                worldEntities++;
+#endif
                 pObject->UpdateAnim();
                 pObject->ProcessControl();
                 pObject->ProcessCollision();
@@ -1779,6 +1789,10 @@ void CWorld::Process()
                 pObject->UpdateRwFrame();
             }
         }
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+        if (worldEntities)
+            PORT_UPDATE_ADD(PORT_UPDATE_COUNT_WORLD_ENTITIES, worldEntities);
+#endif
         return;
     }
 
@@ -2007,6 +2021,9 @@ void CWorld::Process()
 
         if (pEntity->GetType() == ENTITY_TYPE_PED)
         {
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+            worldEntities++;
+#endif
             CPed *pPed = (CPed *)pEntity;
             pPed->GetPedIntelligence()->ProcessAfterProcCol();
 
@@ -2026,7 +2043,12 @@ void CWorld::Process()
     for (Int32 ndx = 0; ndx < 2; ndx++)
     {
         if (Players[ndx].pPed)
+        {
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+            worldEntities++;
+#endif
             Players[ndx].Process(ndx);
+        }
     }
 
     CPedScriptedTaskRecord::Process();
@@ -2038,10 +2060,18 @@ void CWorld::Process()
         RemoveFallenPeds();
     else if ((CTimer::m_FrameCounter & 7) == 5)
         RemoveFallenCars();
+
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+    if (worldEntities)
+        PORT_UPDATE_ADD(PORT_UPDATE_COUNT_WORLD_ENTITIES, worldEntities);
+#endif
 }
 
 void CWorld::ProcessAttachedEntities()
 {
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+    unsigned attached = 0;
+#endif
     CVehiclePool &VehPool = CPools::GetVehiclePool();
     CVehicle *pVehicle;
     int32 i = VehPool.GetSize();
@@ -2051,6 +2081,9 @@ void CWorld::ProcessAttachedEntities()
 
         if (pVehicle && pVehicle->m_pAttachToEntity)
         {
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+            attached++;
+#endif
             pVehicle->m_pNOCollisionVehicle = pVehicle->m_pAttachToEntity;
             pVehicle->PositionAttachedEntity();
             pVehicle->UpdateRwMatrix();
@@ -2067,6 +2100,9 @@ void CWorld::ProcessAttachedEntities()
 
         if (pObject && pObject->m_pAttachToEntity)
         {
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+            attached++;
+#endif
             // Out of the world while it moves, to land in the lists of the sectors it ends up in
             Remove(pObject);
 
@@ -2077,6 +2113,11 @@ void CWorld::ProcessAttachedEntities()
             Add(pObject);
         }
     }
+
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+    if (attached)
+        PORT_UPDATE_ADD(PORT_UPDATE_COUNT_WORLD_ENTITIES, attached);
+#endif
 }
 
 void CWorld::ProcessPedsAfterPreRender()

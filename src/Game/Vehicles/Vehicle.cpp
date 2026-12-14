@@ -96,6 +96,9 @@
 #ifdef PLATFORM_3DS
 #include "fx_fill_3ds.h"
 #include "special_stick_3ds.h"
+#include "update_stage_3ds.h"
+#else
+#define PORT_UPDATE_COUNT(count)
 #endif
 
 // The file's own .rdata (871d88-871e30): its constants in the order the original defines them, after the header
@@ -383,6 +386,7 @@ CVehicle::CVehicle(UInt8 CreatedBy)
     m_nVehicleFlags.bUnknown59 = false;
 
     CCarCtrl::UpdateCarCount(this, false);
+    PORT_UPDATE_COUNT(PORT_UPDATE_COUNT_VEH_CREATED);
 
     ExtendedRemovalRange = 0;
     m_nHealth = VEHICLE_HEALTH_FULL;
@@ -527,6 +531,7 @@ CVehicle::~CVehicle()
     }
 
     CCarCtrl::UpdateCarCount(this, true);
+    PORT_UPDATE_COUNT(PORT_UPDATE_COUNT_VEH_REMOVED);
 
     if (m_nVehicleFlags.bIsAmbulanceOnDuty)
     {

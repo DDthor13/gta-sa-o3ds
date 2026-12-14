@@ -50,6 +50,7 @@
 #define PORT_UPDATE(stage, statement) statement
 #define PORT_UPDATE_BEGIN(name, stage)
 #define PORT_UPDATE_END(name)
+#define PORT_UPDATE_ADD(count, amount) do {} while (0)
 #define PORT_VIS_COUNT(count)
 #define PORT_VIS_DECISION(tally)
 #define PORT_VIS_DECISION_END()
@@ -80,6 +81,21 @@ struct EntityInfo
 static float gStreamLead;
 // In draw reach, model not loaded
 static bool gNeededNow;
+#endif
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+// Accumulates entities added to visible or sorted render lists during ConstructRenderList.
+static unsigned gPortVisAdded;
+
+static inline void PortTallyPreEntity(CEntity *entity, unsigned &peds, unsigned &vehicles, unsigned &other)
+{
+    unsigned type = entity->GetType();
+    if (type == ENTITY_TYPE_PED)
+        peds++;
+    else if (type == ENTITY_TYPE_VEHICLE)
+        vehicles++;
+    else
+        other++;
+}
 #endif
 // A LOD sector's lower edge in world units. The original's line table has its int subtraction, conversion and multiply
 // at one column, a macro's, with the `+ 100.0f` after it at a column of its own. Name ours, not the original's
@@ -208,26 +224,61 @@ void CRenderer::ConstructRenderList()
 
     ResetLodRenderLists();
 
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+    gPortVisAdded = 0;
+#endif
+
     ScanWorld();
 
     PORT_UPDATE(PORT_UPDATE_VIS_LOD, ProcessLodRenderLists());
+
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+    if (gPortVisAdded)
+        PORT_UPDATE_ADD(PORT_UPDATE_COUNT_VIS_ADDED, gPortVisAdded);
+#endif
 
     CStreaming::StartRenderEntities();
 }
 
 void CRenderer::PreRender()
 {
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+    unsigned peds = 0;
+    unsigned vehicles = 0;
+    unsigned other = 0;
+#endif
+
     for (int32 i = 0; i < ms_nNoOfVisibleLods; i++)
+    {
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+        PortTallyPreEntity(ms_aVisibleLodPtrs[i], peds, vehicles, other);
+#endif
         ms_aVisibleLodPtrs[i]->PreRender();
+    }
 
     for (int32 i = 0; i < ms_nNoOfVisibleEntities; i++)
+    {
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+        PortTallyPreEntity(ms_aVisibleEntityPtrs[i], peds, vehicles, other);
+#endif
         ms_aVisibleEntityPtrs[i]->PreRender();
+    }
 
     for (int32 i = 0; i < ms_nNoOfVisibleSuperLods; i++)
+    {
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+        PortTallyPreEntity(ms_aVisibleSuperLodPtrs[i], peds, vehicles, other);
+#endif
         ms_aVisibleSuperLodPtrs[i]->PreRender();
+    }
 
     for (int32 i = 0; i < ms_nNoOfInVisibleEntities; i++)
+    {
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+        PortTallyPreEntity(ms_aInVisibleEntityPtrs[i], peds, vehicles, other);
+#endif
         ms_aInVisibleEntityPtrs[i]->PreRender();
+    }
 
     CLink<CVisibilityPlugins::AlphaObjectInfo> *pLink;
 
@@ -237,6 +288,9 @@ void CRenderer::PreRender()
         if (pLink->item.RenderFn == CVisibilityPlugins::RenderEntity)
         {
             ((CEntity *)pLink->item.pObj)->m_nFlags.bOffscreen = false;
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+            PortTallyPreEntity((CEntity *)pLink->item.pObj, peds, vehicles, other);
+#endif
             ((CEntity *)pLink->item.pObj)->PreRender();
         }
     }
@@ -247,12 +301,23 @@ void CRenderer::PreRender()
         if (pLink->item.RenderFn == CVisibilityPlugins::RenderEntity)
         {
             ((CEntity *)pLink->item.pObj)->m_nFlags.bOffscreen = false;
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+            PortTallyPreEntity((CEntity *)pLink->item.pObj, peds, vehicles, other);
+#endif
             ((CEntity *)pLink->item.pObj)->PreRender();
         }
     }
 
     CHeli::SpecialHeliPreRender();
     CShadows::RenderExtraPlayerShadows();
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+    if (peds)
+        PORT_UPDATE_ADD(PORT_UPDATE_COUNT_PRE_PEDS, peds);
+    if (vehicles)
+        PORT_UPDATE_ADD(PORT_UPDATE_COUNT_PRE_VEHICLES, vehicles);
+    if (other)
+        PORT_UPDATE_ADD(PORT_UPDATE_COUNT_PRE_OTHER, other);
+#endif
 }
 
 #ifdef PLATFORM_3DS
@@ -991,6 +1056,9 @@ void CRenderer::AddEntityToRenderList(CEntity *pEntity, float dist)
 {
     PORT_VIS_SCOPE(PORT_UPDATE_VIS_ADD);
     CModelInfo::GetModelInfo(pEntity->GetModelIndex())->SetHasBeenPreRendered(false);
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+    gPortVisAdded++;
+#endif
 
     if (pEntity->m_nFlags.bDistanceFade)
     {
@@ -1242,8 +1310,13 @@ CRenderer::VisibilityState CRenderer::SetupEntityVisibility(CEntity *pEntity, fl
             return ENTITY_OFFSCREEN;
         if (pEntity->m_nFlags.bDrawLast)
         {
-            CVisibilityPlugins::InsertEntityIntoSortedList(pEntity,
-                                                           (pEntity->GetPosition() - ms_vecCameraPosition).Magnitude());
+            if (CVisibilityPlugins::InsertEntityIntoSortedList(
+                    pEntity, (pEntity->GetPosition() - ms_vecCameraPosition).Magnitude()))
+            {
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+                gPortVisAdded++;
+#endif
+            }
             pEntity->m_nFlags.bDistanceFade = false;
             return ENTITY_INVISIBLE;
         }
@@ -1387,7 +1460,7 @@ void CRenderer::ScanSectorList(Int32 BlockX, Int32 BlockY)
     float diffX = sectorCentreX - ms_vecCameraPosition.x;
     float diffY = sectorCentreY - ms_vecCameraPosition.y;
     float distSqr = diffX * diffX + diffY * diffY;
-    PORT_VIS_COUNT(PORT_UPDATE_COUNT_VIS_SECTORS);
+    PORT_UPDATE_ADD(PORT_UPDATE_COUNT_VIS_SECTORS, 1);
 
     if (distSqr < 10000.0f)
         bPrioritySector = true;
@@ -1401,6 +1474,9 @@ void CRenderer::ScanSectorList(Int32 BlockX, Int32 BlockY)
     ConstructPtrList(BlockX, BlockY);
 
     CPtrList **ppPtrListArray = (CPtrList **)PC_Scratch;
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+    unsigned nodes = 0;
+#endif
     while (i--)
     {
         if (*ppPtrListArray != NULL)
@@ -1410,7 +1486,9 @@ void CRenderer::ScanSectorList(Int32 BlockX, Int32 BlockY)
             {
                 CEntity *pEntity = (CEntity *)pNode->GetPtr();
                 pNode = pNode->GetNextPtr();
-                PORT_VIS_COUNT(PORT_UPDATE_COUNT_VIS_NODES);
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+                nodes++;
+#endif
 
                 if (pEntity->GetScanCode() == CWorld::GetCurrentScanCode())
                     continue;
@@ -1493,6 +1571,10 @@ void CRenderer::ScanSectorList(Int32 BlockX, Int32 BlockY)
         }
         ppPtrListArray++;
     }
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+    if (nodes)
+        PORT_UPDATE_ADD(PORT_UPDATE_COUNT_VIS_NODES, nodes);
+#endif
 }
 
 void CRenderer::ScanBigBuildingList(Int32 BlockX, Int32 BlockY)
@@ -1511,7 +1593,7 @@ void CRenderer::ScanBigBuildingList(Int32 BlockX, Int32 BlockY)
         float diffX = sectorCentreX - ms_vecCameraPosition.x;
         float diffY = sectorCentreY - ms_vecCameraPosition.y;
         float distSqr = diffX * diffX + diffY * diffY;
-        PORT_VIS_COUNT(PORT_UPDATE_COUNT_VIS_LOD_SECTORS);
+        PORT_UPDATE_ADD(PORT_UPDATE_COUNT_VIS_LOD_SECTORS, 1);
 
         if (distSqr < 80000.0f)
             bPrioritySector = true;
@@ -1522,10 +1604,15 @@ void CRenderer::ScanBigBuildingList(Int32 BlockX, Int32 BlockY)
                 bPrioritySector = true;
         }
 
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+        unsigned nodes = 0;
+#endif
         for (; pNode; pNode = pNode->GetNextPtr())
         {
             CEntity *pEntity = (CEntity *)pNode->GetPtr();
-            PORT_VIS_COUNT(PORT_UPDATE_COUNT_VIS_LOD_NODES);
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+            nodes++;
+#endif
             if (pEntity->GetScanCode() == CWorld::GetCurrentScanCode())
                 continue;
             pEntity->SetScanCode(CWorld::GetCurrentScanCode());
@@ -1564,6 +1651,10 @@ void CRenderer::ScanBigBuildingList(Int32 BlockX, Int32 BlockY)
             CEntity::PortDecisionEnd();
 #endif
         }
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+        if (nodes)
+            PORT_UPDATE_ADD(PORT_UPDATE_COUNT_VIS_LOD_NODES, nodes);
+#endif
     }
 }
 

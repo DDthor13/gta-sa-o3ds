@@ -815,6 +815,11 @@ unsigned long PerFrame(const Totals &totals, unsigned long long count)
     return totals.frames ? (unsigned long)(count / totals.frames) : 0;
 }
 
+unsigned long PerFrame100(const Totals &totals, unsigned long long count)
+{
+    return totals.frames ? (unsigned long)((count * 100ULL + totals.frames / 2) / totals.frames) : 0;
+}
+
 // Returns the frame presentation rate in tenths of a frame per second.
 unsigned long PresentRate10(const Totals &totals)
 {
@@ -1821,7 +1826,7 @@ void WriteUpdateLog(const Totals &t, const char *label = NULL)
     unsigned long long named = 0;
     for (int i = PORT_UPDATE_OTHER + 1; i < PORT_UPDATE_STAGES; i++)
         named += StageTicks(t, i);
-    char detail[380];
+    char detail[512];
     int used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
     used += snprintf(detail + used, sizeof(detail) - used, "n=%u update=%lu sum=%lu", t.frames, PerFrameUs(t, t.update),
                      PerFrameUs(t, named));
@@ -1837,18 +1842,56 @@ void WriteUpdateLog(const Totals &t, const char *label = NULL)
                  (unsigned long)(tickCost * 1000000000ULL / SYSCLOCK_ARM11),
                  PerFrameUs(t, t.updateSwitches * tickCost));
     PortDiagReport(label ? "counters update snap" : "counters update", detail);
-    // Entries per frame: entities for the control stages
-    size_t start = label ? (size_t)snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
-    snprintf(detail + start, sizeof(detail) - start,
-             "n=%u ctlPed=%lu ctlVeh=%lu ctlObj=%lu objLogic=%lu anim=%lu/%lu coll=%lu/%lu/%lu shift=%lu "
-             "popCalls=%lu carCalls=%lu thrown=%u",
-             t.frames, PerFrame(t, t.updateCalls[PORT_UPDATE_CONTROL_PED]),
-             PerFrame(t, t.updateCalls[PORT_UPDATE_CONTROL_VEHICLE]), PerFrame(t, t.updateCalls[PORT_UPDATE_CONTROL_OBJECT]),
-             PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_OBJECT_LOGIC]), PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_ANIM]),
-             PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_ANIM_ACTIVE]), PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_COLLISION_FIRST]),
-             PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_COLLISION_REPEAT]), PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_COLLISION_STUCK]),
-             PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_SHIFT]), PerFrame(t, t.updateCalls[PORT_UPDATE_POPULATION]),
-             PerFrame(t, t.updateCalls[PORT_UPDATE_CARS]), t.thrown);
+    // Entries per frame: entities for the control stages and stage work counts
+    used = label ? snprintf(detail, sizeof(detail), "label=%s ", label) : 0;
+    if (used >= 0 && (size_t)used < sizeof(detail))
+        used += snprintf(detail + used, sizeof(detail) - used,
+                         "n=%u ctlPed=%lu ctlVeh=%lu ctlObj=%lu objLogic=%lu anim=%lu/%lu coll=%lu/%lu/%lu shift=%lu "
+                         "popCalls=%lu carCalls=%lu thrown=%u",
+                         t.frames, PerFrame(t, t.updateCalls[PORT_UPDATE_CONTROL_PED]),
+                         PerFrame(t, t.updateCalls[PORT_UPDATE_CONTROL_VEHICLE]),
+                         PerFrame(t, t.updateCalls[PORT_UPDATE_CONTROL_OBJECT]),
+                         PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_OBJECT_LOGIC]),
+                         PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_ANIM]),
+                         PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_ANIM_ACTIVE]),
+                         PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_COLLISION_FIRST]),
+                         PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_COLLISION_REPEAT]),
+                         PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_COLLISION_STUCK]),
+                         PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_SHIFT]),
+                         PerFrame(t, t.updateCalls[PORT_UPDATE_POPULATION]),
+                         PerFrame(t, t.updateCalls[PORT_UPDATE_CARS]), t.thrown);
+    if (used > 0 && (size_t)used < sizeof(detail)) {
+        unsigned long fires = PerFrame100(t, t.updateCounts[PORT_UPDATE_COUNT_FIRES]);
+        unsigned long skids = PerFrame100(t, t.updateCounts[PORT_UPDATE_COUNT_SKIDS]);
+        unsigned long coronas = PerFrame100(t, t.updateCounts[PORT_UPDATE_COUNT_CORONAS]);
+        unsigned long pedAdd = PerFrame100(t, t.updateCounts[PORT_UPDATE_COUNT_PED_CREATED]);
+        unsigned long pedDel = PerFrame100(t, t.updateCounts[PORT_UPDATE_COUNT_PED_REMOVED]);
+        unsigned long vehAdd = PerFrame100(t, t.updateCounts[PORT_UPDATE_COUNT_VEH_CREATED]);
+        unsigned long vehDel = PerFrame100(t, t.updateCounts[PORT_UPDATE_COUNT_VEH_REMOVED]);
+        unsigned long streamRem = PerFrame100(t, t.updateCounts[PORT_UPDATE_COUNT_STREAM_REMOVED]);
+        unsigned long streamLoad = PerFrame100(t, t.updateCounts[PORT_UPDATE_COUNT_STREAM_LOADED]);
+        snprintf(detail + used, sizeof(detail) - used,
+                 " script=%lu/%lu pre=%lu/%lu/%lu fx=%lu fxMisc=%lu.%02lu/%lu.%02lu/%lu.%02lu "
+                 "vis=%lu/%lu/%lu cam=%lu world=%lu pop=%lu.%02lu/%lu.%02lu/%lu.%02lu/%lu.%02lu "
+                 "stream=%lu.%02lu/%lu.%02lu",
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_SCRIPTS]),
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_SCRIPT_COMMANDS]),
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_PRE_PEDS]),
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_PRE_VEHICLES]),
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_PRE_OTHER]),
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_FX_SYSTEMS]),
+                 fires / 100, fires % 100, skids / 100, skids % 100, coronas / 100, coronas % 100,
+                 PerFrame(t, (unsigned long long)t.updateCounts[PORT_UPDATE_COUNT_VIS_SECTORS] +
+                                 t.updateCounts[PORT_UPDATE_COUNT_VIS_LOD_SECTORS]),
+                 PerFrame(t, (unsigned long long)t.updateCounts[PORT_UPDATE_COUNT_VIS_NODES] +
+                                 t.updateCounts[PORT_UPDATE_COUNT_VIS_LOD_NODES]),
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_VIS_ADDED]),
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_CAM_QUERIES]),
+                 PerFrame(t, t.updateCounts[PORT_UPDATE_COUNT_WORLD_ENTITIES]),
+                 pedAdd / 100, pedAdd % 100, pedDel / 100, pedDel % 100,
+                 vehAdd / 100, vehAdd % 100, vehDel / 100, vehDel % 100,
+                 streamRem / 100, streamRem % 100, streamLoad / 100, streamLoad % 100);
+    }
     PortDiagReport(label ? "counters update counts snap" : "counters update counts", detail);
     WriteVisLog(t, label);
 #ifdef GTASA_3DS_COLL_PARTS
@@ -2089,6 +2132,10 @@ void PortCountersFrameStart()
     if (!tickCost)
         Calibrate();
     memset(&sample, 0, sizeof(sample));
+#ifdef GTASA_3DS_UPDATE_STAGES
+    portUpdateInCamera = false;
+    portCamQueryActive = false;
+#endif
 #ifdef GTASA_3DS_COLL_AB
     // Select A/B halves using an LFSR bit so periodic work splits evenly.
     static unsigned abBits = 0xace1u;
@@ -2121,6 +2168,10 @@ void PortCountersFrameBegin(unsigned long long start, unsigned long long synced,
         sample.totals.updateStage[sample.updateCurrent] += start - sample.updateSince;
     }
     sample.began = true;
+#ifdef GTASA_3DS_UPDATE_STAGES
+    portUpdateInCamera = false;
+    portCamQueryActive = false;
+#endif
     sample.open = true;
     sample.begun = begun;
     // Begin timing render stages from the start of presentation.
@@ -2740,6 +2791,10 @@ void PortCountersOrigin()
 }
 
 #ifdef GTASA_3DS_UPDATE_STAGES
+// Inline state shared with PORT_COLL_QUERY to gate camera query counting.
+bool portUpdateInCamera;
+bool portCamQueryActive;
+
 // Ignore update stage switches outside the frame update window.
 int PortUpdateEnter(int stage)
 {
@@ -2751,6 +2806,7 @@ int PortUpdateEnter(int stage)
     sample.totals.visNested[previous]++;
     SwitchStage(sample.updateCurrent, sample.updateSince, sample.totals.updateStage, sample.totals.updateSwitches,
                 stage);
+    portUpdateInCamera = (sample.updateCurrent == PORT_UPDATE_CAMERA);
     return previous;
 }
 
@@ -2761,6 +2817,7 @@ __attribute__((noinline)) void PortUpdateLeave(int previous)
         return;
     SwitchStage(sample.updateCurrent, sample.updateSince, sample.totals.updateStage, sample.totals.updateSwitches,
                 previous);
+    portUpdateInCamera = (sample.updateCurrent == PORT_UPDATE_CAMERA);
 }
 
 void PortUpdateCount(int count)
@@ -2769,13 +2826,13 @@ void PortUpdateCount(int count)
         sample.totals.updateCounts[count]++;
 }
 
-#ifdef GTASA_3DS_UPDATE_PARTS
 void PortUpdateAdd(int count, unsigned amount)
 {
     if (sample.start && !sample.began)
         sample.totals.updateCounts[count] += amount;
 }
 
+#ifdef GTASA_3DS_UPDATE_PARTS
 // Report whether presentation has already begun this frame.
 bool PortUpdateFrameBegun()
 {
@@ -3011,6 +3068,10 @@ void PortCountersFrameEnd()
         t.updateStage[sample.updateCurrent] += now - sample.updateSince;
         sample.began = true;
     }
+#ifdef GTASA_3DS_UPDATE_STAGES
+    portUpdateInCamera = false;
+    portCamQueryActive = false;
+#endif
 #ifdef GTASA_3DS_COLL_AB
     int ab = portCollAbOff ? 1 : 0;
     t.abFrames[ab] = 1;
@@ -3381,6 +3442,10 @@ void PortStreamConvertBegin()
 void PortStreamConvertEnd(int index, int kind, unsigned int bytes, unsigned int ageMs, int hint)
 {
     unsigned long long ticks = Tick() - convertStart;
+#ifdef GTASA_3DS_UPDATE_STAGES
+    if (bytes && sample.start && !sample.began)
+        sample.totals.updateCounts[PORT_UPDATE_COUNT_STREAM_LOADED]++;
+#endif
     if (kind < 0 || kind >= PORT_STREAM_KINDS)
         kind = PORT_STREAM_OTHER;
     StreamFrame &f = streamFrame;
@@ -3464,6 +3529,10 @@ void PortStreamMissingInView()
 
 void PortStreamRemoved(int index, unsigned int bytes)
 {
+#ifdef GTASA_3DS_UPDATE_STAGES
+    if (sample.start && !sample.began)
+        sample.totals.updateCounts[PORT_UPDATE_COUNT_STREAM_REMOVED]++;
+#endif
     removedCount++;
     removedBytes += bytes;
     if (index >= 0 && (unsigned)index < REMOVED_BITS)

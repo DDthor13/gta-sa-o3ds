@@ -96,6 +96,7 @@
 #ifdef PLATFORM_3DS
 #include "update_stage_3ds.h"
 #else
+#define PORT_UPDATE_COUNT(count)
 #define PORT_COLL_SCOPE(stage)
 #endif
 
@@ -426,6 +427,7 @@ CPed::CPed(uint32 pedType)
     StreamedScriptBrainToLoad = -1;
 
     CPopulation::UpdatePedCount(this, false);
+    PORT_UPDATE_COUNT(PORT_UPDATE_COUNT_PED_CREATED);
 
     m_nPedFlags.bHasBeenRendered = false;
     m_nPedFlags.bIsDyingStuck = false;
@@ -473,6 +475,7 @@ CPed::~CPed()
         CPopulation::NumMiamiViceCops--;
 
     CPopulation::UpdatePedCount(this, true);
+    PORT_UPDATE_COUNT(PORT_UPDATE_COUNT_PED_REMOVED);
 
     m_PedSpeechAudioEntity.Terminate();
     m_PedWeaponAudioEntity.Terminate();

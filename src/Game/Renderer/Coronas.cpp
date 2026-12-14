@@ -34,6 +34,9 @@
 #ifdef PLATFORM_3DS
 #include "corona_batch_3ds.h"
 #include "lines_rate_3ds.h"
+#include "update_stage_3ds.h"
+#else
+#define PORT_UPDATE_ADD(count, amount) do {} while (0)
 #endif
 
 // what the lights' fast and slow blinks count in place of frames (#4956): 40 ms of the game clock, PC's frame at its
@@ -295,11 +298,23 @@ void CCoronas::Update()
 
     LastCamLook = CamLook;
 
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+    unsigned coronas = 0;
+#endif
     for (Index = 0; Index < MAX_NUM_CORONAS; Index++)
     {
         if (aCoronas[Index].Identifier)
+        {
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+            coronas++;
+#endif
             aCoronas[Index].Update();
+        }
     }
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+    if (coronas)
+        PORT_UPDATE_ADD(PORT_UPDATE_COUNT_CORONAS, coronas);
+#endif
 }
 
 void CCoronas::Render()

@@ -14,6 +14,11 @@
 
 // LittleTest
 #include "../Core/Pad.h"
+#ifdef PLATFORM_3DS
+#include "update_stage_3ds.h"
+#else
+#define PORT_UPDATE_ADD(count, amount) do {} while (0)
+#endif
 
 CActiveSkidmark CSkidmarks::aSkidmarks[NUM_SKIDMARKS];
 
@@ -73,6 +78,9 @@ void CSkidmarks::Clear()
 
 void CSkidmarks::Update()
 {
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+    unsigned skids = 0;
+#endif
     for (int32 C = 0; C < NUM_SKIDMARKS; C++)
     {
         // pSkidmark is Android's (unused there). The original reads NumPoints through both names: its first test is
@@ -83,6 +91,9 @@ void CSkidmarks::Update()
         switch (aSkidmarks[C].Status)
         {
         case CActiveSkidmark::ACTIVE:
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+            skids++;
+#endif
             if (!aSkidmarks[C].bUpdatedThisFrame)
             {
                 aSkidmarks[C].Status = CActiveSkidmark::INACTIVE;
@@ -105,6 +116,9 @@ void CSkidmarks::Update()
             }
             break;
         case CActiveSkidmark::INACTIVE:
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+            skids++;
+#endif
             // A fix of PC's own (#4427, wrapA): PC tests `GetTimeInMilliseconds() > RemoveTime`, so a skid mark fading
             // when the clock wrapped at 2^32 ms (49.7 days) kept its slot (drawn at full strength, Render's test) until
             // it came back round. Now the signed differences
@@ -117,6 +131,10 @@ void CSkidmarks::Update()
 
         aSkidmarks[C].bUpdatedThisFrame = false;
     }
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+    if (skids)
+        PORT_UPDATE_ADD(PORT_UPDATE_COUNT_SKIDS, skids);
+#endif
 }
 
 // Matched (asm9, 2026-11-16). The cases are in the original's order (bloody, muddy, sandy, default; Android's reads

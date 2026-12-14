@@ -34,6 +34,7 @@
 void PortThrownPedsUpdate();
 #else
 #define PORT_UPDATE(stage, statement) statement
+#define PORT_UPDATE_ADD(count, amount) do {} while (0)
 #define PORT_UPDATE_PART(stage, statement) statement
 #define PORT_UPDATE_PART_SCOPE(stage)
 #define PORT_UPDATE_PART_BEGIN(name, stage)
@@ -611,8 +612,8 @@ void CGame::Process()
         CWeather::Update();
 
         PORT_UPDATE(PORT_UPDATE_SCRIPT, CTheScripts::Process());
-        PORT_UPDATE_PART_ADD(PORT_UPDATE_COUNT_SCRIPTS, CTheScripts::ScriptsUpdated);
-        PORT_UPDATE_PART_ADD(PORT_UPDATE_COUNT_SCRIPT_COMMANDS, CTheScripts::CommandsExecuted);
+        PORT_UPDATE_ADD(PORT_UPDATE_COUNT_SCRIPTS, CTheScripts::ScriptsUpdated);
+        PORT_UPDATE_ADD(PORT_UPDATE_COUNT_SCRIPT_COMMANDS, CTheScripts::CommandsExecuted);
 
         PORT_UPDATE(PORT_UPDATE_COLLISION, CCollision::Update());
 

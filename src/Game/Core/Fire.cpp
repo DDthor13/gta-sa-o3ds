@@ -35,6 +35,9 @@
 #ifdef PLATFORM_3DS
 #include "ModelIndices.h"
 #include "fire_budget_3ds.h"
+#include "update_stage_3ds.h"
+#else
+#define PORT_UPDATE_ADD(count, amount) do {} while (0)
 #endif
 
 // The numbers left bare in this file (#4452) are tuning, written as literals by Android's Fire.cpp too: chances as
@@ -1069,11 +1072,23 @@ void CFireManager::Update()
     }
 #endif
 
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+    unsigned fires = 0;
+#endif
     for (int32 i = 0; i < MAX_NUM_FIRES; i++)
     {
         if (m_Fires[i].m_bActive)
+        {
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+            fires++;
+#endif
             m_Fires[i].ProcessFire();
+        }
     }
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+    if (fires)
+        PORT_UPDATE_ADD(PORT_UPDATE_COUNT_FIRES, fires);
+#endif
 
     if (CGameLogic::LaRiotsActiveHere())
     {

@@ -312,6 +312,28 @@ enum PortUpdateTally {
     PORT_UPDATE_COUNT_SYNC_KIND_END = PORT_UPDATE_COUNT_SYNC_KIND_FIRST + 12,
     // Pedestrian roots synced without traversing their bone hierarchy.
     PORT_UPDATE_COUNT_SYNC_PEDS,
+    // Entities pre-rendered by type: pedestrians, vehicles, and all others.
+    PORT_UPDATE_COUNT_PRE_PEDS,
+    PORT_UPDATE_COUNT_PRE_VEHICLES,
+    PORT_UPDATE_COUNT_PRE_OTHER,
+    // Active fires, skid marks, and coronas updated each frame.
+    PORT_UPDATE_COUNT_FIRES,
+    PORT_UPDATE_COUNT_SKIDS,
+    PORT_UPDATE_COUNT_CORONAS,
+    // Entities added to the visible or sorted alpha render lists.
+    PORT_UPDATE_COUNT_VIS_ADDED,
+    // Outermost world collision queries invoked from the camera update stage.
+    PORT_UPDATE_COUNT_CAM_QUERIES,
+    // Entities processed outside the control stages inside CWorld::Process.
+    PORT_UPDATE_COUNT_WORLD_ENTITIES,
+    // Pedestrians and vehicles constructed and destroyed during frame updates.
+    PORT_UPDATE_COUNT_PED_CREATED,
+    PORT_UPDATE_COUNT_PED_REMOVED,
+    PORT_UPDATE_COUNT_VEH_CREATED,
+    PORT_UPDATE_COUNT_VEH_REMOVED,
+    // Streaming models removed and finished loading during frame updates.
+    PORT_UPDATE_COUNT_STREAM_REMOVED,
+    PORT_UPDATE_COUNT_STREAM_LOADED,
     PORT_UPDATE_COUNTS
 };
 
@@ -321,6 +343,9 @@ enum PortUpdateTally {
 int PortUpdateEnter(int stage);
 void PortUpdateLeave(int previous);
 void PortUpdateCount(int count);
+void PortUpdateAdd(int count, unsigned amount);
+extern bool portUpdateInCamera;
+extern bool portCamQueryActive;
 
 class PortUpdateScope {
 public:
@@ -333,6 +358,28 @@ private:
     PortUpdateScope &operator=(const PortUpdateScope &);
 };
 
+// Counts outermost world queries called while the camera update stage runs.
+class PortCamQueryScope {
+public:
+    PortCamQueryScope() : outer(portUpdateInCamera && !portCamQueryActive)
+    {
+        if (outer) {
+            portCamQueryActive = true;
+            PortUpdateCount(PORT_UPDATE_COUNT_CAM_QUERIES);
+        }
+    }
+    ~PortCamQueryScope()
+    {
+        if (outer)
+            portCamQueryActive = false;
+    }
+
+private:
+    bool outer;
+    PortCamQueryScope(const PortCamQueryScope &);
+    PortCamQueryScope &operator=(const PortCamQueryScope &);
+};
+
 // Runs one statement inside a stage
 #define PORT_UPDATE(stage, statement)                                                                                   \
     do {                                                                                                               \
@@ -343,10 +390,9 @@ private:
 #define PORT_UPDATE_BEGIN(name, stage) int portStage_##name = PortUpdateEnter(stage)
 #define PORT_UPDATE_END(name) PortUpdateLeave(portStage_##name)
 #define PORT_UPDATE_COUNT(count) PortUpdateCount(count)
+#define PORT_UPDATE_ADD(count, amount) PortUpdateAdd(count, amount)
 
 #ifdef GTASA_3DS_UPDATE_PARTS
-void PortUpdateAdd(int count, unsigned amount);
-
 #define PORT_UPDATE_PART(stage, statement)                                                                              \
     do {                                                                                                               \
         PortUpdateScope portPartScope(stage);                                                                           \
@@ -489,6 +535,7 @@ private:
 // Rest of the enclosing block
 #define PORT_COLL_CALL(caller) PortCollCallScope portCollCall(caller)
 #define PORT_COLL_QUERY()                                                                                              \
+    PortCamQueryScope portCamQuery;                                                                                    \
     PortCollLinesScope portCollLines(__FUNCTION__, __builtin_return_address(0));                                       \
     PortCollCallScope portCollCall(-1)
 #define PORT_COLL_SCOPE(stage) PortCollPartScope portCollScope(stage)
@@ -508,7 +555,7 @@ private:
 #else
 
 #define PORT_COLL_CALL(caller)
-#define PORT_COLL_QUERY()
+#define PORT_COLL_QUERY() PortCamQueryScope portCamQuery
 #define PORT_COLL_SCOPE(stage)
 #define PORT_COLL_ALWAYS(stage)
 #define PORT_COLL_BEGIN(name, stage)
@@ -526,6 +573,7 @@ private:
 #define PORT_UPDATE_BEGIN(name, stage)
 #define PORT_UPDATE_END(name)
 #define PORT_UPDATE_COUNT(count)
+#define PORT_UPDATE_ADD(count, amount) do {} while (0)
 #define PORT_UPDATE_PART(stage, statement) statement
 #define PORT_UPDATE_PART_SCOPE(stage)
 #define PORT_UPDATE_PART_BEGIN(name, stage)

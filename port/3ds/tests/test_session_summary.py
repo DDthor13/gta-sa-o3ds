@@ -1508,6 +1508,169 @@ class PairTests(unittest.TestCase):
                          ["frames >34.0 ms (miss30)", "absent", "1.00 % (1 of 100)"])
 
 
+class UpdateStageTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+
+    def write_run(self, name, body):
+        return logs(self.temp.name, name, native_log=body)
+
+    def stage_line(self, page, stage):
+        for line in page.splitlines():
+            parts = line.split()
+            if parts and parts[0] == stage:
+                return line
+        self.fail(f"stage {stage!r} not found in:\n{page}")
+
+    def test_parses_weighted_update_stages_and_renders_single_and_snap_tables(self):
+        body = "\n".join([
+            window(100, 33300, 30.0, at=1000),
+            "[1000] counters update: n=100 update=10000 sum=9000 other=1000 stream=400 script=200 pop=100 cars=50 "
+            "events=50 anim=300 ctlPed=1000 ctlVeh=600 ctlObj=200 objLogic=100 coll=800 shift=120 afterCol=80 "
+            "world=400 cam=150 fx=250 fxMisc=180 plants=50 shadows=200 water=20 audio=100 vis=900 pre=1200",
+            "[1000] counters update counts: n=100 ctlPed=10 ctlVeh=4 ctlObj=2 objLogic=5 anim=20/5 coll=8/2/0 "
+            "shift=4 popCalls=1 carCalls=1 thrown=0 script=2/20 pre=4/2/14 fx=5 fxMisc=1.00/2.00/7.00 "
+            "vis=10/90/30 cam=3 world=20 pop=0.50/0.50/0.50/0.50 stream=1.00/1.00",
+            window(300, 33300, 30.0, at=2000),
+            "[2000] counters update: n=300 update=12000 sum=11000 other=1000 stream=800 script=600 pop=200 cars=50 "
+            "events=50 anim=500 ctlPed=1400 ctlVeh=1000 ctlObj=400 objLogic=300 coll=1600 shift=280 afterCol=80 "
+            "world=800 cam=350 fx=450 fxMisc=340 plants=50 shadows=200 water=20 audio=100 vis=1700 pre=2000",
+            "[2000] counters update counts: n=300 ctlPed=14 ctlVeh=8 ctlObj=4 objLogic=5 anim=40/15 coll=16/4/2 "
+            "shift=8 popCalls=1 carCalls=1 thrown=0 script=6/60 pre=8/6/26 fx=15 fxMisc=3.00/6.00/11.00 "
+            "vis=30/170/50 cam=7 world=60 pop=1.50/1.50/1.50/1.50 stream=1.00/5.00",
+            "[3000] counters update snap: label=cut n=50 update=8000 sum=7000 other=1000 stream=300 script=150 pop=50 "
+            "anim=200 ctlPed=500 ctlVeh=250 ctlObj=100 objLogic=50 coll=400 shift=50 world=300 cam=100 fx=120 "
+            "fxMisc=90 vis=500 pre=600",
+            "[3000] counters update counts snap: label=cut n=50 ctlPed=5 ctlVeh=5 ctlObj=2 objLogic=5 anim=10/2 "
+            "coll=4/1/0 shift=2 popCalls=1 carCalls=1 thrown=0 script=1/15 pre=2/2/6 fx=4 fxMisc=0.50/0.50/2.00 "
+            "vis=5/50/15 cam=2 world=15 pop=0.20/0.20/0.20/0.40 stream=0.50/1.00",
+        ]) + "\n"
+        directory = self.write_run("single", body)
+        session = session_summary.read_session(directory)
+        stats = {s.key: s for s in session_summary.summarise_update_stages(session, snap=False)}
+        # Weighted means across n=100 and n=300: stream us=(400+3*800)/4=700, units=(2+3*6)/4=5 -> 140 us/unit
+        self.assertAlmostEqual(stats["stream"].us, 700.0)
+        self.assertAlmostEqual(stats["stream"].units, 5.0)
+        self.assertAlmostEqual(stats["stream"].cost, 140.0)
+        # script primary unit is commands: us=(200+3*600)/4=500, units=(20+3*60)/4=50 -> 10 us/unit
+        self.assertAlmostEqual(stats["script"].us, 500.0)
+        self.assertAlmostEqual(stats["script"].units, 50.0)
+        self.assertAlmostEqual(stats["script"].cost, 10.0)
+        # vis primary unit is nodes: us=1500, units=150 -> 10 us/unit
+        self.assertAlmostEqual(stats["vis"].units, 150.0)
+        self.assertAlmostEqual(stats["vis"].cost, 10.0)
+
+        code, page, error = run_main(directory)
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn("  update stages (us per frame, units per frame, us per unit)", page)
+        self.assertIn("  snap update stages (us per frame, units per frame, us per unit)", page)
+        self.assertEqual(self.stage_line(page, "stream").split()[:4], ["stream", "700", "5", "140"])
+        self.assertIn("rem=1 load=4", self.stage_line(page, "stream"))
+        self.assertEqual(self.stage_line(page, "script").split()[:4], ["script", "500", "50", "10"])
+        self.assertIn("scripts=5 cmd=50", self.stage_line(page, "script"))
+        self.assertEqual(self.stage_line(page, "pre").split()[:4], ["pre", "1,800", "35", "51.43"])
+        self.assertEqual(self.stage_line(page, "vis").split()[:4], ["vis", "1,500", "150", "10"])
+        self.assertIn("nodes=150", self.stage_line(page, "vis"))
+        self.assertEqual(self.stage_line(page, "cam").split(), ["cam", "300", "6", "50"])
+        self.assertEqual(self.stage_line(page, "world").split(), ["world", "700", "50", "14"])
+        self.assertEqual(self.stage_line(page, "fxMisc").split()[:4], ["fxMisc", "300", "17.50", "17.14"])
+        self.assertEqual(self.stage_line(page, "pop").split()[:4], ["pop", "175", "5", "35"])
+
+    def test_zero_count_stages_show_dash_without_dividing_by_zero(self):
+        body = "\n".join([
+            window(100, 33300, 30.0, at=1000),
+            "[1000] counters update: n=100 stream=50 script=100 pop=40 anim=0 ctlPed=200 ctlVeh=0 ctlObj=0 "
+            "objLogic=0 coll=0 shift=0 world=80 cam=30 fx=90 fxMisc=10 vis=400 pre=300",
+            "[1000] counters update counts: n=100 ctlPed=0 ctlVeh=0 ctlObj=0 objLogic=0 anim=0/0 coll=0/0/0 "
+            "shift=0 popCalls=0 carCalls=0 thrown=0 script=0/0 pre=0/0/0 fx=0 fxMisc=0.00/0.00/0.00 "
+            "vis=0/0/0 cam=0 world=0 pop=0.00/0.00/0.00/0.00 stream=0.00/0.00",
+        ]) + "\n"
+        directory = self.write_run("zeros", body)
+        code, page, _ = run_main(directory)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.stage_line(page, "ctlPed").split(), ["ctlPed", "200", "0", "-"])
+        self.assertEqual(self.stage_line(page, "fx").split(), ["fx", "90", "0", "-"])
+        self.assertEqual(self.stage_line(page, "script").split()[:4], ["script", "100", "0", "-"])
+
+    def test_pair_view_shows_units_and_cost_per_unit_ratios(self):
+        log_a = "\n".join([
+            window(100, 33300, 30.0, at=1000),
+            "[1000] counters update: n=100 stream=200 script=400 pop=100 anim=300 ctlPed=1000 ctlVeh=500 ctlObj=200 "
+            "objLogic=100 coll=600 shift=100 world=400 cam=100 fx=200 fxMisc=100 vis=1000 pre=800",
+            "[1000] counters update counts: n=100 ctlPed=10 ctlVeh=5 ctlObj=2 objLogic=5 anim=15/5 coll=6/1/0 "
+            "shift=5 popCalls=1 carCalls=1 thrown=0 script=2/20 pre=4/2/14 fx=10 fxMisc=1.00/2.00/7.00 "
+            "vis=10/100/20 cam=2 world=20 pop=1.00/0.00/1.00/0.00 stream=1.00/1.00",
+            "[1500] counters update snap: label=tour n=50 ctlPed=500 vis=500",
+            "[1500] counters update counts snap: label=tour n=50 ctlPed=5 vis=5/50/10",
+        ]) + "\n"
+        log_b = "\n".join([
+            window(100, 25000, 40.0, at=1000),
+            "[1000] counters update: n=100 stream=300 script=200 pop=100 anim=300 ctlPed=1000 ctlVeh=500 ctlObj=200 "
+            "objLogic=100 coll=600 shift=100 world=400 cam=0 fx=100 fxMisc=50 vis=1000 pre=400",
+            "[1000] counters update counts: n=100 ctlPed=20 ctlVeh=5 ctlObj=2 objLogic=5 anim=15/5 coll=6/1/0 "
+            "shift=5 popCalls=1 carCalls=1 thrown=0 script=2/20 pre=4/2/14 fx=0 fxMisc=1.00/2.00/7.00 "
+            "vis=10/200/20 cam=0 world=20 pop=1.00/0.00/1.00/0.00 stream=2.00/1.00",
+            "[1500] counters update snap: label=tour n=50 ctlPed=500 vis=250",
+            "[1500] counters update counts snap: label=tour n=50 ctlPed=10 vis=5/50/10",
+        ]) + "\n"
+        dir_a = self.write_run("pair-a", log_a)
+        dir_b = self.write_run("pair-b", log_b)
+        code, page, error = run_main(dir_a, dir_b)
+        self.assertEqual((code, error), (0, ""))
+        self.assertIn("  update stages (mean per frame; B/A ratios)", page)
+        self.assertIn("  snap update stages (mean per frame; B/A ratios)", page)
+        # ctlPed: A has 10 units @ 100 us/u, B has 20 units @ 50 us/u -> units x2.00, us/u x0.50
+        self.assertEqual(self.stage_line(page, "ctlPed").split(),
+                         ["ctlPed", "1,000", "1,000", "x1.00", "10", "20", "x2.00", "100", "50", "x0.50"])
+        # vis: B scans x2.00 nodes in same 1000 us -> us/u halves from 10 to 5 (x0.50)
+        self.assertEqual(self.stage_line(page, "vis").split(),
+                         ["vis", "1,000", "1,000", "x1.00", "100", "200", "x2.00", "10", "5", "x0.50"])
+        # fx: B has 0 units -> B us/u is '-', ratio omitted cleanly
+        self.assertEqual(self.stage_line(page, "fx").split(),
+                         ["fx", "200", "100", "x0.50", "10", "0", "20", "-"])
+        # cam: both 0 in B -> A has 2 @ 50, B has 0 @ -
+        self.assertEqual(self.stage_line(page, "cam").split(),
+                         ["cam", "100", "0", "2", "0", "50", "-"])
+
+    def test_backwards_compatibility_with_logs_missing_new_fields(self):
+        legacy = "\n".join([
+            window(100, 33300, 30.0, at=1000),
+            "[1000] counters update: n=100 stream=400 script=200 pop=100 anim=300 ctlPed=1000 ctlVeh=500 ctlObj=200 "
+            "objLogic=100 coll=600 shift=100 world=400 cam=100 fx=200 fxMisc=100 vis=1000 pre=800",
+            "[1000] counters update counts: n=100 ctlPed=10 ctlVeh=5 ctlObj=2 objLogic=5 anim=15/5 coll=6/1/0 "
+            "shift=5 popCalls=1 carCalls=1 thrown=3",
+        ]) + "\n"
+        modern = "\n".join([
+            window(100, 33300, 30.0, at=1000),
+            "[1000] counters update: n=100 stream=400 script=200 pop=100 anim=300 ctlPed=1000 ctlVeh=500 ctlObj=200 "
+            "objLogic=100 coll=600 shift=100 world=400 cam=100 fx=200 fxMisc=100 vis=1000 pre=800",
+            "[1000] counters update counts: n=100 ctlPed=20 ctlVeh=5 ctlObj=2 objLogic=5 anim=15/5 coll=6/1/0 "
+            "shift=5 popCalls=1 carCalls=1 thrown=3 script=2/20 pre=4/2/14 fx=10 fxMisc=1.00/2.00/7.00 "
+            "vis=10/100/20 cam=2 world=20 pop=1.00/0.00/1.00/0.00 stream=1.00/1.00",
+        ]) + "\n"
+        dir_old = self.write_run("legacy", legacy)
+        dir_new = self.write_run("modern", modern)
+        code, page_old, error = run_main(dir_old)
+        self.assertEqual((code, error), (0, ""))
+        self.assertEqual(self.stage_line(page_old, "ctlPed").split(), ["ctlPed", "1,000", "10", "100"])
+        # popCalls must not be confused with pop counts; missing fields render dashes
+        self.assertEqual(self.stage_line(page_old, "pop").split(), ["pop", "100", "-", "-"])
+        self.assertEqual(self.stage_line(page_old, "vis").split(), ["vis", "1,000", "-", "-"])
+
+        code, page_pair, error = run_main(dir_old, dir_new)
+        self.assertEqual((code, error), (0, ""))
+        self.assertEqual(self.stage_line(page_pair, "ctlPed").split(),
+                         ["ctlPed", "1,000", "1,000", "x1.00", "10", "20", "x2.00", "100", "50", "x0.50"])
+        self.assertEqual(self.stage_line(page_pair, "vis").split(),
+                         ["vis", "1,000", "1,000", "x1.00", "-", "100", "-", "10"])
+
+        # Logs without counters update emit no update stage table
+        plain = self.write_run("plain", window(100, 33300, 30.0, at=1000) + "\n")
+        _, page_plain, _ = run_main(plain)
+        self.assertNotIn("update stages", page_plain)
+
+
 class PageTests(unittest.TestCase):
     """The whole page of each sample against its expected text (SESSION_SUMMARY_UPDATE=1 rewrites the files)."""
 

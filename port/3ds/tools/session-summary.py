@@ -380,6 +380,72 @@ def window_mean(windows, key):
     return weighted_mean([(w.n, getattr(w, key)) for w in windows if getattr(w, key) is not None and w.n])
 
 
+UPDATE_STAGE_SPECS = (
+    ("stream", "sum", ("rem", "load")),
+    ("script", "second", ("scripts", "cmd")),
+    ("pop", "sum", ("ped+", "ped-", "veh+", "veh-")),
+    ("anim", "first", ("calls", "active")),
+    ("ctlPed", "first", ()),
+    ("ctlVeh", "first", ()),
+    ("ctlObj", "first", ()),
+    ("objLogic", "first", ()),
+    ("coll", "first", ("1st", "rep", "stuck")),
+    ("shift", "first", ()),
+    ("world", "first", ()),
+    ("cam", "first", ()),
+    ("fx", "first", ()),
+    ("fxMisc", "sum", ("fires", "skids", "coronas")),
+    ("vis", "second", ("sec", "nodes", "add")),
+    ("pre", "sum", ("peds", "veh", "other")),
+)
+
+
+class UpdateStageStat:
+    def __init__(self, key, us, units, cost, part_labels, parts):
+        self.key = key
+        self.us = us
+        self.units = units
+        self.cost = cost
+        self.part_labels = part_labels
+        self.parts = parts
+
+
+def summarise_update_stages(session, snap=False):
+    time_entries = session.of("counters update snap" if snap else "counters update")
+    count_entries = session.of("counters update counts snap" if snap else "counters update counts")
+    if not time_entries and not count_entries:
+        return []
+    rows = []
+    for key, unit_mode, part_labels in UPDATE_STAGE_SPECS:
+        us = weighted_mean([(entry.number("n"), entry.number(key)) for entry in time_entries
+                            if (entry.number("n") or 0) > 0 and entry.number(key) is not None])
+        unit_pairs = []
+        part_lists = [[] for _ in part_labels]
+        for entry in count_entries:
+            n = entry.number("n") or 0
+            if n <= 0 or key not in entry.kv:
+                continue
+            vals = numbers(entry.kv[key])
+            if not vals:
+                continue
+            if unit_mode == "sum":
+                primary = sum(vals)
+            elif unit_mode == "second":
+                primary = vals[1] if len(vals) > 1 else vals[0]
+            else:
+                primary = vals[0]
+            unit_pairs.append((n, primary))
+            for idx in range(min(len(vals), len(part_labels))):
+                part_lists[idx].append((n, vals[idx]))
+        units = weighted_mean(unit_pairs)
+        if us is None and units is None:
+            continue
+        parts = [weighted_mean(pairs) for pairs in part_lists]
+        cost = (us / units) if (us is not None and units is not None and units > 0) else None
+        rows.append(UpdateStageStat(key, us, units, cost, part_labels, parts))
+    return rows
+
+
 def lowest(values):
     values = [value for value in values if value is not None]
     return min(values) if values else None
@@ -664,7 +730,13 @@ def frame_section(session, windows, snaps, limit):
             value = window_mean(windows, key)
             if value is not None:
                 section.add(label, number_text(value), value)
-    section.table = {"windows": windows, "snaps": snaps, "limit": limit}
+    section.table = {
+        "windows": windows,
+        "snaps": snaps,
+        "limit": limit,
+        "update": summarise_update_stages(session, snap=False),
+        "update_snaps": summarise_update_stages(session, snap=True),
+    }
     return section
 
 
@@ -1026,6 +1098,11 @@ def render_single(session, sections):
             out.extend(window_table(section.table["windows"], section.table["limit"]))
             if section.table["snaps"]:
                 out.extend(window_table(section.table["snaps"], 0, "snap windows"))
+            if section.table.get("update"):
+                out.extend(update_stage_table(section.table["update"]))
+            if section.table.get("update_snaps"):
+                out.extend(update_stage_table(
+                    section.table["update_snaps"], "snap update stages (us per frame, units per frame, us per unit)"))
     return "\n".join(out) + "\n"
 
 
@@ -1087,6 +1164,55 @@ def pair_window_table(a, b, limit):
     return ["  windows by order (ms per frame; the n-th window of A beside the n-th of B)"] + lines
 
 
+def format_update_parts(stat):
+    items = []
+    for label, value in zip(stat.part_labels, stat.parts):
+        if value is not None:
+            items.append(f"{label}={number_text(value)}")
+    return " ".join(items)
+
+
+def update_stage_table(stats, title="update stages (us per frame, units per frame, us per unit)"):
+    if not stats:
+        return []
+    part_texts = [format_update_parts(stat) for stat in stats]
+    has_parts = any(part_texts)
+    header = ["stage", "us/frame", "units/frame", "us/unit"]
+    if has_parts:
+        header.append("parts")
+    rows = [header]
+    for stat, parts in zip(stats, part_texts):
+        row = [stat.key, number_text(stat.us), number_text(stat.units), number_text(stat.cost)]
+        if has_parts:
+            row.append(parts)
+        rows.append(row)
+    return [f"  {title}"] + grid(rows, right=(1, 2, 3))
+
+
+def pair_update_stage_table(a_stats, b_stats, title="update stages (mean per frame; B/A ratios)"):
+    left = {stat.key: stat for stat in a_stats}
+    right = {stat.key: stat for stat in b_stats}
+    keys = [key for key, _, _ in UPDATE_STAGE_SPECS if key in left or key in right]
+    if not keys:
+        return []
+    rows = [["stage", "A us", "B us", "us B/A", "A units", "B units", "u B/A", "A us/u", "B us/u", "us/u B/A"]]
+    for key in keys:
+        sa, sb = left.get(key), right.get(key)
+        rows.append([
+            key,
+            number_text(sa.us if sa else None),
+            number_text(sb.us if sb else None),
+            ratio_text(ratio(sa.us if sa else None, sb.us if sb else None)),
+            number_text(sa.units if sa else None),
+            number_text(sb.units if sb else None),
+            ratio_text(ratio(sa.units if sa else None, sb.units if sb else None)),
+            number_text(sa.cost if sa else None),
+            number_text(sb.cost if sb else None),
+            ratio_text(ratio(sa.cost if sa else None, sb.cost if sb else None)),
+        ])
+    return [f"  {title}"] + grid(rows, right=range(1, len(rows[0])))
+
+
 def section_of(sections, title):
     return next(section for section in sections if section.title == title)
 
@@ -1132,6 +1258,12 @@ def render_pair(a_session, b_session, a_sections, b_sections):
         out.extend(grid(rows))
         if first.table:
             out.extend(pair_window_table(first.table["windows"], second.table["windows"], first.table["limit"]))
+            if first.table.get("update") or second.table.get("update"):
+                out.extend(pair_update_stage_table(first.table.get("update", []), second.table.get("update", [])))
+            if first.table.get("update_snaps") or second.table.get("update_snaps"):
+                out.extend(pair_update_stage_table(
+                    first.table.get("update_snaps", []), second.table.get("update_snaps", []),
+                    "snap update stages (mean per frame; B/A ratios)"))
     notes = pair_notes(a_session, b_session, a_sections, b_sections)
     out.append("")
     out.append("-- Notes --")

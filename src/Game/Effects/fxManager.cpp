@@ -15,6 +15,7 @@
 #include "fx_fill_3ds.h"
 #else
 #define PORT_UPDATE_PART_COUNT(count)
+#define PORT_UPDATE_ADD(count, amount) do {} while (0)
 #endif
 
 // The numbers left bare in this file (#4452), Android's literals too: a triangle's 180 degrees, the brightness' 0.6f
@@ -120,17 +121,26 @@ void FxManager_c::Update(RwCamera *camPtr, float deltaTime)
          fxSysBPPtr = (FxSystemBP_c *)m_fxSystemBPList.GetNext(fxSysBPPtr))
         fxSysBPPtr->Update(deltaTime);
 
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+    unsigned systems = 0;
+#endif
     FxSystem_c *fxSysPtr = (FxSystem_c *)m_fxSystemList.GetHead();
     while (fxSysPtr)
     {
         FxSystem_c *nextPtr = (FxSystem_c *)m_fxSystemList.GetNext(fxSysPtr);
-        PORT_UPDATE_PART_COUNT(PORT_UPDATE_COUNT_FX_SYSTEMS);
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+        systems++;
+#endif
 
         if (fxSysPtr->Update(camPtr, deltaTime))
             DestroyFxSystem(fxSysPtr);
 
         fxSysPtr = nextPtr;
     }
+#if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
+    if (systems)
+        PORT_UPDATE_ADD(PORT_UPDATE_COUNT_FX_SYSTEMS, systems);
+#endif
 }
 
 void FxManager_c::Render(RwCamera *camPtr, bool8 doHeatHaze)
