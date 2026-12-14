@@ -1032,6 +1032,20 @@ static void CheckFpsLimit()
     CHECK(Port3dsParseInputScript("0 fpslimit max\n", &script) == 1);
 }
 
+// Verify hot VRAM texture cache toggle command accepts 0 or 1 only
+static void CheckVramTex()
+{
+    CHECK(Port3dsParseInputScript("0 vramtex 0\n10 VRAMTEX 1\n", &script) == 0);
+    CHECK(script.count == 2);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_VRAM_TEX && script.steps[0].args[0] == 0);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_VRAM_TEX && script.steps[1].args[0] == 1);
+    CHECK(Port3dsParseInputScript("0 vramtex\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vramtex -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vramtex 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vramtex 1 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 vramtex abc\n", &script) == 1);
+}
+
 int main()
 {
     CheckCommands();
@@ -1068,6 +1082,7 @@ int main()
     CheckWanted();
     CheckHelis();
     CheckFpsLimit();
+    CheckVramTex();
     CheckSteer();
     CheckPace();
     CheckParse();

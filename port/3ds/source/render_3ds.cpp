@@ -48,6 +48,7 @@
 #include "vertex_path_3ds.h"
 #include "vfx_settings_3ds.h"
 #include "view_aspect_3ds.h"
+#include "vram_tex_cache_3ds.h"
 #include "wide_aa_3ds.h"
 #include "world_layout_3ds.h"
 #include "visibility_3ds.h"
@@ -177,12 +178,21 @@ struct RasterData {
     bool offscreenEligible;
     bool offscreenDepth;
     bool substituted;
+    // Hot texture use counters and intrusive LRU links for VRAM residence.
+    RwUInt32 vramUseHits;
+    RwUInt32 vramLastUsedFrame;
+    bool vramGameTex;
+    bool vramQueued;
+    bool vramNoPromote;
+    RasterData *vramPrev;
+    RasterData *vramNext;
 
     RasterData()
         : pixels(NULL), palette(NULL), levels(1), lockedLevel(0), gpuBytes(0), lockAccess(0), pixelBytes(0),
           allocated(false), alpha(false), vram(false), cameraCopy(false), cameraCleared(false),
           offscreenTarget(NULL), offscreenBytes(0), refillSlot(-1), offscreenEligible(false), offscreenDepth(false),
-          substituted(false)
+          substituted(false), vramUseHits(0), vramLastUsedFrame(0), vramGameTex(false), vramQueued(false),
+          vramNoPromote(false), vramPrev(NULL), vramNext(NULL)
     {
         memset(&texture, 0, sizeof(texture));
         memset(&copyLayout, 0, sizeof(copyLayout));
@@ -418,6 +428,15 @@ struct RasterSlot {
 RasterSlot rasterSlots[1u << RASTER_SLOT_BITS];
 size_t gpuTextureBytes;
 size_t lockedTextureBytes;
+bool vramTexEnabled = true;
+RasterData *vramListHead;
+RasterData *vramListTail;
+PortVramTexPendingRing vramPendingRing;
+size_t vramGameTexBytes;
+unsigned vramGameTexCount;
+unsigned vramPromotedCount;
+unsigned vramDemotedCount;
+unsigned vramEvictedCount;
 C3D_RenderTarget *topTarget;
 // Right-eye render target sharing depth and stencil with topTarget
 C3D_RenderTarget *topTargetRight;
@@ -2045,6 +2064,272 @@ void ReleaseVramTextureStorage(void *storage, size_t bytes)
     FreeVramTextureStorage(storage, bytes);
 }
 
+void TextureContentsChanged(RenderContext &c, RasterData *data);
+bool ReleaseDeferred();
+void WaitGxQueueIdle();
+void EnsureGxQueueRoom(int margin);
+void FlushAndSplitFrame(int queueMargin);
+
+void DrainGxQueueNow()
+{
+    gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
+    if (queue->numEntries > 0) {
+        gxCmdQueueRun(queue);
+        gxCmdQueueWait(queue, -1);
+        gxCmdQueueStop(queue);
+        gxCmdQueueClear(queue);
+    }
+}
+
+void LinkVramGameTextureTail(RasterData *data)
+{
+    data->vramPrev = vramListTail;
+    data->vramNext = NULL;
+    if (vramListTail)
+        vramListTail->vramNext = data;
+    else
+        vramListHead = data;
+    vramListTail = data;
+    vramGameTexCount++;
+    vramGameTexBytes += data->gpuBytes;
+}
+
+void UnlinkVramGameTexture(RasterData *data)
+{
+    if (!data || !data->vramGameTex)
+        return;
+    if (data->vramPrev)
+        data->vramPrev->vramNext = data->vramNext;
+    else
+        vramListHead = data->vramNext;
+    if (data->vramNext)
+        data->vramNext->vramPrev = data->vramPrev;
+    else
+        vramListTail = data->vramPrev;
+    data->vramPrev = NULL;
+    data->vramNext = NULL;
+    data->vramGameTex = false;
+    if (vramGameTexCount > 0u)
+        vramGameTexCount--;
+    if (vramGameTexBytes >= data->gpuBytes)
+        vramGameTexBytes -= data->gpuBytes;
+    else
+        vramGameTexBytes = 0u;
+}
+
+void TouchVramGameTextureLru(RasterData *data)
+{
+    if (!data || !data->vramGameTex || data == vramListTail)
+        return;
+    if (data->vramPrev)
+        data->vramPrev->vramNext = data->vramNext;
+    else
+        vramListHead = data->vramNext;
+    if (data->vramNext)
+        data->vramNext->vramPrev = data->vramPrev;
+    data->vramPrev = vramListTail;
+    data->vramNext = NULL;
+    if (vramListTail)
+        vramListTail->vramNext = data;
+    else
+        vramListHead = data;
+    vramListTail = data;
+}
+
+void ClearVramPendingQueue()
+{
+    while (vramPendingRing.count > 0u) {
+        RasterData *entry = (RasterData *)vramPendingRing.Pop();
+        if (entry)
+            entry->vramQueued = false;
+    }
+}
+
+void NoteVramTextureUse(RasterData *data)
+{
+    if (!data || !data->allocated || data->cameraCopy || data->offscreenTarget)
+        return;
+    if (data->vramGameTex) {
+        if (data->vramLastUsedFrame != frameSerial) {
+            data->vramLastUsedFrame = frameSerial;
+            TouchVramGameTextureLru(data);
+        }
+        return;
+    }
+    if (!vramTexEnabled || data->vram || data->vramNoPromote || data->substituted || data->pixels)
+        return;
+    if (data->gpuBytes < 16u || (data->gpuBytes & 15u) != 0u ||
+        data->gpuBytes > PORT_VRAM_TEX_MAX_SINGLE_BYTES)
+        return;
+    data->vramLastUsedFrame = frameSerial;
+    if (data->vramUseHits < 0xffffffffu)
+        data->vramUseHits++;
+    if (data->vramUseHits >= PORT_VRAM_TEX_PROMOTE_HITS && !data->vramQueued) {
+        if (vramPendingRing.Push(data))
+            data->vramQueued = true;
+    }
+}
+
+bool DemoteVramGameTexture(RasterData *data, bool gpuAlreadyIdle, bool immediateVramFree)
+{
+    if (!data || !data->allocated || !data->vram || !data->vramGameTex)
+        return false;
+    size_t bytes = data->gpuBytes;
+    void *oldVram = data->texture.data;
+    if (!oldVram || bytes < 16u || (bytes & 15u) != 0u || ((uintptr_t)oldVram & 15u) != 0u)
+        return false;
+    void *linearDst = linearAlloc(bytes);
+    if (!linearDst && !frameActive && ReleaseDeferred())
+        linearDst = linearAlloc(bytes);
+    if (!linearDst)
+        return false;
+    if (((uintptr_t)linearDst & 15u) != 0u) {
+        linearFree(linearDst);
+        return false;
+    }
+    if (!gpuAlreadyIdle) {
+        if (!frameActive)
+            C3Di_RenderQueueWaitDone();
+        DrainGxQueueNow();
+    }
+    // Clean dirty D-cache lines before DMA write so eviction cannot overwrite texels.
+    GSPGPU_FlushDataCache(linearDst, bytes);
+    EnsureGxQueueRoom(2);
+    GX_TextureCopy((u32 *)oldVram, 0, (u32 *)linearDst, 0, (u32)bytes, GX_TRANSFER_RAW_COPY(1));
+    DrainGxQueueNow();
+    GSPGPU_InvalidateDataCache(linearDst, bytes);
+
+    data->texture.data = linearDst;
+    data->vram = false;
+    UnlinkVramGameTexture(data);
+    vramDemotedCount++;
+    TextureContentsChanged(mainContext, data);
+    gpuTextureBytes += bytes;
+    PortMemoryTextureAlloc(bytes, 0);
+
+    if (!frameActive || immediateVramFree) {
+        vramFree(oldVram);
+        PortMemoryTextureFree(bytes, 1);
+    } else {
+        ReleaseVramTextureStorage(oldVram, bytes);
+    }
+    return true;
+}
+
+bool DemoteOneVramForTargetAlloc()
+{
+    // Prefer entries unused in the active frame so VRAM frees immediately.
+    for (RasterData *cur = vramListHead; cur; cur = cur->vramNext) {
+        if (!frameActive || cur->vramLastUsedFrame != frameSerial)
+            return DemoteVramGameTexture(cur, false, true);
+    }
+    if (!vramListHead)
+        return false;
+    if (frameActive && stereoOutputActive && stereoPhase == STEREO_PHASE_3D && !stereo3dReplayedThisFrame)
+        return false;
+    if (frameActive) {
+        FlushAndSplitFrame(4);
+        WaitGxQueueIdle();
+    }
+    return DemoteVramGameTexture(vramListHead, true, true);
+}
+
+void DemoteVramGameTexturesUntilFree(size_t requiredFreeBytes, bool gpuAlreadyIdle)
+{
+    bool idle = gpuAlreadyIdle;
+    while (vramListHead && PortVramTexNeedDemoteBytes(vramSpaceFree(), requiredFreeBytes) > 0u) {
+        RasterData *victim = vramListHead;
+        if (!DemoteVramGameTexture(victim, idle, !frameActive))
+            break;
+        idle = true;
+    }
+}
+
+void DemoteAllVramGameTextures(bool gpuAlreadyIdle)
+{
+    bool idle = gpuAlreadyIdle;
+    while (vramListHead) {
+        RasterData *victim = vramListHead;
+        if (!DemoteVramGameTexture(victim, idle, !frameActive))
+            break;
+        idle = true;
+    }
+}
+
+bool PromoteVramGameTexture(RasterData *data)
+{
+    size_t bytes = data->gpuBytes;
+    void *oldLinear = data->texture.data;
+    if (!oldLinear || ((uintptr_t)oldLinear & 15u) != 0u)
+        return false;
+    void *vramDst = vramAlloc(bytes);
+    if (!vramDst)
+        return false;
+    if (((uintptr_t)vramDst & 15u) != 0u) {
+        vramFree(vramDst);
+        return false;
+    }
+    GSPGPU_FlushDataCache(oldLinear, bytes);
+    EnsureGxQueueRoom(2);
+    C3D_SyncTextureCopy((u32 *)oldLinear, 0, (u32 *)vramDst, 0, (u32)bytes, 8);
+    data->texture.data = vramDst;
+    data->vram = true;
+    data->vramGameTex = true;
+    data->vramLastUsedFrame = frameSerial;
+    LinkVramGameTextureTail(data);
+    vramPromotedCount++;
+    TextureContentsChanged(mainContext, data);
+    PortMemoryTextureAlloc(bytes, 1);
+    ReleaseTextureStorage(oldLinear, bytes);
+    return true;
+}
+
+void PromoteVramGameTextures()
+{
+    if (!vramTexEnabled || vramPendingRing.count == 0u)
+        return;
+    uint32_t evictedThisFrame = 0u;
+    uint32_t promotedThisFrame = 0u;
+    size_t inspectCount = vramPendingRing.count;
+    for (size_t i = 0u; i < inspectCount && promotedThisFrame < PORT_VRAM_TEX_PROMOTE_PER_FRAME; i++) {
+        RasterData *data = (RasterData *)vramPendingRing.Pop();
+        if (!data)
+            break;
+        data->vramQueued = false;
+        if (!data->allocated || data->vram || data->cameraCopy || data->offscreenTarget ||
+            data->substituted || data->pixels || data->vramNoPromote)
+            continue;
+        if (PortVramTexIsStale(frameSerial, data->vramLastUsedFrame, PORT_VRAM_TEX_STALE_FRAMES))
+            continue;
+        // Evict stale VRAM textures only when budget or reserve blocks a promotion.
+        while (evictedThisFrame < PORT_VRAM_TEX_EVICT_PER_FRAME &&
+               !PortVramTexShouldPromote(vramTexEnabled, true, false, false, false, false, false,
+                                         data->gpuBytes, data->vramUseHits, vramSpaceFree(), vramGameTexBytes) &&
+               vramListHead &&
+               PortVramTexIsStale(frameSerial, vramListHead->vramLastUsedFrame, PORT_VRAM_TEX_STALE_FRAMES)) {
+            if (!DemoteVramGameTexture(vramListHead, true, true))
+                break;
+            vramEvictedCount++;
+            evictedThisFrame++;
+        }
+        if (!PortVramTexShouldPromote(vramTexEnabled, true, false, false, false, false, false,
+                                      data->gpuBytes, data->vramUseHits, vramSpaceFree(), vramGameTexBytes))
+            continue;
+        if (!PromoteVramGameTexture(data))
+            break;
+        promotedThisFrame++;
+    }
+    if (promotedThisFrame > 0u)
+        DrainGxQueueNow();
+}
+
+void FormatVramTexReport(char *detail, size_t size)
+{
+    snprintf(detail, size, "vramtex enabled=%d count=%u bytes=%lu promoted=%u demoted=%u evicted=%u",
+             vramTexEnabled ? 1 : 0, vramGameTexCount, (unsigned long)vramGameTexBytes, vramPromotedCount,
+             vramDemotedCount, vramEvictedCount);
+}
+
 // Render targets must only be deleted outside an active citro3d frame
 void FreeRenderTargetNow(C3D_RenderTarget *target, void *colorVram, size_t rtBytes)
 {
@@ -2101,6 +2386,15 @@ void ReleaseBloomTargets()
 
 void ReleaseRaster(RasterData &data)
 {
+    if (data.vramQueued) {
+        vramPendingRing.Remove(&data);
+        data.vramQueued = false;
+    }
+    if (data.vramGameTex)
+        UnlinkVramGameTexture(&data);
+    data.vramUseHits = 0;
+    data.vramLastUsedFrame = 0;
+    data.vramNoPromote = false;
     if (data.offscreenTarget) {
         QueueRenderTargetDelete(data.offscreenTarget, data.allocated ? data.texture.data : NULL, data.offscreenBytes);
         data.offscreenTarget = NULL;
@@ -2174,6 +2468,8 @@ void TextureContentsChanged(RenderContext &c, RasterData *data)
 {
     if (c.native.texture == &data->texture)
         c.native.textureValid = false;
+    if (c.passTexture == &data->texture)
+        c.passTexture = NULL;
 }
 
 // Morton X and Y bit masks from TiledOffset never overlap, so parts add
@@ -2197,6 +2493,8 @@ RwUInt32 TiledRowBase(RwUInt32 y, RwUInt32 levelWidth, RwUInt32 levelHeight)
 // Tile and convert one BGRA mip level without flushing the CPU data cache
 void UploadLevelNoFlush(RasterData *data, RwUInt32 level, const RwUInt8 *source, RwUInt32 width, RwUInt32 height)
 {
+    if (data->vram && data->vramGameTex && !DemoteVramGameTexture(data, false, false))
+        return;
     u32 size;
     void *storage = C3D_Tex2DGetImagePtr(&data->texture, (int)level, &size);
     RwUInt32 levelWidth = (RwUInt32)data->texture.width >> level;
@@ -2243,6 +2541,8 @@ void UploadRGBA(RenderContext &c, RasterData *data, RwUInt32 level, const RwUInt
 {
     // Skip texel upload silently for degraded textures that hold no GPU storage
     if (!data->allocated)
+        return;
+    if (data->vram && data->vramGameTex && !DemoteVramGameTexture(data, false, false))
         return;
     unsigned long long start = PortCountersNow();
     UploadLevelNoFlush(data, level, source, width, height);
@@ -2312,6 +2612,8 @@ void UploadDXT(RenderContext &c, RasterData *data, RwUInt32 level, const RwUInt8
 {
     if (!data->allocated)
         return;
+    if (data->vram && data->vramGameTex && !DemoteVramGameTexture(data, false, false))
+        return;
     unsigned long long start = PortCountersNow();
     RwUInt32 blockSize = format == D3DFMT_DXT1 ? 8 : 16;
     for (RwUInt32 by = 0; by < (height + 3) / 4; by++) {
@@ -2346,6 +2648,8 @@ void FillGpuTexture(RasterData *data)
 {
     if (!data->allocated)
         return;
+    if (data->vram && data->vramGameTex && !DemoteVramGameTexture(data, false, false))
+        return;
     for (RwUInt32 level = 0; level < data->levels; level++)
         for (RwUInt32 y = 0; y < data->texture.height >> level; y++)
             for (RwUInt32 x = 0; x < data->texture.width >> level; x++)
@@ -2355,6 +2659,12 @@ void FillGpuTexture(RasterData *data)
 
 void ReadbackRGBA(RasterData *data, RwUInt32 level, RwUInt8 *destination, RwUInt32 width, RwUInt32 height)
 {
+    if (!data || !data->allocated)
+        return;
+    if (data->vram && data->vramGameTex && !DemoteVramGameTexture(data, false, false))
+        return;
+    if (data->vram || data->cameraCopy)
+        return;
     u32 size;
     // Compute row-major Morton base once per scanline before stepping across x
     RwUInt32 levelWidth = (RwUInt32)data->texture.width >> level;
@@ -3246,6 +3556,8 @@ bool AllocateTopTargetsForMode(int targetMode)
     int nextW = PortTop2DTargetWidth(mode);
     int nextH = PortTop2DTargetHeight(mode);
     C3D_RenderTarget *nextTarget = C3D_RenderTargetCreate(nextW, nextH, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+    while (!nextTarget && DemoteOneVramForTargetAlloc())
+        nextTarget = C3D_RenderTargetCreate(nextW, nextH, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
     if (!nextTarget && mode != PORT_TOP_2D_NORMAL) {
         PortDiagFailure("top2d target", NULL, (int)PortTop2DTargetBytes(mode));
         suppressedTop2DMode = PortVfxGetTop2DMode();
@@ -3255,6 +3567,8 @@ bool AllocateTopTargetsForMode(int targetMode)
         nextW = PortTop2DTargetWidth(mode);
         nextH = PortTop2DTargetHeight(mode);
         nextTarget = C3D_RenderTargetCreate(nextW, nextH, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+        while (!nextTarget && DemoteOneVramForTargetAlloc())
+            nextTarget = C3D_RenderTargetCreate(nextW, nextH, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
     }
     if (!nextTarget)
         return false;
@@ -3269,6 +3583,8 @@ bool AllocateTopTargetsForMode(int targetMode)
     if (mode == PORT_TOP_2D_NORMAL) {
         // Pre-allocate right-eye colour buffer sharing depth and stencil with topTarget
         topTargetRight = PortRenderTargetCreateSharedDepth(topTarget);
+        while (!topTargetRight && DemoteOneVramForTargetAlloc())
+            topTargetRight = PortRenderTargetCreateSharedDepth(topTarget);
         if (topTargetRight)
             PortMemoryRenderTargetAlloc(TOP_TARGET_RIGHT_BYTES);
     }
@@ -3296,6 +3612,15 @@ bool InitializeGraphics()
 {
     if (graphicsOpen)
         return true;
+    // Clear pending promotion candidates and resident VRAM links on renderer init.
+    vramPendingRing.Clear();
+    vramListHead = NULL;
+    vramListTail = NULL;
+    vramGameTexBytes = 0;
+    vramGameTexCount = 0;
+    vramPromotedCount = 0;
+    vramDemotedCount = 0;
+    vramEvictedCount = 0;
     // Skip gfxInitDefault if diagnostics already initialized screens, preserving lower-screen format
     if (!gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL))
         gfxInitDefault();
@@ -3605,6 +3930,10 @@ void ShutdownGraphics()
     // Synchronize direct state back into citro3d before freeing targets and shaders
     ExitDirect(mainContext);
     PortTexCacheReport("shutdown", false);
+    char vramDetail[128];
+    FormatVramTexReport(vramDetail, sizeof(vramDetail));
+    PortDiagEvent("renderer", vramDetail);
+    ClearVramPendingQueue();
     if (decodedMipSkipped || decodedMipDropped) {
         char detail[96];
         snprintf(detail, sizeof(detail), "skipped=%u dropped=%u", decodedMipSkipped, decodedMipDropped);
@@ -3627,6 +3956,11 @@ void ShutdownGraphics()
     for (std::map<RwRaster *, RasterData>::iterator item = rasterData.begin(); item != rasterData.end(); ++item)
         ReleaseRaster(item->second);
     rasterData.clear();
+    vramPendingRing.Clear();
+    vramListHead = NULL;
+    vramListTail = NULL;
+    vramGameTexCount = 0;
+    vramGameTexBytes = 0;
     if (substitutedNow) {
         PortMemoryTextureSubstituted(-(int)substitutedNow);
         substitutedNow = 0;
@@ -4098,6 +4432,8 @@ void ApplyResolvedRenderState(RenderContext &c, const ResolvedTexture &texture, 
 
 void ApplyRenderState(RenderContext &c, const DrawTexture &texture, bool world)
 {
+    if (c.main && frameActive)
+        NoteVramTextureUse(texture.data);
     GPU_CULLMODE cull = world ? CullMode(c.state.cullMode) : GPU_CULL_NONE;
     if (world && vpath.cull)
         cull = vpath.cull == 1 ? CullMode(rwCULLMODECULLBACK) : GPU_CULL_NONE;
@@ -5260,6 +5596,8 @@ void ReportScene(RenderContext &c)
              im3dTypes[rwPRIMTYPETRISTRIP], im3dTypes[rwPRIMTYPETRIFAN], im3dTypes[rwPRIMTYPELINELIST],
              im3dTypes[rwPRIMTYPEPOLYLINE], im3dTypes[rwPRIMTYPEPOINTLIST] + im3dTypes[0]);
     PortDiagReport("renderer", detail);
+    FormatVramTexReport(detail, sizeof(detail));
+    PortDiagReport("renderer", detail);
     memset(&c.sceneTotals, 0, sizeof(c.sceneTotals));
     sceneFrames = 0;
 }
@@ -5269,6 +5607,16 @@ void ReportScene(RenderContext &c)
 void PortRenderSetCameraCopy(bool enabled)
 {
     cameraCopyEnabled = enabled;
+}
+
+void PortRenderSetVramTexEnabled(bool enabled)
+{
+    vramTexEnabled = enabled;
+    if (!enabled) {
+        ClearVramPendingQueue();
+        if (graphicsOpen)
+            DemoteAllVramGameTextures(false);
+    }
 }
 
 void PortRenderSetDirectDraws(bool enabled)
@@ -5745,6 +6093,13 @@ bool PortRasterTexelsGet(RwRaster *raster, PortRasterTexels *out)
         return false;
     if ((RwUInt32)raster->width != data->texture.width || (RwUInt32)raster->height != data->texture.height)
         return false;
+    if (data->vram && data->vramGameTex && !DemoteVramGameTexture(data, false, false))
+        return false;
+    if (data->vram || data->cameraCopy)
+        return false;
+    // Pin CPU-updated dynamic textures in linear RAM so they never thrash VRAM.
+    if (data->vramUseHits > 0)
+        data->vramNoPromote = true;
     u32 size;
     out->texels = (RwUInt16 *)C3D_Tex2DGetImagePtr(&data->texture, 0, &size);
     out->width = data->texture.width;
@@ -5758,7 +6113,7 @@ bool PortRasterTexelsGet(RwRaster *raster, PortRasterTexels *out)
 void PortRasterTexelsWritten(RwRaster *raster)
 {
     RasterData *data = raster ? GetRasterData(raster) : NULL;
-    if (!data || !data->allocated)
+    if (!data || !data->allocated || data->vram)
         return;
     FlushForGpu(data->texture.data, C3D_TexCalcTotalSize(data->texture.size, data->texture.maxLevel));
     TextureContentsChanged(mainContext, data);
@@ -6074,6 +6429,8 @@ void ApplyPass(RenderContext &c, bool lit)
     envMap = envMap && (pass.coefficient > 0.0f || pass.blend > 0.0f || pass.diffuseEnv);
     bool specular = pass.specular && lit;
     if (envMap) {
+        if (c.main && frameActive)
+            NoteVramTextureUse(data);
         LogPass(c, pass.envNormal ? PASS_LOG_NORMAL : PASS_LOG_UV, pass.envTexture, data);
         C3D_Tex *texture = &data->texture;
         u32 param = texture->param;
@@ -6172,6 +6529,8 @@ void ResolveDraw(RenderContext &c, const PortWorldMesh &mesh, const DrawTexture 
                  vpath.lists == VERTEX_PATH_START.lists;
     if (!draw.plain)
         return;
+    if (c.main && frameActive)
+        NoteVramTextureUse(texture.data);
     ResolveTexture(texture, draw.texture);
     draw.textureAlpha = draw.texture.alpha;
     draw.textured = draw.texture.allocated;
@@ -7339,6 +7698,10 @@ RwBool RasterLock(void *pixelsOut, void *rasterIn, RwInt32 access)
         reported = true;
         return FALSE;
     }
+    if (data->allocated && data->vram && data->vramGameTex) {
+        if (DemoteVramGameTexture(data, false, false) && (access & rwRASTERLOCKWRITE) && data->vramUseHits > 0)
+            data->vramNoPromote = true;
+    }
     RwUInt32 width = (RwUInt32)raster->width >> level;
     RwUInt32 height = (RwUInt32)raster->height >> level;
     if (!width)
@@ -7424,6 +7787,8 @@ bool EnsureCameraCopyStorage(RasterData *data, const PortCameraCopyLayout &layou
     if (data->allocated)
         ReleaseRaster(*data);
     bool inVram = C3D_TexInitVRAM(&data->texture, (u16)layout.texWidth, (u16)layout.texHeight, GPU_RGBA8);
+    while (!inVram && DemoteOneVramForTargetAlloc())
+        inVram = C3D_TexInitVRAM(&data->texture, (u16)layout.texWidth, (u16)layout.texHeight, GPU_RGBA8);
     if (!inVram) {
         if (layout.totalBytes > PortMemoryTexturePoolFree() ||
             !C3D_TexInit(&data->texture, (u16)layout.texWidth, (u16)layout.texHeight, GPU_RGBA8))
@@ -7559,6 +7924,8 @@ void ReportCommandBuffer(RenderContext &c)
     FormatLinear(detail + used, sizeof(detail) - used);
     PortDiagReport("renderer", detail);
     PortTexCacheReport("frames", true);
+    FormatVramTexReport(detail, sizeof(detail));
+    PortDiagReport("renderer", detail);
 }
 
 // Return system ARM11 tick timestamp for the next scheduled vertical blank
@@ -7653,6 +8020,9 @@ void ApplyTop2DModeBeforeFrame()
     WaitGxQueueIdle();
     WaitPresentLatched();
     ReleaseTopTargets();
+    size_t topNeeded = PortTop2DTargetBytes(desired) + (desired == PORT_TOP_2D_NORMAL ? TOP_TARGET_RIGHT_BYTES : 0u) +
+                       512u * 1024u;
+    DemoteVramGameTexturesUntilFree(topNeeded, true);
     if (!AllocateTopTargetsForMode(desired)) {
         PortDiagFailure("top2d target", NULL, (int)PortTop2DTargetBytes(desired));
         return;
@@ -7977,15 +8347,19 @@ bool EnsureOffscreenTarget(RasterData *data, int width, int height)
         return true;
     if (width < 8 || height < 8 || width != height || width > 256 || (width & (width - 1)) != 0)
         return false;
-    if (!C3D_TexInitVRAM(&data->texture, (u16)width, (u16)height, GPU_RGBA8))
-        return false;
-    C3D_TexSetFilter(&data->texture, GPU_LINEAR, GPU_LINEAR);
-    C3D_TexSetWrap(&data->texture, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
-    C3D_RenderTarget *target = PortRenderTargetCreateFromTex(&data->texture, data->offscreenDepth ? 1 : 0);
-    if (!target) {
-        C3D_TexDelete(&data->texture);
-        memset(&data->texture, 0, sizeof(data->texture));
-        return false;
+    C3D_RenderTarget *target = NULL;
+    for (;;) {
+        if (C3D_TexInitVRAM(&data->texture, (u16)width, (u16)height, GPU_RGBA8)) {
+            C3D_TexSetFilter(&data->texture, GPU_LINEAR, GPU_LINEAR);
+            C3D_TexSetWrap(&data->texture, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+            target = PortRenderTargetCreateFromTex(&data->texture, data->offscreenDepth ? 1 : 0);
+            if (target)
+                break;
+            C3D_TexDelete(&data->texture);
+            memset(&data->texture, 0, sizeof(data->texture));
+        }
+        if (!DemoteOneVramForTargetAlloc())
+            return false;
     }
     RwUInt32 colorBytes = (RwUInt32)width * (RwUInt32)height * 4u;
     RwUInt32 depthBytes = data->offscreenDepth ? (RwUInt32)width * (RwUInt32)height * 2u : 0u;
@@ -8033,6 +8407,7 @@ bool EnsureFrameBegun(bool forTopTarget)
     PortGpuReleaseFrameBegin();
     frameSerial++;
     frameActive = true;
+    PromoteVramGameTextures();
     bloomUsedThisFrame = false;
     bottomWasBoundThisFrame = false;
     PortStereoRecorderReset(stereo3dSlices);
@@ -8819,6 +9194,10 @@ void Port3dsEtcRasterLoaded(RwRaster *raster)
     RasterData *data = GetRasterData(raster);
     if (!data || !data->allocated)
         return;
+    if (data->vram && data->vramGameTex && !DemoteVramGameTexture(data, false, false))
+        return;
+    if (data->vram)
+        return;
     FlushForGpu(data->texture.data, data->gpuBytes);
     TextureContentsChanged(mainContext, data);
 }
@@ -8968,6 +9347,8 @@ void Port3dsPushRgba8Textures(bool enable)
 void Port3dsGenerateMipmaps(RwRaster *raster)
 {
     RasterData *data = raster ? GetRasterData(raster) : NULL;
+    if (data && data->allocated && data->vram && data->vramGameTex)
+        DemoteVramGameTexture(data, false, false);
     if (!data || !data->allocated || data->vram || data->cameraCopy)
         return;
     GPU_TEXCOLOR fmt = (GPU_TEXCOLOR)data->texture.fmt;
@@ -9231,21 +9612,35 @@ bool EnsureBloomTargets()
 {
     if (bloomTargets[0] && bloomTargets[1])
         return true;
-    for (int i = 0; i < 2; i++) {
-        if (!C3D_TexInitVRAM(&bloomTex[i], BLOOM_WIDTH, BLOOM_HEIGHT, GPU_RGBA8)) {
+    for (;;) {
+        if (C3D_TexInitVRAM(&bloomTex[0], BLOOM_WIDTH, BLOOM_HEIGHT, GPU_RGBA8) &&
+            C3D_TexInitVRAM(&bloomTex[1], BLOOM_WIDTH, BLOOM_HEIGHT, GPU_RGBA8)) {
+            bool ok = true;
+            for (int i = 0; i < 2; i++) {
+                C3D_TexSetFilter(&bloomTex[i], GPU_LINEAR, GPU_LINEAR);
+                C3D_TexSetWrap(&bloomTex[i], GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+                bloomTargets[i] = PortRenderTargetCreateFromTex(&bloomTex[i], 0);
+                if (!bloomTargets[i]) {
+                    C3D_TexDelete(&bloomTex[i]);
+                    memset(&bloomTex[i], 0, sizeof(bloomTex[i]));
+                    ok = false;
+                    break;
+                }
+                PortMemoryRenderTargetAlloc(BLOOM_TARGET_BYTES);
+            }
+            if (ok)
+                break;
             ReleaseBloomTargets();
-            return false;
+        } else {
+            for (int i = 0; i < 2; i++) {
+                if (bloomTex[i].data) {
+                    C3D_TexDelete(&bloomTex[i]);
+                    memset(&bloomTex[i], 0, sizeof(bloomTex[i]));
+                }
+            }
         }
-        C3D_TexSetFilter(&bloomTex[i], GPU_LINEAR, GPU_LINEAR);
-        C3D_TexSetWrap(&bloomTex[i], GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
-        bloomTargets[i] = PortRenderTargetCreateFromTex(&bloomTex[i], 0);
-        if (!bloomTargets[i]) {
-            C3D_TexDelete(&bloomTex[i]);
-            memset(&bloomTex[i], 0, sizeof(bloomTex[i]));
-            ReleaseBloomTargets();
+        if (!DemoteOneVramForTargetAlloc())
             return false;
-        }
-        PortMemoryRenderTargetAlloc(BLOOM_TARGET_BYTES);
     }
     static bool reported;
     if (!reported) {

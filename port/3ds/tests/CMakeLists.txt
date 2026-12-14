@@ -439,3 +439,9 @@ add_executable(wide_aa_3ds_test wide_aa_3ds.cpp ../source/vfx_settings_3ds.cpp)
 set_property(TARGET wide_aa_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(wide_aa_3ds_test PRIVATE ../include)
 add_test(NAME wide_aa_3ds COMMAND wide_aa_3ds_test)
+
+# Verify hot VRAM texture promotion policy, demotion deficit, LRU victim selection, and pending ring
+add_executable(vram_tex_cache_3ds_test vram_tex_cache_3ds.cpp)
+set_property(TARGET vram_tex_cache_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(vram_tex_cache_3ds_test PRIVATE ../include)
+add_test(NAME vram_tex_cache_3ds COMMAND vram_tex_cache_3ds_test)

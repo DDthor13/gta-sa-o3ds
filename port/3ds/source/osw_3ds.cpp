@@ -711,6 +711,7 @@ void TestInputLoad()
     PortRenderRefuseEtcForMs(0);
     PortRenderSetRefuseEtcAfterWarpMs(0);
     PortRenderSetStereoOverride(false, false, 0.0f);
+    PortRenderSetVramTexEnabled(true);
     testBottomScreenOverride = -1;
     testTopHudOverride = -1;
     testDamageModel = MODEL_ADMIRAL;
@@ -1949,6 +1950,13 @@ void TestInputCommandUpdate()
             testTopHudOverride = step.args[0];
             PortBottomUiSetTopHudMode(testTopHudOverride);
             snprintf(detail, sizeof(detail), "tophud %d", PortBottomUiGetTopHudMode());
+            PortDiagEvent("test input", detail);
+            break;
+        }
+        case PORT3DS_SCRIPT_VRAM_TEX: {
+            bool enabled = step.args[0] != 0;
+            PortRenderSetVramTexEnabled(enabled);
+            snprintf(detail, sizeof(detail), "vramtex %d", enabled ? 1 : 0);
             PortDiagEvent("test input", detail);
             break;
         }

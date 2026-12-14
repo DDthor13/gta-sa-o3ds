@@ -199,6 +199,8 @@ void PortRenderGeometryGone(const void *storage, size_t bytes);
 void PortRenderLinearSnap(const char *label);
 // Enable or disable GPU framebuffer-to-texture camera copy path.
 void PortRenderSetCameraCopy(bool enabled);
+// Enable or disable promoting hot textures into VRAM, demoting resident entries when disabled.
+void PortRenderSetVramTexEnabled(bool enabled);
 // Control color write mask, query view basis, and grab screen.
 void PortRenderSetColorWriteMask(RwUInt32 mask);
 void PortRenderGetViewBasis(PortIm3DViewBasis *out);
