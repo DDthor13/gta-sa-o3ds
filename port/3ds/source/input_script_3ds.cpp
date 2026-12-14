@@ -77,7 +77,7 @@ const CommandName commandNames[] = {
     {"vpath", PORT3DS_SCRIPT_VERTEX_PATH}, {"traffic", PORT3DS_SCRIPT_TRAFFIC},
     {"density", PORT3DS_SCRIPT_DENSITY}, {"fsprobe", PORT3DS_SCRIPT_FS_PROBE},
     {"vfx", PORT3DS_SCRIPT_VFX}, {"texrefuse", PORT3DS_SCRIPT_TEX_REFUSE},
-    {"texrefuse_warp", PORT3DS_SCRIPT_TEX_REFUSE_WARP},
+    {"texrefuse_warp", PORT3DS_SCRIPT_TEX_REFUSE_WARP}, {"stereo", PORT3DS_SCRIPT_STEREO},
 };
 
 struct ButtonName
@@ -429,6 +429,16 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
     case PORT3DS_SCRIPT_TEX_REFUSE_WARP:
         if (count != 1 || !ParseSecondsMs(fields[0], TEX_REFUSE_MAX_MS, &value[0]))
             return false;
+        break;
+    case PORT3DS_SCRIPT_STEREO:
+        if (count < 1 || count > 2 || !ParseNumber(fields[0], 0, 1, &value[0]))
+            return false;
+        if (count == 2) {
+            if (!ParseNumber(fields[1], 0, 100, &value[1]))
+                return false;
+        } else {
+            value[1] = value[0] ? 100 : 0;
+        }
         break;
     }
     step->command = command;

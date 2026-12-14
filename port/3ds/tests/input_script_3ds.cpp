@@ -787,6 +787,35 @@ static void CheckTexRefuse()
     CHECK(Port3dsParseInputScript("0 texrefuse_warp abc\n", &script) == 1);
 }
 
+void CheckStereo()
+{
+    Port3dsInputScript script;
+    CHECK(Port3dsParseInputScript("0 stereo 1 100\n"
+                                  "1000 stereo 1 45\n"
+                                  "2000 stereo 1\n"
+                                  "3000 stereo 1 0\n"
+                                  "4000 stereo 0\n",
+                                  &script) == 0);
+    CHECK(script.count == 5);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_STEREO && script.steps[0].args[0] == 1 &&
+          script.steps[0].args[1] == 100);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_STEREO && script.steps[1].args[0] == 1 &&
+          script.steps[1].args[1] == 45);
+    CHECK(script.steps[2].command == PORT3DS_SCRIPT_STEREO && script.steps[2].args[0] == 1 &&
+          script.steps[2].args[1] == 100);
+    CHECK(script.steps[3].command == PORT3DS_SCRIPT_STEREO && script.steps[3].args[0] == 1 &&
+          script.steps[3].args[1] == 0);
+    CHECK(script.steps[4].command == PORT3DS_SCRIPT_STEREO && script.steps[4].args[0] == 0 &&
+          script.steps[4].args[1] == 0);
+    CHECK(Port3dsParseInputScript("0 stereo\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 stereo 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 stereo -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 stereo 1 -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 stereo 1 101\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 stereo 1 50 1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 stereo abc\n", &script) == 1);
+}
+
 int main()
 {
     CheckCommands();
@@ -815,6 +844,7 @@ int main()
     CheckPostFx();
     CheckVfx();
     CheckTexRefuse();
+    CheckStereo();
     CheckSteer();
     CheckPace();
     CheckParse();

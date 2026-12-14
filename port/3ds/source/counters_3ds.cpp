@@ -178,6 +178,11 @@ struct Totals {
     unsigned long long partLead;
     // Command list parts flushed at each pass tail boundary.
     unsigned partTail[3];
+    // Stereoscopic right-eye replay frames, CPU ticks, and 3D/2D slice totals.
+    unsigned stereoFrames;
+    unsigned long long stereoReplayTicks;
+    unsigned long long stereoSlices3d;
+    unsigned long long stereoSlices2d;
     unsigned skinned;
     unsigned long long skinVertices;
     unsigned streamReads;
@@ -612,6 +617,10 @@ void Add(Totals &into, const Totals &from)
     into.partLead += from.partLead;
     for (int i = 0; i < 3; i++)
         into.partTail[i] += from.partTail[i];
+    into.stereoFrames += from.stereoFrames;
+    into.stereoReplayTicks += from.stereoReplayTicks;
+    into.stereoSlices3d += from.stereoSlices3d;
+    into.stereoSlices2d += from.stereoSlices2d;
     into.skinned += from.skinned;
     into.skinVertices += from.skinVertices;
     into.streamReads += from.streamReads;
@@ -1259,6 +1268,16 @@ void WriteLog(const Totals &t, const PortFrameTailHist *tail = NULL, const char 
     tour.heapMin = 0;
     tour.linearMin = 0;
     PortDiagReport(label ? "counters snap" : "counters", detail);
+    if (t.stereoFrames > 0) {
+        unsigned long long s3d = (t.stereoSlices3d * 100ULL) / t.stereoFrames;
+        unsigned long long s2d = (t.stereoSlices2d * 100ULL) / t.stereoFrames;
+        char stereoDetail[160];
+        snprintf(stereoDetail, sizeof(stereoDetail),
+                 "replayUs=%lu slice3d=%lu.%02lu slice2d=%lu.%02lu frames=%u",
+                 (unsigned long)(TicksToUs(t.stereoReplayTicks) / t.stereoFrames), (unsigned long)(s3d / 100),
+                 (unsigned long)(s3d % 100), (unsigned long)(s2d / 100), (unsigned long)(s2d % 100), t.stereoFrames);
+        PortDiagReport(label ? "stereo snap" : "stereo", stereoDetail);
+    }
     WriteDrawCost(t);
 #ifdef GTASA_3DS_ENTITY_PARTS
     // Entity-part builds emit per-class draw costs every interval; standard builds on snaps only.
@@ -2143,6 +2162,16 @@ void PortCountersPartTail(unsigned points)
 {
     for (int i = 0; i < 3; i++)
         sample.totals.partTail[i] += (points >> i) & 1;
+}
+
+void PortCountersStereo(bool active, unsigned long long ticks, unsigned slices3d, unsigned slices2d)
+{
+    if (!active)
+        return;
+    sample.totals.stereoFrames++;
+    sample.totals.stereoReplayTicks += ticks;
+    sample.totals.stereoSlices3d += slices3d;
+    sample.totals.stereoSlices2d += slices2d;
 }
 
 void PortCountersDraw(int primitive, unsigned indices, unsigned vertices, bool im2d)

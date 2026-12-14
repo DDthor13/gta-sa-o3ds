@@ -400,7 +400,29 @@ C3D_RenderTarget *topTarget;
 // Right-eye render target sharing depth and stencil with topTarget
 C3D_RenderTarget *topTargetRight;
 PortStereoState stereoState;
-int im2dStereoUniform = -1;
+bool stereoHostEnabled;
+bool stereoOutputActive;
+bool stereoOverrideActive;
+bool stereoOverrideEnabled;
+float stereoOverrideSlider;
+enum StereoPhase {
+    STEREO_PHASE_NONE,
+    STEREO_PHASE_3D,
+    STEREO_PHASE_2D,
+};
+StereoPhase stereoPhase = STEREO_PHASE_NONE;
+PortStereoRecorder stereo3dSlices;
+PortStereoRecorder stereo2dSlices;
+bool stereo3dReplayedThisFrame;
+bool stereoReplaying;
+float stereoLeftX;
+float stereoLeftY;
+float stereoRightX;
+float stereoRightY;
+RwUInt32 frameClearColor;
+unsigned long long stereoReplayTicks;
+unsigned stereoLastReplayUs;
+unsigned stereoLastSliceCount;
 DVLB_s *im2dDvlb;
 shaderProgram_s im2dProgram;
 shaderProgram_s worldProgram;
@@ -3103,7 +3125,6 @@ bool InitializeGraphics()
     mainContext.native.texture = NULL;
     InvalidateNativeState(mainContext);
     projectionUniform = shaderInstanceGetUniformLocation(im2dProgram.vertexShader, "projection");
-    im2dStereoUniform = shaderInstanceGetUniformLocation(im2dProgram.vertexShader, "stereoParams");
     // Load optional GPU skinning shaders; falls back to CPU skinning when unavailable
     skinDvlb = DVLB_ParseFile((u32 *)skin_shaders_shbin, skin_shaders_shbin_size);
     skinWorldProgramReady = skinDvlb && skinDvlb->numDVLE > DVLE_SKIN_WORLD &&
@@ -3162,11 +3183,9 @@ bool InitializeGraphics()
             PortDiagFailure("renderer init", "skin ped shader uniform mismatch", 0);
         }
     }
-    // Zero stereoscopic shift uniforms at startup so 2D and mono paths stay aligned
+    // Zero stereoscopic shift uniform at startup so mono paths stay aligned
     if (worldUniforms.stereoParams >= 0)
         C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.stereoParams, 0.0f, 0.0f, 0.0f, 0.0f);
-    if (im2dStereoUniform >= 0 && im2dStereoUniform != worldUniforms.stereoParams)
-        C3D_FVUnifSet(GPU_VERTEX_SHADER, im2dStereoUniform, 0.0f, 0.0f, 0.0f, 0.0f);
     // RenderWare screen space: y grows downward
     Mtx_OrthoTilt(&im2dProjection, 0.0f, 400.0f, 240.0f, 0.0f, 0.0f, 1.0f, true);
     im2dProjectionLeft = 0.0f;
@@ -3183,6 +3202,17 @@ bool InitializeGraphics()
     fpsWindowStart = 0;
     fpsWindowFrames = 0;
     currentFps = 0.0f;
+    stereoOutputActive = false;
+    stereoOverrideActive = false;
+    stereoOverrideEnabled = false;
+    stereoOverrideSlider = 0.0f;
+    stereoPhase = STEREO_PHASE_NONE;
+    stereo3dReplayedThisFrame = false;
+    stereoReplaying = false;
+    stereoLastReplayUs = 0;
+    stereoLastSliceCount = 0;
+    PortStereoRecorderReset(stereo3dSlices);
+    PortStereoRecorderReset(stereo2dSlices);
     graphicsOpen = true;
     PortDiagEvent("renderer", "citro3d 400x240");
     char skinDetail[96];
@@ -3193,9 +3223,9 @@ bool InitializeGraphics()
     PortStereoUpdate(stereoState, osGet3DSliderState());
     char stereoDetail[160];
     snprintf(stereoDetail, sizeof(stereoDetail),
-             "target=%s vramFree=%luKiB unif=%d/%d enabled=%d slider=%.3f active=%d",
+             "target=%s vramFree=%luKiB unif=%d enabled=%d slider=%.3f active=%d",
              topTargetRight ? "375KiB(shared-depth)" : "none",
-             (unsigned long)(vramSpaceFree() / 1024u), worldUniforms.stereoParams, im2dStereoUniform,
+             (unsigned long)(vramSpaceFree() / 1024u), worldUniforms.stereoParams,
              stereoState.enabled ? 1 : 0, (double)stereoState.slider, stereoState.active ? 1 : 0);
     PortDiagEvent("stereo", stereoDetail);
     // Log whether world uses per-draw matrices or per-vertex wheel-set indexing
@@ -3271,6 +3301,20 @@ void ShutdownGraphics()
     // Restore hardware display gamma ramp before releasing render targets
     PortGammaStop();
     PortSuspendShutdown();
+    // Detach and disable stereoscopic output before freeing render targets
+    if (stereoOutputActive) {
+        C3D_RenderTargetSetOutput(NULL, GFX_TOP, GFX_RIGHT, 0);
+        gfxSet3D(false);
+        stereoOutputActive = false;
+    }
+    stereoPhase = STEREO_PHASE_NONE;
+    stereo3dReplayedThisFrame = false;
+    stereoReplaying = false;
+    stereoOverrideActive = false;
+    stereoOverrideEnabled = false;
+    stereoOverrideSlider = 0.0f;
+    PortStereoRecorderReset(stereo3dSlices);
+    PortStereoRecorderReset(stereo2dSlices);
     // Delete shared-depth right-eye render target before freeing primary topTarget
     if (topTargetRight) {
         C3D_RenderTargetDelete(topTargetRight);
@@ -5183,6 +5227,8 @@ void PortRenderPartPoint()
 // - waits for skin jobs only at PORT_PART_BEFORE_2D and flushes pending colour filters first
 void PortRenderPartTail(int point)
 {
+    if (point == PORT_PART_BEFORE_2D)
+        PortRenderEnd3D();
     if (!parts.frame || !parts.tailFrame || !frameActive || parts.count >= PARTS_MAX)
         return;
     gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
@@ -7143,6 +7189,105 @@ void WaitPresentLatched()
         gspWaitForVBlank0();
 }
 
+void EnsureGxQueueRoom(int margin)
+{
+    gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
+    if (queue->numEntries + margin > queue->maxEntries) {
+        gxCmdQueueRun(queue);
+        gxCmdQueueWait(queue, -1);
+        gxCmdQueueStop(queue);
+        gxCmdQueueClear(queue);
+    }
+}
+
+namespace {
+
+void ApplyStereoModeBeforeFrame()
+{
+    bool effectiveEnabled = stereoOverrideActive ? stereoOverrideEnabled : stereoHostEnabled;
+    float rawSlider = stereoOverrideActive ? stereoOverrideSlider : osGet3DSliderState();
+    if (stereoState.enabled != effectiveEnabled)
+        PortStereoSetEnabled(stereoState, effectiveEnabled);
+    bool wasStereoActive = stereoState.active;
+    PortStereoUpdate(stereoState, rawSlider);
+    if (stereoState.active != wasStereoActive) {
+        char stereoDetail[96];
+        snprintf(stereoDetail, sizeof(stereoDetail), "state: enabled=%d slider=%.3f active=%d",
+                 stereoState.enabled ? 1 : 0, (double)stereoState.slider, stereoState.active ? 1 : 0);
+        PortDiagEvent("stereo", stereoDetail);
+    }
+    bool wantStereo = stereoState.active && topTargetRight != NULL;
+    if (wantStereo != stereoOutputActive) {
+        // Wait for pending frame queue work before toggling hardware 3D and right-eye output
+        if (gxCmdQueueWait(&__C3D_Context.gxQueue, -1)) {
+            gxCmdQueueStop(&__C3D_Context.gxQueue);
+            gxCmdQueueClear(&__C3D_Context.gxQueue);
+        }
+        if (wantStereo) {
+            gfxSet3D(true);
+            C3D_RenderTargetSetOutput(topTargetRight, GFX_TOP, GFX_RIGHT, DISPLAY_TRANSFER_FLAGS);
+        } else {
+            C3D_RenderTargetSetOutput(NULL, GFX_TOP, GFX_RIGHT, 0);
+            gfxSet3D(false);
+        }
+        stereoOutputActive = wantStereo;
+    }
+}
+
+void BindStereoTargetPrefix(C3D_RenderTarget *target, float stereoX, float stereoY, bool splitPrefix)
+{
+    C3D_FrameDrawOn(target);
+    mainContext.native.scissorSqueezed = false;
+    mainContext.native.scissorValid = true;
+    ApplyViewSide();
+    if (worldUniforms.stereoParams >= 0)
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.stereoParams, stereoX, stereoY, 0.0f, 0.0f);
+    C3D_TexBind(1, &fogRamp);
+    // Flush target framebuffer, viewport, scissor, and stereo uniform before recording or replaying
+    C3Di_UpdateContext();
+    if (splitPrefix) {
+        EnsureGxQueueRoom(4);
+        C3D_FrameSplit(GX_CMDLIST_FLUSH);
+    }
+}
+
+void InvalidateStereoDrawState()
+{
+    InvalidateFarState(mainContext);
+    mainContext.activeProgram = PROGRAM_NONE;
+    mainContext.projectionProgram = PROGRAM_NONE;
+}
+
+void ReplayRecordedSlices(const PortStereoRecorder &rec, C3D_RenderTarget *target, float stereoX, float stereoY,
+                          bool clearAll, RwUInt32 clearColor)
+{
+    if (!target)
+        return;
+    static bool overflowLogged;
+    if (rec.overflow && !overflowLogged) {
+        PortDiagEvent("stereo", "slice recorder overflow");
+        overflowLogged = true;
+    }
+    stereoReplaying = true;
+    EnsureGxQueueRoom((int)rec.count + 8);
+    if (clearAll)
+        C3D_RenderTargetClear(target, C3D_CLEAR_ALL, clearColor, 0);
+    if (rec.count > 0) {
+        BindStereoTargetPrefix(target, stereoX, stereoY, true);
+        for (unsigned i = 0; i < rec.count; i++) {
+            GX_ProcessCommandList((u32 *)rec.slices[i].cmdPtr, (u32)(rec.slices[i].words * sizeof(u32)),
+                                  GX_CMDLIST_FLUSH);
+        }
+        __C3D_Context.flags |= BIT(1);
+    } else {
+        C3D_FrameDrawOn(target);
+        ApplyViewSide();
+    }
+    stereoReplaying = false;
+}
+
+}  // namespace
+
 RwBool RasterShow(void *, void *, RwInt32)
 {
     if (frameActive) {
@@ -7155,9 +7300,49 @@ RwBool RasterShow(void *, void *, RwInt32)
         // Flush only transient ring bytes written since the last mid-frame command part
         FlushForGpu(transientBuffer + parts.flushed, transientUsed - parts.flushed);
         ReportScene(mainContext);
+        PortGpuFrameFlush();
+        if (stereoOutputActive && topTargetRight) {
+            unsigned long long replayStart = PortCountersNow();
+            if (stereoPhase == STEREO_PHASE_3D && !stereo3dReplayedThisFrame) {
+                if (PortGpuWords(mainContext.writer) > 0 || (__C3D_Context.flags & BIT(1)) != 0) {
+                    EnsureGxQueueRoom(4);
+                    C3D_FrameSplit(GX_CMDLIST_FLUSH);
+                }
+                stereo3dSlices.active = false;
+                ReplayRecordedSlices(stereo3dSlices, topTargetRight, stereoRightX, stereoRightY, true,
+                                     frameClearColor);
+                BindStereoTargetPrefix(topTarget, 0.0f, 0.0f, false);
+                InvalidateStereoDrawState();
+                topBound = true;
+            } else if (stereoPhase == STEREO_PHASE_2D) {
+                if (PortGpuWords(mainContext.writer) > 0 || (__C3D_Context.flags & BIT(1)) != 0) {
+                    EnsureGxQueueRoom(4);
+                    C3D_FrameSplit(GX_CMDLIST_FLUSH);
+                }
+                stereo2dSlices.active = false;
+                if (stereo2dSlices.count > 0) {
+                    ReplayRecordedSlices(stereo2dSlices, topTargetRight, 0.0f, 0.0f, false, frameClearColor);
+                    BindStereoTargetPrefix(topTarget, 0.0f, 0.0f, false);
+                    InvalidateStereoDrawState();
+                    topBound = true;
+                }
+            } else {
+                // Keep empty stereo frames valid by clearing and marking both top targets used
+                EnsureGxQueueRoom(4);
+                C3D_RenderTargetClear(topTargetRight, C3D_CLEAR_COLOR, frameClearColor, 0);
+                C3D_FrameDrawOn(topTargetRight);
+                ApplyViewSide();
+                C3D_FrameDrawOn(topTarget);
+                ApplyViewSide();
+                topBound = true;
+            }
+            stereoReplayTicks += PortCountersNow() - replayStart;
+        }
+        stereoLastReplayUs = stereoOutputActive ? (unsigned)(stereoReplayTicks * 1000000ULL / SYSCLOCK_ARM11) : 0u;
+        stereoLastSliceCount = stereoOutputActive ? (stereo3dSlices.count + stereo2dSlices.count) : 0u;
+        PortCountersStereo(stereoOutputActive, stereoReplayTicks, stereo3dSlices.count, stereo2dSlices.count);
         size_t commandBytes = (size_t)(C3D_GetCmdBufUsage() * GX_COMMAND_BUFFER_BYTES);
         unsigned long long ending = PortCountersNow();
-        PortGpuFrameFlush();
         unsigned long long latch = PortCountersNow();
         WaitPresentLatched();
         unsigned long long latched = PortCountersNow();
@@ -7165,7 +7350,8 @@ RwBool RasterShow(void *, void *, RwInt32)
         PortCountersPartTail(parts.tailSent);
         // Stop an empty GX queue before C3D_FrameEnd so final additions wait for swap order:
         // - running queues append normally; drained queues must stop so adds do not race ahead
-        if (parts.count && gxCmdQueueWait(&__C3D_Context.gxQueue, 0))
+        bool hadSlices = parts.count || (stereoOutputActive && (stereo3dSlices.count > 0 || stereo2dSlices.count > 0));
+        if (hadSlices && gxCmdQueueWait(&__C3D_Context.gxQueue, 0))
             gxCmdQueueStop(&__C3D_Context.gxQueue);
         // GSP flushes the command list itself
         static bool openLogged;
@@ -7196,6 +7382,11 @@ RwBool RasterShow(void *, void *, RwInt32)
         frameActive = false;
         topBound = false;
         topNeedsBeginClear = false;
+        stereoPhase = STEREO_PHASE_NONE;
+        stereo3dReplayedThisFrame = false;
+        stereoReplaying = false;
+        PortStereoRecorderReset(stereo3dSlices);
+        PortStereoRecorderReset(stereo2dSlices);
         mainContext.view.offscreenTarget = NULL;
         mainContext.view.offscreenWidth = 0;
         mainContext.view.offscreenHeight = 0;
@@ -7219,17 +7410,6 @@ RwBool RasterShow(void *, void *, RwInt32)
         ReportCommandBuffer(mainContext);
     }
     return TRUE;
-}
-
-void EnsureGxQueueRoom(int margin)
-{
-    gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
-    if (queue->numEntries + margin > queue->maxEntries) {
-        gxCmdQueueRun(queue);
-        gxCmdQueueWait(queue, -1);
-        gxCmdQueueStop(queue);
-        gxCmdQueueClear(queue);
-    }
 }
 
 void FlushAndSplitFrame(int queueMargin)
@@ -7294,6 +7474,8 @@ bool EnsureFrameBegun(bool forTopTarget)
     if (!PortVfxGetBloom() && !bloomUsedThisFrame && (bloomTargets[0] || bloomTargets[1]))
         ReleaseBloomTargets();
     DrainPendingRenderTargetDeletes();
+    // Switch hardware 3D mode and right-eye target attachment strictly between frames
+    ApplyStereoModeBeforeFrame();
     if (!C3D_FrameBegin(0))
         return false;
     PortCountersFrameBegin(start, synced, PortCountersNow(), C3D_GetDrawingTime());
@@ -7301,18 +7483,20 @@ bool EnsureFrameBegun(bool forTopTarget)
     frameSerial++;
     frameActive = true;
     bloomUsedThisFrame = false;
+    PortStereoRecorderReset(stereo3dSlices);
+    PortStereoRecorderReset(stereo2dSlices);
+    stereoPhase = STEREO_PHASE_NONE;
+    stereo3dReplayedThisFrame = false;
+    stereoReplaying = false;
+    stereoReplayTicks = 0;
+    frameClearColor = BEGIN_CLEAR_COLOUR;
+    PortStereoEyeParams(stereoState.slider, -1, PORT_STEREO_MAX_NDC_SHIFT, PORT_STEREO_CONVERGENCE_Z, &stereoLeftX,
+                        &stereoLeftY);
+    PortStereoEyeParams(stereoState.slider, 1, PORT_STEREO_MAX_NDC_SHIFT, PORT_STEREO_CONVERGENCE_Z, &stereoRightX,
+                        &stereoRightY);
     mainContext.view.offscreenTarget = NULL;
     mainContext.view.offscreenWidth = 0;
     mainContext.view.offscreenHeight = 0;
-    // Poll stereoscopic 3D slider once per frame with hysteresis via PortStereoUpdate
-    bool wasStereoActive = stereoState.active;
-    PortStereoUpdate(stereoState, osGet3DSliderState());
-    if (stereoState.active != wasStereoActive) {
-        char stereoDetail[96];
-        snprintf(stereoDetail, sizeof(stereoDetail), "state: enabled=%d slider=%.3f active=%d",
-                 stereoState.enabled ? 1 : 0, (double)stereoState.slider, stereoState.active ? 1 : 0);
-        PortDiagEvent("stereo", stereoDetail);
-    }
     InvalidateNativeState(mainContext);
     BeginDirectFrame(mainContext);
     if (forTopTarget) {
@@ -7350,10 +7534,16 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         CollectFarList();
         ExitDirect(mainContext);
         UnbindPedLightEnv(mainContext);
-        if (worldUniforms.stereoParams >= 0)
+        if (stereoOutputActive && (stereo3dSlices.active || stereo2dSlices.active)) {
+            if (PortGpuWords(mainContext.writer) > 0 || (__C3D_Context.flags & BIT(1)) != 0)
+                FlushAndSplitFrame(4);
+            stereo3dSlices.active = false;
+            stereo2dSlices.active = false;
+        }
+        if (worldUniforms.stereoParams >= 0) {
             C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.stereoParams, 0.0f, 0.0f, 0.0f, 0.0f);
-        if (im2dStereoUniform >= 0 && im2dStereoUniform != worldUniforms.stereoParams)
-            C3D_FVUnifSet(GPU_VERTEX_SHADER, im2dStereoUniform, 0.0f, 0.0f, 0.0f, 0.0f);
+            C3D_UpdateUniforms(GPU_VERTEX_SHADER);
+        }
         C3D_FrameDrawOn(data->offscreenTarget);
         mainContext.native.scissorSqueezed = false;
         mainContext.native.scissorValid = true;
@@ -7367,8 +7557,9 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         return TRUE;
     }
     CollectFarList();
-    // Reuse bound topTarget without handover or flush when consecutive cameras stay in direct mode
-    if (frameActive && topBound && !mainContext.view.offscreenTarget && mainContext.direct.active) {
+    // Reuse bound topTarget without re-emitting framebuffer target commands mid-scene
+    if (frameActive && topBound && !mainContext.view.offscreenTarget) {
+        UpdateIm2DProjection(mainContext);
         if (cameraIn)
             SetupView(mainContext, (RwCamera *)cameraIn);
         return TRUE;
@@ -7383,7 +7574,24 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
     if (topNeedsBeginClear) {
         EnsureGxQueueRoom(4);
         C3D_RenderTargetClear(topTarget, C3D_CLEAR_ALL, BEGIN_CLEAR_COLOUR, 0);
+        frameClearColor = BEGIN_CLEAR_COLOUR;
         topNeedsBeginClear = false;
+    }
+    if (stereoOutputActive) {
+        bool in2d = stereoPhase == STEREO_PHASE_2D;
+        BindStereoTargetPrefix(topTarget, in2d ? 0.0f : stereoLeftX, in2d ? 0.0f : stereoLeftY, true);
+        InvalidateStereoDrawState();
+        topBound = true;
+        UpdateIm2DProjection(mainContext);
+        if (cameraIn)
+            SetupView(mainContext, (RwCamera *)cameraIn);
+        if (stereoPhase == STEREO_PHASE_NONE)
+            stereoPhase = STEREO_PHASE_3D;
+        if (stereoPhase == STEREO_PHASE_3D)
+            stereo3dSlices.active = true;
+        else
+            stereo2dSlices.active = true;
+        return TRUE;
     }
     C3D_FrameDrawOn(topTarget);
     // Record that C3D_FrameDrawOn cleared the hardware scissor register
@@ -7489,8 +7697,11 @@ RwBool CameraClear(void *cameraOut, void *colorIn, RwInt32 mode)
         EnsureGxQueueRoom(4);
     }
     C3D_RenderTargetClear(topTarget, bits, clearColor, 0);
-    if (stereoState.active && topTargetRight && (bits & C3D_CLEAR_COLOR))
-        C3D_RenderTargetClear(topTargetRight, C3D_CLEAR_COLOR, clearColor, 0);
+    if (bits & C3D_CLEAR_COLOR) {
+        frameClearColor = clearColor;
+        if (stereoOutputActive && topTargetRight && stereoPhase == STEREO_PHASE_2D)
+            C3D_RenderTargetClear(topTargetRight, C3D_CLEAR_COLOR, clearColor, 0);
+    }
     return TRUE;
 }
 
@@ -8242,12 +8453,14 @@ float PortRenderGetFps()
 
 void PortRenderSetStereoEnabled(bool enabled)
 {
-    bool changed = stereoState.enabled != enabled;
-    PortStereoSetEnabled(stereoState, enabled);
+    bool changed = stereoHostEnabled != enabled;
+    stereoHostEnabled = enabled;
+    if (!stereoOverrideActive)
+        PortStereoSetEnabled(stereoState, stereoHostEnabled);
     if (changed && graphicsOpen) {
         char stereoDetail[96];
         snprintf(stereoDetail, sizeof(stereoDetail), "toggle: enabled=%d slider=%.3f active=%d",
-                 stereoState.enabled ? 1 : 0, (double)stereoState.slider, stereoState.active ? 1 : 0);
+                 stereoHostEnabled ? 1 : 0, (double)stereoState.slider, stereoState.active ? 1 : 0);
         PortDiagEvent("stereo", stereoDetail);
     }
 }
@@ -8260,6 +8473,52 @@ bool PortRenderStereoActive()
 float PortRenderStereoSlider()
 {
     return stereoState.slider;
+}
+
+void PortRenderSetStereoOverride(bool active, bool enabled, float slider)
+{
+    stereoOverrideActive = active;
+    stereoOverrideEnabled = enabled;
+    stereoOverrideSlider = PortStereoClampSlider(slider);
+}
+
+unsigned PortRenderStereoReplayUs()
+{
+    return stereoLastReplayUs;
+}
+
+unsigned PortRenderStereoSliceCount()
+{
+    return stereoLastSliceCount;
+}
+
+void PortRenderEnd3D()
+{
+    if (!frameActive || !stereoOutputActive || stereoPhase != STEREO_PHASE_3D || stereo3dReplayedThisFrame)
+        return;
+    unsigned long long replayStart = PortCountersNow();
+    CollectFarList();
+    FarBreak(FAR_BREAK_PART);
+    FlushColourFilter(mainContext);
+    ExitDirect(mainContext);
+    UnbindPedLightEnv(mainContext);
+    PortSkinJobsJoinDrawn();
+    FlushForGpu(transientBuffer + parts.flushed, transientUsed - parts.flushed);
+    parts.flushed = transientUsed;
+    PortGpuFrameFlush();
+    if (PortGpuWords(mainContext.writer) > 0 || (__C3D_Context.flags & BIT(1)) != 0) {
+        EnsureGxQueueRoom(4);
+        C3D_FrameSplit(GX_CMDLIST_FLUSH);
+    }
+    stereo3dSlices.active = false;
+    stereo3dReplayedThisFrame = true;
+    ReplayRecordedSlices(stereo3dSlices, topTargetRight, stereoRightX, stereoRightY, true, frameClearColor);
+    BindStereoTargetPrefix(topTarget, 0.0f, 0.0f, true);
+    InvalidateStereoDrawState();
+    topBound = true;
+    stereoPhase = STEREO_PHASE_2D;
+    stereo2dSlices.active = true;
+    stereoReplayTicks += PortCountersNow() - replayStart;
 }
 
 namespace {
@@ -8344,6 +8603,8 @@ bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensit
         FlushAndSplitFrame(7);
     else
         EnsureGxQueueRoom(6);
+    bool was2dRecording = stereo2dSlices.active;
+    stereo2dSlices.active = false;
 
     // Full-screen tilted ortho matching topTarget and bloomTargets
     C3D_BindProgram(&im2dProgram);
@@ -8351,8 +8612,6 @@ bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensit
     C3D_Mtx bloomProj;
     Mtx_OrthoTilt(&bloomProj, 0.0f, (float)DISPLAY_WIDTH, (float)DISPLAY_HEIGHT, 0.0f, 0.0f, 1.0f, true);
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &bloomProj);
-    if (im2dStereoUniform >= 0)
-        C3D_FVUnifSet(GPU_VERTEX_SHADER, im2dStereoUniform, 0.0f, 0.0f, 0.0f, 0.0f);
 
     C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
     C3D_AlphaTest(false, GPU_ALWAYS, 0);
@@ -8462,7 +8721,7 @@ bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensit
         scale = 0.85f;
     C3D_TexBind(0, &bloomTex[0]);
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ONE, GPU_ZERO, GPU_ONE);
-    if (stereoState.active && topTargetRight) {
+    if (stereoOutputActive && topTargetRight) {
         C3D_FrameDrawOn(topTargetRight);
         ApplyViewSide();
         DrawBloomQuad(1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, scale, scale, scale, 1.0f);
@@ -8483,6 +8742,11 @@ bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensit
     mainContext.native.scissorSqueezed = false;
     mainContext.native.scissorValid = true;
     topBound = true;
+    if (stereoOutputActive && was2dRecording) {
+        EnsureGxQueueRoom(4);
+        C3D_FrameSplit(GX_CMDLIST_FLUSH);
+    }
+    stereo2dSlices.active = was2dRecording;
     return true;
 }
 
@@ -8530,7 +8794,14 @@ bool PortRenderReleaseDeferred()
 
 extern "C" Result __wrap_GX_ProcessCommandList(u32 *buffer, u32 size, u8 flags)
 {
-    if (commandChecksum.enabled) {
+    if (stereoOutputActive && !stereoReplaying && buffer && size >= sizeof(u32)) {
+        u32 words = size / sizeof(u32);
+        if (stereo3dSlices.active)
+            PortStereoRecorderAdd(stereo3dSlices, buffer, words);
+        else if (stereo2dSlices.active)
+            PortStereoRecorderAdd(stereo2dSlices, buffer, words);
+    }
+    if (commandChecksum.enabled && !stereoReplaying) {
         u32 words = size / sizeof(u32);
         for (u32 i = 0; i < words; i++)
             commandChecksum.sum = (commandChecksum.sum ^ buffer[i]) * 16777619u;

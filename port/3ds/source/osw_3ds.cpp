@@ -158,6 +158,7 @@ void PortRenderSetPartTail(bool enabled);
 void PortRenderSetViewSide(unsigned thousandths);
 void PortRenderSetFillScreens(int screens);
 bool PortRenderSetWorldVariant(int variant);
+void PortRenderSetStereoOverride(bool active, bool enabled, float slider);
 
 namespace {
 
@@ -691,6 +692,7 @@ void TestInputLoad()
     TestInputPostFxReset();
     PortRenderRefuseEtcForMs(0);
     PortRenderSetRefuseEtcAfterWarpMs(0);
+    PortRenderSetStereoOverride(false, false, 0.0f);
     char text[8192];
     int length = PortReadTestInputScript(text, sizeof(text));
     if (length < 0)
@@ -1559,6 +1561,14 @@ void TestInputCommandUpdate()
             PortDiagEvent("test input", detail);
             break;
         }
+        case PORT3DS_SCRIPT_STEREO: {
+            bool enabled = step.args[0] != 0;
+            float slider = (float)step.args[1] * 0.01f;
+            PortRenderSetStereoOverride(true, enabled, slider);
+            snprintf(detail, sizeof(detail), "stereo %d %.2f", enabled ? 1 : 0, (double)slider);
+            PortDiagEvent("test input", detail);
+            break;
+        }
         case PORT3DS_SCRIPT_QUIT:
             // Request shutdown through RsGlobal.quit just like a Home button exit.
             TestInputLocalLightClear();
@@ -1566,6 +1576,7 @@ void TestInputCommandUpdate()
             TestInputPostFxReset();
             PortRenderRefuseEtcForMs(0);
             PortRenderSetRefuseEtcAfterWarpMs(0);
+            PortRenderSetStereoOverride(false, false, 0.0f);
             exitReason = "Script";
             PortDiagEvent("exit requested", exitReason);
             RsGlobal.quit = TRUE;

@@ -17,6 +17,8 @@
 ; - procedure names are global across the files
 ; - same-named uniforms share registers
 .fvec projection[4]
+; Stereoscopic off-axis projection shift with scale x and bias y.
+.fvec stereoParams
 .fvec modelview[4]
 ; Object to world rotation, for normals
 .fvec normalMatrix[3]
@@ -52,8 +54,6 @@
 .fvec specularColor
 ; Packed 16-bit UV scale (xy) and offset (zw) transform.
 .fvec uvTransform
-; Stereoscopic off-axis projection shift with scale x and bias y.
-.fvec stereoParams
 
 ; Directional light loop: count - 1, 0, 1
 .ivec lightLoop

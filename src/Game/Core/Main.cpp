@@ -752,6 +752,9 @@ void RenderEffects()
 
     PORT_RENDER(PORT_RENDER_ALPHA, CRenderer::RenderFirstPersonVehicle());
 
+#ifdef PLATFORM_3DS
+    PortRenderEnd3D();
+#endif
     PORT_RENDER(PORT_RENDER_POST, CPostEffects::Render());
 }
 

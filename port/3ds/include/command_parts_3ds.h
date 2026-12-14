@@ -21,4 +21,7 @@ enum PortPartTail
 // Sends the list so far at a pass boundary
 void PortRenderPartTail(int point);
 
+// Finishes left-eye 3D submission and replays right-eye 3D before 2D post-effects
+void PortRenderEnd3D();
+
 #endif

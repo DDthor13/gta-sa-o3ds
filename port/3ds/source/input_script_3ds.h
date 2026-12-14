@@ -111,6 +111,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_TEX_REFUSE,
     // texrefuse_warp SECONDS: arm ETC texture refusal for SECONDS on each warp (0 disables).
     PORT3DS_SCRIPT_TEX_REFUSE_WARP,
+    // stereo 0|1 [SLIDER]: override stereoscopic 3D enable and optional 0..100 slider.
+    PORT3DS_SCRIPT_STEREO,
 };
 
 struct Port3dsScriptStep

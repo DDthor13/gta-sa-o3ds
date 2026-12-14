@@ -78,6 +78,8 @@ void PortCountersFramePresent(unsigned long long ending, unsigned long long ende
 void PortCountersParts(unsigned parts, unsigned long long lead);
 // Records bitmask bits indicating which pass boundaries flushed a command list part.
 void PortCountersPartTail(unsigned points);
+// Records stereoscopic replay CPU ticks and submitted 3D/2D command slice counts.
+void PortCountersStereo(bool active, unsigned long long ticks, unsigned slices3d, unsigned slices2d);
 void PortCountersDraw(int primitive, unsigned indices, unsigned vertices, bool im2d);
 // Samples one pipeline node in sixteen; returns true while Timing() is active.
 bool PortCountersNodeBegin();
@@ -130,6 +132,7 @@ static inline void PortCountersFrameBegin(unsigned long long, unsigned long long
 static inline void PortCountersFramePresent(unsigned long long, unsigned long long, size_t, unsigned long long) {}
 static inline void PortCountersParts(unsigned, unsigned long long) {}
 static inline void PortCountersPartTail(unsigned) {}
+static inline void PortCountersStereo(bool, unsigned long long, unsigned, unsigned) {}
 static inline void PortCountersDraw(int, unsigned, unsigned, bool) {}
 static inline bool PortCountersNodeBegin()
 {

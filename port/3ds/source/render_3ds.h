@@ -229,4 +229,12 @@ void PortRenderSetSkinLights(const PortWorldLights *lights);
 bool PortRenderDrawSkinMesh(const PortSkinMesh &mesh);
 bool PortRenderReleaseDeferred();
 
+// Control stereoscopic rendering and query per-frame right-eye replay telemetry
+void PortRenderSetStereoEnabled(bool enabled);
+bool PortRenderStereoActive();
+float PortRenderStereoSlider();
+void PortRenderSetStereoOverride(bool active, bool enabled, float slider);
+unsigned PortRenderStereoReplayUs();
+unsigned PortRenderStereoSliceCount();
+
 #endif

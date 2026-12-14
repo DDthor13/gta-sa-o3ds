@@ -1588,6 +1588,22 @@ int main(void) {
                 self.assertEqual(emulator_run.main(), 1)
             self.assertEqual(seen, [(7, 2, expected)])
 
+    def test_configure_profile_3d_options(self):
+        profile = Path(self.temporary.name) / "profile"
+        config = profile / emulator_run.AZAHAR_CONFIG / "qt-config.ini"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text("[Layout]\nfactor_3d=25\nrender_3d=0\n[Renderer]\nresolution_factor=2\n", encoding="utf-8")
+        emulator_run.configure_profile(profile, "jit")
+        text = config.read_text(encoding="utf-8")
+        self.assertIn("factor_3d=25\n", text)
+        self.assertIn("render_3d=0\n", text)
+        emulator_run.configure_profile(profile, "jit", factor_3d=100, render_3d=2)
+        updated = config.read_text(encoding="utf-8")
+        self.assertIn("[Layout]\nfactor_3d=100\n", updated)
+        self.assertIn("factor_3d\\default=false\n", updated)
+        self.assertIn("render_3d=2\n", updated)
+        self.assertIn("render_3d\\default=false\n", updated)
+
 
 def socket_free_port():
     import socket

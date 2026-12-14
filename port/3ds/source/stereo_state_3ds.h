@@ -8,6 +8,8 @@ struct PortStereoState {
     bool active;
 };
 
+#include <stdint.h>
+
 static const float PORT_STEREO_ENTER_THRESHOLD = 0.01f;
 static const float PORT_STEREO_EXIT_THRESHOLD = 0.005f;
 
@@ -44,6 +46,65 @@ static inline void PortStereoSetEnabled(PortStereoState &state, bool enabled)
         state.active = false;
     else if (state.slider > PORT_STEREO_ENTER_THRESHOLD)
         state.active = true;
+}
+
+static const float PORT_STEREO_MAX_NDC_SHIFT = 0.035f;
+static const float PORT_STEREO_CONVERGENCE_Z = 5.0f;
+
+// Compute off-axis clip-space shift (x * w + y) along tilted 3DS horizontal axis:
+// - rotated top screen maps +NDC_y left, so left eye shifts distant depth positive
+static inline void PortStereoEyeParams(float slider, int eyeSign, float maxNdcShift, float convergenceZ, float *outX,
+                                       float *outY)
+{
+    if (!outX || !outY)
+        return;
+    float clamped = PortStereoClampSlider(slider);
+    if (eyeSign == 0 || maxNdcShift <= 0.0f || clamped <= 0.0f) {
+        *outX = 0.0f;
+        *outY = 0.0f;
+        return;
+    }
+    float shift = clamped * maxNdcShift;
+    float sign = eyeSign < 0 ? 1.0f : -1.0f;
+    float x = sign * shift;
+    *outX = x;
+    *outY = -x * convergenceZ;
+}
+
+struct PortStereoSlice {
+    void *cmdPtr;
+    uint32_t words;
+};
+
+struct PortStereoRecorder {
+    enum { MAX_SLICES = 32 };
+    PortStereoSlice slices[MAX_SLICES];
+    unsigned count;
+    bool active;
+    bool overflow;
+};
+
+// Reset recorded GPU command slice buffer and disable active capture.
+static inline void PortStereoRecorderReset(PortStereoRecorder &rec)
+{
+    rec.count = 0;
+    rec.active = false;
+    rec.overflow = false;
+}
+
+// Append one submitted GPU command slice while recording, flagging overflow past capacity.
+static inline bool PortStereoRecorderAdd(PortStereoRecorder &rec, void *cmdPtr, uint32_t words)
+{
+    if (!rec.active || !cmdPtr || words == 0)
+        return false;
+    if (rec.count >= PortStereoRecorder::MAX_SLICES) {
+        rec.overflow = true;
+        return false;
+    }
+    rec.slices[rec.count].cmdPtr = cmdPtr;
+    rec.slices[rec.count].words = words;
+    rec.count++;
+    return true;
 }
 
 #endif

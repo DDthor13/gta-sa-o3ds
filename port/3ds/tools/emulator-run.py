@@ -380,9 +380,9 @@ def set_ini_values(path, values):
     os.replace(temporary, path)
 
 
-def configure_profile(profile, mode):
+def configure_profile(profile, mode, factor_3d=None, render_3d=None):
     config = profile / AZAHAR_CONFIG / "qt-config.ini"
-    set_ini_values(config, {
+    values = {
         ("Core", "use_cpu_jit"): "true" if mode == "jit" else "false",
         ("Core", "use_cpu_jit\\default"): "false",
         ("Debugging", "enable_rpc_server"): "true",
@@ -405,7 +405,14 @@ def configure_profile(profile, mode):
         ("Layout", "upright_screen\\default"): "false",
         ("Renderer", "resolution_factor"): "1",
         ("Renderer", "resolution_factor\\default"): "false",
-    })
+    }
+    if factor_3d is not None:
+        values[("Layout", "factor_3d")] = str(factor_3d)
+        values[("Layout", "factor_3d\\default")] = "false"
+    if render_3d is not None:
+        values[("Layout", "render_3d")] = str(render_3d)
+        values[("Layout", "render_3d\\default")] = "false"
+    set_ini_values(config, values)
 
 
 def set_new_game_marker(profile, enabled):
@@ -912,7 +919,12 @@ def run_attempt(options, profile, app, mode):
         # Remove any stale measurement log from an earlier run
         measure_log.unlink(missing_ok=True)
         emulator_log.write_text("", encoding="utf-8")
-        configure_profile(profile, mode)
+        factor_3d = getattr(options, "factor_3d", None)
+        render_3d = getattr(options, "render_3d", None)
+        if factor_3d is not None or render_3d is not None:
+            configure_profile(profile, mode, factor_3d=factor_3d, render_3d=render_3d)
+        else:
+            configure_profile(profile, mode)
         switch = NewGameSwitch(profile, options.new_game, getattr(options, "input_script", None),
                                getattr(options, "draw_distance", None), getattr(options, "sd_files", ()))
         rpc_port = getattr(options, "rpc_port", RPC_ADDRESS[1])
@@ -1298,6 +1310,10 @@ def parse_args():
                         help="use only this slot; slot 0 is the given profile, whose saved games persist")
     parser.add_argument("--front", action="store_true",
                         help="with --wait-lock, be served before waiting runs that lack --front")
+    parser.add_argument("--factor-3d", type=int, metavar="0..100",
+                        help="optional Azahar Layout/factor_3d slider value (0..100)")
+    parser.add_argument("--render-3d", type=int, metavar="0..5",
+                        help="optional Azahar Layout/render_3d stereoscopic mode (0..5)")
     options = parser.parse_args()
     # Expand --repeatable flag into empty repeatable SD marker entry
     if options.repeatable and "repeatable" not in [name for name, _ in options.sd_files]:
@@ -1310,6 +1326,10 @@ def parse_args():
         parser.error("--sd-file names must be distinct")
     if options.wait_lock < 0:
         parser.error("--wait-lock must not be negative")
+    if options.factor_3d is not None and not (0 <= options.factor_3d <= 100):
+        parser.error("--factor-3d must be between 0 and 100")
+    if options.render_3d is not None and not (0 <= options.render_3d <= 5):
+        parser.error("--render-3d must be between 0 and 5")
     options.output_given = options.output is not None
     if options.output is None:
         options.output = DEFAULT_OUTPUT
