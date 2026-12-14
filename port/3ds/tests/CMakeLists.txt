@@ -403,3 +403,9 @@ add_executable(decoded_tex_3ds_test decoded_tex_3ds.cpp)
 set_property(TARGET decoded_tex_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(decoded_tex_3ds_test PRIVATE ../include)
 add_test(NAME decoded_tex_3ds COMMAND decoded_tex_3ds_test)
+
+# Test deferred request purge retention, re-request clearing, and speculative read suppression
+add_executable(stream_purge_3ds_test stream_purge_3ds.cpp)
+set_property(TARGET stream_purge_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(stream_purge_3ds_test PRIVATE ../include)
+add_test(NAME stream_purge_3ds COMMAND stream_purge_3ds_test)

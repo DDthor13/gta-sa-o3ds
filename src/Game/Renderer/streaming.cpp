@@ -133,8 +133,11 @@ void EmptyStreamingFunction3() // real name unknown: an empty function nothing c
 #include "decoded_tex_3ds.h"
 #include "geocache_3ds.h"
 #include "stream_counters_3ds.h"
+#include "stream_purge_3ds.h"
 #include "repeatable_3ds.h"
 #include "texrefill_3ds.h"
+
+static PortStreamPurgeState gPurgeState;
 #endif
 
 // The numbers left bare in this file (#4452) are Android's literals too: model ids in the tables below, one-off timings
@@ -351,6 +354,7 @@ void CStreaming::Shutdown()
     CdStreamSync(1);
     PortGeoCacheShutdown();
     PortTexCacheShutdown();
+    PortStreamPurgeReset(&gPurgeState);
     if (ms_pStreamingBuffer[0])
         PortMemoryStreamingBufferFree(2 * ms_streamingBufferSize * CDSTREAM_SECTOR_SIZE);
 #endif
@@ -644,6 +648,106 @@ static void ReportQueue(CStreamingInfo *start, CStreamingInfo *end, int32 reques
 }
 
 static void MakeLinearSpaceFor(int32 bytes);
+
+// Keep requested entries queued while a dependency loads and clear once finished.
+static bool IsStatusLoading(int32 status)
+{
+    return status == STRINFO_LOADING || status == STRINFO_LOADING_LARGEFILE;
+}
+
+static bool IsTxdChainLoading(int32 txd)
+{
+    int32 cur = txd;
+    for (int32 depth = 0; depth < 8 && cur >= 0 && cur < TXDSTORE_SIZE; depth++)
+    {
+        if (IsStatusLoading(CStreaming::ms_aInfoForModel[RESOURCE_ID_TXD + cur].GetStatus()))
+            return true;
+        if (!CTxdStore::IsValidSlot(cur))
+            break;
+        cur = CTxdStore::GetParentTxdSlot(cur);
+    }
+    return false;
+}
+
+static bool HasLoadingDependency(int32 index)
+{
+    if (index < 0 || index >= NUM_RESOURCE_IDS)
+        return false;
+    if (index < RESOURCE_ID_TXD)
+    {
+        CBaseModelInfo *pModelInfo = CModelInfo::GetModelInfo(index);
+        if (!pModelInfo)
+            return false;
+        if (IsTxdChainLoading(pModelInfo->GetTexDictionary()))
+            return true;
+        int32 anim = pModelInfo->GetAnimFileIndex();
+        if (anim >= 0 && RESOURCE_ID_IFP + anim < RESOURCE_ID_RRR &&
+            IsStatusLoading(CStreaming::ms_aInfoForModel[RESOURCE_ID_IFP + anim].GetStatus()))
+            return true;
+        return false;
+    }
+    if (index < RESOURCE_ID_COL)
+    {
+        int32 txd = index - RESOURCE_ID_TXD;
+        if (txd < 0 || txd >= TXDSTORE_SIZE || !CTxdStore::IsValidSlot(txd))
+            return false;
+        return IsTxdChainLoading(CTxdStore::GetParentTxdSlot(txd));
+    }
+    return false;
+}
+
+static void ClearDeferredTxdChain(int32 txd)
+{
+    int32 cur = txd;
+    for (int32 depth = 0; depth < 8 && cur >= 0 && cur < TXDSTORE_SIZE; depth++)
+    {
+        PortStreamPurgeClear(&gPurgeState, RESOURCE_ID_TXD + cur);
+        if (!CTxdStore::IsValidSlot(cur))
+            break;
+        cur = CTxdStore::GetParentTxdSlot(cur);
+    }
+}
+
+static void ClearDeferredRequest(int32 index)
+{
+    if (index < 0 || index >= NUM_RESOURCE_IDS)
+        return;
+    PortStreamPurgeClear(&gPurgeState, index);
+    if (CStreaming::ms_aInfoForModel[index].GetStatus() == STRINFO_LOADED)
+        return;
+    if (index < RESOURCE_ID_TXD)
+    {
+        CBaseModelInfo *pModelInfo = CModelInfo::GetModelInfo(index);
+        if (pModelInfo)
+        {
+            ClearDeferredTxdChain(pModelInfo->GetTexDictionary());
+            int32 anim = pModelInfo->GetAnimFileIndex();
+            if (anim >= 0 && RESOURCE_ID_IFP + anim < RESOURCE_ID_RRR)
+                PortStreamPurgeClear(&gPurgeState, RESOURCE_ID_IFP + anim);
+        }
+    }
+    else if (index < RESOURCE_ID_COL)
+    {
+        int32 txd = index - RESOURCE_ID_TXD;
+        if (txd >= 0 && txd < TXDSTORE_SIZE && CTxdStore::IsValidSlot(txd))
+            ClearDeferredTxdChain(CTxdStore::GetParentTxdSlot(txd));
+    }
+}
+
+static void PruneDeferredRequests(CStreamingInfo *start, CStreamingInfo *end)
+{
+    if (PortStreamPurgeDeferredCount(&gPurgeState) == 0u)
+        return;
+    CStreamingInfo *pRequest = start->GetNext();
+    while (pRequest != end)
+    {
+        CStreamingInfo *pNextRequest = pRequest->GetNext();
+        int32 index = (int32)(pRequest - CStreaming::ms_aInfoForModel);
+        if (PortStreamPurgeShouldPrune(&gPurgeState, index, HasLoadingDependency(index)))
+            CStreaming::RemoveModel(index);
+        pRequest = pNextRequest;
+    }
+}
 #endif
 
 void CStreaming::Update()
@@ -737,7 +841,16 @@ void CStreaming::PurgeRequestList()
         pPrev = pToDelete->GetPrev();
         if (!pToDelete->IsFlagSet(STRFLAG_DONTDELETE | STRFLAG_MISSION_REQUIRED | STRFLAG_FORCE_LOAD |
                                   STRFLAG_PRIORITY_LOAD))
+#ifdef PLATFORM_3DS
+        {
+            if (PortStreamPurgeShouldDefer(HasLoadingDependency(index)))
+                PortStreamPurgeMarkDeferred(&gPurgeState, index);
+            else
+                RemoveModel(index);
+        }
+#else
             RemoveModel(index);
+#endif
         pToDelete = pPrev;
     }
 }
@@ -1070,6 +1183,8 @@ bool CStreaming::IsObjectInCdImage(int32 index)
 void CStreaming::RequestModel(int32 index, int32 flags)
 {
 #ifdef PLATFORM_3DS
+    if (PortStreamPurgeDeferredCount(&gPurgeState) > 0u)
+        ClearDeferredRequest(index);
     if (ms_aInfoForModel[index].GetStatus() != STRINFO_LOADED)
     {
         NoteRequest(index);
@@ -1172,6 +1287,9 @@ static void MakeLinearSpaceFor(int32 bytes)
 
 void CStreaming::RemoveModel(int32 index)
 {
+#ifdef PLATFORM_3DS
+    PortStreamPurgeClear(&gPurgeState, index);
+#endif
     if (ms_aInfoForModel[index].GetStatus() == STRINFO_NOTLOADED)
         return;
 
@@ -1860,6 +1978,9 @@ bool CStreaming::ProcessLoadingChannel(int32 ch)
             for (i = 0; i < NUM_STREAMING_CHANNEL_MODELS; i++)
                 ms_channel[1].currentLoading[i] = -1;
         }
+#ifdef PLATFORM_3DS
+        PruneDeferredRequests(ms_pStartRequestedList, ms_pEndRequestedList);
+#endif
         return true;
     }
 
@@ -1893,6 +2014,21 @@ int32 CStreaming::GetNextFileOnCd(int32 cdPosn, bool bUsePriority)
     {
         index = (int32)(pRequest - ms_aInfoForModel);
         pNextRequest = pRequest->GetNext();
+#ifdef PLATFORM_3DS
+
+        if (PortStreamPurgeIsDeferred(&gPurgeState, index))
+        {
+            bool hasDep = HasLoadingDependency(index);
+            bool skipRead = PortStreamPurgeShouldSkipRead(&gPurgeState, index, hasDep);
+            if (PortStreamPurgeShouldPrune(&gPurgeState, index, hasDep))
+                RemoveModel(index);
+            if (skipRead)
+            {
+                pRequest = pNextRequest;
+                continue;
+            }
+        }
+#endif
 
         if (bUsePriority && ms_numPriorityRequests != 0 && !pRequest->IsFlagSet(STRFLAG_PRIORITY_LOAD))
         {
@@ -2125,6 +2261,10 @@ void CStreaming::RequestModelStream(int32 ch)
     {
         if (ms_aInfoForModel[index].GetStatus() != STRINFO_LOADREQUESTED)
             break;
+#ifdef PLATFORM_3DS
+        if (PortStreamPurgeShouldSkipRead(&gPurgeState, index, false))
+            break;
+#endif
 
         ms_aInfoForModel[index].GetCdPosnAndSize(posn, size);
 
@@ -2313,6 +2453,7 @@ void CStreaming::LoadRequestedModelsBounded(int32 &currentChannel)
             RemoveModel(gPartsIndex);
         CTxdStore::RemoveRefWithoutDelete(gPartsIndex - RESOURCE_ID_TXD);
         gPartsIndex = -1;
+        PruneDeferredRequests(ms_pStartRequestedList, ms_pEndRequestedList);
     }
 
     int32 ch = currentChannel;
@@ -2539,6 +2680,9 @@ void CStreaming::FlushRequestList()
         pRequest = pNextRequest;
     }
     FlushChannels();
+#ifdef PLATFORM_3DS
+    PortStreamPurgeReset(&gPurgeState);
+#endif
 }
 
 void CStreaming::LoadScene(const CVector &posn)
