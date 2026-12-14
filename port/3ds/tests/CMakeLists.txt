@@ -397,3 +397,9 @@ add_executable(cutscene_pause_3ds_test cutscene_pause_3ds.cpp)
 set_property(TARGET cutscene_pause_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(cutscene_pause_3ds_test PRIVATE ../include)
 add_test(NAME cutscene_pause_3ds COMMAND cutscene_pause_3ds_test)
+
+# Test decoded-texture mip skip, progressive fallback, and pool-demand sizing
+add_executable(decoded_tex_3ds_test decoded_tex_3ds.cpp)
+set_property(TARGET decoded_tex_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(decoded_tex_3ds_test PRIVATE ../include)
+add_test(NAME decoded_tex_3ds COMMAND decoded_tex_3ds_test)

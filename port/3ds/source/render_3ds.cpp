@@ -21,6 +21,7 @@
 #include "command_parts_3ds.h"
 #include "counters_3ds.h"
 #include "ctru_abi_3ds.h"
+#include "decoded_tex_3ds.h"
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "draw_passes_3ds.h"
@@ -42,6 +43,7 @@
 #include "stereo_state_3ds.h"
 #include "stream_counters_3ds.h"
 #include "suspend_3ds.h"
+#include "texcache.h"
 #include "texcache_reader_3ds.h"
 #include "vertex_path_3ds.h"
 #include "vfx_settings_3ds.h"
@@ -2349,6 +2351,11 @@ bool DegradeTexture(RasterData *data, int maxLevel, bool alpha, size_t bytes)
 int pendingEtcFormat = -1;
 // Re-entrant nesting depth forcing RGBA8 format for new textures
 int rgba8TextureDepth = 0;
+// Overrides mip count and suppresses degradation while testing smaller mip fallbacks
+RwUInt32 pendingDecodedLevels = 0;
+bool suppressTextureDegrade = false;
+unsigned decodedMipSkipped = 0;
+unsigned decodedMipDropped = 0;
 
 // Ensure texture pool budget fits bytes, reclaiming deferred frees when safe:
 // - between frames, wait for GPU completion so pending deletions free pool space
@@ -2406,7 +2413,8 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
     if ((pendingEtcFormat >= 0 && PortRenderRefusingEtc()) || !TexturePoolFits(bytes)) {
         if (degrade)
             return DegradeTexture(data, maxLevel, alpha, bytes);
-        PortDiagFailure("texture gpu cap", NULL, 0);
+        if (!suppressTextureDegrade)
+            PortDiagFailure("texture gpu cap", NULL, 0);
         return false;
     }
     C3D_TexInitParams params = {(u16)width, (u16)height, (u8)maxLevel, gpuFormat, GPU_TEX_2D, false};
@@ -2415,6 +2423,8 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
     if (!created && !frameActive && ReleaseDeferred())
         created = C3D_TexInitWithParams(&data->texture, NULL, params);
     if (!created) {
+        if (suppressTextureDegrade)
+            return false;
         // Pool budget allowed allocation, but linear heap fragmentation prevented C3D_TexInitWithParams
         if (!textureLinearFails++)
             PortDiagFailure("texture linear memory", NULL, 0);
@@ -3249,6 +3259,11 @@ void ShutdownGraphics()
     // Synchronize direct state back into citro3d before freeing targets and shaders
     ExitDirect(mainContext);
     PortTexCacheReport("shutdown", false);
+    if (decodedMipSkipped || decodedMipDropped) {
+        char detail[96];
+        snprintf(detail, sizeof(detail), "skipped=%u dropped=%u", decodedMipSkipped, decodedMipDropped);
+        PortDiagEvent("decoded mip", detail);
+    }
     if (frameActive) {
         C3D_FrameEnd(0);
         frameActive = false;
@@ -6844,14 +6859,15 @@ RwBool RasterCreate(void *, void *rasterIn, RwInt32 flags)
     bool alpha = (format & rwRASTERFORMATPIXELFORMATMASK) == rwRASTERFORMAT8888 ||
                  (format & rwRASTERFORMATPIXELFORMATMASK) == rwRASTERFORMAT4444 ||
                  (format & rwRASTERFORMATPIXELFORMATMASK) == rwRASTERFORMAT1555;
-    RwUInt32 levels = (format & rwRASTERFORMATMIPMAP) ? 16 : 1;
+    RwUInt32 levels = pendingDecodedLevels ? pendingDecodedLevels : ((format & rwRASTERFORMATMIPMAP) ? 16 : 1);
     RasterData data;
     if (raster->cType == rwRASTERTYPECAMERATEXTURE && raster->width > 0 && raster->height > 0) {
         CreateCameraTexture(raster, &data, alpha);
         return TRUE;
     }
     // Only plain textures may degrade when pool space runs out
-    if (!CreateGpuTexture(raster, &data, levels, alpha, raster->cType == rwRASTERTYPETEXTURE)) {
+    bool allowDegrade = raster->cType == rwRASTERTYPETEXTURE && !suppressTextureDegrade;
+    if (!CreateGpuTexture(raster, &data, levels, alpha, allowDegrade)) {
         if (raster->cType != rwRASTERTYPETEXTURE)
             ReportRefusedRaster(raster, flags);
         return FALSE;
@@ -7854,6 +7870,47 @@ void NoteDictionaryTexture(const NativeTextureHeader &header, const RasterData *
     PortDiagEvent("texture degraded", detail);
 }
 
+// Allocate a decoded texture raster, dropping top mip levels before degrading.
+RwRaster *CreateDecodedRaster(RwUInt32 srcWidth, RwUInt32 srcHeight, RwUInt32 srcLevels, bool alpha, bool isRadar,
+                              bool allowSkip, RwUInt32 *outSkip)
+{
+    *outSkip = 0;
+    if (!allowSkip || srcWidth == 0 || srcHeight == 0) {
+        return RwRasterCreate(srcWidth, srcHeight, 32,
+                              rwRASTERTYPETEXTURE | rwRASTERDONTALLOCATE |
+                                  (srcLevels > 1 ? rwRASTERFORMATMIPMAP : 0) |
+                                  (alpha ? rwRASTERFORMAT8888 : rwRASTERFORMAT888));
+    }
+    RwUInt32 initialSkip = PortDecodedTexInitialSkip(srcWidth, srcHeight, srcLevels, isRadar);
+    RwUInt32 skip = initialSkip;
+    for (;;) {
+        uint32_t allocWidth = 0;
+        uint32_t allocHeight = 0;
+        PortDecodedTexShiftedDims(srcWidth, srcHeight, skip, &allocWidth, &allocHeight);
+        uint32_t allocLevels = PortDecodedTexLevelCount(srcLevels, skip);
+        uint32_t nextSkip = PortDecodedTexNextSkip(srcWidth, srcHeight, srcLevels, skip);
+        pendingDecodedLevels = allocLevels;
+        suppressTextureDegrade = nextSkip > 0;
+        RwRaster *raster = RwRasterCreate((RwInt32)allocWidth, (RwInt32)allocHeight, 32,
+                                          rwRASTERTYPETEXTURE | rwRASTERDONTALLOCATE |
+                                              (allocLevels > 1 ? rwRASTERFORMATMIPMAP : 0) |
+                                              (alpha ? rwRASTERFORMAT8888 : rwRASTERFORMAT888));
+        pendingDecodedLevels = 0;
+        suppressTextureDegrade = false;
+        if (raster) {
+            if (skip > initialSkip)
+                decodedMipDropped++;
+            else if (skip > 0)
+                decodedMipSkipped++;
+            *outSkip = skip;
+            return raster;
+        }
+        if (nextSkip == 0)
+            return NULL;
+        skip = nextSkip;
+    }
+}
+
 RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
 {
     RwStream *stream = (RwStream *)streamIn;
@@ -7869,17 +7926,17 @@ RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
         return cached ? TRUE : FALSE;
     header.name[31] = header.mask[31] = '\0';
     bool alpha = NativeHasAlpha(header);
-    RwRaster *raster = RwRasterCreate(header.width, header.height, 32,
-                                      rwRASTERTYPETEXTURE | rwRASTERDONTALLOCATE |
-                                          (header.numMipLevels > 1 ? rwRASTERFORMATMIPMAP : 0) |
-                                          (alpha ? rwRASTERFORMAT8888 : rwRASTERFORMAT888));
+    RwUInt32 levels = header.numMipLevels ? header.numMipLevels : 1;
+    bool mipFallback = !PortTexCacheIsActive();
+    bool isRadar = mipFallback && TexCache::IsRadarTextureName(header.name);
+    RwUInt32 skip = 0;
+    RwRaster *raster = CreateDecodedRaster(header.width, header.height, levels, alpha, isRadar, mipFallback, &skip);
     if (!raster)
         return FALSE;
     RasterData *data = GetRasterData(raster);
     NoteDictionaryTexture(header, data);
     if (data && !data->allocated)
         PortTexCacheNoteUnrefillable();
-    RwUInt32 levels = header.numMipLevels ? header.numMipLevels : 1;
     RwUInt32 width = header.width;
     RwUInt32 height = header.height;
 
@@ -7889,8 +7946,9 @@ RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
             RwRasterDestroy(raster);
             return FALSE;
         }
-        // Skip decoding and uploading mip levels for degraded textures with no storage
-        if (level < data->levels && size && data->allocated) {
+        // Skip decoding and uploading mip levels outside the allocated GPU mip chain.
+        if (level >= skip && (level - skip) < data->levels && size && data->allocated) {
+            RwUInt32 dstLevel = level - skip;
             RwUInt8 *pixels = (RwUInt8 *)malloc(size);
             if (pixels)
                 PortMemoryRasterAlloc(size);
@@ -7904,7 +7962,7 @@ RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
             }
             if (header.d3dFormat == D3DFMT_DXT1 || header.d3dFormat == D3DFMT_DXT3 ||
                 header.d3dFormat == D3DFMT_DXT5) {
-                UploadDXT(mainContext, data, level, pixels, width, height, header.d3dFormat);
+                UploadDXT(mainContext, data, dstLevel, pixels, width, height, header.d3dFormat);
             } else if (header.d3dFormat == D3DFMT_A8R8G8B8 || header.d3dFormat == D3DFMT_X8R8G8B8) {
                 if (size < width * height * 4) {
                     PortMemoryRasterFree(size);
@@ -7912,7 +7970,7 @@ RwBool NativeTextureRead(void *streamIn, void *textureOut, RwInt32)
                     RwRasterDestroy(raster);
                     return FALSE;
                 }
-                UploadRGBA(mainContext, data, level, pixels, width, height);
+                UploadRGBA(mainContext, data, dstLevel, pixels, width, height);
             } else {
                 PortMemoryRasterFree(size);
                 free(pixels);

@@ -700,6 +700,15 @@ void PortTexCacheShutdown()
     haveEvictStall = false;
 }
 
+bool PortTexCacheIsActive()
+{
+    if (tablesSuspended)
+        return false;
+    if (!tablesTried)
+        LoadTables();
+    return sections != NULL && (!imageTried || cacheImage > 0);
+}
+
 RwStream *PortTexCacheOpenTxd(const char *path)
 {
     RwStream *stream = OpenCachedTxd(path);

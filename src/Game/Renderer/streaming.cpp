@@ -130,6 +130,7 @@ void EmptyStreamingFunction3() // real name unknown: an empty function nothing c
 #include "../IOP/cdstream/CdStream.h"
 #include "../RwStuff/ClumpLoad.h"
 #ifdef PLATFORM_3DS
+#include "decoded_tex_3ds.h"
 #include "geocache_3ds.h"
 #include "stream_counters_3ds.h"
 #include "repeatable_3ds.h"
@@ -1149,9 +1150,9 @@ static bool ChargesStreamingCounter(int32 index)
 
 // Evict LRU assets to reserve texture-pool space before loading a dictionary:
 // - Queued releases count as free; unresolvable exhaustion falls back to white textures.
-static void MakeTexturePoolSpaceFor(int32 bytes)
+static void MakeTexturePoolSpaceFor(size_t bytes)
 {
-    while (PortMemoryTexturePoolFree() < (size_t)bytes + GTASA_3DS_TEXTURE_POOL_RESERVE)
+    while (PortMemoryTexturePoolFree() < bytes + GTASA_3DS_TEXTURE_POOL_RESERVE)
     {
         if (!CStreaming::RemoveLeastUsedModel(STRFLAG_LOADSCENE))
             return;
@@ -1796,7 +1797,8 @@ bool CStreaming::ProcessLoadingChannel(int32 ch)
 #ifdef PLATFORM_3DS
                 PortStreamEvictBegin();
                 if (!ChargesStreamingCounter(index))
-                    MakeTexturePoolSpaceFor(size * CDSTREAM_SECTOR_SIZE);
+                    MakeTexturePoolSpaceFor(
+                        PortDecodedTexPoolDemand((uint32_t)(size * CDSTREAM_SECTOR_SIZE), PortTexCacheIsActive()));
                 else
 #endif
                 if (index < RESOURCE_ID_IPL || index >= RESOURCE_ID_DAT)
