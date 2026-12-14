@@ -2163,9 +2163,9 @@ void CPostEffects::ColourFilter(RwRGBA col1, RwRGBA col2)
     RwInt32 sumR = r1 + r2;
     RwInt32 sumG = g1 + g2;
     RwInt32 sumB = b1 + b2;
-    RwUInt8 liftR = (RwUInt8)(sumR / 2 > 255 ? 255 : sumR / 2);
-    RwUInt8 liftG = (RwUInt8)(sumG / 2 > 255 ? 255 : sumG / 2);
-    RwUInt8 liftB = (RwUInt8)(sumB / 2 > 255 ? 255 : sumB / 2);
+    RwUInt8 liftR = (RwUInt8)((sumR * 3) / 4 > 255 ? 255 : (sumR * 3) / 4);
+    RwUInt8 liftG = (RwUInt8)((sumG * 3) / 4 > 255 ? 255 : (sumG * 3) / 4);
+    RwUInt8 liftB = (RwUInt8)((sumB * 3) / 4 > 255 ? 255 : (sumB * 3) / 4);
     RwUInt8 tintR = (RwUInt8)(sumR > 255 ? 255 : sumR);
     RwUInt8 tintG = (RwUInt8)(sumG > 255 ? 255 : sumG);
     RwUInt8 tintB = (RwUInt8)(sumB > 255 ? 255 : sumB);

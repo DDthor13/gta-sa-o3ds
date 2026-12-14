@@ -131,6 +131,9 @@ void CShadowCamera::Destroy()
 
 void CShadowCamera::ReInitRasters()
 {
+    if (!m_pShadowCamera)
+        return;
+
     RwRaster *pRaster = RwCameraGetRaster(m_pShadowCamera);
 
     int32 size = RwRasterGetWidth(pRaster);
@@ -277,9 +280,16 @@ RwCamera *CShadowCamera::Update(RpClump *pClump, CPed *pPed)
     // CRGBA bgColor(255, 255, 255, 0)); declared so, it calls PC's out-of-line CRGBA::CRGBA(r, g, b, a) (7170c0), and
     // PC's function makes no such call, so PC's source didn't have it
     RwRGBA bgColor;
+#ifdef PLATFORM_3DS
+    // Clear black directly and draw solid white silhouette pixels to eliminate InvertRaster.
+    bgColor.red = 0;
+    bgColor.green = 0;
+    bgColor.blue = 0;
+#else
     bgColor.red = 255;
     bgColor.green = 255;
     bgColor.blue = 255;
+#endif
     bgColor.alpha = 0;
 
     RwCameraClear(m_pShadowCamera, &bgColor, rwCAMERACLEARIMAGE | rwCAMERACLEARZ);
@@ -314,7 +324,9 @@ RwCamera *CShadowCamera::Update(RpClump *pClump, CPed *pPed)
 
         RpGeometrySetFlags(pGeometry, oldFlags);
 
+#ifndef PLATFORM_3DS
         InvertRaster();
+#endif
 
         RwCameraEndUpdate(m_pShadowCamera);
     }
@@ -326,9 +338,15 @@ RwCamera *CShadowCamera::Update(RpAtomic *pAtomic)
 {
     // RV: as the RpClump overload's bgColor (here DWARF line 356): PC's function makes no call to CRGBA::CRGBA (7170c0)
     RwRGBA bgColor;
+#ifdef PLATFORM_3DS
+    bgColor.red = 0;
+    bgColor.green = 0;
+    bgColor.blue = 0;
+#else
     bgColor.red = 255;
     bgColor.green = 255;
     bgColor.blue = 255;
+#endif
     bgColor.alpha = 0;
 
     RwCameraClear(m_pShadowCamera, &bgColor, rwCAMERACLEARIMAGE | rwCAMERACLEARZ);
@@ -363,7 +381,9 @@ RwCamera *CShadowCamera::Update(RpAtomic *pAtomic)
 
         RpGeometrySetFlags(pGeometry, oldFlags);
 
+#ifndef PLATFORM_3DS
         InvertRaster();
+#endif
 
         RwCameraEndUpdate(m_pShadowCamera);
     }
@@ -810,7 +830,11 @@ bool CRealTimeShadow::Create(bool bResampleRaster, int NumBlurPass, bool bGradie
 
     RpLightSetFrame(m_pDirectionalLight, RwFrameCreate());
 
+#ifdef PLATFORM_3DS
+    if (!m_ShadowCamera.Create(REALTIME_SHADOW_RESAMPLE_RES))
+#else
     if (!m_ShadowCamera.Create(REALTIME_SHADOW_CAMERA_RES))
+#endif
     {
         Destroy();
         return false;
@@ -1153,17 +1177,10 @@ void CRealTimeShadowManager::Init()
         return;
 
 #ifdef PLATFORM_3DS
-    // Allocate only slot 0 with one blur pass and lazy offscreen targets for CJ.
+    // Allocate only slot 0 with a single 64x64 silhouette offscreen pass.
     m_pRealTimeShadows[0] = new CRealTimeShadow;
-    m_pRealTimeShadows[0]->Create(true, 1, true);
+    m_pRealTimeShadows[0]->Create(false, 0, false);
     PortRenderMarkOffscreenTarget(m_pRealTimeShadows[0]->m_ShadowCamera.GetRwRenderRaster(), true);
-    PortRenderMarkOffscreenTarget(m_pRealTimeShadows[0]->m_ResampleCamera.GetRwRenderRaster(), false);
-
-    m_IPCameraMB.Create(REALTIME_SHADOW_RESAMPLE_RES);
-    PortRenderMarkOffscreenTarget(m_IPCameraMB.GetRwRenderRaster(), false);
-    m_IPCameraGradient.Create(REALTIME_SHADOW_RESAMPLE_RES);
-
-    m_IPCameraGradient.MakeGradientRaster();
 #else
     for (int32 i = 0; i < MAX_NUM_REALTIME_SHADOWS; i++)
     {
@@ -1222,9 +1239,11 @@ void CRealTimeShadowManager::Update()
                     ReturnRealTimeShadow(m_pRealTimeShadows[0]);
                 m_pRealTimeShadows[0]->m_usedThisFrame = false;
                 PortRenderReleaseOffscreenTarget(m_pRealTimeShadows[0]->m_ShadowCamera.GetRwRenderRaster());
-                PortRenderReleaseOffscreenTarget(m_pRealTimeShadows[0]->m_ResampleCamera.GetRwRenderRaster());
+                if (m_pRealTimeShadows[0]->m_ResampleCamera.GetRwCamera())
+                    PortRenderReleaseOffscreenTarget(m_pRealTimeShadows[0]->m_ResampleCamera.GetRwRenderRaster());
             }
-            PortRenderReleaseOffscreenTarget(m_IPCameraMB.GetRwRenderRaster());
+            if (m_IPCameraMB.GetRwCamera())
+                PortRenderReleaseOffscreenTarget(m_IPCameraMB.GetRwRenderRaster());
         }
         return;
     }
@@ -1283,27 +1302,36 @@ void CRealTimeShadowManager::ReInit()
         m_pRealTimeShadows[i]->m_ResampleCamera.ReInitRasters();
 #ifdef PLATFORM_3DS
         PortRenderMarkOffscreenTarget(m_pRealTimeShadows[i]->m_ShadowCamera.GetRwRenderRaster(), true);
-        PortRenderMarkOffscreenTarget(m_pRealTimeShadows[i]->m_ResampleCamera.GetRwRenderRaster(), false);
+        if (m_pRealTimeShadows[i]->m_ResampleCamera.GetRwCamera())
+            PortRenderMarkOffscreenTarget(m_pRealTimeShadows[i]->m_ResampleCamera.GetRwRenderRaster(), false);
 #endif
     }
 
     m_IPCameraMB.ReInitRasters();
 #ifdef PLATFORM_3DS
-    PortRenderMarkOffscreenTarget(m_IPCameraMB.GetRwRenderRaster(), false);
+    if (m_IPCameraMB.GetRwCamera())
+        PortRenderMarkOffscreenTarget(m_IPCameraMB.GetRwRenderRaster(), false);
 #endif
-    m_IPCameraGradient.ReInitRasters();
-
-    m_IPCameraGradient.MakeGradientRaster();
+    if (m_IPCameraGradient.GetRwCamera())
+    {
+        m_IPCameraGradient.ReInitRasters();
+        m_IPCameraGradient.MakeGradientRaster();
+    }
 }
 
 void CRealTimeShadowManager::DoShadowThisFrame(CPhysical *pPhysical)
 {
 #ifdef PLATFORM_3DS
-    // Restrict real-time shadows to the focused player when the VFX toggle is enabled.
+    // Restrict real-time shadows to the focused player regardless of FX quality.
     if (!PortVfxGetRealTimeShadow() || !pPhysical->GetIsTypePed() ||
         pPhysical != (CPhysical *)CWorld::Players[CWorld::PlayerInFocus].pPed)
         return;
-#endif
+    if (pPhysical->m_pRealTimeShadow)
+        pPhysical->m_pRealTimeShadow->m_usedThisFrame = true;
+    else
+        GetRealTimeShadow(pPhysical);
+    return;
+#else
     bool8 isPlayer = false;
     if (pPhysical->GetIsTypePed())
         isPlayer = ((CPed *)pPhysical)->GetPedType() == PEDTYPE_PLAYER1;
@@ -1315,6 +1343,7 @@ void CRealTimeShadowManager::DoShadowThisFrame(CPhysical *pPhysical)
         else
             GetRealTimeShadow(pPhysical);
     }
+#endif
 }
 
 CRealTimeShadow *CRealTimeShadowManager::GetRealTimeShadow(CPhysical *pPhysical)

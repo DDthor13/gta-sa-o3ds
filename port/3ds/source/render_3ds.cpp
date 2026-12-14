@@ -214,6 +214,12 @@ struct RenderState {
 // Last native state sent to citro3d
 // - texture always mirrors the unit 0 binding
 // - valid flags force a resend when cleared
+enum ScissorMode {
+    SCISSOR_OFF,
+    SCISSOR_SQUEEZED,
+    SCISSOR_OFFSCREEN_BORDER,
+};
+
 struct NativeState {
     C3D_Tex *texture;
     GPU_BLENDFACTOR sourceBlend;
@@ -236,6 +242,7 @@ struct NativeState {
     RwUInt32 fogColor;
     bool fog;
     bool opaqueTex;
+    bool offscreenShadow;
     bool alphaTest;
     bool depthTest;
     bool stencil;
@@ -247,8 +254,10 @@ struct NativeState {
     bool alphaValid;
     bool depthValid;
     bool stencilValid;
-    // Tracks active 4:3 hardware scissor state for squeezed frontend Im2D
-    bool scissorSqueezed;
+    // Tracks active hardware scissor mode and offscreen border bounds.
+    int scissorMode;
+    int scissorWidth;
+    int scissorHeight;
     bool scissorValid;
 };
 
@@ -2503,7 +2512,8 @@ void InitPedLightEnv()
 {
     C3D_LightEnvInit(&pedLightEnv);
     C3D_LightEnvClampHighlights(&pedLightEnv, true);
-    LightLut_Phong(&pedLutSpec, 24.0f);
+    // Broaden cloth specular lobe so fabric folds catch gentle highlights.
+    LightLut_Phong(&pedLutSpec, 12.0f);
     C3D_LightEnvLut(&pedLightEnv, GPU_LUT_D0, GPU_LUTINPUT_NH, false, &pedLutSpec);
     LightLut_FromFunc(&pedLutFresnel, PedFresnelLut, 0.35f, false);
     C3D_LightEnvLut(&pedLightEnv, GPU_LUT_FR, GPU_LUTINPUT_NV, false, &pedLutFresnel);
@@ -2537,19 +2547,23 @@ void UpdatePedLightEnv(const RenderContext &c, RwRGBA color, RwReal surfaceAmbie
     float matR = color.red / 255.0f;
     float matG = color.green / 255.0f;
     float matB = color.blue / 255.0f;
+    float specMatR = matR > 0.22f ? matR : 0.22f;
+    float specMatG = matG > 0.22f ? matG : 0.22f;
+    float specMatB = matB > 0.22f ? matB : 0.22f;
 
     C3D_Material mat;
     memset(&mat, 0, sizeof(mat));
+    // Restrain emission slightly so shaded cloth folds retain depth.
     // citro3d C3D_Material arrays store BGR ([0]=B, [1]=G, [2]=R)
-    mat.emission[0] = Clamp01(lights.ambient.blue * surfaceAmbient * matB);
-    mat.emission[1] = Clamp01(lights.ambient.green * surfaceAmbient * matG);
-    mat.emission[2] = Clamp01(lights.ambient.red * surfaceAmbient * matR);
+    mat.emission[0] = Clamp01(lights.ambient.blue * surfaceAmbient * matB * 0.85f);
+    mat.emission[1] = Clamp01(lights.ambient.green * surfaceAmbient * matG * 0.85f);
+    mat.emission[2] = Clamp01(lights.ambient.red * surfaceAmbient * matR * 0.85f);
     mat.diffuse[0] = matB;
     mat.diffuse[1] = matG;
     mat.diffuse[2] = matR;
-    mat.specular0[0] = 0.16f * matB;
-    mat.specular0[1] = 0.16f * matG;
-    mat.specular0[2] = 0.16f * matR;
+    mat.specular0[0] = 0.16f * specMatB;
+    mat.specular0[1] = 0.16f * specMatG;
+    mat.specular0[2] = 0.16f * specMatR;
     C3D_LightEnvMaterial(&pedLightEnv, &mat);
     C3D_LightEnvAmbient(&pedLightEnv, 0.0f, 0.0f, 0.0f);
 
@@ -2614,9 +2628,13 @@ void UpdatePedLightEnv(const RenderContext &c, RwRGBA color, RwReal surfaceAmbie
     float sunR = dirCount > 0 ? lights.color[0].red : 0.0f;
     float sunG = dirCount > 0 ? lights.color[0].green : 0.0f;
     float sunB = dirCount > 0 ? lights.color[0].blue : 0.0f;
-    float rimR = Clamp01((lights.ambient.red * 0.65f + sunR * 0.35f) * matR);
-    float rimG = Clamp01((lights.ambient.green * 0.65f + sunG * 0.35f) * matG);
-    float rimB = Clamp01((lights.ambient.blue * 0.65f + sunB * 0.35f) * matB);
+    float skyR = lights.ambient.red * 0.65f + sunR * 0.35f;
+    float skyG = lights.ambient.green * 0.65f + sunG * 0.35f;
+    float skyB = lights.ambient.blue * 0.65f + sunB * 0.35f;
+    // Keep subtle sky-tinted rim legible on dark suits without washing out highlights.
+    float rimR = Clamp01((skyR > 0.18f ? skyR : 0.18f) * specMatR);
+    float rimG = Clamp01((skyG > 0.20f ? skyG : 0.20f) * specMatG);
+    float rimB = Clamp01((skyB > 0.24f ? skyB : 0.24f) * specMatB);
     u32 rByte = (u32)(rimR * 255.0f + 0.5f);
     u32 gByte = (u32)(rimG * 255.0f + 0.5f);
     u32 bByte = (u32)(rimB * 255.0f + 0.5f);
@@ -2945,20 +2963,41 @@ void UpdateIm2DProjection(RenderContext &c)
         PortCountersUniforms(4);
 }
 
-// Clip squeezed frontend Im2D draws to the centered 4:3 band when unscaled
+void RecordHardwareScissorReset(RenderContext &c)
+{
+    c.native.scissorMode = SCISSOR_OFF;
+    c.native.scissorWidth = 0;
+    c.native.scissorHeight = 0;
+    c.native.scissorValid = true;
+}
+
+// Clip squeezed frontend Im2D or preserve a 1-pixel transparent shadow-map border.
 void ApplyScissor(RenderContext &c, bool squeezed)
 {
-    if (gpuCost.viewSide < 1000)
-        squeezed = false;
-    if (c.native.scissorValid && c.native.scissorSqueezed == squeezed)
+    int mode = SCISSOR_OFF;
+    int width = 0;
+    int height = 0;
+    if (c.view.offscreenTarget && c.view.offscreenWidth > 2 && c.view.offscreenHeight > 2) {
+        mode = SCISSOR_OFFSCREEN_BORDER;
+        width = c.view.offscreenWidth;
+        height = c.view.offscreenHeight;
+    } else if (squeezed && gpuCost.viewSide >= 1000) {
+        mode = SCISSOR_SQUEEZED;
+    }
+    if (c.native.scissorValid && c.native.scissorMode == mode &&
+        (mode != SCISSOR_OFFSCREEN_BORDER || (c.native.scissorWidth == width && c.native.scissorHeight == height)))
         return;
     if (c.direct.active)
         ExitDirect(c);
-    if (squeezed)
+    if (mode == SCISSOR_OFFSCREEN_BORDER)
+        C3D_SetScissor(GPU_SCISSOR_NORMAL, 1, 1, (u32)(width - 1), (u32)(height - 1));
+    else if (mode == SCISSOR_SQUEEZED)
         C3D_SetScissor(GPU_SCISSOR_NORMAL, 0, 40, 240, 360);
     else
         C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
-    c.native.scissorSqueezed = squeezed;
+    c.native.scissorMode = mode;
+    c.native.scissorWidth = width;
+    c.native.scissorHeight = height;
     c.native.scissorValid = true;
 }
 
@@ -3286,8 +3325,7 @@ bool InitializeGraphics()
     C3D_CullFace(GPU_CULL_NONE);
     C3D_SetViewport(0, 0, 240, 400);
     // Record that C3D_SetViewport cleared the hardware scissor register
-    mainContext.native.scissorSqueezed = false;
-    mainContext.native.scissorValid = true;
+    RecordHardwareScissorReset(mainContext);
     fpsWindowStart = 0;
     fpsWindowFrames = 0;
     currentFps = 0.0f;
@@ -3599,10 +3637,13 @@ bool FogStage(RenderContext &c)
 
 void ApplyCombiner(RenderContext &c, bool fog, bool world, bool opaqueTex = false)
 {
+    bool offscreenShadow = c.view.offscreenTarget != NULL && world;
+    if (offscreenShadow)
+        fog = false;
     RwUInt32 fogColor = fog ? c.state.fogColor : 0;
     // Debug modes differ per program: no cache
     if (!RENDER_DEBUG && c.native.fixedValid && c.native.fog == fog && c.native.fogColor == fogColor &&
-        c.native.opaqueTex == opaqueTex) {
+        c.native.opaqueTex == opaqueTex && c.native.offscreenShadow == offscreenShadow) {
         // World draws: ApplyPass keeps or restores
         if (c.passStages && !world)
             RestoreBaseStages(c);
@@ -3611,7 +3652,12 @@ void ApplyCombiner(RenderContext &c, bool fog, bool world, bool opaqueTex = fals
     C3D_TexEnv stages[6];
     C3D_TexEnv *environment = &stages[0];
     C3D_TexEnvInit(environment);
-    if (opaqueTex) {
+    if (offscreenShadow) {
+        // Emit opaque white silhouette pixels onto black-cleared offscreen shadow texture.
+        C3D_TexEnvSrc(environment, C3D_Both, GPU_CONSTANT, GPU_CONSTANT, GPU_CONSTANT);
+        C3D_TexEnvFunc(environment, C3D_Both, GPU_REPLACE);
+        C3D_TexEnvColor(environment, 0xffffffff);
+    } else if (opaqueTex) {
         C3D_TexEnvSrc(environment, C3D_RGB, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
         C3D_TexEnvFunc(environment, C3D_RGB, GPU_MODULATE);
         C3D_TexEnvSrc(environment, C3D_Alpha, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
@@ -3620,13 +3666,13 @@ void ApplyCombiner(RenderContext &c, bool fog, bool world, bool opaqueTex = fals
         C3D_TexEnvSrc(environment, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
         C3D_TexEnvFunc(environment, C3D_Both, GPU_MODULATE);
     }
-    if (world && RENDER_DEBUG == 2) {
+    if (!offscreenShadow && world && RENDER_DEBUG == 2) {
         C3D_TexEnvSrc(environment, C3D_RGB, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
         C3D_TexEnvFunc(environment, C3D_RGB, GPU_REPLACE);
-    } else if (world && RENDER_DEBUG == 3) {
+    } else if (!offscreenShadow && world && RENDER_DEBUG == 3) {
         C3D_TexEnvSrc(environment, C3D_RGB, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
         C3D_TexEnvFunc(environment, C3D_RGB, GPU_REPLACE);
-    } else if (world && RENDER_DEBUG == 5) {
+    } else if (!offscreenShadow && world && RENDER_DEBUG == 5) {
         // Fog amount as grey, opaque
         C3D_TexEnvSrc(environment, C3D_Both, GPU_TEXTURE1, GPU_CONSTANT, GPU_CONSTANT);
         C3D_TexEnvOpRgb(environment, GPU_TEVOP_RGB_SRC_ALPHA, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR);
@@ -3654,6 +3700,7 @@ void ApplyCombiner(RenderContext &c, bool fog, bool world, bool opaqueTex = fals
     c.native.fog = fog;
     c.native.fogColor = fogColor;
     c.native.opaqueTex = opaqueTex;
+    c.native.offscreenShadow = offscreenShadow;
     c.native.fixedValid = true;
     if (c.main)
         PortCountersChange(PORT_CHANGE_COMBINER);
@@ -4139,8 +4186,7 @@ void ApplyViewSide()
     int height = (int)(400 * gpuCost.viewSide / 1000);
     C3D_SetViewport((240 - width) / 2, (400 - height) / 2, width, height);
     // Record that C3D_SetViewport cleared the hardware scissor register
-    mainContext.native.scissorSqueezed = false;
-    mainContext.native.scissorValid = true;
+    RecordHardwareScissorReset(mainContext);
 }
 
 // Draw diagnostic full-screen blended quads to measure alpha-blending fill cost
@@ -6500,10 +6546,13 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     if (timing)
         stage = PortCountersStage(PORT_STAGE_STATE, stage);
 
-    bool lit = mesh.lit && mainContext.lightsLit;
+    bool offscreenShadow = mainContext.view.offscreenTarget != NULL;
+    bool lit = !offscreenShadow && mesh.lit && mainContext.lightsLit;
     SetBoolUniforms(mainContext, lit, lit && mesh.directionals && mainContext.lightsDirectional,
-                    mainContext.dayNightBalance >= 0.0f, mainContext.state.fog,
-                    lit && mesh.directionals && mainContext.lightsLocal, mesh.infinityDepth);
+                    !offscreenShadow && mainContext.dayNightBalance >= 0.0f,
+                    !offscreenShadow && mainContext.state.fog,
+                    lit && mesh.directionals && mainContext.lightsLocal,
+                    !offscreenShadow && mesh.infinityDepth);
     SetUniform(mainContext, worldUniforms.materialColor, mainContext.uniformCache.material,
                mainContext.uniformCache.materialValid, mesh.color.red / 255.0f, mesh.color.green / 255.0f,
                mesh.color.blue / 255.0f, mesh.color.alpha / 255.0f);
@@ -6518,7 +6567,9 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     if (timing)
         stage = PortCountersStage(PORT_STAGE_UNIFORMS, stage);
     // Configure vehicle environment-map and specular state when not using per-fragment ped shading
-    if (!pedFrag)
+    if (offscreenShadow)
+        ApplyPlainPass(mainContext, false);
+    else if (!pedFrag)
         ApplyPass(mainContext, lit && mesh.directionals);
     if (grass)
         SetFloatUniform(mainContext, grassBendUniform, mesh.bend, mesh.bend, 0.0f, 0.0f);
@@ -6612,8 +6663,7 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         if (mainContext.view.eyes > 1) {
             C3D_FrameDrawOn(mainContext.view.target[eye]);
             // Record that C3D_FrameDrawOn cleared the hardware scissor register
-            mainContext.native.scissorSqueezed = false;
-            mainContext.native.scissorValid = true;
+            RecordHardwareScissorReset(mainContext);
             ApplyViewSide();
             topBound = false;
             C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &mainContext.view.projection[eye]);
@@ -6737,9 +6787,10 @@ bool PortRenderDrawSkinMesh(const PortSkinMesh &mesh)
                   mesh.color.blue / 255.0f, mesh.color.alpha / 255.0f);
     C3D_FVUnifSet(GPU_VERTEX_SHADER, skinUniforms.shading, 0.0f, mainContext.view.fogScale, mainContext.view.fogOffset,
                   0.0f);
-    C3D_BoolUnifSet(GPU_VERTEX_SHADER, skinUniforms.fog, mainContext.state.fog);
+    bool offscreenShadow = mainContext.view.offscreenTarget != NULL;
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, skinUniforms.fog, !offscreenShadow && mainContext.state.fog);
     if (!pedFrag) {
-        bool lit = mesh.lit && mainContext.lightsLit && mainContext.currentLightsValid;
+        bool lit = !offscreenShadow && mesh.lit && mainContext.lightsLit && mainContext.currentLightsValid;
         const PortWorldLights &lights = mainContext.currentLights;
         int dirCount = lit ? (lights.directionals < PORT_SKIN_MAX_DIRECTIONALS ? lights.directionals
                                                                                : PORT_SKIN_MAX_DIRECTIONALS)
@@ -6841,8 +6892,7 @@ bool PortRenderDrawSkinMesh(const PortSkinMesh &mesh)
     for (int eye = 0; eye < mainContext.view.eyes; eye++) {
         if (mainContext.view.eyes > 1) {
             C3D_FrameDrawOn(mainContext.view.target[eye]);
-            mainContext.native.scissorSqueezed = false;
-            mainContext.native.scissorValid = true;
+            RecordHardwareScissorReset(mainContext);
             ApplyViewSide();
             topBound = false;
             C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &mainContext.view.projection[eye]);
@@ -7360,8 +7410,7 @@ void ApplyStereoModeBeforeFrame()
 void BindStereoTargetPrefix(C3D_RenderTarget *target, float stereoX, float stereoY, bool splitPrefix)
 {
     C3D_FrameDrawOn(target);
-    mainContext.native.scissorSqueezed = false;
-    mainContext.native.scissorValid = true;
+    RecordHardwareScissorReset(mainContext);
     ApplyViewSide();
     if (worldUniforms.stereoParams >= 0) {
         float packed[4];
@@ -7682,8 +7731,7 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
             C3D_UpdateUniforms(GPU_VERTEX_SHADER);
         }
         C3D_FrameDrawOn(data->offscreenTarget);
-        mainContext.native.scissorSqueezed = false;
-        mainContext.native.scissorValid = true;
+        RecordHardwareScissorReset(mainContext);
         topBound = false;
         mainContext.view.offscreenTarget = data->offscreenTarget;
         mainContext.view.offscreenWidth = camRaster->width;
@@ -7743,8 +7791,7 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
     }
     C3D_FrameDrawOn(ActiveTopTarget());
     // Record that C3D_FrameDrawOn cleared the hardware scissor register
-    mainContext.native.scissorSqueezed = false;
-    mainContext.native.scissorValid = true;
+    RecordHardwareScissorReset(mainContext);
     // Apply diagnostic viewSide viewport scale after C3D_FrameDrawOn resets the full viewport
     ApplyViewSide();
     topBound = true;
@@ -9002,8 +9049,7 @@ bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensit
     im2dProjectionRight = -1.0f;
     mainContext.projectionProgram = PROGRAM_NONE;
     mainContext.activeProgram = PROGRAM_NONE;
-    mainContext.native.scissorSqueezed = false;
-    mainContext.native.scissorValid = true;
+    RecordHardwareScissorReset(mainContext);
     topBound = true;
     if (stereoOutputActive && was2dRecording) {
         EnsureGxQueueRoom(4);

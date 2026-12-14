@@ -65,7 +65,11 @@ enum
 #define VEHICLE_SHADOW_DEPTH 4.5f  // real name unknown
 #define VEHICLE_SHADOW_FLYING_DIST 144.0f  // real name unknown
 #define VEHICLE_SHADOW_HUGEPLANE_DIST 288.0f  // real name unknown
+#ifdef PLATFORM_3DS
+#define VEHICLE_SHADOW_DIST 26.0f  // real name unknown
+#else
 #define VEHICLE_SHADOW_DIST 18.0f  // real name unknown
+#endif
 #define VEHICLE_SHADOW_PLAYER_FLYING_DEPTH 50.0f  // real name unknown
 // StoreCarLightShadow's greatest distance from the camera. Real name unknown
 #define CAR_LIGHT_SHADOW_DIST 27.0f  // real name unknown

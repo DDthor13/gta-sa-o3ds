@@ -814,22 +814,36 @@ static void WriteVfxSetting(int8 *cached, const char *key, bool8 on, void (*sync
     sync(on != 0);
 }
 
-bool8 GetVfxBloom() { return ReadVfxSetting(&ChosenVfxBloom, "Bloom", PortVfxSetBloom); }
+static void ResetDisplayVfxDefaults()
+{
+    SetFrameLimit(30);
+    SetFpsCounter(false);
+    SetStereo3D(false);
+    SetVfxBloom(true);
+    SetVfxRealTimeShadow(true);
+    SetVfxFragLighting(true);
+    SetVfxStencilShadows(false);
+    SetVfxMatFxEnv(true);
+    SetVfxHqTextures(false);
+    SetVfxGpuSkinning(true);
+}
+
+bool8 GetVfxBloom() { return ReadVfxSetting(&ChosenVfxBloom, "Bloom", PortVfxSetBloom, true); }
 void SetVfxBloom(bool8 on) { WriteVfxSetting(&ChosenVfxBloom, "Bloom", on, PortVfxSetBloom); }
 
-bool8 GetVfxRealTimeShadow() { return ReadVfxSetting(&ChosenVfxRealTimeShadow, "RealTimeShadow", PortVfxSetRealTimeShadow); }
+bool8 GetVfxRealTimeShadow() { return ReadVfxSetting(&ChosenVfxRealTimeShadow, "RealTimeShadow", PortVfxSetRealTimeShadow, true); }
 void SetVfxRealTimeShadow(bool8 on) { WriteVfxSetting(&ChosenVfxRealTimeShadow, "RealTimeShadow", on, PortVfxSetRealTimeShadow); }
 
-bool8 GetVfxFragLighting() { return ReadVfxSetting(&ChosenVfxFragLighting, "FragLighting", PortVfxSetFragLighting); }
+bool8 GetVfxFragLighting() { return ReadVfxSetting(&ChosenVfxFragLighting, "FragLighting", PortVfxSetFragLighting, true); }
 void SetVfxFragLighting(bool8 on) { WriteVfxSetting(&ChosenVfxFragLighting, "FragLighting", on, PortVfxSetFragLighting); }
 
-bool8 GetVfxStencilShadows() { return ReadVfxSetting(&ChosenVfxStencilShadows, "StencilShadows", PortVfxSetStencilShadows); }
+bool8 GetVfxStencilShadows() { return ReadVfxSetting(&ChosenVfxStencilShadows, "StencilShadows", PortVfxSetStencilShadows, false); }
 void SetVfxStencilShadows(bool8 on) { WriteVfxSetting(&ChosenVfxStencilShadows, "StencilShadows", on, PortVfxSetStencilShadows); }
 
-bool8 GetVfxMatFxEnv() { return ReadVfxSetting(&ChosenVfxMatFxEnv, "MatFxEnv", PortVfxSetMatFxEnv); }
+bool8 GetVfxMatFxEnv() { return ReadVfxSetting(&ChosenVfxMatFxEnv, "MatFxEnv", PortVfxSetMatFxEnv, true); }
 void SetVfxMatFxEnv(bool8 on) { WriteVfxSetting(&ChosenVfxMatFxEnv, "MatFxEnv", on, PortVfxSetMatFxEnv); }
 
-bool8 GetVfxHqTextures() { return ReadVfxSetting(&ChosenVfxHqTextures, "HqTextures", PortVfxSetHqTextures); }
+bool8 GetVfxHqTextures() { return ReadVfxSetting(&ChosenVfxHqTextures, "HqTextures", PortVfxSetHqTextures, false); }
 void SetVfxHqTextures(bool8 on) { WriteVfxSetting(&ChosenVfxHqTextures, "HqTextures", on, PortVfxSetHqTextures); }
 
 bool8 GetVfxGpuSkinning() { return ReadVfxSetting(&ChosenVfxGpuSkinning, "GpuSkinning", PortVfxSetGpuSkinning, true); }
@@ -1122,16 +1136,7 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
             SetDiscordPresence(true);
             SetSmoothGradients(true);
 #ifdef PLATFORM_3DS
-            SetFrameLimit(30);
-            SetFpsCounter(false);
-            SetStereo3D(false);
-            SetVfxBloom(false);
-            SetVfxRealTimeShadow(false);
-            SetVfxFragLighting(false);
-            SetVfxStencilShadows(false);
-            SetVfxMatFxEnv(false);
-            SetVfxHqTextures(false);
-            SetVfxGpuSkinning(true);
+            ResetDisplayVfxDefaults();
 #endif
             break;
         case SCR_DISPLAY_ADVANCED:
@@ -1139,16 +1144,7 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
             RwD3D9ChangeMultiSamplingLevels(m_PrefsAntiAliasing);
             CSettings__SetCurrentVideoMode(m_PrefsResolution);
 #ifdef PLATFORM_3DS
-            SetFrameLimit(30);
-            SetFpsCounter(false);
-            SetStereo3D(false);
-            SetVfxBloom(false);
-            SetVfxRealTimeShadow(false);
-            SetVfxFragLighting(false);
-            SetVfxStencilShadows(false);
-            SetVfxMatFxEnv(false);
-            SetVfxHqTextures(false);
-            SetVfxGpuSkinning(true);
+            ResetDisplayVfxDefaults();
 #endif
             break;
         case SCR_CONTROLLER_CONFIG_PC:
@@ -2056,7 +2052,7 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
                     hint = "PED FRAG LIGHTING  |  A/D-PAD: TOGGLE  B: BACK";
                     break;
                 case MENUOPT_ONOFF_STENCIL_SHADOW:
-                    hint = "STENCIL SHADOWS  |  A/D-PAD: TOGGLE  B: BACK";
+                    hint = "STENCIL SHADOWS (HEAVY - 20 FPS)  |  A/D-PAD: TOGGLE  B: BACK";
                     break;
                 case MENUOPT_ONOFF_MATFX_ENV:
                     hint = "WORLD REFLECTIONS  |  A/D-PAD: TOGGLE  B: BACK";

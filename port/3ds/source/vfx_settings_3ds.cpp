@@ -6,7 +6,7 @@
 namespace {
 
 bool vfxEnabled[PORT_VFX_COUNT] = {
-    false, false, false, false, false, false, true,
+    true, true, true, false, true, false, true,
 };
 
 const char *const vfxNames[PORT_VFX_COUNT] = {

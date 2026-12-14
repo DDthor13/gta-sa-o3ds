@@ -23,10 +23,12 @@
 .alias pone skinPedConst.yyyy
 .alias phalf skinPedConst.zzzz
 .alias pbyteScale skinPedConst.wwww
-; x=1e-6 (normal floor), y=0.0005 (antiparallel half-sum floor)
-.constf skinPedLimits(0.000001, 0.0005, 0.0, 0.0)
+; x=1e-6 (normal floor), y=0.0005 (antiparallel floor), z=sky/floor fill, w=ground fill
+.constf skinPedLimits(0.000001, 0.0005, 0.095, 0.030)
 .alias pfloor skinPedLimits.xxxx
 .alias pquatFloor skinPedLimits.yyyy
+.alias pskyFill skinPedLimits.zzzz
+.alias pgroundFill skinPedLimits.wwww
 
 .out outpos position
 .out outclr color
@@ -115,9 +117,17 @@ skinPedDegenerate:
 		mad r10.x, r1.z, r11.y, r11.z
 	.end
 
-	; Zero RGB plus material alpha for TEV stage 0
+	; Sky-ground hemisphere wrap fill into outclr.rgb for dark fabric relief
+	mul r7.x, phalf, r4.y
+	add r7.x, phalf, r7.x
+	max r7.x, pzero, r7.x
+	min r7.x, pone, r7.x
+	mov r8.x, pgroundFill
+	add r12.x, pskyFill, -r8.x
+	mad r7.y, r12.x, r7.x, r8.x
 	mov r9, materialColor
-	mov r3.xyz, pzero
+	max r12.xyz, pskyFill, r9.xyz
+	mul r3.xyz, r12.xyz, r7.yyy
 	mov r3.w, r9.w
 
 	mov outpos, r2

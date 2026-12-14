@@ -3685,9 +3685,14 @@ void CPed::PreRenderAfterTest()
                 enteringCar = true;
         }
 
+#ifdef PLATFORM_3DS
+        extern bool PortVfxGetRealTimeShadow();
+        bool8 shouldUseRealTimeShadow = PortVfxGetRealTimeShadow() && GetPedType() == PEDTYPE_PLAYER1;
+#else
         bool8 shouldUseRealTimeShadow =
             g_fx.GetFxQuality() == FX_QUALITY_VERY_HIGH ||
             (g_fx.GetFxQuality() == FX_QUALITY_HIGH && GetPedType() == PEDTYPE_PLAYER1);
+#endif
         bool8 realTimeShadowFailed = false;
 
         if (shouldUseRealTimeShadow)

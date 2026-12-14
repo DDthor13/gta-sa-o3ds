@@ -421,3 +421,9 @@ add_executable(ui_typography_3ds_test ui_typography_3ds.cpp)
 set_property(TARGET ui_typography_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(ui_typography_3ds_test PRIVATE ../include)
 add_test(NAME ui_typography_3ds COMMAND ui_typography_3ds_test)
+
+# Verify integer physical-pixel snapping for non-proportional HUD font strings
+add_executable(font_snap_3ds_test font_snap_3ds.cpp ../source/view_aspect_3ds.cpp)
+set_property(TARGET font_snap_3ds_test PROPERTY CXX_STANDARD 98)
+target_include_directories(font_snap_3ds_test PRIVATE ../include)
+add_test(NAME font_snap_3ds COMMAND font_snap_3ds_test)

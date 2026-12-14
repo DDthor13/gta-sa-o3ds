@@ -270,6 +270,10 @@
 		slt r6.z, wzero, r6.x
 		mul r6.y, r6.y, r6.z
 		mad r3.xyz, r7.xyz, r6.yyy, r3.xyz
+		; Subtle sky-hemisphere lift for upward vehicle body and glass surfaces
+		max r6.w, wzero, r4.y
+		mul r6.w, envConstants.yyyy, r6.w
+		mad r3.xyz, r7.xyz, r6.www, r3.xyz
 		min r3.xyz, wone, r3.xyz
 	.end
 

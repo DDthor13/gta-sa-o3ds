@@ -727,6 +727,13 @@ static void CheckPostFx()
 // Verify runtime visual effects toggle script command parsing
 static void CheckVfx()
 {
+    CHECK(PortVfxGetBloom());
+    CHECK(PortVfxGetRealTimeShadow());
+    CHECK(PortVfxGetFragLighting());
+    CHECK(!PortVfxGetStencilShadows());
+    CHECK(PortVfxGetMatFxEnv());
+    CHECK(!PortVfxGetHqTextures());
+    CHECK(PortVfxGetGpuSkinning());
     CHECK(Port3dsParseInputScript("0 vfx bloom 1\n10 VFX SHADOW 0\n20 vfx fraglight 1\n"
                                   "30 vfx stencil 1\n40 VFX MatFx 0\n50 vfx gpuskin 0\n60 VFX GPUSKIN 1\n",
                                   &script) == 0);

@@ -26,6 +26,20 @@
 
 #include "Sprite.h"
 #include "PadGlyphs.h"
+#ifdef PLATFORM_3DS
+#include "font_snap_3ds.h"
+
+static void FontSnapMetrics3ds(float *scaleX, float *originX)
+{
+    float left = 0.0f;
+    float right = (float)RsGlobal.screenWidth;
+    PortHudSqueezeRange((float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight, PortHudFrontendActive(), &left,
+                        &right);
+    *scaleX = PortFontPixelScaleX((float)RsGlobal.screenWidth, left, right);
+    if (originX)
+        *originX = left;
+}
+#endif
 
 // The numbers left bare in this file (#4452) are Android's literals too (the font buffer's 52 is twice Android's 26),
 // most explained where they're used: PrintChar's texture insets, the 3-character tokens, the text buffers, the font
@@ -204,7 +218,13 @@ float CFont::GetCharacterSizeFromScript(uint8 Character)
         return (fWidth + edge) * scale;
     }
     float fWidth = Size[new_font].NonProportionalWidth;
+#ifdef PLATFORM_3DS
+    float scaleX;
+    FontSnapMetrics3ds(&scaleX, NULL);
+    return PortFontSnapMonospaceSpan((fWidth + edge) * scale, scaleX);
+#else
     return (fWidth + edge) * scale;
+#endif
 }
 
 float CFont::GetCharacterSize(uint8 Character)
@@ -219,7 +239,15 @@ float CFont::GetCharacterSize(uint8 Character)
 
     if (Details.Proportional)
         return ((float)Size[Details.Style].x[Character] + Details.EdgeAmount) * Details.ScaleX;
+#ifdef PLATFORM_3DS
+    float scaleX;
+    FontSnapMetrics3ds(&scaleX, NULL);
+    return PortFontSnapMonospaceSpan(((float)Size[Details.Style].NonProportionalWidth + Details.EdgeAmount) *
+                                         Details.ScaleX,
+                                     scaleX);
+#else
     return ((float)Size[Details.Style].NonProportionalWidth + Details.EdgeAmount) * Details.ScaleX;
+#endif
 }
 
 void CFont::LoadFontValues()
@@ -357,6 +385,24 @@ void CFont::PrintChar(float x, float y, uint8 Character)
         if (RenderState.ExtraFont == true && Character == FONT_REPLACEMENT_SPACE_CHAR)
             Character = 0;
 
+        float charWidth = RenderState.ScaleX * FONT_GLYPH_SIZE;
+        float shortHeight = HALF_GLYPH_HEIGHT(RenderState.ScaleY, FONT_GLYPH_SIZE);
+        float tallHeight = HALF_GLYPH_HEIGHT(RenderState.ScaleY, FONT_TALL_GLYPH_HEIGHT);
+        float propWidth = Width * charWidth;
+#ifdef PLATFORM_3DS
+        if (!RenderState.Proportional && RenderState.Slope == 0.0f)
+        {
+            float scaleX, originX;
+            FontSnapMetrics3ds(&scaleX, &originX);
+            x = PortFontSnapToPixelGrid(x, scaleX, originX);
+            y = PortFontSnapToPixelGrid(y, 1.0f, 0.0f);
+            charWidth = PortFontSnapMonospaceSpan(charWidth, scaleX);
+            shortHeight = PortFontSnapMonospaceSpan(shortHeight, 1.0f);
+            tallHeight = PortFontSnapMonospaceSpan(tallHeight, 1.0f);
+            propWidth = PortFontSnapMonospaceSpan(propWidth, scaleX);
+        }
+#endif
+
         Texy = Character >> 4;
         Texx = Character & 0xF;
         Texx = Texx / FONT_TEXTURE_COLUMNS;
@@ -370,8 +416,7 @@ void CFont::PrintChar(float x, float y, uint8 Character)
             {
                 if (Character >= FONT_FIRST_SHORT_GLYPH)
                 {
-                    CRect rect(x, y, x + RenderState.ScaleX * FONT_GLYPH_SIZE,
-                               y + HALF_GLYPH_HEIGHT(RenderState.ScaleY, FONT_GLYPH_SIZE));
+                    CRect rect(x, y, x + charWidth, y + shortHeight);
                     CSprite2d::AddToBuffer(rect, RenderState.Colour, Texx, Texy + 0.0021f,
                                            Texx + FONT_GLYPH_U - 0.001f, Texy + 0.0021f, Texx,
                                            Texy + FONT_TALL_GLYPH_V - 0.016f, Texx + FONT_GLYPH_U - 0.001f,
@@ -379,8 +424,7 @@ void CFont::PrintChar(float x, float y, uint8 Character)
                 }
                 else
                 {
-                    CRect rect(x, y, x + RenderState.ScaleX * FONT_GLYPH_SIZE,
-                               y + HALF_GLYPH_HEIGHT(RenderState.ScaleY, FONT_TALL_GLYPH_HEIGHT));
+                    CRect rect(x, y, x + charWidth, y + tallHeight);
                     CSprite2d::AddToBuffer(rect, RenderState.Colour, Texx, Texy + 0.0021f,
                                            Texx + FONT_GLYPH_U - 0.001f, Texy + 0.0021f, Texx,
                                            Texy + FONT_TALL_GLYPH_V - 0.0021f, Texx + FONT_GLYPH_U - 0.001f,
@@ -389,8 +433,7 @@ void CFont::PrintChar(float x, float y, uint8 Character)
             }
             else if (!CharacterIsSpace)
             {
-                CRect rect(x, y + 0.015f, x + RenderState.ScaleX * FONT_GLYPH_SIZE,
-                           y + 0.015f + HALF_GLYPH_HEIGHT(RenderState.ScaleY, FONT_TALL_GLYPH_HEIGHT));
+                CRect rect(x, y + 0.015f, x + charWidth, y + 0.015f + tallHeight);
                 CSprite2d::AddToBuffer(rect, RenderState.Colour, Texx, Texy + 0.00055f, Texx + FONT_GLYPH_U - 0.001f,
                                        Texy + 0.0021f + 0.01f, Texx, Texy + FONT_TALL_GLYPH_V - 0.009f,
                                        Texx + FONT_GLYPH_U - 0.001f, Texy + FONT_TALL_GLYPH_V - 0.0021f + 0.01f);
@@ -401,8 +444,7 @@ void CFont::PrintChar(float x, float y, uint8 Character)
             Texy = Texy / FONT_TEXTURE_ROWS;
             if (!CharacterIsSpace)
             {
-                CRect rect(x, y, x + Width * (RenderState.ScaleX * FONT_GLYPH_SIZE),
-                           y + HALF_GLYPH_HEIGHT(RenderState.ScaleY, FONT_GLYPH_SIZE));
+                CRect rect(x, y, x + propWidth, y + shortHeight);
                 CSprite2d::AddToBuffer(rect, RenderState.Colour, Texx, Texy, Texx + Width / FONT_TEXTURE_COLUMNS, Texy,
                                        Texx, Texy + FONT_GLYPH_V, Texx + Width / FONT_TEXTURE_COLUMNS - 0.0001f,
                                        Texy + FONT_GLYPH_V - 0.0001f);
@@ -490,16 +532,42 @@ void CFont::RenderFontBuffer()
             PrintChar(x, y, ThisChar);
 
         if (PS2Symbol >= FO_PAD_GLYPH_FIRST)
+        {
             x += RenderState.EdgeAmount + CPadGlyphs::Width(RenderState.ScaleY);
+            if (ThisChar == 0)
+                x += RenderState.PixelsToAdd;
+        }
         else if (PS2Symbol)
         {
             x += RenderState.EdgeAmount + BUTTON_SPRITE_WIDTH();
+            if (ThisChar == 0)
+                x += RenderState.PixelsToAdd;
         }
         else
-            x += (GetRenderedCharacterWidth(ThisChar) + RenderState.EdgeAmount) * RenderState.ScaleX;
-
-        if (ThisChar == 0)
-            x += RenderState.PixelsToAdd;
+        {
+            float charAdvance = (GetRenderedCharacterWidth(ThisChar) + RenderState.EdgeAmount) * RenderState.ScaleX;
+#ifdef PLATFORM_3DS
+            if (!RenderState.Proportional)
+            {
+                float scaleX, originX;
+                FontSnapMetrics3ds(&scaleX, &originX);
+                x += PortFontSnapMonospaceSpan(charAdvance, scaleX);
+                if (ThisChar == 0)
+                    x += RenderState.PixelsToAdd;
+                x = PortFontSnapToPixelGrid(x, scaleX, originX);
+            }
+            else
+            {
+                x += charAdvance;
+                if (ThisChar == 0)
+                    x += RenderState.PixelsToAdd;
+            }
+#else
+            x += charAdvance;
+            if (ThisChar == 0)
+                x += RenderState.PixelsToAdd;
+#endif
+        }
 
         if (*pBufferPosn != '\0' && !PS2Symbol)
             pBufferPosn++;
@@ -595,6 +663,16 @@ void CFont::RenderString(float x, float y, char *pCharacterStart, char *pCharact
     // Android's 26 counts its 16-bit characters: PC's text is 8-bit, and the original keeps 52 bytes free
     if (pFontBufferPosn >= &fontBuffer[FONT_BUFFER_SIZE] - (pCharacterEnd - pCharacterStart + 52))
         RenderFontBuffer();
+
+#ifdef PLATFORM_3DS
+    if (!Details.Proportional)
+    {
+        float scaleX, originX;
+        FontSnapMetrics3ds(&scaleX, &originX);
+        x = PortFontSnapToPixelGrid(x, scaleX, originX);
+        y = PortFontSnapToPixelGrid(y, 1.0f, 0.0f);
+    }
+#endif
 
     CFontRenderState *pFontRenderState = (CFontRenderState *)pFontBufferPosn;
     pFontRenderState->x = x;

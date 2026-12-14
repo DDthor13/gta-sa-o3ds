@@ -17,6 +17,9 @@
 #include "RwStuff/VisibilityPlugins.h"
 
 #include "../glue/custompipes.h"
+#ifdef PLATFORM_3DS
+#include "vfx_settings_3ds.h"
+#endif
 
 
 // name ours, not the original's (unconfirmed): a material's slot in the specular map plugin (the env map plugin's
@@ -227,6 +230,27 @@ static bool CalculateEnvMapTransScale(RpAtomic *pAtomic, CustomEnvMapPipeMateria
     return true;
 }
 
+#ifdef PLATFORM_3DS
+// Identify unreplaced vehicle paint/light placeholder RGB markers.
+static bool IsVehicleMatColMarker(RwRGBA color)
+{
+    switch (*(RwUInt32 *)&color & 0xFFFFFF)
+    {
+    case 0x3CFF:
+    case 0xAFFF:
+    case 0xFF3C:
+    case 0xFFB9:
+    case 0xAF00FF:
+    case 0xC8FF00:
+    case 0xFF00FF:
+    case 0xFFFF00:
+        return true;
+    default:
+        return false;
+    }
+}
+#endif
+
 void CCustomCarEnvMapPipeline::CustomPipeRenderCB(RwResEntry *repEntry, void *object, RwUInt8 type, RwUInt32 flags)
 {
     float fLightingMult = m_EnvMapLightingMult * 1.85f;
@@ -248,8 +272,13 @@ void CCustomCarEnvMapPipeline::CustomPipeRenderCB(RwResEntry *repEntry, void *ob
         RpMaterial *pMaterial = PortPipeGetMeshMaterial(repEntry, mesh);
         uint32 passMask = CARFX_GET_PASS_CFG(pMaterial);
         CustomEnvMapPipeMaterialData *pEnvMatData = ENVMAPPIPEDATAPTR(pMaterial);
-        bool bEnvMap1 = (passMask & CARFX_ENVMAP1_PASS_BIT) && !bNoExtraPasses;
-        bool bEnvMap2 = (passMask & CARFX_ENVMAP2_PASS_BIT) && !bNoExtraPasses &&
+#ifdef PLATFORM_3DS
+        const bool matfxEnvOn = PortVfxGetMatFxEnv();
+#else
+        const bool matfxEnvOn = true;
+#endif
+        bool bEnvMap1 = (passMask & CARFX_ENVMAP1_PASS_BIT) && !bNoExtraPasses && matfxEnvOn;
+        bool bEnvMap2 = (passMask & CARFX_ENVMAP2_PASS_BIT) && !bNoExtraPasses && matfxEnvOn &&
                         ((geometryFlags & rpGEOMETRYTEXTURED2) ? true : false);
         bool bSpecMap;
         float fSpecular;
@@ -262,6 +291,55 @@ void CCustomCarEnvMapPipeline::CustomPipeRenderCB(RwResEntry *repEntry, void *ob
         if (bScorched)
             bSpecMap = false;
 
+        RwRGBA savedColor = pMaterial->color;
+#ifdef PLATFORM_3DS
+        const bool isMatColMarker = IsVehicleMatColMarker(savedColor);
+        const bool isGlass = !bScorched && !isMatColMarker && savedColor.alpha > 0 && savedColor.alpha < 255;
+        bool specApplied = false;
+        if (lighting && !bScorched)
+        {
+            RwV3d specDir = specularLight.Direction;
+            if (specDir.x == 0.0f && specDir.y == 0.0f && specDir.z == 0.0f)
+            {
+                specDir.x = 0.5f;
+                specDir.y = 0.5f;
+                specDir.z = -0.70710678f;
+            }
+            RwRGBAReal specCol = specularLight.Specular;
+            if (specCol.red <= 0.0f && specCol.green <= 0.0f && specCol.blue <= 0.0f)
+            {
+                specCol.red = 0.65f;
+                specCol.green = 0.65f;
+                specCol.blue = 0.65f;
+                specCol.alpha = 1.0f;
+            }
+            CustomSpecMapPipeMaterialData *pSpecMatData = bSpecMap ? SPECMAPPIPEDATAPTR(pMaterial) : NULL;
+            if (pSpecMatData)
+            {
+                fSpecular = fLightingMult * pSpecMatData->fSpecularity * 2.0f;
+                if (fSpecular > 1.0f)
+                    fSpecular = 1.0f;
+                fPower = pSpecMatData->fSpecularity * 42.0f;
+                if (fPower < 18.0f)
+                    fPower = 18.0f;
+                else if (fPower > 48.0f)
+                    fPower = 48.0f;
+            }
+            else
+            {
+                fSpecular = isGlass ? 0.45f : 0.25f;
+                fPower = isGlass ? 22.0f : 28.0f;
+            }
+            PortPipeSetSpecular(&specDir, &specCol, fSpecular, fPower, specularLight.Ambient.red,
+                                specularLight.Diffuse.red);
+            specApplied = true;
+        }
+        else
+        {
+            fSpecular = 0.0f;
+            fPower = 0.0f;
+        }
+#else
         if (bSpecMap && lighting)
         {
             CustomSpecMapPipeMaterialData *pSpecMatData = SPECMAPPIPEDATAPTR(pMaterial);
@@ -282,6 +360,7 @@ void CCustomCarEnvMapPipeline::CustomPipeRenderCB(RwResEntry *repEntry, void *ob
             fSpecular = 0.0f;
             fPower = 0.0f;
         }
+#endif
 
         if (bEnvMap1)
         {
@@ -292,6 +371,14 @@ void CCustomCarEnvMapPipeline::CustomPipeRenderCB(RwResEntry *repEntry, void *ob
 
             D3D9GetTransScaleVector(pEnvMatData, atomic, &transScale);
 
+#ifdef PLATFORM_3DS
+            // Use linear sphere-map coords so grazing normals never divide by zero.
+            const RwReal scaleX = pEnvMatData->GetfEnvScaleX() * 0.5f;
+            const RwReal scaleY = pEnvMatData->GetfEnvScaleY() * 0.5f;
+            const RwReal u[4] = {scaleX, 0.0f, 0.0f, 0.5f + transScale.x};
+            const RwReal v[4] = {0.0f, -scaleY, 0.0f, 0.5f + transScale.y};
+            const RwReal w[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+#else
             // PC D3D9: the env map on texture stage 1 at the camera-space normal through the texture matrix of the
             // material's scale and the vehicle's position in its sector (rows 0 and 2), projected
             // (D3DTTFF_COUNT3 | D3DTTFF_PROJECTED: divided by the normal's z), added times the shininess
@@ -299,6 +386,7 @@ void CCustomCarEnvMapPipeline::CustomPipeRenderCB(RwResEntry *repEntry, void *ob
             const RwReal u[4] = {pEnvMatData->GetfEnvScaleX(), 0.0f, transScale.x, 0.0f};
             const RwReal v[4] = {0.0f, pEnvMatData->GetfEnvScaleY(), transScale.y, 0.0f};
             const RwReal w[4] = {0.0f, 0.0f, 1.0f, 0.0f};
+#endif
 
             int32 shininess = pEnvMatData->GetfShininess() * fLightingMult * ENVMAP_SHININESS_SCALE;
             if (shininess > 255)
@@ -335,15 +423,40 @@ void CCustomCarEnvMapPipeline::CustomPipeRenderCB(RwResEntry *repEntry, void *ob
         // PC D3D9: lit, SetSurfacePropertiesWithSpecular sets the material from the surface properties and its colour,
         // but black for the colours the car's paints stand in for. RWMBR's mesh draw sets the material from the
         // RpMaterial (_rwOpenGLLightsSetMaterialProperties), so the colour is swapped for the draw
-        RwRGBA savedColor = pMaterial->color;
         if (lighting)
         {
-            RwRGBA color;
-            color.red = pMaterial->color.red;
-            color.green = pMaterial->color.green;
-            color.blue = pMaterial->color.blue;
-            color.alpha = pMaterial->color.alpha;
+            RwRGBA color = savedColor;
 
+#ifdef PLATFORM_3DS
+            if (isMatColMarker)
+            {
+                color.red = color.green = color.blue = 0;
+            }
+            else if (isGlass)
+            {
+                // Keep vehicle glass tinted cool sky-slate and cleanly translucent above exterior alpha ref 100.
+                if (color.red < 58)
+                    color.red = 58;
+                if (color.green < 78)
+                    color.green = 78;
+                if (color.blue < 104)
+                    color.blue = 104;
+                if (color.alpha < 112)
+                    color.alpha = 112;
+                else if (color.alpha > 144)
+                    color.alpha = 144;
+            }
+            else if (!bScorched && color.alpha == 255)
+            {
+                // Lift near-black vehicle paints slightly so body panels hold shading detail.
+                if (color.red < 22)
+                    color.red = 22;
+                if (color.green < 22)
+                    color.green = 22;
+                if (color.blue < 22)
+                    color.blue = 22;
+            }
+#else
             // the colours the car paints stand in for
             switch (*(RwUInt32 *)&color & 0xFFFFFF)
             {
@@ -358,6 +471,7 @@ void CCustomCarEnvMapPipeline::CustomPipeRenderCB(RwResEntry *repEntry, void *ob
                 color.red = color.green = color.blue = 0;
                 break;
             }
+#endif
 
             pMaterial->color = color;
         }
@@ -369,8 +483,13 @@ void CCustomCarEnvMapPipeline::CustomPipeRenderCB(RwResEntry *repEntry, void *ob
         if (bEnvMap1 || bEnvMap2)
             PortPipeResetEnvMap();
 
+#ifdef PLATFORM_3DS
+        if (specApplied)
+            PortPipeResetSpecular();
+#else
         if (bSpecMap && lighting)
             PortPipeResetSpecular();
+#endif
     }
 }
 

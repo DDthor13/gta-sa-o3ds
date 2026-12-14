@@ -305,7 +305,15 @@ void CClouds::Render()
         }
     }
 
+#ifdef PLATFORM_3DS
+    float Cloudness = 1.0f - MAX(CWeather::ExtraSunnyness, MAX(CWeather::Foggyness, CWeather::CloudCoverage));
+    // Keep wispy low clouds visible on clear sunny weather when not foggy.
+    const float minClearClouds = 0.24f * (1.0f - CWeather::Foggyness);
+    if (Cloudness < minClearClouds)
+        Cloudness = minClearClouds;
+#else
     const float Cloudness = 1.0f - MAX(CWeather::ExtraSunnyness, MAX(CWeather::Foggyness, CWeather::CloudCoverage));
+#endif
     const uint8 CloudRed = CTimeCycle::GetLowCloudsRed() * Cloudness;
     const uint8 CloudGreen = CTimeCycle::GetLowCloudsGreen() * Cloudness;
     const uint8 CloudBlue = CTimeCycle::GetLowCloudsBlue() * Cloudness;
@@ -447,6 +455,25 @@ void CClouds::SetUpOneSkyPoly(CVector Coors1, CVector Coors2, CVector Coors3, CV
 // The clamp is Min(1.0f, ...) and Max(0.0f, ...), Android's arguments the other way round: the original stores the
 // height ratio and compares the constant with it (fld 1.0; fcomp [esp+10]), as cl does for this order, and it reads
 // the camera's position again for it where Android reads Center.z.
+#ifdef PLATFORM_3DS
+static void BalanceSkyTopColour(uint8 rawR, uint8 rawG, uint8 rawB, uint8 &outR, uint8 &outG, uint8 &outB)
+{
+    int r = rawR;
+    int g = rawG;
+    int b = rawB;
+    // Tame intense daytime cyan sky top pre-filter while preserving sunset, fog, and night.
+    if (b > r + 40 && g > r + 20 && b > 140)
+    {
+        g = r + ((g - r) * 11) / 16;
+        b = r + ((b - r) * 14) / 16;
+        r += 14;
+    }
+    outR = (uint8)(r > 255 ? 255 : r);
+    outG = (uint8)(g > 255 ? 255 : g);
+    outB = (uint8)(b > 255 ? 255 : b);
+}
+#endif
+
 void CClouds::RenderSkyPolys()
 {
     // this build's: no downConst, and no test of the player's height, vehicle or jetpack for the last poly, which it
@@ -484,11 +511,21 @@ void CClouds::RenderSkyPolys()
     TempBufferIndicesStored = 0;
     TempBufferVerticesStored = 0;
 
+#ifdef PLATFORM_3DS
+    uint8 skyTopR, skyTopG, skyTopB;
+    BalanceSkyTopColour(CTimeCycle::GetSkyTopRed(), CTimeCycle::GetSkyTopGreen(), CTimeCycle::GetSkyTopBlue(), skyTopR,
+                        skyTopG, skyTopB);
+    SetUpOneSkyPoly(Center + (Forward - Right * 1.4f + CVector(0.0f, 0.0f, 0.5f)) * 30.0f,
+                    Center + (Right * 1.4f + Forward + CVector(0.0f, 0.0f, 0.5f)) * 30.0f, Center + (Forward - Right * 1.4f) * 30.0f,
+                    Center + (Right * 1.4f + Forward) * 30.0f, skyTopR, skyTopG, skyTopB,
+                    CTimeCycle::GetFogRed(), CTimeCycle::GetFogGreen(), CTimeCycle::GetFogBlue());
+#else
     SetUpOneSkyPoly(Center + (Forward - Right * 1.4f + CVector(0.0f, 0.0f, 0.5f)) * 30.0f,
                     Center + (Right * 1.4f + Forward + CVector(0.0f, 0.0f, 0.5f)) * 30.0f, Center + (Forward - Right * 1.4f) * 30.0f,
                     Center + (Right * 1.4f + Forward) * 30.0f, CTimeCycle::GetSkyTopRed(), CTimeCycle::GetSkyTopGreen(),
                     CTimeCycle::GetSkyTopBlue(), CTimeCycle::GetFogRed(), CTimeCycle::GetFogGreen(),
                     CTimeCycle::GetFogBlue());
+#endif
 
     SetUpOneSkyPoly(Center + (Forward - Right * 1.4f) * 30.0f, Center + (Right * 1.4f + Forward) * 30.0f,
                     Center + (Forward - Right * 1.4f - CVector(0.0f, 0.0f, 0.1f)) * 30.0f,
@@ -503,12 +540,20 @@ void CClouds::RenderSkyPolys()
                     CTimeCycle::GetFogGreen(), CTimeCycle::GetFogBlue(), InterpolatedGreyColour.red,
                     InterpolatedGreyColour.green, InterpolatedGreyColour.blue);
 
+#ifdef PLATFORM_3DS
+    SetUpOneSkyPoly(Center + (Forward - Right * 1.4f + CVector(0.0f, 0.0f, 0.5f)) * 30.0f,
+                    Center + (Right * 1.4f + Forward + CVector(0.0f, 0.0f, 0.5f)) * 30.0f,
+                    Center + (-Forward - Right * 1.4f + CVector(0.0f, 0.0f, 0.5f)) * 30.0f,
+                    Center + (-Forward + Right * 1.4f + CVector(0.0f, 0.0f, 0.5f)) * 30.0f, skyTopR, skyTopG, skyTopB,
+                    skyTopR, skyTopG, skyTopB);
+#else
     SetUpOneSkyPoly(Center + (Forward - Right * 1.4f + CVector(0.0f, 0.0f, 0.5f)) * 30.0f,
                     Center + (Right * 1.4f + Forward + CVector(0.0f, 0.0f, 0.5f)) * 30.0f,
                     Center + (-Forward - Right * 1.4f + CVector(0.0f, 0.0f, 0.5f)) * 30.0f,
                     Center + (-Forward + Right * 1.4f + CVector(0.0f, 0.0f, 0.5f)) * 30.0f, CTimeCycle::GetSkyTopRed(),
                     CTimeCycle::GetSkyTopGreen(), CTimeCycle::GetSkyTopBlue(), CTimeCycle::GetSkyTopRed(),
                     CTimeCycle::GetSkyTopGreen(), CTimeCycle::GetSkyTopBlue());
+#endif
 
     SetUpOneSkyPoly(Center + (Forward - Right * 1.4f - CVector(0.0f, 0.0f, 0.3f)) * 30.0f,
                     Center + (Right * 1.4f + Forward - CVector(0.0f, 0.0f, 0.3f)) * 30.0f,
