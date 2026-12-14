@@ -612,7 +612,7 @@ bool RenderMesh(const GeometryInstance *instance, RwUInt16 i, RwUInt32 flags, Po
         mesh.color = OPAQUE_BLACK;
     }
     // Draw gated MatFX environment-map pass on world and building atomics.
-    if (allowMatfx && PortVfxGetMatFxEnv() && !vertices && instance->normals) {
+    if (allowMatfx && PortVfxGetMatFxEnv() && !PortRenderStereoActive() && !vertices && instance->normals) {
         PortRenderPass matfxPass;
         if (PortMatFXSetupPass(render, matfxAtomic, material, &matfxPass)) {
             PortRenderSetPass(&matfxPass);
@@ -1466,8 +1466,9 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
     // Skinned vertices are produced in camera-relative world space.
     const PortWorldVertex *skinned = NULL;
     if (skin) {
-        // Use native four-weight GPU vertex-shader skinning with CPU fallback.
-        if (PortVfxGetGpuSkinning() && PortRenderSkinReady() && !(data && data->callback) && numMorphTargets == 1) {
+        // Use native four-weight GPU vertex-shader skinning with Core 2 CPU fallback.
+        if (!PortRenderStereoActive() && PortVfxGetGpuSkinning() && PortRenderSkinReady() &&
+            !(data && data->callback) && numMorphTargets == 1) {
             if (!mutableInstance->gpuSkinTried) {
                 mutableInstance->gpuSkinTried = true;
                 mutableInstance->gpuSkin = BuildGpuSkinInstance(geometry, skin);
@@ -1549,7 +1550,7 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
         PortRenderEndPasses();
     } else {
         bool matfxAtomic = RpMatFXAtomicQueryEffects(atomic) != 0;
-        if (!PortVfxGetMatFxEnv())
+        if (!PortVfxGetMatFxEnv() || PortRenderStereoActive())
             PortMatFXSkipped(atomic);
         RenderInstance((const GeometryInstance *)(entry + 1), geometry->flags, render, lit, skinned,
                        AtomicDrawClass(render), matfxAtomic);

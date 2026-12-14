@@ -1,5 +1,6 @@
 #include "bottom_ui_state_3ds.h"
 
+#include <math.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -87,6 +88,7 @@ void PortBottomStateInit(PortBottomUiState &state, bool diagCompiled)
     state.rotateWithCamera = true;
     state.pointerDown = false;
     state.pressedHit = PORT_BOTTOM_HIT_NONE;
+    state.touchActionCounter = 0;
 }
 
 int PortBottomClampScreenMode(int mode)
@@ -365,6 +367,7 @@ void PortBottomTouchDown(PortBottomUiState &state, int x, int y, float sinHeadin
             state.startY = y;
             state.lastX = x;
             state.lastY = y;
+            state.touchActionCounter++;
         }
         return;
     }
@@ -381,6 +384,7 @@ void PortBottomTouchDown(PortBottomUiState &state, int x, int y, float sinHeadin
     state.lastX = x;
     state.lastY = y;
     state.draggingMap = false;
+    state.touchActionCounter++;
 }
 
 void PortBottomTouchMove(PortBottomUiState &state, int x, int y, float sinHeading, float cosHeading)
@@ -415,6 +419,7 @@ void PortBottomTouchMove(PortBottomUiState &state, int x, int y, float sinHeadin
 
     state.lastX = x;
     state.lastY = y;
+    state.touchActionCounter++;
 }
 
 PortBottomAction PortBottomTouchUp(PortBottomUiState &state, int x, int y)
@@ -459,6 +464,8 @@ PortBottomAction PortBottomTouchUp(PortBottomUiState &state, int x, int y)
 
 void PortBottomTouchCancel(PortBottomUiState &state)
 {
+    if (state.pointerDown)
+        state.touchActionCounter++;
     state.pointerDown = false;
     state.pressedHit = PORT_BOTTOM_HIT_NONE;
     state.draggingMap = false;
@@ -469,30 +476,96 @@ bool PortBottomApplyStateAction(PortBottomUiState &state, PortBottomAction actio
     switch (action) {
     case PORT_BOTTOM_ACT_ZOOM_OUT:
         state.mapRange = PortBottomStepZoom(state.mapRange, 1);
+        state.touchActionCounter++;
         return true;
     case PORT_BOTTOM_ACT_ZOOM_IN:
         state.mapRange = PortBottomStepZoom(state.mapRange, -1);
+        state.touchActionCounter++;
         return true;
     case PORT_BOTTOM_ACT_CENTER:
         state.followPlayer = true;
         state.rotateWithCamera = true;
+        state.touchActionCounter++;
         return true;
     case PORT_BOTTOM_ACT_TOGGLE_FULL:
         state.fullMapOverride = !state.fullMapOverride;
+        state.touchActionCounter++;
         return true;
     case PORT_BOTTOM_ACT_TOGGLE_TOP_HUD:
         state.topHudMode = state.topHudMode == PORT_TOP_HUD_AUTO ? PORT_TOP_HUD_ALWAYS : PORT_TOP_HUD_AUTO;
+        state.touchActionCounter++;
         return true;
     case PORT_BOTTOM_ACT_OPEN_DIAG:
         if (state.diagCompiled) {
             state.diagActive = true;
+            state.touchActionCounter++;
             return true;
         }
         return false;
     case PORT_BOTTOM_ACT_EXIT_DIAG:
         state.diagActive = false;
+        state.touchActionCounter++;
         return true;
     default:
         return false;
     }
+}
+
+int PortBottomQuantizeMapCoord4m(float coord)
+{
+    return (int)floorf(coord / 4.0f);
+}
+
+int PortBottomQuantizeHeading3Deg(float headingRad, bool rotateWithCamera)
+{
+    if (!rotateWithCamera)
+        return 0;
+    const float radPer3Deg = 3.14159265f / 60.0f;
+    return (int)floorf(headingRad / radPer3Deg);
+}
+
+void PortBottomStereoThrottleReset(PortBottomStereoThrottleState &throttle)
+{
+    memset(&throttle, 0, sizeof(throttle));
+}
+
+bool PortBottomStereoFingerprintEqual(const PortBottomStereoFingerprint &a, const PortBottomStereoFingerprint &b)
+{
+    return a.view == b.view && a.bottomOutputActive == b.bottomOutputActive && a.hasPlayerPed == b.hasPlayerPed &&
+           a.pointerDown == b.pointerDown && a.touchActionCounter == b.touchActionCounter &&
+           a.mapOriginX4m == b.mapOriginX4m && a.mapOriginY4m == b.mapOriginY4m && a.heading3Deg == b.heading3Deg &&
+           a.mapRangeMeters == b.mapRangeMeters && a.followPlayer == b.followPlayer &&
+           a.rotateWithCamera == b.rotateWithCamera && a.waypointActive == b.waypointActive &&
+           a.topHudMode == b.topHudMode && a.weaponType == b.weaponType && a.ammoTotal == b.ammoTotal &&
+           a.ammoInClip == b.ammoInClip && a.health == b.health && a.armour == b.armour &&
+           a.breathScaled == b.breathScaled && a.cash == b.cash && a.clockMinutePacked == b.clockMinutePacked &&
+           a.wantedLevelPacked == b.wantedLevelPacked && a.radioStatePacked == b.radioStatePacked &&
+           a.lowHealthFlash == b.lowHealthFlash && a.wantedFlash == b.wantedFlash;
+}
+
+bool PortBottomStereoShouldRender(PortBottomStereoThrottleState &throttle, bool stereoActive,
+                                  const PortBottomStereoFingerprint &fp)
+{
+    if (!stereoActive || !fp.bottomOutputActive ||
+        (fp.view != PORT_BOTTOM_VIEW_SPLIT && fp.view != PORT_BOTTOM_VIEW_FULL_MAP)) {
+        PortBottomStereoThrottleReset(throttle);
+        return true;
+    }
+
+    if (!throttle.initialized || !PortBottomStereoFingerprintEqual(throttle.lastFingerprint, fp) ||
+        throttle.idleCounter >= PORT_BOTTOM_STEREO_IDLE_FRAMES) {
+        throttle.initialized = true;
+        throttle.lastFingerprint = fp;
+        throttle.idleCounter = 0;
+        throttle.redrawFrames = PORT_BOTTOM_STEREO_DOUBLE_BUFFER_FRAMES;
+    }
+
+    if (throttle.redrawFrames > 0) {
+        throttle.redrawFrames--;
+        throttle.idleCounter = 0;
+        return true;
+    }
+
+    throttle.idleCounter++;
+    return false;
 }

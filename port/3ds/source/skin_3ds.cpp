@@ -1022,7 +1022,7 @@ int cameraBonesCount;
 
 bool PortSkinGpuEligible(RpAtomic *atomic, RpGeometry *geometry, RpSkin *skin)
 {
-    if (!PortVfxGetGpuSkinning() || !PortRenderSkinReady() || !atomic || !geometry || !skin)
+    if (PortRenderStereoActive() || !PortVfxGetGpuSkinning() || !PortRenderSkinReady() || !atomic || !geometry || !skin)
         return false;
     if (RpGeometryGetNumMorphTargets(geometry) != 1 || (geometry->flags & rpGEOMETRYNATIVE))
         return false;

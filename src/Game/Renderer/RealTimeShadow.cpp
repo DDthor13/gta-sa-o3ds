@@ -27,6 +27,7 @@
 #include "vfx_settings_3ds.h"
 void PortRenderMarkOffscreenTarget(RwRaster *raster, bool withDepth);
 void PortRenderReleaseOffscreenTarget(RwRaster *raster);
+bool PortRenderStereoActive();
 #else
 #define PORT_UPDATE_PART(stage, statement) statement
 #endif
@@ -1247,6 +1248,17 @@ void CRealTimeShadowManager::Update()
         }
         return;
     }
+    if (PortRenderStereoActive())
+    {
+        // Detach the player shadow without freeing its VRAM render target across 3D slider toggles.
+        if (m_initialised && m_pRealTimeShadows[0])
+        {
+            if (m_pRealTimeShadows[0]->m_pPhysical)
+                ReturnRealTimeShadow(m_pRealTimeShadows[0]);
+            m_pRealTimeShadows[0]->m_usedThisFrame = false;
+        }
+        return;
+    }
     const int32 numShadows = 1;
 #else
     const int32 numShadows = MAX_NUM_REALTIME_SHADOWS;
@@ -1323,7 +1335,7 @@ void CRealTimeShadowManager::DoShadowThisFrame(CPhysical *pPhysical)
 {
 #ifdef PLATFORM_3DS
     // Restrict real-time shadows to the focused player regardless of FX quality.
-    if (!PortVfxGetRealTimeShadow() || !pPhysical->GetIsTypePed() ||
+    if (PortRenderStereoActive() || !PortVfxGetRealTimeShadow() || !pPhysical->GetIsTypePed() ||
         pPhysical != (CPhysical *)CWorld::Players[CWorld::PlayerInFocus].pPed)
         return;
     if (pPhysical->m_pRealTimeShadow)

@@ -3687,7 +3687,9 @@ void CPed::PreRenderAfterTest()
 
 #ifdef PLATFORM_3DS
         extern bool PortVfxGetRealTimeShadow();
-        bool8 shouldUseRealTimeShadow = PortVfxGetRealTimeShadow() && GetPedType() == PEDTYPE_PLAYER1;
+        extern bool PortRenderStereoActive();
+        bool8 shouldUseRealTimeShadow =
+            !PortRenderStereoActive() && PortVfxGetRealTimeShadow() && GetPedType() == PEDTYPE_PLAYER1;
 #else
         bool8 shouldUseRealTimeShadow =
             g_fx.GetFxQuality() == FX_QUALITY_VERY_HIGH ||

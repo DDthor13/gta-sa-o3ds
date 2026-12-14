@@ -6,6 +6,7 @@
 #include "../Maths/Vector.h"
 #ifdef PLATFORM_3DS
 #include "draw_distance_3ds.h"
+#include "command_parts_3ds.h"
 #endif
 
 class CBaseModelInfo;
@@ -34,8 +35,12 @@ protected:
 public:
     static void SetLodDistanceScale(float scale) { ms_lodDistScale = scale; }
 #ifdef PLATFORM_3DS
-    // Multiply base LOD distance by the runtime draw-distance and model-detail scales.
-    static float GetLodDistanceScale() { return ms_lodDistScale * PortDrawDistanceScale() * PortModelDetailScale(); }
+    // Multiply base LOD distance by draw-distance, model-detail, and stereo scales.
+    static float GetLodDistanceScale()
+    {
+        return ms_lodDistScale * PortDrawDistanceScale() * PortModelDetailScale() *
+               (PortRenderStereoActive() ? 0.72f : 1.0f);
+    }
 #else
     static float GetLodDistanceScale() { return ms_lodDistScale; }
 #endif

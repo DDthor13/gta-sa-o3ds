@@ -614,8 +614,10 @@ void CPostEffects::Render()
     static float gfWaterGreen;
 
 #ifdef PLATFORM_3DS
-    // Copy and process post-effects sequentially per eye only when sampling the front buffer or 3D haze.
-    bool bloomActive = (m_bRadiosity || (PortVfxGetBloom() && !m_bNightVision && !m_bInfraredVision)) &&
+    // Skip expensive bloom and heat-haze passes in stereo 3D while keeping full-screen modes active.
+    bool stereoActive = PortRenderStereoActive();
+    bool bloomActive = !stereoActive &&
+                       (m_bRadiosity || (PortVfxGetBloom() && !m_bNightVision && !m_bInfraredVision)) &&
                        !m_bDarknessFilter;
     bool needFrontBuffer = (m_bDarknessFilter && !m_bNightVision && !m_bInfraredVision) || bloomActive ||
                            m_waterEnable || CWeather::UnderWaterness >= GetWaterFXStartUnderWaterness();
@@ -647,10 +649,10 @@ void CPostEffects::Render()
             }
         }
     }
-    bool heatHazeActive = m_bHeatHazeFX || CWeather::HeatHaze > 0.0f || g_fxMan.m_foundHeatHazeInfo ||
-                          CWeather::UnderWaterness >= GetWaterFXStartUnderWaterness();
+    bool heatHazeActive = !stereoActive && (m_bHeatHazeFX || CWeather::HeatHaze > 0.0f || g_fxMan.m_foundHeatHazeInfo ||
+                          CWeather::UnderWaterness >= GetWaterFXStartUnderWaterness());
     bool cctvTinted = m_bCCTV && (m_CCTVcol.red | m_CCTVcol.green | m_CCTVcol.blue) != 0;
-    bool perEyePost = PortRenderStereoActive() && (needFrontBuffer || heatHazeActive || cctvTinted);
+    bool perEyePost = stereoActive && (needFrontBuffer || heatHazeActive || cctvTinted);
     int eyeCount = perEyePost ? 2 : 1;
 
     unsigned int savedRandSeed = 0;
@@ -907,7 +909,8 @@ void CPostEffects::Render()
     }
 
 #ifdef PLATFORM_3DS
-    if ((m_bRadiosity || (PortVfxGetBloom() && !m_bNightVision && !m_bInfraredVision)) && !m_bDarknessFilter)
+    if (!stereoActive &&
+        (m_bRadiosity || (PortVfxGetBloom() && !m_bNightVision && !m_bInfraredVision)) && !m_bDarknessFilter)
 #else
     if (m_bRadiosity && !m_bDarknessFilter)
 #endif
@@ -935,8 +938,14 @@ void CPostEffects::Render()
     if (m_bGrainEnable)
         Grain(m_grainStrength, grainUpdate);
 
+#ifdef PLATFORM_3DS
+    if (!stereoActive &&
+        (m_bHeatHazeFX || CWeather::HeatHaze > 0.0f || g_fxMan.m_foundHeatHazeInfo ||
+         CWeather::UnderWaterness >= GetWaterFXStartUnderWaterness()))
+#else
     if (m_bHeatHazeFX || CWeather::HeatHaze > 0.0f || g_fxMan.m_foundHeatHazeInfo ||
         CWeather::UnderWaterness >= GetWaterFXStartUnderWaterness())
+#endif
     {
         if (m_bHeatHazeFX)
             HeatHazeFX(1.0f, false);

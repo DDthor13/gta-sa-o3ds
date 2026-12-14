@@ -62,6 +62,7 @@ PortBottomUiState g_uiState;
 bool g_initialized = false;
 int8 g_radioTargetStation = RS_OFF;
 bool g_radioPendingTarget = false;
+PortBottomStereoThrottleState g_stereoThrottle;
 
 void EnsureInitialized()
 {
@@ -73,7 +74,83 @@ void EnsureInitialized()
     const bool diagCompiled = false;
 #endif
     PortBottomStateInit(g_uiState, diagCompiled);
+    PortBottomStereoThrottleReset(g_stereoThrottle);
     g_initialized = true;
+}
+
+void GetLiveOrigin(float *outX, float *outY);
+
+PortBottomStereoFingerprint BuildStereoFingerprint(PortBottomUiView view, CPlayerPed *ped)
+{
+    PortBottomStereoFingerprint fp;
+    memset(&fp, 0, sizeof(fp));
+    fp.view = (int)view;
+    fp.bottomOutputActive = PortRenderBottomActive();
+    fp.hasPlayerPed = ped != NULL;
+    fp.pointerDown = g_uiState.pointerDown;
+    fp.touchActionCounter = g_uiState.touchActionCounter;
+    fp.followPlayer = g_uiState.followPlayer;
+    fp.rotateWithCamera = g_uiState.rotateWithCamera;
+    fp.waypointActive = FrontEndMenuManager.m_field2c != 0;
+    fp.topHudMode = g_uiState.topHudMode;
+    fp.mapRangeMeters = (int)(g_uiState.mapRange + 0.5f);
+
+    float ox = 0.0f;
+    float oy = 0.0f;
+    GetLiveOrigin(&ox, &oy);
+    fp.mapOriginX4m = PortBottomQuantizeMapCoord4m(ox);
+    fp.mapOriginY4m = PortBottomQuantizeMapCoord4m(oy);
+    float heading = g_uiState.rotateWithCamera ? TheCamera.GetHeading() : 0.0f;
+    fp.heading3Deg = PortBottomQuantizeHeading3Deg(heading, g_uiState.rotateWithCamera);
+
+    if (view == PORT_BOTTOM_VIEW_SPLIT && ped) {
+        CWeapon *weapon = ped->GetWeapon();
+        fp.weaponType = (int)weapon->GetWeaponType() | (CDarkel::FrenzyOnGoing() ? 0x10000 : 0);
+        fp.ammoTotal = (int)weapon->m_nAmmoTotal;
+        fp.ammoInClip = (int)weapon->GetWeaponAmmoInClip();
+
+        fp.health = (int)(ped->m_nHealth + 0.5f);
+        fp.armour = (int)(ped->m_nArmour + 0.5f);
+        fp.lowHealthFlash = ((Int16)ped->m_nHealth < HUD_HEALTH_FLASH_LEVEL) ? (FLASH_EVERY_N_FRAME(8) ? 2 : 1) : 0;
+
+        float maxBreath = CStats::GetFatAndMuscleModifier(STAT_MODIFIER_BREATH_UNDERWATER);
+        bool breathInWater = ped->GetPedIntelligence()->GetTaskSwim() != NULL ||
+                             (ped->m_nPedFlags.bInVehicle && ped->m_pMyVehicle &&
+                              ped->m_pMyVehicle->m_nPhysicalFlags.bIsInWater &&
+                              ped->m_pMyVehicle->m_nVehicleFlags.bIsDrowning);
+        bool showBreath = breathInWater || (maxBreath > 0.0f && ped->GetPlayerData()->m_fBreath < maxBreath) ||
+                          (CTimer::GetTimeInMilliseconds() - CHud::m_LastBreathTime < HUD_BREATH_LINGER_TIME);
+        float breathPct = (showBreath && maxBreath > 0.0f) ? (ped->GetPlayerData()->m_fBreath / maxBreath) : 0.0f;
+        fp.breathScaled = (int)(breathPct * 100.0f + 0.5f);
+
+        fp.cash = (int)CWorld::Players[CWorld::PlayerInFocus].DisplayScore;
+        fp.clockMinutePacked = ((int)CClock::GetGameClockHours() << 8) | (int)CClock::GetGameClockMinutes();
+
+        CWanted *wantedObj = FindPlayerWanted();
+        Int32 wanted = wantedObj ? wantedObj->m_WantedLevel : 0;
+        Int32 parole = wantedObj ? wantedObj->m_WantedLevelBeforeParole : 0;
+        bool flashWanted =
+            wantedObj &&
+            (CTimer::GetTimeInMilliseconds() - wantedObj->m_LastTimeWantedLevelChanged <= HUD_WANTED_FLASH_TIME);
+        fp.wantedLevelPacked = ((int)wanted << 8) | ((int)parole & 0xff);
+        fp.wantedFlash = ((wanted > 0 && flashWanted) || parole > 0) ? (FLASH_EVERY_N_FRAME(4) ? 2 : 1) : 0;
+
+        CVehicle *veh = FindPlayerVehicle();
+        if (veh) {
+            tVehicleAudioSettings *settings = CAEVehicleAudioEntity::StaticGetPlayerVehicleAudioSettingsForRadio();
+            bool tunable = settings && settings->RadioType == AE_RADIO;
+            bool retuning = tunable && AudioEngine.IsRadioRetuneInProgress();
+            int station = tunable
+                              ? (int)(g_radioPendingTarget && retuning ? g_radioTargetStation
+                                                                       : AudioEngine.GetCurrentRadioStationID())
+                              : (settings ? (int)settings->RadioType : -1);
+            fp.radioStatePacked = (1 << 16) | ((tunable ? 1 : 0) << 15) | ((retuning ? 1 : 0) << 14) |
+                                  (station & 0x3fff);
+        } else {
+            fp.radioStatePacked = (int)CClock::CurrentDay & 0xff;
+        }
+    }
+    return fp;
 }
 
 void GetHeadingSinCos(bool rotateWithCamera, float *outSin, float *outCos)
@@ -699,6 +776,7 @@ void PortBottomUiResetForMenu()
     g_uiState.mapRange = PORT_BOTTOM_MAP_DEFAULT_RANGE;
     g_radioPendingTarget = false;
     PortBottomTouchCancel(g_uiState);
+    PortBottomStereoThrottleReset(g_stereoThrottle);
 }
 
 bool PortBottomUiMapHudActive()
@@ -765,6 +843,8 @@ void PortBottomUiTouchUp(int x, int y)
     EnsureInitialized();
     PortBottomAction action = PortBottomTouchUp(g_uiState, x, y);
     ExecuteAction(action);
+    if (action != PORT_BOTTOM_ACT_NONE)
+        g_uiState.touchActionCounter++;
 }
 
 void PortBottomUiTouchCancel()
@@ -776,8 +856,20 @@ void PortBottomUiTouchCancel()
 void PortBottomUiRender()
 {
     EnsureInitialized();
-    if (!PortRenderBottomReady())
+    if (!PortRenderBottomReady()) {
+        PortBottomStereoThrottleReset(g_stereoThrottle);
         return;
+    }
+
+    PortBottomUiView view = PortBottomResolveView(g_uiState);
+    CPlayerPed *ped = FindPlayerPed();
+    if (PortRenderStereoActive()) {
+        PortBottomStereoFingerprint fp = BuildStereoFingerprint(view, ped);
+        if (!PortBottomStereoShouldRender(g_stereoThrottle, true, fp))
+            return;
+    } else {
+        PortBottomStereoThrottleReset(g_stereoThrottle);
+    }
 
     // Flush any queued top-screen 2D work before switching projection to 320x240.
     CSprite2d::RenderVertexBuffer();
@@ -790,17 +882,16 @@ void PortBottomUiRender()
     CSprite2d::ms_fScreenXOffset = 0.0f;
 
     if (!PortRenderBeginBottom()) {
+        PortBottomStereoThrottleReset(g_stereoThrottle);
         CSprite2d::ms_fScreenXScale = savedScaleX;
         CSprite2d::ms_fScreenXOffset = savedOffsetX;
         return;
     }
 
     const CFontDetails savedFont = CFont::GetDetails();
-    PortBottomUiView view = PortBottomResolveView(g_uiState);
     PortBottomLayout layout;
     PortBottomGetLayout(view, g_uiState.diagCompiled, &layout);
 
-    CPlayerPed *ped = FindPlayerPed();
     if (view == PORT_BOTTOM_VIEW_SPLIT && ped) {
         DrawSplitView(layout, ped);
     } else if (view == PORT_BOTTOM_VIEW_FULL_MAP && ped) {

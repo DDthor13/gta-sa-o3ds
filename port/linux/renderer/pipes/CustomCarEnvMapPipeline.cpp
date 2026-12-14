@@ -18,6 +18,7 @@
 
 #include "../glue/custompipes.h"
 #ifdef PLATFORM_3DS
+#include "command_parts_3ds.h"
 #include "vfx_settings_3ds.h"
 #endif
 
@@ -273,7 +274,7 @@ void CCustomCarEnvMapPipeline::CustomPipeRenderCB(RwResEntry *repEntry, void *ob
         uint32 passMask = CARFX_GET_PASS_CFG(pMaterial);
         CustomEnvMapPipeMaterialData *pEnvMatData = ENVMAPPIPEDATAPTR(pMaterial);
 #ifdef PLATFORM_3DS
-        const bool matfxEnvOn = PortVfxGetMatFxEnv();
+        const bool matfxEnvOn = PortVfxGetMatFxEnv() && !PortRenderStereoActive();
 #else
         const bool matfxEnvOn = true;
 #endif

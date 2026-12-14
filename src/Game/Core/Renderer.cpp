@@ -500,7 +500,7 @@ void CRenderer::RenderEverythingBarRoads()
     const int32 MAX_BATCHED_PEDS = 128;
     CEntity *batchedPeds[MAX_BATCHED_PEDS];
     int32 batchedPedCount = 0;
-    bool batchOpaquePeds = PortVfxGetGpuSkinning();
+    bool batchOpaquePeds = !PortRenderStereoActive() && PortVfxGetGpuSkinning();
 #endif
 
     for (int32 i = 0; i < ms_nNoOfVisibleEntities; i++)

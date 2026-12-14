@@ -45,11 +45,89 @@ static void CheckFrameLimitVBlanks()
     CHECK(Port3dsFrameLimitVBlanks(0, true) == 1u);
 }
 
+static void CheckOverrunReanchor()
+{
+    // Unpaced startup always anchors at the current VBlank.
+    CHECK(Port3dsReanchorTargetVBlank(50u, 10u, false) == 50u);
+    // Early or exact arrival preserves the scheduled target VBlank.
+    CHECK(Port3dsReanchorTargetVBlank(99u, 100u, true) == 100u);
+    CHECK(Port3dsReanchorTargetVBlank(100u, 100u, true) == 100u);
+    // Any positive overrun (1, 2, or more VBlanks late) re-anchors immediately to avoid cascading debt.
+    CHECK(Port3dsReanchorTargetVBlank(101u, 100u, true) == 101u);
+    CHECK(Port3dsReanchorTargetVBlank(102u, 100u, true) == 102u);
+    // Signed wraparound across 32-bit VBlank rollover stays consistent.
+    CHECK(Port3dsReanchorTargetVBlank(0x00000001u, 0xFFFFFFFEu, true) == 0x00000001u);
+    CHECK(Port3dsReanchorTargetVBlank(0xFFFFFFFEu, 0x00000001u, true) == 0x00000001u);
+
+    CHECK(!Port3dsStereoFrameOverran(33.4f, 2));
+    CHECK(Port3dsStereoFrameOverran(33.5f, 2));
+    CHECK(Port3dsStereoFrameOverran(25.0f, 3));
+    CHECK(Port3dsStereoFrameHasHeadroom(28.4f));
+    CHECK(!Port3dsStereoFrameHasHeadroom(28.5f));
+}
+
+static void CheckStereoPacingHysteresis()
+{
+    Port3dsStereoPacingState state;
+    Port3dsStereoPacingReset(state, 2u);
+    CHECK(state.effectiveVBlanks == 2u);
+    CHECK(state.downshiftStreak == 0);
+    CHECK(state.upshiftStreak == 0);
+
+    // Non-consecutive overruns do not downshift to 20 FPS.
+    CHECK(Port3dsStereoPacingStep(state, 2u, true, true, false) == 2u);
+    CHECK(state.downshiftStreak == 1);
+    CHECK(Port3dsStereoPacingStep(state, 2u, true, true, false) == 2u);
+    CHECK(state.downshiftStreak == 2);
+    CHECK(Port3dsStereoPacingStep(state, 2u, true, false, true) == 2u);
+    CHECK(state.downshiftStreak == 0);
+
+    // Three consecutive overruns lock cleanly down to 3 VBlanks (20 FPS).
+    CHECK(Port3dsStereoPacingStep(state, 2u, true, true, false) == 2u);
+    CHECK(Port3dsStereoPacingStep(state, 2u, true, true, false) == 2u);
+    CHECK(Port3dsStereoPacingStep(state, 2u, true, true, false) == 3u);
+    CHECK(state.effectiveVBlanks == 3u);
+    CHECK(state.downshiftStreak == 0);
+    CHECK(state.upshiftStreak == 0);
+
+    // Non-consecutive headroom resets the 10-frame upshift streak.
+    for (int i = 0; i < 9; i++) {
+        CHECK(Port3dsStereoPacingStep(state, 2u, true, false, true) == 3u);
+        CHECK(state.upshiftStreak == i + 1);
+    }
+    CHECK(Port3dsStereoPacingStep(state, 2u, true, false, false) == 3u);
+    CHECK(state.upshiftStreak == 0);
+
+    // Ten consecutive comfortable frames upshift smoothly back to 2 VBlanks (30 FPS).
+    for (int i = 0; i < 9; i++)
+        CHECK(Port3dsStereoPacingStep(state, 2u, true, false, true) == 3u);
+    CHECK(Port3dsStereoPacingStep(state, 2u, true, false, true) == 2u);
+    CHECK(state.effectiveVBlanks == 2u);
+    CHECK(state.upshiftStreak == 0);
+
+    // Turning stereo off immediately resets streaks and restores base VBlanks.
+    CHECK(Port3dsStereoPacingStep(state, 2u, true, true, false) == 2u);
+    CHECK(Port3dsStereoPacingStep(state, 2u, true, true, false) == 2u);
+    CHECK(Port3dsStereoPacingStep(state, 2u, true, true, false) == 3u);
+    CHECK(Port3dsStereoPacingStep(state, 2u, false, true, false) == 2u);
+    CHECK(state.downshiftStreak == 0);
+    CHECK(state.upshiftStreak == 0);
+    CHECK(state.effectiveVBlanks == 2u);
+
+    // Manual 20 FPS cap (baseVBlanks == 3) and title fades (baseVBlanks == 1) pass through unchanged.
+    CHECK(Port3dsStereoPacingStep(state, 3u, true, false, true) == 3u);
+    CHECK(state.upshiftStreak == 0);
+    CHECK(state.downshiftStreak == 0);
+    CHECK(Port3dsStereoPacingStep(state, 1u, true, true, false) == 1u);
+}
+
 int main()
 {
     CheckSanitizeFrameLimit();
     CheckCycleFrameLimit();
     CheckFrameLimitVBlanks();
+    CheckOverrunReanchor();
+    CheckStereoPacingHysteresis();
     if (failures)
         return 1;
     printf("frame limit 3ds ok\n");

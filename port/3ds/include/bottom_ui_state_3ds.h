@@ -1,6 +1,8 @@
 #ifndef GTASA_3DS_BOTTOM_UI_STATE_H
 #define GTASA_3DS_BOTTOM_UI_STATE_H
 
+#include <stdint.h>
+
 const int PORT_BOTTOM_SCREEN_WIDTH = 320;
 const int PORT_BOTTOM_SCREEN_HEIGHT = 240;
 
@@ -11,6 +13,8 @@ const float PORT_BOTTOM_WORLD_HALF_SIZE = 3000.0f;
 const int PORT_BOTTOM_DRAG_THRESHOLD_SQ = 25;
 const int PORT_BOTTOM_WAYPOINT_HIT_RADIUS_SQ = 144;
 const int PORT_BOTTOM_MAX_BUTTONS = 10;
+const int PORT_BOTTOM_STEREO_IDLE_FRAMES = 6;
+const int PORT_BOTTOM_STEREO_DOUBLE_BUFFER_FRAMES = 2;
 
 enum PortBottomScreenMode {
     PORT_BOTTOM_MODE_MAP_HUD = 0,
@@ -116,6 +120,42 @@ struct PortBottomUiState {
     bool draggingMap;
     int releaseX;
     int releaseY;
+    uint32_t touchActionCounter;
+};
+
+struct PortBottomStereoFingerprint {
+    int view;
+    bool bottomOutputActive;
+    bool hasPlayerPed;
+    bool pointerDown;
+    uint32_t touchActionCounter;
+    int mapOriginX4m;
+    int mapOriginY4m;
+    int heading3Deg;
+    int mapRangeMeters;
+    bool followPlayer;
+    bool rotateWithCamera;
+    bool waypointActive;
+    int topHudMode;
+    int weaponType;
+    int ammoTotal;
+    int ammoInClip;
+    int health;
+    int armour;
+    int breathScaled;
+    int cash;
+    int clockMinutePacked;
+    int wantedLevelPacked;
+    int radioStatePacked;
+    int lowHealthFlash;
+    int wantedFlash;
+};
+
+struct PortBottomStereoThrottleState {
+    bool initialized;
+    PortBottomStereoFingerprint lastFingerprint;
+    int idleCounter;
+    int redrawFrames;
 };
 
 void PortBottomStateInit(PortBottomUiState &state, bool diagCompiled);
@@ -150,5 +190,12 @@ void PortBottomTouchMove(PortBottomUiState &state, int x, int y, float sinHeadin
 PortBottomAction PortBottomTouchUp(PortBottomUiState &state, int x, int y);
 void PortBottomTouchCancel(PortBottomUiState &state);
 bool PortBottomApplyStateAction(PortBottomUiState &state, PortBottomAction action);
+
+int PortBottomQuantizeMapCoord4m(float coord);
+int PortBottomQuantizeHeading3Deg(float headingRad, bool rotateWithCamera);
+void PortBottomStereoThrottleReset(PortBottomStereoThrottleState &throttle);
+bool PortBottomStereoFingerprintEqual(const PortBottomStereoFingerprint &a, const PortBottomStereoFingerprint &b);
+bool PortBottomStereoShouldRender(PortBottomStereoThrottleState &throttle, bool stereoActive,
+                                  const PortBottomStereoFingerprint &fp);
 
 #endif

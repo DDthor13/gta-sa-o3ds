@@ -2,6 +2,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 namespace {
 
@@ -246,6 +247,63 @@ void CheckTouchInteraction()
     CHECK(PortBottomWantsGpuOutput(state));
 }
 
+void CheckStereoThrottle()
+{
+    PortBottomStereoThrottleState throttle;
+    PortBottomStereoThrottleReset(throttle);
+
+    PortBottomStereoFingerprint fp;
+    memset(&fp, 0, sizeof(fp));
+    fp.view = PORT_BOTTOM_VIEW_SPLIT;
+    fp.bottomOutputActive = true;
+    fp.hasPlayerPed = true;
+    fp.mapRangeMeters = 180;
+    fp.health = 100;
+
+    // First entry into stereo draws two consecutive frames to populate both backbuffers.
+    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    // Subsequent identical frames skip up to PORT_BOTTOM_STEREO_IDLE_FRAMES before refreshing.
+    for (int i = 0; i < PORT_BOTTOM_STEREO_IDLE_FRAMES; i++)
+        CHECK(!PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(!PortBottomStereoShouldRender(throttle, true, fp));
+
+    // State changes (ammo, health, origin 4m, heading 3 deg, touch) trigger two redraws immediately.
+    fp.ammoTotal = 30;
+    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(!PortBottomStereoShouldRender(throttle, true, fp));
+
+    fp.heading3Deg += 1;
+    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(!PortBottomStereoShouldRender(throttle, true, fp));
+
+    // Full-map view is also throttled and re-latches on view switches.
+    fp.view = PORT_BOTTOM_VIEW_FULL_MAP;
+    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(!PortBottomStereoShouldRender(throttle, true, fp));
+
+    // Mono mode resets throttle and always renders every frame.
+    CHECK(PortBottomStereoShouldRender(throttle, false, fp));
+    CHECK(PortBottomStereoShouldRender(throttle, false, fp));
+    CHECK(!throttle.initialized);
+    // Re-entering stereo renders two consecutive frames cleanly.
+    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(!PortBottomStereoShouldRender(throttle, true, fp));
+
+    // Quantization checks for 4m origin and 3 deg heading steps.
+    CHECK(PortBottomQuantizeMapCoord4m(3.9f) == 0);
+    CHECK(PortBottomQuantizeMapCoord4m(4.1f) == 1);
+    CHECK(PortBottomQuantizeHeading3Deg(0.05f, true) == 0);
+    CHECK(PortBottomQuantizeHeading3Deg(0.06f, true) == 1);
+    CHECK(PortBottomQuantizeHeading3Deg(1.5f, false) == 0);
+}
+
 }  // namespace
 
 int main()
@@ -254,6 +312,7 @@ int main()
     CheckModesAndOwnership();
     CheckZoomAndCoordinates();
     CheckTouchInteraction();
+    CheckStereoThrottle();
     printf(failures ? "FAIL %d\n" : "PASS bottom_ui_3ds\n", failures);
     return failures ? 1 : 0;
 }

@@ -450,6 +450,7 @@ bool savedBottomStereo2dActive;
 PortStereoState stereoState;
 bool stereoHostEnabled;
 bool stereoOutputActive;
+bool frameStereoActive;
 bool stereoOverrideActive;
 bool stereoOverrideEnabled;
 float stereoOverrideSlider;
@@ -593,6 +594,16 @@ u64 paceEnteredTick;
 u64 blankAnchorTick;
 u32 blankAnchorCount;
 bool blankAnchored;
+Port3dsStereoPacingState stereoPacingState = {0, 0, 2u};
+u64 paceExitTick;
+u32 paceExitVBlank;
+u64 prevPaceExitTick;
+u64 firstGpuSubmitTick;
+float prevFrameActiveCpuMs;
+float prevFrameGpuLeadMs;
+bool hasPrevFrameGpuLead;
+float lastCompletedFrameMs;
+bool hasCompletedFrameTiming;
 unsigned releaseWaits;
 unsigned textureLinearFails;
 uint32_t substitutedNow;
@@ -3527,6 +3538,18 @@ bool InitializeGraphics()
     fpsWindowFrames = 0;
     currentFps = 0.0f;
     stereoOutputActive = false;
+    frameStereoActive = false;
+    framePaced = false;
+    paceExitTick = 0;
+    paceExitVBlank = 0;
+    prevPaceExitTick = 0;
+    firstGpuSubmitTick = 0;
+    prevFrameActiveCpuMs = 0.0f;
+    prevFrameGpuLeadMs = 0.0f;
+    hasPrevFrameGpuLead = false;
+    lastCompletedFrameMs = 0.0f;
+    hasCompletedFrameTiming = false;
+    Port3dsStereoPacingReset(stereoPacingState, frameVBlanks);
     stereoPhase = STEREO_PHASE_NONE;
     stereo3dReplayedThisFrame = false;
     stereoReplaying = false;
@@ -3591,6 +3614,11 @@ void ShutdownGraphics()
         C3D_FrameEnd(0);
         frameActive = false;
     }
+    frameStereoActive = false;
+    framePaced = false;
+    hasPrevFrameGpuLead = false;
+    hasCompletedFrameTiming = false;
+    Port3dsStereoPacingReset(stereoPacingState, frameVBlanks);
     mainContext.view.offscreenTarget = NULL;
     mainContext.view.offscreenWidth = 0;
     mainContext.view.offscreenHeight = 0;
@@ -5561,6 +5589,7 @@ void SendPart(RenderContext &c, gxCmdQueue_s *queue)
     if (reopen)
         PortGpuOpen(c.writer);
     if (!parts.count) {
+        firstGpuSubmitTick = svcGetSystemTick();
         gxCmdQueueRun(queue);
         parts.firstTick = start;
     }
@@ -6653,7 +6682,8 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         (RENDER_DEBUG == 8 && mesh.drawClass != PORT_DRAW_ATOMIC))
         return true;
     bool grass = mesh.grassBend && grassProgramReady;
-    bool pedFrag = !grass && !mainContext.view.offscreenTarget && PortVfxGetFragLighting() && pedProgramReady &&
+    bool pedFrag = !grass && !mainContext.view.offscreenTarget && PortVfxGetFragLighting() &&
+                   !PortRenderStereoActive() && pedProgramReady &&
                    pedLightReady && mesh.skinned && mesh.lit && mesh.directionals && mainContext.lightsLit &&
                    mainContext.currentLightsValid && !mainContext.renderPassSet && !RENDER_DEBUG;
     UseProgram(mainContext, grass ? PROGRAM_GRASS : (pedFrag ? PROGRAM_PED : PROGRAM_WORLD));
@@ -6957,7 +6987,8 @@ bool PortRenderDrawSkinMesh(const PortSkinMesh &mesh)
         (RENDER_DEBUG == 8 && mesh.drawClass != PORT_DRAW_ATOMIC))
         return true;
 
-    bool pedFrag = !mainContext.view.offscreenTarget && PortVfxGetFragLighting() && skinPedProgramReady &&
+    bool pedFrag = !mainContext.view.offscreenTarget && PortVfxGetFragLighting() &&
+                   !PortRenderStereoActive() && skinPedProgramReady &&
                    pedLightReady && mesh.lit && mainContext.lightsLit && mainContext.currentLightsValid &&
                    !mainContext.renderPassSet && !RENDER_DEBUG;
     UseProgram(mainContext, pedFrag ? PROGRAM_SKIN_PED : PROGRAM_SKIN_WORLD);
@@ -7537,7 +7568,7 @@ s64 SlotDeadlineTick()
 }
 
 // Pace each frame to the top-screen vertical-blank schedule:
-// - waits for target blank when early, runs immediately when late, resets if overrun
+// - re-anchors immediately on missed targets and steps stereo 2<->3 VBlank hysteresis
 void PaceFrame()
 {
     u64 entered = svcGetSystemTick();
@@ -7548,20 +7579,37 @@ void PaceFrame()
         s64 lateTicks = late && blankAnchored ? (s64)entered - SlotDeadlineTick() : 0;
         PortCountersSlot(late, lateTicks > 0 ? (unsigned long long)lateTicks : 0);
     }
-    if (!framePaced || (s32)(now - nextFrameVBlank) > (s32)frameVBlanks)
-        nextFrameVBlank = now;
+    bool frameOverran2VBlanks = false;
+    bool frameUnderHeadroomMs = false;
+    if (framePaced) {
+        u64 elapsedTicks = entered > paceExitTick ? entered - paceExitTick : 0;
+        float lastFrameMs = (float)((double)elapsedTicks * 1000.0 / (double)SYSCLOCK_ARM11);
+        s32 vblanksElapsed = (s32)(now - paceExitVBlank);
+        prevFrameActiveCpuMs = lastFrameMs;
+        frameOverran2VBlanks = Port3dsStereoFrameOverran(lastFrameMs, vblanksElapsed);
+        frameUnderHeadroomMs = hasCompletedFrameTiming &&
+                               Port3dsStereoFrameHasHeadroom(lastCompletedFrameMs) &&
+                               Port3dsStereoFrameHasHeadroom(lastFrameMs);
+    }
+    u32 activeVBlanks = (u32)Port3dsStereoPacingStep(stereoPacingState, frameVBlanks, stereoState.active,
+                                                     frameOverran2VBlanks, frameUnderHeadroomMs);
+    nextFrameVBlank = Port3dsReanchorTargetVBlank(now, nextFrameVBlank, framePaced);
     // As C3D_FrameSync: vblank callback runs before the wake
     bool waited = false;
     while ((s32)(C3D_FrameCounter(0) - nextFrameVBlank) < 0) {
         gspWaitForAnyEvent();
         waited = true;
     }
+    u32 exitVBlank = C3D_FrameCounter(0);
+    u64 exited = svcGetSystemTick();
     if (waited) {
-        blankAnchorTick = svcGetSystemTick();
-        blankAnchorCount = C3D_FrameCounter(0);
+        blankAnchorTick = exited;
+        blankAnchorCount = exitVBlank;
         blankAnchored = true;
     }
-    nextFrameVBlank += frameVBlanks;
+    paceExitTick = exited;
+    paceExitVBlank = exitVBlank;
+    nextFrameVBlank += activeVBlanks;
     framePaced = true;
 }
 
@@ -7838,6 +7886,11 @@ RwBool RasterShow(void *, void *, RwInt32)
             PortDiagEvent("gpu writer", "still open at frame end");
             openLogged = true;
         }
+        if (!firstGpuSubmitTick)
+            firstGpuSubmitTick = svcGetSystemTick();
+        u64 gpuLeadTicks = firstGpuSubmitTick > prevPaceExitTick ? firstGpuSubmitTick - prevPaceExitTick : 0;
+        prevFrameGpuLeadMs = (float)((double)gpuLeadTicks * 1000.0 / (double)SYSCLOCK_ARM11);
+        hasPrevFrameGpuLead = true;
         C3D_FrameEnd(GX_CMDLIST_FLUSH);
         if (commandChecksum.enabled) {
             char listParts[96] = {0};
@@ -7963,11 +8016,19 @@ bool EnsureFrameBegun(bool forTopTarget)
     DrainPendingRenderTargetDeletes();
     // Switch hardware 3D mode, top 2D output mode, and bottom-screen target ownership between frames
     ApplyStereoModeBeforeFrame();
+    frameStereoActive = stereoState.active;
     ApplyBottomModeBeforeFrame();
     if (!topTarget)
         return false;
     if (!C3D_FrameBegin(0))
         return false;
+    if (hasPrevFrameGpuLead) {
+        float gpuEndMs = prevFrameGpuLeadMs + C3D_GetDrawingTime();
+        lastCompletedFrameMs = prevFrameActiveCpuMs > gpuEndMs ? prevFrameActiveCpuMs : gpuEndMs;
+        hasCompletedFrameTiming = true;
+    }
+    prevPaceExitTick = paceExitTick;
+    firstGpuSubmitTick = 0;
     PortCountersFrameBegin(start, synced, PortCountersNow(), C3D_GetDrawingTime());
     PortGpuReleaseFrameBegin();
     frameSerial++;
@@ -8997,14 +9058,20 @@ unsigned int PortStreamPaceUs()
 void PortTitleFramePacing(bool title)
 {
     titleFramePacing = title;
-    frameVBlanks = (u32)Port3dsFrameLimitVBlanks(gameplayFrameLimit, titleFramePacing);
+    u32 nextVBlanks = (u32)Port3dsFrameLimitVBlanks(gameplayFrameLimit, titleFramePacing);
+    if (nextVBlanks != frameVBlanks)
+        Port3dsStereoPacingReset(stereoPacingState, nextVBlanks);
+    frameVBlanks = nextVBlanks;
 }
 
 // Set the gameplay frame cap in FPS and refresh the active VBlank interval.
 void PortRenderSetFrameLimit(int limit)
 {
     gameplayFrameLimit = Port3dsSanitizeFrameLimit(limit);
-    frameVBlanks = (u32)Port3dsFrameLimitVBlanks(gameplayFrameLimit, titleFramePacing);
+    u32 nextVBlanks = (u32)Port3dsFrameLimitVBlanks(gameplayFrameLimit, titleFramePacing);
+    if (nextVBlanks != frameVBlanks)
+        Port3dsStereoPacingReset(stereoPacingState, nextVBlanks);
+    frameVBlanks = nextVBlanks;
 }
 
 float PortRenderGetFps()
@@ -9028,7 +9095,7 @@ void PortRenderSetStereoEnabled(bool enabled)
 
 bool PortRenderStereoActive()
 {
-    return stereoState.active;
+    return frameActive ? frameStereoActive : stereoState.active;
 }
 
 float PortRenderStereoSlider()
