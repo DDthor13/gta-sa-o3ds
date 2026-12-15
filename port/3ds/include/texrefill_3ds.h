@@ -311,6 +311,35 @@ inline size_t PortTexRefillPoolTargetBytes(const PortTexRefillQueue &queue, size
     return target > minBytes ? target : minBytes;
 }
 
+// Return the largest single texture payload in a built refill batch.
+inline size_t PortTexRefillBatchProbeBytes(const PortTexRefillBatch &batch)
+{
+    size_t largest = 0;
+    for (uint32_t i = 0; i < batch.count; i++) {
+        if (batch.items[i].bytes > largest)
+            largest = batch.items[i].bytes;
+    }
+    return largest;
+}
+
+// Verify contiguous linear space exists for the batch before issuing SD reads.
+inline bool PortTexRefillLinearReady(const PortTexRefillBatch &batch, bool (*canAlloc)(size_t),
+                                     bool (*releaseDeferred)(), size_t *outShortfall)
+{
+    if (outShortfall)
+        *outShortfall = 0;
+    size_t probeBytes = PortTexRefillBatchProbeBytes(batch);
+    if (probeBytes == 0 || !canAlloc)
+        return true;
+    if (canAlloc(probeBytes))
+        return true;
+    if (releaseDeferred && releaseDeferred() && canAlloc(probeBytes))
+        return true;
+    if (outShortfall)
+        *outShortfall = probeBytes;
+    return false;
+}
+
 // Streaming and texture-cache lifecycle hooks shared between streaming.cpp and texcache_reader_3ds.cpp.
 void PortTexCacheBeginTxdBuffer(const void *buffer, uint32_t cdPosn);
 void PortTexCacheEndTxdBuffer();

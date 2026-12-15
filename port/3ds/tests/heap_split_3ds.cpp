@@ -21,46 +21,49 @@ void TestFullGrant()
     CHECK(split.heap == 58396672);
     CHECK(split.heap + split.linear == split.granted);
     // Default caps hold both texture and streaming pools at maximum
-    CHECK(split.texture == 40 * MIB && split.streaming == 24 * MIB);
+    CHECK(split.texture == 34 * MIB && split.streaming == 22 * MIB);
     // Custom caps above defaults still fit within the reserves
-    PortHeapSplitSetCaps(&split, 48 * MIB, 26 * MIB);
-    CHECK(split.texture == 48 * MIB && split.streaming == 26 * MIB);
+    PortHeapSplitSetCaps(&split, 42 * MIB, 26 * MIB);
+    CHECK(split.texture == 42 * MIB && split.streaming == 26 * MIB);
     // Custom caps below defaults restrict both pools
-    PortHeapSplitSetCaps(&split, 32 * MIB, 20 * MIB);
-    CHECK(split.texture == 32 * MIB && split.streaming == 20 * MIB);
+    PortHeapSplitSetCaps(&split, 30 * MIB, 20 * MIB);
+    CHECK(split.texture == 30 * MIB && split.streaming == 20 * MIB);
     // Room left after the reserves cuts a cap
     PortHeapSplitSetCaps(&split, 64 * MIB, 32 * MIB);
-    CHECK(split.texture == 52 * MIB);
+    CHECK(split.texture == 42 * MIB);
     CHECK(split.streaming == 58396672 - GTASA_3DS_MAIN_STACK_SIZE - GTASA_3DS_HEAP_RESERVE);
 
     // Reference budget: 124 MiB limit, 8 MiB committed.
     split = PortHeapSplitForGrant(116 * MIB);
     CHECK(split.mode == PORT_HEAP_FULL);
     CHECK(split.heap == 56 * MIB && split.linear == 60 * MIB);
-    CHECK(split.texture == 40 * MIB && split.streaming == 24 * MIB);
+    CHECK(split.texture == 34 * MIB && split.streaming == 22 * MIB);
 
-    // Real 114,968 KiB grant clamps streaming below 24 MiB while keeping full reserves
+    // Real 114,968 KiB grant holds full 22 MiB streaming cap with extra heap headroom
     split = PortHeapSplitForGrant(114968 * 1024);
     CHECK(split.mode == PORT_HEAP_FULL);
     CHECK(split.heap == 53528 * 1024 && split.linear == 60 * MIB);
-    CHECK(split.texture == 40 * MIB);
+    CHECK(split.texture == 34 * MIB);
+    CHECK(split.streaming == 22 * MIB);
+    // Raising streaming cap above available heap room clamps to heap minus reserves
+    PortHeapSplitSetCaps(&split, 34 * MIB, 24 * MIB);
     CHECK(split.streaming == 23832 * 1024);
     CHECK(split.streaming == 53528 * 1024 - GTASA_3DS_MAIN_STACK_SIZE - GTASA_3DS_HEAP_RESERVE);
 
-    // Smallest grant keeping streaming pool at full 24 MiB cap
-    split = PortHeapSplitForGrant(GTASA_3DS_MAIN_STACK_SIZE + GTASA_3DS_HEAP_RESERVE + 24 * MIB + 60 * MIB);
+    // Smallest grant keeping streaming pool at full 22 MiB cap
+    split = PortHeapSplitForGrant(GTASA_3DS_MAIN_STACK_SIZE + GTASA_3DS_HEAP_RESERVE + 22 * MIB + 60 * MIB);
     CHECK(split.mode == PORT_HEAP_FULL);
-    CHECK(split.heap == 53 * MIB && split.linear == 60 * MIB);
-    CHECK(split.texture == 40 * MIB && split.streaming == 24 * MIB);
-    split = PortHeapSplitForGrant(GTASA_3DS_MAIN_STACK_SIZE + GTASA_3DS_HEAP_RESERVE + 24 * MIB + 60 * MIB - 0x1000);
+    CHECK(split.heap == 51 * MIB && split.linear == 60 * MIB);
+    CHECK(split.texture == 34 * MIB && split.streaming == 22 * MIB);
+    split = PortHeapSplitForGrant(GTASA_3DS_MAIN_STACK_SIZE + GTASA_3DS_HEAP_RESERVE + 22 * MIB + 60 * MIB - 0x1000);
     CHECK(split.mode == PORT_HEAP_FULL);
-    CHECK(split.texture == 40 * MIB && split.streaming == 24 * MIB - 0x1000);
+    CHECK(split.texture == 34 * MIB && split.streaming == 22 * MIB - 0x1000);
 
     // Smallest full grant clamps streaming to 21 MiB
     split = PortHeapSplitForGrant(GTASA_3DS_HEAP_MIN + 60 * MIB);
     CHECK(split.mode == PORT_HEAP_FULL);
     CHECK(split.heap == GTASA_3DS_HEAP_MIN && split.linear == 60 * MIB);
-    CHECK(split.texture == 40 * MIB && split.streaming == 21 * MIB);
+    CHECK(split.texture == 34 * MIB && split.streaming == 21 * MIB);
 }
 
 void TestReducedGrant()
@@ -74,28 +77,28 @@ void TestReducedGrant()
     CHECK(split.linear >= GTASA_3DS_LINEAR_MIN && split.linear < 60 * MIB);
     // Reduced linear grant reserves fixed overhead and gives remainder to texture pool
     CHECK(split.texture == split.linear - GTASA_3DS_LINEAR_RESERVE);
-    // Reduced mode leaves 50 MiB heap, 27.9 MiB texture, and 21 MiB streaming
+    // Reduced mode leaves 50 MiB heap, 16.7 MiB texture, and 21 MiB streaming
     CHECK(split.heap == 50 * MIB);
-    CHECK(split.texture == 27979776);
+    CHECK(split.texture == 17494016);
     CHECK(split.streaming == 21 * MIB);
     // Custom caps clamp to available linear and heap headroom
-    PortHeapSplitSetCaps(&split, 20 * MIB, 20 * MIB);
-    CHECK(split.texture == 20 * MIB && split.streaming == 20 * MIB);
+    PortHeapSplitSetCaps(&split, 12 * MIB, 20 * MIB);
+    CHECK(split.texture == 12 * MIB && split.streaming == 20 * MIB);
     PortHeapSplitSetCaps(&split, 48 * MIB, 32 * MIB);
-    CHECK(split.texture == 27979776 && split.streaming == 21 * MIB);
+    CHECK(split.texture == 17494016 && split.streaming == 21 * MIB);
 
     // One page below the full grant.
     split = PortHeapSplitForGrant(GTASA_3DS_HEAP_MIN + 60 * MIB - 0x1000);
     CHECK(split.mode == PORT_HEAP_REDUCED);
     CHECK(split.linear == 60 * MIB - 0x1000);
-    CHECK(split.texture == 40 * MIB && split.streaming == 21 * MIB);
+    CHECK(split.texture == 34 * MIB && split.streaming == 21 * MIB);
 
-    // Smallest grant keeping texture pool at full 40 MiB cap
-    split = PortHeapSplitForGrant(GTASA_3DS_HEAP_MIN + GTASA_3DS_LINEAR_RESERVE + 40 * MIB);
+    // Smallest grant keeping texture pool at full 34 MiB cap
+    split = PortHeapSplitForGrant(GTASA_3DS_HEAP_MIN + GTASA_3DS_LINEAR_RESERVE + 34 * MIB);
     CHECK(split.mode == PORT_HEAP_REDUCED);
-    CHECK(split.texture == 40 * MIB && split.streaming == 21 * MIB);
-    split = PortHeapSplitForGrant(GTASA_3DS_HEAP_MIN + GTASA_3DS_LINEAR_RESERVE + 40 * MIB - 0x1000);
-    CHECK(split.texture == 40 * MIB - 0x1000 && split.streaming == 21 * MIB);
+    CHECK(split.texture == 34 * MIB && split.streaming == 21 * MIB);
+    split = PortHeapSplitForGrant(GTASA_3DS_HEAP_MIN + GTASA_3DS_LINEAR_RESERVE + 34 * MIB - 0x1000);
+    CHECK(split.texture == 34 * MIB - 0x1000 && split.streaming == 21 * MIB);
 
     // Exactly the required minimum.
     split = PortHeapSplitForGrant(GTASA_3DS_HEAP_MIN + GTASA_3DS_LINEAR_MIN);
@@ -103,8 +106,8 @@ void TestReducedGrant()
     // Minimum reduced split requires 50 MiB heap and 19 MiB linear
     CHECK(split.heap == 50 * MIB && split.linear == 19 * MIB);
     CHECK(split.required == 69 * MIB);
-    // Minimum split still preserves 11 MiB texture and 21 MiB streaming pools
-    CHECK(split.texture == 11 * MIB && split.streaming == 21 * MIB);
+    // Minimum split still preserves 1 MiB texture above reserve and 21 MiB streaming
+    CHECK(split.texture == 1 * MIB && split.streaming == 21 * MIB);
 }
 
 void TestInsufficientGrant()
@@ -192,8 +195,10 @@ void TestMinimumDerivation()
     CHECK(GTASA_3DS_HEAP_MIN - GTASA_3DS_MAIN_STACK_SIZE - GTASA_3DS_HEAP_RESERVE <=
           GTASA_3DS_STREAMING_MEMORY_BUDGET);
     // Full linear heap fits texture budget alongside linear reserve and spare floor
+    CHECK(GTASA_3DS_LINEAR_RESERVE == 18 * MIB);
     CHECK(GTASA_3DS_LINEAR_HEAP_SIZE - GTASA_3DS_LINEAR_RESERVE >= GTASA_3DS_TEXTURE_BUDGET);
     CHECK(GTASA_3DS_LINEAR_HEAP_SIZE - GTASA_3DS_TEXTURE_BUDGET >= GTASA_3DS_LINEAR_SPARE);
+    CHECK(GTASA_3DS_LINEAR_RESERVE + GTASA_3DS_TEXTURE_BUDGET + GTASA_3DS_LINEAR_SPARE <= GTASA_3DS_LINEAR_HEAP_SIZE);
     CHECK(GTASA_3DS_HEAP_MIN == GTASA_3DS_HEAP_BUDGET + GTASA_3DS_MAIN_STACK_SIZE + MIB);
     CHECK(1612800 <= GTASA_3DS_SCREEN_LINEAR);
 }

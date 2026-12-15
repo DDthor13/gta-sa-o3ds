@@ -638,26 +638,51 @@ void PortMemoryTextureDequeued(size_t bytes)
 size_t PortMemoryTexturePoolFree()
 {
     // Queued storage is freed before reuse
-    uint32_t used = textureLinearCurrent - textureQueuedCurrent;
+    uint32_t used = textureLinearCurrent > textureQueuedCurrent ? textureLinearCurrent - textureQueuedCurrent : 0;
     size_t room = used < textureBudget ? textureBudget - used : 0;
     // Clamp texture pool headroom by available linear memory reserved for geometry.
     size_t linear = PortMemoryLinearRoom();
     return linear < room ? linear : room;
 }
 
+namespace {
+
+const unsigned int LINEAR_RECOVER_MAX_EVICTS = 32u;
+const unsigned int LINEAR_RECOVER_FLUSH_BATCH = 4u;
+const size_t LINEAR_RECOVER_MAX_BYTES = 4u * 1024u * 1024u;
+
 // Tracked on the main thread only without synchronization.
 size_t linearShortfall;
+size_t linearShortfallLargest;
+#ifndef __3DS__
+bool (*hostLinearCanAllocHook)(size_t bytes);
+#endif
+
+}  // namespace
 
 void PortMemoryLinearShortfall(size_t bytes)
 {
-    linearShortfall += bytes;
+    if (bytes == 0)
+        return;
+    linearShortfall = bytes > ((size_t)-1) - linearShortfall ? (size_t)-1 : linearShortfall + bytes;
+    if (bytes > linearShortfallLargest)
+        linearShortfallLargest = bytes;
+}
+
+size_t PortMemoryDrainLinearShortfall(size_t *largestOut)
+{
+    size_t bytes = linearShortfall;
+    size_t largest = linearShortfallLargest;
+    linearShortfall = 0;
+    linearShortfallLargest = 0;
+    if (largestOut)
+        *largestOut = largest;
+    return bytes;
 }
 
 size_t PortMemoryTakeLinearShortfall()
 {
-    size_t bytes = linearShortfall;
-    linearShortfall = 0;
-    return bytes;
+    return PortMemoryDrainLinearShortfall(NULL);
 }
 
 size_t PortMemoryLinearRoom()
@@ -666,6 +691,85 @@ size_t PortMemoryLinearRoom()
     PortGpuReleaseStatsGet(&release);
     size_t free = linearSpaceFree() + release.pendingBytes;
     return free > GTASA_3DS_LINEAR_SPARE ? free - GTASA_3DS_LINEAR_SPARE : 0;
+}
+
+#ifndef __3DS__
+void PortMemorySetHostLinearCanAlloc(bool (*hook)(size_t bytes))
+{
+    hostLinearCanAllocHook = hook;
+}
+#endif
+
+bool PortMemoryLinearCanAlloc(size_t bytes)
+{
+    if (bytes == 0)
+        return true;
+#ifdef __3DS__
+    void *probe = linearMemAlign(bytes, 128);
+    if (!probe)
+        return false;
+    linearFree(probe);
+    return true;
+#else
+    if (hostLinearCanAllocHook)
+        return hostLinearCanAllocHook(bytes);
+    return linearSpaceFree() >= bytes;
+#endif
+}
+
+bool PortMemoryRecoverLinearSpace(size_t needBytes, size_t probeBytes, bool (*evictOne)(void *),
+                                  bool (*releaseDeferred)(void *), void *user)
+{
+    if (probeBytes == 0) {
+        while (PortMemoryLinearRoom() < needBytes) {
+            if (!evictOne || !evictOne(user))
+                return false;
+        }
+        return true;
+    }
+
+    if (PortMemoryLinearRoom() >= needBytes && PortMemoryLinearCanAlloc(probeBytes))
+        return true;
+
+    // Drain any already-queued GPU releases before evicting resident assets.
+    if (releaseDeferred && releaseDeferred(user)) {
+        if (PortMemoryLinearRoom() >= needBytes && PortMemoryLinearCanAlloc(probeBytes))
+            return true;
+    }
+
+    size_t startFree = linearSpaceFree();
+    unsigned int evicted = 0u;
+    unsigned int sinceFlush = 0u;
+    bool stalled = false;
+    while (evicted < LINEAR_RECOVER_MAX_EVICTS) {
+        if (!evictOne || !evictOne(user)) {
+            stalled = true;
+            break;
+        }
+        evicted++;
+        sinceFlush++;
+        // Flush deferred GPU frees in small batches so released blocks coalesce before probing.
+        if (sinceFlush >= LINEAR_RECOVER_FLUSH_BATCH || evicted == LINEAR_RECOVER_MAX_EVICTS) {
+            if (releaseDeferred)
+                releaseDeferred(user);
+            sinceFlush = 0u;
+            if (PortMemoryLinearRoom() >= needBytes && PortMemoryLinearCanAlloc(probeBytes))
+                return true;
+            size_t currentFree = linearSpaceFree();
+            if (currentFree > startFree && currentFree - startFree >= LINEAR_RECOVER_MAX_BYTES)
+                break;
+        }
+    }
+
+    if (sinceFlush > 0u && releaseDeferred)
+        releaseDeferred(user);
+    if (PortMemoryLinearRoom() >= needBytes && PortMemoryLinearCanAlloc(probeBytes))
+        return true;
+
+    // Re-arm shortfall when capped mid-recovery so the next frame continues coalescing.
+    if (!stalled)
+        PortMemoryLinearShortfall(probeBytes);
+    return false;
 }
 
 void PortMemoryTextureAlloc(size_t bytes, int onVram)

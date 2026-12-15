@@ -8,7 +8,7 @@
 #define GTASA_3DS_HEAP_BUDGET (48 * 1024 * 1024)
 #define GTASA_3DS_LINEAR_HEAP_SIZE (60 * 1024 * 1024)
 // Maximum streaming pool budget; smaller memory grants scale this down.
-#define GTASA_3DS_STREAMING_MEMORY_BUDGET (24 * 1024 * 1024)
+#define GTASA_3DS_STREAMING_MEMORY_BUDGET (22 * 1024 * 1024)
 #define GTASA_3DS_STREAMING_BUFFER_SECTORS 1536
 #define GTASA_3DS_DECODER_BUDGET (4 * 1024 * 1024)
 #define GTASA_3DS_DECODER_STACK_SIZE (128 * 1024)
@@ -28,11 +28,11 @@
 // Each 96 KiB stream slot holds 512 ms of 48 kHz stereo audio.
 #define GTASA_3DS_AUDIO_STREAM_SLOT_SIZE 0x18000
 // Maximum texture pool budget; smaller memory grants scale this down.
-#define GTASA_3DS_TEXTURE_BUDGET (40 * 1024 * 1024)
+#define GTASA_3DS_TEXTURE_BUDGET (34 * 1024 * 1024)
 // Texture pool headroom reserved for non-streamed textures.
 #define GTASA_3DS_TEXTURE_POOL_RESERVE (1024 * 1024)
 // Minimum free linear memory kept available outside the texture pool.
-#define GTASA_3DS_LINEAR_SPARE (4 * 1024 * 1024)
+#define GTASA_3DS_LINEAR_SPARE (8 * 1024 * 1024)
 #define GTASA_3DS_LOCKED_TEXTURE_BUDGET (8 * 1024 * 1024)
 #define GTASA_3DS_TEXTURE_CONVERSION_BUDGET (4 * 1024 * 1024)
 #define GTASA_3DS_RENDER_TARGET_BUDGET (3 * 1024 * 1024)
@@ -112,6 +112,20 @@ void PortMemoryRenderTargetFree(size_t bytes);
 
 #ifdef __cplusplus
 }
+
+// Return true when linear RAM can satisfy a 128-byte-aligned contiguous allocation.
+bool PortMemoryLinearCanAlloc(size_t bytes);
+// Drain accumulated linear shortfall bytes and return the largest single failed allocation.
+size_t PortMemoryDrainLinearShortfall(size_t *largestOut);
+// Evict LRU assets and drain deferred frees until room and contiguous probe succeed.
+bool PortMemoryRecoverLinearSpace(size_t needBytes, size_t probeBytes, bool (*evictOne)(void *),
+                                  bool (*releaseDeferred)(void *), void *user);
+// Reclaim pending deferred GPU releases between frames; returns false if none pending.
+bool PortRenderReleaseDeferred();
+#ifndef __3DS__
+// Install a host-test callback overriding contiguous linear allocation probes.
+void PortMemorySetHostLinearCanAlloc(bool (*hook)(size_t bytes));
+#endif
 
 class PortMemoryDecoderScope
 {

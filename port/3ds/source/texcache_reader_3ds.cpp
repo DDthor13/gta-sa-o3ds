@@ -660,6 +660,13 @@ void PortTexCacheRefillStep(uint32_t deadlineUs)
     if (!PortTexRefillCanStartRead(0, memUsage.freeHeap, refillBatch.readBytes, false, havePressure, lastPressureUs,
                                    nowUs))
         return;
+    size_t shortfallBytes = 0;
+    if (!PortTexRefillLinearReady(refillBatch, PortMemoryLinearCanAlloc, PortRenderReleaseDeferred, &shortfallBytes)) {
+        if (shortfallBytes)
+            PortMemoryLinearShortfall(shortfallBytes);
+        PortTexCacheNotePressure();
+        return;
+    }
     stagingBuf = (uint8_t *)malloc(refillBatch.readBytes);
     if (!stagingBuf) {
         PortTexCacheNotePressure();

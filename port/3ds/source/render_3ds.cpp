@@ -2460,27 +2460,21 @@ void ClearVramPendingQueue()
 
 inline void NoteVramTextureUse(RasterData *data)
 {
-    if (!data)
-        return;
-    if (data->vramLastUsedFrame == frameSerial && (data->vramGameTex || data->vramQueued || data->vramNoPromote))
+    if (!data || data->vramLastUsedFrame == frameSerial)
         return;
     if (!data->allocated || data->cameraCopy || data->offscreenTarget)
         return;
     if (data->vramGameTex) {
-        if (data->vramLastUsedFrame != frameSerial) {
-            data->vramLastUsedFrame = frameSerial;
-            TouchVramGameTextureLru(data);
-        }
+        data->vramLastUsedFrame = frameSerial;
+        TouchVramGameTextureLru(data);
         return;
     }
     if (!vramTexEnabled || data->vram || data->vramNoPromote || data->substituted || data->pixels)
         return;
-    if (data->gpuBytes < 16u || (data->gpuBytes & 15u) != 0u ||
-        data->gpuBytes > PORT_VRAM_TEX_MAX_SINGLE_BYTES)
+    if (!PortVramTexCandidateEligible(data->gpuBytes))
         return;
+    data->vramUseHits = PortVramTexNextFrameHits(data->vramLastUsedFrame, data->vramUseHits, frameSerial);
     data->vramLastUsedFrame = frameSerial;
-    if (data->vramUseHits < 0xffffffffu)
-        data->vramUseHits++;
     if (data->vramUseHits >= PORT_VRAM_TEX_PROMOTE_HITS && !data->vramQueued) {
         if (vramPendingRing.Push(data))
             data->vramQueued = true;
@@ -2503,8 +2497,10 @@ bool DemoteVramGameTexture(RasterData *data, bool gpuAlreadyIdle, bool immediate
     void *linearDst = linearAlloc(bytes);
     if (!linearDst && !frameActive && ReleaseDeferred())
         linearDst = linearAlloc(bytes);
-    if (!linearDst)
+    if (!linearDst) {
+        PortMemoryLinearShortfall(bytes);
         return false;
+    }
     if (((uintptr_t)linearDst & 15u) != 0u) {
         linearFree(linearDst);
         return false;
@@ -2633,8 +2629,10 @@ void PromoteVramGameTextures()
                                          data->gpuBytes, data->vramUseHits, vramSpaceFree(), vramGameTexBytes) &&
                vramListHead &&
                PortVramTexIsStale(frameSerial, vramListHead->vramLastUsedFrame, PORT_VRAM_TEX_STALE_FRAMES)) {
-            if (!DemoteVramGameTexture(vramListHead, true, true))
+            RasterData *victim = vramListHead;
+            if (!DemoteVramGameTexture(victim, true, true))
                 break;
+            victim->vramUseHits = 0u;
             vramEvictedCount++;
             evictedThisFrame++;
         }
@@ -3063,20 +3061,27 @@ bool suppressTextureDegrade = false;
 unsigned decodedMipSkipped = 0;
 unsigned decodedMipDropped = 0;
 
-// Ensure texture pool budget fits bytes, reclaiming deferred frees when safe:
-// - between frames, wait for GPU completion so pending deletions free pool space
+// Ensure texture pool budget and linear spare fit bytes, reclaiming deferred frees when safe:
+// - between frames, wait for GPU completion so pending deletions free pool and linear room
 // - inside an active frame, deferred storage stays live for in-flight draw commands
 bool TexturePoolFits(size_t bytes)
 {
     size_t budget = PortMemoryTextureBudget();
-    if (gpuTextureBytes <= budget && bytes <= budget - gpuTextureBytes)
+    size_t liveLinear = linearSpaceFree();
+    bool poolOk = gpuTextureBytes <= budget && bytes <= budget - gpuTextureBytes;
+    bool linearOk = liveLinear >= GTASA_3DS_LINEAR_SPARE && bytes <= liveLinear - GTASA_3DS_LINEAR_SPARE;
+    if (poolOk && linearOk)
         return true;
-    if (frameActive || !gspHasGpuRight() || PortSuspendExiting() || bytes > PortMemoryTexturePoolFree())
+    if (bytes > PortMemoryTexturePoolFree() || PortMemoryLinearRoom() < bytes)
         return false;
-    C3Di_RenderQueueWaitDone();
-    PortGpuReleaseFrameBegin();
-    releaseWaits++;
-    return gpuTextureBytes <= budget && bytes <= budget - gpuTextureBytes;
+    if (frameActive)
+        return poolOk && PortMemoryLinearRoom() >= bytes;
+    if (!ReleaseDeferred())
+        return false;
+    liveLinear = linearSpaceFree();
+    poolOk = gpuTextureBytes <= budget && bytes <= budget - gpuTextureBytes;
+    linearOk = liveLinear >= GTASA_3DS_LINEAR_SPARE && bytes <= liveLinear - GTASA_3DS_LINEAR_SPARE;
+    return poolOk && linearOk;
 }
 
 // Wait for GPU and free pending deferred storage; returns false if none pending
@@ -3118,7 +3123,10 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
         level0 = width * height * 4;
     }
     size_t bytes = C3D_TexCalcTotalSize(level0, maxLevel);
-    if ((pendingEtcFormat >= 0 && PortRenderRefusingEtc()) || !TexturePoolFits(bytes)) {
+    bool refusingEtc = pendingEtcFormat >= 0 && PortRenderRefusingEtc();
+    if (refusingEtc || !TexturePoolFits(bytes)) {
+        if (!refusingEtc && PortMemoryLinearRoom() < bytes)
+            PortMemoryLinearShortfall(bytes);
         if (degrade)
             return DegradeTexture(data, maxLevel, alpha, bytes);
         if (!suppressTextureDegrade)
@@ -3131,6 +3139,7 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
     if (!created && !frameActive && ReleaseDeferred())
         created = C3D_TexInitWithParams(&data->texture, NULL, params);
     if (!created) {
+        PortMemoryLinearShortfall(bytes);
         if (suppressTextureDegrade)
             return false;
         // Pool budget allowed allocation, but linear heap fragmentation prevented C3D_TexInitWithParams
@@ -7415,8 +7424,7 @@ void NoteFarVramCandidate(RasterData *data)
     if (data->vramGameTex) {
         wantNote = data->vramLastUsedFrame != farVerify.frameSerial;
     } else if (vramTexEnabled && !data->vram && !data->vramNoPromote && !data->vramQueued && !data->substituted &&
-               !data->pixels && data->gpuBytes >= 16u && (data->gpuBytes & 15u) == 0u &&
-               data->gpuBytes <= PORT_VRAM_TEX_MAX_SINGLE_BYTES) {
+               !data->pixels && PortVramTexCandidateEligible(data->gpuBytes)) {
         wantNote = data->vramLastUsedFrame != farVerify.frameSerial;
     }
     if (!wantNote)

@@ -7,19 +7,18 @@
 #define GTASA_3DS_HEAP_MARGIN (1024 * 1024)
 #define GTASA_3DS_HEAP_MIN (GTASA_3DS_HEAP_BUDGET + GTASA_3DS_MAIN_STACK_SIZE + GTASA_3DS_HEAP_MARGIN)
 
-// Linear minimum from measured use:
+// Linear minimum from measured startup use:
 // - texture cap 16 MiB
 // - gfx framebuffers 1,612,800 bytes
 // - citro3d command buffer 262,144 bytes
 // - audio output 8,192 bytes
 // - headroom 256 KiB, 18.1 MiB total, rounded up
-// - includes an 11 MiB texture pool plus the linear reserve
 #define GTASA_3DS_LINEAR_MIN (19 * 1024 * 1024)
 
 // Reserves subtracted from linear and heap sizes before sizing dynamic pools:
-// - linear reserve covers non-texture allocations (6.2 MB measured)
+// - linear reserve covers instanced geometry, transient ring, framebuffers, and audio
 // - heap reserve covers non-streaming allocations (27 to 28 MB measured)
-#define GTASA_3DS_LINEAR_RESERVE (8 * 1024 * 1024)
+#define GTASA_3DS_LINEAR_RESERVE (18 * 1024 * 1024)
 #define GTASA_3DS_HEAP_RESERVE (28 * 1024 * 1024)
 
 // Message-only start: gfx, bottom console, main stack.

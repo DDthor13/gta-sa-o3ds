@@ -156,9 +156,9 @@ void TestReservationBudgets()
     const size_t referenceHeapSize = (124 - 8 - 60) * 1024 * 1024;
     CHECK(referenceHeapSize == 56 * 1024 * 1024);
     CHECK(GTASA_3DS_LINEAR_HEAP_SIZE == 60 * 1024 * 1024);
-    CHECK(GTASA_3DS_TEXTURE_BUDGET == 40 * 1024 * 1024);
-    CHECK(GTASA_3DS_STREAMING_MEMORY_BUDGET == 24 * 1024 * 1024);
-    CHECK(GTASA_3DS_LINEAR_SPARE == 4 * 1024 * 1024);
+    CHECK(GTASA_3DS_TEXTURE_BUDGET == 34 * 1024 * 1024);
+    CHECK(GTASA_3DS_STREAMING_MEMORY_BUDGET == 22 * 1024 * 1024);
+    CHECK(GTASA_3DS_LINEAR_SPARE == 8 * 1024 * 1024);
     CHECK(GTASA_3DS_HEAP_BUDGET + GTASA_3DS_MAIN_STACK_SIZE <= referenceHeapSize);
     CHECK(GTASA_3DS_STREAMING_MEMORY_BUDGET + GTASA_3DS_DECODER_BUDGET +
               GTASA_3DS_AUDIO_PCM_BUDGET + GTASA_3DS_LOCKED_TEXTURE_BUDGET +
@@ -171,8 +171,8 @@ void TestReservationBudgets()
     PortMemorySnapshot("reservations");
     CHECK(strstr(heapEvent, "heapSize=58720256 linearSize=62914560") != NULL);
     CHECK(strstr(heapEvent, "/50331648") != NULL);
-    CHECK(strstr(streamingEvent, "residentHW=0/25165824") != NULL);
-    CHECK(strstr(rendererEvent, "textureHW=0/41943040") != NULL);
+    CHECK(strstr(streamingEvent, "residentHW=0/23068672") != NULL);
+    CHECK(strstr(rendererEvent, "textureHW=0/35651584") != NULL);
 }
 
 void TestAllocator()
@@ -323,12 +323,12 @@ void TestTexturePool()
 {
     CHECK(PortMemoryTextureBudget() == GTASA_3DS_TEXTURE_BUDGET);
     CHECK(PortMemoryStreamingBudget() == GTASA_3DS_STREAMING_MEMORY_BUDGET);
-    CHECK(PortMemoryTextureBudget() == 40 * 1024 * 1024);
-    CHECK(PortMemoryStreamingBudget() == 24 * 1024 * 1024);
-    CHECK(PortMemoryTexturePoolFree() == 40 * 1024 * 1024);
-    PortMemorySetBudgets(27979776, 21 * 1024 * 1024);
-    CHECK(PortMemoryTextureBudget() == 27979776 && PortMemoryStreamingBudget() == 21 * 1024 * 1024);
-    CHECK(PortMemoryTexturePoolFree() == 27979776);
+    CHECK(PortMemoryTextureBudget() == 34 * 1024 * 1024);
+    CHECK(PortMemoryStreamingBudget() == 22 * 1024 * 1024);
+    CHECK(PortMemoryTexturePoolFree() == 34 * 1024 * 1024);
+    PortMemorySetBudgets(17494016, 21 * 1024 * 1024);
+    CHECK(PortMemoryTextureBudget() == 17494016 && PortMemoryStreamingBudget() == 21 * 1024 * 1024);
+    CHECK(PortMemoryTexturePoolFree() == 17494016);
     PortMemorySetBudgets(1000, 500);
     CHECK(PortMemoryTextureBudget() == 1000 && PortMemoryStreamingBudget() == 500);
     PortMemoryTextureAlloc(800, 0);
@@ -373,6 +373,162 @@ void TestLinearRoom()
     CHECK(PortMemoryTexturePoolFree() == 800);
     PortMemoryTextureFree(200, 0);
     PortMemorySetBudgets(GTASA_3DS_TEXTURE_BUDGET, GTASA_3DS_STREAMING_MEMORY_BUDGET);
+}
+
+struct FragRecoverySim {
+    size_t maxContig;
+    size_t bytesPerEvict;
+    size_t pendingReleaseBytes;
+    unsigned int evictBudget;
+    unsigned int evicts;
+    unsigned int flushes;
+    unsigned int flushToCoalesce;
+    size_t coalescedContig;
+    unsigned int probeCalls;
+};
+
+FragRecoverySim *activeFragSim;
+
+bool FakeCanAllocProbe(size_t bytes)
+{
+    if (!activeFragSim)
+        return fakeLinearFree >= bytes;
+    activeFragSim->probeCalls++;
+    return activeFragSim->maxContig >= bytes;
+}
+
+void ReleaseSimulatedLinear(void *, size_t bytes)
+{
+    fakeLinearFree += (u32)bytes;
+}
+
+bool FakeEvictOne(void *user)
+{
+    FragRecoverySim *sim = (FragRecoverySim *)user;
+    if (sim->evicts >= sim->evictBudget)
+        return false;
+    sim->evicts++;
+    if (sim->bytesPerEvict) {
+        PortGpuReleaseDefer(ReleaseSimulatedLinear, NULL, sim->bytesPerEvict);
+        sim->pendingReleaseBytes += sim->bytesPerEvict;
+    }
+    return true;
+}
+
+bool FakeReleaseDeferred(void *user)
+{
+    FragRecoverySim *sim = (FragRecoverySim *)user;
+    PortGpuReleaseStats stats;
+    PortGpuReleaseStatsGet(&stats);
+    if (!stats.pending)
+        return false;
+    PortGpuReleaseFrameBegin();
+    sim->pendingReleaseBytes = 0;
+    sim->flushes++;
+    if (sim->flushToCoalesce && sim->flushes >= sim->flushToCoalesce)
+        sim->maxContig = sim->coalescedContig;
+    return true;
+}
+
+// Verify shortfall draining, contiguous probing, and bounded fragmentation recovery
+void TestLinearFragmentationRecovery()
+{
+    size_t largest = 999;
+    CHECK(PortMemoryDrainLinearShortfall(&largest) == 0 && largest == 0);
+    PortMemoryLinearShortfall(0);
+    CHECK(PortMemoryDrainLinearShortfall(&largest) == 0 && largest == 0);
+    PortMemoryLinearShortfall(32768);
+    PortMemoryLinearShortfall(131072);
+    PortMemoryLinearShortfall(65536);
+    CHECK(PortMemoryDrainLinearShortfall(&largest) == 32768 + 131072 + 65536);
+    CHECK(largest == 131072);
+    CHECK(PortMemoryDrainLinearShortfall(&largest) == 0 && largest == 0);
+
+    // Default host probe uses linearSpaceFree when no hook is installed
+    fakeLinearFree = 128 * 1024;
+    CHECK(PortMemoryLinearCanAlloc(0));
+    CHECK(PortMemoryLinearCanAlloc(128 * 1024));
+    CHECK(!PortMemoryLinearCanAlloc(128 * 1024 + 1));
+
+    // Fragmented heap with plenty of total room still evicts and flushes until contiguous block coalesces
+    FragRecoverySim sim;
+    memset(&sim, 0, sizeof(sim));
+    activeFragSim = &sim;
+    PortMemorySetHostLinearCanAlloc(FakeCanAllocProbe);
+    fakeLinearFree = GTASA_3DS_LINEAR_SPARE + 4 * 1024 * 1024;
+    sim.maxContig = 32 * 1024;
+    sim.bytesPerEvict = 256 * 1024;
+    sim.evictBudget = 40;
+    sim.flushToCoalesce = 2;
+    sim.coalescedContig = 256 * 1024;
+    CHECK(PortMemoryLinearRoom() == 4 * 1024 * 1024);
+    CHECK(!PortMemoryLinearCanAlloc(131072));
+    CHECK(PortMemoryRecoverLinearSpace(131072, 131072, FakeEvictOne, FakeReleaseDeferred, &sim));
+    CHECK(sim.evicts == 8);
+    CHECK(sim.flushes == 2);
+    CHECK(PortMemoryTakeLinearShortfall() == 0);
+
+    // Pending deferred frees clear fragmentation on initial drain with zero evictions
+    memset(&sim, 0, sizeof(sim));
+    fakeLinearFree = GTASA_3DS_LINEAR_SPARE + 2 * 1024 * 1024;
+    sim.maxContig = 16 * 1024;
+    sim.evictBudget = 16;
+    sim.flushToCoalesce = 1;
+    sim.coalescedContig = 131072;
+    CHECK(PortGpuReleaseDefer(ReleaseSimulatedLinear, NULL, 131072));
+    CHECK(PortMemoryRecoverLinearSpace(131072, 131072, FakeEvictOne, FakeReleaseDeferred, &sim));
+    CHECK(sim.evicts == 0);
+    CHECK(sim.flushes == 1);
+    CHECK(PortMemoryTakeLinearShortfall() == 0);
+
+    // Per-frame eviction cap (32 models) stops cleanly and re-arms shortfall for the next frame
+    memset(&sim, 0, sizeof(sim));
+    fakeLinearFree = GTASA_3DS_LINEAR_SPARE + 2 * 1024 * 1024;
+    sim.maxContig = 16 * 1024;
+    sim.bytesPerEvict = 64 * 1024;
+    sim.evictBudget = 100;
+    sim.flushToCoalesce = 0;
+    CHECK(!PortMemoryRecoverLinearSpace(131072, 131072, FakeEvictOne, FakeReleaseDeferred, &sim));
+    CHECK(sim.evicts == 32);
+    CHECK(sim.flushes == 8);
+    CHECK(PortMemoryDrainLinearShortfall(&largest) == 131072 && largest == 131072);
+
+    // Per-frame 4 MiB byte cap stops mid-recovery and re-arms shortfall
+    memset(&sim, 0, sizeof(sim));
+    fakeLinearFree = GTASA_3DS_LINEAR_SPARE + 1024 * 1024;
+    sim.maxContig = 16 * 1024;
+    sim.bytesPerEvict = 512 * 1024;
+    sim.evictBudget = 100;
+    sim.flushToCoalesce = 0;
+    CHECK(!PortMemoryRecoverLinearSpace(131072, 131072, FakeEvictOne, FakeReleaseDeferred, &sim));
+    CHECK(sim.evicts == 8);
+    CHECK(sim.flushes == 2);
+    CHECK(PortMemoryDrainLinearShortfall(&largest) == 131072 && largest == 131072);
+
+    // Evictor stall flushes trailing partial batch and avoids infinite shortfall re-arm
+    memset(&sim, 0, sizeof(sim));
+    fakeLinearFree = GTASA_3DS_LINEAR_SPARE + 1024 * 1024;
+    sim.maxContig = 16 * 1024;
+    sim.bytesPerEvict = 64 * 1024;
+    sim.evictBudget = 2;
+    sim.flushToCoalesce = 0;
+    CHECK(!PortMemoryRecoverLinearSpace(131072, 131072, FakeEvictOne, FakeReleaseDeferred, &sim));
+    CHECK(sim.evicts == 2);
+    CHECK(sim.flushes == 1);
+    CHECK(PortMemoryTakeLinearShortfall() == 0);
+
+    // Zero probe bytes keeps proactive streaming fast path free of contiguous probe overhead
+    memset(&sim, 0, sizeof(sim));
+    fakeLinearFree = GTASA_3DS_LINEAR_SPARE + 512 * 1024;
+    sim.maxContig = 0;
+    sim.evictBudget = 10;
+    CHECK(PortMemoryRecoverLinearSpace(256 * 1024, 0, FakeEvictOne, FakeReleaseDeferred, &sim));
+    CHECK(sim.evicts == 0 && sim.flushes == 0 && sim.probeCalls == 0);
+
+    PortMemorySetHostLinearCanAlloc(NULL);
+    activeFragSim = NULL;
+    PortGpuReleaseFrameBegin();
+    fakeLinearFree = 60 * 1024 * 1024;
 }
 
 // Verify newlib stdio and tzset allocations free cleanly via _free_r
@@ -453,6 +609,7 @@ int main()
     TestReservationBudgets();
     TestTexturePool();
     TestLinearRoom();
+    TestLinearFragmentationRecovery();
     TestAllocator();
     TestNewlibFreeR();
     TestMainWatermark();

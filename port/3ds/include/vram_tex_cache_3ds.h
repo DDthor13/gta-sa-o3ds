@@ -7,10 +7,12 @@
 // Reserve 2.0 MiB free VRAM for wide targets, bloom, shadows, and camera copies.
 const size_t PORT_VRAM_TEX_RESERVE_BYTES = 2048u * 1024u;
 const size_t PORT_VRAM_TEX_CAP_BYTES = 2560u * 1024u;
+// Skip small textures so linear memory avoids fine-grained fragmentation churn.
+const size_t PORT_VRAM_TEX_MIN_SINGLE_BYTES = 16384u;
 const size_t PORT_VRAM_TEX_MAX_SINGLE_BYTES = 131072u;
-const uint32_t PORT_VRAM_TEX_PROMOTE_HITS = 8u;
+const uint32_t PORT_VRAM_TEX_PROMOTE_HITS = 90u;
 const uint32_t PORT_VRAM_TEX_PROMOTE_PER_FRAME = 4u;
-const uint32_t PORT_VRAM_TEX_STALE_FRAMES = 180u;
+const uint32_t PORT_VRAM_TEX_STALE_FRAMES = 600u;
 const uint32_t PORT_VRAM_TEX_EVICT_PER_FRAME = 2u;
 const size_t PORT_VRAM_TEX_PENDING_MAX = 16u;
 
@@ -20,6 +22,21 @@ struct PortVramTexEntry {
     bool eligible;
 };
 
+// Return true when texture storage size meets alignment and VRAM promotion bounds.
+inline bool PortVramTexCandidateEligible(size_t bytes)
+{
+    return bytes >= PORT_VRAM_TEX_MIN_SINGLE_BYTES && (bytes & 15u) == 0u &&
+           bytes <= PORT_VRAM_TEX_MAX_SINGLE_BYTES;
+}
+
+// Return updated distinct-frame hit count without re-counting calls in the same frame.
+inline uint32_t PortVramTexNextFrameHits(uint32_t lastUsedFrame, uint32_t useHits, uint32_t frameSerial)
+{
+    if (lastUsedFrame == frameSerial)
+        return useHits;
+    return useHits < 0xffffffffu ? useHits + 1u : useHits;
+}
+
 // Return true when a linear texture meets size, residency, hit, and VRAM reserve rules.
 inline bool PortVramTexShouldPromote(bool enabled, bool allocated, bool alreadyVram, bool cameraCopy,
                                      bool offscreenTarget, bool substituted, bool locked, size_t bytes,
@@ -27,7 +44,7 @@ inline bool PortVramTexShouldPromote(bool enabled, bool allocated, bool alreadyV
 {
     if (!enabled || !allocated || alreadyVram || cameraCopy || offscreenTarget || substituted || locked)
         return false;
-    if (bytes < 16u || (bytes & 15u) != 0u || bytes > PORT_VRAM_TEX_MAX_SINGLE_BYTES)
+    if (!PortVramTexCandidateEligible(bytes))
         return false;
     if (useHits < PORT_VRAM_TEX_PROMOTE_HITS)
         return false;

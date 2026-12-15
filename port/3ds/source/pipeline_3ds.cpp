@@ -4333,6 +4333,7 @@ bool PortGeoCacheBuildAtomic(int modelIndex, const uint8_t *buffer, uint32_t buf
     if (!storage && PortRenderReleaseDeferred())
         storage = (RwUInt8 *)linearAlloc(view.blockBytes);
     if (!storage) {
+        PortMemoryLinearShortfall(view.blockBytes);
         free(heapGroups);
         return false;
     }

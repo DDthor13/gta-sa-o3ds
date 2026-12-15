@@ -647,7 +647,7 @@ static void ReportQueue(CStreamingInfo *start, CStreamingInfo *end, int32 reques
     PortStreamQueue((unsigned int)requested, oldest);
 }
 
-static void MakeLinearSpaceFor(int32 bytes);
+static void MakeLinearSpaceFor(size_t bytes, size_t probeBytes = 0);
 
 // Keep requested entries queued while a dependency loads and clear once finished.
 static bool IsStatusLoading(int32 status)
@@ -793,11 +793,12 @@ void CStreaming::Update()
 
 #ifdef PLATFORM_3DS
     // Evict resident assets before loading if linear allocation reported a shortfall.
-    size_t shortfall = PortMemoryTakeLinearShortfall();
+    size_t probeBytes = 0;
+    size_t shortfall = PortMemoryDrainLinearShortfall(&probeBytes);
     if (shortfall)
     {
         PortTexCacheNotePressure();
-        MakeLinearSpaceFor((int32)shortfall);
+        MakeLinearSpaceFor(shortfall, probeBytes);
     }
 #endif
     LoadRequestedModels();
@@ -1274,14 +1275,20 @@ static void MakeTexturePoolSpaceFor(size_t bytes)
     }
 }
 
-// Evict LRU assets when linear RAM falls below the model's streaming image size.
-static void MakeLinearSpaceFor(int32 bytes)
+static bool EvictLeastUsedModelForLinear(void *)
 {
-    while (PortMemoryLinearRoom() < (size_t)bytes)
-    {
-        if (!CStreaming::RemoveLeastUsedModel(STRFLAG_LOADSCENE))
-            return;
-    }
+    return CStreaming::RemoveLeastUsedModel(STRFLAG_LOADSCENE);
+}
+
+static bool ReleaseDeferredForLinear(void *)
+{
+    return PortRenderReleaseDeferred();
+}
+
+// Evict LRU assets until linear room and contiguous allocation satisfy the demand.
+static void MakeLinearSpaceFor(size_t bytes, size_t probeBytes)
+{
+    PortMemoryRecoverLinearSpace(bytes, probeBytes, EvictLeastUsedModelForLinear, ReleaseDeferredForLinear, NULL);
 }
 #endif
 
@@ -1923,7 +1930,7 @@ bool CStreaming::ProcessLoadingChannel(int32 ch)
                     MakeSpaceFor(size * CDSTREAM_SECTOR_SIZE);
 #ifdef PLATFORM_3DS
                 if (index < RESOURCE_ID_TXD)
-                    MakeLinearSpaceFor(size * CDSTREAM_SECTOR_SIZE);
+                    MakeLinearSpaceFor(size > 0 ? (size_t)size * CDSTREAM_SECTOR_SIZE : 0, 0);
                 PortStreamEvictEnd();
                 PortStreamConvertBegin();
 #endif

@@ -21,10 +21,11 @@ void CheckConstants()
 {
     CHECK(PORT_VRAM_TEX_RESERVE_BYTES == 2048u * 1024u);
     CHECK(PORT_VRAM_TEX_CAP_BYTES == 2560u * 1024u);
+    CHECK(PORT_VRAM_TEX_MIN_SINGLE_BYTES == 16384u);
     CHECK(PORT_VRAM_TEX_MAX_SINGLE_BYTES == 131072u);
-    CHECK(PORT_VRAM_TEX_PROMOTE_HITS == 8u);
+    CHECK(PORT_VRAM_TEX_PROMOTE_HITS == 90u);
     CHECK(PORT_VRAM_TEX_PROMOTE_PER_FRAME == 4u);
-    CHECK(PORT_VRAM_TEX_STALE_FRAMES == 180u);
+    CHECK(PORT_VRAM_TEX_STALE_FRAMES == 600u);
     CHECK(PORT_VRAM_TEX_EVICT_PER_FRAME == 2u);
     CHECK(PORT_VRAM_TEX_PENDING_MAX == 16u);
 }
@@ -34,12 +35,24 @@ void CheckPromotionPolicy()
     const size_t okBytes = 43696u;
     const size_t okFree = PORT_VRAM_TEX_RESERVE_BYTES + okBytes;
 
+    // Candidate size eligibility enforces 16 KiB floor, 16-byte alignment, and 128 KiB cap.
+    CHECK(!PortVramTexCandidateEligible(0u));
+    CHECK(!PortVramTexCandidateEligible(16u));
+    CHECK(!PortVramTexCandidateEligible(4096u));
+    CHECK(!PortVramTexCandidateEligible(PORT_VRAM_TEX_MIN_SINGLE_BYTES - 16u));
+    CHECK(!PortVramTexCandidateEligible(PORT_VRAM_TEX_MIN_SINGLE_BYTES + 8u));
+    CHECK(PortVramTexCandidateEligible(PORT_VRAM_TEX_MIN_SINGLE_BYTES));
+    CHECK(PortVramTexCandidateEligible(okBytes));
+    CHECK(PortVramTexCandidateEligible(PORT_VRAM_TEX_MAX_SINGLE_BYTES));
+    CHECK(!PortVramTexCandidateEligible(PORT_VRAM_TEX_MAX_SINGLE_BYTES + 16u));
+
     // Baseline eligible hot texture promotes cleanly.
     CHECK(PortVramTexShouldPromote(true, true, false, false, false, false, false, okBytes,
                                    PORT_VRAM_TEX_PROMOTE_HITS, okFree, 0u));
-    CHECK(PortVramTexShouldPromote(true, true, false, false, false, false, false, 16u,
-                                   PORT_VRAM_TEX_PROMOTE_HITS + 50u, PORT_VRAM_TEX_RESERVE_BYTES + 16u,
-                                   PORT_VRAM_TEX_CAP_BYTES - 16u));
+    CHECK(PortVramTexShouldPromote(true, true, false, false, false, false, false, PORT_VRAM_TEX_MIN_SINGLE_BYTES,
+                                   PORT_VRAM_TEX_PROMOTE_HITS + 50u,
+                                   PORT_VRAM_TEX_RESERVE_BYTES + PORT_VRAM_TEX_MIN_SINGLE_BYTES,
+                                   PORT_VRAM_TEX_CAP_BYTES - PORT_VRAM_TEX_MIN_SINGLE_BYTES));
     CHECK(PortVramTexShouldPromote(true, true, false, false, false, false, false, PORT_VRAM_TEX_MAX_SINGLE_BYTES,
                                    PORT_VRAM_TEX_PROMOTE_HITS,
                                    PORT_VRAM_TEX_RESERVE_BYTES + PORT_VRAM_TEX_MAX_SINGLE_BYTES,
@@ -61,12 +74,14 @@ void CheckPromotionPolicy()
     CHECK(!PortVramTexShouldPromote(true, true, false, false, false, false, true, okBytes,
                                     PORT_VRAM_TEX_PROMOTE_HITS, okFree, 0u));
 
-    // Reject bad size, alignment, hit threshold, cap overrun, and reserve breach.
+    // Reject sub-floor size, bad alignment, low hit count, cap overrun, and reserve breach.
     CHECK(!PortVramTexShouldPromote(true, true, false, false, false, false, false, 0u,
                                     PORT_VRAM_TEX_PROMOTE_HITS, okFree, 0u));
-    CHECK(!PortVramTexShouldPromote(true, true, false, false, false, false, false, 15u,
+    CHECK(!PortVramTexShouldPromote(true, true, false, false, false, false, false, 16u,
                                     PORT_VRAM_TEX_PROMOTE_HITS, okFree, 0u));
-    CHECK(!PortVramTexShouldPromote(true, true, false, false, false, false, false, 32u + 8u,
+    CHECK(!PortVramTexShouldPromote(true, true, false, false, false, false, false, PORT_VRAM_TEX_MIN_SINGLE_BYTES - 16u,
+                                    PORT_VRAM_TEX_PROMOTE_HITS, okFree, 0u));
+    CHECK(!PortVramTexShouldPromote(true, true, false, false, false, false, false, PORT_VRAM_TEX_MIN_SINGLE_BYTES + 8u,
                                     PORT_VRAM_TEX_PROMOTE_HITS, okFree, 0u));
     CHECK(!PortVramTexShouldPromote(true, true, false, false, false, false, false,
                                     PORT_VRAM_TEX_MAX_SINGLE_BYTES + 16u, PORT_VRAM_TEX_PROMOTE_HITS,
@@ -83,6 +98,39 @@ void CheckPromotionPolicy()
                                     PORT_VRAM_TEX_PROMOTE_HITS, okFree, PORT_VRAM_TEX_CAP_BYTES + 16u));
 }
 
+void CheckPerFrameDedup()
+{
+    uint32_t lastFrame = 0u;
+    uint32_t hits = 0u;
+    const size_t okBytes = 32768u;
+    const size_t okFree = PORT_VRAM_TEX_RESERVE_BYTES + okBytes;
+
+    // Repeated draws within the same frame increment hits only once.
+    for (int draw = 0; draw < 120; draw++) {
+        hits = PortVramTexNextFrameHits(lastFrame, hits, 1u);
+        lastFrame = 1u;
+    }
+    CHECK(hits == 1u);
+    CHECK(!PortVramTexShouldPromote(true, true, false, false, false, false, false, okBytes, hits, okFree, 0u));
+
+    // Distinct visible frames reach promotion only at the 90-frame threshold.
+    for (uint32_t frame = 2u; frame < PORT_VRAM_TEX_PROMOTE_HITS; frame++) {
+        hits = PortVramTexNextFrameHits(lastFrame, hits, frame);
+        lastFrame = frame;
+        hits = PortVramTexNextFrameHits(lastFrame, hits, frame);
+    }
+    CHECK(hits == PORT_VRAM_TEX_PROMOTE_HITS - 1u);
+    CHECK(!PortVramTexShouldPromote(true, true, false, false, false, false, false, okBytes, hits, okFree, 0u));
+
+    hits = PortVramTexNextFrameHits(lastFrame, hits, PORT_VRAM_TEX_PROMOTE_HITS);
+    lastFrame = PORT_VRAM_TEX_PROMOTE_HITS;
+    CHECK(hits == PORT_VRAM_TEX_PROMOTE_HITS);
+    CHECK(PortVramTexShouldPromote(true, true, false, false, false, false, false, okBytes, hits, okFree, 0u));
+
+    // Saturation prevents uint32 wraparound.
+    CHECK(PortVramTexNextFrameHits(10u, 0xffffffffu, 11u) == 0xffffffffu);
+}
+
 void CheckDemoteAndLru()
 {
     CHECK(PortVramTexNeedDemoteBytes(3000000u, 2000000u) == 0u);
@@ -90,8 +138,8 @@ void CheckDemoteAndLru()
     CHECK(PortVramTexNeedDemoteBytes(1500000u, 2000000u) == 500000u);
     CHECK(PortVramTexNeedDemoteBytes(0u, 1024u) == 1024u);
 
-    CHECK(!PortVramTexIsStale(180u, 0u, PORT_VRAM_TEX_STALE_FRAMES));
-    CHECK(PortVramTexIsStale(181u, 0u, PORT_VRAM_TEX_STALE_FRAMES));
+    CHECK(!PortVramTexIsStale(PORT_VRAM_TEX_STALE_FRAMES, 0u, PORT_VRAM_TEX_STALE_FRAMES));
+    CHECK(PortVramTexIsStale(PORT_VRAM_TEX_STALE_FRAMES + 1u, 0u, PORT_VRAM_TEX_STALE_FRAMES));
     CHECK(!PortVramTexIsStale(10u, 20u, PORT_VRAM_TEX_STALE_FRAMES));
 
     const PortVramTexEntry entries[] = {
@@ -161,6 +209,7 @@ int main()
 {
     CheckConstants();
     CheckPromotionPolicy();
+    CheckPerFrameDedup();
     CheckDemoteAndLru();
     CheckPendingRing();
     if (failures)

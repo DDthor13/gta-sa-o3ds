@@ -280,6 +280,60 @@ void CheckGatingAndBudget()
     delete queue;
 }
 
+size_t gLinearMaxContig;
+size_t gLinearAfterDrain;
+int gLinearDrainCalls;
+
+bool FakeLinearCanAlloc(size_t bytes)
+{
+    return gLinearMaxContig >= bytes;
+}
+
+bool FakeLinearReleaseDeferred()
+{
+    gLinearDrainCalls++;
+    if (gLinearAfterDrain > gLinearMaxContig) {
+        gLinearMaxContig = gLinearAfterDrain;
+        return true;
+    }
+    return false;
+}
+
+void CheckLinearReadiness()
+{
+    PortTexRefillBatch batch;
+    memset(&batch, 0, sizeof(batch));
+    CHECK(PortTexRefillBatchProbeBytes(batch) == 0u);
+
+    batch.items[0] = MakeEntry(0, (1u << 24) | 10u, 0u, 4096u);
+    batch.items[1] = MakeEntry(1, (1u << 24) | 20u, 0u, 65536u);
+    batch.items[2] = MakeEntry(2, (1u << 24) | 40u, 0u, 16384u);
+    batch.count = 3u;
+    CHECK(PortTexRefillBatchProbeBytes(batch) == 65536u);
+
+    // Direct contiguous fit passes without draining deferred releases.
+    size_t shortfall = 123u;
+    gLinearMaxContig = 65536u;
+    gLinearAfterDrain = 65536u;
+    gLinearDrainCalls = 0;
+    CHECK(PortTexRefillLinearReady(batch, FakeLinearCanAlloc, FakeLinearReleaseDeferred, &shortfall));
+    CHECK(shortfall == 0u && gLinearDrainCalls == 0);
+
+    // Fragmentation resolved by draining pending deferred releases succeeds cleanly.
+    gLinearMaxContig = 16384u;
+    gLinearAfterDrain = 65536u;
+    gLinearDrainCalls = 0;
+    CHECK(PortTexRefillLinearReady(batch, FakeLinearCanAlloc, FakeLinearReleaseDeferred, &shortfall));
+    CHECK(shortfall == 0u && gLinearDrainCalls == 1);
+
+    // Unresolved fragmentation blocks SD read and reports the largest item shortfall.
+    gLinearMaxContig = 16384u;
+    gLinearAfterDrain = 32768u;
+    gLinearDrainCalls = 0;
+    CHECK(!PortTexRefillLinearReady(batch, FakeLinearCanAlloc, FakeLinearReleaseDeferred, &shortfall));
+    CHECK(shortfall == 65536u && gLinearDrainCalls == 1);
+}
+
 } // namespace
 
 int main()
@@ -290,6 +344,7 @@ int main()
     CheckStalePointerProtection();
     CheckBatchCoalescingAndOffsets();
     CheckGatingAndBudget();
+    CheckLinearReadiness();
     if (gFailures != 0) {
         fprintf(stderr, "texrefill_3ds_test: %d failure(s)\n", gFailures);
         return 1;
