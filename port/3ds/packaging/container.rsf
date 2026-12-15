@@ -112,12 +112,14 @@ AccessControlInfo:
   ServiceAccessControl:
     - APT:U
     - ac:u
+    - am:net
     - am:u
     - cfg:u
     - csnd:SND
     - dsp::DSP
     - fs:USER
     - gsp::Gpu
+    - gsp::Lcd
     - hid:USER
     - ptm:sysm
     - soc:U
@@ -125,7 +127,6 @@ AccessControlInfo:
 
 SystemControlInfo:
   SaveDataSize: 0KB
-  RemasterVersion: 2
   StackSize: 0x40000
 
   Dependency:

@@ -138,7 +138,26 @@ cmake --build build/3ds --target gtasa-3ds-link -j2
 cmake --build build/3ds --target gtasa-3ds-cia -j2
 ```
 
-Outputs are written to `build/3ds/gtasa-3ds-link.elf`, `build/3ds/gtasa-3ds-link.3dsx`, and `build/3ds/gtasa-3ds-link.cia`. Optional `-DGTASA_TITLE_ART_DIR=<dir>` supplies custom `icon.png`, `banner.png`, and `banner.wav` (generated with [`port/3ds/tools/title-art.py`](port/3ds/tools/title-art.py)); `-DGTASA_3DS_DIAGNOSTICS_SCREEN=OFF -DGTASA_3DS_COUNTERS=OFF` disables the overlay and performance counter instrumentation. Use CMake above (`port/3ds/Makefile` builds only the minimal standalone entry stub).
+Outputs are written to `build/3ds/gtasa-3ds-link.elf`, `build/3ds/gtasa-3ds-link.3dsx`, and `build/3ds/gtasa-3ds-link.cia`. Pass `-DGTASA_3DS_DIAGNOSTICS_SCREEN=OFF -DGTASA_3DS_COUNTERS=OFF` to disable the diagnostics overlay and performance counter instrumentation. Use CMake above (`port/3ds/Makefile` builds only the minimal standalone entry stub).
+
+### Build from source using game data
+
+Local `.cia` and `.3dsx` builds can automatically extract the HOME Menu icon, title banner, and loading tune from a verified PC 1.0 installation directory using [`port/3ds/tools/extract-game-art.py`](port/3ds/tools/extract-game-art.py) (Python 3 standard library only; `bannertool` must be installed on `PATH` or under `$DEVKITPRO/tools/bin` to package custom `.bnr` banners):
+
+```sh
+cmake -S port/3ds -B build/3ds-custom -DCMAKE_TOOLCHAIN_FILE="$PWD/port/3ds/arm11-toolchain.cmake" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DGTASA_GAME_DATA_DIR=/path/to/gtasa-1.0
+cmake --build build/3ds-custom --target gtasa-3ds-link -j2
+cmake --build build/3ds-custom --target gtasa-3ds-cia -j2
+```
+
+- **Default automatic extraction (`-DGTASA_GAME_DATA_DIR=<dir>`):** Extracts `icon.png` (`48×48`, from `models/txd/LOADSCS.txd`), `banner.png` (`256×128`, from `models/txd/LOADSCS.txd`), and `banner.wav` (3-second stereo 16-bit PCM clip from the PC 1.0 loading tune bank in `audio/SFX/GENRL`) into `build/3ds-custom/game-art/` at build time.
+- **Individual overrides (combinable with `-DGTASA_GAME_DATA_DIR` or used standalone):**
+  - `-DGTASA_CIA_ICON_FILE=/path/to/icon.png` — custom icon PNG (automatically cropped and scaled to `48×48`).
+  - `-DGTASA_CIA_BANNER_FILE=/path/to/banner.png` — custom banner PNG (automatically cropped and scaled to `256×128`).
+  - `-DGTASA_CIA_AUDIO_FILE=/path/to/banner.wav` — custom banner audio (uncompressed 16-bit mono or stereo PCM WAV; other formats convert via `ffmpeg` when installed).
+  - `-DGTASA_TITLE_ART_DIR=/path/to/art-dir` — folder supplying `icon.png`, `banner.png`, and/or `banner.wav` (for example prepared with [`port/3ds/tools/title-art.py`](port/3ds/tools/title-art.py)).
+- **Override precedence:** Individual `-DGTASA_CIA_*_FILE` options override `-DGTASA_TITLE_ART_DIR`, which overrides `-DGTASA_GAME_DATA_DIR`, falling back to stock packaging artwork for any unset asset. When iterating on an icon at the same `port/3ds/VERSION`, pass `-DGTASA_CIA_VERSION_MICRO=<1..15>` to increment the CIA TMD version so the HOME Menu refreshes its cached icon.
+- **Local-only artifacts and in-menu updates:** Extracted artwork stays inside the local build directory and is not committed or distributed. Custom-branded builds set `GTASA_3DS_CUSTOM_BRANDING=1` so the in-menu updater warns before applying a GitHub Release update: installing an official release replaces the custom banner, icon, and tune with stock release art, whereas rebuilding from source with the flags above preserves custom art.
 
 ### Host texture cache converter (`texcache-convert`)
 

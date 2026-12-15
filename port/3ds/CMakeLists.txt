@@ -322,8 +322,23 @@ target_include_directories(gtasa_platform PRIVATE ${ROOT}/src/Game ${ROOT}/src/R
                            ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/texcache
                            ${ROOT}/thirdparty/rg_etc1)
 add_dependencies(gtasa_platform gtasa_3ds_shaders gtasa_3ds_skin_shaders gtasa_3ds_opendsp)
+# Custom title artwork options stamp custom branding into the build metadata header.
+set(GTASA_GAME_DATA_DIR "" CACHE PATH "PC 1.0 game data folder for custom CIA icon, banner, and audio extraction")
+set(GTASA_TITLE_ART_DIR "" CACHE PATH "Folder with the builder's own icon.png, banner.png and banner.wav")
+set(GTASA_CIA_ICON_FILE "" CACHE FILEPATH "Custom icon PNG override for 3DSX and CIA packaging")
+set(GTASA_CIA_BANNER_FILE "" CACHE FILEPATH "Custom banner PNG override for CIA packaging")
+set(GTASA_CIA_AUDIO_FILE "" CACHE FILEPATH "Custom banner WAV override for CIA packaging")
+set(GTASA_3DS_CUSTOM_BRANDING_VAL 0)
+if(NOT "${GTASA_GAME_DATA_DIR}" STREQUAL ""
+   OR NOT "${GTASA_TITLE_ART_DIR}" STREQUAL ""
+   OR NOT "${GTASA_CIA_ICON_FILE}" STREQUAL ""
+   OR NOT "${GTASA_CIA_BANNER_FILE}" STREQUAL ""
+   OR NOT "${GTASA_CIA_AUDIO_FILE}" STREQUAL "")
+  set(GTASA_3DS_CUSTOM_BRANDING_VAL 1)
+endif()
 add_custom_target(gtasa_3ds_build_id
   COMMAND ${CMAKE_COMMAND} -DROOT=${ROOT} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/build_id_3ds.h
+          -DGTASA_3DS_CUSTOM_BRANDING=${GTASA_3DS_CUSTOM_BRANDING_VAL}
           -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/build-id.cmake
   BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/build_id_3ds.h
   VERBATIM)
@@ -382,13 +397,128 @@ if(GTASA_3DS_COUNTERS)
 endif()
 target_link_directories(gtasa-3ds-link PRIVATE $ENV{DEVKITPRO}/libctru/lib $ENV{DEVKITPRO}/portlibs/3ds/lib)
 target_link_libraries(gtasa-3ds-link PRIVATE mbedtls mbedx509 mbedcrypto citro3d ctru m)
-# Title icon defaults to packaging/icon.png unless overridden by GTASA_TITLE_ART_DIR.
-set(GTASA_TITLE_ART_DIR "" CACHE PATH "Folder with the builder's own icon.png, banner.png and banner.wav")
+# Resolve title icon, banner, and audio: file overrides > art folder > game data > stock.
+if(NOT "${GTASA_GAME_DATA_DIR}" STREQUAL "" AND NOT IS_DIRECTORY "${GTASA_GAME_DATA_DIR}")
+  message(FATAL_ERROR "GTASA_GAME_DATA_DIR does not exist: ${GTASA_GAME_DATA_DIR}")
+endif()
+if(NOT "${GTASA_TITLE_ART_DIR}" STREQUAL "" AND NOT IS_DIRECTORY "${GTASA_TITLE_ART_DIR}")
+  message(FATAL_ERROR "GTASA_TITLE_ART_DIR does not exist: ${GTASA_TITLE_ART_DIR}")
+endif()
+if(NOT "${GTASA_CIA_ICON_FILE}" STREQUAL "" AND NOT EXISTS "${GTASA_CIA_ICON_FILE}")
+  message(FATAL_ERROR "GTASA_CIA_ICON_FILE does not exist: ${GTASA_CIA_ICON_FILE}")
+endif()
+if(NOT "${GTASA_CIA_BANNER_FILE}" STREQUAL "" AND NOT EXISTS "${GTASA_CIA_BANNER_FILE}")
+  message(FATAL_ERROR "GTASA_CIA_BANNER_FILE does not exist: ${GTASA_CIA_BANNER_FILE}")
+endif()
+if(NOT "${GTASA_CIA_AUDIO_FILE}" STREQUAL "" AND NOT EXISTS "${GTASA_CIA_AUDIO_FILE}")
+  message(FATAL_ERROR "GTASA_CIA_AUDIO_FILE does not exist: ${GTASA_CIA_AUDIO_FILE}")
+endif()
+
+set(GTASA_GAME_ART_OUT_DIR ${CMAKE_CURRENT_BINARY_DIR}/game-art)
+set(GTASA_EXTRACT_TARGETS "")
+set(GTASA_EXTRACT_OUTPUTS "")
+set(GTASA_EXTRACT_ARGS "")
+set(GTASA_EXTRACT_DEPENDS "")
+set(GTASA_EXTRACT_ICON OFF)
+set(GTASA_EXTRACT_BANNER_OR_AUDIO OFF)
+
 set(GTASA_CIA_ICON ${CMAKE_CURRENT_SOURCE_DIR}/packaging/icon.png)
-if(GTASA_TITLE_ART_DIR AND EXISTS ${GTASA_TITLE_ART_DIR}/icon.png)
+if(NOT "${GTASA_CIA_ICON_FILE}" STREQUAL "")
+  list(APPEND GTASA_EXTRACT_TARGETS icon)
+  list(APPEND GTASA_EXTRACT_OUTPUTS ${GTASA_GAME_ART_OUT_DIR}/icon.png)
+  list(APPEND GTASA_EXTRACT_ARGS --icon-override "${GTASA_CIA_ICON_FILE}")
+  list(APPEND GTASA_EXTRACT_DEPENDS "${GTASA_CIA_ICON_FILE}")
+  set(GTASA_CIA_ICON ${GTASA_GAME_ART_OUT_DIR}/icon.png)
+  set(GTASA_EXTRACT_ICON ON)
+  message(STATUS "Title icon from GTASA_CIA_ICON_FILE")
+elseif(NOT "${GTASA_TITLE_ART_DIR}" STREQUAL "" AND EXISTS "${GTASA_TITLE_ART_DIR}/icon.png")
   set(GTASA_CIA_ICON ${GTASA_TITLE_ART_DIR}/icon.png)
   message(STATUS "Title icon from GTASA_TITLE_ART_DIR")
+elseif(NOT "${GTASA_GAME_DATA_DIR}" STREQUAL "")
+  list(APPEND GTASA_EXTRACT_TARGETS icon)
+  list(APPEND GTASA_EXTRACT_OUTPUTS ${GTASA_GAME_ART_OUT_DIR}/icon.png)
+  set(GTASA_CIA_ICON ${GTASA_GAME_ART_OUT_DIR}/icon.png)
+  set(GTASA_EXTRACT_ICON ON)
+  message(STATUS "Title icon from GTASA_GAME_DATA_DIR")
 endif()
+
+set(GTASA_BANNER_CUSTOM OFF)
+set(GTASA_BANNER_IMAGE ${CMAKE_CURRENT_SOURCE_DIR}/packaging/banner.png)
+if(NOT "${GTASA_CIA_BANNER_FILE}" STREQUAL "")
+  list(APPEND GTASA_EXTRACT_TARGETS banner)
+  list(APPEND GTASA_EXTRACT_OUTPUTS ${GTASA_GAME_ART_OUT_DIR}/banner.png)
+  list(APPEND GTASA_EXTRACT_ARGS --banner-override "${GTASA_CIA_BANNER_FILE}")
+  list(APPEND GTASA_EXTRACT_DEPENDS "${GTASA_CIA_BANNER_FILE}")
+  set(GTASA_BANNER_IMAGE ${GTASA_GAME_ART_OUT_DIR}/banner.png)
+  set(GTASA_BANNER_CUSTOM ON)
+  set(GTASA_EXTRACT_BANNER_OR_AUDIO ON)
+  message(STATUS "Title banner image from GTASA_CIA_BANNER_FILE")
+elseif(NOT "${GTASA_TITLE_ART_DIR}" STREQUAL "" AND EXISTS "${GTASA_TITLE_ART_DIR}/banner.png")
+  set(GTASA_BANNER_IMAGE ${GTASA_TITLE_ART_DIR}/banner.png)
+  set(GTASA_BANNER_CUSTOM ON)
+  message(STATUS "Title banner image from GTASA_TITLE_ART_DIR")
+elseif(NOT "${GTASA_GAME_DATA_DIR}" STREQUAL "")
+  list(APPEND GTASA_EXTRACT_TARGETS banner)
+  list(APPEND GTASA_EXTRACT_OUTPUTS ${GTASA_GAME_ART_OUT_DIR}/banner.png)
+  set(GTASA_BANNER_IMAGE ${GTASA_GAME_ART_OUT_DIR}/banner.png)
+  set(GTASA_BANNER_CUSTOM ON)
+  set(GTASA_EXTRACT_BANNER_OR_AUDIO ON)
+  message(STATUS "Title banner image from GTASA_GAME_DATA_DIR")
+endif()
+
+set(GTASA_BANNER_SOUND ${CMAKE_CURRENT_SOURCE_DIR}/packaging/banner.wav)
+if(NOT "${GTASA_CIA_AUDIO_FILE}" STREQUAL "")
+  list(APPEND GTASA_EXTRACT_TARGETS audio)
+  list(APPEND GTASA_EXTRACT_OUTPUTS ${GTASA_GAME_ART_OUT_DIR}/banner.wav)
+  list(APPEND GTASA_EXTRACT_ARGS --audio-override "${GTASA_CIA_AUDIO_FILE}")
+  list(APPEND GTASA_EXTRACT_DEPENDS "${GTASA_CIA_AUDIO_FILE}")
+  set(GTASA_BANNER_SOUND ${GTASA_GAME_ART_OUT_DIR}/banner.wav)
+  set(GTASA_BANNER_CUSTOM ON)
+  set(GTASA_EXTRACT_BANNER_OR_AUDIO ON)
+  message(STATUS "Title banner audio from GTASA_CIA_AUDIO_FILE")
+elseif(NOT "${GTASA_TITLE_ART_DIR}" STREQUAL "" AND EXISTS "${GTASA_TITLE_ART_DIR}/banner.wav")
+  set(GTASA_BANNER_SOUND ${GTASA_TITLE_ART_DIR}/banner.wav)
+  set(GTASA_BANNER_CUSTOM ON)
+  message(STATUS "Title banner audio from GTASA_TITLE_ART_DIR")
+elseif(NOT "${GTASA_GAME_DATA_DIR}" STREQUAL "")
+  list(APPEND GTASA_EXTRACT_TARGETS audio)
+  list(APPEND GTASA_EXTRACT_OUTPUTS ${GTASA_GAME_ART_OUT_DIR}/banner.wav)
+  set(GTASA_BANNER_SOUND ${GTASA_GAME_ART_OUT_DIR}/banner.wav)
+  set(GTASA_BANNER_CUSTOM ON)
+  set(GTASA_EXTRACT_BANNER_OR_AUDIO ON)
+  message(STATUS "Title banner audio from GTASA_GAME_DATA_DIR")
+endif()
+
+if(GTASA_EXTRACT_TARGETS)
+  # Track active art options in a stamp file so option changes re-run extraction.
+  set(GTASA_GAME_ART_STAMP ${CMAKE_CURRENT_BINARY_DIR}/game-art-config.stamp)
+  set(GTASA_GAME_ART_STAMP_CONTENT
+      "game_dir=${GTASA_GAME_DATA_DIR}\ntitle_art_dir=${GTASA_TITLE_ART_DIR}\nicon=${GTASA_CIA_ICON_FILE}\nbanner=${GTASA_CIA_BANNER_FILE}\naudio=${GTASA_CIA_AUDIO_FILE}\ntargets=${GTASA_EXTRACT_TARGETS}\n")
+  set(GTASA_GAME_ART_STAMP_OLD "")
+  if(EXISTS "${GTASA_GAME_ART_STAMP}")
+    file(READ "${GTASA_GAME_ART_STAMP}" GTASA_GAME_ART_STAMP_OLD)
+  endif()
+  if(NOT "${GTASA_GAME_ART_STAMP_OLD}" STREQUAL "${GTASA_GAME_ART_STAMP_CONTENT}")
+    file(WRITE "${GTASA_GAME_ART_STAMP}" "${GTASA_GAME_ART_STAMP_CONTENT}")
+  endif()
+  string(JOIN "," GTASA_EXTRACT_ONLY ${GTASA_EXTRACT_TARGETS})
+  if(NOT "${GTASA_GAME_DATA_DIR}" STREQUAL "")
+    list(APPEND GTASA_EXTRACT_ARGS --game-dir "${GTASA_GAME_DATA_DIR}")
+  endif()
+  add_custom_command(OUTPUT ${GTASA_EXTRACT_OUTPUTS}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/extract-game-art.py
+      --out-dir ${GTASA_GAME_ART_OUT_DIR}
+      --only ${GTASA_EXTRACT_ONLY}
+      ${GTASA_EXTRACT_ARGS}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tools/extract-game-art.py
+      ${CMAKE_CURRENT_SOURCE_DIR}/tools/title-art.py
+      ${GTASA_EXTRACT_DEPENDS}
+      ${GTASA_GAME_ART_STAMP}
+    COMMENT "Extracting 3DS title artwork and banner audio"
+    VERBATIM)
+  add_custom_target(gtasa_3ds_game_art DEPENDS ${GTASA_EXTRACT_OUTPUTS})
+endif()
+
 find_program(GTASA_SMDHTOOL_EXECUTABLE NAMES smdhtool HINTS $ENV{DEVKITPRO}/tools/bin)
 if(GTASA_SMDHTOOL_EXECUTABLE)
   add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh
@@ -397,6 +527,9 @@ if(GTASA_SMDHTOOL_EXECUTABLE)
     DEPENDS ${GTASA_CIA_ICON}
     VERBATIM)
   add_custom_target(gtasa_3ds_smdh DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh)
+  if(GTASA_EXTRACT_ICON)
+    add_dependencies(gtasa_3ds_smdh gtasa_3ds_game_art)
+  endif()
   add_dependencies(gtasa-3ds-link gtasa_3ds_smdh)
   # The 3dsx carries the same icon
   add_custom_command(TARGET gtasa-3ds-link POST_BUILD
@@ -410,25 +543,23 @@ else()
 endif()
 
 set(GTASA_CIA_RSF ${CMAKE_CURRENT_SOURCE_DIR}/packaging/container.rsf)
-# Title banner defaults to packaging/banner.bnr unless banner.png is supplied in GTASA_TITLE_ART_DIR:
-# - requires bannertool and optionally uses banner.wav from the same directory
+# Title banner defaults to packaging/banner.bnr unless banner art or audio is customized.
 set(GTASA_CIA_BANNER ${CMAKE_CURRENT_SOURCE_DIR}/packaging/banner.bnr)
 find_program(GTASA_BANNERTOOL_EXECUTABLE NAMES bannertool HINTS $ENV{DEVKITPRO}/tools/bin)
-if(GTASA_TITLE_ART_DIR AND EXISTS ${GTASA_TITLE_ART_DIR}/banner.png)
+if(GTASA_BANNER_CUSTOM)
   if(GTASA_BANNERTOOL_EXECUTABLE)
-    set(GTASA_BANNER_SOUND ${CMAKE_CURRENT_SOURCE_DIR}/packaging/banner.wav)
-    if(EXISTS ${GTASA_TITLE_ART_DIR}/banner.wav)
-      set(GTASA_BANNER_SOUND ${GTASA_TITLE_ART_DIR}/banner.wav)
-    endif()
     set(GTASA_CIA_BANNER ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.bnr)
     add_custom_command(OUTPUT ${GTASA_CIA_BANNER}
-      COMMAND ${GTASA_BANNERTOOL_EXECUTABLE} makebanner -i ${GTASA_TITLE_ART_DIR}/banner.png
+      COMMAND ${GTASA_BANNERTOOL_EXECUTABLE} makebanner -i ${GTASA_BANNER_IMAGE}
         -a ${GTASA_BANNER_SOUND} -o ${GTASA_CIA_BANNER}
-      DEPENDS ${GTASA_TITLE_ART_DIR}/banner.png ${GTASA_BANNER_SOUND}
+      DEPENDS ${GTASA_BANNER_IMAGE} ${GTASA_BANNER_SOUND}
       VERBATIM)
-    message(STATUS "Title banner from GTASA_TITLE_ART_DIR")
+    add_custom_target(gtasa_3ds_banner DEPENDS ${GTASA_CIA_BANNER})
+    if(GTASA_EXTRACT_BANNER_OR_AUDIO)
+      add_dependencies(gtasa_3ds_banner gtasa_3ds_game_art)
+    endif()
   else()
-    message(WARNING "bannertool not found: banner.png of GTASA_TITLE_ART_DIR is not used")
+    message(WARNING "bannertool not found: custom title banner and audio are not packaged")
   endif()
 endif()
 # Title ids avoid the reference ports (0x2F60-0x2F62, 0xF5A35, 0xF5A37).
@@ -447,8 +578,9 @@ endif()
 set(GTASA_SEMVER_MAJOR ${CMAKE_MATCH_1})
 set(GTASA_SEMVER_MINOR ${CMAKE_MATCH_2})
 set(GTASA_SEMVER_PATCH ${CMAKE_MATCH_3})
-math(EXPR GTASA_CIA_MAJOR "2 + ${GTASA_SEMVER_MAJOR}")
-set(GTASA_CIA_MINOR ${GTASA_SEMVER_MINOR})
+# Map SemVer major/minor into CIA TMD major (leaving minor=0 because makerom v0.19.0 drops minor).
+math(EXPR GTASA_CIA_MAJOR "2 + (${GTASA_SEMVER_MAJOR} * 10) + ${GTASA_SEMVER_MINOR}")
+set(GTASA_CIA_MINOR 0)
 set(GTASA_CIA_VERSION_MICRO "" CACHE STRING "Optional CIA TMD micro version override (0..15) for local icon-cache refreshes")
 if(NOT "${GTASA_CIA_VERSION_MICRO}" STREQUAL "")
   if(NOT GTASA_CIA_VERSION_MICRO MATCHES "^(0|[1-9][0-9]*)$")
@@ -467,6 +599,7 @@ endif()
 if(GTASA_CIA_MICRO LESS 0 OR GTASA_CIA_MICRO GREATER 15)
   message(FATAL_ERROR "CIA TMD micro version ${GTASA_CIA_MICRO} is outside 0..15")
 endif()
+math(EXPR GTASA_CIA_VERSION_U16 "(${GTASA_CIA_MAJOR} * 1024) + (${GTASA_CIA_MINOR} * 16) + ${GTASA_CIA_MICRO}")
 find_program(GTASA_MAKEROM_EXECUTABLE NAMES makerom HINTS $ENV{DEVKITPRO}/tools/bin)
 if(GTASA_MAKEROM_EXECUTABLE AND GTASA_SMDHTOOL_EXECUTABLE)
   add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.cia
@@ -475,11 +608,14 @@ if(GTASA_MAKEROM_EXECUTABLE AND GTASA_SMDHTOOL_EXECUTABLE)
       -rsf ${GTASA_CIA_RSF} -target t -elf $<TARGET_FILE:gtasa-3ds-link>
       -icon ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh
       -banner ${GTASA_CIA_BANNER}
-      -major ${GTASA_CIA_MAJOR} -minor ${GTASA_CIA_MINOR} -micro ${GTASA_CIA_MICRO}
+      -ver ${GTASA_CIA_VERSION_U16}
       -DAPP_TITLE=GTASA3DS -DAPP_PRODUCT_CODE=${GTASA_CIA_PRODUCT_CODE} -DAPP_UNIQUE_ID=${GTASA_CIA_UNIQUE_ID}
     DEPENDS gtasa-3ds-link ${GTASA_CIA_RSF} ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh ${GTASA_CIA_BANNER}
     VERBATIM)
   add_custom_target(gtasa-3ds-cia DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.cia)
+  if(TARGET gtasa_3ds_banner)
+    add_dependencies(gtasa-3ds-cia gtasa_3ds_banner)
+  endif()
 else()
   message(STATUS "makerom or smdhtool not found; gtasa-3ds-cia target unavailable")
 endif()
@@ -491,4 +627,4 @@ list(LENGTH ZLIB_SOURCES ZLIB_COUNT)
 list(LENGTH PNG_SOURCES PNG_COUNT)
 message(STATUS "3DS reusable units: game=${GAME_COUNT}, RenderWare=${RW_COUNT}")
 message(STATUS "3DS third-party units: jpeg=${JPEG_COUNT}, zlib=${ZLIB_COUNT}, png=${PNG_COUNT}, ogg=2, vorbis=20")
-message(STATUS "3DS CIA TMD version: ${GTASA_CIA_MAJOR}.${GTASA_CIA_MINOR}.${GTASA_CIA_MICRO} (from VERSION ${GTASA_VERSION_STR})")
+message(STATUS "3DS CIA TMD version: ${GTASA_CIA_MAJOR}.${GTASA_CIA_MINOR}.${GTASA_CIA_MICRO} (${GTASA_CIA_VERSION_U16}, from VERSION ${GTASA_VERSION_STR}), custom_branding=${GTASA_3DS_CUSTOM_BRANDING_VAL}")

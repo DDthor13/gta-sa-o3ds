@@ -48,7 +48,7 @@ The port uses `sdmc:/3ds/dspfirm.cdc` whenever it is present. If `dspfirm.cdc` i
 
 After the initial installation, newer releases published on [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases) can be checked and applied directly inside the game via **Main Menu > UPDATE AVAILABLE** or **Options > CHECK FOR UPDATES**.
 
-The updater uses TLS 1.2 (with pinned root certificates plus optional `sdmc:/3ds/gtasa/user/cacert.pem`) and verifies downloads against the release `SHA256SUMS`. `.cia` installations update directly via `am:u` (staging to `sdmc:/cias/` on fallback); `.3dsx` launches atomically replace the running `.3dsx` binary.
+The updater uses TLS 1.2 (with pinned root certificates plus optional `sdmc:/3ds/gtasa/user/cacert.pem`) and verifies downloads against the release `SHA256SUMS`. `.cia` installations update directly via `am:u` (staging to `sdmc:/cias/` on fallback); `.3dsx` launches atomically replace the running `.3dsx` binary. Custom-branded builds compiled from source with local artwork display an in-menu warning before installing a GitHub Release update because official packages ship stock banner, icon, and audio assets; rebuilding from source preserves custom artwork.
 
 ## Next steps
 
