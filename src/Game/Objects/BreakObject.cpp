@@ -14,6 +14,7 @@
 #include "../ModelInfo/BaseModelInfo.h"
 #include "../ModelInfo/ModelInfo.h"
 #include "../Renderer/PostEffects.h"
+#include "../Renderer/Sprite.h"
 #include "../RwStuff/lights.h"
 #include <rpworld.h>
 #include <math.h>
@@ -690,68 +691,116 @@ void BreakObject_c::Update(float timeStep)
         m_age++;
 }
 
+struct BreakRenderBatch
+{
+    RwRaster *pRaster;
+    int32 numVerts;
+    bool active;
+};
+
+static inline void BreakBatchFlush(BreakRenderBatch &batch)
+{
+    if (batch.numVerts > 0)
+    {
+        if (RwIm3DTransform(TempVertexBuffer.m_3d, batch.numVerts, NULL, rwIM3D_VERTEXUV))
+        {
+            RwIm3DRenderPrimitive(rwPRIMTYPETRILIST);
+            RwIm3DEnd();
+        }
+        batch.numVerts = 0;
+    }
+}
+
+static inline void BreakBatchSelectRaster(BreakRenderBatch &batch, RwRaster *pNewRaster)
+{
+    if (!batch.active || batch.pRaster != pNewRaster)
+    {
+        BreakBatchFlush(batch);
+        batch.pRaster = pNewRaster;
+        batch.active = true;
+        void *currRaster = NULL;
+        RwRenderStateGet(rwRENDERSTATETEXTURERASTER, &currRaster);
+        if (currRaster != pNewRaster)
+            RwRenderStateSet(rwRENDERSTATETEXTURERASTER, pNewRaster);
+    }
+}
+
+// Emit transformed fragment triangles directly into TempVertexBuffer while coalescing matching rasters.
+static void EmitBreakObjectGroups(const BreakGroup_t *groups, int32 numGroups, bool8 smashed, BreakRenderBatch &batch)
+{
+    for (int32 j = 0; j < numGroups; j++)
+    {
+        const BreakGroup_t &group = groups[j];
+        const int32 count = group.m_numTris;
+        if (count <= 0)
+            continue;
+
+        RwRaster *pNewRaster = group.m_pTexture ? RwTextureGetRaster(group.m_pTexture) : NULL;
+        BreakBatchSelectRaster(batch, pNewRaster);
+
+        const int32 timerScaled = smashed ? group.m_timer * 8 : group.m_timer * 2;
+        const uint8 alpha = (uint8)(timerScaled > 255 ? 255 : timerScaled);
+
+        const RwMatrix &trMat = group.m_mat;
+        const float rx = trMat.right.x;
+        const float ry = trMat.right.y;
+        const float rz = trMat.right.z;
+        const float ux = trMat.up.x;
+        const float uy = trMat.up.y;
+        const float uz = trMat.up.z;
+        const float ax = trMat.at.x;
+        const float ay = trMat.at.y;
+        const float az = trMat.at.z;
+        const float px = trMat.pos.x;
+        const float py = trMat.pos.y;
+        const float pz = trMat.pos.z;
+
+        const BreakTri_t *tris = group.m_tris;
+        for (int32 i = 0; i < count; i++)
+        {
+            if (batch.numVerts + 3 > TEMPBUFFERVERTSIZE)
+                BreakBatchFlush(batch);
+
+            const BreakTri_t &tri = tris[i];
+            RwIm3DVertex *pVert = &TempVertexBuffer.m_3d[batch.numVerts];
+
+            for (int32 v = 0; v < 3; v++)
+            {
+                const float vx = tri.m_verts[v].x;
+                const float vy = tri.m_verts[v].y;
+                const float vz = tri.m_verts[v].z;
+                RwIm3DVertexSetPos(&pVert[v], vx * rx + vy * ux + vz * ax + px, vx * ry + vy * uy + vz * ay + py,
+                                   vx * rz + vy * uz + vz * az + pz);
+                RwIm3DVertexSetRGBA(&pVert[v], tri.m_col[v].red, tri.m_col[v].green, tri.m_col[v].blue, alpha);
+            }
+
+            if (pNewRaster)
+            {
+                RwIm3DVertexSetU(&pVert[0], tri.m_texCoords[0].u);
+                RwIm3DVertexSetV(&pVert[0], tri.m_texCoords[0].v);
+                RwIm3DVertexSetU(&pVert[1], tri.m_texCoords[1].u);
+                RwIm3DVertexSetV(&pVert[1], tri.m_texCoords[1].v);
+                RwIm3DVertexSetU(&pVert[2], tri.m_texCoords[2].u);
+                RwIm3DVertexSetV(&pVert[2], tri.m_texCoords[2].v);
+            }
+
+            batch.numVerts += 3;
+        }
+    }
+}
+
 void BreakObject_c::Render(bool8 renderAlphas)
 {
-    if (renderAlphas != m_drawLast)
+    if (renderAlphas != m_drawLast || m_numGroups <= 0)
         return;
 
-    if (m_numGroups <= 0)
-        return;
-    else
-    {
-        RwRaster *pRaster = NULL;
-        RwRaster *pNewRaster;
+    BreakRenderBatch batch;
+    batch.pRaster = NULL;
+    batch.numVerts = 0;
+    batch.active = false;
 
-        for (int32 j = 0; j < m_numGroups; j++)
-        {
-            if (m_groups[j].m_pTexture)
-                pNewRaster = RwTextureGetRaster(m_groups[j].m_pTexture);
-            else
-                pNewRaster = NULL;
-
-            if (pRaster != pNewRaster)
-            {
-                RenderEnd();
-                pRaster = pNewRaster;
-                RenderBegin(pRaster, NULL, rwIM3D_VERTEXUV);
-            }
-
-            if (!pNewRaster && pRaster == NULL)
-            {
-                RenderEnd();
-                pRaster = NULL;
-                RenderBegin(NULL, NULL, rwIM3D_VERTEXUV);
-            }
-
-            RwMatrix *trMat = &m_groups[j].m_mat;
-
-            const int32 count = m_groups[j].m_numTris;
-            for (int32 i = 0; i < count; i++)
-            {
-                RwV3d screenVec[3];
-                RwV3dTransformPoints(screenVec, m_groups[j].m_tris[i].m_verts, 3, trMat);
-
-                uint8 alpha;
-
-                if (m_smashed)
-                    alpha = m_groups[j].m_timer * 8 > 255 ? 255 : m_groups[j].m_timer * 8;
-                else
-                    alpha = m_groups[j].m_timer * 2 > 255 ? 255 : m_groups[j].m_timer * 2;
-
-                RenderAddTri(screenVec[0].x, screenVec[0].y, screenVec[0].z, screenVec[1].x, screenVec[1].y, screenVec[1].z,
-                             screenVec[2].x, screenVec[2].y, screenVec[2].z, m_groups[j].m_tris[i].m_texCoords[0].u,
-                             m_groups[j].m_tris[i].m_texCoords[0].v, m_groups[j].m_tris[i].m_texCoords[1].u,
-                             m_groups[j].m_tris[i].m_texCoords[1].v, m_groups[j].m_tris[i].m_texCoords[2].u,
-                             m_groups[j].m_tris[i].m_texCoords[2].v, m_groups[j].m_tris[i].m_col[0].red,
-                             m_groups[j].m_tris[i].m_col[0].green, m_groups[j].m_tris[i].m_col[0].blue, alpha,
-                             m_groups[j].m_tris[i].m_col[1].red, m_groups[j].m_tris[i].m_col[1].green,
-                             m_groups[j].m_tris[i].m_col[1].blue, alpha, m_groups[j].m_tris[i].m_col[2].red,
-                             m_groups[j].m_tris[i].m_col[2].green, m_groups[j].m_tris[i].m_col[2].blue, alpha);
-            }
-        }
-
-        RenderEnd();
-    }
+    EmitBreakObjectGroups(m_groups, m_numGroups, m_smashed, batch);
+    BreakBatchFlush(batch);
 }
 
 BreakManager_c::BreakManager_c()
@@ -784,18 +833,41 @@ void BreakManager_c::Update(float timeStep)
 
 void BreakManager_c::Render(bool8 renderAlphas)
 {
+    int32 firstObj = -1;
+    for (int32 i = 0; i < MAX_BREAK_OBJECTS; i++)
+    {
+        if (m_breakObjects[i].m_active && m_breakObjects[i].m_drawLast == renderAlphas &&
+            m_breakObjects[i].m_numGroups > 0)
+        {
+            firstObj = i;
+            break;
+        }
+    }
+
+    if (firstObj < 0)
+        return;
+
     RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
     RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
     RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
     RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)TRUE);
 
-    for (int32 i = 0; i < MAX_BREAK_OBJECTS; i++)
+    BreakRenderBatch batch;
+    batch.pRaster = NULL;
+    batch.numVerts = 0;
+    batch.active = false;
+
+    for (int32 i = firstObj; i < MAX_BREAK_OBJECTS; i++)
     {
-        if (m_breakObjects[i].m_active)
+        if (m_breakObjects[i].m_active && m_breakObjects[i].m_drawLast == renderAlphas &&
+            m_breakObjects[i].m_numGroups > 0)
         {
-            m_breakObjects[i].Render(renderAlphas);
+            EmitBreakObjectGroups(m_breakObjects[i].m_groups, m_breakObjects[i].m_numGroups,
+                                  m_breakObjects[i].m_smashed, batch);
         }
     }
+
+    BreakBatchFlush(batch);
 }
 
 BreakObject_c *BreakManager_c::GetFirstFreeSlot()

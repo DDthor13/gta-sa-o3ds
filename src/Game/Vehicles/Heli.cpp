@@ -1116,22 +1116,37 @@ void CHeli::SearchLightCone(Int32 UniqueID, CVector position, CVector targetPos,
         TempBufferIndicesStored = 0;
         TempBufferVerticesStored = 0;
 
+        static bool bConeTrigInit = false;
+        static float aConeSin[41];
+        static float aConeCos[41];
+        if (!bConeTrigInit)
+        {
+            for (int32 k = 0; k <= 40; k++)
+            {
+                aConeSin[k] = CMaths::Sin(k * (PI / 20.0f));
+                aConeCos[k] = CMaths::Cos(k * (PI / 20.0f));
+            }
+            bConeTrigInit = true;
+        }
+
+        CVector vecZ(0.0f, 0.0f, 1.0f);
+        CVector vecRight = CrossProduct(targetVec, vecZ);
+        vecRight.Normalise();
+        CVector vecUp = CrossProduct(vecRight, targetVec);
+        vecUp.Normalise();
+
+        const float alphaTop = 0.1f + CCustomBuildingDNPipeline::GetDNBalanceParam() * 0.15f;
+        const float alphaBot = 0.0f;
+
         for (int32 i = 0; i <= 40; i++)
         {
-            CVector vecZ(0.0f, 0.0f, 1.0f);
-            CVector vecRight = CrossProduct(targetVec, vecZ);
-            vecRight.Normalise();
-            CVector vecUp = CrossProduct(vecRight, targetVec);
-            vecUp.Normalise();
+            const float offsetRight = aConeSin[i];
+            const float offsetUp = aConeCos[i];
+            // vecRight and vecUp are orthonormal, so radialDir is already unit length.
+            const CVector radialDir = vecRight * offsetRight + vecUp * offsetUp;
 
-            float offsetRight = CMaths::Sin(i * (PI / 20.0f));
-            float offsetUp = CMaths::Cos(i * (PI / 20.0f));
-
-            CVector posTop = position + vecRight * offsetRight * topRadius;
-            posTop += vecUp * offsetUp * topRadius;
-
-            CVector posBot = fakePos + vecRight * offsetRight * radius;
-            posBot += vecUp * offsetUp * radius;
+            CVector posTop = position + radialDir * topRadius;
+            CVector posBot = fakePos + radialDir * radius;
 
             float ratio = (posTop.z - targetPos.z) / (posTop.z - posBot.z);
             CVector topToBot = posBot - posTop;
@@ -1146,24 +1161,17 @@ void CHeli::SearchLightCone(Int32 UniqueID, CVector position, CVector targetPos,
             else if (i == 30)
                 cornerVertices[3] = posBot;
 
-            float lightLength = (posBot - posTop).Magnitude();
-            if (lightLength > 100.0f)
+            CVector clampedVec = posBot - posTop;
+            float lightLengthSqr = clampedVec.MagnitudeSqr();
+            if (lightLengthSqr > 10000.0f)
             {
-                CVector topToBot = posBot - posTop;
-                topToBot.Normalise();
-                posBot = posTop + topToBot * 100.0f;
+                posBot = posTop + clampedVec * CMaths::RecipSqrt(100.0f, lightLengthSqr);
             }
 
             RwIm3DVertexSetPos(&TempVertexBuffer.m_3d[TempBufferVerticesStored], posTop.x, posTop.y, posTop.z);
             RwIm3DVertexSetPos(&TempVertexBuffer.m_3d[TempBufferVerticesStored + 1], posBot.x, posBot.y, posBot.z);
 
-            float alphaTop = (0.1f + CCustomBuildingDNPipeline::GetDNBalanceParam() * 0.15f);
-            float alphaBot = 0.0f;
-
-            CVector stripVec = posTop - position;
-            stripVec.Normalise();
-
-            float dotProd = DotProduct(lightToCam, stripVec);
+            float dotProd = (topRadius != 0.0f) ? DotProduct(lightToCam, radialDir) : lightToCam.x;
             dotProd = ABS(dotProd);
             dotProd = dotProd * dotProd;
 
@@ -1195,9 +1203,10 @@ void CHeli::SearchLightCone(Int32 UniqueID, CVector position, CVector targetPos,
             TempBufferVerticesStored += 2;
         }
 
+        const float invMaxAlphaMult = (maxAlphaMult > 0.0f) ? (1.0f / maxAlphaMult) : 0.0f;
         for (int32 i = 0; i < TempBufferVerticesStored; i++)
         {
-            float colMult = vertexAlphas[i] * vertexAlphaMults[i] / maxAlphaMult;
+            float colMult = vertexAlphas[i] * vertexAlphaMults[i] * invMaxAlphaMult;
             RwIm3DVertexSetRGBA(&TempVertexBuffer.m_3d[i], (UInt8)(colMult * 200.0f), (UInt8)(colMult * 200.0f),
                                 (UInt8)(colMult * 255.0f), 0);
         }

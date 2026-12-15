@@ -84,6 +84,8 @@
 #define PORT_UPDATE_PART_END(name)
 #endif
 
+extern void DoVehicleHeadLightBeams(CVehicle *pVehicle, int32 lightId, CMatrix &matVehicle, bool8 doRight, bool8 doLeft);
+
 // The file's own .rdata (870fd4-8710d0), after the header constants: cl writes it in definition order, and the
 // original's is Android's order of these definitions (Automobile.cpp:87-88, 500-513, 861-868, 2418, 2815-2819,
 // 3645-3648, 4328-4330, 4587-4588, 5655, 6863-6869, 7167-7168, 7246-7249, 7308-7312, 7751-7757, 8315), with PC's
@@ -5867,14 +5869,9 @@ void CAutomobile::Render()
     if (GetModelIndex() != MODEL_RCBANDIT && GetModelIndex() != -2 && !m_nVehicleFlags.bIsRCVehicle &&
         GetVehicleAppearance() != APR_HELI)
     {
-        if (m_bLightOnFR)
+        if (m_bLightOnFR || m_bLightOnFL)
         {
-            DoHeadLightBeam(0, GetMatrix(), true);
-        }
-
-        if (m_bLightOnFL)
-        {
-            DoHeadLightBeam(0, GetMatrix(), false);
+            DoVehicleHeadLightBeams(this, 0, GetMatrix(), m_bLightOnFR != 0, m_bLightOnFL != 0);
         }
     }
 }

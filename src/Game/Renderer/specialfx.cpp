@@ -1042,13 +1042,21 @@ void CMotionBlurStreaks::Update()
 
 void CMotionBlurStreaks::Render()
 {
-    Int32 i;
     bool bModeSetAllready = false;
+    int32 vertsStored = 0;
+    int32 indicesStored = 0;
 
-    for (i = 0; i < MAX_NUM_MOTIONBLUR_STREAKS; i++)
+    for (Int32 i = 0; i < MAX_NUM_MOTIONBLUR_STREAKS; i++)
     {
-        if (aStreaks[i].ID)
+        CRegisteredMotionBlurStreak &streak = aStreaks[i];
+        if (!streak.ID)
+            continue;
+
+        for (Int32 seg = 0; seg < 2; seg++)
         {
+            if (!streak.bThisOneUsed[seg] || !streak.bThisOneUsed[seg + 1])
+                continue;
+
             if (!bModeSetAllready)
             {
                 RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
@@ -1065,7 +1073,60 @@ void CMotionBlurStreaks::Render()
                 bModeSetAllready = true;
             }
 
-            aStreaks[i].Render();
+            if (vertsStored + STREAK_NUM_VERTICES > TEMPBUFFERVERTSIZE ||
+                indicesStored + STREAK_NUM_INDICES > TEMPBUFFERINDEXSIZE)
+            {
+                LittleTest();
+                if (RwIm3DTransform(TempVertexBuffer.m_3d, vertsStored, NULL, rwIM3D_VERTEXUV))
+                {
+                    RwIm3DRenderIndexedPrimitive(rwPRIMTYPETRILIST, TempBufferRenderIndexList, indicesStored);
+                    RwIm3DEnd();
+                }
+                vertsStored = 0;
+                indicesStored = 0;
+            }
+
+            const Int32 intensity = (Int32)(((3 - seg) * 85 / 3) * streak.A / 255.0f);
+            const Int32 intensityNext = (Int32)(((2 - seg) * 85 / 3) * streak.A / 255.0f);
+            RwIm3DVertex *pVerts = &TempVertexBuffer.m_3d[vertsStored];
+
+            RwIm3DVertexSetRGBA(&pVerts[0], streak.R, streak.G, streak.B, intensity);
+            RwIm3DVertexSetRGBA(&pVerts[1], streak.R, streak.G, streak.B, intensity);
+            RwIm3DVertexSetRGBA(&pVerts[2], streak.R, streak.G, streak.B, intensityNext);
+            RwIm3DVertexSetRGBA(&pVerts[3], streak.R, streak.G, streak.B, intensityNext);
+            RwIm3DVertexSetU(&pVerts[0], 0.0f);
+            RwIm3DVertexSetV(&pVerts[0], 0.0f);
+            RwIm3DVertexSetU(&pVerts[1], 1.0f);
+            RwIm3DVertexSetV(&pVerts[1], 0.0f);
+            RwIm3DVertexSetU(&pVerts[2], 0.0f);
+            RwIm3DVertexSetV(&pVerts[2], 0.0f);
+            RwIm3DVertexSetU(&pVerts[3], 1.0f);
+            RwIm3DVertexSetV(&pVerts[3], 0.0f);
+            RwIm3DVertexSetPos(&pVerts[0], streak.FirstPoints[seg].x, streak.FirstPoints[seg].y,
+                               streak.FirstPoints[seg].z);
+            RwIm3DVertexSetPos(&pVerts[1], streak.SecondPoints[seg].x, streak.SecondPoints[seg].y,
+                               streak.SecondPoints[seg].z);
+            RwIm3DVertexSetPos(&pVerts[2], streak.FirstPoints[seg + 1].x, streak.FirstPoints[seg + 1].y,
+                               streak.FirstPoints[seg + 1].z);
+            RwIm3DVertexSetPos(&pVerts[3], streak.SecondPoints[seg + 1].x, streak.SecondPoints[seg + 1].y,
+                               streak.SecondPoints[seg + 1].z);
+
+            // Batch active motion blur streaks into one indexed immediate-mode draw call.
+            for (int32 idx = 0; idx < STREAK_NUM_INDICES; idx++)
+                TempBufferRenderIndexList[indicesStored + idx] = (RwImVertexIndex)(vertsStored + StreakIndexList[idx]);
+
+            vertsStored += STREAK_NUM_VERTICES;
+            indicesStored += STREAK_NUM_INDICES;
+        }
+    }
+
+    if (indicesStored > 0)
+    {
+        LittleTest();
+        if (RwIm3DTransform(TempVertexBuffer.m_3d, vertsStored, NULL, rwIM3D_VERTEXUV))
+        {
+            RwIm3DRenderIndexedPrimitive(rwPRIMTYPETRILIST, TempBufferRenderIndexList, indicesStored);
+            RwIm3DEnd();
         }
     }
 

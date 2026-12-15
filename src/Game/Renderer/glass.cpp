@@ -335,9 +335,7 @@ void CFallingGlassPane::Render()
     CVector Coors1, Coors2, Coors3;
     CVector Normal;
     UInt8 Alpha;
-    float AlphaMult, Dist;
-
-    Dist = (TheCamera.GetPosition() - CVector(Matrix.tx, Matrix.ty, Matrix.tz)).Magnitude();
+    float AlphaMult;
 
     Normal = Matrix.GetForward();
     Normal.Normalise();
@@ -402,9 +400,11 @@ void CFallingGlassPane::Render()
 
         Alpha = 140;
 
-        if (Dist > 30.0f)
+        const float distSqr = (TheCamera.GetPosition() - CVector(Matrix.tx, Matrix.ty, Matrix.tz)).MagnitudeSqr();
+        if (distSqr > 900.0f)
         {
-            Alpha = (1.0f - (Dist - 30.0f) / 10.0f) * 140.0f;
+            const float dist = CMaths::Sqrt(distSqr);
+            Alpha = (UInt8)((1.0f - (dist - 30.0f) / 10.0f) * 140.0f);
         }
 
         RwIm3DVertexSetRGBA(&TempVertexBuffer.m_3d[TempBufferVerticesStoredShattered], Alpha, Alpha, Alpha, Alpha);
@@ -838,6 +838,19 @@ bool CGlass::HasGlassBeenShatteredAtCoors(float CoorsX, float CoorsY, float Coor
 
 void CGlass::Render()
 {
+    int32 firstPane = -1;
+    for (int32 C = 0; C < NUM_GLASS_PANES; C++)
+    {
+        if (aGlassPanes[C].Active)
+        {
+            firstPane = C;
+            break;
+        }
+    }
+
+    if (firstPane < 0)
+        return;
+
     // the temporary buffers in three parts: the highlights from vertex 0 (index 0), the shattered panes from vertex
     // 1024 (index 2048) and the reflections from vertex 1536 (index 3072)
     TempBufferVerticesStoredHiLight = 0;
@@ -857,7 +870,7 @@ void CGlass::Render()
     RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDONE);
     RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
 
-    for (int32 C = 0; C < NUM_GLASS_PANES; C++)
+    for (int32 C = firstPane; C < NUM_GLASS_PANES; C++)
     {
         if (aGlassPanes[C].Active)
         {

@@ -67,6 +67,87 @@ CPermanentShadow CShadows::aPermanentShadows[MAX_PERMANENT_SHADOWS];
 // pEmptyBunchList
 static RwImVertexIndex ShadowIndexList[SHADOW_INDEX_LIST_SIZE];
 
+// Cached per-pass day/night shadow lighting scalars to avoid repeated pipeline queries and divides.
+static float s_shadowDayNightMult = 1.0f;
+static float s_shadowDayScale = 0.0f;
+static float s_shadowNightScale = 0.0f;
+
+static inline void UpdateShadowLightingCache()
+{
+    const float dnBalance = cbrGetDayNightBalanceParam();
+    const float invDnBalance = 1.0f - dnBalance;
+    s_shadowDayNightMult = 0.4f + invDnBalance * 0.6f;
+    const float scale = (0.5f / COL_LIGHTING_MAX_LEVEL) * 0.7f;
+    s_shadowDayScale = invDnBalance * scale;
+    s_shadowNightScale = dnBalance * scale;
+}
+
+static inline void AffectColourWithLightingCached(uint8 shadowType, uint8 lightingMult, uint8 origR, uint8 origG,
+                                                  uint8 origB, uint8 *r, uint8 *g, uint8 *b)
+{
+    if (shadowType == SHAD_TYPE_ADDITIVE)
+    {
+        *r = origR;
+        *g = origG;
+        *b = origB;
+        return;
+    }
+
+    const int32 day = lightingMult & COL_LIGHTING_DAY_MASK;
+    const int32 night = lightingMult >> COL_LIGHTING_NIGHT_SHIFT;
+    const float polyLightingMult = 0.3f + day * s_shadowDayScale + night * s_shadowNightScale;
+    const float colMult = MIN(s_shadowDayNightMult, polyLightingMult);
+    *r = (uint8)(origR * colMult);
+    *g = (uint8)(origG * colMult);
+    *b = (uint8)(origB * colMult);
+}
+
+#ifdef PLATFORM_3DS
+// Reject entities whose cached world-space bounding sphere lies strictly outside the shadow XY box.
+static inline bool PortShadowSphereRejectXY(const CEntity *pEntity, float XMin, float YMin, float XMax, float YMax)
+{
+    float cx, cy, r;
+    if (pEntity->GetIsTypeBuilding())
+    {
+        PortBuildingBound &slot = gPortBuildingBoundCache[PortBuildingBoundIndex(pEntity)];
+        if (slot.entity != pEntity || slot.modelIndex != pEntity->GetModelIndex())
+            pEntity->PortFillBuildingBound(slot);
+        cx = slot.cx;
+        cy = slot.cy;
+        r = slot.r;
+    }
+    else
+    {
+        CVector centre;
+        pEntity->PortFetchBoundSphere(centre, r);
+        cx = centre.x;
+        cy = centre.y;
+    }
+    return (cx + r <= XMin || cx - r >= XMax || cy + r <= YMin || cy - r >= YMax);
+}
+#endif
+
+// Convert float bounds into conservative 1/128-unit integers so boundary rounding never false-rejects.
+static inline int32 QuantizeMinBound(float val)
+{
+    const float scaled = val * COMPRESSED_TRANSLATION_SCALE;
+    if (!(scaled > -32769.0f))
+        return -32769;
+    if (scaled >= 32768.0f)
+        return 32768;
+    return (int32)CMaths::Floor(scaled) - 1;
+}
+
+static inline int32 QuantizeMaxBound(float val)
+{
+    const float scaled = val * COMPRESSED_TRANSLATION_SCALE;
+    if (!(scaled < 32768.0f))
+        return 32768;
+    if (scaled <= -32769.0f)
+        return -32769;
+    return (int32)CMaths::Ceil(scaled) + 1;
+}
+
 // The float literals left bare in this file are tuning (forces, speeds, distances, times, scales) and arithmetic, most
 // used once with no meaning beyond it. Android's Shadows.cpp has 79 of their 87 values as literals too, and no name is
 // known for them, so they stay numbers (#4452).
@@ -891,6 +972,7 @@ void CShadows::RenderStoredShadows()
     float MaxDeltaX, MaxDeltaY;
 
     RenderBuffer::ClearRenderBuffer();
+    UpdateShadowLightingCache();
 
     RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
     RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
@@ -1055,6 +1137,8 @@ void CShadows::RenderStoredShadows()
 void CShadows::RenderStaticShadows()
 {
     RenderBuffer::ClearRenderBuffer();
+    UpdateShadowLightingCache();
+    const float fogAlphaScale = 1.0f - CWeather::Foggyness * 0.5f;
 
     RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
     RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
@@ -1080,17 +1164,18 @@ void CShadows::RenderStaticShadows()
                 aStaticShadows[ShadowNum].pTex != aStaticShadows[RenderShadowNum].pTex)
                 continue;
 
+            uint8 colR, colG, colB;
+            AffectColourWithLightingCached(aStaticShadows[RenderShadowNum].Type,
+                                           aStaticShadows[RenderShadowNum].lightingMult,
+                                           aStaticShadows[RenderShadowNum].Red, aStaticShadows[RenderShadowNum].Green,
+                                           aStaticShadows[RenderShadowNum].Blue, &colR, &colG, &colB);
+            const Int32 QuickAlpha = (Int32)(aStaticShadows[RenderShadowNum].Brightness * fogAlphaScale);
+
             for (CPolyBunch *pCurrentBunch = aStaticShadows[RenderShadowNum].pFirstBunch; pCurrentBunch; pCurrentBunch = pCurrentBunch->pNext)
             {
-                uint8 colR, colG, colB;
-                AffectColourWithLighting(aStaticShadows[RenderShadowNum].Type, aStaticShadows[RenderShadowNum].lightingMult,
-                                         aStaticShadows[RenderShadowNum].Red, aStaticShadows[RenderShadowNum].Green, aStaticShadows[RenderShadowNum].Blue, &colR,
-                                         &colG, &colB);
-
                 RwIm3DVertex *pVertices;
                 RwImVertexIndex *pIndices;
                 RenderBuffer::StartStoring((pCurrentBunch->NumPoints - 2) * 3, pCurrentBunch->NumPoints, &pIndices, &pVertices);
-                Int32 QuickAlpha = aStaticShadows[RenderShadowNum].Brightness * (1.0f - CWeather::Foggyness * 0.5f);
 
                 for (int32 C = 0; C < pCurrentBunch->NumPoints; C++)
                 {
@@ -1157,6 +1242,8 @@ void CShadows::CastShadowSectorList(CPtrList &list, float XMin, float YMin, floa
                                     UInt8 Red, UInt8 Green, UInt8 Blue, float ShadowDepth, float TextureScale,
                                     CPolyBunch **ppBunch, UInt8 *lightingMult, Int32 ShadowType)
 {
+    const float shadowZ = pShadowPos->z;
+    const float shadowZMin = shadowZ - ShadowDepth;
     CPtrNode *pNode = list.GetHeadPtr();
     while (pNode)
     {
@@ -1168,21 +1255,24 @@ void CShadows::CastShadowSectorList(CPtrList &list, float XMin, float YMin, floa
             pEntity->SetScanCode(CWorld::GetCurrentScanCode());
             if (pEntity->GetUsesCollision() && !pEntity->m_nFlags.bDontCastShadowsOn && pEntity->IsInCurrentArea() &&
 #ifdef PLATFORM_3DS
-                pEntity->GetMatrix().GetUp().z > 0.7f
+                pEntity->GetUp().z > 0.7f
 #else
-                pEntity->GetMatrix().GetUp().z > 0.97f
+                pEntity->GetUp().z > 0.97f
 #endif
             )
             {
-                CRect boundRect = pEntity->GetBoundRect();
-                if (XMin < boundRect.right && XMax > boundRect.left && YMin < boundRect.top && YMax > boundRect.bottom)
+#ifdef PLATFORM_3DS
+                if (PortShadowSphereRejectXY(pEntity, XMin, YMin, XMax, YMax))
+                    continue;
+#endif
+                const CColModel &colModel = CModelInfo::GetColModel(pEntity->GetModelIndex());
+                const float entityZ = pEntity->GetPosition().z;
+                if (shadowZMin < entityZ + colModel.GetBoundBoxMax().z &&
+                    entityZ + colModel.GetBoundBoxMin().z < shadowZ)
                 {
-                    if (pShadowPos->z - ShadowDepth <
-                            pEntity->GetPosition().z +
-                                CModelInfo::GetColModel(pEntity->GetModelIndex()).GetBoundBoxMax().z &&
-                        pEntity->GetPosition().z +
-                                CModelInfo::GetColModel(pEntity->GetModelIndex()).GetBoundBoxMin().z <
-                            pShadowPos->z)
+                    CRect boundRect = pEntity->GetBoundRect();
+                    if (XMin < boundRect.right && XMax > boundRect.left && YMin < boundRect.top &&
+                        YMax > boundRect.bottom)
                     {
                         CastShadowEntityXY(pEntity, XMin, YMin, XMax, YMax, pShadowPos, ForwardX, ForwardY, SideX,
                                            SideY, Brightness, Red, Green, Blue, ShadowDepth, TextureScale, ppBunch,
@@ -1200,6 +1290,8 @@ void CShadows::CastPlayerShadowSectorList(CPtrList &list, float XMin, float YMin
                                           float TextureScale, CPolyBunch **ppBunch, UInt8 *lightingMult,
                                           Int32 ShadowType)
 {
+    const float shadowZ = pShadowPos->z;
+    const float shadowZMin = shadowZ - ShadowDepth;
     CPtrNode *pNode = list.GetHeadPtr();
     while (pNode)
     {
@@ -1211,21 +1303,24 @@ void CShadows::CastPlayerShadowSectorList(CPtrList &list, float XMin, float YMin
             pEntity->SetScanCode(CWorld::GetCurrentScanCode());
             if (pEntity->GetUsesCollision() && pEntity->IsInCurrentArea() &&
 #ifdef PLATFORM_3DS
-                pEntity->GetMatrix().GetUp().z > 0.7f
+                pEntity->GetUp().z > 0.7f
 #else
-                pEntity->GetMatrix().GetUp().z > 0.97f
+                pEntity->GetUp().z > 0.97f
 #endif
             )
             {
-                CRect boundRect = pEntity->GetBoundRect();
-                if (XMin < boundRect.right && XMax > boundRect.left && YMin < boundRect.top && YMax > boundRect.bottom)
+#ifdef PLATFORM_3DS
+                if (PortShadowSphereRejectXY(pEntity, XMin, YMin, XMax, YMax))
+                    continue;
+#endif
+                const CColModel &colModel = CModelInfo::GetColModel(pEntity->GetModelIndex());
+                const float entityZ = pEntity->GetPosition().z;
+                if (shadowZMin < entityZ + colModel.GetBoundBoxMax().z &&
+                    entityZ + colModel.GetBoundBoxMin().z < shadowZ)
                 {
-                    if (pShadowPos->z - ShadowDepth <
-                            pEntity->GetPosition().z +
-                                CModelInfo::GetColModel(pEntity->GetModelIndex()).GetBoundBoxMax().z &&
-                        pEntity->GetPosition().z +
-                                CModelInfo::GetColModel(pEntity->GetModelIndex()).GetBoundBoxMin().z <
-                            pShadowPos->z)
+                    CRect boundRect = pEntity->GetBoundRect();
+                    if (XMin < boundRect.right && XMax > boundRect.left && YMin < boundRect.top &&
+                        YMax > boundRect.bottom)
                     {
                         CastShadowEntityXY(pEntity, XMin, YMin, XMax, YMax, pShadowPos, ForwardX, ForwardY, SideX,
                                            SideY, Brightness, Red, Green, Blue, ShadowDepth, TextureScale, ppBunch,
@@ -1243,6 +1338,8 @@ void CShadows::CastRealTimeShadowSectorList(CPtrList &list, float XMin, float YM
                                             float ShadowDepth, float TextureScale, CPolyBunch **ppBunch,
                                             CRealTimeShadow *pRealTimeShadow, UInt8 *lightingMult)
 {
+    const float shadowZ = pShadowPos->z;
+    const float shadowZMin = shadowZ - ShadowDepth;
     CPtrNode *pNode = list.GetHeadPtr();
     while (pNode)
     {
@@ -1258,20 +1355,23 @@ void CShadows::CastRealTimeShadowSectorList(CPtrList &list, float XMin, float YM
             pEntity->SetScanCode(CWorld::GetCurrentScanCode());
 #ifdef PLATFORM_3DS
             if (pEntity->GetUsesCollision() && !pEntity->m_nFlags.bDontCastShadowsOn && pEntity->IsInCurrentArea() &&
-                pEntity->GetMatrix().GetUp().z > 0.7f)
+                pEntity->GetUp().z > 0.7f)
 #else
             if (pEntity->GetUsesCollision() && !pEntity->m_nFlags.bDontCastShadowsOn && pEntity->IsInCurrentArea())
 #endif
             {
-                CRect boundRect = pEntity->GetBoundRect();
-                if (XMin < boundRect.right && XMax > boundRect.left && YMin < boundRect.top && YMax > boundRect.bottom)
+#ifdef PLATFORM_3DS
+                if (PortShadowSphereRejectXY(pEntity, XMin, YMin, XMax, YMax))
+                    continue;
+#endif
+                const CColModel &colModel = CModelInfo::GetColModel(pEntity->GetModelIndex());
+                const float entityZ = pEntity->GetPosition().z;
+                if (shadowZMin < entityZ + colModel.GetBoundBoxMax().z &&
+                    entityZ + colModel.GetBoundBoxMin().z < shadowZ)
                 {
-                    if (pShadowPos->z - ShadowDepth <
-                            pEntity->GetPosition().z +
-                                CModelInfo::GetColModel(pEntity->GetModelIndex()).GetBoundBoxMax().z &&
-                        pEntity->GetPosition().z +
-                                CModelInfo::GetColModel(pEntity->GetModelIndex()).GetBoundBoxMin().z <
-                            pShadowPos->z)
+                    CRect boundRect = pEntity->GetBoundRect();
+                    if (XMin < boundRect.right && XMax > boundRect.left && YMin < boundRect.top &&
+                        YMax > boundRect.bottom)
                     {
 #ifdef PLATFORM_3DS
                         CastShadowEntityXY(pEntity, XMin, YMin, XMax, YMax, pShadowPos, ForwardX, ForwardY, SideX,
@@ -1383,15 +1483,47 @@ void CShadows::CastShadowEntityXY(CEntity *pEntity, float XMin, float YMin, floa
 
     CCollision::CalculateTrianglePlanes(pColModel);
 
-    const float ForwardTX = ForwardX * pEntity->GetMatrix().GetRight().x + ForwardY * pEntity->GetMatrix().GetRight().y;
-    const float ForwardTY =
-        ForwardX * pEntity->GetMatrix().GetForward().x + ForwardY * pEntity->GetMatrix().GetForward().y;
-    const float SideTX = SideX * pEntity->GetMatrix().GetRight().x + SideY * pEntity->GetMatrix().GetRight().y;
-    const float SideTY = SideX * pEntity->GetMatrix().GetForward().x + SideY * pEntity->GetMatrix().GetForward().y;
-    const float BaseX = pShadowPos->x - pEntity->GetPosition().x;
-    const float BaseY = pShadowPos->y - pEntity->GetPosition().y;
-    const float BaseTX = BaseX * pEntity->GetMatrix().GetRight().x + BaseY * pEntity->GetMatrix().GetRight().y;
-    const float BaseTY = BaseX * pEntity->GetMatrix().GetForward().x + BaseY * pEntity->GetMatrix().GetForward().y;
+    // Extract entity axes once without allocating a matrix pool entry for static transforms.
+    CVector entRight, entForward, entUp, entPos;
+    const bool hasFullMat = pEntity->HasFullTransform();
+    if (hasFullMat)
+    {
+        const CMatrix &mat = *pEntity->m_pMat;
+        entRight = mat.GetRight();
+        entForward = mat.GetForward();
+        entUp = mat.GetUp();
+        entPos = mat.GetTranslate();
+    }
+    else
+    {
+        const float heading = pEntity->m_transform.GetHeading();
+        float c = 1.0f;
+        float s = 0.0f;
+        if (heading != 0.0f)
+        {
+            c = CMaths::Cos(heading);
+            s = CMaths::Sin(heading);
+        }
+        entRight.x = c;
+        entRight.y = s;
+        entRight.z = 0.0f;
+        entForward.x = -s;
+        entForward.y = c;
+        entForward.z = 0.0f;
+        entUp.x = 0.0f;
+        entUp.y = 0.0f;
+        entUp.z = 1.0f;
+        entPos = pEntity->m_transform.GetTranslate();
+    }
+
+    const float ForwardTX = ForwardX * entRight.x + ForwardY * entRight.y;
+    const float ForwardTY = ForwardX * entForward.x + ForwardY * entForward.y;
+    const float SideTX = SideX * entRight.x + SideY * entRight.y;
+    const float SideTY = SideX * entForward.x + SideY * entForward.y;
+    const float BaseX = pShadowPos->x - entPos.x;
+    const float BaseY = pShadowPos->y - entPos.y;
+    const float BaseTX = BaseX * entRight.x + BaseY * entRight.y;
+    const float BaseTY = BaseX * entForward.x + BaseY * entForward.y;
 
     Points[0].x = BaseTX + ForwardTX - SideTX;
     Points[0].y = BaseTY + ForwardTY - SideTY;
@@ -1402,7 +1534,8 @@ void CShadows::CastShadowEntityXY(CEntity *pEntity, float XMin, float YMin, floa
     Points[3].x = BaseTX - ForwardTX - SideTX;
     Points[3].y = BaseTY - ForwardTY - SideTY;
 
-    const float ShadowZXFormed = pShadowPos->z - pEntity->GetPosition().z;
+    const float ShadowZXFormed = pShadowPos->z - entPos.z;
+    const float ShadowZMin = ShadowZXFormed - ShadowDepth;
 
     float MinTX, MaxTX, MinTY, MaxTY;
 
@@ -1410,6 +1543,22 @@ void CShadows::CastShadowEntityXY(CEntity *pEntity, float XMin, float YMin, floa
     MaxTX = CMaths::Max(CMaths::Max(Points[0].x, Points[1].x), CMaths::Max(Points[2].x, Points[3].x));
     MinTY = CMaths::Min(CMaths::Min(Points[0].y, Points[1].y), CMaths::Min(Points[2].y, Points[3].y));
     MaxTY = CMaths::Max(CMaths::Max(Points[0].y, Points[1].y), CMaths::Max(Points[2].y, Points[3].y));
+
+    const int32 qMinX = QuantizeMinBound(MinTX);
+    const int32 qMaxX = QuantizeMaxBound(MaxTX);
+    const int32 qMinY = QuantizeMinBound(MinTY);
+    const int32 qMaxY = QuantizeMaxBound(MaxTY);
+    const int32 qMinZ = QuantizeMinBound(ShadowZMin);
+    const int32 qMaxZ = QuantizeMaxBound(ShadowZXFormed);
+
+    const CollisionVector *pVerts = pColData->m_pTriCompressedVectorArray;
+    const CColTriangle *pTris = pColData->m_pTriangleArray;
+    const CColTrianglePlane *pPlanes = pColData->m_pTrianglePlaneArray;
+#ifdef PLATFORM_3DS
+    const int32 minNormalZ = 2048;
+#else
+    const int32 minNormalZ = 409;
+#endif
 
     Int32 NumSect = pColData->m_useColModelSections ? pColData->GetNoOfColModelSections() : 1;
 
@@ -1421,7 +1570,8 @@ void CShadows::CastShadowEntityXY(CEntity *pEntity, float XMin, float YMin, floa
         {
             const CColModelSection &section = pColData->GetColModelSection(i);
             if (MaxTX > section.bb.m_vecMin.x && MinTX < section.bb.m_vecMax.x && MaxTY > section.bb.m_vecMin.y &&
-                MinTY < section.bb.m_vecMax.y)
+                MinTY < section.bb.m_vecMax.y && ShadowZXFormed > section.bb.m_vecMin.z &&
+                ShadowZMin < section.bb.m_vecMax.z)
             {
                 StartTri = section.startIndex;
                 EndTri = section.endIndex + 1;
@@ -1442,25 +1592,34 @@ void CShadows::CastShadowEntityXY(CEntity *pEntity, float XMin, float YMin, floa
 #ifdef PLATFORM_3DS
                 if (ShadowType == SHAD_TYPE_MASKCOLOR && TempBufferIndicesStored >= 96)
                     return;
-                if (CMaths::Abs(pColData->m_pTrianglePlaneArray[Tri].GetNormalZ()) > 0.5f)
-#else
-                if (CMaths::Abs(pColData->m_pTrianglePlaneArray[Tri].GetNormalZ()) > 0.1f)
 #endif
+                const int32 normalZ = pPlanes[Tri].m_compressedNormal.z;
+                if (normalZ > minNormalZ || normalZ < -minNormalZ)
                 {
-                    CColTriangle &tri = pColData->m_pTriangleArray[Tri];
-                    pColData->GetTrianglePoint(Vtx1, tri.m_nIndex1);
-                    pColData->GetTrianglePoint(Vtx2, tri.m_nIndex2);
-                    pColData->GetTrianglePoint(Vtx3, tri.m_nIndex3);
+                    const CColTriangle &tri = pTris[Tri];
+                    const CollisionVector &cv1 = pVerts[tri.m_nIndex1];
+                    const CollisionVector &cv2 = pVerts[tri.m_nIndex2];
+                    const CollisionVector &cv3 = pVerts[tri.m_nIndex3];
 
-                    if (Vtx1.x > MinTX || Vtx2.x > MinTX || Vtx3.x > MinTX)
-                        if (Vtx1.x < MaxTX || Vtx2.x < MaxTX || Vtx3.x < MaxTX)
-                            if (Vtx1.y > MinTY || Vtx2.y > MinTY || Vtx3.y > MinTY)
-                                if (Vtx1.y < MaxTY || Vtx2.y < MaxTY || Vtx3.y < MaxTY)
-                                    if (Vtx1.z < ShadowZXFormed || Vtx2.z < ShadowZXFormed || Vtx3.z < ShadowZXFormed)
-                                        if (Vtx1.z > (ShadowZXFormed - ShadowDepth) ||
-                                            Vtx2.z > (ShadowZXFormed - ShadowDepth) ||
-                                            Vtx3.z > (ShadowZXFormed - ShadowDepth))
-                                        {
+                    if ((cv1.x > qMinX || cv2.x > qMinX || cv3.x > qMinX) &&
+                        (cv1.x < qMaxX || cv2.x < qMaxX || cv3.x < qMaxX) &&
+                        (cv1.y > qMinY || cv2.y > qMinY || cv3.y > qMinY) &&
+                        (cv1.y < qMaxY || cv2.y < qMaxY || cv3.y < qMaxY) &&
+                        (cv1.z < qMaxZ || cv2.z < qMaxZ || cv3.z < qMaxZ) &&
+                        (cv1.z > qMinZ || cv2.z > qMinZ || cv3.z > qMinZ))
+                    {
+                        DecompressTranslationVector(Vtx1, cv1);
+                        DecompressTranslationVector(Vtx2, cv2);
+                        DecompressTranslationVector(Vtx3, cv3);
+
+                        if (Vtx1.x > MinTX || Vtx2.x > MinTX || Vtx3.x > MinTX)
+                            if (Vtx1.x < MaxTX || Vtx2.x < MaxTX || Vtx3.x < MaxTX)
+                                if (Vtx1.y > MinTY || Vtx2.y > MinTY || Vtx3.y > MinTY)
+                                    if (Vtx1.y < MaxTY || Vtx2.y < MaxTY || Vtx3.y < MaxTY)
+                                        if (Vtx1.z < ShadowZXFormed || Vtx2.z < ShadowZXFormed ||
+                                            Vtx3.z < ShadowZXFormed)
+                                            if (Vtx1.z > ShadowZMin || Vtx2.z > ShadowZMin || Vtx3.z > ShadowZMin)
+                                            {
                                             List[0][0].x = Points[0].x;
                                             List[0][0].y = Points[0].y;
                                             List[0][1].x = Points[1].x;
@@ -1803,33 +1962,48 @@ void CShadows::CastShadowEntityXY(CEntity *pEntity, float XMin, float YMin, floa
                                             if (PointsOnToList >= 3)
                                             {
                                                 CVector normal;
-                                                pColData->m_pTrianglePlaneArray[Tri].GetNormal(normal);
+                                                pPlanes[Tri].GetNormal(normal);
                                                 const float NormOffSet = DotProduct(normal, Vtx1);
-                                                // The products' operands are the original's order, where Android has
-                                                // normal's first: libGTASA's 3030-3031 put each `*` after pToList[C]'s
-                                                // member (3030: `.x` at 42, `*` at 44, `+` at 55). The single bracket
-                                                // pairs here and in the world transform below (each product, the
-                                                // two-product sum and this whole right-hand side) aren't in libGTASA's
-                                                // columns: cl 13 needs their paren nodes, copied five times by the
-                                                // unroller here, for the bunch loop's C * 12 temporary to rank above
-                                                // pOurBunch at +129a (tv8491; 8447 or more is needed). Without this
-                                                // whole-RHS pair or without the transform's pairs it is 1 byte at
-                                                // +129a; with none of them, 2076 bytes from +4e.
+                                                const float invNormalZ = -1.0f / normal.z;
                                                 for (int32 C = 0; C < PointsOnToList; C++)
-                                                    pToList[C].z = (-(((pToList[C].x * normal.x) +
-                                                                       (pToList[C].y * normal.y)) -
-                                                                      NormOffSet) /
-                                                                    normal.z);
+                                                    pToList[C].z =
+                                                        (((pToList[C].x * normal.x) + (pToList[C].y * normal.y)) -
+                                                         NormOffSet) *
+                                                        invNormalZ;
 
                                                 // Fix from SilentPatch (MIT, by Silent): the shadow's points go back
                                                 // to the world through the entity's whole matrix. PC takes only the
                                                 // right and forward vectors' x and y and adds the height unturned, so
                                                 // on an object rotated about X or Y (a ramp, a tilted roof) the shadow
                                                 // or light landed beside the surface or hung in the air
-                                                for (int32 C = 0; C < PointsOnToList; C++)
-                                                    pToList[C] = pEntity->GetMatrix() * pToList[C];
+                                                if (hasFullMat)
+                                                {
+                                                    for (int32 C = 0; C < PointsOnToList; C++)
+                                                    {
+                                                        const float px = pToList[C].x;
+                                                        const float py = pToList[C].y;
+                                                        const float pz = pToList[C].z;
+                                                        pToList[C].x = entRight.x * px + entForward.x * py +
+                                                                       entUp.x * pz + entPos.x;
+                                                        pToList[C].y = entRight.y * px + entForward.y * py +
+                                                                       entUp.y * pz + entPos.y;
+                                                        pToList[C].z = entRight.z * px + entForward.z * py +
+                                                                       entUp.z * pz + entPos.z;
+                                                    }
+                                                }
+                                                else
+                                                {
+                                                    for (int32 C = 0; C < PointsOnToList; C++)
+                                                    {
+                                                        const float px = pToList[C].x;
+                                                        const float py = pToList[C].y;
+                                                        pToList[C].x = entRight.x * px + entForward.x * py + entPos.x;
+                                                        pToList[C].y = entRight.y * px + entForward.y * py + entPos.y;
+                                                        pToList[C].z += entPos.z;
+                                                    }
+                                                }
 
-                                                *lightingMult = pColData->m_pTriangleArray[Tri].m_nLighting;
+                                                *lightingMult = tri.m_nLighting;
 
                                                 if (ppBunch)
                                                 {
@@ -1860,8 +2034,8 @@ void CShadows::CastShadowEntityXY(CEntity *pEntity, float XMin, float YMin, floa
                                                     RenderBuffer::StartStoring((PointsOnToList - 2) * 3, PointsOnToList,
                                                                                &pIndices, &pVertices);
                                                     uint8 colR, colG, colB;
-                                                    AffectColourWithLighting(ShadowType, *lightingMult, Red, Green,
-                                                                             Blue, &colR, &colG, &colB);
+                                                    AffectColourWithLightingCached(ShadowType, *lightingMult, Red,
+                                                                                   Green, Blue, &colR, &colG, &colB);
                                                     for (int32 C = 0; C < PointsOnToList; C++)
                                                     {
                                                         RwIm3DVertexSetRGBA(&pVertices[C], colR, colG, colB,
@@ -1876,7 +2050,8 @@ void CShadows::CastShadowEntityXY(CEntity *pEntity, float XMin, float YMin, floa
                                                     RenderBuffer::StopStoring();
                                                 }
                                             }
-                                        }
+                                            }
+                    }
                 }
             }
         }
@@ -2477,18 +2652,6 @@ void CShadows::RenderIndicatorShadow(u_native ID, UInt8 Type, RwTexture *pTextur
 void CShadows::AffectColourWithLighting(uint8 shadowType, uint8 lightingMult, uint8 origR, uint8 origG, uint8 origB,
                                         uint8 *r, uint8 *g, uint8 *b)
 {
-    float colMult;
-    if (shadowType == SHAD_TYPE_ADDITIVE)
-        colMult = 1.0f;
-    else
-    {
-        float dayNightLightingMult = 1.0f - cbrGetDayNightBalanceParam();
-        dayNightLightingMult = 0.4f + dayNightLightingMult * 0.6f;
-        float polyLightingMult = CColTriangle::CalculateLighting(lightingMult, 0.5f);
-        polyLightingMult = 0.3f + polyLightingMult * 0.7f;
-        colMult = MIN(dayNightLightingMult, polyLightingMult);
-    }
-    *r = origR * colMult;
-    *g = origG * colMult;
-    *b = origB * colMult;
+    UpdateShadowLightingCache();
+    AffectColourWithLightingCached(shadowType, lightingMult, origR, origG, origB, r, g, b);
 }

@@ -7182,24 +7182,103 @@ bool8 CVehicle::DoHeadLightEffect(int32 lightId, CMatrix &matVehicle, bool8 isRi
     return !forcedOff;
 }
 
-void CVehicle::DoHeadLightBeam(int32 lightId, CMatrix &matVehicle, bool8 isRight)
+static void AppendHeadLightBeam(const CVector &lightPosOrig, const CVector &camPos, const CVector &vehicleForward,
+                                const CVector &lightForward, int32 &vertsStored, int32 &indicesStored)
 {
+    CVector lightToCam = camPos - lightPosOrig;
+    lightToCam.Normalise();
+
+    float dotProd = DotProduct(lightToCam, vehicleForward);
+
+    // the ports (#4427, ubG): PC's low bits of __ftol2's 64-bit integer (dma.h's ClFtol); a dot product past 1
+    // makes it negative, which wraps
+    uint8 col = (uint8)ClFtol(32.0f * (1.0f - CMaths::Abs(dotProd)));
+
+    CVector lightUpVec = CrossProduct(lightForward, lightToCam);
+    lightUpVec.Normalise();
+
+    CVector lightPos = lightPosOrig - vehicleForward * 0.1f;
+
+    // the beam: four triangles fanned around the fifth vertex, the two far ones fully transparent
+    CVector verts[HEADLIGHT_BEAM_NUM_VERTICES];
+    verts[0] = lightPos - lightUpVec * 0.05f;
+    verts[1] = lightPos + lightUpVec * 0.05f;
+    verts[2] = lightPos + lightForward * 3.0f - lightUpVec * 0.5f;
+    verts[3] = lightPos + lightForward * 3.0f + lightUpVec * 0.5f;
+    verts[4] = lightPos + lightForward * 0.2f;
+
+    const RwImVertexIndex base = (RwImVertexIndex)vertsStored;
+    TempBufferRenderIndexList[indicesStored + 0] = base + 0;
+    TempBufferRenderIndexList[indicesStored + 1] = base + 1;
+    TempBufferRenderIndexList[indicesStored + 2] = base + 4;
+
+    TempBufferRenderIndexList[indicesStored + 3] = base + 1;
+    TempBufferRenderIndexList[indicesStored + 4] = base + 3;
+    TempBufferRenderIndexList[indicesStored + 5] = base + 4;
+
+    TempBufferRenderIndexList[indicesStored + 6] = base + 2;
+    TempBufferRenderIndexList[indicesStored + 7] = base + 3;
+    TempBufferRenderIndexList[indicesStored + 8] = base + 4;
+
+    TempBufferRenderIndexList[indicesStored + 9] = base + 0;
+    TempBufferRenderIndexList[indicesStored + 10] = base + 2;
+    TempBufferRenderIndexList[indicesStored + 11] = base + 4;
+
+    RwIm3DVertex *pVerts = &TempVertexBuffer.m_3d[vertsStored];
+    for (int32 i = 0; i < HEADLIGHT_BEAM_NUM_VERTICES; i++)
+    {
+        // Accepted as readable (maintainer, 2026-11-24; was FAKEMATCH #2165).
+        // Android has (i == 2 || i == 3) ? 0 : col in the macro's argument, with which cl works
+        // the colour out three times; the original does once. The five vertices written out with no loop match too.
+        uint8 alpha = col;
+        if (i == 2 || i == 3)
+            alpha = 0;
+        RwIm3DVertexSetPos(&pVerts[i], verts[i].x, verts[i].y, verts[i].z);
+        RwIm3DVertexSetRGBA(&pVerts[i], 255, 255, 255, alpha);
+    }
+
+    vertsStored += HEADLIGHT_BEAM_NUM_VERTICES;
+    indicesStored += HEADLIGHT_BEAM_NUM_INDICES;
+}
+
+// Render left and right headlight beams together to share render state transitions.
+void DoVehicleHeadLightBeams(CVehicle *pVehicle, int32 lightId, CMatrix &matVehicle, bool8 doRight, bool8 doLeft)
+{
+    if (!doRight && !doLeft)
+        return;
+
 #ifdef PLATFORM_3DS
     PortFxClassScope portFxClass(PORT_FX_BEAM);
 #endif
-    CVector lightPosLcl = ((CVehicleModelInfo *)CModelInfo::GetModelInfo(GetModelIndex()))
+    CVector lightPosLcl = ((CVehicleModelInfo *)CModelInfo::GetModelInfo(pVehicle->GetModelIndex()))
                               ->GetPosnOnVehicle((VehiclePartPosn)(VEHICLE_HEADLIGHTS_POSN + lightId * 2));
     if (lightId == 1 && lightPosLcl.x == 0.0f && lightPosLcl.y == 0.0f && lightPosLcl.z == 0.0f)
         return;
 
-    CVector lightPos = matVehicle * lightPosLcl;
-    if (!isRight)
-        lightPos -= 2.0f * lightPosLcl.x * matVehicle.GetRight();
+    const CVector &camPos = TheCamera.GetPosition();
+    const CVector &vehicleForward = matVehicle.GetForward();
+    const CVector rightLightPos = matVehicle * lightPosLcl;
 
-    CVector lightToCam = TheCamera.GetPosition() - lightPos;
-    float lightToCamDist = lightToCam.NormaliseAndMag();
+    float tilt = 0.15f;
+    if (pVehicle->GetModelIndex() == MODEL_FORKLIFT)
+        tilt = 0.5f;
 
-    float dotProd = DotProduct(lightToCam, matVehicle.GetForward());
+    CVector lightForward = vehicleForward - tilt * matVehicle.GetUp();
+    lightForward.Normalise();
+
+    int32 vertsStored = 0;
+    int32 indicesStored = 0;
+
+    if (doRight)
+        AppendHeadLightBeam(rightLightPos, camPos, vehicleForward, lightForward, vertsStored, indicesStored);
+    if (doLeft)
+    {
+        CVector leftLightPos = rightLightPos - 2.0f * lightPosLcl.x * matVehicle.GetRight();
+        AppendHeadLightBeam(leftLightPos, camPos, vehicleForward, lightForward, vertsStored, indicesStored);
+    }
+
+    TempBufferIndicesStored = indicesStored;
+    TempBufferVerticesStored = vertsStored;
 
     // Fix from SilentPatch (MIT, by Silent): car lights no longer make the windows invisible from inside. The beam is
     // drawn from CAutomobile::Render (and CBike::Render), before RenderOneNonRoad draws the car's alpha atomics, and
@@ -7231,62 +7310,7 @@ void CVehicle::DoHeadLightBeam(int32 lightId, CMatrix &matVehicle, bool8 isRight
     RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void *)rwALPHATESTFUNCTIONGREATER);
     RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void *)0);
 
-    // the ports (#4427, ubG): PC's low bits of __ftol2's 64-bit integer (dma.h's ClFtol); a dot product past 1
-    // makes it negative, which wraps
-    uint8 col = (uint8)ClFtol(32.0f * (1.0f - CMaths::Abs(dotProd)));
-
-    float tilt = 0.15f;
-    if (GetModelIndex() == MODEL_FORKLIFT)
-        tilt = 0.5f;
-
-    CVector lightForward = matVehicle.GetForward() - tilt * matVehicle.GetUp();
-    lightForward.Normalise();
-    CVector lightUpVec = CrossProduct(lightForward, lightToCam);
-    lightUpVec.Normalise();
-
-    lightPos -= matVehicle.GetForward() * 0.1f;
-
-    // the beam: four triangles fanned around the fifth vertex, the two far ones fully transparent
-    CVector verts[HEADLIGHT_BEAM_NUM_VERTICES];
-    verts[0] = lightPos - lightUpVec * 0.05f;
-    verts[1] = lightPos + lightUpVec * 0.05f;
-    verts[2] = lightPos + lightForward * 3.0f - lightUpVec * 0.5f;
-    verts[3] = lightPos + lightForward * 3.0f + lightUpVec * 0.5f;
-    verts[4] = lightPos + lightForward * 0.2f;
-
-    TempBufferRenderIndexList[0] = 0;
-    TempBufferRenderIndexList[1] = 1;
-    TempBufferRenderIndexList[2] = 4;
-
-    TempBufferRenderIndexList[3] = 1;
-    TempBufferRenderIndexList[4] = 3;
-    TempBufferRenderIndexList[5] = 4;
-
-    TempBufferRenderIndexList[6] = 2;
-    TempBufferRenderIndexList[7] = 3;
-    TempBufferRenderIndexList[8] = 4;
-
-    TempBufferRenderIndexList[9] = 0;
-    TempBufferRenderIndexList[10] = 2;
-    TempBufferRenderIndexList[11] = 4;
-
-    TempBufferIndicesStored = HEADLIGHT_BEAM_NUM_INDICES;
-
-    for (int32 i = 0; i < HEADLIGHT_BEAM_NUM_VERTICES; i++)
-    {
-        // Accepted as readable (maintainer, 2026-11-24; was FAKEMATCH #2165).
-        // Android has (i == 2 || i == 3) ? 0 : col in the macro's argument, with which cl works
-        // the colour out three times; the original does once. The five vertices written out with no loop match too.
-        uint8 alpha = col;
-        if (i == 2 || i == 3)
-            alpha = 0;
-        RwIm3DVertexSetPos(&TempVertexBuffer.m_3d[i], verts[i].x, verts[i].y, verts[i].z);
-        RwIm3DVertexSetRGBA(&TempVertexBuffer.m_3d[i], 255, 255, 255, alpha);
-    }
-
-    TempBufferVerticesStored = HEADLIGHT_BEAM_NUM_VERTICES;
-
-    if (RwIm3DTransform(TempVertexBuffer.m_3d, HEADLIGHT_BEAM_NUM_VERTICES, NULL, rwIM3D_VERTEXXYZ | rwIM3D_VERTEXRGBA))
+    if (RwIm3DTransform(TempVertexBuffer.m_3d, TempBufferVerticesStored, NULL, rwIM3D_VERTEXXYZ | rwIM3D_VERTEXRGBA))
     {
         RwIm3DRenderIndexedPrimitive(rwPRIMTYPETRILIST, TempBufferRenderIndexList, TempBufferIndicesStored);
         RwIm3DEnd();
@@ -7302,6 +7326,11 @@ void CVehicle::DoHeadLightBeam(int32 lightId, CMatrix &matVehicle, bool8 isRight
     RwRenderStateSet(rwRENDERSTATECULLMODE, savedCullMode);
     RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, savedAlphaFunction);
     RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, savedAlphaRef);
+}
+
+void CVehicle::DoHeadLightBeam(int32 lightId, CMatrix &matVehicle, bool8 isRight)
+{
+    DoVehicleHeadLightBeams(this, lightId, matVehicle, isRight ? true : false, isRight ? false : true);
 }
 
 void CVehicle::DoHeadLightReflectionSingle(CMatrix &matVehicle, bool8 isRight)
