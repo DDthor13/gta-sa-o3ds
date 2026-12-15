@@ -10,7 +10,7 @@ This repository builds the reusable game code (`src/`), RenderWare 3.6 (`src/Ren
 
 ## Status
 
-Port version `0.1.0` ([`port/3ds/VERSION`](port/3ds/VERSION)) is in **pre-public alpha**. Releases on [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases) follow Semantic Versioning 2.0.0 starting at `v0.1.0` (incrementing `PATCH` for fixes and `MINOR` for features and optimizations; `1.0.0` is reserved for the first public release, with `MAJOR` increments afterward for breaking changes, stereoscopic 3D completion, or multiplayer) and ship optimized production `.cia` and `.3dsx` packages with `SHA256SUMS`.
+Port version `0.1.0` ([`port/3ds/VERSION`](port/3ds/VERSION)) is in **pre-public alpha**. Releases on [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases) follow Semantic Versioning 2.0.0 starting at `v0.1.0` (incrementing `PATCH` for fixes and `MINOR` for features and optimizations; `1.0.0` is reserved for the first public release, with `MAJOR` increments afterward for breaking changes, stereoscopic 3D completion, or multiplayer) and ship optimized production `.cia` packages (with an FBI Remote Install QR code), `.3dsx` executables, prebuilt Windows/macOS/Linux `texcache-convert` archives, and `SHA256SUMS`.
 
 ### Working today
 
@@ -44,9 +44,17 @@ Port version `0.1.0` ([`port/3ds/VERSION`](port/3ds/VERSION)) is in **pre-public
 
 ## Installation
 
+### Quick How-To Guides
+
+- [Install on New Nintendo 3DS (`install-cia.md`)](docs/install-cia.md) — FBI Remote Install QR code, manual `.cia` / `.3dsx` install, DSP firmware, and in-menu updates.
+- [Downgrade to clean PC 1.0 (`downgrade-pc-1.0.md`)](docs/downgrade-pc-1.0.md) — Downgrade Rockstar Games Launcher and Steam copies to PC 1.0 and verify baseline hashes.
+- [SD card game data layout (`game-data.md`)](docs/game-data.md) — Required PC 1.0 folders, excluded files, storage budget, and complete `sdmc:/` tree.
+- [Offline texture cache conversion (`texcache-convert.md`)](docs/texcache-convert.md) — Prebuilt Windows, macOS, and Linux binaries, building from source, and installing `textures.cache`.
+- [Transfer PC 1.0 save games (`save-transfer.md`)](docs/save-transfer.md) — Copying unmodified `GTASAsf1.b`–`GTASAsf8.b` saves between PC and `sdmc:/3ds/gtasa/user/`.
+
 ### 1. Copy PC 1.0 game files to the SD card
 
-Copy `anim/`, `audio/`, `data/`, `models/`, `text/`, and `stream.ini` (plus `gta3.ini` if present) from the clean PC 1.0 installation into `sdmc:/3ds/gtasa/`. Exclude any downgrade backup files (`*.jpb`, `*.bak`, `*.orig`, `*.old`, `*~`) and do not copy `gta_sa.exe` or PC DLLs.
+Copy `anim/`, `audio/`, `data/`, `models/`, `text/`, and `stream.ini` (plus `gta3.ini` if present) from a verified clean PC 1.0 installation into `sdmc:/3ds/gtasa/`. Exclude `movies/`, downgrade backup files (`*.jpb`, `*.bak`, `*.orig`, `*.old`, `*~`), `gta_sa.exe`, and PC DLLs. See [`docs/downgrade-pc-1.0.md`](docs/downgrade-pc-1.0.md) and [`docs/game-data.md`](docs/game-data.md) for downgrade verification and layout details.
 
 ```text
 sdmc:/
@@ -70,8 +78,11 @@ sdmc:/
 
 ### 2. Choose `.cia` (recommended) or `.3dsx`
 
-- **`.cia` (recommended):** Copy the `.cia` release (`Title ID 000400000F8A5A00`, product code `CTR-P-SA3D`) to `sdmc:/cias/` and install it with FBI. Installing as a title grants full `124 MiB` `SystemModeExt` memory, `804 MHz` clock with L2 cache, and Core 2 access.
+- **`.cia` via FBI Remote Install QR code (recommended):** Open [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases), open **FBI** on the console, choose **Remote Install** → **Scan QR Code**, and scan the QR code on the latest release page to install `gtasa-3ds-<version>.cia` directly over Wi-Fi.
+- **Manual `.cia` install:** Download `gtasa-3ds-<version>.cia` (`Title ID 000400000F8A5A00`, product code `CTR-P-SA3D`), verify it against `SHA256SUMS`, copy it to `sdmc:/cias/`, and install it with FBI. Installing as a title grants full `124 MiB` `SystemModeExt` memory, `804 MHz` clock with L2 cache, and Core 2 access.
 - **`.3dsx`:** Place at `sdmc:/3ds/gtasa-3ds.3dsx` (or `sdmc:/3ds/<folder>/<name>.3dsx`) and launch only under an environment providing at least `69 MiB` of application memory. Standard `64 MiB` Homebrew Launcher takeovers halt at startup with `"Not enough memory to start. ... Launch the installed title. The .3dsx start has too little memory."`
+
+See [`docs/install-cia.md`](docs/install-cia.md) for step-by-step installation instructions.
 
 ### 3. Dump DSP firmware (`dspfirm.cdc`, recommended)
 
@@ -79,7 +90,7 @@ On the console, open the Luma3DS Rosalina menu (`L + Down + Select`), choose **M
 
 ### 4. Texture cache (`textures.cache`)
 
-- **Option A — Precompute on a PC (faster, identical `medium` ETC1 quality):** Build `texcache-convert` from [`port/3ds/tools/texcache/`](port/3ds/tools/texcache/) and generate `textures.cache` (`3,654` dictionaries / `32,431` textures, `698.96 MiB`) using the default `medium` (`rg_etc1`) ETC1 encoder, then copy `textures.cache` to `sdmc:/3ds/gtasa/texcache/textures.cache`. Produces byte-identical native texture payloads and the exact same visual quality as on-console generation, significantly faster.
+- **Option A — Precompute on Windows, macOS, or Linux (faster, identical `medium` ETC1 quality):** Download a prebuilt `texcache-convert` archive from [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases) (Windows x64, macOS arm64, or Linux x64) or build from [`port/3ds/tools/texcache/`](port/3ds/tools/texcache/), generate `textures.cache` (`3,654` dictionaries / `32,431` textures, `698.96 MiB`) using the default `medium` (`rg_etc1`) ETC1 encoder, and copy `textures.cache` to `sdmc:/3ds/gtasa/texcache/textures.cache`. Produces byte-identical native texture payloads and the exact same visual quality as on-console generation, significantly faster. See [`docs/texcache-convert.md`](docs/texcache-convert.md) for platform commands and options.
 - **Option B — Generate on console (same `medium` ETC1 quality, longer one-time run):** If `textures.cache` is missing on first launch, the console automatically builds it across Core 2 and Core 0 before starting the game using the same `medium` (`rg_etc1`) ETC1 encoder, producing byte-identical native texture payloads and identical quality to Option A (approximately `8.4–14` hours on hardware; keep the charger connected). Progress is saved safely per entry and resumes automatically after interruption.
 
 ### Updating installed builds
@@ -131,10 +142,22 @@ Outputs are written to `build/3ds/gtasa-3ds-link.elf`, `build/3ds/gtasa-3ds-link
 
 ### Host texture cache converter (`texcache-convert`)
 
+Prebuilt Windows (x64), macOS (arm64), and Linux (x64) archives are published on [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases); see [`docs/texcache-convert.md`](docs/texcache-convert.md) for usage and verification options. To build from source:
+
+- **macOS / Linux:**
+
 ```sh
 cmake -S port/3ds/tools/texcache -B build/3ds-texcache -DCMAKE_BUILD_TYPE=Release
 cmake --build build/3ds-texcache -j8
 build/3ds-texcache/texcache-convert <GAME_DIR> <OUT_DIR>
+```
+
+- **Windows (PowerShell, Visual Studio C++ workload + CMake):**
+
+```powershell
+cmake -S port/3ds/tools/texcache -B build/3ds-texcache
+cmake --build build/3ds-texcache --config Release
+.\build\3ds-texcache\Release\texcache-convert.exe <GAME_DIR> <OUT_DIR>
 ```
 
 ### Host and tool tests
