@@ -3967,6 +3967,7 @@ class ScriptTests(DeployCase):
             "burn fields": b"0 burn 2800 -2950 150 90 40\n",
             "damage fields": b"0 damage 2050 1340 180 15 640\n",
             "local light fields": b"0 localight point 0 0 0 300\n",
+            "sweepz fields": b"0 sweepz 2676 2159 -4 55 lv.underpass\n",
             "comments and blanks": b"# only\n\n   \t\n0 -  # note\r\n",
             "no final newline": b"0 -",
             "empty": b"",
@@ -4021,6 +4022,12 @@ class ScriptTests(DeployCase):
         refused = b"0 -\n10 sweep 1 2 3 " + b"a" * 16 + b"\n"
         with self.assertRaises(console_deploy.ConfigError) as caught:
             console_deploy.read_script(self.script(refused))
+        self.assertIn("script line 2", str(caught.exception))
+        accepted_z = b"0 sweepz 1 2 3 55 " + b"a" * 15 + b"\n"
+        self.assertEqual(console_deploy.read_script(self.script(accepted_z)), (accepted_z, 1))
+        refused_z = b"0 -\n10 sweepz 1 2 3 55 " + b"a" * 16 + b"\n"
+        with self.assertRaises(console_deploy.ConfigError) as caught:
+            console_deploy.read_script(self.script(refused_z))
         self.assertIn("script line 2", str(caught.exception))
 
     def test_snap_dash_means_no_label(self):

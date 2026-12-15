@@ -451,6 +451,45 @@ static void CheckSweep()
     CHECK(x == -30.0f && y == 40.0f);
     // Already there
     CHECK(Port3dsInputScriptSweep(step, -30.0f, 40.0f, 0.0f, &x, &y, &heading));
+
+    // Guided 3D sweep (sweepz) parses into PORT3DS_SCRIPT_SWEEP with Z in args[3] and flag in args[4]
+    CHECK(Port3dsParseInputScript("0 sweepz 2676 2159 -4 55\n"
+                                  "10 SWEEPZ -1944 140 25 60 sf.cranberry\n"
+                                  "20 sweepz -4000 4000 -1000 1\n"
+                                  "30 sweepz 4000 -4000 1000 60 -\n",
+                                  &script) == 0);
+    CHECK(script.count == 4);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_SWEEP && script.steps[0].args[0] == 2676 &&
+          script.steps[0].args[1] == 2159 && script.steps[0].args[2] == 55 && script.steps[0].args[3] == -4 &&
+          script.steps[0].args[4] == 1 && script.steps[0].label[0] == '\0');
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_SWEEP && script.steps[1].args[0] == -1944 &&
+          script.steps[1].args[1] == 140 && script.steps[1].args[2] == 60 && script.steps[1].args[3] == 25 &&
+          script.steps[1].args[4] == 1 && strcmp(script.steps[1].label, "sf.cranberry") == 0);
+    CHECK(script.steps[2].args[3] == -1000 && script.steps[2].args[2] == 1 && script.steps[2].args[4] == 1);
+    CHECK(script.steps[3].args[3] == 1000 && script.steps[3].args[2] == 60 && strcmp(script.steps[3].label, "-") == 0);
+    CHECK(Port3dsParseInputScript("0 sweepz 1 2 3\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 sweepz 1 2 3 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 sweepz 1 2 3 61\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 sweepz 1 2 1001 30\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 sweepz 1 2 -1001 30\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 sweepz 4001 2 10 30\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 sweepz 1 2 10 30 a/b\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 sweepz 1 2 10 30 0123456789abcdef\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 sweepz 1 2 10 30 lbl extra\n", &script) == 1);
+
+    // 3D interpolation linearly blends guided Z and preserves startZ on unguided sweeps
+    float z = 0.0f;
+    step.args[0] = -30;
+    step.args[1] = 40;
+    step.args[3] = -4;
+    step.args[4] = 1;
+    CHECK(!Port3dsInputScriptSweep3D(step, 0.0f, 0.0f, 10.0f, 25.0f, &x, &y, &z, &heading));
+    CHECK(fabsf(x + 15.0f) < 0.001f && fabsf(y - 20.0f) < 0.001f && fabsf(z - 3.0f) < 0.001f);
+    CHECK(Port3dsInputScriptSweep3D(step, 0.0f, 0.0f, 10.0f, 50.0f, &x, &y, &z, &heading));
+    CHECK(x == -30.0f && y == 40.0f && z == -4.0f);
+    step.args[4] = 0;
+    CHECK(!Port3dsInputScriptSweep3D(step, 0.0f, 0.0f, 10.0f, 25.0f, &x, &y, &z, &heading));
+    CHECK(fabsf(z - 10.0f) < 0.001f);
 }
 
 // Verify vehicle wheel set rendering toggle command parsing
@@ -903,6 +942,28 @@ static void CheckSweepGround()
     CHECK(!Port3dsSweepSelectGroundZ(bridgeHits, 0, 60.0f, 1.0f, 3.0f, &out));
     CHECK(!Port3dsSweepSelectGroundZ(NULL, 3, 60.0f, 1.0f, 3.0f, &out));
     CHECK(!Port3dsSweepSelectGroundZ(bridgeHits, 3, 60.0f, 1.0f, 3.0f, NULL));
+
+    // Guided rail probe ignores tunnel ceilings, overhead highway decks, and bridge trusses
+    const float sfTunnelHits[] = {22.5f, 5.2f, -0.54f};
+    CHECK(Port3dsSweepSelectGuidedZ(sfTunnelHits, 3, -1.0f, 2.5f, &out));
+    CHECK(fabsf(out - (-0.54f)) < 0.0001f);
+
+    const float lvUnderpassHits[] = {10.2f, 2.5f, -3.58f};
+    CHECK(Port3dsSweepSelectGuidedZ(lvUnderpassHits, 3, -4.0f, 2.5f, &out));
+    CHECK(fabsf(out - (-3.58f)) < 0.0001f);
+
+    const float kincaidHits[] = {39.8f, 33.58f, 32.80f, 0.0f};
+    CHECK(Port3dsSweepSelectGuidedZ(kincaidHits, 4, 34.0f, 2.5f, &out));
+    CHECK(fabsf(out - 33.58f) < 0.0001f);
+
+    out = -123.0f;
+    const float overheadOnly[] = {10.2f, 2.5f};
+    CHECK(!Port3dsSweepSelectGuidedZ(overheadOnly, 2, -4.0f, 2.5f, &out));
+    CHECK(out == -123.0f);
+    CHECK(!Port3dsSweepSelectGuidedZ(sfTunnelHits, 0, -1.0f, 2.5f, &out));
+    CHECK(!Port3dsSweepSelectGuidedZ(NULL, 3, -1.0f, 2.5f, &out));
+    CHECK(!Port3dsSweepSelectGuidedZ(sfTunnelHits, 3, -1.0f, -0.1f, &out));
+    CHECK(!Port3dsSweepSelectGuidedZ(sfTunnelHits, 3, -1.0f, 2.5f, NULL));
 }
 
 static void CheckBottomScreenAndTopHud()
@@ -1121,6 +1182,38 @@ static void CheckOpaqueSortAndEarlyDepth()
     CHECK(Port3dsParseInputScript("0 early_depth on\n", &script) == 1);
 }
 
+// Verify NRG-500 motorcycle spawn command parsing and coordinate bounds.
+static void CheckBike()
+{
+    CHECK(Port3dsParseInputScript("0 bike 2781 1769 0\n"
+                                  "10 BIKE 2781 1769 180 10\n"
+                                  "20 bike -4000 4000 -360 -1000\n"
+                                  "30 bike 4000 -4000 360 1000\n",
+                                  &script) == 0);
+    CHECK(script.count == 4);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_BIKE && script.steps[0].args[0] == 2781 &&
+          script.steps[0].args[1] == 1769 && script.steps[0].args[2] == 0 && script.steps[0].args[4] == 0);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_BIKE && script.steps[1].args[0] == 2781 &&
+          script.steps[1].args[1] == 1769 && script.steps[1].args[2] == 180 && script.steps[1].args[3] == 10 &&
+          script.steps[1].args[4] == 1);
+    CHECK(script.steps[2].args[0] == -4000 && script.steps[2].args[1] == 4000 && script.steps[2].args[2] == -360 &&
+          script.steps[2].args[3] == -1000 && script.steps[2].args[4] == 1);
+    CHECK(script.steps[3].args[0] == 4000 && script.steps[3].args[1] == -4000 && script.steps[3].args[2] == 360 &&
+          script.steps[3].args[3] == 1000 && script.steps[3].args[4] == 1);
+    CHECK(Port3dsParseInputScript("0 bike\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 bike 1 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 bike 1 2 3 4 5\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 bike 4001 2 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 bike -4001 2 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 bike 1 4001 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 bike 1 -4001 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 bike 1 2 361\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 bike 1 2 -361\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 bike 1 2 0 1001\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 bike 1 2 0 -1001\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 bike 1 2 north\n", &script) == 1);
+}
+
 int main()
 {
     CheckCommands();
@@ -1161,6 +1254,7 @@ int main()
     CheckEnex();
     CheckEndMission();
     CheckOpaqueSortAndEarlyDepth();
+    CheckBike();
     CheckSteer();
     CheckPace();
     CheckParse();

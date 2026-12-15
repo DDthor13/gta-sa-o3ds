@@ -56,8 +56,9 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_VEHICLE_LOD,
     // vwheels 0|1: toggle wheels on low-detail vehicles.
     PORT3DS_SCRIPT_VEHICLE_WHEELS,
-    // sweep X Y SPEED [LABEL]: move player along a straight line at constant speed:
-    // - starts from current player position and ends upon reaching target
+    // sweep X Y SPEED [LABEL] and sweepz X Y Z SPEED [LABEL]: move player or vehicle:
+    // - moves along a straight segment from the current pose at constant speed
+    // - guided Z constrains ground probing around interpolated elevation inside tunnels and bridges
     // - optional LABEL logs snap counters at the destination
     PORT3DS_SCRIPT_SWEEP,
     // wsets 0|1: draw vehicle wheels as combined sets or separately.
@@ -139,6 +140,8 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_OPAQUE_SORT,
     // early_depth 0|1: toggle hardware early depth testing.
     PORT3DS_SCRIPT_EARLY_DEPTH,
+    // bike X Y H [Z]: spawn an NRG-500 motorcycle with the player seated.
+    PORT3DS_SCRIPT_BIKE,
 };
 
 struct Port3dsScriptStep
@@ -155,6 +158,8 @@ struct Port3dsScriptStep
     // burn: X, Y, Z, H, SPEED
     // damage: X, Y, H, SPEED, HEALTH
     // tank: X, Y, H, SPEED, HEALTH (1000)
+    // bike: X, Y, H, Z, Z given
+    // sweep / sweepz: X, Y, SPEED, Z, Z given
     // wanted: LEVEL
     // helis: COUNT
     // fpslimit: FPS
@@ -187,6 +192,9 @@ void Port3dsInputScriptSteer(const Port3dsScriptStep &step, float x, float y, fl
 // Interpolate sweep position and heading along the line toward target, returning true on arrival.
 bool Port3dsInputScriptSweep(const Port3dsScriptStep &step, float startX, float startY, float travelled, float *x,
                              float *y, float *heading);
+// Interpolate 3D sweep coordinates and heading along a guided segment, returning true on arrival.
+bool Port3dsInputScriptSweep3D(const Port3dsScriptStep &step, float startX, float startY, float startZ,
+                               float travelled, float *x, float *y, float *z, float *heading);
 
 // Progress tracker detecting stalled movement during steering steps.
 struct Port3dsSteerState

@@ -1,0 +1,196 @@
+# Test input script: NRG-500 round trip LV -> SF -> LV over the train tracks.
+# Use: emulator-run.py --until-control --hold 600 --hold-until 'clean exit'
+#      --capture-on 'test input: snap: \S+ ' --input-script FILE
+#      (--hold 1200 with --repeatable, whose snaps wait for streaming)
+# Spawns an NRG-500 at Las Venturas Linden Station, snaps LV start, rides
+# the tracks.dat rail centerline west to San Fierro Cranberry Station, then
+# rides back over Kincaid Bridge, Tierra Robada, Bone County, Yellow Bell
+# Station, Linden Station, and down the Las Venturas Strip to verify
+# textures and linear heap headroom after a long cross-map round trip.
+0      name nrg-lv
+1      -
+5      endmission
+10     weather 10
+20     time 12:00
+30     bike 2781 1769 0 10  # LV Linden Station
+1530   snap -
+3530   snap lv.start
+# Leg 1: LV Linden Station -> SF Cranberry Station along the rail loop
+3540   sweepz 2781 1845 10 55
+5022   sweepz 2781 1915 4 55
+6395   sweepz 2784 1987 3 55
+7805   sweepz 2776 2039 2 55
+8862   sweepz 2751 2091 0 55
+10011  sweepz 2717 2129 -2 55
+11038  sweepz 2676 2159 -4 55  # LV East underpass
+12062  sweepz 2611 2204 -2 55
+13599  sweepz 2576 2241 1 55
+14625  sweepz 2555 2292 2 55
+15728  sweepz 2553 2329 3 55
+16502  sweepz 2553 2392 8 55
+17747  sweepz 2553 2454 10 55
+18974  sweepz 2549 2544 10 55
+20712  sweepz 2543 2585 10 55
+21565  sweepz 2529 2622 10 55
+22384  sweepz 2508 2656 10 55
+23211  sweepz 2477 2680 10 55
+24024  sweepz 2438 2690 10 55
+24856  sweepz 1862 2694 10 55
+35429  sweepz 1819 2689 10 55
+36316  sweepz 1718 2655 10 55
+38354  sweepz 1640 2637 10 55
+39909  sweepz 1606 2632 10 55
+40634  sweepz 1440 2632 10 55  # Yellow Bell Station
+43752  sweepz 1222 2632 10 55
+47816  sweepz 1191 2639 11 55
+48494  sweepz 1159 2655 11 55
+49244  sweepz 1083 2713 13 55
+51082  sweepz 1029 2749 14 55
+52362  sweepz 998 2758 15 55
+53049  sweepz 929 2755 18 55
+54405  sweepz 889 2734 19 55
+55326  sweepz 855 2700 20 55
+56300  sweepz 829 2664 20 55
+57207  sweepz 746 2490 20 55
+60812  sweepz 732 2441 19 55
+61839  sweepz 726 2372 18 55
+63198  sweepz 738 2208 16 55
+66288  sweepz 741 2026 6 55
+69698  sweepz 743 1787 4 55
+74144  sweepz 741 1478 10 55
+79862  sweepz 732 1416 10 55
+81101  sweepz 720 1379 11 55
+81908  sweepz 702 1353 11 55
+82583  sweepz 674 1330 11 55
+83342  sweepz 518 1237 12 55
+86744  sweepz 446 1211 16 55
+88236  sweepz 385 1205 19 55
+89450  sweepz 337 1208 21 55
+90424  sweepz 273 1220 22 55
+91708  sweepz 180 1254 22 55
+93608  sweepz 111 1279 20 55
+95042  sweepz 56 1290 18 55
+96162  sweepz -3 1294 17 55
+97337  sweepz -130 1285 19 55
+99752  sweepz -222 1272 25 55
+101541 sweepz -302 1255 29 55
+103128 sweepz -400 1231 30 55
+105062 sweepz -598 1188 26 55
+108846 sweepz -690 1164 29 55
+110675 sweepz -734 1140 31 55
+111686 sweepz -832 1071 34 55
+113965 sweepz -1290 738 34 55  # Kincaid Bridge
+124361 sweepz -1549 550 33 55
+130280 sweepz -1575 531 32 55
+130965 sweepz -1640 484 21 55
+132523 sweepz -1704 437 10 55
+134067 sweepz -1756 399 2 55
+135338 sweepz -1795 371 0 55
+136311 sweepz -1809 362 -1 55  # SF Bay tunnel
+136714 sweepz -1822 353 0 55
+137101 sweepz -1894 305 13 55
+138774 sweepz -1913 286 17 55
+139363 sweepz -1927 263 20 55
+139953 sweepz -1938 216 24 55
+140931 sweepz -1942 188 25 55
+141545 sweepz -1944 140 25 55  # SF Cranberry Station
+142518 look 0
+143018 snap sf.cranberry
+# Leg 2: SF Cranberry Station -> Kincaid Bridge -> Bone County -> LV Linden Station
+143068 sweepz -1942 188 25 55
+144041 sweepz -1938 216 24 55
+144655 sweepz -1927 263 20 55
+145633 sweepz -1913 286 17 55
+146223 sweepz -1894 305 13 55
+146812 sweepz -1822 353 0 55
+148485 sweepz -1809 362 -1 55  # SF Bay tunnel
+148872 sweepz -1795 371 0 55
+149275 sweepz -1756 399 2 55
+150248 sweepz -1704 437 10 55
+151519 sweepz -1640 484 21 55
+153063 sweepz -1575 531 32 55
+154621 sweepz -1549 550 33 55
+155306 sweepz -1290 738 34 55  # Kincaid Bridge
+161225 -
+162725 snap sf.kincaid
+162775 sweepz -832 1071 34 55
+173171 sweepz -734 1140 31 55
+175450 sweepz -690 1164 29 55
+176461 sweepz -598 1188 26 55
+178290 sweepz -400 1231 30 55
+182074 sweepz -302 1255 29 55
+184008 sweepz -222 1272 25 55
+185595 sweepz -130 1285 19 55
+187384 sweepz -3 1294 17 55
+189799 sweepz 56 1290 18 55
+190974 sweepz 111 1279 20 55
+192094 sweepz 180 1254 22 55
+193528 sweepz 273 1220 22 55
+195428 sweepz 337 1208 21 55
+196712 sweepz 385 1205 19 55
+197686 sweepz 446 1211 16 55
+198900 sweepz 518 1237 12 55
+200392 sweepz 674 1330 11 55
+203794 sweepz 702 1353 11 55
+204553 sweepz 720 1379 11 55
+205228 sweepz 732 1416 10 55
+206035 sweepz 741 1478 10 55
+207274 sweepz 743 1787 4 55
+212992 sweepz 741 2026 6 55
+217438 sweepz 738 2208 16 55
+220848 sweepz 726 2372 18 55
+223938 sweepz 732 2441 19 55
+225297 sweepz 746 2490 20 55
+226324 sweepz 829 2664 20 55
+229929 sweepz 855 2700 20 55
+230836 sweepz 889 2734 19 55
+231810 sweepz 929 2755 18 55
+232731 sweepz 998 2758 15 55
+234087 sweepz 1029 2749 14 55
+234774 sweepz 1083 2713 13 55
+236054 sweepz 1159 2655 11 55
+237892 sweepz 1191 2639 11 55
+238642 sweepz 1222 2632 10 55
+239320 sweepz 1440 2632 10 55  # LV Yellow Bell Station
+243384 -
+244384 snap lv.yellowbell
+244434 sweepz 1606 2632 10 55
+247552 sweepz 1640 2637 10 55
+248277 sweepz 1718 2655 10 55
+249832 sweepz 1819 2689 10 55
+251870 sweepz 1862 2694 10 55
+252757 sweepz 2438 2690 10 55
+263330 sweepz 2477 2680 10 55
+264162 sweepz 2508 2656 10 55
+264975 sweepz 2529 2622 10 55
+265802 sweepz 2543 2585 10 55
+266621 sweepz 2549 2544 10 55
+267474 sweepz 2553 2454 10 55
+269212 sweepz 2553 2392 8 55
+270439 sweepz 2553 2329 3 55
+271684 sweepz 2555 2292 2 55
+272458 sweepz 2576 2241 1 55
+273561 sweepz 2611 2204 -2 55
+274587 sweepz 2676 2159 -4 55  # LV East underpass
+276124 sweepz 2717 2129 -2 55
+277148 sweepz 2751 2091 0 55
+278175 sweepz 2776 2039 2 55
+279324 sweepz 2784 1987 3 55
+280381 sweepz 2781 1915 4 55
+281791 sweepz 2781 1845 10 55
+283164 sweepz 2781 1769 10 55  # LV Linden Station
+284646 -
+286146 snap lv.linden
+# Leg 3: LV Linden Station -> Las Venturas Strip
+286196 sweepz 2600 1769 11 45
+290318 sweepz 2380 1769 11 45
+295307 sweepz 2128 1863 11 45  # north Strip entry
+301384 sweepz 2071 1748 11 45
+304336 sweepz 2048 1703 11 45
+305559 sweepz 2048 1503 11 45
+310103 sweepz 2025 1340 11 45  # LV Strip
+313861 look 180
+315861 snap lv.strip
+315911 look 0
+317911 snap lv.strip.n
+318111 quit

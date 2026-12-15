@@ -39,6 +39,8 @@ const long VERTEX_PATH_MAX = 200;
 // Maximum grass fade distance in metres.
 const long GRASS_REACH_MAX = 300;
 const long TEX_REFUSE_MAX_MS = 600000;
+// Internal parser tag normalizing sweepz into PORT3DS_SCRIPT_SWEEP with guided height.
+const int PARSE_SWEEP_Z = -1;
 
 // Draw pass names ordered identically to PortDrawPass.
 const char *const passNames[PORT_PASSES] = {"far", "alpha", "grass", "fx", "fog", "fogtex", "blend"};
@@ -64,7 +66,7 @@ const CommandName commandNames[] = {
     {"fxclass", PORT3DS_SCRIPT_FX_CLASS}, {"look", PORT3DS_SCRIPT_LOOK},
     {"snap", PORT3DS_SCRIPT_SNAP}, {"name", PORT3DS_SCRIPT_NAME},
     {"time", PORT3DS_SCRIPT_TIME}, {"weather", PORT3DS_SCRIPT_WEATHER}, {"vlod", PORT3DS_SCRIPT_VEHICLE_LOD},
-    {"vwheels", PORT3DS_SCRIPT_VEHICLE_WHEELS}, {"sweep", PORT3DS_SCRIPT_SWEEP},
+    {"vwheels", PORT3DS_SCRIPT_VEHICLE_WHEELS}, {"sweep", PORT3DS_SCRIPT_SWEEP}, {"sweepz", PARSE_SWEEP_Z},
     {"wsets", PORT3DS_SCRIPT_WHEEL_SETS}, {"parts", PORT3DS_SCRIPT_COMMAND_PARTS},
     {"cmdsum", PORT3DS_SCRIPT_COMMAND_CHECKSUM}, {"farverify", PORT3DS_SCRIPT_FAR_VERIFY},
     {"farlist", PORT3DS_SCRIPT_FAR_LIST},
@@ -85,6 +87,7 @@ const CommandName commandNames[] = {
     {"vramtex", PORT3DS_SCRIPT_VRAM_TEX}, {"vehbatch", PORT3DS_SCRIPT_VEH_BATCH},
     {"enex", PORT3DS_SCRIPT_ENEX}, {"endmission", PORT3DS_SCRIPT_END_MISSION},
     {"opaque_sort", PORT3DS_SCRIPT_OPAQUE_SORT}, {"early_depth", PORT3DS_SCRIPT_EARLY_DEPTH},
+    {"bike", PORT3DS_SCRIPT_BIKE},
 };
 
 struct ButtonName
@@ -321,6 +324,14 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             value[4] = 1000;
         }
         break;
+    case PORT3DS_SCRIPT_BIKE:
+        if (count < 3 || count > 4 || !ParseNumber(fields[0], -MAP_MAX, MAP_MAX, &value[0]) ||
+            !ParseNumber(fields[1], -MAP_MAX, MAP_MAX, &value[1]) ||
+            !ParseNumber(fields[2], -HEADING_MAX, HEADING_MAX, &value[2]) ||
+            (count == 4 && !ParseNumber(fields[3], -HEIGHT_MAX, HEIGHT_MAX, &value[3])))
+            return false;
+        value[4] = count == 4;
+        break;
     case PORT3DS_SCRIPT_WANTED:
         if (count != 1 || !ParseNumber(fields[0], 0, 6, &value[0]))
             return false;
@@ -451,6 +462,16 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             !ParseNumber(fields[2], 1, SWEEP_SPEED_MAX, &value[2]) ||
             (count == 4 && !ParseLabel(fields[3], step->label)))
             return false;
+        break;
+    case PARSE_SWEEP_Z:
+        if (count < 4 || count > 5 || !ParseNumber(fields[0], -MAP_MAX, MAP_MAX, &value[0]) ||
+            !ParseNumber(fields[1], -MAP_MAX, MAP_MAX, &value[1]) ||
+            !ParseNumber(fields[2], -HEIGHT_MAX, HEIGHT_MAX, &value[3]) ||
+            !ParseNumber(fields[3], 1, SWEEP_SPEED_MAX, &value[2]) ||
+            (count == 5 && !ParseLabel(fields[4], step->label)))
+            return false;
+        value[4] = 1;
+        command = PORT3DS_SCRIPT_SWEEP;
         break;
     case PORT3DS_SCRIPT_QUIT:
     case PORT3DS_SCRIPT_LOCAL_CLEAR:
@@ -702,8 +723,8 @@ void Port3dsInputScriptSteer(const Port3dsScriptStep &step, float x, float y, fl
     input->circleY = (int)floorf(cosf(relative) * STICK_MAX + 0.5f);
 }
 
-bool Port3dsInputScriptSweep(const Port3dsScriptStep &step, float startX, float startY, float travelled, float *x,
-                             float *y, float *heading)
+bool Port3dsInputScriptSweep3D(const Port3dsScriptStep &step, float startX, float startY, float startZ,
+                               float travelled, float *x, float *y, float *z, float *heading)
 {
     float dx = step.args[0] - startX, dy = step.args[1] - startY;
     float length = sqrtf(dx * dx + dy * dy);
@@ -711,11 +732,22 @@ bool Port3dsInputScriptSweep(const Port3dsScriptStep &step, float startX, float 
     if (travelled >= length) {
         *x = (float)step.args[0];
         *y = (float)step.args[1];
+        if (z)
+            *z = step.args[4] ? (float)step.args[3] : startZ;
         return true;
     }
-    *x = startX + dx * travelled / length;
-    *y = startY + dy * travelled / length;
+    float frac = length > 0.0f ? travelled / length : 1.0f;
+    *x = startX + dx * frac;
+    *y = startY + dy * frac;
+    if (z)
+        *z = step.args[4] ? startZ + ((float)step.args[3] - startZ) * frac : startZ;
     return false;
+}
+
+bool Port3dsInputScriptSweep(const Port3dsScriptStep &step, float startX, float startY, float travelled, float *x,
+                             float *y, float *heading)
+{
+    return Port3dsInputScriptSweep3D(step, startX, startY, 0.0f, travelled, x, y, NULL, heading);
 }
 
 float Port3dsInputScriptAside(Port3dsSteerState *state, bool steering, float x, float y, unsigned elapsed)

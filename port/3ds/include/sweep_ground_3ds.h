@@ -57,4 +57,28 @@ inline bool Port3dsSweepSelectGroundZ(const float *hits, int hitCount, float las
     return false;
 }
 
+// Select the highest vertical hit within halfWindow of the guided height.
+inline bool Port3dsSweepSelectGuidedZ(const float *hits, int hitCount, float refZ, float halfWindow, float *outZ)
+{
+    if (!hits || hitCount <= 0 || halfWindow < 0.0f || !outZ)
+        return false;
+    float minZ = refZ - halfWindow;
+    float maxZ = refZ + halfWindow;
+    bool found = false;
+    float best = 0.0f;
+    for (int i = 0; i < hitCount; i++) {
+        float z = hits[i];
+        if (z < minZ || z > maxZ)
+            continue;
+        if (!found || z > best) {
+            found = true;
+            best = z;
+        }
+    }
+    if (!found)
+        return false;
+    *outZ = best;
+    return true;
+}
+
 #endif

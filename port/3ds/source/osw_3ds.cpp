@@ -81,11 +81,13 @@
 #include "Core/controllerconfig.h"
 #include "Core/player.h"
 #include "Core/Pools.h"
+#include "ModelInfo/VehicleModelInfo.h"
 #include "Peds/copped.h"
 #include "Peds/population.h"
 #include "Peds/PedIntelligence.h"
 #include "Peds/PlayerPed.h"
 #include "Vehicles/Automobile.h"
+#include "Vehicles/Bike.h"
 #include "Vehicles/Heli.h"
 #include "Vehicles/Planes.h"
 #include "Vehicles/Vehicle.h"
@@ -213,8 +215,9 @@ Port3dsSteerState testSteer;
 unsigned testAsideLogged;
 // Active scripted sweep state, start position, ground height, and travelled distance.
 int testSweepStep = -1;
-float testSweepStartX, testSweepStartY, testSweepZ, testSweepTravelled;
+float testSweepStartX, testSweepStartY, testSweepStartZ, testSweepZ, testSweepTravelled;
 int testSweepMisses;
+bool testSweepVehicle;
 // Ground height at the last sweep's point
 float testSweepGround;
 bool testSweepArrived;
@@ -270,6 +273,9 @@ const Port3dsScriptStep *testDamage;
 CAutomobile *testDamageCar;
 int testDamageModel = MODEL_ADMIRAL;
 float testDamageHeading, testDamageSpeed, testDamageHealth;
+// Active scripted NRG-500 motorcycle fixture and pending spawn step.
+const Port3dsScriptStep *testBikeStep;
+CBike *testBike;
 // Scripted minimum wanted level (-1 leaves wanted behavior untouched).
 int testWantedLevel = -1;
 // Active police helicopters spawned by the scripted helis command.
@@ -748,6 +754,9 @@ void TestInputLoad()
     testBottomScreenOverride = -1;
     testTopHudOverride = -1;
     testDamageModel = MODEL_ADMIRAL;
+    testBikeStep = NULL;
+    testBike = NULL;
+    testSweepVehicle = false;
     testWantedLevel = -1;
     memset(testHelis, 0, sizeof(testHelis));
     char text[8192];
@@ -888,14 +897,29 @@ void TestInputApply(Port3dsInputState *input)
                                input);
 }
 
-// Set the player heading in degrees and snap the camera behind.
+// Set the player or current vehicle heading in degrees and snap the camera behind.
 void TestInputLook(CPlayerPed *ped, float degrees)
 {
     float heading = DEGTORAD(degrees);
-    ped->m_fCurrentHeading = heading;
-    ped->m_fDesiredHeading = heading;
-    ped->SetHeading(heading);
-    ped->UpdateRwMatrix();
+    CVehicle *vehicle = FindPlayerVehicle();
+    if (vehicle) {
+        vehicle->SetOrientation(0.0f, 0.0f, heading);
+        vehicle->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+        vehicle->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+        if (vehicle->GetVehicleType() == VEHICLE_TYPE_BIKE) {
+            CBike *bike = (CBike *)vehicle;
+            bike->RideAnimData.m_fLeanAngle = 0.0f;
+            bike->RideAnimData.m_fDesiredLeanAngle = 0.0f;
+            bike->m_bLeanMatrix = false;
+            bike->m_LeanMatrix = bike->GetMatrix();
+        }
+        vehicle->UpdateRwMatrix();
+    } else {
+        ped->m_fCurrentHeading = heading;
+        ped->m_fDesiredHeading = heading;
+        ped->SetHeading(heading);
+        ped->UpdateRwMatrix();
+    }
     TheCamera.SetCameraDirectlyBehindForFollowPed_CamOnAString();
 }
 
@@ -957,9 +981,13 @@ void TestInputWarp(CPlayerPed *ped, const Port3dsScriptStep &step)
 // Load the target scene before spawning or moving the burning aircraft.
 void TestInputBurnStart(const Port3dsScriptStep &step)
 {
-    // Refuse spawning a burning aircraft while the car damage test is active.
+    // Refuse spawning a burning aircraft while another vehicle fixture is active.
     if (testDamage || CPools::GetVehiclePool().IsValidPtr(testDamageCar)) {
         PortDiagEvent("test input: burn failed", "damage car active");
+        return;
+    }
+    if (testBikeStep || CPools::GetVehiclePool().IsValidPtr(testBike)) {
+        PortDiagEvent("test input: burn failed", "bike active");
         return;
     }
     if (testWantedLevel <= 0)
@@ -1177,6 +1205,12 @@ void TestInputDamageStart(const Port3dsScriptStep &step)
         PortDiagEvent(tag, "burn aircraft active");
         return;
     }
+    if (testBikeStep || CPools::GetVehiclePool().IsValidPtr(testBike)) {
+        char tag[32];
+        snprintf(tag, sizeof(tag), "test input: %s failed", name);
+        PortDiagEvent(tag, "bike active");
+        return;
+    }
     if (testWantedLevel <= 0)
         CWanted::SetMaximumWantedLevel(WANTED_CLEAN);
     testDamageModel = desiredModel;
@@ -1372,35 +1406,224 @@ void TestInputSnapReport(const Port3dsScriptStep &step);
 void TestInputSnapLine(const Port3dsScriptStep &step);
 void TestInputSnapCounters(const Port3dsScriptStep &step);
 
-// Start a linear position sweep from the player location or previous endpoint.
+// Return the wheel-contact ride height above ground for a scripted vehicle.
+float TestInputVehicleRideHeight(CVehicle *vehicle)
+{
+    float height = vehicle->GetHeightAboveRoad();
+    if (height <= 0.0f)
+        height = vehicle->GetDistanceFromCentreOfMassToBaseOfModel();
+    return height > 0.0f ? height : 0.55f;
+}
+
+// Keep a scripted motorcycle and rider invulnerable and prevent high-speed knock-offs.
+void TestInputProtectBike(CVehicle *vehicle, CPlayerPed *ped)
+{
+    if (vehicle) {
+        vehicle->m_nPhysicalFlags.bNotDamagedByCollisions = true;
+        vehicle->m_nPhysicalFlags.bNotDamagedByBullets = true;
+        vehicle->m_nPhysicalFlags.bNotDamagedByFlames = true;
+        vehicle->m_nPhysicalFlags.bIgnoresExplosions = true;
+        vehicle->m_nVehicleFlags.bTyresDontBurst = true;
+        vehicle->m_nPhysicalFlags.bIsInWater = false;
+        vehicle->m_nVehicleFlags.bIsDrowning = false;
+        vehicle->m_nHealth = 1000.0f;
+        if (vehicle->GetVehicleType() == VEHICLE_TYPE_BIKE) {
+            CBike *bike = (CBike *)vehicle;
+            bike->m_nBikeFlags.bWaterTight = true;
+            bike->m_nBikeFlags.bOnSideStand = false;
+            bike->m_BlowUpTimer = 0.0f;
+        }
+    }
+    if (ped) {
+        ped->m_nPedFlags.CantBeKnockedOffBike = KNOCKOFFBIKE_NEVER;
+        ped->m_nPhysicalFlags.bNotDamagedByCollisions = true;
+        ped->m_nPhysicalFlags.bNotDamagedByBullets = true;
+        ped->m_nPhysicalFlags.bNotDamagedByFlames = true;
+        ped->m_nPhysicalFlags.bIgnoresExplosions = true;
+        ped->m_nHealth = ped->m_nMaxHealth;
+    }
+}
+
+// Place a vehicle upright at the target pose with forward velocity and rear camera.
+void TestInputPoseVehicle(CVehicle *vehicle, CPlayerPed *ped, float x, float y, float z, float headingDeg,
+                          float speedMps)
+{
+    float heading = DEGTORAD(headingDeg);
+    vehicle->Teleport(CVector(x, y, z), false);
+    vehicle->SetOrientation(0.0f, 0.0f, heading);
+    vehicle->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+    TestInputProtectBike(vehicle, ped);
+    if (vehicle->GetVehicleType() == VEHICLE_TYPE_BIKE) {
+        CBike *bike = (CBike *)vehicle;
+        bike->RideAnimData.m_fLeanAngle = 0.0f;
+        bike->RideAnimData.m_fDesiredLeanAngle = 0.0f;
+        bike->m_bLeanMatrix = false;
+        bike->m_LeanMatrix = bike->GetMatrix();
+    }
+    if (speedMps > 0.0f) {
+        float speed = speedMps / 50.0f;
+        vehicle->SetMoveSpeed(-sinf(heading) * speed, cosf(heading) * speed, 0.0f);
+    } else {
+        vehicle->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+    }
+    vehicle->UpdateRwMatrix();
+    TheCamera.SetCameraDirectlyBehindForFollowPed_CamOnAString();
+}
+
+// Load scene collision and streaming data before spawning a scripted NRG-500.
+void TestInputBikeStart(CPlayerPed *ped, const Port3dsScriptStep &step)
+{
+    if (testBurn || CPools::GetVehiclePool().IsValidPtr(testBurnPlane)) {
+        PortDiagEvent("test input: bike failed", "burn aircraft active");
+        return;
+    }
+    if (testDamage || CPools::GetVehiclePool().IsValidPtr(testDamageCar)) {
+        PortDiagEvent("test input: bike failed", "damage car active");
+        return;
+    }
+    if (testWantedLevel <= 0)
+        CWanted::SetMaximumWantedLevel(WANTED_CLEAN);
+    if (CPools::GetVehiclePool().IsValidPtr(testBike)) {
+        if (ped->m_nPedFlags.bInVehicle && ped->m_pMyVehicle == testBike)
+            TestInputEjectPed(ped);
+        CWorld::Remove(testBike);
+        delete testBike;
+        testBike = NULL;
+    }
+    TestInputEjectPed(ped);
+    float x = (float)step.args[0], y = (float)step.args[1];
+    float zHint = step.args[4] ? (float)step.args[3] : 0.0f;
+    PortRenderNotifyWarp();
+    CTimer::Stop();
+    bool leftInterior = CGame::currArea != AREA_MAIN_MAP;
+    if (leftInterior) {
+        CGame::currArea = AREA_MAIN_MAP;
+        CStreaming::RemoveBuildingsNotInArea(AREA_MAIN_MAP);
+        ped->SetAreaCode(AREA_MAIN_MAP);
+        ped->m_pLastEntryExit = NULL;
+        CTimeCycle::StopExtraColour(false);
+        CEntryExitManager::ms_entryExitStackPosn = 0;
+        CPopulation::NumberOfPedsInUseInterior = 0;
+    }
+    CStreaming::LoadSceneCollision(CVector(x, y, zHint));
+    bool ground = false;
+    float from = step.args[4] ? (float)step.args[3] + 2.0f : 1000.0f;
+    float z = CWorld::FindGroundZFor3DCoord(x, y, from, &ground, NULL);
+    if (!ground || (step.args[4] && fabsf(z - (float)step.args[3]) > 2.5f))
+        z = step.args[4] ? (float)step.args[3] : 20.0f;
+    ped->Teleport(CVector(x, y, z + ped->GetDistanceFromCentreOfMassToBaseOfModel()), false);
+    TestInputLook(ped, (float)step.args[2]);
+    CStreaming::LoadScene(CVector(x, y, z));
+    if (leftInterior)
+        CAudioZones::Update(true, CVector(x, y, z));
+    CTimer::Update();
+    testBikeStep = &step;
+    testInteriorSettling = false;
+    testInputHold = true;
+    testInputHoldStart = TestInputNow();
+    testInputQuietSince = 0;
+}
+
+// Spawn the NRG-500 on resolved ground and seat the player as driver.
+void TestInputBikeCreate(CPlayerPed *ped)
+{
+    const Port3dsScriptStep &step = *testBikeStep;
+    testBikeStep = NULL;
+    if (!ped) {
+        PortDiagEvent("test input: bike failed", "no player");
+        return;
+    }
+    CStreaming::RequestModel(MODEL_NRG500, STRFLAG_DONTDELETE);
+    CStreaming::LoadAllRequestedModels(false);
+    if (!CStreaming::HasModelLoaded(MODEL_NRG500)) {
+        PortDiagEvent("test input: bike failed", "model not loaded");
+        return;
+    }
+    float x = (float)step.args[0], y = (float)step.args[1];
+    bool ground = false;
+    float from = step.args[4] ? (float)step.args[3] + 2.0f : 1000.0f;
+    float z = CWorld::FindGroundZFor3DCoord(x, y, from, &ground, NULL);
+    if (!ground || (step.args[4] && fabsf(z - (float)step.args[3]) > 2.5f))
+        z = step.args[4] ? (float)step.args[3] : 20.0f;
+    CBike *bike = new CBike(MODEL_NRG500, MISSION_VEHICLE);
+    if (!bike) {
+        PortDiagEvent("test input: bike failed", "pool full");
+        return;
+    }
+    float rideHeight = TestInputVehicleRideHeight(bike);
+    bike->SetPosition(CVector(x, y, z + rideHeight));
+    bike->SetOrientation(0.0f, 0.0f, DEGTORAD(step.args[2]));
+    bike->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+    bike->SetTurnSpeed(0.0f, 0.0f, 0.0f);
+    CWorld::Add(bike);
+
+    TestInputEjectPed(ped);
+    ped->GetPedIntelligence()->FlushImmediately(false);
+    CTaskSimpleCarSetPedInAsDriver task(bike, NULL);
+    task.SetIsWarpingPedIntoCar();
+    task.ProcessPed(ped);
+
+    TestInputProtectBike(bike, ped);
+    bike->RideAnimData.m_fLeanAngle = 0.0f;
+    bike->RideAnimData.m_fDesiredLeanAngle = 0.0f;
+    bike->m_bLeanMatrix = false;
+    bike->m_LeanMatrix = bike->GetMatrix();
+    bike->UpdateRwMatrix();
+    TheCamera.RestoreWithJumpCut();
+    TheCamera.SetCameraDirectlyBehindForFollowPed_CamOnAString();
+
+    testBike = bike;
+    testSweepGround = z;
+    char detail[96];
+    snprintf(detail, sizeof(detail), "%.0f,%.0f,%.1f head=%d ground=%d model=%d", x, y, z, step.args[2],
+             ground ? 1 : 0, (int)MODEL_NRG500);
+    PortDiagEvent("test input: bike", detail);
+}
+
+// Start a linear position sweep from the player or vehicle location.
 void TestInputSweepStart(CPlayerPed *ped, int index)
 {
     char detail[128];
     const Port3dsScriptStep &step = testInput.steps[index];
-    if (FindPlayerVehicle()) {
-        PortDiagEvent("test input: sweep", "skipped in a vehicle");
-        testSweepArrived = true;
-        return;
-    }
+    CVehicle *vehicle = FindPlayerVehicle();
     // Traffic neither hurts nor stops it
-    CWanted::SetMaximumWantedLevel(WANTED_CLEAN);
+    if (testWantedLevel <= 0)
+        CWanted::SetMaximumWantedLevel(WANTED_CLEAN);
     ped->m_nPhysicalFlags.bNotDamagedByCollisions = true;
+    if (vehicle)
+        TestInputProtectBike(vehicle, ped);
     testSweepStep = index;
-    testSweepStartX = ped->GetPosition().x;
-    testSweepStartY = ped->GetPosition().y;
-    testSweepZ = ped->GetPosition().z - ped->GetDistanceFromCentreOfMassToBaseOfModel();
+    testSweepVehicle = vehicle != NULL;
+    if (vehicle) {
+        testSweepStartX = vehicle->GetPosition().x;
+        testSweepStartY = vehicle->GetPosition().y;
+        testSweepZ = vehicle->GetPosition().z - TestInputVehicleRideHeight(vehicle);
+    } else {
+        testSweepStartX = ped->GetPosition().x;
+        testSweepStartY = ped->GetPosition().y;
+        testSweepZ = ped->GetPosition().z - ped->GetDistanceFromCentreOfMassToBaseOfModel();
+    }
     // After a sweep, from its point, not the drift
     const Port3dsScriptStep &before = testInput.steps[index > 0 ? index - 1 : 0];
     if (index > 0 && before.command == PORT3DS_SCRIPT_SWEEP) {
         testSweepStartX = (float)before.args[0];
         testSweepStartY = (float)before.args[1];
+        testSweepStartZ = before.args[4] ? (float)before.args[3] : testSweepGround;
         testSweepZ = testSweepGround;
+    } else {
+        testSweepStartZ = testSweepZ;
     }
     testSweepTravelled = 0.0f;
     testSweepMisses = 0;
     testSweepSnapHold = false;
-    snprintf(detail, sizeof(detail), "from %.1f,%.1f,%.1f to %d,%d speed=%d", testSweepStartX, testSweepStartY,
-             testSweepZ, step.args[0], step.args[1], step.args[2]);
+    if (step.args[4])
+        snprintf(detail, sizeof(detail), "from %.1f,%.1f,%.1f to %d,%d,%d speed=%d veh=%d", testSweepStartX,
+                 testSweepStartY, testSweepStartZ, step.args[0], step.args[1], step.args[3], step.args[2],
+                 vehicle ? (int)vehicle->GetModelIndex() : -1);
+    else
+        snprintf(detail, sizeof(detail), "from %.1f,%.1f,%.1f to %d,%d speed=%d veh=%d", testSweepStartX,
+                 testSweepStartY, testSweepZ, step.args[0], step.args[1], step.args[2],
+                 vehicle ? (int)vehicle->GetModelIndex() : -1);
     PortDiagEvent("test input: sweep", detail);
 }
 
@@ -1479,17 +1702,21 @@ static int TestInputSweepCollectHits(float x, float y, float topZ, float bottomZ
     return count;
 }
 
-// Advance one frame of a linear position sweep.
-// - Place the player on ground resolved below the last height.
-// - Apply velocity so streaming responds to player motion.
+// Advance one frame of a linear player or vehicle sweep.
+// - Guided sweeps constrain ground probing within 2.5 metres of interpolated height.
+// - Apply velocity so streaming responds to forward motion along the route.
 // - Face the sweep direction and keep the camera behind.
 void TestInputSweepMove(CPlayerPed *ped)
 {
     const float CLIMB = 3.0f;
+    const float GUIDED_PROBE = 2.5f;
     const int MAX_HITS = 64;
     char detail[128];
-    // A deadline ended the step
-    if (testSweepStep != testInputStep || FindPlayerVehicle()) {
+    CVehicle *vehicle = FindPlayerVehicle();
+    // A deadline ended the step, or vehicle occupancy changed unexpectedly.
+    if (testSweepStep != testInputStep || (testSweepVehicle != (vehicle != NULL))) {
+        if (testSweepStep == testInputStep && testSweepVehicle && !vehicle)
+            PortDiagEvent("test input: sweep", "lost vehicle");
         testSweepStep = -1;
         return;
     }
@@ -1498,25 +1725,42 @@ void TestInputSweepMove(CPlayerPed *ped)
     float seen = FindPlayerSpeed().Magnitude() * 50.0f;
     float stepDist = step.args[2] * CTimer::GetTimeStepInSeconds();
     testSweepTravelled += stepDist;
-    float x, y, heading;
-    bool done = Port3dsInputScriptSweep(step, testSweepStartX, testSweepStartY, testSweepTravelled, &x, &y, &heading);
+    float x, y, refZ, heading;
+    bool done = Port3dsInputScriptSweep3D(step, testSweepStartX, testSweepStartY, testSweepStartZ,
+                                          testSweepTravelled, &x, &y, &refZ, &heading);
     float hits[MAX_HITS];
-    int hitCount = TestInputSweepCollectHits(x, y, testSweepZ + CLIMB, WORLD_LINE_TEST_BOTTOM_Z, hits, MAX_HITS);
     float z = 0.0f;
-    if (Port3dsSweepSelectGroundZ(hits, hitCount, testSweepZ, stepDist, CLIMB, &z))
-        testSweepZ = z;
-    else
-        testSweepMisses++;
-    ped->Teleport(CVector(x, y, testSweepZ + ped->GetDistanceFromCentreOfMassToBaseOfModel()), false);
-    TestInputLook(ped, heading);
+    if (step.args[4]) {
+        int hitCount = TestInputSweepCollectHits(x, y, refZ + GUIDED_PROBE, refZ - GUIDED_PROBE, hits, MAX_HITS);
+        if (Port3dsSweepSelectGuidedZ(hits, hitCount, refZ, GUIDED_PROBE, &z)) {
+            testSweepZ = z;
+        } else {
+            testSweepZ = refZ;
+            testSweepMisses++;
+        }
+    } else {
+        int hitCount = TestInputSweepCollectHits(x, y, testSweepZ + CLIMB, WORLD_LINE_TEST_BOTTOM_Z, hits, MAX_HITS);
+        if (Port3dsSweepSelectGroundZ(hits, hitCount, testSweepZ, stepDist, CLIMB, &z))
+            testSweepZ = z;
+        else
+            testSweepMisses++;
+    }
     // Moving on into another sweep keeps the speed
     // - not into a snap that waits for streaming
     bool next =
         testSweepStep + 1 < testInput.count && testInput.steps[testSweepStep + 1].command == PORT3DS_SCRIPT_SWEEP;
     bool waits = step.label[0] && strcmp(step.label, "-") != 0 && PortRepeatable();
-    if (!done || (next && !waits)) {
-        float speed = step.args[2] / 50.0f;
-        ped->SetMoveSpeed(-sinf(DEGTORAD(heading)) * speed, cosf(DEGTORAD(heading)) * speed, 0.0f);
+    float moveSpeed = (!done || (next && !waits)) ? (float)step.args[2] : 0.0f;
+    if (vehicle) {
+        TestInputPoseVehicle(vehicle, ped, x, y, testSweepZ + TestInputVehicleRideHeight(vehicle), heading,
+                             moveSpeed);
+    } else {
+        ped->Teleport(CVector(x, y, testSweepZ + ped->GetDistanceFromCentreOfMassToBaseOfModel()), false);
+        TestInputLook(ped, heading);
+        if (moveSpeed > 0.0f) {
+            float speed = moveSpeed / 50.0f;
+            ped->SetMoveSpeed(-sinf(DEGTORAD(heading)) * speed, cosf(DEGTORAD(heading)) * speed, 0.0f);
+        }
     }
     if (!done)
         return;
@@ -1809,6 +2053,9 @@ void TestInputCommandUpdate()
         case PORT3DS_SCRIPT_TANK:
             failedTag = "test input: tank failed";
             break;
+        case PORT3DS_SCRIPT_BIKE:
+            failedTag = "test input: bike failed";
+            break;
         case PORT3DS_SCRIPT_WANTED:
             failedTag = "test input: wanted failed";
             break;
@@ -1840,6 +2087,9 @@ void TestInputCommandUpdate()
         case PORT3DS_SCRIPT_DAMAGE:
         case PORT3DS_SCRIPT_TANK:
             TestInputDamageStart(step);
+            break;
+        case PORT3DS_SCRIPT_BIKE:
+            TestInputBikeStart(ped, step);
             break;
         case PORT3DS_SCRIPT_WANTED:
             TestInputWanted(ped, step.args[0]);
@@ -2119,6 +2369,9 @@ void TestInputCommandUpdate()
             testBottomScreenOverride = -1;
             testTopHudOverride = -1;
             testDamageModel = MODEL_ADMIRAL;
+            testBikeStep = NULL;
+            testBike = NULL;
+            testSweepVehicle = false;
             testWantedLevel = -1;
             for (int i = 0; i < TEST_MAX_HELIS; i++) {
                 if (testHelis[i] && CPools::GetVehiclePool().IsValidPtr(testHelis[i]))
@@ -2143,11 +2396,17 @@ void TestInputCommandUpdate()
     }
     // Keep the arrived sweep pose against surrounding collision while streaming settles.
     if (testSweepSnapHold && testSnap && ped) {
-        ped->Teleport(CVector(testSweepSnapX, testSweepSnapY,
-                              testSweepGround + ped->GetDistanceFromCentreOfMassToBaseOfModel()),
-                      false);
-        ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
-        TestInputLook(ped, testSweepSnapHeading);
+        CVehicle *vehicle = FindPlayerVehicle();
+        if (vehicle) {
+            TestInputPoseVehicle(vehicle, ped, testSweepSnapX, testSweepSnapY,
+                                 testSweepGround + TestInputVehicleRideHeight(vehicle), testSweepSnapHeading, 0.0f);
+        } else {
+            ped->Teleport(CVector(testSweepSnapX, testSweepSnapY,
+                                  testSweepGround + ped->GetDistanceFromCentreOfMassToBaseOfModel()),
+                          false);
+            ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+            TestInputLook(ped, testSweepSnapHeading);
+        }
     }
     u64 now = TestInputNow();
     // Hold the simulation frozen for a fixed number of snap frames.
@@ -2240,6 +2499,10 @@ void TestInputCommandUpdate()
     }
     if (testDamage) {
         TestInputDamageCreate(ped);
+        return;
+    }
+    if (testBikeStep) {
+        TestInputBikeCreate(ped);
         return;
     }
     const char *holdTag = testInteriorSettling ? "test input: enex" : "test input: warp";
