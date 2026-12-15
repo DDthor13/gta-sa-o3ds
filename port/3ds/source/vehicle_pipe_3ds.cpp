@@ -8,6 +8,7 @@
 #include <rpworld.h>
 #include <string.h>
 #include "render_3ds.h"
+#include "vehicle_pipe_3ds.h"
 #include "renderer/glue/custompipes.h"
 namespace {
 // Active vehicle render pass state read at each draw.
@@ -64,4 +65,46 @@ void PortPipeResetSpecular()
 {
     pass.specular = false;
     Update();
+}
+
+void PortVehiclePipeSetMeshPass(bool *ioPassActive, RwTexture *envTexture, RwBool fromTexCoords1, const RwReal *u,
+                                const RwReal *v, const RwReal *w, RwReal coefficient, RwReal blend, bool specular,
+                                const RwV3d *specToLight, const float specColor[3], RwReal specPower)
+{
+    RwTexture *validEnv = (envTexture && RwTextureGetRaster(envTexture)) ? envTexture : NULL;
+    pass.envTexture = validEnv;
+    pass.diffuseEnv = false;
+    if (validEnv) {
+        pass.envNormal = !fromTexCoords1;
+        memcpy(pass.envU, u, sizeof(pass.envU));
+        memcpy(pass.envV, v, sizeof(pass.envV));
+        memcpy(pass.envW, w, sizeof(pass.envW));
+        pass.coefficient = coefficient;
+        pass.blend = blend;
+    }
+    pass.specular = specular;
+    if (specular) {
+        pass.specularToLight = *specToLight;
+        pass.specularColor[0] = specColor[0];
+        pass.specularColor[1] = specColor[1];
+        pass.specularColor[2] = specColor[2];
+        pass.specularPower = specPower;
+    }
+    // Notify renderer only when entering or leaving an active pass across meshes.
+    const bool wantActive = (validEnv != NULL) || specular;
+    if (wantActive != *ioPassActive) {
+        *ioPassActive = wantActive;
+        PortRenderSetPass(wantActive ? &pass : NULL);
+    }
+}
+
+void PortVehiclePipeClearPass(bool *ioPassActive)
+{
+    pass.envTexture = NULL;
+    pass.diffuseEnv = false;
+    pass.specular = false;
+    if (*ioPassActive) {
+        *ioPassActive = false;
+        PortRenderSetPass(NULL);
+    }
 }

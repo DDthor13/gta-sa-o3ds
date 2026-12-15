@@ -94,10 +94,12 @@
 #include "../Animation/AnimBlendNode.h"
 #include "../Animation/AnimBlendSequence.h"
 #ifdef PLATFORM_3DS
+#include "../Control/cheat.h"
 #include "fx_fill_3ds.h"
 #include "special_stick_3ds.h"
 #include "update_stage_3ds.h"
 #include "vehicle_batch_3ds.h"
+#include "vehicle_lod_3ds.h"
 #else
 #define PORT_UPDATE_COUNT(count)
 #endif
@@ -614,6 +616,7 @@ void CVehicle::operator delete(void *pVoid, int32 index)
 
 void CVehicle::DeleteRwObject()
 {
+    m_windowsOpenFlags = 0;
     SetRemapTexDictionary(-1);
     RemoveAllUpgrades();
     CEntity::DeleteRwObject();
@@ -712,9 +715,11 @@ void CVehicle::PreRender()
     m_bLightOnRR = false;
     m_bLightOnRL = false;
 
+#ifndef PLATFORM_3DS
     float envMapCoeff = GetLightingFromCol(false) * 0.4f;
     CVehicleModelInfo *pModelInfo = (CVehicleModelInfo *)CModelInfo::GetModelInfo(m_nModelIndex);
     pModelInfo->SetEnvMapCoeff(envMapCoeff);
+#endif
 }
 
 // Fix from SilentPatch (MIT, by Silent): the plate materials SetupRender gave a vehicle's own plate and plate back,
@@ -726,6 +731,50 @@ static struct
     RwTexture *pTexture;
 } aPlateMaterialsSwapped[MAX_PLATE_MATERIALS_SWAPPED];
 static int32 nPlateMaterialsSwapped;
+#ifdef PLATFORM_3DS
+static bool s_bActiveVehicleVloOnly = false;
+#endif
+
+static bool VehicleHasAnyUpgrade(const CVehicle *pVehicle)
+{
+    for (int32 i = 0; i < NUM_VEHICLE_UPGRADES; i++)
+    {
+        if (pVehicle->m_upgrades[i] != -1)
+            return true;
+    }
+    return false;
+}
+
+static void ApplyCachedVehiclePlates(CVehicle *pVehicle, RpMaterial *const *ppMaterials, const uint8 *pTypes,
+                                     int32 count)
+{
+    RwTexture *pCustomPlate = pVehicle->GetCustomPlateTexture();
+    for (int32 i = 0; i < count && nPlateMaterialsSwapped < MAX_PLATE_MATERIALS_SWAPPED; i++)
+    {
+        RpMaterial *pMaterial = ppMaterials[i];
+        RwTexture *pTexture = RpMaterialGetTexture(pMaterial);
+        if (pTexture == NULL)
+            continue;
+
+        if (pTypes[i] == CVehicleModelInfo::PLATE_MAT_CARPLATE)
+        {
+            if (pCustomPlate)
+            {
+                aPlateMaterialsSwapped[nPlateMaterialsSwapped].pMaterial = pMaterial;
+                aPlateMaterialsSwapped[nPlateMaterialsSwapped++].pTexture = pTexture;
+                RwTextureAddRef(pTexture);
+                RpMaterialSetTexture(pMaterial, pCustomPlate);
+            }
+        }
+        else
+        {
+            aPlateMaterialsSwapped[nPlateMaterialsSwapped].pMaterial = pMaterial;
+            aPlateMaterialsSwapped[nPlateMaterialsSwapped++].pTexture = pTexture;
+            RwTextureAddRef(pTexture);
+            CCustomCarPlateMgr::SetupMaterialPlatebackTexture(pMaterial, pVehicle->m_nCustomPlateDesign);
+        }
+    }
+}
 
 static RpMaterial *SetVehiclePlateMaterialCB(RpMaterial *pMaterial, void *pData)
 {
@@ -770,11 +819,46 @@ void CVehicle::SetupRender()
 
     RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLNONE);
 
+    bool bVloOnly = false;
+#ifdef PLATFORM_3DS
+    // Distant standard vehicles render only their low-detail atomics when far wheels stay off.
+    if (!PortVehicleLodFarWheels() && !CCheat::IsCheatActive(CCheat::ONLYRENDERWHEELS_CHEAT))
+    {
+        const int32 vehicleClass = pModelInfo->GetVehicleClass();
+        if (vehicleClass != VEHICLE_TYPE_PLANE && vehicleClass != VEHICLE_TYPE_FAKE_PLANE &&
+            vehicleClass != VEHICLE_TYPE_TRAIN && vehicleClass != VEHICLE_TYPE_HELI)
+        {
+            float distSq = 0.0f;
+            float lod0Dist = 0.0f;
+            if (PortVehicleBatchViewQuery((RpClump *)m_pRwObject, NULL, &distSq, &lod0Dist, NULL, NULL) &&
+                lod0Dist > 0.0f && distSq >= lod0Dist)
+            {
+                bVloOnly = pModelInfo->HasValidVloRenderCache();
+            }
+        }
+    }
+    s_bActiveVehicleVloOnly = bVloOnly;
+#endif
+    const bool bUseFullCache = !bVloOnly && pModelInfo->HasValidRenderCache() && !VehicleHasAnyUpgrade(this);
+
     // Fix from SilentPatch (MIT, by Silent): every vehicle, bikes included, shows its own plate on all of its "carplate"
     // materials (an upgrade's too) and its design on the "carpback" ones. PC put the vehicle's plate on the one plate
     // material SetCarCustomPlate found in the model, and on cars only
     nPlateMaterialsSwapped = 0;
-    RpClumpForAllAtomics((RpClump *)m_pRwObject, SetVehiclePlateAtomicCB, this);
+    if (bVloOnly)
+    {
+        ApplyCachedVehiclePlates(this, pModelInfo->GetVloPlateMaterials(), pModelInfo->GetVloPlateMaterialTypes(),
+                                 pModelInfo->GetNumVloPlateMaterials());
+    }
+    else if (bUseFullCache)
+    {
+        ApplyCachedVehiclePlates(this, pModelInfo->GetPlateMaterials(), pModelInfo->GetPlateMaterialTypes(),
+                                 pModelInfo->GetNumPlateMaterials());
+    }
+    else
+    {
+        RpClumpForAllAtomics((RpClump *)m_pRwObject, SetVehiclePlateAtomicCB, this);
+    }
 
     // PC keeps txd indices where Android has names, and streams the new remap in first
     if (m_newRemapTxdIndex >= 0)
@@ -804,12 +888,18 @@ void CVehicle::SetupRender()
     pModelInfo->SetVehicleColour(m_colour1, m_colour2, m_colour3, m_colour4);
     CVehicleModelInfo::SetupLightFlags(this);
     CVehicleModelInfo::SetRemapTexture(m_pRemapTexture);
-    CVehicleModelInfo::SetEditableMaterials((RpClump *)GetRwObject());
+    if (bVloOnly)
+        pModelInfo->SetEditableMaterialsVlo();
+    else if (bUseFullCache && m_windowsOpenFlags == 0)
+        pModelInfo->SetEditableMaterialsCached();
+    else
+        CVehicleModelInfo::SetEditableMaterials((RpClump *)GetRwObject());
 }
 
 void CVehicle::ResetAfterRender()
 {
 #ifdef PLATFORM_3DS
+    s_bActiveVehicleVloOnly = false;
     PortVehiclePanelBatchEnd();
 #endif
     RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLBACK);
@@ -832,7 +922,10 @@ void CVehicle::Render()
 {
     CVehicleModelInfo *pModelInfo = (CVehicleModelInfo *)CModelInfo::GetModelInfo(m_nModelIndex);
 
-    CCarFXRenderer::RemapDirt(pModelInfo, GetBodyDirtLevelUInt8() & 0xf);
+#ifdef PLATFORM_3DS
+    if (!s_bActiveVehicleVloOnly || pModelInfo->HasVloDirtMaterials())
+#endif
+        CCarFXRenderer::RemapDirt(pModelInfo, GetBodyDirtLevelUInt8() & 0xf);
 #ifdef PLATFORM_3DS
     PortVehiclePanelBatchActivatePrepared((RpClump *)GetRwObject());
 #endif
@@ -5267,14 +5360,27 @@ void CVehicle::SetWindowOpenFlag(uint8 nDoor)
 {
     RwFrame *pFrame = CClumpModelInfo::GetFrameFromId((RpClump *)m_pRwObject, nDoor);
     if (pFrame)
+    {
         RwFrameForAllObjects(pFrame, CVehicleModelInfo::SetAtomicFlagCB, (void *)VEHICLE_ATOMIC_DONTRENDERALPHA);
+        // Track open-window state so SetupRender falls back to per-atomic alpha removal.
+        if (nDoor >= CAR_DOOR_RF && nDoor <= CAR_DOOR_LR)
+            m_windowsOpenFlags |= (uint8)(1u << (nDoor - CAR_DOOR_RF));
+        else
+            m_windowsOpenFlags |= 0x80u;
+    }
 }
 
 void CVehicle::ClearWindowOpenFlag(uint8 nDoor)
 {
     RwFrame *pFrame = CClumpModelInfo::GetFrameFromId((RpClump *)m_pRwObject, nDoor);
     if (pFrame)
+    {
         RwFrameForAllObjects(pFrame, CVehicleModelInfo::ClearAtomicFlagCB, (void *)VEHICLE_ATOMIC_DONTRENDERALPHA);
+        if (nDoor >= CAR_DOOR_RF && nDoor <= CAR_DOOR_LR)
+            m_windowsOpenFlags &= (uint8)~(1u << (nDoor - CAR_DOOR_RF));
+        else
+            m_windowsOpenFlags &= (uint8)~0x80u;
+    }
 }
 
 int32 CVehicle::AddVehicleUpgrade(int32 modelId)

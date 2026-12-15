@@ -547,7 +547,23 @@ static int32 wheelIds[4] = {CAR_WHEEL_LF, CAR_WHEEL_LR, CAR_WHEEL_RF, CAR_WHEEL_
      *(*(pp))++ = sizeof(*(pValue)) == sizeof(u_native) ? *(u_native *)(pValue) : *(uint32 *)(pValue))
 #define MATERIAL_WORD u_native
 
-static u_native gStoredMaterials[768];
+static u_native gStoredMaterials[1536];
+
+enum
+{
+    EDITMAT_NONE = 0,
+    EDITMAT_PAINT_0 = 1,
+    EDITMAT_PAINT_1 = 2,
+    EDITMAT_PAINT_2 = 3,
+    EDITMAT_PAINT_3 = 4,
+    EDITMAT_LIGHT_NONE = 5,
+    EDITMAT_LIGHT_FL = 6,
+    EDITMAT_LIGHT_FR = 7,
+    EDITMAT_LIGHT_RL = 8,
+    EDITMAT_LIGHT_RR = 9,
+    EDITMAT_ROLE_MASK = 0x0f,
+    EDITMAT_REMAP_BIT = 0x80,
+};
 
 // Android's, which its FindEditableMaterialList keeps the most of; PC's doesn't, so nothing reads them, but the original
 // has their five dwords (b4e6a4-b4e6b8) in the zero-initialised run, between gDefaultFindCB and pMatFxIdentityFrame as
@@ -577,6 +593,13 @@ CVehicleModelInfo::CVehicleStructure::CVehicleStructure()
     m_numXtraAtomics = 0;
 
     m_nFlagDamageModelsAvailable = 0;
+    m_numEditableMaterials = 0;
+    m_numVloEditableMaterials = 0;
+    m_numPlateMaterials = 0;
+    m_numVloPlateMaterials = 0;
+    m_bRenderCacheValid = false;
+    m_bVloCacheValid = false;
+    m_bHasVloDirtMaterials = false;
 }
 
 CVehicleModelInfo::CVehicleStructure::~CVehicleStructure()
@@ -678,6 +701,9 @@ CVehicleModelInfo::CVehicleModelInfo()
 
     for (int32 i = 0; i < NUM_VEHICLE_REMAPS; i++)
         m_remaps[i] = -1;
+
+    for (int32 i = 0; i < 32; i++)
+        m_aDirtMaterials[i] = NULL;
 }
 
 void CVehicleModelInfo::SetAnimFile(const char *pName)
@@ -831,6 +857,9 @@ void CVehicleModelInfo::DeleteRwObject()
         delete m_pStructure;
         m_pStructure = NULL;
     }
+
+    for (int32 i = 0; i < 32; i++)
+        m_aDirtMaterials[i] = NULL;
 
     CClumpModelInfo::DeleteRwObject();
 }
@@ -1650,6 +1679,81 @@ void CVehicleModelInfo::SetEditableMaterials(RpAtomic *pAtomic)
     *pData = 0;
 }
 
+void CVehicleModelInfo::ApplyEditableMaterialList(RpMaterial *const *ppMaterials, const uint8 *pKinds, int32 count)
+{
+    MATERIAL_WORD *pData = gStoredMaterials;
+    MATERIAL_WORD **ppData = &pData;
+
+    for (int32 i = 0; i < count; i++)
+    {
+        RpMaterial *pMat = ppMaterials[i];
+        const uint8 kind = pKinds[i];
+        const uint8 role = kind & EDITMAT_ROLE_MASK;
+
+        if ((kind & EDITMAT_REMAP_BIT) && ms_pRemapTexture)
+        {
+            STORE_MATERIAL_VALUE(ppData, &pMat->texture);
+            pMat->texture = ms_pRemapTexture;
+        }
+
+        if (role >= EDITMAT_PAINT_0 && role <= EDITMAT_PAINT_3)
+        {
+            const int32 index = ms_currentCol[role - EDITMAT_PAINT_0];
+            RwRGBA *pColor = RpMaterialGetColor(pMat);
+            STORE_MATERIAL_VALUE(ppData, pColor);
+            pColor->red = ms_vehicleColourTable[index].red;
+            pColor->green = ms_vehicleColourTable[index].green;
+            pColor->blue = ms_vehicleColourTable[index].blue;
+        }
+        else if (role >= EDITMAT_LIGHT_NONE)
+        {
+            RwRGBA *pColor = RpMaterialGetColor(pMat);
+            STORE_MATERIAL_VALUE(ppData, pColor);
+            *(uint32 *)pColor |= VEHICLE_MATCOL_MASK;
+
+            if (role >= EDITMAT_LIGHT_FL)
+            {
+                const int32 lightIndex = role - EDITMAT_LIGHT_FL;
+                if (ms_lightsOn[lightIndex])
+                {
+                    STORE_MATERIAL_VALUE(ppData, &pMat->texture);
+                    STORE_MATERIAL_VALUE(ppData, &pMat->surfaceProps);
+                    STORE_MATERIAL_VALUE(ppData, &pMat->surfaceProps.specular);
+                    STORE_MATERIAL_VALUE(ppData, &pMat->surfaceProps.diffuse);
+                    pMat->texture = ms_pLightsOnTexture;
+                    pMat->surfaceProps = gLightSurfProps;
+                }
+            }
+        }
+    }
+
+    *pData = 0;
+}
+
+void CVehicleModelInfo::SetEditableMaterialsCached()
+{
+    if (!m_pStructure)
+    {
+        gStoredMaterials[0] = 0;
+        return;
+    }
+
+    ApplyEditableMaterialList(m_pStructure->m_aEditableMaterials, m_pStructure->m_aEditableMaterialKinds,
+                              m_pStructure->m_numEditableMaterials);
+}
+
+void CVehicleModelInfo::SetEditableMaterialsVlo()
+{
+    if (!m_pStructure)
+    {
+        gStoredMaterials[0] = 0;
+        return;
+    }
+
+    ApplyEditableMaterialList(m_pStructure->m_aVloEditableMaterials, m_pStructure->m_aVloEditableMaterialKinds,
+                              m_pStructure->m_numVloEditableMaterials);
+}
+
 void CVehicleModelInfo::ResetEditableMaterials(RpClump *pClump)
 {
     MATERIAL_WORD *pData = gStoredMaterials;
@@ -1665,28 +1769,194 @@ void CVehicleModelInfo::ResetEditableMaterials(RpClump *pClump)
     }
 }
 
-// FindEditableMaterialList's list of a model's dirt materials, filled in order
-struct DirtMaterialList
+struct VehicleMaterialCacheBuilder
 {
-    RpMaterial **ppMaterials;
-    int32 num;
-    int32 max;
+    RpMaterial **ppDirtMaterials;
+    int32 numDirt;
+    int32 maxDirt;
+    CVehicleModelInfo::CVehicleStructure *pStructure;
+    RwTexture *pLightsTexture;
+    bool bIsVloAtomic;
+    bool bFullOverflow;
+    bool bVloOverflow;
+    int32 fullWorstCaseSaves;
+    int32 vloWorstCaseSaves;
 };
 
-static RpMaterial *FindDirtMaterialCB(RpMaterial *pMaterial, void *pData)
+static bool MaterialListContains(RpMaterial *const *ppList, int32 count, const RpMaterial *pMat)
 {
-    DirtMaterialList *pList = (DirtMaterialList *)pData;
-    RwTexture *pTexture = RpMaterialGetTexture(pMaterial);
+    for (int32 i = 0; i < count; i++)
+    {
+        if (ppList[i] == pMat)
+            return true;
+    }
+    return false;
+}
 
-    if (pTexture && rwstrcmp(RwTextureGetName(pTexture), "vehiclegrunge256") == 0 && pList->num < pList->max)
-        pList->ppMaterials[pList->num++] = pMaterial;
+static uint8 ClassifyEditableMaterial(RpMaterial *pMat, RwTexture *pLightsTexture)
+{
+    uint8 kind = 0;
+    RwTexture *pTexture = RpMaterialGetTexture(pMat);
+    const uint32 matCol = *(uint32 *)RpMaterialGetColor(pMat) & VEHICLE_MATCOL_MASK;
+
+    if (pTexture && pTexture->name[0] == '#')
+        kind |= EDITMAT_REMAP_BIT;
+
+    if (pTexture == pLightsTexture)
+    {
+        if (matCol == VEHICLE_MATCOL_LIGHT_FRONT_LEFT)
+            kind |= EDITMAT_LIGHT_FL;
+        else if (matCol == VEHICLE_MATCOL_LIGHT_FRONT_RIGHT)
+            kind |= EDITMAT_LIGHT_FR;
+        else if (matCol == VEHICLE_MATCOL_LIGHT_REAR_LEFT)
+            kind |= EDITMAT_LIGHT_RL;
+        else if (matCol == VEHICLE_MATCOL_LIGHT_REAR_RIGHT)
+            kind |= EDITMAT_LIGHT_RR;
+        else
+            kind |= EDITMAT_LIGHT_NONE;
+    }
+    else
+    {
+        if (matCol == VEHICLE_MATCOL_PRIMARY)
+            kind |= EDITMAT_PAINT_0;
+        else if (matCol == VEHICLE_MATCOL_SECONDARY)
+            kind |= EDITMAT_PAINT_1;
+        else if (matCol == VEHICLE_MATCOL_TERTIARY)
+            kind |= EDITMAT_PAINT_2;
+        else if (matCol == VEHICLE_MATCOL_QUATERNARY)
+            kind |= EDITMAT_PAINT_3;
+    }
+
+    return kind;
+}
+
+static int32 EditableMaterialWorstCaseSaves(uint8 kind)
+{
+    int32 saves = (kind & EDITMAT_REMAP_BIT) ? 1 : 0;
+    const uint8 role = kind & EDITMAT_ROLE_MASK;
+    if (role >= EDITMAT_LIGHT_FL)
+        saves += 5;
+    else if (role != EDITMAT_NONE)
+        saves += 1;
+    return saves;
+}
+
+static bool IsVloRenderCallback(RpAtomicCallBackRender cb)
+{
+    return cb == CVisibilityPlugins::RenderVehicleReallyLowDetailCB ||
+           cb == CVisibilityPlugins::RenderVehicleReallyLowDetailCB_BigVehicle ||
+           cb == CVisibilityPlugins::RenderVehicleLoDetailCB_Boat;
+}
+
+static RpMaterial *BuildVehicleMaterialCacheCB(RpMaterial *pMaterial, void *pData)
+{
+    VehicleMaterialCacheBuilder *pBuilder = (VehicleMaterialCacheBuilder *)pData;
+    CVehicleModelInfo::CVehicleStructure *pStruct = pBuilder->pStructure;
+    RwTexture *pTexture = RpMaterialGetTexture(pMaterial);
+    const char *pTexName = pTexture ? RwTextureGetName(pTexture) : NULL;
+
+    if (pTexName)
+    {
+        if (rwstrcmp(pTexName, "vehiclegrunge256") == 0)
+        {
+            if (pBuilder->bIsVloAtomic)
+                pStruct->m_bHasVloDirtMaterials = true;
+            if (pBuilder->numDirt < pBuilder->maxDirt &&
+                !MaterialListContains(pBuilder->ppDirtMaterials, pBuilder->numDirt, pMaterial))
+                pBuilder->ppDirtMaterials[pBuilder->numDirt++] = pMaterial;
+        }
+
+        int32 plateType = -1;
+        if (_stricmp("carplate", pTexName) == 0)
+            plateType = CVehicleModelInfo::PLATE_MAT_CARPLATE;
+        else if (_stricmp("carpback", pTexName) == 0)
+            plateType = CVehicleModelInfo::PLATE_MAT_CARPBACK;
+
+        if (plateType >= 0)
+        {
+            if (!MaterialListContains(pStruct->m_aPlateMaterials, pStruct->m_numPlateMaterials, pMaterial))
+            {
+                if (pStruct->m_numPlateMaterials < CVehicleModelInfo::CVehicleStructure::MAX_CACHED_PLATE_MATERIALS)
+                {
+                    pStruct->m_aPlateMaterials[pStruct->m_numPlateMaterials] = pMaterial;
+                    pStruct->m_aPlateMaterialTypes[pStruct->m_numPlateMaterials] = (uint8)plateType;
+                    pStruct->m_numPlateMaterials++;
+                }
+                else
+                {
+                    pBuilder->bFullOverflow = true;
+                }
+            }
+            if (pBuilder->bIsVloAtomic &&
+                !MaterialListContains(pStruct->m_aVloPlateMaterials, pStruct->m_numVloPlateMaterials, pMaterial))
+            {
+                if (pStruct->m_numVloPlateMaterials <
+                    CVehicleModelInfo::CVehicleStructure::MAX_CACHED_VLO_PLATE_MATERIALS)
+                {
+                    pStruct->m_aVloPlateMaterials[pStruct->m_numVloPlateMaterials] = pMaterial;
+                    pStruct->m_aVloPlateMaterialTypes[pStruct->m_numVloPlateMaterials] = (uint8)plateType;
+                    pStruct->m_numVloPlateMaterials++;
+                }
+                else
+                {
+                    pBuilder->bVloOverflow = true;
+                }
+            }
+        }
+    }
+
+    if (pBuilder->pLightsTexture)
+    {
+        const uint8 kind = ClassifyEditableMaterial(pMaterial, pBuilder->pLightsTexture);
+        if (kind != 0)
+        {
+            const int32 saves = EditableMaterialWorstCaseSaves(kind);
+            if (!MaterialListContains(pStruct->m_aEditableMaterials, pStruct->m_numEditableMaterials, pMaterial))
+            {
+                if (pStruct->m_numEditableMaterials <
+                    CVehicleModelInfo::CVehicleStructure::MAX_CACHED_EDITABLE_MATERIALS)
+                {
+                    pStruct->m_aEditableMaterials[pStruct->m_numEditableMaterials] = pMaterial;
+                    pStruct->m_aEditableMaterialKinds[pStruct->m_numEditableMaterials] = kind;
+                    pStruct->m_numEditableMaterials++;
+                    pBuilder->fullWorstCaseSaves += saves;
+                }
+                else
+                {
+                    pBuilder->bFullOverflow = true;
+                }
+            }
+            if (pBuilder->bIsVloAtomic &&
+                !MaterialListContains(pStruct->m_aVloEditableMaterials, pStruct->m_numVloEditableMaterials, pMaterial))
+            {
+                if (pStruct->m_numVloEditableMaterials <
+                    CVehicleModelInfo::CVehicleStructure::MAX_CACHED_VLO_EDITABLE_MATERIALS)
+                {
+                    pStruct->m_aVloEditableMaterials[pStruct->m_numVloEditableMaterials] = pMaterial;
+                    pStruct->m_aVloEditableMaterialKinds[pStruct->m_numVloEditableMaterials] = kind;
+                    pStruct->m_numVloEditableMaterials++;
+                    pBuilder->vloWorstCaseSaves += saves;
+                }
+                else
+                {
+                    pBuilder->bVloOverflow = true;
+                }
+            }
+        }
+    }
 
     return pMaterial;
 }
 
-static RpAtomic *FindDirtMaterialsAtomicCB(RpAtomic *pAtomic, void *pData)
+static RpAtomic *BuildVehicleMaterialCacheAtomicCB(RpAtomic *pAtomic, void *pData)
 {
-    RpGeometryForAllMaterials(RpAtomicGetGeometry(pAtomic), FindDirtMaterialCB, pData);
+    RpGeometry *pGeom = RpAtomicGetGeometry(pAtomic);
+    if (!pGeom)
+        return pAtomic;
+
+    VehicleMaterialCacheBuilder *pBuilder = (VehicleMaterialCacheBuilder *)pData;
+    pBuilder->bIsVloAtomic = IsVloRenderCallback(RpAtomicGetRenderCallBack(pAtomic));
+    RpGeometryForAllMaterials(pGeom, BuildVehicleMaterialCacheCB, pData);
     return pAtomic;
 }
 
@@ -1697,13 +1967,42 @@ void CVehicleModelInfo::FindEditableMaterialList()
     // kept its model's own dirt texture. The model's and its extras' "vehiclegrunge256" materials go in it here, as
     // Android's has it (the stock models have 27 at most, of the 32 slots)
     const int32 maxDirtMaterials = sizeof(m_aDirtMaterials) / sizeof(m_aDirtMaterials[0]);
-    DirtMaterialList dirtList = {m_aDirtMaterials, 0, maxDirtMaterials};
+    m_pStructure->m_numEditableMaterials = 0;
+    m_pStructure->m_numVloEditableMaterials = 0;
+    m_pStructure->m_numPlateMaterials = 0;
+    m_pStructure->m_numVloPlateMaterials = 0;
+    m_pStructure->m_bRenderCacheValid = false;
+    m_pStructure->m_bVloCacheValid = false;
+    m_pStructure->m_bHasVloDirtMaterials = false;
 
-    RpClumpForAllAtomics(GetClump(), FindDirtMaterialsAtomicCB, &dirtList);
+    VehicleMaterialCacheBuilder builder;
+    builder.ppDirtMaterials = m_aDirtMaterials;
+    builder.numDirt = 0;
+    builder.maxDirt = maxDirtMaterials;
+    builder.pStructure = m_pStructure;
+    builder.pLightsTexture = ms_pLightsTexture;
+    builder.bIsVloAtomic = false;
+    builder.bFullOverflow = false;
+    builder.bVloOverflow = false;
+    builder.fullWorstCaseSaves = 0;
+    builder.vloWorstCaseSaves = 0;
+
+    RpClumpForAllAtomics(GetClump(), BuildVehicleMaterialCacheAtomicCB, &builder);
     for (int32 i = 0; i < m_pStructure->m_numXtraAtomics; i++)
-        FindDirtMaterialsAtomicCB(m_pStructure->m_pXtraAtomic[i], &dirtList);
-    for (int32 i = dirtList.num; i < maxDirtMaterials; i++)
+        BuildVehicleMaterialCacheAtomicCB(m_pStructure->m_pXtraAtomic[i], &builder);
+    for (int32 i = builder.numDirt; i < maxDirtMaterials; i++)
         m_aDirtMaterials[i] = NULL;
+
+    // Validate worst-case save counts against gStoredMaterials before enabling fast paths.
+    const int32 maxStoredWords = (int32)(sizeof(gStoredMaterials) / sizeof(gStoredMaterials[0]));
+    if (ms_pLightsTexture)
+    {
+        m_pStructure->m_bRenderCacheValid =
+            !builder.bFullOverflow && (builder.fullWorstCaseSaves * 3 + 1 <= maxStoredWords);
+        m_pStructure->m_bVloCacheValid =
+            !builder.bVloOverflow && (builder.vloWorstCaseSaves * 3 + 1 <= maxStoredWords);
+    }
+
     m_lastCol[0] = VEHICLE_COLOUR_NONE;
     m_lastCol[1] = VEHICLE_COLOUR_NONE;
     m_lastCol[2] = VEHICLE_COLOUR_NONE;

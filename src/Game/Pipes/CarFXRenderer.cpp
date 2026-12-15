@@ -161,7 +161,9 @@ RpMaterial *CCarFXRenderer::MaterialRemapDirtCB(RpMaterial *pMaterial, void *pDa
     {
         if (rwstrcmp(RwTextureGetName(pTexture), "vehiclegrunge256") == 0)
         {
-            RpMaterialSetTexture(pMaterial, ms_aDirtTextures[dirtLevel]);
+            RwTexture *pDirtTex = ms_aDirtTextures[dirtLevel];
+            if (pTexture != pDirtTex)
+                RpMaterialSetTexture(pMaterial, pDirtTex);
         }
     }
 
@@ -180,12 +182,14 @@ void CCarFXRenderer::RemapDirt(CVehicleModelInfo *pModelInfo, UInt32 dirtLevel)
 {
     // Fix from SilentPatch (MIT, by Silent): all of the model's dirt materials, which FindEditableMaterialList now
     // fills in order, up to m_aDirtMaterials' 32 slots (PC's loop takes 16)
+    RwTexture *pDirtTex = ms_aDirtTextures[dirtLevel];
     for (int32 i = 0; i < 32; i++)
     {
         RpMaterial *pMaterial = pModelInfo->GetDirtMaterial(i);
         if (pMaterial == NULL)
             break;
 
-        RpMaterialSetTexture(pMaterial, ms_aDirtTextures[dirtLevel]);
+        if (RpMaterialGetTexture(pMaterial) != pDirtTex)
+            RpMaterialSetTexture(pMaterial, pDirtTex);
     }
 }

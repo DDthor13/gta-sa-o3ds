@@ -20,6 +20,7 @@
 #ifdef PLATFORM_3DS
 #include "command_parts_3ds.h"
 #include "vehicle_batch_3ds.h"
+#include "vehicle_pipe_3ds.h"
 #include "vfx_settings_3ds.h"
 #endif
 
@@ -155,48 +156,67 @@ RpAtomic *CCustomCarEnvMapPipeline::CustomPipeAtomicSetup(RpAtomic *pAtomic)
     return pAtomic;
 }
 
-// Android's _rpMatFXSyncEnvMap1Data
-static RwBool D3D9GetTransScaleVector(CustomEnvMapPipeMaterialData *pEnvMatData, RpAtomic *pAtomic, RwV2d *outVec)
+// Precomputed sector widths and reciprocals indexed by raw CompressedFloat8 byte.
+static float s_envSectorSize[256];
+static float s_envInvSectorSize[256];
+static bool s_envSectorLutReady = false;
+
+static void InitEnvSectorLut()
 {
-    float fTransSclX = pEnvMatData->GetfEnvTransSclX();
-    float fTransSclY = pEnvMatData->GetfEnvTransSclY();
-    const float WIDTH_OF_SECTOR = fTransSclX * 50.0f;
-    const float DEPTH_OF_SECTOR = fTransSclY * 50.0f;
+    if (s_envSectorLutReady)
+        return;
 
-    RpClump *currentClump = RpAtomicGetClump(pAtomic);
-    const RwMatrix *atomicLtm;
+    for (int32 i = 0; i < 256; i++)
+    {
+        const CompressedFloat8 cf = (CompressedFloat8)(uint8)i;
+        const float sector = DecompressTranslationFloat8(cf) * 50.0f;
+        s_envSectorSize[i] = sector;
+        s_envInvSectorSize[i] = (cf != 0) ? (1.0f / sector) : 0.0f;
+    }
+    s_envSectorLutReady = true;
+}
 
-    if (currentClump)
-        atomicLtm = RwFrameGetLTM(RpClumpGetFrame(currentClump));
-    else
-        atomicLtm = RwFrameGetLTM(RpAtomicGetFrame(pAtomic));
+static const RwMatrix *GetAtomicEnvLtm(RpAtomic *pAtomic, const RwMatrix **ppCachedLtm)
+{
+    if (!*ppCachedLtm)
+    {
+        RpClump *currentClump = RpAtomicGetClump(pAtomic);
+        if (currentClump)
+            *ppCachedLtm = RwFrameGetLTM(RpClumpGetFrame(currentClump));
+        else
+            *ppCachedLtm = RwFrameGetLTM(RpAtomicGetFrame(pAtomic));
+    }
+    return *ppCachedLtm;
+}
 
-    RwV3d MapPos = atomicLtm->pos;
+// Android's _rpMatFXSyncEnvMap1Data
+static RwBool D3D9GetTransScaleVector(CustomEnvMapPipeMaterialData *pEnvMatData, const RwMatrix *atomicLtm,
+                                      RwV2d *outVec)
+{
+    const uint8 idxX = (uint8)pEnvMatData->cfEnvTransSclX;
+    const uint8 idxY = (uint8)pEnvMatData->cfEnvTransSclY;
+    const float WIDTH_OF_SECTOR = s_envSectorSize[idxX];
+    const float DEPTH_OF_SECTOR = s_envSectorSize[idxY];
+    const float fInvWidth = s_envInvSectorSize[idxX];
+    const float fInvDepth = s_envInvSectorSize[idxY];
+    const RwV3d &MapPos = atomicLtm->pos;
 
-    float fInvWidth = 1.0f / WIDTH_OF_SECTOR;
     outVec->x = -((MapPos.x - WIDTH_OF_SECTOR * (int)(MapPos.x * fInvWidth)) * fInvWidth);
-    float fInvDepth = 1.0f / DEPTH_OF_SECTOR;
     outVec->y = -((MapPos.y - DEPTH_OF_SECTOR * (int)(MapPos.y * fInvDepth)) * fInvDepth);
 
     return TRUE;
 }
 
 // real name unknown: named from its use in CCustomCarEnvMapPipeline::CustomPipeRenderCB (was sub_5d8590)
-static bool CalculateEnvMapTransScale(RpAtomic *pAtomic, CustomEnvMapPipeMaterialData *pEnvMatData,
-                       CustomEnvMapPipeAtomicData *pAtomicData, RwV2d *outVec)
+static bool CalculateEnvMapTransScale(const RwMatrix *atomicLtm, CustomEnvMapPipeMaterialData *pEnvMatData,
+                                      CustomEnvMapPipeAtomicData *pAtomicData, RwV2d *outVec)
 {
-    RpClump *currentClump = RpAtomicGetClump(pAtomic);
-    const RwMatrix *atomicLtm;
-
-    if (currentClump)
-        atomicLtm = RwFrameGetLTM(RpClumpGetFrame(currentClump));
-    else
-        atomicLtm = RwFrameGetLTM(RpAtomicGetFrame(pAtomic));
-
-    float fTransSclX = pEnvMatData->GetfEnvTransSclX();
-    float fTransSclY = pEnvMatData->GetfEnvTransSclY();
-    const float WIDTH_OF_SECTOR = fTransSclX * 50.0f;
-    const float DEPTH_OF_SECTOR = fTransSclY * 50.0f;
+    const uint8 idxX = (uint8)pEnvMatData->cfEnvTransSclX;
+    const uint8 idxY = (uint8)pEnvMatData->cfEnvTransSclY;
+    const float WIDTH_OF_SECTOR = s_envSectorSize[idxX];
+    const float DEPTH_OF_SECTOR = s_envSectorSize[idxY];
+    const float fInvWidth = s_envInvSectorSize[idxX];
+    const float fInvDepth = s_envInvSectorSize[idxY];
     RwV3d MapPos = atomicLtm->pos;
     float fOffsetU = pAtomicData->fOffsetU;
     uint16 nFrame = (uint16)RWSRCGLOBAL(renderFrame);
@@ -205,26 +225,26 @@ static bool CalculateEnvMapTransScale(RpAtomic *pAtomic, CustomEnvMapPipeMateria
     {
         pEnvMatData->nCurrentRenderFrame = nFrame;
 
-        int32 nSectorY = (1.0f / DEPTH_OF_SECTOR) * MapPos.y;
-        int32 nSectorX = (1.0f / WIDTH_OF_SECTOR) * MapPos.x;
+        int32 nSectorY = fInvDepth * MapPos.y;
+        int32 nSectorX = fInvWidth * MapPos.x;
 
         // Each sector's fraction counts up across an odd sector and down across an even one
-        float fU = (nSectorX & 1) ? CMaths::Abs((nSectorX * WIDTH_OF_SECTOR - MapPos.x) * (1.0f / WIDTH_OF_SECTOR))
-                                  : 1.0f - CMaths::Abs((nSectorX * WIDTH_OF_SECTOR - MapPos.x) * (1.0f / WIDTH_OF_SECTOR));
-        float fV = (nSectorY & 1) ? CMaths::Abs((nSectorY * DEPTH_OF_SECTOR - MapPos.y) * (1.0f / DEPTH_OF_SECTOR))
-                                  : 1.0f - CMaths::Abs((nSectorY * DEPTH_OF_SECTOR - MapPos.y) * (1.0f / DEPTH_OF_SECTOR));
+        float fU = (nSectorX & 1) ? CMaths::Abs((nSectorX * WIDTH_OF_SECTOR - MapPos.x) * fInvWidth)
+                                  : 1.0f - CMaths::Abs((nSectorX * WIDTH_OF_SECTOR - MapPos.x) * fInvWidth);
+        float fV = (nSectorY & 1) ? CMaths::Abs((nSectorY * DEPTH_OF_SECTOR - MapPos.y) * fInvDepth)
+                                  : 1.0f - CMaths::Abs((nSectorY * DEPTH_OF_SECTOR - MapPos.y) * fInvDepth);
         float fDist = fV + fU;
 
         float fPrevX = pAtomicData->fPrevMapPosX;
         float fPrevY = pAtomicData->fPrevMapPosY;
 
-        int32 nPrevSectorY = (1.0f / DEPTH_OF_SECTOR) * fPrevY;
-        int32 nPrevSectorX = (1.0f / WIDTH_OF_SECTOR) * fPrevX;
+        int32 nPrevSectorY = fInvDepth * fPrevY;
+        int32 nPrevSectorX = fInvWidth * fPrevX;
 
-        fU = (nPrevSectorX & 1) ? CMaths::Abs((nPrevSectorX * WIDTH_OF_SECTOR - fPrevX) * (1.0f / WIDTH_OF_SECTOR))
-                                : 1.0f - CMaths::Abs((nPrevSectorX * WIDTH_OF_SECTOR - fPrevX) * (1.0f / WIDTH_OF_SECTOR));
-        fV = (nPrevSectorY & 1) ? CMaths::Abs((nPrevSectorY * DEPTH_OF_SECTOR - fPrevY) * (1.0f / DEPTH_OF_SECTOR))
-                                : 1.0f - CMaths::Abs((nPrevSectorY * DEPTH_OF_SECTOR - fPrevY) * (1.0f / DEPTH_OF_SECTOR));
+        fU = (nPrevSectorX & 1) ? CMaths::Abs((nPrevSectorX * WIDTH_OF_SECTOR - fPrevX) * fInvWidth)
+                                : 1.0f - CMaths::Abs((nPrevSectorX * WIDTH_OF_SECTOR - fPrevX) * fInvWidth);
+        fV = (nPrevSectorY & 1) ? CMaths::Abs((nPrevSectorY * DEPTH_OF_SECTOR - fPrevY) * fInvDepth)
+                                : 1.0f - CMaths::Abs((nPrevSectorY * DEPTH_OF_SECTOR - fPrevY) * fInvDepth);
         float fPrevDist = fV + fU;
 
         // One of equal forms (was FAKEMATCH #2659), accepted as the original's: class T, maintainer 2026-11-20
@@ -302,119 +322,168 @@ static bool IsVehicleMatColMarker(RwRGBA color)
 }
 #endif
 
-static void RenderCustomCarMesh(RwResEntry *repEntry, RpAtomic *atomic, RwUInt32 geometryFlags, bool bNoExtraPasses,
-                                bool bScorched, RwBool lighting, float fLightingMult, RwInt32 mesh, RwUInt32 flags)
+struct CustomCarRenderContext
+{
+    RpAtomic *atomic;
+    bool bScorched;
+    RwBool lighting;
+    bool allowEnvMap1;
+    bool allowEnvMap2;
+    bool allowSpecMap;
+    float fLightingMult;
+    float envMap2Blend;
+    const RwMatrix *atomicLtm;
+#ifdef PLATFORM_3DS
+    bool applySpec;
+    RwV3d specToLight;
+    RwRGBAReal specCol;
+    float specColorDefault[3];
+    float specColorGlass[3];
+    bool passActive;
+#endif
+};
+
+static void RenderCustomCarMesh(RwResEntry *repEntry, CustomCarRenderContext &ctx, RwInt32 mesh, RwUInt32 flags)
 {
     RpMaterial *pMaterial = PortPipeGetMeshMaterial(repEntry, mesh);
-    uint32 passMask = CARFX_GET_PASS_CFG(pMaterial);
-    CustomEnvMapPipeMaterialData *pEnvMatData = ENVMAPPIPEDATAPTR(pMaterial);
-#ifdef PLATFORM_3DS
-    const bool matfxEnvOn = PortVfxGetMatFxEnv() && !PortRenderStereoActive();
-#else
-    const bool matfxEnvOn = true;
-#endif
-    bool bEnvMap1 = (passMask & CARFX_ENVMAP1_PASS_BIT) && !bNoExtraPasses && matfxEnvOn;
-    bool bEnvMap2 = (passMask & CARFX_ENVMAP2_PASS_BIT) && !bNoExtraPasses && matfxEnvOn &&
-                    ((geometryFlags & rpGEOMETRYTEXTURED2) ? true : false);
-    bool bSpecMap;
-    float fSpecular;
-    float fPower;
-
-    if (g_fx.GetFxQuality() >= FX_QUALITY_HIGH)
-        bSpecMap = (passMask >> 2) & 1;
-    else
-        bSpecMap = (passMask & CARFX_SPECMAP_PASS_BIT) && !bNoExtraPasses;
-    if (bScorched)
-        bSpecMap = false;
+    const uint32 passMask = CARFX_GET_PASS_CFG(pMaterial);
+    const bool bEnvMap1 = ctx.allowEnvMap1 && ((passMask & CARFX_ENVMAP1_PASS_BIT) != 0);
+    const bool bEnvMap2 = ctx.allowEnvMap2 && ((passMask & CARFX_ENVMAP2_PASS_BIT) != 0);
+    const bool bSpecMap = ctx.allowSpecMap && ((passMask & CARFX_SPECMAP_PASS_BIT) != 0);
 
     RwRGBA savedColor = pMaterial->color;
 #ifdef PLATFORM_3DS
-    const bool isMatColMarker = IsVehicleMatColMarker(savedColor);
-    const bool isGlass = !bScorched && !isMatColMarker && savedColor.alpha > 0 && savedColor.alpha < 255;
-    bool specApplied = false;
-    if (lighting && !bScorched)
+    const bool isMatColMarker = ctx.lighting ? IsVehicleMatColMarker(savedColor) : false;
+    const bool isGlass = ctx.lighting && !ctx.bScorched && !isMatColMarker && savedColor.alpha > 0 && savedColor.alpha < 255;
+
+    if (ctx.applySpec || bEnvMap1 || bEnvMap2)
     {
-        RwV3d specDir = specularLight.Direction;
-        if (specDir.x == 0.0f && specDir.y == 0.0f && specDir.z == 0.0f)
+        float specColor[3];
+        const float *pSpecColor = NULL;
+        RwReal fPower = 0.0f;
+        if (ctx.applySpec)
         {
-            specDir.x = 0.5f;
-            specDir.y = 0.5f;
-            specDir.z = -0.70710678f;
+            CustomSpecMapPipeMaterialData *pSpecMatData = bSpecMap ? SPECMAPPIPEDATAPTR(pMaterial) : NULL;
+            if (pSpecMatData)
+            {
+                float fSpecular = ctx.fLightingMult * pSpecMatData->fSpecularity * 2.0f;
+                if (fSpecular > 1.0f)
+                    fSpecular = 1.0f;
+                fPower = pSpecMatData->fSpecularity * 42.0f;
+                if (fPower < 18.0f)
+                    fPower = 18.0f;
+                else if (fPower > 48.0f)
+                    fPower = 48.0f;
+                specColor[0] = ctx.specCol.red * fSpecular;
+                specColor[1] = ctx.specCol.green * fSpecular;
+                specColor[2] = ctx.specCol.blue * fSpecular;
+                pSpecColor = specColor;
+            }
+            else if (isGlass)
+            {
+                pSpecColor = ctx.specColorGlass;
+                fPower = 22.0f;
+            }
+            else
+            {
+                pSpecColor = ctx.specColorDefault;
+                fPower = 28.0f;
+            }
         }
-        RwRGBAReal specCol = specularLight.Specular;
-        if (specCol.red <= 0.0f && specCol.green <= 0.0f && specCol.blue <= 0.0f)
+
+        RwTexture *envTex = NULL;
+        RwBool envFromUV1 = FALSE;
+        RwReal envU[4];
+        RwReal envV[4];
+        RwReal envW[4];
+        RwReal envCoeff = 0.0f;
+        RwReal envBlend = 0.0f;
+
+        if (bEnvMap2)
         {
-            specCol.red = 0.65f;
-            specCol.green = 0.65f;
-            specCol.blue = 0.65f;
-            specCol.alpha = 1.0f;
+            CustomEnvMapPipeMaterialData *pEnvMatData = ENVMAPPIPEDATAPTR(pMaterial);
+            RwV2d transScale = {0.0f, 0.0f};
+            CustomEnvMapPipeAtomicData *pAtomicData = CCustomCarEnvMapPipeline::AllocEnvMapPipeAtomicData(ctx.atomic);
+            if (pAtomicData)
+                CalculateEnvMapTransScale(GetAtomicEnvLtm(ctx.atomic, &ctx.atomicLtm), pEnvMatData, pAtomicData,
+                                          &transScale);
+
+            envTex = pEnvMatData->pEnvTexture;
+            envFromUV1 = TRUE;
+            envU[0] = 1.0f;
+            envU[1] = 0.0f;
+            envU[2] = transScale.x;
+            envU[3] = 0.0f;
+            envV[0] = 0.0f;
+            envV[1] = 1.0f;
+            envV[2] = transScale.y;
+            envV[3] = 0.0f;
+            envW[0] = 0.0f;
+            envW[1] = 0.0f;
+            envW[2] = 0.0f;
+            envW[3] = 1.0f;
+            envBlend = ctx.envMap2Blend;
         }
-        CustomSpecMapPipeMaterialData *pSpecMatData = bSpecMap ? SPECMAPPIPEDATAPTR(pMaterial) : NULL;
-        if (pSpecMatData)
+        else if (bEnvMap1)
         {
-            fSpecular = fLightingMult * pSpecMatData->fSpecularity * 2.0f;
-            if (fSpecular > 1.0f)
-                fSpecular = 1.0f;
-            fPower = pSpecMatData->fSpecularity * 42.0f;
-            if (fPower < 18.0f)
-                fPower = 18.0f;
-            else if (fPower > 48.0f)
-                fPower = 48.0f;
+            CustomEnvMapPipeMaterialData *pEnvMatData = ENVMAPPIPEDATAPTR(pMaterial);
+            RwV2d transScale = {0.0f, 0.0f};
+            D3D9GetTransScaleVector(pEnvMatData, GetAtomicEnvLtm(ctx.atomic, &ctx.atomicLtm), &transScale);
+
+            // Use linear sphere-map coords so grazing normals never divide by zero.
+            const RwReal scaleX = pEnvMatData->GetfEnvScaleX() * 0.5f;
+            const RwReal scaleY = pEnvMatData->GetfEnvScaleY() * 0.5f;
+            envTex = pEnvMatData->pEnvTexture;
+            envFromUV1 = FALSE;
+            envU[0] = scaleX;
+            envU[1] = 0.0f;
+            envU[2] = 0.0f;
+            envU[3] = 0.5f + transScale.x;
+            envV[0] = 0.0f;
+            envV[1] = -scaleY;
+            envV[2] = 0.0f;
+            envV[3] = 0.5f + transScale.y;
+            envW[0] = 0.0f;
+            envW[1] = 0.0f;
+            envW[2] = 0.0f;
+            envW[3] = 1.0f;
+
+            int32 shininess = (int32)(pEnvMatData->GetfShininess() * ctx.fLightingMult * ENVMAP_SHININESS_SCALE);
+            if (shininess > 255)
+                shininess = 255;
+            envCoeff = (RwUInt8)shininess * (1.0f / 255.0f);
         }
-        else
-        {
-            fSpecular = isGlass ? 0.45f : 0.25f;
-            fPower = isGlass ? 22.0f : 28.0f;
-        }
-        PortPipeSetSpecular(&specDir, &specCol, fSpecular, fPower, specularLight.Ambient.red,
-                            specularLight.Diffuse.red);
-        specApplied = true;
+
+        PortVehiclePipeSetMeshPass(&ctx.passActive, envTex, envFromUV1, envU, envV, envW, envCoeff, envBlend,
+                                   ctx.applySpec, &ctx.specToLight, pSpecColor, fPower);
     }
-    else
+    else if (ctx.passActive)
     {
-        fSpecular = 0.0f;
-        fPower = 0.0f;
+        PortVehiclePipeClearPass(&ctx.passActive);
     }
 #else
-    if (bSpecMap && lighting)
+    if (bSpecMap && ctx.lighting)
     {
         CustomSpecMapPipeMaterialData *pSpecMatData = SPECMAPPIPEDATAPTR(pMaterial);
 
-        fSpecular = fLightingMult * pSpecMatData->fSpecularity * 2.0f;
+        float fSpecular = ctx.fLightingMult * pSpecMatData->fSpecularity * 2.0f;
         if (fSpecular > 1.0f)
             fSpecular = 1.0f;
 
-        fPower = pSpecMatData->fSpecularity * 100.0f;
+        float fPower = pSpecMatData->fSpecularity * 100.0f;
 
         // PC D3D9: specularLight as light 1 with D3DRS_SPECULARENABLE, no local viewer and the material's own
         // specular (SetSurfacePropertiesWithSpecular below gives the material fSpecular and fPower)
         PortPipeSetSpecular(&specularLight.Direction, &specularLight.Specular, fSpecular, fPower,
                             specularLight.Ambient.red, specularLight.Diffuse.red);
     }
-    else
-    {
-        fSpecular = 0.0f;
-        fPower = 0.0f;
-    }
-#endif
 
     if (bEnvMap1)
     {
-        RwV2d transScale;
+        CustomEnvMapPipeMaterialData *pEnvMatData = ENVMAPPIPEDATAPTR(pMaterial);
+        RwV2d transScale = {0.0f, 0.0f};
+        D3D9GetTransScaleVector(pEnvMatData, GetAtomicEnvLtm(ctx.atomic, &ctx.atomicLtm), &transScale);
 
-        transScale.x = 0.0f;
-        transScale.y = 0.0f;
-
-        D3D9GetTransScaleVector(pEnvMatData, atomic, &transScale);
-
-#ifdef PLATFORM_3DS
-        // Use linear sphere-map coords so grazing normals never divide by zero.
-        const RwReal scaleX = pEnvMatData->GetfEnvScaleX() * 0.5f;
-        const RwReal scaleY = pEnvMatData->GetfEnvScaleY() * 0.5f;
-        const RwReal u[4] = {scaleX, 0.0f, 0.0f, 0.5f + transScale.x};
-        const RwReal v[4] = {0.0f, -scaleY, 0.0f, 0.5f + transScale.y};
-        const RwReal w[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-#else
         // PC D3D9: the env map on texture stage 1 at the camera-space normal through the texture matrix of the
         // material's scale and the vehicle's position in its sector (rows 0 and 2), projected
         // (D3DTTFF_COUNT3 | D3DTTFF_PROJECTED: divided by the normal's z), added times the shininess
@@ -422,25 +491,23 @@ static void RenderCustomCarMesh(RwResEntry *repEntry, RpAtomic *atomic, RwUInt32
         const RwReal u[4] = {pEnvMatData->GetfEnvScaleX(), 0.0f, transScale.x, 0.0f};
         const RwReal v[4] = {0.0f, pEnvMatData->GetfEnvScaleY(), transScale.y, 0.0f};
         const RwReal w[4] = {0.0f, 0.0f, 1.0f, 0.0f};
-#endif
 
-        int32 shininess = pEnvMatData->GetfShininess() * fLightingMult * ENVMAP_SHININESS_SCALE;
+        int32 shininess = (int32)(pEnvMatData->GetfShininess() * ctx.fLightingMult * ENVMAP_SHININESS_SCALE);
         if (shininess > 255)
             shininess = 255;
 
-        PortPipeSetEnvMap(pEnvMatData->pEnvTexture, FALSE, u, v, w, (RwUInt8)shininess / 255.0f, 0.0f, 0.0f);
+        PortPipeSetEnvMap(pEnvMatData->pEnvTexture, FALSE, u, v, w, (RwUInt8)shininess * (1.0f / 255.0f), 0.0f, 0.0f);
     }
 
     if (bEnvMap2)
     {
-        RwV2d transScale;
+        CustomEnvMapPipeMaterialData *pEnvMatData = ENVMAPPIPEDATAPTR(pMaterial);
+        RwV2d transScale = {0.0f, 0.0f};
 
-        transScale.x = 0.0f;
-        transScale.y = 0.0f;
-
-        CustomEnvMapPipeAtomicData *pAtomicData = CCustomCarEnvMapPipeline::AllocEnvMapPipeAtomicData(atomic);
+        CustomEnvMapPipeAtomicData *pAtomicData = CCustomCarEnvMapPipeline::AllocEnvMapPipeAtomicData(ctx.atomic);
         if (pAtomicData)
-            CalculateEnvMapTransScale(atomic, pEnvMatData, pAtomicData, &transScale);
+            CalculateEnvMapTransScale(GetAtomicEnvLtm(ctx.atomic, &ctx.atomicLtm), pEnvMatData, pAtomicData,
+                                      &transScale);
 
         // PC D3D9: the env map on texture stage 1 at the second texture coordinates moved by transScale (an
         // identity texture matrix with it in row 2, D3DTTFF_COUNT2), blended in by TFACTOR's alpha
@@ -449,17 +516,14 @@ static void RenderCustomCarMesh(RwResEntry *repEntry, RpAtomic *atomic, RwUInt32
         const RwReal v[4] = {0.0f, 1.0f, transScale.y, 0.0f};
         const RwReal w[4] = {0.0f, 0.0f, 0.0f, 1.0f};
 
-        int32 shininess = fLightingMult * 24.0f;
-        if (shininess > 255)
-            shininess = 255;
-
-        PortPipeSetEnvMap(pEnvMatData->pEnvTexture, TRUE, u, v, w, 0.0f, 0.0f, (RwUInt8)shininess / 255.0f);
+        PortPipeSetEnvMap(pEnvMatData->pEnvTexture, TRUE, u, v, w, 0.0f, 0.0f, ctx.envMap2Blend);
     }
+#endif
 
     // PC D3D9: lit, SetSurfacePropertiesWithSpecular sets the material from the surface properties and its colour,
     // but black for the colours the car's paints stand in for. RWMBR's mesh draw sets the material from the
     // RpMaterial (_rwOpenGLLightsSetMaterialProperties), so the colour is swapped for the draw
-    if (lighting)
+    if (ctx.lighting)
     {
         RwRGBA color = savedColor;
 
@@ -482,7 +546,7 @@ static void RenderCustomCarMesh(RwResEntry *repEntry, RpAtomic *atomic, RwUInt32
             else if (color.alpha > 144)
                 color.alpha = 144;
         }
-        else if (!bScorched && color.alpha == 255)
+        else if (!ctx.bScorched && color.alpha == 255)
         {
             // Lift near-black vehicle paints slightly so body panels hold shading detail.
             if (color.red < 22)
@@ -516,41 +580,81 @@ static void RenderCustomCarMesh(RwResEntry *repEntry, RpAtomic *atomic, RwUInt32
 
     pMaterial->color = savedColor;
 
+#ifndef PLATFORM_3DS
     if (bEnvMap1 || bEnvMap2)
         PortPipeResetEnvMap();
 
-#ifdef PLATFORM_3DS
-    if (specApplied)
-        PortPipeResetSpecular();
-#else
-    if (bSpecMap && lighting)
+    if (bSpecMap && ctx.lighting)
         PortPipeResetSpecular();
 #endif
 }
 
 void CCustomCarEnvMapPipeline::CustomPipeRenderCB(RwResEntry *repEntry, void *object, RwUInt8 type, RwUInt32 flags)
 {
-    float fLightingMult = m_EnvMapLightingMult * 1.85f;
-    RpAtomic *atomic = (RpAtomic *)object;
-    const RwUInt32 geometryFlags = RpGeometryGetFlags(RpAtomicGetGeometry(atomic));
-    const bool bNoExtraPasses = (CVisibilityPlugins::GetAtomicId(atomic) &
-                                 (VEHICLE_ATOMIC_PIPE_NO_EXTRA_PASSES_LOD | VEHICLE_ATOMIC_PIPE_NO_EXTRA_PASSES)) != 0;
+    CustomCarRenderContext ctx;
+    ctx.atomic = (RpAtomic *)object;
+    const RwUInt32 geometryFlags = RpGeometryGetFlags(RpAtomicGetGeometry(ctx.atomic));
+    const int32 atomicId = CVisibilityPlugins::GetAtomicId(ctx.atomic);
+    const bool bNoExtraPasses =
+        (atomicId & (VEHICLE_ATOMIC_PIPE_NO_EXTRA_PASSES_LOD | VEHICLE_ATOMIC_PIPE_NO_EXTRA_PASSES)) != 0;
     // Fix from SilentPatch (MIT, by Silent): blown-up vehicles get no specular pass, as PC's pipeline under GTA_FIXES
     // (src/Game/Pipes/MBR/CustomCarEnvMapPipeline.cpp has the cause)
-    const bool bScorched = (CVisibilityPlugins::GetAtomicId(atomic) & VEHICLE_ATOMIC_PIPE_NO_EXTRA_PASSES) &&
-                           !(RpLightGetFlags(pDirect) & rpLIGHTLIGHTATOMICS);
+    ctx.bScorched = (atomicId & VEHICLE_ATOMIC_PIPE_NO_EXTRA_PASSES) && !(RpLightGetFlags(pDirect) & rpLIGHTLIGHTATOMICS);
     // PC D3D9: D3DRS_LIGHTING, which the node's lighting callback set. Unlit and not prelit, the meshes drew black
     // (TFACTOR 0xFF000000): RWMBR's mesh draw does the same
-    const RwBool lighting = PortPipeLightingEnabled();
-
+    ctx.lighting = PortPipeLightingEnabled();
+    ctx.fLightingMult = m_EnvMapLightingMult * 1.85f;
 #ifdef PLATFORM_3DS
-    RwResEntry *batchEntry = PortVehiclePanelBatchGetRenderEntry(atomic);
+    const bool matfxEnvOn = PortVfxGetMatFxEnv() && !PortRenderStereoActive();
+#else
+    const bool matfxEnvOn = true;
+#endif
+    ctx.allowEnvMap1 = !bNoExtraPasses && matfxEnvOn;
+    ctx.allowEnvMap2 = ctx.allowEnvMap1 && ((geometryFlags & rpGEOMETRYTEXTURED2) != 0);
+    ctx.allowSpecMap = !ctx.bScorched && (!bNoExtraPasses || g_fx.GetFxQuality() >= FX_QUALITY_HIGH);
+    int32 env2Shininess = (int32)(ctx.fLightingMult * 24.0f);
+    if (env2Shininess > 255)
+        env2Shininess = 255;
+    ctx.envMap2Blend = (RwUInt8)env2Shininess * (1.0f / 255.0f);
+    ctx.atomicLtm = NULL;
+#ifdef PLATFORM_3DS
+    ctx.passActive = false;
+    ctx.applySpec = ctx.lighting && !ctx.bScorched;
+    if (ctx.applySpec)
+    {
+        RwV3d specDir = specularLight.Direction;
+        if (specDir.x == 0.0f && specDir.y == 0.0f && specDir.z == 0.0f)
+        {
+            specDir.x = 0.5f;
+            specDir.y = 0.5f;
+            specDir.z = -0.70710678f;
+        }
+        ctx.specToLight.x = -specDir.x;
+        ctx.specToLight.y = -specDir.y;
+        ctx.specToLight.z = -specDir.z;
+
+        ctx.specCol = specularLight.Specular;
+        if (ctx.specCol.red <= 0.0f && ctx.specCol.green <= 0.0f && ctx.specCol.blue <= 0.0f)
+        {
+            ctx.specCol.red = 0.65f;
+            ctx.specCol.green = 0.65f;
+            ctx.specCol.blue = 0.65f;
+            ctx.specCol.alpha = 1.0f;
+        }
+        ctx.specColorDefault[0] = ctx.specCol.red * 0.25f;
+        ctx.specColorDefault[1] = ctx.specCol.green * 0.25f;
+        ctx.specColorDefault[2] = ctx.specCol.blue * 0.25f;
+        ctx.specColorGlass[0] = ctx.specCol.red * 0.45f;
+        ctx.specColorGlass[1] = ctx.specCol.green * 0.45f;
+        ctx.specColorGlass[2] = ctx.specCol.blue * 0.45f;
+    }
+
+    RwResEntry *batchEntry = PortVehiclePanelBatchGetRenderEntry(ctx.atomic);
     if (batchEntry)
     {
         const RwInt32 batchMeshes = PortPipeGetNumMeshes(batchEntry);
         for (RwInt32 mesh = 0; mesh < batchMeshes; mesh++)
-            RenderCustomCarMesh(batchEntry, atomic, geometryFlags, bNoExtraPasses, bScorched, lighting, fLightingMult,
-                                mesh, flags);
+            RenderCustomCarMesh(batchEntry, ctx, mesh, flags);
     }
 #endif
 
@@ -558,12 +662,16 @@ void CCustomCarEnvMapPipeline::CustomPipeRenderCB(RwResEntry *repEntry, void *ob
     for (RwInt32 mesh = 0; mesh < numMeshes; mesh++)
     {
 #ifdef PLATFORM_3DS
-        if (PortVehiclePanelBatchShouldSkipMesh(atomic, (int)mesh))
+        if (PortVehiclePanelBatchShouldSkipMesh(ctx.atomic, (int)mesh))
             continue;
 #endif
-        RenderCustomCarMesh(repEntry, atomic, geometryFlags, bNoExtraPasses, bScorched, lighting, fLightingMult, mesh,
-                            flags);
+        RenderCustomCarMesh(repEntry, ctx, mesh, flags);
     }
+
+#ifdef PLATFORM_3DS
+    if (ctx.passActive)
+        PortVehiclePipeClearPass(&ctx.passActive);
+#endif
 }
 
 RxPipeline *CCustomCarEnvMapPipeline::CreateCustomD3D9ObjPipe()
@@ -584,6 +692,7 @@ RwBool CCustomCarEnvMapPipeline::CreatePipe()
     // BLENDFACTORALPHA, and specular Gouraud shading: the shaders have them all
 
     memset(&specularLight, 0, sizeof(specularLight));
+    InitEnvSectorLut();
 
     m_gEnvMapPipeMatDataPool = new CustomEnvMapPipeMaterialDataPool(NUM_ENVMAP_PIPE_MATERIAL_DATA, "CustomEnvMapPipeMatDataPool");
     m_gEnvMapPipeAtmDataPool = new CustomEnvMapPipeAtomicDataPool(NUM_ENVMAP_PIPE_ATOMIC_DATA, "CustomEnvMapPipeAtmDataPool");

@@ -231,11 +231,34 @@ public:
     class CVehicleStructure
     {
     public:
+        enum
+        {
+            MAX_CACHED_EDITABLE_MATERIALS = 128,
+            MAX_CACHED_VLO_EDITABLE_MATERIALS = 32,
+            MAX_CACHED_PLATE_MATERIALS = 16,
+            MAX_CACHED_VLO_PLATE_MATERIALS = 8,
+        };
         CVector m_positions[VEHICLE_MAX_POSNS];  // 0x0
         UpgradePosnDesc m_upgrades[VEH_UPGRADE_MAX];  // 0xb4
         RpAtomic *m_pXtraAtomic[NUM_VEHICLE_EXTRAS];  // 0x2f4
         int8 m_numXtraAtomics;  // 0x30c
         uint32 m_nFlagDamageModelsAvailable;  // 0x310
+        // Pre-classified template materials shared by all cloned instances of this model.
+        RpMaterial *m_aEditableMaterials[MAX_CACHED_EDITABLE_MATERIALS];
+        uint8 m_aEditableMaterialKinds[MAX_CACHED_EDITABLE_MATERIALS];
+        RpMaterial *m_aVloEditableMaterials[MAX_CACHED_VLO_EDITABLE_MATERIALS];
+        uint8 m_aVloEditableMaterialKinds[MAX_CACHED_VLO_EDITABLE_MATERIALS];
+        RpMaterial *m_aPlateMaterials[MAX_CACHED_PLATE_MATERIALS];
+        uint8 m_aPlateMaterialTypes[MAX_CACHED_PLATE_MATERIALS];
+        RpMaterial *m_aVloPlateMaterials[MAX_CACHED_VLO_PLATE_MATERIALS];
+        uint8 m_aVloPlateMaterialTypes[MAX_CACHED_VLO_PLATE_MATERIALS];
+        uint8 m_numEditableMaterials;
+        uint8 m_numVloEditableMaterials;
+        uint8 m_numPlateMaterials;
+        uint8 m_numVloPlateMaterials;
+        bool m_bRenderCacheValid;
+        bool m_bVloCacheValid;
+        bool m_bHasVloDirtMaterials;
         static CPool<CVehicleModelInfo::CVehicleStructure, CVehicleModelInfo::CVehicleStructure> *m_pInfoPool;
         CVehicleStructure();
         ~CVehicleStructure();
@@ -420,11 +443,28 @@ public:
     // a detached part's (CObject::Render): its atomic's materials, as SetEditableMaterials does a clump's
     static void SetEditableMaterials(RpAtomic *pAtomic);
     static RpAtomic *SetEditableMaterialsCB(RpAtomic *pAtomic, void *pData);
+    enum
+    {
+        PLATE_MAT_CARPLATE = 0,
+        PLATE_MAT_CARPBACK = 1,
+    };
+    bool HasValidRenderCache() const { return m_pStructure != NULL && m_pStructure->m_bRenderCacheValid; }
+    bool HasValidVloRenderCache() const { return m_pStructure != NULL && m_pStructure->m_bVloCacheValid; }
+    bool HasVloDirtMaterials() const { return m_pStructure != NULL && m_pStructure->m_bHasVloDirtMaterials; }
+    RpMaterial *const *GetPlateMaterials() const { return m_pStructure->m_aPlateMaterials; }
+    const uint8 *GetPlateMaterialTypes() const { return m_pStructure->m_aPlateMaterialTypes; }
+    int32 GetNumPlateMaterials() const { return m_pStructure->m_numPlateMaterials; }
+    RpMaterial *const *GetVloPlateMaterials() const { return m_pStructure->m_aVloPlateMaterials; }
+    const uint8 *GetVloPlateMaterialTypes() const { return m_pStructure->m_aVloPlateMaterialTypes; }
+    int32 GetNumVloPlateMaterials() const { return m_pStructure->m_numVloPlateMaterials; }
+    void SetEditableMaterialsCached();
+    void SetEditableMaterialsVlo();
     void SetAtomicRenderCallbacks();
     void SetVehicleComponentFlags(RwFrame *pFrame, uint32 flags);
     // libGTASA's DWARF declares this (VehicleModelInfo.h:482 private); no libGTASA unit defines it
 private:
     void SetVehicleComponentFlags();
+    static void ApplyEditableMaterialList(RpMaterial *const *ppMaterials, const uint8 *pKinds, int32 count);
 public:
     void SetGameName(const char *pName) { strncpy(m_gameName, pName, VEHICLE_GAME_NAME_LENGTH); }
     const char *GetGameName() { return m_gameName; }
