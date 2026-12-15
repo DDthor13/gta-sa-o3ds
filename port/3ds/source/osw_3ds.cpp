@@ -2757,21 +2757,22 @@ void MessageLoop()
     ScanNativeInput();
 
     bool uiReady = false;
+    bool inMenu = false;
     bool inGameplay = false;
     if (gGameState == GS_PLAYING_GAME) {
         uiReady = true;
-        inGameplay = FindPlayerPed() != NULL && !FrontEndMenuManager.m_field5c &&
-                     TheCamera.GetScreenFadeStatus() != DARK_SCREEN && !CCutsceneMgr::IsCutsceneProcessing() &&
+        inMenu = FrontEndMenuManager.m_field5c != 0;
+        const bool darkHold = TheCamera.GetScreenFadeStatus() == DARK_SCREEN &&
+                              TheCamera.GetFadingDirection() != FADING_IN;
+        inGameplay = FindPlayerPed() != NULL && !inMenu && !darkHold && !CCutsceneMgr::IsCutsceneProcessing() &&
                      !TheCamera.m_WideScreenOn;
-    }
-#ifndef GTASA_3DS_DIAGNOSTICS_SCREEN
-    else if (gGameState == GS_FRONTEND) {
+    } else if (gGameState == GS_FRONTEND) {
         uiReady = true;
+        inMenu = true;
     }
-#endif
     const int activeBottomMode = testBottomScreenOverride >= 0 ? testBottomScreenOverride : GetBottomScreenMode();
     const int activeTopHudMode = testTopHudOverride >= 0 ? testTopHudOverride : GetTopHudMode();
-    PortBottomUiSyncState(uiReady, inGameplay, activeBottomMode, activeTopHudMode);
+    PortBottomUiSyncState(uiReady, inMenu, inGameplay, activeBottomMode, activeTopHudMode);
 
     static touchPosition lastTouch = {0, 0};
     static bool touchActive = false;
@@ -2784,7 +2785,7 @@ void MessageLoop()
         hidTouchRead(&lastTouch);
         touchActive = true;
         if (PortBottomUiIsDiagActive()) {
-            if (gGameState == GS_PLAYING_GAME &&
+            if ((gGameState == GS_PLAYING_GAME || gGameState == GS_FRONTEND) &&
                 PortBottomRectContains(PortBottomDiagExitRect(), lastTouch.px, lastTouch.py)) {
                 diagTouchPass = false;
                 PortBottomUiTouchDown(lastTouch.px, lastTouch.py);
@@ -3301,7 +3302,7 @@ int main(int argc, char **argv)
 
         FrontEndMenuManager.UnloadTextures();
         PortBottomUiResetForMenu();
-        PortBottomUiSyncState(false, false,
+        PortBottomUiSyncState(false, false, false,
                               testBottomScreenOverride >= 0 ? testBottomScreenOverride : GetBottomScreenMode(),
                               testTopHudOverride >= 0 ? testTopHudOverride : GetTopHudMode());
         if (!FrontEndMenuManager.m_WantsToRestartGame)

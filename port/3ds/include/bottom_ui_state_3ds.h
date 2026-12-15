@@ -32,11 +32,97 @@ enum PortBottomTopHudMode {
 
 enum PortBottomUiView {
     PORT_BOTTOM_VIEW_NONE = 0,
-    PORT_BOTTOM_VIEW_PAUSE_OR_CUTSCENE,
+    PORT_BOTTOM_VIEW_IDLE,
+    PORT_BOTTOM_VIEW_MENU,
     PORT_BOTTOM_VIEW_FULL_MAP,
     PORT_BOTTOM_VIEW_GROVE_SPLIT,
     PORT_BOTTOM_VIEW_PANORAMA,
     PORT_BOTTOM_VIEW_EXPANDED_MAP
+};
+
+enum PortBottomMenuBadge {
+    PORT_MENU_BADGE_NONE = 0,
+    PORT_MENU_BADGE_RESTART = 1 << 0,
+    PORT_MENU_BADGE_20FPS = 1 << 1,
+    PORT_MENU_BADGE_2D_ONLY = 1 << 2,
+    PORT_MENU_BADGE_CUSTOM_BUILD = 1 << 3
+};
+
+enum PortBottomMenuItemId {
+    PORT_MENU_ITEM_NONE = 0,
+    PORT_MENU_ITEM_MAIN_START_GAME,
+    PORT_MENU_ITEM_MAIN_OPTIONS,
+    PORT_MENU_ITEM_MAIN_QUIT,
+    PORT_MENU_ITEM_MAIN_UPDATE_AVAILABLE,
+    PORT_MENU_ITEM_PAUSE_RESUME,
+    PORT_MENU_ITEM_PAUSE_GAME,
+    PORT_MENU_ITEM_PAUSE_MAP,
+    PORT_MENU_ITEM_PAUSE_STATS,
+    PORT_MENU_ITEM_PAUSE_BRIEF,
+    PORT_MENU_ITEM_PAUSE_OPTIONS,
+    PORT_MENU_ITEM_PAUSE_QUIT,
+    PORT_MENU_ITEM_OPT_CONTROLS,
+    PORT_MENU_ITEM_OPT_AUDIO,
+    PORT_MENU_ITEM_OPT_DISPLAY,
+    PORT_MENU_ITEM_OPT_LANGUAGE,
+    PORT_MENU_ITEM_OPT_CHECK_UPDATES,
+    PORT_MENU_ITEM_DISPLAY_TOP_BRIGHTNESS,
+    PORT_MENU_ITEM_DISPLAY_BOTTOM_BRIGHTNESS,
+    PORT_MENU_ITEM_DISPLAY_LEGEND,
+    PORT_MENU_ITEM_DISPLAY_RADAR_MODE,
+    PORT_MENU_ITEM_DISPLAY_HUD_MODE,
+    PORT_MENU_ITEM_DISPLAY_SUBTITLES,
+    PORT_MENU_ITEM_DISPLAY_ADVANCED,
+    PORT_MENU_ITEM_DISPLAY_DEFAULTS,
+    PORT_MENU_ITEM_ADV_DRAW_DISTANCE,
+    PORT_MENU_ITEM_ADV_FRAME_LIMITER,
+    PORT_MENU_ITEM_ADV_FX_QUALITY,
+    PORT_MENU_ITEM_ADV_STEREO_3D,
+    PORT_MENU_ITEM_ADV_FPS_COUNTER,
+    PORT_MENU_ITEM_ADV_VISUAL_EFFECTS,
+    PORT_MENU_ITEM_VFX_BLOOM,
+    PORT_MENU_ITEM_VFX_PLAYER_SHADOW,
+    PORT_MENU_ITEM_VFX_PED_FRAG_LIGHT,
+    PORT_MENU_ITEM_VFX_STENCIL_SHADOWS,
+    PORT_MENU_ITEM_VFX_WORLD_REFLECTIONS,
+    PORT_MENU_ITEM_VFX_HQ_TEXTURES,
+    PORT_MENU_ITEM_VFX_GPU_SKINNING,
+    PORT_MENU_ITEM_VFX_BOTTOM_SCREEN,
+    PORT_MENU_ITEM_VFX_TOP_HUD,
+    PORT_MENU_ITEM_VFX_TOP_2D_MODE,
+    PORT_MENU_ITEM_AUDIO_MUSIC_VOL,
+    PORT_MENU_ITEM_AUDIO_SFX_VOL,
+    PORT_MENU_ITEM_AUDIO_RADIO_EQ,
+    PORT_MENU_ITEM_AUDIO_AUTO_TUNE,
+    PORT_MENU_ITEM_AUDIO_RADIO_STATION,
+    PORT_MENU_ITEM_AUDIO_DEFAULTS,
+    PORT_MENU_ITEM_CTRL_VIEW,
+    PORT_MENU_ITEM_CTRL_JOYPAD,
+    PORT_MENU_ITEM_CTRL_DEFAULTS,
+    PORT_MENU_ITEM_CTRL_REDEFINE_FOOT,
+    PORT_MENU_ITEM_CTRL_REDEFINE_CAR,
+    PORT_MENU_ITEM_CTRL_REDEFINE_LIST,
+    PORT_MENU_ITEM_CTRL_JOY_INVERT,
+    PORT_MENU_ITEM_GAME_NEW,
+    PORT_MENU_ITEM_GAME_LOAD,
+    PORT_MENU_ITEM_GAME_DELETE,
+    PORT_MENU_ITEM_GAME_SLOTS,
+    PORT_MENU_ITEM_SCREEN_MAP,
+    PORT_MENU_ITEM_SCREEN_STATS,
+    PORT_MENU_ITEM_SCREEN_BRIEF,
+    PORT_MENU_ITEM_SCREEN_LANGUAGE,
+    PORT_MENU_ITEM_SCREEN_UPDATE,
+    PORT_MENU_ITEM_CONFIRM_DIALOG,
+    PORT_MENU_ITEM_BACK_GENERIC
+};
+
+struct PortBottomMenuDescription {
+    bool hasContent;
+    const char *screenTitle;
+    const char *optionTitle;
+    const char *body;
+    const char *warning;
+    uint32_t badges;
 };
 
 enum PortBottomHitId {
@@ -126,6 +212,7 @@ struct PortBottomUiState {
     int screenMode;
     int topHudMode;
     bool gameplayStarted;
+    bool inMenu;
     bool inGameplayScene;
     bool diagCompiled;
     bool diagActive;
@@ -233,5 +320,10 @@ void PortBottomStereoThrottleReset(PortBottomStereoThrottleState &throttle);
 bool PortBottomStereoFingerprintEqual(const PortBottomStereoFingerprint &a, const PortBottomStereoFingerprint &b);
 bool PortBottomStereoShouldRender(PortBottomStereoThrottleState &throttle, bool stereoActive,
                                   const PortBottomStereoFingerprint &fp);
+
+void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, bool customBranding,
+                                  PortBottomMenuDescription *outDesc);
+const char *PortBottomMenuBadgeLabel(PortBottomMenuBadge badge);
+int PortBottomWrapText(const char *text, int maxCharsPerLine, int maxLines, char *outLines, int lineStride);
 
 #endif

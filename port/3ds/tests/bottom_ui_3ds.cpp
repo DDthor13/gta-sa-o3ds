@@ -127,7 +127,8 @@ void CheckLayouts()
         PORT_BOTTOM_VIEW_GROVE_SPLIT,
         PORT_BOTTOM_VIEW_PANORAMA,
         PORT_BOTTOM_VIEW_EXPANDED_MAP,
-        PORT_BOTTOM_VIEW_PAUSE_OR_CUTSCENE,
+        PORT_BOTTOM_VIEW_IDLE,
+        PORT_BOTTOM_VIEW_MENU,
     };
     for (int v = 0; v < (int)(sizeof(views) / sizeof(views[0])); v++) {
         for (int d = 0; d < 2; d++) {
@@ -165,14 +166,28 @@ void CheckModesAndTopHudCoupling()
     CHECK(PortBottomShouldHideTopRadar(devState));
     CHECK(!PortBottomShouldHideTopStats(devState));
 
-    // Pause/cutscene never hides top radar or top stats regardless of topHudMode.
+    // Idle gameplay (cutscene/loading) never hides top radar or top stats regardless of topHudMode.
     devState.inGameplayScene = false;
+    devState.inMenu = false;
     for (int th = 0; th <= 2; th++) {
         PortBottomStateSetTopHudMode(devState, th);
-        CHECK(PortBottomResolveView(devState) == PORT_BOTTOM_VIEW_PAUSE_OR_CUTSCENE);
+        CHECK(PortBottomResolveView(devState) == PORT_BOTTOM_VIEW_IDLE);
         CHECK(!PortBottomShouldHideTopRadar(devState));
         CHECK(!PortBottomShouldHideTopStats(devState));
     }
+
+    // Main or pause menu resolves to PORT_BOTTOM_VIEW_MENU even when gameplay BottomScreen is OFF.
+    devState.inMenu = true;
+    PortBottomStateSetScreenMode(devState, PORT_BOTTOM_MODE_OFF);
+    CHECK(PortBottomResolveView(devState) == PORT_BOTTOM_VIEW_MENU);
+    CHECK(PortBottomWantsGpuOutput(devState));
+    CHECK(!PortBottomWantsDiagConsole(devState));
+    CHECK(!PortBottomShouldHideTopRadar(devState));
+    CHECK(!PortBottomShouldHideTopStats(devState));
+    devState.inMenu = false;
+    CHECK(PortBottomResolveView(devState) == PORT_BOTTOM_VIEW_NONE);
+    CHECK(!PortBottomWantsGpuOutput(devState));
+    PortBottomStateSetScreenMode(devState, PORT_BOTTOM_MODE_FULL_MAP);
 
     devState.inGameplayScene = true;
     PortBottomStateSetTopHudMode(devState, PORT_TOP_HUD_AUTO);
@@ -238,7 +253,10 @@ void CheckModesAndTopHudCoupling()
     CHECK(!PortBottomWantsDiagConsole(prodState));
     prodState.gameplayStarted = true;
     CHECK(PortBottomWantsGpuOutput(prodState));
-    CHECK(PortBottomResolveView(prodState) == PORT_BOTTOM_VIEW_PAUSE_OR_CUTSCENE);
+    CHECK(PortBottomResolveView(prodState) == PORT_BOTTOM_VIEW_IDLE);
+    prodState.inMenu = true;
+    CHECK(PortBottomResolveView(prodState) == PORT_BOTTOM_VIEW_MENU);
+    prodState.inMenu = false;
     CHECK(!PortBottomApplyStateAction(prodState, PORT_BOTTOM_ACT_OPEN_DIAG));
     CHECK(!PortBottomWantsDiagConsole(prodState));
 }
@@ -497,6 +515,109 @@ void CheckStereoThrottle()
     CHECK(PortBottomQuantizeHeading3Deg(0.05f, true) == 0);
     CHECK(PortBottomQuantizeHeading3Deg(0.06f, true) == 1);
     CHECK(PortBottomQuantizeHeading3Deg(1.5f, false) == 0);
+
+    // Entering menu or idle resets stereo throttle and always renders on frame zero.
+    fp.view = PORT_BOTTOM_VIEW_MENU;
+    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(!throttle.initialized);
+    fp.view = PORT_BOTTOM_VIEW_IDLE;
+    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(!throttle.initialized);
+}
+
+void CheckMenuDescriptionsAndWrap()
+{
+    CHECK(strcmp(PortBottomMenuBadgeLabel(PORT_MENU_BADGE_RESTART), "RESTART REQUIRED") == 0);
+    CHECK(strcmp(PortBottomMenuBadgeLabel(PORT_MENU_BADGE_20FPS), "20 FPS ONLY") == 0);
+    CHECK(strcmp(PortBottomMenuBadgeLabel(PORT_MENU_BADGE_2D_ONLY), "2D ONLY") == 0);
+    CHECK(strcmp(PortBottomMenuBadgeLabel(PORT_MENU_BADGE_CUSTOM_BUILD), "CUSTOM BUILD WARNING") == 0);
+
+    PortBottomMenuDescription desc;
+
+    // Restart-required visual effects option.
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_VFX_HQ_TEXTURES, false, false, &desc);
+    CHECK(desc.hasContent);
+    CHECK(desc.badges == PORT_MENU_BADGE_RESTART);
+    CHECK(strstr(desc.body, "32-bit") != NULL);
+
+    // 20 FPS-only visual effects option.
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_VFX_STENCIL_SHADOWS, false, false, &desc);
+    CHECK(desc.hasContent);
+    CHECK(desc.badges == PORT_MENU_BADGE_20FPS);
+    CHECK(strstr(desc.body, "20 FPS") != NULL);
+
+    // All 2D-only options carry the 2D ONLY badge.
+    const PortBottomMenuItemId twoDItems[] = {
+        PORT_MENU_ITEM_VFX_BLOOM,           PORT_MENU_ITEM_VFX_PLAYER_SHADOW,
+        PORT_MENU_ITEM_VFX_PED_FRAG_LIGHT,  PORT_MENU_ITEM_VFX_WORLD_REFLECTIONS,
+        PORT_MENU_ITEM_VFX_GPU_SKINNING,    PORT_MENU_ITEM_VFX_TOP_2D_MODE,
+    };
+    for (int i = 0; i < (int)(sizeof(twoDItems) / sizeof(twoDItems[0])); i++) {
+        PortBottomDescribeMenuOption(twoDItems[i], false, false, &desc);
+        CHECK(desc.hasContent);
+        CHECK((desc.badges & PORT_MENU_BADGE_2D_ONLY) != 0);
+        CHECK(desc.optionTitle[0] != '\0' && desc.body[0] != '\0');
+    }
+
+    // Separate top and bottom brightness descriptions exist without spurious badges.
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_DISPLAY_TOP_BRIGHTNESS, true, false, &desc);
+    CHECK(desc.hasContent && desc.badges == PORT_MENU_BADGE_NONE);
+    CHECK(strcmp(desc.optionTitle, "TOP BRIGHTNESS") == 0);
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_DISPLAY_BOTTOM_BRIGHTNESS, true, false, &desc);
+    CHECK(desc.hasContent && desc.badges == PORT_MENU_BADGE_NONE);
+    CHECK(strcmp(desc.optionTitle, "BOTTOM BRIGHTNESS") == 0);
+
+    // Updater options omit custom-branding warning on stock builds and show it on custom builds.
+    const PortBottomMenuItemId updaterItems[] = {
+        PORT_MENU_ITEM_MAIN_UPDATE_AVAILABLE,
+        PORT_MENU_ITEM_OPT_CHECK_UPDATES,
+        PORT_MENU_ITEM_SCREEN_UPDATE,
+    };
+    for (int i = 0; i < (int)(sizeof(updaterItems) / sizeof(updaterItems[0])); i++) {
+        PortBottomDescribeMenuOption(updaterItems[i], true, false, &desc);
+        CHECK(desc.hasContent);
+        CHECK((desc.badges & PORT_MENU_BADGE_CUSTOM_BUILD) == 0);
+        CHECK(desc.warning[0] == '\0');
+        CHECK(strstr(desc.body, "SHA256SUMS") != NULL);
+
+        PortBottomDescribeMenuOption(updaterItems[i], true, true, &desc);
+        CHECK(desc.hasContent);
+        CHECK((desc.badges & PORT_MENU_BADGE_CUSTOM_BUILD) != 0);
+        CHECK(strstr(desc.warning, "banner, icon, and HOME tune") != NULL);
+        CHECK(strstr(desc.warning, "Rebuild from source") != NULL);
+    }
+
+    // Check for Updates adapts wording when viewed in the Pause Menu.
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_OPT_CHECK_UPDATES, false, false, &desc);
+    CHECK(strstr(desc.body, "Main Menu") != NULL);
+
+    // Generic Back and None items render minimal without filler body copy.
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_BACK_GENERIC, true, false, &desc);
+    CHECK(!desc.hasContent);
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_NONE, true, false, &desc);
+    CHECK(!desc.hasContent);
+
+    // Word wrapping splits on word boundaries, honors newlines, and breaks long tokens safely.
+    char lines[6][64];
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_SCREEN_UPDATE, true, true, &desc);
+    int wrapped = PortBottomWrapText(desc.warning, 42, 6, &lines[0][0], 64);
+    CHECK(wrapped >= 3 && wrapped <= 5);
+    for (int i = 0; i < wrapped; i++)
+        CHECK((int)strlen(lines[i]) <= 42);
+    CHECK(strstr(lines[wrapped - 1], "keep them.") != NULL);
+
+    int multi = PortBottomWrapText("First line\nSecond line wraps cleanly here", 16, 4, &lines[0][0], 64);
+    CHECK(multi == 4);
+    CHECK(strcmp(lines[0], "First line") == 0);
+    CHECK(strcmp(lines[1], "Second line") == 0);
+    CHECK(strcmp(lines[2], "wraps cleanly") == 0);
+    CHECK(strcmp(lines[3], "here") == 0);
+
+    int hardBreak = PortBottomWrapText("ABCDEFGHIJKLMNOPQRSTUVWXYZ", 10, 4, &lines[0][0], 64);
+    CHECK(hardBreak == 3);
+    CHECK(strcmp(lines[0], "ABCDEFGHIJ") == 0);
+    CHECK(strcmp(lines[1], "KLMNOPQRST") == 0);
+    CHECK(strcmp(lines[2], "UVWXYZ") == 0);
 }
 
 }  // namespace
@@ -508,6 +629,7 @@ int main()
     CheckZoomAndCoordinates();
     CheckTouchInteraction();
     CheckStereoThrottle();
+    CheckMenuDescriptionsAndWrap();
     printf(failures ? "FAIL %d\n" : "PASS bottom_ui_3ds\n", failures);
     return failures ? 1 : 0;
 }

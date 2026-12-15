@@ -40,6 +40,8 @@
 #include "../RwStuff/setup.h"
 #ifdef PLATFORM_3DS
 #include "../Animation/CutsceneMgr.h"
+#include "bottom_brightness_3ds.h"
+#include "bottom_ui_3ds.h"
 #include "cutscene_pause_3ds.h"
 #include "frame_limit_3ds.h"
 #include "ui_typography_3ds.h"
@@ -234,6 +236,10 @@ void CMenuManager::LoadAllTextures()
         return;
 
     CTimer::Stop();
+#ifdef PLATFORM_3DS
+    if (!m_MainMenu)
+        CRadar::PortPinActiveRadarTiles(true);
+#endif
     CStreaming::MakeSpaceFor(FRONTEND1_TXD_SIZE);
     CStreaming::ImGonnaUseStreamingMemory();
     CGame::TidyUpMemory(false, true);
@@ -288,6 +294,9 @@ void CMenuManager::LoadAllTextures()
     CStreaming::IHaveUsedStreamingMemory();
 
     TexturesLoaded = true;
+#ifdef PLATFORM_3DS
+    CRadar::PortPinActiveRadarTiles(false);
+#endif
     CTimer::Update();
 }
 
@@ -295,6 +304,9 @@ void CMenuManager::UnloadTextures()
 {
     int32 FrontEndTxdId;
 
+#ifdef PLATFORM_3DS
+    CRadar::PortPinActiveRadarTiles(false);
+#endif
     if (!TexturesLoaded)
         return;
 
@@ -1111,6 +1123,16 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 AsciiToGxtChar("2D OUTPUT", gGxtString);
                 pMainString = gGxtString;
             }
+            else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "FED_BRI") == 0)
+            {
+                AsciiToGxtChar("TOP BRIGHTNESS", gGxtString);
+                pMainString = gGxtString;
+            }
+            else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_BBR") == 0)
+            {
+                AsciiToGxtChar("BOTTOM BRIGHTNESS", gGxtString);
+                pMainString = gGxtString;
+            }
 #endif
             else
                 pMainString = TheText.Get(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName);
@@ -1468,9 +1490,9 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
             float mainPrintedWidth = 0.0f;
             const uint8 entryAction = aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nAction;
             const bool isSliderEntry =
-                entryAction == MENUOPT_SLIDER_BRIGHTNESS || entryAction == MENUOPT_SLIDER_MUSICVOLUME ||
-                entryAction == MENUOPT_SLIDER_SFXVOLUME || entryAction == MENUOPT_SLIDER_LOD ||
-                entryAction == MENUOPT_SLIDER_MS_SPD_HORIZONTAL;
+                entryAction == MENUOPT_SLIDER_BRIGHTNESS || entryAction == MENUOPT_3DS_BOTTOM_BRIGHTNESS ||
+                entryAction == MENUOPT_SLIDER_MUSICVOLUME || entryAction == MENUOPT_SLIDER_SFXVOLUME ||
+                entryAction == MENUOPT_SLIDER_LOD || entryAction == MENUOPT_SLIDER_MS_SPD_HORIZONTAL;
             if (pMainString)
             {
                 if (pExtraString && aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nTextType >= TI_SLOT1 &&
@@ -1691,6 +1713,15 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 }
 #endif
                 break;
+#ifdef PLATFORM_3DS
+            case MENUOPT_3DS_BOTTOM_BRIGHTNESS:
+                y_pos = aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nY - 1;
+                xbound = DisplaySlider(StretchX(SLIDER_X), StretchY(y_pos), StretchY(SLIDER_START_HEIGHT),
+                                       StretchY(SLIDER_END_HEIGHT), StretchX(SLIDER_LENGTH),
+                                       GetBottomBrightness() / (float)PORT_BOTTOM_BRIGHTNESS_MAX,
+                                       StretchX(SLIDER_SEGMENT_WIDTH));
+                break;
+#endif
             case MENUOPT_SLIDER_MUSICVOLUME:
 #ifdef PLATFORM_3DS
                 y_pos = aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nY - 1;
@@ -2753,12 +2784,19 @@ void CMenuManager::SwitchMenuOnAndOff()
                 m_EditingControlOptions = false;
                 m_field5f = false;
                 UnloadTextures();
+#ifdef PLATFORM_3DS
+                PortBottomUiOnMenuTransition(false);
+                CRadar::PortEnsureActiveRadarTilesLoaded();
+#endif
                 CTimer::EndUserPause();
                 CTimer::Update();
                 CPad::GetPad(CurrentPadInUse)->JustOutOfFrontEnd = true;
                 CPad::GetPad(CurrentPadInUse)->LastTimeTouched = 0;
                 CPad::GetPad(1)->LastTimeTouched = 0;
                 gamma.setGamma(m_field3c / BRIGHTNESS_GAMMA_SCALE, true);
+#ifdef PLATFORM_3DS
+                PortBottomBrightnessSet(GetBottomBrightness(), false);
+#endif
                 if (m_fieldf4)
                 {
                     CPlayerPed *pPlayer = FindPlayerPed();
@@ -2779,9 +2817,18 @@ void CMenuManager::SwitchMenuOnAndOff()
             }
             else if (!m_fieldf4)
             {
+#ifdef PLATFORM_3DS
+                PortBottomUiOnMenuTransition(true);
+#endif
                 DoRWStuffStartOfFrame(0, 0, 0, 0, 0, 0, 255);
+#ifdef PLATFORM_3DS
+                PortBottomUiClearForTransition();
+#endif
                 DoRWStuffEndOfFrame();
                 DoRWStuffStartOfFrame(0, 0, 0, 0, 0, 0, 255);
+#ifdef PLATFORM_3DS
+                PortBottomUiClearForTransition();
+#endif
                 DoRWStuffEndOfFrame();
                 SavedDisablePlayerControls = CPad::GetPad(CurrentPadInUse)->DisablePlayerControls;
                 CPad::GetPad(CurrentPadInUse)->DisablePlayerControls = 1;
@@ -2791,15 +2838,27 @@ void CMenuManager::SwitchMenuOnAndOff()
                 Initialise();
                 LoadAllTextures();
                 gamma.setGamma(m_field3c / BRIGHTNESS_GAMMA_SCALE, true);
+#ifdef PLATFORM_3DS
+                PortBottomBrightnessSet(GetBottomBrightness(), false);
+#endif
             }
         }
     }
 
     if (m_field5f)
     {
+#ifdef PLATFORM_3DS
+        PortBottomUiOnMenuTransition(true);
+#endif
         DoRWStuffStartOfFrame(0, 0, 0, 0, 0, 0, 255);
+#ifdef PLATFORM_3DS
+        PortBottomUiClearForTransition();
+#endif
         DoRWStuffEndOfFrame();
         DoRWStuffStartOfFrame(0, 0, 0, 0, 0, 0, 255);
+#ifdef PLATFORM_3DS
+        PortBottomUiClearForTransition();
+#endif
         DoRWStuffEndOfFrame();
         AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_START, 0.0f, 1.0f);
         AudioEngine.Service();
@@ -3050,6 +3109,11 @@ void CMenuManager::CheckSliderMovement(int8 LeftRight)
         gamma.setGamma(m_field3c / BRIGHTNESS_GAMMA_SCALE, false);
         SaveSettings();
         break;
+#ifdef PLATFORM_3DS
+    case MENUOPT_3DS_BOTTOM_BRIGHTNESS:
+        SetBottomBrightness(GetBottomBrightness() + LeftRight);
+        break;
+#endif
     case MENUOPT_SLIDER_MUSICVOLUME:
         m_PrefsMusicVolume += LeftRight * VOLUME_STEP;
         m_PrefsMusicVolume = MAX(0, m_PrefsMusicVolume);
@@ -3811,6 +3875,9 @@ void CMenuManager::SetDefaultPreferences(int8 ScreenToDefault)
         g_fx.SetFxQuality(FX_QUALITY_HIGH);
         m_field3c = BRIGHTNESS_DEFAULT;
         gamma.setGamma(GAMMA_DEFAULT, true);
+#ifdef PLATFORM_3DS
+        PortBottomBrightnessSet(PORT_BOTTOM_BRIGHTNESS_DEFAULT, true);
+#endif
         m_PrefsLOD = LOD_DEFAULT;
         CRenderer::SetLodDistanceScale(m_PrefsLOD);
         m_PrefsFrameLimiter = true;
@@ -4113,6 +4180,28 @@ void CMenuManager::DrawUpdateScreen()
         PrintAsciiLine(StretchX(320.0f), StretchY(barY + 28.0f), line);
     }
 
+    // Warn local custom-branded builds before installing stock GitHub release art.
+    float contentBottom = showBar ? (barY + 56.0f) : detailBottom;
+    if (status.customBranding && status.state != PORT_UPDATE_READY_RESTART)
+    {
+        CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
+        CFont::SetOrientation(FO_CENTRE);
+        CFont::SetCentreSize(StretchX(560.0f));
+        PortSetMenuTierScale(PORT_UI_TIER_HINT_FOOTER, true);
+        CFont::SetEdge(1);
+        CFont::SetDropColor(CRGBA(0, 0, 0, 255));
+        CFont::SetColor(CRGBA(226, 192, 99, 255));
+        char warnGxt[160];
+        AsciiToGxtChar("CUSTOM BUILD: UPDATE REPLACES CUSTOM BANNER/ICON/TUNE", warnGxt);
+        float warnY = contentBottom + (showBar ? 6.0f : 10.0f);
+        Int16 warnLines = CFont::GetNumberLines(StretchX(320.0f), StretchY(warnY), warnGxt);
+        if (warnLines < 1)
+            warnLines = 1;
+        CFont::PrintString(StretchX(320.0f), StretchY(warnY), warnGxt);
+        float warnLineUnits = CFont::GetHeight() / (RsGlobal.screenHeight / DEFAULT_HUD_HEIGHT);
+        contentBottom = warnY + warnLines * warnLineUnits;
+    }
+
     // Selectable menu actions using unified primary tier.
     CFont::SetCentreSize(RsGlobal.screenWidth);
     CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
@@ -4120,7 +4209,10 @@ void CMenuManager::DrawUpdateScreen()
     CFont::SetEdge(2);
     CFont::SetDropColor(CRGBA(0, 0, 0, 255));
     CFont::SetOrientation(FO_CENTRE);
-    float baseY = showBar ? (barY + 66.0f) : MAX(detailBottom + 24.0f, 250.0f);
+    float baseY = showBar ? (contentBottom + 10.0f) : MAX(contentBottom + 18.0f, 250.0f);
+    float maxBaseY = 368.0f - (float)(actionCount - 1) * 38.0f;
+    if (baseY > maxBaseY)
+        baseY = maxBaseY;
     for (int i = 0; i < actionCount; i++)
     {
         float itemY = baseY + i * 38.0f;

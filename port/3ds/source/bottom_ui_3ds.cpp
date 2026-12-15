@@ -8,6 +8,7 @@
 #include "bottom_ui_3ds.h"
 #include "render_3ds.h"
 #include "ui_typography_3ds.h"
+#include "updater_3ds.h"
 
 #include "Animation/CutsceneMgr.h"
 #include "Audio/AEVehicleAudioEntity.h"
@@ -28,6 +29,7 @@
 #include "Core/player.h"
 #include "Core/zones.h"
 #include "FrontEnd/Frontend.h"
+#include "FrontEnd/Menus.h"
 #include "FrontEnd/Radar.h"
 #include "FrontEnd/hud.h"
 #include "FrontEnd/hud_colour.h"
@@ -59,12 +61,29 @@ const CRGBA COL_CASH_POS(54, 104, 44, 255);
 const CRGBA COL_HEALTH_NEG(180, 25, 29, 255);
 const CRGBA COL_BLACK(0, 0, 0, 255);
 const CRGBA COL_OXYGEN(172, 203, 241, 255);
+const CRGBA COL_MENU_HEADER_BG(22, 24, 28, 255);
+const CRGBA COL_MENU_CARD_BG(24, 24, 22, 255);
+const CRGBA COL_MENU_STEEL(74, 90, 107, 255);
+const CRGBA COL_MENU_LIGHTBLUE(172, 203, 241, 255);
+const CRGBA COL_BADGE_RESTART_BG(92, 40, 28, 255);
+const CRGBA COL_BADGE_RESTART_EDGE(215, 110, 75, 255);
+const CRGBA COL_BADGE_RESTART_TXT(255, 220, 200, 255);
+const CRGBA COL_BADGE_20FPS_BG(88, 66, 20, 255);
+const CRGBA COL_BADGE_20FPS_EDGE(226, 192, 99, 255);
+const CRGBA COL_BADGE_20FPS_TXT(255, 236, 175, 255);
+const CRGBA COL_BADGE_2D_BG(28, 56, 82, 255);
+const CRGBA COL_BADGE_2D_EDGE(118, 178, 232, 255);
+const CRGBA COL_BADGE_2D_TXT(210, 235, 255, 255);
+const CRGBA COL_WARN_BG(56, 36, 12, 255);
+const CRGBA COL_WARN_EDGE(234, 174, 62, 255);
+const CRGBA COL_WARN_TXT(255, 228, 168, 255);
 
 PortBottomUiState g_uiState;
 bool g_initialized = false;
 int8 g_radioTargetStation = RS_OFF;
 bool g_radioPendingTarget = false;
 PortBottomStereoThrottleState g_stereoThrottle;
+PortBottomUiView g_lastRenderedView = PORT_BOTTOM_VIEW_NONE;
 
 void EnsureInitialized()
 {
@@ -847,23 +866,470 @@ void DrawExpandedMapView(const PortBottomLayout &layout)
     DrawUnboxedButton(layout, PORT_BOTTOM_HIT_FULL_TOGGLE, "SPLIT", COL_TEXT_PRIMARY, 0.32f, 0.60f, 0, false, false);
 }
 
-void DrawPauseOrCutsceneView(const PortBottomLayout &layout)
+void DrawIdleView(const PortBottomLayout &layout)
 {
-    const char *title = "SAN ANDREAS";
-    if (gGameState == GS_PLAYING_GAME) {
-        if (FrontEndMenuManager.m_field5c)
-            title = "PAUSED";
-        else if (CCutsceneMgr::IsCutsceneProcessing() || TheCamera.m_WideScreenOn)
-            title = "CUTSCENE";
-        else
-            title = "LOADING";
+    DrawDiagButton(layout, false);
+}
+
+void DrawBorderedRect(int x0, int y0, int x1, int y1, const CRGBA &fill, const CRGBA &border)
+{
+    DrawSolidRect(x0, y0, x1, y1, fill);
+    DrawSolidRect(x0, y0, x1, y0 + 1, border);
+    DrawSolidRect(x0, y1 - 1, x1, y1, border);
+    DrawSolidRect(x0, y0 + 1, x0 + 1, y1 - 1, border);
+    DrawSolidRect(x1 - 1, y0 + 1, x1, y1 - 1, border);
+}
+
+// Wrap ASCII text by measured proportional width so lines never clip inside maxWidth.
+float DrawWrappedAscii(float x, float y, float maxWidth, float maxY, float scaleX, float scaleY, float lineStep,
+                       const CRGBA &color, const char *text)
+{
+    if (!text || !text[0] || maxWidth <= 8.0f)
+        return y;
+
+    ConfigureFont(scaleX, scaleY, FO_FONT_STYLE_STANDARD, FO_LEFT, true, 0, color);
+    char lineBuf[128];
+    char testBuf[128];
+    char gxtBuf[128];
+
+    const char *p = text;
+    float curY = y;
+    while (*p && curY + lineStep <= maxY + 2.0f) {
+        while (*p == ' ')
+            p++;
+        if (!*p)
+            break;
+        if (*p == '\n') {
+            p++;
+            curY += lineStep;
+            continue;
+        }
+
+        lineBuf[0] = '\0';
+        int lineLen = 0;
+        while (*p && *p != '\n') {
+            const char *wordStart = p;
+            while (*p && *p != ' ' && *p != '\n')
+                p++;
+            int wordLen = (int)(p - wordStart);
+            if (wordLen <= 0)
+                break;
+
+            int needSep = lineLen > 0 ? 1 : 0;
+            if (lineLen + needSep + wordLen >= (int)sizeof(testBuf) - 1) {
+                if (lineLen > 0) {
+                    p = wordStart;
+                    break;
+                }
+                wordLen = (int)sizeof(testBuf) - 2;
+                p = wordStart + wordLen;
+            }
+
+            if (lineLen > 0)
+                memcpy(testBuf, lineBuf, (size_t)lineLen);
+            if (needSep)
+                testBuf[lineLen] = ' ';
+            memcpy(testBuf + lineLen + needSep, wordStart, (size_t)wordLen);
+            testBuf[lineLen + needSep + wordLen] = '\0';
+
+            AsciiToGxtChar(testBuf, gxtBuf);
+            ConfigureFont(scaleX, scaleY, FO_FONT_STYLE_STANDARD, FO_LEFT, true, 0, color);
+            float measured = CFont::GetStringWidth(gxtBuf, true, false);
+            if (measured <= maxWidth || lineLen == 0) {
+                memcpy(lineBuf, testBuf, (size_t)(lineLen + needSep + wordLen + 1));
+                lineLen += needSep + wordLen;
+                while (*p == ' ')
+                    p++;
+                if (measured > maxWidth)
+                    break;
+            } else {
+                p = wordStart;
+                break;
+            }
+        }
+        if (*p == '\n')
+            p++;
+
+        if (lineLen > 0) {
+            PrintAsciiFit(x, curY, scaleX, scaleY, FO_FONT_STYLE_STANDARD, FO_LEFT, true, 0, color, lineBuf, maxWidth);
+            curY += lineStep;
+        }
+    }
+    return curY;
+}
+
+void DrawBadgePill(int x, int y, PortBottomMenuBadge badge, int *outNextX)
+{
+    const char *label = PortBottomMenuBadgeLabel(badge);
+    if (!label || !label[0])
+        return;
+
+    CRGBA fill = COL_BADGE_2D_BG;
+    CRGBA edge = COL_BADGE_2D_EDGE;
+    CRGBA txt = COL_BADGE_2D_TXT;
+    if (badge == PORT_MENU_BADGE_RESTART) {
+        fill = COL_BADGE_RESTART_BG;
+        edge = COL_BADGE_RESTART_EDGE;
+        txt = COL_BADGE_RESTART_TXT;
+    } else if (badge == PORT_MENU_BADGE_20FPS) {
+        fill = COL_BADGE_20FPS_BG;
+        edge = COL_BADGE_20FPS_EDGE;
+        txt = COL_BADGE_20FPS_TXT;
+    } else if (badge == PORT_MENU_BADGE_CUSTOM_BUILD) {
+        fill = COL_WARN_BG;
+        edge = COL_WARN_EDGE;
+        txt = COL_WARN_TXT;
     }
 
-    float cx = 0.5f * (float)(layout.statusPanel.x0 + layout.statusPanel.x1);
-    PrintAsciiFit(cx, 102.0f, 0.48f, 0.90f, FO_FONT_STYLE_SPACEAGE, FO_CENTRE, true, 1, COL_GOLD, title, 280.0f);
-    PrintAsciiFit(cx, 130.0f, 0.28f, 0.55f, FO_FONT_STYLE_STANDARD, FO_CENTRE, true, 0, COL_TEXT_MUTED,
-                  "TOUCH CONTROLS ACTIVE DURING GAMEPLAY", 280.0f);
+    const float scaleX = 0.25f;
+    const float scaleY = 0.48f;
+    char gxtBuf[48];
+    AsciiToGxtChar(label, gxtBuf);
+    ConfigureFont(scaleX, scaleY, FO_FONT_STYLE_STANDARD, FO_LEFT, true, 0, txt);
+    int textW = (int)(CFont::GetStringWidth(gxtBuf, true, false) + 0.5f);
+    int pillW = textW + 12;
+    if (x + pillW > 298)
+        pillW = 298 - x;
+    if (pillW < 24)
+        return;
+
+    DrawBorderedRect(x, y, x + pillW, y + 16, fill, edge);
+    PrintAsciiFit((float)(x + 6), (float)(y + 3), scaleX, scaleY, FO_FONT_STYLE_STANDARD, FO_LEFT, true, 0, txt, label,
+                  (float)(pillW - 10));
+    if (outNextX)
+        *outNextX = x + pillW + 6;
+}
+
+const char *ScreenHeaderFallback(int screen)
+{
+    switch (screen) {
+    case SCR_MAINMENU:
+        return "MAIN MENU";
+    case SCR_PAUSEMENU:
+        return "PAUSE MENU";
+    case SCR_OPTIONS:
+        return "OPTIONS";
+    case SCR_DISPLAY:
+        return "DISPLAY SETUP";
+    case SCR_DISPLAY_ADVANCED:
+        return "ADVANCED DISPLAY";
+    case SCR_3DS_EFFECTS:
+        return "VISUAL EFFECTS";
+    case SCR_AUDIO:
+        return "AUDIO SETUP";
+    case SCR_CONTROLLER_CONFIG_PC:
+        return "CONTROLLER SETUP";
+    case SCR_REDEFINE_CHOICE:
+    case SCR_CONTROLLER_REDEFINE:
+        return "VIEW CONTROLS";
+    case SCR_CONTROLLER_JOYPADSETTINGS:
+        return "JOYPAD SETTINGS";
+    case SCR_GAME:
+        return "START GAME";
+    case SCR_LOADGAME:
+        return "LOAD GAME";
+    case SCR_DELETEGAME:
+        return "DELETE GAME";
+    case SCR_SAVEGAMELIST:
+        return "SAVE GAME";
+    case SCR_MAP:
+        return "SAN ANDREAS MAP";
+    case SCR_STATS:
+        return "STATS";
+    case SCR_BRIEF:
+        return "BRIEF";
+    case SCR_LANGUAGE:
+        return "LANGUAGE";
+    case SCR_UPDATE:
+        return "UPDATES";
+    case SCR_QUITTING_TO_OS:
+        return "";
+    default:
+        return "";
+    }
+}
+
+PortBottomMenuItemId ResolveActiveMenuItem(const char **outFallbackScreen)
+{
+    int screen = (int)FrontEndMenuManager.PortCurrentScreen();
+    if (screen == SCR_MAIN)
+        screen = FrontEndMenuManager.m_MainMenu ? SCR_MAINMENU : SCR_PAUSEMENU;
+    if (outFallbackScreen)
+        *outFallbackScreen = ScreenHeaderFallback(screen);
+
+    if (screen == SCR_QUITTING_TO_OS)
+        return PORT_MENU_ITEM_NONE;
+    if (screen == SCR_UPDATE)
+        return PORT_MENU_ITEM_SCREEN_UPDATE;
+    if (screen == SCR_MAP)
+        return PORT_MENU_ITEM_SCREEN_MAP;
+    if (screen == SCR_STATS)
+        return PORT_MENU_ITEM_SCREEN_STATS;
+    if (screen == SCR_BRIEF)
+        return PORT_MENU_ITEM_SCREEN_BRIEF;
+    if (screen == SCR_CONTROLLER_REDEFINE)
+        return PORT_MENU_ITEM_CTRL_REDEFINE_LIST;
+
+    if (screen == SCR_NEWGAME || screen == SCR_LOADMISSION || screen == SCR_SURETOLOAD || screen == SCR_SURETODELETE ||
+        screen == SCR_SAVEGAMEPROCEED || screen == SCR_DEFAULT_DISPLAY || screen == SCR_DEFAULT_AUDIO ||
+        screen == SCR_DEFAULT_CONTROLS || screen == SCR_QUIT) {
+        return PORT_MENU_ITEM_CONFIRM_DIALOG;
+    }
+
+    int opt = (int)FrontEndMenuManager.CurrentOption;
+    if (opt < 0 || opt >= NUM_MENU_ENTRIES)
+        return PORT_MENU_ITEM_NONE;
+    const sMenuEntry &entry = aScreens[screen].m_aEntries[opt];
+    const uint8 action = entry.m_nAction;
+    const int8 target = entry.m_nTargetMenu;
+
+    if (action == MENUOPT_BACK || action == MENUOPT_LEAVESAFEHOUSE)
+        return PORT_MENU_ITEM_BACK_GENERIC;
+
+    if (screen == SCR_LOADGAME || screen == SCR_DELETEGAME || screen == SCR_SAVEGAMELIST)
+        return PORT_MENU_ITEM_GAME_SLOTS;
+    if (screen == SCR_LANGUAGE)
+        return PORT_MENU_ITEM_SCREEN_LANGUAGE;
+
+    switch (action) {
+    case MENUOPT_RESUME:
+        return PORT_MENU_ITEM_PAUSE_RESUME;
+    case MENUOPT_UPDATE_OPEN:
+        return (screen == SCR_MAINMENU) ? PORT_MENU_ITEM_MAIN_UPDATE_AVAILABLE : PORT_MENU_ITEM_OPT_CHECK_UPDATES;
+    case MENUOPT_SLIDER_BRIGHTNESS:
+        return PORT_MENU_ITEM_DISPLAY_TOP_BRIGHTNESS;
+    case MENUOPT_3DS_BOTTOM_BRIGHTNESS:
+        return PORT_MENU_ITEM_DISPLAY_BOTTOM_BRIGHTNESS;
+    case MENUOPT_ONOFF_LEGEND:
+        return PORT_MENU_ITEM_DISPLAY_LEGEND;
+    case MENUOPT_RADAR_MODE:
+        return PORT_MENU_ITEM_DISPLAY_RADAR_MODE;
+    case MENUOPT_HUD_MODE:
+        return PORT_MENU_ITEM_DISPLAY_HUD_MODE;
+    case MENUOPT_ONOFF_SUBTITLES:
+        return PORT_MENU_ITEM_DISPLAY_SUBTITLES;
+    case MENUOPT_SLIDER_LOD:
+        return PORT_MENU_ITEM_ADV_DRAW_DISTANCE;
+    case MENUOPT_ONOFF_FRAME:
+        return PORT_MENU_ITEM_ADV_FRAME_LIMITER;
+    case MENUOPT_FX_QUALITY:
+        return PORT_MENU_ITEM_ADV_FX_QUALITY;
+    case MENUOPT_ONOFF_STEREO_3D:
+        return PORT_MENU_ITEM_ADV_STEREO_3D;
+    case MENUOPT_ONOFF_FPS_COUNTER:
+        return PORT_MENU_ITEM_ADV_FPS_COUNTER;
+    case MENUOPT_ONOFF_BLOOM:
+        return PORT_MENU_ITEM_VFX_BLOOM;
+    case MENUOPT_ONOFF_RT_SHADOW:
+        return PORT_MENU_ITEM_VFX_PLAYER_SHADOW;
+    case MENUOPT_ONOFF_FRAG_LIGHT:
+        return PORT_MENU_ITEM_VFX_PED_FRAG_LIGHT;
+    case MENUOPT_ONOFF_STENCIL_SHADOW:
+        return PORT_MENU_ITEM_VFX_STENCIL_SHADOWS;
+    case MENUOPT_ONOFF_MATFX_ENV:
+        return PORT_MENU_ITEM_VFX_WORLD_REFLECTIONS;
+    case MENUOPT_ONOFF_HQ_TEXTURES:
+        return PORT_MENU_ITEM_VFX_HQ_TEXTURES;
+    case MENUOPT_ONOFF_GPU_SKIN:
+        return PORT_MENU_ITEM_VFX_GPU_SKINNING;
+    case MENUOPT_3DS_BOTTOM_SCREEN:
+        return PORT_MENU_ITEM_VFX_BOTTOM_SCREEN;
+    case MENUOPT_3DS_TOP_HUD:
+        return PORT_MENU_ITEM_VFX_TOP_HUD;
+    case MENUOPT_3DS_TOP_2D:
+        return PORT_MENU_ITEM_VFX_TOP_2D_MODE;
+    case MENUOPT_SLIDER_MUSICVOLUME:
+        return PORT_MENU_ITEM_AUDIO_MUSIC_VOL;
+    case MENUOPT_SLIDER_SFXVOLUME:
+        return PORT_MENU_ITEM_AUDIO_SFX_VOL;
+    case MENUOPT_ONOFF_BASS:
+        return PORT_MENU_ITEM_AUDIO_RADIO_EQ;
+    case MENUOPT_AUTO_RETUNE:
+        return PORT_MENU_ITEM_AUDIO_AUTO_TUNE;
+    case MENUOPT_CHANNEL:
+        return PORT_MENU_ITEM_AUDIO_RADIO_STATION;
+    case MENUOPT_CHOOSE_NEWGAME:
+        return PORT_MENU_ITEM_GAME_NEW;
+    case MENUOPT_JUMP_CONTROLS_FOOT:
+        return PORT_MENU_ITEM_CTRL_REDEFINE_FOOT;
+    case MENUOPT_JUMP_CONTROLS_CAR:
+        return PORT_MENU_ITEM_CTRL_REDEFINE_CAR;
+    case MENUOPT_ONOFF_JOY_LEFT_X_INVERSION:
+    case MENUOPT_ONOFF_JOY_LEFT_Y_INVERSION:
+    case MENUOPT_ONOFF_JOY_LEFT_AXIS_INVERSION:
+    case MENUOPT_ONOFF_JOY_RIGHT_X_INVERSION:
+    case MENUOPT_ONOFF_JOY_RIGHT_Y_INVERSION:
+    case MENUOPT_ONOFF_JOY_RIGHT_AXIS_INVERSION:
+        return PORT_MENU_ITEM_CTRL_JOY_INVERT;
+    case MENUOPT_JUMP:
+        if (screen == SCR_MAINMENU) {
+            if (target == SCR_GAME)
+                return PORT_MENU_ITEM_MAIN_START_GAME;
+            if (target == SCR_OPTIONS)
+                return PORT_MENU_ITEM_MAIN_OPTIONS;
+            if (target == SCR_QUIT)
+                return PORT_MENU_ITEM_MAIN_QUIT;
+        } else if (screen == SCR_PAUSEMENU) {
+            if (target == SCR_GAME)
+                return PORT_MENU_ITEM_PAUSE_GAME;
+            if (target == SCR_MAP)
+                return PORT_MENU_ITEM_PAUSE_MAP;
+            if (target == SCR_STATS)
+                return PORT_MENU_ITEM_PAUSE_STATS;
+            if (target == SCR_BRIEF)
+                return PORT_MENU_ITEM_PAUSE_BRIEF;
+            if (target == SCR_OPTIONS)
+                return PORT_MENU_ITEM_PAUSE_OPTIONS;
+            if (target == SCR_QUIT)
+                return PORT_MENU_ITEM_PAUSE_QUIT;
+        } else if (screen == SCR_OPTIONS) {
+            if (target == SCR_CONTROLLER_CONFIG_PC)
+                return PORT_MENU_ITEM_OPT_CONTROLS;
+            if (target == SCR_AUDIO)
+                return PORT_MENU_ITEM_OPT_AUDIO;
+            if (target == SCR_DISPLAY)
+                return PORT_MENU_ITEM_OPT_DISPLAY;
+            if (target == SCR_LANGUAGE)
+                return PORT_MENU_ITEM_OPT_LANGUAGE;
+        } else if (screen == SCR_DISPLAY) {
+            if (target == SCR_DISPLAY_ADVANCED)
+                return PORT_MENU_ITEM_DISPLAY_ADVANCED;
+            if (target == SCR_DEFAULT_DISPLAY)
+                return PORT_MENU_ITEM_DISPLAY_DEFAULTS;
+        } else if (screen == SCR_DISPLAY_ADVANCED) {
+            if (target == SCR_3DS_EFFECTS)
+                return PORT_MENU_ITEM_ADV_VISUAL_EFFECTS;
+        } else if (screen == SCR_AUDIO) {
+            if (target == SCR_DEFAULT_AUDIO)
+                return PORT_MENU_ITEM_AUDIO_DEFAULTS;
+        } else if (screen == SCR_CONTROLLER_CONFIG_PC) {
+            if (target == SCR_REDEFINE_CHOICE)
+                return PORT_MENU_ITEM_CTRL_VIEW;
+            if (target == SCR_CONTROLLER_JOYPADSETTINGS)
+                return PORT_MENU_ITEM_CTRL_JOYPAD;
+            if (target == SCR_DEFAULT_CONTROLS)
+                return PORT_MENU_ITEM_CTRL_DEFAULTS;
+        } else if (screen == SCR_GAME) {
+            if (target == SCR_LOADGAME)
+                return PORT_MENU_ITEM_GAME_LOAD;
+            if (target == SCR_DELETEGAME)
+                return PORT_MENU_ITEM_GAME_DELETE;
+        }
+        break;
+    default:
+        break;
+    }
+    return PORT_MENU_ITEM_NONE;
+}
+
+void DrawMenuDescriptionView(const PortBottomLayout &layout)
+{
+    const char *fallbackScreen = "";
+    PortBottomMenuItemId itemId = ResolveActiveMenuItem(&fallbackScreen);
+
+    PortUpdateStatus updateStatus;
+    PortUpdateGetStatus(&updateStatus);
+
+    PortBottomMenuDescription desc;
+    PortBottomDescribeMenuOption(itemId, FrontEndMenuManager.m_MainMenu != 0, updateStatus.customBranding, &desc);
+
+    const char *screenTitle = (desc.screenTitle && desc.screenTitle[0]) ? desc.screenTitle : fallbackScreen;
+    if (!screenTitle || !screenTitle[0]) {
+        DrawDiagButton(layout, false);
+        return;
+    }
+
+    // Top screen-header strip matching top-screen Bank Gothic blue title styling.
+    DrawSolidRect(0, 0, PORT_BOTTOM_SCREEN_WIDTH, 28, COL_MENU_HEADER_BG);
+    DrawSolidRect(0, 28, PORT_BOTTOM_SCREEN_WIDTH, 29, COL_MENU_STEEL);
+    const float headerMaxW = g_uiState.diagCompiled ? 244.0f : 296.0f;
+    PrintAsciiFit(12.0f, 4.0f, 0.46f, 0.85f, FO_FONT_STYLE_BANK, FO_LEFT, true, 1, COL_MENU_LIGHTBLUE, screenTitle,
+                  headerMaxW);
     DrawDiagButton(layout, false);
+
+    if (!desc.hasContent)
+        return;
+
+    const bool hasWarning = desc.warning && desc.warning[0] != '\0';
+    const bool hasCustomBadge = (desc.badges & PORT_MENU_BADGE_CUSTOM_BUILD) != 0;
+    const CRGBA &accentCol = hasCustomBadge ? COL_WARN_EDGE : COL_GOLD;
+
+    // Warm dark framed description card with gold or amber left accent bar.
+    DrawBorderedRect(10, 36, 310, 230, COL_MENU_CARD_BG, COL_TRACK_DIVIDER);
+    DrawSolidRect(10, 36, 13, 230, accentCol);
+
+    float curY = 44.0f;
+    if (desc.optionTitle && desc.optionTitle[0]) {
+        PrintAsciiFit(22.0f, curY, 0.40f, 0.78f, FO_FONT_STYLE_SPACEAGE, FO_LEFT, true, 1, COL_GOLD, desc.optionTitle,
+                      278.0f);
+        curY += 20.0f;
+    }
+
+    if (desc.badges != PORT_MENU_BADGE_NONE) {
+        int pillX = 22;
+        const int pillY = (int)curY + 1;
+        const PortBottomMenuBadge order[4] = {
+            PORT_MENU_BADGE_RESTART,
+            PORT_MENU_BADGE_20FPS,
+            PORT_MENU_BADGE_2D_ONLY,
+            PORT_MENU_BADGE_CUSTOM_BUILD,
+        };
+        for (int i = 0; i < 4; i++) {
+            if ((desc.badges & (uint32_t)order[i]) != 0)
+                DrawBadgePill(pillX, pillY, order[i], &pillX);
+        }
+        curY += 22.0f;
+    }
+
+    DrawSolidRect(22, (int)curY, 298, (int)curY + 1, COL_TRACK_DIVIDER);
+    curY += 8.0f;
+
+    const bool isUpdaterItem = (itemId == PORT_MENU_ITEM_SCREEN_UPDATE || itemId == PORT_MENU_ITEM_OPT_CHECK_UPDATES ||
+                                itemId == PORT_MENU_ITEM_MAIN_UPDATE_AVAILABLE);
+    const float bodySx = hasWarning ? 0.30f : 0.32f;
+    const float bodySy = hasWarning ? 0.58f : 0.62f;
+    const float bodyStep = hasWarning ? 13.5f : 15.0f;
+    const float bodyMaxY = hasWarning ? 136.0f : (isUpdaterItem ? 182.0f : 222.0f);
+    curY = DrawWrappedAscii(22.0f, curY, 276.0f, bodyMaxY, bodySx, bodySy, bodyStep, COL_TEXT_PRIMARY, desc.body);
+
+    if (isUpdaterItem) {
+        char infoLine[128];
+        const char *ver = updateStatus.currentVersion[0] ? updateStatus.currentVersion : "0.0.0";
+        const char *pkg = updateStatus.isCia ? "CIA" : "3DSX";
+        if (updateStatus.latestVersion[0])
+            snprintf(infoLine, sizeof(infoLine), "Installed: v%s (%s)  Latest: v%s", ver, pkg,
+                     updateStatus.latestVersion);
+        else
+            snprintf(infoLine, sizeof(infoLine), "Installed: v%s (%s)", ver, pkg);
+
+        if (!hasWarning) {
+            float metaY = curY + 4.0f;
+            if (metaY < 186.0f) {
+                metaY = DrawWrappedAscii(22.0f, metaY, 276.0f, 206.0f, 0.29f, 0.56f, 14.0f, COL_MENU_LIGHTBLUE,
+                                         infoLine);
+                if (itemId == PORT_MENU_ITEM_SCREEN_UPDATE && updateStatus.detail[0] && metaY < 210.0f) {
+                    DrawWrappedAscii(22.0f, metaY + 2.0f, 276.0f, 224.0f, 0.28f, 0.54f, 13.5f, COL_TEXT_MUTED,
+                                     updateStatus.detail);
+                }
+            }
+        } else if (curY + 12.0f <= 148.0f) {
+            PrintAsciiFit(22.0f, curY + 1.0f, 0.27f, 0.52f, FO_FONT_STYLE_STANDARD, FO_LEFT, true, 0,
+                          COL_MENU_LIGHTBLUE, infoLine, 276.0f);
+        }
+    }
+
+    if (hasWarning) {
+        DrawBorderedRect(18, 148, 302, 224, COL_WARN_BG, COL_WARN_EDGE);
+        DrawWrappedAscii(24.0f, 153.0f, 272.0f, 222.0f, 0.28f, 0.54f, 13.5f, COL_WARN_TXT, desc.warning);
+    }
+}
+
+bool ComputeLiveGameplayFlag(bool inMenu)
+{
+    if (gGameState != GS_PLAYING_GAME || inMenu)
+        return false;
+    bool darkHold = TheCamera.GetScreenFadeStatus() == DARK_SCREEN && TheCamera.GetFadingDirection() != FADING_IN;
+    return FindPlayerPed() != NULL && !darkHold && !CCutsceneMgr::IsCutsceneProcessing() && !TheCamera.m_WideScreenOn;
 }
 
 }  // namespace
@@ -877,15 +1343,49 @@ void PortBottomUiInit()
     PortRenderSetBottomMode(PortBottomWantsGpuOutput(g_uiState), PortBottomWantsDiagConsole(g_uiState));
 }
 
-void PortBottomUiSyncState(bool gameplayStarted, bool inGameplayScene, int screenMode, int topHudMode)
+void PortBottomUiSyncState(bool uiReady, bool inMenu, bool inGameplayScene, int screenMode, int topHudMode)
 {
     EnsureInitialized();
     PortBottomStateSetScreenMode(g_uiState, screenMode);
     PortBottomStateSetTopHudMode(g_uiState, topHudMode);
-    g_uiState.gameplayStarted = gameplayStarted;
+    g_uiState.gameplayStarted = uiReady;
+    g_uiState.inMenu = inMenu;
     g_uiState.inGameplayScene = inGameplayScene;
     SyncLiveInteractionFlags();
     PortRenderSetBottomMode(PortBottomWantsGpuOutput(g_uiState), PortBottomWantsDiagConsole(g_uiState));
+}
+
+void PortBottomUiOnMenuTransition(bool menuOpen)
+{
+    EnsureInitialized();
+    g_uiState.gameplayStarted = true;
+    g_uiState.inMenu = menuOpen;
+    g_uiState.inGameplayScene = menuOpen ? false : ComputeLiveGameplayFlag(false);
+    SyncLiveInteractionFlags();
+    PortBottomStereoThrottleReset(g_stereoThrottle);
+    PortRenderSetBottomMode(PortBottomWantsGpuOutput(g_uiState), PortBottomWantsDiagConsole(g_uiState));
+}
+
+void PortBottomUiClearForTransition()
+{
+    EnsureInitialized();
+    if (!PortRenderBottomReady())
+        return;
+
+    CSprite2d::RenderVertexBuffer();
+    CFont::RenderFontBuffer();
+    CSprite::FlushSpriteBuffer();
+
+    const float savedScaleX = CSprite2d::ms_fScreenXScale;
+    const float savedOffsetX = CSprite2d::ms_fScreenXOffset;
+    CSprite2d::ms_fScreenXScale = 1.0f;
+    CSprite2d::ms_fScreenXOffset = 0.0f;
+
+    if (PortRenderBeginBottom())
+        PortRenderEndBottom();
+
+    CSprite2d::ms_fScreenXScale = savedScaleX;
+    CSprite2d::ms_fScreenXOffset = savedOffsetX;
 }
 
 void PortBottomUiSetScreenMode(int mode)
@@ -928,6 +1428,7 @@ void PortBottomUiResetForMenu()
     g_uiState.rotateWithCamera = true;
     g_uiState.mapRange = PORT_BOTTOM_MAP_DEFAULT_RANGE;
     g_radioPendingTarget = false;
+    g_lastRenderedView = PORT_BOTTOM_VIEW_NONE;
     PortBottomTouchCancel(g_uiState);
     PortBottomStereoThrottleReset(g_stereoThrottle);
 }
@@ -1016,7 +1517,23 @@ void PortBottomUiRender()
     }
 
     SyncLiveInteractionFlags();
+    // Refresh menu and gameplay flags live so pause transitions render on frame zero.
+    if (gGameState == GS_FRONTEND) {
+        g_uiState.gameplayStarted = true;
+        g_uiState.inMenu = true;
+        g_uiState.inGameplayScene = false;
+    } else if (gGameState == GS_PLAYING_GAME) {
+        const bool liveMenu = FrontEndMenuManager.m_field5c != 0;
+        g_uiState.gameplayStarted = true;
+        g_uiState.inMenu = liveMenu;
+        g_uiState.inGameplayScene = ComputeLiveGameplayFlag(liveMenu);
+    }
+
     PortBottomUiView view = PortBottomResolveView(g_uiState);
+    if (view != g_lastRenderedView) {
+        PortBottomStereoThrottleReset(g_stereoThrottle);
+        g_lastRenderedView = view;
+    }
     CPlayerPed *ped = FindPlayerPed();
     if (PortRenderStereoActive()) {
         PortBottomStereoFingerprint fp = BuildStereoFingerprint(view, ped);
@@ -1047,14 +1564,16 @@ void PortBottomUiRender()
     PortBottomLayout layout;
     PortBottomGetLayout(view, g_uiState.diagCompiled, g_uiState.waypointActive, g_uiState.radioTunable, &layout);
 
-    if (view == PORT_BOTTOM_VIEW_FULL_MAP && ped) {
+    if (view == PORT_BOTTOM_VIEW_MENU) {
+        DrawMenuDescriptionView(layout);
+    } else if (view == PORT_BOTTOM_VIEW_FULL_MAP && ped) {
         DrawFullMapView(layout);
     } else if ((view == PORT_BOTTOM_VIEW_GROVE_SPLIT || view == PORT_BOTTOM_VIEW_PANORAMA) && ped) {
         DrawSplitOrPanoramaView(layout, ped);
     } else if (view == PORT_BOTTOM_VIEW_EXPANDED_MAP && ped) {
         DrawExpandedMapView(layout);
     } else if (view != PORT_BOTTOM_VIEW_NONE) {
-        DrawPauseOrCutsceneView(layout);
+        DrawIdleView(layout);
     }
 
     CSprite2d::RenderVertexBuffer();

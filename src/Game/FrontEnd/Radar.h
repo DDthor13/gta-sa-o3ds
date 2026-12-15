@@ -377,5 +377,7 @@ public:
     static void PortRenderBottomMap(const CRect &rect, CVector2D origin, float range, bool rotateWithCamera,
                                     float blipHalfSize);
     static void PortUpdateRadarTileStreaming();
+    static void PortPinActiveRadarTiles(bool pin);
+    static void PortEnsureActiveRadarTilesLoaded();
 #endif
 };

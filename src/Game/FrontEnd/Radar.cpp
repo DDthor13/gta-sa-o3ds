@@ -162,6 +162,9 @@ struct PortRadarStreamCache
 };
 
 static PortRadarStreamCache s_radarStreamCache;
+static bool s_radarTexturesReady = false;
+static int32 s_pinnedRadarTxds[RADAR_NUM_TILES * RADAR_NUM_TILES];
+static int32 s_pinnedRadarCount = 0;
 #endif
 
 struct sAirStripStruct
@@ -323,6 +326,7 @@ void CRadar::StreamRadarSections(const CVector &posn)
 void CRadar::Shutdown()
 {
 #ifdef PLATFORM_3DS
+    PortPinActiveRadarTiles(false);
     s_radarStreamCache.valid = false;
 #endif
     for (int32 Counter = 0; Counter < MAX_RADAR_SPRITE_BLIPS; Counter++)
@@ -1460,6 +1464,7 @@ void CRadar::RemoveMapSection(int32 x, int32 y)
 void CRadar::RemoveRadarSections()
 {
 #ifdef PLATFORM_3DS
+    PortPinActiveRadarTiles(false);
     s_radarStreamCache.valid = false;
 #endif
     for (int32 i = 0; i < RADAR_NUM_TILES; i++)
@@ -2791,6 +2796,9 @@ void CRadar::Initialise()
         sprintf(name, "radar%02d", i);
         gRadarTextures[i] = CTxdStore::FindTxdSlot(name);
     }
+#ifdef PLATFORM_3DS
+    s_radarTexturesReady = true;
+#endif
 }
 
 void CRadar::ClearActualBlip(int32 ActualIndex)
@@ -3000,6 +3008,92 @@ void CRadar::DrawBlips()
 }
 
 #ifdef PLATFORM_3DS
+// Keep loaded radar tiles pinned across temporary frontend texture loads without retaining memory.
+void CRadar::PortPinActiveRadarTiles(bool pin)
+{
+    if (!pin)
+    {
+        for (int32 i = 0; i < s_pinnedRadarCount; i++)
+        {
+            int32 txd = s_pinnedRadarTxds[i];
+            if (txd > 0 && CTxdStore::IsValidSlot(txd) && CTxdStore::GetNumRefs(txd) > 0)
+                CTxdStore::RemoveRefWithoutDelete(txd);
+        }
+        s_pinnedRadarCount = 0;
+        return;
+    }
+
+    if (s_pinnedRadarCount > 0)
+        PortPinActiveRadarTiles(false);
+
+    if (!s_radarTexturesReady || !FindPlayerPed())
+        return;
+
+    for (int32 i = 0; i < RADAR_NUM_TILES * RADAR_NUM_TILES; i++)
+    {
+        int32 txd = gRadarTextures[i];
+        if (txd <= 0)
+            continue;
+        CStreamingInfo &info = CStreaming::ms_aInfoForModel[txd + RESOURCE_ID_TXD];
+        if (info.GetStatus() == STRINFO_LOADED && CTxdStore::IsValidSlot(txd) && CTxdStore::GetTxd(txd) != NULL)
+        {
+            CTxdStore::AddRef(txd);
+            s_pinnedRadarTxds[s_pinnedRadarCount++] = txd;
+        }
+    }
+}
+
+// Re-stream only unloaded active radar tiles synchronously on menu exit to prevent black squares.
+void CRadar::PortEnsureActiveRadarTilesLoaded()
+{
+    if (!s_radarTexturesReady || CStreaming::IsStreamingDisabled())
+        return;
+    if (FrontEndMenuManager.m_field5c || FrontEndMenuManager.DisplayingMap)
+        return;
+    if (CGame::currArea != AREA_MAIN_MAP || !FindPlayerPed() || FindPlayerPed()->GetAreaCode() != AREA_MAIN_MAP)
+        return;
+
+    s_radarStreamCache.valid = false;
+    PortUpdateRadarTileStreaming();
+    if (!s_radarStreamCache.valid || s_radarStreamCache.allWantedLoaded)
+        return;
+
+    bool needPriorityLoad = false;
+    for (int32 k = 0; k < s_radarStreamCache.wantCount; k++)
+    {
+        int32 tx = s_radarStreamCache.wantX[k];
+        int32 ty = s_radarStreamCache.wantY[k];
+        int32 txd = gRadarTextures[tx + ty * RADAR_NUM_TILES];
+        if (txd > 0)
+        {
+            CStreamingInfo &info = CStreaming::ms_aInfoForModel[txd + RESOURCE_ID_TXD];
+            if (info.GetStatus() != STRINFO_LOADED)
+            {
+                CStreaming::RequestModel(txd + RESOURCE_ID_TXD,
+                                         STRFLAG_DONTDELETE | STRFLAG_FORCE_LOAD | STRFLAG_PRIORITY_LOAD);
+                needPriorityLoad = true;
+            }
+        }
+    }
+    if (needPriorityLoad)
+    {
+        CStreaming::LoadAllRequestedModels(true);
+        bool allLoaded = true;
+        for (int32 k = 0; k < s_radarStreamCache.wantCount; k++)
+        {
+            int32 tx = s_radarStreamCache.wantX[k];
+            int32 ty = s_radarStreamCache.wantY[k];
+            int32 txd = gRadarTextures[tx + ty * RADAR_NUM_TILES];
+            if (txd > 0 && CStreaming::ms_aInfoForModel[txd + RESOURCE_ID_TXD].GetStatus() != STRINFO_LOADED)
+            {
+                allLoaded = false;
+                break;
+            }
+        }
+        s_radarStreamCache.allWantedLoaded = allLoaded;
+    }
+}
+
 void CRadar::PortUpdateRadarTileStreaming()
 {
     if (CStreaming::IsStreamingDisabled())

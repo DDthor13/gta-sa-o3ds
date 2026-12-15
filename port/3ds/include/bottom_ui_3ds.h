@@ -4,7 +4,9 @@
 #include "bottom_ui_state_3ds.h"
 
 void PortBottomUiInit();
-void PortBottomUiSyncState(bool gameplayStarted, bool inGameplayScene, int screenMode, int topHudMode);
+void PortBottomUiSyncState(bool uiReady, bool inMenu, bool inGameplayScene, int screenMode, int topHudMode);
+void PortBottomUiOnMenuTransition(bool menuOpen);
+void PortBottomUiClearForTransition();
 void PortBottomUiSetScreenMode(int mode);
 void PortBottomUiSetTopHudMode(int mode);
 int PortBottomUiGetScreenMode();

@@ -77,7 +77,12 @@ sMenuScreen aScreens[] = {
      SCR_OPTIONS,
      2,
      {
+#ifdef PLATFORM_3DS
+         {MENUOPT_SLIDER_BRIGHTNESS, "FED_BRI", TI_OPTION, SCR_DISPLAY, 0, 57, 104, {MENU_ALIGN_LEFT, 0}},
+         {MENUOPT_3DS_BOTTOM_BRIGHTNESS, "3DS_BBR", TI_OPTION, SCR_DISPLAY, 0, 57, 134, {MENU_ALIGN_LEFT, 0}},
+#else
          {MENUOPT_SLIDER_BRIGHTNESS, "FED_BRI", TI_OPTION, SCR_DISPLAY, 0, 57, 127, {MENU_ALIGN_LEFT, 0}},
+#endif
          {MENUOPT_ONOFF_LEGEND, "MAP_LEG", TI_OPTION, SCR_DISPLAY, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
          {MENUOPT_RADAR_MODE, "FED_RDR", TI_OPTION, SCR_DISPLAY, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
          {MENUOPT_HUD_MODE, "FED_HUD", TI_OPTION, SCR_DISPLAY, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
@@ -88,9 +93,9 @@ sMenuScreen aScreens[] = {
          {MENUOPT_JUMP, "FET_DEF", TI_ENTER, SCR_DEFAULT_DISPLAY, 0, 320, 365, {MENU_ALIGN_CENTRE, 0}},
          {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_OPTIONS, 0, 0, 0, {MENU_ALIGN_CENTRE, 0}},
 #else
-         {MENUOPT_JUMP, "FED_ADV", TI_ENTER, SCR_DISPLAY_ADVANCED, 0, 320, 305, {MENU_ALIGN_CENTRE, 0}},
-         {MENUOPT_JUMP, "FET_DEF", TI_ENTER, SCR_DEFAULT_DISPLAY, 0, 320, 342, {MENU_ALIGN_CENTRE, 0}},
-         {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_OPTIONS, 0, 320, 378, {MENU_ALIGN_CENTRE, 0}},
+         {MENUOPT_JUMP, "FED_ADV", TI_ENTER, SCR_DISPLAY_ADVANCED, 0, 320, 304, {MENU_ALIGN_CENTRE, 0}},
+         {MENUOPT_JUMP, "FET_DEF", TI_ENTER, SCR_DEFAULT_DISPLAY, 0, 320, 340, {MENU_ALIGN_CENTRE, 0}},
+         {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_OPTIONS, 0, 320, 376, {MENU_ALIGN_CENTRE, 0}},
 #endif
      }},
     // 5
@@ -336,8 +341,8 @@ sMenuScreen aScreens[] = {
     {"FEH_DIS",
      SCR_DISPLAY,
 #ifdef PLATFORM_3DS
-     // Shifted parent option index after omitting desktop-only menu rows.
-     6,
+     // Matches the Restore Defaults row index in the 3DS display menu.
+     7,
 #else
      7,
 #endif
@@ -405,7 +410,7 @@ sMenuScreen aScreens[] = {
      SCR_DISPLAY,
 #ifdef PLATFORM_3DS
      // Matches the Advanced row index in the 3DS display menu.
-     5,
+     6,
 #else
      3,
 #endif

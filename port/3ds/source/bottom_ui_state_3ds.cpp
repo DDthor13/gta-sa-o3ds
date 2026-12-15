@@ -127,6 +127,7 @@ void PortBottomStateInit(PortBottomUiState &state, bool diagCompiled)
     state.screenMode = PORT_BOTTOM_MODE_FULL_MAP;
     state.topHudMode = PORT_TOP_HUD_AUTO;
     state.gameplayStarted = false;
+    state.inMenu = false;
     state.inGameplayScene = false;
     state.diagCompiled = diagCompiled;
     state.diagActive = false;
@@ -213,14 +214,16 @@ void PortBottomStateSetTopHudMode(PortBottomUiState &state, int mode)
 
 PortBottomUiView PortBottomResolveView(const PortBottomUiState &state)
 {
-    if (state.screenMode == PORT_BOTTOM_MODE_OFF || state.diagActive)
-        return PORT_BOTTOM_VIEW_NONE;
-    if (state.diagCompiled && !state.gameplayStarted)
+    if (state.diagActive)
         return PORT_BOTTOM_VIEW_NONE;
     if (!state.gameplayStarted)
         return PORT_BOTTOM_VIEW_NONE;
+    if (state.inMenu)
+        return PORT_BOTTOM_VIEW_MENU;
+    if (state.screenMode == PORT_BOTTOM_MODE_OFF)
+        return PORT_BOTTOM_VIEW_NONE;
     if (!state.inGameplayScene)
-        return PORT_BOTTOM_VIEW_PAUSE_OR_CUTSCENE;
+        return PORT_BOTTOM_VIEW_IDLE;
     if (state.screenMode == PORT_BOTTOM_MODE_FULL_MAP)
         return PORT_BOTTOM_VIEW_FULL_MAP;
     if (state.fullMapOverride)
@@ -390,7 +393,7 @@ void PortBottomGetLayout(PortBottomUiView view, bool diagCompiled, bool waypoint
         return;
     }
 
-    if (view == PORT_BOTTOM_VIEW_PAUSE_OR_CUTSCENE) {
+    if (view == PORT_BOTTOM_VIEW_IDLE || view == PORT_BOTTOM_VIEW_MENU) {
         outLayout->statusPanel = MakeRect(0, 0, PORT_BOTTOM_SCREEN_WIDTH, PORT_BOTTOM_SCREEN_HEIGHT);
         if (diagCompiled)
             AddButton(outLayout, PORT_BOTTOM_HIT_DIAG, 264, 0, PORT_BOTTOM_SCREEN_WIDTH, 28, false, true);
@@ -702,4 +705,441 @@ bool PortBottomStereoShouldRender(PortBottomStereoThrottleState &throttle, bool 
 
     throttle.idleCounter++;
     return false;
+}
+
+const char *PortBottomMenuBadgeLabel(PortBottomMenuBadge badge)
+{
+    switch (badge) {
+    case PORT_MENU_BADGE_RESTART:
+        return "RESTART REQUIRED";
+    case PORT_MENU_BADGE_20FPS:
+        return "20 FPS ONLY";
+    case PORT_MENU_BADGE_2D_ONLY:
+        return "2D ONLY";
+    case PORT_MENU_BADGE_CUSTOM_BUILD:
+        return "CUSTOM BUILD WARNING";
+    default:
+        return "";
+    }
+}
+
+void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, bool customBranding,
+                                  PortBottomMenuDescription *outDesc)
+{
+    if (!outDesc)
+        return;
+
+    static const char CUSTOM_BUILD_WARNING[] =
+        "Custom-branded local build: installing a GitHub release replaces your custom banner, icon, and HOME tune with "
+        "stock art. Rebuild from source to keep them.";
+
+    memset(outDesc, 0, sizeof(*outDesc));
+    outDesc->hasContent = true;
+    outDesc->screenTitle = "";
+    outDesc->optionTitle = "";
+    outDesc->body = "";
+    outDesc->warning = "";
+    outDesc->badges = PORT_MENU_BADGE_NONE;
+
+    switch (itemId) {
+    case PORT_MENU_ITEM_MAIN_START_GAME:
+        outDesc->screenTitle = "MAIN MENU";
+        outDesc->optionTitle = "START GAME";
+        outDesc->body = "Begin a new story or load a PC-compatible saved game from the SD card.";
+        break;
+    case PORT_MENU_ITEM_MAIN_OPTIONS:
+        outDesc->screenTitle = "MAIN MENU";
+        outDesc->optionTitle = "OPTIONS";
+        outDesc->body = "Configure controls, audio, independent screen brightness, 3DS visual effects, language, and updates.";
+        break;
+    case PORT_MENU_ITEM_MAIN_QUIT:
+        outDesc->screenTitle = "MAIN MENU";
+        outDesc->optionTitle = "QUIT GAME";
+        outDesc->body = "Save current settings and return cleanly to the Nintendo 3DS HOME Menu.";
+        break;
+    case PORT_MENU_ITEM_MAIN_UPDATE_AVAILABLE:
+        outDesc->screenTitle = "MAIN MENU";
+        outDesc->optionTitle = "UPDATE AVAILABLE";
+        outDesc->body = "A newer release is on GitHub. Downloads over Wi-Fi, verifies SHA256SUMS, and updates in place.";
+        if (customBranding) {
+            outDesc->badges |= PORT_MENU_BADGE_CUSTOM_BUILD;
+            outDesc->warning = CUSTOM_BUILD_WARNING;
+        }
+        break;
+    case PORT_MENU_ITEM_PAUSE_RESUME:
+        outDesc->screenTitle = "PAUSE MENU";
+        outDesc->optionTitle = "RESUME";
+        outDesc->body = "Close the pause menu and return immediately to San Andreas.";
+        break;
+    case PORT_MENU_ITEM_PAUSE_GAME:
+        outDesc->screenTitle = "PAUSE MENU";
+        outDesc->optionTitle = "START NEW GAME";
+        outDesc->body = "Start a new game, load a saved slot, or delete existing saves on the SD card.";
+        break;
+    case PORT_MENU_ITEM_PAUSE_MAP:
+        outDesc->screenTitle = "PAUSE MENU";
+        outDesc->optionTitle = "MAP";
+        outDesc->body = "Open the full San Andreas map to pan, zoom, inspect icons, and set or clear a waypoint.";
+        break;
+    case PORT_MENU_ITEM_PAUSE_STATS:
+        outDesc->screenTitle = "PAUSE MENU";
+        outDesc->optionTitle = "STATS";
+        outDesc->body = "Browse player, money, weapon, crime, gang, achievement, and mission progress.";
+        break;
+    case PORT_MENU_ITEM_PAUSE_BRIEF:
+        outDesc->screenTitle = "PAUSE MENU";
+        outDesc->optionTitle = "BRIEF";
+        outDesc->body = "Review recent mission instructions and spoken dialogue history.";
+        break;
+    case PORT_MENU_ITEM_PAUSE_OPTIONS:
+        outDesc->screenTitle = "PAUSE MENU";
+        outDesc->optionTitle = "OPTIONS";
+        outDesc->body = "Adjust controls, audio, top and bottom screen brightness, graphics, and language settings.";
+        break;
+    case PORT_MENU_ITEM_PAUSE_QUIT:
+        outDesc->screenTitle = "PAUSE MENU";
+        outDesc->optionTitle = "QUIT GAME";
+        outDesc->body = "Save settings and exit back to the Nintendo 3DS HOME Menu.";
+        break;
+    case PORT_MENU_ITEM_OPT_CONTROLS:
+        outDesc->screenTitle = "OPTIONS";
+        outDesc->optionTitle = "CONTROLLER SETUP";
+        outDesc->body = "Inspect fixed New 3DS controls and configure Circle Pad and C-Stick axis inversions.";
+        break;
+    case PORT_MENU_ITEM_OPT_AUDIO:
+        outDesc->screenTitle = "OPTIONS";
+        outDesc->optionTitle = "AUDIO SETUP";
+        outDesc->body = "Adjust radio and sound effects volume, bass boost, auto-tune, and preferred radio station.";
+        break;
+    case PORT_MENU_ITEM_OPT_DISPLAY:
+        outDesc->screenTitle = "OPTIONS";
+        outDesc->optionTitle = "DISPLAY SETUP";
+        outDesc->body = "Adjust top and bottom screen brightness, radar, HUD, subtitles, and advanced 3DS graphics.";
+        break;
+    case PORT_MENU_ITEM_OPT_LANGUAGE:
+        outDesc->screenTitle = "OPTIONS";
+        outDesc->optionTitle = "LANGUAGE";
+        outDesc->body = "Switch menu and subtitle language using the GXT files installed on your SD card.";
+        break;
+    case PORT_MENU_ITEM_OPT_CHECK_UPDATES:
+        outDesc->screenTitle = "OPTIONS";
+        outDesc->optionTitle = "CHECK FOR UPDATES";
+        outDesc->body = inMainMenu
+                            ? "Fetches the latest GitHub release over Wi-Fi, verifies SHA256SUMS, and installs updates."
+                            : "Available from the Main Menu. Fetches GitHub releases over Wi-Fi and verifies SHA256SUMS.";
+        if (customBranding) {
+            outDesc->badges |= PORT_MENU_BADGE_CUSTOM_BUILD;
+            outDesc->warning = CUSTOM_BUILD_WARNING;
+        }
+        break;
+    case PORT_MENU_ITEM_DISPLAY_TOP_BRIGHTNESS:
+        outDesc->screenTitle = "DISPLAY SETUP";
+        outDesc->optionTitle = "TOP BRIGHTNESS";
+        outDesc->body = "Adjusts top-screen brightness via the hardware display gamma ramp at zero frame cost. Bottom screen is unaffected.";
+        break;
+    case PORT_MENU_ITEM_DISPLAY_BOTTOM_BRIGHTNESS:
+        outDesc->screenTitle = "DISPLAY SETUP";
+        outDesc->optionTitle = "BOTTOM BRIGHTNESS";
+        outDesc->body = "Independently dims the bottom screen for low-light play without changing the top screen. Saved across restarts; default is max.";
+        break;
+    case PORT_MENU_ITEM_DISPLAY_LEGEND:
+        outDesc->screenTitle = "DISPLAY SETUP";
+        outDesc->optionTitle = "MAP LEGEND";
+        outDesc->body = "Shows or hides the icon legend panel on the full pause-menu map.";
+        break;
+    case PORT_MENU_ITEM_DISPLAY_RADAR_MODE:
+        outDesc->screenTitle = "DISPLAY SETUP";
+        outDesc->optionTitle = "RADAR MODE";
+        outDesc->body = "Cycles radar display between Map and Blips, Blips Only, or Off.";
+        break;
+    case PORT_MENU_ITEM_DISPLAY_HUD_MODE:
+        outDesc->screenTitle = "DISPLAY SETUP";
+        outDesc->optionTitle = "HUD MODE";
+        outDesc->body = "Toggles in-game HUD overlays including health, cash, clock, wanted stars, and weapon info.";
+        break;
+    case PORT_MENU_ITEM_DISPLAY_SUBTITLES:
+        outDesc->screenTitle = "DISPLAY SETUP";
+        outDesc->optionTitle = "SUBTITLES";
+        outDesc->body = "Displays spoken dialogue and cutscene subtitles along the bottom of the top screen.";
+        break;
+    case PORT_MENU_ITEM_DISPLAY_ADVANCED:
+        outDesc->screenTitle = "DISPLAY SETUP";
+        outDesc->optionTitle = "ADVANCED";
+        outDesc->body = "Configure draw distance, 30/20 FPS limiter, FX quality, Stereoscopic 3D, FPS counter, and Visual Effects.";
+        break;
+    case PORT_MENU_ITEM_DISPLAY_DEFAULTS:
+        outDesc->screenTitle = "DISPLAY SETUP";
+        outDesc->optionTitle = "RESTORE DEFAULTS";
+        outDesc->body = "Resets Display Setup, top and bottom brightness, Advanced Display, and Visual Effects to 3DS defaults.";
+        break;
+    case PORT_MENU_ITEM_ADV_DRAW_DISTANCE:
+        outDesc->screenTitle = "ADVANCED DISPLAY";
+        outDesc->optionTitle = "DRAW DISTANCE";
+        outDesc->body = "Adjusts world LOD switch distance and building detail range. Higher values extend view distance at extra CPU/GPU cost.";
+        break;
+    case PORT_MENU_ITEM_ADV_FRAME_LIMITER:
+        outDesc->screenTitle = "ADVANCED DISPLAY";
+        outDesc->optionTitle = "FRAME LIMITER";
+        outDesc->body = "Caps gameplay at 30 FPS (default) or 20 FPS. Use 20 FPS for consistent pacing with heavy effects like Stencil Shadows.";
+        break;
+    case PORT_MENU_ITEM_ADV_FX_QUALITY:
+        outDesc->screenTitle = "ADVANCED DISPLAY";
+        outDesc->optionTitle = "VISUAL FX QUALITY";
+        outDesc->body = "Controls particle density, grass foliage, and effects detail (Low to Very High). Lowering improves heavy scenes.";
+        break;
+    case PORT_MENU_ITEM_ADV_STEREO_3D:
+        outDesc->screenTitle = "ADVANCED DISPLAY";
+        outDesc->optionTitle = "STEREOSCOPIC 3D";
+        outDesc->body = "Enables dual-eye 3D output via the 3D slider. Automatically disables 2D-only effects and may pace to 20 FPS under load.";
+        break;
+    case PORT_MENU_ITEM_ADV_FPS_COUNTER:
+        outDesc->screenTitle = "ADVANCED DISPLAY";
+        outDesc->optionTitle = "FPS COUNTER";
+        outDesc->body = "Shows a live frames-per-second counter in the top-screen corner during gameplay. Default: Off.";
+        break;
+    case PORT_MENU_ITEM_ADV_VISUAL_EFFECTS:
+        outDesc->screenTitle = "ADVANCED DISPLAY";
+        outDesc->optionTitle = "VISUAL EFFECTS";
+        outDesc->body = "Toggle individual PICA200 graphics features, bottom-screen touch layout, top HUD mode, and 2D super-resolution.";
+        break;
+    case PORT_MENU_ITEM_VFX_BLOOM:
+        outDesc->screenTitle = "VISUAL EFFECTS";
+        outDesc->optionTitle = "BLOOM / RADIOSITY";
+        outDesc->body = "Adds soft glow and warm sunny radiosity highlights over bright scenes. Skipped automatically in Stereoscopic 3D. Default: On.";
+        outDesc->badges = PORT_MENU_BADGE_2D_ONLY;
+        break;
+    case PORT_MENU_ITEM_VFX_PLAYER_SHADOW:
+        outDesc->screenTitle = "VISUAL EFFECTS";
+        outDesc->optionTitle = "PLAYER SHADOW";
+        outDesc->body = "Projects a real-time soft silhouette shadow beneath CJ. Disabled in Stereoscopic 3D to preserve dual-eye frame time. Default: On.";
+        outDesc->badges = PORT_MENU_BADGE_2D_ONLY;
+        break;
+    case PORT_MENU_ITEM_VFX_PED_FRAG_LIGHT:
+        outDesc->screenTitle = "VISUAL EFFECTS";
+        outDesc->optionTitle = "PED FRAG LIGHTING";
+        outDesc->body = "Uses per-pixel directional shading on characters for smoother lighting. Falls back to vertex lighting in Stereoscopic 3D. Default: On.";
+        outDesc->badges = PORT_MENU_BADGE_2D_ONLY;
+        break;
+    case PORT_MENU_ITEM_VFX_STENCIL_SHADOWS:
+        outDesc->screenTitle = "VISUAL EFFECTS";
+        outDesc->optionTitle = "STENCIL SHADOWS";
+        outDesc->body = "Casts dynamic volume shadows from nearby vehicles and buildings. Heavy GPU fill-rate cost; intended for 20 FPS mode. Default: Off.";
+        outDesc->badges = PORT_MENU_BADGE_20FPS;
+        break;
+    case PORT_MENU_ITEM_VFX_WORLD_REFLECTIONS:
+        outDesc->screenTitle = "VISUAL EFFECTS";
+        outDesc->optionTitle = "WORLD REFLECTIONS";
+        outDesc->body = "Draws environment-mapped chrome and glass reflections on buildings and props. Disabled in Stereoscopic 3D. Default: On.";
+        outDesc->badges = PORT_MENU_BADGE_2D_ONLY;
+        break;
+    case PORT_MENU_ITEM_VFX_HQ_TEXTURES:
+        outDesc->screenTitle = "VISUAL EFFECTS";
+        outDesc->optionTitle = "HQ VEHICLE / FX TEX";
+        outDesc->body = "Loads vehicle and particle TXDs in full 32-bit RGBA8 quality for cleaner lights and effects, using extra RAM. Default: Off.";
+        outDesc->badges = PORT_MENU_BADGE_RESTART;
+        break;
+    case PORT_MENU_ITEM_VFX_GPU_SKINNING:
+        outDesc->screenTitle = "VISUAL EFFECTS";
+        outDesc->optionTitle = "GPU SKINNING";
+        outDesc->body = "Runs 4-bone character mesh animation on the PICA200 vertex shader instead of Core 2 CPU. Uses CPU in Stereoscopic 3D. Default: On.";
+        outDesc->badges = PORT_MENU_BADGE_2D_ONLY;
+        break;
+    case PORT_MENU_ITEM_VFX_BOTTOM_SCREEN:
+        outDesc->screenTitle = "VISUAL EFFECTS";
+        outDesc->optionTitle = "BOTTOM SCREEN";
+        outDesc->body = "Gameplay lower layout: Full Map, Grove Split (map + side HUD), Panorama (top HUD + wide map), or Off to keep gameplay bottom blank.";
+        break;
+    case PORT_MENU_ITEM_VFX_TOP_HUD:
+        outDesc->screenTitle = "VISUAL EFFECTS";
+        outDesc->optionTitle = "TOP HUD";
+        outDesc->body = "Controls top-screen radar and stats during play. Auto hides elements moved to the bottom screen; Full shows all; Minimal hides both.";
+        break;
+    case PORT_MENU_ITEM_VFX_TOP_2D_MODE:
+        outDesc->screenTitle = "VISUAL EFFECTS";
+        outDesc->optionTitle = "2D OUTPUT";
+        outDesc->body = "Top-screen 2D mode: native 400x240, 2x AA supersampling, or 800x240 wide LCD. Reverts to 400x240 in Stereoscopic 3D.";
+        outDesc->badges = PORT_MENU_BADGE_2D_ONLY;
+        break;
+    case PORT_MENU_ITEM_AUDIO_MUSIC_VOL:
+        outDesc->screenTitle = "AUDIO SETUP";
+        outDesc->optionTitle = "RADIO VOLUME";
+        outDesc->body = "Adjusts in-vehicle radio station and background music volume.";
+        break;
+    case PORT_MENU_ITEM_AUDIO_SFX_VOL:
+        outDesc->screenTitle = "AUDIO SETUP";
+        outDesc->optionTitle = "SFX VOLUME";
+        outDesc->body = "Adjusts sound effects, vehicle engines, weapons, ambient audio, and spoken dialogue volume.";
+        break;
+    case PORT_MENU_ITEM_AUDIO_RADIO_EQ:
+        outDesc->screenTitle = "AUDIO SETUP";
+        outDesc->optionTitle = "RADIO EQ";
+        outDesc->body = "Enables bass boost equalization on in-vehicle radio stations.";
+        break;
+    case PORT_MENU_ITEM_AUDIO_AUTO_TUNE:
+        outDesc->screenTitle = "AUDIO SETUP";
+        outDesc->optionTitle = "RADIO AUTO-TUNE";
+        outDesc->body = "Automatically retunes vehicle radios to your preferred station when entering a car.";
+        break;
+    case PORT_MENU_ITEM_AUDIO_RADIO_STATION:
+        outDesc->screenTitle = "AUDIO SETUP";
+        outDesc->optionTitle = "RADIO STATION";
+        outDesc->body = "Preview stations and pick your default radio channel using Left and Right.";
+        break;
+    case PORT_MENU_ITEM_AUDIO_DEFAULTS:
+        outDesc->screenTitle = "AUDIO SETUP";
+        outDesc->optionTitle = "RESTORE DEFAULTS";
+        outDesc->body = "Resets audio volumes, bass boost, and radio auto-tune settings to defaults.";
+        break;
+    case PORT_MENU_ITEM_CTRL_VIEW:
+        outDesc->screenTitle = "CONTROLLER SETUP";
+        outDesc->optionTitle = "VIEW CONTROLS";
+        outDesc->body = "Browse the fixed PlayStation-style New 3DS on-foot and in-vehicle control bindings (read-only).";
+        break;
+    case PORT_MENU_ITEM_CTRL_JOYPAD:
+        outDesc->screenTitle = "CONTROLLER SETUP";
+        outDesc->optionTitle = "JOYPAD SETTINGS";
+        outDesc->body = "Configure Circle Pad and C-Stick horizontal, vertical, and flight axis inversions.";
+        break;
+    case PORT_MENU_ITEM_CTRL_DEFAULTS:
+        outDesc->screenTitle = "CONTROLLER SETUP";
+        outDesc->optionTitle = "RESTORE DEFAULTS";
+        outDesc->body = "Resets joypad axis inversion settings back to their defaults.";
+        break;
+    case PORT_MENU_ITEM_CTRL_REDEFINE_FOOT:
+        outDesc->screenTitle = "VIEW CONTROLS";
+        outDesc->optionTitle = "FOOT CONTROLS";
+        outDesc->body = "View the fixed New 3DS button layout for movement, combat, aiming, and camera on foot.";
+        break;
+    case PORT_MENU_ITEM_CTRL_REDEFINE_CAR:
+        outDesc->screenTitle = "VIEW CONTROLS";
+        outDesc->optionTitle = "VEHICLE CONTROLS";
+        outDesc->body = "View the fixed New 3DS button layout for driving, flying, radio, and vehicle weapons.";
+        break;
+    case PORT_MENU_ITEM_CTRL_REDEFINE_LIST:
+        outDesc->screenTitle = "VIEW CONTROLS";
+        outDesc->optionTitle = "FIXED 3DS LAYOUT";
+        outDesc->body = "Control bindings follow a fixed PlayStation-style New 3DS layout and are read-only. Scroll with D-Pad or Circle Pad.";
+        break;
+    case PORT_MENU_ITEM_CTRL_JOY_INVERT:
+        outDesc->screenTitle = "JOYPAD SETTINGS";
+        outDesc->optionTitle = "AXIS INVERSION";
+        outDesc->body = "Inverts the selected Circle Pad or C-Stick horizontal, vertical, or flight pitch axis.";
+        break;
+    case PORT_MENU_ITEM_GAME_NEW:
+        outDesc->screenTitle = "START GAME";
+        outDesc->optionTitle = "NEW GAME";
+        outDesc->body = "Start a brand new game from the intro. Any unsaved progress will be lost.";
+        break;
+    case PORT_MENU_ITEM_GAME_LOAD:
+        outDesc->screenTitle = "START GAME";
+        outDesc->optionTitle = "LOAD GAME";
+        outDesc->body = "Load a PC-compatible saved game from slots 1 to 8 in the SD card user folder.";
+        break;
+    case PORT_MENU_ITEM_GAME_DELETE:
+        outDesc->screenTitle = "START GAME";
+        outDesc->optionTitle = "DELETE GAME";
+        outDesc->body = "Permanently remove a saved game slot from the SD card.";
+        break;
+    case PORT_MENU_ITEM_GAME_SLOTS:
+        outDesc->screenTitle = "SAVE SLOTS";
+        outDesc->optionTitle = "PC-COMPATIBLE SAVES";
+        outDesc->body = "Saves use unmodified PC 1.0 format (GTASAsf1.b to GTASAsf8.b) in the SD card user folder.";
+        break;
+    case PORT_MENU_ITEM_SCREEN_MAP:
+        outDesc->screenTitle = "SAN ANDREAS MAP";
+        outDesc->optionTitle = "MAP CONTROLS";
+        outDesc->body = "Use Circle Pad to pan, ZL and ZR to zoom, B to place or clear a waypoint, and Y to return.";
+        break;
+    case PORT_MENU_ITEM_SCREEN_STATS:
+        outDesc->screenTitle = "STATS";
+        outDesc->optionTitle = "PLAYER STATISTICS";
+        outDesc->body = "Press Up or Down to choose a category and Left or Right to change scroll speed or direction.";
+        break;
+    case PORT_MENU_ITEM_SCREEN_BRIEF:
+        outDesc->screenTitle = "BRIEF";
+        outDesc->optionTitle = "MISSION LOG";
+        outDesc->body = "Use Up and Down to scroll through recent mission instructions and dialogue messages.";
+        break;
+    case PORT_MENU_ITEM_SCREEN_LANGUAGE:
+        outDesc->screenTitle = "LANGUAGE";
+        outDesc->optionTitle = "TEXT LANGUAGE";
+        outDesc->body = "Selects menu and subtitle language from installed GXT tables in sdmc:/3ds/gtasa/text/.";
+        break;
+    case PORT_MENU_ITEM_SCREEN_UPDATE:
+        outDesc->screenTitle = "UPDATES";
+        outDesc->optionTitle = "GITHUB RELEASES UPDATER";
+        outDesc->body = "Fetches official releases from GitHub over Wi-Fi, verifies SHA256SUMS, and installs CIA or 3DSX updates.";
+        if (customBranding) {
+            outDesc->badges |= PORT_MENU_BADGE_CUSTOM_BUILD;
+            outDesc->warning = CUSTOM_BUILD_WARNING;
+        }
+        break;
+    case PORT_MENU_ITEM_CONFIRM_DIALOG:
+        outDesc->screenTitle = "CONFIRM";
+        outDesc->optionTitle = "";
+        outDesc->body = "Press A to confirm the highlighted choice or B to go back.";
+        break;
+    case PORT_MENU_ITEM_BACK_GENERIC:
+        outDesc->screenTitle = "";
+        outDesc->optionTitle = "";
+        outDesc->body = "";
+        outDesc->hasContent = false;
+        break;
+    default:
+        outDesc->hasContent = false;
+        break;
+    }
+}
+
+int PortBottomWrapText(const char *text, int maxCharsPerLine, int maxLines, char *outLines, int lineStride)
+{
+    if (!text || !text[0] || !outLines || maxCharsPerLine <= 0 || maxLines <= 0 || lineStride <= 1)
+        return 0;
+
+    int cap = maxCharsPerLine;
+    if (cap >= lineStride)
+        cap = lineStride - 1;
+
+    int lineCount = 0;
+    const char *p = text;
+    while (*p && lineCount < maxLines) {
+        while (*p == ' ')
+            p++;
+        if (!*p)
+            break;
+        if (*p == '\n') {
+            p++;
+            continue;
+        }
+
+        int len = 0;
+        int lastSpace = -1;
+        while (p[len] && p[len] != '\n' && len < cap) {
+            if (p[len] == ' ')
+                lastSpace = len;
+            len++;
+        }
+
+        int take = len;
+        const char *next = p + len;
+        if (p[len] && p[len] != '\n' && p[len] != ' ') {
+            if (lastSpace > 0) {
+                take = lastSpace;
+                next = p + lastSpace + 1;
+            }
+        } else if (p[len] == ' ' || p[len] == '\n') {
+            next = p + len + 1;
+        }
+
+        while (take > 0 && p[take - 1] == ' ')
+            take--;
+
+        char *dst = outLines + lineCount * lineStride;
+        if (take > 0)
+            memcpy(dst, p, (size_t)take);
+        dst[take] = '\0';
+        lineCount++;
+        p = next;
+    }
+    return lineCount;
 }

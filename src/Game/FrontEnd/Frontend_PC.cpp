@@ -45,6 +45,7 @@ const int32 SETTINGS_FILE_VERSION = 6;
 #include <windows.h>
 #ifdef PLATFORM_3DS
 #include <sys/stat.h>
+#include "bottom_brightness_3ds.h"
 #include "bottom_ui_3ds.h"
 #include "frame_limit_3ds.h"
 #include "ui_typography_3ds.h"
@@ -513,6 +514,7 @@ void CMenuManager::LoadSettings()
     GetBottomScreenMode();
     GetTopHudMode();
     GetTop2DMode();
+    GetBottomBrightness();
 #endif
 }
 
@@ -835,6 +837,8 @@ static void ResetDisplayVfxDefaults()
     SetTop2DMode(0);
     SetBottomScreenMode(0);
     SetTopHudMode(0);
+    SetBottomBrightness(PORT_BOTTOM_BRIGHTNESS_DEFAULT);
+    PortBottomBrightnessSet(PORT_BOTTOM_BRIGHTNESS_DEFAULT, true);
 }
 
 bool8 GetVfxBloom() { return ReadVfxSetting(&ChosenVfxBloom, "Bloom", PortVfxSetBloom, true); }
@@ -929,6 +933,44 @@ void SetTop2DMode(int32 mode)
     sprintf(value, "%d", (int)cleanMode);
     WriteRegistryString("Top2DMode", value);
     PortVfxSetTop2DMode(cleanMode);
+}
+
+static int32 ChosenBottomBrightness = -1;
+
+int32 GetBottomBrightness()
+{
+    if (ChosenBottomBrightness < 0)
+    {
+        int32 value = PORT_BOTTOM_BRIGHTNESS_DEFAULT;
+        if (ReadRegistryNumber("BottomBrightness", &value))
+        {
+            if (value < PORT_BOTTOM_BRIGHTNESS_MIN)
+                value = PORT_BOTTOM_BRIGHTNESS_MIN;
+            if (value > PORT_BOTTOM_BRIGHTNESS_MAX)
+                value = PORT_BOTTOM_BRIGHTNESS_MAX;
+        }
+        else
+        {
+            value = PORT_BOTTOM_BRIGHTNESS_DEFAULT;
+        }
+        ChosenBottomBrightness = value;
+        PortBottomBrightnessSet(ChosenBottomBrightness, true);
+    }
+    return ChosenBottomBrightness;
+}
+
+void SetBottomBrightness(int32 level)
+{
+    int32 clamped = level;
+    if (clamped < PORT_BOTTOM_BRIGHTNESS_MIN)
+        clamped = PORT_BOTTOM_BRIGHTNESS_MIN;
+    if (clamped > PORT_BOTTOM_BRIGHTNESS_MAX)
+        clamped = PORT_BOTTOM_BRIGHTNESS_MAX;
+    ChosenBottomBrightness = clamped;
+    char value[16];
+    sprintf(value, "%d", (int)clamped);
+    WriteRegistryString("BottomBrightness", value);
+    PortBottomBrightnessSet(clamped, false);
 }
 #endif
 
@@ -2195,6 +2237,7 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
                 switch (action)
                 {
                 case MENUOPT_SLIDER_BRIGHTNESS:
+                case MENUOPT_3DS_BOTTOM_BRIGHTNESS:
                 case MENUOPT_SLIDER_LOD:
                 case MENUOPT_SLIDER_MS_SPD_HORIZONTAL:
                 case MENUOPT_CHANNEL:
