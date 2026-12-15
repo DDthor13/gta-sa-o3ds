@@ -4,9 +4,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Reserve 1.0 MiB free VRAM for wide targets, bloom, shadows, and camera copies.
-const size_t PORT_VRAM_TEX_RESERVE_BYTES = 1024u * 1024u;
-const size_t PORT_VRAM_TEX_CAP_BYTES = 3328u * 1024u;
+// Reserve 2.0 MiB free VRAM for wide targets, bloom, shadows, and camera copies.
+const size_t PORT_VRAM_TEX_RESERVE_BYTES = 2048u * 1024u;
+const size_t PORT_VRAM_TEX_CAP_BYTES = 2560u * 1024u;
 const size_t PORT_VRAM_TEX_MAX_SINGLE_BYTES = 131072u;
 const uint32_t PORT_VRAM_TEX_PROMOTE_HITS = 8u;
 const uint32_t PORT_VRAM_TEX_PROMOTE_PER_FRAME = 4u;

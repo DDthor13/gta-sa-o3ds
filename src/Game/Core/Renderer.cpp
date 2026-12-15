@@ -49,7 +49,6 @@
 #include "update_stage_3ds.h"
 extern bool PortRenderFarCanSubmitAtomic();
 extern void PortRenderFarPauseRecording(bool paused);
-extern bool PortPipeCanQueueFarAtomic(RpAtomic *atomic);
 extern int PortPipeTryQueueFarLodAtomic(RpAtomic *atomic, bool cullBackface);
 #ifdef GTASA_3DS_COUNTERS
 extern void PortPipeAccountFarLodAtomic(RpAtomic *atomic, bool cullBackface);
@@ -485,180 +484,6 @@ static void PortBuildFadingModelFilter(uint32 fadingBits[8])
     }
 }
 
-// Check whether a visible entity is an instanced static building safe for Core 2 offload.
-static bool PortIsEligibleStaticBuilding(CEntity *pEntity)
-{
-    if (!pEntity->GetIsTypeBuilding())
-        return false;
-    if (pEntity->m_nFlags.bLightObject || pEntity->m_nFlags.bHasRoadsignText || pEntity->m_nFlags.bDrawLast ||
-        pEntity->m_nFlags.bUnderwater || pEntity->m_nFlags.bRenderDamaged)
-        return false;
-    RwObject *pRwObject = pEntity->GetRwObject();
-    if (!pRwObject || RwObjectGetType(pRwObject) != rpATOMIC)
-        return false;
-    const uint32 modelIndex = pEntity->GetModelIndex();
-    if (modelIndex == MI_JELLYFISH || modelIndex == MI_JELLYFISH01 || modelIndex == MI_GRASSHOUSE)
-        return false;
-    CBaseModelInfo *pModelInfo = CModelInfo::GetModelInfo(modelIndex);
-    if (pModelInfo && pModelInfo->GetRwModelType() == rpATOMIC)
-    {
-        CAtomicModelInfo *pAtomicModel = pModelInfo->AsAtomicModelInfoPtr();
-        if (pAtomicModel && pAtomicModel->GetIsTag() && !pAtomicModel->GetIsUpgrade())
-            return false;
-    }
-    RpAtomic *pAtomic = (RpAtomic *)pRwObject;
-    if (pAtomic->renderCallBack != AtomicDefaultRenderCallBack)
-        return false;
-    return PortPipeCanQueueFarAtomic(pAtomic);
-}
-
-// Sort visible entities approximately front-to-back using 64 log-spaced distance-squared buckets.
-static void PortSortEntitiesFrontToBack(CEntity **entities, int32 count)
-{
-    if (count <= 1 || count > MAX_VISIBLE_ENTITY_PTRS)
-        return;
-    static CEntity *s_sortScratch[MAX_VISIBLE_ENTITY_PTRS];
-    static uint8 s_sortBucket[MAX_VISIBLE_ENTITY_PTRS];
-    int32 bucketCounts[64];
-    memset(bucketCounts, 0, sizeof(bucketCounts));
-    const float camX = CRenderer::ms_vecCameraPosition.x;
-    const float camY = CRenderer::ms_vecCameraPosition.y;
-    const float camZ = CRenderer::ms_vecCameraPosition.z;
-    for (int32 i = 0; i < count; i++)
-    {
-        const CVector &pos = entities[i]->GetPosition();
-        const float dx = pos.x - camX;
-        const float dy = pos.y - camY;
-        const float dz = pos.z - camZ;
-        float distSq = dx * dx + dy * dy + dz * dz;
-        uint32 bits = 0u;
-        memcpy(&bits, &distSq, 4);
-        int b = (int)(bits >> 21) - 0x1E0;
-        if (b < 0)
-            b = 0;
-        else if (b > 63)
-            b = 63;
-        s_sortBucket[i] = (uint8)b;
-        bucketCounts[b]++;
-    }
-    int32 offsets[64];
-    int32 sum = 0;
-    for (int b = 0; b < 64; b++)
-    {
-        offsets[b] = sum;
-        sum += bucketCounts[b];
-    }
-    for (int32 i = 0; i < count; i++)
-    {
-        int b = s_sortBucket[i];
-        s_sortScratch[offsets[b]++] = entities[i];
-    }
-    memcpy(entities, s_sortScratch, (size_t)count * sizeof(CEntity *));
-}
-
-// State for stereo shared sky and ultra-far (>=150m) LOD horizon rendering.
-static uint32 s_ultraFarMask[(MAX_VISIBLE_LOD_PTRS + 31) / 32];
-static int32 s_ultraFarIndices[MAX_VISIBLE_LOD_PTRS];
-static int32 s_ultraFarCount = 0;
-static bool s_ultraFarPrepared = false;
-static bool s_ultraFarSharedActive = false;
-static bool s_ultraFarRendered = false;
-
-static void PortClearUltraFarState()
-{
-    s_ultraFarCount = 0;
-    s_ultraFarPrepared = false;
-    s_ultraFarSharedActive = false;
-    s_ultraFarRendered = false;
-    memset(s_ultraFarMask, 0, sizeof(s_ultraFarMask));
-}
-
-void CRenderer::PortPrepareStereoUltraFarLods()
-{
-    PortClearUltraFarState();
-    if (!PortRenderStereoActive() || !PortDrawPassOn(PORT_PASS_FAR) ||
-        CMirrors::TypeOfMirror != CMirrors::MIRTYPE_NONE || !CGame::CanSeeOutSideFromCurrArea() ||
-        ms_nNoOfVisibleLods < 6)
-        return;
-    for (int32 i = 0; i < ms_nNoOfVisibleLods; i++)
-    {
-        CEntity *pEntity = ms_aVisibleLodPtrs[i];
-        if (!pEntity->GetIsTypeBuilding())
-            continue;
-        if (pEntity->m_nFlags.bUnderwater || pEntity->m_nFlags.bDrawLast || pEntity->m_nFlags.bDistanceFade ||
-            pEntity->m_nFlags.bLightObject || pEntity->m_nFlags.bHasRoadsignText)
-            continue;
-        if (!pEntity->GetRwObject())
-            continue;
-        CBaseModelInfo *pModelInfo = CModelInfo::GetModelInfo(pEntity->GetModelIndex());
-        if (!pModelInfo || pModelInfo->GetAlpha() != MI_ALPHA_OPAQUE || pModelInfo->GetDrawLast() ||
-            pModelInfo->GetDrawAdditive() || pModelInfo->GetDontWriteZBuffer())
-            continue;
-        CVector centre;
-        float radius;
-        pEntity->PortGetBoundSphere(centre, radius);
-        float nearSurfaceDist = (centre - ms_vecCameraPosition).Magnitude() - radius;
-        if (nearSurfaceDist < 150.0f)
-            continue;
-        s_ultraFarIndices[s_ultraFarCount++] = i;
-        s_ultraFarMask[i >> 5] |= 1u << (i & 31);
-    }
-    if (s_ultraFarCount < 6)
-    {
-        PortClearUltraFarState();
-        return;
-    }
-    s_ultraFarPrepared = true;
-}
-
-void CRenderer::PortBeginStereoSharedHorizon()
-{
-    if (!s_ultraFarPrepared)
-        return;
-    if (CMirrors::TypeOfMirror != CMirrors::MIRTYPE_NONE || !CGame::CanSeeOutSideFromCurrArea() ||
-        !PortRenderStereoBeginSharedHorizon())
-    {
-        PortClearUltraFarState();
-        return;
-    }
-    s_ultraFarSharedActive = true;
-}
-
-void CRenderer::PortRenderStereoUltraFarLods()
-{
-    if (!s_ultraFarSharedActive)
-        return;
-    RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)TRUE);
-    RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
-    RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLBACK);
-    RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);
-    RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)TRUE);
-    if (CGame::currArea == AREA_MAIN_MAP)
-        RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void *)140);
-    DeActivateDirectional();
-    SetAmbientColours();
-
-    float oldZShift = Scene.camera->zShift;
-    RwCameraEndUpdate(Scene.camera);
-    Scene.camera->zShift += gfLodZShift;
-    RwCameraBeginUpdate(Scene.camera);
-
-    for (int32 k = 0; k < s_ultraFarCount; k++)
-    {
-        int32 idx = s_ultraFarIndices[k];
-        if (idx >= 0 && idx < ms_nNoOfVisibleLods)
-            RenderOneNonRoad(ms_aVisibleLodPtrs[idx]);
-    }
-
-    RwCameraEndUpdate(Scene.camera);
-    Scene.camera->zShift = oldZShift;
-    RwCameraBeginUpdate(Scene.camera);
-
-    PortRenderStereoCommitSharedHorizon();
-    s_ultraFarSharedActive = false;
-    s_ultraFarRendered = true;
-}
-
 // Try submitting a static far-LOD building directly through a compact far atomic record.
 static bool PortTrySubmitFarLodEntity(CEntity *pEntity, const uint32 fadingBits[8])
 {
@@ -711,10 +536,6 @@ static bool PortTrySubmitFarLodEntity(CEntity *pEntity, const uint32 fadingBits[
 
 void CRenderer::RenderRoads()
 {
-#ifdef PLATFORM_3DS
-    if (PortRenderOpaqueSort() && ms_nNoOfVisibleEntities > 1)
-        PortSortEntitiesFrontToBack(ms_aVisibleEntityPtrs, ms_nNoOfVisibleEntities);
-#endif
     RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)TRUE);
     RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
     RwRenderStateSet(rwRENDERSTATECULLMODE, (void *)rwCULLMODECULLBACK);
@@ -765,16 +586,11 @@ void CRenderer::RenderEverythingBarRoads()
         RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void *)140);
 
 #ifdef PLATFORM_3DS
-    // Defer opaque pedestrians and eligible static buildings to batch shader switches and Core 2 offload.
+    // Defer opaque pedestrians until after static geometry to minimize GPU shader program switches.
     const int32 MAX_BATCHED_PEDS = 128;
     CEntity *batchedPeds[MAX_BATCHED_PEDS];
     int32 batchedPedCount = 0;
     bool batchOpaquePeds = !PortRenderStereoActive() && PortVfxGetGpuSkinning();
-
-    const int32 MAX_BATCHED_BUILDINGS = 256;
-    CEntity *batchedBuildings[MAX_BATCHED_BUILDINGS];
-    int32 batchedBuildingCount = 0;
-    bool batchStaticBuildings = !PortRenderStereoActive() && !CPostEffects::IsVisionFXActive();
 #endif
 
     for (int32 i = 0; i < ms_nNoOfVisibleEntities; i++)
@@ -828,12 +644,6 @@ void CRenderer::RenderEverythingBarRoads()
             batchedPeds[batchedPedCount++] = pEntity;
             continue;
         }
-        if (batchStaticBuildings && batchedBuildingCount < MAX_BATCHED_BUILDINGS &&
-            PortIsEligibleStaticBuilding(pEntity))
-        {
-            batchedBuildings[batchedBuildingCount++] = pEntity;
-            continue;
-        }
 #endif
 
         RenderOneNonRoad(pEntity);
@@ -843,23 +653,14 @@ void CRenderer::RenderEverythingBarRoads()
     }
 
 #ifdef PLATFORM_3DS
-    PortRenderFarBegin();
-    int32 visibleLods = PortDrawPassOn(PORT_PASS_FAR) ? ms_nNoOfVisibleLods : 0;
-    const bool farAtomicFastPath =
-        (batchedBuildingCount > 0 || visibleLods > 0) && PortRenderFarCanSubmitAtomic() &&
-        !CPostEffects::IsVisionFXActive();
-    uint32 fadingModelBits[8];
-    if (farAtomicFastPath)
-        PortBuildFadingModelFilter(fadingModelBits);
-
-    for (int32 i = 0; i < batchedBuildingCount; i++)
+    for (int32 i = 0; i < batchedPedCount; i++)
     {
-        if (farAtomicFastPath && PortTrySubmitFarLodEntity(batchedBuildings[i], fadingModelBits))
-            continue;
-        RenderOneNonRoad(batchedBuildings[i]);
+        RenderOneNonRoad(batchedPeds[i]);
         PortRenderPartPoint();
     }
+#endif
 
+#ifdef PLATFORM_3DS
     unsigned long long cameraSpan = PortVisibilitySpanBegin(PORT_SPAN_CAMERA);
 #endif
     float oldZShift = Scene.camera->zShift;
@@ -867,39 +668,24 @@ void CRenderer::RenderEverythingBarRoads()
     Scene.camera->zShift += gfLodZShift;
     RwCameraBeginUpdate(Scene.camera);
 #ifdef PLATFORM_3DS
+    PortRenderFarBegin();
     PortVisibilitySpanEnd(PORT_SPAN_CAMERA, cameraSpan);
+#endif
 
-    static CEntity *s_lodWorkList[MAX_VISIBLE_LOD_PTRS];
-    CEntity **lodPtrs = ms_aVisibleLodPtrs;
-    int32 lodCount = visibleLods;
-    if (s_ultraFarRendered && visibleLods > 0)
+#ifdef PLATFORM_3DS
+    int32 visibleLods = PortDrawPassOn(PORT_PASS_FAR) ? ms_nNoOfVisibleLods : 0;
+    const bool farAtomicFastPath =
+        visibleLods > 0 && PortRenderFarCanSubmitAtomic() && !CPostEffects::IsVisionFXActive();
+    uint32 fadingModelBits[8];
+    if (farAtomicFastPath)
+        PortBuildFadingModelFilter(fadingModelBits);
+    for (int32 i = 0; i < visibleLods; i++)
     {
-        lodCount = 0;
-        for (int32 i = 0; i < visibleLods; i++)
-        {
-            if ((s_ultraFarMask[i >> 5] & (1u << (i & 31))) != 0u)
-                continue;
-            s_lodWorkList[lodCount++] = ms_aVisibleLodPtrs[i];
-        }
-        lodPtrs = s_lodWorkList;
-    }
-    if (PortRenderOpaqueSort() && lodCount > 1)
-    {
-        if (lodPtrs == ms_aVisibleLodPtrs)
-        {
-            memcpy(s_lodWorkList, ms_aVisibleLodPtrs, (size_t)lodCount * sizeof(CEntity *));
-            lodPtrs = s_lodWorkList;
-        }
-        PortSortEntitiesFrontToBack(lodPtrs, lodCount);
-    }
-    for (int32 i = 0; i < lodCount; i++)
-    {
-        if (farAtomicFastPath && PortTrySubmitFarLodEntity(lodPtrs[i], fadingModelBits))
+        if (farAtomicFastPath && PortTrySubmitFarLodEntity(ms_aVisibleLodPtrs[i], fadingModelBits))
             continue;
-        RenderOneNonRoad(lodPtrs[i]);
+        RenderOneNonRoad(ms_aVisibleLodPtrs[i]);
         PortRenderPartPoint();
     }
-    s_ultraFarRendered = false;
 #else
     for (int32 i = 0; i < ms_nNoOfVisibleLods; i++)
     {
@@ -916,13 +702,6 @@ void CRenderer::RenderEverythingBarRoads()
     RwCameraBeginUpdate(Scene.camera);
 #ifdef PLATFORM_3DS
     PortVisibilitySpanEnd(PORT_SPAN_CAMERA, cameraSpan);
-
-    // Draw GPU-skinned pedestrians after PortRenderFarEnd so Core 0 overlaps Core 2 replay.
-    for (int32 i = 0; i < batchedPedCount; i++)
-    {
-        RenderOneNonRoad(batchedPeds[i]);
-        PortRenderPartPoint();
-    }
 #endif
 }
 

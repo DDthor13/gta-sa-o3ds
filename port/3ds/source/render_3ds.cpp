@@ -87,9 +87,8 @@ const int MAX_VERTICES = 1536;
 const int MAX_INDICES = 4096;
 const int MAX_TEXTURE_SIZE = 1024;
 const RwUInt32 TOP_TARGET_BYTES = 240 * 400 * 8;
-// Right-eye target size with shared depth (375 KiB) or dedicated depth (750 KiB)
-const RwUInt32 TOP_TARGET_RIGHT_SHARED_BYTES = 240 * 400 * 4;
-const RwUInt32 TOP_TARGET_RIGHT_DEDICATED_BYTES = 240 * 400 * 8;
+// Right-eye target allocates RGBA8 colour only because it shares left-eye depth
+const RwUInt32 TOP_TARGET_RIGHT_BYTES = 240 * 400 * 4;
 // Bottom LCD RGB565 render target without depth buffer (150 KiB VRAM)
 const RwUInt32 BOTTOM_TARGET_BYTES = 240 * 320 * 2;
 // Two ping-pong RGBA8 bloom targets sized in rotated PICA framebuffer coordinates
@@ -327,7 +326,6 @@ struct NativeState {
     bool blended;
     bool alphaTest;
     bool depthTest;
-    bool earlyDepth;
     bool stencil;
     bool textureValid;
     bool cullValid;
@@ -336,7 +334,6 @@ struct NativeState {
     bool blendValid;
     bool alphaValid;
     bool depthValid;
-    bool earlyDepthValid;
     bool stencilValid;
     // Tracks active hardware scissor mode and offscreen border bounds.
     int scissorMode;
@@ -495,10 +492,8 @@ unsigned vramPromotedCount;
 unsigned vramDemotedCount;
 unsigned vramEvictedCount;
 C3D_RenderTarget *topTarget;
-// Right-eye render target using shared depth in mono or dedicated depth in stereo
+// Right-eye render target sharing depth and stencil with topTarget
 C3D_RenderTarget *topTargetRight;
-RwUInt32 topTargetRightBytes;
-bool stereoRightDepthFallback;
 int activeTop2DMode = PORT_TOP_2D_NORMAL;
 int suppressedTop2DMode = -1;
 int topTargetWidth = DISPLAY_HEIGHT;
@@ -543,12 +538,6 @@ PortStereoRecorder stereo3dSlices;
 PortStereoRecorder stereo2dSlices;
 bool stereo3dReplayedThisFrame;
 bool stereoReplaying;
-bool stereoSharedHorizonActive;
-bool stereoSharedHorizonCopied;
-int stereoSharedHorizonShiftTiles;
-bool stereoSharedHorizonShiftValid;
-bool opaqueSortEnabled;
-bool earlyDepthEnabled;
 float stereoConvergenceZ = PORT_STEREO_CONVERGENCE_Z;
 float stereoLeftX;
 float stereoLeftY;
@@ -653,8 +642,6 @@ int im2dProjectionOffscreenH;
 C3D_RenderTarget *bloomTargets[2];
 C3D_Tex bloomTex[2];
 bool bloomUsedThisFrame;
-RwUInt32 bloomCachedFrame;
-int bloomCachedLimit = -1;
 bool topNeedsBeginClear;
 struct PendingRenderTargetDelete {
     C3D_RenderTarget *target;
@@ -727,7 +714,6 @@ struct DirectState {
     bool lost;
     int layout;
     bool componentsValid;
-    bool fixedNormalValid;
     // Buffer registers hold the world layout
     bool bufferValid;
     const void *vertexBuffer;
@@ -754,7 +740,6 @@ enum DirectEffect {
     EFFECT_ALPHA = 4,
     EFFECT_DEPTH = 8,
     EFFECT_STENCIL = 16,
-    EFFECT_EARLY_DEPTH = 32,
 };
 // Alternating frame-comparison state for A/B rendering diagnostics:
 // - set configures the upcoming frame path and comparison label
@@ -1141,7 +1126,6 @@ enum FarRecordTag {
     FAR_RECORD_STATE,
     FAR_RECORD_DRAW,
     FAR_RECORD_ATOMIC,
-    FAR_RECORD_PROJECTION,
 };
 enum FarBreakReason {
     FAR_BREAK_PLAIN,
@@ -1157,11 +1141,6 @@ struct FarObjectRecord {
     float translation[3];
     float posOffset[3];
     float posScale[3];
-};
-struct FarProjectionRecord {
-    C3D_Mtx projection;
-    float fogScale;
-    float fogOffset;
 };
 struct FarLightsHeader {
     RwUInt8 present;
@@ -1184,12 +1163,11 @@ struct FarVerifyStats {
     unsigned long long replayTicks;
 };
 const size_t FAR_RECORD_CAPACITY = 384 * 1024;
-const u32 FAR_BUFFER_WORDS = 128 * 1024;
-const u32 FAR_WORDS_PER_OBJECT_RESERVE = 56;
+const u32 FAR_BUFFER_WORDS = 96 * 1024;
+const u32 FAR_WORDS_PER_OBJECT_RESERVE = 64;
 const u32 FAR_WORDS_PER_LIGHTS_RESERVE = 160;
-const u32 FAR_WORDS_PER_DRAW_RESERVE = 152;
-const u32 FAR_WORDS_PER_PROJECTION_RESERVE = 24;
-const unsigned FAR_MAX_VRAM_CANDIDATES = 128;
+const u32 FAR_WORDS_PER_DRAW_RESERVE = 208;
+const unsigned FAR_MAX_VRAM_CANDIDATES = 64;
 
 struct FarListStats {
     unsigned frames;
@@ -1214,7 +1192,6 @@ struct FarVerifyState {
     bool listModeExplicit;
     bool lastRecordedStateValid;
     bool recordedLightsSynced;
-    bool projectionDirty;
     unsigned long long jobReplayTicks;
     unsigned listMode;
     unsigned wordReserve;
@@ -1252,7 +1229,6 @@ void DeferFarList();
 void FlushFarList();
 void CollectFarList();
 void RestoreFarBreakState(bool hadObject);
-void SetMatrixUniform(RenderContext &c, int id, const C3D_Mtx *matrix, int rows);
 
 void FarBreak(FarBreakReason reason)
 {
@@ -1275,13 +1251,6 @@ void FarBreak(FarBreakReason reason)
             FlushFarList();
         if (reason != FAR_BREAK_DIRECT && reason != FAR_BREAK_PART && reason != FAR_BREAK_IM)
             RestoreFarBreakState(hadObject);
-        if (farVerify.projectionDirty) {
-            SetMatrixUniform(mainContext, projectionUniform, &mainContext.view.projection[0], 4);
-            mainContext.projectionProgram = PROGRAM_WORLD;
-            farVerify.projectionDirty = false;
-        }
-    } else {
-        farVerify.projectionDirty = false;
     }
 }
 
@@ -1293,8 +1262,6 @@ u32 FarRecordWordReserve(FarRecordTag tag)
         return FAR_WORDS_PER_LIGHTS_RESERVE;
     if (tag == FAR_RECORD_DRAW)
         return FAR_WORDS_PER_DRAW_RESERVE;
-    if (tag == FAR_RECORD_PROJECTION)
-        return FAR_WORDS_PER_PROJECTION_RESERVE;
     return 0;
 }
 
@@ -1432,7 +1399,6 @@ void StopFarVerify()
     farVerify.recording = false;
     farVerify.recordingPaused = false;
     farVerify.listActive = false;
-    farVerify.projectionDirty = false;
     farVerify.vramCandidateCount = 0;
     free(farVerify.records.storage);
     farVerify.records.storage = NULL;
@@ -1621,19 +1587,6 @@ void SetDepthTest(RenderContext &c, bool enable, GPU_TESTFUNC function, GPU_WRIT
     }
 }
 
-void SetEarlyDepth(RenderContext &c, bool enable)
-{
-    if (!c.direct.active) {
-        C3D_EarlyDepthTest(enable, GPU_EARLYDEPTH_GEQUAL, 0);
-    } else if (DirectRoom(c, 8)) {
-        Emit(c, GPUREG_EARLYDEPTH_TEST1, 0xF, enable ? 1u : 0u);
-        Emit(c, GPUREG_EARLYDEPTH_TEST2, 0xF, enable ? 1u : 0u);
-        Emit(c, GPUREG_EARLYDEPTH_FUNC, 0xF, GPU_EARLYDEPTH_GEQUAL);
-        Emit(c, GPUREG_EARLYDEPTH_DATA, 0xF, 0u);
-        c.direct.effects |= EFFECT_EARLY_DEPTH;
-    }
-}
-
 void SetStencil(RenderContext &c, bool enable, GPU_TESTFUNC function, int reference, int mask, int writeMask,
                 GPU_STENCILOP fail, GPU_STENCILOP zFail, GPU_STENCILOP pass)
 {
@@ -1674,7 +1627,6 @@ void EnterDirect(RenderContext &c)
     C3Di_UpdateContext();
     c.direct.layout = PORT_WORLD_LAYOUT_FLOAT_5;
     c.direct.componentsValid = true;
-    c.direct.fixedNormalValid = false;
     // Open direct writer only after C3Di_UpdateContext advances citro3d's command offset
     PortGpuOpen(c.writer);
     c.direct.active = true;
@@ -1732,11 +1684,6 @@ void ExitDirect(RenderContext &c)
         C3D_StencilTest(c.native.stencil, c.native.stencilFunction, c.native.stencilReference & 0xff,
                         c.native.stencilMask & 0xff, c.native.stencilWriteMask & 0xff);
         C3D_StencilOp(c.native.stencilFail, c.native.stencilZFail, c.native.stencilPass);
-    }
-    if ((c.direct.effects & EFFECT_EARLY_DEPTH) || c.native.earlyDepth || earlyDepthEnabled) {
-        C3D_EarlyDepthTest(false, GPU_EARLYDEPTH_GEQUAL, 0);
-        c.native.earlyDepth = false;
-        c.native.earlyDepthValid = true;
     }
     // Not on the GPU yet: citro3d sends it
     if (c.direct.boolsPending)
@@ -2761,8 +2708,6 @@ void ReleaseBloomTargets()
         }
     }
     bloomUsedThisFrame = false;
-    bloomCachedFrame = 0;
-    bloomCachedLimit = -1;
 }
 
 void ReleaseRaster(RasterData &data)
@@ -3405,11 +3350,9 @@ void InvalidateNativeState(RenderContext &c)
     c.native.blendValid = false;
     c.native.alphaValid = false;
     c.native.depthValid = false;
-    c.native.earlyDepthValid = false;
     c.native.stencilValid = false;
     c.native.cullValid = false;
     c.native.bufferValid = false;
-    c.direct.fixedNormalValid = false;
     // Force hardware scissor re-evaluation after full native state invalidation
     c.native.scissorValid = false;
     c.passTextureValid = false;
@@ -3429,7 +3372,6 @@ void InvalidateFarState(RenderContext &c)
     c.direct.cachePending = true;
     c.direct.farDirty = true;
     c.direct.units = 0xff;
-    c.projectionProgram = PROGRAM_NONE;
     c.objectValid = false;
     c.passUniforms = true;
     if (c.localCount == 0)
@@ -3541,7 +3483,6 @@ void BuildWorldAttributes(C3D_AttrInfo *attributes, int layout, bool diagnostic)
 void SetWorldAttributes()
 {
     BuildWorldAttributes(C3D_GetAttrInfo(), PORT_WORLD_LAYOUT_FLOAT_5, true);
-    mainContext.direct.fixedNormalValid = false;
 }
 
 // Configure 5-component 32-byte PortSkinGpuVertex attribute loaders for GPU skinning
@@ -3574,10 +3515,9 @@ void WriteDirectComponents(RenderContext &c, int layout)
         layout = PORT_WORLD_LAYOUT_FLOAT_5;
     const C3D_AttrInfo &attr = directComponentLayouts[layout];
     EmitWrites(c, GPUREG_ATTRIBBUFFERS_FORMAT_LOW, true, attr.flags, 2);
-    if (PortWorldLayoutFour(layout) && !c.direct.fixedNormalValid) {
+    if (PortWorldLayoutFour(layout)) {
         Emit(c, GPUREG_FIXEDATTRIB_INDEX, 0xF, 1);
         EmitWrites(c, GPUREG_FIXEDATTRIB_DATA0, true, directFixedNormal, 3);
-        c.direct.fixedNormalValid = true;
     }
     u32 buffer[2];
     u32 stride;
@@ -3934,14 +3874,12 @@ void ReleaseTopTargets()
         gfxSet3D(false);
         stereoOutputActive = false;
     }
-    // Delete right-eye render target before freeing primary topTarget
+    // Delete shared-depth right-eye render target before freeing primary topTarget
     if (topTargetRight) {
         C3D_RenderTargetDelete(topTargetRight);
-        PortMemoryRenderTargetFree(topTargetRightBytes);
+        PortMemoryRenderTargetFree(TOP_TARGET_RIGHT_BYTES);
         topTargetRight = NULL;
-        topTargetRightBytes = 0;
     }
-    stereoRightDepthFallback = false;
     if (topTarget) {
         C3D_RenderTargetDelete(topTarget);
         PortMemoryRenderTargetFree(topTargetBytes);
@@ -3996,10 +3934,8 @@ bool AllocateTopTargetsForMode(int targetMode)
         topTargetRight = PortRenderTargetCreateSharedDepth(topTarget);
         while (!topTargetRight && DemoteOneVramForTargetAlloc())
             topTargetRight = PortRenderTargetCreateSharedDepth(topTarget);
-        if (topTargetRight) {
-            topTargetRightBytes = TOP_TARGET_RIGHT_SHARED_BYTES;
-            PortMemoryRenderTargetAlloc(topTargetRightBytes);
-        }
+        if (topTargetRight)
+            PortMemoryRenderTargetAlloc(TOP_TARGET_RIGHT_BYTES);
     }
     C3D_RenderTargetSetOutput(topTarget, GFX_TOP, GFX_LEFT, PortTop2DTransferFlags(mode));
     return true;
@@ -4270,7 +4206,6 @@ bool InitializeGraphics()
     SetIm2DAttributes();
 
     C3D_CullFace(GPU_CULL_NONE);
-    C3D_EarlyDepthTest(false, GPU_EARLYDEPTH_GEQUAL, 0);
     C3D_SetViewport(0, 0, topTargetWidth, topTargetHeight);
     // Record that C3D_SetViewport cleared the hardware scissor register
     RecordHardwareScissorReset(mainContext);
@@ -4293,13 +4228,6 @@ bool InitializeGraphics()
     stereoPhase = STEREO_PHASE_NONE;
     stereo3dReplayedThisFrame = false;
     stereoReplaying = false;
-    stereoRightDepthFallback = false;
-    stereoSharedHorizonActive = false;
-    stereoSharedHorizonCopied = false;
-    stereoSharedHorizonShiftTiles = 0;
-    stereoSharedHorizonShiftValid = false;
-    bloomCachedFrame = 0;
-    bloomCachedLimit = -1;
     stereoLastReplayUs = 0;
     stereoLastSliceCount = 0;
     stereoOverflowCount = 0;
@@ -4327,8 +4255,7 @@ bool InitializeGraphics()
     char stereoDetail[160];
     snprintf(stereoDetail, sizeof(stereoDetail),
              "target=%s vramFree=%luKiB unif=%d enabled=%d slider=%.3f active=%d",
-             topTargetRight ? (PortRenderTargetHasOwnDepth(topTargetRight) ? "750KiB(own-depth)" : "375KiB(shared-depth)")
-                            : "none",
+             topTargetRight ? "375KiB(shared-depth)" : "none",
              (unsigned long)(vramSpaceFree() / 1024u), worldUniforms.stereoParams,
              stereoState.enabled ? 1 : 0, (double)stereoState.slider, stereoState.active ? 1 : 0);
     PortDiagEvent("stereo", stereoDetail);
@@ -4465,13 +4392,6 @@ void ShutdownGraphics()
     stereoPhase = STEREO_PHASE_NONE;
     stereo3dReplayedThisFrame = false;
     stereoReplaying = false;
-    stereoRightDepthFallback = false;
-    stereoSharedHorizonActive = false;
-    stereoSharedHorizonCopied = false;
-    stereoSharedHorizonShiftTiles = 0;
-    stereoSharedHorizonShiftValid = false;
-    bloomCachedFrame = 0;
-    bloomCachedLimit = -1;
     stereoOverrideActive = false;
     stereoOverrideEnabled = false;
     stereoOverrideSlider = 0.0f;
@@ -4913,17 +4833,6 @@ void ApplyResolvedRenderState(RenderContext &c, const ResolvedTexture &texture, 
             }
         }
         c.stateDirty &= (u8)~STATE_DIRTY_STENCIL;
-    }
-
-    bool earlyDepth = earlyDepthEnabled && world && !c.view.offscreenTarget && c.state.depthTest &&
-                      c.state.depthWrite && !alphaTest && !blended && !c.state.stencil;
-    if (!c.native.earlyDepthValid ? (earlyDepthEnabled || c.native.earlyDepth) : (earlyDepth != c.native.earlyDepth)) {
-        SetEarlyDepth(c, earlyDepth);
-        c.native.earlyDepth = earlyDepth;
-        c.native.earlyDepthValid = true;
-    } else if (!c.native.earlyDepthValid) {
-        c.native.earlyDepth = false;
-        c.native.earlyDepthValid = true;
     }
 }
 
@@ -5747,13 +5656,6 @@ RwBool GetRenderState(RwRenderState item, void *value)
 // - depth is reversed: near 1, far 0
 void SetupView(RenderContext &c, RwCamera *camera)
 {
-    bool recordingView = c.main && farVerify.recording;
-    RwV3d prevOrigin = c.view.origin;
-    float prevRotation[3][3];
-    bool prevOffscreen = c.view.offscreen;
-    C3D_RenderTarget *prevOffscreenTarget = c.view.offscreenTarget;
-    if (recordingView)
-        memcpy(prevRotation, c.view.rotation, sizeof(prevRotation));
     RwMatrix *ltm = RwFrameGetLTM(RwCameraGetFrame(camera));
     RwMatrix inverse;
     RwMatrixInvert(&inverse, ltm);
@@ -5865,35 +5767,12 @@ void SetupView(RenderContext &c, RwCamera *camera)
     c.objectValid = false;
     c.objectNormalsValid = false;
     c.objectCameraNormalsValid = false;
-    if (recordingView) {
-        bool viewUnchanged = !c.view.offscreen && !prevOffscreen && c.view.offscreenTarget == prevOffscreenTarget &&
-                             !memcmp(&c.view.origin, &prevOrigin, sizeof(prevOrigin)) &&
-                             !memcmp(c.view.rotation, prevRotation, sizeof(prevRotation));
-        if (!viewUnchanged)
-            FarBreak(FAR_BREAK_PART);
-    }
     if (c.activeProgram == PROGRAM_WORLD || c.activeProgram == PROGRAM_GRASS || c.activeProgram == PROGRAM_PED ||
         IsSkinProgram(c.activeProgram)) {
-        if (c.main && farVerify.recording) {
-            FarProjectionRecord projRec;
-            projRec.projection = c.view.projection[0];
-            projRec.fogScale = c.view.fogScale;
-            projRec.fogOffset = c.view.fogOffset;
-            FarAppend(FAR_RECORD_PROJECTION, projRec);
-            if (farVerify.listActive && farVerify.recording) {
-                c.projectionProgram = PROGRAM_WORLD;
-                farVerify.projectionDirty = true;
-            } else {
-                SetMatrixUniform(c, projectionUniform, &c.view.projection[0], 4);
-                c.projectionProgram = PROGRAM_WORLD;
-                PortCountersUniforms(4);
-            }
-        } else {
-            SetMatrixUniform(c, projectionUniform, &c.view.projection[0], 4);
-            c.projectionProgram = PROGRAM_WORLD;
-            if (c.main)
-                PortCountersUniforms(4);
-        }
+        SetMatrixUniform(c, projectionUniform, &c.view.projection[0], 4);
+        c.projectionProgram = PROGRAM_WORLD;
+        if (c.main)
+            PortCountersUniforms(4);
     } else if (c.projectionProgram == PROGRAM_WORLD) {
         c.projectionProgram = PROGRAM_NONE;
     }
@@ -6565,7 +6444,7 @@ int PartsQueueReserve()
     if (!PortVfxGetBloom() || bloomUsedThisFrame)
         return reserve;
     bool stereo = (stereoState.active && topTargetRight != NULL) || mainContext.view.eyes > 1;
-    return reserve + (stereo ? 8 : 6);
+    return reserve + (stereo ? 7 : 6);
 }
 
 // Flush accumulated commands and transient data as an early GPU command list part:
@@ -6903,11 +6782,6 @@ void RestoreFarBreakState(bool hadObject)
 {
     if (!mainContext.direct.active || !mainContext.writer.open)
         return;
-    if (farVerify.projectionDirty) {
-        SetMatrixUniform(mainContext, projectionUniform, &mainContext.view.projection[0], 4);
-        mainContext.projectionProgram = PROGRAM_WORLD;
-        farVerify.projectionDirty = false;
-    }
     if (hadObject) {
         float model[3][3];
         float translation[3];
@@ -7731,18 +7605,6 @@ void ReplayFarRecords(RenderContext &c, const PortFarRecords &records, u32 stopW
                 *stopRecord = index;
                 return;
             }
-        } else if (tag == FAR_RECORD_PROJECTION && bytes == sizeof(FarProjectionRecord)) {
-            FarProjectionRecord projRec;
-            memcpy(&projRec, data, sizeof(projRec));
-            c.view.projection[0] = projRec.projection;
-            c.view.projection[1] = projRec.projection;
-            c.view.fogScale = projRec.fogScale;
-            c.view.fogOffset = projRec.fogOffset;
-            c.objectValid = false;
-            c.objectNormalsValid = false;
-            c.objectCameraNormalsValid = false;
-            SetMatrixUniform(c, projectionUniform, &c.view.projection[0], 4);
-            c.projectionProgram = PROGRAM_WORLD;
         }
         if (c.direct.lost)
             return;
@@ -7757,11 +7619,6 @@ void ReplayFarRecords(RenderContext &c, const PortFarRecords &records, u32 stopW
 // Flush framebuffer caches, pad, and finalize the far command list
 void CloseFarList()
 {
-    if (farVerify.context.native.earlyDepth) {
-        Emit(farVerify.context, GPUREG_EARLYDEPTH_TEST1, 0xF, 0u);
-        Emit(farVerify.context, GPUREG_EARLYDEPTH_TEST2, 0xF, 0u);
-        farVerify.context.native.earlyDepth = false;
-    }
     Emit(farVerify.context, GPUREG_FRAMEBUFFER_FLUSH, 0xF, 1);
     Emit(farVerify.context, GPUREG_FRAMEBUFFER_INVALIDATE, 0xF, 1);
     Emit(farVerify.context, GPUREG_EARLYDEPTH_CLEAR, 0xF, 1);
@@ -7939,7 +7796,6 @@ void PortRenderSetFarVerify(bool enabled)
     farVerify.recording = false;
     farVerify.recordingPaused = false;
     farVerify.broken = false;
-    farVerify.projectionDirty = false;
     farVerify.totalFrames = 0;
     memset(&farVerify.stats, 0, sizeof(farVerify.stats));
 }
@@ -7953,7 +7809,6 @@ void PortRenderSetFarList(int mode)
     farVerify.recording = false;
     farVerify.recordingPaused = false;
     farVerify.listActive = false;
-    farVerify.projectionDirty = false;
     memset(&farVerify.listStats, 0, sizeof(farVerify.listStats));
 }
 
@@ -7964,7 +7819,6 @@ void PortRenderFarBegin()
     farVerify.recordingPaused = false;
     farVerify.broken = false;
     farVerify.listActive = false;
-    farVerify.projectionDirty = false;
     farVerify.vramCandidateCount = 0;
     bool stereoActive = frameStereoActive || stereoState.active || stereoOutputActive || stereoReplaying ||
                         stereo3dSlices.active || stereo2dSlices.active || mainContext.view.eyes > 1;
@@ -8046,7 +7900,6 @@ void PortRenderFarEnd()
         else
             FlushFarList();
         farVerify.recording = false;
-        farVerify.projectionDirty = false;
     } else if (farVerify.enabled && farVerify.recording && !farVerify.broken) {
         ResetFarContext();
         unsigned long long started = PortCountersNow();
@@ -9227,11 +9080,8 @@ void ApplyTop2DModeBeforeFrame()
     WaitGxQueueIdle();
     WaitPresentLatched();
     ReleaseTopTargets();
-    size_t rightNeeded = desired == PORT_TOP_2D_NORMAL
-                             ? (stereoState.active ? TOP_TARGET_RIGHT_DEDICATED_BYTES : TOP_TARGET_RIGHT_SHARED_BYTES)
-                             : 0u;
-    size_t topNeeded = PortTop2DTargetBytes(desired) + rightNeeded +
-                       (desired == PORT_TOP_2D_NORMAL ? 512u : 1024u) * 1024u;
+    size_t topNeeded = PortTop2DTargetBytes(desired) + (desired == PORT_TOP_2D_NORMAL ? TOP_TARGET_RIGHT_BYTES : 0u) +
+                       512u * 1024u;
     DemoteVramGameTexturesUntilFree(topNeeded, true);
     if (!AllocateTopTargetsForMode(desired)) {
         PortDiagFailure("top2d target", NULL, (int)PortTop2DTargetBytes(desired));
@@ -9263,79 +9113,6 @@ void ApplyStereoModeBeforeFrame()
 {
     UpdateStereoDesiredState();
     ApplyTop2DModeBeforeFrame();
-    if (!stereoState.active) {
-        stereoRightDepthFallback = false;
-        stereoSharedHorizonShiftValid = false;
-        if (activeTop2DMode == PORT_TOP_2D_NORMAL && topTarget && topTargetRight &&
-            PortRenderTargetHasOwnDepth(topTargetRight)) {
-            C3Di_RenderQueueWaitDone();
-            WaitGxQueueIdle();
-            WaitPresentLatched();
-            if (stereoOutputActive) {
-                C3D_RenderTargetSetOutput(NULL, GFX_TOP, GFX_RIGHT, 0);
-                gfxSet3D(false);
-                stereoOutputActive = false;
-            }
-            C3D_RenderTargetDelete(topTargetRight);
-            PortMemoryRenderTargetFree(topTargetRightBytes);
-            topTargetRight = NULL;
-            topTargetRightBytes = 0;
-            topTargetRight = PortRenderTargetCreateSharedDepth(topTarget);
-            while (!topTargetRight && DemoteOneVramForTargetAlloc())
-                topTargetRight = PortRenderTargetCreateSharedDepth(topTarget);
-            if (topTargetRight) {
-                topTargetRightBytes = TOP_TARGET_RIGHT_SHARED_BYTES;
-                PortMemoryRenderTargetAlloc(topTargetRightBytes);
-            }
-            mainContext.view.target[1] = topTargetRight ? topTargetRight : topTarget;
-            postActiveTarget = topTarget;
-            char detail[96];
-            snprintf(detail, sizeof(detail), "right target reverted shared-depth vramFree=%luKiB",
-                     (unsigned long)(vramSpaceFree() / 1024u));
-            PortDiagEvent("stereo", detail);
-        }
-    } else if (!stereoRightDepthFallback && activeTop2DMode == PORT_TOP_2D_NORMAL && topTarget &&
-               (!topTargetRight || !PortRenderTargetHasOwnDepth(topTargetRight))) {
-        C3Di_RenderQueueWaitDone();
-        WaitGxQueueIdle();
-        WaitPresentLatched();
-        if (stereoOutputActive) {
-            C3D_RenderTargetSetOutput(NULL, GFX_TOP, GFX_RIGHT, 0);
-            stereoOutputActive = false;
-        }
-        if (topTargetRight) {
-            C3D_RenderTargetDelete(topTargetRight);
-            PortMemoryRenderTargetFree(topTargetRightBytes);
-            topTargetRight = NULL;
-            topTargetRightBytes = 0;
-        }
-        DemoteVramGameTexturesUntilFree(TOP_TARGET_RIGHT_DEDICATED_BYTES + 512u * 1024u, true);
-        topTargetRight = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
-        while (!topTargetRight && DemoteOneVramForTargetAlloc())
-            topTargetRight = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
-        if (topTargetRight) {
-            topTargetRightBytes = TOP_TARGET_RIGHT_DEDICATED_BYTES;
-            PortMemoryRenderTargetAlloc(topTargetRightBytes);
-        } else {
-            stereoRightDepthFallback = true;
-            topTargetRight = PortRenderTargetCreateSharedDepth(topTarget);
-            while (!topTargetRight && DemoteOneVramForTargetAlloc())
-                topTargetRight = PortRenderTargetCreateSharedDepth(topTarget);
-            if (topTargetRight) {
-                topTargetRightBytes = TOP_TARGET_RIGHT_SHARED_BYTES;
-                PortMemoryRenderTargetAlloc(topTargetRightBytes);
-            }
-        }
-        mainContext.view.target[1] = topTargetRight ? topTargetRight : topTarget;
-        postActiveTarget = topTarget;
-        char detail[96];
-        snprintf(detail, sizeof(detail), "right target %s vramFree=%luKiB",
-                 topTargetRight ? (PortRenderTargetHasOwnDepth(topTargetRight) ? "750KiB(own-depth)"
-                                                                               : "375KiB(shared-depth)")
-                                : "none",
-                 (unsigned long)(vramSpaceFree() / 1024u));
-        PortDiagEvent("stereo", detail);
-    }
     bool wantStereo = stereoState.active && topTargetRight != NULL;
     if (wantStereo != stereoOutputActive) {
         WaitGxQueueIdle();
@@ -9491,8 +9268,6 @@ RwBool RasterShow(void *, void *, RwInt32)
             frameActive = false;
             topBound = false;
             topNeedsBeginClear = false;
-            stereoSharedHorizonActive = false;
-            stereoSharedHorizonCopied = false;
             return FALSE;
         }
         CollectFarList();
@@ -9514,9 +9289,8 @@ RwBool RasterShow(void *, void *, RwInt32)
                     C3D_FrameSplit(GX_CMDLIST_FLUSH);
                 }
                 stereo3dSlices.active = false;
-                stereoSharedHorizonActive = false;
-                ReplayRecordedSlices(stereo3dSlices, topTargetRight, stereoRightX, stereoRightY,
-                                     !stereoSharedHorizonCopied, frameClearColor);
+                ReplayRecordedSlices(stereo3dSlices, topTargetRight, stereoRightX, stereoRightY, true,
+                                     frameClearColor);
                 BindStereoTargetPrefix(topTarget, 0.0f, 0.0f, false);
                 InvalidateStereoDrawState();
                 topBound = true;
@@ -9603,8 +9377,6 @@ RwBool RasterShow(void *, void *, RwInt32)
         stereoPhase = STEREO_PHASE_NONE;
         stereo3dReplayedThisFrame = false;
         stereoReplaying = false;
-        stereoSharedHorizonActive = false;
-        stereoSharedHorizonCopied = false;
         stereoFrameOverflows = 0;
         postActiveEye = -1;
         postActiveTarget = topTarget;
@@ -9744,10 +9516,6 @@ bool EnsureFrameBegun(bool forTopTarget)
     stereoPhase = STEREO_PHASE_NONE;
     stereo3dReplayedThisFrame = false;
     stereoReplaying = false;
-    stereoSharedHorizonActive = false;
-    stereoSharedHorizonCopied = false;
-    bloomCachedFrame = 0;
-    bloomCachedLimit = -1;
     stereoReplayTicks = 0;
     stereoFrameOverflows = 0;
     postActiveEye = -1;
@@ -9843,15 +9611,10 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         topNeedsBeginClear = false;
     }
     if (stereoOutputActive) {
-        stereo3dSlices.active = false;
-        stereo2dSlices.active = false;
         C3D_RenderTarget *target = ActiveTopTarget();
         float sx = 0.0f;
         float sy = 0.0f;
-        if (stereoSharedHorizonActive) {
-            sx = (float)(stereoSharedHorizonShiftTiles * 4) / 200.0f;
-            sy = 0.0f;
-        } else if (postActiveEye == 0 || stereoPhase != STEREO_PHASE_2D) {
+        if (postActiveEye == 0 || stereoPhase != STEREO_PHASE_2D) {
             sx = stereoLeftX;
             sy = stereoLeftY;
         } else if (postActiveEye == 1) {
@@ -9864,7 +9627,7 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         UpdateIm2DProjection(mainContext);
         if (cameraIn)
             SetupView(mainContext, (RwCamera *)cameraIn);
-        if (postActiveEye < 0 && !stereoSharedHorizonActive) {
+        if (postActiveEye < 0) {
             if (stereoPhase == STEREO_PHASE_NONE)
                 stereoPhase = STEREO_PHASE_3D;
             if (stereoPhase == STEREO_PHASE_3D)
@@ -9982,8 +9745,6 @@ RwBool CameraClear(void *cameraOut, void *colorIn, RwInt32 mode)
         EnsureGxQueueRoom(4);
     }
     C3D_RenderTargetClear(topTarget, bits, clearColor, 0);
-    if (stereoSharedHorizonCopied)
-        stereoSharedHorizonCopied = false;
     if (bits & C3D_CLEAR_COLOR) {
         frameClearColor = clearColor;
         if (stereoOutputActive && topTargetRight && stereoPhase == STEREO_PHASE_2D)
@@ -10927,128 +10688,6 @@ void PortRenderPostEnd()
     postStereoWas2dRecording = false;
 }
 
-void PortRenderSetOpaqueSort(bool enabled)
-{
-    opaqueSortEnabled = enabled;
-}
-
-bool PortRenderOpaqueSort()
-{
-    return opaqueSortEnabled;
-}
-
-void PortRenderSetEarlyDepth(bool enabled)
-{
-    if (earlyDepthEnabled != enabled) {
-        if (!enabled)
-            mainContext.native.earlyDepth = true;
-        earlyDepthEnabled = enabled;
-        mainContext.native.earlyDepthValid = false;
-    }
-}
-
-bool PortRenderStereoBeginSharedHorizon()
-{
-    if (!frameActive || !stereoOutputActive || !topTarget || !topTargetRight ||
-        !PortRenderTargetHasOwnDepth(topTargetRight) || activeTop2DMode != PORT_TOP_2D_NORMAL ||
-        topTargetWidth != DISPLAY_HEIGHT || topTargetHeight != DISPLAY_WIDTH || mainContext.view.offscreenTarget ||
-        bottomPassActive || postActiveEye >= 0 || stereoPhase != STEREO_PHASE_3D || stereo3dReplayedThisFrame ||
-        stereo3dSlices.count > 0)
-        return false;
-
-    const float slider = stereoState.slider;
-    const float hyst = 0.03f;
-    if (!stereoSharedHorizonShiftValid) {
-        stereoSharedHorizonShiftTiles = slider >= 0.86f ? 2 : (slider >= 0.29f ? 1 : 0);
-        stereoSharedHorizonShiftValid = true;
-    } else if (stereoSharedHorizonShiftTiles == 0) {
-        if (slider >= 0.86f + hyst)
-            stereoSharedHorizonShiftTiles = 2;
-        else if (slider >= 0.29f + hyst)
-            stereoSharedHorizonShiftTiles = 1;
-    } else if (stereoSharedHorizonShiftTiles == 1) {
-        if (slider < 0.29f - hyst)
-            stereoSharedHorizonShiftTiles = 0;
-        else if (slider >= 0.86f + hyst)
-            stereoSharedHorizonShiftTiles = 2;
-    } else {
-        if (slider < 0.29f - hyst)
-            stereoSharedHorizonShiftTiles = 0;
-        else if (slider < 0.86f - hyst)
-            stereoSharedHorizonShiftTiles = 1;
-    }
-
-    ExitDirect(mainContext);
-    stereo3dSlices.active = false;
-    stereo2dSlices.active = false;
-    stereoSharedHorizonActive = true;
-    stereoSharedHorizonCopied = false;
-    float sharedX = (float)(stereoSharedHorizonShiftTiles * 4) / 200.0f;
-    BindStereoTargetPrefix(topTarget, sharedX, 0.0f, true);
-    InvalidateStereoDrawState();
-    topBound = true;
-    return true;
-}
-
-void PortRenderStereoCommitSharedHorizon()
-{
-    if (!frameActive || !stereoSharedHorizonActive)
-        return;
-    stereoSharedHorizonActive = false;
-    if (!stereoOutputActive || !topTarget || !topTargetRight || !PortRenderTargetHasOwnDepth(topTargetRight) ||
-        activeTop2DMode != PORT_TOP_2D_NORMAL || topTargetWidth != DISPLAY_HEIGHT ||
-        topTargetHeight != DISPLAY_WIDTH) {
-        if (frameActive && stereoOutputActive && topTarget) {
-            BindStereoTargetPrefix(topTarget, stereoLeftX, stereoLeftY, true);
-            InvalidateStereoDrawState();
-            topBound = true;
-            if (postActiveEye < 0 && stereoPhase == STEREO_PHASE_3D)
-                stereo3dSlices.active = true;
-        }
-        return;
-    }
-
-    // Flush PICA200 color and depth caches before shifting tile rows into right eye.
-    __C3D_Context.flags |= BIT(1);
-    FlushAndSplitFrame(8);
-
-    void *leftColor = NULL;
-    void *leftDepth = NULL;
-    void *rightColor = NULL;
-    void *rightDepth = NULL;
-    PortRenderTargetGetBuffers(topTarget, &leftColor, &leftDepth);
-    PortRenderTargetGetBuffers(topTargetRight, &rightColor, &rightDepth);
-    if (leftColor && leftDepth && rightColor && rightDepth) {
-        const int shiftTiles = stereoSharedHorizonShiftTiles;
-        const u32 TILE_ROW_BYTES = 7680u;
-        const u32 copyRows = (u32)(50 - shiftTiles);
-        const u32 copyBytes = copyRows * TILE_ROW_BYTES;
-        const u32 srcOffset = (u32)shiftTiles * TILE_ROW_BYTES;
-        EnsureGxQueueRoom(6);
-        GX_TextureCopy((u32 *)((u8 *)leftColor + srcOffset), 0, (u32 *)rightColor, 0, copyBytes,
-                       GX_TRANSFER_RAW_COPY(1));
-        GX_TextureCopy((u32 *)((u8 *)leftDepth + srcOffset), 0, (u32 *)rightDepth, 0, copyBytes,
-                       GX_TRANSFER_RAW_COPY(1));
-        if (shiftTiles > 0) {
-            u32 *edgeSrcColor = (u32 *)((u8 *)leftColor + 49u * TILE_ROW_BYTES);
-            for (int tr = 50 - shiftTiles; tr < 50; tr++) {
-                GX_TextureCopy(edgeSrcColor, 0, (u32 *)((u8 *)rightColor + (u32)tr * TILE_ROW_BYTES), 0,
-                               TILE_ROW_BYTES, GX_TRANSFER_RAW_COPY(1));
-            }
-            u32 *edgeDepthStart = (u32 *)((u8 *)rightDepth + (u32)(50 - shiftTiles) * TILE_ROW_BYTES);
-            u32 *edgeDepthEnd = (u32 *)((u8 *)rightDepth + 50u * TILE_ROW_BYTES);
-            GX_MemoryFill(edgeDepthStart, 0, edgeDepthEnd, GX_FILL_TRIGGER | GX_FILL_32BIT_DEPTH, NULL, 0, NULL, 0);
-        }
-        stereoSharedHorizonCopied = true;
-    }
-
-    BindStereoTargetPrefix(topTarget, stereoLeftX, stereoLeftY, true);
-    InvalidateStereoDrawState();
-    topBound = true;
-    if (postActiveEye < 0 && stereoPhase == STEREO_PHASE_3D)
-        stereo3dSlices.active = true;
-}
-
 void PortRenderEnd3D()
 {
     if (!frameActive || !stereoOutputActive || stereoPhase != STEREO_PHASE_3D || stereo3dReplayedThisFrame)
@@ -11068,10 +10707,8 @@ void PortRenderEnd3D()
         C3D_FrameSplit(GX_CMDLIST_FLUSH);
     }
     stereo3dSlices.active = false;
-    stereoSharedHorizonActive = false;
     stereo3dReplayedThisFrame = true;
-    ReplayRecordedSlices(stereo3dSlices, topTargetRight, stereoRightX, stereoRightY, !stereoSharedHorizonCopied,
-                         frameClearColor);
+    ReplayRecordedSlices(stereo3dSlices, topTargetRight, stereoRightX, stereoRightY, true, frameClearColor);
     BindStereoTargetPrefix(topTarget, 0.0f, 0.0f, true);
     InvalidateStereoDrawState();
     topBound = true;
@@ -11174,17 +10811,11 @@ bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensit
                       mainContext.colourFilter.pending || mainContext.pedLightBound ||
                       transientUsed != parts.flushed || (__C3D_Context.flags & BIT(1)) != 0;
     if (hasPending)
-        FlushAndSplitFrame(8);
+        FlushAndSplitFrame(7);
     else
-        EnsureGxQueueRoom(7);
+        EnsureGxQueueRoom(6);
     bool was2dRecording = stereo2dSlices.active;
     stereo2dSlices.active = false;
-
-    // Replay earlier 2D post-effects onto right eye before additive bloom composite.
-    if (dualComposite && stereo2dSlices.count > 0) {
-        ReplayRecordedSlices(stereo2dSlices, topTargetRight, 0.0f, 0.0f, false, frameClearColor);
-        PortStereoRecorderReset(stereo2dSlices);
-    }
 
     // Full-screen tilted ortho matching top targets and bloomTargets with stereo depth disabled
     C3D_BindProgram(&im2dProgram);
@@ -11198,124 +10829,106 @@ bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensit
     C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
     C3D_AlphaTest(false, GPU_ALWAYS, 0);
     C3D_StencilTest(false, GPU_ALWAYS, 0, 0, 0);
-    C3D_EarlyDepthTest(false, GPU_EARLYDEPTH_GEQUAL, 0);
     C3D_CullFace(GPU_CULL_NONE);
 
-    bool reuseCached = postActiveEye == 1 && bloomCachedFrame == frameSerial &&
-                       bloomCachedLimit == intensityLimit && bloomTargets[0] != NULL;
-    C3D_TexEnv *env = NULL;
+    // Threshold and gain for warm daylight/night bloom without washout
+    int minThresh = intensity >= 200 ? 45 : 135;
+    int maxThresh = intensity >= 200 ? 205 : 175;
+    int thresh = intensityLimit < minThresh ? minThresh : (intensityLimit > maxThresh ? maxThresh : intensityLimit);
+    int headroom = 255 - thresh;
+    if (headroom < 64)
+        headroom = 64;
+    float gain = 255.0f / (float)headroom;
+    if (gain > 4.0f)
+        gain = 4.0f;
+    u32 gainByte = (u32)(gain * (255.0f / 4.0f) + 0.5f);
+    if (gainByte > 255u)
+        gainByte = 255u;
+    u32 threshColor = 0xff000000u | ((u32)thresh << 16) | ((u32)thresh << 8) | (u32)thresh;
+    u32 gainColor = 0xff000000u | (gainByte << 16) | (gainByte << 8) | gainByte;
 
-    if (!reuseCached) {
-        // Threshold and gain for warm daylight/night bloom without washout
-        int minThresh = intensity >= 200 ? 45 : 135;
-        int maxThresh = intensity >= 200 ? 205 : 175;
-        int thresh = intensityLimit < minThresh ? minThresh : (intensityLimit > maxThresh ? maxThresh : intensityLimit);
-        int headroom = 255 - thresh;
-        if (headroom < 64)
-            headroom = 64;
-        float gain = 255.0f / (float)headroom;
-        if (gain > 4.0f)
-            gain = 4.0f;
-        u32 gainByte = (u32)(gain * (255.0f / 4.0f) + 0.5f);
-        if (gainByte > 255u)
-            gainByte = 255u;
-        u32 threshColor = 0xff000000u | ((u32)thresh << 16) | ((u32)thresh << 8) | (u32)thresh;
-        u32 gainColor = 0xff000000u | (gainByte << 16) | (gainByte << 8) | gainByte;
+    // Pass 1: bright-pass downscale frontBuffer -> bloomTargets[0] (64x128)
+    C3D_FrameDrawOn(bloomTargets[0]);
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+    C3D_TexSetFilter(&srcData->texture, GPU_LINEAR, GPU_LINEAR);
+    C3D_TexSetWrap(&srcData->texture, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    C3D_TexBind(0, &srcData->texture);
 
-        // Pass 1: bright-pass downscale frontBuffer -> bloomTargets[0] (64x128)
-        C3D_FrameDrawOn(bloomTargets[0]);
-        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
-        C3D_TexSetFilter(&srcData->texture, GPU_LINEAR, GPU_LINEAR);
-        C3D_TexSetWrap(&srcData->texture, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
-        C3D_TexBind(0, &srcData->texture);
+    C3D_TexEnv *env = C3D_GetTexEnv(0);
+    C3D_TexEnvInit(env);
+    C3D_TexEnvSrc(env, C3D_RGB, GPU_TEXTURE0, GPU_CONSTANT, GPU_CONSTANT);
+    C3D_TexEnvFunc(env, C3D_RGB, GPU_SUBTRACT);
+    C3D_TexEnvSrc(env, C3D_Alpha, GPU_CONSTANT, GPU_CONSTANT, GPU_CONSTANT);
+    C3D_TexEnvFunc(env, C3D_Alpha, GPU_REPLACE);
+    C3D_TexEnvColor(env, threshColor);
 
-        env = C3D_GetTexEnv(0);
-        C3D_TexEnvInit(env);
-        C3D_TexEnvSrc(env, C3D_RGB, GPU_TEXTURE0, GPU_CONSTANT, GPU_CONSTANT);
-        C3D_TexEnvFunc(env, C3D_RGB, GPU_SUBTRACT);
-        C3D_TexEnvSrc(env, C3D_Alpha, GPU_CONSTANT, GPU_CONSTANT, GPU_CONSTANT);
-        C3D_TexEnvFunc(env, C3D_Alpha, GPU_REPLACE);
-        C3D_TexEnvColor(env, threshColor);
+    env = C3D_GetTexEnv(1);
+    C3D_TexEnvInit(env);
+    C3D_TexEnvSrc(env, C3D_RGB, GPU_PREVIOUS, GPU_CONSTANT, GPU_CONSTANT);
+    C3D_TexEnvFunc(env, C3D_RGB, GPU_MODULATE);
+    C3D_TexEnvScale(env, C3D_RGB, GPU_TEVSCALE_4);
+    C3D_TexEnvColor(env, gainColor);
+    for (int u = 2; u < 6; u++)
+        C3D_TexEnvInit(C3D_GetTexEnv(u));
 
-        env = C3D_GetTexEnv(1);
-        C3D_TexEnvInit(env);
-        C3D_TexEnvSrc(env, C3D_RGB, GPU_PREVIOUS, GPU_CONSTANT, GPU_CONSTANT);
-        C3D_TexEnvFunc(env, C3D_RGB, GPU_MODULATE);
-        C3D_TexEnvScale(env, C3D_RGB, GPU_TEVSCALE_4);
-        C3D_TexEnvColor(env, gainColor);
-        for (int u = 2; u < 6; u++)
-            C3D_TexEnvInit(C3D_GetTexEnv(u));
+    const float rwW = (float)srcData->copyLayout.rwWidth;
+    const float rwH = (float)srcData->copyLayout.rwHeight;
+    const float uMin = 0.5f / rwW;
+    const float uMax = ((float)srcData->copyLayout.logicalWidth - 0.5f) / rwW;
+    const float vMin = 0.5f / rwH;
+    const float vMax = ((float)srcData->copyLayout.logicalHeight - 0.5f) / rwH;
+    float u00, v00, u10, v10, u01, v01, u11, v11;
+    PortCameraCopyRemapUV(srcData->copyLayout, uMin, vMin, &u00, &v00);
+    PortCameraCopyRemapUV(srcData->copyLayout, uMax, vMin, &u10, &v10);
+    PortCameraCopyRemapUV(srcData->copyLayout, uMin, vMax, &u01, &v01);
+    PortCameraCopyRemapUV(srcData->copyLayout, uMax, vMax, &u11, &v11);
+    DrawBloomQuad(u00, v00, u10, v10, u01, v01, u11, v11, 1.0f, 1.0f, 1.0f, 1.0f);
 
-        const float rwW = (float)srcData->copyLayout.rwWidth;
-        const float rwH = (float)srcData->copyLayout.rwHeight;
-        const float uMin = 0.5f / rwW;
-        const float uMax = ((float)srcData->copyLayout.logicalWidth - 0.5f) / rwW;
-        const float vMin = 0.5f / rwH;
-        const float vMax = ((float)srcData->copyLayout.logicalHeight - 0.5f) / rwH;
-        float u00, v00, u10, v10, u01, v01, u11, v11;
-        PortCameraCopyRemapUV(srcData->copyLayout, uMin, vMin, &u00, &v00);
-        PortCameraCopyRemapUV(srcData->copyLayout, uMax, vMin, &u10, &v10);
-        PortCameraCopyRemapUV(srcData->copyLayout, uMin, vMax, &u01, &v01);
-        PortCameraCopyRemapUV(srcData->copyLayout, uMax, vMax, &u11, &v11);
-        DrawBloomQuad(u00, v00, u10, v10, u01, v01, u11, v11, 1.0f, 1.0f, 1.0f, 1.0f);
+    EnsureGxQueueRoom(6);
+    C3D_FrameSplit(GX_CMDLIST_FLUSH);
 
-        EnsureGxQueueRoom(6);
-        C3D_FrameSplit(GX_CMDLIST_FLUSH);
+    // Simple TEX0 * PRIMARY_COLOR combiner for blur and composite
+    env = C3D_GetTexEnv(0);
+    C3D_TexEnvInit(env);
+    C3D_TexEnvSrc(env, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+    C3D_TexEnvFunc(env, C3D_Both, GPU_MODULATE);
+    for (int u = 1; u < 6; u++)
+        C3D_TexEnvInit(C3D_GetTexEnv(u));
 
-        // Simple TEX0 * PRIMARY_COLOR combiner for blur and composite
-        env = C3D_GetTexEnv(0);
-        C3D_TexEnvInit(env);
-        C3D_TexEnvSrc(env, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
-        C3D_TexEnvFunc(env, C3D_Both, GPU_MODULATE);
-        for (int u = 1; u < 6; u++)
-            C3D_TexEnvInit(C3D_GetTexEnv(u));
+    static const float offsets[5] = {0.0f, 1.3846154f, -1.3846154f, 3.2307692f, -3.2307692f};
+    static const float weights[5] = {0.2270270f, 0.3162162f, 0.3162162f, 0.0702703f, 0.0702703f};
 
-        static const float offsets[5] = {0.0f, 1.3846154f, -1.3846154f, 3.2307692f, -3.2307692f};
-        static const float weights[5] = {0.2270270f, 0.3162162f, 0.3162162f, 0.0702703f, 0.0702703f};
-
-        // Pass 2: horizontal blur along V axis (64x128)
-        C3D_FrameDrawOn(bloomTargets[1]);
-        C3D_TexBind(0, &bloomTex[0]);
-        for (int tap = 0; tap < 5; tap++) {
-            if (tap == 0)
-                C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
-            else if (tap == 1)
-                C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ONE, GPU_ONE, GPU_ONE);
-            float dv = offsets[tap] / (float)BLOOM_HEIGHT;
-            float w = weights[tap];
-            DrawBloomQuad(1.0f, 1.0f + dv, 1.0f, dv, 0.0f, 1.0f + dv, 0.0f, dv, w, w, w, 1.0f);
-        }
-
-        EnsureGxQueueRoom(5);
-        C3D_FrameSplit(GX_CMDLIST_FLUSH);
-
-        // Pass 3: vertical blur along U axis (64x128)
-        C3D_FrameDrawOn(bloomTargets[0]);
-        C3D_TexBind(0, &bloomTex[1]);
-        for (int tap = 0; tap < 5; tap++) {
-            if (tap == 0)
-                C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
-            else if (tap == 1)
-                C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ONE, GPU_ONE, GPU_ONE);
-            float du = offsets[tap] / (float)BLOOM_WIDTH;
-            float w = weights[tap];
-            DrawBloomQuad(1.0f + du, 1.0f, 1.0f + du, 0.0f, du, 1.0f, du, 0.0f, w, w, w, 1.0f);
-        }
-
-        EnsureGxQueueRoom(dualComposite ? 5 : 4);
-        C3D_FrameSplit(GX_CMDLIST_FLUSH);
-
-        bloomCachedFrame = frameSerial;
-        bloomCachedLimit = intensityLimit;
-    } else {
-        // Simple TEX0 * PRIMARY_COLOR combiner for right-eye cached bloom composite
-        env = C3D_GetTexEnv(0);
-        C3D_TexEnvInit(env);
-        C3D_TexEnvSrc(env, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
-        C3D_TexEnvFunc(env, C3D_Both, GPU_MODULATE);
-        for (int u = 1; u < 6; u++)
-            C3D_TexEnvInit(C3D_GetTexEnv(u));
+    // Pass 2: horizontal blur along V axis (64x128)
+    C3D_FrameDrawOn(bloomTargets[1]);
+    C3D_TexBind(0, &bloomTex[0]);
+    for (int tap = 0; tap < 5; tap++) {
+        if (tap == 0)
+            C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+        else if (tap == 1)
+            C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ONE, GPU_ONE, GPU_ONE);
+        float dv = offsets[tap] / (float)BLOOM_HEIGHT;
+        float w = weights[tap];
+        DrawBloomQuad(1.0f, 1.0f + dv, 1.0f, dv, 0.0f, 1.0f + dv, 0.0f, dv, w, w, w, 1.0f);
     }
+
+    EnsureGxQueueRoom(5);
+    C3D_FrameSplit(GX_CMDLIST_FLUSH);
+
+    // Pass 3: vertical blur along U axis (64x128)
+    C3D_FrameDrawOn(bloomTargets[0]);
+    C3D_TexBind(0, &bloomTex[1]);
+    for (int tap = 0; tap < 5; tap++) {
+        if (tap == 0)
+            C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+        else if (tap == 1)
+            C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ONE, GPU_ONE, GPU_ONE);
+        float du = offsets[tap] / (float)BLOOM_WIDTH;
+        float w = weights[tap];
+        DrawBloomQuad(1.0f + du, 1.0f, 1.0f + du, 0.0f, du, 1.0f, du, 0.0f, w, w, w, 1.0f);
+    }
+
+    EnsureGxQueueRoom(dualComposite ? 5 : 4);
+    C3D_FrameSplit(GX_CMDLIST_FLUSH);
 
     // Pass 4: additive composite onto active target (or both eyes outside sequential post mode)
     float scale = (float)intensity * (4.0f / 255.0f);
@@ -11600,8 +11213,6 @@ void PortRenderSuspend(bool isHomeSuspend)
         stereoPhase = STEREO_PHASE_NONE;
         stereo3dReplayedThisFrame = false;
         stereoReplaying = false;
-        stereoSharedHorizonActive = false;
-        stereoSharedHorizonCopied = false;
         stereoFrameOverflows = 0;
         postActiveEye = -1;
         postActiveTarget = topTarget;
@@ -11693,3 +11304,6 @@ extern "C" Result __wrap_GX_ProcessCommandList(u32 *buffer, u32 size, u8 flags)
     }
     return __real_GX_ProcessCommandList(buffer, size, flags);
 }
+
+void PortRenderSetOpaqueSort(bool) {}
+void PortRenderSetEarlyDepth(bool) {}

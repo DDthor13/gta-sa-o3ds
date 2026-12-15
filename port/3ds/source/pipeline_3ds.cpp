@@ -1676,8 +1676,7 @@ void FillStaticInstanceSource(RpGeometry *geometry, const RpInterpolator &interp
     memset(source, 0, sizeof(*source));
     source->numVertices = (RwUInt32)geometry->numVertices;
     source->positions = start.verts;
-    const bool needNormals = keepFloat || skinned || (geometry->flags & rpGEOMETRYLIGHT) != 0;
-    source->normals = (needNormals && (geometry->flags & rpGEOMETRYNORMALS)) ? start.normals : NULL;
+    source->normals = (geometry->flags & rpGEOMETRYNORMALS) ? start.normals : NULL;
     if (morphing) {
         source->positionsEnd = finish.verts;
         source->normalsEnd = source->normals ? finish.normals : NULL;
@@ -3628,71 +3627,40 @@ void PortPipeGetFarInstanceView(const void *opaque, PortFarInstanceView *out)
     out->normals = instance->normals;
 }
 
-// Validate that an atomic is an instanced static mesh eligible for compact far records.
-static bool ResolveStaticFarAtomic(RpAtomic *atomic, const NodeData **dataOut, RpGeometry **geomOut,
-                                   RwFrame **frameOut, RwResEntry **entryOut, const GeometryInstance **instOut)
+// Queue an eligible static far-LOD atomic directly into the compact far stream.
+int PortPipeTryQueueFarLodAtomic(RpAtomic *atomic, bool cullBackface)
 {
-    if (!atomic || atomic == wheelLeader)
-        return false;
+    if (!atomic || !PortRenderFarCanSubmitAtomic() || atomic == wheelLeader)
+        return PORT_FAR_ATOMIC_REJECTED;
     RxPipeline *pipeline = atomic->pipeline;
     if (!pipeline)
         pipeline = RXPIPELINEGLOBAL(currentAtomicPipeline);
     if (!pipeline || pipeline->numNodes != 1 || pipeline->entryPoint != 0 || !pipeline->nodes)
-        return false;
+        return PORT_FAR_ATOMIC_REJECTED;
     const RxPipelineNode *node = &pipeline->nodes[0];
     if (node->nodeDef != RxNodeDefinitionGetD3D9AtomicAllInOne() || node->numOutputs != 0)
-        return false;
+        return PORT_FAR_ATOMIC_REJECTED;
     const NodeData *data = (const NodeData *)node->privateData;
     if (data && data->callback != NULL)
-        return false;
+        return PORT_FAR_ATOMIC_REJECTED;
     RpGeometry *geometry = RpAtomicGetGeometry(atomic);
     if (!geometry || geometry->numVertices <= 0 || !geometry->mesh || !geometry->mesh->numMeshes)
-        return false;
+        return PORT_FAR_ATOMIC_REJECTED;
     if ((geometry->flags & rpGEOMETRYNATIVE) || RpGeometryGetNumMorphTargets(geometry) != 1 ||
         RpSkinGeometryGetSkin(geometry) != NULL || geometry->lockedSinceLastInst != 0)
-        return false;
+        return PORT_FAR_ATOMIC_REJECTED;
     RwFrame *frame = RpAtomicGetFrame(atomic);
     if (!frame)
-        return false;
+        return PORT_FAR_ATOMIC_REJECTED;
     RwResEntry *entry = geometry->repEntry;
     if (!entry)
-        return false;
+        return PORT_FAR_ATOMIC_REJECTED;
     const GeometryInstance *instance = (const GeometryInstance *)(entry + 1);
     if (instance->serialNumber != geometry->mesh->serialNum || !instance->storage || !instance->vertices ||
         !instance->indices || !instance->vertexPhysAddr || !instance->indicesPhysAddr || !instance->numMeshes ||
         instance->isSkinned || instance->wheelCount != 0 || instance->hasMatFxEnv)
-        return false;
-    if (RpMatFXAtomicQueryEffects(atomic) != 0)
-        return false;
-    if (dataOut)
-        *dataOut = data;
-    if (geomOut)
-        *geomOut = geometry;
-    if (frameOut)
-        *frameOut = frame;
-    if (entryOut)
-        *entryOut = entry;
-    if (instOut)
-        *instOut = instance;
-    return true;
-}
-
-bool PortPipeCanQueueFarAtomic(RpAtomic *atomic)
-{
-    return ResolveStaticFarAtomic(atomic, NULL, NULL, NULL, NULL, NULL);
-}
-
-// Queue an eligible static far-LOD atomic directly into the compact far stream.
-int PortPipeTryQueueFarLodAtomic(RpAtomic *atomic, bool cullBackface)
-{
-    if (!PortRenderFarCanSubmitAtomic())
         return PORT_FAR_ATOMIC_REJECTED;
-    const NodeData *data = NULL;
-    RpGeometry *geometry = NULL;
-    RwFrame *frame = NULL;
-    RwResEntry *entry = NULL;
-    const GeometryInstance *instance = NULL;
-    if (!ResolveStaticFarAtomic(atomic, &data, &geometry, &frame, &entry, &instance))
+    if (RpMatFXAtomicQueryEffects(atomic) != 0)
         return PORT_FAR_ATOMIC_REJECTED;
 
     if (entry->link.next != NULL)
