@@ -23,6 +23,7 @@ const float FULL_STEER_DEGREES = 45.0f;
 const float DEGREES = 57.29578f;
 const long HEADING_MAX = 360;
 const long HEIGHT_MAX = 1000;
+const long INTERIOR_HEIGHT_MAX = 2000;
 const long WEATHER_MAX = 22;
 // Vehicle low-detail switch scale bounds in thousandths.
 const long VEHICLE_LOD_MIN = 300;
@@ -82,6 +83,8 @@ const CommandName commandNames[] = {
     {"texrefuse_warp", PORT3DS_SCRIPT_TEX_REFUSE_WARP}, {"stereo", PORT3DS_SCRIPT_STEREO},
     {"bottom", PORT3DS_SCRIPT_BOTTOM_SCREEN}, {"tophud", PORT3DS_SCRIPT_TOP_HUD},
     {"vramtex", PORT3DS_SCRIPT_VRAM_TEX}, {"vehbatch", PORT3DS_SCRIPT_VEH_BATCH},
+    {"enex", PORT3DS_SCRIPT_ENEX}, {"endmission", PORT3DS_SCRIPT_END_MISSION},
+    {"opaque_sort", PORT3DS_SCRIPT_OPAQUE_SORT}, {"early_depth", PORT3DS_SCRIPT_EARLY_DEPTH},
 };
 
 struct ButtonName
@@ -283,6 +286,18 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
             return false;
         value[4] = count == 4;
         break;
+    case PORT3DS_SCRIPT_ENEX:
+        if ((count != 1 && count != 5) || !ParseLabel(fields[0], step->label))
+            return false;
+        if (count == 5) {
+            if (!ParseNumber(fields[1], -MAP_MAX, MAP_MAX, &value[0]) ||
+                !ParseNumber(fields[2], -MAP_MAX, MAP_MAX, &value[1]) ||
+                !ParseNumber(fields[3], -HEADING_MAX, HEADING_MAX, &value[2]) ||
+                !ParseNumber(fields[4], -HEIGHT_MAX, INTERIOR_HEIGHT_MAX, &value[3]))
+                return false;
+            value[4] = 1;
+        }
+        break;
     case PORT3DS_SCRIPT_BURN:
         if (count != 5 || !ParseNumber(fields[0], -MAP_MAX, MAP_MAX, &value[0]) ||
             !ParseNumber(fields[1], -MAP_MAX, MAP_MAX, &value[1]) ||
@@ -386,6 +401,8 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
     case PORT3DS_SCRIPT_CAMERA_COPY:
     case PORT3DS_SCRIPT_VRAM_TEX:
     case PORT3DS_SCRIPT_VEH_BATCH:
+    case PORT3DS_SCRIPT_OPAQUE_SORT:
+    case PORT3DS_SCRIPT_EARLY_DEPTH:
         if (count != 1 || !ParseNumber(fields[0], 0, 1, &value[0]))
             return false;
         break;
@@ -437,6 +454,7 @@ bool ParseCommand(int command, char **fields, int count, Port3dsScriptStep *step
         break;
     case PORT3DS_SCRIPT_QUIT:
     case PORT3DS_SCRIPT_LOCAL_CLEAR:
+    case PORT3DS_SCRIPT_END_MISSION:
         if (count != 0)
             return false;
         break;

@@ -131,6 +131,14 @@ enum Port3dsScriptCommand
     PORT3DS_SCRIPT_VRAM_TEX,
     // vehbatch 0|1: toggle intact vehicle panel batching with chassis.
     PORT3DS_SCRIPT_VEH_BATCH,
+    // enex NAME [X Y H Z]: enter interior via entry-exit, optionally repositioning inside.
+    PORT3DS_SCRIPT_ENEX,
+    // endmission: terminate active mission scripts and clear mission state.
+    PORT3DS_SCRIPT_END_MISSION,
+    // opaque_sort 0|1: toggle front-to-back opaque draw sorting.
+    PORT3DS_SCRIPT_OPAQUE_SORT,
+    // early_depth 0|1: toggle hardware early depth testing.
+    PORT3DS_SCRIPT_EARLY_DEPTH,
 };
 
 struct Port3dsScriptStep
@@ -143,6 +151,7 @@ struct Port3dsScriptStep
     // Command identifier, numeric arguments, and optional label string.
     int command;
     // warp: X, Y, H, Z, Z given
+    // enex: X, Y, H, Z, position given
     // burn: X, Y, Z, H, SPEED
     // damage: X, Y, H, SPEED, HEALTH
     // tank: X, Y, H, SPEED, HEALTH (1000)

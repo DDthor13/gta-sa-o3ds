@@ -1046,6 +1046,81 @@ static void CheckVramTex()
     CHECK(Port3dsParseInputScript("0 vramtex abc\n", &script) == 1);
 }
 
+// Verify interior entry-exit command parsing, optional coordinates, and extended height range
+static void CheckEnex()
+{
+    CHECK(Port3dsParseInputScript("0 enex BAR1\n"
+                                  "10 ENEX bar1 493 -19 0 1001\n"
+                                  "20 enex LAstrip -4000 4000 -360 -1000\n"
+                                  "30 enex MAFCAS 4000 -4000 360 2000\n",
+                                  &script) == 0);
+    CHECK(script.count == 4);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_ENEX && strcmp(script.steps[0].label, "BAR1") == 0 &&
+          script.steps[0].args[0] == 0 && script.steps[0].args[1] == 0 && script.steps[0].args[2] == 0 &&
+          script.steps[0].args[3] == 0 && script.steps[0].args[4] == 0);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_ENEX && strcmp(script.steps[1].label, "bar1") == 0 &&
+          script.steps[1].args[0] == 493 && script.steps[1].args[1] == -19 && script.steps[1].args[2] == 0 &&
+          script.steps[1].args[3] == 1001 && script.steps[1].args[4] == 1);
+    CHECK(script.steps[2].command == PORT3DS_SCRIPT_ENEX && strcmp(script.steps[2].label, "LAstrip") == 0 &&
+          script.steps[2].args[0] == -4000 && script.steps[2].args[1] == 4000 && script.steps[2].args[2] == -360 &&
+          script.steps[2].args[3] == -1000 && script.steps[2].args[4] == 1);
+    CHECK(script.steps[3].command == PORT3DS_SCRIPT_ENEX && strcmp(script.steps[3].label, "MAFCAS") == 0 &&
+          script.steps[3].args[0] == 4000 && script.steps[3].args[1] == -4000 && script.steps[3].args[2] == 360 &&
+          script.steps[3].args[3] == 2000 && script.steps[3].args[4] == 1);
+    CHECK(Port3dsParseInputScript("0 enex\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 enex BAR1 493\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 enex BAR1 493 -19\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 enex BAR1 493 -19 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 enex BAR1 493 -19 0 1001 1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 enex bar/1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 enex 0123456789abcdef\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 enex BAR1 4001 -19 0 1001\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 enex BAR1 -4001 -19 0 1001\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 enex BAR1 493 4001 0 1001\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 enex BAR1 493 -4001 0 1001\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 enex BAR1 493 -19 361 1001\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 enex BAR1 493 -19 -361 1001\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 enex BAR1 493 -19 0 2001\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 enex BAR1 493 -19 0 -1001\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 enex BAR1 493 -19 0 high\n", &script) == 1);
+}
+
+// Verify endmission script command accepts zero trailing arguments
+static void CheckEndMission()
+{
+    CHECK(Port3dsParseInputScript("0 endmission\n10 ENDMISSION\n", &script) == 0);
+    CHECK(script.count == 2);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_END_MISSION);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_END_MISSION);
+    CHECK(Port3dsParseInputScript("0 endmission 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 endmission now\n", &script) == 1);
+}
+
+// Verify opaque_sort and early_depth render toggle commands accept 0 or 1 only
+static void CheckOpaqueSortAndEarlyDepth()
+{
+    CHECK(Port3dsParseInputScript("0 opaque_sort 0\n"
+                                  "10 OPAQUE_SORT 1\n"
+                                  "20 early_depth 0\n"
+                                  "30 EARLY_DEPTH 1\n",
+                                  &script) == 0);
+    CHECK(script.count == 4);
+    CHECK(script.steps[0].command == PORT3DS_SCRIPT_OPAQUE_SORT && script.steps[0].args[0] == 0);
+    CHECK(script.steps[1].command == PORT3DS_SCRIPT_OPAQUE_SORT && script.steps[1].args[0] == 1);
+    CHECK(script.steps[2].command == PORT3DS_SCRIPT_EARLY_DEPTH && script.steps[2].args[0] == 0);
+    CHECK(script.steps[3].command == PORT3DS_SCRIPT_EARLY_DEPTH && script.steps[3].args[0] == 1);
+    CHECK(Port3dsParseInputScript("0 opaque_sort\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 opaque_sort -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 opaque_sort 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 opaque_sort 1 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 opaque_sort on\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 early_depth\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 early_depth -1\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 early_depth 2\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 early_depth 1 0\n", &script) == 1);
+    CHECK(Port3dsParseInputScript("0 early_depth on\n", &script) == 1);
+}
+
 int main()
 {
     CheckCommands();
@@ -1083,6 +1158,9 @@ int main()
     CheckHelis();
     CheckFpsLimit();
     CheckVramTex();
+    CheckEnex();
+    CheckEndMission();
+    CheckOpaqueSortAndEarlyDepth();
     CheckSteer();
     CheckPace();
     CheckParse();

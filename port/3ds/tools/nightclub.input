@@ -1,0 +1,36 @@
+# Test input script: 10-second Alhambra nightclub (BAR1, interior 17) check.
+# Ends the intro mission, enters BAR1 onto the dance floor to start the club
+# dancing minigame, sends rhythm inputs, and records a 10-second snap.
+# Use: emulator-run.py --until-control --hold 60 --input-script FILE
+0      name club10
+100    fpslimit 30
+150    density 100 100
+200    fxmeter 1
+250    endmission
+500    enex BAR1 488 -14 0 1001
+2500   DRIGHT
+2900   -
+4000   snap -
+4500   DUP 0 156
+4750   -
+5500   DRIGHT 156 0
+5750   -
+6500   DDOWN 0 -156
+6750   -
+7500   DLEFT -156 0
+7750   -
+8500   DUP 0 156
+8750   -
+9500   DRIGHT 156 0
+9750   -
+10500  DDOWN 0 -156
+10750  -
+11500  DLEFT -156 0
+11750  -
+12500  DUP 0 156
+12750  -
+13500  DDOWN 0 -156
+13750  -
+14000  snap club-dance
+14200  fxmeter 0
+14500  quit

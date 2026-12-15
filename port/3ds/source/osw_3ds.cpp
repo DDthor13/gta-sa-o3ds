@@ -53,6 +53,7 @@
 #include "vfx_settings_3ds.h"
 #include "Audio/AudioEngine.h"
 #include "Audio/AEStreamingChannel.h"
+#include "Audio/audiozones.h"
 #include "Animation/AnimBlendAssociation.h"
 #include "Animation/AnimManager.h"
 #include "Animation/CutsceneMgr.h"
@@ -62,6 +63,7 @@
 #include "Collision/Collision.h"
 #include "Control/carctrl.h"
 #include "Control/cheat.h"
+#include "Control/entryexits.h"
 #include "Control/replay.h"
 #include "Control/script.h"
 #include "Core/Camera.h"
@@ -91,6 +93,7 @@
 #include "Task/TaskCarAccessories.h"
 #include "FrontEnd/Frontend.h"
 #include "FrontEnd/Menus.h"
+#include "FrontEnd/hud.h"
 #include "FrontEnd/loadingscreen.h"
 #include "Renderer/Lines.h"
 #include "Renderer/PostEffects.h"
@@ -100,6 +103,7 @@
 #include "RwStuff/MemoryMgr.h"
 #include "RwStuff/setup.h"
 #include "SaveLoad/pcsave.h"
+#include "Text/messages.h"
 #include "Text/text.h"
 #include "skeleton/platform.h"
 #include "skeleton/skeleton.h"
@@ -168,6 +172,8 @@ void PortRenderSetViewSide(unsigned thousandths);
 void PortRenderSetFillScreens(int screens);
 bool PortRenderSetWorldVariant(int variant);
 void PortRenderSetStereoOverride(bool active, bool enabled, float slider);
+void PortRenderSetOpaqueSort(bool enabled);
+void PortRenderSetEarlyDepth(bool enabled);
 
 namespace {
 
@@ -244,6 +250,14 @@ int testInputCommand = -1;
 bool testInputHold;
 u64 testInputHoldStart;
 u64 testInputQuietSince;
+// Active interior transition state and saved entry-exit link pointer.
+bool testInteriorWait;
+bool testInteriorSeenBusy;
+bool testInteriorSettling;
+const Port3dsScriptStep *testInteriorStep;
+CEntryExit *testInteriorEnex;
+CEntryExit *testInteriorSavedLink;
+int testInteriorTargetArea;
 // Requests idle this long count as loaded
 const u64 WARP_QUIET_MS = 1000;
 const u64 WARP_TIMEOUT_MS = 30000;
@@ -444,7 +458,8 @@ void TestSkipUpdate()
     }
 
     bool disabled = CPad::GetPad(0)->IsDisabled();
-    bool skippable = cutscene || scripted || (TheCamera.m_WideScreenOn && disabled);
+    bool skippable = cutscene || scripted ||
+                     (!testControlLogged && !CTheScripts::bMiniGameInProgress && TheCamera.m_WideScreenOn && disabled);
     // A press needs a release first
     testSkipPress = skippable && !testSkipPress;
 
@@ -707,9 +722,23 @@ void TestInputPostFxApply(int mode)
     }
 }
 
+void TestInputEnexReset()
+{
+    if (testInteriorEnex)
+        testInteriorEnex->pLink = testInteriorSavedLink;
+    testInteriorWait = false;
+    testInteriorSeenBusy = false;
+    testInteriorSettling = false;
+    testInteriorStep = NULL;
+    testInteriorEnex = NULL;
+    testInteriorSavedLink = NULL;
+    testInteriorTargetArea = AREA_MAIN_MAP;
+}
+
 void TestInputLoad()
 {
     TestInputLocalLightClear();
+    TestInputEnexReset();
     testIm2DLines = false;
     TestInputPostFxReset();
     PortRenderRefuseEtcForMs(0);
@@ -893,6 +922,16 @@ void TestInputWarp(CPlayerPed *ped, const Port3dsScriptStep &step)
     u64 start = TestInputNow();
     PortRenderNotifyWarp();
     CTimer::Stop();
+    bool leftInterior = CGame::currArea != AREA_MAIN_MAP;
+    if (leftInterior) {
+        CGame::currArea = AREA_MAIN_MAP;
+        CStreaming::RemoveBuildingsNotInArea(AREA_MAIN_MAP);
+        ped->SetAreaCode(AREA_MAIN_MAP);
+        ped->m_pLastEntryExit = NULL;
+        CTimeCycle::StopExtraColour(false);
+        CEntryExitManager::ms_entryExitStackPosn = 0;
+        CPopulation::NumberOfPedsInUseInterior = 0;
+    }
     CStreaming::LoadSceneCollision(CVector(x, y, 0.0f));
     bool ground = false;
     // Below a given height, else the highest
@@ -903,7 +942,10 @@ void TestInputWarp(CPlayerPed *ped, const Port3dsScriptStep &step)
     ped->Teleport(CVector(x, y, z + ped->GetDistanceFromCentreOfMassToBaseOfModel()), false);
     TestInputLook(ped, (float)step.args[2]);
     CStreaming::LoadScene(CVector(x, y, z));
+    if (leftInterior)
+        CAudioZones::Update(true, CVector(x, y, z));
     CTimer::Update();
+    testInteriorSettling = false;
     testInputHold = true;
     testInputHoldStart = TestInputNow();
     testInputQuietSince = 0;
@@ -928,6 +970,7 @@ void TestInputBurnStart(const Port3dsScriptStep &step)
     CStreaming::LoadScene(position);
     CTimer::Update();
     testBurn = &step;
+    testInteriorSettling = false;
     testInputHold = true;
     testInputHoldStart = TestInputNow();
     testInputQuietSince = 0;
@@ -1167,6 +1210,7 @@ void TestInputDamageStart(const Port3dsScriptStep &step)
     }
     CStreaming::LoadScene(position);
     CTimer::Update();
+    testInteriorSettling = false;
     testInputHold = true;
     testInputHoldStart = TestInputNow();
     testInputQuietSince = 0;
@@ -1647,6 +1691,72 @@ void TestInputDensity(int peds, int cars)
     PortDiagEvent("test input", detail);
 }
 
+// Terminate active mission scripts and clear mission flags and HUD prompts.
+void TestInputEndMission()
+{
+    for (CRunningScript *script = CTheScripts::pActiveScripts, *next; script; script = next) {
+        next = script->pNext;
+        if (script->ThisMustBeTheOnlyMissionRunning) {
+            script->RemoveScriptFromList(&CTheScripts::pActiveScripts);
+            script->AddScriptToList(&CTheScripts::pIdleScripts);
+            script->ShutdownThisScript();
+        }
+    }
+    CTheScripts::MissionCleanUp.Process();
+    CTheScripts::bAlreadyRunningAMissionScript = FALSE;
+    if (CTheScripts::OnAMissionFlag)
+        *(Int32 *)&CTheScripts::ScriptSpace[CTheScripts::OnAMissionFlag] = 0;
+    CMessages::ClearMessages(false);
+    CHud::GetRidOfAllHudMessages(false);
+    PortDiagEvent("test input: endmission", "ok");
+}
+
+// Enter an interior by entry-exit name and hold script time until arrival.
+void TestInputEnex(CPlayerPed *ped, const Port3dsScriptStep &step)
+{
+    if (FindPlayerVehicle())
+        TestInputEjectPed(ped);
+    if (FindPlayerVehicle()) {
+        PortDiagEvent("test input: enex failed", "in vehicle");
+        return;
+    }
+    if (CEntryExitManager::GetEnterState() != EE_DOING_NOTHING) {
+        PortDiagEvent("test input: enex failed", "transition active");
+        return;
+    }
+    if (!CEntryExitManager::mp_poolEntryExits) {
+        PortDiagEvent("test input: enex failed", "pool uninitialized");
+        return;
+    }
+    int32 idx = CEntryExitManager::GetEntryExitIndex(step.label, 0, EEFLAG_LINK_TO_PAIR);
+    if (idx < 0) {
+        PortDiagEvent("test input: enex failed", step.label);
+        return;
+    }
+    CEntryExit *pEE = CEntryExitManager::GetEntryExit(idx);
+    if (!pEE) {
+        PortDiagEvent("test input: enex failed", step.label);
+        return;
+    }
+    if (testWantedLevel <= 0)
+        CWanted::SetMaximumWantedLevel(WANTED_CLEAN);
+    CEntryExit *savedLink = pEE->pLink;
+    CEntryExitManager::GotoEntryExit(pEE);
+    testInputHold = true;
+    testInteriorWait = true;
+    testInteriorSeenBusy = false;
+    testInteriorSettling = false;
+    testInteriorStep = &step;
+    testInteriorEnex = pEE;
+    testInteriorSavedLink = savedLink;
+    testInteriorTargetArea = pEE->areacode;
+    testInputHoldStart = TestInputNow();
+    testInputQuietSince = 0;
+    char detail[64];
+    snprintf(detail, sizeof(detail), "%s area=%d", step.label, (int)pEE->areacode);
+    PortDiagEvent("test input: enex", detail);
+}
+
 // Run pending script commands and release holds once streaming finishes.
 void TestInputCommandUpdate()
 {
@@ -1704,6 +1814,12 @@ void TestInputCommandUpdate()
             break;
         case PORT3DS_SCRIPT_HELIS:
             failedTag = "test input: helis failed";
+            break;
+        case PORT3DS_SCRIPT_ENEX:
+            failedTag = "test input: enex failed";
+            break;
+        case PORT3DS_SCRIPT_END_MISSION:
+            failedTag = "test input: endmission failed";
             break;
         }
         if (failedTag) {
@@ -1971,9 +2087,30 @@ void TestInputCommandUpdate()
             PortDiagEvent("test input", detail);
             break;
         }
+        case PORT3DS_SCRIPT_ENEX:
+            TestInputEnex(ped, step);
+            break;
+        case PORT3DS_SCRIPT_END_MISSION:
+            TestInputEndMission();
+            break;
+        case PORT3DS_SCRIPT_OPAQUE_SORT: {
+            bool enabled = step.args[0] != 0;
+            PortRenderSetOpaqueSort(enabled);
+            snprintf(detail, sizeof(detail), "opaque_sort %d", enabled ? 1 : 0);
+            PortDiagEvent("test input", detail);
+            break;
+        }
+        case PORT3DS_SCRIPT_EARLY_DEPTH: {
+            bool enabled = step.args[0] != 0;
+            PortRenderSetEarlyDepth(enabled);
+            snprintf(detail, sizeof(detail), "early_depth %d", enabled ? 1 : 0);
+            PortDiagEvent("test input", detail);
+            break;
+        }
         case PORT3DS_SCRIPT_QUIT:
             // Request shutdown through RsGlobal.quit just like a Home button exit.
             TestInputLocalLightClear();
+            TestInputEnexReset();
             testIm2DLines = false;
             TestInputPostFxReset();
             PortRenderRefuseEtcForMs(0);
@@ -2033,6 +2170,50 @@ void TestInputCommandUpdate()
     // Advance the post-snap frame age while the simulation runs.
     if (testSnapFrames >= 0)
         testSnapFrames++;
+    if (testInteriorWait) {
+        if (CEntryExitManager::GetEnterState() != EE_DOING_NOTHING ||
+            TheCamera.GetScreenFadeStatus() != CLEAR_SCREEN)
+            testInteriorSeenBusy = true;
+        bool arrived = testInteriorSeenBusy && CGame::currArea == testInteriorTargetArea &&
+                       CEntryExitManager::GetEnterState() == EE_DOING_NOTHING &&
+                       TheCamera.GetScreenFadeStatus() == CLEAR_SCREEN;
+        bool timedOut = now - testInputHoldStart >= WARP_TIMEOUT_MS;
+        if (!arrived && !timedOut)
+            return;
+        testInteriorWait = false;
+        testInteriorSeenBusy = false;
+        if (testInteriorEnex)
+            testInteriorEnex->pLink = testInteriorSavedLink;
+        const Port3dsScriptStep *interiorStep = testInteriorStep;
+        testInteriorStep = NULL;
+        testInteriorEnex = NULL;
+        testInteriorSavedLink = NULL;
+        PortRenderNotifyWarp();
+        if (arrived && interiorStep && interiorStep->args[4] && ped) {
+            float x = (float)interiorStep->args[0];
+            float y = (float)interiorStep->args[1];
+            float z = (float)interiorStep->args[3];
+            bool ground = false;
+            float groundZ = CWorld::FindGroundZFor3DCoord(x, y, z + 2.0f, &ground, NULL);
+            if (ground && fabsf(groundZ - z) <= 4.0f)
+                z = groundZ;
+            ped->Teleport(CVector(x, y, z + ped->GetDistanceFromCentreOfMassToBaseOfModel()), false);
+            ped->SetMoveSpeed(0.0f, 0.0f, 0.0f);
+            TestInputLook(ped, (float)interiorStep->args[2]);
+        }
+        if (!arrived) {
+            testInputHold = false;
+            snprintf(detail, sizeof(detail), "timed out after %llums area=%d state=%d",
+                     (unsigned long long)(now - testInputHoldStart), (int)CGame::currArea,
+                     (int)CEntryExitManager::GetEnterState());
+            PortDiagEvent("test input: enex", detail);
+            return;
+        }
+        testInteriorSettling = true;
+        testInputHoldStart = now;
+        testInputQuietSince = 0;
+        return;
+    }
     int requests = CStreaming::GetNumberModelsRequested();
     if (requests)
         testInputQuietSince = 0;
@@ -2061,9 +2242,11 @@ void TestInputCommandUpdate()
         TestInputDamageCreate(ped);
         return;
     }
+    const char *holdTag = testInteriorSettling ? "test input: enex" : "test input: warp";
+    testInteriorSettling = false;
     snprintf(detail, sizeof(detail), "%s after %llums requests=%d", loaded ? "loaded" : "timed out",
              (unsigned long long)(now - testInputHoldStart), requests);
-    PortDiagEvent("test input: warp", detail);
+    PortDiagEvent(holdTag, detail);
 }
 
 }  // namespace
@@ -3100,9 +3283,8 @@ int main(int argc, char **argv)
                 if (testDrawCompare && testControlLogged)
                     DrawCompareUpdate();
                 RsEventHandler(rsIDLE, (void *)TRUE);
-                // Flush this frame's diagnostic script output to the background worker.
-                if (testInputActive)
-                    PortDiagPoll();
+                // Flush pending diagnostic log lines to the background worker every frame.
+                PortDiagPoll();
                 // Record the player world coordinates for frame performance counters.
                 if (FindPlayerPed()) {
                     CVector place = FindPlayerCoors();
