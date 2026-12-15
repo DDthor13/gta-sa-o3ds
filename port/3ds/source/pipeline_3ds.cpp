@@ -1783,7 +1783,7 @@ bool ComputeBatchMeshKey(const RpGeometry *geom, const RpMesh *rpMesh, PortVehic
                          GPU_Primitive_t *outPrim, RwUInt32 *outExpIndices)
 {
     RpMaterial *mat = rpMesh->material;
-    if (!mat || rpMesh->numIndices == 0)
+    if (!mat || !rpMesh->indices || rpMesh->numIndices == 0 || geom->numVertices <= 0 || geom->numVertices > 0xFFFF)
         return false;
     if (!MeshPrimitive(geom->mesh->flags, outPrim))
         return false;
@@ -1961,6 +1961,8 @@ PanelBatch *BuildPanelBatch(RpAtomic *chassisAtomic, const ClumpBatchScan &scan)
     for (RwUInt16 c = 0; c < scan.candidateCount; c++) {
         const BatchCandidate &cand = scan.candidates[c];
         RpGeometry *pg = RpAtomicGetGeometry(cand.atomic);
+        if (pg->lockedSinceLastInst != 0)
+            continue;
         if ((pg->flags & PORT_VEH_BATCH_GEOM_FLAG_MASK) != chassisMaskedFlags)
             continue;
         if ((CVisibilityPlugins::GetAtomicId(cand.atomic) & VEHICLE_ATOMIC_PIPE_NO_EXTRA_PASSES) != chassisScorch)
@@ -2499,7 +2501,8 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
     }
     PortRenderSetDayNight(balance);
     if (data && data->callback) {
-        CallbackDraw draw = {entry, PortVehiclePanelBatchGetRenderEntry(atomic), render, lit, skinned, false, false};
+        RwResEntry *batchEntry = instance->pack.packed ? NULL : PortVehiclePanelBatchGetRenderEntry(atomic);
+        CallbackDraw draw = {entry, batchEntry, render, lit, skinned, false, false};
         callbackDraw = draw;
         data->callback(entry, atomic, rpATOMIC, geometry->flags);
         callbackDraw.entry = NULL;

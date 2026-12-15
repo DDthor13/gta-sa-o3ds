@@ -41,9 +41,10 @@ int PortSkinQueueReserve(PortSkinQueue *queue)
 
 void PortSkinQueuePublish(PortSkinQueue *queue, int job)
 {
-    // Job data before the state
+    // Job data before state, and state visible before waking the worker
     __sync_synchronize();
     queue->state[job] = PORT_SKIN_JOB_QUEUED;
+    __sync_synchronize();
     LightEvent_Signal(&queue->work);
 }
 
@@ -64,9 +65,10 @@ void PortSkinQueueSleep(PortSkinQueue *queue)
 
 void PortSkinQueueDone(PortSkinQueue *queue, int job)
 {
-    // Output before the state
+    // Output before state, and state visible before waking the waiter
     __sync_synchronize();
     queue->state[job] = PORT_SKIN_JOB_DONE;
+    __sync_synchronize();
     LightEvent_Signal(&queue->done);
 }
 

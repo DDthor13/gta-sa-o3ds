@@ -666,6 +666,7 @@ struct DirectState {
     // Written at the next draw
     bool boolsPending;
     bool cachePending;
+    bool farDirty;
     // Units enabled on the GPU
     u8 units;
     // Handed back to citro3d at exit
@@ -997,6 +998,7 @@ struct RenderContext {
     RwRaster *passRaster;
     RasterData *passRasterData;
     C3D_Tex *passTexture;
+    bool passTextureValid;
     PendingFilter colourFilter;
     DebugFilter debugFilter;
     DebugClass debugClasses[PORT_DRAW_CLASSES];
@@ -1315,16 +1317,17 @@ void SetIntUniform(RenderContext &c, int id, int x, int y, int z, int w)
         Emit(c, GPUREG_VSH_INTUNIFORM_I0 + (id - 0x60), 0xF, packed);
 }
 
-void EmitTextureWords(RenderContext &c, int unit, const C3D_Tex *texture, u32 param, u32 address)
+void EmitTextureWords(RenderContext &c, int unit, const C3D_Tex *texture, u32 border, u32 dim, u32 param,
+                      u32 lodParam, u8 fmt, u32 address)
 {
     static const u32 firstRegister[3] = {GPUREG_TEXUNIT0_BORDER_COLOR, GPUREG_TEXUNIT1_BORDER_COLOR,
                                          GPUREG_TEXUNIT2_BORDER_COLOR};
     static const u32 typeRegister[3] = {GPUREG_TEXUNIT0_TYPE, GPUREG_TEXUNIT1_TYPE, GPUREG_TEXUNIT2_TYPE};
     if (!DirectRoom(c, 10))
         return;
-    u32 values[5] = {texture->border, texture->dim, param, texture->lodParam, address >> 3};
+    u32 values[5] = {border, dim, param, lodParam, address >> 3};
     EmitWrites(c, firstRegister[unit], true, values, 5);
-    Emit(c, typeRegister[unit], 0xF, texture->fmt & 0xF);
+    Emit(c, typeRegister[unit], 0xF, fmt & 0xF);
     c.direct.unitTexture[unit] = (C3D_Tex *)texture;
     c.direct.changedUnits |= (u8)BIT(unit);
     c.direct.cachePending = true;
@@ -1332,7 +1335,8 @@ void EmitTextureWords(RenderContext &c, int unit, const C3D_Tex *texture, u32 pa
 
 void EmitTexture(RenderContext &c, int unit, const C3D_Tex *texture)
 {
-    EmitTextureWords(c, unit, texture, texture->param, osConvertVirtToPhys(texture->data));
+    EmitTextureWords(c, unit, texture, texture->border, texture->dim, texture->param, texture->lodParam,
+                     (u8)(texture->fmt & 0xF), osConvertVirtToPhys(texture->data));
 }
 
 // Updates one TEV stage when dirty; colour-only changes emit one register
@@ -1475,7 +1479,17 @@ void ExitDirect(RenderContext &c)
         __C3D_Context.flags |= BIT(1);
     for (int unit = 0; unit < 3; unit++)
         if (c.direct.changedUnits & BIT(unit))
-            C3D_TexBind(unit, c.direct.unitTexture[unit]);
+            C3D_TexBind(unit, c.direct.unitTexture[unit] ? c.direct.unitTexture[unit] : &whiteTexture);
+    if (c.direct.farDirty) {
+        if (!(c.direct.changedUnits & BIT(0)))
+            C3D_TexBind(0, c.native.texture ? c.native.texture : &whiteTexture);
+        if (!(c.direct.changedUnits & BIT(1)))
+            C3D_TexBind(1, &fogRamp);
+        if (!(c.direct.changedUnits & BIT(2)))
+            C3D_TexBind(2, c.passTexture ? c.passTexture : &whiteTexture);
+    } else if (c.direct.cachePending && !(c.direct.changedUnits & BIT(0))) {
+        C3D_TexBind(0, c.native.texture ? c.native.texture : &whiteTexture);
+    }
     for (int id = 0; id < 6; id++)
         if (c.direct.changedStages & BIT(id))
             C3D_SetTexEnv(id, &c.direct.stage[id]);
@@ -1504,6 +1518,7 @@ void ExitDirect(RenderContext &c)
     c.direct.effects = 0;
     c.direct.boolsPending = false;
     c.direct.cachePending = false;
+    c.direct.farDirty = false;
 }
 
 // Encode PICA200 vertex buffer padding components in 4-to-16-byte chunks
@@ -2240,7 +2255,9 @@ bool DemoteVramGameTexture(RasterData *data, bool gpuAlreadyIdle, bool immediate
 {
     if (!data || !data->allocated || !data->vram || !data->vramGameTex)
         return false;
-    // Drain any in-flight Core 2 far-list job before relocating a VRAM texture pointer.
+    // Stop recording or drain any in-flight far-list job before relocating VRAM storage.
+    if (farVerify.recording)
+        FarBreak(FAR_BREAK_PART);
     if (farVerify.listPending)
         CollectFarList();
     size_t bytes = data->gpuBytes;
@@ -2259,6 +2276,8 @@ bool DemoteVramGameTexture(RasterData *data, bool gpuAlreadyIdle, bool immediate
     if (!gpuAlreadyIdle) {
         if (!frameActive)
             C3Di_RenderQueueWaitDone();
+        else if (PortGpuWords(mainContext.writer) > 0 || (__C3D_Context.flags & BIT(1)) != 0)
+            FlushAndSplitFrame(4);
         DrainGxQueueNow();
     }
     // Clean dirty D-cache lines before DMA write so eviction cannot overwrite texels.
@@ -2532,13 +2551,13 @@ void WriteTexel(RasterData *data, RwUInt32 level, RwUInt32 x, RwUInt32 y, RwUInt
     }
 }
 
-// Rebinding clears the GPU texture cache
+// Rebinding clears the GPU texture cache while keeping bound pointers visible to ForgetBoundRaster
 void TextureContentsChanged(RenderContext &c, RasterData *data)
 {
     if (c.native.texture == &data->texture)
         c.native.textureValid = false;
     if (c.passTexture == &data->texture)
-        c.passTexture = NULL;
+        c.passTextureValid = false;
 }
 
 // Morton X and Y bit masks from TiledOffset never overlap, so parts add
@@ -3083,7 +3102,10 @@ void InvalidateNativeState(RenderContext &c)
     c.native.bufferValid = false;
     // Force hardware scissor re-evaluation after full native state invalidation
     c.native.scissorValid = false;
+    c.passTextureValid = false;
 }
+
+void MarkWorldUniforms();
 
 // Reset shadow GPU state on main context after replaying an isolated far command list
 void InvalidateFarState(RenderContext &c)
@@ -3094,11 +3116,13 @@ void InvalidateFarState(RenderContext &c)
     c.direct.componentsValid = false;
     c.direct.boolsPending = true;
     c.direct.cachePending = true;
+    c.direct.farDirty = true;
     c.direct.units = 0xff;
     c.objectValid = false;
     c.passUniforms = true;
     if (c.localCount == 0)
         c.localCount = 1;
+    MarkWorldUniforms();
     C3D_BoolUnifsDirty[GPU_VERTEX_SHADER] = true;
 }
 
@@ -4192,9 +4216,13 @@ struct DrawTexture {
 };
 struct ResolvedTexture {
     C3D_Tex *texture;
+    u32 border;
+    u32 dim;
     u32 param;
     u32 previousParam;
+    u32 lodParam;
     u32 address;
+    u8 fmt;
     bool alpha;
     bool allocated;
     // Replaces texture alpha with primary alpha for opaque RGBA8 camera-raster copies
@@ -4209,7 +4237,7 @@ void StateTexture(const RenderContext &c, DrawTexture &texture)
     texture.addressV = c.state.addressV;
 }
 
-// Resolve texture pointer and update citro3d filter and wrap sampler words
+// Resolve texture pointer and snapshot immutable sampler words for Core 2 replay
 void ResolveTexture(const DrawTexture &source, ResolvedTexture &resolved)
 {
     RasterData *data = source.data;
@@ -4229,7 +4257,11 @@ void ResolveTexture(const DrawTexture &source, ResolvedTexture &resolved)
         else
             C3D_TexSetWrap(resolved.texture, WrapMode(source.addressU), WrapMode(source.addressV));
     }
+    resolved.border = resolved.texture->border;
+    resolved.dim = resolved.texture->dim;
     resolved.param = resolved.texture->param;
+    resolved.lodParam = resolved.texture->lodParam;
+    resolved.fmt = (u8)(resolved.texture->fmt & 0xF);
     resolved.address = osConvertVirtToPhys(resolved.texture->data);
 }
 
@@ -4240,7 +4272,8 @@ void ApplyTexture(RenderContext &c, const ResolvedTexture &resolved)
     if (!c.native.textureValid || texture != c.native.texture || resolved.param != resolved.previousParam) {
         if (c.direct.active) {
             c.boundUnits |= (u8)BIT(0);
-            EmitTextureWords(c, 0, texture, resolved.param, resolved.address);
+            EmitTextureWords(c, 0, texture, resolved.border, resolved.dim, resolved.param, resolved.lodParam,
+                             resolved.fmt, resolved.address);
         } else {
             BindTexture(c, 0, texture);
         }
@@ -6020,6 +6053,7 @@ void SendPart(RenderContext &c, gxCmdQueue_s *queue)
     bool reopen = c.writer.open;
     if (reopen)
         PortGpuCommit(c.writer);
+    EnsureGxQueueRoom(2);
     C3D_FrameSplit(GX_CMDLIST_FLUSH);
     if (reopen)
         PortGpuOpen(c.writer);
@@ -6567,9 +6601,10 @@ void ApplyPass(RenderContext &c, bool lit)
         C3D_TexSetFilterMipmap(texture, mipLinear ? GPU_LINEAR : GPU_NEAREST);
         C3D_TexSetWrap(texture, WrapMode(RwTextureGetAddressingU(pass.envTexture)),
                        WrapMode(RwTextureGetAddressingV(pass.envTexture)));
-        if (texture != c.passTexture || texture->param != param) {
+        if (!c.passTextureValid || texture != c.passTexture || texture->param != param) {
             BindTexture(c, 2, texture);
             c.passTexture = texture;
+            c.passTextureValid = true;
         }
         SetUniform(c, worldUniforms.envU, c.uniformCache.envU, c.uniformCache.envUValid, pass.envU[0], pass.envU[1],
                    pass.envU[2], pass.envU[3]);
@@ -6882,23 +6917,30 @@ void ReplayFarRecords(RenderContext &c, const PortFarRecords &records, u32 stopW
     }
 }
 
-// Pad and finalize the far command list, flushing CPU D-cache on the writing core
+// Flush framebuffer caches, pad, and finalize the far command list
 void CloseFarList()
 {
+    Emit(farVerify.context, GPUREG_FRAMEBUFFER_FLUSH, 0xF, 1);
+    Emit(farVerify.context, GPUREG_FRAMEBUFFER_INVALIDATE, 0xF, 1);
+    Emit(farVerify.context, GPUREG_EARLYDEPTH_CLEAR, 0xF, 1);
     Emit(farVerify.context, GPUREG_FINALIZE, 0xF, 0x12345678);
     if (PortGpuWords(farVerify.context.writer) & 3)
         Emit(farVerify.context, GPUREG_FINALIZE, 0xF, 0x12345678);
     PortGpuCommit(farVerify.context.writer);
-    u32 words = PortGpuWords(farVerify.context.writer);
-    if (words > 0)
-        GSPGPU_FlushDataCache(farVerify.farBuffer, words * sizeof(u32));
 }
 
 void QueueFarList()
 {
     u32 words = PortGpuWords(farVerify.context.writer);
-    EnsureGxQueueRoom(1);
+    if (words == 0)
+        return;
+    // Flush farBuffer on Core 0 after join to avoid concurrent Core 2 GSP IPC
+    GSPGPU_FlushDataCache(farVerify.farBuffer, words * sizeof(u32));
+    gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
+    EnsureGxQueueRoom(2);
     GX_ProcessCommandList(farVerify.farBuffer, words * sizeof(u32), GX_CMDLIST_FLUSH);
+    __C3D_Context.flags |= BIT(1);
+    gxCmdQueueRun(queue);
     parts.count++;
     farVerify.listStats.words += farVerify.broken ? 0 : words;
 }
@@ -7818,18 +7860,28 @@ void ForgetBoundRaster(RenderContext &c, RwRaster *raster, RasterData *data)
             break;
         bound = bound->parent;
     }
-    if (data && c.native.texture == &data->texture) {
-        BindTexture(c, 0, &whiteTexture);
+    if (data && (c.native.texture == &data->texture || c.direct.unitTexture[0] == &data->texture)) {
+        C3D_TexBind(0, &whiteTexture);
+        if (c.direct.active)
+            EmitTexture(c, 0, &whiteTexture);
         c.native.texture = &whiteTexture;
+        c.native.textureValid = false;
+        c.direct.unitTexture[0] = &whiteTexture;
     }
-    if (data && c.passTexture == &data->texture) {
-        BindTexture(c, 2, &whiteTexture);
+    if (data && (c.passTexture == &data->texture || c.direct.unitTexture[2] == &data->texture)) {
+        C3D_TexBind(2, &whiteTexture);
+        if (c.direct.active)
+            EmitTexture(c, 2, &whiteTexture);
         c.passTexture = NULL;
+        c.passTextureValid = false;
+        c.direct.unitTexture[2] = &whiteTexture;
     }
 }
 
 RwBool RasterDestroy(void *, void *rasterIn, RwInt32)
 {
+    if (farVerify.recording)
+        FarBreak(FAR_BREAK_PART);
     if (farVerify.listPending)
         CollectFarList();
     RwRaster *raster = (RwRaster *)rasterIn;
@@ -7962,6 +8014,8 @@ bool EnsureCameraCopyStorage(RasterData *data, const PortCameraCopyLayout &layou
     if (data->allocated && data->texture.width == (u16)layout.texWidth &&
         data->texture.height == (u16)layout.texHeight && data->texture.fmt == GPU_RGBA8)
         return true;
+    if (farVerify.listPending)
+        CollectFarList();
     if (data->allocated)
         ReleaseRaster(*data);
     bool inVram = C3D_TexInitVRAM(&data->texture, (u16)layout.texWidth, (u16)layout.texHeight, GPU_RGBA8);
@@ -8043,13 +8097,7 @@ RwBool RasterRenderFast(void *srcIn, void *rectIn, RwInt32)
     FlushForGpu(transientBuffer + parts.flushed, transientUsed - parts.flushed);
     parts.flushed = transientUsed;
     PortGpuFrameFlush();
-    gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
-    if (queue->numEntries + 3 > queue->maxEntries) {
-        gxCmdQueueRun(queue);
-        gxCmdQueueWait(queue, -1);
-        gxCmdQueueStop(queue);
-        gxCmdQueueClear(queue);
-    }
+    EnsureGxQueueRoom(4);
     C3D_FrameSplit(GX_CMDLIST_FLUSH);
     if (!data->cameraCleared) {
         GX_MemoryFill((u32 *)data->texture.data, 0, (u32 *)((u8 *)data->texture.data + layout.totalBytes),
@@ -8271,10 +8319,7 @@ void ApplyBottomModeBeforeFrame()
     if (wantBottom == bottomOutputActive && wantDiag == bottomDiagActive)
         return;
 
-    if (gxCmdQueueWait(&__C3D_Context.gxQueue, -1)) {
-        gxCmdQueueStop(&__C3D_Context.gxQueue);
-        gxCmdQueueClear(&__C3D_Context.gxQueue);
-    }
+    WaitGxQueueIdle();
 
     if (wantBottom) {
         PortDiagScreenSetPaused(true);
@@ -8436,6 +8481,7 @@ RwBool RasterShow(void *, void *, RwInt32)
         u64 frameEndTicks = frameEndTick > prevPaceExitTick ? frameEndTick - prevPaceExitTick : 0;
         prevFrameEndMs = (float)((double)frameEndTicks * 1000.0 / (double)SYSCLOCK_ARM11);
         hasPrevFrameEndMs = true;
+        EnsureGxQueueRoom(4);
         C3D_FrameEnd(GX_CMDLIST_FLUSH);
         if (commandChecksum.enabled) {
             char listParts[96] = {0};
@@ -8522,6 +8568,8 @@ bool EnsureOffscreenTarget(RasterData *data, int width, int height)
         return true;
     if (width < 8 || height < 8 || width != height || width > 256 || (width & (width - 1)) != 0)
         return false;
+    if (farVerify.listPending)
+        CollectFarList();
     C3D_RenderTarget *target = NULL;
     for (;;) {
         if (C3D_TexInitVRAM(&data->texture, (u16)width, (u16)height, GPU_RGBA8)) {
@@ -8570,23 +8618,26 @@ bool EnsureFrameBegun(bool forTopTarget)
     if (!topTarget)
         return false;
     u64 frameBeginStart = svcGetSystemTick();
-    if (!C3D_FrameBegin(0))
-        return false;
+    C3Di_RenderQueueWaitDone();
     u64 frameBeginDone = svcGetSystemTick();
+    float lastGpuDrawMs = C3D_GetDrawingTime();
     if (hasPrevFrameEndMs) {
         u64 gpuWaitTicks = frameBeginDone > frameBeginStart ? frameBeginDone - frameBeginStart : 0;
         float gpuWaitMs = (float)((double)gpuWaitTicks * 1000.0 / (double)SYSCLOCK_ARM11);
         lastCompletedFrameMs =
-            Port3dsStereoCompletedFrameMs(prevFrameActiveCpuMs, gpuWaitMs, prevFrameEndMs, C3D_GetDrawingTime());
+            Port3dsStereoCompletedFrameMs(prevFrameActiveCpuMs, gpuWaitMs, prevFrameEndMs, lastGpuDrawMs);
         hasCompletedFrameTiming = true;
     }
     prevPaceExitTick = paceExitTick;
     firstGpuSubmitTick = 0;
-    PortCountersFrameBegin(start, synced, PortCountersNow(), C3D_GetDrawingTime());
+    PortCountersFrameBegin(start, synced, PortCountersNow(), lastGpuDrawMs);
     PortGpuReleaseFrameBegin();
     frameSerial++;
-    frameActive = true;
+    // Run VRAM texture promotions while citro3d is outside an active frame
     PromoteVramGameTextures();
+    if (!C3D_FrameBegin(0))
+        return false;
+    frameActive = true;
     bloomUsedThisFrame = false;
     bottomWasBoundThisFrame = false;
     PortStereoRecorderReset(stereo3dSlices);
@@ -9293,22 +9344,13 @@ bool PortRenderGrabTopScreen(RwUInt8 *rgbxOut, int width, int height)
             FlushForGpu(transientBuffer + parts.flushed, transientUsed - parts.flushed);
             parts.flushed = transientUsed;
             PortGpuFrameFlush();
-            gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
-            if (queue->numEntries + 3 > queue->maxEntries) {
-                gxCmdQueueRun(queue);
-                gxCmdQueueWait(queue, -1);
-                gxCmdQueueStop(queue);
-                gxCmdQueueClear(queue);
-            }
+            EnsureGxQueueRoom(3);
             C3D_FrameSplit(GX_CMDLIST_FLUSH);
             u32 inDim = GX_BUFFER_DIM(topTargetWidth, topTargetHeight);
             u32 outDim = GX_BUFFER_DIM(outW, outH);
             GX_DisplayTransfer((u32 *)topTarget->frameBuf.colorBuf, inDim, (u32 *)linear, outDim,
                                PortTop2DTransferFlags(activeTop2DMode));
-            gxCmdQueueRun(queue);
-            gxCmdQueueWait(queue, -1);
-            gxCmdQueueStop(queue);
-            gxCmdQueueClear(queue);
+            DrainGxQueueNow();
             GSPGPU_InvalidateDataCache(linear, transferBytes);
             UnrotateBgr8ToRgbx(linear, outW, outH, rgbxOut);
             linearFree(linear);
@@ -9566,6 +9608,8 @@ void Port3dsGenerateMipmaps(RwRaster *raster)
             free(bufB);
             return;
         }
+        if (farVerify.listPending)
+            CollectFarList();
         ForgetBoundRaster(mainContext, raster, data);
         ReleaseTextureStorage(data->texture.data, data->gpuBytes);
         data->texture = newTex;
@@ -10055,6 +10099,8 @@ void PortRenderReleaseOffscreenTarget(RwRaster *raster)
     RasterData *data = GetRasterData(raster);
     if (!data || !data->offscreenTarget)
         return;
+    if (farVerify.listPending)
+        CollectFarList();
     ForgetBoundRaster(mainContext, raster, data);
     QueueRenderTargetDelete(data->offscreenTarget, data->allocated ? data->texture.data : NULL, data->offscreenBytes);
     data->offscreenTarget = NULL;

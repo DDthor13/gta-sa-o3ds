@@ -677,6 +677,7 @@ void Worker(void *)
             farJobEntry(farJobArgument);
             __sync_synchronize();
             farJobState = FAR_JOB_DONE;
+            __sync_synchronize();
             LightEvent_Signal(&farJobDone);
             PortThreadsBusy(PORT_THREAD_SKIN, start);
             continue;
@@ -1213,8 +1214,10 @@ bool PortSkinJobsFarStart(PortSkinFarJobEntry entry, void *argument)
         return false;
     farJobEntry = entry;
     farJobArgument = argument;
+    LightEvent_Clear(&farJobDone);
     __sync_synchronize();
     farJobState = FAR_JOB_QUEUED;
+    __sync_synchronize();
     LightEvent_Signal(&queue.work);
     return true;
 }
