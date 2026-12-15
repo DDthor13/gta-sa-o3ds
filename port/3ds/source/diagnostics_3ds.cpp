@@ -4,6 +4,7 @@
 #include "counters_3ds.h"
 #include "diagnostics_3ds.h"
 #include "diagnostics_screen_3ds.h"
+#include "memory_3ds.h"
 #include "suspend_3ds.h"
 #include "threads_3ds.h"
 
@@ -27,19 +28,19 @@ const unsigned int MAX_FAILURE_DETAILS = 48;
 const unsigned int RECENT_FAILURE_COUNT = 16;
 const char LOG_PATH[] = "sdmc:/3ds/gtasa/user/headless.log";
 const char PREVIOUS_LOG_PATH[] = "sdmc:/3ds/gtasa/user/headless.prev.log";
-// Measurement log path for scripted test runs.
+// Measurement log path for scripted runs that never rotates across intervals.
 const char MEASURE_PATH[] = "sdmc:/3ds/gtasa/user/measure.log";
 const size_t MEASURE_LIMIT = 2 * 1024 * 1024;
-// Room for the line that says the limit was reached
+// Reserve trailing bytes for the line noting that the limit was reached.
 const size_t MEASURE_RESERVE = 128;
 const size_t MEASURE_BUFFER_BYTES = 8192;
 const int LOG_FLAGS = O_WRONLY | O_CREAT | O_APPEND;
-// Rotation worker stack and priority, placed below stream and skinning threads.
-const size_t ROTATE_STACK_BYTES = 16 * 1024;
-const int ROTATE_PRIORITY = 0x32;
-// Periodic reports flush in a single append per interval.
+// Persistent worker stack and priority, placed below mixer, stream, reader, and skin threads.
+const size_t LOG_STACK_BYTES = 16 * 1024;
+const int LOG_PRIORITY = 0x32;
+// Periodic reports batch into a single append once per interval.
 const unsigned long long REPORT_INTERVAL_MS = 10000;
-const size_t REPORT_BUFFER_BYTES = 8192;
+const size_t REPORT_BUFFER_BYTES = 16384;
 
 // Kept open across writes and flushed alongside the main log without rotation.
 int measureFile = -1;
@@ -54,40 +55,41 @@ const size_t HEADER_LINES = sizeof(HEADER_PREFIXES) / sizeof(HEADER_PREFIXES[0])
 char headerLine[HEADER_LINES][384];
 size_t headerLength[HEADER_LINES];
 
+// Acquired only by callers and never by the persistent background worker thread.
 LightLock diagnosticLock;
 bool diagnosticReady;
 char recentFailures[RECENT_FAILURE_COUNT][320];
 unsigned int recentFailureNext;
 unsigned int recentFailureSize;
 unsigned int failureDetailCount;
-// Log kept open; critical writes call fsync
+// Main log descriptor stays open across writes and syncs on critical events.
 int logFile = -1;
 size_t logSize;
 char reportBuffer[REPORT_BUFFER_BYTES];
 size_t reportUsed;
 unsigned long long reportWritten;
-// Background worker state for log rotation and periodic buffered appends.
-// - rotating: worker holds the log file descriptor while lines buffer
-// - jobAppends: worker flushes handed-off report and measurement buffers
-bool rotating;
-int retiredFile = -1;
-size_t retiredSize;
-volatile int rotatedFile = -1;
-volatile size_t rotatedSize;
-volatile unsigned rotationUs;
-volatile bool rotationDone;
+// Persistent worker synchronization and double-buffered handoff state:
+// - workerBusy: worker owns job buffers and log descriptor until cleared
+// - workerOwnsFd: worker holds logFile until the caller reclaims it
+Thread workerThread;
+PortWorkerStackWatermark workerWatermark;
+LightEvent workEvent;
+LightEvent doneEvent;
+volatile bool workerBusy;
+volatile bool workerQuit;
+volatile bool workerOwnsFd;
+volatile int workerLogFile = -1;
+volatile size_t workerLogSize;
+int workerMeasureFile = -1;
 volatile bool jobRotated;
-bool jobAppends;
+volatile unsigned rotationUs;
 char jobBuffer[REPORT_BUFFER_BYTES];
 size_t jobUsed;
 char jobMeasure[MEASURE_BUFFER_BYTES];
 size_t jobMeasureUsed;
-// Worker thread reaped after taking its file descriptor; gate guards threadCreate.
-Thread rotateThread;
-LightLock rotateGate;
-// Buffers scripted run event lines into the worker queue until handed off.
+// Tracks scripted snap flushing and whether buffered lines await per-frame handoff.
 bool scriptLines;
-bool scriptPending;
+volatile bool pendingLines;
 // Reentrancy depth tracking whether the current thread runs inside diagnostic logging.
 __thread int diagnosticDepth;
 
@@ -98,7 +100,7 @@ void EnsureUserDirectory()
     mkdir(PortGameUserDirectory(), 0755);
 }
 
-// Critical writes flush via fsync, not O_SYNC
+// Critical writes flush via fsync instead of opening the descriptor with O_SYNC.
 bool OpenLog()
 {
     if (logFile >= 0)
@@ -129,15 +131,14 @@ size_t WriteAll(int file, const char *data, size_t length)
 }
 
 // Flushes handed-off measurement and report buffers, then rotates the log if over limit.
-// - worker: non-NULL when running on the background worker thread
-void RotateMain(void *worker)
+void RunJob()
 {
     u64 start = svcGetSystemTick();
     diagnosticDepth++;
-    if (jobMeasureUsed)
-        WriteAll(measureFile, jobMeasure, jobMeasureUsed);
-    int file = retiredFile;
-    size_t size = retiredSize;
+    if (jobMeasureUsed && workerMeasureFile >= 0)
+        WriteAll(workerMeasureFile, jobMeasure, jobMeasureUsed);
+    int file = workerLogFile;
+    size_t size = workerLogSize;
     if (jobUsed && file >= 0)
         size += WriteAll(file, jobBuffer, jobUsed);
     bool rotate = file >= 0 && size > LOG_SIZE_LIMIT;
@@ -151,70 +152,74 @@ void RotateMain(void *worker)
         off_t opened = file >= 0 ? lseek(file, 0, SEEK_END) : 0;
         size = opened > 0 ? (size_t)opened : 0;
     }
-    rotatedSize = size;
-    rotatedFile = file;
+    workerLogSize = size;
+    workerLogFile = file;
     jobRotated = rotate;
     rotationUs = (unsigned)((svcGetSystemTick() - start) / (SYSCLOCK_ARM11 / 1000000));
-    // Wait for the creator to finish storing rotateThread before retiring for reaping.
-    if (worker) {
-        LightLock_Lock(&rotateGate);
-        LightLock_Unlock(&rotateGate);
-        PortThreadRetire(threadGetCurrent());
-    }
     diagnosticDepth--;
-    __sync_synchronize();
-    rotationDone = true;
 }
 
-// Hands the active log descriptor and prepared job state to a background worker.
-void StartWorker()
+// Persistent worker loop that services handed-off flushes without touching diagnosticLock.
+void WorkerMain(void *)
 {
-    retiredFile = logFile;
-    retiredSize = logSize;
-    logFile = -1;
-    rotationDone = false;
-    rotating = true;
-    // Core 2 when the reader got it
+    for (;;) {
+        LightEvent_Wait(&workEvent);
+        __sync_synchronize();
+        if (!workerBusy && workerQuit)
+            break;
+        if (!workerBusy)
+            continue;
+        RunJob();
+        __sync_synchronize();
+        workerBusy = false;
+        __sync_synchronize();
+        LightEvent_Signal(&doneEvent);
+    }
+    PortMemoryWorkerStackLeave(&workerWatermark);
+}
+
+// Lazily creates the persistent worker thread on core 2 with default-core fallback.
+bool EnsureWorker()
+{
+    if (workerThread)
+        return true;
+    if (!PortMemoryWorkerStackAlloc(LOG_STACK_BYTES))
+        return false;
+    LightEvent_Init(&workEvent, RESET_ONESHOT);
+    LightEvent_Init(&doneEvent, RESET_ONESHOT);
+    workerQuit = false;
+    // Place the worker on core 2 when the reader runs there.
     int core = PortThreadCore(PORT_THREAD_READER) == 2 ? 2 : -2;
-    // Gate stays locked until rotateThread holds the created thread handle.
-    LightLock_Lock(&rotateGate);
-    rotateThread = threadCreate(RotateMain, &rotateThread, ROTATE_STACK_BYTES, ROTATE_PRIORITY, core, false);
-    if (!rotateThread && core != -2)
-        rotateThread = threadCreate(RotateMain, &rotateThread, ROTATE_STACK_BYTES, ROTATE_PRIORITY, -2, false);
-    LightLock_Unlock(&rotateGate);
-    if (rotateThread)
-        return;
-    // No thread: rotate here, as before
-    RotateMain(NULL);
-}
-
-// Starts a rotation-only worker job with no buffered lines attached.
-void StartRotation()
-{
-    jobAppends = false;
-    jobUsed = 0;
-    jobMeasureUsed = 0;
-    StartWorker();
+    PortMemoryWorkerStackPrepare(&workerWatermark, LOG_STACK_BYTES);
+    workerThread = threadCreate(WorkerMain, NULL, LOG_STACK_BYTES, LOG_PRIORITY, core, false);
+    if (!workerThread && core != -2) {
+        PortMemoryWorkerStackPrepare(&workerWatermark, LOG_STACK_BYTES);
+        workerThread = threadCreate(WorkerMain, NULL, LOG_STACK_BYTES, LOG_PRIORITY, -2, false);
+    }
+    if (!workerThread) {
+        PortMemoryWorkerStackCancel(&workerWatermark);
+        PortMemoryWorkerStackFree(LOG_STACK_BYTES);
+        return false;
+    }
+    return true;
 }
 
 size_t FormatLine(char *line, size_t size, const char *text);
 
-// Takes the worker's file, waiting if needed
-void FinishRotation()
+// Reclaims the log descriptor after a completed job and records rotation timing.
+void ReclaimWorker()
 {
-    while (!rotationDone)
-        svcSleepThread(1000000);
+    if (!workerOwnsFd || workerBusy)
+        return;
     __sync_synchronize();
-    // Reap the worker thread handle after it finishes and signals completion.
-    if (rotateThread)
-        PortThreadReap(rotateThread);
-    rotateThread = NULL;
-    logFile = rotatedFile;
-    logSize = rotatedSize;
-    rotating = false;
-    jobAppends = false;
-    // Append-only worker jobs skip log rotation when still under the size limit.
-    if (!jobRotated)
+    logFile = workerLogFile;
+    logSize = workerLogSize;
+    workerLogFile = -1;
+    workerLogSize = 0;
+    workerOwnsFd = false;
+    bool rotated = jobRotated;
+    jobRotated = false;
+    if (!rotated)
         return;
     char text[64];
     snprintf(text, sizeof(text), "log rotated: worker=%uus", rotationUs);
@@ -223,7 +228,61 @@ void FinishRotation()
     if (length && reportUsed + length <= sizeof(reportBuffer)) {
         memcpy(reportBuffer + reportUsed, line, length);
         reportUsed += length;
+        pendingLines = true;
     }
+}
+
+// Waits for an in-flight worker job via doneEvent and reclaims the descriptor.
+void DrainWorker()
+{
+    while (workerBusy)
+        LightEvent_Wait(&doneEvent);
+    __sync_synchronize();
+    ReclaimWorker();
+}
+
+// Hands prepared job buffers and descriptor ownership to the worker or runs inline.
+void DispatchJob()
+{
+    workerLogFile = logFile;
+    workerLogSize = logSize;
+    workerMeasureFile = measureFile;
+    logFile = -1;
+    workerOwnsFd = true;
+    jobRotated = false;
+    if (EnsureWorker()) {
+        __sync_synchronize();
+        workerBusy = true;
+        __sync_synchronize();
+        LightEvent_Signal(&workEvent);
+        return;
+    }
+    RunJob();
+    ReclaimWorker();
+}
+
+// Starts a rotation-only worker job with no buffered lines attached.
+void StartRotation()
+{
+    jobUsed = 0;
+    jobMeasureUsed = 0;
+    DispatchJob();
+}
+
+// Stops and joins the persistent worker thread cleanly during shutdown or exit.
+void StopWorker()
+{
+    DrainWorker();
+    if (!workerThread)
+        return;
+    workerQuit = true;
+    __sync_synchronize();
+    LightEvent_Signal(&workEvent);
+    threadJoin(workerThread, U64_MAX);
+    threadFree(workerThread);
+    workerThread = NULL;
+    workerQuit = false;
+    PortMemoryWorkerStackFree(LOG_STACK_BYTES);
 }
 
 void Append(const char *data, size_t length)
@@ -273,7 +332,22 @@ bool IsMeasurement(const char *text)
     return IsSnap(text);
 }
 
-// Pending bytes out; sync on critical writes
+bool IsShutdownEvent(const char *event)
+{
+    return strcmp(event, "shutdown") == 0 || strcmp(event, "clean exit") == 0;
+}
+
+// Identifies lifecycle and failure events that flush and fsync synchronously on callers.
+bool IsCriticalEvent(const char *event, const char *detail)
+{
+    if (IsShutdownEvent(event) || strcmp(event, "build") == 0 || strcmp(event, "memory grant") == 0 ||
+        strcmp(event, "memory grant halt") == 0 || strcmp(event, "state") == 0 || strcmp(event, "startup") == 0 ||
+        strcmp(event, "startup failed") == 0 || strcmp(event, "texcache unavailable") == 0)
+        return true;
+    return strcmp(event, "screen") == 0 && detail && strcmp(detail, "pages written") == 0;
+}
+
+// Writes pending measurement bytes to storage and optionally syncs the descriptor.
 void FlushMeasurement(bool sync = false)
 {
     if (measureFile < 0)
@@ -297,19 +371,19 @@ void HandOff();
 
 void AddMeasurement(const char *line, size_t length)
 {
-    // Hand buffered script lines to an idle worker before flushing synchronously.
-    if (measureUsed + length > sizeof(measureBuffer) && scriptLines)
+    // Hand buffered measurement lines to an idle worker before flushing synchronously.
+    if (measureUsed + length > sizeof(measureBuffer))
         HandOff();
-    // Wait if an append worker currently owns the measurement and log descriptors.
-    if (measureUsed + length > sizeof(measureBuffer) && rotating && jobAppends)
-        FinishRotation();
+    // Wait for an active worker before touching the shared measurement descriptor directly.
+    if (measureUsed + length > sizeof(measureBuffer) && workerBusy)
+        DrainWorker();
     if (measureUsed + length > sizeof(measureBuffer))
         FlushMeasurement();
     memcpy(measureBuffer + measureUsed, line, length);
     measureUsed += length;
 }
 
-// A measurement line joins the file
+// Appends matching lines to the measurement buffer and caches start-up header lines.
 void QueueMeasurement(const char *text, const char *line, size_t length)
 {
     // Cache start-up header lines so each measurement run replays them first.
@@ -336,29 +410,16 @@ void QueueMeasurement(const char *text, const char *line, size_t length)
     AddMeasurement(line, length);
 }
 
-// Appends pending reports and the current line to the main log file.
-// - wait: finish any active rotation immediately instead of buffering
-// - sync: fsync descriptors on failures, exits, or explicit dumps
-// - active append jobs are always waited for so line ordering stays intact
-void WriteLog(const char *line, size_t length, bool wait = false, bool sync = false)
+// Drains any active worker, then appends buffered reports and the current line synchronously.
+// - sync: fsync descriptors on lifecycle checkpoints, failures, exits, or explicit dumps
+// - allowRotate: start a background rotation job when the write crosses the size limit
+void WriteLog(const char *line, size_t length, bool sync = false, bool allowRotate = true)
 {
     unsigned long long start = PortCountersNow();
-    if (rotating && (rotationDone || wait || sync || jobAppends))
-        FinishRotation();
-    // Flush buffered measurement lines alongside every main log flush.
+    DrainWorker();
     FlushMeasurement(sync);
-    // Rotating: the line joins the waiting reports
-    if (rotating && reportUsed + length <= sizeof(reportBuffer)) {
-        if (length)
-            memcpy(reportBuffer + reportUsed, line, length);
-        reportUsed += length;
-        PortCountersLog(start);
-        return;
-    }
-    if (rotating)
-        FinishRotation();
     if (OpenLog()) {
-        // One write call keeps it one append
+        // Combine buffered reports and current line into one write when they fit.
         if (reportUsed && length && reportUsed + length <= sizeof(reportBuffer)) {
             memcpy(reportBuffer + reportUsed, line, length);
             reportUsed += length;
@@ -369,24 +430,26 @@ void WriteLog(const char *line, size_t length, bool wait = false, bool sync = fa
         if (sync)
             fsync(logFile);
     }
-    // An unwritable log drops the reports
+    // Drop queued reports when the log descriptor cannot be opened for writing.
     reportUsed = 0;
-    scriptPending = false;
+    pendingLines = false;
     reportWritten = osGetTime();
-    // Start a background worker to rotate once the log exceeds its limit.
-    if (logFile >= 0 && logSize > LOG_SIZE_LIMIT)
+    if (allowRotate && logFile >= 0 && logSize > LOG_SIZE_LIMIT)
         StartRotation();
     PortCountersLog(start);
 }
 
-// Hands pending periodic reports and measurement buffers to a background worker.
-// - if a worker is already busy, reports wait for the next poll
+// Hands pending report and measurement buffers to the persistent worker without blocking.
 void QueueReports()
 {
     unsigned long long start = PortCountersNow();
-    if (rotating && rotationDone)
-        FinishRotation();
-    if (rotating) {
+    if (workerBusy) {
+        PortCountersLog(start);
+        return;
+    }
+    ReclaimWorker();
+    if (!reportUsed && !measureUsed) {
+        pendingLines = false;
         PortCountersLog(start);
         return;
     }
@@ -394,33 +457,31 @@ void QueueReports()
         WriteLog(NULL, 0);
         return;
     }
-    jobAppends = true;
     memcpy(jobBuffer, reportBuffer, reportUsed);
     jobUsed = reportUsed;
     reportUsed = 0;
-    scriptPending = false;
+    pendingLines = false;
     jobMeasureUsed = 0;
-    if (measureFile >= 0) {
+    if (measureFile >= 0 && measureUsed) {
         memcpy(jobMeasure, measureBuffer, measureUsed);
         jobMeasureUsed = measureUsed;
         measureSize += measureUsed;
         measureUsed = 0;
     }
     reportWritten = osGetTime();
-    StartWorker();
+    DispatchJob();
     PortCountersLog(start);
 }
 
-// Hands waiting buffered lines to an idle worker, or defers until the next poll.
+// Hands waiting buffered lines to the worker when idle, or defers until later.
 void HandOff()
 {
-    if (rotating && !rotationDone)
+    if (workerBusy)
         return;
     QueueReports();
 }
 
-// Appends a scripted event line to the report buffer for per-frame worker handoff.
-// - full buffer flushes synchronously rather than dropping lines
+// Buffers a routine event line for per-frame handoff to the background worker.
 void QueueEvent(const char *text)
 {
     char line[384];
@@ -431,27 +492,26 @@ void QueueEvent(const char *text)
     if (reportUsed + length > sizeof(reportBuffer))
         HandOff();
     if (reportUsed + length > sizeof(reportBuffer))
-        WriteLog(NULL, 0, true);
+        WriteLog(NULL, 0);
     memcpy(reportBuffer + reportUsed, line, length);
     reportUsed += length;
-    scriptPending = true;
+    pendingLines = true;
 }
 
-// Formats and writes an event line, optionally waiting for rotation and syncing.
-void WriteEvent(const char *text, bool wait = false, bool sync = false)
+// Formats and writes an event line synchronously, optionally syncing and allowing rotation.
+void WriteEvent(const char *text, bool sync = false, bool allowRotate = true)
 {
     char line[384];
     size_t length = FormatLine(line, sizeof(line), text);
     QueueMeasurement(text, line, length);
     if (length)
-        WriteLog(line, length, wait, sync);
+        WriteLog(line, length, sync, allowRotate);
 }
 
 void LockDiagnostics()
 {
     if (!diagnosticReady) {
         LightLock_Init(&diagnosticLock);
-        LightLock_Init(&rotateGate);
         diagnosticReady = true;
     }
     LightLock_Lock(&diagnosticLock);
@@ -473,7 +533,7 @@ bool SuppressFailure(const char *text)
     if (failureDetailCount >= MAX_FAILURE_DETAILS) {
         if (failureDetailCount == MAX_FAILURE_DETAILS) {
             failureDetailCount++;
-            WriteEvent("failure detail limit reached; later unique failures suppressed");
+            WriteEvent("failure detail limit reached; later unique failures suppressed", true);
         }
         return true;
     }
@@ -497,11 +557,8 @@ void PortDiagEvent(const char *event, const char *detail)
     else
         snprintf(text, sizeof(text), "%s", event);
 
-    // Shutdown and failure exits must wait for any running rotation before returning.
-    bool last = strcmp(event, "shutdown") == 0 || strcmp(event, "clean exit") == 0 ||
-                strcmp(event, "startup failed") == 0;
-    // Sync exits, startup failures, and explicit screen page dumps to storage.
-    bool sync = last || (strcmp(event, "screen") == 0 && detail && strcmp(detail, "pages written") == 0);
+    bool stop = IsShutdownEvent(event);
+    bool critical = IsCriticalEvent(event, detail);
     if (strcmp(event, "state") == 0)
         PortDiagScreenState(detail);
     else if (strcmp(event, "startup") == 0 || strcmp(event, "shutdown") == 0)
@@ -512,11 +569,14 @@ void PortDiagEvent(const char *event, const char *detail)
         PortDiagScreenState(event);
 
     LockDiagnostics();
-    // Scripted run lines buffer to the worker unless immediate flushing or sync is required.
-    if (scriptLines && !last && !sync)
+    // Critical lifecycle events drain and sync immediately; routine events queue off-thread.
+    if (critical) {
+        WriteEvent(text, true, !stop);
+        if (stop)
+            StopWorker();
+    } else {
         QueueEvent(text);
-    else
-        WriteEvent(text, last || sync, sync);
+    }
     UnlockDiagnostics();
     errno = savedError;
 }
@@ -531,19 +591,22 @@ void PortDiagFailure(const char *operation, const char *path, int error)
     LockDiagnostics();
     // Wait and sync immediately because a logged failure may precede a crash.
     if (!SuppressFailure(text))
-        WriteEvent(text, true, true);
+        WriteEvent(text, true);
     UnlockDiagnostics();
     errno = savedError;
 }
 
-// Writes and syncs an event line immediately, bypassing script buffering.
+// Writes and syncs an event line immediately, bypassing asynchronous worker buffering.
 void PortDiagEventNow(const char *event, const char *detail)
 {
     int savedError = errno;
     char text[360];
-    snprintf(text, sizeof(text), "%s: %s", event, detail);
+    if (detail)
+        snprintf(text, sizeof(text), "%s: %s", event, detail);
+    else
+        snprintf(text, sizeof(text), "%s", event);
     LockDiagnostics();
-    WriteEvent(text, true, true);
+    WriteEvent(text, true);
     UnlockDiagnostics();
     errno = savedError;
 }
@@ -563,15 +626,17 @@ void PortDiagReport(const char *event, const char *detail)
 
     LockDiagnostics();
     QueueMeasurement(text, line, length);
-    // Flush full buffers through the worker first, waiting synchronously if still full.
-    if (reportUsed + length > sizeof(reportBuffer))
-        QueueReports();
-    if (reportUsed + length > sizeof(reportBuffer))
-        WriteLog(NULL, 0, true);
-    memcpy(reportBuffer + reportUsed, line, length);
-    reportUsed += length;
+    if (length) {
+        // Flush full buffers through the worker first, waiting synchronously if still full.
+        if (reportUsed + length > sizeof(reportBuffer))
+            QueueReports();
+        if (reportUsed + length > sizeof(reportBuffer))
+            WriteLog(NULL, 0);
+        memcpy(reportBuffer + reportUsed, line, length);
+        reportUsed += length;
+    }
     // Script snap reports flush at the next frame poll or periodic interval.
-    scriptPending = scriptPending || (scriptLines && IsSnap(text));
+    pendingLines = pendingLines || (scriptLines && IsSnap(text));
     if (osGetTime() - reportWritten >= REPORT_INTERVAL_MS)
         QueueReports();
     UnlockDiagnostics();
@@ -583,9 +648,8 @@ void PortDiagMeasureBegin(const char *families)
 {
     int savedError = errno;
     LockDiagnostics();
-    // Wait for any active append worker that still holds the measurement descriptor.
-    if (rotating && jobAppends)
-        FinishRotation();
+    // Wait for any active worker that still holds the measurement descriptor.
+    DrainWorker();
     if (measureFile >= 0)
         close(measureFile);
     measureFile = -1;
@@ -615,7 +679,7 @@ void PortDiagMeasureBegin(const char *families)
     errno = savedError;
 }
 
-// Enables buffering scripted event lines off the caller thread onto the worker.
+// Enables flushing scripted snap report lines on the next per-frame poll.
 void PortDiagScriptLines(bool on)
 {
     LockDiagnostics();
@@ -623,14 +687,14 @@ void PortDiagScriptLines(bool on)
     UnlockDiagnostics();
 }
 
-// Hands waiting buffered lines to the worker once it becomes idle.
+// Hands waiting buffered lines to the persistent worker once it becomes idle.
 void PortDiagPoll()
 {
-    if (!scriptPending)
+    if (!pendingLines)
         return;
     int savedError = errno;
     LockDiagnostics();
-    if (scriptPending)
+    if (pendingLines)
         HandOff();
     UnlockDiagnostics();
     errno = savedError;
@@ -640,18 +704,17 @@ void PortDiagSuspend()
 {
     int savedError = errno;
     LockDiagnostics();
-    if (rotating)
-        FinishRotation();
-    // Flush buffered logs to SDMC without spawning a rotation worker during suspend.
+    DrainWorker();
+    // Flush buffered logs to storage while keeping the worker parked during suspend.
     if (measureFile >= 0)
         FlushMeasurement(true);
     if (reportUsed) {
         if (OpenLog())
             Append(reportBuffer, reportUsed);
         reportUsed = 0;
-        scriptPending = false;
         reportWritten = osGetTime();
     }
+    pendingLines = false;
     if (logFile >= 0)
         fsync(logFile);
     UnlockDiagnostics();
