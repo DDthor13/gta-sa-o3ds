@@ -10,6 +10,7 @@
 struct PortAudioStatsSnapshot {
     bool active;
     bool silentFallback;
+    bool openDspFallback;
     uint32_t outputUnderruns;
     uint32_t mixerPasses;
     uint32_t mixerBlocks;
@@ -26,7 +27,7 @@ struct PortAudioStatsSnapshot {
 extern "C" {
 #endif
 
-void PortAudioStatsInit(bool silentFallback);
+void PortAudioStatsInit(bool silentFallback, bool openDspFallback);
 void PortAudioStatsOutputPrimed();
 unsigned long long PortAudioStatsNow();
 unsigned long long PortAudioStatsElapsedUs(unsigned long long startTick);

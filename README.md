@@ -17,7 +17,7 @@ Port version `0.1.0` ([`port/3ds/VERSION`](port/3ds/VERSION)) is in **pre-public
 - **Menus and system:** Title and main menu, New Game, Save/Load/Delete, Pause menu, unstretched `400×240` frontend UI, hardware display brightness ramp, and native on-console texture cache conversion progress screens.
 - **Streaming open world and gameplay:** Streaming open world, combat, vehicles, and player outfit caching.
 - **Hardware-accelerated PICA200 rendering:** `400×240` top-screen rendering via `citro3d` with GPU vertex skinning, day/night vertex color blending, fog, lighting, vehicle environment and specular passes, sky/clouds/water, grass, coronas, shadows, screen post-effects, and optional effect toggles under `OPTIONS > DISPLAY SETUP > ADVANCED > VISUAL EFFECTS` (bloom/radiosity, player shadow, ped fragment lighting, stencil shadows, world reflections, high-quality vehicle/effects textures, and GPU skinning).
-- **NDSP audio:** `32728 Hz` NDSP stereo software mixer (`23` SFX channels plus streamed Vorbis music and dialogue) with automatic silent fallback if `dspfirm.cdc` is absent.
+- **NDSP audio:** `32728 Hz` NDSP stereo software mixer (`23` SFX channels plus streamed Vorbis music and dialogue); uses `sdmc:/3ds/dspfirm.cdc` when present, automatically falls back to bundled BSD-2-Clause OpenDSP firmware when `dspfirm.cdc` is absent, and falls back to silent mixing only if DSP initialization still fails.
 - **PC-compatible saves:** PC-compatible 32-bit saves (`GTASAsf1.b`–`GTASAsf8.b`), `gta_sa.set`, and `settings.ini` with FAT-safe atomic backup recovery.
 - **In-menu GitHub Releases auto-updater:** Built-in HTTPS updater (`Main Menu > UPDATE AVAILABLE` and `Options > CHECK FOR UPDATES`) with SemVer comparison and SHA-256 verification for both `.3dsx` and `.cia` packages.
 
@@ -31,7 +31,7 @@ Port version `0.1.0` ([`port/3ds/VERSION`](port/3ds/VERSION)) is in **pre-public
 ## Requirements
 
 1. **Console:** New Nintendo 3DS, New Nintendo 3DS XL, or New Nintendo 2DS XL running custom firmware (such as Luma3DS).
-2. **DSP firmware:** `sdmc:/3ds/dspfirm.cdc` on the SD card, dumped once on the console via Luma3DS Rosalina (`L + Down + Select` → `Miscellaneous options` → `Dump DSP firmware`, or using the `DSP1` homebrew app). Required for NDSP audio output; without it, the game runs muted.
+2. **DSP firmware (recommended, optional):** `sdmc:/3ds/dspfirm.cdc` on the SD card, dumped once on the console via Luma3DS Rosalina (`L + Down + Select` → `Miscellaneous options` → `Dump DSP firmware`, or using the `DSP1` homebrew app). Preferred when present; if absent, the port automatically loads the bundled BSD-2-Clause OpenDSP firmware for audio output.
 3. **SD space:** At least `6 GiB` free on a FAT32 SD card (`4.64 GiB` across the 407 clean PC 1.0 asset files, plus `698.96 MiB` for `textures.cache`, saves, and runtime caches).
 4. **PC 1.0 game data:** A downgraded **PC 1.0** copy of _Grand Theft Auto: San Andreas_ (`1.01`, Rockstar Games Launcher, and un-downgraded Steam installs are not supported directly). Expected file hashes:
 
@@ -51,7 +51,7 @@ Copy `anim/`, `audio/`, `data/`, `models/`, `text/`, and `stream.ini` (plus `gta
 ```text
 sdmc:/
 ├── 3ds/
-│   ├── dspfirm.cdc                    # Dumped once via Rosalina or DSP1; required for hardware audio
+│   ├── dspfirm.cdc                    # Optional dump via Rosalina or DSP1 (preferred; bundled OpenDSP fallback if absent)
 │   ├── gtasa-3ds.3dsx                 # Optional .3dsx executable (requires >= 69 MiB memory grant)
 │   └── gtasa/
 │       ├── anim/                      # Copied from PC 1.0 install
@@ -73,9 +73,9 @@ sdmc:/
 - **`.cia` (recommended):** Copy the `.cia` release (`Title ID 000400000F8A5A00`, product code `CTR-P-SA3D`) to `sdmc:/cias/` and install it with FBI. Installing as a title grants full `124 MiB` `SystemModeExt` memory, `804 MHz` clock with L2 cache, and Core 2 access.
 - **`.3dsx`:** Place at `sdmc:/3ds/gtasa-3ds.3dsx` (or `sdmc:/3ds/<folder>/<name>.3dsx`) and launch only under an environment providing at least `69 MiB` of application memory. Standard `64 MiB` Homebrew Launcher takeovers halt at startup with `"Not enough memory to start. ... Launch the installed title. The .3dsx start has too little memory."`
 
-### 3. Dump DSP firmware (`dspfirm.cdc`)
+### 3. Dump DSP firmware (`dspfirm.cdc`, recommended)
 
-On the console, open the Luma3DS Rosalina menu (`L + Down + Select`), choose **Miscellaneous options** → **Dump DSP firmware**, and wait for the confirmation prompt (alternatively, run the `DSP1` homebrew app once). This extracts the console's own DSP firmware to `sdmc:/3ds/dspfirm.cdc` once for all homebrew; without this file, NDSP initialization skips audio output and the game runs muted.
+On the console, open the Luma3DS Rosalina menu (`L + Down + Select`), choose **Miscellaneous options** → **Dump DSP firmware**, and wait for the confirmation prompt (alternatively, run the `DSP1` homebrew app once). This extracts the console's own DSP firmware to `sdmc:/3ds/dspfirm.cdc` once for all homebrew, and the port uses it whenever it is present. If `dspfirm.cdc` is absent, the port automatically loads the bundled BSD-2-Clause OpenDSP firmware so audio still works out of the box, falling back to silent mixing only if DSP initialization still fails.
 
 ### 4. Texture cache (`textures.cache`)
 
@@ -229,6 +229,7 @@ Third-party libraries and headers in `thirdparty/` and Windows build-time depend
 | `libogg-1.3.6` | `thirdparty/libogg-1.3.6` | BSD-3-Clause |
 | `libvorbis-1.3.7` | `thirdparty/libvorbis-1.3.7` | BSD-3-Clause |
 | `rg_etc1` `1.04` | `thirdparty/rg_etc1` | zlib License |
+| `OpenDSP` `v1.3.1` | `thirdparty/opendsp` | BSD-2-Clause |
 | Khronos GLES2 / EGL headers | `thirdparty/khronos` | MIT (`gl2.h`, `gl2ext.h`, `khrplatform.h`), Apache-2.0 (`gl2platform.h`, `egl.h`, `eglplatform.h`) |
 | Vulkan Headers `1.4.357` | `thirdparty/vulkan-headers-1.4.357` | Apache-2.0 OR MIT |
 | SilentPatch fixes | `thirdparty/silentpatch/LICENSE` (plain-source PC bug fixes) | MIT License |

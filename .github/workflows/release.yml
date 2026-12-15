@@ -244,7 +244,7 @@ jobs:
                   "",
                   "- **Console:** New Nintendo 3DS, New Nintendo 3DS XL, or New Nintendo 2DS XL running custom firmware such as Luma3DS (Old 3DS and Old 2DS models are not supported; startup requires at least `69 MiB` of application memory, `804 MHz` CPU with L2 cache, and Core 2 access).",
                   "- **SD space & PC 1.0 game files:** At least `6 GiB` free on a FAT32 SD card (`4.64 GiB` for clean PC 1.0 assets plus `~699 MiB` for `textures.cache` and runtime caches). Copy `anim/`, `audio/`, `data/`, `models/`, `text/`, `stream.ini`, and optional `gta3.ini` from a downgraded **PC 1.0** copy of _Grand Theft Auto: San Andreas_ into `sdmc:/3ds/gtasa/` (no game data is included in this release).",
-                  "- **DSP firmware (required for audio):** Dump `sdmc:/3ds/dspfirm.cdc` once on the console via Luma3DS Rosalina (`L + Down + Select` → `Miscellaneous options` → `Dump DSP firmware`, or using the `DSP1` homebrew app). Without `dspfirm.cdc`, NDSP skips audio output and the game runs muted.",
+                  "- **DSP firmware (recommended, optional):** Dump `sdmc:/3ds/dspfirm.cdc` once on the console via Luma3DS Rosalina (`L + Down + Select` → `Miscellaneous options` → `Dump DSP firmware`, or using the `DSP1` homebrew app). The port uses `dspfirm.cdc` when present and automatically falls back to bundled BSD-2-Clause OpenDSP firmware when absent.",
                   f"- **Package install:** Copy `{cia_name}` to `sdmc:/cias/` and install it with FBI (recommended; grants `124 MiB` `SystemModeExt` memory, `804 MHz` L2 cache, and Core 2 access), or copy `{dsx_name}` to `sdmc:/3ds/gtasa-3ds.3dsx` (requires an environment granting at least `69 MiB` of application memory). Verify downloads against `SHA256SUMS`.",
                   "- **Texture cache:** On first launch without `sdmc:/3ds/gtasa/texcache/textures.cache`, the console generates the ETC1 texture cache automatically before entering the menu (`medium` `rg_etc1` quality, resumable across restarts). Alternatively, build `texcache-convert` from `port/3ds/tools/texcache/` on a PC to precompute `textures.cache` and copy it to `sdmc:/3ds/gtasa/texcache/textures.cache`.",
                   "",
@@ -303,7 +303,7 @@ jobs:
               lines.extend([
                   "## Requirements & Install Reminder",
                   "",
-                  f"- Requires a New Nintendo 3DS / 2DS XL with Luma3DS, `6 GiB` free SD space, PC 1.0 files in `sdmc:/3ds/gtasa/`, and `sdmc:/3ds/dspfirm.cdc` dumped once via Luma3DS Rosalina (`L + Down + Select` → `Miscellaneous options` → `Dump DSP firmware`, or `DSP1`) for audio.",
+                  f"- Requires a New Nintendo 3DS / 2DS XL with Luma3DS, `6 GiB` free SD space, and PC 1.0 files in `sdmc:/3ds/gtasa/`. Dumped `sdmc:/3ds/dspfirm.cdc` (via Luma3DS Rosalina `L + Down + Select` → `Miscellaneous options` → `Dump DSP firmware`, or `DSP1`) is preferred for audio; bundled BSD-2-Clause OpenDSP firmware acts as an automatic fallback when absent.",
                   f"- Install `{cia_name}` with FBI (`sdmc:/cias/`) or copy `{dsx_name}` to `sdmc:/3ds/gtasa-3ds.3dsx` (or update in-game via `Options > CHECK FOR UPDATES`). Verify with `SHA256SUMS`.",
                   "",
                   "## Release Assets",

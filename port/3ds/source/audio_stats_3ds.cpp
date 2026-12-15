@@ -10,6 +10,7 @@ namespace {
 
 volatile int statsActive;
 volatile int statsSilent;
+volatile int statsOpenDsp;
 volatile int statsPrimed;
 volatile uint32_t outputUnderruns;
 volatile uint32_t mixerPasses;
@@ -37,9 +38,10 @@ void RaiseMax(volatile uint32_t *target, uint32_t value)
 
 }  // namespace
 
-extern "C" void PortAudioStatsInit(bool silentFallback)
+extern "C" void PortAudioStatsInit(bool silentFallback, bool openDspFallback)
 {
     __atomic_store_n(&statsSilent, silentFallback ? 1 : 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&statsOpenDsp, (!silentFallback && openDspFallback) ? 1 : 0, __ATOMIC_RELAXED);
     __atomic_store_n(&statsPrimed, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&outputUnderruns, 0u, __ATOMIC_RELAXED);
     __atomic_store_n(&mixerPasses, 0u, __ATOMIC_RELAXED);
@@ -112,6 +114,7 @@ extern "C" void PortAudioStatsGet(PortAudioStatsSnapshot *out)
     memset(out, 0, sizeof(*out));
     out->active = __atomic_load_n(&statsActive, __ATOMIC_ACQUIRE) != 0;
     out->silentFallback = __atomic_load_n(&statsSilent, __ATOMIC_RELAXED) != 0;
+    out->openDspFallback = __atomic_load_n(&statsOpenDsp, __ATOMIC_RELAXED) != 0;
     out->outputUnderruns = __atomic_load_n(&outputUnderruns, __ATOMIC_RELAXED);
     out->mixerPasses = __atomic_load_n(&mixerPasses, __ATOMIC_RELAXED);
     out->mixerBlocks = __atomic_load_n(&mixerBlocks, __ATOMIC_RELAXED);
@@ -129,10 +132,11 @@ extern "C" void PortAudioStatsFormat(char *buffer, size_t bufferSize)
         return;
     PortAudioStatsSnapshot s;
     PortAudioStatsGet(&s);
+    const char *mode = s.silentFallback ? "silent" : (s.openDspFallback ? "opendsp" : "ndsp");
     snprintf(buffer, bufferSize,
              "mode=%s ndspUnderruns=%u mixPasses=%u mixBlocks=%u mixMaxUs=%u streamRefills=%u streamShort=%u "
              "streamRefillMaxUs=%u streamStarved=%u streamOverruns=%u",
-             s.silentFallback ? "silent" : "ndsp", s.outputUnderruns, s.mixerPasses, s.mixerBlocks, s.mixerMaxUs,
+             mode, s.outputUnderruns, s.mixerPasses, s.mixerBlocks, s.mixerMaxUs,
              s.streamRefills, s.streamShortRefills, s.streamRefillMaxUs, s.streamStarved, s.streamOverruns);
 }
 

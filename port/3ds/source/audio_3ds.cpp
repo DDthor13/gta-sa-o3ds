@@ -6,6 +6,14 @@
 #include "memory_3ds.h"
 #include "suspend_3ds.h"
 #include "threads_3ds.h"
+#ifdef __3DS__
+extern "C" {
+#include "opendsp_cdc.h"
+}
+#else
+static const u8 opendsp_cdc[4] = {0};
+static const u32 opendsp_cdc_size = sizeof(opendsp_cdc);
+#endif
 
 #include <math.h>
 #include <stdint.h>
@@ -958,6 +966,7 @@ class Device : public IDirectSound8 {
     volatile bool pauseRequested;
     volatile bool paused;
     bool ndspStarted;
+    bool openDspActive;
     bool silentOutput;
     bool mixerStackReserved;
     float mixed[OUTPUT_FRAMES * 2];
@@ -1057,7 +1066,7 @@ class Device : public IDirectSound8 {
 
 public:
     Device() : refs(1), output(NULL), mixerThread(NULL), quit(false), pauseRequested(false), paused(false),
-               ndspStarted(false), silentOutput(false), mixerStackReserved(false)
+               ndspStarted(false), openDspActive(false), silentOutput(false), mixerStackReserved(false)
     {
         memset(waves, 0, sizeof(waves));
         LightEvent_Init(&wake, RESET_ONESHOT);
@@ -1086,6 +1095,7 @@ public:
             ndspSetCallback(NULL, NULL);
             ndspChnWaveBufClear(0);
             ndspExit();
+            ndspUseComponent(NULL, 0, 0, 0);
         }
         if (output)
             linearFree(output);
@@ -1130,19 +1140,34 @@ public:
         BumpListenerPanGenLocked();
         memset(&pendingListener, 0, sizeof(pendingListener));
         LightLock_Unlock(&listenerLock);
+        // Reset custom DSP component so every open prefers sdmc:/3ds/dspfirm.cdc first.
+        ndspUseComponent(NULL, 0, 0, 0);
+        openDspActive = false;
         Result result = ndspInit();
         if (R_FAILED(result)) {
-            PortDiagFailure("audio ndspInit", "ndsp", result);
-            silentOutput = true;
+            // Fall back to bundled OpenDSP firmware when dspfirm.cdc is unavailable.
+            ndspUseComponent(opendsp_cdc, (u32)opendsp_cdc_size, 0xFF, 0xFF);
+            Result fallbackResult = ndspInit();
+            if (R_SUCCEEDED(fallbackResult)) {
+                ndspStarted = true;
+                openDspActive = true;
+                PortDiagEvent("audio: OpenDSP fallback", "bundled firmware loaded; sdmc:/3ds/dspfirm.cdc absent");
+            } else {
+                ndspUseComponent(NULL, 0, 0, 0);
+                PortDiagFailure("audio ndspInit", "ndsp", fallbackResult);
+                silentOutput = true;
+            }
         } else {
             ndspStarted = true;
+        }
+        if (ndspStarted) {
             output = (short *)linearAlloc(OUTPUT_FRAMES * OUTPUT_BUFFERS * 4);
             if (!output) {
                 PortDiagFailure("audio output allocation", "linear", 0);
                 silentOutput = true;
             }
         }
-        PortAudioStatsInit(silentOutput);
+        PortAudioStatsInit(silentOutput, openDspActive && !silentOutput);
 
         if (!silentOutput) {
             ndspSetOutputMode(NDSP_OUTPUT_STEREO);
@@ -1182,7 +1207,8 @@ public:
         activeDevice = this;
         if (!silentOutput)
             ndspSetCallback(FrameCallback, this);
-        PortDiagEvent(silentOutput ? "audio: silent mixer fallback" : "audio: native DSP mixer",
+        PortDiagEvent(silentOutput ? "audio: silent mixer fallback"
+                                   : (openDspActive ? "audio: OpenDSP mixer" : "audio: native DSP mixer"),
                       "32728 Hz; 24 channels; 192 KiB stream");
         return true;
     }

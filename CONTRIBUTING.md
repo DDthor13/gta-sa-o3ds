@@ -33,6 +33,10 @@ See [Building from source](README.md#building-from-source) and [Desktop builds](
 - **Linux (i386, x86-64, aarch64):** `nix-shell nix/linux-port-shell.nix --run 'cmake -S port/linux -B build/linux && cmake --build build/linux'`, or CMake with Clang and distribution packages ([Linux builds](README.md#desktop-builds-windows-linux-macos)).
 - **macOS (arm64, x86-64):** CMake with Homebrew packages ([macOS builds](README.md#desktop-builds-windows-linux-macos)).
 
+### New Nintendo 3DS CIA packaging
+
+The 3DS HOME Menu reads CIA banners live from the installed title, but caches title icons by `(Title ID, TMD version)`. `port/3ds/CMakeLists.txt` derives the `makerom` TMD version (`-major`, `-minor`, `-micro`) monotonically from `port/3ds/VERSION` (`major = 2 + SEMVER_MAJOR`, `minor = SEMVER_MINOR`, `micro = SEMVER_PATCH`, with optional `-DGTASA_CIA_VERSION_MICRO=<0..15>` for local icon-iteration builds). Bumping `port/3ds/VERSION` or `GTASA_CIA_VERSION_MICRO` refreshes the HOME Menu icon automatically on install. Reinstalling a same-version CIA after editing `icon.png` leaves the cached icon unchanged until either the package TMD version is bumped or the title is removed in System Settings and the HOME Menu is opened once before reinstalling; user data under `sdmc:/3ds/gtasa/user/` is stored on the SD card outside title save data and is preserved.
+
 ## Adding, moving or removing a file
 
 - **New Nintendo 3DS (`port/3ds/`):** Add or remove platform-specific sources in `port/3ds/CMakeLists.txt` (and host test sources in `port/3ds/tests/CMakeLists.txt`).

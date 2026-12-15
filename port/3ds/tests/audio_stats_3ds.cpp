@@ -29,11 +29,30 @@ struct Thread_tag {
 
 namespace {
 
+struct UseComponentCall {
+    const void *binary;
+    u32 size;
+    u16 progMask;
+    u16 dataMask;
+};
+const unsigned int MAX_COMPONENT_CALLS = 8;
+
 const u64 TICKS_PER_US = SYSCLOCK_ARM11 / 1000000ULL;
 int failures;
 volatile u64 fakeTick;
 uint64 fakeTimeMs;
 Result fakeNdspInitResult;
+Result fakeNdspFallbackResult;
+volatile int fakeNdspActive;
+const void *activeComponentBinary;
+u32 activeComponentSize;
+u16 activeComponentProgMask;
+u16 activeComponentDataMask;
+UseComponentCall componentCalls[MAX_COMPONENT_CALLS];
+unsigned int componentCallCount;
+unsigned int ndspInitCalls;
+unsigned int diagFailureCount;
+unsigned int openDspFallbackEventCount;
 ndspAuxCallback activeCallback;
 void *activeCallbackData;
 ndspWaveBuf *queuedBufs[GTASA_3DS_AUDIO_OUTPUT_BUFFERS];
@@ -58,10 +77,21 @@ char lastReportDetail[256];
         }                                                                                                              \
     } while (0)
 
-void ResetHostStubs(Result ndspResult)
+void ResetHostStubs(Result ndspResult, Result fallbackResult)
 {
     pthread_mutex_lock(&ndspMutex);
     fakeNdspInitResult = ndspResult;
+    fakeNdspFallbackResult = fallbackResult;
+    __atomic_store_n(&fakeNdspActive, 0, __ATOMIC_RELEASE);
+    activeComponentBinary = NULL;
+    activeComponentSize = 0;
+    activeComponentProgMask = 0;
+    activeComponentDataMask = 0;
+    memset(componentCalls, 0, sizeof(componentCalls));
+    componentCallCount = 0;
+    ndspInitCalls = 0;
+    diagFailureCount = 0;
+    openDspFallbackEventCount = 0;
     activeCallback = NULL;
     activeCallbackData = NULL;
     memset(queuedBufs, 0, sizeof(queuedBufs));
@@ -77,6 +107,8 @@ void ResetHostStubs(Result ndspResult)
     fakeTimeMs = 1000;
     pthread_mutex_unlock(&ndspMutex);
 }
+
+void ResetHostStubs(Result ndspResult) { ResetHostStubs(ndspResult, ndspResult); }
 
 void WaitForNdspAdds(unsigned int target)
 {
@@ -158,11 +190,18 @@ void TestNormalAndOutputStarved()
     CHECK(device != NULL);
     CHECK(GTASA_3DS_AUDIO_OUTPUT_BUFFERS == 6);
     CHECK(lastMixerPriority == 0x2d);
+    CHECK(ndspInitCalls == 1);
+    CHECK(componentCallCount == 1);
+    CHECK(componentCalls[0].binary == NULL && componentCalls[0].size == 0 && componentCalls[0].progMask == 0 &&
+          componentCalls[0].dataMask == 0);
+    CHECK(diagFailureCount == 0);
+    CHECK(openDspFallbackEventCount == 0);
 
     PortAudioStatsSnapshot snap;
     PortAudioStatsGet(&snap);
     CHECK(snap.active);
     CHECK(!snap.silentFallback);
+    CHECK(!snap.openDspFallback);
     CHECK(snap.outputUnderruns == 0);
     CHECK(snap.mixerPasses == 1);
     CHECK(snap.mixerBlocks == GTASA_3DS_AUDIO_OUTPUT_BUFFERS);
@@ -207,7 +246,10 @@ void TestNormalAndOutputStarved()
     CHECK(reportCount == 0);
 
     device->Release();
-    // Device close emits one bounded report
+    // Device close resets component state and emits one bounded report.
+    CHECK(componentCallCount == 2);
+    CHECK(componentCalls[1].binary == NULL && componentCalls[1].size == 0 && componentCalls[1].progMask == 0 &&
+          componentCalls[1].dataMask == 0);
     CHECK(reportCount == 1);
     CHECK(strcmp(lastReportEvent, "audio stats") == 0);
     CHECK(strstr(lastReportDetail, "mode=ndsp") != NULL);
@@ -375,13 +417,62 @@ void TestSilentBufferFastPath()
     device->Release();
 }
 
-void TestSilentFallback()
+// Verify bundled OpenDSP fallback activates cleanly when dspfirm.cdc is absent.
+void TestOpenDspFallback()
 {
-    // Force ndspInit failure (0xd880a7fa)
-    ResetHostStubs((Result)0xd880a7fa);
+    ResetHostStubs((Result)0xd880a7fa, 0);
     LPDIRECTSOUND8 device = NULL;
     CHECK(DirectSoundCreate8(NULL, &device, NULL) == DS_OK);
     CHECK(device != NULL);
+    CHECK(ndspInitCalls == 2);
+    CHECK(componentCallCount == 2);
+    CHECK(componentCalls[0].binary == NULL && componentCalls[0].size == 0 && componentCalls[0].progMask == 0 &&
+          componentCalls[0].dataMask == 0);
+    CHECK(componentCalls[1].binary != NULL && componentCalls[1].size > 0 && componentCalls[1].progMask == 0xFF &&
+          componentCalls[1].dataMask == 0xFF);
+    CHECK(diagFailureCount == 0);
+    CHECK(openDspFallbackEventCount == 1);
+
+    PortAudioStatsSnapshot snap;
+    PortAudioStatsGet(&snap);
+    CHECK(snap.active);
+    CHECK(!snap.silentFallback);
+    CHECK(snap.openDspFallback);
+    CHECK(snap.outputUnderruns == 0);
+    CHECK(snap.mixerPasses == 1);
+    CHECK(snap.mixerBlocks == GTASA_3DS_AUDIO_OUTPUT_BUFFERS);
+
+    StepMixerBlocks(1);
+    PortAudioStatsGet(&snap);
+    CHECK(snap.outputUnderruns == 0);
+    CHECK(snap.mixerBlocks >= GTASA_3DS_AUDIO_OUTPUT_BUFFERS + 1);
+
+    device->Release();
+    CHECK(componentCallCount == 3);
+    CHECK(componentCalls[2].binary == NULL && componentCalls[2].size == 0 && componentCalls[2].progMask == 0 &&
+          componentCalls[2].dataMask == 0);
+    CHECK(reportCount == 1);
+    CHECK(strstr(lastReportDetail, "mode=opendsp") != NULL);
+    CHECK(strstr(lastReportDetail, "ndspUnderruns=0") != NULL);
+}
+
+void TestSilentFallback()
+{
+    // Force primary and OpenDSP ndspInit failure (0xd880a7fa)
+    ResetHostStubs((Result)0xd880a7fa, (Result)0xd880a7fa);
+    LPDIRECTSOUND8 device = NULL;
+    CHECK(DirectSoundCreate8(NULL, &device, NULL) == DS_OK);
+    CHECK(device != NULL);
+    CHECK(ndspInitCalls == 2);
+    CHECK(componentCallCount == 3);
+    CHECK(componentCalls[0].binary == NULL && componentCalls[0].size == 0 && componentCalls[0].progMask == 0 &&
+          componentCalls[0].dataMask == 0);
+    CHECK(componentCalls[1].binary != NULL && componentCalls[1].size > 0 && componentCalls[1].progMask == 0xFF &&
+          componentCalls[1].dataMask == 0xFF);
+    CHECK(componentCalls[2].binary == NULL && componentCalls[2].size == 0 && componentCalls[2].progMask == 0 &&
+          componentCalls[2].dataMask == 0);
+    CHECK(diagFailureCount == 1);
+    CHECK(openDspFallbackEventCount == 0);
 
     WaitForSilentMixes(3);
 
@@ -389,6 +480,7 @@ void TestSilentFallback()
     PortAudioStatsGet(&snap);
     CHECK(snap.active);
     CHECK(snap.silentFallback);
+    CHECK(!snap.openDspFallback);
     CHECK(snap.outputUnderruns == 0);
     CHECK(snap.mixerPasses >= 3);
     CHECK(snap.mixerBlocks >= 3);
@@ -676,7 +768,7 @@ void LightEvent_Signal(LightEvent *event)
 int LightEvent_WaitTimeout(LightEvent *event, s64)
 {
     pthread_mutex_lock(&eventMutex);
-    if (fakeNdspInitResult < 0) {
+    if (!__atomic_load_n(&fakeNdspActive, __ATOMIC_ACQUIRE)) {
         int wasSignaled = event->signaled;
         event->signaled = 0;
         pthread_mutex_unlock(&eventMutex);
@@ -693,8 +785,33 @@ int LightEvent_WaitTimeout(LightEvent *event, s64)
     return 0;
 }
 u64 svcGetSystemTick() { return __atomic_load_n(&fakeTick, __ATOMIC_RELAXED); }
-Result ndspInit() { return fakeNdspInitResult; }
-void ndspExit() {}
+void ndspUseComponent(const void *binary, u32 size, u16 progMask, u16 dataMask)
+{
+    pthread_mutex_lock(&ndspMutex);
+    activeComponentBinary = binary;
+    activeComponentSize = size;
+    activeComponentProgMask = progMask;
+    activeComponentDataMask = dataMask;
+    if (componentCallCount < MAX_COMPONENT_CALLS) {
+        componentCalls[componentCallCount].binary = binary;
+        componentCalls[componentCallCount].size = size;
+        componentCalls[componentCallCount].progMask = progMask;
+        componentCalls[componentCallCount].dataMask = dataMask;
+    }
+    componentCallCount++;
+    pthread_mutex_unlock(&ndspMutex);
+}
+Result ndspInit()
+{
+    pthread_mutex_lock(&ndspMutex);
+    ndspInitCalls++;
+    Result res = activeComponentBinary ? fakeNdspFallbackResult : fakeNdspInitResult;
+    if (res >= 0)
+        __atomic_store_n(&fakeNdspActive, 1, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&ndspMutex);
+    return res;
+}
+void ndspExit() { __atomic_store_n(&fakeNdspActive, 0, __ATOMIC_RELEASE); }
 void ndspSetOutputMode(ndspOutputMode) {}
 void ndspSetCallback(ndspAuxCallback callback, void *data)
 {
@@ -763,8 +880,12 @@ bool PortThreadFreeEnded(Thread thread, Handle)
     free(thread);
     return true;
 }
-void PortDiagEvent(const char *, const char *) {}
-void PortDiagFailure(const char *, const char *, int) {}
+void PortDiagEvent(const char *event, const char *)
+{
+    if (event && strcmp(event, "audio: OpenDSP fallback") == 0)
+        openDspFallbackEventCount++;
+}
+void PortDiagFailure(const char *, const char *, int) { diagFailureCount++; }
 void PortDiagReport(const char *event, const char *detail)
 {
     reportCount++;
@@ -808,6 +929,7 @@ int main()
     TestDecoderStarved();
     TestStreamOverrun();
     TestSilentBufferFastPath();
+    TestOpenDspFallback();
     TestSilentFallback();
     TestDeferredAndImmediate3D();
     TestConcurrentMixAndRelease();

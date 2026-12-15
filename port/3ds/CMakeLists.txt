@@ -224,6 +224,18 @@ add_custom_command(
 add_library(gtasa_3ds_skin_shaders OBJECT ${SKIN_SHADER_ASM})
 set_target_properties(gtasa_3ds_skin_shaders PROPERTIES LINKER_LANGUAGE C)
 
+# Embed bundled OpenDSP firmware via bin2s for consoles without dspfirm.cdc.
+set(OPENDSP_CDC ${ROOT}/thirdparty/opendsp/opendsp.cdc)
+set(OPENDSP_ASM ${CMAKE_CURRENT_BINARY_DIR}/opendsp_cdc.s)
+set(OPENDSP_HEADER ${CMAKE_CURRENT_BINARY_DIR}/opendsp_cdc.h)
+add_custom_command(
+  OUTPUT ${OPENDSP_ASM} ${OPENDSP_HEADER}
+  COMMAND /bin/sh -c "\"$ENV{DEVKITPRO}/tools/bin/bin2s\" -a 4 -H \"${OPENDSP_HEADER}\" \"${OPENDSP_CDC}\" > \"${OPENDSP_ASM}\""
+  DEPENDS ${OPENDSP_CDC}
+  VERBATIM)
+add_library(gtasa_3ds_opendsp OBJECT ${OPENDSP_ASM})
+set_target_properties(gtasa_3ds_opendsp PROPERTIES LINKER_LANGUAGE C)
+
 add_library(gtasa_3ds_startup OBJECT source/main_stack.S)
 target_include_directories(gtasa_3ds_startup PRIVATE $ENV{DEVKITPRO}/libctru/include)
 set_target_properties(gtasa_3ds_startup PROPERTIES LINKER_LANGUAGE C)
@@ -309,7 +321,7 @@ target_link_libraries(gtasa_platform PRIVATE gtasa_3ds_flags)
 target_include_directories(gtasa_platform PRIVATE ${ROOT}/src/Game ${ROOT}/src/RenderWare ${LINUX_PORT}
                            ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/texcache
                            ${ROOT}/thirdparty/rg_etc1)
-add_dependencies(gtasa_platform gtasa_3ds_shaders gtasa_3ds_skin_shaders)
+add_dependencies(gtasa_platform gtasa_3ds_shaders gtasa_3ds_skin_shaders gtasa_3ds_opendsp)
 add_custom_target(gtasa_3ds_build_id
   COMMAND ${CMAKE_COMMAND} -DROOT=${ROOT} -DOUT=${CMAKE_CURRENT_BINARY_DIR}/build_id_3ds.h
           -P ${CMAKE_CURRENT_SOURCE_DIR}/tools/build-id.cmake
@@ -353,6 +365,7 @@ add_executable(gtasa-3ds-link
   $<TARGET_OBJECTS:gtasa_texcache>
   $<TARGET_OBJECTS:gtasa_3ds_shaders>
   $<TARGET_OBJECTS:gtasa_3ds_skin_shaders>
+  $<TARGET_OBJECTS:gtasa_3ds_opendsp>
   $<TARGET_OBJECTS:gtasa_3ds_startup>)
 set_target_properties(gtasa-3ds-link PROPERTIES LINKER_LANGUAGE CXX SUFFIX ".elf")
 add_dependencies(gtasa-3ds-link gtasa_3ds_abi_check)
@@ -423,6 +436,37 @@ set(GTASA_CIA_UNIQUE_ID 0xF8A5A)
 set_property(SOURCE source/osw_3ds.cpp APPEND PROPERTY COMPILE_DEFINITIONS
              GTASA_3DS_CIA_UNIQUE_ID=${GTASA_CIA_UNIQUE_ID})
 set(GTASA_CIA_PRODUCT_CODE CTR-P-SA3D)
+# Derive monotonic CIA TMD version above legacy 2.0.0 from port/3ds/VERSION.
+set(GTASA_VERSION_FILE ${CMAKE_CURRENT_SOURCE_DIR}/VERSION)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${GTASA_VERSION_FILE})
+file(READ ${GTASA_VERSION_FILE} GTASA_VERSION_RAW)
+string(STRIP "${GTASA_VERSION_RAW}" GTASA_VERSION_STR)
+if(NOT GTASA_VERSION_STR MATCHES "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)([-+].*)?$")
+  message(FATAL_ERROR "port/3ds/VERSION must be SemVer MAJOR.MINOR.PATCH, got '${GTASA_VERSION_STR}'")
+endif()
+set(GTASA_SEMVER_MAJOR ${CMAKE_MATCH_1})
+set(GTASA_SEMVER_MINOR ${CMAKE_MATCH_2})
+set(GTASA_SEMVER_PATCH ${CMAKE_MATCH_3})
+math(EXPR GTASA_CIA_MAJOR "2 + ${GTASA_SEMVER_MAJOR}")
+set(GTASA_CIA_MINOR ${GTASA_SEMVER_MINOR})
+set(GTASA_CIA_VERSION_MICRO "" CACHE STRING "Optional CIA TMD micro version override (0..15) for local icon-cache refreshes")
+if(NOT "${GTASA_CIA_VERSION_MICRO}" STREQUAL "")
+  if(NOT GTASA_CIA_VERSION_MICRO MATCHES "^(0|[1-9][0-9]*)$")
+    message(FATAL_ERROR "GTASA_CIA_VERSION_MICRO must be an integer in 0..15, got '${GTASA_CIA_VERSION_MICRO}'")
+  endif()
+  set(GTASA_CIA_MICRO ${GTASA_CIA_VERSION_MICRO})
+else()
+  set(GTASA_CIA_MICRO ${GTASA_SEMVER_PATCH})
+endif()
+if(GTASA_CIA_MAJOR LESS 0 OR GTASA_CIA_MAJOR GREATER 63)
+  message(FATAL_ERROR "CIA TMD major version ${GTASA_CIA_MAJOR} is outside 0..63")
+endif()
+if(GTASA_CIA_MINOR LESS 0 OR GTASA_CIA_MINOR GREATER 63)
+  message(FATAL_ERROR "CIA TMD minor version ${GTASA_CIA_MINOR} is outside 0..63")
+endif()
+if(GTASA_CIA_MICRO LESS 0 OR GTASA_CIA_MICRO GREATER 15)
+  message(FATAL_ERROR "CIA TMD micro version ${GTASA_CIA_MICRO} is outside 0..15")
+endif()
 find_program(GTASA_MAKEROM_EXECUTABLE NAMES makerom HINTS $ENV{DEVKITPRO}/tools/bin)
 if(GTASA_MAKEROM_EXECUTABLE AND GTASA_SMDHTOOL_EXECUTABLE)
   add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.cia
@@ -431,6 +475,7 @@ if(GTASA_MAKEROM_EXECUTABLE AND GTASA_SMDHTOOL_EXECUTABLE)
       -rsf ${GTASA_CIA_RSF} -target t -elf $<TARGET_FILE:gtasa-3ds-link>
       -icon ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh
       -banner ${GTASA_CIA_BANNER}
+      -major ${GTASA_CIA_MAJOR} -minor ${GTASA_CIA_MINOR} -micro ${GTASA_CIA_MICRO}
       -DAPP_TITLE=GTASA3DS -DAPP_PRODUCT_CODE=${GTASA_CIA_PRODUCT_CODE} -DAPP_UNIQUE_ID=${GTASA_CIA_UNIQUE_ID}
     DEPENDS gtasa-3ds-link ${GTASA_CIA_RSF} ${CMAKE_CURRENT_BINARY_DIR}/gtasa-3ds-link.smdh ${GTASA_CIA_BANNER}
     VERBATIM)
@@ -446,3 +491,4 @@ list(LENGTH ZLIB_SOURCES ZLIB_COUNT)
 list(LENGTH PNG_SOURCES PNG_COUNT)
 message(STATUS "3DS reusable units: game=${GAME_COUNT}, RenderWare=${RW_COUNT}")
 message(STATUS "3DS third-party units: jpeg=${JPEG_COUNT}, zlib=${ZLIB_COUNT}, png=${PNG_COUNT}, ogg=2, vorbis=20")
+message(STATUS "3DS CIA TMD version: ${GTASA_CIA_MAJOR}.${GTASA_CIA_MINOR}.${GTASA_CIA_MICRO} (from VERSION ${GTASA_VERSION_STR})")

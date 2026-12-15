@@ -147,6 +147,7 @@ typedef struct tag_ndspWaveBuf {
     u8 status;
 } ndspWaveBuf;
 typedef void (*ndspAuxCallback)(void *);
+extern "C" void ndspUseComponent(const void *binary, u32 size, u16 progMask, u16 dataMask);
 extern "C" Result ndspInit();
 extern "C" void ndspExit();
 extern "C" void ndspSetOutputMode(ndspOutputMode mode);
