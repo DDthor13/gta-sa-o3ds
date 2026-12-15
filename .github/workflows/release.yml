@@ -1,4 +1,4 @@
-# Build and publish optimized New Nintendo 3DS production packages on version tags.
+# Build and publish optimized New Nintendo 3DS production packages and host tools on version tags.
 name: release
 
 on:
@@ -24,10 +24,10 @@ defaults:
     shell: bash
 
 jobs:
-  build:
-    name: build (New Nintendo 3DS)
+  version:
+    name: validate release version
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 5
     outputs:
       version: ${{ steps.version.outputs.version }}
       draft: ${{ steps.version.outputs.draft }}
@@ -66,6 +66,19 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "draft=$draft" >> "$GITHUB_OUTPUT"
           echo "Building $version of $GITHUB_SHA (draft: $draft)" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: build (New Nintendo 3DS)
+    needs: [version]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
 
       - name: Install host and devkitPro 3DS dependencies
         env:
@@ -126,21 +139,13 @@ jobs:
         run: |
           cmake --build build/3ds-release --target gtasa-3ds-link gtasa-3ds-cia -j "$(nproc)"
 
-      - name: Stage packages and SHA256SUMS
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
+      - name: Stage packages
         run: |
           mkdir -p dist
           cp build/3ds-release/gtasa-3ds-link.cia "dist/gtasa-3ds-${VERSION}.cia"
           cp build/3ds-release/gtasa-3ds-link.3dsx "dist/gtasa-3ds-${VERSION}.3dsx"
           test -s "dist/gtasa-3ds-${VERSION}.cia"
           test -s "dist/gtasa-3ds-${VERSION}.3dsx"
-          (
-            cd dist
-            sha256sum "gtasa-3ds-${VERSION}.cia" "gtasa-3ds-${VERSION}.3dsx" > SHA256SUMS
-            sha256sum -c SHA256SUMS
-          )
-          cat dist/SHA256SUMS
           ls -lh dist
 
       - uses: actions/upload-artifact@v4
@@ -150,15 +155,135 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  texcache-linux:
+    name: build texcache-convert (Linux x64)
+    needs: [version]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Configure and build texcache-convert
+        run: |
+          cmake -S port/3ds/tools/texcache -B build/texcache -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/texcache --target texcache-convert -j "$(nproc)"
+          test -x build/texcache/texcache-convert
+          usage=$(build/texcache/texcache-convert 2>&1 || true)
+          grep -q "texcache-convert" <<< "$usage"
+
+      - name: Package Linux archive
+        run: |
+          mkdir -p dist-texcache-linux
+          tar -czf "dist-texcache-linux/texcache-convert-${VERSION}-linux-x64.tar.gz" -C build/texcache texcache-convert
+          test -s "dist-texcache-linux/texcache-convert-${VERSION}-linux-x64.tar.gz"
+          ls -lh dist-texcache-linux
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: texcache-linux
+          path: dist-texcache-linux
+          if-no-files-found: error
+          retention-days: 7
+
+  texcache-macos:
+    name: build texcache-convert (macOS arm64)
+    needs: [version]
+    runs-on: macos-14
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Configure and build texcache-convert
+        run: |
+          cmake -S port/3ds/tools/texcache -B build/texcache -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/texcache --target texcache-convert -j "$(sysctl -n hw.ncpu)"
+          test -x build/texcache/texcache-convert
+          usage=$(build/texcache/texcache-convert 2>&1 || true)
+          grep -q "texcache-convert" <<< "$usage"
+
+      - name: Package macOS archive
+        run: |
+          mkdir -p dist-texcache-macos
+          tar -czf "dist-texcache-macos/texcache-convert-${VERSION}-macos-arm64.tar.gz" -C build/texcache texcache-convert
+          test -s "dist-texcache-macos/texcache-convert-${VERSION}-macos-arm64.tar.gz"
+          ls -lh dist-texcache-macos
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: texcache-macos
+          path: dist-texcache-macos
+          if-no-files-found: error
+          retention-days: 7
+
+  texcache-windows:
+    name: build texcache-convert (Windows x64)
+    needs: [version]
+    runs-on: windows-2022
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Configure and build texcache-convert
+        shell: pwsh
+        run: |
+          cmake -S port/3ds/tools/texcache -B build/texcache -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/texcache --config Release --target texcache-convert
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = "build/texcache/Release/texcache-convert.exe"
+          if (-not (Test-Path -Path $exe -PathType Leaf)) {
+            throw "Missing built binary: $exe"
+          }
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          $usage = & $exe 2>&1 | Out-String
+          $ErrorActionPreference = $prevEap
+          if ($usage -notmatch "texcache-convert") {
+            throw "Unexpected texcache-convert output: $usage"
+          }
+
+      - name: Package Windows archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-texcache-windows | Out-Null
+          $archive = "dist-texcache-windows/texcache-convert-$($env:VERSION)-windows-x64.zip"
+          Compress-Archive -Path "build/texcache/Release/texcache-convert.exe" -DestinationPath $archive -Force
+          if (-not (Test-Path -Path $archive -PathType Leaf) -or (Get-Item $archive).Length -eq 0) {
+            throw "Archive missing or empty: $archive"
+          }
+          Get-ChildItem dist-texcache-windows
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: texcache-windows
+          path: dist-texcache-windows
+          if-no-files-found: error
+          retention-days: 7
+
   release:
-    needs: [build]
+    needs: [version, build, texcache-linux, texcache-macos, texcache-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
     env:
-      VERSION: ${{ needs.build.outputs.version }}
-      DRAFT: ${{ needs.build.outputs.draft }}
+      VERSION: ${{ needs.version.outputs.version }}
+      DRAFT: ${{ needs.version.outputs.draft }}
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
@@ -172,19 +297,55 @@ jobs:
           name: dist
           path: dist
 
-      - name: Verify release assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: texcache-linux
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: texcache-macos
+          path: dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: texcache-windows
+          path: dist
+
+      - name: Generate FBI Remote Install QR code
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
-          test -f "dist/gtasa-3ds-${VERSION}.cia"
-          test -f "dist/gtasa-3ds-${VERSION}.3dsx"
-          test -f "dist/SHA256SUMS"
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends qrencode
+          qr_file="dist/gtasa-3ds-${VERSION}-cia-qr.png"
+          cia_url="https://github.com/${{ github.repository }}/releases/download/${VERSION}/gtasa-3ds-${VERSION}.cia"
+          qrencode -s 8 -m 4 -l M -o "$qr_file" "$cia_url"
+          test -s "$qr_file"
+
+      - name: Generate and verify SHA256SUMS
+        run: |
+          assets=(
+            "gtasa-3ds-${VERSION}.cia"
+            "gtasa-3ds-${VERSION}.3dsx"
+            "gtasa-3ds-${VERSION}-cia-qr.png"
+            "texcache-convert-${VERSION}-windows-x64.zip"
+            "texcache-convert-${VERSION}-macos-arm64.tar.gz"
+            "texcache-convert-${VERSION}-linux-x64.tar.gz"
+          )
+          for asset in "${assets[@]}"; do
+            test -s "dist/${asset}"
+          done
           (
             cd dist
+            sha256sum "${assets[@]}" > SHA256SUMS
             sha256sum -c SHA256SUMS
           )
+          cat dist/SHA256SUMS
           {
             echo '| Asset | Bytes |'
             echo '| --- | --- |'
-            (cd dist && stat -c '| `%n` | %s |' "gtasa-3ds-${VERSION}.cia" "gtasa-3ds-${VERSION}.3dsx" SHA256SUMS)
+            (cd dist && stat -c '| `%n` | %s |' "${assets[@]}" SHA256SUMS)
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Generate release notes
@@ -215,6 +376,50 @@ jobs:
 
           cia_name = f"gtasa-3ds-{version}.cia"
           dsx_name = f"gtasa-3ds-{version}.3dsx"
+          qr_name = f"gtasa-3ds-{version}-cia-qr.png"
+          tc_win_name = f"texcache-convert-{version}-windows-x64.zip"
+          tc_mac_name = f"texcache-convert-{version}-macos-arm64.tar.gz"
+          tc_lin_name = f"texcache-convert-{version}-linux-x64.tar.gz"
+
+          docs_ref = sha if draft else version
+          cia_url = f"https://github.com/{repo}/releases/download/{version}/{cia_name}"
+          qr_url = f"https://github.com/{repo}/releases/download/{version}/{qr_name}"
+          docs_base = f"https://github.com/{repo}/blob/{docs_ref}/docs"
+
+          qr_section = [
+              "## Install via FBI QR Code",
+              "",
+              f"![Install gtasa-3ds via FBI QR code]({qr_url})",
+              "",
+              f"Open **FBI** on a New Nintendo 3DS / New 2DS XL with Wi-Fi enabled, select **Remote Install** → **Scan QR Code**, and scan the code above to install [`{cia_name}`]({cia_url}) directly (Title ID `000400000F8A5A00`, product code `CTR-P-SA3D`).",
+              "",
+          ]
+
+          guides_section = [
+              "## Quick How-To Guides",
+              "",
+              f"- [Install engine via FBI remote install (`install-cia.md`)]({docs_base}/install-cia.md)",
+              f"- [Downgrade Rockstar Games Launcher / Steam to PC 1.0 (`downgrade-pc-1.0.md`)]({docs_base}/downgrade-pc-1.0.md)",
+              f"- [SD card game data layout (`game-data.md`)]({docs_base}/game-data.md)",
+              f"- [Offline texture cache conversion for Windows, macOS, and Linux (`texcache-convert.md`)]({docs_base}/texcache-convert.md)",
+              f"- [Optional PC 1.0 save transfer (`save-transfer.md`)]({docs_base}/save-transfer.md)",
+              "",
+          ]
+
+          assets_section = [
+              "## Release Assets",
+              "",
+              "| File | Description |",
+              "| --- | --- |",
+              f"| `{cia_name}` | Recommended CIA package (Title ID `000400000F8A5A00`, product code `CTR-P-SA3D`; grants `124 MiB` `SystemModeExt`, `804 MHz` L2 cache, and Core 2 access). |",
+              f"| `{dsx_name}` | Homebrew `.3dsx` executable (requires an environment granting at least `69 MiB` of application memory). |",
+              f"| `{qr_name}` | FBI Remote Install QR code pointing to `{cia_name}`. |",
+              f"| `{tc_win_name}` | Prebuilt Windows (x64) `texcache-convert.exe` for offline `textures.cache` generation. |",
+              f"| `{tc_mac_name}` | Prebuilt macOS (arm64) `texcache-convert` for offline `textures.cache` generation. |",
+              f"| `{tc_lin_name}` | Prebuilt Linux (x64) `texcache-convert` for offline `textures.cache` generation. |",
+              "| `SHA256SUMS` | SHA-256 checksums for manual verification and the in-menu updater. |",
+              "",
+          ]
 
           lines = []
           override_path = ".github/release-notes.md"
@@ -239,25 +444,20 @@ jobs:
                       "",
                   ])
 
+              lines.extend(qr_section)
+              lines.extend(guides_section)
               lines.extend([
                   "## Requirements & Installation",
                   "",
                   "- **Console:** New Nintendo 3DS, New Nintendo 3DS XL, or New Nintendo 2DS XL running custom firmware such as Luma3DS (Old 3DS and Old 2DS models are not supported; startup requires at least `69 MiB` of application memory, `804 MHz` CPU with L2 cache, and Core 2 access).",
                   "- **SD space & PC 1.0 game files:** At least `6 GiB` free on a FAT32 SD card (`4.64 GiB` for clean PC 1.0 assets plus `~699 MiB` for `textures.cache` and runtime caches). Copy `anim/`, `audio/`, `data/`, `models/`, `text/`, `stream.ini`, and optional `gta3.ini` from a downgraded **PC 1.0** copy of _Grand Theft Auto: San Andreas_ into `sdmc:/3ds/gtasa/` (no game data is included in this release).",
                   "- **DSP firmware (recommended, optional):** Dump `sdmc:/3ds/dspfirm.cdc` once on the console via Luma3DS Rosalina (`L + Down + Select` → `Miscellaneous options` → `Dump DSP firmware`, or using the `DSP1` homebrew app). The port uses `dspfirm.cdc` when present and automatically falls back to bundled BSD-2-Clause OpenDSP firmware when absent.",
-                  f"- **Package install:** Copy `{cia_name}` to `sdmc:/cias/` and install it with FBI (recommended; grants `124 MiB` `SystemModeExt` memory, `804 MHz` L2 cache, and Core 2 access), or copy `{dsx_name}` to `sdmc:/3ds/gtasa-3ds.3dsx` (requires an environment granting at least `69 MiB` of application memory). Verify downloads against `SHA256SUMS`.",
-                  "- **Texture cache:** On first launch without `sdmc:/3ds/gtasa/texcache/textures.cache`, the console generates the ETC1 texture cache automatically before entering the menu (`medium` `rg_etc1` quality, resumable across restarts). Alternatively, build `texcache-convert` from `port/3ds/tools/texcache/` on a PC to precompute `textures.cache` and copy it to `sdmc:/3ds/gtasa/texcache/textures.cache`.",
+                  f"- **Package install:** Scan the QR code above in **FBI** (`Remote Install > Scan QR Code`), or copy `{cia_name}` to `sdmc:/cias/` and install manually (recommended; grants `124 MiB` `SystemModeExt` memory, `804 MHz` L2 cache, and Core 2 access), or copy `{dsx_name}` to `sdmc:/3ds/gtasa-3ds.3dsx` (requires an environment granting at least `69 MiB` of application memory). Verify downloads against `SHA256SUMS`.",
+                  "- **Texture cache:** On first launch without `sdmc:/3ds/gtasa/texcache/textures.cache`, the console generates the ETC1 texture cache automatically before entering the menu (`medium` `rg_etc1` quality, resumable across restarts). Alternatively, download a prebuilt `texcache-convert` archive below (Windows, macOS, or Linux) or build from `port/3ds/tools/texcache/` to precompute `textures.cache` and copy it to `sdmc:/3ds/gtasa/texcache/textures.cache`.",
                   "",
-                  "## Release Assets",
-                  "",
-                  "| File | Description |",
-                  "| --- | --- |",
-                  f"| `{cia_name}` | Recommended CIA package (Title ID `000400000F8A5A00`, product code `CTR-P-SA3D`; grants `124 MiB` `SystemModeExt`, `804 MHz` L2 cache, and Core 2 access). |",
-                  f"| `{dsx_name}` | Homebrew `.3dsx` executable (requires an environment granting at least `69 MiB` of application memory). |",
-                  "| `SHA256SUMS` | SHA-256 checksums for manual verification and the in-menu updater. |",
-                  "",
-                  "Built with `-O2` link-time optimization, diagnostics screen and performance counters disabled, and neutral title art.",
               ])
+              lines.extend(assets_section)
+              lines.append("Built with `-O2` link-time optimization, diagnostics screen and performance counters disabled, and neutral title art.")
           else:
               if override_text:
                   lines.extend([override_text, ""])
@@ -300,22 +500,17 @@ jobs:
                           lines.extend([f"## {heading}", ""] + groups[heading] + [""])
 
               target_ref = sha[:9] if draft else version
+              lines.extend(qr_section)
+              lines.extend(guides_section)
               lines.extend([
                   "## Requirements & Install Reminder",
                   "",
-                  f"- Requires a New Nintendo 3DS / 2DS XL with Luma3DS, `6 GiB` free SD space, and PC 1.0 files in `sdmc:/3ds/gtasa/`. Dumped `sdmc:/3ds/dspfirm.cdc` (via Luma3DS Rosalina `L + Down + Select` → `Miscellaneous options` → `Dump DSP firmware`, or `DSP1`) is preferred for audio; bundled BSD-2-Clause OpenDSP firmware acts as an automatic fallback when absent.",
-                  f"- Install `{cia_name}` with FBI (`sdmc:/cias/`) or copy `{dsx_name}` to `sdmc:/3ds/gtasa-3ds.3dsx` (or update in-game via `Options > CHECK FOR UPDATES`). Verify with `SHA256SUMS`.",
+                  "- Requires a New Nintendo 3DS / 2DS XL with Luma3DS, `6 GiB` free SD space, and PC 1.0 files in `sdmc:/3ds/gtasa/`. Dumped `sdmc:/3ds/dspfirm.cdc` (via Luma3DS Rosalina `L + Down + Select` → `Miscellaneous options` → `Dump DSP firmware`, or `DSP1`) is preferred for audio; bundled BSD-2-Clause OpenDSP firmware acts as an automatic fallback when absent.",
+                  f"- Scan the QR code above in **FBI** (`Remote Install > Scan QR Code`), install `{cia_name}` manually (`sdmc:/cias/`), copy `{dsx_name}` to `sdmc:/3ds/gtasa-3ds.3dsx`, or update in-game via `Options > CHECK FOR UPDATES`. Verify downloads with `SHA256SUMS`.",
                   "",
-                  "## Release Assets",
-                  "",
-                  "| File | Description |",
-                  "| --- | --- |",
-                  f"| `{cia_name}` | Recommended CIA package (Title ID `000400000F8A5A00`, product code `CTR-P-SA3D`). |",
-                  f"| `{dsx_name}` | Homebrew `.3dsx` executable (requires an environment granting at least `69 MiB` of application memory). |",
-                  "| `SHA256SUMS` | SHA-256 checksums for manual verification and the in-menu updater. |",
-                  "",
-                  f"Full diff: https://github.com/{repo}/compare/{prev}...{target_ref}",
               ])
+              lines.extend(assets_section)
+              lines.append(f"Full diff: https://github.com/{repo}/compare/{prev}...{target_ref}")
 
           sums_path = os.path.join("dist", "SHA256SUMS")
           with open(sums_path, "r", encoding="utf-8") as f:
@@ -343,6 +538,10 @@ jobs:
           gh release create "$VERSION" \
             "dist/gtasa-3ds-${VERSION}.cia" \
             "dist/gtasa-3ds-${VERSION}.3dsx" \
+            "dist/gtasa-3ds-${VERSION}-cia-qr.png" \
+            "dist/texcache-convert-${VERSION}-windows-x64.zip" \
+            "dist/texcache-convert-${VERSION}-macos-arm64.tar.gz" \
+            "dist/texcache-convert-${VERSION}-linux-x64.tar.gz" \
             "dist/SHA256SUMS" \
             --repo "${{ github.repository }}" \
             --title "$VERSION" \
