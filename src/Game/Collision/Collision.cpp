@@ -663,6 +663,45 @@ static inline bool SphereGridApart(const SphereGridBounds &grid, const Collision
 
 // Active single-threaded integer grid bounds during sector triangle culling, or null outside.
 static const SphereGridBounds *pPortGrid;
+
+#ifndef GTASA_3DS_COLL_CHECK
+// Inline plane-distance and integer-grid rejection matching TestSphereTriangle before out-of-line calls.
+static inline bool PortSphereSkipsTriangle(const CColSphere &sphere, const SphereGridBounds &grid,
+                                           const CollisionVector *aVectors, const CColTriangle &triangle,
+                                           const CColTrianglePlane &plane)
+{
+    CVector normal;
+    plane.GetNormal(normal);
+
+    float fDistanceToPlane = DotProduct(sphere.m_vecCentre, normal) - plane.GetNormalOffset();
+    if (CMaths::Abs(fDistanceToPlane) > sphere.m_fRadius)
+        return true;
+
+    if (SphereGridApart(grid, aVectors[triangle.m_nIndex1], aVectors[triangle.m_nIndex2],
+                        aVectors[triangle.m_nIndex3], plane))
+    {
+        PORT_COLL_TALLY(PORT_COLL_TALLY_NEAR_PLANE);
+        return true;
+    }
+    return false;
+}
+
+// Inline plane-distance and integer-grid rejection matching ProcessSphereTriangle before out-of-line calls.
+static inline bool PortProcessSphereSkipsTriangle(const CColSphere &sphere, float fDistanceSqr,
+                                                  const SphereGridBounds &grid, const CollisionVector *aVectors,
+                                                  const CColTriangle &triangle, const CColTrianglePlane &plane)
+{
+    CVector normal;
+    plane.GetNormal(normal);
+
+    float fDistanceToPlane = DotProduct(sphere.m_vecCentre, normal) - plane.GetNormalOffset();
+    if (CMaths::Abs(fDistanceToPlane) > sphere.m_fRadius || CMaths::Sqr(fDistanceToPlane) > fDistanceSqr)
+        return true;
+
+    return SphereGridApart(grid, aVectors[triangle.m_nIndex1], aVectors[triangle.m_nIndex2],
+                           aVectors[triangle.m_nIndex3], plane);
+}
+#endif
 #endif
 
 bool CCollision::TestSphereTriangle(const CColSphere &sphere, const CollisionVector *aVectors,
@@ -863,10 +902,30 @@ bool CCollision::ProcessSphereTriangle(const CColSphere &sphere, const Collision
     if (CMaths::Abs(fDistanceToPlane) > sphere.m_fRadius || CMaths::Sqr(fDistanceToPlane) > fDistanceSqr)
         return false;
 
+#ifdef PLATFORM_3DS
+    const SphereGridBounds *pGrid = pPortGrid;
+#ifdef GTASA_3DS_COLL_CHECK
+    bool bApart = pGrid && SphereGridApart(*pGrid, aVectors[triangle.m_nIndex1], aVectors[triangle.m_nIndex2],
+                                           aVectors[triangle.m_nIndex3], plane);
+#else
+    if (pGrid && SphereGridApart(*pGrid, aVectors[triangle.m_nIndex1], aVectors[triangle.m_nIndex2],
+                                 aVectors[triangle.m_nIndex3], plane))
+        return false;
+#endif
+#endif
     CVector vec1, vec2, vec3;
     DecompressTranslationVector(vec1, aVectors[triangle.m_nIndex1]);
     DecompressTranslationVector(vec2, aVectors[triangle.m_nIndex2]);
     DecompressTranslationVector(vec3, aVectors[triangle.m_nIndex3]);
+#ifdef PLATFORM_3DS
+#ifdef GTASA_3DS_COLL_CHECK
+    if (!pGrid)
+        bApart = SphereTriangleApart(sphere, plane, vec1, vec2, vec3);
+#else
+    if (!pGrid && SphereTriangleApart(sphere, plane, vec1, vec2, vec3))
+        return false;
+#endif
+#endif
 
     CVector vecAxisA = vec2 - vec1;
     float fMagnitude = vecAxisA.Magnitude();
@@ -1008,6 +1067,15 @@ bool CCollision::ProcessSphereTriangle(const CColSphere &sphere, const Collision
 
     float fFinalDistanceSqr = CMaths::Sqr(fFinalDistance);
 
+#ifdef GTASA_3DS_COLL_CHECK
+    if (bApart && fFinalDistance < sphere.m_fRadius && fFinalDistanceSqr < fDistanceSqr)
+    {
+        float aValues[] = {sphere.m_vecCentre.x, sphere.m_vecCentre.y, sphere.m_vecCentre.z, sphere.m_fRadius,
+                           vec1.x, vec1.y, vec1.z, vec2.x, vec2.y, vec2.z, vec3.x, vec3.y, vec3.z,
+                           normal.x, normal.y, normal.z, plane.GetNormalOffset(), fFinalDistance};
+        PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+    }
+#endif
     if (fFinalDistance < sphere.m_fRadius && fFinalDistanceSqr < fDistanceSqr)
     {
         CVector vecNormal = sphere.m_vecCentre - vecFinalPoint;
@@ -1785,6 +1853,17 @@ static inline bool LineSkipsTriangle(const CColLine &line, const CollisionVector
 #endif
     return true;
 }
+
+// Transform a world point into local space using the transpose inverse of rigid matrix mat.
+static inline CVector PortInvTransformPoint(const CMatrix &mat, const CVector &v)
+{
+    float dx = v.x - mat.tx;
+    float dy = v.y - mat.ty;
+    float dz = v.z - mat.tz;
+    return CVector(dx * mat.xx + dy * mat.yx + dz * mat.zx,
+                   dx * mat.xy + dy * mat.yy + dz * mat.zy,
+                   dx * mat.xz + dy * mat.yz + dz * mat.zz);
+}
 #endif
 
 // Defined ahead of ProcessLineOfSight and ProcessVerticalLine, as Android has it and as its address (417730) is, so
@@ -1802,11 +1881,15 @@ bool CCollision::TestLineOfSight(const CColLine &line, const CMatrix &mat, CColM
     if (pColData == NULL)
         return false;
 
+#ifdef PLATFORM_3DS
+    CColLine lineTransform(PortInvTransformPoint(mat, line.m_vecStart), PortInvTransformPoint(mat, line.m_vecEnd));
+#else
     static CMatrix matTransform;
 
     Invert(mat, matTransform);
 
     CColLine lineTransform(matTransform * line.m_vecStart, matTransform * line.m_vecEnd);
+#endif
 
     if (!TestLineBox(lineTransform, colModel.GetBoundBox()))
         return false;
@@ -1861,14 +1944,20 @@ bool CCollision::ProcessLineOfSight(const CColLine &line, const CMatrix &mat, CC
 {
     PORT_COLL_SCOPE(PORT_UPDATE_COLL_LINE_TEST);
     PORT_COLL_TALLY(PORT_COLL_TALLY_LINE_TESTS);
+#ifndef PLATFORM_3DS
     static CMatrix matTransform;
+#endif
     CCollisionData *pColData = colModel.GetCollisionData();
     if (pColData == NULL)
         return false;
 
+#ifdef PLATFORM_3DS
+    CColLine lineTransform(PortInvTransformPoint(mat, line.m_vecStart), PortInvTransformPoint(mat, line.m_vecEnd));
+#else
     Invert(mat, matTransform);
 
     CColLine lineTransform(matTransform * line.m_vecStart, matTransform * line.m_vecEnd);
+#endif
 
     if (!TestLineBox(lineTransform, colModel.GetBoundBox()))
         return false;
@@ -2704,6 +2793,13 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
                         PORT_COLL_TESTS(PORT_COLL_TEST_SELECT, section.endIndex - section.startIndex + 1);
                         for (j = section.startIndex; j <= section.endIndex; j++)
                         {
+#if defined(PLATFORM_3DS) && !defined(GTASA_3DS_COLL_CHECK)
+                            if (bFast && PortSphereSkipsTriangle(sphereBoundA, gridA,
+                                                                 pColDataB->m_pTriCompressedVectorArray,
+                                                                 pColDataB->m_pTriangleArray[j],
+                                                                 pColDataB->m_pTrianglePlaneArray[j]))
+                                continue;
+#endif
                             if (TestSphereTriangle(sphereBoundA, pColDataB->m_pTriCompressedVectorArray,
                                                    pColDataB->m_pTriangleArray[j], pColDataB->m_pTrianglePlaneArray[j]))
                             {
@@ -2722,6 +2818,12 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
                 PORT_COLL_TESTS(PORT_COLL_TEST_SELECT, pColDataB->m_nNoOfTriangles);
                 for (i = 0; i < pColDataB->m_nNoOfTriangles; i++)
                 {
+#if defined(PLATFORM_3DS) && !defined(GTASA_3DS_COLL_CHECK)
+                    if (bFast && PortSphereSkipsTriangle(sphereBoundA, gridA, pColDataB->m_pTriCompressedVectorArray,
+                                                         pColDataB->m_pTriangleArray[i],
+                                                         pColDataB->m_pTrianglePlaneArray[i]))
+                        continue;
+#endif
                     if (TestSphereTriangle(sphereBoundA, pColDataB->m_pTriCompressedVectorArray,
                                            pColDataB->m_pTriangleArray[i], pColDataB->m_pTrianglePlaneArray[i]))
                     {
@@ -2798,8 +2900,23 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
 
         PORT_COLL_BEGIN_IF(triangle, PORT_UPDATE_COLL_TRIANGLE, nNoOfTriangleIndicesB);
         PORT_COLL_TESTS(PORT_COLL_TEST_TRIANGLE, nNoOfTriangleIndicesB);
+#ifdef PLATFORM_3DS
+        SphereGridBounds gridSphA;
+        if (nNoOfTriangleIndicesB > 0)
+        {
+            gridSphA.Set(aSpheresA[aSphereIndicesA[j]]);
+            pPortGrid = &gridSphA;
+        }
+#endif
         for (i = 0; i < nNoOfTriangleIndicesB; i++)
         {
+#if defined(PLATFORM_3DS) && !defined(GTASA_3DS_COLL_CHECK)
+            if (bFast && PortProcessSphereSkipsTriangle(aSpheresA[aSphereIndicesA[j]], fDistanceSqr, gridSphA,
+                                                        pColDataB->m_pTriCompressedVectorArray,
+                                                        pColDataB->m_pTriangleArray[aTriangleIndicesB[i]],
+                                                        pColDataB->m_pTrianglePlaneArray[aTriangleIndicesB[i]]))
+                continue;
+#endif
             if (ProcessSphereTriangle(aSpheresA[aSphereIndicesA[j]], pColDataB->m_pTriCompressedVectorArray,
                                       pColDataB->m_pTriangleArray[aTriangleIndicesB[i]],
                                       pColDataB->m_pTrianglePlaneArray[aTriangleIndicesB[i]],
@@ -2817,6 +2934,9 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
                     bCollided = true;
             }
         }
+#ifdef PLATFORM_3DS
+        pPortGrid = NULL;
+#endif
         PORT_COLL_END(triangle);
 
         if (bCollided)
@@ -2948,8 +3068,23 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
                 }
 
                 CColPoint tempTriCol = aColPoints[nNoOfCollisions];
+#ifdef PLATFORM_3DS
+                SphereGridBounds gridDiskA;
+                if (nNoOfTriangleIndicesB > 0)
+                {
+                    gridDiskA.Set(aSpheresA[i]);
+                    pPortGrid = &gridDiskA;
+                }
+#endif
                 for (j = 0; j < nNoOfTriangleIndicesB; j++)
                 {
+#if defined(PLATFORM_3DS) && !defined(GTASA_3DS_COLL_CHECK)
+                    if (bFast && PortProcessSphereSkipsTriangle(aSpheresA[i], fDistanceSqr, gridDiskA,
+                                                                pColDataB->m_pTriCompressedVectorArray,
+                                                                pColDataB->m_pTriangleArray[aTriangleIndicesB[j]],
+                                                                pColDataB->m_pTrianglePlaneArray[aTriangleIndicesB[j]]))
+                        continue;
+#endif
                     tempTriCol.SetDepth(-1.0f);
                     if (ProcessSphereTriangle(aSpheresA[i], pColDataB->m_pTriCompressedVectorArray,
                                               pColDataB->m_pTriangleArray[aTriangleIndicesB[j]],
@@ -2966,6 +3101,9 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
                             bCollided = true;
                     }
                 }
+#ifdef PLATFORM_3DS
+                pPortGrid = NULL;
+#endif
 
                 if (bCollided && nNoOfCollisions < MAX_COLLISION_POINTS - 1)
                 {
@@ -3022,6 +3160,12 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
 
             for (i = 0; i < nNoOfTriangleIndicesB; i++)
             {
+#ifdef PLATFORM_3DS
+                if (bFast && LineSkipsTriangle(aLinesA[aLineIndicesA[j]], pColDataB->m_pTriCompressedVectorArray,
+                                               pColDataB->m_pTriangleArray[aTriangleIndicesB[i]],
+                                               pColDataB->m_pTrianglePlaneArray[aTriangleIndicesB[i]]))
+                    continue;
+#endif
                 if (ProcessLineTriangle(aLinesA[aLineIndicesA[j]], pColDataB->m_pTriCompressedVectorArray,
                                         pColDataB->m_pTriangleArray[aTriangleIndicesB[i]],
                                         pColDataB->m_pTrianglePlaneArray[aTriangleIndicesB[i]],
@@ -3071,6 +3215,12 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
 #endif
             for (i = 0; i < pColDataA->m_nNoOfTriangles; i++)
             {
+#if defined(PLATFORM_3DS) && !defined(GTASA_3DS_COLL_CHECK)
+                if (bFast && PortSphereSkipsTriangle(sphereBoundB, gridB, pColDataA->m_pTriCompressedVectorArray,
+                                                     pColDataA->m_pTriangleArray[i],
+                                                     pColDataA->m_pTrianglePlaneArray[i]))
+                    continue;
+#endif
                 if (TestSphereTriangle(sphereBoundB, pColDataA->m_pTriCompressedVectorArray,
                                        pColDataA->m_pTriangleArray[i], pColDataA->m_pTrianglePlaneArray[i]))
                 {
@@ -3114,14 +3264,29 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
                 float fDistanceSqr = 1.0e24f;
                 bCollided = false;
 
+#ifdef PLATFORM_3DS
+                SphereGridBounds gridSphB;
+                gridSphB.Set(aSpheresB[aSphereIndicesB[j]]);
+                pPortGrid = &gridSphB;
+#endif
                 for (i = 0; i < nNoOfTriangleIndicesA; i++)
                 {
+#if defined(PLATFORM_3DS) && !defined(GTASA_3DS_COLL_CHECK)
+                    if (bFast && PortProcessSphereSkipsTriangle(aSpheresB[aSphereIndicesB[j]], fDistanceSqr, gridSphB,
+                                                                pColDataA->m_pTriCompressedVectorArray,
+                                                                pColDataA->m_pTriangleArray[aTriangleIndicesA[i]],
+                                                                pColDataA->m_pTrianglePlaneArray[aTriangleIndicesA[i]]))
+                        continue;
+#endif
                     if (ProcessSphereTriangle(aSpheresB[aSphereIndicesB[j]], pColDataA->m_pTriCompressedVectorArray,
                                               pColDataA->m_pTriangleArray[aTriangleIndicesA[i]],
                                               pColDataA->m_pTrianglePlaneArray[aTriangleIndicesA[i]],
                                               aColPoints[nNoOfCollisions], fDistanceSqr))
                         bCollided = true;
                 }
+#ifdef PLATFORM_3DS
+                pPortGrid = NULL;
+#endif
 
                 if (bCollided)
                 {

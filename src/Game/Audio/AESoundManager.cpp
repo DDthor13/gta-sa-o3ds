@@ -27,6 +27,39 @@ static const UInt32 AE_DOPPLER_MIN_INTERVAL_MS = 40;
 
 CAESoundManager AESoundManager;
 
+static const int ACTIVE_SOUND_WORDS = (MAX_VIRTUAL_SOUNDS + 31) / 32;
+static const int ACTIVE_SOUND_TAIL_BITS = MAX_VIRTUAL_SOUNDS - (ACTIVE_SOUND_WORDS - 1) * 32;
+static const UInt32 ACTIVE_SOUND_LAST_WORD_MASK =
+    (ACTIVE_SOUND_TAIL_BITS == 32) ? ~0u : ((1u << ACTIVE_SOUND_TAIL_BITS) - 1u);
+
+// Track active virtual sound slots so scans skip empty entries in O(active).
+static UInt32 sActiveSoundBits[ACTIVE_SOUND_WORDS];
+
+static inline int FirstSetSoundBit(UInt32 mask)
+{
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_ctz(mask);
+#else
+    int bit = 0;
+    while (!(mask & 1u))
+    {
+        mask >>= 1;
+        bit++;
+    }
+    return bit;
+#endif
+}
+
+static inline void SetActiveSoundBit(Int16 index)
+{
+    sActiveSoundBits[index >> 5] |= (1u << (index & 31));
+}
+
+static inline void ClearActiveSoundBit(Int16 index)
+{
+    sActiveSoundBits[index >> 5] &= ~(1u << (index & 31));
+}
+
 CAESound::CAESound(Int16 BankSlotID, Int16 SoundID, CAEAudioEntity *pAudioEntity, CVector Position, float Volume,
                    float RollOffFactor, float RelativeFrequency, float Doppler, UInt8 FrameDelay, UInt16 Environment,
                    float FrequencyVariance)
@@ -592,17 +625,25 @@ void CAESoundManager::Terminate()
     m_PhysicallyPlayingSoundList = NULL;
     m_ChannelPosition = NULL;
     m_PrioritisedSoundList = NULL;
+
+    for (int w = 0; w < ACTIVE_SOUND_WORDS; w++)
+        sActiveSoundBits[w] = 0;
 }
 
 void CAESoundManager::Reset()
 {
-    Int16 i;
-
-    for (i = 0; i < MAX_VIRTUAL_SOUNDS; i++)
+    for (int w = 0; w < ACTIVE_SOUND_WORDS; w++)
     {
-        if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
+        UInt32 bits = sActiveSoundBits[w];
+        while (bits)
         {
-            m_VirtuallyPlayingSoundList[i].StopSound();
+            int bit = FirstSetSoundBit(bits);
+            bits &= bits - 1;
+            Int16 i = (Int16)((w << 5) + bit);
+            if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
+            {
+                m_VirtuallyPlayingSoundList[i].StopSound();
+            }
         }
     }
 }
@@ -682,17 +723,24 @@ void CAESoundManager::Service()
     AEAudioHardware.GetVirtualChannelSoundLoopStartTimes(m_VirtualChannelSoundLoopStartTimes);
     PORT_UPDATE_PART_END(hwRead);
 
-    for (i = 0; i < MAX_VIRTUAL_SOUNDS; i++)
+    for (int w = 0; w < ACTIVE_SOUND_WORDS; w++)
     {
-        if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse() &&
-            m_VirtuallyPlayingSoundList[i].GetAudioHardwareAware() &&
-            m_VirtuallyPlayingSoundList[i].GetStartPercentage())
+        UInt32 bits = sActiveSoundBits[w];
+        while (bits)
         {
-            m_VirtuallyPlayingSoundList[i].SetIndividualEnvironment(SOUND_START_PERCENTAGE, FALSE);
-            if (!m_VirtuallyPlayingSoundList[i].GetPhysicallyPlaying())
+            int bit = FirstSetSoundBit(bits);
+            bits &= bits - 1;
+            i = (Int16)((w << 5) + bit);
+            if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse() &&
+                m_VirtuallyPlayingSoundList[i].GetAudioHardwareAware() &&
+                m_VirtuallyPlayingSoundList[i].GetStartPercentage())
             {
-                m_VirtuallyPlayingSoundList[i].SetPlayTime(m_VirtuallyPlayingSoundList[i].GetPlayTime() *
-                                                           m_VirtualChannelSoundLengths[i] / 100.0f);
+                m_VirtuallyPlayingSoundList[i].SetIndividualEnvironment(SOUND_START_PERCENTAGE, FALSE);
+                if (!m_VirtuallyPlayingSoundList[i].GetPhysicallyPlaying())
+                {
+                    m_VirtuallyPlayingSoundList[i].SetPlayTime(m_VirtuallyPlayingSoundList[i].GetPlayTime() *
+                                                               m_VirtualChannelSoundLengths[i] / 100.0f);
+                }
             }
         }
     }
@@ -712,22 +760,29 @@ void CAESoundManager::Service()
         }
     }
 
-    for (i = 0; i < MAX_VIRTUAL_SOUNDS; i++)
+    for (int w = 0; w < ACTIVE_SOUND_WORDS; w++)
     {
-        if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse() &&
-            m_VirtuallyPlayingSoundList[i].GetAudioHardwareAware() &&
-            m_VirtuallyPlayingSoundList[i].GetFrameDelay() == 0)
+        UInt32 bits = sActiveSoundBits[w];
+        while (bits)
         {
-            if ((CTimer::m_UserPause || CTimer::m_CodePause || m_bManualPause) &&
-                !m_VirtuallyPlayingSoundList[i].GetUnpausable())
+            int bit = FirstSetSoundBit(bits);
+            bits &= bits - 1;
+            i = (Int16)((w << 5) + bit);
+            if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse() &&
+                m_VirtuallyPlayingSoundList[i].GetAudioHardwareAware() &&
+                m_VirtuallyPlayingSoundList[i].GetFrameDelay() == 0)
             {
-                m_VirtuallyPlayingSoundList[i].UpdatePlayTime(m_VirtualChannelSoundLengths[i],
-                                                              m_VirtualChannelSoundLoopStartTimes[i], 0);
-            }
-            else
-            {
-                m_VirtuallyPlayingSoundList[i].UpdatePlayTime(m_VirtualChannelSoundLengths[i],
-                                                              m_VirtualChannelSoundLoopStartTimes[i], TimeElapsed);
+                if ((CTimer::m_UserPause || CTimer::m_CodePause || m_bManualPause) &&
+                    !m_VirtuallyPlayingSoundList[i].GetUnpausable())
+                {
+                    m_VirtuallyPlayingSoundList[i].UpdatePlayTime(m_VirtualChannelSoundLengths[i],
+                                                                  m_VirtualChannelSoundLoopStartTimes[i], 0);
+                }
+                else
+                {
+                    m_VirtuallyPlayingSoundList[i].UpdatePlayTime(m_VirtualChannelSoundLengths[i],
+                                                                  m_VirtualChannelSoundLoopStartTimes[i], TimeElapsed);
+                }
             }
         }
     }
@@ -740,38 +795,68 @@ void CAESoundManager::Service()
         }
     }
 
-    for (i = 0; i < MAX_VIRTUAL_SOUNDS; i++)
+    // Reload each word after callbacks so re-entrant allocations at higher indices are visited.
+    for (int w = 0; w < ACTIVE_SOUND_WORDS; w++)
     {
-        if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse() && m_VirtuallyPlayingSoundList[i].GetFrameDelay() == 0)
+        UInt32 remainingMask = ~0u;
+        for (;;)
         {
-            if (m_VirtuallyPlayingSoundList[i].GetPlayTime() == -1)
+            UInt32 bits = sActiveSoundBits[w] & remainingMask;
+            if (!bits)
+                break;
+            int bit = FirstSetSoundBit(bits);
+            remainingMask = (bit < 31) ? (~0u << (bit + 1)) : 0u;
+            i = (Int16)((w << 5) + bit);
+            if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse() && m_VirtuallyPlayingSoundList[i].GetFrameDelay() == 0)
             {
-                m_VirtuallyPlayingSoundList[i].SoundHasFinished();
+                if (m_VirtuallyPlayingSoundList[i].GetPlayTime() == -1)
+                {
+                    m_VirtuallyPlayingSoundList[i].SoundHasFinished();
+                    ClearActiveSoundBit(i);
+                    AEAudioHardware.RequestVirtualChannelSoundInfo(i, (UInt16)-1, (UInt16)-1);
+                }
             }
         }
     }
 
     PORT_UPDATE_PART_BEGIN(parameters, PORT_UPDATE_SOUND_PARAMETERS);
-    for (i = 0; i < MAX_VIRTUAL_SOUNDS; i++)
+    for (int w = 0; w < ACTIVE_SOUND_WORDS; w++)
     {
-        if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
+        UInt32 remainingMask = ~0u;
+        for (;;)
         {
-            m_VirtuallyPlayingSoundList[i].UpdateParameters(m_VirtuallyPlayingSoundList[i].GetPlayTime());
+            UInt32 bits = sActiveSoundBits[w] & remainingMask;
+            if (!bits)
+                break;
+            int bit = FirstSetSoundBit(bits);
+            remainingMask = (bit < 31) ? (~0u << (bit + 1)) : 0u;
+            i = (Int16)((w << 5) + bit);
+            if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
+            {
+                m_VirtuallyPlayingSoundList[i].UpdateParameters(m_VirtuallyPlayingSoundList[i].GetPlayTime());
+            }
         }
     }
     PORT_UPDATE_PART_END(parameters);
 
     PORT_UPDATE_PART_BEGIN(volume, PORT_UPDATE_SOUND_VOLUME);
-    for (i = 0; i < MAX_VIRTUAL_SOUNDS; i++)
+    for (int w = 0; w < ACTIVE_SOUND_WORDS; w++)
     {
-        if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
+        UInt32 bits = sActiveSoundBits[w];
+        while (bits)
         {
-            m_VirtuallyPlayingSoundList[i].CalculateVolume();
+            int bit = FirstSetSoundBit(bits);
+            bits &= bits - 1;
+            i = (Int16)((w << 5) + bit);
+            if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
+            {
+                m_VirtuallyPlayingSoundList[i].CalculateVolume();
 #ifdef PLATFORM_3DS
-            PORT_UPDATE_PART_COUNT(PORT_UPDATE_COUNT_SOUNDS_IN_USE);
-            if (m_VirtuallyPlayingSoundList[i].GetListenerVolume() > AE_VOLUME_SILENT)
-                PORT_UPDATE_PART_COUNT(PORT_UPDATE_COUNT_SOUNDS_AUDIBLE);
+                PORT_UPDATE_PART_COUNT(PORT_UPDATE_COUNT_SOUNDS_IN_USE);
+                if (m_VirtuallyPlayingSoundList[i].GetListenerVolume() > AE_VOLUME_SILENT)
+                    PORT_UPDATE_PART_COUNT(PORT_UPDATE_COUNT_SOUNDS_AUDIBLE);
 #endif
+            }
         }
     }
     PORT_UPDATE_PART_END(volume);
@@ -790,43 +875,50 @@ void CAESoundManager::Service()
     }
 
     PORT_UPDATE_PART_BEGIN(insert, PORT_UPDATE_SOUND_INSERT);
-    for (i = 0; i < MAX_VIRTUAL_SOUNDS; i++)
+    for (int w = 0; w < ACTIVE_SOUND_WORDS; w++)
     {
-        if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse() &&
-            !(m_VirtuallyPlayingSoundList[i].GetPhysicallyPlaying() &&
-              m_VirtuallyPlayingSoundList[i].GetUncancellable()) &&
-            m_VirtuallyPlayingSoundList[i].GetFrameDelay() == 0)
+        UInt32 bits = sActiveSoundBits[w];
+        while (bits)
         {
-            ContenderSoundVolume = m_VirtuallyPlayingSoundList[i].GetListenerVolume();
-            ContenderPlayPhysically = m_VirtuallyPlayingSoundList[i].GetPlayPhysically();
-
-            for (j = m_AllocatedPhysicalChannels - 1; j >= FirstFreeSlot; j--)
+            int bit = FirstSetSoundBit(bits);
+            bits &= bits - 1;
+            i = (Int16)((w << 5) + bit);
+            if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse() &&
+                !(m_VirtuallyPlayingSoundList[i].GetPhysicallyPlaying() &&
+                  m_VirtuallyPlayingSoundList[i].GetUncancellable()) &&
+                m_VirtuallyPlayingSoundList[i].GetFrameDelay() == 0)
             {
-                if (m_PrioritisedSoundList[j] != -1)
-                    break;
-            }
+                ContenderSoundVolume = m_VirtuallyPlayingSoundList[i].GetListenerVolume();
+                ContenderPlayPhysically = m_VirtuallyPlayingSoundList[i].GetPlayPhysically();
 
-            for (k = j; k >= FirstFreeSlot; k--)
-            {
-                AlreadyPrioritisedSoundVolume =
-                    m_VirtuallyPlayingSoundList[m_PrioritisedSoundList[k]].GetListenerVolume();
-                AlreadyPrioritisedPlayPhysically =
-                    m_VirtuallyPlayingSoundList[m_PrioritisedSoundList[k]].GetPlayPhysically();
-
-                if (ContenderSoundVolume < AlreadyPrioritisedSoundVolume &&
-                    ContenderPlayPhysically <= AlreadyPrioritisedPlayPhysically)
+                for (j = m_AllocatedPhysicalChannels - 1; j >= FirstFreeSlot; j--)
                 {
-                    break;
+                    if (m_PrioritisedSoundList[j] != -1)
+                        break;
                 }
-            }
 
-            if (k != m_AllocatedPhysicalChannels - 1)
-            {
-                for (l = m_AllocatedPhysicalChannels - 1; l > k + 1; l--)
+                for (k = j; k >= FirstFreeSlot; k--)
                 {
-                    m_PrioritisedSoundList[l] = m_PrioritisedSoundList[l - 1];
+                    AlreadyPrioritisedSoundVolume =
+                        m_VirtuallyPlayingSoundList[m_PrioritisedSoundList[k]].GetListenerVolume();
+                    AlreadyPrioritisedPlayPhysically =
+                        m_VirtuallyPlayingSoundList[m_PrioritisedSoundList[k]].GetPlayPhysically();
+
+                    if (ContenderSoundVolume < AlreadyPrioritisedSoundVolume &&
+                        ContenderPlayPhysically <= AlreadyPrioritisedPlayPhysically)
+                    {
+                        break;
+                    }
                 }
-                m_PrioritisedSoundList[k + 1] = i;
+
+                if (k != m_AllocatedPhysicalChannels - 1)
+                {
+                    for (l = m_AllocatedPhysicalChannels - 1; l > k + 1; l--)
+                    {
+                        m_PrioritisedSoundList[l] = m_PrioritisedSoundList[l - 1];
+                    }
+                    m_PrioritisedSoundList[k + 1] = i;
+                }
             }
         }
     }
@@ -973,19 +1065,26 @@ void CAESoundManager::Service()
 
     PORT_UPDATE_PART(PORT_UPDATE_SOUND_HW_SERVICE, AEAudioHardware.Service());
 
-    for (i = 0; i < MAX_VIRTUAL_SOUNDS; i++)
+    for (int w = 0; w < ACTIVE_SOUND_WORDS; w++)
     {
-        if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
+        UInt32 bits = sActiveSoundBits[w];
+        while (bits)
         {
-            m_VirtuallyPlayingSoundList[i].SetAudioHardwareAware(TRUE);
-            nFrameDelay = m_VirtuallyPlayingSoundList[i].GetFrameDelay();
-
-            if (nFrameDelay > 0)
+            int bit = FirstSetSoundBit(bits);
+            bits &= bits - 1;
+            i = (Int16)((w << 5) + bit);
+            if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
             {
-                if (!(CTimer::m_UserPause || CTimer::m_CodePause || m_bManualPause) ||
-                    m_VirtuallyPlayingSoundList[i].GetUnpausable())
+                m_VirtuallyPlayingSoundList[i].SetAudioHardwareAware(TRUE);
+                nFrameDelay = m_VirtuallyPlayingSoundList[i].GetFrameDelay();
+
+                if (nFrameDelay > 0)
                 {
-                    m_VirtuallyPlayingSoundList[i].SetFrameDelay(nFrameDelay - 1);
+                    if (!(CTimer::m_UserPause || CTimer::m_CodePause || m_bManualPause) ||
+                        m_VirtuallyPlayingSoundList[i].GetUnpausable())
+                    {
+                        m_VirtuallyPlayingSoundList[i].SetFrameDelay(nFrameDelay - 1);
+                    }
                 }
             }
         }
@@ -996,43 +1095,55 @@ void CAESoundManager::Service()
 // the crack rewrote (4efb1a-4efb20)
 CAESound *CAESoundManager::RequestNewSound(CAESound *pRequestedSound)
 {
-    Int16 i;
+    Int16 i = MAX_VIRTUAL_SOUNDS;
 
-    for (i = 0; i < MAX_VIRTUAL_SOUNDS; i++)
+    for (int w = 0; w < ACTIVE_SOUND_WORDS; w++)
     {
-        if (!m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
+        UInt32 freeBits = ~sActiveSoundBits[w];
+        if (w == ACTIVE_SOUND_WORDS - 1)
+            freeBits &= ACTIVE_SOUND_LAST_WORD_MASK;
+        if (freeBits)
         {
-            m_VirtuallyPlayingSoundList[i] = *pRequestedSound;
-            pRequestedSound->UnregisterWithPhysicalEntity();
-            m_VirtuallyPlayingSoundList[i].NewVPSLentry();
-
-            AEAudioHardware.RequestVirtualChannelSoundInfo(i, m_VirtuallyPlayingSoundList[i].GetSoundID(),
-                                                           m_VirtuallyPlayingSoundList[i].GetBankSlotID());
-
+            i = (Int16)((w << 5) + FirstSetSoundBit(freeBits));
             break;
         }
     }
 
     if (i < MAX_VIRTUAL_SOUNDS)
+    {
+        SetActiveSoundBit(i);
+        m_VirtuallyPlayingSoundList[i] = *pRequestedSound;
+        pRequestedSound->UnregisterWithPhysicalEntity();
+        m_VirtuallyPlayingSoundList[i].NewVPSLentry();
+
+        AEAudioHardware.RequestVirtualChannelSoundInfo(i, m_VirtuallyPlayingSoundList[i].GetSoundID(),
+                                                       m_VirtuallyPlayingSoundList[i].GetBankSlotID());
         return &m_VirtuallyPlayingSoundList[i];
+    }
 
     return NULL;
 }
 
 Int16 CAESoundManager::AreSoundsPlayingInBankSlot(Int16 BankSlotID)
 {
-    Int16 i;
     Bool8 VirtuallyPlaying = FALSE;
 
-    for (i = 0; i < MAX_VIRTUAL_SOUNDS; i++)
+    for (int w = 0; w < ACTIVE_SOUND_WORDS; w++)
     {
-        if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
+        UInt32 bits = sActiveSoundBits[w];
+        while (bits)
         {
-            if (m_VirtuallyPlayingSoundList[i].GetBankSlotID() == BankSlotID)
+            int bit = FirstSetSoundBit(bits);
+            bits &= bits - 1;
+            Int16 i = (Int16)((w << 5) + bit);
+            if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
             {
-                if (m_VirtuallyPlayingSoundList[i].GetPhysicallyPlaying())
-                    return AE_SOUND_PHYSICALLY_PLAYING;
-                VirtuallyPlaying = TRUE;
+                if (m_VirtuallyPlayingSoundList[i].GetBankSlotID() == BankSlotID)
+                {
+                    if (m_VirtuallyPlayingSoundList[i].GetPhysicallyPlaying())
+                        return AE_SOUND_PHYSICALLY_PLAYING;
+                    VirtuallyPlaying = TRUE;
+                }
             }
         }
     }
@@ -1045,19 +1156,25 @@ Int16 CAESoundManager::AreSoundsPlayingInBankSlot(Int16 BankSlotID)
 
 Int16 CAESoundManager::AreSoundsOfThisEventPlayingForThisEntity(Int16 nAudioEvent, CAEAudioEntity *pAudioEntity)
 {
-    Int16 i;
     Bool8 VirtuallyPlaying = FALSE;
 
-    for (i = 0; i < MAX_VIRTUAL_SOUNDS; i++)
+    for (int w = 0; w < ACTIVE_SOUND_WORDS; w++)
     {
-        if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
+        UInt32 bits = sActiveSoundBits[w];
+        while (bits)
         {
-            if (m_VirtuallyPlayingSoundList[i].GetAudioEvent() == nAudioEvent &&
-                m_VirtuallyPlayingSoundList[i].GetpAudioEntity() == pAudioEntity)
+            int bit = FirstSetSoundBit(bits);
+            bits &= bits - 1;
+            Int16 i = (Int16)((w << 5) + bit);
+            if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
             {
-                if (m_VirtuallyPlayingSoundList[i].GetPhysicallyPlaying())
-                    return AE_SOUND_PHYSICALLY_PLAYING;
-                VirtuallyPlaying = TRUE;
+                if (m_VirtuallyPlayingSoundList[i].GetAudioEvent() == nAudioEvent &&
+                    m_VirtuallyPlayingSoundList[i].GetpAudioEntity() == pAudioEntity)
+                {
+                    if (m_VirtuallyPlayingSoundList[i].GetPhysicallyPlaying())
+                        return AE_SOUND_PHYSICALLY_PLAYING;
+                    VirtuallyPlaying = TRUE;
+                }
             }
         }
     }
@@ -1072,20 +1189,26 @@ Int16 CAESoundManager::AreSoundsOfThisEventPlayingForThisEntityAndPhysical(Int16
                                                                            CAEAudioEntity *pAudioEntity,
                                                                            CPhysical *pPhysical)
 {
-    Int16 i;
     Bool8 VirtuallyPlaying = FALSE;
 
-    for (i = 0; i < MAX_VIRTUAL_SOUNDS; i++)
+    for (int w = 0; w < ACTIVE_SOUND_WORDS; w++)
     {
-        if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
+        UInt32 bits = sActiveSoundBits[w];
+        while (bits)
         {
-            if (m_VirtuallyPlayingSoundList[i].GetAudioEvent() == nAudioEvent &&
-                m_VirtuallyPlayingSoundList[i].GetpAudioEntity() == pAudioEntity &&
-                m_VirtuallyPlayingSoundList[i].GetpPhysicalEntity() == (CEntity *)pPhysical)
+            int bit = FirstSetSoundBit(bits);
+            bits &= bits - 1;
+            Int16 i = (Int16)((w << 5) + bit);
+            if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
             {
-                if (m_VirtuallyPlayingSoundList[i].GetPhysicallyPlaying())
-                    return AE_SOUND_PHYSICALLY_PLAYING;
-                VirtuallyPlaying = TRUE;
+                if (m_VirtuallyPlayingSoundList[i].GetAudioEvent() == nAudioEvent &&
+                    m_VirtuallyPlayingSoundList[i].GetpAudioEntity() == pAudioEntity &&
+                    m_VirtuallyPlayingSoundList[i].GetpPhysicalEntity() == (CEntity *)pPhysical)
+                {
+                    if (m_VirtuallyPlayingSoundList[i].GetPhysicallyPlaying())
+                        return AE_SOUND_PHYSICALLY_PLAYING;
+                    VirtuallyPlaying = TRUE;
+                }
             }
         }
     }
@@ -1098,16 +1221,21 @@ Int16 CAESoundManager::AreSoundsOfThisEventPlayingForThisEntityAndPhysical(Int16
 
 void CAESoundManager::CancelSoundsOfThisEventPlayingForThisEntity(Int16 nAudioEvent, CAEAudioEntity *pAudioEntity)
 {
-    Int16 i;
-
-    for (i = 0; i < MAX_VIRTUAL_SOUNDS; i++)
+    for (int w = 0; w < ACTIVE_SOUND_WORDS; w++)
     {
-        if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
+        UInt32 bits = sActiveSoundBits[w];
+        while (bits)
         {
-            if (m_VirtuallyPlayingSoundList[i].GetAudioEvent() == nAudioEvent &&
-                m_VirtuallyPlayingSoundList[i].GetpAudioEntity() == pAudioEntity)
+            int bit = FirstSetSoundBit(bits);
+            bits &= bits - 1;
+            Int16 i = (Int16)((w << 5) + bit);
+            if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
             {
-                m_VirtuallyPlayingSoundList[i].StopSoundAndForget();
+                if (m_VirtuallyPlayingSoundList[i].GetAudioEvent() == nAudioEvent &&
+                    m_VirtuallyPlayingSoundList[i].GetpAudioEntity() == pAudioEntity)
+                {
+                    m_VirtuallyPlayingSoundList[i].StopSoundAndForget();
+                }
             }
         }
     }
@@ -1117,17 +1245,22 @@ void CAESoundManager::CancelSoundsOfThisEventPlayingForThisEntityAndPhysical(Int
                                                                              CAEAudioEntity *pAudioEntity,
                                                                              CPhysical *pPhysical)
 {
-    Int16 i;
-
-    for (i = 0; i < MAX_VIRTUAL_SOUNDS; i++)
+    for (int w = 0; w < ACTIVE_SOUND_WORDS; w++)
     {
-        if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
+        UInt32 bits = sActiveSoundBits[w];
+        while (bits)
         {
-            if (m_VirtuallyPlayingSoundList[i].GetAudioEvent() == nAudioEvent &&
-                m_VirtuallyPlayingSoundList[i].GetpAudioEntity() == pAudioEntity &&
-                m_VirtuallyPlayingSoundList[i].GetpPhysicalEntity() == (CEntity *)pPhysical)
+            int bit = FirstSetSoundBit(bits);
+            bits &= bits - 1;
+            Int16 i = (Int16)((w << 5) + bit);
+            if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
             {
-                m_VirtuallyPlayingSoundList[i].StopSoundAndForget();
+                if (m_VirtuallyPlayingSoundList[i].GetAudioEvent() == nAudioEvent &&
+                    m_VirtuallyPlayingSoundList[i].GetpAudioEntity() == pAudioEntity &&
+                    m_VirtuallyPlayingSoundList[i].GetpPhysicalEntity() == (CEntity *)pPhysical)
+                {
+                    m_VirtuallyPlayingSoundList[i].StopSoundAndForget();
+                }
             }
         }
     }
@@ -1135,19 +1268,26 @@ void CAESoundManager::CancelSoundsOfThisEventPlayingForThisEntityAndPhysical(Int
 
 void CAESoundManager::CancelSoundsInBankSlot(Int16 BankSlotID, Bool8 Forget)
 {
-    Int16 i;
     Bool8 VirtuallyPlaying = FALSE;  // unused: libGTASA's DWARF (1827, const 0)
+    (void)VirtuallyPlaying;
 
-    for (i = 0; i < MAX_VIRTUAL_SOUNDS; i++)
+    for (int w = 0; w < ACTIVE_SOUND_WORDS; w++)
     {
-        if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
+        UInt32 bits = sActiveSoundBits[w];
+        while (bits)
         {
-            if (m_VirtuallyPlayingSoundList[i].GetBankSlotID() == BankSlotID)
+            int bit = FirstSetSoundBit(bits);
+            bits &= bits - 1;
+            Int16 i = (Int16)((w << 5) + bit);
+            if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
             {
-                if (Forget)
-                    m_VirtuallyPlayingSoundList[i].StopSoundAndForget();
-                else
-                    m_VirtuallyPlayingSoundList[i].StopSound();
+                if (m_VirtuallyPlayingSoundList[i].GetBankSlotID() == BankSlotID)
+                {
+                    if (Forget)
+                        m_VirtuallyPlayingSoundList[i].StopSoundAndForget();
+                    else
+                        m_VirtuallyPlayingSoundList[i].StopSound();
+                }
             }
         }
     }
@@ -1155,18 +1295,23 @@ void CAESoundManager::CancelSoundsInBankSlot(Int16 BankSlotID, Bool8 Forget)
 
 void CAESoundManager::CancelSoundsOwnedByAudioEntity(CAEAudioEntity *pAudioEntity, Bool8 Forget)
 {
-    Int16 i;
-
-    for (i = 0; i < MAX_VIRTUAL_SOUNDS; i++)
+    for (int w = 0; w < ACTIVE_SOUND_WORDS; w++)
     {
-        if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
+        UInt32 bits = sActiveSoundBits[w];
+        while (bits)
         {
-            if (m_VirtuallyPlayingSoundList[i].GetpAudioEntity() == pAudioEntity)
+            int bit = FirstSetSoundBit(bits);
+            bits &= bits - 1;
+            Int16 i = (Int16)((w << 5) + bit);
+            if (m_VirtuallyPlayingSoundList[i].GetCurrentlyInUse())
             {
-                if (Forget)
-                    m_VirtuallyPlayingSoundList[i].StopSoundAndForget();
-                else
-                    m_VirtuallyPlayingSoundList[i].StopSound();
+                if (m_VirtuallyPlayingSoundList[i].GetpAudioEntity() == pAudioEntity)
+                {
+                    if (Forget)
+                        m_VirtuallyPlayingSoundList[i].StopSoundAndForget();
+                    else
+                        m_VirtuallyPlayingSoundList[i].StopSound();
+                }
             }
         }
     }

@@ -142,6 +142,26 @@ static void MarkClampedTileRect(bool want[RADAR_NUM_TILES][RADAR_NUM_TILES], int
         for (int32 tx = minTx; tx <= maxTx; tx++)
             want[ty][tx] = true;
 }
+
+// Cache the last active radar tile window so steady-state frames avoid scanning all 144 tiles.
+struct PortRadarStreamCache
+{
+    bool valid;
+    bool topActive;
+    int32 topTileX;
+    int32 topTileY;
+    bool bottomActive;
+    int32 bMinTx;
+    int32 bMaxTx;
+    int32 bMinTy;
+    int32 bMaxTy;
+    bool allWantedLoaded;
+    int32 wantCount;
+    uint8 wantX[RADAR_NUM_TILES * RADAR_NUM_TILES];
+    uint8 wantY[RADAR_NUM_TILES * RADAR_NUM_TILES];
+};
+
+static PortRadarStreamCache s_radarStreamCache;
 #endif
 
 struct sAirStripStruct
@@ -302,6 +322,9 @@ void CRadar::StreamRadarSections(const CVector &posn)
 
 void CRadar::Shutdown()
 {
+#ifdef PLATFORM_3DS
+    s_radarStreamCache.valid = false;
+#endif
     for (int32 Counter = 0; Counter < MAX_RADAR_SPRITE_BLIPS; Counter++)
     {
         RadarBlipSprites[Counter].Delete();
@@ -1436,6 +1459,9 @@ void CRadar::RemoveMapSection(int32 x, int32 y)
 
 void CRadar::RemoveRadarSections()
 {
+#ifdef PLATFORM_3DS
+    s_radarStreamCache.valid = false;
+#endif
     for (int32 i = 0; i < RADAR_NUM_TILES; i++)
         for (int32 j = 0; j < RADAR_NUM_TILES; j++)
             RemoveMapSection(i, j);
@@ -1444,6 +1470,7 @@ void CRadar::RemoveRadarSections()
 void CRadar::StreamRadarSections(int32 x, int32 y)
 {
 #ifdef PLATFORM_3DS
+    s_radarStreamCache.valid = false;
     bool want[RADAR_NUM_TILES][RADAR_NUM_TILES];
     memset(want, 0, sizeof(want));
     MarkClampedTileRect(want, x - 1, x + 1, y - 1, y + 1);
@@ -2742,6 +2769,9 @@ void CRadar::SetupAirstripBlips()
 
 void CRadar::Initialise()
 {
+#ifdef PLATFORM_3DS
+    s_radarStreamCache.valid = false;
+#endif
     int32 i;
 
     airstrip_blip = 0;
@@ -2973,24 +3003,31 @@ void CRadar::DrawBlips()
 void CRadar::PortUpdateRadarTileStreaming()
 {
     if (CStreaming::IsStreamingDisabled())
+    {
+        s_radarStreamCache.valid = false;
         return;
+    }
     if (FrontEndMenuManager.m_field5c || FrontEndMenuManager.DisplayingMap)
+    {
+        s_radarStreamCache.valid = false;
         return;
+    }
     if (CGame::currArea != AREA_MAIN_MAP || (FindPlayerPed() && FindPlayerPed()->GetAreaCode() != AREA_MAIN_MAP))
+    {
+        s_radarStreamCache.valid = false;
         return;
-
-    bool want[RADAR_NUM_TILES][RADAR_NUM_TILES];
-    memset(want, 0, sizeof(want));
+    }
 
     bool topActive = (FrontEndMenuManager.m_field24 == RADAR_MODE_MAP_AND_BLIPS) && !PortHudShouldHideTopRadar() &&
                      !CHud::bScriptDontDisplayRadar && !TheCamera.m_WideScreenOn &&
                      !CCutsceneMgr::IsCutsceneProcessing() && FindPlayerPed() != NULL;
+    int32 tileX = 0;
+    int32 tileY = 0;
     if (topActive)
     {
         CVector origin3d = FindPlayerCentreOfWorldForMap(0);
-        int32 tileX = CMaths::Floor((origin3d.x + RADAR_MAP_HALF_WIDTH) / RADAR_TILE_SIZE);
-        int32 tileY = CMaths::Ceil((RADAR_NUM_TILES - 1) - (origin3d.y + RADAR_MAP_HALF_WIDTH) / RADAR_TILE_SIZE);
-        MarkClampedTileRect(want, tileX - 1, tileX + 1, tileY - 1, tileY + 1);
+        tileX = CMaths::Floor((origin3d.x + RADAR_MAP_HALF_WIDTH) / RADAR_TILE_SIZE);
+        tileY = CMaths::Ceil((RADAR_NUM_TILES - 1) - (origin3d.y + RADAR_MAP_HALF_WIDTH) / RADAR_TILE_SIZE);
     }
 
     float bx = 0.0f;
@@ -2998,23 +3035,87 @@ void CRadar::PortUpdateRadarTileStreaming()
     float bRange = 180.0f;
     bool bRot = true;
     float bAspect = 1.0f;
-    if (PortBottomUiGetMapStreamWindow(&bx, &by, &bRange, &bRot, &bAspect))
-    {
-        int32 bMinTx = 0, bMaxTx = 0, bMinTy = 0, bMaxTy = 0;
+    bool bottomActive = PortBottomUiGetMapStreamWindow(&bx, &by, &bRange, &bRot, &bAspect);
+    int32 bMinTx = 0, bMaxTx = 0, bMinTy = 0, bMaxTy = 0;
+    if (bottomActive)
         ComputeBottomTileWindow(bx, by, bRange, bRot, bAspect, &bMinTx, &bMaxTx, &bMinTy, &bMaxTy);
-        MarkClampedTileRect(want, bMinTx, bMaxTx, bMinTy, bMaxTy);
+
+    // When the requested tile windows are unchanged, re-verify only the wanted tiles for streaming completion.
+    if (s_radarStreamCache.valid && s_radarStreamCache.topActive == topActive &&
+        (!topActive || (s_radarStreamCache.topTileX == tileX && s_radarStreamCache.topTileY == tileY)) &&
+        s_radarStreamCache.bottomActive == bottomActive &&
+        (!bottomActive || (s_radarStreamCache.bMinTx == bMinTx && s_radarStreamCache.bMaxTx == bMaxTx &&
+                           s_radarStreamCache.bMinTy == bMinTy && s_radarStreamCache.bMaxTy == bMaxTy)))
+    {
+        bool allLoaded = true;
+        for (int32 k = 0; k < s_radarStreamCache.wantCount; k++)
+        {
+            int32 tx = s_radarStreamCache.wantX[k];
+            int32 ty = s_radarStreamCache.wantY[k];
+            int32 txd = gRadarTextures[tx + ty * RADAR_NUM_TILES];
+            if (txd != -1)
+            {
+                CStreamingInfo &info = CStreaming::ms_aInfoForModel[txd + RESOURCE_ID_TXD];
+                if (info.GetStatus() != STRINFO_LOADED)
+                {
+                    RequestMapSection(tx, ty);
+                    allLoaded = false;
+                }
+                else if (!s_radarStreamCache.allWantedLoaded || info.InList())
+                {
+                    RequestMapSection(tx, ty);
+                }
+            }
+        }
+        s_radarStreamCache.allWantedLoaded = allLoaded;
+        return;
     }
 
+    bool want[RADAR_NUM_TILES][RADAR_NUM_TILES];
+    memset(want, 0, sizeof(want));
+    if (topActive)
+        MarkClampedTileRect(want, tileX - 1, tileX + 1, tileY - 1, tileY + 1);
+    if (bottomActive)
+        MarkClampedTileRect(want, bMinTx, bMaxTx, bMinTy, bMaxTy);
+
+    int32 wantCount = 0;
+    bool allLoaded = true;
     for (int32 j = 0; j < RADAR_NUM_TILES; j++)
     {
         for (int32 i = 0; i < RADAR_NUM_TILES; i++)
         {
             if (want[j][i])
+            {
+                s_radarStreamCache.wantX[wantCount] = (uint8)i;
+                s_radarStreamCache.wantY[wantCount] = (uint8)j;
+                wantCount++;
                 RequestMapSection(i, j);
+                int32 txd = gRadarTextures[i + j * RADAR_NUM_TILES];
+                if (txd != -1)
+                {
+                    CStreamingInfo &info = CStreaming::ms_aInfoForModel[txd + RESOURCE_ID_TXD];
+                    if (info.GetStatus() != STRINFO_LOADED || info.InList())
+                        allLoaded = false;
+                }
+            }
             else
+            {
                 RemoveMapSection(i, j);
+            }
         }
     }
+
+    s_radarStreamCache.valid = true;
+    s_radarStreamCache.topActive = topActive;
+    s_radarStreamCache.topTileX = tileX;
+    s_radarStreamCache.topTileY = tileY;
+    s_radarStreamCache.bottomActive = bottomActive;
+    s_radarStreamCache.bMinTx = bMinTx;
+    s_radarStreamCache.bMaxTx = bMaxTx;
+    s_radarStreamCache.bMinTy = bMinTy;
+    s_radarStreamCache.bMaxTy = bMaxTy;
+    s_radarStreamCache.wantCount = wantCount;
+    s_radarStreamCache.allWantedLoaded = allLoaded;
 }
 
 void CRadar::PortRenderBottomMap(const CRect &rect, CVector2D origin, float range, bool rotateWithCamera,

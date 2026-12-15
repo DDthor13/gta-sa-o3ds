@@ -61,6 +61,19 @@ void CQuaternion::Multiply(const CQuaternion &quat1, const CQuaternion &quat2)
     w = quat1.w * quat2.w - (quat1.x * quat2.x + quat1.y * quat2.y + quat1.z * quat2.z);
 }
 
+#ifdef PLATFORM_3DS
+// Evaluate sin(x) on [0, pi/2] via a degree-11 Horner polynomial within three ULPs of sinf.
+static inline float PortSinHalfPi(float x)
+{
+    float x2 = x * x;
+    float p = -2.50521084e-8f * x2 + 2.75573192e-6f;
+    p = p * x2 - 1.98412698e-4f;
+    p = p * x2 + 8.33333333e-3f;
+    p = p * x2 - 1.66666667e-1f;
+    return x + (x * x2) * p;
+}
+#endif
+
 void CQuaternion::Slerp(const CQuaternion &quatStart, const CQuaternion &quatEnd, float fTheta, float fOOSinTheta,
                         float fInterpValue)
 {
@@ -72,6 +85,53 @@ void CQuaternion::Slerp(const CQuaternion &quatStart, const CQuaternion &quatEnd
         Copy(quatEnd);
     else
     {
+#ifdef PLATFORM_3DS
+        bool bNegateEnd = false;
+        if (fTheta > PI / 2.0f)
+        {
+            fTheta = PI - fTheta;
+            bNegateEnd = true;
+        }
+        if (fInterpValue == 0.0f)
+        {
+            Copy(quatStart);
+            return;
+        }
+        if (fInterpValue == 1.0f)
+        {
+            if (bNegateEnd)
+            {
+                x = -quatEnd.x;
+                y = -quatEnd.y;
+                z = -quatEnd.z;
+                w = -quatEnd.w;
+            }
+            else
+            {
+                Copy(quatEnd);
+            }
+            return;
+        }
+        if (fTheta >= 0.0f && fTheta < 1.0e-3f && fInterpValue >= 0.0f && fInterpValue <= 1.0f)
+        {
+            fBeta = 1.0f - fInterpValue;
+            fAlpha = bNegateEnd ? -fInterpValue : fInterpValue;
+        }
+        else if (fTheta >= 0.0f && fTheta <= PI * 0.5f && fInterpValue >= 0.0f && fInterpValue <= 1.0f)
+        {
+            fBeta = PortSinHalfPi((1.0f - fInterpValue) * fTheta) * fOOSinTheta;
+            fAlpha = PortSinHalfPi(fInterpValue * fTheta) * fOOSinTheta;
+            if (bNegateEnd)
+                fAlpha = -fAlpha;
+        }
+        else
+        {
+            fBeta = CMaths::Sin((1.0f - fInterpValue) * fTheta) * fOOSinTheta;
+            fAlpha = CMaths::Sin(fInterpValue * fTheta) * fOOSinTheta;
+            if (bNegateEnd)
+                fAlpha = -fAlpha;
+        }
+#else
         if (fTheta > PI / 2.0f)
         {
             fTheta = PI - fTheta;
@@ -83,6 +143,7 @@ void CQuaternion::Slerp(const CQuaternion &quatStart, const CQuaternion &quatEnd
             fBeta = CMaths::Sin((1.0f - fInterpValue) * fTheta) * fOOSinTheta;
             fAlpha = CMaths::Sin(fInterpValue * fTheta) * fOOSinTheta;
         }
+#endif
         x = fBeta * quatStart.x + fAlpha * quatEnd.x;
         y = fBeta * quatStart.y + fAlpha * quatEnd.y;
         z = fBeta * quatStart.z + fAlpha * quatEnd.z;

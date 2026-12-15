@@ -41,6 +41,48 @@ static RwInt32 _rwMatrixFreeListPreallocBlocks = 1;
  * set no multiply, or NULL), writes right.x before it reads matA->right.x again for right.y: every procedural
  * interior's matrix was garbage there, and the 24/7s, burglary houses and offices were furnished and peopled
  * somewhere else, so they looked empty. matB still mustn't be dstMat, as for the asm. */
+#ifdef PLATFORM_3DS
+/* Unrolled affine 3x4 multiply keeping matB rows in registers to prevent aliasing reloads. */
+static void MatrixMultiply(RwMatrix *dstMat, const RwMatrix *matA, const RwMatrix *matB)
+{
+    const RwReal b00 = matB->right.x, b01 = matB->right.y, b02 = matB->right.z;
+    const RwReal b10 = matB->up.x, b11 = matB->up.y, b12 = matB->up.z;
+    const RwReal b20 = matB->at.x, b21 = matB->at.y, b22 = matB->at.z;
+    RwReal x, y, z;
+
+    x = matA->right.x;
+    y = matA->right.y;
+    z = matA->right.z;
+    dstMat->right.x = x * b00 + y * b10 + z * b20;
+    dstMat->right.y = x * b01 + y * b11 + z * b21;
+    dstMat->right.z = x * b02 + y * b12 + z * b22;
+
+    x = matA->up.x;
+    y = matA->up.y;
+    z = matA->up.z;
+    dstMat->up.x = x * b00 + y * b10 + z * b20;
+    dstMat->up.y = x * b01 + y * b11 + z * b21;
+    dstMat->up.z = x * b02 + y * b12 + z * b22;
+
+    x = matA->at.x;
+    y = matA->at.y;
+    z = matA->at.z;
+    dstMat->at.x = x * b00 + y * b10 + z * b20;
+    dstMat->at.y = x * b01 + y * b11 + z * b21;
+    dstMat->at.z = x * b02 + y * b12 + z * b22;
+
+    {
+        const RwReal b30 = matB->pos.x, b31 = matB->pos.y, b32 = matB->pos.z;
+
+        x = matA->pos.x;
+        y = matA->pos.y;
+        z = matA->pos.z;
+        dstMat->pos.x = x * b00 + y * b10 + z * b20 + b30;
+        dstMat->pos.y = x * b01 + y * b11 + z * b21 + b31;
+        dstMat->pos.z = x * b02 + y * b12 + z * b22 + b32;
+    }
+}
+#else
 static void MatrixMultiply(RwMatrix *dstMat, const RwMatrix *matA, const RwMatrix *matB)
 {
     const RwV3d *rowsA[4];
@@ -75,6 +117,7 @@ static void MatrixMultiply(RwMatrix *dstMat, const RwMatrix *matA, const RwMatri
         *rowsDst[i] = row;
     }
 }
+#endif
 
 RwBool _rwMatrixSetMultFn(rwMatrixMultFn multMat)
 {
@@ -598,7 +641,18 @@ RwMatrix *RwMatrixMultiply(RwMatrix *dst, const RwMatrix *src1, const RwMatrix *
         return dst;
     }
 
+#ifdef PLATFORM_3DS
+    if (RWMATRIXGLOBAL(multMatrix) == MatrixMultiply)
+    {
+        MatrixMultiply(dst, src1, src2);
+    }
+    else
+    {
+        RWMATRIXGLOBAL(multMatrix)(dst, src1, src2);
+    }
+#else
     RWMATRIXGLOBAL(multMatrix)(dst, src1, src2);
+#endif
     rwMatrixSetFlags(dst, matrixIn2Flags & matrixIn1Flags);
 
     return dst;

@@ -2141,12 +2141,14 @@ void CWorld::ProcessPedsAfterPreRender()
 }
 
 #ifdef PLATFORM_3DS
-// Sync only ped root frames while keeping attached object syncs intact:
+// Sync dirty ped roots and shallow atomics directly, skipping empty bone-frame traversals:
 // - HAnim updates bone matrices in place without writing unattached bone frame hierarchies.
-// - Rendering reads only the ped root LTM and bone matrix array directly.
+// - Unlinking synced ped roots from dirtyFrameList avoids walking empty bone trees later.
 void CWorld::PortSyncPedRoots()
 {
     const RwInt32 dirty = rwFRAMEPRIVATEHIERARCHYSYNCLTM | rwFRAMEPRIVATEHIERARCHYSYNCOBJ;
+    const RwInt32 clearRoot = rwFRAMEPRIVATEHIERARCHYSYNCLTM | rwFRAMEPRIVATEHIERARCHYSYNCOBJ |
+                              rwFRAMEPRIVATESUBTREESYNCLTM | rwFRAMEPRIVATESUBTREESYNCOBJ;
     const RwUInt32 own = rpHANIMHIERARCHYUPDATEMODELLINGMATRICES | rpHANIMHIERARCHYUPDATELTMS;
     uint32 roots = 0;
     CPedPool &pool = CPools::GetPedPool();
@@ -2158,15 +2160,81 @@ void CWorld::PortSyncPedRoots()
             continue;
         RpClump *pClump = (RpClump *)pPed->GetRwObject();
         RwFrame *pRoot = RpClumpGetFrame(pClump);
+        if (!pRoot)
+            continue;
         RwInt32 flags = rwObjectGetPrivateFlags(pRoot);
-        if ((flags & dirty) != dirty || RwFrameGetParent(pRoot))
+        if (!(flags & dirty) || RwFrameGetParent(pRoot))
             continue;
         RpHAnimHierarchy *pHierarchy = GetAnimHierarchyFromSkinClump(pClump);
         if (!pHierarchy || pHierarchy->flags != own)
             continue;
+
+        bool shallowAtomics = true;
+        RwLLLink *atomicCur = rwLinkListGetFirstLLLink(&pClump->atomicList);
+        RwLLLink *atomicEnd = rwLinkListGetTerminator(&pClump->atomicList);
+        while (atomicCur != atomicEnd)
+        {
+            RpAtomic *pAtomic = rwLLLinkGetData(atomicCur, RpAtomic, inClumpLink);
+            RwFrame *pAtomicFrame = RpAtomicGetFrame(pAtomic);
+            if (pAtomicFrame && pAtomicFrame != pRoot && RwFrameGetParent(pAtomicFrame) != pRoot)
+            {
+                shallowAtomics = false;
+                break;
+            }
+            atomicCur = rwLLLinkGetNext(atomicCur);
+        }
+        if (!shallowAtomics)
+            continue;
+
         if (flags & rwFRAMEPRIVATESUBTREESYNCLTM)
             RwMatrixCopy(&pRoot->ltm, &pRoot->modelling);
-        rwObjectSetPrivateFlags(pRoot, flags & ~(rwFRAMEPRIVATEHIERARCHYSYNCLTM | rwFRAMEPRIVATESUBTREESYNCLTM));
+
+        const RwInt32 rootSubLtm = flags & rwFRAMEPRIVATESUBTREESYNCLTM;
+        if (flags & rwFRAMEPRIVATEHIERARCHYSYNCLTM)
+        {
+            atomicCur = rwLinkListGetFirstLLLink(&pClump->atomicList);
+            while (atomicCur != atomicEnd)
+            {
+                RpAtomic *pAtomic = rwLLLinkGetData(atomicCur, RpAtomic, inClumpLink);
+                RwFrame *pAtomicFrame = RpAtomicGetFrame(pAtomic);
+                if (pAtomicFrame && pAtomicFrame != pRoot)
+                {
+                    RwInt32 childFlags = rwObjectGetPrivateFlags(pAtomicFrame);
+                    if ((rootSubLtm | childFlags) & rwFRAMEPRIVATESUBTREESYNCLTM)
+                        RwMatrixMultiply(&pAtomicFrame->ltm, &pAtomicFrame->modelling, &pRoot->ltm);
+                    rwObjectSetPrivateFlags(pAtomicFrame,
+                                            childFlags & ~(rwFRAMEPRIVATESUBTREESYNCLTM | rwFRAMEPRIVATESUBTREESYNCOBJ));
+                }
+                atomicCur = rwLLLinkGetNext(atomicCur);
+            }
+        }
+
+        rwLinkListRemoveLLLink(&pRoot->inDirtyListLink);
+        rwObjectSetPrivateFlags(pRoot, flags & ~clearRoot);
+
+        RwLLLink *objCur = rwLinkListGetFirstLLLink(&pRoot->objectList);
+        RwLLLink *objEnd = rwLinkListGetTerminator(&pRoot->objectList);
+        while (objCur != objEnd)
+        {
+            RwObjectHasFrame *pObj = rwLLLinkGetData(objCur, RwObjectHasFrame, lFrame);
+            rwObjectHasFrameSync(pObj);
+            objCur = rwLLLinkGetNext(objCur);
+        }
+
+        atomicCur = rwLinkListGetFirstLLLink(&pClump->atomicList);
+        while (atomicCur != atomicEnd)
+        {
+            RpAtomic *pAtomic = rwLLLinkGetData(atomicCur, RpAtomic, inClumpLink);
+            RwFrame *pAtomicFrame = RpAtomicGetFrame(pAtomic);
+            if (pAtomicFrame && pAtomicFrame != pRoot)
+            {
+                rwObjectSetPrivateFlags(pAtomicFrame,
+                                        rwObjectGetPrivateFlags(pAtomicFrame) & ~rwFRAMEPRIVATESUBTREESYNCOBJ);
+                rwObjectHasFrameSync(&pAtomic->object);
+            }
+            atomicCur = rwLLLinkGetNext(atomicCur);
+        }
+
         roots++;
     }
     PORT_UPDATE_PART_ADD(PORT_UPDATE_COUNT_SYNC_PEDS, roots);

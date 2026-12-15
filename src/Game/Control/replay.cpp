@@ -1575,6 +1575,10 @@ void CReplay::GoToNextBlock()
 // (the BMX and bike packets) in the second vehicle loop (45e5fe, 45e620), and inlines the other packets.
 void CReplay::RecordThisFrame()
 {
+#ifdef PLATFORM_3DS
+    // Instant replay hotkeys do not exist on this platform; skip per-frame buffer recording.
+    return;
+#endif
     CVehiclePool &VehiclePool = CPools::GetVehiclePool();
     CPedPool &PedPool = CPools::GetPedPool();
     uint32 MemoryNeeded = REPLAY_FRAME_BASE_SIZE;
@@ -1777,6 +1781,10 @@ void CReplay::RecordThisFrame()
 // cracked exe has elsewhere: rewritten bytes.
 void CReplay::RecordVehicleDeleted(CVehicle *pVehicle)
 {
+#ifdef PLATFORM_3DS
+    (void)pVehicle;
+    return;
+#endif
     if (Mode == REPLAY_MODE_RECORD)
     {
         if (Record.field_0 + REPLAY_PACKET_DELETED_VEHICLE_SIZE > REPLAY_BUFFER_SIZE - REPLAY_BUFFER_SPARE)
@@ -1792,6 +1800,10 @@ void CReplay::RecordVehicleDeleted(CVehicle *pVehicle)
 // Equivalent: as RecordVehicleDeleted, base and index swapped at 45ec49 and 45ec53, rewritten bytes. Compiled so that cl emits the ped pool's GetJustIndex (45c920), which nothing else here uses.
 void CReplay::RecordPedDeleted(CPed *pPed)
 {
+#ifdef PLATFORM_3DS
+    (void)pPed;
+    return;
+#endif
     if (Mode == REPLAY_MODE_RECORD)
     {
         if (Record.field_0 + REPLAY_PACKET_DELETED_PED_SIZE > REPLAY_BUFFER_SIZE - REPLAY_BUFFER_SPARE)
@@ -2253,6 +2265,10 @@ void CReplay::PlayBackThisFrame()
 
 void CReplay::Update()
 {
+#ifdef PLATFORM_3DS
+    // Instant replay is unavailable on this platform; keep Mode at REPLAY_MODE_RECORD without work.
+    return;
+#endif
     if (CCutsceneMgr::IsCutsceneProcessing() || CPad::GetPad(0)->DisablePlayerControls ||
         FrontEndMenuManager.m_field5c || CEntryExitManager::GetEnterState())
     {

@@ -905,8 +905,7 @@ void CBulletTraces::AddTrace(CVector *pStart, CVector *pEnd, float SizeArg, UInt
 void CBulletTraces::Render()
 {
     // a trace is two quads crossed along it, six vertices and four triangles, as Android writes it
-    RwImVertexIndex traceIndices[TRACE_NUM_INDICES] = {4, 1, 3, 1, 0, 3, 0, 2, 3, 3, 2, 5};
-    RwIm3DVertex traceVertices[TRACE_NUM_VERTICES];
+    static const RwImVertexIndex traceIndices[TRACE_NUM_INDICES] = {4, 1, 3, 1, 0, 3, 0, 2, 3, 3, 2, 5};
 
     RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
     RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
@@ -915,24 +914,46 @@ void CBulletTraces::Render()
     RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
     RwRenderStateSet(rwRENDERSTATETEXTURERASTER, NULL);
 
+    const CVector camPos = TheCamera.GetPosition();
+    uint32 timeNow = CTimer::GetTimeInMilliseconds();
+    int32 vertsStored = 0;
+    int32 indicesStored = 0;
+
     for (int32 i = 0; i < MAX_NUM_BULLET_TRACES; i++)
     {
         if (aTraces[i].bIsUsed)
         {
-            CVector camToStart = aTraces[i].Start - TheCamera.GetPosition();
+            if (vertsStored + TRACE_NUM_VERTICES > TEMPBUFFERVERTSIZE ||
+                indicesStored + TRACE_NUM_INDICES > TEMPBUFFERINDEXSIZE)
+            {
+                if (RwIm3DTransform(TempVertexBuffer.m_3d, vertsStored, NULL, rwIM3D_VERTEXRGBA))
+                {
+                    RwIm3DRenderIndexedPrimitive(rwPRIMTYPETRILIST, TempBufferRenderIndexList, indicesStored);
+                    RwIm3DEnd();
+                }
+                vertsStored = 0;
+                indicesStored = 0;
+            }
+
+            CVector camToStart = aTraces[i].Start - camPos;
             camToStart.Normalise();
-            CVector traceVec = aTraces[i].End - aTraces[i].Start;
-            float traceLength = traceVec.Magnitude();
-            traceVec.Normalise();
+            CVector rawTraceVec = aTraces[i].End - aTraces[i].Start;
+            float traceLength = rawTraceVec.Magnitude();
+            CVector traceVec;
+            if (traceLength > 0.0f)
+                traceVec = rawTraceVec * (1.0f / traceLength);
+            else
+                traceVec = CVector(1.0f, 0.0f, 0.0f);
 
             CVector offsetVec = CrossProduct(camToStart, traceVec);
             offsetVec.Normalise();
 
-            uint32 lifeTime = CTimer::GetTimeInMilliseconds() - aTraces[i].TimeCreated;
+            uint32 lifeTime = timeNow - aTraces[i].TimeCreated;
             float lifeRatio = lifeTime / (float)aTraces[i].LifeTime;
             float invLifeRatio = 1.0f - lifeRatio;
 
             float traceAlpha = aTraces[i].Opaqueness * invLifeRatio;
+            RwIm3DVertex *traceVertices = &TempVertexBuffer.m_3d[vertsStored];
             RwIm3DVertexSetRGBA(&traceVertices[0], 255, 255, 128, 0);
             RwIm3DVertexSetRGBA(&traceVertices[1], 255, 255, 128, 0);
             RwIm3DVertexSetRGBA(&traceVertices[2], 255, 255, 128, 0);
@@ -945,7 +966,7 @@ void CBulletTraces::Render()
             float traceSize = aTraces[i].Size * invLifeRatio;
             CVector scaledOffsetVec = offsetVec * traceSize;
 
-            CVector newStartPos = aTraces[i].End - traceVec * traceLength * invLifeRatio;
+            CVector newStartPos = aTraces[i].End - rawTraceVec * invLifeRatio;
 
             RwIm3DVertexSetPos(&traceVertices[0], newStartPos.x, newStartPos.y, newStartPos.z);
             RwIm3DVertexSetPos(&traceVertices[1], newStartPos.x + scaledOffsetVec.x, newStartPos.y + scaledOffsetVec.y,
@@ -958,11 +979,21 @@ void CBulletTraces::Render()
             RwIm3DVertexSetPos(&traceVertices[5], aTraces[i].End.x - scaledOffsetVec.x,
                                aTraces[i].End.y - scaledOffsetVec.y, aTraces[i].End.z - scaledOffsetVec.z);
 
-            if (RwIm3DTransform(traceVertices, TRACE_NUM_VERTICES, NULL, rwIM3D_VERTEXRGBA))
-            {
-                RwIm3DRenderIndexedPrimitive(rwPRIMTYPETRILIST, traceIndices, TRACE_NUM_INDICES);
-                RwIm3DEnd();
-            }
+            // Batch active bullet traces into one indexed immediate-mode draw call.
+            for (int32 idx = 0; idx < TRACE_NUM_INDICES; idx++)
+                TempBufferRenderIndexList[indicesStored + idx] = (RwImVertexIndex)(vertsStored + traceIndices[idx]);
+
+            vertsStored += TRACE_NUM_VERTICES;
+            indicesStored += TRACE_NUM_INDICES;
+        }
+    }
+
+    if (indicesStored > 0)
+    {
+        if (RwIm3DTransform(TempVertexBuffer.m_3d, vertsStored, NULL, rwIM3D_VERTEXRGBA))
+        {
+            RwIm3DRenderIndexedPrimitive(rwPRIMTYPETRILIST, TempBufferRenderIndexList, indicesStored);
+            RwIm3DEnd();
         }
     }
 

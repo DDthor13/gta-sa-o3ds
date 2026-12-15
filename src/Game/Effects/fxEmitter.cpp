@@ -115,6 +115,100 @@ void RenderEnd()
     }
 }
 
+static int g_quadNumVertices;
+static int g_quadNumIndices;
+
+static void RenderBeginQuads(RwRaster *pRaster, RwMatrix *pMatrix, UInt32 rwFlags)
+{
+    void *currRaster;
+
+    g_pRaster = pRaster;
+    g_pMatrix = pMatrix;
+    g_rwFlags = rwFlags;
+
+    g_quadNumVertices = 0;
+    g_quadNumIndices = 0;
+
+    RwRenderStateGet(rwRENDERSTATETEXTURERASTER, &currRaster);
+
+    if (currRaster != pRaster)
+        RwRenderStateSet(rwRENDERSTATETEXTURERASTER, pRaster);
+}
+
+static void RenderEndQuads()
+{
+    if (g_quadNumIndices)
+    {
+        if (RwIm3DTransform(TempVertexBuffer.m_3d, g_quadNumVertices, g_pMatrix, g_rwFlags))
+        {
+            RwIm3DRenderIndexedPrimitive(rwPRIMTYPETRILIST, TempBufferRenderIndexList, g_quadNumIndices);
+            RwIm3DEnd();
+        }
+
+        g_quadNumVertices = 0;
+        g_quadNumIndices = 0;
+    }
+}
+
+// Submit billboard quads as 4 indexed vertices instead of 6 duplicated vertices.
+static inline void RenderAddQuad(float tlX, float tlY, float tlZ, float brX, float brY, float brZ, float trX, float trY,
+                                 float trZ, float blX, float blY, float blZ, Int32 r, Int32 g, Int32 b, Int32 a)
+{
+    if (g_quadNumVertices + 4 > TEMPBUFFERVERTSIZE || g_quadNumIndices + 6 > TEMPBUFFERINDEXSIZE)
+        RenderEndQuads();
+
+    RwImVertexIndex base = (RwImVertexIndex)g_quadNumVertices;
+    RwIm3DVertex *v = &TempVertexBuffer.m_3d[g_quadNumVertices];
+
+    RwIm3DVertexSetPos(&v[0], tlX, tlY, tlZ);
+    RwIm3DVertexSetRGBA(&v[0], r, g, b, a);
+    RwIm3DVertexSetPos(&v[1], brX, brY, brZ);
+    RwIm3DVertexSetRGBA(&v[1], r, g, b, a);
+    RwIm3DVertexSetPos(&v[2], trX, trY, trZ);
+    RwIm3DVertexSetRGBA(&v[2], r, g, b, a);
+    RwIm3DVertexSetPos(&v[3], blX, blY, blZ);
+    RwIm3DVertexSetRGBA(&v[3], r, g, b, a);
+
+    if (g_pRaster)
+    {
+        RwIm3DVertexSetU(&v[0], 0.0f);
+        RwIm3DVertexSetV(&v[0], 0.0f);
+        RwIm3DVertexSetU(&v[1], 1.0f);
+        RwIm3DVertexSetV(&v[1], 1.0f);
+        RwIm3DVertexSetU(&v[2], 1.0f);
+        RwIm3DVertexSetV(&v[2], 0.0f);
+        RwIm3DVertexSetU(&v[3], 0.0f);
+        RwIm3DVertexSetV(&v[3], 1.0f);
+    }
+
+    RwImVertexIndex *idx = &TempBufferRenderIndexList[g_quadNumIndices];
+    idx[0] = base;
+    idx[1] = (RwImVertexIndex)(base + 1);
+    idx[2] = (RwImVertexIndex)(base + 2);
+    idx[3] = (RwImVertexIndex)(base + 1);
+    idx[4] = base;
+    idx[5] = (RwImVertexIndex)(base + 3);
+
+    g_quadNumVertices += 4;
+    g_quadNumIndices += 6;
+}
+
+static inline bool IsParticleOutsideFrustum(const RwFrustumPlane *planes, const RwV3d &pos, float radius,
+                                            float sideMargin)
+{
+    if (RwV3dDotProduct(&pos, &planes[1].plane.normal) - planes[1].plane.distance > radius)
+        return true;
+    if (RwV3dDotProduct(&pos, &planes[0].plane.normal) - planes[0].plane.distance > radius)
+        return true;
+    float sideRadius = radius + sideMargin;
+    for (int p = 2; p < 6; p++)
+    {
+        if (RwV3dDotProduct(&pos, &planes[p].plane.normal) - planes[p].plane.distance > sideRadius)
+            return true;
+    }
+    return false;
+}
+
 void RotateVecIntoVec(RwV3d *vecRes, RwV3d *vec, RwV3d *vecAlign)
 {
     RwV3d vecTest;
@@ -312,9 +406,21 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
         RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)g_blendFunctions[0]);
     }
 
-    RenderBegin(pRaster, NULL, rwIM3D_VERTEXUV);
+    RenderBeginQuads(pRaster, NULL, rwIM3D_VERTEXUV);
 
     RwMatrix *camMat = RwFrameGetMatrix(RwCameraGetFrame(camPtr));
+    const RwV3d camRight = camMat->right;
+    const RwV3d camUp = camMat->up;
+    const RwV3d camAt = camMat->at;
+    // Precompute at x right once so 2D billboard rotation handles mirror handedness too.
+    RwV3d camCross;
+    RwV3dCrossProduct(&camCross, &camAt, &camRight);
+    const RwFrustumPlane *frustumPlanes = camPtr->frustumPlanes;
+#ifdef PLATFORM_3DS
+    const CVector camPos = TheCamera.GetPosition();
+    const CVector camFwd = TheCamera.GetForward();
+    const RwV2d *viewWindow = RwCameraGetViewWindow(camPtr);
+#endif
 
     FxEmitterPrt_c *prtPtr = (FxEmitterPrt_c *)m_particleList.GetHead();
     while (prtPtr)
@@ -370,11 +476,21 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
                                                  FX_LIGHT_MULT_LIMIT, false);
         }
 
-        RwMatrix *pPrtMat = g_fxMan.FxRwMatrixCreate();
-        RwMatrixSetIdentityMacro(pPrtMat);
+        renderInfo.size.x = renderInfo.size.x + (prtPtr->m_randR / FX_PRT_MULT_SCALE - 0.5f) * renderInfo.sizeBias.x;
+        renderInfo.size.y = renderInfo.size.y + (prtPtr->m_randG / FX_PRT_MULT_SCALE - 0.5f) * renderInfo.sizeBias.y;
+
+        // statics in libGTASA's DWARF (849/850, plain floats, before the parameters), which mobile's fade folds
+        // in. PC has no fade and doesn't read them (unused, they cost nothing under cl, nor as plain consts now)
+        static float fadeAreaStart = 2.0f;
+        static float fadeAreaEnd = 4.0f;
+
+        if (prtPtr->m_multSize < FX_PRT_MULT_ONE)
+        {
+            renderInfo.size.x = renderInfo.size.x * (prtPtr->m_multSize / FX_PRT_MULT_SCALE);
+            renderInfo.size.y = renderInfo.size.y * (prtPtr->m_multSize / FX_PRT_MULT_SCALE);
+        }
 
         RwV3d prevToCurrVec;
-
         if (renderInfo.trailId > FX_TRAIL_NONE)
         {
             if (renderInfo.trailId == FX_TRAIL_CAMERA_RELATIVE)
@@ -400,67 +516,50 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
                 RwV3dSub(&prevToCurrVec, &prtPtr->m_pos, &prevPos);
             }
 
-            prtUp = prevToCurrVec;
-
-            if (prtUp.x == 0.0f && prtUp.y == 0.0f && prtUp.z == 0.0f)
-            {
-                prtUp.z = 1.0f;
-            }
-            else
-            {
-                RwV3dNormalize(&prtUp, &prtUp);
-            }
-
-            RwV3d camToPrt;
-            RwV3dSub(&camToPrt, &prtPtr->m_pos, &camMat->pos);
-            RwV3dNormalize(&camToPrt, &camToPrt);
-            RwV3dCrossProduct(&prtRight, &prtUp, &camToPrt);
-            RwV3dCrossProduct(&prtAt, &prtUp, &prtRight);
-
-            pPrtMat->right = prtRight;
-            pPrtMat->up = prtUp;
-            pPrtMat->at = prtAt;
+            float distToPrev = RwV3dLength(&prevToCurrVec);
+            renderInfo.spriteRect.x = distToPrev;
+            renderInfo.spriteRect.y = 0.0f;
         }
-        else if (renderInfo.hasDir)
+
+        // Cull off-frustum and fill-capped particles before orientation, color, and texture work.
+        float maxTop = fabsf(renderInfo.size.y * renderInfo.spriteRect.x);
+        float maxBot = fabsf(renderInfo.size.y * renderInfo.spriteRect.y);
+        float maxLft = fabsf(renderInfo.size.x * renderInfo.spriteRect.z);
+        float maxRgt = fabsf(renderInfo.size.x * renderInfo.spriteRect.w);
+        float maxY = maxTop > maxBot ? maxTop : maxBot;
+        float maxX = maxLft > maxRgt ? maxLft : maxRgt;
+        float maxRadius = maxX + maxY;
+
+#ifdef PLATFORM_3DS
+        CVector toParticle = CVector(prtPos) - camPos;
+        float depth = DotProduct(toParticle, camFwd);
+        float sideMargin = 0.06f * (depth > 0.0f ? depth : 0.0f) + 0.3f;
+        if (IsParticleOutsideFrustum(frustumPlanes, prtPos, maxRadius, sideMargin))
         {
-            if (renderInfo.useVel)
-            {
-                prtUp = prtPtr->m_vel;
-
-                if (prtUp.x == 0.0f && prtUp.y == 0.0f && prtUp.z == 0.0f)
-                {
-                    prtUp.z = 1.0f;
-                }
-            }
-            else
-            {
-                prtUp.x = renderInfo.dirVec.x;
-                prtUp.y = renderInfo.dirVec.y;
-                prtUp.z = renderInfo.dirVec.z;
-            }
-
-            RwV3dNormalize(&prtUp, &prtUp);
-
-            RwV3d camToPrt;
-            RwV3dSub(&camToPrt, &prtPos, &camMat->pos);
-            RwV3dNormalize(&camToPrt, &camToPrt);
-            RwV3dCrossProduct(&prtRight, &prtUp, &camToPrt);
-            RwV3dCrossProduct(&prtAt, &prtUp, &prtRight);
-
-            pPrtMat->right = prtRight;
-            pPrtMat->up = prtUp;
-            pPrtMat->at = prtAt;
+            if (!renderInfo.isSelfLit && prtPtr->m_brightness <= FX_PRT_FULL_BRIGHTNESS)
+                brightness = prtPtr->m_brightness * 0.01f;
+            prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
+            continue;
         }
-        else if (renderInfo.isFlat)
+        float halfWidth = renderInfo.size.x * (renderInfo.spriteRect.z - renderInfo.spriteRect.w) * 0.5f;
+        float halfHeight = renderInfo.size.y * (renderInfo.spriteRect.x - renderInfo.spriteRect.y) * 0.5f;
+        float screens = PortFxQuadScreens(halfWidth, halfHeight, depth, viewWindow->x, viewWindow->y);
+        if (!PortFxFillTake(screens))
         {
-            *pPrtMat = renderInfo.flatMat;
-            prtAt = renderInfo.flatMat.at;
+            if (!renderInfo.isSelfLit && prtPtr->m_brightness <= FX_PRT_FULL_BRIGHTNESS)
+                brightness = prtPtr->m_brightness * 0.01f;
+            prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
+            continue;
         }
-        else
+#else
+        if (IsParticleOutsideFrustum(frustumPlanes, prtPos, maxRadius, 0.0f))
         {
-            *pPrtMat = *camMat;
-            prtAt = camMat->at;
+            if (!renderInfo.isSelfLit && prtPtr->m_brightness <= FX_PRT_FULL_BRIGHTNESS)
+                brightness = prtPtr->m_brightness * 0.01f;
+            prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
+            continue;
         }
+#endif
 
         if (prtPtr->m_zRot != FX_PRT_NO_ZROT)
         {
@@ -477,31 +576,93 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
             prtPtr->m_currRot -= 360.0f;
         }
 
-        if (prtPtr->m_currRot > 0.0f)
+        if (renderInfo.trailId <= FX_TRAIL_NONE && !renderInfo.hasDir && !renderInfo.isFlat)
         {
-            RotateVecAboutVec(&prtRight, &pPrtMat->right, &prtAt, prtPtr->m_currRot * (3.14159f / 180.0f));
-            RwV3dCrossProduct(&prtUp, &prtAt, &prtRight);
+            // Expand screen-aligned billboard rotation directly in the camera right/up basis.
+            if (prtPtr->m_currRot > 0.0f)
+            {
+                float angle = prtPtr->m_currRot * (3.14159f / 180.0f);
+                float c = CMaths::CosTabel(angle);
+                float s = CMaths::SinTabel(angle);
+                prtRight.x = c * camRight.x + s * camCross.x;
+                prtRight.y = c * camRight.y + s * camCross.y;
+                prtRight.z = c * camRight.z + s * camCross.z;
+                prtUp.x = c * camCross.x - s * camRight.x;
+                prtUp.y = c * camCross.y - s * camRight.y;
+                prtUp.z = c * camCross.z - s * camRight.z;
+            }
+            else
+            {
+                prtRight = camRight;
+                prtUp = camUp;
+            }
         }
         else
         {
-            prtRight = pPrtMat->right;
-            prtUp = pPrtMat->up;
-        }
+            RwV3d baseRight, baseUp;
 
-        g_fxMan.FxRwMatrixDestroy(pPrtMat);
+            if (renderInfo.trailId > FX_TRAIL_NONE)
+            {
+                baseUp = prevToCurrVec;
 
-        renderInfo.size.x = renderInfo.size.x + (prtPtr->m_randR / FX_PRT_MULT_SCALE - 0.5f) * renderInfo.sizeBias.x;
-        renderInfo.size.y = renderInfo.size.y + (prtPtr->m_randG / FX_PRT_MULT_SCALE - 0.5f) * renderInfo.sizeBias.y;
+                if (baseUp.x == 0.0f && baseUp.y == 0.0f && baseUp.z == 0.0f)
+                {
+                    baseUp.z = 1.0f;
+                }
+                else
+                {
+                    RwV3dNormalize(&baseUp, &baseUp);
+                }
 
-        // statics in libGTASA's DWARF (849/850, plain floats, before the parameters), which mobile's fade folds
-        // in. PC has no fade and doesn't read them (unused, they cost nothing under cl, nor as plain consts now)
-        static float fadeAreaStart = 2.0f;
-        static float fadeAreaEnd = 4.0f;
+                RwV3d camToPrt;
+                RwV3dSub(&camToPrt, &prtPtr->m_pos, &camMat->pos);
+                RwV3dNormalize(&camToPrt, &camToPrt);
+                RwV3dCrossProduct(&baseRight, &baseUp, &camToPrt);
+                RwV3dCrossProduct(&prtAt, &baseUp, &baseRight);
+            }
+            else if (renderInfo.hasDir)
+            {
+                if (renderInfo.useVel)
+                {
+                    baseUp = prtPtr->m_vel;
 
-        if (prtPtr->m_multSize < FX_PRT_MULT_ONE)
-        {
-            renderInfo.size.x = renderInfo.size.x * (prtPtr->m_multSize / FX_PRT_MULT_SCALE);
-            renderInfo.size.y = renderInfo.size.y * (prtPtr->m_multSize / FX_PRT_MULT_SCALE);
+                    if (baseUp.x == 0.0f && baseUp.y == 0.0f && baseUp.z == 0.0f)
+                    {
+                        baseUp.z = 1.0f;
+                    }
+                }
+                else
+                {
+                    baseUp.x = renderInfo.dirVec.x;
+                    baseUp.y = renderInfo.dirVec.y;
+                    baseUp.z = renderInfo.dirVec.z;
+                }
+
+                RwV3dNormalize(&baseUp, &baseUp);
+
+                RwV3d camToPrt;
+                RwV3dSub(&camToPrt, &prtPos, &camMat->pos);
+                RwV3dNormalize(&camToPrt, &camToPrt);
+                RwV3dCrossProduct(&baseRight, &baseUp, &camToPrt);
+                RwV3dCrossProduct(&prtAt, &baseUp, &baseRight);
+            }
+            else
+            {
+                baseRight = renderInfo.flatMat.right;
+                baseUp = renderInfo.flatMat.up;
+                prtAt = renderInfo.flatMat.at;
+            }
+
+            if (prtPtr->m_currRot > 0.0f)
+            {
+                RotateVecAboutVec(&prtRight, &baseRight, &prtAt, prtPtr->m_currRot * (3.14159f / 180.0f));
+                RwV3dCrossProduct(&prtUp, &prtAt, &prtRight);
+            }
+            else
+            {
+                prtRight = baseRight;
+                prtUp = baseUp;
+            }
         }
 
         float red = renderInfo.colour.red;
@@ -589,6 +750,7 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
 
         renderInfo.colour.alpha = alpha;
 
+        pNewRaster = pRaster;
         if (renderInfo.hasAnimTextures)
         {
             if (renderInfo.currTexId == 1)
@@ -624,16 +786,9 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
 
         if (pRaster != pNewRaster)
         {
-            RenderEnd();
+            RenderEndQuads();
             pRaster = pNewRaster;
-            RenderBegin(pNewRaster, NULL, rwIM3D_VERTEXUV);
-        }
-
-        if (renderInfo.trailId > FX_TRAIL_NONE)
-        {
-            float distToPrev = RwV3dLength(&prevToCurrVec);
-            renderInfo.spriteRect.x = distToPrev;
-            renderInfo.spriteRect.y = 0.0f;
+            RenderBeginQuads(pNewRaster, NULL, rwIM3D_VERTEXUV);
         }
 
         RwV3d left, right, top, bottom;
@@ -642,40 +797,16 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
         RwV3dScale(&left, &prtRight, renderInfo.size.x * renderInfo.spriteRect.z);
         RwV3dScale(&right, &prtRight, renderInfo.size.x * renderInfo.spriteRect.w);
 
-#ifdef PLATFORM_3DS
-        float halfWidth = renderInfo.size.x * (renderInfo.spriteRect.z - renderInfo.spriteRect.w) * 0.5f;
-        float halfHeight = renderInfo.size.y * (renderInfo.spriteRect.x - renderInfo.spriteRect.y) * 0.5f;
-        CVector toParticle = CVector(prtPos) - TheCamera.GetPosition();
-        float depth = DotProduct(toParticle, TheCamera.GetForward());
-        const RwV2d *viewWindow = RwCameraGetViewWindow(camPtr);
-        float screens = PortFxQuadScreens(halfWidth, halfHeight, depth, viewWindow->x, viewWindow->y);
-        if (!PortFxFillTake(screens))
-        {
-            prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
-            continue;
-        }
-#endif
-
-        RenderAddTri(prtPos.x + top.x + left.x, prtPos.y + top.y + left.y, prtPos.z + top.z + left.z,
-                     prtPos.x + bottom.x + right.x, prtPos.y + bottom.y + right.y, prtPos.z + bottom.z + right.z,
-                     prtPos.x + top.x + right.x, prtPos.y + top.y + right.y, prtPos.z + top.z + right.z, 0.0f, 0.0f,
-                     1.0f, 1.0f, 1.0f, 0.0f, renderInfo.colour.red, renderInfo.colour.green, renderInfo.colour.blue,
-                     renderInfo.colour.alpha, renderInfo.colour.red, renderInfo.colour.green, renderInfo.colour.blue,
-                     renderInfo.colour.alpha, renderInfo.colour.red, renderInfo.colour.green, renderInfo.colour.blue,
-                     renderInfo.colour.alpha);
-
-        RenderAddTri(prtPos.x + bottom.x + right.x, prtPos.y + bottom.y + right.y, prtPos.z + bottom.z + right.z,
-                     prtPos.x + top.x + left.x, prtPos.y + top.y + left.y, prtPos.z + top.z + left.z,
-                     prtPos.x + bottom.x + left.x, prtPos.y + bottom.y + left.y, prtPos.z + bottom.z + left.z, 1.0f,
-                     1.0f, 0.0f, 0.0f, 0.0f, 1.0f, renderInfo.colour.red, renderInfo.colour.green,
-                     renderInfo.colour.blue, renderInfo.colour.alpha, renderInfo.colour.red, renderInfo.colour.green,
-                     renderInfo.colour.blue, renderInfo.colour.alpha, renderInfo.colour.red, renderInfo.colour.green,
-                     renderInfo.colour.blue, renderInfo.colour.alpha);
+        RenderAddQuad(prtPos.x + top.x + left.x, prtPos.y + top.y + left.y, prtPos.z + top.z + left.z,
+                      prtPos.x + bottom.x + right.x, prtPos.y + bottom.y + right.y, prtPos.z + bottom.z + right.z,
+                      prtPos.x + top.x + right.x, prtPos.y + top.y + right.y, prtPos.z + top.z + right.z,
+                      prtPos.x + bottom.x + left.x, prtPos.y + bottom.y + left.y, prtPos.z + bottom.z + left.z,
+                      renderInfo.colour.red, renderInfo.colour.green, renderInfo.colour.blue, renderInfo.colour.alpha);
 
         prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
     }
 
-    RenderEnd();
+    RenderEndQuads();
 }
 
 // The size update is Android's with brackets round the product. Each bracket is a node C2 gives a temporary, so it
@@ -703,9 +834,20 @@ void FxEmitterBP_c::RenderHeatHaze(RwCamera *camPtr, uint32 txdHashKey, float br
     RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
     RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDONE);
 
-    RenderBegin(pRaster, NULL, rwIM3D_VERTEXUV);
+    RenderBeginQuads(pRaster, NULL, rwIM3D_VERTEXUV);
 
     RwMatrix *camMat = RwFrameGetMatrix(RwCameraGetFrame(camPtr));
+    const RwV3d camRight = camMat->right;
+    const RwV3d camUp = camMat->up;
+    const RwV3d camAt = camMat->at;
+    RwV3d camCross;
+    RwV3dCrossProduct(&camCross, &camAt, &camRight);
+    const RwFrustumPlane *frustumPlanes = camPtr->frustumPlanes;
+#ifdef PLATFORM_3DS
+    const CVector camPos = TheCamera.GetPosition();
+    const CVector camFwd = TheCamera.GetForward();
+    const RwV2d *viewWindow = RwCameraGetViewWindow(camPtr);
+#endif
 
     FxEmitterPrt_c *prtPtr = (FxEmitterPrt_c *)m_particleList.GetHead();
     while (prtPtr)
@@ -731,44 +873,49 @@ void FxEmitterBP_c::RenderHeatHaze(RwCamera *camPtr, uint32 txdHashKey, float br
         m_fxInfoMan.ProcessRenderInfo(prtPtr->m_fxSysPtr->m_currTime, prtPtr->m_currLife / prtPtr->m_life, 0.0f,
                                       prtPtr->m_fxSysPtr->m_bpPtr->m_length, false, &renderInfo);
 
-        RwMatrix *pPrtMat = g_fxMan.FxRwMatrixCreate();
-        RwMatrixSetIdentityMacro(pPrtMat);
+        renderInfo.size.x =
+            renderInfo.size.x + (((prtPtr->m_randR / FX_PRT_MULT_SCALE) - 0.5f) * renderInfo.sizeBias.x);
+        renderInfo.size.y =
+            renderInfo.size.y + (((prtPtr->m_randG / FX_PRT_MULT_SCALE) - 0.5f) * renderInfo.sizeBias.y);
 
-        if (renderInfo.hasDir)
+        if (prtPtr->m_multSize < FX_PRT_MULT_ONE)
         {
-            if (renderInfo.useVel)
-            {
-                prtUp = prtPtr->m_vel;
-            }
-            else
-            {
-                prtUp.x = renderInfo.dirVec.x;
-                prtUp.y = renderInfo.dirVec.y;
-                prtUp.z = renderInfo.dirVec.z;
-            }
-
-            RwV3dNormalize(&prtUp, &prtUp);
-
-            RwV3d camToPrt;
-            RwV3dSub(&camToPrt, &prtPos, &camMat->pos);
-            RwV3dNormalize(&camToPrt, &camToPrt);
-            RwV3dCrossProduct(&prtRight, &prtUp, &camToPrt);
-            RwV3dCrossProduct(&prtAt, &prtUp, &prtRight);
-
-            pPrtMat->right = prtRight;
-            pPrtMat->up = prtUp;
-            pPrtMat->at = prtAt;
+            renderInfo.size.x = renderInfo.size.x * (prtPtr->m_multSize / FX_PRT_MULT_SCALE);
+            renderInfo.size.y = renderInfo.size.y * (prtPtr->m_multSize / FX_PRT_MULT_SCALE);
         }
-        else if (renderInfo.isFlat)
+
+        float maxTop = fabsf(renderInfo.size.y * renderInfo.spriteRect.x);
+        float maxBot = fabsf(renderInfo.size.y * renderInfo.spriteRect.y);
+        float maxLft = fabsf(renderInfo.size.x * renderInfo.spriteRect.z);
+        float maxRgt = fabsf(renderInfo.size.x * renderInfo.spriteRect.w);
+        float maxY = maxTop > maxBot ? maxTop : maxBot;
+        float maxX = maxLft > maxRgt ? maxLft : maxRgt;
+        float maxRadius = maxX + maxY;
+
+#ifdef PLATFORM_3DS
+        CVector toParticle = CVector(prtPos) - camPos;
+        float depth = DotProduct(toParticle, camFwd);
+        float sideMargin = 0.06f * (depth > 0.0f ? depth : 0.0f) + 0.3f;
+        if (IsParticleOutsideFrustum(frustumPlanes, prtPos, maxRadius, sideMargin))
         {
-            *pPrtMat = renderInfo.flatMat;
-            prtAt = renderInfo.flatMat.at;
+            prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
+            continue;
         }
-        else
+        float halfWidth = renderInfo.size.x * (renderInfo.spriteRect.z - renderInfo.spriteRect.w) * 0.5f;
+        float halfHeight = renderInfo.size.y * (renderInfo.spriteRect.x - renderInfo.spriteRect.y) * 0.5f;
+        float screens = PortFxQuadScreens(halfWidth, halfHeight, depth, viewWindow->x, viewWindow->y);
+        if (!PortFxFillTake(screens))
         {
-            *pPrtMat = *camMat;
-            prtAt = camMat->at;
+            prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
+            continue;
         }
+#else
+        if (IsParticleOutsideFrustum(frustumPlanes, prtPos, maxRadius, 0.0f))
+        {
+            prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
+            continue;
+        }
+#endif
 
         if (prtPtr->m_zRot != FX_PRT_NO_ZROT)
         {
@@ -785,34 +932,75 @@ void FxEmitterBP_c::RenderHeatHaze(RwCamera *camPtr, uint32 txdHashKey, float br
             prtPtr->m_currRot -= 360.0f;
         }
 
-        if (prtPtr->m_currRot > 0.0f)
+        if (!renderInfo.hasDir && !renderInfo.isFlat)
         {
-            RotateVecAboutVec(&prtRight, &pPrtMat->right, &prtAt, prtPtr->m_currRot * (3.14159f / 180.0f));
-            RwV3dCrossProduct(&prtUp, &prtAt, &prtRight);
+            if (prtPtr->m_currRot > 0.0f)
+            {
+                float angle = prtPtr->m_currRot * (3.14159f / 180.0f);
+                float c = CMaths::CosTabel(angle);
+                float s = CMaths::SinTabel(angle);
+                prtRight.x = c * camRight.x + s * camCross.x;
+                prtRight.y = c * camRight.y + s * camCross.y;
+                prtRight.z = c * camRight.z + s * camCross.z;
+                prtUp.x = c * camCross.x - s * camRight.x;
+                prtUp.y = c * camCross.y - s * camRight.y;
+                prtUp.z = c * camCross.z - s * camRight.z;
+            }
+            else
+            {
+                prtRight = camRight;
+                prtUp = camUp;
+            }
         }
         else
         {
-            prtRight = pPrtMat->right;
-            prtUp = pPrtMat->up;
-        }
+            RwV3d baseRight, baseUp;
 
-        g_fxMan.FxRwMatrixDestroy(pPrtMat);
+            if (renderInfo.hasDir)
+            {
+                if (renderInfo.useVel)
+                {
+                    baseUp = prtPtr->m_vel;
+                }
+                else
+                {
+                    baseUp.x = renderInfo.dirVec.x;
+                    baseUp.y = renderInfo.dirVec.y;
+                    baseUp.z = renderInfo.dirVec.z;
+                }
 
-        renderInfo.size.x =
-            renderInfo.size.x + (((prtPtr->m_randR / FX_PRT_MULT_SCALE) - 0.5f) * renderInfo.sizeBias.x);
-        renderInfo.size.y =
-            renderInfo.size.y + (((prtPtr->m_randG / FX_PRT_MULT_SCALE) - 0.5f) * renderInfo.sizeBias.y);
+                RwV3dNormalize(&baseUp, &baseUp);
 
-        if (prtPtr->m_multSize < FX_PRT_MULT_ONE)
-        {
-            renderInfo.size.x = renderInfo.size.x * (prtPtr->m_multSize / FX_PRT_MULT_SCALE);
-            renderInfo.size.y = renderInfo.size.y * (prtPtr->m_multSize / FX_PRT_MULT_SCALE);
+                RwV3d camToPrt;
+                RwV3dSub(&camToPrt, &prtPos, &camMat->pos);
+                RwV3dNormalize(&camToPrt, &camToPrt);
+                RwV3dCrossProduct(&baseRight, &baseUp, &camToPrt);
+                RwV3dCrossProduct(&prtAt, &baseUp, &baseRight);
+            }
+            else
+            {
+                baseRight = renderInfo.flatMat.right;
+                baseUp = renderInfo.flatMat.up;
+                prtAt = renderInfo.flatMat.at;
+            }
+
+            if (prtPtr->m_currRot > 0.0f)
+            {
+                RotateVecAboutVec(&prtRight, &baseRight, &prtAt, prtPtr->m_currRot * (3.14159f / 180.0f));
+                RwV3dCrossProduct(&prtUp, &prtAt, &prtRight);
+            }
+            else
+            {
+                prtRight = baseRight;
+                prtUp = baseUp;
+            }
         }
 
         renderInfo.colour.red = 0;
         renderInfo.colour.green = 0;
         renderInfo.colour.blue = 0;
 
+        pNewRaster = pRaster;
         if (renderInfo.hasAnimTextures)
         {
             if (renderInfo.currTexId == 1)
@@ -848,9 +1036,9 @@ void FxEmitterBP_c::RenderHeatHaze(RwCamera *camPtr, uint32 txdHashKey, float br
 
         if (pRaster != pNewRaster)
         {
-            RenderEnd();
+            RenderEndQuads();
             pRaster = pNewRaster;
-            RenderBegin(pRaster, NULL, rwIM3D_VERTEXUV);
+            RenderBeginQuads(pRaster, NULL, rwIM3D_VERTEXUV);
         }
 
         RwV3d left, right, top, bottom;
@@ -859,40 +1047,16 @@ void FxEmitterBP_c::RenderHeatHaze(RwCamera *camPtr, uint32 txdHashKey, float br
         RwV3dScale(&left, &prtRight, renderInfo.size.x * renderInfo.spriteRect.z);
         RwV3dScale(&right, &prtRight, renderInfo.size.x * renderInfo.spriteRect.w);
 
-#ifdef PLATFORM_3DS
-        float halfWidth = renderInfo.size.x * (renderInfo.spriteRect.z - renderInfo.spriteRect.w) * 0.5f;
-        float halfHeight = renderInfo.size.y * (renderInfo.spriteRect.x - renderInfo.spriteRect.y) * 0.5f;
-        CVector toParticle = CVector(prtPos) - TheCamera.GetPosition();
-        float depth = DotProduct(toParticle, TheCamera.GetForward());
-        const RwV2d *viewWindow = RwCameraGetViewWindow(camPtr);
-        float screens = PortFxQuadScreens(halfWidth, halfHeight, depth, viewWindow->x, viewWindow->y);
-        if (!PortFxFillTake(screens))
-        {
-            prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
-            continue;
-        }
-#endif
-
-        RenderAddTri(prtPos.x + top.x + left.x, prtPos.y + top.y + left.y, prtPos.z + top.z + left.z,
-                     prtPos.x + bottom.x + right.x, prtPos.y + bottom.y + right.y, prtPos.z + bottom.z + right.z,
-                     prtPos.x + top.x + right.x, prtPos.y + top.y + right.y, prtPos.z + top.z + right.z, 0.0f, 0.0f,
-                     1.0f, 1.0f, 1.0f, 0.0f, renderInfo.colour.red, renderInfo.colour.green, renderInfo.colour.blue,
-                     renderInfo.colour.alpha, renderInfo.colour.red, renderInfo.colour.green, renderInfo.colour.blue,
-                     renderInfo.colour.alpha, renderInfo.colour.red, renderInfo.colour.green, renderInfo.colour.blue,
-                     renderInfo.colour.alpha);
-
-        RenderAddTri(prtPos.x + bottom.x + right.x, prtPos.y + bottom.y + right.y, prtPos.z + bottom.z + right.z,
-                     prtPos.x + top.x + left.x, prtPos.y + top.y + left.y, prtPos.z + top.z + left.z,
-                     prtPos.x + bottom.x + left.x, prtPos.y + bottom.y + left.y, prtPos.z + bottom.z + left.z, 1.0f,
-                     1.0f, 0.0f, 0.0f, 0.0f, 1.0f, renderInfo.colour.red, renderInfo.colour.green,
-                     renderInfo.colour.blue, renderInfo.colour.alpha, renderInfo.colour.red, renderInfo.colour.green,
-                     renderInfo.colour.blue, renderInfo.colour.alpha, renderInfo.colour.red, renderInfo.colour.green,
-                     renderInfo.colour.blue, renderInfo.colour.alpha);
+        RenderAddQuad(prtPos.x + top.x + left.x, prtPos.y + top.y + left.y, prtPos.z + top.z + left.z,
+                      prtPos.x + bottom.x + right.x, prtPos.y + bottom.y + right.y, prtPos.z + bottom.z + right.z,
+                      prtPos.x + top.x + right.x, prtPos.y + top.y + right.y, prtPos.z + top.z + right.z,
+                      prtPos.x + bottom.x + left.x, prtPos.y + bottom.y + left.y, prtPos.z + bottom.z + left.z,
+                      renderInfo.colour.red, renderInfo.colour.green, renderInfo.colour.blue, renderInfo.colour.alpha);
 
         prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
     }
 
-    RenderEnd();
+    RenderEndQuads();
 }
 
 bool8 FxEmitterBP_c::UpdateParticle(float deltaTime, FxEmitterPrt_c *prtPtr)

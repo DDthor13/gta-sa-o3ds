@@ -34,6 +34,67 @@ static RwInt32 _rpHAnimHierarchyFreeListBlockSize = 128;
 static RwInt32 _rpHAnimHierarchyFreeListPreallocBlocks = 1;
 static RwFreeList _rpHAnimHierarchyFreeList;
 
+#ifdef PLATFORM_3DS
+/* Unrolled affine 3x4 matrix multiply preserving identity short-circuits and exact flag propagation. */
+static inline void PortMatrixMultiplyAffine(RwMatrix *dst, const RwMatrix *src1, const RwMatrix *src2)
+{
+    const RwInt32 f1 = rwMatrixGetFlags(src1);
+    const RwInt32 f2 = rwMatrixGetFlags(src2);
+
+    if (f1 & rwMATRIXINTERNALIDENTITY)
+    {
+        RwMatrixCopy(dst, src2);
+        return;
+    }
+    if (f2 & rwMATRIXINTERNALIDENTITY)
+    {
+        RwMatrixCopy(dst, src1);
+        return;
+    }
+
+    {
+        const RwReal b00 = src2->right.x, b01 = src2->right.y, b02 = src2->right.z;
+        const RwReal b10 = src2->up.x, b11 = src2->up.y, b12 = src2->up.z;
+        const RwReal b20 = src2->at.x, b21 = src2->at.y, b22 = src2->at.z;
+        RwReal x, y, z;
+
+        x = src1->right.x;
+        y = src1->right.y;
+        z = src1->right.z;
+        dst->right.x = x * b00 + y * b10 + z * b20;
+        dst->right.y = x * b01 + y * b11 + z * b21;
+        dst->right.z = x * b02 + y * b12 + z * b22;
+
+        x = src1->up.x;
+        y = src1->up.y;
+        z = src1->up.z;
+        dst->up.x = x * b00 + y * b10 + z * b20;
+        dst->up.y = x * b01 + y * b11 + z * b21;
+        dst->up.z = x * b02 + y * b12 + z * b22;
+
+        x = src1->at.x;
+        y = src1->at.y;
+        z = src1->at.z;
+        dst->at.x = x * b00 + y * b10 + z * b20;
+        dst->at.y = x * b01 + y * b11 + z * b21;
+        dst->at.z = x * b02 + y * b12 + z * b22;
+
+        {
+            const RwReal b30 = src2->pos.x, b31 = src2->pos.y, b32 = src2->pos.z;
+
+            x = src1->pos.x;
+            y = src1->pos.y;
+            z = src1->pos.z;
+            dst->pos.x = x * b00 + y * b10 + z * b20 + b30;
+            dst->pos.y = x * b01 + y * b11 + z * b21 + b31;
+            dst->pos.z = x * b02 + y * b12 + z * b22 + b32;
+        }
+    }
+
+    rwMatrixSetFlags(dst, f1 & f2);
+}
+#endif
+
 static void *HAnimOpen(void *instance, RwInt32 offset, RwInt32 size);
 static void *HAnimClose(void *instance, RwInt32 offset, RwInt32 size);
 static void *HAnimConstructor(void *object, RwInt32 offset, RwInt32 size);
@@ -680,7 +741,11 @@ static RwBool HAnimHierarchyUpdateFramesOnly(RpHAnimHierarchy *hierarchy)
             for (parentFrame = RwFrameGetParent(parentFrame); parentFrame; parentFrame = RwFrameGetParent(parentFrame))
             {
                 tempMatrix = parentMatrix;
+#ifdef PLATFORM_3DS
+                PortMatrixMultiplyAffine(&parentMatrix, &tempMatrix, &parentFrame->modelling);
+#else
                 RwMatrixMultiply(&parentMatrix, &tempMatrix, &parentFrame->modelling);
+#endif
             }
         }
     }
@@ -720,7 +785,11 @@ static RwBool HAnimHierarchyUpdateFramesOnly(RpHAnimHierarchy *hierarchy)
         else
             keyFrameApplyCB(&nodeMatrix, nodeInterpFrame);
 
+#ifdef PLATFORM_3DS
+        PortMatrixMultiplyAffine(&nodeModelMatrix, &nodeMatrix, &parentMatrix);
+#else
         RwMatrixMultiply(&nodeModelMatrix, &nodeMatrix, &parentMatrix);
+#endif
 
         nodeFrame = nodeInfo->pFrame;
 
@@ -849,7 +918,11 @@ RwBool RpHAnimHierarchyUpdateMatrices(RpHAnimHierarchy *hierarchy)
                 while ((parentFrame = RwFrameGetParent(parentFrame)))
                 {
                     tempMatrix = hierarchyLTM;
+#ifdef PLATFORM_3DS
+                    PortMatrixMultiplyAffine(&hierarchyLTM, &tempMatrix, &parentFrame->modelling);
+#else
                     RwMatrixMultiply(&hierarchyLTM, &tempMatrix, &parentFrame->modelling);
+#endif
                 }
             }
         }
@@ -890,7 +963,11 @@ RwBool RpHAnimHierarchyUpdateMatrices(RpHAnimHierarchy *hierarchy)
         else
             keyFrameApplyCB(&nodeModelMatrix, nodeInterpFrame);
 
+#ifdef PLATFORM_3DS
+        PortMatrixMultiplyAffine(nodeMatrix, &nodeModelMatrix, parentMatrix);
+#else
         RwMatrixMultiply(nodeMatrix, &nodeModelMatrix, parentMatrix);
+#endif
 
         nodeFrame = nodeInfo->pFrame;
 
@@ -907,7 +984,11 @@ RwBool RpHAnimHierarchyUpdateMatrices(RpHAnimHierarchy *hierarchy)
             if (flags & rpHANIMHIERARCHYUPDATELTMS)
             {
                 if (flags & rpHANIMHIERARCHYLOCALSPACEMATRICES)
+#ifdef PLATFORM_3DS
+                    PortMatrixMultiplyAffine(&nodeFrame->ltm, nodeMatrix, &hierarchyLTM);
+#else
                     RwMatrixMultiply(&nodeFrame->ltm, nodeMatrix, &hierarchyLTM);
+#endif
                 else
                     nodeFrame->ltm = *nodeMatrix;
 

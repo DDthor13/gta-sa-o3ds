@@ -4,6 +4,68 @@
 #include <string.h>
 #ifdef PLATFORM_3DS
 #include "memory_3ds.h"
+
+extern "C" bool PortAudioReuseStaticBuffer(IDirectSoundBuffer *buffer, LPCDSBUFFERDESC desc, int has3D);
+extern "C" DWORD PortAudioGetBufferCapacity(IDirectSoundBuffer *buffer);
+
+static const unsigned int MAX_STATIC_CACHE_CHANNELS = 64;
+// Cap retained PCM size per channel to stay safely within the 3DS audio budget.
+static const DWORD MAX_REUSABLE_STATIC_PCM_BYTES = 64 * 1024;
+
+struct ParkedStaticBuffer
+{
+    IDirectSoundBuffer *buffer;
+    IDirectSound3DBuffer *buffer3D;
+};
+
+static ParkedStaticBuffer sParkedStaticBuffers[MAX_STATIC_CACHE_CHANNELS];
+
+static void ReleaseParkedBuffer(UInt16 channelID)
+{
+    if (channelID >= MAX_STATIC_CACHE_CHANNELS)
+        return;
+    if (sParkedStaticBuffers[channelID].buffer)
+    {
+        sParkedStaticBuffers[channelID].buffer->Release();
+        sParkedStaticBuffers[channelID].buffer = NULL;
+    }
+    if (sParkedStaticBuffers[channelID].buffer3D)
+    {
+        sParkedStaticBuffers[channelID].buffer3D->Release();
+        sParkedStaticBuffers[channelID].buffer3D = NULL;
+    }
+}
+
+static void EvictAllParkedBuffers()
+{
+    for (unsigned int i = 0; i < MAX_STATIC_CACHE_CHANNELS; i++)
+        ReleaseParkedBuffer((UInt16)i);
+}
+
+static void ParkOrReleaseBuffer(UInt16 channelID, IDirectSoundBuffer *&buffer, IDirectSound3DBuffer *&buffer3D,
+                                bool canPark)
+{
+    if (canPark && buffer && channelID < MAX_STATIC_CACHE_CHANNELS &&
+        PortAudioGetBufferCapacity(buffer) <= MAX_REUSABLE_STATIC_PCM_BYTES)
+    {
+        ReleaseParkedBuffer(channelID);
+        sParkedStaticBuffers[channelID].buffer = buffer;
+        sParkedStaticBuffers[channelID].buffer3D = buffer3D;
+        buffer = NULL;
+        buffer3D = NULL;
+        return;
+    }
+    if (buffer)
+    {
+        buffer->Release();
+        buffer = NULL;
+    }
+    if (buffer3D)
+    {
+        buffer3D->Release();
+        buffer3D = NULL;
+    }
+}
 #endif
 
 // The numbers left bare in this file (#4452): the 16-bit samples (a loop start's samples * 16 >> 3 in bytes), a
@@ -32,6 +94,9 @@ CAEStaticChannel::~CAEStaticChannel()
     if (m_pDirectSound3DBuffer)
         m_pDirectSound3DBuffer->Release();
     m_pDirectSound3DBuffer = NULL;
+#ifdef PLATFORM_3DS
+    ReleaseParkedBuffer(m_channelID);
+#endif
 }
 
 // Android's statement order, with the bool written as an if/else
@@ -66,6 +131,10 @@ Bool8 CAEStaticChannel::SetAudioData(void *buffer, UInt32 numBytes, UInt16 Sound
     if (m_pDirectSoundBuffer)
         g_numSoundChannelsUsed--;
 
+#ifdef PLATFORM_3DS
+    ParkOrReleaseBuffer(m_channelID, m_pDirectSoundBuffer, m_pDirectSound3DBuffer,
+                        !(m_dwBufferStatus & DSBSTATUS_PLAYING));
+#else
     if (m_pDirectSoundBuffer)
         m_pDirectSoundBuffer->Release();
     m_pDirectSoundBuffer = NULL;
@@ -73,6 +142,7 @@ Bool8 CAEStaticChannel::SetAudioData(void *buffer, UInt32 numBytes, UInt16 Sound
     if (m_pDirectSound3DBuffer)
         m_pDirectSound3DBuffer->Release();
     m_pDirectSound3DBuffer = NULL;
+#endif
 
     m_dwLoopStart = 0;
     m_dwLoopEnd = 0;
@@ -124,9 +194,39 @@ Bool8 CAEStaticChannel::SetAudioData(void *buffer, UInt32 numBytes, UInt16 Sound
     // - Non-looped buffers fill the entire allocation; looped buffers fill head, loops, and gap.
     if (!(desc.dwBufferBytes % m_WaveFormat.nBlockAlign))
         desc.dwFlags |= GTASA_3DS_DSBCAPS_UNCLEARED;
-#endif
+
+    bool reused = false;
+    if (m_channelID < MAX_STATIC_CACHE_CHANNELS && sParkedStaticBuffers[m_channelID].buffer)
+    {
+        IDirectSoundBuffer *cachedBuf = sParkedStaticBuffers[m_channelID].buffer;
+        IDirectSound3DBuffer *cached3D = sParkedStaticBuffers[m_channelID].buffer3D;
+        if (PortAudioReuseStaticBuffer(cachedBuf, &desc, cached3D != NULL))
+        {
+            sParkedStaticBuffers[m_channelID].buffer = NULL;
+            sParkedStaticBuffers[m_channelID].buffer3D = NULL;
+            m_pDirectSoundBuffer = cachedBuf;
+            m_pDirectSound3DBuffer = cached3D;
+            reused = true;
+        }
+        else
+        {
+            ReleaseParkedBuffer(m_channelID);
+        }
+    }
+    if (!reused)
+    {
+        if (m_pDirectSound->CreateSoundBuffer(&desc, &m_pDirectSoundBuffer, NULL) < 0)
+        {
+            // Evict idle parked buffers across channels if slot or PCM limits were reached.
+            EvictAllParkedBuffers();
+            if (m_pDirectSound->CreateSoundBuffer(&desc, &m_pDirectSoundBuffer, NULL) < 0)
+                return false;
+        }
+    }
+#else
     if (m_pDirectSound->CreateSoundBuffer(&desc, &m_pDirectSoundBuffer, NULL) < 0)
         return false;
+#endif
 
     g_numSoundChannelsUsed++;
 
@@ -135,6 +235,9 @@ Bool8 CAEStaticChannel::SetAudioData(void *buffer, UInt32 numBytes, UInt16 Sound
         if (m_pDirectSoundBuffer)
             m_pDirectSoundBuffer->Release();
         m_pDirectSoundBuffer = NULL;
+        if (m_pDirectSound3DBuffer)
+            m_pDirectSound3DBuffer->Release();
+        m_pDirectSound3DBuffer = NULL;
 
         return false;
     }
@@ -169,7 +272,8 @@ Bool8 CAEStaticChannel::SetAudioData(void *buffer, UInt32 numBytes, UInt16 Sound
 
     m_pDirectSoundBuffer->Unlock(pAudioPtr, dwAudioBytes, NULL, 0);
     m_pDirectSoundBuffer->SetCurrentPosition(offset);
-    m_pDirectSoundBuffer->QueryInterface(IID_IDirectSound3DBuffer, (void **)&m_pDirectSound3DBuffer);
+    if (!m_pDirectSound3DBuffer)
+        m_pDirectSoundBuffer->QueryInterface(IID_IDirectSound3DBuffer, (void **)&m_pDirectSound3DBuffer);
 
     m_fVol = -100.0f;
     m_pDirectSoundBuffer->SetVolume(DSBVOLUME_MIN);
@@ -203,6 +307,21 @@ long int CAEStaticChannel::GetLength()
 
 void CAEStaticChannel::Stop()
 {
+#ifdef PLATFORM_3DS
+    bool handedToFade = false;
+    if (m_pDirectSoundBuffer && (m_dwBufferStatus & DSBSTATUS_PLAYING))
+    {
+        if (AESmoothFadeThread.RequestFade(m_pDirectSoundBuffer, -100.0f, -1, true))
+            handedToFade = true;
+        else
+            m_pDirectSoundBuffer->Stop();
+    }
+
+    if (m_pDirectSoundBuffer)
+        g_numSoundChannelsUsed--;
+
+    ParkOrReleaseBuffer(m_channelID, m_pDirectSoundBuffer, m_pDirectSound3DBuffer, !handedToFade);
+#else
     if (m_pDirectSoundBuffer && (m_dwBufferStatus & DSBSTATUS_PLAYING))
     {
         if (!AESmoothFadeThread.RequestFade(m_pDirectSoundBuffer, -100.0f, -1, true))
@@ -219,6 +338,7 @@ void CAEStaticChannel::Stop()
     if (m_pDirectSound3DBuffer)
         m_pDirectSound3DBuffer->Release();
     m_pDirectSound3DBuffer = NULL;
+#endif
 
     m_bPaused = false;
 }
@@ -269,9 +389,13 @@ void CAEStaticChannel::Service()
             if (m_pDirectSoundBuffer)
                 g_numSoundChannelsUsed--;
 
+#ifdef PLATFORM_3DS
+            ParkOrReleaseBuffer(m_channelID, m_pDirectSoundBuffer, m_pDirectSound3DBuffer, true);
+#else
             if (m_pDirectSoundBuffer)
                 m_pDirectSoundBuffer->Release();
             m_pDirectSoundBuffer = NULL;
+#endif
         }
     }
     else

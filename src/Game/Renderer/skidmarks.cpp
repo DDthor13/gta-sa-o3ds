@@ -159,12 +159,37 @@ void CSkidmarks::Render()
 
     RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)RwTextureGetRaster(gpSkidTex));
 
+    float dayNightLightingMult = 1.0f - cbrGetDayNightBalanceParam();
+    dayNightLightingMult = dayNightLightingMult * 0.6f + 0.4f;
+    UInt32 timeNow = CTimer::GetTimeInMilliseconds();
+
+    int32 vertsStored = 0;
+    int32 indicesStored = 0;
+
     for (int32 C = 0; C < NUM_SKIDMARKS; C++)
     {
         CActiveSkidmark *pSkidmark = &aSkidmarks[C];
 
         if (pSkidmark->Status != CActiveSkidmark::EMPTY && pSkidmark->NumPoints >= 1)
         {
+            const int32 numPoints = pSkidmark->NumPoints;
+            const int32 vertsNeeded = numPoints * 2 + 2;
+            const int32 indicesNeeded = numPoints * SKIDMARK_INDICES_PER_POINT;
+
+            if (vertsStored + vertsNeeded > TEMPBUFFERVERTSIZE || indicesStored + indicesNeeded > TEMPBUFFERINDEXSIZE)
+            {
+                LittleTest();
+
+                if (RwIm3DTransform(TempVertexBuffer.m_3d, vertsStored, NULL, rwIM3D_VERTEXUV))
+                {
+                    RwIm3DRenderIndexedPrimitive(rwPRIMTYPETRILIST, TempBufferRenderIndexList, indicesStored);
+                    RwIm3DEnd();
+                }
+
+                vertsStored = 0;
+                indicesStored = 0;
+            }
+
             // Accepted as the original's: RV, PC's own code excludes mobile's form
             // (maintainer, 2026-11-20, #3296; was FAKEMATCH #3489).
             // libGTASA's DWARF declares skidColor as a CRGBA (451, as Android's
@@ -187,9 +212,6 @@ void CSkidmarks::Render()
                 break;
             }
 
-            float dayNightLightingMult = 1.0f - cbrGetDayNightBalanceParam();
-            dayNightLightingMult = dayNightLightingMult * 0.6f + 0.4f;
-
             float colMult = dayNightLightingMult;
 
             skidColor.red = skidColor.red * colMult;
@@ -205,11 +227,11 @@ void CSkidmarks::Render()
             }
             else
             {
-                OverAllI = 255 * (pSkidmark->RemoveTime - CTimer::GetTimeInMilliseconds()) /
+                OverAllI = 255 * (pSkidmark->RemoveTime - timeNow) /
                            (pSkidmark->RemoveTime - aSkidmarks[C].FadeOutTime);
             }
 
-            const int32 numPoints = pSkidmark->NumPoints;
+            const int32 baseVert = vertsStored;
 
             for (int32 Point = 0; Point <= numPoints; Point++)
             {
@@ -222,7 +244,7 @@ void CSkidmarks::Render()
 
                 Brightness = (Brightness * OverAllI) >> 8;
 
-                RwIm3DVertex *vert = &TempVertexBuffer.m_3d[Point * 2];
+                RwIm3DVertex *vert = &TempVertexBuffer.m_3d[baseVert + Point * 2];
 
                 RwIm3DVertexSetRGBA(vert, skidColor.red, skidColor.green, skidColor.blue, Brightness);
                 RwIm3DVertexSetPos(vert, pSkidmark->aPoints[Point].x + pSkidmark->SidesX[Point],
@@ -236,7 +258,7 @@ void CSkidmarks::Render()
                 // `&TempVertexBuffer.m_3d[Point * 2 + 1]` arguments don't fit, and 513-514 leave a row-less line for
                 // this assignment. It computes the second address before the second SetPos reads aPoints, which gives
                 // the original's latch steps (SidesX, vertex, aPoints).
-                vert = &TempVertexBuffer.m_3d[Point * 2 + 1];
+                vert = &TempVertexBuffer.m_3d[baseVert + Point * 2 + 1];
                 RwIm3DVertexSetRGBA(vert, skidColor.red, skidColor.green, skidColor.blue, Brightness);
                 RwIm3DVertexSetPos(vert, pSkidmark->aPoints[Point].x - pSkidmark->SidesX[Point],
                                    pSkidmark->aPoints[Point].y - pSkidmark->SidesY[Point],
@@ -245,14 +267,23 @@ void CSkidmarks::Render()
                 RwIm3DVertexSetV(vert, Point * SKIDMARK_V_PER_POINT);
             }
 
-            LittleTest();
+            // Offset shared skidmark indices into the batched transient vertex buffer.
+            for (int32 idx = 0; idx < indicesNeeded; idx++)
+                TempBufferRenderIndexList[indicesStored + idx] = (RwImVertexIndex)(baseVert + SkidmarkIndexList[idx]);
 
-            if (RwIm3DTransform(TempVertexBuffer.m_3d, pSkidmark->NumPoints * 2 + 2, NULL, rwIM3D_VERTEXUV))
-            {
-                RwIm3DRenderIndexedPrimitive(rwPRIMTYPETRILIST, SkidmarkIndexList,
-                                             pSkidmark->NumPoints * SKIDMARK_INDICES_PER_POINT);
-                RwIm3DEnd();
-            }
+            vertsStored += vertsNeeded;
+            indicesStored += indicesNeeded;
+        }
+    }
+
+    if (indicesStored > 0)
+    {
+        LittleTest();
+
+        if (RwIm3DTransform(TempVertexBuffer.m_3d, vertsStored, NULL, rwIM3D_VERTEXUV))
+        {
+            RwIm3DRenderIndexedPrimitive(rwPRIMTYPETRILIST, TempBufferRenderIndexList, indicesStored);
+            RwIm3DEnd();
         }
     }
 

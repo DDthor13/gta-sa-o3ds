@@ -386,10 +386,13 @@ void CAEAudioHardware::RescaleChannelVolumes()
     float fLoudest = 0.0f, fLoudestFrontend = 0.0f, fTotalCompressableVolume = 0.0f;
     float fTotalUncompressableVolume = 0.0f, fCompressedHardwareScalingFactor;
     float fCompressionContribution;
+    long int channelPlayTime[AE_NUM_PHYSICAL_CHANNELS];
 
     for (Channel = 0; Channel < m_nNumAudioChannels; Channel++)
     {
-        if (m_pPhysicalAudioChannels[Channel] && m_pPhysicalAudioChannels[Channel]->GetPlayTime() != -1)
+        long int playTime = m_pPhysicalAudioChannels[Channel] ? m_pPhysicalAudioChannels[Channel]->GetPlayTime() : -1;
+        channelPlayTime[Channel] = playTime;
+        if (playTime != -1)
         {
             if (m_fRequestedChannelVolumeList[Channel] > fLoudest)
             {
@@ -468,11 +471,11 @@ void CAEAudioHardware::RescaleChannelVolumes()
         if (m_nRequestedChannelSoundFlagsList[Channel] & AE_CHANNEL_UNCOMPRESSABLE)
             fTotalUncompressableVolume += m_fLinearChannelVolumeList[Channel];
         else if ((m_nRequestedChannelSoundFlagsList[Channel] & AE_CHANNEL_ROLLED_OFF) &&
-                 m_pPhysicalAudioChannels[Channel] && m_pPhysicalAudioChannels[Channel]->GetPlayTime() >= 0)
+                 channelPlayTime[Channel] >= 0)
         {
             SoundLengthMs = (Int16)(m_pPhysicalAudioChannels[Channel]->GetLength());
             fCompressionContribution = m_fLinearChannelVolumeList[Channel] *
-                                       (float)(SoundLengthMs - m_pPhysicalAudioChannels[Channel]->GetPlayTime()) /
+                                       (float)(SoundLengthMs - channelPlayTime[Channel]) /
                                        (float)SoundLengthMs;
             if (fCompressionContribution < 0.0f)
                 fCompressionContribution = 0.0f;
@@ -589,8 +592,8 @@ void CAEAudioHardware::RequestVirtualChannelSoundInfo(UInt16 VirtualChannel, UIn
 {
     if (VirtualChannel < AE_NUM_VIRTUAL_CHANNELS)
     {
-        m_VirtualChannelSettings.BankSlotIDs[VirtualChannel] = BankSlotID;
-        m_VirtualChannelSettings.SoundIDs[VirtualChannel] = SoundID;
+        m_VirtualChannelSettings.BankSlotIDs[VirtualChannel] = (short)BankSlotID;
+        m_VirtualChannelSettings.SoundIDs[VirtualChannel] = (short)SoundID;
     }
 }
 
