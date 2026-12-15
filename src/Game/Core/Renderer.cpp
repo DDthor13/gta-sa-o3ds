@@ -40,12 +40,19 @@
 #include "ModelIds.h"
 #include "../Control/replay.h"
 #ifdef PLATFORM_3DS
+#include "ModelIndices.h"
 #include "command_parts_3ds.h"
 #include "draw_passes_3ds.h"
 #include "skin_jobs_3ds.h"
 #include "vfx_settings_3ds.h"
 #include "visibility_3ds.h"
 #include "update_stage_3ds.h"
+extern bool PortRenderFarCanSubmitAtomic();
+extern void PortRenderFarPauseRecording(bool paused);
+extern int PortPipeTryQueueFarLodAtomic(RpAtomic *atomic, bool cullBackface);
+#ifdef GTASA_3DS_COUNTERS
+extern void PortPipeAccountFarLodAtomic(RpAtomic *atomic, bool cullBackface);
+#endif
 #else
 #define PORT_UPDATE(stage, statement) statement
 #define PORT_UPDATE_BEGIN(name, stage)
@@ -442,6 +449,89 @@ void CRenderer::PortSumRenderList()
     }
     PortVisibilityRenderList(sums[0], sums[1]);
 }
+
+// Read protected CEntity::m_pLastRenderedLink via standard pointer-to-member conversion.
+struct PortEntityLinkAccessor : public CEntity
+{
+    static CLink<CEntity *> *GetLastRenderedLink(const CEntity *pEntity)
+    {
+        CLink<CEntity *> *CEntity::*member = &PortEntityLinkAccessor::m_pLastRenderedLink;
+        return pEntity->*member;
+    }
+};
+
+// Mark models with distance-fading alpha twins so Core 2 never races RenderAtomicWithAlpha.
+static void PortBuildFadingModelFilter(uint32 fadingBits[8])
+{
+    for (int32 i = 0; i < 8; i++)
+        fadingBits[i] = 0u;
+    CLinkList<CVisibilityPlugins::AlphaObjectInfo> *lists[2] = {&CVisibilityPlugins::GetAlphaList(),
+                                                                &CVisibilityPlugins::GetAlphaUnderwaterList()};
+    for (int32 k = 0; k < 2; k++)
+    {
+        for (CLink<CVisibilityPlugins::AlphaObjectInfo> *pLink = lists[k]->GetFirst()->GetNext();
+             pLink != lists[k]->GetLast(); pLink = pLink->GetNext())
+        {
+            if (pLink->item.RenderFn != CVisibilityPlugins::RenderEntity)
+                continue;
+            CEntity *pAlphaEntity = (CEntity *)pLink->item.pObj;
+            if (pAlphaEntity && pAlphaEntity->m_nFlags.bDistanceFade)
+            {
+                uint32 idx = pAlphaEntity->GetModelIndex() & 255u;
+                fadingBits[idx >> 5] |= 1u << (idx & 31u);
+            }
+        }
+    }
+}
+
+// Try submitting a static far-LOD building directly through a compact far atomic record.
+static bool PortTrySubmitFarLodEntity(CEntity *pEntity, const uint32 fadingBits[8])
+{
+    if (!PortRenderFarCanSubmitAtomic() || !pEntity->GetIsTypeBuilding())
+        return false;
+    if (pEntity->m_nFlags.bLightObject || pEntity->m_nFlags.bHasRoadsignText || pEntity->m_nFlags.bDrawLast ||
+        pEntity->m_nFlags.bUnderwater || pEntity->m_nFlags.bRenderDamaged)
+        return false;
+    RwObject *pRwObject = pEntity->GetRwObject();
+    if (!pRwObject || RwObjectGetType(pRwObject) != rpATOMIC)
+        return false;
+    const uint32 modelIndex = pEntity->GetModelIndex();
+    if (modelIndex == MI_JELLYFISH || modelIndex == MI_JELLYFISH01 || modelIndex == MI_GRASSHOUSE)
+        return false;
+    if ((fadingBits[(modelIndex & 255u) >> 5] & (1u << (modelIndex & 31u))) != 0u)
+        return false;
+    CBaseModelInfo *pModelInfo = CModelInfo::GetModelInfo(modelIndex);
+    if (pModelInfo && pModelInfo->GetRwModelType() == rpATOMIC)
+    {
+        CAtomicModelInfo *pAtomicModel = pModelInfo->AsAtomicModelInfoPtr();
+        if (pAtomicModel && pAtomicModel->GetIsTag() && !pAtomicModel->GetIsUpgrade())
+            return false;
+    }
+    RpAtomic *pAtomic = (RpAtomic *)pRwObject;
+    if (pAtomic->renderCallBack != AtomicDefaultRenderCallBack)
+        return false;
+    int result = PortPipeTryQueueFarLodAtomic(pAtomic, pEntity->m_nFlags.bBackfaceCulled != 0);
+    if (result == 0)
+        return false;
+    if (result == 2)
+    {
+        // Verify mode replays the compact atomic record against an inline main-context draw.
+        PortRenderFarPauseRecording(true);
+        CRenderer::RenderOneNonRoad(pEntity);
+        PortRenderFarPauseRecording(false);
+        return true;
+    }
+    CStreaming::RenderEntity(PortEntityLinkAccessor::GetLastRenderedLink(pEntity));
+#ifdef GTASA_3DS_COUNTERS
+    if (PortVisibilityCounting())
+    {
+        PortEntityScope outerEntity = PortEnterEntity(pEntity);
+        PortPipeAccountFarLodAtomic(pAtomic, pEntity->m_nFlags.bBackfaceCulled != 0);
+        PortVisibilityLeave(outerEntity);
+    }
+#endif
+    return true;
+}
 #endif
 
 void CRenderer::RenderRoads()
@@ -584,16 +674,24 @@ void CRenderer::RenderEverythingBarRoads()
 
 #ifdef PLATFORM_3DS
     int32 visibleLods = PortDrawPassOn(PORT_PASS_FAR) ? ms_nNoOfVisibleLods : 0;
+    const bool farAtomicFastPath =
+        visibleLods > 0 && PortRenderFarCanSubmitAtomic() && !CPostEffects::IsVisionFXActive();
+    uint32 fadingModelBits[8];
+    if (farAtomicFastPath)
+        PortBuildFadingModelFilter(fadingModelBits);
     for (int32 i = 0; i < visibleLods; i++)
+    {
+        if (farAtomicFastPath && PortTrySubmitFarLodEntity(ms_aVisibleLodPtrs[i], fadingModelBits))
+            continue;
+        RenderOneNonRoad(ms_aVisibleLodPtrs[i]);
+        PortRenderPartPoint();
+    }
 #else
     for (int32 i = 0; i < ms_nNoOfVisibleLods; i++)
-#endif
     {
         RenderOneNonRoad(ms_aVisibleLodPtrs[i]);
-#ifdef PLATFORM_3DS
-        PortRenderPartPoint();
-#endif
     }
+#endif
 
 #ifdef PLATFORM_3DS
     PortRenderFarEnd();

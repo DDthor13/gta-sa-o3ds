@@ -232,6 +232,8 @@ void CMenuManager::DisplayNoCDScreen()
     if (!RsGlobal.quit)
     {
         MessageLoop();
+        if (RsGlobal.quit)
+            return;
         CPad::UpdatePads();
         MessageScreen("NO_PCCD", true, false);
         RenderFontBuffer();
@@ -1579,6 +1581,8 @@ bool8 CMenuManager::CheckMissionPackValidMenu()
     while (true)
     {
         MessageLoop();
+        if (RsGlobal.quit)
+            break;
         CPad::UpdatePads();
         FrontEndMenuManager.MessageScreen("NO_PAK", true, false);
         DoRWStuffStartOfFrame(0, 0, 0, 0, 0, 0, 0);

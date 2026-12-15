@@ -6,14 +6,14 @@
 #if defined(__3DS__) || defined(GTASA_3DS_SUSPEND_TEST)
 void PortSuspendInit();
 void PortSuspendShutdown();
-void PortSuspendOnResumeFrame();
+bool PortSuspendOnResumeFrame();
 void PortSuspendOnExit();
 bool PortSuspendActive();
 bool PortSuspendExiting();
 #else
 static inline void PortSuspendInit() {}
 static inline void PortSuspendShutdown() {}
-static inline void PortSuspendOnResumeFrame() {}
+static inline bool PortSuspendOnResumeFrame() { return false; }
 static inline void PortSuspendOnExit() {}
 static inline bool PortSuspendActive() { return false; }
 static inline bool PortSuspendExiting() { return false; }
@@ -24,10 +24,18 @@ void PortAudioSuspend();
 void PortAudioResume();
 void PortStreamThreadSuspend();
 void PortStreamThreadResume();
+void PortSmoothFadeSuspend();
+void PortSmoothFadeResume();
 void PortCdStreamSuspend();
 void PortCdStreamResume();
+void PortGeoCacheSuspend();
+void PortGeoCacheResume();
+void PortPlayerCacheSuspend();
+void PortUpdateSuspend();
 void PortSkinSuspend();
 void PortSkinResume();
+void PortRenderSuspend(bool isHomeSuspend);
+void PortRenderOnResumeFrame();
 void PortDiagSuspend();
 void PortDiagResume();
 void PortGammaOnResumeFrame();

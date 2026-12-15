@@ -21,6 +21,7 @@
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
 #include "progress_screen_3ds.h"
+#include "suspend_3ds.h"
 #include "texcache_generate_3ds.h"
 #include "threads_3ds.h"
 
@@ -184,6 +185,14 @@ void IoMain(void *)
 {
     LightLock_Lock(&lock);
     while (!stopRequested && !failure) {
+        // Pause SDMC reads and commits cleanly while suspended or asleep.
+        if (PortSuspendActive() && !PortSuspendExiting()) {
+            LightLock_Unlock(&lock);
+            while (PortSuspendActive() && !PortSuspendExiting())
+                svcSleepThread(10000000ULL);
+            LightLock_Lock(&lock);
+            continue;
+        }
         // Commits first: they free a slot
         int i = FindSlot(WORK_CONVERTED);
         if (i >= 0) {
@@ -251,6 +260,14 @@ void WorkerMain(void *argument)
     LightLock_Lock(&lock);
     // The I/O thread may requeue until it ends
     while (!stopRequested && !failure && !ioThread.finished) {
+        // Pause background encoding between work chunks while suspended or asleep.
+        if (PortSuspendActive() && !PortSuspendExiting()) {
+            LightLock_Unlock(&lock);
+            while (PortSuspendActive() && !PortSuspendExiting())
+                svcSleepThread(10000000ULL);
+            LightLock_Lock(&lock);
+            continue;
+        }
         int i = FindSlot(WORK_READY);
         if (i < 0) {
             u64 start = svcGetSystemTick();
@@ -787,7 +804,12 @@ bool PortTexCacheRun()
         if (plan.Item(i).action != TexCache::GENERATE_KEEP)
             totals.textures += plan.CountTextures(i);
         if (osGetTime() - drawnMs >= DRAW_MS) {
-            exitRequested = !aptMainLoop();
+            if (!aptMainLoop()) {
+                PortSuspendOnExit();
+                exitRequested = true;
+                break;
+            }
+            PortSuspendOnResumeFrame();
             Draw(progress, totals, rates, true);
             drawnMs = osGetTime();
         }
@@ -829,9 +851,11 @@ bool PortTexCacheRun()
     }
     while (started && !ThreadsFinished()) {
         if (!aptMainLoop()) {
+            PortSuspendOnExit();
             exitRequested = true;
             break;
         }
+        PortSuspendOnResumeFrame();
         LightLock_Lock(&lock);
         now = progress;
         LightLock_Unlock(&lock);

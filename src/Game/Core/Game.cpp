@@ -531,6 +531,8 @@ void CGame::InitialiseWhenRestarting()
             for (i = 0; i < WaitLoopNumIterations; i++)
             {
                 MessageLoop();
+                if (RsGlobal.quit)
+                    return;
                 if (bWrongVersion)
                     FrontEndMenuManager.MessageScreen("FES_LOC", true, false);
                 else

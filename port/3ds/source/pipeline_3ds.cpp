@@ -55,14 +55,8 @@ namespace {
 const RwRGBA OPAQUE_BLACK = {0, 0, 0, 255};
 const RwRGBA WHITE = {255, 255, 255, 255};
 
-// One mesh of an instance
-struct MeshInstance {
-    RpMaterial *material;
-    RwUInt32 firstIndex;
-    RwUInt32 numIndices;
-    GPU_Primitive_t primitive;
-    bool vertexAlpha;
-};
+// One mesh slice of an instanced geometry, shared read-only with Core 2 replay.
+typedef PortFarMeshView MeshInstance;
 
 // Cached static GPU-skinning linear vertex/index buffers and bone-palette batches.
 struct GpuSkinInstance {
@@ -84,10 +78,15 @@ struct GeometryInstance {
     size_t bytes;
     void *vertices;
     RwUInt16 *indices;
+    u32 vertexPhysAddr;
+    u32 indicesPhysAddr;
     RwUInt32 numVertices;
     RwUInt16 serialNumber;
     RwUInt16 numMeshes;
     bool normals;
+    bool hasMatFxEnv;
+    bool hasNightColours;
+    bool isSkinned;
     // Vertex layout format and per-model 16-bit quantization transform.
     int vertexLayout;
     PortWorldPackTransform pack;
@@ -102,6 +101,7 @@ struct GeometryInstance {
     // Lazily built merged opaque panels plus chassis batch.
     struct PanelBatch *panelBatch;
     bool panelBatchTried;
+    RwUInt32 panelBatchAttemptedMask;
 };
 
 // What an owner instances from
@@ -124,6 +124,7 @@ struct InstanceSource {
     bool skinned;
     // Keep 32-byte float vertices for vehicles, env maps, and morphs.
     bool keepFloat;
+    bool hasMatFxEnv;
 };
 
 struct NodeData {
@@ -146,9 +147,27 @@ typedef char CheckPanelBatchGeomMask[PORT_VEH_BATCH_GEOM_FLAG_MASK ==
                                               rpGEOMETRYLIGHT | rpGEOMETRYMODULATEMATERIALCOLOR | rpGEOMETRYTEXTURED2)
                                          ? 1
                                          : -1];
+typedef char CheckPanelBatchGeomReq[PORT_VEH_BATCH_GEOM_REQUIRED_MASK ==
+                                            (rpGEOMETRYNORMALS | rpGEOMETRYLIGHT | rpGEOMETRYMODULATEMATERIALCOLOR)
+                                        ? 1
+                                        : -1];
+typedef char CheckPanelBatchGeomTex[PORT_VEH_BATCH_GEOM_TEX_MASK == (rpGEOMETRYTEXTURED | rpGEOMETRYTEXTURED2) ? 1 : -1];
 typedef char CheckPanelBatchChassisId[PORT_VEH_NODE_CHASSIS == CAR_CHASSIS ? 1 : -1];
 typedef char CheckPanelBatchNodeFirst[PORT_VEH_NODE_PANEL_FIRST == CAR_DOOR_RF ? 1 : -1];
 typedef char CheckPanelBatchNodeLast[PORT_VEH_NODE_PANEL_LAST == CAR_EXHAUST ? 1 : -1];
+typedef char CheckPanelBatchDoorRF[PORT_VEH_NODE_DOOR_RF == CAR_DOOR_RF ? 1 : -1];
+typedef char CheckPanelBatchDoorRR[PORT_VEH_NODE_DOOR_RR == CAR_DOOR_RR ? 1 : -1];
+typedef char CheckPanelBatchDoorLF[PORT_VEH_NODE_DOOR_LF == CAR_DOOR_LF ? 1 : -1];
+typedef char CheckPanelBatchDoorLR[PORT_VEH_NODE_DOOR_LR == CAR_DOOR_LR ? 1 : -1];
+typedef char CheckPanelBatchBumpF[PORT_VEH_NODE_BUMPFRONT == CAR_BUMPFRONT ? 1 : -1];
+typedef char CheckPanelBatchBumpR[PORT_VEH_NODE_BUMPREAR == CAR_BUMPREAR ? 1 : -1];
+typedef char CheckPanelBatchWingRF[PORT_VEH_NODE_WING_RF == CAR_WING_RF ? 1 : -1];
+typedef char CheckPanelBatchWingLF[PORT_VEH_NODE_WING_LF == CAR_WING_LF ? 1 : -1];
+typedef char CheckPanelBatchBonnet[PORT_VEH_NODE_BONNET == CAR_BONNET ? 1 : -1];
+typedef char CheckPanelBatchBoot[PORT_VEH_NODE_BOOT == CAR_BOOT ? 1 : -1];
+typedef char CheckPanelBatchWindscreen[PORT_VEH_NODE_WINDSCREEN == CAR_WINDSCREEN ? 1 : -1];
+typedef char CheckPanelBatchExhaust[PORT_VEH_NODE_EXHAUST == CAR_EXHAUST ? 1 : -1];
+typedef char CheckPanelBatchHeliLast[PORT_VEH_NODE_HELI_PANEL_LAST == CAR_DOOR_LR ? 1 : -1];
 typedef char CheckPanelBatchMiscFirst[PORT_VEH_NODE_MISC_FIRST == CAR_MISC_A ? 1 : -1];
 typedef char CheckPanelBatchMiscLast[PORT_VEH_NODE_MISC_LAST == CAR_MISC_E ? 1 : -1];
 typedef char CheckPanelBatchWheelFirst[PORT_VEH_NODE_WHEEL_FIRST == CAR_WHEEL_RF ? 1 : -1];
@@ -159,10 +178,27 @@ struct PanelBatchSource {
     RwUInt16 serialNumber;
     RwUInt16 numMeshes;
     RwInt32 hierId;
+    RwUInt32 panelBit;
+    RwUInt16 sourceDraws;
+    RwUInt16 unmergedDraws;
     RwUInt32 unmergedTriangles;
     RwUInt32 mergedTriangles;
     bool hasUnmergedMeshes;
     RwUInt8 *mergedMeshFlags;
+};
+
+struct PanelBatchRun {
+    RwUInt32 panelBit;
+    RwUInt32 firstIndex;
+    RwUInt32 indexCount;
+    RpMaterial *material;
+};
+
+struct PanelBatchBucket {
+    RwUInt32 panelMask;
+    RwUInt32 repPanelBit;
+    RwUInt16 firstRun;
+    RwUInt16 numRuns;
 };
 
 struct PanelBatch {
@@ -170,6 +206,12 @@ struct PanelBatch {
     PanelBatchSource chassis;
     PanelBatchSource *panels;
     RwUInt16 numPanels;
+    PanelBatchBucket *buckets;
+    RwUInt16 numBuckets;
+    PanelBatchRun *runs;
+    RwUInt16 numRuns;
+    RwUInt32 panelMask;
+    RwUInt32 builtCandidateMask;
     RwUInt16 sourceDrawsBefore;
     RwUInt16 emittedDrawsAfter;
     RwUInt32 totalMergedTriangles;
@@ -191,6 +233,7 @@ void FreeGeometryStorage(void *storage, size_t bytes)
 // - the GPU may still read this frame
 void DestroyInstance(RwResEntry *entry)
 {
+    PortRenderCollectFarList();
     GeometryInstance *instance = (GeometryInstance *)(entry + 1);
     // Release any batched wheel-set copies attached to this instance.
     if (instance->wheels) {
@@ -222,6 +265,8 @@ void DestroyInstance(RwResEntry *entry)
         FreeGeometryStorage(instance->storage, instance->bytes);
     }
     instance->storage = NULL;
+    instance->vertexPhysAddr = 0;
+    instance->indicesPhysAddr = 0;
 }
 
 RwInt8 PackNormal(float value)
@@ -429,9 +474,14 @@ RwResEntry *Instance(void *owner, RwResEntry **ownerRef, const InstanceSource &s
     instance->bytes = bytes;
     instance->vertices = source.skinned ? NULL : (void *)storage;
     instance->indices = (RwUInt16 *)(storage + vertexBytes);
+    instance->vertexPhysAddr = instance->vertices ? osConvertVirtToPhys(instance->vertices) : 0;
+    instance->indicesPhysAddr = totalIndices ? osConvertVirtToPhys(instance->indices) : 0;
     instance->numVertices = source.numVertices;
     instance->serialNumber = header->serialNum;
     instance->numMeshes = header->numMeshes;
+    instance->hasMatFxEnv = source.hasMatFxEnv;
+    instance->hasNightColours = source.night != NULL;
+    instance->isSkinned = source.skinned;
     instance->vertexLayout = vertexLayout;
     instance->pack = pack;
     if (instance->vertices) {
@@ -479,7 +529,14 @@ bool CollectLights(RwUInt32 flag, PortWorldLights *lights)
     RpWorld *world = (RpWorld *)RWSRCGLOBAL(curWorld);
     if (!world)
         return false;
-    memset(lights, 0, sizeof(*lights));
+    lights->ambient.red = 0.0f;
+    lights->ambient.green = 0.0f;
+    lights->ambient.blue = 0.0f;
+    lights->ambient.alpha = 0.0f;
+    lights->directionals = 0;
+    lights->locals = 0;
+    lights->directionalsDropped = 0;
+    lights->localsDropped = 0;
     bool lighting = false;
     RwLLLink *current = rwLinkListGetFirstLLLink(&world->directionalLightList);
     RwLLLink *end = rwLinkListGetTerminator(&world->directionalLightList);
@@ -543,6 +600,9 @@ bool AppendLocalLight(RpLight *light, PortWorldLights *lights)
 
 bool CollectAtomicLocalLights(RpAtomic *atomic, PortWorldLights *lights)
 {
+    RpWorld *world = (RpWorld *)RWSRCGLOBAL(curWorld);
+    if (!world || rwLinkListEmpty(&world->lightList))
+        return false;
     if (!(RpAtomicGetGeometry(atomic)->flags & rpGEOMETRYNORMALS))
         return false;
     bool lighting = false;
@@ -576,6 +636,9 @@ bool CollectAtomicLocalLights(RpAtomic *atomic, PortWorldLights *lights)
 
 bool CollectSectorLocalLights(RpWorldSector *sector, PortWorldLights *lights)
 {
+    RpWorld *world = (RpWorld *)RWSRCGLOBAL(curWorld);
+    if (!world || rwLinkListEmpty(&world->lightList))
+        return false;
     bool lighting = false;
     RWSRCGLOBAL(lightFrame)++;
     RwLLLink *current = rwLinkListGetFirstLLLink(&sector->lightsInWorldSector);
@@ -597,6 +660,189 @@ bool CollectSectorLocalLights(RpWorldSector *sector, PortWorldLights *lights)
 // - the first copies of each mesh: fewer wheels
 int drawingWheels;
 
+inline void InitMeshCommon(PortWorldMesh &mesh, const GeometryInstance *instance, bool lit,
+                           const PortWorldVertex *vertices, PortDrawClass drawClass)
+{
+    mesh.drawClass = drawClass;
+    mesh.vertices = vertices ? vertices : instance->vertices;
+    mesh.vertexPhysAddr = vertices ? 0 : instance->vertexPhysAddr;
+    if (!vertices) {
+        mesh.vertexLayout = instance->vertexLayout;
+        if (instance->pack.packed) {
+            mesh.uvScale[0] = instance->pack.uvScale[0];
+            mesh.uvScale[1] = instance->pack.uvScale[1];
+            mesh.uvOffset[0] = instance->pack.uvOffset[0];
+            mesh.uvOffset[1] = instance->pack.uvOffset[1];
+        } else {
+            mesh.uvScale[0] = 0.0f;
+            mesh.uvScale[1] = 0.0f;
+            mesh.uvOffset[0] = 0.0f;
+            mesh.uvOffset[1] = 0.0f;
+        }
+    } else {
+        mesh.vertexLayout = PORT_WORLD_LAYOUT_FLOAT_5;
+        mesh.uvScale[0] = 0.0f;
+        mesh.uvScale[1] = 0.0f;
+        mesh.uvOffset[0] = 0.0f;
+        mesh.uvOffset[1] = 0.0f;
+    }
+    mesh.stateTexture = false;
+    mesh.lit = lit;
+    mesh.directionals = instance->normals;
+    // Wheel-set copies carry per-vertex uniform row indices.
+    mesh.rows = instance->wheelCount != 0;
+    mesh.grassBend = false;
+    mesh.bend = 0.0f;
+    // Instance indices outlive the frame; CPU-skinned vertices do not.
+    mesh.lastingIndices = true;
+    mesh.lastingVertices = !vertices;
+    // Mark CPU-skinned pedestrian meshes as eligible for per-fragment lighting.
+    mesh.skinned = vertices != NULL;
+    mesh.infinityDepth = false;
+}
+
+inline bool SubmitMeshRange(PortWorldMesh &mesh, const GeometryInstance *instance, const MeshInstance &source,
+                            const RwUInt16 *indices, u32 indexPhysAddr, RwUInt32 numIndices, bool lastingIndices,
+                            bool prelit, bool textured, bool modulate, bool unlitBuilding, bool unlitNotPrelit,
+                            PortAtomicRender render, bool counted, bool matfxAtomic, bool allowMatfx)
+{
+    RpMaterial *material = source.material;
+    if (!material || !numIndices)
+        return false;
+    mesh.indices = indices;
+    mesh.indexPhysAddr = indexPhysAddr;
+    mesh.lastingIndices = lastingIndices;
+    // Count a shared buffer once
+    mesh.numVertices = counted ? 0 : instance->numVertices;
+    mesh.numIndices = numIndices;
+    mesh.primitive = source.primitive;
+    bool white = *(const RwUInt32 *)&material->color == *(const RwUInt32 *)&WHITE;
+    mesh.color = (modulate && !white) ? material->color : WHITE;
+    mesh.surfaceAmbient = material->surfaceProps.ambient;
+    mesh.surfaceDiffuse = material->surfaceProps.diffuse;
+    mesh.vertexAlpha = source.vertexAlpha || material->color.alpha != 255;
+    // Limit drawn indices and vertices when fewer wheels are visible:
+    // - counted vertices: those copies' only
+    if (drawingWheels > 0 && drawingWheels < instance->wheelCount) {
+        mesh.numIndices = numIndices / instance->wheelCount * drawingWheels;
+        mesh.numVertices = mesh.numVertices / instance->wheelCount * drawingWheels;
+    }
+    // Both paths test the flags (D3D9RenderPreLit)
+    mesh.texture = textured ? material->texture : NULL;
+    // Unlit buildings skip the material colour
+    if (unlitBuilding)
+        mesh.color = WHITE;
+    if (unlitNotPrelit) {
+        mesh.texture = NULL;
+        mesh.color = OPAQUE_BLACK;
+    }
+    // Draw gated MatFX environment-map pass on world and building atomics.
+    if (allowMatfx) {
+        PortRenderPass matfxPass;
+        if (PortMatFXSetupPass(render, matfxAtomic, material, &matfxPass)) {
+            PortRenderSetPass(&matfxPass);
+            bool drawn = PortRenderDrawMesh(mesh);
+            PortRenderSetPass(NULL);
+            return drawn;
+        }
+    }
+    return PortRenderDrawMesh(mesh);
+}
+
+inline bool SubmitMeshItem(PortWorldMesh &mesh, const GeometryInstance *instance, const MeshInstance &source,
+                           bool prelit, bool textured, bool modulate, bool unlitBuilding, bool unlitNotPrelit,
+                           PortAtomicRender render, bool counted, bool matfxAtomic, bool allowMatfx)
+{
+    const u32 indexPhys =
+        instance->indicesPhysAddr ? instance->indicesPhysAddr + source.firstIndex * sizeof(RwUInt16) : 0;
+    return SubmitMeshRange(mesh, instance, source, instance->indices + source.firstIndex, indexPhys, source.numIndices,
+                           true, prelit, textured, modulate, unlitBuilding, unlitNotPrelit, render, counted,
+                           matfxAtomic, allowMatfx);
+}
+
+// Submit one panel-batch bucket using lasting IBO slices or transient index gathering.
+bool RenderPanelBatchMesh(const GeometryInstance *instance, const PanelBatch *batch, RwUInt16 i, RwUInt32 activeMask,
+                          RwUInt32 flags, PortAtomicRender render, bool lit, const PortWorldVertex *vertices,
+                          bool counted, PortDrawClass drawClass)
+{
+    if (!batch || i >= batch->numBuckets)
+        return false;
+    const PanelBatchBucket &bucket = batch->buckets[i];
+    const RwUInt32 activeBucketMask = activeMask & bucket.panelMask;
+    if (activeBucketMask == 0u)
+        return false;
+    const MeshInstance &source = ((const MeshInstance *)(instance + 1))[i];
+    if (!source.material || !source.numIndices)
+        return false;
+
+    const bool prelit = (flags & rpGEOMETRYPRELIT) != 0;
+    const bool textured = (flags & (rpGEOMETRYTEXTURED | rpGEOMETRYTEXTURED2)) != 0;
+    const bool modulate = (flags & rpGEOMETRYMODULATEMATERIALCOLOR) != 0;
+    const bool unlitBuilding = render != PORT_ATOMIC_RENDER_DEFAULT && !lit;
+    const bool unlitNotPrelit = !lit && !prelit;
+    PortWorldMesh mesh;
+    InitMeshCommon(mesh, instance, lit, vertices, drawClass);
+
+    if (activeBucketMask == bucket.panelMask) {
+        return SubmitMeshItem(mesh, instance, source, prelit, textured, modulate, unlitBuilding, unlitNotPrelit, render,
+                              counted, false, false);
+    }
+
+    RwUInt32 activeRuns = 0;
+    RwUInt32 totalIndices = 0;
+    RwUInt32 firstIndex = 0;
+    RwUInt32 lastEnd = 0;
+    for (RwUInt16 r = 0; r < bucket.numRuns; r++) {
+        const PanelBatchRun &run = batch->runs[bucket.firstRun + r];
+        if ((activeBucketMask & run.panelBit) == 0u || run.indexCount == 0)
+            continue;
+        if (activeRuns == 0)
+            firstIndex = run.firstIndex;
+        lastEnd = run.firstIndex + run.indexCount;
+        totalIndices += run.indexCount;
+        activeRuns++;
+    }
+    if (totalIndices == 0)
+        return false;
+
+    // Draw directly from the lasting IBO when active panel runs form one contiguous range.
+    if (activeRuns == 1 || (lastEnd - firstIndex) == totalIndices) {
+        const u32 slicePhys =
+            instance->indicesPhysAddr ? instance->indicesPhysAddr + firstIndex * sizeof(RwUInt16) : 0;
+        return SubmitMeshRange(mesh, instance, source, instance->indices + firstIndex, slicePhys, totalIndices, true,
+                               prelit, textured, modulate, unlitBuilding, unlitNotPrelit, render, counted, false,
+                               false);
+    }
+
+    RwUInt16 *tmpIndices = (RwUInt16 *)PortRenderTransientAlloc((size_t)totalIndices * sizeof(RwUInt16));
+    if (tmpIndices) {
+        RwUInt32 dstOff = 0;
+        for (RwUInt16 r = 0; r < bucket.numRuns; r++) {
+            const PanelBatchRun &run = batch->runs[bucket.firstRun + r];
+            if ((activeBucketMask & run.panelBit) == 0u || run.indexCount == 0)
+                continue;
+            memcpy(tmpIndices + dstOff, instance->indices + run.firstIndex, (size_t)run.indexCount * sizeof(RwUInt16));
+            dstOff += run.indexCount;
+        }
+        return SubmitMeshRange(mesh, instance, source, tmpIndices, 0, totalIndices, false, prelit, textured, modulate,
+                               unlitBuilding, unlitNotPrelit, render, counted, false, false);
+    }
+
+    bool anyDrawn = false;
+    for (RwUInt16 r = 0; r < bucket.numRuns; r++) {
+        const PanelBatchRun &run = batch->runs[bucket.firstRun + r];
+        if ((activeBucketMask & run.panelBit) == 0u || run.indexCount == 0)
+            continue;
+        const u32 runPhys =
+            instance->indicesPhysAddr ? instance->indicesPhysAddr + run.firstIndex * sizeof(RwUInt16) : 0;
+        anyDrawn = SubmitMeshRange(mesh, instance, source, instance->indices + run.firstIndex, runPhys, run.indexCount,
+                                   true, prelit, textured, modulate, unlitBuilding, unlitNotPrelit, render,
+                                   counted || anyDrawn, false, false) ||
+                   anyDrawn;
+    }
+    return anyDrawn;
+}
+
 // RenderWare D3D9 render callback semantics
 // - lit: clamp(m * (S*ambient + prelit + diffuse*sum))
 // - unlit prelit: vertex colour times m
@@ -609,79 +855,40 @@ bool RenderMesh(const GeometryInstance *instance, RwUInt16 i, RwUInt32 flags, Po
                 bool allowMatfx = false)
 {
     const MeshInstance &source = ((const MeshInstance *)(instance + 1))[i];
-    RpMaterial *material = source.material;
-    if (!material || !source.numIndices)
+    if (!source.material || !source.numIndices)
         return false;
     bool prelit = (flags & rpGEOMETRYPRELIT) != 0;
     bool textured = (flags & (rpGEOMETRYTEXTURED | rpGEOMETRYTEXTURED2)) != 0;
+    bool modulate = (flags & rpGEOMETRYMODULATEMATERIALCOLOR) != 0;
+    bool unlitBuilding = render != PORT_ATOMIC_RENDER_DEFAULT && !lit;
+    bool unlitNotPrelit = !lit && !prelit;
+    bool useMatfx = allowMatfx && instance->hasMatFxEnv && !vertices && instance->normals && PortVfxGetMatFxEnv() &&
+                    !PortRenderStereoActive();
     PortWorldMesh mesh;
-    memset(&mesh, 0, sizeof(mesh));
-    mesh.drawClass = drawClass;
-    mesh.vertices = vertices ? vertices : instance->vertices;
-    mesh.indices = instance->indices + source.firstIndex;
-    // Count a shared buffer once
-    mesh.numVertices = counted ? 0 : instance->numVertices;
-    mesh.numIndices = source.numIndices;
-    mesh.primitive = source.primitive;
-    if (!vertices) {
-        mesh.vertexLayout = instance->vertexLayout;
-        if (instance->pack.packed) {
-            mesh.uvScale[0] = instance->pack.uvScale[0];
-            mesh.uvScale[1] = instance->pack.uvScale[1];
-            mesh.uvOffset[0] = instance->pack.uvOffset[0];
-            mesh.uvOffset[1] = instance->pack.uvOffset[1];
-        }
-    }
-    // Instance indices outlive the frame; CPU-skinned vertices do not.
-    mesh.lastingIndices = true;
-    mesh.lastingVertices = !vertices;
-    // Mark CPU-skinned pedestrian meshes as eligible for per-fragment lighting.
-    mesh.skinned = vertices != NULL;
-    bool white = *(const RwUInt32 *)&material->color == *(const RwUInt32 *)&WHITE;
-    mesh.color = (flags & rpGEOMETRYMODULATEMATERIALCOLOR) && !white ? material->color : WHITE;
-    mesh.surfaceAmbient = material->surfaceProps.ambient;
-    mesh.surfaceDiffuse = material->surfaceProps.diffuse;
-    mesh.lit = lit;
-    mesh.directionals = instance->normals;
-    // Wheel-set copies carry per-vertex uniform row indices.
-    mesh.rows = instance->wheelCount != 0;
-    mesh.vertexAlpha = source.vertexAlpha || material->color.alpha != 255;
-    // Limit drawn indices and vertices when fewer wheels are visible:
-    // - counted vertices: those copies' only
-    if (drawingWheels > 0 && drawingWheels < instance->wheelCount) {
-        mesh.numIndices = source.numIndices / instance->wheelCount * drawingWheels;
-        mesh.numVertices = mesh.numVertices / instance->wheelCount * drawingWheels;
-    }
-    // Both paths test the flags (D3D9RenderPreLit)
-    mesh.texture = textured ? material->texture : NULL;
-    // Unlit buildings skip the material colour
-    if (render != PORT_ATOMIC_RENDER_DEFAULT && !lit)
-        mesh.color = WHITE;
-    if (!lit && !prelit) {
-        mesh.texture = NULL;
-        mesh.color = OPAQUE_BLACK;
-    }
-    // Draw gated MatFX environment-map pass on world and building atomics.
-    if (allowMatfx && PortVfxGetMatFxEnv() && !PortRenderStereoActive() && !vertices && instance->normals) {
-        PortRenderPass matfxPass;
-        if (PortMatFXSetupPass(render, matfxAtomic, material, &matfxPass)) {
-            PortRenderSetPass(&matfxPass);
-            bool drawn = PortRenderDrawMesh(mesh);
-            PortRenderSetPass(NULL);
-            return drawn;
-        }
-    }
-    return PortRenderDrawMesh(mesh);
+    InitMeshCommon(mesh, instance, lit, vertices, drawClass);
+    return SubmitMeshItem(mesh, instance, source, prelit, textured, modulate, unlitBuilding, unlitNotPrelit, render,
+                          counted, matfxAtomic, useMatfx);
 }
 
 void RenderInstance(const GeometryInstance *instance, RwUInt32 flags, PortAtomicRender render, bool lit,
                     const PortWorldVertex *vertices, PortDrawClass drawClass, bool matfxAtomic = false)
 {
     bool counted = false;
-    bool allowMatfx =
-        matfxAtomic || render == PORT_ATOMIC_RENDER_BUILDING || render == PORT_ATOMIC_RENDER_BUILDING_DN;
+    bool prelit = (flags & rpGEOMETRYPRELIT) != 0;
+    bool textured = (flags & (rpGEOMETRYTEXTURED | rpGEOMETRYTEXTURED2)) != 0;
+    bool modulate = (flags & rpGEOMETRYMODULATEMATERIALCOLOR) != 0;
+    bool unlitBuilding = render != PORT_ATOMIC_RENDER_DEFAULT && !lit;
+    bool unlitNotPrelit = !lit && !prelit;
+    bool allowMatfx = instance->hasMatFxEnv &&
+                      (matfxAtomic || render == PORT_ATOMIC_RENDER_BUILDING ||
+                       render == PORT_ATOMIC_RENDER_BUILDING_DN) &&
+                      !vertices && instance->normals && PortVfxGetMatFxEnv() && !PortRenderStereoActive();
+    PortWorldMesh mesh;
+    InitMeshCommon(mesh, instance, lit, vertices, drawClass);
+    const MeshInstance *meshes = (const MeshInstance *)(instance + 1);
     for (RwUInt16 i = 0; i < instance->numMeshes; i++)
-        counted = RenderMesh(instance, i, flags, render, lit, vertices, counted, drawClass, matfxAtomic, allowMatfx) ||
+        counted = SubmitMeshItem(mesh, instance, meshes[i], prelit, textured, modulate, unlitBuilding, unlitNotPrelit,
+                                 render, counted, matfxAtomic, allowMatfx) ||
                   counted;
 }
 
@@ -749,10 +956,15 @@ RwResEntry *BuildWheelSet(const GeometryInstance *instance, int count)
     set->bytes = bytes;
     set->vertices = (void *)storage;
     set->indices = (RwUInt16 *)(storage + vertexBytes);
+    set->vertexPhysAddr = osConvertVirtToPhys(set->vertices);
+    set->indicesPhysAddr = totalIndices ? osConvertVirtToPhys(set->indices) : 0;
     set->numVertices = instance->numVertices * count;
     set->serialNumber = instance->serialNumber;
     set->numMeshes = instance->numMeshes;
     set->normals = instance->normals;
+    set->hasMatFxEnv = instance->hasMatFxEnv;
+    set->hasNightColours = instance->hasNightColours;
+    set->isSkinned = false;
     set->vertexLayout = PORT_WORLD_LAYOUT_FLOAT_5;
     PortWorldPackIdentity(&set->pack);
     set->wheelCount = count;
@@ -1457,7 +1669,7 @@ void CaptureAtomicGeoCache(const RxPipelineNode *self, RpAtomic *atomic, RpGeome
 }
 
 void FillStaticInstanceSource(RpGeometry *geometry, const RpInterpolator &interpolator, bool morphing,
-                              bool skinned, bool texCoords1, bool keepFloat, InstanceSource *source)
+                              bool skinned, bool texCoords1, bool keepFloat, bool hasMatFxEnv, InstanceSource *source)
 {
     const RpMorphTarget &start = geometry->morphTarget[interpolator.startMorphTarget];
     const RpMorphTarget &finish = geometry->morphTarget[interpolator.endMorphTarget];
@@ -1478,6 +1690,7 @@ void FillStaticInstanceSource(RpGeometry *geometry, const RpInterpolator &interp
     source->meshHeader = geometry->mesh;
     source->skinned = skinned;
     source->keepFloat = keepFloat;
+    source->hasMatFxEnv = hasMatFxEnv;
 }
 
 struct BatchMaterialEntry {
@@ -1549,24 +1762,120 @@ const BatchMaterialEntry *LookupMaterialMeta(const RpMaterial *material)
 struct ActivePanelBatch {
     bool enabled;
     RpClump *preparedClump;
+    RwUInt32 preparedMask;
     bool active;
     RpClump *clump;
     RpAtomic *chassisAtomic;
     PanelBatch *batch;
+    RwUInt32 activeMask;
     RpAtomic *panelAtomics[PORT_VEH_BATCH_MAX_PANELS_PER_CLUMP];
     RwUInt16 numPanels;
 };
 
-ActivePanelBatch activePanelBatch = {true, NULL, false, NULL, NULL, NULL, {NULL}, 0};
+ActivePanelBatch activePanelBatch = {true, NULL, 0u, false, NULL, NULL, NULL, 0u, {NULL}, 0};
 PortVehicleBatchStats panelBatchStats;
+
+const int CLUMP_BINDING_CACHE_SLOTS = 32;
+
+struct ClumpBindingCacheEntry {
+    RpClump *clump;
+    RwFrame *clumpFrame;
+    RwLLLink *firstLink;
+    RwLLLink *lastLink;
+    RwUInt32 atomicCount;
+    RwUInt32 atomicListHash;
+    PanelBatch *batch;
+    RpAtomic *chassisAtomic;
+    RwUInt16 chassisSerial;
+    RwUInt16 numPanels;
+    RwUInt32 clumpPanelMask;
+    RpAtomic *panelAtomics[PORT_VEH_BATCH_MAX_PANELS_PER_CLUMP];
+    RwUInt32 lastUseTick;
+};
+
+ClumpBindingCacheEntry clumpBindingCache[CLUMP_BINDING_CACHE_SLOTS];
+RwUInt32 clumpBindingCacheTick;
+
+void ClearClumpBindingCache()
+{
+    memset(clumpBindingCache, 0, sizeof(clumpBindingCache));
+    clumpBindingCacheTick = 0;
+}
+
+void InvalidateClumpBindingCacheForBatch(const PanelBatch *batch)
+{
+    if (!batch)
+        return;
+    for (int i = 0; i < CLUMP_BINDING_CACHE_SLOTS; i++) {
+        if (clumpBindingCache[i].batch == batch) {
+            clumpBindingCache[i].clump = NULL;
+            clumpBindingCache[i].batch = NULL;
+        }
+    }
+}
+
+ClumpBindingCacheEntry *FindClumpBindingCache(RpClump *clump, RwFrame *clumpFrame, RwLLLink *firstLink,
+                                              RwLLLink *lastLink, RwUInt32 atomicCount, RwUInt32 atomicListHash)
+{
+    for (int i = 0; i < CLUMP_BINDING_CACHE_SLOTS; i++) {
+        ClumpBindingCacheEntry &e = clumpBindingCache[i];
+        if (e.clump == clump && e.batch != NULL && e.clumpFrame == clumpFrame && e.firstLink == firstLink &&
+            e.lastLink == lastLink && e.atomicCount == atomicCount && e.atomicListHash == atomicListHash) {
+            return &e;
+        }
+    }
+    return NULL;
+}
+
+void StoreClumpBindingCache(RpClump *clump, RwFrame *clumpFrame, RwLLLink *firstLink, RwLLLink *lastLink,
+                            RwUInt32 atomicCount, RwUInt32 atomicListHash, PanelBatch *batch, RpAtomic *chassisAtomic,
+                            RwUInt16 chassisSerial, RwUInt32 clumpPanelMask, RpAtomic *const *panelAtomics,
+                            RwUInt16 numPanels)
+{
+    int slot = -1;
+    int emptySlot = -1;
+    int lruSlot = 0;
+    for (int i = 0; i < CLUMP_BINDING_CACHE_SLOTS; i++) {
+        if (clumpBindingCache[i].clump == clump) {
+            slot = i;
+            break;
+        }
+        if (clumpBindingCache[i].clump == NULL && emptySlot < 0)
+            emptySlot = i;
+        if (clumpBindingCache[i].lastUseTick < clumpBindingCache[lruSlot].lastUseTick)
+            lruSlot = i;
+    }
+    if (slot < 0)
+        slot = (emptySlot >= 0) ? emptySlot : lruSlot;
+
+    ClumpBindingCacheEntry &dst = clumpBindingCache[slot];
+    dst.clump = clump;
+    dst.clumpFrame = clumpFrame;
+    dst.firstLink = firstLink;
+    dst.lastLink = lastLink;
+    dst.atomicCount = atomicCount;
+    dst.atomicListHash = atomicListHash;
+    dst.batch = batch;
+    dst.chassisAtomic = chassisAtomic;
+    dst.chassisSerial = chassisSerial;
+    dst.numPanels = numPanels;
+    dst.clumpPanelMask = clumpPanelMask;
+    for (RwUInt16 p = 0; p < numPanels; p++)
+        dst.panelAtomics[p] = panelAtomics[p];
+    for (RwUInt16 p = numPanels; p < PORT_VEH_BATCH_MAX_PANELS_PER_CLUMP; p++)
+        dst.panelAtomics[p] = NULL;
+    dst.lastUseTick = ++clumpBindingCacheTick;
+}
 
 void ClearActivePanelBatch()
 {
     activePanelBatch.preparedClump = NULL;
+    activePanelBatch.preparedMask = 0u;
     activePanelBatch.active = false;
     activePanelBatch.clump = NULL;
     activePanelBatch.chassisAtomic = NULL;
     activePanelBatch.batch = NULL;
+    activePanelBatch.activeMask = 0u;
     activePanelBatch.numPanels = 0;
 }
 
@@ -1594,7 +1903,7 @@ bool IsHiDetailVehicleCallback(RpAtomicCallBackRender cb)
 bool IsValidStaticCarGeometry(const RpGeometry *geom)
 {
     GPU_Primitive_t unused = GPU_TRIANGLES;
-    if (!geom || geom->numVertices <= 0 || !geom->mesh || !geom->mesh->numMeshes)
+    if (!geom || geom->numVertices <= 0 || geom->numVertices > 0xFFFF || !geom->mesh || !geom->mesh->numMeshes)
         return false;
     if (!geom->morphTarget || !geom->morphTarget[0].verts)
         return false;
@@ -1605,20 +1914,40 @@ bool IsValidStaticCarGeometry(const RpGeometry *geom)
     return MeshPrimitive(geom->mesh->flags, &unused);
 }
 
-bool FrameToClumpTransform(const RwFrame *frame, const RwFrame *clumpFrame, RwMatrix *outMat, int *outFirstHierId,
-                           bool *outHasMovingAncestor)
+int FrameFirstHierId(const RwFrame *frame, const RwFrame *clumpFrame)
+{
+    const RwFrame *cur = frame;
+    int depth = 0;
+    while (cur && cur != clumpFrame && depth < 32) {
+        const int hid = (int)CVisibilityPlugins::GetFrameHierarchyId((RwFrame *)cur);
+        if (hid != 0)
+            return hid;
+        cur = RwFrameGetParent((RwFrame *)cur);
+        depth++;
+    }
+    return 0;
+}
+
+bool FrameToClumpTransform(const RwFrame *frame, const RwFrame *clumpFrame, RwUInt32 allowedMask, RwMatrix *outMat,
+                           int *outFirstHierId, int *outOwnHierId, bool *outHasMovingAncestor)
 {
     if (!frame || !clumpFrame)
         return false;
     RwMatrixSetIdentityMacro(outMat);
     *outFirstHierId = 0;
+    *outOwnHierId = (int)CVisibilityPlugins::GetFrameHierarchyId((RwFrame *)frame);
     *outHasMovingAncestor = false;
     const RwFrame *cur = frame;
     int depth = 0;
     while (cur && cur != clumpFrame && depth < 32) {
-        int hid = (int)CVisibilityPlugins::GetFrameHierarchyId((RwFrame *)cur);
-        if (hid != 0 && *outFirstHierId == 0)
-            *outFirstHierId = hid;
+        const int hid = (int)CVisibilityPlugins::GetFrameHierarchyId((RwFrame *)cur);
+        if (hid != 0) {
+            if (*outFirstHierId == 0) {
+                *outFirstHierId = hid;
+            } else if (hid != CAR_CHASSIS && (allowedMask & PortVehicleBatchNodeBit(hid)) == 0u) {
+                *outHasMovingAncestor = true;
+            }
+        }
         if (PortVehicleBatchIsMovingNode(hid))
             *outHasMovingAncestor = true;
         RwMatrix combined;
@@ -1650,12 +1979,12 @@ struct BatchCandidate {
     RpAtomic *atomic;
     RwInt32 hierId;
     RwMatrix clumpMat;
-    RwMatrix relMat;
-    float relMat4x3[4][3];
 };
 
 struct ClumpBatchScan {
     const RwFrame *clumpFrame;
+    RwUInt32 allowedMask;
+    RwUInt32 clumpPanelMask;
     RpAtomic *chassisAtomic;
     RwMatrix chassisClumpMat;
     RwUInt32 chassisFound;
@@ -1668,13 +1997,10 @@ RpAtomic *ScanClumpAtomicsCB(RpAtomic *atomic, void *data)
 {
     ClumpBatchScan *scan = (ClumpBatchScan *)data;
     const RwInt32 atomicId = CVisibilityPlugins::GetAtomicId(atomic);
-    if ((atomicId & (VEHICLE_ATOMIC_DONTRENDERALPHA | VEHICLE_ATOMIC_UPGRADE)) ||
-        CVisibilityPlugins::GetModelInfoIndex(atomic) != -1) {
+    if ((atomicId & VEHICLE_ATOMIC_UPGRADE) || CVisibilityPlugins::GetModelInfoIndex(atomic) != -1) {
         scan->aborted = true;
         return NULL;
     }
-    if (!(RpAtomicGetFlags(atomic) & rpATOMICRENDER))
-        return atomic;
     if (!IsHiDetailVehicleCallback(RpAtomicGetRenderCallBack(atomic)))
         return atomic;
     if (GetPipelineID(atomic) != CUSTOM_CAR_ENVMAP_PIPE_ID)
@@ -1682,18 +2008,39 @@ RpAtomic *ScanClumpAtomicsCB(RpAtomic *atomic, void *data)
     const RwFrame *frame = RpAtomicGetFrame(atomic);
     if (!frame || HasSubstr(GetFrameNodeName((RwFrame *)frame), "_vlo"))
         return atomic;
-    if (atomicId & VEHICLE_ATOMIC_DAMAGED) {
-        scan->aborted = true;
-        return NULL;
+
+    const int quickHierId = FrameFirstHierId(frame, scan->clumpFrame);
+    if (quickHierId == 0)
+        return atomic;
+
+    if ((atomicId & VEHICLE_ATOMIC_OK) && PortVehicleBatchIsStaticPanelNode(quickHierId))
+        scan->clumpPanelMask |= PortVehicleBatchNodeBit(quickHierId);
+
+    if (!(RpAtomicGetFlags(atomic) & rpATOMICRENDER))
+        return atomic;
+    if (atomicId & VEHICLE_ATOMIC_DAMAGED)
+        return atomic;
+
+    if (quickHierId == CAR_CHASSIS) {
+        // Leave cloned extras parented under chassis unbatched so they render independently.
+        if ((int)CVisibilityPlugins::GetFrameHierarchyId((RwFrame *)frame) != CAR_CHASSIS)
+            return atomic;
+    } else if (!(atomicId & VEHICLE_ATOMIC_OK) || !PortVehicleBatchIsStaticPanelNode(quickHierId) ||
+               (scan->allowedMask & PortVehicleBatchNodeBit(quickHierId)) == 0u) {
+        return atomic;
     }
+
     RwMatrix clumpMat;
     int hierId = 0;
+    int ownHierId = 0;
     bool moving = false;
-    if (!FrameToClumpTransform(frame, scan->clumpFrame, &clumpMat, &hierId, &moving))
+    if (!FrameToClumpTransform(frame, scan->clumpFrame, scan->allowedMask, &clumpMat, &hierId, &ownHierId, &moving))
         return atomic;
     if (moving)
         return atomic;
     if (hierId == CAR_CHASSIS) {
+        if (ownHierId != CAR_CHASSIS)
+            return atomic;
         scan->chassisFound++;
         if (scan->chassisFound > 1 || !IsValidStaticCarGeometry(RpAtomicGetGeometry(atomic))) {
             scan->aborted = true;
@@ -1704,6 +2051,7 @@ RpAtomic *ScanClumpAtomicsCB(RpAtomic *atomic, void *data)
         return atomic;
     }
     if ((atomicId & VEHICLE_ATOMIC_OK) && PortVehicleBatchIsStaticPanelNode(hierId) &&
+        (scan->allowedMask & PortVehicleBatchNodeBit(hierId)) != 0u &&
         IsValidStaticCarGeometry(RpAtomicGetGeometry(atomic))) {
         if (scan->candidateCount >= PORT_VEH_BATCH_MAX_PANELS_PER_CLUMP) {
             scan->aborted = true;
@@ -1779,8 +2127,8 @@ bool ProcessMeshTriangles(GPU_Primitive_t prim, const RwUInt16 *in, RwUInt32 num
     return false;
 }
 
-bool ComputeBatchMeshKey(const RpGeometry *geom, const RpMesh *rpMesh, PortVehicleBatchMaterialKey *outKey,
-                         GPU_Primitive_t *outPrim, RwUInt32 *outExpIndices)
+bool ComputeBatchMeshKey(const RpGeometry *geom, const RpMesh *rpMesh, RwUInt32 chassisGeomFlags,
+                         PortVehicleBatchMaterialKey *outKey, GPU_Primitive_t *outPrim, RwUInt32 *outExpIndices)
 {
     RpMaterial *mat = rpMesh->material;
     if (!mat || !rpMesh->indices || rpMesh->numIndices == 0 || geom->numVertices <= 0 || geom->numVertices > 0xFFFF)
@@ -1830,8 +2178,11 @@ bool ComputeBatchMeshKey(const RpGeometry *geom, const RpMesh *rpMesh, PortVehic
         }
     }
 
-    if ((basePassMask & PORT_VEH_PASS_ENVMAP2) && (geom->flags & rpGEOMETRYTEXTURED2)) {
-        if (geom->numTexCoordSets <= 1 || !geom->texCoords[1])
+    // Keep envmap2 meshes unmerged when panel and chassis disagree on second UV sets.
+    if (basePassMask & PORT_VEH_PASS_ENVMAP2) {
+        if ((geom->flags & rpGEOMETRYTEXTURED2) != (chassisGeomFlags & rpGEOMETRYTEXTURED2))
+            return false;
+        if ((geom->flags & rpGEOMETRYTEXTURED2) && (geom->numTexCoordSets <= 1 || !geom->texCoords[1]))
             return false;
     }
 
@@ -1911,10 +2262,13 @@ struct TempBuildSource {
     RpAtomic *atomic;
     RpGeometry *geometry;
     RwInt32 hierId;
+    RwUInt32 panelBit;
     bool isIdentity;
     float relMat4x3[4][3];
     GPU_Primitive_t primitive;
     RwUInt16 numMeshes;
+    RwUInt16 sourceDraws;
+    RwUInt16 unmergedDraws;
     RwUInt8 *mergedMeshFlags;
     RwUInt32 unmergedTriangles;
     RwUInt32 mergedTriangles;
@@ -1939,8 +2293,10 @@ struct TempMergeGroup {
 PanelBatch *BuildPanelBatch(RpAtomic *chassisAtomic, const ClumpBatchScan &scan)
 {
     RpGeometry *chassisGeom = RpAtomicGetGeometry(chassisAtomic);
-    const RwUInt32 chassisMaskedFlags = chassisGeom->flags & PORT_VEH_BATCH_GEOM_FLAG_MASK;
-    const RwInt32 chassisScorch = CVisibilityPlugins::GetAtomicId(chassisAtomic) & VEHICLE_ATOMIC_PIPE_NO_EXTRA_PASSES;
+    if (!chassisGeom || chassisGeom->lockedSinceLastInst != 0)
+        return NULL;
+    if (CVisibilityPlugins::GetAtomicId(chassisAtomic) & VEHICLE_ATOMIC_PIPE_NO_EXTRA_PASSES)
+        return NULL;
 
     RwMatrix invChassisClump;
     if (!RwMatrixInvert(&invChassisClump, &scan.chassisClumpMat))
@@ -1955,17 +2311,18 @@ PanelBatch *BuildPanelBatch(RpAtomic *chassisAtomic, const ClumpBatchScan &scan)
     sources[numSources].atomic = chassisAtomic;
     sources[numSources].geometry = chassisGeom;
     sources[numSources].hierId = CAR_CHASSIS;
+    sources[numSources].panelBit = PortVehicleBatchNodeBit(CAR_CHASSIS);
     sources[numSources].isIdentity = true;
     numSources++;
 
     for (RwUInt16 c = 0; c < scan.candidateCount; c++) {
         const BatchCandidate &cand = scan.candidates[c];
         RpGeometry *pg = RpAtomicGetGeometry(cand.atomic);
-        if (pg->lockedSinceLastInst != 0)
+        if (!pg || pg->lockedSinceLastInst != 0)
             continue;
-        if ((pg->flags & PORT_VEH_BATCH_GEOM_FLAG_MASK) != chassisMaskedFlags)
+        if (!PortVehicleBatchGeomFlagsCompatible(pg->flags, chassisGeom->flags))
             continue;
-        if ((CVisibilityPlugins::GetAtomicId(cand.atomic) & VEHICLE_ATOMIC_PIPE_NO_EXTRA_PASSES) != chassisScorch)
+        if (CVisibilityPlugins::GetAtomicId(cand.atomic) & VEHICLE_ATOMIC_PIPE_NO_EXTRA_PASSES)
             continue;
         RwMatrix relMat;
         RwMatrixMultiply(&relMat, &cand.clumpMat, &invChassisClump);
@@ -1976,6 +2333,7 @@ PanelBatch *BuildPanelBatch(RpAtomic *chassisAtomic, const ClumpBatchScan &scan)
         sources[numSources].atomic = cand.atomic;
         sources[numSources].geometry = pg;
         sources[numSources].hierId = cand.hierId;
+        sources[numSources].panelBit = PortVehicleBatchNodeBit(cand.hierId);
         sources[numSources].isIdentity = false;
         memcpy(sources[numSources].relMat4x3, rel4x3, sizeof(rel4x3));
         numSources++;
@@ -1986,9 +2344,23 @@ PanelBatch *BuildPanelBatch(RpAtomic *chassisAtomic, const ClumpBatchScan &scan)
         return NULL;
     }
 
+    // Sort panels by hierarchy ID so each panel's triangles stay contiguous per material bucket.
+    for (RwUInt16 i = 2; i < numSources; i++) {
+        TempBuildSource key = sources[i];
+        RwUInt16 j = i;
+        while (j > 1 && sources[j - 1].hierId > key.hierId) {
+            sources[j] = sources[j - 1];
+            j--;
+        }
+        sources[j] = key;
+    }
+
+    RwUInt32 builtCandidateMask = 0u;
     RwUInt32 maxItems = 0;
-    for (RwUInt16 s = 0; s < numSources; s++)
+    for (RwUInt16 s = 0; s < numSources; s++) {
+        builtCandidateMask |= sources[s].panelBit;
         maxItems += sources[s].geometry->mesh->numMeshes;
+    }
     if (maxItems == 0) {
         free(sources);
         return NULL;
@@ -2006,8 +2378,6 @@ PanelBatch *BuildPanelBatch(RpAtomic *chassisAtomic, const ClumpBatchScan &scan)
     RwUInt32 numItems = 0;
     RwUInt32 numGroups = 0;
     RwUInt16 totalOpaqueSourceDraws = 0;
-    RwUInt16 totalSourceDrawsBefore = 0;
-    RwUInt16 unmergedDraws = 0;
     RwUInt32 totalMergedIndices = 0;
     RwUInt32 totalMergedVerts = 0;
     bool ok = true;
@@ -2029,11 +2399,11 @@ PanelBatch *BuildPanelBatch(RpAtomic *chassisAtomic, const ClumpBatchScan &scan)
         for (RwUInt16 m = 0; m < header->numMeshes; m++) {
             const RpMesh &rm = rpMeshes[m];
             if (rm.material && rm.numIndices > 0)
-                totalSourceDrawsBefore++;
+                sources[s].sourceDraws++;
             PortVehicleBatchMaterialKey key;
             GPU_Primitive_t prim = GPU_TRIANGLES;
             RwUInt32 expIndices = 0;
-            if (ComputeBatchMeshKey(g, &rm, &key, &prim, &expIndices)) {
+            if (ComputeBatchMeshKey(g, &rm, chassisGeom->flags, &key, &prim, &expIndices)) {
                 RwInt32 found = -1;
                 for (RwUInt32 k = 0; k < numGroups; k++) {
                     if (PortVehicleBatchMaterialKeyEqual(groups[k].key, key)) {
@@ -2062,13 +2432,13 @@ PanelBatch *BuildPanelBatch(RpAtomic *chassisAtomic, const ClumpBatchScan &scan)
                 RwUInt32 mappedUnused = 0;
                 if (!ProcessMeshTriangles(prim, rm.indices, rm.numIndices, (RwUInt32)g->numVertices,
                                           sources[s].vertRemap, &totalMergedVerts, NULL, &mappedUnused) ||
-                    totalMergedVerts > 65536) {
+                    totalMergedVerts > 0xFFFFu) {
                     ok = false;
                     break;
                 }
             } else if (rm.material && rm.numIndices > 0) {
                 sources[s].hasUnmergedMeshes = true;
-                unmergedDraws++;
+                sources[s].unmergedDraws++;
                 RwUInt32 expUnmerged = 0;
                 GPU_Primitive_t unmergedPrim = GPU_TRIANGLES;
                 if (MeshPrimitive(header->flags, &unmergedPrim) &&
@@ -2080,8 +2450,14 @@ PanelBatch *BuildPanelBatch(RpAtomic *chassisAtomic, const ClumpBatchScan &scan)
         }
     }
 
-    if (!ok || numGroups == 0 || totalOpaqueSourceDraws <= numGroups || totalMergedVerts == 0 ||
-        totalMergedIndices == 0) {
+    RwUInt16 mergedPanelCount = 0;
+    for (RwUInt16 s = 1; s < numSources; s++) {
+        if (sources[s].mergedTriangles > 0)
+            mergedPanelCount++;
+    }
+
+    if (!ok || numGroups == 0 || mergedPanelCount == 0 || totalOpaqueSourceDraws <= numGroups ||
+        totalMergedVerts == 0 || totalMergedIndices == 0) {
         for (RwUInt16 s = 0; s < numSources; s++) {
             free(sources[s].mergedMeshFlags);
             free(sources[s].vertRemap);
@@ -2092,9 +2468,24 @@ PanelBatch *BuildPanelBatch(RpAtomic *chassisAtomic, const ClumpBatchScan &scan)
         return NULL;
     }
 
+    RwUInt32 totalRuns = 0;
+    for (RwUInt32 g = 0; g < numGroups; g++) {
+        RwUInt32 prevBit = 0u;
+        for (RwUInt32 i = 0; i < numItems; i++) {
+            if ((RwUInt32)items[i].groupIndex != g)
+                continue;
+            const RwUInt32 bit = sources[items[i].sourceIndex].panelBit;
+            if (prevBit != bit) {
+                totalRuns++;
+                prevBit = bit;
+            }
+        }
+    }
+
     const size_t entryBytes = sizeof(RwResEntry) + sizeof(GeometryInstance) + numGroups * sizeof(MeshInstance);
     RwResEntry *mergedEntry = (RwResEntry *)malloc(entryBytes);
-    if (!mergedEntry) {
+    if (!mergedEntry || totalRuns == 0 || totalRuns > 0xFFFFu) {
+        free(mergedEntry);
         for (RwUInt16 s = 0; s < numSources; s++) {
             free(sources[s].mergedMeshFlags);
             free(sources[s].vertRemap);
@@ -2128,51 +2519,36 @@ PanelBatch *BuildPanelBatch(RpAtomic *chassisAtomic, const ClumpBatchScan &scan)
     mergedInst->bytes = totalBytes;
     mergedInst->vertices = (void *)storage;
     mergedInst->indices = (RwUInt16 *)(storage + vertexBytes);
+    mergedInst->vertexPhysAddr = osConvertVirtToPhys(mergedInst->vertices);
+    mergedInst->indicesPhysAddr = totalMergedIndices ? osConvertVirtToPhys(mergedInst->indices) : 0;
     mergedInst->numVertices = totalMergedVerts;
     mergedInst->serialNumber = chassisGeom->mesh->serialNum;
     mergedInst->numMeshes = (RwUInt16)numGroups;
     mergedInst->normals = (chassisGeom->flags & rpGEOMETRYNORMALS) && chassisGeom->morphTarget[0].normals != NULL;
+    mergedInst->hasMatFxEnv = false;
+    mergedInst->hasNightColours = false;
+    mergedInst->isSkinned = false;
     mergedInst->vertexLayout = PORT_WORLD_LAYOUT_FLOAT_5;
     PortWorldPackIdentity(&mergedInst->pack);
 
     PortWorldVertex *dstVerts = (PortWorldVertex *)mergedInst->vertices;
     for (RwUInt16 s = 0; s < numSources; s++) {
-        EmitTransformedVertices(sources[s].geometry, sources[s].isIdentity, sources[s].relMat4x3, sources[s].vertRemap,
-                                dstVerts);
-    }
-
-    MeshInstance *outMeshes = (MeshInstance *)(mergedInst + 1);
-    RwUInt32 nextIndex = 0;
-    for (RwUInt32 g = 0; g < numGroups; g++) {
-        MeshInstance &outMesh = outMeshes[g];
-        outMesh.material = groups[g].repMaterial;
-        outMesh.firstIndex = nextIndex;
-        outMesh.primitive = GPU_TRIANGLES;
-        outMesh.vertexAlpha = false;
-        for (RwUInt32 i = 0; i < numItems; i++) {
-            const TempMeshItem &item = items[i];
-            if ((RwUInt32)item.groupIndex != g)
-                continue;
-            const TempBuildSource &src = sources[item.sourceIndex];
-            const RpMesh &rm = FirstMesh(src.geometry->mesh)[item.meshIndex];
-            RwUInt32 written = 0;
-            ProcessMeshTriangles(src.primitive, rm.indices, rm.numIndices, (RwUInt32)src.geometry->numVertices,
-                                 src.vertRemap, NULL, mergedInst->indices + nextIndex, &written);
-            nextIndex += written;
+        if (sources[s].mergedTriangles > 0) {
+            EmitTransformedVertices(sources[s].geometry, sources[s].isIdentity, sources[s].relMat4x3,
+                                    sources[s].vertRemap, dstVerts);
         }
-        outMesh.numIndices = nextIndex - outMesh.firstIndex;
     }
-
-    PortGpuFlush(storage, totalBytes);
-    PortRenderGeometryAlloc(totalBytes);
 
     PanelBatch *batch = (PanelBatch *)calloc(1, sizeof(PanelBatch));
-    const RwUInt16 numPanels = (RwUInt16)(numSources - 1);
-    PanelBatchSource *panelArr = (PanelBatchSource *)calloc(numPanels, sizeof(PanelBatchSource));
-    if (!batch || !panelArr) {
+    PanelBatchSource *panelArr = (PanelBatchSource *)calloc(mergedPanelCount, sizeof(PanelBatchSource));
+    PanelBatchBucket *bucketArr = (PanelBatchBucket *)calloc(numGroups, sizeof(PanelBatchBucket));
+    PanelBatchRun *runArr = (PanelBatchRun *)calloc(totalRuns, sizeof(PanelBatchRun));
+    if (!batch || !panelArr || !bucketArr || !runArr) {
+        free(runArr);
+        free(bucketArr);
         free(panelArr);
         free(batch);
-        DestroyInstance(mergedEntry);
+        linearFree(storage);
         free(mergedEntry);
         for (RwUInt16 s = 0; s < numSources; s++) {
             free(sources[s].mergedMeshFlags);
@@ -2184,37 +2560,113 @@ PanelBatch *BuildPanelBatch(RpAtomic *chassisAtomic, const ClumpBatchScan &scan)
         return NULL;
     }
 
+    MeshInstance *outMeshes = (MeshInstance *)(mergedInst + 1);
+    RwUInt32 nextIndex = 0;
+    RwUInt16 nextRun = 0;
+    for (RwUInt32 g = 0; g < numGroups; g++) {
+        MeshInstance &outMesh = outMeshes[g];
+        PanelBatchBucket &bucket = bucketArr[g];
+        outMesh.material = groups[g].repMaterial;
+        outMesh.firstIndex = nextIndex;
+        outMesh.primitive = GPU_TRIANGLES;
+        outMesh.vertexAlpha = false;
+        bucket.firstRun = nextRun;
+        bucket.panelMask = 0u;
+        bucket.repPanelBit = 0u;
+        RwUInt32 curPanelBit = 0u;
+        RwInt32 curRun = -1;
+
+        for (RwUInt32 i = 0; i < numItems; i++) {
+            const TempMeshItem &item = items[i];
+            if ((RwUInt32)item.groupIndex != g)
+                continue;
+            const TempBuildSource &src = sources[item.sourceIndex];
+            const RpMesh &rm = FirstMesh(src.geometry->mesh)[item.meshIndex];
+            RwUInt32 written = 0;
+            ProcessMeshTriangles(src.primitive, rm.indices, rm.numIndices, (RwUInt32)src.geometry->numVertices,
+                                 src.vertRemap, NULL, mergedInst->indices + nextIndex, &written);
+            if (written > 0) {
+                if (curRun < 0 || curPanelBit != src.panelBit) {
+                    PanelBatchRun &run = runArr[nextRun];
+                    run.panelBit = src.panelBit;
+                    run.firstIndex = nextIndex;
+                    run.indexCount = written;
+                    run.material = rm.material;
+                    curRun = (RwInt32)nextRun++;
+                    curPanelBit = src.panelBit;
+                    bucket.panelMask |= src.panelBit;
+                    if (bucket.repPanelBit == 0u) {
+                        bucket.repPanelBit = src.panelBit;
+                        outMesh.material = rm.material;
+                    }
+                } else {
+                    runArr[curRun].indexCount += written;
+                }
+                nextIndex += written;
+            }
+        }
+        bucket.numRuns = (RwUInt16)(nextRun - bucket.firstRun);
+        outMesh.numIndices = nextIndex - outMesh.firstIndex;
+    }
+
+    PortGpuFlush(storage, totalBytes);
+    PortRenderGeometryAlloc(totalBytes);
+
     batch->mergedEntry = mergedEntry;
     batch->chassis.geometry = sources[0].geometry;
     batch->chassis.serialNumber = sources[0].geometry->mesh->serialNum;
     batch->chassis.numMeshes = sources[0].numMeshes;
     batch->chassis.hierId = sources[0].hierId;
+    batch->chassis.panelBit = sources[0].panelBit;
+    batch->chassis.sourceDraws = sources[0].sourceDraws;
+    batch->chassis.unmergedDraws = sources[0].unmergedDraws;
     batch->chassis.unmergedTriangles = sources[0].unmergedTriangles;
     batch->chassis.mergedTriangles = sources[0].mergedTriangles;
     batch->chassis.hasUnmergedMeshes = sources[0].hasUnmergedMeshes;
     batch->chassis.mergedMeshFlags = sources[0].mergedMeshFlags;
     sources[0].mergedMeshFlags = NULL;
-    batch->totalMergedTriangles = sources[0].mergedTriangles;
 
-    for (RwUInt16 p = 0; p < numPanels; p++) {
-        TempBuildSource &src = sources[p + 1];
-        PanelBatchSource &dstP = panelArr[p];
+    batch->totalMergedTriangles = sources[0].mergedTriangles;
+    batch->panelMask = sources[0].panelBit;
+    batch->builtCandidateMask = builtCandidateMask;
+
+    RwUInt16 totalSourceDrawsBefore = sources[0].sourceDraws;
+    RwUInt16 totalUnmergedDraws = sources[0].unmergedDraws;
+    RwUInt16 dstPanelIdx = 0;
+    for (RwUInt16 s = 1; s < numSources; s++) {
+        TempBuildSource &src = sources[s];
+        if (src.mergedTriangles == 0) {
+            free(src.mergedMeshFlags);
+            src.mergedMeshFlags = NULL;
+            continue;
+        }
+        PanelBatchSource &dstP = panelArr[dstPanelIdx++];
         dstP.geometry = src.geometry;
         dstP.serialNumber = src.geometry->mesh->serialNum;
         dstP.numMeshes = src.numMeshes;
         dstP.hierId = src.hierId;
+        dstP.panelBit = src.panelBit;
+        dstP.sourceDraws = src.sourceDraws;
+        dstP.unmergedDraws = src.unmergedDraws;
         dstP.unmergedTriangles = src.unmergedTriangles;
         dstP.mergedTriangles = src.mergedTriangles;
         dstP.hasUnmergedMeshes = src.hasUnmergedMeshes;
         dstP.mergedMeshFlags = src.mergedMeshFlags;
         src.mergedMeshFlags = NULL;
+        batch->panelMask |= src.panelBit;
         batch->totalMergedPanelTriangles += src.mergedTriangles;
         batch->totalMergedTriangles += src.mergedTriangles;
+        totalSourceDrawsBefore = (RwUInt16)(totalSourceDrawsBefore + src.sourceDraws);
+        totalUnmergedDraws = (RwUInt16)(totalUnmergedDraws + src.unmergedDraws);
     }
     batch->panels = panelArr;
-    batch->numPanels = numPanels;
+    batch->numPanels = dstPanelIdx;
+    batch->buckets = bucketArr;
+    batch->numBuckets = (RwUInt16)numGroups;
+    batch->runs = runArr;
+    batch->numRuns = nextRun;
     batch->sourceDrawsBefore = totalSourceDrawsBefore;
-    batch->emittedDrawsAfter = (RwUInt16)(numGroups + unmergedDraws);
+    batch->emittedDrawsAfter = (RwUInt16)(numGroups + totalUnmergedDraws);
     batch->linearBytes = totalBytes;
 
     panelBatchStats.builtBatches++;
@@ -2222,8 +2674,8 @@ PanelBatch *BuildPanelBatch(RpAtomic *chassisAtomic, const ClumpBatchScan &scan)
     panelBatchStats.totalLinearBytes += totalBytes;
 
     char detail[160];
-    snprintf(detail, sizeof(detail), "panels=%u verts=%lu idx=%lu draws=%u->%u bytes=%lu total=%lu",
-             (unsigned)numPanels, (unsigned long)totalMergedVerts, (unsigned long)nextIndex,
+    snprintf(detail, sizeof(detail), "panels=%u runs=%u verts=%lu idx=%lu draws=%u->%u bytes=%lu total=%lu",
+             (unsigned)dstPanelIdx, (unsigned)nextRun, (unsigned long)totalMergedVerts, (unsigned long)nextIndex,
              (unsigned)batch->sourceDrawsBefore, (unsigned)batch->emittedDrawsAfter, (unsigned long)totalBytes,
              (unsigned long)panelBatchStats.totalLinearBytes);
     PortDiagEvent("vehicle panel batch", detail);
@@ -2242,6 +2694,7 @@ void DestroyPanelBatch(PanelBatch *batch)
         return;
     if (activePanelBatch.batch == batch)
         ClearActivePanelBatch();
+    InvalidateClumpBindingCacheForBatch(batch);
     if (panelBatchStats.liveBatches > 0)
         panelBatchStats.liveBatches--;
     if (panelBatchStats.totalLinearBytes >= batch->linearBytes)
@@ -2253,6 +2706,8 @@ void DestroyPanelBatch(PanelBatch *batch)
         free(batch->mergedEntry);
         batch->mergedEntry = NULL;
     }
+    free(batch->buckets);
+    free(batch->runs);
     free(batch->chassis.mergedMeshFlags);
     for (RwUInt16 i = 0; i < batch->numPanels; i++)
         free(batch->panels[i].mergedMeshFlags);
@@ -2270,101 +2725,323 @@ RwResEntry *EnsureChassisEntry(RpAtomic *chassisAtomic)
     if (entry)
         return entry;
     InstanceSource source;
-    FillStaticInstanceSource(geometry, chassisAtomic->interpolator, false, false, true, true, &source);
+    FillStaticInstanceSource(geometry, chassisAtomic->interpolator, false, false, true, true, false, &source);
     entry = Instance(geometry, &geometry->repEntry, source);
     if (entry)
         geometry->lockedSinceLastInst = 0;
     return entry;
 }
 
-bool ValidatePanelBatchForClump(PanelBatch *batch, RpAtomic *chassisAtomic, const ClumpBatchScan &scan,
-                                RpAtomic **outPanelAtomics)
+void SyncPanelBatchBucketMaterials(PanelBatch *batch, RwUInt32 activeMask)
 {
+    GeometryInstance *inst = (GeometryInstance *)(batch->mergedEntry + 1);
+    MeshInstance *meshes = (MeshInstance *)(inst + 1);
+    for (RwUInt16 g = 0; g < batch->numBuckets; g++) {
+        PanelBatchBucket &bucket = batch->buckets[g];
+        const RwUInt32 activeBucketMask = activeMask & bucket.panelMask;
+        if (activeBucketMask == 0u || (activeBucketMask & bucket.repPanelBit) != 0u)
+            continue;
+        for (RwUInt16 r = 0; r < bucket.numRuns; r++) {
+            const PanelBatchRun &run = batch->runs[bucket.firstRun + r];
+            if (activeBucketMask & run.panelBit) {
+                meshes[g].material = run.material;
+                bucket.repPanelBit = run.panelBit;
+                break;
+            }
+        }
+    }
+}
+
+void ActivatePanelBatch(RpClump *clump, RpAtomic *chassisAtomic, PanelBatch *batch, RwUInt32 activeMask)
+{
+    const bool fullIntact = (activeMask & batch->panelMask) == batch->panelMask;
+    if (!fullIntact)
+        SyncPanelBatchBucketMaterials(batch, activeMask);
+
+    activePanelBatch.active = true;
+    activePanelBatch.clump = clump;
+    activePanelBatch.chassisAtomic = chassisAtomic;
+    activePanelBatch.batch = batch;
+    activePanelBatch.activeMask = activeMask;
+    activePanelBatch.numPanels = batch->numPanels;
+
+    panelBatchStats.frameBatchedVehicles++;
+    if (fullIntact) {
+        panelBatchStats.frameSourceDraws += batch->sourceDrawsBefore;
+        panelBatchStats.frameEmittedDraws += batch->emittedDrawsAfter;
+        return;
+    }
+
+    RwUInt32 srcDraws = batch->chassis.sourceDraws;
+    RwUInt32 emitDraws = batch->chassis.unmergedDraws;
+    for (RwUInt16 p = 0; p < batch->numPanels; p++) {
+        if (activePanelBatch.panelAtomics[p] != NULL) {
+            srcDraws += batch->panels[p].sourceDraws;
+            emitDraws += batch->panels[p].unmergedDraws;
+        }
+    }
+    for (RwUInt16 g = 0; g < batch->numBuckets; g++) {
+        if (activeMask & batch->buckets[g].panelMask)
+            emitDraws++;
+    }
+    panelBatchStats.frameSourceDraws += srcDraws;
+    panelBatchStats.frameEmittedDraws += emitDraws;
+}
+
+bool BindPanelBatchForClump(PanelBatch *batch, RpAtomic *chassisAtomic, const ClumpBatchScan &scan,
+                            RpAtomic **outPanelAtomics, RwUInt32 *outActiveMask, bool *outStale)
+{
+    *outActiveMask = 0u;
+    *outStale = false;
     if (!batch || !batch->mergedEntry || !chassisAtomic)
         return false;
     RpGeometry *chassisGeom = RpAtomicGetGeometry(chassisAtomic);
-    if (batch->chassis.geometry != chassisGeom || batch->chassis.serialNumber != chassisGeom->mesh->serialNum)
+    if (!chassisGeom || !chassisGeom->mesh || batch->chassis.geometry != chassisGeom ||
+        batch->chassis.serialNumber != chassisGeom->mesh->serialNum || chassisGeom->lockedSinceLastInst != 0) {
+        *outStale = true;
         return false;
-    const RwUInt32 chassisMaskedFlags = chassisGeom->flags & PORT_VEH_BATCH_GEOM_FLAG_MASK;
-    const RwInt32 chassisScorch = CVisibilityPlugins::GetAtomicId(chassisAtomic) & VEHICLE_ATOMIC_PIPE_NO_EXTRA_PASSES;
+    }
+    if (CVisibilityPlugins::GetAtomicId(chassisAtomic) & VEHICLE_ATOMIC_PIPE_NO_EXTRA_PASSES)
+        return false;
 
     bool used[PORT_VEH_BATCH_MAX_PANELS_PER_CLUMP];
     memset(used, 0, sizeof(used));
-    RwUInt16 eligibleCandCount = 0;
-    for (RwUInt16 c = 0; c < scan.candidateCount; c++) {
-        RpGeometry *pg = RpAtomicGetGeometry(scan.candidates[c].atomic);
-        if ((pg->flags & PORT_VEH_BATCH_GEOM_FLAG_MASK) != chassisMaskedFlags)
-            continue;
-        if ((CVisibilityPlugins::GetAtomicId(scan.candidates[c].atomic) & VEHICLE_ATOMIC_PIPE_NO_EXTRA_PASSES) !=
-            chassisScorch)
-            continue;
-        eligibleCandCount++;
-    }
-    if (eligibleCandCount != batch->numPanels)
-        return false;
+    RwUInt32 activeMask = batch->chassis.panelBit;
+    RwUInt32 missingBits = 0u;
 
     for (RwUInt16 p = 0; p < batch->numPanels; p++) {
         const PanelBatchSource &expected = batch->panels[p];
+        outPanelAtomics[p] = NULL;
         bool matched = false;
         for (RwUInt16 c = 0; c < scan.candidateCount; c++) {
             if (used[c])
                 continue;
             const BatchCandidate &cand = scan.candidates[c];
+            if (cand.hierId != expected.hierId)
+                continue;
             RpGeometry *pg = RpAtomicGetGeometry(cand.atomic);
-            if (cand.hierId == expected.hierId && pg == expected.geometry && pg->lockedSinceLastInst == 0 &&
-                pg->mesh->serialNum == expected.serialNumber) {
-                used[c] = true;
-                outPanelAtomics[p] = cand.atomic;
-                matched = true;
-                break;
+            if (!pg || pg != expected.geometry)
+                continue;
+            if (pg->lockedSinceLastInst != 0 || !pg->mesh || pg->mesh->serialNum != expected.serialNumber) {
+                *outStale = true;
+                return false;
             }
+            if (!PortVehicleBatchGeomFlagsCompatible(pg->flags, chassisGeom->flags))
+                continue;
+            if (CVisibilityPlugins::GetAtomicId(cand.atomic) & VEHICLE_ATOMIC_PIPE_NO_EXTRA_PASSES)
+                continue;
+            used[c] = true;
+            outPanelAtomics[p] = cand.atomic;
+            activeMask |= expected.panelBit;
+            matched = true;
+            break;
         }
         if (!matched)
-            return false;
+            missingBits |= expected.panelBit;
     }
+
+    // Drop any hierarchy bit whose duplicate panel atomics only matched partially.
+    if (missingBits & activeMask) {
+        activeMask &= ~missingBits;
+        for (RwUInt16 p = 0; p < batch->numPanels; p++) {
+            if (missingBits & batch->panels[p].panelBit)
+                outPanelAtomics[p] = NULL;
+        }
+    }
+
+    *outActiveMask = activeMask;
     return true;
 }
 
-void BeginPanelBatch(RpClump *clump)
+void BeginPanelBatch(RpClump *clump, RwUInt32 intactPanelMask)
 {
     ClearActivePanelBatch();
     if (!activePanelBatch.enabled || !clump || !PortRenderWorldReady())
         return;
+    if ((intactPanelMask & PortVehicleBatchNodeBit(CAR_CHASSIS)) == 0u ||
+        PortVehicleBatchPopcount32(intactPanelMask) < 2u) {
+        return;
+    }
+    RwFrame *clumpFrame = RpClumpGetFrame(clump);
+    if (!clumpFrame)
+        return;
+
+    RwLLLink *firstLink = rwLinkListGetFirstLLLink(&clump->atomicList);
+    RwLLLink *endLink = rwLinkListGetTerminator(&clump->atomicList);
+    RwLLLink *lastLink = rwLinkListGetLastLLLink(&clump->atomicList);
+    RwUInt32 atomicCount = 0;
+    RwUInt32 listHash = 2166136261u;
+    RwUInt32 damagedNodeMask = 0u;
+    for (RwLLLink *cur = firstLink; cur != endLink; cur = rwLLLinkGetNext(cur)) {
+        RpAtomic *atomic = rwLLLinkGetData(cur, RpAtomic, inClumpLink);
+        const RwInt32 atomicId = CVisibilityPlugins::GetAtomicId(atomic);
+        if ((atomicId & VEHICLE_ATOMIC_UPGRADE) || CVisibilityPlugins::GetModelInfoIndex(atomic) != -1)
+            return;
+        const uintptr_t ap = (uintptr_t)atomic;
+        const uintptr_t gp = (uintptr_t)RpAtomicGetGeometry(atomic);
+        const uintptr_t fp = (uintptr_t)RpAtomicGetFrame(atomic);
+        listHash = (listHash ^ (RwUInt32)(ap >> 2)) * 16777619u;
+        listHash = (listHash ^ (RwUInt32)(gp >> 2)) * 16777619u;
+        listHash = (listHash ^ (RwUInt32)(fp >> 2)) * 16777619u;
+        atomicCount++;
+        if ((atomicId & VEHICLE_ATOMIC_DAMAGED) && (RpAtomicGetFlags(atomic) & rpATOMICRENDER)) {
+            const int damHierId = FrameFirstHierId(RpAtomicGetFrame(atomic), clumpFrame);
+            if (damHierId == CAR_CHASSIS)
+                return;
+            if (damHierId > 0 && damHierId < 32)
+                damagedNodeMask |= PortVehicleBatchNodeBit(damHierId);
+        }
+    }
+
+    const RwUInt32 effectiveIntactMask = intactPanelMask & ~damagedNodeMask;
+    if ((effectiveIntactMask & PortVehicleBatchNodeBit(CAR_CHASSIS)) == 0u ||
+        PortVehicleBatchPopcount32(effectiveIntactMask) < 2u) {
+        return;
+    }
+
+    // Fast path: reuse verified clump panel bindings without rebuilding matrix chains.
+    ClumpBindingCacheEntry *cached =
+        FindClumpBindingCache(clump, clumpFrame, firstLink, lastLink, atomicCount, listHash);
+    if (cached && cached->chassisAtomic && (RpAtomicGetFlags(cached->chassisAtomic) & rpATOMICRENDER) &&
+        !(CVisibilityPlugins::GetAtomicId(cached->chassisAtomic) & VEHICLE_ATOMIC_PIPE_NO_EXTRA_PASSES)) {
+        RpGeometry *chassisGeom = RpAtomicGetGeometry(cached->chassisAtomic);
+        RwResEntry *chassisEntry =
+            (chassisGeom && chassisGeom == cached->batch->chassis.geometry && chassisGeom->lockedSinceLastInst == 0 &&
+             chassisGeom->mesh && chassisGeom->mesh->serialNum == cached->chassisSerial)
+                ? ValidEntry(chassisGeom->repEntry, chassisGeom->mesh, false)
+                : NULL;
+        GeometryInstance *chassisInst = chassisEntry ? (GeometryInstance *)(chassisEntry + 1) : NULL;
+        PanelBatch *batch = (chassisInst && chassisInst->panelBatch == cached->batch) ? cached->batch : NULL;
+        if (batch) {
+            const RwUInt32 candidateMask =
+                (effectiveIntactMask & cached->clumpPanelMask) | PortVehicleBatchNodeBit(CAR_CHASSIS);
+            const bool wantSupersetUpgrade =
+                ((candidateMask & batch->builtCandidateMask) == batch->builtCandidateMask) &&
+                ((candidateMask & ~batch->builtCandidateMask) != 0u) &&
+                chassisInst->panelBatchAttemptedMask != candidateMask;
+            if (!wantSupersetUpgrade) {
+                bool cacheOk = true;
+                RwUInt32 activeMask = batch->chassis.panelBit;
+                RwUInt32 missingBits = 0u;
+                for (RwUInt16 p = 0; p < batch->numPanels; p++) {
+                    const PanelBatchSource &src = batch->panels[p];
+                    activePanelBatch.panelAtomics[p] = NULL;
+                    if ((effectiveIntactMask & src.panelBit) == 0u)
+                        continue;
+                    RpAtomic *pa = cached->panelAtomics[p];
+                    if (!pa) {
+                        cacheOk = false;
+                        break;
+                    }
+                    RpGeometry *pg = RpAtomicGetGeometry(pa);
+                    if (!pg || pg != src.geometry || pg->lockedSinceLastInst != 0 || !pg->mesh ||
+                        pg->mesh->serialNum != src.serialNumber) {
+                        cached->clump = NULL;
+                        cached->batch = NULL;
+                        cacheOk = false;
+                        break;
+                    }
+                    if ((RpAtomicGetFlags(pa) & rpATOMICRENDER) &&
+                        !(CVisibilityPlugins::GetAtomicId(pa) & VEHICLE_ATOMIC_PIPE_NO_EXTRA_PASSES)) {
+                        activePanelBatch.panelAtomics[p] = pa;
+                        activeMask |= src.panelBit;
+                    } else {
+                        missingBits |= src.panelBit;
+                    }
+                }
+                if (cacheOk) {
+                    if (missingBits & activeMask) {
+                        activeMask &= ~missingBits;
+                        for (RwUInt16 p = 0; p < batch->numPanels; p++) {
+                            if (missingBits & batch->panels[p].panelBit)
+                                activePanelBatch.panelAtomics[p] = NULL;
+                        }
+                    }
+                    cached->lastUseTick = ++clumpBindingCacheTick;
+                    if (PortVehicleBatchPopcount32(activeMask) >= 2u)
+                        ActivatePanelBatch(clump, cached->chassisAtomic, batch, activeMask);
+                    return;
+                }
+            }
+        }
+    }
+
     ClumpBatchScan scan;
     memset(&scan, 0, sizeof(scan));
-    scan.clumpFrame = RpClumpGetFrame(clump);
-    if (!scan.clumpFrame)
-        return;
+    scan.clumpFrame = clumpFrame;
+    scan.allowedMask = effectiveIntactMask;
     RpClumpForAllAtomics(clump, ScanClumpAtomicsCB, &scan);
-    if (scan.aborted || !scan.chassisAtomic || scan.candidateCount == 0)
+    if (scan.aborted || !scan.chassisAtomic)
+        return;
+    if (CVisibilityPlugins::GetAtomicId(scan.chassisAtomic) & VEHICLE_ATOMIC_PIPE_NO_EXTRA_PASSES)
         return;
     RwResEntry *chassisEntry = EnsureChassisEntry(scan.chassisAtomic);
     if (!chassisEntry)
         return;
     GeometryInstance *chassisInst = (GeometryInstance *)(chassisEntry + 1);
-    if (chassisInst->panelBatch &&
-        !ValidatePanelBatchForClump(chassisInst->panelBatch, scan.chassisAtomic, scan, activePanelBatch.panelAtomics)) {
-        DestroyPanelBatch(chassisInst->panelBatch);
-        chassisInst->panelBatch = NULL;
-        chassisInst->panelBatchTried = false;
-    }
-    if (!chassisInst->panelBatch && !chassisInst->panelBatchTried) {
-        chassisInst->panelBatchTried = true;
-        chassisInst->panelBatch = BuildPanelBatch(scan.chassisAtomic, scan);
-    }
-    if (!chassisInst->panelBatch)
-        return;
-    if (!ValidatePanelBatchForClump(chassisInst->panelBatch, scan.chassisAtomic, scan, activePanelBatch.panelAtomics))
-        return;
-    activePanelBatch.active = true;
-    activePanelBatch.clump = clump;
-    activePanelBatch.chassisAtomic = scan.chassisAtomic;
-    activePanelBatch.batch = chassisInst->panelBatch;
-    activePanelBatch.numPanels = chassisInst->panelBatch->numPanels;
+    RpGeometry *chassisGeom = RpAtomicGetGeometry(scan.chassisAtomic);
 
-    panelBatchStats.frameBatchedVehicles++;
-    panelBatchStats.frameSourceDraws += chassisInst->panelBatch->sourceDrawsBefore;
-    panelBatchStats.frameEmittedDraws += chassisInst->panelBatch->emittedDrawsAfter;
+    RwUInt32 scanCandidateMask = PortVehicleBatchNodeBit(CAR_CHASSIS);
+    for (RwUInt16 c = 0; c < scan.candidateCount; c++) {
+        RpGeometry *pg = RpAtomicGetGeometry(scan.candidates[c].atomic);
+        if (!pg || pg->lockedSinceLastInst != 0)
+            continue;
+        if (!PortVehicleBatchGeomFlagsCompatible(pg->flags, chassisGeom->flags))
+            continue;
+        if (CVisibilityPlugins::GetAtomicId(scan.candidates[c].atomic) & VEHICLE_ATOMIC_PIPE_NO_EXTRA_PASSES)
+            continue;
+        scanCandidateMask |= PortVehicleBatchNodeBit(scan.candidates[c].hierId);
+    }
+
+    RwUInt32 activeMask = 0u;
+    bool stale = false;
+    if (chassisInst->panelBatch) {
+        BindPanelBatchForClump(chassisInst->panelBatch, scan.chassisAtomic, scan, activePanelBatch.panelAtomics,
+                               &activeMask, &stale);
+        if (stale) {
+            DestroyPanelBatch(chassisInst->panelBatch);
+            chassisInst->panelBatch = NULL;
+            chassisInst->panelBatchTried = false;
+            chassisInst->panelBatchAttemptedMask = 0u;
+        } else {
+            const RwUInt32 builtMask = chassisInst->panelBatch->builtCandidateMask;
+            if (((scanCandidateMask & builtMask) == builtMask) && ((scanCandidateMask & ~builtMask) != 0u) &&
+                chassisInst->panelBatchAttemptedMask != scanCandidateMask) {
+                chassisInst->panelBatchAttemptedMask = scanCandidateMask;
+                PanelBatch *upgraded = BuildPanelBatch(scan.chassisAtomic, scan);
+                if (upgraded) {
+                    DestroyPanelBatch(chassisInst->panelBatch);
+                    chassisInst->panelBatch = upgraded;
+                    BindPanelBatchForClump(chassisInst->panelBatch, scan.chassisAtomic, scan,
+                                           activePanelBatch.panelAtomics, &activeMask, &stale);
+                }
+            }
+        }
+    }
+
+    if (!chassisInst->panelBatch && scan.candidateCount > 0 &&
+        (scanCandidateMask & ~chassisInst->panelBatchAttemptedMask) != 0u) {
+        chassisInst->panelBatchTried = true;
+        chassisInst->panelBatchAttemptedMask |= scanCandidateMask;
+        chassisInst->panelBatch = BuildPanelBatch(scan.chassisAtomic, scan);
+        if (chassisInst->panelBatch) {
+            BindPanelBatchForClump(chassisInst->panelBatch, scan.chassisAtomic, scan, activePanelBatch.panelAtomics,
+                                   &activeMask, &stale);
+        }
+    }
+    if (!chassisInst->panelBatch || stale)
+        return;
+
+    // Strip intact panels that BuildPanelBatch rejected so cache hits do not retry upgrading them.
+    const RwUInt32 usableClumpPanelMask =
+        (scan.clumpPanelMask & ~effectiveIntactMask) | (chassisInst->panelBatch->builtCandidateMask & effectiveIntactMask);
+    StoreClumpBindingCache(clump, clumpFrame, firstLink, lastLink, atomicCount, listHash, chassisInst->panelBatch,
+                           scan.chassisAtomic, chassisGeom->mesh->serialNum, usableClumpPanelMask,
+                           activePanelBatch.panelAtomics, chassisInst->panelBatch->numPanels);
+
+    if (PortVehicleBatchPopcount32(activeMask) < 2u)
+        return;
+    ActivatePanelBatch(clump, scan.chassisAtomic, chassisInst->panelBatch, activeMask);
 }
 
 int PanelBatchAtomicModelTriangles(const RpAtomic *atomic, int defaultTriangles)
@@ -2372,8 +3049,16 @@ int PanelBatchAtomicModelTriangles(const RpAtomic *atomic, int defaultTriangles)
     if (!activePanelBatch.active || !atomic || RpAtomicGetClump((RpAtomic *)atomic) != activePanelBatch.clump)
         return defaultTriangles;
     const PanelBatch *batch = activePanelBatch.batch;
-    if (atomic == activePanelBatch.chassisAtomic)
-        return (int)(batch->totalMergedTriangles + batch->chassis.unmergedTriangles);
+    if (atomic == activePanelBatch.chassisAtomic) {
+        if ((activePanelBatch.activeMask & batch->panelMask) == batch->panelMask)
+            return (int)(batch->totalMergedTriangles + batch->chassis.unmergedTriangles);
+        RwUInt32 tris = batch->chassis.mergedTriangles + batch->chassis.unmergedTriangles;
+        for (RwUInt16 p = 0; p < batch->numPanels; p++) {
+            if (activePanelBatch.panelAtomics[p] != NULL)
+                tris += batch->panels[p].mergedTriangles;
+        }
+        return (int)tris;
+    }
     const int panelIdx = FindActivePanelIndex(atomic);
     if (panelIdx >= 0)
         return (int)batch->panels[panelIdx].unmergedTriangles;
@@ -2400,16 +3085,17 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
     RwResEntry **ownerRef = numMorphTargets == 1 ? &geometry->repEntry : &atomic->repEntry;
     void *owner = numMorphTargets == 1 ? (void *)geometry : (void *)atomic;
     // A skin set or removed after instancing
-    bool layout = *ownerRef && (((const GeometryInstance *)(*ownerRef + 1))->vertices == NULL) != (skin != NULL);
+    bool layout = *ownerRef && ((const GeometryInstance *)(*ownerRef + 1))->isSkinned != (skin != NULL);
     bool stale = geometry->lockedSinceLastInst != 0 || morphing || layout;
     RwResEntry *entry = ValidEntry(*ownerRef, geometry->mesh, stale);
     if (!entry) {
         if (!geometry->morphTarget || !geometry->morphTarget[interpolator.startMorphTarget].verts)
             return TRUE;
         const NodeData *node = (const NodeData *)self->privateData;
+        bool hasMatFxEnv = !(node && node->callback) && PortMatFXHasEnvMap(geometry);
         InstanceSource source;
         FillStaticInstanceSource(geometry, interpolator, morphing, skin != NULL, node && node->texCoords1,
-                                 (node && node->callback != NULL) || PortMatFXHasEnvMap(geometry), &source);
+                                 (node && node->callback != NULL) || hasMatFxEnv, hasMatFxEnv, &source);
         entry = Instance(owner, ownerRef, source);
         if (!entry)
             return TRUE;
@@ -2496,7 +3182,7 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
         drawingWheels = wheelGroup.count;
     }
     RwReal balance = -1.0f;
-    if (render == PORT_ATOMIC_RENDER_BUILDING_DN && PortPipeNightColours(geometry)) {
+    if (render == PORT_ATOMIC_RENDER_BUILDING_DN && instance->hasNightColours) {
         balance = PortPipeDayNightBalance();
     }
     PortRenderSetDayNight(balance);
@@ -2510,11 +3196,11 @@ RwBool AtomicNode(RxPipelineNode *self, const RxPipelineNodeParam *params)
         // Clear per-pass car pipeline state after callback rendering finishes.
         PortRenderEndPasses();
     } else {
-        bool matfxAtomic = RpMatFXAtomicQueryEffects(atomic) != 0;
+        const GeometryInstance *drawInstance = (const GeometryInstance *)(entry + 1);
+        bool matfxAtomic = drawInstance->hasMatFxEnv && RpMatFXAtomicQueryEffects(atomic) != 0;
         if (!PortVfxGetMatFxEnv() || PortRenderStereoActive())
             PortMatFXSkipped(atomic);
-        RenderInstance((const GeometryInstance *)(entry + 1), geometry->flags, render, lit, skinned,
-                       AtomicDrawClass(render), matfxAtomic);
+        RenderInstance(drawInstance, geometry->flags, render, lit, skinned, AtomicDrawClass(render), matfxAtomic);
     }
     PortRenderSetDayNight(-1.0f);
     drawingWheels = 0;
@@ -2918,18 +3604,145 @@ void PortPipeDrawMesh(RwResEntry *repEntry, RwInt32 mesh, RwUInt32 flags)
     }
     if (callbackDraw.batchEntry && repEntry == callbackDraw.batchEntry) {
         const GeometryInstance *instance = (const GeometryInstance *)(repEntry + 1);
-        callbackDraw.batchCounted = RenderMesh(instance, (RwUInt16)mesh, flags, callbackDraw.render, callbackDraw.lit,
-                                               callbackDraw.vertices, callbackDraw.batchCounted,
-                                               AtomicDrawClass(callbackDraw.render)) ||
-                                    callbackDraw.batchCounted;
+        callbackDraw.batchCounted =
+            RenderPanelBatchMesh(instance, activePanelBatch.batch, (RwUInt16)mesh, activePanelBatch.activeMask, flags,
+                                 callbackDraw.render, callbackDraw.lit, callbackDraw.vertices,
+                                 callbackDraw.batchCounted, AtomicDrawClass(callbackDraw.render)) ||
+            callbackDraw.batchCounted;
     }
 }
+
+void PortPipeGetFarInstanceView(const void *opaque, PortFarInstanceView *out)
+{
+    const GeometryInstance *instance = (const GeometryInstance *)opaque;
+    out->vertices = instance->vertices;
+    out->indices = instance->indices;
+    out->vertexPhysAddr = instance->vertexPhysAddr;
+    out->indicesPhysAddr = instance->indicesPhysAddr;
+    out->numVertices = instance->numVertices;
+    out->meshes = (const PortFarMeshView *)(instance + 1);
+    out->numMeshes = instance->numMeshes;
+    out->vertexLayout = instance->vertexLayout;
+    out->pack = instance->pack;
+    out->normals = instance->normals;
+}
+
+// Queue an eligible static far-LOD atomic directly into the compact far stream.
+int PortPipeTryQueueFarLodAtomic(RpAtomic *atomic, bool cullBackface)
+{
+    if (!atomic || !PortRenderFarCanSubmitAtomic() || atomic == wheelLeader)
+        return PORT_FAR_ATOMIC_REJECTED;
+    RxPipeline *pipeline = atomic->pipeline;
+    if (!pipeline)
+        pipeline = RXPIPELINEGLOBAL(currentAtomicPipeline);
+    if (!pipeline || pipeline->numNodes != 1 || pipeline->entryPoint != 0 || !pipeline->nodes)
+        return PORT_FAR_ATOMIC_REJECTED;
+    const RxPipelineNode *node = &pipeline->nodes[0];
+    if (node->nodeDef != RxNodeDefinitionGetD3D9AtomicAllInOne() || node->numOutputs != 0)
+        return PORT_FAR_ATOMIC_REJECTED;
+    const NodeData *data = (const NodeData *)node->privateData;
+    if (data && data->callback != NULL)
+        return PORT_FAR_ATOMIC_REJECTED;
+    RpGeometry *geometry = RpAtomicGetGeometry(atomic);
+    if (!geometry || geometry->numVertices <= 0 || !geometry->mesh || !geometry->mesh->numMeshes)
+        return PORT_FAR_ATOMIC_REJECTED;
+    if ((geometry->flags & rpGEOMETRYNATIVE) || RpGeometryGetNumMorphTargets(geometry) != 1 ||
+        RpSkinGeometryGetSkin(geometry) != NULL || geometry->lockedSinceLastInst != 0)
+        return PORT_FAR_ATOMIC_REJECTED;
+    RwFrame *frame = RpAtomicGetFrame(atomic);
+    if (!frame)
+        return PORT_FAR_ATOMIC_REJECTED;
+    RwResEntry *entry = geometry->repEntry;
+    if (!entry)
+        return PORT_FAR_ATOMIC_REJECTED;
+    const GeometryInstance *instance = (const GeometryInstance *)(entry + 1);
+    if (instance->serialNumber != geometry->mesh->serialNum || !instance->storage || !instance->vertices ||
+        !instance->indices || !instance->vertexPhysAddr || !instance->indicesPhysAddr || !instance->numMeshes ||
+        instance->isSkinned || instance->wheelCount != 0 || instance->hasMatFxEnv)
+        return PORT_FAR_ATOMIC_REJECTED;
+    if (RpMatFXAtomicQueryEffects(atomic) != 0)
+        return PORT_FAR_ATOMIC_REJECTED;
+
+    if (entry->link.next != NULL)
+        RwResourcesUseResEntry(entry);
+
+    PortWorldLights lights;
+    bool lit = (geometry->flags & rpGEOMETRYLIGHT) && CollectLights(rpLIGHTLIGHTATOMICS, &lights);
+    if (geometry->flags & rpGEOMETRYLIGHT)
+        lit = CollectAtomicLocalLights(atomic, &lights) || lit;
+    PortRenderSetLights(lit ? &lights : NULL);
+    if (!PortRenderFarCanSubmitAtomic())
+        return PORT_FAR_ATOMIC_REJECTED;
+
+    const RwMatrix *ltm = RwFrameGetLTM(frame);
+    PortAtomicRender render = data ? data->render : PORT_ATOMIC_RENDER_DEFAULT;
+    PortFarAtomicRecord record;
+    record.instance = instance;
+    record.model[0][0] = ltm->right.x;
+    record.model[0][1] = ltm->right.y;
+    record.model[0][2] = ltm->right.z;
+    record.model[1][0] = ltm->up.x;
+    record.model[1][1] = ltm->up.y;
+    record.model[1][2] = ltm->up.z;
+    record.model[2][0] = ltm->at.x;
+    record.model[2][1] = ltm->at.y;
+    record.model[2][2] = ltm->at.z;
+    record.position[0] = ltm->pos.x;
+    record.position[1] = ltm->pos.y;
+    record.position[2] = ltm->pos.z;
+    record.dayNightBalance = -1.0f;
+    if (render == PORT_ATOMIC_RENDER_BUILDING_DN && instance->hasNightColours)
+        record.dayNightBalance = PortPipeDayNightBalance();
+    record.cullMode = 0;
+    record.drawClass = (RwUInt8)AtomicDrawClass(render);
+    const RwUInt32 geomFlags = geometry->flags;
+    const bool prelit = (geomFlags & rpGEOMETRYPRELIT) != 0;
+    const bool textured = (geomFlags & (rpGEOMETRYTEXTURED | rpGEOMETRYTEXTURED2)) != 0;
+    const bool modulate = (geomFlags & rpGEOMETRYMODULATEMATERIALCOLOR) != 0;
+    const bool unlitBuilding = render != PORT_ATOMIC_RENDER_DEFAULT && !lit;
+    const bool unlitNotPrelit = !lit && !prelit;
+    record.flags = (RwUInt8)((lit ? PORT_FAR_ATOMIC_LIT : 0) |
+                             (prelit ? PORT_FAR_ATOMIC_PRELIT : 0) |
+                             (textured ? PORT_FAR_ATOMIC_TEXTURED : 0) |
+                             (modulate ? PORT_FAR_ATOMIC_MODULATE : 0) |
+                             (unlitBuilding ? PORT_FAR_ATOMIC_UNLIT_BUILDING : 0) |
+                             (unlitNotPrelit ? PORT_FAR_ATOMIC_UNLIT_NOT_PRELIT : 0));
+    record.pad = 0;
+    return (int)PortRenderSubmitFarAtomic(record, cullBackface, instance->numMeshes, instance->numVertices,
+                                          geometry->mesh->totalIndicesInMesh);
+}
+
+#ifdef GTASA_3DS_COUNTERS
+// Record visibility and draw counters for a far-LOD atomic offloaded to Core 2.
+void PortPipeAccountFarLodAtomic(RpAtomic *atomic, bool cullBackface)
+{
+    RpGeometry *geometry = atomic ? RpAtomicGetGeometry(atomic) : NULL;
+    if (!geometry || !geometry->repEntry)
+        return;
+    const GeometryInstance *instance = (const GeometryInstance *)(geometry->repEntry + 1);
+    unsigned long long nodeStart = PortCountersNodeBegin() ? PortCountersNow() : 0;
+    PortVisibilityModelTriangles(geometry->numTriangles);
+    const MeshInstance *meshes = (const MeshInstance *)(instance + 1);
+    bool counted = false;
+    for (RwUInt16 i = 0; i < instance->numMeshes; i++) {
+        if (!meshes[i].material || !meshes[i].numIndices)
+            continue;
+        PortVisibilityCull(cullBackface);
+        PortCountersDirectDraw();
+        PortCountersDraw(meshes[i].primitive, meshes[i].numIndices, counted ? 0 : instance->numVertices, false);
+        counted = true;
+    }
+    PortCountersNodeEnd(nodeStart);
+}
+#endif
 
 void PortVehiclePanelBatchSetEnabled(bool enabled)
 {
     activePanelBatch.enabled = enabled;
-    if (!enabled)
+    if (!enabled) {
         ClearActivePanelBatch();
+        ClearClumpBindingCache();
+    }
 }
 
 bool PortVehiclePanelBatchEnabled()
@@ -2937,20 +3750,24 @@ bool PortVehiclePanelBatchEnabled()
     return activePanelBatch.enabled;
 }
 
-void PortVehiclePanelBatchPrepare(RpClump *clump, bool eligible)
+void PortVehiclePanelBatchPrepare(RpClump *clump, uint32_t intactPanelMask)
 {
     ClearActivePanelBatch();
-    if (eligible && activePanelBatch.enabled && clump)
+    if (intactPanelMask != 0u && activePanelBatch.enabled && clump) {
         activePanelBatch.preparedClump = clump;
+        activePanelBatch.preparedMask = intactPanelMask;
+    }
 }
 
 void PortVehiclePanelBatchActivatePrepared(RpClump *clump)
 {
-    if (!activePanelBatch.enabled || !clump || activePanelBatch.preparedClump != clump) {
+    if (!activePanelBatch.enabled || !clump || activePanelBatch.preparedClump != clump ||
+        activePanelBatch.preparedMask == 0u) {
         ClearActivePanelBatch();
         return;
     }
-    BeginPanelBatch(clump);
+    const RwUInt32 mask = activePanelBatch.preparedMask;
+    BeginPanelBatch(clump, mask);
 }
 
 void PortVehiclePanelBatchEnd()
@@ -2972,7 +3789,8 @@ bool PortVehiclePanelBatchSkipAtomic(RpAtomic *atomic)
     const int panelIdx = FindActivePanelIndex(atomic);
     if (panelIdx < 0)
         return false;
-    return !activePanelBatch.batch->panels[panelIdx].hasUnmergedMeshes;
+    const PanelBatchSource &src = activePanelBatch.batch->panels[panelIdx];
+    return (activePanelBatch.activeMask & src.panelBit) != 0u && !src.hasUnmergedMeshes;
 }
 
 RwResEntry *PortVehiclePanelBatchGetRenderEntry(RpAtomic *atomic)
@@ -2994,7 +3812,8 @@ bool PortVehiclePanelBatchShouldSkipMesh(RpAtomic *atomic, int mesh)
     if (panelIdx < 0)
         return false;
     const PanelBatchSource &src = activePanelBatch.batch->panels[panelIdx];
-    return mesh < src.numMeshes && src.mergedMeshFlags && src.mergedMeshFlags[mesh] != 0;
+    return (activePanelBatch.activeMask & src.panelBit) != 0u && mesh < src.numMeshes && src.mergedMeshFlags &&
+           src.mergedMeshFlags[mesh] != 0;
 }
 
 void PortVehiclePanelBatchRegisterMaterial(RpMaterial *material, uint8_t paintRole, uint8_t texRole,
@@ -3075,6 +3894,8 @@ void PortVehiclePanelBatchUnregisterMaterial(RpMaterial *material)
 
 void PortVehiclePanelBatchClearMaterialRegistry()
 {
+    ClearActivePanelBatch();
+    ClearClumpBindingCache();
     free(materialRegistry.entries);
     materialRegistry.entries = NULL;
     materialRegistry.capacity = 0;
@@ -3643,10 +4464,15 @@ bool PortGeoCacheBuildAtomic(int modelIndex, const uint8_t *buffer, uint32_t buf
     inst->bytes = view.blockBytes;
     inst->vertices = storage;
     inst->indices = (RwUInt16 *)(storage + expectedVertBytes);
+    inst->vertexPhysAddr = osConvertVirtToPhys(inst->vertices);
+    inst->indicesPhysAddr = info.indexCount ? osConvertVirtToPhys(inst->indices) : 0;
     inst->numVertices = info.vertexCount;
     inst->serialNumber = serial;
     inst->numMeshes = (RwUInt16)view.groupCount;
     inst->normals = (info.flags & GeoCache::ENTRY_NORMALS) != 0;
+    inst->hasMatFxEnv = false;
+    inst->hasNightColours = (info.flags & GeoCache::ENTRY_NIGHT_COLOURS) != 0;
+    inst->isSkinned = false;
     inst->vertexLayout = vertexLayout;
     if (info.flags & GeoCache::ENTRY_PACKED) {
         inst->pack.packed = true;

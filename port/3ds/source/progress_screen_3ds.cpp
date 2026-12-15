@@ -12,6 +12,7 @@
 
 #include "progress_screen_3ds.h"
 #include "repeatable_3ds.h"
+#include "suspend_3ds.h"
 #include "texcache_3ds.h"
 #include "ui_typography_3ds.h"
 
@@ -313,7 +314,7 @@ void DrawProgressBarFull(float barY, float fraction)
 
 bool BeginFrame()
 {
-    if (!Scene.camera)
+    if (!Scene.camera || PortSuspendActive() || PortSuspendExiting())
         return false;
     if (!RsCameraBeginUpdate(Scene.camera))
         return false;
@@ -429,8 +430,16 @@ void DrawNoticeFrame(const char *title, const char *const *lines, int lineCount,
 
 void RenderGameLoad(const char *stage, int done, int total, float fraction, bool buildingColCache, bool force)
 {
-    if (!loadActive || !screenActive)
+    if (!loadActive || !screenActive || RsGlobal.quit || PortSuspendExiting())
         return;
+    // Pump APT during long world loads so HOME Menu and sleep respond promptly.
+    if (!aptMainLoop()) {
+        PortSuspendOnExit();
+        RsGlobal.quit = TRUE;
+        return;
+    }
+    if (PortSuspendOnResumeFrame())
+        force = true;
     if (buildingColCache && !loadColCacheSeen) {
         loadColCacheSeen = true;
         force = true;
@@ -660,7 +669,12 @@ bool PortProgressScreenShowNotice(const char *title, const char *const *lines, i
     bool released = false;
     bool result = false;
 
-    while (aptMainLoop()) {
+    for (;;) {
+        if (!aptMainLoop()) {
+            PortSuspendOnExit();
+            break;
+        }
+        bool resumed = PortSuspendOnResumeFrame();
         hidScanInput();
         if (released && hidKeysDown()) {
             result = true;
@@ -675,7 +689,7 @@ bool PortProgressScreenShowNotice(const char *title, const char *const *lines, i
         }
 
         u64 sec = elapsed / 1000u;
-        if (sec != lastRedrawSec) {
+        if (resumed || sec != lastRedrawSec) {
             lastRedrawSec = sec;
             if (timeoutMs) {
                 u64 rem = (timeoutMs - elapsed + 999u) / 1000u;

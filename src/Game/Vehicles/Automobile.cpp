@@ -5710,17 +5710,31 @@ void CAutomobile::PreRender()
 
 #ifdef PLATFORM_3DS
 typedef char CheckPanelBatchVehType[PORT_VEH_TYPE_CAR == VEHICLE_TYPE_CAR ? 1 : -1];
+typedef char CheckPanelBatchHeliType[PORT_VEH_TYPE_HELI == VEHICLE_TYPE_HELI ? 1 : -1];
 typedef char CheckPanelBatchRhino[PORT_VEH_MODEL_RHINO == MODEL_RHINO ? 1 : -1];
 typedef char CheckPanelBatchCombine[PORT_VEH_MODEL_COMBINE == MODEL_COMBINE ? 1 : -1];
 typedef char CheckPanelBatchDoorIntact[PORT_VEH_DT_DOOR_INTACT == DT_DOOR_INTACT ? 1 : -1];
 typedef char CheckPanelBatchPanelIntact[PORT_VEH_DT_PANEL_INTACT == DT_PANEL_INTACT ? 1 : -1];
 typedef char CheckPanelBatchMaxDoors[PORT_VEH_BATCH_MAX_DOORS == MAX_DOORS ? 1 : -1];
 typedef char CheckPanelBatchMaxPanels[PORT_VEH_BATCH_MAX_PANELS == MAX_PANELS ? 1 : -1];
+typedef char CheckPanelBatchDoorBonnet[PORT_VEH_DOOR_BONNET == BONNET ? 1 : -1];
+typedef char CheckPanelBatchDoorBoot[PORT_VEH_DOOR_BOOT == BOOT ? 1 : -1];
+typedef char CheckPanelBatchDoorFL[PORT_VEH_DOOR_FRONT_LEFT == FRONT_LEFT_DOOR ? 1 : -1];
+typedef char CheckPanelBatchDoorFR[PORT_VEH_DOOR_FRONT_RIGHT == FRONT_RIGHT_DOOR ? 1 : -1];
+typedef char CheckPanelBatchDoorRL[PORT_VEH_DOOR_REAR_LEFT == REAR_LEFT_DOOR ? 1 : -1];
+typedef char CheckPanelBatchDoorRR[PORT_VEH_DOOR_REAR_RIGHT == REAR_RIGHT_DOOR ? 1 : -1];
+typedef char CheckPanelBatchPanelFL[PORT_VEH_PANEL_FRONT_LEFT == FRONT_LEFT_PANEL ? 1 : -1];
+typedef char CheckPanelBatchPanelFR[PORT_VEH_PANEL_FRONT_RIGHT == FRONT_RIGHT_PANEL ? 1 : -1];
+typedef char CheckPanelBatchPanelRL[PORT_VEH_PANEL_REAR_LEFT == REAR_LEFT_PANEL ? 1 : -1];
+typedef char CheckPanelBatchPanelRR[PORT_VEH_PANEL_REAR_RIGHT == REAR_RIGHT_PANEL ? 1 : -1];
+typedef char CheckPanelBatchPanelWS[PORT_VEH_PANEL_WINDSCREEN == WINDSCREEN_PANEL ? 1 : -1];
+typedef char CheckPanelBatchPanelFB[PORT_VEH_PANEL_FRONT_BUMPER == FRONT_BUMPER ? 1 : -1];
+typedef char CheckPanelBatchPanelRB[PORT_VEH_PANEL_REAR_BUMPER == REAR_BUMPER ? 1 : -1];
 
-static bool PortVehicleEvaluatePanelBatch(CAutomobile *pCar)
+static uint32_t PortVehicleEvaluatePanelBatch(CAutomobile *pCar)
 {
     if (!PortVehiclePanelBatchEnabled() || !pCar)
-        return false;
+        return 0u;
 
     PortVehicleBatchEligibilityInput in;
     memset(&in, 0, sizeof(in));
@@ -5728,6 +5742,7 @@ static bool PortVehicleEvaluatePanelBatch(CAutomobile *pCar)
     in.modelIndex = (int)pCar->GetModelIndex();
     in.onlyRenderWheels = false;
     in.fadeOut = pCar->m_nVehicleFlags.bFadeOut != 0;
+    in.wrecked = pCar->GetStatus() == STATUS_WRECKED || pCar->m_nPhysicalFlags.bRenderScorched != 0;
     in.hasDontRenderAlpha = pCar->m_windowsOpenFlags != 0;
     in.chassisDoorSwinging = pCar->ChassisDoor.m_nDoorState != 0;
 
@@ -5742,11 +5757,9 @@ static bool PortVehicleEvaluatePanelBatch(CAutomobile *pCar)
 
     for (int32 i = 0; i < NUM_BOUNCING_PANELS; i++)
     {
-        if (pCar->BouncingPanels[i].GetCompIndex() > -1)
-        {
-            in.hasBouncingPanel = true;
-            break;
-        }
+        const int32 compIdx = pCar->BouncingPanels[i].GetCompIndex();
+        if (compIdx >= 0 && compIdx < 32)
+            in.bouncingNodeMask |= PortVehicleBatchNodeBit(compIdx);
     }
 
     for (int32 d = 0; d < MAX_DOORS; d++)
@@ -5762,9 +5775,9 @@ static bool PortVehicleEvaluatePanelBatch(CAutomobile *pCar)
     RpClump *pClump = (RpClump *)pCar->GetRwObject();
     if (!PortVehicleBatchViewQuery(pClump, &in.clumpAlpha, &in.distSqFromCamera, &in.vehicleLod0Dist,
                                    &in.cullCompsDist, &in.angleWithHorizontal))
-        return false;
+        return 0u;
 
-    return PortVehicleBatchIsEligible(in);
+    return PortVehicleBatchComputeIntactMask(in);
 }
 #endif
 
@@ -5781,7 +5794,7 @@ void CAutomobile::Render()
     if (CCheat::IsCheatActive(CCheat::ONLYRENDERWHEELS_CHEAT))
     {
 #ifdef PLATFORM_3DS
-        PortVehiclePanelBatchPrepare(NULL, false);
+        PortVehiclePanelBatchPrepare(NULL, 0u);
 #endif
         RpAtomicRender((RpAtomic *)GetFirstObject(m_aCarNodes[CAR_WHEEL_RR]));
         RpAtomicRender((RpAtomic *)GetFirstObject(m_aCarNodes[CAR_WHEEL_LR]));

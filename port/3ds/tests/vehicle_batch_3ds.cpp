@@ -1,4 +1,4 @@
-// Host unit tests for intact vehicle panel batching eligibility, material grouping, and transforms.
+// Host unit tests for vehicle panel batching eligibility, bitmasks, grouping, and transforms.
 #include "vehicle_batch_3ds.h"
 
 #include <math.h>
@@ -41,17 +41,40 @@ static PortVehicleBatchEligibilityInput MakeEligibleCar()
     return in;
 }
 
+static PortVehicleBatchEligibilityInput MakeEligibleHeli()
+{
+    PortVehicleBatchEligibilityInput in = MakeEligibleCar();
+    in.vehicleType = PORT_VEH_TYPE_HELI;
+    in.modelIndex = 487;
+    return in;
+}
+
 static void TestEligibility()
 {
     PortVehicleBatchEligibilityInput car = MakeEligibleCar();
+    const uint32_t fullCarMask = PortVehicleBatchComputeIntactMask(car);
     CHECK(PortVehicleBatchIsEligible(car));
+    CHECK((fullCarMask & PortVehicleBatchNodeBit(PORT_VEH_NODE_CHASSIS)) != 0u);
+    CHECK(PortVehicleBatchPopcount32(fullCarMask) == 13u);
 
-    // Reject non-car vehicle subclasses.
-    const int excludedTypes[] = {1, 2, 3, 4, 5, 6, 8, 9, 10, 11};
+    // Helicopters batch only chassis and cabin doors (8..11), never rotors or IDs >= 12.
+    PortVehicleBatchEligibilityInput heli = MakeEligibleHeli();
+    const uint32_t fullHeliMask = PortVehicleBatchComputeIntactMask(heli);
+    CHECK(PortVehicleBatchIsEligible(heli));
+    CHECK(fullHeliMask == (PortVehicleBatchNodeBit(PORT_VEH_NODE_CHASSIS) |
+                           PortVehicleBatchNodeBit(PORT_VEH_NODE_DOOR_RF) |
+                           PortVehicleBatchNodeBit(PORT_VEH_NODE_DOOR_RR) |
+                           PortVehicleBatchNodeBit(PORT_VEH_NODE_DOOR_LF) |
+                           PortVehicleBatchNodeBit(PORT_VEH_NODE_DOOR_LR)));
+    CHECK((fullHeliMask & ~0x0FFFu) == 0u);
+
+    // Reject non-car, non-heli vehicle subclasses.
+    const int excludedTypes[] = {1, 2, 4, 5, 6, 8, 9, 10, 11};
     for (size_t i = 0; i < sizeof(excludedTypes) / sizeof(excludedTypes[0]); i++) {
         PortVehicleBatchEligibilityInput other = car;
         other.vehicleType = excludedTypes[i];
         CHECK(!PortVehicleBatchIsEligible(other));
+        CHECK(PortVehicleBatchComputeIntactMask(other) == 0u);
     }
 
     // Reject car models with animated chassis or bonnet turret components.
@@ -62,27 +85,91 @@ static void TestEligibility()
     combine.modelIndex = PORT_VEH_MODEL_COMBINE;
     CHECK(!PortVehicleBatchIsEligible(combine));
 
-    // Reject any door damage or open door angle.
+    // Damaged or open doors clear only their own bit so remaining panels still batch.
+    const int doorNodeMap[PORT_VEH_BATCH_MAX_DOORS] = {
+        PORT_VEH_NODE_BONNET, PORT_VEH_NODE_BOOT, PORT_VEH_NODE_DOOR_LF,
+        PORT_VEH_NODE_DOOR_RF, PORT_VEH_NODE_DOOR_LR, PORT_VEH_NODE_DOOR_RR,
+    };
     for (int d = 0; d < PORT_VEH_BATCH_MAX_DOORS; d++) {
         PortVehicleBatchEligibilityInput damagedDoor = car;
         damagedDoor.doorStatus[d] = 2;
-        CHECK(!PortVehicleBatchIsEligible(damagedDoor));
+        const uint32_t dm = PortVehicleBatchComputeIntactMask(damagedDoor);
+        CHECK(dm == (fullCarMask & ~PortVehicleBatchNodeBit(doorNodeMap[d])));
+
         PortVehicleBatchEligibilityInput openDoor = car;
         openDoor.doorClosed[d] = false;
-        CHECK(!PortVehicleBatchIsEligible(openDoor));
+        const uint32_t om = PortVehicleBatchComputeIntactMask(openDoor);
+        CHECK(om == (fullCarMask & ~PortVehicleBatchNodeBit(doorNodeMap[d])));
     }
 
-    // Reject any panel damage.
-    for (int p = 0; p < PORT_VEH_BATCH_MAX_PANELS; p++) {
-        PortVehicleBatchEligibilityInput damagedPanel = car;
-        damagedPanel.panelStatus[p] = 1;
-        CHECK(!PortVehicleBatchIsEligible(damagedPanel));
-    }
+    // Damaged windscreen clears only windscreen bit while keeping all opaque panels eligible.
+    PortVehicleBatchEligibilityInput brokenWindscreen = car;
+    brokenWindscreen.panelStatus[PORT_VEH_PANEL_WINDSCREEN] = 1;
+    CHECK(PortVehicleBatchIsEligible(brokenWindscreen));
+    CHECK(PortVehicleBatchComputeIntactMask(brokenWindscreen) ==
+          (fullCarMask & ~PortVehicleBatchNodeBit(PORT_VEH_NODE_WINDSCREEN)));
 
-    // Reject bouncing panels, swinging chassis, upgrades, alpha flags, and wheel-only cheat.
-    PortVehicleBatchEligibilityInput bouncing = car;
-    bouncing.hasBouncingPanel = true;
-    CHECK(!PortVehicleBatchIsEligible(bouncing));
+    // Damaged bumpers and wings clear only their respective node bits.
+    PortVehicleBatchEligibilityInput damagedBumpers = car;
+    damagedBumpers.panelStatus[PORT_VEH_PANEL_FRONT_BUMPER] = 1;
+    damagedBumpers.panelStatus[PORT_VEH_PANEL_REAR_BUMPER] = 3;
+    CHECK(PortVehicleBatchComputeIntactMask(damagedBumpers) ==
+          (fullCarMask & ~PortVehicleBatchNodeBit(PORT_VEH_NODE_BUMPFRONT) &
+           ~PortVehicleBatchNodeBit(PORT_VEH_NODE_BUMPREAR)));
+
+    PortVehicleBatchEligibilityInput damagedWings = car;
+    damagedWings.panelStatus[PORT_VEH_PANEL_FRONT_LEFT] = 1;
+    damagedWings.panelStatus[PORT_VEH_PANEL_FRONT_RIGHT] = 2;
+    CHECK(PortVehicleBatchComputeIntactMask(damagedWings) ==
+          (fullCarMask & ~PortVehicleBatchNodeBit(PORT_VEH_NODE_WING_LF) &
+           ~PortVehicleBatchNodeBit(PORT_VEH_NODE_WING_RF)));
+
+    // Open windows only affect glass meshes and never block opaque panel batching.
+    PortVehicleBatchEligibilityInput windowOpen = car;
+    windowOpen.hasDontRenderAlpha = true;
+    CHECK(PortVehicleBatchIsEligible(windowOpen));
+    CHECK(PortVehicleBatchComputeIntactMask(windowOpen) == fullCarMask);
+
+    // Component-cull range beyond 20 m stays eligible for opaque panel batching.
+    PortVehicleBatchEligibilityInput beyond20 = car;
+    beyond20.distSqFromCamera = 500.0f;
+    beyond20.angleWithHorizontal = 0.1f;
+    CHECK(PortVehicleBatchIsEligible(beyond20));
+    CHECK(PortVehicleBatchComputeIntactMask(beyond20) == fullCarMask);
+
+    // Bouncing a specific panel clears only that panel; bouncing chassis or legacy flag rejects.
+    PortVehicleBatchEligibilityInput bouncingBumper = car;
+    bouncingBumper.bouncingNodeMask = PortVehicleBatchNodeBit(PORT_VEH_NODE_BUMPFRONT);
+    CHECK(PortVehicleBatchComputeIntactMask(bouncingBumper) ==
+          (fullCarMask & ~PortVehicleBatchNodeBit(PORT_VEH_NODE_BUMPFRONT)));
+
+    PortVehicleBatchEligibilityInput bouncingChassis = car;
+    bouncingChassis.bouncingNodeMask = PortVehicleBatchNodeBit(PORT_VEH_NODE_CHASSIS);
+    CHECK(PortVehicleBatchComputeIntactMask(bouncingChassis) == 0u);
+
+    PortVehicleBatchEligibilityInput legacyBouncing = car;
+    legacyBouncing.hasBouncingPanel = true;
+    CHECK(!PortVehicleBatchIsEligible(legacyBouncing));
+
+    // Enforce minimum two active nodes (chassis plus at least one intact panel).
+    PortVehicleBatchEligibilityInput heliOneDoor = heli;
+    heliOneDoor.doorStatus[PORT_VEH_DOOR_FRONT_RIGHT] = 2;
+    heliOneDoor.doorStatus[PORT_VEH_DOOR_REAR_RIGHT] = 2;
+    heliOneDoor.doorClosed[PORT_VEH_DOOR_REAR_LEFT] = false;
+    const uint32_t oneDoorMask = PortVehicleBatchComputeIntactMask(heliOneDoor);
+    CHECK(PortVehicleBatchPopcount32(oneDoorMask) == 2u);
+    CHECK(oneDoorMask ==
+          (PortVehicleBatchNodeBit(PORT_VEH_NODE_CHASSIS) | PortVehicleBatchNodeBit(PORT_VEH_NODE_DOOR_LF)));
+
+    PortVehicleBatchEligibilityInput heliNoDoors = heliOneDoor;
+    heliNoDoors.doorClosed[PORT_VEH_DOOR_FRONT_LEFT] = false;
+    CHECK(PortVehicleBatchComputeIntactMask(heliNoDoors) == 0u);
+    CHECK(!PortVehicleBatchIsEligible(heliNoDoors));
+
+    // Reject wrecked, swinging chassis, upgrades, faded clumps, wheel-only cheat, and LOD0 cutoff.
+    PortVehicleBatchEligibilityInput wrecked = car;
+    wrecked.wrecked = true;
+    CHECK(!PortVehicleBatchIsEligible(wrecked));
 
     PortVehicleBatchEligibilityInput swinging = car;
     swinging.chassisDoorSwinging = true;
@@ -100,27 +187,13 @@ static void TestEligibility()
     fading.fadeOut = true;
     CHECK(!PortVehicleBatchIsEligible(fading));
 
-    PortVehicleBatchEligibilityInput windowOpen = car;
-    windowOpen.hasDontRenderAlpha = true;
-    CHECK(!PortVehicleBatchIsEligible(windowOpen));
-
     PortVehicleBatchEligibilityInput upgraded = car;
     upgraded.hasAttachedUpgrade = true;
     CHECK(!PortVehicleBatchIsEligible(upgraded));
 
-    // Reject LOD0 distance and component culling ranges while allowing overhead angles.
     PortVehicleBatchEligibilityInput farLod = car;
     farLod.distSqFromCamera = farLod.vehicleLod0Dist;
     CHECK(!PortVehicleBatchIsEligible(farLod));
-
-    PortVehicleBatchEligibilityInput culled = car;
-    culled.distSqFromCamera = 500.0f;
-    culled.angleWithHorizontal = 0.1f;
-    CHECK(!PortVehicleBatchIsEligible(culled));
-
-    PortVehicleBatchEligibilityInput highAngle = culled;
-    highAngle.angleWithHorizontal = 0.25f;
-    CHECK(PortVehicleBatchIsEligible(highAngle));
 
     CHECK(PortVehicleBatchIsDoorClosed(true, 0.5f, 0.0f));
     CHECK(PortVehicleBatchIsDoorClosed(false, 0.0005f, 0.0f));
@@ -137,8 +210,13 @@ static void TestHierarchyClassification()
     }
     for (int id = PORT_VEH_NODE_PANEL_FIRST; id <= PORT_VEH_NODE_PANEL_LAST; id++) {
         CHECK(PortVehicleBatchIsStaticPanelNode(id));
+        CHECK(PortVehicleBatchIsStaticPanelNodeForType(id, PORT_VEH_TYPE_CAR));
         CHECK(!PortVehicleBatchIsMovingNode(id));
     }
+    for (int id = PORT_VEH_NODE_HELI_PANEL_FIRST; id <= PORT_VEH_NODE_HELI_PANEL_LAST; id++)
+        CHECK(PortVehicleBatchIsStaticPanelNodeForType(id, PORT_VEH_TYPE_HELI));
+    for (int id = 12; id <= PORT_VEH_NODE_MISC_LAST; id++)
+        CHECK(!PortVehicleBatchIsStaticPanelNodeForType(id, PORT_VEH_TYPE_HELI));
     for (int id = PORT_VEH_NODE_MISC_FIRST; id <= PORT_VEH_NODE_MISC_LAST; id++) {
         CHECK(!PortVehicleBatchIsStaticPanelNode(id));
         CHECK(PortVehicleBatchIsMovingNode(id));
@@ -226,6 +304,18 @@ static void TestMaterialKeySplittingAndMerging()
         bodyTex, bodyTex, 0u, specTex, 0xFFFFFFFFu, baseFlags, 0.5f, 1.0f, 0.8f, PORT_VEH_PAINT_NONE,
         PORT_VEH_TEX_REGULAR, PORT_VEH_PASS_SPECMAP, 0, 0, 0, 0, 0);
     CHECK(!PortVehicleBatchMaterialKeyEqual(specA, specB));
+
+    // Panels omitting prelit or second UVs match chassis keys when not using envMap2.
+    const uint32_t relaxedFlags =
+        PORT_VEH_BATCH_GEOM_FLAG_TEXTURED | PORT_VEH_BATCH_GEOM_FLAG_NORMALS | PORT_VEH_BATCH_GEOM_FLAG_LIGHT |
+        PORT_VEH_BATCH_GEOM_FLAG_MODULATE;
+    CHECK(PortVehicleBatchGeomFlagsCompatible(relaxedFlags, baseFlags));
+    CHECK(!PortVehicleBatchGeomFlagsCompatible(baseFlags, relaxedFlags));
+    CHECK(!PortVehicleBatchGeomFlagsCompatible(0xBCu, baseFlags));
+    const PortVehicleBatchMaterialKey p1Relaxed = PortVehicleBatchMakeMaterialKey(
+        bodyTex, bodyTex, envTexA, 0u, 0xFF000000u, relaxedFlags, 0.5f, 1.0f, 0.0f, PORT_VEH_PAINT_PRIMARY,
+        PORT_VEH_TEX_REGULAR, PORT_VEH_PASS_ENVMAP1, 16, 16, 8, 8, 128);
+    CHECK(PortVehicleBatchMaterialKeyEqual(p1, p1Relaxed));
 }
 
 static void TestDrawReductionPlan()
@@ -289,14 +379,22 @@ static void TestDrawReductionPlan()
     meshes[n].numTriangles = 12;
     meshes[n].key = keys[0];
     n++;
-    // Front/rear bumpers: 3 meshes with mismatched geomFlags (kept unmerged).
-    for (int i = 0; i < 3; i++) {
+    // Front/rear bumpers: 2 meshes omitting prelit/UV2 merge; 1 missing modulate stays unmerged.
+    const uint32_t relaxedFlags =
+        PORT_VEH_BATCH_GEOM_FLAG_TEXTURED | PORT_VEH_BATCH_GEOM_FLAG_NORMALS | PORT_VEH_BATCH_GEOM_FLAG_LIGHT |
+        PORT_VEH_BATCH_GEOM_FLAG_MODULATE;
+    for (int i = 0; i < 2; i++) {
         meshes[n].opaque = true;
-        meshes[n].geomFlags = mismatchFlags;
+        meshes[n].geomFlags = relaxedFlags;
         meshes[n].numTriangles = 15;
-        meshes[n].key = keys[i];
+        meshes[n].key = keys[4 + i];
         n++;
     }
+    meshes[n].opaque = true;
+    meshes[n].geomFlags = mismatchFlags;
+    meshes[n].numTriangles = 15;
+    meshes[n].key = keys[0];
+    n++;
     CHECK(n == 42);
 
     int groupForMesh[42];
@@ -309,13 +407,13 @@ static void TestDrawReductionPlan()
         if (groupForMesh[i] < 0)
             unmergedCount++;
     }
-    // 2 chassis alpha + 4 door glass + 1 windscreen + 3 flag-mismatched bumpers = 10 unmerged.
-    CHECK(unmergedCount == 10);
+    // 2 chassis alpha + 4 door glass + 1 windscreen + 1 modulate-mismatched bumper = 8 unmerged.
+    CHECK(unmergedCount == 8);
     // Representative meshes point to chassis indices 0..7.
     for (int g = 0; g < numGroups; g++)
         CHECK(groups[g].repMeshIndex >= 0 && groups[g].repMeshIndex < 8);
-    // Total draws drop from 42 to 8 merged + 10 unmerged = 18 (over 50% reduction).
-    CHECK(numGroups + unmergedCount == 18);
+    // Total draws drop from 42 to 8 merged + 8 unmerged = 16 (over 60% reduction).
+    CHECK(numGroups + unmergedCount == 16);
 }
 
 static void TestTransforms()

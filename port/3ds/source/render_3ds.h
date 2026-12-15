@@ -77,6 +77,9 @@ struct PortWorldMesh {
     // Linear memory, flushed before the frame ends
     const void *vertices;
     const RwUInt16 *indices;
+    // Precomputed physical addresses for lasting linear buffers; zero falls back to runtime lookup.
+    u32 vertexPhysAddr;
+    u32 indexPhysAddr;
     // Statistics only; 0 for a shared buffer
     RwUInt32 numVertices;
     RwUInt32 numIndices;
@@ -112,6 +115,8 @@ struct PortWorldMesh {
     bool infinityDepth;
 };
 
+// Register inline RwRaster plugin storage before the RenderWare engine starts.
+RwBool PortRenderRegisterPlugins(void);
 // A frame is open on a screen camera
 bool PortRenderWorldReady();
 // Configure transient ring capacity and query retained grass shader state:
@@ -255,5 +260,65 @@ bool PortRenderBeginBottom();
 void PortRenderEndBottom();
 void PortRenderSetBottomScissor(int x0, int y0, int x1, int y1);
 void PortRenderClearBottomScissor();
+
+// Immutable mesh slice layout read on Core 2 during far-pass replay.
+struct PortFarMeshView {
+    RpMaterial *material;
+    RwUInt32 firstIndex;
+    RwUInt32 numIndices;
+    GPU_Primitive_t primitive;
+    bool vertexAlpha;
+};
+
+// Immutable geometry metadata read on Core 2 during far-pass replay.
+struct PortFarInstanceView {
+    const void *vertices;
+    const RwUInt16 *indices;
+    u32 vertexPhysAddr;
+    u32 indicesPhysAddr;
+    RwUInt32 numVertices;
+    const PortFarMeshView *meshes;
+    RwUInt16 numMeshes;
+    int vertexLayout;
+    PortWorldPackTransform pack;
+    bool normals;
+};
+
+// Geometry and pipeline state bits packed into compact far-LOD atomic records.
+enum PortFarAtomicFlags {
+    PORT_FAR_ATOMIC_LIT = 1 << 0,
+    PORT_FAR_ATOMIC_PRELIT = 1 << 1,
+    PORT_FAR_ATOMIC_TEXTURED = 1 << 2,
+    PORT_FAR_ATOMIC_MODULATE = 1 << 3,
+    PORT_FAR_ATOMIC_UNLIT_BUILDING = 1 << 4,
+    PORT_FAR_ATOMIC_UNLIT_NOT_PRELIT = 1 << 5,
+};
+
+// Compact far-LOD atomic record emitted on Core 0 and expanded on Core 2.
+struct PortFarAtomicRecord {
+    const void *instance;
+    float model[3][3];
+    float position[3];
+    float dayNightBalance;
+    RwUInt8 cullMode;
+    RwUInt8 drawClass;
+    RwUInt8 flags;
+    RwUInt8 pad;
+};
+
+// Outcome of recording one compact far-LOD atomic into the far stream.
+enum PortFarAtomicResult {
+    PORT_FAR_ATOMIC_REJECTED = 0,
+    PORT_FAR_ATOMIC_QUEUED = 1,
+    PORT_FAR_ATOMIC_VERIFY = 2,
+};
+
+// Far-pass direct atomic submission and cross-core lifetime drain helpers.
+bool PortRenderFarCanSubmitAtomic();
+PortFarAtomicResult PortRenderSubmitFarAtomic(const PortFarAtomicRecord &record, bool cullBackface, RwUInt16 numMeshes,
+                                              RwUInt32 numVertices, RwUInt32 totalIndices);
+void PortRenderFarPauseRecording(bool paused);
+void PortRenderCollectFarList();
+void PortPipeGetFarInstanceView(const void *opaque, PortFarInstanceView *out);
 
 #endif

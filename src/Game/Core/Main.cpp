@@ -33,6 +33,7 @@
 #include "command_parts_3ds.h"
 #include "progress_screen_3ds.h"
 #include "../Collision/ColAccel.h"
+RwBool PortRenderRegisterPlugins(void);
 #else
 #define PORT_UPDATE(stage, statement) statement
 #define PORT_UPDATE_PART(stage, statement) statement
@@ -344,6 +345,11 @@ RwBool PluginAttach()
 
     if (!PipelinePluginAttach())
         return FALSE;
+
+#ifdef PLATFORM_3DS
+    if (!PortRenderRegisterPlugins())
+        return FALSE;
+#endif
 
     return TRUE;
 }

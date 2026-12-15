@@ -170,11 +170,68 @@ static void CheckRecordingEligibility()
     CHECK(!PortFarShouldRecord(bad));
 }
 
+struct CompactAtomicPayload {
+    const void *instance;
+    float model[3][3];
+    float position[3];
+    float dayNightBalance;
+    uint8_t cullMode;
+    uint8_t drawClass;
+    uint8_t flags;
+    uint8_t pad;
+};
+
+static void CheckCompactAtomicRecords()
+{
+    uint8_t storage[256];
+    PortFarRecords records = {storage, sizeof(storage), 0};
+    const uint32_t lightsMarker = 0x00000001u;
+    CompactAtomicPayload a;
+    memset(&a, 0, sizeof(a));
+    a.instance = (const void *)0x12345670u;
+    a.model[0][0] = 1.0f;
+    a.model[1][1] = 1.0f;
+    a.model[2][2] = 1.0f;
+    a.position[0] = 128.5f;
+    a.position[1] = -64.25f;
+    a.position[2] = 12.0f;
+    a.dayNightBalance = 0.75f;
+    a.cullMode = 2;
+    a.drawClass = 3;
+    a.flags = 0x17;
+
+    CompactAtomicPayload b = a;
+    b.instance = (const void *)0x23456780u;
+    b.position[0] = -300.0f;
+    b.dayNightBalance = -1.0f;
+    b.cullMode = 1;
+
+    CHECK(PortFarRecordsAppend(records, 1, &lightsMarker, sizeof(lightsMarker)));
+    CHECK(PortFarRecordsAppend(records, 5, &a, sizeof(a)));
+    CHECK(PortFarRecordsAppend(records, 5, &b, sizeof(b)));
+    CHECK(records.used == PortFarRecordSize(sizeof(lightsMarker)) + 2 * PortFarRecordSize(sizeof(a)));
+
+    size_t cursor = 0;
+    uint32_t tag = 0, bytes = 0;
+    const void *data = NULL;
+    CHECK(PortFarRecordsRead(records, &cursor, &tag, &data, &bytes));
+    CHECK(tag == 1 && bytes == sizeof(lightsMarker));
+    CHECK(memcmp(data, &lightsMarker, sizeof(lightsMarker)) == 0);
+    CHECK(PortFarRecordsRead(records, &cursor, &tag, &data, &bytes));
+    CHECK(tag == 5 && bytes == sizeof(a));
+    CHECK(memcmp(data, &a, sizeof(a)) == 0);
+    CHECK(PortFarRecordsRead(records, &cursor, &tag, &data, &bytes));
+    CHECK(tag == 5 && bytes == sizeof(b));
+    CHECK(memcmp(data, &b, sizeof(b)) == 0);
+    CHECK(!PortFarRecordsRead(records, &cursor, &tag, &data, &bytes));
+}
+
 int main()
 {
     CheckRecordsBuffer();
     CheckListModePolicies();
     CheckRecordingEligibility();
+    CheckCompactAtomicRecords();
     printf("far_records_3ds: ok\n");
     return 0;
 }

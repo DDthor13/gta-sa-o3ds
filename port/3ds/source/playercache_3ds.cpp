@@ -4,6 +4,7 @@
 #include "playercache_3ds.h"
 
 #include "colcache_3ds.h"
+#include "suspend_3ds.h"
 
 #include <dirent.h>
 #include <stdio.h>
@@ -16,7 +17,6 @@
 
 #include "diagnostics_3ds.h"
 #include "platform/platform.h"
-#include "suspend_3ds.h"
 #include "threads_3ds.h"
 #endif
 
@@ -242,8 +242,6 @@ const size_t SAVE_STACK_BYTES = 32 * 1024;
 const int SAVE_PRIORITY = 0x34;
 
 bool saveInit;
-bool hookRegistered;
-aptHookCookie saveHookCookie;
 LightLock saveGate;
 LightEvent saveDoneEvent;
 Thread saveThread;
@@ -260,25 +258,6 @@ void EnsureSaveState()
     LightEvent_Init(&saveDoneEvent, RESET_ONESHOT);
     __atomic_store_n(&saveDone, true, __ATOMIC_RELEASE);
     saveInit = true;
-}
-
-// Flush any pending SD write before HOME Menu suspend, sleep, or exit.
-void SaveAptHook(APT_HookType type, void *)
-{
-    switch (type) {
-    case APTHOOK_ONSUSPEND:
-    case APTHOOK_ONSLEEP:
-        __atomic_store_n(&suppressWorkerReport, true, __ATOMIC_RELEASE);
-        PortPlayerCacheFlush();
-        __atomic_store_n(&suppressWorkerReport, false, __ATOMIC_RELEASE);
-        break;
-    case APTHOOK_ONEXIT:
-        __atomic_store_n(&suppressWorkerReport, true, __ATOMIC_RELEASE);
-        PortPlayerCacheFlush();
-        break;
-    default:
-        break;
-    }
 }
 
 bool RunSaveJob(PendingSave *job, bool async)
@@ -524,10 +503,6 @@ bool PortPlayerCacheSaveAsync(const char *parent, const char *dir, const void *k
     PortPlayerCacheFlush();
 #ifdef __3DS__
     EnsureSaveState();
-    if (!hookRegistered) {
-        aptHook(&saveHookCookie, SaveAptHook, NULL);
-        hookRegistered = true;
-    }
     LightEvent_Init(&saveDoneEvent, RESET_ONESHOT);
     __atomic_store_n(&saveRetired, false, __ATOMIC_RELEASE);
     __atomic_store_n(&saveDone, false, __ATOMIC_RELEASE);
@@ -571,6 +546,18 @@ void PortPlayerCacheFlush()
     pendingJob = NULL;
     PortPlayerCacheSave(job->parent, job->dir, job->key, job->keyBytes, &job->model, job->limit, NULL);
     FreePendingSave(job);
+#endif
+}
+
+// Finish any in-flight asynchronous player cache write before suspend or sleep.
+void PortPlayerCacheSuspend()
+{
+#ifdef __3DS__
+    __atomic_store_n(&suppressWorkerReport, true, __ATOMIC_RELEASE);
+    PortPlayerCacheFlush();
+    __atomic_store_n(&suppressWorkerReport, false, __ATOMIC_RELEASE);
+#else
+    PortPlayerCacheFlush();
 #endif
 }
 

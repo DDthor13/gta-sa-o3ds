@@ -24,6 +24,7 @@ const char USER_DIRECTORY[] = "sdmc:/3ds/gtasa/user";
 const char NEW_GAME_MARKER[] = "sdmc:/3ds/gtasa/user/test-new-game";
 const char TEST_INPUT_SCRIPT[] = "sdmc:/3ds/gtasa/user/test-input";
 const char FLUSH_EXPLICIT_MARKER[] = "sdmc:/3ds/gtasa/user/flush-explicit";
+const char FLUSH_BLANKET_MARKER[] = "sdmc:/3ds/gtasa/user/flush-blanket";
 const char DRAW_CITRO3D_MARKER[] = "sdmc:/3ds/gtasa/user/draw-citro3d";
 const char DRAW_COMPARE_MARKER[] = "sdmc:/3ds/gtasa/user/draw-compare";
 // Marker files enabling immediate-mode Im2D drawing and path comparison frames.
@@ -477,6 +478,11 @@ int PortReadTestUpdateMock(char *text, unsigned size)
 bool PortTestFlushExplicitRequested()
 {
     return UserFileExists(FLUSH_EXPLICIT_MARKER);
+}
+
+bool PortTestFlushBlanketRequested()
+{
+    return UserFileExists(FLUSH_BLANKET_MARKER);
 }
 
 bool PortTestDrawCitro3dRequested()

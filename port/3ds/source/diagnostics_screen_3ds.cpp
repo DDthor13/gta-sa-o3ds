@@ -207,10 +207,19 @@ char batteryText[COLUMNS + 1];
 char testName[8];
 bool testNameDone;
 
+bool HasGpuRight()
+{
+#ifdef __3DS__
+    return gspHasGpuRight();
+#else
+    return true;
+#endif
+}
+
 // Libctru flushes only on newline, so explicitly flush and swap the bottom buffer.
 void PresentBottom()
 {
-    if (PortSuspendActive())
+    if (PortSuspendActive() || PortSuspendExiting() || !HasGpuRight())
         return;
     u16 width = 0, height = 0;
     u8 *frame = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &width, &height);
@@ -225,6 +234,8 @@ void PresentBottom()
 // - zero bytes render black in every pixel format
 void BlankShownBottom()
 {
+    if (PortSuspendActive() || PortSuspendExiting() || !HasGpuRight())
+        return;
     gfxSetDoubleBuffering(GFX_BOTTOM, false);
     u16 width = 0, height = 0;
     u8 *frame = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &width, &height);
@@ -1017,7 +1028,7 @@ void Render(bool force)
     if (now - lastUpdate >= UPDATE_PERIOD_MS)
         TakeSecond();
     lastUpdate = now;
-    if (screenPaused)
+    if (screenPaused || PortSuspendActive() || PortSuspendExiting() || !HasGpuRight())
         return;
     unsigned long long start = svcGetSystemTick();
 
@@ -1078,6 +1089,21 @@ void PortDiagScreenInit()
     batteryReady = R_SUCCEEDED(ptmuInit());
     shownValid = false;
     Render(true);
+    LightLock_Unlock(&screenLock);
+}
+
+void PortDiagScreenShutdown()
+{
+    if (!screenReady)
+        return;
+    LockScreen();
+    if (batteryReady) {
+#ifdef __3DS__
+        ptmuExit();
+#endif
+        batteryReady = false;
+    }
+    screenPaused = true;
     LightLock_Unlock(&screenLock);
 }
 

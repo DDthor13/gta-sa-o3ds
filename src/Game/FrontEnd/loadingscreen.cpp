@@ -83,6 +83,14 @@ void CLoadingScreen::NewChunkLoaded()
     if (!m_bActive)
         return;
 
+#ifdef PLATFORM_3DS
+    if (RsGlobal.quit)
+        return;
+    MessageLoop();
+    if (RsGlobal.quit)
+        return;
+#endif
+
     m_numChunksLoaded++;
 
     if (m_chunkBarAppeared != -1)
@@ -382,6 +390,10 @@ void CLoadingScreen::StartFading()
 
 void CLoadingScreen::DisplayPCScreen()
 {
+#ifdef PLATFORM_3DS
+    if (RsGlobal.quit)
+        return;
+#endif
     if (RwCameraBeginUpdate(Scene.camera))
     {
         DefinedState2d();
@@ -541,7 +553,8 @@ void CLoadingScreen::DoPCTitleFadeIn()
     }
 
     m_FadeAlpha = 255;
-    DisplayPCScreen();
+    if (!RsGlobal.quit)
+        DisplayPCScreen();
 #ifdef PLATFORM_3DS
     PortTitleFramePacing(false);
 #endif
@@ -610,12 +623,26 @@ void CLoadingScreen::DoPCScreenChange(Bool bLastOne)
 
     for (i = 0; i < LOADING_CHANGE_BLACK_FRAMES; i++)
     {
+#ifdef PLATFORM_3DS
+        if (RsGlobal.quit)
+            break;
+        MessageLoop();
+        if (RsGlobal.quit)
+            break;
+#endif
         m_FadeAlpha = 0;
         DisplayPCScreen();
     }
 
     for (i = 0; i < LOADING_FADE_FRAMES; i++)
     {
+#ifdef PLATFORM_3DS
+        if (RsGlobal.quit)
+            break;
+        MessageLoop();
+        if (RsGlobal.quit)
+            break;
+#endif
         m_FadeAlpha = i * LOADING_FADE_ALPHA_STEP;
 
         if (bLastOne || m_bFadeInNextSplashFromBlack)

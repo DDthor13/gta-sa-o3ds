@@ -39,14 +39,16 @@ aptHookCookie hookCookie;
 void ResumeWorkers()
 {
     PortDiagResume();
+    PortGeoCacheResume();
     PortCdStreamResume();
     PortAudioResume();
+    PortSmoothFadeResume();
     PortStreamThreadResume();
     PortSkinResume();
 }
 
 // Quiesce background workers before libctru suspends graphics, audio, and GSP rights.
-void HandleSuspend()
+void HandleSuspend(bool isHomeSuspend)
 {
     if (__atomic_load_n(&suspended, __ATOMIC_ACQUIRE))
         return;
@@ -54,9 +56,14 @@ void HandleSuspend()
     __atomic_store_n(&resumePending, true, __ATOMIC_RELEASE);
     workersPaused = true;
     PortSkinSuspend();
+    PortRenderSuspend(isHomeSuspend);
     PortStreamThreadSuspend();
+    PortSmoothFadeSuspend();
     PortAudioSuspend();
     PortCdStreamSuspend();
+    PortGeoCacheSuspend();
+    PortPlayerCacheSuspend();
+    PortUpdateSuspend();
     PortDiagSuspend();
 }
 
@@ -75,8 +82,10 @@ void SuspendHook(APT_HookType type, void *)
 {
     switch (type) {
     case APTHOOK_ONSUSPEND:
+        HandleSuspend(true);
+        break;
     case APTHOOK_ONSLEEP:
-        HandleSuspend();
+        HandleSuspend(false);
         break;
     case APTHOOK_ONRESTORE:
     case APTHOOK_ONWAKEUP:
@@ -116,13 +125,13 @@ void PortSuspendShutdown()
     initialized = false;
 }
 
-void PortSuspendOnResumeFrame()
+bool PortSuspendOnResumeFrame()
 {
     if (!__atomic_load_n(&resumePending, __ATOMIC_ACQUIRE))
-        return;
+        return false;
     if (__atomic_load_n(&exiting, __ATOMIC_ACQUIRE)) {
         __atomic_store_n(&resumePending, false, __ATOMIC_RELEASE);
-        return;
+        return false;
     }
     __atomic_store_n(&resumePending, false, __ATOMIC_RELEASE);
     __atomic_store_n(&suspended, false, __ATOMIC_RELEASE);
@@ -130,7 +139,9 @@ void PortSuspendOnResumeFrame()
         workersPaused = false;
         ResumeWorkers();
     }
+    PortRenderOnResumeFrame();
     PortGammaOnResumeFrame();
+    return true;
 }
 
 void PortSuspendOnExit()

@@ -306,6 +306,8 @@ void ConvertingTexturesScreen(uint32 num, uint32 total, const char *pMsg)
     float y = 80.0f;  // unused: libGTASA's DWARF (439, its location list holds 80.0f)
 
     MessageLoop();
+    if (RsGlobal.quit)
+        return;
 
     if (DoRWStuffStartOfFrame(0, 0, 0, 0, 0, 0, 255))
     {
@@ -385,9 +387,11 @@ void DealWithTxdWriteError(uint32 num, uint32 total, const char *pError)
             break;
     }
 
-    RsGlobal.quit = FALSE;
-    LoadingScreen(NULL, NULL, NULL);
-    RsGlobal.quit = TRUE;
+    if (!RsGlobal.quit)
+    {
+        LoadingScreen(NULL, NULL, NULL);
+        RsGlobal.quit = TRUE;
+    }
 }
 
 // libGTASA's DWARF keeps this function's five locals, in this order and at these lines: filename (char[64], 503), i

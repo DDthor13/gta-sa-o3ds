@@ -9,6 +9,7 @@
 // Eligibility, material grouping, and geometry transform helpers for vehicle panel batching.
 
 #define PORT_VEH_TYPE_CAR 0
+#define PORT_VEH_TYPE_HELI 3
 #define PORT_VEH_MODEL_RHINO 432
 #define PORT_VEH_MODEL_COMBINE 532
 
@@ -19,14 +20,51 @@
 #define PORT_VEH_BATCH_MAX_PANELS 7
 #define PORT_VEH_BATCH_MAX_PANELS_PER_CLUMP 32
 
-// Shading geometry flags that must match between chassis and merged panels.
+#define PORT_VEH_DOOR_BONNET 0
+#define PORT_VEH_DOOR_BOOT 1
+#define PORT_VEH_DOOR_FRONT_LEFT 2
+#define PORT_VEH_DOOR_FRONT_RIGHT 3
+#define PORT_VEH_DOOR_REAR_LEFT 4
+#define PORT_VEH_DOOR_REAR_RIGHT 5
+
+#define PORT_VEH_PANEL_FRONT_LEFT 0
+#define PORT_VEH_PANEL_FRONT_RIGHT 1
+#define PORT_VEH_PANEL_REAR_LEFT 2
+#define PORT_VEH_PANEL_REAR_RIGHT 3
+#define PORT_VEH_PANEL_WINDSCREEN 4
+#define PORT_VEH_PANEL_FRONT_BUMPER 5
+#define PORT_VEH_PANEL_REAR_BUMPER 6
+
+// Geometry shading flag masks governing compatibility between chassis and merged vehicle panels.
+#define PORT_VEH_BATCH_GEOM_FLAG_TEXTURED 0x00000004u
+#define PORT_VEH_BATCH_GEOM_FLAG_PRELIT 0x00000008u
+#define PORT_VEH_BATCH_GEOM_FLAG_NORMALS 0x00000010u
+#define PORT_VEH_BATCH_GEOM_FLAG_LIGHT 0x00000020u
+#define PORT_VEH_BATCH_GEOM_FLAG_MODULATE 0x00000040u
+#define PORT_VEH_BATCH_GEOM_FLAG_TEXTURED2 0x00000080u
 #define PORT_VEH_BATCH_GEOM_FLAG_MASK 0x000000FCu
+#define PORT_VEH_BATCH_GEOM_REQUIRED_MASK 0x00000070u
+#define PORT_VEH_BATCH_GEOM_TEX_MASK 0x00000084u
 
 #define PORT_VEH_NODE_CHASSIS 1
 #define PORT_VEH_NODE_WHEEL_FIRST 2
 #define PORT_VEH_NODE_WHEEL_LAST 7
+#define PORT_VEH_NODE_DOOR_RF 8
+#define PORT_VEH_NODE_DOOR_RR 9
+#define PORT_VEH_NODE_DOOR_LF 10
+#define PORT_VEH_NODE_DOOR_LR 11
+#define PORT_VEH_NODE_BUMPFRONT 12
+#define PORT_VEH_NODE_BUMPREAR 13
+#define PORT_VEH_NODE_WING_RF 14
+#define PORT_VEH_NODE_WING_LF 15
+#define PORT_VEH_NODE_BONNET 16
+#define PORT_VEH_NODE_BOOT 17
+#define PORT_VEH_NODE_WINDSCREEN 18
+#define PORT_VEH_NODE_EXHAUST 19
 #define PORT_VEH_NODE_PANEL_FIRST 8
 #define PORT_VEH_NODE_PANEL_LAST 19
+#define PORT_VEH_NODE_HELI_PANEL_FIRST 8
+#define PORT_VEH_NODE_HELI_PANEL_LAST 11
 #define PORT_VEH_NODE_MISC_FIRST 20
 #define PORT_VEH_NODE_MISC_LAST 24
 
@@ -60,6 +98,7 @@ struct PortVehicleBatchEligibilityInput {
     bool onlyRenderWheels;
     int clumpAlpha;
     bool fadeOut;
+    bool wrecked;
     float distSqFromCamera;
     float vehicleLod0Dist;
     float cullCompsDist;
@@ -68,6 +107,7 @@ struct PortVehicleBatchEligibilityInput {
     bool hasAttachedUpgrade;
     bool chassisDoorSwinging;
     bool hasBouncingPanel;
+    uint32_t bouncingNodeMask;
     int doorStatus[PORT_VEH_BATCH_MAX_DOORS];
     bool doorClosed[PORT_VEH_BATCH_MAX_DOORS];
     int panelStatus[PORT_VEH_BATCH_MAX_PANELS];
@@ -114,9 +154,33 @@ struct PortVehicleBatchStats {
     uint32_t frameEmittedDraws;
 };
 
+inline uint32_t PortVehicleBatchNodeBit(int hierId)
+{
+    return (hierId >= 0 && hierId < 32) ? (1u << hierId) : 0u;
+}
+
+inline uint32_t PortVehicleBatchPopcount32(uint32_t mask)
+{
+    uint32_t count = 0u;
+    while (mask) {
+        mask &= mask - 1u;
+        count++;
+    }
+    return count;
+}
+
 inline bool PortVehicleBatchIsStaticPanelNode(int hierId)
 {
     return hierId >= PORT_VEH_NODE_PANEL_FIRST && hierId <= PORT_VEH_NODE_PANEL_LAST;
+}
+
+inline bool PortVehicleBatchIsStaticPanelNodeForType(int hierId, int vehicleType)
+{
+    if (vehicleType == PORT_VEH_TYPE_HELI)
+        return hierId >= PORT_VEH_NODE_HELI_PANEL_FIRST && hierId <= PORT_VEH_NODE_HELI_PANEL_LAST;
+    if (vehicleType == PORT_VEH_TYPE_CAR)
+        return hierId >= PORT_VEH_NODE_PANEL_FIRST && hierId <= PORT_VEH_NODE_PANEL_LAST;
+    return false;
 }
 
 inline bool PortVehicleBatchIsMovingNode(int hierId)
@@ -130,11 +194,6 @@ inline bool PortVehicleBatchIsModelMovableSpecial(int modelIndex)
     return modelIndex == PORT_VEH_MODEL_RHINO || modelIndex == PORT_VEH_MODEL_COMBINE;
 }
 
-inline bool PortVehicleBatchIsComponentCullingActive(float distSq, float cullCompsDist, float angleWithHoriz)
-{
-    return distSq > cullCompsDist && angleWithHoriz < 0.2f;
-}
-
 inline bool PortVehicleBatchIsDoorClosed(bool isClosed, float angle, float closedAngle)
 {
     if (isClosed)
@@ -143,30 +202,86 @@ inline bool PortVehicleBatchIsDoorClosed(bool isClosed, float angle, float close
     return delta <= 0.001f && delta >= -0.001f;
 }
 
+inline uint32_t PortVehicleBatchComputeIntactMask(const PortVehicleBatchEligibilityInput &in)
+{
+    if (in.vehicleType != PORT_VEH_TYPE_CAR && in.vehicleType != PORT_VEH_TYPE_HELI)
+        return 0u;
+    if (PortVehicleBatchIsModelMovableSpecial(in.modelIndex))
+        return 0u;
+    if (in.onlyRenderWheels || in.fadeOut || in.wrecked || in.clumpAlpha != 255)
+        return 0u;
+    if (in.hasAttachedUpgrade || in.chassisDoorSwinging)
+        return 0u;
+    if (in.bouncingNodeMask == 0u && in.hasBouncingPanel)
+        return 0u;
+    if (in.vehicleLod0Dist <= 0.0f || in.distSqFromCamera >= in.vehicleLod0Dist)
+        return 0u;
+
+    uint32_t mask = PortVehicleBatchNodeBit(PORT_VEH_NODE_CHASSIS);
+
+    if (in.doorStatus[PORT_VEH_DOOR_FRONT_RIGHT] == PORT_VEH_DT_DOOR_INTACT &&
+        in.doorClosed[PORT_VEH_DOOR_FRONT_RIGHT])
+        mask |= PortVehicleBatchNodeBit(PORT_VEH_NODE_DOOR_RF);
+    if (in.doorStatus[PORT_VEH_DOOR_REAR_RIGHT] == PORT_VEH_DT_DOOR_INTACT &&
+        in.doorClosed[PORT_VEH_DOOR_REAR_RIGHT])
+        mask |= PortVehicleBatchNodeBit(PORT_VEH_NODE_DOOR_RR);
+    if (in.doorStatus[PORT_VEH_DOOR_FRONT_LEFT] == PORT_VEH_DT_DOOR_INTACT &&
+        in.doorClosed[PORT_VEH_DOOR_FRONT_LEFT])
+        mask |= PortVehicleBatchNodeBit(PORT_VEH_NODE_DOOR_LF);
+    if (in.doorStatus[PORT_VEH_DOOR_REAR_LEFT] == PORT_VEH_DT_DOOR_INTACT &&
+        in.doorClosed[PORT_VEH_DOOR_REAR_LEFT])
+        mask |= PortVehicleBatchNodeBit(PORT_VEH_NODE_DOOR_LR);
+
+    // Helicopters only batch chassis and cabin doors; rotors and control surfaces stay separate.
+    if (in.vehicleType == PORT_VEH_TYPE_CAR) {
+        if (in.doorStatus[PORT_VEH_DOOR_BONNET] == PORT_VEH_DT_DOOR_INTACT &&
+            in.doorClosed[PORT_VEH_DOOR_BONNET])
+            mask |= PortVehicleBatchNodeBit(PORT_VEH_NODE_BONNET);
+        if (in.doorStatus[PORT_VEH_DOOR_BOOT] == PORT_VEH_DT_DOOR_INTACT &&
+            in.doorClosed[PORT_VEH_DOOR_BOOT])
+            mask |= PortVehicleBatchNodeBit(PORT_VEH_NODE_BOOT);
+        if (in.panelStatus[PORT_VEH_PANEL_FRONT_BUMPER] == PORT_VEH_DT_PANEL_INTACT)
+            mask |= PortVehicleBatchNodeBit(PORT_VEH_NODE_BUMPFRONT);
+        if (in.panelStatus[PORT_VEH_PANEL_REAR_BUMPER] == PORT_VEH_DT_PANEL_INTACT)
+            mask |= PortVehicleBatchNodeBit(PORT_VEH_NODE_BUMPREAR);
+        if (in.panelStatus[PORT_VEH_PANEL_FRONT_RIGHT] == PORT_VEH_DT_PANEL_INTACT)
+            mask |= PortVehicleBatchNodeBit(PORT_VEH_NODE_WING_RF);
+        if (in.panelStatus[PORT_VEH_PANEL_FRONT_LEFT] == PORT_VEH_DT_PANEL_INTACT)
+            mask |= PortVehicleBatchNodeBit(PORT_VEH_NODE_WING_LF);
+        if (in.panelStatus[PORT_VEH_PANEL_WINDSCREEN] == PORT_VEH_DT_PANEL_INTACT)
+            mask |= PortVehicleBatchNodeBit(PORT_VEH_NODE_WINDSCREEN);
+        mask |= PortVehicleBatchNodeBit(PORT_VEH_NODE_EXHAUST);
+    }
+
+    mask &= ~in.bouncingNodeMask;
+    if ((mask & PortVehicleBatchNodeBit(PORT_VEH_NODE_CHASSIS)) == 0u)
+        return 0u;
+    if (PortVehicleBatchPopcount32(mask) < 2u)
+        return 0u;
+    return mask;
+}
+
 inline bool PortVehicleBatchIsEligible(const PortVehicleBatchEligibilityInput &in)
 {
-    if (in.vehicleType != PORT_VEH_TYPE_CAR)
+    return PortVehicleBatchComputeIntactMask(in) != 0u;
+}
+
+inline uint32_t PortVehicleBatchCanonicalGeomFlags(uint32_t geomFlags)
+{
+    const uint32_t req = geomFlags & PORT_VEH_BATCH_GEOM_REQUIRED_MASK;
+    const uint32_t tex = (geomFlags & PORT_VEH_BATCH_GEOM_TEX_MASK) ? PORT_VEH_BATCH_GEOM_FLAG_TEXTURED : 0u;
+    return req | tex;
+}
+
+inline bool PortVehicleBatchGeomFlagsCompatible(uint32_t panelGeomFlags, uint32_t chassisGeomFlags)
+{
+    if (PortVehicleBatchCanonicalGeomFlags(panelGeomFlags) !=
+        PortVehicleBatchCanonicalGeomFlags(chassisGeomFlags))
         return false;
-    if (PortVehicleBatchIsModelMovableSpecial(in.modelIndex))
+    // Panels may omit prelit or second UVs relative to chassis, never add missing flags.
+    if ((panelGeomFlags & ~chassisGeomFlags) &
+        (PORT_VEH_BATCH_GEOM_FLAG_PRELIT | PORT_VEH_BATCH_GEOM_FLAG_TEXTURED2))
         return false;
-    if (in.onlyRenderWheels || in.fadeOut || in.clumpAlpha != 255)
-        return false;
-    if (in.hasDontRenderAlpha || in.hasAttachedUpgrade)
-        return false;
-    if (in.chassisDoorSwinging || in.hasBouncingPanel)
-        return false;
-    if (in.vehicleLod0Dist <= 0.0f || in.distSqFromCamera >= in.vehicleLod0Dist)
-        return false;
-    if (PortVehicleBatchIsComponentCullingActive(in.distSqFromCamera, in.cullCompsDist, in.angleWithHorizontal))
-        return false;
-    for (int i = 0; i < PORT_VEH_BATCH_MAX_DOORS; i++) {
-        if (in.doorStatus[i] != PORT_VEH_DT_DOOR_INTACT || !in.doorClosed[i])
-            return false;
-    }
-    for (int i = 0; i < PORT_VEH_BATCH_MAX_PANELS; i++) {
-        if (in.panelStatus[i] != PORT_VEH_DT_PANEL_INTACT)
-            return false;
-    }
     return true;
 }
 
@@ -195,10 +310,10 @@ inline PortVehicleBatchMaterialKey PortVehicleBatchMakeMaterialKey(
 
     const uint32_t maskedFlags = geomFlags & PORT_VEH_BATCH_GEOM_FLAG_MASK;
     uint8_t activePass = rawPassMask & (PORT_VEH_PASS_ENVMAP1 | PORT_VEH_PASS_ENVMAP2 | PORT_VEH_PASS_SPECMAP);
-    if ((maskedFlags & 0x80u) == 0u)
+    if ((maskedFlags & PORT_VEH_BATCH_GEOM_FLAG_TEXTURED2) == 0u)
         activePass &= (uint8_t)(~PORT_VEH_PASS_ENVMAP2);
 
-    key.geomFlags = maskedFlags;
+    key.geomFlags = PortVehicleBatchCanonicalGeomFlags(maskedFlags);
     key.ambientBits = PortVehicleBatchFloatBits(baseAmbient);
     key.diffuseBits = PortVehicleBatchFloatBits(baseDiffuse);
     key.paintRole = paintRole;
@@ -250,7 +365,13 @@ inline bool PortVehicleBatchCanMergeMesh(const PortVehicleBatchMeshInput &mesh, 
 {
     if (!mesh.opaque)
         return false;
-    return (mesh.geomFlags & PORT_VEH_BATCH_GEOM_FLAG_MASK) == (chassisGeomFlags & PORT_VEH_BATCH_GEOM_FLAG_MASK);
+    if (!PortVehicleBatchGeomFlagsCompatible(mesh.geomFlags, chassisGeomFlags))
+        return false;
+    if ((mesh.key.passMask & PORT_VEH_PASS_ENVMAP2) &&
+        ((mesh.geomFlags & PORT_VEH_BATCH_GEOM_FLAG_TEXTURED2) !=
+         (chassisGeomFlags & PORT_VEH_BATCH_GEOM_FLAG_TEXTURED2)))
+        return false;
+    return true;
 }
 
 inline int PortVehicleBatchPlanGroups(const PortVehicleBatchMeshInput *meshes, int numMeshes,
@@ -340,7 +461,7 @@ struct RwTexture;
 
 void PortVehiclePanelBatchSetEnabled(bool enabled);
 bool PortVehiclePanelBatchEnabled();
-void PortVehiclePanelBatchPrepare(RpClump *clump, bool eligible);
+void PortVehiclePanelBatchPrepare(RpClump *clump, uint32_t intactPanelMask);
 void PortVehiclePanelBatchActivatePrepared(RpClump *clump);
 void PortVehiclePanelBatchEnd();
 bool PortVehiclePanelBatchIsActive();

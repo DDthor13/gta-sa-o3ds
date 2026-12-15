@@ -50,6 +50,7 @@
 #include "../Weapons/Weapon.h"
 #ifdef PLATFORM_3DS
 #include "fx_fill_3ds.h"
+#include "vehicle_batch_3ds.h"
 #endif
 
 // the plain ones the other way round from the original's .bss (c1c960-c1c974): the precompiled header lays out the
@@ -772,6 +773,57 @@ void CHeli::PreRender()
     CShadows::StoreShadowForVehicle(this, VEHICLE_SHADOW_HELI);
 }
 
+#ifdef PLATFORM_3DS
+static uint32_t PortVehicleEvaluateHeliPanelBatch(CHeli *pHeli)
+{
+    if (!PortVehiclePanelBatchEnabled() || !pHeli)
+        return 0u;
+    if (!pHeli->m_aCarNodes[CAR_DOOR_RF] && !pHeli->m_aCarNodes[CAR_DOOR_RR] &&
+        !pHeli->m_aCarNodes[CAR_DOOR_LF] && !pHeli->m_aCarNodes[CAR_DOOR_LR])
+        return 0u;
+
+    PortVehicleBatchEligibilityInput in;
+    memset(&in, 0, sizeof(in));
+    in.vehicleType = (int)pHeli->GetVehicleType();
+    in.modelIndex = (int)pHeli->GetModelIndex();
+    in.onlyRenderWheels = false;
+    in.fadeOut = pHeli->m_nVehicleFlags.bFadeOut != 0;
+    in.wrecked = pHeli->GetStatus() == STATUS_WRECKED || pHeli->m_nPhysicalFlags.bRenderScorched != 0;
+    in.hasDontRenderAlpha = pHeli->m_windowsOpenFlags != 0;
+    in.chassisDoorSwinging = pHeli->ChassisDoor.m_nDoorState != 0;
+
+    for (int32 i = 0; i < NUM_VEHICLE_UPGRADES; i++)
+    {
+        if (pHeli->m_upgrades[i] != -1)
+        {
+            in.hasAttachedUpgrade = true;
+            break;
+        }
+    }
+
+    for (int32 i = 0; i < NUM_BOUNCING_PANELS; i++)
+    {
+        const int32 compIdx = pHeli->BouncingPanels[i].GetCompIndex();
+        if (compIdx >= 0 && compIdx < 32)
+            in.bouncingNodeMask |= PortVehicleBatchNodeBit(compIdx);
+    }
+
+    for (int32 d = 0; d < MAX_DOORS; d++)
+    {
+        in.doorStatus[d] = (int)pHeli->Damage.GetDoorStatus((eDoors)d);
+        in.doorClosed[d] = PortVehicleBatchIsDoorClosed(
+            pHeli->Door[d].IsClosed(), pHeli->Door[d].RetDoorAngle(), pHeli->Door[d].RetAngleWhenClosed());
+    }
+
+    RpClump *pClump = (RpClump *)pHeli->GetRwObject();
+    if (!PortVehicleBatchViewQuery(pClump, &in.clumpAlpha, &in.distSqFromCamera, &in.vehicleLod0Dist,
+                                   &in.cullCompsDist, &in.angleWithHorizontal))
+        return 0u;
+
+    return PortVehicleBatchComputeIntactMask(in);
+}
+#endif
+
 void CHeli::Render()
 {
     CVehicleModelInfo *pModelInfo = (CVehicleModelInfo *)CModelInfo::GetModelInfo(m_nModelIndex);
@@ -820,6 +872,11 @@ void CHeli::Render()
         }
     }
 
+#ifdef PLATFORM_3DS
+    RpClump *pClump = (RpClump *)GetRwObject();
+    PortVehiclePanelBatchPrepare(pClump, PortVehicleEvaluateHeliPanelBatch(this));
+    PortVehiclePanelBatchActivatePrepared(pClump);
+#endif
     CEntity::Render();
 }
 

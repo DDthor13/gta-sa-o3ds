@@ -27,7 +27,9 @@ aptHookCookie *hookHead;
 int hookCount;
 char callLog[64][32];
 int callCount;
+int renderResumeCalls;
 int gammaResumeCalls;
+bool lastRenderHomeSuspend;
 
 #define CHECK(condition)                                                                                               \
     do {                                                                                                               \
@@ -48,7 +50,9 @@ void Record(const char *entry)
 void ResetLog()
 {
     callCount = 0;
+    renderResumeCalls = 0;
     gammaResumeCalls = 0;
+    lastRenderHomeSuspend = false;
 }
 
 void TriggerHook(APT_HookType type)
@@ -86,12 +90,28 @@ extern "C" void aptUnhook(aptHookCookie *cookie)
 
 void PortSkinSuspend() { Record("skin:suspend"); }
 void PortSkinResume() { Record("skin:resume"); }
+void PortRenderSuspend(bool isHomeSuspend)
+{
+    lastRenderHomeSuspend = isHomeSuspend;
+    Record(isHomeSuspend ? "render:suspend:home" : "render:suspend:sleep");
+}
+void PortRenderOnResumeFrame()
+{
+    renderResumeCalls++;
+    Record("render:resume");
+}
 void PortStreamThreadSuspend() { Record("stream:suspend"); }
 void PortStreamThreadResume() { Record("stream:resume"); }
+void PortSmoothFadeSuspend() { Record("smoothfade:suspend"); }
+void PortSmoothFadeResume() { Record("smoothfade:resume"); }
 void PortAudioSuspend() { Record("audio:suspend"); }
 void PortAudioResume() { Record("audio:resume"); }
 void PortCdStreamSuspend() { Record("cdstream:suspend"); }
 void PortCdStreamResume() { Record("cdstream:resume"); }
+void PortGeoCacheSuspend() { Record("geocache:suspend"); }
+void PortGeoCacheResume() { Record("geocache:resume"); }
+void PortPlayerCacheSuspend() { Record("playercache:suspend"); }
+void PortUpdateSuspend() { Record("updater:suspend"); }
 void PortDiagSuspend() { Record("diag:suspend"); }
 void PortDiagResume() { Record("diag:resume"); }
 void PortGammaOnResumeFrame()
@@ -111,46 +131,58 @@ void TestSuspendAndResumeOrder()
     CHECK(!PortSuspendExiting());
 
     // Fast-path frame check does nothing before any suspend occurs.
-    PortSuspendOnResumeFrame();
+    CHECK(!PortSuspendOnResumeFrame());
     CHECK(callCount == 0);
 
     TriggerHook(APTHOOK_ONSUSPEND);
     CHECK(PortSuspendActive());
-    CHECK(callCount == 5);
+    CHECK(lastRenderHomeSuspend);
+    CHECK(callCount == 10);
     CHECK(strcmp(callLog[0], "skin:suspend") == 0);
-    CHECK(strcmp(callLog[1], "stream:suspend") == 0);
-    CHECK(strcmp(callLog[2], "audio:suspend") == 0);
-    CHECK(strcmp(callLog[3], "cdstream:suspend") == 0);
-    CHECK(strcmp(callLog[4], "diag:suspend") == 0);
+    CHECK(strcmp(callLog[1], "render:suspend:home") == 0);
+    CHECK(strcmp(callLog[2], "stream:suspend") == 0);
+    CHECK(strcmp(callLog[3], "smoothfade:suspend") == 0);
+    CHECK(strcmp(callLog[4], "audio:suspend") == 0);
+    CHECK(strcmp(callLog[5], "cdstream:suspend") == 0);
+    CHECK(strcmp(callLog[6], "geocache:suspend") == 0);
+    CHECK(strcmp(callLog[7], "playercache:suspend") == 0);
+    CHECK(strcmp(callLog[8], "updater:suspend") == 0);
+    CHECK(strcmp(callLog[9], "diag:suspend") == 0);
 
     // Duplicate sleep or suspend hooks while already suspended are idempotent.
     TriggerHook(APTHOOK_ONSLEEP);
     TriggerHook(APTHOOK_ONSUSPEND);
-    CHECK(callCount == 5);
+    CHECK(callCount == 10);
     CHECK(PortSuspendActive());
+    CHECK(lastRenderHomeSuspend);
 
     // Restore and wakeup hooks defer worker wakeup until the main frame returns.
     TriggerHook(APTHOOK_ONWAKEUP);
     TriggerHook(APTHOOK_ONRESTORE);
-    CHECK(callCount == 5);
+    CHECK(callCount == 10);
     CHECK(PortSuspendActive());
+    CHECK(renderResumeCalls == 0);
     CHECK(gammaResumeCalls == 0);
 
     ResetLog();
-    PortSuspendOnResumeFrame();
+    CHECK(PortSuspendOnResumeFrame());
     CHECK(!PortSuspendActive());
+    CHECK(renderResumeCalls == 1);
     CHECK(gammaResumeCalls == 1);
-    CHECK(callCount == 6);
+    CHECK(callCount == 9);
     CHECK(strcmp(callLog[0], "diag:resume") == 0);
-    CHECK(strcmp(callLog[1], "cdstream:resume") == 0);
-    CHECK(strcmp(callLog[2], "audio:resume") == 0);
-    CHECK(strcmp(callLog[3], "stream:resume") == 0);
-    CHECK(strcmp(callLog[4], "skin:resume") == 0);
-    CHECK(strcmp(callLog[5], "gamma:resume") == 0);
+    CHECK(strcmp(callLog[1], "geocache:resume") == 0);
+    CHECK(strcmp(callLog[2], "cdstream:resume") == 0);
+    CHECK(strcmp(callLog[3], "audio:resume") == 0);
+    CHECK(strcmp(callLog[4], "smoothfade:resume") == 0);
+    CHECK(strcmp(callLog[5], "stream:resume") == 0);
+    CHECK(strcmp(callLog[6], "skin:resume") == 0);
+    CHECK(strcmp(callLog[7], "render:resume") == 0);
+    CHECK(strcmp(callLog[8], "gamma:resume") == 0);
 
     // Subsequent frame resume checks hit the fast path without repeating callbacks.
-    PortSuspendOnResumeFrame();
-    CHECK(callCount == 6);
+    CHECK(!PortSuspendOnResumeFrame());
+    CHECK(callCount == 9);
 
     PortSuspendShutdown();
     CHECK(hookCount == 0);
@@ -164,21 +196,36 @@ void TestSleepAndWakeCycle()
 
     TriggerHook(APTHOOK_ONSLEEP);
     CHECK(PortSuspendActive());
-    CHECK(callCount == 5);
+    CHECK(!lastRenderHomeSuspend);
+    CHECK(callCount == 10);
     CHECK(strcmp(callLog[0], "skin:suspend") == 0);
-    CHECK(strcmp(callLog[4], "diag:suspend") == 0);
+    CHECK(strcmp(callLog[1], "render:suspend:sleep") == 0);
+    CHECK(strcmp(callLog[2], "stream:suspend") == 0);
+    CHECK(strcmp(callLog[3], "smoothfade:suspend") == 0);
+    CHECK(strcmp(callLog[4], "audio:suspend") == 0);
+    CHECK(strcmp(callLog[5], "cdstream:suspend") == 0);
+    CHECK(strcmp(callLog[6], "geocache:suspend") == 0);
+    CHECK(strcmp(callLog[7], "playercache:suspend") == 0);
+    CHECK(strcmp(callLog[8], "updater:suspend") == 0);
+    CHECK(strcmp(callLog[9], "diag:suspend") == 0);
 
     TriggerHook(APTHOOK_ONWAKEUP);
     CHECK(PortSuspendActive());
-    CHECK(callCount == 5);
+    CHECK(callCount == 10);
+    CHECK(renderResumeCalls == 0);
+    CHECK(gammaResumeCalls == 0);
 
     ResetLog();
-    PortSuspendOnResumeFrame();
+    CHECK(PortSuspendOnResumeFrame());
     CHECK(!PortSuspendActive());
-    CHECK(callCount == 6);
+    CHECK(callCount == 9);
+    CHECK(renderResumeCalls == 1);
     CHECK(gammaResumeCalls == 1);
     CHECK(strcmp(callLog[0], "diag:resume") == 0);
-    CHECK(strcmp(callLog[5], "gamma:resume") == 0);
+    CHECK(strcmp(callLog[1], "geocache:resume") == 0);
+    CHECK(strcmp(callLog[4], "smoothfade:resume") == 0);
+    CHECK(strcmp(callLog[7], "render:resume") == 0);
+    CHECK(strcmp(callLog[8], "gamma:resume") == 0);
 
     PortSuspendShutdown();
     CHECK(hookCount == 0);
@@ -190,25 +237,29 @@ void TestExitWhileSuspended()
     PortSuspendInit();
     TriggerHook(APTHOOK_ONSUSPEND);
     CHECK(PortSuspendActive());
-    CHECK(callCount == 5);
+    CHECK(callCount == 10);
 
-    // Exit hook unparks workers for clean shutdown without reloading display gamma.
+    // Exit hook unparks workers for clean shutdown without reloading render or gamma.
     ResetLog();
     TriggerHook(APTHOOK_ONEXIT);
     CHECK(PortSuspendExiting());
+    CHECK(renderResumeCalls == 0);
     CHECK(gammaResumeCalls == 0);
-    CHECK(callCount == 5);
+    CHECK(callCount == 7);
     CHECK(strcmp(callLog[0], "diag:resume") == 0);
-    CHECK(strcmp(callLog[1], "cdstream:resume") == 0);
-    CHECK(strcmp(callLog[2], "audio:resume") == 0);
-    CHECK(strcmp(callLog[3], "stream:resume") == 0);
-    CHECK(strcmp(callLog[4], "skin:resume") == 0);
+    CHECK(strcmp(callLog[1], "geocache:resume") == 0);
+    CHECK(strcmp(callLog[2], "cdstream:resume") == 0);
+    CHECK(strcmp(callLog[3], "audio:resume") == 0);
+    CHECK(strcmp(callLog[4], "smoothfade:resume") == 0);
+    CHECK(strcmp(callLog[5], "stream:resume") == 0);
+    CHECK(strcmp(callLog[6], "skin:resume") == 0);
 
     // Resume frame and repeated exit or shutdown calls must not double-resume.
-    PortSuspendOnResumeFrame();
+    CHECK(!PortSuspendOnResumeFrame());
     PortSuspendOnExit();
     PortSuspendShutdown();
-    CHECK(callCount == 5);
+    CHECK(callCount == 7);
+    CHECK(renderResumeCalls == 0);
     CHECK(gammaResumeCalls == 0);
     CHECK(hookCount == 0);
 }
@@ -224,12 +275,17 @@ void TestMainLoopExitWithoutHook()
     ResetLog();
     PortSuspendOnExit();
     CHECK(PortSuspendExiting());
+    CHECK(renderResumeCalls == 0);
     CHECK(gammaResumeCalls == 0);
-    CHECK(callCount == 5);
+    CHECK(callCount == 7);
+    CHECK(strcmp(callLog[0], "diag:resume") == 0);
+    CHECK(strcmp(callLog[1], "geocache:resume") == 0);
+    CHECK(strcmp(callLog[4], "smoothfade:resume") == 0);
+    CHECK(strcmp(callLog[6], "skin:resume") == 0);
 
     TriggerHook(APTHOOK_ONEXIT);
     PortSuspendShutdown();
-    CHECK(callCount == 5);
+    CHECK(callCount == 7);
     CHECK(hookCount == 0);
 }
 

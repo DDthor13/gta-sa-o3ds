@@ -38,6 +38,7 @@
 #include "input_script_3ds.h"
 #include "local_light_cleanup_3ds.h"
 #include "persistence_3ds.h"
+#include "playercache_3ds.h"
 #include "progress_screen_3ds.h"
 #include "render_3ds.h"
 #include "updater_3ds.h"
@@ -131,6 +132,7 @@ void PortMakeUserDirectories();
 bool PortTestNewGameRequested();
 int PortReadTestInputScript(char *text, unsigned size);
 bool PortTestFlushExplicitRequested();
+bool PortTestFlushBlanketRequested();
 bool PortTestGrassPerPlantRequested();
 bool PortTestGrassRunsRequested();
 bool PortTestGrassKeptRequested();
@@ -176,6 +178,7 @@ char modeName[] = "400 X 240 X 32";
 char *videoModes[] = {modeName};
 int nullWindow;
 const char *exitReason;
+bool resumedFromSuspend;
 Port3dsInputState nativeInput;
 // Filter state suppressing standalone Select while a chord is active.
 Port3dsChordState inputChordState = {};
@@ -2152,6 +2155,7 @@ void PortTestDrawIm2DLines()
     RwIm2DRenderIndexedPrimitive_BUGFIX(rwPRIMTYPEPOINTLIST, idxPoints, 8, pointIndices, 8);
 }
 
+#ifdef GTASA_3DS_COUNTERS
 namespace {
 
 // Track per-slot airborne ped episode state and diagnostic line budget.
@@ -2230,10 +2234,12 @@ void LogThrownPed(CPed *ped, float distance, float height)
 }
 
 }  // namespace
+#endif
 
 // Count airborne ped episodes occurring within range of the player.
 void PortThrownPedsUpdate()
 {
+#ifdef GTASA_3DS_COUNTERS
     CPlayerPed *player = FindPlayerPed();
     CPedPool &peds = CPools::GetPedPool();
     for (int slot = 0; slot < peds.GetSize(); slot++) {
@@ -2277,6 +2283,7 @@ void PortThrownPedsUpdate()
             thrownGrounded[slot] = 0;
         }
     }
+#endif
 }
 
 // Return the New 3DS control label for a controller action.
@@ -2561,7 +2568,8 @@ void MessageLoop()
         RsGlobal.quit = TRUE;
         return;
     }
-    PortSuspendOnResumeFrame();
+    if (PortSuspendOnResumeFrame())
+        resumedFromSuspend = true;
     hidScanInput();
     ScanNativeInput();
 
@@ -2763,6 +2771,7 @@ int main(int argc, char **argv)
     bool installedCia = DescribeSystem();
     if (!PortHeapGrantReport()) {
         PortHeapGrantHalt();
+        PortDiagScreenShutdown();
         return 1;
     }
     PortMemoryInit();
@@ -2780,6 +2789,7 @@ int main(int argc, char **argv)
         PortEarlyErrorScreen("Missing Game Files", missingLines,
                              (int)(sizeof(missingLines) / sizeof(missingLines[0])),
                              "Press any button to exit.", 0);
+        PortDiagScreenShutdown();
         gfxExit();
         return 1;
     }
@@ -2799,10 +2809,14 @@ int main(int argc, char **argv)
     testSkip = testNewGame;
     if (testNewGame)
         TestInputLoad();
-    // Configure frame-end cache flushing to skip whole-heap flushes when requested.
-    bool flushExplicit = PortTestFlushExplicitRequested();
-    if (flushExplicit)
+    // Frame end uses explicit buffer flushes by default unless flush-blanket is set.
+    bool flushBlanket = PortTestFlushBlanketRequested();
+    bool flushExplicitRequested = PortTestFlushExplicitRequested();
+    if (flushBlanket)
+        PortDiagEvent("test switch", "flush blanket");
+    if (flushExplicitRequested)
         PortDiagEvent("test switch", "flush explicit");
+    bool flushExplicit = !flushBlanket;
     PortGpuSetExplicitFlush(flushExplicit);
     // Select the active grass submission mode from diagnostic test markers.
     PortGrassMode grassMode = PORT_GRASS_GROUPS;
@@ -2899,6 +2913,7 @@ int main(int argc, char **argv)
     PortStartupMark("rsINITIALIZE");
     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR) {
         PortDiagFailure("startup initialize", "rsINITIALIZE", 0);
+        PortDiagScreenShutdown();
         return 1;
     }
 
@@ -2910,6 +2925,7 @@ int main(int argc, char **argv)
     if (!RsEventHandler(rsRWINITIALIZE, PsGlobal.m_field0)) {
         PortDiagFailure("startup initialize", "rsRWINITIALIZE", 0);
         RsEventHandler(rsTERMINATE, NULL);
+        PortDiagScreenShutdown();
         return 1;
     }
 
@@ -2926,6 +2942,7 @@ int main(int argc, char **argv)
             RsEventHandler(rsTERMINATE, NULL);
             CMemoryMgr::Shutdown();
             PortDiagEvent("clean exit", "Home");
+            PortDiagScreenShutdown();
             return 0;
         }
     }
@@ -2953,6 +2970,11 @@ int main(int argc, char **argv)
             MessageLoop();
             if (RsGlobal.quit)
                 break;
+            if (resumedFromSuspend) {
+                resumedFromSuspend = false;
+                frameStartNs = PortNanoseconds();
+                PortCountersFrameStart();
+            }
             if (!IsForeground()) {
                 memset(&inputChordState, 0, sizeof(inputChordState));
                 PortBottomUiTouchCancel();
@@ -3122,6 +3144,8 @@ int main(int argc, char **argv)
 
     // Stop any running updater worker before tearing down game systems.
     PortUpdateShutdown();
+    // Finish any pending asynchronous player cache write before releasing memory.
+    PortPlayerCacheFlush();
     // Remove test fixture lights from the scene before world teardown.
     TestInputLocalLightClear();
     if (gGameState == GS_PLAYING_GAME)
@@ -3133,6 +3157,7 @@ int main(int argc, char **argv)
     PortMemorySnapshot("shutdown");
     CMemoryMgr::Shutdown();
     PortDiagEvent(exitReason ? "clean exit" : "shutdown", exitReason ? exitReason : "game");
+    PortDiagScreenShutdown();
     if (PortUpdateRestartPending()) {
         const u64 titleId = 0x0004000000000000ULL | ((u64)GTASA_3DS_CIA_UNIQUE_ID << 8);
         PortUpdateFinishRestart(titleId);

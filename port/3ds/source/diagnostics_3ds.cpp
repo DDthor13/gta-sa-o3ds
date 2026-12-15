@@ -642,6 +642,18 @@ void PortDiagSuspend()
     LockDiagnostics();
     if (rotating)
         FinishRotation();
+    // Flush buffered logs to SDMC without spawning a rotation worker during suspend.
+    if (measureFile >= 0)
+        FlushMeasurement(true);
+    if (reportUsed) {
+        if (OpenLog())
+            Append(reportBuffer, reportUsed);
+        reportUsed = 0;
+        scriptPending = false;
+        reportWritten = osGetTime();
+    }
+    if (logFile >= 0)
+        fsync(logFile);
     UnlockDiagnostics();
     errno = savedError;
 }

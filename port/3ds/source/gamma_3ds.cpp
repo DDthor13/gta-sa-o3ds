@@ -5,6 +5,7 @@
 
 #include "diagnostics_3ds.h"
 #include "gamma_table_3ds.h"
+#include "suspend_3ds.h"
 
 namespace {
 
@@ -76,6 +77,10 @@ void Load(bool verifyHeld)
 {
     if (!started || !haveFound || !wanted)
         return;
+    if (!gspHasGpuRight()) {
+        reloadPending = true;
+        return;
+    }
     // Through the found table: a set filter stays
     for (int i = 0; i < ENTRIES; i++)
         ownTable[i] = foundTable[PortGammaEntry(i, wantedExponent)];
@@ -94,6 +99,8 @@ void Load(bool verifyHeld)
 void Restore()
 {
     if (!started || !haveFound || !loaded)
+        return;
+    if (!gspHasGpuRight())
         return;
     WriteTable(foundTable);
     loaded = false;
@@ -182,5 +189,9 @@ void PortGammaSet(float gamma, bool apply)
         return;
     wanted = true;
     wantedExponent = exponent;
+    if (PortSuspendActive() || !gspHasGpuRight()) {
+        reloadPending = true;
+        return;
+    }
     Load(true);
 }

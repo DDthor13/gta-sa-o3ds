@@ -99,9 +99,10 @@ inline void PortCameraNormalMatrix(const float view[3][3], const float model[3][
             output[i][i] = 1.0f;
         return;
     }
+    float invDeterminant = 1.0f / determinant;
     for (int i = 0; i < 3; i++)
         for (int j = 0; j < 3; j++)
-            output[i][j] = cross[i][j] / determinant;
+            output[i][j] = cross[i][j] * invDeterminant;
 }
 
 inline void PortAppendLocal(PortLocalLight *lights, int &count, int &dropped, const PortLocalLight &light)

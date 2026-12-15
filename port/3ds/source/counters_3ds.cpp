@@ -27,8 +27,8 @@ extern u32 __ctru_linear_heap_size;
 
 namespace {
 
-// Test switch: frame end skips the blanket flush
-bool explicitFlush;
+// Frame end skips the blanket flush by default unless flush-blanket is set.
+bool explicitFlush = true;
 
 // As C3D_FrameEnd(0) does (renderqueue.c)
 void FlushLinearHeap()

@@ -5,6 +5,7 @@
 #include "geocache_3ds.h"
 
 #include "geocache.h"
+#include "suspend_3ds.h"
 #include "texcache.h"
 
 #include <errno.h>
@@ -147,8 +148,6 @@ CondVar queueSignal;
 CondVar idleSignal;
 bool syncReady;
 Thread workerThread;
-aptHookCookie aptCookie;
-bool hookRegistered;
 
 void EnsureSync()
 {
@@ -159,48 +158,6 @@ void EnsureSync()
     CondVar_Init(&queueSignal);
     CondVar_Init(&idleSignal);
     syncReady = true;
-}
-
-void AptHook(APT_HookType type, void *)
-{
-    switch (type) {
-    case APTHOOK_ONSUSPEND:
-    case APTHOOK_ONSLEEP:
-        LightLock_Lock(&queueLock);
-        suspendRequested = true;
-        CondVar_Broadcast(&queueSignal);
-        while (workerBusy)
-            CondVar_Wait(&idleSignal, &queueLock);
-        LightLock_Unlock(&queueLock);
-        LightLock_Lock(&cacheFileLock);
-        if (cacheFile)
-            fflush(cacheFile);
-        LightLock_Unlock(&cacheFileLock);
-        break;
-    case APTHOOK_ONRESTORE:
-    case APTHOOK_ONWAKEUP:
-        LightLock_Lock(&queueLock);
-        suspendRequested = false;
-        CondVar_Broadcast(&queueSignal);
-        LightLock_Unlock(&queueLock);
-        break;
-    case APTHOOK_ONEXIT:
-        // Stop before queuing new SD card work and wait for active write.
-        LightLock_Lock(&queueLock);
-        suspendRequested = true;
-        stopRequested = true;
-        CondVar_Broadcast(&queueSignal);
-        while (workerBusy)
-            CondVar_Wait(&idleSignal, &queueLock);
-        LightLock_Unlock(&queueLock);
-        LightLock_Lock(&cacheFileLock);
-        if (cacheFile)
-            fflush(cacheFile);
-        LightLock_Unlock(&cacheFileLock);
-        break;
-    default:
-        break;
-    }
 }
 
 void WorkerMain(void *)
@@ -508,18 +465,12 @@ void PortGeoCacheDirectoriesLoaded()
 
 #ifdef __3DS__
     EnsureSync();
-    if (!hookRegistered) {
-        aptHook(&aptCookie, AptHook, NULL);
-        hookRegistered = true;
-    }
     int core = PortThreadCore(PORT_THREAD_READER) == 2 ? 2 : -2;
     workerThread = threadCreate(WorkerMain, NULL, WORKER_STACK_BYTES, WORKER_PRIORITY, core, false);
     if (!workerThread && core != -2)
         workerThread = threadCreate(WorkerMain, NULL, WORKER_STACK_BYTES, WORKER_PRIORITY, -2, false);
     if (!workerThread) {
         PortDiagFailure("geometry cache thread", CACHE_PATH, -1);
-        aptUnhook(&aptCookie);
-        hookRegistered = false;
         fclose(cacheFile);
         cacheFile = NULL;
         GeoCache::Release(&geoCache);
@@ -943,10 +894,6 @@ void PortGeoCacheShutdown()
         threadFree(workerThread);
         workerThread = NULL;
     }
-    if (hookRegistered) {
-        aptUnhook(&aptCookie);
-        hookRegistered = false;
-    }
 #endif
 
     for (uint32_t i = 0; i < queueCount; i++) {
@@ -985,6 +932,43 @@ void PortGeoCacheShutdown()
     initialized = false;
     cacheRebuilt = false;
     ResetQueueAndStats();
+}
+
+// Quiesce the background geometry writer and flush the cache before suspend.
+void PortGeoCacheSuspend()
+{
+#ifdef __3DS__
+    if (!syncReady)
+        return;
+    LightLock_Lock(&queueLock);
+    suspendRequested = true;
+    CondVar_Broadcast(&queueSignal);
+    while (workerBusy)
+        CondVar_Wait(&idleSignal, &queueLock);
+    LightLock_Unlock(&queueLock);
+    LightLock_Lock(&cacheFileLock);
+    if (cacheFile)
+        fflush(cacheFile);
+    LightLock_Unlock(&cacheFileLock);
+#endif
+}
+
+// Wake the geometry writer after resume, or stop it immediately on exit.
+void PortGeoCacheResume()
+{
+#ifdef __3DS__
+    if (!syncReady)
+        return;
+    LightLock_Lock(&queueLock);
+    if (PortSuspendExiting()) {
+        stopRequested = true;
+        suspendRequested = true;
+    } else {
+        suspendRequested = false;
+    }
+    CondVar_Broadcast(&queueSignal);
+    LightLock_Unlock(&queueLock);
+#endif
 }
 
 namespace {

@@ -14,8 +14,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <map>
-
 #include "platform/platform.h"
 #include "camera_copy_3ds.h"
 #include "command_parts_3ds.h"
@@ -158,8 +156,61 @@ const RwUInt32 DISPLAY_TRANSFER_FLAGS_BOTTOM =
     GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGB565) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565) |
     GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO);
 
+const RwUInt8 RASTER_HAS_DATA_FLAG = 0x80;
+const u32 TEX_PARAM_SAMPLER_MASK = GPU_TEXTURE_MAG_FILTER(GPU_LINEAR) | GPU_TEXTURE_MIN_FILTER(GPU_LINEAR) |
+                                   GPU_TEXTURE_MIP_FILTER(GPU_LINEAR) | GPU_TEXTURE_WRAP_S(3) | GPU_TEXTURE_WRAP_T(3);
+
+// Exact lookup table for byte-to-unit-float color conversions without division.
+static const float BYTE_TO_FLOAT[256] = {
+    0.0f / 255.0f,   1.0f / 255.0f,   2.0f / 255.0f,   3.0f / 255.0f,   4.0f / 255.0f,   5.0f / 255.0f,
+    6.0f / 255.0f,   7.0f / 255.0f,   8.0f / 255.0f,   9.0f / 255.0f,   10.0f / 255.0f,  11.0f / 255.0f,
+    12.0f / 255.0f,  13.0f / 255.0f,  14.0f / 255.0f,  15.0f / 255.0f,  16.0f / 255.0f,  17.0f / 255.0f,
+    18.0f / 255.0f,  19.0f / 255.0f,  20.0f / 255.0f,  21.0f / 255.0f,  22.0f / 255.0f,  23.0f / 255.0f,
+    24.0f / 255.0f,  25.0f / 255.0f,  26.0f / 255.0f,  27.0f / 255.0f,  28.0f / 255.0f,  29.0f / 255.0f,
+    30.0f / 255.0f,  31.0f / 255.0f,  32.0f / 255.0f,  33.0f / 255.0f,  34.0f / 255.0f,  35.0f / 255.0f,
+    36.0f / 255.0f,  37.0f / 255.0f,  38.0f / 255.0f,  39.0f / 255.0f,  40.0f / 255.0f,  41.0f / 255.0f,
+    42.0f / 255.0f,  43.0f / 255.0f,  44.0f / 255.0f,  45.0f / 255.0f,  46.0f / 255.0f,  47.0f / 255.0f,
+    48.0f / 255.0f,  49.0f / 255.0f,  50.0f / 255.0f,  51.0f / 255.0f,  52.0f / 255.0f,  53.0f / 255.0f,
+    54.0f / 255.0f,  55.0f / 255.0f,  56.0f / 255.0f,  57.0f / 255.0f,  58.0f / 255.0f,  59.0f / 255.0f,
+    60.0f / 255.0f,  61.0f / 255.0f,  62.0f / 255.0f,  63.0f / 255.0f,  64.0f / 255.0f,  65.0f / 255.0f,
+    66.0f / 255.0f,  67.0f / 255.0f,  68.0f / 255.0f,  69.0f / 255.0f,  70.0f / 255.0f,  71.0f / 255.0f,
+    72.0f / 255.0f,  73.0f / 255.0f,  74.0f / 255.0f,  75.0f / 255.0f,  76.0f / 255.0f,  77.0f / 255.0f,
+    78.0f / 255.0f,  79.0f / 255.0f,  80.0f / 255.0f,  81.0f / 255.0f,  82.0f / 255.0f,  83.0f / 255.0f,
+    84.0f / 255.0f,  85.0f / 255.0f,  86.0f / 255.0f,  87.0f / 255.0f,  88.0f / 255.0f,  89.0f / 255.0f,
+    90.0f / 255.0f,  91.0f / 255.0f,  92.0f / 255.0f,  93.0f / 255.0f,  94.0f / 255.0f,  95.0f / 255.0f,
+    96.0f / 255.0f,  97.0f / 255.0f,  98.0f / 255.0f,  99.0f / 255.0f,  100.0f / 255.0f, 101.0f / 255.0f,
+    102.0f / 255.0f, 103.0f / 255.0f, 104.0f / 255.0f, 105.0f / 255.0f, 106.0f / 255.0f, 107.0f / 255.0f,
+    108.0f / 255.0f, 109.0f / 255.0f, 110.0f / 255.0f, 111.0f / 255.0f, 112.0f / 255.0f, 113.0f / 255.0f,
+    114.0f / 255.0f, 115.0f / 255.0f, 116.0f / 255.0f, 117.0f / 255.0f, 118.0f / 255.0f, 119.0f / 255.0f,
+    120.0f / 255.0f, 121.0f / 255.0f, 122.0f / 255.0f, 123.0f / 255.0f, 124.0f / 255.0f, 125.0f / 255.0f,
+    126.0f / 255.0f, 127.0f / 255.0f, 128.0f / 255.0f, 129.0f / 255.0f, 130.0f / 255.0f, 131.0f / 255.0f,
+    132.0f / 255.0f, 133.0f / 255.0f, 134.0f / 255.0f, 135.0f / 255.0f, 136.0f / 255.0f, 137.0f / 255.0f,
+    138.0f / 255.0f, 139.0f / 255.0f, 140.0f / 255.0f, 141.0f / 255.0f, 142.0f / 255.0f, 143.0f / 255.0f,
+    144.0f / 255.0f, 145.0f / 255.0f, 146.0f / 255.0f, 147.0f / 255.0f, 148.0f / 255.0f, 149.0f / 255.0f,
+    150.0f / 255.0f, 151.0f / 255.0f, 152.0f / 255.0f, 153.0f / 255.0f, 154.0f / 255.0f, 155.0f / 255.0f,
+    156.0f / 255.0f, 157.0f / 255.0f, 158.0f / 255.0f, 159.0f / 255.0f, 160.0f / 255.0f, 161.0f / 255.0f,
+    162.0f / 255.0f, 163.0f / 255.0f, 164.0f / 255.0f, 165.0f / 255.0f, 166.0f / 255.0f, 167.0f / 255.0f,
+    168.0f / 255.0f, 169.0f / 255.0f, 170.0f / 255.0f, 171.0f / 255.0f, 172.0f / 255.0f, 173.0f / 255.0f,
+    174.0f / 255.0f, 175.0f / 255.0f, 176.0f / 255.0f, 177.0f / 255.0f, 178.0f / 255.0f, 179.0f / 255.0f,
+    180.0f / 255.0f, 181.0f / 255.0f, 182.0f / 255.0f, 183.0f / 255.0f, 184.0f / 255.0f, 185.0f / 255.0f,
+    186.0f / 255.0f, 187.0f / 255.0f, 188.0f / 255.0f, 189.0f / 255.0f, 190.0f / 255.0f, 191.0f / 255.0f,
+    192.0f / 255.0f, 193.0f / 255.0f, 194.0f / 255.0f, 195.0f / 255.0f, 196.0f / 255.0f, 197.0f / 255.0f,
+    198.0f / 255.0f, 199.0f / 255.0f, 200.0f / 255.0f, 201.0f / 255.0f, 202.0f / 255.0f, 203.0f / 255.0f,
+    204.0f / 255.0f, 205.0f / 255.0f, 206.0f / 255.0f, 207.0f / 255.0f, 208.0f / 255.0f, 209.0f / 255.0f,
+    210.0f / 255.0f, 211.0f / 255.0f, 212.0f / 255.0f, 213.0f / 255.0f, 214.0f / 255.0f, 215.0f / 255.0f,
+    216.0f / 255.0f, 217.0f / 255.0f, 218.0f / 255.0f, 219.0f / 255.0f, 220.0f / 255.0f, 221.0f / 255.0f,
+    222.0f / 255.0f, 223.0f / 255.0f, 224.0f / 255.0f, 225.0f / 255.0f, 226.0f / 255.0f, 227.0f / 255.0f,
+    228.0f / 255.0f, 229.0f / 255.0f, 230.0f / 255.0f, 231.0f / 255.0f, 232.0f / 255.0f, 233.0f / 255.0f,
+    234.0f / 255.0f, 235.0f / 255.0f, 236.0f / 255.0f, 237.0f / 255.0f, 238.0f / 255.0f, 239.0f / 255.0f,
+    240.0f / 255.0f, 241.0f / 255.0f, 242.0f / 255.0f, 243.0f / 255.0f, 244.0f / 255.0f, 245.0f / 255.0f,
+    246.0f / 255.0f, 247.0f / 255.0f, 248.0f / 255.0f, 249.0f / 255.0f, 250.0f / 255.0f, 251.0f / 255.0f,
+    252.0f / 255.0f, 253.0f / 255.0f, 254.0f / 255.0f, 255.0f / 255.0f,
+};
+
 struct RasterData {
     C3D_Tex texture;
+    u32 physAddress;
+    u32 baseParam;
     RwUInt8 *pixels;
     RwUInt8 *palette;
     RwUInt32 levels;
@@ -189,18 +240,24 @@ struct RasterData {
     bool vramNoPromote;
     RasterData *vramPrev;
     RasterData *vramNext;
-
-    RasterData()
-        : pixels(NULL), palette(NULL), levels(1), lockedLevel(0), gpuBytes(0), lockAccess(0), pixelBytes(0),
-          allocated(false), alpha(false), vram(false), cameraCopy(false), cameraCleared(false),
-          offscreenTarget(NULL), offscreenBytes(0), refillSlot(-1), offscreenEligible(false), offscreenDepth(false),
-          substituted(false), vramUseHits(0), vramLastUsedFrame(0), vramGameTex(false), vramQueued(false),
-          vramNoPromote(false), vramPrev(NULL), vramNext(NULL)
-    {
-        memset(&texture, 0, sizeof(texture));
-        memset(&copyLayout, 0, sizeof(copyLayout));
-    }
+    // Owner raster pointer and intrusive list links for shutdown cleanup.
+    RwRaster *ownerRaster;
+    RasterData *allPrev;
+    RasterData *allNext;
 };
+
+inline u32 ComputeTexParam(u32 baseParam, GPU_TEXTURE_FILTER_PARAM mag, GPU_TEXTURE_FILTER_PARAM min,
+                           GPU_TEXTURE_FILTER_PARAM mip, GPU_TEXTURE_WRAP_PARAM wrapS, GPU_TEXTURE_WRAP_PARAM wrapT)
+{
+    return baseParam | GPU_TEXTURE_MAG_FILTER(mag) | GPU_TEXTURE_MIN_FILTER(min) | GPU_TEXTURE_MIP_FILTER(mip) |
+           GPU_TEXTURE_WRAP_S(wrapS) | GPU_TEXTURE_WRAP_T(wrapT);
+}
+
+inline void SyncRasterTexCache(RasterData *data)
+{
+    data->physAddress = data->texture.data ? osConvertVirtToPhys(data->texture.data) : 0;
+    data->baseParam = data->texture.param & ~TEX_PARAM_SAMPLER_MASK;
+}
 
 struct RenderState {
     RwRaster *texture;
@@ -244,6 +301,7 @@ enum ScissorMode {
 
 struct NativeState {
     C3D_Tex *texture;
+    u32 textureParam;
     GPU_BLENDFACTOR sourceBlend;
     GPU_BLENDFACTOR destBlend;
     GPU_TESTFUNC alphaFunction;
@@ -265,6 +323,7 @@ struct NativeState {
     bool fog;
     bool opaqueTex;
     bool offscreenShadow;
+    bool blended;
     bool alphaTest;
     bool depthTest;
     bool stencil;
@@ -419,16 +478,8 @@ struct ComponentStats {
     unsigned fiveVertices;
 };
 
-std::map<RwRaster *, RasterData> rasterData;
-// Direct-mapped pointer hash cache sitting in front of rasterData:
-// - std::map node pointers remain valid until erased or cleared at shutdown
-// - RasterDestroy and ShutdownGraphics clear matching slots before freeing nodes
-const unsigned RASTER_SLOT_BITS = 10;
-struct RasterSlot {
-    RwRaster *raster;
-    RasterData *data;
-};
-RasterSlot rasterSlots[1u << RASTER_SLOT_BITS];
+RwInt32 rasterPluginOffset = -1;
+RasterData *rasterDataHead;
 size_t gpuTextureBytes;
 size_t lockedTextureBytes;
 bool vramTexEnabled = true;
@@ -449,6 +500,7 @@ int topTargetWidth = DISPLAY_HEIGHT;
 int topTargetHeight = DISPLAY_WIDTH;
 RwUInt32 topTargetBytes = TOP_TARGET_BYTES;
 bool wideOutputSupported = true;
+bool wideSuspended;
 C3D_RenderTarget *postActiveTarget;
 int postActiveEye = -1;
 bool postStereoWas2dRecording;
@@ -534,11 +586,13 @@ bool skinPedProgramReady;
 SkinUniforms skinUniforms;
 WorldUniforms worldUniforms;
 C3D_Tex fogRamp;
+u32 fogRampPhysAddress;
 // Shadow cache of last uploaded world uniform values:
 // - equal uploads are skipped because citro3d retains constant register state
 // - invalidated on program switches and full native state resets
 struct UniformCache {
     C3D_FVec material;
+    u32 materialRgba;
     C3D_FVec surface;
     C3D_FVec shading;
     PortWorldLights lights;
@@ -598,6 +652,7 @@ const int MAX_PENDING_RT_DELETES = 32;
 PendingRenderTargetDelete pendingRtDeletes[MAX_PENDING_RT_DELETES];
 int pendingRtDeleteCount;
 C3D_Tex whiteTexture;
+u32 whiteTexturePhysAddress;
 bool graphicsOpen;
 bool frameActive;
 // Tracks whether topTarget is currently bound in the active citro3d frame
@@ -966,6 +1021,21 @@ struct PassLight {
 // First draw of each term, logged once
 enum PassLog { PASS_LOG_NORMAL, PASS_LOG_UV, PASS_LOG_SPECULAR, PASS_LOG_MISSING, PASS_LOGS };
 
+enum StateDirtyBits {
+    STATE_DIRTY_BLEND = 1 << 0,
+    STATE_DIRTY_ALPHA = 1 << 1,
+    STATE_DIRTY_DEPTH = 1 << 2,
+    STATE_DIRTY_STENCIL = 1 << 3,
+    STATE_DIRTY_ALL = 0x0F,
+};
+
+// Cold debug telemetry kept outside RenderContext so hot state fits L1D cache.
+DebugFilter debugFilter;
+DebugClass debugClasses[PORT_DRAW_CLASSES];
+DebugDraw debugDraws[DEBUG_DRAWS];
+int debugDrawCount;
+PortWorldLights debugLights;
+
 // Isolated per-context state for either main rendering or worker replay
 struct RenderContext {
     PortGpuWriter writer;
@@ -975,6 +1045,7 @@ struct RenderContext {
     C3D_IVec *intUniforms;
     bool main;
     RenderState state;
+    u8 stateDirty;
     NativeState native;
     DirectState direct;
     ShaderProgram activeProgram;
@@ -992,19 +1063,19 @@ struct RenderContext {
     float objectPosOffset[3];
     float objectPosScale[3];
     bool objectValid;
+    bool modelviewRow3Valid;
+    bool objectNormalsValid;
+    bool objectCameraNormalsValid;
     RenderView view;
     unsigned viewSerial;
     u8 boundUnits;
     RwRaster *passRaster;
     RasterData *passRasterData;
     C3D_Tex *passTexture;
+    u32 passTextureParam;
+    RwUInt32 passTextureFilterAddr;
     bool passTextureValid;
     PendingFilter colourFilter;
-    DebugFilter debugFilter;
-    DebugClass debugClasses[PORT_DRAW_CLASSES];
-    DebugDraw debugDraws[DEBUG_DRAWS];
-    int debugDrawCount;
-    PortWorldLights debugLights;
     const PortRenderPass *renderPass;
     bool renderPassSet;
     bool passUniforms;
@@ -1017,6 +1088,12 @@ struct RenderContext {
     bool passHasBlend;
     bool passHasCoefficient;
     PassLight passLight;
+    RwV3d lastSpecToLight;
+    float lastSpecColor[4];
+    float lastEnvColor[2];
+    bool lastSpecToLightValid;
+    bool lastSpecColorValid;
+    bool lastEnvColorValid;
     bool passLogged[PASS_LOGS];
     SceneStats frameStats;
     SceneStats sceneTotals;
@@ -1042,7 +1119,14 @@ RenderContext mainContext = {
     true,
 };
 
-enum FarRecordTag { FAR_RECORD_OBJECT, FAR_RECORD_LIGHTS, FAR_RECORD_DAY_NIGHT, FAR_RECORD_DRAW };
+enum FarRecordTag {
+    FAR_RECORD_OBJECT,
+    FAR_RECORD_LIGHTS,
+    FAR_RECORD_DAY_NIGHT,
+    FAR_RECORD_STATE,
+    FAR_RECORD_DRAW,
+    FAR_RECORD_ATOMIC,
+};
 enum FarBreakReason {
     FAR_BREAK_PLAIN,
     FAR_BREAK_PROGRAM,
@@ -1058,9 +1142,12 @@ struct FarObjectRecord {
     float posOffset[3];
     float posScale[3];
 };
-struct FarLightsRecord {
-    PortWorldLights lights;
-    bool present;
+struct FarLightsHeader {
+    RwUInt8 present;
+    RwUInt8 directionals;
+    RwUInt8 locals;
+    RwUInt8 pad;
+    RwRGBAReal ambient;
 };
 struct FarVerifyStats {
     unsigned frames;
@@ -1071,6 +1158,7 @@ struct FarVerifyStats {
     unsigned breaks[FAR_BREAK_REASONS];
     unsigned long long records;
     unsigned long long draws;
+    unsigned long long atomics;
     unsigned long long words;
     unsigned long long replayTicks;
 };
@@ -1079,6 +1167,7 @@ const u32 FAR_BUFFER_WORDS = 96 * 1024;
 const u32 FAR_WORDS_PER_OBJECT_RESERVE = 64;
 const u32 FAR_WORDS_PER_LIGHTS_RESERVE = 160;
 const u32 FAR_WORDS_PER_DRAW_RESERVE = 208;
+const unsigned FAR_MAX_VRAM_CANDIDATES = 64;
 
 struct FarListStats {
     unsigned frames;
@@ -1086,6 +1175,7 @@ struct FarListStats {
     unsigned breaks;
     unsigned breaksByReason[FAR_BREAK_REASONS];
     unsigned long long draws;
+    unsigned long long atomics;
     unsigned long long words;
     unsigned long long replayTicks;
     unsigned long long waitTicks;
@@ -1093,12 +1183,15 @@ struct FarListStats {
 struct FarVerifyState {
     bool enabled;
     bool recording;
+    bool recordingPaused;
     bool broken;
     bool listActive;
     bool listPending;
     bool core2Checked;
     bool core2Available;
     bool listModeExplicit;
+    bool lastRecordedStateValid;
+    bool recordedLightsSynced;
     unsigned long long jobReplayTicks;
     unsigned listMode;
     unsigned wordReserve;
@@ -1107,7 +1200,12 @@ struct FarVerifyState {
     unsigned mismatchLogs;
     unsigned recordCount;
     unsigned drawCount;
+    unsigned atomicCount;
+    RwUInt32 frameSerial;
+    unsigned vramCandidateCount;
+    RasterData *vramCandidates[FAR_MAX_VRAM_CANDIDATES];
     PortFarRecords records;
+    RenderState lastRecordedState;
     u32 *farBuffer;
     u32 *writerBuffer;
     u32 writerOffset;
@@ -1138,7 +1236,10 @@ void FarBreak(FarBreakReason reason)
         return;
     bool hadObject = mainContext.objectValid;
     farVerify.recording = false;
+    farVerify.recordingPaused = false;
     farVerify.broken = true;
+    farVerify.lastRecordedStateValid = false;
+    farVerify.recordedLightsSynced = false;
     farVerify.stats.breaks[reason]++;
     if (farVerify.listMode) {
         farVerify.listStats.breaks++;
@@ -1164,22 +1265,50 @@ u32 FarRecordWordReserve(FarRecordTag tag)
     return 0;
 }
 
-template <typename T> void FarAppend(FarRecordTag tag, const T &data)
+void *FarReserveWithBudget(FarRecordTag tag, uint32_t bytes, u32 reserve, u32 draws)
 {
     if (!farVerify.recording)
-        return;
-    u32 reserve = farVerify.listMode ? FarRecordWordReserve(tag) : 0;
-    if (reserve && farVerify.wordReserve + reserve > FAR_BUFFER_WORDS - GX_RESERVED_WORDS) {
+        return NULL;
+    if (!farVerify.listMode)
+        reserve = 0;
+    if (reserve && (reserve > FAR_BUFFER_WORDS - GX_RESERVED_WORDS ||
+                    farVerify.wordReserve > FAR_BUFFER_WORDS - GX_RESERVED_WORDS - reserve)) {
         FarBreak(FAR_BREAK_FULL);
-        return;
+        return NULL;
     }
-    if (!PortFarRecordsAppend(farVerify.records, tag, &data, sizeof(data))) {
+    PortFarRecords &records = farVerify.records;
+    if (!records.storage || records.used > records.capacity || bytes > records.capacity - records.used) {
         FarBreak(FAR_BREAK_FULL);
-        return;
+        return NULL;
     }
+    size_t size = PortFarRecordSize(bytes);
+    if (size < bytes || size > records.capacity - records.used) {
+        FarBreak(FAR_BREAK_FULL);
+        return NULL;
+    }
+    uint8_t *out = records.storage + records.used;
+    uint32_t rawTag = (uint32_t)tag;
+    memcpy(out, &rawTag, sizeof(rawTag));
+    memcpy(out + sizeof(rawTag), &bytes, sizeof(bytes));
+    if (size > 2 * sizeof(uint32_t) + bytes)
+        memset(out + 2 * sizeof(uint32_t) + bytes, 0, size - 2 * sizeof(uint32_t) - bytes);
+    records.used += size;
     farVerify.wordReserve += reserve;
     farVerify.recordCount++;
-    farVerify.drawCount += tag == FAR_RECORD_DRAW;
+    farVerify.drawCount += draws;
+    return out + 2 * sizeof(uint32_t);
+}
+
+void *FarReserve(FarRecordTag tag, uint32_t bytes)
+{
+    return FarReserveWithBudget(tag, bytes, FarRecordWordReserve(tag), tag == FAR_RECORD_DRAW ? 1u : 0u);
+}
+
+template <typename T> void FarAppend(FarRecordTag tag, const T &data)
+{
+    void *slot = FarReserve(tag, (uint32_t)sizeof(data));
+    if (slot)
+        memcpy(slot, &data, sizeof(data));
 }
 
 void FarAppendObject(const float model[3][3], const float translation[3], const float posOffset[3],
@@ -1187,12 +1316,53 @@ void FarAppendObject(const float model[3][3], const float translation[3], const 
 {
     if (!farVerify.recording)
         return;
-    FarObjectRecord record;
-    memcpy(record.model, model, sizeof(record.model));
-    memcpy(record.translation, translation, sizeof(record.translation));
-    memcpy(record.posOffset, posOffset, sizeof(record.posOffset));
-    memcpy(record.posScale, posScale, sizeof(record.posScale));
-    FarAppend(FAR_RECORD_OBJECT, record);
+    FarObjectRecord *record = (FarObjectRecord *)FarReserve(FAR_RECORD_OBJECT, sizeof(FarObjectRecord));
+    if (!record)
+        return;
+    memcpy(record->model, model, sizeof(record->model));
+    memcpy(record->translation, translation, sizeof(record->translation));
+    memcpy(record->posOffset, posOffset, sizeof(record->posOffset));
+    memcpy(record->posScale, posScale, sizeof(record->posScale));
+}
+
+void FarAppendLights(const PortWorldLights *lights)
+{
+    if (!farVerify.recording)
+        return;
+    if (!lights) {
+        uint8_t *slot = (uint8_t *)FarReserve(FAR_RECORD_LIGHTS, 4);
+        if (slot)
+            memset(slot, 0, 4);
+        return;
+    }
+    int dirCount = lights->directionals < PORT_MAX_DIRECTIONALS ? lights->directionals : PORT_MAX_DIRECTIONALS;
+    if (dirCount < 0)
+        dirCount = 0;
+    int locCount = lights->locals < PORT_MAX_LOCALS ? lights->locals : PORT_MAX_LOCALS;
+    if (locCount < 0)
+        locCount = 0;
+    uint32_t payloadBytes = (uint32_t)(sizeof(FarLightsHeader) +
+                                       (size_t)dirCount * (sizeof(RwV3d) + sizeof(RwRGBAReal)) +
+                                       (size_t)locCount * sizeof(PortLocalLight));
+    uint8_t *slot = (uint8_t *)FarReserve(FAR_RECORD_LIGHTS, payloadBytes);
+    if (!slot)
+        return;
+    FarLightsHeader hdr;
+    hdr.present = 1;
+    hdr.directionals = (RwUInt8)dirCount;
+    hdr.locals = (RwUInt8)locCount;
+    hdr.pad = 0;
+    hdr.ambient = lights->ambient;
+    memcpy(slot, &hdr, sizeof(hdr));
+    uint8_t *cursor = slot + sizeof(hdr);
+    if (dirCount > 0) {
+        memcpy(cursor, lights->direction, (size_t)dirCount * sizeof(RwV3d));
+        cursor += (size_t)dirCount * sizeof(RwV3d);
+        memcpy(cursor, lights->color, (size_t)dirCount * sizeof(RwRGBAReal));
+        cursor += (size_t)dirCount * sizeof(RwRGBAReal);
+    }
+    if (locCount > 0)
+        memcpy(cursor, lights->local, (size_t)locCount * sizeof(PortLocalLight));
 }
 
 void EnsureFarCore2Checked()
@@ -1227,7 +1397,9 @@ void StopFarVerify()
 {
     CollectFarList();
     farVerify.recording = false;
+    farVerify.recordingPaused = false;
     farVerify.listActive = false;
+    farVerify.vramCandidateCount = 0;
     free(farVerify.records.storage);
     farVerify.records.storage = NULL;
     farVerify.records.capacity = 0;
@@ -1255,7 +1427,7 @@ inline void Emit(RenderContext &c, u32 reg, u32 mask, u32 value)
 
 // Values to one register, or consecutive ones
 // - as GPUCMD_Add: pad when count is even
-void EmitWrites(RenderContext &c, u32 reg, bool incremental, const u32 *values, u32 count)
+inline void EmitWrites(RenderContext &c, u32 reg, bool incremental, const u32 *values, u32 count)
 {
     PortGpuEmitWrites(c.writer, reg, incremental, values, count);
 }
@@ -1335,8 +1507,13 @@ void EmitTextureWords(RenderContext &c, int unit, const C3D_Tex *texture, u32 bo
 
 void EmitTexture(RenderContext &c, int unit, const C3D_Tex *texture)
 {
+    u32 address = texture == &whiteTexture ? whiteTexturePhysAddress
+                  : texture == &fogRamp    ? fogRampPhysAddress
+                                           : 0;
+    if (!address)
+        address = osConvertVirtToPhys(texture->data);
     EmitTextureWords(c, unit, texture, texture->border, texture->dim, texture->param, texture->lodParam,
-                     (u8)(texture->fmt & 0xF), osConvertVirtToPhys(texture->data));
+                     (u8)(texture->fmt & 0xF), address);
 }
 
 // Updates one TEV stage when dirty; colour-only changes emit one register
@@ -1511,8 +1688,18 @@ void ExitDirect(RenderContext &c)
     // Not on the GPU yet: citro3d sends it
     if (c.direct.boolsPending)
         C3D_BoolUnifsDirty[GPU_VERTEX_SHADER] = true;
-    // citro3d's buffer info is not the GPU's
+    // citro3d's buffer info and direct sampler params are not synced with GPU
+    if ((c.direct.changedUnits & BIT(0)) || c.direct.farDirty || c.direct.cachePending)
+        c.native.textureValid = false;
+    if ((c.direct.changedUnits & BIT(2)) || c.direct.farDirty)
+        c.passTextureValid = false;
     c.native.bufferValid = false;
+    c.modelviewRow3Valid = false;
+    c.objectNormalsValid = false;
+    c.objectCameraNormalsValid = false;
+    c.lastSpecToLightValid = false;
+    c.lastSpecColorValid = false;
+    c.lastEnvColorValid = false;
     c.direct.changedUnits = 0;
     c.direct.changedStages = 0;
     c.direct.effects = 0;
@@ -1831,6 +2018,28 @@ bool WriteDirect(RenderContext &c, const PortWorldMesh &mesh, const DirectGeomet
 // Resolve direct geometry with optional diagnostic arena copies, then emit draw commands
 bool DrawDirect(RenderContext &c, const PortWorldMesh &mesh)
 {
+    // Fast path for standard 32-byte float meshes such as vehicle bodies and panels.
+    if (!copies.arena && !PortWorldLayoutPacked(mesh.vertexLayout) && vpath.attributes == 5 && vpath.fields == 0 &&
+        vpath.percent == 100) {
+        DirectGeometry geometry;
+        geometry.vertices = mesh.vertices;
+        geometry.indices = mesh.indices;
+        geometry.vertexAddress = mesh.vertexPhysAddr ? mesh.vertexPhysAddr : osConvertVirtToPhys(mesh.vertices);
+        geometry.indexAddress = mesh.indexPhysAddr ? mesh.indexPhysAddr : osConvertVirtToPhys(mesh.indices);
+        geometry.permutation = WORLD_BUFFER_PERMUTATION;
+        geometry.config = WORLD_BUFFER_CONFIG;
+        geometry.fetchedBytes = sizeof(PortWorldVertex);
+        geometry.count = mesh.numIndices;
+        geometry.drawn = mesh.numIndices;
+        geometry.stride = sizeof(PortWorldVertex);
+        geometry.primitive = mesh.primitive;
+        geometry.repeats = 1;
+        geometry.narrow = false;
+        geometry.unitOff = gpuCost.unitOff;
+        geometry.four = false;
+        geometry.layout = PORT_WORLD_LAYOUT_FLOAT_5;
+        return WriteDirect(c, mesh, geometry);
+    }
     DirectGeometry geometry = {0};
     geometry.vertices = mesh.vertices;
     geometry.indices = mesh.indices;
@@ -1868,8 +2077,12 @@ bool DrawDirect(RenderContext &c, const PortWorldMesh &mesh)
             geometry.drawn = half;
     }
     geometry.repeats = vpath.percent == 200 ? 2 : 1;
-    geometry.vertexAddress = osConvertVirtToPhys(geometry.vertices);
-    geometry.indexAddress = osConvertVirtToPhys(geometry.indices);
+    geometry.vertexAddress =
+        (geometry.vertices == mesh.vertices && mesh.vertexPhysAddr) ? mesh.vertexPhysAddr
+                                                                    : osConvertVirtToPhys(geometry.vertices);
+    geometry.indexAddress =
+        (geometry.indices == mesh.indices && mesh.indexPhysAddr) ? mesh.indexPhysAddr
+                                                                 : osConvertVirtToPhys(geometry.indices);
     if (PortWorldLayoutPacked(geometry.layout)) {
         PortWorldLayoutBuffer(geometry.layout, &geometry.permutation, &geometry.config, &geometry.stride,
                               &geometry.fetchedBytes);
@@ -1979,8 +2192,10 @@ void BeginDirectFrame(RenderContext &c)
     c.direct.lost = false;
 }
 
-void NoteDraw(RenderContext &c, u32 primitive, u32 count, const void *data)
+inline void NoteDraw(RenderContext &c, u32 primitive, u32 count, const void *data)
 {
+    if (!compare.pending)
+        return;
     const u32 words[3] = {primitive, count, (u32)data};
     for (int i = 0; i < 3; i++)
         c.frameDrawOrder = (c.frameDrawOrder ^ words[i]) * 16777619u;
@@ -2026,46 +2241,59 @@ RwUInt32 PowerOfTwo(RwUInt32 value)
     return result;
 }
 
-// Direct-mapped Fibonacci hash slot lookup for a raster pointer
-RasterSlot &RasterSlotOf(const RwRaster *raster)
+inline void InitRasterData(RasterData *data, RwRaster *raster)
 {
-    return rasterSlots[((u32)(uintptr_t)raster * 2654435761u) >> (32 - RASTER_SLOT_BITS)];
+    memset(data, 0, sizeof(*data));
+    data->levels = 1;
+    data->refillSlot = -1;
+    data->ownerRaster = raster;
 }
 
-RasterData *FindRasterData(RwRaster *raster)
+inline void LinkRasterData(RwRaster *raster, RasterData *data)
+{
+    data->ownerRaster = raster;
+    data->allPrev = NULL;
+    data->allNext = rasterDataHead;
+    if (rasterDataHead)
+        rasterDataHead->allPrev = data;
+    rasterDataHead = data;
+    raster->privateFlags |= RASTER_HAS_DATA_FLAG;
+}
+
+inline void UnlinkRasterData(RwRaster *raster, RasterData *data)
+{
+    if (data->allPrev)
+        data->allPrev->allNext = data->allNext;
+    else if (rasterDataHead == data)
+        rasterDataHead = data->allNext;
+    if (data->allNext)
+        data->allNext->allPrev = data->allPrev;
+    data->allPrev = NULL;
+    data->allNext = NULL;
+    data->ownerRaster = NULL;
+    if (raster)
+        raster->privateFlags &= (RwUInt8)~RASTER_HAS_DATA_FLAG;
+}
+
+inline RasterData *FindRasterData(RwRaster *raster)
+{
+    if (!raster || !(raster->privateFlags & RASTER_HAS_DATA_FLAG))
+        return NULL;
+    return RWPLUGINOFFSET(RasterData, raster, rasterPluginOffset);
+}
+
+inline RasterData *GetRasterData(RwRaster *raster)
 {
     if (!raster)
         return NULL;
-    RasterSlot &slot = RasterSlotOf(raster);
-    if (slot.raster == raster)
-        return slot.data;
-    std::map<RwRaster *, RasterData>::iterator found = rasterData.find(raster);
-    if (found != rasterData.end()) {
-        slot.raster = raster;
-        slot.data = &found->second;
-        return slot.data;
+    if (raster->parent && raster->parent != raster) {
+        do {
+            raster = raster->parent;
+        } while (raster->parent && raster->parent != raster);
     }
-    return NULL;
-}
-
-RasterData *GetRasterData(RwRaster *raster)
-{
-    if (!raster)
+    if (!(raster->privateFlags & RASTER_HAS_DATA_FLAG))
         return NULL;
-    RasterSlot &slot = RasterSlotOf(raster);
-    if (slot.raster == raster)
-        return slot.data;
-    // Owned rasters resolve without dereferencing
-    std::map<RwRaster *, RasterData>::iterator found = rasterData.find(raster);
-    if (found != rasterData.end()) {
-        slot.raster = raster;
-        slot.data = &found->second;
-        return slot.data;
-    }
-    while (raster->parent && raster->parent != raster)
-        raster = raster->parent;
-    found = rasterData.find(raster);
-    return found == rasterData.end() ? NULL : &found->second;
+    return RWPLUGINOFFSET(RasterData, raster, rasterPluginOffset);
 }
 
 void ReleasePixels(RasterData &data)
@@ -2093,6 +2321,8 @@ void FreeTextureStorage(void *storage, size_t bytes)
 // - wait for them, then release everything
 void ReclaimBetweenFrames()
 {
+    if (!gspHasGpuRight() || PortSuspendExiting())
+        return;
     PortGpuReleaseStats stats;
     PortGpuReleaseStatsGet(&stats);
     if (frameActive ||
@@ -2151,6 +2381,8 @@ void FlushAndSplitFrame(int queueMargin);
 // Run and wait until every queued GX command and completion callback finishes
 void DrainGxQueueNow()
 {
+    if (!gspHasGpuRight() || PortSuspendExiting())
+        return;
     gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
     while (queue->lastEntry < queue->numEntries) {
         gxCmdQueueWait(queue, -1);
@@ -2226,9 +2458,13 @@ void ClearVramPendingQueue()
     }
 }
 
-void NoteVramTextureUse(RasterData *data)
+inline void NoteVramTextureUse(RasterData *data)
 {
-    if (!data || !data->allocated || data->cameraCopy || data->offscreenTarget)
+    if (!data)
+        return;
+    if (data->vramLastUsedFrame == frameSerial && (data->vramGameTex || data->vramQueued || data->vramNoPromote))
+        return;
+    if (!data->allocated || data->cameraCopy || data->offscreenTarget)
         return;
     if (data->vramGameTex) {
         if (data->vramLastUsedFrame != frameSerial) {
@@ -2288,6 +2524,7 @@ bool DemoteVramGameTexture(RasterData *data, bool gpuAlreadyIdle, bool immediate
     GSPGPU_InvalidateDataCache(linearDst, bytes);
 
     data->texture.data = linearDst;
+    data->physAddress = osConvertVirtToPhys(linearDst);
     data->vram = false;
     UnlinkVramGameTexture(data);
     vramDemotedCount++;
@@ -2361,6 +2598,7 @@ bool PromoteVramGameTexture(RasterData *data)
     EnsureGxQueueRoom(2);
     GX_TextureCopy((u32 *)oldLinear, 0, (u32 *)vramDst, 0, (u32)bytes, GX_TRANSFER_RAW_COPY(1));
     data->texture.data = vramDst;
+    data->physAddress = osConvertVirtToPhys(vramDst);
     data->vram = true;
     data->vramGameTex = true;
     data->vramLastUsedFrame = frameSerial;
@@ -2492,6 +2730,8 @@ void ReleaseRaster(RasterData &data)
         data.cameraCopy = false;
         data.cameraCleared = false;
         data.gpuBytes = 0;
+        data.physAddress = 0;
+        data.baseParam = 0;
         memset(&data.texture, 0, sizeof(data.texture));
     } else if (data.allocated) {
         if (data.vram)
@@ -2503,6 +2743,8 @@ void ReleaseRaster(RasterData &data)
         data.cameraCopy = false;
         data.cameraCleared = false;
         data.gpuBytes = 0;
+        data.physAddress = 0;
+        data.baseParam = 0;
     }
     ReleasePixels(data);
     if (data.palette)
@@ -2799,6 +3041,8 @@ bool DegradeTexture(RasterData *data, int maxLevel, bool alpha, size_t bytes)
     data->alpha = alpha;
     data->levels = (RwUInt32)maxLevel + 1;
     data->gpuBytes = 0;
+    data->physAddress = 0;
+    data->baseParam = 0;
     if (!data->substituted) {
         data->substituted = true;
         substitutedNow++;
@@ -2827,7 +3071,7 @@ bool TexturePoolFits(size_t bytes)
     size_t budget = PortMemoryTextureBudget();
     if (gpuTextureBytes <= budget && bytes <= budget - gpuTextureBytes)
         return true;
-    if (frameActive || bytes > PortMemoryTexturePoolFree())
+    if (frameActive || !gspHasGpuRight() || PortSuspendExiting() || bytes > PortMemoryTexturePoolFree())
         return false;
     C3Di_RenderQueueWaitDone();
     PortGpuReleaseFrameBegin();
@@ -2838,6 +3082,8 @@ bool TexturePoolFits(size_t bytes)
 // Wait for GPU and free pending deferred storage; returns false if none pending
 bool ReleaseDeferred()
 {
+    if (!gspHasGpuRight() || PortSuspendExiting())
+        return false;
     PortGpuReleaseStats stats;
     PortGpuReleaseStatsGet(&stats);
     if (!stats.pending)
@@ -2907,6 +3153,7 @@ bool CreateGpuTexture(RwRaster *raster, RasterData *data, RwUInt32 levels, bool 
     // Apply negative LOD bias to keep oblique mipmapped textures crisp
     if (maxLevel > 0)
         C3D_TexSetLodBias(&data->texture, -0.5f);
+    SyncRasterTexCache(data);
     return true;
 }
 
@@ -2927,6 +3174,12 @@ void InvalidateUniformCache(RenderContext &c)
     c.uniformCache.passBoolsValid = false;
     c.uniformCache.uvTransformValid = false;
     c.uniformCache.im2dDepthValid = false;
+    c.modelviewRow3Valid = false;
+    c.objectNormalsValid = false;
+    c.objectCameraNormalsValid = false;
+    c.lastSpecToLightValid = false;
+    c.lastSpecColorValid = false;
+    c.lastEnvColorValid = false;
 }
 
 // Helper LUT and light-environment functions for PICA200 per-fragment ped lighting
@@ -2985,9 +3238,9 @@ void UpdatePedLightEnv(const RenderContext &c, RwRGBA color, RwReal surfaceAmbie
                        RwUInt32 &rimColorOut)
 {
     const PortWorldLights &lights = c.currentLights;
-    float matR = color.red / 255.0f;
-    float matG = color.green / 255.0f;
-    float matB = color.blue / 255.0f;
+    float matR = BYTE_TO_FLOAT[color.red];
+    float matG = BYTE_TO_FLOAT[color.green];
+    float matB = BYTE_TO_FLOAT[color.blue];
     float specMatR = matR > 0.22f ? matR : 0.22f;
     float specMatG = matG > 0.22f ? matG : 0.22f;
     float specMatB = matB > 0.22f ? matB : 0.22f;
@@ -3103,6 +3356,7 @@ void InvalidateNativeState(RenderContext &c)
     // Force hardware scissor re-evaluation after full native state invalidation
     c.native.scissorValid = false;
     c.passTextureValid = false;
+    c.stateDirty = STATE_DIRTY_ALL;
 }
 
 void MarkWorldUniforms();
@@ -3135,6 +3389,7 @@ bool CreateWhiteTexture()
     C3D_TexFlush(&whiteTexture);
     C3D_TexSetFilter(&whiteTexture, GPU_NEAREST, GPU_NEAREST);
     C3D_TexSetWrap(&whiteTexture, GPU_REPEAT, GPU_REPEAT);
+    whiteTexturePhysAddress = osConvertVirtToPhys(whiteTexture.data);
     gpuTextureBytes += whiteTexture.size;
     PortMemoryTextureAlloc(whiteTexture.size, false);
     return true;
@@ -3144,6 +3399,7 @@ void DeleteWhiteTexture()
 {
     gpuTextureBytes -= whiteTexture.size;
     PortMemoryTextureFree(whiteTexture.size, false);
+    whiteTexturePhysAddress = 0;
     C3D_TexDelete(&whiteTexture);
 }
 
@@ -3161,6 +3417,7 @@ bool CreateFogRamp()
     FlushForGpu(fogRamp.data, fogRamp.size);
     C3D_TexSetFilter(&fogRamp, GPU_LINEAR, GPU_LINEAR);
     C3D_TexSetWrap(&fogRamp, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    fogRampPhysAddress = osConvertVirtToPhys(fogRamp.data);
     gpuTextureBytes += fogRamp.size;
     PortMemoryTextureAlloc(fogRamp.size, false);
     return true;
@@ -3170,6 +3427,7 @@ void DeleteFogRamp()
 {
     gpuTextureBytes -= fogRamp.size;
     PortMemoryTextureFree(fogRamp.size, false);
+    fogRampPhysAddress = 0;
     C3D_TexDelete(&fogRamp);
 }
 
@@ -3730,6 +3988,7 @@ bool InitializeGraphics()
         return false;
     }
     wideOutputSupported = DetectWideOutputSupport();
+    wideSuspended = false;
     suppressedTop2DMode = -1;
     stereoOverrideActive = false;
     stereoOverrideEnabled = false;
@@ -4016,8 +4275,20 @@ void ShutdownGraphics()
 {
     if (!graphicsOpen)
         return;
-    // Wait for any asynchronous far-list worker job before tearing down renderer state
-    CollectFarList();
+    const bool hasGpu = gspHasGpuRight();
+    // Join any active far-list job without submitting GPU commands when rights are absent.
+    if (hasGpu) {
+        CollectFarList();
+    } else {
+        if (farVerify.listPending) {
+            unsigned long long waited = 0;
+            PortSkinJobsFarJoin(&waited);
+            farVerify.listPending = false;
+        }
+        farVerify.recording = false;
+        farVerify.listActive = false;
+    }
+    PortSkinJobsEnd();
     // Synchronize direct state back into citro3d before freeing targets and shaders
     ExitDirect(mainContext);
     PortTexCacheReport("shutdown", false);
@@ -4031,7 +4302,8 @@ void ShutdownGraphics()
         PortDiagEvent("decoded mip", detail);
     }
     if (frameActive) {
-        C3D_FrameEnd(0);
+        if (hasGpu)
+            C3D_FrameEnd(0);
         frameActive = false;
     }
     frameStereoActive = false;
@@ -4044,9 +4316,12 @@ void ShutdownGraphics()
     mainContext.view.offscreenHeight = 0;
     ReleaseBloomTargets();
     PortTexCacheShutdown();
-    for (std::map<RwRaster *, RasterData>::iterator item = rasterData.begin(); item != rasterData.end(); ++item)
-        ReleaseRaster(item->second);
-    rasterData.clear();
+    while (rasterDataHead) {
+        RasterData *data = rasterDataHead;
+        RwRaster *owner = data->ownerRaster;
+        UnlinkRasterData(owner, data);
+        ReleaseRaster(*data);
+    }
     vramPendingRing.Clear();
     vramListHead = NULL;
     vramListTail = NULL;
@@ -4057,8 +4332,6 @@ void ShutdownGraphics()
         substitutedNow = 0;
     }
     DrainPendingRenderTargetDeletes();
-    // Clear direct-mapped raster slot pointers after erasing rasterData map nodes
-    memset(rasterSlots, 0, sizeof(rasterSlots));
     CloseCopies();
     mainContext.passRaster = NULL;
     mainContext.passRasterData = NULL;
@@ -4111,6 +4384,7 @@ void ShutdownGraphics()
     // Detach top output, restore normal display mode, and free top render targets.
     ReleaseTopTargets();
     gfxSetWide(false);
+    wideSuspended = false;
     activeTop2DMode = PORT_TOP_2D_NORMAL;
     suppressedTop2DMode = -1;
     topTargetWidth = DISPLAY_HEIGHT;
@@ -4130,6 +4404,11 @@ void ShutdownGraphics()
     PortStereoRecorderReset(stereo2dSlices);
     DeleteFogRamp();
     DeleteWhiteTexture();
+    // Drop queued GX entries when GPU rights are absent so C3D_Fini never blocks.
+    if (!hasGpu) {
+        gxCmdQueueStop(&__C3D_Context.gxQueue);
+        gxCmdQueueClear(&__C3D_Context.gxQueue);
+    }
     C3D_Fini();
     StopFarVerify();
     linearFree(transientBuffer);
@@ -4219,7 +4498,6 @@ struct ResolvedTexture {
     u32 border;
     u32 dim;
     u32 param;
-    u32 previousParam;
     u32 lodParam;
     u32 address;
     u8 fmt;
@@ -4237,47 +4515,59 @@ void StateTexture(const RenderContext &c, DrawTexture &texture)
     texture.addressV = c.state.addressV;
 }
 
-// Resolve texture pointer and snapshot immutable sampler words for Core 2 replay
+// Resolve texture pointer and compute immutable sampler words without mutating RasterData
 void ResolveTexture(const DrawTexture &source, ResolvedTexture &resolved)
 {
     RasterData *data = source.data;
-    resolved.texture = data && data->allocated ? &data->texture : &whiteTexture;
-    resolved.previousParam = resolved.texture->param;
-    resolved.alpha = data && data->alpha;
-    resolved.allocated = data && data->allocated;
-    resolved.opaqueTex = data && data->cameraCopy && !data->alpha;
-    if (resolved.texture != &whiteTexture) {
+    if (data && data->allocated) {
+        const C3D_Tex *tex = &data->texture;
+        resolved.texture = &data->texture;
+        resolved.alpha = data->alpha;
+        resolved.allocated = true;
+        resolved.opaqueTex = data->cameraCopy && !data->alpha;
         bool linear = source.filter == rwFILTERLINEAR || source.filter == rwFILTERMIPLINEAR ||
                       source.filter == rwFILTERLINEARMIPLINEAR;
         bool mipLinear = source.filter == rwFILTERLINEARMIPNEAREST || source.filter == rwFILTERLINEARMIPLINEAR;
-        C3D_TexSetFilter(resolved.texture, linear ? GPU_LINEAR : GPU_NEAREST, linear ? GPU_LINEAR : GPU_NEAREST);
-        C3D_TexSetFilterMipmap(resolved.texture, mipLinear ? GPU_LINEAR : GPU_NEAREST);
-        if (data && data->cameraCopy)
-            C3D_TexSetWrap(resolved.texture, WrapMode(source.addressV), WrapMode(source.addressU));
-        else
-            C3D_TexSetWrap(resolved.texture, WrapMode(source.addressU), WrapMode(source.addressV));
+        GPU_TEXTURE_FILTER_PARAM filt = linear ? GPU_LINEAR : GPU_NEAREST;
+        GPU_TEXTURE_FILTER_PARAM mipFilt = mipLinear ? GPU_LINEAR : GPU_NEAREST;
+        GPU_TEXTURE_WRAP_PARAM wrapS = data->cameraCopy ? WrapMode(source.addressV) : WrapMode(source.addressU);
+        GPU_TEXTURE_WRAP_PARAM wrapT = data->cameraCopy ? WrapMode(source.addressU) : WrapMode(source.addressV);
+        resolved.border = tex->border;
+        resolved.dim = tex->dim;
+        resolved.param = ComputeTexParam(data->baseParam, filt, filt, mipFilt, wrapS, wrapT);
+        resolved.lodParam = tex->lodParam;
+        resolved.fmt = (u8)(tex->fmt & 0xF);
+        resolved.address = data->physAddress ? data->physAddress : osConvertVirtToPhys(tex->data);
+    } else {
+        resolved.texture = &whiteTexture;
+        resolved.alpha = data && data->alpha;
+        resolved.allocated = false;
+        resolved.opaqueTex = false;
+        resolved.border = whiteTexture.border;
+        resolved.dim = whiteTexture.dim;
+        resolved.param = whiteTexture.param;
+        resolved.lodParam = whiteTexture.lodParam;
+        resolved.fmt = (u8)(whiteTexture.fmt & 0xF);
+        resolved.address = whiteTexturePhysAddress ? whiteTexturePhysAddress : osConvertVirtToPhys(whiteTexture.data);
     }
-    resolved.border = resolved.texture->border;
-    resolved.dim = resolved.texture->dim;
-    resolved.param = resolved.texture->param;
-    resolved.lodParam = resolved.texture->lodParam;
-    resolved.fmt = (u8)(resolved.texture->fmt & 0xF);
-    resolved.address = osConvertVirtToPhys(resolved.texture->data);
 }
 
 void ApplyTexture(RenderContext &c, const ResolvedTexture &resolved)
 {
     C3D_Tex *texture = resolved.texture;
     // Sampler changes need a rebind too
-    if (!c.native.textureValid || texture != c.native.texture || resolved.param != resolved.previousParam) {
+    if (!c.native.textureValid || texture != c.native.texture || resolved.param != c.native.textureParam) {
         if (c.direct.active) {
             c.boundUnits |= (u8)BIT(0);
             EmitTextureWords(c, 0, texture, resolved.border, resolved.dim, resolved.param, resolved.lodParam,
                              resolved.fmt, resolved.address);
         } else {
+            if (texture != &whiteTexture)
+                texture->param = resolved.param;
             BindTexture(c, 0, texture);
         }
         c.native.texture = texture;
+        c.native.textureParam = resolved.param;
         c.native.textureValid = true;
         if (c.main)
             PortCountersChange(PORT_CHANGE_TEXTURE);
@@ -4463,70 +4753,86 @@ void ApplyResolvedRenderState(RenderContext &c, const ResolvedTexture &texture, 
     bool blend = c.state.vertexAlpha || texture.alpha;
     // Disable alpha blending on world draws when the blend pass toggle is off
     bool blended = blend && blendPass;
-    GPU_BLENDFACTOR sourceBlend = blended ? BlendFactor(c.state.sourceBlend) : GPU_ONE;
-    GPU_BLENDFACTOR destBlend = blended ? BlendFactor(c.state.destBlend) : GPU_ZERO;
-    if (!c.native.blendValid || sourceBlend != c.native.sourceBlend || destBlend != c.native.destBlend) {
-        SetBlend(c, sourceBlend, destBlend);
-        c.native.sourceBlend = sourceBlend;
-        c.native.destBlend = destBlend;
-        c.native.blendValid = true;
-        if (c.main)
-            PortCountersChange(PORT_CHANGE_BLEND);
+    if (!c.native.blendValid || (c.stateDirty & STATE_DIRTY_BLEND) || blended != c.native.blended) {
+        GPU_BLENDFACTOR sourceBlend = blended ? BlendFactor(c.state.sourceBlend) : GPU_ONE;
+        GPU_BLENDFACTOR destBlend = blended ? BlendFactor(c.state.destBlend) : GPU_ZERO;
+        if (!c.native.blendValid || sourceBlend != c.native.sourceBlend || destBlend != c.native.destBlend) {
+            SetBlend(c, sourceBlend, destBlend);
+            c.native.sourceBlend = sourceBlend;
+            c.native.destBlend = destBlend;
+            c.native.blendValid = true;
+            if (c.main)
+                PortCountersChange(PORT_CHANGE_BLEND);
+        }
+        c.native.blended = blended;
+        c.stateDirty &= (u8)~STATE_DIRTY_BLEND;
     }
 
-    bool alphaTest = c.state.alphaFunction != rwALPHATESTFUNCTIONALWAYS && (blend || texture.alpha);
-    GPU_TESTFUNC alphaFunction = TestFunction(c.state.alphaFunction);
-    int alphaReference = (int)c.state.alphaReference;
-    if (!c.native.alphaValid || alphaTest != c.native.alphaTest || alphaFunction != c.native.alphaFunction ||
-        alphaReference != c.native.alphaReference) {
-        SetAlphaTest(c, alphaTest, alphaFunction, alphaReference);
-        c.native.alphaTest = alphaTest;
-        c.native.alphaFunction = alphaFunction;
-        c.native.alphaReference = alphaReference;
-        c.native.alphaValid = true;
-        if (c.main)
-            PortCountersChange(PORT_CHANGE_ALPHA);
+    bool alphaTest = c.state.alphaFunction != rwALPHATESTFUNCTIONALWAYS && blend;
+    if (!c.native.alphaValid || (c.stateDirty & STATE_DIRTY_ALPHA) || alphaTest != c.native.alphaTest) {
+        GPU_TESTFUNC alphaFunction = TestFunction(c.state.alphaFunction);
+        int alphaReference = (int)c.state.alphaReference;
+        if (!c.native.alphaValid || alphaTest != c.native.alphaTest || alphaFunction != c.native.alphaFunction ||
+            alphaReference != c.native.alphaReference) {
+            SetAlphaTest(c, alphaTest, alphaFunction, alphaReference);
+            c.native.alphaTest = alphaTest;
+            c.native.alphaFunction = alphaFunction;
+            c.native.alphaReference = alphaReference;
+            c.native.alphaValid = true;
+            if (c.main)
+                PortCountersChange(PORT_CHANGE_ALPHA);
+        }
+        c.stateDirty &= (u8)~STATE_DIRTY_ALPHA;
     }
 
-    // Depth is reversed: near 1, far 0
-    GPU_TESTFUNC depthFunction = c.state.depthTest ? GPU_GEQUAL : GPU_ALWAYS;
-    GPU_WRITEMASK writeMask =
-        (GPU_WRITEMASK)((c.state.colorWriteMask & GPU_WRITE_COLOR) | (c.state.depthWrite ? GPU_WRITE_DEPTH : 0));
-    if (!c.native.depthValid || c.state.depthTest != c.native.depthTest || depthFunction != c.native.depthFunction ||
-        writeMask != c.native.writeMask) {
-        SetDepthTest(c, c.state.depthTest, depthFunction, writeMask);
-        c.native.depthTest = c.state.depthTest;
-        c.native.depthFunction = depthFunction;
-        c.native.writeMask = writeMask;
-        c.native.depthValid = true;
-        if (c.main)
-            PortCountersChange(PORT_CHANGE_DEPTH);
+    if (!c.native.depthValid || (c.stateDirty & STATE_DIRTY_DEPTH)) {
+        // Depth is reversed: near 1, far 0
+        GPU_TESTFUNC depthFunction = c.state.depthTest ? GPU_GEQUAL : GPU_ALWAYS;
+        GPU_WRITEMASK writeMask =
+            (GPU_WRITEMASK)((c.state.colorWriteMask & GPU_WRITE_COLOR) | (c.state.depthWrite ? GPU_WRITE_DEPTH : 0));
+        if (!c.native.depthValid || c.state.depthTest != c.native.depthTest || depthFunction != c.native.depthFunction ||
+            writeMask != c.native.writeMask) {
+            SetDepthTest(c, c.state.depthTest, depthFunction, writeMask);
+            c.native.depthTest = c.state.depthTest;
+            c.native.depthFunction = depthFunction;
+            c.native.writeMask = writeMask;
+            c.native.depthValid = true;
+            if (c.main)
+                PortCountersChange(PORT_CHANGE_DEPTH);
+        }
+        c.stateDirty &= (u8)~STATE_DIRTY_DEPTH;
     }
 
-    GPU_TESTFUNC stencilFunction = StencilFunction(c.state.stencilFunction);
-    GPU_STENCILOP stencilFail = StencilOperation(c.state.stencilFail);
-    GPU_STENCILOP stencilZFail = StencilOperation(c.state.stencilZFail);
-    GPU_STENCILOP stencilPass = StencilOperation(c.state.stencilPass);
-    int stencilReference = c.state.stencilReference & 0xff;
-    int stencilMask = (int)(c.state.stencilMask & 0xff);
-    int stencilWriteMask = (int)(c.state.stencilWriteMask & 0xff);
-    if (!c.native.stencilValid || c.state.stencil != c.native.stencil || stencilFunction != c.native.stencilFunction ||
-        stencilReference != c.native.stencilReference || stencilMask != c.native.stencilMask ||
-        stencilWriteMask != c.native.stencilWriteMask || stencilFail != c.native.stencilFail ||
-        stencilZFail != c.native.stencilZFail || stencilPass != c.native.stencilPass) {
-        SetStencil(c, c.state.stencil, stencilFunction, stencilReference, stencilMask, stencilWriteMask, stencilFail,
-                   stencilZFail, stencilPass);
-        c.native.stencil = c.state.stencil;
-        c.native.stencilFunction = stencilFunction;
-        c.native.stencilReference = stencilReference;
-        c.native.stencilMask = stencilMask;
-        c.native.stencilWriteMask = stencilWriteMask;
-        c.native.stencilFail = stencilFail;
-        c.native.stencilZFail = stencilZFail;
-        c.native.stencilPass = stencilPass;
-        c.native.stencilValid = true;
-        if (c.main)
-            PortCountersChange(PORT_CHANGE_STENCIL);
+    if (!c.native.stencilValid || (c.stateDirty & STATE_DIRTY_STENCIL)) {
+        if (!c.native.stencilValid || c.state.stencil || c.native.stencil) {
+            GPU_TESTFUNC stencilFunction = StencilFunction(c.state.stencilFunction);
+            GPU_STENCILOP stencilFail = StencilOperation(c.state.stencilFail);
+            GPU_STENCILOP stencilZFail = StencilOperation(c.state.stencilZFail);
+            GPU_STENCILOP stencilPass = StencilOperation(c.state.stencilPass);
+            int stencilReference = c.state.stencilReference & 0xff;
+            int stencilMask = (int)(c.state.stencilMask & 0xff);
+            int stencilWriteMask = (int)(c.state.stencilWriteMask & 0xff);
+            if (!c.native.stencilValid || c.state.stencil != c.native.stencil ||
+                stencilFunction != c.native.stencilFunction || stencilReference != c.native.stencilReference ||
+                stencilMask != c.native.stencilMask || stencilWriteMask != c.native.stencilWriteMask ||
+                stencilFail != c.native.stencilFail || stencilZFail != c.native.stencilZFail ||
+                stencilPass != c.native.stencilPass) {
+                SetStencil(c, c.state.stencil, stencilFunction, stencilReference, stencilMask, stencilWriteMask,
+                           stencilFail, stencilZFail, stencilPass);
+                c.native.stencil = c.state.stencil;
+                c.native.stencilFunction = stencilFunction;
+                c.native.stencilReference = stencilReference;
+                c.native.stencilMask = stencilMask;
+                c.native.stencilWriteMask = stencilWriteMask;
+                c.native.stencilFail = stencilFail;
+                c.native.stencilZFail = stencilZFail;
+                c.native.stencilPass = stencilPass;
+                c.native.stencilValid = true;
+                if (c.main)
+                    PortCountersChange(PORT_CHANGE_STENCIL);
+            }
+        }
+        c.stateDirty &= (u8)~STATE_DIRTY_STENCIL;
     }
 }
 
@@ -4595,10 +4901,10 @@ float SafeIm2DRhw(float value)
 void SendVertex(const RwIm2DVertex *input, const PortCameraCopyLayout *uvRemap = NULL)
 {
     C3D_ImmSendAttrib(input->x, input->y, input->z, SafeIm2DRhw(input->rhw));
-    C3D_ImmSendAttrib(((input->emissiveColor >> 16) & 0xff) / 255.0f,
-                      ((input->emissiveColor >> 8) & 0xff) / 255.0f,
-                      (input->emissiveColor & 0xff) / 255.0f,
-                      ((input->emissiveColor >> 24) & 0xff) / 255.0f);
+    C3D_ImmSendAttrib(BYTE_TO_FLOAT[(input->emissiveColor >> 16) & 0xff],
+                      BYTE_TO_FLOAT[(input->emissiveColor >> 8) & 0xff],
+                      BYTE_TO_FLOAT[input->emissiveColor & 0xff],
+                      BYTE_TO_FLOAT[(input->emissiveColor >> 24) & 0xff]);
     float u = input->u;
     float v = input->v;
     if (uvRemap)
@@ -4827,9 +5133,9 @@ bool DeferColourFilter(RenderContext &c, RwPrimitiveType type, const RwIm2DVerte
     for (int channel = 0; channel < 3; channel++)
         c.colourFilter.k[channel] += ((color >> (16 - 8 * channel)) & 0xff) / 255.0f * alpha;
     if (RENDER_DEBUG) {
-        if (c.debugFilter.sources < 2)
-            c.debugFilter.source[c.debugFilter.sources] = color;
-        c.debugFilter.sources++;
+        if (debugFilter.sources < 2)
+            debugFilter.source[debugFilter.sources] = color;
+        debugFilter.sources++;
     }
     return true;
 }
@@ -4879,6 +5185,7 @@ void DrawFillScreens(RenderContext &c)
     c.state.alphaFunction = rwALPHATESTFUNCTIONALWAYS;
     c.state.sourceBlend = rwBLENDSRCALPHA;
     c.state.destBlend = rwBLENDINVSRCALPHA;
+    c.stateDirty = STATE_DIRTY_ALL;
     DrawTexture texture = {NULL, rwFILTERNEAREST, rwTEXTUREADDRESSCLAMP, rwTEXTUREADDRESSCLAMP};
     UseProgram(c, PROGRAM_IM2D);
     ApplyRenderState(c, texture, false);
@@ -4898,6 +5205,7 @@ void DrawFillScreens(RenderContext &c)
             PortCountersDraw(GPU_TRIANGLES, 6, 6, true);
     }
     c.state = saved;
+    c.stateDirty = STATE_DIRTY_ALL;
 }
 
 // Draw the pending filter: frame * (1 + k)
@@ -4925,6 +5233,7 @@ void FlushColourFilter(RenderContext &c)
     c.state.depthWrite = false;
     c.state.stencil = false;
     c.state.alphaFunction = rwALPHATESTFUNCTIONALWAYS;
+    c.stateDirty = STATE_DIRTY_ALL;
     DrawTexture texture = {NULL, rwFILTERNEAREST, rwTEXTUREADDRESSCLAMP, rwTEXTUREADDRESSCLAMP};
     UseProgram(c, PROGRAM_IM2D);
     ApplyRenderState(c, texture, false);
@@ -4952,18 +5261,19 @@ void FlushColourFilter(RenderContext &c)
         }
         C3D_ImmDrawEnd();
         c.frameStats.filterQuads++;
-        if (RENDER_DEBUG && c.debugFilter.quads < MAX_FILTER_QUADS)
-            c.debugFilter.quad[c.debugFilter.quads++] = color;
+        if (RENDER_DEBUG && debugFilter.quads < MAX_FILTER_QUADS)
+            debugFilter.quad[debugFilter.quads++] = color;
     }
     if (RENDER_DEBUG)
-        memcpy(c.debugFilter.k, c.colourFilter.k, sizeof(c.debugFilter.k));
+        memcpy(debugFilter.k, c.colourFilter.k, sizeof(debugFilter.k));
     // Mode 9: quad colours as corner patches
     if (RENDER_DEBUG == 9) {
         C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
-        for (unsigned quad = 0; quad < c.debugFilter.quads && ReserveCommands(c, 6); quad++)
-            DrawDebugPatch(c, 8.0f * quad, c.debugFilter.quad[quad]);
+        for (unsigned quad = 0; quad < debugFilter.quads && ReserveCommands(c, 6); quad++)
+            DrawDebugPatch(c, 8.0f * quad, debugFilter.quad[quad]);
     }
     c.state = saved;
+    c.stateDirty = STATE_DIRTY_ALL;
 }
 
 bool FxBlended(const RenderState &state, bool vertexAlpha)
@@ -5214,18 +5524,22 @@ RwBool SetRenderState(RwRenderState item, void *value)
         break;
     case rwRENDERSTATESRCBLEND:
         mainContext.state.sourceBlend = (RwBlendFunction)(RwInt32)(u_native)value;
+        mainContext.stateDirty |= STATE_DIRTY_BLEND;
         break;
     case rwRENDERSTATEDESTBLEND:
         mainContext.state.destBlend = (RwBlendFunction)(RwInt32)(u_native)value;
+        mainContext.stateDirty |= STATE_DIRTY_BLEND;
         break;
     case rwRENDERSTATEVERTEXALPHAENABLE:
         mainContext.state.vertexAlpha = value != NULL;
         break;
     case rwRENDERSTATEZTESTENABLE:
         mainContext.state.depthTest = value != NULL;
+        mainContext.stateDirty |= STATE_DIRTY_DEPTH;
         break;
     case rwRENDERSTATEZWRITEENABLE:
         mainContext.state.depthWrite = value != NULL;
+        mainContext.stateDirty |= STATE_DIRTY_DEPTH;
         break;
     case rwRENDERSTATESHADEMODE:
         mainContext.state.shadeMode = (RwShadeMode)(RwInt32)(u_native)value;
@@ -5235,9 +5549,11 @@ RwBool SetRenderState(RwRenderState item, void *value)
         break;
     case rwRENDERSTATEALPHATESTFUNCTION:
         mainContext.state.alphaFunction = (RwAlphaTestFunction)(RwInt32)(u_native)value;
+        mainContext.stateDirty |= STATE_DIRTY_ALPHA;
         break;
     case rwRENDERSTATEALPHATESTFUNCTIONREF:
         mainContext.state.alphaReference = (RwUInt32)(u_native)value;
+        mainContext.stateDirty |= STATE_DIRTY_ALPHA;
         break;
     case rwRENDERSTATEFOGENABLE:
         mainContext.state.fog = value != NULL;
@@ -5253,27 +5569,35 @@ RwBool SetRenderState(RwRenderState item, void *value)
         break;
     case rwRENDERSTATESTENCILENABLE:
         mainContext.state.stencil = value != NULL;
+        mainContext.stateDirty |= STATE_DIRTY_STENCIL;
         break;
     case rwRENDERSTATESTENCILFUNCTION:
         mainContext.state.stencilFunction = (RwStencilFunction)(RwInt32)(u_native)value;
+        mainContext.stateDirty |= STATE_DIRTY_STENCIL;
         break;
     case rwRENDERSTATESTENCILFUNCTIONREF:
         mainContext.state.stencilReference = (RwInt32)(u_native)value;
+        mainContext.stateDirty |= STATE_DIRTY_STENCIL;
         break;
     case rwRENDERSTATESTENCILFUNCTIONMASK:
         mainContext.state.stencilMask = (RwUInt32)(u_native)value;
+        mainContext.stateDirty |= STATE_DIRTY_STENCIL;
         break;
     case rwRENDERSTATESTENCILFUNCTIONWRITEMASK:
         mainContext.state.stencilWriteMask = (RwUInt32)(u_native)value;
+        mainContext.stateDirty |= STATE_DIRTY_STENCIL;
         break;
     case rwRENDERSTATESTENCILFAIL:
         mainContext.state.stencilFail = (RwStencilOperation)(RwInt32)(u_native)value;
+        mainContext.stateDirty |= STATE_DIRTY_STENCIL;
         break;
     case rwRENDERSTATESTENCILZFAIL:
         mainContext.state.stencilZFail = (RwStencilOperation)(RwInt32)(u_native)value;
+        mainContext.stateDirty |= STATE_DIRTY_STENCIL;
         break;
     case rwRENDERSTATESTENCILPASS:
         mainContext.state.stencilPass = (RwStencilOperation)(RwInt32)(u_native)value;
+        mainContext.stateDirty |= STATE_DIRTY_STENCIL;
         break;
     case rwRENDERSTATETEXTUREPERSPECTIVE:
         return value != NULL;
@@ -5441,6 +5765,8 @@ void SetupView(RenderContext &c, RwCamera *camera)
     c.view.offscreen = !c.view.offscreenTarget && raster && RwRasterGetType(raster) == rwRASTERTYPECAMERATEXTURE;
     c.view.valid = !c.view.offscreen;
     c.objectValid = false;
+    c.objectNormalsValid = false;
+    c.objectCameraNormalsValid = false;
     if (c.activeProgram == PROGRAM_WORLD || c.activeProgram == PROGRAM_GRASS || c.activeProgram == PROGRAM_PED ||
         IsSkinProgram(c.activeProgram)) {
         SetMatrixUniform(c, projectionUniform, &c.view.projection[0], 4);
@@ -5453,6 +5779,65 @@ void SetupView(RenderContext &c, RwCamera *camera)
     c.uniformCache.im2dDepthValid = false;
     if (c.activeProgram == PROGRAM_IM2D)
         UpdateIm2DDepthParams(c);
+}
+
+inline bool IsIdentity3x3(const float m[3][3])
+{
+    return m[0][0] == 1.0f && m[0][1] == 0.0f && m[0][2] == 0.0f &&
+           m[1][0] == 0.0f && m[1][1] == 1.0f && m[1][2] == 0.0f &&
+           m[2][0] == 0.0f && m[2][1] == 0.0f && m[2][2] == 1.0f;
+}
+
+void UploadNormalMatrix(RenderContext &c)
+{
+    C3D_FVec rows[3];
+    for (int i = 0; i < 3; i++) {
+        rows[i].x = c.objectModel[0][i];
+        rows[i].y = c.objectModel[1][i];
+        rows[i].z = c.objectModel[2][i];
+        rows[i].w = 0.0f;
+    }
+    SetFloatUniforms(c, worldUniforms.normalMatrix, rows, 3);
+    c.objectNormalsValid = true;
+    if (c.main)
+        PortCountersUniforms(3);
+}
+
+void UploadCameraNormalMatrix(RenderContext &c)
+{
+    C3D_FVec rows[3];
+    if (IsIdentity3x3(c.objectModel)) {
+        for (int i = 0; i < 3; i++) {
+            rows[i].x = c.view.rotation[i][0];
+            rows[i].y = c.view.rotation[i][1];
+            rows[i].z = c.view.rotation[i][2];
+            rows[i].w = 0.0f;
+        }
+    } else {
+        float cameraNormal[3][3];
+        PortCameraNormalMatrix(c.view.rotation, c.objectModel, cameraNormal);
+        for (int i = 0; i < 3; i++) {
+            rows[i].x = cameraNormal[i][0];
+            rows[i].y = cameraNormal[i][1];
+            rows[i].z = cameraNormal[i][2];
+            rows[i].w = 0.0f;
+        }
+    }
+    SetFloatUniforms(c, worldUniforms.cameraNormalMatrix, rows, 3);
+    c.objectCameraNormalsValid = true;
+    if (c.main)
+        PortCountersUniforms(3);
+}
+
+// Lazily upload world or camera-space normal matrices before a draw that reads them.
+inline void EnsureObjectNormals(RenderContext &c, bool needNormals, bool needCameraNormals)
+{
+    if (!c.objectValid)
+        return;
+    if (needNormals && !c.objectNormalsValid)
+        UploadNormalMatrix(c);
+    if (needCameraNormals && !c.objectCameraNormalsValid)
+        UploadCameraNormalMatrix(c);
 }
 
 // Compose modelview and normal matrices on the CPU using float32 camera-relative translation:
@@ -5469,46 +5854,56 @@ void SetObjectMatrix(RenderContext &c, const float model[3][3], const float tran
     float scaledModel[3][3];
     float shiftedTranslation[3];
     PortWorldComposeModel(model, translation, posOffset, posScale, scaledModel, shiftedTranslation);
-    C3D_FVec rows[10];
-    float cameraNormal[3][3];
-    PortCameraNormalMatrix(c.view.rotation, model, cameraNormal);
+    C3D_FVec rows[7];
     for (int i = 0; i < 3; i++) {
-        float m[4];
-        for (int j = 0; j < 3; j++)
-            m[j] = c.view.rotation[i][0] * scaledModel[j][0] + c.view.rotation[i][1] * scaledModel[j][1] +
-                   c.view.rotation[i][2] * scaledModel[j][2];
-        m[3] = c.view.rotation[i][0] * shiftedTranslation[0] + c.view.rotation[i][1] * shiftedTranslation[1] +
-               c.view.rotation[i][2] * shiftedTranslation[2];
-        rows[i].x = m[0];
-        rows[i].y = m[1];
-        rows[i].z = m[2];
-        rows[i].w = m[3];
-        rows[4 + i].x = model[0][i];
-        rows[4 + i].y = model[1][i];
-        rows[4 + i].z = model[2][i];
-        rows[4 + i].w = 0.0f;
-        rows[7 + i] = FVec4_New(cameraNormal[i][0], cameraNormal[i][1], cameraNormal[i][2], 0.0f);
+        rows[i].x = c.view.rotation[i][0] * scaledModel[0][0] + c.view.rotation[i][1] * scaledModel[0][1] +
+                    c.view.rotation[i][2] * scaledModel[0][2];
+        rows[i].y = c.view.rotation[i][0] * scaledModel[1][0] + c.view.rotation[i][1] * scaledModel[1][1] +
+                    c.view.rotation[i][2] * scaledModel[1][2];
+        rows[i].z = c.view.rotation[i][0] * scaledModel[2][0] + c.view.rotation[i][1] * scaledModel[2][1] +
+                    c.view.rotation[i][2] * scaledModel[2][2];
+        rows[i].w = c.view.rotation[i][0] * shiftedTranslation[0] + c.view.rotation[i][1] * shiftedTranslation[1] +
+                    c.view.rotation[i][2] * shiftedTranslation[2];
     }
-    // As Mtx_Identity's last row
-    rows[3].x = 0.0f;
-    rows[3].y = 0.0f;
-    rows[3].z = 0.0f;
-    rows[3].w = 1.0f;
     memcpy(c.objectModel, model, sizeof(c.objectModel));
     memcpy(c.objectTranslation, translation, sizeof(c.objectTranslation));
     memcpy(c.objectPosOffset, posOffset, sizeof(c.objectPosOffset));
     memcpy(c.objectPosScale, posScale, sizeof(c.objectPosScale));
     c.objectValid = true;
-    // Adjacent in the shader: one write
-    if (worldUniforms.normalMatrix == worldUniforms.modelview + 4) {
-        SetFloatUniforms(c, worldUniforms.modelview, rows, 7);
-    } else {
-        SetFloatUniforms(c, worldUniforms.modelview, rows, 4);
-        SetFloatUniforms(c, worldUniforms.normalMatrix, rows + 4, 3);
+    c.objectNormalsValid = false;
+    c.objectCameraNormalsValid = false;
+
+    bool uploadNormals = c.lightsDirectional;
+    bool uploadCameraNormals = c.lightsLocal || c.activeProgram == PROGRAM_PED;
+    int mvRows = c.modelviewRow3Valid ? 3 : 4;
+    if (mvRows == 4) {
+        // As Mtx_Identity's last row
+        rows[3].x = 0.0f;
+        rows[3].y = 0.0f;
+        rows[3].z = 0.0f;
+        rows[3].w = 1.0f;
+        c.modelviewRow3Valid = true;
     }
-    SetFloatUniforms(c, worldUniforms.cameraNormalMatrix, rows + 7, 3);
-    if (c.main)
-        PortCountersUniforms(10);
+    if (uploadNormals && mvRows == 4 && worldUniforms.normalMatrix == worldUniforms.modelview + 4) {
+        for (int i = 0; i < 3; i++) {
+            rows[4 + i].x = model[0][i];
+            rows[4 + i].y = model[1][i];
+            rows[4 + i].z = model[2][i];
+            rows[4 + i].w = 0.0f;
+        }
+        SetFloatUniforms(c, worldUniforms.modelview, rows, 7);
+        c.objectNormalsValid = true;
+        if (c.main)
+            PortCountersUniforms(7);
+    } else {
+        SetFloatUniforms(c, worldUniforms.modelview, rows, mvRows);
+        if (c.main)
+            PortCountersUniforms((unsigned)mvRows);
+        if (uploadNormals)
+            UploadNormalMatrix(c);
+    }
+    if (uploadCameraNormals)
+        UploadCameraNormalMatrix(c);
 }
 
 // Record far object matrices without emitting redundant main-buffer uniform writes during listed capture
@@ -5523,12 +5918,33 @@ void SubmitFarOrMainObject(const float model[3][3], const float translation[3], 
             memcpy(mainContext.objectPosOffset, posOffset, sizeof(mainContext.objectPosOffset));
             memcpy(mainContext.objectPosScale, posScale, sizeof(mainContext.objectPosScale));
             mainContext.objectValid = true;
+            mainContext.objectNormalsValid = false;
+            mainContext.objectCameraNormalsValid = false;
             return;
         }
     } else {
         FarAppendObject(model, translation, posOffset, posScale);
     }
     SetObjectMatrix(mainContext, model, translation, posOffset, posScale);
+}
+
+inline void SetMaterialColor(RenderContext &c, RwRGBA color)
+{
+    u32 rgba;
+    memcpy(&rgba, &color, sizeof(rgba));
+    if (c.uniformCache.materialValid && c.uniformCache.materialRgba == rgba)
+        return;
+    C3D_FVec value;
+    value.x = BYTE_TO_FLOAT[color.red];
+    value.y = BYTE_TO_FLOAT[color.green];
+    value.z = BYTE_TO_FLOAT[color.blue];
+    value.w = BYTE_TO_FLOAT[color.alpha];
+    SetFloatUniforms(c, worldUniforms.materialColor, &value, 1);
+    c.uniformCache.material = value;
+    c.uniformCache.materialRgba = rgba;
+    c.uniformCache.materialValid = true;
+    if (c.main)
+        PortCountersUniforms(1);
 }
 
 void SetUniform(RenderContext &c, int id, C3D_FVec &cached, bool &valid, float x, float y, float z, float w)
@@ -5621,13 +6037,13 @@ void ReportDebug(RenderContext &c)
              (long)debugClearMode, Milli(c.view.fogScale * 1000.0f), Milli(c.view.fogOffset), RENDER_DEBUG);
     fprintf(file, "colour view: %s\n", detail);
     // Filter sources and quads as ARGB
-    const DebugFilter &f = c.debugFilter;
+    const DebugFilter &f = debugFilter;
     fprintf(file, "colour filter: sources=%u src=%08lx,%08lx k=%d,%d,%d quads=%u quad=%08lx,%08lx,%08lx\n",
             f.sources, (unsigned long)f.source[0], (unsigned long)f.source[1], Milli(f.k[0]), Milli(f.k[1]),
             Milli(f.k[2]), f.quads, (unsigned long)f.quad[0],
             (unsigned long)f.quad[1], (unsigned long)f.quad[2]);
-    for (int i = 0; i < c.debugDrawCount; i++) {
-        const DebugDraw &d = c.debugDraws[i];
+    for (int i = 0; i < debugDrawCount; i++) {
+        const DebugDraw &d = debugDraws[i];
         fprintf(file,
                 "colour draw %d: %s vertex=%u,%u,%u,%u material=%u,%u,%u,%u lit=%d ambient=%d surfaceA=%d "
                 "indices=%lu fog=%d valpha=%d tex=%d talpha=%d blend=%d/%d z=%d/%d\n",
@@ -5636,21 +6052,23 @@ void ReportDebug(RenderContext &c)
                 Milli(d.surfaceAmbient), (unsigned long)d.indices, d.fog, d.vertexAlpha, d.textured,
                 d.textureAlpha, (int)d.sourceBlend, (int)d.destBlend, d.depthTest, d.depthWrite);
     }
+    static const RwV3d ZERO_DIR = {0.0f, 0.0f, 0.0f};
+    static const RwRGBAReal ZERO_COL = {0.0f, 0.0f, 0.0f, 0.0f};
     for (int i = 0; i < PORT_DRAW_CLASSES; i++) {
-        const DebugClass &record = c.debugClasses[i];
+        const DebugClass &record = debugClasses[i];
         if (!record.draws)
             continue;
+        const RwV3d &dir0 = record.lights.directionals > 0 ? record.lights.direction[0] : ZERO_DIR;
+        const RwRGBAReal &col0 = record.lights.directionals > 0 ? record.lights.color[0] : ZERO_COL;
         snprintf(detail, sizeof(detail),
                  "%s draws=%u lit=%d dirs=%d ambient=%d,%d,%d dir0=%d,%d,%d col0=%d,%d,%d surface=%d,%d "
                  "material=%u,%u,%u,%u balance=%d fog=%d valpha=%d talpha=%d tex=%d blend=%d/%d atest=%d/%lu "
                  "z=%d/%d cull=%d",
                  names[i], record.draws, record.lit, record.lights.directionals, Milli(record.lights.ambient.red),
                  Milli(record.lights.ambient.green), Milli(record.lights.ambient.blue),
-                 Milli(record.lights.direction[0].x), Milli(record.lights.direction[0].y),
-                 Milli(record.lights.direction[0].z), Milli(record.lights.color[0].red),
-                 Milli(record.lights.color[0].green), Milli(record.lights.color[0].blue), record.color.red,
-                 record.color.green, record.color.blue, record.color.alpha, Milli(record.balance), record.fog,
-                 record.vertexAlpha, record.textureAlpha, record.textured, (int)record.sourceBlend,
+                 Milli(dir0.x), Milli(dir0.y), Milli(dir0.z), Milli(col0.red), Milli(col0.green), Milli(col0.blue),
+                 record.color.red, record.color.green, record.color.blue, record.color.alpha, Milli(record.balance),
+                 record.fog, record.vertexAlpha, record.textureAlpha, record.textured, (int)record.sourceBlend,
                  (int)record.destBlend, (int)record.alphaFunction, (unsigned long)record.alphaReference,
                  record.depthTest, record.depthWrite, (int)record.cullMode);
         fprintf(file, "colour class: %s\n", detail);
@@ -5659,7 +6077,7 @@ void ReportDebug(RenderContext &c)
     // Whole files only: a capture may stop mid-write
     remove(path);
     rename(temporary, path);
-    memset(c.debugClasses, 0, sizeof(c.debugClasses));
+    memset(debugClasses, 0, sizeof(debugClasses));
 }
 
 // Log scene counters for frames with world draws
@@ -5731,6 +6149,7 @@ void PortRenderSetCameraCopy(bool enabled)
 
 void PortRenderSetVramTexEnabled(bool enabled)
 {
+    PortRenderCollectFarList();
     vramTexEnabled = enabled;
     if (!enabled) {
         ClearVramPendingQueue();
@@ -6183,6 +6602,9 @@ void PortRenderSetWheelSet(const RwMatrix *const *ltms, int count)
     if (count > 1)
         SetFloatUniforms(mainContext, wheelRowsUniform, rows + 7, (count - 1) * 7);
     mainContext.objectValid = false;
+    mainContext.modelviewRow3Valid = true;
+    mainContext.objectNormalsValid = true;
+    mainContext.objectCameraNormalsValid = false;
     if (mainContext.main)
         PortCountersUniforms(count * 7);
 }
@@ -6268,6 +6690,28 @@ void PortRenderSetColorWriteMask(RwUInt32 mask)
 {
     FlushColourFilter(mainContext);
     mainContext.state.colorWriteMask = (RwUInt8)(mask & GPU_WRITE_COLOR);
+    mainContext.stateDirty |= STATE_DIRTY_DEPTH;
+}
+
+inline void CopyActiveLights(PortWorldLights &dst, const PortWorldLights &src)
+{
+    dst.ambient = src.ambient;
+    int dirCount = src.directionals < PORT_MAX_DIRECTIONALS ? src.directionals : PORT_MAX_DIRECTIONALS;
+    if (dirCount < 0)
+        dirCount = 0;
+    int locCount = src.locals < PORT_MAX_LOCALS ? src.locals : PORT_MAX_LOCALS;
+    if (locCount < 0)
+        locCount = 0;
+    dst.directionals = dirCount;
+    dst.locals = locCount;
+    dst.directionalsDropped = src.directionalsDropped;
+    dst.localsDropped = src.localsDropped;
+    if (dirCount > 0) {
+        memcpy(dst.direction, src.direction, (size_t)dirCount * sizeof(RwV3d));
+        memcpy(dst.color, src.color, (size_t)dirCount * sizeof(RwRGBAReal));
+    }
+    if (locCount > 0)
+        memcpy(dst.local, src.local, (size_t)locCount * sizeof(PortLocalLight));
 }
 
 void SetWorldLights(RenderContext &c, const PortWorldLights *lights)
@@ -6277,10 +6721,8 @@ void SetWorldLights(RenderContext &c, const PortWorldLights *lights)
     c.lightsDirectional = lights && lights->directionals > 0;
     c.lightsLocal = lights && lights->locals > 0;
     c.localCount = lights ? lights->locals : 0;
-    c.currentLightsValid = lights != NULL;
-    if (lights)
-        c.currentLights = *lights;
     if (!lights) {
+        c.currentLightsValid = false;
         if (hadLocals) {
             SetIntUniform(c, worldUniforms.localLoop, 0, 0, 1, 0);
             c.uniformCache.lightsValid = false;
@@ -6288,9 +6730,16 @@ void SetWorldLights(RenderContext &c, const PortWorldLights *lights)
         return;
     }
     int count = lights->directionals < PORT_MAX_DIRECTIONALS ? lights->directionals : PORT_MAX_DIRECTIONALS;
-    if (c.uniformCache.lightsValid && SameLights(*lights, c.uniformCache.lights, count))
+    if (c.uniformCache.lightsValid && SameLights(*lights, c.uniformCache.lights, count)) {
+        if (!c.currentLightsValid) {
+            CopyActiveLights(c.currentLights, *lights);
+            c.currentLightsValid = true;
+        }
         return;
-    c.uniformCache.lights = *lights;
+    }
+    CopyActiveLights(c.currentLights, *lights);
+    c.currentLightsValid = true;
+    CopyActiveLights(c.uniformCache.lights, *lights);
     c.uniformCache.lightsValid = true;
     SetFloatUniform(c, worldUniforms.ambient, lights->ambient.red, lights->ambient.green, lights->ambient.blue, 0.0f);
     C3D_FVec directions[PORT_MAX_DIRECTIONALS];
@@ -6348,7 +6797,7 @@ void RestoreFarBreakState(bool hadObject)
     PortWorldLights lightsCopy;
     const PortWorldLights *lightsPtr = NULL;
     if (mainContext.currentLightsValid) {
-        lightsCopy = mainContext.currentLights;
+        CopyActiveLights(lightsCopy, mainContext.currentLights);
         lightsPtr = &lightsCopy;
     }
     mainContext.uniformCache.lightsValid = false;
@@ -6360,43 +6809,62 @@ void RestoreFarBreakState(bool hadObject)
 void PortRenderSetLights(const PortWorldLights *lights)
 {
     PortWorldLights resolved;
+    const PortWorldLights *effective = lights;
     if (lights) {
         mainContext.frameStats.locals += lights->locals;
         mainContext.frameStats.localsDropped += lights->localsDropped;
         mainContext.frameStats.directionalsDropped += lights->directionalsDropped;
-        resolved = *lights;
-        float origin[3] = {mainContext.view.origin.x, mainContext.view.origin.y, mainContext.view.origin.z};
-        for (int i = 0; i < resolved.locals; i++) {
-            PortLocalLight &light = resolved.local[i];
-            PortCameraPoint(mainContext.view.rotation, origin, light.position, light.position);
-            PortCameraVector(mainContext.view.rotation, light.direction, light.direction);
-            float length = sqrtf(light.direction[0] * light.direction[0] + light.direction[1] * light.direction[1] +
-                                 light.direction[2] * light.direction[2]);
-            if (length > 0.0f)
-                for (int j = 0; j < 3; j++)
-                    light.direction[j] /= length;
+        if (lights->locals > 0) {
+            CopyActiveLights(resolved, *lights);
+            float origin[3] = {mainContext.view.origin.x, mainContext.view.origin.y, mainContext.view.origin.z};
+            for (int i = 0; i < resolved.locals; i++) {
+                PortLocalLight &light = resolved.local[i];
+                PortCameraPoint(mainContext.view.rotation, origin, light.position, light.position);
+                PortCameraVector(mainContext.view.rotation, light.direction, light.direction);
+                float length = sqrtf(light.direction[0] * light.direction[0] + light.direction[1] * light.direction[1] +
+                                     light.direction[2] * light.direction[2]);
+                if (length > 0.0f) {
+                    float invLength = 1.0f / length;
+                    for (int j = 0; j < 3; j++)
+                        light.direction[j] *= invLength;
+                }
+            }
+            effective = &resolved;
         }
     }
-    if (RENDER_DEBUG && lights)
-        mainContext.debugLights = resolved;
+    if (RENDER_DEBUG && effective)
+        CopyActiveLights(debugLights, *effective);
     if (farVerify.recording) {
-        FarLightsRecord record;
-        record.present = lights != NULL;
-        if (lights)
-            record.lights = resolved;
-        FarAppend(FAR_RECORD_LIGHTS, record);
+        bool sameAsRecorded = false;
+        if (farVerify.recordedLightsSynced) {
+            if (!effective) {
+                sameAsRecorded = !mainContext.lightsLit && mainContext.localCount == 0 &&
+                                 !mainContext.currentLightsValid;
+            } else if (mainContext.lightsLit && mainContext.currentLightsValid) {
+                int count = effective->directionals < PORT_MAX_DIRECTIONALS ? effective->directionals
+                                                                            : PORT_MAX_DIRECTIONALS;
+                sameAsRecorded = SameLights(*effective, mainContext.currentLights, count);
+            }
+        }
+        if (!sameAsRecorded) {
+            FarAppendLights(effective);
+            if (farVerify.recording)
+                farVerify.recordedLightsSynced = true;
+        }
         if (farVerify.listActive && farVerify.recording) {
-            mainContext.lightsLit = lights != NULL;
-            mainContext.lightsDirectional = lights && lights->directionals > 0;
-            mainContext.lightsLocal = lights && lights->locals > 0;
-            mainContext.localCount = lights ? lights->locals : 0;
-            mainContext.currentLightsValid = lights != NULL;
-            if (lights)
-                mainContext.currentLights = resolved;
+            if (!sameAsRecorded) {
+                mainContext.lightsLit = effective != NULL;
+                mainContext.lightsDirectional = effective && effective->directionals > 0;
+                mainContext.lightsLocal = effective && effective->locals > 0;
+                mainContext.localCount = effective ? effective->locals : 0;
+                mainContext.currentLightsValid = effective != NULL;
+                if (effective)
+                    CopyActiveLights(mainContext.currentLights, *effective);
+            }
             return;
         }
     }
-    SetWorldLights(mainContext, lights ? &resolved : NULL);
+    SetWorldLights(mainContext, effective);
 }
 
 void SetDayNight(RenderContext &c, RwReal balance)
@@ -6406,6 +6874,8 @@ void SetDayNight(RenderContext &c, RwReal balance)
 
 void PortRenderSetDayNight(RwReal balance)
 {
+    if (!memcmp(&balance, &mainContext.dayNightBalance, sizeof(balance)))
+        return;
     FarAppend(FAR_RECORD_DAY_NIGHT, balance);
     SetDayNight(mainContext, balance);
 }
@@ -6565,6 +7035,22 @@ void ApplyPlainPass(RenderContext &c, bool fog)
     }
 }
 
+inline void SetPassFloat4(RenderContext &c, int id, C3D_FVec &cached, bool &valid, const float v[4])
+{
+    if (valid && cached.x == v[0] && cached.y == v[1] && cached.z == v[2] && cached.w == v[3])
+        return;
+    C3D_FVec value;
+    value.x = v[0];
+    value.y = v[1];
+    value.z = v[2];
+    value.w = v[3];
+    SetFloatUniforms(c, id, &value, 1);
+    cached = value;
+    valid = true;
+    if (c.main)
+        PortCountersUniforms(1);
+}
+
 // The car pipeline terms of one draw
 // - env map: unit 2 and TEV stage 1
 // - specular: shader only, lit draws
@@ -6593,29 +7079,44 @@ void ApplyPass(RenderContext &c, bool lit)
             NoteVramTextureUse(data);
         LogPass(c, pass.envNormal ? PASS_LOG_NORMAL : PASS_LOG_UV, pass.envTexture, data);
         C3D_Tex *texture = &data->texture;
-        u32 param = texture->param;
-        RwTextureFilterMode filter = RwTextureGetFilterMode(pass.envTexture);
-        bool linear = filter == rwFILTERLINEAR || filter == rwFILTERMIPLINEAR || filter == rwFILTERLINEARMIPLINEAR;
-        bool mipLinear = filter == rwFILTERLINEARMIPNEAREST || filter == rwFILTERLINEARMIPLINEAR;
-        C3D_TexSetFilter(texture, linear ? GPU_LINEAR : GPU_NEAREST, linear ? GPU_LINEAR : GPU_NEAREST);
-        C3D_TexSetFilterMipmap(texture, mipLinear ? GPU_LINEAR : GPU_NEAREST);
-        C3D_TexSetWrap(texture, WrapMode(RwTextureGetAddressingU(pass.envTexture)),
-                       WrapMode(RwTextureGetAddressingV(pass.envTexture)));
-        if (!c.passTextureValid || texture != c.passTexture || texture->param != param) {
-            BindTexture(c, 2, texture);
-            c.passTexture = texture;
-            c.passTextureValid = true;
+        const RwUInt32 filterAddr = pass.envTexture->filterAddressing;
+        if (!c.passTextureValid || texture != c.passTexture || filterAddr != c.passTextureFilterAddr) {
+            RwTextureFilterMode filter = RwTextureGetFilterMode(pass.envTexture);
+            bool linear = filter == rwFILTERLINEAR || filter == rwFILTERMIPLINEAR || filter == rwFILTERLINEARMIPLINEAR;
+            bool mipLinear = filter == rwFILTERLINEARMIPNEAREST || filter == rwFILTERLINEARMIPLINEAR;
+            GPU_TEXTURE_FILTER_PARAM filt = linear ? GPU_LINEAR : GPU_NEAREST;
+            GPU_TEXTURE_FILTER_PARAM mipFilt = mipLinear ? GPU_LINEAR : GPU_NEAREST;
+            u32 param = ComputeTexParam(data->baseParam, filt, filt, mipFilt,
+                                        WrapMode(RwTextureGetAddressingU(pass.envTexture)),
+                                        WrapMode(RwTextureGetAddressingV(pass.envTexture)));
+            if (!c.passTextureValid || texture != c.passTexture || param != c.passTextureParam) {
+                if (c.direct.active) {
+                    c.boundUnits |= (u8)BIT(2);
+                    u32 addr = data->physAddress ? data->physAddress : osConvertVirtToPhys(texture->data);
+                    EmitTextureWords(c, 2, texture, texture->border, texture->dim, param, texture->lodParam,
+                                     (u8)(texture->fmt & 0xF), addr);
+                } else {
+                    texture->param = param;
+                    BindTexture(c, 2, texture);
+                }
+                c.passTexture = texture;
+                c.passTextureParam = param;
+                c.passTextureValid = true;
+            }
+            c.passTextureFilterAddr = filterAddr;
         }
-        SetUniform(c, worldUniforms.envU, c.uniformCache.envU, c.uniformCache.envUValid, pass.envU[0], pass.envU[1],
-                   pass.envU[2], pass.envU[3]);
-        SetUniform(c, worldUniforms.envV, c.uniformCache.envV, c.uniformCache.envVValid, pass.envV[0], pass.envV[1],
-                   pass.envV[2], pass.envV[3]);
-        SetUniform(c, worldUniforms.envW, c.uniformCache.envW, c.uniformCache.envWValid, pass.envW[0], pass.envW[1],
-                   pass.envW[2], pass.envW[3]);
+        SetPassFloat4(c, worldUniforms.envU, c.uniformCache.envU, c.uniformCache.envUValid, pass.envU);
+        SetPassFloat4(c, worldUniforms.envV, c.uniformCache.envV, c.uniformCache.envVValid, pass.envV);
+        SetPassFloat4(c, worldUniforms.envW, c.uniformCache.envW, c.uniformCache.envWValid, pass.envW);
         // ApplyCombiner rebuilds on a fog change
-        if (!c.passStages || c.passBlend != pass.blend || c.passCoefficient != pass.coefficient ||
-            c.passDiffuseEnv != pass.diffuseEnv || c.passFog != c.native.fog || c.passFogColor != c.native.fogColor)
+        if (!c.passStages || !c.lastEnvColorValid || c.lastEnvColor[0] != pass.blend ||
+            c.lastEnvColor[1] != pass.coefficient || c.passDiffuseEnv != pass.diffuseEnv || c.passFog != c.native.fog ||
+            c.passFogColor != c.native.fogColor) {
             SetPassStages(c, pass);
+            c.lastEnvColor[0] = pass.blend;
+            c.lastEnvColor[1] = pass.coefficient;
+            c.lastEnvColorValid = true;
+        }
     } else {
         RestoreStages(c);
     }
@@ -6623,35 +7124,53 @@ void ApplyPass(RenderContext &c, bool lit)
         LogPass(c, PASS_LOG_SPECULAR, NULL, NULL);
         // Camera space, as the view rotation
         const RwV3d &toLight = pass.specularToLight;
-        float *l = c.passLight.direction;
-        float *h = c.passLight.half;
-        if (!c.passLight.valid || c.passLight.view != c.viewSerial ||
-            memcmp(&c.passLight.toLight, &toLight, sizeof(toLight))) {
-            for (int i = 0; i < 3; i++)
-                l[i] = c.view.rotation[i][0] * toLight.x + c.view.rotation[i][1] * toLight.y +
-                       c.view.rotation[i][2] * toLight.z;
-            float length = sqrtf(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]);
-            if (length > 0.0f)
+        if (!c.lastSpecToLightValid || !c.passLight.valid || c.passLight.view != c.viewSerial ||
+            c.lastSpecToLight.x != toLight.x || c.lastSpecToLight.y != toLight.y || c.lastSpecToLight.z != toLight.z) {
+            float *l = c.passLight.direction;
+            float *h = c.passLight.half;
+            if (!c.passLight.valid || c.passLight.view != c.viewSerial || c.passLight.toLight.x != toLight.x ||
+                c.passLight.toLight.y != toLight.y || c.passLight.toLight.z != toLight.z) {
                 for (int i = 0; i < 3; i++)
-                    l[i] /= length;
-            // Viewer at infinity: toward -z
-            h[0] = l[0];
-            h[1] = l[1];
-            h[2] = l[2] - 1.0f;
-            length = sqrtf(h[0] * h[0] + h[1] * h[1] + h[2] * h[2]);
-            if (length > 0.0f)
-                for (int i = 0; i < 3; i++)
-                    h[i] /= length;
-            c.passLight.toLight = toLight;
-            c.passLight.view = c.viewSerial;
-            c.passLight.valid = true;
+                    l[i] = c.view.rotation[i][0] * toLight.x + c.view.rotation[i][1] * toLight.y +
+                           c.view.rotation[i][2] * toLight.z;
+                float length = sqrtf(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]);
+                if (length > 0.0f)
+                    for (int i = 0; i < 3; i++)
+                        l[i] /= length;
+                // Viewer at infinity: toward -z
+                h[0] = l[0];
+                h[1] = l[1];
+                h[2] = l[2] - 1.0f;
+                length = sqrtf(h[0] * h[0] + h[1] * h[1] + h[2] * h[2]);
+                if (length > 0.0f)
+                    for (int i = 0; i < 3; i++)
+                        h[i] /= length;
+                c.passLight.toLight = toLight;
+                c.passLight.view = c.viewSerial;
+                c.passLight.valid = true;
+            }
+            const float dirVec[4] = {l[0], l[1], l[2], 0.0f};
+            const float halfVec[4] = {h[0], h[1], h[2], 0.0f};
+            SetPassFloat4(c, worldUniforms.specularDirection, c.uniformCache.specularDirection,
+                          c.uniformCache.specularDirectionValid, dirVec);
+            SetPassFloat4(c, worldUniforms.specularHalf, c.uniformCache.specularHalf, c.uniformCache.specularHalfValid,
+                          halfVec);
+            c.lastSpecToLight = toLight;
+            c.lastSpecToLightValid = true;
         }
-        SetUniform(c, worldUniforms.specularDirection, c.uniformCache.specularDirection,
-                   c.uniformCache.specularDirectionValid, l[0], l[1], l[2], 0.0f);
-        SetUniform(c, worldUniforms.specularHalf, c.uniformCache.specularHalf, c.uniformCache.specularHalfValid,
-                   h[0], h[1], h[2], 0.0f);
-        SetUniform(c, worldUniforms.specularColor, c.uniformCache.specularColor, c.uniformCache.specularColorValid,
-                   pass.specularColor[0], pass.specularColor[1], pass.specularColor[2], pass.specularPower);
+        if (!c.lastSpecColorValid || c.lastSpecColor[0] != pass.specularColor[0] ||
+            c.lastSpecColor[1] != pass.specularColor[1] || c.lastSpecColor[2] != pass.specularColor[2] ||
+            c.lastSpecColor[3] != pass.specularPower) {
+            const float specVec[4] = {pass.specularColor[0], pass.specularColor[1], pass.specularColor[2],
+                                      pass.specularPower};
+            SetPassFloat4(c, worldUniforms.specularColor, c.uniformCache.specularColor,
+                          c.uniformCache.specularColorValid, specVec);
+            c.lastSpecColor[0] = specVec[0];
+            c.lastSpecColor[1] = specVec[1];
+            c.lastSpecColor[2] = specVec[2];
+            c.lastSpecColor[3] = specVec[3];
+            c.lastSpecColorValid = true;
+        }
     }
     bool envNormal = envMap && pass.envNormal;
     SetPassBools(c, envMap, envNormal, envNormal || specular, specular);
@@ -6675,7 +7194,6 @@ struct ResolvedDraw {
 
 struct FarDrawRecord {
     PortWorldMesh mesh;
-    RenderState state;
     ResolvedDraw draw;
 };
 
@@ -6717,8 +7235,8 @@ void ResolveDraw(RenderContext &c, const PortWorldMesh &mesh, const DrawTexture 
     }
     draw.geometry.repeats = vpath.percent == 200 ? 2 : 1;
     draw.geometry.narrow = false;
-    draw.geometry.vertexAddress = osConvertVirtToPhys(mesh.vertices);
-    draw.geometry.indexAddress = osConvertVirtToPhys(mesh.indices);
+    draw.geometry.vertexAddress = mesh.vertexPhysAddr ? mesh.vertexPhysAddr : osConvertVirtToPhys(mesh.vertices);
+    draw.geometry.indexAddress = mesh.indexPhysAddr ? mesh.indexPhysAddr : osConvertVirtToPhys(mesh.indices);
     // Packed vertex layouts fix stride and component count; float meshes select 4 or 5
     if (PortWorldLayoutPacked(mesh.vertexLayout)) {
         draw.geometry.layout = mesh.vertexLayout;
@@ -6767,11 +7285,11 @@ void RecordDebugDraw(RenderContext &c, const PortWorldMesh &mesh, bool lit, bool
     // Worker replay contexts leave debug state untouched and never dereference mesh pointers
     if (!c.main)
         return;
-    DebugClass &record = c.debugClasses[mesh.drawClass];
+    DebugClass &record = debugClasses[mesh.drawClass];
     record.draws++;
     record.lit = lit;
     record.directionals = lit && mesh.directionals && c.lightsDirectional;
-    record.lights = c.debugLights;
+    record.lights = debugLights;
     record.color = mesh.color;
     record.surfaceAmbient = mesh.surfaceAmbient;
     record.surfaceDiffuse = mesh.surfaceDiffuse;
@@ -6787,12 +7305,12 @@ void RecordDebugDraw(RenderContext &c, const PortWorldMesh &mesh, bool lit, bool
     record.depthTest = c.state.depthTest;
     record.depthWrite = c.state.depthWrite;
     record.cullMode = c.state.cullMode;
-    if (c.debugDrawCount < DEBUG_DRAWS) {
-        DebugDraw &draw = c.debugDraws[c.debugDrawCount++];
+    if (debugDrawCount < DEBUG_DRAWS) {
+        DebugDraw &draw = debugDraws[debugDrawCount++];
         draw.drawClass = mesh.drawClass;
         draw.vertex = MeshVertexColor(mesh, mesh.indices[0]);
         draw.material = mesh.color;
-        draw.ambient = lit ? c.debugLights.ambient.red : -1.0f;
+        draw.ambient = lit ? debugLights.ambient.red : -1.0f;
         draw.surfaceAmbient = mesh.surfaceAmbient;
         draw.indices = mesh.numIndices;
         draw.lit = lit;
@@ -6809,12 +7327,11 @@ void RecordDebugDraw(RenderContext &c, const PortWorldMesh &mesh, bool lit, bool
 
 bool WriteDraw(RenderContext &c, const PortWorldMesh &mesh, const ResolvedDraw &draw)
 {
+    c.state.vertexAlpha = mesh.vertexAlpha;
     ApplyResolvedRenderState(c, draw.texture, true, draw.fogStage, draw.cull, draw.blendPass);
     SetBoolUniforms(c, draw.lit, draw.directionals, c.dayNightBalance >= 0.0f, c.state.fog, draw.locals,
                     mesh.infinityDepth);
-    SetUniform(c, worldUniforms.materialColor, c.uniformCache.material, c.uniformCache.materialValid,
-               mesh.color.red / 255.0f, mesh.color.green / 255.0f, mesh.color.blue / 255.0f,
-               mesh.color.alpha / 255.0f);
+    SetMaterialColor(c, mesh.color);
     SetUniform(c, worldUniforms.surface, c.uniformCache.surface, c.uniformCache.surfaceValid,
                mesh.surfaceAmbient, mesh.surfaceDiffuse, 0.0f, 0.0f);
     SetUniform(c, worldUniforms.shading, c.uniformCache.shading, c.uniformCache.shadingValid, c.dayNightBalance,
@@ -6825,6 +7342,7 @@ bool WriteDraw(RenderContext &c, const PortWorldMesh &mesh, const ResolvedDraw &
     ApplyPlainPass(c, draw.fogStage);
     if (draw.grass)
         SetFloatUniform(c, grassBendUniform, mesh.bend, mesh.bend, 0.0f, 0.0f);
+    EnsureObjectNormals(c, draw.directionals, draw.locals);
     RecordDebugDraw(c, mesh, draw.lit, draw.textureAlpha, draw.textured);
     return WriteDirect(c, mesh, draw.geometry);
 }
@@ -6886,7 +7404,148 @@ void ResetFarContext()
     farVerify.context.main = false;
 }
 
-void ReplayFarRecords(RenderContext &c, const PortFarRecords &records, u32 stopWord, int *stopRecord)
+// Queue a VRAM residence candidate on Core 2 without mutating shared RasterData.
+void NoteFarVramCandidate(RasterData *data)
+{
+    if (!data || farVerify.vramCandidateCount >= FAR_MAX_VRAM_CANDIDATES)
+        return;
+    if (!data->allocated || data->cameraCopy || data->offscreenTarget)
+        return;
+    bool wantNote = false;
+    if (data->vramGameTex) {
+        wantNote = data->vramLastUsedFrame != farVerify.frameSerial;
+    } else if (vramTexEnabled && !data->vram && !data->vramNoPromote && !data->vramQueued && !data->substituted &&
+               !data->pixels && data->gpuBytes >= 16u && (data->gpuBytes & 15u) == 0u &&
+               data->gpuBytes <= PORT_VRAM_TEX_MAX_SINGLE_BYTES) {
+        wantNote = data->vramLastUsedFrame != farVerify.frameSerial;
+    }
+    if (!wantNote)
+        return;
+    for (unsigned i = 0; i < farVerify.vramCandidateCount; i++) {
+        if (farVerify.vramCandidates[i] == data)
+            return;
+    }
+    farVerify.vramCandidates[farVerify.vramCandidateCount++] = data;
+}
+
+// Replay queued VRAM texture use tracking safely on Core 0 after Core 2 joins.
+void DrainFarVramCandidates()
+{
+    if (frameActive) {
+        for (unsigned i = 0; i < farVerify.vramCandidateCount; i++)
+            NoteVramTextureUse(farVerify.vramCandidates[i]);
+    }
+    farVerify.vramCandidateCount = 0;
+}
+
+// Expand one compact static far-LOD atomic into direct GPU draw commands on Core 2.
+void ReplayFarAtomic(RenderContext &c, const PortFarAtomicRecord &record, u32 stopWord, bool *stopped, bool trackVram)
+{
+    static const RwRGBA WHITE_COLOR = {255, 255, 255, 255};
+    static const RwRGBA OPAQUE_BLACK_COLOR = {0, 0, 0, 255};
+    PortFarInstanceView inst;
+    PortPipeGetFarInstanceView(record.instance, &inst);
+    if (!inst.vertices || !inst.indices || !inst.meshes || !inst.numMeshes)
+        return;
+    float translation[3] = {
+        -c.view.origin.x + record.position[0],
+        -c.view.origin.y + record.position[1],
+        -c.view.origin.z + record.position[2],
+    };
+    SetObjectMatrix(c, record.model, translation, inst.pack.posOffset, inst.pack.posScale);
+    if (c.direct.lost)
+        return;
+    if (PortGpuWords(c.writer) > stopWord) {
+        *stopped = true;
+        return;
+    }
+    SetDayNight(c, record.dayNightBalance);
+    RwCullMode savedCull = c.state.cullMode;
+    c.state.cullMode = (RwCullMode)record.cullMode;
+
+    const bool lit = (record.flags & PORT_FAR_ATOMIC_LIT) != 0;
+    const bool textured = (record.flags & PORT_FAR_ATOMIC_TEXTURED) != 0;
+    const bool modulate = (record.flags & PORT_FAR_ATOMIC_MODULATE) != 0;
+    const bool unlitBuilding = (record.flags & PORT_FAR_ATOMIC_UNLIT_BUILDING) != 0;
+    const bool unlitNotPrelit = (record.flags & PORT_FAR_ATOMIC_UNLIT_NOT_PRELIT) != 0;
+
+    PortWorldMesh mesh;
+    mesh.drawClass = (PortDrawClass)record.drawClass;
+    mesh.vertices = inst.vertices;
+    mesh.vertexPhysAddr = inst.vertexPhysAddr;
+    mesh.vertexLayout = inst.vertexLayout;
+    if (inst.pack.packed) {
+        mesh.uvScale[0] = inst.pack.uvScale[0];
+        mesh.uvScale[1] = inst.pack.uvScale[1];
+        mesh.uvOffset[0] = inst.pack.uvOffset[0];
+        mesh.uvOffset[1] = inst.pack.uvOffset[1];
+    } else {
+        mesh.uvScale[0] = 0.0f;
+        mesh.uvScale[1] = 0.0f;
+        mesh.uvOffset[0] = 0.0f;
+        mesh.uvOffset[1] = 0.0f;
+    }
+    mesh.stateTexture = false;
+    mesh.lit = lit;
+    mesh.directionals = inst.normals;
+    mesh.rows = false;
+    mesh.grassBend = false;
+    mesh.bend = 0.0f;
+    mesh.lastingIndices = true;
+    mesh.lastingVertices = true;
+    mesh.skinned = false;
+    mesh.infinityDepth = false;
+
+    bool counted = false;
+    for (RwUInt16 i = 0; i < inst.numMeshes; i++) {
+        const PortFarMeshView &source = inst.meshes[i];
+        RpMaterial *material = source.material;
+        if (!material || !source.numIndices)
+            continue;
+        mesh.indices = inst.indices + source.firstIndex;
+        mesh.indexPhysAddr = inst.indicesPhysAddr ? inst.indicesPhysAddr + source.firstIndex * sizeof(RwUInt16) : 0;
+        mesh.numVertices = counted ? 0 : inst.numVertices;
+        mesh.numIndices = source.numIndices;
+        mesh.primitive = source.primitive;
+        mesh.color = modulate ? material->color : WHITE_COLOR;
+        mesh.surfaceAmbient = material->surfaceProps.ambient;
+        mesh.surfaceDiffuse = material->surfaceProps.diffuse;
+        mesh.vertexAlpha = source.vertexAlpha || material->color.alpha != 255;
+        mesh.texture = textured ? material->texture : NULL;
+        if (unlitBuilding)
+            mesh.color = WHITE_COLOR;
+        if (unlitNotPrelit) {
+            mesh.texture = NULL;
+            mesh.color = OPAQUE_BLACK_COLOR;
+        }
+        RwRaster *raster = mesh.texture ? RwTextureGetRaster(mesh.texture) : NULL;
+        if (SkipCameraTexture(c, raster))
+            continue;
+        DrawTexture texture;
+        texture.data = GetRasterData(raster);
+        texture.filter = mesh.texture ? RwTextureGetFilterMode(mesh.texture) : rwFILTERLINEAR;
+        texture.addressU = mesh.texture ? RwTextureGetAddressingU(mesh.texture) : rwTEXTUREADDRESSWRAP;
+        texture.addressV = mesh.texture ? RwTextureGetAddressingV(mesh.texture) : rwTEXTUREADDRESSWRAP;
+        if (trackVram && texture.data)
+            NoteFarVramCandidate(texture.data);
+        ResolvedDraw resolved;
+        ResolveDraw(c, mesh, texture, false, resolved);
+        if (!resolved.plain)
+            continue;
+        if (WriteDraw(c, mesh, resolved))
+            counted = true;
+        if (c.direct.lost)
+            break;
+        if (PortGpuWords(c.writer) > stopWord) {
+            *stopped = true;
+            break;
+        }
+    }
+    c.state.cullMode = savedCull;
+    SetDayNight(c, -1.0f);
+}
+
+void ReplayFarRecords(RenderContext &c, const PortFarRecords &records, u32 stopWord, int *stopRecord, bool trackVram)
 {
     size_t cursor = 0;
     uint32_t tag, bytes;
@@ -6897,15 +7556,55 @@ void ReplayFarRecords(RenderContext &c, const PortFarRecords &records, u32 stopW
         if (tag == FAR_RECORD_OBJECT && bytes == sizeof(FarObjectRecord)) {
             const FarObjectRecord *object = (const FarObjectRecord *)data;
             SetObjectMatrix(c, object->model, object->translation, object->posOffset, object->posScale);
-        } else if (tag == FAR_RECORD_LIGHTS && bytes == sizeof(FarLightsRecord)) {
-            const FarLightsRecord *lights = (const FarLightsRecord *)data;
-            SetWorldLights(c, lights->present ? &lights->lights : NULL);
+        } else if (tag == FAR_RECORD_LIGHTS && bytes >= 4) {
+            const uint8_t *p = (const uint8_t *)data;
+            if (!p[0]) {
+                SetWorldLights(c, NULL);
+            } else if (bytes >= sizeof(FarLightsHeader)) {
+                FarLightsHeader hdr;
+                memcpy(&hdr, p, sizeof(hdr));
+                int dirCount = hdr.directionals <= PORT_MAX_DIRECTIONALS ? hdr.directionals : PORT_MAX_DIRECTIONALS;
+                int locCount = hdr.locals <= PORT_MAX_LOCALS ? hdr.locals : PORT_MAX_LOCALS;
+                size_t expected = sizeof(FarLightsHeader) +
+                                  (size_t)dirCount * (sizeof(RwV3d) + sizeof(RwRGBAReal)) +
+                                  (size_t)locCount * sizeof(PortLocalLight);
+                if (bytes == expected) {
+                    PortWorldLights lights;
+                    lights.ambient = hdr.ambient;
+                    lights.directionals = dirCount;
+                    lights.locals = locCount;
+                    lights.directionalsDropped = 0;
+                    lights.localsDropped = 0;
+                    const uint8_t *src = p + sizeof(FarLightsHeader);
+                    if (dirCount > 0) {
+                        memcpy(lights.direction, src, (size_t)dirCount * sizeof(RwV3d));
+                        src += (size_t)dirCount * sizeof(RwV3d);
+                        memcpy(lights.color, src, (size_t)dirCount * sizeof(RwRGBAReal));
+                        src += (size_t)dirCount * sizeof(RwRGBAReal);
+                    }
+                    if (locCount > 0)
+                        memcpy(lights.local, src, (size_t)locCount * sizeof(PortLocalLight));
+                    SetWorldLights(c, &lights);
+                }
+            }
         } else if (tag == FAR_RECORD_DAY_NIGHT && bytes == sizeof(RwReal)) {
             SetDayNight(c, *(const RwReal *)data);
+        } else if (tag == FAR_RECORD_STATE && bytes == sizeof(RenderState)) {
+            memcpy(&c.state, data, sizeof(c.state));
+            c.stateDirty = STATE_DIRTY_ALL;
         } else if (tag == FAR_RECORD_DRAW && bytes == sizeof(FarDrawRecord)) {
             const FarDrawRecord *record = (const FarDrawRecord *)data;
-            c.state = record->state;
             WriteDraw(c, record->mesh, record->draw);
+        } else if (tag == FAR_RECORD_ATOMIC && bytes == sizeof(PortFarAtomicRecord)) {
+            const PortFarAtomicRecord *record = (const PortFarAtomicRecord *)data;
+            bool stopped = false;
+            ReplayFarAtomic(c, *record, stopWord, &stopped, trackVram);
+            if (c.direct.lost)
+                return;
+            if (stopped) {
+                *stopRecord = index;
+                return;
+            }
         }
         if (c.direct.lost)
             return;
@@ -6951,16 +7650,20 @@ void AccountFarList()
     if (!farVerify.broken) {
         farVerify.listStats.listed++;
         farVerify.listStats.draws += farVerify.drawCount;
+        farVerify.listStats.atomics += farVerify.atomicCount;
     }
 }
 
 void ReplayFarListOnMain()
 {
     ResetFarContext();
+    farVerify.vramCandidateCount = 0;
+    farVerify.frameSerial = frameSerial;
     unsigned long long started = PortCountersNow();
     int ignored;
-    ReplayFarRecords(farVerify.context, farVerify.records, 0xffffffffu, &ignored);
+    ReplayFarRecords(farVerify.context, farVerify.records, 0xffffffffu, &ignored, true);
     farVerify.listStats.replayTicks += PortCountersNow() - started;
+    DrainFarVramCandidates();
     CloseFarList();
     AccountFarList();
     InvalidateFarState(mainContext);
@@ -6971,7 +7674,7 @@ void ReplayFarJob(void *)
     ResetFarContext();
     unsigned long long started = svcGetSystemTick();
     int ignored;
-    ReplayFarRecords(farVerify.context, farVerify.records, 0xffffffffu, &ignored);
+    ReplayFarRecords(farVerify.context, farVerify.records, 0xffffffffu, &ignored, true);
     farVerify.jobReplayTicks = svcGetSystemTick() - started;
     CloseFarList();
 }
@@ -6985,6 +7688,9 @@ void CollectFarList()
     farVerify.listPending = false;
     farVerify.listStats.waitTicks += waited;
     farVerify.listStats.replayTicks += farVerify.jobReplayTicks;
+    DrainFarVramCandidates();
+    if (!gspHasGpuRight())
+        return;
     AccountFarList();
 }
 
@@ -6994,12 +7700,15 @@ void DeferFarList()
         return;
     farVerify.listActive = false;
     farVerify.recording = false;
+    farVerify.recordingPaused = false;
     if (farVerify.drawCount == 0) {
         if (farVerify.records.used > 0)
             InvalidateFarState(mainContext);
         return;
     }
     SendPart(mainContext, &__C3D_Context.gxQueue);
+    farVerify.vramCandidateCount = 0;
+    farVerify.frameSerial = frameSerial;
     if (PortSkinJobsFarStart(ReplayFarJob, NULL)) {
         farVerify.listPending = true;
         InvalidateFarState(mainContext);
@@ -7017,6 +7726,7 @@ void FlushFarList()
         return;
     farVerify.listActive = false;
     farVerify.recording = false;
+    farVerify.recordingPaused = false;
     if (farVerify.drawCount == 0) {
         if (farVerify.records.used > 0)
             InvalidateFarState(mainContext);
@@ -7030,18 +7740,19 @@ void ReportFarList()
 {
     FarListStats &stats = farVerify.listStats;
     unsigned long long draws = stats.listed ? stats.draws / stats.listed : 0;
+    unsigned long long atomics = stats.listed ? stats.atomics / stats.listed : 0;
     unsigned long long words = stats.listed ? stats.words / stats.listed : 0;
     unsigned long long replay = stats.frames ? stats.replayTicks * 1000000ULL / SYSCLOCK_ARM11 / stats.frames : 0;
     unsigned long long wait = stats.frames ? stats.waitTicks * 1000000ULL / SYSCLOCK_ARM11 / stats.frames : 0;
     char detail[256];
     snprintf(detail, sizeof(detail),
-             "frames=%u listed=%u draws=%lu words=%lu breaks=%u (plain=%u program=%u direct=%u im=%u part=%u full=%u) "
-             "replay=%luus wait=%luus",
-             stats.frames, stats.listed, (unsigned long)draws, (unsigned long)words, stats.breaks,
-             stats.breaksByReason[FAR_BREAK_PLAIN], stats.breaksByReason[FAR_BREAK_PROGRAM],
+             "frames=%u listed=%u draws=%lu atomics=%lu words=%lu breaks=%u (plain=%u program=%u direct=%u im=%u "
+             "part=%u full=%u) replay=%luus wait=%luus",
+             stats.frames, stats.listed, (unsigned long)draws, (unsigned long)atomics, (unsigned long)words,
+             stats.breaks, stats.breaksByReason[FAR_BREAK_PLAIN], stats.breaksByReason[FAR_BREAK_PROGRAM],
              stats.breaksByReason[FAR_BREAK_DIRECT], stats.breaksByReason[FAR_BREAK_IM],
-             stats.breaksByReason[FAR_BREAK_PART], stats.breaksByReason[FAR_BREAK_FULL],
-             (unsigned long)replay, (unsigned long)wait);
+             stats.breaksByReason[FAR_BREAK_PART], stats.breaksByReason[FAR_BREAK_FULL], (unsigned long)replay,
+             (unsigned long)wait);
     PortDiagEvent("far list", detail);
     memset(&stats, 0, sizeof(stats));
 }
@@ -7059,6 +7770,7 @@ void ReportFarVerify()
     unsigned recorded = stats.recorded;
     unsigned long long records = recorded ? stats.records / recorded : 0;
     unsigned long long draws = recorded ? stats.draws / recorded : 0;
+    unsigned long long atomics = recorded ? stats.atomics / recorded : 0;
     unsigned long long words = recorded ? stats.words / recorded : 0;
     unsigned long long replay = recorded ? stats.replayTicks * 1000000ULL / SYSCLOCK_ARM11 / recorded : 0;
     unsigned breaks = 0;
@@ -7066,10 +7778,10 @@ void ReportFarVerify()
         breaks += stats.breaks[reason];
     char detail[256];
     snprintf(detail, sizeof(detail),
-             "frames=%u recorded=%u records=%lu draws=%lu words=%lu equal=%u mismatch=%u moved=%u breaks=%u "
-             "(plain=%u program=%u direct=%u im=%u part=%u full=%u) replay=%luus",
-             stats.frames, stats.recorded, (unsigned long)records, (unsigned long)draws, (unsigned long)words,
-             stats.equal, stats.mismatch, stats.moved, breaks, stats.breaks[FAR_BREAK_PLAIN],
+             "frames=%u recorded=%u records=%lu draws=%lu atomics=%lu words=%lu equal=%u mismatch=%u moved=%u "
+             "breaks=%u (plain=%u program=%u direct=%u im=%u part=%u full=%u) replay=%luus",
+             stats.frames, stats.recorded, (unsigned long)records, (unsigned long)draws, (unsigned long)atomics,
+             (unsigned long)words, stats.equal, stats.mismatch, stats.moved, breaks, stats.breaks[FAR_BREAK_PLAIN],
              stats.breaks[FAR_BREAK_PROGRAM], stats.breaks[FAR_BREAK_DIRECT], stats.breaks[FAR_BREAK_IM],
              stats.breaks[FAR_BREAK_PART], stats.breaks[FAR_BREAK_FULL], (unsigned long)replay);
     PortDiagEvent("far verify", detail);
@@ -7082,6 +7794,7 @@ void PortRenderSetFarVerify(bool enabled)
 {
     farVerify.enabled = enabled;
     farVerify.recording = false;
+    farVerify.recordingPaused = false;
     farVerify.broken = false;
     farVerify.totalFrames = 0;
     memset(&farVerify.stats, 0, sizeof(farVerify.stats));
@@ -7094,6 +7807,7 @@ void PortRenderSetFarList(int mode)
     farVerify.listModeExplicit = true;
     farVerify.listMode = PortFarEffectiveListMode((unsigned)mode, farVerify.core2Available);
     farVerify.recording = false;
+    farVerify.recordingPaused = false;
     farVerify.listActive = false;
     memset(&farVerify.listStats, 0, sizeof(farVerify.listStats));
 }
@@ -7102,8 +7816,10 @@ void PortRenderFarBegin()
 {
     CollectFarList();
     farVerify.recording = false;
+    farVerify.recordingPaused = false;
     farVerify.broken = false;
     farVerify.listActive = false;
+    farVerify.vramCandidateCount = 0;
     bool stereoActive = frameStereoActive || stereoState.active || stereoOutputActive || stereoReplaying ||
                         stereo3dSlices.active || stereo2dSlices.active || mainContext.view.eyes > 1;
     if (stereoActive)
@@ -7150,7 +7866,21 @@ void PortRenderFarBegin()
         PortFarEffectiveListMode(farVerify.listMode, farVerify.core2Available) != PORT_FAR_LIST_INLINE;
     farVerify.recordCount = 0;
     farVerify.drawCount = 0;
+    farVerify.atomicCount = 0;
     farVerify.wordReserve = 0;
+    farVerify.frameSerial = frameSerial;
+    memcpy(&farVerify.lastRecordedState, &mainContext.state, sizeof(RenderState));
+    farVerify.lastRecordedStateValid = true;
+    if (!mainContext.lightsLit && mainContext.localCount == 0 && !mainContext.currentLightsValid) {
+        farVerify.recordedLightsSynced = true;
+    } else if (mainContext.lightsLit && mainContext.currentLightsValid && mainContext.uniformCache.lightsValid) {
+        int count = mainContext.currentLights.directionals < PORT_MAX_DIRECTIONALS
+                        ? mainContext.currentLights.directionals
+                        : PORT_MAX_DIRECTIONALS;
+        farVerify.recordedLightsSynced = SameLights(mainContext.currentLights, mainContext.uniformCache.lights, count);
+    } else {
+        farVerify.recordedLightsSynced = false;
+    }
     PortFarRecordsReset(farVerify.records);
     farVerify.start = mainContext;
     memcpy(farVerify.startFloats, mainContext.floatUniforms, sizeof(farVerify.startFloats));
@@ -7162,6 +7892,7 @@ void PortRenderFarBegin()
 
 void PortRenderFarEnd()
 {
+    farVerify.recordingPaused = false;
     if (farVerify.listMode) {
         // Mode 2 offloads intact far-pass command generation to a background worker job
         if (farVerify.listMode == PORT_FAR_LIST_WORKER)
@@ -7173,12 +7904,13 @@ void PortRenderFarEnd()
         ResetFarContext();
         unsigned long long started = PortCountersNow();
         int ignored;
-        ReplayFarRecords(farVerify.context, farVerify.records, 0xffffffffu, &ignored);
+        ReplayFarRecords(farVerify.context, farVerify.records, 0xffffffffu, &ignored, false);
         unsigned long long replayTicks = PortCountersNow() - started;
         u32 farWords = PortGpuWords(farVerify.context.writer);
         farVerify.stats.recorded++;
         farVerify.stats.records += farVerify.recordCount;
         farVerify.stats.draws += farVerify.drawCount;
+        farVerify.stats.atomics += farVerify.atomicCount;
         farVerify.stats.words += farWords;
         farVerify.stats.replayTicks += replayTicks;
         farVerify.recording = false;
@@ -7200,7 +7932,7 @@ void PortRenderFarEnd()
                     int record = -1;
                     if (word < farWords) {
                         ResetFarContext();
-                        ReplayFarRecords(farVerify.context, farVerify.records, word, &record);
+                        ReplayFarRecords(farVerify.context, farVerify.records, word, &record, false);
                     }
                     u32 farWord = word < farWords ? farVerify.farBuffer[word] : 0;
                     u32 mainWord = word < mainWords ? farVerify.mainBuffer[farVerify.mainOffset + word] : 0;
@@ -7220,6 +7952,79 @@ void PortRenderFarEnd()
         ReportFarList();
     if (farVerify.enabled && farVerify.stats.frames >= 300)
         ReportFarVerify();
+}
+
+bool PortRenderFarCanSubmitAtomic()
+{
+    return farVerify.recording && !farVerify.broken && !RENDER_DEBUG && PortRenderWorldReady() &&
+           mainContext.direct.active && !mainContext.renderPassSet && !mainContext.colourFilter.pending &&
+           mainContext.activeProgram == PROGRAM_WORLD && !mainContext.pedLightBound &&
+           mainContext.native.scissorValid && mainContext.native.scissorMode == SCISSOR_OFF &&
+           mainContext.direct.frame && mainContext.view.eyes == 1 && !mainContext.view.offscreenTarget &&
+           !bottomPassActive && mainContext.dayNightBalance < 0.0f;
+}
+
+PortFarAtomicResult PortRenderSubmitFarAtomic(const PortFarAtomicRecord &record, bool cullBackface, RwUInt16 numMeshes,
+                                              RwUInt32 numVertices, RwUInt32 totalIndices)
+{
+    if (!PortRenderFarCanSubmitAtomic() || !numMeshes)
+        return PORT_FAR_ATOMIC_REJECTED;
+    if (!cullBackface && mainContext.state.cullMode != rwCULLMODECULLBACK)
+        return PORT_FAR_ATOMIC_REJECTED;
+    bool stateChanged = !farVerify.lastRecordedStateValid;
+    if (!stateChanged) {
+        farVerify.lastRecordedState.vertexAlpha = mainContext.state.vertexAlpha;
+        stateChanged = memcmp(&mainContext.state, &farVerify.lastRecordedState, sizeof(RenderState)) != 0;
+    }
+    if (stateChanged) {
+        void *stateSlot = FarReserve(FAR_RECORD_STATE, sizeof(RenderState));
+        if (!stateSlot)
+            return PORT_FAR_ATOMIC_REJECTED;
+        memcpy(stateSlot, &mainContext.state, sizeof(RenderState));
+        memcpy(&farVerify.lastRecordedState, &mainContext.state, sizeof(RenderState));
+        farVerify.lastRecordedStateValid = true;
+    }
+    const u32 reserve = FAR_WORDS_PER_OBJECT_RESERVE + (u32)numMeshes * FAR_WORDS_PER_DRAW_RESERVE;
+    PortFarAtomicRecord *slot =
+        (PortFarAtomicRecord *)FarReserveWithBudget(FAR_RECORD_ATOMIC, (uint32_t)sizeof(PortFarAtomicRecord), reserve,
+                                                    (u32)numMeshes);
+    if (!slot)
+        return PORT_FAR_ATOMIC_REJECTED;
+    *slot = record;
+    slot->cullMode = cullBackface ? (RwUInt8)mainContext.state.cullMode : (RwUInt8)rwCULLMODECULLNONE;
+    farVerify.atomicCount++;
+    if (farVerify.listActive && farVerify.recording) {
+        mainContext.objectValid = false;
+        mainContext.frameStats.draws += numMeshes;
+        mainContext.frameStats.vertices += numVertices;
+        mainContext.frameStats.indices += totalIndices;
+        return PORT_FAR_ATOMIC_QUEUED;
+    }
+    return PORT_FAR_ATOMIC_VERIFY;
+}
+
+void PortRenderFarPauseRecording(bool paused)
+{
+    if (paused) {
+        if (farVerify.recording && !farVerify.listActive) {
+            farVerify.recording = false;
+            farVerify.recordingPaused = true;
+        }
+    } else if (farVerify.recordingPaused) {
+        farVerify.recordingPaused = false;
+        if (!farVerify.broken)
+            farVerify.recording = true;
+    }
+}
+
+void PortRenderCollectFarList()
+{
+    if (farVerify.recording)
+        FarBreak(FAR_BREAK_PART);
+    else if (farVerify.recordingPaused)
+        farVerify.broken = true;
+    if (farVerify.listPending)
+        CollectFarList();
 }
 
 void PortRenderSetPass(const PortRenderPass *pass)
@@ -7262,18 +8067,23 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         (RENDER_DEBUG == 8 && mesh.drawClass != PORT_DRAW_ATOMIC))
         return true;
     bool grass = mesh.grassBend && grassProgramReady;
-    bool pedFrag = !grass && !mainContext.view.offscreenTarget && PortVfxGetFragLighting() &&
-                   !PortRenderStereoActive() && pedProgramReady &&
-                   pedLightReady && mesh.skinned && mesh.lit && mesh.directionals && mainContext.lightsLit &&
-                   mainContext.currentLightsValid && !mainContext.renderPassSet && !RENDER_DEBUG;
-    UseProgram(mainContext, grass ? PROGRAM_GRASS : (pedFrag ? PROGRAM_PED : PROGRAM_WORLD));
-    if (!pedFrag)
-        UnbindPedLightEnv(mainContext);
-    // Direct command writes support mono world draws on topTarget without ped fragment lighting
-    if (!pedFrag && !mainContext.view.offscreenTarget && mainContext.direct.frame && mainContext.view.eyes == 1)
-        EnterDirect(mainContext);
-    else
-        ExitDirect(mainContext);
+    bool pedFrag = mesh.skinned && !grass && !mainContext.view.offscreenTarget && PortVfxGetFragLighting() &&
+                   !PortRenderStereoActive() && pedProgramReady && pedLightReady && mesh.lit && mesh.directionals &&
+                   mainContext.lightsLit && mainContext.currentLightsValid && !mainContext.renderPassSet &&
+                   !RENDER_DEBUG;
+    if (grass || pedFrag || mainContext.activeProgram != PROGRAM_WORLD || !mainContext.direct.active ||
+        mainContext.pedLightBound || mainContext.view.offscreenTarget || bottomPassActive ||
+        !mainContext.native.scissorValid || mainContext.native.scissorMode != SCISSOR_OFF ||
+        !mainContext.direct.frame || mainContext.view.eyes != 1) {
+        UseProgram(mainContext, grass ? PROGRAM_GRASS : (pedFrag ? PROGRAM_PED : PROGRAM_WORLD));
+        if (!pedFrag)
+            UnbindPedLightEnv(mainContext);
+        // Direct command writes support mono world draws on topTarget without ped fragment lighting
+        if (!pedFrag && !mainContext.view.offscreenTarget && mainContext.direct.frame && mainContext.view.eyes == 1)
+            EnterDirect(mainContext);
+        else
+            ExitDirect(mainContext);
+    }
 
     DrawTexture texture;
     if (mesh.stateTexture) {
@@ -7300,8 +8110,24 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         else if (!resolved.plain)
             FarBreak(FAR_BREAK_PLAIN);
         else {
-            FarDrawRecord record = {mesh, mainContext.state, resolved};
-            FarAppend(FAR_RECORD_DRAW, record);
+            bool stateChanged = !farVerify.lastRecordedStateValid;
+            if (!stateChanged) {
+                farVerify.lastRecordedState.vertexAlpha = mainContext.state.vertexAlpha;
+                stateChanged = memcmp(&mainContext.state, &farVerify.lastRecordedState, sizeof(RenderState)) != 0;
+            }
+            if (stateChanged) {
+                void *stateSlot = FarReserve(FAR_RECORD_STATE, sizeof(RenderState));
+                if (stateSlot) {
+                    memcpy(stateSlot, &mainContext.state, sizeof(RenderState));
+                    memcpy(&farVerify.lastRecordedState, &mainContext.state, sizeof(RenderState));
+                    farVerify.lastRecordedStateValid = true;
+                }
+            }
+            FarDrawRecord *recordSlot = (FarDrawRecord *)FarReserve(FAR_RECORD_DRAW, sizeof(FarDrawRecord));
+            if (recordSlot) {
+                recordSlot->mesh = mesh;
+                recordSlot->draw = resolved;
+            }
             listed = farVerify.listMode && farVerify.recording;
         }
     }
@@ -7363,14 +8189,14 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
 
     bool offscreenShadow = mainContext.view.offscreenTarget != NULL;
     bool lit = !offscreenShadow && mesh.lit && mainContext.lightsLit;
-    SetBoolUniforms(mainContext, lit, lit && mesh.directionals && mainContext.lightsDirectional,
+    bool drawDirectionals = lit && mesh.directionals && mainContext.lightsDirectional;
+    bool drawLocals = lit && mesh.directionals && mainContext.lightsLocal;
+    SetBoolUniforms(mainContext, lit, drawDirectionals,
                     !offscreenShadow && mainContext.dayNightBalance >= 0.0f,
                     !offscreenShadow && mainContext.state.fog,
-                    lit && mesh.directionals && mainContext.lightsLocal,
+                    drawLocals,
                     !offscreenShadow && mesh.infinityDepth);
-    SetUniform(mainContext, worldUniforms.materialColor, mainContext.uniformCache.material,
-               mainContext.uniformCache.materialValid, mesh.color.red / 255.0f, mesh.color.green / 255.0f,
-               mesh.color.blue / 255.0f, mesh.color.alpha / 255.0f);
+    SetMaterialColor(mainContext, mesh.color);
     SetUniform(mainContext, worldUniforms.surface, mainContext.uniformCache.surface,
                mainContext.uniformCache.surfaceValid, mesh.surfaceAmbient, mesh.surfaceDiffuse, 0.0f, 0.0f);
     SetUniform(mainContext, worldUniforms.shading, mainContext.uniformCache.shading,
@@ -7379,6 +8205,7 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     // Grass vertices carry raw float UVs and skip packed 16-bit UV scaling
     if (!grass)
         SetUvTransform(mainContext, mesh);
+    EnsureObjectNormals(mainContext, drawDirectionals, drawLocals || pedFrag);
     if (timing)
         stage = PortCountersStage(PORT_STAGE_UNIFORMS, stage);
     // Configure vehicle environment-map and specular state when not using per-fragment ped shading
@@ -7390,11 +8217,11 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         SetFloatUniform(mainContext, grassBendUniform, mesh.bend, mesh.bend, 0.0f, 0.0f);
     if (RENDER_DEBUG) {
         SetBoolUniform(mainContext, worldUniforms.lightOnly, RENDER_DEBUG == 4);
-        DebugClass &record = mainContext.debugClasses[mesh.drawClass];
+        DebugClass &record = debugClasses[mesh.drawClass];
         record.draws++;
         record.lit = lit;
-        record.directionals = lit && mesh.directionals && mainContext.lightsDirectional;
-        record.lights = mainContext.debugLights;
+        record.directionals = drawDirectionals;
+        record.lights = debugLights;
         record.color = mesh.color;
         record.surfaceAmbient = mesh.surfaceAmbient;
         record.surfaceDiffuse = mesh.surfaceDiffuse;
@@ -7410,12 +8237,12 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
         record.depthTest = mainContext.state.depthTest;
         record.depthWrite = mainContext.state.depthWrite;
         record.cullMode = mainContext.state.cullMode;
-        if (mainContext.debugDrawCount < DEBUG_DRAWS) {
-            DebugDraw &draw = mainContext.debugDraws[mainContext.debugDrawCount++];
+        if (debugDrawCount < DEBUG_DRAWS) {
+            DebugDraw &draw = debugDraws[debugDrawCount++];
             draw.drawClass = mesh.drawClass;
             draw.vertex = MeshVertexColor(mesh, mesh.indices[0]);
             draw.material = mesh.color;
-            draw.ambient = lit ? mainContext.debugLights.ambient.red : -1.0f;
+            draw.ambient = lit ? debugLights.ambient.red : -1.0f;
             draw.surfaceAmbient = mesh.surfaceAmbient;
             draw.indices = mesh.numIndices;
             draw.lit = lit;
@@ -7527,8 +8354,9 @@ void PortRenderSetSkinLights(const PortWorldLights *lights)
     mainContext.frameStats.locals += lights->locals;
     mainContext.frameStats.localsDropped += lights->localsDropped;
     mainContext.frameStats.directionalsDropped += lights->directionalsDropped;
+    mainContext.uniformCache.lightsValid = false;
     PortWorldLights &resolved = mainContext.currentLights;
-    resolved = *lights;
+    CopyActiveLights(resolved, *lights);
     float origin[3] = {mainContext.view.origin.x, mainContext.view.origin.y, mainContext.view.origin.z};
     for (int i = 0; i < resolved.locals; i++) {
         PortLocalLight &light = resolved.local[i];
@@ -7536,9 +8364,11 @@ void PortRenderSetSkinLights(const PortWorldLights *lights)
         PortCameraVector(mainContext.view.rotation, light.direction, light.direction);
         float length = sqrtf(light.direction[0] * light.direction[0] + light.direction[1] * light.direction[1] +
                              light.direction[2] * light.direction[2]);
-        if (length > 0.0f)
+        if (length > 0.0f) {
+            float invLength = 1.0f / length;
             for (int j = 0; j < 3; j++)
-                light.direction[j] /= length;
+                light.direction[j] *= invLength;
+        }
     }
 }
 
@@ -7599,8 +8429,8 @@ bool PortRenderDrawSkinMesh(const PortSkinMesh &mesh)
 
     // Upload shared skin uniforms (c5..c93)
     unsigned uniformCount = 2;
-    C3D_FVUnifSet(GPU_VERTEX_SHADER, skinUniforms.materialColor, mesh.color.red / 255.0f, mesh.color.green / 255.0f,
-                  mesh.color.blue / 255.0f, mesh.color.alpha / 255.0f);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, skinUniforms.materialColor, BYTE_TO_FLOAT[mesh.color.red],
+                  BYTE_TO_FLOAT[mesh.color.green], BYTE_TO_FLOAT[mesh.color.blue], BYTE_TO_FLOAT[mesh.color.alpha]);
     C3D_FVUnifSet(GPU_VERTEX_SHADER, skinUniforms.shading, 0.0f, mainContext.view.fogScale, mainContext.view.fogOffset,
                   0.0f);
     bool offscreenShadow = mainContext.view.offscreenTarget != NULL;
@@ -7788,7 +8618,7 @@ void CreateCameraTexture(RwRaster *raster, RasterData *data, bool alpha)
         PortDiagEvent("renderer", "camera textures are placeholders without storage");
     reported = true;
     data->alpha = alpha;
-    rasterData[raster] = *data;
+    LinkRasterData(raster, data);
 }
 
 // Log a refused non-texture raster
@@ -7817,6 +8647,8 @@ RwBool RasterCreate(void *, void *rasterIn, RwInt32 flags)
         raster->stride = 0;
         return TRUE;
     }
+    if (rasterPluginOffset < 0)
+        return FALSE;
     if (raster->depth == 0)
         raster->depth = 32;
     raster->depth = 32;
@@ -7827,22 +8659,23 @@ RwBool RasterCreate(void *, void *rasterIn, RwInt32 flags)
                  (format & rwRASTERFORMATPIXELFORMATMASK) == rwRASTERFORMAT4444 ||
                  (format & rwRASTERFORMATPIXELFORMATMASK) == rwRASTERFORMAT1555;
     RwUInt32 levels = pendingDecodedLevels ? pendingDecodedLevels : ((format & rwRASTERFORMATMIPMAP) ? 16 : 1);
-    RasterData data;
+    RasterData *data = RWPLUGINOFFSET(RasterData, raster, rasterPluginOffset);
+    InitRasterData(data, raster);
     if (raster->cType == rwRASTERTYPECAMERATEXTURE && raster->width > 0 && raster->height > 0) {
-        CreateCameraTexture(raster, &data, alpha);
+        CreateCameraTexture(raster, data, alpha);
         return TRUE;
     }
     // Only plain textures may degrade when pool space runs out
     bool allowDegrade = raster->cType == rwRASTERTYPETEXTURE && !suppressTextureDegrade;
-    if (!CreateGpuTexture(raster, &data, levels, alpha, allowDegrade)) {
+    if (!CreateGpuTexture(raster, data, levels, alpha, allowDegrade)) {
         if (raster->cType != rwRASTERTYPETEXTURE)
             ReportRefusedRaster(raster, flags);
         return FALSE;
     }
     if (!(flags & rwRASTERDONTALLOCATE)) {
-        FillGpuTexture(&data);
+        FillGpuTexture(data);
     }
-    rasterData[raster] = data;
+    LinkRasterData(raster, data);
     return TRUE;
 }
 
@@ -7885,29 +8718,24 @@ RwBool RasterDestroy(void *, void *rasterIn, RwInt32)
     if (farVerify.listPending)
         CollectFarList();
     RwRaster *raster = (RwRaster *)rasterIn;
-    std::map<RwRaster *, RasterData>::iterator found = rasterData.find(raster);
-    ForgetBoundRaster(mainContext, raster, found != rasterData.end() ? &found->second : NULL);
+    RasterData *data = FindRasterData(raster);
+    ForgetBoundRaster(mainContext, raster, data);
     // Clear cached environment-map raster pointer before releasing raster storage
     mainContext.passRaster = NULL;
     mainContext.passRasterData = NULL;
-    if (found != rasterData.end()) {
-        RasterData &data = found->second;
-        if (data.refillSlot >= 0) {
-            PortTexCacheForgetSubstituted(raster, data.refillSlot);
-            data.refillSlot = -1;
+    if (data) {
+        if (data->refillSlot >= 0) {
+            PortTexCacheForgetSubstituted(raster, data->refillSlot);
+            data->refillSlot = -1;
         }
-        if (data.substituted) {
-            data.substituted = false;
+        if (data->substituted) {
+            data->substituted = false;
             substitutedNow--;
             PortMemoryTextureSubstituted(-1);
         }
-        ReleaseRaster(data);
-        rasterData.erase(found);
+        ReleaseRaster(*data);
+        UnlinkRasterData(raster, data);
     }
-    // Clear direct-mapped hash slot before erasing the rasterData map node
-    RasterSlot &slot = RasterSlotOf(raster);
-    if (slot.raster == raster)
-        slot.raster = NULL;
     return TRUE;
 }
 
@@ -7975,8 +8803,11 @@ RwBool RasterUnlock(void *, void *rasterIn, RwInt32)
     RasterData *data = GetRasterData(raster);
     if (!data || !raster->cpPixels)
         return FALSE;
-    if ((data->lockAccess & rwRASTERLOCKWRITE) && !data->vram && !data->cameraCopy)
+    if ((data->lockAccess & rwRASTERLOCKWRITE) && !data->vram && !data->cameraCopy) {
+        if (farVerify.recording || farVerify.recordingPaused || farVerify.listPending)
+            PortRenderCollectFarList();
         UploadRGBA(mainContext, data, data->lockedLevel, data->pixels, raster->width, raster->height);
+    }
     raster->width = raster->originalWidth;
     raster->height = raster->originalHeight;
     raster->stride = raster->originalStride;
@@ -8031,6 +8862,7 @@ bool EnsureCameraCopyStorage(RasterData *data, const PortCameraCopyLayout &layou
     }
     C3D_TexSetWrap(&data->texture, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
     C3D_TexSetFilter(&data->texture, GPU_NEAREST, GPU_NEAREST);
+    SyncRasterTexCache(data);
     data->levels = 1;
     data->gpuBytes = (RwUInt32)layout.totalBytes;
     data->allocated = true;
@@ -8164,6 +8996,8 @@ s64 SlotDeadlineTick()
 // - re-anchors immediately on missed targets and steps stereo 2<->3 VBlank hysteresis
 void PaceFrame()
 {
+    if (!gspHasGpuRight() || PortSuspendExiting())
+        return;
     u64 entered = svcGetSystemTick();
     paceEnteredTick = entered;
     u32 now = C3D_FrameCounter(0);
@@ -8190,6 +9024,8 @@ void PaceFrame()
     // As C3D_FrameSync: vblank callback runs before the wake
     bool waited = false;
     while ((s32)(C3D_FrameCounter(0) - nextFrameVBlank) < 0) {
+        if (!gspHasGpuRight() || PortSuspendExiting())
+            return;
         gspWaitForAnyEvent();
         waited = true;
     }
@@ -8210,6 +9046,8 @@ void PaceFrame()
 // - prevents overwriting the front buffer or dropping a queued gspPresentBuffer swap
 void WaitPresentLatched()
 {
+    if (!gspHasGpuRight() || PortSuspendExiting())
+        return;
     for (int i = 0; i < MAX_PRESENT_WAITS && gspIsPresentPending(GFX_TOP); i++)
         gspWaitForVBlank0();
     if (bottomOutputActive) {
@@ -8234,7 +9072,7 @@ void ApplyTop2DModeBeforeFrame()
         suppressedTop2DMode = -1;
     int effectiveRequest = (requested == suppressedTop2DMode) ? PORT_TOP_2D_NORMAL : requested;
     int desired = PortTop2DResolveEffectiveMode(effectiveRequest, stereoState.active, wideOutputSupported);
-    if (desired == activeTop2DMode && topTarget != NULL)
+    if (desired == activeTop2DMode && topTarget != NULL && (!PortTop2DUsesWideOutput(desired) || gfxIsWide()))
         return;
 
     // Wait for pending frame queue work and GSP present latches before resizing top targets.
@@ -8291,6 +9129,8 @@ void ApplyStereoModeBeforeFrame()
 
 void ClearBottomCpuBackbuffers()
 {
+    if (!gspHasGpuRight() || PortSuspendExiting())
+        return;
     gfxSetScreenFormat(GFX_BOTTOM, GSP_RGB565_OES);
     gfxSetDoubleBuffering(GFX_BOTTOM, true);
     for (int w = 0; w < MAX_PRESENT_WAITS && gspIsPresentPending(GFX_BOTTOM); w++)
@@ -8360,6 +9200,13 @@ void BindStereoTargetPrefix(C3D_RenderTarget *target, float stereoX, float stere
     // Flush target framebuffer, viewport, scissor, and stereo uniform before recording or replaying
     C3Di_UpdateContext();
     if (splitPrefix) {
+        if (!stereoReplaying) {
+            PortSkinJobsJoinDrawn();
+            if (transientUsed > parts.flushed) {
+                FlushForGpu(transientBuffer + parts.flushed, transientUsed - parts.flushed);
+                parts.flushed = transientUsed;
+            }
+        }
         EnsureGxQueueRoom(4);
         C3D_FrameSplit(GX_CMDLIST_FLUSH);
     }
@@ -8405,6 +9252,24 @@ void ReplayRecordedSlices(const PortStereoRecorder &rec, C3D_RenderTarget *targe
 RwBool RasterShow(void *, void *, RwInt32)
 {
     if (frameActive) {
+        if (!gspHasGpuRight()) {
+            if (farVerify.listPending) {
+                unsigned long long waited = 0;
+                PortSkinJobsFarJoin(&waited);
+                farVerify.listPending = false;
+            }
+            farVerify.recording = false;
+            farVerify.listActive = false;
+            PortSkinJobsEnd();
+            ExitDirect(mainContext);
+            UnbindPedLightEnv(mainContext);
+            gxCmdQueueStop(&__C3D_Context.gxQueue);
+            gxCmdQueueClear(&__C3D_Context.gxQueue);
+            frameActive = false;
+            topBound = false;
+            topNeedsBeginClear = false;
+            return FALSE;
+        }
         CollectFarList();
         PortSkinJobsEnd();
         FlushColourFilter(mainContext);
@@ -8413,6 +9278,7 @@ RwBool RasterShow(void *, void *, RwInt32)
         UnbindPedLightEnv(mainContext);
         // Flush only transient ring bytes written since the last mid-frame command part
         FlushForGpu(transientBuffer + parts.flushed, transientUsed - parts.flushed);
+        parts.flushed = transientUsed;
         ReportScene(mainContext);
         PortGpuFrameFlush();
         if (stereoOutputActive && topTargetRight) {
@@ -8580,10 +9446,13 @@ bool EnsureOffscreenTarget(RasterData *data, int width, int height)
                 break;
             C3D_TexDelete(&data->texture);
             memset(&data->texture, 0, sizeof(data->texture));
+            data->physAddress = 0;
+            data->baseParam = 0;
         }
         if (!DemoteOneVramForTargetAlloc())
             return false;
     }
+    SyncRasterTexCache(data);
     RwUInt32 colorBytes = (RwUInt32)width * (RwUInt32)height * 4u;
     RwUInt32 depthBytes = data->offscreenDepth ? (RwUInt32)width * (RwUInt32)height * 2u : 0u;
     data->offscreenTarget = target;
@@ -8602,6 +9471,8 @@ bool EnsureOffscreenTarget(RasterData *data, int width, int height)
 // Begin a citro3d frame once, clearing topTarget immediately unless starting an offscreen pass
 bool EnsureFrameBegun(bool forTopTarget)
 {
+    if (!gspHasGpuRight() || PortSuspendExiting())
+        return false;
     if (frameActive)
         return true;
     unsigned long long start = PortCountersNow();
@@ -8659,6 +9530,7 @@ bool EnsureFrameBegun(bool forTopTarget)
     mainContext.view.offscreenTarget = NULL;
     mainContext.view.offscreenWidth = 0;
     mainContext.view.offscreenHeight = 0;
+    mainContext.objectValid = false;
     InvalidateNativeState(mainContext);
     BeginDirectFrame(mainContext);
     if (forTopTarget) {
@@ -8672,15 +9544,15 @@ bool EnsureFrameBegun(bool forTopTarget)
     frameMeshBytes = 0;
     memset(&mainContext.frameStats, 0, sizeof(mainContext.frameStats));
     memset(&mainContext.components, 0, sizeof(mainContext.components));
-    mainContext.debugDrawCount = 0;
+    debugDrawCount = 0;
     mainContext.colourFilter.pending = false;
-    memset(&mainContext.debugFilter, 0, sizeof(mainContext.debugFilter));
+    memset(&debugFilter, 0, sizeof(debugFilter));
     return true;
 }
 
 RwBool CameraBegin(void *, void *cameraIn, RwInt32)
 {
-    if (!graphicsOpen)
+    if (!graphicsOpen || !gspHasGpuRight() || PortSuspendExiting())
         return FALSE;
     // Bind eligible backed offscreen shadow targets; unbacked camera textures skip rendering
     RwCamera *cam = (RwCamera *)cameraIn;
@@ -8801,6 +9673,8 @@ RwBool CameraClear(void *cameraOut, void *colorIn, RwInt32 mode)
         debugClearColor = *(RwRGBA *)colorIn;
         debugClearMode = mode;
     }
+    if (!graphicsOpen || !gspHasGpuRight() || PortSuspendExiting())
+        return FALSE;
     // Clear backed offscreen shadow targets while skipping unbacked camera-texture clears
     RwCamera *cam = (RwCamera *)cameraOut;
     RwRaster *camRaster = cam ? RwCameraGetRaster(cam) : NULL;
@@ -8825,7 +9699,8 @@ RwBool CameraClear(void *cameraOut, void *colorIn, RwInt32 mode)
             bits = C3D_CLEAR_COLOR;
         }
         bool hasPending = mainContext.direct.drawn || farVerify.recording || farVerify.listPending ||
-                          mainContext.writer.open || PortGpuWords(mainContext.writer) > 0;
+                          mainContext.writer.open || PortGpuWords(mainContext.writer) > 0 ||
+                          transientUsed != parts.flushed || (__C3D_Context.flags & BIT(1)) != 0;
         if (hasPending)
             FlushAndSplitFrame(4);
         else
@@ -8840,7 +9715,8 @@ RwBool CameraClear(void *cameraOut, void *colorIn, RwInt32 mode)
     FlushColourFilter(mainContext);
     bool hasPending = parts.count > 0 || mainContext.frameStats.draws > 0 || mainContext.direct.drawn ||
                       farVerify.recording || farVerify.listPending || mainContext.writer.open ||
-                      PortGpuWords(mainContext.writer) > 0;
+                      PortGpuWords(mainContext.writer) > 0 || transientUsed != parts.flushed ||
+                      (__C3D_Context.flags & BIT(1)) != 0;
     CollectFarList();
     FarBreak(FAR_BREAK_PART);
     ExitDirect(mainContext);
@@ -8947,6 +9823,8 @@ RwBool RasterSetImage(void *rasterIn, void *imageIn, RwInt32)
 
 RwBool TextureSetRaster(void *textureIn, void *rasterIn, RwInt32)
 {
+    if (farVerify.recording || farVerify.recordingPaused || farVerify.listPending)
+        PortRenderCollectFarList();
     ((RwTexture *)textureIn)->raster = (RwRaster *)rasterIn;
     return TRUE;
 }
@@ -9184,6 +10062,7 @@ void InitialRenderState()
     mainContext.state.colorWriteMask = GPU_WRITE_COLOR;
     mainContext.state.depthTest = true;
     mainContext.state.depthWrite = true;
+    mainContext.stateDirty = STATE_DIRTY_ALL;
 }
 
 RwBool Standards(void *out, RwInt32 count)
@@ -9289,6 +10168,12 @@ RwBool System(RwInt32 request, void *out, void *, RwInt32 in)
 
 }  // namespace
 
+RwBool PortRenderRegisterPlugins(void)
+{
+    rasterPluginOffset = RwRasterRegisterPlugin(sizeof(RasterData), rwID_DEVICEMODULE, NULL, NULL, NULL);
+    return rasterPluginOffset >= 0;
+}
+
 void PortRenderLinearSnap(const char *label)
 {
     char detail[192];
@@ -9326,7 +10211,8 @@ static void UnrotateBgr8ToRgbx(const u8 *srcBgr, int srcFbW, int srcFbH, RwUInt8
 // Capture top screen into 400x240 RGBX8, using display transfer when frame is active
 bool PortRenderGrabTopScreen(RwUInt8 *rgbxOut, int width, int height)
 {
-    if (!rgbxOut || !graphicsOpen || width != DISPLAY_WIDTH || height != DISPLAY_HEIGHT)
+    if (!rgbxOut || !graphicsOpen || !gspHasGpuRight() || PortSuspendExiting() ||
+        width != DISPLAY_WIDTH || height != DISPLAY_HEIGHT)
         return false;
     if (frameActive && topTarget) {
         int outW = DISPLAY_HEIGHT;
@@ -9527,6 +10413,7 @@ bool Port3dsRefillEtcRaster(RwRaster *raster, int width, int height, int levels,
     C3D_TexSetFilterMipmap(&data->texture, GPU_LINEAR);
     if (maxLevel > 0)
         C3D_TexSetLodBias(&data->texture, -0.5f);
+    SyncRasterTexCache(data);
     FlushForGpu(data->texture.data, payloadBytes);
     TextureContentsChanged(mainContext, data);
     return true;
@@ -9622,6 +10509,7 @@ void Port3dsGenerateMipmaps(RwRaster *raster)
         C3D_TexSetWrap(&data->texture, GPU_REPEAT, GPU_REPEAT);
         C3D_TexSetFilter(&data->texture, GPU_LINEAR, GPU_LINEAR);
         C3D_TexSetFilterMipmap(&data->texture, GPU_LINEAR);
+        SyncRasterTexCache(data);
         reallocated = true;
     }
     if (reallocated)
@@ -10110,6 +10998,8 @@ void PortRenderReleaseOffscreenTarget(RwRaster *raster)
     data->cameraCopy = false;
     data->cameraCleared = false;
     data->gpuBytes = 0;
+    data->physAddress = 0;
+    data->baseParam = 0;
     memset(&data->texture, 0, sizeof(data->texture));
 }
 
@@ -10203,6 +11093,7 @@ bool PortRenderBeginBottom()
     mainContext.state.alphaFunction = rwALPHATESTFUNCTIONGREATER;
     mainContext.state.alphaReference = 0;
     mainContext.state.colorWriteMask = GPU_WRITE_COLOR;
+    mainContext.stateDirty = STATE_DIRTY_ALL;
 
     BindTexture(mainContext, 0, &whiteTexture);
     UpdateIm2DProjection(mainContext);
@@ -10229,6 +11120,7 @@ void PortRenderEndBottom()
     mainContext.projectionProgram = PROGRAM_NONE;
     mainContext.activeProgram = PROGRAM_NONE;
     mainContext.state = savedBottomRenderState;
+    mainContext.stateDirty = STATE_DIRTY_ALL;
     InvalidateNativeState(mainContext);
 
     if (topTarget && !mainContext.view.offscreenTarget) {
@@ -10281,6 +11173,112 @@ void PortRenderClearBottomScissor()
     bottomScissorActive = false;
     mainContext.native.scissorValid = false;
     ApplyScissor(mainContext, false);
+}
+
+// Quiesce GPU frames, GX queue, display latches, and wide mode before suspend.
+void PortRenderSuspend(bool isHomeSuspend)
+{
+    if (!graphicsOpen || !gspHasGpuRight() || PortSuspendExiting())
+        return;
+    if (frameActive) {
+        if (bottomPassActive)
+            PortRenderEndBottom();
+        if (farVerify.listPending)
+            CollectFarList();
+        if (farVerify.recording)
+            FarBreak(FAR_BREAK_PART);
+        if (farVerify.listActive)
+            FlushFarList();
+        PortSkinJobsEnd();
+        mainContext.colourFilter.pending = false;
+        ExitDirect(mainContext);
+        UnbindPedLightEnv(mainContext);
+        if (transientUsed > parts.flushed) {
+            FlushForGpu(transientBuffer + parts.flushed, transientUsed - parts.flushed);
+            parts.flushed = transientUsed;
+        }
+        PortGpuFrameFlush();
+        bool hadSlices = parts.count || bottomWasBoundThisFrame ||
+                         (stereoOutputActive && (stereo3dSlices.count > 0 || stereo2dSlices.count > 0));
+        if (hadSlices && gxCmdQueueWait(&__C3D_Context.gxQueue, 0))
+            gxCmdQueueStop(&__C3D_Context.gxQueue);
+        EnsureGxQueueRoom(4);
+        C3D_FrameEnd(GX_CMDLIST_FLUSH);
+        frameActive = false;
+        topBound = false;
+        topNeedsBeginClear = false;
+        bottomWasBoundThisFrame = false;
+        bottomPassActive = false;
+        bottomScissorActive = false;
+        stereoPhase = STEREO_PHASE_NONE;
+        stereo3dReplayedThisFrame = false;
+        stereoReplaying = false;
+        stereoFrameOverflows = 0;
+        postActiveEye = -1;
+        postActiveTarget = topTarget;
+        postStereoWas2dRecording = false;
+        mainContext.infinityDepth = false;
+        PortStereoRecorderReset(stereo3dSlices);
+        PortStereoRecorderReset(stereo2dSlices);
+        mainContext.view.offscreenTarget = NULL;
+        mainContext.view.offscreenWidth = 0;
+        mainContext.view.offscreenHeight = 0;
+    } else {
+        if (farVerify.listPending) {
+            unsigned long long waited = 0;
+            PortSkinJobsFarJoin(&waited);
+            farVerify.listPending = false;
+        }
+        farVerify.recording = false;
+        farVerify.listActive = false;
+        PortSkinJobsEnd();
+    }
+    C3Di_RenderQueueWaitDone();
+    DrainGxQueueNow();
+    WaitPresentLatched();
+    for (int i = 0; i < MAX_PRESENT_WAITS && gspIsPresentPending(GFX_BOTTOM); i++)
+        gspWaitForVBlank1();
+    if (isHomeSuspend && gfxIsWide()) {
+        // Switch wide output back to 400x240 before HOME capture imports display info.
+        wideSuspended = true;
+        gfxSetWide(false);
+        u8 *fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
+        if (fb) {
+            const u32 fbBytes = (u32)(DISPLAY_WIDTH * DISPLAY_HEIGHT * 3);
+            memset(fb, 0, fbBytes);
+            GSPGPU_FlushDataCache(fb, fbBytes);
+        }
+        gfxScreenSwapBuffers(GFX_TOP, false);
+        WaitPresentLatched();
+    }
+}
+
+// Restore wide mode, shadow GPU caches, and frame-pacing anchors after suspend.
+void PortRenderOnResumeFrame()
+{
+    if (!graphicsOpen || !gspHasGpuRight())
+        return;
+    if (wideSuspended) {
+        wideSuspended = false;
+        if (!frameActive && activeTop2DMode == PORT_TOP_2D_WIDE_800 && !gfxIsWide())
+            ApplyStereoModeBeforeFrame();
+    }
+    InvalidateFarState(mainContext);
+    mainContext.activeProgram = PROGRAM_NONE;
+    mainContext.projectionProgram = PROGRAM_NONE;
+    im2dProjectionOffscreen = false;
+    im2dProjectionLeft = -1.0f;
+    im2dProjectionRight = -1.0f;
+    topBound = false;
+    if (fogRamp.data)
+        C3D_TexBind(1, &fogRamp);
+    framePaced = false;
+    blankAnchored = false;
+    hasPrevFrameEndMs = false;
+    hasCompletedFrameTiming = false;
+    fpsWindowStart = 0;
+    fpsWindowFrames = 0;
+    Port3dsStereoPacingReset(stereoPacingState, frameVBlanks);
 }
 
 extern "C" Result __wrap_GX_ProcessCommandList(u32 *buffer, u32 size, u8 flags)

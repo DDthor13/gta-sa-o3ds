@@ -104,19 +104,19 @@ bool PortMatFXSetupPass(PortAtomicRender render, bool matfxAtomic, RpMaterial *m
 {
     if (!material || !out)
         return false;
-    memset(out, 0, sizeof(*out));
     if (render == PORT_ATOMIC_RENDER_BUILDING || render == PORT_ATOMIC_RENDER_BUILDING_DN) {
         if (!(CBMATFX_GET_PASS_CFG(material) & CBMATFX_ENVMAP_PASS_BIT))
             return false;
         CustomEnvMapPipeMaterialData *data = ENVMAPPIPEDATAPTR(material);
         if (!data || !data->pEnvTexture || !RwTextureGetRaster(data->pEnvTexture))
             return false;
-        out->envTexture = data->pEnvTexture;
-        out->envNormal = true;
-        out->envU[0] = 1.0f;
-        out->envV[1] = 1.0f;
-        out->envW[3] = 1.0f;
         if (render == PORT_ATOMIC_RENDER_BUILDING_DN) {
+            memset(out, 0, sizeof(*out));
+            out->envTexture = data->pEnvTexture;
+            out->envNormal = true;
+            out->envU[0] = 1.0f;
+            out->envV[1] = 1.0f;
+            out->envW[3] = 1.0f;
             out->diffuseEnv = true;
             LogActive(buildingEnvActiveLogged, "building-dn", data->pEnvTexture);
             return true;
@@ -126,6 +126,12 @@ bool PortMatFXSetupPass(PortAtomicRender render, bool matfxAtomic, RpMaterial *m
             shininess = 255;
         if (shininess <= 0)
             return false;
+        memset(out, 0, sizeof(*out));
+        out->envTexture = data->pEnvTexture;
+        out->envNormal = true;
+        out->envU[0] = 1.0f;
+        out->envV[1] = 1.0f;
+        out->envW[3] = 1.0f;
         out->coefficient = (RwUInt8)shininess / 255.0f;
         LogActive(buildingEnvActiveLogged, "building", data->pEnvTexture);
         return true;
@@ -158,6 +164,7 @@ bool PortMatFXSetupPass(PortAtomicRender render, bool matfxAtomic, RpMaterial *m
         RwMatrixMultiply(&result, &tmpMtx, &texMat);
         transform = &result;
     }
+    memset(out, 0, sizeof(*out));
     out->envTexture = envTexture;
     out->envNormal = true;
     out->envU[0] = transform->right.x;

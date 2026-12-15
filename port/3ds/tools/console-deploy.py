@@ -133,6 +133,7 @@ SWITCHES = {
     "test-new-game": ("marker", "leaves the menu, skips cutscenes, starts a new game"),
     "test-input": ("script", "scripted input from player control; needs test-new-game"),
     "flush-explicit": ("marker", "frame end flushes named buffers, not the whole heap"),
+    "flush-blanket": ("marker", "frame end flushes the whole linear heap"),
     "draw-citro3d": ("marker", "world draws go through citro3d, not direct commands"),
     "draw-compare": ("marker", "freezes frames and draws them through both paths"),
     "im2d-immediate": ("marker", "2D draws send vertices one by one, as before buffers"),

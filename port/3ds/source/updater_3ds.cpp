@@ -6,6 +6,7 @@
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
 #include "persistence_3ds.h"
+#include "suspend_3ds.h"
 #include "threads_3ds.h"
 #include "updater_core_3ds.h"
 #include "updater_net_3ds.h"
@@ -434,6 +435,11 @@ void RunInstall()
         SetState(PORT_UPDATE_ERROR, "SHA256 VERIFICATION FAILED");
         return;
     }
+    if (CheckCancelled(NULL)) {
+        unlink(tmpPath);
+        SetState(PORT_UPDATE_AVAILABLE, "DOWNLOAD CANCELLED");
+        return;
+    }
 
     SetState(PORT_UPDATE_INSTALLING, isCia ? "INSTALLING CIA..." : "REPLACING 3DSX...");
     if (!isCia) {
@@ -632,6 +638,16 @@ extern "C" void PortUpdateShutdown()
     while (__atomic_load_n(&workerRunning, __ATOMIC_ACQUIRE) && !__atomic_load_n(&workerDone, __ATOMIC_ACQUIRE))
         svcSleepThread(5000000ULL);
     ReapWorkerIfDone();
+}
+
+// Cancel and join any active updater worker before suspend or sleep.
+void PortUpdateSuspend()
+{
+    if (!stateInitialized)
+        return;
+    if (!workerThread && !__atomic_load_n(&workerRunning, __ATOMIC_ACQUIRE))
+        return;
+    PortUpdateShutdown();
 }
 
 extern "C" void PortUpdateGetStatus(PortUpdateStatus *out)

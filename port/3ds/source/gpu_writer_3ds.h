@@ -2,7 +2,6 @@
 #define GTASA_3DS_GPU_WRITER_H
 
 #include <stdint.h>
-#include <string.h>
 
 // Destination of PICA200 command words
 struct PortGpuWriter {
@@ -63,7 +62,8 @@ inline void PortGpuEmitWrites(PortGpuWriter &w, uint32_t reg, bool incremental, 
     out[1] = PortGpuCommandHeader(incremental ? 1 : 0, 0xF, reg) | ((count - 1) << 20);
     uint32_t used = count + 1;
     w.next = out + used + !(count & 1);
-    memcpy(out + 2, values + 1, (count - 1) * sizeof(uint32_t));
+    for (uint32_t i = 1; i < count; i++)
+        out[i + 1] = values[i];
     if (!(count & 1))
         out[used] = 0;
 }
