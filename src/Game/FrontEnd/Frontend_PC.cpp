@@ -822,11 +822,20 @@ static void WriteVfxSetting(int8 *cached, const char *key, bool8 on, void (*sync
     sync(on != 0);
 }
 
-static void ResetDisplayVfxDefaults()
+static void ResetDisplayHudDefaults()
+{
+    SetBottomBrightness(PORT_BOTTOM_BRIGHTNESS_DEFAULT);
+    PortBottomBrightnessSet(PORT_BOTTOM_BRIGHTNESS_DEFAULT, true);
+    SetBottomScreenMode(0);
+    SetTopHudMode(0);
+}
+
+static void ResetGraphicsDefaults()
 {
     SetFrameLimit(30);
     SetFpsCounter(false);
     SetStereo3D(false);
+    SetTop2DMode(0);
     SetVfxBloom(true);
     SetVfxRealTimeShadow(true);
     SetVfxFragLighting(true);
@@ -834,11 +843,6 @@ static void ResetDisplayVfxDefaults()
     SetVfxMatFxEnv(true);
     SetVfxHqTextures(false);
     SetVfxGpuSkinning(true);
-    SetTop2DMode(0);
-    SetBottomScreenMode(0);
-    SetTopHudMode(0);
-    SetBottomBrightness(PORT_BOTTOM_BRIGHTNESS_DEFAULT);
-    PortBottomBrightnessSet(PORT_BOTTOM_BRIGHTNESS_DEFAULT, true);
 }
 
 bool8 GetVfxBloom() { return ReadVfxSetting(&ChosenVfxBloom, "Bloom", PortVfxSetBloom, true); }
@@ -1263,25 +1267,23 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
         switch (aScreens[CurrentScreen].m_aEntries[2].m_nTargetMenu)
         {
         case SCR_DISPLAY:
+#ifdef PLATFORM_3DS
+            ResetDisplayHudDefaults();
+#else
             // Display Setup's Restore Defaults: SetDefaultPreferences resets Advanced's rows with it (the frame
             // limiter's 30), and the Vertical Sync, Discord Presence and Smooth Gradients rows to their default, on
             SetVerticalSync(true);
             SetDiscordPresence(true);
             SetSmoothGradients(true);
-#ifdef PLATFORM_3DS
-            ResetDisplayVfxDefaults();
-            SetBottomScreenMode(0);
-            SetTopHudMode(0);
 #endif
             break;
         case SCR_DISPLAY_ADVANCED:
+#ifdef PLATFORM_3DS
+            ResetGraphicsDefaults();
+#else
             SetFxaaSetting(false);  // the default, off, as the level's
             RwD3D9ChangeMultiSamplingLevels(m_PrefsAntiAliasing);
             CSettings__SetCurrentVideoMode(m_PrefsResolution);
-#ifdef PLATFORM_3DS
-            ResetDisplayVfxDefaults();
-            SetBottomScreenMode(0);
-            SetTopHudMode(0);
 #endif
             break;
         case SCR_CONTROLLER_CONFIG_PC:
@@ -2182,37 +2184,28 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
                 switch (action)
                 {
                 case MENUOPT_ONOFF_BLOOM:
-                    hint = "BLOOM & RADIOSITY | A: TOGGLE  B: BACK";
+                    hint = "BLOOM & RADIOSITY   A: TOGGLE   B: BACK";
                     break;
                 case MENUOPT_ONOFF_RT_SHADOW:
-                    hint = "PLAYER SHADOW | A: TOGGLE  B: BACK";
+                    hint = "PLAYER SHADOW   A: TOGGLE   B: BACK";
                     break;
                 case MENUOPT_ONOFF_FRAG_LIGHT:
-                    hint = "PED FRAG LIGHTING | A: TOGGLE  B: BACK";
+                    hint = "PED FRAG LIGHTING   A: TOGGLE   B: BACK";
                     break;
                 case MENUOPT_ONOFF_STENCIL_SHADOW:
-                    hint = "STENCIL SHADOWS (20 FPS) | A: TOGGLE  B: BACK";
+                    hint = "STENCIL SHADOWS (20 FPS)   A: TOGGLE   B: BACK";
                     break;
                 case MENUOPT_ONOFF_MATFX_ENV:
-                    hint = "WORLD REFLECTIONS | A: TOGGLE  B: BACK";
+                    hint = "WORLD REFLECTIONS   A: TOGGLE   B: BACK";
                     break;
                 case MENUOPT_ONOFF_HQ_TEXTURES:
-                    hint = "32-BIT FX TEX (RESTART) | A: TOGGLE  B: BACK";
+                    hint = "32-BIT FX TEX (RESTART)   A: TOGGLE   B: BACK";
                     break;
                 case MENUOPT_ONOFF_GPU_SKIN:
-                    hint = "4-BONE GPU SKINNING | A: TOGGLE  B: BACK";
+                    hint = "4-BONE GPU SKINNING   A: TOGGLE   B: BACK";
                     break;
                 case MENUOPT_BACK:
                     hint = "A: SELECT   B: BACK";
-                    break;
-                case MENUOPT_3DS_BOTTOM_SCREEN:
-                    hint = "LOWER SCREEN LAYOUT | A: CYCLE  B: BACK";
-                    break;
-                case MENUOPT_3DS_TOP_HUD:
-                    hint = "TOP HUD VISIBILITY (AUTO / FULL / MINIMAL)";
-                    break;
-                case MENUOPT_3DS_TOP_2D:
-                    hint = "2D SUPER-RES (NO 3D) | A: CYCLE  B: BACK";
                     break;
                 }
             }
@@ -2242,6 +2235,15 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
                 case MENUOPT_SLIDER_MS_SPD_HORIZONTAL:
                 case MENUOPT_CHANNEL:
                     hint = "LEFT/RIGHT: ADJUST   B: BACK";
+                    break;
+                case MENUOPT_3DS_BOTTOM_SCREEN:
+                    hint = "LOWER SCREEN LAYOUT   A: CYCLE   B: BACK";
+                    break;
+                case MENUOPT_3DS_TOP_HUD:
+                    hint = "TOP HUD VISIBILITY (AUTO / FULL / MINIMAL)";
+                    break;
+                case MENUOPT_3DS_TOP_2D:
+                    hint = "TOP 2D MODE (NO 3D)   A: CYCLE   B: BACK";
                     break;
                 case MENUOPT_JUMP:
                 case MENUOPT_JUMP_MOUSEJOYPAD:
@@ -3473,6 +3475,9 @@ void CMenuManager::UserInput()
                 AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_NOISE_TEST, 0.0f, 1.0f);
                 break;
             case MENUOPT_SLIDER_BRIGHTNESS:
+#ifdef PLATFORM_3DS
+            case MENUOPT_3DS_BOTTOM_BRIGHTNESS:
+#endif
             case MENUOPT_SLIDER_MUSICVOLUME:
             case MENUOPT_SLIDER_LOD:
             case MENUOPT_SLIDER_MS_SPD_HORIZONTAL:
@@ -3526,6 +3531,9 @@ void CMenuManager::UserInput()
             {
             case MENUOPT_SCROLL_STATS:
             case MENUOPT_SLIDER_BRIGHTNESS:
+#ifdef PLATFORM_3DS
+            case MENUOPT_3DS_BOTTOM_BRIGHTNESS:
+#endif
             case MENUOPT_SLIDER_MUSICVOLUME:
             case MENUOPT_SLIDER_SFXVOLUME:
             case MENUOPT_SLIDER_LOD:
@@ -3547,6 +3555,9 @@ void CMenuManager::UserInput()
             {
             case MENUOPT_SCROLL_STATS:
             case MENUOPT_SLIDER_BRIGHTNESS:
+#ifdef PLATFORM_3DS
+            case MENUOPT_3DS_BOTTOM_BRIGHTNESS:
+#endif
             case MENUOPT_SLIDER_MUSICVOLUME:
             case MENUOPT_SLIDER_SFXVOLUME:
             case MENUOPT_SLIDER_LOD:
@@ -3601,6 +3612,9 @@ void CMenuManager::UserInput()
             case MENUOPT_JUMP_CONTROLS_FOOT:
             case MENUOPT_JUMP_CONTROLS_CAR:
             case MENUOPT_SLIDER_BRIGHTNESS:
+#ifdef PLATFORM_3DS
+            case MENUOPT_3DS_BOTTOM_BRIGHTNESS:
+#endif
             case MENUOPT_SLIDER_MUSICVOLUME:
             case MENUOPT_SLIDER_SFXVOLUME:
             case MENUOPT_CHANNEL:

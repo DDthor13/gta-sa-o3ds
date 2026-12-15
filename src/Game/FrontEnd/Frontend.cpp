@@ -43,6 +43,7 @@
 #include "bottom_brightness_3ds.h"
 #include "bottom_ui_3ds.h"
 #include "cutscene_pause_3ds.h"
+#include "decoded_tex_3ds.h"
 #include "frame_limit_3ds.h"
 #include "ui_typography_3ds.h"
 #include "updater_3ds.h"
@@ -228,6 +229,44 @@ void CMenuManager::Initialise()
     CTimer::StartUserPause();
 }
 
+#ifdef PLATFORM_3DS
+// Large frontend sheets exceed stock TXD size macros in the 3DS texture pool.
+static const size_t FRONTEND2_3DS_POOL_BYTES = 1024 * 1024;
+static const size_t FRONTEND3_3DS_POOL_BYTES = 256 * 1024;
+static const size_t FRONTEND1_3DS_PROBE_BYTES = 64 * 1024;
+static const size_t FRONTEND2_3DS_PROBE_BYTES = 128 * 1024;
+
+static bool EvictFrontendModel(void *)
+{
+    return CStreaming::RemoveLeastUsedModel(STRFLAG_LOADSCENE);
+}
+
+static bool ReleaseFrontendDeferred(void *)
+{
+    return PortRenderReleaseDeferred();
+}
+
+// Reserve texture-pool and contiguous linear headroom before loading loose frontend TXDs.
+static void ReserveFrontendTextureSpace(size_t bytes, size_t maxTextureBytes)
+{
+    bool cacheActive = PortTexCacheIsActive();
+    size_t demand = PortDecodedTexPoolDemand((uint32_t)bytes, cacheActive);
+    size_t needed = demand + GTASA_3DS_TEXTURE_POOL_RESERVE;
+    bool evicted = false;
+    while (PortMemoryTexturePoolFree() < needed)
+    {
+        if (!CStreaming::RemoveLeastUsedModel(STRFLAG_LOADSCENE))
+            break;
+        evicted = true;
+    }
+    if (evicted)
+        PortRenderReleaseDeferred();
+
+    size_t probeBytes = cacheActive ? maxTextureBytes : maxTextureBytes * 4;
+    PortMemoryRecoverLinearSpace(needed, probeBytes, EvictFrontendModel, ReleaseFrontendDeferred, NULL);
+}
+#endif
+
 void CMenuManager::LoadAllTextures()
 {
     int32 FrontEndTxdId = -1;
@@ -241,6 +280,9 @@ void CMenuManager::LoadAllTextures()
         CRadar::PortPinActiveRadarTiles(true);
 #endif
     CStreaming::MakeSpaceFor(FRONTEND1_TXD_SIZE);
+#ifdef PLATFORM_3DS
+    ReserveFrontendTextureSpace(FRONTEND1_TXD_SIZE, FRONTEND1_3DS_PROBE_BYTES);
+#endif
     CStreaming::ImGonnaUseStreamingMemory();
     CGame::TidyUpMemory(false, true);
     CTxdStore::PushCurrentTxd();
@@ -259,6 +301,9 @@ void CMenuManager::LoadAllTextures()
     CStreaming::IHaveUsedStreamingMemory();
 
     CStreaming::MakeSpaceFor(FRONTEND_PC_TXD_SIZE);
+#ifdef PLATFORM_3DS
+    ReserveFrontendTextureSpace(FRONTEND_PC_TXD_SIZE, FRONTEND_PC_TXD_SIZE);
+#endif
     CStreaming::ImGonnaUseStreamingMemory();
     CGame::TidyUpMemory(false, true);
     CTxdStore::PushCurrentTxd();
@@ -277,6 +322,9 @@ void CMenuManager::LoadAllTextures()
     CStreaming::IHaveUsedStreamingMemory();
 
     CStreaming::MakeSpaceFor(FRONTEND2_TXD_SIZE);
+#ifdef PLATFORM_3DS
+    ReserveFrontendTextureSpace(FRONTEND2_3DS_POOL_BYTES, FRONTEND2_3DS_PROBE_BYTES);
+#endif
     CStreaming::ImGonnaUseStreamingMemory();
     CTxdStore::PushCurrentTxd();
     FrontEndTxdId = CTxdStore::FindTxdSlot("frontend2");
@@ -346,6 +394,9 @@ void CMenuManager::SwapTexturesRound(bool8 loadMap)
         CTxdStore::RemoveTxd(FrontEndTxdId);
 
         CStreaming::MakeSpaceFor(FRONTEND2_TXD_SIZE);
+#ifdef PLATFORM_3DS
+        ReserveFrontendTextureSpace(FRONTEND2_3DS_POOL_BYTES, FRONTEND2_3DS_PROBE_BYTES);
+#endif
         CStreaming::ImGonnaUseStreamingMemory();
         CTxdStore::PushCurrentTxd();
         FrontEndTxdId = CTxdStore::FindTxdSlot("frontend2");
@@ -370,6 +421,9 @@ void CMenuManager::SwapTexturesRound(bool8 loadMap)
         CTxdStore::RemoveTxd(FrontEndTxdId);
 
         CStreaming::MakeSpaceFor(FRONTEND3_TXD_SIZE);
+#ifdef PLATFORM_3DS
+        ReserveFrontendTextureSpace(FRONTEND3_3DS_POOL_BYTES, FRONTEND2_3DS_PROBE_BYTES);
+#endif
         CStreaming::ImGonnaUseStreamingMemory();
         CTxdStore::PushCurrentTxd();
         FrontEndTxdId = CTxdStore::FindTxdSlot("frontend3");
@@ -807,10 +861,17 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
             CFont::SetColor(HudColour.GetRGBA(HUD_COLOUR_LIGHTBLUE));
             CFont::SetDropColor(HudColour.GetRGBA(HUD_COLOUR_BLACK));
 #ifdef PLATFORM_3DS
-            if (strcmp(aScreens[CurrentScreen].m_szTitle, "3DS_VFX") == 0)
+            const char *portTitle = NULL;
+            if (strcmp(aScreens[CurrentScreen].m_szTitle, "3DS_DSH") == 0)
+                portTitle = "Display and HUD";
+            else if (strcmp(aScreens[CurrentScreen].m_szTitle, "3DS_GFX") == 0)
+                portTitle = "Graphics";
+            else if (strcmp(aScreens[CurrentScreen].m_szTitle, "3DS_VFX") == 0)
+                portTitle = "Advanced Effects";
+            if (portTitle)
             {
-                // Supply 3DS submenu title directly without modifying original PC GXT text archives.
-                AsciiToGxtChar("Visual Effects", gGxtString);
+                // Supply 3DS screen titles directly without modifying original PC GXT archives.
+                AsciiToGxtChar(portTitle, gGxtString);
                 CFont::PrintString(StretchX(MENU_TITLE_X), StretchY(MENU_TITLE_Y), gGxtString);
             }
             else
@@ -1068,9 +1129,19 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 AsciiToGxtChar("STEREOSCOPIC 3D", gGxtString);
                 pMainString = gGxtString;
             }
+            else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_DSH") == 0)
+            {
+                AsciiToGxtChar("DISPLAY & HUD", gGxtString);
+                pMainString = gGxtString;
+            }
+            else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_GFX") == 0)
+            {
+                AsciiToGxtChar("GRAPHICS", gGxtString);
+                pMainString = gGxtString;
+            }
             else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_VFX") == 0)
             {
-                AsciiToGxtChar("VISUAL EFFECTS", gGxtString);
+                AsciiToGxtChar("ADVANCED EFFECTS", gGxtString);
                 pMainString = gGxtString;
             }
             else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_BLM") == 0)
@@ -1120,7 +1191,7 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
             }
             else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_T2D") == 0)
             {
-                AsciiToGxtChar("2D OUTPUT", gGxtString);
+                AsciiToGxtChar("TOP 2D MODE", gGxtString);
                 pMainString = gGxtString;
             }
             else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "FED_BRI") == 0)
@@ -3870,25 +3941,43 @@ void CMenuManager::SetDefaultPreferences(int8 ScreenToDefault)
         AudioEngine.SetBassEnhanceOnOff(FrontEndMenuManager.m_PrefsUseBass);
         AudioEngine.SetRadioAutoRetuneOnOff(FrontEndMenuManager.m_PrefsAutoRetune);
         break;
+#ifdef PLATFORM_3DS
+    case SCR_DISPLAY:
+        m_field3c = BRIGHTNESS_DEFAULT;
+        gamma.setGamma(GAMMA_DEFAULT, true);
+        PortBottomBrightnessSet(PORT_BOTTOM_BRIGHTNESS_DEFAULT, true);
+        m_PrefsDisplayHud = true;
+        m_PrefsSavePhotosToGallery = false;
+        m_PrefsShowLegend = false;
+        m_field24 = 0;
+        for (int32 i = 0; i < NUM_MAP_LEGEND_GROUPS; i++)
+            m_field45[i] = true;
+        m_PrefsShowSubtitles = false;
+        break;
+    case SCR_DISPLAY_ADVANCED:
+        g_fx.SetFxQuality(FX_QUALITY_HIGH);
+        m_PrefsLOD = LOD_DEFAULT;
+        CRenderer::SetLodDistanceScale(m_PrefsLOD);
+        m_PrefsFrameLimiter = true;
+        RsGlobal.maxFPS = 30;
+        PortRenderSetFrameLimit(30);
+        m_PrefsMipMap = true;
+        m_PrefsAntiAliasing = 1;
+        m_PrefsAntiAliasingDisp = 1;
+        m_PrefsUseWideScreen = false;
+        m_PrefsResolutionDisp = m_PrefsResolution;
+        break;
+#else
     case SCR_DISPLAY:
     case SCR_DISPLAY_ADVANCED:
         g_fx.SetFxQuality(FX_QUALITY_HIGH);
         m_field3c = BRIGHTNESS_DEFAULT;
         gamma.setGamma(GAMMA_DEFAULT, true);
-#ifdef PLATFORM_3DS
-        PortBottomBrightnessSet(PORT_BOTTOM_BRIGHTNESS_DEFAULT, true);
-#endif
         m_PrefsLOD = LOD_DEFAULT;
         CRenderer::SetLodDistanceScale(m_PrefsLOD);
         m_PrefsFrameLimiter = true;
         m_PrefsDisplayHud = true;
-#ifdef PLATFORM_3DS
-        RsGlobal.maxFPS = 30;
-        PortRenderSetFrameLimit(30);
-        m_PrefsSavePhotosToGallery = false;
-#else
         m_PrefsSavePhotosToGallery = true;
-#endif
         m_PrefsMipMap = true;
         m_PrefsAntiAliasing = 1;
         m_PrefsAntiAliasingDisp = 1;
@@ -3900,6 +3989,7 @@ void CMenuManager::SetDefaultPreferences(int8 ScreenToDefault)
             m_field45[i] = true;
         m_PrefsShowSubtitles = false;
         break;
+#endif
     case SCR_CONTROLLER_CONFIG_PC:
 #ifdef PLATFORM_3DS
         m_ControlMethod = CONTROL_METHOD_JOYPAD;

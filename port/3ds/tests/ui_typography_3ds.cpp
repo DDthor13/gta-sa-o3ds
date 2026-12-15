@@ -146,11 +146,43 @@ static void CheckNonOverlappingPitches()
     CHECK(374.0f + 30.0f < 417.2f);
     CHECK(374.0f + 30.0f < 438.0f);
 
-    // SCR_3DS_EFFECTS rows (80..332 step 28) and Back (372) above the 417.2 hint line.
-    const float vfxLastRowY = 80.0f + 9.0f * 28.0f;
-    CHECK(primaryLine < 28.0f);
-    CHECK(vfxLastRowY + 31.0f < 372.0f);
-    CHECK(372.0f + 31.0f < 417.2f);
+    // Menu screen title bottom edge in 640x448 virtual space.
+    PortUiFrontendVirtualScale(PORT_UI_TIER_TITLE, &vx, &vy);
+    const float titleBottom = 28.0f + vy * 20.0f;
+
+    // SCR_OPTIONS rows (140..290 step 30) and Back (382) fit inside 400x240 bounds.
+    const float optLastRowY = 140.0f + 5.0f * 30.0f;
+    CHECK(140.0f > titleBottom);
+    CHECK(optLastRowY + primaryLine < 382.0f);
+    CHECK(382.0f + primaryLine < 417.2f);
+    CHECK(382.0f + 47.0f < 448.0f);
+
+    // SCR_DISPLAY rows (88..298 step 30), Restore Defaults (340), and Back (376) fit cleanly.
+    const float displayLastRowY = 88.0f + 7.0f * 30.0f;
+    CHECK(88.0f - 5.0f > titleBottom);
+    CHECK((88.0f - 1.0f) + 26.0f < 118.0f);
+    CHECK((118.0f - 1.0f) + 26.0f < 148.0f);
+    CHECK(displayLastRowY + 30.0f <= 340.0f);
+    CHECK(340.0f + 30.0f <= 376.0f);
+    CHECK(376.0f + 30.0f < 417.2f);
+    CHECK(376.0f + 47.0f < 448.0f);
+
+    // SCR_DISPLAY_ADVANCED rows (100..280 step 30), Restore Defaults (336), and Back (374) fit cleanly.
+    const float gfxLastRowY = 100.0f + 6.0f * 30.0f;
+    CHECK(100.0f - 5.0f > titleBottom);
+    CHECK((100.0f - 1.0f) + 26.0f < 130.0f);
+    CHECK(gfxLastRowY + 30.0f <= 336.0f);
+    CHECK(336.0f + 30.0f <= 374.0f);
+    CHECK(374.0f + 30.0f < 417.2f);
+    CHECK(374.0f + 47.0f < 448.0f);
+
+    // SCR_3DS_EFFECTS rows (104..284 step 30) and Back (360) clear title and hint footer.
+    const float vfxLastRowY = 104.0f + 6.0f * 30.0f;
+    CHECK(104.0f - 5.0f > titleBottom);
+    CHECK(primaryLine < 30.0f);
+    CHECK(vfxLastRowY + 31.0f < 360.0f);
+    CHECK(360.0f + 31.0f < 417.2f);
+    CHECK(360.0f + 47.0f < 448.0f);
 
     // SCR_MAP and SCR_BRIEF Back at 390 keeps arrow (385..437) inside 448 and text clear of hints.
     CHECK(390.0f - 5.0f >= 0.0f);

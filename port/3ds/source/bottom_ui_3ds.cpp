@@ -115,8 +115,7 @@ void GetLiveOrigin(float *outX, float *outY)
 {
     if (g_uiState.followPlayer && FindPlayerPed()) {
         CVector pos = FindPlayerCentreOfWorldForMap(0);
-        g_uiState.mapOriginX = PortBottomClampWorldCoord(pos.x);
-        g_uiState.mapOriginY = PortBottomClampWorldCoord(pos.y);
+        PortBottomSetLiveOrigin(g_uiState, pos.x, pos.y);
     }
     if (outX)
         *outX = g_uiState.mapOriginX;
@@ -1010,11 +1009,11 @@ const char *ScreenHeaderFallback(int screen)
     case SCR_OPTIONS:
         return "OPTIONS";
     case SCR_DISPLAY:
-        return "DISPLAY SETUP";
+        return "DISPLAY & HUD";
     case SCR_DISPLAY_ADVANCED:
-        return "ADVANCED DISPLAY";
+        return "GRAPHICS";
     case SCR_3DS_EFFECTS:
-        return "VISUAL EFFECTS";
+        return "ADVANCED EFFECTS";
     case SCR_AUDIO:
         return "AUDIO SETUP";
     case SCR_CONTROLLER_CONFIG_PC:
@@ -1071,8 +1070,8 @@ PortBottomMenuItemId ResolveActiveMenuItem(const char **outFallbackScreen)
         return PORT_MENU_ITEM_CTRL_REDEFINE_LIST;
 
     if (screen == SCR_NEWGAME || screen == SCR_LOADMISSION || screen == SCR_SURETOLOAD || screen == SCR_SURETODELETE ||
-        screen == SCR_SAVEGAMEPROCEED || screen == SCR_DEFAULT_DISPLAY || screen == SCR_DEFAULT_AUDIO ||
-        screen == SCR_DEFAULT_CONTROLS || screen == SCR_QUIT) {
+        screen == SCR_SAVEGAMEPROCEED || screen == SCR_DEFAULT_DISPLAY || screen == SCR_DEFAULT_GRAPHICS ||
+        screen == SCR_DEFAULT_AUDIO || screen == SCR_DEFAULT_CONTROLS || screen == SCR_QUIT) {
         return PORT_MENU_ITEM_CONFIRM_DIALOG;
     }
 
@@ -1189,16 +1188,18 @@ PortBottomMenuItemId ResolveActiveMenuItem(const char **outFallbackScreen)
                 return PORT_MENU_ITEM_OPT_AUDIO;
             if (target == SCR_DISPLAY)
                 return PORT_MENU_ITEM_OPT_DISPLAY;
+            if (target == SCR_DISPLAY_ADVANCED)
+                return PORT_MENU_ITEM_OPT_GRAPHICS;
             if (target == SCR_LANGUAGE)
                 return PORT_MENU_ITEM_OPT_LANGUAGE;
         } else if (screen == SCR_DISPLAY) {
-            if (target == SCR_DISPLAY_ADVANCED)
-                return PORT_MENU_ITEM_DISPLAY_ADVANCED;
             if (target == SCR_DEFAULT_DISPLAY)
                 return PORT_MENU_ITEM_DISPLAY_DEFAULTS;
         } else if (screen == SCR_DISPLAY_ADVANCED) {
             if (target == SCR_3DS_EFFECTS)
                 return PORT_MENU_ITEM_ADV_VISUAL_EFFECTS;
+            if (target == SCR_DEFAULT_GRAPHICS)
+                return PORT_MENU_ITEM_GRAPHICS_DEFAULTS;
         } else if (screen == SCR_AUDIO) {
             if (target == SCR_DEFAULT_AUDIO)
                 return PORT_MENU_ITEM_AUDIO_DEFAULTS;
@@ -1222,6 +1223,47 @@ PortBottomMenuItemId ResolveActiveMenuItem(const char **outFallbackScreen)
     return PORT_MENU_ITEM_NONE;
 }
 
+// Format Gothic headers in Title Case and expand ampersands missing from the font.
+void FormatGothicHeader(const char *src, char *dst, size_t dstSize)
+{
+    if (!dst || dstSize == 0)
+        return;
+    size_t out = 0;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    bool startOfWord = true;
+    for (size_t i = 0; src[i] != '\0' && out + 1 < dstSize; i++) {
+        const unsigned char ch = (unsigned char)src[i];
+        if (ch == '&') {
+            static const char kAnd[] = "and";
+            for (size_t k = 0; k < 3 && out + 1 < dstSize; k++)
+                dst[out++] = kAnd[k];
+            startOfWord = false;
+            continue;
+        }
+        if (startOfWord && strncmp(&src[i], "HUD", 3) == 0 && (src[i + 3] == '\0' || src[i + 3] == ' ')) {
+            for (size_t k = 0; k < 3 && out + 1 < dstSize; k++)
+                dst[out++] = src[i + k];
+            i += 2;
+            startOfWord = false;
+            continue;
+        }
+        if (ch == ' ' || ch == '/' || ch == '-') {
+            dst[out++] = (char)ch;
+            startOfWord = true;
+            continue;
+        }
+        if (ch >= 'A' && ch <= 'Z')
+            dst[out++] = startOfWord ? (char)ch : (char)(ch - 'A' + 'a');
+        else
+            dst[out++] = (char)ch;
+        startOfWord = false;
+    }
+    dst[out] = '\0';
+}
+
 void DrawMenuDescriptionView(const PortBottomLayout &layout)
 {
     const char *fallbackScreen = "";
@@ -1239,11 +1281,14 @@ void DrawMenuDescriptionView(const PortBottomLayout &layout)
         return;
     }
 
-    // Top screen-header strip matching top-screen Bank Gothic blue title styling.
+    char headerTitle[64];
+    FormatGothicHeader(screenTitle, headerTitle, sizeof(headerTitle));
+
+    // Top screen-header strip matching top-screen Gothic blue title styling.
     DrawSolidRect(0, 0, PORT_BOTTOM_SCREEN_WIDTH, 28, COL_MENU_HEADER_BG);
     DrawSolidRect(0, 28, PORT_BOTTOM_SCREEN_WIDTH, 29, COL_MENU_STEEL);
     const float headerMaxW = g_uiState.diagCompiled ? 244.0f : 296.0f;
-    PrintAsciiFit(12.0f, 4.0f, 0.46f, 0.85f, FO_FONT_STYLE_BANK, FO_LEFT, true, 1, COL_MENU_LIGHTBLUE, screenTitle,
+    PrintAsciiFit(12.0f, 4.0f, 0.46f, 0.85f, FO_FONT_STYLE_BANK, FO_LEFT, true, 1, COL_MENU_LIGHTBLUE, headerTitle,
                   headerMaxW);
     DrawDiagButton(layout, false);
 

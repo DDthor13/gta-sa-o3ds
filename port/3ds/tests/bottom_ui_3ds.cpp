@@ -438,6 +438,88 @@ void CheckTouchInteraction()
     CHECK(PortBottomWantsGpuOutput(state));
 }
 
+void CheckOffMapLiveOrigin()
+{
+    PortBottomUiState state;
+    PortBottomStateInit(state, false);
+    state.gameplayStarted = true;
+    state.inGameplayScene = true;
+    PortBottomStateSetScreenMode(state, PORT_BOTTOM_MODE_FULL_MAP);
+    state.mapRange = 900.0f;
+
+    // Live follow mode keeps off-map coordinates unclamped so ocean targets remain navigable.
+    PortBottomSetLiveOrigin(state, 4500.0f, 6000.0f);
+    CHECK(Near(state.mapOriginX, 4500.0f, 0.001f));
+    CHECK(Near(state.mapOriginY, 6000.0f, 0.001f));
+    CHECK(PortBottomQuantizeMapCoord4m(state.mapOriginX) == 1125);
+    CHECK(PortBottomQuantizeMapCoord4m(state.mapOriginY) == 1500);
+
+    PortBottomLayout layout;
+    PortBottomGetLayout(PORT_BOTTOM_VIEW_FULL_MAP, false, false, false, &layout);
+    const PortBottomRect &vp = layout.mapViewport;
+    const float cx = 160.0f;
+    const float cy = 120.0f;
+    const float scale = 160.0f;
+
+    // North-up projection places a northeast off-map target at the exact screen offset.
+    float sx = 0.0f;
+    float sy = 0.0f;
+    const float expectedOffset = scale * (500.0f / 900.0f);
+    PortBottomWorldToScreen(vp, state.mapOriginX, state.mapOriginY, state.mapRange, 0.0f, 1.0f, 5000.0f, 6500.0f, &sx,
+                            &sy);
+    CHECK(Near(sx, cx + expectedOffset, 0.01f));
+    CHECK(Near(sy, cy - expectedOffset, 0.01f));
+
+    // Camera-rotated northeast flight places the target straight ahead before passing and behind afterward.
+    const float neHeading = -3.14159265f * 0.25f;
+    const float sinNe = sinf(neHeading);
+    const float cosNe = cosf(neHeading);
+    const float expectedAhead = scale * (500.0f * sqrtf(2.0f) / 900.0f);
+    PortBottomWorldToScreen(vp, state.mapOriginX, state.mapOriginY, state.mapRange, sinNe, cosNe, 5000.0f, 6500.0f,
+                            &sx, &sy);
+    CHECK(Near(sx, cx, 0.01f));
+    CHECK(Near(sy, cy - expectedAhead, 0.01f));
+
+    PortBottomSetLiveOrigin(state, 5500.0f, 7000.0f);
+    CHECK(Near(state.mapOriginX, 5500.0f, 0.001f));
+    CHECK(Near(state.mapOriginY, 7000.0f, 0.001f));
+    PortBottomWorldToScreen(vp, state.mapOriginX, state.mapOriginY, state.mapRange, sinNe, cosNe, 5000.0f, 6500.0f,
+                            &sx, &sy);
+    CHECK(Near(sx, cx, 0.01f));
+    CHECK(Near(sy, cy + expectedAhead, 0.01f));
+
+    // Negative off-map origins also remain unclamped while followPlayer is enabled.
+    PortBottomSetLiveOrigin(state, -4500.0f, -6000.0f);
+    CHECK(Near(state.mapOriginX, -4500.0f, 0.001f));
+    CHECK(Near(state.mapOriginY, -6000.0f, 0.001f));
+
+    // Starting a manual drag pan from an off-map origin clamps cleanly onto the playable map.
+    PortBottomSetLiveOrigin(state, 4500.0f, 6000.0f);
+    PortBottomTouchDown(state, 160, 120, sinNe, cosNe);
+    PortBottomTouchMove(state, 180, 100, sinNe, cosNe);
+    CHECK(state.draggingMap);
+    CHECK(!state.followPlayer);
+    CHECK(state.mapOriginX < PORT_BOTTOM_WORLD_HALF_SIZE && state.mapOriginX > 2500.0f);
+    CHECK(state.mapOriginY < PORT_BOTTOM_WORLD_HALF_SIZE && state.mapOriginY > 2500.0f);
+    CHECK(PortBottomTouchUp(state, 180, 100) == PORT_BOTTOM_ACT_NONE);
+
+    // Live origin updates do not override a manually panned map until recentered.
+    float pannedX = state.mapOriginX;
+    float pannedY = state.mapOriginY;
+    PortBottomSetLiveOrigin(state, 4500.0f, 6000.0f);
+    CHECK(Near(state.mapOriginX, pannedX, 0.001f));
+    CHECK(Near(state.mapOriginY, pannedY, 0.001f));
+
+    // Dragging outward from an off-map origin clamps cleanly at the world boundary.
+    CHECK(PortBottomApplyStateAction(state, PORT_BOTTOM_ACT_CENTER));
+    PortBottomSetLiveOrigin(state, 4500.0f, 6000.0f);
+    CHECK(Near(state.mapOriginX, 4500.0f, 0.001f));
+    CHECK(Near(state.mapOriginY, 6000.0f, 0.001f));
+    PortBottomApplyMapPan(state, vp, 0.0f, 1.0f, -50, 50);
+    CHECK(Near(state.mapOriginX, PORT_BOTTOM_WORLD_HALF_SIZE, 0.001f));
+    CHECK(Near(state.mapOriginY, PORT_BOTTOM_WORLD_HALF_SIZE, 0.001f));
+}
+
 void CheckStereoThrottle()
 {
     PortBottomStereoThrottleState throttle;
@@ -534,38 +616,110 @@ void CheckMenuDescriptionsAndWrap()
 
     PortBottomMenuDescription desc;
 
-    // Restart-required visual effects option.
+    // Peer Display & HUD and Graphics options under Options.
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_OPT_DISPLAY, true, false, &desc);
+    CHECK(desc.hasContent && desc.badges == PORT_MENU_BADGE_NONE);
+    CHECK(strcmp(desc.screenTitle, "OPTIONS") == 0);
+    CHECK(strcmp(desc.optionTitle, "DISPLAY & HUD") == 0);
+    CHECK(strstr(desc.body, "brightness") != NULL && strstr(desc.body, "HUD") != NULL);
+
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_OPT_GRAPHICS, true, false, &desc);
+    CHECK(desc.hasContent && desc.badges == PORT_MENU_BADGE_NONE);
+    CHECK(strcmp(desc.screenTitle, "OPTIONS") == 0);
+    CHECK(strcmp(desc.optionTitle, "GRAPHICS") == 0);
+    CHECK(strstr(desc.body, "Top 2D Mode") != NULL && strstr(desc.body, "Advanced Effects") != NULL);
+
+    // All Display & HUD rows share the DISPLAY & HUD header without spurious badges.
+    const PortBottomMenuItemId displayHudItems[] = {
+        PORT_MENU_ITEM_DISPLAY_TOP_BRIGHTNESS,
+        PORT_MENU_ITEM_DISPLAY_BOTTOM_BRIGHTNESS,
+        PORT_MENU_ITEM_VFX_BOTTOM_SCREEN,
+        PORT_MENU_ITEM_VFX_TOP_HUD,
+        PORT_MENU_ITEM_DISPLAY_RADAR_MODE,
+        PORT_MENU_ITEM_DISPLAY_HUD_MODE,
+        PORT_MENU_ITEM_DISPLAY_SUBTITLES,
+        PORT_MENU_ITEM_DISPLAY_LEGEND,
+        PORT_MENU_ITEM_DISPLAY_DEFAULTS,
+    };
+    for (int i = 0; i < (int)(sizeof(displayHudItems) / sizeof(displayHudItems[0])); i++) {
+        PortBottomDescribeMenuOption(displayHudItems[i], true, false, &desc);
+        CHECK(desc.hasContent && desc.badges == PORT_MENU_BADGE_NONE);
+        CHECK(strcmp(desc.screenTitle, "DISPLAY & HUD") == 0);
+        CHECK(desc.optionTitle[0] != '\0' && desc.body[0] != '\0');
+    }
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_DISPLAY_TOP_BRIGHTNESS, true, false, &desc);
+    CHECK(strcmp(desc.optionTitle, "TOP BRIGHTNESS") == 0);
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_DISPLAY_BOTTOM_BRIGHTNESS, true, false, &desc);
+    CHECK(strcmp(desc.optionTitle, "BOTTOM BRIGHTNESS") == 0);
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_DISPLAY_DEFAULTS, true, false, &desc);
+    CHECK(strstr(desc.body, "bottom screen") != NULL && strstr(desc.body, "Advanced") == NULL);
+
+    // Graphics rows share the GRAPHICS header, including Top 2D Mode and Graphics Restore Defaults.
+    const PortBottomMenuItemId graphicsItems[] = {
+        PORT_MENU_ITEM_ADV_DRAW_DISTANCE,
+        PORT_MENU_ITEM_ADV_FRAME_LIMITER,
+        PORT_MENU_ITEM_ADV_STEREO_3D,
+        PORT_MENU_ITEM_ADV_FX_QUALITY,
+        PORT_MENU_ITEM_ADV_FPS_COUNTER,
+        PORT_MENU_ITEM_ADV_VISUAL_EFFECTS,
+        PORT_MENU_ITEM_GRAPHICS_DEFAULTS,
+    };
+    for (int i = 0; i < (int)(sizeof(graphicsItems) / sizeof(graphicsItems[0])); i++) {
+        PortBottomDescribeMenuOption(graphicsItems[i], false, false, &desc);
+        CHECK(desc.hasContent && desc.badges == PORT_MENU_BADGE_NONE);
+        CHECK(strcmp(desc.screenTitle, "GRAPHICS") == 0);
+        CHECK(desc.optionTitle[0] != '\0' && desc.body[0] != '\0');
+    }
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_ADV_VISUAL_EFFECTS, false, false, &desc);
+    CHECK(strcmp(desc.optionTitle, "ADVANCED EFFECTS") == 0);
+    CHECK(strstr(desc.body, "bloom") != NULL && strstr(desc.body, "GPU skinning") != NULL);
+
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_GRAPHICS_DEFAULTS, false, false, &desc);
+    CHECK(strcmp(desc.optionTitle, "RESTORE DEFAULTS") == 0);
+    CHECK(strstr(desc.body, "Advanced Effects") != NULL && strstr(desc.body, "Display & HUD") != NULL);
+
+    // Top 2D Mode lives under Graphics with 2D ONLY badge and 2x AA slowdown note.
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_VFX_TOP_2D_MODE, false, false, &desc);
+    CHECK(desc.hasContent);
+    CHECK(strcmp(desc.screenTitle, "GRAPHICS") == 0);
+    CHECK(strcmp(desc.optionTitle, "TOP 2D MODE") == 0);
+    CHECK(desc.badges == PORT_MENU_BADGE_2D_ONLY);
+    CHECK(strstr(desc.body, "2x AA") != NULL);
+    CHECK(strstr(desc.body, "GPU load") != NULL && strstr(desc.body, "slows heavy scenes") != NULL);
+    CHECK(strstr(desc.body, "400x240") != NULL && strstr(desc.body, "800x240") != NULL);
+    char top2dLines[8][64];
+    int top2dWrapped = PortBottomWrapText(desc.body, 40, 8, &top2dLines[0][0], 64);
+    CHECK(top2dWrapped >= 3 && top2dWrapped <= 6);
+
+    // Restart-required advanced effects option carries the RESTART REQUIRED badge.
     PortBottomDescribeMenuOption(PORT_MENU_ITEM_VFX_HQ_TEXTURES, false, false, &desc);
     CHECK(desc.hasContent);
+    CHECK(strcmp(desc.screenTitle, "ADVANCED EFFECTS") == 0);
     CHECK(desc.badges == PORT_MENU_BADGE_RESTART);
     CHECK(strstr(desc.body, "32-bit") != NULL);
 
-    // 20 FPS-only visual effects option.
+    // 20 FPS-only advanced effects option carries the 20 FPS ONLY badge.
     PortBottomDescribeMenuOption(PORT_MENU_ITEM_VFX_STENCIL_SHADOWS, false, false, &desc);
     CHECK(desc.hasContent);
+    CHECK(strcmp(desc.screenTitle, "ADVANCED EFFECTS") == 0);
     CHECK(desc.badges == PORT_MENU_BADGE_20FPS);
     CHECK(strstr(desc.body, "20 FPS") != NULL);
 
-    // All 2D-only options carry the 2D ONLY badge.
-    const PortBottomMenuItemId twoDItems[] = {
-        PORT_MENU_ITEM_VFX_BLOOM,           PORT_MENU_ITEM_VFX_PLAYER_SHADOW,
-        PORT_MENU_ITEM_VFX_PED_FRAG_LIGHT,  PORT_MENU_ITEM_VFX_WORLD_REFLECTIONS,
-        PORT_MENU_ITEM_VFX_GPU_SKINNING,    PORT_MENU_ITEM_VFX_TOP_2D_MODE,
+    // All 2D-only advanced effects options carry the 2D ONLY badge under ADVANCED EFFECTS.
+    const PortBottomMenuItemId twoDAdvEffects[] = {
+        PORT_MENU_ITEM_VFX_BLOOM,
+        PORT_MENU_ITEM_VFX_PLAYER_SHADOW,
+        PORT_MENU_ITEM_VFX_PED_FRAG_LIGHT,
+        PORT_MENU_ITEM_VFX_WORLD_REFLECTIONS,
+        PORT_MENU_ITEM_VFX_GPU_SKINNING,
     };
-    for (int i = 0; i < (int)(sizeof(twoDItems) / sizeof(twoDItems[0])); i++) {
-        PortBottomDescribeMenuOption(twoDItems[i], false, false, &desc);
+    for (int i = 0; i < (int)(sizeof(twoDAdvEffects) / sizeof(twoDAdvEffects[0])); i++) {
+        PortBottomDescribeMenuOption(twoDAdvEffects[i], false, false, &desc);
         CHECK(desc.hasContent);
-        CHECK((desc.badges & PORT_MENU_BADGE_2D_ONLY) != 0);
+        CHECK(strcmp(desc.screenTitle, "ADVANCED EFFECTS") == 0);
+        CHECK(desc.badges == PORT_MENU_BADGE_2D_ONLY);
         CHECK(desc.optionTitle[0] != '\0' && desc.body[0] != '\0');
     }
-
-    // Separate top and bottom brightness descriptions exist without spurious badges.
-    PortBottomDescribeMenuOption(PORT_MENU_ITEM_DISPLAY_TOP_BRIGHTNESS, true, false, &desc);
-    CHECK(desc.hasContent && desc.badges == PORT_MENU_BADGE_NONE);
-    CHECK(strcmp(desc.optionTitle, "TOP BRIGHTNESS") == 0);
-    PortBottomDescribeMenuOption(PORT_MENU_ITEM_DISPLAY_BOTTOM_BRIGHTNESS, true, false, &desc);
-    CHECK(desc.hasContent && desc.badges == PORT_MENU_BADGE_NONE);
-    CHECK(strcmp(desc.optionTitle, "BOTTOM BRIGHTNESS") == 0);
 
     // Updater options omit custom-branding warning on stock builds and show it on custom builds.
     const PortBottomMenuItemId updaterItems[] = {
@@ -628,6 +782,7 @@ int main()
     CheckModesAndTopHudCoupling();
     CheckZoomAndCoordinates();
     CheckTouchInteraction();
+    CheckOffMapLiveOrigin();
     CheckStereoThrottle();
     CheckMenuDescriptionsAndWrap();
     printf(failures ? "FAIL %d\n" : "PASS bottom_ui_3ds\n", failures);

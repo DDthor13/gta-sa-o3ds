@@ -64,6 +64,7 @@ enum PortBottomMenuItemId {
     PORT_MENU_ITEM_OPT_CONTROLS,
     PORT_MENU_ITEM_OPT_AUDIO,
     PORT_MENU_ITEM_OPT_DISPLAY,
+    PORT_MENU_ITEM_OPT_GRAPHICS,
     PORT_MENU_ITEM_OPT_LANGUAGE,
     PORT_MENU_ITEM_OPT_CHECK_UPDATES,
     PORT_MENU_ITEM_DISPLAY_TOP_BRIGHTNESS,
@@ -72,7 +73,6 @@ enum PortBottomMenuItemId {
     PORT_MENU_ITEM_DISPLAY_RADAR_MODE,
     PORT_MENU_ITEM_DISPLAY_HUD_MODE,
     PORT_MENU_ITEM_DISPLAY_SUBTITLES,
-    PORT_MENU_ITEM_DISPLAY_ADVANCED,
     PORT_MENU_ITEM_DISPLAY_DEFAULTS,
     PORT_MENU_ITEM_ADV_DRAW_DISTANCE,
     PORT_MENU_ITEM_ADV_FRAME_LIMITER,
@@ -80,6 +80,7 @@ enum PortBottomMenuItemId {
     PORT_MENU_ITEM_ADV_STEREO_3D,
     PORT_MENU_ITEM_ADV_FPS_COUNTER,
     PORT_MENU_ITEM_ADV_VISUAL_EFFECTS,
+    PORT_MENU_ITEM_GRAPHICS_DEFAULTS,
     PORT_MENU_ITEM_VFX_BLOOM,
     PORT_MENU_ITEM_VFX_PLAYER_SHADOW,
     PORT_MENU_ITEM_VFX_PED_FRAG_LIGHT,
@@ -301,6 +302,7 @@ PortBottomHitId PortBottomHitTest(PortBottomUiView view, bool diagCompiled, bool
                                   int y);
 bool PortBottomFindButtonRect(const PortBottomLayout &layout, PortBottomHitId id, PortBottomRect *outRect);
 
+void PortBottomSetLiveOrigin(PortBottomUiState &state, float worldX, float worldY);
 void PortBottomWorldToScreen(const PortBottomRect &viewport, float originX, float originY, float range, float sinHeading,
                              float cosHeading, float worldX, float worldY, float *outScreenX, float *outScreenY);
 void PortBottomScreenToWorld(const PortBottomRect &viewport, float originX, float originY, float range, float sinHeading,

@@ -429,6 +429,14 @@ bool PortBottomFindButtonRect(const PortBottomLayout &layout, PortBottomHitId id
     return false;
 }
 
+void PortBottomSetLiveOrigin(PortBottomUiState &state, float worldX, float worldY)
+{
+    if (!state.followPlayer)
+        return;
+    state.mapOriginX = worldX;
+    state.mapOriginY = worldY;
+}
+
 void PortBottomWorldToScreen(const PortBottomRect &viewport, float originX, float originY, float range, float sinHeading,
                              float cosHeading, float worldX, float worldY, float *outScreenX, float *outScreenY)
 {
@@ -485,8 +493,11 @@ void PortBottomApplyMapPan(PortBottomUiState &state, const PortBottomRect &viewp
     float dwx = (cosHeading * drx - sinHeading * dry) * safeRange;
     float dwy = (sinHeading * drx + cosHeading * dry) * safeRange;
 
-    state.mapOriginX = PortBottomClampWorldCoord(state.mapOriginX + dwx);
-    state.mapOriginY = PortBottomClampWorldCoord(state.mapOriginY + dwy);
+    // Clamp off-map live origins onto the playable map before applying manual pan deltas.
+    float baseX = PortBottomClampWorldCoord(state.mapOriginX);
+    float baseY = PortBottomClampWorldCoord(state.mapOriginY);
+    state.mapOriginX = PortBottomClampWorldCoord(baseX + dwx);
+    state.mapOriginY = PortBottomClampWorldCoord(baseY + dwy);
 }
 
 void PortBottomTouchDown(PortBottomUiState &state, int x, int y, float sinHeading, float cosHeading)
@@ -813,8 +824,13 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
         break;
     case PORT_MENU_ITEM_OPT_DISPLAY:
         outDesc->screenTitle = "OPTIONS";
-        outDesc->optionTitle = "DISPLAY SETUP";
-        outDesc->body = "Adjust top and bottom screen brightness, radar, HUD, subtitles, and advanced 3DS graphics.";
+        outDesc->optionTitle = "DISPLAY & HUD";
+        outDesc->body = "Adjust top and bottom brightness, bottom screen layout, top HUD, radar, HUD mode, subtitles, and map legend.";
+        break;
+    case PORT_MENU_ITEM_OPT_GRAPHICS:
+        outDesc->screenTitle = "OPTIONS";
+        outDesc->optionTitle = "GRAPHICS";
+        outDesc->body = "Configure draw distance, 30/20 FPS limiter, Stereoscopic 3D, Top 2D Mode, FX quality, FPS counter, and Advanced Effects.";
         break;
     case PORT_MENU_ITEM_OPT_LANGUAGE:
         outDesc->screenTitle = "OPTIONS";
@@ -833,131 +849,131 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
         }
         break;
     case PORT_MENU_ITEM_DISPLAY_TOP_BRIGHTNESS:
-        outDesc->screenTitle = "DISPLAY SETUP";
+        outDesc->screenTitle = "DISPLAY & HUD";
         outDesc->optionTitle = "TOP BRIGHTNESS";
         outDesc->body = "Adjusts top-screen brightness via the hardware display gamma ramp at zero frame cost. Bottom screen is unaffected.";
         break;
     case PORT_MENU_ITEM_DISPLAY_BOTTOM_BRIGHTNESS:
-        outDesc->screenTitle = "DISPLAY SETUP";
+        outDesc->screenTitle = "DISPLAY & HUD";
         outDesc->optionTitle = "BOTTOM BRIGHTNESS";
         outDesc->body = "Independently dims the bottom screen for low-light play without changing the top screen. Saved across restarts; default is max.";
         break;
     case PORT_MENU_ITEM_DISPLAY_LEGEND:
-        outDesc->screenTitle = "DISPLAY SETUP";
+        outDesc->screenTitle = "DISPLAY & HUD";
         outDesc->optionTitle = "MAP LEGEND";
         outDesc->body = "Shows or hides the icon legend panel on the full pause-menu map.";
         break;
     case PORT_MENU_ITEM_DISPLAY_RADAR_MODE:
-        outDesc->screenTitle = "DISPLAY SETUP";
+        outDesc->screenTitle = "DISPLAY & HUD";
         outDesc->optionTitle = "RADAR MODE";
         outDesc->body = "Cycles radar display between Map and Blips, Blips Only, or Off.";
         break;
     case PORT_MENU_ITEM_DISPLAY_HUD_MODE:
-        outDesc->screenTitle = "DISPLAY SETUP";
+        outDesc->screenTitle = "DISPLAY & HUD";
         outDesc->optionTitle = "HUD MODE";
         outDesc->body = "Toggles in-game HUD overlays including health, cash, clock, wanted stars, and weapon info.";
         break;
     case PORT_MENU_ITEM_DISPLAY_SUBTITLES:
-        outDesc->screenTitle = "DISPLAY SETUP";
+        outDesc->screenTitle = "DISPLAY & HUD";
         outDesc->optionTitle = "SUBTITLES";
         outDesc->body = "Displays spoken dialogue and cutscene subtitles along the bottom of the top screen.";
         break;
-    case PORT_MENU_ITEM_DISPLAY_ADVANCED:
-        outDesc->screenTitle = "DISPLAY SETUP";
-        outDesc->optionTitle = "ADVANCED";
-        outDesc->body = "Configure draw distance, 30/20 FPS limiter, FX quality, Stereoscopic 3D, FPS counter, and Visual Effects.";
-        break;
     case PORT_MENU_ITEM_DISPLAY_DEFAULTS:
-        outDesc->screenTitle = "DISPLAY SETUP";
+        outDesc->screenTitle = "DISPLAY & HUD";
         outDesc->optionTitle = "RESTORE DEFAULTS";
-        outDesc->body = "Resets Display Setup, top and bottom brightness, Advanced Display, and Visual Effects to 3DS defaults.";
+        outDesc->body = "Resets top and bottom brightness, bottom screen, top HUD, radar, HUD mode, subtitles, and map legend to defaults.";
         break;
     case PORT_MENU_ITEM_ADV_DRAW_DISTANCE:
-        outDesc->screenTitle = "ADVANCED DISPLAY";
+        outDesc->screenTitle = "GRAPHICS";
         outDesc->optionTitle = "DRAW DISTANCE";
         outDesc->body = "Adjusts world LOD switch distance and building detail range. Higher values extend view distance at extra CPU/GPU cost.";
         break;
     case PORT_MENU_ITEM_ADV_FRAME_LIMITER:
-        outDesc->screenTitle = "ADVANCED DISPLAY";
+        outDesc->screenTitle = "GRAPHICS";
         outDesc->optionTitle = "FRAME LIMITER";
         outDesc->body = "Caps gameplay at 30 FPS (default) or 20 FPS. Use 20 FPS for consistent pacing with heavy effects like Stencil Shadows.";
         break;
     case PORT_MENU_ITEM_ADV_FX_QUALITY:
-        outDesc->screenTitle = "ADVANCED DISPLAY";
+        outDesc->screenTitle = "GRAPHICS";
         outDesc->optionTitle = "VISUAL FX QUALITY";
         outDesc->body = "Controls particle density, grass foliage, and effects detail (Low to Very High). Lowering improves heavy scenes.";
         break;
     case PORT_MENU_ITEM_ADV_STEREO_3D:
-        outDesc->screenTitle = "ADVANCED DISPLAY";
+        outDesc->screenTitle = "GRAPHICS";
         outDesc->optionTitle = "STEREOSCOPIC 3D";
         outDesc->body = "Enables dual-eye 3D output via the 3D slider. Automatically disables 2D-only effects and may pace to 20 FPS under load.";
         break;
     case PORT_MENU_ITEM_ADV_FPS_COUNTER:
-        outDesc->screenTitle = "ADVANCED DISPLAY";
+        outDesc->screenTitle = "GRAPHICS";
         outDesc->optionTitle = "FPS COUNTER";
         outDesc->body = "Shows a live frames-per-second counter in the top-screen corner during gameplay. Default: Off.";
         break;
     case PORT_MENU_ITEM_ADV_VISUAL_EFFECTS:
-        outDesc->screenTitle = "ADVANCED DISPLAY";
-        outDesc->optionTitle = "VISUAL EFFECTS";
-        outDesc->body = "Toggle individual PICA200 graphics features, bottom-screen touch layout, top HUD mode, and 2D super-resolution.";
+        outDesc->screenTitle = "GRAPHICS";
+        outDesc->optionTitle = "ADVANCED EFFECTS";
+        outDesc->body = "Toggle individual PICA200 effects: bloom, player shadow, ped lighting, stencil shadows, world reflections, HQ textures, and GPU skinning.";
+        break;
+    case PORT_MENU_ITEM_GRAPHICS_DEFAULTS:
+        outDesc->screenTitle = "GRAPHICS";
+        outDesc->optionTitle = "RESTORE DEFAULTS";
+        outDesc->body = "Resets draw distance, frame limiter, Stereoscopic 3D, Top 2D Mode, FX quality, FPS counter, and Advanced Effects without changing Display & HUD.";
         break;
     case PORT_MENU_ITEM_VFX_BLOOM:
-        outDesc->screenTitle = "VISUAL EFFECTS";
+        outDesc->screenTitle = "ADVANCED EFFECTS";
         outDesc->optionTitle = "BLOOM / RADIOSITY";
         outDesc->body = "Adds soft glow and warm sunny radiosity highlights over bright scenes. Skipped automatically in Stereoscopic 3D. Default: On.";
         outDesc->badges = PORT_MENU_BADGE_2D_ONLY;
         break;
     case PORT_MENU_ITEM_VFX_PLAYER_SHADOW:
-        outDesc->screenTitle = "VISUAL EFFECTS";
+        outDesc->screenTitle = "ADVANCED EFFECTS";
         outDesc->optionTitle = "PLAYER SHADOW";
         outDesc->body = "Projects a real-time soft silhouette shadow beneath CJ. Disabled in Stereoscopic 3D to preserve dual-eye frame time. Default: On.";
         outDesc->badges = PORT_MENU_BADGE_2D_ONLY;
         break;
     case PORT_MENU_ITEM_VFX_PED_FRAG_LIGHT:
-        outDesc->screenTitle = "VISUAL EFFECTS";
+        outDesc->screenTitle = "ADVANCED EFFECTS";
         outDesc->optionTitle = "PED FRAG LIGHTING";
         outDesc->body = "Uses per-pixel directional shading on characters for smoother lighting. Falls back to vertex lighting in Stereoscopic 3D. Default: On.";
         outDesc->badges = PORT_MENU_BADGE_2D_ONLY;
         break;
     case PORT_MENU_ITEM_VFX_STENCIL_SHADOWS:
-        outDesc->screenTitle = "VISUAL EFFECTS";
+        outDesc->screenTitle = "ADVANCED EFFECTS";
         outDesc->optionTitle = "STENCIL SHADOWS";
         outDesc->body = "Casts dynamic volume shadows from nearby vehicles and buildings. Heavy GPU fill-rate cost; intended for 20 FPS mode. Default: Off.";
         outDesc->badges = PORT_MENU_BADGE_20FPS;
         break;
     case PORT_MENU_ITEM_VFX_WORLD_REFLECTIONS:
-        outDesc->screenTitle = "VISUAL EFFECTS";
+        outDesc->screenTitle = "ADVANCED EFFECTS";
         outDesc->optionTitle = "WORLD REFLECTIONS";
         outDesc->body = "Draws environment-mapped chrome and glass reflections on buildings and props. Disabled in Stereoscopic 3D. Default: On.";
         outDesc->badges = PORT_MENU_BADGE_2D_ONLY;
         break;
     case PORT_MENU_ITEM_VFX_HQ_TEXTURES:
-        outDesc->screenTitle = "VISUAL EFFECTS";
+        outDesc->screenTitle = "ADVANCED EFFECTS";
         outDesc->optionTitle = "HQ VEHICLE / FX TEX";
         outDesc->body = "Loads vehicle and particle TXDs in full 32-bit RGBA8 quality for cleaner lights and effects, using extra RAM. Default: Off.";
         outDesc->badges = PORT_MENU_BADGE_RESTART;
         break;
     case PORT_MENU_ITEM_VFX_GPU_SKINNING:
-        outDesc->screenTitle = "VISUAL EFFECTS";
+        outDesc->screenTitle = "ADVANCED EFFECTS";
         outDesc->optionTitle = "GPU SKINNING";
         outDesc->body = "Runs 4-bone character mesh animation on the PICA200 vertex shader instead of Core 2 CPU. Uses CPU in Stereoscopic 3D. Default: On.";
         outDesc->badges = PORT_MENU_BADGE_2D_ONLY;
         break;
     case PORT_MENU_ITEM_VFX_BOTTOM_SCREEN:
-        outDesc->screenTitle = "VISUAL EFFECTS";
+        outDesc->screenTitle = "DISPLAY & HUD";
         outDesc->optionTitle = "BOTTOM SCREEN";
         outDesc->body = "Gameplay lower layout: Full Map, Grove Split (map + side HUD), Panorama (top HUD + wide map), or Off to keep gameplay bottom blank.";
         break;
     case PORT_MENU_ITEM_VFX_TOP_HUD:
-        outDesc->screenTitle = "VISUAL EFFECTS";
+        outDesc->screenTitle = "DISPLAY & HUD";
         outDesc->optionTitle = "TOP HUD";
         outDesc->body = "Controls top-screen radar and stats during play. Auto hides elements moved to the bottom screen; Full shows all; Minimal hides both.";
         break;
     case PORT_MENU_ITEM_VFX_TOP_2D_MODE:
-        outDesc->screenTitle = "VISUAL EFFECTS";
-        outDesc->optionTitle = "2D OUTPUT";
-        outDesc->body = "Top-screen 2D mode: native 400x240, 2x AA supersampling, or 800x240 wide LCD. Reverts to 400x240 in Stereoscopic 3D.";
+        outDesc->screenTitle = "GRAPHICS";
+        outDesc->optionTitle = "TOP 2D MODE";
+        outDesc->body = "Top-screen 2D mode: native 400x240, 2x AA supersampling, or 800x240 wide LCD. 2x AA increases GPU load and slows heavy scenes compared to 400x240 and 800x240. Reverts to 400x240 in 3D.";
         outDesc->badges = PORT_MENU_BADGE_2D_ONLY;
         break;
     case PORT_MENU_ITEM_AUDIO_MUSIC_VOL:

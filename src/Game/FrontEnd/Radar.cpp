@@ -127,17 +127,30 @@ static void ComputeBottomTileWindow(float originX, float originY, float range, b
     *outMaxTy = maxTy;
 }
 
+// Clamp a radar tile rectangle to the 12x12 grid, normalizing off-map windows as empty.
+static void ClampTileRect(int32 *minTx, int32 *maxTx, int32 *minTy, int32 *maxTy)
+{
+    if (*minTx < 0)
+        *minTx = 0;
+    if (*maxTx >= RADAR_NUM_TILES)
+        *maxTx = RADAR_NUM_TILES - 1;
+    if (*minTy < 0)
+        *minTy = 0;
+    if (*maxTy >= RADAR_NUM_TILES)
+        *maxTy = RADAR_NUM_TILES - 1;
+    if (*minTx > *maxTx || *minTy > *maxTy)
+    {
+        *minTx = 1;
+        *maxTx = 0;
+        *minTy = 1;
+        *maxTy = 0;
+    }
+}
+
 static void MarkClampedTileRect(bool want[RADAR_NUM_TILES][RADAR_NUM_TILES], int32 minTx, int32 maxTx, int32 minTy,
                                 int32 maxTy)
 {
-    if (minTx < 0)
-        minTx = 0;
-    if (maxTx >= RADAR_NUM_TILES)
-        maxTx = RADAR_NUM_TILES - 1;
-    if (minTy < 0)
-        minTy = 0;
-    if (maxTy >= RADAR_NUM_TILES)
-        maxTy = RADAR_NUM_TILES - 1;
+    ClampTileRect(&minTx, &maxTx, &minTy, &maxTy);
     for (int32 ty = minTy; ty <= maxTy; ty++)
         for (int32 tx = minTx; tx <= maxTx; tx++)
             want[ty][tx] = true;
@@ -148,8 +161,10 @@ struct PortRadarStreamCache
 {
     bool valid;
     bool topActive;
-    int32 topTileX;
-    int32 topTileY;
+    int32 tMinTx;
+    int32 tMaxTx;
+    int32 tMinTy;
+    int32 tMaxTy;
     bool bottomActive;
     int32 bMinTx;
     int32 bMaxTx;
@@ -3115,13 +3130,17 @@ void CRadar::PortUpdateRadarTileStreaming()
     bool topActive = (FrontEndMenuManager.m_field24 == RADAR_MODE_MAP_AND_BLIPS) && !PortHudShouldHideTopRadar() &&
                      !CHud::bScriptDontDisplayRadar && !TheCamera.m_WideScreenOn &&
                      !CCutsceneMgr::IsCutsceneProcessing() && FindPlayerPed() != NULL;
-    int32 tileX = 0;
-    int32 tileY = 0;
+    int32 tMinTx = 1, tMaxTx = 0, tMinTy = 1, tMaxTy = 0;
     if (topActive)
     {
         CVector origin3d = FindPlayerCentreOfWorldForMap(0);
-        tileX = CMaths::Floor((origin3d.x + RADAR_MAP_HALF_WIDTH) / RADAR_TILE_SIZE);
-        tileY = CMaths::Ceil((RADAR_NUM_TILES - 1) - (origin3d.y + RADAR_MAP_HALF_WIDTH) / RADAR_TILE_SIZE);
+        int32 tileX = CMaths::Floor((origin3d.x + RADAR_MAP_HALF_WIDTH) / RADAR_TILE_SIZE);
+        int32 tileY = CMaths::Ceil((RADAR_NUM_TILES - 1) - (origin3d.y + RADAR_MAP_HALF_WIDTH) / RADAR_TILE_SIZE);
+        tMinTx = tileX - 1;
+        tMaxTx = tileX + 1;
+        tMinTy = tileY - 1;
+        tMaxTy = tileY + 1;
+        ClampTileRect(&tMinTx, &tMaxTx, &tMinTy, &tMaxTy);
     }
 
     float bx = 0.0f;
@@ -3130,13 +3149,17 @@ void CRadar::PortUpdateRadarTileStreaming()
     bool bRot = true;
     float bAspect = 1.0f;
     bool bottomActive = PortBottomUiGetMapStreamWindow(&bx, &by, &bRange, &bRot, &bAspect);
-    int32 bMinTx = 0, bMaxTx = 0, bMinTy = 0, bMaxTy = 0;
+    int32 bMinTx = 1, bMaxTx = 0, bMinTy = 1, bMaxTy = 0;
     if (bottomActive)
+    {
         ComputeBottomTileWindow(bx, by, bRange, bRot, bAspect, &bMinTx, &bMaxTx, &bMinTy, &bMaxTy);
+        ClampTileRect(&bMinTx, &bMaxTx, &bMinTy, &bMaxTy);
+    }
 
     // When the requested tile windows are unchanged, re-verify only the wanted tiles for streaming completion.
     if (s_radarStreamCache.valid && s_radarStreamCache.topActive == topActive &&
-        (!topActive || (s_radarStreamCache.topTileX == tileX && s_radarStreamCache.topTileY == tileY)) &&
+        (!topActive || (s_radarStreamCache.tMinTx == tMinTx && s_radarStreamCache.tMaxTx == tMaxTx &&
+                        s_radarStreamCache.tMinTy == tMinTy && s_radarStreamCache.tMaxTy == tMaxTy)) &&
         s_radarStreamCache.bottomActive == bottomActive &&
         (!bottomActive || (s_radarStreamCache.bMinTx == bMinTx && s_radarStreamCache.bMaxTx == bMaxTx &&
                            s_radarStreamCache.bMinTy == bMinTy && s_radarStreamCache.bMaxTy == bMaxTy)))
@@ -3168,7 +3191,7 @@ void CRadar::PortUpdateRadarTileStreaming()
     bool want[RADAR_NUM_TILES][RADAR_NUM_TILES];
     memset(want, 0, sizeof(want));
     if (topActive)
-        MarkClampedTileRect(want, tileX - 1, tileX + 1, tileY - 1, tileY + 1);
+        MarkClampedTileRect(want, tMinTx, tMaxTx, tMinTy, tMaxTy);
     if (bottomActive)
         MarkClampedTileRect(want, bMinTx, bMaxTx, bMinTy, bMaxTy);
 
@@ -3201,8 +3224,10 @@ void CRadar::PortUpdateRadarTileStreaming()
 
     s_radarStreamCache.valid = true;
     s_radarStreamCache.topActive = topActive;
-    s_radarStreamCache.topTileX = tileX;
-    s_radarStreamCache.topTileY = tileY;
+    s_radarStreamCache.tMinTx = tMinTx;
+    s_radarStreamCache.tMaxTx = tMaxTx;
+    s_radarStreamCache.tMinTy = tMinTy;
+    s_radarStreamCache.tMaxTy = tMaxTy;
     s_radarStreamCache.bottomActive = bottomActive;
     s_radarStreamCache.bMinTx = bMinTx;
     s_radarStreamCache.bMaxTx = bMaxTx;

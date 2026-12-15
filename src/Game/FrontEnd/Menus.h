@@ -55,6 +55,7 @@ enum
 #ifdef PLATFORM_3DS
     SCR_UPDATE,
     SCR_3DS_EFFECTS,
+    SCR_DEFAULT_GRAPHICS,
 #endif
 };
 
