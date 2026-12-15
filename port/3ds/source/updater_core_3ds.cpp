@@ -290,10 +290,33 @@ bool JsonSkipValue(JsonCursor *c, int depth)
     return false;
 }
 
-bool IsChecksumAsset(const char *name)
+bool IsChecksumManifest(const char *name)
 {
-    return EndsWithIgnoreCase(name, ".sha256") || strcasecmp(name, "SHA256SUMS") == 0 ||
-           strcasecmp(name, "sha256sums.txt") == 0 || strcasecmp(name, "checksums.sha256") == 0;
+    return strcasecmp(name, "SHA256SUMS") == 0 || strcasecmp(name, "sha256sums.txt") == 0 ||
+           strcasecmp(name, "checksums.sha256") == 0;
+}
+
+int ChecksumAssetRank(const char *name, const char *assetName, bool wantCia)
+{
+    if (assetName[0]) {
+        char exact[112];
+        snprintf(exact, sizeof(exact), "%s.sha256", assetName);
+        if (strcasecmp(name, exact) == 0)
+            return 4;
+    }
+    if (wantCia && EndsWithIgnoreCase(name, ".cia.sha256"))
+        return 3;
+    if (!wantCia && EndsWithIgnoreCase(name, ".3dsx.sha256"))
+        return 3;
+    if (IsChecksumManifest(name))
+        return 2;
+    if (EndsWithIgnoreCase(name, ".sha256")) {
+        if ((wantCia && EndsWithIgnoreCase(name, ".3dsx.sha256")) ||
+            (!wantCia && EndsWithIgnoreCase(name, ".cia.sha256")))
+            return 0;
+        return 1;
+    }
+    return 0;
 }
 
 bool JsonParseAssets(JsonCursor *c, bool wantCia, PortUpdateReleaseInfo *out)
@@ -309,7 +332,7 @@ bool JsonParseAssets(JsonCursor *c, bool wantCia, PortUpdateReleaseInfo *out)
     }
 
     const char *wantSuffix = wantCia ? ".cia" : ".3dsx";
-    bool exactChecksumMatched = false;
+    int checksumRank = 0;
 
     while (c->pos < c->length) {
         JsonSkipSpace(c);
@@ -370,14 +393,12 @@ bool JsonParseAssets(JsonCursor *c, bool wantCia, PortUpdateReleaseInfo *out)
                 snprintf(out->assetName, sizeof(out->assetName), "%s", name);
                 snprintf(out->assetUrl, sizeof(out->assetUrl), "%s", url);
                 out->assetSize = size;
-            } else if (IsChecksumAsset(name)) {
-                char exact[112];
-                snprintf(exact, sizeof(exact), "%s.sha256", out->assetName);
-                bool isExact = out->assetName[0] && strcasecmp(name, exact) == 0;
-                if (!out->checksumUrl[0] || (isExact && !exactChecksumMatched)) {
+            } else {
+                int rank = ChecksumAssetRank(name, out->assetName, wantCia);
+                if (rank > checksumRank) {
                     snprintf(out->checksumName, sizeof(out->checksumName), "%s", name);
                     snprintf(out->checksumUrl, sizeof(out->checksumUrl), "%s", url);
-                    exactChecksumMatched = isExact;
+                    checksumRank = rank;
                 }
             }
         }
@@ -669,15 +690,20 @@ bool PortUpdateParseHttpHeader(const char *header, size_t length, PortUpdateHttp
     const char *lineEnd = (const char *)memchr(header, '\n', length);
     if (!lineEnd)
         lineEnd = end;
-    if (lineEnd - header < 12 || strncasecmp(header, "HTTP/", 5) != 0)
+    const char *statusEnd = lineEnd;
+    if (statusEnd > header && statusEnd[-1] == '\r')
+        statusEnd--;
+    if (statusEnd - header < 9 || strncasecmp(header, "HTTP/", 5) != 0)
         return false;
-    const char *sp = (const char *)memchr(header, ' ', (size_t)(lineEnd - header));
-    if (!sp || sp + 4 > lineEnd)
+    const char *sp = (const char *)memchr(header, ' ', (size_t)(statusEnd - header));
+    if (!sp)
         return false;
-    while (sp < lineEnd && *sp == ' ')
+    while (sp < statusEnd && *sp == ' ')
         sp++;
-    if (sp + 3 > lineEnd || !isdigit((unsigned char)sp[0]) || !isdigit((unsigned char)sp[1]) ||
+    if (sp + 3 > statusEnd || !isdigit((unsigned char)sp[0]) || !isdigit((unsigned char)sp[1]) ||
         !isdigit((unsigned char)sp[2]))
+        return false;
+    if (sp + 3 < statusEnd && sp[3] != ' ' && sp[3] != '\t')
         return false;
     out->statusCode = (sp[0] - '0') * 100 + (sp[1] - '0') * 10 + (sp[2] - '0');
 

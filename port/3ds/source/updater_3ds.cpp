@@ -21,14 +21,23 @@
 #undef fopen
 #undef mkdir
 
+#ifndef GTASA_3DS_CUSTOM_BRANDING
+#define GTASA_3DS_CUSTOM_BRANDING 0
+#endif
+
 int PortReadTestUpdateMock(char *text, unsigned size);
+
+extern "C" void PortUpdateNetDiag(const char *event, const char *detail)
+{
+    PortDiagEvent(event, detail);
+}
 
 namespace {
 
 const char RELEASES_LATEST_URL[] = "https://api.github.com/repos/haritos90/gta-sa-3ds/releases/latest";
 const char EXTRA_CA_PATH[] = "sdmc:/3ds/gtasa/user/cacert.pem";
 const char STAGED_CIA_DIR[] = "sdmc:/cias";
-const size_t UPDATER_STACK_SIZE = 64 * 1024;
+const size_t UPDATER_STACK_SIZE = 96 * 1024;
 const size_t MAX_JSON_BYTES = 256 * 1024;
 const size_t MAX_CHECKSUM_BYTES = 32 * 1024;
 const int MAX_REDIRECTS = 5;
@@ -154,6 +163,7 @@ struct RequestContext {
     PortUpdateHttpHeader header;
     bool headerParsed;
     bool redirect;
+    uint64_t bodyReceived;
     PortUpdateChunkDecoder chunkDecoder;
     PortUpdateChunkSink sink;
     void *sinkUser;
@@ -179,15 +189,33 @@ int OnHttpHeader(const char *raw, size_t len, void *user)
         ctx->fileSink->expectedTotal = (uint32_t)ctx->header.contentLength;
         SetProgress(0, ctx->fileSink->expectedTotal);
     }
+    if (!ctx->header.chunked && ctx->header.hasContentLength && ctx->header.contentLength == 0)
+        return 0;
     return 1;
 }
 
 int OnHttpBody(const uint8_t *data, size_t size, void *user)
 {
     RequestContext *ctx = (RequestContext *)user;
-    if (ctx->header.chunked)
-        return PortUpdateChunkFeed(&ctx->chunkDecoder, data, size, ctx->sink, ctx->sinkUser) ? 1 : 0;
-    return ctx->sink(data, size, ctx->sinkUser) ? 1 : 0;
+    if (ctx->header.chunked) {
+        if (!PortUpdateChunkFeed(&ctx->chunkDecoder, data, size, ctx->sink, ctx->sinkUser))
+            return 0;
+        return ctx->chunkDecoder.done ? 2 : 1;
+    }
+    size_t take = size;
+    if (ctx->header.hasContentLength) {
+        if (ctx->bodyReceived >= ctx->header.contentLength)
+            return 2;
+        uint64_t remaining = ctx->header.contentLength - ctx->bodyReceived;
+        if ((uint64_t)take > remaining)
+            take = (size_t)remaining;
+    }
+    if (take > 0 && !ctx->sink(data, take, ctx->sinkUser))
+        return 0;
+    ctx->bodyReceived += (uint64_t)take;
+    if (ctx->header.hasContentLength && ctx->bodyReceived >= ctx->header.contentLength)
+        return 2;
+    return 1;
 }
 
 bool FetchHttps(const char *startUrl, const char *accept, PortUpdateChunkSink sink, void *sinkUser,
@@ -237,6 +265,10 @@ bool FetchHttps(const char *startUrl, const char *accept, PortUpdateChunkSink si
             snprintf(errorOut, errorSize, "TRUNCATED CHUNKED STREAM");
             return false;
         }
+        if (!ctx.header.chunked && ctx.header.hasContentLength && ctx.bodyReceived < ctx.header.contentLength) {
+            snprintf(errorOut, errorSize, "TRUNCATED RESPONSE");
+            return false;
+        }
         return true;
     }
     snprintf(errorOut, errorSize, "REDIRECT LOOP");
@@ -281,10 +313,13 @@ void RunCheck(bool silentOffline)
             SetState(PORT_UPDATE_IDLE, "");
             return;
         }
-        if (statusCode == 404)
+        if (statusCode == 404) {
+            PortDiagEvent("updater check", "no releases published");
             SetState(PORT_UPDATE_UP_TO_DATE, "NO RELEASES PUBLISHED");
-        else
+        } else {
+            PortDiagEvent("updater check failed", error);
             SetState(PORT_UPDATE_ERROR, error);
+        }
         return;
     }
 
@@ -296,6 +331,7 @@ void RunCheck(bool silentOffline)
     bool parsed = PortUpdateParseReleaseJson(sink.buffer, sink.size, wantCia, &rel);
     free(sink.buffer);
     if (!parsed) {
+        PortDiagEvent("updater check failed", "invalid release json");
         SetState(silentOffline ? PORT_UPDATE_IDLE : PORT_UPDATE_ERROR,
                  silentOffline ? "" : "INVALID RELEASE METADATA");
         return;
@@ -307,6 +343,7 @@ void RunCheck(bool silentOffline)
         currentStatus.state = PORT_UPDATE_UP_TO_DATE;
         snprintf(currentStatus.detail, sizeof(currentStatus.detail), "ALREADY ON LATEST VERSION");
         UnlockState();
+        PortDiagEvent("updater up to date", rel.tag);
         return;
     }
     if (!rel.assetUrl[0]) {
@@ -375,6 +412,8 @@ void RunInstall()
     bool foundHash = sumOk && PortUpdateFindSha256(sumSink.buffer, rel.assetName, expectedHex);
     free(sumSink.buffer);
     if (!sumOk) {
+        if (!CheckCancelled(NULL))
+            PortDiagEvent("updater checksum failed", error);
         SetState(CheckCancelled(NULL) ? PORT_UPDATE_AVAILABLE : PORT_UPDATE_ERROR,
                  CheckCancelled(NULL) ? "DOWNLOAD CANCELLED" : error);
         return;
@@ -417,10 +456,13 @@ void RunInstall()
     int closeErr = fclose(file);
     if (!dlOk || closeErr != 0 || fileSink.ioError) {
         unlink(tmpPath);
-        if (CheckCancelled(NULL))
+        if (CheckCancelled(NULL)) {
             SetState(PORT_UPDATE_AVAILABLE, "DOWNLOAD CANCELLED");
-        else
-            SetState(PORT_UPDATE_ERROR, error[0] ? error : "DOWNLOAD WRITE FAILED");
+        } else {
+            const char *msg = error[0] ? error : "DOWNLOAD WRITE FAILED";
+            PortDiagEvent("updater download failed", msg);
+            SetState(PORT_UPDATE_ERROR, msg);
+        }
         return;
     }
 
@@ -530,15 +572,20 @@ void LoadTestMock()
         return;
 
     mockActive = true;
-    if ((count >= 2 && strcasecmp(ver, "open") == 0) ||
-        (count >= 3 && strcasecmp(arg3, "open") == 0) ||
-        (count >= 4 && strcasecmp(arg4, "open") == 0))
-        autoOpenPending = true;
+    bool mockBranded = false;
+    const char *args[3] = { ver, arg3, arg4 };
+    for (int i = 0; i < count - 1 && i < 3; i++) {
+        if (strcasecmp(args[i], "open") == 0)
+            autoOpenPending = true;
+        else if (strcasecmp(args[i], "branded") == 0)
+            mockBranded = true;
+    }
 
     LockState();
+    currentStatus.customBranding = (GTASA_3DS_CUSTOM_BRANDING != 0) || mockBranded;
     const char *pkg = currentStatus.isCia ? "gtasa-3ds-link.cia" : "gtasa-3ds-link.3dsx";
     if (strcasecmp(mode, "available") == 0) {
-        const char *v = (count >= 2 && strcasecmp(ver, "open") != 0) ? ver : "0.2.0";
+        const char *v = (count >= 2 && strcasecmp(ver, "open") != 0 && strcasecmp(ver, "branded") != 0) ? ver : "0.2.0";
         currentStatus.state = PORT_UPDATE_AVAILABLE;
         snprintf(currentStatus.latestVersion, sizeof(currentStatus.latestVersion), "%s", v);
         snprintf(currentStatus.releaseTag, sizeof(currentStatus.releaseTag), "v%s", v);
@@ -547,8 +594,10 @@ void LoadTestMock()
         currentStatus.bytesTotal = 6186598;
         snprintf(currentStatus.detail, sizeof(currentStatus.detail), "RELEASE V%s READY", v);
     } else if (strcasecmp(mode, "downloading") == 0) {
-        const char *v = (count >= 2 && strcasecmp(ver, "open") != 0) ? ver : "0.2.0";
-        unsigned pct = (count >= 3 && strcasecmp(arg3, "open") != 0) ? (unsigned)strtoul(arg3, NULL, 10) : 64u;
+        const char *v = (count >= 2 && strcasecmp(ver, "open") != 0 && strcasecmp(ver, "branded") != 0) ? ver : "0.2.0";
+        unsigned pct = (count >= 3 && strcasecmp(arg3, "open") != 0 && strcasecmp(arg3, "branded") != 0)
+                           ? (unsigned)strtoul(arg3, NULL, 10)
+                           : 64u;
         if (pct > 100)
             pct = 100;
         currentStatus.state = PORT_UPDATE_DOWNLOADING;
@@ -559,7 +608,7 @@ void LoadTestMock()
         currentStatus.bytesDone = (uint32_t)((uint64_t)currentStatus.bytesTotal * pct / 100u);
         snprintf(currentStatus.detail, sizeof(currentStatus.detail), "DOWNLOADING %s", pkg);
     } else if (strcasecmp(mode, "ready") == 0) {
-        const char *v = (count >= 2 && strcasecmp(ver, "open") != 0) ? ver : "0.2.0";
+        const char *v = (count >= 2 && strcasecmp(ver, "open") != 0 && strcasecmp(ver, "branded") != 0) ? ver : "0.2.0";
         currentStatus.state = PORT_UPDATE_READY_RESTART;
         snprintf(currentStatus.latestVersion, sizeof(currentStatus.latestVersion), "%s", v);
         snprintf(currentStatus.releaseTag, sizeof(currentStatus.releaseTag), "v%s", v);
@@ -589,6 +638,7 @@ extern "C" void PortUpdateInit(int argc, char **argv, bool installedCia)
     memset(&currentRelease, 0, sizeof(currentRelease));
     currentStatus.state = PORT_UPDATE_IDLE;
     currentStatus.isCia = installedCia;
+    currentStatus.customBranding = (GTASA_3DS_CUSTOM_BRANDING != 0);
     snprintf(currentStatus.currentVersion, sizeof(currentStatus.currentVersion), "%s", GTASA_3DS_VERSION);
     UnlockState();
 
@@ -656,6 +706,7 @@ extern "C" void PortUpdateGetStatus(PortUpdateStatus *out)
         return;
     if (!stateInitialized) {
         memset(out, 0, sizeof(*out));
+        out->customBranding = (GTASA_3DS_CUSTOM_BRANDING != 0);
         return;
     }
     ReapWorkerIfDone();

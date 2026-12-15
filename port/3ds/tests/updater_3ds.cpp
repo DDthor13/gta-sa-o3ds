@@ -1,6 +1,8 @@
 // Host unit tests for GitHub Releases updater and atomic 3dsx replace
 #include "persistence_3ds.h"
+#include "updater_3ds.h"
 #include "updater_core_3ds.h"
+#include "updater_roots_3ds.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -86,6 +88,43 @@ void TestReleaseJson()
     CHECK(rel.assetSize == 6200000u);
     CHECK(strcmp(rel.checksumName, "SHA256SUMS") == 0);
 
+    // Opposite-format checksum listed first must not shadow the manifest for CIA builds
+    const char *reordered =
+        "{"
+        "\"tag_name\":\"v0.3.0\","
+        "\"draft\":false,"
+        "\"prerelease\":false,"
+        "\"assets\":["
+        "  {\"name\":\"gtasa-3ds-link.3dsx.sha256\",\"size\":90,"
+        "   \"browser_download_url\":\"https://github.com/haritos90/gta-sa-3ds/releases/download/v0.3.0/gtasa-3ds-link.3dsx.sha256\"},"
+        "  {\"name\":\"gtasa-3ds-link.cia\",\"size\":6300000,"
+        "   \"browser_download_url\":\"https://github.com/haritos90/gta-sa-3ds/releases/download/v0.3.0/gtasa-3ds-link.cia\"},"
+        "  {\"name\":\"sha256sums.txt\",\"size\":256,"
+        "   \"browser_download_url\":\"https://github.com/haritos90/gta-sa-3ds/releases/download/v0.3.0/sha256sums.txt\"}"
+        "]"
+        "}";
+    CHECK(PortUpdateParseReleaseJson(reordered, strlen(reordered), true, &rel));
+    CHECK(strcmp(rel.assetName, "gtasa-3ds-link.cia") == 0);
+    CHECK(strcmp(rel.checksumName, "sha256sums.txt") == 0);
+
+    // Exact format checksum listed before the package asset still wins over manifest
+    const char *exactFirst =
+        "{"
+        "\"tag_name\":\"v0.3.1\","
+        "\"draft\":false,"
+        "\"prerelease\":false,"
+        "\"assets\":["
+        "  {\"name\":\"gtasa-3ds-link.cia.sha256\",\"size\":90,"
+        "   \"browser_download_url\":\"https://github.com/haritos90/gta-sa-3ds/releases/download/v0.3.1/gtasa-3ds-link.cia.sha256\"},"
+        "  {\"name\":\"SHA256SUMS\",\"size\":256,"
+        "   \"browser_download_url\":\"https://github.com/haritos90/gta-sa-3ds/releases/download/v0.3.1/SHA256SUMS\"},"
+        "  {\"name\":\"gtasa-3ds-link.cia\",\"size\":6400000,"
+        "   \"browser_download_url\":\"https://github.com/haritos90/gta-sa-3ds/releases/download/v0.3.1/gtasa-3ds-link.cia\"}"
+        "]"
+        "}";
+    CHECK(PortUpdateParseReleaseJson(exactFirst, strlen(exactFirst), true, &rel));
+    CHECK(strcmp(rel.checksumName, "gtasa-3ds-link.cia.sha256") == 0);
+
     const char *bad = "{\"tag_name\":\"bad\",\"assets\":[]}";
     CHECK(!PortUpdateParseReleaseJson(bad, strlen(bad), false, &rel));
 }
@@ -122,6 +161,18 @@ void TestUrlAndHttp()
         "Transfer-Encoding: chunked\r\n\r\n";
     CHECK(PortUpdateParseHttpHeader(chunkedHdr, strlen(chunkedHdr), &hdr));
     CHECK(hdr.statusCode == 200 && hdr.chunked && !hdr.hasContentLength);
+
+    // Status lines without reason phrase or using short HTTP version prefix
+    const char *noReason404 = "HTTP/1.1 404\r\nContent-Length: 23\r\n\r\n";
+    CHECK(PortUpdateParseHttpHeader(noReason404, strlen(noReason404), &hdr));
+    CHECK(hdr.statusCode == 404 && hdr.hasContentLength && hdr.contentLength == 23);
+
+    const char *shortHttp200 = "HTTP/2 200\r\n\r\n";
+    CHECK(PortUpdateParseHttpHeader(shortHttp200, strlen(shortHttp200), &hdr));
+    CHECK(hdr.statusCode == 200);
+
+    const char *badStatus = "HTTP/1.1 2000 OK\r\n\r\n";
+    CHECK(!PortUpdateParseHttpHeader(badStatus, strlen(badStatus), &hdr));
 
     // Byte-by-byte chunked stream decoding
     const char *wire = "5;ext=1\r\nHello\r\n7\r\n, 3DS!\n\r\n0\r\n\r\n";
@@ -214,6 +265,30 @@ void TestSha256AndReplace()
     rmdir(dir);
 }
 
+void TestStatusAndRoots()
+{
+    PortUpdateStatus status;
+    memset(&status, 0, sizeof(status));
+    CHECK(!status.customBranding);
+    status.customBranding = true;
+    CHECK(status.customBranding);
+
+    const char *p = GTASA_3DS_UPDATER_ROOT_CAS;
+    int beginCount = 0;
+    int endCount = 0;
+    while ((p = strstr(p, "-----BEGIN CERTIFICATE-----\n")) != NULL) {
+        beginCount++;
+        p += 28;
+    }
+    p = GTASA_3DS_UPDATER_ROOT_CAS;
+    while ((p = strstr(p, "-----END CERTIFICATE-----\n")) != NULL) {
+        endCount++;
+        p += 26;
+    }
+    CHECK(beginCount == 12 && endCount == 12);
+    CHECK(GTASA_3DS_UPDATER_ROOT_CAS[sizeof(GTASA_3DS_UPDATER_ROOT_CAS) - 1] == '\0');
+}
+
 }  // namespace
 
 const char *PortGameUserDirectory() { return "/tmp"; }
@@ -227,6 +302,7 @@ int main()
     TestReleaseJson();
     TestUrlAndHttp();
     TestSha256AndReplace();
+    TestStatusAndRoots();
     if (failures) {
         printf("%d checks failed\n", failures);
         return 1;

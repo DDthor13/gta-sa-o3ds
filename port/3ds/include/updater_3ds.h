@@ -20,6 +20,7 @@ enum PortUpdateState {
 struct PortUpdateStatus {
     PortUpdateState state;
     bool isCia;
+    bool customBranding;
     char currentVersion[32];
     char latestVersion[32];
     char releaseTag[48];
