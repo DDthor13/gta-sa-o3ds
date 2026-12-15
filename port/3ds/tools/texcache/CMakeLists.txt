@@ -6,6 +6,10 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
+if(WIN32)
+  add_compile_definitions(WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+endif()
+
 # Shared with the console build: C++98, exact float rounding
 add_library(gtasa_texcache STATIC
   ${ROOT}/port/3ds/texcache/texcache_convert.cpp
@@ -15,7 +19,11 @@ add_library(gtasa_texcache STATIC
   ${ROOT}/port/3ds/texcache/geocache.cpp
   ${ROOT}/thirdparty/rg_etc1/rg_etc1.cpp)
 set_property(TARGET gtasa_texcache PROPERTY CXX_STANDARD 98)
-target_compile_options(gtasa_texcache PRIVATE -ffp-contract=off)
+if(MSVC)
+  target_compile_options(gtasa_texcache PRIVATE /fp:precise)
+else()
+  target_compile_options(gtasa_texcache PRIVATE -ffp-contract=off)
+endif()
 target_include_directories(gtasa_texcache PUBLIC ${ROOT}/port/3ds/texcache PRIVATE ${ROOT}/thirdparty/rg_etc1)
 
 find_package(Threads REQUIRED)

@@ -4,16 +4,29 @@
 #include "texcache_generate.h"
 
 #include <ctype.h>
-#include <dirent.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <direct.h>
+#include <io.h>
+#else
+#include <dirent.h>
+#include <fcntl.h>
 #include <strings.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -31,6 +44,64 @@ namespace {
 const size_t WINDOW = 256;
 const uint32_t MAX_SECTORS = 1u << 24;
 
+int CompareNoCase(const char *left, const char *right)
+{
+#ifdef _WIN32
+    return _stricmp(left, right);
+#else
+    return strcasecmp(left, right);
+#endif
+}
+
+int CompareNoCaseN(const char *left, const char *right, size_t count)
+{
+#ifdef _WIN32
+    return _strnicmp(left, right, count);
+#else
+    return strncasecmp(left, right, count);
+#endif
+}
+
+bool IsSeparator(char value)
+{
+#ifdef _WIN32
+    return value == '/' || value == '\\';
+#else
+    return value == '/';
+#endif
+}
+
+#ifdef _WIN32
+std::string WinError(DWORD code)
+{
+    char *buffer = nullptr;
+    DWORD length = FormatMessageA(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
+                                      FORMAT_MESSAGE_IGNORE_INSERTS,
+                                  nullptr, code, 0, (LPSTR)&buffer, 0, nullptr);
+    std::string message;
+    if (length && buffer) {
+        message.assign(buffer, length);
+        while (!message.empty() && (message.back() == '\r' || message.back() == '\n' || message.back() == ' '))
+            message.pop_back();
+    } else {
+        message = "error " + std::to_string((unsigned long)code);
+    }
+    if (buffer)
+        LocalFree(buffer);
+    return message;
+}
+
+std::string StripTrailingSeparators(std::string path)
+{
+    while (path.size() > 1 && IsSeparator(path.back())) {
+        if (path.size() == 3 && isalpha((unsigned char)path[0]) && path[1] == ':')
+            break;
+        path.pop_back();
+    }
+    return path;
+}
+#endif
+
 class MappedFile {
 public:
     ~MappedFile() { Close(); }
@@ -38,6 +109,42 @@ public:
     bool Open(const std::string &path, std::string *error)
     {
         Close();
+#ifdef _WIN32
+        file_ = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                            FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file_ == INVALID_HANDLE_VALUE) {
+            *error = path + ": " + WinError(GetLastError());
+            return false;
+        }
+        LARGE_INTEGER info;
+        if (!GetFileSizeEx(file_, &info) || info.QuadPart < 0) {
+            *error = path + ": " + WinError(GetLastError());
+            Close();
+            return false;
+        }
+        if ((uint64_t)info.QuadPart > (uint64_t)~(size_t)0) {
+            *error = path + ": file too large to map";
+            Close();
+            return false;
+        }
+        size = (size_t)info.QuadPart;
+        if (size) {
+            mapping_ = CreateFileMappingA(file_, nullptr, PAGE_READONLY, 0, 0, nullptr);
+            if (!mapping_) {
+                *error = path + ": " + WinError(GetLastError());
+                Close();
+                return false;
+            }
+            view_ = MapViewOfFile(mapping_, FILE_MAP_READ, 0, 0, 0);
+            if (!view_) {
+                *error = path + ": " + WinError(GetLastError());
+                Close();
+                return false;
+            }
+            data = (const uint8_t *)view_;
+        }
+        return true;
+#else
         fd_ = open(path.c_str(), O_RDONLY);
         if (fd_ < 0) {
             *error = path + ": " + strerror(errno);
@@ -59,16 +166,29 @@ public:
             data = (const uint8_t *)map_;
         }
         return true;
+#endif
     }
 
     void Close()
     {
+#ifdef _WIN32
+        if (view_)
+            UnmapViewOfFile(view_);
+        if (mapping_)
+            CloseHandle(mapping_);
+        if (file_ != INVALID_HANDLE_VALUE)
+            CloseHandle(file_);
+        view_ = nullptr;
+        mapping_ = nullptr;
+        file_ = INVALID_HANDLE_VALUE;
+#else
         if (map_)
             munmap(map_, size);
         if (fd_ >= 0)
             close(fd_);
         map_ = nullptr;
         fd_ = -1;
+#endif
         data = nullptr;
         size = 0;
     }
@@ -77,8 +197,14 @@ public:
     size_t size = 0;
 
 private:
+#ifdef _WIN32
+    HANDLE file_ = INVALID_HANDLE_VALUE;
+    HANDLE mapping_ = nullptr;
+    void *view_ = nullptr;
+#else
     int fd_ = -1;
     void *map_ = nullptr;
+#endif
 };
 
 struct Source {
@@ -125,7 +251,9 @@ std::string Join(const std::string &folder, const std::string &name)
 {
     if (folder.empty())
         return name;
-    return folder.back() == '/' ? folder + name : folder + "/" + name;
+    if (name.empty())
+        return folder;
+    return IsSeparator(folder.back()) ? folder + name : folder + "/" + name;
 }
 
 std::string Lowercase(std::string text)
@@ -143,6 +271,43 @@ std::string Normalize(const std::string &path)
     return output.data();
 }
 
+#ifdef _WIN32
+bool IsDirectory(const std::string &path)
+{
+    DWORD attrs = GetFileAttributesA(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+bool IsFile(const std::string &path)
+{
+    DWORD attrs = GetFileAttributesA(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+bool PathExists(const std::string &path)
+{
+    return GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+std::vector<std::string> ListDirectory(const std::string &path)
+{
+    std::vector<std::string> names;
+    if (path.empty())
+        return names;
+    std::string pattern = IsSeparator(path.back()) ? path + "*" : path + "\\*";
+    WIN32_FIND_DATAA entry;
+    HANDLE handle = FindFirstFileA(pattern.c_str(), &entry);
+    if (handle == INVALID_HANDLE_VALUE)
+        return names;
+    do {
+        if (strcmp(entry.cFileName, ".") && strcmp(entry.cFileName, ".."))
+            names.push_back(entry.cFileName);
+    } while (FindNextFileA(handle, &entry));
+    FindClose(handle);
+    std::sort(names.begin(), names.end());
+    return names;
+}
+#else
 bool IsDirectory(const std::string &path)
 {
     struct stat info;
@@ -153,6 +318,12 @@ bool IsFile(const std::string &path)
 {
     struct stat info;
     return stat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode);
+}
+
+bool PathExists(const std::string &path)
+{
+    struct stat info;
+    return stat(path.c_str(), &info) == 0;
 }
 
 std::vector<std::string> ListDirectory(const std::string &path)
@@ -168,6 +339,7 @@ std::vector<std::string> ListDirectory(const std::string &path)
     std::sort(names.begin(), names.end());
     return names;
 }
+#endif
 
 std::vector<std::string> SplitPath(const std::string &path)
 {
@@ -191,14 +363,13 @@ std::string ResolveCase(const std::string &root, const std::string &relative)
     std::string resolved;
     for (const std::string &part : SplitPath(relative)) {
         std::string direct = Join(resolved, part);
-        struct stat info;
-        if (stat(Join(root, direct).c_str(), &info) == 0) {
+        if (PathExists(Join(root, direct))) {
             resolved = direct;
             continue;
         }
         bool found = false;
         for (const std::string &name : ListDirectory(Join(root, resolved))) {
-            if (!strcasecmp(name.c_str(), part.c_str())) {
+            if (!CompareNoCase(name.c_str(), part.c_str())) {
                 resolved = Join(resolved, name);
                 found = true;
                 break;
@@ -212,19 +383,54 @@ std::string ResolveCase(const std::string &root, const std::string &relative)
 
 std::string RealPath(const std::string &path)
 {
+#ifdef _WIN32
+    if (path.empty())
+        return std::string();
+    char *resolved = _fullpath(nullptr, path.c_str(), 0);
+    if (!resolved)
+        return std::string();
+    std::string result = StripTrailingSeparators(resolved);
+    free(resolved);
+    return PathExists(result) ? result : std::string();
+#else
     char buffer[PATH_MAX];
     return realpath(path.c_str(), buffer) ? std::string(buffer) : std::string();
+#endif
 }
 
 bool Inside(const std::string &path, const std::string &root)
 {
+#ifdef _WIN32
+    if (root.empty() || path.size() < root.size())
+        return false;
+    if (_strnicmp(path.c_str(), root.c_str(), root.size()) != 0)
+        return false;
+    return path.size() == root.size() || IsSeparator(root.back()) || IsSeparator(path[root.size()]);
+#else
     return path == root || (path.size() > root.size() && path.compare(0, root.size(), root) == 0 &&
                             (root.back() == '/' || path[root.size()] == '/'));
+#endif
 }
 
 // Absolute path through the deepest existing ancestor
 std::string ProspectivePath(const std::string &path)
 {
+#ifdef _WIN32
+    if (path.empty()) {
+        char *cwd = _getcwd(nullptr, 0);
+        if (!cwd)
+            return std::string();
+        std::string result = StripTrailingSeparators(cwd);
+        free(cwd);
+        return result;
+    }
+    char *resolved = _fullpath(nullptr, path.c_str(), 0);
+    if (!resolved)
+        return std::string();
+    std::string result = StripTrailingSeparators(resolved);
+    free(resolved);
+    return result;
+#else
     std::string absolute = path;
     if (absolute.empty() || absolute[0] != '/') {
         char cwd[PATH_MAX];
@@ -255,10 +461,56 @@ std::string ProspectivePath(const std::string &path)
         return real;
     }
     return std::string();
+#endif
 }
 
 bool MakeDirectories(const std::string &path)
 {
+    if (path.empty())
+        return false;
+#ifdef _WIN32
+    if (IsDirectory(path))
+        return true;
+    std::string current;
+    size_t pos = 0;
+    if (path.size() >= 2 && IsSeparator(path[0]) && IsSeparator(path[1])) {
+        // Skip the UNC server and share root before creating subdirectories.
+        pos = 2;
+        while (pos < path.size() && !IsSeparator(path[pos]))
+            pos++;
+        while (pos < path.size() && IsSeparator(path[pos]))
+            pos++;
+        while (pos < path.size() && !IsSeparator(path[pos]))
+            pos++;
+        current = path.substr(0, pos);
+    } else if (path.size() >= 2 && isalpha((unsigned char)path[0]) && path[1] == ':') {
+        pos = 2;
+        if (pos < path.size() && IsSeparator(path[pos]))
+            pos++;
+        current = path.substr(0, pos);
+    } else if (IsSeparator(path[0])) {
+        pos = 1;
+        current = path.substr(0, 1);
+    }
+    while (pos < path.size()) {
+        while (pos < path.size() && IsSeparator(path[pos]))
+            pos++;
+        if (pos >= path.size())
+            break;
+        size_t start = pos;
+        while (pos < path.size() && !IsSeparator(path[pos]))
+            pos++;
+        std::string part = path.substr(start, pos - start);
+        if (part == ".")
+            continue;
+        if (!current.empty() && !IsSeparator(current.back()) && current.back() != ':')
+            current += '\\';
+        current += part;
+        if (!IsDirectory(current) && _mkdir(current.c_str()) != 0 && errno != EEXIST)
+            return false;
+    }
+    return IsDirectory(path);
+#else
     std::string current = path[0] == '/' ? "/" : "";
     for (const std::string &part : SplitPath(path)) {
         current = Join(current, part);
@@ -266,8 +518,20 @@ bool MakeDirectories(const std::string &path)
             return false;
     }
     return IsDirectory(path);
+#endif
 }
 
+#ifdef _WIN32
+bool WriteAll(FILE *file, const void *data, size_t bytes)
+{
+    return !bytes || fwrite(data, 1, bytes, file) == bytes;
+}
+
+bool WriteAllAt(FILE *file, const void *data, size_t bytes, int64_t offset)
+{
+    return _fseeki64(file, offset, SEEK_SET) == 0 && WriteAll(file, data, bytes);
+}
+#else
 bool WriteAll(int file, const void *data, size_t bytes)
 {
     const uint8_t *cursor = (const uint8_t *)data;
@@ -298,6 +562,7 @@ bool WriteAllAt(int file, const void *data, size_t bytes, off_t offset)
     }
     return true;
 }
+#endif
 
 uint32_t Sectors(uint64_t bytes)
 {
@@ -349,7 +614,7 @@ void WalkTxd(const std::string &game, const std::string &relative, std::vector<s
         std::string full = Join(game, child);
         if (IsDirectory(full)) {
             WalkTxd(game, child, files);
-        } else if (name.size() > 4 && !strcasecmp(name.c_str() + name.size() - 4, ".txd") && IsFile(full)) {
+        } else if (name.size() > 4 && !CompareNoCase(name.c_str() + name.size() - 4, ".txd") && IsFile(full)) {
             files->push_back(child);
         }
     }
@@ -412,7 +677,7 @@ bool AddImg(const std::string &game, const std::string &candidate, std::vector<s
     std::sort(order.begin(), order.end(), [&](size_t left, size_t right) {
         if (entries[left].sector != entries[right].sector)
             return entries[left].sector < entries[right].sector;
-        int names = strcasecmp(entries[left].name, entries[right].name);
+        int names = CompareNoCase(entries[left].name, entries[right].name);
         return names ? names < 0 : left < right;
     });
     source->firstItem = items->size();
@@ -455,7 +720,11 @@ bool AddLoose(const std::string &game, const std::string &relative, std::vector<
     std::unique_ptr<Item> item(new Item);
     item->source = sources->size();
     memset(&item->slot, 0, sizeof(item->slot));
+#ifdef _WIN32
+    size_t slash = relative.find_last_of("/\\");
+#else
     size_t slash = relative.find_last_of('/');
+#endif
     SetName(&item->slot, relative.c_str() + (slash == std::string::npos ? 0 : slash + 1));
     item->slot.sourceSectors = Sectors(source->file.size);
     item->data = source->file.data;
@@ -874,11 +1143,20 @@ int Convert(const Options &options, Summary *summary)
     std::condition_variable changed;
     size_t written = 0;
     std::string temporary = cachePath + ".tmp";
+#ifdef _WIN32
+    FILE *file = nullptr;
+#else
     int file = -1;
+#endif
     bool ok = true;
     if (!summary->upToDate) {
+#ifdef _WIN32
+        file = fopen(temporary.c_str(), "wb");
+        if (!file) {
+#else
         file = open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (file < 0) {
+#endif
             fprintf(log, "texcache: %s: %s\n", temporary.c_str(), strerror(errno));
             return 1;
         }
@@ -998,9 +1276,23 @@ int Convert(const Options &options, Summary *summary)
     if (!summary->upToDate) {
         std::vector<uint8_t> tables;
         BuildTables(sources, items, header, &tables);
+#ifdef _WIN32
+        ok = ok && WriteAllAt(file, tables.data(), tables.size(), 0) && fflush(file) == 0 &&
+             _commit(_fileno(file)) == 0;
+        if (fclose(file) != 0)
+            ok = false;
+        old.file.Close();
+        if (!ok || !MoveFileExA(temporary.c_str(), cachePath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            std::string reason = !ok ? std::string(strerror(errno)) : WinError(GetLastError());
+            fprintf(log, "texcache: writing %s failed: %s\n", cachePath.c_str(), reason.c_str());
+            _unlink(temporary.c_str());
+            return 1;
+        }
+#else
         ok = ok && WriteAllAt(file, tables.data(), tables.size(), 0) && fsync(file) == 0;
         if (close(file) != 0)
             ok = false;
+        old.file.Close();
         if (!ok || rename(temporary.c_str(), cachePath.c_str()) != 0) {
             fprintf(log, "texcache: writing %s failed: %s\n", cachePath.c_str(), strerror(errno));
             unlink(temporary.c_str());
@@ -1011,6 +1303,7 @@ int Convert(const Options &options, Summary *summary)
             fsync(directory);
             close(directory);
         }
+#endif
     }
     summary->cacheBytes = (uint64_t)(summary->upToDate ? old.file.size : (uint64_t)sector * TexCache::SECTOR_BYTES);
     summary->seconds = Seconds(start);
@@ -1182,7 +1475,7 @@ int Dump(const std::string &gameDirectory, const std::string &cacheDirectory, co
                                 (size_t)(section.firstSlot + s) * TexCache::SLOT_BYTES;
             if (slotOffset + TexCache::SLOT_BYTES > pack.size ||
                 TexCache::ReadSlot(pack.data + slotOffset, &slot) != TexCache::OK ||
-                strncasecmp(slot.name, entry.c_str(), 24) != 0)
+                CompareNoCaseN(slot.name, entry.c_str(), 24) != 0)
                 continue;
             if (!TexCache::SlotUsable(slot) ||
                 (uint64_t)slot.nativeSector * TexCache::SECTOR_BYTES + slot.nativeBytes > pack.size) {

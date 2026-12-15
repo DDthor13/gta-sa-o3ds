@@ -2,13 +2,26 @@
 
 #include "texcache_generate.h"
 
-#include <dirent.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <direct.h>
+#include <io.h>
+#else
+#include <dirent.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 
@@ -34,13 +47,67 @@ char *Duplicate(const char *text)
     return copy;
 }
 
+int CompareNoCase(const char *left, const char *right)
+{
+#ifdef _WIN32
+    return _stricmp(left, right);
+#else
+    return strcasecmp(left, right);
+#endif
+}
+
+int CompareNoCaseN(const char *left, const char *right, size_t count)
+{
+#ifdef _WIN32
+    return _strnicmp(left, right, count);
+#else
+    return strncasecmp(left, right, count);
+#endif
+}
+
+bool IsPathSeparator(char value)
+{
+#ifdef _WIN32
+    return value == '/' || value == '\\';
+#else
+    return value == '/';
+#endif
+}
+
+const char *LastSeparator(const char *path)
+{
+    const char *slash = strrchr(path, '/');
+#ifdef _WIN32
+    const char *backslash = strrchr(path, '\\');
+    if (backslash && (!slash || backslash > slash))
+        return backslash;
+#endif
+    return slash;
+}
+
+void JoinPath(char *output, size_t bytes, const char *left, const char *right)
+{
+    size_t leftLen = strlen(left);
+    bool hasSep = leftLen > 0 && IsPathSeparator(left[leftLen - 1]);
+    snprintf(output, bytes, (!leftLen || hasSep || !right[0]) ? "%s%s" : "%s/%s", left, right);
+}
+
+bool SeekTo(FILE *file, uint64_t offset)
+{
+#ifdef _WIN32
+    return (int64_t)offset >= 0 && _fseeki64(file, (int64_t)offset, SEEK_SET) == 0;
+#else
+    return fseek(file, (long)offset, SEEK_SET) == 0;
+#endif
+}
+
 bool SameName(const char *left, const char *right)
 {
     char a[25], b[25];
     memcpy(a, left, 24);
     memcpy(b, right, 24);
     a[24] = b[24] = '\0';
-    return strcasecmp(a, b) == 0;
+    return CompareNoCase(a, b) == 0;
 }
 
 void SetName(PackSlot *slot, const char *name)
@@ -51,13 +118,22 @@ void SetName(PackSlot *slot, const char *name)
 
 bool ReadAt(FILE *file, uint64_t offset, void *data, size_t bytes)
 {
-    if (fseek(file, (long)offset, SEEK_SET) != 0)
+    if (!SeekTo(file, offset))
         return false;
     return fread(data, 1, bytes, file) == bytes;
 }
 
 bool FileBytes(FILE *file, uint64_t *bytes)
 {
+#ifdef _WIN32
+    if (_fseeki64(file, 0, SEEK_END) != 0)
+        return false;
+    int64_t end = _ftelli64(file);
+    if (end < 0)
+        return false;
+    *bytes = (uint64_t)end;
+    return true;
+#else
     if (fseek(file, 0, SEEK_END) != 0)
         return false;
     long end = ftell(file);
@@ -65,6 +141,7 @@ bool FileBytes(FILE *file, uint64_t *bytes)
         return false;
     *bytes = (uint64_t)end;
     return true;
+#endif
 }
 
 // Header and tables of a cache this build can use
@@ -174,6 +251,24 @@ bool AddListed(void *context, const char *name, bool directory, uint64_t bytes)
     return listing->ok;
 }
 
+#ifdef _WIN32
+bool IsDirectory(const char *path)
+{
+    DWORD attrs = GetFileAttributesA(path);
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+bool IsFile(const char *path)
+{
+    DWORD attrs = GetFileAttributesA(path);
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+bool PathExists(const char *path)
+{
+    return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+}
+#else
 bool IsDirectory(const char *path)
 {
     struct stat info;
@@ -186,6 +281,13 @@ bool IsFile(const char *path)
     return stat(path, &info) == 0 && S_ISREG(info.st_mode);
 }
 
+bool PathExists(const char *path)
+{
+    struct stat info;
+    return stat(path, &info) == 0;
+}
+#endif
+
 // Relative path with the stored spelling, or false
 bool ResolveCase(const char *root, const char *relative, char *output, size_t bytes)
 {
@@ -196,9 +298,8 @@ bool ResolveCase(const char *root, const char *relative, char *output, size_t by
     output[0] = '\0';
     // One stat where the names open as written
     // - the SD card's FAT ignores case
-    snprintf(current, sizeof(current), "%s/%s", root, normalized);
-    struct stat info;
-    if (stat(current, &info) == 0 && strlen(normalized) < bytes) {
+    JoinPath(current, sizeof(current), root, normalized);
+    if (PathExists(current) && strlen(normalized) < bytes) {
         strcpy(output, normalized);
         return output[0] != '\0';
     }
@@ -206,14 +307,34 @@ bool ResolveCase(const char *root, const char *relative, char *output, size_t by
     while (*part) {
         const char *end = strchr(part, '/');
         size_t length = end ? (size_t)(end - part) : strlen(part);
-        snprintf(current, sizeof(current), "%s%s%s", root, used ? "/" : "", output);
+        JoinPath(current, sizeof(current), root, output);
+#ifdef _WIN32
+        char pattern[520];
+        size_t currentLen = strlen(current);
+        bool hasSep = currentLen > 0 && IsPathSeparator(current[currentLen - 1]);
+        int patternLen = snprintf(pattern, sizeof(pattern), hasSep ? "%s*" : "%s\\*", current);
+        WIN32_FIND_DATAA entry;
+        HANDLE handle =
+            (patternLen > 0 && (size_t)patternLen < sizeof(pattern)) ? FindFirstFileA(pattern, &entry) : INVALID_HANDLE_VALUE;
+        bool found = false;
+        if (handle != INVALID_HANDLE_VALUE) {
+            do {
+                if (strlen(entry.cFileName) == length && CompareNoCaseN(entry.cFileName, part, length) == 0) {
+                    int written = snprintf(output + used, bytes - used, "%s%s", used ? "/" : "", entry.cFileName);
+                    found = written > 0 && (size_t)written < bytes - used;
+                    used += found ? (size_t)written : 0;
+                }
+            } while (!found && FindNextFileA(handle, &entry));
+            FindClose(handle);
+        }
+#else
         DIR *directory = opendir(current);
         bool found = false;
         while (directory && !found) {
             struct dirent *entry = readdir(directory);
             if (!entry)
                 break;
-            if (strlen(entry->d_name) == length && strncasecmp(entry->d_name, part, length) == 0) {
+            if (strlen(entry->d_name) == length && CompareNoCaseN(entry->d_name, part, length) == 0) {
                 int written = snprintf(output + used, bytes - used, "%s%s", used ? "/" : "", entry->d_name);
                 found = written > 0 && (size_t)written < bytes - used;
                 used += found ? (size_t)written : 0;
@@ -221,6 +342,7 @@ bool ResolveCase(const char *root, const char *relative, char *output, size_t by
         }
         if (directory)
             closedir(directory);
+#endif
         if (!found)
             return false;
         part = end ? end + 1 : part + length;
@@ -233,7 +355,7 @@ bool ResolveCase(const char *root, const char *relative, char *output, size_t by
 bool WalkTxd(const char *root, const char *relative, Names *files, int depth, ListDirectory lister, bool *opened)
 {
     char path[512];
-    snprintf(path, sizeof(path), "%s/%s", root, relative);
+    JoinPath(path, sizeof(path), root, relative);
     Names children = {NULL, NULL, 0, 0};
     // Listed type, or a stat where unknown
     Names kinds = {NULL, NULL, 0, 0};
@@ -246,6 +368,32 @@ bool WalkTxd(const char *root, const char *relative, Names *files, int depth, Li
         // A partial listing is dropped
         FreeNames(&kinds);
         FreeNames(&children);
+#ifdef _WIN32
+        if (!IsDirectory(path))
+            return true;
+        *opened = true;
+        char pattern[520];
+        size_t pathLen = strlen(path);
+        bool hasSep = pathLen > 0 && IsPathSeparator(path[pathLen - 1]);
+        int patternLen = snprintf(pattern, sizeof(pattern), hasSep ? "%s*" : "%s\\*", path);
+        if (patternLen <= 0 || (size_t)patternLen >= sizeof(pattern))
+            return false;
+        WIN32_FIND_DATAA entry;
+        HANDLE handle = FindFirstFileA(pattern, &entry);
+        if (handle != INVALID_HANDLE_VALUE) {
+            do {
+                if (!strcmp(entry.cFileName, ".") || !strcmp(entry.cFileName, ".."))
+                    continue;
+                bool reparse = (entry.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+                bool isDir = (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+                uint64_t size =
+                    (isDir || reparse) ? UNLISTED_BYTES : (((uint64_t)entry.nFileSizeHigh << 32) | entry.nFileSizeLow);
+                const char *kind = reparse ? "?" : (isDir ? "d" : "f");
+                ok = ok && AddName(&children, entry.cFileName, size) && AddName(&kinds, kind);
+            } while (ok && FindNextFileA(handle, &entry));
+            FindClose(handle);
+        }
+#else
         DIR *directory = opendir(path);
         if (!directory)
             return true;
@@ -260,14 +408,15 @@ bool WalkTxd(const char *root, const char *relative, Names *files, int depth, Li
             ok = ok && AddName(&children, entry->d_name) && AddName(&kinds, kind);
         }
         closedir(directory);
+#endif
     }
     for (size_t i = 0; ok && i < children.count; i++) {
         const char *name = children.items[i];
         char child[512], full[512];
-        snprintf(child, sizeof(child), "%s/%s", relative, name);
-        snprintf(full, sizeof(full), "%s/%s", root, child);
+        JoinPath(child, sizeof(child), relative, name);
+        JoinPath(full, sizeof(full), root, child);
         size_t length = strlen(name);
-        bool txd = length > 4 && strcasecmp(name + length - 4, ".txd") == 0;
+        bool txd = length > 4 && CompareNoCase(name + length - 4, ".txd") == 0;
         char kind = kinds.items[i][0];
         bool below = false;
         if (kind == 'd' || (kind == '?' && IsDirectory(full))) {
@@ -307,7 +456,7 @@ struct EntryOrder {
     {
         if (entries[left].sector != entries[right].sector)
             return entries[left].sector < entries[right].sector;
-        int names = strcasecmp(entries[left].name, entries[right].name);
+        int names = CompareNoCase(entries[left].name, entries[right].name);
         return names ? names < 0 : left < right;
     }
 };
@@ -397,10 +546,10 @@ bool CacheGenerator::Plan(const char *gameDirectory)
     char dat[256], full[512];
     // Try exact path on FAT before case-insensitive fallback:
     // - else the stored spelling, as before
-    snprintf(full, sizeof(full), "%s/%s", gameDirectory, "data/gta.dat");
+    JoinPath(full, sizeof(full), gameDirectory, "data/gta.dat");
     FILE *opened = ok ? fopen(full, "rb") : NULL;
     if (opened || (ok && ResolveCase(gameDirectory, "data/gta.dat", dat, sizeof(dat)))) {
-        snprintf(full, sizeof(full), "%s/%s", gameDirectory, opened ? "data/gta.dat" : dat);
+        JoinPath(full, sizeof(full), gameDirectory, opened ? "data/gta.dat" : dat);
         FILE *file = opened ? opened : fopen(full, "rb");
         char line[512];
         while (ok && file && fgets(line, sizeof(line), file)) {
@@ -429,12 +578,12 @@ bool CacheGenerator::Plan(const char *gameDirectory)
         if (seen || !Selected(normalized))
             continue;
         // As written first, as for gta.dat
-        snprintf(full, sizeof(full), "%s/%s", gameDirectory, normalized);
+        JoinPath(full, sizeof(full), gameDirectory, normalized);
         FILE *file = fopen(full, "rb");
         if (!file) {
             if (!ResolveCase(gameDirectory, candidates.items[i], relative, sizeof(relative)))
                 continue;
-            snprintf(full, sizeof(full), "%s/%s", gameDirectory, relative);
+            JoinPath(full, sizeof(full), gameDirectory, relative);
         }
         ok = AddImg(normalized, full, file);
     }
@@ -465,7 +614,7 @@ bool CacheGenerator::Plan(const char *gameDirectory)
             if (!strcmp(previous, normalized))
                 continue;
         }
-        snprintf(full, sizeof(full), "%s/%s", gameDirectory, loose.items[order[i]]);
+        JoinPath(full, sizeof(full), gameDirectory, loose.items[order[i]]);
         ok = AddLoose(normalized, full, loose.bytes[order[i]]);
     }
     free(order);
@@ -552,10 +701,28 @@ bool CacheGenerator::AddLoose(const char *normalizedPath, const char *fullPath, 
     // Use pre-listed file size when available to avoid stat:
     // - a stat opens and closes the file
     if (bytes == UNLISTED_BYTES) {
+#ifdef _WIN32
+        WIN32_FILE_ATTRIBUTE_DATA info;
+        if (!GetFileAttributesExA(fullPath, GetFileExInfoStandard, &info) ||
+            (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+            return false;
+        if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            FILE *file = fopen(fullPath, "rb");
+            if (!file)
+                return false;
+            bool sized = FileBytes(file, &bytes);
+            fclose(file);
+            if (!sized)
+                return false;
+        } else {
+            bytes = ((uint64_t)info.nFileSizeHigh << 32) | info.nFileSizeLow;
+        }
+#else
         struct stat info;
         if (stat(fullPath, &info) != 0)
             return false;
         bytes = (uint64_t)info.st_size;
+#endif
     }
     GenerateSource source;
     memset(&source, 0, sizeof(source));
@@ -568,7 +735,7 @@ bool CacheGenerator::AddLoose(const char *normalizedPath, const char *fullPath, 
     GenerateItem item;
     memset(&item, 0, sizeof(item));
     const char *slash = strrchr(normalizedPath, '/');
-    const char *name = strrchr(fullPath, '/');
+    const char *name = LastSeparator(fullPath);
     SetName(&item.slot, name ? name + 1 : (slash ? slash + 1 : normalizedPath));
     item.slot.sourceSectors = Sectors(source.bytes);
     item.source = sourceCount_;
@@ -969,14 +1136,18 @@ void CacheGenerator::Convert(GenerateWork *work)
 
 bool CacheGenerator::WriteAt(uint64_t offset, const void *data, size_t bytes)
 {
-    if (fseek(file_, (long)offset, SEEK_SET) != 0)
+    if (!SeekTo(file_, offset))
         return false;
     return !bytes || fwrite(data, 1, bytes, file_) == bytes;
 }
 
 bool CacheGenerator::Sync()
 {
+#ifdef _WIN32
+    return fflush(file_) == 0 && _commit(_fileno(file_)) == 0;
+#else
     return fflush(file_) == 0 && fsync(fileno(file_)) == 0;
+#endif
 }
 
 // Before the first change: the canonical flag goes
@@ -1098,13 +1269,22 @@ int CacheGenerator::Finish()
             status = ERR_TRUNCATED;
         file_ = NULL;
     }
+    if (copyFile_) {
+        fclose(copyFile_);
+        copyFile_ = NULL;
+    }
     // A finished new file replaces the cache
     if (target_ == TARGET_NEW && finished && status == OK && temporaryPath_) {
+#ifdef _WIN32
+        if (!MoveFileExA(temporaryPath_, cachePath_, MOVEFILE_REPLACE_EXISTING))
+            status = ERR_TRUNCATED;
+#else
         // Only a file of this maker, checked at Open
         if (replaceCache_)
             remove(cachePath_);
         if (rename(temporaryPath_, cachePath_) != 0)
             status = ERR_TRUNCATED;
+#endif
         target_ = TARGET_COMPLETE;
     }
     for (uint32_t i = 0; i < sourceCount_; i++)
@@ -1112,9 +1292,6 @@ int CacheGenerator::Finish()
             fclose(sources_[i].file);
             sources_[i].file = NULL;
         }
-    if (copyFile_)
-        fclose(copyFile_);
-    copyFile_ = NULL;
     free(copySections_);
     free(copySlots_);
     free(copySlotValid_);

@@ -8,14 +8,25 @@
 #include "texcache.h"
 #include "texcache_host.h"
 
-#include <fcntl.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -136,6 +147,30 @@ void AddDictionary(const uint8_t *data, size_t bytes, const char *dictionary, Sa
 
 bool LoadSample(const char *imgPath, unsigned stride, Sample *sample)
 {
+#ifdef _WIN32
+    HANDLE file = CreateFileA(imgPath, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+    LARGE_INTEGER info;
+    if (!GetFileSizeEx(file, &info) || info.QuadPart <= 0 || (uint64_t)info.QuadPart > (uint64_t)~(size_t)0) {
+        CloseHandle(file);
+        return false;
+    }
+    size_t bytes = (size_t)info.QuadPart;
+    HANDLE mapping = CreateFileMappingA(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    if (!mapping) {
+        CloseHandle(file);
+        return false;
+    }
+    void *mapped = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+    if (!mapped) {
+        CloseHandle(mapping);
+        CloseHandle(file);
+        return false;
+    }
+    const uint8_t *data = (const uint8_t *)mapped;
+#else
     int file = open(imgPath, O_RDONLY);
     if (file < 0)
         return false;
@@ -150,6 +185,7 @@ bool LoadSample(const char *imgPath, unsigned stride, Sample *sample)
     if (mapped == MAP_FAILED)
         return false;
     const uint8_t *data = (const uint8_t *)mapped;
+#endif
     uint32_t count = 0;
     bool ok = TexCache::ReadImgCount(data, bytes, &count) == TexCache::OK;
     std::vector<TexCache::ImgEntry> entries(count);
@@ -173,7 +209,13 @@ bool LoadSample(const char *imgPath, unsigned stride, Sample *sample)
                 sample->textures.pop_back();
         }
     }
+#ifdef _WIN32
+    UnmapViewOfFile(mapped);
+    CloseHandle(mapping);
+    CloseHandle(file);
+#else
     munmap(mapped, bytes);
+#endif
     return ok;
 }
 
