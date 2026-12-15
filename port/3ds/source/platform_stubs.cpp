@@ -10,6 +10,7 @@
 
 #include <rwcore.h>
 
+#include "bottom_brightness_3ds.h"
 #include "platform/platform.h"
 #include "Audio/AEStreamingChannel.h"
 #include "IOP/cdstream/CdStream.h"
@@ -35,12 +36,24 @@ namespace {
 RwMemoryFunctions memoryFunctions = {CMemoryMgr::Malloc, CMemoryMgr::Free, CMemoryMgr::Realloc, CMemoryMgr::Calloc};
 char emptyPath[] = "";
 char *noVideoModes[1] = {NULL};
+int bottomBrightnessLevel = PORT_BOTTOM_BRIGHTNESS_DEFAULT;
 }
 
 CGamma::CGamma() {}
 CGamma::~CGamma() {}
 void CGamma::init() { m_field0 = 0; }
 void CGamma::setGamma(float, bool) {}
+
+extern "C" void PortBottomBrightnessSet(int level, bool)
+{
+    if (level < PORT_BOTTOM_BRIGHTNESS_MIN)
+        level = PORT_BOTTOM_BRIGHTNESS_MIN;
+    else if (level > PORT_BOTTOM_BRIGHTNESS_MAX)
+        level = PORT_BOTTOM_BRIGHTNESS_MAX;
+    bottomBrightnessLevel = level;
+}
+
+extern "C" int PortBottomBrightnessGet(void) { return bottomBrightnessLevel; }
 
 CJoySticks::CJoySticks()
 {

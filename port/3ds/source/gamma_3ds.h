@@ -1,19 +1,21 @@
 #ifndef GTASA_GAMMA_3DS_H
 #define GTASA_GAMMA_3DS_H
 
-// Adjust display brightness using the top screen hardware colour table:
-// - the display controller applies it, no frame cost
-// - not in screenshots, not in the emulator
+#include "bottom_brightness_3ds.h"
 
-// Before C3D_Init: register the hook so GX stops first on suspend
+// Adjust top and bottom display brightness using hardware LUTs and LCD backlight:
+// - display hardware applies adjustments with zero frame cost
+// - original hardware tables and backlight are restored on suspend and exit
+
+// Register the APT hook before C3D_Init so GX stops first on suspend.
 void PortGammaRegisterHook();
-// After the screens open: keep the found table
+// Snapshot initial hardware LUTs and bottom LCD backlight after screens open.
 void PortGammaStart();
-// Before the screens close: put it back
+// Restore original hardware LUTs and bottom LCD backlight before screens close.
 void PortGammaStop();
-// After aptMainLoop resumes: reload the gamma table without extra readback IPCs
+// Reload active top and bottom brightness state after aptMainLoop resumes.
 void PortGammaOnResumeFrame();
-// gamma: the setting over 512; apply: load even if equal
+// Apply the top-screen PC brightness ratio; apply=true forces a reload.
 void PortGammaSet(float gamma, bool apply);
 
 #endif
