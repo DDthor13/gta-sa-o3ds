@@ -14,6 +14,8 @@
 #define BANK_REQUEST_WAITING 1  // real name unknown
 #define BANK_REQUEST_READING 2  // real name unknown
 #define BANK_REQUEST_READING_SOUND 3  // real name unknown
+// Waiting to allocate or queue lone sound payload after header read.
+#define BANK_REQUEST_WAITING_SOUND 4
 // the CdStream channel the bank loader reads on (field_66a). Real name unknown: Android's
 // loader reads its banks another way
 #define BANK_CDSTREAM_CHANNEL 4  // real name unknown
@@ -92,6 +94,10 @@ protected:
     Int16 field_668;
     Int16 field_66a;
     Int16 field_66c[60];  // a bank slot's: 60 from the 0x6e4 bytes CAEAudioHardware::Initialise allocates
+    UInt8 m_RequestRetries[BANK_MAX_REQUESTS];
+    UInt8 m_RequestCooldown[BANK_MAX_REQUESTS];
+    UInt32 m_AllocFailCount;
+    UInt32 m_StreamFailCount;
 
 public:
     Bool8 Initialise();
@@ -110,4 +116,8 @@ protected:
     void InitialiseBankRequests();
     // real name unknown: named from what it does: lays the bank slots out in SRAMAddress order (was sub_4dfba0)
     void CalculateBankSlotAddresses();
+    void ReleaseBankRequest(int Index);
+    int FindFreeRequestSlot();
+    Bool8 StartBankRequestRead(int Index, UInt32 NumSectors, int32 NextStatus, int &ChannelStatus);
+    void HandleBankRequestFailure(int Index, int32 RetryStatus, Bool8 bAllocFailure, UInt32 Bytes);
 };

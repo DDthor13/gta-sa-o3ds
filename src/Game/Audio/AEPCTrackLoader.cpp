@@ -19,17 +19,21 @@
 
 CAETrackLoader::CAETrackLoader()
     : m_bInitialised(false),
+      m_numTracks(0),
+      m_numPacks(0),
+      m_pTrackLookupTable(NULL),
+      m_pStreamPackTable(NULL),
+      m_bStreamsOnDvd(false),
       m_pDvdGamePath(NULL)
 {
 }
 
 CAETrackLoader::~CAETrackLoader()
 {
-    if (m_bInitialised)
-    {
+    if (m_pTrackLookupTable)
         CMemoryMgr::Free(m_pTrackLookupTable);
+    if (m_pStreamPackTable)
         CMemoryMgr::Free(m_pStreamPackTable);
-    }
 
     if (m_pDvdGamePath)
         delete[] m_pDvdGamePath;
@@ -102,17 +106,33 @@ bool CAETrackLoader::Initialise()
 
 bool CAETrackLoader::LoadStreamPackTable()
 {
-    DWORD dwSize;
+    DWORD dwSize, dwRead = 0;
     HANDLE file = CreateFileA("AUDIO\\CONFIG\\STRMPAKS.DAT", GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
 
     if (file == INVALID_HANDLE_VALUE)
         return false;
 
     dwSize = GetFileSize(file, NULL);
+    if (dwSize == 0 || dwSize == INVALID_FILE_SIZE)
+    {
+        CloseHandle(file);
+        return false;
+    }
 
     m_pStreamPackTable = (tStreamPackFile *)CMemoryMgr::Malloc(dwSize, 0);
+    if (!m_pStreamPackTable)
+    {
+        CloseHandle(file);
+        return false;
+    }
 
-    ReadFile(file, m_pStreamPackTable, dwSize, &dwSize, NULL);
+    if (!ReadFile(file, m_pStreamPackTable, dwSize, &dwRead, NULL) || dwRead != dwSize)
+    {
+        CMemoryMgr::Free(m_pStreamPackTable);
+        m_pStreamPackTable = NULL;
+        CloseHandle(file);
+        return false;
+    }
 
     CloseHandle(file);
 
@@ -123,17 +143,33 @@ bool CAETrackLoader::LoadStreamPackTable()
 
 bool CAETrackLoader::LoadTrackLookupTable()
 {
-    DWORD dwRead;
+    DWORD dwRead = 0;
     HANDLE file = CreateFileA("AUDIO\\CONFIG\\TRAKLKUP.DAT", GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
 
     if (file == INVALID_HANDLE_VALUE)
         return false;
 
     DWORD dwSize = GetFileSize(file, NULL);
+    if (dwSize == 0 || dwSize == INVALID_FILE_SIZE)
+    {
+        CloseHandle(file);
+        return false;
+    }
 
     m_pTrackLookupTable = (tTrackLookup *)CMemoryMgr::Malloc(dwSize, 0);
+    if (!m_pTrackLookupTable)
+    {
+        CloseHandle(file);
+        return false;
+    }
 
-    ReadFile(file, m_pTrackLookupTable, dwSize, &dwRead, NULL);
+    if (!ReadFile(file, m_pTrackLookupTable, dwSize, &dwRead, NULL) || dwRead != dwSize)
+    {
+        CMemoryMgr::Free(m_pTrackLookupTable);
+        m_pTrackLookupTable = NULL;
+        CloseHandle(file);
+        return false;
+    }
 
     m_numTracks = dwSize / sizeof(tTrackLookup);
 

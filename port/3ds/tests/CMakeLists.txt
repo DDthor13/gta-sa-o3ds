@@ -451,3 +451,10 @@ add_executable(vehicle_batch_3ds_test vehicle_batch_3ds.cpp)
 set_property(TARGET vehicle_batch_3ds_test PROPERTY CXX_STANDARD 98)
 target_include_directories(vehicle_batch_3ds_test PRIVATE ../include)
 add_test(NAME vehicle_batch_3ds COMMAND vehicle_batch_3ds_test)
+
+# Verify audio bank loader handles allocation and stream failures safely
+add_executable(bank_loader_3ds_test bank_loader_3ds.cpp ../../../src/Game/Audio/AEPCBankLoader.cpp)
+target_compile_features(bank_loader_3ds_test PRIVATE cxx_std_98)
+target_compile_definitions(bank_loader_3ds_test PRIVATE PLATFORM_3DS __int64=long\ long)
+target_include_directories(bank_loader_3ds_test PRIVATE ../include ../../../src/Game)
+add_test(NAME bank_loader_3ds COMMAND bank_loader_3ds_test)
