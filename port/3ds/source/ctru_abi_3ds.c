@@ -35,3 +35,18 @@ C3D_RenderTarget *PortRenderTargetCreateFromTex(C3D_Tex *tex, int depth16)
         return C3D_RenderTargetCreateFromTex(tex, GPU_TEXFACE_2D, 0, GPU_RB_DEPTH16);
     return C3D_RenderTargetCreateFromTex(tex, GPU_TEXFACE_2D, 0, -1);
 }
+
+// Read framebuffer color and depth buffer pointers under libctru short-enum layout.
+void PortRenderTargetGetBuffers(C3D_RenderTarget *target, void **colorOut, void **depthOut)
+{
+    if (colorOut)
+        *colorOut = target ? target->frameBuf.colorBuf : NULL;
+    if (depthOut)
+        *depthOut = target ? target->frameBuf.depthBuf : NULL;
+}
+
+// Check whether a render target owns a dedicated depth buffer under short enums.
+bool PortRenderTargetHasOwnDepth(const C3D_RenderTarget *target)
+{
+    return target != NULL && target->ownsDepth && target->frameBuf.depthBuf != NULL;
+}

@@ -272,6 +272,9 @@ bool DoRWStuffStartOfFrame_Horizon(Int16 TopRed, Int16 TopGreen, Int16 TopBlue, 
 
     DefinedState();
     TheCamera.UpdateViewMatrix();
+#ifdef PLATFORM_3DS
+    CRenderer::PortBeginStereoSharedHorizon();
+#endif
 
     PORT_RENDER(PORT_RENDER_SKY, CClouds::RenderSkyPolys());
 
@@ -613,6 +616,10 @@ void RenderScene()
     RwRenderStateSet(rwRENDERSTATESHADEMODE, (void *)rwSHADEMODEGOURAUD);
 
     PORT_RENDER(PORT_RENDER_SKY, DoRWRenderHorizon());
+
+#ifdef PLATFORM_3DS
+    PORT_RENDER(PORT_RENDER_LISTS, CRenderer::PortRenderStereoUltraFarLods());
+#endif
 
     PORT_RENDER(PORT_RENDER_LISTS, CRenderer::RenderRoads());
 
@@ -1101,6 +1108,7 @@ void Idle(void *param)
 #ifdef PLATFORM_3DS
         // Checksum the completed render list outside the visibility timer scope.
         CRenderer::PortSumRenderList();
+        CRenderer::PortPrepareStereoUltraFarLods();
 #endif
 
         PORT_UPDATE(PORT_UPDATE_PRERENDER, CRenderer::PreRender());

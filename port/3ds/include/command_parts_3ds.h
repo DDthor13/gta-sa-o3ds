@@ -39,4 +39,17 @@ bool PortRenderPostBeginEye(int eye);
 // Restores mono 2D render target state after per-eye post-effect passes complete
 void PortRenderPostEnd();
 
+// Begins the shared stereo sky and ultra-far horizon pass on the left eye
+bool PortRenderStereoBeginSharedHorizon();
+
+// Copies the shared stereo horizon color and depth buffers into the right eye
+void PortRenderStereoCommitSharedHorizon();
+
+// Controls O(N) front-to-back opaque entity sorting before world draw submission
+void PortRenderSetOpaqueSort(bool enabled);
+bool PortRenderOpaqueSort();
+
+// Controls strictly gated PICA200 early depth rejection on opaque world draws
+void PortRenderSetEarlyDepth(bool enabled);
+
 #endif

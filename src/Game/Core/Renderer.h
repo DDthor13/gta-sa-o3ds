@@ -73,6 +73,9 @@ public:
 #ifdef PLATFORM_3DS
     static void PortQueueSkinJobs();
     static void PortSumRenderList();
+    static void PortPrepareStereoUltraFarLods();
+    static void PortBeginStereoSharedHorizon();
+    static void PortRenderStereoUltraFarLods();
 #endif
     static void RenderRoads();
     static void RenderEverythingBarRoads();

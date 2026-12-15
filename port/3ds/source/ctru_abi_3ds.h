@@ -17,6 +17,10 @@ DVLE_s *PortShaderEntry(DVLB_s *dvlb, unsigned index);
 C3D_RenderTarget *PortRenderTargetCreateSharedDepth(C3D_RenderTarget *primary);
 // Create offscreen render target backed by a VRAM texture across the short-enum ABI.
 C3D_RenderTarget *PortRenderTargetCreateFromTex(C3D_Tex *tex, int depth16);
+// Query color and depth buffer pointers across the short-enum ABI boundary.
+void PortRenderTargetGetBuffers(C3D_RenderTarget *target, void **colorOut, void **depthOut);
+// Report whether a render target owns its own dedicated depth buffer.
+bool PortRenderTargetHasOwnDepth(const C3D_RenderTarget *target);
 
 #ifdef __cplusplus
 }
