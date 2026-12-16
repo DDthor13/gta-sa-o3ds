@@ -48,10 +48,14 @@ const int MAX_RING_BLOCKS = 8;
 const u64 REPORT_INTERVAL_MS = 10000;
 const RwRGBA OPAQUE_BLACK = {0, 0, 0, 255};
 
-// Affine transform, a row per output axis
-struct Affine {
-    float m[3][4];
+typedef PortSkinAffine Affine;
+
+union JobBoneSlot {
+    Affine affine;
+    C3D_FVec rows[3];
 };
+static_assert(sizeof(JobBoneSlot) == sizeof(Affine) && sizeof(JobBoneSlot) == 3 * sizeof(C3D_FVec),
+              "skin bone slot size mismatch");
 
 struct RingBlock {
     RwUInt8 *memory;
@@ -110,12 +114,20 @@ struct SkinPlan {
     bool blend;
 };
 
+enum SkinJobKind { SKIN_JOB_CPU, SKIN_JOB_CAMERA_BONES };
+
 struct SkinJob {
+    SkinJobKind kind;
     // Main thread only: lookup and statistics
     const RpAtomic *atomic;
+    const RpSkin *skin;
+    const RpHAnimHierarchy *hierarchy;
+    const RwFrame *atomicFrame;
     RwV3d origin;
+    float viewRotation[3][3];
     bool joined;
     int needed;
+    int boneCount;
     // Worker inputs: a bone copy, source arrays
     SkinSource source;
     const Affine *bones;
@@ -124,6 +136,12 @@ struct SkinJob {
     size_t bytes;
     // Inline reference vertices retained until compared by skin-verify.
     const PortWorldVertex *reference;
+    // Core 2 camera-space bone preparation inputs and output slice
+    bool localSpace;
+    Affine atomicLtm;
+    const RwMatrix *skinToBone;
+    const RwMatrix *hierarchyMatrices;
+    C3D_FVec *cameraBonesOut;
 };
 
 // Per-frame job counts and main-thread times
@@ -156,7 +174,7 @@ PortSkinFarJobEntry farJobEntry;
 void *farJobArgument;
 LightEvent farJobDone;
 SkinJob jobs[PORT_SKIN_QUEUE_JOBS];
-Affine jobBones[JOB_BONES];
+JobBoneSlot jobBones[JOB_BONES];
 int jobBonesUsed;
 int workerState;
 LightEvent workerPausedEvent;
@@ -215,15 +233,22 @@ void FromRw(Affine &out, const RwMatrix &in)
     out.m[2][3] = in.pos.z;
 }
 
-// out = second applied after first
 void Then(Affine &out, const Affine &first, const Affine &second)
 {
-    for (int r = 0; r < 3; r++) {
-        for (int c = 0; c < 4; c++) {
-            out.m[r][c] = second.m[r][0] * first.m[0][c] + second.m[r][1] * first.m[1][c] +
-                          second.m[r][2] * first.m[2][c];
-        }
-        out.m[r][3] += second.m[r][3];
+    PortSkinAffineCompose(out, first, second);
+}
+
+// Compute camera-space 3x4 shader bone rows on either thread without touching RenderWare state.
+void BuildCameraBones(C3D_FVec *outRows, const RwMatrix *skinToBone, const RwMatrix *hierarchyMatrices,
+                      const Affine &atomicLtm, bool localSpace, int count, const RwV3d &origin,
+                      const float viewRotation[3][3])
+{
+    const float originVec[3] = {origin.x, origin.y, origin.z};
+    for (int b = 0; b < count; b++) {
+        Affine toBone, bone;
+        FromRw(toBone, skinToBone[b]);
+        FromRw(bone, hierarchyMatrices[b]);
+        PortSkinComposeCameraBone(&outRows[b * 3], toBone, bone, atomicLtm, localSpace, originVec, viewRotation);
     }
 }
 
@@ -686,13 +711,20 @@ void Worker(void *)
         if (index >= 0) {
             const SkinJob &job = jobs[index];
             u64 start = svcGetSystemTick();
-            SkinVertices(job.out, job.source, job.bones, job.blend);
-            u64 skinned = svcGetSystemTick();
-            GSPGPU_FlushDataCache(job.out, job.bytes);
-            u64 flushed = svcGetSystemTick();
-            __sync_fetch_and_add(&workerTicksPending, (unsigned)(flushed - start));
-            __sync_fetch_and_add(&workerFlushPending, (unsigned)(flushed - skinned));
-            __sync_fetch_and_add(&workerVerticesPending, (unsigned)job.source.count);
+            if (job.kind == SKIN_JOB_CAMERA_BONES) {
+                BuildCameraBones(job.cameraBonesOut, job.skinToBone, job.hierarchyMatrices, job.atomicLtm,
+                                 job.localSpace, job.boneCount, job.origin, job.viewRotation);
+                u64 finished = svcGetSystemTick();
+                __sync_fetch_and_add(&workerTicksPending, (unsigned)(finished - start));
+            } else {
+                SkinVertices(job.out, job.source, job.bones, job.blend);
+                u64 skinned = svcGetSystemTick();
+                GSPGPU_FlushDataCache(job.out, job.bytes);
+                u64 flushed = svcGetSystemTick();
+                __sync_fetch_and_add(&workerTicksPending, (unsigned)(flushed - start));
+                __sync_fetch_and_add(&workerFlushPending, (unsigned)(flushed - skinned));
+                __sync_fetch_and_add(&workerVerticesPending, (unsigned)job.source.count);
+            }
             PortSkinQueueDone(&queue, index);
             PortThreadsBusy(PORT_THREAD_SKIN, start);
             continue;
@@ -752,15 +784,32 @@ bool StartWorker()
     return true;
 }
 
-// This frame's job for the atomic and view
+// This frame's CPU skinning job for the atomic and view
 SkinJob *FindJob(const RpAtomic *atomic, const RwV3d &origin)
 {
     if (!batchOpen)
         return NULL;
     for (int i = 0; i < queue.used; i++) {
         SkinJob &job = jobs[i];
-        if (job.atomic == atomic && job.origin.x == origin.x && job.origin.y == origin.y &&
-            job.origin.z == origin.z)
+        if (job.kind == SKIN_JOB_CPU && job.atomic == atomic && job.origin.x == origin.x &&
+            job.origin.y == origin.y && job.origin.z == origin.z)
+            return &job;
+    }
+    return NULL;
+}
+
+// This frame's Core 2 camera-bone job matching the pose and view
+SkinJob *FindCameraBoneJob(const RpSkin *skin, const RpHAnimHierarchy *hierarchy, const RwFrame *atomicFrame,
+                           int count, const RwV3d &origin, const float viewRotation[3][3])
+{
+    if (!batchOpen)
+        return NULL;
+    for (int i = 0; i < queue.used; i++) {
+        SkinJob &job = jobs[i];
+        if (job.kind == SKIN_JOB_CAMERA_BONES && job.skin == skin && job.hierarchy == hierarchy &&
+            job.atomicFrame == atomicFrame && job.boneCount == count && job.origin.x == origin.x &&
+            job.origin.y == origin.y && job.origin.z == origin.z &&
+            memcmp(job.viewRotation, viewRotation, sizeof(job.viewRotation)) == 0)
             return &job;
     }
     return NULL;
@@ -779,9 +828,49 @@ RpAtomic *QueueAtomic(RpAtomic *atomic, void *)
     if (!skin || geometry->numVertices <= 0 || !geometry->mesh || !geometry->mesh->numMeshes ||
         (geometry->flags & rpGEOMETRYNATIVE))
         return atomic;
-    // Skip Core 2 CPU skinning for atomics eligible for GPU skinning.
-    if (PortSkinGpuEligible(atomic, geometry, skin))
+    // Offload camera-space bone matrix prep to Core 2 for GPU-skinned atomics.
+    if (PortSkinGpuEligible(atomic, geometry, skin)) {
+        if (PortSkinQueueFull(&queue))
+            return atomic;
+        SkinPlan plan;
+        PlanBones(plan, atomic, skin);
+        if (!plan.blend || plan.count <= 0 || !plan.hierarchy ||
+            (plan.hierarchy->flags & rpHANIMHIERARCHYNOMATRICES) || !plan.hierarchy->pMatrixArray)
+            return atomic;
+        const RwMatrix *skinToBone = RpSkinGetSkinToBoneMatrices(skin);
+        RwFrame *atomicFrame = RpAtomicGetFrame(atomic);
+        if (!skinToBone || !atomicFrame || jobBonesUsed + plan.count > JOB_BONES)
+            return atomic;
+        const RwV3d &origin = *PortRenderViewOrigin();
+        float viewRot[3][3];
+        PortRenderGetViewRotation(viewRot);
+        if (FindCameraBoneJob(skin, plan.hierarchy, atomicFrame, plan.count, origin, viewRot))
+            return atomic;
+        int index = PortSkinQueueReserve(&queue);
+        if (index < 0)
+            return atomic;
+        SkinJob &job = jobs[index];
+        job.kind = SKIN_JOB_CAMERA_BONES;
+        job.atomic = atomic;
+        job.skin = skin;
+        job.hierarchy = plan.hierarchy;
+        job.atomicFrame = atomicFrame;
+        job.origin = origin;
+        memcpy(job.viewRotation, viewRot, sizeof(job.viewRotation));
+        job.joined = false;
+        job.needed = plan.needed;
+        job.boneCount = plan.count;
+        job.localSpace = (plan.hierarchy->flags & rpHANIMHIERARCHYLOCALSPACEMATRICES) != 0;
+        FromRw(job.atomicLtm, *RwFrameGetLTM(atomicFrame));
+        job.skinToBone = skinToBone;
+        job.hierarchyMatrices = plan.hierarchy->pMatrixArray;
+        job.cameraBonesOut = jobBones[jobBonesUsed].rows;
+        jobBonesUsed += plan.count;
+        job.reference = NULL;
+        PortSkinQueuePublish(&queue, index);
+        jobLog.jobs++;
         return atomic;
+    }
     const RwV3d &origin = *PortRenderViewOrigin();
     if (PortSkinQueueFull(&queue) || FindJob(atomic, origin))
         return atomic;
@@ -800,12 +889,17 @@ RpAtomic *QueueAtomic(RpAtomic *atomic, void *)
     if (index < 0)
         return atomic;
     SkinJob &job = jobs[index];
+    job.kind = SKIN_JOB_CPU;
     job.atomic = atomic;
+    job.skin = skin;
+    job.hierarchy = plan.hierarchy;
+    job.atomicFrame = RpAtomicGetFrame(atomic);
     job.origin = origin;
     job.joined = false;
     job.needed = plan.needed;
+    job.boneCount = plan.count;
     SourceOf(job.source, geometry, skin);
-    Affine *copy = &jobBones[jobBonesUsed];
+    Affine *copy = &jobBones[jobBonesUsed].affine;
     jobBonesUsed += plan.count;
     ComposeBones(copy, atomic, skin, plan.hierarchy, plan.count, origin);
     job.bones = copy;
@@ -882,8 +976,13 @@ void Complete(SkinJob &job, u64 &waited)
 {
     int index = (int)(&job - jobs);
     if (PortSkinQueueJoin(&queue, index, &waited)) {
-        SkinVertices(job.out, job.source, job.bones, job.blend);
-        PortGpuFlush(job.out, job.bytes);
+        if (job.kind == SKIN_JOB_CAMERA_BONES) {
+            BuildCameraBones(job.cameraBonesOut, job.skinToBone, job.hierarchyMatrices, job.atomicLtm, job.localSpace,
+                             job.boneCount, job.origin, job.viewRotation);
+        } else {
+            SkinVertices(job.out, job.source, job.bones, job.blend);
+            PortGpuFlush(job.out, job.bytes);
+        }
         PortSkinQueueFinish(&queue, index);
         jobLog.inlined++;
     }
@@ -1014,12 +1113,26 @@ const PortWorldVertex *PortSkinAtomic(RpAtomic *atomic, RpGeometry *geometry, Rp
 namespace {
 
 C3D_FVec cameraBones[MAX_BONES * 3];
+const C3D_FVec *activeCameraBones = cameraBones;
 const RpHAnimHierarchy *cameraBonesHierarchy;
 const RwFrame *cameraBonesFrame;
+const RpSkin *cameraBonesSkin;
 RwUInt32 cameraBonesRenderFrame;
 RwV3d cameraBonesOrigin;
 float cameraBonesRot[3][3];
 int cameraBonesCount;
+
+// Detach activeCameraBones from per-frame worker storage before resetting a batch.
+void ResetCameraBoneJobView()
+{
+    if (activeCameraBones != cameraBones) {
+        activeCameraBones = cameraBones;
+        cameraBonesHierarchy = NULL;
+        cameraBonesFrame = NULL;
+        cameraBonesSkin = NULL;
+        cameraBonesCount = 0;
+    }
+}
 
 }  // namespace
 
@@ -1056,30 +1169,42 @@ bool PortSkinPrepareCameraBones(RpAtomic *atomic, RpSkin *skin, const float view
     if (!plan.blend || plan.count <= 0)
         return false;
     const RwFrame *atomicFrame = RpAtomicGetFrame(atomic);
-    if (plan.hierarchy == cameraBonesHierarchy && atomicFrame == cameraBonesFrame &&
-        cameraBonesRenderFrame == RWSRCGLOBAL(renderFrame) && cameraBonesCount == plan.count &&
-        origin.x == cameraBonesOrigin.x && origin.y == cameraBonesOrigin.y && origin.z == cameraBonesOrigin.z &&
-        memcmp(viewRotation, cameraBonesRot, sizeof(cameraBonesRot)) == 0) {
+    if (activeCameraBones && plan.hierarchy == cameraBonesHierarchy && atomicFrame == cameraBonesFrame &&
+        skin == cameraBonesSkin && cameraBonesRenderFrame == RWSRCGLOBAL(renderFrame) &&
+        cameraBonesCount == plan.count && origin.x == cameraBonesOrigin.x && origin.y == cameraBonesOrigin.y &&
+        origin.z == cameraBonesOrigin.z && memcmp(viewRotation, cameraBonesRot, sizeof(cameraBonesRot)) == 0) {
         if (outCount)
             *outCount = cameraBonesCount;
         return true;
     }
-    PrepareBones(atomic, skin, plan.hierarchy, plan.count, origin);
-    for (int b = 0; b < plan.count; b++) {
-        const Affine &w = bones[b];
-        C3D_FVec *dst = &cameraBones[b * 3];
-        for (int r = 0; r < 3; r++) {
-            float rx = viewRotation[r][0];
-            float ry = viewRotation[r][1];
-            float rz = viewRotation[r][2];
-            dst[r].x = rx * w.m[0][0] + ry * w.m[1][0] + rz * w.m[2][0];
-            dst[r].y = rx * w.m[0][1] + ry * w.m[1][1] + rz * w.m[2][1];
-            dst[r].z = rx * w.m[0][2] + ry * w.m[1][2] + rz * w.m[2][2];
-            dst[r].w = rx * w.m[0][3] + ry * w.m[1][3] + rz * w.m[2][3];
+    SkinJob *job = FindCameraBoneJob(skin, plan.hierarchy, atomicFrame, plan.count, origin, viewRotation);
+    if (job) {
+        bool firstJoin = !job->joined;
+        u64 waited = 0;
+        Complete(*job, waited);
+        jobLog.waitTicks += waited;
+        job->joined = true;
+        if (verify && firstJoin) {
+            PrepareBones(atomic, skin, plan.hierarchy, plan.count, origin);
+            for (int b = 0; b < plan.count; b++)
+                PortSkinMultiplyViewRotation(&cameraBones[b * 3], bones[b], viewRotation);
+            verified++;
+            if (memcmp(cameraBones, job->cameraBonesOut, (size_t)plan.count * 3 * sizeof(C3D_FVec)) != 0 &&
+                !mismatches++)
+                PortDiagFailure("skin bone job mismatch", NULL, 0);
         }
+        activeCameraBones = job->cameraBonesOut;
+    } else {
+        if (batchOpen)
+            jobLog.missed++;
+        PrepareBones(atomic, skin, plan.hierarchy, plan.count, origin);
+        for (int b = 0; b < plan.count; b++)
+            PortSkinMultiplyViewRotation(&cameraBones[b * 3], bones[b], viewRotation);
+        activeCameraBones = cameraBones;
     }
     cameraBonesHierarchy = plan.hierarchy;
     cameraBonesFrame = atomicFrame;
+    cameraBonesSkin = skin;
     cameraBonesRenderFrame = RWSRCGLOBAL(renderFrame);
     cameraBonesOrigin = origin;
     memcpy(cameraBonesRot, viewRotation, sizeof(cameraBonesRot));
@@ -1092,9 +1217,10 @@ bool PortSkinPrepareCameraBones(RpAtomic *atomic, RpSkin *skin, const float view
 
 void PortSkinGatherBatchBones(const RwUInt8 *boneMap, int boneCount, C3D_FVec *outRows)
 {
+    const C3D_FVec *srcBase = activeCameraBones ? activeCameraBones : cameraBones;
     for (int slot = 0; slot < boneCount; slot++) {
         int bone = boneMap[slot];
-        const C3D_FVec *src = &cameraBones[(bone < cameraBonesCount ? bone : 0) * 3];
+        const C3D_FVec *src = &srcBase[(bone < cameraBonesCount ? bone : 0) * 3];
         outRows[slot * 3 + 0] = src[0];
         outRows[slot * 3 + 1] = src[1];
         outRows[slot * 3 + 2] = src[2];
@@ -1105,6 +1231,7 @@ bool PortSkinJobsBegin()
 {
     if (batchOpen)
         PortSkinJobsEnd();
+    ResetCameraBoneJobView();
     if (!StartWorker() || !PortRenderWorldReady())
         return false;
     // Closes the last frame's statistics
@@ -1191,6 +1318,7 @@ void PortSkinJobsEnd()
     }
     PortSkinQueueEnd(&queue, &waited);
     batchOpen = false;
+    ResetCameraBoneJobView();
     if (waited || jobLog.inlined != inlined)
         PortCountersAdd(PORT_COST_SKIN, start);
     u64 worker = __sync_lock_test_and_set(&workerTicksPending, 0u);

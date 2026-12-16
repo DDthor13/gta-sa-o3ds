@@ -461,6 +461,138 @@ static void TestTransforms()
     CHECK(PortVehicleBatchMatrixDeterminant3x3(mirrorMat) < 0.0f);
 }
 
+struct TestSortableGroup {
+    PortVehicleBatchGroupPlan plan;
+    int originalIndex;
+};
+
+static bool TestPanelGroupLess(const TestSortableGroup &a, const TestSortableGroup &b)
+{
+    if (a.plan.key.passMask != b.plan.key.passMask)
+        return a.plan.key.passMask < b.plan.key.passMask;
+    if (a.plan.key.envTexturePtr != b.plan.key.envTexturePtr)
+        return a.plan.key.envTexturePtr < b.plan.key.envTexturePtr;
+    if (a.plan.key.texturePtr != b.plan.key.texturePtr)
+        return a.plan.key.texturePtr < b.plan.key.texturePtr;
+    return a.originalIndex < b.originalIndex;
+}
+
+static void TestGroupSortOrder()
+{
+    const uint32_t chassisFlags = 0xFCu;
+    const uintptr_t texA = 0x1100u;
+    const uintptr_t texB = 0x1200u;
+    const uintptr_t texC = 0x1300u;
+    const uintptr_t envA = 0x2100u;
+    const uintptr_t envB = 0x2200u;
+    const uintptr_t specTex = 0x3100u;
+
+    // Interleaved discovery order across passes, env textures, diffuse textures, and tie-broken paints.
+    PortVehicleBatchMeshInput meshes[10];
+    memset(meshes, 0, sizeof(meshes));
+    const uint8_t passes[10] = {
+        PORT_VEH_PASS_ENVMAP1,
+        0u,
+        PORT_VEH_PASS_ENVMAP2,
+        PORT_VEH_PASS_ENVMAP1,
+        PORT_VEH_PASS_ENVMAP1 | PORT_VEH_PASS_SPECMAP,
+        0u,
+        PORT_VEH_PASS_ENVMAP1,
+        PORT_VEH_PASS_ENVMAP2,
+        PORT_VEH_PASS_ENVMAP1,
+        0u,
+    };
+    const uintptr_t envTex[10] = {envB, 0u, envA, envA, envA, 0u, envB, envA, envA, 0u};
+    const uintptr_t diffTex[10] = {texB, texC, texB, texA, texB, texA, texB, texA, texA, texC};
+    const uint8_t paintRole[10] = {
+        PORT_VEH_PAINT_PRIMARY,   PORT_VEH_PAINT_NONE,      PORT_VEH_PAINT_NONE, PORT_VEH_PAINT_PRIMARY,
+        PORT_VEH_PAINT_SECONDARY, PORT_VEH_PAINT_NONE,      PORT_VEH_PAINT_SECONDARY, PORT_VEH_PAINT_NONE,
+        PORT_VEH_PAINT_SECONDARY, PORT_VEH_PAINT_TERTIARY,
+    };
+    for (int i = 0; i < 10; i++) {
+        meshes[i].opaque = true;
+        meshes[i].geomFlags = chassisFlags;
+        meshes[i].numTriangles = (uint32_t)(10 + i);
+        meshes[i].key = PortVehicleBatchMakeMaterialKey(
+            diffTex[i], diffTex[i], envTex[i], (passes[i] & PORT_VEH_PASS_SPECMAP) ? specTex : 0u,
+            0xFF000000u | (uint32_t)(i + 1), chassisFlags, 0.5f, 1.0f,
+            (passes[i] & PORT_VEH_PASS_SPECMAP) ? 0.6f : 0.0f, paintRole[i], PORT_VEH_TEX_REGULAR, passes[i], 16, 16,
+            8, 8, 128);
+    }
+
+    int groupForMesh[10];
+    PortVehicleBatchGroupPlan groups[10];
+    const int numGroups = PortVehicleBatchPlanGroups(meshes, 10, chassisFlags, groupForMesh, groups, 10);
+    CHECK(numGroups == 10);
+
+    int unsortedPassSwitches = 0;
+    int unsortedTexSwitches = 0;
+    for (int i = 1; i < numGroups; i++) {
+        if (groups[i].key.passMask != groups[i - 1].key.passMask)
+            unsortedPassSwitches++;
+        if (groups[i].key.texturePtr != groups[i - 1].key.texturePtr)
+            unsortedTexSwitches++;
+    }
+
+    TestSortableGroup sorted[10];
+    for (int i = 0; i < numGroups; i++) {
+        sorted[i].plan = groups[i];
+        sorted[i].originalIndex = i;
+    }
+    for (int i = 1; i < numGroups; i++) {
+        TestSortableGroup key = sorted[i];
+        int j = i;
+        while (j > 0 && TestPanelGroupLess(key, sorted[j - 1])) {
+            sorted[j] = sorted[j - 1];
+            j--;
+        }
+        sorted[j] = key;
+    }
+
+    int oldToNew[10];
+    for (int i = 0; i < numGroups; i++)
+        oldToNew[sorted[i].originalIndex] = i;
+
+    int sortedPassSwitches = 0;
+    int sortedTexSwitches = 0;
+    uint32_t totalTriangles = 0;
+    for (int i = 0; i < numGroups; i++) {
+        totalTriangles += sorted[i].plan.totalTriangles;
+        if (i > 0) {
+            const PortVehicleBatchMaterialKey &prev = sorted[i - 1].plan.key;
+            const PortVehicleBatchMaterialKey &cur = sorted[i].plan.key;
+            CHECK(prev.passMask <= cur.passMask);
+            if (prev.passMask == cur.passMask) {
+                CHECK(prev.envTexturePtr <= cur.envTexturePtr);
+                if (prev.envTexturePtr == cur.envTexturePtr) {
+                    CHECK(prev.texturePtr <= cur.texturePtr);
+                    if (prev.texturePtr == cur.texturePtr)
+                        CHECK(sorted[i - 1].originalIndex < sorted[i].originalIndex);
+                }
+            }
+            if (cur.passMask != prev.passMask)
+                sortedPassSwitches++;
+            if (cur.texturePtr != prev.texturePtr)
+                sortedTexSwitches++;
+        }
+    }
+
+    // Verify lossless remapping and strict reduction in pass and texture switches.
+    CHECK(totalTriangles == 145u);
+    CHECK(sortedPassSwitches == 3);
+    CHECK(sortedPassSwitches < unsortedPassSwitches);
+    CHECK(sortedTexSwitches < unsortedTexSwitches);
+    for (int m = 0; m < 10; m++) {
+        const int newGroup = oldToNew[groupForMesh[m]];
+        CHECK(PortVehicleBatchMaterialKeyEqual(sorted[newGroup].plan.key, meshes[m].key));
+    }
+
+    // Equal (passMask, envTexturePtr, texturePtr) groups preserve original discovery order.
+    CHECK(oldToNew[0] < oldToNew[6]);
+    CHECK(oldToNew[1] < oldToNew[9]);
+    CHECK(oldToNew[3] < oldToNew[8]);
+}
+
 int main()
 {
     TestEligibility();
@@ -468,6 +600,7 @@ int main()
     TestMaterialKeySplittingAndMerging();
     TestDrawReductionPlan();
     TestTransforms();
+    TestGroupSortOrder();
     if (failures)
         fprintf(stderr, "%d failure(s)\n", failures);
     return failures ? 1 : 0;

@@ -333,6 +333,15 @@ struct CustomCarRenderContext
     float fLightingMult;
     float envMap2Blend;
     const RwMatrix *atomicLtm;
+    bool env1TransValid;
+    uint8 env1TransSclX;
+    uint8 env1TransSclY;
+    RwV2d env1TransScale;
+    bool env2AtomicValid;
+    CustomEnvMapPipeAtomicData *env2AtomicData;
+    bool env2TransValid;
+    uint16 env2RenderFrame;
+    RwV2d env2TransScale;
 #ifdef PLATFORM_3DS
     bool applySpec;
     RwV3d specToLight;
@@ -340,6 +349,16 @@ struct CustomCarRenderContext
     float specColorDefault[3];
     float specColorGlass[3];
     bool passActive;
+    bool env1ScaleValid;
+    uint8 env1ScaleXByte;
+    uint8 env1ScaleYByte;
+    RwReal env1HalfScaleX;
+    RwReal env1NegHalfScaleY;
+    RwReal env1OffsetU;
+    RwReal env1OffsetV;
+    bool env1ShininessValid;
+    uint8 env1ShininessByte;
+    RwReal env1Coeff;
 #endif
 };
 
@@ -403,10 +422,28 @@ static void RenderCustomCarMesh(RwResEntry *repEntry, CustomCarRenderContext &ct
         {
             CustomEnvMapPipeMaterialData *pEnvMatData = ENVMAPPIPEDATAPTR(pMaterial);
             RwV2d transScale = {0.0f, 0.0f};
-            CustomEnvMapPipeAtomicData *pAtomicData = CCustomCarEnvMapPipeline::AllocEnvMapPipeAtomicData(ctx.atomic);
-            if (pAtomicData)
-                CalculateEnvMapTransScale(GetAtomicEnvLtm(ctx.atomic, &ctx.atomicLtm), pEnvMatData, pAtomicData,
-                                          &transScale);
+            if (!ctx.env2AtomicValid)
+            {
+                ctx.env2AtomicData = CCustomCarEnvMapPipeline::AllocEnvMapPipeAtomicData(ctx.atomic);
+                ctx.env2AtomicValid = true;
+            }
+            if (ctx.env2AtomicData)
+            {
+                const uint16 curFrame = (uint16)RWSRCGLOBAL(renderFrame);
+                if (ctx.env2TransValid && ctx.env2RenderFrame == curFrame &&
+                    pEnvMatData->nCurrentRenderFrame == curFrame)
+                {
+                    transScale = ctx.env2TransScale;
+                }
+                else
+                {
+                    CalculateEnvMapTransScale(GetAtomicEnvLtm(ctx.atomic, &ctx.atomicLtm), pEnvMatData,
+                                              ctx.env2AtomicData, &transScale);
+                    ctx.env2TransScale = transScale;
+                    ctx.env2RenderFrame = curFrame;
+                    ctx.env2TransValid = true;
+                }
+            }
 
             envTex = pEnvMatData->pEnvTexture;
             envFromUV1 = TRUE;
@@ -427,31 +464,55 @@ static void RenderCustomCarMesh(RwResEntry *repEntry, CustomCarRenderContext &ct
         else if (bEnvMap1)
         {
             CustomEnvMapPipeMaterialData *pEnvMatData = ENVMAPPIPEDATAPTR(pMaterial);
-            RwV2d transScale = {0.0f, 0.0f};
-            D3D9GetTransScaleVector(pEnvMatData, GetAtomicEnvLtm(ctx.atomic, &ctx.atomicLtm), &transScale);
+            const uint8 transX = (uint8)pEnvMatData->cfEnvTransSclX;
+            const uint8 transY = (uint8)pEnvMatData->cfEnvTransSclY;
+            if (!ctx.env1TransValid || ctx.env1TransSclX != transX || ctx.env1TransSclY != transY)
+            {
+                D3D9GetTransScaleVector(pEnvMatData, GetAtomicEnvLtm(ctx.atomic, &ctx.atomicLtm), &ctx.env1TransScale);
+                ctx.env1TransSclX = transX;
+                ctx.env1TransSclY = transY;
+                ctx.env1OffsetU = 0.5f + ctx.env1TransScale.x;
+                ctx.env1OffsetV = 0.5f + ctx.env1TransScale.y;
+                ctx.env1TransValid = true;
+            }
+            const uint8 scaleXByte = (uint8)pEnvMatData->cfEnvScaleX;
+            const uint8 scaleYByte = (uint8)pEnvMatData->cfEnvScaleY;
+            if (!ctx.env1ScaleValid || ctx.env1ScaleXByte != scaleXByte || ctx.env1ScaleYByte != scaleYByte)
+            {
+                ctx.env1HalfScaleX = pEnvMatData->GetfEnvScaleX() * 0.5f;
+                ctx.env1NegHalfScaleY = -(pEnvMatData->GetfEnvScaleY() * 0.5f);
+                ctx.env1ScaleXByte = scaleXByte;
+                ctx.env1ScaleYByte = scaleYByte;
+                ctx.env1ScaleValid = true;
+            }
 
             // Use linear sphere-map coords so grazing normals never divide by zero.
-            const RwReal scaleX = pEnvMatData->GetfEnvScaleX() * 0.5f;
-            const RwReal scaleY = pEnvMatData->GetfEnvScaleY() * 0.5f;
             envTex = pEnvMatData->pEnvTexture;
             envFromUV1 = FALSE;
-            envU[0] = scaleX;
+            envU[0] = ctx.env1HalfScaleX;
             envU[1] = 0.0f;
             envU[2] = 0.0f;
-            envU[3] = 0.5f + transScale.x;
+            envU[3] = ctx.env1OffsetU;
             envV[0] = 0.0f;
-            envV[1] = -scaleY;
+            envV[1] = ctx.env1NegHalfScaleY;
             envV[2] = 0.0f;
-            envV[3] = 0.5f + transScale.y;
+            envV[3] = ctx.env1OffsetV;
             envW[0] = 0.0f;
             envW[1] = 0.0f;
             envW[2] = 0.0f;
             envW[3] = 1.0f;
 
-            int32 shininess = (int32)(pEnvMatData->GetfShininess() * ctx.fLightingMult * ENVMAP_SHININESS_SCALE);
-            if (shininess > 255)
-                shininess = 255;
-            envCoeff = (RwUInt8)shininess * (1.0f / 255.0f);
+            const uint8 shininessByte = pEnvMatData->cfShininess;
+            if (!ctx.env1ShininessValid || ctx.env1ShininessByte != shininessByte)
+            {
+                int32 shininess = (int32)(pEnvMatData->GetfShininess() * ctx.fLightingMult * ENVMAP_SHININESS_SCALE);
+                if (shininess > 255)
+                    shininess = 255;
+                ctx.env1Coeff = (RwUInt8)shininess * (1.0f / 255.0f);
+                ctx.env1ShininessByte = shininessByte;
+                ctx.env1ShininessValid = true;
+            }
+            envCoeff = ctx.env1Coeff;
         }
 
         PortVehiclePipeSetMeshPass(&ctx.passActive, envTex, envFromUV1, envU, envV, envW, envCoeff, envBlend,
@@ -481,8 +542,16 @@ static void RenderCustomCarMesh(RwResEntry *repEntry, CustomCarRenderContext &ct
     if (bEnvMap1)
     {
         CustomEnvMapPipeMaterialData *pEnvMatData = ENVMAPPIPEDATAPTR(pMaterial);
-        RwV2d transScale = {0.0f, 0.0f};
-        D3D9GetTransScaleVector(pEnvMatData, GetAtomicEnvLtm(ctx.atomic, &ctx.atomicLtm), &transScale);
+        const uint8 transX = (uint8)pEnvMatData->cfEnvTransSclX;
+        const uint8 transY = (uint8)pEnvMatData->cfEnvTransSclY;
+        if (!ctx.env1TransValid || ctx.env1TransSclX != transX || ctx.env1TransSclY != transY)
+        {
+            D3D9GetTransScaleVector(pEnvMatData, GetAtomicEnvLtm(ctx.atomic, &ctx.atomicLtm), &ctx.env1TransScale);
+            ctx.env1TransSclX = transX;
+            ctx.env1TransSclY = transY;
+            ctx.env1TransValid = true;
+        }
+        const RwV2d transScale = ctx.env1TransScale;
 
         // PC D3D9: the env map on texture stage 1 at the camera-space normal through the texture matrix of the
         // material's scale and the vehicle's position in its sector (rows 0 and 2), projected
@@ -503,11 +572,28 @@ static void RenderCustomCarMesh(RwResEntry *repEntry, CustomCarRenderContext &ct
     {
         CustomEnvMapPipeMaterialData *pEnvMatData = ENVMAPPIPEDATAPTR(pMaterial);
         RwV2d transScale = {0.0f, 0.0f};
-
-        CustomEnvMapPipeAtomicData *pAtomicData = CCustomCarEnvMapPipeline::AllocEnvMapPipeAtomicData(ctx.atomic);
-        if (pAtomicData)
-            CalculateEnvMapTransScale(GetAtomicEnvLtm(ctx.atomic, &ctx.atomicLtm), pEnvMatData, pAtomicData,
-                                      &transScale);
+        if (!ctx.env2AtomicValid)
+        {
+            ctx.env2AtomicData = CCustomCarEnvMapPipeline::AllocEnvMapPipeAtomicData(ctx.atomic);
+            ctx.env2AtomicValid = true;
+        }
+        if (ctx.env2AtomicData)
+        {
+            const uint16 curFrame = (uint16)RWSRCGLOBAL(renderFrame);
+            if (ctx.env2TransValid && ctx.env2RenderFrame == curFrame &&
+                pEnvMatData->nCurrentRenderFrame == curFrame)
+            {
+                transScale = ctx.env2TransScale;
+            }
+            else
+            {
+                CalculateEnvMapTransScale(GetAtomicEnvLtm(ctx.atomic, &ctx.atomicLtm), pEnvMatData,
+                                          ctx.env2AtomicData, &transScale);
+                ctx.env2TransScale = transScale;
+                ctx.env2RenderFrame = curFrame;
+                ctx.env2TransValid = true;
+            }
+        }
 
         // PC D3D9: the env map on texture stage 1 at the second texture coordinates moved by transScale (an
         // identity texture matrix with it in row 2, D3DTTFF_COUNT2), blended in by TFACTOR's alpha
@@ -617,8 +703,14 @@ void CCustomCarEnvMapPipeline::CustomPipeRenderCB(RwResEntry *repEntry, void *ob
         env2Shininess = 255;
     ctx.envMap2Blend = (RwUInt8)env2Shininess * (1.0f / 255.0f);
     ctx.atomicLtm = NULL;
+    ctx.env1TransValid = false;
+    ctx.env2AtomicValid = false;
+    ctx.env2AtomicData = NULL;
+    ctx.env2TransValid = false;
 #ifdef PLATFORM_3DS
     ctx.passActive = false;
+    ctx.env1ScaleValid = false;
+    ctx.env1ShininessValid = false;
     ctx.applySpec = ctx.lighting && !ctx.bScorched;
     if (ctx.applySpec)
     {

@@ -1,4 +1,6 @@
 #include "skin_queue_3ds.h"
+#define PORT_SKIN_BONE_MATH_ONLY
+#include "skin_3ds.h"
 
 #include <pthread.h>
 #include <sched.h>
@@ -258,6 +260,215 @@ void Threaded(bool atSubmission)
            queuedTotal, workerRuns, inlined, cancelledTotal);
 }
 
+// Host float4 matching C3D_FVec component order for camera-bone parity checks.
+struct HostFVec4 {
+    float w;
+    float z;
+    float y;
+    float x;
+};
+
+const int BONE_TEST_COUNT = 32;
+
+struct CameraBoneJobSpec {
+    PortSkinAffine skinToBone[BONE_TEST_COUNT];
+    PortSkinAffine hierarchy[BONE_TEST_COUNT];
+    PortSkinAffine atomicLtm;
+    bool localSpace;
+    int boneCount;
+    float origin[3];
+    float viewRotation[3][3];
+    HostFVec4 outRows[BONE_TEST_COUNT * 3];
+    HostFVec4 refRows[BONE_TEST_COUNT * 3];
+};
+
+PortSkinQueue boneQueue;
+CameraBoneJobSpec boneJobs[PORT_SKIN_QUEUE_JOBS];
+volatile int boneJobRuns[PORT_SKIN_QUEUE_JOBS];
+volatile int stopBoneWorker;
+volatile unsigned boneWorkerRuns;
+
+void FillRandomAffine(PortSkinAffine &a)
+{
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 4; c++) {
+            int raw = (int)(Next() % 2001u) - 1000;
+            a.m[r][c] = (float)raw * 0.01f;
+        }
+    }
+}
+
+void ReferenceCameraBones(HostFVec4 *outRows, const CameraBoneJobSpec &spec)
+{
+    for (int b = 0; b < spec.boneCount; b++) {
+        PortSkinAffine worldBone;
+        if (spec.localSpace) {
+            PortSkinAffine local;
+            for (int r = 0; r < 3; r++) {
+                for (int c = 0; c < 4; c++) {
+                    local.m[r][c] = spec.hierarchy[b].m[r][0] * spec.skinToBone[b].m[0][c] +
+                                    spec.hierarchy[b].m[r][1] * spec.skinToBone[b].m[1][c] +
+                                    spec.hierarchy[b].m[r][2] * spec.skinToBone[b].m[2][c];
+                }
+                local.m[r][3] += spec.hierarchy[b].m[r][3];
+            }
+            for (int r = 0; r < 3; r++) {
+                for (int c = 0; c < 4; c++) {
+                    worldBone.m[r][c] = spec.atomicLtm.m[r][0] * local.m[0][c] +
+                                        spec.atomicLtm.m[r][1] * local.m[1][c] +
+                                        spec.atomicLtm.m[r][2] * local.m[2][c];
+                }
+                worldBone.m[r][3] += spec.atomicLtm.m[r][3];
+            }
+        } else {
+            for (int r = 0; r < 3; r++) {
+                for (int c = 0; c < 4; c++) {
+                    worldBone.m[r][c] = spec.hierarchy[b].m[r][0] * spec.skinToBone[b].m[0][c] +
+                                        spec.hierarchy[b].m[r][1] * spec.skinToBone[b].m[1][c] +
+                                        spec.hierarchy[b].m[r][2] * spec.skinToBone[b].m[2][c];
+                }
+                worldBone.m[r][3] += spec.hierarchy[b].m[r][3];
+            }
+        }
+        worldBone.m[0][3] -= spec.origin[0];
+        worldBone.m[1][3] -= spec.origin[1];
+        worldBone.m[2][3] -= spec.origin[2];
+        HostFVec4 *dst = &outRows[b * 3];
+        for (int r = 0; r < 3; r++) {
+            float rx = spec.viewRotation[r][0];
+            float ry = spec.viewRotation[r][1];
+            float rz = spec.viewRotation[r][2];
+            dst[r].x = rx * worldBone.m[0][0] + ry * worldBone.m[1][0] + rz * worldBone.m[2][0];
+            dst[r].y = rx * worldBone.m[0][1] + ry * worldBone.m[1][1] + rz * worldBone.m[2][1];
+            dst[r].z = rx * worldBone.m[0][2] + ry * worldBone.m[1][2] + rz * worldBone.m[2][2];
+            dst[r].w = rx * worldBone.m[0][3] + ry * worldBone.m[1][3] + rz * worldBone.m[2][3];
+        }
+    }
+}
+
+void RunCameraBoneJob(CameraBoneJobSpec &spec)
+{
+    for (int b = 0; b < spec.boneCount; b++) {
+        PortSkinComposeCameraBone(&spec.outRows[b * 3], spec.skinToBone[b], spec.hierarchy[b], spec.atomicLtm,
+                                  spec.localSpace, spec.origin, spec.viewRotation);
+    }
+}
+
+void *BoneWorkerMain(void *)
+{
+    while (!stopBoneWorker) {
+        int job = PortSkinQueueTake(&boneQueue);
+        if (job < 0) {
+            PortSkinQueueSleep(&boneQueue);
+            continue;
+        }
+        RunCameraBoneJob(boneJobs[job]);
+        __sync_fetch_and_add(&boneJobRuns[job], 1);
+        __sync_fetch_and_add(&boneWorkerRuns, 1u);
+        PortSkinQueueDone(&boneQueue, job);
+    }
+    return NULL;
+}
+
+void TestCameraBoneParityAndScheduling()
+{
+    // Verify bit-for-bit parity in world-space and local-space modes.
+    for (int mode = 0; mode < 2; mode++) {
+        CameraBoneJobSpec spec;
+        memset(&spec, 0, sizeof(spec));
+        spec.localSpace = (mode == 1);
+        spec.boneCount = BONE_TEST_COUNT;
+        FillRandomAffine(spec.atomicLtm);
+        for (int b = 0; b < spec.boneCount; b++) {
+            FillRandomAffine(spec.skinToBone[b]);
+            FillRandomAffine(spec.hierarchy[b]);
+        }
+        for (int i = 0; i < 3; i++) {
+            spec.origin[i] = ((float)(int)(Next() % 4001u) - 2000.0f) * 0.25f;
+            for (int j = 0; j < 3; j++)
+                spec.viewRotation[i][j] = ((float)(int)(Next() % 2001u) - 1000.0f) * 0.001f;
+        }
+        ReferenceCameraBones(spec.refRows, spec);
+        RunCameraBoneJob(spec);
+        CHECK(memcmp(spec.outRows, spec.refRows, (size_t)spec.boneCount * 3 * sizeof(HostFVec4)) == 0);
+    }
+
+    // Exercise Core 2 camera-bone job dispatch, join, inline fallback, and cancel.
+    PortSkinQueueInit(&boneQueue);
+    stopBoneWorker = 0;
+    boneWorkerRuns = 0;
+    pthread_t worker;
+    CHECK(pthread_create(&worker, NULL, BoneWorkerMain, NULL) == 0);
+    unsigned long long waited = 0;
+    unsigned inlined = 0;
+    unsigned joinedDone = 0;
+    unsigned cancelledTotal = 0;
+    unsigned queuedTotal = 0;
+    const int BONE_ROUNDS = 400;
+    for (int round = 0; round < BONE_ROUNDS; round++) {
+        int count = 1 + (int)(Next() % 12u);
+        for (int i = 0; i < count; i++) {
+            int slot = PortSkinQueueReserve(&boneQueue);
+            CHECK(slot == i);
+            CameraBoneJobSpec &spec = boneJobs[slot];
+            memset(&spec, 0, sizeof(spec));
+            spec.localSpace = (Next() % 3u) == 0u;
+            spec.boneCount = 8 + (int)(Next() % (unsigned)(BONE_TEST_COUNT - 7));
+            FillRandomAffine(spec.atomicLtm);
+            for (int b = 0; b < spec.boneCount; b++) {
+                FillRandomAffine(spec.skinToBone[b]);
+                FillRandomAffine(spec.hierarchy[b]);
+            }
+            for (int k = 0; k < 3; k++) {
+                spec.origin[k] = ((float)(int)(Next() % 2001u) - 1000.0f) * 0.1f;
+                for (int j = 0; j < 3; j++)
+                    spec.viewRotation[k][j] = ((float)(int)(Next() % 2001u) - 1000.0f) * 0.001f;
+            }
+            ReferenceCameraBones(spec.refRows, spec);
+            boneJobRuns[slot] = 0;
+            PortSkinQueuePublish(&boneQueue, slot);
+        }
+        queuedTotal += (unsigned)count;
+        if ((round & 1) == 0)
+            Spin(Next() % 200u);
+        int drawnCount = (int)(Next() % (unsigned)(count + 1));
+        for (int i = 0; i < drawnCount; i++) {
+            if (PortSkinQueueJoin(&boneQueue, i, &waited)) {
+                RunCameraBoneJob(boneJobs[i]);
+                __sync_fetch_and_add(&boneJobRuns[i], 1);
+                PortSkinQueueFinish(&boneQueue, i);
+                inlined++;
+            } else {
+                joinedDone++;
+            }
+            CHECK(boneJobRuns[i] == 1);
+            CHECK(memcmp(boneJobs[i].outRows, boneJobs[i].refRows,
+                         (size_t)boneJobs[i].boneCount * 3 * sizeof(HostFVec4)) == 0);
+        }
+        int cancelled = PortSkinQueueEnd(&boneQueue, &waited);
+        cancelledTotal += (unsigned)cancelled;
+        int ran = 0;
+        for (int i = 0; i < count; i++) {
+            CHECK(boneJobRuns[i] <= 1);
+            CHECK(boneQueue.state[i] == PORT_SKIN_JOB_FREE);
+            if (boneJobRuns[i]) {
+                CHECK(memcmp(boneJobs[i].outRows, boneJobs[i].refRows,
+                             (size_t)boneJobs[i].boneCount * 3 * sizeof(HostFVec4)) == 0);
+                ran++;
+            }
+        }
+        CHECK(ran + cancelled == count);
+    }
+    stopBoneWorker = 1;
+    LightEvent_Signal(&boneQueue.work);
+    pthread_join(worker, NULL);
+    CHECK(boneWorkerRuns + inlined + cancelledTotal == queuedTotal);
+    CHECK(boneWorkerRuns > 0u);
+    CHECK(joinedDone > 0u);
+    printf("camera bones: %u jobs, worker %u, inline %u, cancelled %u\n", queuedTotal, boneWorkerRuns, inlined,
+           cancelledTotal);
+}
+
 }  // namespace
 
 extern "C" u64 svcGetSystemTick()
@@ -289,6 +500,7 @@ int main()
     Deterministic();
     Threaded(false);
     Threaded(true);
+    TestCameraBoneParityAndScheduling();
     if (failures) {
         printf("%d checks failed\n", failures);
         return 1;

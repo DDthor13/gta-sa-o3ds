@@ -1259,6 +1259,8 @@ void RenderGpuSkinInstance(const GeometryInstance *instance, const GpuSkinInstan
     bool textured = (flags & (rpGEOMETRYTEXTURED | rpGEOMETRYTEXTURED2)) != 0;
     bool counted = false;
     bool paletteUploaded = false;
+    const RwUInt8 *lastBoneMap = NULL;
+    int lastBoneCount = 0;
     C3D_FVec boneRows[PORT_SKIN_MAX_PALETTE_BONES * 3];
 
     for (RwUInt32 b = 0; b < gs->numBatches; b++) {
@@ -1289,7 +1291,11 @@ void RenderGpuSkinInstance(const GeometryInstance *instance, const GpuSkinInstan
             mesh.texture = NULL;
             mesh.color = OPAQUE_BLACK;
         }
-        if (!gs->singlePalette || !paletteUploaded) {
+        bool samePalette = paletteUploaded &&
+                           (gs->singlePalette ||
+                            (lastBoneMap && lastBoneCount == batch.boneCount &&
+                             memcmp(lastBoneMap, batch.boneMap, (size_t)batch.boneCount) == 0));
+        if (!samePalette) {
             PortSkinGatherBatchBones(batch.boneMap, batch.boneCount, boneRows);
             mesh.boneRows = boneRows;
             mesh.boneCount = batch.boneCount;
@@ -1297,6 +1303,8 @@ void RenderGpuSkinInstance(const GeometryInstance *instance, const GpuSkinInstan
         if (PortRenderDrawSkinMesh(mesh)) {
             counted = true;
             paletteUploaded = true;
+            lastBoneMap = batch.boneMap;
+            lastBoneCount = batch.boneCount;
         }
     }
 }
@@ -2288,7 +2296,19 @@ struct TempMergeGroup {
     PortVehicleBatchMaterialKey key;
     RpMaterial *repMaterial;
     RwUInt32 totalIndices;
+    RwUInt32 originalIndex;
 };
+
+bool PanelBatchGroupLess(const TempMergeGroup &a, const TempMergeGroup &b)
+{
+    if (a.key.passMask != b.key.passMask)
+        return a.key.passMask < b.key.passMask;
+    if (a.key.envTexturePtr != b.key.envTexturePtr)
+        return a.key.envTexturePtr < b.key.envTexturePtr;
+    if (a.key.texturePtr != b.key.texturePtr)
+        return a.key.texturePtr < b.key.texturePtr;
+    return a.originalIndex < b.originalIndex;
+}
 
 PanelBatch *BuildPanelBatch(RpAtomic *chassisAtomic, const ClumpBatchScan &scan)
 {
@@ -2466,6 +2486,29 @@ PanelBatch *BuildPanelBatch(RpAtomic *chassisAtomic, const ClumpBatchScan &scan)
         free(groups);
         free(sources);
         return NULL;
+    }
+
+    // Sort opaque groups by pass mask, env texture, and diffuse texture.
+    if (numGroups > 1) {
+        RwUInt32 *oldToNew = (RwUInt32 *)malloc(numGroups * sizeof(RwUInt32));
+        if (oldToNew) {
+            for (RwUInt32 g = 0; g < numGroups; g++)
+                groups[g].originalIndex = g;
+            for (RwUInt32 i = 1; i < numGroups; i++) {
+                TempMergeGroup key = groups[i];
+                RwUInt32 j = i;
+                while (j > 0 && PanelBatchGroupLess(key, groups[j - 1])) {
+                    groups[j] = groups[j - 1];
+                    j--;
+                }
+                groups[j] = key;
+            }
+            for (RwUInt32 newG = 0; newG < numGroups; newG++)
+                oldToNew[groups[newG].originalIndex] = newG;
+            for (RwUInt32 i = 0; i < numItems; i++)
+                items[i].groupIndex = (RwInt32)oldToNew[items[i].groupIndex];
+            free(oldToNew);
+        }
     }
 
     RwUInt32 totalRuns = 0;
