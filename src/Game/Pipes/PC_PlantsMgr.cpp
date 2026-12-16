@@ -255,6 +255,10 @@ void CPlantMgr::Render()
     PortGrassBegin();
 #endif
 
+#ifdef PLATFORM_3DS
+    const float balance = CCustomBuildingDNPipeline::m_fDNBalanceParam;
+    const float invBalance = 1.0f - balance;
+#endif
     for (int32 slot = 0; slot < NUM_PLANT_SLOTS; slot++)
     {
         RwTexture **ppTextures = PC_PlantSlotTextureTab[slot];
@@ -279,6 +283,51 @@ void CPlantMgr::Render()
 
         while (pLocTri)
         {
+#ifdef PLATFORM_3DS
+            if (pLocTri->m_createsPlants && _IsLocTriVisible(pLocTri))
+            {
+                CPlantSurfProp *pSurfProp = CPlantSurfPropMgr::GetSurfProperties(pLocTri->m_nSurfaceType);
+                const float lightDay = (pLocTri->m_nLighting & 0xF) * (1.0f / 30.0f);
+                const float lightNight = (pLocTri->m_nLighting >> 4) * (1.0f / 30.0f);
+                const uint8 light = (uint8)(lightDay * invBalance * 255.0f + lightNight * balance * 255.0f);
+
+                for (int32 n = 0; n < PLANTSURFPROP_NUM_PLANTS; n++)
+                {
+                    CPlantSurfPropPlantData *pPlantData = &pSurfProp->m_PlantData[n];
+
+                    if (pPlantData->m_nModelID != 0xFFFF)
+                    {
+                        PPTriPlant plant;
+
+                        plant.V1 = pLocTri->m_V1;
+                        plant.V2 = pLocTri->m_V2;
+                        plant.V3 = pLocTri->m_V3;
+                        plant.center = pLocTri->m_Center;
+                        plant.model_id = pPlantData->m_nModelID;
+                        plant.num_plants = (pLocTri->m_nMaxNumPlants[n] + 8) & 0xFFF8;
+                        plant.scale.x = pPlantData->m_fScaleXY;
+                        plant.scale.y = pPlantData->m_fScaleZ;
+                        plant.texture_ptr = ppTextures[pPlantData->m_nTextureID];
+                        plant.color = pPlantData->m_rgbaColor;
+
+                        plant.color.red = (uint32)plant.color.red * light >> 8;
+                        plant.color.green = (uint32)plant.color.green * light >> 8;
+                        plant.color.blue = (uint32)plant.color.blue * light >> 8;
+
+                        plant.intensity = pPlantData->m_nIntensity;
+                        plant.intensity_var = pPlantData->m_nIntensityVar;
+                        plant.seed = pLocTri->m_Seed[n];
+                        plant.scale_var_xy = pPlantData->m_fScaleVarXY;
+                        plant.scale_var_z = pPlantData->m_fScaleVarZ;
+                        plant.wind_bend_scale = pPlantData->m_fWindBendScale;
+                        plant.wind_bend_var = pPlantData->m_fWindBendVar;
+                        plant.kept_slot = (int16)((pLocTri - m_LocTrisTab) * NUM_PLANTS_PER_LOCTRI + n);
+
+                        CGrassRenderer::AddTriPlant(&plant, ePlantModelSet);
+                    }
+                }
+            }
+#else
             if (pLocTri->m_createsPlants)
             {
                 CPlantSurfProp *pSurfProp = CPlantSurfPropMgr::GetSurfProperties(pLocTri->m_nSurfaceType);
@@ -317,14 +366,12 @@ void CPlantMgr::Render()
                         plant.scale_var_z = pPlantData->m_fScaleVarZ;
                         plant.wind_bend_scale = pPlantData->m_fWindBendScale;
                         plant.wind_bend_var = pPlantData->m_fWindBendVar;
-#ifdef PLATFORM_3DS
-                        plant.kept_slot = (int16)((pLocTri - m_LocTrisTab) * NUM_PLANTS_PER_LOCTRI + n);
-#endif
 
                         CGrassRenderer::AddTriPlant(&plant, ePlantModelSet);
                     }
                 }
             }
+#endif
 
             pLocTri = pLocTri->m_pNextTri;
         }
@@ -554,8 +601,8 @@ bool8 CPlantMgr::_ProcessEntryCollisionDataSections(CPlantColEntEntry *pEntry, c
     if (pEntry->m_nNumLocTris)
         _ProcessEntryCollisionDataSections_RemoveLocTris(pEntry, camPos, iTriProcessSkipMask, 0, numEntryColTris - 1);
 
-    // Out of range: no triangle can be added
-    if (_EntityBeyondLocTriRange(pEntity, camPos))
+    // Out of range or no free plant slots: no triangle can be added
+    if (!m_UnusedLocTriListHead || _EntityBeyondLocTriRange(pEntity, camPos))
         return true;
 #else
     _ProcessEntryCollisionDataSections_RemoveLocTris(pEntry, camPos, iTriProcessSkipMask, 0, numEntryColTris - 1);
@@ -618,6 +665,30 @@ void CPlantMgr::_ProcessEntryCollisionDataSections_RemoveLocTris(CPlantColEntEnt
         CPlantLocTri *pLocTri = pEntry->m_LocTriArray[i];
         if (pLocTri)
         {
+#ifdef PLATFORM_3DS
+            if ((camPos - pLocTri->m_Center).MagnitudeSqr() < PLANTMGR_LOCTRI_RANGE_SQR)
+                continue;
+            const CVector colDistV1 = camPos - pLocTri->m_V1;
+            if (colDistV1.MagnitudeSqr() < PLANTMGR_LOCTRI_RANGE_SQR)
+                continue;
+            const CVector colDistV2 = camPos - pLocTri->m_V2;
+            if (colDistV2.MagnitudeSqr() < PLANTMGR_LOCTRI_RANGE_SQR)
+                continue;
+            const CVector colDistV3 = camPos - pLocTri->m_V3;
+            if (colDistV3.MagnitudeSqr() < PLANTMGR_LOCTRI_RANGE_SQR)
+                continue;
+            const float fMidRangeSqr = 4.0f * PLANTMGR_LOCTRI_RANGE_SQR;
+            if ((colDistV1 + colDistV2).MagnitudeSqr() < fMidRangeSqr)
+                continue;
+            if ((colDistV2 + colDistV3).MagnitudeSqr() < fMidRangeSqr)
+                continue;
+            if ((colDistV3 + colDistV1).MagnitudeSqr() < fMidRangeSqr)
+                continue;
+
+            pLocTri->Release();
+            pEntry->m_LocTriArray[i] = NULL;
+            pEntry->m_nNumLocTris--;
+#else
             const CVector colDistV1 = camPos - pLocTri->m_V1;
             const CVector colDistV2 = camPos - pLocTri->m_V2;
             const CVector colDistV3 = camPos - pLocTri->m_V3;
@@ -643,10 +714,8 @@ void CPlantMgr::_ProcessEntryCollisionDataSections_RemoveLocTris(CPlantColEntEnt
             {
                 pLocTri->Release();
                 pEntry->m_LocTriArray[i] = NULL;
-#ifdef PLATFORM_3DS
-                pEntry->m_nNumLocTris--;
-#endif
             }
+#endif
         }
     }
 }
@@ -662,6 +731,154 @@ void CPlantMgr::_ProcessEntryCollisionDataSections_AddLocTris(CPlantColEntEntry 
     if (!pColData)
         return;
 
+#ifdef PLATFORM_3DS
+    if (!m_UnusedLocTriListHead)
+        return;
+
+    int32 iStart = colStartIndex;
+    int32 iStep = 1;
+    if (iTriProcessSkipMask != PLANTMGR_PROCESS_ALL_TRIS)
+    {
+        const int32 mask = iTriProcessSkipMask & PLANTMGR_TRI_SKIP_MASK;
+        if (iTriProcessSkipMask != mask)
+            return;
+        const int32 rem = ((mask - (iStart & PLANTMGR_TRI_SKIP_MASK)) + (PLANTMGR_TRI_SKIP_MASK + 1)) &
+                          PLANTMGR_TRI_SKIP_MASK;
+        iStart += rem;
+        iStep = PLANTMGR_TRI_SKIP_MASK + 1;
+    }
+
+    bool bMatReady = false;
+    bool bOrtho = false;
+    const CMatrix *pMat = NULL;
+    CVector camLocal;
+    const float fMidRangeSqr = 4.0f * PLANTMGR_LOCTRI_RANGE_SQR;
+
+    for (int32 i = iStart; i <= colEndIndex; i += iStep)
+    {
+        if (pEntry->m_LocTriArray[i])
+            continue;
+
+        if (!m_UnusedLocTriListHead)
+            break;
+
+        CColTriangle *pColTri = &pColData->m_pTriangleArray[i];
+        const bool8 createsPlants = g_surfaceInfos.CreatesPlants(pColTri->m_nSurfaceType);
+        const bool8 createsObjects = g_surfaceInfos.CreatesObjects(pColTri->m_nSurfaceType);
+        if (!createsPlants && !createsObjects)
+            continue;
+
+        if (!bMatReady)
+        {
+            pMat = &pEntity->GetMatrix();
+            const CVector &r = pMat->GetRight();
+            const CVector &f = pMat->GetForward();
+            const CVector &u = pMat->GetUp();
+            bOrtho = CMaths::Abs(r.MagnitudeSqr() - 1.0f) < 1e-3f &&
+                     CMaths::Abs(f.MagnitudeSqr() - 1.0f) < 1e-3f &&
+                     CMaths::Abs(u.MagnitudeSqr() - 1.0f) < 1e-3f &&
+                     CMaths::Abs(DotProduct(r, f)) < 1e-3f &&
+                     CMaths::Abs(DotProduct(r, u)) < 1e-3f &&
+                     CMaths::Abs(DotProduct(f, u)) < 1e-3f;
+            if (bOrtho)
+            {
+                const float dx = camPos.x - pMat->tx;
+                const float dy = camPos.y - pMat->ty;
+                const float dz = camPos.z - pMat->tz;
+                camLocal.x = dx * pMat->xx + dy * pMat->yx + dz * pMat->zx;
+                camLocal.y = dx * pMat->xy + dy * pMat->yy + dz * pMat->zy;
+                camLocal.z = dx * pMat->xz + dy * pMat->yz + dz * pMat->zz;
+            }
+            bMatReady = true;
+        }
+
+        CVector v[3];
+        CVector tv[3];
+        pColData->GetTrianglePoint(v[0], pColTri->m_nIndex1);
+        pColData->GetTrianglePoint(v[1], pColTri->m_nIndex2);
+        pColData->GetTrianglePoint(v[2], pColTri->m_nIndex3);
+
+        bool bInRange;
+        if (bOrtho)
+        {
+            // Run squared distance checks in local space so out-of-range triangles skip transforms.
+            const CVector d1 = camLocal - v[0];
+            bInRange = (d1.MagnitudeSqr() < PLANTMGR_LOCTRI_RANGE_SQR);
+            if (!bInRange)
+            {
+                const CVector d2 = camLocal - v[1];
+                bInRange = (d2.MagnitudeSqr() < PLANTMGR_LOCTRI_RANGE_SQR);
+                if (!bInRange)
+                {
+                    const CVector d3 = camLocal - v[2];
+                    bInRange = (d3.MagnitudeSqr() < PLANTMGR_LOCTRI_RANGE_SQR);
+                    if (!bInRange)
+                    {
+                        const CVector colCenter = (v[0] + v[1] + v[2]) * (1.0f / 3.0f);
+                        bInRange = ((camLocal - colCenter).MagnitudeSqr() < PLANTMGR_LOCTRI_RANGE_SQR) ||
+                                   ((d1 + d2).MagnitudeSqr() < fMidRangeSqr) ||
+                                   ((d2 + d3).MagnitudeSqr() < fMidRangeSqr) ||
+                                   ((d3 + d1).MagnitudeSqr() < fMidRangeSqr);
+                    }
+                }
+            }
+            if (!bInRange)
+                continue;
+
+            tv[0] = *pMat * v[0];
+            tv[1] = *pMat * v[1];
+            tv[2] = *pMat * v[2];
+        }
+        else
+        {
+            TransformPoints(tv, 3, *pMat, v);
+            const CVector d1 = camPos - tv[0];
+            bInRange = (d1.MagnitudeSqr() < PLANTMGR_LOCTRI_RANGE_SQR);
+            if (!bInRange)
+            {
+                const CVector d2 = camPos - tv[1];
+                bInRange = (d2.MagnitudeSqr() < PLANTMGR_LOCTRI_RANGE_SQR);
+                if (!bInRange)
+                {
+                    const CVector d3 = camPos - tv[2];
+                    bInRange = (d3.MagnitudeSqr() < PLANTMGR_LOCTRI_RANGE_SQR);
+                    if (!bInRange)
+                    {
+                        const CVector colCenter = (tv[0] + tv[1] + tv[2]) * (1.0f / 3.0f);
+                        bInRange = ((camPos - colCenter).MagnitudeSqr() < PLANTMGR_LOCTRI_RANGE_SQR) ||
+                                   ((d1 + d2).MagnitudeSqr() < fMidRangeSqr) ||
+                                   ((d2 + d3).MagnitudeSqr() < fMidRangeSqr) ||
+                                   ((d3 + d1).MagnitudeSqr() < fMidRangeSqr);
+                    }
+                }
+            }
+            if (!bInRange)
+                continue;
+        }
+
+        CPlantLocTri *pLocTri = m_UnusedLocTriListHead;
+        if (pLocTri->Add(tv[0], tv[1], tv[2], pColTri->m_nSurfaceType, pColTri->m_nLighting, createsPlants,
+                         createsObjects))
+        {
+            pEntry->m_LocTriArray[i] = pLocTri;
+            pEntry->m_nNumLocTris++;
+
+            if (pLocTri->m_createsObjects)
+            {
+                if (g_procObjMan.ProcessTriangleAdded(pLocTri))
+                {
+                    pLocTri->m_createdObjects = true;
+                }
+                else if (!pLocTri->m_createsPlants)
+                {
+                    pLocTri->Release();
+                    pEntry->m_LocTriArray[i] = NULL;
+                    pEntry->m_nNumLocTris--;
+                }
+            }
+        }
+    }
+#else
     for (int32 i = colStartIndex; i <= colEndIndex; i++)
     {
         if (iTriProcessSkipMask != PLANTMGR_PROCESS_ALL_TRIS)
@@ -721,9 +938,6 @@ void CPlantMgr::_ProcessEntryCollisionDataSections_AddLocTris(CPlantColEntEntry 
                                  createsObjects))
                 {
                     pEntry->m_LocTriArray[i] = pLocTri;
-#ifdef PLATFORM_3DS
-                    pEntry->m_nNumLocTris++;
-#endif
 
                     if (pLocTri->m_createsObjects)
                     {
@@ -735,15 +949,13 @@ void CPlantMgr::_ProcessEntryCollisionDataSections_AddLocTris(CPlantColEntEntry 
                         {
                             pLocTri->Release();
                             pEntry->m_LocTriArray[i] = NULL;
-#ifdef PLATFORM_3DS
-                            pEntry->m_nNumLocTris--;
-#endif
                         }
                     }
                 }
             }
         }
     }
+#endif
 }
 
 bool8 CPlantMgr::_UpdateLocTris(const CVector &camPos, int32 iTriProcessSkipMask)

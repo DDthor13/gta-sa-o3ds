@@ -741,6 +741,132 @@ bool CCollision::TestSphereTriangle(const CColSphere &sphere, const CollisionVec
     if (!pGrid && SphereTriangleApart(sphere, plane, vec1, vec2, vec3))
         return false;
 #endif
+    if (plane.m_nPortFits)
+    {
+        // Use squared Voronoi distances for well-conditioned triangles, avoiding square roots on misses.
+        if (sphere.m_fRadius <= 0.0f)
+            return false;
+
+        const float fRadiusSqr = sphere.m_fRadius * sphere.m_fRadius;
+        const CVector ab = vec2 - vec1;
+        const CVector ac = vec3 - vec1;
+        const CVector ap = sphere.m_vecCentre - vec1;
+        const float d1 = DotProduct(ab, ap);
+        const float d2 = DotProduct(ac, ap);
+        bool bHit;
+#ifdef GTASA_3DS_COLL_CHECK
+        float fReportDistSqr = 0.0f;
+#endif
+
+        if (d1 <= 0.0f && d2 <= 0.0f)
+        {
+            const float fDistSqr = ap.MagnitudeSqr();
+            bHit = (fDistSqr < fRadiusSqr);
+#ifdef GTASA_3DS_COLL_CHECK
+            fReportDistSqr = fDistSqr;
+#endif
+        }
+        else
+        {
+            const CVector bp = sphere.m_vecCentre - vec2;
+            const float d3 = DotProduct(ab, bp);
+            const float d4 = DotProduct(ac, bp);
+            if (d3 >= 0.0f && d4 <= d3)
+            {
+                const float fDistSqr = bp.MagnitudeSqr();
+                bHit = (fDistSqr < fRadiusSqr);
+#ifdef GTASA_3DS_COLL_CHECK
+                fReportDistSqr = fDistSqr;
+#endif
+            }
+            else
+            {
+                const float vc = d1 * d4 - d3 * d2;
+                if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f)
+                {
+                    const float denom = d1 - d3;
+                    const float apSqr = ap.MagnitudeSqr();
+                    bHit = ((apSqr - fRadiusSqr) * denom < d1 * d1);
+#ifdef GTASA_3DS_COLL_CHECK
+                    if (bHit)
+                    {
+                        fReportDistSqr = apSqr - (d1 * d1) / denom;
+                        if (fReportDistSqr < 0.0f)
+                            fReportDistSqr = 0.0f;
+                    }
+#endif
+                }
+                else
+                {
+                    const CVector cp = sphere.m_vecCentre - vec3;
+                    const float d5 = DotProduct(ab, cp);
+                    const float d6 = DotProduct(ac, cp);
+                    if (d6 >= 0.0f && d5 <= d6)
+                    {
+                        const float fDistSqr = cp.MagnitudeSqr();
+                        bHit = (fDistSqr < fRadiusSqr);
+#ifdef GTASA_3DS_COLL_CHECK
+                        fReportDistSqr = fDistSqr;
+#endif
+                    }
+                    else
+                    {
+                        const float vb = d5 * d2 - d1 * d6;
+                        if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f)
+                        {
+                            const float denom = d2 - d6;
+                            const float apSqr = ap.MagnitudeSqr();
+                            bHit = ((apSqr - fRadiusSqr) * denom < d2 * d2);
+#ifdef GTASA_3DS_COLL_CHECK
+                            if (bHit)
+                            {
+                                fReportDistSqr = apSqr - (d2 * d2) / denom;
+                                if (fReportDistSqr < 0.0f)
+                                    fReportDistSqr = 0.0f;
+                            }
+#endif
+                        }
+                        else
+                        {
+                            const float va = d3 * d6 - d5 * d4;
+                            if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f)
+                            {
+                                const float tNum = d4 - d3;
+                                const float denom = tNum + (d5 - d6);
+                                const float bpSqr = bp.MagnitudeSqr();
+                                bHit = ((bpSqr - fRadiusSqr) * denom < tNum * tNum);
+#ifdef GTASA_3DS_COLL_CHECK
+                                if (bHit)
+                                {
+                                    fReportDistSqr = bpSqr - (tNum * tNum) / denom;
+                                    if (fReportDistSqr < 0.0f)
+                                        fReportDistSqr = 0.0f;
+                                }
+#endif
+                            }
+                            else
+                            {
+                                bHit = (CMaths::Abs(fDistanceToPlane) < sphere.m_fRadius);
+#ifdef GTASA_3DS_COLL_CHECK
+                                fReportDistSqr = fDistanceToPlane * fDistanceToPlane;
+#endif
+                            }
+                        }
+                    }
+                }
+            }
+        }
+#ifdef GTASA_3DS_COLL_CHECK
+        if (bApart && bHit)
+        {
+            float aValues[] = {sphere.m_vecCentre.x, sphere.m_vecCentre.y, sphere.m_vecCentre.z, sphere.m_fRadius,
+                               vec1.x, vec1.y, vec1.z, vec2.x, vec2.y, vec2.z, vec3.x, vec3.y, vec3.z,
+                               normal.x, normal.y, normal.z, plane.GetNormalOffset(), CMaths::Sqrt(fReportDistSqr)};
+            PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+        }
+#endif
+        return bHit;
+    }
 #endif
 
     CVector vecAxisA = vec2 - vec1;
@@ -925,6 +1051,169 @@ bool CCollision::ProcessSphereTriangle(const CColSphere &sphere, const Collision
     if (!pGrid && SphereTriangleApart(sphere, plane, vec1, vec2, vec3))
         return false;
 #endif
+    if (plane.m_nPortFits)
+    {
+        // Resolve closest point via Voronoi squared distances, computing sqrt and reciprocal only on hits.
+        if (sphere.m_fRadius <= 0.0f)
+            return false;
+
+        const float fRadiusSqr = sphere.m_fRadius * sphere.m_fRadius;
+        const float fLimitSqr = (fRadiusSqr < fDistanceSqr) ? fRadiusSqr : fDistanceSqr;
+        const CVector ab = vec2 - vec1;
+        const CVector ac = vec3 - vec1;
+        const CVector ap = sphere.m_vecCentre - vec1;
+        const float d1 = DotProduct(ab, ap);
+        const float d2 = DotProduct(ac, ap);
+
+        CVector vecFinalPoint;
+        CVector vecDiff;
+        float fFinalDistanceSqr;
+        bool bFace = false;
+
+        if (d1 <= 0.0f && d2 <= 0.0f)
+        {
+            fFinalDistanceSqr = ap.MagnitudeSqr();
+            if (!(fFinalDistanceSqr < fLimitSqr))
+                return false;
+            vecFinalPoint = vec1;
+            vecDiff = ap;
+        }
+        else
+        {
+            const CVector bp = sphere.m_vecCentre - vec2;
+            const float d3 = DotProduct(ab, bp);
+            const float d4 = DotProduct(ac, bp);
+            if (d3 >= 0.0f && d4 <= d3)
+            {
+                fFinalDistanceSqr = bp.MagnitudeSqr();
+                if (!(fFinalDistanceSqr < fLimitSqr))
+                    return false;
+                vecFinalPoint = vec2;
+                vecDiff = bp;
+            }
+            else
+            {
+                const float vc = d1 * d4 - d3 * d2;
+                if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f)
+                {
+                    const float denom = d1 - d3;
+                    if (!((ap.MagnitudeSqr() - fLimitSqr) * denom < d1 * d1))
+                        return false;
+                    const float v = d1 / denom;
+                    vecFinalPoint = vec1 + ab * v;
+                    vecDiff = sphere.m_vecCentre - vecFinalPoint;
+                    fFinalDistanceSqr = vecDiff.MagnitudeSqr();
+                    if (!(fFinalDistanceSqr < fLimitSqr))
+                        return false;
+                }
+                else
+                {
+                    const CVector cp = sphere.m_vecCentre - vec3;
+                    const float d5 = DotProduct(ab, cp);
+                    const float d6 = DotProduct(ac, cp);
+                    if (d6 >= 0.0f && d5 <= d6)
+                    {
+                        fFinalDistanceSqr = cp.MagnitudeSqr();
+                        if (!(fFinalDistanceSqr < fLimitSqr))
+                            return false;
+                        vecFinalPoint = vec3;
+                        vecDiff = cp;
+                    }
+                    else
+                    {
+                        const float vb = d5 * d2 - d1 * d6;
+                        if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f)
+                        {
+                            const float denom = d2 - d6;
+                            if (!((ap.MagnitudeSqr() - fLimitSqr) * denom < d2 * d2))
+                                return false;
+                            const float w = d2 / denom;
+                            vecFinalPoint = vec1 + ac * w;
+                            vecDiff = sphere.m_vecCentre - vecFinalPoint;
+                            fFinalDistanceSqr = vecDiff.MagnitudeSqr();
+                            if (!(fFinalDistanceSqr < fLimitSqr))
+                                return false;
+                        }
+                        else
+                        {
+                            const float va = d3 * d6 - d5 * d4;
+                            if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f)
+                            {
+                                const float tNum = d4 - d3;
+                                const float denom = tNum + (d5 - d6);
+                                if (!((bp.MagnitudeSqr() - fLimitSqr) * denom < tNum * tNum))
+                                    return false;
+                                const float w = tNum / denom;
+                                vecFinalPoint = vec2 + (vec3 - vec2) * w;
+                                vecDiff = sphere.m_vecCentre - vecFinalPoint;
+                                fFinalDistanceSqr = vecDiff.MagnitudeSqr();
+                                if (!(fFinalDistanceSqr < fLimitSqr))
+                                    return false;
+                            }
+                            else
+                            {
+                                fFinalDistanceSqr = fDistanceToPlane * fDistanceToPlane;
+                                if (!(fFinalDistanceSqr < fLimitSqr))
+                                    return false;
+                                vecFinalPoint = sphere.m_vecCentre - normal * fDistanceToPlane;
+                                bFace = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        float fFinalDistance;
+        CVector vecNormal;
+        if (bFace)
+        {
+            fFinalDistance = CMaths::Abs(fDistanceToPlane);
+            if (!(fFinalDistance < sphere.m_fRadius))
+                return false;
+            if (fDistanceToPlane > 0.0f)
+                vecNormal = normal;
+            else if (fDistanceToPlane < 0.0f)
+                vecNormal = -normal;
+            else
+                vecNormal = CVector(1.0f, 0.0f, 0.0f);
+        }
+        else
+        {
+            fFinalDistance = CMaths::Sqrt(fFinalDistanceSqr);
+            if (!(fFinalDistance < sphere.m_fRadius))
+                return false;
+            if (fFinalDistance > 0.0f)
+            {
+                const float invDist = 1.0f / fFinalDistance;
+                vecNormal.x = vecDiff.x * invDist;
+                vecNormal.y = vecDiff.y * invDist;
+                vecNormal.z = vecDiff.z * invDist;
+            }
+            else
+            {
+                vecNormal = CVector(1.0f, 0.0f, 0.0f);
+            }
+        }
+
+#ifdef GTASA_3DS_COLL_CHECK
+        if (bApart)
+        {
+            float aValues[] = {sphere.m_vecCentre.x, sphere.m_vecCentre.y, sphere.m_vecCentre.z, sphere.m_fRadius,
+                               vec1.x, vec1.y, vec1.z, vec2.x, vec2.y, vec2.z, vec3.x, vec3.y, vec3.z,
+                               normal.x, normal.y, normal.z, plane.GetNormalOffset(), fFinalDistance};
+            PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+        }
+#endif
+        colPoint.SetPosition(vecFinalPoint);
+        colPoint.SetNormal(vecNormal);
+        colPoint.SetDataA(sphere.m_data);
+        colPoint.SetSurfaceTypeB(triangle.m_nSurfaceType);
+        colPoint.SetPieceTypeB(COLPOINT_PIECETYPE_DEFAULT);
+        colPoint.SetDepth(sphere.m_fRadius - fFinalDistance);
+        fDistanceSqr = fFinalDistanceSqr;
+        return true;
+    }
 #endif
 
     CVector vecAxisA = vec2 - vec1;
@@ -1576,11 +1865,154 @@ bool ProcessDiscCollision(CColPoint &tempTriCol, const CMatrix &matBA, const CCo
     return bCollided;
 }
 
+#ifdef PLATFORM_3DS
+// Test whether an intersection point lies inside a triangle projected onto its dominant plane.
+static inline bool PortPointInProjectedTriangle(const CollisionVector *aVectors, const CColTriangle &triangle,
+                                                uint8 nPrincipalAxis, const CVector &vecInter)
+{
+    float fInterA, fInterB;
+    float fVertex1A, fVertex1B, fVertex3A, fVertex3B, fVertex2A, fVertex2B;
+    switch (nPrincipalAxis)
+    {
+    case COLTRIANGLE_AXIS_POSX:
+        fVertex1A = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex1].y);
+        fVertex1B = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex1].z);
+        fVertex2A = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex2].y);
+        fVertex2B = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex2].z);
+        fVertex3A = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex3].y);
+        fVertex3B = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex3].z);
+        fInterA = vecInter.y;
+        fInterB = vecInter.z;
+        break;
+    case COLTRIANGLE_AXIS_NEGX:
+        fVertex1A = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex1].y);
+        fVertex1B = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex1].z);
+        fVertex3A = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex2].y);
+        fVertex3B = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex2].z);
+        fVertex2A = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex3].y);
+        fVertex2B = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex3].z);
+        fInterA = vecInter.y;
+        fInterB = vecInter.z;
+        break;
+    case COLTRIANGLE_AXIS_POSY:
+        fVertex1A = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex1].z);
+        fVertex1B = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex1].x);
+        fVertex2A = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex2].z);
+        fVertex2B = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex2].x);
+        fVertex3A = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex3].z);
+        fVertex3B = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex3].x);
+        fInterA = vecInter.z;
+        fInterB = vecInter.x;
+        break;
+    case COLTRIANGLE_AXIS_NEGY:
+        fVertex1A = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex1].z);
+        fVertex1B = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex1].x);
+        fVertex3A = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex2].z);
+        fVertex3B = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex2].x);
+        fVertex2A = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex3].z);
+        fVertex2B = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex3].x);
+        fInterA = vecInter.z;
+        fInterB = vecInter.x;
+        break;
+    case COLTRIANGLE_AXIS_POSZ:
+        fVertex1A = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex1].x);
+        fVertex1B = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex1].y);
+        fVertex2A = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex2].x);
+        fVertex2B = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex2].y);
+        fVertex3A = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex3].x);
+        fVertex3B = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex3].y);
+        fInterA = vecInter.x;
+        fInterB = vecInter.y;
+        break;
+    case COLTRIANGLE_AXIS_NEGZ:
+        fVertex1A = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex1].x);
+        fVertex1B = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex1].y);
+        fVertex3A = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex2].x);
+        fVertex3B = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex2].y);
+        fVertex2A = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex3].x);
+        fVertex2B = DECOMPRESS_COL_COORD(aVectors[triangle.m_nIndex3].y);
+        fInterA = vecInter.x;
+        fInterB = vecInter.y;
+        break;
+    default:
+        return false;
+    }
+
+    if (((fVertex3A - fVertex1A) * (fInterB - fVertex1B) - (fVertex3B - fVertex1B) * (fInterA - fVertex1A)) < 0.0f)
+        return false;
+    if (((fVertex2A - fVertex1A) * (fInterB - fVertex1B) - (fVertex2B - fVertex1B) * (fInterA - fVertex1A)) > 0.0f)
+        return false;
+    if (((fVertex2A - fVertex3A) * (fInterB - fVertex3B) - (fVertex2B - fVertex3B) * (fInterA - fVertex3A)) < 0.0f)
+        return false;
+
+    return true;
+}
+
+static bool PortFinishTestLineTriangle(const CColLine &line, const CollisionVector *aVectors,
+                                       const CColTriangle &triangle, const CColTrianglePlane &plane,
+                                       float fDistanceToPlane1, float fDenominator)
+{
+    const float t = -fDistanceToPlane1 / fDenominator;
+    const CVector vecInter = line.m_vecStart + (line.m_vecEnd - line.m_vecStart) * t;
+    return PortPointInProjectedTriangle(aVectors, triangle, plane.m_nPrincipalAxis, vecInter);
+}
+
+static bool PortFinishLineTriangle(const CColLine &line, const CollisionVector *aVectors,
+                                   const CColTriangle &triangle, const CColTrianglePlane &plane,
+                                   const CVector &normal, float fDistanceToPlane1, float fDenominator,
+                                   CColPoint &colPoint, float &fCollisionRatio, CStoredCollPoly *pStoredPoly)
+{
+    const float t = -fDistanceToPlane1 / fDenominator;
+    if (!(t < fCollisionRatio))
+        return false;
+
+    const CVector vecInter = line.m_vecStart + (line.m_vecEnd - line.m_vecStart) * t;
+    if (!PortPointInProjectedTriangle(aVectors, triangle, plane.m_nPrincipalAxis, vecInter))
+        return false;
+
+    colPoint.SetPosition(vecInter);
+    colPoint.SetNormal(normal);
+    colPoint.SetSurfaceTypeB(triangle.m_nSurfaceType);
+    colPoint.SetPieceTypeB(COLPOINT_PIECETYPE_DEFAULT);
+    colPoint.SetLightingB(triangle.m_nLighting);
+    colPoint.SetSurfaceTypeA(0);
+    colPoint.SetPieceTypeA(COLPOINT_PIECETYPE_DEFAULT);
+
+    if (pStoredPoly)
+    {
+        DecompressTranslationVector(pStoredPoly->V1, aVectors[triangle.m_nIndex1]);
+        DecompressTranslationVector(pStoredPoly->V2, aVectors[triangle.m_nIndex2]);
+        DecompressTranslationVector(pStoredPoly->V3, aVectors[triangle.m_nIndex3]);
+        pStoredPoly->bValidPolyStored = true;
+        pStoredPoly->lighting = triangle.m_nLighting;
+    }
+
+    fCollisionRatio = t;
+    return true;
+}
+#endif
+
 // The macro's parentheses round each vertex's quotient in the switch give the original's scheduling: without them cl
 // copies fInterA and fInterB after the third vertex's loads, where the original does it between the second and third
 bool CCollision::TestLineTriangle(const CColLine &line, const CollisionVector *aVectors, const CColTriangle &triangle,
                                   const CColTrianglePlane &plane)
 {
+#ifdef PLATFORM_3DS
+    CVector normal;
+    plane.GetNormal(normal);
+
+    const float fNormalOffset = plane.GetNormalOffset();
+    const float fDistanceToPlane1 = DotProduct(line.m_vecStart, normal) - fNormalOffset;
+    const float fDistanceToPlane2 = DotProduct(line.m_vecEnd, normal) - fNormalOffset;
+    if (fDistanceToPlane1 * fDistanceToPlane2 <= 0.0f)
+    {
+        const float fDenominator = fDistanceToPlane2 - fDistanceToPlane1;
+        if (fDenominator == 0.0f)
+            return false;
+        return PortFinishTestLineTriangle(line, aVectors, triangle, plane, fDistanceToPlane1, fDenominator);
+    }
+    return false;
+#else
     CVector normal;
     plane.GetNormal(normal);
 
@@ -1684,6 +2116,7 @@ bool CCollision::TestLineTriangle(const CColLine &line, const CollisionVector *a
         return true;
     }
     return false;
+#endif
 }
 
 // ProcessLineOfSight and ProcessVerticalLine only match with its body visible. As in TestLineTriangle, the
@@ -1692,6 +2125,25 @@ bool CCollision::ProcessLineTriangle(const CColLine &line, const CollisionVector
                                      const CColTriangle &triangle, const CColTrianglePlane &plane, CColPoint &colPoint,
                                      float &fCollisionRatio, CStoredCollPoly *pStoredPoly)
 {
+#ifdef PLATFORM_3DS
+    CVector normal;
+    plane.GetNormal(normal);
+
+    const float fNormalOffset = plane.GetNormalOffset();
+    const float fDistanceToPlane1 = DotProduct(line.m_vecStart, normal) - fNormalOffset;
+    const float fDistanceToPlane2 = DotProduct(line.m_vecEnd, normal) - fNormalOffset;
+    if (fDistanceToPlane1 * fDistanceToPlane2 <= 0.0f)
+    {
+        const float fDenominator = fDistanceToPlane2 - fDistanceToPlane1;
+        if (fDenominator == 0.0f)
+            return false;
+        if (CMaths::Abs(fDistanceToPlane1) >= fCollisionRatio * CMaths::Abs(fDenominator))
+            return false;
+        return PortFinishLineTriangle(line, aVectors, triangle, plane, normal, fDistanceToPlane1, fDenominator,
+                                      colPoint, fCollisionRatio, pStoredPoly);
+    }
+    return false;
+#else
     CVector normal;
     plane.GetNormal(normal);
 
@@ -1817,41 +2269,198 @@ bool CCollision::ProcessLineTriangle(const CColLine &line, const CollisionVector
         }
     }
     return false;
+#endif
 }
 
 #ifdef PLATFORM_3DS
-// Inline the plane-crossing check using identical arithmetic so rejected triangles preserve outputs.
-static inline bool LineMeetsPlane(const CColLine &line, const CColTrianglePlane &plane)
+// Precomputed local-space segment bounds and reciprocals for fast section box culling.
+struct PortLineSlab
+{
+    float sx, sy, sz;
+    float invX, invY, invZ;
+    float minX, maxX, minY, maxY, minZ, maxZ;
+    bool hasX, hasY, hasZ;
+
+    void Init(const CColLine &line)
+    {
+        const float eps = 1e-3f;
+        sx = line.m_vecStart.x;
+        sy = line.m_vecStart.y;
+        sz = line.m_vecStart.z;
+        const float dx = line.m_vecEnd.x - sx;
+        const float dy = line.m_vecEnd.y - sy;
+        const float dz = line.m_vecEnd.z - sz;
+        if (line.m_vecStart.x < line.m_vecEnd.x)
+        {
+            minX = line.m_vecStart.x - eps;
+            maxX = line.m_vecEnd.x + eps;
+        }
+        else
+        {
+            minX = line.m_vecEnd.x - eps;
+            maxX = line.m_vecStart.x + eps;
+        }
+        if (line.m_vecStart.y < line.m_vecEnd.y)
+        {
+            minY = line.m_vecStart.y - eps;
+            maxY = line.m_vecEnd.y + eps;
+        }
+        else
+        {
+            minY = line.m_vecEnd.y - eps;
+            maxY = line.m_vecStart.y + eps;
+        }
+        if (line.m_vecStart.z < line.m_vecEnd.z)
+        {
+            minZ = line.m_vecStart.z - eps;
+            maxZ = line.m_vecEnd.z + eps;
+        }
+        else
+        {
+            minZ = line.m_vecEnd.z - eps;
+            maxZ = line.m_vecStart.z + eps;
+        }
+        hasX = (CMaths::Abs(dx) > 1e-6f);
+        hasY = (CMaths::Abs(dy) > 1e-6f);
+        hasZ = (CMaths::Abs(dz) > 1e-6f);
+        invX = hasX ? (1.0f / dx) : 0.0f;
+        invY = hasY ? (1.0f / dy) : 0.0f;
+        invZ = hasZ ? (1.0f / dz) : 0.0f;
+    }
+
+    bool Overlaps(const CBox &box, float fMaxT) const
+    {
+        if (box.m_vecMax.x < minX || box.m_vecMin.x > maxX ||
+            box.m_vecMax.y < minY || box.m_vecMin.y > maxY ||
+            box.m_vecMax.z < minZ || box.m_vecMin.z > maxZ)
+            return false;
+
+        const float eps = 1e-3f;
+        float tMin = -1e-4f;
+        float tMax = (fMaxT < 1.0f ? fMaxT : 1.0f) + 1e-4f;
+
+        if (hasX)
+        {
+            float t1 = (box.m_vecMin.x - eps - sx) * invX;
+            float t2 = (box.m_vecMax.x + eps - sx) * invX;
+            if (t1 > t2)
+            {
+                const float tmp = t1;
+                t1 = t2;
+                t2 = tmp;
+            }
+            if (t1 > tMin)
+                tMin = t1;
+            if (t2 < tMax)
+                tMax = t2;
+            if (tMin > tMax)
+                return false;
+        }
+        if (hasY)
+        {
+            float t1 = (box.m_vecMin.y - eps - sy) * invY;
+            float t2 = (box.m_vecMax.y + eps - sy) * invY;
+            if (t1 > t2)
+            {
+                const float tmp = t1;
+                t1 = t2;
+                t2 = tmp;
+            }
+            if (t1 > tMin)
+                tMin = t1;
+            if (t2 < tMax)
+                tMax = t2;
+            if (tMin > tMax)
+                return false;
+        }
+        if (hasZ)
+        {
+            float t1 = (box.m_vecMin.z - eps - sz) * invZ;
+            float t2 = (box.m_vecMax.z + eps - sz) * invZ;
+            if (t1 > t2)
+            {
+                const float tmp = t1;
+                t1 = t2;
+                t2 = tmp;
+            }
+            if (t1 > tMin)
+                tMin = t1;
+            if (t2 < tMax)
+                tMax = t2;
+            if (tMin > tMax)
+                return false;
+        }
+        return true;
+    }
+};
+
+// Reject non-crossing planes inline and pass plane distances directly into triangle intersection.
+static inline bool PortTestLineTriangleInline(const CColLine &line, const CollisionVector *aVectors,
+                                              const CColTriangle &triangle, const CColTrianglePlane &plane)
 {
     CVector normal;
     plane.GetNormal(normal);
 
-    float fNormalOffset = plane.GetNormalOffset();
-    float fDistanceToPlane1 = DotProduct(line.m_vecStart, normal) - fNormalOffset;
-    float fDistanceToPlane2 = DotProduct(line.m_vecEnd, normal) - fNormalOffset;
-    return fDistanceToPlane1 * fDistanceToPlane2 <= 0.0f;
+    const float fNormalOffset = plane.GetNormalOffset();
+    const float d1 = DotProduct(line.m_vecStart, normal) - fNormalOffset;
+    const float d2 = DotProduct(line.m_vecEnd, normal) - fNormalOffset;
+    if (d1 * d2 > 0.0f)
+    {
+        PORT_COLL_TALLY(PORT_COLL_TALLY_LINE_SKIPS);
+#ifdef GTASA_3DS_COLL_CHECK
+        if (CCollision::TestLineTriangle(line, aVectors, triangle, plane))
+        {
+            float aValues[] = {line.m_vecStart.x, line.m_vecStart.y, line.m_vecStart.z, line.m_vecEnd.x,
+                               line.m_vecEnd.y,   line.m_vecEnd.z,   normal.x,          normal.y,
+                               normal.z,          fNormalOffset,     -2.0f};
+            PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+        }
+#endif
+        return false;
+    }
+    const float fDenominator = d2 - d1;
+    if (fDenominator == 0.0f)
+    {
+        PORT_COLL_TALLY(PORT_COLL_TALLY_LINE_SKIPS);
+        return false;
+    }
+    return PortFinishTestLineTriangle(line, aVectors, triangle, plane, d1, fDenominator);
 }
 
-// True: the triangle's test would return false
-// - check builds run the full test as well
-static inline bool LineSkipsTriangle(const CColLine &line, const CollisionVector *aVectors,
-                                     const CColTriangle &triangle, const CColTrianglePlane &plane)
+// Reject non-crossing or farther planes without division before finishing triangle intersection.
+static inline bool PortProcessLineTriangleInline(const CColLine &line, const CollisionVector *aVectors,
+                                                 const CColTriangle &triangle, const CColTrianglePlane &plane,
+                                                 CColPoint &colPoint, float &fCollisionRatio,
+                                                 CStoredCollPoly *pStoredPoly)
 {
-    if (LineMeetsPlane(line, plane))
-        return false;
-    PORT_COLL_TALLY(PORT_COLL_TALLY_LINE_SKIPS);
-#ifdef GTASA_3DS_COLL_CHECK
-    if (CCollision::TestLineTriangle(line, aVectors, triangle, plane))
+    CVector normal;
+    plane.GetNormal(normal);
+
+    const float fNormalOffset = plane.GetNormalOffset();
+    const float d1 = DotProduct(line.m_vecStart, normal) - fNormalOffset;
+    const float d2 = DotProduct(line.m_vecEnd, normal) - fNormalOffset;
+    if (d1 * d2 > 0.0f)
     {
-        CVector normal;
-        plane.GetNormal(normal);
-        float aValues[] = {line.m_vecStart.x, line.m_vecStart.y, line.m_vecStart.z, line.m_vecEnd.x,
-                           line.m_vecEnd.y,   line.m_vecEnd.z,   normal.x,          normal.y,
-                           normal.z,          plane.GetNormalOffset(), -2.0f};
-        PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
-    }
+        PORT_COLL_TALLY(PORT_COLL_TALLY_LINE_SKIPS);
+#ifdef GTASA_3DS_COLL_CHECK
+        if (CCollision::TestLineTriangle(line, aVectors, triangle, plane))
+        {
+            float aValues[] = {line.m_vecStart.x, line.m_vecStart.y, line.m_vecStart.z, line.m_vecEnd.x,
+                               line.m_vecEnd.y,   line.m_vecEnd.z,   normal.x,          normal.y,
+                               normal.z,          fNormalOffset,     -2.0f};
+            PortCollMismatch(aValues, sizeof(aValues) / sizeof(aValues[0]));
+        }
 #endif
-    return true;
+        return false;
+    }
+    const float fDenominator = d2 - d1;
+    if (fDenominator == 0.0f || CMaths::Abs(d1) >= fCollisionRatio * CMaths::Abs(fDenominator))
+    {
+        PORT_COLL_TALLY(PORT_COLL_TALLY_LINE_SKIPS);
+        return false;
+    }
+    return PortFinishLineTriangle(line, aVectors, triangle, plane, normal, d1, fDenominator, colPoint, fCollisionRatio,
+                                  pStoredPoly);
 }
 
 // Transform a world point into local space using the transpose inverse of rigid matrix mat.
@@ -1918,6 +2527,50 @@ bool CCollision::TestLineOfSight(const CColLine &line, const CMatrix &mat, CColM
             return true;
     }
 
+#ifdef PLATFORM_3DS
+    if (pColData->m_nNoOfTriangles > 0)
+    {
+        CalculateTrianglePlanes(pColData);
+
+        if (pColData->m_useColModelSections)
+        {
+            PortLineSlab slab;
+            slab.Init(lineTransform);
+            const int32 numSections = pColData->GetNoOfColModelSections();
+            for (int32 s = 0; s < numSections; s++)
+            {
+                const CColModelSection &section = pColData->GetColModelSection(s);
+                if (!slab.Overlaps(section.bb, 1.0f))
+                    continue;
+                for (int32 i = section.startIndex; i <= section.endIndex; i++)
+                {
+                    if ((bSeeThroughStuff &&
+                         g_surfaceInfos.IsSeeThrough(pColData->m_pTriangleArray[i].m_nSurfaceType)) ||
+                        (bShootThroughStuff &&
+                         g_surfaceInfos.IsShootThrough(pColData->m_pTriangleArray[i].m_nSurfaceType)))
+                        continue;
+
+                    if (PortTestLineTriangleInline(lineTransform, pColData->m_pTriCompressedVectorArray,
+                                                   pColData->m_pTriangleArray[i], pColData->m_pTrianglePlaneArray[i]))
+                        return true;
+                }
+            }
+        }
+        else
+        {
+            for (int32 i = 0; i < pColData->m_nNoOfTriangles; i++)
+            {
+                if ((bSeeThroughStuff && g_surfaceInfos.IsSeeThrough(pColData->m_pTriangleArray[i].m_nSurfaceType)) ||
+                    (bShootThroughStuff && g_surfaceInfos.IsShootThrough(pColData->m_pTriangleArray[i].m_nSurfaceType)))
+                    continue;
+
+                if (PortTestLineTriangleInline(lineTransform, pColData->m_pTriCompressedVectorArray,
+                                               pColData->m_pTriangleArray[i], pColData->m_pTrianglePlaneArray[i]))
+                    return true;
+            }
+        }
+    }
+#else
     CalculateTrianglePlanes(pColData);
 
     for (int32 i = 0; i < pColData->m_nNoOfTriangles; i++)
@@ -1926,15 +2579,11 @@ bool CCollision::TestLineOfSight(const CColLine &line, const CMatrix &mat, CColM
             (bShootThroughStuff && g_surfaceInfos.IsShootThrough(pColData->m_pTriangleArray[i].m_nSurfaceType)))
             continue;
 
-#ifdef PLATFORM_3DS
-        if (LineSkipsTriangle(lineTransform, pColData->m_pTriCompressedVectorArray, pColData->m_pTriangleArray[i],
-                              pColData->m_pTrianglePlaneArray[i]))
-            continue;
-#endif
         if (TestLineTriangle(lineTransform, pColData->m_pTriCompressedVectorArray, pColData->m_pTriangleArray[i],
                              pColData->m_pTrianglePlaneArray[i]))
             return true;
     }
+#endif
     return false;
 }
 
@@ -1987,6 +2636,53 @@ bool CCollision::ProcessLineOfSight(const CColLine &line, const CMatrix &mat, CC
         ProcessLineBox(lineTransform, pColData->m_pBoxArray[i], colPoint, fRatio);
     }
 
+#ifdef PLATFORM_3DS
+    if (pColData->m_nNoOfTriangles > 0)
+    {
+        CalculateTrianglePlanes(pColData);
+
+        if (pColData->m_useColModelSections)
+        {
+            PortLineSlab slab;
+            slab.Init(lineTransform);
+            const int32 numSections = pColData->GetNoOfColModelSections();
+            for (int32 s = 0; s < numSections; s++)
+            {
+                const CColModelSection &section = pColData->GetColModelSection(s);
+                if (!slab.Overlaps(section.bb, fRatio))
+                    continue;
+                for (int32 i = section.startIndex; i <= section.endIndex; i++)
+                {
+                    if (bSeeThroughStuff && g_surfaceInfos.IsSeeThrough(pColData->m_pTriangleArray[i].m_nSurfaceType))
+                        continue;
+                    if (bShootThroughStuff &&
+                        g_surfaceInfos.IsShootThrough(pColData->m_pTriangleArray[i].m_nSurfaceType))
+                        continue;
+
+                    if (PortProcessLineTriangleInline(lineTransform, pColData->m_pTriCompressedVectorArray,
+                                                      pColData->m_pTriangleArray[i], pColData->m_pTrianglePlaneArray[i],
+                                                      colPoint, fRatio, NULL))
+                        ms_iProcessLineNumCrossings++;
+                }
+            }
+        }
+        else
+        {
+            for (int32 i = 0; i < pColData->m_nNoOfTriangles; i++)
+            {
+                if (bSeeThroughStuff && g_surfaceInfos.IsSeeThrough(pColData->m_pTriangleArray[i].m_nSurfaceType))
+                    continue;
+                if (bShootThroughStuff && g_surfaceInfos.IsShootThrough(pColData->m_pTriangleArray[i].m_nSurfaceType))
+                    continue;
+
+                if (PortProcessLineTriangleInline(lineTransform, pColData->m_pTriCompressedVectorArray,
+                                                  pColData->m_pTriangleArray[i], pColData->m_pTrianglePlaneArray[i],
+                                                  colPoint, fRatio, NULL))
+                    ms_iProcessLineNumCrossings++;
+            }
+        }
+    }
+#else
     CalculateTrianglePlanes(pColData);
 
     for (int32 i = 0; i < pColData->m_nNoOfTriangles; i++)
@@ -1996,15 +2692,11 @@ bool CCollision::ProcessLineOfSight(const CColLine &line, const CMatrix &mat, CC
         if (bShootThroughStuff && g_surfaceInfos.IsShootThrough(pColData->m_pTriangleArray[i].m_nSurfaceType))
             continue;
 
-#ifdef PLATFORM_3DS
-        if (LineSkipsTriangle(lineTransform, pColData->m_pTriCompressedVectorArray, pColData->m_pTriangleArray[i],
-                              pColData->m_pTrianglePlaneArray[i]))
-            continue;
-#endif
         if (ProcessLineTriangle(lineTransform, pColData->m_pTriCompressedVectorArray, pColData->m_pTriangleArray[i],
                                 pColData->m_pTrianglePlaneArray[i], colPoint, fRatio, NULL))
             ms_iProcessLineNumCrossings++;
     }
+#endif
 
     if (fRatio < fCollisionRatio)
     {
@@ -2224,22 +2916,102 @@ bool CCollision::ProcessVerticalLine(const CColLine &Line, const CMatrix &mat, C
         ProcessLineBox(TempLine, pColData->m_pBoxArray[i], colPoint, fRatio);
     }
 
-    CalculateTrianglePlanes(pColData);
     TempStoredPoly.bValidPolyStored = false;
+
+#ifdef PLATFORM_3DS
+    if (pColData->m_nNoOfTriangles > 0)
+    {
+        CalculateTrianglePlanes(pColData);
+
+        if (pColData->m_useColModelSections)
+        {
+            const int32 numSections = pColData->GetNoOfColModelSections();
+            if (TempLine.m_vecStart.x == TempLine.m_vecEnd.x && TempLine.m_vecStart.y == TempLine.m_vecEnd.y)
+            {
+                // Upright local vertical line: cull sections with a 2D+Z range check.
+                const float eps = 1e-3f;
+                const float xMin = TempLine.m_vecStart.x - eps;
+                const float xMax = TempLine.m_vecStart.x + eps;
+                const float yMin = TempLine.m_vecStart.y - eps;
+                const float yMax = TempLine.m_vecStart.y + eps;
+                const float zStart = TempLine.m_vecStart.z;
+                const float zDelta = TempLine.m_vecEnd.z - zStart;
+                float zEnd = zStart + zDelta * (fRatio < 1.0f ? fRatio : 1.0f);
+                float zLo = (zStart < zEnd ? zStart : zEnd) - eps;
+                float zHi = (zStart < zEnd ? zEnd : zStart) + eps;
+                for (int32 s = 0; s < numSections; s++)
+                {
+                    const CColModelSection &section = pColData->GetColModelSection(s);
+                    const CBox &bb = section.bb;
+                    if (bb.m_vecMax.x < xMin || bb.m_vecMin.x > xMax ||
+                        bb.m_vecMax.y < yMin || bb.m_vecMin.y > yMax ||
+                        bb.m_vecMax.z < zLo || bb.m_vecMin.z > zHi)
+                        continue;
+                    for (i = section.startIndex; i <= section.endIndex; i++)
+                    {
+                        if (bSeeThroughStuff &&
+                            g_surfaceInfos.IsSeeThrough(pColData->m_pTriangleArray[i].m_nSurfaceType))
+                            continue;
+
+                        if (PortProcessLineTriangleInline(TempLine, pColData->m_pTriCompressedVectorArray,
+                                                          pColData->m_pTriangleArray[i],
+                                                          pColData->m_pTrianglePlaneArray[i], colPoint, fRatio,
+                                                          &TempStoredPoly))
+                        {
+                            zEnd = zStart + zDelta * (fRatio < 1.0f ? fRatio : 1.0f);
+                            zLo = (zStart < zEnd ? zStart : zEnd) - eps;
+                            zHi = (zStart < zEnd ? zEnd : zStart) + eps;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                PortLineSlab slab;
+                slab.Init(TempLine);
+                for (int32 s = 0; s < numSections; s++)
+                {
+                    const CColModelSection &section = pColData->GetColModelSection(s);
+                    if (!slab.Overlaps(section.bb, fRatio))
+                        continue;
+                    for (i = section.startIndex; i <= section.endIndex; i++)
+                    {
+                        if (bSeeThroughStuff &&
+                            g_surfaceInfos.IsSeeThrough(pColData->m_pTriangleArray[i].m_nSurfaceType))
+                            continue;
+
+                        PortProcessLineTriangleInline(TempLine, pColData->m_pTriCompressedVectorArray,
+                                                      pColData->m_pTriangleArray[i], pColData->m_pTrianglePlaneArray[i],
+                                                      colPoint, fRatio, &TempStoredPoly);
+                    }
+                }
+            }
+        }
+        else
+        {
+            for (i = 0; i < pColData->m_nNoOfTriangles; i++)
+            {
+                if (bSeeThroughStuff && g_surfaceInfos.IsSeeThrough(pColData->m_pTriangleArray[i].m_nSurfaceType))
+                    continue;
+
+                PortProcessLineTriangleInline(TempLine, pColData->m_pTriCompressedVectorArray,
+                                              pColData->m_pTriangleArray[i], pColData->m_pTrianglePlaneArray[i],
+                                              colPoint, fRatio, &TempStoredPoly);
+            }
+        }
+    }
+#else
+    CalculateTrianglePlanes(pColData);
 
     for (i = 0; i < pColData->m_nNoOfTriangles; i++)
     {
         if (bSeeThroughStuff && g_surfaceInfos.IsSeeThrough(pColData->m_pTriangleArray[i].m_nSurfaceType))
             continue;
 
-#ifdef PLATFORM_3DS
-        if (LineSkipsTriangle(TempLine, pColData->m_pTriCompressedVectorArray, pColData->m_pTriangleArray[i],
-                              pColData->m_pTrianglePlaneArray[i]))
-            continue;
-#endif
         ProcessLineTriangle(TempLine, pColData->m_pTriCompressedVectorArray, pColData->m_pTriangleArray[i],
                             pColData->m_pTrianglePlaneArray[i], colPoint, fRatio, &TempStoredPoly);
     }
+#endif
 
     if (fRatio < fCollisionRatio)
     {
@@ -3161,10 +3933,16 @@ int32 CCollision::ProcessColModels(const CMatrix &matA, CColModel &colModelA, co
             for (i = 0; i < nNoOfTriangleIndicesB; i++)
             {
 #ifdef PLATFORM_3DS
-                if (bFast && LineSkipsTriangle(aLinesA[aLineIndicesA[j]], pColDataB->m_pTriCompressedVectorArray,
-                                               pColDataB->m_pTriangleArray[aTriangleIndicesB[i]],
-                                               pColDataB->m_pTrianglePlaneArray[aTriangleIndicesB[i]]))
+                if (bFast)
+                {
+                    if (PortProcessLineTriangleInline(aLinesA[aLineIndicesA[j]], pColDataB->m_pTriCompressedVectorArray,
+                                                      pColDataB->m_pTriangleArray[aTriangleIndicesB[i]],
+                                                      pColDataB->m_pTrianglePlaneArray[aTriangleIndicesB[i]],
+                                                      aLineColPoints[aLineIndicesA[j]], aLineRatios[aLineIndicesA[j]],
+                                                      NULL))
+                        aCollided[j] = true;
                     continue;
+                }
 #endif
                 if (ProcessLineTriangle(aLinesA[aLineIndicesA[j]], pColDataB->m_pTriCompressedVectorArray,
                                         pColDataB->m_pTriangleArray[aTriangleIndicesB[i]],

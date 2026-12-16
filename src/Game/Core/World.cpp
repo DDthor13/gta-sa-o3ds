@@ -87,6 +87,8 @@ static CEntity *pPortLineOnly;
 static bool bPortLineOnlyBlocks;
 // The entity a line-of-sight walk tested last
 static CEntity *pPortLineTested;
+// Bumped by CPhysical when an entity turns unsafe or the moving list changes.
+extern uint32 gPortCollisionUnsafeEpoch;
 #else
 #define PORT_UPDATE(stage, statement) statement
 #define PORT_UPDATE_BEGIN(name, stage)
@@ -726,6 +728,301 @@ bool CWorld::ProcessLineOfSight(const CVector &vecStart, const CVector &vecEnd, 
 
     float fRatio = 1.0f;
 
+#ifdef PLATFORM_3DS
+    const CColLine line(vecStart, vecEnd);
+    const bool bCanEarlyOut = (fWeaponSpreadRate == 0.0f);
+    const float dx = vecEnd.x - vecStart.x;
+    const float dy = vecEnd.y - vecStart.y;
+    const float eps = 1e-3f;
+
+    if (nStartX == nEndX && nStartY == nEndY)
+    {
+        bool ret = ProcessLineOfSightSector(GetSector(nStartX, nStartY), GetRepeatSector(nStartX, nStartY), line,
+                                            colPoint, fRatio, refEntityPtr, bCheckBuildings, bCheckVehicles, bCheckPeds,
+                                            bCheckObjects, bCheckDummies, bSeeThroughStuff, bIgnoreSomeObjectsForCamera,
+                                            bShootThroughStuff);
+        return ret;
+    }
+    else if (nStartX == nEndX)
+    {
+        if (nStartY < nEndY)
+        {
+            for (int32 y = nStartY; y <= nEndY; y++)
+            {
+                if (bCanEarlyOut && fRatio < 1.0f && y > nStartY && (y - 60) * 50.0f > vecStart.y + dy * fRatio + eps)
+                    break;
+                ProcessLineOfSightSector(GetSector(nStartX, y), GetRepeatSector(nStartX, y), line, colPoint, fRatio,
+                                         refEntityPtr, bCheckBuildings, bCheckVehicles, bCheckPeds, bCheckObjects,
+                                         bCheckDummies, bSeeThroughStuff, bIgnoreSomeObjectsForCamera,
+                                         bShootThroughStuff);
+            }
+        }
+        else
+        {
+            for (int32 y = nStartY; y >= nEndY; y--)
+            {
+                if (bCanEarlyOut && fRatio < 1.0f && y < nStartY &&
+                    (y + 1 - 60) * 50.0f < vecStart.y + dy * fRatio - eps)
+                    break;
+                ProcessLineOfSightSector(GetSector(nStartX, y), GetRepeatSector(nStartX, y), line, colPoint, fRatio,
+                                         refEntityPtr, bCheckBuildings, bCheckVehicles, bCheckPeds, bCheckObjects,
+                                         bCheckDummies, bSeeThroughStuff, bIgnoreSomeObjectsForCamera,
+                                         bShootThroughStuff);
+            }
+        }
+        return fRatio < 1.0f;
+    }
+    else if (nStartY == nEndY)
+    {
+        if (nStartX < nEndX)
+        {
+            for (int32 x = nStartX; x <= nEndX; x++)
+            {
+                if (bCanEarlyOut && fRatio < 1.0f && x > nStartX && (x - 60) * 50.0f > vecStart.x + dx * fRatio + eps)
+                    break;
+                ProcessLineOfSightSector(GetSector(x, nStartY), GetRepeatSector(x, nStartY), line, colPoint, fRatio,
+                                         refEntityPtr, bCheckBuildings, bCheckVehicles, bCheckPeds, bCheckObjects,
+                                         bCheckDummies, bSeeThroughStuff, bIgnoreSomeObjectsForCamera,
+                                         bShootThroughStuff);
+            }
+        }
+        else
+        {
+            for (int32 x = nStartX; x >= nEndX; x--)
+            {
+                if (bCanEarlyOut && fRatio < 1.0f && x < nStartX &&
+                    (x + 1 - 60) * 50.0f < vecStart.x + dx * fRatio - eps)
+                    break;
+                ProcessLineOfSightSector(GetSector(x, nStartY), GetRepeatSector(x, nStartY), line, colPoint, fRatio,
+                                         refEntityPtr, bCheckBuildings, bCheckVehicles, bCheckPeds, bCheckObjects,
+                                         bCheckDummies, bSeeThroughStuff, bIgnoreSomeObjectsForCamera,
+                                         bShootThroughStuff);
+            }
+        }
+        return fRatio < 1.0f;
+    }
+    else
+    {
+        if (vecEnd.x > vecStart.x)
+        {
+            float DiCo = dy / dx;
+
+            int32 StartTileX = nStartX;
+            int32 EndTileX = nEndX;
+            int32 CurrentYTile = nStartY;
+            int32 LastYTile = nEndY;
+
+            float YWithThisX = vecStart.y + ((StartTileX + 1 - 60) * 50.0f - vecStart.x) * DiCo;
+            int32 NextYTile = SECTOR_FROM_COORD(YWithThisX);
+
+            if (NextYTile > CurrentYTile)
+            {
+                for (int32 LoopYTile = CurrentYTile; LoopYTile <= NextYTile; LoopYTile++)
+                {
+                    if (bCanEarlyOut && fRatio < 1.0f && LoopYTile > CurrentYTile &&
+                        (LoopYTile - 60) * 50.0f > vecStart.y + dy * fRatio + eps)
+                        return true;
+                    ProcessLineOfSightSector(GetSector(StartTileX, LoopYTile), GetRepeatSector(StartTileX, LoopYTile),
+                                             line, colPoint, fRatio, refEntityPtr, bCheckBuildings, bCheckVehicles,
+                                             bCheckPeds, bCheckObjects, bCheckDummies, bSeeThroughStuff,
+                                             bIgnoreSomeObjectsForCamera, bShootThroughStuff);
+                }
+            }
+            else
+            {
+                for (int32 LoopYTile = CurrentYTile; LoopYTile >= NextYTile; LoopYTile--)
+                {
+                    if (bCanEarlyOut && fRatio < 1.0f && LoopYTile < CurrentYTile &&
+                        (LoopYTile + 1 - 60) * 50.0f < vecStart.y + dy * fRatio - eps)
+                        return true;
+                    ProcessLineOfSightSector(GetSector(StartTileX, LoopYTile), GetRepeatSector(StartTileX, LoopYTile),
+                                             line, colPoint, fRatio, refEntityPtr, bCheckBuildings, bCheckVehicles,
+                                             bCheckPeds, bCheckObjects, bCheckDummies, bSeeThroughStuff,
+                                             bIgnoreSomeObjectsForCamera, bShootThroughStuff);
+                }
+            }
+
+            CurrentYTile = NextYTile;
+
+            for (int32 LoopXTile = StartTileX + 1; LoopXTile < EndTileX; LoopXTile++)
+            {
+                if (bCanEarlyOut && fRatio < 1.0f && (LoopXTile - 60) * 50.0f > vecStart.x + dx * fRatio + eps)
+                    return true;
+
+                YWithThisX = vecStart.y + ((LoopXTile + 1 - 60) * 50.0f - vecStart.x) * DiCo;
+                NextYTile = SECTOR_FROM_COORD(YWithThisX);
+
+                if (NextYTile > CurrentYTile)
+                {
+                    for (int32 LoopYTile = CurrentYTile; LoopYTile <= NextYTile; LoopYTile++)
+                    {
+                        if (bCanEarlyOut && fRatio < 1.0f && LoopYTile > CurrentYTile &&
+                            (LoopYTile - 60) * 50.0f > vecStart.y + dy * fRatio + eps)
+                            return true;
+                        ProcessLineOfSightSector(GetSector(LoopXTile, LoopYTile), GetRepeatSector(LoopXTile, LoopYTile),
+                                                 line, colPoint, fRatio, refEntityPtr, bCheckBuildings, bCheckVehicles,
+                                                 bCheckPeds, bCheckObjects, bCheckDummies, bSeeThroughStuff,
+                                                 bIgnoreSomeObjectsForCamera, bShootThroughStuff);
+                    }
+                }
+                else
+                {
+                    for (int32 LoopYTile = CurrentYTile; LoopYTile >= NextYTile; LoopYTile--)
+                    {
+                        if (bCanEarlyOut && fRatio < 1.0f && LoopYTile < CurrentYTile &&
+                            (LoopYTile + 1 - 60) * 50.0f < vecStart.y + dy * fRatio - eps)
+                            return true;
+                        ProcessLineOfSightSector(GetSector(LoopXTile, LoopYTile), GetRepeatSector(LoopXTile, LoopYTile),
+                                                 line, colPoint, fRatio, refEntityPtr, bCheckBuildings, bCheckVehicles,
+                                                 bCheckPeds, bCheckObjects, bCheckDummies, bSeeThroughStuff,
+                                                 bIgnoreSomeObjectsForCamera, bShootThroughStuff);
+                    }
+                }
+
+                CurrentYTile = NextYTile;
+            }
+
+            if (bCanEarlyOut && fRatio < 1.0f && (EndTileX - 60) * 50.0f > vecStart.x + dx * fRatio + eps)
+                return true;
+
+            if (LastYTile > CurrentYTile)
+            {
+                for (int32 LoopYTile = CurrentYTile; LoopYTile <= LastYTile; LoopYTile++)
+                {
+                    if (bCanEarlyOut && fRatio < 1.0f && LoopYTile > CurrentYTile &&
+                        (LoopYTile - 60) * 50.0f > vecStart.y + dy * fRatio + eps)
+                        return true;
+                    ProcessLineOfSightSector(GetSector(EndTileX, LoopYTile), GetRepeatSector(EndTileX, LoopYTile), line,
+                                             colPoint, fRatio, refEntityPtr, bCheckBuildings, bCheckVehicles,
+                                             bCheckPeds, bCheckObjects, bCheckDummies, bSeeThroughStuff,
+                                             bIgnoreSomeObjectsForCamera, bShootThroughStuff);
+                }
+            }
+            else
+            {
+                for (int32 LoopYTile = CurrentYTile; LoopYTile >= LastYTile; LoopYTile--)
+                {
+                    if (bCanEarlyOut && fRatio < 1.0f && LoopYTile < CurrentYTile &&
+                        (LoopYTile + 1 - 60) * 50.0f < vecStart.y + dy * fRatio - eps)
+                        return true;
+                    ProcessLineOfSightSector(GetSector(EndTileX, LoopYTile), GetRepeatSector(EndTileX, LoopYTile), line,
+                                             colPoint, fRatio, refEntityPtr, bCheckBuildings, bCheckVehicles,
+                                             bCheckPeds, bCheckObjects, bCheckDummies, bSeeThroughStuff,
+                                             bIgnoreSomeObjectsForCamera, bShootThroughStuff);
+                }
+            }
+        }
+        else
+        {
+            float DiCo = dy / dx;
+
+            int32 StartTileX = nStartX;
+            int32 EndTileX = nEndX;
+            int32 CurrentYTile = nStartY;
+            int32 LastYTile = nEndY;
+
+            float YWithThisX = vecStart.y + ((StartTileX - 60) * 50.0f - vecStart.x) * DiCo;
+            int32 NextYTile = SECTOR_FROM_COORD(YWithThisX);
+
+            if (NextYTile > CurrentYTile)
+            {
+                for (int32 LoopYTile = CurrentYTile; LoopYTile <= NextYTile; LoopYTile++)
+                {
+                    if (bCanEarlyOut && fRatio < 1.0f && LoopYTile > CurrentYTile &&
+                        (LoopYTile - 60) * 50.0f > vecStart.y + dy * fRatio + eps)
+                        return true;
+                    ProcessLineOfSightSector(GetSector(StartTileX, LoopYTile), GetRepeatSector(StartTileX, LoopYTile),
+                                             line, colPoint, fRatio, refEntityPtr, bCheckBuildings, bCheckVehicles,
+                                             bCheckPeds, bCheckObjects, bCheckDummies, bSeeThroughStuff,
+                                             bIgnoreSomeObjectsForCamera, bShootThroughStuff);
+                }
+            }
+            else
+            {
+                for (int32 LoopYTile = CurrentYTile; LoopYTile >= NextYTile; LoopYTile--)
+                {
+                    if (bCanEarlyOut && fRatio < 1.0f && LoopYTile < CurrentYTile &&
+                        (LoopYTile + 1 - 60) * 50.0f < vecStart.y + dy * fRatio - eps)
+                        return true;
+                    ProcessLineOfSightSector(GetSector(StartTileX, LoopYTile), GetRepeatSector(StartTileX, LoopYTile),
+                                             line, colPoint, fRatio, refEntityPtr, bCheckBuildings, bCheckVehicles,
+                                             bCheckPeds, bCheckObjects, bCheckDummies, bSeeThroughStuff,
+                                             bIgnoreSomeObjectsForCamera, bShootThroughStuff);
+                }
+            }
+
+            CurrentYTile = NextYTile;
+
+            for (int32 LoopXTile = StartTileX - 1; LoopXTile > EndTileX; LoopXTile--)
+            {
+                if (bCanEarlyOut && fRatio < 1.0f && (LoopXTile + 1 - 60) * 50.0f < vecStart.x + dx * fRatio - eps)
+                    return true;
+
+                YWithThisX = vecStart.y + ((LoopXTile - 60) * 50.0f - vecStart.x) * DiCo;
+                NextYTile = SECTOR_FROM_COORD(YWithThisX);
+
+                if (NextYTile > CurrentYTile)
+                {
+                    for (int32 LoopYTile = CurrentYTile; LoopYTile <= NextYTile; LoopYTile++)
+                    {
+                        if (bCanEarlyOut && fRatio < 1.0f && LoopYTile > CurrentYTile &&
+                            (LoopYTile - 60) * 50.0f > vecStart.y + dy * fRatio + eps)
+                            return true;
+                        ProcessLineOfSightSector(GetSector(LoopXTile, LoopYTile), GetRepeatSector(LoopXTile, LoopYTile),
+                                                 line, colPoint, fRatio, refEntityPtr, bCheckBuildings, bCheckVehicles,
+                                                 bCheckPeds, bCheckObjects, bCheckDummies, bSeeThroughStuff,
+                                                 bIgnoreSomeObjectsForCamera, bShootThroughStuff);
+                    }
+                }
+                else
+                {
+                    for (int32 LoopYTile = CurrentYTile; LoopYTile >= NextYTile; LoopYTile--)
+                    {
+                        if (bCanEarlyOut && fRatio < 1.0f && LoopYTile < CurrentYTile &&
+                            (LoopYTile + 1 - 60) * 50.0f < vecStart.y + dy * fRatio - eps)
+                            return true;
+                        ProcessLineOfSightSector(GetSector(LoopXTile, LoopYTile), GetRepeatSector(LoopXTile, LoopYTile),
+                                                 line, colPoint, fRatio, refEntityPtr, bCheckBuildings, bCheckVehicles,
+                                                 bCheckPeds, bCheckObjects, bCheckDummies, bSeeThroughStuff,
+                                                 bIgnoreSomeObjectsForCamera, bShootThroughStuff);
+                    }
+                }
+
+                CurrentYTile = NextYTile;
+            }
+
+            if (bCanEarlyOut && fRatio < 1.0f && (EndTileX + 1 - 60) * 50.0f < vecStart.x + dx * fRatio - eps)
+                return true;
+
+            if (LastYTile > CurrentYTile)
+            {
+                for (int32 LoopYTile = CurrentYTile; LoopYTile <= LastYTile; LoopYTile++)
+                {
+                    if (bCanEarlyOut && fRatio < 1.0f && LoopYTile > CurrentYTile &&
+                        (LoopYTile - 60) * 50.0f > vecStart.y + dy * fRatio + eps)
+                        return true;
+                    ProcessLineOfSightSector(GetSector(EndTileX, LoopYTile), GetRepeatSector(EndTileX, LoopYTile), line,
+                                             colPoint, fRatio, refEntityPtr, bCheckBuildings, bCheckVehicles,
+                                             bCheckPeds, bCheckObjects, bCheckDummies, bSeeThroughStuff,
+                                             bIgnoreSomeObjectsForCamera, bShootThroughStuff);
+                }
+            }
+            else
+            {
+                for (int32 LoopYTile = CurrentYTile; LoopYTile >= LastYTile; LoopYTile--)
+                {
+                    if (bCanEarlyOut && fRatio < 1.0f && LoopYTile < CurrentYTile &&
+                        (LoopYTile + 1 - 60) * 50.0f < vecStart.y + dy * fRatio - eps)
+                        return true;
+                    ProcessLineOfSightSector(GetSector(EndTileX, LoopYTile), GetRepeatSector(EndTileX, LoopYTile), line,
+                                             colPoint, fRatio, refEntityPtr, bCheckBuildings, bCheckVehicles,
+                                             bCheckPeds, bCheckObjects, bCheckDummies, bSeeThroughStuff,
+                                             bIgnoreSomeObjectsForCamera, bShootThroughStuff);
+                }
+            }
+        }
+    }
+#else
     if (nStartX == nEndX && nStartY == nEndY)
     {
         bool ret = ProcessLineOfSightSector(GetSector(nStartX, nStartY), GetRepeatSector(nStartX, nStartY),
@@ -965,6 +1262,7 @@ bool CWorld::ProcessLineOfSight(const CVector &vecStart, const CVector &vecEnd, 
             }
         }
     }
+#endif
 
     return fRatio < 1.0f;
 }
@@ -1876,6 +2174,161 @@ void CWorld::Process()
     {
         // Collision: a pass with torque, up to four more without for what isn't in a safe position yet, and a last
         // one that marks those as stuck
+#ifdef PLATFORM_3DS
+        // Track whether any entity remains unsafe or the moving list changes so empty passes skip.
+        bNoMoreCollisionTorque = false;
+        bool bHasUnsafe = false;
+        uint32 uEpoch = gPortCollisionUnsafeEpoch;
+        CPtrNode *pHead = ms_listMovingEntityPtrs.GetHeadPtr();
+
+        pNode = pHead;
+        while (pNode)
+        {
+            pEntity = (CEntity *)pNode->GetPtr();
+            pNode = pNode->GetNextPtr();
+
+            if (!pEntity->GetIsInSafePosition())
+            {
+                PORT_UPDATE_COUNT(PORT_UPDATE_COUNT_COLLISION_FIRST);
+                pEntity->ProcessCollision();
+                pEntity->UpdateRwMatrix();
+                pEntity->UpdateRwFrame();
+
+                if (!pEntity->GetIsInSafePosition())
+                    bHasUnsafe = true;
+            }
+        }
+        if (gPortCollisionUnsafeEpoch != uEpoch || ms_listMovingEntityPtrs.GetHeadPtr() != pHead)
+            bHasUnsafe = true;
+
+        bNoMoreCollisionTorque = true;
+
+        for (int32 i = 0; i < WORLD_NUM_COLLISION_PASSES && bHasUnsafe; i++)
+        {
+            bHasUnsafe = false;
+            uEpoch = gPortCollisionUnsafeEpoch;
+            pHead = ms_listMovingEntityPtrs.GetHeadPtr();
+
+            pNode = pHead;
+            while (pNode)
+            {
+                pEntity = (CEntity *)pNode->GetPtr();
+                pNode = pNode->GetNextPtr();
+
+                if (!pEntity->GetIsInSafePosition())
+                {
+                    PORT_UPDATE_COUNT(PORT_UPDATE_COUNT_COLLISION_REPEAT);
+                    pEntity->ProcessCollision();
+                    pEntity->UpdateRwMatrix();
+                    pEntity->UpdateRwFrame();
+
+                    if (!pEntity->GetIsInSafePosition())
+                        bHasUnsafe = true;
+                }
+            }
+            if (gPortCollisionUnsafeEpoch != uEpoch || ms_listMovingEntityPtrs.GetHeadPtr() != pHead)
+                bHasUnsafe = true;
+        }
+
+        if (bHasUnsafe)
+        {
+            bHasUnsafe = false;
+            uEpoch = gPortCollisionUnsafeEpoch;
+            pHead = ms_listMovingEntityPtrs.GetHeadPtr();
+
+            pNode = pHead;
+            while (pNode)
+            {
+                pEntity = (CEntity *)pNode->GetPtr();
+                pNode = pNode->GetNextPtr();
+
+                if (!pEntity->GetIsInSafePosition())
+                {
+                    pEntity->SetIsStuck(true);
+                    PORT_UPDATE_COUNT(PORT_UPDATE_COUNT_COLLISION_STUCK);
+                    pEntity->ProcessCollision();
+                    pEntity->UpdateRwMatrix();
+                    pEntity->UpdateRwFrame();
+
+                    if (!pEntity->GetIsInSafePosition())
+                    {
+                        pEntity->SetIsStuck(true);
+                        bHasUnsafe = true;
+                    }
+                }
+            }
+            if (gPortCollisionUnsafeEpoch != uEpoch || ms_listMovingEntityPtrs.GetHeadPtr() != pHead)
+                bHasUnsafe = true;
+        }
+
+        PORT_UPDATE_BEGIN(shift, PORT_UPDATE_SHIFT);
+        bSecondShift = false;
+
+        if (bHasUnsafe)
+        {
+            bHasUnsafe = false;
+            uEpoch = gPortCollisionUnsafeEpoch;
+            pHead = ms_listMovingEntityPtrs.GetHeadPtr();
+
+            pNode = pHead;
+            while (pNode)
+            {
+                pEntity = (CEntity *)pNode->GetPtr();
+                pNode = pNode->GetNextPtr();
+
+                if (!pEntity->GetIsInSafePosition())
+                {
+                    PORT_UPDATE_COUNT(PORT_UPDATE_COUNT_SHIFT);
+                    pEntity->ProcessShift();
+                    pEntity->UpdateRwMatrix();
+                    pEntity->UpdateRwFrame();
+
+                    if (!pEntity->GetIsInSafePosition())
+                    {
+                        pEntity->SetIsStuck(true);
+                        bHasUnsafe = true;
+                    }
+                }
+            }
+            if (gPortCollisionUnsafeEpoch != uEpoch || ms_listMovingEntityPtrs.GetHeadPtr() != pHead)
+                bHasUnsafe = true;
+        }
+
+        bSecondShift = true;
+
+        if (bHasUnsafe)
+        {
+            pNode = ms_listMovingEntityPtrs.GetHeadPtr();
+            while (pNode)
+            {
+                pEntity = (CEntity *)pNode->GetPtr();
+                pNode = pNode->GetNextPtr();
+
+                if (!pEntity->GetIsInSafePosition())
+                {
+                    PORT_UPDATE_COUNT(PORT_UPDATE_COUNT_SHIFT);
+                    pEntity->ProcessShift();
+                    pEntity->UpdateRwMatrix();
+                    pEntity->UpdateRwFrame();
+
+                    if (!pEntity->GetIsInSafePosition())
+                    {
+                        pEntity->SetIsStuck(true);
+
+                        if (pEntity->TreatAsPlayerForCollisions())
+                        {
+                            CPhysical *pPhysicalTemp = (CPhysical *)pEntity;
+                            pPhysicalTemp->m_vecMoveSpeed *=
+                                CMaths::Pow(WORLD_PLAYER_SHIFT_DAMPING, CTimer::GetTimeStep());
+                            pPhysicalTemp->ApplyMoveSpeed();
+                            pPhysicalTemp->ApplyTurnSpeed();
+                        }
+                    }
+                }
+            }
+        }
+        PORT_UPDATE_END(shift);
+#else
         bNoMoreCollisionTorque = false;
 
         pNode = ms_listMovingEntityPtrs.GetHeadPtr();
@@ -1986,6 +2439,7 @@ void CWorld::Process()
             }
         }
         PORT_UPDATE_END(shift);
+#endif
     }
     else
     {

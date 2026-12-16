@@ -46,6 +46,9 @@
 #ifdef PLATFORM_3DS
 #include "update_stage_3ds.h"
 
+// Incremented when an entity becomes unsafe or enters or leaves the moving list.
+uint32 gPortCollisionUnsafeEpoch = 0;
+
 #ifdef GTASA_3DS_COLL_PARTS
 // Caller stage of an entity's ProcessCollision
 static int CollisionCaller(CEntity *pEntity)
@@ -312,6 +315,9 @@ void CPhysical::AddToMovingList()
     {
         m_pMovingListNode = new CPtrNodeDoubleLink(this);
         m_pMovingListNode->Add(CWorld::ms_listMovingEntityPtrs);
+#ifdef PLATFORM_3DS
+        gPortCollisionUnsafeEpoch++;
+#endif
     }
 }
 
@@ -322,6 +328,9 @@ void CPhysical::RemoveFromMovingList()
         m_pMovingListNode->Remove(CWorld::ms_listMovingEntityPtrs);
         delete m_pMovingListNode;
         m_pMovingListNode = NULL;
+#ifdef PLATFORM_3DS
+        gPortCollisionUnsafeEpoch++;
+#endif
     }
 }
 
@@ -565,6 +574,9 @@ void CPhysical::SkipPhysics()
         m_nPhysicalFlags.bIsInWater = false;
     SetHasContacted(false);
     m_nFlags.bIsInSafePosition = false;
+#ifdef PLATFORM_3DS
+    gPortCollisionUnsafeEpoch++;
+#endif
     SetWasPostponed(false);
     SetHasHitWall(false);
 
@@ -2339,6 +2351,9 @@ void CPhysical::UnsetIsInSafePosition()
     m_vecMoveSpeed *= -1.0f;
     m_vecTurnSpeed *= -1.0f;
     SetIsInSafePosition(false);
+#ifdef PLATFORM_3DS
+    gPortCollisionUnsafeEpoch++;
+#endif
 }
 
 void CPhysical::ApplyFriction()
@@ -2379,6 +2394,9 @@ void CPhysical::ProcessControl()
         m_nPhysicalFlags.bIsInWater = false;
     SetHasContacted(false);
     m_nFlags.bIsInSafePosition = false;
+#ifdef PLATFORM_3DS
+    gPortCollisionUnsafeEpoch++;
+#endif
     SetWasPostponed(false);
     SetHasHitWall(false);
 
@@ -2878,7 +2896,11 @@ bool CPhysical::ApplyCollision(CPhysical *pPhysical, CColPoint &colPoint, float 
                 if (vecForceB.z < 0.0f)
                 {
                     vecForceB.z = 0.0f;
+#ifdef PLATFORM_3DS
+                    if (CMaths::Abs(Va) < 0.01f)
+#else
                     if (CMaths::Abs(Va) < 0.01)
+#endif
                         vecForceB *= 0.5f;
                 }
 
@@ -3382,7 +3404,11 @@ bool CPhysical::ApplySoftCollision(CPhysical *pPhysical, CColPoint &colPoint, fl
                 if (vecForceB.z < 0.0f)
                 {
                     vecForceB.z = 0.0f;
+#ifdef PLATFORM_3DS
+                    if (CMaths::Abs(Va) < 0.01f)
+#else
                     if (CMaths::Abs(Va) < 0.01)
+#endif
                         vecForceB *= 0.5f;
                 }
 
@@ -3490,6 +3516,9 @@ bool CPhysical::ApplySoftCollision(CPhysical *pPhysical, CColPoint &colPoint, fl
                     pPhysical->m_vecMoveSpeed *= -1.0f;
                     pPhysical->m_vecTurnSpeed *= -1.0f;
                     pPhysical->SetIsInSafePosition(false);
+#ifdef PLATFORM_3DS
+                    gPortCollisionUnsafeEpoch++;
+#endif
                 }
 
                 pPhysical->ApplyForce(vecForceB, vecOffsetB, true);
@@ -5130,7 +5159,11 @@ void CPhysical::ProcessCollision()
     CMatrix matOld(GetMatrix());
 
     nNumChecks = SpecialEntityCalcCollisionSteps(bDoPreCheckAtFullSpeed, bDoPreCheckAtHalfSpeed);
+#ifdef PLATFORM_3DS
+    fStepTime = (nNumChecks > 1) ? (fTimeOld / nNumChecks) : fTimeOld;
+#else
     fStepTime = fTimeOld / nNumChecks;
+#endif
 
     if (bDoPreCheckAtFullSpeed)
     {
