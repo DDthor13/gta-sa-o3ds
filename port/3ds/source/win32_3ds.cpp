@@ -4,7 +4,9 @@
 #include "platform/platform.h"
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
+#include "paths_3ds.h"
 #include "persistence_3ds.h"
+#include "stream_counters_3ds.h"
 #include "threads_3ds.h"
 
 #include <errno.h>
@@ -20,11 +22,11 @@
 #undef mkdir
 #undef getcwd
 
-// Open path directly without running an extra existence check first.
-FILE *PortOpenPath(const char *path, const char *mode);
-bool PortTestCore0Requested();
-
 namespace {
+
+bool streamLegacy;
+// Enabled by default unless cleared by the read-order diagnostic step.
+bool streamReadOrder = true;
 
 enum HandleKind { HANDLE_FILE, HANDLE_THREAD, HANDLE_SEMAPHORE };
 
@@ -790,4 +792,34 @@ unsigned long long PortNanoseconds()
     u64 ticks = svcGetSystemTick();
     u64 frequency = TimerFrequency();
     return (ticks / frequency) * 1000000000ull + ((ticks % frequency) * 1000000000ull) / frequency;
+}
+
+unsigned int PortStreamMs()
+{
+    return (unsigned int)osGetTime();
+}
+
+unsigned int PortStreamUs()
+{
+    return (unsigned int)(svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000000));
+}
+
+void PortStreamSetLegacy(bool legacy)
+{
+    streamLegacy = legacy;
+}
+
+bool PortStreamLegacy()
+{
+    return streamLegacy;
+}
+
+void PortStreamSetReadOrder(bool readOrder)
+{
+    streamReadOrder = readOrder;
+}
+
+bool PortStreamReadOrder()
+{
+    return streamReadOrder;
 }

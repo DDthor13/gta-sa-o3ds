@@ -5,6 +5,7 @@
 #include "build_id_3ds.h"
 #include "diagnostics_3ds.h"
 #include "memory_3ds.h"
+#include "paths_3ds.h"
 #include "persistence_3ds.h"
 #include "suspend_3ds.h"
 #include "threads_3ds.h"
@@ -24,8 +25,6 @@
 #ifndef GTASA_3DS_CUSTOM_BRANDING
 #define GTASA_3DS_CUSTOM_BRANDING 0
 #endif
-
-int PortReadTestUpdateMock(char *text, unsigned size);
 
 extern "C" void PortUpdateNetDiag(const char *event, const char *detail)
 {
@@ -58,8 +57,10 @@ PortUpdateStatus currentStatus;
 PortUpdateReleaseInfo currentRelease;
 char target3dsxPath[256];
 bool backgroundCheckStarted;
+#ifdef GTASA_3DS_TEST_HARNESS
 bool mockActive;
 bool autoOpenPending;
+#endif
 bool restartPending;
 
 LightLock workerGate;
@@ -616,6 +617,7 @@ bool StartWorker(WorkerAction action)
     return true;
 }
 
+#ifdef GTASA_3DS_TEST_HARNESS
 void LoadTestMock()
 {
     char text[160];
@@ -684,6 +686,7 @@ void LoadTestMock()
     UnlockState();
     PortDiagEvent("test switch", "update mock");
 }
+#endif
 
 }  // namespace
 
@@ -705,32 +708,46 @@ extern "C" void PortUpdateInit(int argc, char **argv, bool installedCia)
 
     PortUpdateResolve3dsxPath(argc > 0 && argv ? argv[0] : NULL, target3dsxPath, sizeof(target3dsxPath));
     backgroundCheckStarted = false;
+    restartPending = false;
+#ifdef GTASA_3DS_TEST_HARNESS
     mockActive = false;
     autoOpenPending = false;
-    restartPending = false;
     LoadTestMock();
+#endif
 }
 
 extern "C" void PortUpdateStartBackgroundCheck()
 {
-    if (!stateInitialized || backgroundCheckStarted || mockActive)
+    if (!stateInitialized || backgroundCheckStarted)
         return;
+#ifdef GTASA_3DS_TEST_HARNESS
+    if (mockActive)
+        return;
+#endif
     backgroundCheckStarted = true;
     StartWorker(ACTION_CHECK_BG);
 }
 
 extern "C" void PortUpdateCheckNow()
 {
-    if (!stateInitialized || mockActive)
+    if (!stateInitialized)
         return;
+#ifdef GTASA_3DS_TEST_HARNESS
+    if (mockActive)
+        return;
+#endif
     backgroundCheckStarted = true;
     StartWorker(ACTION_CHECK_MANUAL);
 }
 
 extern "C" void PortUpdateStartInstall()
 {
-    if (!stateInitialized || mockActive)
+    if (!stateInitialized)
         return;
+#ifdef GTASA_3DS_TEST_HARNESS
+    if (mockActive)
+        return;
+#endif
     StartWorker(ACTION_INSTALL);
 }
 
@@ -797,10 +814,14 @@ extern "C" bool PortUpdateHasAvailable()
 
 extern "C" bool PortUpdateConsumeAutoOpen()
 {
+#ifdef GTASA_3DS_TEST_HARNESS
     if (!autoOpenPending)
         return false;
     autoOpenPending = false;
     return true;
+#else
+    return false;
+#endif
 }
 
 extern "C" void PortUpdateRequestRestart()

@@ -1,5 +1,6 @@
 #include "platform/platform.h"
 #include "diagnostics_3ds.h"
+#include "paths_3ds.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -21,6 +22,7 @@ namespace {
 
 const char DATA_DIRECTORY[] = "sdmc:/3ds/gtasa";
 const char USER_DIRECTORY[] = "sdmc:/3ds/gtasa/user";
+#ifdef GTASA_3DS_TEST_HARNESS
 const char NEW_GAME_MARKER[] = "sdmc:/3ds/gtasa/user/test-new-game";
 const char TEST_INPUT_SCRIPT[] = "sdmc:/3ds/gtasa/user/test-input";
 const char FLUSH_EXPLICIT_MARKER[] = "sdmc:/3ds/gtasa/user/flush-explicit";
@@ -74,6 +76,7 @@ const char TEXCACHE_OFF_MARKER[] = "sdmc:/3ds/gtasa/user/texcache-off";
 const char LINES_HALF_RATE_MARKER[] = "sdmc:/3ds/gtasa/user/lines-half-rate";
 // Provide mock updater states for testing the in-game update menu.
 const char TEST_UPDATE_MOCK[] = "sdmc:/3ds/gtasa/user/test-update-mock";
+#endif
 const size_t MAX_CACHED_DIRECTORIES = 64;
 const size_t MAX_CACHED_DIRECTORY_ENTRIES = 2048;
 const size_t MAX_CACHED_PATH_LENGTH = 1024;
@@ -291,6 +294,7 @@ bool ReadOnlyMode(const char *mode)
     return mode && mode[0] == 'r' && !strchr(mode, '+');
 }
 
+#ifdef GTASA_3DS_TEST_HARNESS
 // Case-insensitive cache of user directory entries populated once to avoid failed card opens.
 DirectoryEntries userFiles;
 // 0 not tried, 1 listed, -1 not listed
@@ -332,6 +336,7 @@ bool UserFileExists(const char *path)
         return true;
     return access(path, F_OK) == 0;
 }
+#endif
 
 // Check file readability directly first, then resolve case components once on failure.
 bool FoundReadable(const char *path)
@@ -442,6 +447,7 @@ extern "C" char *gtasa_getcwd(char *buffer, size_t size)
     return getcwd(buffer, size);
 }
 
+#ifdef GTASA_3DS_TEST_HARNESS
 bool PortTestNewGameRequested()
 {
     return UserFileExists(NEW_GAME_MARKER);
@@ -646,6 +652,40 @@ int PortReadMemoryCapsFile(char *text, unsigned size)
     text[length] = '\0';
     return (int)length;
 }
+#else
+bool PortTestNewGameRequested() { return false; }
+int PortReadTestInputScript(char *, unsigned) { return -1; }
+int PortReadTestUpdateMock(char *, unsigned) { return -1; }
+bool PortTestFlushExplicitRequested() { return false; }
+bool PortTestFlushBlanketRequested() { return false; }
+bool PortTestDrawCitro3dRequested() { return false; }
+bool PortTestDrawCompareRequested() { return false; }
+bool PortTestIm2DImmediateRequested() { return false; }
+bool PortTestIm2DCompareRequested() { return false; }
+bool PortTestCommandWholeRequested() { return false; }
+bool PortTestPartsCompareRequested() { return false; }
+bool PortTestStreamLegacyRequested() { return false; }
+bool PortTestTexCacheRequested() { return false; }
+bool PortTestTexCacheCore1Requested() { return false; }
+bool PortTestDrawCostWholeRequested() { return false; }
+bool PortTestTexCacheOffRequested() { return false; }
+bool PortTestCore0Requested() { return false; }
+bool PortTestSkinInlineRequested() { return false; }
+bool PortTestSkinVerifyRequested() { return false; }
+bool PortTestSkinJoinDrawRequested() { return false; }
+bool PortTestGrassPerPlantRequested() { return false; }
+bool PortTestGrassRunsRequested() { return false; }
+bool PortTestEtc1BenchRequested() { return false; }
+bool PortTestVehicleFarWheelsRequested() { return false; }
+bool PortTestVehicleWheelsApartRequested() { return false; }
+bool PortTestGrassKeptRequested() { return false; }
+bool PortTestLinesHalfRateRequested() { return false; }
+bool PortTestRepeatableRequested() { return false; }
+bool PortPcLogosRequested() { return false; }
+int PortReadDrawDistanceFile(char *, unsigned) { return -1; }
+int PortReadVehicleLodFile(char *, unsigned) { return -1; }
+int PortReadMemoryCapsFile(char *, unsigned) { return -1; }
+#endif
 
 void PortMakeUserDirectories()
 {

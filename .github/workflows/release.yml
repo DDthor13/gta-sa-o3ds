@@ -132,6 +132,7 @@ jobs:
             -DGTASA_3DS_LTO=ON \
             -DGTASA_3DS_DIAGNOSTICS_SCREEN=OFF \
             -DGTASA_3DS_COUNTERS=OFF \
+            -DGTASA_3DS_TEST_HARNESS=OFF \
             -DGTASA_3DS_TEST_GRANT_MIB=0 \
             -DGTASA_3DS_RENDER_DEBUG=0
 

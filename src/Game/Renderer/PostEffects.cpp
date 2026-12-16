@@ -2182,8 +2182,10 @@ void CPostEffects::SetFilterMainColour(RwRaster *pRaster, RwRGBA colour)
 void CPostEffects::ColourFilter(RwRGBA col1, RwRGBA col2)
 {
 #ifdef PLATFORM_3DS
+#ifdef GTASA_3DS_TEST_HARNESS
     extern void PortPostEffectsNoteFilter(RwRGBA col1, RwRGBA col2);
     PortPostEffectsNoteFilter(col1, col2);
+#endif
 
     // Emulate PS2-style ColourFilter with untextured quads to avoid copying the front buffer.
     RwInt32 r1 = ((RwInt32)col1.red * col1.alpha) / 255;

@@ -3,6 +3,11 @@ project(gtasa-3ds-reusable C CXX ASM)
 
 option(GTASA_3DS_DIAGNOSTICS_SCREEN "Show bottom-screen diagnostics in test builds" ON)
 option(GTASA_3DS_COUNTERS "Report frame cost counters in test builds" ON)
+set(GTASA_3DS_TEST_HARNESS_DEFAULT OFF)
+if(GTASA_3DS_DIAGNOSTICS_SCREEN OR GTASA_3DS_COUNTERS)
+  set(GTASA_3DS_TEST_HARNESS_DEFAULT ON)
+endif()
+option(GTASA_3DS_TEST_HARNESS "Enable scripted test harness, A/B switches, and benchmarks" ${GTASA_3DS_TEST_HARNESS_DEFAULT})
 # Requires GTASA_3DS_COUNTERS to be enabled.
 option(GTASA_3DS_UPDATE_STAGES "Time the game update per subsystem in test builds" ON)
 # Requires GTASA_3DS_UPDATE_STAGES to be enabled.
@@ -70,6 +75,9 @@ add_library(gtasa_3ds_flags INTERFACE)
 target_compile_definitions(gtasa_3ds_flags INTERFACE PLATFORM_LINUX PLATFORM_3DS NOASM __3DS__)
 if(GTASA_3DS_DIAGNOSTICS_SCREEN)
   target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_DIAGNOSTICS_SCREEN=1)
+endif()
+if(GTASA_3DS_TEST_HARNESS)
+  target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_TEST_HARNESS=1)
 endif()
 if(GTASA_3DS_COUNTERS)
   target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_COUNTERS=1)
@@ -247,7 +255,6 @@ set(LINUX_PORT ${ROOT}/port/linux)
 set(PLATFORM_GAME_SOURCES
   source/osw_3ds.cpp
   source/input_3ds.cpp
-  source/input_script_3ds.cpp
   source/paths_3ds.cpp
   source/win32_3ds.cpp
   source/persistence_3ds.cpp
@@ -262,6 +269,8 @@ set(PLATFORM_GAME_SOURCES
   source/exit_3ds.cpp
   source/render_3ds.cpp
   source/pipeline_3ds.cpp
+  source/vehicle_panel_batch_3ds.cpp
+  source/geocache_build_3ds.cpp
   source/pipes_3ds.cpp
   source/skin_3ds.cpp
   source/skin_queue_3ds.cpp
@@ -270,12 +279,18 @@ set(PLATFORM_GAME_SOURCES
   source/texcache_generate_3ds.cpp
   source/progress_screen_3ds.cpp
   source/bottom_ui_3ds.cpp
+  source/frontend_3ds.cpp
   source/vehicle_pipe_3ds.cpp
   source/matfx_3ds.cpp
-  ${LINUX_PORT}/renderer/pipes/CustomCarEnvMapPipeline.cpp
+  source/car_pipe_3ds.cpp
   ${LINUX_PORT}/platform/aliases.cpp
   ${LINUX_PORT}/platform/settings.cpp
   ${LINUX_PORT}/stubs/usertracks_null.cpp)
+if(GTASA_3DS_TEST_HARNESS)
+  list(APPEND PLATFORM_GAME_SOURCES
+    source/test_harness_3ds.cpp
+    source/input_script_3ds.cpp)
+endif()
 # Shared with the host converter, built as plain C++98 without game compatibility headers.
 add_library(gtasa_texcache OBJECT
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/texcache_convert.cpp
@@ -288,8 +303,17 @@ target_compile_options(gtasa_texcache PRIVATE -std=gnu++98 -fno-exceptions -fno-
   -fno-trapping-math -ffp-contract=off -fno-short-enums -ffunction-sections -fdata-sections)
 target_include_directories(gtasa_texcache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/texcache ${ROOT}/thirdparty/rg_etc1)
 
+set(PLATFORM_OPTIONAL_SOURCES)
+if(GTASA_3DS_COUNTERS)
+  list(APPEND PLATFORM_OPTIONAL_SOURCES source/counters_3ds.cpp)
+endif()
+if(GTASA_3DS_TEST_HARNESS)
+  list(APPEND PLATFORM_OPTIONAL_SOURCES source/etc1_bench_3ds.cpp)
+endif()
+
 add_library(gtasa_platform OBJECT
   ${PLATFORM_GAME_SOURCES}
+  ${PLATFORM_OPTIONAL_SOURCES}
   source/early_screen_3ds.cpp
   source/bottom_ui_state_3ds.cpp
   source/audio_stats_3ds.cpp
@@ -300,7 +324,6 @@ add_library(gtasa_platform OBJECT
   source/gamma_3ds.cpp
   source/suspend_3ds.cpp
   source/stream_failure_3ds.cpp
-  source/counters_3ds.cpp
   source/coll_lines_3ds.cpp
   source/threads_3ds.cpp
   source/draw_distance_3ds.cpp
@@ -313,7 +336,6 @@ add_library(gtasa_platform OBJECT
   source/colcache_3ds.cpp
   source/playercache_3ds.cpp
   source/geocache_3ds.cpp
-  source/etc1_bench_3ds.cpp
   source/startup_3ds.cpp
   source/fs_objects_3ds.cpp
   source/lookup_3ds.cpp

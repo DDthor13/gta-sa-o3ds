@@ -15,6 +15,7 @@ add_test(NAME input_3ds COMMAND input_3ds_test)
 add_executable(input_script_3ds_test input_script_3ds.cpp ../source/input_script_3ds.cpp ../source/fx_fill_3ds.cpp
   ../source/vfx_settings_3ds.cpp)
 set_property(TARGET input_script_3ds_test PROPERTY CXX_STANDARD 98)
+target_compile_definitions(input_script_3ds_test PRIVATE GTASA_3DS_TEST_HARNESS=1)
 # Include port headers for draw step pass names
 target_include_directories(input_script_3ds_test PRIVATE ../include)
 add_test(NAME input_script_3ds COMMAND input_script_3ds_test)
@@ -164,19 +165,20 @@ add_test(NAME beat_cache_3ds COMMAND beat_cache_3ds_test)
 # Test relative directory cache behavior across chdir calls
 add_executable(paths_3ds_test paths_3ds.cpp ../source/paths_3ds.cpp)
 target_compile_features(paths_3ds_test PRIVATE cxx_std_98)
+target_compile_definitions(paths_3ds_test PRIVATE GTASA_3DS_TEST_HARNESS=1)
 target_include_directories(paths_3ds_test PRIVATE ../include ../source ../../linux)
 add_test(NAME paths_3ds COMMAND paths_3ds_test)
 
 # Test GitHub Releases updater core and atomic 3dsx replacement
 add_executable(updater_3ds_test updater_3ds.cpp ../source/updater_core_3ds.cpp ../source/persistence_3ds.cpp)
 target_compile_features(updater_3ds_test PRIVATE cxx_std_98)
-target_compile_definitions(updater_3ds_test PRIVATE PLATFORM_3DS)
+target_compile_definitions(updater_3ds_test PRIVATE PLATFORM_3DS GTASA_3DS_TEST_HARNESS=1)
 target_include_directories(updater_3ds_test PRIVATE ../include ../source ../../linux)
 add_test(NAME updater_3ds COMMAND updater_3ds_test)
 
 add_executable(diagnostics_3ds_test diagnostics_3ds.cpp ../source/diagnostics_3ds.cpp)
 target_compile_features(diagnostics_3ds_test PRIVATE cxx_std_98)
-target_compile_definitions(diagnostics_3ds_test PRIVATE GTASA_3DS_LOG_SIZE_LIMIT=32768)
+target_compile_definitions(diagnostics_3ds_test PRIVATE GTASA_3DS_LOG_SIZE_LIMIT=32768 GTASA_3DS_TEST_HARNESS=1)
 target_include_directories(diagnostics_3ds_test PRIVATE stubs ../include ../source ../../linux)
 add_test(NAME diagnostics_3ds COMMAND diagnostics_3ds_test)
 

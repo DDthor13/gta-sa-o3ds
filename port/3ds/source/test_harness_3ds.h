@@ -1,0 +1,79 @@
+#ifndef GTASA_3DS_TEST_HARNESS_H
+#define GTASA_3DS_TEST_HARNESS_H
+
+#include <rwcore.h>
+
+#include "input_3ds.h"
+
+class CRunningScript;
+
+// Control held this many consecutive gameplay frames counts as lasting.
+const int PORT_CONTROL_FRAMES = 60;
+
+// Platform helpers in osw_3ds.cpp used by both runtime startup and the test harness.
+void PortRequestExit(const char *reason);
+void PortResetInputChordState();
+void PortDescribeScales(bool startup = false);
+CRunningScript *PortScriptedCutsceneScript();
+
+#ifdef GTASA_3DS_TEST_HARNESS
+void PortTestHarnessInit();
+void PortTestHarnessOnPlayingStart();
+void PortTestHarnessTickPlaying();
+void PortTestHarnessApplyInput(Port3dsInputState *input, bool *outSkipPress);
+int PortTestHarnessBottomScreenMode(int persisted);
+int PortTestHarnessTopHudMode(int persisted);
+bool PortTestHarnessNewGameActive();
+bool PortTestHarnessShouldAutoStartNewGame();
+bool PortTestControlLogged();
+bool PortTestSkipEnabled();
+void PortTestHarnessShutdown();
+int PortTestSnapFrames();
+void PortPostEffectsNoteFilter(RwRGBA col1, RwRGBA col2);
+void PortTestDrawIm2DLines();
+#else
+static inline void PortTestHarnessInit()
+{
+    PortDescribeScales(true);
+}
+static inline void PortTestHarnessOnPlayingStart() {}
+static inline void PortTestHarnessTickPlaying() {}
+static inline void PortTestHarnessApplyInput(Port3dsInputState *, bool *outSkipPress)
+{
+    if (outSkipPress)
+        *outSkipPress = false;
+}
+static inline int PortTestHarnessBottomScreenMode(int persisted)
+{
+    return persisted;
+}
+static inline int PortTestHarnessTopHudMode(int persisted)
+{
+    return persisted;
+}
+static inline bool PortTestHarnessNewGameActive()
+{
+    return false;
+}
+static inline bool PortTestHarnessShouldAutoStartNewGame()
+{
+    return false;
+}
+static inline bool PortTestControlLogged()
+{
+    return false;
+}
+static inline bool PortTestSkipEnabled()
+{
+    return false;
+}
+static inline void PortTestHarnessShutdown() {}
+static inline int PortTestSnapFrames()
+{
+    return -1;
+}
+static inline void PortPostEffectsNoteFilter(RwRGBA, RwRGBA) {}
+static inline void PortTestDrawIm2DLines() {}
+#endif
+
+#endif

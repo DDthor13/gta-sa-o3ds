@@ -25,6 +25,7 @@ extern "C" {
 #include "diagnostics_screen_3ds.h"
 #include "gpu_release_3ds.h"
 #include "memory_3ds.h"
+#include "paths_3ds.h"
 #include "pipeline_3ds.h"
 #include "render_3ds.h"
 #include "skin_3ds.h"
@@ -34,10 +35,6 @@ extern "C" {
 #include "suspend_3ds.h"
 #include "threads_3ds.h"
 #include "vfx_settings_3ds.h"
-
-bool PortTestSkinInlineRequested();
-bool PortTestSkinVerifyRequested();
-bool PortTestSkinJoinDrawRequested();
 
 namespace {
 
@@ -138,8 +135,10 @@ struct SkinJob {
     int ringBlock;
     size_t ringOffset;
     size_t alignedBytes;
+#ifdef GTASA_3DS_TEST_HARNESS
     // Inline reference vertices retained until compared by skin-verify.
     const PortWorldVertex *reference;
+#endif
     // Core 2 camera-space bone preparation inputs and output slice
     bool localSpace;
     Affine atomicLtm;
@@ -219,6 +218,7 @@ Thread workerThread;
 Handle workerHandle;
 LightLock workerStartGate;
 PortWorkerStackWatermark workerWatermark;
+#ifdef GTASA_3DS_TEST_HARNESS
 // skin-verify: each job against inline skinning
 bool verify;
 // A buffer per slot: compared at submission
@@ -229,6 +229,7 @@ unsigned long mismatches;
 // Maximum normal mismatch recorded against the reference skinning loop.
 unsigned normalMax;
 unsigned long normalsOff;
+#endif
 
 // Statistics
 FrameStats frame;
@@ -334,6 +335,7 @@ void PrepareBones(RpAtomic *atomic, RpSkin *skin, RpHAnimHierarchy *hierarchy, i
     bonesCount = count;
 }
 
+#ifdef GTASA_3DS_TEST_HARNESS
 RwInt8 PackNormal(float value)
 {
     float scaled = value * 127.0f;
@@ -343,6 +345,7 @@ RwInt8 PackNormal(float value)
         scaled = -127.0f;
     return (RwInt8)(scaled >= 0.0f ? scaled + 0.5f : scaled - 0.5f);
 }
+#endif
 
 // A frame block came back from the GPU
 void ReturnBlock(void *storage, size_t)
@@ -500,6 +503,7 @@ void SourceOf(SkinSource &source, RpGeometry *geometry, RpSkin *skin)
     source.indices = skin->vertexMaps.matrixIndices;
 }
 
+#ifdef GTASA_3DS_TEST_HARNESS
 // - any thread: reads only source and table
 // - scalar reference loop used by skin-verify validation
 void ReferenceVertices(PortWorldVertex *out, const SkinSource &source, const Affine *table, bool blend)
@@ -556,6 +560,7 @@ void ReferenceVertices(PortWorldVertex *out, const SkinSource &source, const Aff
         v.normal[3] = 0;
     }
 }
+#endif
 
 // Twelve affine 3x4 matrix coefficients kept in local registers.
 struct Terms {
@@ -847,11 +852,17 @@ bool StartWorker()
         PortDiagEvent("skin jobs", text + 11);
         return false;
     }
+#ifdef GTASA_3DS_TEST_HARNESS
     verify = PortTestSkinVerifyRequested();
+#endif
     core0Jobs.joinAtDraw = PortTestSkinJoinDrawRequested();
     workerState = WORKER_RUNNING;
+#ifdef GTASA_3DS_TEST_HARNESS
     snprintf(text, sizeof(text), "core 2, joined %s%s", core0Jobs.joinAtDraw ? "per draw" : "at submission",
              verify ? ", checked" : "");
+#else
+    snprintf(text, sizeof(text), "core 2, joined %s", core0Jobs.joinAtDraw ? "per draw" : "at submission");
+#endif
     PortDiagEvent("skin jobs", text);
     return true;
 }
@@ -944,7 +955,9 @@ RpAtomic *QueueAtomic(RpAtomic *atomic, void *)
         job.skinToBone = skinToBone;
         job.cameraBoneSlots = slots;
         job.cameraBonesOut = slots[0].rows;
+#ifdef GTASA_3DS_TEST_HARNESS
         job.reference = NULL;
+#endif
         core0Jobs.joinedMask &= ~(1u << index);
         core0Jobs.flushedMask |= 1u << index;
         PortSkinQueuePublish(&queue, index);
@@ -993,7 +1006,9 @@ RpAtomic *QueueAtomic(RpAtomic *atomic, void *)
     job.alignedBytes = alignedBytes;
     job.cameraBoneSlots = NULL;
     job.cameraBonesOut = NULL;
+#ifdef GTASA_3DS_TEST_HARNESS
     job.reference = NULL;
+#endif
     core0Jobs.joinedMask &= ~(1u << index);
     core0Jobs.flushedMask &= ~(1u << index);
     PortSkinQueuePublish(&queue, index);
@@ -1001,6 +1016,7 @@ RpAtomic *QueueAtomic(RpAtomic *atomic, void *)
     return atomic;
 }
 
+#ifdef GTASA_3DS_TEST_HARNESS
 // skin-verify: inline skinning from live data
 // - at the job's first draw, into its slot's buffer
 void Reference(SkinJob &job, RpAtomic *atomic, RpGeometry *geometry, RpSkin *skin)
@@ -1059,6 +1075,7 @@ void Compare(SkinJob &job)
         PortDiagFailure("skin job mismatch", NULL, 0);
     job.reference = NULL;
 }
+#endif
 
 // Issue one coalesced Core 0 cache flush per dirty ring block span.
 void FlushDirtyRingBlocks()
@@ -1118,10 +1135,16 @@ void UseJob(SkinJob &job, RpAtomic *atomic, RpGeometry *geometry, RpSkin *skin)
     if ((core0Jobs.joinedMask & bit) != 0u)
         return;
     core0Jobs.joinedMask |= bit;
+#ifdef GTASA_3DS_TEST_HARNESS
     if (verify)
         Reference(job, atomic, geometry, skin);
     if (core0Jobs.joinAtDraw)
         Compare(job);
+#else
+    (void)atomic;
+    (void)geometry;
+    (void)skin;
+#endif
 }
 
 unsigned long PerFrameUs(u64 ticks, unsigned frames)
@@ -1143,12 +1166,21 @@ void ReportJobs()
     const JobStats &s = core0Jobs.jobLog;
     // Counts as totals, times per frame
     char detail[288];
+#ifdef GTASA_3DS_TEST_HARNESS
     snprintf(detail, sizeof(detail),
              "frames=%u jobs=%u inline=%u unused=%u missed=%u waitUs=%lu kickUs=%lu workerUs=%lu "
              "workerFlushUs=%lu workerVertices=%u verified=%lu mismatches=%lu normalMax=%u normalsOff=%lu",
              s.frames, s.jobs, s.inlined, s.unused, s.missed, PerFrameUs(s.waitTicks, s.frames),
              PerFrameUs(s.kickTicks, s.frames), PerFrameUs(s.workerTicks, s.frames),
              PerFrameUs(s.flushTicks, s.frames), s.workerVertices, verified, mismatches, normalMax, normalsOff);
+#else
+    snprintf(detail, sizeof(detail),
+             "frames=%u jobs=%u inline=%u unused=%u missed=%u waitUs=%lu kickUs=%lu workerUs=%lu "
+             "workerFlushUs=%lu workerVertices=%u",
+             s.frames, s.jobs, s.inlined, s.unused, s.missed, PerFrameUs(s.waitTicks, s.frames),
+             PerFrameUs(s.kickTicks, s.frames), PerFrameUs(s.workerTicks, s.frames),
+             PerFrameUs(s.flushTicks, s.frames), s.workerVertices);
+#endif
     PortDiagReport("skin jobs", detail);
     memset(&core0Jobs.jobLog, 0, sizeof(core0Jobs.jobLog));
 }
@@ -1314,11 +1346,14 @@ bool PortSkinPrepareCameraBones(RpAtomic *atomic, RpSkin *skin, const float view
     if (job) {
         int index = (int)(job - jobs);
         const uint32_t bit = 1u << index;
+#ifdef GTASA_3DS_TEST_HARNESS
         bool firstJoin = (core0Jobs.joinedMask & bit) == 0u;
+#endif
         u64 waited = 0;
         Complete(*job, waited, false);
         core0Jobs.jobLog.waitTicks += waited;
         core0Jobs.joinedMask |= bit;
+#ifdef GTASA_3DS_TEST_HARNESS
         if (verify && firstJoin) {
             PrepareBones(atomic, skin, plan.hierarchy, plan.count, origin);
             for (int b = 0; b < plan.count; b++)
@@ -1328,6 +1363,7 @@ bool PortSkinPrepareCameraBones(RpAtomic *atomic, RpSkin *skin, const float view
                 !mismatches++)
                 PortDiagFailure("skin bone job mismatch", NULL, 0);
         }
+#endif
         activeCameraBones = job->cameraBonesOut;
     } else {
         if (core0Jobs.batchOpen)
@@ -1467,8 +1503,10 @@ void PortSkinJobsEnd()
             if ((core0Jobs.joinedMask & (1u << i)) != 0u)
                 Complete(jobs[i], waited, false);
         }
+#ifdef GTASA_3DS_TEST_HARNESS
         for (int i = 0; i < queue.used; i++)
             Compare(jobs[i]);
+#endif
     }
     PortSkinQueueEnd(&queue, &waited);
     core0Jobs.batchOpen = false;
@@ -1629,11 +1667,13 @@ void PortSkinShutdown(void)
     workerState = WORKER_UNTRIED;
     __atomic_store_n(&workerCtrl.quit, false, __ATOMIC_RELEASE);
     PortSkinPauseInit(workerCtrl.pause);
+#ifdef GTASA_3DS_TEST_HARNESS
     for (int i = 0; i < PORT_SKIN_QUEUE_JOBS; i++) {
         free(verifyBuffer[i]);
         verifyBuffer[i] = NULL;
         verifyBytes[i] = 0;
     }
+#endif
     for (int i = 0; i < MAX_RING_BLOCKS; i++) {
         if (ring[i].memory && !ring[i].inFlight) {
             linearFree(ring[i].memory);

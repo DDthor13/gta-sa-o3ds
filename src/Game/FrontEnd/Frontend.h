@@ -607,6 +607,9 @@ public:
     void DrawUpdateScreen();
     void ProcessUpdateScreenInput(bool8 GoDownMenu, bool8 GoUpMenu, bool8 EnterMenuOption, bool8 GoBackOneMenu);
     void SyncMainMenuUpdateEntry();
+    friend bool8 PortFrontendScanMissionPacks(CMenuManager *menu);
+    friend bool PortFrontendDrawHelperText(CMenuManager *menu, char *passedHelper);
+    friend void PortFrontendPrintRadioStationList(CMenuManager *menu);
 #endif
     void DrawBackground();
     void CalculateMapLimits(float *pTop, float *pBottom, float *pLeft, float *pRight);
@@ -673,26 +676,5 @@ void InitialiseLanguages(int32 SystemLanguage);
 // Frontend.cpp's
 extern bool gbModelViewer;
 #ifdef PLATFORM_3DS
-bool8 GetVfxBloom();
-void SetVfxBloom(bool8 on);
-bool8 GetVfxRealTimeShadow();
-void SetVfxRealTimeShadow(bool8 on);
-bool8 GetVfxFragLighting();
-void SetVfxFragLighting(bool8 on);
-bool8 GetVfxStencilShadows();
-void SetVfxStencilShadows(bool8 on);
-bool8 GetVfxMatFxEnv();
-void SetVfxMatFxEnv(bool8 on);
-bool8 GetVfxHqTextures();
-void SetVfxHqTextures(bool8 on);
-bool8 GetVfxGpuSkinning();
-void SetVfxGpuSkinning(bool8 on);
-int32 GetBottomScreenMode();
-void SetBottomScreenMode(int32 mode);
-int32 GetTopHudMode();
-void SetTopHudMode(int32 mode);
-int32 GetTop2DMode();
-void SetTop2DMode(int32 mode);
-int32 GetBottomBrightness();
-void SetBottomBrightness(int32 level);
+#include "frontend_3ds.h"
 #endif

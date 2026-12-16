@@ -33,6 +33,7 @@
 #include "gpu_writer_3ds.h"
 #include "im2d_prim_3ds.h"
 #include "memory_3ds.h"
+#include "paths_3ds.h"
 #include "pipeline_3ds.h"
 #include "raster_texels_3ds.h"
 #include "render_3ds.h"
@@ -63,6 +64,8 @@ void C3Di_RenderQueueWaitDone(void);
 // citro3d internal: pending state to commands
 void C3Di_UpdateContext(void);
 Result __real_GX_ProcessCommandList(u32 *buffer, u32 size, u8 flags);
+extern u32 __ctru_linear_heap;
+extern u32 __ctru_linear_heap_size;
 }
 
 // Mirrors the head of citro3d 1.7.1 C3D_Context from source/internal.h:
@@ -78,10 +81,15 @@ struct Citro3dContextHead {
 extern "C" Citro3dContextHead __C3D_Context;
 static_assert(offsetof(Citro3dContextHead, flags) == 0x20, "citro3d 1.7.1 context layout");
 
-bool PortTestCore0Requested();
-bool PortTestSkinInlineRequested();
-
 namespace {
+
+// Frame end skips the blanket flush by default unless flush-blanket is set.
+bool explicitFlush = true;
+
+void FlushLinearHeap()
+{
+    GSPGPU_FlushDataCache((const void *)__ctru_linear_heap, __ctru_linear_heap_size);
+}
 
 const int DISPLAY_WIDTH = 400;
 const int DISPLAY_HEIGHT = 240;
@@ -533,9 +541,11 @@ PortStereoState stereoState;
 bool stereoHostEnabled;
 bool stereoOutputActive;
 bool frameStereoActive;
+#ifdef GTASA_3DS_TEST_HARNESS
 bool stereoOverrideActive;
 bool stereoOverrideEnabled;
 float stereoOverrideSlider;
+#endif
 enum StereoPhase {
     STEREO_PHASE_NONE,
     STEREO_PHASE_3D,
@@ -572,10 +582,12 @@ int im2dDepthParamsUniform = -1;
 int wheelRowsUniform = -1;
 // Selects the per-draw row world shader variant at graphics startup
 bool worldApartRequested;
+#ifdef GTASA_3DS_TEST_HARNESS
 // Optional diagnostic world shader variants indexed by WorldVariant
 shaderProgram_s worldApartProgram;
 shaderProgram_s worldShortProgram;
 bool worldVariantReady[3];
+#endif
 shaderProgram_s pedProgram;
 bool pedProgramReady;
 const int PED_MAX_LIGHTS = 4;
@@ -725,8 +737,10 @@ bool hasCompletedFrameTiming;
 unsigned releaseWaits;
 unsigned textureLinearFails;
 uint32_t substitutedNow;
+#ifdef GTASA_3DS_TEST_HARNESS
 u64 refuseEtcUntilTick;
 uint32_t refuseEtcWarpMs;
+#endif
 size_t largestMesh;
 size_t largestTexture;
 size_t frameMeshBytes;
@@ -782,6 +796,7 @@ enum DirectEffect {
     EFFECT_DEPTH = 8,
     EFFECT_STENCIL = 16,
 };
+#ifdef GTASA_3DS_TEST_HARNESS
 // Alternating frame-comparison state for A/B rendering diagnostics:
 // - set configures the upcoming frame path and comparison label
 // - pending tracks the in-flight frame hashed at next frame begin
@@ -794,11 +809,14 @@ struct CompareState {
     int pendingLabel;
 };
 CompareState compare;
+#endif
 // Buffered Im2D toggle and the per-frame latched state used during rendering
 bool im2dEnabled = true;
 bool im2dBuffer = true;
+#ifdef GTASA_3DS_TEST_HARNESS
 // The compare alternates Im2D paths, not world ones
 bool compareIm2D;
+#endif
 // Mid-frame command-list splitting state for partial GPU submission:
 // - enabled and tail are persistent switches latched into frame and tailFrame
 // - flushed tracks transient ring bytes already flushed by earlier parts
@@ -825,8 +843,10 @@ struct CommandChecksum {
     u32 parts[8];
 };
 CommandChecksum commandChecksum;
+#ifdef GTASA_3DS_TEST_HARNESS
 // The compare alternates parts, not world paths
 bool compareParts;
+#endif
 // Split first command part after 48 draws, then every 192 up to 6
 const unsigned PARTS_FIRST_DRAWS = 48;
 const unsigned PARTS_STEP_DRAWS = 192;
@@ -846,16 +866,22 @@ const u32 BEGIN_CLEAR_COLOUR = 0x000000ff;
 // - unitOff: disables texture unit 1 fog sampling in direct draws
 struct GpuCostSwitches {
     unsigned passesOff;
+#ifdef GTASA_3DS_TEST_HARNESS
     unsigned viewSide;
     int fillScreens;
     int worldWanted;
     int world;
+#endif
     bool unitOff;
 };
+#ifdef GTASA_3DS_TEST_HARNESS
 GpuCostSwitches gpuCost = {0, 1000, 0, 0, 0, false};
 enum WorldVariant { WORLD_START, WORLD_APART, WORLD_SHORT };
 // The fill colour: white at alpha 16
 const RwUInt32 FILL_COLOUR = 0x10ffffff;
+#else
+GpuCostSwitches gpuCost = {0, false};
+#endif
 // BufInfo_Init's base: buffer offsets count from it
 const u32 BUFFER_BASE = 0x18000000;
 // World buffer: stride 32, 5 attributes, loaders 0-4
@@ -1138,8 +1164,10 @@ struct RenderContext {
     SceneStats frameStats;
     SceneStats sceneTotals;
     unsigned droppedDraws;
+#ifdef GTASA_3DS_TEST_HARNESS
     u32 frameDrawOrder;
     unsigned frameDrawCount;
+#endif
     PathFigures pathFigures;
     DrawSubmitted submitted;
     ComponentStats components;
@@ -1199,6 +1227,7 @@ struct FarLightsHeader {
     RwUInt8 pad;
     RwRGBAReal ambient;
 };
+#ifdef GTASA_3DS_TEST_HARNESS
 struct FarVerifyStats {
     unsigned frames;
     unsigned recorded;
@@ -1212,6 +1241,7 @@ struct FarVerifyStats {
     unsigned long long words;
     unsigned long long replayTicks;
 };
+#endif
 const size_t FAR_RECORD_CAPACITY = 384 * 1024;
 const u32 FAR_BUFFER_WORDS = 128 * 1024;
 const u32 FAR_WORDS_PER_OBJECT_RESERVE = 64;
@@ -1234,7 +1264,9 @@ struct FarListStats {
     unsigned long long waitTicks;
 };
 struct FarVerifyState {
+#ifdef GTASA_3DS_TEST_HARNESS
     bool enabled;
+#endif
     bool recording;
     bool recordingPaused;
     bool broken;
@@ -1249,9 +1281,11 @@ struct FarVerifyState {
     unsigned long long jobReplayTicks;
     unsigned listMode;
     unsigned wordReserve;
+#ifdef GTASA_3DS_TEST_HARNESS
     unsigned frame;
     unsigned totalFrames;
     unsigned mismatchLogs;
+#endif
     unsigned recordCount;
     unsigned drawCount;
     unsigned atomicCount;
@@ -1261,8 +1295,10 @@ struct FarVerifyState {
     u32 *writerBuffer;
     u32 writerOffset;
     u32 writerSize;
+#ifdef GTASA_3DS_TEST_HARNESS
     u32 *mainBuffer;
     u32 mainOffset;
+#endif
     RenderContext start;
     RenderContext context;
     C3D_FVec startFloats[C3D_FVUNIF_COUNT];
@@ -1271,7 +1307,9 @@ struct FarVerifyState {
     C3D_IVec ints[C3D_IVUNIF_COUNT];
     u16 startBools;
     u16 bools;
+#ifdef GTASA_3DS_TEST_HARNESS
     FarVerifyStats stats;
+#endif
     FarListStats listStats;
 };
 FarVerifyState farVerify;
@@ -1292,7 +1330,9 @@ void FarBreak(FarBreakReason reason)
     farVerify.broken = true;
     farVerify.lastRecordedStateValid = false;
     farVerify.recordedLightsSynced = false;
+#ifdef GTASA_3DS_TEST_HARNESS
     farVerify.stats.breaks[reason]++;
+#endif
     if (farVerify.listMode) {
         farVerify.listStats.breaks++;
         farVerify.listStats.breaksByReason[reason]++;
@@ -2167,6 +2207,7 @@ bool DrawDirect(RenderContext &c, const PortWorldMesh &mesh)
     return WriteDirect(c, mesh, geometry);
 }
 
+#ifdef GTASA_3DS_TEST_HARNESS
 // Hash the completed frame's colour buffer across 8 50-column screen strips:
 // - safe to read here because C3D_FrameBegin ensures the GPU finished rendering
 void LogCompareHash(RenderContext &c)
@@ -2193,6 +2234,7 @@ void LogCompareHash(RenderContext &c)
              parts.count);
     PortDiagEvent("draw compare", detail);
 }
+#endif
 
 void BindTexture(RenderContext &c, int unit, C3D_Tex *texture);
 
@@ -2200,11 +2242,13 @@ void BindTexture(RenderContext &c, int unit, C3D_Tex *texture);
 // - clearing activeProgram forces rebind on use; rebinding unit 1 refreshes citro3d
 void BeginCostFrame(RenderContext &c)
 {
+#ifdef GTASA_3DS_TEST_HARNESS
     if (gpuCost.worldWanted != gpuCost.world) {
         gpuCost.world = gpuCost.worldWanted;
         if (c.activeProgram == PROGRAM_WORLD)
             c.activeProgram = PROGRAM_NONE;
     }
+#endif
     bool unitOff = !PortDrawPassOn(PORT_PASS_FOG) && !PortDrawPassOn(PORT_PASS_FOG_UNIT);
     if (unitOff != gpuCost.unitOff) {
         gpuCost.unitOff = unitOff;
@@ -2242,6 +2286,7 @@ void BeginDirectFrame(RenderContext &c)
         c.direct.refused = true;
         PortDiagFailure("direct draws", "citro3d context layout", 0);
     }
+#ifdef GTASA_3DS_TEST_HARNESS
     if (compare.pending)
         LogCompareHash(c);
     compare.pending = compare.set && compare.label >= 0;
@@ -2251,15 +2296,24 @@ void BeginDirectFrame(RenderContext &c)
     c.direct.frame = (worldCompare ? compare.direct : c.direct.enabled) && !c.direct.refused;
     im2dBuffer = compare.set && compareIm2D ? compare.direct : im2dEnabled;
     parts.frame = compare.set && compareParts ? compare.direct : parts.enabled;
+#else
+    c.direct.frame = c.direct.enabled && !c.direct.refused;
+    im2dBuffer = im2dEnabled;
+    parts.frame = parts.enabled;
+#endif
     parts.count = 0;
     parts.tailFrame = parts.tail;
     parts.tailSent = 0;
     parts.nextDraws = PARTS_FIRST_DRAWS;
     parts.flushed = 0;
+#ifdef GTASA_3DS_TEST_HARNESS
     c.frameDrawOrder = 2166136261u;
     c.frameDrawCount = 0;
+#endif
     BeginCostFrame(c);
+#ifdef GTASA_3DS_TEST_HARNESS
     compare.set = false;
+#endif
     c.direct.stageValid = 0;
     c.direct.bufferValid = false;
     c.direct.lost = false;
@@ -2267,12 +2321,19 @@ void BeginDirectFrame(RenderContext &c)
 
 inline void NoteDraw(RenderContext &c, u32 primitive, u32 count, const void *data)
 {
+#ifdef GTASA_3DS_TEST_HARNESS
     if (!compare.pending)
         return;
     const u32 words[3] = {primitive, count, (u32)data};
     for (int i = 0; i < 3; i++)
         c.frameDrawOrder = (c.frameDrawOrder ^ words[i]) * 16777619u;
     c.frameDrawCount++;
+#else
+    (void)c;
+    (void)primitive;
+    (void)count;
+    (void)data;
+#endif
 }
 
 void BindTexture(RenderContext &c, int unit, C3D_Tex *texture);
@@ -3838,10 +3899,12 @@ void MarkWorldUniforms()
 
 shaderProgram_s *WorldVariantProgram()
 {
+#ifdef GTASA_3DS_TEST_HARNESS
     if (gpuCost.world == WORLD_APART)
         return &worldApartProgram;
     if (gpuCost.world == WORLD_SHORT)
         return &worldShortProgram;
+#endif
     return &worldProgram;
 }
 
@@ -3949,7 +4012,11 @@ void ApplyScissor(RenderContext &c, bool squeezed)
         mode = SCISSOR_OFFSCREEN_BORDER;
         width = c.view.offscreenWidth;
         height = c.view.offscreenHeight;
+#ifdef GTASA_3DS_TEST_HARNESS
     } else if (squeezed && gpuCost.viewSide >= 1000) {
+#else
+    } else if (squeezed) {
+#endif
         mode = SCISSOR_SQUEEZED;
     }
     if (c.native.scissorValid && c.native.scissorMode == mode &&
@@ -4176,8 +4243,13 @@ bool AllocateTopTargetsForMode(int targetMode)
 
 void UpdateStereoDesiredState()
 {
+#ifdef GTASA_3DS_TEST_HARNESS
     bool effectiveEnabled = stereoOverrideActive ? stereoOverrideEnabled : stereoHostEnabled;
     float rawSlider = stereoOverrideActive ? stereoOverrideSlider : osGet3DSliderState();
+#else
+    bool effectiveEnabled = stereoHostEnabled;
+    float rawSlider = osGet3DSliderState();
+#endif
     if (stereoState.enabled != effectiveEnabled)
         PortStereoSetEnabled(stereoState, effectiveEnabled);
     bool wasStereoActive = stereoState.active;
@@ -4223,9 +4295,11 @@ bool InitializeGraphics()
     wideOutputSupported = DetectWideOutputSupport();
     wideSuspended = false;
     suppressedTop2DMode = -1;
+#ifdef GTASA_3DS_TEST_HARNESS
     stereoOverrideActive = false;
     stereoOverrideEnabled = false;
     stereoOverrideSlider = 0.0f;
+#endif
     UpdateStereoDesiredState();
     int initialTop2D = PortTop2DResolveEffectiveMode(PortVfxGetTop2DMode(), stereoState.active, wideOutputSupported);
     if (!AllocateTopTargetsForMode(initialTop2D)) {
@@ -4296,6 +4370,7 @@ bool InitializeGraphics()
     grassProgramReady = grassProgramReady && grassBendUniform >= 0;
     if (!grassProgramReady)
         PortDiagFailure("renderer init", "grass shader", 0);
+#ifdef GTASA_3DS_TEST_HARNESS
     worldVariantReady[WORLD_START] = true;
     worldVariantReady[WORLD_APART] =
         im2dDvlb->numDVLE > DVLE_WORLD_APART && shaderProgramInit(&worldApartProgram) == 0 &&
@@ -4303,6 +4378,7 @@ bool InitializeGraphics()
     worldVariantReady[WORLD_SHORT] =
         im2dDvlb->numDVLE > DVLE_WORLD_SHORT && shaderProgramInit(&worldShortProgram) == 0 &&
         shaderProgramSetVsh(&worldShortProgram, PortShaderEntry(im2dDvlb, DVLE_WORLD_SHORT)) == 0;
+#endif
     pedProgramReady = im2dDvlb->numDVLE > DVLE_PED && shaderProgramInit(&pedProgram) == 0 &&
                       shaderProgramSetVsh(&pedProgram, PortShaderEntry(im2dDvlb, DVLE_PED)) == 0;
     if (!pedProgramReady)
@@ -4316,6 +4392,7 @@ bool InitializeGraphics()
     if (shaderInstanceGetUniformLocation(im2dProgram.vertexShader, "stereoParams") != worldUniforms.stereoParams ||
         im2dDepthParamsUniform < 0)
         PortDiagFailure("renderer init", "im2d shader uniform mismatch", 0);
+#ifdef GTASA_3DS_TEST_HARNESS
     if (worldVariantReady[WORLD_APART]) {
         shaderInstance_s *avsh = worldApartProgram.vertexShader;
         bool match = shaderInstanceGetUniformLocation(avsh, "projection") == worldUniforms.projection &&
@@ -4342,6 +4419,7 @@ bool InitializeGraphics()
             PortDiagFailure("renderer init", "world short uniform mismatch", 0);
         }
     }
+#endif
     if (pedProgramReady) {
         bool match =
             shaderInstanceGetUniformLocation(pedProgram.vertexShader, "projection") == worldUniforms.projection &&
@@ -4577,8 +4655,10 @@ void ShutdownGraphics()
     shaderProgramFree(&worldProgram);
     shaderProgramFree(&grassProgram);
     // shaderProgramFree safely ignores zero-initialized optional shader programs that failed to load
+#ifdef GTASA_3DS_TEST_HARNESS
     shaderProgramFree(&worldApartProgram);
     shaderProgramFree(&worldShortProgram);
+#endif
     UnbindPedLightEnv(mainContext);
     shaderProgramFree(&pedProgram);
     pedProgramReady = false;
@@ -4591,8 +4671,10 @@ void ShutdownGraphics()
         DVLB_Free(skinDvlb);
         skinDvlb = NULL;
     }
+#ifdef GTASA_3DS_TEST_HARNESS
     worldVariantReady[WORLD_APART] = worldVariantReady[WORLD_SHORT] = false;
     gpuCost.world = gpuCost.worldWanted = WORLD_START;
+#endif
     grassProgramReady = false;
     DVLB_Free(im2dDvlb);
     mainContext.activeProgram = PROGRAM_NONE;
@@ -4629,9 +4711,11 @@ void ShutdownGraphics()
     stereo3dReplayedThisFrame = false;
     stereoFarBufferUsedThisFrame = false;
     stereoReplaying = false;
+#ifdef GTASA_3DS_TEST_HARNESS
     stereoOverrideActive = false;
     stereoOverrideEnabled = false;
     stereoOverrideSlider = 0.0f;
+#endif
     postActiveTarget = NULL;
     postActiveEye = -1;
     postStereoWas2dRecording = false;
@@ -5399,6 +5483,7 @@ bool DeferColourFilter(RenderContext &c, RwPrimitiveType type, const RwIm2DVerte
     return true;
 }
 
+#if defined(GTASA_3DS_TEST_HARNESS) || GTASA_3DS_RENDER_DEBUG > 0
 // Mode 9: one opaque 6x6 patch at x
 void DrawDebugPatch(RenderContext &c, float x, RwUInt32 color)
 {
@@ -5413,7 +5498,9 @@ void DrawDebugPatch(RenderContext &c, float x, RwUInt32 color)
     }
     C3D_ImmDrawEnd();
 }
+#endif
 
+#ifdef GTASA_3DS_TEST_HARNESS
 // Shrink active 3D viewport about its center to isolate fill-rate cost without changing geometry
 void ApplyViewSide()
 {
@@ -5466,6 +5553,9 @@ void DrawFillScreens(RenderContext &c)
     c.state = saved;
     c.stateDirty = STATE_DIRTY_ALL;
 }
+#else
+inline void ApplyViewSide() {}
+#endif
 
 // Draw the pending filter: frame * (1 + k)
 // - blend: dst * colour + dst, alpha kept
@@ -5525,12 +5615,14 @@ void FlushColourFilter(RenderContext &c)
     }
     if (RENDER_DEBUG)
         memcpy(debugFilter.k, c.colourFilter.k, sizeof(debugFilter.k));
+#if defined(GTASA_3DS_TEST_HARNESS) || GTASA_3DS_RENDER_DEBUG > 0
     // Mode 9: quad colours as corner patches
     if (RENDER_DEBUG == 9) {
         C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
         for (unsigned quad = 0; quad < debugFilter.quads && ReserveCommands(c, 6); quad++)
             DrawDebugPatch(c, 8.0f * quad, debugFilter.quad[quad]);
     }
+#endif
     c.state = saved;
     c.stateDirty = STATE_DIRTY_ALL;
 }
@@ -6446,6 +6538,30 @@ void PortRenderSetVramTexEnabled(bool enabled)
     }
 }
 
+void PortGpuSetExplicitFlush(bool explicitOnly)
+{
+    explicitFlush = explicitOnly;
+    PortCountersSetExplicitFlush(explicitOnly);
+}
+
+void PortGpuFlush(const void *data, size_t bytes)
+{
+    if (!data || !bytes)
+        return;
+    unsigned long long start = PortCountersNow();
+    GSPGPU_FlushDataCache(data, bytes);
+    PortCountersGpuFlush(start);
+}
+
+void PortGpuFrameFlush()
+{
+    if (explicitFlush)
+        return;
+    unsigned long long start = PortCountersNow();
+    FlushLinearHeap();
+    PortCountersGpuBlanket(start);
+}
+
 void PortRenderSetDirectDraws(bool enabled)
 {
     mainContext.direct.enabled = enabled;
@@ -6472,6 +6588,7 @@ void PortDrawPassSet(int pass, bool on)
         gpuCost.passesOff |= 1u << pass;
 }
 
+#ifdef GTASA_3DS_TEST_HARNESS
 void PortRenderSetViewSide(unsigned thousandths)
 {
     gpuCost.viewSide = thousandths < 1000 ? thousandths : 1000;
@@ -6481,6 +6598,7 @@ void PortRenderSetFillScreens(int screens)
 {
     gpuCost.fillScreens = screens > 0 ? screens : 0;
 }
+#endif
 
 // Stage vertex-path override for the next frame; returns false on invalid inputs
 bool PortRenderSetVertexPath(int part, int value)
@@ -6553,6 +6671,7 @@ void PortRenderGeometryGone(const void *storage, size_t bytes)
     }
 }
 
+#ifdef GTASA_3DS_TEST_HARNESS
 bool PortRenderSetWorldVariant(int variant)
 {
     if (variant < WORLD_START || variant > WORLD_SHORT || !worldVariantReady[variant])
@@ -6560,6 +6679,7 @@ bool PortRenderSetWorldVariant(int variant)
     gpuCost.worldWanted = variant;
     return true;
 }
+#endif
 
 void PortRenderSetIm2DBuffer(bool enabled)
 {
@@ -6567,10 +6687,12 @@ void PortRenderSetIm2DBuffer(bool enabled)
     im2dBuffer = enabled;
 }
 
+#ifdef GTASA_3DS_TEST_HARNESS
 void PortRenderCompareIm2D(bool im2d)
 {
     compareIm2D = im2d;
 }
+#endif
 
 void PortRenderCountIm3DType(RwPrimitiveType type)
 {
@@ -6690,6 +6812,7 @@ RwUInt32 PortRenderFrameSerial()
     return frameSerial;
 }
 
+#ifdef GTASA_3DS_TEST_HARNESS
 // Schedule A/B path override for the next frame; non-negative labels log colour-buffer hashes
 void PortRenderCompareFrame(int label, bool directPath)
 {
@@ -6697,6 +6820,7 @@ void PortRenderCompareFrame(int label, bool directPath)
     compare.label = label;
     compare.direct = directPath;
 }
+#endif
 
 void PortRenderSetCommandParts(bool enabled)
 {
@@ -6713,10 +6837,12 @@ void PortRenderSetCommandChecksum(bool enabled)
     memset(commandChecksum.parts, 0, sizeof(commandChecksum.parts));
 }
 
+#ifdef GTASA_3DS_TEST_HARNESS
 void PortRenderCompareParts(bool enabled)
 {
     compareParts = enabled;
 }
+#endif
 
 void PortRenderSetPartTail(bool enabled)
 {
@@ -6901,7 +7027,11 @@ bool PortRenderWheelSetsReady()
     if (world && rwLinkListGetFirstLLLink(&world->lightList) != rwLinkListGetTerminator(&world->lightList))
         return false;
     // The apart world shader reads per-draw matrices and has no wheelRows uniform
+#ifdef GTASA_3DS_TEST_HARNESS
     return wheelRowsUniform >= 0 && gpuCost.world != WORLD_APART;
+#else
+    return wheelRowsUniform >= 0;
+#endif
 }
 
 bool PortRenderTextureAlpha(RwTexture *texture)
@@ -8056,6 +8186,7 @@ void ReportFarList()
     memset(&stats, 0, sizeof(stats));
 }
 
+#ifdef GTASA_3DS_TEST_HARNESS
 void ReportFarVerify()
 {
     FarVerifyStats &stats = farVerify.stats;
@@ -8086,9 +8217,11 @@ void ReportFarVerify()
     PortDiagEvent("far verify", detail);
     memset(&stats, 0, sizeof(stats));
 }
+#endif
 
 }  // namespace
 
+#ifdef GTASA_3DS_TEST_HARNESS
 void PortRenderSetFarVerify(bool enabled)
 {
     farVerify.enabled = enabled;
@@ -8112,6 +8245,7 @@ void PortRenderSetFarList(int mode)
     farVerify.projectionDirty = false;
     memset(&farVerify.listStats, 0, sizeof(farVerify.listStats));
 }
+#endif
 
 void PortRenderFarBegin()
 {
@@ -8124,23 +8258,36 @@ void PortRenderFarBegin()
     bool stereoBlocked =
         stereoReplaying || stereo2dSlices.active || mainContext.view.eyes > 1 ||
         (stereoOutputActive && (stereoPhase != STEREO_PHASE_3D || stereo3dReplayedThisFrame ||
-                                !stereo3dSlices.active || stereoFarBufferUsedThisFrame ||
-                                (farVerify.enabled && !farVerify.listMode)));
+                                !stereo3dSlices.active || stereoFarBufferUsedThisFrame
+#ifdef GTASA_3DS_TEST_HARNESS
+                                || (farVerify.enabled && !farVerify.listMode)
+#endif
+                                ));
     if (stereoBlocked)
         return;
+#ifdef GTASA_3DS_TEST_HARNESS
     if (farVerify.enabled) {
         farVerify.frame = farVerify.totalFrames++;
         farVerify.stats.frames++;
     }
+#endif
     if (farVerify.listMode)
         farVerify.listStats.frames++;
     PortFarBeginState beginState = {
+#ifdef GTASA_3DS_TEST_HARNESS
         farVerify.enabled,
+#else
+        false,
+#endif
         farVerify.listMode,
         farVerify.core2Available,
         stereoBlocked,
         mainContext.direct.frame,
+#ifdef GTASA_3DS_TEST_HARNESS
         compare.pending,
+#else
+        false,
+#endif
         PortDrawPassOn(PORT_PASS_FAR),
         DefaultVertexPath(),
         mainContext.view.offscreenTarget != NULL,
@@ -8189,8 +8336,10 @@ void PortRenderFarBegin()
     memcpy(farVerify.startFloats, mainContext.floatUniforms, sizeof(farVerify.startFloats));
     memcpy(farVerify.startInts, mainContext.intUniforms, sizeof(farVerify.startInts));
     farVerify.startBools = *mainContext.boolUniforms;
+#ifdef GTASA_3DS_TEST_HARNESS
     farVerify.mainBuffer = *mainContext.writer.buffer;
     farVerify.mainOffset = PortGpuWords(mainContext.writer);
+#endif
 }
 
 void PortRenderFarEnd()
@@ -8208,6 +8357,7 @@ void PortRenderFarEnd()
             FlushDirtyFarProjection();
         else
             farVerify.projectionDirty = false;
+#ifdef GTASA_3DS_TEST_HARNESS
     } else if (farVerify.enabled && farVerify.recording && !farVerify.broken) {
         ResetFarContext();
         unsigned long long started = PortCountersNow();
@@ -8254,14 +8404,17 @@ void PortRenderFarEnd()
                 }
             }
         }
+#endif
     } else {
         farVerify.recording = false;
         farVerify.projectionDirty = false;
     }
     if (farVerify.listMode && farVerify.listStats.frames >= 300)
         ReportFarList();
+#ifdef GTASA_3DS_TEST_HARNESS
     if (farVerify.enabled && farVerify.stats.frames >= 300)
         ReportFarVerify();
+#endif
 }
 
 bool PortRenderFarCanSubmitAtomic()
@@ -9736,7 +9889,9 @@ RwBool RasterShow(void *, void *, RwInt32)
         CollectFarList();
         PortSkinJobsEnd();
         FlushColourFilter(mainContext);
+#ifdef GTASA_3DS_TEST_HARNESS
         DrawFillScreens(mainContext);
+#endif
         ExitDirect(mainContext);
         UnbindPedLightEnv(mainContext);
         // Flush only transient ring bytes written since the last mid-frame command part
@@ -10787,6 +10942,7 @@ uint32_t PortRenderSubstitutedNow()
     return substitutedNow;
 }
 
+#ifdef GTASA_3DS_TEST_HARNESS
 void PortRenderRefuseEtcForMs(uint32_t durationMs)
 {
     if (!durationMs) {
@@ -10811,6 +10967,12 @@ bool PortRenderRefusingEtc()
 {
     return refuseEtcUntilTick != 0 && svcGetSystemTick() < refuseEtcUntilTick;
 }
+#else
+bool PortRenderRefusingEtc()
+{
+    return false;
+}
+#endif
 
 bool Port3dsRefillEtcRaster(RwRaster *raster, int width, int height, int levels, bool alpha, bool etc1a4,
                             const void *payload, size_t payloadBytes)
@@ -11046,7 +11208,9 @@ void PortRenderSetStereoEnabled(bool enabled)
 {
     bool changed = stereoHostEnabled != enabled;
     stereoHostEnabled = enabled;
+#ifdef GTASA_3DS_TEST_HARNESS
     if (!stereoOverrideActive)
+#endif
         PortStereoSetEnabled(stereoState, stereoHostEnabled);
     if (changed && graphicsOpen) {
         char stereoDetail[96];
@@ -11066,12 +11230,14 @@ float PortRenderStereoSlider()
     return stereoState.slider;
 }
 
+#ifdef GTASA_3DS_TEST_HARNESS
 void PortRenderSetStereoOverride(bool active, bool enabled, float slider)
 {
     stereoOverrideActive = active;
     stereoOverrideEnabled = enabled;
     stereoOverrideSlider = PortStereoClampSlider(slider);
 }
+#endif
 
 unsigned PortRenderStereoReplayUs()
 {
@@ -11794,6 +11960,3 @@ extern "C" Result __wrap_GX_ProcessCommandList(u32 *buffer, u32 size, u8 flags)
     }
     return __real_GX_ProcessCommandList(buffer, size, flags);
 }
-
-void PortRenderSetOpaqueSort(bool) {}
-void PortRenderSetEarlyDepth(bool) {}

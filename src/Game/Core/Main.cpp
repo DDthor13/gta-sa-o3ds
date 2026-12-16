@@ -869,7 +869,7 @@ void Render2dStuff()
     CPickups::RenderPickUpText();
     PORT_RENDER(PORT_RENDER_TEXT, RenderFontBuffer());
     CFont::SetDetails(HudFont);
-#ifdef PLATFORM_3DS
+#if defined(PLATFORM_3DS) && defined(GTASA_3DS_TEST_HARNESS)
     extern void PortTestDrawIm2DLines();
     PortTestDrawIm2DLines();
 #endif

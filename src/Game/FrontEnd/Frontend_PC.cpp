@@ -43,17 +43,6 @@ const int32 SETTINGS_FILE_VERSION = 6;
 #include <string.h>
 #include <time.h>
 #include <windows.h>
-#ifdef PLATFORM_3DS
-#include <sys/stat.h>
-#include "bottom_brightness_3ds.h"
-#include "bottom_ui_3ds.h"
-#include "frame_limit_3ds.h"
-#include "ui_typography_3ds.h"
-#include "updater_3ds.h"
-#include "vfx_settings_3ds.h"
-bool PortStatPath(const char *path, struct stat *info);
-int32 GetFrameLimit();
-#endif
 
 static bool8 GetFxaaSetting();  // the port's FXAA setting, for the Antialiasing setting (below)
 
@@ -150,59 +139,6 @@ static const int ControllerActionsAvailableInCar[NUM_REDEFINE_CAR_ACTIONS] = {CO
                                                         CONT_TURRETRIGHT,
                                                         CONT_TURRETUP,
                                                         CONT_TURRETDOWN};
-#endif
-
-#ifdef PLATFORM_3DS
-// Layout constants for the 400x240 scrollable controls list on 3DS:
-// - Displays 14 rows of 24 units using uniform height so columns share baselines.
-// - Scales wide labels down uniformly instead of clipping or crushing horizontally.
-#define PORT_REDEFINE_ROWS 14
-#define PORT_REDEFINE_LIST_Y 52
-#define PORT_REDEFINE_LINE 24
-#define PORT_REDEFINE_BAR_TOP 1
-#define PORT_REDEFINE_SCALE_Y 1.35f
-#define PORT_REDEFINE_LABEL_SCALE_X 0.78f
-#define PORT_REDEFINE_LABEL_WIDTH 300.0f
-#define PORT_REDEFINE_BINDINGS_X 360.0f
-#define PORT_REDEFINE_BINDING_SCALE_X 0.74f
-#define PORT_REDEFINE_BINDING_WIDTH 240.0f
-#define PORT_REDEFINE_SCROLL_X 610.0f
-static int PortRedefineFirstRow;
-
-// First row shown, keeping the cursor in view
-static int PortRedefineFirst(int selection, int rows)
-{
-    if (selection < PortRedefineFirstRow)
-        PortRedefineFirstRow = selection;
-    if (selection >= PortRedefineFirstRow + PORT_REDEFINE_ROWS)
-        PortRedefineFirstRow = selection - PORT_REDEFINE_ROWS + 1;
-    if (PortRedefineFirstRow > rows - PORT_REDEFINE_ROWS)
-        PortRedefineFirstRow = rows - PORT_REDEFINE_ROWS;
-    if (PortRedefineFirstRow < 0)
-        PortRedefineFirstRow = 0;
-    return PortRedefineFirstRow;
-}
-
-// Shrink both X and Y uniformly so text fits within width.
-static void PortRedefineFit(char *text, float scaleX, float scaleY, float width)
-{
-    CFont::SetScale(scaleX, scaleY);
-    float used = text ? CFont::GetStringWidth(text, true, false) : 0.0f;
-    PortUiFitScaleUniform(width, used, &scaleX, &scaleY);
-    CFont::SetScale(scaleX, scaleY);
-}
-
-// Keep right-aligned footer hints on one line without colliding with BACK.
-static void PortPrintHelperFooter(char *text, float baseSx, float baseSy, float maxWidth, float x, float bottomY)
-{
-    float sx = baseSx;
-    float sy = baseSy;
-    CFont::SetScaleLang(sx, sy);
-    float used = text ? CFont::GetStringWidth(text, true, false) : 0.0f;
-    PortUiFitScaleUniform(maxWidth, used, &sx, &sy);
-    CFont::SetScaleLang(sx, sy);
-    CFont::PrintStringFromBottom(x, bottomY, text);
-}
 #endif
 
 // PcSaveHelper's error codes come in groups, each with its own error screen
@@ -538,25 +474,7 @@ void CMenuManager::LoadSettings()
 
     CFileMgr::SetDir("");
 #ifdef PLATFORM_3DS
-    // Sync persisted frame limiter and stereoscopic 3D toggle to the renderer at startup.
-    extern bool8 GetStereo3D();
-    GetStereo3D();
-    int32 frameLimit = GetFrameLimit();
-    m_PrefsFrameLimiter = frameLimit == 30;
-    RsGlobal.maxFPS = frameLimit;
-    PortRenderSetFrameLimit(frameLimit);
-    // Sync persisted visual effects toggles before particle and vehicle TXDs load.
-    GetVfxBloom();
-    GetVfxRealTimeShadow();
-    GetVfxFragLighting();
-    GetVfxStencilShadows();
-    GetVfxMatFxEnv();
-    GetVfxHqTextures();
-    GetVfxGpuSkinning();
-    GetBottomScreenMode();
-    GetTopHudMode();
-    GetTop2DMode();
-    GetBottomBrightness();
+    PortFrontendOnLoadSettings(this);
 #endif
 }
 
@@ -572,53 +490,10 @@ void CMenuManager::ResetHelperText()
     DefaultsFadeCounter = HELPER_FADE_START;
 }
 
-#ifdef PLATFORM_3DS
-// Supported 3DS gameplay frame rate caps backed by 2 or 3 VBlank intervals.
-static const int32 FrameLimits[] = {30, 20};
-static int32 ChosenFrameLimit = -1;
-
-bool ReadRegistryNumber(const char *name, int32 *value);
+bool ReadRegistryNumber(const char *name, int32 *value);  // osw.cpp's (osw_linux.cpp's): a REG_SZ or a REG_DWORD
 LONG WriteRegistryString(const char *name, const char *value);
 
-static void SetFrameLimit(int32 limit)
-{
-    ChosenFrameLimit = Port3dsSanitizeFrameLimit(limit);
-    FrontEndMenuManager.m_PrefsFrameLimiter = ChosenFrameLimit == FrameLimits[0];
-    RsGlobal.maxFPS = ChosenFrameLimit;
-    PortRenderSetFrameLimit(ChosenFrameLimit);
-    char value[16];
-    sprintf(value, "%d", (int)ChosenFrameLimit);
-    WriteRegistryString("FrameLimit", value);
-}
-
-int32 GetFrameLimit()
-{
-    if (ChosenFrameLimit < 0)
-    {
-        int32 value = FrameLimits[0];
-        if (!ReadRegistryNumber("FrameLimit", &value))
-            value = FrameLimits[0];
-        ChosenFrameLimit = Port3dsSanitizeFrameLimit(value);
-    }
-    return ChosenFrameLimit;
-}
-
-static void ChangeFrameLimit(int32 step)
-{
-    int32 limit = GetFrameLimit();
-    int32 next = step == 0 ? limit : Port3dsCycleFrameLimit(limit);
-    const int32 count = (int32)(sizeof(FrameLimits) / sizeof(FrameLimits[0]));
-    for (int32 i = 0; i < count; i++)
-    {
-        if (FrameLimits[i] == next)
-        {
-            SetFrameLimit(FrameLimits[i]);
-            return;
-        }
-    }
-    SetFrameLimit(FrameLimits[0]);
-}
-#else
+#ifndef PLATFORM_3DS
 // The frame limit (#4932, GTA_FIXES; the user's choice, 2026-12-03): Display Setup's "Frame Limiter" cycles through
 // these, 0 uncapped. gta_sa.set keeps PC's on/off byte, m_PrefsFrameLimiter: on is 30 (PC's RsGlobal.maxFPS, what
 // PC's limiter gives), off any other; the other limits are kept beside the settings PC keeps in the registry
@@ -626,9 +501,6 @@ static void ChangeFrameLimit(int32 step)
 // 30, with it off the registry's limit (uncapped if none)
 static const int32 FrameLimits[] = {25, 30, 60, 90, 120, 140, 300, 0};
 static int32 ChosenFrameLimit = -1;  // the registry's, read once
-
-bool ReadRegistryNumber(const char *name, int32 *value);  // osw.cpp's (osw_linux.cpp's): a REG_SZ or a REG_DWORD
-LONG WriteRegistryString(const char *name, const char *value);
 
 int32 GetFrameLimit()
 {
@@ -790,236 +662,6 @@ static void SetSmoothGradients(bool8 on)
     WriteRegistryString("SmoothGradients", on ? "1" : "0");
 }
 
-#ifdef PLATFORM_3DS
-static int8 ChosenFpsCounter = -1;
-
-bool8 GetFpsCounter()
-{
-    if (ChosenFpsCounter < 0)
-    {
-        int32 value = 0;
-        ChosenFpsCounter = 0;
-        if (ReadRegistryNumber("FpsCounter", &value) && value != 0)
-            ChosenFpsCounter = 1;
-    }
-    return ChosenFpsCounter != 0;
-}
-
-void SetFpsCounter(bool8 on)
-{
-    ChosenFpsCounter = on ? 1 : 0;
-    WriteRegistryString("FpsCounter", on ? "1" : "0");
-}
-
-static int8 ChosenStereo3D = -1;
-
-bool8 GetStereo3D()
-{
-    if (ChosenStereo3D < 0)
-    {
-        int32 value = 0;
-        ChosenStereo3D = 0;
-        if (ReadRegistryNumber("Stereo3D", &value) && value != 0)
-            ChosenStereo3D = 1;
-        extern void PortRenderSetStereoEnabled(bool enabled);
-        PortRenderSetStereoEnabled(ChosenStereo3D != 0);
-    }
-    return ChosenStereo3D != 0;
-}
-
-void SetStereo3D(bool8 on)
-{
-    ChosenStereo3D = on ? 1 : 0;
-    WriteRegistryString("Stereo3D", on ? "1" : "0");
-    extern void PortRenderSetStereoEnabled(bool enabled);
-    PortRenderSetStereoEnabled(on != 0);
-}
-
-static int8 ChosenVfxBloom = -1;
-static int8 ChosenVfxRealTimeShadow = -1;
-static int8 ChosenVfxFragLighting = -1;
-static int8 ChosenVfxStencilShadows = -1;
-static int8 ChosenVfxMatFxEnv = -1;
-static int8 ChosenVfxHqTextures = -1;
-// Hardware GPU skinning toggle, enabled by default when no settings entry exists.
-static int8 ChosenVfxGpuSkinning = -1;
-
-static bool8 ReadVfxSetting(int8 *cached, const char *key, void (*sync)(bool), bool8 defaultOn = false)
-{
-    if (*cached < 0)
-    {
-        int32 value = 0;
-        *cached = defaultOn ? 1 : 0;
-        if (ReadRegistryNumber(key, &value))
-            *cached = value != 0 ? 1 : 0;
-        sync(*cached != 0);
-    }
-    return *cached != 0;
-}
-
-static void WriteVfxSetting(int8 *cached, const char *key, bool8 on, void (*sync)(bool))
-{
-    *cached = on ? 1 : 0;
-    WriteRegistryString(key, on ? "1" : "0");
-    sync(on != 0);
-}
-
-static void ResetDisplayHudDefaults()
-{
-    SetBottomBrightness(PORT_BOTTOM_BRIGHTNESS_DEFAULT);
-    PortBottomBrightnessSet(PORT_BOTTOM_BRIGHTNESS_DEFAULT, true);
-    SetBottomScreenMode(0);
-    SetTopHudMode(0);
-}
-
-static void ResetGraphicsDefaults()
-{
-    SetFrameLimit(30);
-    SetFpsCounter(false);
-    SetStereo3D(false);
-    SetTop2DMode(0);
-    SetVfxBloom(true);
-    SetVfxRealTimeShadow(true);
-    SetVfxFragLighting(true);
-    SetVfxStencilShadows(false);
-    SetVfxMatFxEnv(true);
-    SetVfxHqTextures(false);
-    SetVfxGpuSkinning(true);
-}
-
-bool8 GetVfxBloom() { return ReadVfxSetting(&ChosenVfxBloom, "Bloom", PortVfxSetBloom, true); }
-void SetVfxBloom(bool8 on) { WriteVfxSetting(&ChosenVfxBloom, "Bloom", on, PortVfxSetBloom); }
-
-bool8 GetVfxRealTimeShadow() { return ReadVfxSetting(&ChosenVfxRealTimeShadow, "RealTimeShadow", PortVfxSetRealTimeShadow, true); }
-void SetVfxRealTimeShadow(bool8 on) { WriteVfxSetting(&ChosenVfxRealTimeShadow, "RealTimeShadow", on, PortVfxSetRealTimeShadow); }
-
-bool8 GetVfxFragLighting() { return ReadVfxSetting(&ChosenVfxFragLighting, "FragLighting", PortVfxSetFragLighting, true); }
-void SetVfxFragLighting(bool8 on) { WriteVfxSetting(&ChosenVfxFragLighting, "FragLighting", on, PortVfxSetFragLighting); }
-
-bool8 GetVfxStencilShadows() { return ReadVfxSetting(&ChosenVfxStencilShadows, "StencilShadows", PortVfxSetStencilShadows, false); }
-void SetVfxStencilShadows(bool8 on) { WriteVfxSetting(&ChosenVfxStencilShadows, "StencilShadows", on, PortVfxSetStencilShadows); }
-
-bool8 GetVfxMatFxEnv() { return ReadVfxSetting(&ChosenVfxMatFxEnv, "MatFxEnv", PortVfxSetMatFxEnv, true); }
-void SetVfxMatFxEnv(bool8 on) { WriteVfxSetting(&ChosenVfxMatFxEnv, "MatFxEnv", on, PortVfxSetMatFxEnv); }
-
-bool8 GetVfxHqTextures() { return ReadVfxSetting(&ChosenVfxHqTextures, "HqTextures", PortVfxSetHqTextures, false); }
-void SetVfxHqTextures(bool8 on) { WriteVfxSetting(&ChosenVfxHqTextures, "HqTextures", on, PortVfxSetHqTextures); }
-
-bool8 GetVfxGpuSkinning() { return ReadVfxSetting(&ChosenVfxGpuSkinning, "GpuSkinning", PortVfxSetGpuSkinning, true); }
-void SetVfxGpuSkinning(bool8 on) { WriteVfxSetting(&ChosenVfxGpuSkinning, "GpuSkinning", on, PortVfxSetGpuSkinning); }
-
-static int8 ChosenBottomScreenMode = -1;
-static int8 ChosenTopHudMode = -1;
-static int8 ChosenTop2DMode = -1;
-
-int32 GetBottomScreenMode()
-{
-    if (ChosenBottomScreenMode < 0)
-    {
-        int32 value = 0;
-        ChosenBottomScreenMode = 0;
-        if (ReadRegistryNumber("BottomScreen", &value) && value >= 0 && value <= 3)
-            ChosenBottomScreenMode = (int8)value;
-        PortBottomUiSetScreenMode(ChosenBottomScreenMode);
-    }
-    return ChosenBottomScreenMode;
-}
-
-void SetBottomScreenMode(int32 mode)
-{
-    int32 cleanMode = (mode >= 0 && mode <= 3) ? mode : 0;
-    ChosenBottomScreenMode = (int8)cleanMode;
-    char value[16];
-    sprintf(value, "%d", (int)cleanMode);
-    WriteRegistryString("BottomScreen", value);
-    PortBottomUiSetScreenMode(cleanMode);
-}
-
-int32 GetTopHudMode()
-{
-    if (ChosenTopHudMode < 0)
-    {
-        int32 value = 0;
-        ChosenTopHudMode = 0;
-        if (ReadRegistryNumber("TopHud", &value) && value >= 0 && value <= 2)
-            ChosenTopHudMode = (int8)value;
-        PortBottomUiSetTopHudMode(ChosenTopHudMode);
-    }
-    return ChosenTopHudMode;
-}
-
-void SetTopHudMode(int32 mode)
-{
-    int32 cleanMode = (mode >= 0 && mode <= 2) ? mode : 0;
-    ChosenTopHudMode = (int8)cleanMode;
-    char value[16];
-    sprintf(value, "%d", (int)cleanMode);
-    WriteRegistryString("TopHud", value);
-    PortBottomUiSetTopHudMode(cleanMode);
-}
-
-int32 GetTop2DMode()
-{
-    if (ChosenTop2DMode < 0)
-    {
-        int32 value = 0;
-        ChosenTop2DMode = 0;
-        if (ReadRegistryNumber("Top2DMode", &value) && value >= 0 && value <= 2)
-            ChosenTop2DMode = (int8)value;
-        PortVfxSetTop2DMode(ChosenTop2DMode);
-    }
-    return ChosenTop2DMode;
-}
-
-void SetTop2DMode(int32 mode)
-{
-    int32 cleanMode = (mode >= 0 && mode <= 2) ? mode : 0;
-    ChosenTop2DMode = (int8)cleanMode;
-    char value[16];
-    sprintf(value, "%d", (int)cleanMode);
-    WriteRegistryString("Top2DMode", value);
-    PortVfxSetTop2DMode(cleanMode);
-}
-
-static int32 ChosenBottomBrightness = -1;
-
-int32 GetBottomBrightness()
-{
-    if (ChosenBottomBrightness < 0)
-    {
-        int32 value = PORT_BOTTOM_BRIGHTNESS_DEFAULT;
-        if (ReadRegistryNumber("BottomBrightness", &value))
-        {
-            if (value < PORT_BOTTOM_BRIGHTNESS_MIN)
-                value = PORT_BOTTOM_BRIGHTNESS_MIN;
-            if (value > PORT_BOTTOM_BRIGHTNESS_MAX)
-                value = PORT_BOTTOM_BRIGHTNESS_MAX;
-        }
-        else
-        {
-            value = PORT_BOTTOM_BRIGHTNESS_DEFAULT;
-        }
-        ChosenBottomBrightness = value;
-        PortBottomBrightnessSet(ChosenBottomBrightness, true);
-    }
-    return ChosenBottomBrightness;
-}
-
-void SetBottomBrightness(int32 level)
-{
-    int32 clamped = level;
-    if (clamped < PORT_BOTTOM_BRIGHTNESS_MIN)
-        clamped = PORT_BOTTOM_BRIGHTNESS_MIN;
-    if (clamped > PORT_BOTTOM_BRIGHTNESS_MAX)
-        clamped = PORT_BOTTOM_BRIGHTNESS_MAX;
-    ChosenBottomBrightness = clamped;
-    char value[16];
-    sprintf(value, "%d", (int)clamped);
-    WriteRegistryString("BottomBrightness", value);
-    PortBottomBrightnessSet(clamped, false);
-}
-#endif
-
 // Display Setup > Advanced's "Discord Presence" row (#5599; port/linux/platform/discord_presence.cpp, which keeps
 // it in the registry, the ports' settings.ini, as DiscordPresence)
 bool8 GetDiscordPresence();
@@ -1138,50 +780,16 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
         }
         break;
     case MENUOPT_ONOFF_FRAME:
+#ifdef PLATFORM_3DS
+        PortFrontendChangeFrameLimit(LeftRight < 0 ? -1 : 1);
+#else
         ChangeFrameLimit(LeftRight < 0 ? -1 : 1);  // the frame limit (#4932): Enter steps on as the right arrow does
+#endif
         SaveSettings();
         break;
     case MENUOPT_ONOFF_VSYNC:
         SetVerticalSync(!GetVerticalSync());  // kept in the registry, not gta_sa.set
         break;
-#ifdef PLATFORM_3DS
-    case MENUOPT_ONOFF_FPS_COUNTER:
-        SetFpsCounter(!GetFpsCounter());
-        break;
-    case MENUOPT_ONOFF_STEREO_3D:
-        SetStereo3D(!GetStereo3D());
-        break;
-    case MENUOPT_ONOFF_BLOOM:
-        SetVfxBloom(!GetVfxBloom());
-        break;
-    case MENUOPT_ONOFF_RT_SHADOW:
-        SetVfxRealTimeShadow(!GetVfxRealTimeShadow());
-        break;
-    case MENUOPT_ONOFF_FRAG_LIGHT:
-        SetVfxFragLighting(!GetVfxFragLighting());
-        break;
-    case MENUOPT_ONOFF_STENCIL_SHADOW:
-        SetVfxStencilShadows(!GetVfxStencilShadows());
-        break;
-    case MENUOPT_ONOFF_MATFX_ENV:
-        SetVfxMatFxEnv(!GetVfxMatFxEnv());
-        break;
-    case MENUOPT_ONOFF_HQ_TEXTURES:
-        SetVfxHqTextures(!GetVfxHqTextures());
-        break;
-    case MENUOPT_ONOFF_GPU_SKIN:
-        SetVfxGpuSkinning(!GetVfxGpuSkinning());
-        break;
-    case MENUOPT_3DS_BOTTOM_SCREEN:
-        SetBottomScreenMode((GetBottomScreenMode() + (LeftRight < 0 ? 3 : 1)) % 4);
-        break;
-    case MENUOPT_3DS_TOP_HUD:
-        SetTopHudMode((GetTopHudMode() + (LeftRight < 0 ? 2 : 1)) % 3);
-        break;
-    case MENUOPT_3DS_TOP_2D:
-        SetTop2DMode((GetTop2DMode() + (LeftRight < 0 ? 2 : 1)) % 3);
-        break;
-#endif
     case MENUOPT_ONOFF_SMOOTH_GRADIENTS:
         SetSmoothGradients(!GetSmoothGradients());  // kept in the registry (#5614), not gta_sa.set
         break;
@@ -1310,7 +918,7 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
         {
         case SCR_DISPLAY:
 #ifdef PLATFORM_3DS
-            ResetDisplayHudDefaults();
+            PortFrontendResetDisplayHudDefaults();
 #else
             // Display Setup's Restore Defaults: SetDefaultPreferences resets Advanced's rows with it (the frame
             // limiter's 30), and the Vertical Sync, Discord Presence and Smooth Gradients rows to their default, on
@@ -1321,7 +929,7 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
             break;
         case SCR_DISPLAY_ADVANCED:
 #ifdef PLATFORM_3DS
-            ResetGraphicsDefaults();
+            PortFrontendResetGraphicsDefaults();
 #else
             SetFxaaSetting(false);  // the default, off, as the level's
             RwD3D9ChangeMultiSamplingLevels(m_PrefsAntiAliasing);
@@ -1364,21 +972,6 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
     case MENUOPT_QUITGAME:
         SwitchToNewScreen(SCR_QUITTING_TO_OS);
         break;
-#ifdef PLATFORM_3DS
-    case MENUOPT_UPDATE_OPEN:
-        if (m_MainMenu)
-        {
-            // Save calling screen and option so the update screen returns to its origin.
-            aScreens[SCR_UPDATE].m_nParentScreen = CurrentScreen;
-            aScreens[SCR_UPDATE].m_nParentOption = CurrentOption;
-            SwitchToNewScreen(SCR_UPDATE);
-            PortUpdateStatus status;
-            PortUpdateGetStatus(&status);
-            if (status.state == PORT_UPDATE_IDLE)
-                PortUpdateCheckNow();
-        }
-        break;
-#endif
     case MENUOPT_NOSELECTED:
         SwitchToNewScreen(SCREEN_GO_BACK);
         break;
@@ -1437,6 +1030,10 @@ bool8 CMenuManager::ProcessPCMenuOptions(int8 LeftRight, bool8 EnterMenuOption)
         }
         break;
     default:
+#ifdef PLATFORM_3DS
+        if (PortFrontendHandleOption(this, aScreens[CurrentScreen].m_aEntries[CurrentOption].m_nAction, LeftRight))
+            break;
+#endif
         action_done = false;
         break;
     }
@@ -1505,62 +1102,7 @@ void CMenuManager::ProcessMissionPackNewGame()
     uint8 CurrentMissionPackNum = 0;
 
 #ifdef PLATFORM_3DS
-    // Avoid scanning 25 mission pack paths when no MPACK folder exists.
-    if (CFileMgr::SetDirMyDocuments())
-    {
-        struct stat mpackStat;
-        if (PortStatPath("MPACK", &mpackStat) && S_ISDIR(mpackStat.st_mode))
-        {
-            for (uint8 d = 0; d < NUM_MISSION_PACKS; d++)
-            {
-                sprintf(gString, "MPACK//MPACK%d//MPACK.DAT", d);
-                fid = CFileMgr::OpenFile(gString, "rb");
-
-                if (fid > 0)
-                {
-                    packFound = true;
-
-                    int32 ends = CFileMgr::GetTotalSize(fid);
-                    bool8 doing_id = true;
-                    char tempname;
-                    uint8 count = 0;
-
-                    // A fix of PC's own bug (#4427): PC's counter was a uint8, so a file over 255 bytes never ended the loop
-                    // (the game hung on "New Game" with such a pack). The pack names and ids are read as before
-                    for (int32 c = 0; c < ends; c++)
-                    {
-                        CFileMgr::Read(fid, &tempname, 1);
-
-                        if (tempname == '#')
-                        {
-                            if (count > 0)
-                            {
-                                mpname[count] = '\0';
-
-                                if (doing_id)
-                                    MissionPack[CurrentMissionPackNum].id = atoi(mpname);
-                                else
-                                {
-                                    strcpy(MissionPack[CurrentMissionPackNum].name, mpname);
-                                    CurrentMissionPackNum++;
-                                }
-
-                                doing_id = !doing_id;
-                                count = 0;
-                            }
-                        }
-                        else if (tempname != '\n' && tempname != '\r')
-                        {
-                            mpname[count] = tempname;
-                            count++;
-                        }
-                    }
-
-                    CFileMgr::CloseFile(fid);
-                }
-            }
-        }
-    }
+    packFound = PortFrontendScanMissionPacks(this);
 #else
     for (uint8 d = 0; d < NUM_MISSION_PACKS; d++)
     {
@@ -2108,24 +1650,15 @@ void CMenuManager::SaveStatsToFile()
 
 void CMenuManager::DisplayHelperText(char *passedHelper)
 {
+#ifdef PLATFORM_3DS
+    if (PortFrontendDrawHelperText(this, passedHelper))
+        return;
+#endif
     char *pHelperString;
     static bool ColourSwitch = false; // unused: libGTASA's DWARF lists it with the statics (line 1727)
     static UInt32 LastFlash = 0;
     int fade_value = 255;
 
-#ifdef PLATFORM_3DS
-    float hintSx = 0.0f;
-    float hintSy = 0.0f;
-    PortUiFrontendFontScale(PORT_UI_TIER_HINT_FOOTER, (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight,
-                            &hintSx, &hintSy);
-    CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
-    CFont::SetScaleLang(hintSx, hintSy);
-    CFont::SetOrientation(FO_RIGHT);
-    CFont::SetRightJustifyWrap(StretchX(24.0f));
-    CFont::SetWrapx(RsGlobal.screenWidth - StretchX(20.0f));
-    CFont::SetEdge(1);
-    CFont::SetDropColor(CRGBA(0, 0, 0, 255));
-#else
     if (CurrentScreen != SCR_MAP)
         CFont::SetScale(StretchX(0.4f), StretchY(0.6f));
     else
@@ -2134,35 +1667,12 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
     CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
     CFont::SetOrientation(FO_RIGHT);
     CFont::SetEdge(0);
-#endif
 
     if (passedHelper)
     {
-#ifdef PLATFORM_3DS
-        const char *hintAscii = NULL;
-        if (strcmp(passedHelper, "FEH_MPB") == 0)
-            hintAscii = "D-PAD: SELECT   A: TOGGLE   B: BACK";
-        else if (strcmp(passedHelper, "FEH_MPH") == 0)
-            hintAscii = "C-PAD: PAN  ZL/ZR: ZOOM  B: WP  A/Y: BACK";
-        else if (strcmp(passedHelper, "FEH_SSA") == 0 || strcmp(passedHelper, "FET_RIG") == 0 ||
-                 strcmp(passedHelper, "FET_CIG") == 0 || strcmp(passedHelper, "FET_EIG") == 0)
-            return;
-
-        if (hintAscii)
-        {
-            AsciiToGxtChar(hintAscii, gGxtString);
-            pHelperString = gGxtString;
-        }
-        else
-            pHelperString = TheText.Get(passedHelper);
-        CFont::SetColor(CRGBA(172, 203, 241, 255));
-        PortPrintHelperFooter(pHelperString, hintSx, hintSy, StretchX(HELPER_TEXT_X - 30.0f), StretchX(HELPER_TEXT_X),
-                              RsGlobal.screenHeight - StretchY(HELPER_TEXT_BOTTOM));
-#else
         pHelperString = TheText.Get(passedHelper);
         CFont::SetColor(CRGBA(255, 255, 255, 255));
         CFont::PrintStringFromBottom(StretchX(HELPER_TEXT_X), RsGlobal.screenHeight - StretchY(HELPER_TEXT_BOTTOM), pHelperString);
-#endif
     }
     else
     {
@@ -2190,9 +1700,6 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
         }
 
         CFont::SetColor(CRGBA(255, 255, 255, fade_value));
-#ifdef PLATFORM_3DS
-        CFont::SetDropColor(CRGBA(0, 0, 0, fade_value));
-#endif
 
         switch (CurrentHelperMessage)
         {
@@ -2221,72 +1728,6 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
             CFont::PrintStringFromBottom(StretchX(HELPER_TEXT_X), RsGlobal.screenHeight - StretchY(HELPER_TEXT_BOTTOM), pHelperString);
             break;
         default:
-#ifdef PLATFORM_3DS
-        {
-            const char *hint = NULL;
-            const uint8 action = aScreens[CurrentScreen].m_aEntries[CurrentOption].m_nAction;
-            if (CurrentScreen == SCR_3DS_EFFECTS)
-            {
-                hint = (action == MENUOPT_BACK) ? "A: SELECT   B: BACK" : "A: TOGGLE   B: BACK";
-            }
-            else if (CurrentScreen == SCR_STATS)
-            {
-                hint = (action == MENUOPT_SCROLL_STATS) ? "U/D: CATEGORY   L/R: SCROLL   B: BACK"
-                                                        : "A: SELECT   B: BACK";
-            }
-            else if (CurrentScreen == SCR_AUDIO)
-            {
-                if (action == MENUOPT_CHANNEL)
-                    hint = "LEFT/RIGHT: STATION   B: BACK";
-                else if (action == MENUOPT_SLIDER_MUSICVOLUME || action == MENUOPT_SLIDER_SFXVOLUME)
-                    hint = "LEFT/RIGHT: ADJUST   B: BACK";
-                else if (action == MENUOPT_JUMP || action == MENUOPT_BACK)
-                    hint = "A: SELECT   B: BACK";
-                else
-                    hint = "A/LEFT/RIGHT: TOGGLE   B: BACK";
-            }
-            else
-            {
-                switch (action)
-                {
-                case MENUOPT_SLIDER_BRIGHTNESS:
-                case MENUOPT_3DS_BOTTOM_BRIGHTNESS:
-                case MENUOPT_SLIDER_LOD:
-                case MENUOPT_SLIDER_MS_SPD_HORIZONTAL:
-                case MENUOPT_CHANNEL:
-                    hint = "LEFT/RIGHT: ADJUST   B: BACK";
-                    break;
-                case MENUOPT_3DS_BOTTOM_SCREEN:
-                    hint = "A/L/R: CYCLE LAYOUT   B: BACK";
-                    break;
-                case MENUOPT_3DS_TOP_HUD:
-                    hint = "A/L/R: CYCLE TOP HUD   B: BACK";
-                    break;
-                case MENUOPT_3DS_TOP_2D:
-                    hint = "A/L/R: CYCLE 2D MODE   B: BACK";
-                    break;
-                case MENUOPT_JUMP:
-                case MENUOPT_JUMP_MOUSEJOYPAD:
-                case MENUOPT_JUMP_CONTROLS_FOOT:
-                case MENUOPT_JUMP_CONTROLS_CAR:
-                case MENUOPT_BACK:
-                    hint = "A: SELECT   B: BACK";
-                    break;
-                default:
-                    hint = "A/LEFT/RIGHT: TOGGLE   B: BACK";
-                    break;
-                }
-            }
-            if (hint)
-            {
-                CFont::SetColor(CRGBA(172, 203, 241, 255));
-                AsciiToGxtChar(hint, gGxtString);
-                PortPrintHelperFooter(gGxtString, hintSx, hintSy, StretchX(HELPER_TEXT_X - 30.0f),
-                                      StretchX(HELPER_TEXT_X), RsGlobal.screenHeight - StretchY(HELPER_TEXT_BOTTOM));
-            }
-            break;
-        }
-#else
             switch (aScreens[CurrentScreen].m_aEntries[CurrentOption].m_nAction)
             {
             case MENUOPT_SCAN:
@@ -2323,7 +1764,6 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
                 break;
             }
             break;
-#endif
         }
     }
 }
@@ -2455,7 +1895,7 @@ void CMenuManager::DrawControllerBound(uint16 StartingYPos, bool bOppositeScreen
     StretchY(StartingYPos);
 
 #ifdef PLATFORM_3DS
-    int FirstRow = PortRedefineFirst(ListSelection, NumOptions);
+    int FirstRow = PortFrontendRedefineFirst(ListSelection, NumOptions);
 #endif
 
     while (OptionProcessing < NumOptions)
@@ -2778,9 +2218,9 @@ void CMenuManager::DrawControllerBound(uint16 StartingYPos, bool bOppositeScreen
             if (ControllerActionText)
             {
 #ifdef PLATFORM_3DS
-                PortRedefineFit(ControllerActionText, StretchX(PORT_REDEFINE_BINDING_SCALE_X),
-                                StretchY(PORT_REDEFINE_SCALE_Y),
-                                StretchX(PORT_REDEFINE_BINDINGS_X + PORT_REDEFINE_BINDING_WIDTH) - x_pos);
+                PortFrontendRedefineFit(ControllerActionText, StretchX(PORT_REDEFINE_BINDING_SCALE_X),
+                                        StretchY(PORT_REDEFINE_SCALE_Y),
+                                        StretchX(PORT_REDEFINE_BINDINGS_X + PORT_REDEFINE_BINDING_WIDTH) - x_pos);
 #endif
                 if (!bOppositeScreen)
                     CFont::PrintString(x_pos, CurrentYPos, ControllerActionText);
@@ -3145,13 +2585,21 @@ void CMenuManager::DrawControllerSetupScreen()
         NewLineSize = REDEFINE_LINE_SIZE_CAR;
         break;
     }
-#ifdef PLATFORM_3DS
-    NewLineSize = PORT_REDEFINE_LINE;
-#endif
 
     CSprite2d::DrawRect(CRect(StretchX(20.0f), StretchY(50.0f), RsGlobal.screenWidth - StretchX(20.0f),
                               RsGlobal.screenHeight - StretchY(50.0f)),
                         CRGBA(49, 101, 148, 100));
+
+#ifdef PLATFORM_3DS
+    if (PortFrontendDrawControllerSetupBody(
+            this, ControllerList,
+            RedefiningControls == REDEFINE_FOOT ? ControllerActionsAvailableOnFoot : ControllerActionsAvailableInCar,
+            RedefiningControls == REDEFINE_FOOT
+                ? (m_ControlMethod == CONTROL_METHOD_MOUSE_KEYBOARD ? NUM_REDEFINE_FOOT_ACTIONS_MOUSE
+                                                                    : NUM_REDEFINE_FOOT_ACTIONS)
+                : PORT_REDEFINE_CAR_ACTIONS))
+        return;
+#endif
 
     uint8 ypos = 0;
 
@@ -3166,21 +2614,12 @@ void CMenuManager::DrawControllerSetupScreen()
             max_action = NUM_REDEFINE_FOOT_ACTIONS;
         break;
     case REDEFINE_CAR:
-#ifdef PLATFORM_3DS
-        max_action = PORT_REDEFINE_CAR_ACTIONS;
-#else
         max_action = NUM_REDEFINE_CAR_ACTIONS;
-#endif
         break;
     }
 
-#ifdef PLATFORM_3DS
-    int FirstRow = PortRedefineFirst(ListSelection, max_action);
-#endif
-
     for (uint8 i = 0; i < max_action; i++)
     {
-#ifndef PLATFORM_3DS
         if (!m_EditingControlOptions && MousePosX > StretchX(20.0f) && MousePosX < StretchX(600.0f) &&
             MousePosY > StretchY(ypos * NewLineSize + REDEFINE_LIST_Y) &&
             MousePosY < StretchY(ypos * NewLineSize + NewLineSize + REDEFINE_LIST_Y))
@@ -3203,33 +2642,17 @@ void CMenuManager::DrawControllerSetupScreen()
             else
                 MouseInBounds = NO_SELECTION;
         }
-#endif
 
-#ifdef PLATFORM_3DS
-        CFont::SetColor(i == ListSelection ? CRGBA(172, 203, 241, 255) : CRGBA(74, 90, 107, 255));
-#else
         // the same colour either way, as in the original
         if (ypos != ListSelection)
             CFont::SetColor(CRGBA(74, 90, 107, 255));
         else
             CFont::SetColor(CRGBA(74, 90, 107, 255));
-#endif
 
         CFont::SetScale(StretchX(0.4f), StretchY(0.6f));
         CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
         CFont::SetWrapx(RsGlobal.screenWidth + StretchX(100.0f));
 
-#ifdef PLATFORM_3DS
-        {
-            char *Label = RedefiningControls == REDEFINE_FOOT ? ControllerList[ControllerActionsAvailableOnFoot[i]]
-                                                              : ControllerList[ControllerActionsAvailableInCar[i]];
-            PortRedefineFit(Label, StretchX(PORT_REDEFINE_LABEL_SCALE_X), StretchY(PORT_REDEFINE_SCALE_Y),
-                            StretchX(PORT_REDEFINE_LABEL_WIDTH));
-            if (i >= FirstRow && i < FirstRow + PORT_REDEFINE_ROWS)
-                CFont::PrintString(StretchX(40.0f), StretchY((i - FirstRow) * NewLineSize + PORT_REDEFINE_LIST_Y),
-                                   Label);
-        }
-#else
         switch (RedefiningControls)
         {
         case REDEFINE_FOOT:
@@ -3241,53 +2664,10 @@ void CMenuManager::DrawControllerSetupScreen()
                                ControllerList[ControllerActionsAvailableInCar[i]]);
             break;
         }
-#endif
 
         ypos++;
     }
 
-#ifdef PLATFORM_3DS
-    if (max_action > PORT_REDEFINE_ROWS)
-    {
-        float Top = PORT_REDEFINE_LIST_Y + PORT_REDEFINE_BAR_TOP, Height = PORT_REDEFINE_ROWS * NewLineSize;
-        float ThumbTop = Top + Height * FirstRow / max_action;
-        float ThumbHeight = Height * PORT_REDEFINE_ROWS / max_action;
-        CSprite2d::DrawRect(CRect(StretchX(PORT_REDEFINE_SCROLL_X), StretchY(Top),
-                                  StretchX(PORT_REDEFINE_SCROLL_X + 6.0f), StretchY(Top + Height)),
-                            CRGBA(74, 90, 107, 255));
-        CSprite2d::DrawRect(CRect(StretchX(PORT_REDEFINE_SCROLL_X), StretchY(ThumbTop),
-                                  StretchX(PORT_REDEFINE_SCROLL_X + 6.0f), StretchY(ThumbTop + ThumbHeight)),
-                            CRGBA(172, 203, 241, 255));
-    }
-    DrawControllerBound(PORT_REDEFINE_LIST_Y, false);
-
-    float compactSx = 0.0f;
-    float compactSy = 0.0f;
-    PortUiFrontendFontScale(PORT_UI_TIER_MENU_COMPACT, (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight,
-                            &compactSx, &compactSy);
-    CFont::SetFontStyle(FO_FONT_STYLE_SPACEAGE);
-    CFont::SetScale(compactSx, compactSy);
-    CFont::SetOrientation(FO_LEFT);
-    CFont::SetEdge(1);
-    CFont::SetDropColor(CRGBA(0, 0, 0, 255));
-    CFont::SetColor(CRGBA(172, 203, 241, 255));
-    CFont::PrintString(StretchX(33.0f), RsGlobal.screenHeight - StretchY(38.0f), TheText.Get("FEDS_TB"));
-
-    float hintSx = 0.0f;
-    float hintSy = 0.0f;
-    PortUiFrontendFontScale(PORT_UI_TIER_HINT_FOOTER, (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight,
-                            &hintSx, &hintSy);
-    CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
-    CFont::SetScaleLang(hintSx, hintSy);
-    CFont::SetOrientation(FO_RIGHT);
-    CFont::SetRightJustifyWrap(StretchX(24.0f));
-    CFont::SetEdge(1);
-    CFont::SetDropColor(CRGBA(0, 0, 0, 255));
-    CFont::SetColor(CRGBA(172, 203, 241, 255));
-    AsciiToGxtChar("UP/DOWN: SCROLL   B: BACK", gGxtString);
-    CFont::PrintStringFromBottom(StretchX(HELPER_TEXT_X), RsGlobal.screenHeight - StretchY(HELPER_TEXT_BOTTOM),
-                                 gGxtString);
-#else
     DrawControllerBound(REDEFINE_LIST_Y, false);
 
     if (!m_EditingControlOptions)
@@ -3311,7 +2691,6 @@ void CMenuManager::DrawControllerSetupScreen()
     CFont::SetEdge(0);
     CFont::SetColor(CRGBA(74, 90, 107, 255));
     CFont::PrintString(StretchX(33.0f), RsGlobal.screenHeight - StretchY(38.0f), TheText.Get("FEDS_TB"));
-#endif
 }
 
 void CMenuManager::UserInput()
@@ -3535,19 +2914,7 @@ void CMenuManager::UserInput()
         }
 
 #ifdef PLATFORM_3DS
-        // Let B close menus or resume pause, except on map where it marks waypoints.
-        if (CPad::GetPad(0)->ButtonCircleJustDown())
-        {
-            if (CurrentScreen == SCR_PAUSEMENU)
-                m_field32 = true;
-            else if (CurrentScreen != SCR_MAP && CurrentScreen != SCR_MAINMENU && CurrentScreen != SCR_SAVEGAMELIST &&
-                     CurrentScreen != SCR_SAVE_AND_CHEAT_SCR && CurrentScreen != SCR_SAVE_WARNING_SCR &&
-                     CurrentScreen != SCR_DELETE_WARNING && CurrentScreen != SCR_QUITTING_TO_OS)
-            {
-                DisplayTheMouse = false;
-                GoBackOneMenu = true;
-            }
-        }
+        PortFrontendHandleCancelButton(this, &GoBackOneMenu);
 #endif
 
         if (GoDownMenu || GoUpMenu || EnterMenuOption)

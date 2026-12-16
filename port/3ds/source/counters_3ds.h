@@ -64,6 +64,10 @@ void PortGpuSetExplicitFlush(bool explicitOnly);
 unsigned long long PortCountersNow();
 // Adds the ticks since start to cost
 void PortCountersAdd(PortCost cost, unsigned long long start);
+// Record timed explicit and blanket GPU cache flushes from the renderer.
+void PortCountersGpuFlush(unsigned long long start);
+void PortCountersGpuBlanket(unsigned long long start);
+void PortCountersSetExplicitFlush(bool explicitOnly);
 // Main loop: top and bottom of one iteration
 void PortCountersFrameStart();
 void PortCountersFrameEnd();
@@ -110,7 +114,6 @@ void PortCountersStream(size_t bytes, unsigned long long start);
 void PortCountersLog(unsigned long long start);
 // Updates airborne pedestrian tracking and logs snaps at configured frame intervals.
 void PortThrownPedsUpdate();
-int PortTestSnapFrames();
 // Records one airborne pedestrian episode started during the current frame.
 void PortCountersThrown();
 // Updates the player world position each frame to track distance traveled.
@@ -127,6 +130,9 @@ static inline unsigned long long PortCountersNow()
     return 0;
 }
 static inline void PortCountersAdd(PortCost, unsigned long long) {}
+static inline void PortCountersGpuFlush(unsigned long long) {}
+static inline void PortCountersGpuBlanket(unsigned long long) {}
+static inline void PortCountersSetExplicitFlush(bool) {}
 static inline void PortCountersFrameStart() {}
 static inline void PortCountersFrameEnd() {}
 static inline void PortCountersFrameBegin(unsigned long long, unsigned long long, unsigned long long, float) {}

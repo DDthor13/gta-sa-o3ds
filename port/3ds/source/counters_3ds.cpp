@@ -1,5 +1,7 @@
 #include "counters_3ds.h"
 
+#ifdef GTASA_3DS_COUNTERS
+
 #include <3ds.h>
 #include <citro3d.h>
 
@@ -21,81 +23,12 @@
 #include "visibility_3ds.h"
 
 extern "C" {
-extern u32 __ctru_linear_heap;
 extern u32 __ctru_linear_heap_size;
 }
 
 namespace {
 
-// Frame end skips the blanket flush by default unless flush-blanket is set.
 bool explicitFlush = true;
-
-// As C3D_FrameEnd(0) does (renderqueue.c)
-void FlushLinearHeap()
-{
-    GSPGPU_FlushDataCache((const void *)__ctru_linear_heap, __ctru_linear_heap_size);
-}
-
-}  // namespace
-
-void PortGpuSetExplicitFlush(bool explicitOnly)
-{
-    explicitFlush = explicitOnly;
-}
-
-unsigned int PortStreamMs()
-{
-    return (unsigned int)osGetTime();
-}
-
-unsigned int PortStreamUs()
-{
-    return (unsigned int)(svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000000));
-}
-
-namespace {
-bool streamLegacy;
-// Enabled by default unless cleared by the read-order diagnostic step.
-bool streamReadOrder = true;
-}
-
-void PortStreamSetLegacy(bool legacy)
-{
-    streamLegacy = legacy;
-}
-
-bool PortStreamLegacy()
-{
-    return streamLegacy;
-}
-
-void PortStreamSetReadOrder(bool readOrder)
-{
-    streamReadOrder = readOrder;
-}
-
-bool PortStreamReadOrder()
-{
-    return streamReadOrder;
-}
-
-#ifndef GTASA_3DS_COUNTERS
-
-void PortGpuFlush(const void *data, size_t bytes)
-{
-    if (data && bytes)
-        GSPGPU_FlushDataCache(data, bytes);
-}
-
-void PortGpuFrameFlush()
-{
-    if (!explicitFlush)
-        FlushLinearHeap();
-}
-
-#else
-
-namespace {
 
 // Screen interval, and log lines per interval count
 const unsigned long long INTERVAL_TICKS = SYSCLOCK_ARM11;
@@ -2109,23 +2042,20 @@ void EndInterval(unsigned long long now)
 
 }  // namespace
 
-void PortGpuFlush(const void *data, size_t bytes)
+void PortCountersGpuFlush(unsigned long long start)
 {
-    if (!data || !bytes)
-        return;
-    unsigned long long start = Tick();
-    GSPGPU_FlushDataCache(data, bytes);
     sample.totals.cost[PORT_COST_FLUSH] += Tick() - start;
     sample.totals.flushes++;
 }
 
-void PortGpuFrameFlush()
+void PortCountersGpuBlanket(unsigned long long start)
 {
-    if (explicitFlush)
-        return;
-    unsigned long long start = Tick();
-    FlushLinearHeap();
     sample.totals.cost[PORT_COST_BLANKET] += Tick() - start;
+}
+
+void PortCountersSetExplicitFlush(bool explicitOnly)
+{
+    explicitFlush = explicitOnly;
 }
 
 unsigned long long PortCountersNow()
