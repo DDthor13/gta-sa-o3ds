@@ -62,19 +62,23 @@ void CPointLights::AddLight(UInt8 Type, CVector Coors, CVector Dir, float Range,
         {
             if (NumLights < NUM_POINTLIGHTS)
             {
-                Distance = CMaths::Sqrt(DiffX * DiffX + DiffY * DiffY +
-                                        (Coors.z - TheCamera.GetPosition().z) * (Coors.z - TheCamera.GetPosition().z));
-                if (Distance < Range + POINTLIGHT_CAMERA_MARGIN)
+                const float rangeWithMargin = Range + POINTLIGHT_CAMERA_MARGIN;
+                const float DiffZ = Coors.z - TheCamera.GetPosition().z;
+                const float DistSq = DiffX * DiffX + DiffY * DiffY + DiffZ * DiffZ;
+                if (DistSq < rangeWithMargin * rangeWithMargin)
                 {
                     aLights[NumLights].Type = Type;
                     aLights[NumLights].FogEffect = FogEffect;
                     aLights[NumLights].Coors = Coors;
                     aLights[NumLights].Dir = Dir;
                     aLights[NumLights].Range = Range;
+                    aLights[NumLights].m_fRangeSq = Range * Range;
+                    aLights[NumLights].m_fInvRange = Range > 0.0f ? (1.0f / Range) : 0.0f;
                     aLights[NumLights].bCastsShadowFromPlayerCarAndPed = bCastsShadowFromPlayerCarAndPed;
                     aLights[NumLights].pCastingEntity = pArgCastingEntity;
 
-                    if (Distance < 0.75f * (Range + POINTLIGHT_CAMERA_MARGIN))
+                    const float fullRange = 0.75f * rangeWithMargin;
+                    if (DistSq < fullRange * fullRange)
                     {
                         aLights[NumLights].Red = Red;
                         aLights[NumLights].Green = Green;
@@ -82,7 +86,8 @@ void CPointLights::AddLight(UInt8 Type, CVector Coors, CVector Dir, float Range,
                     }
                     else
                     {
-                        Mult = 1.0f - (Distance / (Range + POINTLIGHT_CAMERA_MARGIN) - 0.75f) * 4.0f;
+                        Distance = CMaths::Sqrt(DistSq);
+                        Mult = 1.0f - (Distance / rangeWithMargin - 0.75f) * 4.0f;
                         aLights[NumLights].Red = Mult * Red;
                         aLights[NumLights].Green = Mult * Green;
                         aLights[NumLights].Blue = Mult * Blue;
@@ -120,9 +125,10 @@ float CPointLights::GenerateLightsAffectingObject(const CVector *pCoors, float *
                     DeltaZ = aLights[Light].Coors.z - pCoors->z;
                     if (DeltaZ > -Range && DeltaZ < Range)
                     {
-                        Distance = CMaths::Sqrt(DeltaX * DeltaX + DeltaY * DeltaY + DeltaZ * DeltaZ);
-                        if (Distance < Range)
+                        float DistSq = DeltaX * DeltaX + DeltaY * DeltaY + DeltaZ * DeltaZ;
+                        if (DistSq < aLights[Light].m_fRangeSq)
                         {
+                            Distance = CMaths::Sqrt(DistSq);
                             if (aLights[Light].Type == PLTYPE_ANTILIGHT)
                             {
                                 // The division is in both arms, where Android works DistScaled out once ahead of the
@@ -132,11 +138,11 @@ float CPointLights::GenerateLightsAffectingObject(const CVector *pCoors, float *
                                 // Here the frame wants the extra reference to Range and Distance (Range below
                                 // Multiplier, Distance below the deltas), and cl merges the two into the one ahead of the
                                 // jump (docs/symptoms/2026-11-13-0710-code-cl-merges-*)
-                                LightMult = CMaths::MultNorm(LightMult, Distance / Range);
+                                LightMult = CMaths::MultNorm(LightMult, Distance * aLights[Light].m_fInvRange);
                             }
                             else
                             {
-                                DistScaled = Distance / Range;
+                                DistScaled = Distance * aLights[Light].m_fInvRange;
                                 if (pPointLightsTotal)
                                 {
                                     Multiplier = 1.0f - DistScaled;
@@ -214,10 +220,11 @@ float CPointLights::GetLightMultiplier(const CVector *pCoors)
                     DeltaZ = aLights[Light].Coors.z - pCoors->z;
                     if (DeltaZ > -Range && DeltaZ < Range)
                     {
-                        Distance = CMaths::Sqrt(DeltaX * DeltaX + DeltaY * DeltaY + DeltaZ * DeltaZ);
-                        if (Distance < Range)
+                        float DistSq = DeltaX * DeltaX + DeltaY * DeltaY + DeltaZ * DeltaZ;
+                        if (DistSq < aLights[Light].m_fRangeSq)
                         {
-                            DistScaled = Distance / Range;
+                            Distance = CMaths::Sqrt(DistSq);
+                            DistScaled = Distance * aLights[Light].m_fInvRange;
                             if (aLights[Light].Type == PLTYPE_ANTILIGHT)
                             {
                                 lightMult *= DistScaled;
@@ -424,7 +431,7 @@ void CPointLights::RenderFogEffect()
                                                             ScreenCoors.x, ScreenCoors.y, ScreenCoors.z, fogSizeX,
                                                             fogSizeY, I * aLights[Light].Red, I * aLights[Light].Green,
                                                             I * aLights[Light].Blue, I, RecipZ,
-                                                            (timeMs & 8191) * (6.28 / 8192.0), 255);
+                                                            (timeMs & 8191) * (6.28f / 8192.0f), 255);
                                                     }
 #else
                                                     BeginFogEffectRender(bRenderStateSet);
@@ -434,7 +441,7 @@ void CPointLights::RenderFogEffect()
                                                         FogSizes[RandomKey] * ScaleX, FogSizes[RandomKey] * ScaleY,
                                                         I * aLights[Light].Red, I * aLights[Light].Green,
                                                         I * aLights[Light].Blue, I, RecipZ,
-                                                        (timeMs & 8191) * (6.28 / 8192.0), 255);
+                                                        (timeMs & 8191) * (6.28f / 8192.0f), 255);
 #endif
                                                 }
                                             }
@@ -543,7 +550,7 @@ void CPointLights::RenderFogEffect()
                                                         ScreenCoors.x, ScreenCoors.y, ScreenCoors.z, fogSizeX, fogSizeY,
                                                         I * aLights[Light].Red, I * aLights[Light].Green,
                                                         I * aLights[Light].Blue, I, RecipZ,
-                                                        ((timeMs + RandomKey * 2300) & 32767) * (6.28 / 32768.0), 255);
+                                                        ((timeMs + RandomKey * 2300) & 32767) * (6.28f / 32768.0f), 255);
                                                 }
 #else
                                                 BeginFogEffectRender(bRenderStateSet);
@@ -553,7 +560,7 @@ void CPointLights::RenderFogEffect()
                                                     FogSizes[RandomKey] * ScaleX,
                                                     FogSizes[RandomKey] * ScaleY * 0.7f, I * aLights[Light].Red,
                                                     I * aLights[Light].Green, I * aLights[Light].Blue, I, RecipZ,
-                                                    ((timeMs + RandomKey * 2300) & 32767) * (6.28 / 32768.0), 255);
+                                                    ((timeMs + RandomKey * 2300) & 32767) * (6.28f / 32768.0f), 255);
 #endif
                                             }
                                         }

@@ -1766,21 +1766,24 @@ void CPed::ProcessControl()
     // starts (PC's 25 fps frame), so at 25 fps, where every frame starts one, nothing changes
     // counted across the clock's wrap past 2^32 ms too (#4427, wrapA), where the plain difference came out about
     // -1.07e8 on the one frame: a ped fading out never went (alpha 8.6e8) and one fading in stayed hidden
-    int32 FadeSteps = (int32)CTimer::GetStepsElapsed(CLUMP_FADE_FRAME_MS);
-    if (m_nPedFlags.bFadeOut)
+    if (m_nPedFlags.bFadeOut || alpha < 255)
     {
-        alpha -= PED_FADE_OUT_STEP * FadeSteps;
-        if (alpha < 0)
-            alpha = 0;
-    }
-    else if (alpha < 255)
-    {
-        alpha += PED_FADE_IN_STEP * FadeSteps;
-        if (alpha > 255)
-            alpha = 255;
-    }
+        int32 FadeSteps = (int32)CTimer::GetStepsElapsed(CLUMP_FADE_FRAME_MS);
+        if (m_nPedFlags.bFadeOut)
+        {
+            alpha -= PED_FADE_OUT_STEP * FadeSteps;
+            if (alpha < 0)
+                alpha = 0;
+        }
+        else
+        {
+            alpha += PED_FADE_IN_STEP * FadeSteps;
+            if (alpha > 255)
+                alpha = 255;
+        }
 
-    CVisibilityPlugins::SetClumpAlpha((RpClump *)GetRwObject(), alpha);
+        CVisibilityPlugins::SetClumpAlpha((RpClump *)GetRwObject(), alpha);
+    }
 
     if (m_nPedFlags.bKnockedOffBike)
     {
@@ -1870,7 +1873,7 @@ void CPed::ProcessControl()
 
     PORT_UPDATE_PART(PORT_UPDATE_PED_SCAN, GetPedIntelligence()->ProcessFirst());
 
-    if (!GetIsStanding() && m_vecMoveSpeed.z > 0.25)
+    if (!GetIsStanding() && m_vecMoveSpeed.z > 0.25f)
     {
         if (GetPlayerData())
             m_vecMoveSpeed.z = 0.25f;
@@ -1950,11 +1953,10 @@ void CPed::ProcessControl()
     // A fix of PC's own frame-rate dependence (#4956, GTA_FIXES: the wiki's Fixes page): a drugged ped's chat comes
     // once in 16384 40 ms steps of the game clock (PC's 25 fps frame), not 16384 frames: every 11 minutes at every
     // frame rate, where PC's came every 55 s at 300 fps
-    if (CTimer::IsNewStep(SPEECH_FRAME_MS) &&
+    if (m_nPedFlags.bDruggedUp && CTimer::IsNewStep(SPEECH_FRAME_MS) &&
         ((CTimer::GetTimeInMilliseconds() / SPEECH_FRAME_MS + RandomSeed) % PED_DRUGGED_CHAT_PERIOD) == 0)
     {
-        if (m_nPedFlags.bDruggedUp)
-            Say(CONTEXT_GLOBAL_DRUGGED_CHAT, 0, 1.0f, false, false, false);
+        Say(CONTEXT_GLOBAL_DRUGGED_CHAT, 0, 1.0f, false, false, false);
     }
 
     if (GetWeapon()->GetWeaponType() == WEAPONTYPE_CHAINSAW && GetPedState() != PED_ATTACK && !m_nPedFlags.bInVehicle &&

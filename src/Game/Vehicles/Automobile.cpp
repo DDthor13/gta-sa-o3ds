@@ -3232,7 +3232,15 @@ void CAutomobile::ProcessControl()
         // frame: its speed limits at 2.0 of time step, a 25 fps frame's share of its distance, the average's half kept
         // a 25 fps frame, and the count moves only on a frame that starts a new 40 ms of the game clock; at 25 fps
         // nothing changes
-        float fAverageKept = CMaths::Pow(STATIC_TEST_AVERAGE_KEPT, CTimer::GetTimeStep() / STATIC_TEST_FRAME_TIME_STEP);
+        static float sLastTimeStep = -1.0f;
+        static float sCachedAverageKept = STATIC_TEST_AVERAGE_KEPT;
+        const float timeStep = CTimer::GetTimeStep();
+        if (timeStep != sLastTimeStep)
+        {
+            sLastTimeStep = timeStep;
+            sCachedAverageKept = CMaths::Pow(STATIC_TEST_AVERAGE_KEPT, timeStep / STATIC_TEST_FRAME_TIME_STEP);
+        }
+        float fAverageKept = sCachedAverageKept;
         m_vecAverageMoveSpeed = m_vecAverageMoveSpeed * fAverageKept + m_vecMoveSpeed * (1.0f - fAverageKept);
         m_vecAverageTurnSpeed = m_vecAverageTurnSpeed * fAverageKept + m_vecTurnSpeed * (1.0f - fAverageKept);
         if (((m_vecAverageMoveSpeed.MagnitudeSqr()) <= CMaths::Sqr(fMoveSpeedLimit * STATIC_TEST_FRAME_TIME_STEP) &&
@@ -3437,14 +3445,14 @@ void CAutomobile::ProcessControl()
         if (GetModelIndex() == MODEL_RCBARON)
             ProcessFlyingCarStuff();
 
-        float ratio;
         if (!m_nAutomobileFlags.bIsMonsterTruck)
         {
             int32 i = 0;
             do
             {
-                ratio = 1.0f - m_fSuspensionLength[i] / m_fLineLength[i];
-                m_aWheelRatios[i] = (m_aWheelRatios[i] - ratio) / (1.0f - ratio);
+                if (m_fSuspensionLength[i] != 0.0f)
+                    m_aWheelRatios[i] =
+                        1.0f + (m_aWheelRatios[i] - 1.0f) * (m_fLineLength[i] / m_fSuspensionLength[i]);
             } while (++i < MAX_WHEELS);
         }
 
@@ -4966,12 +4974,19 @@ void CAutomobile::PreRender()
 
         for (int32 i = 0; i < MAX_WHEELS; i++)
         {
-            float ratio = 1.0f - m_fSuspensionLength[i] / m_fLineLength[i];
-            ratio = (m_aWheelRatios[i] - ratio) / (1.0f - ratio);
-
             float fHeight = pColData->m_pLineArray[i].m_vecStart.z;
-            if (ratio > 0.0f)
-                fHeight -= m_fSuspensionLength[i] * ratio;
+            if (m_fSuspensionLength[i] > 0.0f)
+            {
+                float fOffset = m_fSuspensionLength[i] + (m_aWheelRatios[i] - 1.0f) * m_fLineLength[i];
+                if (fOffset > 0.0f)
+                    fHeight -= fOffset;
+            }
+            else if (m_fSuspensionLength[i] < 0.0f)
+            {
+                float ratio = 1.0f + (m_aWheelRatios[i] - 1.0f) * (m_fLineLength[i] / m_fSuspensionLength[i]);
+                if (ratio > 0.0f)
+                    fHeight -= m_fSuspensionLength[i] * ratio;
+            }
 
             // a literal 1.0f: the original reads the shared 1.0f (858624), not BILLS_EXTENSION_LIMIT's copy (870fd0)
             if (m_aWheelRatios[i] < 1.0f && fHeight > m_aWheelSuspensionHeights[i])

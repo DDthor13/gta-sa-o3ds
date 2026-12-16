@@ -5391,14 +5391,14 @@ void CAEVehicleAudioEntity::ProcessPlayerHeli(cVehicleParams &vp)
 
     if (Frequency >= m_CurrentRotorFrequency)
     {
-        if (fSpinNorm < 0.63)
+        if (fSpinNorm < 0.63f)
             Frequency = MIN(Frequency, m_CurrentRotorFrequency + AE_HELI_SPIN_UP_FREQ_STEP);
         else
             Frequency = MIN(Frequency, m_CurrentRotorFrequency + AE_AIRCRAFT_FREQ_STEP);
     }
     else
     {
-        if (fSpinNorm < 0.63)
+        if (fSpinNorm < 0.63f)
             Frequency = MAX(Frequency, m_CurrentRotorFrequency - AE_HELI_SPIN_UP_FREQ_STEP);
         else
             Frequency = MAX(Frequency, m_CurrentRotorFrequency - AE_AIRCRAFT_FREQ_STEP);
@@ -5508,14 +5508,14 @@ void CAEVehicleAudioEntity::ProcessDummyHeli(cVehicleParams &vp)
 
     if (Frequency >= m_CurrentRotorFrequency)
     {
-        if (fSpinNorm < 0.63)
+        if (fSpinNorm < 0.63f)
             Frequency = MIN(Frequency, m_CurrentRotorFrequency + AE_HELI_SPIN_UP_FREQ_STEP);
         else
             Frequency = MIN(Frequency, m_CurrentRotorFrequency + AE_AIRCRAFT_FREQ_STEP);
     }
     else
     {
-        if (fSpinNorm < 0.63)
+        if (fSpinNorm < 0.63f)
             Frequency = MAX(Frequency, m_CurrentRotorFrequency - AE_HELI_SPIN_UP_FREQ_STEP);
         else
             Frequency = MAX(Frequency, m_CurrentRotorFrequency - AE_AIRCRAFT_FREQ_STEP);

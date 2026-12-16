@@ -11,6 +11,8 @@ struct CRegisteredPointLight
     CVector Coors;
     CVector Dir;
     float Range;
+    float m_fRangeSq;
+    float m_fInvRange;
     float Red;
     float Green;
     float Blue;

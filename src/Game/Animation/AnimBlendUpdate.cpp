@@ -176,13 +176,11 @@ void RpAnimBlendClumpUpdateAnimations(RpClump *pClump, float fTimeStep, bool bOn
         }
     } while (pList);
 
+    const float oneOverAverageTime = (averageTime == 0.0f) ? 1.0f : (blendSum / averageTime);
     for (pList = pAnimBlendClump->m_list.pNext; pList; pList = pList->pNext)
     {
         pAssociation = ANIMBLENDASSOC_FROM_LINK(pList);
-        if (averageTime == 0.0f)
-            pAssociation->UpdateTimeStep(fTimeStep, 1.0f);
-        else
-            pAssociation->UpdateTimeStep(fTimeStep, blendSum / averageTime);
+        pAssociation->UpdateTimeStep(fTimeStep, oneOverAverageTime);
     }
 
     animBlendUpdateData.apAnimBlendNodeArrays[index] = NULL;
@@ -217,10 +215,7 @@ void RpAnimBlendClumpUpdateAnimations(RpClump *pClump, float fTimeStep, bool bOn
 
     for (pList = pAnimBlendClump->m_list.pNext; pList; pList = pList->pNext)
     {
-        if (averageTime == 0.0f)
-            ANIMBLENDASSOC_FROM_LINK(pList)->UpdateTime(fTimeStep, 1.0f);
-        else
-            ANIMBLENDASSOC_FROM_LINK(pList)->UpdateTime(fTimeStep, blendSum / averageTime);
+        ANIMBLENDASSOC_FROM_LINK(pList)->UpdateTime(fTimeStep, oneOverAverageTime);
     }
 
     RwFrameUpdateObjects(RpClumpGetFrame(pClump));

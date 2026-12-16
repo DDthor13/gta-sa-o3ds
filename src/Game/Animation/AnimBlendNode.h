@@ -17,10 +17,22 @@ class CAnimBlendNode
     float m_fTimeRemaining;
     CAnimBlendSequence *m_pSequence;
     CAnimBlendAssociation *m_pAssociation;
+#ifdef PLATFORM_3DS
+    float m_fOODeltaTime;
+#endif
 
 public:
+#ifdef PLATFORM_3DS
+    CAnimBlendNode() : m_fOODeltaTime(0.0f) {}
+#endif
     void Init();
-    void SetSequence(CAnimBlendSequence *pSequence) { m_pSequence = pSequence; }
+    void SetSequence(CAnimBlendSequence *pSequence)
+    {
+        m_pSequence = pSequence;
+#ifdef PLATFORM_3DS
+        m_fOODeltaTime = 0.0f;
+#endif
+    }
     CAnimBlendSequence *GetSequence() const { return m_pSequence; }
     void SetAssociation(CAnimBlendAssociation *pAssociation) { m_pAssociation = pAssociation; }
     CAnimBlendAssociation *GetAssociation() const { return m_pAssociation; }
@@ -42,4 +54,8 @@ private:
     bool NextKeyFrame();
     bool NextKeyFrameNoCalc();
     bool NextKeyFrameCompressed();
+#ifdef PLATFORM_3DS
+    void UpdateOODeltaTime();
+    void UpdateOODeltaTimeCompressed();
+#endif
 };

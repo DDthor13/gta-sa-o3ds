@@ -11,7 +11,24 @@ void CAnimBlendNode::Init()
     m_fTimeRemaining = 0.0f;
     m_iPreviousFrame = -1;
     m_iCurrentFrame = -1;
+#ifdef PLATFORM_3DS
+    m_fOODeltaTime = 0.0f;
+#endif
 }
+
+#ifdef PLATFORM_3DS
+void CAnimBlendNode::UpdateOODeltaTime()
+{
+    float deltaTime = m_pSequence->GetKeyFrame(m_iCurrentFrame).m_fDeltaTime;
+    m_fOODeltaTime = deltaTime > 0.0f ? (1.0f / deltaTime) : 0.0f;
+}
+
+void CAnimBlendNode::UpdateOODeltaTimeCompressed()
+{
+    CompressedFloat rawDelta = m_pSequence->GetCompressedKeyFrame(m_iCurrentFrame).m_fDeltaTime;
+    m_fOODeltaTime = rawDelta > 0 ? (COMPRESSED_KEYFRAME_TIME_SCALE / (float)rawDelta) : 0.0f;
+}
+#endif
 
 bool CAnimBlendNode::UpdateTime()
 {
@@ -46,6 +63,9 @@ bool CAnimBlendNode::NextKeyFrameNoCalc()
             {
                 m_iCurrentFrame--;
                 m_fTimeRemaining = 0.0f;
+#ifdef PLATFORM_3DS
+                UpdateOODeltaTime();
+#endif
                 return false;
             }
 
@@ -60,6 +80,9 @@ bool CAnimBlendNode::NextKeyFrameNoCalc()
     if (m_iPreviousFrame < 0)
         m_iPreviousFrame += numKeys;
 
+#ifdef PLATFORM_3DS
+    UpdateOODeltaTime();
+#endif
     return hasLooped;
 }
 
@@ -94,10 +117,17 @@ bool CAnimBlendNode::Update(CVector &translation, CQuaternion &rotation, float p
         const CAnimBlendKeyFrame *pKeyFrame2 = &m_pSequence->GetKeyFrame(m_iCurrentFrame);
         float fAlpha;
 
+#ifdef PLATFORM_3DS
+        if (m_fOODeltaTime != 0.0f)
+            fAlpha = 1.0f - m_fTimeRemaining * m_fOODeltaTime;
+        else
+            fAlpha = 0.0f;
+#else
         if (pKeyFrame2->m_fDeltaTime != 0.0f)
             fAlpha = (pKeyFrame2->m_fDeltaTime - m_fTimeRemaining) / pKeyFrame2->m_fDeltaTime;
         else
             fAlpha = 0.0f;
+#endif
 
         if (m_pSequence->IsFlagSet(ABS_FLAG_HASTRANSLATION))
         {
@@ -138,6 +168,9 @@ bool CAnimBlendNode::NextKeyFrame()
             {
                 m_iCurrentFrame--;
                 m_fTimeRemaining = 0.0f;
+#ifdef PLATFORM_3DS
+                UpdateOODeltaTime();
+#endif
                 return false;
             }
 
@@ -159,6 +192,9 @@ bool CAnimBlendNode::NextKeyFrame()
 
 void CAnimBlendNode::CalcDeltas()
 {
+#ifdef PLATFORM_3DS
+    UpdateOODeltaTime();
+#endif
     if (m_pSequence->IsFlagSet(ABS_FLAG_HASROTATION))
     {
         const CAnimBlendKeyFrame *pKeyFrame = &m_pSequence->GetKeyFrame(m_iPreviousFrame);
@@ -186,10 +222,17 @@ void CAnimBlendNode::GetCurrentTranslation(CVector &translation, float partialSc
         const CAnimBlendKeyFrame *pKeyFrame2 = &m_pSequence->GetKeyFrame(m_iCurrentFrame);
         float fAlpha;
 
+#ifdef PLATFORM_3DS
+        if (m_fOODeltaTime != 0.0f)
+            fAlpha = 1.0f - m_fTimeRemaining * m_fOODeltaTime;
+        else
+            fAlpha = 0.0f;
+#else
         if (pKeyFrame2->m_fDeltaTime != 0.0f)
             fAlpha = (pKeyFrame2->m_fDeltaTime - m_fTimeRemaining) / pKeyFrame2->m_fDeltaTime;
         else
             fAlpha = 0.0f;
+#endif
 
         if (m_pSequence->IsFlagSet(ABS_FLAG_HASTRANSLATION))
         {
@@ -289,11 +332,18 @@ bool CAnimBlendNode::UpdateCompressed(CVector &translation, CQuaternion &rotatio
         const CCompressedAnimBlendKeyFrame *pKeyFrame2 = &m_pSequence->GetCompressedKeyFrame(m_iCurrentFrame);
         float fAlpha;
 
+#ifdef PLATFORM_3DS
+        if (m_fOODeltaTime != 0.0f)
+            fAlpha = 1.0f - m_fTimeRemaining * m_fOODeltaTime;
+        else
+            fAlpha = 0.0f;
+#else
         if (pKeyFrame2->m_fDeltaTime != 0)
             fAlpha = (DecompressKeyframeTimeFloat(pKeyFrame2->m_fDeltaTime) - m_fTimeRemaining) /
                      DecompressKeyframeTimeFloat(pKeyFrame2->m_fDeltaTime);
         else
             fAlpha = 0.0f;
+#endif
 
         if (m_pSequence->IsFlagSet(ABS_FLAG_HASTRANSLATION))
         {
@@ -338,6 +388,9 @@ bool CAnimBlendNode::NextKeyFrameCompressed()
             {
                 m_iCurrentFrame--;
                 m_fTimeRemaining = 0.0f;
+#ifdef PLATFORM_3DS
+                UpdateOODeltaTimeCompressed();
+#endif
                 return false;
             }
 
@@ -384,6 +437,9 @@ bool CAnimBlendNode::SetupKeyFrameCompressed()
 
 void CAnimBlendNode::CalcDeltasCompressed()
 {
+#ifdef PLATFORM_3DS
+    UpdateOODeltaTimeCompressed();
+#endif
     if (m_pSequence->IsFlagSet(ABS_FLAG_HASROTATION))
     {
         const CCompressedAnimBlendKeyFrame *pKeyFrame = &m_pSequence->GetCompressedKeyFrame(m_iPreviousFrame);
@@ -425,11 +481,18 @@ void CAnimBlendNode::GetCurrentTranslationCompressed(CVector &translation, float
         {
             float fAlpha;
 
+#ifdef PLATFORM_3DS
+            if (m_fOODeltaTime != 0.0f)
+                fAlpha = 1.0f - m_fTimeRemaining * m_fOODeltaTime;
+            else
+                fAlpha = 0.0f;
+#else
             if (pKeyFrame2->m_fDeltaTime != 0)
                 fAlpha = (DecompressKeyframeTimeFloat(pKeyFrame2->m_fDeltaTime) - m_fTimeRemaining) /
                          DecompressKeyframeTimeFloat(pKeyFrame2->m_fDeltaTime);
             else
                 fAlpha = 0.0f;
+#endif
 
             CVector trans1, trans2;
             DecompressAnimTranslationVector(trans1, pKeyFrame1->m_vecTranslation);

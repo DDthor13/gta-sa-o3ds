@@ -422,6 +422,8 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
     const RwV2d *viewWindow = RwCameraGetViewWindow(camPtr);
 #endif
 
+    RwMatrix sysMat;
+    FxSystem_c *lastSysPtr = NULL;
     FxEmitterPrt_c *prtPtr = (FxEmitterPrt_c *)m_particleList.GetHead();
     while (prtPtr)
     {
@@ -429,13 +431,13 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
 
         if (prtPtr->m_localToSystem)
         {
-            RwMatrix *pSysMat = g_fxMan.FxRwMatrixCreate();
+            if (prtPtr->m_fxSysPtr != lastSysPtr)
+            {
+                prtPtr->m_fxSysPtr->GetCompositeMatrix(&sysMat);
+                lastSysPtr = prtPtr->m_fxSysPtr;
+            }
 
-            prtPtr->m_fxSysPtr->GetCompositeMatrix(pSysMat);
-
-            RwV3dTransformPoints(&prtPos, &prtPtr->m_pos, 1, pSysMat);
-
-            g_fxMan.FxRwMatrixDestroy(pSysMat);
+            RwV3dTransformPoints(&prtPos, &prtPtr->m_pos, 1, &sysMat);
         }
         else
         {
@@ -849,6 +851,8 @@ void FxEmitterBP_c::RenderHeatHaze(RwCamera *camPtr, uint32 txdHashKey, float br
     const RwV2d *viewWindow = RwCameraGetViewWindow(camPtr);
 #endif
 
+    RwMatrix sysMat;
+    FxSystem_c *lastSysPtr = NULL;
     FxEmitterPrt_c *prtPtr = (FxEmitterPrt_c *)m_particleList.GetHead();
     while (prtPtr)
     {
@@ -856,13 +860,13 @@ void FxEmitterBP_c::RenderHeatHaze(RwCamera *camPtr, uint32 txdHashKey, float br
 
         if (prtPtr->m_localToSystem)
         {
-            RwMatrix *pSysMat = g_fxMan.FxRwMatrixCreate();
+            if (prtPtr->m_fxSysPtr != lastSysPtr)
+            {
+                prtPtr->m_fxSysPtr->GetCompositeMatrix(&sysMat);
+                lastSysPtr = prtPtr->m_fxSysPtr;
+            }
 
-            prtPtr->m_fxSysPtr->GetCompositeMatrix(pSysMat);
-
-            RwV3dTransformPoints(&prtPos, &prtPtr->m_pos, 1, pSysMat);
-
-            g_fxMan.FxRwMatrixDestroy(pSysMat);
+            RwV3dTransformPoints(&prtPos, &prtPtr->m_pos, 1, &sysMat);
         }
         else
         {

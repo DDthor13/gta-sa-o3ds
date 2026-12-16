@@ -2795,7 +2795,7 @@ void CVehicle::FlyingControl(eFlightModel nType, float fYawControl, float fPitch
         fRudderForceMag = vecAirSpeed.MagnitudeSqr() * fRudderForceMag * fRudderForceMag;
         CVector vecRudderForce = GetMatrix().GetRight();
         vecRudderForce *=
-            (fAngleOfAttack * 0.003 + m_fSteerAngle * 0.001) * fRudderForceMag * m_fTurnMass * CTimer::GetTimeStep();
+            (fAngleOfAttack * 0.003f + m_fSteerAngle * 0.001f) * fRudderForceMag * m_fTurnMass * CTimer::GetTimeStep();
         vecRudderArm *= -4.0f;
         ApplyTurnForce(vecRudderForce, vecRudderArm);
 
@@ -2814,13 +2814,13 @@ void CVehicle::FlyingControl(eFlightModel nType, float fYawControl, float fPitch
             (fAngleOfAttack * 0.002f + fTailPlane * 0.001f) * fRudderForceMag * m_fTurnMass * CTimer::GetTimeStep();
         ApplyTurnForce(vecRudderForce, vecRudderArm);
 
-        fRudderForceMag = (fAngleOfAttack * 3.5 + 0.5) * 0.05 * fRudderForceMag * m_fMass * CTimer::GetTimeStep();
+        fRudderForceMag = (fAngleOfAttack * 3.5f + 0.5f) * 0.05f * fRudderForceMag * m_fMass * CTimer::GetTimeStep();
         if ((GetStatus() == STATUS_PLAYER || GetStatus() == STATUS_PLAYER_REMOTE) &&
             fRudderForceMag > CTimer::GetTimeStep() * PHYSICAL_GRAVITY * m_fMass &&
             HeightAboveCeiling(GetPosition().z, nType) > 0.0f)
             // Capped at 90% of gravity: the original multiplies the double-converted time step by 0.9 * 0.008f folded
             // in double (0.0072000003) and the mass.
-            fRudderForceMag = 0.9 * PHYSICAL_GRAVITY * CTimer::GetTimeStep() * m_fMass;
+            fRudderForceMag = 0.9f * PHYSICAL_GRAVITY * CTimer::GetTimeStep() * m_fMass;
         vecRudderForce = fRudderForceMag * GetMatrix().GetUp();
         vecRudderArm = 2.0f * GetMatrix().GetUp() + vecCOM;
         ApplyMoveForce(vecRudderForce);

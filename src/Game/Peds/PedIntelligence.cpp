@@ -3452,6 +3452,23 @@ bool8 CPedIntelligence::AreFriends(const CPed &ped1, const CPed &ped2)
 // the step the static counter and the frames without a collision are counted in (#4956): PC's 25 fps frame, 40 ms
 #define STATIC_COUNTER_FRAME_MS 40
 
+// Cache elapsed static-counter steps per clock pair to avoid repeated 64-bit divisions.
+static uint32 GetStaticCounterSteps()
+{
+    static uint32 sLastNow = 0;
+    static uint32 sLastPrev = 0;
+    static uint32 sCachedSteps = 0;
+    const uint32 curNow = CTimer::GetTimeInMilliseconds();
+    const uint32 curPrev = CTimer::GetPreviousTimeInMilliseconds();
+    if (curNow != sLastNow || curPrev != sLastPrev)
+    {
+        sLastNow = curNow;
+        sLastPrev = curPrev;
+        sCachedSteps = CTimer::GetStepsElapsed(STATIC_COUNTER_FRAME_MS);
+    }
+    return sCachedSteps;
+}
+
 // Counts the frames a ped going somewhere stays near the place it last collided at.
 void CPedIntelligence::ProcessStaticCounter()
 {
@@ -3462,7 +3479,6 @@ void CPedIntelligence::ProcessStaticCounter()
     // up once for every 40 ms of the game clock the frame passed, PC's frame at its 25 fps
     // (across the clock's wrap past 2^32 ms too, #4427, wrapA: the plain difference came out about 4.19e9 on the one
     // frame, and the counters jumped)
-    const uint32 nSteps = CTimer::GetStepsElapsed(STATIC_COUNTER_FRAME_MS);
     CTask *pTaskSimplest = GetTaskActiveSimplest();
     if (pTaskSimplest && CTask::IsGoToTask(pTaskSimplest))
     {
@@ -3470,6 +3486,7 @@ void CPedIntelligence::ProcessStaticCounter()
         const int ePedMoveState = m_pPed->GetPedIntelligence()->GetMoveStateFromGoToTask();
         if (ePedMoveState == PEDMOVE_WALK || ePedMoveState == PEDMOVE_RUN || ePedMoveState == PEDMOVE_SPRINT)
         {
+            const uint32 nSteps = GetStaticCounterSteps();
             if (m_pPed->GetDamageEntity())
             {
                 if (m_iNumFramesWithoutCollision > ms_iNumCollisionFramesTolerance)
@@ -3505,17 +3522,23 @@ void CPedIntelligence::ProcessStaticCounter()
         }
         else
         {
-            m_iNumFramesWithoutCollision += nSteps;
-            if (m_iNumFramesWithoutCollision == 0xffffffff)
-                m_iNumFramesWithoutCollision = ms_iNumCollisionFramesTolerance;
+            if (m_iNumFramesWithoutCollision <= ms_iNumCollisionFramesTolerance)
+            {
+                m_iNumFramesWithoutCollision += GetStaticCounterSteps();
+                if (m_iNumFramesWithoutCollision == 0xffffffff)
+                    m_iNumFramesWithoutCollision = ms_iNumCollisionFramesTolerance;
+            }
             m_iStaticCounter = 0;
         }
     }
     else
     {
-        m_iNumFramesWithoutCollision += nSteps;
-        if (m_iNumFramesWithoutCollision == 0xffffffff)
-            m_iNumFramesWithoutCollision = ms_iNumCollisionFramesTolerance;
+        if (m_iNumFramesWithoutCollision <= ms_iNumCollisionFramesTolerance)
+        {
+            m_iNumFramesWithoutCollision += GetStaticCounterSteps();
+            if (m_iNumFramesWithoutCollision == 0xffffffff)
+                m_iNumFramesWithoutCollision = ms_iNumCollisionFramesTolerance;
+        }
         m_iStaticCounter = 0;
     }
 }

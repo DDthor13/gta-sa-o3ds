@@ -826,10 +826,13 @@ void CEntity::PreRender()
         // took the alpha below 0, whose uint8 conversion is undefined (UBSan, #4427)
         // Written out, not CTimer::GetStepsElapsed: across the clock's wrap (and when it goes back) this difference is
         // negative and the frame takes no step, where GetStepsElapsed counts the wrap's steps (docs/timers.md)
-        int32 FadeSteps = MAX(0, (int32)(CTimer::GetTimeInMilliseconds() / MI_ALPHA_FADE_IN_FRAME_MS -
-                                         CTimer::GetPreviousTimeInMilliseconds() / MI_ALPHA_FADE_IN_FRAME_MS));
-        pBaseModel->SetAlpha(
-            (uint8)CMaths::Min(MI_ALPHA_OPAQUE, pBaseModel->GetAlpha() + MI_ALPHA_FADE_IN_STEP * FadeSteps));
+        if (pBaseModel->GetAlpha() < MI_ALPHA_OPAQUE)
+        {
+            int32 FadeSteps = MAX(0, (int32)(CTimer::GetTimeInMilliseconds() / MI_ALPHA_FADE_IN_FRAME_MS -
+                                             CTimer::GetPreviousTimeInMilliseconds() / MI_ALPHA_FADE_IN_FRAME_MS));
+            pBaseModel->SetAlpha(
+                (uint8)CMaths::Min(MI_ALPHA_OPAQUE, pBaseModel->GetAlpha() + MI_ALPHA_FADE_IN_STEP * FadeSteps));
+        }
 
         if (pAtomicModel)
             UpdateAtomicDNColours(pAtomicModel->GetAtomic(), false);
@@ -843,10 +846,12 @@ void CEntity::PreRender()
     if (pAtomicModel && pAtomicModel->GetIsAnyTree() &&
         !(GetIsTypeObject() && ((CObject *)this)->m_nObjectFlags.bHasExploded))
     {
-        float Distance =
-            CMaths::Sqrt((TheCamera.GetPosition().x - GetPosition().x) * (TheCamera.GetPosition().x - GetPosition().x) +
-                         (TheCamera.GetPosition().y - GetPosition().y) * (TheCamera.GetPosition().y - GetPosition().y));
-        CObject::fDistToNearestTree = MIN(CObject::fDistToNearestTree, Distance);
+        float dx = TheCamera.GetPosition().x - GetPosition().x;
+        float dy = TheCamera.GetPosition().y - GetPosition().y;
+        float distSq = dx * dx + dy * dy;
+        float nearest = CObject::fDistToNearestTree;
+        if (distSq < nearest * nearest)
+            CObject::fDistToNearestTree = CMaths::Sqrt(distSq);
         ModifyMatrixForTreeInWind();
     }
 

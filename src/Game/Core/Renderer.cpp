@@ -154,6 +154,10 @@ static float gfLowLodScaleMinHeight = 80.0f;
 static float gfLowLodScaleMaxHeight = 250.0f;
 static float gfLowLodScaleMax = 2.2f;
 static float gfLodZShift = -100.0f;
+static float gCameraHeadingFwdX = 0.0f;
+static float gCameraHeadingFwdY = 1.0f;
+static uint32 gVisibleIsRoadBits[(MAX_VISIBLE_ENTITY_PTRS + 31) / 32];
+static int32 gVisibleIsRoadCount = -1;
 // a const in .rdata, as 1.0f minus it isn't folded (the DWARF's name, Renderer.cpp:1018)
 static const float TEST_BASE_LIGHTING_VAL = 0.05f;
 
@@ -226,6 +230,7 @@ void CRenderer::ConstructRenderList()
     ms_nNoOfVisibleEntities = 0;
     ms_nNoOfVisibleLods = 0;
     ms_nNoOfInVisibleEntities = 0;
+    gVisibleIsRoadCount = -1;
 
     ms_vecCameraPosition = TheCamera.GetPosition();
     ms_fCameraHeading = TheCamera.GetHeading();
@@ -522,20 +527,10 @@ static RpAtomic *PortGetEligibleStaticBuildingAtomic(CEntity *pEntity)
     return pAtomic;
 }
 
-// Check whether a static building can be deferred into the compact far stream.
-static bool PortIsEligibleStaticBuilding(CEntity *pEntity)
+// Submit an already-validated static building or far LOD atomic through the compact stream.
+static bool PortTrySubmitFarLodAtomic(CEntity *pEntity, RpAtomic *pAtomic, const uint32 fadingBits[8])
 {
-    RpAtomic *pAtomic = PortGetEligibleStaticBuildingAtomic(pEntity);
-    return pAtomic != NULL && PortPipeCanQueueFarAtomic(pAtomic);
-}
-
-// Try submitting a static building or far LOD through a compact atomic record.
-static bool PortTrySubmitFarLodEntity(CEntity *pEntity, const uint32 fadingBits[8])
-{
-    if (!PortRenderFarCanSubmitAtomic())
-        return false;
-    RpAtomic *pAtomic = PortGetEligibleStaticBuildingAtomic(pEntity);
-    if (!pAtomic)
+    if (!pAtomic || !PortRenderFarCanSubmitAtomic())
         return false;
     const uint32 modelIndex = pEntity->GetModelIndex();
     if ((fadingBits[(modelIndex & 255u) >> 5] & (1u << (modelIndex & 31u))) != 0u)
@@ -562,6 +557,15 @@ static bool PortTrySubmitFarLodEntity(CEntity *pEntity, const uint32 fadingBits[
 #endif
     return true;
 }
+
+// Try submitting a static building or far LOD through a compact atomic record.
+static bool PortTrySubmitFarLodEntity(CEntity *pEntity, const uint32 fadingBits[8])
+{
+    if (!PortRenderFarCanSubmitAtomic())
+        return false;
+    RpAtomic *pAtomic = PortGetEligibleStaticBuildingAtomic(pEntity);
+    return PortTrySubmitFarLodAtomic(pEntity, pAtomic, fadingBits);
+}
 #endif
 
 void CRenderer::RenderRoads()
@@ -573,12 +577,20 @@ void CRenderer::RenderRoads()
     DeActivateDirectional();
     SetAmbientColours();
 
+    gVisibleIsRoadCount = ms_nNoOfVisibleEntities;
+    const int32 wordCount = (ms_nNoOfVisibleEntities + 31) >> 5;
+    for (int32 w = 0; w < wordCount; w++)
+        gVisibleIsRoadBits[w] = 0u;
+
     for (int32 i = 0; i < ms_nNoOfVisibleEntities; i++)
     {
         CEntity *pEntity = ms_aVisibleEntityPtrs[i];
         if (pEntity->GetIsTypeBuilding() &&
             ((CAtomicModelInfo *)CModelInfo::GetModelInfo(pEntity->GetModelIndex()))->GetWetRoadReflection())
+        {
+            gVisibleIsRoadBits[i >> 5] |= 1u << (i & 31);
             RenderOneRoad(pEntity);
+        }
 #ifdef PLATFORM_3DS
         PortRenderPartPoint();
 #endif
@@ -620,19 +632,25 @@ void CRenderer::RenderEverythingBarRoads()
     const int32 MAX_BATCHED_PEDS = 128;
     CEntity *batchedPeds[MAX_BATCHED_PEDS];
     int32 batchedPedCount = 0;
-    bool batchOpaquePeds = !PortRenderStereoActive() && PortVfxGetGpuSkinning();
+    bool batchOpaquePeds = PortVfxGetGpuSkinning();
     static const int32 MAX_BATCHED_BUILDINGS = 256;
     CEntity *batchedBuildings[MAX_BATCHED_BUILDINGS];
+    RpAtomic *batchedBuildingAtomics[MAX_BATCHED_BUILDINGS];
     int32 batchedBuildingCount = 0;
-    bool batchStaticBuildings =
-        CGame::currArea == AREA_MAIN_MAP && !PortRenderStereoActive() && !CPostEffects::IsVisionFXActive();
+    bool batchStaticBuildings = CGame::currArea == AREA_MAIN_MAP && !CPostEffects::IsVisionFXActive();
 #endif
 
+    const bool useRoadBits = (gVisibleIsRoadCount == ms_nNoOfVisibleEntities);
     for (int32 i = 0; i < ms_nNoOfVisibleEntities; i++)
     {
         CEntity *pEntity = ms_aVisibleEntityPtrs[i];
-        if (pEntity->GetIsTypeBuilding() &&
-            ((CAtomicModelInfo *)CModelInfo::GetModelInfo(pEntity->GetModelIndex()))->GetWetRoadReflection())
+        bool isWetRoad =
+            useRoadBits
+                ? ((gVisibleIsRoadBits[i >> 5] & (1u << (i & 31))) != 0u)
+                : (pEntity->GetIsTypeBuilding() &&
+                   ((CAtomicModelInfo *)CModelInfo::GetModelInfo(pEntity->GetModelIndex()))->GetWetRoadReflection() !=
+                       0);
+        if (isWetRoad)
             continue;
 
         if (pEntity->GetIsTypeVehicle() ||
@@ -679,11 +697,16 @@ void CRenderer::RenderEverythingBarRoads()
             batchedPeds[batchedPedCount++] = pEntity;
             continue;
         }
-        if (batchStaticBuildings && batchedBuildingCount < MAX_BATCHED_BUILDINGS &&
-            PortIsEligibleStaticBuilding(pEntity))
+        if (batchStaticBuildings && batchedBuildingCount < MAX_BATCHED_BUILDINGS)
         {
-            batchedBuildings[batchedBuildingCount++] = pEntity;
-            continue;
+            RpAtomic *pBuildingAtomic = PortGetEligibleStaticBuildingAtomic(pEntity);
+            if (pBuildingAtomic != NULL && PortPipeCanQueueFarAtomic(pBuildingAtomic))
+            {
+                batchedBuildings[batchedBuildingCount] = pEntity;
+                batchedBuildingAtomics[batchedBuildingCount] = pBuildingAtomic;
+                batchedBuildingCount++;
+                continue;
+            }
         }
 #endif
 
@@ -704,7 +727,8 @@ void CRenderer::RenderEverythingBarRoads()
         PortBuildFadingModelFilter(fadingModelBits, &CVisibilityPlugins::m_alphaReallyDrawLastList);
     for (int32 i = 0; i < batchedBuildingCount; i++)
     {
-        if (farAtomicFastPath && PortTrySubmitFarLodEntity(batchedBuildings[i], fadingModelBits))
+        if (farAtomicFastPath &&
+            PortTrySubmitFarLodAtomic(batchedBuildings[i], batchedBuildingAtomics[i], fadingModelBits))
             continue;
         RenderOneNonRoad(batchedBuildings[i]);
         PortRenderPartPoint();
@@ -1163,6 +1187,8 @@ void CRenderer::ScanWorld()
     RwV3dTransformPoints(frustumPoints, frustumPoints, NUM_FRUSTUM_POINTS, pMatrix);
 
     m_loadingPriority = false;
+    gCameraHeadingFwdX = -CMaths::Sin(ms_fCameraHeading);
+    gCameraHeadingFwdY = CMaths::Cos(ms_fCameraHeading);
 
     {
         frustumTri[0].x = WORLD_TO_SECTOR(frustumPoints[0].x);
@@ -1229,12 +1255,6 @@ void CRenderer::AddEntityToRenderList(CEntity *pEntity, float dist)
 CRenderer::VisibilityState CRenderer::SetupMapEntityVisibility(CEntity *pEntity, CBaseModelInfo *pModelInfo, float dist,
                                                                bool doStream)
 {
-    RwObject *pRwObject = pModelInfo->GetRwObject();
-    CEntity *pLod = pEntity->GetLod();
-    float fadeDist = LOD_FADE_LENGTH;
-    float lodDist =
-        CMaths::Min(pModelInfo->GetLodDistance(), ms_fFarClipPlane + pModelInfo->GetColModel().GetBoundRadius());
-
     if (!pEntity->m_nFlags.bTunnelTransition)
     {
         if (!ms_bRenderTunnels && pEntity->m_nFlags.bTunnel)
@@ -1243,11 +1263,19 @@ CRenderer::VisibilityState CRenderer::SetupMapEntityVisibility(CEntity *pEntity,
             return ENTITY_INVISIBLE;
     }
 
+    RwObject *pRwObject = pModelInfo->GetRwObject();
+    CEntity *pLod = pEntity->GetLod();
+    float fadeDist = LOD_FADE_LENGTH;
+    float lodDist = pModelInfo->GetLodDistance();
+    // Bound radii are non-negative, so skip loading collision bounds unless LOD exceeds far clip.
+    if (lodDist > ms_fFarClipPlane)
+        lodDist = CMaths::Min(lodDist, ms_fFarClipPlane + pModelInfo->GetColModel().GetBoundRadius());
+
     if (pLod == NULL)
     {
         float lodDistUnscaled = CMaths::Min(pModelInfo->GetLodDistanceUnscaled(), lodDist);
         if (lodDistUnscaled > 150.0f)
-            fadeDist = (lodDistUnscaled / 15.0f) + 10.0f;
+            fadeDist = (lodDistUnscaled * (1.0f / 15.0f)) + 10.0f;
         if (pEntity->m_nFlags.bIsBIGBuilding)
             lodDist *= ms_lowLodDistScale;
     }
@@ -1469,6 +1497,14 @@ CRenderer::VisibilityState CRenderer::SetupEntityVisibility(CEntity *pEntity, fl
     if (!pEntity->IsInCurrentArea())
         return ENTITY_INVISIBLE;
 
+    if (!pEntity->m_nFlags.bTunnelTransition)
+    {
+        if (!ms_bRenderTunnels && pEntity->m_nFlags.bTunnel)
+            return ENTITY_INVISIBLE;
+        if (!ms_bRenderOutsideTunnels && !pEntity->m_nFlags.bTunnel)
+            return ENTITY_INVISIBLE;
+    }
+
     CVector distV;
     CEntity *pLod = pEntity->GetLod();
     if (pLod)
@@ -1476,7 +1512,33 @@ CRenderer::VisibilityState CRenderer::SetupEntityVisibility(CEntity *pEntity, fl
     else
         distV = pEntity->GetPosition();
     distV -= ms_vecCameraPosition;
-    dist = distV.Magnitude();
+
+    float maxLodDist = pModelInfo->GetLodDistance();
+    if (maxLodDist > ms_fFarClipPlane)
+        maxLodDist = CMaths::Min(maxLodDist, ms_fFarClipPlane + pModelInfo->GetColModel().GetBoundRadius());
+    if (pLod == NULL && pEntity->m_nFlags.bIsBIGBuilding)
+        maxLodDist *= ms_lowLodDistScale;
+    float maxDist = maxLodDist;
+    if (!pEntity->m_nFlags.bDontStream)
+    {
+        if (doStream && pEntity->m_nFlags.bIsVisible)
+        {
+#ifdef PLATFORM_3DS
+            maxDist += (LOD_FADE_LENGTH + (LOD_FADE_LENGTH + 10.0f)) + gStreamLead;
+#else
+            maxDist += (LOD_FADE_LENGTH + (LOD_FADE_LENGTH + 10.0f));
+#endif
+        }
+        else if (pModelInfo->GetRwObject() != NULL)
+        {
+            maxDist += LOD_FADE_LENGTH;
+        }
+    }
+    float distSq = distV.MagnitudeSqr();
+    if (maxDist <= 0.0f || distSq >= (maxDist + 0.01f) * (maxDist + 0.01f))
+        return ENTITY_INVISIBLE;
+
+    dist = CMaths::Sqrt(distSq);
 
     if (dist > 300.0f)
     {
@@ -1523,17 +1585,12 @@ CRenderer::VisibilityState CRenderer::SetupBigBuildingVisibility(CEntity *pEntit
         return ENTITY_INVISIBLE;
     }
 
-    CVector distV;
     CEntity *pLod = pEntity->GetLod();
-    if (pLod)
-        distV = pLod->GetPosition();
-    else
-        distV = pEntity->GetPosition();
-    distV -= ms_vecCameraPosition;
-    dist = distV.Magnitude();
-
     if (pEntity->HasLodChildBeenRendered())
     {
+        CVector distV = pLod ? pLod->GetPosition() : pEntity->GetPosition();
+        distV -= ms_vecCameraPosition;
+        dist = distV.Magnitude();
         if (pLod)
             pLod->AddLodChildRendered();
         if (pEntity->GetNumLodChildren() > 1)
@@ -1544,6 +1601,44 @@ CRenderer::VisibilityState CRenderer::SetupBigBuildingVisibility(CEntity *pEntit
             pEntity->CreateRwObject();
         return ENTITY_STREAM_MODEL;
     }
+
+    if (!pEntity->m_nFlags.bTunnelTransition)
+    {
+        if (!ms_bRenderTunnels && pEntity->m_nFlags.bTunnel)
+            return ENTITY_INVISIBLE;
+        if (!ms_bRenderOutsideTunnels && !pEntity->m_nFlags.bTunnel)
+            return ENTITY_INVISIBLE;
+    }
+
+    CVector distV = pLod ? pLod->GetPosition() : pEntity->GetPosition();
+    distV -= ms_vecCameraPosition;
+
+    float maxLodDist = pModelInfo->GetLodDistance();
+    if (maxLodDist > ms_fFarClipPlane)
+        maxLodDist = CMaths::Min(maxLodDist, ms_fFarClipPlane + pModelInfo->GetColModel().GetBoundRadius());
+    if (pLod == NULL && pEntity->m_nFlags.bIsBIGBuilding)
+        maxLodDist *= ms_lowLodDistScale;
+    float maxDist = maxLodDist;
+    if (!pEntity->m_nFlags.bDontStream)
+    {
+        if (doStream && pEntity->m_nFlags.bIsVisible)
+        {
+#ifdef PLATFORM_3DS
+            maxDist += (LOD_FADE_LENGTH + (LOD_FADE_LENGTH + 10.0f)) + gStreamLead;
+#else
+            maxDist += (LOD_FADE_LENGTH + (LOD_FADE_LENGTH + 10.0f));
+#endif
+        }
+        else if (pModelInfo->GetRwObject() != NULL)
+        {
+            maxDist += LOD_FADE_LENGTH;
+        }
+    }
+    float distSq = distV.MagnitudeSqr();
+    if (maxDist <= 0.0f || distSq >= (maxDist + 0.01f) * (maxDist + 0.01f))
+        return ENTITY_INVISIBLE;
+
+    dist = CMaths::Sqrt(distSq);
 
     VisibilityState rt = SetupMapEntityVisibility(pEntity, pModelInfo, dist, doStream);
     if (rt == ENTITY_VISIBLE && pEntity->GetNumLodChildren() > 1)
@@ -1609,8 +1704,10 @@ void CRenderer::ScanSectorList(Int32 BlockX, Int32 BlockY)
         bPrioritySector = true;
     else
     {
-        float angle = CMaths::ATan2(-diffX, diffY) - ms_fCameraHeading;
-        if (CMaths::Abs(CGeneral::LimitRadianAngle(angle)) < 0.36f)
+        // Equivalent to |LimitRadianAngle(atan2(-diffX, diffY) - ms_fCameraHeading)| < 0.36.
+        static const float kCosPrioritySq = 0.87590283f;
+        float dot = diffX * gCameraHeadingFwdX + diffY * gCameraHeadingFwdY;
+        if (dot > 0.0f && dot * dot > kCosPrioritySq * distSqr)
             bPrioritySector = true;
     }
 
@@ -1742,8 +1839,10 @@ void CRenderer::ScanBigBuildingList(Int32 BlockX, Int32 BlockY)
             bPrioritySector = true;
         else
         {
-            float angle = CMaths::ATan2(-diffX, diffY) - ms_fCameraHeading;
-            if (CMaths::Abs(CGeneral::LimitRadianAngle(angle)) <= 0.7f)
+            // Equivalent to |LimitRadianAngle(atan2(-diffX, diffY) - ms_fCameraHeading)| <= 0.7.
+            static const float kCosLodPrioritySq = 0.58498359f;
+            float dot = diffX * gCameraHeadingFwdX + diffY * gCameraHeadingFwdY;
+            if (dot > 0.0f && dot * dot >= kCosLodPrioritySq * distSqr)
                 bPrioritySector = true;
         }
 
