@@ -10,15 +10,11 @@ This repository builds the reusable game code (`src/`), RenderWare 3.6 (`src/Ren
 
 ## Screenshots
 
-| Las Venturas Sunset Flight | Vinewood Sign (Dodo) |
-| --- | --- |
-| ![Las Venturas sunset flight](docs/screenshots/01-las-venturas-sunset-flight.png) | ![Vinewood sign in Dodo](docs/screenshots/02-vinewood-sign-dodo.png) |
-| **Grove Street** | **Motorcycle Jump** |
-| ![Grove Street](docs/screenshots/03-grove-street.png) | ![Motorcycle jump](docs/screenshots/04-motorcycle-jump.png) |
-| **Police Chase** | **Display & HUD Options** |
-| ![Police chase action](docs/screenshots/05-police-chase-action.png) | ![Display and HUD options menu](docs/screenshots/06-menu-display-hud.png) |
-| **Graphics Options** |  |
-| ![Graphics options menu](docs/screenshots/07-menu-graphics.png) |  |
+![](docs/screenshots/01-las-venturas-sunset-flight.png) ![](docs/screenshots/02-vinewood-sign-dodo.png)
+
+![](docs/screenshots/03-grove-street.png) ![](docs/screenshots/04-police-chase-action.png)
+
+![](docs/screenshots/05-menu-display-hud.png) ![](docs/screenshots/06-menu-graphics.png)
 
 ## New 3DS optimizations
 

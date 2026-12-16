@@ -18,10 +18,9 @@ EXPECTED_SCREENSHOTS = (
     "01-las-venturas-sunset-flight.png",
     "02-vinewood-sign-dodo.png",
     "03-grove-street.png",
-    "04-motorcycle-jump.png",
-    "05-police-chase-action.png",
-    "06-menu-display-hud.png",
-    "07-menu-graphics.png",
+    "04-police-chase-action.png",
+    "05-menu-display-hud.png",
+    "06-menu-graphics.png",
 )
 VALID_SYSTEMS = frozenset({"3DS", "DS", "DSi"})
 REQUIRED_STRING_FIELDS = (

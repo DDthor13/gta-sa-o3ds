@@ -34,19 +34,15 @@
       "description": "Grove Street neighborhood"
     },
     {
-      "url": "https://raw.githubusercontent.com/haritos90/gta-sa-3ds/main/docs/screenshots/04-motorcycle-jump.png",
-      "description": "Motorcycle stunt jump"
-    },
-    {
-      "url": "https://raw.githubusercontent.com/haritos90/gta-sa-3ds/main/docs/screenshots/05-police-chase-action.png",
+      "url": "https://raw.githubusercontent.com/haritos90/gta-sa-3ds/main/docs/screenshots/04-police-chase-action.png",
       "description": "Police pursuit action"
     },
     {
-      "url": "https://raw.githubusercontent.com/haritos90/gta-sa-3ds/main/docs/screenshots/06-menu-display-hud.png",
+      "url": "https://raw.githubusercontent.com/haritos90/gta-sa-3ds/main/docs/screenshots/05-menu-display-hud.png",
       "description": "Display setup and HUD menu"
     },
     {
-      "url": "https://raw.githubusercontent.com/haritos90/gta-sa-3ds/main/docs/screenshots/07-menu-graphics.png",
+      "url": "https://raw.githubusercontent.com/haritos90/gta-sa-3ds/main/docs/screenshots/06-menu-graphics.png",
       "description": "Visual effects graphics menu"
     }
   ]
