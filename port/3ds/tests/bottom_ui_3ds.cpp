@@ -76,11 +76,11 @@ void CheckLayoutValidity(PortBottomUiView view, bool diagCompiled, bool waypoint
         CHECK(layout.mapViewport.x0 == 0 && layout.mapViewport.y0 == 0 && layout.mapViewport.x1 == 320 &&
               layout.mapViewport.y1 == 240);
         CHECK(layout.rangeY - layout.districtY >= 21);
-        CHECK(layout.districtMaxWidth == (diagCompiled ? 236 : 300));
-        CHECK(layout.districtX + layout.districtMaxWidth <= (diagCompiled ? 258 : 316));
+        CHECK(layout.districtMaxWidth == (diagCompiled ? 230 : 286));
+        CHECK(layout.districtX + layout.districtMaxWidth <= (diagCompiled ? 253 : 309));
         CHECK(sawClear == waypointActive);
         PortBottomHitId hitClearArea =
-            PortBottomHitTest(view, diagCompiled, waypointActive, radioTunable, 170, 220);
+            PortBottomHitTest(view, diagCompiled, waypointActive, radioTunable, 170, 215);
         CHECK(hitClearArea == (waypointActive ? PORT_BOTTOM_HIT_CLEAR_WP : PORT_BOTTOM_HIT_MAP_VIEWPORT));
     }
 
@@ -607,6 +607,282 @@ void CheckCompassNorthClearance()
     y = 8.0f;
     PortBottomApplyActiveNorthClearance(vp, 6.0f, &x, &y, &alpha);
     CHECK(Near(y, 10.0f, 0.01f));
+
+    // Active bezel frame style keeps uncollided north on the inset bezel rather than pulling inward.
+    PortBottomSetMapFrameStyle(6.0f, 12.0f);
+    x = 160.0f;
+    y = 6.0f;
+    PortBottomAdjustCompassNorth(vp, 6.0f, 4, overlays, &x, &y, &alpha);
+    CHECK(Near(x, 160.0f, 0.01f));
+    CHECK(Near(y, 6.0f, 0.01f));
+    CHECK(alpha == 255);
+
+    // Six simultaneous overlays including horizon card and right-edge altimeter clear north cleanly.
+    CHECK(PORT_BOTTOM_MAX_MAP_OVERLAYS == 6);
+    PortBottomRect sixOverlays[6];
+    sixOverlays[0] = overlays[0];
+    sixOverlays[1] = overlays[1];
+    sixOverlays[2] = overlays[2];
+    sixOverlays[3] = overlays[3];
+    // Horizon card at bottom-right and tall altimeter on right edge.
+    sixOverlays[4].x0 = 218;
+    sixOverlays[4].y0 = 165;
+    sixOverlays[4].x1 = 283;
+    sixOverlays[4].y1 = 229;
+    sixOverlays[5].x0 = 287;
+    sixOverlays[5].y0 = 40;
+    sixOverlays[5].x1 = 309;
+    sixOverlays[5].y1 = 218;
+
+    PortBottomSetMapOverlayClearance(6, sixOverlays);
+    // Right-edge north hitting tall altimeter shifts horizontally left, preserving bearing height.
+    x = 314.0f;
+    y = 110.0f;
+    PortBottomApplyActiveNorthClearance(vp, 6.0f, &x, &y, &alpha);
+    CHECK(x <= 279.0f + 0.01f);
+    CHECK(Near(y, 110.0f, 0.01f));
+    CHECK(alpha == 255);
+
+    // Bottom-right north hitting horizon card shifts cleanly above it.
+    x = 250.0f;
+    y = 234.0f;
+    PortBottomApplyActiveNorthClearance(vp, 6.0f, &x, &y, &alpha);
+    CHECK(Near(x, 250.0f, 0.01f));
+    CHECK(y <= 157.0f + 0.01f);
+    CHECK(alpha == 255);
+
+    // North near the seam between horizon card and altimeter clears both overlays.
+    x = 287.0f;
+    y = 200.0f;
+    PortBottomApplyActiveNorthClearance(vp, 6.0f, &x, &y, &alpha);
+    CHECK(x <= 279.0f + 0.01f);
+    CHECK(y <= 157.0f + 0.01f);
+    CHECK(alpha == 255);
+
+    PortBottomSetMapOverlayClearance(0, NULL);
+    PortBottomSetMapFrameStyle(0.0f, 0.0f);
+}
+
+void CheckBezelMetricsAndRoundedRectClamp()
+{
+    float inset = -1.0f;
+    float radius = -1.0f;
+
+    PortBottomGetMapBezelMetrics(PORT_BOTTOM_VIEW_FULL_MAP, &inset, &radius);
+    CHECK(Near(inset, 6.0f, 0.001f) && Near(radius, 12.0f, 0.001f));
+    PortBottomGetMapBezelMetrics(PORT_BOTTOM_VIEW_EXPANDED_MAP, &inset, &radius);
+    CHECK(Near(inset, 6.0f, 0.001f) && Near(radius, 11.0f, 0.001f));
+    PortBottomGetMapBezelMetrics(PORT_BOTTOM_VIEW_GROVE_SPLIT, &inset, &radius);
+    CHECK(Near(inset, 5.0f, 0.001f) && Near(radius, 10.0f, 0.001f));
+    PortBottomGetMapBezelMetrics(PORT_BOTTOM_VIEW_PANORAMA, &inset, &radius);
+    CHECK(Near(inset, 5.0f, 0.001f) && Near(radius, 10.0f, 0.001f));
+    PortBottomGetMapBezelMetrics(PORT_BOTTOM_VIEW_MENU, &inset, &radius);
+    CHECK(Near(inset, 0.0f, 0.001f) && Near(radius, 0.0f, 0.001f));
+    PortBottomGetMapBezelMetrics(PORT_BOTTOM_VIEW_IDLE, &inset, &radius);
+    CHECK(Near(inset, 0.0f, 0.001f) && Near(radius, 0.0f, 0.001f));
+    PortBottomGetMapBezelMetrics(PORT_BOTTOM_VIEW_NONE, &inset, &radius);
+    CHECK(Near(inset, 0.0f, 0.001f) && Near(radius, 0.0f, 0.001f));
+    PortBottomGetMapBezelMetrics(PORT_BOTTOM_VIEW_FULL_MAP, NULL, NULL);
+
+    // Frame style setter/getter clamps negative inputs and roundtrips cleanly.
+    PortBottomSetMapFrameStyle(-3.0f, -8.0f);
+    PortBottomGetMapFrameStyle(&inset, &radius);
+    CHECK(Near(inset, 0.0f, 0.001f) && Near(radius, 0.0f, 0.001f));
+    PortBottomSetMapFrameStyle(6.0f, 12.0f);
+    PortBottomGetMapFrameStyle(&inset, &radius);
+    CHECK(Near(inset, 6.0f, 0.001f) && Near(radius, 12.0f, 0.001f));
+    PortBottomSetMapFrameStyle(0.0f, 0.0f);
+    PortBottomGetMapFrameStyle(&inset, &radius);
+    CHECK(Near(inset, 0.0f, 0.001f) && Near(radius, 0.0f, 0.001f));
+
+    // Interior points remain untouched and return false.
+    float ox = 999.0f;
+    float oy = 999.0f;
+    CHECK(!PortBottomClampToRoundedRect(0.0f, 0.0f, 100.0f, 80.0f, 12.0f, &ox, &oy));
+    CHECK(Near(ox, 0.0f, 0.001f) && Near(oy, 0.0f, 0.001f));
+    CHECK(!PortBottomClampToRoundedRect(40.0f, -30.0f, 100.0f, 80.0f, 12.0f, &ox, &oy));
+    CHECK(Near(ox, 40.0f, 0.001f) && Near(oy, -30.0f, 0.001f));
+    CHECK(!PortBottomClampToRoundedRect(100.0f, 0.0f, 100.0f, 80.0f, 12.0f, &ox, &oy));
+    CHECK(Near(ox, 100.0f, 0.001f) && Near(oy, 0.0f, 0.001f));
+    // Point inside the corner quarter-circle remains untouched.
+    CHECK(!PortBottomClampToRoundedRect(95.0f, 75.0f, 100.0f, 80.0f, 12.0f, &ox, &oy));
+    CHECK(Near(ox, 95.0f, 0.001f) && Near(oy, 75.0f, 0.001f));
+
+    // Cardinal rays clamp cleanly to the straight edges.
+    CHECK(PortBottomClampToRoundedRect(300.0f, 0.0f, 100.0f, 80.0f, 12.0f, &ox, &oy));
+    CHECK(Near(ox, 100.0f, 0.001f) && Near(oy, 0.0f, 0.001f));
+    CHECK(PortBottomClampToRoundedRect(-300.0f, 0.0f, 100.0f, 80.0f, 12.0f, &ox, &oy));
+    CHECK(Near(ox, -100.0f, 0.001f) && Near(oy, 0.0f, 0.001f));
+    CHECK(PortBottomClampToRoundedRect(0.0f, 200.0f, 100.0f, 80.0f, 12.0f, &ox, &oy));
+    CHECK(Near(ox, 0.0f, 0.001f) && Near(oy, 80.0f, 0.001f));
+    CHECK(PortBottomClampToRoundedRect(0.0f, -200.0f, 100.0f, 80.0f, 12.0f, &ox, &oy));
+    CHECK(Near(ox, 0.0f, 0.001f) && Near(oy, -80.0f, 0.001f));
+
+    // 45-degree diagonals on a square rounded rect hit radius r while preserving bearing.
+    const float sqHalf = 100.0f;
+    const float sqRad = 20.0f;
+    const float sqCornerCenter = sqHalf - sqRad;
+    const float expectedDiag = sqCornerCenter + sqRad * sqrtf(0.5f);
+    const float signs[4][2] = {{1.0f, 1.0f}, {-1.0f, 1.0f}, {1.0f, -1.0f}, {-1.0f, -1.0f}};
+    for (int q = 0; q < 4; q++) {
+        const float dx = signs[q][0] * 250.0f;
+        const float dy = signs[q][1] * 250.0f;
+        CHECK(PortBottomClampToRoundedRect(dx, dy, sqHalf, sqHalf, sqRad, &ox, &oy));
+        CHECK(Near(ox, signs[q][0] * expectedDiag, 0.002f));
+        CHECK(Near(oy, signs[q][1] * expectedDiag, 0.002f));
+        CHECK(Near(ox * dy - oy * dx, 0.0f, 0.01f));
+        const float cdx = fabsf(ox) - sqCornerCenter;
+        const float cdy = fabsf(oy) - sqCornerCenter;
+        CHECK(Near(sqrtf(cdx * cdx + cdy * cdy), sqRad, 0.002f));
+    }
+
+    // Point inside bounding box but outside corner cutout clamps onto the corner arc preserving bearing.
+    const float fullHalfW = 154.0f;
+    const float fullHalfH = 114.0f;
+    const float fullR = 12.0f;
+    CHECK(PortBottomClampToRoundedRect(152.0f, 112.0f, fullHalfW, fullHalfH, fullR, &ox, &oy));
+    CHECK(Near(ox * 112.0f - oy * 152.0f, 0.0f, 0.02f));
+    {
+        const float cdx = ox - (fullHalfW - fullR);
+        const float cdy = oy - (fullHalfH - fullR);
+        CHECK(Near(sqrtf(cdx * cdx + cdy * cdy), fullR, 0.002f));
+    }
+
+    // Sweep across the straight-to-arc tangent angle and verify continuous perimeter clamping.
+    const float tangentAngle = atan2f(fullHalfH - fullR, fullHalfW);
+    float prevX = 0.0f;
+    float prevY = 0.0f;
+    for (int step = -5; step <= 5; step++) {
+        const float ang = tangentAngle + (float)step * 0.01f;
+        const float dx = 400.0f * cosf(ang);
+        const float dy = 400.0f * sinf(ang);
+        CHECK(PortBottomClampToRoundedRect(dx, dy, fullHalfW, fullHalfH, fullR, &ox, &oy));
+        CHECK(Near(ox * dy - oy * dx, 0.0f, 0.05f));
+        if (step > -5) {
+            const float jump = sqrtf((ox - prevX) * (ox - prevX) + (oy - prevY) * (oy - prevY));
+            CHECK(jump < 4.0f);
+        }
+        prevX = ox;
+        prevY = oy;
+    }
+
+    // Zero or negative radius falls back cleanly to exact axis-aligned rectangle clamping.
+    CHECK(PortBottomClampToRoundedRect(200.0f, 200.0f, 100.0f, 80.0f, 0.0f, &ox, &oy));
+    CHECK(Near(ox, 80.0f, 0.001f) && Near(oy, 80.0f, 0.001f));
+    CHECK(PortBottomClampToRoundedRect(200.0f, 200.0f, 100.0f, 80.0f, -5.0f, &ox, &oy));
+    CHECK(Near(ox, 80.0f, 0.001f) && Near(oy, 80.0f, 0.001f));
+
+    // Oversized radius clamps to min(halfW, halfH) producing a circle on a square rect.
+    CHECK(PortBottomClampToRoundedRect(300.0f, 400.0f, 50.0f, 50.0f, 200.0f, &ox, &oy));
+    CHECK(Near(ox, 30.0f, 0.002f) && Near(oy, 40.0f, 0.002f));
+
+    // Degenerate rects return false and zero out coordinates safely.
+    ox = 5.0f;
+    oy = 5.0f;
+    CHECK(!PortBottomClampToRoundedRect(10.0f, 20.0f, 0.0f, 50.0f, 10.0f, &ox, &oy));
+    CHECK(Near(ox, 0.0f, 0.001f) && Near(oy, 0.0f, 0.001f));
+    ox = 5.0f;
+    oy = 5.0f;
+    CHECK(!PortBottomClampToRoundedRect(10.0f, 20.0f, 50.0f, -1.0f, 10.0f, &ox, &oy));
+    CHECK(Near(ox, 0.0f, 0.001f) && Near(oy, 0.0f, 0.001f));
+}
+
+void CheckAircraftTelemetryQuantizationAndThrottle()
+{
+    // Altitude quantization: 2m in 2D, 5m in stereo, rounded around bin centers.
+    CHECK(PortBottomQuantizeAltitude(100.0f, false) == 50);
+    CHECK(PortBottomQuantizeAltitude(100.8f, false) == 50);
+    CHECK(PortBottomQuantizeAltitude(99.2f, false) == 50);
+    CHECK(PortBottomQuantizeAltitude(102.0f, false) == 51);
+    CHECK(PortBottomQuantizeAltitude(100.0f, true) == 20);
+    CHECK(PortBottomQuantizeAltitude(102.0f, true) == 20);
+    CHECK(PortBottomQuantizeAltitude(98.0f, true) == 20);
+    CHECK(PortBottomQuantizeAltitude(105.0f, true) == 21);
+
+    // Attitude quantization: 3 deg in 2D, 6 deg in stereo, stable across zero.
+    CHECK(PortBottomQuantizeAttitudeDeg(-1.0f, false) == 0);
+    CHECK(PortBottomQuantizeAttitudeDeg(0.0f, false) == 0);
+    CHECK(PortBottomQuantizeAttitudeDeg(1.0f, false) == 0);
+    CHECK(PortBottomQuantizeAttitudeDeg(3.0f, false) == 1);
+    CHECK(PortBottomQuantizeAttitudeDeg(-3.0f, false) == -1);
+    CHECK(PortBottomQuantizeAttitudeDeg(-2.5f, true) == 0);
+    CHECK(PortBottomQuantizeAttitudeDeg(2.5f, true) == 0);
+    CHECK(PortBottomQuantizeAttitudeDeg(6.0f, true) == 1);
+    CHECK(PortBottomQuantizeAttitudeDeg(-6.0f, true) == -1);
+
+    // Airspeed quantization: 5 km/h in 2D, 10 km/h in stereo, clamped non-negative.
+    CHECK(PortBottomQuantizeAirspeed(-12.0f, false) == 0);
+    CHECK(PortBottomQuantizeAirspeed(2.0f, false) == 0);
+    CHECK(PortBottomQuantizeAirspeed(180.0f, false) == 36);
+    CHECK(PortBottomQuantizeAirspeed(182.0f, false) == 36);
+    CHECK(PortBottomQuantizeAirspeed(185.0f, false) == 37);
+    CHECK(PortBottomQuantizeAirspeed(180.0f, true) == 18);
+    CHECK(PortBottomQuantizeAirspeed(184.0f, true) == 18);
+    CHECK(PortBottomQuantizeAirspeed(190.0f, true) == 19);
+
+    PortBottomThrottleState throttle;
+    PortBottomThrottleReset(throttle);
+
+    PortBottomRenderFingerprint fp;
+    memset(&fp, 0, sizeof(fp));
+    fp.stereoActive = false;
+    fp.screenMode = PORT_BOTTOM_MODE_FULL_MAP;
+    fp.view = PORT_BOTTOM_VIEW_FULL_MAP;
+    fp.bottomOutputActive = true;
+    fp.hasPlayerPed = true;
+    fp.mapRangeMeters = 180;
+    fp.aircraftTelemetryMode = PORT_AIRCRAFT_TELEMETRY_FULL;
+    fp.altitudeQ = PortBottomQuantizeAltitude(120.0f, false);
+    fp.pitchQ = PortBottomQuantizeAttitudeDeg(0.0f, false);
+    fp.rollQ = PortBottomQuantizeAttitudeDeg(0.0f, false);
+    fp.airspeedQ = PortBottomQuantizeAirspeed(180.0f, false);
+    fp.landingGearState = PORT_LANDING_GEAR_UP;
+
+    // Initial two frames render to populate both backbuffers.
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(!PortBottomShouldRender(throttle, false, fp));
+
+    // Sub-threshold straight-and-level jitter produces an identical fingerprint and skips redraw.
+    PortBottomRenderFingerprint jitter = fp;
+    jitter.altitudeQ = PortBottomQuantizeAltitude(120.7f, false);
+    jitter.pitchQ = PortBottomQuantizeAttitudeDeg(-1.1f, false);
+    jitter.rollQ = PortBottomQuantizeAttitudeDeg(1.2f, false);
+    jitter.airspeedQ = PortBottomQuantizeAirspeed(181.8f, false);
+    CHECK(PortBottomFingerprintEqual(fp, jitter));
+    CHECK(!PortBottomShouldRender(throttle, false, jitter));
+
+    // Each telemetry field change invalidates the fingerprint and triggers two immediate redraws.
+    fp.altitudeQ = PortBottomQuantizeAltitude(124.0f, false);
+    CHECK(!PortBottomFingerprintEqual(jitter, fp));
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(!PortBottomShouldRender(throttle, false, fp));
+
+    fp.pitchQ = PortBottomQuantizeAttitudeDeg(9.0f, false);
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(!PortBottomShouldRender(throttle, false, fp));
+
+    fp.rollQ = PortBottomQuantizeAttitudeDeg(-15.0f, false);
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(!PortBottomShouldRender(throttle, false, fp));
+
+    fp.airspeedQ = PortBottomQuantizeAirspeed(195.0f, false);
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(!PortBottomShouldRender(throttle, false, fp));
+
+    fp.landingGearState = PORT_LANDING_GEAR_TRANSIT;
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(!PortBottomShouldRender(throttle, false, fp));
+
+    fp.aircraftTelemetryMode = PORT_AIRCRAFT_TELEMETRY_ALTITUDE_ONLY;
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(!PortBottomShouldRender(throttle, false, fp));
 }
 
 void CheckRenderThrottle()
@@ -976,6 +1252,8 @@ int main()
     CheckTouchInteraction();
     CheckOffMapLiveOrigin();
     CheckCompassNorthClearance();
+    CheckBezelMetricsAndRoundedRectClamp();
+    CheckAircraftTelemetryQuantizationAndThrottle();
     CheckRenderThrottle();
     CheckMenuDescriptionsAndWrap();
     printf(failures ? "FAIL %d\n" : "PASS bottom_ui_3ds\n", failures);

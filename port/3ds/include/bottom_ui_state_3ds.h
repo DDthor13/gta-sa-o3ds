@@ -17,7 +17,7 @@ const int PORT_BOTTOM_WANTED_STARS = 6;
 const int PORT_BOTTOM_STEREO_IDLE_FRAMES = 6;
 const int PORT_BOTTOM_2D_MAP_IDLE_FRAMES = 12;
 const int PORT_BOTTOM_DOUBLE_BUFFER_FRAMES = 2;
-const int PORT_BOTTOM_MAX_MAP_OVERLAYS = 4;
+const int PORT_BOTTOM_MAX_MAP_OVERLAYS = 6;
 
 enum PortBottomScreenMode {
     PORT_BOTTOM_MODE_FULL_MAP = 0,
@@ -40,6 +40,19 @@ enum PortBottomUiView {
     PORT_BOTTOM_VIEW_GROVE_SPLIT,
     PORT_BOTTOM_VIEW_PANORAMA,
     PORT_BOTTOM_VIEW_EXPANDED_MAP
+};
+
+enum PortBottomAircraftTelemetryMode {
+    PORT_AIRCRAFT_TELEMETRY_NONE = 0,
+    PORT_AIRCRAFT_TELEMETRY_ALTITUDE_ONLY = 1,
+    PORT_AIRCRAFT_TELEMETRY_FULL = 2
+};
+
+enum PortBottomLandingGearState {
+    PORT_LANDING_GEAR_NONE = 0,
+    PORT_LANDING_GEAR_DOWN = 1,
+    PORT_LANDING_GEAR_TRANSIT = 2,
+    PORT_LANDING_GEAR_UP = 3
 };
 
 enum PortBottomMenuBadge {
@@ -283,6 +296,12 @@ struct PortBottomRenderFingerprint {
     bool updateIsCia;
     uint32_t updateProgress;
     uint32_t updateTextHash;
+    int aircraftTelemetryMode;
+    int altitudeQ;
+    int pitchQ;
+    int rollQ;
+    int airspeedQ;
+    int landingGearState;
 };
 
 struct PortBottomThrottleState {
@@ -334,11 +353,20 @@ bool PortBottomApplyStateAction(PortBottomUiState &state, PortBottomAction actio
 
 int PortBottomQuantizeMapCoord(float coord, bool stereoActive);
 int PortBottomQuantizeHeading(float headingRad, bool rotateWithCamera, bool stereoActive);
+int PortBottomQuantizeAltitude(float meters, bool stereoActive);
+int PortBottomQuantizeAttitudeDeg(float degrees, bool stereoActive);
+int PortBottomQuantizeAirspeed(float kmh, bool stereoActive);
 void PortBottomThrottleReset(PortBottomThrottleState &throttle);
 void PortBottomThrottleForceDirty(PortBottomThrottleState &throttle);
 bool PortBottomFingerprintEqual(const PortBottomRenderFingerprint &a, const PortBottomRenderFingerprint &b);
 bool PortBottomShouldRender(PortBottomThrottleState &throttle, bool stereoActive,
                             const PortBottomRenderFingerprint &fp);
+
+void PortBottomGetMapBezelMetrics(PortBottomUiView view, float *outInsetPx, float *outCornerRadiusPx);
+void PortBottomSetMapFrameStyle(float insetPx, float cornerRadiusPx);
+void PortBottomGetMapFrameStyle(float *outInsetPx, float *outCornerRadiusPx);
+bool PortBottomClampToRoundedRect(float dx, float dy, float halfW, float halfH, float radius, float *outX,
+                                  float *outY);
 
 void PortBottomSetMapOverlayClearance(int count, const PortBottomRect *rects);
 void PortBottomAdjustCompassNorth(const PortBottomRect &viewport, float blipHalfSize, int overlayCount,

@@ -10,6 +10,8 @@ const float ZOOM_PRESETS[] = {120.0f, 180.0f, 260.0f, 380.0f, 560.0f, 900.0f};
 const int ZOOM_PRESET_COUNT = (int)(sizeof(ZOOM_PRESETS) / sizeof(ZOOM_PRESETS[0]));
 PortBottomRect g_activeMapOverlays[PORT_BOTTOM_MAX_MAP_OVERLAYS];
 int g_activeMapOverlayCount = 0;
+float g_activeMapFrameInsetPx = 0.0f;
+float g_activeMapFrameCornerRadiusPx = 0.0f;
 
 PortBottomRect MakeRect(int x0, int y0, int x1, int y1)
 {
@@ -308,25 +310,25 @@ void PortBottomGetLayout(PortBottomUiView view, bool diagCompiled, bool waypoint
         outLayout->hasMap = true;
         outLayout->hasFloatingPill = true;
         outLayout->mapViewport = MakeRect(0, 0, PORT_BOTTOM_SCREEN_WIDTH, PORT_BOTTOM_SCREEN_HEIGHT);
-        outLayout->districtX = 10;
-        outLayout->districtY = 6;
-        outLayout->districtMaxWidth = diagCompiled ? 236 : 300;
-        outLayout->rangeX = 10;
-        outLayout->rangeY = 27;
+        outLayout->districtX = 15;
+        outLayout->districtY = 11;
+        outLayout->districtMaxWidth = diagCompiled ? 230 : 286;
+        outLayout->rangeX = 15;
+        outLayout->rangeY = 32;
         outLayout->rangeRightAlign = false;
         outLayout->rangeMaxWidth = 80;
 
-        AddButton(outLayout, PORT_BOTTOM_HIT_ZOOM_OUT, 4, 208, 36, 236, true, true);
-        AddButton(outLayout, PORT_BOTTOM_HIT_ZOOM_IN, 36, 208, 68, 236, true, true);
-        AddButton(outLayout, PORT_BOTTOM_HIT_CENTER, 68, 208, 144, 236, true, true);
+        AddButton(outLayout, PORT_BOTTOM_HIT_ZOOM_OUT, 11, 201, 43, 229, true, true);
+        AddButton(outLayout, PORT_BOTTOM_HIT_ZOOM_IN, 43, 201, 75, 229, true, true);
+        AddButton(outLayout, PORT_BOTTOM_HIT_CENTER, 75, 201, 151, 229, true, true);
         if (waypointActive) {
-            AddButton(outLayout, PORT_BOTTOM_HIT_CLEAR_WP, 144, 208, 212, 236, true, true);
-            outLayout->footerRect = MakeRect(4, 208, 212, 236);
+            AddButton(outLayout, PORT_BOTTOM_HIT_CLEAR_WP, 151, 201, 215, 229, true, true);
+            outLayout->footerRect = MakeRect(11, 201, 215, 229);
         } else {
-            outLayout->footerRect = MakeRect(4, 208, 144, 236);
+            outLayout->footerRect = MakeRect(11, 201, 151, 229);
         }
         if (diagCompiled)
-            AddButton(outLayout, PORT_BOTTOM_HIT_DIAG, 264, 4, 316, 32, true, true);
+            AddButton(outLayout, PORT_BOTTOM_HIT_DIAG, 257, 10, 309, 38, true, true);
         return;
     }
 
@@ -378,8 +380,8 @@ void PortBottomGetLayout(PortBottomUiView view, bool diagCompiled, bool waypoint
         outLayout->hasMap = true;
         outLayout->hasFooter = true;
         outLayout->mapViewport = MakeRect(0, 0, PORT_BOTTOM_SCREEN_WIDTH, 208);
-        outLayout->rangeX = 8;
-        outLayout->rangeY = 8;
+        outLayout->rangeX = 15;
+        outLayout->rangeY = 12;
         outLayout->rangeRightAlign = false;
         outLayout->rangeMaxWidth = 80;
         outLayout->footerRect = MakeRect(0, 208, PORT_BOTTOM_SCREEN_WIDTH, PORT_BOTTOM_SCREEN_HEIGHT);
@@ -390,7 +392,7 @@ void PortBottomGetLayout(PortBottomUiView view, bool diagCompiled, bool waypoint
         AddButton(outLayout, PORT_BOTTOM_HIT_CLEAR_WP, 144, 208, 224, 240, false, waypointActive);
         AddButton(outLayout, PORT_BOTTOM_HIT_FULL_TOGGLE, 224, 208, PORT_BOTTOM_SCREEN_WIDTH, 240, false, true);
         if (diagCompiled)
-            AddButton(outLayout, PORT_BOTTOM_HIT_DIAG, 264, 0, PORT_BOTTOM_SCREEN_WIDTH, 28, true, true);
+            AddButton(outLayout, PORT_BOTTOM_HIT_DIAG, 257, 10, 309, 38, true, true);
         return;
     }
 
@@ -674,6 +676,27 @@ int PortBottomQuantizeHeading(float headingRad, bool rotateWithCamera, bool ster
     return (int)floorf(headingRad / radPerStep);
 }
 
+int PortBottomQuantizeAltitude(float meters, bool stereoActive)
+{
+    // Round to nearest bucket so level flight jitter stays inside one bin.
+    const float stepMeters = stereoActive ? 5.0f : 2.0f;
+    return (int)floorf(meters / stepMeters + 0.5f);
+}
+
+int PortBottomQuantizeAttitudeDeg(float degrees, bool stereoActive)
+{
+    // Round around zero so steady level wings do not flip buckets.
+    const float stepDeg = stereoActive ? 6.0f : 3.0f;
+    return (int)floorf(degrees / stepDeg + 0.5f);
+}
+
+int PortBottomQuantizeAirspeed(float kmh, bool stereoActive)
+{
+    const float clampedKmh = kmh > 0.0f ? kmh : 0.0f;
+    const float stepKmh = stereoActive ? 10.0f : 5.0f;
+    return (int)floorf(clampedKmh / stepKmh + 0.5f);
+}
+
 void PortBottomThrottleReset(PortBottomThrottleState &throttle)
 {
     memset(&throttle, 0, sizeof(throttle));
@@ -702,7 +725,10 @@ bool PortBottomFingerprintEqual(const PortBottomRenderFingerprint &a, const Port
            a.lowHealthFlash == b.lowHealthFlash && a.wantedFlash == b.wantedFlash && a.menuScreen == b.menuScreen &&
            a.menuOption == b.menuOption && a.menuItemId == b.menuItemId && a.menuMain == b.menuMain &&
            a.updateState == b.updateState && a.updateCustom == b.updateCustom && a.updateIsCia == b.updateIsCia &&
-           a.updateProgress == b.updateProgress && a.updateTextHash == b.updateTextHash;
+           a.updateProgress == b.updateProgress && a.updateTextHash == b.updateTextHash &&
+           a.aircraftTelemetryMode == b.aircraftTelemetryMode && a.altitudeQ == b.altitudeQ &&
+           a.pitchQ == b.pitchQ && a.rollQ == b.rollQ && a.airspeedQ == b.airspeedQ &&
+           a.landingGearState == b.landingGearState;
 }
 
 bool PortBottomShouldRender(PortBottomThrottleState &throttle, bool stereoActive,
@@ -737,6 +763,115 @@ bool PortBottomShouldRender(PortBottomThrottleState &throttle, bool stereoActive
     return false;
 }
 
+void PortBottomGetMapBezelMetrics(PortBottomUiView view, float *outInsetPx, float *outCornerRadiusPx)
+{
+    float inset = 0.0f;
+    float radius = 0.0f;
+    switch (view) {
+    case PORT_BOTTOM_VIEW_FULL_MAP:
+        inset = 6.0f;
+        radius = 12.0f;
+        break;
+    case PORT_BOTTOM_VIEW_EXPANDED_MAP:
+        inset = 6.0f;
+        radius = 11.0f;
+        break;
+    case PORT_BOTTOM_VIEW_GROVE_SPLIT:
+    case PORT_BOTTOM_VIEW_PANORAMA:
+        inset = 5.0f;
+        radius = 10.0f;
+        break;
+    default:
+        break;
+    }
+    if (outInsetPx)
+        *outInsetPx = inset;
+    if (outCornerRadiusPx)
+        *outCornerRadiusPx = radius;
+}
+
+void PortBottomSetMapFrameStyle(float insetPx, float cornerRadiusPx)
+{
+    g_activeMapFrameInsetPx = insetPx > 0.0f ? insetPx : 0.0f;
+    g_activeMapFrameCornerRadiusPx = cornerRadiusPx > 0.0f ? cornerRadiusPx : 0.0f;
+}
+
+void PortBottomGetMapFrameStyle(float *outInsetPx, float *outCornerRadiusPx)
+{
+    if (outInsetPx)
+        *outInsetPx = g_activeMapFrameInsetPx;
+    if (outCornerRadiusPx)
+        *outCornerRadiusPx = g_activeMapFrameCornerRadiusPx;
+}
+
+bool PortBottomClampToRoundedRect(float dx, float dy, float halfW, float halfH, float radius, float *outX, float *outY)
+{
+    if (halfW <= 0.0f || halfH <= 0.0f) {
+        if (outX)
+            *outX = 0.0f;
+        if (outY)
+            *outY = 0.0f;
+        return false;
+    }
+    if (dx == 0.0f && dy == 0.0f) {
+        if (outX)
+            *outX = 0.0f;
+        if (outY)
+            *outY = 0.0f;
+        return false;
+    }
+
+    const float maxR = halfW < halfH ? halfW : halfH;
+    float r = radius;
+    if (r < 0.0f)
+        r = 0.0f;
+    if (r > maxR)
+        r = maxR;
+
+    const float ax = fabsf(dx);
+    const float ay = fabsf(dy);
+    const float cx = halfW - r;
+    const float cy = halfH - r;
+    const float ox = ax > cx ? (ax - cx) : 0.0f;
+    const float oy = ay > cy ? (ay - cy) : 0.0f;
+    if (ax <= halfW && ay <= halfH && (ox * ox + oy * oy) <= r * r) {
+        if (outX)
+            *outX = dx;
+        if (outY)
+            *outY = dy;
+        return false;
+    }
+
+    float tBox = 0.0f;
+    if (ax > 0.0f && ay > 0.0f) {
+        const float tx = halfW / ax;
+        const float ty = halfH / ay;
+        tBox = tx < ty ? tx : ty;
+    } else if (ax > 0.0f) {
+        tBox = halfW / ax;
+    } else {
+        tBox = halfH / ay;
+    }
+
+    float t = tBox;
+    if (r > 0.0f && (tBox * ax) > cx && (tBox * ay) > cy) {
+        // Solve ray-circle intersection on the active corner arc, preserving exact bearing.
+        const float a = ax * ax + ay * ay;
+        const float b = ax * cx + ay * cy;
+        const float c = cx * cx + cy * cy - r * r;
+        float disc = b * b - a * c;
+        if (disc < 0.0f)
+            disc = 0.0f;
+        t = (b + sqrtf(disc)) / a;
+    }
+
+    if (outX)
+        *outX = dx * t;
+    if (outY)
+        *outY = dy * t;
+    return true;
+}
+
 void PortBottomSetMapOverlayClearance(int count, const PortBottomRect *rects)
 {
     if (count <= 0 || !rects) {
@@ -758,7 +893,13 @@ void PortBottomAdjustCompassNorth(const PortBottomRect &viewport, float blipHalf
     if (!ioX || !ioY)
         return;
 
-    const float pad = blipHalfSize + 4.0f;
+    float pad = blipHalfSize + 4.0f;
+    if (g_activeMapFrameInsetPx > 0.0f) {
+        // Keep bezel-clamped north icons on the active frame instead of pulling inward.
+        float insetPad = g_activeMapFrameInsetPx > blipHalfSize ? g_activeMapFrameInsetPx : blipHalfSize;
+        if (insetPad < pad)
+            pad = insetPad;
+    }
     const float minX = (float)viewport.x0 + pad;
     const float maxX = (float)viewport.x1 - pad;
     const float minY = (float)viewport.y0 + pad;
@@ -779,22 +920,41 @@ void PortBottomAdjustCompassNorth(const PortBottomRect &viewport, float blipHalf
 
     if (overlays && overlayCount > 0) {
         const float margin = blipHalfSize + 2.0f;
-        for (int i = 0; i < overlayCount; i++) {
-            const PortBottomRect &r = overlays[i];
-            const float ex0 = (float)r.x0 - margin;
-            const float ey0 = (float)r.y0 - margin;
-            const float ex1 = (float)r.x1 + margin;
-            const float ey1 = (float)r.y1 + margin;
-            if (x > ex0 && x < ex1 && y > ey0 && y < ey1) {
-                // Shift north marker vertically away from top or bottom map overlays.
-                const int topDist = r.y0 - viewport.y0;
-                const int botDist = viewport.y1 - r.y1;
-                y = (topDist <= botDist) ? ey1 : ey0;
-                if (y < minY)
-                    y = minY;
-                if (y > maxY)
-                    y = maxY;
+        for (int pass = 0; pass < 2; pass++) {
+            bool moved = false;
+            for (int i = 0; i < overlayCount; i++) {
+                const PortBottomRect &r = overlays[i];
+                const float ex0 = (float)r.x0 - margin;
+                const float ey0 = (float)r.y0 - margin;
+                const float ex1 = (float)r.x1 + margin;
+                const float ey1 = (float)r.y1 + margin;
+                if (x > ex0 && x < ex1 && y > ey0 && y < ey1) {
+                    const int w = r.x1 - r.x0;
+                    const int h = r.y1 - r.y0;
+                    if (h > w) {
+                        // Shift north horizontally clear of tall side strips like the altimeter.
+                        const int leftDist = r.x0 - viewport.x0;
+                        const int rightDist = viewport.x1 - r.x1;
+                        x = (leftDist <= rightDist) ? ex1 : ex0;
+                        if (x < minX)
+                            x = minX;
+                        if (x > maxX)
+                            x = maxX;
+                    } else {
+                        // Shift north marker vertically away from top or bottom map overlays.
+                        const int topDist = r.y0 - viewport.y0;
+                        const int botDist = viewport.y1 - r.y1;
+                        y = (topDist <= botDist) ? ey1 : ey0;
+                        if (y < minY)
+                            y = minY;
+                        if (y > maxY)
+                            y = maxY;
+                    }
+                    moved = true;
+                }
             }
+            if (!moved)
+                break;
         }
         if (outAlpha) {
             for (int i = 0; i < overlayCount; i++) {

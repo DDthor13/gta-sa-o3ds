@@ -70,16 +70,176 @@ extern void PortRenderClearBottomScissor();
 struct PortRadarViewportOverride {
     bool active;
     CRect rect;
+    CRect frameRect;
     float centerX;
     float centerY;
     float scalePx;
     float maxRx;
     float maxRy;
+    float cornerRadiusR;
+    float insetPx;
+    float cornerRadiusPx;
     float blipHalfSize;
 };
 
-static PortRadarViewportOverride s_bottomViewport = {false, CRect(0.0f, 0.0f, 0.0f, 0.0f), 0.0f, 0.0f, 1.0f,
-                                                   1.0f,  1.0f, 6.0f};
+static PortRadarViewportOverride s_bottomViewport = {
+    false, CRect(0.0f, 0.0f, 0.0f, 0.0f), CRect(0.0f, 0.0f, 0.0f, 0.0f), 0.0f, 0.0f, 1.0f,
+    1.0f,  1.0f,                          0.0f,                          0.0f, 0.0f, 6.0f};
+
+static const int32 kBottomMapCornerSegments = 10;
+
+static void SetBottomMapVertex(RwIm2DVertex *v, float x, float y, float z, float rhw, const CRGBA &col)
+{
+    RwIm2DVertexSetScreenX(v, x);
+    RwIm2DVertexSetScreenY(v, y);
+    RwIm2DVertexSetScreenZ(v, z);
+    RwIm2DVertexSetRecipCameraZ(v, rhw);
+    RwIm2DVertexSetU(v, 0.0f, rhw);
+    RwIm2DVertexSetV(v, 0.0f, rhw);
+    RwIm2DVertexSetIntRGBA(v, col.red, col.green, col.blue, col.alpha);
+}
+
+// Fill four rounded corner cutouts outside the map arc without render targets.
+static void DrawBottomMapCornerMasks(const CRect &frameRect, float radius, const CRGBA &color)
+{
+    const float x0 = frameRect.left;
+    const float y0 = frameRect.bottom;
+    const float x1 = frameRect.right;
+    const float y1 = frameRect.top;
+    if (x1 <= x0 || y1 <= y0 || radius < 1.0f)
+        return;
+
+    const float z = CSprite2d::NearScreenZ;
+    const float rhw = CSprite2d::RecipNearClip;
+    const float cornerHubX[4] = {x0 - 1.0f, x1 + 1.0f, x1 + 1.0f, x0 - 1.0f};
+    const float cornerHubY[4] = {y0 - 1.0f, y0 - 1.0f, y1 + 1.0f, y1 + 1.0f};
+    const float arcCenterX[4] = {x0 + radius, x1 - radius, x1 - radius, x0 + radius};
+    const float arcCenterY[4] = {y0 + radius, y0 + radius, y1 - radius, y1 - radius};
+    const float startAngle[4] = {1.5f * PI, 2.0f * PI, 0.5f * PI, PI};
+
+    RwIm2DVertex fan[kBottomMapCornerSegments + 2];
+    for (int32 c = 0; c < 4; c++)
+    {
+        SetBottomMapVertex(&fan[0], cornerHubX[c], cornerHubY[c], z, rhw, color);
+        for (int32 k = 0; k <= kBottomMapCornerSegments; k++)
+        {
+            const float t = (float)k / (float)kBottomMapCornerSegments;
+            const float angle = startAngle[c] - t * HALFPI;
+            const float px = arcCenterX[c] + radius * cosf(angle);
+            const float py = arcCenterY[c] + radius * sinf(angle);
+            SetBottomMapVertex(&fan[k + 1], px, py, z, rhw, color);
+        }
+        RwIm2DRenderPrimitive_BUGFIX(rwPRIMTYPETRIFAN, fan, kBottomMapCornerSegments + 2);
+    }
+}
+
+// Draw one closed-loop rounded bezel stroke around frameRect as a triangle strip.
+static void DrawBottomMapRoundedRing(const CRect &frameRect, float radius, float innerOffset, float outerOffset,
+                                     const CRGBA &color)
+{
+    const float x0 = frameRect.left;
+    const float y0 = frameRect.bottom;
+    const float x1 = frameRect.right;
+    const float y1 = frameRect.top;
+    if (x1 <= x0 || y1 <= y0 || outerOffset <= innerOffset)
+        return;
+
+    const float inX0 = x0 - innerOffset;
+    const float inY0 = y0 - innerOffset;
+    const float inX1 = x1 + innerOffset;
+    const float inY1 = y1 + innerOffset;
+    const float inW = inX1 - inX0;
+    const float inH = inY1 - inY0;
+    if (inW <= 0.0f || inH <= 0.0f)
+        return;
+
+    const float outX0 = x0 - outerOffset;
+    const float outY0 = y0 - outerOffset;
+    const float outX1 = x1 + outerOffset;
+    const float outY1 = y1 + outerOffset;
+    const float outW = outX1 - outX0;
+    const float outH = outY1 - outY0;
+
+    float inR = radius + innerOffset;
+    if (inR < 0.5f)
+        inR = 0.5f;
+    const float maxInR = 0.5f * (inW < inH ? inW : inH);
+    if (inR > maxInR)
+        inR = maxInR;
+
+    float outR = radius + outerOffset;
+    if (outR < 0.5f)
+        outR = 0.5f;
+    const float maxOutR = 0.5f * (outW < outH ? outW : outH);
+    if (outR > maxOutR)
+        outR = maxOutR;
+
+    const float inCenterX[4] = {inX0 + inR, inX1 - inR, inX1 - inR, inX0 + inR};
+    const float inCenterY[4] = {inY0 + inR, inY0 + inR, inY1 - inR, inY1 - inR};
+    const float outCenterX[4] = {outX0 + outR, outX1 - outR, outX1 - outR, outX0 + outR};
+    const float outCenterY[4] = {outY0 + outR, outY0 + outR, outY1 - outR, outY1 - outR};
+    const float startAngle[4] = {PI, 1.5f * PI, 0.0f, 0.5f * PI};
+
+    const float z = CSprite2d::NearScreenZ;
+    const float rhw = CSprite2d::RecipNearClip;
+    RwIm2DVertex strip[(4 * (kBottomMapCornerSegments + 1) + 1) * 2];
+    int32 count = 0;
+
+    for (int32 c = 0; c < 4; c++)
+    {
+        for (int32 k = 0; k <= kBottomMapCornerSegments; k++)
+        {
+            const float t = (float)k / (float)kBottomMapCornerSegments;
+            const float angle = startAngle[c] + t * HALFPI;
+            const float ca = cosf(angle);
+            const float sa = sinf(angle);
+            SetBottomMapVertex(&strip[count++], inCenterX[c] + inR * ca, inCenterY[c] + inR * sa, z, rhw, color);
+            SetBottomMapVertex(&strip[count++], outCenterX[c] + outR * ca, outCenterY[c] + outR * sa, z, rhw, color);
+        }
+    }
+
+    strip[count++] = strip[0];
+    strip[count++] = strip[1];
+    RwIm2DRenderPrimitive_BUGFIX(rwPRIMTYPETRISTRIP, strip, count);
+}
+
+// Draw a closed-loop rectangular bezel stroke when corner radius is zero.
+static void DrawBottomMapRectRing(const CRect &frameRect, float innerOffset, float outerOffset, const CRGBA &color)
+{
+    const float x0 = frameRect.left;
+    const float y0 = frameRect.bottom;
+    const float x1 = frameRect.right;
+    const float y1 = frameRect.top;
+    if (x1 <= x0 || y1 <= y0 || outerOffset <= innerOffset)
+        return;
+
+    const float inX0 = x0 - innerOffset;
+    const float inY0 = y0 - innerOffset;
+    const float inX1 = x1 + innerOffset;
+    const float inY1 = y1 + innerOffset;
+    if (inX1 <= inX0 || inY1 <= inY0)
+        return;
+
+    const float outX0 = x0 - outerOffset;
+    const float outY0 = y0 - outerOffset;
+    const float outX1 = x1 + outerOffset;
+    const float outY1 = y1 + outerOffset;
+
+    const float z = CSprite2d::NearScreenZ;
+    const float rhw = CSprite2d::RecipNearClip;
+    RwIm2DVertex strip[10];
+    SetBottomMapVertex(&strip[0], inX0, inY0, z, rhw, color);
+    SetBottomMapVertex(&strip[1], outX0, outY0, z, rhw, color);
+    SetBottomMapVertex(&strip[2], inX1, inY0, z, rhw, color);
+    SetBottomMapVertex(&strip[3], outX1, outY0, z, rhw, color);
+    SetBottomMapVertex(&strip[4], inX1, inY1, z, rhw, color);
+    SetBottomMapVertex(&strip[5], outX1, outY1, z, rhw, color);
+    SetBottomMapVertex(&strip[6], inX0, inY1, z, rhw, color);
+    SetBottomMapVertex(&strip[7], outX0, outY1, z, rhw, color);
+    strip[8] = strip[0];
+    strip[9] = strip[1];
+    RwIm2DRenderPrimitive_BUGFIX(rwPRIMTYPETRISTRIP, strip, 10);
+}
 
 static void ComputeBottomTileWindow(float originX, float originY, float range, bool rotated, float aspectRatio,
                                     int32 *outMinTx, int32 *outMaxTx, int32 *outMinTy, int32 *outMaxTy)
@@ -759,11 +919,29 @@ float CRadar::LimitRadarPoint(CVector2D &radarPt)
 #ifdef PLATFORM_3DS
     if (s_bottomViewport.active)
     {
-        float rxScale = fabsf(radarPt.x) / s_bottomViewport.maxRx;
-        float ryScale = fabsf(radarPt.y) / s_bottomViewport.maxRy;
-        float edgeFactor = rxScale > ryScale ? rxScale : ryScale;
-        if (edgeFactor > 1.0f)
-            radarPt /= edgeFactor;
+        float cx = 0.0f;
+        float cy = 0.0f;
+        bool clamped = PortBottomClampToRoundedRect(radarPt.x, radarPt.y, s_bottomViewport.maxRx,
+                                                    s_bottomViewport.maxRy, s_bottomViewport.cornerRadiusR, &cx, &cy);
+        float edgeFactor = 0.0f;
+        if (clamped)
+        {
+            const float origSq = radarPt.x * radarPt.x + radarPt.y * radarPt.y;
+            const float clampSq = cx * cx + cy * cy;
+            edgeFactor = (clampSq > 1e-8f) ? sqrtf(origSq / clampSq) : 1.0f;
+            if (edgeFactor < 1.0001f)
+                edgeFactor = 1.0001f;
+        }
+        else
+        {
+            const float rxScale = fabsf(radarPt.x) / s_bottomViewport.maxRx;
+            const float ryScale = fabsf(radarPt.y) / s_bottomViewport.maxRy;
+            edgeFactor = rxScale > ryScale ? rxScale : ryScale;
+            if (edgeFactor > 1.0f)
+                edgeFactor = 1.0f;
+        }
+        radarPt.x = cx;
+        radarPt.y = cy;
         return edgeFactor;
     }
 #endif
@@ -3269,23 +3447,78 @@ void CRadar::PortRenderBottomMap(const CRect &rect, CVector2D origin, float rang
     const float clampedRange = PortBottomClampRange(range);
     const float w = rect.right - rect.left;
     const float h = rect.top - rect.bottom;
+    const float minDim = w < h ? w : h;
     const float maxDim = w > h ? w : h;
     const float scalePx = maxDim > 0.0f ? 0.5f * maxDim : 1.0f;
-    const float marginPx = blipHalfSize + 2.0f;
-    float maxRx = (0.5f * w - marginPx) / scalePx;
-    float maxRy = (0.5f * h - marginPx) / scalePx;
+
+    float insetPx = 0.0f;
+    float cornerRadiusPx = 0.0f;
+    PortBottomGetMapFrameStyle(&insetPx, &cornerRadiusPx);
+    if (insetPx < 0.0f)
+        insetPx = 0.0f;
+    if (minDim > 0.0f)
+    {
+        const float maxInset = 0.25f * minDim;
+        if (insetPx > maxInset)
+            insetPx = maxInset;
+    }
+    else
+    {
+        insetPx = 0.0f;
+    }
+
+    const CRect frameRect(rect.left + insetPx, rect.bottom + insetPx, rect.right - insetPx, rect.top - insetPx);
+    const float frameW = frameRect.right - frameRect.left;
+    const float frameH = frameRect.top - frameRect.bottom;
+    const float minFrameDim = frameW < frameH ? frameW : frameH;
+
+    if (cornerRadiusPx < 0.0f)
+        cornerRadiusPx = 0.0f;
+    if (minFrameDim > 0.0f)
+    {
+        const float maxRadius = 0.5f * minFrameDim;
+        if (cornerRadiusPx > maxRadius)
+            cornerRadiusPx = maxRadius;
+    }
+    else
+    {
+        cornerRadiusPx = 0.0f;
+    }
+
+    float maxRx = 0.1f;
+    float maxRy = 0.1f;
+    float cornerRadiusR = 0.0f;
+    if (insetPx > 0.0f || cornerRadiusPx > 0.0f)
+    {
+        maxRx = (0.5f * frameW) / scalePx;
+        maxRy = (0.5f * frameH) / scalePx;
+        cornerRadiusR = cornerRadiusPx / scalePx;
+    }
+    else
+    {
+        const float marginPx = blipHalfSize + 2.0f;
+        maxRx = (0.5f * w - marginPx) / scalePx;
+        maxRy = (0.5f * h - marginPx) / scalePx;
+    }
     if (maxRx < 0.1f)
         maxRx = 0.1f;
     if (maxRy < 0.1f)
         maxRy = 0.1f;
+    const float minMaxR = maxRx < maxRy ? maxRx : maxRy;
+    if (cornerRadiusR > minMaxR)
+        cornerRadiusR = minMaxR;
 
     s_bottomViewport.active = true;
     s_bottomViewport.rect = rect;
+    s_bottomViewport.frameRect = frameRect;
     s_bottomViewport.centerX = 0.5f * (rect.left + rect.right);
     s_bottomViewport.centerY = 0.5f * (rect.bottom + rect.top);
     s_bottomViewport.scalePx = scalePx;
     s_bottomViewport.maxRx = maxRx;
     s_bottomViewport.maxRy = maxRy;
+    s_bottomViewport.cornerRadiusR = cornerRadiusR;
+    s_bottomViewport.insetPx = insetPx;
+    s_bottomViewport.cornerRadiusPx = cornerRadiusPx;
     s_bottomViewport.blipHalfSize = blipHalfSize;
 
     vec2DRadarOrigin = origin;
@@ -3306,11 +3539,13 @@ void CRadar::PortRenderBottomMap(const CRect &rect, CVector2D origin, float rang
     const float extent = rotateWithCamera ? clampedRange * 1.4142135f : clampedRange;
     m_radarRect = CRect(origin.x - extent, origin.y - extent, origin.x + extent, origin.y + extent);
 
+    // Clip map tiles tightly inside the inset frame before rounding and bezel passes.
     CSprite2d::RenderVertexBuffer();
-    PortRenderSetBottomScissor((int)rect.left, (int)rect.bottom, (int)rect.right, (int)rect.top);
+    PortRenderSetBottomScissor((int)floorf(frameRect.left), (int)floorf(frameRect.bottom), (int)ceilf(frameRect.right),
+                               (int)ceilf(frameRect.top));
 
     bool exterior = (CGame::currArea == AREA_MAIN_MAP && FindPlayerPed()->GetAreaCode() == AREA_MAIN_MAP);
-    CSprite2d::DrawRect(rect, exterior ? CRGBA(26, 48, 72, 255) : CRGBA(16, 16, 14, 255));
+    CSprite2d::DrawRect(frameRect, exterior ? CRGBA(26, 48, 72, 255) : CRGBA(16, 16, 14, 255));
 
     if (exterior)
     {
@@ -3334,6 +3569,35 @@ void CRadar::PortRenderBottomMap(const CRect &rect, CVector2D origin, float rang
                 DrawRadarSection(tx, ty);
 
         DrawRadarGangOverlay(false);
+    }
+
+    CSprite2d::RenderVertexBuffer();
+
+    // Widen scissor to the outer viewport so clamped blips straddle the rounded bezel.
+    PortRenderSetBottomScissor((int)rect.left, (int)rect.bottom, (int)rect.right, (int)rect.top);
+
+    if (cornerRadiusPx >= 1.0f || insetPx > 0.0f)
+    {
+        RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)NULL);
+        RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
+        RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)FALSE);
+        RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
+        RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
+        RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
+        RwRenderStateSet(rwRENDERSTATESHADEMODE, (void *)rwSHADEMODEFLAT);
+        RwRenderStateSet(rwRENDERSTATEFOGENABLE, (void *)FALSE);
+
+        if (cornerRadiusPx >= 1.0f)
+        {
+            DrawBottomMapCornerMasks(frameRect, cornerRadiusPx, CRGBA(16, 16, 14, 255));
+            DrawBottomMapRoundedRing(frameRect, cornerRadiusPx, -1.75f, 1.75f, CRGBA(8, 8, 8, 225));
+            DrawBottomMapRoundedRing(frameRect, cornerRadiusPx, -0.75f, 0.75f, CRGBA(162, 158, 148, 230));
+        }
+        else
+        {
+            DrawBottomMapRectRing(frameRect, -1.75f, 1.75f, CRGBA(8, 8, 8, 225));
+            DrawBottomMapRectRing(frameRect, -0.75f, 0.75f, CRGBA(162, 158, 148, 230));
+        }
     }
 
     DrawBlips();

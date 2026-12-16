@@ -21,6 +21,7 @@
 #include "Core/Clock.h"
 #include "Core/Game.h"
 #include "Core/KeyGen.h"
+#include "Core/ModelIds.h"
 #include "Core/Pad.h"
 #include "Core/Stats.h"
 #include "Core/Timer.h"
@@ -34,6 +35,7 @@
 #include "FrontEnd/hud.h"
 #include "FrontEnd/hud_colour.h"
 #include "ModelInfo/ModelInfo.h"
+#include "ModelInfo/VehicleModelInfo.h"
 #include "Peds/PedIntelligence.h"
 #include "Peds/PlayerPed.h"
 #include "Renderer/Sprite.h"
@@ -42,6 +44,7 @@
 #include "RwStuff/TxdStore.h"
 #include "RwStuff/handy.h"
 #include "Text/text.h"
+#include "Vehicles/Planes.h"
 #include "Vehicles/Vehicle.h"
 #include "Weapons/WeaponInfo.h"
 #include "win/GameState.h"
@@ -80,6 +83,35 @@ const CRGBA COL_WARN_TXT(255, 228, 168, 255);
 const CRGBA COL_MAP_SCRIM_BG(14, 14, 16, 185);
 const CRGBA COL_MAP_SCRIM_BORDER(64, 58, 48, 210);
 const CRGBA COL_INTERIOR_BADGE_BG(22, 22, 20, 220);
+const CRGBA COL_HORIZON_SKY(30, 74, 122, 225);
+const CRGBA COL_HORIZON_GROUND(92, 62, 34, 225);
+const CRGBA COL_HORIZON_LINE(240, 240, 240, 255);
+const CRGBA COL_HORIZON_TICK(215, 225, 235, 175);
+const CRGBA COL_ALTIMETER_TRACK(28, 28, 30, 225);
+const CRGBA COL_ALTIMETER_FILL_LO(172, 203, 241, 210);
+const CRGBA COL_ALTIMETER_FILL_HI(226, 192, 99, 220);
+const CRGBA COL_ALTIMETER_TICK(145, 145, 150, 200);
+const CRGBA COL_GEAR_DN_BG(30, 68, 32, 230);
+const CRGBA COL_GEAR_DN_EDGE(92, 184, 88, 255);
+const CRGBA COL_GEAR_DN_TXT(184, 242, 176, 255);
+const CRGBA COL_GEAR_TR_BG(76, 54, 16, 230);
+const CRGBA COL_GEAR_TR_TXT(255, 236, 170, 255);
+const CRGBA COL_GEAR_UP_BG(28, 28, 30, 220);
+
+struct AircraftTelemetry {
+    PortBottomAircraftTelemetryMode mode;
+    float altitudeM;
+    float maxAltitudeM;
+    float pitchDeg;
+    float rollDeg;
+    float airspeedKmh;
+    PortBottomLandingGearState landingGearState;
+};
+
+struct HorizonPt {
+    float x;
+    float y;
+};
 
 PortBottomUiState g_uiState;
 bool g_initialized = false;
@@ -109,6 +141,70 @@ void EnsureInitialized()
 bool IsPlayerInInterior(CPlayerPed *ped)
 {
     return (CGame::currArea != AREA_MAIN_MAP) || (ped && ped->GetAreaCode() != AREA_MAIN_MAP);
+}
+
+void SampleAircraftTelemetry(CPlayerPed *ped, AircraftTelemetry *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->mode = PORT_AIRCRAFT_TELEMETRY_NONE;
+    out->maxAltitudeM = HUD_ALTIMETER_LOW_RANGE;
+    out->landingGearState = PORT_LANDING_GEAR_NONE;
+
+    if (!ped || IsPlayerInInterior(ped))
+        return;
+
+    CVehicle *veh = FindPlayerVehicle();
+    if (veh &&
+        (veh->GetVehicleType() == VEHICLE_TYPE_PLANE || veh->GetVehicleType() == VEHICLE_TYPE_HELI) &&
+        veh->GetModelIndex() != MODEL_VORTEX) {
+        out->mode = PORT_AIRCRAFT_TELEMETRY_FULL;
+        const float rawZ = veh->GetPosition().z;
+        out->altitudeM = rawZ > 0.0f ? rawZ : 0.0f;
+        out->maxAltitudeM =
+            (out->altitudeM > HUD_ALTIMETER_LOW_RANGE) ? HUD_ALTIMETER_HIGH_RANGE : HUD_ALTIMETER_LOW_RANGE;
+
+        const CVector fwd = veh->GetForward();
+        const CVector right = veh->GetRight();
+        const CVector up = veh->GetUp();
+        float fwdZ = fwd.z;
+        if (fwdZ < -1.0f)
+            fwdZ = -1.0f;
+        if (fwdZ > 1.0f)
+            fwdZ = 1.0f;
+        const float radToDeg = 180.0f / 3.14159265f;
+        out->pitchDeg = asinf(fwdZ) * radToDeg;
+        if (right.z * right.z + up.z * up.z > 1e-6f)
+            out->rollDeg = atan2f(-right.z, up.z) * radToDeg;
+
+        // Convert velocity from meters per 1/50 second tick into kilometers per hour.
+        float kmh = veh->GetMoveSpeed().Magnitude() * 180.0f;
+        if (kmh < 0.0f)
+            kmh = 0.0f;
+        if (kmh > 999.0f)
+            kmh = 999.0f;
+        out->airspeedKmh = kmh;
+
+        if (veh->GetVehicleType() == VEHICLE_TYPE_PLANE && veh->GetModelIndex() != MODEL_RCBARON &&
+            veh->pFlyingHandling && veh->pFlyingHandling->fGearUpResMult < 1.0f) {
+            const CPlane *plane = (const CPlane *)veh;
+            const float gearAngle = plane->m_fLGearAngle;
+            if (fabsf(gearAngle) <= 0.001f)
+                out->landingGearState = PORT_LANDING_GEAR_DOWN;
+            else if (gearAngle >= 0.999f)
+                out->landingGearState = PORT_LANDING_GEAR_UP;
+            else
+                out->landingGearState = PORT_LANDING_GEAR_TRANSIT;
+        }
+        return;
+    }
+
+    if (!veh && ped->GetWeapon() && ped->GetWeapon()->GetWeaponType() == WEAPONTYPE_PARACHUTE) {
+        out->mode = PORT_AIRCRAFT_TELEMETRY_ALTITUDE_ONLY;
+        const float rawZ = ped->GetPosition().z;
+        out->altitudeM = rawZ > 0.0f ? rawZ : 0.0f;
+        out->maxAltitudeM =
+            (out->altitudeM > HUD_ALTIMETER_LOW_RANGE) ? HUD_ALTIMETER_HIGH_RANGE : HUD_ALTIMETER_LOW_RANGE;
+    }
 }
 
 void GetHeadingSinCos(bool rotateWithCamera, float *outSin, float *outCos)
@@ -225,6 +321,18 @@ PortBottomRenderFingerprint BuildRenderFingerprint(PortBottomUiView view, CPlaye
 
         if (view == PORT_BOTTOM_VIEW_FULL_MAP || PortBottomViewHasHud(view))
             fp.zoneNameHash = HashGxtText(GetActiveZoneName());
+
+        AircraftTelemetry telemetry;
+        SampleAircraftTelemetry(ped, &telemetry);
+        fp.aircraftTelemetryMode = (int)telemetry.mode;
+        if (telemetry.mode != PORT_AIRCRAFT_TELEMETRY_NONE)
+            fp.altitudeQ = PortBottomQuantizeAltitude(telemetry.altitudeM, stereoActive);
+        if (telemetry.mode == PORT_AIRCRAFT_TELEMETRY_FULL) {
+            fp.pitchQ = PortBottomQuantizeAttitudeDeg(telemetry.pitchDeg, stereoActive);
+            fp.rollQ = PortBottomQuantizeAttitudeDeg(telemetry.rollDeg, stereoActive);
+            fp.airspeedQ = PortBottomQuantizeAirspeed(telemetry.airspeedKmh, stereoActive);
+            fp.landingGearState = (int)telemetry.landingGearState;
+        }
     }
 
     if (PortBottomViewHasHud(view) && ped) {
@@ -881,14 +989,14 @@ PortBottomRect ComputeFullMapScrimRect(const PortBottomLayout &layout)
     if (contentW < 56.0f)
         contentW = 56.0f;
 
-    const int maxRight = g_uiState.diagCompiled ? 258 : 316;
+    const int maxRight = g_uiState.diagCompiled ? 253 : 309;
     int x1 = layout.districtX + (int)(contentW + 0.5f) + 8;
     if (x1 > maxRight)
         x1 = maxRight;
 
     PortBottomRect scrim;
-    scrim.x0 = 4;
-    scrim.y0 = 4;
+    scrim.x0 = 11;
+    scrim.y0 = 10;
     scrim.x1 = x1;
     scrim.y1 = layout.rangeY + 14;
     return scrim;
@@ -905,10 +1013,10 @@ PortBottomRect ComputeExpandedRangeScrimRect(const PortBottomLayout &layout)
         rangeW = 34.0f;
 
     PortBottomRect scrim;
-    scrim.x0 = 4;
-    scrim.y0 = 4;
+    scrim.x0 = 11;
+    scrim.y0 = 10;
     scrim.x1 = layout.rangeX + (int)(rangeW + 0.5f) + 6;
-    scrim.y1 = layout.rangeY + 15;
+    scrim.y1 = layout.rangeY + 14;
     return scrim;
 }
 
@@ -966,20 +1074,390 @@ void DrawSplitFooter(const PortBottomLayout &layout, bool inInterior)
     DrawRadioSlot(layout);
 }
 
+void DrawConvexPoly2D(const HorizonPt *pts, int count, const CRGBA &color)
+{
+    if (!pts || count < 3 || count > 8)
+        return;
+    RwIm2DVertex verts[8];
+    const float z = CSprite2d::NearScreenZ;
+    const float rhw = CSprite2d::RecipNearClip;
+    for (int i = 0; i < count; i++) {
+        RwIm2DVertexSetScreenX(&verts[i], CSprite2d::ScreenX(pts[i].x));
+        RwIm2DVertexSetScreenY(&verts[i], pts[i].y);
+        RwIm2DVertexSetScreenZ(&verts[i], z);
+        RwIm2DVertexSetRecipCameraZ(&verts[i], rhw);
+        RwIm2DVertexSetU(&verts[i], 0.0f, rhw);
+        RwIm2DVertexSetV(&verts[i], 0.0f, rhw);
+        RwIm2DVertexSetIntRGBA(&verts[i], color.red, color.green, color.blue, color.alpha);
+    }
+    RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)NULL);
+    RwRenderStateSet(rwRENDERSTATESHADEMODE, (void *)rwSHADEMODEFLAT);
+    if (color.alpha < 255) {
+        RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
+        RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
+        RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
+    } else {
+        RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)FALSE);
+    }
+    RwIm2DRenderPrimitive_BUGFIX(rwPRIMTYPETRIFAN, verts, count);
+}
+
+bool ClipSegmentToRect(float x0, float y0, float x1, float y1, float rx0, float ry0, float rx1, float ry1,
+                       float *outX0, float *outY0, float *outX1, float *outY1)
+{
+    const float dx = x1 - x0;
+    const float dy = y1 - y0;
+    float t0 = 0.0f;
+    float t1 = 1.0f;
+    const float p[4] = {-dx, dx, -dy, dy};
+    const float q[4] = {x0 - rx0, rx1 - x0, y0 - ry0, ry1 - y0};
+    for (int i = 0; i < 4; i++) {
+        if (fabsf(p[i]) < 1e-6f) {
+            if (q[i] < 0.0f)
+                return false;
+        } else {
+            const float r = q[i] / p[i];
+            if (p[i] < 0.0f) {
+                if (r > t1)
+                    return false;
+                if (r > t0)
+                    t0 = r;
+            } else {
+                if (r < t0)
+                    return false;
+                if (r < t1)
+                    t1 = r;
+            }
+        }
+    }
+    *outX0 = x0 + t0 * dx;
+    *outY0 = y0 + t0 * dy;
+    *outX1 = x0 + t1 * dx;
+    *outY1 = y0 + t1 * dy;
+    return true;
+}
+
+void DrawThickLine2D(float x0, float y0, float x1, float y1, float halfWidth, const CRGBA &color)
+{
+    const float dx = x1 - x0;
+    const float dy = y1 - y0;
+    const float lenSq = dx * dx + dy * dy;
+    if (lenSq < 1e-4f)
+        return;
+    const float invLen = 1.0f / sqrtf(lenSq);
+    const float px = -dy * invLen * halfWidth;
+    const float py = dx * invLen * halfWidth;
+    HorizonPt quad[4];
+    quad[0].x = x0 + px;
+    quad[0].y = y0 + py;
+    quad[1].x = x1 + px;
+    quad[1].y = y1 + py;
+    quad[2].x = x1 - px;
+    quad[2].y = y1 - py;
+    quad[3].x = x0 - px;
+    quad[3].y = y0 - py;
+    DrawConvexPoly2D(quad, 4, color);
+}
+
+bool GetAircraftTelemetryRects(PortBottomUiView view, PortBottomRect *outAlt, PortBottomRect *outHorizon)
+{
+    PortBottomRect alt;
+    PortBottomRect hor;
+    if (view == PORT_BOTTOM_VIEW_FULL_MAP) {
+        alt.x0 = 287;
+        alt.y0 = 40;
+        alt.x1 = 309;
+        alt.y1 = 218;
+        hor.x0 = 218;
+        hor.y0 = 165;
+        hor.x1 = 283;
+        hor.y1 = 229;
+    } else if (view == PORT_BOTTOM_VIEW_EXPANDED_MAP) {
+        alt.x0 = 287;
+        alt.y0 = 40;
+        alt.x1 = 309;
+        alt.y1 = 190;
+        hor.x0 = 218;
+        hor.y0 = 136;
+        hor.x1 = 283;
+        hor.y1 = 198;
+    } else if (view == PORT_BOTTOM_VIEW_GROVE_SPLIT) {
+        alt.x0 = 159;
+        alt.y0 = 44;
+        alt.x1 = 183;
+        alt.y1 = 192;
+        hor.x0 = 12;
+        hor.y0 = 142;
+        hor.x1 = 74;
+        hor.y1 = 198;
+    } else if (view == PORT_BOTTOM_VIEW_PANORAMA) {
+        alt.x0 = 290;
+        alt.y0 = 110;
+        alt.x1 = 312;
+        alt.y1 = 194;
+        hor.x0 = 12;
+        hor.y0 = 140;
+        hor.x1 = 76;
+        hor.y1 = 198;
+    } else {
+        return false;
+    }
+    if (outAlt)
+        *outAlt = alt;
+    if (outHorizon)
+        *outHorizon = hor;
+    return true;
+}
+
+void AppendAircraftTelemetryOverlays(const PortBottomLayout &layout, const AircraftTelemetry &telemetry,
+                                     PortBottomRect *overlays, int *ioCount)
+{
+    if (telemetry.mode == PORT_AIRCRAFT_TELEMETRY_NONE || !overlays || !ioCount)
+        return;
+    PortBottomRect altRect;
+    PortBottomRect horizonRect;
+    if (!GetAircraftTelemetryRects(layout.view, &altRect, &horizonRect))
+        return;
+    // Register the wider horizon card before the tall altimeter so north clears both.
+    if (telemetry.mode == PORT_AIRCRAFT_TELEMETRY_FULL && *ioCount < PORT_BOTTOM_MAX_MAP_OVERLAYS)
+        overlays[(*ioCount)++] = horizonRect;
+    if (*ioCount < PORT_BOTTOM_MAX_MAP_OVERLAYS)
+        overlays[(*ioCount)++] = altRect;
+}
+
+void DrawAltimeterCard(const PortBottomRect &r, const AircraftTelemetry &telemetry)
+{
+    DrawBorderedRect(r.x0, r.y0, r.x1, r.y1, COL_MAP_SCRIM_BG, COL_MAP_SCRIM_BORDER);
+
+    const bool highRange = telemetry.maxAltitudeM > HUD_ALTIMETER_LOW_RANGE + 1.0f;
+    const float cx = 0.5f * (float)(r.x0 + r.x1);
+    const float maxTextW = (float)(r.x1 - r.x0 - 4);
+
+    PrintAsciiFit(cx, (float)(r.y0 + 2), 0.21f, 0.42f, FO_FONT_STYLE_STANDARD, FO_CENTRE, true, 0,
+                  highRange ? COL_GOLD : COL_TEXT_MUTED, highRange ? "HI" : "ALT", maxTextW);
+
+    const int trackY0 = r.y0 + 14;
+    const int trackY1 = r.y1 - 15;
+    const int barX0 = r.x0 + 4;
+    const int barX1 = r.x0 + 11;
+    if (trackY1 > trackY0 + 4) {
+        DrawBorderedRect(barX0, trackY0, barX1, trackY1, COL_ALTIMETER_TRACK, COL_TRACK_DIVIDER);
+
+        const int tickSpan = trackY1 - trackY0 - 2;
+        for (int k = 0; k <= 4; k++) {
+            const int ty = trackY1 - 1 - (tickSpan * k) / 4;
+            const int tickRight = (k == 0 || k == 2 || k == 4) ? (r.x1 - 3) : (r.x1 - 5);
+            if (tickRight > barX1 + 1)
+                DrawSolidRect(barX1 + 1, ty, tickRight, ty + 1, COL_ALTIMETER_TICK);
+        }
+
+        float ratio = telemetry.maxAltitudeM > 0.0f ? (telemetry.altitudeM / telemetry.maxAltitudeM) : 0.0f;
+        if (ratio < 0.0f)
+            ratio = 0.0f;
+        if (ratio > 1.0f)
+            ratio = 1.0f;
+
+        const int innerTop = trackY0 + 1;
+        const int innerBot = trackY1 - 1;
+        const int fillH = (int)(ratio * (float)(innerBot - innerTop) + 0.5f);
+        int needleY = innerBot - fillH;
+        if (fillH > 0) {
+            DrawSolidRect(barX0 + 1, needleY, barX1 - 1, innerBot,
+                          highRange ? COL_ALTIMETER_FILL_HI : COL_ALTIMETER_FILL_LO);
+        }
+        if (needleY < innerTop)
+            needleY = innerTop;
+        if (needleY > innerBot - 1)
+            needleY = innerBot - 1;
+        DrawSolidRect(r.x0 + 2, needleY - 1, r.x1 - 2, needleY + 2, COL_BLACK);
+        DrawSolidRect(r.x0 + 3, needleY, r.x1 - 3, needleY + 1, COL_HORIZON_LINE);
+    }
+
+    char altText[16];
+    sprintf(altText, "%dm", (int)(telemetry.altitudeM + 0.5f));
+    PrintAsciiFit(cx, (float)(r.y1 - 12), 0.23f, 0.45f, FO_FONT_STYLE_STANDARD, FO_CENTRE, true, 0, COL_TEXT_PRIMARY,
+                  altText, maxTextW);
+}
+
+void DrawHorizonAndFlightCard(const PortBottomRect &r, const AircraftTelemetry &telemetry)
+{
+    DrawBorderedRect(r.x0, r.y0, r.x1, r.y1, COL_MAP_SCRIM_BG, COL_MAP_SCRIM_BORDER);
+
+    const int ix0 = r.x0 + 3;
+    const int ix1 = r.x1 - 3;
+    const int iy0 = r.y0 + 3;
+    const int iy1 = r.y1 - 3;
+    if (ix1 <= ix0 + 8 || iy1 <= iy0 + 16)
+        return;
+
+    const bool hasGear = telemetry.landingGearState != PORT_LANDING_GEAR_NONE;
+    const int spdY = hasGear ? (iy1 - 22) : (iy1 - 12);
+    const int hx0 = ix0;
+    const int hy0 = iy0;
+    const int hx1 = ix1;
+    const int hy1 = spdY - 2;
+
+    if (hy1 > hy0 + 8) {
+        const float boxX0 = (float)(hx0 + 1);
+        const float boxY0 = (float)(hy0 + 1);
+        const float boxX1 = (float)(hx1 - 1);
+        const float boxY1 = (float)(hy1 - 1);
+        const float cx = 0.5f * (boxX0 + boxX1);
+        const float cy = 0.5f * (boxY0 + boxY1);
+        const float halfH = 0.5f * (boxY1 - boxY0);
+
+        DrawSolidRect(hx0 + 1, hy0 + 1, hx1 - 1, hy1 - 1, COL_HORIZON_SKY);
+
+        const float rollRad = telemetry.rollDeg * (3.14159265f / 180.0f);
+        const float cosR = cosf(rollRad);
+        const float sinR = sinf(rollRad);
+        const float dxH = cosR;
+        const float dyH = -sinR;
+        const float nx = sinR;
+        const float ny = cosR;
+        const float pitchPx = (telemetry.pitchDeg / 45.0f) * halfH;
+
+        // Clip the horizon box against the ground half-plane without nested scissor state.
+        HorizonPt rectPts[4];
+        rectPts[0].x = boxX0;
+        rectPts[0].y = boxY0;
+        rectPts[1].x = boxX1;
+        rectPts[1].y = boxY0;
+        rectPts[2].x = boxX1;
+        rectPts[2].y = boxY1;
+        rectPts[3].x = boxX0;
+        rectPts[3].y = boxY1;
+
+        HorizonPt groundPoly[6];
+        int groundCount = 0;
+        for (int i = 0; i < 4; i++) {
+            const HorizonPt &a = rectPts[i];
+            const HorizonPt &b = rectPts[(i + 1) & 3];
+            const float da = (a.x - cx) * nx + (a.y - cy) * ny - pitchPx;
+            const float db = (b.x - cx) * nx + (b.y - cy) * ny - pitchPx;
+            if (da >= 0.0f && groundCount < 6)
+                groundPoly[groundCount++] = a;
+            if ((da >= 0.0f) != (db >= 0.0f) && groundCount < 6) {
+                const float t = da / (da - db);
+                groundPoly[groundCount].x = a.x + t * (b.x - a.x);
+                groundPoly[groundCount].y = a.y + t * (b.y - a.y);
+                groundCount++;
+            }
+        }
+        if (groundCount >= 3)
+            DrawConvexPoly2D(groundPoly, groundCount, COL_HORIZON_GROUND);
+
+        static const float PITCH_TICKS[4] = {-30.0f, -15.0f, 15.0f, 30.0f};
+        for (int i = 0; i < 4; i++) {
+            const float tickDeg = PITCH_TICKS[i];
+            const float offset = pitchPx - (tickDeg / 45.0f) * halfH;
+            const float halfLen = (fabsf(tickDeg) < 20.0f) ? 7.0f : 4.5f;
+            const float tx = cx + offset * nx;
+            const float ty = cy + offset * ny;
+            float cx0 = 0.0f;
+            float cy0 = 0.0f;
+            float cx1 = 0.0f;
+            float cy1 = 0.0f;
+            if (ClipSegmentToRect(tx - halfLen * dxH, ty - halfLen * dyH, tx + halfLen * dxH, ty + halfLen * dyH,
+                                  boxX0 + 1.0f, boxY0 + 1.0f, boxX1 - 1.0f, boxY1 - 1.0f, &cx0, &cy0, &cx1, &cy1)) {
+                DrawThickLine2D(cx0, cy0, cx1, cy1, 0.55f, COL_HORIZON_TICK);
+            }
+        }
+
+        const float span = (boxX1 - boxX0) + (boxY1 - boxY0);
+        const float mx = cx + pitchPx * nx;
+        const float my = cy + pitchPx * ny;
+        float lx0 = 0.0f;
+        float ly0 = 0.0f;
+        float lx1 = 0.0f;
+        float ly1 = 0.0f;
+        if (ClipSegmentToRect(mx - span * dxH, my - span * dyH, mx + span * dxH, my + span * dyH, boxX0 + 0.5f,
+                              boxY0 + 0.5f, boxX1 - 0.5f, boxY1 - 0.5f, &lx0, &ly0, &lx1, &ly1)) {
+            DrawThickLine2D(lx0, ly0, lx1, ly1, 0.75f, COL_HORIZON_LINE);
+        }
+
+        const int icx = (hx0 + hx1) / 2;
+        const int icy = (hy0 + hy1) / 2;
+        DrawSolidRect(icx - 13, icy - 2, icx - 3, icy + 3, COL_BLACK);
+        DrawSolidRect(icx + 3, icy - 2, icx + 13, icy + 3, COL_BLACK);
+        DrawSolidRect(icx - 2, icy - 2, icx + 2, icy + 2, COL_BLACK);
+        DrawSolidRect(icx - 12, icy - 1, icx - 4, icy + 1, COL_GOLD);
+        DrawSolidRect(icx - 5, icy + 1, icx - 4, icy + 3, COL_GOLD);
+        DrawSolidRect(icx + 4, icy - 1, icx + 12, icy + 1, COL_GOLD);
+        DrawSolidRect(icx + 4, icy + 1, icx + 5, icy + 3, COL_GOLD);
+        DrawSolidRect(icx - 1, icy - 1, icx + 1, icy + 1, COL_GOLD);
+
+        DrawSolidRect(hx0, hy0, hx1, hy0 + 1, COL_TRACK_DIVIDER);
+        DrawSolidRect(hx0, hy1 - 1, hx1, hy1, COL_TRACK_DIVIDER);
+        DrawSolidRect(hx0, hy0 + 1, hx0 + 1, hy1 - 1, COL_TRACK_DIVIDER);
+        DrawSolidRect(hx1 - 1, hy0 + 1, hx1, hy1 - 1, COL_TRACK_DIVIDER);
+    }
+
+    const float innerW = (float)(ix1 - ix0);
+    char spdBuf[12];
+    sprintf(spdBuf, "%d", (int)(telemetry.airspeedKmh + 0.5f));
+    PrintAsciiFit((float)(ix0 + 2), (float)spdY, 0.27f, 0.52f, FO_FONT_STYLE_STANDARD, FO_LEFT, true, 0,
+                  COL_TEXT_PRIMARY, spdBuf, innerW * 0.52f);
+    PrintAsciiFit((float)(ix1 - 2), (float)(spdY + 1), 0.21f, 0.44f, FO_FONT_STYLE_STANDARD, FO_RIGHT, true, 0,
+                  COL_TEXT_MUTED, "KMH", innerW * 0.44f);
+
+    if (hasGear) {
+        const int gearY0 = iy1 - 11;
+        CRGBA bg = COL_GEAR_UP_BG;
+        CRGBA edge = COL_TRACK_DIVIDER;
+        CRGBA txt = COL_TEXT_MUTED;
+        const char *label = "GEAR UP";
+        if (telemetry.landingGearState == PORT_LANDING_GEAR_DOWN) {
+            bg = COL_GEAR_DN_BG;
+            edge = COL_GEAR_DN_EDGE;
+            txt = COL_GEAR_DN_TXT;
+            label = "GEAR DN";
+        } else if (telemetry.landingGearState == PORT_LANDING_GEAR_TRANSIT) {
+            bg = COL_GEAR_TR_BG;
+            edge = COL_GOLD;
+            txt = COL_GEAR_TR_TXT;
+            label = "GEAR ...";
+        }
+        DrawBorderedRect(ix0, gearY0, ix1, iy1, bg, edge);
+        PrintAsciiFit(0.5f * (float)(ix0 + ix1), (float)(gearY0 + 1), 0.21f, 0.42f, FO_FONT_STYLE_STANDARD, FO_CENTRE,
+                      true, 0, txt, label, innerW - 6.0f);
+    }
+}
+
+void DrawAircraftTelemetry(const PortBottomLayout &layout, const AircraftTelemetry &telemetry)
+{
+    if (telemetry.mode == PORT_AIRCRAFT_TELEMETRY_NONE || !layout.hasMap)
+        return;
+    PortBottomRect altRect;
+    PortBottomRect horizonRect;
+    if (!GetAircraftTelemetryRects(layout.view, &altRect, &horizonRect))
+        return;
+    DrawAltimeterCard(altRect, telemetry);
+    if (telemetry.mode == PORT_AIRCRAFT_TELEMETRY_FULL)
+        DrawHorizonAndFlightCard(horizonRect, telemetry);
+}
+
 void DrawMapViewport(const PortBottomLayout &layout, float blipHalfSize)
 {
     float ox = 0.0f;
     float oy = 0.0f;
     GetLiveOrigin(&ox, &oy);
+    float insetPx = 0.0f;
+    float radiusPx = 0.0f;
+    PortBottomGetMapBezelMetrics(layout.view, &insetPx, &radiusPx);
+    PortBottomSetMapFrameStyle(insetPx, radiusPx);
     CRect mapRect((float)layout.mapViewport.x0, (float)layout.mapViewport.y0, (float)layout.mapViewport.x1,
                   (float)layout.mapViewport.y1);
     CRadar::PortRenderBottomMap(mapRect, CVector2D(ox, oy), g_uiState.mapRange, g_uiState.rotateWithCamera,
                                  blipHalfSize);
+    PortBottomSetMapFrameStyle(0.0f, 0.0f);
 }
 
 void DrawFullMapView(const PortBottomLayout &layout, CPlayerPed *ped)
 {
     const bool inInterior = IsPlayerInInterior(ped);
+    AircraftTelemetry telemetry;
+    SampleAircraftTelemetry(ped, &telemetry);
     const PortBottomRect scrim = ComputeFullMapScrimRect(layout);
     PortBottomRect overlays[PORT_BOTTOM_MAX_MAP_OVERLAYS];
     int overlayCount = 0;
@@ -990,6 +1468,7 @@ void DrawFullMapView(const PortBottomLayout &layout, CPlayerPed *ped)
         overlays[overlayCount++] = diagRect;
     if (inInterior && overlayCount < PORT_BOTTOM_MAX_MAP_OVERLAYS)
         overlays[overlayCount++] = ComputeInteriorBadgeRect(layout);
+    AppendAircraftTelemetryOverlays(layout, telemetry, overlays, &overlayCount);
 
     PortBottomSetMapOverlayClearance(overlayCount, overlays);
     DrawMapViewport(layout, 6.0f);
@@ -1011,17 +1490,21 @@ void DrawFullMapView(const PortBottomLayout &layout, CPlayerPed *ped)
         DrawUnboxedButton(layout, PORT_BOTTOM_HIT_CLEAR_WP, "CLEAR", COL_TEXT_PRIMARY, 0.32f, 0.60f, 0, false, false);
     DrawDiagButton(layout, true);
     DrawInteriorBadge(layout, inInterior);
+    DrawAircraftTelemetry(layout, telemetry);
 }
 
 void DrawSplitOrPanoramaView(const PortBottomLayout &layout, CPlayerPed *ped)
 {
     const bool inInterior = IsPlayerInInterior(ped);
-    if (inInterior) {
-        const PortBottomRect badge = ComputeInteriorBadgeRect(layout);
-        PortBottomSetMapOverlayClearance(1, &badge);
-    } else {
-        PortBottomSetMapOverlayClearance(0, NULL);
-    }
+    AircraftTelemetry telemetry;
+    SampleAircraftTelemetry(ped, &telemetry);
+    PortBottomRect overlays[PORT_BOTTOM_MAX_MAP_OVERLAYS];
+    int overlayCount = 0;
+    if (inInterior && overlayCount < PORT_BOTTOM_MAX_MAP_OVERLAYS)
+        overlays[overlayCount++] = ComputeInteriorBadgeRect(layout);
+    AppendAircraftTelemetryOverlays(layout, telemetry, overlays, &overlayCount);
+
+    PortBottomSetMapOverlayClearance(overlayCount, overlays);
     DrawMapViewport(layout, 5.0f);
     PortBottomSetMapOverlayClearance(0, NULL);
 
@@ -1034,6 +1517,7 @@ void DrawSplitOrPanoramaView(const PortBottomLayout &layout, CPlayerPed *ped)
     DrawSolidRect(192, 209, 193, PORT_BOTTOM_SCREEN_HEIGHT, COL_TRACK_DIVIDER);
 
     DrawInteriorBadge(layout, inInterior);
+    DrawAircraftTelemetry(layout, telemetry);
     DrawDistrictAndRange(layout, COL_TEXT_MUTED, 0, true);
     DrawDiagButton(layout, false);
     DrawHudElements(layout, ped);
@@ -1043,6 +1527,8 @@ void DrawSplitOrPanoramaView(const PortBottomLayout &layout, CPlayerPed *ped)
 void DrawExpandedMapView(const PortBottomLayout &layout, CPlayerPed *ped)
 {
     const bool inInterior = IsPlayerInInterior(ped);
+    AircraftTelemetry telemetry;
+    SampleAircraftTelemetry(ped, &telemetry);
     const PortBottomRect rangeScrim = ComputeExpandedRangeScrimRect(layout);
     PortBottomRect overlays[PORT_BOTTOM_MAX_MAP_OVERLAYS];
     int overlayCount = 0;
@@ -1052,6 +1538,7 @@ void DrawExpandedMapView(const PortBottomLayout &layout, CPlayerPed *ped)
         overlays[overlayCount++] = diagRect;
     if (inInterior && overlayCount < PORT_BOTTOM_MAX_MAP_OVERLAYS)
         overlays[overlayCount++] = ComputeInteriorBadgeRect(layout);
+    AppendAircraftTelemetryOverlays(layout, telemetry, overlays, &overlayCount);
 
     PortBottomSetMapOverlayClearance(overlayCount, overlays);
     DrawMapViewport(layout, 6.0f);
@@ -1062,6 +1549,7 @@ void DrawExpandedMapView(const PortBottomLayout &layout, CPlayerPed *ped)
     DrawDistrictAndRange(layout, COL_TEXT_PRIMARY, 1, false);
     DrawDiagButton(layout, true);
     DrawInteriorBadge(layout, inInterior);
+    DrawAircraftTelemetry(layout, telemetry);
 
     DrawSolidRect(layout.footerRect.x0, layout.footerRect.y0, layout.footerRect.x1, layout.footerRect.y1,
                   COL_BG_WARM_BLACK);
