@@ -1,0 +1,53 @@
+{
+  "title": "GTA San Andreas (New 3DS)",
+  "author": "haritos90",
+  "description": "Native New Nintendo 3DS / New 2DS XL port of Grand Theft Auto: San Andreas (PC 1.0). Requires user-supplied PC 1.0 game data in sdmc:/3ds/gtasa/; Old 3DS/2DS models are not supported.",
+  "systems": [
+    "3DS"
+  ],
+  "categories": [
+    "game"
+  ],
+  "unique_ids": [
+    1018458
+  ],
+  "github": "haritos90/gta-sa-3ds",
+  "download_filter": "\\.cia$",
+  "prerelease": true,
+  "license": "gpl-3.0",
+  "icon": "https://raw.githubusercontent.com/haritos90/gta-sa-3ds/main/port/3ds/packaging/icon.png",
+  "image": "https://raw.githubusercontent.com/haritos90/gta-sa-3ds/main/port/3ds/packaging/banner.png",
+  "source": "https://github.com/haritos90/gta-sa-3ds",
+  "wiki": "https://github.com/haritos90/gta-sa-3ds/tree/main/docs",
+  "preinstall_message": "Requires a New Nintendo 3DS / New 2DS XL (Old 3DS/2DS unsupported) and clean PC 1.0 US game files in sdmc:/3ds/gtasa/ (at least 6 GiB free on SD). Pre-converting textures.cache on Windows, macOS, or Linux with texcache-convert is strongly recommended; on-console conversion TAKES APPROXIMATELY 8.4-14 HOURS ON HARDWARE.",
+  "screenshots": [
+    {
+      "url": "https://raw.githubusercontent.com/haritos90/gta-sa-3ds/main/docs/screenshots/01-las-venturas-sunset-flight.png",
+      "description": "Las Venturas sunset flight"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/haritos90/gta-sa-3ds/main/docs/screenshots/02-vinewood-sign-dodo.png",
+      "description": "Vinewood sign aerial view"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/haritos90/gta-sa-3ds/main/docs/screenshots/03-grove-street.png",
+      "description": "Grove Street neighborhood"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/haritos90/gta-sa-3ds/main/docs/screenshots/04-motorcycle-jump.png",
+      "description": "Motorcycle stunt jump"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/haritos90/gta-sa-3ds/main/docs/screenshots/05-police-chase-action.png",
+      "description": "Police pursuit action"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/haritos90/gta-sa-3ds/main/docs/screenshots/06-menu-display-hud.png",
+      "description": "Display setup and HUD menu"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/haritos90/gta-sa-3ds/main/docs/screenshots/07-menu-graphics.png",
+      "description": "Visual effects graphics menu"
+    }
+  ]
+}

@@ -136,17 +136,15 @@ jobs:
             -DGTASA_3DS_TEST_GRANT_MIB=0 \
             -DGTASA_3DS_RENDER_DEBUG=0
 
-      - name: Build .3dsx and .cia packages
+      - name: Build .cia package
         run: |
-          cmake --build build/3ds-release --target gtasa-3ds-link gtasa-3ds-cia -j "$(nproc)"
+          cmake --build build/3ds-release --target gtasa-3ds-cia -j "$(nproc)"
 
-      - name: Stage packages
+      - name: Stage package
         run: |
           mkdir -p dist
           cp build/3ds-release/gtasa-3ds-link.cia "dist/gtasa-3ds-${VERSION}.cia"
-          cp build/3ds-release/gtasa-3ds-link.3dsx "dist/gtasa-3ds-${VERSION}.3dsx"
           test -s "dist/gtasa-3ds-${VERSION}.cia"
-          test -s "dist/gtasa-3ds-${VERSION}.3dsx"
           ls -lh dist
 
       - uses: actions/upload-artifact@v4
@@ -328,7 +326,6 @@ jobs:
         run: |
           assets=(
             "gtasa-3ds-${VERSION}.cia"
-            "gtasa-3ds-${VERSION}.3dsx"
             "gtasa-3ds-${VERSION}-cia-qr.png"
             "texcache-convert-${VERSION}-windows-x64.zip"
             "texcache-convert-${VERSION}-macos-arm64.tar.gz"
@@ -376,7 +373,6 @@ jobs:
           ).stdout.strip()
 
           cia_name = f"gtasa-3ds-{version}.cia"
-          dsx_name = f"gtasa-3ds-{version}.3dsx"
           qr_name = f"gtasa-3ds-{version}-cia-qr.png"
           tc_win_name = f"texcache-convert-{version}-windows-x64.zip"
           tc_mac_name = f"texcache-convert-{version}-macos-arm64.tar.gz"
@@ -399,11 +395,11 @@ jobs:
           guides_section = [
               "## Quick How-To Guides",
               "",
-              f"- [Install engine via FBI remote install (`install-cia.md`)]({docs_base}/install-cia.md)",
-              f"- [Downgrade Rockstar Games Launcher / Steam to PC 1.0 (`downgrade-pc-1.0.md`)]({docs_base}/downgrade-pc-1.0.md)",
-              f"- [SD card game data layout (`game-data.md`)]({docs_base}/game-data.md)",
-              f"- [Offline texture cache conversion for Windows, macOS, and Linux (`texcache-convert.md`)]({docs_base}/texcache-convert.md)",
-              f"- [Optional PC 1.0 save transfer (`save-transfer.md`)]({docs_base}/save-transfer.md)",
+              f"- [01. Downgrade Rockstar Games Launcher / Steam to PC 1.0 (`01-downgrade-pc-1.0.md`)]({docs_base}/01-downgrade-pc-1.0.md)",
+              f"- [02. Offline texture cache conversion for Windows, macOS, and Linux (`02-texcache-convert.md`)]({docs_base}/02-texcache-convert.md)",
+              f"- [03. SD card game data layout (`03-game-data.md`)]({docs_base}/03-game-data.md)",
+              f"- [04. Install engine via FBI remote install (`04-install-cia.md`)]({docs_base}/04-install-cia.md)",
+              f"- [05. Optional PC 1.0 save transfer (`05-save-transfer.md`)]({docs_base}/05-save-transfer.md)",
               "",
           ]
 
@@ -412,8 +408,7 @@ jobs:
               "",
               "| File | Description |",
               "| --- | --- |",
-              f"| `{cia_name}` | Recommended CIA package (Title ID `000400000F8A5A00`, product code `CTR-P-SA3D`; grants `124 MiB` `SystemModeExt`, `804 MHz` L2 cache, and Core 2 access). |",
-              f"| `{dsx_name}` | Homebrew `.3dsx` executable (requires an environment granting at least `69 MiB` of application memory). |",
+              f"| `{cia_name}` | New Nintendo 3DS CIA package (Title ID `000400000F8A5A00`, product code `CTR-P-SA3D`; grants `124 MiB` `SystemModeExt`, `804 MHz` L2 cache, and Core 2 access). |",
               f"| `{qr_name}` | FBI Remote Install QR code pointing to `{cia_name}`. |",
               f"| `{tc_win_name}` | Prebuilt Windows (x64) `texcache-convert.exe` for offline `textures.cache` generation. |",
               f"| `{tc_mac_name}` | Prebuilt macOS (arm64) `texcache-convert` for offline `textures.cache` generation. |",
@@ -451,10 +446,10 @@ jobs:
                   "## Requirements & Installation",
                   "",
                   "- **Console:** New Nintendo 3DS, New Nintendo 3DS XL, or New Nintendo 2DS XL running custom firmware such as Luma3DS (Old 3DS and Old 2DS models are not supported; startup requires at least `69 MiB` of application memory, `804 MHz` CPU with L2 cache, and Core 2 access).",
-                  "- **SD space & PC 1.0 game files:** At least `6 GiB` free on a FAT32 SD card (`4.64 GiB` for clean PC 1.0 assets plus `~699 MiB` for `textures.cache` and runtime caches). Copy `anim/`, `audio/`, `data/`, `models/`, `text/`, `stream.ini`, and optional `gta3.ini` from a downgraded **PC 1.0** copy of _Grand Theft Auto: San Andreas_ into `sdmc:/3ds/gtasa/` (no game data is included in this release).",
+                  f"- **SD space & PC 1.0 game files:** At least `6 GiB` free on a FAT32 SD card (`4.64 GiB` for clean PC 1.0 assets plus `~699 MiB` for `textures.cache` and runtime caches). Copy `anim/`, `audio/`, `data/`, `models/`, `text/`, `stream.ini`, and optional `gta3.ini` from a downgraded **PC 1.0** copy of _Grand Theft Auto: San Andreas_ into `sdmc:/3ds/gtasa/` (downgrade with [gta-sa-multiplatform-downgrader](https://github.com/haritos90/gta-sa-multiplatform-downgrader); see [`01-downgrade-pc-1.0.md`]({docs_base}/01-downgrade-pc-1.0.md); no game data is included in this release).",
                   "- **DSP firmware (recommended, optional):** Dump `sdmc:/3ds/dspfirm.cdc` once on the console via Luma3DS Rosalina (`L + Down + Select` → `Miscellaneous options` → `Dump DSP firmware`, or using the `DSP1` homebrew app). The port uses `dspfirm.cdc` when present and automatically falls back to bundled BSD-2-Clause OpenDSP firmware when absent.",
-                  f"- **Package install:** Scan the QR code above in **FBI** (`Remote Install > Scan QR Code`), or copy `{cia_name}` to `sdmc:/cias/` and install manually (recommended; grants `124 MiB` `SystemModeExt` memory, `804 MHz` L2 cache, and Core 2 access), or copy `{dsx_name}` to `sdmc:/3ds/gtasa-3ds.3dsx` (requires an environment granting at least `69 MiB` of application memory). Verify downloads against `SHA256SUMS`.",
-                  "- **Texture cache:** On first launch without `sdmc:/3ds/gtasa/texcache/textures.cache`, the console generates the ETC1 texture cache automatically before entering the menu (`medium` `rg_etc1` quality, resumable across restarts). Alternatively, download a prebuilt `texcache-convert` archive below (Windows, macOS, or Linux) or build from `port/3ds/tools/texcache/` to precompute `textures.cache` and copy it to `sdmc:/3ds/gtasa/texcache/textures.cache`.",
+                  f"- **Package install:** Scan the QR code above in **FBI** (`Remote Install > Scan QR Code`), or copy `{cia_name}` to `sdmc:/cias/` and install manually (grants `124 MiB` `SystemModeExt` memory, `804 MHz` L2 cache, and Core 2 access). Verify downloads against `SHA256SUMS`.",
+                  f"- **Texture cache:** Precomputing `textures.cache` on Windows, macOS, or Linux with a prebuilt `texcache-convert` archive below (or building from `port/3ds/tools/texcache/`; see [`02-texcache-convert.md`]({docs_base}/02-texcache-convert.md)) and copying it to `sdmc:/3ds/gtasa/texcache/textures.cache` is strongly recommended. On first launch without `sdmc:/3ds/gtasa/texcache/textures.cache`, the console generates the ETC1 texture cache automatically before entering the menu (`medium` `rg_etc1` quality, resumable across restarts), which **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**.",
                   "",
               ])
               lines.extend(assets_section)
@@ -506,8 +501,9 @@ jobs:
               lines.extend([
                   "## Requirements & Install Reminder",
                   "",
-                  "- Requires a New Nintendo 3DS / 2DS XL with Luma3DS, `6 GiB` free SD space, and PC 1.0 files in `sdmc:/3ds/gtasa/`. Dumped `sdmc:/3ds/dspfirm.cdc` (via Luma3DS Rosalina `L + Down + Select` → `Miscellaneous options` → `Dump DSP firmware`, or `DSP1`) is preferred for audio; bundled BSD-2-Clause OpenDSP firmware acts as an automatic fallback when absent.",
-                  f"- Scan the QR code above in **FBI** (`Remote Install > Scan QR Code`), install `{cia_name}` manually (`sdmc:/cias/`), copy `{dsx_name}` to `sdmc:/3ds/gtasa-3ds.3dsx`, or update in-game via `Options > CHECK FOR UPDATES`. Verify downloads with `SHA256SUMS`.",
+                  f"- Requires a New Nintendo 3DS / 2DS XL with Luma3DS, `6 GiB` free SD space, and clean PC 1.0 files in `sdmc:/3ds/gtasa/` (downgrade with [gta-sa-multiplatform-downgrader](https://github.com/haritos90/gta-sa-multiplatform-downgrader); see [`01-downgrade-pc-1.0.md`]({docs_base}/01-downgrade-pc-1.0.md)). Dumped `sdmc:/3ds/dspfirm.cdc` (via Luma3DS Rosalina `L + Down + Select` → `Miscellaneous options` → `Dump DSP firmware`, or `DSP1`) is preferred for audio; bundled BSD-2-Clause OpenDSP firmware acts as an automatic fallback when absent.",
+                  f"- Precompute `textures.cache` on Windows, macOS, or Linux with `texcache-convert` (see [`02-texcache-convert.md`]({docs_base}/02-texcache-convert.md)); on-console texture conversion **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**.",
+                  f"- Scan the QR code above in **FBI** (`Remote Install > Scan QR Code`), install `{cia_name}` manually (`sdmc:/cias/`), or update in-game via `Options > CHECK FOR UPDATES`. Verify downloads with `SHA256SUMS`.",
                   "",
               ])
               lines.extend(assets_section)
@@ -538,7 +534,6 @@ jobs:
           esac
           gh release create "$VERSION" \
             "dist/gtasa-3ds-${VERSION}.cia" \
-            "dist/gtasa-3ds-${VERSION}.3dsx" \
             "dist/gtasa-3ds-${VERSION}-cia-qr.png" \
             "dist/texcache-convert-${VERSION}-windows-x64.zip" \
             "dist/texcache-convert-${VERSION}-macos-arm64.tar.gz" \
