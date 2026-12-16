@@ -1185,8 +1185,7 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
     case PORT_MENU_ITEM_VFX_BLOOM:
         outDesc->screenTitle = "ADVANCED EFFECTS";
         outDesc->optionTitle = "BLOOM / RADIOSITY";
-        outDesc->body = "Adds soft glow and warm sunny radiosity highlights over bright scenes. Skipped automatically in Stereoscopic 3D. Default: On.";
-        outDesc->badges = PORT_MENU_BADGE_2D_ONLY;
+        outDesc->body = "Adds soft glow and warm sunny radiosity highlights over bright scenes in 2D and Stereoscopic 3D. Default: On.";
         break;
     case PORT_MENU_ITEM_VFX_PLAYER_SHADOW:
         outDesc->screenTitle = "ADVANCED EFFECTS";

@@ -237,6 +237,7 @@ struct RenderView {
     float farPlane;
     int eyes;
     bool valid;
+    bool perspective;
     bool offscreen;
     // Active backed offscreen shadow target, or NULL on top screen
     C3D_RenderTarget *offscreenTarget;
@@ -284,6 +285,9 @@ struct WorldUniforms {
     int stereoParams;
     // Stereoscopic optical infinity flag forcing skybox vertices onto maximum disparity
     int stereoInfinity;
+    // CPU-premultiplied clip-space matrix rows and selector for static world draws
+    int mvp;
+    int useMvp;
 };
 
 // Uniform register locations shared across programs in skin_shaders.shbin
@@ -615,7 +619,10 @@ struct RenderContext {
     float objectTranslation[3];
     float objectPosOffset[3];
     float objectPosScale[3];
+    C3D_FVec objectModelView[3];
     bool objectValid;
+    bool objectModelViewUploaded;
+    bool objectMvpUploaded;
     bool objectNormalsValid;
     bool objectCameraNormalsValid;
     RenderView view;
@@ -792,6 +799,8 @@ struct FarVerifyState {
     u32 *writerBuffer;
     u32 writerOffset;
     u32 writerSize;
+    u32 farBufferBase;
+    RwUInt32 farBufferFrameSerial;
 #ifdef GTASA_3DS_TEST_HARNESS
     u32 *mainBuffer;
     u32 mainOffset;

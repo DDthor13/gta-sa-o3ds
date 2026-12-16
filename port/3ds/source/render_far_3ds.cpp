@@ -14,7 +14,7 @@ using namespace Render3ds;
 namespace {
 
 const size_t FAR_RECORD_CAPACITY = 384 * 1024;
-const u32 FAR_BUFFER_WORDS = 128 * 1024;
+const u32 FAR_BUFFER_WORDS = 192 * 1024;
 const u32 FAR_WORDS_PER_OBJECT_RESERVE = 64;
 const u32 FAR_WORDS_PER_LIGHTS_RESERVE = 160;
 const u32 FAR_WORDS_PER_DRAW_RESERVE = 208;
@@ -89,8 +89,11 @@ void *FarReserveWithBudget(FarRecordTag tag, uint32_t bytes, u32 reserve, u32 dr
         return NULL;
     if (!farVerify.listMode)
         reserve = 0;
-    if (reserve && (reserve > FAR_BUFFER_WORDS - GX_RESERVED_WORDS ||
-                    farVerify.wordReserve > FAR_BUFFER_WORDS - GX_RESERVED_WORDS - reserve)) {
+    u32 availWords = (farVerify.farBufferBase < FAR_BUFFER_WORDS &&
+                      FAR_BUFFER_WORDS - farVerify.farBufferBase > GX_RESERVED_WORDS)
+                         ? (FAR_BUFFER_WORDS - farVerify.farBufferBase - GX_RESERVED_WORDS)
+                         : 0u;
+    if (reserve && (reserve > availWords || farVerify.wordReserve > availWords - reserve)) {
         FarBreak(FAR_BREAK_FULL);
         return NULL;
     }
@@ -174,9 +177,10 @@ void RestoreFarBreakState(bool hadObject)
 void ResetFarContext()
 {
     farVerify.context = farVerify.start;
-    farVerify.writerBuffer = farVerify.farBuffer;
+    u32 base = farVerify.farBufferBase < FAR_BUFFER_WORDS ? farVerify.farBufferBase : FAR_BUFFER_WORDS;
+    farVerify.writerBuffer = farVerify.farBuffer + base;
     farVerify.writerOffset = 0;
-    farVerify.writerSize = FAR_BUFFER_WORDS;
+    farVerify.writerSize = FAR_BUFFER_WORDS - base;
     farVerify.context.writer.buffer = &farVerify.writerBuffer;
     farVerify.context.writer.offset = &farVerify.writerOffset;
     farVerify.context.writer.size = &farVerify.writerSize;
@@ -347,7 +351,11 @@ void ReplayFarRecords(RenderContext &c, const PortFarRecords &records, u32 stopW
             c.view.projection[1] = projRec.projection;
             c.view.fogScale = projRec.fogScale;
             c.view.fogOffset = projRec.fogOffset;
+            c.view.perspective = projRec.projection.r[3].x == 0.0f && projRec.projection.r[3].y == 0.0f &&
+                                 projRec.projection.r[3].z == 1.0f && projRec.projection.r[3].w == 0.0f;
             c.objectValid = false;
+            c.objectModelViewUploaded = false;
+            c.objectMvpUploaded = false;
             c.objectNormalsValid = false;
             c.objectCameraNormalsValid = false;
             SetMatrixUniform(c, projectionUniform, &c.view.projection[0], 4);
@@ -380,11 +388,18 @@ void QueueFarList()
     u32 words = PortGpuWords(farVerify.context.writer);
     if (words == 0)
         return;
-    // Flush farBuffer on Core 0 after join to avoid concurrent Core 2 GSP IPC
-    GSPGPU_FlushDataCache(farVerify.farBuffer, words * sizeof(u32));
+    u32 *listBuffer = farVerify.writerBuffer;
+    // Advance past this submitted slice on a 32-byte cache line so later passes never overwrite it.
+    u32 aligned = (words + 7u) & ~7u;
+    if (farVerify.farBufferBase + aligned <= FAR_BUFFER_WORDS)
+        farVerify.farBufferBase += aligned;
+    else
+        farVerify.farBufferBase = FAR_BUFFER_WORDS;
+    // Flush farBuffer slice on Core 0 after join to avoid concurrent Core 2 GSP IPC
+    GSPGPU_FlushDataCache(listBuffer, words * sizeof(u32));
     gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
     EnsureGxQueueRoom(2);
-    GX_ProcessCommandList(farVerify.farBuffer, words * sizeof(u32), GX_CMDLIST_FLUSH);
+    GX_ProcessCommandList(listBuffer, words * sizeof(u32), GX_CMDLIST_FLUSH);
     if (stereoOutputActive && stereo3dSlices.active)
         stereoFarBufferUsedThisFrame = true;
     __C3D_Context.flags |= BIT(1);
@@ -602,6 +617,8 @@ void StartFarVerify()
     farVerify.records.storage = (uint8_t *)malloc(FAR_RECORD_CAPACITY);
     farVerify.records.capacity = FAR_RECORD_CAPACITY;
     farVerify.farBuffer = (u32 *)linearAlloc(FAR_BUFFER_WORDS * sizeof(u32));
+    farVerify.farBufferBase = 0;
+    farVerify.farBufferFrameSerial = 0;
     if (!farVerify.records.storage || !farVerify.farBuffer)
         PortDiagFailure("far verify buffers", NULL, 0);
     EnsureFarCore2Checked();
@@ -626,6 +643,8 @@ void StopFarVerify()
         linearFree(farVerify.farBuffer);
         farVerify.farBuffer = NULL;
     }
+    farVerify.farBufferBase = 0;
+    farVerify.farBufferFrameSerial = 0;
 }
 
 void CollectFarList()
@@ -690,6 +709,10 @@ void PortRenderSetFarList(int mode)
 void PortRenderFarBegin()
 {
     CollectFarList();
+    if (farVerify.farBufferFrameSerial != frameSerial) {
+        farVerify.farBufferBase = 0;
+        farVerify.farBufferFrameSerial = frameSerial;
+    }
     farVerify.recording = false;
     farVerify.recordingPaused = false;
     farVerify.broken = false;
@@ -698,7 +721,7 @@ void PortRenderFarBegin()
     bool stereoBlocked =
         stereoReplaying || stereo2dSlices.active || mainContext.view.eyes > 1 ||
         (stereoOutputActive && (stereoPhase != STEREO_PHASE_3D || stereo3dReplayedThisFrame ||
-                                !stereo3dSlices.active || stereoFarBufferUsedThisFrame
+                                !stereo3dSlices.active
 #ifdef GTASA_3DS_TEST_HARNESS
                                 || (farVerify.enabled && !farVerify.listMode)
 #endif
@@ -713,6 +736,8 @@ void PortRenderFarBegin()
 #endif
     if (farVerify.listMode)
         farVerify.listStats.frames++;
+    bool farRoom = farVerify.farBufferBase < FAR_BUFFER_WORDS &&
+                   FAR_BUFFER_WORDS - farVerify.farBufferBase > GX_RESERVED_WORDS + FAR_WORDS_INIT_RESERVE;
     PortFarBeginState beginState = {
 #ifdef GTASA_3DS_TEST_HARNESS
         farVerify.enabled,
@@ -735,7 +760,7 @@ void PortRenderFarBegin()
         mainContext.view.eyes,
         topBound,
         bottomPassActive,
-        farVerify.records.storage != NULL && farVerify.farBuffer != NULL,
+        farVerify.records.storage != NULL && farVerify.farBuffer != NULL && farRoom,
         true,
     };
     // Ensure two extra GX queue entries remain free for split and replayed list
@@ -752,6 +777,10 @@ void PortRenderFarBegin()
     EnterDirect(mainContext);
     if (!mainContext.direct.active)
         return;
+    if (mainContext.projectionProgram != PROGRAM_WORLD) {
+        SetMatrixUniform(mainContext, projectionUniform, &mainContext.view.projection[0], 4);
+        mainContext.projectionProgram = PROGRAM_WORLD;
+    }
     farVerify.recording = true;
     farVerify.listActive =
         PortFarEffectiveListMode(farVerify.listMode, farVerify.core2Available) != PORT_FAR_LIST_INLINE;
@@ -820,7 +849,7 @@ void PortRenderFarEnd()
             u32 mainWords = mainOffset >= farVerify.mainOffset ? mainOffset - farVerify.mainOffset : 0;
             u32 common = farWords < mainWords ? farWords : mainWords;
             u32 word = 0;
-            while (word < common && farVerify.farBuffer[word] == farVerify.mainBuffer[farVerify.mainOffset + word])
+            while (word < common && farVerify.writerBuffer[word] == farVerify.mainBuffer[farVerify.mainOffset + word])
                 word++;
             if (word == common && farWords == mainWords) {
                 farVerify.stats.equal++;
@@ -833,7 +862,7 @@ void PortRenderFarEnd()
                         ResetFarContext();
                         ReplayFarRecords(farVerify.context, farVerify.records, word, &record);
                     }
-                    u32 farWord = word < farWords ? farVerify.farBuffer[word] : 0;
+                    u32 farWord = word < farWords ? farVerify.writerBuffer[word] : 0;
                     u32 mainWord = word < mainWords ? farVerify.mainBuffer[farVerify.mainOffset + word] : 0;
                     char detail[160];
                     snprintf(detail, sizeof(detail),

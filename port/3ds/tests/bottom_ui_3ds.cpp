@@ -1152,9 +1152,17 @@ void CheckMenuDescriptionsAndWrap()
     CHECK(strstr(desc.body, "20 FPS") != NULL);
     CHECK(strstr(desc.body, "Skipped automatically in Stereoscopic 3D.") != NULL);
 
-    // All 2D-only advanced effects options carry the 2D ONLY badge under ADVANCED EFFECTS.
+    // Bloom works in both 2D and Stereoscopic 3D and carries no 2D ONLY badge.
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_VFX_BLOOM, false, false, &desc);
+    CHECK(desc.hasContent);
+    CHECK(strcmp(desc.screenTitle, "ADVANCED EFFECTS") == 0);
+    CHECK(strcmp(desc.optionTitle, "BLOOM / RADIOSITY") == 0);
+    CHECK(desc.badges == PORT_MENU_BADGE_NONE);
+    CHECK(strstr(desc.body, "Skipped automatically") == NULL);
+    CHECK(strstr(desc.body, "Stereoscopic 3D") != NULL);
+
+    // Remaining 2D-only advanced effects options carry the 2D ONLY badge under ADVANCED EFFECTS.
     const PortBottomMenuItemId twoDAdvEffects[] = {
-        PORT_MENU_ITEM_VFX_BLOOM,
         PORT_MENU_ITEM_VFX_PLAYER_SHADOW,
         PORT_MENU_ITEM_VFX_PED_FRAG_LIGHT,
         PORT_MENU_ITEM_VFX_WORLD_REFLECTIONS,

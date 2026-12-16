@@ -212,9 +212,18 @@ RwBool RasterRenderFast(void *srcIn, void *rectIn, RwInt32)
                    GX_TRANSFER_RAW_COPY(1));
     data->cameraCopy = true;
     data->copyLayout = layout;
-    // Force texture cache clear and rebind target on next draw
-    mainContext.native.textureValid = false;
-    topBound = false;
+    if (stereoOutputActive && stereo2dSlices.active) {
+        // Rebind topTarget outside 2D slice capture so right-eye replay never retargets left eye.
+        stereo2dSlices.active = false;
+        BindStereoTargetPrefix(copyTarget, 0.0f, 0.0f, true);
+        InvalidateStereoDrawState();
+        topBound = true;
+        stereo2dSlices.active = true;
+    } else {
+        // Force texture cache clear and rebind target on next draw
+        mainContext.native.textureValid = false;
+        topBound = false;
+    }
     u64 elapsed = svcGetSystemTick() - startTick;
     mainContext.frameStats.cameraCopies++;
     mainContext.frameStats.cameraCopyUs += (unsigned)(elapsed / (SYSCLOCK_ARM11 / 1000000));
@@ -492,7 +501,7 @@ bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensit
         DrawBloomQuad(1.0f + du, 1.0f, 1.0f + du, 0.0f, du, 1.0f, du, 0.0f, w, w, w, 1.0f);
     }
 
-    EnsureGxQueueRoom(dualComposite ? 5 : 4);
+    EnsureGxQueueRoom(dualComposite ? 6 : 4);
     C3D_FrameSplit(GX_CMDLIST_FLUSH);
 
     // Pass 4: additive composite onto active target (or both eyes outside sequential post mode)
@@ -505,6 +514,8 @@ bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensit
         C3D_FrameDrawOn(topTargetRight);
         ApplyViewSide();
         DrawBloomQuad(1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, scale, scale, scale, 1.0f);
+        EnsureGxQueueRoom(5);
+        C3D_FrameSplit(GX_CMDLIST_FLUSH);
     }
     C3D_FrameDrawOn(dstTarget);
     ApplyViewSide();
@@ -524,6 +535,7 @@ bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensit
     if (stereoOutputActive && was2dRecording) {
         EnsureGxQueueRoom(4);
         C3D_FrameSplit(GX_CMDLIST_FLUSH);
+        InvalidateStereoDrawState();
     }
     stereo2dSlices.active = was2dRecording;
     return true;

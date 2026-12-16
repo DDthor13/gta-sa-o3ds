@@ -82,9 +82,8 @@ extern const float BYTE_TO_FLOAT[256] = {
 // Bytes of the first n PortWorldVertex fields
 extern const u32 FIELD_BYTES[6] = {0, 12, 16, 24, 28, 32};
 
-// Per-frame Im3D and grass vertices and indices
-// - 3.5 MiB: every plant of the woods batched
-const size_t TRANSIENT_BYTES = 7 * 512 * 1024;
+// Per-frame Im3D and grass vertices and indices sized with headroom above dense-scene peaks.
+const size_t TRANSIENT_BYTES = 11 * 256 * 1024;
 const VertexPathSwitches VERTEX_PATH_START = {5, 0, false, false, 16, false, 0, false, 100, true};
 
 DVLB_s *im2dDvlb;
@@ -981,6 +980,8 @@ void InvalidateWorldUniformCache(RenderContext &c)
     c.uniformCache.passBoolsValid = false;
     c.uniformCache.uvTransformValid = false;
     c.uniformCache.im2dDepthValid = false;
+    c.objectModelViewUploaded = false;
+    c.objectMvpUploaded = false;
     c.objectNormalsValid = false;
     c.objectCameraNormalsValid = false;
     c.lastSpecToLightValid = false;
@@ -2024,13 +2025,77 @@ void UploadCameraNormalMatrix(RenderContext &c)
         PortCountersUniforms(3);
 }
 
-// Lazily upload world or camera-space normal matrices before a draw that reads them.
-inline void EnsureObjectNormals(RenderContext &c, bool needNormals, bool needCameraNormals)
+inline bool CanUseWorldMvp(const RenderContext &c, bool grass, bool pedFrag, bool locals, bool cameraNormal, bool rows)
+{
+#ifdef GTASA_3DS_TEST_HARNESS
+    if (gpuCost.world != WORLD_START)
+        return false;
+#endif
+    return worldUniforms.mvp >= 0 && worldUniforms.useMvp >= 0x68 && c.activeProgram == PROGRAM_WORLD &&
+           c.view.perspective && c.view.eyes == 1 && !grass && !pedFrag && !locals && !cameraNormal && !rows;
+}
+
+void UploadMvpMatrix(RenderContext &c)
+{
+    const C3D_Mtx &p = c.view.projection[0];
+    const C3D_FVec *mv = c.objectModelView;
+    C3D_FVec rows[4];
+    for (int i = 0; i < 3; i++) {
+        const float px = p.r[i].x;
+        const float py = p.r[i].y;
+        const float pz = p.r[i].z;
+        rows[i].x = px * mv[0].x + py * mv[1].x + pz * mv[2].x;
+        rows[i].y = px * mv[0].y + py * mv[1].y + pz * mv[2].y;
+        rows[i].z = px * mv[0].z + py * mv[1].z + pz * mv[2].z;
+        rows[i].w = px * mv[0].w + py * mv[1].w + pz * mv[2].w + p.r[i].w;
+    }
+    // Perspective projection row 3 is (0, 0, 1, 0), so clip w equals view z directly.
+    rows[3] = mv[2];
+    SetFloatUniforms(c, worldUniforms.mvp, rows, 4);
+    c.objectMvpUploaded = true;
+    c.worldUniformsCached = true;
+    if (c.main)
+        PortCountersUniforms(4);
+}
+
+// Lazily upload MVP or modelview plus required normal matrices before a draw reads them.
+inline void EnsureObjectTransform(RenderContext &c, bool useMvp, bool needNormals, bool needCameraNormals)
 {
     if (!c.objectValid)
         return;
-    if (needNormals && !c.objectNormalsValid)
-        UploadNormalMatrix(c);
+    if (useMvp) {
+        if (!c.objectMvpUploaded)
+            UploadMvpMatrix(c);
+        if (needNormals && !c.objectNormalsValid)
+            UploadNormalMatrix(c);
+    } else {
+        if (!c.objectModelViewUploaded) {
+            if (needNormals && !c.objectNormalsValid && worldUniforms.normalMatrix == worldUniforms.modelview + 3) {
+                C3D_FVec rows[6];
+                memcpy(rows, c.objectModelView, 3 * sizeof(C3D_FVec));
+                for (int i = 0; i < 3; i++) {
+                    rows[3 + i].x = c.objectModel[0][i];
+                    rows[3 + i].y = c.objectModel[1][i];
+                    rows[3 + i].z = c.objectModel[2][i];
+                    rows[3 + i].w = 0.0f;
+                }
+                SetFloatUniforms(c, worldUniforms.modelview, rows, 6);
+                c.objectModelViewUploaded = true;
+                c.objectNormalsValid = true;
+                c.worldUniformsCached = true;
+                if (c.main)
+                    PortCountersUniforms(6);
+            } else {
+                SetFloatUniforms(c, worldUniforms.modelview, c.objectModelView, 3);
+                c.objectModelViewUploaded = true;
+                c.worldUniformsCached = true;
+                if (c.main)
+                    PortCountersUniforms(3);
+            }
+        }
+        if (needNormals && !c.objectNormalsValid)
+            UploadNormalMatrix(c);
+    }
     if (needCameraNormals && !c.objectCameraNormalsValid)
         UploadCameraNormalMatrix(c);
 }
@@ -2046,6 +2111,8 @@ void SubmitFarOrMainObject(const float model[3][3], const float translation[3], 
             memcpy(mainContext.objectPosOffset, posOffset, sizeof(mainContext.objectPosOffset));
             memcpy(mainContext.objectPosScale, posScale, sizeof(mainContext.objectPosScale));
             mainContext.objectValid = true;
+            mainContext.objectModelViewUploaded = false;
+            mainContext.objectMvpUploaded = false;
             mainContext.objectNormalsValid = false;
             mainContext.objectCameraNormalsValid = false;
             return;
@@ -2095,10 +2162,10 @@ void SetUniform(RenderContext &c, int id, C3D_FVec &cached, bool &valid, float x
 
 // Pack and cache world shader boolean flags as a bitmask before updating registers
 void SetBoolUniforms(RenderContext &c, bool lit, bool directionals, bool dayNight, bool fog, bool locals,
-                     bool infinityDepth)
+                     bool infinityDepth, bool useMvp)
 {
     u16 bits = (lit ? 1 : 0) | (directionals ? 2 : 0) | (dayNight ? 4 : 0) | (fog ? 8 : 0) | (locals ? 16 : 0) |
-               (infinityDepth ? 32 : 0);
+               (infinityDepth ? 32 : 0) | (useMvp ? 64 : 0);
     if (c.uniformCache.boolsValid && c.uniformCache.bools == bits)
         return;
     SetBoolUniform(c, worldUniforms.lit, lit);
@@ -2108,6 +2175,8 @@ void SetBoolUniforms(RenderContext &c, bool lit, bool directionals, bool dayNigh
     SetBoolUniform(c, worldUniforms.fog, fog);
     if (worldUniforms.stereoInfinity >= 0x68)
         SetBoolUniform(c, worldUniforms.stereoInfinity, infinityDepth);
+    if (worldUniforms.useMvp >= 0x68)
+        SetBoolUniform(c, worldUniforms.useMvp, useMvp);
     c.uniformCache.bools = bits;
     c.uniformCache.boolsValid = true;
     c.worldUniformsCached = true;
@@ -2752,6 +2821,8 @@ void ExitDirect(RenderContext &c)
     if ((c.direct.changedUnits & BIT(2)) || c.direct.farDirty)
         c.passTextureValid = false;
     c.native.bufferValid = false;
+    c.objectModelViewUploaded = false;
+    c.objectMvpUploaded = false;
     c.objectNormalsValid = false;
     c.objectCameraNormalsValid = false;
     c.lastSpecToLightValid = false;
@@ -2962,6 +3033,8 @@ void FindWorldUniforms()
     worldUniforms.uvTransform = WorldUniform("uvTransform");
     worldUniforms.stereoParams = WorldUniform("stereoParams");
     worldUniforms.stereoInfinity = WorldUniform("stereoInfinity");
+    worldUniforms.mvp = WorldUniform("mvp");
+    worldUniforms.useMvp = WorldUniform("useMvp");
 }
 
 // Touch uniform write pointers so citro3d marks them dirty for program rebinds:
@@ -2988,6 +3061,7 @@ void MarkWorldUniforms()
         {worldUniforms.specularHalf, 1},
         {worldUniforms.specularColor, 1},
         {worldUniforms.uvTransform, 1},
+        {worldUniforms.mvp, 4},
         // Omit stereoParams so stereo slice recording never re-emits left-eye parallax into right-eye replay.
         {im2dDepthParamsUniform, 1},
         {grassBendUniform, 1},
@@ -3626,6 +3700,8 @@ void SetupView(RenderContext &c, RwCamera *camera)
         }
     }
     c.view.projection[1] = projection;
+    c.view.perspective = projection.r[3].x == 0.0f && projection.r[3].y == 0.0f &&
+                         projection.r[3].z == 1.0f && projection.r[3].w == 0.0f;
     c.view.viewWindowX = camera->viewWindow.x;
     c.view.viewWindowY = camera->viewWindow.y;
     c.view.nearPlane = nearPlane;
@@ -3641,6 +3717,8 @@ void SetupView(RenderContext &c, RwCamera *camera)
     c.view.offscreen = !c.view.offscreenTarget && raster && RwRasterGetType(raster) == rwRASTERTYPECAMERATEXTURE;
     c.view.valid = !c.view.offscreen;
     c.objectValid = false;
+    c.objectModelViewUploaded = false;
+    c.objectMvpUploaded = false;
     c.objectNormalsValid = false;
     c.objectCameraNormalsValid = false;
     if (recordingView) {
@@ -3680,7 +3758,7 @@ void SetupView(RenderContext &c, RwCamera *camera)
         UpdateIm2DDepthParams(c);
 }
 
-// Write object modelview matrix, lazily deferring normal matrix uploads until lit draws occur
+// Compute camera-relative object modelview rows and defer GPU upload until draw dispatch.
 void SetObjectMatrix(RenderContext &c, const float model[3][3], const float translation[3], const float posOffset[3],
                      const float posScale[3])
 {
@@ -3692,50 +3770,28 @@ void SetObjectMatrix(RenderContext &c, const float model[3][3], const float tran
     float scaledModel[3][3];
     float shiftedTranslation[3];
     PortWorldComposeModel(model, translation, posOffset, posScale, scaledModel, shiftedTranslation);
-    C3D_FVec rows[6];
     for (int i = 0; i < 3; i++) {
-        rows[i].x = c.view.rotation[i][0] * scaledModel[0][0] + c.view.rotation[i][1] * scaledModel[0][1] +
-                    c.view.rotation[i][2] * scaledModel[0][2];
-        rows[i].y = c.view.rotation[i][0] * scaledModel[1][0] + c.view.rotation[i][1] * scaledModel[1][1] +
-                    c.view.rotation[i][2] * scaledModel[1][2];
-        rows[i].z = c.view.rotation[i][0] * scaledModel[2][0] + c.view.rotation[i][1] * scaledModel[2][1] +
-                    c.view.rotation[i][2] * scaledModel[2][2];
-        rows[i].w = c.view.rotation[i][0] * shiftedTranslation[0] + c.view.rotation[i][1] * shiftedTranslation[1] +
-                    c.view.rotation[i][2] * shiftedTranslation[2];
+        c.objectModelView[i].x = c.view.rotation[i][0] * scaledModel[0][0] + c.view.rotation[i][1] * scaledModel[0][1] +
+                                 c.view.rotation[i][2] * scaledModel[0][2];
+        c.objectModelView[i].y = c.view.rotation[i][0] * scaledModel[1][0] + c.view.rotation[i][1] * scaledModel[1][1] +
+                                 c.view.rotation[i][2] * scaledModel[1][2];
+        c.objectModelView[i].z = c.view.rotation[i][0] * scaledModel[2][0] + c.view.rotation[i][1] * scaledModel[2][1] +
+                                 c.view.rotation[i][2] * scaledModel[2][2];
+        c.objectModelView[i].w = c.view.rotation[i][0] * shiftedTranslation[0] +
+                                 c.view.rotation[i][1] * shiftedTranslation[1] +
+                                 c.view.rotation[i][2] * shiftedTranslation[2];
     }
     memcpy(c.objectModel, model, sizeof(c.objectModel));
     memcpy(c.objectTranslation, translation, sizeof(c.objectTranslation));
     memcpy(c.objectPosOffset, posOffset, sizeof(c.objectPosOffset));
     memcpy(c.objectPosScale, posScale, sizeof(c.objectPosScale));
     c.objectValid = true;
+    c.objectModelViewUploaded = false;
+    c.objectMvpUploaded = false;
     c.objectNormalsValid = false;
     c.objectCameraNormalsValid = false;
-    c.worldUniformsCached = true;
     if (c.main)
         InvalidateSkinCache();
-
-    bool uploadNormals = c.lightsDirectional;
-    bool uploadCameraNormals = c.lightsLocal || c.activeProgram == PROGRAM_PED;
-    if (uploadNormals && worldUniforms.normalMatrix == worldUniforms.modelview + 3) {
-        for (int i = 0; i < 3; i++) {
-            rows[3 + i].x = model[0][i];
-            rows[3 + i].y = model[1][i];
-            rows[3 + i].z = model[2][i];
-            rows[3 + i].w = 0.0f;
-        }
-        SetFloatUniforms(c, worldUniforms.modelview, rows, 6);
-        c.objectNormalsValid = true;
-        if (c.main)
-            PortCountersUniforms(6);
-    } else {
-        SetFloatUniforms(c, worldUniforms.modelview, rows, 3);
-        if (c.main)
-            PortCountersUniforms(3);
-        if (uploadNormals)
-            UploadNormalMatrix(c);
-    }
-    if (uploadCameraNormals)
-        UploadCameraNormalMatrix(c);
 }
 
 bool SameLights(const PortWorldLights &a, const PortWorldLights &b, int count)
@@ -3815,8 +3871,7 @@ void ReportScene(RenderContext &c)
 int PartsQueueReserve()
 {
     int reserve = PARTS_QUEUE_RESERVE + (farVerify.listPending ? 1 : 0);
-    bool stereoActive = PortRenderStereoActive() || stereoOutputActive || mainContext.view.eyes > 1;
-    if (stereoActive || !PortVfxGetBloom() || bloomUsedThisFrame)
+    if (!PortVfxGetBloom() || bloomUsedThisFrame)
         return reserve;
     return reserve + 6;
 }
@@ -3990,8 +4045,9 @@ bool WriteDraw(RenderContext &c, const PortWorldMesh &mesh, const ResolvedDraw &
 {
     c.state.vertexAlpha = mesh.vertexAlpha;
     ApplyResolvedRenderState(c, draw.texture, true, draw.fogStage, draw.cull, draw.blendPass);
+    const bool useMvp = CanUseWorldMvp(c, draw.grass, false, draw.locals, false, mesh.rows);
     SetBoolUniforms(c, draw.lit, draw.directionals, c.dayNightBalance >= 0.0f, c.state.fog, draw.locals,
-                    mesh.infinityDepth);
+                    mesh.infinityDepth, useMvp);
     SetMaterialColor(c, mesh.color);
     SetUniform(c, worldUniforms.surface, c.uniformCache.surface, c.uniformCache.surfaceValid,
                mesh.surfaceAmbient, mesh.surfaceDiffuse, 0.0f, 0.0f);
@@ -4003,7 +4059,7 @@ bool WriteDraw(RenderContext &c, const PortWorldMesh &mesh, const ResolvedDraw &
     ApplyPlainPass(c, draw.fogStage);
     if (draw.grass)
         SetFloatUniform(c, grassBendUniform, mesh.bend, mesh.bend, 0.0f, 0.0f);
-    EnsureObjectNormals(c, draw.directionals, draw.locals);
+    EnsureObjectTransform(c, useMvp, draw.directionals, draw.locals);
     RecordDebugDraw(c, mesh, draw.lit, draw.textureAlpha, draw.textured);
     return WriteDirect(c, mesh, draw.geometry);
 }
@@ -4380,6 +4436,8 @@ void PortRenderSetWheelSet(const RwMatrix *const *ltms, int count)
     if (count > 1)
         SetFloatUniforms(mainContext, wheelRowsUniform, rows + 6, (count - 1) * 6);
     mainContext.objectValid = false;
+    mainContext.objectModelViewUploaded = false;
+    mainContext.objectMvpUploaded = false;
     mainContext.objectNormalsValid = true;
     mainContext.objectCameraNormalsValid = false;
     mainContext.worldUniformsCached = true;
@@ -4667,11 +4725,14 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     bool lit = !offscreenShadow && mesh.lit && mainContext.lightsLit;
     bool drawDirectionals = lit && mesh.directionals && mainContext.lightsDirectional;
     bool drawLocals = lit && mesh.directionals && mainContext.lightsLocal;
+    bool passMayUseCameraNormal = !offscreenShadow && !pedFrag && mainContext.renderPassSet;
+    bool useMvp = CanUseWorldMvp(mainContext, grass, pedFrag, drawLocals, passMayUseCameraNormal, mesh.rows);
     SetBoolUniforms(mainContext, lit, drawDirectionals,
                     !offscreenShadow && mainContext.dayNightBalance >= 0.0f,
                     !offscreenShadow && mainContext.state.fog,
                     drawLocals,
-                    !offscreenShadow && mesh.infinityDepth);
+                    !offscreenShadow && mesh.infinityDepth,
+                    useMvp);
     SetMaterialColor(mainContext, mesh.color);
     SetUniform(mainContext, worldUniforms.surface, mainContext.uniformCache.surface,
                mainContext.uniformCache.surfaceValid, mesh.surfaceAmbient, mesh.surfaceDiffuse, 0.0f, 0.0f);
@@ -4681,7 +4742,7 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     // Grass vertices carry raw float UVs and skip packed 16-bit UV scaling
     if (!grass)
         SetUvTransform(mainContext, mesh);
-    EnsureObjectNormals(mainContext, drawDirectionals, drawLocals || pedFrag);
+    EnsureObjectTransform(mainContext, useMvp, drawDirectionals, drawLocals || pedFrag);
     if (timing)
         stage = PortCountersStage(PORT_STAGE_UNIFORMS, stage);
     // Configure vehicle environment-map and specular state when not using per-fragment ped shading

@@ -523,22 +523,26 @@ static RpAtomic *PortGetEligibleStaticBuildingAtomic(CEntity *pEntity)
     return pAtomic;
 }
 
-// Submit an already-validated static building or far LOD atomic through the compact stream.
-static bool PortTrySubmitFarLodAtomic(CEntity *pEntity, RpAtomic *pAtomic, const uint32 fadingBits[8])
+// Submit an already-validated static road, building, or far LOD atomic through the compact stream.
+static bool PortTrySubmitFarAtomic(CEntity *pEntity, RpAtomic *pAtomic, const uint32 fadingBits[8], bool isRoad)
 {
     if (!pAtomic || !PortRenderFarCanSubmitAtomic())
         return false;
     const uint32 modelIndex = pEntity->GetModelIndex();
     if ((fadingBits[(modelIndex & 255u) >> 5] & (1u << (modelIndex & 31u))) != 0u)
         return false;
-    int result = PortPipeTryQueueFarLodAtomic(pAtomic, pEntity->m_nFlags.bBackfaceCulled != 0);
+    const bool cullBackface = isRoad ? true : (pEntity->m_nFlags.bBackfaceCulled != 0);
+    int result = PortPipeTryQueueFarLodAtomic(pAtomic, cullBackface);
     if (result == 0)
         return false;
     if (result == 2)
     {
         // Verify mode replays the compact atomic record against an inline main-context draw.
         PortRenderFarPauseRecording(true);
-        CRenderer::RenderOneNonRoad(pEntity);
+        if (isRoad)
+            CRenderer::RenderOneRoad(pEntity);
+        else
+            CRenderer::RenderOneNonRoad(pEntity);
         PortRenderFarPauseRecording(false);
         return true;
     }
@@ -547,7 +551,7 @@ static bool PortTrySubmitFarLodAtomic(CEntity *pEntity, RpAtomic *pAtomic, const
     if (PortVisibilityCounting())
     {
         PortEntityScope outerEntity = PortEnterEntity(pEntity);
-        PortPipeAccountFarLodAtomic(pAtomic, pEntity->m_nFlags.bBackfaceCulled != 0);
+        PortPipeAccountFarLodAtomic(pAtomic, cullBackface);
         PortVisibilityLeave(outerEntity);
     }
 #endif
@@ -560,7 +564,7 @@ static bool PortTrySubmitFarLodEntity(CEntity *pEntity, const uint32 fadingBits[
     if (!PortRenderFarCanSubmitAtomic())
         return false;
     RpAtomic *pAtomic = PortGetEligibleStaticBuildingAtomic(pEntity);
-    return PortTrySubmitFarLodAtomic(pEntity, pAtomic, fadingBits);
+    return PortTrySubmitFarAtomic(pEntity, pAtomic, fadingBits, false);
 }
 #endif
 
@@ -578,6 +582,14 @@ void CRenderer::RenderRoads()
     for (int32 w = 0; w < wordCount; w++)
         gVisibleIsRoadBits[w] = 0u;
 
+#ifdef PLATFORM_3DS
+    static const int32 MAX_BATCHED_ROADS = 256;
+    CEntity *batchedRoads[MAX_BATCHED_ROADS];
+    RpAtomic *batchedRoadAtomics[MAX_BATCHED_ROADS];
+    int32 batchedRoadCount = 0;
+    const bool batchStaticRoads = CGame::currArea == AREA_MAIN_MAP && !CPostEffects::IsVisionFXActive();
+#endif
+
     for (int32 i = 0; i < ms_nNoOfVisibleEntities; i++)
     {
         CEntity *pEntity = ms_aVisibleEntityPtrs[i];
@@ -585,12 +597,45 @@ void CRenderer::RenderRoads()
             ((CAtomicModelInfo *)CModelInfo::GetModelInfo(pEntity->GetModelIndex()))->GetWetRoadReflection())
         {
             gVisibleIsRoadBits[i >> 5] |= 1u << (i & 31);
+#ifdef PLATFORM_3DS
+            if (batchStaticRoads && batchedRoadCount < MAX_BATCHED_ROADS)
+            {
+                RpAtomic *pRoadAtomic = PortGetEligibleStaticBuildingAtomic(pEntity);
+                if (pRoadAtomic != NULL && PortPipeCanQueueFarAtomic(pRoadAtomic))
+                {
+                    batchedRoads[batchedRoadCount] = pEntity;
+                    batchedRoadAtomics[batchedRoadCount] = pRoadAtomic;
+                    batchedRoadCount++;
+                    continue;
+                }
+            }
+#endif
             RenderOneRoad(pEntity);
         }
 #ifdef PLATFORM_3DS
         PortRenderPartPoint();
 #endif
     }
+
+#ifdef PLATFORM_3DS
+    if (batchedRoadCount > 0)
+    {
+        PortRenderFarBegin();
+        const bool roadAtomicFastPath = PortRenderFarCanSubmitAtomic() && !CPostEffects::IsVisionFXActive();
+        uint32 fadingModelBits[8];
+        if (roadAtomicFastPath)
+            PortBuildFadingModelFilter(fadingModelBits, &CVisibilityPlugins::m_alphaReallyDrawLastList);
+        for (int32 i = 0; i < batchedRoadCount; i++)
+        {
+            if (roadAtomicFastPath &&
+                PortTrySubmitFarAtomic(batchedRoads[i], batchedRoadAtomics[i], fadingModelBits, true))
+                continue;
+            RenderOneRoad(batchedRoads[i]);
+            PortRenderPartPoint();
+        }
+        PortRenderFarEnd();
+    }
+#endif
 }
 
 void CRenderer::RenderFadingInEntities()
@@ -629,7 +674,7 @@ void CRenderer::RenderEverythingBarRoads()
     CEntity *batchedPeds[MAX_BATCHED_PEDS];
     int32 batchedPedCount = 0;
     bool batchOpaquePeds = PortVfxGetGpuSkinning();
-    static const int32 MAX_BATCHED_BUILDINGS = 256;
+    static const int32 MAX_BATCHED_BUILDINGS = 384;
     CEntity *batchedBuildings[MAX_BATCHED_BUILDINGS];
     RpAtomic *batchedBuildingAtomics[MAX_BATCHED_BUILDINGS];
     int32 batchedBuildingCount = 0;
@@ -724,7 +769,7 @@ void CRenderer::RenderEverythingBarRoads()
     for (int32 i = 0; i < batchedBuildingCount; i++)
     {
         if (farAtomicFastPath &&
-            PortTrySubmitFarLodAtomic(batchedBuildings[i], batchedBuildingAtomics[i], fadingModelBits))
+            PortTrySubmitFarAtomic(batchedBuildings[i], batchedBuildingAtomics[i], fadingModelBits, false))
             continue;
         RenderOneNonRoad(batchedBuildings[i]);
         PortRenderPartPoint();

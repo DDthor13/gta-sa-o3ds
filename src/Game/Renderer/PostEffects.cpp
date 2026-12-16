@@ -614,20 +614,19 @@ void CPostEffects::Render()
     static float gfWaterGreen;
 
 #ifdef PLATFORM_3DS
-    // Skip expensive bloom and heat-haze passes in stereo 3D while keeping full-screen modes active.
+    // Keep single-blur dual-eye bloom active in stereo 3D while skipping heat haze.
     bool stereoActive = PortRenderStereoActive();
-    bool bloomActive = !stereoActive &&
-                       (m_bRadiosity || (PortVfxGetBloom() && !m_bNightVision && !m_bInfraredVision)) &&
+    bool bloomActive = (m_bRadiosity || (PortVfxGetBloom() && !m_bNightVision && !m_bInfraredVision)) &&
                        !m_bDarknessFilter;
-    bool needFrontBuffer = (m_bDarknessFilter && !m_bNightVision && !m_bInfraredVision) || bloomActive ||
-                           m_waterEnable || CWeather::UnderWaterness >= GetWaterFXStartUnderWaterness();
-    if (!needFrontBuffer && (m_bNightVision || m_bInfraredVision) &&
+    bool needPerEyeFrontBuffer = (m_bDarknessFilter && !m_bNightVision && !m_bInfraredVision) ||
+                                 m_waterEnable || CWeather::UnderWaterness >= GetWaterFXStartUnderWaterness();
+    if (!needPerEyeFrontBuffer && (m_bNightVision || m_bInfraredVision) &&
         !CCutsceneMgr::IsCutsceneRunning() && !CCutsceneMgr::IsCutsceneProcessing())
-        needFrontBuffer = true;
-    if (!needFrontBuffer && m_bSpeedFX && m_bSpeedFXUserFlag && m_bSpeedFXUserFlagCurrentFrame)
+        needPerEyeFrontBuffer = true;
+    if (!needPerEyeFrontBuffer && m_bSpeedFX && m_bSpeedFXUserFlag && m_bSpeedFXUserFlagCurrentFrame)
     {
         if (m_bSpeedFXTestMode || m_fSpeedFXManualSpeedCurrentFrame >= FX_SPEED_VARS[0].fSpeedThreshHold)
-            needFrontBuffer = true;
+            needPerEyeFrontBuffer = true;
         else if (m_fSpeedFXManualSpeedCurrentFrame == 0.0f && !CCutsceneMgr::IsCutsceneRunning())
         {
             CVehicle *pVehicle = FindPlayerVehicle();
@@ -638,21 +637,23 @@ void CPostEffects::Render()
                     vehicleType != VEHICLE_TYPE_BOAT && vehicleType != VEHICLE_TYPE_TRAIN)
                 {
                     if (FindPlayerSpeed().Magnitude() >= FX_SPEED_VARS[0].fSpeedThreshHold)
-                        needFrontBuffer = true;
+                        needPerEyeFrontBuffer = true;
                     else if (vehicleType == VEHICLE_TYPE_CAR)
                     {
                         CAutomobile *pCar = (CAutomobile *)pVehicle;
                         if ((pVehicle->hFlagsLocal & HF_NOS_INSTALLED) && pCar->m_fTyreTemp < 0.0f)
-                            needFrontBuffer = true;
+                            needPerEyeFrontBuffer = true;
                     }
                 }
             }
         }
     }
+    bool needFrontBuffer = needPerEyeFrontBuffer || bloomActive;
     bool heatHazeActive = !stereoActive && (m_bHeatHazeFX || CWeather::HeatHaze > 0.0f || g_fxMan.m_foundHeatHazeInfo ||
                           CWeather::UnderWaterness >= GetWaterFXStartUnderWaterness());
     bool cctvTinted = m_bCCTV && (m_CCTVcol.red | m_CCTVcol.green | m_CCTVcol.blue) != 0;
-    bool perEyePost = stereoActive && (needFrontBuffer || heatHazeActive || cctvTinted);
+    bool perEyePost = stereoActive && (needPerEyeFrontBuffer || heatHazeActive || cctvTinted);
+    bool stereoDualBloom = stereoActive && !perEyePost && bloomActive;
     int eyeCount = perEyePost ? 2 : 1;
 
     unsigned int savedRandSeed = 0;
@@ -741,6 +742,16 @@ void CPostEffects::Render()
             RwRasterPopContext();
             RsCameraBeginUpdate(Scene.camera);
             s_frontBufferCopiedThisFrame = true;
+        }
+        if (stereoDualBloom)
+        {
+            // Composite shared stereo bloom before 2D overlays so both eyes match ColourFilter order.
+            if (!m_bRadiosityBypassTimeCycleIntensityLimit)
+                Radiosity(CTimeCycle::GetHighLightMinIntensity(), m_RadiosityFilterPasses, m_RadiosityRenderPasses,
+                          m_RadiosityIntensity);
+            else
+                Radiosity(m_RadiosityIntensityLimit, m_RadiosityFilterPasses, m_RadiosityRenderPasses,
+                          m_RadiosityIntensity);
         }
 #else
     RwCameraEndUpdate(Scene.camera);
@@ -909,8 +920,7 @@ void CPostEffects::Render()
     }
 
 #ifdef PLATFORM_3DS
-    if (!stereoActive &&
-        (m_bRadiosity || (PortVfxGetBloom() && !m_bNightVision && !m_bInfraredVision)) && !m_bDarknessFilter)
+    if (!stereoDualBloom && bloomActive)
 #else
     if (m_bRadiosity && !m_bDarknessFilter)
 #endif

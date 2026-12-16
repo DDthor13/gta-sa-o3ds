@@ -273,6 +273,90 @@ int main()
     PortStereoRecorderReset(rec);
     CHECK(rec.count == 0 && !rec.active && !rec.overflow);
 
+    // Multi-pass Core 2 command slices (roads then buildings/far LODs) record disjointly for right-eye replay.
+    uint32_t farPool[64];
+    rec.active = true;
+    CHECK(PortStereoRecorderAdd(rec, dummyBuf, 4));
+    CHECK(PortStereoRecorderAdd(rec, farPool + 0, 12));
+    CHECK(PortStereoRecorderAdd(rec, dummyBuf + 1, 6));
+    CHECK(PortStereoRecorderAdd(rec, farPool + 16, 20));
+    CHECK(rec.count == 4 && !rec.overflow);
+    CHECK(rec.slices[1].cmdPtr == farPool + 0 && rec.slices[1].words == 12);
+    CHECK(rec.slices[3].cmdPtr == farPool + 16 && rec.slices[3].words == 20);
+    PortStereoRecorderReset(rec);
+
+    // Verify CPU-premultiplied MVP matches two-stage projection * (modelview * pos), fog depth, and stereo shift.
+    {
+        const float nearP = 0.9f;
+        const float farP = 1200.0f;
+        const float range = farP - nearP;
+        const float recipVwX = 1.15f;
+        const float recipVwY = 1.7320508f;
+        const float viewOffX = 0.02f;
+        const float viewOffY = -0.01f;
+        const float zBias = -0.00025f;
+        const float d3dX[4] = {recipVwX, 0.0f, viewOffX * recipVwX, -(viewOffX * recipVwX)};
+        const float d3dY[4] = {0.0f, recipVwY, viewOffY * recipVwY, -(viewOffY * recipVwY)};
+        const float d3dZ[4] = {0.0f, 0.0f, farP / range, -(farP / range) * nearP};
+        const float d3dW[4] = {0.0f, 0.0f, 1.0f, 0.0f};
+        float proj[4][4] = {
+            {d3dY[0], d3dY[1], d3dY[2], d3dY[3]},
+            {-d3dX[0], -d3dX[1], -d3dX[2], -d3dX[3]},
+            {d3dZ[0] - d3dW[0], d3dZ[1] - d3dW[1], d3dZ[2] - d3dW[2] - zBias, d3dZ[3] - d3dW[3]},
+            {d3dW[0], d3dW[1], d3dW[2], d3dW[3]},
+        };
+        const float mv[3][4] = {
+            {0.8660254f, -0.25f, 0.4330127f, -12.5f},
+            {0.5f, 0.4330127f, -0.75f, 4.25f},
+            {0.0f, 0.8660254f, 0.5f, 22.0f},
+        };
+        float mvp[4][4];
+        for (int i = 0; i < 3; i++) {
+            for (int j = 0; j < 4; j++) {
+                mvp[i][j] = proj[i][0] * mv[0][j] + proj[i][1] * mv[1][j] + proj[i][2] * mv[2][j] +
+                            (j == 3 ? proj[i][3] : 0.0f);
+            }
+        }
+        for (int j = 0; j < 4; j++)
+            mvp[3][j] = mv[2][j];
+
+        const float fogStart = 120.0f;
+        const float fogScale = 1.0f / (farP - fogStart);
+        const float fogOffset = -fogStart * fogScale;
+        const float testPts[5][3] = {
+            {0.0f, -24.0f, -2.0f},
+            {2.5f, -19.6299f, 0.0f},
+            {15.0f, 100.0f, 20.0f},
+            {-40.0f, 800.0f, 400.0f},
+            {3.0f, -35.0f, -10.0f},
+        };
+        for (int p = 0; p < 5; p++) {
+            const float v[4] = {testPts[p][0], testPts[p][1], testPts[p][2], 1.0f};
+            float view[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+            for (int i = 0; i < 3; i++)
+                view[i] = mv[i][0] * v[0] + mv[i][1] * v[1] + mv[i][2] * v[2] + mv[i][3];
+            float clipTwoStage[4];
+            float clipMvp[4];
+            for (int i = 0; i < 4; i++) {
+                clipTwoStage[i] =
+                    proj[i][0] * view[0] + proj[i][1] * view[1] + proj[i][2] * view[2] + proj[i][3] * view[3];
+                clipMvp[i] = mvp[i][0] * v[0] + mvp[i][1] * v[1] + mvp[i][2] * v[2] + mvp[i][3] * v[3];
+                CHECK(ApproxEqual(clipMvp[i], clipTwoStage[i], 1e-3f));
+            }
+            // Perspective clip w matches positive forward view z exactly for fog and stereoscopic shift.
+            CHECK(ApproxEqual(clipMvp[3], view[2], 1e-5f));
+            float fogView = view[2] * fogScale + fogOffset;
+            float fogClipW = clipMvp[3] * fogScale + fogOffset;
+            CHECK(ApproxEqual(fogClipW, fogView, 1e-6f));
+            CHECK(ApproxEqual(SimShader3DClipShift(clipMvp[3], packL, false),
+                              SimShader3DClipShift(clipTwoStage[3], packL, false), 1e-5f));
+            CHECK(ApproxEqual(SimShader3DClipShift(clipMvp[3], packR, false),
+                              SimShader3DClipShift(clipTwoStage[3], packR, false), 1e-5f));
+            CHECK(ApproxEqual(SimShader3DClipShift(clipMvp[3], packL, true),
+                              SimShader3DClipShift(clipTwoStage[3], packL, true), 1e-5f));
+        }
+    }
+
     printf("stereo_3ds: ok\n");
     return 0;
 }

@@ -54,6 +54,8 @@
 .fvec specularColor
 ; Packed 16-bit UV scale (xy) and offset (zw) transform.
 .fvec uvTransform
+; CPU-premultiplied projection * modelview rows for static world geometry.
+.fvec mvp[4]
 
 ; Directional light loop: count - 1, 0, 1
 .ivec lightLoop
@@ -75,6 +77,8 @@
 .bool specular
 ; Force skybox vertices onto optical infinity regardless of world distance.
 .bool stereoInfinity
+; Select single-matrix clip transform when view-space position and normals are unused.
+.bool useMvp
 
 .constf worldConstants(0.0, 1.0, 0.00392156862745098, 0.007874015748031496)
 .alias wzero worldConstants.xxxx
@@ -106,19 +110,26 @@
 
 .entry worldMain
 .proc worldMain
-	; Load base uniform index for this vertex's object transform.
-	mova a0.x, innormal.w
-	; Position: r1 view space, r2 clip space
+	; Transform object position directly to clip space, or via view space when required.
 	mov r0.xyz, inpos
 	mov r0.w, wone
-	dp4 r1.x, modelview[a0.x+0], r0
-	dp4 r1.y, modelview[a0.x+1], r0
-	dp4 r1.z, modelview[a0.x+2], r0
-	mov r1.w, wone
-	dp4 r2.x, projection[0], r1
-	dp4 r2.y, projection[1], r1
-	dp4 r2.z, projection[2], r1
-	dp4 r2.w, projection[3], r1
+	ifu useMvp
+		dp4 r2.x, mvp[0], r0
+		dp4 r2.y, mvp[1], r0
+		dp4 r2.z, mvp[2], r0
+		dp4 r2.w, mvp[3], r0
+	.else
+		; Load base uniform index for this vertex's object transform.
+		mova a0.x, innormal.w
+		dp4 r1.x, modelview[a0.x+0], r0
+		dp4 r1.y, modelview[a0.x+1], r0
+		dp4 r1.z, modelview[a0.x+2], r0
+		mov r1.w, wone
+		dp4 r2.x, projection[0], r1
+		dp4 r2.y, projection[1], r1
+		dp4 r2.z, projection[2], r1
+		dp4 r2.w, projection[3], r1
+	.end
 	; Apply foreground pop-out clamp when w > 0 and off-axis stereoscopic shift.
 	mov r12, stereoParams
 	ifu stereoInfinity
@@ -152,9 +163,15 @@ worldStereoNoClamp:
 		mov r5, wzero
 		ifu directionals
 			; World normal, normalized, in r6
-			dp3 r6.x, normalMatrix[a0.x+0], r15
-			dp3 r6.y, normalMatrix[a0.x+1], r15
-			dp3 r6.z, normalMatrix[a0.x+2], r15
+			ifu useMvp
+				dp3 r6.x, normalMatrix[0], r15
+				dp3 r6.y, normalMatrix[1], r15
+				dp3 r6.z, normalMatrix[2], r15
+			.else
+				dp3 r6.x, normalMatrix[a0.x+0], r15
+				dp3 r6.y, normalMatrix[a0.x+1], r15
+				dp3 r6.z, normalMatrix[a0.x+2], r15
+			.end
 			dp3 r8.x, r6.xyz, r6.xyz
 			; Clamp squared normal length above floor before inverse square root.
 			max r8.x, envFloor, r8.x
@@ -218,11 +235,11 @@ worldStereoNoClamp:
 		.end
 	.end
 
-	; Fog amount: view depth, scaled and offset
+	; Fog amount: clip w equals positive view depth under perspective projection.
 	mov r10, wzero
 	ifu fog
 		mov r11, shading
-		mad r10.x, r1.z, r11.y, r11.z
+		mad r10.x, r2.w, r11.y, r11.z
 	.end
 
 	; Compute normalized camera-space normal in r4 for environment or specular.

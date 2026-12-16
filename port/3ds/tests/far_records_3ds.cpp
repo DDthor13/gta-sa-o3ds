@@ -276,6 +276,44 @@ static void CheckProjectionRecord()
     CHECK(!PortFarRecordsRead(records, &cursor, &tag, &data, &bytes));
 }
 
+static uint32_t AlignFarSliceWords(uint32_t words)
+{
+    return (words + 7u) & ~7u;
+}
+
+static void CheckMultiPassSliceAllocation()
+{
+    const uint32_t capacityWords = 192u * 1024u;
+    const uint32_t gxReservedWords = 1024u;
+    const uint32_t initReserve = 160u;
+
+    // Pass 1 (roads) occupies the leading 32-byte-aligned slice; pass 2 (buildings + far LODs) follows disjointly.
+    uint32_t base = 0u;
+    uint32_t roadWords = 14321u;
+    uint32_t roadEnd = base + AlignFarSliceWords(roadWords);
+    CHECK((roadEnd & 7u) == 0u);
+    CHECK(roadEnd >= roadWords && roadEnd - roadWords < 8u);
+    base = roadEnd;
+
+    uint32_t availForPass2 = capacityWords - base - gxReservedWords;
+    CHECK(availForPass2 > initReserve);
+    // Dense Strip pass (384 buildings + 250 far LODs) conservative word reserve fits after roads.
+    uint32_t denseStripReserve = initReserve + 634u * (64u + 128u) + 400u * 88u;
+    CHECK(denseStripReserve <= availForPass2);
+
+    uint32_t buildingLodWords = 68419u;
+    uint32_t pass2Start = base;
+    uint32_t pass2End = pass2Start + AlignFarSliceWords(buildingLodWords);
+    CHECK(pass2Start >= roadWords);
+    CHECK((pass2Start & 7u) == 0u);
+    CHECK(pass2End <= capacityWords - gxReservedWords);
+
+    // Exhausted remaining buffer room disables further recording cleanly via buffersReady.
+    PortFarBeginState exhausted = MakeEligibleState();
+    exhausted.buffersReady = false;
+    CHECK(!PortFarShouldRecord(exhausted));
+}
+
 int main()
 {
     CheckRecordsBuffer();
@@ -283,6 +321,7 @@ int main()
     CheckRecordingEligibility();
     CheckCompactAtomicRecords();
     CheckProjectionRecord();
+    CheckMultiPassSliceAllocation();
     printf("far_records_3ds: ok\n");
     return 0;
 }
