@@ -569,6 +569,37 @@ void BufferedFileSeekAndTell()
         CHECK(SetFilePointer(file, 0, NULL, FILE_CURRENT) == total);
         CHECK(CloseHandle(file));
     }
+
+    // Open more concurrent read-only handles than static pool slots to exercise fallback and reuse.
+    const int openCount = 10;
+    HANDLE handles[openCount];
+    for (int i = 0; i < openCount; i++) {
+        handles[i] = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        CHECK(handles[i] != INVALID_HANDLE_VALUE);
+    }
+    for (int i = 0; i < openCount; i++) {
+        if (handles[i] == INVALID_HANDLE_VALUE)
+            continue;
+        DWORD offset = (DWORD)(i * 4096);
+        CHECK(SetFilePointer(handles[i], (LONG)offset, NULL, FILE_BEGIN) == offset);
+        unsigned char sample[512];
+        DWORD got = 0;
+        CHECK(ReadFile(handles[i], sample, sizeof(sample), &got, NULL) && got == sizeof(sample));
+        CHECK(memcmp(sample, &expected[offset], sizeof(sample)) == 0);
+    }
+    for (int i = 0; i < openCount; i++) {
+        if (handles[i] != INVALID_HANDLE_VALUE)
+            CHECK(CloseHandle(handles[i]));
+    }
+    HANDLE reused = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    CHECK(reused != INVALID_HANDLE_VALUE);
+    if (reused != INVALID_HANDLE_VALUE) {
+        unsigned char sample[256];
+        DWORD got = 0;
+        CHECK(ReadFile(reused, sample, sizeof(sample), &got, NULL) && got == sizeof(sample));
+        CHECK(memcmp(sample, &expected[0], sizeof(sample)) == 0);
+        CHECK(CloseHandle(reused));
+    }
     unlink(path);
 }
 

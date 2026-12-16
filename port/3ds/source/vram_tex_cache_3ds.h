@@ -15,12 +15,65 @@ const uint32_t PORT_VRAM_TEX_PROMOTE_PER_FRAME = 4u;
 const uint32_t PORT_VRAM_TEX_STALE_FRAMES = 600u;
 const uint32_t PORT_VRAM_TEX_EVICT_PER_FRAME = 2u;
 const size_t PORT_VRAM_TEX_PENDING_MAX = 16u;
+const uintptr_t PORT_VRAM_BANK_A_BASE = 0x1F000000u;
+const uintptr_t PORT_VRAM_BANK_B_BASE = 0x1F300000u;
+const size_t PORT_VRAM_BANK_BYTES = 3072u * 1024u;
+// Keep one contiguous 1 MiB bank block free for mode targets and camera copies.
+const size_t PORT_VRAM_CONTIG_RESERVE_BYTES = 1024u * 1024u;
+
+enum PortVramBank {
+    PORT_VRAM_BANK_NONE = 0,
+    PORT_VRAM_BANK_A = 1,
+    PORT_VRAM_BANK_B = 2,
+};
 
 struct PortVramTexEntry {
     uint32_t lastUsedFrame;
     size_t bytes;
     bool eligible;
 };
+
+// Identify which 3 MiB VRAM bank contains a virtual address.
+inline PortVramBank PortVramAddressBank(uintptr_t addr)
+{
+    if (addr >= PORT_VRAM_BANK_A_BASE && addr < PORT_VRAM_BANK_B_BASE)
+        return PORT_VRAM_BANK_A;
+    if (addr >= PORT_VRAM_BANK_B_BASE && addr < PORT_VRAM_BANK_B_BASE + PORT_VRAM_BANK_BYTES)
+        return PORT_VRAM_BANK_B;
+    return PORT_VRAM_BANK_NONE;
+}
+
+// Compute single-bank contiguous reserve covering the largest pending camera copy or target.
+inline size_t PortVramTexRequiredContigBytes(size_t pendingCameraCopyBytes, size_t pendingTargetBytes)
+{
+    size_t need = PORT_VRAM_CONTIG_RESERVE_BYTES;
+    if (pendingCameraCopyBytes > need)
+        need = pendingCameraCopyBytes;
+    if (pendingTargetBytes > need)
+        need = pendingTargetBytes;
+    return need > PORT_VRAM_BANK_BYTES ? PORT_VRAM_BANK_BYTES : need;
+}
+
+// Return true when at least one VRAM bank holds a contiguous block of needBytes.
+inline bool PortVramTexBankFits(size_t bankAContigBytes, size_t bankBContigBytes, size_t needBytes)
+{
+    return bankAContigBytes >= needBytes || bankBContigBytes >= needBytes;
+}
+
+// Prefer Bank B for texture cache placement while keeping a contiguous single-bank reserve free.
+inline PortVramBank PortVramTexPickBank(size_t bytes, size_t bankAContigBytes, size_t bankBContigBytes,
+                                        size_t contigReserveBytes)
+{
+    if (bytes == 0u || bytes > PORT_VRAM_BANK_BYTES)
+        return PORT_VRAM_BANK_NONE;
+    if (bankBContigBytes >= bytes &&
+        (bankAContigBytes >= contigReserveBytes || bankBContigBytes - bytes >= contigReserveBytes))
+        return PORT_VRAM_BANK_B;
+    if (bankAContigBytes >= bytes &&
+        (bankBContigBytes >= contigReserveBytes || bankAContigBytes - bytes >= contigReserveBytes))
+        return PORT_VRAM_BANK_A;
+    return PORT_VRAM_BANK_NONE;
+}
 
 // Return true when texture storage size meets alignment and VRAM promotion bounds.
 inline bool PortVramTexCandidateEligible(size_t bytes)
@@ -37,12 +90,15 @@ inline uint32_t PortVramTexNextFrameHits(uint32_t lastUsedFrame, uint32_t useHit
     return useHits < 0xffffffffu ? useHits + 1u : useHits;
 }
 
-// Return true when a linear texture meets size, residency, hit, and VRAM reserve rules.
+// Return true when a linear texture meets size, residency, hit, reserve, and contiguity rules.
 inline bool PortVramTexShouldPromote(bool enabled, bool allocated, bool alreadyVram, bool cameraCopy,
                                      bool offscreenTarget, bool substituted, bool locked, size_t bytes,
-                                     uint32_t useHits, size_t vramFreeBytes, size_t currentVramTexBytes)
+                                     uint32_t useHits, size_t vramFreeBytes, size_t currentVramTexBytes,
+                                     bool contigReserveOk = true)
 {
     if (!enabled || !allocated || alreadyVram || cameraCopy || offscreenTarget || substituted || locked)
+        return false;
+    if (!contigReserveOk)
         return false;
     if (!PortVramTexCandidateEligible(bytes))
         return false;
@@ -59,6 +115,12 @@ inline bool PortVramTexShouldPromote(bool enabled, bool allocated, bool alreadyV
 inline size_t PortVramTexNeedDemoteBytes(size_t vramFreeBytes, size_t requiredFreeBytes)
 {
     return vramFreeBytes < requiredFreeBytes ? requiredFreeBytes - vramFreeBytes : 0u;
+}
+
+// Return true when free VRAM total or single-bank contiguity falls below requirements.
+inline bool PortVramTexNeedDemote(size_t vramFreeBytes, size_t requiredFreeBytes, bool contigReady)
+{
+    return PortVramTexNeedDemoteBytes(vramFreeBytes, requiredFreeBytes) > 0u || !contigReady;
 }
 
 // Return true when an entry stayed unused beyond the stale frame threshold.
@@ -88,6 +150,33 @@ inline int PortVramTexLruVictim(const PortVramTexEntry *entries, size_t count, u
         }
     }
     return victim;
+}
+
+// Select the oldest eligible victim, preferring entries in preferredBank when available.
+inline int PortVramTexBankLruVictim(const PortVramTexEntry *entries, const PortVramBank *banks, size_t count,
+                                    uint32_t currentFrame, PortVramBank preferredBank, uint32_t minAgeFrames = 0u)
+{
+    if (!entries || count == 0u)
+        return -1;
+    if (banks && preferredBank != PORT_VRAM_BANK_NONE) {
+        int victim = -1;
+        uint32_t oldestFrame = 0u;
+        for (size_t i = 0u; i < count; i++) {
+            if (banks[i] != preferredBank || !entries[i].eligible || entries[i].bytes == 0u)
+                continue;
+            uint32_t frame = entries[i].lastUsedFrame;
+            uint32_t age = currentFrame >= frame ? currentFrame - frame : 0u;
+            if (age < minAgeFrames)
+                continue;
+            if (victim < 0 || frame < oldestFrame) {
+                victim = (int)i;
+                oldestFrame = frame;
+            }
+        }
+        if (victim >= 0)
+            return victim;
+    }
+    return PortVramTexLruVictim(entries, count, currentFrame, minAgeFrames);
 }
 
 // Fixed-capacity FIFO queue of promotion candidates with deduplicated push and destroy removal.

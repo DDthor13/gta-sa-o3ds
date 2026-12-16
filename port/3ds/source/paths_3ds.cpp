@@ -4,13 +4,13 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include <map>
 #include <string>
 
 #undef fopen
@@ -80,212 +80,379 @@ const char TEST_UPDATE_MOCK[] = "sdmc:/3ds/gtasa/user/test-update-mock";
 const size_t MAX_CACHED_DIRECTORIES = 64;
 const size_t MAX_CACHED_DIRECTORY_ENTRIES = 2048;
 const size_t MAX_CACHED_PATH_LENGTH = 1024;
+// Static arena backing cached directory paths, entries, and matched folder prefixes.
+const size_t PATH_ARENA_BYTES = 48u * 1024u;
 
-struct CaseInsensitiveLess {
-    bool operator()(const std::string &left, const std::string &right) const
-    {
-        return strcasecmp(left.c_str(), right.c_str()) < 0;
-    }
+struct CachedEntry {
+    uint32_t hash;
+    uint32_t nameOffset;
 };
-
-typedef std::map<std::string, std::string, CaseInsensitiveLess> DirectoryEntries;
 
 struct DirectoryCache {
-    std::string path;
-    DirectoryEntries entries;
+    uint32_t pathHash;
+    uint32_t pathOffset;
+    uint16_t firstEntry;
+    uint16_t entryCount;
 };
 
+struct MatchedFolder {
+    uint32_t keyHash;
+    uint32_t keyOffset;
+    uint32_t resolvedOffset;
+};
+
+char pathArena[PATH_ARENA_BYTES];
+size_t pathArenaUsed;
+CachedEntry cachedEntries[MAX_CACHED_DIRECTORY_ENTRIES];
 DirectoryCache directoryCache[MAX_CACHED_DIRECTORIES];
 size_t directoryCacheSize;
 size_t directoryEntryCount;
 bool directoryCacheSaturated;
 // Folders matched by case walk so missing files skip repeated directory checks.
-DirectoryEntries matchedFolders;
+MatchedFolder matchedFolders[MAX_CACHED_DIRECTORIES];
+size_t matchedFolderCount;
+// Last absolute folder entered via chdir; empty forces the next chdir to run.
+char currentFolder[MAX_CACHED_PATH_LENGTH];
 
-std::string JoinPath(const std::string &folder, const std::string &name)
+uint32_t CaseFoldHash(const char *text)
 {
-    if (folder.empty())
-        return name;
-    return folder[folder.size() - 1] == '/' ? folder + name : folder + "/" + name;
+    uint32_t hash = 2166136261u;
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        unsigned char c = *p;
+        if (c >= 'A' && c <= 'Z')
+            c = (unsigned char)(c + ('a' - 'A'));
+        hash ^= c;
+        hash *= 16777619u;
+    }
+    return hash;
 }
 
-std::string NormalizePath(const char *path)
+void CopyStringBounded(char *dst, size_t dstSize, const char *src, size_t srcLen)
 {
-    std::string text(path ? path : "");
-    for (size_t i = 0; i < text.size(); i++)
-        if (text[i] == '\\')
-            text[i] = '/';
+    if (!dst || dstSize == 0)
+        return;
+    size_t copyLen = srcLen < dstSize - 1u ? srcLen : dstSize - 1u;
+    if (copyLen > 0)
+        memcpy(dst, src, copyLen);
+    dst[copyLen] = '\0';
+}
 
-    std::string result;
-    size_t start = 0;
-    if (!text.empty() && text[0] == '/') {
-        result = "/";
-        start = 1;
+bool ArenaAllocString(const char *text, uint32_t *outOffset)
+{
+    size_t len = strlen(text) + 1u;
+    if (len > PATH_ARENA_BYTES - pathArenaUsed)
+        return false;
+    *outOffset = (uint32_t)pathArenaUsed;
+    memcpy(pathArena + pathArenaUsed, text, len);
+    pathArenaUsed += len;
+    return true;
+}
+
+void AppendPathComponent(char *dst, size_t dstSize, const char *name, size_t nameLen)
+{
+    if (!dst || dstSize == 0 || nameLen == 0)
+        return;
+    size_t curLen = strlen(dst);
+    if (curLen > 0 && dst[curLen - 1u] != '/') {
+        if (curLen + 1u >= dstSize)
+            return;
+        dst[curLen++] = '/';
+        dst[curLen] = '\0';
+    }
+    size_t room = curLen < dstSize - 1u ? dstSize - 1u - curLen : 0u;
+    size_t copyLen = nameLen < room ? nameLen : room;
+    if (copyLen > 0) {
+        memcpy(dst + curLen, name, copyLen);
+        dst[curLen + copyLen] = '\0';
+    }
+}
+
+void NormalizePathTo(const char *path, char *out, size_t outSize)
+{
+    if (!out || outSize == 0)
+        return;
+    out[0] = '\0';
+    if (!path || !path[0])
+        return;
+
+    const char *p = path;
+    if (p[0] == '/' || p[0] == '\\') {
+        CopyStringBounded(out, outSize, "/", 1u);
+        p++;
     } else {
-        size_t colon = text.find(':');
-        if (colon != std::string::npos) {
-            result = text.substr(0, colon + 1);
-            start = colon + 1;
-            if (start < text.size() && text[start] == '/')
-                start++;
-            result += '/';
+        const char *colon = strchr(p, ':');
+        if (colon) {
+            size_t prefixLen = (size_t)(colon - p) + 1u;
+            size_t copyLen = prefixLen < outSize - 1u ? prefixLen : outSize - 1u;
+            for (size_t i = 0; i < copyLen; i++)
+                out[i] = p[i] == '\\' ? '/' : p[i];
+            out[copyLen] = '\0';
+            if (copyLen + 1u < outSize) {
+                out[copyLen] = '/';
+                out[copyLen + 1u] = '\0';
+            }
+            p = colon + 1;
+            if (*p == '/' || *p == '\\')
+                p++;
         }
     }
 
-    while (start <= text.size()) {
-        size_t end = text.find('/', start);
-        if (end == std::string::npos)
-            end = text.size();
-        std::string part = text.substr(start, end - start);
-        if (part != "." && part != "..")
-            while (!part.empty() && (part[part.size() - 1] == ' ' || part[part.size() - 1] == '.'))
-                part.erase(part.size() - 1);
-        if (!part.empty() && part != ".")
-            result = JoinPath(result, part);
-        start = end + 1;
+    while (*p) {
+        const char *sep = p;
+        while (*sep && *sep != '/' && *sep != '\\')
+            sep++;
+        size_t partLen = (size_t)(sep - p);
+        bool isDot = (partLen == 1u && p[0] == '.');
+        bool isDotDot = (partLen == 2u && p[0] == '.' && p[1] == '.');
+        if (!isDot && !isDotDot) {
+            while (partLen > 0u && (p[partLen - 1u] == ' ' || p[partLen - 1u] == '.'))
+                partLen--;
+        }
+        if (partLen > 0u && !(partLen == 1u && p[0] == '.'))
+            AppendPathComponent(out, outSize, p, partLen);
+        if (!*sep)
+            break;
+        p = sep + 1;
     }
-    return result;
 }
 
-// Last absolute folder entered via chdir; empty forces the next chdir to run.
-std::string currentFolder;
-
-bool Absolute(const std::string &path)
+bool AbsolutePath(const char *path)
 {
-    return !path.empty() && (path[0] == '/' || path.find(':') != std::string::npos);
+    return path && path[0] != '\0' && (path[0] == '/' || strchr(path, ':') != NULL);
 }
 
 // Resolve current working directory to an absolute key for relative cache lookups.
-std::string ActiveWorkingDirectory()
+bool ActiveWorkingDirectory(char *out, size_t outSize)
 {
-    if (!currentFolder.empty())
-        return currentFolder;
+    if (currentFolder[0] != '\0') {
+        CopyStringBounded(out, outSize, currentFolder, strlen(currentFolder));
+        return true;
+    }
     char buffer[MAX_CACHED_PATH_LENGTH];
     if (getcwd(buffer, sizeof(buffer))) {
-        std::string normalized = NormalizePath(buffer);
-        if (Absolute(normalized)) {
-            currentFolder = normalized;
-            return currentFolder;
+        NormalizePathTo(buffer, out, outSize);
+        if (AbsolutePath(out)) {
+            CopyStringBounded(currentFolder, sizeof(currentFolder), out, strlen(out));
+            return true;
         }
     }
-    return std::string();
+    if (out && outSize > 0)
+        out[0] = '\0';
+    return false;
 }
 
-std::string CacheKey(const std::string &folder)
+void BuildCacheKey(const char *folder, char *out, size_t outSize)
 {
-    if (Absolute(folder))
-        return folder;
-    std::string cwd = ActiveWorkingDirectory();
-    if (cwd.empty())
-        return folder;
-    return folder.empty() ? cwd : JoinPath(cwd, folder);
+    if (AbsolutePath(folder)) {
+        CopyStringBounded(out, outSize, folder, strlen(folder));
+        return;
+    }
+    char cwd[MAX_CACHED_PATH_LENGTH];
+    if (!ActiveWorkingDirectory(cwd, sizeof(cwd))) {
+        CopyStringBounded(out, outSize, folder, strlen(folder));
+        return;
+    }
+    CopyStringBounded(out, outSize, cwd, strlen(cwd));
+    if (folder[0] != '\0')
+        AppendPathComponent(out, outSize, folder, strlen(folder));
 }
 
-DirectoryCache *FindDirectoryCache(const std::string &folder)
+DirectoryCache *FindDirectoryCache(const char *key, uint32_t keyHash)
 {
-    for (size_t i = 0; i < directoryCacheSize; i++)
-        if (strcasecmp(directoryCache[i].path.c_str(), folder.c_str()) == 0)
+    for (size_t i = 0; i < directoryCacheSize; i++) {
+        if (directoryCache[i].pathHash == keyHash &&
+            strcasecmp(pathArena + directoryCache[i].pathOffset, key) == 0)
             return &directoryCache[i];
+    }
     return NULL;
 }
 
-DirectoryCache *CacheDirectory(const std::string &folder)
+DirectoryCache *CacheDirectory(const char *folder)
 {
-    std::string key = CacheKey(folder);
-    DirectoryCache *cached = FindDirectoryCache(key);
+    char key[MAX_CACHED_PATH_LENGTH];
+    BuildCacheKey(folder, key, sizeof(key));
+    uint32_t keyHash = CaseFoldHash(key);
+    DirectoryCache *cached = FindDirectoryCache(key, keyHash);
     if (cached)
         return cached;
     if (directoryCacheSaturated || directoryCacheSize == MAX_CACHED_DIRECTORIES ||
-        key.size() > MAX_CACHED_PATH_LENGTH)
+        strlen(key) >= MAX_CACHED_PATH_LENGTH)
         return NULL;
 
-    const char *nativeFolder = folder.empty() ? "." : folder.c_str();
+    const char *nativeFolder = folder[0] ? folder : ".";
     DIR *dir = opendir(nativeFolder);
+    size_t savedArena = pathArenaUsed;
+    uint32_t pathOffset = 0;
+    if (!ArenaAllocString(key, &pathOffset)) {
+        if (dir)
+            closedir(dir);
+        directoryCacheSaturated = true;
+        return NULL;
+    }
     if (!dir) {
         cached = &directoryCache[directoryCacheSize++];
-        cached->path = key;
+        cached->pathHash = keyHash;
+        cached->pathOffset = pathOffset;
+        cached->firstEntry = (uint16_t)directoryEntryCount;
+        cached->entryCount = 0;
         return cached;
     }
 
-    DirectoryEntries entries;
+    size_t first = directoryEntryCount;
     size_t newEntries = 0;
     while (struct dirent *entry = readdir(dir)) {
-        if (directoryEntryCount + newEntries == MAX_CACHED_DIRECTORY_ENTRIES) {
+        uint32_t nameOffset = 0;
+        if (first + newEntries >= MAX_CACHED_DIRECTORY_ENTRIES || !ArenaAllocString(entry->d_name, &nameOffset)) {
             closedir(dir);
+            pathArenaUsed = savedArena;
             directoryCacheSaturated = true;
             return NULL;
         }
-        entries[entry->d_name] = entry->d_name;
+        cachedEntries[first + newEntries].hash = CaseFoldHash(entry->d_name);
+        cachedEntries[first + newEntries].nameOffset = nameOffset;
         newEntries++;
     }
     closedir(dir);
 
     cached = &directoryCache[directoryCacheSize++];
-    cached->path = key;
-    cached->entries.swap(entries);
+    cached->pathHash = keyHash;
+    cached->pathOffset = pathOffset;
+    cached->firstEntry = (uint16_t)first;
+    cached->entryCount = (uint16_t)newEntries;
     directoryEntryCount += newEntries;
     return cached;
 }
 
-std::string MatchComponent(const std::string &folder, const std::string &name, bool checkDirect = true)
+const char *FindEntryInCache(const DirectoryCache *cached, const char *name)
 {
-    std::string direct = JoinPath(folder, name);
-    if (name == ".." || (checkDirect && access(direct.c_str(), F_OK) == 0))
+    uint32_t hash = CaseFoldHash(name);
+    size_t end = (size_t)cached->firstEntry + (size_t)cached->entryCount;
+    for (size_t i = cached->firstEntry; i < end; i++) {
+        if (cachedEntries[i].hash == hash && strcasecmp(pathArena + cachedEntries[i].nameOffset, name) == 0)
+            return pathArena + cachedEntries[i].nameOffset;
+    }
+    return NULL;
+}
+
+const char *MatchComponent(const char *folder, const char *name, bool checkDirect = true)
+{
+    if (strcmp(name, "..") == 0)
         return name;
+    if (checkDirect) {
+        char direct[MAX_CACHED_PATH_LENGTH];
+        CopyStringBounded(direct, sizeof(direct), folder, strlen(folder));
+        AppendPathComponent(direct, sizeof(direct), name, strlen(name));
+        if (access(direct, F_OK) == 0)
+            return name;
+    }
 
     DirectoryCache *cached = CacheDirectory(folder);
     if (!cached)
         return name;
-    DirectoryEntries::const_iterator found = cached->entries.find(name);
-    return found == cached->entries.end() ? name : found->second;
+    const char *found = FindEntryInCache(cached, name);
+    return found ? found : name;
+}
+
+const char *FindMatchedFolder(const char *key, uint32_t keyHash)
+{
+    for (size_t i = 0; i < matchedFolderCount; i++) {
+        if (matchedFolders[i].keyHash == keyHash &&
+            strcasecmp(pathArena + matchedFolders[i].keyOffset, key) == 0)
+            return pathArena + matchedFolders[i].resolvedOffset;
+    }
+    return NULL;
+}
+
+void StoreMatchedFolder(const char *key, uint32_t keyHash, const char *resolved)
+{
+    if (matchedFolderCount >= MAX_CACHED_DIRECTORIES)
+        return;
+    size_t savedArena = pathArenaUsed;
+    uint32_t keyOffset = 0;
+    uint32_t resolvedOffset = 0;
+    if (!ArenaAllocString(key, &keyOffset) || !ArenaAllocString(resolved, &resolvedOffset)) {
+        pathArenaUsed = savedArena;
+        return;
+    }
+    MatchedFolder &slot = matchedFolders[matchedFolderCount++];
+    slot.keyHash = keyHash;
+    slot.keyOffset = keyOffset;
+    slot.resolvedOffset = resolvedOffset;
 }
 
 void MakeDirectory(const char *path)
 {
-    std::string native = NormalizePath(path);
-    mkdir(native.c_str(), 0755);
+    char native[MAX_CACHED_PATH_LENGTH];
+    NormalizePathTo(path, native, sizeof(native));
+    mkdir(native, 0755);
 }
 
 // A normalized path's components matched by case
 // - callers have found the path as given missing
-std::string ResolveComponents(const std::string &text)
+void ResolveComponentsTo(const char *text, char *out, size_t outSize)
 {
-    std::string resolved;
+    out[0] = '\0';
+    size_t textLen = strlen(text);
     size_t start = 0;
     if (text[0] == '/') {
-        resolved = "/";
+        CopyStringBounded(out, outSize, "/", 1u);
         start = 1;
     } else {
-        size_t colon = text.find(':');
-        if (colon != std::string::npos) {
-            resolved = text.substr(0, colon + 2);
-            start = colon + 2;
+        const char *colon = strchr(text, ':');
+        if (colon) {
+            size_t prefixLen = (size_t)(colon - text) + 1u;
+            if (prefixLen < textLen && text[prefixLen] == '/')
+                prefixLen++;
+            CopyStringBounded(out, outSize, text, prefixLen);
+            start = prefixLen;
         }
     }
-    while (start <= text.size()) {
-        size_t end = text.find('/', start);
-        if (end == std::string::npos)
-            end = text.size();
-        std::string part = text.substr(start, end - start);
-        if (!part.empty() && end < text.size()) {
-            // Match each directory prefix once per run using an absolute cache key.
-            std::string folder = CacheKey(text.substr(0, end));
-            DirectoryEntries::const_iterator known = matchedFolders.find(folder);
-            if (known != matchedFolders.end())
-                resolved = known->second;
-            else {
-                resolved = JoinPath(resolved, MatchComponent(resolved, part));
-                if (matchedFolders.size() < MAX_CACHED_DIRECTORIES)
-                    matchedFolders[folder] = resolved;
+    char part[MAX_CACHED_PATH_LENGTH];
+    char scratch[MAX_CACHED_PATH_LENGTH];
+    while (start <= textLen) {
+        const char *slash = strchr(text + start, '/');
+        size_t end = slash ? (size_t)(slash - text) : textLen;
+        size_t partLen = end - start;
+        if (partLen > 0u) {
+            CopyStringBounded(part, sizeof(part), text + start, partLen);
+            if (end < textLen) {
+                // Match each directory prefix once per run using an absolute cache key.
+                CopyStringBounded(scratch, sizeof(scratch), text, end);
+                char folderKey[MAX_CACHED_PATH_LENGTH];
+                BuildCacheKey(scratch, folderKey, sizeof(folderKey));
+                uint32_t keyHash = CaseFoldHash(folderKey);
+                const char *known = FindMatchedFolder(folderKey, keyHash);
+                if (known) {
+                    CopyStringBounded(out, outSize, known, strlen(known));
+                } else {
+                    const char *matched = MatchComponent(out, part, true);
+                    AppendPathComponent(out, outSize, matched, strlen(matched));
+                    StoreMatchedFolder(folderKey, keyHash, out);
+                }
+            } else {
+                // Folders as given: no second check
+                CopyStringBounded(scratch, sizeof(scratch), out, strlen(out));
+                AppendPathComponent(scratch, sizeof(scratch), part, strlen(part));
+                bool asGiven = (strcmp(scratch, text) == 0);
+                const char *matched = MatchComponent(out, part, !asGiven);
+                AppendPathComponent(out, outSize, matched, strlen(matched));
             }
-        } else if (!part.empty()) {
-            // Folders as given: no second check
-            bool asGiven = JoinPath(resolved, part) == text;
-            resolved = JoinPath(resolved, MatchComponent(resolved, part, !asGiven));
         }
+        if (!slash)
+            break;
         start = end + 1;
     }
-    return resolved;
+}
+
+void ResolvePathTo(const char *path, char *out, size_t outSize)
+{
+    char text[MAX_CACHED_PATH_LENGTH];
+    NormalizePathTo(path, text, sizeof(text));
+    if (text[0] == '\0' || access(text, F_OK) == 0) {
+        CopyStringBounded(out, outSize, text, strlen(text));
+        return;
+    }
+    ResolveComponentsTo(text, out, outSize);
 }
 
 // Plain reads; writes keep the existence check
@@ -296,7 +463,11 @@ bool ReadOnlyMode(const char *mode)
 
 #ifdef GTASA_3DS_TEST_HARNESS
 // Case-insensitive cache of user directory entries populated once to avoid failed card opens.
-DirectoryEntries userFiles;
+const size_t MAX_USER_FILE_ENTRIES = 128;
+const size_t USER_FILE_ARENA_BYTES = 4u * 1024u;
+CachedEntry userFileEntries[MAX_USER_FILE_ENTRIES];
+size_t userFileCount;
+char userFileArena[USER_FILE_ARENA_BYTES];
 // 0 not tried, 1 listed, -1 not listed
 int userListing;
 
@@ -318,13 +489,36 @@ bool UserFileMayExist(const char *path)
     if (userListing == 0) {
         userListing = -1;
         if (DIR *dir = opendir(USER_DIRECTORY)) {
-            while (struct dirent *entry = readdir(dir))
-                userFiles[entry->d_name] = entry->d_name;
+            size_t count = 0;
+            size_t arenaUsed = 0;
+            bool overflow = false;
+            while (struct dirent *entry = readdir(dir)) {
+                size_t len = strlen(entry->d_name) + 1u;
+                if (count >= MAX_USER_FILE_ENTRIES || len > USER_FILE_ARENA_BYTES - arenaUsed) {
+                    overflow = true;
+                    break;
+                }
+                userFileEntries[count].hash = CaseFoldHash(entry->d_name);
+                userFileEntries[count].nameOffset = (uint32_t)arenaUsed;
+                memcpy(userFileArena + arenaUsed, entry->d_name, len);
+                arenaUsed += len;
+                count++;
+            }
             closedir(dir);
-            userListing = 1;
+            if (!overflow) {
+                userFileCount = count;
+                userListing = 1;
+            }
         }
     }
-    return userListing != 1 || userFiles.find(name) != userFiles.end();
+    if (userListing != 1)
+        return true;
+    uint32_t hash = CaseFoldHash(name);
+    for (size_t i = 0; i < userFileCount; i++) {
+        if (userFileEntries[i].hash == hash && strcasecmp(userFileArena + userFileEntries[i].nameOffset, name) == 0)
+            return true;
+    }
+    return false;
 }
 
 // Check marker existence against the cached user directory listing before falling back to access.
@@ -341,40 +535,47 @@ bool UserFileExists(const char *path)
 // Check file readability directly first, then resolve case components once on failure.
 bool FoundReadable(const char *path)
 {
-    std::string text = NormalizePath(path);
-    if (text.empty())
+    char text[MAX_CACHED_PATH_LENGTH];
+    NormalizePathTo(path, text, sizeof(text));
+    if (text[0] == '\0')
         return false;
-    if (access(text.c_str(), R_OK) == 0)
+    if (access(text, R_OK) == 0)
         return true;
-    return access(ResolveComponents(text).c_str(), R_OK) == 0;
+    char resolved[MAX_CACHED_PATH_LENGTH];
+    ResolveComponentsTo(text, resolved, sizeof(resolved));
+    return access(resolved, R_OK) == 0;
 }
 
 }  // namespace
 
 std::string ResolvePath(const char *path)
 {
-    std::string text = NormalizePath(path);
-    if (text.empty() || access(text.c_str(), F_OK) == 0)
-        return text;
-    return ResolveComponents(text);
+    char resolved[MAX_CACHED_PATH_LENGTH];
+    ResolvePathTo(path, resolved, sizeof(resolved));
+    return std::string(resolved);
 }
 
 // Open read-only paths directly first, falling back to case-matched resolution only on failure.
 FILE *PortOpenPath(const char *path, const char *mode)
 {
-    if (!ReadOnlyMode(mode))
-        return fopen(ResolvePath(path).c_str(), mode);
-    std::string text = NormalizePath(path);
-    FILE *file = fopen(text.c_str(), mode);
-    if (file || text.empty())
+    if (!ReadOnlyMode(mode)) {
+        char resolved[MAX_CACHED_PATH_LENGTH];
+        ResolvePathTo(path, resolved, sizeof(resolved));
+        return fopen(resolved, mode);
+    }
+    char text[MAX_CACHED_PATH_LENGTH];
+    NormalizePathTo(path, text, sizeof(text));
+    FILE *file = fopen(text, mode);
+    if (file || text[0] == '\0')
         return file;
     int error = errno;
-    std::string resolved = ResolveComponents(text);
-    if (resolved == text) {
+    char resolved[MAX_CACHED_PATH_LENGTH];
+    ResolveComponentsTo(text, resolved, sizeof(resolved));
+    if (strcmp(resolved, text) == 0) {
         errno = error;
         return NULL;
     }
-    return fopen(resolved.c_str(), mode);
+    return fopen(resolved, mode);
 }
 
 const char *PortGameUserDirectory()
@@ -390,12 +591,12 @@ const char *PortUserDirectory()
 bool PortSelectDataDirectory(int *, char **)
 {
     // Clear cached working folder so the next chdir refreshes it.
-    currentFolder.clear();
+    currentFolder[0] = '\0';
     if (chdir(DATA_DIRECTORY) != 0) {
         PortDiagFailure("data chdir", DATA_DIRECTORY, errno);
         return false;
     }
-    currentFolder = DATA_DIRECTORY;
+    CopyStringBounded(currentFolder, sizeof(currentFolder), DATA_DIRECTORY, strlen(DATA_DIRECTORY));
     bool imageReady = FoundReadable("models\\gta3.img");
     if (!imageReady)
         PortDiagFailure("data access", "models\\gta3.img", errno);
@@ -408,30 +609,35 @@ bool PortSelectDataDirectory(int *, char **)
 // Stat path directly first, falling back to component case resolution once on failure.
 bool PortStatPath(const char *path, struct stat *info)
 {
-    std::string text = NormalizePath(path);
-    if (text.empty())
+    char text[MAX_CACHED_PATH_LENGTH];
+    NormalizePathTo(path, text, sizeof(text));
+    if (text[0] == '\0')
         return false;
-    if (stat(text.c_str(), info) == 0)
+    if (stat(text, info) == 0)
         return true;
-    return stat(ResolveComponents(text).c_str(), info) == 0;
+    char resolved[MAX_CACHED_PATH_LENGTH];
+    ResolveComponentsTo(text, resolved, sizeof(resolved));
+    return stat(resolved, info) == 0;
 }
 
 extern "C" int gtasa_chdir(const char *path)
 {
-    std::string folder = NormalizePath(path);
-    if (Absolute(folder) && folder == currentFolder)
+    char folder[MAX_CACHED_PATH_LENGTH];
+    NormalizePathTo(path, folder, sizeof(folder));
+    if (AbsolutePath(folder) && strcmp(folder, currentFolder) == 0)
         return 0;
-    currentFolder.clear();
-    if (chdir(folder.c_str()) == 0) {
-        if (Absolute(folder))
-            currentFolder = folder;
+    currentFolder[0] = '\0';
+    if (chdir(folder) == 0) {
+        if (AbsolutePath(folder))
+            CopyStringBounded(currentFolder, sizeof(currentFolder), folder, strlen(folder));
         return 0;
     }
-    std::string resolved = ResolvePath(path);
-    currentFolder.clear();
-    if (chdir(resolved.c_str()) == 0) {
-        if (Absolute(resolved))
-            currentFolder = resolved;
+    char resolved[MAX_CACHED_PATH_LENGTH];
+    ResolvePathTo(path, resolved, sizeof(resolved));
+    currentFolder[0] = '\0';
+    if (chdir(resolved) == 0) {
+        if (AbsolutePath(resolved))
+            CopyStringBounded(currentFolder, sizeof(currentFolder), resolved, strlen(resolved));
         return 0;
     }
     return -1;
@@ -439,7 +645,9 @@ extern "C" int gtasa_chdir(const char *path)
 
 extern "C" int gtasa_mkdir(const char *path, mode_t mode)
 {
-    return mkdir(ResolvePath(path).c_str(), mode);
+    char resolved[MAX_CACHED_PATH_LENGTH];
+    ResolvePathTo(path, resolved, sizeof(resolved));
+    return mkdir(resolved, mode);
 }
 
 extern "C" char *gtasa_getcwd(char *buffer, size_t size)

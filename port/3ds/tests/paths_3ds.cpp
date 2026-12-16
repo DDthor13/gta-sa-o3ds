@@ -11,6 +11,7 @@
 #include <string>
 
 FILE *PortOpenPath(const char *path, const char *mode);
+bool PortStatPath(const char *path, struct stat *info);
 extern "C" int gtasa_chdir(const char *path);
 
 namespace {
@@ -98,7 +99,35 @@ int main()
     CHECK(gtasa_chdir(rootDir.c_str()) == 0);
     CheckRead("DATA\\FONTS.DAT", "r", "fonts-ok");
 
+    // Repeated case-mismatched opens hit cached matched folders and directory entries.
+    CheckRead("AUDIO\\CONFIG\\bankslot.dat", "rb", "bankslot-ok");
+    CheckRead(".\\DATA\\FONTS.DAT. ", "r", "fonts-ok");
+
+    // Parent traversal and PortStatPath resolve case-mismatched paths cleanly.
+    CHECK(gtasa_chdir(dataDir.c_str()) == 0);
+    CheckRead("..\\AUDIO\\config\\BANKSLOT.DAT", "rb", "bankslot-ok");
+    struct stat info;
+    memset(&info, 0, sizeof(info));
+    CHECK(PortStatPath("HANDLING.CFG", &info));
+    CHECK(info.st_size == (off_t)strlen("handling-ok"));
+    CHECK(!PortStatPath("MISSING.DAT", &info));
+
+    // Device-prefix normalization strips trailing dots/spaces and preserves root slash.
+    CHECK(ResolvePath("sdmc:\\3ds\\gtasa\\DATA\\.\\FONTS.DAT .") == "sdmc:/3ds/gtasa/DATA/FONTS.DAT");
+    CHECK(ResolvePath("") == "");
+
+    // Write mode resolves parent folder case and creates file cleanly.
+    CHECK(gtasa_chdir(rootDir.c_str()) == 0);
+    FILE *created = PortOpenPath("USER\\created.bin", "wb");
+    CHECK(created != NULL);
+    if (created) {
+        fwrite("ok", 1, 2, created);
+        fclose(created);
+    }
+    CheckRead("user\\CREATED.BIN", "rb", "ok");
+
     CHECK(chdir(originalCwd) == 0);
+    unlink((userDir + "/created.bin").c_str());
     unlink((dataDir + "/fonts.dat").c_str());
     unlink((dataDir + "/handling.cfg").c_str());
     unlink((configDir + "/BankSlot.dat").c_str());

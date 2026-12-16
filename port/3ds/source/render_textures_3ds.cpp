@@ -195,19 +195,100 @@ void FlushPendingPromoteFrees(PendingPromoteFree *pendingFrees, uint32_t *pendin
         ReclaimBetweenFrames();
 }
 
-bool PromoteVramGameTexture(RasterData *data, PendingPromoteFree *outFree)
+bool VramBankCanAllocContig(size_t bytes, vramAllocPos bank)
+{
+    if (bytes == 0u)
+        return true;
+    void *probe = vramAllocAt(bytes, bank);
+    if (!probe)
+        return false;
+    vramFree(probe);
+    return true;
+}
+
+bool VramHasContigReserve(size_t contigBytes)
+{
+    if (contigBytes == 0u)
+        return true;
+    return VramBankCanAllocContig(contigBytes, VRAM_ALLOC_A) || VramBankCanAllocContig(contigBytes, VRAM_ALLOC_B);
+}
+
+size_t ActiveContigReserveBytes()
+{
+    size_t pendingCopy = cameraCopyEnabled ? ModeCameraCopyBytes(activeTop2DMode) : 0u;
+    size_t modePlane = PortTop2DTargetBytes(activeTop2DMode) / 2u;
+    return PortVramTexRequiredContigBytes(pendingCopy, modePlane);
+}
+
+// Allocate texture VRAM preferring Bank B and keeping one contiguous single-bank reserve free.
+void *AllocVramForGameTexture(size_t bytes, size_t contigReserve)
+{
+    void *dst = vramAllocAt(bytes, VRAM_ALLOC_B);
+    if (dst) {
+        if (((uintptr_t)dst & 15u) == 0u && VramHasContigReserve(contigReserve))
+            return dst;
+        vramFree(dst);
+    }
+    dst = vramAllocAt(bytes, VRAM_ALLOC_A);
+    if (dst) {
+        if (((uintptr_t)dst & 15u) == 0u && VramHasContigReserve(contigReserve))
+            return dst;
+        vramFree(dst);
+    }
+    return NULL;
+}
+
+RasterData *FindUnusedVramVictim(PortVramBank preferredBank)
+{
+    if (preferredBank != PORT_VRAM_BANK_NONE) {
+        for (RasterData *cur = vramListHead; cur; cur = cur->vramNext) {
+            if ((!frameActive || cur->vramLastUsedFrame != frameSerial) &&
+                PortVramAddressBank((uintptr_t)cur->texture.data) == preferredBank)
+                return cur;
+        }
+    }
+    for (RasterData *cur = vramListHead; cur; cur = cur->vramNext) {
+        if (!frameActive || cur->vramLastUsedFrame != frameSerial)
+            return cur;
+    }
+    return NULL;
+}
+
+RasterData *FindAnyVramVictim(PortVramBank preferredBank)
+{
+    if (preferredBank != PORT_VRAM_BANK_NONE) {
+        for (RasterData *cur = vramListHead; cur; cur = cur->vramNext) {
+            if (PortVramAddressBank((uintptr_t)cur->texture.data) == preferredBank)
+                return cur;
+        }
+    }
+    return vramListHead;
+}
+
+RasterData *FindStaleVramVictim(PortVramBank preferredBank)
+{
+    if (preferredBank != PORT_VRAM_BANK_NONE) {
+        for (RasterData *cur = vramListHead; cur; cur = cur->vramNext) {
+            if (!PortVramTexIsStale(frameSerial, cur->vramLastUsedFrame, PORT_VRAM_TEX_STALE_FRAMES))
+                break;
+            if (PortVramAddressBank((uintptr_t)cur->texture.data) == preferredBank)
+                return cur;
+        }
+    }
+    if (vramListHead && PortVramTexIsStale(frameSerial, vramListHead->vramLastUsedFrame, PORT_VRAM_TEX_STALE_FRAMES))
+        return vramListHead;
+    return NULL;
+}
+
+bool PromoteVramGameTexture(RasterData *data, size_t contigReserve, PendingPromoteFree *outFree)
 {
     size_t bytes = data->gpuBytes;
     void *oldLinear = data->texture.data;
     if (!oldLinear || ((uintptr_t)oldLinear & 15u) != 0u)
         return false;
-    void *vramDst = vramAlloc(bytes);
+    void *vramDst = AllocVramForGameTexture(bytes, contigReserve);
     if (!vramDst)
         return false;
-    if (((uintptr_t)vramDst & 15u) != 0u) {
-        vramFree(vramDst);
-        return false;
-    }
     GSPGPU_FlushDataCache(oldLinear, bytes);
     EnsureGxQueueRoom(2);
     GX_TextureCopy((u32 *)oldLinear, 0, (u32 *)vramDst, 0, (u32)bytes, GX_TRANSFER_RAW_COPY(1));
@@ -762,11 +843,13 @@ bool DemoteVramGameTexture(RasterData *data, bool gpuAlreadyIdle, bool immediate
 
 bool DemoteOneVramForTargetAlloc()
 {
-    // Prefer entries unused in the active frame so VRAM frees immediately.
-    for (RasterData *cur = vramListHead; cur; cur = cur->vramNext) {
-        if (!frameActive || cur->vramLastUsedFrame != frameSerial)
-            return DemoteVramGameTexture(cur, false, true);
-    }
+    size_t contigReserve = ActiveContigReserveBytes();
+    PortVramBank preferred =
+        VramBankCanAllocContig(contigReserve, VRAM_ALLOC_A) ? PORT_VRAM_BANK_B : PORT_VRAM_BANK_A;
+    // Prefer unused entries in the bank needing contiguous headroom so VRAM frees immediately.
+    RasterData *unused = FindUnusedVramVictim(preferred);
+    if (unused)
+        return DemoteVramGameTexture(unused, false, true);
     if (!vramListHead)
         return false;
     if (frameActive && stereoOutputActive &&
@@ -777,15 +860,20 @@ bool DemoteOneVramForTargetAlloc()
         FlushAndSplitFrame(4);
         WaitGxQueueIdle();
     }
-    return DemoteVramGameTexture(vramListHead, true, true);
+    RasterData *victim = FindAnyVramVictim(preferred);
+    return victim ? DemoteVramGameTexture(victim, true, true) : false;
 }
 
 void DemoteVramGameTexturesUntilFree(size_t requiredFreeBytes, bool gpuAlreadyIdle)
 {
     bool idle = gpuAlreadyIdle;
-    while (vramListHead && PortVramTexNeedDemoteBytes(vramSpaceFree(), requiredFreeBytes) > 0u) {
-        RasterData *victim = vramListHead;
-        if (!DemoteVramGameTexture(victim, idle, !frameActive))
+    size_t contigReserve = ActiveContigReserveBytes();
+    while (vramListHead &&
+           PortVramTexNeedDemote(vramSpaceFree(), requiredFreeBytes, VramHasContigReserve(contigReserve))) {
+        PortVramBank preferred =
+            VramBankCanAllocContig(contigReserve, VRAM_ALLOC_A) ? PORT_VRAM_BANK_NONE : PORT_VRAM_BANK_A;
+        RasterData *victim = FindAnyVramVictim(preferred);
+        if (!victim || !DemoteVramGameTexture(victim, idle, idle || !frameActive))
             break;
         idle = true;
     }
@@ -804,6 +892,7 @@ void PromoteVramGameTextures()
 {
     if (!vramTexEnabled || vramPendingRing.count == 0u || !gspHasGpuRight() || PortSuspendExiting())
         return;
+    const size_t contigReserve = ActiveContigReserveBytes();
     PendingPromoteFree pendingFrees[PORT_VRAM_TEX_PROMOTE_PER_FRAME];
     uint32_t pendingFreeCount = 0u;
     uint32_t evictedThisFrame = 0u;
@@ -819,16 +908,18 @@ void PromoteVramGameTextures()
             continue;
         if (PortVramTexIsStale(frameSerial, data->vramLastUsedFrame, PORT_VRAM_TEX_STALE_FRAMES))
             continue;
-        // Evict stale VRAM textures only when budget or reserve blocks a promotion.
+        // Evict stale VRAM textures when budget, total reserve, or bank contiguity blocks promotion.
         while (evictedThisFrame < PORT_VRAM_TEX_EVICT_PER_FRAME &&
                !PortVramTexShouldPromote(vramTexEnabled, true, false, false, false, false, false,
                                          data->gpuBytes, data->vramUseHits, EffectiveVramFreeForPromote(),
-                                         vramGameTexBytes) &&
-               vramListHead &&
-               PortVramTexIsStale(frameSerial, vramListHead->vramLastUsedFrame, PORT_VRAM_TEX_STALE_FRAMES)) {
+                                         vramGameTexBytes, VramHasContigReserve(contigReserve))) {
+            PortVramBank preferred =
+                VramBankCanAllocContig(contigReserve, VRAM_ALLOC_A) ? PORT_VRAM_BANK_NONE : PORT_VRAM_BANK_A;
+            RasterData *victim = FindStaleVramVictim(preferred);
+            if (!victim)
+                break;
             // Defer displaced promotion buffers before demoting stale VRAM entries.
             FlushPendingPromoteFrees(pendingFrees, &pendingFreeCount);
-            RasterData *victim = vramListHead;
             if (!DemoteVramGameTexture(victim, true, true))
                 break;
             victim->vramUseHits = 0u;
@@ -837,10 +928,29 @@ void PromoteVramGameTextures()
         }
         if (!PortVramTexShouldPromote(vramTexEnabled, true, false, false, false, false, false,
                                       data->gpuBytes, data->vramUseHits, EffectiveVramFreeForPromote(),
-                                      vramGameTexBytes))
+                                      vramGameTexBytes, VramHasContigReserve(contigReserve)))
             continue;
         PendingPromoteFree displaced;
-        if (!PromoteVramGameTexture(data, &displaced))
+        bool promoted = PromoteVramGameTexture(data, contigReserve, &displaced);
+        // Retry once after evicting stale VRAM entries if bank contiguity rejected placement.
+        while (!promoted && evictedThisFrame < PORT_VRAM_TEX_EVICT_PER_FRAME) {
+            PortVramBank preferred =
+                VramBankCanAllocContig(contigReserve, VRAM_ALLOC_A) ? PORT_VRAM_BANK_NONE : PORT_VRAM_BANK_A;
+            RasterData *victim = FindStaleVramVictim(preferred);
+            if (!victim)
+                break;
+            FlushPendingPromoteFrees(pendingFrees, &pendingFreeCount);
+            if (!DemoteVramGameTexture(victim, true, true))
+                break;
+            victim->vramUseHits = 0u;
+            vramEvictedCount++;
+            evictedThisFrame++;
+            if (PortVramTexShouldPromote(vramTexEnabled, true, false, false, false, false, false,
+                                         data->gpuBytes, data->vramUseHits, EffectiveVramFreeForPromote(),
+                                         vramGameTexBytes, VramHasContigReserve(contigReserve)))
+                promoted = PromoteVramGameTexture(data, contigReserve, &displaced);
+        }
+        if (!promoted)
             break;
         pendingFrees[pendingFreeCount++] = displaced;
         promotedThisFrame++;

@@ -64,22 +64,52 @@ struct NativeHandle {
     }
 };
 
-// Use a 32 KiB read buffer on read-only Win32 file handles.
+// Static pool of 32 KiB read buffers so mid-session opens never pin sbrk.
 const size_t FILE_READ_BUFFER_BYTES = 32 * 1024;
+const size_t FILE_READ_BUFFER_SLOTS = 6;
+char fileReadBufferPool[FILE_READ_BUFFER_SLOTS][FILE_READ_BUFFER_BYTES];
+volatile uint32_t fileReadBufferUsedMask;
+
+int AcquireFileReadBuffer()
+{
+    for (;;) {
+        uint32_t mask = __atomic_load_n(&fileReadBufferUsedMask, __ATOMIC_ACQUIRE);
+        int slot = -1;
+        for (size_t i = 0; i < FILE_READ_BUFFER_SLOTS; i++) {
+            if ((mask & (1u << i)) == 0u) {
+                slot = (int)i;
+                break;
+            }
+        }
+        if (slot < 0)
+            return -1;
+        uint32_t next = mask | (1u << slot);
+        if (__atomic_compare_exchange_n(&fileReadBufferUsedMask, &mask, next, false, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE))
+            return slot;
+    }
+}
+
+void ReleaseFileReadBuffer(int slot)
+{
+    if (slot < 0 || (size_t)slot >= FILE_READ_BUFFER_SLOTS)
+        return;
+    __atomic_fetch_and(&fileReadBufferUsedMask, ~(1u << slot), __ATOMIC_RELEASE);
+}
 
 struct FileHandle : NativeHandle {
     FILE *file;
     unsigned long long position;
-    char *readBuffer;
+    int readBufferSlot;
     bool readOnly;
-    FileHandle(FILE *file, char *readBuffer, bool readOnly)
-        : NativeHandle(HANDLE_FILE), file(file), position(0), readBuffer(readBuffer), readOnly(readOnly)
+    FileHandle(FILE *file, int readBufferSlot, bool readOnly)
+        : NativeHandle(HANDLE_FILE), file(file), position(0), readBufferSlot(readBufferSlot), readOnly(readOnly)
     {
     }
     ~FileHandle()
     {
         fclose(file);
-        free(readBuffer);
+        ReleaseFileReadBuffer(readBufferSlot);
     }
 };
 
@@ -353,23 +383,25 @@ HANDLE WINAPI CreateFileA(LPCSTR name, DWORD access, DWORD, LPSECURITY_ATTRIBUTE
     FILE *file = OpenNative(name, mode);
     if (!file)
         return INVALID_HANDLE_VALUE;
-    // Buffer read-only Win32 file handles to reduce SD card IPC calls.
-    char *readBuffer = NULL;
+    // Buffer read-only Win32 file handles from a static pool to avoid heap pinning.
+    int readBufferSlot = -1;
     if (!write) {
-        readBuffer = static_cast<char *>(malloc(FILE_READ_BUFFER_BYTES));
-        if (readBuffer) {
-            if (setvbuf(file, readBuffer, _IOFBF, FILE_READ_BUFFER_BYTES) == 0) {
+        readBufferSlot = AcquireFileReadBuffer();
+        if (readBufferSlot >= 0) {
+            if (setvbuf(file, fileReadBufferPool[readBufferSlot], _IOFBF, FILE_READ_BUFFER_BYTES) == 0) {
 #if defined(__3DS__) && defined(__SOPT)
                 file->_flags = (file->_flags & ~__SNPT) | __SOPT;
                 file->_blksize = FILE_READ_BUFFER_BYTES;
 #endif
             } else {
-                free(readBuffer);
-                readBuffer = NULL;
+                ReleaseFileReadBuffer(readBufferSlot);
+                readBufferSlot = -1;
             }
         }
+        if (readBufferSlot < 0)
+            setvbuf(file, NULL, _IONBF, 0);
     }
-    return new FileHandle(file, readBuffer, !write);
+    return new FileHandle(file, readBufferSlot, !write);
 }
 
 BOOL WINAPI ReadFile(HANDLE object, LPVOID buffer, DWORD size, LPDWORD read, LPOVERLAPPED)

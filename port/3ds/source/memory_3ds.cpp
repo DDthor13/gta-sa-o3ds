@@ -33,6 +33,7 @@ void __real__free_r(struct _reent *reent, void *memory);
 
 namespace {
 
+#if PORT_MEMORY_USE_HEADER
 const uint32_t ALLOCATION_MAGIC = 0x47544d33;
 
 enum AllocationKind {
@@ -48,6 +49,7 @@ struct AllocationHeader {
     uint32_t kind;
     size_t alignment;
 };
+#endif
 
 // Separate high-churn allocator counters from mostly-read wrapped address bounds.
 struct AllocCounters {
@@ -60,18 +62,25 @@ struct AllocCounters {
     volatile uint32_t decoderRejected;
 } __attribute__((aligned(32)));
 
+#if PORT_MEMORY_USE_HEADER
 struct WrappedBounds {
     uintptr_t min;
     uintptr_t max;
 } __attribute__((aligned(32)));
+#endif
 
 AllocCounters allocCounters;
+#if PORT_MEMORY_USE_HEADER
 WrappedBounds wrappedBounds = {~(uintptr_t)0, 0};
+#endif
 __thread unsigned int decoderDepth;
 // Guard depth preventing wrapped free hooks from recursing on real allocator calls.
 __thread unsigned int realAllocatorDepth;
 __thread PortWorkerStackWatermark *workerStackPending;
 __thread size_t workerStackPendingBytes;
+#ifndef __3DS__
+size_t (*hostUsableSizeHook)(void *memory);
+#endif
 
 volatile uint32_t streamingBufferCurrent;
 volatile uint32_t streamingBufferHighWater;
@@ -138,6 +147,7 @@ bool AddCurrent(volatile uint32_t *current, uint32_t amount, uint32_t limit)
     return true;
 }
 
+#if PORT_MEMORY_USE_HEADER
 bool ReserveAllocation(size_t charge, AllocationKind kind)
 {
     if (charge > 0xffffffffu)
@@ -280,8 +290,9 @@ void *Allocate(size_t size, size_t alignment, AllocationKind kind)
     RecordAllocation(kind);
     return (void *)aligned;
 }
+#endif
 
-void PaintWorkerStack(void *memory)
+void PaintWorkerStack(void *memory, size_t payload)
 {
     if (!workerStackPending)
         return;
@@ -293,14 +304,13 @@ void PaintWorkerStack(void *memory)
     if (!memory)
         return;
 
-    AllocationHeader *header = HeaderFrom(memory);
     size_t tlsBytes = (size_t)(__tls_end - __tls_start);
-    if (header->magic != ALLOCATION_MAGIC || header->payload < tlsBytes + stackBytes)
+    if (payload < tlsBytes + stackBytes)
         return;
     unsigned char *base = (unsigned char *)memory;
-    unsigned char *top = base + header->payload - tlsBytes;
+    unsigned char *top = base + payload - tlsBytes;
     unsigned char *bottom = top - stackBytes;
-    if (bottom < base || top > base + header->payload)
+    if (bottom < base || top > base + payload)
         return;
 
     watermark->bottom = bottom;
@@ -310,6 +320,215 @@ void PaintWorkerStack(void *memory)
     memset(bottom, 0xa5, stackBytes);
 }
 
+#if !PORT_MEMORY_USE_HEADER || !defined(__3DS__)
+void AddCurrentSaturating(volatile uint32_t *current, volatile uint32_t *highWater, size_t bytes)
+{
+    if (!bytes)
+        return;
+    uint32_t amount = bytes > 0xffffffffu ? 0xffffffffu : (uint32_t)bytes;
+    uint32_t previous;
+    uint32_t next;
+    do {
+        previous = *current;
+        next = amount > 0xffffffffu - previous ? 0xffffffffu : previous + amount;
+    } while (!__sync_bool_compare_and_swap(current, previous, next));
+    if (highWater)
+        RaiseHighWater(highWater, next);
+}
+
+// Saturate at zero so freeing unwrapped runtime allocations never underflows live counters.
+void SubCurrentSaturating(volatile uint32_t *current, size_t bytes)
+{
+    if (!bytes)
+        return;
+    uint32_t amount = bytes > 0xffffffffu ? 0xffffffffu : (uint32_t)bytes;
+    uint32_t previous;
+    uint32_t next;
+    do {
+        previous = *current;
+        next = previous > amount ? previous - amount : 0u;
+    } while (!__sync_bool_compare_and_swap(current, previous, next));
+}
+
+size_t QueryUsableSize(void *memory)
+{
+    if (!memory)
+        return 0;
+#ifdef __3DS__
+    return malloc_usable_size(memory);
+#else
+    return hostUsableSizeHook ? hostUsableSizeHook(memory) : 0;
+#endif
+}
+
+bool HeaderlessReserveDecoder(size_t bytes, bool *outDecoder)
+{
+    if (bytes > 0xffffffffu) {
+        errno = ENOMEM;
+        return false;
+    }
+    bool decoder = decoderDepth != 0;
+    *outDecoder = decoder;
+    if (decoder && !AddCurrent(&allocCounters.decoderCurrent, (uint32_t)bytes, GTASA_3DS_DECODER_BUDGET)) {
+        __sync_add_and_fetch(&allocCounters.decoderRejected, 1);
+        errno = ENOMEM;
+        return false;
+    }
+    return true;
+}
+
+void *HeaderlessFinishAlloc(void *memory, size_t requestedBytes, bool decoder)
+{
+    if (!memory) {
+        __sync_add_and_fetch(&allocCounters.heapFailed, 1);
+        if (decoder)
+            SubCurrentSaturating(&allocCounters.decoderCurrent, requestedBytes);
+        errno = ENOMEM;
+        return NULL;
+    }
+    size_t usable = QueryUsableSize(memory);
+    AddCurrentSaturating(&allocCounters.heapCurrent, &allocCounters.heapHighWater, usable);
+    if (decoder) {
+        if (usable > requestedBytes)
+            AddCurrentSaturating(&allocCounters.decoderCurrent, &allocCounters.decoderHighWater,
+                                 usable - requestedBytes);
+        else if (requestedBytes > usable)
+            SubCurrentSaturating(&allocCounters.decoderCurrent, requestedBytes - usable);
+        RaiseHighWater(&allocCounters.decoderHighWater, allocCounters.decoderCurrent);
+    }
+    return memory;
+}
+
+void *HeaderlessMalloc(size_t size)
+{
+    bool decoder = false;
+    if (!HeaderlessReserveDecoder(size, &decoder))
+        return NULL;
+    realAllocatorDepth++;
+    void *memory = __real_malloc(size);
+    realAllocatorDepth--;
+    return HeaderlessFinishAlloc(memory, size, decoder);
+}
+
+void *HeaderlessCalloc(size_t count, size_t size)
+{
+    if (count && size > (size_t)-1 / count) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    size_t bytes = count * size;
+    bool decoder = false;
+    if (!HeaderlessReserveDecoder(bytes, &decoder))
+        return NULL;
+    realAllocatorDepth++;
+    void *memory = __real_calloc(count, size);
+    realAllocatorDepth--;
+    return HeaderlessFinishAlloc(memory, bytes, decoder);
+}
+
+void *HeaderlessMemalign(size_t alignment, size_t size)
+{
+    if (!alignment || (alignment & (alignment - 1))) {
+        errno = EINVAL;
+        return NULL;
+    }
+    bool decoder = false;
+    if (!HeaderlessReserveDecoder(size, &decoder))
+        return NULL;
+    realAllocatorDepth++;
+    void *memory = __real_memalign(alignment, size);
+    realAllocatorDepth--;
+    memory = HeaderlessFinishAlloc(memory, size, decoder);
+    PaintWorkerStack(memory, size);
+    return memory;
+}
+
+void HeaderlessFree(void *memory)
+{
+    if (!memory)
+        return;
+    if (realAllocatorDepth) {
+        __real_free(memory);
+        return;
+    }
+    size_t usable = QueryUsableSize(memory);
+    SubCurrentSaturating(&allocCounters.heapCurrent, usable);
+    if (decoderDepth)
+        SubCurrentSaturating(&allocCounters.decoderCurrent, usable);
+    realAllocatorDepth++;
+    __real_free(memory);
+    realAllocatorDepth--;
+}
+
+void HeaderlessFreeR(struct _reent *reent, void *memory)
+{
+    if (!memory)
+        return;
+    if (realAllocatorDepth) {
+        __real__free_r(reent, memory);
+        return;
+    }
+    size_t usable = QueryUsableSize(memory);
+    SubCurrentSaturating(&allocCounters.heapCurrent, usable);
+    if (decoderDepth)
+        SubCurrentSaturating(&allocCounters.decoderCurrent, usable);
+    realAllocatorDepth++;
+    __real__free_r(reent, memory);
+    realAllocatorDepth--;
+}
+
+void *HeaderlessRealloc(void *memory, size_t size)
+{
+    if (!memory)
+        return HeaderlessMalloc(size);
+    if (!size) {
+        HeaderlessFree(memory);
+        return NULL;
+    }
+    if (size > 0xffffffffu) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    // Query usable size before realloc so moved or shrunk blocks keep counters exact.
+    size_t oldUsable = QueryUsableSize(memory);
+    bool decoder = decoderDepth != 0;
+    size_t reservedDecoder = 0;
+    if (decoder && size > oldUsable) {
+        reservedDecoder = size - oldUsable;
+        if (!AddCurrent(&allocCounters.decoderCurrent, (uint32_t)reservedDecoder, GTASA_3DS_DECODER_BUDGET)) {
+            __sync_add_and_fetch(&allocCounters.decoderRejected, 1);
+            errno = ENOMEM;
+            return NULL;
+        }
+    }
+    realAllocatorDepth++;
+    void *replacement = __real_realloc(memory, size);
+    realAllocatorDepth--;
+    if (!replacement) {
+        __sync_add_and_fetch(&allocCounters.heapFailed, 1);
+        if (reservedDecoder)
+            SubCurrentSaturating(&allocCounters.decoderCurrent, reservedDecoder);
+        errno = ENOMEM;
+        return NULL;
+    }
+    size_t newUsable = QueryUsableSize(replacement);
+    if (newUsable > oldUsable)
+        AddCurrentSaturating(&allocCounters.heapCurrent, &allocCounters.heapHighWater, newUsable - oldUsable);
+    else if (oldUsable > newUsable)
+        SubCurrentSaturating(&allocCounters.heapCurrent, oldUsable - newUsable);
+    if (decoder) {
+        size_t accounted = reservedDecoder ? size : oldUsable;
+        if (newUsable > accounted)
+            AddCurrentSaturating(&allocCounters.decoderCurrent, &allocCounters.decoderHighWater,
+                                 newUsable - accounted);
+        else if (accounted > newUsable)
+            SubCurrentSaturating(&allocCounters.decoderCurrent, accounted - newUsable);
+        RaiseHighWater(&allocCounters.decoderHighWater, allocCounters.decoderCurrent);
+    }
+    return replacement;
+}
+#endif
+
 void TrackAlloc(volatile uint32_t *current, volatile uint32_t *highWater, size_t bytes)
 {
     uint32_t value = __sync_add_and_fetch(current, (uint32_t)bytes);
@@ -318,6 +537,7 @@ void TrackAlloc(volatile uint32_t *current, volatile uint32_t *highWater, size_t
 
 }  // namespace
 
+#if PORT_MEMORY_USE_HEADER
 extern "C" void *__wrap_malloc(size_t size)
 {
     return Allocate(size, 0, decoderDepth ? ALLOCATION_DECODER : ALLOCATION_HEAP);
@@ -343,7 +563,7 @@ extern "C" void *__wrap_memalign(size_t alignment, size_t size)
         return NULL;
     }
     void *memory = Allocate(size, alignment, decoderDepth ? ALLOCATION_DECODER : ALLOCATION_HEAP);
-    PaintWorkerStack(memory);
+    PaintWorkerStack(memory, size);
     return memory;
 }
 
@@ -458,6 +678,75 @@ extern "C" void *__wrap_realloc(void *memory, size_t size)
     RecordAllocation(kind);
     return replacement + 1;
 }
+#else
+extern "C" void *__wrap_malloc(size_t size)
+{
+    return HeaderlessMalloc(size);
+}
+
+extern "C" void *__wrap_calloc(size_t count, size_t size)
+{
+    return HeaderlessCalloc(count, size);
+}
+
+extern "C" void *__wrap_memalign(size_t alignment, size_t size)
+{
+    return HeaderlessMemalign(alignment, size);
+}
+
+extern "C" void __wrap_free(void *memory)
+{
+    HeaderlessFree(memory);
+}
+
+// Intercept newlib _free_r to update usable-size counters unless inside real allocator.
+extern "C" void __wrap__free_r(struct _reent *reent, void *memory)
+{
+    HeaderlessFreeR(reent, memory);
+}
+
+extern "C" void *__wrap_realloc(void *memory, size_t size)
+{
+    return HeaderlessRealloc(memory, size);
+}
+#endif
+
+#ifndef __3DS__
+void PortMemorySetHostUsableSize(size_t (*hook)(void *memory))
+{
+    hostUsableSizeHook = hook;
+}
+
+void *PortMemoryHostHeaderlessMalloc(size_t size)
+{
+    return HeaderlessMalloc(size);
+}
+
+void *PortMemoryHostHeaderlessCalloc(size_t count, size_t size)
+{
+    return HeaderlessCalloc(count, size);
+}
+
+void *PortMemoryHostHeaderlessMemalign(size_t alignment, size_t size)
+{
+    return HeaderlessMemalign(alignment, size);
+}
+
+void *PortMemoryHostHeaderlessRealloc(void *memory, size_t size)
+{
+    return HeaderlessRealloc(memory, size);
+}
+
+void PortMemoryHostHeaderlessFree(void *memory)
+{
+    HeaderlessFree(memory);
+}
+
+void PortMemoryHostHeaderlessFreeR(void *reent, void *memory)
+{
+    HeaderlessFreeR(static_cast<struct _reent *>(reent), memory);
+}
+#endif
 
 void PortMemoryInit()
 {

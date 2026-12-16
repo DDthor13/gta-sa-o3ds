@@ -70,10 +70,11 @@ struct BatchMaterialEntry {
     RwUInt8 state;
 };
 
-const size_t MATERIAL_REGISTRY_INITIAL_CAPACITY = 8192u;
-const RwUInt32 PANEL_SCRATCH_MIN_ITEMS = 256u;
-const RwUInt32 PANEL_SCRATCH_MIN_GROUPS = 128u;
-const RwUInt32 PANEL_SCRATCH_MIN_VERTS = 8192u;
+// Fixed startup capacities prevent mid-session heap growth from pinning sbrk.
+const size_t MATERIAL_REGISTRY_CAPACITY = 8192u;
+const size_t MATERIAL_REGISTRY_MAX_OCCUPIED = (MATERIAL_REGISTRY_CAPACITY * 7u) / 8u;
+const RwUInt32 PANEL_SCRATCH_MAX_ITEMS = 512u;
+const RwUInt32 PANEL_SCRATCH_MAX_VERTS = 16384u;
 
 struct MaterialRegistry {
     BatchMaterialEntry *entries;
@@ -89,24 +90,16 @@ size_t HashMaterialPtr(const RpMaterial *material)
     return (size_t)((v >> 4) * (uintptr_t)2654435761u);
 }
 
-bool RehashMaterialRegistry(size_t newCapacity)
+bool AllocMaterialRegistryOnce()
 {
-    BatchMaterialEntry *next = (BatchMaterialEntry *)calloc(newCapacity, sizeof(BatchMaterialEntry));
-    if (!next)
+    if (materialRegistry.entries)
+        return true;
+    materialRegistry.entries =
+        (BatchMaterialEntry *)calloc(MATERIAL_REGISTRY_CAPACITY, sizeof(BatchMaterialEntry));
+    if (!materialRegistry.entries)
         return false;
-    const size_t mask = newCapacity - 1;
-    for (size_t i = 0; i < materialRegistry.capacity; i++) {
-        const BatchMaterialEntry &src = materialRegistry.entries[i];
-        if (src.state != 1)
-            continue;
-        size_t slot = HashMaterialPtr(src.material) & mask;
-        while (next[slot].state == 1)
-            slot = (slot + 1) & mask;
-        next[slot] = src;
-    }
-    free(materialRegistry.entries);
-    materialRegistry.entries = next;
-    materialRegistry.capacity = newCapacity;
+    materialRegistry.capacity = MATERIAL_REGISTRY_CAPACITY;
+    materialRegistry.occupied = 0;
     return true;
 }
 
@@ -770,36 +763,30 @@ struct PanelBatchBuildScratch {
 
 PanelBatchBuildScratch panelBatchScratch;
 
-bool EnsureScratchBuffer(void **ptr, RwUInt32 *cap, RwUInt32 needed, RwUInt32 minCap, size_t elemSize)
+bool AllocFixedScratch(void **ptr, RwUInt32 *cap, RwUInt32 fixedCap, size_t elemSize)
 {
-    if (needed <= *cap && *ptr != NULL)
+    if (*ptr != NULL)
         return true;
-    RwUInt32 nextCap = *cap ? *cap : minCap;
-    while (nextCap < needed) {
-        if (nextCap > 0x3FFFFFFFu)
-            return false;
-        nextCap *= 2u;
-    }
-    void *next = realloc(*ptr, (size_t)nextCap * elemSize);
+    void *next = malloc((size_t)fixedCap * elemSize);
     if (!next)
         return false;
     *ptr = next;
-    *cap = nextCap;
+    *cap = fixedCap;
     return true;
 }
 
 void PreallocatePanelBatchScratch()
 {
-    EnsureScratchBuffer((void **)&panelBatchScratch.items, &panelBatchScratch.itemsCap, PANEL_SCRATCH_MIN_ITEMS,
-                        PANEL_SCRATCH_MIN_ITEMS, sizeof(TempMeshItem));
-    EnsureScratchBuffer((void **)&panelBatchScratch.groups, &panelBatchScratch.groupsCap, PANEL_SCRATCH_MIN_GROUPS,
-                        PANEL_SCRATCH_MIN_GROUPS, sizeof(TempMergeGroup));
-    EnsureScratchBuffer((void **)&panelBatchScratch.oldToNew, &panelBatchScratch.oldToNewCap, PANEL_SCRATCH_MIN_GROUPS,
-                        PANEL_SCRATCH_MIN_GROUPS, sizeof(RwUInt32));
-    EnsureScratchBuffer((void **)&panelBatchScratch.vertRemap, &panelBatchScratch.vertRemapCap, PANEL_SCRATCH_MIN_VERTS,
-                        PANEL_SCRATCH_MIN_VERTS, sizeof(RwInt32));
-    EnsureScratchBuffer((void **)&panelBatchScratch.meshFlags, &panelBatchScratch.meshFlagsCap, PANEL_SCRATCH_MIN_ITEMS,
-                        PANEL_SCRATCH_MIN_ITEMS, sizeof(RwUInt8));
+    AllocFixedScratch((void **)&panelBatchScratch.items, &panelBatchScratch.itemsCap, PANEL_SCRATCH_MAX_ITEMS,
+                      sizeof(TempMeshItem));
+    AllocFixedScratch((void **)&panelBatchScratch.groups, &panelBatchScratch.groupsCap, PANEL_SCRATCH_MAX_ITEMS,
+                      sizeof(TempMergeGroup));
+    AllocFixedScratch((void **)&panelBatchScratch.oldToNew, &panelBatchScratch.oldToNewCap, PANEL_SCRATCH_MAX_ITEMS,
+                      sizeof(RwUInt32));
+    AllocFixedScratch((void **)&panelBatchScratch.vertRemap, &panelBatchScratch.vertRemapCap, PANEL_SCRATCH_MAX_VERTS,
+                      sizeof(RwInt32));
+    AllocFixedScratch((void **)&panelBatchScratch.meshFlags, &panelBatchScratch.meshFlagsCap, PANEL_SCRATCH_MAX_ITEMS,
+                      sizeof(RwUInt8));
 }
 
 void FreePanelBatchScratch()
@@ -979,16 +966,10 @@ PanelBatch *BuildPanelBatch(RpAtomic *chassisAtomic, const ClumpBatchScan &scan)
     if (maxItems == 0 || totalSrcVerts == 0)
         return NULL;
 
-    if (!EnsureScratchBuffer((void **)&panelBatchScratch.items, &panelBatchScratch.itemsCap, maxItems,
-                             PANEL_SCRATCH_MIN_ITEMS, sizeof(TempMeshItem)) ||
-        !EnsureScratchBuffer((void **)&panelBatchScratch.groups, &panelBatchScratch.groupsCap, maxItems,
-                             PANEL_SCRATCH_MIN_GROUPS, sizeof(TempMergeGroup)) ||
-        !EnsureScratchBuffer((void **)&panelBatchScratch.oldToNew, &panelBatchScratch.oldToNewCap, maxItems,
-                             PANEL_SCRATCH_MIN_GROUPS, sizeof(RwUInt32)) ||
-        !EnsureScratchBuffer((void **)&panelBatchScratch.vertRemap, &panelBatchScratch.vertRemapCap, totalSrcVerts,
-                             PANEL_SCRATCH_MIN_VERTS, sizeof(RwInt32)) ||
-        !EnsureScratchBuffer((void **)&panelBatchScratch.meshFlags, &panelBatchScratch.meshFlagsCap, maxItems,
-                             PANEL_SCRATCH_MIN_ITEMS, sizeof(RwUInt8))) {
+    if (!panelBatchScratch.items || !panelBatchScratch.groups || !panelBatchScratch.oldToNew ||
+        !panelBatchScratch.vertRemap || !panelBatchScratch.meshFlags || maxItems > panelBatchScratch.itemsCap ||
+        maxItems > panelBatchScratch.groupsCap || maxItems > panelBatchScratch.oldToNewCap ||
+        totalSrcVerts > panelBatchScratch.vertRemapCap || maxItems > panelBatchScratch.meshFlagsCap) {
         return NULL;
     }
 
@@ -2051,8 +2032,7 @@ bool PortVehiclePanelBatchShouldSkipMesh(RpAtomic *atomic, int mesh)
 
 void PortVehiclePanelBatchInitMaterialRegistry()
 {
-    if (materialRegistry.capacity == 0)
-        RehashMaterialRegistry(MATERIAL_REGISTRY_INITIAL_CAPACITY);
+    AllocMaterialRegistryOnce();
     PreallocatePanelBatchScratch();
 }
 
@@ -2060,31 +2040,40 @@ void PortVehiclePanelBatchRegisterMaterial(RpMaterial *material, uint8_t paintRo
                                            uint8_t basePassMask, uint32_t baseColorRGBA, float baseAmbient,
                                            float baseDiffuse, RwTexture *baseTexture)
 {
-    if (!material)
+    if (!material || !materialRegistry.entries || materialRegistry.capacity == 0)
         return;
-    if (materialRegistry.capacity == 0) {
-        if (!RehashMaterialRegistry(MATERIAL_REGISTRY_INITIAL_CAPACITY))
-            return;
-    } else if ((materialRegistry.occupied + 1) * 10 >= materialRegistry.capacity * 7) {
-        if (!RehashMaterialRegistry(materialRegistry.capacity * 2))
-            return;
-    }
 
     const size_t mask = materialRegistry.capacity - 1;
-    size_t slot = HashMaterialPtr(material) & mask;
+    const size_t homeSlot = HashMaterialPtr(material) & mask;
+    size_t slot = homeSlot;
     for (size_t probe = 0; probe < materialRegistry.capacity; probe++) {
         BatchMaterialEntry &e = materialRegistry.entries[slot];
         if (e.state == 0) {
-            e.material = material;
-            e.baseTexture = baseTexture;
-            e.baseColor = baseColorRGBA;
-            e.baseAmbient = baseAmbient;
-            e.baseDiffuse = baseDiffuse;
-            e.paintRole = paintRole;
-            e.texRole = texRole;
-            e.passMask = basePassMask;
-            e.state = 1;
-            materialRegistry.occupied++;
+            if (materialRegistry.occupied < MATERIAL_REGISTRY_MAX_OCCUPIED) {
+                e.material = material;
+                e.baseTexture = baseTexture;
+                e.baseColor = baseColorRGBA;
+                e.baseAmbient = baseAmbient;
+                e.baseDiffuse = baseDiffuse;
+                e.paintRole = paintRole;
+                e.texRole = texRole;
+                e.passMask = basePassMask;
+                e.state = 1;
+                materialRegistry.occupied++;
+                return;
+            }
+            // Reuse the occupied home bucket on overflow without breaking linear probe chains.
+            BatchMaterialEntry &home = materialRegistry.entries[homeSlot];
+            if (home.state == 1) {
+                home.material = material;
+                home.baseTexture = baseTexture;
+                home.baseColor = baseColorRGBA;
+                home.baseAmbient = baseAmbient;
+                home.baseDiffuse = baseDiffuse;
+                home.paintRole = paintRole;
+                home.texRole = texRole;
+                home.passMask = basePassMask;
+            }
             return;
         }
         if (e.material == material) {

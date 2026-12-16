@@ -4,6 +4,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifndef PORT_MEMORY_USE_HEADER
+#if defined(__3DS__) && !defined(GTASA_3DS_COUNTERS) && !defined(GTASA_3DS_TEST_HARNESS)
+#define PORT_MEMORY_USE_HEADER 0
+#else
+#define PORT_MEMORY_USE_HEADER 1
+#endif
+#endif
+
 #define GTASA_3DS_STATIC_IMAGE_BUDGET (12 * 1024 * 1024)
 #define GTASA_3DS_MAIN_STACK_SIZE (256 * 1024)
 #define GTASA_3DS_HEAP_BUDGET (48 * 1024 * 1024)
@@ -142,6 +150,15 @@ void PortMemorySetHostLinearCanAlloc(bool (*hook)(size_t bytes));
 void PortMemorySetHostHeapUnclaimed(size_t (*hook)());
 // Install a host-test callback overriding heap trim reclamation.
 void PortMemorySetHostHeapTrim(bool (*hook)());
+// Install a host-test callback overriding usable-size queries for headerless accounting.
+void PortMemorySetHostUsableSize(size_t (*hook)(void *memory));
+// Host-test entry points exercising the production headerless allocator path.
+void *PortMemoryHostHeaderlessMalloc(size_t size);
+void *PortMemoryHostHeaderlessCalloc(size_t count, size_t size);
+void *PortMemoryHostHeaderlessMemalign(size_t alignment, size_t size);
+void *PortMemoryHostHeaderlessRealloc(void *memory, size_t size);
+void PortMemoryHostHeaderlessFree(void *memory);
+void PortMemoryHostHeaderlessFreeR(void *reent, void *memory);
 #endif
 
 class PortMemoryDecoderScope

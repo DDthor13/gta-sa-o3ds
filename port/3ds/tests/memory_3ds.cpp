@@ -59,6 +59,15 @@ char decoderEvent[512];
 // Track live allocator base pointers and detect invalid or nested frees
 void *liveBases[64];
 size_t liveBaseCount;
+struct HostAllocSize {
+    void *ptr;
+    size_t usable;
+};
+HostAllocSize hostAllocSizes[64];
+size_t hostAllocSizeCount;
+size_t hostCallocFallbackUsable;
+size_t hostMallocLastSize;
+bool hostReallocNestedHeaderless;
 int badFreeCount;
 int freeRCount;
 void *nestedFreeProbe;
@@ -68,6 +77,50 @@ bool hostReallocForceFail;
 uint32_t hostReallocObservedMagic;
 size_t fakeMallinfoArena = 1024 * 1024;
 size_t fakeMallinfoFordblks = 12345;
+
+size_t AlignUsableSize(size_t size)
+{
+    size_t aligned = (size + 7u) & ~(size_t)7u;
+    return aligned < 8u ? 8u : aligned;
+}
+
+void RecordHostUsable(void *ptr, size_t usable)
+{
+    if (!ptr)
+        return;
+    for (size_t i = 0; i < hostAllocSizeCount; i++) {
+        if (hostAllocSizes[i].ptr == ptr) {
+            hostAllocSizes[i].usable = usable;
+            return;
+        }
+    }
+    if (hostAllocSizeCount < sizeof(hostAllocSizes) / sizeof(hostAllocSizes[0])) {
+        hostAllocSizes[hostAllocSizeCount].ptr = ptr;
+        hostAllocSizes[hostAllocSizeCount].usable = usable;
+        hostAllocSizeCount++;
+    }
+}
+
+void RemoveHostUsable(void *ptr)
+{
+    for (size_t i = 0; i < hostAllocSizeCount; i++) {
+        if (hostAllocSizes[i].ptr == ptr) {
+            hostAllocSizes[i] = hostAllocSizes[--hostAllocSizeCount];
+            return;
+        }
+    }
+}
+
+size_t HostUsableSize(void *ptr)
+{
+    if (!ptr)
+        return 0;
+    for (size_t i = 0; i < hostAllocSizeCount; i++) {
+        if (hostAllocSizes[i].ptr == ptr)
+            return hostAllocSizes[i].usable;
+    }
+    return hostCallocFallbackUsable;
+}
 
 void TrackLiveBase(void *ptr)
 {
@@ -237,8 +290,10 @@ void TestAllocator()
 // Simulate newlib free routing through _free_r and validate live base pointers
 extern "C" void *hostMalloc(size_t size)
 {
+    hostMallocLastSize = size;
     void *memory = malloc(size);
     TrackLiveBase(memory);
+    RecordHostUsable(memory, AlignUsableSize(size));
     return memory;
 }
 
@@ -250,6 +305,7 @@ extern "C" void *hostMemalign(size_t alignment, size_t size)
         return NULL;
     memset(memory, SENTINEL, size);
     TrackLiveBase(memory);
+    RecordHostUsable(memory, AlignUsableSize(size));
     return memory;
 }
 
@@ -260,13 +316,23 @@ extern "C" void *hostRealloc(void *memory, size_t size)
         return NULL;
     if (memory && !UntrackLiveBase(memory))
         badFreeCount++;
-    if (nestedFreeProbe)
-        __wrap__free_r(NULL, nestedFreeProbe);
+    if (nestedFreeProbe) {
+        if (hostReallocNestedHeaderless)
+            PortMemoryHostHeaderlessFreeR(NULL, nestedFreeProbe);
+        else
+            __wrap__free_r(NULL, nestedFreeProbe);
+    }
+    size_t oldUsable = memory ? HostUsableSize(memory) : 0;
+    if (memory)
+        RemoveHostUsable(memory);
     void *replacement = realloc(memory, size);
-    if (replacement)
+    if (replacement) {
         TrackLiveBase(replacement);
-    else if (memory)
+        RecordHostUsable(replacement, AlignUsableSize(size));
+    } else if (memory) {
         TrackLiveBase(memory);
+        RecordHostUsable(memory, oldUsable);
+    }
     return replacement;
 }
 
@@ -284,6 +350,7 @@ extern "C" void hostFreeR(struct _reent *, void *memory)
         nestedFreeHits++;
         return;
     }
+    RemoveHostUsable(memory);
     if (!UntrackLiveBase(memory)) {
         badFreeCount++;
         return;
@@ -904,6 +971,155 @@ void TestNewlibFreeR()
     CHECK(badFreeCount == 0);
 }
 
+// Verify headerless usable-size accounting, zero prefix overhead, realloc, and underflow safety.
+void TestHeaderlessAllocator()
+{
+    PortMemorySetHostUsableSize(HostUsableSize);
+
+    // Malloc forwards exact requested size without any AllocationHeader prefix.
+    hostMallocLastSize = 0;
+    unsigned char *block = (unsigned char *)PortMemoryHostHeaderlessMalloc(100);
+    CHECK(block != NULL);
+    CHECK(hostMallocLastSize == 100);
+    memset(block, 0x2a, 100);
+    PortMemorySnapshot("hdrless-malloc");
+    CHECK(strstr(heapEvent, "heap=104 ") != NULL);
+
+    // Realloc grow and shrink update live bytes using pre- and post-realloc usable sizes.
+    block = (unsigned char *)PortMemoryHostHeaderlessRealloc(block, 200);
+    CHECK(block != NULL);
+    for (int i = 0; i < 100; i++)
+        CHECK(block[i] == 0x2a);
+    PortMemorySnapshot("hdrless-grow");
+    CHECK(strstr(heapEvent, "heap=200 ") != NULL);
+
+    block = (unsigned char *)PortMemoryHostHeaderlessRealloc(block, 48);
+    CHECK(block != NULL);
+    for (int i = 0; i < 48; i++)
+        CHECK(block[i] == 0x2a);
+    PortMemorySnapshot("hdrless-shrink");
+    CHECK(strstr(heapEvent, "heap=48 ") != NULL);
+
+    // Failed realloc leaves live counter intact and increments failed allocation count.
+    PortMemoryUsage beforeFail;
+    PortMemoryGetUsage(&beforeFail);
+    hostReallocForceFail = true;
+    errno = 0;
+    CHECK(PortMemoryHostHeaderlessRealloc(block, 4096) == NULL);
+    CHECK(errno == ENOMEM);
+    hostReallocForceFail = false;
+    PortMemoryUsage afterFail;
+    PortMemoryGetUsage(&afterFail);
+    CHECK(afterFail.failedAllocations == beforeFail.failedAllocations + 1);
+    PortMemorySnapshot("hdrless-realloc-fail");
+    CHECK(strstr(heapEvent, "heap=48 ") != NULL);
+
+    // Nested _free_r inside real realloc skips double accounting while realAllocatorDepth is active.
+    unsigned char *probe = (unsigned char *)PortMemoryHostHeaderlessMalloc(64);
+    CHECK(probe != NULL);
+    nestedFreeProbe = probe;
+    nestedFreeHits = 0;
+    hostReallocNestedHeaderless = true;
+    block = (unsigned char *)PortMemoryHostHeaderlessRealloc(block, 128);
+    hostReallocNestedHeaderless = false;
+    nestedFreeProbe = NULL;
+    CHECK(block != NULL);
+    CHECK(nestedFreeHits == 1);
+    PortMemorySnapshot("hdrless-nested");
+    CHECK(strstr(heapEvent, "heap=192 ") != NULL);
+
+    // Realloc to zero frees the block; realloc(NULL, n) allocates cleanly.
+    CHECK(PortMemoryHostHeaderlessRealloc(block, 0) == NULL);
+    PortMemoryHostHeaderlessFreeR(NULL, probe);
+    PortMemorySnapshot("hdrless-freed");
+    CHECK(strstr(heapEvent, "heap=0 ") != NULL);
+
+    void *fromNull = PortMemoryHostHeaderlessRealloc(NULL, 72);
+    CHECK(fromNull != NULL);
+    PortMemorySnapshot("hdrless-realloc-null");
+    CHECK(strstr(heapEvent, "heap=72 ") != NULL);
+    PortMemoryHostHeaderlessFree(fromNull);
+    PortMemorySnapshot("hdrless-realloc-null-free");
+    CHECK(strstr(heapEvent, "heap=0 ") != NULL);
+
+    // Calloc forwards directly, rejects overflow, and accounts usable bytes accurately.
+    errno = 0;
+    CHECK(PortMemoryHostHeaderlessCalloc((size_t)-1, 2) == NULL);
+    CHECK(errno == ENOMEM);
+    hostCallocFallbackUsable = 128;
+    unsigned char *zeroed = (unsigned char *)PortMemoryHostHeaderlessCalloc(32, 4);
+    CHECK(zeroed != NULL);
+    for (int i = 0; i < 128; i++)
+        CHECK(zeroed[i] == 0);
+    PortMemorySnapshot("hdrless-calloc");
+    CHECK(strstr(heapEvent, "heap=128 ") != NULL);
+    TrackLiveBase(zeroed);
+    PortMemoryHostHeaderlessFree(zeroed);
+    hostCallocFallbackUsable = 0;
+    PortMemorySnapshot("hdrless-calloc-free");
+    CHECK(strstr(heapEvent, "heap=0 ") != NULL);
+
+    // Memalign requests exact size with zero header prefix and still paints worker stacks.
+    errno = 0;
+    CHECK(PortMemoryHostHeaderlessMemalign(0, 64) == NULL && errno == EINVAL);
+    errno = 0;
+    CHECK(PortMemoryHostHeaderlessMemalign(24, 64) == NULL && errno == EINVAL);
+    PortWorkerStackWatermark watermark;
+    PortMemoryWorkerStackPrepare(&watermark, STACK_BYTES);
+    hostMemalignLastSize = 0;
+    unsigned char *stackMem = (unsigned char *)PortMemoryHostHeaderlessMemalign(64, TOTAL_BYTES);
+    CHECK(stackMem != NULL);
+    CHECK(((uintptr_t)stackMem & 63u) == 0);
+    CHECK(hostMemalignLastSize == TOTAL_BYTES);
+    CHECK(watermark.bottom == stackMem + STRUCT_BYTES);
+    CHECK(watermark.entry == stackMem + STRUCT_BYTES + STACK_BYTES);
+    CHECK(watermark.measured == STACK_BYTES);
+    CheckRange(stackMem, STRUCT_BYTES, SENTINEL);
+    CheckRange(watermark.bottom, STACK_BYTES, 0xa5);
+    CheckRange(watermark.entry, TLS_BYTES, SENTINEL);
+    watermark.entry[-2048] = 0;
+    CHECK(PortMemoryWorkerStackLeave(&watermark) == 2048);
+    PortMemoryHostHeaderlessFree(stackMem);
+    PortMemorySnapshot("hdrless-memalign-free");
+    CHECK(strstr(heapEvent, "heap=0 ") != NULL);
+
+    // Freeing unwrapped allocations when heap=0 saturates cleanly at zero without underflow.
+    void *unwrappedA = hostMalloc(256);
+    void *unwrappedB = hostMalloc(128);
+    CHECK(unwrappedA && unwrappedB);
+    PortMemoryHostHeaderlessFree(unwrappedA);
+    PortMemoryHostHeaderlessFreeR(NULL, unwrappedB);
+    PortMemoryHostHeaderlessFree(NULL);
+    PortMemoryHostHeaderlessFreeR(NULL, NULL);
+    PortMemorySnapshot("hdrless-underflow-guard");
+    CHECK(strstr(heapEvent, "heap=0 ") != NULL);
+
+    // Decoder scope enforces 4 MiB budget on malloc and realloc growth and releases cleanly.
+    PortMemoryDecoderEnter();
+    void *dec = PortMemoryHostHeaderlessMalloc(3u * 1024u * 1024u);
+    CHECK(dec != NULL);
+    errno = 0;
+    CHECK(PortMemoryHostHeaderlessMalloc(2u * 1024u * 1024u) == NULL);
+    CHECK(errno == ENOMEM);
+    errno = 0;
+    CHECK(PortMemoryHostHeaderlessRealloc(dec, 5u * 1024u * 1024u) == NULL);
+    CHECK(errno == ENOMEM);
+    dec = PortMemoryHostHeaderlessRealloc(dec, 3u * 1024u * 1024u + 512u * 1024u);
+    CHECK(dec != NULL);
+    dec = PortMemoryHostHeaderlessRealloc(dec, 1024u * 1024u);
+    CHECK(dec != NULL);
+    PortMemorySnapshot("hdrless-decoder-live");
+    CHECK(strstr(decoderEvent, "decoder=1048576 ") != NULL);
+    PortMemoryHostHeaderlessFree(dec);
+    PortMemoryDecoderLeave();
+    PortMemorySnapshot("hdrless-decoder-free");
+    CHECK(strstr(heapEvent, "heap=0 ") != NULL);
+    CHECK(strstr(decoderEvent, "decoder=0 ") != NULL);
+
+    CHECK(badFreeCount == 0 && liveBaseCount == 0);
+    PortMemorySetHostUsableSize(NULL);
+}
+
 int main()
 {
     TestReservationBudgets();
@@ -914,6 +1130,7 @@ int main()
     TestAllocator();
     TestReallocMagicAndMemalignPadding();
     TestNewlibFreeR();
+    TestHeaderlessAllocator();
     TestMainWatermark();
     TestWorkerWatermarks();
     CHECK(badFreeCount == 0);

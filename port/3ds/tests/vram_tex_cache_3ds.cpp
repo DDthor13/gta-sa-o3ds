@@ -28,6 +28,10 @@ void CheckConstants()
     CHECK(PORT_VRAM_TEX_STALE_FRAMES == 600u);
     CHECK(PORT_VRAM_TEX_EVICT_PER_FRAME == 2u);
     CHECK(PORT_VRAM_TEX_PENDING_MAX == 16u);
+    CHECK(PORT_VRAM_BANK_A_BASE == 0x1F000000u);
+    CHECK(PORT_VRAM_BANK_B_BASE == 0x1F300000u);
+    CHECK(PORT_VRAM_BANK_BYTES == 3072u * 1024u);
+    CHECK(PORT_VRAM_CONTIG_RESERVE_BYTES == 1024u * 1024u);
 }
 
 void CheckPromotionPolicy()
@@ -97,6 +101,11 @@ void CheckPromotionPolicy()
                                     PORT_VRAM_TEX_PROMOTE_HITS, okFree, PORT_VRAM_TEX_CAP_BYTES - okBytes + 16u));
     CHECK(!PortVramTexShouldPromote(true, true, false, false, false, false, false, okBytes,
                                     PORT_VRAM_TEX_PROMOTE_HITS, okFree, PORT_VRAM_TEX_CAP_BYTES + 16u));
+    // Reject promotion when single-bank contiguity reserve fails despite high total free VRAM.
+    CHECK(!PortVramTexShouldPromote(true, true, false, false, false, false, false, okBytes,
+                                    PORT_VRAM_TEX_PROMOTE_HITS, okFree + 1024u * 1024u, 0u, false));
+    CHECK(PortVramTexShouldPromote(true, true, false, false, false, false, false, okBytes,
+                                   PORT_VRAM_TEX_PROMOTE_HITS, okFree, 0u, true));
 }
 
 void CheckPerFrameDedup()
@@ -204,6 +213,72 @@ void CheckPendingRing()
     CHECK(ring.count == 0u && !ring.Contains(&tokens[0]) && !ring.Contains(&tokens[1]));
 }
 
+void CheckBankContiguityAndEviction()
+{
+    // Classify virtual addresses across Bank A, Bank B, and outside VRAM.
+    CHECK(PortVramAddressBank(0u) == PORT_VRAM_BANK_NONE);
+    CHECK(PortVramAddressBank(PORT_VRAM_BANK_A_BASE - 16u) == PORT_VRAM_BANK_NONE);
+    CHECK(PortVramAddressBank(PORT_VRAM_BANK_A_BASE) == PORT_VRAM_BANK_A);
+    CHECK(PortVramAddressBank(PORT_VRAM_BANK_B_BASE - 16u) == PORT_VRAM_BANK_A);
+    CHECK(PortVramAddressBank(PORT_VRAM_BANK_B_BASE) == PORT_VRAM_BANK_B);
+    CHECK(PortVramAddressBank(PORT_VRAM_BANK_B_BASE + PORT_VRAM_BANK_BYTES - 16u) == PORT_VRAM_BANK_B);
+    CHECK(PortVramAddressBank(PORT_VRAM_BANK_B_BASE + PORT_VRAM_BANK_BYTES) == PORT_VRAM_BANK_NONE);
+
+    // Single-bank contiguous reserve covers at least 1 MiB and scales up to larger lazy targets.
+    CHECK(PortVramTexRequiredContigBytes(0u, 0u) == PORT_VRAM_CONTIG_RESERVE_BYTES);
+    CHECK(PortVramTexRequiredContigBytes(512u * 1024u, 375u * 1024u) == PORT_VRAM_CONTIG_RESERVE_BYTES);
+    CHECK(PortVramTexRequiredContigBytes(1024u * 1024u, 750u * 1024u) == 1024u * 1024u);
+    CHECK(PortVramTexRequiredContigBytes(1536u * 1024u, 750u * 1024u) == 1536u * 1024u);
+    CHECK(PortVramTexRequiredContigBytes(4096u * 1024u, 0u) == PORT_VRAM_BANK_BYTES);
+
+    // Split-bank fragmentation: 700 KiB + 700 KiB = 1.4 MiB total, yet neither bank fits 1 MiB.
+    const size_t oneMiB = 1024u * 1024u;
+    CHECK(!PortVramTexBankFits(700u * 1024u, 700u * 1024u, oneMiB));
+    CHECK(PortVramTexBankFits(oneMiB, 512u * 1024u, oneMiB));
+    CHECK(PortVramTexBankFits(512u * 1024u, oneMiB, oneMiB));
+
+    // Placement prefers Bank B, spills to Bank A only while preserving 1 MiB contiguity, else rejects.
+    CHECK(PortVramTexPickBank(65536u, 1536u * 1024u, 1536u * 1024u, oneMiB) == PORT_VRAM_BANK_B);
+    CHECK(PortVramTexPickBank(65536u, 1536u * 1024u, 128u * 1024u, oneMiB) == PORT_VRAM_BANK_B);
+    // Bank B full; spill to Bank A succeeds when Bank A still retains >= 1 MiB after allocation.
+    CHECK(PortVramTexPickBank(65536u, oneMiB + 65536u, 32768u, oneMiB) == PORT_VRAM_BANK_A);
+    // Bank B holds >= 1 MiB while Bank A has 256 KiB; Bank B preferred if Bank B keeps 1 MiB, else Bank A.
+    CHECK(PortVramTexPickBank(65536u, 256u * 1024u, oneMiB + 65536u, oneMiB) == PORT_VRAM_BANK_B);
+    CHECK(PortVramTexPickBank(65536u, 256u * 1024u, oneMiB, oneMiB) == PORT_VRAM_BANK_A);
+    // Reject when placing in either bank would break the last 1 MiB contiguous hole.
+    CHECK(PortVramTexPickBank(65536u, 960u * 1024u, oneMiB, oneMiB) == PORT_VRAM_BANK_A);
+    CHECK(PortVramTexPickBank(65536u, 32768u, oneMiB, oneMiB) == PORT_VRAM_BANK_NONE);
+    CHECK(PortVramTexPickBank(65536u, 768u * 1024u, 768u * 1024u, oneMiB) == PORT_VRAM_BANK_NONE);
+    CHECK(PortVramTexPickBank(0u, 2u * oneMiB, 2u * oneMiB, oneMiB) == PORT_VRAM_BANK_NONE);
+
+    // Demotion triggers on contiguity loss even when summed free VRAM exceeds total reserve.
+    CHECK(!PortVramTexNeedDemote(3u * oneMiB, 2u * oneMiB, true));
+    CHECK(PortVramTexNeedDemote(3u * oneMiB, 2u * oneMiB, false));
+    CHECK(PortVramTexNeedDemote(1536u * 1024u, 2u * oneMiB, true));
+
+    // Bank-aware LRU victim prefers Bank A entries when freeing Bank A contiguity, with LRU fallback.
+    const PortVramTexEntry entries[] = {
+        {100u, 32768u, true},
+        {200u, 65536u, true},
+        {150u, 32768u, true},
+        {120u, 16384u, false},
+    };
+    const PortVramBank banks[] = {
+        PORT_VRAM_BANK_B,
+        PORT_VRAM_BANK_A,
+        PORT_VRAM_BANK_A,
+        PORT_VRAM_BANK_A,
+    };
+    // Oldest overall is index 0 (Bank B), but preferred Bank A selects oldest eligible Bank A (index 2).
+    CHECK(PortVramTexBankLruVictim(entries, banks, 4u, 1000u, PORT_VRAM_BANK_A) == 2);
+    CHECK(PortVramTexBankLruVictim(entries, banks, 4u, 1000u, PORT_VRAM_BANK_B) == 0);
+    CHECK(PortVramTexBankLruVictim(entries, banks, 4u, 1000u, PORT_VRAM_BANK_NONE) == 0);
+    // Min age filters out Bank A entries and falls back cleanly to oldest eligible Bank B entry.
+    CHECK(PortVramTexBankLruVictim(entries, banks, 4u, 1000u, PORT_VRAM_BANK_A, 860u) == 0);
+    // When no entries match age in either bank, returns -1.
+    CHECK(PortVramTexBankLruVictim(entries, banks, 4u, 1000u, PORT_VRAM_BANK_A, 950u) == -1);
+}
+
 }  // namespace
 
 int main()
@@ -213,6 +288,7 @@ int main()
     CheckPerFrameDedup();
     CheckDemoteAndLru();
     CheckPendingRing();
+    CheckBankContiguityAndEviction();
     if (failures)
         fprintf(stderr, "%d failure(s)\n", failures);
     return failures ? 1 : 0;
