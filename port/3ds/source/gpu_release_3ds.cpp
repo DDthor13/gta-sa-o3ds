@@ -1,6 +1,7 @@
 #include "gpu_release_3ds.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 namespace {
 
@@ -10,29 +11,16 @@ struct Release {
     size_t bytes;
 };
 
-const size_t INITIAL_CAPACITY = 256;
-
+// Double-buffered queue storage prevents mid-session reallocations and supports re-entrant defers.
 Release *releases;
 size_t capacity;
+unsigned int activeHalf;
+bool draining;
 PortGpuReleaseStats stats;
 
-bool Grow()
+Release *ActiveQueue()
 {
-    size_t maxCapacity = ((size_t)-1) / sizeof(Release);
-    size_t grown = 0;
-    if (!capacity) {
-        grown = INITIAL_CAPACITY;
-    } else if (capacity <= maxCapacity / 2) {
-        grown = capacity * 2;
-    } else {
-        return false;
-    }
-    Release *resized = (Release *)realloc(releases, grown * sizeof(Release));
-    if (!resized)
-        return false;
-    releases = resized;
-    capacity = grown;
-    return true;
+    return releases + (activeHalf ? capacity : 0);
 }
 
 }  // namespace
@@ -41,13 +29,19 @@ bool PortGpuReleaseReserve(size_t initialCapacity)
 {
     if (initialCapacity <= capacity)
         return true;
-    if (initialCapacity > ((size_t)-1) / sizeof(Release))
+    if (draining)
         return false;
-    Release *resized = (Release *)realloc(releases, initialCapacity * sizeof(Release));
+    if (initialCapacity > ((size_t)-1) / (2 * sizeof(Release)))
+        return false;
+    Release *resized = (Release *)malloc(initialCapacity * 2 * sizeof(Release));
     if (!resized)
         return false;
+    if (stats.pending > 0)
+        memcpy(resized, ActiveQueue(), stats.pending * sizeof(Release));
+    free(releases);
     releases = resized;
     capacity = initialCapacity;
+    activeHalf = 0;
     return true;
 }
 
@@ -58,10 +52,15 @@ size_t PortGpuReleaseCapacity()
 
 void PortGpuReleaseShutdown()
 {
-    PortGpuReleaseFrameBegin();
+    if (draining)
+        return;
+    while (stats.pending > 0)
+        PortGpuReleaseFrameBegin();
     free(releases);
     releases = NULL;
     capacity = 0;
+    activeHalf = 0;
+    draining = false;
     stats.pending = 0;
     stats.pendingBytes = 0;
     stats.peak = 0;
@@ -73,9 +72,11 @@ bool PortGpuReleaseDefer(PortGpuReleaseFunction release, void *storage, size_t b
 {
     if (!release)
         return true;
-    if (stats.pending == capacity && !Grow())
+    if (!capacity && !PortGpuReleaseReserve(PORT_GPU_RELEASE_INITIAL_CAPACITY))
         return false;
-    Release &entry = releases[stats.pending++];
+    if (stats.pending >= capacity)
+        return false;
+    Release &entry = ActiveQueue()[stats.pending++];
     entry.release = release;
     entry.storage = storage;
     entry.bytes = bytes;
@@ -89,12 +90,22 @@ bool PortGpuReleaseDefer(PortGpuReleaseFunction release, void *storage, size_t b
 
 void PortGpuReleaseFrameBegin()
 {
-    // Release in queue order
-    for (size_t i = 0; i < stats.pending; i++)
-        releases[i].release(releases[i].storage, releases[i].bytes);
-    stats.released += stats.pending;
+    if (draining || stats.pending == 0)
+        return;
+
+    // Flip buffer halves and zero pending counters before running callbacks safely.
+    Release *batch = ActiveQueue();
+    size_t count = stats.pending;
+    activeHalf ^= 1u;
     stats.pending = 0;
     stats.pendingBytes = 0;
+
+    draining = true;
+    for (size_t i = 0; i < count; i++) {
+        batch[i].release(batch[i].storage, batch[i].bytes);
+        stats.released++;
+    }
+    draining = false;
 }
 
 void PortGpuReleaseStatsGet(PortGpuReleaseStats *out)

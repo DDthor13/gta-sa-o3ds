@@ -137,11 +137,13 @@ void EmptyStreamingFunction3() // real name unknown: an empty function nothing c
 #include "repeatable_3ds.h"
 #include "texrefill_3ds.h"
 
+extern "C" uint32_t linearSpaceFree(void);
 void PortDiagEvent(const char *event, const char *detail);
 
 static PortStreamPurgeState gPurgeState;
 static unsigned int gHeapGuardFrames;
 static bool gHeapCapturePaused;
+static bool gPreferNonTxdEvict;
 #endif
 
 // The numbers left bare in this file (#4452) are Android's literals too: model ids in the tables below, one-off timings
@@ -1296,6 +1298,15 @@ static bool EvictLeastUsedModelForMemory(void *)
     return CStreaming::RemoveLeastUsedModel(STRFLAG_LOADSCENE);
 }
 
+// Prefer evicting non-TXD assets during heap recovery so app heap actually frees.
+static bool EvictLeastUsedModelForHeap(void *)
+{
+    gPreferNonTxdEvict = true;
+    bool evicted = CStreaming::RemoveLeastUsedModel(STRFLAG_LOADSCENE);
+    gPreferNonTxdEvict = false;
+    return evicted;
+}
+
 static bool ReleaseDeferredForMemory(void *)
 {
     return PortRenderReleaseDeferred();
@@ -1316,7 +1327,7 @@ static void GuardHeapHeadroom()
     gHeapGuardFrames = 0u;
 
     bool wasPaused = gHeapCapturePaused;
-    PortMemoryRecoverHeapHeadroom(&gHeapCapturePaused, EvictLeastUsedModelForMemory, ReleaseDeferredForMemory, NULL);
+    PortMemoryRecoverHeapHeadroom(&gHeapCapturePaused, EvictLeastUsedModelForHeap, ReleaseDeferredForMemory, NULL);
     if (gHeapCapturePaused != wasPaused)
     {
         PortGeoCacheSetCapturePaused(gHeapCapturePaused);
@@ -1966,7 +1977,13 @@ bool CStreaming::ProcessLoadingChannel(int32 ch)
                     MakeSpaceFor(size * CDSTREAM_SECTOR_SIZE);
 #ifdef PLATFORM_3DS
                 if (index < RESOURCE_ID_TXD)
-                    MakeLinearSpaceFor(size > 0 ? (size_t)size * CDSTREAM_SECTOR_SIZE : 0, 0);
+                {
+                    size_t needBytes = size > 0 ? (size_t)size * CDSTREAM_SECTOR_SIZE : 0;
+                    size_t probeBytes = 0;
+                    if (needBytes > 0 && linearSpaceFree() < 14u * 1024u * 1024u)
+                        probeBytes = needBytes < 262144u ? needBytes : 262144u;
+                    MakeLinearSpaceFor(needBytes, probeBytes);
+                }
                 PortStreamEvictEnd();
                 PortStreamConvertBegin();
 #endif
@@ -3366,6 +3383,9 @@ bool CStreaming::RemoveLeastUsedModel(uint32 ignoreFlags)
 {
     CStreamingInfo *pToDelete;
     int32 index;
+#ifdef PLATFORM_3DS
+    int32 fallbackTxd = -1;
+#endif
 
     pToDelete = ms_pEndLoadedList->GetPrev();
     while (pToDelete != ms_pStartLoadedList)
@@ -3389,6 +3409,15 @@ bool CStreaming::RemoveLeastUsedModel(uint32 ignoreFlags)
             index -= RESOURCE_ID_TXD;
             if (CTxdStore::GetNumRefs(index) == 0 && !IsTxdUsedByRequestedModels(index))
             {
+#ifdef PLATFORM_3DS
+                if (gPreferNonTxdEvict)
+                {
+                    if (fallbackTxd == -1)
+                        fallbackTxd = index;
+                    pToDelete = pToDelete->GetPrev();
+                    continue;
+                }
+#endif
                 RemoveTxd(index);
                 return true;
             }
@@ -3413,6 +3442,13 @@ bool CStreaming::RemoveLeastUsedModel(uint32 ignoreFlags)
         }
         pToDelete = pToDelete->GetPrev();
     }
+#ifdef PLATFORM_3DS
+    if (fallbackTxd != -1)
+    {
+        RemoveTxd(fallbackTxd);
+        return true;
+    }
+#endif
 
     if (TheCamera.GetPosition().z - TheCamera.CalculateGroundHeight(0) > STREAMING_HIGH_CAMERA_HEIGHT)
     {

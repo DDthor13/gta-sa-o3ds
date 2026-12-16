@@ -17,15 +17,15 @@ struct PortGpuReleaseStats {
     unsigned long released;
 };
 
-const size_t PORT_GPU_RELEASE_INITIAL_CAPACITY = 2048;
+const size_t PORT_GPU_RELEASE_INITIAL_CAPACITY = 4096;
 
-// Pre-allocate deferred-release queue slots to prevent mid-session heap reallocation.
+// Pre-allocate fixed double-buffered queue slots to prevent mid-session heap reallocation.
 bool PortGpuReleaseReserve(size_t initialCapacity);
 // Return the currently allocated slot capacity of the deferred-release queue.
 size_t PortGpuReleaseCapacity();
 // Drain remaining entries, free queue storage, and reset deferred-release tracking state.
 void PortGpuReleaseShutdown();
-// False when the queue cannot grow
+// False when the fixed-capacity deferred-release queue cannot accept another entry.
 bool PortGpuReleaseDefer(PortGpuReleaseFunction release, void *storage, size_t bytes);
 // Call once no submitted frame can read the queue
 void PortGpuReleaseFrameBegin();

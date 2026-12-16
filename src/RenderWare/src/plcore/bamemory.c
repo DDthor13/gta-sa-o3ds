@@ -29,6 +29,21 @@ void _rwFreeListEnable(RwBool enabled)
 }
 
 #ifdef PLATFORM_3DS
+/* Store active slot count in each slab header for constant-time full and empty checks. */
+typedef struct FreeListBlockHeader
+{
+    RwLLLink link;
+    RwUInt32 usedCount;
+} FreeListBlockHeader;
+
+#define FREELIST_BLOCK_HEADER_SIZE sizeof(FreeListBlockHeader)
+
+static RwUInt8 *FreeListBlockData(RwLLLink *link, RwUInt32 heapEntries, RwUInt32 alignment)
+{
+    return (RwUInt8 *)(((uintptr_t)link + FREELIST_BLOCK_HEADER_SIZE + heapEntries + alignment - 1) &
+                       ~((uintptr_t)alignment - 1));
+}
+
 /* Append new slabs to the tail so older low-address slabs fill first. */
 static void FreeListAppendBlock(RwLinkList *list, RwLLLink *link)
 {
@@ -121,8 +136,14 @@ static RwFreeList *FreeListCreate(RwUInt32 entrySize, RwUInt32 entriesPerBlock, 
 
     while (blocks > 0)
     {
+#ifdef PLATFORM_3DS
+        FreeListBlockHeader *header = (FreeListBlockHeader *)RwMalloc(
+            FREELIST_BLOCK_HEADER_SIZE + heapSize + alignment + (alignedBlockSize * entriesPerBlock) - 1, hint);
+        RwLLLink *link = header ? &header->link : NULL;
+#else
         RwLLLink *link =
             (RwLLLink *)RwMalloc(sizeof(RwLLLink) + heapSize + alignment + (alignedBlockSize * entriesPerBlock) - 1, hint);
+#endif
 
         if (!link)
         {
@@ -132,11 +153,13 @@ static RwFreeList *FreeListCreate(RwUInt32 entrySize, RwUInt32 entriesPerBlock, 
 
         rwLLLinkInitialize(link);
 #ifdef PLATFORM_3DS
+        header->usedCount = 0;
         FreeListAppendBlock(&freeList->blockList, link);
+        memset(((RwUInt8 *)link) + FREELIST_BLOCK_HEADER_SIZE, 0, heapSize);
 #else
         rwLinkListAddLLLink(&freeList->blockList, link);
-#endif
         memset(((RwUInt8 *)link) + sizeof(RwLLLink), 0, heapSize);
+#endif
 
         blocks--;
     }
@@ -186,7 +209,20 @@ void *_rwFreeListAllocReal(RwFreeList *freeList, RwUInt32 hint)
 
     while (link != rwLinkListGetTerminator(&freeList->blockList) && !freeEntry)
     {
+#ifdef PLATFORM_3DS
+        FreeListBlockHeader *header = (FreeListBlockHeader *)link;
+        RwUInt8 *heap;
+
+        if (header->usedCount >= freeList->entriesPerBlock)
+        {
+            link = rwLLLinkGetNext(link);
+            continue;
+        }
+
+        heap = ((RwUInt8 *)link) + FREELIST_BLOCK_HEADER_SIZE;
+#else
         RwUInt8 *heap = ((RwUInt8 *)link) + sizeof(RwLLLink);
+#endif
 
         checkEntries = freeList->entriesPerBlock;
 
@@ -203,10 +239,16 @@ void *_rwFreeListAllocReal(RwFreeList *freeList, RwUInt32 hint)
                     if (!(heapElement & mask))
                     {
                         heap[i] |= mask;
+#ifdef PLATFORM_3DS
+                        header->usedCount++;
+                        freeEntry = FreeListBlockData(link, heapEntries, freeList->alignment) +
+                                    ((i << 3) + j) * freeList->entrySize;
+#else
                         /* the ports' (#4421): the address in a pointer-sized integer */
                         freeEntry = (RwUInt8 *)(((uintptr_t)link + sizeof(RwLLLink) + heapEntries + freeList->alignment - 1) &
                                                 ~((uintptr_t)freeList->alignment - 1)) +
                                     ((i << 3) + j) * freeList->entrySize;
+#endif
                         break;
                     }
                 }
@@ -227,6 +269,24 @@ void *_rwFreeListAllocReal(RwFreeList *freeList, RwUInt32 hint)
 
     if (!freeEntry)
     {
+#ifdef PLATFORM_3DS
+        FreeListBlockHeader *header = (FreeListBlockHeader *)RwMalloc(
+            FREELIST_BLOCK_HEADER_SIZE + heapEntries + (freeList->entriesPerBlock * freeList->entrySize) +
+                freeList->alignment - 1,
+            hint);
+        link = header ? &header->link : NULL;
+        if (!link)
+        {
+            return NULL;
+        }
+
+        header->usedCount = 1;
+        memset(((RwUInt8 *)link) + FREELIST_BLOCK_HEADER_SIZE, 0, heapEntries);
+        FreeListAppendBlock(&freeList->blockList, link);
+        ((RwUInt8 *)link)[FREELIST_BLOCK_HEADER_SIZE] = 0x80;
+
+        freeEntry = FreeListBlockData(link, heapEntries, freeList->alignment);
+#else
         link = (RwLLLink *)RwMalloc(sizeof(RwLLLink) + heapEntries + (freeList->entriesPerBlock * freeList->entrySize) +
                                         freeList->alignment - 1,
                                     hint);
@@ -236,21 +296,24 @@ void *_rwFreeListAllocReal(RwFreeList *freeList, RwUInt32 hint)
         }
 
         memset(((RwUInt8 *)link) + sizeof(RwLLLink), 0, heapEntries);
-#ifdef PLATFORM_3DS
-        FreeListAppendBlock(&freeList->blockList, link);
-#else
         rwLinkListAddLLLink(&freeList->blockList, link);
-#endif
         ((RwUInt8 *)link)[sizeof(RwLLLink)] = 0x80;
 
         /* the ports' (#4421): the address in a pointer-sized integer */
         freeEntry = (void *)(((uintptr_t)link + sizeof(RwLLLink) + heapEntries + freeList->alignment - 1) &
                              ~((uintptr_t)freeList->alignment - 1));
+#endif
     }
 
     return freeEntry;
 }
 
+#ifdef PLATFORM_3DS
+static RwBool FreeListBlockIsEmpty(const FreeListBlockHeader *header)
+{
+    return header->usedCount == 0;
+}
+#else
 static RwBool FreeListBlockIsEmpty(RwUInt8 *heap, RwUInt32 heapEntries)
 {
     RwUInt32 i;
@@ -264,6 +327,7 @@ static RwBool FreeListBlockIsEmpty(RwUInt8 *heap, RwUInt32 heapEntries)
 
     return sum == 0;
 }
+#endif
 
 RwFreeList *_rwFreeListFreeReal(RwFreeList *freeList, void *entry)
 {
@@ -277,6 +341,39 @@ RwFreeList *_rwFreeListFreeReal(RwFreeList *freeList, void *entry)
 
     while (link != lastLink)
     {
+#ifdef PLATFORM_3DS
+        dataBlock = FreeListBlockData(link, heapEntries, freeList->alignment);
+
+        if ((RwUInt8 *)entry >= dataBlock &&
+            (RwUInt8 *)entry < dataBlock + (freeList->entriesPerBlock * freeList->entrySize))
+        {
+            FreeListBlockHeader *header = (FreeListBlockHeader *)link;
+            RwUInt32 entryIndex = (RwUInt32)(((RwUInt8 *)entry - dataBlock) / freeList->entrySize);
+            RwUInt32 heapElement = entryIndex >> 3;
+            RwUInt8 *heap = ((RwUInt8 *)link) + FREELIST_BLOCK_HEADER_SIZE;
+            RwUInt8 mask = (RwUInt8)(0x80 >> (entryIndex - (heapElement << 3)));
+
+            if (heap[heapElement] & mask)
+            {
+                heap[heapElement] &= ~mask;
+                if (header->usedCount > 0)
+                {
+                    header->usedCount--;
+                }
+            }
+
+            if (freeList->flags & rwFREELISTFLAG_FREEBLOCKS)
+            {
+                if (FreeListBlockIsEmpty(header))
+                {
+                    rwLinkListRemoveLLLink(link);
+                    RwFree(link);
+                }
+            }
+
+            return freeList;
+        }
+#else
         dataBlock = ((RwUInt8 *)link) + sizeof(RwLLLink) + heapEntries;
 
         if ((RwUInt8 *)entry >= dataBlock &&
@@ -301,6 +398,7 @@ RwFreeList *_rwFreeListFreeReal(RwFreeList *freeList, void *entry)
 
             return freeList;
         }
+#endif
 
         link = rwLLLinkGetNext(link);
     }
@@ -310,28 +408,34 @@ RwFreeList *_rwFreeListFreeReal(RwFreeList *freeList, void *entry)
 
 RwInt32 RwFreeListPurge(RwFreeList *freeList)
 {
+#ifndef PLATFORM_3DS
     RwUInt32 heapEntries;
+#endif
     RwLLLink *link, *lastLink, *nextLink;
     RwInt32 blocksFreed = 0;
 
+#ifndef PLATFORM_3DS
     heapEntries = freeList->heapSize;
+#endif
     link = rwLinkListGetFirstLLLink(&freeList->blockList);
     lastLink = rwLinkListGetTerminator(&freeList->blockList);
 
     while (link != lastLink)
     {
-        RwUInt8 *heap = ((RwUInt8 *)link) + sizeof(RwLLLink);
-
 #ifdef PLATFORM_3DS
+        FreeListBlockHeader *header = (FreeListBlockHeader *)link;
+
         nextLink = rwLLLinkGetNext(link);
 
-        if (FreeListBlockIsEmpty(heap, heapEntries))
+        if (FreeListBlockIsEmpty(header))
         {
             rwLinkListRemoveLLLink(link);
             RwFree(link);
             blocksFreed++;
         }
 #else
+        RwUInt8 *heap = ((RwUInt8 *)link) + sizeof(RwLLLink);
+
         rwLinkListRemoveLLLink(link);
         nextLink = rwLLLinkGetNext(link);
 
@@ -370,6 +474,16 @@ RwFreeList *RwFreeListForAllUsed(RwFreeList *freeList, RwFreeListCallBack fpCall
         RwUInt32 heapElement;
         RwUInt8 mask;
         RwUInt32 i, j;
+#ifdef PLATFORM_3DS
+        RwUInt8 *dataBlock;
+
+        nextLink = rwLLLinkGetNext(link);
+        if (FreeListBlockIsEmpty((const FreeListBlockHeader *)link))
+        {
+            link = nextLink;
+            continue;
+        }
+#endif
 
         heapCopy = (RwUInt8 *)RwMalloc(heapEntries, rwMEMHINTDUR_FUNCTION);
         if (!heapCopy)
@@ -377,8 +491,13 @@ RwFreeList *RwFreeListForAllUsed(RwFreeList *freeList, RwFreeListCallBack fpCall
             return NULL;
         }
 
+#ifdef PLATFORM_3DS
+        memcpy(heapCopy, ((RwUInt8 *)link) + FREELIST_BLOCK_HEADER_SIZE, heapEntries);
+        dataBlock = FreeListBlockData(link, heapEntries, freeList->alignment);
+#else
         memcpy(heapCopy, ((RwUInt8 *)link) + sizeof(RwLLLink), heapEntries);
         nextLink = rwLLLinkGetNext(link);
+#endif
 
         for (i = 0; i < heapEntries; i++)
         {
@@ -392,11 +511,15 @@ RwFreeList *RwFreeListForAllUsed(RwFreeList *freeList, RwFreeListCallBack fpCall
 
                     if (heapElement & mask)
                     {
+#ifdef PLATFORM_3DS
+                        fpCallBack(dataBlock + ((i << 3) + j) * freeList->entrySize, pData);
+#else
                         /* the ports' (#4421): the address in a pointer-sized integer */
                         fpCallBack((RwUInt8 *)(((uintptr_t)link + sizeof(RwLLLink) + heapEntries + freeList->alignment - 1) &
                                                ~((uintptr_t)freeList->alignment - 1)) +
                                        ((i << 3) + j) * freeList->entrySize,
                                    pData);
+#endif
                     }
                 }
             }

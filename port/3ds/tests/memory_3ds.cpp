@@ -63,6 +63,11 @@ int badFreeCount;
 int freeRCount;
 void *nestedFreeProbe;
 int nestedFreeHits;
+size_t hostMemalignLastSize;
+bool hostReallocForceFail;
+uint32_t hostReallocObservedMagic;
+size_t fakeMallinfoArena = 1024 * 1024;
+size_t fakeMallinfoFordblks = 12345;
 
 void TrackLiveBase(void *ptr)
 {
@@ -239,6 +244,7 @@ extern "C" void *hostMalloc(size_t size)
 
 extern "C" void *hostMemalign(size_t alignment, size_t size)
 {
+    hostMemalignLastSize = size;
     void *memory = NULL;
     if (posix_memalign(&memory, alignment, size) != 0)
         return NULL;
@@ -249,6 +255,9 @@ extern "C" void *hostMemalign(size_t alignment, size_t size)
 
 extern "C" void *hostRealloc(void *memory, size_t size)
 {
+    hostReallocObservedMagic = memory ? *(const uint32_t *)memory : 0xffffffffu;
+    if (hostReallocForceFail)
+        return NULL;
     if (memory && !UntrackLiveBase(memory))
         badFreeCount++;
     if (nestedFreeProbe)
@@ -285,8 +294,8 @@ extern "C" void hostFreeR(struct _reent *, void *memory)
 extern "C" struct mallinfo mallinfo()
 {
     struct mallinfo info = {};
-    info.arena = 1024 * 1024;
-    info.fordblks = 12345;
+    info.arena = fakeMallinfoArena;
+    info.fordblks = fakeMallinfoFordblks;
     return info;
 }
 
@@ -709,9 +718,117 @@ void TestHeapHeadroomRecovery()
     CHECK(PortMemoryRecoverHeapHeadroom(NULL, NULL, NULL, NULL));
     CHECK(sim.trims == 1u && sim.evicts == 0u && sim.flushes == 0u);
 
+    // Ample internal free arena chunks suppress LRU evictions even below low sbrk headroom.
+    memset(&sim, 0, sizeof(sim));
+    sim.unclaimed = 1024u * 1024u;
+    sim.evictBudget = 32u;
+    fakeMallinfoFordblks = 5u * 1024u * 1024u;
+    paused = false;
+    CHECK(!PortMemoryRecoverHeapHeadroom(&paused, FakeHeapEvictOne, FakeHeapReleaseDeferred, &sim));
+    CHECK(paused && sim.trims == 1u && sim.evicts == 0u && sim.flushes == 0u);
+    fakeMallinfoFordblks = 15u * 1024u * 1024u;
+    CHECK(!PortMemoryRecoverHeapHeadroom(&paused, FakeHeapEvictOne, FakeHeapReleaseDeferred, &sim));
+    CHECK(paused && sim.trims == 2u && sim.evicts == 0u && sim.flushes == 0u);
+    fakeMallinfoFordblks = 12345;
+
+    // Pinned top-of-heap backs off for ten guard intervals after trim fails to shrink arena.
+    memset(&sim, 0, sizeof(sim));
+    sim.unclaimed = 1024u * 1024u;
+    sim.evictBudget = 100u;
+    paused = false;
+    CHECK(PortMemoryRecoverHeapHeadroom(&paused, FakeHeapEvictOne, FakeHeapReleaseDeferred, &sim));
+    CHECK(paused && sim.evicts == 16u && sim.flushes == 4u && sim.trims == 5u);
+    for (int i = 0; i < 10; i++) {
+        sim.evicts = 0u;
+        sim.flushes = 0u;
+        sim.trims = 0u;
+        CHECK(!PortMemoryRecoverHeapHeadroom(&paused, FakeHeapEvictOne, FakeHeapReleaseDeferred, &sim));
+        CHECK(paused && sim.evicts == 0u && sim.flushes == 0u && sim.trims == 1u);
+    }
+    sim.evicts = 0u;
+    sim.flushes = 0u;
+    sim.trims = 0u;
+    CHECK(PortMemoryRecoverHeapHeadroom(&paused, FakeHeapEvictOne, FakeHeapReleaseDeferred, &sim));
+    CHECK(paused && sim.evicts == 16u && sim.flushes == 4u && sim.trims == 5u);
+
+    // Recovering unclaimed headroom resets the pinned-heap cooldown immediately.
+    sim.unclaimed = GTASA_3DS_HEAP_HEADROOM_RESUME;
+    CHECK(!PortMemoryRecoverHeapHeadroom(&paused, FakeHeapEvictOne, FakeHeapReleaseDeferred, &sim));
+    CHECK(!paused);
+    memset(&sim, 0, sizeof(sim));
+    sim.unclaimed = 1024u * 1024u;
+    sim.evictBudget = 32u;
+    CHECK(PortMemoryRecoverHeapHeadroom(&paused, FakeHeapEvictOne, FakeHeapReleaseDeferred, &sim));
+    CHECK(paused && sim.evicts == 16u);
+    sim.unclaimed = GTASA_3DS_HEAP_HEADROOM_RESUME;
+    CHECK(!PortMemoryRecoverHeapHeadroom(&paused, FakeHeapEvictOne, FakeHeapReleaseDeferred, &sim));
+    CHECK(!paused);
+
     PortMemorySetHostHeapUnclaimed(NULL);
     PortMemorySetHostHeapTrim(NULL);
     activeHeapSim = NULL;
+}
+
+// Verify realloc clears magic before moving blocks and memalign avoids double-padding waste.
+void TestReallocMagicAndMemalignPadding()
+{
+    unsigned char *block = (unsigned char *)__wrap_malloc(128);
+    CHECK(block != NULL);
+    memset(block, 0x42, 128);
+
+    hostReallocObservedMagic = 0xffffffffu;
+    block = (unsigned char *)__wrap_realloc(block, 512);
+    CHECK(block != NULL);
+    CHECK(hostReallocObservedMagic == 0);
+    for (int i = 0; i < 128; i++)
+        CHECK(block[i] == 0x42);
+
+    // Failed realloc clears magic before calling real realloc and restores it on NULL return.
+    hostReallocForceFail = true;
+    hostReallocObservedMagic = 0xffffffffu;
+    errno = 0;
+    CHECK(__wrap_realloc(block, 1024) == NULL);
+    CHECK(errno == ENOMEM);
+    CHECK(hostReallocObservedMagic == 0);
+    hostReallocForceFail = false;
+
+    __wrap_free(block);
+    CHECK(badFreeCount == 0 && liveBaseCount == 0);
+    PortMemorySnapshot("realloc-magic");
+    CHECK(strstr(heapEvent, "heap=0 ") != NULL);
+
+    // Measure header size from an 8-byte-aligned empty allocation, then check larger alignments.
+    void *probe = __wrap_memalign(8, 0);
+    CHECK(probe != NULL);
+    size_t headerSize = hostMemalignLastSize;
+    CHECK(headerSize > 0 && (headerSize & 7u) == 0);
+    __wrap_free(probe);
+
+    const size_t alignments[] = {8, 16, 32, 64, 128, 4096};
+    for (size_t i = 0; i < sizeof(alignments) / sizeof(alignments[0]); i++) {
+        size_t align = alignments[i];
+        size_t expectedPrefix = (headerSize + align - 1) & ~(align - 1);
+        unsigned char *aligned = (unsigned char *)__wrap_memalign(align, 333);
+        CHECK(aligned != NULL);
+        CHECK(((uintptr_t)aligned & (align - 1)) == 0);
+        CHECK(hostMemalignLastSize == expectedPrefix + 333);
+        memset(aligned, (unsigned char)(0x10 + i), 333);
+
+        aligned = (unsigned char *)__wrap_realloc(aligned, 777);
+        CHECK(aligned != NULL);
+        CHECK(((uintptr_t)aligned & (align - 1)) == 0);
+        CHECK(hostMemalignLastSize == expectedPrefix + 777);
+        for (int j = 0; j < 333; j++)
+            CHECK(aligned[j] == (unsigned char)(0x10 + i));
+
+        if (i & 1)
+            __wrap__free_r(NULL, aligned);
+        else
+            __wrap_free(aligned);
+    }
+    CHECK(badFreeCount == 0 && liveBaseCount == 0);
+    PortMemorySnapshot("memalign-padding");
+    CHECK(strstr(heapEvent, "heap=0 ") != NULL);
 }
 
 // Verify newlib stdio and tzset allocations free cleanly via _free_r
@@ -795,6 +912,7 @@ int main()
     TestLinearFragmentationRecovery();
     TestHeapHeadroomRecovery();
     TestAllocator();
+    TestReallocMagicAndMemalignPadding();
     TestNewlibFreeR();
     TestMainWatermark();
     TestWorkerWatermarks();

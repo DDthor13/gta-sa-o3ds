@@ -3,6 +3,9 @@
 #include "diagnostics_3ds.h"
 #include "gpu_release_3ds.h"
 #include "memory_3ds.h"
+#ifdef __3DS__
+#include "rw_resources_3ds.h"
+#endif
 
 #include <errno.h>
 #include <malloc.h>
@@ -56,8 +59,8 @@ volatile uint32_t decoderRejected;
 __thread unsigned int decoderDepth;
 // Guard depth preventing wrapped free hooks from recursing on real allocator calls.
 __thread unsigned int realAllocatorDepth;
-volatile uintptr_t wrappedMin = ~(uintptr_t)0;
-volatile uintptr_t wrappedMax;
+uintptr_t wrappedMin = ~(uintptr_t)0;
+uintptr_t wrappedMax;
 __thread PortWorkerStackWatermark *workerStackPending;
 __thread size_t workerStackPendingBytes;
 
@@ -82,10 +85,14 @@ volatile uint32_t renderTargetHighWater;
 volatile uint32_t workerCurrent;
 volatile uint32_t workerHighWater;
 volatile uint32_t workerUsedHighWater;
-volatile uint32_t workerLastUsed;
+uint32_t workerLastUsed;
 volatile uint32_t mainStackHighWater;
 // Cached result of the last main-stack watermark scan for periodic reports.
 uint32_t mainStackLastUsed;
+#ifdef __3DS__
+volatile uint32_t rwResHighWater;
+volatile uint32_t rwResPinnedHighWater;
+#endif
 
 void RaiseHighWater(volatile uint32_t *highWater, uint32_t value)
 {
@@ -161,28 +168,45 @@ AllocationHeader *HeaderFrom(void *memory)
     return (AllocationHeader *)((unsigned char *)memory - sizeof(AllocationHeader));
 }
 
+// Compute aligned header prefix size without double-padding memalign requests.
+bool HeaderPrefixSize(size_t alignment, size_t *outPrefix)
+{
+    if (alignment == 0) {
+        *outPrefix = sizeof(AllocationHeader);
+        return true;
+    }
+    if ((alignment & (alignment - 1)) != 0)
+        return false;
+    if (alignment - 1 > 0xffffffffu - sizeof(AllocationHeader))
+        return false;
+    size_t prefix = (sizeof(AllocationHeader) + alignment - 1) & ~(alignment - 1);
+    if (prefix > 0xffffffffu)
+        return false;
+    *outPrefix = prefix;
+    return true;
+}
+
 // Track address bounds of wrapped allocations to speed up header validation.
 void TrackWrappedAddress(void *memory)
 {
     uintptr_t addr = (uintptr_t)memory;
-    uintptr_t previous;
-    do {
-        previous = wrappedMin;
-        if (previous <= addr)
-            break;
-    } while (!__sync_bool_compare_and_swap(&wrappedMin, previous, addr));
-    do {
-        previous = wrappedMax;
-        if (previous >= addr)
-            break;
-    } while (!__sync_bool_compare_and_swap(&wrappedMax, previous, addr));
+    uintptr_t previous = __atomic_load_n(&wrappedMin, __ATOMIC_ACQUIRE);
+    while (previous > addr &&
+           !__atomic_compare_exchange_n(&wrappedMin, &previous, addr, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
+        ;
+    previous = __atomic_load_n(&wrappedMax, __ATOMIC_ACQUIRE);
+    while (previous < addr &&
+           !__atomic_compare_exchange_n(&wrappedMax, &previous, addr, false, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
+        ;
 }
 
 // Verify allocation header integrity before stripping wrapper and freeing base pointer.
 bool IsWrappedHeader(void *memory)
 {
     uintptr_t addr = (uintptr_t)memory;
-    if (addr < sizeof(AllocationHeader) || addr < wrappedMin || addr > wrappedMax)
+    uintptr_t minAddr = __atomic_load_n(&wrappedMin, __ATOMIC_ACQUIRE);
+    uintptr_t maxAddr = __atomic_load_n(&wrappedMax, __ATOMIC_ACQUIRE);
+    if (addr < sizeof(AllocationHeader) || addr < minAddr || addr > maxAddr)
         return false;
     const AllocationHeader *header = HeaderFrom(memory);
     if (header->magic != ALLOCATION_MAGIC)
@@ -192,40 +216,36 @@ bool IsWrappedHeader(void *memory)
     size_t alignment = header->alignment;
     if (alignment && ((alignment & (alignment - 1)) != 0 || (addr & (alignment - 1)) != 0))
         return false;
+    size_t prefix = 0;
+    if (!HeaderPrefixSize(alignment, &prefix))
+        return false;
     uintptr_t headerAddr = (uintptr_t)header;
     uintptr_t baseAddr = (uintptr_t)header->base;
-    if (alignment == 0) {
-        if (baseAddr != headerAddr)
-            return false;
-    } else {
-        if (baseAddr > headerAddr || headerAddr - baseAddr >= alignment)
-            return false;
-        if ((baseAddr & (alignment - 1)) != 0)
-            return false;
-    }
-    if (alignment > 0xffffffffu - sizeof(AllocationHeader))
+    if (baseAddr > headerAddr || headerAddr - baseAddr != prefix - sizeof(AllocationHeader))
         return false;
-    if (header->payload > 0xffffffffu - sizeof(AllocationHeader) - alignment)
+    if (alignment && (baseAddr & (alignment - 1)) != 0)
         return false;
-    if (header->charge != header->payload + sizeof(AllocationHeader) + alignment)
+    if (header->payload > 0xffffffffu - prefix)
+        return false;
+    if (header->charge != header->payload + prefix)
         return false;
     return true;
 }
 
 void *Allocate(size_t size, size_t alignment, AllocationKind kind)
 {
-    size_t padding = alignment ? alignment : 0;
-    if (size > 0xffffffffu - sizeof(AllocationHeader) - padding) {
+    size_t prefix = 0;
+    if (!HeaderPrefixSize(alignment, &prefix) || size > 0xffffffffu - prefix) {
         errno = ENOMEM;
         return NULL;
     }
-    size_t charge = size + sizeof(AllocationHeader) + padding;
+    size_t charge = prefix + size;
     if (!ReserveAllocation(charge, kind)) {
         errno = ENOMEM;
         return NULL;
     }
 
-    size_t total = size + sizeof(AllocationHeader) + padding;
+    size_t total = prefix + size;
     realAllocatorDepth++;
     void *base = alignment ? __real_memalign(alignment, total) : __real_malloc(total);
     realAllocatorDepth--;
@@ -239,8 +259,7 @@ void *Allocate(size_t size, size_t alignment, AllocationKind kind)
         return NULL;
     }
 
-    uintptr_t first = (uintptr_t)base + sizeof(AllocationHeader);
-    uintptr_t aligned = alignment ? (first + alignment - 1) & ~(uintptr_t)(alignment - 1) : first;
+    uintptr_t aligned = (uintptr_t)base + prefix;
     AllocationHeader *header = (AllocationHeader *)(aligned - sizeof(AllocationHeader));
     header->magic = ALLOCATION_MAGIC;
     header->base = base;
@@ -396,10 +415,14 @@ extern "C" void *__wrap_realloc(void *memory, size_t size)
         return NULL;
     }
 
+    // Clear magic before reallocating so moved old blocks never match wrapped-header checks.
+    void *base = header->base;
+    header->magic = 0;
     realAllocatorDepth++;
-    AllocationHeader *replacement = (AllocationHeader *)__real_realloc(header->base, charge);
+    AllocationHeader *replacement = (AllocationHeader *)__real_realloc(base, charge);
     realAllocatorDepth--;
     if (!replacement) {
+        header->magic = ALLOCATION_MAGIC;
         __sync_add_and_fetch(&heapFailed, 1);
         if (charge > oldCharge) {
             AllocationHeader failed;
@@ -496,10 +519,24 @@ void Snapshot(const char *stage, bool periodic)
              (unsigned long)renderTargetHighWater, GTASA_3DS_RENDER_TARGET_BUDGET);
     Emit("memory renderer", detail, periodic);
 
+#ifdef __3DS__
+    RwUInt32 rwResCurrent = 0;
+    RwUInt32 rwResArena = 0;
+    RwUInt32 rwResEvictions = 0;
+    RwUInt32 rwResPinned = 0;
+    PortRwResourcesGetStats(&rwResCurrent, &rwResArena, &rwResEvictions, &rwResPinned);
+    RaiseHighWater(&rwResHighWater, rwResCurrent);
+    RaiseHighWater(&rwResPinnedHighWater, rwResPinned);
+    snprintf(detail, sizeof(detail), "%s current=%lu hw=%lu/%lu pinned=%lu pinnedHW=%lu evictions=%lu",
+             stage, (unsigned long)rwResCurrent, (unsigned long)rwResHighWater, (unsigned long)rwResArena,
+             (unsigned long)rwResPinned, (unsigned long)rwResPinnedHighWater, (unsigned long)rwResEvictions);
+    Emit("memory rwres", detail, periodic);
+#endif
+
     snprintf(detail, sizeof(detail), "%s stacks=%lu stacksHW=%lu/%u usedLast=%lu usedHW=%lu mainUsed=%lu mainHW=%lu mainSize=%lu linearFree=%lu vramFree=%lu",
              stage, (unsigned long)workerCurrent, (unsigned long)workerHighWater, GTASA_3DS_WORKER_STACK_BUDGET,
-             (unsigned long)workerLastUsed, (unsigned long)workerUsedHighWater, (unsigned long)mainStackUsed,
-             (unsigned long)mainStackHighWater, (unsigned long)mainStackSize,
+             (unsigned long)__atomic_load_n(&workerLastUsed, __ATOMIC_ACQUIRE), (unsigned long)workerUsedHighWater,
+             (unsigned long)mainStackUsed, (unsigned long)mainStackHighWater, (unsigned long)mainStackSize,
              (unsigned long)linearSpaceFree(), (unsigned long)vramSpaceFree());
     Emit("memory workers", detail, periodic);
 }
@@ -615,7 +652,7 @@ size_t PortMemoryWorkerStackLeave(PortWorkerStackWatermark *watermark)
     while (unused < watermark->measured && watermark->bottom[unused] == 0xa5)
         unused++;
     size_t used = watermark->reserve + watermark->measured - unused;
-    workerLastUsed = (uint32_t)used;
+    __atomic_store_n(&workerLastUsed, (uint32_t)used, __ATOMIC_RELEASE);
     RaiseHighWater(&workerUsedHighWater, (uint32_t)used);
     return used;
 }
@@ -663,10 +700,15 @@ const unsigned int LINEAR_RECOVER_FLUSH_BATCH = 4u;
 const size_t LINEAR_RECOVER_MAX_BYTES = 4u * 1024u * 1024u;
 const unsigned int HEAP_RECOVER_MAX_EVICTS = 16u;
 const unsigned int HEAP_RECOVER_FLUSH_BATCH = 4u;
+// Skip LRU eviction when free arena chunks already exceed five mebibytes.
+const size_t HEAP_RECOVER_INTERNAL_FREE_MIN = 5u * 1024u * 1024u;
+// Back off ten guard intervals (300 frames) when top-of-heap stays pinned.
+const unsigned int HEAP_RECOVER_COOLDOWN_CHECKS = 10u;
 
 // Tracked on the main thread only without synchronization.
 size_t linearShortfall;
 size_t linearShortfallLargest;
+unsigned int heapEvictCooldown;
 #ifndef __3DS__
 bool (*hostLinearCanAllocHook)(size_t bytes);
 size_t (*hostHeapUnclaimedHook)();
@@ -828,19 +870,34 @@ bool PortMemoryRecoverHeapHeadroom(bool *capturePausedInOut, bool (*evictOne)(vo
 {
     size_t unclaimed = PortMemoryHeapUnclaimed();
     if (unclaimed >= GTASA_3DS_HEAP_HEADROOM_RESUME) {
+        heapEvictCooldown = 0u;
         if (capturePausedInOut)
             *capturePausedInOut = false;
         return false;
     }
-    if (unclaimed >= GTASA_3DS_HEAP_HEADROOM_LOW)
+    if (unclaimed >= GTASA_3DS_HEAP_HEADROOM_LOW) {
+        heapEvictCooldown = 0u;
         return false;
+    }
 
     if (capturePausedInOut)
         *capturePausedInOut = true;
 
-    if (PortMemoryHeapTrim() && PortMemoryHeapUnclaimed() >= GTASA_3DS_HEAP_HEADROOM_LOW)
+    if (PortMemoryHeapTrim() && PortMemoryHeapUnclaimed() >= GTASA_3DS_HEAP_HEADROOM_LOW) {
+        heapEvictCooldown = 0u;
         return true;
+    }
 
+    struct mallinfo beforeInfo = mallinfo();
+    if (beforeInfo.fordblks >= HEAP_RECOVER_INTERNAL_FREE_MIN)
+        return false;
+
+    if (heapEvictCooldown > 0u) {
+        heapEvictCooldown--;
+        return false;
+    }
+
+    size_t unclaimedBeforeEvict = PortMemoryHeapUnclaimed();
     unsigned int evicted = 0u;
     unsigned int sinceFlush = 0u;
     while (evicted < HEAP_RECOVER_MAX_EVICTS) {
@@ -854,8 +911,10 @@ bool PortMemoryRecoverHeapHeadroom(bool *capturePausedInOut, bool (*evictOne)(vo
                 releaseDeferred(user);
             sinceFlush = 0u;
             PortMemoryHeapTrim();
-            if (PortMemoryHeapUnclaimed() >= GTASA_3DS_HEAP_HEADROOM_LOW)
+            if (PortMemoryHeapUnclaimed() >= GTASA_3DS_HEAP_HEADROOM_LOW) {
+                heapEvictCooldown = 0u;
                 return true;
+            }
         }
     }
 
@@ -863,6 +922,24 @@ bool PortMemoryRecoverHeapHeadroom(bool *capturePausedInOut, bool (*evictOne)(vo
         if (releaseDeferred)
             releaseDeferred(user);
         PortMemoryHeapTrim();
+    }
+
+    if (PortMemoryHeapUnclaimed() >= GTASA_3DS_HEAP_HEADROOM_LOW) {
+        heapEvictCooldown = 0u;
+        return true;
+    }
+
+    if (evicted > 0u) {
+        struct mallinfo afterInfo = mallinfo();
+        bool arenaReduced = afterInfo.arena < beforeInfo.arena;
+#ifndef __3DS__
+        if (hostHeapUnclaimedHook && PortMemoryHeapUnclaimed() > unclaimedBeforeEvict)
+            arenaReduced = true;
+#else
+        (void)unclaimedBeforeEvict;
+#endif
+        if (!arenaReduced)
+            heapEvictCooldown = HEAP_RECOVER_COOLDOWN_CHECKS;
     }
 
     return true;
