@@ -17,6 +17,7 @@
 #include <rwcore.h>
 #include <rpworld.h>
 #ifdef PLATFORM_3DS
+#include "command_parts_3ds.h"
 #include "vfx_settings_3ds.h"
 #endif
 
@@ -183,8 +184,8 @@ void nullsub_449()
 inline bool AreStencilShadowsEnabled()
 {
 #ifdef PLATFORM_3DS
-    // Check the 3DS visual effects toggle instead of desktop FX quality.
-    return PortVfxGetStencilShadows() &&
+    // Check the 3DS visual effects toggle and skip stencil shadows during stereoscopic rendering.
+    return !PortRenderStereoActive() && PortVfxGetStencilShadows() &&
            RwRasterGetDepth(RwCameraGetRaster(Scene.camera)) >= STENCIL_SHADOW_MIN_RASTER_DEPTH;
 #else
     bool bEnabled = false;

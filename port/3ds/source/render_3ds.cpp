@@ -1126,6 +1126,7 @@ enum FarRecordTag {
     FAR_RECORD_STATE,
     FAR_RECORD_DRAW,
     FAR_RECORD_ATOMIC,
+    FAR_RECORD_PROJECTION,
 };
 enum FarBreakReason {
     FAR_BREAK_PLAIN,
@@ -1141,6 +1142,11 @@ struct FarObjectRecord {
     float translation[3];
     float posOffset[3];
     float posScale[3];
+};
+struct FarProjectionRecord {
+    C3D_Mtx projection;
+    float fogScale;
+    float fogOffset;
 };
 struct FarLightsHeader {
     RwUInt8 present;
@@ -1163,10 +1169,14 @@ struct FarVerifyStats {
     unsigned long long replayTicks;
 };
 const size_t FAR_RECORD_CAPACITY = 384 * 1024;
-const u32 FAR_BUFFER_WORDS = 96 * 1024;
+const u32 FAR_BUFFER_WORDS = 128 * 1024;
 const u32 FAR_WORDS_PER_OBJECT_RESERVE = 64;
 const u32 FAR_WORDS_PER_LIGHTS_RESERVE = 160;
 const u32 FAR_WORDS_PER_DRAW_RESERVE = 208;
+const u32 FAR_WORDS_PER_PROJECTION_RESERVE = 24;
+const u32 FAR_WORDS_INIT_RESERVE = 160;
+const u32 FAR_WORDS_PER_ATOMIC_FIRST_MESH = 128;
+const u32 FAR_WORDS_PER_ATOMIC_EXTRA_MESH = 88;
 const unsigned FAR_MAX_VRAM_CANDIDATES = 64;
 
 struct FarListStats {
@@ -1192,6 +1202,7 @@ struct FarVerifyState {
     bool listModeExplicit;
     bool lastRecordedStateValid;
     bool recordedLightsSynced;
+    bool projectionDirty;
     unsigned long long jobReplayTicks;
     unsigned listMode;
     unsigned wordReserve;
@@ -1229,6 +1240,7 @@ void DeferFarList();
 void FlushFarList();
 void CollectFarList();
 void RestoreFarBreakState(bool hadObject);
+void FlushDirtyFarProjection();
 
 void FarBreak(FarBreakReason reason)
 {
@@ -1251,6 +1263,9 @@ void FarBreak(FarBreakReason reason)
             FlushFarList();
         if (reason != FAR_BREAK_DIRECT && reason != FAR_BREAK_PART && reason != FAR_BREAK_IM)
             RestoreFarBreakState(hadObject);
+        FlushDirtyFarProjection();
+    } else {
+        farVerify.projectionDirty = false;
     }
 }
 
@@ -1262,6 +1277,8 @@ u32 FarRecordWordReserve(FarRecordTag tag)
         return FAR_WORDS_PER_LIGHTS_RESERVE;
     if (tag == FAR_RECORD_DRAW)
         return FAR_WORDS_PER_DRAW_RESERVE;
+    if (tag == FAR_RECORD_PROJECTION)
+        return FAR_WORDS_PER_PROJECTION_RESERVE;
     return 0;
 }
 
@@ -1399,6 +1416,7 @@ void StopFarVerify()
     farVerify.recording = false;
     farVerify.recordingPaused = false;
     farVerify.listActive = false;
+    farVerify.projectionDirty = false;
     farVerify.vramCandidateCount = 0;
     free(farVerify.records.storage);
     farVerify.records.storage = NULL;
@@ -1460,6 +1478,20 @@ void SetFloatUniform(RenderContext &c, int id, float x, float y, float z, float 
 void SetMatrixUniform(RenderContext &c, int id, const C3D_Mtx *matrix, int rows)
 {
     SetFloatUniforms(c, id, matrix->r, rows);
+}
+
+// Upload any deferred far-pass projection update using direct or citro3d path safely.
+void FlushDirtyFarProjection()
+{
+    if (!farVerify.projectionDirty)
+        return;
+    if (mainContext.direct.active && !mainContext.writer.open)
+        memcpy(C3D_FVUnifWritePtr(GPU_VERTEX_SHADER, projectionUniform, 4), mainContext.view.projection[0].r,
+               4 * sizeof(C3D_FVec));
+    else
+        SetMatrixUniform(mainContext, projectionUniform, &mainContext.view.projection[0], 4);
+    mainContext.projectionProgram = PROGRAM_WORLD;
+    farVerify.projectionDirty = false;
 }
 
 // Bool register written at the next draw
@@ -1643,13 +1675,14 @@ void ExitDirect(RenderContext &c)
 {
     if (!c.direct.active)
         return;
+    // Flush any active far recording while the direct command writer is still open.
+    if (c.main)
+        FarBreak(FAR_BREAK_DIRECT);
     // Restore FLOAT_5 vertex attributes so GPU hardware matches citro3d's expected state
     if ((!c.direct.componentsValid || c.direct.layout != PORT_WORLD_LAYOUT_FLOAT_5) && DirectRoom(c, 14))
         WriteDirectComponents(c, PORT_WORLD_LAYOUT_FLOAT_5);
     // Publish direct commands to citro3d's offset before citro3d emits further commands
     PortGpuCommit(c.writer);
-    if (c.main)
-        FarBreak(FAR_BREAK_DIRECT);
     c.direct.active = false;
     // As C3D_DrawElements: the target needs a flush
     if (c.direct.drawn)
@@ -2316,6 +2349,8 @@ void FreeTextureStorage(void *storage, size_t bytes)
     PortMemoryTextureFree(bytes, false);
 }
 
+void DrainGxQueueNow();
+
 // Bound deferred storage between frames
 // - only submitted frames can read it then
 // - wait for them, then release everything
@@ -2329,7 +2364,7 @@ void ReclaimBetweenFrames()
         !PortGpuReleaseShouldReclaim(stats.pendingBytes, linearSpaceFree(), GTASA_3DS_LINEAR_SPARE,
                                      MAX_DEFERRED_RELEASE_BYTES))
         return;
-    C3Di_RenderQueueWaitDone();
+    DrainGxQueueNow();
     PortGpuReleaseFrameBegin();
     releaseWaits++;
 }
@@ -2485,6 +2520,8 @@ bool DemoteVramGameTexture(RasterData *data, bool gpuAlreadyIdle, bool immediate
 {
     if (!data || !data->allocated || !data->vram || !data->vramGameTex)
         return false;
+    if (!gspHasGpuRight() || PortSuspendExiting())
+        return false;
     // Stop recording or drain any in-flight far-list job before relocating VRAM storage.
     if (farVerify.recording)
         FarBreak(FAR_BREAK_PART);
@@ -2506,9 +2543,7 @@ bool DemoteVramGameTexture(RasterData *data, bool gpuAlreadyIdle, bool immediate
         return false;
     }
     if (!gpuAlreadyIdle) {
-        if (!frameActive)
-            C3Di_RenderQueueWaitDone();
-        else if (PortGpuWords(mainContext.writer) > 0 || (__C3D_Context.flags & BIT(1)) != 0)
+        if (frameActive && (PortGpuWords(mainContext.writer) > 0 || (__C3D_Context.flags & BIT(1)) != 0))
             FlushAndSplitFrame(4);
         DrainGxQueueNow();
     }
@@ -2546,7 +2581,9 @@ bool DemoteOneVramForTargetAlloc()
     }
     if (!vramListHead)
         return false;
-    if (frameActive && stereoOutputActive && stereoPhase == STEREO_PHASE_3D && !stereo3dReplayedThisFrame)
+    if (frameActive && stereoOutputActive &&
+        ((stereoPhase == STEREO_PHASE_3D && !stereo3dReplayedThisFrame) ||
+         (stereoPhase == STEREO_PHASE_2D && (stereo2dSlices.count > 0 || stereo2dSlices.active))))
         return false;
     if (frameActive) {
         FlushAndSplitFrame(4);
@@ -2577,7 +2614,22 @@ void DemoteAllVramGameTextures(bool gpuAlreadyIdle)
     }
 }
 
-bool PromoteVramGameTexture(RasterData *data)
+struct PendingPromoteFree {
+    void *storage;
+    size_t bytes;
+};
+
+void FlushPendingPromoteFrees(PendingPromoteFree *pendingFrees, uint32_t *pendingFreeCount)
+{
+    if (*pendingFreeCount == 0u)
+        return;
+    DrainGxQueueNow();
+    for (uint32_t i = 0u; i < *pendingFreeCount; i++)
+        ReleaseTextureStorage(pendingFrees[i].storage, pendingFrees[i].bytes);
+    *pendingFreeCount = 0u;
+}
+
+bool PromoteVramGameTexture(RasterData *data, PendingPromoteFree *outFree)
 {
     size_t bytes = data->gpuBytes;
     void *oldLinear = data->texture.data;
@@ -2602,14 +2654,17 @@ bool PromoteVramGameTexture(RasterData *data)
     vramPromotedCount++;
     TextureContentsChanged(mainContext, data);
     PortMemoryTextureAlloc(bytes, 1);
-    ReleaseTextureStorage(oldLinear, bytes);
+    outFree->storage = oldLinear;
+    outFree->bytes = bytes;
     return true;
 }
 
 void PromoteVramGameTextures()
 {
-    if (!vramTexEnabled || vramPendingRing.count == 0u)
+    if (!vramTexEnabled || vramPendingRing.count == 0u || !gspHasGpuRight() || PortSuspendExiting())
         return;
+    PendingPromoteFree pendingFrees[PORT_VRAM_TEX_PROMOTE_PER_FRAME];
+    uint32_t pendingFreeCount = 0u;
     uint32_t evictedThisFrame = 0u;
     uint32_t promotedThisFrame = 0u;
     size_t inspectCount = vramPendingRing.count;
@@ -2629,6 +2684,8 @@ void PromoteVramGameTextures()
                                          data->gpuBytes, data->vramUseHits, vramSpaceFree(), vramGameTexBytes) &&
                vramListHead &&
                PortVramTexIsStale(frameSerial, vramListHead->vramLastUsedFrame, PORT_VRAM_TEX_STALE_FRAMES)) {
+            // Drain queued promotion copies and release displaced buffers before demoting stale entries.
+            FlushPendingPromoteFrees(pendingFrees, &pendingFreeCount);
             RasterData *victim = vramListHead;
             if (!DemoteVramGameTexture(victim, true, true))
                 break;
@@ -2639,12 +2696,13 @@ void PromoteVramGameTextures()
         if (!PortVramTexShouldPromote(vramTexEnabled, true, false, false, false, false, false,
                                       data->gpuBytes, data->vramUseHits, vramSpaceFree(), vramGameTexBytes))
             continue;
-        if (!PromoteVramGameTexture(data))
+        PendingPromoteFree displaced;
+        if (!PromoteVramGameTexture(data, &displaced))
             break;
+        pendingFrees[pendingFreeCount++] = displaced;
         promotedThisFrame++;
     }
-    if (promotedThisFrame > 0u)
-        DrainGxQueueNow();
+    FlushPendingPromoteFrees(pendingFrees, &pendingFreeCount);
 }
 
 void FormatVramTexReport(char *detail, size_t size)
@@ -3093,7 +3151,7 @@ bool ReleaseDeferred()
     PortGpuReleaseStatsGet(&stats);
     if (!stats.pending)
         return false;
-    C3Di_RenderQueueWaitDone();
+    DrainGxQueueNow();
     PortGpuReleaseFrameBegin();
     releaseWaits++;
     return true;
@@ -3381,6 +3439,7 @@ void InvalidateFarState(RenderContext &c)
     c.direct.cachePending = true;
     c.direct.farDirty = true;
     c.direct.units = 0xff;
+    c.projectionProgram = PROGRAM_NONE;
     c.objectValid = false;
     c.passUniforms = true;
     if (c.localCount == 0)
@@ -3608,7 +3667,7 @@ void MarkWorldUniforms()
         {worldUniforms.specularHalf, 1},
         {worldUniforms.specularColor, 1},
         {worldUniforms.uvTransform, 1},
-        {worldUniforms.stereoParams, 1},
+        // Omit stereoParams so stereo slice recording never re-emits left-eye parallax into right-eye replay.
         {im2dDepthParamsUniform, 1},
         {grassBendUniform, 1},
     };
@@ -5665,6 +5724,13 @@ RwBool GetRenderState(RwRenderState item, void *value)
 // - depth is reversed: near 1, far 0
 void SetupView(RenderContext &c, RwCamera *camera)
 {
+    bool recordingView = c.main && farVerify.recording;
+    RwV3d prevOrigin = c.view.origin;
+    float prevRotation[3][3];
+    bool prevOffscreen = c.view.offscreen;
+    C3D_RenderTarget *prevOffscreenTarget = c.view.offscreenTarget;
+    if (recordingView)
+        memcpy(prevRotation, c.view.rotation, sizeof(prevRotation));
     RwMatrix *ltm = RwFrameGetLTM(RwCameraGetFrame(camera));
     RwMatrix inverse;
     RwMatrixInvert(&inverse, ltm);
@@ -5776,12 +5842,35 @@ void SetupView(RenderContext &c, RwCamera *camera)
     c.objectValid = false;
     c.objectNormalsValid = false;
     c.objectCameraNormalsValid = false;
+    if (recordingView) {
+        bool viewUnchanged = !c.view.offscreen && !prevOffscreen && c.view.offscreenTarget == prevOffscreenTarget &&
+                             !memcmp(&c.view.origin, &prevOrigin, sizeof(prevOrigin)) &&
+                             !memcmp(c.view.rotation, prevRotation, sizeof(prevRotation));
+        if (!viewUnchanged)
+            FarBreak(FAR_BREAK_PART);
+    }
     if (c.activeProgram == PROGRAM_WORLD || c.activeProgram == PROGRAM_GRASS || c.activeProgram == PROGRAM_PED ||
         IsSkinProgram(c.activeProgram)) {
-        SetMatrixUniform(c, projectionUniform, &c.view.projection[0], 4);
-        c.projectionProgram = PROGRAM_WORLD;
-        if (c.main)
-            PortCountersUniforms(4);
+        if (c.main && farVerify.recording) {
+            FarProjectionRecord projRec;
+            projRec.projection = c.view.projection[0];
+            projRec.fogScale = c.view.fogScale;
+            projRec.fogOffset = c.view.fogOffset;
+            FarAppend(FAR_RECORD_PROJECTION, projRec);
+            if (farVerify.listActive && farVerify.recording) {
+                c.projectionProgram = PROGRAM_WORLD;
+                farVerify.projectionDirty = true;
+            } else {
+                SetMatrixUniform(c, projectionUniform, &c.view.projection[0], 4);
+                c.projectionProgram = PROGRAM_WORLD;
+                PortCountersUniforms(4);
+            }
+        } else {
+            SetMatrixUniform(c, projectionUniform, &c.view.projection[0], 4);
+            c.projectionProgram = PROGRAM_WORLD;
+            if (c.main)
+                PortCountersUniforms(4);
+        }
     } else if (c.projectionProgram == PROGRAM_WORLD) {
         c.projectionProgram = PROGRAM_NONE;
     }
@@ -6450,10 +6539,10 @@ namespace {
 int PartsQueueReserve()
 {
     int reserve = PARTS_QUEUE_RESERVE + (farVerify.listPending ? 1 : 0);
-    if (!PortVfxGetBloom() || bloomUsedThisFrame)
+    bool stereoActive = PortRenderStereoActive() || stereoOutputActive || mainContext.view.eyes > 1;
+    if (stereoActive || !PortVfxGetBloom() || bloomUsedThisFrame)
         return reserve;
-    bool stereo = (stereoState.active && topTargetRight != NULL) || mainContext.view.eyes > 1;
-    return reserve + (stereo ? 7 : 6);
+    return reserve + 6;
 }
 
 // Flush accumulated commands and transient data as an early GPU command list part:
@@ -6791,6 +6880,7 @@ void RestoreFarBreakState(bool hadObject)
 {
     if (!mainContext.direct.active || !mainContext.writer.open)
         return;
+    FlushDirtyFarProjection();
     if (hadObject) {
         float model[3][3];
         float translation[3];
@@ -7613,6 +7703,18 @@ void ReplayFarRecords(RenderContext &c, const PortFarRecords &records, u32 stopW
                 *stopRecord = index;
                 return;
             }
+        } else if (tag == FAR_RECORD_PROJECTION && bytes == sizeof(FarProjectionRecord)) {
+            FarProjectionRecord projRec;
+            memcpy(&projRec, data, sizeof(projRec));
+            c.view.projection[0] = projRec.projection;
+            c.view.projection[1] = projRec.projection;
+            c.view.fogScale = projRec.fogScale;
+            c.view.fogOffset = projRec.fogOffset;
+            c.objectValid = false;
+            c.objectNormalsValid = false;
+            c.objectCameraNormalsValid = false;
+            SetMatrixUniform(c, projectionUniform, &c.view.projection[0], 4);
+            c.projectionProgram = PROGRAM_WORLD;
         }
         if (c.direct.lost)
             return;
@@ -7804,6 +7906,7 @@ void PortRenderSetFarVerify(bool enabled)
     farVerify.recording = false;
     farVerify.recordingPaused = false;
     farVerify.broken = false;
+    farVerify.projectionDirty = false;
     farVerify.totalFrames = 0;
     memset(&farVerify.stats, 0, sizeof(farVerify.stats));
 }
@@ -7817,6 +7920,7 @@ void PortRenderSetFarList(int mode)
     farVerify.recording = false;
     farVerify.recordingPaused = false;
     farVerify.listActive = false;
+    farVerify.projectionDirty = false;
     memset(&farVerify.listStats, 0, sizeof(farVerify.listStats));
 }
 
@@ -7827,6 +7931,7 @@ void PortRenderFarBegin()
     farVerify.recordingPaused = false;
     farVerify.broken = false;
     farVerify.listActive = false;
+    farVerify.projectionDirty = false;
     farVerify.vramCandidateCount = 0;
     bool stereoActive = frameStereoActive || stereoState.active || stereoOutputActive || stereoReplaying ||
                         stereo3dSlices.active || stereo2dSlices.active || mainContext.view.eyes > 1;
@@ -7875,7 +7980,7 @@ void PortRenderFarBegin()
     farVerify.recordCount = 0;
     farVerify.drawCount = 0;
     farVerify.atomicCount = 0;
-    farVerify.wordReserve = 0;
+    farVerify.wordReserve = FAR_WORDS_INIT_RESERVE;
     farVerify.frameSerial = frameSerial;
     memcpy(&farVerify.lastRecordedState, &mainContext.state, sizeof(RenderState));
     farVerify.lastRecordedStateValid = true;
@@ -7902,12 +8007,17 @@ void PortRenderFarEnd()
 {
     farVerify.recordingPaused = false;
     if (farVerify.listMode) {
+        bool flushProjection = farVerify.projectionDirty && farVerify.drawCount == 0;
         // Mode 2 offloads intact far-pass command generation to a background worker job
         if (farVerify.listMode == PORT_FAR_LIST_WORKER)
             DeferFarList();
         else
             FlushFarList();
         farVerify.recording = false;
+        if (flushProjection)
+            FlushDirtyFarProjection();
+        else
+            farVerify.projectionDirty = false;
     } else if (farVerify.enabled && farVerify.recording && !farVerify.broken) {
         ResetFarContext();
         unsigned long long started = PortCountersNow();
@@ -7922,6 +8032,7 @@ void PortRenderFarEnd()
         farVerify.stats.words += farWords;
         farVerify.stats.replayTicks += replayTicks;
         farVerify.recording = false;
+        farVerify.projectionDirty = false;
         if (*mainContext.writer.buffer != farVerify.mainBuffer) {
             farVerify.stats.moved++;
         } else {
@@ -7955,6 +8066,7 @@ void PortRenderFarEnd()
         }
     } else {
         farVerify.recording = false;
+        farVerify.projectionDirty = false;
     }
     if (farVerify.listMode && farVerify.listStats.frames >= 300)
         ReportFarList();
@@ -7992,7 +8104,8 @@ PortFarAtomicResult PortRenderSubmitFarAtomic(const PortFarAtomicRecord &record,
         memcpy(&farVerify.lastRecordedState, &mainContext.state, sizeof(RenderState));
         farVerify.lastRecordedStateValid = true;
     }
-    const u32 reserve = FAR_WORDS_PER_OBJECT_RESERVE + (u32)numMeshes * FAR_WORDS_PER_DRAW_RESERVE;
+    const u32 reserve = FAR_WORDS_PER_OBJECT_RESERVE + FAR_WORDS_PER_ATOMIC_FIRST_MESH +
+                        (u32)(numMeshes - 1u) * FAR_WORDS_PER_ATOMIC_EXTRA_MESH;
     PortFarAtomicRecord *slot =
         (PortFarAtomicRecord *)FarReserveWithBudget(FAR_RECORD_ATOMIC, (uint32_t)sizeof(PortFarAtomicRecord), reserve,
                                                     (u32)numMeshes);
@@ -9084,12 +9197,11 @@ void ApplyTop2DModeBeforeFrame()
         return;
 
     // Wait for pending frame queue work and GSP present latches before resizing top targets.
-    C3Di_RenderQueueWaitDone();
-    WaitGxQueueIdle();
+    DrainGxQueueNow();
     WaitPresentLatched();
     ReleaseTopTargets();
     size_t topNeeded = PortTop2DTargetBytes(desired) + (desired == PORT_TOP_2D_NORMAL ? TOP_TARGET_RIGHT_BYTES : 0u) +
-                       512u * 1024u;
+                       (desired == PORT_TOP_2D_NORMAL ? 512u : 1024u) * 1024u;
     DemoteVramGameTexturesUntilFree(topNeeded, true);
     if (!AllocateTopTargetsForMode(desired)) {
         PortDiagFailure("top2d target", NULL, (int)PortTop2DTargetBytes(desired));
@@ -9268,6 +9380,7 @@ RwBool RasterShow(void *, void *, RwInt32)
             }
             farVerify.recording = false;
             farVerify.listActive = false;
+            farVerify.projectionDirty = false;
             PortSkinJobsEnd();
             ExitDirect(mainContext);
             UnbindPedLightEnv(mainContext);
@@ -10253,7 +10366,7 @@ bool PortRenderGrabTopScreen(RwUInt8 *rgbxOut, int width, int height)
         }
     }
     if (!frameActive)
-        C3Di_RenderQueueWaitDone();
+        DrainGxQueueNow();
     u16 fbW = 0, fbH = 0;
     u8 *fb = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &fbW, &fbH);
     if (!fb || fbW != DISPLAY_HEIGHT || (fbH != DISPLAY_WIDTH && fbH != DISPLAY_WIDTH * 2) ||
@@ -11239,9 +11352,9 @@ void PortRenderSuspend(bool isHomeSuspend)
         }
         farVerify.recording = false;
         farVerify.listActive = false;
+        farVerify.projectionDirty = false;
         PortSkinJobsEnd();
     }
-    C3Di_RenderQueueWaitDone();
     DrainGxQueueNow();
     WaitPresentLatched();
     for (int i = 0; i < MAX_PRESENT_WAITS && gspIsPresentPending(GFX_BOTTOM); i++)
@@ -11272,6 +11385,8 @@ void PortRenderOnResumeFrame()
             ApplyStereoModeBeforeFrame();
     }
     InvalidateFarState(mainContext);
+    if (worldUniforms.stereoParams >= 0)
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, worldUniforms.stereoParams, 0.0f, 0.0f, 0.0f, 0.0f);
     mainContext.activeProgram = PROGRAM_NONE;
     mainContext.projectionProgram = PROGRAM_NONE;
     im2dProjectionOffscreen = false;

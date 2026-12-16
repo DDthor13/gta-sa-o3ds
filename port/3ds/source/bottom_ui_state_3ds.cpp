@@ -939,8 +939,8 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
     case PORT_MENU_ITEM_VFX_STENCIL_SHADOWS:
         outDesc->screenTitle = "ADVANCED EFFECTS";
         outDesc->optionTitle = "STENCIL SHADOWS";
-        outDesc->body = "Casts dynamic volume shadows from nearby vehicles and buildings. Heavy GPU fill-rate cost; intended for 20 FPS mode. Default: Off.";
-        outDesc->badges = PORT_MENU_BADGE_20FPS;
+        outDesc->body = "Casts dynamic volume shadows from nearby vehicles and buildings. Heavy GPU cost; intended for 20 FPS mode. Skipped automatically in Stereoscopic 3D. Default: Off.";
+        outDesc->badges = PORT_MENU_BADGE_20FPS | PORT_MENU_BADGE_2D_ONLY;
         break;
     case PORT_MENU_ITEM_VFX_WORLD_REFLECTIONS:
         outDesc->screenTitle = "ADVANCED EFFECTS";

@@ -49,6 +49,7 @@
 #include "update_stage_3ds.h"
 extern bool PortRenderFarCanSubmitAtomic();
 extern void PortRenderFarPauseRecording(bool paused);
+extern bool PortPipeCanQueueFarAtomic(RpAtomic *atomic);
 extern int PortPipeTryQueueFarLodAtomic(RpAtomic *atomic, bool cullBackface);
 #ifdef GTASA_3DS_COUNTERS
 extern void PortPipeAccountFarLodAtomic(RpAtomic *atomic, bool cullBackface);
@@ -484,31 +485,53 @@ static void PortBuildFadingModelFilter(uint32 fadingBits[8])
     }
 }
 
-// Try submitting a static far-LOD building directly through a compact far atomic record.
-static bool PortTrySubmitFarLodEntity(CEntity *pEntity, const uint32 fadingBits[8])
+// Return the default atomic if a static building is safe for compact submission.
+static RpAtomic *PortGetEligibleStaticBuildingAtomic(CEntity *pEntity)
 {
-    if (!PortRenderFarCanSubmitAtomic() || !pEntity->GetIsTypeBuilding())
-        return false;
+    if (!pEntity->GetIsTypeBuilding())
+        return NULL;
     if (pEntity->m_nFlags.bLightObject || pEntity->m_nFlags.bHasRoadsignText || pEntity->m_nFlags.bDrawLast ||
-        pEntity->m_nFlags.bUnderwater || pEntity->m_nFlags.bRenderDamaged)
-        return false;
+        pEntity->m_nFlags.bUnderwater || pEntity->m_nFlags.bRenderDamaged || pEntity->m_nFlags.bDistanceFade ||
+        pEntity->m_nFlags.bIsTempBuilding || pEntity->m_nFlags.bIsProcObject)
+        return NULL;
     RwObject *pRwObject = pEntity->GetRwObject();
     if (!pRwObject || RwObjectGetType(pRwObject) != rpATOMIC)
-        return false;
+        return NULL;
     const uint32 modelIndex = pEntity->GetModelIndex();
     if (modelIndex == MI_JELLYFISH || modelIndex == MI_JELLYFISH01 || modelIndex == MI_GRASSHOUSE)
-        return false;
-    if ((fadingBits[(modelIndex & 255u) >> 5] & (1u << (modelIndex & 31u))) != 0u)
-        return false;
+        return NULL;
     CBaseModelInfo *pModelInfo = CModelInfo::GetModelInfo(modelIndex);
-    if (pModelInfo && pModelInfo->GetRwModelType() == rpATOMIC)
-    {
-        CAtomicModelInfo *pAtomicModel = pModelInfo->AsAtomicModelInfoPtr();
-        if (pAtomicModel && pAtomicModel->GetIsTag() && !pAtomicModel->GetIsUpgrade())
-            return false;
-    }
+    if (!pModelInfo || pModelInfo->GetRwModelType() != rpATOMIC)
+        return NULL;
+    if (pModelInfo->IsDynamic() || pModelInfo->GetDrawLast() || pModelInfo->GetDrawAdditive() ||
+        pModelInfo->GetDontWriteZBuffer() || pModelInfo->AsDamageAtomicModelInfoPtr() != NULL)
+        return NULL;
+    CAtomicModelInfo *pAtomicModel = pModelInfo->AsAtomicModelInfoPtr();
+    if (pAtomicModel && pAtomicModel->GetIsTag() && !pAtomicModel->GetIsUpgrade())
+        return NULL;
     RpAtomic *pAtomic = (RpAtomic *)pRwObject;
     if (pAtomic->renderCallBack != AtomicDefaultRenderCallBack)
+        return NULL;
+    return pAtomic;
+}
+
+// Check whether a static building can be deferred into the compact far stream.
+static bool PortIsEligibleStaticBuilding(CEntity *pEntity)
+{
+    RpAtomic *pAtomic = PortGetEligibleStaticBuildingAtomic(pEntity);
+    return pAtomic != NULL && PortPipeCanQueueFarAtomic(pAtomic);
+}
+
+// Try submitting a static building or far LOD through a compact atomic record.
+static bool PortTrySubmitFarLodEntity(CEntity *pEntity, const uint32 fadingBits[8])
+{
+    if (!PortRenderFarCanSubmitAtomic())
+        return false;
+    RpAtomic *pAtomic = PortGetEligibleStaticBuildingAtomic(pEntity);
+    if (!pAtomic)
+        return false;
+    const uint32 modelIndex = pEntity->GetModelIndex();
+    if ((fadingBits[(modelIndex & 255u) >> 5] & (1u << (modelIndex & 31u))) != 0u)
         return false;
     int result = PortPipeTryQueueFarLodAtomic(pAtomic, pEntity->m_nFlags.bBackfaceCulled != 0);
     if (result == 0)
@@ -586,11 +609,15 @@ void CRenderer::RenderEverythingBarRoads()
         RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void *)140);
 
 #ifdef PLATFORM_3DS
-    // Defer opaque pedestrians until after static geometry to minimize GPU shader program switches.
+    // Defer opaque pedestrians and static buildings to batch shader and background work.
     const int32 MAX_BATCHED_PEDS = 128;
     CEntity *batchedPeds[MAX_BATCHED_PEDS];
     int32 batchedPedCount = 0;
     bool batchOpaquePeds = !PortRenderStereoActive() && PortVfxGetGpuSkinning();
+    static const int32 MAX_BATCHED_BUILDINGS = 256;
+    CEntity *batchedBuildings[MAX_BATCHED_BUILDINGS];
+    int32 batchedBuildingCount = 0;
+    bool batchStaticBuildings = !PortRenderStereoActive() && !CPostEffects::IsVisionFXActive();
 #endif
 
     for (int32 i = 0; i < ms_nNoOfVisibleEntities; i++)
@@ -644,6 +671,12 @@ void CRenderer::RenderEverythingBarRoads()
             batchedPeds[batchedPedCount++] = pEntity;
             continue;
         }
+        if (batchStaticBuildings && batchedBuildingCount < MAX_BATCHED_BUILDINGS &&
+            PortIsEligibleStaticBuilding(pEntity))
+        {
+            batchedBuildings[batchedBuildingCount++] = pEntity;
+            continue;
+        }
 #endif
 
         RenderOneNonRoad(pEntity);
@@ -653,14 +686,21 @@ void CRenderer::RenderEverythingBarRoads()
     }
 
 #ifdef PLATFORM_3DS
-    for (int32 i = 0; i < batchedPedCount; i++)
+    PortRenderFarBegin();
+    int32 visibleLods = PortDrawPassOn(PORT_PASS_FAR) ? ms_nNoOfVisibleLods : 0;
+    const bool farAtomicFastPath =
+        (batchedBuildingCount > 0 || visibleLods > 0) && PortRenderFarCanSubmitAtomic() &&
+        !CPostEffects::IsVisionFXActive();
+    uint32 fadingModelBits[8];
+    if (farAtomicFastPath)
+        PortBuildFadingModelFilter(fadingModelBits);
+    for (int32 i = 0; i < batchedBuildingCount; i++)
     {
-        RenderOneNonRoad(batchedPeds[i]);
+        if (farAtomicFastPath && PortTrySubmitFarLodEntity(batchedBuildings[i], fadingModelBits))
+            continue;
+        RenderOneNonRoad(batchedBuildings[i]);
         PortRenderPartPoint();
     }
-#endif
-
-#ifdef PLATFORM_3DS
     unsigned long long cameraSpan = PortVisibilitySpanBegin(PORT_SPAN_CAMERA);
 #endif
     float oldZShift = Scene.camera->zShift;
@@ -668,17 +708,7 @@ void CRenderer::RenderEverythingBarRoads()
     Scene.camera->zShift += gfLodZShift;
     RwCameraBeginUpdate(Scene.camera);
 #ifdef PLATFORM_3DS
-    PortRenderFarBegin();
     PortVisibilitySpanEnd(PORT_SPAN_CAMERA, cameraSpan);
-#endif
-
-#ifdef PLATFORM_3DS
-    int32 visibleLods = PortDrawPassOn(PORT_PASS_FAR) ? ms_nNoOfVisibleLods : 0;
-    const bool farAtomicFastPath =
-        visibleLods > 0 && PortRenderFarCanSubmitAtomic() && !CPostEffects::IsVisionFXActive();
-    uint32 fadingModelBits[8];
-    if (farAtomicFastPath)
-        PortBuildFadingModelFilter(fadingModelBits);
     for (int32 i = 0; i < visibleLods; i++)
     {
         if (farAtomicFastPath && PortTrySubmitFarLodEntity(ms_aVisibleLodPtrs[i], fadingModelBits))
@@ -702,6 +732,12 @@ void CRenderer::RenderEverythingBarRoads()
     RwCameraBeginUpdate(Scene.camera);
 #ifdef PLATFORM_3DS
     PortVisibilitySpanEnd(PORT_SPAN_CAMERA, cameraSpan);
+    // Render deferred GPU-skinned pedestrians while Core 2 builds the offloaded far list.
+    for (int32 i = 0; i < batchedPedCount; i++)
+    {
+        RenderOneNonRoad(batchedPeds[i]);
+        PortRenderPartPoint();
+    }
 #endif
 }
 

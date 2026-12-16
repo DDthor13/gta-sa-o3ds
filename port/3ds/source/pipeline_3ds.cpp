@@ -3627,40 +3627,85 @@ void PortPipeGetFarInstanceView(const void *opaque, PortFarInstanceView *out)
     out->normals = instance->normals;
 }
 
-// Queue an eligible static far-LOD atomic directly into the compact far stream.
-int PortPipeTryQueueFarLodAtomic(RpAtomic *atomic, bool cullBackface)
+// Validate that an atomic is an instanced static mesh eligible for compact far records.
+static bool ResolveStaticFarAtomic(RpAtomic *atomic, const NodeData **dataOut, RpGeometry **geomOut,
+                                   RwFrame **frameOut, RwResEntry **entryOut, const GeometryInstance **instOut)
 {
-    if (!atomic || !PortRenderFarCanSubmitAtomic() || atomic == wheelLeader)
-        return PORT_FAR_ATOMIC_REJECTED;
+    if (!atomic || atomic == wheelLeader)
+        return false;
     RxPipeline *pipeline = atomic->pipeline;
     if (!pipeline)
         pipeline = RXPIPELINEGLOBAL(currentAtomicPipeline);
     if (!pipeline || pipeline->numNodes != 1 || pipeline->entryPoint != 0 || !pipeline->nodes)
-        return PORT_FAR_ATOMIC_REJECTED;
+        return false;
     const RxPipelineNode *node = &pipeline->nodes[0];
     if (node->nodeDef != RxNodeDefinitionGetD3D9AtomicAllInOne() || node->numOutputs != 0)
-        return PORT_FAR_ATOMIC_REJECTED;
+        return false;
     const NodeData *data = (const NodeData *)node->privateData;
-    if (data && data->callback != NULL)
-        return PORT_FAR_ATOMIC_REJECTED;
+    if (data) {
+        if (data->callback != NULL || data->texCoords1)
+            return false;
+        if (data->render != PORT_ATOMIC_RENDER_DEFAULT && data->render != PORT_ATOMIC_RENDER_BUILDING &&
+            data->render != PORT_ATOMIC_RENDER_BUILDING_DN)
+            return false;
+    }
     RpGeometry *geometry = RpAtomicGetGeometry(atomic);
     if (!geometry || geometry->numVertices <= 0 || !geometry->mesh || !geometry->mesh->numMeshes)
-        return PORT_FAR_ATOMIC_REJECTED;
+        return false;
     if ((geometry->flags & rpGEOMETRYNATIVE) || RpGeometryGetNumMorphTargets(geometry) != 1 ||
         RpSkinGeometryGetSkin(geometry) != NULL || geometry->lockedSinceLastInst != 0)
-        return PORT_FAR_ATOMIC_REJECTED;
+        return false;
     RwFrame *frame = RpAtomicGetFrame(atomic);
     if (!frame)
-        return PORT_FAR_ATOMIC_REJECTED;
+        return false;
     RwResEntry *entry = geometry->repEntry;
     if (!entry)
-        return PORT_FAR_ATOMIC_REJECTED;
+        return false;
     const GeometryInstance *instance = (const GeometryInstance *)(entry + 1);
     if (instance->serialNumber != geometry->mesh->serialNum || !instance->storage || !instance->vertices ||
         !instance->indices || !instance->vertexPhysAddr || !instance->indicesPhysAddr || !instance->numMeshes ||
         instance->isSkinned || instance->wheelCount != 0 || instance->hasMatFxEnv)
-        return PORT_FAR_ATOMIC_REJECTED;
+        return false;
     if (RpMatFXAtomicQueryEffects(atomic) != 0)
+        return false;
+    const MeshInstance *meshes = (const MeshInstance *)(instance + 1);
+    for (RwUInt16 i = 0; i < instance->numMeshes; i++) {
+        RpMaterial *mat = meshes[i].material;
+        if (!mat)
+            continue;
+        if ((CBMATFX_GET_PASS_CFG(mat) & CBMATFX_PASS_BITS) != 0 ||
+            RpMatFXMaterialGetEffects(mat) != rpMATFXEFFECTNULL || RpMaterialUVAnimExists(mat))
+            return false;
+    }
+    if (dataOut)
+        *dataOut = data;
+    if (geomOut)
+        *geomOut = geometry;
+    if (frameOut)
+        *frameOut = frame;
+    if (entryOut)
+        *entryOut = entry;
+    if (instOut)
+        *instOut = instance;
+    return true;
+}
+
+bool PortPipeCanQueueFarAtomic(RpAtomic *atomic)
+{
+    return ResolveStaticFarAtomic(atomic, NULL, NULL, NULL, NULL, NULL);
+}
+
+// Queue an eligible static far-LOD atomic directly into the compact far stream.
+int PortPipeTryQueueFarLodAtomic(RpAtomic *atomic, bool cullBackface)
+{
+    if (!PortRenderFarCanSubmitAtomic())
+        return PORT_FAR_ATOMIC_REJECTED;
+    const NodeData *data = NULL;
+    RpGeometry *geometry = NULL;
+    RwFrame *frame = NULL;
+    RwResEntry *entry = NULL;
+    const GeometryInstance *instance = NULL;
+    if (!ResolveStaticFarAtomic(atomic, &data, &geometry, &frame, &entry, &instance))
         return PORT_FAR_ATOMIC_REJECTED;
 
     if (entry->link.next != NULL)
@@ -4354,22 +4399,13 @@ bool PortGeoCacheBuildAtomic(int modelIndex, const uint8_t *buffer, uint32_t buf
     pGeom->morphTarget[0].boundingSphere.center.z = info.sphere[2];
     pGeom->morphTarget[0].boundingSphere.radius = info.sphere[3];
 
-    uint32_t dnBytes = 0;
     if ((info.flags & GeoCache::ENTRY_NIGHT_COLOURS) != 0 &&
         CCustomBuildingDNPipeline::ms_extraVertColourPluginOffset > 0) {
-        RwRGBA *sentinel = (RwRGBA *)CMemoryMgr::Malloc(sizeof(RwRGBA), 0);
-        if (!sentinel) {
-            RpGeometryDestroy(pGeom);
-            linearFree(storage);
-            free(heapGroups);
-            return false;
-        }
-        memset(sentinel, 0, sizeof(RwRGBA));
+        RwRGBA *sentinel = PortPipeSharedNightColSentinel();
         CDNGeomExtension *dnExt =
             (CDNGeomExtension *)((uint8 *)pGeom + CCustomBuildingDNPipeline::ms_extraVertColourPluginOffset);
         dnExt->m_pNightColTable = sentinel;
         pGeom->preLitLum = sentinel;
-        dnBytes = sizeof(RwRGBA);
     }
 
     for (uint32_t g = 0; g < view.groupCount; g++) {
@@ -4434,33 +4470,25 @@ bool PortGeoCacheBuildAtomic(int modelIndex, const uint8_t *buffer, uint32_t buf
         return false;
     }
 
-    RwInt32 instanceBytes = (RwInt32)(sizeof(GeometryInstance) + view.groupCount * sizeof(MeshInstance));
-    size_t entryAllocBytes = sizeof(RwResEntry) + (size_t)instanceBytes;
-    RwResEntry *entry = (RwResEntry *)RwMalloc(entryAllocBytes, rwID_GEOMETRYMODULE | rwMEMHINTDUR_EVENT);
-    RpAtomic *pAtomic = entry ? RpAtomicCreate() : NULL;
+    RpAtomic *pAtomic = RpAtomicCreate();
     RwFrame *pFrame = pAtomic ? RwFrameCreate() : NULL;
-    if (!entry || !pAtomic || !pFrame) {
+    RwInt32 instanceBytes = (RwInt32)(sizeof(GeometryInstance) + view.groupCount * sizeof(MeshInstance));
+    RwResEntry *entry =
+        (pAtomic && pFrame) ? RwResourcesAllocateResEntry(pGeom, &pGeom->repEntry, instanceBytes, DestroyInstance)
+                            : NULL;
+    if (!entry) {
         if (pFrame)
             RwFrameDestroy(pFrame);
         if (pAtomic)
             RpAtomicDestroy(pAtomic);
-        if (entry)
-            RwFree(entry);
         RpGeometryDestroy(pGeom);
         linearFree(storage);
         free(heapGroups);
         return false;
     }
 
-    memset(entry, 0, entryAllocBytes);
-    entry->link.next = NULL;
-    entry->link.prev = NULL;
-    entry->size = instanceBytes;
-    entry->owner = pGeom;
-    entry->ownerRef = &pGeom->repEntry;
-    entry->destroyNotify = DestroyInstance;
-
     GeometryInstance *inst = (GeometryInstance *)(entry + 1);
+    memset(inst, 0, (size_t)instanceBytes);
     inst->storage = storage;
     inst->bytes = view.blockBytes;
     inst->vertices = storage;
@@ -4502,8 +4530,7 @@ bool PortGeoCacheBuildAtomic(int modelIndex, const uint8_t *buffer, uint32_t buf
     }
     free(heapGroups);
 
-    // Transfer linear block ownership to repEntry so destruction releases GPU storage.
-    pGeom->repEntry = entry;
+    // RwResourcesAllocateResEntry already attached repEntry; record linear storage ownership now.
     pGeom->lockedSinceLastInst = 0;
     PortRenderGeometryAlloc(view.blockBytes);
 
@@ -4517,7 +4544,7 @@ bool PortGeoCacheBuildAtomic(int modelIndex, const uint8_t *buffer, uint32_t buf
 
     uint32_t heapBytes = (uint32_t)(sizeof(RpAtomic) + sizeof(RpGeometry) + sizeof(RpMorphTarget) + sizeof(RwFrame) +
                                     meshHeaderBytes + view.groupCount * (sizeof(RpMaterial *) + sizeof(RpMaterial)) +
-                                    entryAllocBytes + dnBytes + effectHeapBytes);
+                                    effectHeapBytes);
     if (outHeapBytes)
         *outHeapBytes = heapBytes;
     if (outBlockBytes)

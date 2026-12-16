@@ -698,12 +698,13 @@ void CheckMenuDescriptionsAndWrap()
     CHECK(desc.badges == PORT_MENU_BADGE_RESTART);
     CHECK(strstr(desc.body, "32-bit") != NULL);
 
-    // 20 FPS-only advanced effects option carries the 20 FPS ONLY badge.
+    // Stencil shadows carries both the 20 FPS ONLY and 2D ONLY badges.
     PortBottomDescribeMenuOption(PORT_MENU_ITEM_VFX_STENCIL_SHADOWS, false, false, &desc);
     CHECK(desc.hasContent);
     CHECK(strcmp(desc.screenTitle, "ADVANCED EFFECTS") == 0);
-    CHECK(desc.badges == PORT_MENU_BADGE_20FPS);
+    CHECK(desc.badges == (uint32_t)(PORT_MENU_BADGE_20FPS | PORT_MENU_BADGE_2D_ONLY));
     CHECK(strstr(desc.body, "20 FPS") != NULL);
+    CHECK(strstr(desc.body, "Skipped automatically in Stereoscopic 3D.") != NULL);
 
     // All 2D-only advanced effects options carry the 2D ONLY badge under ADVANCED EFFECTS.
     const PortBottomMenuItemId twoDAdvEffects[] = {

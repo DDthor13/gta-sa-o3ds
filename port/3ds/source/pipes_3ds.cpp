@@ -263,6 +263,9 @@ RpAtomic *CCustomBuildingDNPipeline::CustomPipeAtomicSetup(RpAtomic *pAtomic)
     return pAtomic;
 }
 
+// Shared zeroed night-colour sentinel for cached geometries whose colours live in GPU buffers.
+static RwRGBA s_sharedNightColSentinel = {0, 0, 0, 0};
+
 void *CCustomBuildingDNPipeline::pluginExtraVertColourConstructorCB(void *object, RwInt32, RwInt32)
 {
     if (ms_extraVertColourPluginOffset > 0)
@@ -274,11 +277,13 @@ void *CCustomBuildingDNPipeline::pluginExtraVertColourDestructorCB(void *object,
 {
     CDNGeomExtension *extension = DNGEOMEXTENSION(object);
     if (extension->m_pNightColTable) {
-        CMemoryMgr::Free(extension->m_pNightColTable);
+        if (extension->m_pNightColTable != &s_sharedNightColSentinel)
+            CMemoryMgr::Free(extension->m_pNightColTable);
         extension->m_pNightColTable = NULL;
     }
     if (extension->m_pDayColTable) {
-        CMemoryMgr::Free(extension->m_pDayColTable);
+        if (extension->m_pDayColTable != &s_sharedNightColSentinel)
+            CMemoryMgr::Free(extension->m_pDayColTable);
         extension->m_pDayColTable = NULL;
     }
     return object;
@@ -289,6 +294,8 @@ RwStream *CCustomBuildingDNPipeline::pluginExtraVertColourStreamWriteCB(RwStream
 {
     const RpGeometry *geometry = (const RpGeometry *)pData;
     const RwRGBA *night = DNGEOMEXTENSION(geometry)->m_pNightColTable;
+    if (night == &s_sharedNightColSentinel)
+        night = NULL;
     RwUInt32 present = night != NULL;
     RwStreamWrite(pStream, &present, sizeof(present));
     if (night)
@@ -369,9 +376,15 @@ void nvcClump(RpClump *, RwBool)
 {
 }
 
+RwRGBA *PortPipeSharedNightColSentinel()
+{
+    return &s_sharedNightColSentinel;
+}
+
 const RwRGBA *PortPipeNightColours(const RpGeometry *geometry)
 {
-    return (const RwRGBA *)CCustomBuildingDNPipeline::GetExtraVertColourPtr((RpGeometry *)geometry);
+    const RwRGBA *night = (const RwRGBA *)CCustomBuildingDNPipeline::GetExtraVertColourPtr((RpGeometry *)geometry);
+    return night == &s_sharedNightColSentinel ? NULL : night;
 }
 
 RwReal PortPipeDayNightBalance()

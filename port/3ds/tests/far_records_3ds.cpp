@@ -181,6 +181,12 @@ struct CompactAtomicPayload {
     uint8_t pad;
 };
 
+struct ProjectionPayload {
+    float projection[16];
+    float fogScale;
+    float fogOffset;
+};
+
 static void CheckCompactAtomicRecords()
 {
     uint8_t storage[256];
@@ -226,12 +232,57 @@ static void CheckCompactAtomicRecords()
     CHECK(!PortFarRecordsRead(records, &cursor, &tag, &data, &bytes));
 }
 
+static void CheckProjectionRecord()
+{
+    CHECK(sizeof(ProjectionPayload) == 72);
+    uint8_t storage[320];
+    PortFarRecords records = {storage, sizeof(storage), 0};
+    CompactAtomicPayload a;
+    memset(&a, 0, sizeof(a));
+    a.instance = (const void *)0x11223340u;
+    a.model[0][0] = 1.0f;
+    a.model[1][1] = 1.0f;
+    a.model[2][2] = 1.0f;
+    a.dayNightBalance = 0.5f;
+    a.cullMode = 2;
+    a.drawClass = 2;
+    a.flags = 0x07;
+
+    ProjectionPayload proj;
+    for (int i = 0; i < 16; i++)
+        proj.projection[i] = (float)(i + 1) * 0.25f;
+    proj.fogScale = 0.005f;
+    proj.fogOffset = -0.75f;
+
+    CompactAtomicPayload b = a;
+    b.instance = (const void *)0x44556670u;
+    b.position[2] = 42.5f;
+
+    // Tag 6 matches FAR_RECORD_PROJECTION with 72-byte projection and fog payload.
+    CHECK(PortFarRecordsAppend(records, 5, &a, sizeof(a)));
+    CHECK(PortFarRecordsAppend(records, 6, &proj, sizeof(proj)));
+    CHECK(PortFarRecordsAppend(records, 5, &b, sizeof(b)));
+    CHECK(records.used == 2 * PortFarRecordSize(sizeof(a)) + PortFarRecordSize(sizeof(proj)));
+
+    size_t cursor = 0;
+    uint32_t tag = 0, bytes = 0;
+    const void *data = NULL;
+    CHECK(PortFarRecordsRead(records, &cursor, &tag, &data, &bytes));
+    CHECK(tag == 5 && bytes == sizeof(a) && memcmp(data, &a, sizeof(a)) == 0);
+    CHECK(PortFarRecordsRead(records, &cursor, &tag, &data, &bytes));
+    CHECK(tag == 6 && bytes == sizeof(proj) && memcmp(data, &proj, sizeof(proj)) == 0);
+    CHECK(PortFarRecordsRead(records, &cursor, &tag, &data, &bytes));
+    CHECK(tag == 5 && bytes == sizeof(b) && memcmp(data, &b, sizeof(b)) == 0);
+    CHECK(!PortFarRecordsRead(records, &cursor, &tag, &data, &bytes));
+}
+
 int main()
 {
     CheckRecordsBuffer();
     CheckListModePolicies();
     CheckRecordingEligibility();
     CheckCompactAtomicRecords();
+    CheckProjectionRecord();
     printf("far_records_3ds: ok\n");
     return 0;
 }
