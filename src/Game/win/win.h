@@ -28,6 +28,7 @@ typedef struct
 #define IDC_EXIT 1002  // real name unknown
 #define IDC_RENDERER_LIST 1003  // real name unknown: the non-matching builds' only
 #define IDC_RENDERER_NOTE 1007  // real name unknown: the non-matching builds' only
+#define IDC_SKIP_DEVICE_WINDOW 1008  // real name unknown: the non-matching builds' only, the "Don't ask again" box
 // the most subsystems (monitors) the dialog lists
 #define MAX_SUBSYSTEMS 16  // real name unknown
 // a video mode the game offers: at least 640 x 480 (PC also wanted a height to width ratio of 4:3, 5:4, 5:3 or 16:10

@@ -601,6 +601,17 @@ bool PortFrontendDrawHelperText(CMenuManager *menu, char *passedHelper)
     case HELPER_SAVED_STATS:
         CFont::PrintStringFromBottom(footerX, footerY, TheText.Get("FET_STS"));
         break;
+    case HELPER_SAVE_STATS_FAILED:
+    {
+        char *text = TheText.Get("FET_STF");
+        if (!text || text[0] == '\0')
+        {
+            AsciiToGxtChar("FAILED TO SAVE STATS.", gGxtString);
+            text = gGxtString;
+        }
+        CFont::PrintStringFromBottom(footerX, footerY, text);
+        break;
+    }
     case HELPER_APPLY:
         CFont::PrintStringFromBottom(footerX, footerY, TheText.Get("FET_APP"));
         break;

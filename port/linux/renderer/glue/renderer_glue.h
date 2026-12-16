@@ -42,15 +42,19 @@ bool PortRendererSwapMailbox();
 // flags): its backend waits, on the render queue's thread after the present, until that frame is on screen or it
 // gives up, then calls PortRendererPresentShown once, with whether it was seen and whether it was shown at its slot
 // for the frame limit (timed: Vulkan's VK_EXT_present_timing, the limit below the refresh). The main thread's
-// PortRendererWaitForPresent (osw's WaitForFrameLimit, before a frame's work) passes the setting and the frame limit
-// (0 none), which goes with the next paced swap (PortRendererSwapLimit), and waits for every paced swap it queued: 0
-// at once with nothing paced or when the last one wasn't seen, 1 when it was seen on screen, 2 when it was also timed
-// (the display keeps the limit, and the timer only bounds it)
+// PortRendererWaitForPresent (osw's WaitForFrameLimit, before a frame's work) passes the setting, the frame limit
+// (0 none), which goes with the next paced swap (PortRendererSwapLimit), and the display's refresh (0 unknown: 60);
+// only a limit the display can keep frame for frame is paced (the refresh or above it, uncapped, or the refresh over a
+// whole number: rwmbr_os.cpp's PacedLimit). It waits for every paced swap it queued: 0 at once with nothing paced or
+// when the last one wasn't seen, 1 when it was seen on screen, 2 when it was also timed (the display keeps the limit,
+// and the timer only bounds it). The backend's wait is for the swap's own frame, or at the swap's lag 1
+// (PortRendererSwapLag: frames missing their refresh at lag 0) for the frame before it, and says when it was seen
 void PortRendererSetPresentWait(bool supported);
 bool PortRendererSwapPaced();
 int PortRendererSwapLimit();
-void PortRendererPresentShown(bool seen, bool timed);
-int PortRendererWaitForPresent(bool on, int limit);
+int PortRendererSwapLag();
+void PortRendererPresentShown(bool seen, bool timed, unsigned long long seenAt);
+int PortRendererWaitForPresent(bool on, int limit, int refresh);
 unsigned PortRendererGetGammaRamp(unsigned char *table, bool *identity);
 // on the GL thread: binds the back buffer's framebuffer (made on the first call)
 void PortRendererBindBackBuffer();
@@ -65,7 +69,7 @@ void PortRendererBlitFromBackBuffer(int srcX0, int srcY0, int srcX1, int srcY1, 
 // a mask of the counts themselves (1, 2, 4, 8, 16, as VkSampleCountFlags' bits), set by the backend once its device is
 // open; the count PC's Antialiasing setting chose (render_null.cpp's RwD3D9EngineSetMultiSamplingLevels), which the
 // back buffer takes from the next swap on ($GTASA_PORT_MSAA overrides it, a test's); and the port's FXAA at the swap
-// (render_null.cpp reads settings.ini's FXAA, the Windows exe's registry value; $GTASA_PORT_FXAA overrides it), off by
+// (render_null.cpp reads sa.ini's FXAA; $GTASA_PORT_FXAA overrides it), off by
 // default
 void PortRendererSetSampleCounts(unsigned counts);
 unsigned PortRendererSampleCounts();

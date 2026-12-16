@@ -1,36 +1,24 @@
-// Settings in an ini file where the Windows game uses the registry (platform.h), in the port's user folder (paths.cpp).
+// The settings osw.cpp keeps in the registry (platform.h), kept in sa.ini as the Windows exes keep them (#5664,
+// src/Game/Core/UserSettings.cpp): the registry's names (osw_linux.cpp's ReadRegistryValue and WriteRegistryString,
+// and the port's own values: Renderer, Display, VideoMode, RendererNote...) stand for sa.ini's keys.
 //
-// osw.cpp keeps its values under HKCU\SOFTWARE\Rockstar North Ltd\GTA:San Andreas (OpenSettingsRegistryKey, and
-// ReadRegistryValue / WriteRegistryString / WriteRegistryDword on top of it), and reads the user's documents folder
-// from Explorer's "Shell Folders" key (InitUserDirectories). Here the first is settings.ini's [GTA:San Andreas]
-// section and the second is the user folder itself (paths.cpp). The file is plain "name=value" lines under
-// "[section]" headers, rewritten whole on each change: the game sets a handful of values, rarely.
+// Before sa.ini, the port kept them in settings.ini in the user folder (paths.cpp): plain "name=value" lines under
+// "[GTA:San Andreas]", osw.cpp's registry key. It's read once, for sa.ini's import at the first start with no sa.ini
+// (LegacySettingsRead), and left as it is.
 #include "platform.h"
 
-#ifdef PLATFORM_3DS
-#include <windows.h>
-#include <unistd.h>
-#endif
+#include "../../../src/Game/Core/UserSettings.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include <map>
 #include <string>
 
 // the compat header's renames: this file works on real paths
 #undef fopen
 
 namespace {
-
-typedef std::map<std::string, std::string> Section;
-typedef std::map<std::string, Section> Ini;
-
-bool loaded;
-Ini settings;
-
-std::string SettingsPath() { return std::string(PortUserDirectory()) + "/settings.ini"; }
 
 std::string Trim(const std::string &text)
 {
@@ -41,12 +29,12 @@ std::string Trim(const std::string &text)
     return text.substr(first, last - first + 1);
 }
 
-void Load()
+}  // namespace
+
+// settings.ini's [GTA:San Andreas] values, in the file's order
+void LegacySettingsRead(std::vector<CLegacySetting> *settings)
 {
-    if (loaded)
-        return;
-    loaded = true;
-    FILE *file = fopen(SettingsPath().c_str(), "r");
+    FILE *file = fopen((std::string(PortUserDirectory()) + "/settings.ini").c_str(), "r");
     if (!file)
         return;
     char line[1024];
@@ -61,54 +49,30 @@ void Load()
             continue;
         }
         size_t equals = text.find('=');
-        if (equals != std::string::npos)
-            settings[section][Trim(text.substr(0, equals))] = Trim(text.substr(equals + 1));
+        if (equals == std::string::npos || section != "GTA:San Andreas")
+            continue;
+        CLegacySetting setting;
+        setting.name = Trim(text.substr(0, equals));
+        setting.value = Trim(text.substr(equals + 1));
+        // the last of a name given twice, as the old reader's map had it
+        bool replaced = false;
+        for (size_t i = 0; i < settings->size(); i++) {
+            if ((*settings)[i].name == setting.name) {
+                (*settings)[i].value = setting.value;
+                replaced = true;
+            }
+        }
+        if (!replaced)
+            settings->push_back(setting);
     }
     fclose(file);
 }
 
-void Save()
-{
-    std::string path = SettingsPath();
-#ifdef PLATFORM_3DS
-    std::string temporary = path + ".tmp";
-#else
-    std::string temporary = path + ".new";
-#endif
-    FILE *file = fopen(temporary.c_str(), "w");
-    if (!file)
-        return;
-    fputs("; GTA: San Andreas port settings\n", file);
-    for (Ini::const_iterator section = settings.begin(); section != settings.end(); ++section) {
-        fprintf(file, "\n[%s]\n", section->first.c_str());
-        for (Section::const_iterator value = section->second.begin(); value != section->second.end(); ++value)
-            fprintf(file, "%s=%s\n", value->first.c_str(), value->second.c_str());
-    }
-#ifdef PLATFORM_3DS
-    bool whole = ferror(file) == 0;
-    whole = fclose(file) == 0 && whole;
-    if (!whole || !MoveFileExA(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-        unlink(temporary.c_str());
-#else
-    fclose(file);
-    rename(temporary.c_str(), path.c_str());
-#endif
-}
-
-}  // namespace
-
+// The section is the registry key's ("GTA:San Andreas", the only one): the name alone says which of sa.ini's keys it is
 bool PortSettingsGetString(const char *section, const char *name, char *value, unsigned size)
 {
-    Load();
-    Ini::const_iterator found = settings.find(section);
-    if (found == settings.end())
-        return false;
-    Section::const_iterator entry = found->second.find(name);
-    if (entry == found->second.end() || size == 0)
-        return false;
-    strncpy(value, entry->second.c_str(), size - 1);
-    value[size - 1] = '\0';
-    return true;
+    (void)section;
+    return UserSettingsGetNamed(name, value, size);
 }
 
 bool PortSettingsGetInt(const char *section, const char *name, int *value)
@@ -122,9 +86,8 @@ bool PortSettingsGetInt(const char *section, const char *name, int *value)
 
 void PortSettingsSetString(const char *section, const char *name, const char *value)
 {
-    Load();
-    settings[section][name] = value;
-    Save();
+    (void)section;
+    UserSettingsSetNamed(name, value);
 }
 
 void PortSettingsSetInt(const char *section, const char *name, int value)

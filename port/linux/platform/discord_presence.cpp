@@ -16,7 +16,7 @@
 //   connects, retries every 20 seconds while Discord isn't there, and sends the activity only when it changed and at
 //   most once every 15 seconds (Discord's limit is 5 updates in 20 seconds), so a change in between waits and the
 //   latest one goes. Without Discord nothing is written anywhere; GTASA_PORT_TRACE traces it on stderr.
-// - **The switch:** settings.ini's (the Windows registry's) DiscordPresence, 1 on (the default; written when missing,
+// - **The switch:** sa.ini's DiscordPresence ([Game], #5664), 1 on (the default; written when missing,
 //   so it's there to find) or 0 off, and Display Setup > Advanced's Discord Presence row (Frontend.cpp,
 //   Frontend_PC.cpp). Off clears the activity and closes the connection; the game's end (rsTERMINATE) clears it too.
 #ifdef _WIN32
@@ -575,7 +575,7 @@ static void *WorkerEntry(void *)
 
 // ---- the switch -----------------------------------------------------------------------------------------------------
 
-static int8 ChosenPresence = -1;  // the registry's, read once
+static int8 ChosenPresence = -1;  // sa.ini's, read once
 
 bool8 GetDiscordPresence()
 {

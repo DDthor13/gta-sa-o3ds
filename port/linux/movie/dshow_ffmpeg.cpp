@@ -18,6 +18,9 @@
 //
 // Without a sound device (the null audio build, no OpenAL device, or no audio stream) the clock is the system's
 // monotonic one.
+//
+// FFmpeg is loaded at run time (platform/ffmpeg_runtime.h, #5663): without it, CoCreateInstance makes no graph, as
+// stubs/movie_null.cpp's, and the movies are skipped.
 #include "../platform/platform.h"
 
 #include <windows.h>
@@ -34,6 +37,7 @@ extern "C" {
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
 }
+#include "../platform/ffmpeg_runtime.h"  // after FFmpeg's: its functions are loaded at run time
 
 #include <deque>
 #include <stdio.h>
@@ -619,7 +623,7 @@ private:
 extern "C" HRESULT WINAPI CoCreateInstance(REFCLSID clsid, IUnknown *, DWORD, REFIID iid, LPVOID *object)
 {
     *object = NULL;
-    if (clsid != CLSID_FilterGraph)
+    if (clsid != CLSID_FilterGraph || !PortFFmpegLoad())
         return REGDB_E_CLASSNOTREG;
     traceMovie = getenv("GTASA_PORT_TRACE") != NULL;
     Graph *graph = new Graph;

@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""The Vulkan renderer's SPIR-V for the Windows exes (#4724), compiled on the build's host.
+"""The Vulkan renderer's SPIR-V for the Windows exes (#4724) and the Linux builds (#5663), compiled on the build's host.
 
 usage: vkspirv.py [--out FILE]
        vkspirv.py --merge LOG [LOG ...]
        vkspirv.py --check LOG [LOG ...]
 
 The Vulkan backend (port/linux/renderer/RWMBR/SDK/rq/vulkan) makes its shaders' Vulkan GLSL from the shader flags
-RWMBR's emulation asks for (RQES2ShaderBuilder.cpp, then RQVKGLSL.cpp) and, on Linux, compiles it with shaderc at run
-time. The Windows exe has no shaderc (the user's choice, 2026-12-01: nothing of glslang is built for Windows): its
-backend looks each source's SPIR-V up in a table compiled here, keyed by the same hash of the source (SPIRVKey).
+RWMBR's emulation asks for (RQES2ShaderBuilder.cpp, then RQVKGLSL.cpp), and looks each source's SPIR-V up in a table
+compiled here, keyed by the same hash of the source (SPIRVKey). The Windows exe has no shaderc (the user's choice,
+2026-12-01: nothing of glslang is built for Windows); the Linux builds don't link it either (#5663: its library's name
+differs between distributions), and compile a source the table lacks with shaderc loaded at run time, if it's there.
 
 The flag sets are reachable()'s (#4728): every set the port's renderer can ask for, derived from what sets each flag
 (which flags nothing on PC sets, which a pipeline sets, which follow the scene's state), about 2,300 sets; and

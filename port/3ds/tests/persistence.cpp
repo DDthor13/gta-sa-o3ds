@@ -1,4 +1,5 @@
 #include "../source/persistence_3ds.h"
+#include "UserSettings.h"
 #include "platform/platform.h"
 
 #include <windows.h>
@@ -110,18 +111,49 @@ bool RunChild(const char *program, const char *mode)
 
 int SettingsChild(const char *mode)
 {
+    if (strcmp(mode, "--settings-legacy-import") == 0) {
+        char fxaa[8] = {0};
+        int bottomScreen = -1;
+        int stereo = -1;
+        bool ok = PortSettingsGetString("GTA:San Andreas", "FXAA", fxaa, sizeof(fxaa));
+        ok = PortSettingsGetInt("GTA:San Andreas", "BottomScreen", &bottomScreen) && ok;
+        ok = PortSettingsGetInt("GTA:San Andreas", "Stereo3D", &stereo) && ok;
+        if (!ok || strcmp(fxaa, "1") != 0 || bottomScreen != 2 || stereo != 1) {
+            fprintf(stderr, "legacy import failed: FXAA=%s BottomScreen=%d Stereo3D=%d\n", fxaa, bottomScreen, stereo);
+            return 1;
+        }
+        PortSettingsSetInt("GTA:San Andreas", "FrameLimit", 20);
+        return 0;
+    }
+
     if (strcmp(mode, "--settings-write") == 0) {
         PortSettingsSetString("GTA:San Andreas", "FXAA", "1");
-        PortSettingsSetInt("GTA:San Andreas", "FrameLimit", 60);
+        PortSettingsSetInt("GTA:San Andreas", "FrameLimit", 20);
+        PortSettingsSetInt("GTA:San Andreas", "BottomScreen", 2);
+        return 0;
+    }
+
+    if (strcmp(mode, "--settings-bad-recover") == 0) {
+        char fxaa[8] = {0};
+        if (PortSettingsGetString("GTA:San Andreas", "FXAA", fxaa, sizeof(fxaa))) {
+            fprintf(stderr, "corrupt sa.ini should not return FXAA=%s\n", fxaa);
+            return 1;
+        }
+        PortSettingsSetString("GTA:San Andreas", "FXAA", "1");
+        PortSettingsSetInt("GTA:San Andreas", "FrameLimit", 20);
+        PortSettingsSetInt("GTA:San Andreas", "BottomScreen", 2);
         return 0;
     }
 
     char fxaa[8] = {0};
     int frameLimit = 0;
+    int bottomScreen = -1;
     bool ok = PortSettingsGetString("GTA:San Andreas", "FXAA", fxaa, sizeof(fxaa));
     ok = PortSettingsGetInt("GTA:San Andreas", "FrameLimit", &frameLimit) && ok;
-    if (!ok || strcmp(fxaa, "1") != 0 || frameLimit != 60) {
-        fprintf(stderr, "settings reload failed: FXAA=%s FrameLimit=%d\n", fxaa, frameLimit);
+    ok = PortSettingsGetInt("GTA:San Andreas", "BottomScreen", &bottomScreen) && ok;
+    if (!ok || strcmp(fxaa, "1") != 0 || frameLimit != 20 || bottomScreen != 2) {
+        fprintf(stderr, "settings reload failed: FXAA=%s FrameLimit=%d BottomScreen=%d\n", fxaa, frameLimit,
+                bottomScreen);
         return 1;
     }
     return 0;
@@ -129,14 +161,51 @@ int SettingsChild(const char *mode)
 
 void CheckSettings(const char *program)
 {
+    CHECK(IsUserSettingsFrameLimit(30));
+    CHECK(IsUserSettingsFrameLimit(20));
+    {
+        std::vector<CLegacySetting> legacy;
+        CLegacySetting fl;
+        fl.name = "FrameLimit";
+        fl.value = "20";
+        legacy.push_back(fl);
+        CSetFile setFile;
+        memset(&setFile, 0, sizeof(setFile));
+        setFile.exists = true;
+        setFile.menuValid = true;
+        setFile.frameLimiter = false;
+        CIniDocument doc;
+        UserSettingsImport(legacy, setFile, &doc);
+        std::string importedLimit;
+        CHECK(doc.Get("Display", "FrameLimit", &importedLimit) && importedLimit == "20");
+    }
+
+    std::string target = Path("sa.ini");
+    std::string temporary = target + ".tmp";
+    std::string backup = target + ".bak";
+    std::string legacyPath = Path("settings.ini");
+
+    const char legacyText[] = "[GTA:San Andreas]\nFXAA=1\nBottomScreen=2\nStereo3D=1\n";
+    CHECK(WriteWholeFile(legacyPath, legacyText, sizeof(legacyText) - 1));
+    CHECK(RunChild(program, "--settings-legacy-import"));
+    CHECK(access(target.c_str(), F_OK) == 0);
+    CHECK(access(temporary.c_str(), F_OK) != 0);
+    CHECK(access(backup.c_str(), F_OK) != 0);
+    CHECK(access((target + ".new").c_str(), F_OK) != 0);
+
+    const char ignoredLegacy[] = "[GTA:San Andreas]\nFXAA=0\nBottomScreen=0\n";
+    CHECK(WriteWholeFile(legacyPath, ignoredLegacy, sizeof(ignoredLegacy) - 1));
+    CHECK(RunChild(program, "--settings-read"));
+
+    unlink(target.c_str());
+    unlink(legacyPath.c_str());
+
     CHECK(RunChild(program, "--settings-write"));
     CHECK(RunChild(program, "--settings-read"));
 
-    std::string target = Path("settings.ini");
-    std::string temporary = target + ".tmp";
-    std::string backup = target + ".bak";
     CHECK(access(temporary.c_str(), F_OK) != 0);
     CHECK(access(backup.c_str(), F_OK) != 0);
+    CHECK(access((target + ".new").c_str(), F_OK) != 0);
 
     CHECK(WriteWholeFile(temporary, "partial", 7));
     CHECK(PortPersistRecover(target.c_str()));
@@ -149,6 +218,15 @@ void CheckSettings(const char *program)
     CHECK(RunChild(program, "--settings-read"));
     CHECK(access(backup.c_str(), F_OK) != 0);
     CHECK(access(temporary.c_str(), F_OK) != 0);
+
+    const unsigned char badBytes[4] = {0x00, 0xff, 0xfe, 0x01};
+    CHECK(WriteWholeFile(target, badBytes, sizeof(badBytes)));
+    CHECK(RunChild(program, "--settings-bad-recover"));
+    std::vector<unsigned char> savedBad;
+    CHECK(ReadWholeFile(target + ".bad", &savedBad));
+    CHECK(savedBad.size() == sizeof(badBytes) && memcmp(&savedBad[0], badBytes, sizeof(badBytes)) == 0);
+    CHECK(access((target + ".bad.bak").c_str(), F_OK) != 0);
+    CHECK(RunChild(program, "--settings-read"));
 }
 
 void CheckSaves()
@@ -202,13 +280,15 @@ void CheckSaves()
 
 void CleanUp()
 {
-    const char *names[] = {"gta_sa.set", "settings.ini"};
+    const char *names[] = {"sa.ini", "gta_sa.set", "settings.ini"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         std::string path = Path(names[i]);
         unlink(path.c_str());
         unlink((path + ".tmp").c_str());
         unlink((path + ".bak").c_str());
         unlink((path + ".new").c_str());
+        unlink((path + ".bad").c_str());
+        unlink((path + ".bad.bak").c_str());
     }
     for (int slot = 1; slot <= 8; slot++) {
         char name[32];
@@ -231,6 +311,11 @@ const char *PortUserDirectory()
 const char *PortGameUserDirectory()
 {
     return userDirectory;
+}
+
+char *InitUserDirectories()
+{
+    return (char *)userDirectory;
 }
 
 void PortDiagEvent(const char *, const char *) {}

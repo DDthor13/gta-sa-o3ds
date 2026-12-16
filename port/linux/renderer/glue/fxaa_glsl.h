@@ -1,5 +1,5 @@
 // The port's FXAA (docs/linux-port.md#antialiasing): not PC's, which has none, but a port-only setting, off by default
-// (settings.ini's FXAA, $GTASA_PORT_FXAA). Both backends run it in their swap's pass, as the back buffer goes to the
+// (sa.ini's FXAA, $GTASA_PORT_FXAA). Both backends run it in their swap's pass, as the back buffer goes to the
 // window through PC's gamma ramp: rwmbr_gl.cpp's (GLSL ES 1.00) and rq/vulkan's present shader (GLSL 450).
 //
 // Timothy Lottes' FXAA in its compact form (the edge's direction from the luma of the four diagonal neighbours, two

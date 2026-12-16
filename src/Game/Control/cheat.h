@@ -137,6 +137,9 @@ public:
     static void DoCheats();
     static void ResetCheats();
     static void AddToCheatString(char NewChar);
+    // the PlayStation 2's button-sequence cheats on the pads (#5701), beside PC's typed ones: cheat.cpp's DoCheats
+    static void DoPadCheats();
+    static void AddToPadCheatString(char NewChar);
     static void HealthCheat();
     static CVehicle *VehicleCheat(int32 modelId);
     static void WeaponCheat1();

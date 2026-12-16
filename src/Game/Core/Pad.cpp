@@ -243,11 +243,11 @@ LONG WriteRegistryString(const char *name, const char *value);  // osw.cpp's (os
 
 // The mouse's smoothing (#5525), the fix's own; PC has none. The camera turns a fixed angle for each count the mouse
 // reports (0.31 degrees at the default Mouse Sensitivity, 15 pixels on a 4K screen), so at a high frame rate a smooth
-// hand movement shows as a step on the frames a count comes in and none on the others. With the registry's (the ports'
-// settings.ini) MouseSmoothing at 1 to 50 ms, each read's movement is let out evenly over that long from the read
+// hand movement shows as a step on the frames a count comes in and none on the others. With sa.ini's (#5664; the registry's
+// before) MouseSmoothing at 1 to 50 ms, each read's movement is let out evenly over that long from the read
 // before (or over the time since it, if longer): a frame gets a share of a count, and the movement comes in that much
 // later. Every count still comes through, in the same total. 0 or none, PC's: each read's movement at once; a user
-// folder without it gets MouseSmoothing=0 written. Read once, as settings.ini is read at start
+// folder without it gets MouseSmoothing=0 written. Read once
 namespace {
 const int32 MAX_MOUSE_SPREADS = 128;
 struct MouseSpread

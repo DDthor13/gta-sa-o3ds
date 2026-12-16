@@ -49,9 +49,11 @@ enum
 #define MAX_PEDS_LOADED 8  // real name unknown
 // the image start offsets and sizes CStreaming keeps (ms_imageOffsets, ms_imageSizes)
 #define NUM_STREAMING_IMAGES 6  // real name unknown
-// what CStreaming::Init sets up (Android has the literals): ms_pExtraObjectsDir's entries, the memory streaming may use
-// and the vehicles it keeps loaded (stream.ini's memory and vehicles lines set them after), and ms_rwObjectInstances'
-// links
+// what CStreaming::Init2 sets up (Android has the literals): ms_pExtraObjectsDir's entries, the memory streaming may use
+// and the vehicles it keeps loaded, and ms_rwObjectInstances' links. PC's Init2 runs after CStreaming::ReadIniFile, so
+// it overwrote stream.ini's memory and vehicles lines (13500 KB and 12) with these: those lines never took effect on PC
+// (#5708, smeas1's log). STREAMING_DEFAULT_MEMORY and STREAMING_DEFAULT_VEHICLES_LOADED are PC's values, now the least
+// CStreaming::ChooseMemoryBudget takes: the budget is sa.ini's StreamingMemoryMB (streaming.cpp)
 #define EXTRA_OBJECTS_DIR_SIZE 550  // real name unknown
 #ifdef PLATFORM_3DS
 #define STREAMING_DEFAULT_MEMORY PortMemoryStreamingBudget()
@@ -62,8 +64,15 @@ enum
 // Fix from SilentPatch (MIT, by Silent): 1000 is too few. Looking down from high up with a high draw distance, more
 // than 1000 buildings and objects can be in view, and when the list is full CStreaming::AddEntity deletes the RW object
 // of one not being rendered at that moment to make room, so the world flickered as objects in view lost theirs and got
-// them back
+// them back. SilentPatch made it 1250, which was still full in every moving run at draw distance 1.8, with 840 to
+// 5970 forced deletes a run: it limited the world before the streaming memory did. With the list unbounded, the low
+// flight and the drive over LS used at most 3190 links, at every budget from 128 MB up (#5708, smem1's
+// measurements), so this is about twice that. A link is three pointers: 144 KB on the 64-bit builds
+#ifdef PLATFORM_3DS
 #define NUM_RW_OBJECT_INSTANCES 1250
+#else
+#define NUM_RW_OBJECT_INSTANCES 6000
+#endif
 
 // CStreamingInfo::m_status: the DWARF's anonymous enum of Streaming.h
 enum
@@ -91,7 +100,9 @@ class CStreamingInfo
 public:
     void Init();
     int32 GetStatus() { return m_status; }
-    void SetStatus(int32 status) { m_status = status; }
+    // streaming.cpp's: it keeps CStreaming's counts of the requested and loading models that use each TXD and anim
+    // file up to date (#5708). PC's was the assignment alone
+    void SetStatus(int32 status);
     void ClearFlags() { m_flags = 0; }
     uint8 GetFlags() { return m_flags; }
     void ClearFlag(int32 flag) { m_flags &= ~flag; }
@@ -306,6 +317,26 @@ public:
     static bool RemoveUnusedTxds(int32 memory);
     // real name unknown: named from what it does: removes loaded txds from the least used until memory is free (was sub_40d2f0)
     static bool RemoveLeastUsedTxds(int32 memory);
+    // sa_modern's (#5708): the streaming memory budget from sa.ini's StreamingMemoryMB and stream.ini, for Init2; the
+    // counts behind IsTxdUsedByRequestedModels and AreAnimsUsedByRequestedModels, kept by CStreamingInfo::SetStatus;
+    // and a rendered model's move to the front of the loaded list (RenderEntity)
+    static void ChooseMemoryBudget();
+    static void CountPendingModel(int32 index, bool bPending);
+    static void MarkModelUsed(int32 index);
+    // sa_modern's (#5711, #5712): files the streaming gave up on, after STREAMING_MAX_LOAD_FAILURES failed conversions
+    // or because they can't be read into the buffer (streaming.cpp, "Load failures"). RequestModel refuses them
+    static bool IsModelGivenUp(int32 index);
+    static void GiveUpOnModel(int32 index, const char *pWhy);
+    static void ClearLoadFailures(int32 index);
+    static bool RequestAgainAfterFailure(int32 index);
+    static void DescribeFile(int32 index, char *pText, int32 size);
+    // sa_modern's (#5711, #5712): MissingAssets.h's stand-ins for given-up files, with sa.ini's ShowMissingAssets
+    static bool HasStandIn(int32 index);
+    static void LoadStandIn(int32 index);
+    // sa_modern's (#5712): the streaming buffer's size, from the images' largest entry and sa.ini's StreamingBufferKB
+    static uint32 LargestEntryInImage(const char *pImageName);
+    static void AllocateStreamingBuffer(int32 sectors);
+    static void FitStreamingBuffer(const char *pImageName);
     static void RemoveModelsNotVisibleFromCullzone();
     static void RemoveModelsNotVisibleFromCullzoneInSectorList(CPtrList &list);
     static int32 GetCdImageOffset(int32 cdPosn);

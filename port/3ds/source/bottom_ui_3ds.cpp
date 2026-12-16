@@ -2124,14 +2124,23 @@ void PortBottomUiClearForTransition()
 
     const float savedScaleX = CSprite2d::ms_fScreenXScale;
     const float savedOffsetX = CSprite2d::ms_fScreenXOffset;
+    const float savedScaleY = CSprite2d::ms_fScreenYScale;
+    const float savedOffsetY = CSprite2d::ms_fScreenYOffset;
+    const bool savedCentred43 = CSprite2d::ms_bCentred43;
     CSprite2d::ms_fScreenXScale = 1.0f;
     CSprite2d::ms_fScreenXOffset = 0.0f;
+    CSprite2d::ms_fScreenYScale = 1.0f;
+    CSprite2d::ms_fScreenYOffset = 0.0f;
+    CSprite2d::ms_bCentred43 = false;
 
     if (PortRenderBeginBottom())
         PortRenderEndBottom();
 
     CSprite2d::ms_fScreenXScale = savedScaleX;
     CSprite2d::ms_fScreenXOffset = savedOffsetX;
+    CSprite2d::ms_fScreenYScale = savedScaleY;
+    CSprite2d::ms_fScreenYOffset = savedOffsetY;
+    CSprite2d::ms_bCentred43 = savedCentred43;
 }
 
 void PortBottomUiSetScreenMode(int mode)
@@ -2313,13 +2322,22 @@ void PortBottomUiRender()
 
     const float savedScaleX = CSprite2d::ms_fScreenXScale;
     const float savedOffsetX = CSprite2d::ms_fScreenXOffset;
+    const float savedScaleY = CSprite2d::ms_fScreenYScale;
+    const float savedOffsetY = CSprite2d::ms_fScreenYOffset;
+    const bool savedCentred43 = CSprite2d::ms_bCentred43;
     CSprite2d::ms_fScreenXScale = 1.0f;
     CSprite2d::ms_fScreenXOffset = 0.0f;
+    CSprite2d::ms_fScreenYScale = 1.0f;
+    CSprite2d::ms_fScreenYOffset = 0.0f;
+    CSprite2d::ms_bCentred43 = false;
 
     if (!PortRenderBeginBottom()) {
         PortBottomThrottleReset(g_bottomThrottle);
         CSprite2d::ms_fScreenXScale = savedScaleX;
         CSprite2d::ms_fScreenXOffset = savedOffsetX;
+        CSprite2d::ms_fScreenYScale = savedScaleY;
+        CSprite2d::ms_fScreenYOffset = savedOffsetY;
+        CSprite2d::ms_bCentred43 = savedCentred43;
         return;
     }
 
@@ -2347,4 +2365,7 @@ void PortBottomUiRender()
     PortRenderEndBottom();
     CSprite2d::ms_fScreenXScale = savedScaleX;
     CSprite2d::ms_fScreenXOffset = savedOffsetX;
+    CSprite2d::ms_fScreenYScale = savedScaleY;
+    CSprite2d::ms_fScreenYOffset = savedOffsetY;
+    CSprite2d::ms_bCentred43 = savedCentred43;
 }

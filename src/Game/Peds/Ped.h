@@ -407,6 +407,14 @@ public:
     float fRemoveRangeMultiplier;  // 0x790
     Int16 StreamedScriptBrainToLoad;  // 0x794 (CScriptsForBrains::StartNewStreamedScriptBrain)
     UInt32 LastTalkSfx;  // 0x798
+    // The fix's own (#5667, #4956; PC has none, so CPed is longer than PC's 0x79c): CalculateNewVelocity turns a ped
+    // that isn't a player in PC's 25 fps frames, 2.0 of time step each. m_fHeadingStepTime is the time step gone since
+    // the last of them (below 0: the heading reached, so the next turn's first comes at once), m_fHeadingAtStep the
+    // heading that one ended at, m_fHeadingShown the heading set since (part of the way to the next): a heading other
+    // than that was set by someone else, and the steps go on from it
+    float m_fHeadingStepTime;
+    float m_fHeadingAtStep;
+    float m_fHeadingShown;
     UInt8 GetPedRadioCategory(UInt32);
 
     UInt8 GetCharCreatedBy() const { return CharCreatedBy; }

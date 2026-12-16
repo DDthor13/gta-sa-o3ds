@@ -564,7 +564,7 @@ int CrashReportsNewerThan(const char *folder, const char *shown, char *newest, u
     return count;
 }
 
-void CrashReportNotice(const char *folder)
+bool CrashReportNotice(const char *folder)
 {
     char shown[64];
     DWORD type;
@@ -574,7 +574,7 @@ void CrashReportNotice(const char *folder)
     char newest[64];
     int count = CrashReportsNewerThan(folder, shown, newest, sizeof(newest));
     if (count == 0)
-        return;
+        return false;
 
     std::string path = Private(std::string(folder) + "\\" + newest);
     char others[160] = "";
@@ -594,7 +594,7 @@ void CrashReportNotice(const char *folder)
 
     // tests: no box to wait on, and nothing recorded, so the player's next start still says it
     if (getenv("GTASA_PORT_NO_MESSAGE_BOX") || getenv("GTASA_HEADLESS_FRAMES"))
-        return;
+        return true;
     // once: recorded before the box, so a box closed by ending the game isn't shown again either
     WriteRegistryString("CrashReportShown", newest);
     noticeHook = SetWindowsHookExA(WH_CBT, NoticeButtons, NULL, GetCurrentThreadId());
@@ -606,6 +606,7 @@ void CrashReportNotice(const char *folder)
     }
     if (pressed == IDOK)
         ShellExecuteA(NULL, "open", folder, NULL, NULL, SW_SHOWNORMAL);
+    return true;
 }
 
 void CrashReportInstall(const char *folder, void (*describe)(char *text, unsigned size))

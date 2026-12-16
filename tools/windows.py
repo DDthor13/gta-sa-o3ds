@@ -202,6 +202,30 @@ def unit_options(toolchain, unit, extra_includes):
     return options
 
 
+def git_text(folder, *arguments):
+    result = subprocess.run(["git", "-C", folder] + list(arguments), capture_output=True, text=True)
+    return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else "unknown"
+
+
+def gtasamf(toolchain, output):
+    """gtasamf, the modding framework built into the game (thirdparty/gtasamf, a submodule at a recorded revision):
+    its gtasamf_embed library, built by CMake and Ninja with this Visual Studio's cl, static runtime as the game's.
+    The game starts and stops it in WinMain (src/Game/win/osw.cpp). Returns the library's path."""
+    source = os.path.join(ROOT, "thirdparty", "gtasamf")
+    if not os.path.exists(os.path.join(source, "CMakeLists.txt")):
+        sys.exit("windows.py: thirdparty/gtasamf is empty: git submodule update --init thirdparty/gtasamf")
+    folder = os.path.join(output, "gtasamf")
+    for line in (["cmake", "-S", source, "-B", folder, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+                  "-DCMAKE_C_COMPILER=cl", "-DCMAKE_CXX_COMPILER=cl", "-DGTASAMF_EMBED_ONLY=ON"],
+                 ["cmake", "--build", folder]):
+        result = subprocess.run(line, capture_output=True, text=True, errors="replace", env=toolchain.environment)
+        if result.returncode:
+            print(result.stdout[-4000:] + result.stderr[-2000:])
+            sys.exit("windows.py: gtasamf didn't build")
+    print(f"gtasamf {git_text(source, 'rev-parse', '--short=12', 'HEAD')} (thirdparty/gtasamf), embedded")
+    return os.path.join(folder, "core", "gtasamf_embed.lib")
+
+
 def build(args):
     arch = args.arch
     platform = PLATFORMS[arch]
@@ -223,8 +247,13 @@ def build(args):
     for unit in units:
         source = os.path.join(ROOT, *unit.path.split("/"))
         # by project too: rq_gles2's and rq_vulkan's RQBackendTable.cpp are two objects
-        jobs.append((source, os.path.join(obj, unit.project + "_" + stem(source) + ".obj"),
-                     unit_options(toolchain, unit, extra_includes)))
+        options = unit_options(toolchain, unit, extra_includes)
+        # the unit that starts gtasamf: its header, and the build's version and commit for its declared identity
+        if unit.path.endswith("src/Game/win/osw.cpp"):
+            options.includes.append(os.path.join(ROOT, "thirdparty", "gtasamf", "include"))
+            options.defines += [f'GTASA_VERSION="{git_text(ROOT, "describe", "--tags", "--always", "--dirty")}"',
+                                f'GTASA_REVISION="{git_text(ROOT, "rev-parse", "--short=12", "HEAD")}"']
+        jobs.append((source, os.path.join(obj, unit.project + "_" + stem(source) + ".obj"), options))
     results = toolchain.compile(jobs, report=True)
     counts = collections.Counter()
     with open(os.path.join(output, "report.tsv"), "w", newline="") as f:
@@ -241,6 +270,7 @@ def build(args):
     if counts["errors"]:
         return 1
     objects = [job[1] for job in jobs]
+    objects.append(gtasamf(toolchain, output))
 
     # the dispatcher of the names both renderer sets define (port/windows/renderer's MASM, the platform's)
     for unit in project.units("Normal", platform, kinds=("MASM",)):

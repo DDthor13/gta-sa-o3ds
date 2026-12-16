@@ -2,7 +2,7 @@
 // (crash_report.cpp), and the next start says once where it is and where to send it, in a message box before the
 // selection window and the game's window, with "Open folder" (xdg-open, macOS's open) and "OK".
 //
-// settings.ini's CrashReportShown keeps the newest report's name the player was told about; a report is new if its name
+// sa.ini's CrashReportShown keeps the newest report's name the player was told about; a report is new if its name
 // is after it. The names are the crash's local date and time, fixed width, so their order is their time's. Several new
 // ones are said as the newest and a count. A start that shows no box (the headless build, $GTASA_PORT_NO_MESSAGE_BOX,
 // $GTASA_HEADLESS_FRAMES, a test pad file) says it on stderr only and doesn't record it, so the player's next real
@@ -102,7 +102,7 @@ int PortCrashReportsNewerThan(const char *folder, const char *shown, std::string
     return count;
 }
 
-void PortCrashNotice()
+bool PortCrashNotice()
 {
     const char *folder = PortUserDirectory();
     char shown[64] = "";
@@ -110,7 +110,7 @@ void PortCrashNotice()
     std::string newest;
     int count = PortCrashReportsNewerThan(folder, shown, &newest);
     if (count == 0)
-        return;
+        return false;
 
     std::string path = Shortened(std::string(folder) + "/" + newest);
     char others[160] = "";
@@ -126,7 +126,7 @@ void PortCrashNotice()
 
     if (Quiet()) {
         fprintf(stderr, "crash notice (not shown, so it will be again): %s\n", text);
-        return;
+        return true;
     }
     // once: recorded before the box, so a box closed by ending the game isn't shown again either
     PortSettingsSetString(SETTINGS_SECTION, SHOWN_SETTING, newest.c_str());
@@ -134,4 +134,5 @@ void PortCrashNotice()
     const char *buttons[] = {"Open folder", "OK"};
     if (PortWindowAsk("GTA: San Andreas", text, buttons, 2) == 0)
         OpenFolder(folder);
+    return true;
 }

@@ -662,8 +662,21 @@ void CWeather::Update()
         SunGlare *= MIN(1.0f, SunHeight * 7.0f);
         SunGlare = MIN(1.0f, MAX(0.0f, SunGlare));
 
+        // A fix of PC's own frame-rate dependence (#4956, the wiki's Fixes page). PC multiplies the glare by a new
+        // random 0.783-1.0 every frame, so SunGlare flickered once a frame: 25 times a second at 25 fps, 144 at 144.
+        // Nothing PC draws shows it (CVehicle::DoSunGlare has no caller, no model of PC's has a sun glare effect and
+        // the water's highlight layer isn't drawn); the sun's flicker on screen is its lens flare's, CCoronas::Render.
+        // Here the factor is drawn on a frame that starts a new 40 ms of the game clock (PC's 25 fps frame) and kept
+        // until the next, so at 25 fps, where every frame starts one, nothing changes. Above 25 fps the game's random
+        // numbers are drawn from less often, so what the others draw after it isn't PC's sequence
+        static float SunGlareFlicker = 1.0f;
         if (!CSpecialFX::bSnapShotActive)
-            SunGlare *= 1.0f - (CGeneral::GetRandomNumber() & 31) * 0.007f;
+        {
+            if (CTimer::GetTimeInMilliseconds() / SUN_GLARE_FLICKER_FRAME_MS !=
+                CTimer::GetPreviousTimeInMilliseconds() / SUN_GLARE_FLICKER_FRAME_MS)
+                SunGlareFlicker = 1.0f - (CGeneral::GetRandomNumber() & 31) * 0.007f;
+            SunGlare *= SunGlareFlicker;
+        }
     }
 
     Int32 hhw01 = WEATHER_SUNNY_DESERT;

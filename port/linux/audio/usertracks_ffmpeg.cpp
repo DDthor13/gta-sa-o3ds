@@ -8,7 +8,9 @@
 // - CAEWMADecoder (AEWMADecoder.cpp's, through wmvcore: .wma, .wmv, and .mp3 without QuickTime)
 //   reads the track's CAEDataStream, as wmvcore's sync reader reads it through OpenStream, and gives 16-bit stereo at
 //   the track's own rate;
-// - loadQuickTime and loadWmvcore (InitializeUtrax's) say whether each is there: true, as FFmpeg is linked in.
+// - loadQuickTime and loadWmvcore (InitializeUtrax's) say whether each is there: whether FFmpeg is (on Linux it's
+//   loaded at run time, platform/ffmpeg_runtime.h: without it PC's code leaves those files out, as on a PC without
+//   QuickTime or Windows Media, #5663; elsewhere it's linked in).
 //
 // Both keep PC's rules: a track shorter than 7 seconds is refused (Initialise is false), lengths and play times are in
 // milliseconds, SetCursor seeks. FFmpeg decodes whatever the file holds, so PC's limits on WMA (stereo 16-bit output
@@ -33,6 +35,7 @@ extern "C" {
 #include <libavutil/channel_layout.h>
 #include <libswresample/swresample.h>
 }
+#include "../platform/ffmpeg_runtime.h"  // after FFmpeg's: on Linux its functions are loaded at run time
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -347,7 +350,7 @@ struct tPortAudioFile
 
 bool loadQuickTime()
 {
-    return true;
+    return PortFFmpegLoad();
 }
 
 void unloadQuickTime() {}
@@ -428,7 +431,7 @@ long CAudioFileQT::GetStreamPlayTimeMs()
 
 bool loadWmvcore()
 {
-    return true;
+    return PortFFmpegLoad();
 }
 
 void unloadWmvcore() {}

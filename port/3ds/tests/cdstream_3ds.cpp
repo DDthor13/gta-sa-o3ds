@@ -744,6 +744,76 @@ void UnbufferedTailAndReopenReads()
     rmdir(dir.c_str());
 }
 
+// Verify CdStreamOpen returns -1 on error paths while keeping slot 0 valid.
+void OpenErrorsReturnMinusOne()
+{
+    std::string dir = MakeTempDir("openerr");
+    std::string missingPath = dir + "/missing.img";
+
+    CdStreamInit(2);
+    CHECK(CdStreamOpen(NULL, false) == -1);
+    CHECK(CdStreamOpen("", false) == -1);
+    CHECK(CdStreamOpen(missingPath.c_str(), false) == -1);
+
+    // Slot 0 remains valid and returns 0 when opened cleanly.
+    CHECK(CdStreamOpen(imagePath.c_str(), false) == 0);
+    for (int i = 1; i < MAX_CDIMAGES; i++)
+        CHECK(CdStreamOpen(imagePath.c_str(), false) == (i << CDSTREAM_IMAGE_SHIFT));
+    CHECK(CdStreamOpen(imagePath.c_str(), false) == -1);
+
+    CdStreamShutdown();
+    CheckFreed();
+    rmdir(dir.c_str());
+}
+
+// Verify CdStreamWait respects timeouts, wakes on completion, and preserves read errors for CdStreamGetStatus.
+void WaitTimeoutAndCompletion()
+{
+    CdStreamInit(2);
+    CHECK(CdStreamWait(-1, 1000) == 1);
+    CHECK(CdStreamWait(99, 1000) == 1);
+    CHECK(CdStreamWait(0, 1000) == 1);
+
+    CHECK(CdStreamOpen(imagePath.c_str(), false) == 0);
+
+    const char *delegatePath = "wait-error.cache";
+    delegateReadCalls = 0;
+    delegateFailReads = true;
+    PortCdStreamRegisterDelegate(delegatePath, TestGeoDelegateRead);
+    int errHandle = CdStreamOpen(delegatePath, false);
+    CHECK(errHandle == (1 << CDSTREAM_IMAGE_SHIFT));
+
+    std::vector<unsigned char> buf(2 * CDSTREAM_SECTOR_SIZE, 0xaa);
+    waitExitOnBroadcast = false;
+    PortCdStreamSuspend();
+    CHECK(CdStreamRead(0, &buf[0], 0, 2) == 1);
+    CHECK(CdStreamWait(0, 0) == 0);
+    CHECK(CdStreamWait(0, 5000) == 0);
+    CHECK(CdStreamGetStatus(0) == CDSTREAM_STATUS_QUEUED);
+
+    PortCdStreamResume();
+    CHECK(CdStreamWait(0, 2000000) == 1);
+    CHECK(CdStreamGetStatus(0) == 0);
+    for (size_t i = 0; i < buf.size(); i++) {
+        unsigned char expected = (unsigned char)((unsigned)i * 7 % 251);
+        if (buf[i] != expected) {
+            CHECK(buf[i] == expected);
+            break;
+        }
+    }
+
+    // Confirm CdStreamWait reports completion without clearing channel.error before CdStreamGetStatus runs.
+    CHECK(CdStreamRead(0, &buf[0], (unsigned int)errHandle + 1u, 1) == 1);
+    CHECK(CdStreamWait(0, 2000000) == 1);
+    CHECK(CdStreamGetStatus(0) == CDSTREAM_STATUS_READ_ERROR);
+    CHECK(CdStreamGetStatus(0) == 0);
+
+    waitExitOnBroadcast = true;
+    PortCdStreamClearDelegates();
+    CdStreamShutdown();
+    CheckFreed();
+}
+
 }  // namespace
 
 int main()
@@ -757,6 +827,8 @@ int main()
     SuspendAndResume();
     DelegatedImageZeroLru();
     UnbufferedTailAndReopenReads();
+    OpenErrorsReturnMinusOne();
+    WaitTimeoutAndCompletion();
     remove(imagePath.c_str());
     if (failures) {
         printf("%d failure(s)\n", failures);

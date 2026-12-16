@@ -428,7 +428,8 @@ bool swapMailbox;
 // presentShown once for each paced swap, after its wait, with whether the frame was seen on screen (written before the
 // post, so the wait that takes the post reads it). A stale read of presentWaitSupported paces one swap more or less.
 // The frame limit the main thread keeps (0 none) goes with each paced swap (swapLimit), for a backend that can
-// schedule the present on the display's refresh (Vulkan's VK_EXT_present_timing); presentTimed says it did
+// schedule the present on the display's refresh (Vulkan's VK_EXT_present_timing); presentTimed says it did, and
+// presentSeenAt is when the backend saw the frame it waited for on screen (RQ_Nanoseconds)
 volatile int presentWaitSupported;
 bool pacing;
 int frameLimit;
@@ -438,6 +439,18 @@ int pacedPending;
 OSSemaphore presentShown;
 volatile int presentSeen;
 volatile int presentTimed;
+volatile unsigned long long presentSeenAt;
+// Frame Pacing's lag (#5588): 0, each frame starts once the one before it is on screen; 1, once the one before
+// that is, with the one before it queued (swapLag goes with each paced swap, for the backend's wait). The main thread
+// keeps it: lagSeenAt is the last paced frame seen on screen (0 none yet), lagFrames and lagMisses count the paced
+// frames since the last change and those shown later than their slot, lagHold is the paced swaps left at lag 1 before
+// lag 0 is tried again, lagHoldNext the hold after the next miss (doubled each time lag 0 fails again), and lagLimit
+// and lagRefresh what the counts were for
+int pacedLag;
+int swapLag;
+unsigned long long lagSeenAt;
+int lagFrames, lagMisses, lagHold, lagHoldNext = 1024;
+int lagLimit = -1, lagRefresh = -1;
 
 }  // namespace
 
@@ -449,6 +462,7 @@ void PortRendererSetSwapFlags(RwInt32 flags)
     // display; a mailbox or a flip without vsync shows the newest frame and never holds the game back
     swapPaced = pacing && swapVsync && !swapMailbox && presentWaitSupported != 0;
     swapLimit = swapPaced ? frameLimit : 0;
+    swapLag = swapPaced ? pacedLag : 0;
     if (swapPaced)
         pacedPending++;
 }
@@ -463,23 +477,106 @@ void PortRendererSetPresentWait(bool supported)
 }
 bool PortRendererSwapPaced() { return swapPaced; }
 int PortRendererSwapLimit() { return swapLimit; }
+int PortRendererSwapLag() { return swapLag; }
 
-void PortRendererPresentShown(bool seen, bool timed)
+void PortRendererPresentShown(bool seen, bool timed, unsigned long long seenAt)
 {
     presentSeen = seen ? 1 : 0;
     presentTimed = seen && timed ? 1 : 0;
+    presentSeenAt = seenAt;
     OS_SemaphorePost(presentShown);
 }
 
-int PortRendererWaitForPresent(bool on, int limit)
+namespace {
+
+// Frame Pacing's limits (#5588): a limit the display can keep frame for frame, that is the refresh or above it
+// (or uncapped) where a FIFO queue fills, or the refresh over a whole number (72 at 144 Hz, 30 at 60: within 2%, for a
+// refresh a little off or rounded, 59 Hz for 59.94), where each frame waits for a whole number of refreshes. Any other
+// limit below the refresh (140 at 144 or 165 Hz, 120 or 100 at 144, 45 at 60) isn't paced, as with the setting off:
+// its frames never queue up (the game makes fewer than the display shows), so a wait for the last one gains nothing,
+// and it costs refreshes: the next frame then starts only once the last one is on screen and has to be drawn, flipped
+// and composited within one refresh, and one that isn't shows a refresh later (#5588's report: 140 at 143.88 Hz on a
+// private KWin gave 84 fps with 2 ms more work a frame, and 128 at 164.83 Hz with none, against 140 with it off)
+bool PacedLimit(int limit, int refresh)
 {
-    pacing = on;
-    frameLimit = limit > 0 ? limit : 0;
+    if (limit <= 0 || limit >= refresh)
+        return true;
+    double ratio = (double)refresh / limit;
+    int whole = (int)(ratio + 0.5);
+    return whole >= 2 && (ratio - whole < 0 ? whole - ratio : ratio - whole) < 0.02 * ratio;
+}
+
+// Frame Pacing's lag (#5588), after each wait at lag 0: a paced frame shown one refresh after its slot (one refresh
+// after the last frame, or the limit's period below the refresh) missed it; one shown later still is the game's own
+// hitch (a streaming stall of 30 ms and more), which lag 1 wouldn't help, and isn't counted. Four misses in the 64
+// frames since the last change mean this machine can't draw a frame within its slot: the next frames start once the
+// frame before last is on screen (lag 1), so one is drawn while the last waits for its refresh, as with the setting
+// off, and each is still shown at most a refresh later than at lag 0 rather than after the swapchain's whole queue.
+// Lag 0 is tried again after lagHold paced swaps (1024 the first time, about 7 s at 144 Hz; doubled, to 16384 at
+// most, about 2 minutes, each time it fails again within its first 64 frames: a machine that can't keep it then
+// loses four frames' refresh every 2 minutes). A new limit or refresh starts again at lag 0. A short hitch (one
+// refresh late) is one miss; it takes four close together to change the lag
+void KeepLag(int limit, int refresh, bool seen, bool timed, unsigned long long seenAt)
+{
+    if (limit != lagLimit || refresh != lagRefresh) {
+        lagLimit = limit;
+        lagRefresh = refresh;
+        pacedLag = 0;
+        lagHoldNext = 1024;
+        lagSeenAt = 0;
+        lagFrames = lagMisses = 0;
+    }
+    if (pacedLag != 0) {
+        if (--lagHold <= 0) {
+            pacedLag = 0;
+            lagSeenAt = 0;
+            lagFrames = lagMisses = 0;
+        }
+        return;
+    }
+    if (!seen || timed) {
+        // a frame given up on (the next is counted from the one after it), or one shown at its slot by the display
+        lagSeenAt = 0;
+        return;
+    }
+    unsigned long long refreshNs = 1000000000ull / refresh;
+    unsigned long long slot = limit > 0 && limit < refresh ? 1000000000ull / limit : refreshNs;
+    if (lagSeenAt != 0 && seenAt > lagSeenAt) {
+        lagFrames++;
+        unsigned long long interval = seenAt - lagSeenAt;
+        if (interval > slot + refreshNs / 2 && interval <= slot + refreshNs + refreshNs / 2)
+            lagMisses++;
+    }
+    lagSeenAt = seenAt;
+    if (lagMisses >= 4) {
+        pacedLag = 1;
+        lagHold = lagHoldNext;
+        lagHoldNext = lagHoldNext < 16384 ? lagHoldNext * 2 : 16384;
+        if (getenv("GTASA_PORT_TRACE"))
+            fprintf(stderr, "port: Frame Pacing: %d of %d frames missed their slot at %d fps, %d Hz: one frame queued for "
+                            "the next %d\n", lagMisses, lagFrames, limit, refresh, lagHold);
+    } else if (lagFrames >= 64) {
+        // 64 frames with lag 0 kept: the count starts again, and the next change holds lag 1 for the first hold
+        lagHoldNext = 1024;
+        lagFrames = lagMisses = 0;
+    }
+}
+
+}  // namespace
+
+int PortRendererWaitForPresent(bool on, int limit, int refresh)
+{
+    if (refresh <= 0)
+        refresh = 60;
+    limit = limit > 0 ? limit : 0;
+    pacing = on && PacedLimit(limit, refresh);
+    frameLimit = limit;
     if (pacedPending == 0)
         return 0;
-    // every paced swap queued: the last one's frame is then on screen (its backend's wait came back) or given up on
+    // every paced swap queued: the frame it waited for is then on screen (its backend's wait came back) or given up on
     for (; pacedPending > 0; pacedPending--)
         OS_SemaphoreWait(presentShown);
+    KeepLag(limit, refresh, presentSeen != 0, presentTimed != 0, presentSeenAt);
     return presentSeen == 0 ? 0 : presentTimed != 0 ? 2 : 1;
 }
 
@@ -613,7 +710,7 @@ namespace {
 unsigned sampleCounts = 1;
 unsigned samplesChosen = 1;
 int samplesOverride = -1;  // $GTASA_PORT_MSAA, read as the renderer opens
-bool fxaa;                 // render_null.cpp's (settings.ini's FXAA), or $GTASA_PORT_FXAA
+bool fxaa;                 // render_null.cpp's (sa.ini's FXAA), or $GTASA_PORT_FXAA
 
 void ReadAntialiasingSettings()
 {

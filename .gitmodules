@@ -7,3 +7,6 @@
 [submodule "datafiles/sources"]
 	path = datafiles/sources
 	url = https://github.com/Almamu/sa_data_files.git
+[submodule "thirdparty/gtasamf"]
+	path = thirdparty/gtasamf
+	url = https://github.com/Almamu/gtasa-multiplatform-modding.git

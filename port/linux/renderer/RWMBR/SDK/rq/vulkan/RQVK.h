@@ -156,8 +156,8 @@ bool CreateImage(VKImage &image, unsigned width, unsigned height, unsigned mips,
                  VkImageUsageFlags usage, VkImageAspectFlags aspect, const VkComponentMapping *swizzle = NULL,
                  VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT);
 void DestroyImage(VKImage &image);  // deferred
-// a module of a source's SPIR-V: from the cache on disk or shaderc, or the precompiled table (the Windows exe); NULL
-// if it can't be made, named by its shader's flags
+// a module of a source's SPIR-V: from the precompiled table, else (Linux) the cache on disk or shaderc, loaded at run
+// time; NULL if it can't be made, named by its shader's flags
 VkShaderModule CompileGLSL(const std::string &source, bool vertex, const char *name, unsigned flags);
 
 // the caches on disk (RQVKCache.cpp, #4717): the pipeline cache every pipeline is made with, loaded at the start and
@@ -185,6 +185,7 @@ struct Stats
     unsigned memoryMade;  // vkAllocateMemory calls, in all
     unsigned compiles;  // GLSL compiled by shaderc
     unsigned spirvLoads;  // SPIR-V read from the cache instead (RQVKCache.cpp)
+    unsigned tableLoads;  // SPIR-V found in the precompiled table (vk_spirv_table.cpp)
     unsigned long long compileNs;
     unsigned pipelines;  // pipelines made
     unsigned long long pipelineNs;

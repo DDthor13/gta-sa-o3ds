@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Draws the pads' button glyphs (#5634) and writes them as the texture dictionary the game loads, models/padbtns.txd.
 
-usage: pad-glyphs.py --txd PATH [--sheets DIR] [--mock PATH]
+usage: pad-glyphs.py --txd PATH [--sheets DIR] [--mock PATH] [--diagram-mock PATH]
 
 Every glyph is drawn here from shapes (circles, rounded rectangles, polygons) and a small stroke font of its own (the
 letters and digits the pads' buttons carry, as lines and arcs), with no font file, logo or artwork from anywhere else:
@@ -20,13 +20,16 @@ larger and scaled down for its edges, with a dark rim round each glyph so that i
 The cells, in the order src/Game/Renderer/PadGlyphs.h numbers them (PAD_GLYPH_...): the face buttons as SDL names them
 (A, B, X, Y: bottom, right, left and top on an Xbox pad), the left and right shoulders and triggers, the sticks pressed,
 Back and Start, the d-pad's up, down, left and right, the left stick and its up, down, left and right, the right stick
-and its four, and the touchpad. A family without a button leaves its cell empty.
+and its four, the touchpad, and the d-pad with up and down, left and right, or all four lit (#5680). A family without a button leaves its cell empty.
 
 --txd writes the texture dictionary: PC's own format (RenderWare 3.6's, D3D9 textures, as models/*.txd are), each
 texture A8R8G8B8 with its full chain of mip levels, so that the game's small menu text gets a clean glyph too. It's
 committed as assets/models/padbtns.txd (assets/ is laid out as the game's folder), which the releases put in every
 archive beside the data files: `python3 tools/pad-glyphs.py --txd assets/models/padbtns.txd` after changing a glyph. --sheets writes one labelled PNG
 of each family's glyphs, and --mock a help box drawn with them, for review. Needs Pillow.
+
+The same dictionary has the controller diagrams of the PlayStation 2 menu style's Controller page (#5680), four
+512 x 512 textures drawn from shapes and the glyphs (below, "the controller diagrams"); --diagram-mock shows them.
 """
 import argparse
 import math
@@ -46,6 +49,9 @@ GLYPHS = [
     "LSTICK_PRESS", "RSTICK_PRESS", "BACK", "START", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT",
     "LSTICK", "LSTICK_UP", "LSTICK_DOWN", "LSTICK_LEFT", "LSTICK_RIGHT", "RSTICK", "RSTICK_UP", "RSTICK_DOWN",
     "RSTICK_LEFT", "RSTICK_RIGHT", "TOUCHPAD",
+    # the d-pad with more than one arm lit, for prompts that name a pair or all four (#5680: the PlayStation 2 menu
+    # style's "~u~~d~ Move", "~<~~>~ Adjust"), where a glyph an arm would read as two or four alike crosses
+    "DPAD_UPDOWN", "DPAD_LEFTRIGHT", "DPAD_ALL",
 ]
 FAMILIES = ["xbox360", "xboxone", "ps3", "ps4", "ps5", "switch", "joycon", "generic"]
 FAMILY_NAMES = {
@@ -218,8 +224,16 @@ def dpad(c, direction):
                (32 + arm, 60), (32 - arm, 60), (32 - arm, 32 + arm), (4, 32 + arm), (4, 32 - arm), (32 - arm, 32 - arm)],
               fill=BODY, outline=RIM, width=2.5)
     arms = {"up": (32, 15), "down": (32, 49), "left": (15, 32), "right": (49, 32)}
+    lit = {"updown": ("up", "down"), "leftright": ("left", "right"), "all": tuple(arms)}.get(direction, (direction,))
+    if len(lit) > 1:
+        # the pairs and all four (#5680): the pad's own dark d-pad with its arrows lit white, as the face buttons are a
+        # dark body with a bright mark. Lit arms drawn as white blocks, as one arm's are, made a mostly white cross that
+        # read as a white square at menu size (the user, 2026-12-14: "button prompts still look white")
+        for d, (x, y) in arms.items():
+            c.triangle(x, y, 14 if d in lit else 8, d, INK if d in lit else DIM)
+        return
     for d, (x, y) in arms.items():
-        if d == direction:
+        if d in lit:
             c.rrect(x - 9, y - 9, x + 9, y + 9, 3, fill=INK, outline=None)
             c.triangle(x, y, 10, d, BODY)
         else:
@@ -371,6 +385,156 @@ def family_texture(family):
     return texture
 
 
+# ---- the controller diagrams (#5680): the PlayStation 2 menu style's Controller page ----
+#
+# The PS2's controller page has a picture of its pad with the actions written round it. That picture is the PS2's
+# only, so the page draws one of these instead: a pad drawn from shapes, its buttons the family's own glyphs (above),
+# and a callout line from each of the page's texts to its button. One for each kind of pad, the one in use chosen by
+# its family (PortPadFamily): "diag_playstation" (the PS3/4/5's: d-pad above the left stick, the sticks side by side),
+# "diag_xbox" and "diag_switch" (the left stick above the d-pad), "diag_generic" (the face buttons by place).
+#
+# The texture is 512 x 512 and the game draws it over the PS2's picture's box, 256 x 256 at (192, 150) on the menus'
+# 640 x 448 layout (Frontend_PS2.cpp's PS2PrintController), so 2 texture pixels a layout pixel. The callouts end at its
+# left and right edges level with the page's texts: the PS2's places (its PrintController's), each text's middle 7
+# below its top.
+
+DIAGRAM_SIZE = 512
+DIAGRAMS = {"playstation": "ps4", "xbox": "xboxone", "switch": "switch", "generic": "generic"}
+DIAGRAM_BODY = (46, 48, 56, 255)
+DIAGRAM_RIM = (150, 152, 164, 255)
+DIAGRAM_LINE = (205, 205, 214, 255)
+
+# the texts on each side, top to bottom as the PS2 has them (their layout y), and the button each one names
+DIAGRAM_LEFT = [(193, "LTRIGGER"), (204, "LSHOULDER"), (228, "DPAD_RIGHT"), (244, "DPAD_UP"), (259, "DPAD_LEFT"),
+                (274, "DPAD_DOWN"), (288, "LSTICK"), (300, "LSTICK_PRESS"), (319, "BACK")]
+DIAGRAM_RIGHT = [(193, "RTRIGGER"), (204, "RSHOULDER"), (228, "FACE_X"), (244, "FACE_Y"), (259, "FACE_B"),
+                 (274, "FACE_A"), (288, "RSTICK"), (300, "RSTICK_PRESS"), (319, "START")]
+
+
+def diagram_layout(kind):
+    """Where each of the pad's parts is, in the texture's pixels."""
+    sticks_low = kind == "playstation" or kind == "generic"
+    dpad = (160, 220) if sticks_low else (206, 296)
+    lstick = (204, 296) if sticks_low else (156, 218)
+    face = (352, 220)
+    return {
+        "dpad": dpad, "lstick": lstick, "rstick": (306, 296), "face": face,
+        "LTRIGGER": (156, 112), "RTRIGGER": (356, 112), "LSHOULDER": (156, 146), "RSHOULDER": (356, 146),
+        "BACK": (222, 188), "START": (290, 188),
+    }
+
+
+def diagram_target(layout, button):
+    """The point a callout ends at: on its button."""
+    fx, fy = layout["face"]
+    dx, dy = layout["dpad"]
+    return {
+        "FACE_A": (fx, fy + 30), "FACE_B": (fx + 30, fy), "FACE_X": (fx - 30, fy), "FACE_Y": (fx, fy - 30),
+        "DPAD_UP": (dx, dy - 22), "DPAD_DOWN": (dx, dy + 22), "DPAD_LEFT": (dx - 22, dy), "DPAD_RIGHT": (dx + 22, dy),
+        "LSTICK": (layout["lstick"][0] - 18, layout["lstick"][1] - 10),
+        "LSTICK_PRESS": (layout["lstick"][0] - 6, layout["lstick"][1] + 18),
+        "RSTICK": (layout["rstick"][0] + 18, layout["rstick"][1] - 10),
+        "RSTICK_PRESS": (layout["rstick"][0] + 6, layout["rstick"][1] + 18),
+    }.get(button, layout.get(button))
+
+
+def paste_glyph(image, texture, glyph, cx, cy, size):
+    index = GLYPHS.index(glyph)
+    cell = texture.crop(((index % COLUMNS) * CELL, (index // COLUMNS) * CELL,
+                         (index % COLUMNS + 1) * CELL, (index // COLUMNS + 1) * CELL))
+    cell = cell.resize((size, size), Image.LANCZOS)
+    image.alpha_composite(cell, (int(cx - size / 2), int(cy - size / 2)))
+
+
+def diagram(kind, texture):
+    """The pad of KIND, its buttons from the glyph TEXTURE, with the callouts."""
+    big = Image.new("RGBA", (DIAGRAM_SIZE * 2, DIAGRAM_SIZE * 2), (0, 0, 0, 0))
+    d = ImageDraw.Draw(big)
+    S = 2  # drawn twice as large, then scaled down
+
+    def r(*v):
+        return [x * S for x in v]
+
+    layout = diagram_layout(kind)
+    # the body: the shoulders' block, the middle and the two grips
+    for x0, x1 in ((112, 200), (312, 400)):
+        d.rounded_rectangle(r(x0, 128, x1, 168), radius=16 * S, fill=DIAGRAM_BODY, outline=DIAGRAM_RIM, width=3 * S)
+    d.ellipse(r(90, 190, 218, 396), fill=DIAGRAM_BODY, outline=DIAGRAM_RIM, width=3 * S)
+    d.ellipse(r(294, 190, 422, 396), fill=DIAGRAM_BODY, outline=DIAGRAM_RIM, width=3 * S)
+    d.rounded_rectangle(r(96, 150, 416, 300), radius=64 * S, fill=DIAGRAM_BODY, outline=DIAGRAM_RIM, width=3 * S)
+    # the grips' inner edges, drawn again over the middle's fill
+    d.rounded_rectangle(r(99, 153, 413, 297), radius=61 * S, fill=DIAGRAM_BODY)
+    d.ellipse(r(93, 193, 215, 393), fill=DIAGRAM_BODY)
+    d.ellipse(r(297, 193, 419, 393), fill=DIAGRAM_BODY)
+    # the sticks' and buttons' wells
+    for name in ("lstick", "rstick"):
+        x, y = layout[name]
+        d.ellipse(r(x - 30, y - 30, x + 30, y + 30), fill=(30, 31, 37, 255), outline=DIAGRAM_RIM, width=2 * S)
+    x, y = layout["dpad"]
+    d.ellipse(r(x - 40, y - 40, x + 40, y + 40), fill=(36, 37, 44, 255))
+    x, y = layout["face"]
+    d.ellipse(r(x - 52, y - 52, x + 52, y + 52), fill=(36, 37, 44, 255))
+    image = big.resize((DIAGRAM_SIZE, DIAGRAM_SIZE), Image.LANCZOS)
+
+    # the buttons: the family's glyphs
+    for button in ("LTRIGGER", "RTRIGGER", "LSHOULDER", "RSHOULDER", "BACK", "START"):
+        paste_glyph(image, texture, button, *layout[button], 34 if button in ("BACK", "START") else 46)
+    fx, fy = layout["face"]
+    for button, (ox, oy) in (("FACE_Y", (0, -30)), ("FACE_X", (-30, 0)), ("FACE_B", (30, 0)), ("FACE_A", (0, 30))):
+        paste_glyph(image, texture, button, fx + ox, fy + oy, 44)
+    # the d-pad: one cross with an arrow on each arm (its glyphs are a whole cross each, one arm lit)
+    dx, dy = layout["dpad"]
+    pad = Image.new("RGBA", big.size, (0, 0, 0, 0))
+    pdraw = ImageDraw.Draw(pad)
+    for box in ((dx - 12, dy - 36, dx + 12, dy + 36), (dx - 36, dy - 12, dx + 36, dy + 12)):
+        pdraw.rounded_rectangle(r(*box), radius=5 * S, fill=BODY, outline=RIM, width=2 * S)
+    pdraw.rectangle(r(dx - 10, dy - 10, dx + 10, dy + 10), fill=BODY)
+    for ax, ay, pts in ((0, -24, ((0, -7), (7, 5), (-7, 5))), (0, 24, ((0, 7), (-7, -5), (7, -5))),
+                        (-24, 0, ((-7, 0), (5, -7), (5, 7))), (24, 0, ((7, 0), (-5, 7), (-5, -7)))):
+        pdraw.polygon([((dx + ax + px) * S, (dy + ay + py) * S) for px, py in pts], fill=INK)
+    image.alpha_composite(pad.resize(image.size, Image.LANCZOS))
+    paste_glyph(image, texture, "LSTICK", *layout["lstick"], 54)
+    paste_glyph(image, texture, "RSTICK", *layout["rstick"], 54)
+
+    # the callouts: from the edge level with the text, along and then to the button, with a dot on it
+    lines = Image.new("RGBA", big.size, (0, 0, 0, 0))
+    ld = ImageDraw.Draw(lines)
+    for side, texts in (("left", DIAGRAM_LEFT), ("right", DIAGRAM_RIGHT)):
+        for y_layout, button in texts:
+            y = (y_layout + 7 - 150) * 2
+            tx, ty = diagram_target(layout, button)
+            edge, elbow = (2, 44) if side == "left" else (DIAGRAM_SIZE - 2, DIAGRAM_SIZE - 44)
+            ld.line(r(edge, y, elbow, y, tx, ty), fill=DIAGRAM_LINE, width=2 * S, joint="curve")
+            ld.ellipse(r(tx - 3, ty - 3, tx + 3, ty + 3), fill=DIAGRAM_LINE)
+    image.alpha_composite(lines.resize(image.size, Image.LANCZOS))
+    return image
+
+
+def diagram_mock(diagrams, path):
+    """Each diagram as the Controller page shows it: on black, at the game's size on a 1280 x 960 screen, with
+    placeholder texts where the page writes the actions."""
+    font = label_font(16)
+    scale = 2  # 640 x 448 layout -> 1280 x 896
+    out = Image.new("RGBA", (1280 * 2 + 20, 896 * 2 + 20), (20, 20, 24, 255))
+    for i, kind in enumerate(DIAGRAMS):
+        ox, oy = (i % 2) * (1280 + 20), (i // 2) * (896 + 20)
+        panel = Image.new("RGBA", (1280, 896), (0, 0, 0, 255))
+        pd = ImageDraw.Draw(panel)
+        panel.alpha_composite(diagrams[kind], (192 * scale, 150 * scale))
+        for side, texts in (("left", DIAGRAM_LEFT), ("right", DIAGRAM_RIGHT)):
+            for y_layout, button in texts:
+                label = button.lower().replace("_", " ")
+                if side == "left":
+                    w = pd.textlength(label, font=font)
+                    pd.text((182 * scale - w, y_layout * scale + 4), label, fill=(170, 170, 170), font=font)
+                else:
+                    pd.text((458 * scale, y_layout * scale + 4), label, fill=(170, 170, 170), font=font)
+        pd.text((40, 30), "diag_%s (mock-up: the game writes the PS2's action texts here)" % kind,
+                fill=(255, 255, 255), font=label_font(24))
+        out.alpha_composite(panel, (ox, oy))
+    out.convert("RGB").save(path)
+
+
 # ---- RenderWare 3.6's texture dictionary (PC, D3D9) ----
 
 RW_VERSION = 0x1803FFFF  # 3.6.0.3, build 0xffff, as PC's own .txd files have it
@@ -490,12 +654,15 @@ def main():
     parser.add_argument("--txd", help="the texture dictionary to write (assets/models/padbtns.txd)")
     parser.add_argument("--sheets", help="a folder for one labelled PNG of each family's glyphs")
     parser.add_argument("--mock", help="a PNG of a help box drawn with them")
+    parser.add_argument("--diagram-mock", help="a PNG of the controller diagrams (#5680) as the Controller page draws them")
     args = parser.parse_args()
-    if not (args.txd or args.sheets or args.mock):
+    if not (args.txd or args.sheets or args.mock or args.diagram_mock):
         parser.error("nothing to write: give --txd, --sheets or --mock")
     textures = {family: family_texture(family) for family in FAMILIES}
+    diagrams = {kind: diagram(kind, textures[family]) for kind, family in DIAGRAMS.items()}
     if args.txd:
-        write_txd(args.txd, [(family, textures[family]) for family in FAMILIES])
+        write_txd(args.txd, [(family, textures[family]) for family in FAMILIES] +
+                  [("diag_" + kind, diagrams[kind]) for kind in DIAGRAMS])
         print(f"{args.txd}: {len(FAMILIES)} textures, {os.path.getsize(args.txd)} bytes")
     if args.sheets:
         os.makedirs(args.sheets, exist_ok=True)
@@ -507,6 +674,9 @@ def main():
     if args.mock:
         mock(textures, args.mock)
         print(args.mock)
+    if args.diagram_mock:
+        diagram_mock(diagrams, args.diagram_mock)
+        print(args.diagram_mock)
     return 0
 
 

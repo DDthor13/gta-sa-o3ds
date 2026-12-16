@@ -98,6 +98,7 @@ public:
     static CRenderer::VisibilityState SetupMapEntityVisibility(CEntity *pEntity, CBaseModelInfo *pModelInfo, float dist,
                                                                bool doStream);
     static bool ShouldModelBeStreamed(CEntity *pEntity, const CVector &posn, float farPlane);
+    static void RequestModelsAhead();  // new (#5721): Renderer.cpp has its comment
 protected:
     static void AddEntityToRenderList(CEntity *pEntity, float dist);
     static void ScanWorld();

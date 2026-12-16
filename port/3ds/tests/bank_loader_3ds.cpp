@@ -3,6 +3,7 @@
 #include "Core/FileMgr.h"
 #include "IOP/cdstream/CdStream.h"
 #include "RwStuff/MemoryMgr.h"
+#include "skeleton/platform.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -920,6 +921,8 @@ void PortDiagEvent(const char *event, const char *detail)
 {
     gDiagEvents.push_back(std::string(event) + ": " + (detail ? detail : ""));
 }
+
+void psFatalErrorMessage(const RwChar *) {}
 
 void *CMemoryMgr::Malloc(size_t size, uint32)
 {

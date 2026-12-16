@@ -52,6 +52,8 @@ enum
     HELPER_SCAN_FAILED,
     HELPER_SCAN_SUCCESS,
     HELPER_SAVED_STATS,
+    HELPER_SAVE_STATS_FAILED,  // not PC's: stats.html couldn't be written (FET_STF, sa_data_files' text)
+    HELPER_DISPLAY_NEXT_START,  // not PC's: the Screen page's Monitor row (#5683): the display is opened at the start
 };
 
 // RedefiningControls: which controls the redefine screen edits (Android's)
@@ -449,7 +451,7 @@ public:
     // legend groups): MENUOPT_ONOFF_LEGEND toggles it, SetDefaultPreferences clears it after m_PrefsUseWideScreen, as
     // Android's do (was m_field4a)
     bool8 m_PrefsShowLegend;  // 0x4a: saved with the settings
-    bool8 m_PrefsUseWideScreen;  // 0x4b; PC's Widescreen row, kept in gta_sa.set and ignored (#5554: always on)
+    bool8 m_PrefsUseWideScreen;  // 0x4b; PC's Widescreen row, kept in sa.ini and ignored (#5554: always on)
     bool8 m_PrefsFrameLimiter;  // 0x4c
     bool8 m_PrefsAutoRetune;  // 0x4d
     Int8 m_PrefsAudioOutputMode;  // 0x4e
@@ -667,9 +669,49 @@ public:
     // names it, so the name follows #3299's rule and needs no tag (#2977)
     // real name unknown: named from what it does: m_field5c is unnamed too (was sub_52D1B0)
     bool IsField5cSet() { return m_field5c ? true : false; }
+
+    // The PlayStation 2 menu style (#5680, Frontend_PS2.cpp; not PC's): the PS2's pages as tabs. Not in PC's layout:
+    // members after PC's, which nothing saves
+    bool8 m_bPS2TabLevel;  // on the tabs, with no page entered (the PS2's InOptionsMenu clear)
+    int8 m_nPS2Page;  // the page the tabs are on: its screen (SCR_GAME, SCR_MAP...)
+    // the tabs as drawn this frame, for the mouse: each one's screen and its box on PC's 640-wide layout's screen
+    int8 m_aPS2TabScreen[8];
+    CRect m_aPS2TabBox[8];
+    int32 m_nPS2Tabs;
+
+    // whether the PS2 style draws the current screen (one of its pages), and the frame's input on the tabs and pages:
+    // true when it took the frame's input (PC's UserInput then does nothing)
+    bool8 PS2IsPage(int8 Screen);
+    bool8 PS2DrawPage();
+    bool8 PS2UserInput();
+    // the screen PC calls SCR_MAIN (the menu just opened, or a screen going back to it): the tabs, on the Map page in a
+    // game (the PS2's Initialise) and the Game page at start-up
+    void PS2ResolveMainScreen();
+    void PS2SwitchToPage(int8 Screen, bool8 bEnter);
+    void PS2PrintController();
+    void PS2DisplayHelperText();
+    // the menu style was switched (Display's Menu Style row): the screen and row it was on, in the other table
+    void PS2MenuStyleSwitched();
+    // PC's DrawBackground's end: the warning screens and the mouse pointer, which the PS2 style's pages draw too
+    void DrawBackgroundOverlays();
+    // a screen the PS2 style draws as its tab's page: Display's Screen, Graphics and Interface pages and their Restore
+    // Defaults (#5683), under the Display tab
+    bool8 PS2IsSubPage(int8 Screen);
+
+    // Restore Defaults on one of Display's pages (#5683, Frontend_PC.cpp): that page's settings only
+    void SetDisplayPageDefaults(int8 Screen);
 };
 
+// The menu style (#5680): the PlayStation 2's, the default, or PC's. Kept in sa.ini as [Display] MenuStyle
+bool8 GetMenuStylePS2();
+void SetMenuStylePS2(bool8 bPS2);
+// aScreens set to the style's table (the PS2 one built the first time): whether it's the PS2's
+bool8 UseMenuStyleTable();
+
 extern CMenuManager FrontEndMenuManager;
+// sa.ini's resolution (#5664) as its number in RenderWare's mode list, -1 for none (Frontend_PC.cpp; osw.cpp's
+// psSelectDevice)
+RwInt32 SavedResolutionMode();
 // the ports' languages (Frontend_PC.cpp): the language screen lists every LANGUAGE whose GXT is in text\, and
 // m_PrefsLanguage becomes the system's (a LANGUAGE) when its GXT is there, else English; InitialiseLanguage calls it
 void InitialiseLanguages(int32 SystemLanguage);

@@ -12,7 +12,7 @@
 // themselves up in it (PortVulkanProcAddress), loaded when the Vulkan renderer asks for the window's extensions.
 //
 // The video modes are D3D9's list of the window's monitor's adapter, as RenderWare's D3D9 driver makes it, so that
-// gta_sa.set's index of the menu's resolution is the same mode for every renderer (#4767); the display's own list
+// the menu's resolution's index (gta_sa.set's before sa.ini, #5664) is the same mode for every renderer (#4767); the display's own list
 // (EnumDisplaySettings) without D3D9. A full-screen mode changes the display's mode (ChangeDisplaySettingsEx, CDS_FULLSCREEN: a change that's the process's
 // own) and covers the monitor with a window without borders, as D3D9's exclusive mode does (#4725), with the refresh
 // rate osw.cpp's GetRefreshRate gives RwD3D9EngineSetRefreshRate. As D3D9 does for its focus window, the desktop's mode
@@ -283,8 +283,8 @@ void PortWindowSetRefreshRate(int rate)
 namespace {
 
 // D3D9's list, as RenderWare's D3D9 driver makes it (d3d9device.c's D3D9CreateDisplayModesList), so that a mode's
-// index means the same mode for every renderer (#4767): gta_sa.set keeps the menu's resolution as an index into the
-// driver's list, the dialog shows it from that index, and the matching exe, cl's non-matching exe and this one's D3D9
+// index means the same mode for every renderer (#4767): the menu's resolution is an index into the
+// driver's list (sa.ini keeps its size, #5664), the dialog shows it from that index, and the matching exe, cl's non-matching exe and this one's D3D9
 // all read the same file. First the desktop's mode in a window, then each size and format of R5G6B5, X8R8G8B8 and
 // A2R10G10B10 (D3D9's back buffer formats) once, in the adapter's order, at its highest rate. The adapter is the
 // window's monitor's. d3d9.dll isn't imported here: the D3D9 set imports it, and it's loaded when the list is made.

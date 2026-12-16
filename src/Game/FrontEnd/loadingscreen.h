@@ -86,8 +86,9 @@ public:
     // PC's takes one argument: every caller pushes one, and the body has no other
     static void DoPCScreenChange(Bool bLastOne);
     static void Update();
-    // #5539: the registry's SkipIntro (the ports' settings.ini): 1 skips every start-up screen
+    // #5539: sa.ini's SkipIntro (#5664; the registry's before): 1 skips every start-up screen
     static bool SkipIntroSetting();
+    static void SetSkipIntroSetting(bool skip);  // Display > Other's Skip Intro row (#5683)
 private:
     static bool TitleSkipped();
     static void DisplayPCScreen();

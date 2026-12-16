@@ -33,10 +33,18 @@
 #include "../SaveLoad/pcsave.h"
 #include "../Text/text.h"
 #include "../Core/FileMgr.h"
+#include "../Core/UserSettings.h"
 #include "../Core/Game.h"
 #include "../Control/cheat.h"
 #include "../Audio/AudioEngine.h"
 #include "../Audio/AEAudioHardware.h"
+#include "gtasamf/embed.h"
+#ifndef GTASA_VERSION
+#define GTASA_VERSION "unknown"
+#endif
+#ifndef GTASA_REVISION
+#define GTASA_REVISION "unknown"
+#endif
 #include "../Animation/CutsceneMgr.h"
 #include "../Control/replay.h"
 // Direct3D 9's strmif.h (the Windows SDK's): its one EXTERN_GUID, IID_IAMFilterGraphCallback, is defined
@@ -235,26 +243,20 @@ HKEY OpenSettingsRegistryKey() // real name unknown: named from what it does (PC
 }
 
 // real name unknown: named from what it does (PC only) (was sub_744EA0)
+// (fix, #5664) the value from sa.ini (Core/UserSettings.cpp), where every setting is kept since: the key the registry's
+// name stands for, as text (REG_SZ), size - 1 characters at most and a 0. PC read the registry's
+// HKCU\SOFTWARE\Rockstar North Ltd\GTA:San Andreas (OpenSettingsRegistryKey), now read only for the import
+// (LegacySettingsRead)
 LONG ReadRegistryValue(const char *name, void *data, DWORD *type, DWORD size)
 {
-    HKEY key = OpenSettingsRegistryKey();
-
-    if (key)
-    {
-        LONG result = RegQueryValueExA(key, name, NULL, type, (LPBYTE)data, &size);
-
-        RegCloseKey(key);
-
-        return result;
-    }
-
-    return -1;
+    if (type)
+        *type = REG_SZ;
+    return UserSettingsGetNamed(name, (char *)data, size) ? ERROR_SUCCESS : ERROR_FILE_NOT_FOUND;
 }
 
 // the fix's own (#4427): a number setting of ours (FrameLimit, AllowTearing, SkipIntro, MouseSmoothing, FXAA) into
-// value, false and 0 if there's none. The game writes them as strings (WriteRegistryString), but a user editing the
-// registry may well make a REG_DWORD (or a REG_QWORD), which atoi of its bytes read as 0: both are read as numbers here,
-// so every setting takes either type the same way (osw_linux.cpp's reads settings.ini's text)
+// value, false and 0 if there's none. sa.ini's values are text; a REG_DWORD or REG_QWORD is still read as a number,
+// as a user editing the registry may have made one, for ReadRegistryValue's callers that read the registry itself
 bool ReadRegistryNumber(const char *name, int32 *value)
 {
     char data[16];
@@ -278,37 +280,71 @@ bool ReadRegistryNumber(const char *name, int32 *value)
 }
 
 // real name unknown: named from what it does (PC only) (was sub_744EE0)
+// (fix, #5664) into sa.ini, written at once: PC wrote the registry's value
 LONG WriteRegistryString(const char *name, const char *value)
 {
-    HKEY key = OpenSettingsRegistryKey();
-
-    if (key)
-    {
-        LONG result = RegSetValueExA(key, name, 0, REG_SZ, (const BYTE *)value, (DWORD)strlen(value) + 1);
-
-        RegCloseKey(key);
-
-        return result;
-    }
-
-    return -1;
+    UserSettingsSetNamed(name, value);
+    return ERROR_SUCCESS;
 }
 
 // real name unknown: named from what it does (PC only) (was sub_744F30)
+// (fix, #5664) into sa.ini as its number's text: PC wrote a REG_DWORD
 LONG WriteRegistryDword(const char *name, DWORD value)
 {
-    HKEY key = OpenSettingsRegistryKey();
+    char text[16];
 
-    if (key)
+    sprintf(text, "%lu", (unsigned long)value);
+    UserSettingsSetNamed(name, text);
+    return ERROR_SUCCESS;
+}
+
+// The registry's values of the game's key, for sa.ini's import (UserSettings.cpp, at the first start with no sa.ini):
+// each one's name and its value as text (a REG_DWORD's or a REG_QWORD's low half as its number). The key is only read,
+// not made, and nothing in it is changed
+void LegacySettingsRead(std::vector<CLegacySetting> *settings)
+{
+    HKEY key;
+
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, "SOFTWARE\\Rockstar North Ltd\\GTA:San Andreas", 0, KEY_READ, &key) !=
+        ERROR_SUCCESS)
+        return;
+    for (DWORD i = 0;; i++)
     {
-        LONG result = RegSetValueExA(key, name, 0, REG_DWORD, (const BYTE *)&value, sizeof(value));
+        char name[256];
+        BYTE data[1024];
+        DWORD nameSize = sizeof(name);
+        DWORD dataSize = sizeof(data) - 1;
+        DWORD type;
+        LONG result = RegEnumValueA(key, i, name, &nameSize, NULL, &type, data, &dataSize);
 
-        RegCloseKey(key);
+        if (result == ERROR_NO_MORE_ITEMS)
+            break;
+        if (result != ERROR_SUCCESS)
+            continue;
 
-        return result;
+        CLegacySetting setting;
+        setting.name = name;
+        if (type == REG_SZ || type == REG_EXPAND_SZ)
+        {
+            data[dataSize] = 0;  // the registry keeps a REG_SZ without its 0 if it was written so (#5507)
+            setting.value = (const char *)data;
+        }
+        else if ((type == REG_DWORD || type == REG_QWORD) && dataSize >= sizeof(DWORD))
+        {
+            DWORD number;
+            char text[16];
+
+            memcpy(&number, data, sizeof(number));
+            sprintf(text, "%lu", (unsigned long)number);
+            setting.value = text;
+        }
+        else
+        {
+            continue;
+        }
+        settings->push_back(setting);
     }
-
-    return -1;
+    RegCloseKey(key);
 }
 
 void CreateDirectoryIfMissing(const char *path) // real name unknown: named from what it does (PC only) (was sub_744F70)
@@ -326,7 +362,7 @@ void CreateDirectoryIfMissing(const char *path) // real name unknown: named from
     }
 }
 
-// The user folder ("GTA San Andreas User Files": the saves, gta_sa.set, stats.html, replay.rep, Gallery, User Tracks).
+// The user folder ("GTA San Andreas User Files": the saves, sa.ini (gta_sa.set before #5664), stats.html, replay.rep, Gallery, User Tracks).
 // (fix) PC took the documents folder from the registry's Explorer "Shell Folders" key ("Personal") and made the user
 // folder in it. With no such value (or, since #5507, one too long for the user folder's paths) it gave "data", the
 // game's own data folder by a name relative to the current folder, and it gave the documents' user folder even when it
@@ -490,6 +526,22 @@ void psErrorMessage(const RwChar *message)
     MessageBoxA(NULL, message, RsGlobal.appName, MB_ICONERROR | MB_TASKMODAL | MB_TOPMOST);
 }
 
+// Ours (#5711, #5712, #5713, skeleton/platform.h): the game's window is minimised first, as a full-screen one would
+// cover the box, and the process then ends without the CRT's clean-up (the stream and audio threads still run). It's
+// not a crash, so no crash report: the text already names the file
+void psFatalErrorMessage(const RwChar *message)
+{
+    HWND window = RsGlobal.ps ? (HWND)PSGLOBAL(m_field0) : NULL;
+
+    OutputDebugStringA(message);
+    OutputDebugStringA("\n");
+    if (window)
+        ShowWindow(window, SW_MINIMIZE);
+    if (!getenv("GTASA_PORT_NO_MESSAGE_BOX"))
+        MessageBoxA(NULL, message, "GTA: San Andreas", MB_OK | MB_ICONERROR | MB_TASKMODAL | MB_TOPMOST | MB_SETFOREGROUND);
+    ExitProcess(1);
+}
+
 void psWarningMessage(const RwChar *message)
 {
     MessageBoxA(NULL, message, RsGlobal.appName, MB_ICONWARNING | MB_TASKMODAL | MB_TOPMOST);
@@ -526,14 +578,16 @@ static int32 FrameLimitInUse()
 // starts 1000 / limit ms after the one before, on QueryPerformanceCounter, sleeping to the last millisecond or two
 // and spinning through those. A frame later than that by more than a frame starts the count again, so a long frame
 // isn't followed by a burst of short ones. Uncapped: no wait.
-// Frame Pacing (#5588, the registry's FramePacing, off by default; RWMBR's Vulkan renderer, as osw_linux.cpp's): first
-// the frame before must be on screen if it waited for the refresh, so no frames queue up ahead of the display; at a
-// limit of the refresh the display is the clock and the timer doesn't wait too; below it, where the renderer shows
+// Frame Pacing (#5588, sa.ini's FramePacing, off by default; RWMBR's Vulkan renderer, as osw_linux.cpp's): first
+// the frame before must be on screen if it waited for the refresh, so no frames queue up ahead of the display (at a
+// limit the display keeps frame for frame, and one frame earlier where frames miss their refresh: the glue's
+// PacedLimit and KeepLag, which take the refresh read here); at a limit of the refresh the display is the clock and
+// the timer doesn't wait too; below it, where the renderer shows
 // each frame at its slot for the limit (Vulkan's VK_EXT_present_timing, 2), the timer only bounds it, 2% short of the
 // limit's period (osw_linux.cpp's says why)
 #if defined(GTASA_RENDER_SETS)
 bool8 GetFramePacing();  // Frontend_PC.cpp's
-int PortRendererWaitForPresent(bool on, int limit);  // port/linux/renderer/glue/rwmbr_os.cpp's (renderer_glue.h)
+int PortRendererWaitForPresent(bool on, int limit, int refresh);  // port/linux/renderer/glue/rwmbr_os.cpp's
 static int DisplayRefreshRate();
 #endif
 
@@ -546,10 +600,10 @@ static void WaitForFrameLimit()
 
     int shown = 0;
 #if defined(GTASA_RENDER_SETS)
-    shown = PortRendererWaitForPresent(GetFramePacing() != 0, limit);
+    int refresh = DisplayRefreshRate();
+    shown = PortRendererWaitForPresent(GetFramePacing() != 0, limit, refresh);
     if (shown != 0)
     {
-        int refresh = DisplayRefreshRate();
         if (limit <= 0 || limit >= (refresh > 0 ? refresh : 60))
         {
             next = 0;
@@ -616,7 +670,7 @@ static int DisplayRefreshRate()
     return rate;
 }
 
-bool8 GetVerticalSync();  // Frontend_PC.cpp's: Display Setup's Vertical Sync row (the registry's AllowTearing)
+bool8 GetVerticalSync();  // Frontend_PC.cpp's: Display Setup's Vertical Sync row (sa.ini's VerticalSync, the registry's AllowTearing)
 
 // The flip outside the loading screens (GTA_FIXES), which never tears. PC's frame limiter had its vsync from the flip
 // (rwRASTERFLIPWAITVSYNC, D3D9's D3DPRESENT_INTERVAL_ONE); #4932's limit is WaitForFrameLimit's and left the flip
@@ -624,7 +678,7 @@ bool8 GetVerticalSync();  // Frontend_PC.cpp's: Display Setup's Vertical Sync ro
 // 2026-12-05). A limit at or below the display's refresh rate waits for the refresh; one above it, or none, adds
 // PORT_RASTERFLIPMAILBOX: Vulkan's MAILBOX where the driver has it, so the game keeps its limit, while D3D9 and GL wait
 // for the refresh, capping it there. The refresh is the window's display's (60 when it isn't known). Display Setup's
-// Vertical Sync row off (GetVerticalSync; the registry's AllowTearing=1, #5486) is the flip without vsync at every
+// Vertical Sync row off (GetVerticalSync; sa.ini's VerticalSync=0, #5486) is the flip without vsync at every
 // limit and refresh, for the least latency: D3D9's D3DPRESENT_INTERVAL_IMMEDIATE, GL's swap interval 0, Vulkan's
 // IMMEDIATE (else MAILBOX, FIFO_RELAXED, FIFO). It's read at every flip, so the row's change shows at the next frame:
 // RenderWare's D3D9 driver resets the device for a new interval, GL sets its swap interval at each swap and Vulkan
@@ -1252,9 +1306,26 @@ RwUInt8 isCurrentModeFullscreen()
     return (vm.flags & rwVIDEOMODEEXCLUSIVE) != 0;
 }
 
+// The menu's Monitor row (#5683, Frontend_PC.cpp): the adapters psSelectDevice listed (one if it listed none), the
+// one in use, an adapter's name as the start-up window lists it, and the choice kept for the next start as the window
+// keeps it (sa.ini's [Display] Display; the registry's "Adapter" before)
+int32 MenuGetNumDisplays() { return monitorCount > 0 ? monitorCount : 1; }
+int32 MenuGetDisplayInUse() { return uiAdapter; }
+
+void MenuGetDisplayName(int32 Display, char *pName, int32 Size)
+{
+    if (Display < monitorCount)
+        snprintf(pName, Size, "%d: %s", (int)Display + 1, subsystemInfo[Display].name);
+    else
+        snprintf(pName, Size, "%d", (int)Display + 1);
+    pName[Size - 1] = '\0';
+}
+
+void MenuSetDisplay(int32 Display) { WriteRegistryDword("Adapter", Display); }
+
 // real name unknown: named from its use: DialogFunc's WM_INITDIALOG (was sub_745cc0)
 // The non-matching builds' renderer choice (#4685, #4686): a third list in the device selection dialog (gta_sa.rc's
-// NONMATCHING resource 104, control 1003), saved as the registry's "Renderer" beside the adapter's "Adapter". Windows
+// NONMATCHING resource 104, control 1003), saved as sa.ini's Renderer beside the adapter's Display (#5664; the registry's "Renderer" and "Adapter" before). Windows
 // offers D3D9, OpenGL and Vulkan. The clang-built exe links RWMBR's renderer beside RenderWare's D3D9 driver
 // (tools/modernrender.py, #4688), whose PortRenderSetLinked says which it has and PortRenderSetSelect picks one
 // before RwEngineInit (GTASA_RENDER_SETS); any other build has D3D9 only (the forms below)
@@ -1292,6 +1363,11 @@ static const char *PortRenderSetFailure()
 
 #define RENDERER_AVAILABLE(i) PortRenderSetLinked(rendererOptions[i].name)
 
+// psSelectDevice changed the menu's resolution before WinMain read the saved controls (LoadSavedControls): the
+// settings are saved after them (#5664)
+static RwBool resolutionToSave;
+static RwBool savedControlsLoaded;
+
 static RwInt32 selectedRenderer;
 // the renderer RenderWare's driver is (SelectSavedRenderer's), which a different choice in the dialog restarts the
 // game for: a driver is chosen before RwEngineInit, which registers its plugins
@@ -1303,16 +1379,27 @@ static RwBool rendererOpened;
 static RwBool deviceSelected;
 
 // What the last start's renderer said, shown under the dialog's lists (control 1007), as the Linux port's selection
-// window shows settings.ini's RendererNote (#4745): why it didn't start, or that it stopped the game while starting.
+// window shows sa.ini's RendererNote (#4745): why it didn't start, or that it stopped the game while starting.
 // The renderer stays chosen; the player picks another (the user's ruling, 2026-12-01: no renderer is taken in the
-// place of one that can't start). Kept in the registry beside "Renderer"
+// place of one that can't start). Kept in sa.ini ([Port], #5664)
 #define RENDERER_NOTE "RendererNote"
 // the renderer a start is opening, while RenderWare opens and starts it (not while the dialog is up): still there at
 // the next start, it stopped the game (a crash in its driver, say)
 #define RENDERER_STARTING "RendererStarting"
 static char rendererNote[256];
 
-// the registry's string, or "" (its buffer holds size - 1 characters)
+// The dialog's "Don't ask again" (the user's request, 2026-12-15; Frontend_PC.cpp's, sa.ini's SkipDeviceWindow): the
+// saved adapter, resolution and renderer are taken without the dialog, as the Linux port's selection window does
+// (osw_linux.cpp's PortSelectDevice), unless DeviceWindowReason has a reason to show it
+bool8 GetSkipDeviceWindow();
+void SetSkipDeviceWindow(bool8 skip);
+// what DeviceWindowReason looks at: the last start's renderer stopped the game while starting (CheckRendererCrash), a
+// new crash report (CrashReportNotice), and the saved renderer isn't one this build can open (ReadRendererChoice)
+static RwBool rendererCrashed;
+static RwBool crashReported;
+static RwBool savedRendererMissing;
+
+// sa.ini's string (ReadRegistryValue), or "" (its buffer holds size - 1 characters)
 static void ReadRegistryString(const char *name, char *value, DWORD size)
 {
     DWORD type;
@@ -1359,6 +1446,8 @@ static void ReadRendererChoice()
     i = RendererIndex(name);
     if (i >= 0 && RENDERER_AVAILABLE(i))
         selectedRenderer = i;
+    else
+        savedRendererMissing = TRUE;
 }
 
 // the last start's note, or that its renderer never finished starting (sprintf: RenderWare's rwsprintf isn't there
@@ -1412,6 +1501,7 @@ static void CheckRendererCrash()
     }
     MessageBoxA(NULL, text, "GTA: San Andreas", MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
     selectedRenderer = 0;
+    rendererCrashed = TRUE;  // and the dialog follows, though its "Don't ask again" is checked (DeviceWindowReason)
 }
 
 // From WinMain, before RenderWare starts: the saved renderer's driver
@@ -1422,6 +1512,7 @@ static void SelectSavedRenderer()
     if (!PortRenderSetSelect(rendererOptions[selectedRenderer].name))
     {
         selectedRenderer = 0;
+        savedRendererMissing = TRUE;
         PortRenderSetSelect(rendererOptions[0].name);
     }
     activeRenderer = selectedRenderer;
@@ -1696,6 +1787,7 @@ static void DialogInitDialog(HWND hDlg, UINT message, WPARAM wParam, LPARAM lPar
 
     SendMessageA(hWndVM, CB_SETCURSEL, GcurSelVM, 0);
     RendererList(GetDlgItem(hDlg, IDC_RENDERER_LIST));
+    CheckDlgButton(hDlg, IDC_SKIP_DEVICE_WINDOW, GetSkipDeviceWindow() ? BST_CHECKED : BST_UNCHECKED);
     ShowRendererNote(hDlg);
     SetFocus(hWndDevice);
 }
@@ -1765,6 +1857,7 @@ INT_PTR CALLBACK DialogFunc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lPara
                 GcurSelVM = (RwInt32)SendMessageA(hWndVM, CB_GETITEMDATA, selection, 0);
                 WriteRegistryString("Renderer", rendererOptions[selectedRenderer].name);
                 WriteRegistryDword("Adapter", uiAdapter);
+                SetSkipDeviceWindow(IsDlgButtonChecked(hDlg, IDC_SKIP_DEVICE_WINDOW) == BST_CHECKED);
                 EndDialog(hDlg, TRUE);
             }
 
@@ -1920,6 +2013,94 @@ RwSubSystemInfo *GetCurrentSubSystemInfo() // real name unknown: named from what
 
 // the time-stamp counter's two halves, high first: nothing else reads them, and nothing says what they were called
 
+// The saved resolution as the dialog offers it (DialogInitDialog): its number in the adapter's mode list, or the copy
+// offered of a size listed twice (IsOfferedVideoMode); -1 when it's none of this adapter's full-screen modes
+static RwInt32 OfferedSavedMode()
+{
+    char **modes = GetVideoModeStringArray_();
+    RwInt32 saved = SavedResolutionMode();
+    RwVideoMode vm, other;
+
+    if (saved <= 0 || saved >= RwEngineGetNumVideoModes())
+        return -1;
+    if (!modes[saved])
+    {
+        RwEngineGetVideoModeInfo(&vm, saved);
+        saved = -1;
+        for (RwInt32 i = 0; i < RwEngineGetNumVideoModes() && saved < 0; i++)
+        {
+            RwEngineGetVideoModeInfo(&other, i);
+            if (modes[i] && other.width == vm.width && other.height == vm.height && other.depth == vm.depth)
+                saved = i;
+        }
+        if (saved < 0)
+            return -1;
+    }
+    RwEngineGetVideoModeInfo(&vm, saved);
+    return (vm.flags & rwVIDEOMODEEXCLUSIVE) ? saved : -1;
+}
+
+// Why the dialog is shown though its "Don't ask again" is checked (sa.ini's SkipDeviceWindow), or NULL: as the Linux
+// port's (osw_linux.cpp's DeviceWindowReason), the last start crashed (its renderer never finished starting, which
+// CheckRendererCrash said in its message box and opened Direct3D 9 for, or a crash report CrashReportNotice said),
+// what was saved can't be taken (the adapter is gone, the resolution isn't one of its modes, the renderer isn't in this
+// build or didn't start), or the player asked for it: Shift or a pad's Back held at the start (GetAsyncKeyState sees
+// Shift whatever window has the focus), or $GTASA_PORT_SELECT=show
+static const char *DeviceWindowReason()
+{
+    char select[16];
+    int32 adapter;
+
+    if (rendererCrashed)
+        return "The renderer stopped the game while starting last time.";
+    if (crashReported)
+        return "The game crashed last time: check the choices below.";
+    if (strstr(rendererNote, " didn't start: "))
+        return "The saved renderer didn't start.";
+    if (savedRendererMissing)
+        return "The saved renderer isn't in this build: choose another.";
+    if (!ReadRegistryNumber("Adapter", &adapter) || adapter != uiAdapter)
+        return "The saved display isn't connected: choose another.";
+    if (OfferedSavedMode() < 0)
+        return "The saved resolution isn't one of this display's: choose another.";
+    if (GetEnvironmentVariableA("GTASA_PORT_SELECT", select, sizeof(select)) && strcmp(select, "show") == 0)
+        return "Shown as GTASA_PORT_SELECT=show asked.";
+    if (GetAsyncKeyState(VK_SHIFT) & 0x8000)
+        return "Shown as Shift was held at the start.";
+    if (PortPadsBackHeld())
+        return "Shown as a pad's Back was held at the start.";
+    return NULL;
+}
+
+// psSelectDevice, the dialog's "Don't ask again" checked: TRUE with GcurSelVM the saved mode when the dialog isn't
+// needed; else FALSE, with the reason as the dialog's note when it has none
+static RwBool SkipDeviceWindow()
+{
+    const char *reason;
+
+    if (!GetSkipDeviceWindow())
+        return FALSE;
+    reason = DeviceWindowReason();
+    if (reason)
+    {
+        fprintf(stderr, "selection: the dialog is shown though SkipDeviceWindow is set: %s\n", reason);
+        // said first in the note, unless the note already says it (the renderer's crash, or why it didn't start)
+        if (!rendererCrashed && !strstr(rendererNote, " didn't start: "))
+        {
+            char note[sizeof(rendererNote)];
+
+            _snprintf(note, sizeof(note) - 1, "%s%s%s", reason, rendererNote[0] ? " " : "", rendererNote);
+            note[sizeof(note) - 1] = '\0';
+            memcpy(rendererNote, note, sizeof(note));
+        }
+        return FALSE;
+    }
+    GcurSelVM = OfferedSavedMode();
+    fprintf(stderr, "selection: no dialog (sa.ini's SkipDeviceWindow): adapter %d, mode %d, %s\n", uiAdapter, GcurSelVM,
+            rendererOptions[selectedRenderer].label);
+    return TRUE;
+}
+
 // PC's: Android's only returns TRUE. Picks the adapter (with the dialog when there's more than one) and the video
 // mode, falling back to the first 800x600x32 exclusive mode when the saved one doesn't exist
 RwBool psSelectDevice()
@@ -1956,19 +2137,25 @@ RwBool psSelectDevice()
     }
 
     // the non-matching builds show the dialog on every start, with the renderer's list (#4686), where PC shows it
-    // only with more than one adapter; its adapter and renderer are the saved ones, its mode the menu's (gta_sa.set),
-    // and the choices are saved again on OK
+    // only with more than one adapter; its adapter and renderer are the saved ones, its mode the menu's (sa.ini's,
+    // #5664), and the choices are saved again on OK
     if (!multiMonitor)
     {
-        DWORD adapter;
-        DWORD type;
+        int32 adapter;
+        RwInt32 savedMode;
 
         selectedRenderer = activeRenderer;  // the one WinMain selected (SelectSavedRenderer)
-        if (ReadRegistryValue("Adapter", &adapter, &type, sizeof(adapter)) == ERROR_SUCCESS && type == REG_DWORD &&
-            (RwInt32)adapter < monitorCount && (RwInt32)adapter != uiAdapter && RwEngineSetSubSystem(adapter))
+        if (ReadRegistryNumber("Adapter", &adapter) && adapter >= 0 && adapter < monitorCount &&
+            adapter != uiAdapter && RwEngineSetSubSystem(adapter))
         {
             uiAdapter = adapter;
         }
+
+        // sa.ini keeps the resolution as its size: its number in this adapter's mode list (PC's gta_sa.set kept the
+        // number)
+        savedMode = SavedResolutionMode();
+        if (savedMode > 0)
+            FrontEndMenuManager.m_PrefsResolution = FrontEndMenuManager.m_PrefsResolutionDisp = savedMode;
     }
 
     if (TRUE)
@@ -1982,6 +2169,8 @@ RwBool psSelectDevice()
 
         if (restartedMode >= 0)
             GcurSelVM = restartedMode;  // chosen in the dialog before the restart
+        else if (!multiMonitor && SkipDeviceWindow())
+            ;  // the saved choices, as the dialog's OK would take them (its "Don't ask again")
         else if (!multiMonitor && !DialogBoxParamA(hInstance, MAKEINTRESOURCE(IDD_DEVICE_SELECTION), hWnd, DialogFunc, 0))
             return FALSE;
 
@@ -2002,9 +2191,15 @@ RwBool psSelectDevice()
         if (!multiMonitor && GcurSelVM >= 0 &&
             (FrontEndMenuManager.m_PrefsResolution != GcurSelVM || FrontEndMenuManager.m_PrefsResolutionDisp != GcurSelVM))
         {
-            // the menu's resolution, which gta_sa.set keeps for the next start
+            // the menu's resolution, which sa.ini keeps for the next start. (fix, #5664) saved once WinMain has read
+            // the saved controls (LoadSavedControls), as the Linux port's dialogModeToSave is: SaveSettings writes the
+            // bindings too, and here they're still WinMain's defaults, so saving at once (as this did) put the
+            // defaults over the player's own controls at every start
             FrontEndMenuManager.m_PrefsResolution = FrontEndMenuManager.m_PrefsResolutionDisp = GcurSelVM;
-            FrontEndMenuManager.SaveSettings();
+            if (savedControlsLoaded)
+                FrontEndMenuManager.SaveSettings();
+            else
+                resolutionToSave = TRUE;
         }
 
         RwEngineGetVideoModeInfo(&vm, GcurSelVM);
@@ -4093,13 +4288,21 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE prevInstance, LPSTR cmdLine, in
         return FALSE;
     }
 
+    // not PC's: gtasamf, the modding framework, is built into the game (no ASI loader): started before the game's
+    // own initialisation, stopped at the end (and by atexit on the early returns). It never stops the game.
+    {
+        gtasamf_embed_host gtasamfHost = {sizeof(gtasamf_embed_host), "sa_modern", GTASA_VERSION, GTASA_REVISION, NULL};
+        gtasamf_embed_start(&gtasamfHost);
+    }
+
     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR)
     {
         return FALSE;
     }
 
-    // not PC's: the last start's crash report, said once (#5619), before any window
-    CrashReportNotice(InitUserDirectories());
+    // not PC's: the last start's crash report, said once (#5619), before any window; the device selection's dialog
+    // follows it (DeviceWindowReason)
+    crashReported = CrashReportNotice(InitUserDirectories());
 
     if (!InitApplication(instance))
     {
@@ -4202,21 +4405,15 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE prevInstance, LPSTR cmdLine, in
     ShowWindow((HWND)PSGLOBAL(m_field0), cmdShow);
     UpdateWindow((HWND)PSGLOBAL(m_field0));
 
-    CFileMgr::SetDirMyDocuments();
-
-    s_native file = CFileMgr::OpenFile("gta_sa.set", "rb");
-
-    if (file)
+    // the saved controls (sa.ini's, #5664), over the defaults set above: PC read gta_sa.set's here; then the device
+    // selection's resolution, now that the controls in memory are the saved ones (psSelectDevice's resolutionToSave)
+    LoadSavedControls();
+    savedControlsLoaded = TRUE;
+    if (resolutionToSave)
     {
-        if (!ControlsManager.LoadSettings(file))
-        {
-            ControlsManager.ReinitControls();
-        }
-
-        CFileMgr::CloseFile(file);
+        resolutionToSave = FALSE;
+        FrontEndMenuManager.SaveSettings();
     }
-
-    CFileMgr::SetDir("");
 
     SetErrorMode(SEM_FAILCRITICALERRORS);
 
@@ -4461,6 +4658,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE prevInstance, LPSTR cmdLine, in
     RsEventHandler(rsRWTERMINATE, NULL);
     DestroyWindow((HWND)PSGLOBAL(m_field0));
     RsEventHandler(rsTERMINATE, NULL);
+    gtasamf_embed_stop();
     free(argv);
     ShowCursor(TRUE);
     SystemParametersInfoA(SPI_SETSTICKYKEYS, sizeof(STICKYKEYS), &savedStickyKeys, SPIF_SENDCHANGE);

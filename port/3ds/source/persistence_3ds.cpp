@@ -166,15 +166,15 @@ void PortPersistRecoverUserFiles()
     std::string folder = PortGameUserDirectory();
     // One listing; only a .bak or .tmp needs work
     // - unlisted folder: every file checked
-    std::string files[10] = {"gta_sa.set", "settings.ini"};
+    std::string files[11] = {"sa.ini", "gta_sa.set", "settings.ini"};
     for (int slot = 1; slot <= 8; slot++) {
         char name[32];
         snprintf(name, sizeof(name), "GTASAsf%d.b", slot);
-        files[slot + 1] = name;
+        files[slot + 2] = name;
     }
     FolderNames names;
     bool listed = ListFolder(folder, &names);
-    for (int i = 0; i < 10; i++) {
+    for (int i = 0; i < 11; i++) {
         const std::string &base = files[i];
         if (listed && !names.count(base + ".bak") && !names.count(base + ".tmp"))
             continue;

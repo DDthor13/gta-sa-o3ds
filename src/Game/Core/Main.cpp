@@ -841,20 +841,27 @@ void Render2dStuff()
     // surround above cover the screen. Inside it, the scripts' full-screen rectangles
     // (CTheScripts::DrawScriptSpritesAndRectangles), the video and lift cameras' overlays and the camera's flash
     // (CSpecialFX::Render2DFXs) still do
+    // HUD Aspect and HUD Scale (CSprite2d::SetHudAnchor, CHud::Draw): the text here is placed from a corner or the
+    // middle as the HUD's is; the special effects stay in the plain box
     CSprite2d::BeginCentred43();
 
+    CSprite2d::SetHudAnchor(CSprite2d::HUD_ANCHOR_LEFT, CSprite2d::HUD_ANCHOR_TOP);
     CReplay::Display();
 
+    CSprite2d::SetHudAnchor(CSprite2d::HUD_ANCHOR_CENTRE, CSprite2d::HUD_ANCHOR_TOP);
     AudioEngine.DisplayRadioStationName();
     PORT_RENDER_END(messages);
 
     CHud::Draw();
 
+    CSprite2d::ClearHudAnchor();
     PORT_RENDER_BEGIN(messages2, PORT_RENDER_MESSAGES);
     CSpecialFX::Render2DFXs();
     CUserDisplay::OnscnTimer.ProcessForDisplay();
     CMessages::Display(true);
+    CSprite2d::SetHudAnchor(CSprite2d::HUD_ANCHOR_RIGHT, CSprite2d::HUD_ANCHOR_TOP);
     CDarkel::DrawMessages();
+    CSprite2d::SetHudAnchor(CSprite2d::HUD_ANCHOR_CENTRE, CSprite2d::HUD_ANCHOR_MIDDLE);
     CGarages::PrintMessages();
     PORT_RENDER_END(messages2);
     PORT_RENDER(PORT_RENDER_TEXT, RenderFontBuffer());

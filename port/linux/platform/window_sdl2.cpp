@@ -1110,6 +1110,59 @@ bool PortWindowIsShiftDown(bool right)
     return keys[right ? SDL_SCANCODE_RSHIFT : SDL_SCANCODE_LSHIFT] != 0;
 }
 
+#if !defined(__APPLE__)
+// Shift held on the X server, whatever window has the focus: XQueryKeymap on a connection of its own, from the libX11
+// SDL's x11 driver loaded (the port doesn't link it). SDL's own keyboard state is only a focused window's
+static bool X11ShiftHeld()
+{
+    void *x11 = dlopen("libX11.so.6", RTLD_LAZY | RTLD_NOLOAD);
+    if (!x11) {
+        fprintf(stderr, "selection: no libX11 loaded: Shift isn't read\n");
+        return false;
+    }
+    typedef void *(*OpenDisplay)(const char *);
+    typedef int (*CloseDisplay)(void *);
+    typedef int (*QueryKeymap)(void *, char *);
+    typedef unsigned char (*KeysymToKeycode)(void *, unsigned long);
+    OpenDisplay openDisplay = (OpenDisplay)dlsym(x11, "XOpenDisplay");
+    CloseDisplay closeDisplay = (CloseDisplay)dlsym(x11, "XCloseDisplay");
+    QueryKeymap queryKeymap = (QueryKeymap)dlsym(x11, "XQueryKeymap");
+    KeysymToKeycode keysymToKeycode = (KeysymToKeycode)dlsym(x11, "XKeysymToKeycode");
+    bool held = false;
+    void *display = openDisplay && closeDisplay && queryKeymap && keysymToKeycode ? openDisplay(NULL) : NULL;
+    if (display) {
+        char keys[32];
+        memset(keys, 0, sizeof(keys));
+        queryKeymap(display, keys);
+        const unsigned long shifts[] = {0xffe1, 0xffe2};  // XK_Shift_L, XK_Shift_R
+        for (int i = 0; i < 2; i++) {
+            unsigned char code = keysymToKeycode(display, shifts[i]);
+            if (code && (keys[code / 8] & (1 << (code % 8))))
+                held = true;
+        }
+        closeDisplay(display);
+    } else
+        fprintf(stderr, "selection: no X display for Shift's state\n");
+    dlclose(x11);
+    return held;
+}
+#endif
+
+bool PortWindowStartWindowRequested()
+{
+    // a test pad file's lines so far (a "button 4 1" written before the start holds its Back)
+    ReadTestPad();
+    bool shift = false;
+#if !defined(__APPLE__)
+    const char *driver = SDL_GetCurrentVideoDriver();
+    if (driver && strcmp(driver, "x11") == 0)
+        shift = X11ShiftHeld();
+#endif
+    if (shift)
+        fprintf(stderr, "selection: Shift is held\n");
+    return shift || PortPadsBackHeld();
+}
+
 // The layouts PC's defaults are written for, told apart by the characters at four of a US keyboard's places: Q, Y, the
 // minus beside 0 and the semicolon (an X server's, Wayland's and macOS's layouts alike):
 // - AZERTY, French and Belgian: A where US has Q;

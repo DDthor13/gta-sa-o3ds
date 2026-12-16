@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "platform/platform.h"
 #include "../../linux/platform/pads.h"
@@ -55,6 +56,7 @@
 #include "Core/Main.h"
 #include "Core/Pad.h"
 #include "Core/Timer.h"
+#include "Core/UserSettings.h"
 #include "Core/World.h"
 #include "Core/controllerconfig.h"
 #include "Core/player.h"
@@ -611,6 +613,49 @@ void psErrorMessage(const RwChar *) {}
 void psWarningMessage(const RwChar *) {}
 void psWindowSetText(const RwChar *) {}
 
+void psFatalErrorMessage(const RwChar *message)
+{
+    static bool handlingFatal = false;
+    const char *text = (message && message[0]) ? message : "Fatal error";
+    if (handlingFatal)
+        svcExitProcess();
+    handlingFatal = true;
+
+    PortDiagFailure("fatal error", text, 0);
+    fprintf(stderr, "fatal: %s\n", text);
+    fflush(stderr);
+
+    // Quiesce GPU and background workers before drawing the framebuffer error card.
+    PortRenderSuspend(true);
+    PortAudioSuspend();
+    PortStreamThreadSuspend();
+    PortCdStreamSuspend();
+    PortGeoCacheSuspend();
+    PortPlayerCacheSuspend();
+
+    char copy[512];
+    snprintf(copy, sizeof(copy), "%s", text);
+    const char *lines[12];
+    int lineCount = 0;
+    char *cursor = copy;
+    while (lineCount < 12) {
+        lines[lineCount++] = cursor;
+        char *nl = strchr(cursor, '\n');
+        if (!nl)
+            break;
+        *nl = '\0';
+        cursor = nl + 1;
+    }
+
+    uint64_t timeoutMs = PortTestHarnessNewGameActive() ? 5000 : 0;
+    PortEarlyErrorScreen("Fatal Error", lines, lineCount, "Press any button to exit.", timeoutMs);
+
+    PortSuspendShutdown();
+    PortDiagScreenShutdown();
+    gfxExit();
+    _exit(1);
+}
+
 RwChar psPathGetSeparator()
 {
     return '\\';
@@ -995,15 +1040,9 @@ int main(int argc, char **argv)
             return 0;
         }
     }
-    CFileMgr::SetDirMyDocuments();
-    s_native file = CFileMgr::OpenFile("gta_sa.set", "rb");
-    if (file) {
-        if (!ControlsManager.LoadSettings(file))
-            ControlsManager.ReinitControls();
-        CFileMgr::CloseFile(file);
-    }
-    CFileMgr::SetDir("");
     InitialiseNativeControls();
+    if (!UserSettingsHasMenuAndControls())
+        FrontEndMenuManager.SaveSettings();
     PortBottomUiInit();
 
     for (;;) {
@@ -1212,9 +1251,29 @@ void ProcessPadShake() {}
 
 bool PortPadsActive() { return false; }
 
+bool PortPadGetState(int index, PortPadState *state)
+{
+    (void)index;
+    (void)state;
+    return false;
+}
+
 int PortPadFamily(int) { return PORT_PAD_FAMILY_NONE; }
 
 int PortPadButtonOf(int, int) { return PORT_PAD_BUTTON_NONE; }
+
+int32 MenuGetNumDisplays() { return 1; }
+
+int32 MenuGetDisplayInUse() { return 0; }
+
+void MenuGetDisplayName(int32, char *pName, int32 Size)
+{
+    if (!pName || Size <= 0)
+        return;
+    snprintf(pName, (size_t)Size, "New 3DS");
+}
+
+void MenuSetDisplay(int32) {}
 
 bool8 GetDiscordPresence() { return false; }
 

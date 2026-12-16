@@ -1030,7 +1030,7 @@ int PortDiagnose()
         PrintEnv(variables[i]);
     char settings[64] = "";
     if (PortSettingsGetString("GTA:San Andreas", "Renderer", settings, sizeof(settings)))
-        printf("  settings.ini's renderer: %s\n", settings);
+        printf("  sa.ini's renderer: %s\n", settings);
     char note[256] = "";
     if (PortSettingsGetString("GTA:San Andreas", "RendererNote", note, sizeof(note)) && note[0])
         printf("  the last start's note: %s\n", note);

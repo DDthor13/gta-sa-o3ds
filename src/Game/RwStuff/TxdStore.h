@@ -66,6 +66,8 @@ public:
     static int32 GetNumRefs(int32 index);
     static int32 GetSpecialTxdSlot(int32 index);
     static RwTexture *TxdStoreFindCB(const char *pTexname);
+    // ours (#5711, #5712): a given-up TXD's stand-in (MissingAssets.h)
+    static void CreateStandIn(int32 index);
 
 private:
     static void SetTxdParent(RwTexDictionary *pTxd, RwTexDictionary *pParent);

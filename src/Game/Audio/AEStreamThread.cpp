@@ -709,7 +709,14 @@ void CAEStreamThread::Service()
 
         if (track && track->Initialise())
         {
-            track->SetCursor(StartOffsetMs % track->GetStreamLengthMs());
+            // A fix of PC's own bug (#5676). PC's seeks to StartOffsetMs % the track's length, and an integer division
+            // by a length of 0 ms crashed the game on this thread. The Steam version's audio/streams keep each song it
+            // removed (122 of them, 38 in Master Sounds 98.3's) as a 4429-byte Ogg Vorbis stream with its headers and
+            // no audio, so ov_time_total is 0: on that data the game crashed when the radio started one of them. A
+            // track with no length has nowhere to seek to, so it starts at its start, which is its end, and the channel
+            // goes on to the track lined up after it (the radio's next one), as at any track's end
+            long lengthMs = track->GetStreamLengthMs();
+            track->SetCursor(lengthMs != 0 ? StartOffsetMs % lengthMs : 0);
 
             if (nextTrack)
                 m_pStreamingChannel->SetNextStream(nextTrack);

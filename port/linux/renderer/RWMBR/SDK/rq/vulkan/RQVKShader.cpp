@@ -1,8 +1,8 @@
 // PC: the Vulkan backend's shaders (#4687), rq/es2/RQES2Shader.cpp's commands. The sources are the ES2 builder's
 // (RQES2ShaderBuilder.cpp, the same feature flags, and the post effects' fixed ones), GLSL ES 1.00, turned into
-// Vulkan GLSL 4.50 by RQVKGLSL.cpp and compiled to SPIR-V with shaderc (glslang), or found in the precompiled table
-// (the Windows exe: RQVKDevice.cpp's CompileGLSL). Each source is compiled once: shaders of the same flags share their
-// modules and their pipelines.
+// Vulkan GLSL 4.50 by RQVKGLSL.cpp, and their SPIR-V found in the precompiled table (RQVKDevice.cpp's CompileGLSL),
+// or on Linux compiled with shaderc (glslang) when the table lacks it. Each source is made once: shaders of the same
+// flags share their modules and their pipelines.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

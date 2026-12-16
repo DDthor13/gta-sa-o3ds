@@ -8,6 +8,8 @@
 // ahead of what brings in handlingMgr.h, as the original's .bss has Camera.h's MIN_HORIZONTAL_ACCEL first
 #include "../Core/Camera.h"
 #include "Menus.h"
+#include "loadingscreen.h"  // Display > Other's Skip Intro row (#5683)
+int32 AntiAliasingInUse();  // Frontend_PC.cpp's: the Antialiasing row's value in use (#5683)
 #include "../Audio/AEAudioUtility.h"
 #include "../Audio/AudioEngine.h"
 #include "../Audio/PC/GameAudioEvents.h"
@@ -182,6 +184,10 @@ CMenuManager::CMenuManager()
     NEW_MAP_SCALE = MAP_MIN_SCALE;
     MAP_OFFSET_X = MAP_CENTRE_X;
     MAP_OFFSET_Y = MAP_CENTRE_Y;
+    // the PlayStation 2 menu style's (#5680)
+    m_bPS2TabLevel = false;
+    m_nPS2Page = SCR_MAP;
+    m_nPS2Tabs = 0;
 }
 
 void CMenuManager::Initialise()
@@ -218,6 +224,9 @@ void CMenuManager::Initialise()
     {
         CurrentScreen = SCR_MAIN;
         InOptionsMenu = true;
+        // the PlayStation 2 menu style (#5680): its tabs open on the Map page in a game, as the PS2's Initialise
+        // (0x2335C0), and on the Game page at start-up
+        m_nPS2Page = m_MainMenu ? SCR_GAME : SCR_MAP;
         oldMousePosX = 0;
         oldMousePosY = 0;
         DisplayTheMouse = false;
@@ -465,6 +474,9 @@ void CMenuManager::DrawFrontEnd()
     MenuIsAbleToQuit = true;
     if (AudioEngine.IsRadioRetuneInProgress())
         MenuIsAbleToQuit = false;
+    // the PlayStation 2 menu style (#5680): its table, and its tabs where PC's menu opens on its pause or main menu
+    if (UseMenuStyleTable())
+        PS2ResolveMainScreen();
     if (CurrentScreen == SCR_MAIN)
     {
         if (m_MainMenu)
@@ -481,6 +493,13 @@ void CMenuManager::DrawBackground()
 {
     if (!TexturesLoaded)
         return;
+
+    // the PlayStation 2 menu style's pages (#5680, Frontend_PS2.cpp): their own backgrounds, tabs and helper text
+    if (PS2DrawPage())
+    {
+        DrawBackgroundOverlays();
+        return;
+    }
 
     static uint8 backgroundToDraw;
 
@@ -521,6 +540,11 @@ void CMenuManager::DrawBackground()
 #ifdef PLATFORM_3DS
     case SCR_3DS_EFFECTS:
 #endif
+    case SCR_DISPLAY_SCREEN:  // Display's pages (#5683), with Display Setup's and Advanced's
+    case SCR_DISPLAY_INTERFACE:
+    case SCR_DISPLAY_OTHER:
+    case SCR_DISPLAY_HUD:  // Display's HUD page, and Interface's Subtitles page
+    case SCR_DISPLAY_SUBTITLES:
         backgroundToDraw = SPRITEI_MENU_BACKGROUND7;
         break;
     default:
@@ -595,6 +619,13 @@ void CMenuManager::DrawBackground()
         break;
     }
 
+    DrawBackgroundOverlays();
+}
+
+// PC's DrawBackground's end, its own since #5680 so that the PlayStation 2 menu style's pages draw it too: the warning
+// screens over the menu, and the mouse pointer
+void CMenuManager::DrawBackgroundOverlays()
+{
     if (DisplayWarningScreenForUnboundControls)
     {
         static UInt32 LastFrame = GETTIMEINMILLISECONDS();
@@ -799,6 +830,13 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
             CFont::SetScale(StretchX(MENU_TITLE_SCALE_X), StretchY(MENU_TITLE_SCALE_Y));
 #endif
             CFont::SetEdge(1);
+            // the PlayStation 2 menu style's pages (#5680): the PS2's larger title, with a thicker edge (0x2345C8); and
+            // Display's pages, which it draws as its Display tab's (#5683)
+            if (PS2IsPage(CurrentScreen) || PS2IsSubPage(CurrentScreen))
+            {
+                CFont::SetScale(StretchX(1.7f), StretchY(3.1f));
+                CFont::SetEdge(2);
+            }
             CFont::SetColor(HudColour.GetRGBA(HUD_COLOUR_LIGHTBLUE));
             CFont::SetDropColor(HudColour.GetRGBA(HUD_COLOUR_BLACK));
 #ifdef PLATFORM_3DS
@@ -1158,6 +1196,97 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 else
                     pExtraString = TheText.Get("FEM_OFF");
                 break;
+            // the PlayStation 2 menu style's Controller page (#5680), whose rows PC's table doesn't have: the PS2's
+            // texts for them (0x2351D8, 0x235238)
+            case MENUOPT_ONOFF_CONTDISPLAY:
+                if (m_DisplayControllerOnFoot)
+                    pExtraString = TheText.Get("FEC_ONF");
+                else
+                    pExtraString = TheText.Get("FEC_INC");
+                break;
+            case MENUOPT_ONOFF_INVERT_CONTROLS:
+                if (!CPad::bInvertLook4Pad)
+                    pExtraString = TheText.Get("FEM_ON");
+                else
+                    pExtraString = TheText.Get("FEM_OFF");
+                break;
+            // Display's pages' rows that aren't PC's (#5683, Frontend_PC.cpp)
+            case MENUOPT_ONOFF_FRAME_PACING:
+            {
+                bool8 GetFramePacing();
+                pExtraString = TheText.Get(GetFramePacing() ? "FEM_ON" : "FEM_OFF");
+                break;
+            }
+            case MENUOPT_ONOFF_SKIP_INTRO:
+                pExtraString = TheText.Get(CLoadingScreen::SkipIntroSetting() ? "FEM_ON" : "FEM_OFF");
+                break;
+            case MENUOPT_STARTUP_WINDOW:
+            {
+                // the start-up window, Show or Skip (sa_data_files' FED_SWS and FED_SWK)
+                bool8 GetSkipDeviceWindow();
+                pExtraString = TheText.Get(GetSkipDeviceWindow() ? "FED_SWK" : "FED_SWS");
+                break;
+            }
+            case MENUOPT_DISPLAY_MONITOR:
+            {
+                // the display's number and name (the start-up window's), as they are: no GXT key
+                const char *GetMenuDisplayText();
+                AsciiToGxtChar(GetMenuDisplayText(), PrintString);
+                pExtraString = PrintString;
+                break;
+            }
+            // Display's HUD page (Frontend_PC.cpp): HUD Aspect's "4:3" (the same in every language, so with no GXT key)
+            // or PC's Widescreen row's text, and HUD Scale's percentage
+            case MENUOPT_HUD_ASPECT:
+                if (GetHudWidescreen())
+                    pExtraString = TheText.Get("FED_WIS");
+                else
+                {
+                    AsciiToGxtChar("4:3", PrintString);
+                    pExtraString = PrintString;
+                }
+                break;
+            case MENUOPT_HUD_SCALE:
+            {
+                char scaleText[16];
+                sprintf(scaleText, "%d%%", (int)GetHudScalePercent());
+                AsciiToGxtChar(scaleText, PrintString);
+                pExtraString = PrintString;
+                break;
+            }
+            // Display > Interface > Subtitles' rows (Frontend_PC.cpp): the size in percent, the colours' names
+            case MENUOPT_SUBTITLE_SIZE:
+            case MENUOPT_SUBTITLE_OPACITY:
+            {
+                char percentText[16];
+                sprintf(percentText, "%d%%",
+                        (int)GetSubtitleSetting(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_nAction ==
+                                                        MENUOPT_SUBTITLE_SIZE
+                                                    ? SUBTITLE_SETTING_SIZE
+                                                    : SUBTITLE_SETTING_OPACITY));
+                AsciiToGxtChar(percentText, PrintString);
+                pExtraString = PrintString;
+                break;
+            }
+            case MENUOPT_SUBTITLE_COLOUR:
+            {
+                static const char *const ColourKeys[NUM_SUBTITLE_COLOURS] = {"FED_CL0", "FED_CL1", "FED_CL2",
+                                                                              "FED_CL3", "FED_CL4", "FED_CL5"};
+                pExtraString = TheText.Get((char *)ColourKeys[GetSubtitleSetting(SUBTITLE_SETTING_COLOUR)]);
+                break;
+            }
+            case MENUOPT_SUBTITLE_BACKGROUND:
+            {
+                static const char *const BackgroundKeys[NUM_SUBTITLE_BACKGROUNDS] = {"FEM_OFF", "FED_CL6", "FED_CL7",
+                                                                                      "FED_CL8"};
+                pExtraString = TheText.Get((char *)BackgroundKeys[GetSubtitleSetting(SUBTITLE_SETTING_BACKGROUND)]);
+                break;
+            }
+            case MENUOPT_MENU_STYLE:
+                // Display's Menu Style row (#5680): "PS2" or "PC", the same in every language, so with no GXT key
+                AsciiToGxtChar(GetMenuStylePS2() ? "PS2" : "PC", PrintString);
+                pExtraString = PrintString;
+                break;
             case MENUOPT_ONOFF_SMOOTH_GRADIENTS:
             {
                 bool8 GetSmoothGradients();  // Frontend_PC.cpp's: Display Setup > Advanced's Smooth Gradients row
@@ -1268,21 +1397,15 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
             }
             case MENUOPT_ANTIALIASING:
             {
-                RwChar *pStr = (RwChar *)CMemoryMgr::Calloc(100, 1, 0);
-                if (m_PrefsAntiAliasingDisp > 1)
+                // its entries since #5683 (Frontend_PC.cpp): FEM_OFF, or "FXAA", "MSAA 4X"..., the same in every language
+                const char *GetAntiAliasingText(int32 Value);
+                if (GetAntiAliasingText(m_PrefsAntiAliasingDisp))
                 {
-                    // the port's levels after PC's (Frontend_PC.cpp): "8x", "16x" and "FXAA" as they are
-                    const char *GetAntiAliasingText(int32 level);
-                    if (GetAntiAliasingText(m_PrefsAntiAliasingDisp))
-                        strcpy(pStr, GetAntiAliasingText(m_PrefsAntiAliasingDisp));
-                    else
-                        RWSRCGLOBAL(stringFuncs).vecSprintf(pStr, "%d", m_PrefsAntiAliasingDisp - 1);
-                    AsciiToGxtChar(pStr, PrintString);
+                    AsciiToGxtChar(GetAntiAliasingText(m_PrefsAntiAliasingDisp), PrintString);
                     pExtraString = PrintString;
                 }
                 else
                     pExtraString = TheText.Get("FEM_OFF");
-                CMemoryMgr::Free(pStr);
                 break;
             }
             case MENUOPT_CONTROLMETHOD:
@@ -1395,7 +1518,7 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 if (CurrentHelperMessage == HELPER_APPLY)
                     ResetHelperText();
             }
-            if (m_PrefsAntiAliasingDisp == m_PrefsAntiAliasing &&
+            if (m_PrefsAntiAliasingDisp == AntiAliasingInUse() &&
                 !strcmp(aScreens[CurrentScreen].m_aEntries[CurrentOption].m_szName, "FED_AAS"))
             {
                 if (CurrentHelperMessage == HELPER_APPLY)
@@ -1404,22 +1527,24 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
             if (m_PrefsResolutionDisp != m_PrefsResolution &&
                 !strcmp(aScreens[CurrentScreen].m_aEntries[CurrentOption].m_szName, "FED_RES"))
                 SetHelperText(HELPER_APPLY);
-            if (m_PrefsAntiAliasingDisp != m_PrefsAntiAliasing &&
+            if (m_PrefsAntiAliasingDisp != AntiAliasingInUse() &&
                 !strcmp(aScreens[CurrentScreen].m_aEntries[CurrentOption].m_szName, "FED_AAS"))
                 SetHelperText(HELPER_APPLY);
-            if (m_PrefsAntiAliasingDisp != m_PrefsAntiAliasing &&
+            if (m_PrefsAntiAliasingDisp != AntiAliasingInUse() &&
                 strcmp(aScreens[CurrentScreen].m_aEntries[CurrentOption].m_szName, "FED_AAS"))
             {
-                if (CurrentScreen == SCR_DISPLAY || CurrentScreen == SCR_DISPLAY_ADVANCED)
+                if (CurrentScreen == SCR_DISPLAY || CurrentScreen == SCR_DISPLAY_ADVANCED ||
+                    CurrentScreen == SCR_DISPLAY_SCREEN)
                 {
-                    m_PrefsAntiAliasingDisp = m_PrefsAntiAliasing;
+                    m_PrefsAntiAliasingDisp = AntiAliasingInUse();
                     SetHelperText(HELPER_ORIGINAL);
                 }
             }
             if (m_PrefsResolutionDisp != m_PrefsResolution &&
                 strcmp(aScreens[CurrentScreen].m_aEntries[CurrentOption].m_szName, "FED_RES"))
             {
-                if (CurrentScreen == SCR_DISPLAY || CurrentScreen == SCR_DISPLAY_ADVANCED)
+                if (CurrentScreen == SCR_DISPLAY || CurrentScreen == SCR_DISPLAY_ADVANCED ||
+                    CurrentScreen == SCR_DISPLAY_SCREEN)
                 {
                     m_PrefsResolutionDisp = m_PrefsResolution;
                     SetHelperText(HELPER_ORIGINAL);
@@ -1560,7 +1685,15 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
     case SCR_CONTROLLER_CONFIG_PC:
     case SCR_CONTROLLER_MOUSESETTINGS:
     case SCR_CONTROLLER_JOYPADSETTINGS:
-        DisplayHelperText(NULL);
+    case SCR_DISPLAY_SCREEN:  // Display's pages (#5683)
+    case SCR_DISPLAY_INTERFACE:
+    case SCR_DISPLAY_OTHER:
+    case SCR_DISPLAY_HUD:  // Display's HUD page, and Interface's Subtitles page
+    case SCR_DISPLAY_SUBTITLES:
+        // not on the PlayStation 2 menu style's pages (#5680), which have the PS2's helper text (Frontend_PS2.cpp),
+        // but its Display pages' apply and defaults messages (#5683), which are PC's rows' own
+        if (!PS2IsPage(CurrentScreen) && (!PS2IsSubPage(CurrentScreen) || CurrentHelperMessage != HELPER_NONE))
+            DisplayHelperText(NULL);
         break;
     }
 }
@@ -1570,6 +1703,21 @@ void CMenuManager::PrintRadioStationList()
 #ifdef PLATFORM_3DS
     PortFrontendPrintRadioStationList(this);
 #else
+    // the PlayStation 2 menu style's Audio page (#5680): the PS2's heights, sizes and fade (0x235C80), below its radio
+    // row. The PS2's icons are 52 apart for its 11 stations; PC's 12th, user tracks, needs PC's 47 to stay on screen
+    if (PS2IsPage(CurrentScreen))
+    {
+        for (uint8 c = RS_CLASSIC_HIP_HOP; c < RS_OFF; c++)
+        {
+            if (m_PrefsRadioStation != c)
+                FrontEndSprites[c].Draw(StretchX(47 * (c - 1) + 44), StretchY(294.0f), StretchX(40.0f), StretchY(40.0f),
+                                        CRGBA(255, 255, 255, 70));
+        }
+        if (m_PrefsRadioStation > 0 && m_PrefsRadioStation < RS_OFF)
+            FrontEndSprites[m_PrefsRadioStation].Draw(StretchX(47 * (m_PrefsRadioStation - 1) + 32), StretchY(284.0f),
+                                                      StretchX(65.0f), StretchY(65.0f), CRGBA(255, 255, 255, 255));
+        return;
+    }
     for (uint8 c = RS_CLASSIC_HIP_HOP; c < RS_OFF; c++)
     {
         if (m_PrefsRadioStation != c)
@@ -2421,6 +2569,9 @@ static bool PadStartJustDown()
     return true;
 }
 
+// the same for the PlayStation 2 menu style's tabs and pages (#5680, Frontend_PS2.cpp), where Start resumes the game
+bool PadStartJustDownForMenu() { return PadStartJustDown(); }
+
 // PC only: Android's is empty. PC's test is the keyboard's Escape alone; with SDL's pads (the ports, and the Windows
 // exes since #5638) the pad's Start works as it does (#5547)
 void CMenuManager::SwitchMenuOnAndOff()
@@ -2863,9 +3014,10 @@ void CMenuManager::SwitchToNewScreen(int8 newCurrentScreen)
     PreviousScreen = CurrentScreen;
     DisplayWarningScreenForUnboundControls = REDEFINE_ERROR_UNBOUND_OK;
     ResetHelperText();
-    if (CurrentScreen == SCR_DISPLAY)
+    // and from Display's Screen and Graphics pages (#5683), which have the Resolution and Antialiasing rows now
+    if (CurrentScreen == SCR_DISPLAY || CurrentScreen == SCR_DISPLAY_SCREEN || CurrentScreen == SCR_DISPLAY_ADVANCED)
     {
-        m_PrefsAntiAliasingDisp = m_PrefsAntiAliasing;
+        m_PrefsAntiAliasingDisp = AntiAliasingInUse();  // with FXAA's bit (#5683)
         m_PrefsResolutionDisp = m_PrefsResolution;
     }
 

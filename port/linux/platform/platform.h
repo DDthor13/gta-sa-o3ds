@@ -16,7 +16,7 @@ std::string ResolvePath(const char *path);
 bool PortSelectDataDirectory(int *argc, char **argv);
 // The folder the port keeps its files in: $GTASA_USER_DIR, or $XDG_DATA_HOME/gtasa-pc, or ~/.local/share/gtasa-pc;
 // on macOS $GTASA_USER_DIR or ~/Library/Application Support/gtasa-pc.
-// It is made if missing. The game's "GTA San Andreas User Files" (saves, gta_sa.set, Gallery, User Tracks) go in it.
+// It is made if missing. The game's "GTA San Andreas User Files" (saves, sa.ini, Gallery, User Tracks) go in it.
 const char *PortUserDirectory();
 // The folder the port keeps what it can make again in (the Vulkan renderer's SPIR-V and pipeline caches, #4717):
 // $XDG_CACHE_HOME/gtasa-pc, or ~/.cache/gtasa-pc (macOS: ~/Library/Caches/gtasa-pc); with $GTASA_USER_DIR set, its
@@ -91,9 +91,10 @@ const char *PortBuildId();
 bool PortHangWatchdogCrashReport(const PortCrash *crash, unsigned timeoutMs);
 void PortCrashReportSetWatchdogThread(int tid);
 // crash_notice.cpp: at the start, before the selection window, a crash report newer than the last one the player was
-// told about (settings.ini's CrashReportShown) is said once, with where it is and where to send it, in a message box
-// with "Open folder" and "OK"; on stderr only, and not recorded, where no box is shown (headless and test runs)
-void PortCrashNotice();
+// told about (sa.ini's CrashReportShown) is said once, with where it is and where to send it, in a message box
+// with "Open folder" and "OK"; on stderr only, and not recorded, where no box is shown (headless and test runs). True
+// when there was a new report: the selection window is then shown even with its "Don't ask again" (PortSelectDevice)
+bool PortCrashNotice();
 // the crash-*.txt reports in `folder` whose names are after `shown` (the newest one shown, "" for none): their count,
 // and the newest one's name
 int PortCrashReportsNewerThan(const char *folder, const char *shown, std::string *newest);
@@ -105,9 +106,9 @@ bool PortTakeScreenshotRequest(char *path, unsigned size);
 // main thread's next turn; -1 for none (#4719)
 int PortTakeTestModeRequest();
 
-// ---- settings (settings.cpp): an ini file where osw.cpp keeps the registry's, in the user's folder ----
+// ---- settings (settings.cpp): osw.cpp's registry values, kept in sa.ini (#5664, src/Game/Core/UserSettings.cpp) ----
 
-// HKCU\SOFTWARE\Rockstar North Ltd\GTA:San Andreas's values, as [GTA:San Andreas] in settings.ini there
+// HKCU\SOFTWARE\Rockstar North Ltd\GTA:San Andreas's values by their names there (section: "GTA:San Andreas")
 bool PortSettingsGetString(const char *section, const char *name, char *value, unsigned size);
 bool PortSettingsGetInt(const char *section, const char *name, int *value);
 void PortSettingsSetString(const char *section, const char *name, const char *value);
@@ -264,9 +265,10 @@ const char *PortRenderSelected();
 const char *PortRenderDescription();
 const char *PortRenderFailure();
 // Frame Pacing (#5588): waits until the last paced frame is on screen (osw_linux.cpp's WaitForFrameLimit, with the
-// setting and the frame limit the next one keeps, 0 none); 1 if it was seen there, 2 if it was also shown at its slot
-// for the limit (the display keeps it), 0 at once without a renderer that can tell or with nothing paced
-int PortRenderWaitForPresent(bool pacing, int limit);
+// setting, the frame limit the next one keeps, 0 none, and the display's refresh, 0 unknown); 1 if it was seen there, 2
+// if it was also shown at its slot for the limit (the display keeps it), 0 at once without a renderer that can tell or
+// with nothing paced
+int PortRenderWaitForPresent(bool pacing, int limit, int refresh);
 // what it can do of Display Setup's Smooth Gradients (#5614): "16-bit targets and dither" or "dither only (why)", ""
 // until its device is open
 const char *PortRenderSmoothGradients();
@@ -306,6 +308,7 @@ struct PortSelectionDialog
     char note[256];
     int numDisplays, numModes, numRenderers;
     int display, mode, renderer;  // the selected item of each list
+    bool skipNextTime;            // the "Don't ask again" box (sa.ini's SkipDeviceWindow)
     // when the display changes: its modes into modes and numModes, and mode to select
     void (*listModes)(PortSelectionDialog *dialog);
 };
@@ -314,6 +317,11 @@ struct PortSelectionDialog
 // once. $GTASA_PORT_SELECT: "ok" or "exit" draws it once and takes that button (tests); $GTASA_PORT_SELECT_SHOT: the
 // window's pixels as a binary PPM written there before that
 bool PortWindowSelectionDialog(PortSelectionDialog *dialog);
+// At the start, before any window of the game's: the player holds Shift, or a pad's Back (Select), to have the selection
+// window though its "Don't ask again" is set. Shift is read from the X server (SDL's x11 driver: XQueryKeymap), which
+// sees it whatever window has the focus; SDL's Wayland driver and macOS have no way to read a key before a window of
+// the game's has the focus, so there only the pad's Back counts. The headless layer: false
+bool PortWindowStartWindowRequested();
 
 // ---- movies: osw.cpp's player (osw_linux.cpp) on DirectShow's subset (include/prerelease/dshow.h), which
 // movie/dshow_ffmpeg.cpp implements on FFmpeg, or stubs/movie_null.cpp's makes no graph ----

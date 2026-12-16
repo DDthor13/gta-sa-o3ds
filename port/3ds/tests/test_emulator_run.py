@@ -734,8 +734,8 @@ sdmc_directory=/private/assets/
         (data / "sdmc" / "3ds" / "dspfirm.cdc").write_bytes(b"dsp")
         user = game / "user"
         user.mkdir()
-        for name in ("gta_sa.set", "GTASAsf1.b", "GTASAsf2.b", "headless.log", "headless.prev.log", "colour.log",
-                     "test-new-game", "test-input", "draw-distance", "flush-explicit"):
+        for name in ("sa.ini", "gta_sa.set", "GTASAsf1.b", "GTASAsf2.b", "headless.log", "headless.prev.log",
+                     "colour.log", "test-new-game", "test-input", "draw-distance", "flush-explicit"):
             (user / name).write_text("main " + name, encoding="utf-8")
         return base / "main", readonly
 
@@ -761,7 +761,9 @@ sdmc_directory=/private/assets/
         # the user directory is a real directory with settings and saves only
         user = game / "user"
         self.assertTrue(user.is_dir() and not user.is_symlink())
-        self.assertEqual(sorted(entry.name for entry in user.iterdir()), ["GTASAsf1.b", "GTASAsf2.b", "gta_sa.set"])
+        self.assertEqual(sorted(entry.name for entry in user.iterdir()),
+                         ["GTASAsf1.b", "GTASAsf2.b", "gta_sa.set", "sa.ini"])
+        self.assertEqual((user / "sa.ini").read_text(encoding="utf-8"), "main sa.ini")
         self.assertEqual((user / "gta_sa.set").read_text(encoding="utf-8"), "main gta_sa.set")
         # the slot's own storage paths replace the main profile's
         config = (data / "config" / "qt-config.ini").read_text(encoding="utf-8")
@@ -776,10 +778,12 @@ sdmc_directory=/private/assets/
         game = slot / emulator_run.AZAHAR_DATA / "sdmc" / "3ds" / "gtasa"
         (game / "user" / "headless.log").write_text("slot log", encoding="utf-8")
         (game / "user" / "GTASAsf5.b").write_text("slot save", encoding="utf-8")
+        (main_game / "user" / "sa.ini").write_text("changed ini", encoding="utf-8")
         (main_game / "user" / "gta_sa.set").write_text("changed", encoding="utf-8")
         (main_game / "models").unlink()
         (main_game / "text").symlink_to(readonly)
         emulator_run.prepare_slot_profile(main, slot)
+        self.assertEqual((game / "user" / "sa.ini").read_text(encoding="utf-8"), "changed ini")
         self.assertEqual((game / "user" / "gta_sa.set").read_text(encoding="utf-8"), "changed")
         self.assertFalse((game / "user" / "GTASAsf5.b").exists())
         self.assertEqual((game / "user" / "headless.log").read_text(encoding="utf-8"), "slot log")

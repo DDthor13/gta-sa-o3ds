@@ -1554,6 +1554,40 @@ void CHud::DrawScriptText(Bool8 bBeforeFade)
 // scheduler issues two instructions a cycle and a bracket's pseudo-instruction takes one of the two places, so a
 // bracket pair more or less moves the integer instructions around it by one place (the `sched cycle` lines of
 // tools/logging-cl.py show it): that was the 43 bytes this was off by, with SCALE_HUD_X/SCALE_HUD_Y at each of the three sites.
+// Subtitle Background (Display > Interface > Subtitles): a box of the chosen colour and opacity behind the centred
+// text at x, y, as wide as its one line or the wrap's width, as high as its lines. Off (PC's) draws none
+static void DrawSubtitleBackground(float x, float y, char *pText)
+{
+    static const CRGBA BackgroundColours[NUM_SUBTITLE_BACKGROUNDS] = {
+        CRGBA(0, 0, 0, 0), CRGBA(0, 0, 0, 255), CRGBA(70, 70, 70, 255), CRGBA(20, 30, 80, 255)};
+    const int32 background = GetSubtitleSetting(SUBTITLE_SETTING_BACKGROUND);
+    if (background == SUBTITLE_BACKGROUND_OFF)
+        return;
+    CRect box;
+    CFont::GetTextRect(&box, x, y, pText);
+    if (CFont::GetNumberLines(x, y, pText) == 1)
+    {
+        const float half = CFont::GetStringWidth(pText, true, false) * 0.5f + SCALE_HUD_X(FONT_TEXT_RECT_MARGIN);
+        box.left = x - half;
+        box.right = x + half;
+    }
+    CRGBA colour = BackgroundColours[background];
+    colour.alpha = (uint8)(255 * GetSubtitleSetting(SUBTITLE_SETTING_OPACITY) / 100);
+    CSprite2d::DrawRect(box, colour);
+}
+
+// Subtitle Size: a subtitle of more lines than PC's screen had room for under its place (a big size wraps to more) is
+// moved up until its last line is 8 above the screen's bottom, so the anchor (the bottom's middle) keeps it on the
+// screen. PC's subtitles, which fit, keep their place
+static float SubtitleTopFitted(float x, float y, char *pText)
+{
+    CRect box;
+    CFont::GetTextRect(&box, x, y, pText);
+    const float bottom = box.bottom - SCALE_HUD_Y(FONT_TEXT_RECT_MARGIN);
+    const float lowest = SCREEN_HEIGHT - SCALE_HUD_Y(8.0f);
+    return bottom > lowest ? y - (bottom - lowest) : y;
+}
+
 void CHud::DrawSubtitles()
 {
     if (m_Message[0] && (!m_BigMessage[BIG_MESSAGE_WASTED][0] || CGameLogic::IsCoopGameGoingOn()))
@@ -1569,9 +1603,16 @@ void CHud::DrawSubtitles()
         CFont::SetProportional(true);
         CFont::SetDropShadowPosition(0);
         CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
-        CFont::SetColor(CRGBA(225, 225, 225, 255));
+        // Subtitle Colour (Display > Interface > Subtitles): PC's (225, 225, 225) is White; the drop shadow stays black
+        static const CRGBA SubtitleColours[NUM_SUBTITLE_COLOURS] = {
+            CRGBA(225, 225, 225, 255), CRGBA(240, 220, 60, 255),  CRGBA(90, 225, 235, 255),
+            CRGBA(110, 225, 100, 255), CRGBA(245, 160, 50, 255),  CRGBA(245, 140, 200, 255),
+        };
+        CFont::SetColor(SubtitleColours[GetSubtitleSetting(SUBTITLE_SETTING_COLOUR)]);
         CFont::SetDropShadowPosition(2);
         CFont::SetDropColor(CRGBA(0, 0, 0, 255));
+        // Subtitle Size: CHud::Draw's anchor draws them at it; the text wraps to the room it has at that size
+        const float subtitleScale = GetSubtitleSetting(SUBTITLE_SETTING_SIZE) / 100.0f;
 
         static bool8 AreWeInCutScene = false;
 
@@ -1582,12 +1623,14 @@ void CHud::DrawSubtitles()
             if (FrontEndMenuManager.m_PrefsShowSubtitles || !CCutsceneMgr::IsCutsceneRunning())
             {
                 // the 640 x 448 screen's width less the margin
-                CFont::SetCentreSize(SCALE_HUD_X(DEFAULT_HUD_WIDTH - HUD_SUBTITLE_CUTSCENE_MARGIN));
+                CFont::SetCentreSize(SCALE_HUD_X(DEFAULT_HUD_WIDTH - HUD_SUBTITLE_CUTSCENE_MARGIN) / subtitleScale);
                 // the scale spelled out as Android's hud.cpp writes every screen scale (it has no SCALE_HUD_X/SCALE_HUD_Y):
                 // the macros' outer brackets would each add a scheduler node here (#2268)
                 CFont::SetScale(HUD_SUBTITLE_SCALE_X * HUD_MULT_X,
                                 HUD_SUBTITLE_CUTSCENE_SCALE_Y * HUD_MULT_Y);
-                CFont::PrintString(RsGlobal.screenWidth / 2, HUD_BOTTOM_Y(HUD_SUBTITLE_CUTSCENE_Y), m_Message);
+                const float y = SubtitleTopFitted(RsGlobal.screenWidth / 2, HUD_BOTTOM_Y(HUD_SUBTITLE_CUTSCENE_Y), m_Message);
+                DrawSubtitleBackground(RsGlobal.screenWidth / 2, y, m_Message);
+                CFont::PrintString(RsGlobal.screenWidth / 2, y, m_Message);
             }
         }
         else
@@ -1631,8 +1674,18 @@ void CHud::DrawSubtitles()
             }
             else
             {
-                CFont::SetCentreSize(boxWidth);
-                CFont::PrintString(boxWidth * 0.5f + boxLeft, HUD_BOTTOM_Y(HUD_SUBTITLE_Y) - SCALE_HUD_Y(2.0f), m_Message);
+                // HUD Scale and Subtitle Size (CSprite2d::SetHudAnchor: the subtitles are scaled by Subtitle Size from
+                // the bottom's middle, the radar by HUD Scale from the bottom left): the box keeps its gaps to the
+                // radar and the right edge at HUD Scale's size, and the text, at its own size, is centred in it and
+                // wraps to it. At 100% both it's PC's box
+                const float hudScale = GetHudScalePercent() / 100.0f;
+                const float gaps = RsGlobal.screenWidth - boxWidth;
+                const float x = RsGlobal.screenWidth / 2 +
+                                (boxWidth * 0.5f + boxLeft - RsGlobal.screenWidth / 2) * hudScale / subtitleScale;
+                CFont::SetCentreSize((RsGlobal.screenWidth - gaps * hudScale) / subtitleScale);
+                const float y = SubtitleTopFitted(x, HUD_BOTTOM_Y(HUD_SUBTITLE_Y) - SCALE_HUD_Y(2.0f), m_Message);
+                DrawSubtitleBackground(x, y, m_Message);
+                CFont::PrintString(x, y, m_Message);
             }
         }
 
@@ -1776,10 +1829,16 @@ void CHud::Draw()
     RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTION, (void *)rwALPHATESTFUNCTIONGREATER);
     RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void *)0);
 
+    // HUD Aspect and HUD Scale (CSprite2d::SetHudAnchor): each element is scaled around the corner, edge or middle
+    // it's placed from, in the 4:3 box or at the screen's edges. The crosshairs and scopes stay in the box at their
+    // size, on the aim (the camera aims at the box's crosshair, CCamera::Find3rdPersonCamTargetVector) and inside the
+    // scopes' black surround (Render2dStuff); the scripts' 2D stays in the box too, as the scripts placed it
+    CSprite2d::ClearHudAnchor();
     if (!TheCamera.m_WideScreenOn)
     {
         PORT_RENDER(PORT_RENDER_HUD_CROSS, DrawCrossHairs());
 
+        CSprite2d::SetHudAnchor(CSprite2d::HUD_ANCHOR_RIGHT, CSprite2d::HUD_ANCHOR_TOP);
 #ifdef PLATFORM_3DS
         if (FrontEndMenuManager.m_PrefsDisplayHud && CTheScripts::bDisplayHud && !PortHudShouldHideTopStats())
 #else
@@ -1790,12 +1849,15 @@ void CHud::Draw()
             PORT_RENDER(PORT_RENDER_HUD_WANTED, DrawWanted());
         }
 
+        CSprite2d::SetHudAnchor(CSprite2d::HUD_ANCHOR_RIGHT, CSprite2d::HUD_ANCHOR_BOTTOM);
         if (!bScriptDontDisplayVehicleName)
             PORT_RENDER(PORT_RENDER_HUD_VEHICLE, DrawVehicleName());
 
+        CSprite2d::SetHudAnchor(CSprite2d::HUD_ANCHOR_RIGHT, CSprite2d::HUD_ANCHOR_TOP);
         PORT_RENDER(PORT_RENDER_HUD_TIMERS, DrawMissionTimers());
     }
 
+    CSprite2d::SetHudAnchor(CSprite2d::HUD_ANCHOR_LEFT, CSprite2d::HUD_ANCHOR_BOTTOM);
     if (!bScriptDontDisplayRadar && !TheCamera.m_WideScreenOn)
     {
         if (CPad::GetPad(0)->GetDisplayVitalStats(FindPlayerPed()) && !FindPlayerVehicle())
@@ -1828,6 +1890,7 @@ void CHud::Draw()
             DisplayedHelperTextForTripSkip = false;
     }
 
+    CSprite2d::ClearHudAnchor();
     if (m_Wants_To_Draw_3dMarkers == true && !TheCamera.m_WideScreenOn)
         PORT_RENDER(PORT_RENDER_HUD_SCRIPT, CRadar::Draw3dMarkers());
 
@@ -1844,17 +1907,30 @@ void CHud::Draw()
         PORT_RENDER_END(script);
     }
 
+    // the subtitles at their own size (Subtitle Size), from the bottom's middle
+    CSprite2d::SetHudAnchor(CSprite2d::HUD_ANCHOR_CENTRE, CSprite2d::HUD_ANCHOR_BOTTOM,
+                            GetSubtitleSetting(SUBTITLE_SETTING_SIZE) / 100.0f);
     PORT_RENDER_BEGIN(help, PORT_RENDER_HUD_HELP);
     if (CTheScripts::bDrawSubtitlesBeforeFade)
         DrawSubtitles();
 
+    // the help box: from the top left, at HUD Scale, as the HUD; but while a script's menu is up (CMenuSystem: the
+    // shops, the barber, the tattoo parlour, Ammu-Nation, the mod shops, the gyms...) in the plain 4:3 box at PC's size,
+    // as the menus are: the scripts place their menus against it (clothes.sc's cost box at y 95, under the help box,
+    // its list at 145, both at x 29, the box's 34 less its border), so at another HUD Scale or Aspect it ran into them
+    if (CMenuSystem::NumMenusInUse())
+        CSprite2d::ClearHudAnchor();
+    else
+        CSprite2d::SetHudAnchor(CSprite2d::HUD_ANCHOR_LEFT, CSprite2d::HUD_ANCHOR_TOP);
     DrawHelpText();
     PORT_RENDER_END(help);
+    CSprite2d::SetHudAnchor(CSprite2d::HUD_ANCHOR_CENTRE, CSprite2d::HUD_ANCHOR_MIDDLE);
     PORT_RENDER_BEGIN(big, PORT_RENDER_HUD_BIG);
     DrawOddJobMessage(true);
     DrawSuccessFailedMessage();
     DrawBustedWastedMessage();
     PORT_RENDER_END(big);
+    CSprite2d::ClearHudAnchor();
 }
 
 void CHud::DrawOddJobMessage(Bool8 bBeforeFade)
@@ -2095,17 +2171,27 @@ void CHud::DrawAfterFade()
                                            FindPlayerVehicle()->GetVehicleType() != VEHICLE_TYPE_HELI)) &&
         !CCutsceneMgr::IsCutsceneProcessing() && !FrontEndMenuManager.m_field5c && !TheCamera.m_WideScreenOn &&
         !bScriptDontDisplayAreaName)
+    {
+        // HUD Aspect and HUD Scale's anchors, as CHud::Draw's
+        CSprite2d::SetHudAnchor(CSprite2d::HUD_ANCHOR_RIGHT, CSprite2d::HUD_ANCHOR_BOTTOM);
         DrawAreaName();
+        CSprite2d::ClearHudAnchor();
+    }
 
     if (!m_BigMessage[BIG_MESSAGE_COMPLETE][0])
         DrawScriptText(false);
 
+    CSprite2d::SetHudAnchor(CSprite2d::HUD_ANCHOR_CENTRE, CSprite2d::HUD_ANCHOR_BOTTOM,
+                            GetSubtitleSetting(SUBTITLE_SETTING_SIZE) / 100.0f);
     if (!CTheScripts::bDrawSubtitlesBeforeFade)
         DrawSubtitles();
 
+    CSprite2d::SetHudAnchor(CSprite2d::HUD_ANCHOR_RIGHT, CSprite2d::HUD_ANCHOR_BOTTOM);
     DrawMissionTitle();
 
+    CSprite2d::SetHudAnchor(CSprite2d::HUD_ANCHOR_CENTRE, CSprite2d::HUD_ANCHOR_MIDDLE);
     DrawOddJobMessage(false);
+    CSprite2d::ClearHudAnchor();
 #ifdef PLATFORM_3DS
     DrawFpsCounter();
 #endif

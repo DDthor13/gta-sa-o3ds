@@ -18,30 +18,36 @@ Run:
 
     ./gta_sa --data /path/to/your/GTA San Andreas
 
-(or GTASA_DATA=<folder>, or start it in that folder; the folder is remembered). Saves, gta_sa.set,
-User Tracks, the gallery and settings.ini go in ~/.local/share/gtasa-pc ($XDG_DATA_HOME/gtasa-pc).
+(or GTASA_DATA=<folder>, or start it in that folder; the folder is remembered). Saves, sa.ini (the
+settings), User Tracks and the gallery go in ~/.local/share/gtasa-pc ($XDG_DATA_HOME/gtasa-pc).
 PC's saves load as they are. The renderer (OpenGL ES 2 or Vulkan) is chosen in the selection window
 at every start. It has the fixes of PC's own bugs.
 
+Settings: every setting (the menu's, the controls and the port's own) is kept in one text file,
+sa.ini, in ~/.local/share/gtasa-pc, which can be edited while the game isn't running (a value it
+can't read is replaced by its default; comments are kept). The first start makes it from PC's
+gta_sa.set and the earlier builds' settings.ini; those are left as they are and no longer read.
+Every key: https://github.com/Almamu/sa_modern/blob/main/docs/settings.md
+
 Display Setup > Advanced has a Vertical Sync row, on by default (the picture never tears). Off shows
 each frame as soon as it's drawn, for the least input latency, and may tear. It applies at once and
-is kept in settings.ini (AllowTearing=1 is off).
+is kept in sa.ini (VerticalSync=0 is off).
 
 Smooth Gradients (Display Setup > Advanced; on by default; off is PC's own picture): on, the frame is
 kept at 16 bits a colour until it's shown, and dithered by up to one level as it goes to the screen,
 which smooths the bands PC's colour filter leaves in the sky, fog, dark scenes and skin. It applies
-at once and is kept in settings.ini (SmoothGradients=0 is off).
+at once and is kept in sa.ini (SmoothGradients=0 is off).
 
 Pads: any pad SDL knows plays in the PlayStation 2 layout PC's controls are written for, plugged in
 or out while the game runs, and shakes where the game shakes it (Options > Controller Setup >
-Vibration turns it off; Vibration=0 in settings.ini). Some Xbox One and Series pads accept rumble
+Vibration turns it off; Vibration=0 in sa.ini). Some Xbox One and Series pads accept rumble
 under the kernel's xpad driver but don't shake: the xone driver (on NixOS hardware.xone.enable =
 true;) or Bluetooth usually fixes it, and fftest /dev/input/eventN checks a pad outside the game.
 
 Discord Rich Presence: with the Discord app running, your Discord profile shows the mission you're
 on (or free roam, the main menu or paused), where you are (e.g. "Ganton, Los Santos", in the game's
 language) and the time played. It's on by default; Display Setup > Advanced > Discord Presence turns
-it off at once, kept in settings.ini (DiscordPresence=0 is off). Without Discord it does nothing.
+it off at once, kept in sa.ini (DiscordPresence=0 is off). Without Discord it does nothing.
 
 Languages: the archive's text folder has all five of PC's (american, french, german, italian and
 spanish .gxt, built from sa_data_files with their fixes and new texts; see data/README-data-files.txt):
@@ -50,19 +56,26 @@ The game asks for movies/GTAtitlesGER.mpg on a French or German locale: it plays
 it's there (from a European copy), else the US GTAtitles.mpg.
 
 Libraries: built on Ubuntu 24.04 against its packages, which it loads from the system (nothing is
-bundled): SDL2, EGL and GL ES 2 (Mesa or your GPU's driver), the Vulkan loader and shaderc, OpenAL
-Soft, libogg/libvorbisfile and FFmpeg 6 (libavformat60, libavcodec60, libavutil58, libswscale7,
-libswresample4). On Ubuntu 24.04 (for the i386 build, each package with ":i386" after
-`sudo dpkg --add-architecture i386`):
+bundled): SDL2, EGL and GL ES 2 (Mesa or your GPU's driver), the Vulkan loader, OpenAL Soft and
+libogg/libvorbisfile, whose names are the same on every distribution. Vulkan's shaders are built in:
+shaderc isn't needed. FFmpeg 6 (libavformat.so.60, libavcodec.so.60, libavutil.so.58, libswscale.so.7,
+libswresample.so.4) plays the movies and the MP3, AAC and WMA user tracks; it's loaded when the game
+starts, and without it, or with another FFmpeg version (Debian 13, Fedora, Arch and openSUSE have newer
+ones), the game still runs, without the movies and those user tracks (.ogg and .wav ones still play),
+and its log says so. A build from source uses your distribution's FFmpeg (README, "Linux port"). On
+Ubuntu 24.04 (for the i386 build, each package with ":i386" after `sudo dpkg --add-architecture i386`):
 
     sudo apt install libsdl2-2.0-0 libegl1 libgles2 libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers \
-      libshaderc1 libopenal1 libogg0 libvorbisfile3 libavformat60 libavcodec60 libavutil58 \
-      libswscale7 libswresample4
+      libopenal1 libogg0 libvorbisfile3 libavformat60 libavcodec60 libavutil58 libswscale7 libswresample4
+
+On Fedora (Nobara too), the same without FFmpeg:
+
+    sudo dnf install SDL2 libglvnd-gles mesa-libEGL mesa-dri-drivers vulkan-loader mesa-vulkan-drivers \
+      openal-soft libvorbis libogg
 
 The i386 build needs the 32-bit (:i386) packages and your GPU's 32-bit driver: a black window or a
 "renderer could not start" message is almost always a missing 32-bit driver. Another distribution
-needs the same libraries with these sonames (`ldd gta_sa` lists what's missing); a different FFmpeg
-major version needs a build from source (README, "Linux port"). `./gta_sa --diagnose` prints a report
+needs the same libraries (`ldd gta_sa` lists what's missing). `./gta_sa --diagnose` prints a report
 of the system's OpenGL, EGL and Vulkan for an issue.
 
 If the game crashes, it writes crash-<date>-<time>.txt in ~/.local/share/gtasa-pc (the last lines it

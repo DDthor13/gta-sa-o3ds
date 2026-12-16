@@ -32,7 +32,7 @@
 #include "pads.h"
 
 #ifdef _WIN32
-// osw.cpp's: the user folder ("GTA San Andreas User Files"), where gta_sa.set is
+// osw.cpp's: the user folder ("GTA San Andreas User Files"), where sa.ini is
 char *InitUserDirectories();
 #else
 #include "platform.h"
@@ -114,7 +114,7 @@ bool IsPad(SDL_JoystickID id)
 }
 
 // the folder gamecontrollerdb.txt is read from: the ports' user folder, or the Windows exes' "GTA San Andreas User
-// Files", where gta_sa.set and the saves are
+// Files", where sa.ini and the saves are
 std::string UserFolder()
 {
 #ifdef _WIN32
@@ -305,6 +305,17 @@ int PortPadFamily(int index)
 {
     if (index < 0 || index >= (int)pads.size() || !pads[index].controller)
         return PORT_PAD_FAMILY_NONE;
+    // a test's: $GTASA_PORT_TEST_PAD_FAMILY names the family the test pads are taken for (xbox360, xboxone, ps3, ps4,
+    // ps5, switch, joycon), so the prompts can be seen with each family's glyphs (#5680): SDL takes a virtual pad's
+    // type as unknown, whatever ids it's given
+    static const char *testFamily = getenv("GTASA_PORT_TEST_PAD") ? getenv("GTASA_PORT_TEST_PAD_FAMILY") : NULL;
+    if (testFamily) {
+        static const char *const names[] = {"xbox360", "xboxone", "ps3", "ps4", "ps5", "switch", "joycon"};
+        for (int i = 0; i < (int)(sizeof(names) / sizeof(names[0])); i++) {
+            if (!strcmp(testFamily, names[i]))
+                return PORT_PAD_FAMILY_XBOX360 + i;
+        }
+    }
     switch ((int)SDL_GameControllerGetType(pads[index].controller)) {
     case SDL_CONTROLLER_TYPE_XBOX360:
         return PORT_PAD_FAMILY_XBOX360;
@@ -472,3 +483,26 @@ void PortPadsStop()
 // the ports: the window layer started SDL's pads
 bool PortPadsActive() { return true; }
 #endif
+
+bool PortPadsBackHeld()
+{
+    if (!PortPadsActive())
+        return false;
+    LoadUserMappings();
+    bool held = false;
+    for (int i = 0; i < SDL_NumJoysticks() && !held; i++) {
+        if ((virtualOnly && !SDL_JoystickIsVirtual(i)) || !SDL_IsGameController(i))
+            continue;
+        // opened for the look only (SDL counts its opens: one the game has stays open); a pad's state is read when it's
+        // opened, so a button held since before is seen
+        SDL_GameController *controller = SDL_GameControllerOpen(i);
+        if (!controller)
+            continue;
+        SDL_GameControllerUpdate();
+        held = SDL_GameControllerGetButton(controller, SDL_CONTROLLER_BUTTON_BACK) != 0;
+        if (held)
+            fprintf(stderr, "SDL2: %s's Back is held\n", SDL_GameControllerName(controller));
+        SDL_GameControllerClose(controller);
+    }
+    return held;
+}

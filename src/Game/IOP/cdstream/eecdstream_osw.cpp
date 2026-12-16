@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "CdStream.h"
+#include "../../skeleton/platform.h"  // psFatalErrorMessage (#5711)
 
 
 typedef struct
@@ -162,6 +163,85 @@ int CdStreamSync(int cid)
     return 0;
 }
 
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002  // Windows 10 1803's flag, for an older SDK's headers
+#endif
+
+// The streaming loop's bounded wait (#5706, CdStream.h): not PC's. It waits as CdStreamSync does, on the channel's
+// semaphore with sync set under cdStreamSyncLock, and also on a timer, so it ends when the read does or when the time
+// is up. The stream thread never waits for the main thread, so this can't deadlock with it, and the time limit holds
+// however slow the disk is: the read goes on, and a later CdStreamGetStatus or CdStreamSync takes it. A wait that
+// times out clears sync under the lock, so the thread won't post for it later; if the thread posted between the timer
+// and the lock, that post is taken here, so the semaphore stays at 0 for the next CdStreamSync. The timer is a
+// high-resolution one (Windows 10 1803 and later), since WaitForSingleObject's own timeout goes by the scheduler's
+// tick, up to 15.6 ms; without one, the wait polls the channel, yielding the processor, until the time is up
+int CdStreamWait(int cid, unsigned int microseconds)
+{
+    static HANDLE timer;
+    static bool timerTried;
+    volatile CdStreamReadInfo *pReadInfo = &gpReadInfo[cid];
+    LARGE_INTEGER due;
+    HANDLE handles[2];
+    DWORD result;
+
+    if (!streamingInitialized)
+        return 1;  // no stream thread (only while CdStreamInit tests the drive): nothing to wait on
+
+    if (!timerTried)
+    {
+        timerTried = true;
+        timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    }
+
+    due.QuadPart = -(LONGLONG)microseconds * 10;  // relative, in 100 ns
+    if (timer == NULL || !SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE))
+    {
+        LARGE_INTEGER frequency, start, now;
+
+        QueryPerformanceFrequency(&frequency);
+        QueryPerformanceCounter(&start);
+        while (pReadInfo->size)
+        {
+            QueryPerformanceCounter(&now);
+            if ((now.QuadPart - start.QuadPart) * 1000000 / frequency.QuadPart >= microseconds)
+                return 0;
+            SwitchToThread();
+        }
+        return 1;
+    }
+
+    EnterCriticalSection(&cdStreamSyncLock);
+    if (pReadInfo->size == 0)
+    {
+        LeaveCriticalSection(&cdStreamSyncLock);
+        CancelWaitableTimer(timer);
+        return 1;
+    }
+    pReadInfo->sync = true;
+    LeaveCriticalSection(&cdStreamSyncLock);
+
+    handles[0] = pReadInfo->semaphore;
+    handles[1] = timer;
+    // the timeout is only a guard should the timer never fire: the timer ends the wait
+    result = WaitForMultipleObjects(2, handles, FALSE, microseconds / 1000 + 20);
+
+    EnterCriticalSection(&cdStreamSyncLock);
+    if (result != WAIT_OBJECT_0)
+    {
+        if (pReadInfo->size)
+        {
+            pReadInfo->sync = false;
+            LeaveCriticalSection(&cdStreamSyncLock);
+            CancelWaitableTimer(timer);
+            return 0;
+        }
+        WaitForSingleObject(pReadInfo->semaphore, 0);
+    }
+    LeaveCriticalSection(&cdStreamSyncLock);
+    CancelWaitableTimer(timer);
+    return 1;
+}
+
 void AddToQueue(Queue *pQ, int value)
 {
     pQ->pMem[pQ->last] = value;
@@ -203,6 +283,19 @@ void RemoveFirstInQueue(Queue *pQ)
     pQ->first = (pQ->first + 1) % pQ->size;
 }
 
+// Ours (#5711): whether a read of `wanted` bytes that read `got` is whole. One that ends inside its last sector is: a
+// tool may not pad an image's last file to a whole sector, which PC read; the rest of that sector is zeroed. Shorter
+// is an error (the Linux port's cdstream checks the same)
+static BOOL FullRead(void *pBuffer, DWORD got, DWORD wanted)
+{
+    if (got >= wanted)
+        return TRUE;
+    if (wanted - got >= CDSTREAM_SECTOR_SIZE)
+        return FALSE;
+    memset((char *)pBuffer + got, 0, wanted - got);
+    return TRUE;
+}
+
 DWORD WINAPI CdStreamThread(LPVOID data)
 {
     volatile CdStreamReadInfo *pReadInfo;
@@ -224,15 +317,25 @@ DWORD WINAPI CdStreamThread(LPVOID data)
 
         if (pReadInfo->error == 0)
         {
+            // Fix (#5713): the offset in 64 bits, so images over 4 GB (overlapped) and 2 GB (SetFilePointer) read the
+            // right place. PC's 32-bit `posn * 2048` wrapped at 4 GB, the overlapped OffsetHigh stayed 0, and
+            // SetFilePointer took the offset as a signed 32-bit number: zeros or another sector's data, with no error
+            ULONGLONG offset = (ULONGLONG)pReadInfo->posn * CDSTREAM_SECTOR_SIZE;
+            DWORD bytes = pReadInfo->size * CDSTREAM_SECTOR_SIZE;
+
             if (overlappedIO)
             {
-                pReadInfo->field_1c.Offset = pReadInfo->posn * CDSTREAM_SECTOR_SIZE;
-                if (ReadFile(pReadInfo->hImgFile, pReadInfo->pBuffer, pReadInfo->size * CDSTREAM_SECTOR_SIZE, NULL,
-                             (LPOVERLAPPED)&pReadInfo->field_1c) == TRUE)
-                    pReadInfo->error = 0;
-                else if (GetLastError() == ERROR_IO_PENDING)
+                pReadInfo->field_1c.Offset = (DWORD)offset;
+                pReadInfo->field_1c.OffsetHigh = (DWORD)(offset >> 32);
+                // Fix (#5711): a short read (the file ends inside the entry: a truncated image) is an error, as a
+                // failed one is (FullRead). PC took it as read, and the conversion was given the buffer's stale data.
+                // A read that ended at once has its count from GetOverlappedResult too
+                if (ReadFile(pReadInfo->hImgFile, pReadInfo->pBuffer, bytes, NULL,
+                             (LPOVERLAPPED)&pReadInfo->field_1c) == TRUE ||
+                    GetLastError() == ERROR_IO_PENDING)
                     pReadInfo->error = GetOverlappedResult(pReadInfo->hImgFile, (LPOVERLAPPED)&pReadInfo->field_1c,
-                                                           &BytesTransferred, TRUE) == TRUE
+                                                           &BytesTransferred, TRUE) == TRUE &&
+                                               FullRead(pReadInfo->pBuffer, BytesTransferred, bytes)
                                            ? 0
                                            : CDSTREAM_STATUS_READ_ERROR;
                 else
@@ -240,9 +343,14 @@ DWORD WINAPI CdStreamThread(LPVOID data)
             }
             else
             {
-                SetFilePointer(pReadInfo->hImgFile, pReadInfo->posn * CDSTREAM_SECTOR_SIZE, NULL, FILE_BEGIN);
-                pReadInfo->error = ReadFile(pReadInfo->hImgFile, pReadInfo->pBuffer,
-                                            pReadInfo->size * CDSTREAM_SECTOR_SIZE, &BytesRead, NULL)
+                LARGE_INTEGER position;
+
+                position.QuadPart = (LONGLONG)offset;
+                // Fix (#5711, #5713): SetFilePointerEx's 64 bits (above), and a seek that fails or a short read is an
+                // error
+                pReadInfo->error = SetFilePointerEx(pReadInfo->hImgFile, position, NULL, FILE_BEGIN) &&
+                                           ReadFile(pReadInfo->hImgFile, pReadInfo->pBuffer, bytes, &BytesRead, NULL) &&
+                                           FullRead(pReadInfo->pBuffer, BytesRead, bytes)
                                        ? 0
                                        : CDSTREAM_STATUS_READ_ERROR;
             }
@@ -325,13 +433,24 @@ int CdStreamOpen(const char *pFilename, bool bUseHardDrive)
             break;
     }
 
-    // original bug: with all MAX_CDIMAGES slots in use, i is 32 and this writes past the end of gImgHandleArray
+    // Fix (#5713): with all MAX_CDIMAGES slots in use PC wrote the handle past the end of gImgHandleArray (over
+    // cdThread, smeas2's ASan run); now that is a failure. A failure returns -1 (CdStream.h), where PC returned 0, the
+    // first image's handle, so the failed image's reads went to another one
+    if (i == MAX_CDIMAGES)
+        return -1;
+
     SetLastError(0);
     gImgHandleArray[i] = CreateFileA(pFilename, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
                                      streamCreateFlags | FILE_FLAG_RANDOM_ACCESS | FILE_ATTRIBUTE_READONLY, NULL);
 
+    // Fix (#5711): the slot is left free. PC kept INVALID_HANDLE_VALUE in it, which is also the process's own
+    // pseudo-handle: CdStreamSync's GetOverlappedResult then waited on the process itself, so a missing gta3.img hung
+    // CdStreamInit for good at 0% CPU
     if (gImgHandleArray[i] == INVALID_HANDLE_VALUE)
-        return 0;
+    {
+        gImgHandleArray[i] = NULL;
+        return -1;
+    }
 
     strcpy(gCdImageNames[i], pFilename);
 
@@ -413,7 +532,8 @@ int CdStreamRead(int cid, void *pBuffer, unsigned int posn, unsigned int size)
 
     lastPosnRead = posn + size;
 
-    HANDLE hFile = gImgHandleArray[posn >> CDSTREAM_IMAGE_SHIFT];
+    // Ours (#5713): a position whose image isn't a slot (CdStreamOpen's -1 kept as a handle) reads nothing: no handle
+    HANDLE hFile = (posn >> CDSTREAM_IMAGE_SHIFT) < MAX_CDIMAGES ? gImgHandleArray[posn >> CDSTREAM_IMAGE_SHIFT] : NULL;
     posn &= CDSTREAM_SECTOR_MASK;
 
     pReadInfo->hImgFile = hFile;
@@ -441,18 +561,24 @@ int CdStreamRead(int cid, void *pBuffer, unsigned int posn, unsigned int size)
 
     if (overlappedIO)
     {
-        gpReadInfo[cid].field_1c.Offset = posn * CDSTREAM_SECTOR_SIZE;
+        // Fix (#5713): the offset in 64 bits (CdStreamThread's note)
+        gpReadInfo[cid].field_1c.Offset = (DWORD)((ULONGLONG)posn * CDSTREAM_SECTOR_SIZE);
+        gpReadInfo[cid].field_1c.OffsetHigh = (DWORD)(((ULONGLONG)posn * CDSTREAM_SECTOR_SIZE) >> 32);
         if (ReadFile(hFile, pBuffer, size * CDSTREAM_SECTOR_SIZE, NULL, &gpReadInfo[cid].field_1c) ||
             GetLastError() == ERROR_IO_PENDING)
             return 1;
         return 0;
     }
 
-    SetFilePointer(hFile, posn * CDSTREAM_SECTOR_SIZE, NULL, FILE_BEGIN);
     {
         DWORD BytesRead;
+        LARGE_INTEGER position;
 
-        return ReadFile(hFile, pBuffer, size * CDSTREAM_SECTOR_SIZE, &BytesRead, NULL);
+        // Fix (#5711, #5713): the offset in 64 bits, and a short read fails (CdStreamThread's notes)
+        position.QuadPart = (LONGLONG)posn * CDSTREAM_SECTOR_SIZE;
+        return SetFilePointerEx(hFile, position, NULL, FILE_BEGIN) &&
+               ReadFile(hFile, pBuffer, size * CDSTREAM_SECTOR_SIZE, &BytesRead, NULL) &&
+               FullRead(pBuffer, BytesRead, size * CDSTREAM_SECTOR_SIZE);
     }
 }
 
@@ -474,9 +600,13 @@ void CdStreamInit(int numChannels)
 
     GetDiskFreeSpaceA(NULL, &SectorsPerCluster, &BytesPerSector, &NumberOfFreeClusters, &TotalNumberOfClusters);
 
+    // Fix (#5713, #5705): the images are read through the OS file cache. PC set FILE_FLAG_NO_BUFFERING whenever the
+    // disk's sector size was 2048 or less (almost every disk; 4 KB-sector disks already read buffered), so every
+    // reload of an evicted model went to the disk even with the file in the cache: in a 5-minute flight 67% of the
+    // model reads were such reloads, and a replay of them took about 11 times as long as through the cache (on an
+    // SSD; far more on a hard disk). The flag also needs sector-aligned buffers, which the audio bank loader's plain
+    // malloc doesn't promise. The reads stay whole sectors at sector offsets, and the ports' pread is cached too.
     streamCreateFlags = 0;
-    if (BytesPerSector <= CDSTREAM_SECTOR_SIZE)
-        streamCreateFlags = FILE_FLAG_NO_BUFFERING;
 
     overlappedIO = TRUE;
     streamCreateFlags |= FILE_FLAG_OVERLAPPED;
@@ -490,7 +620,10 @@ void CdStreamInit(int numChannels)
     gNumChannels = numChannels;
     gpReadInfo = (CdStreamReadInfo *)LocalAlloc(LMEM_ZEROINIT, sizeof(CdStreamReadInfo) * numChannels);
 
-    CdStreamOpen("MODELS\\GTA3.IMG", false);
+    // Fix (#5711): a gta3.img that can't be opened is an error. PC went on with the failure, and hung (CdStreamOpen)
+    if (CdStreamOpen("MODELS\\GTA3.IMG", false) == -1)
+        psFatalErrorMessage("The game's image file MODELS\\GTA3.IMG can't be opened (is it missing?).\n\nCheck the "
+                            "game's files (or copy them again).");
     rt = CdStreamRead(0, pTempBuffer, 0, 1);
     CdStreamRemoveImages();
 

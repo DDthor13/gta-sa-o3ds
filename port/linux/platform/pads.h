@@ -112,6 +112,9 @@ extern const int portJoystickTypeCount;
 
 // Whether the pads are SDL's: always on the ports (with SDL2), and on Windows once PortPadsStart has loaded SDL2.dll
 bool PortPadsActive();
+// Whether a game controller's Back (Select, Share, View, Minus) is held now: at the start, the player asking for the
+// device selection window though its "Don't ask again" is set. False while the pads aren't SDL's
+bool PortPadsBackHeld();
 #ifdef _WIN32
 // The Windows exes: SDL2.dll loaded (delay-loaded: the exe starts without it) and SDL's game controller subsystem
 // started, with its joystick thread, so its device notifications don't go through the game's message loop. False,

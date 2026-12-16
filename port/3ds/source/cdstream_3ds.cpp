@@ -266,6 +266,12 @@ bool ValidChannel(int cid)
     return cid >= 0 && cid < numChannels;
 }
 
+u64 TicksToUs(u64 ticks)
+{
+    return (ticks / (u64)SYSCLOCK_ARM11) * 1000000ULL +
+           ((ticks % (u64)SYSCLOCK_ARM11) * 1000000ULL) / (u64)SYSCLOCK_ARM11;
+}
+
 bool SeekImage(FILE *file, unsigned int sector)
 {
     unsigned long long offset = (unsigned long long)sector * CDSTREAM_SECTOR_SIZE;
@@ -350,7 +356,7 @@ int CdStreamOpen(const char *filename, bool)
 {
     if (!filename || !filename[0]) {
         PortDiagFailure("cd open", filename ? filename : "", EINVAL);
-        return 0;
+        return -1;
     }
     std::string resolved = ResolvePath(filename);
     // Anchor relative paths to the current directory so later chdir calls stay valid.
@@ -366,7 +372,7 @@ int CdStreamOpen(const char *filename, bool)
     }
     if (resolved.empty() || resolved.size() >= sizeof(imagePaths[0])) {
         PortDiagFailure("cd open", filename, resolved.empty() ? EINVAL : ENAMETOOLONG);
-        return 0;
+        return -1;
     }
 
     LightLock_Lock(&filesLock);
@@ -376,7 +382,7 @@ int CdStreamOpen(const char *filename, bool)
             break;
     if (i == MAX_CDIMAGES) {
         LightLock_Unlock(&filesLock);
-        return 0;
+        return -1;
     }
     PortCdStreamDelegateReadFn delegate = FindDelegateLocked(filename, resolved.c_str());
     if (delegate) {
@@ -398,7 +404,7 @@ int CdStreamOpen(const char *filename, bool)
         int err = errno;
         LightLock_Unlock(&filesLock);
         PortDiagFailure("cd open", filename, err);
-        return 0;
+        return -1;
     }
     // Disable stdio buffering so sector reads issue one aligned card transfer.
     setvbuf(file, NULL, _IONBF, 0);
@@ -487,6 +493,28 @@ int CdStreamSync(int cid)
     int error = channel.error;
     LightLock_Unlock(&lock);
     return error;
+}
+
+int CdStreamWait(int cid, unsigned int microseconds)
+{
+    if (!ValidChannel(cid))
+        return 1;
+    LightLock_Lock(&lock);
+    Channel &channel = channels[cid];
+    if ((channel.size || channel.loading) && microseconds > 0) {
+        u64 startTick = svcGetSystemTick();
+        while (channel.size || channel.loading) {
+            u64 elapsedUs = TicksToUs(svcGetSystemTick() - startTick);
+            if (elapsedUs >= (u64)microseconds)
+                break;
+            s64 remainingNs = (s64)(((u64)microseconds - elapsedUs) * 1000ULL);
+            if (CondVar_WaitTimeout(&done, &lock, remainingNs) != 0)
+                break;
+        }
+    }
+    int ended = !channel.size && !channel.loading ? 1 : 0;
+    LightLock_Unlock(&lock);
+    return ended;
 }
 
 void CdStreamRemoveImages()

@@ -264,6 +264,36 @@ typedef enum
 #define HUD_ROCKET_CROSSHAIR_SIZE 24.0f  // real name unknown
 #define HUD_ROCKET_CROSSHAIR_OFFSET 20.0f  // real name unknown
 
+// Display > Interface > Subtitles' settings (Frontend_PC.cpp's GetSubtitleSetting, sa.ini's [Display] SubtitleSize,
+// SubtitleColour, SubtitleBackground and SubtitleOpacity; CHud::DrawSubtitles draws with them)
+enum
+{
+    SUBTITLE_SETTING_SIZE,        // percent, 50 to 200
+    SUBTITLE_SETTING_COLOUR,      // SUBTITLE_COLOUR_*
+    SUBTITLE_SETTING_BACKGROUND,  // SUBTITLE_BACKGROUND_*
+    SUBTITLE_SETTING_OPACITY,     // the background's, percent, 25 to 100
+    SUBTITLE_SETTING_COUNT,
+};
+enum
+{
+    SUBTITLE_COLOUR_WHITE,  // PC's (225, 225, 225)
+    SUBTITLE_COLOUR_YELLOW,
+    SUBTITLE_COLOUR_CYAN,
+    SUBTITLE_COLOUR_GREEN,
+    SUBTITLE_COLOUR_ORANGE,
+    SUBTITLE_COLOUR_PINK,
+    NUM_SUBTITLE_COLOURS,
+};
+enum
+{
+    SUBTITLE_BACKGROUND_OFF,  // PC's: none
+    SUBTITLE_BACKGROUND_BLACK,
+    SUBTITLE_BACKGROUND_GREY,
+    SUBTITLE_BACKGROUND_DARK_BLUE,
+    NUM_SUBTITLE_BACKGROUNDS,
+};
+int32 GetSubtitleSetting(int32 Setting);
+
 class CHud
 {
 public:

@@ -52,11 +52,31 @@ enum
     SCR_PAUSEMENU,
     SCR_MAIN,
     SCR_QUITTING_TO_OS,
+    // not PC's: the PlayStation 2 menu style's Controller page (#5680; the PS2's screen 24, FEH_CON), which PC's
+    // table leaves empty
+    SCR_PS2_CONTROLS,
+    // not PC's: Display's pages (#5683; the user's layout, 2026-12-14). Display (SCR_DISPLAY) leads to Screen, Graphics
+    // (PC's Advanced screen, SCR_DISPLAY_ADVANCED), Interface and Other, each with its own Restore Defaults (Screen's is
+    // PC's SCR_DEFAULT_DISPLAY)
+    SCR_DISPLAY_SCREEN,
+    SCR_DISPLAY_INTERFACE,
+    SCR_DISPLAY_OTHER,
+    SCR_DEFAULT_GRAPHICS,
+    SCR_DEFAULT_INTERFACE,
+    SCR_DEFAULT_OTHER,
+    // not PC's: Display's HUD page (HUD Aspect and HUD Scale; the user's request, 2026-12-14), between Interface and
+    // Other, and its Restore Defaults
+    SCR_DISPLAY_HUD,
+    SCR_DEFAULT_HUD,
+    // not PC's: Display > Interface's Subtitles page (the subtitles' switch, size, colour and background), and its
+    // Restore Defaults
+    SCR_DISPLAY_SUBTITLES,
+    SCR_DEFAULT_SUBTITLES,
 #ifdef PLATFORM_3DS
     SCR_UPDATE,
     SCR_3DS_EFFECTS,
-    SCR_DEFAULT_GRAPHICS,
 #endif
+    NUM_MENU_SCREENS,  // real name unknown: the tables' size
 };
 
 // a menu screen's entries, and the length of a screen's title and an entry's GXT key (JumpToGenericMessageScreen
@@ -180,6 +200,21 @@ enum
     MENUOPT_ONOFF_DISCORD,  // Display Setup > Advanced's Discord Presence row (discord_presence.cpp), not PC's
     MENUOPT_ONOFF_SMOOTH_GRADIENTS,  // Display Setup > Advanced's Smooth Gradients row (Frontend_PC.cpp), not PC's
     MENUOPT_ONOFF_VIBRATION,  // Controller Setup's Vibration row: PC's m_PrefsUseVibration (Frontend_PC.cpp), not PC's row
+    MENUOPT_MENU_STYLE,  // Display's Menu Style row, PS2 or PC (Frontend_PS2.cpp, #5680), not PC's
+    // not PC's rows of Display's pages (#5683, Frontend_PC.cpp): Screen's Monitor and Frame Pacing, Other's Skip Intro
+    MENUOPT_DISPLAY_MONITOR,
+    MENUOPT_ONOFF_FRAME_PACING,
+    MENUOPT_ONOFF_SKIP_INTRO,
+    // not PC's rows of Display's HUD page (Frontend_PC.cpp, CSprite2d::SetHudAnchor): HUD Aspect and HUD Scale
+    MENUOPT_HUD_ASPECT,
+    MENUOPT_HUD_SCALE,
+    // and the Subtitles page's (Frontend_PC.cpp's GetSubtitleSetting)
+    MENUOPT_SUBTITLE_SIZE,
+    MENUOPT_SUBTITLE_COLOUR,
+    MENUOPT_SUBTITLE_BACKGROUND,
+    MENUOPT_SUBTITLE_OPACITY,
+    // Display's Screen page's Start-up Window row, Show or Skip (Frontend_PC.cpp's GetSkipDeviceWindow), not PC's
+    MENUOPT_STARTUP_WINDOW,
 };
 
 // what a menu entry shows (sMenuEntry's m_nTextType): Android's up to the slots. PC has no SLOTAUTO and CP slots,
@@ -201,4 +236,7 @@ enum
     TI_OPTION,
 };
 
-extern "C" sMenuScreen aScreens[];
+// The menus' screens: PC's table (Menus.cpp), or with the PlayStation 2 menu style (#5680) the PS2 one
+// (Frontend_PS2.cpp), which is PC's with the PS2's pages in place of PC's. aScreens points at the one in use
+extern "C" sMenuScreen aScreensPC[NUM_MENU_SCREENS];
+extern "C" sMenuScreen *aScreens;

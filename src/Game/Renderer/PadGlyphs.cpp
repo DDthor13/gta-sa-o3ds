@@ -23,6 +23,18 @@ const int TEXTURE_ROWS = 4;
 
 CSprite2d familySprites[PORT_PAD_FAMILIES];
 bool loaded;
+
+// the controller diagrams (#5680, tools/pad-glyphs.py's DIAGRAMS): one per kind of pad, by family
+enum
+{
+    DIAGRAM_PLAYSTATION,
+    DIAGRAM_XBOX,
+    DIAGRAM_SWITCH,
+    DIAGRAM_GENERIC,
+    NUM_DIAGRAMS
+};
+const char *const diagramTextures[NUM_DIAGRAMS] = {"diag_playstation", "diag_xbox", "diag_switch", "diag_generic"};
+CSprite2d diagramSprites[NUM_DIAGRAMS];
 Int32 txdSlot = -1;
 
 bool padPrompts;                            // a pad was used last, not the keyboard or mouse
@@ -132,6 +144,9 @@ void CPadGlyphs::Initialise()
             loaded = false;
         }
     }
+    // the diagrams: a padbtns.txd from before #5680 has none, and the Controller page then has no picture
+    for (Int32 diagram = 0; diagram < NUM_DIAGRAMS; diagram++)
+        diagramSprites[diagram].SetTexture((char *)diagramTextures[diagram]);
     CTxdStore::PopCurrentTxd();
 }
 
@@ -139,6 +154,8 @@ void CPadGlyphs::Shutdown()
 {
     for (Int32 family = 0; family < PORT_PAD_FAMILIES; family++)
         familySprites[family].Delete();
+    for (Int32 diagram = 0; diagram < NUM_DIAGRAMS; diagram++)
+        diagramSprites[diagram].Delete();
     if (txdSlot != -1)
         CTxdStore::RemoveTxdSlot(txdSlot);
     txdSlot = -1;
@@ -220,6 +237,10 @@ bool CPadGlyphs::GetJoyButtonToken(Int32 JoyButton, char *pToken)
     return true;
 }
 
+bool CPadGlyphs::PadPromptsActive() { return loaded && padPrompts && PortPadFamily(0) != PORT_PAD_FAMILY_NONE; }
+
+void CPadGlyphs::GetGlyphToken(Int32 Glyph, char *pToken) { MakeToken(Glyph, pToken); }
+
 Int32 CPadGlyphs::GlyphOfToken(UInt8 Character)
 {
     if (!loaded || Character < PAD_GLYPH_TOKEN_FIRST || Character >= PAD_GLYPH_TOKEN_FIRST + NUM_PAD_GLYPHS)
@@ -230,7 +251,8 @@ Int32 CPadGlyphs::GlyphOfToken(UInt8 Character)
 float CPadGlyphs::Width(float ScaleY)
 {
     const float PAD_GLYPH_SIZE = 17.0f;  // CFont's BUTTON_SPRITE_BOTTOM - BUTTON_SPRITE_TOP
-    return ScaleY * PAD_GLYPH_SIZE / CSprite2d::ms_fScreenXScale;
+    // narrowed by the x scale over the y scale (HUD Scale scales both alike), so square on the screen
+    return ScaleY * PAD_GLYPH_SIZE * CSprite2d::ms_fScreenYScale / CSprite2d::ms_fScreenXScale;
 }
 
 void CPadGlyphs::Draw(Int32 Glyph, const CRect &Rect, UInt8 Alpha)
@@ -248,4 +270,62 @@ void CPadGlyphs::Draw(Int32 Glyph, const CRect &Rect, UInt8 Alpha)
     RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void *)rwFILTERLINEARMIPLINEAR);
     sprite.Draw(Rect, CRGBA(255, 255, 255, Alpha), u0, v0, u1, v0, u0, v1, u1, v1);
     RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void *)rwFILTERLINEAR);
+}
+
+bool CPadGlyphs::DrawDiagram(const CRect &Rect, UInt8 Alpha)
+{
+    Int32 diagram;
+    switch (DrawFamily())
+    {
+    case PORT_PAD_FAMILY_PS3:
+    case PORT_PAD_FAMILY_PS4:
+    case PORT_PAD_FAMILY_PS5:
+        diagram = DIAGRAM_PLAYSTATION;
+        break;
+    case PORT_PAD_FAMILY_XBOX360:
+    case PORT_PAD_FAMILY_XBOXONE:
+        diagram = DIAGRAM_XBOX;
+        break;
+    case PORT_PAD_FAMILY_SWITCH:
+    case PORT_PAD_FAMILY_JOYCON:
+        diagram = DIAGRAM_SWITCH;
+        break;
+    default:
+        diagram = DIAGRAM_GENERIC;
+        break;
+    }
+    CSprite2d &sprite = diagramSprites[diagram];
+    if (!loaded || sprite.mpTexture == NULL)
+        return false;
+    CSprite2d::RenderVertexBuffer();
+    RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void *)rwFILTERLINEARMIPLINEAR);
+    sprite.Draw(Rect, CRGBA(255, 255, 255, Alpha));
+    RwRenderStateSet(rwRENDERSTATETEXTUREFILTER, (void *)rwFILTERLINEAR);
+    return true;
+}
+
+Int32 CPadGlyphs::JoyButtonOfGlyph(Int32 Glyph)
+{
+    for (Int32 joy = JOYBUTTON_ONE; joy <= JOYBUTTON_SIXTEEN; joy++)
+    {
+        if (GlyphOfJoyButton(joy) == Glyph)
+            return joy;
+    }
+    // no game controller: pads_sdl2.cpp's table, JOY1 to JOY16 (B, A, X, Y, the triggers, the shoulders, Back, the
+    // sticks pressed, Start, the d-pad up, right, down and left)
+    static const Int32 Defaults[] = {PAD_GLYPH_FACE_B,     PAD_GLYPH_FACE_A,     PAD_GLYPH_FACE_X,
+                                     PAD_GLYPH_FACE_Y,     PAD_GLYPH_LTRIGGER,   PAD_GLYPH_RTRIGGER,
+                                     PAD_GLYPH_LSHOULDER,  PAD_GLYPH_RSHOULDER,  PAD_GLYPH_BACK,
+                                     PAD_GLYPH_LSTICK_PRESS, PAD_GLYPH_RSTICK_PRESS, PAD_GLYPH_START,
+                                     PAD_GLYPH_DPAD_UP,    PAD_GLYPH_DPAD_RIGHT, PAD_GLYPH_DPAD_DOWN,
+                                     PAD_GLYPH_DPAD_LEFT};
+    if (PortPadFamily(0) == PORT_PAD_FAMILY_NONE)
+    {
+        for (Int32 i = 0; i < 16; i++)
+        {
+            if (Defaults[i] == Glyph)
+                return JOYBUTTON_ONE + i;
+        }
+    }
+    return NO_JOYBUTTONS;
 }

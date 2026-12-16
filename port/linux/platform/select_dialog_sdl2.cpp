@@ -6,10 +6,13 @@
 //
 // It works as the Win32 combo boxes do: a click opens a list and a click in it chooses; Tab and Shift+Tab move the
 // focus, Up and Down change the focused list's choice (Alt+Down or F4 open it), Enter is OK (the default button) and
-// Escape is EXIT. A renderer this build doesn't have is greyed and can't be chosen.
+// Escape is EXIT. A renderer this build doesn't have is greyed and can't be chosen. Under the lists, as the Windows
+// exes' dialog has it, the "Don't ask again" check box (sa.ini's SkipDeviceWindow, osw_linux.cpp's PortSelectDevice):
+// a click on it or its label, or Space while it has the focus, checks or clears it.
 //
 // Tests: $GTASA_PORT_SELECT "ok" or "exit" draws the window once and takes that button; $GTASA_PORT_SELECT_SHOT writes
 // the window's pixels (a binary PPM) there first; $GTASA_PORT_SELECT_OPEN 0, 1 or 2 opens that list for the picture.
+// $GTASA_PORT_SELECT "ok-skip" is "ok" with the box checked first, "ok-ask" with it cleared.
 #include "platform.h"
 
 #include <SDL.h>
@@ -29,8 +32,9 @@ namespace {
 const Uint32 FACE = 0xd4d0c8, LIGHT = 0xffffff, SHADOW = 0x808080, DARK = 0x404040, BLACK = 0x000000,
              WHITE = 0xffffff, HIGHLIGHT = 0x0a246a, GREYTEXT = 0x808080;
 
-// the window's height grows by the note's lines (#4745): what the last start's renderer said, under the lists
-const int WIDTH = 384, BASE_HEIGHT = 200, NOTE_LINES = 3, NOTE_COLUMNS = (WIDTH - 24) / 8,
+// the window's height grows by the note's lines (#4745): what the last start's renderer said, under the lists and the
+// check box
+const int WIDTH = 384, BASE_HEIGHT = 216, NOTE_LINES = 3, NOTE_COLUMNS = (WIDTH - 24) / 8,
           MAX_HEIGHT = BASE_HEIGHT + NOTE_LINES * 16 + 8;
 int HEIGHT = BASE_HEIGHT;
 const Uint32 NOTE = 0x800000;  // a dark red
@@ -42,12 +46,20 @@ struct Rect
     bool Contains(int px, int py) const { return px >= x && py >= y && px < x + w && py < y + h; }
 };
 
-enum Control { COMBO_DISPLAY, COMBO_MODE, COMBO_RENDERER, BUTTON_OK, BUTTON_EXIT, NUM_CONTROLS };
+enum Control { COMBO_DISPLAY, COMBO_MODE, COMBO_RENDERER, CHECK_SKIP, BUTTON_OK, BUTTON_EXIT, NUM_CONTROLS };
 
+// the check box's rectangle is its box and its label, the part a click toggles it in (a Win32 BS_AUTOCHECKBOX's)
+const char SKIP_LABEL[] = "Don't ask again (hold Shift to see it)";
+const int CHECK_BOX = 13, CHECK_LABEL_X = 12 + CHECK_BOX + 6;
 Rect controls[NUM_CONTROLS] = {
-    {12, 34, 360, 22}, {12, 62, 360, 22}, {12, 114, 360, 22}, {64, 160, 88, 26}, {232, 160, 88, 26},
+    {12, 34, 360, 22},
+    {12, 62, 360, 22},
+    {12, 114, 360, 22},
+    {12, 144, CHECK_BOX + 6 + (int)(sizeof(SKIP_LABEL) - 1) * 8 + 2, 18},
+    {64, 176, 88, 26},
+    {232, 176, 88, 26},
 };
-const int BUTTON_Y = 160;
+const int NOTE_Y = 168, BUTTON_Y = 176;
 
 // the note, wrapped at spaces into at most NOTE_LINES lines (the last cut short with "...")
 std::vector<std::string> noteLines;
@@ -248,6 +260,26 @@ void DrawButton(State &s, int control, const char *label)
         FocusRect(s, r.x + 4, r.y + 4, r.w - 8, r.h - 8);
 }
 
+// the classic check box: a sunken white box, its tick when checked (grey while the mouse holds it down), the label
+// beside it and the focus rectangle around the label
+void DrawCheck(State &s)
+{
+    const Rect &r = controls[CHECK_SKIP];
+    Rect box = {r.x, r.y + (r.h - CHECK_BOX) / 2, CHECK_BOX, CHECK_BOX};
+    Edge(s, box, SHADOW, DARK, LIGHT, FACE);
+    Fill(s, box.x + 2, box.y + 2, box.w - 4, box.h - 4, s.pressed == CHECK_SKIP ? FACE : WHITE);
+    if (s.dialog->skipNextTime) {
+        // the tick: 7 columns, 3 pixels tall, down then up
+        static const int drop[7] = {2, 3, 4, 3, 2, 1, 0};
+        for (int i = 0; i < 7; i++)
+            Fill(s, box.x + 3 + i, box.y + 3 + drop[i], 1, 3, BLACK);
+    }
+    int textY = r.y + (r.h - GLYPH_H) / 2;
+    Text(s, CHECK_LABEL_X, textY, SKIP_LABEL, BLACK);
+    if (s.focus == CHECK_SKIP)
+        FocusRect(s, CHECK_LABEL_X - 2, textY, (int)(sizeof(SKIP_LABEL) - 1) * GLYPH_W + 4, GLYPH_H);
+}
+
 void Draw(State &s)
 {
     Fill(s, 0, 0, WIDTH, HEIGHT, FACE);
@@ -256,8 +288,9 @@ void Draw(State &s)
     DrawCombo(s, COMBO_DISPLAY);
     DrawCombo(s, COMBO_MODE);
     DrawCombo(s, COMBO_RENDERER);
+    DrawCheck(s);
     for (size_t i = 0; i < noteLines.size(); i++)
-        Text(s, 12, 144 + (int)i * 16, noteLines[i].c_str(), NOTE);
+        Text(s, 12, NOTE_Y + (int)i * 16, noteLines[i].c_str(), NOTE);
     DrawButton(s, BUTTON_OK, "OK");
     DrawButton(s, BUTTON_EXIT, "EXIT");
     DrawOpenList(s);
@@ -399,6 +432,8 @@ bool PortWindowSelectionDialog(PortSelectionDialog *dialog)
             if (shot)
                 WriteShot(s, PortStartPath(shot).c_str());
             if (automatic) {
+                if (strcmp(automatic, "ok-skip") == 0 || strcmp(automatic, "ok-ask") == 0)
+                    dialog->skipNextTime = strcmp(automatic, "ok-skip") == 0;
                 result = strcmp(automatic, "exit") != 0;
                 break;
             }
@@ -463,8 +498,12 @@ bool PortWindowSelectionDialog(PortSelectionDialog *dialog)
         }
         case SDL_MOUSEBUTTONUP:
             if (event.button.button == SDL_BUTTON_LEFT && s.pressed >= 0) {
-                if (controls[s.pressed].Contains(event.button.x, event.button.y))
-                    result = s.pressed == BUTTON_OK;
+                if (controls[s.pressed].Contains(event.button.x, event.button.y)) {
+                    if (s.pressed == CHECK_SKIP)
+                        dialog->skipNextTime = !dialog->skipNextTime;
+                    else
+                        result = s.pressed == BUTTON_OK;
+                }
                 s.pressed = -1;
             }
             break;
@@ -507,6 +546,8 @@ bool PortWindowSelectionDialog(PortSelectionDialog *dialog)
                 result = s.focus != BUTTON_EXIT;
             else if (key == SDLK_SPACE && s.focus >= BUTTON_OK)
                 result = s.focus == BUTTON_OK;
+            else if (key == SDLK_SPACE && s.focus == CHECK_SKIP)
+                dialog->skipNextTime = !dialog->skipNextTime;
             else if (s.focus <= COMBO_RENDERER && ((key == SDLK_DOWN && alt) || key == SDLK_F4))
                 Open(s, s.focus);
             else if (s.focus <= COMBO_RENDERER && (key == SDLK_UP || key == SDLK_DOWN)) {

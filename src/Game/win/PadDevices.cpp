@@ -17,22 +17,16 @@
 
 // ---- hot-plug (#4641; the ports' first, the Windows exes' since pad1) ----
 
-// What WinMain does after diPadInit, for the joypad's bindings: gta_sa.set's, as ControlsManager.LoadSettings reads
-// them. Only the JOY_STICK column is taken from the file (the keys and the mouse stay as they are now); a file with
-// no joypad binding at all (saved while no pad was plugged in) leaves InitDefaultControlConfigJoyPad's defaults.
+// What WinMain does after diPadInit, for the joypad's bindings: sa.ini's (#5664; gta_sa.set's before), as
+// LoadSavedControls reads them. Only the JOY_STICK column is taken from the file (the keys and the mouse stay as they
+// are now); a file with no joypad binding at all (saved while no pad was plugged in) leaves
+// InitDefaultControlConfigJoyPad's defaults.
 static void ReloadSavedPadBindings()
 {
     static CControllerConfig now[NUM_OF_CONTROLLER_ACTIONS][MAX_WAYS_OF_CONTROL];
     memcpy(now, ControlsManager.ConfigurationForAction, sizeof(now));
 
-    bool loaded = false;
-    CFileMgr::SetDirMyDocuments();
-    s_native file = CFileMgr::OpenFile("gta_sa.set", "rb");
-    if (file) {
-        loaded = ControlsManager.LoadSettings(file);
-        CFileMgr::CloseFile(file);
-    }
-    CFileMgr::SetDir("");
+    bool loaded = ReadBindingsFromUserSettings(ControlsManager.ConfigurationForAction) > 0;
 
     int saved = 0;
     for (int action = 0; action < NUM_OF_CONTROLLER_ACTIONS; action++) {
@@ -50,7 +44,7 @@ static void ReloadSavedPadBindings()
         }
     }
     fprintf(stderr, "pads: %s\n",
-            saved && loaded ? "the joypad bindings saved in gta_sa.set" : "the default joypad bindings");
+            saved && loaded ? "the joypad bindings saved in sa.ini" : "the default joypad bindings");
 }
 
 void ReenumeratePads()

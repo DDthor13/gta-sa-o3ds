@@ -525,6 +525,9 @@
     <ClCompile Include="..\..\src\Game\Core\ControllerConfig.cpp">
       <Filter>src\Game\Core</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\src\Game\Core\UserSettings.cpp">
+      <Filter>src\Game\Core</Filter>
+    </ClCompile>
     <ClCompile Include="..\..\src\Game\Core\Crime.cpp">
       <Filter>src\Game\Core</Filter>
     </ClCompile>
@@ -709,6 +712,9 @@
       <Filter>src\Game\FrontEnd</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\Game\FrontEnd\Frontend_PC.cpp">
+      <Filter>src\Game\FrontEnd</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\Game\FrontEnd\Frontend_PS2.cpp">
       <Filter>src\Game\FrontEnd</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\Game\FrontEnd\hud.cpp">
@@ -1006,6 +1012,9 @@
       <Filter>src\Game\Renderer</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\Game\Renderer\rubbish.cpp">
+      <Filter>src\Game\Renderer</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\src\Game\Renderer\MissingAssets.cpp">
       <Filter>src\Game\Renderer</Filter>
     </ClCompile>
     <ClCompile Include="..\..\src\Game\Renderer\Shadows.cpp">
@@ -1696,6 +1705,9 @@
     <ClInclude Include="..\..\src\Game\Core\controllerconfig.h">
       <Filter>src\Game\Core</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\src\Game\Core\UserSettings.h">
+      <Filter>src\Game\Core</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\src\Game\Core\Crime.h">
       <Filter>src\Game\Core</Filter>
     </ClInclude>
@@ -2192,6 +2204,9 @@
       <Filter>src\Game\Renderer</Filter>
     </ClInclude>
     <ClInclude Include="..\..\src\Game\Renderer\rubbish.h">
+      <Filter>src\Game\Renderer</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\src\Game\Renderer\MissingAssets.h">
       <Filter>src\Game\Renderer</Filter>
     </ClInclude>
     <ClInclude Include="..\..\src\Game\Renderer\Shadows.h">

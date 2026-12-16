@@ -81,6 +81,7 @@ bool PortPadGetInfo(int, PortPadInfo *) { return false; }
 bool PortPadGetState(int, PortPadState *) { return false; }
 void PortPadRumble(int, unsigned short, unsigned short, unsigned) {}
 bool PortPadsActive() { return false; }
+bool PortPadsBackHeld() { return false; }
 int PortPadFamily(int) { return PORT_PAD_FAMILY_NONE; }
 int PortPadButtonOf(int, int) { return PORT_PAD_BUTTON_NONE; }
 
@@ -115,6 +116,7 @@ void *PortWindowMetalLayer() { return NULL; }
 const char *PortWindowLastError() { return "the headless build has no window"; }
 int PortTakeTestModeRequest() { return -1; }
 bool PortWindowSelectionDialog(PortSelectionDialog *) { return true; }
+bool PortWindowStartWindowRequested() { return false; }
 
 // no display, so no GL context: the headless build keeps the null device (stubs/render_null.cpp)
 bool PortWindowCreateGLContext() { return false; }

@@ -46,6 +46,10 @@ enum
     PAD_GLYPH_RSTICK_LEFT,
     PAD_GLYPH_RSTICK_RIGHT,
     PAD_GLYPH_TOUCHPAD,
+    // the d-pad with up and down, left and right, or all four lit: the PlayStation 2 menu style's prompts (#5680)
+    PAD_GLYPH_DPAD_UPDOWN,
+    PAD_GLYPH_DPAD_LEFTRIGHT,
+    PAD_GLYPH_DPAD_ALL,
     NUM_PAD_GLYPHS
 };
 
@@ -74,8 +78,18 @@ public:
 
     // A glyph's width at a text's ScaleY: square on the screen, as high as PC's PS2 symbols (CFont's BUTTON_SPRITE_TOP
     // to _BOTTOM). Widescreen's centred 2D (CSprite2d::ms_fScreenXScale, #5554) narrows every x, the text's included,
-    // so the glyph is that much wider before it
+    // so the glyph is that much wider before it (HUD Scale's, which scales x and y alike, left out)
     static float Width(float ScaleY);
+    // Whether the prompts are a game controller's glyphs now (a pad was used last and the glyphs are loaded), and a
+    // glyph's token: the PlayStation 2 menu style's helper text (#5680) puts the pad's glyphs in place of the PS2's
+    static bool PadPromptsActive();
+    // The PlayStation 2 menu style's Controller page's picture (#5680): a pad of the family last used (else the first
+    // pad's, else a generic one) drawn in RECT, with callouts to its texts. False when padbtns.txd has no diagrams
+    static bool DrawDiagram(const CRect &Rect, UInt8 Alpha);
+    // The joypad button (1 to 16, as the bindings count them) the first pad has at a glyph's button, or NO_JOYBUTTONS;
+    // with no game controller, the one a game controller has there (the PS2 style's Controller page, #5680)
+    static Int32 JoyButtonOfGlyph(Int32 Glyph);
+    static void GetGlyphToken(Int32 Glyph, char *pToken);
     // the glyph of a glyph token's middle character, or -1 when it isn't one
     static Int32 GlyphOfToken(UInt8 Character);
     // a glyph drawn in RECT, at that alpha, from the family last used (CFont::PrintChar)

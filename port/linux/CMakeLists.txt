@@ -42,9 +42,11 @@ endif()
 set(GTASA_PORT_ARCH "i386" CACHE STRING "The target: i386, x86_64 or aarch64")
 set_property(CACHE GTASA_PORT_ARCH PROPERTY STRINGS i386 x86_64 aarch64)
 if(GTASA_PORT_ARCH STREQUAL "i386")
-  # SSE2 for float maths: the same results as x86-64 and arm64 (no x87 extended precision)
+  # SSE2 for float maths: the same results as x86-64 and arm64 (no x87 extended precision). 64-bit file offsets
+  # (#5713): with glibc's 32-bit off_t an image of 2 GB or more failed to open (EOVERFLOW), and its files were read from
+  # another image; every unit takes it, so off_t and struct stat agree across the build
   set(GTASA_ARCH_OPTIONS -m32)
-  set(GTASA_ARCH_COMPILE_OPTIONS -msse2 -mfpmath=sse)
+  set(GTASA_ARCH_COMPILE_OPTIONS -msse2 -mfpmath=sse -D_FILE_OFFSET_BITS=64)
 elseif(GTASA_PORT_ARCH STREQUAL "x86_64" AND APPLE)
   set(GTASA_ARCH_OPTIONS)
   set(GTASA_ARCH_COMPILE_OPTIONS)
@@ -321,8 +323,10 @@ message(STATUS "Linux port: window layer ${WINDOW_SOURCE}")
 # and its glue (renderer/glue/: the OS layer it calls, the GL context on the SDL2 window). Needs SDL2 and GLES 2.0;
 # without them the null device (stubs/render_null.cpp) stays.
 # The render queue's backends are chosen at start-up (#4685, rq/RQBackend.h): GL ES 2's (rq/es2), always, and Vulkan's
-# (rq/vulkan, #4687, on SDL2's Vulkan surface, the Vulkan loader and shaderc) when GTASA_PORT_VULKAN finds them; the GL
-# ES headers and library are still needed by the driver's other units (docs/linux-port.md#vulkan)
+# (rq/vulkan, #4687, on SDL2's Vulkan surface and the Vulkan loader) when GTASA_PORT_VULKAN finds them; the GL ES headers
+# and library are still needed by the driver's other units (docs/linux-port.md#vulkan). Vulkan's shaders are the
+# precompiled SPIR-V table's (port/windows/renderer/vk_spirv_table.cpp, tools/vkspirv.py's), with shaderc loaded at run
+# time for a source the table lacks (#5663): shaderc is neither needed to build nor linked
 set(GTASA_PORT_RENDERER "auto" CACHE STRING "The renderer: gles2, null, or auto (gles2 if SDL2 and GLES2 are found)")
 set_property(CACHE GTASA_PORT_RENDERER PROPERTY STRINGS auto gles2 null)
 set(GTASA_PORT_VULKAN "auto" CACHE STRING "The Vulkan backend beside GL ES 2's: on, off, or auto (on if found)")
@@ -354,13 +358,9 @@ endif()
 set(VULKAN_FOUND OFF)
 if(GLESV2_FOUND AND NOT GTASA_PORT_VULKAN STREQUAL "off")
   pkg_check_modules(VULKAN IMPORTED_TARGET vulkan)
-  pkg_check_modules(SHADERC IMPORTED_TARGET shaderc)
-  if(NOT VULKAN_FOUND OR NOT SHADERC_FOUND)
-    set(VULKAN_FOUND OFF)
-  endif()
 endif()
 if(GTASA_PORT_VULKAN STREQUAL "on" AND NOT VULKAN_FOUND)
-  message(FATAL_ERROR "GTASA_PORT_VULKAN is on, but SDL2, glesv2, vulkan or shaderc isn't found")
+  message(FATAL_ERROR "GTASA_PORT_VULKAN is on, but SDL2, glesv2 or vulkan isn't found")
 endif()
 if(GLESV2_FOUND OR METAL_FOUND)
   set(RENDERER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/renderer)
@@ -372,6 +372,7 @@ if(GLESV2_FOUND OR METAL_FOUND)
   list(REMOVE_ITEM RQ_GLES2_SOURCES ${RQ_DIR}/es2/RQES2ShaderBuilder.cpp)
   list(APPEND RQ_GLES2_SOURCES ${RENDERER_DIR}/glue/rwmbr_gl.cpp)
   file(GLOB RQ_VULKAN_SOURCES ${RQ_DIR}/vulkan/*.cpp)
+  list(APPEND RQ_VULKAN_SOURCES ${ROOT}/port/windows/renderer/vk_spirv_table.cpp)
   file(GLOB RENDERER_SOURCES ${RENDERER_DIR}/RWMBR/SDK/driver/mbr/*.cpp ${RQ_DIR}/*.cpp
        ${RQ_DIR}/es2/RQES2ShaderBuilder.cpp ${RENDERER_DIR}/RWMBR/SDK/gl2toes2/*.cpp
        ${RENDERER_DIR}/RWMBR/SDK/world/pipe/p2/mbr/*.cpp ${RENDERER_DIR}/RWMBR/SDK/src/pipe/p2/mbr/*.cpp
@@ -424,7 +425,8 @@ if(GLESV2_FOUND OR METAL_FOUND)
       add_library(gtasa_rq_${name} OBJECT ${${sources}} ${RQ_DIR}/RQBackendTable.cpp)
       target_link_libraries(gtasa_rq_${name} PRIVATE gtasa_port_flags PkgConfig::GLESV2 PkgConfig::SDL2)
       if(vulkan_window)
-        target_link_libraries(gtasa_rq_${name} PRIVATE PkgConfig::VULKAN PkgConfig::SHADERC)
+        target_link_libraries(gtasa_rq_${name} PRIVATE PkgConfig::VULKAN)
+        target_compile_definitions(gtasa_rq_${name} PRIVATE GTASA_VULKAN_SHADERC_RUNTIME)
       endif()
       target_include_directories(gtasa_rq_${name} PRIVATE ${RENDERER_DIR} ${ROOT}/src/Game ${ROOT}/src/RenderWare)
       # the names every backend defines are the set's own in the source (rq/RQBackendNames.h, included first)
@@ -572,12 +574,51 @@ endif()
 if(USERTRACKS_FFMPEG)
   target_link_libraries(gtasa_platform PRIVATE PkgConfig::FFMPEG_AUDIO)
 endif()
+# Linux: FFmpeg is loaded at run time (platform/ffmpeg_runtime.h, #5663), only its headers' major version, so a system
+# without it or with another major starts the game with no movies and no MP3/AAC/WMA user tracks; its headers are
+# needed to build, its libraries aren't linked. macOS links it. Every unit that includes the header gets the same
+# definitions (its table of functions has swscale's with the movies)
+set(FFMPEG_RUNTIME OFF)
+if((FFMPEG_FOUND OR USERTRACKS_FFMPEG) AND NOT APPLE)
+  set(FFMPEG_RUNTIME ON)
+  set(FFMPEG_RUNTIME_SOURCES platform/ffmpeg_runtime.cpp)
+  if(FFMPEG_FOUND)
+    list(APPEND FFMPEG_RUNTIME_SOURCES ${MOVIE_SOURCE})
+  endif()
+  if(USERTRACKS_FFMPEG)
+    list(APPEND FFMPEG_RUNTIME_SOURCES ${USERTRACKS_SOURCE})
+  endif()
+  target_sources(gtasa_platform PRIVATE platform/ffmpeg_runtime.cpp)
+  set_property(SOURCE platform/ffmpeg_runtime.cpp APPEND PROPERTY COMPILE_OPTIONS -std=gnu++11)
+  set_property(SOURCE ${FFMPEG_RUNTIME_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS GTASA_PORT_FFMPEG_RUNTIME)
+  if(FFMPEG_FOUND)
+    set_property(SOURCE ${FFMPEG_RUNTIME_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS GTASA_PORT_FFMPEG_SWSCALE)
+  endif()
+endif()
 
 # The game: every port unit, RenderWare, the libraries and the platform layer
 add_executable(gta_sa $<TARGET_OBJECTS:gtasa_game> $<TARGET_OBJECTS:gtasa_renderware>
                $<TARGET_OBJECTS:gtasa_thirdparty> $<TARGET_OBJECTS:gtasa_platform> ${RENDERER_OBJECTS})
 set_target_properties(gta_sa PROPERTIES LINKER_LANGUAGE CXX)
-# dl: diagnostics.cpp opens the GL, EGL and Vulkan libraries it reports on (#4745)
+# gtasamf, the modding framework, built into the game (thirdparty/gtasamf, a submodule at a recorded revision): main
+# starts and stops it (platform/osw_linux.cpp). Its own target, with its own C++ standard, built for this port's arch
+set(GTASAMF_EMBED_ONLY ON CACHE BOOL "" FORCE)
+set(GTASAMF_EMBED_COMPILE_OPTIONS ${GTASA_ARCH_OPTIONS} ${GTASA_ARCH_COMPILE_OPTIONS})
+add_subdirectory(${ROOT}/thirdparty/gtasamf ${CMAKE_CURRENT_BINARY_DIR}/gtasamf)
+target_link_libraries(gta_sa PRIVATE gtasamf_embed)
+execute_process(COMMAND git rev-parse --short=12 HEAD WORKING_DIRECTORY ${ROOT}
+                OUTPUT_VARIABLE GTASA_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT GTASA_REVISION)
+  set(GTASA_REVISION "unknown")
+endif()
+execute_process(COMMAND git rev-parse --short=12 HEAD WORKING_DIRECTORY ${ROOT}/thirdparty/gtasamf
+                OUTPUT_VARIABLE GTASAMF_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+message(STATUS "gtasamf: ${GTASAMF_REVISION} (thirdparty/gtasamf), embedded")
+set_property(SOURCE platform/osw_linux.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+             GTASA_VERSION="${GTASA_PORT_BUILD_ID}" GTASA_REVISION="${GTASA_REVISION}")
+set_property(SOURCE platform/osw_linux.cpp APPEND PROPERTY INCLUDE_DIRECTORIES ${ROOT}/thirdparty/gtasamf/include)
+# dl: diagnostics.cpp opens the GL, EGL and Vulkan libraries it reports on (#4745); rq/vulkan opens shaderc and the
+# movies and user tracks open FFmpeg (#5663)
 target_link_libraries(gta_sa PRIVATE gtasa_port_flags pthread m ${CMAKE_DL_LIBS})
 if(APPLE)
   include(${ROOT}/port/macos/bundle.cmake)
@@ -599,7 +640,7 @@ if(GLESV2_FOUND)
   target_link_libraries(gta_sa PRIVATE PkgConfig::GLESV2)
 endif()
 if(VULKAN_FOUND)
-  target_link_libraries(gta_sa PRIVATE PkgConfig::VULKAN PkgConfig::SHADERC)
+  target_link_libraries(gta_sa PRIVATE PkgConfig::VULKAN)
 endif()
 if(METAL_FOUND)
   target_link_libraries(gta_sa PRIVATE PkgConfig::SHADERC ${GTASA_SPIRV_CROSS_LIBS} "-framework Metal"
@@ -608,10 +649,27 @@ endif()
 if(OPENAL_FOUND)
   target_link_libraries(gta_sa PRIVATE PkgConfig::OPENAL)
 endif()
-if(FFMPEG_FOUND)
+# the libraries loaded at run time (FFmpeg on Linux, shaderc for Vulkan) are looked for where the system keeps them,
+# and in the build's own folders of them that aren't the system's (a nix shell's), through the binary's RUNPATH
+set(RUNTIME_LIBRARY_DIRS)
+if(FFMPEG_RUNTIME)
+  list(APPEND RUNTIME_LIBRARY_DIRS ${FFMPEG_LIBRARY_DIRS} ${FFMPEG_AUDIO_LIBRARY_DIRS})
+endif()
+if(VULKAN_FOUND)
+  pkg_check_modules(SHADERC_RUNTIME QUIET shaderc)
+  list(APPEND RUNTIME_LIBRARY_DIRS ${SHADERC_RUNTIME_LIBRARY_DIRS})
+endif()
+if(RUNTIME_LIBRARY_DIRS)
+  list(REMOVE_DUPLICATES RUNTIME_LIBRARY_DIRS)
+  list(FILTER RUNTIME_LIBRARY_DIRS EXCLUDE REGEX "^/(usr/)?lib")
+  foreach(dir ${RUNTIME_LIBRARY_DIRS})
+    target_link_options(gta_sa PRIVATE "LINKER:-rpath,${dir}")
+  endforeach()
+endif()
+if(FFMPEG_FOUND AND NOT FFMPEG_RUNTIME)
   target_link_libraries(gta_sa PRIVATE PkgConfig::FFMPEG)
 endif()
-if(USERTRACKS_FFMPEG)
+if(USERTRACKS_FFMPEG AND NOT FFMPEG_RUNTIME)
   target_link_libraries(gta_sa PRIVATE PkgConfig::FFMPEG_AUDIO)
 endif()
 
@@ -652,6 +710,13 @@ endif()
 add_executable(crash_notice_test tests/crash_notice.cpp platform/crash_notice.cpp)
 target_link_libraries(crash_notice_test PRIVATE gtasa_port_flags pthread)
 add_test(NAME crash_notice COMMAND crash_notice_test)
+
+# sa.ini (#5664): src/Game/Core/UserSettings.cpp as it is, the game's parts stood in for: the text file keeps what it
+# doesn't know, the controls' lines and the menu's settings read back, gta_sa.set is read with PC's checks, the import
+# takes the old settings as they were, and sa.ini is written through a temporary file and read again
+add_executable(user_settings_test tests/user_settings.cpp ${ROOT}/src/Game/Core/UserSettings.cpp)
+target_link_libraries(user_settings_test PRIVATE gtasa_port_flags)
+add_test(NAME user_settings COMMAND user_settings_test)
 
 # CTimer's time helpers (#4427, docs/timers.md): each gives what the written-out comparison it replaced gave, across the
 # game clock's 2^31 and 2^32 ms

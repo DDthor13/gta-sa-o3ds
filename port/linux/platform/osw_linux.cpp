@@ -52,6 +52,13 @@
 #include "Core/Stats.h"
 #include "Control/script.h"
 #include "Control/cheat.h"
+#include "gtasamf/embed.h"
+#ifndef GTASA_VERSION
+#define GTASA_VERSION "unknown"
+#endif
+#ifndef GTASA_REVISION
+#define GTASA_REVISION "unknown"
+#endif
 #include "Control/replay.h"
 #include "Audio/AudioEngine.h"
 #include "Renderer/PostEffects.h"
@@ -186,7 +193,7 @@ char *InitUserDirectories()
     return gUserFilesDir;
 }
 
-// osw.cpp's registry helpers, on settings.ini's [GTA:San Andreas] (the frame limit's FrameLimit under GTA_FIXES, #4932)
+// osw.cpp's registry helpers, on sa.ini (settings.cpp, #5664)
 LONG ReadRegistryValue(const char *name, void *data, DWORD *type, DWORD size)
 {
     if (!PortSettingsGetString("GTA:San Andreas", name, (char *)data, size))
@@ -196,7 +203,7 @@ LONG ReadRegistryValue(const char *name, void *data, DWORD *type, DWORD size)
     return 0;
 }
 
-// osw.cpp's ReadRegistryNumber: settings.ini's values are all text
+// osw.cpp's ReadRegistryNumber: sa.ini's values are all text
 bool ReadRegistryNumber(const char *name, int32 *value)
 {
     char data[16] = "";
@@ -225,6 +232,16 @@ LONG WriteRegistryDword(const char *name, DWORD value)
 void psWindowSetText(const RwChar *text) { PortWindowSetTitle(text); }
 void psErrorMessage(const RwChar *message) { PortWindowMessageBox(true, RsGlobal.appName, message); }
 void psWarningMessage(const RwChar *message) { PortWindowMessageBox(false, RsGlobal.appName, message); }
+// Ours (#5711, #5712, #5713, skeleton/platform.h): the box (which also writes the text on stderr), then the end. _exit,
+// not exit: the stream and audio threads are still running, and the C++ destructors would free what they use. It's not
+// a crash, so no crash report: the text already names the file
+void psFatalErrorMessage(const RwChar *message)
+{
+    PortWindowMessageBox(true, "GTA: San Andreas", message);
+    fflush(stdout);
+    fflush(stderr);
+    _exit(1);
+}
 
 RwBool psCameraBeginUpdate(RwCamera *pCamera)
 {
@@ -248,28 +265,30 @@ static int32 FrameLimitInUse()
     return limit;
 }
 
-bool8 GetFramePacing();  // Frontend_PC.cpp's: settings.ini's FramePacing (#5588)
+bool8 GetFramePacing();  // Frontend_PC.cpp's: sa.ini's FramePacing (#5588)
 
 // osw.cpp's WaitForFrameLimit (#4932, GTA_FIXES), on CLOCK_MONOTONIC: each frame starts 1000 / limit ms after the one
 // before, sleeping to the last millisecond or two and spinning through those; a frame late by more than a frame
 // starts the count again; uncapped, no wait.
 // Frame Pacing (#5588, off by default): first, where the renderer can tell (Vulkan's present_wait), the frame before
 // this one must be on screen if it waited for the refresh (a limit at or below the refresh, PlayFlipFlags), so no
-// frames queue up ahead of the display: the game's time is then read as a frame is shown, one refresh before the next
-// one is. At a limit of the refresh the display is the clock, and the timer doesn't wait too: a display a little off
-// the limit (59.94 Hz at 60) would otherwise have the timer and the refresh drift past each other. Below it (30 at
-// 60 Hz), where the renderer schedules each present on the refresh (Vulkan's VK_EXT_present_timing: every 2nd
-// refresh at 30 on 60 Hz), the display keeps the limit (2), and the timer only bounds it, 2% short of the limit's
-// period: it never holds back a frame on a display that keeps its refresh, and still keeps the limit (to 2%) on one
-// that doesn't (a variable refresh, a compositor that draws when asked); otherwise the timer keeps it as before
+// frames queue up ahead of the display (only at a limit the display keeps frame for frame: the refresh, uncapped, or
+// the refresh over a whole number; and the one before it, with it queued, where frames miss their refresh: the glue's
+// PacedLimit and KeepLag, which take the refresh read here): the game's time is then read as a frame is shown, one
+// refresh before the next one is. At a limit of the refresh the display is the clock, and the timer doesn't wait too: a
+// display a little off the limit (59.94 Hz at 60) would otherwise have the timer and the refresh drift past each other.
+// Below it (30 at 60 Hz), where the renderer schedules each present on the refresh (Vulkan's VK_EXT_present_timing:
+// every 2nd refresh at 30 on 60 Hz), the display keeps the limit (2), and the timer only bounds it, 2% short of the
+// limit's period: it never holds back a frame on a display that keeps its refresh, and still keeps the limit (to 2%) on
+// one that doesn't (a variable refresh, a compositor that draws when asked); otherwise the timer keeps it as before
 static void WaitForFrameLimit()
 {
     static unsigned long long next;
     int32 limit = FrameLimitInUse();
-    int shown = PortRenderWaitForPresent(GetFramePacing(), limit);
+    int refresh = PortWindowRefreshRate();
+    int shown = PortRenderWaitForPresent(GetFramePacing(), limit, refresh);
 
     if (shown != 0) {
-        int refresh = PortWindowRefreshRate();
         if (limit <= 0 || limit >= (refresh > 0 ? refresh : 60)) {
             next = 0;
             return;
@@ -296,7 +315,7 @@ static void WaitForFrameLimit()
     next += period;
 }
 
-bool8 GetVerticalSync();  // Frontend_PC.cpp's: Display Setup's Vertical Sync row (settings.ini's AllowTearing)
+bool8 GetVerticalSync();  // Frontend_PC.cpp's: Display Setup's Vertical Sync row (sa.ini's VerticalSync)
 
 // osw.cpp's PlayFlipFlags: the flip outside the loading screens, which never tears. PC's frame limiter had its vsync
 // from the flip (rwRASTERFLIPWAITVSYNC); #4932's limit is WaitForFrameLimit's and left the flip without it, which
@@ -304,7 +323,7 @@ bool8 GetVerticalSync();  // Frontend_PC.cpp's: Display Setup's Vertical Sync ro
 // refresh rate presents at the refresh (Vulkan's FIFO, GL's swap interval 1 or adaptive, Metal's displaySyncEnabled);
 // one above it, or none, adds PORT_RASTERFLIPMAILBOX: Vulkan's MAILBOX where the driver has it, so the game keeps its
 // limit; every other present waits for the refresh, capping it there. The refresh is the window's display's (60 when
-// it isn't known). Display Setup's Vertical Sync row off (GetVerticalSync; settings.ini's AllowTearing=1, #5486) is
+// it isn't known). Display Setup's Vertical Sync row off (GetVerticalSync; sa.ini's VerticalSync=0, #5486) is
 // the flip without vsync at every limit and refresh, for the least latency: Vulkan's IMMEDIATE (else MAILBOX,
 // FIFO_RELAXED, FIFO), GL's swap interval 0, Metal's displaySyncEnabled off. It's read at every flip, so the row's
 // change shows at the next frame: the renderers follow the flags at each present (Vulkan makes its swapchain again).
@@ -569,12 +588,15 @@ RwUInt8 isCurrentModeFullscreen()
 // PC's psSelectDevice shows its device selection dialog (resource 104) only when there's more than one adapter; the
 // non-matching builds show it on every start, with the renderer as a third choice. Here it comes before the game's
 // window opens, as the window is made for the renderer (GL or Vulkan): PortSelectDevice, from main. The choices are
-// saved where osw.cpp keeps its registry values (settings.ini's [GTA:San Andreas]: Renderer, Display), and the mode
-// is the menu's resolution (gta_sa.set's, FrontEndMenuManager.m_PrefsResolution), so the next start offers them again.
+// saved where osw.cpp keeps its registry values (sa.ini's [Display]: Renderer, Display, #5664), and the mode is the
+// menu's resolution (FrontEndMenuManager.m_PrefsResolution, sa.ini's Resolution), so the next start offers them again.
 
 // stubs/render_null.cpp: the render queue's backends linked in (rq/RQBackend.h, #4685)
 bool PortRenderBackendLinked(const char *name);
 bool PortRenderBackendSelect(const char *name);
+// Frontend_PC.cpp's: the window's "Don't ask again", sa.ini's SkipDeviceWindow
+bool8 GetSkipDeviceWindow();
+void SetSkipDeviceWindow(bool8 skip);
 
 namespace {
 
@@ -597,16 +619,21 @@ const char SETTINGS_SECTION[] = "GTA:San Andreas";
 
 // the dialog's mode, or -1 when it didn't run: psSelectDevice takes it
 RwInt32 dialogMode = -1;
-// psSelectDevice changed the menu's resolution to the dialog's: gta_sa.set is saved once WinMain has read the controls
+// ListDialogModes found sa.ini's resolution in the display's modes (DeviceWindowReason)
+bool savedModeListed;
+// main's PortCrashNotice found a new crash report (DeviceWindowReason)
+bool crashReported;
+// psSelectDevice changed the menu's resolution to the dialog's: sa.ini is saved once WinMain has read the controls
 // back from it, since SaveSettings writes the controls too and before that they're still the defaults
 bool dialogModeToSave;
 
-// gta_sa.set keeps the menu's resolution as PC does, as a number in the mode list (m_PrefsResolution), and that list is
-// the display's: another display, another SDL or a PC's gta_sa.set (D3D9's list, with 16-bit modes) gives the number
-// another size or none. PC's psSelectDevice takes the number as it is. The ports keep the mode's size beside it in
-// settings.ini ([GTA:San Andreas] VideoMode, "<width>x<height>x<depth>"), written whenever a mode is set, and find the
-// number again by that size: the menu's own number while it's still that size, else the size's number in this list,
-// else none (800x600, as a first start). Without a saved size (no start of this build since) the number is taken as it is
+// PC's gta_sa.set kept the menu's resolution as a number in the mode list (m_PrefsResolution), and that list is the
+// display's: another display, another SDL or a PC's gta_sa.set (D3D9's list, with 16-bit modes) gives the number
+// another size or none. PC's psSelectDevice takes the number as it is. sa.ini keeps the mode's size ([Display]
+// Resolution, "<width>x<height>x<depth>"; the registry's name for it is VideoMode, settings.ini's before #5664), written
+// whenever a mode is set, and the number is found again by that size: the menu's own number while it's still that
+// size, else the size's number in this list, else none (800x600, as a first start). Without a saved size (a sa.ini
+// made from a gta_sa.set alone: its ImportedVideoMode) the number is taken as it is
 const char VIDEO_MODE_SETTING[] = "VideoMode";
 
 int SavedVideoMode(const PortVideoMode *modes, int numModes)
@@ -614,8 +641,12 @@ int SavedVideoMode(const PortVideoMode *modes, int numModes)
     const RwInt32 mode = FrontEndMenuManager.m_PrefsResolutionDisp;
     char saved[32] = "";
     int width, height, depth;
-    if (PortSettingsGetString(SETTINGS_SECTION, VIDEO_MODE_SETTING, saved, sizeof(saved)) &&
-        sscanf(saved, "%dx%dx%d", &width, &height, &depth) == 3) {
+    bool hasSize = PortSettingsGetString(SETTINGS_SECTION, VIDEO_MODE_SETTING, saved, sizeof(saved));
+    if (hasSize && sscanf(saved, "%dx%dx%d", &width, &height, &depth) != 3) {
+        fprintf(stderr, "sa.ini: [Display] Resolution=%s isn't <width>x<height>x<depth>; the default is used\n", saved);
+        hasSize = false;
+    }
+    if (hasSize) {
         if (mode > 0 && mode < numModes && modes[mode].width == width && modes[mode].height == height &&
             modes[mode].depth == depth)
             return mode;
@@ -650,6 +681,36 @@ void ListDialogModes(PortSelectionDialog *dialog)
     const int saved = SavedVideoMode(modes, dialog->numModes);
     if (saved >= 0)
         dialog->mode = saved;
+    savedModeListed = saved >= 0;
+}
+
+// Why the selection window is shown though sa.ini's SkipDeviceWindow says to skip it (the user's request, 2026-12-15),
+// or NULL: the last start crashed (its renderer never finished starting, or a crash report it wrote, crashReported),
+// what was saved can't be taken (the display is gone, the resolution isn't one of its modes, the renderer isn't in this
+// build or didn't start), or the player asked for it (Shift or a pad's Back held at the start, or
+// $GTASA_PORT_SELECT=show). The window then shows as it does without the setting, with this as its note when there's no
+// other, and its box still checked
+const char *DeviceWindowReason(const PortSelectionDialog &dialog, int savedDisplay, const char *savedRenderer,
+                               bool rendererCrashed, bool crashReported)
+{
+    if (rendererCrashed)
+        return "The renderer stopped the game while starting.";
+    if (crashReported)
+        return "The game crashed last time: check the choices below.";
+    if (strstr(dialog.note, " didn't start: "))
+        return "The saved renderer didn't start.";
+    if (savedDisplay < 0 || savedDisplay >= dialog.numDisplays)
+        return "The saved display isn't connected: choose another.";
+    if (!savedModeListed)
+        return "The saved resolution isn't one of this display's: choose another.";
+    if (dialog.renderer < 0 || !savedRenderer[0] || strcmp(rendererOptions[dialog.renderer].backend, savedRenderer) != 0)
+        return "The saved renderer isn't in this build: choose another.";
+    const char *select = getenv("GTASA_PORT_SELECT");
+    if (select && strcmp(select, "show") == 0)
+        return "Shown as $GTASA_PORT_SELECT=show asked.";
+    if (PortWindowStartWindowRequested())
+        return "Shown as Shift or a pad's Back was held at the start.";
+    return NULL;
 }
 
 }  // namespace
@@ -657,6 +718,9 @@ void ListDialogModes(PortSelectionDialog *dialog)
 // From main, before the game's window: the display, the mode and the renderer, from the window or (headless, one
 // renderer as on macOS, or $GTASA_PORT_SELECT=skip) the saved ones. $GTASA_RENDERER names a renderer to select first
 // ("gles2", "vulkan"). False for EXIT
+// the display PortSelectDevice opened the game on, for the menu's Monitor row (below)
+static int displayInUse;
+
 bool PortSelectDevice()
 {
     static PortSelectionDialog dialog;
@@ -664,7 +728,8 @@ bool PortSelectDevice()
     dialog.listModes = ListDialogModes;
 
     int display = 0;
-    PortSettingsGetInt(SETTINGS_SECTION, "Display", &display);
+    if (!PortSettingsGetInt(SETTINGS_SECTION, "Display", &display))
+        display = 0;  // none saved (a first start): the first
     dialog.numDisplays = PortWindowGetNumDisplays();
     if (dialog.numDisplays > PortSelectionDialog::MAX_ITEMS)
         dialog.numDisplays = PortSelectionDialog::MAX_ITEMS;
@@ -695,18 +760,38 @@ bool PortSelectDevice()
     // it, so it stopped the game (a crash in its driver, say)
     PortSettingsGetString(SETTINGS_SECTION, "RendererNote", dialog.note, sizeof(dialog.note));
     char starting[32] = "";
+    bool rendererCrashed = false;
     PortSettingsGetString(SETTINGS_SECTION, "RendererStarting", starting, sizeof(starting));
     for (int i = 0; i < dialog.numRenderers; i++)
-        if (strcmp(starting, rendererOptions[i].backend) == 0)
+        if (strcmp(starting, rendererOptions[i].backend) == 0) {
             snprintf(dialog.note, sizeof(dialog.note), "%s stopped the game while starting (a crash in its driver?)",
                      rendererOptions[i].label);
+            rendererCrashed = true;
+        }
+
+    // the window's "Don't ask again" (sa.ini's SkipDeviceWindow, Frontend_PC.cpp): the saved choices without the
+    // window, unless DeviceWindowReason has a reason to show it
+    dialog.skipNextTime = GetSkipDeviceWindow() != 0;
+    const char *reason = NULL;
+    if (dialog.skipNextTime && dialog.numRenderers > 1)
+        reason = DeviceWindowReason(dialog, display, saved, rendererCrashed, crashReported);
+    if (reason) {
+        fprintf(stderr, "selection: the window is shown though SkipDeviceWindow is set: %s\n", reason);
+        // said first in the note, unless the note already says it (the renderer's crash, or why it didn't start)
+        if (!rendererCrashed && !strstr(dialog.note, " didn't start: ")) {
+            char note[sizeof(dialog.note)];
+            snprintf(note, sizeof(note), "%s%s%s", reason, dialog.note[0] ? " " : "", dialog.note);
+            memcpy(dialog.note, note, sizeof(note));
+        }
+    }
 
     // a build with one renderer has nothing to choose: macOS, whose only one is Metal, starts directly (user,
     // 2026-12-04, #4682), with the choices the window would have preselected: the saved display, the menu's resolution
-    // (gta_sa.set's) else 800x600, full screen on the desktop as every mode is. The menu's Display Setup still changes
+    // (sa.ini's) else 800x600, full screen on the desktop as every mode is. The menu's Display Setup still changes
     // them. Linux and Windows, with several renderers, keep the window
     const char *select = getenv("GTASA_PORT_SELECT");
-    bool skip = (select && strcmp(select, "skip") == 0) || dialog.numRenderers <= 1;
+    bool skip = (select && strcmp(select, "skip") == 0) || dialog.numRenderers <= 1 ||
+                (dialog.skipNextTime && !reason);
     if (!skip) {
         // the window waits for the user, which the hang watchdog doesn't count
         PortHangWaitForUser(true);
@@ -714,12 +799,20 @@ bool PortSelectDevice()
         PortHangWaitForUser(false);
         if (!chosen)
             return false;
+        // its box, for the next start (the headless layer's "window" leaves it as it was)
+        if ((GetSkipDeviceWindow() != 0) != dialog.skipNextTime)
+            SetSkipDeviceWindow(dialog.skipNextTime);
     } else if (dialog.numRenderers <= 1 && getenv("GTASA_PORT_TRACE")) {
         fprintf(stderr, "selection: one renderer, no window\n");
+    } else if (dialog.skipNextTime && !reason) {
+        fprintf(stderr, "selection: no window (sa.ini's SkipDeviceWindow): display %d, %s, %s\n", dialog.display,
+                dialog.numModes > 0 ? dialog.modes[dialog.mode].label : "no modes",
+                dialog.renderer >= 0 ? rendererOptions[dialog.renderer].label : "no renderer");
     }
 
     PortSettingsSetInt(SETTINGS_SECTION, "Display", dialog.display);
     PortWindowSetDisplay(dialog.display);
+    displayInUse = dialog.display;
     dialogMode = dialog.numModes > 0 ? dialog.mode : -1;
     if (dialog.renderer >= 0) {
         PortSettingsSetString(SETTINGS_SECTION, "Renderer", rendererOptions[dialog.renderer].backend);
@@ -737,7 +830,7 @@ bool PortSelectDevice()
 
 // The renderer didn't start: what failed, on stderr and in a message box (no black window), with the diagnostics line;
 // the game then ends. No other renderer is taken in its place (user, 2026-12-01): the reason is kept for the next
-// start's selection window (settings.ini's RendererNote), where the saved renderer stays chosen and the player picks
+// start's selection window (sa.ini's RendererNote), where the saved renderer stays chosen and the player picks
 static void PortRendererStartFailed(const char *why)
 {
     PortDiagnosticsPrintLine();
@@ -757,7 +850,7 @@ static void PortRendererStartFailed(const char *why)
     PortWindowMessageBox(true, "GTA: San Andreas", text);
 }
 
-// The renderer started: the diagnostics line, and what the selection window says next time (settings.ini's
+// The renderer started: the diagnostics line, and what the selection window says next time (sa.ini's
 // RendererNote): that GL ran in software; nothing once the chosen one runs on a GPU
 static void PortRendererStarted()
 {
@@ -769,7 +862,7 @@ static void PortRendererStarted()
     PortSettingsSetString(SETTINGS_SECTION, "RendererStarting", "");
 }
 
-// the mode's size beside gta_sa.set's number for it (SavedVideoMode)
+// the mode's size, sa.ini's Resolution (SavedVideoMode)
 static void SaveVideoModeSize(RwInt32 mode)
 {
     RwVideoMode vm;
@@ -789,7 +882,7 @@ RwBool psSelectDevice()
     char **modes = GetVideoModeStringArray_();
     RwInt32 numModes = RwEngineGetNumVideoModes();
     if (dialogMode >= 0 && dialogMode < numModes) {
-        // the selection window's (#4686), which the menu's resolution then keeps (gta_sa.set)
+        // the selection window's (#4686), which the menu's resolution then keeps (sa.ini)
         GcurSelVM = dialogMode;
         if (FrontEndMenuManager.m_PrefsResolution != dialogMode || FrontEndMenuManager.m_PrefsResolutionDisp != dialogMode) {
             FrontEndMenuManager.m_PrefsResolution = FrontEndMenuManager.m_PrefsResolutionDisp = dialogMode;
@@ -1869,6 +1962,14 @@ int main(int argc, char **argv)
     if (!PortSelectDataDirectory(&argc, argv))
         return 1;
 
+    // gtasamf, the modding framework, built into the game: started before the game's own initialisation, stopped
+    // at the end (and by atexit on the early returns). Its log goes in the user folder. It never stops the game.
+    {
+        gtasamf_embed_host gtasamfHost = {sizeof(gtasamf_embed_host), "sa_modern", GTASA_VERSION, GTASA_REVISION,
+                                          PortUserDirectory()};
+        gtasamf_embed_start(&gtasamfHost);
+    }
+
     // a crash writes crash-<date>-<time>.txt in the user folder, and to stderr (#5619); the hang watchdog's thread
     // names its functions and adds the other threads
     PortCrashReportInstall(DescribeGameForCrash);
@@ -1877,8 +1978,9 @@ int main(int argc, char **argv)
 
     if (!PortWindowInitialise())
         return 1;
-    // the last start's crash report, said once (#5619), before any window
-    PortCrashNotice();
+    // the last start's crash report, said once (#5619), before any window; and the selection window shown after it
+    // (DeviceWindowReason)
+    crashReported = PortCrashNotice();
 
     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR)
         return 1;
@@ -1930,14 +2032,8 @@ int main(int argc, char **argv)
 
     PortWindowShow();
 
-    CFileMgr::SetDirMyDocuments();
-    s_native file = CFileMgr::OpenFile("gta_sa.set", "rb");
-    if (file) {
-        if (!ControlsManager.LoadSettings(file))
-            ControlsManager.ReinitControls();
-        CFileMgr::CloseFile(file);
-    }
-    CFileMgr::SetDir("");
+    // the saved controls (sa.ini's, #5664), over the defaults set above, as osw.cpp's WinMain: PC read gta_sa.set's
+    LoadSavedControls();
     // the selection window's resolution, now that the controls in memory are the file's (see dialogModeToSave)
     if (dialogModeToSave) {
         dialogModeToSave = false;
@@ -2141,7 +2237,15 @@ int main(int argc, char **argv)
     RsEventHandler(rsRWTERMINATE, NULL);
     PortWindowDestroy();
     RsEventHandler(rsTERMINATE, NULL);
+    gtasamf_embed_stop();
     PortWindowShutdown();
     CMemoryMgr::Shutdown();
     return 0;
 }
+
+// The menu's Monitor row (#5683, Frontend_PC.cpp): the displays SDL has, the one the game opened on, a display's name
+// (the start-up window's) and the choice kept for the next start, sa.ini's [Display] Display as the window keeps it
+int32 MenuGetNumDisplays() { return PortWindowGetNumDisplays(); }
+int32 MenuGetDisplayInUse() { return displayInUse; }
+void MenuGetDisplayName(int32 Display, char *pName, int32 Size) { PortWindowGetDisplayName(Display, pName, Size); }
+void MenuSetDisplay(int32 Display) { PortSettingsSetInt(SETTINGS_SECTION, "Display", Display); }

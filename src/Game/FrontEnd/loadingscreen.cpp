@@ -494,23 +494,41 @@ void CLoadingScreen::Update()
 bool ReadRegistryNumber(const char *name, int32 *value);  // osw.cpp's (osw_linux.cpp's): a REG_SZ or a REG_DWORD
 LONG WriteRegistryString(const char *name, const char *value);
 
-// #5539: the registry's SkipIntro (the ports' settings.ini, [GTA:San Andreas]): 1 skips every start-up screen, WinMain's
-// two movies and the title's hold after the first load (TitleSkipped), as a key at each would. Anything else or none
-// shows them, as PC does. Read once; a registry without it gets "0" written, so the choice is there to find
+// #5539: sa.ini's SkipIntro ([Game], #5664; the registry's before): 1 skips every start-up screen, WinMain's
+// two movies and the title's hold after the first load (TitleSkipped), as a key at each would; 0 shows them, as PC
+// does. On by default since #5683 (the user's choice, 2026-12-14): a sa.ini without it gets "1" written, so the choice
+// is there to find. Read once
+static int SkipIntro = -1;
+
 bool CLoadingScreen::SkipIntroSetting()
 {
-    static int skip = -1;
-
-    if (skip < 0)
+    if (SkipIntro < 0)
     {
         int32 value;
 
+        // on by default since #5683 (the user's choice, 2026-12-14): a sa.ini without it gets "1"; one that says 0
+        // keeps it
         if (!ReadRegistryNumber("SkipIntro", &value))
+        {
+#ifdef PLATFORM_3DS
             WriteRegistryString("SkipIntro", "0");
-        skip = value == 1;
+            value = 0;
+#else
+            WriteRegistryString("SkipIntro", "1");
+            value = 1;
+#endif
+        }
+        SkipIntro = value != 0;
     }
 
-    return skip == 1;
+    return SkipIntro == 1;
+}
+
+// Display > Other's Skip Intro row (#5683): kept in sa.ini at once, for the next start
+void CLoadingScreen::SetSkipIntroSetting(bool skip)
+{
+    SkipIntro = skip ? 1 : 0;
+    WriteRegistryString("SkipIntro", skip ? "1" : "0");
 }
 
 // #5539: whether the title around the first load (DoPCTitleFadeIn before it, DoPCTitleFadeOut after) is skipped, tested

@@ -6,6 +6,7 @@
 // AEBankLoader.cpp and AEMP3BankLoader.cpp, so all those functions are here, in the original's order (#3751,
 // docs/symptoms/2026-11-22-0700-*). The class names are Android's, as PC's aren't known: the PC units have no code, and
 // the exe names no loader class.
+#include <stdio.h>
 #include <string.h>
 
 #include "AEMP3BankLoader.h"
@@ -13,8 +14,8 @@
 #include "../Core/FileMgr.h"
 #include "../RwStuff/MemoryMgr.h"
 #include "../IOP/cdstream/CdStream.h"
+#include "../skeleton/platform.h"  // psFatalErrorMessage (#5713)
 #ifdef PLATFORM_3DS
-#include <stdio.h>
 #include "diag_hooks_3ds.h"
 #endif
 
@@ -396,6 +397,17 @@ Bool8 CAEBankLoader::LoadSFXPakLookupFile()
         strcpy(Filename, "AUDIO\\SFX\\");
         strcat(Filename, m_pSfxPakLookupData[i].BaseFilename);
         field_20[i] = CdStreamOpen(Filename, false);
+        // Fix (#5713): a pak that can't be opened is an error. PC kept CdStreamOpen's 0 as its handle, so its banks
+        // were read from the first image's offsets (CdStreamOpen now returns -1 for a failure, CdStream.h)
+        if (field_20[i] == -1)
+        {
+            char text[512];
+            snprintf(text, sizeof(text),
+                     "The game's sound file %s can't be opened (is it missing?).\n\nCheck the game's files (or copy "
+                     "them again).",
+                     Filename);
+            psFatalErrorMessage(text);
+        }
     }
 
     delete[] m_pSfxPakLookupData;

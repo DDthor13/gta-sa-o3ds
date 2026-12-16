@@ -65,10 +65,11 @@ add_test(NAME lookup_3ds COMMAND lookup_3ds_test)
 add_executable(persistence_test
   persistence.cpp
   ../source/persistence_3ds.cpp
-  ../../linux/platform/settings.cpp)
+  ../../linux/platform/settings.cpp
+  ../../../src/Game/Core/UserSettings.cpp)
 target_compile_definitions(persistence_test PRIVATE PLATFORM_3DS)
 target_compile_features(persistence_test PRIVATE cxx_std_98)
-target_include_directories(persistence_test PRIVATE ../include ../../linux ../../linux/include)
+target_include_directories(persistence_test PRIVATE ../include ../../linux ../../linux/include ../../../src/Game/Core)
 add_test(NAME persistence COMMAND persistence_test)
 
 add_executable(memory_3ds_test memory_3ds.cpp ../source/memory_3ds.cpp ../source/gpu_release_3ds.cpp)
@@ -458,5 +459,5 @@ add_test(NAME vehicle_batch_3ds COMMAND vehicle_batch_3ds_test)
 add_executable(bank_loader_3ds_test bank_loader_3ds.cpp ../../../src/Game/Audio/AEPCBankLoader.cpp)
 target_compile_features(bank_loader_3ds_test PRIVATE cxx_std_98)
 target_compile_definitions(bank_loader_3ds_test PRIVATE PLATFORM_3DS __int64=long\ long)
-target_include_directories(bank_loader_3ds_test PRIVATE ../include ../../../src/Game)
+target_include_directories(bank_loader_3ds_test PRIVATE ../include ../../../src/Game ../../../src/RenderWare/include)
 add_test(NAME bank_loader_3ds COMMAND bank_loader_3ds_test)

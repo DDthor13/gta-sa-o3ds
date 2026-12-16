@@ -37,7 +37,7 @@ void CDraw::SetFOV(float fFOV)
 // Widescreen (#5554, always on: the user, 2026-12-10): 4:3, from which the vertical field of view is worked out,
 // cutscene borders or not; the screen's extra width is GetWideScreenScale's. PC gave 16:9 with Display Setup's
 // Widescreen row on (its Vert- world) and squashed the picture to 5:4 under the cutscene borders with it off. The row
-// is gone (Menus.cpp); m_PrefsUseWideScreen stays in gta_sa.set's layout, as PC's format has it, and is ignored
+// is gone (Menus.cpp); m_PrefsUseWideScreen stays in the settings (sa.ini's Widescreen), as PC's format had it, and is ignored
 float CDraw::CalculateAspectRatio()
 {
     ms_fAspectRatio = DEFAULT_ASPECTRATIO;
@@ -64,7 +64,7 @@ float HudWideScreenScale()
 {
     // the 2D transform is on (CSprite2d::BeginCentred43): what's drawn is laid out stretched, as PC's, and the
     // transform makes it 4:3, so nothing is narrowed twice
-    if (CSprite2d::ms_fScreenXScale != 1.0f)
+    if (CSprite2d::ms_bCentred43)
         return 1.0f;
 
     const float scale = CDraw::GetWideScreenScale();

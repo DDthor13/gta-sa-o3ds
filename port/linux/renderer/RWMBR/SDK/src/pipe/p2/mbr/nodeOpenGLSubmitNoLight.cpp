@@ -3,6 +3,7 @@
 #include "../bapipe.h"
 #include "../../../plcore/baerr.h"
 #include "../../../plcore/rwdbgerr.h"
+#include "../../../../driver/mbr/barstate.h"
 #include "../../../../gl2toes2/emuinternal.h"
 
 #include <string.h>
@@ -84,6 +85,14 @@ static RwBool openGLSubmitNoLightNode(RxPipelineNodeInstance *self, const RxPipe
     stash = &openGLImmPool->stash;
 
     vertices = (RwIm3DVertex *)openGLImmPool->elements;
+
+    // PC: D3D9's Im3D submit (nodeD3D9SubmitNoLight.c's rxD3D9SubmitNode) turns vertex alpha blending on for every
+    // draw whose transform wasn't flagged rwIM3D_ALLOPAQUE, off for one that was, and leaves it so, whatever
+    // rwRENDERSTATEVERTEXALPHAENABLE the caller had set. Android's kept the caller's state, so CMirrors::RenderMirrorBuffer's
+    // quad on SubUrban's mirror (vertex alpha off, SRCBLEND ZERO and DESTBLEND ONE, drawn only for the mirror's depth)
+    // painted the mirror's buffer over the reflection, which PC's blend leaves untouched
+    _rwOpenGLSetRenderState(rwRENDERSTATEVERTEXALPHAENABLE,
+                            (stash->flags & rwIM3D_ALLOPAQUE) ? (void *)FALSE : (void *)TRUE);
 
     emu_glMatrixMode(GL_MODELVIEW);
 

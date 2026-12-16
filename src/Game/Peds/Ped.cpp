@@ -219,6 +219,9 @@ CPed::CPed(uint32 pedType)
     m_fCurrentHeading = 0.0f;
     m_fHeadingChangeRate = 15.0f;
     m_fHeadingChangeRateAccel = 0.1f;
+    m_fHeadingStepTime = -1.0f;
+    m_fHeadingAtStep = 0.0f;
+    m_fHeadingShown = 0.0f;
     m_fDesiredHeading = 0.0f;
     m_pGroundPhysical = NULL;
     m_vecGroundOffset = CVector(0.0f, 0.0f, 0.0f);
@@ -1247,6 +1250,68 @@ bool CPed::CanWeRunAndFireWithWeapon()
     return false;
 }
 
+// PC's 25 fps frame in time steps, the turn's step for a ped that isn't a player (CalculateNewVelocity, #5667)
+static const float PED_HEADING_STEP_TIME = 2.0f;
+// how far from PED_HEADING_STEP_TIME a frame's time step may be and still be a 25 fps frame (the clock's rounding: a
+// fifth of a millisecond)
+static const float PED_HEADING_STEP_SLACK = 0.01f;
+// a heading this close to the one wanted (radians) has reached it
+static const float PED_HEADING_SETTLED = 0.0001f;
+
+// PC's turn of a ped's heading towards its desired heading over one frame of fTimeStep (CalculateNewVelocity's, moved
+// here so the fix can run it in steps of its own, #5667): the heading and the turn rate's multiplier are updated, the
+// difference it turned towards given back. True when it turned as fast as it could (PC's bTurningAFAP)
+static bool StepPedHeading(float &fCurrentHeading, float &fAccel, float fDesiredHeading, float fHeadingChangeRate,
+                           bool bIsPlayer, float fTimeStep, float &fHeadingDiff)
+{
+    float fBestHeading = fDesiredHeading;
+    const float fMaxHeadingChange = DEGTORAD(fHeadingChangeRate) * fTimeStep;
+    fCurrentHeading = CGeneral::LimitRadianAngle(fCurrentHeading);
+    fBestHeading = CGeneral::LimitRadianAngle(fBestHeading);
+
+    if (fCurrentHeading + PI < fBestHeading)
+        fBestHeading -= TWOPI;
+    else if (fCurrentHeading - PI > fBestHeading)
+        fBestHeading += TWOPI;
+
+    fHeadingDiff = fBestHeading - fCurrentHeading;
+
+    if (bIsPlayer)
+        fAccel = 1.0f;
+    else if (fHeadingDiff >= 0.0f && fAccel < 0.0f)
+        fAccel = PED_HEADING_RATE_ACCEL_MIN;
+    else if (fHeadingDiff < 0.0f && fAccel > 0.0f)
+        fAccel = -PED_HEADING_RATE_ACCEL_MIN;
+
+    if (fHeadingDiff > fMaxHeadingChange * CMaths::Abs(fAccel))
+    {
+        fCurrentHeading += fMaxHeadingChange * CMaths::Abs(fAccel);
+        fAccel += fTimeStep * PED_HEADING_RATE_ACCEL_ADD;
+        if (fAccel > 1.0f)
+            fAccel = 1.0f;
+        return true;
+    }
+    if (fHeadingDiff < -1.0f * (fMaxHeadingChange * CMaths::Abs(fAccel)))
+    {
+        fCurrentHeading -= fMaxHeadingChange * CMaths::Abs(fAccel);
+        fAccel -= fTimeStep * PED_HEADING_RATE_ACCEL_ADD;
+        if (fAccel < -1.0f)
+            fAccel = -1.0f;
+        return true;
+    }
+    if (!bIsPlayer && CMaths::Abs(fHeadingDiff) > PED_HEADING_RATE_ACCEL_MIN * fMaxHeadingChange)
+    {
+        fCurrentHeading += fHeadingDiff * 0.5f;
+        fAccel *= 0.5f;
+    }
+    else
+    {
+        fCurrentHeading += fHeadingDiff;
+        fAccel = CMaths::Max(PED_HEADING_RATE_ACCEL_MIN, CMaths::Abs(fHeadingDiff) / fMaxHeadingChange);
+    }
+    return false;
+}
+
 // PC's differs from Android's in its constants: the tweak values are read from memory, the pitch blends with
 // (1 - PED_SLOPE_PITCH_RATE), and both returning rates are one value. It reads the heading rate through
 // GetHeadingChangeRate(): the member read straight schedules the degree constant's multiply and the forward dot
@@ -1255,57 +1320,82 @@ void CPed::CalculateNewVelocity()
 {
     if (IsPedInControl())
     {
-        float fBestHeading, fHeadingDiff;
-        float fMaxHeadingChange;
-        bool bReverseDir = false;  // unused
-
-        fBestHeading = m_fDesiredHeading;
-
-        fMaxHeadingChange = DEGTORAD(m_fHeadingChangeRate) * CTimer::GetTimeStep();
-        m_fCurrentHeading = CGeneral::LimitRadianAngle(m_fCurrentHeading);
-        fBestHeading = CGeneral::LimitRadianAngle(fBestHeading);
-
-        if (m_fCurrentHeading + PI < fBestHeading)
-            fBestHeading -= TWOPI;
-        else if (m_fCurrentHeading - PI > fBestHeading)
-            fBestHeading += TWOPI;
-
-        fHeadingDiff = fBestHeading - m_fCurrentHeading;
+        float fHeadingDiff;
+        bool bTurningAFAP;
 
         if (IsPlayer())
-            m_fHeadingChangeRateAccel = 1.0f;
-        else if (fHeadingDiff >= 0.0f && m_fHeadingChangeRateAccel < 0.0f)
-            m_fHeadingChangeRateAccel = PED_HEADING_RATE_ACCEL_MIN;
-        else if (fHeadingDiff < 0.0f && m_fHeadingChangeRateAccel > 0.0f)
-            m_fHeadingChangeRateAccel = -PED_HEADING_RATE_ACCEL_MIN;
-
-        bool bTurningAFAP = false;
-        if (fHeadingDiff > fMaxHeadingChange * CMaths::Abs(m_fHeadingChangeRateAccel))
         {
-            m_fCurrentHeading += fMaxHeadingChange * CMaths::Abs(m_fHeadingChangeRateAccel);
-            m_fHeadingChangeRateAccel += CTimer::GetTimeStep() * PED_HEADING_RATE_ACCEL_ADD;
-            if (m_fHeadingChangeRateAccel > 1.0f)
-                m_fHeadingChangeRateAccel = 1.0f;
-            bTurningAFAP = true;
-        }
-        else if (fHeadingDiff < -1.0f * (fMaxHeadingChange * CMaths::Abs(m_fHeadingChangeRateAccel)))
-        {
-            m_fCurrentHeading -= fMaxHeadingChange * CMaths::Abs(m_fHeadingChangeRateAccel);
-            m_fHeadingChangeRateAccel -= CTimer::GetTimeStep() * PED_HEADING_RATE_ACCEL_ADD;
-            if (m_fHeadingChangeRateAccel < -1.0f)
-                m_fHeadingChangeRateAccel = -1.0f;
-            bTurningAFAP = true;
-        }
-        else if (!IsPlayer() && CMaths::Abs(fHeadingDiff) > PED_HEADING_RATE_ACCEL_MIN * fMaxHeadingChange)
-        {
-            m_fCurrentHeading += fHeadingDiff * 0.5f;
-            m_fHeadingChangeRateAccel *= 0.5f;
+            bTurningAFAP = StepPedHeading(m_fCurrentHeading, m_fHeadingChangeRateAccel, m_fDesiredHeading,
+                                          GetHeadingChangeRate(), true, CTimer::GetTimeStep(), fHeadingDiff);
         }
         else
         {
-            m_fCurrentHeading += fHeadingDiff;
-            m_fHeadingChangeRateAccel =
-                CMaths::Max(PED_HEADING_RATE_ACCEL_MIN, CMaths::Abs(fHeadingDiff) / fMaxHeadingChange);
+            // A fix of PC's own frame-rate dependence (#5667, #4956: the wiki's Fixes page). PC turns a ped once a
+            // frame: by its turn rate times the time step times a multiplier that starts at 0.1 and grows by 0.1 a
+            // time step while the turn goes on; a turn left smaller than that step is halved, and the multiplier with
+            // it, once a frame. The halving and the choice between the two go by frames, so a turn took another path
+            // at each frame rate. In Highjack's intro (desert2.sc's scripted cut) CJ's TASK_GOTO_CHAR_OFFSET ends only
+            // if he is within 1 m of the point 5 m in front of Cesar, and Cesar turns as CJ gets there: his turn's
+            // second frame was 3.8 degrees at 25 fps but 6.7 at 30, the point swung 1.07 m from CJ (0.88 to 0.95 at
+            // 25 fps), and CJ turned round and the two chased each other's points towards the camera (30 fps only).
+            // Here a ped that isn't a player turns in PC's frames at 25 fps, 2.0 of time step each, the first of a
+            // turn on the frame it starts, however the frames fall after it; a frame between two of them shows the
+            // one under way as far as its time step has gone into it. A 25 fps frame is PC's turn, as it was.
+            // Players keep PC's turn: theirs goes at the full rate or to the heading at once, alike at every rate
+            const float fTimeStep = CTimer::GetTimeStep();
+            if (m_fCurrentHeading != m_fHeadingShown)
+                m_fHeadingAtStep = m_fCurrentHeading;  // set by someone else: taken as it is
+            if (CMaths::Abs(fTimeStep - PED_HEADING_STEP_TIME) <= PED_HEADING_STEP_SLACK)
+            {
+                // a 25 fps frame: PC's turn, one step of the frame's own time step, and the steps start again here
+                bTurningAFAP = StepPedHeading(m_fHeadingAtStep, m_fHeadingChangeRateAccel, m_fDesiredHeading,
+                                              GetHeadingChangeRate(), false, fTimeStep, fHeadingDiff);
+                m_fCurrentHeading = m_fHeadingAtStep;
+                m_fHeadingStepTime =
+                    CMaths::Abs(CGeneral::LimitRadianAngle(m_fDesiredHeading - m_fHeadingAtStep)) <= PED_HEADING_SETTLED
+                        ? -1.0f
+                        : 0.0f;
+            }
+            else
+            {
+                // A turn starts its steps at its first frame, as PC's frames would have it: a heading that had reached
+                // the one wanted (m_fHeadingStepTime below 0) takes its first step on the frame a new one is wanted
+                if (m_fHeadingStepTime < 0.0f)
+                {
+                    if (CMaths::Abs(CGeneral::LimitRadianAngle(m_fDesiredHeading - m_fHeadingAtStep)) >
+                        PED_HEADING_SETTLED)
+                        m_fHeadingStepTime = PED_HEADING_STEP_TIME;
+                }
+                else
+                    m_fHeadingStepTime += fTimeStep;
+                while (m_fHeadingStepTime >= PED_HEADING_STEP_TIME)
+                {
+                    m_fHeadingStepTime -= PED_HEADING_STEP_TIME;
+                    StepPedHeading(m_fHeadingAtStep, m_fHeadingChangeRateAccel, m_fDesiredHeading,
+                                   GetHeadingChangeRate(), false, PED_HEADING_STEP_TIME, fHeadingDiff);
+                    if (CMaths::Abs(CGeneral::LimitRadianAngle(m_fDesiredHeading - m_fHeadingAtStep)) <=
+                        PED_HEADING_SETTLED)
+                        m_fHeadingStepTime = -1.0f;  // there: the next turn starts its own steps
+                }
+                m_fHeadingAtStep = CGeneral::LimitRadianAngle(m_fHeadingAtStep);
+                if (m_fHeadingStepTime < 0.0f)
+                {
+                    bTurningAFAP = false;
+                    fHeadingDiff = 0.0f;
+                    m_fCurrentHeading = m_fHeadingAtStep;
+                }
+                else
+                {
+                    // the step under way, as far as the time step has gone into it (its rate not kept)
+                    float fNextHeading = m_fHeadingAtStep;
+                    float fNextAccel = m_fHeadingChangeRateAccel;
+                    bTurningAFAP = StepPedHeading(fNextHeading, fNextAccel, m_fDesiredHeading, GetHeadingChangeRate(),
+                                                  false, PED_HEADING_STEP_TIME, fHeadingDiff);
+                    m_fCurrentHeading = m_fHeadingAtStep + (fNextHeading - m_fHeadingAtStep) *
+                                                               (m_fHeadingStepTime / PED_HEADING_STEP_TIME);
+                }
+            }
+            m_fHeadingShown = m_fCurrentHeading;
         }
 
         if (!IsPlayer() && (GetMoveState() == PEDMOVE_STILL || GetMoveState() == PEDMOVE_NONE) && bTurningAFAP &&

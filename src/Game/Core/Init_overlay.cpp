@@ -2204,7 +2204,9 @@ void CStreaming::ReadIniFile()
 
         pToken1 = strtok(pLine, " ,\t");
         pToken2 = strtok(NULL, " ,\t");
-        // stream.ini gives the memory in kilobytes
+        // stream.ini gives the memory in kilobytes. On PC, CStreaming::Init2 ran after this and overwrote the memory
+        // and vehicles lines with 50 MB and 22, so they never took effect; now Init2's ChooseMemoryBudget takes them
+        // where they ask for more than sa.ini's StreamingMemoryMB and PC's 22 vehicles (#5708)
         if (!CGeneral::faststricmp(pToken1, "memory") && !memFound)
         {
             ms_memoryAvailable = atoi(pToken2) * 1024;

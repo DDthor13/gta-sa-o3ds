@@ -54,6 +54,9 @@ public:
 // libGTASA's DWARF name, from an anonymous enum inside CCoronas (a define here, as an enum constant would cost every
 // including unit a symbol)
 #define MAX_NUM_CORONAS 64
+// a lens flare's flicker is drawn once for every 40 ms of the game clock (#4956): PC's frame at its 25 fps, where PC
+// draws it once a frame
+#define CORONA_FLARE_FLICKER_FRAME_MS 40
 // The coronas' IDs are usually their owner's address; these two small ones are the sun's. The DWARF's names, from an
 // anonymous enum of Coronas.h (SPECIALCORONA_NONE to SPECIALCORONA_SUNMOON)
 #define SPECIALCORONA_SUNCORE 1

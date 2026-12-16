@@ -558,9 +558,24 @@ void CCoronas::Render()
 #endif
                             }
 
+                            // A fix of PC's own frame-rate dependence (#4956, the wiki's Fixes page). PC multiplies a
+                            // lens flare's brightness (the sun's, the headlights') by a new random 0.7-1.0 every frame
+                            // it's drawn, so the sun's flare shimmered once a frame: 25 times a second at 25 fps, 144
+                            // at 144, a blur uncapped. Here each corona's factor is drawn on the first frame of every
+                            // 40 ms of the game clock (PC's 25 fps frame) and kept until the next, so at 25 fps, where
+                            // every frame starts one, the draws are PC's. Above 25 fps the game's random numbers are
+                            // drawn from less often, so what the others draw after it isn't PC's sequence
+                            static float FlareFlicker[MAX_NUM_CORONAS];
+                            static UInt32 FlareFlickerStep[MAX_NUM_CORONAS];
+                            const UInt32 FlickerStep = CTimer::GetTimeInMilliseconds() / CORONA_FLARE_FLICKER_FRAME_MS + 1;
+                            if (FlareFlickerStep[Index] != FlickerStep)
+                            {
+                                FlareFlickerStep[Index] = FlickerStep;
+                                FlareFlicker[Index] = CGeneral::GetRandomNumberInRange(0.7f, 1.0f);
+                            }
+                            float Mult = aCoronas[Index].FadedIntensity * FlareFlicker[Index] * (1.0f / 65536.0f);
+
 #ifdef PLATFORM_3DS
-                            float Mult = aCoronas[Index].FadedIntensity *
-                                         CGeneral::GetRandomNumberInRange(0.7f, 1.0f) * (1.0f / 65536.0f);
                             CColPoint colPoint;
                             CEntity *pHitEntity;
                             // All entries in a flare sequence share the same corona-to-camera ray.
@@ -585,8 +600,6 @@ void CCoronas::Render()
                             }
 #else
                             RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)FALSE);
-                            float Mult = aCoronas[Index].FadedIntensity *
-                                         CGeneral::GetRandomNumberInRange(0.7f, 1.0f) * (1.0f / 65536.0f);
                             RwRenderStateSet(rwRENDERSTATETEXTURERASTER,
                                              RwTextureGetRaster(gpCoronaTexture[CORONATYPE_SHINYSTAR]));
 

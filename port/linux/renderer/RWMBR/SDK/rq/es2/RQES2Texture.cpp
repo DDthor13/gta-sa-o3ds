@@ -1,4 +1,5 @@
 #include <stdlib.h>
+#include <string.h>
 #include "RQES2.h"
 #include "../RQTexture.h"
 #include "../RQRenderTarget.h"
@@ -424,6 +425,127 @@ ES2TexFormatInfo formatTable[19] = {
     {TF_ETC1, true, GL_RGB, GL_ETC1_RGB8_OES},
 };
 
+// PC: the mips' upload buffer (#5722). A streamed texture dictionary's conversion sometimes took 0.1-0.9 s on GL (never
+// on Vulkan): the queue's thread was in the kernel for that long inside a glCompressedTexImage2D, and the main thread
+// waited for it (UploadMip's flush, or the frame's Finish). Mesa copies each mip given from client memory through a
+// staging buffer of its own, and now and then that needs a new 2 MB GTT buffer object, whose pages the kernel has to
+// find in one piece: when memory is short or fragmented, it compacts memory first (seen: the thread running in the
+// kernel and the system's compact_stall count going up in each stall; 14 of a drive's 195 GTT allocations took 5-30 ms
+// and others up to 0.9 s, while none of its VRAM allocations took over 1 ms). Vulkan's backend copies mips through
+// staging memory it allocated once (rq/vulkan/RQVKMemory.cpp), so it never stalled. Now GL's does too: a pixel unpack
+// buffer made at the first upload, used as a ring of four parts, each part's reuse waiting on a fence set when the
+// ring left it (a wait only while the GPU is three parts behind). The mip is copied into the ring and uploaded from
+// it, the same bytes as before. A mip bigger than a part, or a context without GL ES 3.0's (or desktop GL 3.2's)
+// buffer mapping and fences, is uploaded from client memory as before
+namespace {
+
+const unsigned kUploadPartSize = 4 * 1024 * 1024;
+const unsigned kUploadParts = 4;
+
+// GL ES 3.0's (gl3.h), which the ES 2 headers don't have; the functions are looked up, as RQES2Shader.cpp's are
+const GLenum kPixelUnpackBuffer = 0x88EC;     // GL_PIXEL_UNPACK_BUFFER
+const GLenum kStreamDraw = 0x88E0;            // GL_STREAM_DRAW
+const GLbitfield kMapWrite = 0x0002;          // GL_MAP_WRITE_BIT
+const GLbitfield kMapInvalidateRange = 0x0004;  // GL_MAP_INVALIDATE_RANGE_BIT
+const GLbitfield kMapUnsynchronized = 0x0020;   // GL_MAP_UNSYNCHRONIZED_BIT
+const GLenum kSyncGpuCommandsComplete = 0x9117;  // GL_SYNC_GPU_COMMANDS_COMPLETE
+const GLbitfield kSyncFlushCommands = 0x00000001;  // GL_SYNC_FLUSH_COMMANDS_BIT
+const GLenum kTimeoutExpired = 0x911B;        // GL_TIMEOUT_EXPIRED
+typedef void *UploadSync;                     // GLsync
+typedef void *(GL_APIENTRYP MapBufferRangeFunction)(GLenum, GLintptr, GLsizeiptr, GLbitfield);
+typedef GLboolean(GL_APIENTRYP UnmapBufferFunction)(GLenum);
+typedef UploadSync(GL_APIENTRYP FenceSyncFunction)(GLenum, GLbitfield);
+typedef GLenum(GL_APIENTRYP ClientWaitSyncFunction)(UploadSync, GLbitfield, unsigned long long);
+typedef void(GL_APIENTRYP DeleteSyncFunction)(UploadSync);
+
+struct UploadRing
+{
+    bool checked, on;
+    GLuint buffer;
+    unsigned part, offset;
+    UploadSync fences[kUploadParts];
+    MapBufferRangeFunction mapBufferRange;
+    UnmapBufferFunction unmapBuffer;
+    FenceSyncFunction fenceSync;
+    ClientWaitSyncFunction clientWaitSync;
+    DeleteSyncFunction deleteSync;
+};
+UploadRing uploadRing;
+
+// GL ES 3.0 or later, or desktop GL 3.2 or later (the Windows exe's context)
+bool UploadRingVersionOK()
+{
+    const char *version = (const char *)glGetString(GL_VERSION);
+    if (!version)
+        return false;
+    int major = 0, minor = 0;
+    if (strncmp(version, "OpenGL ES ", 10) == 0)
+        return sscanf(version + 10, "%d.%d", &major, &minor) == 2 && major >= 3;
+    return sscanf(version, "%d.%d", &major, &minor) == 2 && (major > 3 || (major == 3 && minor >= 2));
+}
+
+bool UploadRingOn()
+{
+    UploadRing &ring = uploadRing;
+    if (ring.checked)
+        return ring.on;
+    ring.checked = true;
+    if (!UploadRingVersionOK())
+        return false;
+    ring.mapBufferRange = (MapBufferRangeFunction)eglGetProcAddress("glMapBufferRange");
+    ring.unmapBuffer = (UnmapBufferFunction)eglGetProcAddress("glUnmapBuffer");
+    ring.fenceSync = (FenceSyncFunction)eglGetProcAddress("glFenceSync");
+    ring.clientWaitSync = (ClientWaitSyncFunction)eglGetProcAddress("glClientWaitSync");
+    ring.deleteSync = (DeleteSyncFunction)eglGetProcAddress("glDeleteSync");
+    if (!ring.mapBufferRange || !ring.unmapBuffer || !ring.fenceSync || !ring.clientWaitSync || !ring.deleteSync)
+        return false;
+    glGenBuffers(1, &ring.buffer);
+    glBindBuffer(kPixelUnpackBuffer, ring.buffer);
+    glBufferData(kPixelUnpackBuffer, kUploadPartSize * kUploadParts, NULL, kStreamDraw);
+    glBindBuffer(kPixelUnpackBuffer, 0);
+    ring.on = true;
+    return true;
+}
+
+// the mip's bytes copied into the ring, which is left bound with the copy's offset returned for the upload's pointer;
+// false (nothing bound) when the mip goes from client memory
+bool UploadRingCopy(const void *data, unsigned size, const void *&at)
+{
+    UploadRing &ring = uploadRing;
+    if (size > kUploadPartSize || !UploadRingOn())
+        return false;
+    glBindBuffer(kPixelUnpackBuffer, ring.buffer);
+    if (ring.offset + size > kUploadPartSize)
+    {
+        // the part is done with: a fence after its last upload, and the next part waited for if the GPU still reads it
+        ring.fences[ring.part] = ring.fenceSync(kSyncGpuCommandsComplete, 0);
+        ring.part = (ring.part + 1) % kUploadParts;
+        ring.offset = 0;
+        if (UploadSync fence = ring.fences[ring.part])
+        {
+            while (ring.clientWaitSync(fence, kSyncFlushCommands, 100000000ull) == kTimeoutExpired)
+                ;
+            ring.deleteSync(fence);
+            ring.fences[ring.part] = NULL;
+        }
+    }
+    unsigned offset = ring.part * kUploadPartSize + ring.offset;
+    void *mapped = ring.mapBufferRange(kPixelUnpackBuffer, offset, size,
+                                       kMapWrite | kMapInvalidateRange | kMapUnsynchronized);
+    if (!mapped)
+    {
+        glBindBuffer(kPixelUnpackBuffer, 0);
+        return false;
+    }
+    memcpy(mapped, data, size);
+    ring.unmapBuffer(kPixelUnpackBuffer);
+    ring.offset += (size + 255) & ~255u;
+    at = (const void *)(size_t)offset;
+    return true;
+}
+
+}  // namespace
+
 void RQ_Command_rqTextureMip(char *&qData)
 {
     ES2Texture *tex = RQ_PopFromQueue<ES2Texture *>(qData);
@@ -479,11 +601,21 @@ void RQ_Command_rqTextureMip(char *&qData)
                 int newSize = (RQMax((int)physX, 8) * RQMax((int)physY, 8) * 4 + 7) / 8;
                 size = newSize;
             }
-            glCompressedTexImage2D(GL_TEXTURE_2D, level, info.type, physX, physY, 0, size, imgData);
+            const void *from = imgData;
+            bool ring = UploadRingCopy(imgData, size, from);
+            glCompressedTexImage2D(GL_TEXTURE_2D, level, info.type, physX, physY, 0, size, from);
+            if (ring)
+                glBindBuffer(kPixelUnpackBuffer, 0);
         }
     }
     else
-        glTexImage2D(GL_TEXTURE_2D, level, info.format, physX, physY, 0, info.format, info.type, imgData);
+    {
+        const void *from = imgData;
+        bool ring = UploadRingCopy(imgData, size, from);
+        glTexImage2D(GL_TEXTURE_2D, level, info.format, physX, physY, 0, info.format, info.type, from);
+        if (ring)
+            glBindBuffer(kPixelUnpackBuffer, 0);
+    }
     if (queueData != imgData)
         free((void *)imgData);
 }

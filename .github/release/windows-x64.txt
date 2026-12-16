@@ -34,33 +34,38 @@ Pads: any pad SDL knows (Xbox, DualShock 4, DualSense, Switch Pro and the others
 plays in the PlayStation 2 layout PC's controls are written for, with each trigger a button of its
 own, the right stick, Start opening the pause menu, plugging in or out while the game runs, up to
 two pads, and the pad shaking where the game shakes it (Options > Controller Setup > Vibration turns
-it off; kept in the registry as Vibration=0). A pad SDL doesn't know can be described in a
+it off; kept in sa.ini as Vibration=0). A pad SDL doesn't know can be described in a
 gamecontrollerdb.txt (SDL's format, its platform:Windows lines) in the GTA San Andreas User Files
 folder. The keyboard and mouse are PC's. Without SDL2.dll the game reads pads as PC did (DirectInput).
 
+Settings: every setting (the menu's, the controls and this build's own) is kept in one text file,
+sa.ini, in the GTA San Andreas User Files folder, which can be edited with Notepad while the game
+isn't running (a value it can't read is replaced by its default; comments are kept). The first start
+makes it from PC's gta_sa.set and the settings earlier builds kept in the registry
+(HKCU\Software\Rockstar North Ltd\GTA:San Andreas); those are left as they are and no longer read.
+Every key: https://github.com/Almamu/sa_modern/blob/main/docs/settings.md
+
 Display Setup > Advanced has a Vertical Sync row, on by default (the picture never tears). Off shows
 each frame as soon as it's drawn, for the least input latency, and may tear. It applies at once on
-every renderer and is kept in the registry (HKCU\Software\Rockstar North Ltd\GTA:San Andreas,
-AllowTearing=1 is off).
+every renderer and is kept in sa.ini (VerticalSync=0 is off).
 
 Smooth Gradients (Display Setup > Advanced; on by default; off is PC's own picture): on, the frame is
 kept at 16 bits a colour until it's shown, and dithered by up to one level as it goes to the screen,
 which smooths the bands PC's colour filter leaves in the sky, fog, dark scenes and skin. It applies
-at once on every renderer and is kept in the registry (SmoothGradients=0 is off).
+at once on every renderer and is kept in sa.ini (SmoothGradients=0 is off).
 
 Discord Rich Presence: with the Discord app running, your Discord profile shows the mission you're
 on (or free roam, the main menu or paused), where you are (e.g. "Ganton, Los Santos", in the game's
 language) and the time played. It's on by default; Display Setup > Advanced > Discord Presence turns
-it off at once, kept in the registry (DiscordPresence=0 is off). Without Discord it does nothing.
+it off at once, kept in sa.ini (DiscordPresence=0 is off). Without Discord it does nothing.
 
 Troubleshooting: a renderer that stops the game while it starts (a crash in its driver) is noticed at
 the next start: a message says so, and that start opens with Direct3D 9, so the device selection
 appears with Direct3D 9 chosen and the crash noted; OK starts the game. GTASA_RENDERER=d3d9, opengl
 or vulkan in the environment picks the renderer for one start in the place of the saved one. If
-Direct3D 9 is what stops, or the dialog never appears, forget the saved renderer from a command
-prompt (the game then starts with Direct3D 9):
-  reg delete "HKCU\Software\Rockstar North Ltd\GTA:San Andreas" /v Renderer /f
-  reg delete "HKCU\Software\Rockstar North Ltd\GTA:San Andreas" /v RendererStarting /f
+Direct3D 9 is what stops, or the dialog never appears, forget the saved renderer: open sa.ini in
+the user folder (below) while the game isn't running, and empty its Renderer= and RendererStarting=
+lines (the game then starts with Direct3D 9).
 
 If the game crashes, it writes crash-<date>-<time>.txt and crash-<date>-<time>.dmp in its user folder
 (Documents\GTA San Andreas User Files), and the next start says so once, with a button that opens the

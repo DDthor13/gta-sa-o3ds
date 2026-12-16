@@ -18,6 +18,11 @@
 // SetVerticesForSniper: the sniper scope's quads go this much behind the near screen z. Real name unknown
 #define SNIPER_SCREEN_Z_BIAS 1e-6f  // real name unknown
 
+// Display's HUD page's settings (Frontend_PC.cpp, sa.ini's [Display] HudAspect and HudScale): HUD Aspect Widescreen
+// (false: 4:3, the default) and HUD Scale in percent (50 to 150, 100 the default)
+bool8 GetHudWidescreen();
+int32 GetHudScalePercent();
+
 class CSprite2d
 {
 public:
@@ -34,10 +39,40 @@ public:
     // must still reach the screen's edges while it's on
     static float ms_fScreenXScale;
     static float ms_fScreenXOffset;
+    // and y through y * scale + offset: 1 and 0 but for HUD Scale's anchors (SetHudAnchor)
+    static float ms_fScreenYScale;
+    static float ms_fScreenYOffset;
+    static bool ms_bCentred43;  // between BeginCentred43 and EndCentred43
     static float ScreenX(float x) { return x * ms_fScreenXScale + ms_fScreenXOffset; }
+    static float ScreenY(float y) { return y * ms_fScreenYScale + ms_fScreenYOffset; }
     static float UnmapScreenX(float x) { return (x - ms_fScreenXOffset) / ms_fScreenXScale; }
+    // a height as long on the screen as this width: PC sizes its square HUD shapes (the radar's player arrow, the map
+    // legend's icons) by the screen's width alone, SCALE_HUD_X for both sides, which keeps them square on PC's stretched
+    // screen; the transform scales x by less than y (the 4:3 box's narrowing), so their height is shortened as much
+    // (#5675). Outside the transform both scales are 1 and the width is returned: PC's
+    static float SquareHeight(float width) { return width * ms_fScreenXScale / ms_fScreenYScale; }
     static void BeginCentred43();
     static void EndCentred43();
+    // Display > Interface's HUD Aspect and HUD Scale rows (#5554 follow-up; sa.ini's [Display] HudAspect and
+    // HudScale). Inside the transform, each HUD element sets the screen place it's measured from, its anchor: a
+    // corner, an edge's middle or the screen's middle, HUD_ANCHOR_LEFT/CENTRE/RIGHT across and _TOP/_MIDDLE/_BOTTOM
+    // down. The element, laid out as PC's on the stretched screen, is then drawn HudScale times its size around its
+    // anchor, and the anchor is the 4:3 box's (HUD Aspect 4:3) or the screen's (Widescreen: the radar at the left
+    // edge, the money at the right, each at its 4:3 shape). ClearHudAnchor goes back to the plain 4:3 box, unscaled,
+    // for what's tied to the screen or the 3D picture: the crosshairs and scopes, the scripts' 2D, the special
+    // effects. Both flush the font buffer first, since the text is put through the transform when it's drawn
+    enum
+    {
+        HUD_ANCHOR_LEFT = 0,
+        HUD_ANCHOR_CENTRE = 1,
+        HUD_ANCHOR_RIGHT = 2,
+        HUD_ANCHOR_TOP = 0,
+        HUD_ANCHOR_MIDDLE = 1,
+        HUD_ANCHOR_BOTTOM = 2,
+    };
+    // Scale: the element's own scale instead of HUD Scale's (the subtitles' Subtitle Size)
+    static void SetHudAnchor(int32 Across, int32 Down, float Scale = -1.0f);
+    static void ClearHudAnchor();
     CSprite2d();
     ~CSprite2d();
     static void SetRecipNearClip();

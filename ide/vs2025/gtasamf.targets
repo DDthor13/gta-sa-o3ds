@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  gtasamf, the modding framework built into the game (thirdparty/gtasamf, a submodule at a recorded revision), for
+  Visual Studio's Build: gtasa.vcxproj imports this. Before the units are compiled, its gtasamf_embed library is built
+  by CMake and Ninja (Visual Studio's own, through vcvarsall) with this configuration's cl, into
+  build/windows-<arch>/gtasamf-ide/, and linked into the game; src/Game/win/osw.cpp gets its header and the build's
+  version and commit. tools/windows.py does the same itself (its gtasamf()), as it doesn't read this file.
+-->
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <GtasamfArch Condition="'$(Platform)' == 'Win32'">x86</GtasamfArch>
+    <GtasamfArch Condition="'$(Platform)' == 'x64'">x64</GtasamfArch>
+    <GtasamfSource>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..', 'thirdparty', 'gtasamf'))</GtasamfSource>
+    <GtasamfBuild>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..', 'build', 'windows-$(GtasamfArch)', 'gtasamf-ide'))</GtasamfBuild>
+    <GtasamfRepo>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..'))</GtasamfRepo>
+  </PropertyGroup>
+
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(GtasamfSource)include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>$(GtasamfBuild)core\gtasamf_embed.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+
+  <Target Name="GtasamfEmbed" BeforeTargets="ClCompile">
+    <Error Condition="!Exists('$(GtasamfSource)CMakeLists.txt')"
+           Text="thirdparty/gtasamf is empty: git submodule update --init thirdparty/gtasamf" />
+    <Exec Command="git -C &quot;$(GtasamfRepo).&quot; describe --tags --always --dirty" ConsoleToMSBuild="true"
+          ContinueOnError="true" StandardOutputImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="GtasamfHostVersion" />
+    </Exec>
+    <Exec Command="git -C &quot;$(GtasamfRepo).&quot; rev-parse --short=12 HEAD" ConsoleToMSBuild="true"
+          ContinueOnError="true" StandardOutputImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="GtasamfHostRevision" />
+    </Exec>
+    <Exec Command="call &quot;$(VCInstallDir)Auxiliary\Build\vcvarsall.bat&quot; $(GtasamfArch) &gt;nul &amp;&amp; cmake -S &quot;$(GtasamfSource).&quot; -B &quot;$(GtasamfBuild).&quot; -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DGTASAMF_EMBED_ONLY=ON &amp;&amp; cmake --build &quot;$(GtasamfBuild).&quot;" />
+    <ItemGroup>
+      <ClCompile Condition="'%(Filename)%(Extension)' == 'osw.cpp'">
+        <PreprocessorDefinitions>GTASA_VERSION="$(GtasamfHostVersion)";GTASA_REVISION="$(GtasamfHostRevision)";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      </ClCompile>
+    </ItemGroup>
+  </Target>
+</Project>

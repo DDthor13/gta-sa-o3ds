@@ -320,6 +320,7 @@
     </ClCompile>
     <ClCompile Include="..\..\src\Game\Core\Timer.cpp" />
     <ClCompile Include="..\..\src\Game\Core\user.cpp" />
+    <ClCompile Include="..\..\src\Game\Core\UserSettings.cpp" />
     <ClCompile Include="..\..\src\Game\Core\Wanted.cpp" />
     <ClCompile Include="..\..\src\Game\Core\World.cpp">
     </ClCompile>
@@ -343,6 +344,7 @@
     <ClCompile Include="..\..\src\Game\FrontEnd\Frontend.cpp">
     </ClCompile>
     <ClCompile Include="..\..\src\Game\FrontEnd\Frontend_PC.cpp" />
+    <ClCompile Include="..\..\src\Game\FrontEnd\Frontend_PS2.cpp" />
     <ClCompile Include="..\..\src\Game\FrontEnd\hud.cpp" />
     <ClCompile Include="..\..\src\Game\FrontEnd\hud_colour.cpp" />
     <ClCompile Include="..\..\src\Game\FrontEnd\loadingscreen.cpp" />
@@ -450,6 +452,7 @@
     <ClCompile Include="..\..\src\Game\Renderer\lightning.cpp" />
     <ClCompile Include="..\..\src\Game\Renderer\Lines.cpp" />
     <ClCompile Include="..\..\src\Game\Renderer\mblur.cpp" />
+    <ClCompile Include="..\..\src\Game\Renderer\MissingAssets.cpp" />
     <ClCompile Include="..\..\src\Game\Renderer\occlusion.cpp" />
     <ClCompile Include="..\..\src\Game\Renderer\PlayerSkin.cpp" />
     <ClCompile Include="..\..\src\Game\Renderer\PointLights.cpp" />
@@ -747,6 +750,7 @@
     <ClInclude Include="..\..\src\Game\Core\SurfaceTable.h" />
     <ClInclude Include="..\..\src\Game\Core\TimeCycle.h" />
     <ClInclude Include="..\..\src\Game\Core\Timer.h" />
+    <ClInclude Include="..\..\src\Game\Core\UserSettings.h" />
     <ClInclude Include="..\..\src\Game\Core\user.h" />
     <ClInclude Include="..\..\src\Game\Core\Wanted.h" />
     <ClInclude Include="..\..\src\Game\Core\World.h" />
@@ -869,6 +873,7 @@
     <ClInclude Include="..\..\src\Game\Renderer\PostEffects.h" />
     <ClInclude Include="..\..\src\Game\Renderer\RealTimeShadow.h" />
     <ClInclude Include="..\..\src\Game\Renderer\rubbish.h" />
+    <ClInclude Include="..\..\src\Game\Renderer\MissingAssets.h" />
     <ClInclude Include="..\..\src\Game\Renderer\Shadows.h" />
     <ClInclude Include="..\..\src\Game\Renderer\skidmarks.h" />
     <ClInclude Include="..\..\src\Game\Renderer\specialfx.h" />
@@ -1035,6 +1040,7 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <!-- build/windows-libs/: downloaded, checked and unpacked by MSBuild before the first unit (no Python) -->
   <Import Project="windows-libs.targets" />
+  <Import Project="gtasamf.targets" />
   <ImportGroup Label="ExtensionTargets">
     <Import Project="$(VCTargetsPath)\BuildCustomizations\masm.targets" />
   </ImportGroup>

@@ -6,7 +6,7 @@
 //   port changes to it before anything else, because the game works relative to it: CFileMgr::Initialise takes the
 //   working directory as its root and every CFileMgr::SetDir goes back there.
 // - The user folder holds what the Windows game keeps in "My Documents\GTA San Andreas User Files" (the saves,
-//   gta_sa.set, Gallery, User Tracks, stats.html, replay.rep) and the registry's settings (settings.ini). It's
+//   sa.ini, the settings (#5664; gta_sa.set and settings.ini before), Gallery, User Tracks, stats.html, replay.rep). It's
 //   $GTASA_USER_DIR, or $XDG_DATA_HOME/gtasa-pc, or ~/.local/share/gtasa-pc (the XDG base directory spec's default;
 //   a relative $XDG_DATA_HOME is ignored, as the spec says). On macOS it's $GTASA_USER_DIR, or
 //   ~/Library/Application Support/gtasa-pc (docs/macos-port.md#folders).

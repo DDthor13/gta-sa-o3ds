@@ -12,10 +12,8 @@
 #include <algorithm>
 #include <string>
 
-#if !defined(GTASA_VULKAN_SPIRV_TABLE)
-#include <shaderc/shaderc.h>
-
-#include <thread>
+#if defined(GTASA_VULKAN_SHADERC_RUNTIME)
+#include <dlfcn.h>
 #endif
 
 #include "RQVK.h"
@@ -84,6 +82,7 @@ bool presentWait;
 PFN_vkWaitForPresentKHR waitForPresent;
 uint64_t presentId;
 unsigned presentWaitTimeouts;
+uint64_t swapchainLastId;  // the last present's id on this swapchain, 0 none yet (Frame Pacing's lag 1 waits for it)
 // Frame Pacing below the refresh (#5588): the instance has VK_KHR_get_surface_capabilities2 (to ask the surface), the
 // device was opened with VK_EXT_present_timing and its relative times, which the window's surface takes too, and the
 // latest present stage the surface reports, which the target times are for. A paced swap with a frame limit of the
@@ -135,9 +134,6 @@ VKImage smoothImage;
 unsigned smoothSeen = ~0u;
 bool smooth, highPrecision;
 VkSampler nearestSampler, linearSampler;
-#if !defined(GTASA_VULKAN_SPIRV_TABLE)
-shaderc_compiler_t compiler;
-#endif
 int frameNumber;
 unsigned long long lastPresent;
 
@@ -147,9 +143,11 @@ void PrintStats()
     unsigned long long now = RQ_Nanoseconds();
     if (lastPresent)
         fprintf(stderr,
-                "vkstats: frame %d ms %.2f memory %u made %u compiles %u (%.1f ms) pipelines %u (%.1f ms) spirv %u\n",
+                "vkstats: frame %d ms %.2f memory %u made %u compiles %u (%.1f ms) pipelines %u (%.1f ms) spirv %u "
+                "table %u\n",
                 frameNumber, (now - lastPresent) / 1e6, stats.memoryLive, stats.memoryMade, stats.compiles,
-                stats.compileNs / 1e6, stats.pipelines, stats.pipelineNs / 1e6, stats.spirvLoads);
+                stats.compileNs / 1e6, stats.pipelines, stats.pipelineNs / 1e6, stats.spirvLoads,
+                stats.tableLoads);
     lastPresent = now;
 }
 
@@ -541,6 +539,7 @@ bool MakeSwapchain()
     swapExtent = extent;
     // a new swapchain's presents are waited for again, after waits that didn't come back on the last one
     presentWaitTimeouts = 0;
+    swapchainLastId = 0;
     if (presentWait)
         PortRendererSetPresentWait(true);
     // and its timed presents start their count again, in its first time domain (relative times are only durations,
@@ -1085,10 +1084,16 @@ void Present()
         // turn the pacing off until the next swapchain. A wait that fails (Mesa's software path on Xvfb answers
         // VK_ERROR_DEVICE_LOST, with the device itself fine) turns it off for good: the device's real faults are
         // still the submits' and presents' to report
+        // At lag 1 (PortRendererSwapLag: the glue's, for a machine whose frames miss their refresh at lag 0) it waits
+        // for this swapchain's present before this one instead, which stays queued while the next frame is drawn; a
+        // timed present (above) keeps lag 0, its next frame's start being counted from this one's showing
+        uint64_t waitId = id;
+        if (PortRendererSwapLag() > 0 && slots == 0 && swapchainLastId != 0)
+            waitId = swapchainLastId;
         if (PortRendererSwapPaced() && presentWait && (presented == VK_SUCCESS || presented == VK_SUBOPTIMAL_KHR))
         {
             PortWaitNote("the frame on screen (vkWaitForPresentKHR)");
-            VkResult waited = waitForPresent(device, swapchain, id, 100000000ull);
+            VkResult waited = waitForPresent(device, swapchain, waitId, 100000000ull);
             PortWaitNote(NULL);
             seen = waited == VK_SUCCESS || waited == VK_SUBOPTIMAL_KHR;
             seenAt = RQ_Nanoseconds();
@@ -1137,8 +1142,10 @@ void Present()
         }
         timedStart = RQ_Nanoseconds();
     }
+    if (present)
+        swapchainLastId = presentId;
     if (PortRendererSwapPaced())
-        PortRendererPresentShown(seen, timedShown);
+        PortRendererPresentShown(seen, timedShown, seenAt);
     if (shotBuffer.buffer)
     {
         // the window's image (its first row the top one, BGRA or RGBA) as the screenshot writer's RGBA, bottom row first
@@ -1500,7 +1507,14 @@ void DestroyImage(VKImage &image)
     image = VKImage();
 }
 
-#if defined(GTASA_VULKAN_SPIRV_TABLE)
+// A shader's SPIR-V (#4724, #5663): from the precompiled table, which tools/vkspirv.py compiles at build time for every
+// shader flag set the renderer can ask for (its reachable(), #4728, and the sets port/windows/renderer/vulkan-shaders.txt
+// adds), so that neither the Windows exes nor the Linux builds need shaderc to run. On Linux a source the table lacks
+// (a flag set outside those, or a source changed without the table: a build from a changed tree) comes from the cache
+// on disk or is compiled by shaderc, loaded at run time if the system has it, never linked: its library is
+// libshaderc_shared.so.1 upstream and on Fedora, Arch and openSUSE, libshaderc.so.1 on Debian and Ubuntu, and a
+// binary linked against one of the two names didn't start where only the other is (#5663)
+
 // The modules' stream, unpacked from spirvPacked at the first lookup (RQVKGLSL.h's tokens)
 const uint32_t *SPIRVStream()
 {
@@ -1531,15 +1545,9 @@ const uint32_t *SPIRVStream()
     return Data(stream);
 }
 
-// The Windows exe (#4724): no shaderc, the module of the source's SPIR-V from the table tools/vkspirv.py compiled on
-// the build's host for every shader flag set the renderer can ask for (its reachable(), #4728, and the sets
-// port/windows/renderer/vulkan-shaders.txt adds). A source that isn't in it (a flag set outside those, or a source
-// changed without the table) gets no module, so its shader's draws are skipped; it's said on stderr ($GTASA_PORT_LOG)
-// once for its flags, with the stage and key, and kept in the cache folder's vulkan/missing-shaders.txt, which
-// tools/vkspirv.py --merge adds to the list
-VkShaderModule CompileGLSL(const std::string &source, bool vertex, const char *name, unsigned flags)
+// the table's module of the key, or NULL when the table hasn't it
+VkShaderModule TableModule(uint64_t key)
 {
-    uint64_t key = SPIRVKey(source, vertex);
     unsigned low = 0, high = spirvTableSize;
     while (low < high)
     {
@@ -1549,35 +1557,106 @@ VkShaderModule CompileGLSL(const std::string &source, bool vertex, const char *n
         else
             high = middle;
     }
-    if (low < spirvTableSize && spirvTable[low].key == key &&
-        spirvTable[low].offset + spirvTable[low].words <= spirvStreamWords)
-    {
-        VkShaderModuleCreateInfo info = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        info.codeSize = spirvTable[low].words * 4;
-        info.pCode = SPIRVStream() + spirvTable[low].offset;
-        VkShaderModule module = VK_NULL_HANDLE;
-        Check(vkCreateShaderModule(device, &info, NULL, &module), "vkCreateShaderModule");
-        stats.spirvLoads++;
-        return module;
-    }
-    static std::vector<unsigned> reported;
-    if (std::find(reported.begin(), reported.end(), flags) == reported.end())
-    {
-        reported.push_back(flags);
-        fprintf(stderr,
-                "renderer: Vulkan: no precompiled SPIR-V for the %s of shader flags 0x%08x (key %08x%08x): its draws "
-                "are skipped (tools/vkspirv.py's reachable() lacks the flags: add them to it, or to "
-                "port/windows/renderer/vulkan-shaders.txt with tools/vkspirv.py --merge)\n",
-                name, flags, (unsigned)(key >> 32), (unsigned)key);
-        CacheNoteMissingShader(flags);
-    }
-    return VK_NULL_HANDLE;
+    if (low >= spirvTableSize || spirvTable[low].key != key ||
+        spirvTable[low].offset + spirvTable[low].words > spirvStreamWords)
+        return VK_NULL_HANDLE;
+    VkShaderModuleCreateInfo info = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    info.codeSize = spirvTable[low].words * 4;
+    info.pCode = SPIRVStream() + spirvTable[low].offset;
+    VkShaderModule module = VK_NULL_HANDLE;
+    Check(vkCreateShaderModule(device, &info, NULL, &module), "vkCreateShaderModule");
+    stats.tableLoads++;
+    return module;
 }
-#else
-// a module of the source's SPIR-V: from the cache on disk, else compiled by shaderc (and put in the cache)
-VkShaderModule CompileGLSL(const std::string &source, bool vertex, const char *name, unsigned flags)
+
+#if defined(GTASA_VULKAN_SHADERC_RUNTIME)
+// shaderc's C API (shaderc/shaderc.h), the part used here, as its library exports it: opaque handles, and its enums'
+// values (shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3, shaderc_vertex_shader and
+// shaderc_fragment_shader, shaderc_compilation_status_success), which shaderc keeps across its versions
+struct ShadercApi
 {
-    uint64_t key = SPIRVKey(source, vertex);
+    void *(*compiler_initialize)();
+    void *(*compile_options_initialize)();
+    void (*compile_options_set_target_env)(void *options, int target, uint32_t version);
+    void (*compile_options_release)(void *options);
+    void *(*compile_into_spv)(const void *compiler, const char *source, size_t size, int kind, const char *name,
+                              const char *entry, const void *options);
+    int (*result_get_compilation_status)(const void *result);
+    const char *(*result_get_error_message)(const void *result);
+    size_t (*result_get_length)(const void *result);
+    const char *(*result_get_bytes)(const void *result);
+    void (*result_release)(void *result);
+};
+const int SHADERC_TARGET_ENV_VULKAN = 0;
+const uint32_t SHADERC_ENV_VERSION_VULKAN_1_3 = (1u << 22) | (3u << 12);
+const int SHADERC_VERTEX_SHADER = 0, SHADERC_FRAGMENT_SHADER = 1;
+const int SHADERC_COMPILATION_STATUS_SUCCESS = 0;
+
+ShadercApi shaderc;
+void *compiler;
+
+// shaderc and its compiler, loaded at the first source that needs it (once: whether it's there is said in the log
+// either way)
+bool LoadShaderc()
+{
+    static int loaded = -1;
+    if (loaded >= 0)
+        return loaded != 0;
+    loaded = 0;
+    static const char *const names[] = {"libshaderc_shared.so.1", "libshaderc.so.1"};
+    void *library = NULL;
+    const char *name = NULL;
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]) && !library; i++)
+        if ((library = dlopen(names[i], RTLD_NOW | RTLD_LOCAL)) != NULL)
+            name = names[i];
+    if (!library)
+    {
+        fprintf(stderr, "renderer: Vulkan: no shaderc (libshaderc_shared.so.1 or libshaderc.so.1) for a shader the "
+                        "precompiled SPIR-V lacks\n");
+        return false;
+    }
+    struct Symbol
+    {
+        const char *name;
+        void **to;
+    };
+    const Symbol symbols[] = {
+        {"shaderc_compiler_initialize", (void **)&shaderc.compiler_initialize},
+        {"shaderc_compile_options_initialize", (void **)&shaderc.compile_options_initialize},
+        {"shaderc_compile_options_set_target_env", (void **)&shaderc.compile_options_set_target_env},
+        {"shaderc_compile_options_release", (void **)&shaderc.compile_options_release},
+        {"shaderc_compile_into_spv", (void **)&shaderc.compile_into_spv},
+        {"shaderc_result_get_compilation_status", (void **)&shaderc.result_get_compilation_status},
+        {"shaderc_result_get_error_message", (void **)&shaderc.result_get_error_message},
+        {"shaderc_result_get_length", (void **)&shaderc.result_get_length},
+        {"shaderc_result_get_bytes", (void **)&shaderc.result_get_bytes},
+        {"shaderc_result_release", (void **)&shaderc.result_release},
+    };
+    for (size_t i = 0; i < sizeof(symbols) / sizeof(symbols[0]); i++)
+    {
+        if (!(*symbols[i].to = dlsym(library, symbols[i].name)))
+        {
+            fprintf(stderr, "renderer: Vulkan: %s has no %s: no shader compiles\n", name, symbols[i].name);
+            dlclose(library);
+            return false;
+        }
+    }
+    if (!(compiler = shaderc.compiler_initialize()))
+    {
+        fprintf(stderr, "renderer: Vulkan: %s's compiler doesn't start\n", name);
+        dlclose(library);
+        return false;
+    }
+    fprintf(stderr, "renderer: Vulkan: shaderc (%s) for the shaders the precompiled SPIR-V lacks\n", name);
+    loaded = 1;
+    return true;
+}
+
+// a module of the source's SPIR-V from the cache on disk, else compiled by shaderc (and put in the cache), else NULL.
+// shaderc's first compile in a process takes 70 ms more than the others (glslang builds its built-in symbol tables):
+// with the table, no start that hasn't changed the shaders pays it
+VkShaderModule CompiledModule(const std::string &source, bool vertex, const char *name, uint64_t key)
+{
     std::vector<uint32_t> cached;
     if (CacheLoadSPIRV(key, cached))
     {
@@ -1591,69 +1670,62 @@ VkShaderModule CompileGLSL(const std::string &source, bool vertex, const char *n
             return module;
         }
     }
-    if (!compiler)
-        compiler = shaderc_compiler_initialize();
+    if (!LoadShaderc())
+        return VK_NULL_HANDLE;
     unsigned long long start = RQ_Nanoseconds();
-    shaderc_compile_options_t options = shaderc_compile_options_initialize();
-    shaderc_compile_options_set_target_env(options, shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
-    shaderc_compilation_result_t result =
-        shaderc_compile_into_spv(compiler, source.c_str(), source.size(),
-                                 vertex ? shaderc_vertex_shader : shaderc_fragment_shader, name, "main", options);
-    shaderc_compile_options_release(options);
+    void *options = shaderc.compile_options_initialize();
+    shaderc.compile_options_set_target_env(options, SHADERC_TARGET_ENV_VULKAN, SHADERC_ENV_VERSION_VULKAN_1_3);
+    void *result = shaderc.compile_into_spv(compiler, source.c_str(), source.size(),
+                                            vertex ? SHADERC_VERTEX_SHADER : SHADERC_FRAGMENT_SHADER, name, "main",
+                                            options);
+    shaderc.compile_options_release(options);
     VkShaderModule module = VK_NULL_HANDLE;
-    if (shaderc_result_get_compilation_status(result) != shaderc_compilation_status_success)
+    if (shaderc.result_get_compilation_status(result) != SHADERC_COMPILATION_STATUS_SUCCESS)
     {
-        fprintf(stderr, "renderer: Vulkan: %s doesn't compile: %s\n%s\n", name, shaderc_result_get_error_message(result),
+        fprintf(stderr, "renderer: Vulkan: %s doesn't compile: %s\n%s\n", name, shaderc.result_get_error_message(result),
                 source.c_str());
     }
     else
     {
         VkShaderModuleCreateInfo info = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        info.codeSize = shaderc_result_get_length(result);
-        info.pCode = (const uint32_t *)shaderc_result_get_bytes(result);
+        info.codeSize = shaderc.result_get_length(result);
+        info.pCode = (const uint32_t *)shaderc.result_get_bytes(result);
         Check(vkCreateShaderModule(device, &info, NULL, &module), "vkCreateShaderModule");
         CacheStoreSPIRV(key, info.pCode, info.codeSize);
     }
-    shaderc_result_release(result);
+    shaderc.result_release(result);
     stats.compiles++;
     stats.compileNs += RQ_Nanoseconds() - start;
     return module;
 }
-
-// shaderc's first compile in a process takes 70 ms more than the others: glslang builds its built-in symbol tables
-// then, and keeps them while a compiler lives (the last one released frees them). The render queue's thread paid it at
-// the first shader that wasn't in the SPIR-V cache: in play, on a start whose shaders had all come from the cache so
-// far, an 80 ms frame (#4427, hitchA). The backend's compiler is made as the device opens, and a thread of its own
-// compiles two small shaders with it (shaderc's compiles may run on several threads at once), which builds the tables
-// before the game needs a compile; one that comes sooner waits inside glslang for them, as it would have built them
-// itself. The thread is joined at the renderer's shutdown (never destroyed while it runs: an exit without the shutdown
-// leaves it be)
-std::thread *shaderWarmUp;
-
-void WarmShaderCompiler()
-{
-    if (!compiler)
-        compiler = shaderc_compiler_initialize();
-    if (!compiler)
-        return;
-    shaderWarmUp = new std::thread([] {
-        static const char *const sources[2] = {
-            "#version 450\nlayout(location = 0) in vec4 Position;\nvoid main() { gl_Position = Position; }\n",
-            "#version 450\nlayout(location = 0) out vec4 Color;\nlayout(binding = 1) uniform sampler2D Diffuse;\n"
-            "void main() { Color = texture(Diffuse, vec2(0.5)); }\n"};
-        for (int i = 0; i < 2; i++)
-        {
-            shaderc_compile_options_t options = shaderc_compile_options_initialize();
-            shaderc_compile_options_set_target_env(options, shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
-            shaderc_result_release(shaderc_compile_into_spv(compiler, sources[i], strlen(sources[i]),
-                                                            i ? shaderc_fragment_shader : shaderc_vertex_shader,
-                                                            "warm-up", "main", options));
-            shaderc_compile_options_release(options);
-        }
-    });
-}
-
 #endif
+
+// a module of the source's SPIR-V: the table's; on Linux else the cache's or shaderc's. A source none of them has gets
+// no module, so its shader's draws are skipped; it's said on stderr ($GTASA_PORT_LOG) once for its flags, with the
+// stage and key, and kept in the cache folder's vulkan/missing-shaders.txt, which tools/vkspirv.py --merge adds to the
+// list
+VkShaderModule CompileGLSL(const std::string &source, bool vertex, const char *name, unsigned flags)
+{
+    uint64_t key = SPIRVKey(source, vertex);
+    if (VkShaderModule module = TableModule(key))
+        return module;
+#if defined(GTASA_VULKAN_SHADERC_RUNTIME)
+    if (VkShaderModule module = CompiledModule(source, vertex, name, key))
+        return module;
+#endif
+    static std::vector<unsigned> reported;
+    if (std::find(reported.begin(), reported.end(), flags) == reported.end())
+    {
+        reported.push_back(flags);
+        fprintf(stderr,
+                "renderer: Vulkan: no precompiled SPIR-V for the %s of shader flags 0x%08x (key %08x%08x): its draws "
+                "are skipped (tools/vkspirv.py's reachable() lacks the flags: add them to it, or to "
+                "port/windows/renderer/vulkan-shaders.txt with tools/vkspirv.py --merge)\n",
+                name, flags, (unsigned)(key >> 32), (unsigned)key);
+        CacheNoteMissingShader(flags);
+    }
+    return VK_NULL_HANDLE;
+}
 
 VKImage *BackColor() { return &backColor; }
 VkFormat ColourFormat() { return highPrecision ? VK_FORMAT_R16G16B16A16_UNORM : VK_FORMAT_R8G8B8A8_UNORM; }
@@ -2016,10 +2088,6 @@ bool Open()
     vkGetDeviceQueue(device, queueFamily, 0, &queue);
     MemoryInit();
     CacheInit();
-#if !defined(GTASA_VULKAN_SPIRV_TABLE)
-    if (!shaderWarmUp)
-        WarmShaderCompiler();
-#endif
     // vertices and indices written in place where the device's memory is the host's (an integrated GPU, lavapipe),
     // else copied into device-local buffers
     sharedBuffers = (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ||
@@ -2190,14 +2258,6 @@ void RQ_Command_rqShutdown(char *&qData)
     vkDeviceWaitIdle(vk::device);
     vk::WarmStop();  // before the save: the thread's pipelines are in the cache too
     vk::CacheSave(0, true);
-#if !defined(GTASA_VULKAN_SPIRV_TABLE)
-    if (vk::shaderWarmUp)
-    {
-        vk::shaderWarmUp->join();
-        delete vk::shaderWarmUp;
-        vk::shaderWarmUp = NULL;
-    }
-#endif
 }
 
 const char *RQGetVendor() { return "Vulkan"; }
