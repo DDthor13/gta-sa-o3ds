@@ -31,6 +31,7 @@
 #include "lines_rate_3ds.h"
 #include "diagnostics_screen_3ds.h"
 #include "early_screen_3ds.h"
+#include "gpu_release_3ds.h"
 #include "grass_3ds.h"
 #include "memory_3ds.h"
 #include "heap_split_3ds.h"
@@ -3222,6 +3223,7 @@ int main(int argc, char **argv)
         return 1;
     }
     PortMemoryInit();
+    PortGpuReleaseReserve(PORT_GPU_RELEASE_INITIAL_CAPACITY);
     if (!PortSelectDataDirectory(NULL, NULL)) {
         PortDiagEvent("startup failed", "data directory");
         const char *missingLines[] = {
@@ -3236,6 +3238,7 @@ int main(int argc, char **argv)
         PortEarlyErrorScreen("Missing Game Files", missingLines,
                              (int)(sizeof(missingLines) / sizeof(missingLines[0])),
                              "Press any button to exit.", 0);
+        PortGpuReleaseShutdown();
         PortDiagScreenShutdown();
         gfxExit();
         return 1;
@@ -3360,6 +3363,7 @@ int main(int argc, char **argv)
     PortStartupMark("rsINITIALIZE");
     if (RsEventHandler(rsINITIALIZE, NULL) == rsEVENTERROR) {
         PortDiagFailure("startup initialize", "rsINITIALIZE", 0);
+        PortGpuReleaseShutdown();
         PortDiagScreenShutdown();
         return 1;
     }
@@ -3372,6 +3376,7 @@ int main(int argc, char **argv)
     if (!RsEventHandler(rsRWINITIALIZE, PsGlobal.m_field0)) {
         PortDiagFailure("startup initialize", "rsRWINITIALIZE", 0);
         RsEventHandler(rsTERMINATE, NULL);
+        PortGpuReleaseShutdown();
         PortDiagScreenShutdown();
         return 1;
     }
@@ -3387,6 +3392,7 @@ int main(int argc, char **argv)
         if (!texCacheOk) {
             RsEventHandler(rsRWTERMINATE, NULL);
             RsEventHandler(rsTERMINATE, NULL);
+            PortGpuReleaseShutdown();
             CMemoryMgr::Shutdown();
             PortDiagEvent("clean exit", "Home");
             PortDiagScreenShutdown();
@@ -3600,6 +3606,7 @@ int main(int argc, char **argv)
         AudioEngine.Shutdown();
     RsEventHandler(rsRWTERMINATE, NULL);
     RsEventHandler(rsTERMINATE, NULL);
+    PortGpuReleaseShutdown();
     PortMemorySnapshot("shutdown");
     CMemoryMgr::Shutdown();
     PortDiagEvent(exitReason ? "clean exit" : "shutdown", exitReason ? exitReason : "game");

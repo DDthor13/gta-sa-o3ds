@@ -6,6 +6,10 @@
 #define GTASA_3DS_STATIC_IMAGE_BUDGET (12 * 1024 * 1024)
 #define GTASA_3DS_MAIN_STACK_SIZE (1024 * 1024)
 #define GTASA_3DS_HEAP_BUDGET (48 * 1024 * 1024)
+// Unclaimed sbrk headroom below which heap protection pauses capture and trims.
+#define GTASA_3DS_HEAP_HEADROOM_LOW (3u * 1024u * 1024u)
+// Unclaimed sbrk headroom required to resume geometry cache capture after pressure.
+#define GTASA_3DS_HEAP_HEADROOM_RESUME (4u * 1024u * 1024u)
 #define GTASA_3DS_LINEAR_HEAP_SIZE (60 * 1024 * 1024)
 // Maximum streaming pool budget; smaller memory grants scale this down.
 #define GTASA_3DS_STREAMING_MEMORY_BUDGET (22 * 1024 * 1024)
@@ -120,11 +124,22 @@ size_t PortMemoryDrainLinearShortfall(size_t *largestOut);
 // Evict LRU assets and drain deferred frees until room and contiguous probe succeed.
 bool PortMemoryRecoverLinearSpace(size_t needBytes, size_t probeBytes, bool (*evictOne)(void *),
                                   bool (*releaseDeferred)(void *), void *user);
+// Return unclaimed sbrk heap headroom remaining below the effective process heap ceiling.
+size_t PortMemoryHeapUnclaimed();
+// Release free top-of-heap arena space back to sbrk; returns true if arena shrank.
+bool PortMemoryHeapTrim();
+// Trim heap and evict LRU models below low sbrk headroom; returns true if recovery ran.
+bool PortMemoryRecoverHeapHeadroom(bool *capturePausedInOut, bool (*evictOne)(void *),
+                                   bool (*releaseDeferred)(void *), void *user);
 // Reclaim pending deferred GPU releases between frames; returns false if none pending.
 bool PortRenderReleaseDeferred();
 #ifndef __3DS__
 // Install a host-test callback overriding contiguous linear allocation probes.
 void PortMemorySetHostLinearCanAlloc(bool (*hook)(size_t bytes));
+// Install a host-test callback overriding unclaimed sbrk heap headroom queries.
+void PortMemorySetHostHeapUnclaimed(size_t (*hook)());
+// Install a host-test callback overriding heap trim reclamation.
+void PortMemorySetHostHeapTrim(bool (*hook)());
 #endif
 
 class PortMemoryDecoderScope

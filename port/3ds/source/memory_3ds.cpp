@@ -443,13 +443,27 @@ void Emit(const char *event, const char *detail, bool periodic)
         PortDiagEvent(event, detail);
 }
 
+size_t MainStackSize()
+{
+    return portMainStackBottom && portMainStackTop > portMainStackBottom
+               ? (size_t)(portMainStackTop - portMainStackBottom) : 0;
+}
+
+// Compute remaining unclaimed sbrk bytes after subtracting the reserved main stack region.
+size_t HeapUnclaimedFromSystem(const struct mallinfo &info)
+{
+    size_t heapSize = envGetHeapSize();
+    size_t mainStackSize = MainStackSize();
+    size_t effectiveCeiling = heapSize > mainStackSize ? heapSize - mainStackSize : 0;
+    return effectiveCeiling > info.arena ? effectiveCeiling - info.arena : 0;
+}
+
 void Snapshot(const char *stage, bool periodic)
 {
     char detail[320];
     struct mallinfo info = mallinfo();
     size_t staticBytes = (size_t)(__end__ - __start__);
-    size_t mainStackSize = portMainStackBottom && portMainStackTop > portMainStackBottom
-                               ? (size_t)(portMainStackTop - portMainStackBottom) : 0;
+    size_t mainStackSize = MainStackSize();
     // Periodic reports reuse cached stack usage because a full scan costs 23 to 30 ms.
     size_t mainStackUsed = periodic ? mainStackLastUsed : MeasureMainStack();
 
@@ -511,10 +525,7 @@ void PortMemoryGetUsage(PortMemoryUsage *usage)
 {
     struct mallinfo info = mallinfo();
     // Unclaimed heap plus free arena chunks
-    size_t claimed = info.arena + (portMainStackTop > portMainStackBottom && portMainStackBottom
-                                       ? (size_t)(portMainStackTop - portMainStackBottom) : 0);
-    size_t heapSize = envGetHeapSize();
-    usage->freeHeap = (heapSize > claimed ? heapSize - claimed : 0) + info.fordblks;
+    usage->freeHeap = HeapUnclaimedFromSystem(info) + info.fordblks;
     usage->freeLinear = linearSpaceFree();
     usage->freeVram = vramSpaceFree();
     usage->streamingResident = streamingResidentCurrent;
@@ -650,12 +661,16 @@ namespace {
 const unsigned int LINEAR_RECOVER_MAX_EVICTS = 32u;
 const unsigned int LINEAR_RECOVER_FLUSH_BATCH = 4u;
 const size_t LINEAR_RECOVER_MAX_BYTES = 4u * 1024u * 1024u;
+const unsigned int HEAP_RECOVER_MAX_EVICTS = 16u;
+const unsigned int HEAP_RECOVER_FLUSH_BATCH = 4u;
 
 // Tracked on the main thread only without synchronization.
 size_t linearShortfall;
 size_t linearShortfallLargest;
 #ifndef __3DS__
 bool (*hostLinearCanAllocHook)(size_t bytes);
+size_t (*hostHeapUnclaimedHook)();
+bool (*hostHeapTrimHook)();
 #endif
 
 }  // namespace
@@ -770,6 +785,87 @@ bool PortMemoryRecoverLinearSpace(size_t needBytes, size_t probeBytes, bool (*ev
     if (!stalled)
         PortMemoryLinearShortfall(probeBytes);
     return false;
+}
+
+#ifndef __3DS__
+void PortMemorySetHostHeapUnclaimed(size_t (*hook)())
+{
+    hostHeapUnclaimedHook = hook;
+}
+
+void PortMemorySetHostHeapTrim(bool (*hook)())
+{
+    hostHeapTrimHook = hook;
+}
+#endif
+
+size_t PortMemoryHeapUnclaimed()
+{
+#ifndef __3DS__
+    if (hostHeapUnclaimedHook)
+        return hostHeapUnclaimedHook();
+#endif
+    struct mallinfo info = mallinfo();
+    return HeapUnclaimedFromSystem(info);
+}
+
+bool PortMemoryHeapTrim()
+{
+#ifdef __3DS__
+    realAllocatorDepth++;
+    int trimmed = malloc_trim(0);
+    realAllocatorDepth--;
+    return trimmed != 0;
+#else
+    if (hostHeapTrimHook)
+        return hostHeapTrimHook();
+    return false;
+#endif
+}
+
+bool PortMemoryRecoverHeapHeadroom(bool *capturePausedInOut, bool (*evictOne)(void *),
+                                   bool (*releaseDeferred)(void *), void *user)
+{
+    size_t unclaimed = PortMemoryHeapUnclaimed();
+    if (unclaimed >= GTASA_3DS_HEAP_HEADROOM_RESUME) {
+        if (capturePausedInOut)
+            *capturePausedInOut = false;
+        return false;
+    }
+    if (unclaimed >= GTASA_3DS_HEAP_HEADROOM_LOW)
+        return false;
+
+    if (capturePausedInOut)
+        *capturePausedInOut = true;
+
+    if (PortMemoryHeapTrim() && PortMemoryHeapUnclaimed() >= GTASA_3DS_HEAP_HEADROOM_LOW)
+        return true;
+
+    unsigned int evicted = 0u;
+    unsigned int sinceFlush = 0u;
+    while (evicted < HEAP_RECOVER_MAX_EVICTS) {
+        if (!evictOne || !evictOne(user))
+            break;
+        evicted++;
+        sinceFlush++;
+        // Flush deferred releases in small batches before trimming freed heap arena space.
+        if (sinceFlush >= HEAP_RECOVER_FLUSH_BATCH || evicted == HEAP_RECOVER_MAX_EVICTS) {
+            if (releaseDeferred)
+                releaseDeferred(user);
+            sinceFlush = 0u;
+            PortMemoryHeapTrim();
+            if (PortMemoryHeapUnclaimed() >= GTASA_3DS_HEAP_HEADROOM_LOW)
+                return true;
+        }
+    }
+
+    if (sinceFlush > 0u) {
+        if (releaseDeferred)
+            releaseDeferred(user);
+        PortMemoryHeapTrim();
+    }
+
+    return true;
 }
 
 void PortMemoryTextureAlloc(size_t bytes, int onVram)

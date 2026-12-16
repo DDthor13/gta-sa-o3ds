@@ -50,6 +50,11 @@ CAEMP3BankLoader::CAEMP3BankLoader()
     field_66a = BANK_CDSTREAM_CHANNEL;
     m_AllocFailCount = 0;
     m_StreamFailCount = 0;
+#ifdef PLATFORM_3DS
+    m_pReadScratch = NULL;
+    m_nReadScratchSize = 0;
+    m_bReadScratchInUse = false;
+#endif
     for (int i = 0; i < BANK_MAX_SLOTS; i++)
         field_66c[i] = -1;
     InitialiseBankRequests();
@@ -57,6 +62,23 @@ CAEMP3BankLoader::CAEMP3BankLoader()
 
 CAEMP3BankLoader::~CAEMP3BankLoader()
 {
+#ifdef PLATFORM_3DS
+    for (int i = 0; i < BANK_MAX_REQUESTS; i++)
+    {
+        if (field_24[i].pBuffer)
+        {
+            ReleaseReadBuffer(field_24[i].pBuffer);
+            field_24[i].pBuffer = NULL;
+        }
+    }
+    if (m_pReadScratch)
+    {
+        CMemoryMgr::Free(m_pReadScratch);
+        m_pReadScratch = NULL;
+        m_nReadScratchSize = 0;
+        m_bReadScratchInUse = false;
+    }
+#endif
     delete[] m_pBankSlotData;
     if (field_1c)
         CMemoryMgr::Free(field_1c);
@@ -84,13 +106,29 @@ void CAEBankLoader::InitialiseBankRequests()
     field_668 = 0;
     m_AllocFailCount = 0;
     m_StreamFailCount = 0;
+#ifdef PLATFORM_3DS
+    m_bReadScratchInUse = false;
+#endif
+}
+
+void CAEBankLoader::ReleaseReadBuffer(void *pBuffer)
+{
+    if (!pBuffer)
+        return;
+#ifdef PLATFORM_3DS
+    if (pBuffer == m_pReadScratch)
+    {
+        m_bReadScratchInUse = false;
+        return;
+    }
+#endif
+    CMemoryMgr::Free(pBuffer);
 }
 
 void CAEBankLoader::ReleaseBankRequest(int Index)
 {
     tBankRequest *pRequest = &field_24[Index];
-    if (pRequest->pBuffer)
-        CMemoryMgr::Free(pRequest->pBuffer);
+    ReleaseReadBuffer(pRequest->pBuffer);
     pRequest->Bank = -1;
     pRequest->BankSlot = -1;
     pRequest->Sound = -1;
@@ -120,11 +158,8 @@ int CAEBankLoader::FindFreeRequestSlot()
 void CAEBankLoader::HandleBankRequestFailure(int Index, int32 RetryStatus, Bool8 bAllocFailure, UInt32 Bytes)
 {
     tBankRequest *pRequest = &field_24[Index];
-    if (pRequest->pBuffer)
-    {
-        CMemoryMgr::Free(pRequest->pBuffer);
-        pRequest->pBuffer = NULL;
-    }
+    ReleaseReadBuffer(pRequest->pBuffer);
+    pRequest->pBuffer = NULL;
     pRequest->pData = NULL;
 
     m_RequestRetries[Index]++;
@@ -198,7 +233,19 @@ Bool8 CAEBankLoader::StartBankRequestRead(int Index, UInt32 NumSectors, int32 Ne
 
     UInt32 Sector = pRequest->Offset >> 11;
     UInt32 AllocBytes = NumSectors << 11;
-    void *pBuffer = CMemoryMgr::Malloc(AllocBytes, 0);
+    void *pBuffer = NULL;
+#ifdef PLATFORM_3DS
+    // Reuse the startup scratch buffer so normal reads avoid large heap allocations.
+    if (!m_bReadScratchInUse && m_pReadScratch && AllocBytes <= m_nReadScratchSize)
+    {
+        pBuffer = m_pReadScratch;
+        m_bReadScratchInUse = true;
+    }
+    else
+#endif
+    {
+        pBuffer = CMemoryMgr::Malloc(AllocBytes, 0);
+    }
     if (!pBuffer)
     {
         pRequest->pBuffer = NULL;
@@ -210,7 +257,7 @@ Bool8 CAEBankLoader::StartBankRequestRead(int Index, UInt32 NumSectors, int32 Ne
     UInt32 Posn = (UInt32)field_20[pRequest->PackFile] | (Sector & CDSTREAM_SECTOR_MASK);
     if (!CdStreamRead(field_66a, pBuffer, Posn, NumSectors))
     {
-        CMemoryMgr::Free(pBuffer);
+        ReleaseReadBuffer(pBuffer);
         pRequest->pBuffer = NULL;
         pRequest->pData = NULL;
         HandleBankRequestFailure(Index, RetryStatus, false, AllocBytes);
@@ -496,8 +543,8 @@ void CAEBankLoader::readAudioStreams()
                     pRequest->NumBytes = EndOffset - (UInt32)pSound->BankOffset;
                     pRequest->Offset += (UInt32)pSound->BankOffset + sizeof(tBankHeader);
 
-                    // Free the header buffer before allocating the sound payload buffer.
-                    CMemoryMgr::Free(pRequest->pBuffer);
+                    // Release the header buffer before starting the sound payload stream read.
+                    ReleaseReadBuffer(pRequest->pBuffer);
                     pRequest->pBuffer = NULL;
                     pRequest->pData = NULL;
                     pRequest->Status = BANK_REQUEST_WAITING_SOUND;
@@ -998,6 +1045,18 @@ Bool8 CAEBankLoader::Initialise()
 
     if (!LoadSFXPakLookupFile())
         return false;
+
+#ifdef PLATFORM_3DS
+    if (!m_pReadScratch)
+    {
+        m_pReadScratch = CMemoryMgr::Malloc(BANK_READ_SCRATCH_BYTES, 0);
+        if (m_pReadScratch)
+        {
+            m_nReadScratchSize = BANK_READ_SCRATCH_BYTES;
+            m_bReadScratchInUse = false;
+        }
+    }
+#endif
 
     m_bInitialised = true;
 

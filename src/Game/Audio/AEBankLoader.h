@@ -19,6 +19,10 @@
 // the CdStream channel the bank loader reads on (field_66a). Real name unknown: Android's
 // loader reads its banks another way
 #define BANK_CDSTREAM_CHANNEL 4  // real name unknown
+#ifdef PLATFORM_3DS
+// Reusable startup scratch buffer size covering typical SFX bank stream reads.
+#define BANK_READ_SCRATCH_BYTES (256u * 1024u)
+#endif
 
 typedef struct
 {
@@ -98,6 +102,11 @@ protected:
     UInt8 m_RequestCooldown[BANK_MAX_REQUESTS];
     UInt32 m_AllocFailCount;
     UInt32 m_StreamFailCount;
+#ifdef PLATFORM_3DS
+    void *m_pReadScratch;
+    UInt32 m_nReadScratchSize;
+    Bool8 m_bReadScratchInUse;
+#endif
 
 public:
     Bool8 Initialise();
@@ -117,6 +126,7 @@ protected:
     // real name unknown: named from what it does: lays the bank slots out in SRAMAddress order (was sub_4dfba0)
     void CalculateBankSlotAddresses();
     void ReleaseBankRequest(int Index);
+    void ReleaseReadBuffer(void *pBuffer);
     int FindFreeRequestSlot();
     Bool8 StartBankRequestRead(int Index, UInt32 NumSectors, int32 NextStatus, int &ChannelStatus);
     void HandleBankRequestFailure(int Index, int32 RetryStatus, Bool8 bAllocFailure, UInt32 Bytes);

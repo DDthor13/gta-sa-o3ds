@@ -32,8 +32,6 @@ namespace {
 
 const int MAX_ARCHIVES = 8;
 const int MAX_MODELS = 20000;
-const uint32_t QUEUE_CAPACITY = 256;
-const size_t QUEUE_MAX_BYTES = 4u << 20;
 const uint32_t SCAN_CHUNK = 64;
 const size_t WORKER_STACK_BYTES = 32 * 1024;
 const int WORKER_PRIORITY = 0x34;
@@ -81,15 +79,6 @@ struct ModelEntry {
     uint64_t requestUs;
 };
 
-struct QueueItem {
-    int section;
-    uint32_t dirEntryIndex;
-    char name[24];
-    uint32_t sector;
-    uint32_t sectors;
-    TexCache::Buffer *buffer;
-};
-
 RegisteredArchive archives[MAX_ARCHIVES];
 ModelEntry models[MAX_MODELS];
 
@@ -102,11 +91,12 @@ bool cacheRebuilt;
 uint32_t startupAppendSector;
 int geoCacheImageIndex = -1;
 
-QueueItem queue[QUEUE_CAPACITY];
-uint32_t queueHead;
-uint32_t queueTail;
-uint32_t queueCount;
-size_t queueBytes;
+uint8_t *ringStorage;
+PortGeoCacheWriteRing writeRing;
+TexCache::Buffer scratchBuffer;
+uint8_t *scratchBase;
+bool scratchInUse;
+bool capturePaused;
 
 bool workerBusy;
 bool suspendRequested;
@@ -164,42 +154,39 @@ void WorkerMain(void *)
 {
     LightLock_Lock(&queueLock);
     for (;;) {
-        while (queueCount == 0 && !stopRequested)
+        while (writeRing.Count() == 0 && !stopRequested)
             CondVar_Wait(&queueSignal, &queueLock);
-        if (stopRequested && (queueCount == 0 || suspendRequested || writeFailed))
+        if (stopRequested && (writeRing.Count() == 0 || suspendRequested || writeFailed))
             break;
         while (suspendRequested && !stopRequested)
             CondVar_Wait(&queueSignal, &queueLock);
-        if (stopRequested && (queueCount == 0 || suspendRequested || writeFailed))
+        if (stopRequested && (writeRing.Count() == 0 || suspendRequested || writeFailed))
             break;
-        if (queueCount == 0)
+        if (writeRing.Count() == 0)
             continue;
-        QueueItem item = queue[queueHead];
-        queueHead = (queueHead + 1) % QUEUE_CAPACITY;
-        queueCount--;
-        queueBytes -= item.buffer->Size();
+        PortGeoCacheWriteEntry item;
+        const uint8_t *payload = NULL;
+        if (!writeRing.BeginConsume(&item, &payload))
+            continue;
         if (writeFailed) {
-            LightLock_Unlock(&queueLock);
-            PortGeoCacheFreeBuffer(item.buffer);
-            LightLock_Lock(&queueLock);
+            writeRing.FinishConsume();
             continue;
         }
         workerBusy = true;
         LightLock_Unlock(&queueLock);
 
-        uint32_t entryBytes = (uint32_t)item.buffer->Size();
         // Acquire file lock outside queueLock so reader threads never stall queue submission.
         LightLock_Lock(&cacheFileLock);
         int status = GeoCache::AppendEntry(cacheFile, &geoCache, item.section, item.dirEntryIndex, item.name,
-                                           item.sector, item.sectors, item.buffer->Data(), entryBytes);
+                                           item.sector, item.sectors, payload, item.length);
         LightLock_Unlock(&cacheFileLock);
-        PortGeoCacheFreeBuffer(item.buffer);
 
         LightLock_Lock(&queueLock);
+        writeRing.FinishConsume();
         workerBusy = false;
         if (status == GeoCache::REASON_OK) {
             writtenCount++;
-            writtenBytes += entryBytes;
+            writtenBytes += item.length;
         } else {
             failedCount++;
             writeFailed = true;
@@ -224,17 +211,36 @@ void FreeRegisteredArchives()
     }
 }
 
+void ReleaseBuffers()
+{
+    writeRing.Init(NULL, 0u);
+    free(ringStorage);
+    ringStorage = NULL;
+    scratchBuffer.Release();
+    scratchBase = NULL;
+    scratchInUse = false;
+}
+
+bool AllocateBuffers()
+{
+    ReleaseBuffers();
+    ringStorage = (uint8_t *)malloc(PORT_GEOCACHE_RING_BYTES);
+    if (!ringStorage)
+        return false;
+    if (!scratchBuffer.Reserve(PORT_GEOCACHE_SCRATCH_BYTES)) {
+        free(ringStorage);
+        ringStorage = NULL;
+        return false;
+    }
+    scratchBase = scratchBuffer.Data();
+    scratchInUse = false;
+    writeRing.Init(ringStorage, PORT_GEOCACHE_RING_BYTES);
+    return true;
+}
+
 void ResetQueueAndStats()
 {
-    for (uint32_t i = 0; i < queueCount; i++) {
-        uint32_t idx = (queueHead + i) % QUEUE_CAPACITY;
-        PortGeoCacheFreeBuffer(queue[idx].buffer);
-        queue[idx].buffer = NULL;
-    }
-    queueHead = 0;
-    queueTail = 0;
-    queueCount = 0;
-    queueBytes = 0;
+    writeRing.Reset();
     workerBusy = false;
     suspendRequested = false;
     stopRequested = false;
@@ -463,6 +469,16 @@ void PortGeoCacheDirectoriesLoaded()
     if (!cacheRebuilt)
         ScanCachedSlots();
 
+    if (!AllocateBuffers()) {
+#ifdef __3DS__
+        PortDiagFailure("geometry cache buffers", CACHE_PATH, ENOMEM);
+#endif
+        fclose(cacheFile);
+        cacheFile = NULL;
+        GeoCache::Release(&geoCache);
+        return;
+    }
+
 #ifdef __3DS__
     EnsureSync();
     int core = PortThreadCore(PORT_THREAD_READER) == 2 ? 2 : -2;
@@ -471,6 +487,7 @@ void PortGeoCacheDirectoriesLoaded()
         workerThread = threadCreate(WorkerMain, NULL, WORKER_STACK_BYTES, WORKER_PRIORITY, -2, false);
     if (!workerThread) {
         PortDiagFailure("geometry cache thread", CACHE_PATH, -1);
+        ReleaseBuffers();
         fclose(cacheFile);
         cacheFile = NULL;
         GeoCache::Release(&geoCache);
@@ -497,9 +514,19 @@ void PortGeoCacheExcludeModel(int modelIndex)
         entry.state = MODEL_EXCLUDED;
 }
 
+void PortGeoCacheSetCapturePaused(bool paused)
+{
+    capturePaused = paused;
+}
+
+bool PortGeoCacheIsCapturePaused()
+{
+    return capturePaused;
+}
+
 bool PortGeoCacheShouldCapture(int modelIndex)
 {
-    if (!initialized || !cacheReady || stopRequested || writeFailed)
+    if (!PortGeoCacheCaptureAllowed(initialized, cacheReady, capturePaused, stopRequested, writeFailed))
         return false;
     if (modelIndex < 0 || modelIndex >= MAX_MODELS)
         return false;
@@ -508,6 +535,17 @@ bool PortGeoCacheShouldCapture(int modelIndex)
 
 TexCache::Buffer *PortGeoCacheAllocBuffer()
 {
+    if (!scratchInUse) {
+        if (!scratchBuffer.Data() && cacheReady) {
+            if (scratchBuffer.Reserve(PORT_GEOCACHE_SCRATCH_BYTES))
+                scratchBase = scratchBuffer.Data();
+        }
+        if (scratchBuffer.Data()) {
+            scratchBuffer.Clear();
+            scratchInUse = true;
+            return &scratchBuffer;
+        }
+    }
     void *mem = malloc(sizeof(TexCache::Buffer));
     if (!mem)
         return NULL;
@@ -518,6 +556,20 @@ void PortGeoCacheFreeBuffer(TexCache::Buffer *buffer)
 {
     if (!buffer)
         return;
+    if (buffer == &scratchBuffer) {
+        // Release oversized growth immediately so a huge model cannot pin high heap space.
+        if (scratchBuffer.Size() > PORT_GEOCACHE_SCRATCH_BYTES || scratchBuffer.Data() != scratchBase) {
+            scratchBuffer.Release();
+            if (cacheReady && scratchBuffer.Reserve(PORT_GEOCACHE_SCRATCH_BYTES))
+                scratchBase = scratchBuffer.Data();
+            else
+                scratchBase = NULL;
+        } else {
+            scratchBuffer.Clear();
+        }
+        scratchInUse = false;
+        return;
+    }
     buffer->~Buffer();
     free(buffer);
 }
@@ -526,8 +578,9 @@ void PortGeoCacheEnqueue(int modelIndex, TexCache::Buffer *buffer)
 {
     if (!buffer)
         return;
-    if (!initialized || !cacheReady || modelIndex < 0 || modelIndex >= MAX_MODELS ||
-        models[modelIndex].state != MODEL_ELIGIBLE || buffer->Size() == 0) {
+    if (!PortGeoCacheCaptureAllowed(initialized, cacheReady, capturePaused, stopRequested, writeFailed) ||
+        modelIndex < 0 || modelIndex >= MAX_MODELS || models[modelIndex].state != MODEL_ELIGIBLE ||
+        buffer->Size() == 0) {
         PortGeoCacheFreeBuffer(buffer);
         return;
     }
@@ -543,30 +596,39 @@ void PortGeoCacheEnqueue(int modelIndex, TexCache::Buffer *buffer)
         PortGeoCacheFreeBuffer(buffer);
         return;
     }
+    if (buffer->Size() > PORT_GEOCACHE_RING_BYTES) {
+        models[modelIndex].state = MODEL_DROPPED;
+        droppedCount++;
+        PortGeoCacheFreeBuffer(buffer);
+        return;
+    }
 
 #ifdef __3DS__
     LightLock_Lock(&queueLock);
-    if (stopRequested || writeFailed || suspendRequested || queueCount >= QUEUE_CAPACITY ||
-        queueBytes + buffer->Size() > QUEUE_MAX_BYTES) {
+    bool pushed = false;
+    if (!stopRequested && !writeFailed && !suspendRequested) {
+        PortGeoCacheWriteEntry meta;
+        meta.offset = 0u;
+        meta.length = 0u;
+        meta.modelIndex = modelIndex;
+        meta.section = section;
+        meta.dirEntryIndex = entry.dirEntryIndex;
+        memcpy(meta.name, entry.name, sizeof(meta.name));
+        meta.sector = entry.origSector;
+        meta.sectors = entry.origSectors;
+        pushed = writeRing.Push(meta, buffer->Data(), (uint32_t)buffer->Size());
+    }
+    if (!pushed) {
         LightLock_Unlock(&queueLock);
         models[modelIndex].state = MODEL_DROPPED;
         droppedCount++;
         PortGeoCacheFreeBuffer(buffer);
         return;
     }
-    QueueItem &item = queue[queueTail];
-    item.section = section;
-    item.dirEntryIndex = entry.dirEntryIndex;
-    memcpy(item.name, entry.name, sizeof(item.name));
-    item.sector = entry.origSector;
-    item.sectors = entry.origSectors;
-    item.buffer = buffer;
-    queueTail = (queueTail + 1) % QUEUE_CAPACITY;
-    queueCount++;
-    queueBytes += buffer->Size();
     models[modelIndex].state = MODEL_QUEUED;
     CondVar_Signal(&queueSignal);
     LightLock_Unlock(&queueLock);
+    PortGeoCacheFreeBuffer(buffer);
 #else
     uint32_t entryBytes = (uint32_t)buffer->Size();
     int status = GeoCache::AppendEntry(cacheFile, &geoCache, section, entry.dirEntryIndex, entry.name,
@@ -873,6 +935,8 @@ void PortGeoCacheShutdown()
 {
     FreeRegisteredArchives();
     if (!initialized) {
+        ReleaseBuffers();
+        capturePaused = false;
         memset(archives, 0, sizeof(archives));
         memset(models, 0, sizeof(models));
         return;
@@ -896,15 +960,7 @@ void PortGeoCacheShutdown()
     }
 #endif
 
-    for (uint32_t i = 0; i < queueCount; i++) {
-        uint32_t idx = (queueHead + i) % QUEUE_CAPACITY;
-        PortGeoCacheFreeBuffer(queue[idx].buffer);
-        queue[idx].buffer = NULL;
-    }
-    queueHead = 0;
-    queueTail = 0;
-    queueCount = 0;
-    queueBytes = 0;
+    ReleaseBuffers();
 
 #ifdef __3DS__
     if (syncReady)
@@ -931,6 +987,7 @@ void PortGeoCacheShutdown()
     memset(models, 0, sizeof(models));
     initialized = false;
     cacheRebuilt = false;
+    capturePaused = false;
     ResetQueueAndStats();
 }
 

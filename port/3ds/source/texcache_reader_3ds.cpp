@@ -89,6 +89,8 @@ uint32_t activeTxdCdPosn;
 PortTexRefillQueue refillQueue;
 PortTexRefillBatch refillBatch;
 PortTexRefillState batchState;
+uint8_t *reusableStagingBuf;
+size_t reusableStagingCap;
 uint8_t *stagingBuf;
 bool havePressure;
 uint64_t lastPressureUs;
@@ -130,10 +132,16 @@ void CloseEpisode()
     episodeActive = false;
 }
 
+void ReleaseActiveStaging()
+{
+    if (stagingBuf && stagingBuf != reusableStagingBuf)
+        free(stagingBuf);
+    stagingBuf = NULL;
+}
+
 void AbortBatch(bool notePressure)
 {
-    free(stagingBuf);
-    stagingBuf = NULL;
+    ReleaseActiveStaging();
     batchState = PORT_TEXREFILL_IDLE;
     refillBatch.count = 0;
     refillBatch.cursor = 0;
@@ -425,6 +433,11 @@ void PortTexCacheOpen()
         return;
     }
     cacheImage = image;
+    // Allocate one reusable staging buffer early to avoid runtime heap churn.
+    if (!reusableStagingBuf) {
+        reusableStagingBuf = (uint8_t *)malloc(GTASA_3DS_TEXREFILL_STAGING_BYTES);
+        reusableStagingCap = reusableStagingBuf ? GTASA_3DS_TEXREFILL_STAGING_BYTES : 0;
+    }
     char detail[32];
     snprintf(detail, sizeof(detail), "image=%d", (int)image);
     PortDiagEvent("texcache image", detail);
@@ -629,8 +642,7 @@ void PortTexCacheRefillStep(uint32_t deadlineUs)
         }
         if (refillBatch.cursor < refillBatch.count)
             return;
-        free(stagingBuf);
-        stagingBuf = NULL;
+        ReleaseActiveStaging();
         batchState = PORT_TEXREFILL_IDLE;
         if (refillQueue.count == 0 && episodeActive)
             CloseEpisode();
@@ -667,10 +679,14 @@ void PortTexCacheRefillStep(uint32_t deadlineUs)
         PortTexCacheNotePressure();
         return;
     }
-    stagingBuf = (uint8_t *)malloc(refillBatch.readBytes);
-    if (!stagingBuf) {
-        PortTexCacheNotePressure();
-        return;
+    if (reusableStagingBuf && PortTexRefillFitsReusableStaging(refillBatch, reusableStagingCap)) {
+        stagingBuf = reusableStagingBuf;
+    } else {
+        stagingBuf = (uint8_t *)malloc(refillBatch.readBytes);
+        if (!stagingBuf) {
+            PortTexCacheNotePressure();
+            return;
+        }
     }
     if (!episodeActive) {
         episodeActive = true;
@@ -682,8 +698,7 @@ void PortTexCacheRefillStep(uint32_t deadlineUs)
         PortDiagEvent("texture refill", detail);
     }
     if (!CdStreamRead(REFILL_CHANNEL, stagingBuf, refillBatch.startCdPosn, refillBatch.sectorCount)) {
-        free(stagingBuf);
-        stagingBuf = NULL;
+        ReleaseActiveStaging();
         PortTexCacheNotePressure();
         return;
     }
@@ -694,8 +709,19 @@ void PortTexCacheShutdown()
 {
     if (batchState == PORT_TEXREFILL_READING)
         CdStreamSync(REFILL_CHANNEL);
-    free(stagingBuf);
-    stagingBuf = NULL;
+    ReleaseActiveStaging();
+    free(reusableStagingBuf);
+    reusableStagingBuf = NULL;
+    reusableStagingCap = 0;
+    if (tableFile) {
+        fclose(tableFile);
+        tableFile = NULL;
+    }
+    FreeTables();
+    reportedLoose.clear();
+    currentSection = -1;
+    sectionLoaded = false;
+    cacheImage = -1;
     batchState = PORT_TEXREFILL_IDLE;
     refillBatch.count = 0;
     refillBatch.cursor = 0;

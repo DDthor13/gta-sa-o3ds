@@ -28,6 +28,19 @@ void _rwFreeListEnable(RwBool enabled)
     FreeListsEnabled = enabled;
 }
 
+#ifdef PLATFORM_3DS
+/* Append new slabs to the tail so older low-address slabs fill first. */
+static void FreeListAppendBlock(RwLinkList *list, RwLLLink *link)
+{
+    RwLLLink *term = rwLinkListGetTerminator(list);
+
+    link->next = term;
+    link->prev = term->prev;
+    term->prev->next = link;
+    term->prev = link;
+}
+#endif
+
 static RwFreeList *FreeListCreate(RwUInt32 entrySize, RwUInt32 entriesPerBlock, RwUInt32 alignment, RwUInt32 blocks,
                                   RwFreeList *freeList, RwUInt32 hint);
 
@@ -118,7 +131,11 @@ static RwFreeList *FreeListCreate(RwUInt32 entrySize, RwUInt32 entriesPerBlock, 
         }
 
         rwLLLinkInitialize(link);
+#ifdef PLATFORM_3DS
+        FreeListAppendBlock(&freeList->blockList, link);
+#else
         rwLinkListAddLLLink(&freeList->blockList, link);
+#endif
         memset(((RwUInt8 *)link) + sizeof(RwLLLink), 0, heapSize);
 
         blocks--;
@@ -219,7 +236,11 @@ void *_rwFreeListAllocReal(RwFreeList *freeList, RwUInt32 hint)
         }
 
         memset(((RwUInt8 *)link) + sizeof(RwLLLink), 0, heapEntries);
+#ifdef PLATFORM_3DS
+        FreeListAppendBlock(&freeList->blockList, link);
+#else
         rwLinkListAddLLLink(&freeList->blockList, link);
+#endif
         ((RwUInt8 *)link)[sizeof(RwLLLink)] = 0x80;
 
         /* the ports' (#4421): the address in a pointer-sized integer */
@@ -301,6 +322,16 @@ RwInt32 RwFreeListPurge(RwFreeList *freeList)
     {
         RwUInt8 *heap = ((RwUInt8 *)link) + sizeof(RwLLLink);
 
+#ifdef PLATFORM_3DS
+        nextLink = rwLLLinkGetNext(link);
+
+        if (FreeListBlockIsEmpty(heap, heapEntries))
+        {
+            rwLinkListRemoveLLLink(link);
+            RwFree(link);
+            blocksFreed++;
+        }
+#else
         rwLinkListRemoveLLLink(link);
         nextLink = rwLLLinkGetNext(link);
 
@@ -313,6 +344,7 @@ RwInt32 RwFreeListPurge(RwFreeList *freeList)
         {
             rwLinkListAddLLLink(&freeList->blockList, link);
         }
+#endif
 
         link = nextLink;
     }

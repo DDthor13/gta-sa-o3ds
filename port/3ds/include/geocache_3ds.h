@@ -3,6 +3,127 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
+
+const uint32_t PORT_GEOCACHE_RING_BYTES = 1u << 20;
+const uint32_t PORT_GEOCACHE_SCRATCH_BYTES = 256u << 10;
+const uint32_t PORT_GEOCACHE_QUEUE_CAPACITY = 256u;
+
+struct PortGeoCacheWriteEntry {
+    uint32_t offset;
+    uint32_t length;
+    int modelIndex;
+    int section;
+    uint32_t dirEntryIndex;
+    char name[24];
+    uint32_t sector;
+    uint32_t sectors;
+};
+
+// Fixed-storage circular byte ring holding contiguous queued geometry cache payloads.
+struct PortGeoCacheWriteRing {
+    uint8_t *storage;
+    uint32_t capacity;
+    PortGeoCacheWriteEntry entries[PORT_GEOCACHE_QUEUE_CAPACITY];
+    uint32_t head;
+    uint32_t tail;
+    uint32_t count;
+    uint32_t writePos;
+    uint32_t usedBytes;
+    bool inFlight;
+
+    void Init(uint8_t *buffer, uint32_t capacityBytes)
+    {
+        storage = buffer;
+        capacity = buffer ? capacityBytes : 0u;
+        Reset();
+    }
+
+    void Reset()
+    {
+        head = 0u;
+        tail = 0u;
+        count = 0u;
+        writePos = 0u;
+        usedBytes = 0u;
+        inFlight = false;
+    }
+
+    uint32_t Count() const { return count; }
+    uint32_t UsedBytes() const { return usedBytes; }
+    uint32_t Capacity() const { return capacity; }
+    bool InFlight() const { return inFlight; }
+
+    bool Push(const PortGeoCacheWriteEntry &meta, const uint8_t *payload, uint32_t length)
+    {
+        if (!storage || !payload || length == 0u || length > capacity || count >= PORT_GEOCACHE_QUEUE_CAPACITY)
+            return false;
+        uint32_t offset = 0u;
+        if (count == 0u) {
+            offset = 0u;
+        } else {
+            uint32_t oldest = entries[head].offset;
+            if (writePos > oldest) {
+                if (length <= capacity - writePos) {
+                    offset = writePos;
+                } else if (length <= oldest) {
+                    offset = 0u;
+                } else {
+                    return false;
+                }
+            } else {
+                if (length <= oldest - writePos)
+                    offset = writePos;
+                else
+                    return false;
+            }
+        }
+        memcpy(storage + offset, payload, length);
+        PortGeoCacheWriteEntry &slot = entries[tail];
+        slot = meta;
+        slot.offset = offset;
+        slot.length = length;
+        tail = (tail + 1u) % PORT_GEOCACHE_QUEUE_CAPACITY;
+        count++;
+        writePos = offset + length;
+        usedBytes += length;
+        return true;
+    }
+
+    // Expose the oldest payload while keeping its ring span reserved until FinishConsume.
+    bool BeginConsume(PortGeoCacheWriteEntry *outEntry, const uint8_t **outPayload)
+    {
+        if (inFlight || count == 0u || !storage)
+            return false;
+        const PortGeoCacheWriteEntry &slot = entries[head];
+        if (outEntry)
+            *outEntry = slot;
+        if (outPayload)
+            *outPayload = storage + slot.offset;
+        inFlight = true;
+        return true;
+    }
+
+    bool FinishConsume()
+    {
+        if (!inFlight || count == 0u)
+            return false;
+        uint32_t length = entries[head].length;
+        head = (head + 1u) % PORT_GEOCACHE_QUEUE_CAPACITY;
+        count--;
+        usedBytes = usedBytes >= length ? usedBytes - length : 0u;
+        inFlight = false;
+        if (count == 0u)
+            writePos = 0u;
+        return true;
+    }
+};
+
+inline bool PortGeoCacheCaptureAllowed(bool initialized, bool cacheReady, bool paused, bool stopRequested,
+                                       bool writeFailed)
+{
+    return initialized && cacheReady && !paused && !stopRequested && !writeFailed;
+}
 
 namespace TexCache {
 class Buffer;
@@ -43,10 +164,13 @@ bool PortGeoCacheReadSectors(uint32_t sector, void *buffer, uint32_t bytes);
 
 // Permanently exclude a model from geometry caching for the rest of the session.
 void PortGeoCacheExcludeModel(int modelIndex);
+// Pause or resume background geometry captures while heap headroom is constrained.
+void PortGeoCacheSetCapturePaused(bool paused);
+bool PortGeoCacheIsCapturePaused();
 // Return true on the main thread when a model is eligible for first capture.
 bool PortGeoCacheShouldCapture(int modelIndex);
 
-// Allocate and destroy a TexCache buffer without exceptions or copies.
+// Borrow and return the reusable serialization buffer for geometry cache capture.
 TexCache::Buffer *PortGeoCacheAllocBuffer();
 void PortGeoCacheFreeBuffer(TexCache::Buffer *buffer);
 

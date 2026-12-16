@@ -6,6 +6,7 @@
 #include "../include/geocache_3ds.h"
 #include "texcache.h"
 
+#include <deque>
 #include <stdio.h>
 #include <string.h>
 #include <vector>
@@ -881,6 +882,181 @@ void TestUnlinkCrossArchiveChains()
     CHECK(infos[5].GetNextModelOnCd() == 99);
 }
 
+PortGeoCacheWriteEntry MakeRingMeta(int modelIndex, uint32_t dirEntryIndex, uint32_t sector, uint32_t sectors)
+{
+    PortGeoCacheWriteEntry meta;
+    memset(&meta, 0, sizeof(meta));
+    meta.modelIndex = modelIndex;
+    meta.section = 0;
+    meta.dirEntryIndex = dirEntryIndex;
+    snprintf(meta.name, sizeof(meta.name), "m_%d.dff", modelIndex);
+    meta.sector = sector;
+    meta.sectors = sectors;
+    return meta;
+}
+
+void FillPattern(std::vector<uint8_t> *out, uint32_t length, uint32_t seed)
+{
+    out->resize(length);
+    for (uint32_t i = 0; i < length; i++)
+        (*out)[i] = (uint8_t)((seed * 37u + i * 13u + 5u) & 0xffu);
+}
+
+struct RingRefItem {
+    int modelIndex;
+    std::vector<uint8_t> bytes;
+};
+
+void TestWriteRingWraparoundFullAndInFlight()
+{
+    uint8_t storage[1024];
+    PortGeoCacheWriteRing ring;
+    ring.Init(NULL, sizeof(storage));
+    CHECK(ring.Capacity() == 0u && ring.Count() == 0u);
+
+    std::vector<uint8_t> buf;
+    FillPattern(&buf, 300u, 1u);
+    CHECK(!ring.Push(MakeRingMeta(1, 10u, 100u, 2u), &buf[0], 300u));
+
+    ring.Init(storage, sizeof(storage));
+    CHECK(ring.Capacity() == sizeof(storage) && ring.Count() == 0u && ring.UsedBytes() == 0u);
+    CHECK(!ring.Push(MakeRingMeta(1, 10u, 100u, 2u), NULL, 32u));
+    CHECK(!ring.Push(MakeRingMeta(1, 10u, 100u, 2u), &buf[0], 0u));
+    std::vector<uint8_t> oversized;
+    FillPattern(&oversized, 1025u, 99u);
+    CHECK(!ring.Push(MakeRingMeta(99, 10u, 100u, 2u), &oversized[0], 1025u));
+    CHECK(!ring.BeginConsume(NULL, NULL));
+    CHECK(!ring.FinishConsume());
+
+    // Push three contiguous 300-byte entries leaving 124 bytes at the tail.
+    std::vector<uint8_t> p1, p2, p3, p4, p5, p6, p7;
+    FillPattern(&p1, 300u, 1u);
+    FillPattern(&p2, 300u, 2u);
+    FillPattern(&p3, 300u, 3u);
+    CHECK(ring.Push(MakeRingMeta(1, 1u, 10u, 1u), &p1[0], 300u));
+    CHECK(ring.Push(MakeRingMeta(2, 2u, 20u, 2u), &p2[0], 300u));
+    CHECK(ring.Push(MakeRingMeta(3, 3u, 30u, 3u), &p3[0], 300u));
+    CHECK(ring.Count() == 3u && ring.UsedBytes() == 900u);
+
+    // Reject a 200-byte entry when neither tail nor front has space.
+    FillPattern(&p4, 250u, 4u);
+    CHECK(!ring.Push(MakeRingMeta(4, 4u, 40u, 4u), &p4[0], 200u));
+
+    // BeginConsume must keep the in-flight span reserved until FinishConsume runs.
+    PortGeoCacheWriteEntry got;
+    const uint8_t *gotPtr = NULL;
+    CHECK(ring.BeginConsume(&got, &gotPtr));
+    CHECK(ring.InFlight() && got.modelIndex == 1 && got.offset == 0u && got.length == 300u);
+    CHECK(!ring.BeginConsume(&got, &gotPtr));
+    CHECK(!ring.Push(MakeRingMeta(4, 4u, 40u, 4u), &p4[0], 200u));
+    CHECK(memcmp(gotPtr, &p1[0], 300u) == 0);
+    CHECK(ring.FinishConsume());
+    CHECK(!ring.InFlight() && ring.Count() == 2u && ring.UsedBytes() == 600u);
+
+    // With [0, 300) free and 124 bytes at tail, a 250-byte entry wraps to offset 0.
+    CHECK(ring.Push(MakeRingMeta(4, 4u, 40u, 4u), &p4[0], 250u));
+    CHECK(ring.Count() == 3u && ring.UsedBytes() == 850u);
+
+    // Fill the remaining 50 bytes before oldest offset 300, then confirm full rejection.
+    FillPattern(&p5, 50u, 5u);
+    CHECK(ring.Push(MakeRingMeta(5, 5u, 50u, 5u), &p5[0], 50u));
+    CHECK(ring.Count() == 4u && ring.UsedBytes() == 900u);
+    CHECK(!ring.Push(MakeRingMeta(6, 6u, 60u, 6u), &p5[0], 1u));
+
+    // Consume entry 2 at [300, 600) and verify a 300-byte entry reuses that exact span.
+    CHECK(ring.BeginConsume(&got, &gotPtr));
+    CHECK(got.modelIndex == 2 && got.offset == 300u && got.length == 300u);
+    CHECK(memcmp(gotPtr, &p2[0], 300u) == 0);
+    CHECK(!ring.Push(MakeRingMeta(6, 6u, 60u, 6u), &p5[0], 1u));
+    CHECK(ring.FinishConsume());
+    FillPattern(&p6, 300u, 6u);
+    CHECK(ring.Push(MakeRingMeta(6, 6u, 60u, 6u), &p6[0], 300u));
+    CHECK(!ring.Push(MakeRingMeta(7, 7u, 70u, 7u), &p5[0], 1u));
+
+    // Consuming entry 3 crosses the wrap boundary back to offset 0 and reopens tail space.
+    CHECK(ring.BeginConsume(&got, &gotPtr));
+    CHECK(got.modelIndex == 3 && got.offset == 600u && got.length == 300u);
+    CHECK(memcmp(gotPtr, &p3[0], 300u) == 0);
+    CHECK(ring.FinishConsume());
+    FillPattern(&p7, 424u, 7u);
+    CHECK(ring.Push(MakeRingMeta(7, 7u, 70u, 7u), &p7[0], 424u));
+    CHECK(ring.UsedBytes() == 1024u);
+
+    // Drain entries 4..7 in FIFO order and verify every byte and metadata field.
+    const std::vector<uint8_t> *expectedPayloads[4] = {&p4, &p5, &p6, &p7};
+    const int expectedModels[4] = {4, 5, 6, 7};
+    const uint32_t expectedOffsets[4] = {0u, 250u, 300u, 600u};
+    for (int i = 0; i < 4; i++) {
+        CHECK(ring.BeginConsume(&got, &gotPtr));
+        CHECK(got.modelIndex == expectedModels[i] && got.offset == expectedOffsets[i] &&
+              got.length == (uint32_t)expectedPayloads[i]->size());
+        CHECK(memcmp(gotPtr, &(*expectedPayloads[i])[0], expectedPayloads[i]->size()) == 0);
+        CHECK(ring.FinishConsume());
+    }
+    CHECK(ring.Count() == 0u && ring.UsedBytes() == 0u);
+
+    // Empty ring resets write cursor to 0 so a full-capacity payload fits cleanly.
+    std::vector<uint8_t> full;
+    FillPattern(&full, 1024u, 11u);
+    CHECK(ring.Push(MakeRingMeta(11, 11u, 110u, 11u), &full[0], 1024u));
+    CHECK(ring.BeginConsume(&got, &gotPtr));
+    CHECK(got.offset == 0u && got.length == 1024u && memcmp(gotPtr, &full[0], 1024u) == 0);
+    CHECK(ring.FinishConsume());
+
+    // Enforcing the 256-slot limit drops extra tiny entries even with free byte space.
+    uint8_t tiny[2] = {0xaa, 0x55};
+    for (uint32_t i = 0; i < PORT_GEOCACHE_QUEUE_CAPACITY; i++)
+        CHECK(ring.Push(MakeRingMeta((int)i, i, i, 1u), tiny, sizeof(tiny)));
+    CHECK(!ring.Push(MakeRingMeta(999, 999u, 999u, 1u), tiny, sizeof(tiny)));
+    CHECK(ring.BeginConsume(&got, &gotPtr) && ring.FinishConsume());
+    CHECK(ring.Push(MakeRingMeta(999, 999u, 999u, 1u), tiny, sizeof(tiny)));
+    ring.Reset();
+    CHECK(ring.Count() == 0u && ring.UsedBytes() == 0u);
+
+    // Stress repeated wraparounds against a reference FIFO to confirm byte-for-byte integrity.
+    std::deque<RingRefItem> ref;
+    uint32_t rng = 0x12345678u;
+    for (int step = 0; step < 2000; step++) {
+        rng = rng * 1664525u + 1013904223u;
+        bool tryPush = ref.empty() || ((rng >> 24) & 3u) != 0u;
+        if (tryPush) {
+            uint32_t len = 1u + ((rng >> 8) % 380u);
+            RingRefItem item;
+            item.modelIndex = step;
+            FillPattern(&item.bytes, len, (uint32_t)step);
+            if (ring.Push(MakeRingMeta(step, (uint32_t)step, (uint32_t)step, 1u), &item.bytes[0], len))
+                ref.push_back(item);
+        }
+        if (!ref.empty() && (((rng >> 28) & 1u) != 0u || ring.Count() > 4u)) {
+            CHECK(ring.BeginConsume(&got, &gotPtr));
+            CHECK(got.modelIndex == ref.front().modelIndex);
+            CHECK(got.length == (uint32_t)ref.front().bytes.size());
+            CHECK(memcmp(gotPtr, &ref.front().bytes[0], ref.front().bytes.size()) == 0);
+            CHECK(ring.FinishConsume());
+            ref.pop_front();
+        }
+    }
+    while (!ref.empty()) {
+        CHECK(ring.BeginConsume(&got, &gotPtr));
+        CHECK(got.modelIndex == ref.front().modelIndex);
+        CHECK(got.length == (uint32_t)ref.front().bytes.size());
+        CHECK(memcmp(gotPtr, &ref.front().bytes[0], ref.front().bytes.size()) == 0);
+        CHECK(ring.FinishConsume());
+        ref.pop_front();
+    }
+    CHECK(ring.Count() == 0u && ring.UsedBytes() == 0u);
+}
+
+void TestCapturePauseGating()
+{
+    CHECK(PortGeoCacheCaptureAllowed(true, true, false, false, false));
+    CHECK(!PortGeoCacheCaptureAllowed(true, true, true, false, false));
+    CHECK(!PortGeoCacheCaptureAllowed(false, true, false, false, false));
+    CHECK(!PortGeoCacheCaptureAllowed(true, false, false, false, false));
+    CHECK(!PortGeoCacheCaptureAllowed(true, true, false, true, false));
+    CHECK(!PortGeoCacheCaptureAllowed(true, true, false, false, true));
+}
+
 }  // namespace
 
 int main()
@@ -897,6 +1073,8 @@ int main()
     TestEffectRecords();
     TestPayloadCorruptionAndValidation();
     TestUnlinkCrossArchiveChains();
+    TestWriteRingWraparoundFullAndInFlight();
+    TestCapturePauseGating();
     remove(CACHE_PATH);
     if (failures) {
         fprintf(stderr, "%d geocache check(s) failed\n", failures);

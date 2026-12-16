@@ -8,8 +8,10 @@
 // Capacity and batching limits for in-place texture refill.
 const uint32_t GTASA_3DS_TEXREFILL_MAX = 1024u;
 const uint32_t GTASA_3DS_TEXREFILL_SECTOR_BYTES = 2048u;
-const uint32_t GTASA_3DS_TEXREFILL_BATCH_MAX_SECTORS = 256u;
+const uint32_t GTASA_3DS_TEXREFILL_BATCH_MAX_SECTORS = 128u;
 const uint32_t GTASA_3DS_TEXREFILL_BATCH_MAX_ITEMS = 256u;
+const size_t GTASA_3DS_TEXREFILL_STAGING_BYTES =
+    (size_t)GTASA_3DS_TEXREFILL_BATCH_MAX_SECTORS * GTASA_3DS_TEXREFILL_SECTOR_BYTES;
 const uint64_t GTASA_3DS_TEXREFILL_COOLDOWN_US = 1000000ULL;
 const size_t GTASA_3DS_TEXREFILL_HEAP_RESERVE = 5u * 1024u * 1024u;
 
@@ -188,7 +190,7 @@ inline bool PortTexRefillCanStartRead(int cdStatus, size_t freeHeap, size_t read
     return PortTexRefillHeapAvailable(freeHeap) >= readBytes;
 }
 
-// Select the lowest-sector eligible entry and coalesce nearby same-image entries up to 512 KiB.
+// Select the lowest-sector eligible entry and coalesce nearby same-image entries up to 256 KiB.
 inline bool PortTexRefillBuildBatch(const PortTexRefillQueue &queue, size_t poolAvail, size_t heapAvail,
                                     PortTexRefillBatch *batch)
 {
@@ -320,6 +322,12 @@ inline size_t PortTexRefillBatchProbeBytes(const PortTexRefillBatch &batch)
             largest = batch.items[i].bytes;
     }
     return largest;
+}
+
+// Return whether the batch fits inside the preallocated reusable staging buffer.
+inline bool PortTexRefillFitsReusableStaging(const PortTexRefillBatch &batch, size_t stagingCap)
+{
+    return batch.readBytes > 0 && batch.readBytes <= stagingCap;
 }
 
 // Verify contiguous linear space exists for the batch before issuing SD reads.

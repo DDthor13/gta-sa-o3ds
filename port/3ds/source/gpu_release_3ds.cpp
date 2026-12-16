@@ -18,7 +18,15 @@ PortGpuReleaseStats stats;
 
 bool Grow()
 {
-    size_t grown = capacity ? capacity * 2 : INITIAL_CAPACITY;
+    size_t maxCapacity = ((size_t)-1) / sizeof(Release);
+    size_t grown = 0;
+    if (!capacity) {
+        grown = INITIAL_CAPACITY;
+    } else if (capacity <= maxCapacity / 2) {
+        grown = capacity * 2;
+    } else {
+        return false;
+    }
     Release *resized = (Release *)realloc(releases, grown * sizeof(Release));
     if (!resized)
         return false;
@@ -28,6 +36,38 @@ bool Grow()
 }
 
 }  // namespace
+
+bool PortGpuReleaseReserve(size_t initialCapacity)
+{
+    if (initialCapacity <= capacity)
+        return true;
+    if (initialCapacity > ((size_t)-1) / sizeof(Release))
+        return false;
+    Release *resized = (Release *)realloc(releases, initialCapacity * sizeof(Release));
+    if (!resized)
+        return false;
+    releases = resized;
+    capacity = initialCapacity;
+    return true;
+}
+
+size_t PortGpuReleaseCapacity()
+{
+    return capacity;
+}
+
+void PortGpuReleaseShutdown()
+{
+    PortGpuReleaseFrameBegin();
+    free(releases);
+    releases = NULL;
+    capacity = 0;
+    stats.pending = 0;
+    stats.pendingBytes = 0;
+    stats.peak = 0;
+    stats.peakBytes = 0;
+    stats.released = 0;
+}
 
 bool PortGpuReleaseDefer(PortGpuReleaseFunction release, void *storage, size_t bytes)
 {

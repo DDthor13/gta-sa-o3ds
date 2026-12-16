@@ -191,18 +191,21 @@ void CheckBatchCoalescingAndOffsets()
     PortTexRefillQueue *queue = new PortTexRefillQueue;
     queue->Init();
 
-    // Seed at sector 10, nearby entries within 256 sectors, one beyond gap, one in image 2.
+    // Seed at sector 10, nearby entries within 128 sectors, one beyond cap, one in image 2.
     queue->Enqueue(MakeEntry(0, (2u << 24) | 500u, 0u, 2048u));
     queue->Enqueue(MakeEntry(1, (1u << 24) | 20u, 100u, 4000u));
     queue->Enqueue(MakeEntry(2, (1u << 24) | 10u, 512u, 2000u));
-    queue->Enqueue(MakeEntry(3, (1u << 24) | 270u, 0u, 2048u));
-    queue->Enqueue(MakeEntry(4, (1u << 24) | 265u, 0u, 2048u));
+    queue->Enqueue(MakeEntry(3, (1u << 24) | 138u, 0u, 2048u));
+    queue->Enqueue(MakeEntry(4, (1u << 24) | 137u, 0u, 2048u));
 
     PortTexRefillBatch batch;
     CHECK(PortTexRefillBuildBatch(*queue, 64u * 1024u, 2u * 1024u * 1024u, &batch));
     CHECK(batch.startCdPosn == ((1u << 24) | 10u));
-    CHECK(batch.sectorCount == 256u);
-    CHECK(batch.readBytes == 256u * 2048u);
+    CHECK(batch.sectorCount == 128u);
+    CHECK(batch.readBytes == 128u * 2048u);
+    CHECK(batch.readBytes == GTASA_3DS_TEXREFILL_STAGING_BYTES);
+    CHECK(PortTexRefillFitsReusableStaging(batch, GTASA_3DS_TEXREFILL_STAGING_BYTES));
+    CHECK(!PortTexRefillFitsReusableStaging(batch, 0u));
     CHECK(batch.count == 3u);
 
     size_t offset = 0;
@@ -211,9 +214,9 @@ void CheckBatchCoalescingAndOffsets()
     CHECK(PortTexRefillItemOffset(batch, queue->entries[1], &offset));
     CHECK(offset == 10u * 2048u + 100u);
     CHECK(PortTexRefillItemOffset(batch, queue->entries[4], &offset));
-    CHECK(offset == 255u * 2048u);
+    CHECK(offset == 127u * 2048u);
 
-    // Entries outside the coalesced image or span fail offset checks cleanly.
+    // Entries outside the coalesced image or 128-sector span fail offset checks cleanly.
     CHECK(!PortTexRefillItemOffset(batch, queue->entries[0], &offset));
     CHECK(!PortTexRefillItemOffset(batch, queue->entries[3], &offset));
 
@@ -225,15 +228,31 @@ void CheckBatchCoalescingAndOffsets()
     CHECK(batch.count == 1u);
     CHECK(batch.items[0].raster == &gSlotRasters[11]);
     CHECK(batch.sectorCount == 4u);
+    CHECK(PortTexRefillFitsReusableStaging(batch, GTASA_3DS_TEXREFILL_STAGING_BYTES));
+
+    // Allow a single 512x512 ETC1A4 entry exceeding 256 KiB without pulling nearby entries.
+    const uint32_t etc1a4MipBytes = 349504u;
+    queue->Init();
+    queue->Enqueue(MakeEntry(12, (1u << 24) | 10u, 0u, etc1a4MipBytes));
+    queue->Enqueue(MakeEntry(13, (1u << 24) | 185u, 0u, 2048u));
+    CHECK(PortTexRefillBuildBatch(*queue, 512u * 1024u, 2u * 1024u * 1024u, &batch));
+    CHECK(batch.count == 1u);
+    CHECK(batch.sectorCount == 171u);
+    CHECK(batch.readBytes == 171u * 2048u);
+    CHECK(!PortTexRefillFitsReusableStaging(batch, GTASA_3DS_TEXREFILL_STAGING_BYTES));
+    CHECK(PortTexRefillPoolTargetBytes(*queue, 64u * 1024u, 2u * 1024u * 1024u) == 0u);
+    queue->RemoveSlot(1u, NULL, NULL);
+    CHECK(PortTexRefillPoolTargetBytes(*queue, 64u * 1024u, 2u * 1024u * 1024u) == etc1a4MipBytes);
 
     // Allow a single entry exceeding 512 KiB without pulling additional entries.
     queue->Init();
-    queue->Enqueue(MakeEntry(12, (1u << 24) | 10u, 0u, 600u * 1024u));
-    queue->Enqueue(MakeEntry(13, (1u << 24) | 320u, 0u, 2048u));
+    queue->Enqueue(MakeEntry(14, (1u << 24) | 10u, 0u, 600u * 1024u));
+    queue->Enqueue(MakeEntry(15, (1u << 24) | 320u, 0u, 2048u));
     CHECK(PortTexRefillBuildBatch(*queue, 1024u * 1024u, 2u * 1024u * 1024u, &batch));
     CHECK(batch.count == 1u);
     CHECK(batch.sectorCount == 300u);
     CHECK(batch.readBytes == 600u * 1024u);
+    CHECK(!PortTexRefillFitsReusableStaging(batch, GTASA_3DS_TEXREFILL_STAGING_BYTES));
 
     delete queue;
 }
@@ -277,6 +296,11 @@ void CheckGatingAndBudget()
     CHECK(PortTexRefillPoolTargetBytes(*queue, 4096u, 8192u) == 8192u);
     CHECK(PortTexRefillPoolTargetBytes(*queue, 4096u, 65536u) == 40960u);
     CHECK(PortTexRefillPoolTargetBytes(*queue, 8192u, 65536u) == 0u);
+    // Multi-item pool target caps at the 256 KiB batch staging budget.
+    queue->Init();
+    queue->Enqueue(MakeEntry(0, (1u << 24) | 10u, 0u, 160u * 1024u));
+    queue->Enqueue(MakeEntry(1, (1u << 24) | 100u, 0u, 160u * 1024u));
+    CHECK(PortTexRefillPoolTargetBytes(*queue, 64u * 1024u, 1024u * 1024u) == GTASA_3DS_TEXREFILL_STAGING_BYTES);
     delete queue;
 }
 

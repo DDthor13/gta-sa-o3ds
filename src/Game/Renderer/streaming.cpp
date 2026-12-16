@@ -137,7 +137,11 @@ void EmptyStreamingFunction3() // real name unknown: an empty function nothing c
 #include "repeatable_3ds.h"
 #include "texrefill_3ds.h"
 
+void PortDiagEvent(const char *event, const char *detail);
+
 static PortStreamPurgeState gPurgeState;
+static unsigned int gHeapGuardFrames;
+static bool gHeapCapturePaused;
 #endif
 
 // The numbers left bare in this file (#4452) are Android's literals too: model ids in the tables below, one-off timings
@@ -355,6 +359,8 @@ void CStreaming::Shutdown()
     PortGeoCacheShutdown();
     PortTexCacheShutdown();
     PortStreamPurgeReset(&gPurgeState);
+    gHeapGuardFrames = 0u;
+    gHeapCapturePaused = false;
     if (ms_pStreamingBuffer[0])
         PortMemoryStreamingBufferFree(2 * ms_streamingBufferSize * CDSTREAM_SECTOR_SIZE);
 #endif
@@ -405,6 +411,14 @@ void CStreaming::ReInit()
         RemoveModel(i);
         CModelInfo::GetModelInfo(i)->SetModelName("");
     }
+#ifdef PLATFORM_3DS
+    gHeapGuardFrames = 0u;
+    if (gHeapCapturePaused)
+    {
+        gHeapCapturePaused = false;
+        PortGeoCacheSetCapturePaused(false);
+    }
+#endif
 }
 
 void CStreaming::UpdateMemoryUsed()
@@ -648,6 +662,7 @@ static void ReportQueue(CStreamingInfo *start, CStreamingInfo *end, int32 reques
 }
 
 static void MakeLinearSpaceFor(size_t bytes, size_t probeBytes = 0);
+static void GuardHeapHeadroom();
 
 // Keep requested entries queued while a dependency loads and clear once finished.
 static bool IsStatusLoading(int32 status)
@@ -800,6 +815,7 @@ void CStreaming::Update()
         PortTexCacheNotePressure();
         MakeLinearSpaceFor(shortfall, probeBytes);
     }
+    GuardHeapHeadroom();
 #endif
     LoadRequestedModels();
 #ifdef PLATFORM_3DS
@@ -1275,12 +1291,12 @@ static void MakeTexturePoolSpaceFor(size_t bytes)
     }
 }
 
-static bool EvictLeastUsedModelForLinear(void *)
+static bool EvictLeastUsedModelForMemory(void *)
 {
     return CStreaming::RemoveLeastUsedModel(STRFLAG_LOADSCENE);
 }
 
-static bool ReleaseDeferredForLinear(void *)
+static bool ReleaseDeferredForMemory(void *)
 {
     return PortRenderReleaseDeferred();
 }
@@ -1288,7 +1304,27 @@ static bool ReleaseDeferredForLinear(void *)
 // Evict LRU assets until linear room and contiguous allocation satisfy the demand.
 static void MakeLinearSpaceFor(size_t bytes, size_t probeBytes)
 {
-    PortMemoryRecoverLinearSpace(bytes, probeBytes, EvictLeastUsedModelForLinear, ReleaseDeferredForLinear, NULL);
+    PortMemoryRecoverLinearSpace(bytes, probeBytes, EvictLeastUsedModelForMemory, ReleaseDeferredForMemory, NULL);
+}
+
+// Check sbrk heap headroom periodically so mallinfo adds no per-frame cost.
+static void GuardHeapHeadroom()
+{
+    static const unsigned int HEAP_GUARD_INTERVAL_FRAMES = 30u;
+    if (++gHeapGuardFrames < HEAP_GUARD_INTERVAL_FRAMES)
+        return;
+    gHeapGuardFrames = 0u;
+
+    bool wasPaused = gHeapCapturePaused;
+    PortMemoryRecoverHeapHeadroom(&gHeapCapturePaused, EvictLeastUsedModelForMemory, ReleaseDeferredForMemory, NULL);
+    if (gHeapCapturePaused != wasPaused)
+    {
+        PortGeoCacheSetCapturePaused(gHeapCapturePaused);
+        char detail[96];
+        snprintf(detail, sizeof(detail), "headroom geocache=%s unclaimed=%lu",
+                 gHeapCapturePaused ? "paused" : "resumed", (unsigned long)PortMemoryHeapUnclaimed());
+        PortDiagEvent("memory heap", detail);
+    }
 }
 #endif
 

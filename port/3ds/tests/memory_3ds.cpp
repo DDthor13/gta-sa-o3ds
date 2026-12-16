@@ -531,6 +531,189 @@ void TestLinearFragmentationRecovery()
     fakeLinearFree = 60 * 1024 * 1024;
 }
 
+struct HeapRecoverySim {
+    size_t unclaimed;
+    size_t trimGain;
+    size_t trimGainPerEvict;
+    size_t pendingTrimGain;
+    unsigned int evictBudget;
+    unsigned int evicts;
+    unsigned int flushes;
+    unsigned int trims;
+};
+
+HeapRecoverySim *activeHeapSim;
+
+size_t FakeHeapUnclaimed()
+{
+    return activeHeapSim ? activeHeapSim->unclaimed : 0;
+}
+
+bool FakeHeapTrim()
+{
+    if (!activeHeapSim)
+        return false;
+    activeHeapSim->trims++;
+    if (activeHeapSim->pendingTrimGain > 0) {
+        activeHeapSim->unclaimed += activeHeapSim->pendingTrimGain;
+        activeHeapSim->pendingTrimGain = 0;
+        return true;
+    }
+    if (activeHeapSim->trimGain > 0) {
+        activeHeapSim->unclaimed += activeHeapSim->trimGain;
+        activeHeapSim->trimGain = 0;
+        return true;
+    }
+    return false;
+}
+
+bool FakeHeapEvictOne(void *user)
+{
+    HeapRecoverySim *sim = (HeapRecoverySim *)user;
+    if (sim->evicts >= sim->evictBudget)
+        return false;
+    sim->evicts++;
+    sim->pendingTrimGain += sim->trimGainPerEvict;
+    return true;
+}
+
+bool FakeHeapReleaseDeferred(void *user)
+{
+    HeapRecoverySim *sim = (HeapRecoverySim *)user;
+    sim->flushes++;
+    return true;
+}
+
+// Verify unclaimed sbrk ceiling math, hysteresis thresholds, trim-only, and bounded eviction recovery.
+void TestHeapHeadroomRecovery()
+{
+    CHECK(GTASA_3DS_HEAP_HEADROOM_LOW == 3u * 1024u * 1024u);
+    CHECK(GTASA_3DS_HEAP_HEADROOM_RESUME == 4u * 1024u * 1024u);
+    CHECK(GTASA_3DS_HEAP_HEADROOM_RESUME > GTASA_3DS_HEAP_HEADROOM_LOW);
+
+    // Default host queries subtract main stack and arena from heapSize and leave trim inactive.
+    CHECK(PortMemoryHeapUnclaimed() == 55u * 1024u * 1024u);
+    static unsigned char fakeStack[STACK_BYTES];
+    portMainStackBottom = fakeStack;
+    portMainStackTop = fakeStack + sizeof(fakeStack);
+    CHECK(PortMemoryHeapUnclaimed() == 55u * 1024u * 1024u - STACK_BYTES);
+    portMainStackBottom = NULL;
+    portMainStackTop = NULL;
+    CHECK(!PortMemoryHeapTrim());
+
+    HeapRecoverySim sim;
+    activeHeapSim = &sim;
+    PortMemorySetHostHeapUnclaimed(FakeHeapUnclaimed);
+    PortMemorySetHostHeapTrim(FakeHeapTrim);
+
+    // Normal headroom at or above resume threshold stays unpaused with zero recovery work.
+    memset(&sim, 0, sizeof(sim));
+    sim.unclaimed = 8u * 1024u * 1024u;
+    sim.evictBudget = 32u;
+    bool paused = false;
+    CHECK(!PortMemoryRecoverHeapHeadroom(&paused, FakeHeapEvictOne, FakeHeapReleaseDeferred, &sim));
+    CHECK(!paused && sim.trims == 0 && sim.evicts == 0 && sim.flushes == 0);
+
+    sim.unclaimed = GTASA_3DS_HEAP_HEADROOM_RESUME;
+    CHECK(!PortMemoryRecoverHeapHeadroom(&paused, FakeHeapEvictOne, FakeHeapReleaseDeferred, &sim));
+    CHECK(!paused && sim.trims == 0 && sim.evicts == 0 && sim.flushes == 0);
+
+    // Hysteresis band preserves capture pause state in both directions without trimming or evicting.
+    memset(&sim, 0, sizeof(sim));
+    sim.unclaimed = GTASA_3DS_HEAP_HEADROOM_LOW + 512u * 1024u;
+    sim.evictBudget = 32u;
+    paused = false;
+    CHECK(!PortMemoryRecoverHeapHeadroom(&paused, FakeHeapEvictOne, FakeHeapReleaseDeferred, &sim));
+    CHECK(!paused && sim.trims == 0 && sim.evicts == 0 && sim.flushes == 0);
+
+    paused = true;
+    CHECK(!PortMemoryRecoverHeapHeadroom(&paused, FakeHeapEvictOne, FakeHeapReleaseDeferred, &sim));
+    CHECK(paused && sim.trims == 0 && sim.evicts == 0 && sim.flushes == 0);
+
+    sim.unclaimed = GTASA_3DS_HEAP_HEADROOM_LOW;
+    CHECK(!PortMemoryRecoverHeapHeadroom(&paused, FakeHeapEvictOne, FakeHeapReleaseDeferred, &sim));
+    CHECK(paused && sim.trims == 0 && sim.evicts == 0 && sim.flushes == 0);
+
+    sim.unclaimed = GTASA_3DS_HEAP_HEADROOM_RESUME - 1u;
+    CHECK(!PortMemoryRecoverHeapHeadroom(&paused, FakeHeapEvictOne, FakeHeapReleaseDeferred, &sim));
+    CHECK(paused && sim.trims == 0 && sim.evicts == 0 && sim.flushes == 0);
+
+    // Low headroom recoverable by heap trim alone pauses capture without evicting resident models.
+    memset(&sim, 0, sizeof(sim));
+    sim.unclaimed = 2u * 1024u * 1024u + 512u * 1024u;
+    sim.trimGain = 1024u * 1024u;
+    sim.evictBudget = 32u;
+    paused = false;
+    CHECK(PortMemoryRecoverHeapHeadroom(&paused, FakeHeapEvictOne, FakeHeapReleaseDeferred, &sim));
+    CHECK(paused);
+    CHECK(sim.unclaimed == 3u * 1024u * 1024u + 512u * 1024u);
+    CHECK(sim.trims == 1u && sim.evicts == 0u && sim.flushes == 0u);
+
+    // Exact byte below low watermark triggers pause and trim recovery.
+    memset(&sim, 0, sizeof(sim));
+    sim.unclaimed = GTASA_3DS_HEAP_HEADROOM_LOW - 1u;
+    sim.trimGain = 4096u;
+    sim.evictBudget = 16u;
+    paused = false;
+    CHECK(PortMemoryRecoverHeapHeadroom(&paused, FakeHeapEvictOne, FakeHeapReleaseDeferred, &sim));
+    CHECK(paused && sim.trims == 1u && sim.evicts == 0u && sim.flushes == 0u);
+
+    // Insufficient initial trim runs batched LRU evictions with deferred flushes and trims until recovered.
+    memset(&sim, 0, sizeof(sim));
+    sim.unclaimed = 2u * 1024u * 1024u;
+    sim.trimGain = 256u * 1024u;
+    sim.trimGainPerEvict = 128u * 1024u;
+    sim.evictBudget = 40u;
+    paused = false;
+    CHECK(PortMemoryRecoverHeapHeadroom(&paused, FakeHeapEvictOne, FakeHeapReleaseDeferred, &sim));
+    CHECK(paused);
+    CHECK(sim.evicts == 8u && sim.flushes == 2u && sim.trims == 3u);
+    CHECK(sim.unclaimed == 3u * 1024u * 1024u + 256u * 1024u);
+
+    // Evictor running dry mid-batch flushes and trims the trailing partial eviction batch.
+    memset(&sim, 0, sizeof(sim));
+    sim.unclaimed = 2u * 1024u * 1024u + 768u * 1024u;
+    sim.trimGainPerEvict = 256u * 1024u;
+    sim.evictBudget = 2u;
+    paused = false;
+    CHECK(PortMemoryRecoverHeapHeadroom(&paused, FakeHeapEvictOne, FakeHeapReleaseDeferred, &sim));
+    CHECK(paused);
+    CHECK(sim.evicts == 2u && sim.flushes == 1u && sim.trims == 2u);
+    CHECK(sim.unclaimed == 3u * 1024u * 1024u + 256u * 1024u);
+
+    // Pinned sbrk heap stops after 16 bounded evictions across four flush-and-trim batches.
+    memset(&sim, 0, sizeof(sim));
+    sim.unclaimed = 1024u * 1024u + 512u * 1024u;
+    sim.evictBudget = 100u;
+    paused = false;
+    CHECK(PortMemoryRecoverHeapHeadroom(&paused, FakeHeapEvictOne, FakeHeapReleaseDeferred, &sim));
+    CHECK(paused);
+    CHECK(sim.evicts == 16u && sim.flushes == 4u && sim.trims == 5u);
+    CHECK(sim.unclaimed == 1024u * 1024u + 512u * 1024u);
+
+    // Capture stays paused inside hysteresis zone and resumes once unclaimed reaches 4 MiB.
+    sim.evicts = 0u;
+    sim.flushes = 0u;
+    sim.trims = 0u;
+    sim.unclaimed = 3u * 1024u * 1024u + 768u * 1024u;
+    CHECK(!PortMemoryRecoverHeapHeadroom(&paused, FakeHeapEvictOne, FakeHeapReleaseDeferred, &sim));
+    CHECK(paused && sim.trims == 0u && sim.evicts == 0u && sim.flushes == 0u);
+
+    sim.unclaimed = GTASA_3DS_HEAP_HEADROOM_RESUME;
+    CHECK(!PortMemoryRecoverHeapHeadroom(&paused, FakeHeapEvictOne, FakeHeapReleaseDeferred, &sim));
+    CHECK(!paused && sim.trims == 0u && sim.evicts == 0u && sim.flushes == 0u);
+
+    // Null output state and null callbacks run trim safely without dereferencing null pointers.
+    memset(&sim, 0, sizeof(sim));
+    sim.unclaimed = 2u * 1024u * 1024u;
+    CHECK(PortMemoryRecoverHeapHeadroom(NULL, NULL, NULL, NULL));
+    CHECK(sim.trims == 1u && sim.evicts == 0u && sim.flushes == 0u);
+
+    PortMemorySetHostHeapUnclaimed(NULL);
+    PortMemorySetHostHeapTrim(NULL);
+    activeHeapSim = NULL;
+}
+
 // Verify newlib stdio and tzset allocations free cleanly via _free_r
 void TestNewlibFreeR()
 {
@@ -610,6 +793,7 @@ int main()
     TestTexturePool();
     TestLinearRoom();
     TestLinearFragmentationRecovery();
+    TestHeapHeadroomRecovery();
     TestAllocator();
     TestNewlibFreeR();
     TestMainWatermark();

@@ -46,6 +46,7 @@ std::vector<unsigned char> gPackImage;
 // Configurable allocator stub to inject transient and sustained OOM conditions.
 size_t gMallocSizeLimit = 0;
 int gMallocFailCountdown = 0;
+int gMallocFailOnCall = 0;
 bool gMallocFailAll = false;
 int gLiveAllocs = 0;
 int gMallocCalls = 0;
@@ -69,6 +70,7 @@ void ResetStubs()
     gPackImage.clear();
     gMallocSizeLimit = 0;
     gMallocFailCountdown = 0;
+    gMallocFailOnCall = 0;
     gMallocFailAll = false;
     gLiveAllocs = 0;
     gMallocCalls = 0;
@@ -129,16 +131,17 @@ void PopulateBank(std::vector<unsigned char> &pack, UInt32 offset, const unsigne
         memcpy(&pack[offset + sizeof(tBankHeader) + size0], sound1, size1);
 }
 
-void SetupStandardConfig(UInt32 bank0Offset, UInt32 bank0Bytes, UInt32 bank1Offset, UInt32 bank1Bytes)
+void SetupConfigWithSlotBytes(UInt32 slotBytes, UInt32 bank0Offset, UInt32 bank0Bytes, UInt32 bank1Offset,
+                              UInt32 bank1Bytes)
 {
-    // Build BANKSLOT.DAT with 4 slots holding up to 64 KiB each.
+    // Build BANKSLOT.DAT with 4 slots of the requested SRAM capacity each.
     const Int16 slotCount = 4;
     std::vector<unsigned char> slotFile(sizeof(Int16) + slotCount * sizeof(tBankSlot), 0);
     memcpy(&slotFile[0], &slotCount, sizeof(Int16));
     tBankSlot *slots = (tBankSlot *)&slotFile[sizeof(Int16)];
     for (int i = 0; i < slotCount; i++)
     {
-        slots[i].NumBytes = 65536;
+        slots[i].NumBytes = slotBytes;
         slots[i].Bank = -1;
         slots[i].NumSounds = -1;
     }
@@ -162,6 +165,11 @@ void SetupStandardConfig(UInt32 bank0Offset, UInt32 bank0Bytes, UInt32 bank1Offs
     AddFakeFile("AUDIO\\CONFIG\\PAKFILES.DAT", &pak, sizeof(pak));
 }
 
+void SetupStandardConfig(UInt32 bank0Offset, UInt32 bank0Bytes, UInt32 bank1Offset, UInt32 bank1Bytes)
+{
+    SetupConfigWithSlotBytes(65536, bank0Offset, bank0Bytes, bank1Offset, bank1Bytes);
+}
+
 bool HasDiagSubstring(const char *needle)
 {
     for (size_t i = 0; i < gDiagEvents.size(); i++)
@@ -182,6 +190,10 @@ public:
     const tBankRequest &RequestAt(int index) const { return field_24[index]; }
     UInt8 RetriesAt(int index) const { return m_RequestRetries[index]; }
     UInt8 CooldownAt(int index) const { return m_RequestCooldown[index]; }
+    void *ReadScratch() const { return m_pReadScratch; }
+    UInt32 ReadScratchSize() const { return m_nReadScratchSize; }
+    Bool8 ScratchInUse() const { return m_bReadScratchInUse; }
+    void SetScratchInUse(Bool8 inUse) { m_bReadScratchInUse = inUse; }
 
     int CountRequestsWithStatus(int32 status) const
     {
@@ -233,6 +245,16 @@ void StepLoader(TestBankLoader &loader)
     loader.readAudioStreams();
 }
 
+// Fail only the startup scratch allocation so fallback Malloc OOM paths can run.
+bool InitWithoutScratch(TestBankLoader &loader)
+{
+    gMallocCalls = 0;
+    gMallocFailOnCall = 2;
+    bool ok = loader.Initialise();
+    gMallocFailOnCall = 0;
+    return ok;
+}
+
 void TestFullBankNormalAndTransientOom()
 {
     ResetStubs();
@@ -242,7 +264,8 @@ void TestFullBankNormalAndTransientOom()
     SetupStandardConfig(777, 1024, 20000, 1024);
 
     TestBankLoader loader;
-    CHECK(loader.Initialise() == true);
+    CHECK(InitWithoutScratch(loader) == true);
+    CHECK(loader.ReadScratch() == NULL);
     CHECK(gLiveAllocs == 1);
 
     // Fail the first two temp buffer allocations to simulate transient OOM.
@@ -325,7 +348,7 @@ void TestFullBankSustainedOomCancelsCleanly()
     SetupStandardConfig(500, 1024, 16384, 512);
 
     TestBankLoader loader;
-    CHECK(loader.Initialise() == true);
+    CHECK(InitWithoutScratch(loader) == true);
 
     // Preload Bank 1 into slot 0 before injecting sustained OOM for Bank 0.
     loader.LoadSoundBank(1, 0);
@@ -373,7 +396,7 @@ void TestOtherSlotsProceedWhileSameSlotPreservesOrder()
     SetupStandardConfig(100, 32768, 49152, 512);
 
     TestBankLoader loader;
-    CHECK(loader.Initialise() == true);
+    CHECK(InitWithoutScratch(loader) == true);
 
     // Cap allocations at 16 KiB so Bank 0 fails while Bank 1 fits.
     gMallocSizeLimit = 16384;
@@ -418,7 +441,7 @@ void TestSingleSoundPhase1AndPhase2OomRecovery()
     SetupStandardConfig(333, 7000, 32768, 1024);
 
     TestBankLoader loader;
-    CHECK(loader.Initialise() == true);
+    CHECK(InitWithoutScratch(loader) == true);
 
     // Phase 1 OOM on header read, then Phase 2 OOM on sound payload read.
     gMallocFailCountdown = 1;
@@ -507,13 +530,18 @@ void TestCdStreamReadFailureAndReadErrorRecovery()
 
     TestBankLoader loader;
     CHECK(loader.Initialise() == true);
+    CHECK(loader.ReadScratch() != NULL);
+    CHECK(gLiveAllocs == 2);
+    gMallocCalls = 0;
 
-    // Inject CdStreamRead returning 0; buffer must be freed immediately and retried.
+    // Inject CdStreamRead returning 0; scratch must be released immediately and retried.
     gCdFailCountdown = 2;
     gCdBusyOnFail = true;
     loader.LoadSoundBank(0, 0);
     loader.readAudioStreams();
-    CHECK(gLiveAllocs == 1);
+    CHECK(gLiveAllocs == 2);
+    CHECK(gMallocCalls == 0);
+    CHECK(!loader.ScratchInUse());
     int idx = loader.FindRequest(0, 0, -1);
     CHECK(idx >= 0);
     if (idx >= 0)
@@ -536,12 +564,14 @@ void TestCdStreamReadFailureAndReadErrorRecovery()
             break;
     }
     CHECK(idx >= 0 && loader.RequestAt(idx).Status == BANK_REQUEST_READING);
+    CHECK(loader.ScratchInUse() == true);
 
-    // Read completes with CDSTREAM_STATUS_READ_ERROR: must free buffer and roll back to WAITING.
+    // Read completes with CDSTREAM_STATUS_READ_ERROR: must release scratch and roll back to WAITING.
     CompletePendingCdRead();
     CHECK(gCdStatus == CDSTREAM_STATUS_READ_ERROR);
     loader.readAudioStreams();
-    CHECK(gLiveAllocs == 1);
+    CHECK(gLiveAllocs == 2);
+    CHECK(!loader.ScratchInUse());
     CHECK(!loader.IsSoundBankLoaded(0, 0));
     if (idx >= 0)
     {
@@ -554,7 +584,9 @@ void TestCdStreamReadFailureAndReadErrorRecovery()
         StepLoader(loader);
     CHECK(loader.IsSoundBankLoaded(0, 0) == true);
     CHECK(loader.PendingCount() == 0);
-    CHECK(gLiveAllocs == 1);
+    CHECK(gLiveAllocs == 2);
+    CHECK(gMallocCalls == 0);
+    CHECK(!loader.ScratchInUse());
 
     // Exercise CdStreamRead returning 0 and read error during single-sound phase 2.
     loader.LoadSound(0, 1, 1);
@@ -563,7 +595,8 @@ void TestCdStreamReadFailureAndReadErrorRecovery()
     CHECK(sndIdx >= 0);
     gCdFailCountdown = 1;
     StepLoader(loader);
-    CHECK(gLiveAllocs == 1);
+    CHECK(gLiveAllocs == 2);
+    CHECK(!loader.ScratchInUse());
     if (sndIdx >= 0)
     {
         CHECK(loader.RequestAt(sndIdx).Status == BANK_REQUEST_WAITING_SOUND);
@@ -582,7 +615,8 @@ void TestCdStreamReadFailureAndReadErrorRecovery()
     CHECK(sndIdx >= 0 && loader.RequestAt(sndIdx).Status == BANK_REQUEST_READING_SOUND);
     CompletePendingCdRead();
     loader.readAudioStreams();
-    CHECK(gLiveAllocs == 1);
+    CHECK(gLiveAllocs == 2);
+    CHECK(!loader.ScratchInUse());
     CHECK(!loader.IsSoundLoaded(0, 1, 1));
     if (sndIdx >= 0)
         CHECK(loader.RequestAt(sndIdx).Status == BANK_REQUEST_WAITING_SOUND);
@@ -592,7 +626,9 @@ void TestCdStreamReadFailureAndReadErrorRecovery()
         StepLoader(loader);
     CHECK(loader.IsSoundLoaded(0, 1, 1) == true);
     CHECK(loader.PendingCount() == 0);
-    CHECK(gLiveAllocs == 1);
+    CHECK(gLiveAllocs == 2);
+    CHECK(gMallocCalls == 0);
+    CHECK(!loader.ScratchInUse());
 }
 
 void TestDefensiveCompletionGuards()
@@ -618,13 +654,18 @@ void TestDefensiveCompletionGuards()
     void *dummyBuf3 = CMemoryMgr::Malloc(4096, 0);
     loader.InjectRequest(3, BANK_REQUEST_READING, 0, 3, -1, dummyBuf3, (char *)dummyBuf3, loader.SlotPtr(3),
                          0x10000000u);
+    // Case E: BANK_REQUEST_READING holding the reusable scratch buffer with NULL pBankSlot.
+    loader.SetScratchInUse(true);
+    loader.InjectRequest(4, BANK_REQUEST_READING, 0, 1, -1, loader.ReadScratch(), (char *)loader.ReadScratch(), NULL,
+                         512);
 
     gCdStatus = 0;
     loader.readAudioStreams();
 
     CHECK(loader.PendingCount() == 0);
     CHECK(loader.CountRequestsWithStatus(BANK_REQUEST_FREE) == BANK_MAX_REQUESTS);
-    CHECK(gLiveAllocs == 1);
+    CHECK(gLiveAllocs == 2);
+    CHECK(!loader.ScratchInUse());
     CHECK(!loader.IsSoundBankLoaded(0, 0));
     CHECK(!loader.IsSoundBankLoaded(0, 1));
     CHECK(!loader.IsSoundLoaded(0, 0, 2));
@@ -652,7 +693,7 @@ void TestRingWraparoundAndInitOom()
 
     // Now test ring wraparound past a stuck retrying request at index 0.
     TestBankLoader loader;
-    CHECK(loader.Initialise() == true);
+    CHECK(InitWithoutScratch(loader) == true);
 
     gMallocSizeLimit = 16384;
     loader.LoadSoundBank(0, 0);
@@ -682,6 +723,197 @@ void TestRingWraparoundAndInitOom()
     CHECK(gLiveAllocs == 1);
 }
 
+void TestScratchBufferReuseAndDestructor()
+{
+    ResetStubs();
+    // Size bank 0 so NumSectors is exactly 128 sectors (256 KiB).
+    const UInt32 exactBankBytes = 126u * 2048u - (UInt32)sizeof(tBankHeader);
+    const UInt32 exactS0Bytes = exactBankBytes / 2;
+    const UInt32 exactS1Bytes = exactBankBytes - exactS0Bytes;
+    std::vector<unsigned char> exactS0(exactS0Bytes, 0x2A);
+    std::vector<unsigned char> exactS1(exactS1Bytes, 0x5C);
+    std::vector<unsigned char> smallS0(512, 0x91);
+    std::vector<unsigned char> smallS1(1536, 0xE7);
+    PopulateBank(gPackImage, 2048, &exactS0[0], exactS0Bytes, &exactS1[0], exactS1Bytes);
+    PopulateBank(gPackImage, 270336, &smallS0[0], (UInt32)smallS0.size(), &smallS1[0], (UInt32)smallS1.size());
+    SetupConfigWithSlotBytes(327680, 2048, exactBankBytes, 270336, (UInt32)(smallS0.size() + smallS1.size()));
+
+    {
+        TestBankLoader loader;
+        CHECK(loader.Initialise() == true);
+        CHECK(loader.ReadScratch() != NULL);
+        CHECK(loader.ReadScratchSize() == BANK_READ_SCRATCH_BYTES);
+        CHECK(!loader.ScratchInUse());
+        CHECK(gLiveAllocs == 2);
+
+        gMallocCalls = 0;
+
+        // Small full bank reuses the preallocated scratch buffer with zero Malloc calls.
+        loader.LoadSoundBank(1, 0);
+        loader.readAudioStreams();
+        int idx = loader.FindRequest(1, 0, -1);
+        CHECK(idx >= 0);
+        if (idx >= 0)
+        {
+            CHECK(loader.RequestAt(idx).Status == BANK_REQUEST_READING);
+            CHECK(loader.RequestAt(idx).pBuffer == loader.ReadScratch());
+        }
+        CHECK(loader.ScratchInUse() == true);
+        CHECK(gMallocCalls == 0);
+        CHECK(gLiveAllocs == 2);
+
+        StepLoader(loader);
+        CHECK(loader.IsSoundBankLoaded(1, 0) == true);
+        CHECK(!loader.ScratchInUse());
+        CHECK(gMallocCalls == 0);
+        CHECK(gLiveAllocs == 2);
+
+        // Lone sound Phase 1 and Phase 2 both reuse the same scratch buffer.
+        loader.LoadSound(1, 1, 1);
+        loader.readAudioStreams();
+        int sndIdx = loader.FindRequest(1, 1, 1);
+        CHECK(sndIdx >= 0);
+        if (sndIdx >= 0)
+            CHECK(loader.RequestAt(sndIdx).pBuffer == loader.ReadScratch());
+        CHECK(loader.ScratchInUse() == true);
+        CHECK(gMallocCalls == 0);
+
+        StepLoader(loader);
+        if (sndIdx >= 0)
+        {
+            CHECK(loader.RequestAt(sndIdx).Status == BANK_REQUEST_READING_SOUND);
+            CHECK(loader.RequestAt(sndIdx).pBuffer == loader.ReadScratch());
+        }
+        CHECK(loader.ScratchInUse() == true);
+        CHECK(gMallocCalls == 0);
+
+        StepLoader(loader);
+        CHECK(loader.IsSoundLoaded(1, 1, 1) == true);
+        CHECK(!loader.ScratchInUse());
+        CHECK(gMallocCalls == 0);
+        CHECK(gLiveAllocs == 2);
+
+        UInt32 numBytes = 0;
+        UInt16 freq = 0;
+        void *buf = loader.GetSoundBuffer(1, 1, &numBytes, &freq);
+        CHECK(buf != NULL && numBytes == 1536 && freq == 32000);
+        if (buf)
+            CHECK(memcmp(buf, &smallS1[0], 1536) == 0);
+
+        // Exact 256 KiB read succeeds even when all heap Malloc calls fail.
+        gMallocFailAll = true;
+        loader.LoadSoundBank(0, 2);
+        loader.readAudioStreams();
+        int exactIdx = loader.FindRequest(0, 2, -1);
+        CHECK(exactIdx >= 0);
+        if (exactIdx >= 0)
+        {
+            CHECK(loader.RequestAt(exactIdx).Status == BANK_REQUEST_READING);
+            CHECK(loader.RequestAt(exactIdx).pBuffer == loader.ReadScratch());
+        }
+        CHECK(loader.ScratchInUse() == true);
+        CHECK(gMallocCalls == 0);
+
+        StepLoader(loader);
+        CHECK(loader.IsSoundBankLoaded(0, 2) == true);
+        CHECK(!loader.ScratchInUse());
+        CHECK(gMallocCalls == 0);
+        CHECK(gLiveAllocs == 2);
+
+        buf = loader.GetSoundBuffer(1, 2, &numBytes, &freq);
+        CHECK(buf != NULL && numBytes == exactS1Bytes);
+        if (buf)
+            CHECK(memcmp(buf, &exactS1[0], exactS1Bytes) == 0);
+    }
+
+    // Destructor must free both field_1c and the preallocated read scratch buffer.
+    CHECK(gLiveAllocs == 0);
+}
+
+void TestOversizedFallbackAndOom()
+{
+    ResetStubs();
+    // Bank 0 payload is 256 KiB, so header plus padding exceeds the 256 KiB scratch buffer.
+    const UInt32 bigHalf = 128u * 1024u;
+    std::vector<unsigned char> bigS0(bigHalf, 0x61);
+    std::vector<unsigned char> bigS1(bigHalf, 0x62);
+    std::vector<unsigned char> smallS0(512, 0x73);
+    std::vector<unsigned char> smallS1(512, 0x74);
+    PopulateBank(gPackImage, 0, &bigS0[0], bigHalf, &bigS1[0], bigHalf);
+    PopulateBank(gPackImage, 294912, &smallS0[0], (UInt32)smallS0.size(), &smallS1[0], (UInt32)smallS1.size());
+    SetupConfigWithSlotBytes(327680, 0, bigHalf * 2u, 294912, 1024);
+
+    {
+        TestBankLoader loader;
+        CHECK(loader.Initialise() == true);
+        CHECK(loader.ReadScratch() != NULL);
+        CHECK(gLiveAllocs == 2);
+        gMallocCalls = 0;
+
+        // Transient OOM on oversized read retries cleanly without consuming the scratch buffer.
+        gMallocFailCountdown = 1;
+        loader.LoadSoundBank(0, 0);
+        loader.readAudioStreams();
+        CHECK(gMallocCalls == 1);
+        CHECK(gCdReadCalls == 0);
+        CHECK(gLiveAllocs == 2);
+        CHECK(!loader.ScratchInUse());
+        CHECK(HasDiagSubstring("alloc failed"));
+
+        // Drain 2-frame cooldown, then fallback Malloc succeeds for the oversized bank.
+        loader.readAudioStreams();
+        loader.readAudioStreams();
+        loader.readAudioStreams();
+        CHECK(gMallocCalls == 2);
+        CHECK(gCdReadCalls == 1);
+        CHECK(gLiveAllocs == 3);
+        CHECK(!loader.ScratchInUse());
+        int idx = loader.FindRequest(0, 0, -1);
+        CHECK(idx >= 0);
+        if (idx >= 0)
+        {
+            CHECK(loader.RequestAt(idx).Status == BANK_REQUEST_READING);
+            CHECK(loader.RequestAt(idx).pBuffer != NULL);
+            CHECK(loader.RequestAt(idx).pBuffer != loader.ReadScratch());
+        }
+
+        StepLoader(loader);
+        CHECK(loader.IsSoundBankLoaded(0, 0) == true);
+        CHECK(gLiveAllocs == 2);
+        CHECK(!loader.ScratchInUse());
+
+        UInt32 numBytes = 0;
+        UInt16 freq = 0;
+        void *buf = loader.GetSoundBuffer(1, 0, &numBytes, &freq);
+        CHECK(buf != NULL && numBytes == bigHalf);
+        if (buf)
+            CHECK(memcmp(buf, &bigS1[0], bigHalf) == 0);
+
+        // Sustained OOM on an oversized bank cancels cleanly after the retry limit.
+        gMallocFailAll = true;
+        loader.LoadSoundBank(0, 1);
+        for (int t = 0; t < 600 && loader.PendingCount() > 0; t++)
+            loader.readAudioStreams();
+        CHECK(loader.PendingCount() == 0);
+        CHECK(!loader.IsSoundBankLoaded(0, 1));
+        CHECK(gLiveAllocs == 2);
+        CHECK(!loader.ScratchInUse());
+        CHECK(HasDiagSubstring("request cancelled"));
+
+        // A small bank still loads via scratch while total heap OOM persists.
+        int mallocCallsBefore = gMallocCalls;
+        loader.LoadSoundBank(1, 2);
+        StepLoader(loader);
+        StepLoader(loader);
+        CHECK(loader.IsSoundBankLoaded(1, 2) == true);
+        CHECK(gMallocCalls == mallocCallsBefore);
+        CHECK(gLiveAllocs == 2);
+        CHECK(!loader.ScratchInUse());
+    }
+
+    CHECK(gLiveAllocs == 0);
+}
+
 }  // namespace
 
 void PortDiagEvent(const char *event, const char *detail)
@@ -692,6 +924,11 @@ void PortDiagEvent(const char *event, const char *detail)
 void *CMemoryMgr::Malloc(size_t size, uint32)
 {
     gMallocCalls++;
+    if (gMallocFailOnCall > 0 && gMallocCalls == gMallocFailOnCall)
+    {
+        gMallocFailCalls++;
+        return NULL;
+    }
     if (gMallocFailAll)
     {
         gMallocFailCalls++;
@@ -830,6 +1067,8 @@ int main()
     TestCdStreamReadFailureAndReadErrorRecovery();
     TestDefensiveCompletionGuards();
     TestRingWraparoundAndInitOom();
+    TestScratchBufferReuseAndDestructor();
+    TestOversizedFallbackAndOom();
 
     if (gFailures)
         fprintf(stderr, "%d failure(s)\n", gFailures);
