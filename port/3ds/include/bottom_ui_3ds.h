@@ -13,6 +13,7 @@ int PortBottomUiGetScreenMode();
 int PortBottomUiGetTopHudMode();
 bool PortBottomUiIsDiagActive();
 void PortBottomUiResetForMenu();
+void PortBottomUiMarkDirty(void);
 
 bool PortHudShouldHideTopRadar();
 bool PortHudShouldHideTopStats();

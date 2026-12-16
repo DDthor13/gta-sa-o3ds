@@ -17,8 +17,8 @@ static bool ApproxEqual(float a, float b, float eps)
     return fabsf(a - b) <= eps;
 }
 
-// Simulate PICA200 branchless clip-space shift and pop-out clamp from the 3D vertex shaders.
-static float SimShader3DNdcShift(float w, const float stereoParams[4], bool stereoInfinity)
+// Simulate PICA200 clip-space shift and w > 0 pop-out clamp from the 3D vertex shaders.
+static float SimShader3DClipShift(float w, const float stereoParams[4], bool stereoInfinity)
 {
     float sx = stereoParams[0];
     float sy = stereoInfinity ? 0.0f : stereoParams[1];
@@ -26,10 +26,17 @@ static float SimShader3DNdcShift(float w, const float stereoParams[4], bool ster
     float sw = stereoParams[3];
     float rawClipDelta = w * sx + sy;
     float signedDelta = rawClipDelta * sw;
-    float minSignedDelta = w * sz;
-    float clampedSignedDelta = signedDelta > minSignedDelta ? signedDelta : minSignedDelta;
-    float clipDelta = clampedSignedDelta * sw;
-    return clipDelta / w;
+    if (!(0.0f >= w)) {
+        float minSignedDelta = w * sz;
+        if (minSignedDelta > signedDelta)
+            signedDelta = minSignedDelta;
+    }
+    return signedDelta * sw;
+}
+
+static float SimShader3DNdcShift(float w, const float stereoParams[4], bool stereoInfinity)
+{
+    return SimShader3DClipShift(w, stereoParams, stereoInfinity) / w;
 }
 
 // Simulate PICA200 depth recovery and stereo gate in the Im2D vertex shader.
@@ -196,6 +203,35 @@ int main()
     CHECK(ApproxEqual(SimShader3DNdcShift(30.0f, packL, true), PORT_STEREO_MAX_NDC_SHIFT, 1e-6f));
     CHECK(ApproxEqual(SimShader3DNdcShift(30.0f, packR, true), -PORT_STEREO_MAX_NDC_SHIFT, 1e-6f));
     CHECK(SimShader3DNdcShift(30.0f, packM, true) == 0.0f);
+
+    // Behind-camera vertices (w <= 0) skip pop-out clamping and preserve linear clip-space sign
+    float behindW[3] = {0.0f, -0.5f, -2.0f};
+    for (int i = 0; i < 3; i++) {
+        float w = behindW[i];
+        float expectedL = w * packL[0] + packL[1];
+        float expectedR = w * packR[0] + packR[1];
+        float actualL = SimShader3DClipShift(w, packL, false);
+        float actualR = SimShader3DClipShift(w, packR, false);
+        CHECK(actualL < 0.0f && actualR > 0.0f);
+        CHECK(ApproxEqual(actualL, expectedL, 1e-6f));
+        CHECK(ApproxEqual(actualR, expectedR, 1e-6f));
+        CHECK(SimShader3DClipShift(w, packM, false) == 0.0f);
+    }
+    // Edge spanning foreground (w = 1m) to behind camera (w = -2m) stays foreground at near clip
+    float wFront = 1.0f;
+    float wBack = -2.0f;
+    float wNear = 0.9f;
+    float clipT = (wFront - wNear) / (wFront - wBack);
+    float nearDeltaL = (1.0f - clipT) * SimShader3DClipShift(wFront, packL, false) +
+                       clipT * SimShader3DClipShift(wBack, packL, false);
+    float nearDeltaR = (1.0f - clipT) * SimShader3DClipShift(wFront, packR, false) +
+                       clipT * SimShader3DClipShift(wBack, packR, false);
+    CHECK(nearDeltaL / wNear < 0.0f && nearDeltaR / wNear > 0.0f);
+    CHECK(ApproxEqual(nearDeltaL, -nearDeltaR, 1e-6f));
+    // Skybox infinity behind camera preserves linear infinity disparity without sign inversion
+    CHECK(ApproxEqual(SimShader3DClipShift(-2.0f, packL, true), -2.0f * packL[0], 1e-6f));
+    CHECK(ApproxEqual(SimShader3DClipShift(-2.0f, packR, true), -2.0f * packR[0], 1e-6f));
+    CHECK(SimShader3DClipShift(-2.0f, packM, true) == 0.0f);
 
     // Im2D screen-depth recovery and zGate protection for HUD, flares, and offscreen bloom
     const float nearClip = 0.9f;

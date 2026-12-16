@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "platform/platform.h"
+#include "bottom_ui_3ds.h"
 #include "camera_copy_3ds.h"
 #include "command_parts_3ds.h"
 #include "counters_3ds.h"
@@ -36,6 +37,7 @@
 #include "raster_texels_3ds.h"
 #include "render_3ds.h"
 #include "render_stage_3ds.h"
+#include "skin_3ds.h"
 #include "skin_jobs_3ds.h"
 #include "skin_palette_3ds.h"
 #include "stereo_state_3ds.h"
@@ -127,6 +129,7 @@ const int DVLE_SKIN_WORLD = 0;
 const int DVLE_SKIN_PED = 1;
 const int PORT_SKIN_MAX_DIRECTIONALS = 5;
 const int VERTEX_LAYOUT_SKIN = -1;
+const int VERTEX_LAYOUT_IM2D = -2;
 const RwUInt32 WHITE_TEXTURE_SIZE = 8;
 const size_t MAX_LOCKED_TEXTURE_BYTES = GTASA_3DS_LOCKED_TEXTURE_BUDGET;
 const size_t MAX_TEXTURE_SOURCE_BYTES = GTASA_3DS_TEXTURE_CONVERSION_BUDGET;
@@ -317,7 +320,7 @@ struct NativeState {
     int stencilWriteMask;
     GPU_CULLMODE cullMode;
     const void *vertexBuffer;
-    // Active attribute layout ID, either PORT_WORLD_LAYOUT_* or VERTEX_LAYOUT_SKIN
+    // Active attribute layout ID, either PORT_WORLD_LAYOUT_* or VERTEX_LAYOUT_*
     int vertexLayout;
     RwUInt32 fogColor;
     RwUInt32 pedRimColor;
@@ -1147,6 +1150,8 @@ struct RenderContext {
     bool pedLightBound;
     bool passDiffuseEnv;
     bool infinityDepth;
+    // Per-unit texture copies avoiding in-place sampler mutation on shared RasterData.
+    C3D_Tex boundTexCopy[3];
 };
 RenderContext mainContext = {
     {&gpuCmdBuf, &gpuCmdBufOffset, &gpuCmdBufSize, GX_RESERVED_WORDS, NULL, NULL, false},
@@ -1215,7 +1220,6 @@ const u32 FAR_WORDS_PER_PROJECTION_RESERVE = 24;
 const u32 FAR_WORDS_INIT_RESERVE = 160;
 const u32 FAR_WORDS_PER_ATOMIC_FIRST_MESH = 128;
 const u32 FAR_WORDS_PER_ATOMIC_EXTRA_MESH = 88;
-const unsigned FAR_MAX_VRAM_CANDIDATES = 64;
 
 struct FarListStats {
     unsigned frames;
@@ -1250,9 +1254,6 @@ struct FarVerifyState {
     unsigned recordCount;
     unsigned drawCount;
     unsigned atomicCount;
-    RwUInt32 frameSerial;
-    unsigned vramCandidateCount;
-    RasterData *vramCandidates[FAR_MAX_VRAM_CANDIDATES];
     PortFarRecords records;
     RenderState lastRecordedState;
     u32 *farBuffer;
@@ -1299,7 +1300,7 @@ void FarBreak(FarBreakReason reason)
             DeferFarList();
         else
             FlushFarList();
-        if (reason != FAR_BREAK_DIRECT && reason != FAR_BREAK_PART && reason != FAR_BREAK_IM)
+        if (reason != FAR_BREAK_DIRECT && reason != FAR_BREAK_PART)
             RestoreFarBreakState(hadObject);
         FlushDirtyFarProjection();
     } else {
@@ -1455,7 +1456,6 @@ void StopFarVerify()
     farVerify.recordingPaused = false;
     farVerify.listActive = false;
     farVerify.projectionDirty = false;
-    farVerify.vramCandidateCount = 0;
     free(farVerify.records.storage);
     farVerify.records.storage = NULL;
     farVerify.records.capacity = 0;
@@ -2425,8 +2425,10 @@ void ReleaseTextureStorage(void *storage, size_t bytes)
         ReclaimBetweenFrames();
         return;
     }
-    if (graphicsOpen)
+    if (graphicsOpen) {
         PortDiagFailure("gpu release queue", NULL, 0);
+        DrainGxQueueNow();
+    }
     FreeTextureStorage(storage, bytes);
 }
 
@@ -2442,8 +2444,10 @@ void ReleaseVramTextureStorage(void *storage, size_t bytes)
         ReclaimBetweenFrames();
         return;
     }
-    if (graphicsOpen)
+    if (graphicsOpen) {
         PortDiagFailure("gpu release queue", NULL, 0);
+        DrainGxQueueNow();
+    }
     FreeVramTextureStorage(storage, bytes);
 }
 
@@ -2699,6 +2703,48 @@ bool PromoteVramGameTexture(RasterData *data, PendingPromoteFree *outFree)
     return true;
 }
 
+size_t ModeCameraCopyBytes(int mode)
+{
+    int srcW = PortTop2DTargetHeight(mode);
+    int srcH = PortTop2DTargetWidth(mode);
+    int texW = PortCameraCopyNextPow2(srcH);
+    int texH = PortCameraCopyNextPow2(srcW);
+    return (size_t)texW * (size_t)texH * 4u;
+}
+
+// Compute unallocated VRAM bytes still needed for mode-dependent camera copy and bloom targets.
+size_t PendingLazyVramTargetBytes()
+{
+    size_t pending = 0u;
+    if (cameraCopyEnabled) {
+        size_t needCopy = ModeCameraCopyBytes(activeTop2DMode);
+        size_t haveCopy = 0u;
+        for (RasterData *data = rasterDataHead; data; data = data->allNext) {
+            if (data->allocated && data->vram && !data->offscreenTarget &&
+                (data->cameraCopy ||
+                 (data->ownerRaster && RwRasterGetType(data->ownerRaster) == rwRASTERTYPECAMERATEXTURE))) {
+                haveCopy += data->gpuBytes;
+            }
+        }
+        if (haveCopy < needCopy)
+            pending += needCopy - haveCopy;
+    }
+    if (PortVfxGetBloom()) {
+        for (int i = 0; i < 2; i++) {
+            if (!bloomTargets[i])
+                pending += BLOOM_TARGET_BYTES;
+        }
+    }
+    return pending;
+}
+
+size_t EffectiveVramFreeForPromote()
+{
+    size_t freeBytes = vramSpaceFree();
+    size_t pending = PendingLazyVramTargetBytes();
+    return freeBytes > pending ? freeBytes - pending : 0u;
+}
+
 void PromoteVramGameTextures()
 {
     if (!vramTexEnabled || vramPendingRing.count == 0u || !gspHasGpuRight() || PortSuspendExiting())
@@ -2721,7 +2767,8 @@ void PromoteVramGameTextures()
         // Evict stale VRAM textures only when budget or reserve blocks a promotion.
         while (evictedThisFrame < PORT_VRAM_TEX_EVICT_PER_FRAME &&
                !PortVramTexShouldPromote(vramTexEnabled, true, false, false, false, false, false,
-                                         data->gpuBytes, data->vramUseHits, vramSpaceFree(), vramGameTexBytes) &&
+                                         data->gpuBytes, data->vramUseHits, EffectiveVramFreeForPromote(),
+                                         vramGameTexBytes) &&
                vramListHead &&
                PortVramTexIsStale(frameSerial, vramListHead->vramLastUsedFrame, PORT_VRAM_TEX_STALE_FRAMES)) {
             // Drain queued promotion copies and release displaced buffers before demoting stale entries.
@@ -2734,7 +2781,8 @@ void PromoteVramGameTextures()
             evictedThisFrame++;
         }
         if (!PortVramTexShouldPromote(vramTexEnabled, true, false, false, false, false, false,
-                                      data->gpuBytes, data->vramUseHits, vramSpaceFree(), vramGameTexBytes))
+                                      data->gpuBytes, data->vramUseHits, EffectiveVramFreeForPromote(),
+                                      vramGameTexBytes))
             continue;
         PendingPromoteFree displaced;
         if (!PromoteVramGameTexture(data, &displaced))
@@ -2892,10 +2940,16 @@ void WriteTexel(RasterData *data, RwUInt32 level, RwUInt32 x, RwUInt32 y, RwUInt
 // Rebinding clears the GPU texture cache while keeping bound pointers visible to ForgetBoundRaster
 void TextureContentsChanged(RenderContext &c, RasterData *data)
 {
-    if (c.native.texture == &data->texture)
+    if (c.native.texture == &data->texture) {
         c.native.textureValid = false;
-    if (c.passTexture == &data->texture)
+        if (graphicsOpen && !c.direct.active)
+            C3D_TexBind(0, &data->texture);
+    }
+    if (c.passTexture == &data->texture) {
         c.passTextureValid = false;
+        if (graphicsOpen && !c.direct.active)
+            C3D_TexBind(2, &data->texture);
+    }
 }
 
 // Morton X and Y bit masks from TiledOffset never overlap, so parts add
@@ -3982,7 +4036,7 @@ void UseProgram(RenderContext &c, ShaderProgram program)
     } else {
         C3D_BindProgram(&im2dProgram);
         SetIm2DAttributes();
-        c.native.vertexLayout = VERTEX_LAYOUT_SKIN;
+        c.native.vertexLayout = VERTEX_LAYOUT_IM2D;
     }
     c.activeProgram = program;
     c.native.fixedValid = false;
@@ -4362,6 +4416,7 @@ bool InitializeGraphics()
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &im2dProjection);
 
     SetIm2DAttributes();
+    mainContext.native.vertexLayout = VERTEX_LAYOUT_IM2D;
 
     C3D_CullFace(GPU_CULL_NONE);
     C3D_SetViewport(0, 0, topTargetWidth, topTargetHeight);
@@ -4523,6 +4578,7 @@ void ShutdownGraphics()
     // Restore hardware display gamma ramp before releasing render targets
     PortGammaStop();
     PortSuspendShutdown();
+    PortSkinShutdown();
     // Detach and free bottom render target before closing citro3d
     if (bottomOutputActive) {
         C3D_RenderTargetSetOutput(NULL, GFX_BOTTOM, GFX_LEFT, 0);
@@ -4719,9 +4775,11 @@ void ApplyTexture(RenderContext &c, const ResolvedTexture &resolved)
             c.boundUnits |= (u8)BIT(0);
             EmitTextureWords(c, 0, texture, resolved.border, resolved.dim, resolved.param, resolved.lodParam,
                              resolved.fmt, resolved.address);
+        } else if (texture != &whiteTexture) {
+            c.boundTexCopy[0] = *texture;
+            c.boundTexCopy[0].param = resolved.param;
+            BindTexture(c, 0, &c.boundTexCopy[0]);
         } else {
-            if (texture != &whiteTexture)
-                texture->param = resolved.param;
             BindTexture(c, 0, texture);
         }
         c.native.texture = texture;
@@ -7327,8 +7385,9 @@ void ApplyPass(RenderContext &c, bool lit)
                     EmitTextureWords(c, 2, texture, texture->border, texture->dim, param, texture->lodParam,
                                      (u8)(texture->fmt & 0xF), addr);
                 } else {
-                    texture->param = param;
-                    BindTexture(c, 2, texture);
+                    c.boundTexCopy[2] = *texture;
+                    c.boundTexCopy[2].param = param;
+                    BindTexture(c, 2, &c.boundTexCopy[2]);
                 }
                 c.passTexture = texture;
                 c.passTextureParam = param;
@@ -7431,10 +7490,38 @@ struct FarDrawRecord {
     ResolvedDraw draw;
 };
 
+// Immutable per-mesh material and resolved texture snapshot read on Core 2 during far replay.
+struct FarAtomicMeshSnapshot {
+    RwUInt32 firstIndex;
+    RwUInt32 numIndices;
+    GPU_Primitive_t primitive;
+    RwRGBA color;
+    RwReal surfaceAmbient;
+    RwReal surfaceDiffuse;
+    ResolvedTexture texture;
+    RwUInt8 vertexAlpha;
+    RwUInt8 pad[3];
+};
+
+// Immutable far-LOD atomic header followed inline by meshCount FarAtomicMeshSnapshot entries.
+struct FarAtomicSnapshotHeader {
+    PortFarAtomicRecord record;
+    const void *vertices;
+    const RwUInt16 *indices;
+    u32 vertexPhysAddr;
+    u32 indicesPhysAddr;
+    RwUInt32 numVertices;
+    int vertexLayout;
+    PortWorldPackTransform pack;
+    RwUInt16 meshCount;
+    RwUInt8 normals;
+    RwUInt8 pad;
+};
+
 bool DefaultVertexPath();
 
-void ResolveDraw(RenderContext &c, const PortWorldMesh &mesh, const DrawTexture &texture, bool grass,
-                 ResolvedDraw &draw)
+void ResolveDrawWithTexture(RenderContext &c, const PortWorldMesh &mesh, const ResolvedTexture &resolvedTex,
+                            bool grass, ResolvedDraw &draw)
 {
     c.state.vertexAlpha = mesh.vertexAlpha;
     draw.plain = c.direct.active && !c.renderPassSet && vpath.pack == VERTEX_PATH_START.pack &&
@@ -7442,9 +7529,7 @@ void ResolveDraw(RenderContext &c, const PortWorldMesh &mesh, const DrawTexture 
                  vpath.lists == VERTEX_PATH_START.lists;
     if (!draw.plain)
         return;
-    if (c.main && frameActive)
-        NoteVramTextureUse(texture.data);
-    ResolveTexture(texture, draw.texture);
+    draw.texture = resolvedTex;
     draw.textureAlpha = draw.texture.alpha;
     draw.textured = draw.texture.allocated;
     draw.lit = mesh.lit && c.lightsLit;
@@ -7487,6 +7572,22 @@ void ResolveDraw(RenderContext &c, const PortWorldMesh &mesh, const DrawTexture 
         draw.geometry.fetchedBytes = WorldFetchedBytes();
     }
     draw.geometry.unitOff = gpuCost.unitOff;
+}
+
+void ResolveDraw(RenderContext &c, const PortWorldMesh &mesh, const DrawTexture &texture, bool grass,
+                 ResolvedDraw &draw)
+{
+    c.state.vertexAlpha = mesh.vertexAlpha;
+    draw.plain = c.direct.active && !c.renderPassSet && vpath.pack == VERTEX_PATH_START.pack &&
+                 vpath.vram == VERTEX_PATH_START.vram && vpath.indexBits == VERTEX_PATH_START.indexBits &&
+                 vpath.lists == VERTEX_PATH_START.lists;
+    if (!draw.plain)
+        return;
+    if (c.main && frameActive)
+        NoteVramTextureUse(texture.data);
+    ResolvedTexture resolvedTex;
+    ResolveTexture(texture, resolvedTex);
+    ResolveDrawWithTexture(c, mesh, resolvedTex, grass, draw);
 }
 
 RwRGBA MeshVertexColor(const PortWorldMesh &mesh, RwUInt16 index)
@@ -7638,54 +7739,19 @@ void ResetFarContext()
     farVerify.context.main = false;
 }
 
-// Queue a VRAM residence candidate on Core 2 without mutating shared RasterData.
-void NoteFarVramCandidate(RasterData *data)
+// Expand one snapshotted far-LOD atomic into direct GPU draw commands on Core 2.
+void ReplayFarAtomic(RenderContext &c, const FarAtomicSnapshotHeader &header, const FarAtomicMeshSnapshot *snapshots,
+                     u32 stopWord, bool *stopped)
 {
-    if (!data || farVerify.vramCandidateCount >= FAR_MAX_VRAM_CANDIDATES)
-        return;
-    if (!data->allocated || data->cameraCopy || data->offscreenTarget)
-        return;
-    bool wantNote = false;
-    if (data->vramGameTex) {
-        wantNote = data->vramLastUsedFrame != farVerify.frameSerial;
-    } else if (vramTexEnabled && !data->vram && !data->vramNoPromote && !data->vramQueued && !data->substituted &&
-               !data->pixels && PortVramTexCandidateEligible(data->gpuBytes)) {
-        wantNote = data->vramLastUsedFrame != farVerify.frameSerial;
-    }
-    if (!wantNote)
-        return;
-    for (unsigned i = 0; i < farVerify.vramCandidateCount; i++) {
-        if (farVerify.vramCandidates[i] == data)
-            return;
-    }
-    farVerify.vramCandidates[farVerify.vramCandidateCount++] = data;
-}
-
-// Replay queued VRAM texture use tracking safely on Core 0 after Core 2 joins.
-void DrainFarVramCandidates()
-{
-    if (frameActive) {
-        for (unsigned i = 0; i < farVerify.vramCandidateCount; i++)
-            NoteVramTextureUse(farVerify.vramCandidates[i]);
-    }
-    farVerify.vramCandidateCount = 0;
-}
-
-// Expand one compact static far-LOD atomic into direct GPU draw commands on Core 2.
-void ReplayFarAtomic(RenderContext &c, const PortFarAtomicRecord &record, u32 stopWord, bool *stopped, bool trackVram)
-{
-    static const RwRGBA WHITE_COLOR = {255, 255, 255, 255};
-    static const RwRGBA OPAQUE_BLACK_COLOR = {0, 0, 0, 255};
-    PortFarInstanceView inst;
-    PortPipeGetFarInstanceView(record.instance, &inst);
-    if (!inst.vertices || !inst.indices || !inst.meshes || !inst.numMeshes)
+    const PortFarAtomicRecord &record = header.record;
+    if (!header.vertices || !header.indices)
         return;
     float translation[3] = {
         -c.view.origin.x + record.position[0],
         -c.view.origin.y + record.position[1],
         -c.view.origin.z + record.position[2],
     };
-    SetObjectMatrix(c, record.model, translation, inst.pack.posOffset, inst.pack.posScale);
+    SetObjectMatrix(c, record.model, translation, header.pack.posOffset, header.pack.posScale);
     if (c.direct.lost)
         return;
     if (PortGpuWords(c.writer) > stopWord) {
@@ -7697,30 +7763,27 @@ void ReplayFarAtomic(RenderContext &c, const PortFarAtomicRecord &record, u32 st
     c.state.cullMode = (RwCullMode)record.cullMode;
 
     const bool lit = (record.flags & PORT_FAR_ATOMIC_LIT) != 0;
-    const bool textured = (record.flags & PORT_FAR_ATOMIC_TEXTURED) != 0;
-    const bool modulate = (record.flags & PORT_FAR_ATOMIC_MODULATE) != 0;
-    const bool unlitBuilding = (record.flags & PORT_FAR_ATOMIC_UNLIT_BUILDING) != 0;
-    const bool unlitNotPrelit = (record.flags & PORT_FAR_ATOMIC_UNLIT_NOT_PRELIT) != 0;
 
     PortWorldMesh mesh;
     mesh.drawClass = (PortDrawClass)record.drawClass;
-    mesh.vertices = inst.vertices;
-    mesh.vertexPhysAddr = inst.vertexPhysAddr;
-    mesh.vertexLayout = inst.vertexLayout;
-    if (inst.pack.packed) {
-        mesh.uvScale[0] = inst.pack.uvScale[0];
-        mesh.uvScale[1] = inst.pack.uvScale[1];
-        mesh.uvOffset[0] = inst.pack.uvOffset[0];
-        mesh.uvOffset[1] = inst.pack.uvOffset[1];
+    mesh.vertices = header.vertices;
+    mesh.vertexPhysAddr = header.vertexPhysAddr;
+    mesh.vertexLayout = header.vertexLayout;
+    if (header.pack.packed) {
+        mesh.uvScale[0] = header.pack.uvScale[0];
+        mesh.uvScale[1] = header.pack.uvScale[1];
+        mesh.uvOffset[0] = header.pack.uvOffset[0];
+        mesh.uvOffset[1] = header.pack.uvOffset[1];
     } else {
         mesh.uvScale[0] = 0.0f;
         mesh.uvScale[1] = 0.0f;
         mesh.uvOffset[0] = 0.0f;
         mesh.uvOffset[1] = 0.0f;
     }
+    mesh.texture = NULL;
     mesh.stateTexture = false;
     mesh.lit = lit;
-    mesh.directionals = inst.normals;
+    mesh.directionals = header.normals != 0;
     mesh.rows = false;
     mesh.grassBend = false;
     mesh.bend = 0.0f;
@@ -7730,39 +7793,19 @@ void ReplayFarAtomic(RenderContext &c, const PortFarAtomicRecord &record, u32 st
     mesh.infinityDepth = false;
 
     bool counted = false;
-    for (RwUInt16 i = 0; i < inst.numMeshes; i++) {
-        const PortFarMeshView &source = inst.meshes[i];
-        RpMaterial *material = source.material;
-        if (!material || !source.numIndices)
-            continue;
-        mesh.indices = inst.indices + source.firstIndex;
-        mesh.indexPhysAddr = inst.indicesPhysAddr ? inst.indicesPhysAddr + source.firstIndex * sizeof(RwUInt16) : 0;
-        mesh.numVertices = counted ? 0 : inst.numVertices;
-        mesh.numIndices = source.numIndices;
-        mesh.primitive = source.primitive;
-        mesh.color = modulate ? material->color : WHITE_COLOR;
-        mesh.surfaceAmbient = material->surfaceProps.ambient;
-        mesh.surfaceDiffuse = material->surfaceProps.diffuse;
-        mesh.vertexAlpha = source.vertexAlpha || material->color.alpha != 255;
-        mesh.texture = textured ? material->texture : NULL;
-        if (unlitBuilding)
-            mesh.color = WHITE_COLOR;
-        if (unlitNotPrelit) {
-            mesh.texture = NULL;
-            mesh.color = OPAQUE_BLACK_COLOR;
-        }
-        RwRaster *raster = mesh.texture ? RwTextureGetRaster(mesh.texture) : NULL;
-        if (SkipCameraTexture(c, raster))
-            continue;
-        DrawTexture texture;
-        texture.data = GetRasterData(raster);
-        texture.filter = mesh.texture ? RwTextureGetFilterMode(mesh.texture) : rwFILTERLINEAR;
-        texture.addressU = mesh.texture ? RwTextureGetAddressingU(mesh.texture) : rwTEXTUREADDRESSWRAP;
-        texture.addressV = mesh.texture ? RwTextureGetAddressingV(mesh.texture) : rwTEXTUREADDRESSWRAP;
-        if (trackVram && texture.data)
-            NoteFarVramCandidate(texture.data);
+    for (RwUInt16 i = 0; i < header.meshCount; i++) {
+        const FarAtomicMeshSnapshot &snap = snapshots[i];
+        mesh.indices = header.indices + snap.firstIndex;
+        mesh.indexPhysAddr = header.indicesPhysAddr ? header.indicesPhysAddr + snap.firstIndex * sizeof(RwUInt16) : 0;
+        mesh.numVertices = counted ? 0 : header.numVertices;
+        mesh.numIndices = snap.numIndices;
+        mesh.primitive = snap.primitive;
+        mesh.color = snap.color;
+        mesh.surfaceAmbient = snap.surfaceAmbient;
+        mesh.surfaceDiffuse = snap.surfaceDiffuse;
+        mesh.vertexAlpha = snap.vertexAlpha != 0;
         ResolvedDraw resolved;
-        ResolveDraw(c, mesh, texture, false, resolved);
+        ResolveDrawWithTexture(c, mesh, snap.texture, false, resolved);
         if (!resolved.plain)
             continue;
         if (WriteDraw(c, mesh, resolved))
@@ -7778,7 +7821,7 @@ void ReplayFarAtomic(RenderContext &c, const PortFarAtomicRecord &record, u32 st
     SetDayNight(c, -1.0f);
 }
 
-void ReplayFarRecords(RenderContext &c, const PortFarRecords &records, u32 stopWord, int *stopRecord, bool trackVram)
+void ReplayFarRecords(RenderContext &c, const PortFarRecords &records, u32 stopWord, int *stopRecord)
 {
     size_t cursor = 0;
     uint32_t tag, bytes;
@@ -7828,15 +7871,21 @@ void ReplayFarRecords(RenderContext &c, const PortFarRecords &records, u32 stopW
         } else if (tag == FAR_RECORD_DRAW && bytes == sizeof(FarDrawRecord)) {
             const FarDrawRecord *record = (const FarDrawRecord *)data;
             WriteDraw(c, record->mesh, record->draw);
-        } else if (tag == FAR_RECORD_ATOMIC && bytes == sizeof(PortFarAtomicRecord)) {
-            const PortFarAtomicRecord *record = (const PortFarAtomicRecord *)data;
-            bool stopped = false;
-            ReplayFarAtomic(c, *record, stopWord, &stopped, trackVram);
-            if (c.direct.lost)
-                return;
-            if (stopped) {
-                *stopRecord = index;
-                return;
+        } else if (tag == FAR_RECORD_ATOMIC && bytes >= sizeof(FarAtomicSnapshotHeader)) {
+            const FarAtomicSnapshotHeader *header = (const FarAtomicSnapshotHeader *)data;
+            size_t needed =
+                sizeof(FarAtomicSnapshotHeader) + (size_t)header->meshCount * sizeof(FarAtomicMeshSnapshot);
+            if (bytes >= needed) {
+                const FarAtomicMeshSnapshot *snapshots =
+                    (const FarAtomicMeshSnapshot *)((const uint8_t *)data + sizeof(FarAtomicSnapshotHeader));
+                bool stopped = false;
+                ReplayFarAtomic(c, *header, snapshots, stopWord, &stopped);
+                if (c.direct.lost)
+                    return;
+                if (stopped) {
+                    *stopRecord = index;
+                    return;
+                }
             }
         } else if (tag == FAR_RECORD_PROJECTION && bytes == sizeof(FarProjectionRecord)) {
             FarProjectionRecord projRec;
@@ -7902,13 +7951,10 @@ void AccountFarList()
 void ReplayFarListOnMain()
 {
     ResetFarContext();
-    farVerify.vramCandidateCount = 0;
-    farVerify.frameSerial = frameSerial;
     unsigned long long started = PortCountersNow();
     int ignored;
-    ReplayFarRecords(farVerify.context, farVerify.records, 0xffffffffu, &ignored, true);
+    ReplayFarRecords(farVerify.context, farVerify.records, 0xffffffffu, &ignored);
     farVerify.listStats.replayTicks += PortCountersNow() - started;
-    DrainFarVramCandidates();
     CloseFarList();
     AccountFarList();
     InvalidateFarState(mainContext);
@@ -7919,7 +7965,7 @@ void ReplayFarJob(void *)
     ResetFarContext();
     unsigned long long started = svcGetSystemTick();
     int ignored;
-    ReplayFarRecords(farVerify.context, farVerify.records, 0xffffffffu, &ignored, true);
+    ReplayFarRecords(farVerify.context, farVerify.records, 0xffffffffu, &ignored);
     farVerify.jobReplayTicks = svcGetSystemTick() - started;
     CloseFarList();
 }
@@ -7933,7 +7979,6 @@ void CollectFarList()
     farVerify.listPending = false;
     farVerify.listStats.waitTicks += waited;
     farVerify.listStats.replayTicks += farVerify.jobReplayTicks;
-    DrainFarVramCandidates();
     if (!gspHasGpuRight())
         return;
     AccountFarList();
@@ -7952,8 +7997,6 @@ void DeferFarList()
         return;
     }
     SendPart(mainContext, &__C3D_Context.gxQueue);
-    farVerify.vramCandidateCount = 0;
-    farVerify.frameSerial = frameSerial;
     if (PortSkinJobsFarStart(ReplayFarJob, NULL)) {
         farVerify.listPending = true;
         InvalidateFarState(mainContext);
@@ -8067,7 +8110,6 @@ void PortRenderFarBegin()
     farVerify.broken = false;
     farVerify.listActive = false;
     farVerify.projectionDirty = false;
-    farVerify.vramCandidateCount = 0;
     bool stereoActive = frameStereoActive || stereoState.active || stereoOutputActive || stereoReplaying ||
                         stereo3dSlices.active || stereo2dSlices.active || mainContext.view.eyes > 1;
     if (stereoActive)
@@ -8116,7 +8158,6 @@ void PortRenderFarBegin()
     farVerify.drawCount = 0;
     farVerify.atomicCount = 0;
     farVerify.wordReserve = FAR_WORDS_INIT_RESERVE;
-    farVerify.frameSerial = frameSerial;
     memcpy(&farVerify.lastRecordedState, &mainContext.state, sizeof(RenderState));
     farVerify.lastRecordedStateValid = true;
     if (!mainContext.lightsLit && mainContext.localCount == 0 && !mainContext.currentLightsValid) {
@@ -8157,7 +8198,7 @@ void PortRenderFarEnd()
         ResetFarContext();
         unsigned long long started = PortCountersNow();
         int ignored;
-        ReplayFarRecords(farVerify.context, farVerify.records, 0xffffffffu, &ignored, false);
+        ReplayFarRecords(farVerify.context, farVerify.records, 0xffffffffu, &ignored);
         unsigned long long replayTicks = PortCountersNow() - started;
         u32 farWords = PortGpuWords(farVerify.context.writer);
         farVerify.stats.recorded++;
@@ -8186,7 +8227,7 @@ void PortRenderFarEnd()
                     int record = -1;
                     if (word < farWords) {
                         ResetFarContext();
-                        ReplayFarRecords(farVerify.context, farVerify.records, word, &record, false);
+                        ReplayFarRecords(farVerify.context, farVerify.records, word, &record);
                     }
                     u32 farWord = word < farWords ? farVerify.farBuffer[word] : 0;
                     u32 mainWord = word < mainWords ? farVerify.mainBuffer[farVerify.mainOffset + word] : 0;
@@ -8222,9 +8263,15 @@ bool PortRenderFarCanSubmitAtomic()
 PortFarAtomicResult PortRenderSubmitFarAtomic(const PortFarAtomicRecord &record, bool cullBackface, RwUInt16 numMeshes,
                                               RwUInt32 numVertices, RwUInt32 totalIndices)
 {
+    static const RwRGBA WHITE_COLOR = {255, 255, 255, 255};
+    static const RwRGBA OPAQUE_BLACK_COLOR = {0, 0, 0, 255};
     if (!PortRenderFarCanSubmitAtomic() || !numMeshes)
         return PORT_FAR_ATOMIC_REJECTED;
     if (!cullBackface && mainContext.state.cullMode != rwCULLMODECULLBACK)
+        return PORT_FAR_ATOMIC_REJECTED;
+    PortFarInstanceView inst;
+    PortPipeGetFarInstanceView(record.instance, &inst);
+    if (!inst.vertices || !inst.indices || !inst.meshes || !inst.numMeshes || inst.numMeshes > 4096)
         return PORT_FAR_ATOMIC_REJECTED;
     bool stateChanged = !farVerify.lastRecordedStateValid;
     if (!stateChanged) {
@@ -8240,18 +8287,75 @@ PortFarAtomicResult PortRenderSubmitFarAtomic(const PortFarAtomicRecord &record,
         farVerify.lastRecordedStateValid = true;
     }
     const u32 reserve = FAR_WORDS_PER_OBJECT_RESERVE + FAR_WORDS_PER_ATOMIC_FIRST_MESH +
-                        (u32)(numMeshes - 1u) * FAR_WORDS_PER_ATOMIC_EXTRA_MESH;
-    PortFarAtomicRecord *slot =
-        (PortFarAtomicRecord *)FarReserveWithBudget(FAR_RECORD_ATOMIC, (uint32_t)sizeof(PortFarAtomicRecord), reserve,
-                                                    (u32)numMeshes);
-    if (!slot)
+                        (u32)(inst.numMeshes - 1u) * FAR_WORDS_PER_ATOMIC_EXTRA_MESH;
+    const uint32_t payloadBytes =
+        (uint32_t)(sizeof(FarAtomicSnapshotHeader) + (size_t)inst.numMeshes * sizeof(FarAtomicMeshSnapshot));
+    uint8_t *raw = (uint8_t *)FarReserveWithBudget(FAR_RECORD_ATOMIC, payloadBytes, reserve, (u32)inst.numMeshes);
+    if (!raw)
         return PORT_FAR_ATOMIC_REJECTED;
-    *slot = record;
-    slot->cullMode = cullBackface ? (RwUInt8)mainContext.state.cullMode : (RwUInt8)rwCULLMODECULLNONE;
+    FarAtomicSnapshotHeader *header = (FarAtomicSnapshotHeader *)raw;
+    header->record = record;
+    header->record.cullMode = cullBackface ? (RwUInt8)mainContext.state.cullMode : (RwUInt8)rwCULLMODECULLNONE;
+    header->vertices = inst.vertices;
+    header->indices = inst.indices;
+    header->vertexPhysAddr = inst.vertexPhysAddr;
+    header->indicesPhysAddr = inst.indicesPhysAddr;
+    header->numVertices = inst.numVertices;
+    header->vertexLayout = inst.vertexLayout;
+    header->pack = inst.pack;
+    header->normals = inst.normals ? 1 : 0;
+    header->pad = 0;
+
+    const bool textured = (record.flags & PORT_FAR_ATOMIC_TEXTURED) != 0;
+    const bool modulate = (record.flags & PORT_FAR_ATOMIC_MODULATE) != 0;
+    const bool unlitBuilding = (record.flags & PORT_FAR_ATOMIC_UNLIT_BUILDING) != 0;
+    const bool unlitNotPrelit = (record.flags & PORT_FAR_ATOMIC_UNLIT_NOT_PRELIT) != 0;
+    const bool trackVram = farVerify.listActive && farVerify.recording && frameActive;
+
+    FarAtomicMeshSnapshot *dstMeshes = (FarAtomicMeshSnapshot *)(raw + sizeof(FarAtomicSnapshotHeader));
+    RwUInt16 meshCount = 0;
+    for (RwUInt16 i = 0; i < inst.numMeshes; i++) {
+        const PortFarMeshView &source = inst.meshes[i];
+        RpMaterial *material = source.material;
+        if (!material || !source.numIndices)
+            continue;
+        RwRGBA color = modulate ? material->color : WHITE_COLOR;
+        RwTexture *rwTex = textured ? material->texture : NULL;
+        if (unlitBuilding)
+            color = WHITE_COLOR;
+        if (unlitNotPrelit) {
+            rwTex = NULL;
+            color = OPAQUE_BLACK_COLOR;
+        }
+        RwRaster *raster = rwTex ? RwTextureGetRaster(rwTex) : NULL;
+        if (CameraTexture(raster) && !HasCameraCopy(raster) && !HasOffscreenTarget(raster)) {
+            if (farVerify.listActive && farVerify.recording)
+                mainContext.frameStats.cameraTextureDraws++;
+            continue;
+        }
+        DrawTexture texture;
+        texture.data = GetRasterData(raster);
+        texture.filter = rwTex ? RwTextureGetFilterMode(rwTex) : rwFILTERLINEAR;
+        texture.addressU = rwTex ? RwTextureGetAddressingU(rwTex) : rwTEXTUREADDRESSWRAP;
+        texture.addressV = rwTex ? RwTextureGetAddressingV(rwTex) : rwTEXTUREADDRESSWRAP;
+        if (trackVram && texture.data)
+            NoteVramTextureUse(texture.data);
+        FarAtomicMeshSnapshot &snap = dstMeshes[meshCount++];
+        snap.firstIndex = source.firstIndex;
+        snap.numIndices = source.numIndices;
+        snap.primitive = source.primitive;
+        snap.color = color;
+        snap.surfaceAmbient = material->surfaceProps.ambient;
+        snap.surfaceDiffuse = material->surfaceProps.diffuse;
+        ResolveTexture(texture, snap.texture);
+        snap.vertexAlpha = (source.vertexAlpha || material->color.alpha != 255) ? 1 : 0;
+        snap.pad[0] = snap.pad[1] = snap.pad[2] = 0;
+    }
+    header->meshCount = meshCount;
     farVerify.atomicCount++;
     if (farVerify.listActive && farVerify.recording) {
         mainContext.objectValid = false;
-        mainContext.frameStats.draws += numMeshes;
+        mainContext.frameStats.draws += meshCount;
         mainContext.frameStats.vertices += numVertices;
         mainContext.frameStats.indices += totalIndices;
         return PORT_FAR_ATOMIC_QUEUED;
@@ -8273,7 +8377,7 @@ void PortRenderFarPauseRecording(bool paused)
     }
 }
 
-void PortRenderCollectFarList()
+void PortRenderCollectFarList(void)
 {
     if (farVerify.recording)
         FarBreak(FAR_BREAK_PART);
@@ -9051,6 +9155,8 @@ RwBool RasterDestroy(void *, void *rasterIn, RwInt32)
 
 RwBool RasterLock(void *pixelsOut, void *rasterIn, RwInt32 access)
 {
+    if (farVerify.listPending)
+        CollectFarList();
     RwRaster *raster = (RwRaster *)rasterIn;
     RasterData *data = GetRasterData(raster);
     if (!data || raster->cpPixels)
@@ -9375,6 +9481,31 @@ void EnsureGxQueueRoom(int margin)
 
 namespace {
 
+// Immediately free allocated camera-copy raster storage after GX drain on mode switch.
+void ReleaseCameraCopyRastersNow()
+{
+    for (RasterData *data = rasterDataHead; data; data = data->allNext) {
+        if (!data->allocated || data->offscreenTarget)
+            continue;
+        if (!data->cameraCopy &&
+            !(data->ownerRaster && RwRasterGetType(data->ownerRaster) == rwRASTERTYPECAMERATEXTURE))
+            continue;
+        ForgetBoundRaster(mainContext, data->ownerRaster, data);
+        if (data->vram)
+            FreeVramTextureStorage(data->texture.data, data->gpuBytes);
+        else
+            FreeTextureStorage(data->texture.data, data->gpuBytes);
+        memset(&data->texture, 0, sizeof(data->texture));
+        data->allocated = false;
+        data->vram = false;
+        data->cameraCopy = false;
+        data->cameraCleared = false;
+        data->gpuBytes = 0;
+        data->physAddress = 0;
+        data->baseParam = 0;
+    }
+}
+
 void ApplyTop2DModeBeforeFrame()
 {
     int requested = PortVfxGetTop2DMode();
@@ -9388,10 +9519,15 @@ void ApplyTop2DModeBeforeFrame()
     // Wait for pending frame queue work and GSP present latches before resizing top targets.
     DrainGxQueueNow();
     WaitPresentLatched();
+    PortGpuReleaseFrameBegin();
+    ReleaseBloomTargets();
+    ReleaseCameraCopyRastersNow();
+    DrainPendingRenderTargetDeletes();
     ReleaseTopTargets();
     size_t topNeeded = PortTop2DTargetBytes(desired) + (desired == PORT_TOP_2D_NORMAL ? TOP_TARGET_RIGHT_BYTES : 0u) +
-                       (desired == PORT_TOP_2D_NORMAL ? 512u : 1024u) * 1024u;
-    DemoteVramGameTexturesUntilFree(topNeeded, true);
+                       (cameraCopyEnabled ? ModeCameraCopyBytes(desired) : 0u) +
+                       (PortVfxGetBloom() ? 2u * BLOOM_TARGET_BYTES : 0u);
+    DemoteVramGameTexturesUntilFree(topNeeded + PORT_VRAM_TEX_RESERVE_BYTES, true);
     if (!AllocateTopTargetsForMode(desired)) {
         PortDiagFailure("top2d target", NULL, (int)PortTop2DTargetBytes(desired));
         return;
@@ -9545,6 +9681,7 @@ void ReplayRecordedSlices(const PortStereoRecorder &rec, C3D_RenderTarget *targe
     if (rec.count > 0) {
         BindStereoTargetPrefix(target, stereoX, stereoY, true);
         for (unsigned i = 0; i < rec.count; i++) {
+            EnsureGxQueueRoom(2);
             GX_ProcessCommandList((u32 *)rec.slices[i].cmdPtr, (u32)(rec.slices[i].words * sizeof(u32)),
                                   GX_CMDLIST_FLUSH);
         }
@@ -9657,7 +9794,7 @@ RwBool RasterShow(void *, void *, RwInt32)
         u64 frameEndTicks = frameEndTick > prevPaceExitTick ? frameEndTick - prevPaceExitTick : 0;
         prevFrameEndMs = (float)((double)frameEndTicks * 1000.0 / (double)SYSCLOCK_ARM11);
         hasPrevFrameEndMs = true;
-        EnsureGxQueueRoom(4);
+        EnsureGxQueueRoom(6);
         C3D_FrameEnd(GX_CMDLIST_FLUSH);
         if (commandChecksum.enabled) {
             char listParts[96] = {0};
@@ -9924,12 +10061,12 @@ RwBool CameraBegin(void *, void *cameraIn, RwInt32)
         C3D_RenderTarget *target = ActiveTopTarget();
         float sx = 0.0f;
         float sy = 0.0f;
-        if (postActiveEye == 0 || stereoPhase != STEREO_PHASE_2D) {
-            sx = stereoLeftX;
-            sy = stereoLeftY;
-        } else if (postActiveEye == 1) {
+        if (postActiveEye == 1) {
             sx = stereoRightX;
             sy = stereoRightY;
+        } else if (postActiveEye == 0 || stereoPhase != STEREO_PHASE_2D) {
+            sx = stereoLeftX;
+            sy = stereoLeftY;
         }
         BindStereoTargetPrefix(target, sx, sy, true);
         InvalidateStereoDrawState();
@@ -11043,8 +11180,6 @@ bool EnsureBloomTargets()
                 C3D_TexSetWrap(&bloomTex[i], GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
                 bloomTargets[i] = PortRenderTargetCreateFromTex(&bloomTex[i], 0);
                 if (!bloomTargets[i]) {
-                    C3D_TexDelete(&bloomTex[i]);
-                    memset(&bloomTex[i], 0, sizeof(bloomTex[i]));
                     ok = false;
                     break;
                 }
@@ -11052,7 +11187,16 @@ bool EnsureBloomTargets()
             }
             if (ok)
                 break;
-            ReleaseBloomTargets();
+            for (int i = 0; i < 2; i++) {
+                if (bloomTargets[i]) {
+                    FreeRenderTargetNow(bloomTargets[i], bloomTex[i].data, BLOOM_TARGET_BYTES);
+                    bloomTargets[i] = NULL;
+                    memset(&bloomTex[i], 0, sizeof(bloomTex[i]));
+                } else if (bloomTex[i].data) {
+                    C3D_TexDelete(&bloomTex[i]);
+                    memset(&bloomTex[i], 0, sizeof(bloomTex[i]));
+                }
+            }
         } else {
             for (int i = 0; i < 2; i++) {
                 if (bloomTex[i].data) {
@@ -11130,6 +11274,7 @@ bool PortRenderBloomPass(RwRaster *frontBuffer, int intensityLimit, int intensit
     // Full-screen tilted ortho matching top targets and bloomTargets with stereo depth disabled
     C3D_BindProgram(&im2dProgram);
     SetIm2DAttributes();
+    mainContext.native.vertexLayout = VERTEX_LAYOUT_IM2D;
     C3D_Mtx bloomProj;
     Mtx_OrthoTilt(&bloomProj, 0.0f, (float)DISPLAY_WIDTH, (float)DISPLAY_HEIGHT, 0.0f, 0.0f, 1.0f, true);
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, projectionUniform, &bloomProj);
@@ -11434,13 +11579,25 @@ void PortRenderEndBottom()
     InvalidateNativeState(mainContext);
 
     if (topTarget && !mainContext.view.offscreenTarget) {
-        C3D_FrameDrawOn(topTarget);
-        RecordHardwareScissorReset(mainContext);
-        ApplyViewSide();
-        BindTexture(mainContext, 0, &whiteTexture);
-        mainContext.native.texture = &whiteTexture;
+        if (stereoOutputActive && (savedBottomStereo3dActive || savedBottomStereo2dActive)) {
+            float sx = savedBottomStereo3dActive ? stereoLeftX : 0.0f;
+            float sy = savedBottomStereo3dActive ? stereoLeftY : 0.0f;
+            BindTexture(mainContext, 0, &whiteTexture);
+            BindStereoTargetPrefix(topTarget, sx, sy, true);
+            InvalidateStereoDrawState();
+            mainContext.native.texture = &whiteTexture;
+            topBound = true;
+        } else {
+            C3D_FrameDrawOn(topTarget);
+            RecordHardwareScissorReset(mainContext);
+            ApplyViewSide();
+            BindTexture(mainContext, 0, &whiteTexture);
+            mainContext.native.texture = &whiteTexture;
+            topBound = false;
+        }
+    } else {
+        topBound = false;
     }
-    topBound = false;
 
     stereo3dSlices.active = savedBottomStereo3dActive;
     stereo2dSlices.active = savedBottomStereo2dActive;
@@ -11512,7 +11669,7 @@ void PortRenderSuspend(bool isHomeSuspend)
                          (stereoOutputActive && (stereo3dSlices.count > 0 || stereo2dSlices.count > 0));
         if (hadSlices && gxCmdQueueWait(&__C3D_Context.gxQueue, 0))
             gxCmdQueueStop(&__C3D_Context.gxQueue);
-        EnsureGxQueueRoom(4);
+        EnsureGxQueueRoom(6);
         C3D_FrameEnd(GX_CMDLIST_FLUSH);
         frameActive = false;
         topBound = false;
@@ -11591,6 +11748,7 @@ void PortRenderOnResumeFrame()
     fpsWindowStart = 0;
     fpsWindowFrames = 0;
     Port3dsStereoPacingReset(stereoPacingState, frameVBlanks);
+    PortBottomUiMarkDirty();
 }
 
 extern "C" Result __wrap_GX_ProcessCommandList(u32 *buffer, u32 size, u8 flags)

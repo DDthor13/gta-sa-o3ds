@@ -49,6 +49,7 @@
 #include "update_stage_3ds.h"
 extern bool PortRenderFarCanSubmitAtomic();
 extern void PortRenderFarPauseRecording(bool paused);
+extern void PortRenderCollectFarList(void);
 extern bool PortPipeCanQueueFarAtomic(RpAtomic *atomic);
 extern int PortPipeTryQueueFarLodAtomic(RpAtomic *atomic, bool cullBackface);
 #ifdef GTASA_3DS_COUNTERS
@@ -462,14 +463,20 @@ struct PortEntityLinkAccessor : public CEntity
 };
 
 // Mark models with distance-fading alpha twins so Core 2 never races RenderAtomicWithAlpha.
-static void PortBuildFadingModelFilter(uint32 fadingBits[8])
+static void PortBuildFadingModelFilter(uint32 fadingBits[8],
+                                       CLinkList<CVisibilityPlugins::AlphaObjectInfo> *pReallyDrawLastList)
 {
     for (int32 i = 0; i < 8; i++)
         fadingBits[i] = 0u;
-    CLinkList<CVisibilityPlugins::AlphaObjectInfo> *lists[2] = {&CVisibilityPlugins::GetAlphaList(),
-                                                                &CVisibilityPlugins::GetAlphaUnderwaterList()};
-    for (int32 k = 0; k < 2; k++)
+    CLinkList<CVisibilityPlugins::AlphaObjectInfo> *lists[3] = {
+        &CVisibilityPlugins::GetAlphaList(),
+        &CVisibilityPlugins::GetAlphaUnderwaterList(),
+        pReallyDrawLastList,
+    };
+    for (int32 k = 0; k < 3; k++)
     {
+        if (!lists[k])
+            continue;
         for (CLink<CVisibilityPlugins::AlphaObjectInfo> *pLink = lists[k]->GetFirst()->GetNext();
              pLink != lists[k]->GetLast(); pLink = pLink->GetNext())
         {
@@ -617,7 +624,8 @@ void CRenderer::RenderEverythingBarRoads()
     static const int32 MAX_BATCHED_BUILDINGS = 256;
     CEntity *batchedBuildings[MAX_BATCHED_BUILDINGS];
     int32 batchedBuildingCount = 0;
-    bool batchStaticBuildings = !PortRenderStereoActive() && !CPostEffects::IsVisionFXActive();
+    bool batchStaticBuildings =
+        CGame::currArea == AREA_MAIN_MAP && !PortRenderStereoActive() && !CPostEffects::IsVisionFXActive();
 #endif
 
     for (int32 i = 0; i < ms_nNoOfVisibleEntities; i++)
@@ -693,7 +701,7 @@ void CRenderer::RenderEverythingBarRoads()
         !CPostEffects::IsVisionFXActive();
     uint32 fadingModelBits[8];
     if (farAtomicFastPath)
-        PortBuildFadingModelFilter(fadingModelBits);
+        PortBuildFadingModelFilter(fadingModelBits, &CVisibilityPlugins::m_alphaReallyDrawLastList);
     for (int32 i = 0; i < batchedBuildingCount; i++)
     {
         if (farAtomicFastPath && PortTrySubmitFarLodEntity(batchedBuildings[i], fadingModelBits))
@@ -738,6 +746,7 @@ void CRenderer::RenderEverythingBarRoads()
         RenderOneNonRoad(batchedPeds[i]);
         PortRenderPartPoint();
     }
+    PortRenderCollectFarList();
 #endif
 }
 

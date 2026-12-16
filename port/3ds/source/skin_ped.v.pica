@@ -74,12 +74,15 @@
 	dp4 r2.y, projection[1], r1
 	dp4 r2.z, projection[2], r1
 	dp4 r2.w, projection[3], r1
-	; Apply branchless foreground pop-out clamp using r13 while r10..r12 hold bones.
+	; Apply foreground pop-out clamp when w > 0 using r13 while r10..r12 hold bones.
 	mov r13, stereoParams
 	mad r13.x, r2.w, r13.x, r13.y
 	mul r13.x, r13.x, r13.w
+	cmp pzero, ge, ge, r2.w
+	jmpc cmp.x, skinPedStereoNoClamp
 	mul r13.y, r2.w, r13.z
 	max r13.x, r13.x, r13.y
+skinPedStereoNoClamp:
 	mad r2.y, r13.x, r13.w, r2.y
 
 	; Camera-space normal in r4, guarded against zero length

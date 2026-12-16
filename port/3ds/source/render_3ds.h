@@ -318,7 +318,7 @@ bool PortRenderFarCanSubmitAtomic();
 PortFarAtomicResult PortRenderSubmitFarAtomic(const PortFarAtomicRecord &record, bool cullBackface, RwUInt16 numMeshes,
                                               RwUInt32 numVertices, RwUInt32 totalIndices);
 void PortRenderFarPauseRecording(bool paused);
-void PortRenderCollectFarList();
+void PortRenderCollectFarList(void);
 void PortPipeGetFarInstanceView(const void *opaque, PortFarInstanceView *out);
 
 #endif

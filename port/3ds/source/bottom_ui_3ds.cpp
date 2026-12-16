@@ -1697,6 +1697,12 @@ void PortBottomUiResetForMenu()
     PortBottomThrottleReset(g_bottomThrottle);
 }
 
+void PortBottomUiMarkDirty(void)
+{
+    EnsureInitialized();
+    PortBottomThrottleForceDirty(g_bottomThrottle);
+}
+
 bool PortHudShouldHideTopRadar()
 {
     EnsureInitialized();
