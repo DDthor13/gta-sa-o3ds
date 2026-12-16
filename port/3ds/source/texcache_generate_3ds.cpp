@@ -370,28 +370,28 @@ Stages ComputeStages(const Progress &now, double seconds)
 
 void Draw(const Progress &now, const Totals &totals, const Rates &rates, bool counting)
 {
-    char textures[48], dictionaries[48], elapsed[48], left[48], duration[24];
+    char textures[48], dictionaries[48], elapsed[48], eta[48], duration[24];
     if (counting)
-        snprintf(textures, sizeof(textures), "%u found...", totals.textures);
+        snprintf(textures, sizeof(textures), "%u found", totals.textures);
     else
         snprintf(textures, sizeof(textures), "%u / %u", now.textures, totals.textures);
     snprintf(dictionaries, sizeof(dictionaries), "%u / %u", now.dictionaries, totals.dictionaries);
     FormatDuration(duration, sizeof(duration), (u64)rates.seconds);
     snprintf(elapsed, sizeof(elapsed), "%s", duration);
     if (counting) {
-        snprintf(left, sizeof(left), "Counting textures");
+        snprintf(eta, sizeof(eta), "Counting...");
     } else if (rates.remainingSeconds < 0) {
-        snprintf(left, sizeof(left), "Estimating...");
+        snprintf(eta, sizeof(eta), "Estimating...");
     } else {
         FormatDuration(duration, sizeof(duration), (u64)rates.remainingSeconds);
-        snprintf(left, sizeof(left), "About %s", duration);
+        snprintf(eta, sizeof(eta), "About %s", duration);
     }
 
     const PortProgressRow rows[] = {
         {"TEXTURES:", textures},
-        {"DICTIONARIES:", dictionaries},
+        {"DICTS:", dictionaries},
         {"ELAPSED:", elapsed},
-        {"REMAINING:", left},
+        {"ETA:", eta},
     };
 
     // Populate top-screen progress card with texture conversion status.
@@ -402,7 +402,7 @@ void Draw(const Progress &now, const Totals &totals, const Rates &rates, bool co
     state.fraction = counting ? -1.0f : (float)rates.fraction;
     state.rows = rows;
     state.rowCount = (int)(sizeof(rows) / sizeof(rows[0]));
-    state.footer = "Keep console charged; progress resumes on next launch if closed.";
+    state.footer = "Keep console charged. Progress resumes on next launch.";
     PortProgressScreenRender(state);
 }
 
@@ -611,15 +611,15 @@ bool ShowNoSpace(uint64_t needed, uint64_t available)
 {
     char line1[64], line2[64];
     snprintf(line1, sizeof(line1), "Needed: about %llu MB", (unsigned long long)(needed / 1000000));
-    snprintf(line2, sizeof(line2), "Free: %llu MB", (unsigned long long)(available / 1000000));
-    const char *lines[] = {"Not enough free space on the SD card to prepare the textures.",
+    snprintf(line2, sizeof(line2), "Free:   %llu MB", (unsigned long long)(available / 1000000));
+    const char *lines[] = {"Not enough free space on the SD card for the texture cache.",
                            "",
                            line1,
                            line2,
                            "",
-                           "Free up space, then start the game again."};
+                           "You can still play with slower texture loading, or free up space and relaunch."};
     return PortProgressScreenShowNotice("Not Enough Free Space", lines, (int)(sizeof(lines) / sizeof(lines[0])),
-                                        "Press any button to play with slower texture loading", 0);
+                                        "Press any button to continue", 0);
 }
 
 // A file of another maker the game cannot use

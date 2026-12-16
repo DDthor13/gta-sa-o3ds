@@ -3520,6 +3520,13 @@ int main(int argc, char **argv)
                 PortUpdateShutdown();
                 PortStartupMark("loading tune");
                 AudioEngine.StartLoadingTune();
+                // Clear both bottom buffers so the menu card does not freeze during load.
+                for (int i = 0; i < 2; i++) {
+                    if (DoRWStuffStartOfFrame(0, 0, 0, 0, 0, 0, 255)) {
+                        PortBottomUiClearForTransition();
+                        DoRWStuffEndOfFrame();
+                    }
+                }
                 // Show top-screen loading and collision cache progress while initializing.
                 PortLoadProgressBegin();
                 InitialiseGame();

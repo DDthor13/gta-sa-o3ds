@@ -48,8 +48,17 @@ const float TELE_BOTTOM = 232.0f;
 const float TELE_INNER_LEFT = 22.0f;
 const float TELE_INNER_RIGHT = 378.0f;
 const float TELE_CONTENT_W = TELE_INNER_RIGHT - TELE_INNER_LEFT;
-const float TELE_COL0_RIGHT = 192.0f;
-const float TELE_COL1_LEFT = 208.0f;
+const float TELE_COL0_RIGHT = 196.0f;
+const float TELE_COL1_LEFT = 210.0f;
+
+// High-contrast palette for crisp edge-free text on dark translucent cards.
+const CRGBA COL_TEXT_VALUE(240, 242, 245, 255);
+const CRGBA COL_TEXT_LABEL(165, 175, 188, 255);
+const CRGBA COL_TEXT_FOOTER(182, 190, 202, 255);
+const CRGBA COL_GOLD(226, 192, 99, 255);
+const CRGBA COL_BAR_TRACK(20, 24, 32, 255);
+const CRGBA COL_BAR_BORDER(74, 90, 107, 255);
+const CRGBA COL_BAR_HIGHLIGHT(206, 226, 250, 255);
 
 // Modal notice layout: compact centered card keeping body and countdown prompt clear.
 const float NOTICE_LEFT = 28.0f;
@@ -217,7 +226,7 @@ void DrawSplashBackdrop(bool modalMode, bool compactMode)
     }
 }
 
-void ResetCommonFont(float wrapLeft, float wrapRight, float centreSize)
+void ResetCommonFont(float wrapLeft, float wrapRight, float centreSize, int8 edge = 0)
 {
     CFont::SetBackground(false, false);
     CFont::SetProportional(true);
@@ -225,19 +234,121 @@ void ResetCommonFont(float wrapLeft, float wrapRight, float centreSize)
     CFont::SetSlant(0.0f);
     CFont::SetAlphaFade(255.0f);
     CFont::SetDropShadowPosition(0);
-    CFont::SetEdge(1);
+    CFont::SetEdge(edge);
     CFont::SetDropColor(CRGBA(0, 0, 0, 255));
     CFont::SetWrapx(wrapRight);
     CFont::SetRightJustifyWrap(wrapLeft);
     CFont::SetCentreSize(centreSize);
 }
 
+// Wrap a single paragraph into measured pixel-width lines before drawing.
+int WrapNoticeLines(const char *src, float maxWidth, char outLines[][160], int maxLines)
+{
+    int count = 0;
+    const char *p = src;
+    while (*p == ' ')
+        p++;
+    while (*p && count < maxLines) {
+        char line[160];
+        char test[160];
+        size_t lineLen = 0;
+        line[0] = '\0';
+
+        while (*p) {
+            const char *wordStart = p;
+            while (*p && *p != ' ')
+                p++;
+            size_t wordLen = (size_t)(p - wordStart);
+            if (!wordLen)
+                break;
+
+            size_t sep = lineLen > 0 ? 1 : 0;
+            if (lineLen + sep + wordLen >= sizeof(test)) {
+                if (lineLen > 0) {
+                    p = wordStart;
+                    break;
+                }
+                wordLen = sizeof(test) - 1;
+                p = wordStart + wordLen;
+            }
+
+            if (lineLen > 0)
+                memcpy(test, line, lineLen);
+            if (sep)
+                test[lineLen] = ' ';
+            memcpy(test + lineLen + sep, wordStart, wordLen);
+            test[lineLen + sep + wordLen] = '\0';
+
+            float measured = CFont::GetStringWidth(test, true, false);
+            if (measured <= maxWidth || lineLen == 0) {
+                memcpy(line, test, lineLen + sep + wordLen + 1);
+                lineLen += sep + wordLen;
+                while (*p == ' ')
+                    p++;
+                if (measured > maxWidth)
+                    break;
+            } else {
+                p = wordStart;
+                break;
+            }
+        }
+        if (lineLen > 0) {
+            memcpy(outLines[count], line, lineLen + 1);
+            count++;
+        }
+    }
+    return count;
+}
+
+// Normalize engine loading stage labels into concise, non-redundant top-screen subtitles.
+void FormatLoadSubtitle(const char *stage, char *out, size_t cap)
+{
+    if (!cap)
+        return;
+    if (!stage || !stage[0] || strcmp(stage, "Loading the Game") == 0 || strcmp(stage, "Starting Game") == 0) {
+        snprintf(out, cap, "Loading San Andreas...");
+        return;
+    }
+    if (strncmp(stage, "Preparing Los Santos", 20) == 0) {
+        snprintf(out, cap, "Preparing San Andreas...");
+        return;
+    }
+    if (strncmp(stage, "Loading ", 8) == 0 || strncmp(stage, "Initializing ", 13) == 0 ||
+        strncmp(stage, "Preparing ", 10) == 0 || strncmp(stage, "Setting up ", 11) == 0 ||
+        strncmp(stage, "Scanning ", 9) == 0 || strncmp(stage, "Indexing ", 9) == 0 ||
+        strncmp(stage, "Saving ", 7) == 0) {
+        snprintf(out, cap, "%s", stage);
+        return;
+    }
+    if (strncmp(stage, "Load ", 5) == 0) {
+        snprintf(out, cap, "Loading %s", stage + 5);
+        return;
+    }
+    if (strncmp(stage, "Setup ", 6) == 0) {
+        snprintf(out, cap, "Setting up %s", stage + 6);
+        return;
+    }
+    if (strcmp(stage, "Add Particles") == 0) {
+        snprintf(out, cap, "Loading particles");
+        return;
+    }
+    if (strcmp(stage, "Ped Init") == 0) {
+        snprintf(out, cap, "Initializing pedestrians");
+        return;
+    }
+    if (strcmp(stage, "Start script") == 0) {
+        snprintf(out, cap, "Starting game scripts");
+        return;
+    }
+    snprintf(out, cap, "Loading %s", stage);
+}
+
 void DrawProgressHeader(const char *title, float fraction)
 {
     CRGBA lightBlue = HudColour.GetRGBA(HUD_COLOUR_LIGHTBLUE);
-    CSprite2d::DrawRect(CRect(0.0f, HEADER_TOP, SCREEN_W, HEADER_BOTTOM), CRGBA(10, 12, 16, 160));
+    CSprite2d::DrawRect(CRect(0.0f, HEADER_TOP, SCREEN_W, HEADER_BOTTOM), CRGBA(10, 12, 16, 176));
     CSprite2d::DrawRect(CRect(0.0f, HEADER_BOTTOM, SCREEN_W, HEADER_BOTTOM + 1.0f),
-                        CRGBA(lightBlue.red, lightBlue.green, lightBlue.blue, 110));
+                        CRGBA(lightBlue.red, lightBlue.green, lightBlue.blue, 135));
 
     // Draw right-aligned percentage badge first so title shrinks cleanly against its width.
     char badgeGxt[16];
@@ -253,13 +364,13 @@ void DrawProgressHeader(const char *title, float fraction)
 
     float badgeSx = 0.0f, badgeSy = 0.0f;
     PortUiDirectFontScale(false, 16.0f, 1.0f, &badgeSx, &badgeSy);
-    ResetCommonFont(0.0f, SCREEN_W, SCREEN_W);
+    ResetCommonFont(0.0f, SCREEN_W, SCREEN_W, 1);
     CFont::SetFontStyle(FO_FONT_STYLE_HEADING);
     CFont::SetScale(badgeSx, badgeSy);
     float badgeW = CFont::GetStringWidth(badgeGxt, true, false);
     CFont::SetOrientation(FO_RIGHT);
     CFont::SetRightJustifyWrap(0.0f);
-    CFont::SetColor(lightBlue);
+    CFont::SetColor(fraction >= 0.0f ? lightBlue : COL_GOLD);
     CFont::PrintString(SCREEN_W - HEADER_PAD_X, HEADER_TOP + 5.0f, badgeGxt);
 
     if (!title || !title[0])
@@ -272,7 +383,7 @@ void DrawProgressHeader(const char *title, float fraction)
     float titleSx = 0.0f, titleSy = 0.0f;
     PortUiDirectFontScale(true, 20.0f, 0.95f, &titleSx, &titleSy);
     const float baseTitleSy = titleSy;
-    ResetCommonFont(HEADER_PAD_X, SCREEN_W, SCREEN_W);
+    ResetCommonFont(HEADER_PAD_X, SCREEN_W, SCREEN_W, 1);
     CFont::SetOrientation(FO_LEFT);
     CFont::SetFontStyle(FO_FONT_STYLE_BANK);
     CFont::SetScale(titleSx, titleSy);
@@ -281,34 +392,48 @@ void DrawProgressHeader(const char *title, float fraction)
     CFont::SetScale(titleSx, titleSy);
     const float heightShrink = baseTitleSy > 0.0f ? (titleSy / baseTitleSy) : 1.0f;
     const float titleY = HEADER_TOP + 3.0f + (1.0f - heightShrink) * 10.0f;
-    CFont::SetColor(CRGBA(236, 240, 246, 255));
+    CFont::SetColor(COL_TEXT_VALUE);
     CFont::PrintString(HEADER_PAD_X, titleY, titleGxt);
 }
 
 void DrawProgressBarFull(float barY, float fraction)
 {
-    const float barX = TELE_INNER_LEFT;
-    const uint16 barW = 356;
-    const uint8 barH = 10;
+    const float barLeft = TELE_INNER_LEFT;
+    const float barRight = TELE_INNER_RIGHT;
+    const float barTop = (float)(int)(barY + 0.5f);
+    const float barBottom = barTop + 10.0f;
+    const float innerLeft = barLeft + 1.0f;
+    const float innerTop = barTop + 1.0f;
+    const float innerRight = barRight - 1.0f;
+    const float innerBottom = barBottom - 1.0f;
+    const float innerW = innerRight - innerLeft;
     CRGBA lightBlue = HudColour.GetRGBA(HUD_COLOUR_LIGHTBLUE);
+
+    // Draw integer-aligned steel border and dark track without fractional edge blur.
+    CSprite2d::DrawRect(CRect(barLeft, barTop, barRight, barBottom), COL_BAR_BORDER);
+    CSprite2d::DrawRect(CRect(innerLeft, innerTop, innerRight, innerBottom), COL_BAR_TRACK);
 
     if (fraction >= 0.0f) {
         float clamped = fraction > 1.0f ? 1.0f : fraction;
-        CSprite2d::DrawBarChart(barX, barY, barW, barH, clamped * 100.0f, 0, false, true,
-                                lightBlue, CRGBA(0, 0, 0, 0));
+        int fillPx = (int)(clamped * innerW + 0.5f);
+        if (clamped > 0.0f && fillPx < 1)
+            fillPx = 1;
+        if (fillPx > (int)innerW)
+            fillPx = (int)innerW;
+        if (fillPx > 0) {
+            const float fillRight = innerLeft + (float)fillPx;
+            CSprite2d::DrawRect(CRect(innerLeft, innerTop, fillRight, innerBottom), lightBlue);
+            CSprite2d::DrawRect(CRect(innerLeft, innerTop, fillRight, innerTop + 1.0f), COL_BAR_HIGHLIGHT);
+        }
     } else {
-        CSprite2d::DrawBarChart(barX, barY, barW, barH, 0.0f, 0, false, true,
-                                lightBlue, CRGBA(0, 0, 0, 0));
-        const float trackLeft = barX + 2.0f;
-        const float trackRight = barX + barW - 2.0f;
-        const float blockW = 80.0f;
-        const float span = trackRight - trackLeft - blockW;
+        const float blockW = 84.0f;
+        const float span = innerW - blockW;
         u64 phaseMs = osGetTime() % 1400u;
         float t = (float)phaseMs / 700.0f;
         if (t > 1.0f)
             t = 2.0f - t;
-        float bx = trackLeft + span * t;
-        CSprite2d::DrawRect(CRect(bx, barY + 2.0f, bx + blockW, barY + barH - 2.0f), lightBlue);
+        const float bx = innerLeft + (float)(int)(span * t + 0.5f);
+        CSprite2d::DrawRect(CRect(bx, innerTop, bx + blockW, innerBottom), COL_GOLD);
     }
 }
 
@@ -350,9 +475,9 @@ void DrawNoticeFrame(const char *title, const char *const *lines, int lineCount,
     CSprite2d::DrawRect(CRect(NOTICE_LEFT, NOTICE_TOP, NOTICE_RIGHT, NOTICE_BOTTOM),
                         CRGBA(lightBlue.red, lightBlue.green, lightBlue.blue, 215));
     CSprite2d::DrawRect(CRect(NOTICE_LEFT + 1.0f, NOTICE_TOP + 1.0f, NOTICE_RIGHT - 1.0f, NOTICE_BOTTOM - 1.0f),
-                        CRGBA(12, 14, 18, 228));
+                        CRGBA(12, 14, 18, 238));
     CSprite2d::DrawRect(CRect(NOTICE_LEFT + 1.0f, NOTICE_TOP + 1.0f, NOTICE_RIGHT - 1.0f, 61.0f),
-                        CRGBA(20, 27, 38, 200));
+                        CRGBA(20, 27, 38, 238));
     CSprite2d::DrawRect(CRect(NOTICE_INNER_LEFT, 61.0f, NOTICE_INNER_RIGHT, 62.0f),
                         CRGBA(lightBlue.red, lightBlue.green, lightBlue.blue, 130));
 
@@ -363,7 +488,7 @@ void DrawNoticeFrame(const char *title, const char *const *lines, int lineCount,
             float tsx = 0.0f, tsy = 0.0f;
             PortUiDirectFontScale(true, 19.0f, 1.0f, &tsx, &tsy);
             const float baseSy = tsy;
-            ResetCommonFont(NOTICE_INNER_LEFT, SCREEN_W, NOTICE_CONTENT_W);
+            ResetCommonFont(NOTICE_INNER_LEFT, SCREEN_W, NOTICE_CONTENT_W, 0);
             CFont::SetOrientation(FO_LEFT);
             CFont::SetFontStyle(FO_FONT_STYLE_BANK);
             CFont::SetScale(tsx, tsy);
@@ -375,18 +500,13 @@ void DrawNoticeFrame(const char *title, const char *const *lines, int lineCount,
         }
     }
 
+    const float bodyGlyphH = 12.5f;
     float bsx = 0.0f, bsy = 0.0f;
-    PortUiDirectFontScale(true, 13.5f, 1.0f, &bsx, &bsy);
-    ResetCommonFont(NOTICE_INNER_LEFT, NOTICE_INNER_RIGHT, NOTICE_CONTENT_W);
-    CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
-    CFont::SetOrientation(FO_LEFT);
-    CFont::SetScale(bsx, bsy);
-    CFont::SetWrapx(NOTICE_INNER_RIGHT);
-    CFont::SetColor(CRGBA(232, 236, 242, 255));
-
-    float y = 66.0f;
+    PortUiDirectFontScale(true, bodyGlyphH, 1.0f, &bsx, &bsy);
+    const float bodyMaxY = 181.0f;
     const float lineStep = 15.0f;
-    for (int i = 0; i < lineCount && y + lineStep <= 184.0f; i++) {
+    float y = 68.0f;
+    for (int i = 0; i < lineCount && y + bodyGlyphH <= bodyMaxY; i++) {
         if (!lines[i] || !lines[i][0]) {
             y += 5.0f;
             continue;
@@ -397,29 +517,62 @@ void DrawNoticeFrame(const char *title, const char *const *lines, int lineCount,
             y += 5.0f;
             continue;
         }
-        Int16 wrapped = CFont::GetNumberLines(NOTICE_INNER_LEFT, y, gxt);
-        CFont::PrintString(NOTICE_INNER_LEFT, y, gxt);
-        y += (wrapped > 0 ? wrapped : 1) * lineStep;
+        ResetCommonFont(NOTICE_INNER_LEFT, SCREEN_W, SCREEN_W, 0);
+        CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
+        CFont::SetOrientation(FO_LEFT);
+        CFont::SetScale(bsx, bsy);
+
+        char wrapped[8][160];
+        int wrappedCount = WrapNoticeLines(gxt, NOTICE_CONTENT_W, wrapped, 8);
+        if (wrappedCount <= 0)
+            continue;
+        const float blockBottom = y + (float)(wrappedCount - 1) * lineStep + bodyGlyphH;
+        if (blockBottom > bodyMaxY)
+            break;
+
+        const CRGBA lineColor = gxt[0] == '/' ? COL_GOLD : COL_TEXT_VALUE;
+        for (int k = 0; k < wrappedCount; k++) {
+            float lsx = bsx;
+            float lsy = bsy;
+            CFont::SetScale(lsx, lsy);
+            float lineW = CFont::GetStringWidth(wrapped[k], true, false);
+            if (lineW > NOTICE_CONTENT_W) {
+                // Fit-scale long spaceless tokens such as paths, then ellipsize past the floor.
+                PortUiFitScaleUniform(NOTICE_CONTENT_W, lineW, &lsx, &lsy);
+                const float minSy = bsy * 0.72f;
+                if (lsy < minSy) {
+                    lsx = bsx * 0.72f;
+                    lsy = minSy;
+                    CFont::SetScale(lsx, lsy);
+                    EllipsizeToWidth(wrapped[k], sizeof(wrapped[k]), NOTICE_CONTENT_W);
+                } else {
+                    CFont::SetScale(lsx, lsy);
+                }
+            }
+            CFont::SetColor(lineColor);
+            CFont::PrintString(NOTICE_INNER_LEFT, y, wrapped[k]);
+            y += lineStep;
+        }
     }
 
     if (prompt && prompt[0]) {
         CSprite2d::DrawRect(CRect(NOTICE_INNER_LEFT, 184.0f, NOTICE_INNER_RIGHT, 185.0f),
-                            CRGBA(lightBlue.red, lightBlue.green, lightBlue.blue, 90));
+                            CRGBA(lightBlue.red, lightBlue.green, lightBlue.blue, 105));
         char gxt[128];
         FormatFontString(prompt, gxt, sizeof(gxt));
         if (gxt[0]) {
             float psx = 0.0f, psy = 0.0f;
             PortUiDirectFontScale(true, 13.0f, 1.0f, &psx, &psy);
             const float basePsy = psy;
-            ResetCommonFont(0.0f, SCREEN_W, SCREEN_W);
+            ResetCommonFont(0.0f, SCREEN_W, SCREEN_W, 0);
             CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
             CFont::SetOrientation(FO_CENTRE);
             CFont::SetScale(psx, psy);
             PortUiFitScaleUniform(NOTICE_CONTENT_W, CFont::GetStringWidth(gxt, true, false), &psx, &psy);
             CFont::SetScale(psx, psy);
             CFont::SetCentreSize(SCREEN_W);
-            const float promptY = 190.0f + (1.0f - (basePsy > 0.0f ? psy / basePsy : 1.0f)) * 6.0f;
-            CFont::SetColor(lightBlue);
+            const float promptY = 191.0f + (1.0f - (basePsy > 0.0f ? psy / basePsy : 1.0f)) * 6.0f;
+            CFont::SetColor(COL_GOLD);
             CFont::PrintString(SCREEN_W * 0.5f, promptY, gxt);
         }
     }
@@ -489,13 +642,7 @@ void RenderGameLoad(const char *stage, int done, int total, float fraction, bool
     }
 
     char loadSubtitle[96];
-    const char *detail = loadLastStage;
-    if (strncmp(detail, "Loading ", 8) == 0)
-        detail += 8;
-    if (detail[0])
-        snprintf(loadSubtitle, sizeof(loadSubtitle), "Loading game: %s", detail);
-    else
-        snprintf(loadSubtitle, sizeof(loadSubtitle), "Loading game world into memory...");
+    FormatLoadSubtitle(loadLastStage, loadSubtitle, sizeof(loadSubtitle));
 
     state.title = "Loading San Andreas";
     state.subtitle = loadSubtitle;
@@ -542,8 +689,8 @@ void PortProgressScreenRender(const PortProgressState &state)
                              (!state.footer || !state.footer[0]) &&
                              (!state.prompt || !state.prompt[0]);
     const float cardTop = compactMode ? COMPACT_TOP : TELE_TOP;
-    const float subY = compactMode ? 191.0f : 141.0f;
-    const float barY = compactMode ? 211.0f : 157.0f;
+    const float subY = compactMode ? 193.0f : 141.0f;
+    const float barY = compactMode ? 212.0f : 158.0f;
 
     DrawSplashBackdrop(false, compactMode);
     DrawProgressHeader(state.title, state.fraction);
@@ -551,8 +698,8 @@ void PortProgressScreenRender(const PortProgressState &state)
     CRGBA lightBlue = HudColour.GetRGBA(HUD_COLOUR_LIGHTBLUE);
     // Bottom loading card: compact strip for normal loads, full card for setup telemetry.
     CSprite2d::DrawRect(CRect(TELE_LEFT - 1.0f, cardTop - 1.0f, TELE_RIGHT + 1.0f, TELE_BOTTOM + 1.0f),
-                        CRGBA(0, 0, 0, 210));
-    CSprite2d::DrawRect(CRect(TELE_LEFT, cardTop, TELE_RIGHT, TELE_BOTTOM), CRGBA(10, 12, 16, 226));
+                        CRGBA(0, 0, 0, 220));
+    CSprite2d::DrawRect(CRect(TELE_LEFT, cardTop, TELE_RIGHT, TELE_BOTTOM), CRGBA(10, 12, 16, 232));
     CSprite2d::DrawRect(CRect(TELE_LEFT, cardTop, TELE_RIGHT, cardTop + 1.0f),
                         CRGBA(lightBlue.red, lightBlue.green, lightBlue.blue, 215));
 
@@ -562,12 +709,12 @@ void PortProgressScreenRender(const PortProgressState &state)
         if (subGxt[0]) {
             float ssx = 0.0f, ssy = 0.0f;
             PortUiDirectFontScale(true, 12.5f, 1.0f, &ssx, &ssy);
-            ResetCommonFont(TELE_INNER_LEFT, SCREEN_W, SCREEN_W);
+            ResetCommonFont(TELE_INNER_LEFT, SCREEN_W, SCREEN_W, 0);
             CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
             CFont::SetOrientation(FO_LEFT);
             CFont::SetScale(ssx, ssy);
             EllipsizeToWidth(subGxt, sizeof(subGxt), TELE_CONTENT_W);
-            CFont::SetColor(CRGBA(236, 239, 244, 255));
+            CFont::SetColor(COL_TEXT_VALUE);
             CFont::PrintString(TELE_INNER_LEFT, subY, subGxt);
         }
     }
@@ -578,7 +725,7 @@ void PortProgressScreenRender(const PortProgressState &state)
         float msx = 0.0f, msy = 0.0f;
         PortUiDirectFontScale(true, 12.0f, 1.0f, &msx, &msy);
         const int maxRows = state.rowCount < 4 ? state.rowCount : 4;
-        const float rowY[2] = {172.0f, 188.0f};
+        const float rowY[2] = {173.0f, 189.0f};
         for (int i = 0; i < maxRows; i++) {
             const int gridRow = i / 2;
             const int gridCol = i % 2;
@@ -592,14 +739,14 @@ void PortProgressScreenRender(const PortProgressState &state)
             FormatFontString(state.rows[i].label, labelGxt, sizeof(labelGxt));
             FormatFontString(state.rows[i].value, valueGxt, sizeof(valueGxt));
 
-            ResetCommonFont(0.0f, SCREEN_W, SCREEN_W);
+            ResetCommonFont(0.0f, SCREEN_W, SCREEN_W, 0);
             CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
             CFont::SetScale(msx, msy);
             float labelW = 0.0f;
             if (labelGxt[0]) {
                 labelW = CFont::GetStringWidth(labelGxt, true, false);
                 CFont::SetOrientation(FO_LEFT);
-                CFont::SetColor(lightBlue);
+                CFont::SetColor(COL_TEXT_LABEL);
                 CFont::PrintString(colLeft, y, labelGxt);
             }
             if (valueGxt[0]) {
@@ -609,47 +756,47 @@ void PortProgressScreenRender(const PortProgressState &state)
                 EllipsizeToWidth(valueGxt, sizeof(valueGxt), maxValW);
                 CFont::SetOrientation(FO_RIGHT);
                 CFont::SetRightJustifyWrap(0.0f);
-                CFont::SetColor(CRGBA(235, 238, 242, 255));
+                CFont::SetColor(COL_TEXT_VALUE);
                 CFont::PrintString(colRight, y, valueGxt);
             }
         }
     }
 
     if (state.footer && state.footer[0]) {
-        CSprite2d::DrawRect(CRect(TELE_INNER_LEFT, 205.0f, TELE_INNER_RIGHT, 206.0f),
-                            CRGBA(lightBlue.red, lightBlue.green, lightBlue.blue, 85));
+        CSprite2d::DrawRect(CRect(TELE_INNER_LEFT, 207.0f, TELE_INNER_RIGHT, 208.0f),
+                            CRGBA(lightBlue.red, lightBlue.green, lightBlue.blue, 90));
         char gxt[256];
         FormatFontString(state.footer, gxt, sizeof(gxt));
         if (gxt[0]) {
             float fsx = 0.0f, fsy = 0.0f;
             PortUiDirectFontScale(true, 11.0f, 1.0f, &fsx, &fsy);
-            ResetCommonFont(TELE_INNER_LEFT, TELE_INNER_RIGHT, TELE_CONTENT_W);
+            ResetCommonFont(TELE_INNER_LEFT, TELE_INNER_RIGHT, TELE_CONTENT_W, 0);
             CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
             CFont::SetOrientation(FO_LEFT);
             CFont::SetScale(fsx, fsy);
             CFont::SetWrapx(TELE_INNER_RIGHT);
-            CFont::SetColor(CRGBA(186, 194, 206, 255));
-            Int16 lines = CFont::GetNumberLines(TELE_INNER_LEFT, 208.0f, gxt);
-            const float footerY = lines <= 1 ? 213.0f : 208.0f;
+            CFont::SetColor(COL_TEXT_FOOTER);
+            Int16 lines = CFont::GetNumberLines(TELE_INNER_LEFT, 209.0f, gxt);
+            const float footerY = lines <= 1 ? 214.0f : 209.0f;
             CFont::PrintString(TELE_INNER_LEFT, footerY, gxt);
         }
     } else if (state.prompt && state.prompt[0]) {
-        CSprite2d::DrawRect(CRect(TELE_INNER_LEFT, 205.0f, TELE_INNER_RIGHT, 206.0f),
-                            CRGBA(lightBlue.red, lightBlue.green, lightBlue.blue, 90));
+        CSprite2d::DrawRect(CRect(TELE_INNER_LEFT, 207.0f, TELE_INNER_RIGHT, 208.0f),
+                            CRGBA(lightBlue.red, lightBlue.green, lightBlue.blue, 95));
         char gxt[128];
         FormatFontString(state.prompt, gxt, sizeof(gxt));
         if (gxt[0]) {
             float psx = 0.0f, psy = 0.0f;
             PortUiDirectFontScale(true, 12.0f, 1.0f, &psx, &psy);
-            ResetCommonFont(0.0f, SCREEN_W, SCREEN_W);
+            ResetCommonFont(0.0f, SCREEN_W, SCREEN_W, 0);
             CFont::SetFontStyle(FO_FONT_STYLE_STANDARD);
             CFont::SetOrientation(FO_CENTRE);
             CFont::SetScale(psx, psy);
             PortUiFitScaleUniform(TELE_CONTENT_W, CFont::GetStringWidth(gxt, true, false), &psx, &psy);
             CFont::SetScale(psx, psy);
             CFont::SetCentreSize(SCREEN_W);
-            CFont::SetColor(lightBlue);
-            CFont::PrintString(SCREEN_W * 0.5f, 212.0f, gxt);
+            CFont::SetColor(COL_GOLD);
+            CFont::PrintString(SCREEN_W * 0.5f, 213.0f, gxt);
         }
     }
 

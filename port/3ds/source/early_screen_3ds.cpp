@@ -57,16 +57,26 @@ void DrawGlyphs(u8 *frame, int x0, int y0, int scaleX, int scaleY, int maxRight,
     }
 }
 
-void DrawWrappedLines(u8 *frame, int x0, int *ioY, int yMax, int maxRight, const char *text, u8 r, u8 g, u8 b)
-{
-    if (!text)
-        return;
-    const int maxChars = (maxRight - x0) / 8;
-    if (maxChars <= 0)
-        return;
+struct EarlyAptState {
+    bool needsRedraw;
+};
 
+void EarlyAptHook(APT_HookType type, void *param)
+{
+    EarlyAptState *state = (EarlyAptState *)param;
+    if (!state)
+        return;
+    if (type == APTHOOK_ONRESTORE || type == APTHOOK_ONWAKEUP)
+        __atomic_store_n(&state->needsRedraw, true, __ATOMIC_RELEASE);
+}
+
+int WrapTextLines(const char *text, int maxChars, char outLines[][64], int maxLines)
+{
+    if (!text || maxChars <= 0 || maxLines <= 0)
+        return 0;
+    int count = 0;
     const char *p = text;
-    while (*p && *ioY + 8 <= yMax) {
+    while (*p && count < maxLines) {
         int len = (int)strlen(p);
         int take = len <= maxChars ? len : maxChars;
         if (len > maxChars) {
@@ -78,16 +88,18 @@ void DrawWrappedLines(u8 *frame, int x0, int *ioY, int yMax, int maxRight, const
             if (lastSpace > 0)
                 take = lastSpace;
         }
-        char line[64];
-        int copyLen = take < (int)sizeof(line) - 1 ? take : (int)sizeof(line) - 1;
-        memcpy(line, p, (size_t)copyLen);
-        line[copyLen] = '\0';
-        DrawGlyphs(frame, x0, *ioY, 1, 1, maxRight, line, r, g, b);
-        *ioY += 12;
+        int copyLen = take < 63 ? take : 63;
+        memcpy(outLines[count], p, (size_t)copyLen);
+        outLines[count][copyLen] = '\0';
+        while (copyLen > 0 && outLines[count][copyLen - 1] == ' ')
+            outLines[count][--copyLen] = '\0';
+        if (copyLen > 0)
+            count++;
         p += take;
         while (*p == ' ')
             p++;
     }
+    return count;
 }
 
 void DrawCard(u8 *frame, const char *title, const char *const *lines, int lineCount, const char *prompt)
@@ -108,6 +120,7 @@ void DrawCard(u8 *frame, const char *title, const char *const *lines, int lineCo
     const int innerLeft = 36;
     const int innerRight = 364;
     const int headerBottom = 54;
+    const int maxChars = (innerRight - innerLeft) / 8;
 
     // Outer black border + SA light-blue trim + dark interior
     FillRect(frame, cardLeft - 2, cardTop - 2, cardRight + 2, cardBottom + 2, 0, 0, 0);
@@ -125,27 +138,54 @@ void DrawCard(u8 *frame, const char *title, const char *const *lines, int lineCo
         DrawGlyphs(frame, innerLeft, titleY, scale, scale, innerRight, title, 172, 203, 241);
     }
 
+    // Wrap prompts beforehand so long messages reserve room without clipping past innerRight.
+    char promptLines[3][64];
+    int promptCount = (prompt && prompt[0]) ? WrapTextLines(prompt, maxChars, promptLines, 3) : 0;
+    int bodyYMax = cardBottom - 10;
+    int dividerY = 0;
+    int promptStartY = 0;
+    if (promptCount > 0) {
+        const int promptBlockH = promptCount * 12 - 4;
+        const int bottomPad = promptCount >= 3 ? 8 : (promptCount == 2 ? 10 : 11);
+        promptStartY = cardBottom - bottomPad - promptBlockH;
+        dividerY = promptCount == 1 ? 192 : promptStartY - 8;
+        bodyYMax = dividerY - 4;
+    }
+
     int y = 66;
-    for (int i = 0; i < lineCount && y + 8 <= 188; i++) {
+    for (int i = 0; i < lineCount && y + 8 <= bodyYMax; i++) {
         if (!lines[i] || !lines[i][0]) {
             y += 8;
             continue;
         }
-        DrawWrappedLines(frame, innerLeft, &y, 188, innerRight, lines[i], 232, 236, 242);
+        char wrapped[8][64];
+        int wrappedCount = WrapTextLines(lines[i], maxChars, wrapped, 8);
+        if (wrappedCount <= 0)
+            continue;
+        if (y + wrappedCount * 12 - 4 > bodyYMax)
+            break;
+        for (int k = 0; k < wrappedCount; k++) {
+            DrawGlyphs(frame, innerLeft, y, 1, 1, innerRight, wrapped[k], 240, 242, 245);
+            y += 12;
+        }
     }
 
-    if (prompt && prompt[0]) {
-        FillRect(frame, innerLeft, 192, innerRight, 193, 110, 134, 164);
-        int textW = (int)strlen(prompt) * 8;
-        int px = (TOP_W - textW) / 2;
-        if (px < innerLeft)
-            px = innerLeft;
-        DrawGlyphs(frame, px, 201, 1, 1, innerRight, prompt, 172, 203, 241);
+    if (promptCount > 0) {
+        FillRect(frame, innerLeft, dividerY, innerRight, dividerY + 1, 110, 134, 164);
+        for (int k = 0; k < promptCount; k++) {
+            int textW = (int)strlen(promptLines[k]) * 8;
+            int px = (TOP_W - textW) / 2;
+            if (px < innerLeft)
+                px = innerLeft;
+            DrawGlyphs(frame, px, promptStartY + k * 12, 1, 1, innerRight, promptLines[k], 226, 192, 99);
+        }
     }
 }
 
 void PresentTop(const char *title, const char *const *lines, int lineCount, const char *prompt)
 {
+    if (!gspHasGpuRight())
+        return;
     u16 w = 0, h = 0;
     u8 *frame = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &w, &h);
     if (!frame || w != TOP_H || h != TOP_W)
@@ -155,6 +195,40 @@ void PresentTop(const char *title, const char *const *lines, int lineCount, cons
     gfxScreenSwapBuffers(GFX_TOP, false);
 }
 
+void ClearBottomBuffers()
+{
+#ifndef GTASA_3DS_DIAGNOSTICS_SCREEN
+    if (!gspHasGpuRight())
+        return;
+    gfxSetScreenFormat(GFX_BOTTOM, GSP_BGR8_OES);
+    gfxSetDoubleBuffering(GFX_BOTTOM, true);
+    for (int i = 0; i < 2; i++) {
+        u16 w = 0, h = 0;
+        u8 *frame = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &w, &h);
+        if (frame && w > 0 && h > 0) {
+            u32 bytes = (u32)w * (u32)h * gspGetBytesPerPixel(gfxGetScreenFormat(GFX_BOTTOM));
+            memset(frame, 0, bytes);
+            GSPGPU_FlushDataCache(frame, bytes);
+        }
+        gfxScreenSwapBuffers(GFX_BOTTOM, false);
+        if (i == 0)
+            gspWaitForVBlank();
+    }
+#endif
+}
+
+void PresentAll(const char *title, const char *const *lines, int lineCount, const char *prompt)
+{
+    if (!gspHasGpuRight())
+        return;
+    gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
+    gfxSetDoubleBuffering(GFX_TOP, true);
+    PresentTop(title, lines, lineCount, prompt);
+    gspWaitForVBlank();
+    PresentTop(title, lines, lineCount, prompt);
+    ClearBottomBuffers();
+}
+
 }  // namespace
 
 void PortEarlyErrorScreen(const char *title, const char *const *lines, int lineCount,
@@ -162,19 +236,27 @@ void PortEarlyErrorScreen(const char *title, const char *const *lines, int lineC
 {
     if (!gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL))
         gfxInitDefault();
-    gfxSetScreenFormat(GFX_TOP, GSP_BGR8_OES);
-    gfxSetDoubleBuffering(GFX_TOP, true);
-    PresentTop(title, lines, lineCount, prompt);
-    PresentTop(title, lines, lineCount, prompt);
+
+    EarlyAptState aptState = {false};
+    aptHookCookie cookie;
+    aptHook(&cookie, EarlyAptHook, &aptState);
+
+    PresentAll(title, lines, lineCount, prompt);
 
     // Release launch button first, then wait for press or timeout
-    do {
+    while (aptMainLoop()) {
+        if (__atomic_exchange_n(&aptState.needsRedraw, false, __ATOMIC_ACQ_REL))
+            PresentAll(title, lines, lineCount, prompt);
         hidScanInput();
+        if (!hidKeysHeld())
+            break;
         gspWaitForVBlank();
-    } while (aptMainLoop() && hidKeysHeld());
+    }
 
     u64 start = osGetTime();
     while (aptMainLoop()) {
+        if (__atomic_exchange_n(&aptState.needsRedraw, false, __ATOMIC_ACQ_REL))
+            PresentAll(title, lines, lineCount, prompt);
         hidScanInput();
         if (hidKeysDown())
             break;
@@ -182,4 +264,6 @@ void PortEarlyErrorScreen(const char *title, const char *const *lines, int lineC
             break;
         gspWaitForVBlank();
     }
+
+    aptUnhook(&cookie);
 }

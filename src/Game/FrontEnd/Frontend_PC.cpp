@@ -98,6 +98,33 @@ static const int ControllerActionsAvailableOnFoot[NUM_REDEFINE_FOOT_ACTIONS] = {
                                                          CONT_CAM_CENTRE,
                                                          CONT_FIRE_ALT};
 
+#ifdef PLATFORM_3DS
+// Omit mouse look and user track skip from the 3DS vehicle controls list.
+static const int ControllerActionsAvailableInCar[] = {CONT_FIRE,
+                                                      CONT_FIRE_ALT,
+                                                      CONT_FORWARD,
+                                                      CONT_BACKWARD,
+                                                      CONT_LEFT,
+                                                      CONT_RIGHT,
+                                                      CONT_UP,
+                                                      CONT_DOWN,
+                                                      CONT_VEHICLE_ENTER_EXIT,
+                                                      CONT_CONVERSATION_YES,
+                                                      CONT_CHANGE_RADIO_STATION_UP,
+                                                      CONT_CHANGE_RADIO_STATION_DN,
+                                                      CONT_HORN,
+                                                      CONT_SUBMISSIONS,
+                                                      CONT_CAMERA,
+                                                      CONT_HANDBRAKE,
+                                                      CONT_LOOKBEHIND,
+                                                      CONT_LOOKLEFT,
+                                                      CONT_LOOKRIGHT,
+                                                      CONT_TURRETLEFT,
+                                                      CONT_TURRETRIGHT,
+                                                      CONT_TURRETUP,
+                                                      CONT_TURRETDOWN};
+#define PORT_REDEFINE_CAR_ACTIONS ((int)(sizeof(ControllerActionsAvailableInCar) / sizeof(ControllerActionsAvailableInCar[0])))
+#else
 static const int ControllerActionsAvailableInCar[NUM_REDEFINE_CAR_ACTIONS] = {CONT_FIRE,
                                                         CONT_FIRE_ALT,
                                                         CONT_FORWARD,
@@ -123,6 +150,7 @@ static const int ControllerActionsAvailableInCar[NUM_REDEFINE_CAR_ACTIONS] = {CO
                                                         CONT_TURRETRIGHT,
                                                         CONT_TURRETUP,
                                                         CONT_TURRETDOWN};
+#endif
 
 #ifdef PLATFORM_3DS
 // Layout constants for the 400x240 scrollable controls list on 3DS:
@@ -162,6 +190,18 @@ static void PortRedefineFit(char *text, float scaleX, float scaleY, float width)
     float used = text ? CFont::GetStringWidth(text, true, false) : 0.0f;
     PortUiFitScaleUniform(width, used, &scaleX, &scaleY);
     CFont::SetScale(scaleX, scaleY);
+}
+
+// Keep right-aligned footer hints on one line without colliding with BACK.
+static void PortPrintHelperFooter(char *text, float baseSx, float baseSy, float maxWidth, float x, float bottomY)
+{
+    float sx = baseSx;
+    float sy = baseSy;
+    CFont::SetScaleLang(sx, sy);
+    float used = text ? CFont::GetStringWidth(text, true, false) : 0.0f;
+    PortUiFitScaleUniform(maxWidth, used, &sx, &sy);
+    CFont::SetScaleLang(sx, sy);
+    CFont::PrintStringFromBottom(x, bottomY, text);
 }
 #endif
 
@@ -449,6 +489,8 @@ void CMenuManager::LoadSettings()
                     CCamera::m_bUseMouse3rdPerson = m_ControlMethod == CONTROL_METHOD_MOUSE_KEYBOARD;
 #ifdef PLATFORM_3DS
                     m_PrefsSavePhotosToGallery = false;
+                    if (m_PrefsRadioStation == RS_MP3)
+                        m_PrefsRadioStation = RS_OFF;
 #endif
                     CRenderer::SetLodDistanceScale(m_PrefsLOD);
                     g_fx.SetFxQuality((FxQuality_e)FxQuality);
@@ -1688,7 +1730,11 @@ void CMenuManager::DrawContollerScreenExtraText(int StartingYPos)
             NumOptions = NUM_REDEFINE_FOOT_ACTIONS;
         break;
     case REDEFINE_CAR:
+#ifdef PLATFORM_3DS
+        NumOptions = PORT_REDEFINE_CAR_ACTIONS;
+#else
         NumOptions = NUM_REDEFINE_CAR_ACTIONS;
+#endif
         break;
     }
 
@@ -2097,7 +2143,7 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
         if (strcmp(passedHelper, "FEH_MPB") == 0)
             hintAscii = "D-PAD: SELECT   A: TOGGLE   B: BACK";
         else if (strcmp(passedHelper, "FEH_MPH") == 0)
-            hintAscii = "C-PAD: PAN  ZL/ZR: ZOOM  B: WP  A: BACK";
+            hintAscii = "C-PAD: PAN  ZL/ZR: ZOOM  B: WP  A/Y: BACK";
         else if (strcmp(passedHelper, "FEH_SSA") == 0 || strcmp(passedHelper, "FET_RIG") == 0 ||
                  strcmp(passedHelper, "FET_CIG") == 0 || strcmp(passedHelper, "FET_EIG") == 0)
             return;
@@ -2110,8 +2156,8 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
         else
             pHelperString = TheText.Get(passedHelper);
         CFont::SetColor(CRGBA(172, 203, 241, 255));
-        CFont::PrintStringFromBottom(StretchX(HELPER_TEXT_X), RsGlobal.screenHeight - StretchY(HELPER_TEXT_BOTTOM),
-                                     pHelperString);
+        PortPrintHelperFooter(pHelperString, hintSx, hintSy, StretchX(HELPER_TEXT_X - 30.0f), StretchX(HELPER_TEXT_X),
+                              RsGlobal.screenHeight - StretchY(HELPER_TEXT_BOTTOM));
 #else
         pHelperString = TheText.Get(passedHelper);
         CFont::SetColor(CRGBA(255, 255, 255, 255));
@@ -2181,37 +2227,11 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
             const uint8 action = aScreens[CurrentScreen].m_aEntries[CurrentOption].m_nAction;
             if (CurrentScreen == SCR_3DS_EFFECTS)
             {
-                switch (action)
-                {
-                case MENUOPT_ONOFF_BLOOM:
-                    hint = "BLOOM & RADIOSITY   A: TOGGLE   B: BACK";
-                    break;
-                case MENUOPT_ONOFF_RT_SHADOW:
-                    hint = "PLAYER SHADOW   A: TOGGLE   B: BACK";
-                    break;
-                case MENUOPT_ONOFF_FRAG_LIGHT:
-                    hint = "PED FRAG LIGHTING   A: TOGGLE   B: BACK";
-                    break;
-                case MENUOPT_ONOFF_STENCIL_SHADOW:
-                    hint = "STENCIL SHADOWS (20 FPS)   A: TOGGLE   B: BACK";
-                    break;
-                case MENUOPT_ONOFF_MATFX_ENV:
-                    hint = "WORLD REFLECTIONS   A: TOGGLE   B: BACK";
-                    break;
-                case MENUOPT_ONOFF_HQ_TEXTURES:
-                    hint = "32-BIT FX TEX (RESTART)   A: TOGGLE   B: BACK";
-                    break;
-                case MENUOPT_ONOFF_GPU_SKIN:
-                    hint = "4-BONE GPU SKINNING   A: TOGGLE   B: BACK";
-                    break;
-                case MENUOPT_BACK:
-                    hint = "A: SELECT   B: BACK";
-                    break;
-                }
+                hint = (action == MENUOPT_BACK) ? "A: SELECT   B: BACK" : "A: TOGGLE   B: BACK";
             }
             else if (CurrentScreen == SCR_STATS)
             {
-                hint = (action == MENUOPT_SCROLL_STATS) ? "UP/DOWN: CATEGORY   LEFT/RIGHT: SCROLL   B: BACK"
+                hint = (action == MENUOPT_SCROLL_STATS) ? "U/D: CATEGORY   L/R: SCROLL   B: BACK"
                                                         : "A: SELECT   B: BACK";
             }
             else if (CurrentScreen == SCR_AUDIO)
@@ -2237,13 +2257,13 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
                     hint = "LEFT/RIGHT: ADJUST   B: BACK";
                     break;
                 case MENUOPT_3DS_BOTTOM_SCREEN:
-                    hint = "LOWER SCREEN LAYOUT   A: CYCLE   B: BACK";
+                    hint = "A/L/R: CYCLE LAYOUT   B: BACK";
                     break;
                 case MENUOPT_3DS_TOP_HUD:
-                    hint = "TOP HUD VISIBILITY (AUTO / FULL / MINIMAL)";
+                    hint = "A/L/R: CYCLE TOP HUD   B: BACK";
                     break;
                 case MENUOPT_3DS_TOP_2D:
-                    hint = "TOP 2D MODE (NO 3D)   A: CYCLE   B: BACK";
+                    hint = "A/L/R: CYCLE 2D MODE   B: BACK";
                     break;
                 case MENUOPT_JUMP:
                 case MENUOPT_JUMP_MOUSEJOYPAD:
@@ -2261,8 +2281,8 @@ void CMenuManager::DisplayHelperText(char *passedHelper)
             {
                 CFont::SetColor(CRGBA(172, 203, 241, 255));
                 AsciiToGxtChar(hint, gGxtString);
-                CFont::PrintStringFromBottom(StretchX(HELPER_TEXT_X),
-                                             RsGlobal.screenHeight - StretchY(HELPER_TEXT_BOTTOM), gGxtString);
+                PortPrintHelperFooter(gGxtString, hintSx, hintSy, StretchX(HELPER_TEXT_X - 30.0f),
+                                      StretchX(HELPER_TEXT_X), RsGlobal.screenHeight - StretchY(HELPER_TEXT_BOTTOM));
             }
             break;
         }
@@ -2422,7 +2442,11 @@ void CMenuManager::DrawControllerBound(uint16 StartingYPos, bool bOppositeScreen
             NumOptions = NUM_REDEFINE_FOOT_ACTIONS;
         break;
     case REDEFINE_CAR:
+#ifdef PLATFORM_3DS
+        NumOptions = PORT_REDEFINE_CAR_ACTIONS;
+#else
         NumOptions = NUM_REDEFINE_CAR_ACTIONS;
+#endif
         break;
     }
 
@@ -2880,7 +2904,11 @@ void CMenuManager::RedefineScreenUserInput(bool8 *EnterMenuOption, bool8 *GoBack
                 max_list_items = NUM_REDEFINE_FOOT_ACTIONS;
             break;
         case REDEFINE_CAR:
+#ifdef PLATFORM_3DS
+            max_list_items = PORT_REDEFINE_CAR_ACTIONS;
+#else
             max_list_items = NUM_REDEFINE_CAR_ACTIONS;
+#endif
             break;
         }
     }
@@ -3088,10 +3116,15 @@ void CMenuManager::DrawControllerSetupScreen()
     CFont::SetColor(HudColour.GetRGBA(HUD_COLOUR_LIGHTBLUE));
     CFont::SetOrientation(FO_RIGHT);
 
+#ifdef PLATFORM_3DS
+    AsciiToGxtChar("New 3DS", gGxtString);
+    CFont::PrintString(RsGlobal.screenWidth - StretchX(48.0f), StretchY(11.0f), gGxtString);
+#else
     if (m_ControlMethod == CONTROL_METHOD_MOUSE_KEYBOARD)
         CFont::PrintString(RsGlobal.screenWidth - StretchX(48.0f), StretchY(11.0f), TheText.Get("FET_SCN"));
     else
         CFont::PrintString(RsGlobal.screenWidth - StretchX(48.0f), StretchY(11.0f), TheText.Get("FET_CCN"));
+#endif
 
     CFont::SetOrientation(FO_LEFT);
 
@@ -3133,7 +3166,11 @@ void CMenuManager::DrawControllerSetupScreen()
             max_action = NUM_REDEFINE_FOOT_ACTIONS;
         break;
     case REDEFINE_CAR:
+#ifdef PLATFORM_3DS
+        max_action = PORT_REDEFINE_CAR_ACTIONS;
+#else
         max_action = NUM_REDEFINE_CAR_ACTIONS;
+#endif
         break;
     }
 

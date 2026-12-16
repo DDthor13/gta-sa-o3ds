@@ -229,7 +229,7 @@ bool FetchHttps(const char *startUrl, const char *accept, PortUpdateChunkSink si
     for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
         PortUpdateUrl parsed;
         if (!PortUpdateParseUrl(url, &parsed)) {
-            snprintf(errorOut, errorSize, "INVALID HTTPS URL");
+            snprintf(errorOut, errorSize, "Invalid HTTPS URL");
             return false;
         }
         RequestContext ctx;
@@ -244,12 +244,12 @@ bool FetchHttps(const char *startUrl, const char *accept, PortUpdateChunkSink si
         if (rc != 0)
             return false;
         if (!ctx.headerParsed) {
-            snprintf(errorOut, errorSize, "INVALID HTTP RESPONSE");
+            snprintf(errorOut, errorSize, "Invalid HTTP response");
             return false;
         }
         if (ctx.redirect) {
             if (hop == MAX_REDIRECTS) {
-                snprintf(errorOut, errorSize, "TOO MANY REDIRECTS");
+                snprintf(errorOut, errorSize, "Too many redirects");
                 return false;
             }
             snprintf(url, sizeof(url), "%s", ctx.header.location);
@@ -258,20 +258,20 @@ bool FetchHttps(const char *startUrl, const char *accept, PortUpdateChunkSink si
         if (statusOut)
             *statusOut = ctx.header.statusCode;
         if (ctx.header.statusCode != 200) {
-            snprintf(errorOut, errorSize, "GITHUB HTTP %d", ctx.header.statusCode);
+            snprintf(errorOut, errorSize, "GitHub HTTP %d", ctx.header.statusCode);
             return false;
         }
         if (ctx.header.chunked && !ctx.chunkDecoder.done) {
-            snprintf(errorOut, errorSize, "TRUNCATED CHUNKED STREAM");
+            snprintf(errorOut, errorSize, "Truncated chunked stream");
             return false;
         }
         if (!ctx.header.chunked && ctx.header.hasContentLength && ctx.bodyReceived < ctx.header.contentLength) {
-            snprintf(errorOut, errorSize, "TRUNCATED RESPONSE");
+            snprintf(errorOut, errorSize, "Truncated response");
             return false;
         }
         return true;
     }
-    snprintf(errorOut, errorSize, "REDIRECT LOOP");
+    snprintf(errorOut, errorSize, "Redirect loop");
     return false;
 }
 
@@ -279,20 +279,20 @@ void RunCheck(bool silentOffline)
 {
     if (!PortUpdateNetWifiReady()) {
         if (silentOffline)
-            SetState(PORT_UPDATE_IDLE, "OFFLINE");
+            SetState(PORT_UPDATE_IDLE, "Offline");
         else
-            SetState(PORT_UPDATE_ERROR, "NO WI-FI CONNECTION");
+            SetState(PORT_UPDATE_ERROR, "No Wi-Fi connection");
         return;
     }
 
-    SetState(PORT_UPDATE_CHECKING, "CONTACTING GITHUB...");
+    SetState(PORT_UPDATE_CHECKING, "Contacting GitHub...");
     MemorySink sink;
     sink.buffer = (char *)malloc(MAX_JSON_BYTES);
     sink.size = 0;
     sink.limit = MAX_JSON_BYTES;
     sink.overflow = false;
     if (!sink.buffer) {
-        SetState(PORT_UPDATE_ERROR, "OUT OF MEMORY");
+        SetState(PORT_UPDATE_ERROR, "Out of memory");
         return;
     }
     sink.buffer[0] = '\0';
@@ -305,7 +305,7 @@ void RunCheck(bool silentOffline)
     if (!ok) {
         free(sink.buffer);
         if (CheckCancelled(NULL)) {
-            SetState(PORT_UPDATE_IDLE, "CANCELLED");
+            SetState(PORT_UPDATE_IDLE, "Cancelled");
             return;
         }
         if (silentOffline) {
@@ -315,7 +315,7 @@ void RunCheck(bool silentOffline)
         }
         if (statusCode == 404) {
             PortDiagEvent("updater check", "no releases published");
-            SetState(PORT_UPDATE_UP_TO_DATE, "NO RELEASES PUBLISHED");
+            SetState(PORT_UPDATE_UP_TO_DATE, "No releases published");
         } else {
             PortDiagEvent("updater check failed", error);
             SetState(PORT_UPDATE_ERROR, error);
@@ -333,7 +333,7 @@ void RunCheck(bool silentOffline)
     if (!parsed) {
         PortDiagEvent("updater check failed", "invalid release json");
         SetState(silentOffline ? PORT_UPDATE_IDLE : PORT_UPDATE_ERROR,
-                 silentOffline ? "" : "INVALID RELEASE METADATA");
+                 silentOffline ? "" : "Invalid release metadata");
         return;
     }
     if (rel.draft || rel.prerelease || !PortUpdateIsNewer(GTASA_3DS_VERSION, rel.version)) {
@@ -341,14 +341,14 @@ void RunCheck(bool silentOffline)
         snprintf(currentStatus.latestVersion, sizeof(currentStatus.latestVersion), "%s", rel.version);
         snprintf(currentStatus.releaseTag, sizeof(currentStatus.releaseTag), "%s", rel.tag);
         currentStatus.state = PORT_UPDATE_UP_TO_DATE;
-        snprintf(currentStatus.detail, sizeof(currentStatus.detail), "ALREADY ON LATEST VERSION");
+        snprintf(currentStatus.detail, sizeof(currentStatus.detail), "Already on latest version");
         UnlockState();
         PortDiagEvent("updater up to date", rel.tag);
         return;
     }
     if (!rel.assetUrl[0]) {
         SetState(silentOffline ? PORT_UPDATE_IDLE : PORT_UPDATE_ERROR,
-                 wantCia ? "RELEASE HAS NO CIA ASSET" : "RELEASE HAS NO 3DSX ASSET");
+                 wantCia ? "Release has no CIA asset" : "Release has no 3DSX asset");
         return;
     }
 
@@ -360,7 +360,7 @@ void RunCheck(bool silentOffline)
     currentStatus.bytesDone = 0;
     currentStatus.bytesTotal = rel.assetSize;
     currentStatus.state = PORT_UPDATE_AVAILABLE;
-    snprintf(currentStatus.detail, sizeof(currentStatus.detail), "RELEASE V%s READY", rel.version);
+    snprintf(currentStatus.detail, sizeof(currentStatus.detail), "Release v%s ready", rel.version);
     UnlockState();
     PortDiagEvent("updater available", rel.tag);
 }
@@ -378,27 +378,27 @@ void RunInstall()
     UnlockState();
 
     if (!rel.assetUrl[0]) {
-        SetState(PORT_UPDATE_ERROR, "NO UPDATE SELECTED");
+        SetState(PORT_UPDATE_ERROR, "No update selected");
         return;
     }
     if (!rel.checksumUrl[0]) {
-        SetState(PORT_UPDATE_ERROR, "RELEASE MISSING SHA256 ASSET");
+        SetState(PORT_UPDATE_ERROR, "Release missing SHA256 asset");
         return;
     }
     if (!PortUpdateNetWifiReady()) {
-        SetState(PORT_UPDATE_ERROR, "NO WI-FI CONNECTION");
+        SetState(PORT_UPDATE_ERROR, "No Wi-Fi connection");
         return;
     }
 
     // Fetch expected SHA-256 checksum before downloading payload
-    SetState(PORT_UPDATE_DOWNLOADING, "FETCHING SHA256 CHECKSUM...");
+    SetState(PORT_UPDATE_DOWNLOADING, "Fetching SHA256 checksum...");
     MemorySink sumSink;
     sumSink.buffer = (char *)malloc(MAX_CHECKSUM_BYTES);
     sumSink.size = 0;
     sumSink.limit = MAX_CHECKSUM_BYTES;
     sumSink.overflow = false;
     if (!sumSink.buffer) {
-        SetState(PORT_UPDATE_ERROR, "OUT OF MEMORY");
+        SetState(PORT_UPDATE_ERROR, "Out of memory");
         return;
     }
     sumSink.buffer[0] = '\0';
@@ -415,11 +415,11 @@ void RunInstall()
         if (!CheckCancelled(NULL))
             PortDiagEvent("updater checksum failed", error);
         SetState(CheckCancelled(NULL) ? PORT_UPDATE_AVAILABLE : PORT_UPDATE_ERROR,
-                 CheckCancelled(NULL) ? "DOWNLOAD CANCELLED" : error);
+                 CheckCancelled(NULL) ? "Download cancelled" : error);
         return;
     }
     if (!foundHash) {
-        SetState(PORT_UPDATE_ERROR, "ASSET HASH NOT IN SHA256");
+        SetState(PORT_UPDATE_ERROR, "Asset hash not in SHA256");
         return;
     }
 
@@ -435,12 +435,12 @@ void RunInstall()
 
     FILE *file = fopen(tmpPath, "wb");
     if (!file) {
-        SetState(PORT_UPDATE_ERROR, "CANNOT CREATE TEMP FILE");
+        SetState(PORT_UPDATE_ERROR, "Cannot create temp file");
         return;
     }
 
     char dlMsg[128];
-    snprintf(dlMsg, sizeof(dlMsg), "DOWNLOADING %s", rel.assetName);
+    snprintf(dlMsg, sizeof(dlMsg), "Downloading %s", rel.assetName);
     SetProgress(0, rel.assetSize);
     SetState(PORT_UPDATE_DOWNLOADING, dlMsg);
 
@@ -457,16 +457,16 @@ void RunInstall()
     if (!dlOk || closeErr != 0 || fileSink.ioError) {
         unlink(tmpPath);
         if (CheckCancelled(NULL)) {
-            SetState(PORT_UPDATE_AVAILABLE, "DOWNLOAD CANCELLED");
+            SetState(PORT_UPDATE_AVAILABLE, "Download cancelled");
         } else {
-            const char *msg = error[0] ? error : "DOWNLOAD WRITE FAILED";
+            const char *msg = error[0] ? error : "Download write failed";
             PortDiagEvent("updater download failed", msg);
             SetState(PORT_UPDATE_ERROR, msg);
         }
         return;
     }
 
-    SetState(PORT_UPDATE_VERIFYING, "VERIFYING SHA256...");
+    SetState(PORT_UPDATE_VERIFYING, "Verifying SHA256...");
     uint8_t digest[32];
     char actualHex[65];
     PortUpdateSha256Final(&fileSink.sha, digest);
@@ -474,46 +474,46 @@ void RunInstall()
     if (strcasecmp(actualHex, expectedHex) != 0) {
         unlink(tmpPath);
         PortDiagEvent("updater sha256 mismatch", actualHex);
-        SetState(PORT_UPDATE_ERROR, "SHA256 VERIFICATION FAILED");
+        SetState(PORT_UPDATE_ERROR, "SHA256 verification failed");
         return;
     }
     if (CheckCancelled(NULL)) {
         unlink(tmpPath);
-        SetState(PORT_UPDATE_AVAILABLE, "DOWNLOAD CANCELLED");
+        SetState(PORT_UPDATE_AVAILABLE, "Download cancelled");
         return;
     }
 
-    SetState(PORT_UPDATE_INSTALLING, isCia ? "INSTALLING CIA..." : "REPLACING 3DSX...");
+    SetState(PORT_UPDATE_INSTALLING, isCia ? "Installing CIA..." : "Replacing 3DSX...");
     if (!isCia) {
         if (!PortPersistReplace(tmpPath, finalPath, true)) {
             unlink(tmpPath);
-            SetState(PORT_UPDATE_ERROR, "3DSX REPLACE FAILED");
+            SetState(PORT_UPDATE_ERROR, "3DSX replace failed");
             return;
         }
         PortDiagEvent("updater installed", finalPath);
-        SetState(PORT_UPDATE_READY_RESTART, "UPDATED - RESTART TO APPLY");
+        SetState(PORT_UPDATE_READY_RESTART, "Updated - restart to apply");
         return;
     }
 
     if (!PortPersistReplace(tmpPath, finalPath, true)) {
         unlink(tmpPath);
-        SetState(PORT_UPDATE_ERROR, "CIA STAGE SAVE FAILED");
+        SetState(PORT_UPDATE_ERROR, "CIA stage save failed");
         return;
     }
     SetProgress(0, fileSink.written);
     if (PortUpdateNetInstallCia(finalPath, OnCiaInstallProgress, CheckCancelled, NULL, error, sizeof(error)) == 0) {
         unlink(finalPath);
         PortDiagEvent("updater installed cia", rel.tag);
-        SetState(PORT_UPDATE_READY_RESTART, "CIA INSTALLED - RESTART NOW");
+        SetState(PORT_UPDATE_READY_RESTART, "CIA installed - restart now");
         return;
     }
     if (CheckCancelled(NULL)) {
         unlink(finalPath);
-        SetState(PORT_UPDATE_AVAILABLE, "INSTALL CANCELLED");
+        SetState(PORT_UPDATE_AVAILABLE, "Install cancelled");
         return;
     }
     PortDiagEvent("updater cia staged", finalPath);
-    SetState(PORT_UPDATE_STAGED_CIA, "SAVED CIA IN SDMC:/CIAS");
+    SetState(PORT_UPDATE_STAGED_CIA, "Saved CIA in /cias");
 }
 
 void WorkerEntry(void *)
@@ -533,7 +533,7 @@ bool StartWorker(WorkerAction action)
     if (__atomic_load_n(&workerRunning, __ATOMIC_ACQUIRE))
         return false;
     if (!PortMemoryWorkerStackAlloc(UPDATER_STACK_SIZE)) {
-        SetState(PORT_UPDATE_ERROR, "WORKER STACK BUDGET FULL");
+        SetState(PORT_UPDATE_ERROR, "Worker stack budget full");
         return false;
     }
     workerStackReserved = true;
@@ -549,7 +549,7 @@ bool StartWorker(WorkerAction action)
         PortMemoryWorkerStackFree(UPDATER_STACK_SIZE);
         workerStackReserved = false;
         __atomic_store_n(&workerRunning, 0, __ATOMIC_RELEASE);
-        SetState(PORT_UPDATE_ERROR, "CANNOT START WORKER");
+        SetState(PORT_UPDATE_ERROR, "Cannot start worker");
         return false;
     }
     workerHandle = threadGetHandle(workerThread);
@@ -592,7 +592,7 @@ void LoadTestMock()
         snprintf(currentStatus.assetName, sizeof(currentStatus.assetName), "%s", pkg);
         currentStatus.bytesDone = 0;
         currentStatus.bytesTotal = 6186598;
-        snprintf(currentStatus.detail, sizeof(currentStatus.detail), "RELEASE V%s READY", v);
+        snprintf(currentStatus.detail, sizeof(currentStatus.detail), "Release v%s ready", v);
     } else if (strcasecmp(mode, "downloading") == 0) {
         const char *v = (count >= 2 && strcasecmp(ver, "open") != 0 && strcasecmp(ver, "branded") != 0) ? ver : "0.2.0";
         unsigned pct = (count >= 3 && strcasecmp(arg3, "open") != 0 && strcasecmp(arg3, "branded") != 0)
@@ -606,20 +606,20 @@ void LoadTestMock()
         snprintf(currentStatus.assetName, sizeof(currentStatus.assetName), "%s", pkg);
         currentStatus.bytesTotal = 6186598;
         currentStatus.bytesDone = (uint32_t)((uint64_t)currentStatus.bytesTotal * pct / 100u);
-        snprintf(currentStatus.detail, sizeof(currentStatus.detail), "DOWNLOADING %s", pkg);
+        snprintf(currentStatus.detail, sizeof(currentStatus.detail), "Downloading %s", pkg);
     } else if (strcasecmp(mode, "ready") == 0) {
         const char *v = (count >= 2 && strcasecmp(ver, "open") != 0 && strcasecmp(ver, "branded") != 0) ? ver : "0.2.0";
         currentStatus.state = PORT_UPDATE_READY_RESTART;
         snprintf(currentStatus.latestVersion, sizeof(currentStatus.latestVersion), "%s", v);
         snprintf(currentStatus.releaseTag, sizeof(currentStatus.releaseTag), "v%s", v);
-        snprintf(currentStatus.detail, sizeof(currentStatus.detail), "UPDATED - RESTART TO APPLY");
+        snprintf(currentStatus.detail, sizeof(currentStatus.detail), "Updated - restart to apply");
     } else if (strcasecmp(mode, "uptodate") == 0) {
         currentStatus.state = PORT_UPDATE_UP_TO_DATE;
         snprintf(currentStatus.latestVersion, sizeof(currentStatus.latestVersion), "%s", GTASA_3DS_VERSION);
-        snprintf(currentStatus.detail, sizeof(currentStatus.detail), "ALREADY ON LATEST VERSION");
+        snprintf(currentStatus.detail, sizeof(currentStatus.detail), "Already on latest version");
     } else if (strcasecmp(mode, "error") == 0) {
         currentStatus.state = PORT_UPDATE_ERROR;
-        snprintf(currentStatus.detail, sizeof(currentStatus.detail), "NO WI-FI CONNECTION");
+        snprintf(currentStatus.detail, sizeof(currentStatus.detail), "No Wi-Fi connection");
     }
     UnlockState();
     PortDiagEvent("test switch", "update mock");

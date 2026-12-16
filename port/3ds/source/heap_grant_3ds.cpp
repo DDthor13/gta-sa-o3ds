@@ -20,8 +20,6 @@ extern u32 __ctru_heap;
 extern u32 __ctru_heap_size;
 extern u32 __ctru_linear_heap;
 extern u32 __ctru_linear_heap_size;
-// 8x8 font, one byte per row.
-extern const u8 default_font_bin[];
 }
 
 namespace {
@@ -39,6 +37,11 @@ GrantRecord grant;
 unsigned long Kib(u32 bytes)
 {
     return (unsigned long)(bytes / 1024);
+}
+
+double Mib(u32 bytes)
+{
+    return (double)bytes / (1024.0 * 1024.0);
 }
 
 }  // namespace
@@ -135,16 +138,18 @@ bool PortHeapGrantReport()
 
 void PortHeapGrantHalt()
 {
-    char granted[48], required[48];
-    snprintf(granted, sizeof(granted), "Granted:  %lu KiB", Kib(grant.granted));
-    snprintf(required, sizeof(required), "Required: %lu KiB", Kib(grant.split.required));
-    const char *lines[] = {"Not enough memory to start.",
-                           "",
-                           granted,
-                           required,
-                           "",
-                           "Launch the installed title.",
-                           "The .3dsx start has too little memory."};
+    char granted[64], required[64];
+    snprintf(granted, sizeof(granted), "Granted:  %.1f MiB (%lu KiB)", Mib(grant.granted), Kib(grant.granted));
+    snprintf(required, sizeof(required), "Required: %.1f MiB (%lu KiB)", Mib(grant.split.required),
+             Kib(grant.split.required));
+    const char *lines[] = {
+        "Not enough application memory was granted to start GTA San Andreas.",
+        "",
+        granted,
+        required,
+        "",
+        "Install the .cia build on a New 3DS, or launch via an extended-memory title.",
+    };
 #ifdef GTASA_3DS_TEST_GRANT_BYTES
     const uint64_t timeoutMs = 8000;
 #else

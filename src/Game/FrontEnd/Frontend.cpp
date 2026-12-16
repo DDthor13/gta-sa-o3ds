@@ -161,6 +161,10 @@ CMenuManager::CMenuManager()
     SetDefaultPreferences(SCR_AUDIO);
     SetDefaultPreferences(SCR_DISPLAY);
     m_PrefsRadioStation = CAEAudioUtility::GetRandomNumberInRange(RS_CLASSIC_HIP_HOP, RS_OFF);
+#ifdef PLATFORM_3DS
+    if (m_PrefsRadioStation == RS_MP3)
+        m_PrefsRadioStation = RS_OFF;
+#endif
     m_field5a = false;
     m_field5b = false;
     bFrontEnd_ReloadObrTxtGxt = false;
@@ -223,6 +227,10 @@ void CMenuManager::Initialise()
         DisplayTheMouse = false;
     }
     m_PrefsRadioStation = AudioEngine.GetCurrentRadioStationID();
+#ifdef PLATFORM_3DS
+    if (m_PrefsRadioStation == RS_MP3)
+        m_PrefsRadioStation = RS_OFF;
+#endif
     m_field30 = MENU_NONE;
     CFileMgr::SetDir("");
     PcSaveHelper.PopulateSlotInfo();
@@ -896,7 +904,11 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
         CFont::SetOrientation(FO_LEFT);
         CFont::SetEdge(2);
         CFont::SetDropColor(CRGBA(0, 0, 0, 255));
+#ifdef PLATFORM_3DS
+        CFont::SetColor(CRGBA(210, 218, 228, 255));
+#else
         CFont::SetColor(CRGBA(74, 90, 107, 255));
+#endif
         switch (CurrentScreen)
         {
         case SCR_NEWGAME:
@@ -1105,7 +1117,10 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
                 AsciiToGxtChar("CHECK FOR UPDATES", gGxtString);
                 pMainString = gGxtString;
                 if (!m_MainMenu)
-                    CFont::SetColor(CRGBA(14, 30, 47, 255));
+                {
+                    const bool isSelected = OptionLoop == CurrentOption && InOptionsMenu;
+                    CFont::SetColor(isSelected ? CRGBA(108, 128, 148, 255) : CRGBA(54, 66, 80, 255));
+                }
             }
             else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_UAV") == 0)
             {
@@ -1171,7 +1186,7 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
             }
             else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_HQT") == 0)
             {
-                AsciiToGxtChar("HQ VEHICLE/FX TEX", gGxtString);
+                AsciiToGxtChar("HQ VEHICLE / FX TEX", gGxtString);
                 pMainString = gGxtString;
             }
             else if (strcmp(aScreens[CurrentScreen].m_aEntries[OptionLoop].m_szName, "3DS_GSK") == 0)
@@ -1926,18 +1941,19 @@ void CMenuManager::DrawStandardMenus(bool8 DrawingCurrentScreen)
 void CMenuManager::PrintRadioStationList()
 {
 #ifdef PLATFORM_3DS
-    for (uint8 c = RS_CLASSIC_HIP_HOP; c < RS_OFF; c++)
+    // Omit User Track Player icon on 3DS and center the 11 broadcast stations.
+    for (uint8 c = RS_CLASSIC_HIP_HOP; c < RS_MP3; c++)
     {
         if (m_PrefsRadioStation != c)
         {
-            float centerX = 67.0f + (c - RS_CLASSIC_HIP_HOP) * 46.0f;
+            float centerX = 70.0f + (c - RS_CLASSIC_HIP_HOP) * 50.0f;
             FrontEndSprites[c].Draw(StretchX(centerX - 17.0f), StretchY(258.0f), StretchX(34.0f), StretchY(32.0f),
                                     CRGBA(255, 255, 255, 30));
         }
     }
-    if (m_PrefsRadioStation > 0 && m_PrefsRadioStation < RS_OFF)
+    if (m_PrefsRadioStation >= RS_CLASSIC_HIP_HOP && m_PrefsRadioStation < RS_MP3)
     {
-        float centerX = 67.0f + (m_PrefsRadioStation - RS_CLASSIC_HIP_HOP) * 46.0f;
+        float centerX = 70.0f + (m_PrefsRadioStation - RS_CLASSIC_HIP_HOP) * 50.0f;
         FrontEndSprites[m_PrefsRadioStation].Draw(StretchX(centerX - 26.0f), StretchY(250.0f), StretchX(52.0f),
                                                   StretchY(48.0f), CRGBA(255, 255, 255, 255));
     }
@@ -2964,6 +2980,10 @@ void CMenuManager::DoSettingsBeforeStartingAGame()
     if (m_field5c)
         AudioEngine.Reset();
     m_PrefsRadioStation = CAEAudioUtility::GetRandomNumberInRange(RS_CLASSIC_HIP_HOP, RS_OFF);
+#ifdef PLATFORM_3DS
+    if (m_PrefsRadioStation == RS_MP3)
+        m_PrefsRadioStation = RS_OFF;
+#endif
     m_field32 = true;
     m_WantsToRestartGame = true;
     if (m_field2c)
@@ -3282,7 +3302,13 @@ void CMenuManager::SwitchToNewScreen(int8 newCurrentScreen)
         AudioEngine.ReportFrontendAudioEvent(AUDIO_EVENT_FRONTEND_RADIO_RETUNE_STOP, 0.0f, 1.0f);
     }
     if (CurrentScreen == SCR_AUDIO)
+    {
+#ifdef PLATFORM_3DS
+        if (m_PrefsRadioStation == RS_MP3)
+            m_PrefsRadioStation = RS_OFF;
+#endif
         AudioEngine.StartRadio(m_PrefsRadioStation, 0);
+    }
 
     if (m_MainMenu)
     {
@@ -3334,6 +3360,10 @@ void CMenuManager::ScrollRadioStations(Int8 direction)
     if (m_PrefsRadioStation && !AudioEngine.IsCutsceneTrackActive())
     {
         m_PrefsRadioStation += direction;
+#ifdef PLATFORM_3DS
+        if (m_PrefsRadioStation == RS_MP3)
+            m_PrefsRadioStation = direction < 0 ? RS_TALK : RS_OFF;
+#endif
         if (m_PrefsRadioStation <= 0)
             m_PrefsRadioStation = RS_OFF;
         if (m_PrefsRadioStation >= NUM_RADIO_STATIONS)
@@ -4209,16 +4239,16 @@ void CMenuManager::DrawUpdateScreen()
     CFont::SetColor(CRGBA(172, 203, 241, 255));
 
     char line[160];
-    snprintf(line, sizeof(line), "CURRENT: V%s (%s)", status.currentVersion[0] ? status.currentVersion : "0.0.0",
+    snprintf(line, sizeof(line), "Current: v%s (%s)", status.currentVersion[0] ? status.currentVersion : "0.0.0",
              status.isCia ? "CIA" : "3DSX");
     PrintAsciiLine(StretchX(320.0f), StretchY(112.0f), line);
 
     if (status.latestVersion[0])
-        snprintf(line, sizeof(line), "LATEST: V%s", status.latestVersion);
+        snprintf(line, sizeof(line), "Latest: v%s", status.latestVersion);
     else if (status.state == PORT_UPDATE_CHECKING)
-        snprintf(line, sizeof(line), "LATEST: CHECKING GITHUB...");
+        snprintf(line, sizeof(line), "Latest: Checking GitHub...");
     else
-        snprintf(line, sizeof(line), "LATEST: --");
+        snprintf(line, sizeof(line), "Latest: --");
     PrintAsciiLine(StretchX(320.0f), StretchY(142.0f), line);
 
     if (status.state == PORT_UPDATE_ERROR)
@@ -4228,9 +4258,18 @@ void CMenuManager::DrawUpdateScreen()
     else
         CFont::SetColor(CRGBA(225, 225, 225, 255));
 
-    const char *detail = status.detail[0] ? status.detail : "GITHUB.COM/HARITOS90/GTA-SA-3DS";
+    const char *detail = status.detail[0] ? status.detail : "github.com/haritos90/gta-sa-3ds";
     char detailGxt[160];
     AsciiToGxtChar(detail, detailGxt);
+    float detailSx = 0.0f;
+    float detailSy = 0.0f;
+    PortUiFrontendFontScale(PORT_UI_TIER_SUBTITLE_BODY, (float)RsGlobal.screenWidth, (float)RsGlobal.screenHeight,
+                            &detailSx, &detailSy);
+    CFont::SetScaleLang(detailSx, detailSy);
+    float detailWidth = CFont::GetStringWidth(detailGxt, true, false);
+    PortUiFitScaleUniform(StretchX(520.0f), detailWidth, &detailSx, &detailSy);
+    CFont::SetScaleLang(detailSx, detailSy);
+    CFont::SetCentreSize(StretchX(524.0f));
     Int16 detailLines = CFont::GetNumberLines(StretchX(320.0f), StretchY(172.0f), detailGxt);
     if (detailLines < 1)
         detailLines = 1;
@@ -4238,6 +4277,8 @@ void CMenuManager::DrawUpdateScreen()
 
     float lineUnits = CFont::GetHeight() / (RsGlobal.screenHeight / DEFAULT_HUD_HEIGHT);
     float detailBottom = 172.0f + detailLines * lineUnits;
+    PortSetMenuTierScale(PORT_UI_TIER_SUBTITLE_BODY, true);
+    CFont::SetCentreSize(StretchX(520.0f));
 
     // Centered segmented progress slider with separate numeric readout below.
     bool showBar = (status.state == PORT_UPDATE_DOWNLOADING || status.state == PORT_UPDATE_VERIFYING ||
@@ -4282,7 +4323,7 @@ void CMenuManager::DrawUpdateScreen()
         CFont::SetDropColor(CRGBA(0, 0, 0, 255));
         CFont::SetColor(CRGBA(226, 192, 99, 255));
         char warnGxt[160];
-        AsciiToGxtChar("CUSTOM BUILD: UPDATE REPLACES CUSTOM BANNER/ICON/TUNE", warnGxt);
+        AsciiToGxtChar("Custom build: update replaces custom banner, icon, and tune", warnGxt);
         float warnY = contentBottom + (showBar ? 6.0f : 10.0f);
         Int16 warnLines = CFont::GetNumberLines(StretchX(320.0f), StretchY(warnY), warnGxt);
         if (warnLines < 1)
