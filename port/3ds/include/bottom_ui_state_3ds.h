@@ -15,7 +15,9 @@ const int PORT_BOTTOM_WAYPOINT_HIT_RADIUS_SQ = 256;
 const int PORT_BOTTOM_MAX_BUTTONS = 12;
 const int PORT_BOTTOM_WANTED_STARS = 6;
 const int PORT_BOTTOM_STEREO_IDLE_FRAMES = 6;
-const int PORT_BOTTOM_STEREO_DOUBLE_BUFFER_FRAMES = 2;
+const int PORT_BOTTOM_2D_MAP_IDLE_FRAMES = 12;
+const int PORT_BOTTOM_DOUBLE_BUFFER_FRAMES = 2;
+const int PORT_BOTTOM_MAX_MAP_OVERLAYS = 4;
 
 enum PortBottomScreenMode {
     PORT_BOTTOM_MODE_FULL_MAP = 0,
@@ -239,16 +241,21 @@ struct PortBottomUiState {
     uint32_t touchActionCounter;
 };
 
-struct PortBottomStereoFingerprint {
+struct PortBottomRenderFingerprint {
+    bool stereoActive;
     int screenMode;
     int view;
     bool bottomOutputActive;
+    bool diagCompiled;
+    bool diagButtonActive;
     bool hasPlayerPed;
+    bool inInterior;
     bool pointerDown;
     uint32_t touchActionCounter;
-    int mapOriginX4m;
-    int mapOriginY4m;
-    int heading3Deg;
+    int mapOriginXQ;
+    int mapOriginYQ;
+    int headingQ;
+    int playerHeadingQ;
     int mapRangeMeters;
     bool followPlayer;
     bool rotateWithCamera;
@@ -267,11 +274,20 @@ struct PortBottomStereoFingerprint {
     int radioStatePacked;
     int lowHealthFlash;
     int wantedFlash;
+    int menuScreen;
+    int menuOption;
+    int menuItemId;
+    bool menuMain;
+    int updateState;
+    bool updateCustom;
+    bool updateIsCia;
+    uint32_t updateProgress;
+    uint32_t updateTextHash;
 };
 
-struct PortBottomStereoThrottleState {
+struct PortBottomThrottleState {
     bool initialized;
-    PortBottomStereoFingerprint lastFingerprint;
+    PortBottomRenderFingerprint lastFingerprint;
     int idleCounter;
     int redrawFrames;
 };
@@ -316,12 +332,19 @@ PortBottomAction PortBottomTouchUp(PortBottomUiState &state, int x, int y);
 void PortBottomTouchCancel(PortBottomUiState &state);
 bool PortBottomApplyStateAction(PortBottomUiState &state, PortBottomAction action);
 
-int PortBottomQuantizeMapCoord4m(float coord);
-int PortBottomQuantizeHeading3Deg(float headingRad, bool rotateWithCamera);
-void PortBottomStereoThrottleReset(PortBottomStereoThrottleState &throttle);
-bool PortBottomStereoFingerprintEqual(const PortBottomStereoFingerprint &a, const PortBottomStereoFingerprint &b);
-bool PortBottomStereoShouldRender(PortBottomStereoThrottleState &throttle, bool stereoActive,
-                                  const PortBottomStereoFingerprint &fp);
+int PortBottomQuantizeMapCoord(float coord, bool stereoActive);
+int PortBottomQuantizeHeading(float headingRad, bool rotateWithCamera, bool stereoActive);
+void PortBottomThrottleReset(PortBottomThrottleState &throttle);
+void PortBottomThrottleForceDirty(PortBottomThrottleState &throttle);
+bool PortBottomFingerprintEqual(const PortBottomRenderFingerprint &a, const PortBottomRenderFingerprint &b);
+bool PortBottomShouldRender(PortBottomThrottleState &throttle, bool stereoActive,
+                            const PortBottomRenderFingerprint &fp);
+
+void PortBottomSetMapOverlayClearance(int count, const PortBottomRect *rects);
+void PortBottomAdjustCompassNorth(const PortBottomRect &viewport, float blipHalfSize, int overlayCount,
+                                  const PortBottomRect *overlays, float *ioX, float *ioY, uint8_t *outAlpha);
+void PortBottomApplyActiveNorthClearance(const PortBottomRect &viewport, float blipHalfSize, float *ioX, float *ioY,
+                                         uint8_t *outAlpha);
 
 void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, bool customBranding,
                                   PortBottomMenuDescription *outDesc);

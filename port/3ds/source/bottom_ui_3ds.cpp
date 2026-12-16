@@ -77,13 +77,19 @@ const CRGBA COL_BADGE_2D_TXT(210, 235, 255, 255);
 const CRGBA COL_WARN_BG(56, 36, 12, 255);
 const CRGBA COL_WARN_EDGE(234, 174, 62, 255);
 const CRGBA COL_WARN_TXT(255, 228, 168, 255);
+const CRGBA COL_MAP_SCRIM_BG(14, 14, 16, 185);
+const CRGBA COL_MAP_SCRIM_BORDER(64, 58, 48, 210);
+const CRGBA COL_INTERIOR_BADGE_BG(22, 22, 20, 220);
 
 PortBottomUiState g_uiState;
 bool g_initialized = false;
 int8 g_radioTargetStation = RS_OFF;
 bool g_radioPendingTarget = false;
-PortBottomStereoThrottleState g_stereoThrottle;
+PortBottomThrottleState g_bottomThrottle;
 PortBottomUiView g_lastRenderedView = PORT_BOTTOM_VIEW_NONE;
+u64 g_lastRenderTick = 0;
+
+PortBottomMenuItemId ResolveActiveMenuItem(const char **outFallbackScreen);
 
 void EnsureInitialized()
 {
@@ -95,8 +101,14 @@ void EnsureInitialized()
     const bool diagCompiled = false;
 #endif
     PortBottomStateInit(g_uiState, diagCompiled);
-    PortBottomStereoThrottleReset(g_stereoThrottle);
+    PortBottomThrottleReset(g_bottomThrottle);
+    g_lastRenderTick = 0;
     g_initialized = true;
+}
+
+bool IsPlayerInInterior(CPlayerPed *ped)
+{
+    return (CGame::currArea != AREA_MAIN_MAP) || (ped && ped->GetAreaCode() != AREA_MAIN_MAP);
 }
 
 void GetHeadingSinCos(bool rotateWithCamera, float *outSin, float *outCos)
@@ -159,13 +171,15 @@ void SyncLiveInteractionFlags()
     g_uiState.radioTunable = tunable;
 }
 
-PortBottomStereoFingerprint BuildStereoFingerprint(PortBottomUiView view, CPlayerPed *ped)
+PortBottomRenderFingerprint BuildRenderFingerprint(PortBottomUiView view, CPlayerPed *ped, bool stereoActive)
 {
-    PortBottomStereoFingerprint fp;
+    PortBottomRenderFingerprint fp;
     memset(&fp, 0, sizeof(fp));
+    fp.stereoActive = stereoActive;
     fp.screenMode = g_uiState.screenMode;
     fp.view = (int)view;
     fp.bottomOutputActive = PortRenderBottomActive();
+    fp.diagCompiled = g_uiState.diagCompiled;
     fp.hasPlayerPed = ped != NULL;
     fp.pointerDown = g_uiState.pointerDown;
     fp.touchActionCounter = g_uiState.touchActionCounter;
@@ -174,17 +188,44 @@ PortBottomStereoFingerprint BuildStereoFingerprint(PortBottomUiView view, CPlaye
     fp.waypointActive = FrontEndMenuManager.m_field2c != 0;
     fp.topHudMode = g_uiState.topHudMode;
     fp.mapRangeMeters = (int)(g_uiState.mapRange + 0.5f);
+    fp.diagButtonActive = g_uiState.diagCompiled && g_uiState.pointerDown &&
+                          g_uiState.pressedHit == PORT_BOTTOM_HIT_DIAG &&
+                          PortBottomHitTest(view, g_uiState.diagCompiled, fp.waypointActive, g_uiState.radioTunable,
+                                            g_uiState.lastX, g_uiState.lastY) == PORT_BOTTOM_HIT_DIAG;
 
-    float ox = 0.0f;
-    float oy = 0.0f;
-    GetLiveOrigin(&ox, &oy);
-    fp.mapOriginX4m = PortBottomQuantizeMapCoord4m(ox);
-    fp.mapOriginY4m = PortBottomQuantizeMapCoord4m(oy);
-    float heading = g_uiState.rotateWithCamera ? TheCamera.GetHeading() : 0.0f;
-    fp.heading3Deg = PortBottomQuantizeHeading3Deg(heading, g_uiState.rotateWithCamera);
+    if (view == PORT_BOTTOM_VIEW_MENU) {
+        fp.menuScreen = (int)FrontEndMenuManager.PortCurrentScreen();
+        fp.menuOption = (int)FrontEndMenuManager.CurrentOption;
+        fp.menuMain = FrontEndMenuManager.m_MainMenu != 0;
+        fp.menuItemId = (int)ResolveActiveMenuItem(NULL);
 
-    if (view == PORT_BOTTOM_VIEW_FULL_MAP || PortBottomViewHasHud(view))
-        fp.zoneNameHash = HashGxtText(GetActiveZoneName());
+        PortUpdateStatus updateStatus;
+        PortUpdateGetStatus(&updateStatus);
+        fp.updateState = (int)updateStatus.state;
+        fp.updateCustom = updateStatus.customBranding;
+        fp.updateIsCia = updateStatus.isCia;
+        fp.updateProgress = updateStatus.bytesDone ^ (updateStatus.bytesTotal * 2654435761u);
+        uint32_t textHash = HashGxtText(updateStatus.currentVersion);
+        textHash ^= HashGxtText(updateStatus.latestVersion) * 16777619u;
+        textHash ^= HashGxtText(updateStatus.detail) * 2166136261u;
+        fp.updateTextHash = textHash;
+        return fp;
+    }
+
+    if (PortBottomViewHasMap(view)) {
+        fp.inInterior = IsPlayerInInterior(ped);
+        float ox = 0.0f;
+        float oy = 0.0f;
+        GetLiveOrigin(&ox, &oy);
+        fp.mapOriginXQ = PortBottomQuantizeMapCoord(ox, stereoActive);
+        fp.mapOriginYQ = PortBottomQuantizeMapCoord(oy, stereoActive);
+        float heading = g_uiState.rotateWithCamera ? TheCamera.GetHeading() : 0.0f;
+        fp.headingQ = PortBottomQuantizeHeading(heading, g_uiState.rotateWithCamera, stereoActive);
+        fp.playerHeadingQ = ped ? PortBottomQuantizeHeading(FindPlayerHeading(0), true, stereoActive) : 0;
+
+        if (view == PORT_BOTTOM_VIEW_FULL_MAP || PortBottomViewHasHud(view))
+            fp.zoneNameHash = HashGxtText(GetActiveZoneName());
+    }
 
     if (PortBottomViewHasHud(view) && ped) {
         CWeapon *weapon = ped->GetWeapon();
@@ -256,8 +297,28 @@ void DrawSolidRect(int x0, int y0, int x1, int y1, const CRGBA &color)
     if (x1 <= x0 || y1 <= y0)
         return;
     RwRenderStateSet(rwRENDERSTATETEXTURERASTER, (void *)NULL);
-    RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, color.alpha < 255 ? (void *)TRUE : (void *)FALSE);
+    if (color.alpha < 255) {
+        RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
+        RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
+        RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDINVSRCALPHA);
+    } else {
+        RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)FALSE);
+    }
     CSprite2d::DrawRect(CRect((float)x0, (float)y0, (float)x1, (float)y1), color);
+}
+
+void DrawBorderedRect(int x0, int y0, int x1, int y1, const CRGBA &fill, const CRGBA &border)
+{
+    if (x1 <= x0 || y1 <= y0)
+        return;
+    if (x1 - x0 > 2 && y1 - y0 > 2)
+        DrawSolidRect(x0 + 1, y0 + 1, x1 - 1, y1 - 1, fill);
+    else
+        DrawSolidRect(x0, y0, x1, y1, fill);
+    DrawSolidRect(x0, y0, x1, y0 + 1, border);
+    DrawSolidRect(x0, y1 - 1, x1, y1, border);
+    DrawSolidRect(x0, y0 + 1, x0 + 1, y1 - 1, border);
+    DrawSolidRect(x1 - 1, y0 + 1, x1, y1 - 1, border);
 }
 
 void DrawPressedFill(const PortBottomRect &r)
@@ -365,13 +426,8 @@ void DrawDiagButton(const PortBottomLayout &layout, bool opaqueBacking)
     PortBottomRect r;
     if (!PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_DIAG, &r))
         return;
-    if (opaqueBacking) {
-        DrawSolidRect(r.x0, r.y0, r.x1, r.y1, COL_BG_WARM_BLACK);
-        DrawSolidRect(r.x0, r.y0, r.x1, r.y0 + 1, COL_TRACK_DIVIDER);
-        DrawSolidRect(r.x0, r.y1 - 1, r.x1, r.y1, COL_TRACK_DIVIDER);
-        DrawSolidRect(r.x0, r.y0 + 1, r.x0 + 1, r.y1 - 1, COL_TRACK_DIVIDER);
-        DrawSolidRect(r.x1 - 1, r.y0 + 1, r.x1, r.y1 - 1, COL_TRACK_DIVIDER);
-    }
+    if (opaqueBacking)
+        DrawBorderedRect(r.x0, r.y0, r.x1, r.y1, COL_BG_WARM_BLACK, COL_TRACK_DIVIDER);
     bool pressed = IsHitPressed(PORT_BOTTOM_HIT_DIAG, r);
     const CRGBA &col = pressed ? COL_TEXT_PRIMARY : COL_TEXT_MUTED;
     DrawUnboxedButton(layout, PORT_BOTTOM_HIT_DIAG, "DIAG", col, 0.28f, 0.55f, 0, false, false);
@@ -664,8 +720,8 @@ void DrawHudElements(const PortBottomLayout &layout, CPlayerPed *ped)
         sprintf(moneyText, "$%08d", ABS(cash));
     else
         sprintf(moneyText, "-$%07d", ABS(cash));
-    float cashSx = (layout.view == PORT_BOTTOM_VIEW_PANORAMA) ? 0.30f : 0.34f;
-    float cashSy = (layout.view == PORT_BOTTOM_VIEW_PANORAMA) ? 0.80f : 0.90f;
+    const float cashSx = 0.40f;
+    const float cashSy = 0.80f;
     PrintAsciiFit((float)layout.cashRect.x1, (float)layout.cashRect.y0, cashSx, cashSy, FO_FONT_STYLE_HEADING,
                   FO_RIGHT, false, 1, cashCol, moneyText, (float)(layout.cashRect.x1 - layout.cashRect.x0));
 
@@ -731,9 +787,9 @@ void DrawRadioStationText(const PortBottomLayout &layout, const char *gxtText, c
         const char *line1 = buf;
         const char *line2 = buf + bestSplit + 1;
         PrintGxtFit((float)layout.radioLine1X, (float)layout.radioLine1Y, scaleX, scaleY, FO_FONT_STYLE_SPACEAGE,
-                    FO_LEFT, true, 0, color, line1, maxW);
+                    FO_CENTRE, true, 0, color, line1, maxW);
         PrintGxtFit((float)layout.radioLine2X, (float)layout.radioLine2Y, scaleX, scaleY, FO_FONT_STYLE_SPACEAGE,
-                    FO_LEFT, true, 0, color, line2, maxW);
+                    FO_CENTRE, true, 0, color, line2, maxW);
         return;
     }
 
@@ -775,6 +831,109 @@ void DrawRadioSlot(const PortBottomLayout &layout)
     }
 }
 
+float MeasureGxtWidth(const char *gxtText, float scaleX, float scaleY, uint8 style)
+{
+    if (!gxtText || !gxtText[0])
+        return 0.0f;
+    char buf[96];
+    int i = 0;
+    while (gxtText[i] && i < (int)sizeof(buf) - 1) {
+        buf[i] = gxtText[i];
+        i++;
+    }
+    buf[i] = '\0';
+    ConfigureFont(scaleX, scaleY, style, FO_LEFT, true, 1, COL_TEXT_PRIMARY);
+    return CFont::GetStringWidth(buf, true, false);
+}
+
+float MeasureAsciiWidth(const char *asciiText, float scaleX, float scaleY, uint8 style)
+{
+    if (!asciiText || !asciiText[0])
+        return 0.0f;
+    char clipped[96];
+    char gxtBuf[96];
+    int i = 0;
+    while (asciiText[i] && i < (int)sizeof(clipped) - 1) {
+        clipped[i] = asciiText[i];
+        i++;
+    }
+    clipped[i] = '\0';
+    AsciiToGxtChar(clipped, gxtBuf);
+    return MeasureGxtWidth(gxtBuf, scaleX, scaleY, style);
+}
+
+PortBottomRect ComputeFullMapScrimRect(const PortBottomLayout &layout)
+{
+    const char *zoneName = GetActiveZoneName();
+    float zoneW = (zoneName && zoneName[0])
+                      ? MeasureGxtWidth(zoneName, 0.50f, 0.90f, FO_FONT_STYLE_BANK)
+                      : MeasureAsciiWidth("SAN ANDREAS", 0.50f, 0.90f, FO_FONT_STYLE_BANK);
+    if (zoneW > (float)layout.districtMaxWidth)
+        zoneW = (float)layout.districtMaxWidth;
+
+    char zoomText[16];
+    sprintf(zoomText, "%dm", (int)(g_uiState.mapRange + 0.5f));
+    float rangeW = MeasureAsciiWidth(zoomText, 0.28f, 0.55f, FO_FONT_STYLE_STANDARD);
+    if (rangeW > (float)layout.rangeMaxWidth)
+        rangeW = (float)layout.rangeMaxWidth;
+
+    float contentW = zoneW > rangeW ? zoneW : rangeW;
+    if (contentW < 56.0f)
+        contentW = 56.0f;
+
+    const int maxRight = g_uiState.diagCompiled ? 258 : 316;
+    int x1 = layout.districtX + (int)(contentW + 0.5f) + 8;
+    if (x1 > maxRight)
+        x1 = maxRight;
+
+    PortBottomRect scrim;
+    scrim.x0 = 4;
+    scrim.y0 = 4;
+    scrim.x1 = x1;
+    scrim.y1 = layout.rangeY + 14;
+    return scrim;
+}
+
+PortBottomRect ComputeExpandedRangeScrimRect(const PortBottomLayout &layout)
+{
+    char zoomText[16];
+    sprintf(zoomText, "%dm", (int)(g_uiState.mapRange + 0.5f));
+    float rangeW = MeasureAsciiWidth(zoomText, 0.28f, 0.55f, FO_FONT_STYLE_STANDARD);
+    if (rangeW > (float)layout.rangeMaxWidth)
+        rangeW = (float)layout.rangeMaxWidth;
+    if (rangeW < 34.0f)
+        rangeW = 34.0f;
+
+    PortBottomRect scrim;
+    scrim.x0 = 4;
+    scrim.y0 = 4;
+    scrim.x1 = layout.rangeX + (int)(rangeW + 0.5f) + 6;
+    scrim.y1 = layout.rangeY + 15;
+    return scrim;
+}
+
+PortBottomRect ComputeInteriorBadgeRect(const PortBottomLayout &layout)
+{
+    const int badgeW = 66;
+    const int badgeH = 18;
+    PortBottomRect r;
+    r.x1 = layout.mapViewport.x1 - 6;
+    r.x0 = r.x1 - badgeW;
+    r.y1 = (layout.view == PORT_BOTTOM_VIEW_FULL_MAP) ? 231 : (layout.mapViewport.y1 - 6);
+    r.y0 = r.y1 - badgeH;
+    return r;
+}
+
+void DrawInteriorBadge(const PortBottomLayout &layout, bool inInterior)
+{
+    if (!inInterior || !layout.hasMap)
+        return;
+    const PortBottomRect r = ComputeInteriorBadgeRect(layout);
+    DrawBorderedRect(r.x0, r.y0, r.x1, r.y1, COL_INTERIOR_BADGE_BG, COL_TRACK_DIVIDER);
+    PrintAsciiFit(0.5f * (float)(r.x0 + r.x1), (float)(r.y0 + 4), 0.25f, 0.50f, FO_FONT_STYLE_STANDARD, FO_CENTRE,
+                  true, 0, COL_TEXT_MUTED, "INTERIOR", (float)(r.x1 - r.x0 - 8));
+}
+
 void DrawDistrictAndRange(const PortBottomLayout &layout, const CRGBA &rangeColor, int8 rangeEdge, bool showDistrict)
 {
     if (showDistrict) {
@@ -795,10 +954,11 @@ void DrawDistrictAndRange(const PortBottomLayout &layout, const CRGBA &rangeColo
                   rangeEdge, rangeColor, zoomText, (float)layout.rangeMaxWidth);
 }
 
-void DrawSplitFooter(const PortBottomLayout &layout)
+void DrawSplitFooter(const PortBottomLayout &layout, bool inInterior)
 {
-    DrawUnboxedButton(layout, PORT_BOTTOM_HIT_ZOOM_OUT, "-", COL_TEXT_PRIMARY, 0.32f, 0.60f, 0, false, false);
-    DrawUnboxedButton(layout, PORT_BOTTOM_HIT_ZOOM_IN, "+", COL_TEXT_PRIMARY, 0.32f, 0.60f, 0, false, false);
+    const CRGBA &zoomCol = inInterior ? COL_TEXT_MUTED : COL_TEXT_PRIMARY;
+    DrawUnboxedButton(layout, PORT_BOTTOM_HIT_ZOOM_OUT, "-", zoomCol, 0.32f, 0.60f, 0, false, false);
+    DrawUnboxedButton(layout, PORT_BOTTOM_HIT_ZOOM_IN, "+", zoomCol, 0.32f, 0.60f, 0, false, false);
     DrawUnboxedButton(layout, PORT_BOTTOM_HIT_CENTER, "CENTER",
                       g_uiState.followPlayer ? COL_GOLD : COL_TEXT_PRIMARY, 0.32f, 0.60f, 0, g_uiState.followPlayer,
                       false);
@@ -817,45 +977,98 @@ void DrawMapViewport(const PortBottomLayout &layout, float blipHalfSize)
                                  blipHalfSize);
 }
 
-void DrawFullMapView(const PortBottomLayout &layout)
+void DrawFullMapView(const PortBottomLayout &layout, CPlayerPed *ped)
 {
+    const bool inInterior = IsPlayerInInterior(ped);
+    const PortBottomRect scrim = ComputeFullMapScrimRect(layout);
+    PortBottomRect overlays[PORT_BOTTOM_MAX_MAP_OVERLAYS];
+    int overlayCount = 0;
+    overlays[overlayCount++] = scrim;
+    overlays[overlayCount++] = layout.footerRect;
+    PortBottomRect diagRect;
+    if (PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_DIAG, &diagRect))
+        overlays[overlayCount++] = diagRect;
+    if (inInterior && overlayCount < PORT_BOTTOM_MAX_MAP_OVERLAYS)
+        overlays[overlayCount++] = ComputeInteriorBadgeRect(layout);
+
+    PortBottomSetMapOverlayClearance(overlayCount, overlays);
     DrawMapViewport(layout, 6.0f);
+    PortBottomSetMapOverlayClearance(0, NULL);
+
+    DrawBorderedRect(scrim.x0, scrim.y0, scrim.x1, scrim.y1, COL_MAP_SCRIM_BG, COL_MAP_SCRIM_BORDER);
     DrawDistrictAndRange(layout, COL_TEXT_PRIMARY, 1, true);
 
     const PortBottomRect &pill = layout.footerRect;
-    DrawSolidRect(pill.x0, pill.y0, pill.x1, pill.y1, COL_BG_WARM_BLACK);
-    DrawSolidRect(pill.x0, pill.y0, pill.x1, pill.y0 + 1, COL_TRACK_DIVIDER);
-    DrawSolidRect(pill.x1 - 1, pill.y0, pill.x1, pill.y1, COL_TRACK_DIVIDER);
+    DrawBorderedRect(pill.x0, pill.y0, pill.x1, pill.y1, COL_BG_WARM_BLACK, COL_TRACK_DIVIDER);
 
-    DrawUnboxedButton(layout, PORT_BOTTOM_HIT_ZOOM_OUT, "-", COL_TEXT_PRIMARY, 0.32f, 0.60f, 0, false, false);
-    DrawUnboxedButton(layout, PORT_BOTTOM_HIT_ZOOM_IN, "+", COL_TEXT_PRIMARY, 0.32f, 0.60f, 0, false, false);
+    const CRGBA &zoomCol = inInterior ? COL_TEXT_MUTED : COL_TEXT_PRIMARY;
+    DrawUnboxedButton(layout, PORT_BOTTOM_HIT_ZOOM_OUT, "-", zoomCol, 0.32f, 0.60f, 0, false, false);
+    DrawUnboxedButton(layout, PORT_BOTTOM_HIT_ZOOM_IN, "+", zoomCol, 0.32f, 0.60f, 0, false, false);
     DrawUnboxedButton(layout, PORT_BOTTOM_HIT_CENTER, "CENTER",
                       g_uiState.followPlayer ? COL_GOLD : COL_TEXT_PRIMARY, 0.32f, 0.60f, 0, g_uiState.followPlayer,
                       false);
     if (g_uiState.waypointActive)
         DrawUnboxedButton(layout, PORT_BOTTOM_HIT_CLEAR_WP, "CLEAR", COL_TEXT_PRIMARY, 0.32f, 0.60f, 0, false, false);
     DrawDiagButton(layout, true);
+    DrawInteriorBadge(layout, inInterior);
 }
 
 void DrawSplitOrPanoramaView(const PortBottomLayout &layout, CPlayerPed *ped)
 {
+    const bool inInterior = IsPlayerInInterior(ped);
+    if (inInterior) {
+        const PortBottomRect badge = ComputeInteriorBadgeRect(layout);
+        PortBottomSetMapOverlayClearance(1, &badge);
+    } else {
+        PortBottomSetMapOverlayClearance(0, NULL);
+    }
     DrawMapViewport(layout, 5.0f);
+    PortBottomSetMapOverlayClearance(0, NULL);
+
+    DrawSolidRect(0, 28, PORT_BOTTOM_SCREEN_WIDTH, 29, COL_TRACK_DIVIDER);
+    if (layout.view == PORT_BOTTOM_VIEW_GROVE_SPLIT)
+        DrawSolidRect(192, 28, 193, 208, COL_TRACK_DIVIDER);
+    else
+        DrawSolidRect(0, 96, PORT_BOTTOM_SCREEN_WIDTH, 97, COL_TRACK_DIVIDER);
+    DrawSolidRect(0, 208, PORT_BOTTOM_SCREEN_WIDTH, 209, COL_TRACK_DIVIDER);
+    DrawSolidRect(192, 209, 193, PORT_BOTTOM_SCREEN_HEIGHT, COL_TRACK_DIVIDER);
+
+    DrawInteriorBadge(layout, inInterior);
     DrawDistrictAndRange(layout, COL_TEXT_MUTED, 0, true);
     DrawDiagButton(layout, false);
     DrawHudElements(layout, ped);
-    DrawSplitFooter(layout);
+    DrawSplitFooter(layout, inInterior);
 }
 
-void DrawExpandedMapView(const PortBottomLayout &layout)
+void DrawExpandedMapView(const PortBottomLayout &layout, CPlayerPed *ped)
 {
+    const bool inInterior = IsPlayerInInterior(ped);
+    const PortBottomRect rangeScrim = ComputeExpandedRangeScrimRect(layout);
+    PortBottomRect overlays[PORT_BOTTOM_MAX_MAP_OVERLAYS];
+    int overlayCount = 0;
+    overlays[overlayCount++] = rangeScrim;
+    PortBottomRect diagRect;
+    if (PortBottomFindButtonRect(layout, PORT_BOTTOM_HIT_DIAG, &diagRect))
+        overlays[overlayCount++] = diagRect;
+    if (inInterior && overlayCount < PORT_BOTTOM_MAX_MAP_OVERLAYS)
+        overlays[overlayCount++] = ComputeInteriorBadgeRect(layout);
+
+    PortBottomSetMapOverlayClearance(overlayCount, overlays);
     DrawMapViewport(layout, 6.0f);
+    PortBottomSetMapOverlayClearance(0, NULL);
+
+    DrawBorderedRect(rangeScrim.x0, rangeScrim.y0, rangeScrim.x1, rangeScrim.y1, COL_MAP_SCRIM_BG,
+                     COL_MAP_SCRIM_BORDER);
     DrawDistrictAndRange(layout, COL_TEXT_PRIMARY, 1, false);
     DrawDiagButton(layout, true);
+    DrawInteriorBadge(layout, inInterior);
 
     DrawSolidRect(layout.footerRect.x0, layout.footerRect.y0, layout.footerRect.x1, layout.footerRect.y1,
                   COL_BG_WARM_BLACK);
-    DrawUnboxedButton(layout, PORT_BOTTOM_HIT_ZOOM_OUT, "-", COL_TEXT_PRIMARY, 0.32f, 0.60f, 0, false, false);
-    DrawUnboxedButton(layout, PORT_BOTTOM_HIT_ZOOM_IN, "+", COL_TEXT_PRIMARY, 0.32f, 0.60f, 0, false, false);
+    DrawSolidRect(0, 208, PORT_BOTTOM_SCREEN_WIDTH, 209, COL_TRACK_DIVIDER);
+    const CRGBA &zoomCol = inInterior ? COL_TEXT_MUTED : COL_TEXT_PRIMARY;
+    DrawUnboxedButton(layout, PORT_BOTTOM_HIT_ZOOM_OUT, "-", zoomCol, 0.32f, 0.60f, 0, false, false);
+    DrawUnboxedButton(layout, PORT_BOTTOM_HIT_ZOOM_IN, "+", zoomCol, 0.32f, 0.60f, 0, false, false);
     DrawUnboxedButton(layout, PORT_BOTTOM_HIT_CENTER, "CENTER",
                       g_uiState.followPlayer ? COL_GOLD : COL_TEXT_PRIMARY, 0.32f, 0.60f, 0, g_uiState.followPlayer,
                       false);
@@ -868,15 +1081,6 @@ void DrawExpandedMapView(const PortBottomLayout &layout)
 void DrawIdleView(const PortBottomLayout &layout)
 {
     DrawDiagButton(layout, false);
-}
-
-void DrawBorderedRect(int x0, int y0, int x1, int y1, const CRGBA &fill, const CRGBA &border)
-{
-    DrawSolidRect(x0, y0, x1, y1, fill);
-    DrawSolidRect(x0, y0, x1, y0 + 1, border);
-    DrawSolidRect(x0, y1 - 1, x1, y1, border);
-    DrawSolidRect(x0, y0 + 1, x0 + 1, y1 - 1, border);
-    DrawSolidRect(x1 - 1, y0 + 1, x1, y1 - 1, border);
 }
 
 // Wrap ASCII text by measured proportional width so lines never clip inside maxWidth.
@@ -1015,7 +1219,7 @@ const char *ScreenHeaderFallback(int screen)
     case SCR_3DS_EFFECTS:
         return "ADVANCED EFFECTS";
     case SCR_AUDIO:
-        return "AUDIO SETUP";
+        return "AUDIO";
     case SCR_CONTROLLER_CONFIG_PC:
         return "CONTROLLER SETUP";
     case SCR_REDEFINE_CHOICE:
@@ -1024,7 +1228,7 @@ const char *ScreenHeaderFallback(int screen)
     case SCR_CONTROLLER_JOYPADSETTINGS:
         return "JOYPAD SETTINGS";
     case SCR_GAME:
-        return "START GAME";
+        return "GAME";
     case SCR_LOADGAME:
         return "LOAD GAME";
     case SCR_DELETEGAME:
@@ -1304,7 +1508,8 @@ void DrawMenuDescriptionView(const PortBottomLayout &layout)
     DrawSolidRect(10, 36, 13, 230, accentCol);
 
     float curY = 44.0f;
-    if (desc.optionTitle && desc.optionTitle[0]) {
+    const bool hasTitle = desc.optionTitle && desc.optionTitle[0] != '\0';
+    if (hasTitle) {
         PrintAsciiFit(22.0f, curY, 0.40f, 0.78f, FO_FONT_STYLE_SPACEAGE, FO_LEFT, true, 1, COL_GOLD, desc.optionTitle,
                       278.0f);
         curY += 20.0f;
@@ -1326,14 +1531,18 @@ void DrawMenuDescriptionView(const PortBottomLayout &layout)
         curY += 22.0f;
     }
 
-    DrawSolidRect(22, (int)curY, 298, (int)curY + 1, COL_TRACK_DIVIDER);
-    curY += 8.0f;
+    if (hasTitle || desc.badges != PORT_MENU_BADGE_NONE) {
+        DrawSolidRect(22, (int)curY, 298, (int)curY + 1, COL_TRACK_DIVIDER);
+        curY += hasWarning ? 6.0f : 8.0f;
+    } else {
+        curY += 4.0f;
+    }
 
     const bool isUpdaterItem = (itemId == PORT_MENU_ITEM_SCREEN_UPDATE || itemId == PORT_MENU_ITEM_OPT_CHECK_UPDATES ||
                                 itemId == PORT_MENU_ITEM_MAIN_UPDATE_AVAILABLE);
     const float bodySx = hasWarning ? 0.30f : 0.32f;
     const float bodySy = hasWarning ? 0.58f : 0.62f;
-    const float bodyStep = hasWarning ? 13.5f : 15.0f;
+    const float bodyStep = hasWarning ? 13.0f : 15.0f;
     const float bodyMaxY = hasWarning ? 136.0f : (isUpdaterItem ? 182.0f : 222.0f);
     curY = DrawWrappedAscii(22.0f, curY, 276.0f, bodyMaxY, bodySx, bodySy, bodyStep, COL_TEXT_PRIMARY, desc.body);
 
@@ -1357,15 +1566,18 @@ void DrawMenuDescriptionView(const PortBottomLayout &layout)
                                      updateStatus.detail);
                 }
             }
-        } else if (curY + 12.0f <= 148.0f) {
-            PrintAsciiFit(22.0f, curY + 1.0f, 0.27f, 0.52f, FO_FONT_STYLE_STANDARD, FO_LEFT, true, 0,
-                          COL_MENU_LIGHTBLUE, infoLine, 276.0f);
+        } else {
+            const float infoY = curY + 5.0f;
+            if (infoY + 11.0f <= 156.0f) {
+                PrintAsciiFit(22.0f, infoY, 0.27f, 0.52f, FO_FONT_STYLE_STANDARD, FO_LEFT, true, 0,
+                              COL_MENU_LIGHTBLUE, infoLine, 276.0f);
+            }
         }
     }
 
     if (hasWarning) {
-        DrawBorderedRect(18, 148, 302, 224, COL_WARN_BG, COL_WARN_EDGE);
-        DrawWrappedAscii(24.0f, 153.0f, 272.0f, 222.0f, 0.28f, 0.54f, 13.5f, COL_WARN_TXT, desc.warning);
+        DrawBorderedRect(18, 158, 302, 224, COL_WARN_BG, COL_WARN_EDGE);
+        DrawWrappedAscii(24.0f, 163.0f, 272.0f, 222.0f, 0.28f, 0.54f, 13.0f, COL_WARN_TXT, desc.warning);
     }
 }
 
@@ -1407,13 +1619,14 @@ void PortBottomUiOnMenuTransition(bool menuOpen)
     g_uiState.inMenu = menuOpen;
     g_uiState.inGameplayScene = menuOpen ? false : ComputeLiveGameplayFlag(false);
     SyncLiveInteractionFlags();
-    PortBottomStereoThrottleReset(g_stereoThrottle);
+    PortBottomThrottleForceDirty(g_bottomThrottle);
     PortRenderSetBottomMode(PortBottomWantsGpuOutput(g_uiState), PortBottomWantsDiagConsole(g_uiState));
 }
 
 void PortBottomUiClearForTransition()
 {
     EnsureInitialized();
+    PortBottomThrottleForceDirty(g_bottomThrottle);
     if (!PortRenderBottomReady())
         return;
 
@@ -1436,14 +1649,20 @@ void PortBottomUiClearForTransition()
 void PortBottomUiSetScreenMode(int mode)
 {
     EnsureInitialized();
+    const int prevMode = g_uiState.screenMode;
     PortBottomStateSetScreenMode(g_uiState, mode);
+    if (g_uiState.screenMode != prevMode)
+        PortBottomThrottleForceDirty(g_bottomThrottle);
     PortRenderSetBottomMode(PortBottomWantsGpuOutput(g_uiState), PortBottomWantsDiagConsole(g_uiState));
 }
 
 void PortBottomUiSetTopHudMode(int mode)
 {
     EnsureInitialized();
+    const int prevMode = g_uiState.topHudMode;
     PortBottomStateSetTopHudMode(g_uiState, mode);
+    if (g_uiState.topHudMode != prevMode)
+        PortBottomThrottleForceDirty(g_bottomThrottle);
 }
 
 int PortBottomUiGetScreenMode()
@@ -1475,7 +1694,7 @@ void PortBottomUiResetForMenu()
     g_radioPendingTarget = false;
     g_lastRenderedView = PORT_BOTTOM_VIEW_NONE;
     PortBottomTouchCancel(g_uiState);
-    PortBottomStereoThrottleReset(g_stereoThrottle);
+    PortBottomThrottleReset(g_bottomThrottle);
 }
 
 bool PortHudShouldHideTopRadar()
@@ -1551,13 +1770,14 @@ void PortBottomUiTouchCancel()
 {
     EnsureInitialized();
     PortBottomTouchCancel(g_uiState);
+    PortBottomThrottleForceDirty(g_bottomThrottle);
 }
 
 void PortBottomUiRender()
 {
     EnsureInitialized();
     if (!PortRenderBottomReady()) {
-        PortBottomStereoThrottleReset(g_stereoThrottle);
+        PortBottomThrottleReset(g_bottomThrottle);
         return;
     }
 
@@ -1576,17 +1796,21 @@ void PortBottomUiRender()
 
     PortBottomUiView view = PortBottomResolveView(g_uiState);
     if (view != g_lastRenderedView) {
-        PortBottomStereoThrottleReset(g_stereoThrottle);
+        PortBottomThrottleReset(g_bottomThrottle);
         g_lastRenderedView = view;
     }
+
+    // Force a clean double-buffered redraw after sleep, HOME suspend, or blocking loads.
+    const u64 nowTick = svcGetSystemTick();
+    if (g_lastRenderTick != 0 && nowTick > g_lastRenderTick && (nowTick - g_lastRenderTick) > (SYSCLOCK_ARM11 / 2))
+        PortBottomThrottleForceDirty(g_bottomThrottle);
+    g_lastRenderTick = nowTick;
+
     CPlayerPed *ped = FindPlayerPed();
-    if (PortRenderStereoActive()) {
-        PortBottomStereoFingerprint fp = BuildStereoFingerprint(view, ped);
-        if (!PortBottomStereoShouldRender(g_stereoThrottle, true, fp))
-            return;
-    } else {
-        PortBottomStereoThrottleReset(g_stereoThrottle);
-    }
+    const bool stereoActive = PortRenderStereoActive();
+    PortBottomRenderFingerprint fp = BuildRenderFingerprint(view, ped, stereoActive);
+    if (!PortBottomShouldRender(g_bottomThrottle, stereoActive, fp))
+        return;
 
     // Flush any queued top-screen 2D work before switching projection to 320x240.
     CSprite2d::RenderVertexBuffer();
@@ -1599,7 +1823,7 @@ void PortBottomUiRender()
     CSprite2d::ms_fScreenXOffset = 0.0f;
 
     if (!PortRenderBeginBottom()) {
-        PortBottomStereoThrottleReset(g_stereoThrottle);
+        PortBottomThrottleReset(g_bottomThrottle);
         CSprite2d::ms_fScreenXScale = savedScaleX;
         CSprite2d::ms_fScreenXOffset = savedOffsetX;
         return;
@@ -1612,11 +1836,11 @@ void PortBottomUiRender()
     if (view == PORT_BOTTOM_VIEW_MENU) {
         DrawMenuDescriptionView(layout);
     } else if (view == PORT_BOTTOM_VIEW_FULL_MAP && ped) {
-        DrawFullMapView(layout);
+        DrawFullMapView(layout, ped);
     } else if ((view == PORT_BOTTOM_VIEW_GROVE_SPLIT || view == PORT_BOTTOM_VIEW_PANORAMA) && ped) {
         DrawSplitOrPanoramaView(layout, ped);
     } else if (view == PORT_BOTTOM_VIEW_EXPANDED_MAP && ped) {
-        DrawExpandedMapView(layout);
+        DrawExpandedMapView(layout, ped);
     } else if (view != PORT_BOTTOM_VIEW_NONE) {
         DrawIdleView(layout);
     }

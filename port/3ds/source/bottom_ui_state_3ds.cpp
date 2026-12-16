@@ -8,6 +8,8 @@ namespace {
 
 const float ZOOM_PRESETS[] = {120.0f, 180.0f, 260.0f, 380.0f, 560.0f, 900.0f};
 const int ZOOM_PRESET_COUNT = (int)(sizeof(ZOOM_PRESETS) / sizeof(ZOOM_PRESETS[0]));
+PortBottomRect g_activeMapOverlays[PORT_BOTTOM_MAX_MAP_OVERLAYS];
+int g_activeMapOverlayCount = 0;
 
 PortBottomRect MakeRect(int x0, int y0, int x1, int y1)
 {
@@ -76,7 +78,7 @@ void PopulateHeaderAndDiag(PortBottomLayout *layout, bool diagCompiled)
     layout->headerRect = MakeRect(0, 0, PORT_BOTTOM_SCREEN_WIDTH, 28);
     layout->districtX = 8;
     layout->districtY = 4;
-    layout->districtMaxWidth = 196;
+    layout->districtMaxWidth = diagCompiled ? 196 : 252;
     layout->rangeX = diagCompiled ? 256 : 312;
     layout->rangeY = 9;
     layout->rangeRightAlign = true;
@@ -85,8 +87,7 @@ void PopulateHeaderAndDiag(PortBottomLayout *layout, bool diagCompiled)
         AddButton(layout, PORT_BOTTOM_HIT_DIAG, 264, 0, PORT_BOTTOM_SCREEN_WIDTH, 28, false, true);
 }
 
-void PopulateSplitFooter(PortBottomLayout *layout, bool radioTunable, int radioX0, int radioSingleCx, int radioLineX,
-                         int radioMaxW)
+void PopulateSplitFooter(PortBottomLayout *layout, bool radioTunable, int radioX0, int radioSingleCx, int radioMaxW)
 {
     layout->hasFooter = true;
     layout->footerRect = MakeRect(0, 208, PORT_BOTTOM_SCREEN_WIDTH, PORT_BOTTOM_SCREEN_HEIGHT);
@@ -98,9 +99,9 @@ void PopulateSplitFooter(PortBottomLayout *layout, bool radioTunable, int radioX
     layout->radioRect = MakeRect(radioX0, 208, PORT_BOTTOM_SCREEN_WIDTH, PORT_BOTTOM_SCREEN_HEIGHT);
     layout->radioSingleCenterX = radioSingleCx;
     layout->radioSingleY = 218;
-    layout->radioLine1X = radioLineX;
+    layout->radioLine1X = radioSingleCx;
     layout->radioLine1Y = 210;
-    layout->radioLine2X = radioLineX;
+    layout->radioLine2X = radioSingleCx;
     layout->radioLine2Y = 224;
     layout->radioMaxWidth = radioMaxW;
     if (radioTunable)
@@ -307,11 +308,11 @@ void PortBottomGetLayout(PortBottomUiView view, bool diagCompiled, bool waypoint
         outLayout->hasMap = true;
         outLayout->hasFloatingPill = true;
         outLayout->mapViewport = MakeRect(0, 0, PORT_BOTTOM_SCREEN_WIDTH, PORT_BOTTOM_SCREEN_HEIGHT);
-        outLayout->districtX = 8;
+        outLayout->districtX = 10;
         outLayout->districtY = 6;
-        outLayout->districtMaxWidth = 220;
-        outLayout->rangeX = 8;
-        outLayout->rangeY = 24;
+        outLayout->districtMaxWidth = diagCompiled ? 236 : 300;
+        outLayout->rangeX = 10;
+        outLayout->rangeY = 27;
         outLayout->rangeRightAlign = false;
         outLayout->rangeMaxWidth = 80;
 
@@ -347,7 +348,7 @@ void PortBottomGetLayout(PortBottomUiView view, bool diagCompiled, bool waypoint
             outLayout->starCenterX[i] = stars[i];
         outLayout->starY = 188;
 
-        PopulateSplitFooter(outLayout, radioTunable, 200, 260, 208, 104);
+        PopulateSplitFooter(outLayout, radioTunable, 200, 260, 104);
         return;
     }
 
@@ -369,7 +370,7 @@ void PortBottomGetLayout(PortBottomUiView view, bool diagCompiled, bool waypoint
         outLayout->starY = 78;
 
         outLayout->mapViewport = MakeRect(0, 96, PORT_BOTTOM_SCREEN_WIDTH, 208);
-        PopulateSplitFooter(outLayout, radioTunable, 192, 256, 200, 112);
+        PopulateSplitFooter(outLayout, radioTunable, 192, 256, 112);
         return;
     }
 
@@ -658,54 +659,71 @@ bool PortBottomApplyStateAction(PortBottomUiState &state, PortBottomAction actio
     }
 }
 
-int PortBottomQuantizeMapCoord4m(float coord)
+int PortBottomQuantizeMapCoord(float coord, bool stereoActive)
 {
-    return (int)floorf(coord / 4.0f);
+    const float stepMeters = stereoActive ? 4.0f : 1.5f;
+    return (int)floorf(coord / stepMeters);
 }
 
-int PortBottomQuantizeHeading3Deg(float headingRad, bool rotateWithCamera)
+int PortBottomQuantizeHeading(float headingRad, bool rotateWithCamera, bool stereoActive)
 {
     if (!rotateWithCamera)
         return 0;
-    const float radPer3Deg = 3.14159265f / 60.0f;
-    return (int)floorf(headingRad / radPer3Deg);
+    // Quantize camera rotation to 3 degrees in stereo and 1.5 degrees in 2D.
+    const float radPerStep = stereoActive ? (3.14159265f / 60.0f) : (3.14159265f / 120.0f);
+    return (int)floorf(headingRad / radPerStep);
 }
 
-void PortBottomStereoThrottleReset(PortBottomStereoThrottleState &throttle)
+void PortBottomThrottleReset(PortBottomThrottleState &throttle)
 {
     memset(&throttle, 0, sizeof(throttle));
 }
 
-bool PortBottomStereoFingerprintEqual(const PortBottomStereoFingerprint &a, const PortBottomStereoFingerprint &b)
+void PortBottomThrottleForceDirty(PortBottomThrottleState &throttle)
 {
-    return a.screenMode == b.screenMode && a.view == b.view && a.bottomOutputActive == b.bottomOutputActive &&
-           a.hasPlayerPed == b.hasPlayerPed && a.pointerDown == b.pointerDown &&
-           a.touchActionCounter == b.touchActionCounter && a.mapOriginX4m == b.mapOriginX4m &&
-           a.mapOriginY4m == b.mapOriginY4m && a.heading3Deg == b.heading3Deg &&
+    throttle.idleCounter = 0;
+    throttle.redrawFrames = PORT_BOTTOM_DOUBLE_BUFFER_FRAMES;
+}
+
+bool PortBottomFingerprintEqual(const PortBottomRenderFingerprint &a, const PortBottomRenderFingerprint &b)
+{
+    return a.stereoActive == b.stereoActive && a.screenMode == b.screenMode && a.view == b.view &&
+           a.bottomOutputActive == b.bottomOutputActive && a.diagCompiled == b.diagCompiled &&
+           a.diagButtonActive == b.diagButtonActive && a.hasPlayerPed == b.hasPlayerPed &&
+           a.inInterior == b.inInterior && a.pointerDown == b.pointerDown &&
+           a.touchActionCounter == b.touchActionCounter && a.mapOriginXQ == b.mapOriginXQ &&
+           a.mapOriginYQ == b.mapOriginYQ && a.headingQ == b.headingQ && a.playerHeadingQ == b.playerHeadingQ &&
            a.mapRangeMeters == b.mapRangeMeters && a.followPlayer == b.followPlayer &&
            a.rotateWithCamera == b.rotateWithCamera && a.waypointActive == b.waypointActive &&
            a.topHudMode == b.topHudMode && a.zoneNameHash == b.zoneNameHash && a.weaponType == b.weaponType &&
-           a.ammoTotal == b.ammoTotal && a.ammoInClip == b.ammoInClip && a.health == b.health &&
-           a.armour == b.armour && a.breathScaled == b.breathScaled && a.cash == b.cash &&
-           a.clockMinutePacked == b.clockMinutePacked && a.wantedLevelPacked == b.wantedLevelPacked &&
-           a.radioStatePacked == b.radioStatePacked && a.lowHealthFlash == b.lowHealthFlash &&
-           a.wantedFlash == b.wantedFlash;
+           a.ammoTotal == b.ammoTotal && a.ammoInClip == b.ammoInClip && a.health == b.health && a.armour == b.armour &&
+           a.breathScaled == b.breathScaled && a.cash == b.cash && a.clockMinutePacked == b.clockMinutePacked &&
+           a.wantedLevelPacked == b.wantedLevelPacked && a.radioStatePacked == b.radioStatePacked &&
+           a.lowHealthFlash == b.lowHealthFlash && a.wantedFlash == b.wantedFlash && a.menuScreen == b.menuScreen &&
+           a.menuOption == b.menuOption && a.menuItemId == b.menuItemId && a.menuMain == b.menuMain &&
+           a.updateState == b.updateState && a.updateCustom == b.updateCustom && a.updateIsCia == b.updateIsCia &&
+           a.updateProgress == b.updateProgress && a.updateTextHash == b.updateTextHash;
 }
 
-bool PortBottomStereoShouldRender(PortBottomStereoThrottleState &throttle, bool stereoActive,
-                                  const PortBottomStereoFingerprint &fp)
+bool PortBottomShouldRender(PortBottomThrottleState &throttle, bool stereoActive,
+                            const PortBottomRenderFingerprint &fp)
 {
-    if (!stereoActive || !fp.bottomOutputActive || !PortBottomViewHasMap((PortBottomUiView)fp.view)) {
-        PortBottomStereoThrottleReset(throttle);
+    const PortBottomUiView view = (PortBottomUiView)fp.view;
+    if (!fp.bottomOutputActive || view == PORT_BOTTOM_VIEW_NONE) {
+        PortBottomThrottleReset(throttle);
         return true;
     }
 
-    if (!throttle.initialized || !PortBottomStereoFingerprintEqual(throttle.lastFingerprint, fp) ||
-        throttle.idleCounter >= PORT_BOTTOM_STEREO_IDLE_FRAMES) {
+    // Static menu and idle views skip periodic refreshes until state actually changes.
+    const bool hasMap = PortBottomViewHasMap(view);
+    const int idleLimit = hasMap ? (stereoActive ? PORT_BOTTOM_STEREO_IDLE_FRAMES : PORT_BOTTOM_2D_MAP_IDLE_FRAMES) : 0;
+    const bool idleExpired = (idleLimit > 0) && (throttle.idleCounter >= idleLimit);
+
+    if (!throttle.initialized || !PortBottomFingerprintEqual(throttle.lastFingerprint, fp) || idleExpired) {
         throttle.initialized = true;
         throttle.lastFingerprint = fp;
         throttle.idleCounter = 0;
-        throttle.redrawFrames = PORT_BOTTOM_STEREO_DOUBLE_BUFFER_FRAMES;
+        throttle.redrawFrames = PORT_BOTTOM_DOUBLE_BUFFER_FRAMES;
     }
 
     if (throttle.redrawFrames > 0) {
@@ -714,8 +732,94 @@ bool PortBottomStereoShouldRender(PortBottomStereoThrottleState &throttle, bool 
         return true;
     }
 
-    throttle.idleCounter++;
+    if (idleLimit > 0)
+        throttle.idleCounter++;
     return false;
+}
+
+void PortBottomSetMapOverlayClearance(int count, const PortBottomRect *rects)
+{
+    if (count <= 0 || !rects) {
+        g_activeMapOverlayCount = 0;
+        return;
+    }
+    if (count > PORT_BOTTOM_MAX_MAP_OVERLAYS)
+        count = PORT_BOTTOM_MAX_MAP_OVERLAYS;
+    for (int i = 0; i < count; i++)
+        g_activeMapOverlays[i] = rects[i];
+    g_activeMapOverlayCount = count;
+}
+
+void PortBottomAdjustCompassNorth(const PortBottomRect &viewport, float blipHalfSize, int overlayCount,
+                                  const PortBottomRect *overlays, float *ioX, float *ioY, uint8_t *outAlpha)
+{
+    if (outAlpha)
+        *outAlpha = 255;
+    if (!ioX || !ioY)
+        return;
+
+    const float pad = blipHalfSize + 4.0f;
+    const float minX = (float)viewport.x0 + pad;
+    const float maxX = (float)viewport.x1 - pad;
+    const float minY = (float)viewport.y0 + pad;
+    const float maxY = (float)viewport.y1 - pad;
+    if (minX > maxX || minY > maxY)
+        return;
+
+    float x = *ioX;
+    float y = *ioY;
+    if (x < minX)
+        x = minX;
+    if (x > maxX)
+        x = maxX;
+    if (y < minY)
+        y = minY;
+    if (y > maxY)
+        y = maxY;
+
+    if (overlays && overlayCount > 0) {
+        const float margin = blipHalfSize + 2.0f;
+        for (int i = 0; i < overlayCount; i++) {
+            const PortBottomRect &r = overlays[i];
+            const float ex0 = (float)r.x0 - margin;
+            const float ey0 = (float)r.y0 - margin;
+            const float ex1 = (float)r.x1 + margin;
+            const float ey1 = (float)r.y1 + margin;
+            if (x > ex0 && x < ex1 && y > ey0 && y < ey1) {
+                // Shift north marker vertically away from top or bottom map overlays.
+                const int topDist = r.y0 - viewport.y0;
+                const int botDist = viewport.y1 - r.y1;
+                y = (topDist <= botDist) ? ey1 : ey0;
+                if (y < minY)
+                    y = minY;
+                if (y > maxY)
+                    y = maxY;
+            }
+        }
+        if (outAlpha) {
+            for (int i = 0; i < overlayCount; i++) {
+                const PortBottomRect &r = overlays[i];
+                const float ex0 = (float)r.x0 - margin;
+                const float ey0 = (float)r.y0 - margin;
+                const float ex1 = (float)r.x1 + margin;
+                const float ey1 = (float)r.y1 + margin;
+                if (x > ex0 && x < ex1 && y > ey0 && y < ey1) {
+                    *outAlpha = 180;
+                    break;
+                }
+            }
+        }
+    }
+
+    *ioX = x;
+    *ioY = y;
+}
+
+void PortBottomApplyActiveNorthClearance(const PortBottomRect &viewport, float blipHalfSize, float *ioX, float *ioY,
+                                         uint8_t *outAlpha)
+{
+    PortBottomAdjustCompassNorth(viewport, blipHalfSize, g_activeMapOverlayCount, g_activeMapOverlays, ioX, ioY,
+                                 outAlpha);
 }
 
 const char *PortBottomMenuBadgeLabel(PortBottomMenuBadge badge)
@@ -977,32 +1081,32 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
         outDesc->badges = PORT_MENU_BADGE_2D_ONLY;
         break;
     case PORT_MENU_ITEM_AUDIO_MUSIC_VOL:
-        outDesc->screenTitle = "AUDIO SETUP";
+        outDesc->screenTitle = "AUDIO";
         outDesc->optionTitle = "RADIO VOLUME";
         outDesc->body = "Adjusts in-vehicle radio station and background music volume.";
         break;
     case PORT_MENU_ITEM_AUDIO_SFX_VOL:
-        outDesc->screenTitle = "AUDIO SETUP";
+        outDesc->screenTitle = "AUDIO";
         outDesc->optionTitle = "SFX VOLUME";
         outDesc->body = "Adjusts sound effects, vehicle engines, weapons, ambient audio, and spoken dialogue volume.";
         break;
     case PORT_MENU_ITEM_AUDIO_RADIO_EQ:
-        outDesc->screenTitle = "AUDIO SETUP";
+        outDesc->screenTitle = "AUDIO";
         outDesc->optionTitle = "RADIO EQ";
         outDesc->body = "Enables bass boost equalization on in-vehicle radio stations.";
         break;
     case PORT_MENU_ITEM_AUDIO_AUTO_TUNE:
-        outDesc->screenTitle = "AUDIO SETUP";
+        outDesc->screenTitle = "AUDIO";
         outDesc->optionTitle = "RADIO AUTO-TUNE";
         outDesc->body = "Automatically retunes vehicle radios to your preferred station when entering a car.";
         break;
     case PORT_MENU_ITEM_AUDIO_RADIO_STATION:
-        outDesc->screenTitle = "AUDIO SETUP";
+        outDesc->screenTitle = "AUDIO";
         outDesc->optionTitle = "RADIO STATION";
         outDesc->body = "Preview stations and pick your default radio channel using Left and Right.";
         break;
     case PORT_MENU_ITEM_AUDIO_DEFAULTS:
-        outDesc->screenTitle = "AUDIO SETUP";
+        outDesc->screenTitle = "AUDIO";
         outDesc->optionTitle = "RESTORE DEFAULTS";
         outDesc->body = "Resets audio volumes, bass boost, and radio auto-tune settings to defaults.";
         break;
@@ -1042,29 +1146,29 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
         outDesc->body = "Inverts the selected Circle Pad or C-Stick horizontal, vertical, or flight pitch axis.";
         break;
     case PORT_MENU_ITEM_GAME_NEW:
-        outDesc->screenTitle = "START GAME";
+        outDesc->screenTitle = "GAME";
         outDesc->optionTitle = "NEW GAME";
         outDesc->body = "Start a brand new game from the intro. Any unsaved progress will be lost.";
         break;
     case PORT_MENU_ITEM_GAME_LOAD:
-        outDesc->screenTitle = "START GAME";
+        outDesc->screenTitle = "GAME";
         outDesc->optionTitle = "LOAD GAME";
         outDesc->body = "Load a PC-compatible saved game from slots 1 to 8 in the SD card user folder.";
         break;
     case PORT_MENU_ITEM_GAME_DELETE:
-        outDesc->screenTitle = "START GAME";
+        outDesc->screenTitle = "GAME";
         outDesc->optionTitle = "DELETE GAME";
         outDesc->body = "Permanently remove a saved game slot from the SD card.";
         break;
     case PORT_MENU_ITEM_GAME_SLOTS:
-        outDesc->screenTitle = "SAVE SLOTS";
+        outDesc->screenTitle = "";
         outDesc->optionTitle = "PC-COMPATIBLE SAVES";
         outDesc->body = "Saves use unmodified PC 1.0 format (GTASAsf1.b to GTASAsf8.b) in the SD card user folder.";
         break;
     case PORT_MENU_ITEM_SCREEN_MAP:
         outDesc->screenTitle = "SAN ANDREAS MAP";
         outDesc->optionTitle = "MAP CONTROLS";
-        outDesc->body = "Use Circle Pad to pan, ZL and ZR to zoom, B to place or clear a waypoint, and Y to return.";
+        outDesc->body = "Use Circle Pad to pan, ZL and ZR to zoom, B to place or clear a waypoint, and A or Y to return.";
         break;
     case PORT_MENU_ITEM_SCREEN_STATS:
         outDesc->screenTitle = "STATS";
@@ -1079,7 +1183,7 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
     case PORT_MENU_ITEM_SCREEN_LANGUAGE:
         outDesc->screenTitle = "LANGUAGE";
         outDesc->optionTitle = "TEXT LANGUAGE";
-        outDesc->body = "Selects menu and subtitle language from installed GXT tables in sdmc:/3ds/gtasa/text/.";
+        outDesc->body = "Selects menu and subtitle language from installed GXT tables in /3ds/gtasa/text/.";
         break;
     case PORT_MENU_ITEM_SCREEN_UPDATE:
         outDesc->screenTitle = "UPDATES";
@@ -1097,9 +1201,8 @@ void PortBottomDescribeMenuOption(PortBottomMenuItemId itemId, bool inMainMenu, 
         break;
     case PORT_MENU_ITEM_BACK_GENERIC:
         outDesc->screenTitle = "";
-        outDesc->optionTitle = "";
-        outDesc->body = "";
-        outDesc->hasContent = false;
+        outDesc->optionTitle = "BACK";
+        outDesc->body = "Return to the previous menu.";
         break;
     default:
         outDesc->hasContent = false;

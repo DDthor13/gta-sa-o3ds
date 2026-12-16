@@ -2873,7 +2873,22 @@ void CRadar::DrawBlips()
         TransformRealWorldPointToRadarSpace(radarPt, vec2DRadarOrigin + CVector2D(0.0f, m_radarRange * 1.4142135f));
         LimitRadarPoint(radarPt);
         TransformRadarPointToScreenSpace(screenPt, radarPt);
+#ifdef PLATFORM_3DS
+        uint8_t northAlpha = 255;
+        if (s_bottomViewport.active)
+        {
+            PortBottomRect vp;
+            vp.x0 = (int)s_bottomViewport.rect.left;
+            vp.y0 = (int)s_bottomViewport.rect.bottom;
+            vp.x1 = (int)s_bottomViewport.rect.right;
+            vp.y1 = (int)s_bottomViewport.rect.top;
+            PortBottomApplyActiveNorthClearance(vp, s_bottomViewport.blipHalfSize, &screenPt.x, &screenPt.y,
+                                                &northAlpha);
+        }
+        DrawRadarSprite(RADAR_SPRITE_NORTH, screenPt.x, screenPt.y, (UInt8)northAlpha);
+#else
         DrawRadarSprite(RADAR_SPRITE_NORTH, screenPt.x, screenPt.y, 255);
+#endif
     }
     else if (FrontEndMenuManager.InOptionsMenu)
     {

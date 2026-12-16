@@ -75,6 +75,9 @@ void CheckLayoutValidity(PortBottomUiView view, bool diagCompiled, bool waypoint
     if (view == PORT_BOTTOM_VIEW_FULL_MAP) {
         CHECK(layout.mapViewport.x0 == 0 && layout.mapViewport.y0 == 0 && layout.mapViewport.x1 == 320 &&
               layout.mapViewport.y1 == 240);
+        CHECK(layout.rangeY - layout.districtY >= 21);
+        CHECK(layout.districtMaxWidth == (diagCompiled ? 236 : 300));
+        CHECK(layout.districtX + layout.districtMaxWidth <= (diagCompiled ? 258 : 316));
         CHECK(sawClear == waypointActive);
         PortBottomHitId hitClearArea =
             PortBottomHitTest(view, diagCompiled, waypointActive, radioTunable, 170, 220);
@@ -91,6 +94,10 @@ void CheckLayoutValidity(PortBottomUiView view, bool diagCompiled, bool waypoint
     }
 
     if (PortBottomViewHasHud(view)) {
+        CHECK(layout.districtMaxWidth == (diagCompiled ? 196 : 252));
+        CHECK(layout.districtX + layout.districtMaxWidth < layout.rangeX - layout.rangeMaxWidth);
+        CHECK(layout.radioLine1X == layout.radioSingleCenterX);
+        CHECK(layout.radioLine2X == layout.radioSingleCenterX);
         CHECK(sawRadio == radioTunable);
         PortBottomHitId hitRadio = PortBottomHitTest(view, diagCompiled, waypointActive, radioTunable, 250, 224);
         CHECK(hitRadio == (radioTunable ? PORT_BOTTOM_HIT_RADIO_CARD : PORT_BOTTOM_HIT_NONE));
@@ -451,8 +458,10 @@ void CheckOffMapLiveOrigin()
     PortBottomSetLiveOrigin(state, 4500.0f, 6000.0f);
     CHECK(Near(state.mapOriginX, 4500.0f, 0.001f));
     CHECK(Near(state.mapOriginY, 6000.0f, 0.001f));
-    CHECK(PortBottomQuantizeMapCoord4m(state.mapOriginX) == 1125);
-    CHECK(PortBottomQuantizeMapCoord4m(state.mapOriginY) == 1500);
+    CHECK(PortBottomQuantizeMapCoord(state.mapOriginX, true) == 1125);
+    CHECK(PortBottomQuantizeMapCoord(state.mapOriginY, true) == 1500);
+    CHECK(PortBottomQuantizeMapCoord(state.mapOriginX, false) == 3000);
+    CHECK(PortBottomQuantizeMapCoord(state.mapOriginY, false) == 4000);
 
     PortBottomLayout layout;
     PortBottomGetLayout(PORT_BOTTOM_VIEW_FULL_MAP, false, false, false, &layout);
@@ -520,13 +529,94 @@ void CheckOffMapLiveOrigin()
     CHECK(Near(state.mapOriginY, PORT_BOTTOM_WORLD_HALF_SIZE, 0.001f));
 }
 
-void CheckStereoThrottle()
+void CheckCompassNorthClearance()
 {
-    PortBottomStereoThrottleState throttle;
-    PortBottomStereoThrottleReset(throttle);
+    PortBottomRect vp;
+    vp.x0 = 0;
+    vp.y0 = 0;
+    vp.x1 = 320;
+    vp.y1 = 240;
 
-    PortBottomStereoFingerprint fp;
+    PortBottomRect overlays[4];
+    overlays[0].x0 = 4;
+    overlays[0].y0 = 4;
+    overlays[0].x1 = 120;
+    overlays[0].y1 = 41;
+    overlays[1].x0 = 4;
+    overlays[1].y0 = 208;
+    overlays[1].x1 = 144;
+    overlays[1].y1 = 236;
+    overlays[2].x0 = 264;
+    overlays[2].y0 = 4;
+    overlays[2].x1 = 316;
+    overlays[2].y1 = 32;
+    overlays[3].x0 = 248;
+    overlays[3].y0 = 213;
+    overlays[3].x1 = 314;
+    overlays[3].y1 = 231;
+
+    // Clear top-center north stays near the inset perimeter without nudging.
+    float x = 160.0f;
+    float y = 8.0f;
+    uint8_t alpha = 0;
+    PortBottomAdjustCompassNorth(vp, 6.0f, 4, overlays, &x, &y, &alpha);
+    CHECK(Near(x, 160.0f, 0.01f));
+    CHECK(Near(y, 10.0f, 0.01f));
+    CHECK(alpha == 255);
+
+    // Top-left north colliding with zone scrim shifts cleanly below the scrim.
+    x = 60.0f;
+    y = 8.0f;
+    PortBottomAdjustCompassNorth(vp, 6.0f, 4, overlays, &x, &y, &alpha);
+    CHECK(Near(x, 60.0f, 0.01f));
+    CHECK(y >= 49.0f - 0.01f);
+    CHECK(alpha == 255);
+
+    // Top-right north colliding with DIAG button shifts cleanly below DIAG.
+    x = 290.0f;
+    y = 8.0f;
+    PortBottomAdjustCompassNorth(vp, 6.0f, 4, overlays, &x, &y, &alpha);
+    CHECK(Near(x, 290.0f, 0.01f));
+    CHECK(y >= 40.0f - 0.01f);
+    CHECK(alpha == 255);
+
+    // Bottom-left north colliding with floating pill shifts cleanly above pill.
+    x = 80.0f;
+    y = 232.0f;
+    PortBottomAdjustCompassNorth(vp, 6.0f, 4, overlays, &x, &y, &alpha);
+    CHECK(Near(x, 80.0f, 0.01f));
+    CHECK(y <= 200.0f + 0.01f);
+    CHECK(alpha == 255);
+
+    // Bottom-right north colliding with interior badge shifts cleanly above badge.
+    x = 280.0f;
+    y = 230.0f;
+    PortBottomAdjustCompassNorth(vp, 6.0f, 4, overlays, &x, &y, &alpha);
+    CHECK(Near(x, 280.0f, 0.01f));
+    CHECK(y <= 205.0f + 0.01f);
+    CHECK(alpha == 255);
+
+    // Active overlay registration roundtrip applies and clears cleanly.
+    PortBottomSetMapOverlayClearance(2, overlays);
+    x = 50.0f;
+    y = 8.0f;
+    PortBottomApplyActiveNorthClearance(vp, 6.0f, &x, &y, &alpha);
+    CHECK(y >= 49.0f - 0.01f);
+    PortBottomSetMapOverlayClearance(0, NULL);
+    x = 50.0f;
+    y = 8.0f;
+    PortBottomApplyActiveNorthClearance(vp, 6.0f, &x, &y, &alpha);
+    CHECK(Near(y, 10.0f, 0.01f));
+}
+
+void CheckRenderThrottle()
+{
+    PortBottomThrottleState throttle;
+    PortBottomThrottleReset(throttle);
+
+    PortBottomRenderFingerprint fp;
     memset(&fp, 0, sizeof(fp));
+    fp.stereoActive = true;
     fp.screenMode = PORT_BOTTOM_MODE_GROVE_SPLIT;
     fp.view = PORT_BOTTOM_VIEW_GROVE_SPLIT;
     fp.bottomOutputActive = true;
@@ -534,76 +624,156 @@ void CheckStereoThrottle()
     fp.mapRangeMeters = 180;
     fp.health = 100;
 
-    // First entry into stereo draws two consecutive frames to populate both backbuffers.
-    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
-    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    // First entry into stereo map draws two consecutive frames to populate both backbuffers.
+    CHECK(PortBottomShouldRender(throttle, true, fp));
+    CHECK(PortBottomShouldRender(throttle, true, fp));
     // Subsequent identical frames skip up to PORT_BOTTOM_STEREO_IDLE_FRAMES before refreshing.
     for (int i = 0; i < PORT_BOTTOM_STEREO_IDLE_FRAMES; i++)
-        CHECK(!PortBottomStereoShouldRender(throttle, true, fp));
-    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
-    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
-    CHECK(!PortBottomStereoShouldRender(throttle, true, fp));
+        CHECK(!PortBottomShouldRender(throttle, true, fp));
+    CHECK(PortBottomShouldRender(throttle, true, fp));
+    CHECK(PortBottomShouldRender(throttle, true, fp));
+    CHECK(!PortBottomShouldRender(throttle, true, fp));
 
-    // State changes (ammo, armour, oxygen, waypoint, screenMode) trigger two redraws immediately.
+    // State changes (ammo, armour, oxygen, waypoint, interior, mode) trigger two redraws immediately.
     fp.ammoTotal = 30;
-    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
-    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
-    CHECK(!PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(PortBottomShouldRender(throttle, true, fp));
+    CHECK(PortBottomShouldRender(throttle, true, fp));
+    CHECK(!PortBottomShouldRender(throttle, true, fp));
 
     fp.armour = 50;
-    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
-    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
-    CHECK(!PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(PortBottomShouldRender(throttle, true, fp));
+    CHECK(PortBottomShouldRender(throttle, true, fp));
+    CHECK(!PortBottomShouldRender(throttle, true, fp));
 
     fp.breathScaled = 0x1064;
-    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
-    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
-    CHECK(!PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(PortBottomShouldRender(throttle, true, fp));
+    CHECK(PortBottomShouldRender(throttle, true, fp));
+    CHECK(!PortBottomShouldRender(throttle, true, fp));
 
     fp.waypointActive = true;
-    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
-    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
-    CHECK(!PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(PortBottomShouldRender(throttle, true, fp));
+    CHECK(PortBottomShouldRender(throttle, true, fp));
+    CHECK(!PortBottomShouldRender(throttle, true, fp));
+
+    fp.inInterior = true;
+    CHECK(PortBottomShouldRender(throttle, true, fp));
+    CHECK(PortBottomShouldRender(throttle, true, fp));
+    CHECK(!PortBottomShouldRender(throttle, true, fp));
 
     fp.screenMode = PORT_BOTTOM_MODE_PANORAMA;
     fp.view = PORT_BOTTOM_VIEW_PANORAMA;
-    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
-    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
-    CHECK(!PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(PortBottomShouldRender(throttle, true, fp));
+    CHECK(PortBottomShouldRender(throttle, true, fp));
+    CHECK(!PortBottomShouldRender(throttle, true, fp));
 
     fp.view = PORT_BOTTOM_VIEW_EXPANDED_MAP;
-    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
-    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
-    CHECK(!PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(PortBottomShouldRender(throttle, true, fp));
+    CHECK(PortBottomShouldRender(throttle, true, fp));
+    CHECK(!PortBottomShouldRender(throttle, true, fp));
 
     fp.screenMode = PORT_BOTTOM_MODE_FULL_MAP;
     fp.view = PORT_BOTTOM_VIEW_FULL_MAP;
-    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
-    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
-    CHECK(!PortBottomStereoShouldRender(throttle, true, fp));
+    CHECK(PortBottomShouldRender(throttle, true, fp));
+    CHECK(PortBottomShouldRender(throttle, true, fp));
+    CHECK(!PortBottomShouldRender(throttle, true, fp));
 
-    // Mono mode resets throttle and always renders every frame.
-    CHECK(PortBottomStereoShouldRender(throttle, false, fp));
-    CHECK(PortBottomStereoShouldRender(throttle, false, fp));
-    CHECK(!throttle.initialized);
-    // Re-entering stereo renders two consecutive frames cleanly.
-    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
-    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
-    CHECK(!PortBottomStereoShouldRender(throttle, true, fp));
+    // Switching from Stereo 3D to 2D triggers two redraws and throttles with 2D idle interval.
+    fp.stereoActive = false;
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    for (int i = 0; i < PORT_BOTTOM_2D_MAP_IDLE_FRAMES; i++)
+        CHECK(!PortBottomShouldRender(throttle, false, fp));
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(!PortBottomShouldRender(throttle, false, fp));
 
-    // Quantization checks for 4m origin and 3 deg heading steps.
-    CHECK(PortBottomQuantizeMapCoord4m(3.9f) == 0);
-    CHECK(PortBottomQuantizeMapCoord4m(4.1f) == 1);
-    CHECK(PortBottomQuantizeHeading3Deg(0.05f, true) == 0);
-    CHECK(PortBottomQuantizeHeading3Deg(0.06f, true) == 1);
-    CHECK(PortBottomQuantizeHeading3Deg(1.5f, false) == 0);
+    // Player heading change in 2D gameplay map triggers two immediate redraws.
+    fp.playerHeadingQ = 5;
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(!PortBottomShouldRender(throttle, false, fp));
 
-    // Entering menu or idle resets stereo throttle and always renders on frame zero.
+    // Quantization checks for stereo (4m / 3 deg) and 2D (1.5m / 1.5 deg, 240 steps/rev).
+    CHECK(PortBottomQuantizeMapCoord(3.9f, true) == 0);
+    CHECK(PortBottomQuantizeMapCoord(4.1f, true) == 1);
+    CHECK(PortBottomQuantizeHeading(0.05f, true, true) == 0);
+    CHECK(PortBottomQuantizeHeading(0.06f, true, true) == 1);
+    CHECK(PortBottomQuantizeHeading(1.5f, false, true) == 0);
+
+    CHECK(PortBottomQuantizeMapCoord(1.4f, false) == 0);
+    CHECK(PortBottomQuantizeMapCoord(1.6f, false) == 1);
+    CHECK(PortBottomQuantizeMapCoord(4.4f, false) == 2);
+    CHECK(PortBottomQuantizeMapCoord(4.6f, false) == 3);
+    CHECK(PortBottomQuantizeHeading(0.02f, true, false) == 0);
+    CHECK(PortBottomQuantizeHeading(0.03f, true, false) == 1);
+    CHECK(PortBottomQuantizeHeading(6.2831853f, true, false) == 240);
+    CHECK(PortBottomQuantizeHeading(1.5f, false, false) == 0);
+
+    // Static menu view populates both backbuffers then skips indefinitely until state changes.
     fp.view = PORT_BOTTOM_VIEW_MENU;
-    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
-    CHECK(!throttle.initialized);
+    fp.menuScreen = 33;
+    fp.menuOption = 0;
+    fp.menuItemId = PORT_MENU_ITEM_OPT_CONTROLS;
+    fp.menuMain = true;
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    for (int i = 0; i < 120; i++)
+        CHECK(!PortBottomShouldRender(throttle, false, fp));
+
+    // Menu cursor move, screen change, updater progress, and DIAG highlight redraw immediately.
+    fp.menuOption = 1;
+    fp.menuItemId = PORT_MENU_ITEM_OPT_AUDIO;
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(!PortBottomShouldRender(throttle, false, fp));
+
+    fp.menuScreen = 44;
+    fp.updateState = 4;
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(!PortBottomShouldRender(throttle, false, fp));
+
+    fp.updateProgress = 12345u;
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(!PortBottomShouldRender(throttle, false, fp));
+
+    fp.updateTextHash = 0x1234abcdU;
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(!PortBottomShouldRender(throttle, false, fp));
+
+    fp.updateCustom = true;
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(!PortBottomShouldRender(throttle, false, fp));
+
+    // Explicit force-dirty (e.g. menu transition or sleep resume) redraws two frames immediately.
+    PortBottomThrottleForceDirty(throttle);
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(!PortBottomShouldRender(throttle, false, fp));
+
+    // Static idle view skips after two frames and wakes immediately on DIAG button touch.
     fp.view = PORT_BOTTOM_VIEW_IDLE;
-    CHECK(PortBottomStereoShouldRender(throttle, true, fp));
+    fp.diagCompiled = true;
+    fp.diagButtonActive = false;
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    for (int i = 0; i < 100; i++)
+        CHECK(!PortBottomShouldRender(throttle, false, fp));
+    fp.diagButtonActive = true;
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(!PortBottomShouldRender(throttle, false, fp));
+
+    // Inactive output or VIEW_NONE resets throttle cleanly.
+    fp.view = PORT_BOTTOM_VIEW_NONE;
+    CHECK(PortBottomShouldRender(throttle, false, fp));
+    CHECK(!throttle.initialized);
+    fp.view = PORT_BOTTOM_VIEW_MENU;
+    fp.bottomOutputActive = false;
+    CHECK(PortBottomShouldRender(throttle, false, fp));
     CHECK(!throttle.initialized);
 }
 
@@ -746,11 +916,32 @@ void CheckMenuDescriptionsAndWrap()
     PortBottomDescribeMenuOption(PORT_MENU_ITEM_OPT_CHECK_UPDATES, false, false, &desc);
     CHECK(strstr(desc.body, "Main Menu") != NULL);
 
-    // Generic Back and None items render minimal without filler body copy.
+    // Back renders a concise card keeping the current screen header; None stays blank.
     PortBottomDescribeMenuOption(PORT_MENU_ITEM_BACK_GENERIC, true, false, &desc);
-    CHECK(!desc.hasContent);
+    CHECK(desc.hasContent);
+    CHECK(strcmp(desc.screenTitle, "") == 0);
+    CHECK(strcmp(desc.optionTitle, "BACK") == 0);
+    CHECK(strcmp(desc.body, "Return to the previous menu.") == 0);
+    CHECK(desc.badges == PORT_MENU_BADGE_NONE);
     PortBottomDescribeMenuOption(PORT_MENU_ITEM_NONE, true, false, &desc);
     CHECK(!desc.hasContent);
+
+    // Map controls, Language path, Game, Audio, and Save Slots match top-screen wording.
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_SCREEN_MAP, false, false, &desc);
+    CHECK(desc.hasContent);
+    CHECK(strstr(desc.body, "and A or Y to return.") != NULL);
+
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_SCREEN_LANGUAGE, true, false, &desc);
+    CHECK(desc.hasContent);
+    CHECK(strstr(desc.body, "/3ds/gtasa/text/") != NULL);
+    CHECK(strstr(desc.body, "sdmc:") == NULL);
+
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_GAME_NEW, true, false, &desc);
+    CHECK(strcmp(desc.screenTitle, "GAME") == 0);
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_GAME_SLOTS, true, false, &desc);
+    CHECK(desc.hasContent && strcmp(desc.screenTitle, "") == 0);
+    PortBottomDescribeMenuOption(PORT_MENU_ITEM_AUDIO_MUSIC_VOL, true, false, &desc);
+    CHECK(strcmp(desc.screenTitle, "AUDIO") == 0);
 
     // Word wrapping splits on word boundaries, honors newlines, and breaks long tokens safely.
     char lines[6][64];
@@ -784,7 +975,8 @@ int main()
     CheckZoomAndCoordinates();
     CheckTouchInteraction();
     CheckOffMapLiveOrigin();
-    CheckStereoThrottle();
+    CheckCompassNorthClearance();
+    CheckRenderThrottle();
     CheckMenuDescriptionsAndWrap();
     printf(failures ? "FAIL %d\n" : "PASS bottom_ui_3ds\n", failures);
     return failures ? 1 : 0;
