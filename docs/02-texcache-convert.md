@@ -2,11 +2,13 @@
 
 This guide explains how to precompute `textures.cache` on Windows, macOS, or Linux using `texcache-convert` and copy it to the New Nintendo 3DS SD card.
 
+> **WARNING:** On-console generation of `textures.cache` **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**. Precomputing `textures.cache` on Windows, macOS, or Linux with `texcache-convert` produces byte-identical native ETC1/ETC1A4 texture payloads in minutes and is strongly recommended.
+
 ## Why precompute `textures.cache`
 
 The New Nintendo 3DS PICA200 GPU consumes tiled ETC1 and ETC1A4 textures packaged in `textures.cache` (`3,654` texture dictionaries / `32,431` textures, `698.96 MiB`, encoded with `rg_etc1` at `medium` quality).
 
-If `sdmc:/3ds/gtasa/texcache/textures.cache` is absent on first launch, the console generates the cache automatically across Core 2 and Core 0 before entering the menu. That one-time on-console run takes approximately `8.4–14` hours on hardware (progress is saved per entry and resumes after interruption). Running `texcache-convert` on a Windows PC, macOS, or Linux machine uses the same shared encoder and produces byte-identical native texture payloads in minutes.
+If `sdmc:/3ds/gtasa/texcache/textures.cache` is absent on first launch, the console automatically generates the cache across Core 2 and Core 0 before entering the menu. That one-time on-console run **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE** (keep the charger connected; progress is saved per entry and resumes after interruption). Running `texcache-convert` on a computer uses the exact same shared encoder code and produces byte-identical native texture payloads at identical visual quality in minutes.
 
 ## Option 1: Prebuilt binaries from GitHub Releases
 
@@ -15,7 +17,11 @@ If `sdmc:/3ds/gtasa/texcache/textures.cache` is absent on first launch, the cons
    - **macOS (arm64):** `texcache-convert-<version>-macos-arm64.tar.gz`
    - **Linux (x64):** `texcache-convert-<version>-linux-x64.tar.gz`
 2. Extract the archive to obtain `texcache-convert.exe` (Windows) or `texcache-convert` (macOS / Linux).
-3. On macOS, if Gatekeeper blocks the unsigned downloaded binary, clear its quarantine attribute once before running it: `xattr -d com.apple.quarantine ./texcache-convert`.
+3. On macOS, if Gatekeeper blocks the unsigned downloaded binary, clear its quarantine attribute once before running it:
+
+```sh
+xattr -d com.apple.quarantine ./texcache-convert
+```
 
 ## Option 2: Build from source
 
@@ -54,7 +60,7 @@ The compiled executable is written to `build/3ds-texcache/texcache-convert`.
 
 ## Running `texcache-convert`
 
-`texcache-convert` reads the verified [PC 1.0 game directory](downgrade-pc-1.0.md) (`GAME_DIR`) in read-only mode and writes `textures.cache` into `OUTPUT_DIR`. By default it uses the `medium` (`rg_etc1`) encoder setting (matching on-console conversion) and all host CPU cores.
+`texcache-convert` reads the verified [PC 1.0 game directory](01-downgrade-pc-1.0.md) (`GAME_DIR`) in read-only mode and writes `textures.cache` into `OUTPUT_DIR`. By default it uses the `medium` (`rg_etc1`) encoder setting (matching on-console conversion) and every host CPU core.
 
 - **Windows (PowerShell):**
 
@@ -80,12 +86,13 @@ Common flags:
 ## Copying `textures.cache` to the SD card
 
 1. Create `sdmc:/3ds/gtasa/texcache/` on the SD card if it does not already exist.
-2. Copy the generated `textures.cache` (`~699 MiB`) from `OUTPUT_DIR` to `sdmc:/3ds/gtasa/texcache/textures.cache`.
-3. Launch the game on the New Nintendo 3DS and verify that it skips on-console texture conversion and proceeds directly to loading the main menu.
+2. Copy the generated `textures.cache` (`~699 MiB`) from `OUTPUT_DIR` to `sdmc:/3ds/gtasa/texcache/textures.cache`. Do not place `textures.cache` inside `sdmc:/3ds/gtasa/cache/` — the `cache/` directory is reserved for runtime caches (`collision.cache`, `geometry.cache`, and `player/<hash>.cache`).
+3. Launch the installed title on the New Nintendo 3DS and verify that it skips on-console texture conversion and proceeds directly to loading the main menu.
 
 ## Next steps
 
-- [SD card game data layout](game-data.md)
-- [Install on New Nintendo 3DS](install-cia.md)
-- [Transfer PC 1.0 save games](save-transfer.md)
+- [01 — Downgrade to clean PC 1.0](01-downgrade-pc-1.0.md)
+- [03 — SD card game data layout](03-game-data.md)
+- [04 — Install and update on New Nintendo 3DS](04-install-cia.md)
+- [05 — Transfer PC 1.0 save games](05-save-transfer.md)
 - [Project overview](../README.md)

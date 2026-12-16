@@ -1,66 +1,70 @@
 # Grand Theft Auto: San Andreas — New Nintendo 3DS
 
-Native **alpha** port of _Grand Theft Auto: San Andreas_ (PC 1.0) to the **New Nintendo 3DS**, **New Nintendo 3DS XL**, and **New Nintendo 2DS XL**.
+Native port of _Grand Theft Auto: San Andreas_ (PC US 1.0) to the **New Nintendo 3DS**, **New Nintendo 3DS XL**, and **New Nintendo 2DS XL**.
 
 This repository builds the reusable game code (`src/`), RenderWare 3.6 (`src/RenderWare/`), and vendored libraries (`thirdparty/`) natively for ARM11/VFP (`devkitARM`, `libctru`, `citro3d`, `mbedtls`), with native platform, renderer, audio, streaming, and persistence backends under [`port/3ds/`](port/3ds/).
 
-- **New 3DS hardware only:** Old Nintendo 3DS, Old 3DS XL, and Old 2DS consoles are not supported. Startup requires at least `69 MiB` of application memory, the `804 MHz` L2-cached ARM11 CPU, Core 2 worker access, and C-Stick / `ZL` / `ZR` controls.
-- **No game assets included:** No game files are distributed in this repository; a downgraded **PC 1.0** installation of _Grand Theft Auto: San Andreas_ is required.
+- **New 3DS hardware only:** Old Nintendo 3DS, Old 3DS XL, and Old 2DS consoles are not supported. The port installs as a `.cia` title (`Title ID 000400000F8A5A00`, product code `CTR-P-SA3D`) and requires New 3DS `124 MiB` `SystemModeExt` memory, the `804 MHz` L2-cached ARM11 CPU, Core 2 worker access, and C-Stick / `ZL` / `ZR` controls.
+- **No game assets included:** No game files are distributed in this repository; a downgraded **PC US 1.0** installation of _Grand Theft Auto: San Andreas_ is required.
 - **Repository lineage:** Downstream fork of [Almamu/sa_modern](https://github.com/Almamu/sa_modern). Branch `main` carries the verified New Nintendo 3DS port; branch `upstream` tracks `Almamu/sa_modern` `main`. Desktop builds (Windows, Linux, macOS) remain intact in the tree alongside `port/3ds/`.
 
-## Status
+## Screenshots
 
-Port version `0.1.0` ([`port/3ds/VERSION`](port/3ds/VERSION)) is in **pre-public alpha**. Releases on [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases) follow Semantic Versioning 2.0.0 starting at `v0.1.0` (incrementing `PATCH` for fixes and `MINOR` for features and optimizations; `1.0.0` is reserved for the first public release, with `MAJOR` increments afterward for breaking changes, stereoscopic 3D completion, or multiplayer) and ship optimized production `.cia` packages (with an FBI Remote Install QR code), `.3dsx` executables, prebuilt Windows/macOS/Linux `texcache-convert` archives, and `SHA256SUMS`.
+| Las Venturas Sunset Flight | Vinewood Sign (Dodo) |
+| --- | --- |
+| ![Las Venturas sunset flight](docs/screenshots/01-las-venturas-sunset-flight.png) | ![Vinewood sign in Dodo](docs/screenshots/02-vinewood-sign-dodo.png) |
+| **Grove Street** | **Motorcycle Jump** |
+| ![Grove Street](docs/screenshots/03-grove-street.png) | ![Motorcycle jump](docs/screenshots/04-motorcycle-jump.png) |
+| **Police Chase** | **Display & HUD Options** |
+| ![Police chase action](docs/screenshots/05-police-chase-action.png) | ![Display and HUD options menu](docs/screenshots/06-menu-display-hud.png) |
+| **Graphics Options** |  |
+| ![Graphics options menu](docs/screenshots/07-menu-graphics.png) |  |
 
-### Working today
+## New 3DS optimizations
 
-- **Menus and system:** Title and main menu, New Game, Save/Load/Delete, Pause menu, unstretched `400×240` frontend UI, hardware display brightness ramp, and native on-console texture cache conversion progress screens.
-- **Streaming open world and gameplay:** Streaming open world, combat, vehicles, and player outfit caching.
-- **Hardware-accelerated PICA200 rendering:** `400×240` top-screen rendering via `citro3d` with GPU vertex skinning, day/night vertex color blending, fog, lighting, vehicle environment and specular passes, sky/clouds/water, grass, coronas, shadows, screen post-effects, and optional effect toggles under `OPTIONS > DISPLAY SETUP > ADVANCED > VISUAL EFFECTS` (bloom/radiosity, player shadow, ped fragment lighting, stencil shadows, world reflections, high-quality vehicle/effects textures, and GPU skinning).
-- **NDSP audio:** `32728 Hz` NDSP stereo software mixer (`23` SFX channels plus streamed Vorbis music and dialogue); uses `sdmc:/3ds/dspfirm.cdc` when present, automatically falls back to bundled BSD-2-Clause OpenDSP firmware when `dspfirm.cdc` is absent, and falls back to silent mixing only if DSP initialization still fails.
-- **PC-compatible saves:** PC-compatible 32-bit saves (`GTASAsf1.b`–`GTASAsf8.b`), `gta_sa.set`, and `settings.ini` with FAT-safe atomic backup recovery.
-- **In-menu GitHub Releases auto-updater:** Built-in HTTPS updater (`Main Menu > UPDATE AVAILABLE` and `Options > CHECK FOR UPDATES`) with SemVer comparison and SHA-256 verification for both `.3dsx` and `.cia` packages.
+Running a PC open-world RenderWare engine inside New Nintendo 3DS hardware constraints (`124 MiB` `SystemModeExt` split across application heap and Linear RAM, `6 MiB` PICA200 VRAM, `804 MHz` ARM11 MPCore) relies on dedicated console engineering across rendering, asset storage, threading, and memory management:
 
-### Known limitations
-
-- **Performance tuning ongoing:** Dense urban and heavy-traffic areas (such as Los Santos Market and the Las Venturas Strip) are still being optimized.
-- **Audio tuning and unsupported features:** Real-console audio and radio underrun tuning under sustained gameplay is ongoing. EAX hardware reverb, custom User Tracks, and FMV cutscenes (`Logo.mpg`, `GTAtitles.mpg`) are unsupported.
-- **Visual omissions:** Expensive optional visual effects default to off under `OPTIONS > DISPLAY SETUP > ADVANCED > VISUAL EFFECTS`, and offscreen mirror render targets are not drawn.
-- **Controls and HOME stability:** Control mapping is read-only in the Controls menu (`Vehicle Mouse Look` is unbound). Pressing `HOME` after extended play sessions has triggered a HOME Menu crash on hardware.
+- **Pre-converted ETC1 / ETC1A4 PICA200 texture cache:** All `3,654` texture dictionaries (`32,431` textures, `698.96 MiB`) are encoded into native PICA200 tiled ETC1/ETC1A4 payloads in `textures.cache` (`rg_etc1` `medium` quality), eliminating runtime texture decode stalls and keeping streamed textures compact inside Linear RAM. On-console conversion **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**; precomputing `textures.cache` on Windows, macOS, or Linux with [`texcache-convert`](docs/02-texcache-convert.md) yields byte-identical native payloads in minutes.
+- **Pre-indexed geometry, collision, and player caches:** Background off-thread `geometry.cache` captures packed 20-byte map vertices and 4-component unlit world vertices so repeated map streaming bypasses DFF parsing and CPU vertex conversion; `collision.cache` avoids startup collision-bound rebuilds; `player/<hash>.cache` stores quantized assembled player outfits asynchronously.
+- **Core 2 parallel offload and background workers:** The secondary New 3DS ARM11 core (Core 2) executes parallel far-LOD GPU command-list replay (including Stereoscopic 3D), GPU/CPU skinning preparation, `32728 Hz` NDSP stereo software mixing and Vorbis audio decoding, SD streaming (`CdStream`), and background cache writes without blocking the main simulation thread.
+- **PICA200 VRAM texture promotion:** Hot world, road, vehicle, and HUD textures are promoted from Linear RAM into fast PICA200 VRAM to reduce FCRAM bandwidth pressure during rasterization.
+- **Batching and PICA200 shader optimizations:** Intact vehicle panels and window alpha meshes are merged into quantized batches per vehicle model; coronas, kept grass runs, and water-cannon effects are batched and fillrate-budgeted; custom `picasso` PICA200 vertex shaders and matrix paths cut per-draw CPU overhead and support native GPU vertex skinning.
+- **Dual-screen architecture and display controls:** Throttled dirty-region touch-screen rendering drives interactive map, weapon/radio, and HUD layouts, a rounded map bezel with border-clamped blips, an airborne aircraft telemetry HUD (artificial horizon, altimeter, airspeed, and landing gear), styled menu descriptions, and independent top/bottom hardware GSP gamma brightness ramps.
+- **Stereoscopic 3D and optional 800×240 2D mode:** Hardware stereoscopic 3D rendering shares a single depth buffer across eyes (with Core 2 far-LOD offload and GPU skinning enabled), paired with an optional `800×240` wide top-screen 2D mode and a `30` / `20` FPS VBlank-paced frame limiter.
+- **Audio SD I/O QoS, unified persistence, and ARM11 tuning:** Background cache reads and writes yield to active audio streaming to prevent radio and dialogue underruns; unified `user/sa.ini` configuration (with automatic one-time import from legacy `gta_sa.set` and `settings.ini`) and PC-compatible saves (`GTASAsf1.b`–`GTASAsf8.b`) use power-loss-safe atomic `.tmp`/`.bak` replacement; ARM11 VFPv2 math, collision raycast/sphere culling, streaming pool caps, and `sbrk` heap-fragmentation guards sustain extended sessions.
 
 ## Requirements
 
 1. **Console:** New Nintendo 3DS, New Nintendo 3DS XL, or New Nintendo 2DS XL running custom firmware (such as Luma3DS).
 2. **DSP firmware (recommended, optional):** `sdmc:/3ds/dspfirm.cdc` on the SD card, dumped once on the console via Luma3DS Rosalina (`L + Down + Select` → `Miscellaneous options` → `Dump DSP firmware`, or using the `DSP1` homebrew app). Preferred when present; if absent, the port automatically loads the bundled BSD-2-Clause OpenDSP firmware for audio output.
-3. **SD space:** At least `6 GiB` free on a FAT32 SD card (`4.64 GiB` across the 407 clean PC 1.0 asset files, plus `698.96 MiB` for `textures.cache`, saves, and runtime caches).
-4. **PC 1.0 game data:** A downgraded **PC 1.0** copy of _Grand Theft Auto: San Andreas_ (`1.01`, Rockstar Games Launcher, and un-downgraded Steam installs are not supported directly). Expected file hashes:
+3. **SD space:** At least `6 GiB` free on a FAT32 SD card (`4.64 GiB` across the 407 clean PC 1.0 asset files, plus `698.96 MiB` for `textures.cache`, runtime caches, configuration, and saves).
+4. **PC US 1.0 game data:** A downgraded **PC US 1.0** copy of _Grand Theft Auto: San Andreas_ (`1.01`, Rockstar Games Launcher, and un-downgraded Steam installs are not supported directly). Expected baseline digests:
 
 | File | Purpose | Expected Identifier |
 | --- | --- | --- |
-| `gta_sa.exe` | Baseline check only (do not copy to SD) | MD5 `170b3a9108687b26da2d8901c6948a18` |
 | `data/script/main.scm` | Verified 1.0 script | SHA-256 `601def3baae766ce6a23e2f0b9b48f6b33c9a64e2fc32eb4f22ddea8b868b0fa` |
 | `data/script/script.img` | Verified 1.0 script image | SHA-256 `582b2ad47aafa9867238aff2d2b07cce5cc85496612157e759a4f25aa9e83187` |
 | `audio/CONFIG/TrakLkup.dat` | Verified after downgrade patch | MD5 `78c9a387cd645327f40db34cddb4f54e` |
+| `gta_sa.exe` | Full PC 1.0 baseline check only (do not copy to SD) | MD5 `170b3a9108687b26da2d8901c6948a18` |
 
-## Installation
+## Quick setup
 
-### Quick How-To Guides
+Follow the five guides in order:
 
-- [Install on New Nintendo 3DS (`install-cia.md`)](docs/install-cia.md) — FBI Remote Install QR code, manual `.cia` / `.3dsx` install, DSP firmware, and in-menu updates.
-- [Downgrade to clean PC 1.0 (`downgrade-pc-1.0.md`)](docs/downgrade-pc-1.0.md) — Downgrade Rockstar Games Launcher and Steam copies to PC 1.0 and verify baseline hashes.
-- [SD card game data layout (`game-data.md`)](docs/game-data.md) — Required PC 1.0 folders, excluded files, storage budget, and complete `sdmc:/` tree.
-- [Offline texture cache conversion (`texcache-convert.md`)](docs/texcache-convert.md) — Prebuilt Windows, macOS, and Linux binaries, building from source, and installing `textures.cache`.
-- [Transfer PC 1.0 save games (`save-transfer.md`)](docs/save-transfer.md) — Copying unmodified `GTASAsf1.b`–`GTASAsf8.b` saves between PC and `sdmc:/3ds/gtasa/user/`.
+1. [Downgrade to clean PC 1.0 (`01-downgrade-pc-1.0.md`)](docs/01-downgrade-pc-1.0.md) — Use [haritos90/gta-sa-multiplatform-downgrader](https://github.com/haritos90/gta-sa-multiplatform-downgrader) (`--3ds`) on Windows, macOS, or Linux to downgrade Rockstar Games Launcher or Steam copies and verify baseline digests.
+2. [Offline texture cache conversion (`02-texcache-convert.md`)](docs/02-texcache-convert.md) — Precompute `textures.cache` on Windows, macOS, or Linux with prebuilt `texcache-convert` binaries (strongly recommended: console generation **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**).
+3. [SD card game data layout (`03-game-data.md`)](docs/03-game-data.md) — Copy PC US 1.0 folders and `textures.cache` onto the SD card and review the `sdmc:/3ds/gtasa/` tree and `user/sa.ini`.
+4. [Install and update on New Nintendo 3DS (`04-install-cia.md`)](docs/04-install-cia.md) — Install the `.cia` title via FBI Remote Install QR code or local `.cia`, dump optional `dspfirm.cdc`, and apply in-menu or custom-CIA updates.
+5. [Transfer PC 1.0 save games (`05-save-transfer.md`)](docs/05-save-transfer.md) — Optional copy of unmodified `GTASAsf1.b`–`GTASAsf8.b` saves between PC and `sdmc:/3ds/gtasa/user/`.
 
-### 1. Copy PC 1.0 game files to the SD card
+### SD card layout summary
 
-Copy `anim/`, `audio/`, `data/`, `models/`, `text/`, and `stream.ini` (plus `gta3.ini` if present) from a verified clean PC 1.0 installation into `sdmc:/3ds/gtasa/`. Exclude `movies/`, downgrade backup files (`*.jpb`, `*.bak`, `*.orig`, `*.old`, `*~`), `gta_sa.exe`, and PC DLLs. See [`docs/downgrade-pc-1.0.md`](docs/downgrade-pc-1.0.md) and [`docs/game-data.md`](docs/game-data.md) for downgrade verification and layout details.
+Copy `anim/`, `audio/`, `data/`, `models/`, `text/`, and `stream.ini` (plus `gta3.ini` if present) from a verified clean PC US 1.0 tree into `sdmc:/3ds/gtasa/`, and copy the precomputed `textures.cache` to `sdmc:/3ds/gtasa/texcache/textures.cache`. Exclude `movies/`, downgrade backups (`*.jpb`, `*.bak`, `*.orig`, `*.old`, `*~`), `gta_sa.exe`, and PC DLLs.
 
 ```text
 sdmc:/
 ├── 3ds/
 │   ├── dspfirm.cdc                    # Optional dump via Rosalina or DSP1 (preferred; bundled OpenDSP fallback if absent)
-│   ├── gtasa-3ds.3dsx                 # Optional .3dsx executable (requires >= 69 MiB memory grant)
 │   └── gtasa/
 │       ├── anim/                      # Copied from PC 1.0 install
 │       ├── audio/                     # Copied from PC 1.0 install
@@ -69,37 +73,27 @@ sdmc:/
 │       ├── text/                      # Copied from PC 1.0 install
 │       ├── stream.ini                 # Copied from PC 1.0 install (plus optional gta3.ini)
 │       ├── texcache/
-│       │   └── textures.cache         # Optional precomputed or console-generated ETC1 cache (~699 MiB)
-│       ├── cache/                     # Created at runtime: collision.cache, player/<hash>.cache
-│       └── user/                      # Created at runtime: saves (GTASAsf1-8.b), settings.ini, gta_sa.set
+│       │   └── textures.cache         # Precomputed (recommended) or console-generated ETC1 cache (~699 MiB)
+│       ├── cache/                     # Created at runtime: collision.cache, geometry.cache, player/<hash>.cache
+│       └── user/                      # Created at runtime: sa.ini, saves (GTASAsf1.b–GTASAsf8.b), optional cacert.pem
 └── cias/
-    └── gtasa-3ds.cia                  # Recommended CIA package (Title ID 000400000F8A5A00)
+    └── gtasa-3ds-<version>.cia        # Optional staging folder for manual FBI installation
 ```
 
-### 2. Choose `.cia` (recommended) or `.3dsx`
+### Installing and updating the `.cia` package
 
-- **`.cia` via FBI Remote Install QR code (recommended):** Open [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases), open **FBI** on the console, choose **Remote Install** → **Scan QR Code**, and scan the QR code on the latest release page to install `gtasa-3ds-<version>.cia` directly over Wi-Fi.
-- **Manual `.cia` install:** Download `gtasa-3ds-<version>.cia` (`Title ID 000400000F8A5A00`, product code `CTR-P-SA3D`), verify it against `SHA256SUMS`, copy it to `sdmc:/cias/`, and install it with FBI. Installing as a title grants full `124 MiB` `SystemModeExt` memory, `804 MHz` clock with L2 cache, and Core 2 access.
-- **`.3dsx`:** Place at `sdmc:/3ds/gtasa-3ds.3dsx` (or `sdmc:/3ds/<folder>/<name>.3dsx`) and launch only under an environment providing at least `69 MiB` of application memory. Standard `64 MiB` Homebrew Launcher takeovers halt at startup with `"Not enough memory to start. ... Launch the installed title. The .3dsx start has too little memory."`
+- **FBI Remote Install (recommended):** Open [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases), launch **FBI** on the console, choose **Remote Install** → **Scan QR Code**, and scan the QR code on the latest release page to install `gtasa-3ds-<version>.cia` directly over Wi-Fi.
+- **Manual `.cia` install:** Download `gtasa-3ds-<version>.cia` and `SHA256SUMS` from [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases), verify the SHA-256 digest, copy the `.cia` to `sdmc:/cias/`, and install it in FBI.
+- **In-menu updates:** Official releases can be checked and applied inside the game via **Main Menu > UPDATE AVAILABLE** or **Options > CHECK FOR UPDATES** (TLS 1.2 with pinned root certificates plus optional `sdmc:/3ds/gtasa/user/cacert.pem`, verified against `SHA256SUMS`, installed via `am:u` with `sdmc:/cias/` fallback). Locally built custom-branded `.cia` packages warn before installing stock updates; rebuild from source to preserve custom title art (see [`docs/04-install-cia.md`](docs/04-install-cia.md)).
 
-See [`docs/install-cia.md`](docs/install-cia.md) for step-by-step installation instructions.
+### Texture cache (`textures.cache`)
 
-### 3. Dump DSP firmware (`dspfirm.cdc`, recommended)
-
-On the console, open the Luma3DS Rosalina menu (`L + Down + Select`), choose **Miscellaneous options** → **Dump DSP firmware**, and wait for the confirmation prompt (alternatively, run the `DSP1` homebrew app once). This extracts the console's own DSP firmware to `sdmc:/3ds/dspfirm.cdc` once for all homebrew, and the port uses it whenever it is present. If `dspfirm.cdc` is absent, the port automatically loads the bundled BSD-2-Clause OpenDSP firmware so audio still works out of the box, falling back to silent mixing only if DSP initialization still fails.
-
-### 4. Texture cache (`textures.cache`)
-
-- **Option A — Precompute on Windows, macOS, or Linux (faster, identical `medium` ETC1 quality):** Download a prebuilt `texcache-convert` archive from [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases) (Windows x64, macOS arm64, or Linux x64) or build from [`port/3ds/tools/texcache/`](port/3ds/tools/texcache/), generate `textures.cache` (`3,654` dictionaries / `32,431` textures, `698.96 MiB`) using the default `medium` (`rg_etc1`) ETC1 encoder, and copy `textures.cache` to `sdmc:/3ds/gtasa/texcache/textures.cache`. Produces byte-identical native texture payloads and the exact same visual quality as on-console generation, significantly faster. See [`docs/texcache-convert.md`](docs/texcache-convert.md) for platform commands and options.
-- **Option B — Generate on console (same `medium` ETC1 quality, longer one-time run):** If `textures.cache` is missing on first launch, the console automatically builds it across Core 2 and Core 0 before starting the game using the same `medium` (`rg_etc1`) ETC1 encoder, producing byte-identical native texture payloads and identical quality to Option A (approximately `8.4–14` hours on hardware; keep the charger connected). Progress is saved safely per entry and resumes automatically after interruption.
-
-### Updating installed builds
-
-Releases published on [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases) can be applied directly inside the game menu via **Main Menu > UPDATE AVAILABLE** or **Options > CHECK FOR UPDATES** (pinned TLS 1.2 root certificates plus optional `sdmc:/3ds/gtasa/user/cacert.pem`, verified against the release `SHA256SUMS`). `.3dsx` builds atomically replace the launched `.3dsx` (fallback `sdmc:/3ds/gtasa-3ds.3dsx`); `.cia` builds install directly via `am:u` (or stage to `sdmc:/cias/` on fallback).
+- **Precompute on Windows, macOS, or Linux (strongly recommended):** Download a prebuilt `texcache-convert` archive from [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases) (Windows x64, macOS arm64, or Linux x64) or build from [`port/3ds/tools/texcache/`](port/3ds/tools/texcache/), generate `textures.cache`, and copy it to `sdmc:/3ds/gtasa/texcache/textures.cache`. See [`docs/02-texcache-convert.md`](docs/02-texcache-convert.md) for commands and verification flags.
+- **On-console fallback:** If `textures.cache` is missing on first launch, the console generates it automatically across Core 2 and Core 0 before entering the menu using the same `medium` (`rg_etc1`) encoder (resumable across interruptions; keep the charger connected). On-console conversion **TAKES APPROXIMATELY 8.4–14 HOURS ON HARDWARE**.
 
 ## Default controls
 
-Controls use a fixed PlayStation 2-style layout and are currently read-only in the Controls menu (`Vehicle Mouse Look` is unbound).
+Controls use a fixed PlayStation 2-style layout and are read-only in the Controls menu (`Vehicle Mouse Look` is unbound).
 
 | New 3DS Input | Menus / System | On Foot | In Vehicle |
 | --- | --- | --- | --- |
@@ -121,32 +115,30 @@ Controls use a fixed PlayStation 2-style layout and are currently read-only in t
 | **SELECT + D-Pad Up** | — | Walk | — |
 | **SELECT + D-Pad Down** | — | — | Skip user radio track _(stubbed)_ |
 | **START** | Unpause / Confirm | Pause menu | Pause menu |
-| **HOME** | Return to HOME Menu / Exit | _(Known crash after long play)_ | _(Known crash after long play)_ |
+| **HOME** | Return to HOME Menu / Exit | Return to HOME Menu | Return to HOME Menu |
 
 ## Building from source
 
 ### New Nintendo 3DS prerequisites
 
-- `devkitPro`: `devkitARM`, `libctru`, `citro3d`, `3ds-mbedtls`, `picasso`, `bin2s`, `3dsxtool`, `smdhtool`, `makerom` (for `.cia`), and optional `bannertool` (for custom CIA banners)
+- `devkitPro`: `3ds-dev` (`devkitARM`, `libctru`, `citro3d`, `picasso`, `bin2s`, `smdhtool`), `3ds-mbedtls`, `makerom` (for `.cia`), and optional `bannertool` (for custom `.cia` banners)
 - `CMake >= 3.16`, `Python 3`, and `git`
 
-### Build `.elf`, `.3dsx`, and `.cia`
+### Build the `.cia` package
 
 ```sh
 cmake -S port/3ds -B build/3ds -DCMAKE_TOOLCHAIN_FILE="$PWD/port/3ds/arm11-toolchain.cmake" -DCMAKE_BUILD_TYPE=RelWithDebInfo
-cmake --build build/3ds --target gtasa-3ds-link -j2
 cmake --build build/3ds --target gtasa-3ds-cia -j2
 ```
 
-Outputs are written to `build/3ds/gtasa-3ds-link.elf`, `build/3ds/gtasa-3ds-link.3dsx`, and `build/3ds/gtasa-3ds-link.cia`. Pass `-DGTASA_3DS_DIAGNOSTICS_SCREEN=OFF -DGTASA_3DS_COUNTERS=OFF` to disable the diagnostics overlay and performance counter instrumentation. Use CMake above (`port/3ds/Makefile` builds only the minimal standalone entry stub).
+Outputs are written to `build/3ds/gtasa-3ds-link.cia` and `build/3ds/gtasa-3ds-link.elf`. Pass `-DGTASA_3DS_LTO=ON -DGTASA_3DS_DIAGNOSTICS_SCREEN=OFF -DGTASA_3DS_COUNTERS=OFF -DGTASA_3DS_TEST_HARNESS=OFF` for an optimized production `.cia` build matching GitHub Releases. Use CMake above (`port/3ds/Makefile` builds only the minimal standalone entry stub).
 
-### Build from source using game data
+### Building from source with game data
 
-Local `.cia` and `.3dsx` builds can automatically extract the HOME Menu icon, title banner, and loading tune from a verified PC 1.0 installation directory using [`port/3ds/tools/extract-game-art.py`](port/3ds/tools/extract-game-art.py) (Python 3 standard library only; `bannertool` must be installed on `PATH` or under `$DEVKITPRO/tools/bin` to package custom `.bnr` banners):
+Local `.cia` builds can automatically extract the HOME Menu icon, title banner, and loading tune from a verified PC 1.0 installation directory using [`port/3ds/tools/extract-game-art.py`](port/3ds/tools/extract-game-art.py) (Python 3 standard library only; `bannertool` must be installed on `PATH` or under `$DEVKITPRO/tools/bin` to package custom `.bnr` banners):
 
 ```sh
 cmake -S port/3ds -B build/3ds-custom -DCMAKE_TOOLCHAIN_FILE="$PWD/port/3ds/arm11-toolchain.cmake" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DGTASA_GAME_DATA_DIR=/path/to/gtasa-1.0
-cmake --build build/3ds-custom --target gtasa-3ds-link -j2
 cmake --build build/3ds-custom --target gtasa-3ds-cia -j2
 ```
 
@@ -156,12 +148,12 @@ cmake --build build/3ds-custom --target gtasa-3ds-cia -j2
   - `-DGTASA_CIA_BANNER_FILE=/path/to/banner.png` — custom banner PNG (automatically cropped and scaled to `256×128`).
   - `-DGTASA_CIA_AUDIO_FILE=/path/to/banner.wav` — custom banner audio (uncompressed 16-bit mono or stereo PCM WAV; other formats convert via `ffmpeg` when installed).
   - `-DGTASA_TITLE_ART_DIR=/path/to/art-dir` — folder supplying `icon.png`, `banner.png`, and/or `banner.wav` (for example prepared with [`port/3ds/tools/title-art.py`](port/3ds/tools/title-art.py)).
-- **Override precedence:** Individual `-DGTASA_CIA_*_FILE` options override `-DGTASA_TITLE_ART_DIR`, which overrides `-DGTASA_GAME_DATA_DIR`, falling back to stock packaging artwork for any unset asset. When iterating on an icon at the same `port/3ds/VERSION`, pass `-DGTASA_CIA_VERSION_MICRO=<1..15>` to increment the CIA TMD version so the HOME Menu refreshes its cached icon.
-- **Local-only artifacts and in-menu updates:** Extracted artwork stays inside the local build directory and is not committed or distributed. Custom-branded builds set `GTASA_3DS_CUSTOM_BRANDING=1` so the in-menu updater warns before applying a GitHub Release update: installing an official release replaces the custom banner, icon, and tune with stock release art, whereas rebuilding from source with the flags above preserves custom art.
+- **Override precedence and HOME Menu icon refresh:** Individual `-DGTASA_CIA_*_FILE` options override `-DGTASA_TITLE_ART_DIR`, which overrides `-DGTASA_GAME_DATA_DIR`, falling back to stock packaging artwork for any unset asset. When rebuilding at the same `port/3ds/VERSION` (such as iterating on artwork or updating between releases), pass `-DGTASA_CIA_VERSION_MICRO=<1..15>` to increment the CIA TMD version so the HOME Menu refreshes its cached icon and banner.
+- **Local-only artifacts and updates:** Extracted artwork stays inside the local build directory and is not committed or distributed. Custom-branded builds set `GTASA_3DS_CUSTOM_BRANDING=1` so the in-menu updater warns before applying a GitHub Release update: installing an official release replaces the custom banner, icon, and tune with stock release art, whereas running `git pull` and rebuilding from source with the flags above preserves custom art.
 
 ### Host texture cache converter (`texcache-convert`)
 
-Prebuilt Windows (x64), macOS (arm64), and Linux (x64) archives are published on [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases); see [`docs/texcache-convert.md`](docs/texcache-convert.md) for usage and verification options. To build from source:
+Prebuilt Windows (x64), macOS (arm64), and Linux (x64) archives are published on [GitHub Releases](https://github.com/haritos90/gta-sa-3ds/releases); see [`docs/02-texcache-convert.md`](docs/02-texcache-convert.md) for usage and verification options. To build from source:
 
 - **macOS / Linux:**
 
@@ -214,10 +206,10 @@ Upstream desktop builds remain supported in the same source tree alongside `port
 - **Runtime flags and configuration:**
   - `--data <dir>` (or `--data=<dir>`) and `GTASA_DATA`: locate the PC 1.0 game data directory (otherwise the current working directory is used).
   - `--diagnose`: print SDL, OpenGL ES, EGL, and Vulkan driver diagnostics and exit without game files.
-  - `GTASA_USER_DIR=<dir>`: override the user directory (defaults to `$XDG_DATA_HOME/gtasa-pc` or `~/.local/share/gtasa-pc`) holding saves, `gta_sa.set`, `settings.ini`, `User Tracks/`, and crash or hang reports.
+  - `GTASA_USER_DIR=<dir>`: override the user directory (defaults to `$XDG_DATA_HOME/gtasa-pc` or `~/.local/share/gtasa-pc`) holding saves, `sa.ini` (imported once from legacy `gta_sa.set` and `settings.ini`), `User Tracks/`, and crash or hang reports.
   - `GTASA_RENDERER=gles2|vulkan`: preselect OpenGL ES 2 or Vulkan in the startup dialog.
   - `GTASA_PORT_WINDOWED=1`: force windowed mode at the active resolution for that run (desktop builds default to fullscreen).
-  - `SkipIntro=1` under `[GTA:San Andreas]` in `settings.ini`: skip intro movies and startup titles straight into loading.
+  - `SkipIntro=1` under `[Game]` in `sa.ini`: skip intro movies and startup titles straight into loading.
   - `gamecontrollerdb.txt` in the user directory: add or override SDL2 controller mappings (omit any `platform:` field).
 
 ### macOS (`arm64`, `x86-64`, universal `.app`)
@@ -238,7 +230,7 @@ cmake --build build/macos -j8
 This produces `build/macos/gtasa-pc.app` with Homebrew dynamic libraries copied into `Contents/Frameworks` and signed ad hoc. Pass `-DCMAKE_OSX_ARCHITECTURES=arm64` or `x86_64` to target a specific slice, or `-DGTASA_MACOS_BUNDLE_LIBS=OFF` to sign without bundling libraries.
 
 - **Universal `.app`:** Build the `arm64` and `x86_64` bundles separately and join them with `python3 port/macos/tools/make-universal.py arm64/gtasa-pc.app x86_64/gtasa-pc.app gtasa-pc.app`.
-- **Metal runtime behavior:** Uses Metal (`rq/metal`) with runtime GLSL-to-SPIR-V-to-MSL compilation and background shader precompilation, launching directly without a renderer selector dialog. Launching from Finder opens an AppKit folder picker (`NSOpenPanel`) on first run to locate and remember the PC 1.0 data folder (`--data` and `GTASA_DATA` also work from Terminal). User data (`saves`, `gta_sa.set`, `settings.ini`, `gamecontrollerdb.txt`) is stored in `~/Library/Application Support/gtasa-pc` (or `$GTASA_USER_DIR`). Set `Windowed=1` under `[GTA:San Andreas]` in `settings.ini` or `GTASA_PORT_WINDOWED=1` for windowed mode.
+- **Metal runtime behavior:** Uses Metal (`rq/metal`) with runtime GLSL-to-SPIR-V-to-MSL compilation and background shader precompilation, launching directly without a renderer selector dialog. Launching from Finder opens an AppKit folder picker (`NSOpenPanel`) on first run to locate and remember the PC 1.0 data folder (`--data` and `GTASA_DATA` also work from Terminal). User data (`saves`, `sa.ini`, `gamecontrollerdb.txt`) is stored in `~/Library/Application Support/gtasa-pc` (or `$GTASA_USER_DIR`). Set `Windowed=1` under `[Port]` in `sa.ini` or `GTASA_PORT_WINDOWED=1` for windowed mode.
 
 ### Windows (`x86`, `x64`)
 
