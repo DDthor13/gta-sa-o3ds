@@ -5,6 +5,11 @@
 #include "bavector.h"
 
 #include <math.h>
+#ifdef PLATFORM_3DS
+#if !defined(__GNU_VISIBLE) || !__GNU_VISIBLE
+extern void sincosf(float, float *, float *);
+#endif
+#endif
 
 /* The numbers left in this file: a matrix's four rows (right, up, at, pos; row 3 the position), the degrees in a
    half turn (180), and the free list's 256 is its block size (#4452) */
@@ -740,8 +745,16 @@ RwMatrix *RwMatrixRotate(RwMatrix *matrix, const RwV3d *axis, RwReal angle, RwOp
 
     RwV3dScale(&unitAxis, axis, recip);
 
+#ifdef PLATFORM_3DS
+    {
+        RwReal cosVal;
+        sincosf(radians, &sinVal, &cosVal);
+        oneMinusCosVal = ((RwReal)1) - cosVal;
+    }
+#else
     sinVal = (RwReal)sin(radians);
     oneMinusCosVal = ((RwReal)1) - (RwReal)cos(radians);
+#endif
 
     RwMatrixRotateOneMinusCosineSine(matrix, &unitAxis, oneMinusCosVal, sinVal, combineOp);
 

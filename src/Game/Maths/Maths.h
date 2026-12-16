@@ -11,8 +11,13 @@
 // a macro's, in every file that converts. Android's files each define them for themselves (Camera.cpp, Ped.cpp,
 // PedIK.cpp, TaskAttack.cpp, TaskJumpFall.cpp, watercannon.cpp...); here they have one home, next to PI. Real names and
 // home unknown. BoneNode.cpp writes its conversion out, where Android's has a DEGTORAD of its own
+#ifdef PLATFORM_3DS
+#define DEGTORAD(x) ((x) * (PI / 180.0f))
+#define RADTODEG(x) ((x) * (180.0f / PI))
+#else
 #define DEGTORAD(x) ((x) * PI / 180.0f)
 #define RADTODEG(x) ((x) * 180.0f / PI)
+#endif
 
 // Macros: the DWARF records no inlined call where they're used (CGeneral::GetATanOfXY, LimitRadianAngle); the names
 // are unconfirmed
@@ -73,8 +78,13 @@ public:
     // its product bracketed as libGTASA's columns have it (Maths.h:93). The one body, Android's: the kept copies
     // (4a1340/4a1360, fxEmitter.obj's) and fxEmitter.cpp's callers take radians. sprite2d.cpp and WaterLevel.cpp read
     // the table themselves (#2968), as the original has no copy of another inline doing it
+#ifdef PLATFORM_3DS
+    static float SinTabel(float Arg) { return ms_SinTable[(Int32)((Arg) * (SIN_TABLE_SIZE / TWOPI)) & 0xff]; }
+    static float CosTabel(float Arg) { return ms_SinTable[(Int32)(((Arg) * (SIN_TABLE_SIZE / TWOPI)) + SIN_TABLE_SIZE / 4) & 0xff]; }
+#else
     static float SinTabel(float Arg) { return ms_SinTable[(Int32)(Arg * SIN_TABLE_SIZE / TWOPI) & 0xff]; }
     static float CosTabel(float Arg) { return ms_SinTable[(Int32)((Arg * SIN_TABLE_SIZE / TWOPI) + SIN_TABLE_SIZE / 4) & 0xff]; }
+#endif
 };
 
 // Defined after the class, where the original's line table has their code: Sqrt's sqrtf at Maths.h:186, RecipSqrt's at

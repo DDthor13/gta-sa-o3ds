@@ -1,4 +1,9 @@
 #include <math.h>
+#ifdef PLATFORM_3DS
+#if !defined(__GNU_VISIBLE) || !__GNU_VISIBLE
+extern void sincosf(float, float *, float *);
+#endif
+#endif
 
 #include <rwcore.h>
 #include <rpcriter.h>
@@ -112,10 +117,17 @@ static RtQuat *QuatRotate(RtQuat *quat, const RwV3d *axis, RwReal angle)
 {
     /* angle is in degrees; the quaternion holds half of it */
     const RwReal radians = angle * (rwPI / ((RwReal)360));
+#ifdef PLATFORM_3DS
+    RwReal sin_radians;
+    RwReal cos_radians;
 
+    sincosf(radians, &sin_radians, &cos_radians);
+    quat->real = cos_radians;
+#else
     const RwReal sin_radians = sin(radians);
 
     quat->real = cos(radians);
+#endif
 
     RwV3dNormalize(&quat->imag, axis);
     RwV3dScale(&quat->imag, &quat->imag, sin_radians);

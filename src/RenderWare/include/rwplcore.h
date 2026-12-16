@@ -152,9 +152,15 @@ typedef char RwChar;
 #define RwRealMin3(a, b, c) RwRealMin2(a, RwRealMin2(b, c))
 #define RwRealMax3(a, b, c) RwRealMax2(a, RwRealMax2(b, c))
 #define rwPIOVER2 (rwPI / ((RwReal)2.0))
+#ifdef PLATFORM_3DS
+#define RwCos(_x) cosf(_x)
+#define RwSin(_x) sinf(_x)
+#define RwATan2(_x, _y) atan2f(_x, _y)
+#else
 #define RwCos(_x) cos(_x)
 #define RwSin(_x) sin(_x)
 #define RwATan2(_x, _y) atan2(_x, _y)
+#endif
 /* square roots and their inverses through the core's tables (_rwSqrt, _rwInvSqrt: bavector.c) */
 #define rwSqrtMacro(_root, _input) (*(_root) = _rwSqrt(_input))
 #define rwInvSqrtMacro(_recip, _input) (*(_recip) = _rwInvSqrt(_input))

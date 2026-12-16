@@ -33,13 +33,14 @@ if(GTASA_3DS_OPT_LEVEL)
 endif()
 if(GTASA_3DS_LTO)
   add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-flto=${GTASA_3DS_LTO_JOBS}>)
-  # The link line carries the level the units were built at
+  # Pass matching optimisation and codegen flags to the LTO linker driver.
   if(GTASA_3DS_OPT_LEVEL)
     add_link_options(-flto=${GTASA_3DS_LTO_JOBS} -${GTASA_3DS_OPT_LEVEL})
   else()
     add_link_options(-flto=${GTASA_3DS_LTO_JOBS} -O2)
   endif()
-  add_link_options(-Werror=odr -Werror=lto-type-mismatch)
+  add_link_options(-fno-strict-aliasing -fno-math-errno -fno-trapping-math -fno-short-enums
+                   -ffp-contract=off -Werror=odr -Werror=lto-type-mismatch)
 endif()
 
 get_filename_component(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../.. ABSOLUTE)
@@ -102,7 +103,8 @@ if(GTASA_3DS_TEST_GRANT_MIB GREATER 0)
   target_compile_definitions(gtasa_3ds_flags INTERFACE GTASA_3DS_TEST_GRANT_BYTES=${GTASA_3DS_TEST_GRANT_BYTES}u)
 endif()
 target_compile_options(gtasa_3ds_flags INTERFACE
-  -fno-strict-aliasing -ffp-contract=off -fno-short-enums -fsigned-char -Wno-format-security
+  -fno-strict-aliasing -fno-math-errno -fno-trapping-math -ffp-contract=off -fno-short-enums
+  -fsigned-char -ffunction-sections -fdata-sections -Wno-format-security
   "SHELL:-isystem ${PORT_INCLUDE}" "SHELL:-isystem ${LINUX_INCLUDE}"
   "SHELL:-include ${PORT_INCLUDE}/gtasa_3ds_compat.h"
   $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++98 -fno-exceptions -fno-rtti -Wno-narrowing>
@@ -282,7 +284,8 @@ add_library(gtasa_texcache OBJECT
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/etc1_fast.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/texcache/geocache.cpp
   ${ROOT}/thirdparty/rg_etc1/rg_etc1.cpp)
-target_compile_options(gtasa_texcache PRIVATE -std=gnu++98 -fno-exceptions -fno-rtti -ffp-contract=off -fno-short-enums)
+target_compile_options(gtasa_texcache PRIVATE -std=gnu++98 -fno-exceptions -fno-rtti -fno-math-errno
+  -fno-trapping-math -ffp-contract=off -fno-short-enums -ffunction-sections -fdata-sections)
 target_include_directories(gtasa_texcache PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/texcache ${ROOT}/thirdparty/rg_etc1)
 
 add_library(gtasa_platform OBJECT
@@ -386,7 +389,8 @@ add_executable(gtasa-3ds-link
 set_target_properties(gtasa-3ds-link PROPERTIES LINKER_LANGUAGE CXX SUFFIX ".elf")
 add_dependencies(gtasa-3ds-link gtasa_3ds_abi_check)
 # Wrap allocator functions and newlib _free_r to track wrapped heap allocations safely.
-target_link_options(gtasa-3ds-link PRIVATE -Wl,--no-undefined -Wl,--no-enum-size-warning -Wl,-Map,gtasa-3ds-link.map
+target_link_options(gtasa-3ds-link PRIVATE -Wl,--no-undefined -Wl,--gc-sections -Wl,--no-enum-size-warning
+  -Wl,-Map,gtasa-3ds-link.map
   -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free -Wl,--wrap=memalign
   -Wl,--wrap=_free_r
   -Wl,--wrap=GX_ProcessCommandList)

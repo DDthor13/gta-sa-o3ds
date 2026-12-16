@@ -3,6 +3,12 @@
 // them (their copies and the functions come out in the original's order); which header gave it isn't known (#4885)
 #include "../../Game/Audio/AEUserRadioTrackManager.h"
 #include "Quaternion.h"
+#ifdef PLATFORM_3DS
+#include <math.h>
+#if !defined(__GNU_VISIBLE) || !__GNU_VISIBLE
+extern "C" void sincosf(float, float *, float *);
+#endif
+#endif
 
 void CQuaternion::Get(RwMatrix *pmat) const
 {
@@ -29,8 +35,13 @@ void CQuaternion::Get(float *pax, float *pay, float *paz) const
     *paz = CMaths::ATan2(mat.right.y, mat.up.y);
     if (*paz < 0.0f)
         *paz += TWOPI;
+#ifdef PLATFORM_3DS
+    float saz, caz;
+    sincosf(*paz, &saz, &caz);
+#else
     float saz = CMaths::Sin(*paz);
     float caz = CMaths::Cos(*paz);
+#endif
 
     *pax = CMaths::ATan2(-mat.at.y, mat.up.y * caz + mat.right.y * saz);
     if (*pax < 0.0f)
@@ -198,6 +209,12 @@ void CQuaternion::Set(const RwMatrix &mat)
 
 void CQuaternion::Set(float ax, float ay, float az)
 {
+#ifdef PLATFORM_3DS
+    float sx, cx, sy, cy, sz, cz;
+    sincosf(ax * 0.5f, &sx, &cx);
+    sincosf(ay * 0.5f, &sy, &cy);
+    sincosf(az * 0.5f, &sz, &cz);
+#else
     float cx = CMaths::Cos(ax * 0.5f);
     float cy = CMaths::Cos(ay * 0.5f);
     float cz = CMaths::Cos(az * 0.5f);
@@ -205,6 +222,7 @@ void CQuaternion::Set(float ax, float ay, float az)
     float sx = CMaths::Sin(ax * 0.5f);
     float sy = CMaths::Sin(ay * 0.5f);
     float sz = CMaths::Sin(az * 0.5f);
+#endif
 
     float cxcy = cx * cy;
     float sxsy = sx * sy;
@@ -219,8 +237,13 @@ void CQuaternion::Set(float ax, float ay, float az)
 
 void CQuaternion::Set(RwV3d *pVec, float fRotation)
 {
+#ifdef PLATFORM_3DS
+    float fSinRotation, fCosRotation;
+    sincosf(fRotation * 0.5f, &fSinRotation, &fCosRotation);
+#else
     float fCosRotation = CMaths::Cos(fRotation * 0.5f);
     float fSinRotation = CMaths::Sin(fRotation * 0.5f);
+#endif
 
     x = pVec->x * fSinRotation;
     y = pVec->y * fSinRotation;

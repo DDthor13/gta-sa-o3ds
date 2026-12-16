@@ -19,7 +19,18 @@
 // divide, add and conversion all at the column where the right-hand side starts, so the line went through a macro.
 // Android's parameter is `f`, which cl 13's preprocessor also replaces inside `50.0f` and `60.0f` (C2059 'bad suffix on
 // number'), so the parameter is `x` here.
+#ifdef PLATFORM_3DS
+// Convert a world axis coordinate to its floored sector index without libm floorf.
+static inline int32 PortSectorFromCoord(float x)
+{
+    float t = x * (1.0f / 50.0f) + 60.0f;
+    int32 i = (int32)t;
+    return (t < (float)i) ? (i - 1) : i;
+}
+#define SECTOR_FROM_COORD(x) PortSectorFromCoord(x)
+#else
 #define SECTOR_FROM_COORD(x) CMaths::Floor((x) / 50.0f + 60.0f)
+#endif
 // the sector grids' sizes: 120 x 120 sectors of 50 units, 30 x 30 LOD sectors of 200, and the 16 x 16 repeating ones.
 // Real names unknown: Android has the literals
 #define NUM_SECTORS_X 120  // real name unknown

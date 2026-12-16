@@ -6,6 +6,12 @@
 #include "matrix.h"
 #include "Maths.h"
 #include "Quaternion.h"
+#ifdef PLATFORM_3DS
+#include <math.h>
+#if !defined(__GNU_VISIBLE) || !__GNU_VISIBLE
+extern "C" void sincosf(float, float *, float *);
+#endif
+#endif
 
 // The numbers left bare in this file (#4452) are Android's literals too: the subscripts of the rotations' temporaries
 // (tmp and mat, each explained where it's declared), and 0 and 1 for the unit matrix
@@ -193,8 +199,13 @@ void CMatrix::SetTranslateOnly(float tx, float ty, float tz)
 
 void CMatrix::SetRotateXOnly(float a)
 {
+#ifdef PLATFORM_3DS
+    float sa, ca;
+    sincosf(a, &sa, &ca);
+#else
     float ca = CMaths::Cos(a);
     float sa = CMaths::Sin(a);
+#endif
     xx = 1.0f;
     yx = 0.0f;
     zx = 0.0f;
@@ -208,8 +219,13 @@ void CMatrix::SetRotateXOnly(float a)
 
 void CMatrix::SetRotateYOnly(float a)
 {
+#ifdef PLATFORM_3DS
+    float sa, ca;
+    sincosf(a, &sa, &ca);
+#else
     float ca = CMaths::Cos(a);
     float sa = CMaths::Sin(a);
+#endif
     xx = ca;
     yx = 0.0f;
     zx = -sa;
@@ -223,8 +239,13 @@ void CMatrix::SetRotateYOnly(float a)
 
 void CMatrix::SetRotateZOnly(float a)
 {
+#ifdef PLATFORM_3DS
+    float sa, ca;
+    sincosf(a, &sa, &ca);
+#else
     float ca = CMaths::Cos(a);
     float sa = CMaths::Sin(a);
+#endif
     xx = ca;
     yx = sa;
     zx = 0.0f;
@@ -262,12 +283,19 @@ void CMatrix::SetRotateZ(float a)
 
 void CMatrix::SetRotate(float ax, float ay, float az)
 {
+#ifdef PLATFORM_3DS
+    float sax, cax, say, cay, saz, caz;
+    sincosf(ax, &sax, &cax);
+    sincosf(ay, &say, &cay);
+    sincosf(az, &saz, &caz);
+#else
     float cax = CMaths::Cos(ax);
     float sax = CMaths::Sin(ax);
     float cay = CMaths::Cos(ay);
     float say = CMaths::Sin(ay);
     float caz = CMaths::Cos(az);
     float saz = CMaths::Sin(az);
+#endif
 
     float saz_x_sax = saz * sax;
     float caz_x_sax = caz * sax;
@@ -290,8 +318,13 @@ void CMatrix::SetRotate(float ax, float ay, float az)
 
 void CMatrix::RotateX(float a)
 {
+#ifdef PLATFORM_3DS
+    float sa, ca;
+    sincosf(a, &sa, &ca);
+#else
     float ca = CMaths::Cos(a);
     float sa = CMaths::Sin(a);
+#endif
     // The original wrote two statements per line (402-405); the second one's products sit at columns 42 (sa) and 52 (ca)
     float tmp[8];  // the four rows' two members the rotation changes, in order
     tmp[0] = ca * yx - sa * zx;
@@ -315,8 +348,13 @@ void CMatrix::RotateX(float a)
 
 void CMatrix::RotateY(float a)
 {
+#ifdef PLATFORM_3DS
+    float sa, ca;
+    sincosf(a, &sa, &ca);
+#else
     float ca = CMaths::Cos(a);
     float sa = CMaths::Sin(a);
+#endif
 
     // The original wrote two statements per line (424-427); the columns put a unary minus before the second one's
     // sa (its operators sit one column further right than RotateX's), which gives Reassociate the xx * sa order
@@ -342,8 +380,13 @@ void CMatrix::RotateY(float a)
 
 void CMatrix::RotateZ(float a)
 {
+#ifdef PLATFORM_3DS
+    float sa, ca;
+    sincosf(a, &sa, &ca);
+#else
     float ca = CMaths::Cos(a);
     float sa = CMaths::Sin(a);
+#endif
     // The original wrote two statements per line (446-449); the second one's products sit at columns 42 (sa) and 52 (ca)
     float tmp[8];  // the four rows' two members the rotation changes, in order
     tmp[0] = ca * xx - sa * yx;
@@ -368,12 +411,19 @@ void CMatrix::RotateZ(float a)
 void CMatrix::Rotate(float ax, float ay, float az)
 {
     // The DWARF's locals: the rotation in mat, the product in tmp, then stored
+#ifdef PLATFORM_3DS
+    float sax, cax, say, cay, saz, caz;
+    sincosf(ax, &sax, &cax);
+    sincosf(ay, &say, &cay);
+    sincosf(az, &saz, &caz);
+#else
     float cax = CMaths::Cos(ax);
     float sax = CMaths::Sin(ax);
     float cay = CMaths::Cos(ay);
     float say = CMaths::Sin(ay);
     float caz = CMaths::Cos(az);
     float saz = CMaths::Sin(az);
+#endif
 
     float saz_x_sax = saz * sax;
     float caz_x_sax = caz * sax;
@@ -513,6 +563,30 @@ RwMatrix *CMatrix::CopyToRwMatrix(RwMatrix *pMatrix) const
 
 CMatrix &Invert(const CMatrix &m, CMatrix &output)
 {
+#ifdef PLATFORM_3DS
+    const float xx = m.xx, yx = m.xy, zx = m.xz;
+    const float xy = m.yx, yy = m.yy, zy = m.yz;
+    const float xz = m.zx, yz = m.zy, zz = m.zz;
+    const float mtx = m.tx, mty = m.ty, mtz = m.tz;
+
+    output.xx = xx;
+    output.yx = yx;
+    output.zx = zx;
+    output.xy = xy;
+    output.yy = yy;
+    output.zy = zy;
+    output.xz = xz;
+    output.yz = yz;
+    output.zz = zz;
+
+    const float tx = -(xx * mtx + xy * mty + xz * mtz);
+    const float ty = -(yx * mtx + yy * mty + yz * mtz);
+    const float tz = -(zx * mtx + zy * mty + zz * mtz);
+    output.tx = tx;
+    output.ty = ty;
+    output.tz = tz;
+    return output;
+#else
     output.tx = 0.0f;
     output.ty = 0.0f;
     output.tz = 0.0f;
@@ -538,6 +612,7 @@ CMatrix &Invert(const CMatrix &m, CMatrix &output)
     output.ty *= -1.0f;
     output.tz *= -1.0f;
     return output;
+#endif
 }
 
 CMatrix operator*(const CMatrix &m1, const CMatrix &m2)
