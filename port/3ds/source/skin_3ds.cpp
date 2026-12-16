@@ -60,6 +60,7 @@ static_assert(sizeof(JobBoneSlot) == sizeof(Affine) && sizeof(JobBoneSlot) == 3 
 struct RingBlock {
     RwUInt8 *memory;
     size_t used;
+    PortSkinDirtySpan dirty;
     // Queued for release, owned by a frame
     bool inFlight;
 };
@@ -134,13 +135,17 @@ struct SkinJob {
     bool blend;
     PortWorldVertex *out;
     size_t bytes;
+    int ringBlock;
+    size_t ringOffset;
+    size_t alignedBytes;
+    bool flushed;
     // Inline reference vertices retained until compared by skin-verify.
     const PortWorldVertex *reference;
     // Core 2 camera-space bone preparation inputs and output slice
     bool localSpace;
     Affine atomicLtm;
     const RwMatrix *skinToBone;
-    const RwMatrix *hierarchyMatrices;
+    JobBoneSlot *cameraBoneSlots;
     C3D_FVec *cameraBonesOut;
 };
 
@@ -177,10 +182,13 @@ SkinJob jobs[PORT_SKIN_QUEUE_JOBS];
 JobBoneSlot jobBones[JOB_BONES];
 int jobBonesUsed;
 int workerState;
+Thread workerThread;
+Handle workerHandle;
+LightLock workerStartGate;
+volatile bool workerQuit;
 LightEvent workerPausedEvent;
 LightEvent workerResumeEvent;
-volatile bool workerPauseRequested;
-volatile bool workerPaused;
+PortSkinPauseState workerPause;
 PortWorkerStackWatermark workerWatermark;
 bool batchOpen;
 // When true, wait for each skinning job at draw time.
@@ -188,7 +196,6 @@ bool joinAtDraw;
 u64 kickStart;
 // Worker to main, drained each frame
 volatile unsigned workerTicksPending;
-volatile unsigned workerFlushPending;
 volatile unsigned workerVerticesPending;
 JobStats jobLog;
 // skin-verify: each job against inline skinning
@@ -238,17 +245,20 @@ void Then(Affine &out, const Affine &first, const Affine &second)
     PortSkinAffineCompose(out, first, second);
 }
 
-// Compute camera-space 3x4 shader bone rows on either thread without touching RenderWare state.
-void BuildCameraBones(C3D_FVec *outRows, const RwMatrix *skinToBone, const RwMatrix *hierarchyMatrices,
-                      const Affine &atomicLtm, bool localSpace, int count, const RwV3d &origin,
-                      const float viewRotation[3][3])
+// Compute camera-space 3x4 shader bone rows in place from snapshotted hierarchy matrices.
+void BuildCameraBones(JobBoneSlot *slots, const RwMatrix *skinToBone, const Affine &atomicLtm, bool localSpace,
+                      int count, const RwV3d &origin, const float viewRotation[3][3])
 {
     const float originVec[3] = {origin.x, origin.y, origin.z};
     for (int b = 0; b < count; b++) {
-        Affine toBone, bone;
+        Affine toBone;
         FromRw(toBone, skinToBone[b]);
-        FromRw(bone, hierarchyMatrices[b]);
-        PortSkinComposeCameraBone(&outRows[b * 3], toBone, bone, atomicLtm, localSpace, originVec, viewRotation);
+        Affine bone = slots[b].affine;
+        C3D_FVec rows[3];
+        PortSkinComposeCameraBone(rows, toBone, bone, atomicLtm, localSpace, originVec, viewRotation);
+        slots[b].rows[0] = rows[0];
+        slots[b].rows[1] = rows[1];
+        slots[b].rows[2] = rows[2];
     }
 }
 
@@ -320,6 +330,7 @@ void ReturnBlock(void *storage, size_t)
         if (ring[i].memory == storage) {
             ring[i].inFlight = false;
             ring[i].used = 0;
+            PortSkinDirtySpanReset(ring[i].dirty);
             if (ringCurrent == &ring[i])
                 ringCurrent = NULL;
         }
@@ -333,16 +344,24 @@ void FreeOverflow(void *storage, size_t bytes)
 }
 
 // Ring memory for one atomic's vertices
+// - aligned to 32-byte ARM11 cache lines so concurrent writes stay isolated
 // - a free block joins the frame and is queued
 // - else a one-off block, freed after the frame
 // - NULL when linear memory or the queue fail
-void *RingAlloc(size_t bytes)
+void *RingAlloc(size_t bytes, int *outBlock = NULL, size_t *outOffset = NULL, size_t *outAligned = NULL)
 {
-    size_t aligned = (bytes + 15) & ~(size_t)15;
+    size_t aligned = PortSkinAlignCacheLine(bytes);
+    if (outAligned)
+        *outAligned = aligned;
     if (ringCurrent && aligned <= RING_BLOCK_BYTES - ringCurrent->used) {
-        void *memory = ringCurrent->memory + ringCurrent->used;
+        size_t offset = ringCurrent->used;
+        void *memory = ringCurrent->memory + offset;
         ringCurrent->used += aligned;
         frame.ringBytes += aligned;
+        if (outBlock)
+            *outBlock = (int)(ringCurrent - ring);
+        if (outOffset)
+            *outOffset = offset;
         return memory;
     }
     if (aligned <= RING_BLOCK_BYTES) {
@@ -360,8 +379,13 @@ void *RingAlloc(size_t bytes)
                 break;
             block.inFlight = true;
             block.used = aligned;
+            PortSkinDirtySpanReset(block.dirty);
             ringCurrent = &block;
             frame.ringBytes += aligned;
+            if (outBlock)
+                *outBlock = i;
+            if (outOffset)
+                *outOffset = 0;
             return block.memory;
         }
     }
@@ -375,6 +399,10 @@ void *RingAlloc(size_t bytes)
     overflowBytes += aligned;
     overflows++;
     frame.ringBytes += aligned;
+    if (outBlock)
+        *outBlock = -1;
+    if (outOffset)
+        *outOffset = 0;
     return memory;
 }
 
@@ -691,11 +719,36 @@ void PlanBones(SkinPlan &plan, RpAtomic *atomic, RpSkin *skin)
 
 // Core 2 worker loop executing far-replay and skinning jobs:
 // - takes jobs in slot order, the frame's draw order
-// - reads only the job's bone copy and arrays
-// - flushes its output before marking it done
+// - reads only the job's snapshotted matrices and source arrays
+// - leaves GPU cache flushes to Core 0 after completion
 void Worker(void *)
 {
+    // Wait until StartWorker captures the kernel thread handle before exit is possible.
+    LightLock_Lock(&workerStartGate);
+    LightLock_Unlock(&workerStartGate);
     for (;;) {
+        if (__atomic_load_n(&workerQuit, __ATOMIC_ACQUIRE))
+            break;
+        uint32_t epoch = PortSkinPauseLoadEpoch(workerPause);
+        if (PortSkinPauseActive(epoch)) {
+            PortSkinPauseAcknowledge(workerPause, epoch);
+            LightEvent_Signal(&workerPausedEvent);
+            for (;;) {
+                if (__atomic_load_n(&workerQuit, __ATOMIC_ACQUIRE))
+                    break;
+                uint32_t current = PortSkinPauseLoadEpoch(workerPause);
+                if (!PortSkinPauseActive(current))
+                    break;
+                if (current != epoch) {
+                    epoch = current;
+                    PortSkinPauseAcknowledge(workerPause, epoch);
+                    LightEvent_Signal(&workerPausedEvent);
+                    continue;
+                }
+                LightEvent_Wait(&workerResumeEvent);
+            }
+            continue;
+        }
         // Prioritize pending far-replay job ahead of skinning queue.
         if (__sync_bool_compare_and_swap(&farJobState, FAR_JOB_QUEUED, FAR_JOB_RUNNING)) {
             u64 start = svcGetSystemTick();
@@ -712,34 +765,26 @@ void Worker(void *)
             const SkinJob &job = jobs[index];
             u64 start = svcGetSystemTick();
             if (job.kind == SKIN_JOB_CAMERA_BONES) {
-                BuildCameraBones(job.cameraBonesOut, job.skinToBone, job.hierarchyMatrices, job.atomicLtm,
-                                 job.localSpace, job.boneCount, job.origin, job.viewRotation);
+                BuildCameraBones(job.cameraBoneSlots, job.skinToBone, job.atomicLtm, job.localSpace, job.boneCount,
+                                 job.origin, job.viewRotation);
                 u64 finished = svcGetSystemTick();
                 __sync_fetch_and_add(&workerTicksPending, (unsigned)(finished - start));
             } else {
                 SkinVertices(job.out, job.source, job.bones, job.blend);
                 u64 skinned = svcGetSystemTick();
-                GSPGPU_FlushDataCache(job.out, job.bytes);
-                u64 flushed = svcGetSystemTick();
-                __sync_fetch_and_add(&workerTicksPending, (unsigned)(flushed - start));
-                __sync_fetch_and_add(&workerFlushPending, (unsigned)(flushed - skinned));
+                __sync_fetch_and_add(&workerTicksPending, (unsigned)(skinned - start));
                 __sync_fetch_and_add(&workerVerticesPending, (unsigned)job.source.count);
             }
             PortSkinQueueDone(&queue, index);
             PortThreadsBusy(PORT_THREAD_SKIN, start);
             continue;
         }
-        if (__atomic_load_n(&workerPauseRequested, __ATOMIC_ACQUIRE)) {
-            __atomic_store_n(&workerPaused, true, __ATOMIC_RELEASE);
-            LightEvent_Signal(&workerPausedEvent);
-            while (__atomic_load_n(&workerPauseRequested, __ATOMIC_ACQUIRE))
-                LightEvent_Wait(&workerResumeEvent);
-            __atomic_store_n(&workerPaused, false, __ATOMIC_RELEASE);
-            __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        if (__atomic_load_n(&workerQuit, __ATOMIC_ACQUIRE) ||
+            PortSkinPauseActive(PortSkinPauseLoadEpoch(workerPause)))
             continue;
-        }
         PortSkinQueueSleep(&queue);
     }
+    PortMemoryWorkerStackLeave(&workerWatermark);
 }
 
 // Starts the worker once; false: inline skinning
@@ -758,12 +803,18 @@ bool StartWorker()
         LightEvent_Init(&farJobDone, RESET_ONESHOT);
         LightEvent_Init(&workerPausedEvent, RESET_ONESHOT);
         LightEvent_Init(&workerResumeEvent, RESET_ONESHOT);
-        workerPauseRequested = false;
-        workerPaused = false;
+        LightLock_Init(&workerStartGate);
+        __atomic_store_n(&workerQuit, false, __ATOMIC_RELEASE);
+        PortSkinPauseInit(workerPause);
         farJobState = FAR_JOB_FREE;
         PortMemoryWorkerStackPrepare(&workerWatermark, GTASA_3DS_SKIN_STACK_SIZE);
-        if (!PortThreadCreateCore2Only(PORT_THREAD_SKIN, Worker, NULL, GTASA_3DS_SKIN_STACK_SIZE, WORKER_PRIORITY,
-                                       false, &workerWatermark)) {
+        // Capture the thread handle under the startup gate while the worker is alive.
+        LightLock_Lock(&workerStartGate);
+        workerThread = PortThreadCreateCore2Only(PORT_THREAD_SKIN, Worker, NULL, GTASA_3DS_SKIN_STACK_SIZE,
+                                                 WORKER_PRIORITY, false, &workerWatermark);
+        workerHandle = workerThread ? threadGetHandle(workerThread) : 0;
+        LightLock_Unlock(&workerStartGate);
+        if (!workerThread) {
             PortMemoryWorkerStackCancel(&workerWatermark);
             PortMemoryWorkerStackFree(GTASA_3DS_SKIN_STACK_SIZE);
             off = "core 2 unavailable";
@@ -850,6 +901,11 @@ RpAtomic *QueueAtomic(RpAtomic *atomic, void *)
         if (index < 0)
             return atomic;
         SkinJob &job = jobs[index];
+        // Snapshot live hierarchy matrices on Core 0 so late pose updates cannot tear bones.
+        JobBoneSlot *slots = &jobBones[jobBonesUsed];
+        jobBonesUsed += plan.count;
+        for (int b = 0; b < plan.count; b++)
+            FromRw(slots[b].affine, plan.hierarchy->pMatrixArray[b]);
         job.kind = SKIN_JOB_CAMERA_BONES;
         job.atomic = atomic;
         job.skin = skin;
@@ -860,12 +916,15 @@ RpAtomic *QueueAtomic(RpAtomic *atomic, void *)
         job.joined = false;
         job.needed = plan.needed;
         job.boneCount = plan.count;
+        job.ringBlock = -1;
+        job.ringOffset = 0;
+        job.alignedBytes = 0;
+        job.flushed = true;
         job.localSpace = (plan.hierarchy->flags & rpHANIMHIERARCHYLOCALSPACEMATRICES) != 0;
         FromRw(job.atomicLtm, *RwFrameGetLTM(atomicFrame));
         job.skinToBone = skinToBone;
-        job.hierarchyMatrices = plan.hierarchy->pMatrixArray;
-        job.cameraBonesOut = jobBones[jobBonesUsed].rows;
-        jobBonesUsed += plan.count;
+        job.cameraBoneSlots = slots;
+        job.cameraBonesOut = slots[0].rows;
         job.reference = NULL;
         PortSkinQueuePublish(&queue, index);
         jobLog.jobs++;
@@ -879,7 +938,10 @@ RpAtomic *QueueAtomic(RpAtomic *atomic, void *)
     if (jobBonesUsed + plan.count > JOB_BONES)
         return atomic;
     size_t bytes = (size_t)geometry->numVertices * sizeof(PortWorldVertex);
-    PortWorldVertex *out = (PortWorldVertex *)RingAlloc(bytes);
+    int ringBlock = -1;
+    size_t ringOffset = 0;
+    size_t alignedBytes = 0;
+    PortWorldVertex *out = (PortWorldVertex *)RingAlloc(bytes, &ringBlock, &ringOffset, &alignedBytes);
     // Count ring allocation failure; inline skinning will retry.
     if (!out) {
         jobRefused++;
@@ -906,6 +968,12 @@ RpAtomic *QueueAtomic(RpAtomic *atomic, void *)
     job.blend = plan.blend;
     job.out = out;
     job.bytes = bytes;
+    job.ringBlock = ringBlock;
+    job.ringOffset = ringOffset;
+    job.alignedBytes = alignedBytes;
+    job.flushed = false;
+    job.cameraBoneSlots = NULL;
+    job.cameraBonesOut = NULL;
     job.reference = NULL;
     PortSkinQueuePublish(&queue, index);
     jobLog.jobs++;
@@ -971,20 +1039,45 @@ void Compare(SkinJob &job)
     job.reference = NULL;
 }
 
-// Claims and runs, or waits for, a job
-void Complete(SkinJob &job, u64 &waited)
+// Issue one coalesced Core 0 cache flush per dirty ring block span.
+void FlushDirtyRingBlocks()
+{
+    for (int i = 0; i < MAX_RING_BLOCKS; i++) {
+        size_t offset = 0;
+        size_t bytes = 0;
+        if (!ring[i].memory || !PortSkinDirtySpanTake(ring[i].dirty, &offset, &bytes))
+            continue;
+        u64 flushStart = svcGetSystemTick();
+        PortGpuFlush(ring[i].memory + offset, bytes);
+        jobLog.flushTicks += svcGetSystemTick() - flushStart;
+    }
+}
+
+// Claims and runs, or waits for, a job and records its Core 0 flush span
+void Complete(SkinJob &job, u64 &waited, bool flushNow)
 {
     int index = (int)(&job - jobs);
     if (PortSkinQueueJoin(&queue, index, &waited)) {
         if (job.kind == SKIN_JOB_CAMERA_BONES) {
-            BuildCameraBones(job.cameraBonesOut, job.skinToBone, job.hierarchyMatrices, job.atomicLtm, job.localSpace,
-                             job.boneCount, job.origin, job.viewRotation);
+            BuildCameraBones(job.cameraBoneSlots, job.skinToBone, job.atomicLtm, job.localSpace, job.boneCount,
+                             job.origin, job.viewRotation);
         } else {
             SkinVertices(job.out, job.source, job.bones, job.blend);
-            PortGpuFlush(job.out, job.bytes);
         }
         PortSkinQueueFinish(&queue, index);
         jobLog.inlined++;
+    }
+    if (job.kind == SKIN_JOB_CPU && !job.flushed) {
+        job.flushed = true;
+        if (job.ringBlock >= 0) {
+            PortSkinDirtySpanMark(ring[job.ringBlock].dirty, job.ringOffset, job.alignedBytes);
+            if (flushNow)
+                FlushDirtyRingBlocks();
+        } else {
+            u64 flushStart = svcGetSystemTick();
+            PortGpuFlush(job.out, job.alignedBytes);
+            jobLog.flushTicks += svcGetSystemTick() - flushStart;
+        }
     }
 }
 
@@ -995,7 +1088,7 @@ void UseJob(SkinJob &job, RpAtomic *atomic, RpGeometry *geometry, RpSkin *skin)
 {
     if (joinAtDraw) {
         u64 waited = 0;
-        Complete(job, waited);
+        Complete(job, waited, true);
         jobLog.waitTicks += waited;
     }
     if (job.joined)
@@ -1076,7 +1169,8 @@ const PortWorldVertex *PortSkinAtomic(RpAtomic *atomic, RpGeometry *geometry, Rp
     int count = plan.count;
     bool blend = plan.blend;
     size_t bytes = (size_t)geometry->numVertices * sizeof(PortWorldVertex);
-    PortWorldVertex *vertices = (PortWorldVertex *)RingAlloc(bytes);
+    size_t aligned = 0;
+    PortWorldVertex *vertices = (PortWorldVertex *)RingAlloc(bytes, NULL, NULL, &aligned);
     if (!vertices) {
         // Linear allocator shortfalls yield memory before the next frame.
         PortMemoryLinearShortfall(bytes);
@@ -1091,7 +1185,7 @@ const PortWorldVertex *PortSkinAtomic(RpAtomic *atomic, RpGeometry *geometry, Rp
     u64 skinned = svcGetSystemTick();
     PortCountersAdd(PORT_COST_SKIN, start);
     // Before the frame's draws read it
-    PortGpuFlush(vertices, bytes);
+    PortGpuFlush(vertices, aligned);
 
     lastAtomic = atomic;
     lastRenderFrame = RWSRCGLOBAL(renderFrame);
@@ -1181,7 +1275,7 @@ bool PortSkinPrepareCameraBones(RpAtomic *atomic, RpSkin *skin, const float view
     if (job) {
         bool firstJoin = !job->joined;
         u64 waited = 0;
-        Complete(*job, waited);
+        Complete(*job, waited, false);
         jobLog.waitTicks += waited;
         job->joined = true;
         if (verify && firstJoin) {
@@ -1281,11 +1375,12 @@ void PortSkinJobsJoinDrawn()
     unsigned inlined = jobLog.inlined;
     for (int i = queue.used - 1; i >= 0; i--) {
         if (jobs[i].joined)
-            Complete(jobs[i], waited);
+            Complete(jobs[i], waited, false);
     }
     jobLog.waitTicks += waited;
     if (waited || jobLog.inlined != inlined)
         PortCountersAdd(PORT_COST_SKIN, start);
+    FlushDirtyRingBlocks();
 }
 
 void PortSkinJobsEnd()
@@ -1311,7 +1406,7 @@ void PortSkinJobsEnd()
         }
         for (int i = queue.used - 1; i >= 0; i--) {
             if (jobs[i].joined)
-                Complete(jobs[i], waited);
+                Complete(jobs[i], waited, false);
         }
         for (int i = 0; i < queue.used; i++)
             Compare(jobs[i]);
@@ -1321,8 +1416,8 @@ void PortSkinJobsEnd()
     ResetCameraBoneJobView();
     if (waited || jobLog.inlined != inlined)
         PortCountersAdd(PORT_COST_SKIN, start);
+    FlushDirtyRingBlocks();
     u64 worker = __sync_lock_test_and_set(&workerTicksPending, 0u);
-    u64 flush = __sync_lock_test_and_set(&workerFlushPending, 0u);
     unsigned workerVertices = __sync_lock_test_and_set(&workerVerticesPending, 0u);
     JobStats *sums[1] = {&jobLog};
     for (int i = 0; i < 1; i++) {
@@ -1330,7 +1425,6 @@ void PortSkinJobsEnd()
         sums[i]->unused += unused;
         sums[i]->waitTicks += waited;
         sums[i]->workerTicks += worker;
-        sums[i]->flushTicks += flush;
         sums[i]->workerVertices += workerVertices;
     }
 }
@@ -1432,10 +1526,11 @@ RwBool _rpSkinPipelinesDestroy(void)
 
 void PortSkinSuspend()
 {
-    if (workerState != WORKER_RUNNING)
+    if (workerState != WORKER_RUNNING || __atomic_load_n(&workerQuit, __ATOMIC_ACQUIRE))
         return;
-    __atomic_store_n(&workerPauseRequested, true, __ATOMIC_SEQ_CST);
-    while (!__atomic_load_n(&workerPaused, __ATOMIC_ACQUIRE)) {
+    uint32_t target = PortSkinPauseRequest(workerPause);
+    while (!PortSkinPauseAcknowledged(workerPause, target) && !__atomic_load_n(&workerQuit, __ATOMIC_ACQUIRE)) {
+        LightEvent_Signal(&workerResumeEvent);
         LightEvent_Signal(&queue.work);
         LightEvent_WaitTimeout(&workerPausedEvent, 100000000LL);
     }
@@ -1445,6 +1540,52 @@ void PortSkinResume()
 {
     if (workerState != WORKER_RUNNING)
         return;
-    __atomic_store_n(&workerPauseRequested, false, __ATOMIC_RELEASE);
+    PortSkinPauseRelease(workerPause);
     LightEvent_Signal(&workerResumeEvent);
+}
+
+void PortSkinShutdown(void)
+{
+    if (workerThread)
+        PortSkinResume();
+    if (batchOpen)
+        PortSkinJobsEnd();
+    if (farJobState != FAR_JOB_FREE) {
+        unsigned long long waited = 0;
+        PortSkinJobsFarJoin(&waited);
+    }
+    if (workerThread) {
+        __atomic_store_n(&workerQuit, true, __ATOMIC_SEQ_CST);
+        PortSkinPauseRelease(workerPause);
+        LightEvent_Signal(&workerResumeEvent);
+        LightEvent_Signal(&queue.work);
+        PortThreadFreeEnded(workerThread, workerHandle);
+        workerThread = NULL;
+        workerHandle = 0;
+        PortMemoryWorkerStackFree(GTASA_3DS_SKIN_STACK_SIZE);
+    }
+    workerState = WORKER_UNTRIED;
+    __atomic_store_n(&workerQuit, false, __ATOMIC_RELEASE);
+    PortSkinPauseInit(workerPause);
+    for (int i = 0; i < PORT_SKIN_QUEUE_JOBS; i++) {
+        free(verifyBuffer[i]);
+        verifyBuffer[i] = NULL;
+        verifyBytes[i] = 0;
+    }
+    for (int i = 0; i < MAX_RING_BLOCKS; i++) {
+        if (ring[i].memory && !ring[i].inFlight) {
+            linearFree(ring[i].memory);
+            ring[i].memory = NULL;
+            ring[i].used = 0;
+            PortSkinDirtySpanReset(ring[i].dirty);
+            ringAllocated -= RING_BLOCK_BYTES;
+            if (ringCurrent == &ring[i])
+                ringCurrent = NULL;
+        }
+    }
+    lastAtomic = NULL;
+    lastVertices = NULL;
+    bonesHierarchy = NULL;
+    bonesFrame = NULL;
+    ResetCameraBoneJobView();
 }

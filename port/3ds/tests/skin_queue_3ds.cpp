@@ -469,6 +469,264 @@ void TestCameraBoneParityAndScheduling()
            cancelledTotal);
 }
 
+void TestCacheLineAlignAndDirtySpan()
+{
+    CHECK(PortSkinAlignCacheLine(0u) == 0u);
+    CHECK(PortSkinAlignCacheLine(1u) == 32u);
+    CHECK(PortSkinAlignCacheLine(16u) == 32u);
+    CHECK(PortSkinAlignCacheLine(31u) == 32u);
+    CHECK(PortSkinAlignCacheLine(32u) == 32u);
+    CHECK(PortSkinAlignCacheLine(33u) == 64u);
+    CHECK(PortSkinAlignCacheLine(96u) == 96u);
+    CHECK(PortSkinAlignCacheLine(1000u) == 1024u);
+
+    PortSkinDirtySpan span;
+    PortSkinDirtySpanReset(span);
+    size_t offset = 999u;
+    size_t bytes = 999u;
+    CHECK(!PortSkinDirtySpanTake(span, &offset, &bytes));
+
+    // Coalesce contiguous in-order job slices into one flush span.
+    PortSkinDirtySpanMark(span, 0u, 64u);
+    PortSkinDirtySpanMark(span, 64u, 96u);
+    PortSkinDirtySpanMark(span, 160u, 96u);
+    CHECK(PortSkinDirtySpanTake(span, &offset, &bytes));
+    CHECK(offset == 0u && bytes == 256u);
+    CHECK(!PortSkinDirtySpanTake(span, &offset, &bytes));
+
+    // Coalesce reverse top-down join order into one flush span.
+    PortSkinDirtySpanMark(span, 384u, 64u);
+    PortSkinDirtySpanMark(span, 256u, 128u);
+    CHECK(PortSkinDirtySpanTake(span, &offset, &bytes));
+    CHECK(offset == 256u && bytes == 192u);
+    CHECK(!PortSkinDirtySpanTake(span, &offset, &bytes));
+
+    // Out-of-order completion flushes finished jobs without skipping an earlier in-progress job.
+    PortSkinDirtySpanReset(span);
+    PortSkinDirtySpanMark(span, 128u, 128u);
+    PortSkinDirtySpanMark(span, 256u, 128u);
+    CHECK(PortSkinDirtySpanTake(span, &offset, &bytes));
+    CHECK(offset == 128u && bytes == 256u);
+    CHECK(!PortSkinDirtySpanTake(span, &offset, &bytes));
+    PortSkinDirtySpanMark(span, 0u, 128u);
+    CHECK(PortSkinDirtySpanTake(span, &offset, &bytes));
+    CHECK(offset == 0u && bytes == 128u);
+    CHECK(!PortSkinDirtySpanTake(span, &offset, &bytes));
+}
+
+union HostBoneSlot {
+    PortSkinAffine affine;
+    HostFVec4 rows[3];
+};
+
+struct SnapshotBoneJob {
+    PortSkinAffine skinToBone[BONE_TEST_COUNT];
+    PortSkinAffine liveHierarchy[BONE_TEST_COUNT];
+    HostBoneSlot slots[BONE_TEST_COUNT];
+    PortSkinAffine atomicLtm;
+    bool localSpace;
+    int boneCount;
+    float origin[3];
+    float viewRotation[3][3];
+    HostFVec4 refRows[BONE_TEST_COUNT * 3];
+};
+
+PortSkinQueue snapQueue;
+SnapshotBoneJob snapJobs[PORT_SKIN_QUEUE_JOBS];
+volatile int stopSnapWorker;
+
+void RunSnapshotBoneJob(SnapshotBoneJob &job)
+{
+    for (int b = 0; b < job.boneCount; b++) {
+        PortSkinAffine bone = job.slots[b].affine;
+        HostFVec4 rows[3];
+        PortSkinComposeCameraBone(rows, job.skinToBone[b], bone, job.atomicLtm, job.localSpace, job.origin,
+                                  job.viewRotation);
+        job.slots[b].rows[0] = rows[0];
+        job.slots[b].rows[1] = rows[1];
+        job.slots[b].rows[2] = rows[2];
+    }
+}
+
+void *SnapshotWorkerMain(void *)
+{
+    while (!__atomic_load_n(&stopSnapWorker, __ATOMIC_ACQUIRE)) {
+        int slot = PortSkinQueueTake(&snapQueue);
+        if (slot < 0) {
+            PortSkinQueueSleep(&snapQueue);
+            continue;
+        }
+        RunSnapshotBoneJob(snapJobs[slot]);
+        PortSkinQueueDone(&snapQueue, slot);
+    }
+    return NULL;
+}
+
+void TestCameraBoneSnapshotIsolation()
+{
+    CHECK(sizeof(HostBoneSlot) == sizeof(PortSkinAffine) && sizeof(HostBoneSlot) == 3 * sizeof(HostFVec4));
+    PortSkinQueueInit(&snapQueue);
+    __atomic_store_n(&stopSnapWorker, 0, __ATOMIC_RELEASE);
+    pthread_t worker;
+    CHECK(pthread_create(&worker, NULL, SnapshotWorkerMain, NULL) == 0);
+    unsigned long long waited = 0;
+    for (int round = 0; round < 120; round++) {
+        int count = 1 + (int)(Next() % 8u);
+        for (int i = 0; i < count; i++) {
+            int slot = PortSkinQueueReserve(&snapQueue);
+            CHECK(slot == i);
+            SnapshotBoneJob &job = snapJobs[slot];
+            memset(&job, 0, sizeof(job));
+            job.localSpace = (round & 1) != 0;
+            job.boneCount = 8 + (int)(Next() % (unsigned)(BONE_TEST_COUNT - 7));
+            FillRandomAffine(job.atomicLtm);
+            for (int b = 0; b < job.boneCount; b++) {
+                FillRandomAffine(job.skinToBone[b]);
+                FillRandomAffine(job.liveHierarchy[b]);
+                job.slots[b].affine = job.liveHierarchy[b];
+            }
+            for (int k = 0; k < 3; k++) {
+                job.origin[k] = ((float)(int)(Next() % 2001u) - 1000.0f) * 0.1f;
+                for (int j = 0; j < 3; j++)
+                    job.viewRotation[k][j] = ((float)(int)(Next() % 2001u) - 1000.0f) * 0.001f;
+            }
+            CameraBoneJobSpec refSpec;
+            memset(&refSpec, 0, sizeof(refSpec));
+            memcpy(refSpec.skinToBone, job.skinToBone, sizeof(refSpec.skinToBone));
+            memcpy(refSpec.hierarchy, job.liveHierarchy, sizeof(refSpec.hierarchy));
+            refSpec.atomicLtm = job.atomicLtm;
+            refSpec.localSpace = job.localSpace;
+            refSpec.boneCount = job.boneCount;
+            memcpy(refSpec.origin, job.origin, sizeof(refSpec.origin));
+            memcpy(refSpec.viewRotation, job.viewRotation, sizeof(refSpec.viewRotation));
+            ReferenceCameraBones(job.refRows, refSpec);
+            PortSkinQueuePublish(&snapQueue, slot);
+            // Mutate live hierarchy matrices immediately after publish to simulate late pose updates.
+            for (int b = 0; b < job.boneCount; b++)
+                FillRandomAffine(job.liveHierarchy[b]);
+        }
+        for (int i = count - 1; i >= 0; i--) {
+            if (PortSkinQueueJoin(&snapQueue, i, &waited)) {
+                RunSnapshotBoneJob(snapJobs[i]);
+                PortSkinQueueFinish(&snapQueue, i);
+            }
+            CHECK(memcmp(snapJobs[i].slots[0].rows, snapJobs[i].refRows,
+                         (size_t)snapJobs[i].boneCount * 3 * sizeof(HostFVec4)) == 0);
+        }
+        PortSkinQueueEnd(&snapQueue, &waited);
+    }
+    __atomic_store_n(&stopSnapWorker, 1, __ATOMIC_RELEASE);
+    LightEvent_Signal(&snapQueue.work);
+    pthread_join(worker, NULL);
+}
+
+struct PauseHarness {
+    PortSkinPauseState pause;
+    LightEvent workEvent;
+    LightEvent pausedEvent;
+    LightEvent resumeEvent;
+    volatile int quit;
+    volatile unsigned ticks;
+};
+
+void *PauseWorkerMain(void *arg)
+{
+    PauseHarness *h = (PauseHarness *)arg;
+    for (;;) {
+        if (__atomic_load_n(&h->quit, __ATOMIC_ACQUIRE))
+            break;
+        uint32_t epoch = PortSkinPauseLoadEpoch(h->pause);
+        if (PortSkinPauseActive(epoch)) {
+            PortSkinPauseAcknowledge(h->pause, epoch);
+            LightEvent_Signal(&h->pausedEvent);
+            for (;;) {
+                if (__atomic_load_n(&h->quit, __ATOMIC_ACQUIRE))
+                    break;
+                uint32_t current = PortSkinPauseLoadEpoch(h->pause);
+                if (!PortSkinPauseActive(current))
+                    break;
+                if (current != epoch) {
+                    epoch = current;
+                    PortSkinPauseAcknowledge(h->pause, epoch);
+                    LightEvent_Signal(&h->pausedEvent);
+                    continue;
+                }
+                LightEvent_Wait(&h->resumeEvent);
+            }
+            continue;
+        }
+        __atomic_add_fetch(&h->ticks, 1u, __ATOMIC_RELAXED);
+        if ((__atomic_load_n(&h->ticks, __ATOMIC_RELAXED) & 63u) == 0u)
+            sched_yield();
+    }
+    return NULL;
+}
+
+void HarnessSuspend(PauseHarness &h)
+{
+    uint32_t target = PortSkinPauseRequest(h.pause);
+    while (!PortSkinPauseAcknowledged(h.pause, target) && !__atomic_load_n(&h.quit, __ATOMIC_ACQUIRE)) {
+        LightEvent_Signal(&h.resumeEvent);
+        LightEvent_Signal(&h.workEvent);
+        LightEvent_WaitTimeout(&h.pausedEvent, 1000000LL);
+    }
+}
+
+void HarnessResume(PauseHarness &h)
+{
+    PortSkinPauseRelease(h.pause);
+    LightEvent_Signal(&h.resumeEvent);
+}
+
+void TestEpochSuspendAndShutdown()
+{
+    for (int shutdownWhilePaused = 0; shutdownWhilePaused < 2; shutdownWhilePaused++) {
+        PauseHarness h;
+        memset(&h, 0, sizeof(h));
+        PortSkinPauseInit(h.pause);
+        LightEvent_Init(&h.workEvent, RESET_ONESHOT);
+        LightEvent_Init(&h.pausedEvent, RESET_ONESHOT);
+        LightEvent_Init(&h.resumeEvent, RESET_ONESHOT);
+        pthread_t worker;
+        CHECK(pthread_create(&worker, NULL, PauseWorkerMain, &h) == 0);
+
+        for (int round = 0; round < 300; round++) {
+            HarnessSuspend(h);
+            // Redundant suspend must be idempotent and never deadlock.
+            if ((round & 7) == 0)
+                HarnessSuspend(h);
+            unsigned frozen = __atomic_load_n(&h.ticks, __ATOMIC_ACQUIRE);
+            for (int spin = 0; spin < 8; spin++)
+                sched_yield();
+            CHECK(__atomic_load_n(&h.ticks, __ATOMIC_ACQUIRE) == frozen);
+
+            HarnessResume(h);
+            // Redundant resume must be idempotent.
+            if ((round & 15) == 0)
+                HarnessResume(h);
+            // Rapid double-suspend exercises the stale-pause-ack race window.
+            if ((round & 3) == 0) {
+                HarnessSuspend(h);
+                unsigned frozenAgain = __atomic_load_n(&h.ticks, __ATOMIC_ACQUIRE);
+                for (int spin = 0; spin < 8; spin++)
+                    sched_yield();
+                CHECK(__atomic_load_n(&h.ticks, __ATOMIC_ACQUIRE) == frozenAgain);
+                HarnessResume(h);
+            } else {
+                sched_yield();
+            }
+        }
+
+        if (shutdownWhilePaused)
+            HarnessSuspend(h);
+        __atomic_store_n(&h.quit, 1, __ATOMIC_SEQ_CST);
+        PortSkinPauseRelease(h.pause);
+        LightEvent_Signal(&h.resumeEvent);
+        LightEvent_Signal(&h.workEvent);
+        pthread_join(worker, NULL);
+    }
+}
+
 }  // namespace
 
 extern "C" u64 svcGetSystemTick()
@@ -495,12 +753,25 @@ extern "C" void LightEvent_Wait(LightEvent *event)
         sched_yield();
 }
 
+extern "C" int LightEvent_WaitTimeout(LightEvent *event, s64)
+{
+    for (int i = 0; i < 64; i++) {
+        if (__sync_bool_compare_and_swap(&event->signaled, 1, 0))
+            return 0;
+        sched_yield();
+    }
+    return 1;
+}
+
 int main()
 {
     Deterministic();
     Threaded(false);
     Threaded(true);
     TestCameraBoneParityAndScheduling();
+    TestCacheLineAlignAndDirtySpan();
+    TestCameraBoneSnapshotIsolation();
+    TestEpochSuspendAndShutdown();
     if (failures) {
         printf("%d checks failed\n", failures);
         return 1;

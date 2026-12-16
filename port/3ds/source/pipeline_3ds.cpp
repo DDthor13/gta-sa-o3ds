@@ -26,6 +26,7 @@
 #include "renderer/glue/custompipes.h"
 #include "render_3ds.h"
 #include "render_stage_3ds.h"
+#include "rw_resources_3ds.h"
 #include "skin_3ds.h"
 #include "skin_palette_3ds.h"
 #include "vehicle_batch_3ds.h"
@@ -49,6 +50,7 @@
 #include "texcache.h"
 
 extern RwInt32 g_BreakablePlugin;
+void PortPipeMarkGeoCacheNightColours(RpGeometry *geometry);
 
 namespace {
 
@@ -229,6 +231,16 @@ void FreeGeometryStorage(void *storage, size_t bytes)
     PortRenderGeometryFree(bytes);
 }
 
+// Defer linear buffer free or drain pending GPU work before freeing immediately.
+void DeferOrFreeGeometryStorage(void *storage, size_t bytes)
+{
+    if (PortGpuReleaseDefer(FreeGeometryStorage, storage, bytes))
+        return;
+    PortDiagFailure("gpu release queue", NULL, 0);
+    PortRenderReleaseDeferred();
+    FreeGeometryStorage(storage, bytes);
+}
+
 // RenderWare dropped the entry
 // - the GPU may still read this frame
 void DestroyInstance(RwResEntry *entry)
@@ -244,12 +256,8 @@ void DestroyInstance(RwResEntry *entry)
     // Defer release of cached GPU-skinning buffers until GPU finishes reading.
     if (instance->gpuSkin) {
         GpuSkinInstance *gs = instance->gpuSkin;
-        if (gs->storage) {
-            if (!PortGpuReleaseDefer(FreeGeometryStorage, gs->storage, gs->bytes)) {
-                PortDiagFailure("gpu release queue", NULL, 0);
-                FreeGeometryStorage(gs->storage, gs->bytes);
-            }
-        }
+        if (gs->storage)
+            DeferOrFreeGeometryStorage(gs->storage, gs->bytes);
         free(gs->batches);
         free(gs);
         instance->gpuSkin = NULL;
@@ -260,10 +268,7 @@ void DestroyInstance(RwResEntry *entry)
     }
     if (!instance->storage)
         return;
-    if (!PortGpuReleaseDefer(FreeGeometryStorage, instance->storage, instance->bytes)) {
-        PortDiagFailure("gpu release queue", NULL, 0);
-        FreeGeometryStorage(instance->storage, instance->bytes);
-    }
+    DeferOrFreeGeometryStorage(instance->storage, instance->bytes);
     instance->storage = NULL;
     instance->vertexPhysAddr = 0;
     instance->indicesPhysAddr = 0;
@@ -4442,14 +4447,8 @@ bool PortGeoCacheBuildAtomic(int modelIndex, const uint8_t *buffer, uint32_t buf
     pGeom->morphTarget[0].boundingSphere.center.z = info.sphere[2];
     pGeom->morphTarget[0].boundingSphere.radius = info.sphere[3];
 
-    if ((info.flags & GeoCache::ENTRY_NIGHT_COLOURS) != 0 &&
-        CCustomBuildingDNPipeline::ms_extraVertColourPluginOffset > 0) {
-        RwRGBA *sentinel = PortPipeSharedNightColSentinel();
-        CDNGeomExtension *dnExt =
-            (CDNGeomExtension *)((uint8 *)pGeom + CCustomBuildingDNPipeline::ms_extraVertColourPluginOffset);
-        dnExt->m_pNightColTable = sentinel;
-        pGeom->preLitLum = sentinel;
-    }
+    if ((info.flags & GeoCache::ENTRY_NIGHT_COLOURS) != 0)
+        PortPipeMarkGeoCacheNightColours(pGeom);
 
     for (uint32_t g = 0; g < view.groupCount; g++) {
         const GeoCache::Group &grp = groups[g];
@@ -4516,9 +4515,11 @@ bool PortGeoCacheBuildAtomic(int modelIndex, const uint8_t *buffer, uint32_t buf
     RpAtomic *pAtomic = RpAtomicCreate();
     RwFrame *pFrame = pAtomic ? RwFrameCreate() : NULL;
     RwInt32 instanceBytes = (RwInt32)(sizeof(GeometryInstance) + view.groupCount * sizeof(MeshInstance));
+    // Pin GeoCache entries so RwResources never evicts a shell geometry without CPU vertices.
     RwResEntry *entry =
-        (pAtomic && pFrame) ? RwResourcesAllocateResEntry(pGeom, &pGeom->repEntry, instanceBytes, DestroyInstance)
-                            : NULL;
+        (pAtomic && pFrame)
+            ? PortRwResourcesAllocatePinnedResEntry(pGeom, &pGeom->repEntry, instanceBytes, DestroyInstance)
+            : NULL;
     if (!entry) {
         if (pFrame)
             RwFrameDestroy(pFrame);
@@ -4573,7 +4574,7 @@ bool PortGeoCacheBuildAtomic(int modelIndex, const uint8_t *buffer, uint32_t buf
     }
     free(heapGroups);
 
-    // RwResourcesAllocateResEntry already attached repEntry; record linear storage ownership now.
+    // PortRwResourcesAllocatePinnedResEntry already attached repEntry; record linear storage ownership now.
     pGeom->lockedSinceLastInst = 0;
     PortRenderGeometryAlloc(view.blockBytes);
 

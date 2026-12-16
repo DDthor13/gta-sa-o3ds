@@ -20,8 +20,25 @@
 
 #include "pipeline_3ds.h"
 
-#define DNGEOMEXTENSION(_geometry) \
-    ((CDNGeomExtension *)((uint8 *)(_geometry) + CCustomBuildingDNPipeline::ms_extraVertColourPluginOffset))
+// Geometry plugin extension tracking day-night tables and GPU-baked GeoCache colours.
+struct PortDNGeomExtension {
+    CDNGeomExtension base;
+    bool geoCacheNight;
+};
+
+static inline PortDNGeomExtension *GetDNGeomExtension(void *geometry)
+{
+    return (PortDNGeomExtension *)((uint8 *)geometry + CCustomBuildingDNPipeline::ms_extraVertColourPluginOffset);
+}
+
+static inline const PortDNGeomExtension *GetDNGeomExtension(const void *geometry)
+{
+    return (const PortDNGeomExtension *)((const uint8 *)geometry +
+                                         CCustomBuildingDNPipeline::ms_extraVertColourPluginOffset);
+}
+
+bool PortPipeHasGeoCacheNightColours(const RpGeometry *geometry);
+void PortPipeMarkGeoCacheNightColours(RpGeometry *geometry);
 
 RxPipeline *CCustomBuildingPipeline::ObjPipeline;
 
@@ -139,8 +156,11 @@ RpMaterial *CCustomBuildingPipeline::CustomPipeMaterialSetup(RpMaterial *pMateri
 
 RpAtomic *CCustomBuildingPipeline::CustomPipeAtomicSetup(RpAtomic *pAtomic)
 {
-    // Populate material environment-map pass flags before attaching building pipeline.
     RpGeometry *pGeometry = RpAtomicGetGeometry(pAtomic);
+    // GeoCache night-colour geometries keep preLitLum NULL and delegate to day-night setup.
+    if (pGeometry && PortPipeHasGeoCacheNightColours(pGeometry))
+        return CCustomBuildingDNPipeline::CustomPipeAtomicSetup(pAtomic);
+    // Populate material environment-map pass flags before attaching building pipeline.
     if (pGeometry)
         RpGeometryForAllMaterials(pGeometry, CustomPipeMaterialSetup, NULL);
     pAtomic->pipeline = ObjPipeline;
@@ -263,39 +283,65 @@ RpAtomic *CCustomBuildingDNPipeline::CustomPipeAtomicSetup(RpAtomic *pAtomic)
     return pAtomic;
 }
 
-// Shared zeroed night-colour sentinel for cached geometries whose colours live in GPU buffers.
-static RwRGBA s_sharedNightColSentinel = {0, 0, 0, 0};
-
 void *CCustomBuildingDNPipeline::pluginExtraVertColourConstructorCB(void *object, RwInt32, RwInt32)
 {
     if (ms_extraVertColourPluginOffset > 0)
-        memset((uint8 *)object + ms_extraVertColourPluginOffset, 0, sizeof(CDNGeomExtension));
+        memset((uint8 *)object + ms_extraVertColourPluginOffset, 0, sizeof(PortDNGeomExtension));
     return object;
 }
 
 void *CCustomBuildingDNPipeline::pluginExtraVertColourDestructorCB(void *object, RwInt32, RwInt32)
 {
-    CDNGeomExtension *extension = DNGEOMEXTENSION(object);
-    if (extension->m_pNightColTable) {
-        if (extension->m_pNightColTable != &s_sharedNightColSentinel)
-            CMemoryMgr::Free(extension->m_pNightColTable);
-        extension->m_pNightColTable = NULL;
+    PortDNGeomExtension *extension = GetDNGeomExtension(object);
+    if (extension->base.m_pNightColTable) {
+        CMemoryMgr::Free(extension->base.m_pNightColTable);
+        extension->base.m_pNightColTable = NULL;
     }
-    if (extension->m_pDayColTable) {
-        if (extension->m_pDayColTable != &s_sharedNightColSentinel)
-            CMemoryMgr::Free(extension->m_pDayColTable);
-        extension->m_pDayColTable = NULL;
+    if (extension->base.m_pDayColTable) {
+        CMemoryMgr::Free(extension->base.m_pDayColTable);
+        extension->base.m_pDayColTable = NULL;
     }
+    extension->geoCacheNight = false;
     return object;
+}
+
+static void *CopyExtraVertColourCB(void *dstObject, const void *srcObject, RwInt32, RwInt32)
+{
+    if (CCustomBuildingDNPipeline::ms_extraVertColourPluginOffset <= 0)
+        return dstObject;
+    const RpGeometry *srcGeom = (const RpGeometry *)srcObject;
+    const PortDNGeomExtension *src = GetDNGeomExtension(srcObject);
+    PortDNGeomExtension *dst = GetDNGeomExtension(dstObject);
+    dst->base.m_pNightColTable = NULL;
+    dst->base.m_pDayColTable = NULL;
+    dst->base.m_fCurrentDNValue = src->base.m_fCurrentDNValue;
+    dst->geoCacheNight = src->geoCacheNight;
+    if ((!src->base.m_pNightColTable && !src->base.m_pDayColTable) || srcGeom->numVertices <= 0)
+        return dstObject;
+    size_t bytes = (size_t)srcGeom->numVertices * sizeof(RwRGBA);
+    if (src->base.m_pNightColTable) {
+        dst->base.m_pNightColTable = (RwRGBA *)CMemoryMgr::Malloc(bytes, 0);
+        if (!dst->base.m_pNightColTable)
+            return dstObject;
+        memcpy(dst->base.m_pNightColTable, src->base.m_pNightColTable, bytes);
+    }
+    if (src->base.m_pDayColTable) {
+        dst->base.m_pDayColTable = (RwRGBA *)CMemoryMgr::Malloc(bytes, 0);
+        if (!dst->base.m_pDayColTable) {
+            CMemoryMgr::Free(dst->base.m_pNightColTable);
+            dst->base.m_pNightColTable = NULL;
+            return dstObject;
+        }
+        memcpy(dst->base.m_pDayColTable, src->base.m_pDayColTable, bytes);
+    }
+    return dstObject;
 }
 
 RwStream *CCustomBuildingDNPipeline::pluginExtraVertColourStreamWriteCB(RwStream *pStream, RwInt32,
                                                                         const void *pData, RwInt32, RwInt32)
 {
     const RpGeometry *geometry = (const RpGeometry *)pData;
-    const RwRGBA *night = DNGEOMEXTENSION(geometry)->m_pNightColTable;
-    if (night == &s_sharedNightColSentinel)
-        night = NULL;
+    const RwRGBA *night = GetDNGeomExtension(geometry)->base.m_pNightColTable;
     RwUInt32 present = night != NULL;
     RwStreamWrite(pStream, &present, sizeof(present));
     if (night)
@@ -315,38 +361,40 @@ RwStream *CCustomBuildingDNPipeline::pluginExtraVertColourStreamReadCB(RwStream 
                                                                        RwInt32, RwInt32)
 {
     RpGeometry *geometry = (RpGeometry *)pData;
-    CDNGeomExtension *extension = DNGEOMEXTENSION(geometry);
+    PortDNGeomExtension *extension = GetDNGeomExtension(geometry);
+    extension->geoCacheNight = false;
     uint32 present;
     if (RwStreamRead(pStream, &present, sizeof(present)) != sizeof(present))
         return NULL;
     if (!present)
         return pStream;
     size_t bytes = geometry->numVertices * sizeof(RwRGBA);
-    extension->m_pNightColTable = (RwRGBA *)CMemoryMgr::Malloc(bytes, 0);
-    extension->m_pDayColTable = (RwRGBA *)CMemoryMgr::Malloc(bytes, 0);
-    extension->m_fCurrentDNValue = 1.0f;
-    if (!extension->m_pNightColTable || !extension->m_pDayColTable) {
+    extension->base.m_pNightColTable = (RwRGBA *)CMemoryMgr::Malloc(bytes, 0);
+    extension->base.m_pDayColTable = (RwRGBA *)CMemoryMgr::Malloc(bytes, 0);
+    extension->base.m_fCurrentDNValue = 1.0f;
+    if (!extension->base.m_pNightColTable || !extension->base.m_pDayColTable) {
         // Skip the table; draw day colours
-        CMemoryMgr::Free(extension->m_pNightColTable);
-        CMemoryMgr::Free(extension->m_pDayColTable);
-        extension->m_pNightColTable = NULL;
-        extension->m_pDayColTable = NULL;
+        CMemoryMgr::Free(extension->base.m_pNightColTable);
+        CMemoryMgr::Free(extension->base.m_pDayColTable);
+        extension->base.m_pNightColTable = NULL;
+        extension->base.m_pDayColTable = NULL;
         RwStreamSkip(pStream, (RwUInt32)bytes);
         return pStream;
     }
-    RwStreamRead(pStream, extension->m_pNightColTable, (RwUInt32)bytes);
+    RwStreamRead(pStream, extension->base.m_pNightColTable, (RwUInt32)bytes);
     if (geometry->preLitLum)
-        memcpy(extension->m_pDayColTable, geometry->preLitLum, bytes);
+        memcpy(extension->base.m_pDayColTable, geometry->preLitLum, bytes);
     else
-        memcpy(extension->m_pDayColTable, extension->m_pNightColTable, bytes);
+        memcpy(extension->base.m_pDayColTable, extension->base.m_pNightColTable, bytes);
     return pStream;
 }
 
 RwBool CCustomBuildingDNPipeline::ExtraVertColourPluginAttach()
 {
     ms_extraVertColourPluginOffset =
-        RpGeometryRegisterPlugin(sizeof(CDNGeomExtension), rwID_EXTRAVERTCOLOURPLUGIN,
-                                 pluginExtraVertColourConstructorCB, pluginExtraVertColourDestructorCB, NULL);
+        RpGeometryRegisterPlugin(sizeof(PortDNGeomExtension), rwID_EXTRAVERTCOLOURPLUGIN,
+                                 pluginExtraVertColourConstructorCB, pluginExtraVertColourDestructorCB,
+                                 CopyExtraVertColourCB);
     if (ms_extraVertColourPluginOffset != -1 &&
         RpGeometryRegisterPluginStream(rwID_EXTRAVERTCOLOURPLUGIN, pluginExtraVertColourStreamReadCB,
                                        pluginExtraVertColourStreamWriteCB, pluginExtraVertColourStreamGetSizeCB) < 0)
@@ -356,9 +404,9 @@ RwBool CCustomBuildingDNPipeline::ExtraVertColourPluginAttach()
 
 uint8 *CCustomBuildingDNPipeline::GetExtraVertColourPtr(RpGeometry *pGeom)
 {
-    if (ms_extraVertColourPluginOffset <= 0)
+    if (ms_extraVertColourPluginOffset <= 0 || !pGeom)
         return NULL;
-    return (uint8 *)DNGEOMEXTENSION(pGeom)->m_pNightColTable;
+    return (uint8 *)GetDNGeomExtension(pGeom)->base.m_pNightColTable;
 }
 
 void UpdateDNWorkingIndex(uint32 index)
@@ -376,15 +424,23 @@ void nvcClump(RpClump *, RwBool)
 {
 }
 
-RwRGBA *PortPipeSharedNightColSentinel()
+void PortPipeMarkGeoCacheNightColours(RpGeometry *geometry)
 {
-    return &s_sharedNightColSentinel;
+    if (!geometry || CCustomBuildingDNPipeline::ms_extraVertColourPluginOffset <= 0)
+        return;
+    GetDNGeomExtension(geometry)->geoCacheNight = true;
+}
+
+bool PortPipeHasGeoCacheNightColours(const RpGeometry *geometry)
+{
+    if (!geometry || CCustomBuildingDNPipeline::ms_extraVertColourPluginOffset <= 0)
+        return false;
+    return GetDNGeomExtension(geometry)->geoCacheNight;
 }
 
 const RwRGBA *PortPipeNightColours(const RpGeometry *geometry)
 {
-    const RwRGBA *night = (const RwRGBA *)CCustomBuildingDNPipeline::GetExtraVertColourPtr((RpGeometry *)geometry);
-    return night == &s_sharedNightColSentinel ? NULL : night;
+    return (const RwRGBA *)CCustomBuildingDNPipeline::GetExtraVertColourPtr((RpGeometry *)geometry);
 }
 
 RwReal PortPipeDayNightBalance()

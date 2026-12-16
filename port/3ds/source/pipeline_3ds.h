@@ -21,8 +21,6 @@ RxPipeline *PortPipeCreateAtomicPipe(RwUInt32 pluginId, PortAtomicRender render)
 
 // Night colour table of a geometry, or NULL
 const RwRGBA *PortPipeNightColours(const RpGeometry *geometry);
-// Shared non-null sentinel marking cached day-night geometries without per-geometry heap allocation.
-RwRGBA *PortPipeSharedNightColSentinel();
 // Day and night balance, 0 day to 1 night
 RwReal PortPipeDayNightBalance();
 // Debug builds: clock, weather and time-cycle values
