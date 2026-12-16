@@ -269,6 +269,8 @@ public:
                                        bool bCheckDummies, bool bSeeThroughStuff, bool bIgnoreSomeObjectsForCamera);
     // Sync dirty ped root frames without traversing unattached bone hierarchies.
     static void PortSyncPedRoots();
+    // Upper bound on attached vehicles and objects so empty pool scans return early.
+    static int32 ms_nAttachedEntities;
 #endif
     static void SetAllCarsCanBeDamaged(bool DmgeFlag);
     static void ExtinguishAllCarFiresInArea(CVector Centre, float Radius);

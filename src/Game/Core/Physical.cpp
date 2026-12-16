@@ -203,6 +203,10 @@ CPhysical::CPhysical()
 
 CPhysical::~CPhysical()
 {
+#ifdef PLATFORM_3DS
+    if (m_pAttachToEntity && (GetIsTypeVehicle() || GetIsTypeObject()) && CWorld::ms_nAttachedEntities > 0)
+        CWorld::ms_nAttachedEntities--;
+#endif
     if (m_pRealTimeShadow)
         g_realTimeShadowMan.ReturnRealTimeShadow(m_pRealTimeShadow);
 }
@@ -985,6 +989,10 @@ void CPhysical::DettachEntityFromEntity(float height, float direction, float str
     if (bMakeSpin)
         ApplyTurnForce(vecTemp, vecTemp / 2.0f);
 
+#ifdef PLATFORM_3DS
+    if (m_pAttachToEntity && (GetIsTypeVehicle() || GetIsTypeObject()) && CWorld::ms_nAttachedEntities > 0)
+        CWorld::ms_nAttachedEntities--;
+#endif
     m_pAttachToEntity = NULL;
     RtQuatInit(&m_AttachQuat, 0.0f, 0.0f, 0.0f, 0.0f);
     m_vecAttachPosnOffset = CVector(0.0f, 0.0f, 0.0f);
@@ -1009,6 +1017,10 @@ void CPhysical::DettachAutoAttachedEntity()
     }
 
     m_pNOCollisionVehicle = NULL;
+#ifdef PLATFORM_3DS
+    if (m_pAttachToEntity && (GetIsTypeVehicle() || GetIsTypeObject()) && CWorld::ms_nAttachedEntities > 0)
+        CWorld::ms_nAttachedEntities--;
+#endif
     m_pAttachToEntity = NULL;
     RtQuatInit(&m_AttachQuat, 0.0f, 0.0f, 0.0f, 0.0f);
     m_vecAttachPosnOffset = CVector(0.0f, 0.0f, 0.0f);
@@ -4698,6 +4710,10 @@ CEntity *CPhysical::AttachEntityToEntity(CEntity *pEnt, CVector vecPos, CVector 
     if (!pEnt)
         return NULL;
 
+#ifdef PLATFORM_3DS
+    if (m_pAttachToEntity == NULL && (GetIsTypeVehicle() || GetIsTypeObject()))
+        CWorld::ms_nAttachedEntities++;
+#endif
     m_pAttachToEntity = pEnt;
     REGREF(m_pAttachToEntity, &m_pAttachToEntity);
     m_vecAttachPosnOffset = vecPos;
@@ -4727,6 +4743,10 @@ CEntity *CPhysical::AttachEntityToEntity(CEntity *pEnt, CVector *pVecPos, RtQuat
     if (!pEnt)
         return NULL;
 
+#ifdef PLATFORM_3DS
+    if (m_pAttachToEntity == NULL && (GetIsTypeVehicle() || GetIsTypeObject()))
+        CWorld::ms_nAttachedEntities++;
+#endif
     m_pAttachToEntity = pEnt;
     REGREF(m_pAttachToEntity, &m_pAttachToEntity);
 

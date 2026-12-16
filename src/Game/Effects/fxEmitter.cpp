@@ -117,23 +117,11 @@ void RenderEnd()
 
 static int g_quadNumVertices;
 static int g_quadNumIndices;
-
-static void RenderBeginQuads(RwRaster *pRaster, RwMatrix *pMatrix, UInt32 rwFlags)
-{
-    void *currRaster;
-
-    g_pRaster = pRaster;
-    g_pMatrix = pMatrix;
-    g_rwFlags = rwFlags;
-
-    g_quadNumVertices = 0;
-    g_quadNumIndices = 0;
-
-    RwRenderStateGet(rwRENDERSTATETEXTURERASTER, &currRaster);
-
-    if (currRaster != pRaster)
-        RwRenderStateSet(rwRENDERSTATETEXTURERASTER, pRaster);
-}
+static bool g_quadBatchOpen;
+static bool g_quadStateValid;
+static bool8 g_quadAlphaOn;
+static RwBlendFunction g_quadSrcBlend;
+static RwBlendFunction g_quadDstBlend;
 
 static void RenderEndQuads()
 {
@@ -148,6 +136,64 @@ static void RenderEndQuads()
         g_quadNumVertices = 0;
         g_quadNumIndices = 0;
     }
+}
+
+// Keep particle quad batches open across adjacent emitters sharing render state.
+void FxQuadBatchBegin()
+{
+    g_quadNumVertices = 0;
+    g_quadNumIndices = 0;
+    g_quadBatchOpen = true;
+    g_quadStateValid = false;
+}
+
+void FxQuadBatchEnd()
+{
+    RenderEndQuads();
+    g_quadBatchOpen = false;
+    g_quadStateValid = false;
+}
+
+static inline void RenderSetQuadState(bool8 alphaOn, RwBlendFunction srcBlend, RwBlendFunction dstBlend,
+                                      RwRaster *pRaster, RwMatrix *pMatrix, UInt32 rwFlags)
+{
+    if (g_quadStateValid && g_pRaster == pRaster && g_quadAlphaOn == alphaOn && g_quadSrcBlend == srcBlend &&
+        g_quadDstBlend == dstBlend && g_pMatrix == pMatrix && g_rwFlags == rwFlags)
+        return;
+
+    RenderEndQuads();
+
+    if (!g_quadStateValid || g_quadAlphaOn != alphaOn)
+    {
+        RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)(RwInt32)alphaOn);
+        g_quadAlphaOn = alphaOn;
+    }
+    if (!g_quadStateValid || g_quadSrcBlend != srcBlend)
+    {
+        RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)srcBlend);
+        g_quadSrcBlend = srcBlend;
+    }
+    if (!g_quadStateValid || g_quadDstBlend != dstBlend)
+    {
+        RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)dstBlend);
+        g_quadDstBlend = dstBlend;
+    }
+    if (!g_quadStateValid)
+    {
+        void *currRaster = NULL;
+        RwRenderStateGet(rwRENDERSTATETEXTURERASTER, &currRaster);
+        if (currRaster != pRaster)
+            RwRenderStateSet(rwRENDERSTATETEXTURERASTER, pRaster);
+    }
+    else if (g_pRaster != pRaster)
+    {
+        RwRenderStateSet(rwRENDERSTATETEXTURERASTER, pRaster);
+    }
+
+    g_pRaster = pRaster;
+    g_pMatrix = pMatrix;
+    g_rwFlags = rwFlags;
+    g_quadStateValid = true;
 }
 
 // Submit billboard quads as 4 indexed vertices instead of 6 duplicated vertices.
@@ -394,19 +440,9 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
         return;
     }
 
-    RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)(RwInt32)m_alphaOn);
-    if (m_alphaOn)
-    {
-        RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)g_blendFunctions[m_srcBlendId]);
-        RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)g_blendFunctions[m_dstBlendId]);
-    }
-    else
-    {
-        RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)g_blendFunctions[1]);
-        RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)g_blendFunctions[0]);
-    }
-
-    RenderBeginQuads(pRaster, NULL, rwIM3D_VERTEXUV);
+    const bool8 alphaOn = m_alphaOn != 0;
+    const RwBlendFunction srcBlend = alphaOn ? g_blendFunctions[m_srcBlendId] : g_blendFunctions[1];
+    const RwBlendFunction dstBlend = alphaOn ? g_blendFunctions[m_dstBlendId] : g_blendFunctions[0];
 
     RwMatrix *camMat = RwFrameGetMatrix(RwCameraGetFrame(camPtr));
     const RwV3d camRight = camMat->right;
@@ -786,12 +822,8 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
             pNewRaster = RwTextureGetRaster(m_texturePtr);
         }
 
-        if (pRaster != pNewRaster)
-        {
-            RenderEndQuads();
-            pRaster = pNewRaster;
-            RenderBeginQuads(pNewRaster, NULL, rwIM3D_VERTEXUV);
-        }
+        pRaster = pNewRaster;
+        RenderSetQuadState(alphaOn, srcBlend, dstBlend, pNewRaster, NULL, rwIM3D_VERTEXUV);
 
         RwV3d left, right, top, bottom;
         RwV3dScale(&top, &prtUp, renderInfo.size.y * renderInfo.spriteRect.x);
@@ -808,7 +840,11 @@ void FxEmitterBP_c::Render(RwCamera *camPtr, uint32 txdHashKey, float brightness
         prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
     }
 
-    RenderEndQuads();
+    if (!g_quadBatchOpen)
+    {
+        RenderEndQuads();
+        g_quadStateValid = false;
+    }
 }
 
 // The size update is Android's with brackets round the product. Each bracket is a node C2 gives a temporary, so it
@@ -831,12 +867,6 @@ void FxEmitterBP_c::RenderHeatHaze(RwCamera *camPtr, uint32 txdHashKey, float br
     {
         return;
     }
-
-    RwRenderStateSet(rwRENDERSTATEVERTEXALPHAENABLE, (void *)TRUE);
-    RwRenderStateSet(rwRENDERSTATESRCBLEND, (void *)rwBLENDSRCALPHA);
-    RwRenderStateSet(rwRENDERSTATEDESTBLEND, (void *)rwBLENDONE);
-
-    RenderBeginQuads(pRaster, NULL, rwIM3D_VERTEXUV);
 
     RwMatrix *camMat = RwFrameGetMatrix(RwCameraGetFrame(camPtr));
     const RwV3d camRight = camMat->right;
@@ -1038,12 +1068,8 @@ void FxEmitterBP_c::RenderHeatHaze(RwCamera *camPtr, uint32 txdHashKey, float br
             pNewRaster = RwTextureGetRaster(m_texturePtr);
         }
 
-        if (pRaster != pNewRaster)
-        {
-            RenderEndQuads();
-            pRaster = pNewRaster;
-            RenderBeginQuads(pRaster, NULL, rwIM3D_VERTEXUV);
-        }
+        pRaster = pNewRaster;
+        RenderSetQuadState(true, rwBLENDSRCALPHA, rwBLENDONE, pNewRaster, NULL, rwIM3D_VERTEXUV);
 
         RwV3d left, right, top, bottom;
         RwV3dScale(&top, &prtUp, renderInfo.size.y * renderInfo.spriteRect.x);
@@ -1060,7 +1086,11 @@ void FxEmitterBP_c::RenderHeatHaze(RwCamera *camPtr, uint32 txdHashKey, float br
         prtPtr = (FxEmitterPrt_c *)m_particleList.GetNext(prtPtr);
     }
 
-    RenderEndQuads();
+    if (!g_quadBatchOpen)
+    {
+        RenderEndQuads();
+        g_quadStateValid = false;
+    }
 }
 
 bool8 FxEmitterBP_c::UpdateParticle(float deltaTime, FxEmitterPrt_c *prtPtr)

@@ -78,6 +78,132 @@ struct PortTextOverride {
     const char *label;
 };
 
+struct PortScreenOverride {
+    int8 screen;
+    sMenuScreen page;
+};
+
+// Full 3DS menu screen definitions applied onto aScreensPC before startup reads the table.
+static const PortScreenOverride kScreenOverrides[] = {
+    {SCR_AUDIO,
+     {"FEH_AUD",
+      SCR_OPTIONS,
+      1,
+      {
+          {MENUOPT_SLIDER_MUSICVOLUME, "FEA_MUS", TI_OPTION, SCR_AUDIO, 0, 57, 90, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_SLIDER_SFXVOLUME, "FEA_SFX", TI_OPTION, SCR_AUDIO, 0, 57, 120, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_ONOFF_BASS, "FEA_BAS", TI_OPTION, SCR_AUDIO, 0, 57, 150, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_AUTO_RETUNE, "FEA_ART", TI_OPTION, SCR_AUDIO, 0, 57, 180, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_CHANNEL, "FEA_RSS", TI_OPTION, SCR_AUDIO, 0, 57, 216, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_JUMP, "FET_DEF", TI_ENTER, SCR_DEFAULT_AUDIO, 0, 320, 338, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_MAIN, 0, 320, 374, {MENU_ALIGN_CENTRE, 0}},
+      }}},
+    {SCR_DISPLAY,
+     {"3DS_DSH",
+      SCR_OPTIONS,
+      2,
+      {
+          {MENUOPT_SLIDER_BRIGHTNESS, "FED_BRI", TI_OPTION, SCR_DISPLAY, 0, 57, 88, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_3DS_BOTTOM_BRIGHTNESS, "3DS_BBR", TI_OPTION, SCR_DISPLAY, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_3DS_BOTTOM_SCREEN, "3DS_BOT", TI_OPTION, SCR_DISPLAY, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_3DS_TOP_HUD, "3DS_THU", TI_OPTION, SCR_DISPLAY, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_RADAR_MODE, "FED_RDR", TI_OPTION, SCR_DISPLAY, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_HUD_MODE, "FED_HUD", TI_OPTION, SCR_DISPLAY, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_ONOFF_SUBTITLES, "FED_SUB", TI_OPTION, SCR_DISPLAY, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_ONOFF_LEGEND, "MAP_LEG", TI_OPTION, SCR_DISPLAY, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_JUMP, "FET_DEF", TI_ENTER, SCR_DEFAULT_DISPLAY, 0, 320, 340, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_OPTIONS, 0, 320, 376, {MENU_ALIGN_CENTRE, 0}},
+      }}},
+    {SCR_DEFAULT_DISPLAY,
+     {"3DS_DSH",
+      SCR_DISPLAY,
+      8,
+      {
+          {MENU_SUBTITLE, "FED_RDP", TI_STRING, 0, 0, 0, 0, {0, 0}},
+          {MENUOPT_JUMP, "FEM_NO", TI_ENTER, SCR_DISPLAY, 0, 320, 235, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_DEFAULT, "FEM_YES", TI_ENTER, SCR_DISPLAY, 0, 320, 275, {MENU_ALIGN_CENTRE, 0}},
+      }}},
+    {SCR_DISPLAY_ADVANCED,
+     {"3DS_GFX",
+      SCR_OPTIONS,
+      3,
+      {
+          {MENUOPT_SLIDER_LOD, "FEM_LOD", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 57, 100, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_ONOFF_FRAME, "FEM_FRM", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_ONOFF_STEREO_3D, "3DS_S3D", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_3DS_TOP_2D, "3DS_T2D", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_FX_QUALITY, "FED_FXQ", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_ONOFF_FPS_COUNTER, "3DS_FPS", TI_OPTION, SCR_DISPLAY_ADVANCED, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_JUMP, "3DS_VFX", TI_ENTER, SCR_3DS_EFFECTS, 0, 0, 0, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_JUMP, "FET_DEF", TI_ENTER, SCR_DEFAULT_GRAPHICS, 0, 320, 336, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_OPTIONS, 0, 320, 374, {MENU_ALIGN_CENTRE, 0}},
+      }}},
+    {SCR_OPTIONS,
+     {"FET_OPT",
+      SCR_MAIN,
+      5,
+      {
+          {MENUOPT_JUMP, "FEO_CON", TI_ENTER, SCR_CONTROLLER_CONFIG_PC, 0, 235, 140, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_JUMP, "FEO_AUD", TI_ENTER, SCR_AUDIO, 0, 0, 0, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_JUMP, "3DS_DSH", TI_ENTER, SCR_DISPLAY, 0, 0, 0, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_JUMP, "3DS_GFX", TI_ENTER, SCR_DISPLAY_ADVANCED, 0, 0, 0, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_JUMP, "FEH_LAN", TI_ENTER, SCR_LANGUAGE, 0, 0, 0, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_UPDATE_OPEN, "3DS_UPD", TI_ENTER, SCR_UPDATE, 0, 0, 0, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_BACK, "FEDS_TB", TI_ENTER, 0, 0, 320, 382, {MENU_ALIGN_CENTRE, 0}},
+      }}},
+    {SCR_CONTROLLER_CONFIG_PC,
+     {"FET_CTL",
+      SCR_OPTIONS,
+      0,
+      {
+          {MENUOPT_JUMP, "3DS_VCT", TI_ENTER, SCR_REDEFINE_CHOICE, 0, 320, 156, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_JUMP, "FEJ_TIT", TI_ENTER, SCR_CONTROLLER_JOYPADSETTINGS, 0, 320, 192, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_JUMP, "FET_DEF", TI_ENTER, SCR_DEFAULT_CONTROLS, 0, 320, 248, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_BACK, "FEDS_TB", TI_ENTER, 0, 0, 320, 290, {MENU_ALIGN_CENTRE, 0}},
+      }}},
+    {SCR_REDEFINE_CHOICE,
+     {"FET_CTL",
+      SCR_CONTROLLER_CONFIG_PC,
+      0,
+      {
+          {MENUOPT_JUMP_CONTROLS_FOOT, "FET_CFT", TI_ENTER, SCR_CONTROLLER_REDEFINE, 0, 320, 184, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_JUMP_CONTROLS_CAR, "FET_CCR", TI_ENTER, SCR_CONTROLLER_REDEFINE, 0, 320, 222, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_CONTROLLER_CONFIG_PC, 0, 320, 278, {MENU_ALIGN_CENTRE, 0}},
+      }}},
+    {SCR_DEFAULT_GRAPHICS,
+     {"3DS_GFX",
+      SCR_DISPLAY_ADVANCED,
+      7,
+      {
+          {MENU_SUBTITLE, "FED_RDP", TI_STRING, 0, 0, 0, 0, {0, 0}},
+          {MENUOPT_JUMP, "FEM_NO", TI_ENTER, SCR_DISPLAY_ADVANCED, 0, 320, 235, {MENU_ALIGN_CENTRE, 0}},
+          {MENUOPT_DEFAULT, "FEM_YES", TI_ENTER, SCR_DISPLAY_ADVANCED, 0, 320, 275, {MENU_ALIGN_CENTRE, 0}},
+      }}},
+    {SCR_UPDATE,
+     {"3DS_UPT",
+      SCR_OPTIONS,
+      5,
+      {
+          {MENUOPT_NONE, "", TI_ENTER, 0, 0, 0, 0, {0, 0}},
+      }}},
+    {SCR_3DS_EFFECTS,
+     {"3DS_VFX",
+      SCR_DISPLAY_ADVANCED,
+      6,
+      {
+          {MENUOPT_ONOFF_BLOOM, "3DS_BLM", TI_OPTION, SCR_3DS_EFFECTS, 0, 57, 104, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_ONOFF_RT_SHADOW, "3DS_RTS", TI_OPTION, SCR_3DS_EFFECTS, 0, 57, 134, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_ONOFF_FRAG_LIGHT, "3DS_FGL", TI_OPTION, SCR_3DS_EFFECTS, 0, 57, 164, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_ONOFF_STENCIL_SHADOW, "3DS_STS", TI_OPTION, SCR_3DS_EFFECTS, 0, 57, 194, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_ONOFF_MATFX_ENV, "3DS_MFX", TI_OPTION, SCR_3DS_EFFECTS, 0, 57, 224, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_ONOFF_HQ_TEXTURES, "3DS_HQT", TI_OPTION, SCR_3DS_EFFECTS, 0, 57, 254, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_ONOFF_GPU_SKIN, "3DS_GSK", TI_OPTION, SCR_3DS_EFFECTS, 0, 57, 284, {MENU_ALIGN_LEFT, 0}},
+          {MENUOPT_BACK, "FEDS_TB", TI_ENTER, SCR_DISPLAY_ADVANCED, 0, 320, 360, {MENU_ALIGN_CENTRE, 0}},
+      }}},
+};
+
+bool gScreensInitialized = false;
+
 bool8 ReadVfxSetting(int8 *cached, const char *key, void (*sync)(bool), bool8 defaultOn = false)
 {
     if (*cached < 0)
@@ -441,8 +567,72 @@ void PortFrontendResetGraphicsDefaults()
     SetVfxGpuSkinning(true);
 }
 
+void PortFrontendInitScreens()
+{
+    if (gScreensInitialized)
+        return;
+    gScreensInitialized = true;
+
+    for (size_t i = 0; i < sizeof(kScreenOverrides) / sizeof(kScreenOverrides[0]); i++)
+        aScreensPC[kScreenOverrides[i].screen] = kScreenOverrides[i].page;
+
+    static const int8 kSlotScreens[] = {SCR_LOADGAME, SCR_DELETEGAME, SCR_SAVEGAMELIST};
+    for (size_t i = 0; i < sizeof(kSlotScreens) / sizeof(kSlotScreens[0]); i++)
+    {
+        sMenuScreen &screen = aScreensPC[kSlotScreens[i]];
+        for (int j = 0; j < 8; j++)
+            screen.m_aEntries[1 + j].m_nY = (int16)(140 + j * 26);
+        screen.m_aEntries[9].m_nX = 320;
+        screen.m_aEntries[9].m_nY = 382;
+    }
+
+    static const int8 kConfirmScreens[] = {
+        SCR_NEWGAME,       SCR_LOADMISSION,  SCR_SURETOLOAD,       SCR_SURETODELETE,
+        SCR_SAVEGAMEPROCEED, SCR_DEFAULT_AUDIO, SCR_DEFAULT_CONTROLS, SCR_QUIT,
+    };
+    for (size_t i = 0; i < sizeof(kConfirmScreens) / sizeof(kConfirmScreens[0]); i++)
+    {
+        sMenuScreen &screen = aScreensPC[kConfirmScreens[i]];
+        screen.m_aEntries[1].m_nY = 235;
+        screen.m_aEntries[2].m_nY = 275;
+    }
+
+    static const int8 kErrorScreens[] = {SCR_ERRORDELETING, SCR_ERRORSAVE_PC, SCR_ERROR_LOAD_CORRUPT};
+    for (size_t i = 0; i < sizeof(kErrorScreens) / sizeof(kErrorScreens[0]); i++)
+    {
+        sMenuEntry &entry = aScreensPC[kErrorScreens[i]].m_aEntries[1];
+        entry.m_nX = 320;
+        entry.m_nY = 240;
+        entry.m_Unknown10[0] = MENU_ALIGN_CENTRE;
+    }
+
+    aScreensPC[SCR_STATS].m_aEntries[8].m_nY = 382;
+    aScreensPC[SCR_GAME].m_aEntries[3].m_nX = 320;
+    aScreensPC[SCR_GAME].m_aEntries[3].m_nY = 382;
+    aScreensPC[SCR_GAME].m_aEntries[3].m_Unknown10[0] = MENU_ALIGN_CENTRE;
+    aScreensPC[SCR_BRIEF].m_aEntries[0].m_nY = 390;
+    aScreensPC[SCR_MAP].m_aEntries[0].m_nY = 390;
+    aScreensPC[SCR_MISSIONPACKLIST].m_aEntries[1].m_nY = 140;
+
+    aScreensPC[SCR_DEFAULT_AUDIO].m_nParentOption = 5;
+    aScreensPC[SCR_DEFAULT_CONTROLS].m_nParentOption = 2;
+    aScreensPC[SCR_CONTROLLER_JOYPADSETTINGS].m_nParentOption = 1;
+
+    aScreensPC[SCR_LANGUAGE].m_nParentScreen = SCR_OPTIONS;
+    aScreensPC[SCR_LANGUAGE].m_nParentOption = 4;
+    aScreensPC[SCR_LANGUAGE].m_aEntries[2].m_nX = 320;
+    aScreensPC[SCR_LANGUAGE].m_aEntries[2].m_nY = 382;
+    aScreensPC[SCR_LANGUAGE].m_aEntries[2].m_Unknown10[0] = MENU_ALIGN_CENTRE;
+
+    static const sMenuEntry kMainMenuUpdateEntry = {
+        MENUOPT_NONE, "3DS_UAV", TI_ENTER, SCR_UPDATE, 0, 0, 0, {MENU_ALIGN_CENTRE, 0},
+    };
+    aScreensPC[SCR_MAINMENU].m_aEntries[3] = kMainMenuUpdateEntry;
+}
+
 void PortFrontendOnLoadSettings(CMenuManager *menu)
 {
+    PortFrontendInitScreens();
     // Sync persisted frame limiter and stereoscopic 3D toggle to the renderer at startup.
     GetStereo3D();
     int32 frameLimit = GetFrameLimit();

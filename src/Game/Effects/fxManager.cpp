@@ -4,6 +4,9 @@
 #include "fxManager.h"
 #include "fx.h"
 #include "fxEmitter.h"
+// Particle quad batch pass lifecycle hooks defined in fxEmitter.cpp.
+extern void FxQuadBatchBegin();
+extern void FxQuadBatchEnd();
 // for MIN_HORIZONTAL_ACCEL: the original's file works it out at startup (84b630)
 #include "../Core/Camera.h"
 #include "../Core/KeyGen.h"
@@ -162,11 +165,15 @@ void FxManager_c::Render(RwCamera *camPtr, bool8 doHeatHaze)
 
     RwRenderStateSet(rwRENDERSTATEALPHATESTFUNCTIONREF, (void *)0);
 
+    FxQuadBatchBegin();
+
     FxSystemBP_c *fxSysBPPtr;
 
     for (fxSysBPPtr = (FxSystemBP_c *)m_fxSystemBPList.GetHead(); fxSysBPPtr;
          fxSysBPPtr = (FxSystemBP_c *)m_fxSystemBPList.GetNext(fxSysBPPtr))
         fxSysBPPtr->Render(camPtr, brightness, doHeatHaze);
+
+    FxQuadBatchEnd();
 
     RwRenderStateSet(rwRENDERSTATEZWRITEENABLE, (void *)TRUE);
     RwRenderStateSet(rwRENDERSTATEZTESTENABLE, (void *)TRUE);

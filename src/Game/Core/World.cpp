@@ -119,6 +119,9 @@ CPtrListSingleLink CWorld::ms_aLodPtrLists[NUM_LOD_SECTORS_X * NUM_LOD_SECTORS_Y
 CPtrListDoubleLink CWorld::ms_listMovingEntityPtrs;
 CPtrListDoubleLink CWorld::ms_listObjectsWithControlCode;
 CColPoint CWorld::m_aTempColPts[MAX_COLLISION_POINTS];
+#ifdef PLATFORM_3DS
+int32 CWorld::ms_nAttachedEntities;
+#endif
 
 // Accepted as the original's: class K, maintainer 2026-11-20 on #3296, a zero initialiser the original's .bss layout
 // requires (was FAKEMATCH #3382, which had it defined ahead of World.h). Android defines it here with no
@@ -170,6 +173,9 @@ void CWorld::Initialise()
     bSecondShift = false;
     pIgnoreEntity = NULL;
     fWeaponSpreadRate = 0.0f;
+#ifdef PLATFORM_3DS
+    ms_nAttachedEntities = 0;
+#endif
     CIplStore::Initialise();
 }
 
@@ -293,6 +299,9 @@ void CWorld::ShutDown()
 
     for (UInt32 i = 0; i < 2; i++)
         Players[i].PlayerPedData.DeAllocateData();
+#ifdef PLATFORM_3DS
+    ms_nAttachedEntities = 0;
+#endif
 }
 
 void CWorld::ClearForRestart()
@@ -2523,6 +2532,11 @@ void CWorld::Process()
 
 void CWorld::ProcessAttachedEntities()
 {
+#ifdef PLATFORM_3DS
+    if (ms_nAttachedEntities <= 0)
+        return;
+    int32 liveAttached = 0;
+#endif
 #if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
     unsigned attached = 0;
 #endif
@@ -2542,6 +2556,10 @@ void CWorld::ProcessAttachedEntities()
             pVehicle->PositionAttachedEntity();
             pVehicle->UpdateRwMatrix();
             pVehicle->UpdateRwFrame();
+#ifdef PLATFORM_3DS
+            if (pVehicle->m_pAttachToEntity)
+                liveAttached++;
+#endif
         }
     }
 
@@ -2565,9 +2583,17 @@ void CWorld::ProcessAttachedEntities()
             pObject->UpdateRwFrame();
 
             Add(pObject);
+#ifdef PLATFORM_3DS
+            if (pObject->m_pAttachToEntity)
+                liveAttached++;
+#endif
         }
     }
 
+#ifdef PLATFORM_3DS
+    // Reconcile the live count after processing so parent-reference clears cannot drift.
+    ms_nAttachedEntities = liveAttached;
+#endif
 #if defined(GTASA_3DS_COUNTERS) && defined(GTASA_3DS_UPDATE_STAGES)
     if (attached)
         PORT_UPDATE_ADD(PORT_UPDATE_COUNT_WORLD_ENTITIES, attached);

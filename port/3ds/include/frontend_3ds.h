@@ -65,6 +65,7 @@ void PortSetMenuTierScale(PortUiFrontendTier tier, bool useLangScale);
 void PortPrintFitInBox(float x, float y, char *text, PortUiFrontendTier tier, float maxWidth);
 
 // Dispatch hooks called from Frontend_PC.cpp.
+void PortFrontendInitScreens();
 void PortFrontendOnLoadSettings(CMenuManager *menu);
 bool PortFrontendHandleOption(CMenuManager *menu, uint8 action, int8 leftRight);
 void PortFrontendResetDisplayHudDefaults();
