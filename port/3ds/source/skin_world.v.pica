@@ -113,11 +113,11 @@ skinWorldStereoNoClamp:
 		; Diffuse light accumulation in r5
 		mov r5, szero
 		ifu directionals
+			mov r14.x, swrapScale
 			for lightLoop
 				; Soft half-Lambert wrap so shaded folds stay sculpted.
 				dp3 r8.x, lightDirection[aL], r4
-				mov r9.x, swrapScale
-				mad r8.x, r8.x, r9.x, swrapBias
+				mad r8.x, r8.x, r14.x, swrapBias
 				max r8.x, szero, r8.x
 				mov r9, lightColor[aL]
 				mad r5.xyz, r9.xyz, r8.xxx, r5.xyz

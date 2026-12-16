@@ -105,9 +105,9 @@ inline bool PortSkinDirtySpanTake(PortSkinDirtySpan &span, size_t *outOffset, si
 
 // Monotonic odd/even pause epoch handshake between Core 0 and Core 2.
 struct PortSkinPauseState {
-    volatile uint32_t pauseEpoch;
-    volatile uint32_t pausedEpoch;
-};
+    volatile uint32_t pauseEpoch __attribute__((aligned(32)));
+    volatile uint32_t pausedEpoch __attribute__((aligned(32)));
+} __attribute__((aligned(32)));
 
 inline void PortSkinPauseInit(PortSkinPauseState &state)
 {
@@ -176,6 +176,8 @@ bool PortSkinGpuEligible(RpAtomic *atomic, RpGeometry *geometry, RpSkin *skin);
 bool PortSkinPrepareCameraBones(RpAtomic *atomic, RpSkin *skin, const float viewRotation[3][3], const RwV3d &origin,
                                 int *outCount);
 void PortSkinGatherBatchBones(const RwUInt8 *boneMap, int boneCount, C3D_FVec *outRows);
+// Return monotonic generation tag for the most recently gathered GPU skin bone palette.
+uint32_t PortSkinBatchBonesGen(void);
 
 // Stop the Core 2 skinning worker and release its thread handle.
 void PortSkinShutdown(void);

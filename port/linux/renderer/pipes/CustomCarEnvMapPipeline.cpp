@@ -742,27 +742,67 @@ void CCustomCarEnvMapPipeline::CustomPipeRenderCB(RwResEntry *repEntry, void *ob
     }
 
     RwResEntry *batchEntry = PortVehiclePanelBatchGetRenderEntry(ctx.atomic);
+    const bool batchAlphaOnly = batchEntry && PortVehiclePanelBatchIsAlphaOnly();
+    int opaqueBegin = 0;
+    int opaqueEnd = 0;
+    int alphaBegin = 0;
+    int alphaEnd = 0;
     if (batchEntry)
     {
-        const RwInt32 batchMeshes = PortPipeGetNumMeshes(batchEntry);
-        for (RwInt32 mesh = 0; mesh < batchMeshes; mesh++)
-            RenderCustomCarMesh(batchEntry, ctx, mesh, flags);
+        PortVehiclePanelBatchGetMeshRanges(ctx.atomic, &opaqueBegin, &opaqueEnd, &alphaBegin, &alphaEnd);
+        for (RwInt32 mesh = opaqueBegin; mesh < opaqueEnd; mesh++)
+        {
+            if (PortVehiclePanelBatchBucketActive(batchEntry, (int)mesh))
+                RenderCustomCarMesh(batchEntry, ctx, mesh, flags);
+        }
     }
-#endif
 
-    RwInt32 numMeshes = PortPipeGetNumMeshes(repEntry);
-    for (RwInt32 mesh = 0; mesh < numMeshes; mesh++)
+    const bool drawRepEntry = !batchAlphaOnly && (!batchEntry || PortVehiclePanelBatchHasUnmergedMeshes(ctx.atomic));
+    const bool splitRepAlpha = drawRepEntry && alphaEnd > alphaBegin;
+    if (drawRepEntry)
     {
-#ifdef PLATFORM_3DS
-        if (PortVehiclePanelBatchShouldSkipMesh(ctx.atomic, (int)mesh))
-            continue;
-#endif
-        RenderCustomCarMesh(repEntry, ctx, mesh, flags);
+        RwInt32 numMeshes = PortPipeGetNumMeshes(repEntry);
+        for (RwInt32 mesh = 0; mesh < numMeshes; mesh++)
+        {
+            if (PortVehiclePanelBatchShouldSkipMesh(ctx.atomic, (int)mesh))
+                continue;
+            if (splitRepAlpha)
+            {
+                RpMaterial *repMat = PortPipeGetMeshMaterial(repEntry, mesh);
+                if (!repMat || repMat->color.alpha != 255)
+                    continue;
+            }
+            RenderCustomCarMesh(repEntry, ctx, mesh, flags);
+        }
+    }
+    if (batchEntry && alphaEnd > alphaBegin)
+    {
+        for (RwInt32 mesh = alphaBegin; mesh < alphaEnd; mesh++)
+        {
+            if (PortVehiclePanelBatchBucketActive(batchEntry, (int)mesh))
+                RenderCustomCarMesh(batchEntry, ctx, mesh, flags);
+        }
+    }
+    if (splitRepAlpha)
+    {
+        RwInt32 numMeshes = PortPipeGetNumMeshes(repEntry);
+        for (RwInt32 mesh = 0; mesh < numMeshes; mesh++)
+        {
+            if (PortVehiclePanelBatchShouldSkipMesh(ctx.atomic, (int)mesh))
+                continue;
+            RpMaterial *repMat = PortPipeGetMeshMaterial(repEntry, mesh);
+            if (!repMat || repMat->color.alpha == 255)
+                continue;
+            RenderCustomCarMesh(repEntry, ctx, mesh, flags);
+        }
     }
 
-#ifdef PLATFORM_3DS
     if (ctx.passActive)
         PortVehiclePipeClearPass(&ctx.passActive);
+#else
+    RwInt32 numMeshes = PortPipeGetNumMeshes(repEntry);
+    for (RwInt32 mesh = 0; mesh < numMeshes; mesh++)
+        RenderCustomCarMesh(repEntry, ctx, mesh, flags);
 #endif
 }
 
@@ -789,6 +829,9 @@ RwBool CCustomCarEnvMapPipeline::CreatePipe()
     m_gEnvMapPipeMatDataPool = new CustomEnvMapPipeMaterialDataPool(NUM_ENVMAP_PIPE_MATERIAL_DATA, "CustomEnvMapPipeMatDataPool");
     m_gEnvMapPipeAtmDataPool = new CustomEnvMapPipeAtomicDataPool(NUM_ENVMAP_PIPE_ATOMIC_DATA, "CustomEnvMapPipeAtmDataPool");
     m_gSpecMapPipeMatDataPool = new CustomSpecMapPipeMaterialDataPool(NUM_SPECMAP_PIPE_MATERIAL_DATA, "CustomSpecMapPipeMaterialDataPool");
+#ifdef PLATFORM_3DS
+    PortVehiclePanelBatchInitMaterialRegistry();
+#endif
 
     return TRUE;
 }

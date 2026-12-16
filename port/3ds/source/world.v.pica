@@ -11,7 +11,7 @@
 ; - texcoord2: vehicle environment map texture coordinates
 ; Select per-vertex object transform rows via normal w byte:
 ; - normal w byte: first row, 0 for one object
-; - wheel set copies: 0, 7 .. 35, reading modelview and wheelRows
+; - wheel set copies: 0, 6 .. 30, reading modelview and wheelRows
 
 ; Assembled with im2d.v.pica into one shader binary
 ; - procedure names are global across the files
@@ -19,12 +19,12 @@
 .fvec projection[4]
 ; Packed stereo shift: (stereoX, stereoY, signedMaxPopFactor, eyeSign).
 .fvec stereoParams
-.fvec modelview[4]
+.fvec modelview[3]
 ; Object to world rotation, for normals
 .fvec normalMatrix[3]
-; Matrix rows for batched wheels 2 through 6, seven rows each:
+; Matrix rows for batched wheels 2 through 6, six rows each:
 ; - follows normalMatrix so wheel 1 shares modelview/normalMatrix at index zero
-.fvec wheelRows[35]
+.fvec wheelRows[30]
 ; Object-to-camera inverse-transpose rows for normal transformation.
 .fvec cameraNormalMatrix[3]
 ; World direction toward each light
@@ -88,6 +88,9 @@
 .alias envLow envConstants.xyxy
 .alias envBias envConstants.zzzz
 .alias envFloor envConstants.wwww
+.constf worldClamp(-256.0, 256.0, 0.0, 0.0)
+.alias envMin worldClamp.xxxx
+.alias envMax worldClamp.yyyy
 
 .out outpos position
 .out outclr color
@@ -111,7 +114,7 @@
 	dp4 r1.x, modelview[a0.x+0], r0
 	dp4 r1.y, modelview[a0.x+1], r0
 	dp4 r1.z, modelview[a0.x+2], r0
-	dp4 r1.w, modelview[a0.x+3], r0
+	mov r1.w, wone
 	dp4 r2.x, projection[0], r1
 	dp4 r2.y, projection[1], r1
 	dp4 r2.z, projection[2], r1
@@ -143,14 +146,15 @@ worldStereoNoClamp:
 	.end
 
 	ifu lit
+		; Scale packed vertex normal once for directional, local, and camera-normal paths.
+		mul r15, normalScale, innormal
 		; Directional sum in r5
 		mov r5, wzero
 		ifu directionals
 			; World normal, normalized, in r6
-			mul r7, normalScale, innormal
-			dp3 r6.x, normalMatrix[a0.x+0], r7
-			dp3 r6.y, normalMatrix[a0.x+1], r7
-			dp3 r6.z, normalMatrix[a0.x+2], r7
+			dp3 r6.x, normalMatrix[a0.x+0], r15
+			dp3 r6.y, normalMatrix[a0.x+1], r15
+			dp3 r6.z, normalMatrix[a0.x+2], r15
 			dp3 r8.x, r6.xyz, r6.xyz
 			; Clamp squared normal length above floor before inverse square root.
 			max r8.x, envFloor, r8.x
@@ -165,10 +169,9 @@ worldStereoNoClamp:
 		.end
 		ifu locals
 			; Camera normal, inverse-transpose rows
-			mul r7, normalScale, innormal
-			dp3 r4.x, cameraNormalMatrix[0], r7
-			dp3 r4.y, cameraNormalMatrix[1], r7
-			dp3 r4.z, cameraNormalMatrix[2], r7
+			dp3 r4.x, cameraNormalMatrix[0], r15
+			dp3 r4.y, cameraNormalMatrix[1], r15
+			dp3 r4.z, cameraNormalMatrix[2], r15
 			dp3 r8.x, r4.xyz, r4.xyz
 			max r8.x, envFloor, r8.x
 			rsq r8.x, r8.x
@@ -183,7 +186,6 @@ worldStereoNoClamp:
 				mov r11.x, r8.x
 				dp3 r9.x, r4.xyz, r7.xyz
 				max r9.x, wzero, -r9.x
-				mov r10, localPosition[aL]
 				add r8.x, r8.x, -r10.w
 				max r8.x, wzero, r8.x
 				mul r9.x, r9.x, r8.x
@@ -211,6 +213,9 @@ worldStereoNoClamp:
 		min r3, wone, r3
 	.else
 		mul r3, materialColor, r3
+		ifu cameraNormal
+			mul r15, normalScale, innormal
+		.end
 	.end
 
 	; Fog amount: view depth, scaled and offset
@@ -222,10 +227,9 @@ worldStereoNoClamp:
 
 	; Compute normalized camera-space normal in r4 for environment or specular.
 	ifu cameraNormal
-		mul r7, normalScale, innormal
-		dp3 r4.x, modelview[a0.x+0], r7
-		dp3 r4.y, modelview[a0.x+1], r7
-		dp3 r4.z, modelview[a0.x+2], r7
+		dp3 r4.x, modelview[a0.x+0], r15
+		dp3 r4.y, modelview[a0.x+1], r15
+		dp3 r4.z, modelview[a0.x+2], r15
 		dp3 r8.x, r4.xyz, r4.xyz
 		max r8.x, envFloor, r8.x
 		rsq r8.x, r8.x
@@ -252,12 +256,8 @@ worldStereoNoClamp:
 		; Projected: divide by w, clamped
 		rcp r14.x, r14.x
 		mul r13.xy, r13.xy, r14.xx
-		mov r14.z, envBias
-		add r14.z, r14.z, r14.z
-		add r14.z, r14.z, r14.z
-		add r14.z, r14.z, r14.z
-		min r13.xy, -r14.zz, r13.xy
-		max r13.xy, r14.zz, r13.xy
+		min r13.xy, envMax, r13.xy
+		max r13.xy, envMin, r13.xy
 	.end
 
 	; Specular, added to the vertex colour

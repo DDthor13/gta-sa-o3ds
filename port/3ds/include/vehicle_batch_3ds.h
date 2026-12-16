@@ -6,6 +6,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "world_layout_3ds.h"
+
 // Eligibility, material grouping, and geometry transform helpers for vehicle panel batching.
 
 #define PORT_VEH_TYPE_CAR 0
@@ -71,6 +73,9 @@
 #define PORT_VEH_PASS_ENVMAP1 0x01u
 #define PORT_VEH_PASS_ENVMAP2 0x02u
 #define PORT_VEH_PASS_SPECMAP 0x04u
+
+// Keep uniform packed position scale above the shader normal floor for reflections and specular.
+#define PORT_VEH_BATCH_MIN_POS_SCALE (1.0f / 512.0f)
 
 enum PortVehicleMatPaintRole {
     PORT_VEH_PAINT_NONE = 0,
@@ -331,9 +336,9 @@ inline PortVehicleBatchMaterialKey PortVehicleBatchMakeMaterialKey(
     }
 
     if (paintRole == PORT_VEH_PAINT_NONE) {
-        key.effectiveColor = baseColorRGBA | 0xFF000000u;
+        key.effectiveColor = baseColorRGBA;
     } else {
-        key.effectiveColor = 0xFF000000u | (uint32_t)paintRole;
+        key.effectiveColor = (baseColorRGBA & 0xFF000000u) | (uint32_t)paintRole;
     }
 
     if (activePass & (PORT_VEH_PASS_ENVMAP1 | PORT_VEH_PASS_ENVMAP2)) {
@@ -361,9 +366,30 @@ inline bool PortVehicleBatchMaterialKeyEqual(const PortVehicleBatchMaterialKey &
     return memcmp(&a, &b, sizeof(a)) == 0;
 }
 
+inline uint8_t PortVehicleBatchColorAlpha(uint32_t rgba)
+{
+    return (uint8_t)(rgba >> 24);
+}
+
 inline bool PortVehicleBatchCanMergeMesh(const PortVehicleBatchMeshInput &mesh, uint32_t chassisGeomFlags)
 {
     if (!mesh.opaque)
+        return false;
+    if (!PortVehicleBatchGeomFlagsCompatible(mesh.geomFlags, chassisGeomFlags))
+        return false;
+    if ((mesh.key.passMask & PORT_VEH_PASS_ENVMAP2) &&
+        ((mesh.geomFlags & PORT_VEH_BATCH_GEOM_FLAG_TEXTURED2) !=
+         (chassisGeomFlags & PORT_VEH_BATCH_GEOM_FLAG_TEXTURED2)))
+        return false;
+    return true;
+}
+
+inline bool PortVehicleBatchCanMergeAlphaMesh(const PortVehicleBatchMeshInput &mesh, uint32_t chassisGeomFlags)
+{
+    if (mesh.opaque)
+        return false;
+    const uint8_t alpha = PortVehicleBatchColorAlpha(mesh.key.effectiveColor);
+    if (alpha == 0u || alpha == 255u)
         return false;
     if (!PortVehicleBatchGeomFlagsCompatible(mesh.geomFlags, chassisGeomFlags))
         return false;
@@ -402,6 +428,126 @@ inline int PortVehicleBatchPlanGroups(const PortVehicleBatchMeshInput *meshes, i
         outGroups[found].totalTriangles += meshes[i].numTriangles;
     }
     return numGroups;
+}
+
+inline int PortVehicleBatchPlanAlphaGroups(const PortVehicleBatchMeshInput *meshes, int numMeshes,
+                                           uint32_t chassisGeomFlags, int *outGroupForMesh,
+                                           PortVehicleBatchGroupPlan *outGroups, int maxGroups)
+{
+    int numGroups = 0;
+    for (int i = 0; i < numMeshes; i++) {
+        outGroupForMesh[i] = -1;
+        if (!PortVehicleBatchCanMergeAlphaMesh(meshes[i], chassisGeomFlags))
+            continue;
+        int found = -1;
+        for (int g = 0; g < numGroups; g++) {
+            if (PortVehicleBatchMaterialKeyEqual(outGroups[g].key, meshes[i].key)) {
+                found = g;
+                break;
+            }
+        }
+        if (found < 0) {
+            if (numGroups >= maxGroups)
+                return -1;
+            found = numGroups++;
+            outGroups[found].repMeshIndex = i;
+            outGroups[found].totalTriangles = 0;
+            outGroups[found].key = meshes[i].key;
+        }
+        outGroupForMesh[i] = found;
+        outGroups[found].totalTriangles += meshes[i].numTriangles;
+    }
+    return numGroups;
+}
+
+inline bool PortVehicleBatchGroupKeyLess(const PortVehicleBatchMaterialKey &a, uint32_t origA,
+                                         const PortVehicleBatchMaterialKey &b, uint32_t origB)
+{
+    if (a.passMask != b.passMask)
+        return a.passMask < b.passMask;
+    if (a.envTexturePtr != b.envTexturePtr)
+        return a.envTexturePtr < b.envTexturePtr;
+    if (a.texturePtr != b.texturePtr)
+        return a.texturePtr < b.texturePtr;
+    return origA < origB;
+}
+
+inline uint32_t PortVehicleBatchComputeAlphaMask(uint32_t activeOpaqueMask, uint32_t dontRenderAlphaMask)
+{
+    return activeOpaqueMask & ~dontRenderAlphaMask;
+}
+
+inline bool PortVehicleBatchShouldSkipPanelAtomic(uint32_t panelBit, uint32_t activeOpaqueMask,
+                                                  uint32_t activeAlphaMask, bool hasUnmergedMeshes,
+                                                  bool hasMergedAlpha)
+{
+    if ((activeOpaqueMask & panelBit) == 0u || hasUnmergedMeshes)
+        return false;
+    if (hasMergedAlpha && (activeAlphaMask & panelBit) == 0u)
+        return false;
+    return true;
+}
+
+inline bool PortVehicleBatchFinalizePackBounds(const float minP[3], const float maxP[3], bool hasUV,
+                                               const float minU[2], const float maxU[2], PortWorldPackTransform *out)
+{
+    PortWorldPackIdentity(out);
+    const float MAX_POS_HALF = 512.0f;
+    const float MAX_UV_HALF = 256.0f;
+    const float INV_SHORT = 1.0f / 32767.0f;
+
+    float uniformScale = PORT_VEH_BATCH_MIN_POS_SCALE;
+    for (int a = 0; a < 3; a++) {
+        if (!PortWorldPackFinite(minP[a]) || !PortWorldPackFinite(maxP[a]) || maxP[a] < minP[a])
+            return false;
+        const float half = 0.5f * (maxP[a] - minP[a]);
+        if (!PortWorldPackFinite(half) || half > MAX_POS_HALF)
+            return false;
+        out->posOffset[a] = 0.5f * (minP[a] + maxP[a]);
+        const float axisScale = half * INV_SHORT;
+        if (axisScale > uniformScale)
+            uniformScale = axisScale;
+    }
+    out->posScale[0] = uniformScale;
+    out->posScale[1] = uniformScale;
+    out->posScale[2] = uniformScale;
+
+    if (hasUV) {
+        for (int a = 0; a < 2; a++) {
+            if (!PortWorldPackFinite(minU[a]) || !PortWorldPackFinite(maxU[a]) || maxU[a] < minU[a]) {
+                PortWorldPackIdentity(out);
+                return false;
+            }
+            const float half = 0.5f * (maxU[a] - minU[a]);
+            if (!PortWorldPackFinite(half) || half > MAX_UV_HALF) {
+                PortWorldPackIdentity(out);
+                return false;
+            }
+            out->uvOffset[a] = 0.5f * (minU[a] + maxU[a]);
+            out->uvScale[a] = half > 0.0f ? half * INV_SHORT : 0.0f;
+        }
+    } else {
+        out->uvOffset[0] = out->uvOffset[1] = 0.0f;
+        out->uvScale[0] = out->uvScale[1] = 0.0f;
+    }
+    out->packed = true;
+    return true;
+}
+
+inline bool PortVehicleBatchComputePackBounds(const float *positions, unsigned posStrideFloats, const float *texCoords,
+                                              unsigned uvStrideFloats, uint32_t count, PortWorldPackTransform *out)
+{
+    if (!PortWorldPackBounds(positions, posStrideFloats, texCoords, uvStrideFloats, count, out))
+        return false;
+    float uniformScale = PORT_VEH_BATCH_MIN_POS_SCALE;
+    for (int a = 0; a < 3; a++) {
+        if (out->posScale[a] > uniformScale)
+            uniformScale = out->posScale[a];
+    }
+    out->posScale[0] = uniformScale;
+    out->posScale[1] = uniformScale;
+    out->posScale[2] = uniformScale;
+    return true;
 }
 
 inline float PortVehicleBatchMatrixDeterminant3x3(const float m[4][3])
@@ -467,7 +613,17 @@ void PortVehiclePanelBatchEnd();
 bool PortVehiclePanelBatchIsActive();
 bool PortVehiclePanelBatchSkipAtomic(RpAtomic *atomic);
 RwResEntry *PortVehiclePanelBatchGetRenderEntry(RpAtomic *atomic);
+void PortVehiclePanelBatchGetMeshRanges(RpAtomic *atomic, int *outOpaqueBegin, int *outOpaqueEnd, int *outAlphaBegin,
+                                        int *outAlphaEnd);
+bool PortVehiclePanelBatchBucketActive(RwResEntry *batchEntry, int mesh);
+bool PortVehiclePanelBatchHasUnmergedMeshes(RpAtomic *atomic);
+bool PortVehiclePanelBatchHasDeferredAlpha(RpAtomic *atomic);
+void PortVehiclePanelBatchSetDeferAlpha(bool defer);
+void PortVehiclePanelBatchBeginAlphaOnly();
+void PortVehiclePanelBatchEndAlphaOnly();
+bool PortVehiclePanelBatchIsAlphaOnly();
 bool PortVehiclePanelBatchShouldSkipMesh(RpAtomic *atomic, int mesh);
+void PortVehiclePanelBatchInitMaterialRegistry();
 void PortVehiclePanelBatchRegisterMaterial(RpMaterial *material, uint8_t paintRole, uint8_t texRole,
                                            uint8_t basePassMask, uint32_t baseColorRGBA, float baseAmbient,
                                            float baseDiffuse, RwTexture *baseTexture);

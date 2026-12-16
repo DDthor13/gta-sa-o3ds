@@ -21,9 +21,9 @@ void CheckConstants()
 {
     CHECK(PORT_VRAM_TEX_RESERVE_BYTES == 2048u * 1024u);
     CHECK(PORT_VRAM_TEX_CAP_BYTES == 2560u * 1024u);
-    CHECK(PORT_VRAM_TEX_MIN_SINGLE_BYTES == 16384u);
+    CHECK(PORT_VRAM_TEX_MIN_SINGLE_BYTES == 8192u);
     CHECK(PORT_VRAM_TEX_MAX_SINGLE_BYTES == 131072u);
-    CHECK(PORT_VRAM_TEX_PROMOTE_HITS == 90u);
+    CHECK(PORT_VRAM_TEX_PROMOTE_HITS == 30u);
     CHECK(PORT_VRAM_TEX_PROMOTE_PER_FRAME == 4u);
     CHECK(PORT_VRAM_TEX_STALE_FRAMES == 600u);
     CHECK(PORT_VRAM_TEX_EVICT_PER_FRAME == 2u);
@@ -35,13 +35,14 @@ void CheckPromotionPolicy()
     const size_t okBytes = 43696u;
     const size_t okFree = PORT_VRAM_TEX_RESERVE_BYTES + okBytes;
 
-    // Candidate size eligibility enforces 16 KiB floor, 16-byte alignment, and 128 KiB cap.
+    // Candidate size eligibility enforces 8 KiB floor, 16-byte alignment, and 128 KiB cap.
     CHECK(!PortVramTexCandidateEligible(0u));
     CHECK(!PortVramTexCandidateEligible(16u));
     CHECK(!PortVramTexCandidateEligible(4096u));
     CHECK(!PortVramTexCandidateEligible(PORT_VRAM_TEX_MIN_SINGLE_BYTES - 16u));
     CHECK(!PortVramTexCandidateEligible(PORT_VRAM_TEX_MIN_SINGLE_BYTES + 8u));
     CHECK(PortVramTexCandidateEligible(PORT_VRAM_TEX_MIN_SINGLE_BYTES));
+    CHECK(PortVramTexCandidateEligible(10912u));
     CHECK(PortVramTexCandidateEligible(okBytes));
     CHECK(PortVramTexCandidateEligible(PORT_VRAM_TEX_MAX_SINGLE_BYTES));
     CHECK(!PortVramTexCandidateEligible(PORT_VRAM_TEX_MAX_SINGLE_BYTES + 16u));
@@ -113,7 +114,7 @@ void CheckPerFrameDedup()
     CHECK(hits == 1u);
     CHECK(!PortVramTexShouldPromote(true, true, false, false, false, false, false, okBytes, hits, okFree, 0u));
 
-    // Distinct visible frames reach promotion only at the 90-frame threshold.
+    // Distinct visible frames reach promotion only at the 30-frame threshold.
     for (uint32_t frame = 2u; frame < PORT_VRAM_TEX_PROMOTE_HITS; frame++) {
         hits = PortVramTexNextFrameHits(lastFrame, hits, frame);
         lastFrame = frame;

@@ -12,7 +12,7 @@
 ; Assembled with world.v.pica into one shader binary
 ; - same-named uniforms share registers
 .fvec projection[4]
-.fvec modelview[4]
+.fvec modelview[3]
 .fvec materialColor
 ; Packed 16-bit UV scale (xy) and offset (zw) transform.
 .fvec uvTransform
@@ -45,7 +45,7 @@
 	dp4 r1.x, modelview[a0.x+0], r0
 	dp4 r1.y, modelview[a0.x+1], r0
 	dp4 r1.z, modelview[a0.x+2], r0
-	dp4 r1.w, modelview[a0.x+3], r0
+	mov r1.w, sone
 	dp4 r2.x, projection[0], r1
 	dp4 r2.y, projection[1], r1
 	dp4 r2.z, projection[2], r1

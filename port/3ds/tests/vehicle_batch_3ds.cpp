@@ -468,13 +468,7 @@ struct TestSortableGroup {
 
 static bool TestPanelGroupLess(const TestSortableGroup &a, const TestSortableGroup &b)
 {
-    if (a.plan.key.passMask != b.plan.key.passMask)
-        return a.plan.key.passMask < b.plan.key.passMask;
-    if (a.plan.key.envTexturePtr != b.plan.key.envTexturePtr)
-        return a.plan.key.envTexturePtr < b.plan.key.envTexturePtr;
-    if (a.plan.key.texturePtr != b.plan.key.texturePtr)
-        return a.plan.key.texturePtr < b.plan.key.texturePtr;
-    return a.originalIndex < b.originalIndex;
+    return PortVehicleBatchGroupKeyLess(a.plan.key, (uint32_t)a.originalIndex, b.plan.key, (uint32_t)b.originalIndex);
 }
 
 static void TestGroupSortOrder()
@@ -593,6 +587,231 @@ static void TestGroupSortOrder()
     CHECK(oldToNew[3] < oldToNew[8]);
 }
 
+static void TestPacked24BoundsAndQuantization()
+{
+    // Typical vehicle bounds in chassis space (2.2 m wide, 4.8 m long, 1.8 m tall).
+    const float carPos[8 * 3] = {
+        -1.1f, -2.4f, -0.7f,  1.1f, -2.4f, -0.7f, -1.1f, 2.4f, -0.7f, 1.1f, 2.4f, -0.7f,
+        -0.9f, -1.5f,  1.1f,  0.9f, -1.5f,  1.1f, -0.9f, 1.5f,  1.1f, 0.9f, 1.5f,  1.1f,
+    };
+    const float carUv[8 * 2] = {
+        0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f,
+        0.25f, 0.1f, 0.75f, 0.1f, 0.25f, 0.9f, 0.75f, 0.9f,
+    };
+
+    PortWorldPackTransform pack;
+    CHECK(PortVehicleBatchComputePackBounds(carPos, 3, carUv, 2, 8, &pack));
+    CHECK(pack.packed);
+    // Position scale stays uniform across all axes and above the shader cameraNormal floor.
+    CHECK(pack.posScale[0] == pack.posScale[1] && pack.posScale[1] == pack.posScale[2]);
+    CHECK(pack.posScale[0] >= PORT_VEH_BATCH_MIN_POS_SCALE);
+    CHECK(pack.posScale[0] * pack.posScale[0] > 1e-6f);
+
+    for (int i = 0; i < 8; i++) {
+        for (int a = 0; a < 3; a++) {
+            const int16_t q = PortWorldPackShort(carPos[i * 3 + a], pack.posOffset[a], pack.posScale[a]);
+            const float recon = pack.posOffset[a] + (float)q * pack.posScale[a];
+            const float err = fabsf(recon - carPos[i * 3 + a]);
+            CHECK(err <= 0.5f * pack.posScale[a] + 1e-5f);
+            CHECK(err < 0.001f);
+        }
+        for (int a = 0; a < 2; a++) {
+            const int16_t q = PortWorldPackShort(carUv[i * 2 + a], pack.uvOffset[a], pack.uvScale[a]);
+            const float recon = pack.uvOffset[a] + (float)q * pack.uvScale[a];
+            CHECK(fabsf(recon - carUv[i * 2 + a]) < 1e-4f);
+        }
+    }
+
+    // Streaming finalize helper matches array-based computation identically.
+    const float minP[3] = {-1.1f, -2.4f, -0.7f};
+    const float maxP[3] = {1.1f, 2.4f, 1.1f};
+    const float minU[2] = {0.0f, 0.0f};
+    const float maxU[2] = {1.0f, 1.0f};
+    PortWorldPackTransform streamed;
+    CHECK(PortVehicleBatchFinalizePackBounds(minP, maxP, true, minU, maxU, &streamed));
+    CHECK(memcmp(&pack, &streamed, sizeof(pack)) == 0);
+
+    // Large craft exceeding 64 m half-extent scales uniformly above the floor without clamping.
+    const float bigPos[2 * 3] = {-80.0f, -12.0f, -4.0f, 80.0f, 12.0f, 4.0f};
+    PortWorldPackTransform bigPack;
+    CHECK(PortVehicleBatchComputePackBounds(bigPos, 3, NULL, 0, 2, &bigPack));
+    CHECK(bigPack.packed);
+    CHECK(bigPack.posScale[0] == bigPack.posScale[1] && bigPack.posScale[1] == bigPack.posScale[2]);
+    CHECK(bigPack.posScale[0] > PORT_VEH_BATCH_MIN_POS_SCALE);
+    CHECK(bigPack.uvScale[0] == 0.0f && bigPack.uvScale[1] == 0.0f);
+    CHECK(PortWorldPackShort(80.0f, bigPack.posOffset[0], bigPack.posScale[0]) == 32767);
+    CHECK(PortWorldPackShort(-80.0f, bigPack.posOffset[0], bigPack.posScale[0]) == -32767);
+
+    // Flat Z-plane retains non-zero uniform scale so camera-space normals are never collapsed.
+    const float flatPos[2 * 3] = {-1.0f, -2.0f, 0.5f, 1.0f, 2.0f, 0.5f};
+    PortWorldPackTransform flatPack;
+    CHECK(PortVehicleBatchComputePackBounds(flatPos, 3, NULL, 0, 2, &flatPack));
+    CHECK(flatPack.packed);
+    CHECK(flatPack.posScale[2] == PORT_VEH_BATCH_MIN_POS_SCALE);
+    CHECK(PortWorldPackShort(0.5f, flatPack.posOffset[2], flatPack.posScale[2]) == 0);
+
+    // Bounds overflow or non-finite values fall back cleanly to unpacked FLOAT_5 identity.
+    const float overflowPos[2 * 3] = {-600.0f, 0.0f, 0.0f, 600.0f, 0.0f, 0.0f};
+    PortWorldPackTransform fallback;
+    CHECK(!PortVehicleBatchComputePackBounds(overflowPos, 3, NULL, 0, 2, &fallback));
+    CHECK(!fallback.packed && fallback.posScale[0] == 1.0f && fallback.posOffset[0] == 0.0f);
+
+    const float overflowUv[2 * 2] = {-300.0f, 0.0f, 300.0f, 0.0f};
+    CHECK(!PortVehicleBatchComputePackBounds(flatPos, 3, overflowUv, 2, 2, &fallback));
+    CHECK(!fallback.packed && fallback.uvScale[0] == 1.0f);
+
+    const float badMin[3] = {1.0f, 0.0f, 0.0f};
+    const float badMax[3] = {-1.0f, 0.0f, 0.0f};
+    CHECK(!PortVehicleBatchFinalizePackBounds(badMin, badMax, false, minU, maxU, &fallback));
+    CHECK(!fallback.packed);
+}
+
+static void TestWindowAlphaBatchingAndInvalidation()
+{
+    const uint32_t chassisFlags = 0xFCu;
+    const uintptr_t glassTex = 0xA000u;
+    const uintptr_t envTex = 0xB000u;
+
+    // Distinct alpha values and opaque vs translucent colors remain distinct material keys.
+    const PortVehicleBatchMaterialKey glass120 = PortVehicleBatchMakeMaterialKey(
+        glassTex, glassTex, envTex, 0u, 0x78C8C8C8u, chassisFlags, 0.5f, 1.0f, 0.0f, PORT_VEH_PAINT_NONE,
+        PORT_VEH_TEX_REGULAR, PORT_VEH_PASS_ENVMAP1, 16, 16, 8, 8, 128);
+    const PortVehicleBatchMaterialKey glass120OtherPanel = PortVehicleBatchMakeMaterialKey(
+        glassTex, glassTex, envTex, 0u, 0x78C8C8C8u, chassisFlags, 0.5f, 1.0f, 0.0f, PORT_VEH_PAINT_NONE,
+        PORT_VEH_TEX_REGULAR, PORT_VEH_PASS_ENVMAP1, 16, 16, 8, 8, 128);
+    const PortVehicleBatchMaterialKey glass144 = PortVehicleBatchMakeMaterialKey(
+        glassTex, glassTex, envTex, 0u, 0x90C8C8C8u, chassisFlags, 0.5f, 1.0f, 0.0f, PORT_VEH_PAINT_NONE,
+        PORT_VEH_TEX_REGULAR, PORT_VEH_PASS_ENVMAP1, 16, 16, 8, 8, 128);
+    const PortVehicleBatchMaterialKey opaqueBody = PortVehicleBatchMakeMaterialKey(
+        glassTex, glassTex, envTex, 0u, 0xFFC8C8C8u, chassisFlags, 0.5f, 1.0f, 0.0f, PORT_VEH_PAINT_NONE,
+        PORT_VEH_TEX_REGULAR, PORT_VEH_PASS_ENVMAP1, 16, 16, 8, 8, 128);
+    const PortVehicleBatchMaterialKey invisibleGlass = PortVehicleBatchMakeMaterialKey(
+        glassTex, glassTex, envTex, 0u, 0x00C8C8C8u, chassisFlags, 0.5f, 1.0f, 0.0f, PORT_VEH_PAINT_NONE,
+        PORT_VEH_TEX_REGULAR, PORT_VEH_PASS_ENVMAP1, 16, 16, 8, 8, 128);
+
+    CHECK(PortVehicleBatchColorAlpha(glass120.effectiveColor) == 0x78u);
+    CHECK(PortVehicleBatchColorAlpha(glass144.effectiveColor) == 0x90u);
+    CHECK(PortVehicleBatchMaterialKeyEqual(glass120, glass120OtherPanel));
+    CHECK(!PortVehicleBatchMaterialKeyEqual(glass120, glass144));
+    CHECK(!PortVehicleBatchMaterialKeyEqual(glass120, opaqueBody));
+
+    // Plan alpha groups across chassis glass, 4 closed door windows, windscreen, and unmergeable meshes.
+    PortVehicleBatchMeshInput meshes[10];
+    memset(meshes, 0, sizeof(meshes));
+    // 0: chassis opaque body (excluded from alpha groups)
+    meshes[0].opaque = true;
+    meshes[0].geomFlags = chassisFlags;
+    meshes[0].numTriangles = 100;
+    meshes[0].key = opaqueBody;
+    // 1: chassis quarter glass (alpha 120)
+    meshes[1].opaque = false;
+    meshes[1].geomFlags = chassisFlags;
+    meshes[1].numTriangles = 12;
+    meshes[1].key = glass120;
+    // 2: chassis rear glass (alpha 144, distinct tint)
+    meshes[2].opaque = false;
+    meshes[2].geomFlags = chassisFlags;
+    meshes[2].numTriangles = 10;
+    meshes[2].key = glass144;
+    // 3..6: 4 closed door windows (alpha 120)
+    for (int d = 0; d < 4; d++) {
+        meshes[3 + d].opaque = false;
+        meshes[3 + d].geomFlags = chassisFlags;
+        meshes[3 + d].numTriangles = 8;
+        meshes[3 + d].key = glass120;
+    }
+    // 7: intact windscreen (alpha 120)
+    meshes[7].opaque = false;
+    meshes[7].geomFlags = chassisFlags;
+    meshes[7].numTriangles = 14;
+    meshes[7].key = glass120;
+    // 8: alpha == 0 invisible mesh (must stay unmerged)
+    meshes[8].opaque = false;
+    meshes[8].geomFlags = chassisFlags;
+    meshes[8].numTriangles = 4;
+    meshes[8].key = invisibleGlass;
+    // 9: texture-alpha cutout with material alpha == 255 (must stay unmerged)
+    meshes[9].opaque = false;
+    meshes[9].geomFlags = chassisFlags;
+    meshes[9].numTriangles = 6;
+    meshes[9].key = opaqueBody;
+
+    int alphaGroupForMesh[10];
+    PortVehicleBatchGroupPlan alphaGroups[10];
+    const int numAlphaGroups =
+        PortVehicleBatchPlanAlphaGroups(meshes, 10, chassisFlags, alphaGroupForMesh, alphaGroups, 10);
+    CHECK(numAlphaGroups == 2);
+    CHECK(alphaGroupForMesh[0] == -1);
+    CHECK(alphaGroupForMesh[1] == 0);
+    CHECK(alphaGroupForMesh[2] == 1);
+    for (int d = 0; d < 4; d++)
+        CHECK(alphaGroupForMesh[3 + d] == 0);
+    CHECK(alphaGroupForMesh[7] == 0);
+    CHECK(alphaGroupForMesh[8] == -1);
+    CHECK(alphaGroupForMesh[9] == -1);
+    CHECK(alphaGroups[0].totalTriangles == 12u + 4u * 8u + 14u);
+    CHECK(alphaGroups[1].totalTriangles == 10u);
+
+    // Alpha group comparator sorts by pass mask, env texture, diffuse texture, then discovery order.
+    const PortVehicleBatchMaterialKey plainGlass = PortVehicleBatchMakeMaterialKey(
+        glassTex + 0x10u, glassTex + 0x10u, 0u, 0u, 0x78C8C8C8u, chassisFlags, 0.5f, 1.0f, 0.0f, PORT_VEH_PAINT_NONE,
+        PORT_VEH_TEX_REGULAR, 0u, 0, 0, 0, 0, 0);
+    CHECK(PortVehicleBatchGroupKeyLess(plainGlass, 5u, glass120, 0u));
+    CHECK(!PortVehicleBatchGroupKeyLess(glass120, 0u, plainGlass, 5u));
+    CHECK(PortVehicleBatchGroupKeyLess(glass120, 0u, glass144, 1u));
+    CHECK(!PortVehicleBatchGroupKeyLess(glass144, 1u, glass120, 0u));
+
+    // Intact closed car skips all 4 doors and windscreen in RenderVehicleHiDetailAlphaCB.
+    PortVehicleBatchEligibilityInput car = MakeEligibleCar();
+    const uint32_t fullOpaque = PortVehicleBatchComputeIntactMask(car);
+    const uint32_t fullAlpha = PortVehicleBatchComputeAlphaMask(fullOpaque, 0u);
+    const uint32_t doorLF = PortVehicleBatchNodeBit(PORT_VEH_NODE_DOOR_LF);
+    const uint32_t doorRF = PortVehicleBatchNodeBit(PORT_VEH_NODE_DOOR_RF);
+    const uint32_t doorLR = PortVehicleBatchNodeBit(PORT_VEH_NODE_DOOR_LR);
+    const uint32_t doorRR = PortVehicleBatchNodeBit(PORT_VEH_NODE_DOOR_RR);
+    const uint32_t windscreen = PortVehicleBatchNodeBit(PORT_VEH_NODE_WINDSCREEN);
+
+    CHECK(PortVehicleBatchShouldSkipPanelAtomic(doorLF, fullOpaque, fullAlpha, false, true));
+    CHECK(PortVehicleBatchShouldSkipPanelAtomic(doorRF, fullOpaque, fullAlpha, false, true));
+    CHECK(PortVehicleBatchShouldSkipPanelAtomic(doorLR, fullOpaque, fullAlpha, false, true));
+    CHECK(PortVehicleBatchShouldSkipPanelAtomic(doorRR, fullOpaque, fullAlpha, false, true));
+    CHECK(PortVehicleBatchShouldSkipPanelAtomic(windscreen, fullOpaque, fullAlpha, false, true));
+
+    // Opening front-left door immediately invalidates only that door for both opaque and alpha passes.
+    PortVehicleBatchEligibilityInput openLF = car;
+    openLF.doorClosed[PORT_VEH_DOOR_FRONT_LEFT] = false;
+    const uint32_t openLFOpaque = PortVehicleBatchComputeIntactMask(openLF);
+    const uint32_t openLFAlpha = PortVehicleBatchComputeAlphaMask(openLFOpaque, 0u);
+    CHECK(!PortVehicleBatchShouldSkipPanelAtomic(doorLF, openLFOpaque, openLFAlpha, false, true));
+    CHECK(PortVehicleBatchShouldSkipPanelAtomic(doorRF, openLFOpaque, openLFAlpha, false, true));
+    CHECK(PortVehicleBatchShouldSkipPanelAtomic(windscreen, openLFOpaque, openLFAlpha, false, true));
+
+    // Closing front-left door restores batch skipping immediately.
+    openLF.doorClosed[PORT_VEH_DOOR_FRONT_LEFT] = true;
+    const uint32_t reclosedOpaque = PortVehicleBatchComputeIntactMask(openLF);
+    const uint32_t reclosedAlpha = PortVehicleBatchComputeAlphaMask(reclosedOpaque, 0u);
+    CHECK(PortVehicleBatchShouldSkipPanelAtomic(doorLF, reclosedOpaque, reclosedAlpha, false, true));
+
+    // Breaking windscreen unbatches only windscreen while keeping all 4 closed doors batched.
+    PortVehicleBatchEligibilityInput crackedWS = car;
+    crackedWS.panelStatus[PORT_VEH_PANEL_WINDSCREEN] = 1;
+    const uint32_t crackedOpaque = PortVehicleBatchComputeIntactMask(crackedWS);
+    const uint32_t crackedAlpha = PortVehicleBatchComputeAlphaMask(crackedOpaque, 0u);
+    CHECK(!PortVehicleBatchShouldSkipPanelAtomic(windscreen, crackedOpaque, crackedAlpha, false, true));
+    CHECK(PortVehicleBatchShouldSkipPanelAtomic(doorLF, crackedOpaque, crackedAlpha, false, true));
+    CHECK(PortVehicleBatchShouldSkipPanelAtomic(doorRF, crackedOpaque, crackedAlpha, false, true));
+
+    // Rolled-down or shot-out door window (DONTRENDERALPHA) disables only that door's alpha skip.
+    const uint32_t shotRFAlpha = PortVehicleBatchComputeAlphaMask(fullOpaque, doorRF);
+    CHECK((fullOpaque & doorRF) != 0u);
+    CHECK((shotRFAlpha & doorRF) == 0u);
+    CHECK(!PortVehicleBatchShouldSkipPanelAtomic(doorRF, fullOpaque, shotRFAlpha, false, true));
+    // An opaque-only panel on the same mask is unaffected.
+    CHECK(PortVehicleBatchShouldSkipPanelAtomic(doorRF, fullOpaque, shotRFAlpha, false, false));
+    CHECK(PortVehicleBatchShouldSkipPanelAtomic(doorLF, fullOpaque, shotRFAlpha, false, true));
+    CHECK(PortVehicleBatchShouldSkipPanelAtomic(windscreen, fullOpaque, shotRFAlpha, false, true));
+}
+
 int main()
 {
     TestEligibility();
@@ -601,6 +820,8 @@ int main()
     TestDrawReductionPlan();
     TestTransforms();
     TestGroupSortOrder();
+    TestPacked24BoundsAndQuantization();
+    TestWindowAlphaBatchingAndInvalidation();
     if (failures)
         fprintf(stderr, "%d failure(s)\n", failures);
     return failures ? 1 : 0;

@@ -97,8 +97,8 @@ const RwUInt32 BOTTOM_TARGET_BYTES = 240 * 320 * 2;
 const int BLOOM_WIDTH = 64;
 const int BLOOM_HEIGHT = 128;
 const RwUInt32 BLOOM_TARGET_BYTES = BLOOM_WIDTH * BLOOM_HEIGHT * 4;
-// Reference renderer size: 2 MiB
-const size_t GX_COMMAND_BUFFER_BYTES = C3D_DEFAULT_CMDBUF_SIZE * 8;
+// Command buffer capacity: 1 MiB (4x citro3d default 256 KiB).
+const size_t GX_COMMAND_BUFFER_BYTES = C3D_DEFAULT_CMDBUF_SIZE * 4;
 // Three immediate attributes, four words each
 const u32 GX_WORDS_PER_VERTEX = 12;
 // State updates and frame-end commands
@@ -545,6 +545,7 @@ StereoPhase stereoPhase = STEREO_PHASE_NONE;
 PortStereoRecorder stereo3dSlices;
 PortStereoRecorder stereo2dSlices;
 bool stereo3dReplayedThisFrame;
+bool stereoFarBufferUsedThisFrame;
 bool stereoReplaying;
 float stereoConvergenceZ = PORT_STEREO_CONVERGENCE_Z;
 float stereoLeftX;
@@ -620,7 +621,8 @@ struct SkinUniformCache {
     bool lightsValid;
     bool bonePaletteValid;
     int boneCount;
-    C3D_FVec boneRows[PORT_SKIN_MAX_PALETTE_BONES * 3];
+    const void *boneRowsPtr;
+    uint32_t boneGen;
 };
 SkinUniformCache skinCache;
 WorldUniforms worldUniforms;
@@ -1102,7 +1104,6 @@ struct RenderContext {
     float objectPosOffset[3];
     float objectPosScale[3];
     bool objectValid;
-    bool modelviewRow3Valid;
     bool objectNormalsValid;
     bool objectCameraNormalsValid;
     RenderView view;
@@ -1767,7 +1768,6 @@ void ExitDirect(RenderContext &c)
     if ((c.direct.changedUnits & BIT(2)) || c.direct.farDirty)
         c.passTextureValid = false;
     c.native.bufferValid = false;
-    c.modelviewRow3Valid = false;
     c.objectNormalsValid = false;
     c.objectCameraNormalsValid = false;
     c.lastSpecToLightValid = false;
@@ -2667,10 +2667,23 @@ void FlushPendingPromoteFrees(PendingPromoteFree *pendingFrees, uint32_t *pendin
 {
     if (*pendingFreeCount == 0u)
         return;
-    DrainGxQueueNow();
-    for (uint32_t i = 0u; i < *pendingFreeCount; i++)
-        ReleaseTextureStorage(pendingFrees[i].storage, pendingFrees[i].bytes);
+    bool drained = false;
+    for (uint32_t i = 0u; i < *pendingFreeCount; i++) {
+        if (graphicsOpen &&
+            PortGpuReleaseDefer(FreeQueuedTextureStorage, pendingFrees[i].storage, pendingFrees[i].bytes)) {
+            PortMemoryTextureQueued(pendingFrees[i].bytes);
+            continue;
+        }
+        if (graphicsOpen && !drained) {
+            PortDiagFailure("gpu release queue", NULL, 0);
+            DrainGxQueueNow();
+            drained = true;
+        }
+        FreeTextureStorage(pendingFrees[i].storage, pendingFrees[i].bytes);
+    }
     *pendingFreeCount = 0u;
+    if (!drained)
+        ReclaimBetweenFrames();
 }
 
 bool PromoteVramGameTexture(RasterData *data, PendingPromoteFree *outFree)
@@ -2771,7 +2784,7 @@ void PromoteVramGameTextures()
                                          vramGameTexBytes) &&
                vramListHead &&
                PortVramTexIsStale(frameSerial, vramListHead->vramLastUsedFrame, PORT_VRAM_TEX_STALE_FRAMES)) {
-            // Drain queued promotion copies and release displaced buffers before demoting stale entries.
+            // Defer displaced promotion buffers before demoting stale VRAM entries.
             FlushPendingPromoteFrees(pendingFrees, &pendingFreeCount);
             RasterData *victim = vramListHead;
             if (!DemoteVramGameTexture(victim, true, true))
@@ -3327,6 +3340,8 @@ void InvalidateSkinCache()
     skinCache.worldBoolsValid = false;
     skinCache.lightsValid = false;
     skinCache.bonePaletteValid = false;
+    skinCache.boneRowsPtr = NULL;
+    skinCache.boneGen = 0u;
 }
 
 // Invalidate cached world uniform state without clearing active skin shader caches
@@ -3346,7 +3361,6 @@ void InvalidateWorldUniformCache(RenderContext &c)
     c.uniformCache.passBoolsValid = false;
     c.uniformCache.uvTransformValid = false;
     c.uniformCache.im2dDepthValid = false;
-    c.modelviewRow3Valid = false;
     c.objectNormalsValid = false;
     c.objectCameraNormalsValid = false;
     c.lastSpecToLightValid = false;
@@ -3751,7 +3765,7 @@ void FindWorldUniforms()
     worldUniforms.cameraNormalMatrix = WorldUniform("cameraNormalMatrix");
     // Wheel set matrices require wheelRows to sit immediately after modelview and normalMatrix
     wheelRowsUniform = WorldUniform("wheelRows");
-    if (wheelRowsUniform != worldUniforms.normalMatrix + 3 || worldUniforms.normalMatrix != worldUniforms.modelview + 4)
+    if (wheelRowsUniform != worldUniforms.normalMatrix + 3 || worldUniforms.normalMatrix != worldUniforms.modelview + 3)
         wheelRowsUniform = -1;
     worldUniforms.lightDirection = WorldUniform("lightDirection");
     worldUniforms.lightColor = WorldUniform("lightColor");
@@ -3790,7 +3804,7 @@ void FindWorldUniforms()
 void MarkWorldUniforms()
 {
     const int floats[][2] = {
-        {worldUniforms.modelview, 4},
+        {worldUniforms.modelview, 3},
         {worldUniforms.normalMatrix, 3},
         {worldUniforms.cameraNormalMatrix, 3},
         {worldUniforms.lightDirection, PORT_MAX_DIRECTIONALS},
@@ -4043,8 +4057,15 @@ void UseProgram(RenderContext &c, ShaderProgram program)
     c.native.pedCombinerValid = false;
     c.native.cullValid = false;
     c.native.bufferValid = false;
+    // Preserve freshly staged world normal matrices across world program binds.
+    bool keepObjectNormals = program == PROGRAM_WORLD && c.objectValid && c.objectNormalsValid;
+    bool keepObjectCameraNormals = program == PROGRAM_WORLD && c.objectValid && c.objectCameraNormalsValid;
     // Binding reloads shader bools and constants
     InvalidateUniformCache(c);
+    if (keepObjectNormals)
+        c.objectNormalsValid = true;
+    if (keepObjectCameraNormals)
+        c.objectCameraNormalsValid = true;
     if (c.main)
         PortCountersChange(PORT_CHANGE_PROGRAM);
     // All non-Im2D programs share the camera view projection matrix
@@ -4440,6 +4461,7 @@ bool InitializeGraphics()
     Port3dsStereoPacingReset(stereoPacingState, frameVBlanks);
     stereoPhase = STEREO_PHASE_NONE;
     stereo3dReplayedThisFrame = false;
+    stereoFarBufferUsedThisFrame = false;
     stereoReplaying = false;
     stereoLastReplayUs = 0;
     stereoLastSliceCount = 0;
@@ -4605,6 +4627,7 @@ void ShutdownGraphics()
     topTargetHeight = DISPLAY_WIDTH;
     stereoPhase = STEREO_PHASE_NONE;
     stereo3dReplayedThisFrame = false;
+    stereoFarBufferUsedThisFrame = false;
     stereoReplaying = false;
     stereoOverrideActive = false;
     stereoOverrideEnabled = false;
@@ -6122,7 +6145,7 @@ void SetObjectMatrix(RenderContext &c, const float model[3][3], const float tran
     float scaledModel[3][3];
     float shiftedTranslation[3];
     PortWorldComposeModel(model, translation, posOffset, posScale, scaledModel, shiftedTranslation);
-    C3D_FVec rows[7];
+    C3D_FVec rows[6];
     for (int i = 0; i < 3; i++) {
         rows[i].x = c.view.rotation[i][0] * scaledModel[0][0] + c.view.rotation[i][1] * scaledModel[0][1] +
                     c.view.rotation[i][2] * scaledModel[0][2];
@@ -6146,30 +6169,21 @@ void SetObjectMatrix(RenderContext &c, const float model[3][3], const float tran
 
     bool uploadNormals = c.lightsDirectional;
     bool uploadCameraNormals = c.lightsLocal || c.activeProgram == PROGRAM_PED;
-    int mvRows = c.modelviewRow3Valid ? 3 : 4;
-    if (mvRows == 4) {
-        // As Mtx_Identity's last row
-        rows[3].x = 0.0f;
-        rows[3].y = 0.0f;
-        rows[3].z = 0.0f;
-        rows[3].w = 1.0f;
-        c.modelviewRow3Valid = true;
-    }
-    if (uploadNormals && mvRows == 4 && worldUniforms.normalMatrix == worldUniforms.modelview + 4) {
+    if (uploadNormals && worldUniforms.normalMatrix == worldUniforms.modelview + 3) {
         for (int i = 0; i < 3; i++) {
-            rows[4 + i].x = model[0][i];
-            rows[4 + i].y = model[1][i];
-            rows[4 + i].z = model[2][i];
-            rows[4 + i].w = 0.0f;
+            rows[3 + i].x = model[0][i];
+            rows[3 + i].y = model[1][i];
+            rows[3 + i].z = model[2][i];
+            rows[3 + i].w = 0.0f;
         }
-        SetFloatUniforms(c, worldUniforms.modelview, rows, 7);
+        SetFloatUniforms(c, worldUniforms.modelview, rows, 6);
         c.objectNormalsValid = true;
         if (c.main)
-            PortCountersUniforms(7);
+            PortCountersUniforms(6);
     } else {
-        SetFloatUniforms(c, worldUniforms.modelview, rows, mvRows);
+        SetFloatUniforms(c, worldUniforms.modelview, rows, 3);
         if (c.main)
-            PortCountersUniforms((unsigned)mvRows);
+            PortCountersUniforms(3);
         if (uploadNormals)
             UploadNormalMatrix(c);
     }
@@ -6832,13 +6846,13 @@ void PortRenderSetObject(const RwMatrix *ltm)
     PortRenderSetObjectPacked(ltm, offset, scale);
 }
 
-// Upload 7 uniform rows per wheel (4 modelview, 3 normal) for batched wheel rendering
+// Upload 6 uniform rows per wheel (3 modelview, 3 normal) for batched wheel rendering
 void PortRenderSetWheelSet(const RwMatrix *const *ltms, int count)
 {
     if (count < 1 || count > PORT_MAX_WHEEL_SET || !PortRenderWheelSetsReady())
         return;
     FarBreak(FAR_BREAK_PLAIN);
-    C3D_FVec rows[PORT_MAX_WHEEL_SET * 7];
+    C3D_FVec rows[PORT_MAX_WHEEL_SET * 6];
     for (int k = 0; k < count; k++) {
         const RwMatrix *ltm = ltms[k];
         const RwV3d *axes[3] = {&ltm->right, &ltm->up, &ltm->at};
@@ -6850,7 +6864,7 @@ void PortRenderSetWheelSet(const RwMatrix *const *ltms, int count)
         }
         float translation[3] = {-mainContext.view.origin.x + ltm->pos.x, -mainContext.view.origin.y + ltm->pos.y,
                                 -mainContext.view.origin.z + ltm->pos.z};
-        C3D_FVec *slot = rows + k * 7;
+        C3D_FVec *slot = rows + k * 6;
         for (int i = 0; i < 3; i++) {
             float m[4];
             for (int j = 0; j < 3; j++)
@@ -6862,27 +6876,22 @@ void PortRenderSetWheelSet(const RwMatrix *const *ltms, int count)
             slot[i].y = m[1];
             slot[i].z = m[2];
             slot[i].w = m[3];
-            slot[4 + i].x = model[0][i];
-            slot[4 + i].y = model[1][i];
-            slot[4 + i].z = model[2][i];
-            slot[4 + i].w = 0.0f;
+            slot[3 + i].x = model[0][i];
+            slot[3 + i].y = model[1][i];
+            slot[3 + i].z = model[2][i];
+            slot[3 + i].w = 0.0f;
         }
-        slot[3].x = 0.0f;
-        slot[3].y = 0.0f;
-        slot[3].z = 0.0f;
-        slot[3].w = 1.0f;
     }
-    SetFloatUniforms(mainContext, worldUniforms.modelview, rows, 7);
+    SetFloatUniforms(mainContext, worldUniforms.modelview, rows, 6);
     if (count > 1)
-        SetFloatUniforms(mainContext, wheelRowsUniform, rows + 7, (count - 1) * 7);
+        SetFloatUniforms(mainContext, wheelRowsUniform, rows + 6, (count - 1) * 6);
     mainContext.objectValid = false;
-    mainContext.modelviewRow3Valid = true;
     mainContext.objectNormalsValid = true;
     mainContext.objectCameraNormalsValid = false;
     mainContext.worldUniformsCached = true;
     InvalidateSkinCache();
     if (mainContext.main)
-        PortCountersUniforms(count * 7);
+        PortCountersUniforms(count * 6);
 }
 
 bool PortRenderWheelSetsReady()
@@ -7344,7 +7353,7 @@ inline void SetPassFloat4(RenderContext &c, int id, C3D_FVec &cached, bool &vali
 // - env map: unit 2 and TEV stage 1
 // - specular: shader only, lit draws
 // - state stays until a draw without it
-void ApplyPass(RenderContext &c, bool lit)
+void ApplyPass(RenderContext &c, bool lit, bool hasLocals)
 {
     if (!c.renderPassSet) {
         ApplyPlainPass(c, FogStage(c));
@@ -7466,7 +7475,7 @@ void ApplyPass(RenderContext &c, bool lit)
         }
     }
     bool envNormal = envMap && pass.envNormal;
-    SetPassBools(c, envMap, envNormal, envNormal || specular, specular);
+    SetPassBools(c, envMap, envNormal, (envNormal || specular) && !hasLocals, specular);
     c.passUniforms = true;
 }
 
@@ -7932,6 +7941,8 @@ void QueueFarList()
     gxCmdQueue_s *queue = &__C3D_Context.gxQueue;
     EnsureGxQueueRoom(2);
     GX_ProcessCommandList(farVerify.farBuffer, words * sizeof(u32), GX_CMDLIST_FLUSH);
+    if (stereoOutputActive && stereo3dSlices.active)
+        stereoFarBufferUsedThisFrame = true;
     __C3D_Context.flags |= BIT(1);
     gxCmdQueueRun(queue);
     parts.count++;
@@ -8110,9 +8121,12 @@ void PortRenderFarBegin()
     farVerify.broken = false;
     farVerify.listActive = false;
     farVerify.projectionDirty = false;
-    bool stereoActive = frameStereoActive || stereoState.active || stereoOutputActive || stereoReplaying ||
-                        stereo3dSlices.active || stereo2dSlices.active || mainContext.view.eyes > 1;
-    if (stereoActive)
+    bool stereoBlocked =
+        stereoReplaying || stereo2dSlices.active || mainContext.view.eyes > 1 ||
+        (stereoOutputActive && (stereoPhase != STEREO_PHASE_3D || stereo3dReplayedThisFrame ||
+                                !stereo3dSlices.active || stereoFarBufferUsedThisFrame ||
+                                (farVerify.enabled && !farVerify.listMode)));
+    if (stereoBlocked)
         return;
     if (farVerify.enabled) {
         farVerify.frame = farVerify.totalFrames++;
@@ -8124,7 +8138,7 @@ void PortRenderFarBegin()
         farVerify.enabled,
         farVerify.listMode,
         farVerify.core2Available,
-        stereoActive,
+        stereoBlocked,
         mainContext.direct.frame,
         compare.pending,
         PortDrawPassOn(PORT_PASS_FAR),
@@ -8570,7 +8584,7 @@ bool PortRenderDrawMesh(const PortWorldMesh &mesh)
     if (offscreenShadow)
         ApplyPlainPass(mainContext, false);
     else if (!pedFrag)
-        ApplyPass(mainContext, lit && mesh.directionals);
+        ApplyPass(mainContext, lit && mesh.directionals, drawLocals && !mesh.rows);
     if (grass)
         SetFloatUniform(mainContext, grassBendUniform, mesh.bend, mesh.bend, 0.0f, 0.0f);
     if (RENDER_DEBUG) {
@@ -8913,10 +8927,12 @@ bool PortRenderDrawSkinMesh(const PortSkinMesh &mesh)
         int clamped = mesh.boneCount < PORT_SKIN_MAX_PALETTE_BONES ? mesh.boneCount : PORT_SKIN_MAX_PALETTE_BONES;
         int rows = clamped * 3;
         size_t bytes = (size_t)rows * sizeof(C3D_FVec);
+        uint32_t boneGen = mesh.boneGen ? mesh.boneGen : PortSkinBatchBonesGen();
         if (!skinCache.bonePaletteValid || skinCache.boneCount != clamped ||
-            memcmp(skinCache.boneRows, mesh.boneRows, bytes) != 0) {
+            skinCache.boneRowsPtr != mesh.boneRows || skinCache.boneGen != boneGen) {
             memcpy(C3D_FVUnifWritePtr(GPU_VERTEX_SHADER, skinUniforms.boneMatrices, rows), mesh.boneRows, bytes);
-            memcpy(skinCache.boneRows, mesh.boneRows, bytes);
+            skinCache.boneRowsPtr = mesh.boneRows;
+            skinCache.boneGen = boneGen;
             skinCache.boneCount = clamped;
             skinCache.bonePaletteValid = true;
             uniformCount += (unsigned)rows;
@@ -9823,6 +9839,7 @@ RwBool RasterShow(void *, void *, RwInt32)
         bottomScissorActive = false;
         stereoPhase = STEREO_PHASE_NONE;
         stereo3dReplayedThisFrame = false;
+        stereoFarBufferUsedThisFrame = false;
         stereoReplaying = false;
         stereoFrameOverflows = 0;
         postActiveEye = -1;
@@ -9951,10 +9968,10 @@ bool EnsureFrameBegun(bool forTopTarget)
     PortCountersFrameBegin(start, synced, PortCountersNow(), lastGpuDrawMs);
     PortGpuReleaseFrameBegin();
     frameSerial++;
-    // Run VRAM texture promotions while citro3d is outside an active frame
-    PromoteVramGameTextures();
     if (!C3D_FrameBegin(0))
         return false;
+    // Queue VRAM texture promotions right after C3D_FrameBegin so DMA copies run before draws.
+    PromoteVramGameTextures();
     frameActive = true;
     bloomUsedThisFrame = false;
     bottomWasBoundThisFrame = false;
@@ -9962,6 +9979,7 @@ bool EnsureFrameBegun(bool forTopTarget)
     PortStereoRecorderReset(stereo2dSlices);
     stereoPhase = STEREO_PHASE_NONE;
     stereo3dReplayedThisFrame = false;
+    stereoFarBufferUsedThisFrame = false;
     stereoReplaying = false;
     stereoReplayTicks = 0;
     stereoFrameOverflows = 0;
@@ -11156,6 +11174,7 @@ void PortRenderEnd3D()
     stereo3dSlices.active = false;
     stereo3dReplayedThisFrame = true;
     ReplayRecordedSlices(stereo3dSlices, topTargetRight, stereoRightX, stereoRightY, true, frameClearColor);
+    stereoFarBufferUsedThisFrame = false;
     BindStereoTargetPrefix(topTarget, 0.0f, 0.0f, true);
     InvalidateStereoDrawState();
     topBound = true;
@@ -11679,6 +11698,7 @@ void PortRenderSuspend(bool isHomeSuspend)
         bottomScissorActive = false;
         stereoPhase = STEREO_PHASE_NONE;
         stereo3dReplayedThisFrame = false;
+        stereoFarBufferUsedThisFrame = false;
         stereoReplaying = false;
         stereoFrameOverflows = 0;
         postActiveEye = -1;

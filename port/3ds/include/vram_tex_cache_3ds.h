@@ -8,9 +8,9 @@
 const size_t PORT_VRAM_TEX_RESERVE_BYTES = 2048u * 1024u;
 const size_t PORT_VRAM_TEX_CAP_BYTES = 2560u * 1024u;
 // Skip small textures so linear memory avoids fine-grained fragmentation churn.
-const size_t PORT_VRAM_TEX_MIN_SINGLE_BYTES = 16384u;
+const size_t PORT_VRAM_TEX_MIN_SINGLE_BYTES = 8192u;
 const size_t PORT_VRAM_TEX_MAX_SINGLE_BYTES = 131072u;
-const uint32_t PORT_VRAM_TEX_PROMOTE_HITS = 90u;
+const uint32_t PORT_VRAM_TEX_PROMOTE_HITS = 30u;
 const uint32_t PORT_VRAM_TEX_PROMOTE_PER_FRAME = 4u;
 const uint32_t PORT_VRAM_TEX_STALE_FRAMES = 600u;
 const uint32_t PORT_VRAM_TEX_EVICT_PER_FRAME = 2u;

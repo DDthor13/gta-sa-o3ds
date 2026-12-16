@@ -127,7 +127,7 @@ void PortRenderSetTransientBytes(size_t bytes);
 bool PortRenderGrassProgramReady();
 RwUInt32 PortRenderFrameSerial();
 // Batch up to six wheels of a vehicle into one draw:
-// - at most this many wheels, 7 rows each
+// - at most this many wheels, 6 rows each
 // - the shader's wheel rows follow the object's
 // - each wheel's frame matrix, copy order
 #define PORT_MAX_WHEEL_SET 6
@@ -231,6 +231,8 @@ struct PortSkinMesh {
     // NULL reuses the currently uploaded bone palette
     const C3D_FVec *boneRows;
     int boneCount;
+    // Monotonic palette generation; zero falls back to the latest gathered batch generation.
+    uint32_t boneGen;
 };
 bool PortRenderSkinReady();
 void PortRenderGetViewRotation(float out[3][3]);

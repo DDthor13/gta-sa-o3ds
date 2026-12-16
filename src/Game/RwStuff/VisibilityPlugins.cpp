@@ -610,6 +610,16 @@ float CVisibilityPlugins::GetDotProductWithCameraVector(RwMatrix *pMatrix, RwMat
     return dotProduct;
 }
 
+#ifdef PLATFORM_3DS
+static void RenderVehiclePanelBatchAlpha(void *pObj, float dist)
+{
+    (void)dist;
+    PortVehiclePanelBatchBeginAlphaOnly();
+    AtomicDefaultRenderCallBack((RpAtomic *)pObj);
+    PortVehiclePanelBatchEndAlphaOnly();
+}
+#endif
+
 RpAtomic *CVisibilityPlugins::RenderVehicleHiDetailCB(RpAtomic *pAtomic)
 {
     PORT_VEHICLE_PART(PORT_VEHICLE_BODY);
@@ -634,7 +644,24 @@ RpAtomic *CVisibilityPlugins::RenderVehicleHiDetailCB(RpAtomic *pAtomic)
                 return pAtomic;
         }
 
+#ifdef PLATFORM_3DS
+        const bool deferAlpha = PortVehiclePanelBatchHasDeferredAlpha(pAtomic);
+        if (deferAlpha)
+            PortVehiclePanelBatchSetDeferAlpha(true);
         AtomicDefaultRenderCallBack(pAtomic);
+        if (deferAlpha)
+        {
+            PortVehiclePanelBatchSetDeferAlpha(false);
+            AlphaObjectInfo info;
+            info.pObj = pAtomic;
+            info.RenderFn = RenderVehiclePanelBatchAlpha;
+            info.dist = gVehicleDistanceFromCamera - 0.0001f;
+            if (m_alphaList.InsertSorted(info) == NULL)
+                RenderVehiclePanelBatchAlpha(pAtomic, info.dist);
+        }
+#else
+        AtomicDefaultRenderCallBack(pAtomic);
+#endif
     }
 
     return pAtomic;

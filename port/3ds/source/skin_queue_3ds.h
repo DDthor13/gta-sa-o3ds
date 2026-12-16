@@ -19,14 +19,14 @@ enum PortSkinJobState {
 };
 
 struct PortSkinQueue {
-    volatile int state[PORT_SKIN_QUEUE_JOBS];
-    // Main thread: slots used by this batch
-    int used;
-    // Main to worker: a job was published
-    LightEvent work;
-    // Worker to main: a job finished
-    LightEvent done;
-};
+    volatile int state[PORT_SKIN_QUEUE_JOBS] __attribute__((aligned(32)));
+    // Main thread: slots used by this batch, isolated on its own cache line.
+    int used __attribute__((aligned(32)));
+    // Main to worker: a job was published.
+    LightEvent work __attribute__((aligned(32)));
+    // Worker to main: a job finished.
+    LightEvent done __attribute__((aligned(32)));
+} __attribute__((aligned(32)));
 
 void PortSkinQueueInit(PortSkinQueue *queue);
 // Main: no slot left this batch
