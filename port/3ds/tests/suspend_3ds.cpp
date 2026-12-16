@@ -138,8 +138,8 @@ void TestSuspendAndResumeOrder()
     CHECK(PortSuspendActive());
     CHECK(lastRenderHomeSuspend);
     CHECK(callCount == 10);
-    CHECK(strcmp(callLog[0], "skin:suspend") == 0);
-    CHECK(strcmp(callLog[1], "render:suspend:home") == 0);
+    CHECK(strcmp(callLog[0], "render:suspend:home") == 0);
+    CHECK(strcmp(callLog[1], "skin:suspend") == 0);
     CHECK(strcmp(callLog[2], "stream:suspend") == 0);
     CHECK(strcmp(callLog[3], "smoothfade:suspend") == 0);
     CHECK(strcmp(callLog[4], "audio:suspend") == 0);
@@ -198,8 +198,8 @@ void TestSleepAndWakeCycle()
     CHECK(PortSuspendActive());
     CHECK(!lastRenderHomeSuspend);
     CHECK(callCount == 10);
-    CHECK(strcmp(callLog[0], "skin:suspend") == 0);
-    CHECK(strcmp(callLog[1], "render:suspend:sleep") == 0);
+    CHECK(strcmp(callLog[0], "render:suspend:sleep") == 0);
+    CHECK(strcmp(callLog[1], "skin:suspend") == 0);
     CHECK(strcmp(callLog[2], "stream:suspend") == 0);
     CHECK(strcmp(callLog[3], "smoothfade:suspend") == 0);
     CHECK(strcmp(callLog[4], "audio:suspend") == 0);

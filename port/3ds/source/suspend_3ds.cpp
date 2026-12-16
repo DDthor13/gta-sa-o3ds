@@ -58,8 +58,8 @@ void HandleSuspend(bool isHomeSuspend)
     __atomic_store_n(&suspended, true, __ATOMIC_RELEASE);
     __atomic_store_n(&resumePending, true, __ATOMIC_RELEASE);
     workersPaused = true;
-    PortSkinSuspend();
     PortRenderSuspend(isHomeSuspend);
+    PortSkinSuspend();
     PortStreamThreadSuspend();
     PortSmoothFadeSuspend();
     PortAudioSuspend();
