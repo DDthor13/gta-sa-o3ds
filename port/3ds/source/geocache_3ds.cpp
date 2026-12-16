@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #ifdef __3DS__
 #include <3ds.h>
@@ -85,11 +86,14 @@ ModelEntry models[MAX_MODELS];
 
 GeoCache::Cache geoCache;
 FILE *cacheFile;
+FILE *readFile;
+bool sharedFileHandle;
 bool cacheInit;
 bool initialized;
-bool cacheReady;
+volatile bool cacheReady;
 bool cacheRebuilt;
 uint32_t startupAppendSector;
+volatile uint32_t publishedSector;
 int geoCacheImageIndex = -1;
 
 uint8_t *ringStorage;
@@ -101,8 +105,8 @@ bool capturePaused;
 
 bool workerBusy;
 bool suspendRequested;
-bool stopRequested;
-bool writeFailed;
+volatile bool stopRequested;
+volatile bool writeFailed;
 
 uint32_t writtenCount;
 uint32_t alreadyCachedCount;
@@ -135,10 +139,15 @@ uint64_t lastProgressMs;
 #ifdef __3DS__
 LightLock queueLock;
 LightLock cacheFileLock;
+LightLock readFileLock;
+LightLock workerGate;
 CondVar queueSignal;
 CondVar idleSignal;
 bool syncReady;
 Thread workerThread;
+Handle workerHandle;
+bool workerStackReserved;
+PortWorkerStackWatermark workerWatermark;
 
 void EnsureSync()
 {
@@ -146,6 +155,8 @@ void EnsureSync()
         return;
     LightLock_Init(&queueLock);
     LightLock_Init(&cacheFileLock);
+    LightLock_Init(&readFileLock);
+    LightLock_Init(&workerGate);
     CondVar_Init(&queueSignal);
     CondVar_Init(&idleSignal);
     syncReady = true;
@@ -153,15 +164,22 @@ void EnsureSync()
 
 void WorkerMain(void *)
 {
+    // Wait until the creator stores workerHandle before this thread can exit.
+    LightLock_Lock(&workerGate);
+    LightLock_Unlock(&workerGate);
     LightLock_Lock(&queueLock);
     for (;;) {
-        while (writeRing.Count() == 0 && !stopRequested)
+        while (writeRing.Count() == 0 && !__atomic_load_n(&stopRequested, __ATOMIC_ACQUIRE))
             CondVar_Wait(&queueSignal, &queueLock);
-        if (stopRequested && (writeRing.Count() == 0 || suspendRequested || writeFailed))
+        bool stopping = __atomic_load_n(&stopRequested, __ATOMIC_ACQUIRE);
+        bool failed = __atomic_load_n(&writeFailed, __ATOMIC_ACQUIRE);
+        if (stopping && (writeRing.Count() == 0 || suspendRequested || failed))
             break;
-        while (suspendRequested && !stopRequested)
+        while (suspendRequested && !__atomic_load_n(&stopRequested, __ATOMIC_ACQUIRE))
             CondVar_Wait(&queueSignal, &queueLock);
-        if (stopRequested && (writeRing.Count() == 0 || suspendRequested || writeFailed))
+        stopping = __atomic_load_n(&stopRequested, __ATOMIC_ACQUIRE);
+        failed = __atomic_load_n(&writeFailed, __ATOMIC_ACQUIRE);
+        if (stopping && (writeRing.Count() == 0 || suspendRequested || failed))
             break;
         if (writeRing.Count() == 0)
             continue;
@@ -169,18 +187,22 @@ void WorkerMain(void *)
         const uint8_t *payload = NULL;
         if (!writeRing.BeginConsume(&item, &payload))
             continue;
-        if (writeFailed) {
+        if (__atomic_load_n(&writeFailed, __ATOMIC_ACQUIRE)) {
             writeRing.FinishConsume();
             continue;
         }
         workerBusy = true;
         LightLock_Unlock(&queueLock);
 
-        // Acquire file lock outside queueLock so reader threads never stall queue submission.
-        LightLock_Lock(&cacheFileLock);
+        // Writer owns cacheFile exclusively unless read handle open fell back to sharing.
+        if (sharedFileHandle)
+            LightLock_Lock(&cacheFileLock);
         int status = GeoCache::AppendEntry(cacheFile, &geoCache, item.section, item.dirEntryIndex, item.name,
                                            item.sector, item.sectors, payload, item.length);
-        LightLock_Unlock(&cacheFileLock);
+        if (status == GeoCache::REASON_OK)
+            __atomic_store_n(&publishedSector, (uint32_t)geoCache.appendSector, __ATOMIC_RELEASE);
+        if (sharedFileHandle)
+            LightLock_Unlock(&cacheFileLock);
 
         LightLock_Lock(&queueLock);
         writeRing.FinishConsume();
@@ -190,11 +212,12 @@ void WorkerMain(void *)
             writtenBytes += item.length;
         } else {
             failedCount++;
-            writeFailed = true;
+            __atomic_store_n(&writeFailed, true, __ATOMIC_RELEASE);
         }
         CondVar_Broadcast(&idleSignal);
     }
     LightLock_Unlock(&queueLock);
+    PortMemoryWorkerStackLeave(&workerWatermark);
 }
 #endif
 
@@ -244,9 +267,10 @@ void ResetQueueAndStats()
     writeRing.Reset();
     workerBusy = false;
     suspendRequested = false;
-    stopRequested = false;
-    writeFailed = false;
+    __atomic_store_n(&stopRequested, false, __ATOMIC_RELEASE);
+    __atomic_store_n(&writeFailed, false, __ATOMIC_RELEASE);
     startupAppendSector = 0;
+    __atomic_store_n(&publishedSector, 0u, __ATOMIC_RELEASE);
     geoCacheImageIndex = -1;
     writtenCount = 0;
     alreadyCachedCount = 0;
@@ -448,7 +472,7 @@ void PortGeoCacheDirectoriesLoaded()
         cacheInit = true;
     }
     ResetQueueAndStats();
-    cacheReady = false;
+    __atomic_store_n(&cacheReady, false, __ATOMIC_RELEASE);
     cacheRebuilt = false;
 
     GeoCache::Archive archiveList[MAX_ARCHIVES];
@@ -488,8 +512,9 @@ void PortGeoCacheDirectoriesLoaded()
         return;
     }
 
-    // Freeze remapped reads to payloads present before background appends begin.
-    startupAppendSector = cacheRebuilt ? geoCache.header.dataSector : geoCache.appendSector;
+    // Publish valid initial payload sectors before starting concurrent appends.
+    startupAppendSector = cacheRebuilt ? geoCache.header.dataSector : (uint32_t)geoCache.appendSector;
+    __atomic_store_n(&publishedSector, startupAppendSector, __ATOMIC_RELEASE);
     if (!cacheRebuilt)
         ScanCachedSlots();
 
@@ -503,15 +528,55 @@ void PortGeoCacheDirectoriesLoaded()
         return;
     }
 
+    // Open a dedicated unbuffered read handle so streaming reads never wait on the writer.
+    readFile = fopen(CACHE_PATH, "rb");
+    if (readFile) {
+        setvbuf(readFile, NULL, _IONBF, 0);
+        sharedFileHandle = false;
+    } else {
+        sharedFileHandle = true;
+#ifdef __3DS__
+        PortDiagEvent("geometry cache", "shared handle fallback");
+#endif
+    }
+
 #ifdef __3DS__
     EnsureSync();
+    if (!PortMemoryWorkerStackAlloc(WORKER_STACK_BYTES)) {
+        PortDiagFailure("geometry cache stack", CACHE_PATH, ENOMEM);
+        ReleaseBuffers();
+        if (readFile) {
+            fclose(readFile);
+            readFile = NULL;
+        }
+        sharedFileHandle = false;
+        fclose(cacheFile);
+        cacheFile = NULL;
+        GeoCache::Release(&geoCache);
+        return;
+    }
+    workerStackReserved = true;
     int core = PortThreadCore(PORT_THREAD_READER) == 2 ? 2 : -2;
+    LightLock_Lock(&workerGate);
+    PortMemoryWorkerStackPrepare(&workerWatermark, WORKER_STACK_BYTES);
     workerThread = threadCreate(WorkerMain, NULL, WORKER_STACK_BYTES, WORKER_PRIORITY, core, false);
-    if (!workerThread && core != -2)
+    if (!workerThread && core != -2) {
+        PortMemoryWorkerStackPrepare(&workerWatermark, WORKER_STACK_BYTES);
         workerThread = threadCreate(WorkerMain, NULL, WORKER_STACK_BYTES, WORKER_PRIORITY, -2, false);
+    }
+    workerHandle = workerThread ? threadGetHandle(workerThread) : 0;
+    LightLock_Unlock(&workerGate);
     if (!workerThread) {
+        PortMemoryWorkerStackCancel(&workerWatermark);
+        PortMemoryWorkerStackFree(WORKER_STACK_BYTES);
+        workerStackReserved = false;
         PortDiagFailure("geometry cache thread", CACHE_PATH, -1);
         ReleaseBuffers();
+        if (readFile) {
+            fclose(readFile);
+            readFile = NULL;
+        }
+        sharedFileHandle = false;
         fclose(cacheFile);
         cacheFile = NULL;
         GeoCache::Release(&geoCache);
@@ -524,7 +589,7 @@ void PortGeoCacheDirectoriesLoaded()
     PortDiagEvent("geometry cache", detail);
 #endif
     PortCdStreamRegisterDelegate(CACHE_PATH, PortGeoCacheReadSectors);
-    cacheReady = true;
+    __atomic_store_n(&cacheReady, true, __ATOMIC_RELEASE);
 }
 
 void PortGeoCacheExcludeModel(int modelIndex)
@@ -550,7 +615,9 @@ bool PortGeoCacheIsCapturePaused()
 
 bool PortGeoCacheShouldCapture(int modelIndex)
 {
-    if (!PortGeoCacheCaptureAllowed(initialized, cacheReady, capturePaused, stopRequested, writeFailed))
+    if (!PortGeoCacheCaptureAllowed(initialized, __atomic_load_n(&cacheReady, __ATOMIC_ACQUIRE), capturePaused,
+                                    __atomic_load_n(&stopRequested, __ATOMIC_ACQUIRE),
+                                    __atomic_load_n(&writeFailed, __ATOMIC_ACQUIRE)))
         return false;
     if (modelIndex < 0 || modelIndex >= MAX_MODELS)
         return false;
@@ -560,7 +627,7 @@ bool PortGeoCacheShouldCapture(int modelIndex)
 TexCache::Buffer *PortGeoCacheAllocBuffer()
 {
     if (!scratchInUse) {
-        if (!scratchBuffer.Data() && cacheReady) {
+        if (!scratchBuffer.Data() && __atomic_load_n(&cacheReady, __ATOMIC_ACQUIRE)) {
             if (scratchBuffer.Reserve(PORT_GEOCACHE_SCRATCH_BYTES))
                 scratchBase = scratchBuffer.Data();
         }
@@ -584,7 +651,8 @@ void PortGeoCacheFreeBuffer(TexCache::Buffer *buffer)
         // Release oversized growth immediately so a huge model cannot pin high heap space.
         if (scratchBuffer.Size() > PORT_GEOCACHE_SCRATCH_BYTES || scratchBuffer.Data() != scratchBase) {
             scratchBuffer.Release();
-            if (cacheReady && scratchBuffer.Reserve(PORT_GEOCACHE_SCRATCH_BYTES))
+            if (__atomic_load_n(&cacheReady, __ATOMIC_ACQUIRE) &&
+                scratchBuffer.Reserve(PORT_GEOCACHE_SCRATCH_BYTES))
                 scratchBase = scratchBuffer.Data();
             else
                 scratchBase = NULL;
@@ -602,7 +670,9 @@ void PortGeoCacheEnqueue(int modelIndex, TexCache::Buffer *buffer)
 {
     if (!buffer)
         return;
-    if (!PortGeoCacheCaptureAllowed(initialized, cacheReady, capturePaused, stopRequested, writeFailed) ||
+    if (!PortGeoCacheCaptureAllowed(initialized, __atomic_load_n(&cacheReady, __ATOMIC_ACQUIRE), capturePaused,
+                                    __atomic_load_n(&stopRequested, __ATOMIC_ACQUIRE),
+                                    __atomic_load_n(&writeFailed, __ATOMIC_ACQUIRE)) ||
         modelIndex < 0 || modelIndex >= MAX_MODELS || models[modelIndex].state != MODEL_ELIGIBLE ||
         buffer->Size() == 0) {
         PortGeoCacheFreeBuffer(buffer);
@@ -630,7 +700,8 @@ void PortGeoCacheEnqueue(int modelIndex, TexCache::Buffer *buffer)
 #ifdef __3DS__
     LightLock_Lock(&queueLock);
     bool pushed = false;
-    if (!stopRequested && !writeFailed && !suspendRequested) {
+    if (!__atomic_load_n(&stopRequested, __ATOMIC_ACQUIRE) && !__atomic_load_n(&writeFailed, __ATOMIC_ACQUIRE) &&
+        !suspendRequested) {
         PortGeoCacheWriteEntry meta;
         meta.offset = 0u;
         meta.length = 0u;
@@ -659,20 +730,21 @@ void PortGeoCacheEnqueue(int modelIndex, TexCache::Buffer *buffer)
                                        entry.origSector, entry.origSectors, buffer->Data(), entryBytes);
     PortGeoCacheFreeBuffer(buffer);
     if (status == GeoCache::REASON_OK) {
+        __atomic_store_n(&publishedSector, (uint32_t)geoCache.appendSector, __ATOMIC_RELEASE);
         models[modelIndex].state = MODEL_CACHED;
         writtenCount++;
         writtenBytes += entryBytes;
     } else {
         models[modelIndex].state = MODEL_DROPPED;
         failedCount++;
-        writeFailed = true;
+        __atomic_store_n(&writeFailed, true, __ATOMIC_RELEASE);
     }
 #endif
 }
 
 uint32_t PortGeoCacheCachedCount()
 {
-    return cacheReady ? alreadyCachedCount : 0u;
+    return __atomic_load_n(&cacheReady, __ATOMIC_ACQUIRE) ? alreadyCachedCount : 0u;
 }
 
 void PortGeoCacheSetImageIndex(int imageIndex)
@@ -687,7 +759,7 @@ int PortGeoCacheImageIndex()
 
 bool PortGeoCacheGetRemap(int modelIndex, uint32_t *outSector, uint32_t *outSectors)
 {
-    if (!cacheReady || modelIndex < 0 || modelIndex >= MAX_MODELS)
+    if (!__atomic_load_n(&cacheReady, __ATOMIC_ACQUIRE) || modelIndex < 0 || modelIndex >= MAX_MODELS)
         return false;
     const ModelEntry &entry = models[modelIndex];
     if (entry.state != MODEL_CACHED || entry.nativeSectors == 0 || entry.nativeSectors > MAX_REMAP_SECTORS)
@@ -708,7 +780,7 @@ void PortGeoCacheMarkRemapped(int modelIndex)
 
 bool PortGeoCacheIsRemapped(int modelIndex)
 {
-    if (!cacheReady || modelIndex < 0 || modelIndex >= MAX_MODELS)
+    if (!__atomic_load_n(&cacheReady, __ATOMIC_ACQUIRE) || modelIndex < 0 || modelIndex >= MAX_MODELS)
         return false;
     const ModelEntry &entry = models[modelIndex];
     return entry.state == MODEL_CACHED && entry.remapped;
@@ -731,23 +803,27 @@ bool PortGeoCacheReadSectors(uint32_t sector, void *buffer, uint32_t bytes)
     if (!buffer || bytes == 0 || (bytes % TexCache::SECTOR_BYTES) != 0)
         return false;
     uint32_t sectors = bytes / TexCache::SECTOR_BYTES;
-    if (!cacheReady || (uint64_t)sector < geoCache.header.dataSector ||
-        (uint64_t)sector + sectors > startupAppendSector)
+    if (!__atomic_load_n(&cacheReady, __ATOMIC_ACQUIRE))
+        return false;
+    uint32_t limitSector = __atomic_load_n(&publishedSector, __ATOMIC_ACQUIRE);
+    if ((uint64_t)sector < geoCache.header.dataSector || (uint64_t)sector + sectors > limitSector)
         return false;
     uint64_t byteOffset = (uint64_t)sector * TexCache::SECTOR_BYTES;
     if (byteOffset > 0x7fffffffULL)
         return false;
 #ifdef __3DS__
+    LightLock *fileLock = sharedFileHandle ? &cacheFileLock : &readFileLock;
     if (syncReady)
-        LightLock_Lock(&cacheFileLock);
+        LightLock_Lock(fileLock);
 #endif
+    FILE *target = sharedFileHandle ? cacheFile : readFile;
     bool ok = false;
-    if (cacheFile && cacheReady) {
-        clearerr(cacheFile);
-        if (fseek(cacheFile, (long)byteOffset, SEEK_SET) == 0) {
+    if (target && __atomic_load_n(&cacheReady, __ATOMIC_ACQUIRE)) {
+        clearerr(target);
+        if (fseek(target, (long)byteOffset, SEEK_SET) == 0) {
             uint32_t total = 0;
             while (total < bytes) {
-                size_t got = fread((char *)buffer + total, 1, bytes - total, cacheFile);
+                size_t got = fread((char *)buffer + total, 1, bytes - total, target);
                 if (!got)
                     break;
                 total += (uint32_t)got;
@@ -755,14 +831,14 @@ bool PortGeoCacheReadSectors(uint32_t sector, void *buffer, uint32_t bytes)
             if (total == bytes)
                 ok = true;
             else
-                clearerr(cacheFile);
+                clearerr(target);
         } else {
-            clearerr(cacheFile);
+            clearerr(target);
         }
     }
 #ifdef __3DS__
     if (syncReady)
-        LightLock_Unlock(&cacheFileLock);
+        LightLock_Unlock(fileLock);
 #endif
     return ok;
 }
@@ -975,24 +1051,40 @@ void PortGeoCacheShutdown()
 #ifdef __3DS__
     if (workerThread) {
         LightLock_Lock(&queueLock);
-        stopRequested = true;
+        __atomic_store_n(&stopRequested, true, __ATOMIC_RELEASE);
         CondVar_Broadcast(&queueSignal);
         LightLock_Unlock(&queueLock);
-        threadJoin(workerThread, U64_MAX);
-        threadFree(workerThread);
-        workerThread = NULL;
+        if (PortThreadFreeEnded(workerThread, workerHandle)) {
+            workerThread = NULL;
+            workerHandle = 0;
+            if (workerStackReserved) {
+                PortMemoryWorkerStackFree(WORKER_STACK_BYTES);
+                workerStackReserved = false;
+            }
+        }
     }
 #endif
 
     ReleaseBuffers();
 
+    __atomic_store_n(&cacheReady, false, __ATOMIC_RELEASE);
 #ifdef __3DS__
+    if (syncReady)
+        LightLock_Lock(&readFileLock);
+#endif
+    if (readFile) {
+        fclose(readFile);
+        readFile = NULL;
+    }
+#ifdef __3DS__
+    if (syncReady)
+        LightLock_Unlock(&readFileLock);
     if (syncReady)
         LightLock_Lock(&cacheFileLock);
 #endif
-    cacheReady = false;
     if (cacheFile) {
         fflush(cacheFile);
+        fsync(fileno(cacheFile));
         fclose(cacheFile);
         cacheFile = NULL;
     }
@@ -1000,6 +1092,7 @@ void PortGeoCacheShutdown()
     if (syncReady)
         LightLock_Unlock(&cacheFileLock);
 #endif
+    sharedFileHandle = false;
     if (cacheInit)
         GeoCache::Release(&geoCache);
 
@@ -1027,10 +1120,14 @@ void PortGeoCacheSuspend()
     while (workerBusy)
         CondVar_Wait(&idleSignal, &queueLock);
     LightLock_Unlock(&queueLock);
-    LightLock_Lock(&cacheFileLock);
-    if (cacheFile)
+    if (sharedFileHandle)
+        LightLock_Lock(&cacheFileLock);
+    if (cacheFile) {
         fflush(cacheFile);
-    LightLock_Unlock(&cacheFileLock);
+        fsync(fileno(cacheFile));
+    }
+    if (sharedFileHandle)
+        LightLock_Unlock(&cacheFileLock);
 #endif
 }
 
@@ -1042,7 +1139,7 @@ void PortGeoCacheResume()
         return;
     LightLock_Lock(&queueLock);
     if (PortSuspendExiting()) {
-        stopRequested = true;
+        __atomic_store_n(&stopRequested, true, __ATOMIC_RELEASE);
         suspendRequested = true;
     } else {
         suspendRequested = false;

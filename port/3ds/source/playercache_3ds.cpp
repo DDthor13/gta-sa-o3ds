@@ -16,6 +16,7 @@
 #include <3ds.h>
 
 #include "diagnostics_3ds.h"
+#include "memory_3ds.h"
 #include "platform/platform.h"
 #include "threads_3ds.h"
 #endif
@@ -184,16 +185,51 @@ bool EndsWith(const char *name, const char *suffix)
     return length >= tail && strcmp(name + length - tail, suffix) == 0;
 }
 
-// Oldest first beyond the limit, never keep
-void Evict(const char *dir, const char *keep, unsigned limit)
+struct DeferredEvict {
+    bool pending;
+    char dir[256];
+    char keep[64];
+    unsigned limit;
+};
+
+DeferredEvict deferredEvict;
+#ifdef __3DS__
+volatile bool deferEvict;
+#endif
+
+bool ShouldDeferEvict()
 {
+#ifdef __3DS__
+    return __atomic_load_n(&deferEvict, __ATOMIC_ACQUIRE) || PortSuspendActive() || PortSuspendExiting();
+#else
+    return PortSuspendActive() || PortSuspendExiting();
+#endif
+}
+
+void RecordDeferredEvict(const char *dir, const char *keep, unsigned limit)
+{
+    snprintf(deferredEvict.dir, sizeof(deferredEvict.dir), "%s", dir);
+    snprintf(deferredEvict.keep, sizeof(deferredEvict.keep), "%s", keep);
+    deferredEvict.limit = limit;
+    deferredEvict.pending = true;
+}
+
+// Oldest first beyond the limit, never keep; returns false when deferred for suspend.
+bool Evict(const char *dir, const char *keep, unsigned limit)
+{
+    if (ShouldDeferEvict())
+        return false;
     DIR *listing = opendir(dir);
     if (!listing)
-        return;
+        return true;
     char names[MAX_LISTED][32];
     unsigned count = 0;
     struct dirent *entry;
     while ((entry = readdir(listing)) != NULL && count < MAX_LISTED) {
+        if (ShouldDeferEvict()) {
+            closedir(listing);
+            return false;
+        }
         size_t nameLen = strlen(entry->d_name);
         if (!EndsWith(entry->d_name, ".cache") || nameLen >= sizeof(names[0]))
             continue;
@@ -202,10 +238,12 @@ void Evict(const char *dir, const char *keep, unsigned limit)
     }
     closedir(listing);
     if (count <= limit)
-        return;
+        return true;
     long times[MAX_LISTED];
     unsigned valid = 0;
     for (unsigned i = 0; i < count; i++) {
+        if (ShouldDeferEvict())
+            return false;
         char path[256];
         snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
         struct stat info;
@@ -218,6 +256,8 @@ void Evict(const char *dir, const char *keep, unsigned limit)
     }
     count = valid;
     while (count > limit) {
+        if (ShouldDeferEvict())
+            return false;
         int oldest = -1;
         for (unsigned i = 0; i < count; i++) {
             if (strcmp(names[i], keep) == 0)
@@ -226,7 +266,7 @@ void Evict(const char *dir, const char *keep, unsigned limit)
                 oldest = (int)i;
         }
         if (oldest < 0)
-            return;
+            return true;
         char path[256];
         snprintf(path, sizeof(path), "%s/%s", dir, names[oldest]);
         remove(path);
@@ -234,6 +274,7 @@ void Evict(const char *dir, const char *keep, unsigned limit)
         memmove(names[oldest], names[count], sizeof(names[0]));
         times[oldest] = times[count];
     }
+    return true;
 }
 
 #ifdef __3DS__
@@ -246,6 +287,8 @@ LightLock saveGate;
 LightEvent saveDoneEvent;
 Thread saveThread;
 u32 saveThreadHandle;
+bool saveStackReserved;
+PortWorkerStackWatermark saveWatermark;
 volatile bool saveRetired;
 volatile bool saveDone;
 volatile bool suppressWorkerReport;
@@ -290,6 +333,7 @@ void SaveMain(void *arg)
     // Wait until the creator stores saveThread and saveThreadHandle before retiring.
     LightLock_Lock(&saveGate);
     LightLock_Unlock(&saveGate);
+    PortMemoryWorkerStackLeave(&saveWatermark);
     bool retired = PortThreadRetire(threadGetCurrent());
     __atomic_store_n(&saveRetired, retired, __ATOMIC_RELEASE);
     __atomic_store_n(&saveDone, true, __ATOMIC_RELEASE);
@@ -487,7 +531,14 @@ bool PortPlayerCacheSave(const char *parent, const char *dir, const void *key, s
     mkdir(parent, 0755);
     if (PortColCacheWrite(dir, path, Layout(), chunks, count, fileBytes) != PORT_COLCACHE_OK)
         return false;
-    Evict(dir, strrchr(path, '/') + 1, limit);
+    const char *keep = strrchr(path, '/') + 1;
+    if (!Evict(dir, keep, limit)) {
+        RecordDeferredEvict(dir, keep, limit);
+    } else if (deferredEvict.pending) {
+        if (strcmp(deferredEvict.dir, dir) == 0 ||
+            Evict(deferredEvict.dir, deferredEvict.keep, deferredEvict.limit))
+            deferredEvict.pending = false;
+    }
     return true;
 }
 
@@ -503,18 +554,27 @@ bool PortPlayerCacheSaveAsync(const char *parent, const char *dir, const void *k
     PortPlayerCacheFlush();
 #ifdef __3DS__
     EnsureSaveState();
+    if (!PortMemoryWorkerStackAlloc(SAVE_STACK_BYTES))
+        return RunSaveJob(job, false);
+    saveStackReserved = true;
     LightEvent_Init(&saveDoneEvent, RESET_ONESHOT);
     __atomic_store_n(&saveRetired, false, __ATOMIC_RELEASE);
     __atomic_store_n(&saveDone, false, __ATOMIC_RELEASE);
     int core = PortThreadCore(PORT_THREAD_READER) == 2 ? 2 : -2;
     LightLock_Lock(&saveGate);
+    PortMemoryWorkerStackPrepare(&saveWatermark, SAVE_STACK_BYTES);
     saveThread = threadCreate(SaveMain, job, SAVE_STACK_BYTES, SAVE_PRIORITY, core, false);
-    if (!saveThread && core != -2)
+    if (!saveThread && core != -2) {
+        PortMemoryWorkerStackPrepare(&saveWatermark, SAVE_STACK_BYTES);
         saveThread = threadCreate(SaveMain, job, SAVE_STACK_BYTES, SAVE_PRIORITY, -2, false);
+    }
     saveThreadHandle = saveThread ? (u32)threadGetHandle(saveThread) : 0;
     LightLock_Unlock(&saveGate);
     if (saveThread)
         return true;
+    PortMemoryWorkerStackCancel(&saveWatermark);
+    PortMemoryWorkerStackFree(SAVE_STACK_BYTES);
+    saveStackReserved = false;
     __atomic_store_n(&saveDone, true, __ATOMIC_RELEASE);
     return RunSaveJob(job, false);
 #else
@@ -539,6 +599,10 @@ void PortPlayerCacheFlush()
         PortThreadFreeEnded(thread, saveThreadHandle);
     saveThread = NULL;
     saveThreadHandle = 0;
+    if (saveStackReserved) {
+        PortMemoryWorkerStackFree(SAVE_STACK_BYTES);
+        saveStackReserved = false;
+    }
 #else
     PendingSave *job = pendingJob;
     if (!job)
@@ -554,7 +618,9 @@ void PortPlayerCacheSuspend()
 {
 #ifdef __3DS__
     __atomic_store_n(&suppressWorkerReport, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&deferEvict, true, __ATOMIC_RELEASE);
     PortPlayerCacheFlush();
+    __atomic_store_n(&deferEvict, false, __ATOMIC_RELEASE);
     __atomic_store_n(&suppressWorkerReport, false, __ATOMIC_RELEASE);
 #else
     PortPlayerCacheFlush();

@@ -41,7 +41,8 @@ __thread struct ThreadHandle *currentThread;
 struct NativeHandle {
     HandleKind kind;
     NativeHandle *next;
-    explicit NativeHandle(HandleKind kind) : kind(kind), next(NULL)
+    volatile int refCount;
+    explicit NativeHandle(HandleKind kind) : kind(kind), next(NULL), refCount(1)
     {
         LightLock_Lock(&liveLock);
         this->next = liveHandles;
@@ -88,7 +89,6 @@ struct ThreadHandle : NativeHandle {
     CondVar ended;
     DWORD suspendCount;
     DWORD exitCode;
-    int refs;
     size_t stackSize;
     PortWorkerStackWatermark stackWatermark;
     bool started;
@@ -97,7 +97,7 @@ struct ThreadHandle : NativeHandle {
     bool stackMeasured;
 
     ThreadHandle()
-        : NativeHandle(HANDLE_THREAD), thread(NULL), start(NULL), parameter(NULL), suspendCount(0), exitCode(0), refs(2),
+        : NativeHandle(HANDLE_THREAD), thread(NULL), start(NULL), parameter(NULL), suspendCount(0), exitCode(0),
           stackSize(GTASA_3DS_WORKER_STACK_SIZE), started(false), finished(false), terminateRequested(false),
           stackMeasured(false)
     {
@@ -138,17 +138,28 @@ NativeHandle *LiveHandle(HANDLE object, int kind = -1)
         LightLock_Lock(&liveLock);
         for (NativeHandle *handle = liveHandles; handle; handle = handle->next) {
             if (handle == object) {
-                found = handle;
+                if (kind < 0 || handle->kind == kind) {
+                    __atomic_add_fetch(&handle->refCount, 1, __ATOMIC_RELAXED);
+                    found = handle;
+                }
                 break;
             }
         }
         LightLock_Unlock(&liveLock);
     }
-    if (!found || (kind >= 0 && found->kind != kind)) {
+    if (!found) {
         lastError = 6;
         return NULL;
     }
     return found;
+}
+
+void ReleaseHandle(NativeHandle *handle)
+{
+    if (!handle)
+        return;
+    if (__atomic_sub_fetch(&handle->refCount, 1, __ATOMIC_ACQ_REL) == 0)
+        delete handle;
 }
 
 FileHandle *AsFile(HANDLE object)
@@ -197,15 +208,6 @@ DWORD NativeFileSize(FILE *file)
     return (DWORD)info.st_size;
 }
 
-void ReleaseThread(ThreadHandle *thread)
-{
-    LightLock_Lock(&thread->lock);
-    bool last = --thread->refs == 0;
-    LightLock_Unlock(&thread->lock);
-    if (last)
-        delete thread;
-}
-
 void FinishWorkerStack(ThreadHandle *thread)
 {
     if (thread->stackMeasured) {
@@ -243,7 +245,7 @@ void ExitTerminatedThread()
     CondVar_Broadcast(&thread->ended);
     LightLock_Unlock(&thread->lock);
     currentThread = NULL;
-    ReleaseThread(thread);
+    ReleaseHandle(thread);
     // Register thread for deferred cleanup once the kernel finishes tearing it down.
     PortThreadRetire(threadGetCurrent());
     threadExit(exitCode);
@@ -268,7 +270,7 @@ void ThreadMain(void *parameter)
     CondVar_Broadcast(&thread->ended);
     LightLock_Unlock(&thread->lock);
     currentThread = NULL;
-    ReleaseThread(thread);
+    ReleaseHandle(thread);
     // Register thread for deferred cleanup after returning from the entry function.
     PortThreadRetire(threadGetCurrent());
 }
@@ -379,11 +381,13 @@ BOOL WINAPI ReadFile(HANDLE object, LPVOID buffer, DWORD size, LPDWORD read, LPO
     handle->position += done;
     if (read)
         *read = (DWORD)done;
+    BOOL ok = TRUE;
     if (done != size && ferror(handle->file)) {
         lastError = FromErrno(errno);
-        return FALSE;
+        ok = FALSE;
     }
-    return TRUE;
+    ReleaseHandle(handle);
+    return ok;
 }
 
 BOOL WINAPI WriteFile(HANDLE object, LPCVOID buffer, DWORD size, LPDWORD written, LPOVERLAPPED)
@@ -398,11 +402,13 @@ BOOL WINAPI WriteFile(HANDLE object, LPCVOID buffer, DWORD size, LPDWORD written
     handle->position += done;
     if (written)
         *written = (DWORD)done;
+    BOOL ok = TRUE;
     if (done != size) {
         lastError = FromErrno(errno);
-        return FALSE;
+        ok = FALSE;
     }
-    return TRUE;
+    ReleaseHandle(handle);
+    return ok;
 }
 
 DWORD WINAPI SetFilePointer(HANDLE object, LONG distance, LONG *distanceHigh, DWORD method)
@@ -410,27 +416,34 @@ DWORD WINAPI SetFilePointer(HANDLE object, LONG distance, LONG *distanceHigh, DW
     FileHandle *handle = AsFile(object);
     if (!handle)
         return INVALID_FILE_SIZE;
+    DWORD result = INVALID_FILE_SIZE;
     long long offset = distanceHigh ? (((long long)*distanceHigh << 32) | (DWORD)distance) : (long long)distance;
     // Return cached file position directly for zero-offset relative pointer queries.
     if (method == FILE_CURRENT && offset == 0) {
         if (distanceHigh)
             *distanceHigh = (LONG)(handle->position >> 32);
-        return (DWORD)handle->position;
+        result = (DWORD)handle->position;
+        ReleaseHandle(handle);
+        return result;
     }
     long long base = method == FILE_CURRENT ? (long long)handle->position : method == FILE_END ? (long long)NativeFileSize(handle->file) : 0;
     long long position = base + offset;
     if (base < 0 || position < 0) {
         lastError = FromErrno(errno);
+        ReleaseHandle(handle);
         return INVALID_FILE_SIZE;
     }
     if ((!handle->readOnly || (unsigned long long)position != handle->position || feof(handle->file)) &&
         !SeekFile(handle, (unsigned long long)position)) {
         lastError = FromErrno(errno);
+        ReleaseHandle(handle);
         return INVALID_FILE_SIZE;
     }
     if (distanceHigh)
         *distanceHigh = (LONG)((unsigned long long)position >> 32);
-    return (DWORD)position;
+    result = (DWORD)position;
+    ReleaseHandle(handle);
+    return result;
 }
 
 DWORD WINAPI GetFileSize(HANDLE object, LPDWORD sizeHigh)
@@ -439,6 +452,7 @@ DWORD WINAPI GetFileSize(HANDLE object, LPDWORD sizeHigh)
     if (!handle)
         return INVALID_FILE_SIZE;
     DWORD size = NativeFileSize(handle->file);
+    ReleaseHandle(handle);
     if (size == INVALID_FILE_SIZE)
         return size;
     if (sizeHigh)
@@ -502,6 +516,7 @@ static HANDLE CreateThreadAt(SIZE_T stack, LPTHREAD_START_ROUTINE start, LPVOID 
         lastError = 31;
         return NULL;
     }
+    __atomic_add_fetch(&thread->refCount, 1, __ATOMIC_RELAXED);
     thread->started = true;
     LightLock_Unlock(&thread->lock);
     if (id)
@@ -551,6 +566,7 @@ DWORD WINAPI ResumeThread(HANDLE object)
     if (thread->suspendCount && --thread->suspendCount == 0)
         CondVar_Broadcast(&thread->resumed);
     LightLock_Unlock(&thread->lock);
+    ReleaseHandle(thread);
     return previous;
 }
 
@@ -562,6 +578,7 @@ DWORD WINAPI SuspendThread(HANDLE object)
     LightLock_Lock(&thread->lock);
     DWORD previous = thread->suspendCount++;
     LightLock_Unlock(&thread->lock);
+    ReleaseHandle(thread);
     return previous;
 }
 
@@ -577,18 +594,28 @@ BOOL WINAPI TerminateThread(HANDLE object, DWORD exitCode)
     CondVar_Broadcast(&thread->resumed);
     BOOL result = !thread->finished;
     LightLock_Unlock(&thread->lock);
+    ReleaseHandle(thread);
     return result;
 }
 
 BOOL WINAPI SetThreadPriority(HANDLE object, int priority)
 {
     ThreadHandle *thread = static_cast<ThreadHandle *>(LiveHandle(object, HANDLE_THREAD));
-    if (!thread || !thread->thread)
+    if (!thread)
         return FALSE;
     int native = priority > THREAD_PRIORITY_NORMAL   ? WORKER_PRIORITY - priority
                  : priority < THREAD_PRIORITY_NORMAL ? MAIN_PRIORITY + 1
                                                      : WORKER_PRIORITY;
-    return R_SUCCEEDED(svcSetThreadPriority(threadGetHandle(thread->thread), native));
+    BOOL ok = FALSE;
+    LightLock_Lock(&thread->lock);
+    if (thread->thread && !thread->finished) {
+        Handle kernelHandle = threadGetHandle(thread->thread);
+        if (kernelHandle != 0 && kernelHandle != ~(Handle)0)
+            ok = R_SUCCEEDED(svcSetThreadPriority(kernelHandle, native)) ? TRUE : FALSE;
+    }
+    LightLock_Unlock(&thread->lock);
+    ReleaseHandle(thread);
+    return ok;
 }
 
 HANDLE WINAPI CreateSemaphoreA(LPSECURITY_ATTRIBUTES, LONG initial, LONG maximum, LPCSTR)
@@ -602,12 +629,17 @@ HANDLE WINAPI CreateSemaphoreA(LPSECURITY_ATTRIBUTES, LONG initial, LONG maximum
 
 BOOL WINAPI ReleaseSemaphore(HANDLE object, LONG count, LONG *previous)
 {
+    if (count <= 0) {
+        lastError = 87;
+        return FALSE;
+    }
     SemaphoreHandle *semaphore = static_cast<SemaphoreHandle *>(LiveHandle(object, HANDLE_SEMAPHORE));
-    if (!semaphore || count <= 0)
+    if (!semaphore)
         return FALSE;
     LightLock_Lock(&semaphore->lock);
     if (semaphore->count + count > semaphore->maximum) {
         LightLock_Unlock(&semaphore->lock);
+        ReleaseHandle(semaphore);
         lastError = 298;
         return FALSE;
     }
@@ -616,6 +648,7 @@ BOOL WINAPI ReleaseSemaphore(HANDLE object, LONG count, LONG *previous)
     semaphore->count += count;
     CondVar_WakeUp(&semaphore->available, count);
     LightLock_Unlock(&semaphore->lock);
+    ReleaseHandle(semaphore);
     return TRUE;
 }
 
@@ -629,6 +662,7 @@ DWORD WINAPI WaitForSingleObject(HANDLE object, DWORD milliseconds)
         LightLock_Lock(&thread->lock);
         if (!thread->finished && milliseconds == 0) {
             LightLock_Unlock(&thread->lock);
+            ReleaseHandle(handle);
             return WAIT_TIMEOUT;
         }
         if (milliseconds == INFINITE) {
@@ -647,6 +681,7 @@ DWORD WINAPI WaitForSingleObject(HANDLE object, DWORD milliseconds)
         }
         bool finished = thread->finished;
         LightLock_Unlock(&thread->lock);
+        ReleaseHandle(handle);
         return finished ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
     }
     if (handle->kind == HANDLE_SEMAPHORE) {
@@ -670,30 +705,39 @@ DWORD WINAPI WaitForSingleObject(HANDLE object, DWORD milliseconds)
         if (taken)
             semaphore->count--;
         LightLock_Unlock(&semaphore->lock);
+        ReleaseHandle(handle);
         return taken ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
     }
     lastError = 6;
+    ReleaseHandle(handle);
     return WAIT_TIMEOUT;
 }
 
 BOOL WINAPI CloseHandle(HANDLE object)
 {
-    NativeHandle *handle = LiveHandle(object);
-    if (!handle)
-        return FALSE;
-    if (handle->kind == HANDLE_THREAD) {
+    NativeHandle *found = NULL;
+    if (object && object != INVALID_HANDLE_VALUE) {
         LightLock_Lock(&liveLock);
         NativeHandle **link = &liveHandles;
-        while (*link && *link != handle)
+        while (*link) {
+            if (*link == object) {
+                found = *link;
+                *link = found->next;
+                found->next = NULL;
+                break;
+            }
             link = &(*link)->next;
-        if (*link)
-            *link = handle->next;
+        }
         LightLock_Unlock(&liveLock);
-        ReleaseThread(static_cast<ThreadHandle *>(handle));
-        PortThreadReap(NULL);
-        return TRUE;
     }
-    delete handle;
+    if (!found) {
+        lastError = 6;
+        return FALSE;
+    }
+    bool isThread = found->kind == HANDLE_THREAD;
+    ReleaseHandle(found);
+    if (isThread)
+        PortThreadReap(NULL);
     return TRUE;
 }
 

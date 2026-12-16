@@ -736,7 +736,12 @@ bool PortUpdateParseHttpHeader(const char *header, size_t length, PortUpdateHttp
                         ok = false;
                         break;
                     }
-                    total = total * 10 + (uint64_t)(val[i] - '0');
+                    uint64_t digit = (uint64_t)(val[i] - '0');
+                    if (total > (~(uint64_t)0 - digit) / 10) {
+                        ok = false;
+                        break;
+                    }
+                    total = total * 10 + digit;
                 }
                 if (ok) {
                     out->hasContentLength = true;

@@ -32,6 +32,8 @@ struct ReadBuffer {
     bool endKnown;
 };
 
+// Zero-initialized BSS is an unlocked LightLock in libctru.
+LightLock readBuffersLock;
 ReadBuffer readBuffers[READ_BUFFERS];
 
 // Saved newlib stdio callbacks shared across all fopen streams.
@@ -46,37 +48,45 @@ ReadBuffer *FindReadBuffer(void *file)
     return NULL;
 }
 
-// Avoid redundant card reads past EOF once a short read reveals the file end:
-// - seeks update the tracked position and reads at or past EOF return 0
+// Avoid redundant card reads past EOF once a verified zero-byte read confirms the end.
 _READ_WRITE_RETURN_TYPE BufferedRead(struct _reent *reent, void *cookie, char *data, _READ_WRITE_BUFSIZE_TYPE size)
 {
+    bool atEnd = false;
+    LightLock_Lock(&readBuffersLock);
     ReadBuffer *slot = FindReadBuffer(cookie);
     if (slot && slot->endKnown && slot->position >= slot->end)
+        atEnd = true;
+    LightLock_Unlock(&readBuffersLock);
+    if (atEnd)
         return 0;
     _READ_WRITE_RETURN_TYPE result = stdioRead(reent, cookie, data, size);
-    if (!slot)
-        return result;
-    if (result < 0) {
-        slot->endKnown = false;
-        return result;
+    LightLock_Lock(&readBuffersLock);
+    slot = FindReadBuffer(cookie);
+    if (slot) {
+        if (result < 0) {
+            slot->endKnown = false;
+        } else if (result == 0 && size > 0) {
+            slot->end = slot->position;
+            slot->endKnown = true;
+        } else if (result > 0) {
+            slot->position += result;
+        }
     }
-    slot->position += result;
-    if ((_READ_WRITE_BUFSIZE_TYPE)result < size) {
-        slot->end = slot->position;
-        slot->endKnown = true;
-    }
+    LightLock_Unlock(&readBuffersLock);
     return result;
 }
 
 _fpos_t BufferedSeek(struct _reent *reent, void *cookie, _fpos_t offset, int whence)
 {
     _fpos_t result = stdioSeek(reent, cookie, offset, whence);
+    LightLock_Lock(&readBuffersLock);
     if (ReadBuffer *slot = FindReadBuffer(cookie)) {
         if (result >= 0)
             slot->position = result;
         else
             slot->endKnown = false;
     }
+    LightLock_Unlock(&readBuffersLock);
     return result;
 }
 
@@ -84,55 +94,75 @@ _fpos_t BufferedSeek(struct _reent *reent, void *cookie, _fpos_t offset, int whe
 
 void PortReadBuffered(void *file)
 {
-    // Main thread only; the table has no lock
     if (!file || threadGetCurrent() != NULL)
         return;
+    char *buffer = static_cast<char *>(malloc(READ_BUFFER_BYTES));
+    if (!buffer)
+        return;
+    LightLock_Lock(&readBuffersLock);
+    int freeIndex = -1;
     for (int i = 0; i < READ_BUFFERS; i++) {
-        ReadBuffer &slot = readBuffers[i];
-        if (slot.file)
-            continue;
-        slot.buffer = static_cast<char *>(malloc(READ_BUFFER_BYTES));
-        if (!slot.buffer)
-            return;
-        FILE *stream = static_cast<FILE *>(file);
-        if (setvbuf(stream, slot.buffer, _IOFBF, READ_BUFFER_BYTES) != 0) {
-            free(slot.buffer);
-            slot.buffer = NULL;
+        if (readBuffers[i].file == file) {
+            LightLock_Unlock(&readBuffersLock);
+            free(buffer);
             return;
         }
-        // Seeks inside the buffer stay free
-        // - setvbuf turns that off for a size not st_blksize
-        // - refills start on 64 KiB boundaries
-        stream->_flags = (stream->_flags & ~__SNPT) | __SOPT;
-        stream->_blksize = READ_BUFFER_BYTES;
-        slot.file = file;
-        // Wrap standard fopen read/seek hooks on unbuffered streams to track EOF.
-        slot.position = ftell(stream);
-        slot.endKnown = false;
-        if (slot.position >= 0 && stream->_cookie == stream && stream->_read && stream->_seek &&
-            (!stdioRead || (stream->_read == stdioRead && stream->_seek == stdioSeek))) {
-            stdioRead = stream->_read;
-            stdioSeek = stream->_seek;
-            stream->_read = BufferedRead;
-            stream->_seek = BufferedSeek;
-        }
+        if (freeIndex < 0 && !readBuffers[i].file)
+            freeIndex = i;
+    }
+    if (freeIndex < 0) {
+        LightLock_Unlock(&readBuffersLock);
+        free(buffer);
         return;
     }
+    FILE *stream = static_cast<FILE *>(file);
+    if (setvbuf(stream, buffer, _IOFBF, READ_BUFFER_BYTES) != 0) {
+        LightLock_Unlock(&readBuffersLock);
+        free(buffer);
+        return;
+    }
+    // Seeks inside the buffer stay free
+    // - setvbuf turns that off for a size not st_blksize
+    // - refills start on 64 KiB boundaries
+    stream->_flags = (stream->_flags & ~__SNPT) | __SOPT;
+    stream->_blksize = READ_BUFFER_BYTES;
+    ReadBuffer &slot = readBuffers[freeIndex];
+    slot.buffer = buffer;
+    slot.file = file;
+    // Wrap standard fopen read/seek hooks on unbuffered streams to track EOF.
+    slot.position = ftell(stream);
+    slot.end = 0;
+    slot.endKnown = false;
+    if (slot.position >= 0 && stream->_cookie == stream && stream->_read && stream->_seek &&
+        (!stdioRead || (stream->_read == stdioRead && stream->_seek == stdioSeek))) {
+        stdioRead = stream->_read;
+        stdioSeek = stream->_seek;
+        stream->_read = BufferedRead;
+        stream->_seek = BufferedSeek;
+    }
+    LightLock_Unlock(&readBuffersLock);
 }
 
 void PortReadBufferedEnd(void *file)
 {
-    if (threadGetCurrent() != NULL)
+    if (!file)
         return;
+    char *buffer = NULL;
+    LightLock_Lock(&readBuffersLock);
     for (int i = 0; i < READ_BUFFERS; i++) {
         ReadBuffer &slot = readBuffers[i];
-        if (!file || slot.file != file)
+        if (slot.file != file)
             continue;
-        free(slot.buffer);
+        buffer = slot.buffer;
         slot.file = NULL;
         slot.buffer = NULL;
+        slot.position = 0;
+        slot.end = 0;
         slot.endKnown = false;
+        break;
     }
+    LightLock_Unlock(&readBuffersLock);
+    free(buffer);
 }
 
 bool PortSplashSkip()
@@ -199,8 +229,8 @@ const unsigned long long SLOW_COMMAND_TICKS = SYSCLOCK_ARM11 / 100;
 const unsigned long long SLOW_FRAME_TICKS = SYSCLOCK_ARM11 / 1000 * 66;
 
 LightLock lock;
-bool started;
-bool closed;
+volatile bool started;
+volatile bool closed;
 Totals totals;
 Totals stageStart;
 Totals frameStart;
@@ -214,6 +244,11 @@ int stagesMerged;
 bool MainThread()
 {
     return threadGetCurrent() == NULL;
+}
+
+bool IsActive()
+{
+    return __atomic_load_n(&started, __ATOMIC_ACQUIRE) && !__atomic_load_n(&closed, __ATOMIC_ACQUIRE);
 }
 
 void Count(Call call, unsigned long long bytes, unsigned long long start, bool failed = false)
@@ -275,8 +310,8 @@ const char *Ms(char *buffer, unsigned long long ticks)
 void Begin()
 {
     LightLock_Init(&lock);
-    started = true;
     stageTick = svcGetSystemTick();
+    __atomic_store_n(&started, true, __ATOMIC_RELEASE);
 }
 
 // Closes the running stage into the table
@@ -342,7 +377,7 @@ extern "C" Result __wrap_FSFILE_Read(Handle handle, u32 *bytesRead, u64 offset, 
 {
     unsigned long long start = svcGetSystemTick();
     Result result = __real_FSFILE_Read(handle, bytesRead, offset, buffer, size);
-    if (started && !closed)
+    if (IsActive())
         Count(CALL_READ, bytesRead ? *bytesRead : 0, start);
     return result;
 }
@@ -352,7 +387,7 @@ extern "C" Result __wrap_FSFILE_Write(Handle handle, u32 *bytesWritten, u64 offs
 {
     unsigned long long start = svcGetSystemTick();
     Result result = __real_FSFILE_Write(handle, bytesWritten, offset, buffer, size, flags);
-    if (started && !closed)
+    if (IsActive())
         Count(CALL_WRITE, bytesWritten ? *bytesWritten : 0, start);
     return result;
 }
@@ -361,7 +396,7 @@ extern "C" Result __wrap_FSFILE_Write(Handle handle, u32 *bytesWritten, u64 offs
 #define TIMED_CALL(kind, call)                                                                                         \
     unsigned long long start = svcGetSystemTick();                                                                     \
     Result result = call;                                                                                              \
-    if (started && !closed)                                                                                            \
+    if (IsActive())                                                                                                    \
         Count(kind, 0, start);                                                                                         \
     return result
 
@@ -381,7 +416,7 @@ extern "C" Result __wrap_FSUSER_OpenDirectory(Handle *out, FS_Archive archive, F
 {
     unsigned long long start = svcGetSystemTick();
     Result result = __real_FSUSER_OpenDirectory(out, archive, path);
-    if (started && !closed)
+    if (IsActive())
         Count(CALL_DIR, 0, start);
     if (R_SUCCEEDED(result))
         PortFsOpened(PORT_FS_DIRECTORY, *out, path);
@@ -407,7 +442,7 @@ extern "C" Result __wrap_FSUSER_OpenFile(Handle *out, FS_Archive archive, FS_Pat
 {
     unsigned long long start = svcGetSystemTick();
     Result result = __real_FSUSER_OpenFile(out, archive, path, openFlags, attributes);
-    if (started && !closed)
+    if (IsActive())
         Count(CALL_OPEN, 0, start, R_FAILED(result));
     if (R_SUCCEEDED(result))
         PortFsOpened(PORT_FS_FILE, *out, path);
@@ -418,10 +453,10 @@ extern "C" Result __wrap_FSUSER_OpenFile(Handle *out, FS_Archive archive, FS_Pat
 
 void PortStartupMark(const char *stage)
 {
-    if (closed || !MainThread())
+    if (__atomic_load_n(&closed, __ATOMIC_ACQUIRE) || !MainThread())
         return;
     unsigned long long now = svcGetSystemTick();
-    if (!started)
+    if (!__atomic_load_n(&started, __ATOMIC_ACQUIRE))
         Begin();
     else
         EndStage(now);
@@ -440,7 +475,7 @@ void PortStartupMark(const char *stage)
 
 bool PortStartupOpen()
 {
-    return started && !closed;
+    return IsActive();
 }
 
 unsigned long long PortStartupNow()
@@ -450,7 +485,7 @@ unsigned long long PortStartupNow()
 
 void PortStartupWaited(int wait, unsigned long long ticks)
 {
-    if (!started || closed || !MainThread() || wait < 0 || wait >= PORT_STARTUP_WAITS)
+    if (!IsActive() || !MainThread() || wait < 0 || wait >= PORT_STARTUP_WAITS)
         return;
     LightLock_Lock(&lock);
     totals.waitCount[wait]++;
@@ -461,7 +496,7 @@ void PortStartupWaited(int wait, unsigned long long ticks)
 void PortStartupCommand(const char *script, int command, unsigned long long start)
 {
     unsigned long long ticks = svcGetSystemTick() - start;
-    if (!started || closed || ticks < SLOW_COMMAND_TICKS)
+    if (!IsActive() || ticks < SLOW_COMMAND_TICKS)
         return;
     char v[16];
     char detail[128];
@@ -472,7 +507,7 @@ void PortStartupCommand(const char *script, int command, unsigned long long star
 
 void PortStartupFrame(unsigned long long ticks)
 {
-    if (!started || closed || !MainThread())
+    if (!IsActive() || !MainThread())
         return;
     LightLock_Lock(&lock);
     Totals current = totals;
@@ -487,10 +522,10 @@ void PortStartupFrame(unsigned long long ticks)
 
 void PortStartupReport()
 {
-    if (!started || closed || !MainThread())
+    if (!IsActive() || !MainThread())
         return;
     EndStage(svcGetSystemTick());
-    closed = true;
+    __atomic_store_n(&closed, true, __ATOMIC_RELEASE);
     Stage total;
     memset(&total, 0, sizeof(total));
     strcpy(total.name, "all");

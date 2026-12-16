@@ -38,6 +38,9 @@ const char RELEASES_LATEST_URL[] = "https://api.github.com/repos/haritos90/gta-s
 const char EXTRA_CA_PATH[] = "sdmc:/3ds/gtasa/user/cacert.pem";
 const char STAGED_CIA_DIR[] = "sdmc:/cias";
 const size_t UPDATER_STACK_SIZE = 96 * 1024;
+const size_t DOWNLOAD_FILE_BUFFER_BYTES = 64 * 1024;
+const uint64_t DOWNLOAD_SPACE_MARGIN = 1024 * 1024;
+const u64 SUSPEND_WAIT_MAX_MS = 250;
 const size_t MAX_JSON_BYTES = 256 * 1024;
 const size_t MAX_CHECKSUM_BYTES = 32 * 1024;
 const int MAX_REDIRECTS = 5;
@@ -59,9 +62,11 @@ bool mockActive;
 bool autoOpenPending;
 bool restartPending;
 
+LightLock workerGate;
 Thread workerThread;
 Handle workerHandle;
 bool workerStackReserved;
+bool installAptLocked;
 PortWorkerStackWatermark workerWatermark;
 WorkerAction activeAction;
 volatile int workerRunning;
@@ -95,20 +100,39 @@ void SetProgress(uint32_t done, uint32_t total)
     UnlockState();
 }
 
+void ReleaseInstallAptLock()
+{
+    if (!installAptLocked)
+        return;
+    aptSetSleepAllowed(true);
+    aptSetHomeAllowed(true);
+    installAptLocked = false;
+}
+
 void ReapWorkerIfDone()
 {
     if (!workerThread || !__atomic_load_n(&workerDone, __ATOMIC_ACQUIRE))
         return;
-    PortThreadFreeEnded(workerThread, workerHandle);
+    ReleaseInstallAptLock();
+    if (!PortThreadFreeEnded(workerThread, workerHandle))
+        return;
     workerThread = NULL;
     workerHandle = 0;
     if (workerStackReserved) {
-        PortMemoryWorkerStackLeave(&workerWatermark);
         PortMemoryWorkerStackFree(UPDATER_STACK_SIZE);
         workerStackReserved = false;
     }
     __atomic_store_n(&workerDone, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&workerRunning, 0, __ATOMIC_RELEASE);
+}
+
+bool HasEnoughSdSpace(uint64_t fileBytes)
+{
+    FS_ArchiveResource resource;
+    if (R_FAILED(FSUSER_GetSdmcArchiveResource(&resource)))
+        return true;
+    uint64_t available = (uint64_t)resource.freeClusters * resource.clusterSize;
+    return available >= DOWNLOAD_SPACE_MARGIN && fileBytes <= available - DOWNLOAD_SPACE_MARGIN;
 }
 
 int CheckCancelled(void *)
@@ -142,6 +166,7 @@ struct FileSink {
     uint32_t written;
     uint32_t expectedTotal;
     bool ioError;
+    bool noSpace;
 };
 
 bool WriteFileChunk(const uint8_t *data, size_t size, void *user)
@@ -185,9 +210,15 @@ int OnHttpHeader(const char *raw, size_t len, void *user)
         return 0;
     if (ctx->header.chunked)
         PortUpdateChunkInit(&ctx->chunkDecoder);
-    if (ctx->fileSink && ctx->header.hasContentLength && ctx->header.contentLength <= 0xffffffffULL) {
-        ctx->fileSink->expectedTotal = (uint32_t)ctx->header.contentLength;
-        SetProgress(0, ctx->fileSink->expectedTotal);
+    if (ctx->fileSink && ctx->header.hasContentLength) {
+        if (ctx->header.contentLength > 0 && !HasEnoughSdSpace(ctx->header.contentLength)) {
+            ctx->fileSink->noSpace = true;
+            return 0;
+        }
+        if (ctx->header.contentLength <= 0xffffffffULL) {
+            ctx->fileSink->expectedTotal = (uint32_t)ctx->header.contentLength;
+            SetProgress(0, ctx->fileSink->expectedTotal);
+        }
     }
     if (!ctx->header.chunked && ctx->header.hasContentLength && ctx->header.contentLength == 0)
         return 0;
@@ -433,10 +464,21 @@ void RunInstall()
     }
     snprintf(tmpPath, sizeof(tmpPath), "%s.tmp", finalPath);
 
+    if (rel.assetSize > 0 && !HasEnoughSdSpace((uint64_t)rel.assetSize)) {
+        PortDiagEvent("updater no space", rel.assetName);
+        SetState(PORT_UPDATE_ERROR, "Not enough SD free space");
+        return;
+    }
+
     FILE *file = fopen(tmpPath, "wb");
     if (!file) {
         SetState(PORT_UPDATE_ERROR, "Cannot create temp file");
         return;
+    }
+    char *fileBuf = (char *)malloc(DOWNLOAD_FILE_BUFFER_BYTES);
+    if (fileBuf && setvbuf(file, fileBuf, _IOFBF, DOWNLOAD_FILE_BUFFER_BYTES) != 0) {
+        free(fileBuf);
+        fileBuf = NULL;
     }
 
     char dlMsg[128];
@@ -450,13 +492,18 @@ void RunInstall()
     fileSink.written = 0;
     fileSink.expectedTotal = rel.assetSize;
     fileSink.ioError = false;
+    fileSink.noSpace = false;
 
     bool dlOk = FetchHttps(rel.assetUrl, "application/octet-stream",
                            WriteFileChunk, &fileSink, &fileSink, &statusCode, error, sizeof(error));
     int closeErr = fclose(file);
-    if (!dlOk || closeErr != 0 || fileSink.ioError) {
+    free(fileBuf);
+    if (!dlOk || closeErr != 0 || fileSink.ioError || fileSink.noSpace) {
         unlink(tmpPath);
-        if (CheckCancelled(NULL)) {
+        if (fileSink.noSpace) {
+            PortDiagEvent("updater no space", rel.assetName);
+            SetState(PORT_UPDATE_ERROR, "Not enough SD free space");
+        } else if (CheckCancelled(NULL)) {
             SetState(PORT_UPDATE_AVAILABLE, "Download cancelled");
         } else {
             const char *msg = error[0] ? error : "Download write failed";
@@ -518,12 +565,16 @@ void RunInstall()
 
 void WorkerEntry(void *)
 {
+    // Wait until the creator captures workerHandle and applies install APT locks.
+    LightLock_Lock(&workerGate);
+    LightLock_Unlock(&workerGate);
     if (activeAction == ACTION_CHECK_BG)
         RunCheck(true);
     else if (activeAction == ACTION_CHECK_MANUAL)
         RunCheck(false);
     else if (activeAction == ACTION_INSTALL)
         RunInstall();
+    PortMemoryWorkerStackLeave(&workerWatermark);
     __atomic_store_n(&workerDone, 1, __ATOMIC_RELEASE);
 }
 
@@ -542,8 +593,18 @@ bool StartWorker(WorkerAction action)
     __atomic_store_n(&workerDone, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&workerRunning, 1, __ATOMIC_RELEASE);
 
+    LightLock_Lock(&workerGate);
     PortMemoryWorkerStackPrepare(&workerWatermark, UPDATER_STACK_SIZE);
     workerThread = threadCreate(WorkerEntry, NULL, UPDATER_STACK_SIZE, 0x32, 0, false);
+    if (workerThread) {
+        workerHandle = threadGetHandle(workerThread);
+        if (action == ACTION_INSTALL && !installAptLocked) {
+            aptSetHomeAllowed(false);
+            aptSetSleepAllowed(false);
+            installAptLocked = true;
+        }
+    }
+    LightLock_Unlock(&workerGate);
     if (!workerThread) {
         PortMemoryWorkerStackCancel(&workerWatermark);
         PortMemoryWorkerStackFree(UPDATER_STACK_SIZE);
@@ -552,7 +613,6 @@ bool StartWorker(WorkerAction action)
         SetState(PORT_UPDATE_ERROR, "Cannot start worker");
         return false;
     }
-    workerHandle = threadGetHandle(workerThread);
     return true;
 }
 
@@ -631,6 +691,7 @@ extern "C" void PortUpdateInit(int argc, char **argv, bool installedCia)
 {
     if (!stateInitialized) {
         LightLock_Init(&stateLock);
+        LightLock_Init(&workerGate);
         stateInitialized = true;
     }
     LockState();
@@ -688,16 +749,24 @@ extern "C" void PortUpdateShutdown()
     while (__atomic_load_n(&workerRunning, __ATOMIC_ACQUIRE) && !__atomic_load_n(&workerDone, __ATOMIC_ACQUIRE))
         svcSleepThread(5000000ULL);
     ReapWorkerIfDone();
+    ReleaseInstallAptLock();
 }
 
-// Cancel and join any active updater worker before suspend or sleep.
+// Cancel any active updater worker with a bounded wait so suspend never stalls.
 void PortUpdateSuspend()
 {
     if (!stateInitialized)
         return;
     if (!workerThread && !__atomic_load_n(&workerRunning, __ATOMIC_ACQUIRE))
         return;
-    PortUpdateShutdown();
+    __atomic_store_n(&cancelFlag, 1, __ATOMIC_RELEASE);
+    u64 start = osGetTime();
+    while (__atomic_load_n(&workerRunning, __ATOMIC_ACQUIRE) && !__atomic_load_n(&workerDone, __ATOMIC_ACQUIRE)) {
+        if (osGetTime() - start >= SUSPEND_WAIT_MAX_MS)
+            break;
+        svcSleepThread(5000000ULL);
+    }
+    ReapWorkerIfDone();
 }
 
 extern "C" void PortUpdateGetStatus(PortUpdateStatus *out)

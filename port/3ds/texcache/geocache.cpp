@@ -104,6 +104,7 @@ bool WriteAt(FILE *file, uint64_t offset, const void *data, size_t bytes)
 // Read result: OK, TRUNCATED or IO
 int ReadAt(FILE *file, uint64_t offset, void *data, size_t bytes)
 {
+    clearerr(file);
     if (!Seek(file, offset))
         return REASON_IO;
     size_t got = fread(data, 1, bytes, file);
@@ -114,6 +115,7 @@ int ReadAt(FILE *file, uint64_t offset, void *data, size_t bytes)
 
 bool FileBytes(FILE *file, uint64_t *bytes)
 {
+    clearerr(file);
     if (fseek(file, 0, SEEK_END) != 0)
         return false;
     long end = ftell(file);
@@ -479,6 +481,30 @@ int ReadSlots(FILE *file, const Cache &cache, int section, uint32_t first, uint3
         return REASON_NO_SLOT;
     if (count == 0)
         return REASON_OK;
+    if (sizeof(TexCache::PackSlot) >= TexCache::SLOT_BYTES) {
+        // Reuse caller slot storage for raw reads, decoding backwards to avoid overlap.
+        uint32_t offset = 0;
+        while (offset < count) {
+            uint32_t n = count - offset < BULK_SLOT_CHUNK ? count - offset : BULK_SLOT_CHUNK;
+            uint8_t *raw = (uint8_t *)&slots[offset];
+            int status =
+                ReadAt(file, SlotOffset(cache, section, first + offset), raw, (size_t)n * TexCache::SLOT_BYTES);
+            if (status != REASON_OK)
+                return status;
+            for (uint32_t k = n; k > 0; k--) {
+                uint32_t idx = k - 1;
+                TexCache::PackSlot decoded;
+                memset(&decoded, 0, sizeof(decoded));
+                statuses[offset + idx] =
+                    TexCache::ReadSlot(raw + idx * TexCache::SLOT_BYTES, &decoded) == TexCache::OK
+                        ? REASON_OK
+                        : REASON_SLOT_CHECKSUM;
+                slots[offset + idx] = decoded;
+            }
+            offset += n;
+        }
+        return REASON_OK;
+    }
     uint32_t wantSlots = count < BULK_SLOT_CHUNK ? count : BULK_SLOT_CHUNK;
     uint8_t *heapChunk = wantSlots > SLOT_CHUNK ? (uint8_t *)malloc((size_t)wantSlots * TexCache::SLOT_BYTES) : NULL;
     uint8_t fallbackChunk[SLOT_CHUNK * TexCache::SLOT_BYTES];
@@ -555,7 +581,6 @@ int AppendEntry(FILE *file, Cache *cache, int section, uint32_t index, const cha
     uint64_t offset = start * TexCache::SECTOR_BYTES;
     bool ok = WriteAt(file, offset, entry, bytes) &&
               WriteZeros(file, offset + bytes, (uint64_t)used * TexCache::SECTOR_BYTES - bytes) && fflush(file) == 0;
-    cache->appendSector = start + used;
     if (!ok)
         return REASON_IO;
     TexCache::PackSlot slot;
@@ -572,7 +597,10 @@ int AppendEntry(FILE *file, Cache *cache, int section, uint32_t index, const cha
     uint8_t record[TexCache::SLOT_BYTES];
     TexCache::WriteSlot(slot, record);
     ok = WriteAt(file, SlotOffset(*cache, section, index), record, sizeof(record)) && fflush(file) == 0;
-    return ok ? REASON_OK : REASON_IO;
+    if (!ok)
+        return REASON_IO;
+    cache->appendSector = start + used;
+    return REASON_OK;
 }
 
 int Lookup(FILE *file, const Cache &cache, const char *path, uint32_t index, const char *name, uint32_t sector,

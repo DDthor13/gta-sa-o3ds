@@ -57,7 +57,6 @@ size_t headerLength[HEADER_LINES];
 
 // Acquired only by callers and never by the persistent background worker thread.
 LightLock diagnosticLock;
-bool diagnosticReady;
 char recentFailures[RECENT_FAILURE_COUNT][320];
 unsigned int recentFailureNext;
 unsigned int recentFailureSize;
@@ -72,6 +71,9 @@ unsigned long long reportWritten;
 // - workerBusy: worker owns job buffers and log descriptor until cleared
 // - workerOwnsFd: worker holds logFile until the caller reclaims it
 Thread workerThread;
+#ifdef __3DS__
+Handle workerHandle;
+#endif
 PortWorkerStackWatermark workerWatermark;
 LightEvent workEvent;
 LightEvent doneEvent;
@@ -201,6 +203,9 @@ bool EnsureWorker()
         PortMemoryWorkerStackFree(LOG_STACK_BYTES);
         return false;
     }
+#ifdef __3DS__
+    workerHandle = threadGetHandle(workerThread);
+#endif
     return true;
 }
 
@@ -278,11 +283,19 @@ void StopWorker()
     workerQuit = true;
     __sync_synchronize();
     LightEvent_Signal(&workEvent);
+#ifdef __3DS__
+    if (PortThreadFreeEnded(workerThread, workerHandle)) {
+        workerThread = NULL;
+        workerHandle = 0;
+        PortMemoryWorkerStackFree(LOG_STACK_BYTES);
+    }
+#else
     threadJoin(workerThread, U64_MAX);
     threadFree(workerThread);
     workerThread = NULL;
-    workerQuit = false;
     PortMemoryWorkerStackFree(LOG_STACK_BYTES);
+#endif
+    workerQuit = false;
 }
 
 void Append(const char *data, size_t length)
@@ -510,10 +523,6 @@ void WriteEvent(const char *text, bool sync = false, bool allowRotate = true)
 
 void LockDiagnostics()
 {
-    if (!diagnosticReady) {
-        LightLock_Init(&diagnosticLock);
-        diagnosticReady = true;
-    }
     LightLock_Lock(&diagnosticLock);
     diagnosticDepth++;
 }

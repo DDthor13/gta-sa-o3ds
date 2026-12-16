@@ -60,8 +60,6 @@ const u64 DRAW_MS = 300;
 const u64 FOREIGN_MESSAGE_MS = 10000;
 const u64 LOG_MS = 60000;
 const s64 POLL_NS = 100 * 1000 * 1000LL;
-// An exit waits this long for the I/O thread
-const s64 STOP_WAIT_NS = 5000 * 1000 * 1000LL;
 // Free space: native output against source, and margin
 const uint64_t OUTPUT_PER_SOURCE_NUM = 5;
 const uint64_t OUTPUT_PER_SOURCE_DEN = 4;
@@ -112,14 +110,34 @@ TexCache::CacheGenerator *generator;
 // Guards the slots, progress and flags below
 LightLock lock;
 CondVar changed;
+CondVar idle;
 WorkSlot slots[WORK_SLOTS];
 bool readDone;
-bool stopRequested;
+volatile bool stopRequested;
+bool suspendRequested;
+bool ioBusy;
+int workersBusy;
+volatile bool generationActive;
 int failure;
 Progress progress;
 Runner ioThread;
 Runner workers[WORKERS];
 int testMode = -1;
+
+void ResetSlots()
+{
+    for (int i = 0; i < WORK_SLOTS; i++) {
+        slots[i].state = WORK_FREE;
+        slots[i].sourceBytes = 0;
+        slots[i].work.index = 0;
+        slots[i].work.input.Release();
+        slots[i].work.native.Release();
+        slots[i].work.sourceHash = 0;
+        slots[i].work.status = TexCache::OK;
+        slots[i].work.textures = 0;
+        memset(&slots[i].work.stats, 0, sizeof(slots[i].work.stats));
+    }
+}
 
 bool TestMode()
 {
@@ -184,13 +202,9 @@ void Account(const WorkSlot &slot)
 void IoMain(void *)
 {
     LightLock_Lock(&lock);
-    while (!stopRequested && !failure) {
-        // Pause SDMC reads and commits cleanly while suspended or asleep.
-        if (PortSuspendActive() && !PortSuspendExiting()) {
-            LightLock_Unlock(&lock);
-            while (PortSuspendActive() && !PortSuspendExiting())
-                svcSleepThread(10000000ULL);
-            LightLock_Lock(&lock);
+    while (!__atomic_load_n(&stopRequested, __ATOMIC_ACQUIRE) && !failure) {
+        if (suspendRequested) {
+            CondVar_Wait(&changed, &lock);
             continue;
         }
         // Commits first: they free a slot
@@ -198,6 +212,7 @@ void IoMain(void *)
         if (i >= 0) {
             WorkSlot &slot = slots[i];
             slot.state = WORK_COMMITTING;
+            ioBusy = true;
             LightLock_Unlock(&lock);
             u64 start = svcGetSystemTick();
             int status = generator->Commit(&slot.work);
@@ -205,6 +220,7 @@ void IoMain(void *)
             slot.work.input.Release();
             slot.work.native.Release();
             LightLock_Lock(&lock);
+            ioBusy = false;
             progress.writeTicks += ticks;
             if (status != TexCache::OK)
                 failure = status;
@@ -214,6 +230,7 @@ void IoMain(void *)
                 Account(slot);
             slot.state = WORK_FREE;
             CondVar_Broadcast(&changed);
+            CondVar_Broadcast(&idle);
             continue;
         }
         i = readDone ? -1 : FindSlot(WORK_FREE);
@@ -227,17 +244,20 @@ void IoMain(void *)
             slot.state = WORK_READING;
             slot.work.index = index;
             memset(&slot.work.stats, 0, sizeof(slot.work.stats));
+            ioBusy = true;
             LightLock_Unlock(&lock);
             u64 start = svcGetSystemTick();
             int status = generator->Read(&slot.work);
             u64 ticks = svcGetSystemTick() - start;
             LightLock_Lock(&lock);
+            ioBusy = false;
             progress.readTicks += ticks;
             slot.sourceBytes = slot.work.input.Size();
             slot.state = status == TexCache::OK ? WORK_READY : WORK_FREE;
             if (status != TexCache::OK)
                 failure = status;
             CondVar_Broadcast(&changed);
+            CondVar_Broadcast(&idle);
             continue;
         }
         if (readDone && !InFlight())
@@ -246,10 +266,11 @@ void IoMain(void *)
         CondVar_Wait(&changed, &lock);
         progress.ioWaitTicks += svcGetSystemTick() - start;
     }
-    ioThread.finished = true;
-    CondVar_Broadcast(&changed);
-    LightLock_Unlock(&lock);
     ioThread.stackUsed = PortMemoryWorkerStackLeave(&ioThread.watermark);
+    __atomic_store_n(&ioThread.finished, true, __ATOMIC_RELEASE);
+    CondVar_Broadcast(&changed);
+    CondVar_Broadcast(&idle);
+    LightLock_Unlock(&lock);
 }
 
 // Converts read entries; no file access
@@ -259,13 +280,10 @@ void WorkerMain(void *argument)
     Runner &self = workers[index];
     LightLock_Lock(&lock);
     // The I/O thread may requeue until it ends
-    while (!stopRequested && !failure && !ioThread.finished) {
-        // Pause background encoding between work chunks while suspended or asleep.
-        if (PortSuspendActive() && !PortSuspendExiting()) {
-            LightLock_Unlock(&lock);
-            while (PortSuspendActive() && !PortSuspendExiting())
-                svcSleepThread(10000000ULL);
-            LightLock_Lock(&lock);
+    while (!__atomic_load_n(&stopRequested, __ATOMIC_ACQUIRE) && !failure &&
+           !__atomic_load_n(&ioThread.finished, __ATOMIC_ACQUIRE)) {
+        if (suspendRequested) {
+            CondVar_Wait(&changed, &lock);
             continue;
         }
         int i = FindSlot(WORK_READY);
@@ -277,18 +295,22 @@ void WorkerMain(void *argument)
         }
         WorkSlot &slot = slots[i];
         slot.state = WORK_CONVERTING;
+        workersBusy++;
         LightLock_Unlock(&lock);
         u64 start = svcGetSystemTick();
         generator->Convert(&slot.work);
         u64 ticks = svcGetSystemTick() - start;
         LightLock_Lock(&lock);
+        workersBusy--;
         progress.convertTicks[index] += ticks;
         slot.state = WORK_CONVERTED;
         CondVar_Broadcast(&changed);
+        if (workersBusy == 0)
+            CondVar_Broadcast(&idle);
     }
     LightLock_Unlock(&lock);
     self.stackUsed = PortMemoryWorkerStackLeave(&self.watermark);
-    self.finished = true;
+    __atomic_store_n(&self.finished, true, __ATOMIC_RELEASE);
 }
 
 void FormatDuration(char *text, size_t size, u64 seconds)
@@ -424,7 +446,9 @@ unsigned StackUsed(Runner &runner)
 {
     if (runner.core < 0 && &runner != &ioThread)
         return 0;
-    return (unsigned)(runner.finished ? runner.stackUsed : PortMemoryWorkerStackLeave(&runner.watermark));
+    return (unsigned)(__atomic_load_n(&runner.finished, __ATOMIC_ACQUIRE)
+                          ? runner.stackUsed
+                          : PortMemoryWorkerStackLeave(&runner.watermark));
 }
 
 // Stage times and shares, worker by worker
@@ -455,13 +479,13 @@ bool StartRunner(Runner *runner, ThreadFunc entry, void *argument, int core, s32
     runner->handle = 0;
     runner->core = -1;
     runner->priority = priority;
-    runner->finished = false;
+    __atomic_store_n(&runner->finished, false, __ATOMIC_RELEASE);
     runner->stackUsed = 0;
     PortMemoryWorkerStackPrepare(&runner->watermark, STACK_BYTES);
     runner->thread = threadCreate(entry, argument, STACK_BYTES, priority, core, false);
     if (!runner->thread) {
         PortMemoryWorkerStackCancel(&runner->watermark);
-        runner->finished = true;
+        __atomic_store_n(&runner->finished, true, __ATOMIC_RELEASE);
         return false;
     }
     // Stored by the creator; the lock holds the thread
@@ -473,7 +497,7 @@ bool StartRunner(Runner *runner, ThreadFunc entry, void *argument, int core, s32
 // Under the lock, so no thread passes its first wait
 // - core 2 on a New 3DS, unless core0-only
 // - core 1 only with texcache-core1, under a time limit
-bool StartThreads(char *cores, size_t size, u32 *core1Limit)
+bool StartThreads(char *cores, size_t size, u32 *core1Limit, bool *core1LimitSet)
 {
     s32 mainPriority = 0x30;
     svcGetThreadPriority(&mainPriority, CUR_THREAD_HANDLE);
@@ -484,9 +508,11 @@ bool StartThreads(char *cores, size_t size, u32 *core1Limit)
     bool allowed[WORKERS] = {R_SUCCEEDED(APT_CheckNew3DS(&new3ds)) && new3ds && !core0Only, true,
                              !core0Only && PortTestTexCacheCore1Requested()};
     *core1Limit = 0;
+    *core1LimitSet = false;
     if (allowed[2]) {
         APT_GetAppCpuTimeLimit(core1Limit);
         allowed[2] = R_SUCCEEDED(APT_SetAppCpuTimeLimit(CORE1_LIMIT));
+        *core1LimitSet = allowed[2];
     }
     int started = 0;
     size_t used = 0;
@@ -495,7 +521,7 @@ bool StartThreads(char *cores, size_t size, u32 *core1Limit)
         s32 priority = WORKER_CORES[i] == 0 ? mainPriority + 1 : mainPriority;
         workers[i].core = -1;
         workers[i].priority = priority;
-        workers[i].finished = true;
+        __atomic_store_n(&workers[i].finished, true, __ATOMIC_RELEASE);
         if (!allowed[i] || !StartRunner(&workers[i], WorkerMain, (void *)(intptr_t)i, WORKER_CORES[i], priority))
             continue;
         used += snprintf(cores + used, size - used, "%s%d", started ? "," : "", WORKER_CORES[i]);
@@ -511,18 +537,20 @@ void FreeRunner(Runner *runner)
 {
     if (!runner->thread)
         return;
-    threadJoin(runner->thread, U64_MAX);
-    if (!PortThreadFreeEnded(runner->thread, runner->handle))
+    if (PortThreadFreeEnded(runner->thread, runner->handle)) {
+        runner->thread = NULL;
+        runner->handle = 0;
+    } else {
         PortDiagEvent("texcache generate", "thread block kept");
-    runner->thread = NULL;
+    }
 }
 
 bool ThreadsFinished()
 {
-    if (!ioThread.finished)
+    if (!__atomic_load_n(&ioThread.finished, __ATOMIC_ACQUIRE))
         return false;
     for (int i = 0; i < WORKERS; i++)
-        if (!workers[i].finished)
+        if (!__atomic_load_n(&workers[i].finished, __ATOMIC_ACQUIRE))
             return false;
     return true;
 }
@@ -779,10 +807,15 @@ bool PortTexCacheRun()
 
     LightLock_Init(&lock);
     CondVar_Init(&changed);
-    memset(slots, 0, sizeof(slots));
+    CondVar_Init(&idle);
+    ResetSlots();
     memset(&progress, 0, sizeof(progress));
     readDone = false;
-    stopRequested = false;
+    __atomic_store_n(&stopRequested, false, __ATOMIC_RELEASE);
+    suspendRequested = false;
+    ioBusy = false;
+    workersBusy = 0;
+    __atomic_store_n(&generationActive, false, __ATOMIC_RELEASE);
     failure = TexCache::OK;
     size_t baseHeap = HeapInUse(), peakHeap = 0;
     u64 startMs = osGetTime();
@@ -821,17 +854,27 @@ bool PortTexCacheRun()
     startMs = osGetTime();
     bool started = false;
     u32 core1Limit = 0;
+    bool core1LimitSet = false;
     if (!exitRequested) {
         LightLock_Lock(&lock);
-        started = StartThreads(cores, sizeof(cores), &core1Limit);
+        suspendRequested = PortSuspendActive() && !PortSuspendExiting();
+        started = StartThreads(cores, sizeof(cores), &core1Limit, &core1LimitSet);
         if (!started) {
-            stopRequested = true;
+            __atomic_store_n(&stopRequested, true, __ATOMIC_RELEASE);
+            suspendRequested = false;
             CondVar_Broadcast(&changed);
+        } else {
+            __atomic_store_n(&generationActive, true, __ATOMIC_RELEASE);
         }
         LightLock_Unlock(&lock);
         // I/O thread without a worker: stopped
-        if (!started)
+        if (!started) {
             FreeRunner(&ioThread);
+            if (core1LimitSet && core1Limit >= 5) {
+                APT_SetAppCpuTimeLimit(core1Limit);
+                core1LimitSet = false;
+            }
+        }
         snprintf(detail, sizeof(detail),
                  "I/O thread core 0 priority 0x%lx; workers on cores %s (core 2 0x%lx, core 0 0x%lx, core 1 0x%lx "
                  "limit %u%% %s); stacks %u; encoder %s",
@@ -878,22 +921,23 @@ bool PortTexCacheRun()
         }
         svcSleepThread(POLL_NS);
     }
-    if (exitRequested) {
-        LightLock_Lock(&lock);
-        stopRequested = true;
-        CondVar_Broadcast(&changed);
-        LightLock_Unlock(&lock);
-        // No read or write after this; workers end with the process
-        if (ioThread.thread && ioThread.handle)
-            svcWaitSynchronization(ioThread.handle, STOP_WAIT_NS);
-    } else if (started) {
+    if (started) {
+        if (exitRequested) {
+            LightLock_Lock(&lock);
+            __atomic_store_n(&stopRequested, true, __ATOMIC_RELEASE);
+            suspendRequested = false;
+            CondVar_Broadcast(&changed);
+            LightLock_Unlock(&lock);
+        }
         FreeRunner(&ioThread);
         for (int i = 0; i < WORKERS; i++)
             FreeRunner(&workers[i]);
-        // Core 1 back to its earlier share
-        if (workers[2].core >= 0 && core1Limit >= 5)
+        __atomic_store_n(&generationActive, false, __ATOMIC_RELEASE);
+        // Restore core 1 application share on both completion and exit.
+        if (core1LimitSet && core1Limit >= 5)
             APT_SetAppCpuTimeLimit(core1Limit);
     }
+    ResetSlots();
     LightLock_Lock(&lock);
     now = progress;
     LightLock_Unlock(&lock);
@@ -902,9 +946,7 @@ bool PortTexCacheRun()
         rates.fraction = 1.0;
         Draw(now, totals, rates, false);
     }
-    int status = TexCache::OK;
-    if (!exitRequested)
-        status = plan.Finish();
+    int status = plan.Finish();
     const char *state = exitRequested           ? "stopped, exit requested"
                         : !started || failure   ? "stopped, failure"
                         : status != TexCache::OK ? "finished, rename failed"
@@ -920,11 +962,37 @@ bool PortTexCacheRun()
         Report("texcache generate", detail);
     }
     PortProgressScreenEnd();
+    delete generator;
+    generator = NULL;
     if (exitRequested) {
         PortDiagEvent("exit requested", "Home");
         return false;
     }
-    delete generator;
-    generator = NULL;
     return true;
+}
+
+// Quiesce texture cache I/O and worker threads between slices before suspend.
+void PortTexCacheGenerateSuspend()
+{
+    if (!__atomic_load_n(&generationActive, __ATOMIC_ACQUIRE))
+        return;
+    LightLock_Lock(&lock);
+    suspendRequested = true;
+    CondVar_Broadcast(&changed);
+    while (ioBusy || workersBusy > 0)
+        CondVar_Wait(&idle, &lock);
+    LightLock_Unlock(&lock);
+}
+
+// Wake paused texture cache threads on resume, or stop them immediately on exit.
+void PortTexCacheGenerateResume()
+{
+    if (!__atomic_load_n(&generationActive, __ATOMIC_ACQUIRE))
+        return;
+    LightLock_Lock(&lock);
+    if (PortSuspendExiting())
+        __atomic_store_n(&stopRequested, true, __ATOMIC_RELEASE);
+    suspendRequested = false;
+    CondVar_Broadcast(&changed);
+    LightLock_Unlock(&lock);
 }

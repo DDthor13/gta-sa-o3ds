@@ -2068,7 +2068,7 @@ void EndInterval(unsigned long long now)
     stream.streamUs = __sync_lock_test_and_set(&streamUs, 0);
     stream.logLines = __sync_lock_test_and_set(&logLines, 0);
     stream.logUs = __sync_lock_test_and_set(&logUs, 0);
-    stream.logMaxUs = __sync_lock_test_and_set(&logMaxUs, 0);
+    stream.logMaxUs = __atomic_exchange_n(&logMaxUs, 0u, __ATOMIC_ACQ_REL);
     TakeGpuParts(stream);
     Add(screen, stream);
     Add(logged, stream);
@@ -2735,9 +2735,12 @@ void PortCountersLog(unsigned long long start)
     unsigned us = (unsigned)TicksToUs(svcGetSystemTick() - start);
     __sync_fetch_and_add(&logLines, 1u);
     __sync_fetch_and_add(&logUs, us);
-    // Callers hold the diagnostics lock
-    if (us > logMaxUs)
-        logMaxUs = us;
+    unsigned previous;
+    do {
+        previous = __atomic_load_n(&logMaxUs, __ATOMIC_RELAXED);
+        if (previous >= us)
+            break;
+    } while (!__sync_bool_compare_and_swap(&logMaxUs, previous, us));
 }
 
 // Record one thrown episode during the current frame.

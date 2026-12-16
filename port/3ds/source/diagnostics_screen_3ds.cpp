@@ -157,6 +157,7 @@ struct Second
 LightLock screenLock;
 bool screenReady;
 bool screenPaused;
+volatile bool screenDirty;
 char currentState[48] = "startup";
 char grantText[128];
 char drawDistanceText[48];
@@ -211,6 +212,15 @@ bool HasGpuRight()
 {
 #ifdef __3DS__
     return gspHasGpuRight();
+#else
+    return true;
+#endif
+}
+
+bool OnMainThread()
+{
+#ifdef __3DS__
+    return threadGetCurrent() == NULL;
 #else
     return true;
 #endif
@@ -1020,8 +1030,15 @@ void DrawRow(u16 *frame, int row)
 // Renders changed screen rows to the bottom framebuffer and swaps buffers if modified.
 void Render(bool force)
 {
+    if (!OnMainThread()) {
+        __atomic_store_n(&screenDirty, true, __ATOMIC_RELEASE);
+        return;
+    }
     if (!screenReady || !font)
         return;
+    bool dirty = __atomic_load_n(&screenDirty, __ATOMIC_ACQUIRE);
+    if (dirty)
+        force = true;
     unsigned long long now = osGetTime();
     if (!force && now - lastUpdate < UPDATE_PERIOD_MS)
         return;
@@ -1030,6 +1047,8 @@ void Render(bool force)
     lastUpdate = now;
     if (screenPaused || PortSuspendActive() || PortSuspendExiting() || !HasGpuRight())
         return;
+    if (dirty)
+        __atomic_store_n(&screenDirty, false, __ATOMIC_RELEASE);
     unsigned long long start = svcGetSystemTick();
 
     UpdateBattery(now);
@@ -1058,10 +1077,6 @@ void Render(bool force)
 
 void LockScreen()
 {
-    if (!screenReady) {
-        LightLock_Init(&screenLock);
-        screenReady = true;
-    }
     LightLock_Lock(&screenLock);
 }
 
@@ -1081,6 +1096,8 @@ char logLines[LOG_LINES][COLUMNS + 16];
 void PortDiagScreenInit()
 {
     LockScreen();
+    screenReady = true;
+    __atomic_store_n(&screenDirty, false, __ATOMIC_RELEASE);
     // Initialize gfx allocators before consoleInit configures the bottom screen.
     gfxInitDefault();
     consoleInit(GFX_BOTTOM, NULL);
@@ -1094,9 +1111,11 @@ void PortDiagScreenInit()
 
 void PortDiagScreenShutdown()
 {
-    if (!screenReady)
-        return;
     LockScreen();
+    if (!screenReady) {
+        LightLock_Unlock(&screenLock);
+        return;
+    }
     if (batteryReady) {
 #ifdef __3DS__
         ptmuExit();
@@ -1104,6 +1123,7 @@ void PortDiagScreenShutdown()
         batteryReady = false;
     }
     screenPaused = true;
+    screenReady = false;
     LightLock_Unlock(&screenLock);
 }
 
@@ -1155,7 +1175,10 @@ void PortDiagScreenFailure(const char *operation, const char *path, int error)
         first = true;
     const char *name = path ? strrchr(path, '/') : NULL;
     AddEvent(missing ? WARN : BAD, "%s errno=%d %s", operation, error, name ? name + 1 : path ? path : "");
-    Render(first);
+    if (!OnMainThread())
+        __atomic_store_n(&screenDirty, true, __ATOMIC_RELEASE);
+    else
+        Render(first);
     LightLock_Unlock(&screenLock);
 }
 

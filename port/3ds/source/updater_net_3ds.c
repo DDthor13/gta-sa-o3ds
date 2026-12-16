@@ -638,14 +638,8 @@ int PortUpdateNetInstallCia(const char *ciaPath, PortUpdateProgressFn onProgress
         return -1;
     }
 
-    /* Disallow HOME Menu and sleep while an AM CIA install transaction is active. */
-    aptSetHomeAllowed(false);
-    aptSetSleepAllowed(false);
-
     Handle ciaHandle = 0;
     if (R_FAILED(AM_StartCiaInstall(MEDIATYPE_SD, &ciaHandle))) {
-        aptSetSleepAllowed(true);
-        aptSetHomeAllowed(true);
         amExit();
         fclose(file);
         SetError(errorOut, errorSize, "CIA INSTALL REFUSED");
@@ -655,8 +649,6 @@ int PortUpdateNetInstallCia(const char *ciaPath, PortUpdateProgressFn onProgress
     uint8_t *buf = (uint8_t *)malloc(IO_CHUNK_BYTES);
     if (!buf) {
         AM_CancelCIAInstall(ciaHandle);
-        aptSetSleepAllowed(true);
-        aptSetHomeAllowed(true);
         amExit();
         fclose(file);
         SetError(errorOut, errorSize, "OUT OF MEMORY");
@@ -696,21 +688,15 @@ int PortUpdateNetInstallCia(const char *ciaPath, PortUpdateProgressFn onProgress
 
     if (!ok) {
         AM_CancelCIAInstall(ciaHandle);
-        aptSetSleepAllowed(true);
-        aptSetHomeAllowed(true);
         amExit();
         return -1;
     }
     if (R_FAILED(AM_FinishCiaInstall(ciaHandle))) {
         AM_CancelCIAInstall(ciaHandle);
-        aptSetSleepAllowed(true);
-        aptSetHomeAllowed(true);
         amExit();
         SetError(errorOut, errorSize, "CIA COMMIT FAILED");
         return -1;
     }
-    aptSetSleepAllowed(true);
-    aptSetHomeAllowed(true);
     amExit();
     return 0;
 }

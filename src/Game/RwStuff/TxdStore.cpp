@@ -11,8 +11,12 @@
 
 #include "TxdLoad.h"
 #ifdef PLATFORM_3DS
+#ifdef __3DS__
+#include <3ds.h>
+#endif
 #include "texcache_3ds.h"
 #include "lookup_3ds.h"
+#include "suspend_3ds.h"
 #endif
 
 static RwInt32 ms_txdPluginOffset;
@@ -189,15 +193,36 @@ bool CTxdStore::LoadTxd(int32 index, const char *pFilename)
 
     sprintf(path, "%s", pFilename);
 
-    do
-    {
 #ifdef PLATFORM_3DS
+    // Bound open retries and pump APT so a missing TXD never hangs.
+    const int MAX_OPEN_RETRIES = 16;
+    pStream = NULL;
+    for (int attempt = 0; attempt < MAX_OPEN_RETRIES; attempt++)
+    {
+        if (PortSuspendExiting())
+            return false;
         // Open pre-converted texture dictionaries from the 3DS cache instead of raw TXDs.
         pStream = PortTexCacheOpenTxd(path);
-#else
-        pStream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, path);
+        if (pStream != NULL)
+            break;
+#ifdef __3DS__
+        if (!aptMainLoop())
+        {
+            PortSuspendOnExit();
+            return false;
+        }
+        PortSuspendOnResumeFrame();
+        svcSleepThread(5000000LL);
 #endif
+    }
+    if (pStream == NULL)
+        return false;
+#else
+    do
+    {
+        pStream = RwStreamOpen(rwSTREAMFILENAME, rwSTREAMREAD, path);
     } while (pStream == NULL);
+#endif
 
     bool bResult = LoadTxd(index, pStream);
 
